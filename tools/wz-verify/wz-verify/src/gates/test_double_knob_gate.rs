@@ -4,26 +4,58 @@
 //! `test-double-knob-gate`: every test that switches a test double's knob reads what the double
 //! records.
 //!
-//! The port of `scripts/lib/test_double_knob_gate.py`, whose docstring states what a knob and a
-//! record are and the one rule. The script's own comment scanner (not `rust_comments`) is
-//! ported with it, because which text it blanks decides which fields are found.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! test_double_knob_gate`. It is the port of the script of the same name, whose output it gave byte
+//! for byte; that script is deleted, and the rule is this file's. The source is read through the
+//! shared scanner with the bodies of literals blanked (`wz_corpus::strip`, as `rust_comments`
+//! blanks them), so a module written inside a string is data and not a test scope.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A test whose oracle is configured to misbehave must ask whether the oracle was asked. In a
+//! `#[cfg(test)]` module, a knob is a `bool` field of a struct declared there that the module's
+//! non-test code (the test double) reads, and a record is a field the double writes: assigns, or
+//! mutates through `+=`, `.push(`, `.fetch_add(`, `.set(`, `.borrow_mut()`, `.lock()` and the like,
+//! read off the double rather than off the field's type. Every `#[test]` that sets a knob reads at
+//! least one record in its own body; resetting a counter is not reading it. Without that a test
+//! cannot tell the code under test refusing from the fixture refusing. A population of zero is a
+//! failure. A knob nobody sets is not a finding: a struct literal sets every field, so that rule
+//! could not fail.
+//!
+//! # Differences from the script
 //!
 //! 1. The population is the corpus's `.rs` files outside `vendor/`: the tracked ones and the
 //!    untracked ones git does not ignore, where the script asks `git ls-files '*.rs'`. A path
 //!    holding whitespace is read whole here; the script's `split()` cuts it.
-//! 2. Offsets are byte offsets: a multi-byte character inside a comment is blanked as one
-//!    space per byte. Only line numbers leave the gate, and they are the same.
+//! 2. Offsets are byte offsets, and a comment is blanked in place where the script's scanner
+//!    drops its text and keeps its line breaks. Only line numbers leave the gate, and they are
+//!    the same.
 
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use wz_corpus::pyre::{self, Re};
-use wz_corpus::{py, Corpus};
+use wz_corpus::{py, Corpus, Literals};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::text::{py_str, py_str_list};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
+
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
 
 /// One test scope: `#[cfg(test)]` (or `#[cfg(all(test, ..))]`) before a `mod <name> {`.
 static TEST_MOD_RE: LazyLock<Re> = LazyLock::new(|| {
@@ -120,70 +152,6 @@ fn struct_fields(scope: &str) -> Vec<(String, bool)> {
     fields
 }
 
-/// `text` with `//` and `/* */` comments blanked, offsets and newlines kept; a string literal
-/// is skipped whole.
-pub fn strip_comments(text: &str) -> String {
-    let src = text.as_bytes();
-    let mut out = src.to_vec();
-    let n = src.len();
-    let mut i = 0;
-    while i < n {
-        let c = src[i];
-        if c == b'"' {
-            i += 1;
-            while i < n {
-                if src[i] == b'\\' {
-                    i += 2;
-                    continue;
-                }
-                if src[i] == b'"' {
-                    i += 1;
-                    break;
-                }
-                i += 1;
-            }
-            continue;
-        }
-        if c == b'/' && i + 1 < n && src[i + 1] == b'/' {
-            while i < n && src[i] != b'\n' {
-                out[i] = b' ';
-                i += 1;
-            }
-            continue;
-        }
-        if c == b'/' && i + 1 < n && src[i + 1] == b'*' {
-            let mut depth = 0;
-            while i < n {
-                if src[i] == b'/' && i + 1 < n && src[i + 1] == b'*' {
-                    depth += 1;
-                    out[i] = b' ';
-                    out[i + 1] = b' ';
-                    i += 2;
-                    continue;
-                }
-                if src[i] == b'*' && i + 1 < n && src[i + 1] == b'/' {
-                    depth -= 1;
-                    out[i] = b' ';
-                    out[i + 1] = b' ';
-                    i += 2;
-                    if depth == 0 {
-                        break;
-                    }
-                    continue;
-                }
-                if src[i] != b'\n' {
-                    out[i] = b' ';
-                }
-                i += 1;
-            }
-            continue;
-        }
-        i += 1;
-    }
-    // Every byte of a blanked character was blanked, so the bytes are UTF-8 still.
-    String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
-}
-
 /// `(start, end)` of the body whose `{` is at `open`, exclusive of it.
 fn span_from_brace(text: &str, open: usize) -> (usize, usize) {
     let bytes = text.as_bytes();
@@ -240,7 +208,7 @@ type Record = (String, usize);
 
 /// `(findings, knobs, records)` for one file.
 fn scan_file(text: &str) -> (Vec<Finding>, Vec<Knob>, Vec<Record>) {
-    let stripped = strip_comments(text);
+    let stripped = wz_corpus::strip(text, Literals::Blank);
     let mut findings = Vec::new();
     let mut knobs_seen = Vec::new();
     let mut records_seen = Vec::new();
@@ -495,6 +463,13 @@ mod tests {
 
 /// The selftest's cases, in its order: the name, the source, the finding kinds and the knob
 /// count it must give.
+/// The vacuous module held in an ordinary and in a raw string, as a gate's fixtures are held.
+fn selftest_in_a_literal() -> String {
+    format!(
+        "const FIXTURE: &str = \"{SELFTEST_VACUOUS}\";\nconst RAW: &str = r#\"{SELFTEST_VACUOUS}\"#;\n"
+    )
+}
+
 fn cases() -> Vec<(&'static str, String, Vec<&'static str>, usize)> {
     let witnessed = selftest_witnessed();
     vec![
@@ -540,6 +515,8 @@ fn cases() -> Vec<(&'static str, String, Vec<&'static str>, usize)> {
             1,
         ),
         ("bool-record", SELFTEST_BOOL_RECORD.to_string(), vec![], 1),
+        // A module written inside a string is data: a gate's own fixture is not a test.
+        ("in-a-literal", selftest_in_a_literal(), vec![], 0),
     ]
 }
 
@@ -641,8 +618,20 @@ fn check(corpus: &Corpus, listing: bool) -> Report {
 }
 
 impl Gate for TestDoubleKnob {
-    fn python(&self) -> &'static str {
-        "scripts/lib/test_double_knob_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify test_double_knob_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -697,10 +686,16 @@ impl Gate for TestDoubleKnob {
 
 #[cfg(test)]
 mod tests {
-    use super::{case_failure, cases, check, scan_file, strip_comments, TestDoubleKnob};
+    use super::{case_failure, cases, check, scan_file, TestDoubleKnob};
     use crate::gate::{Context, Gate};
     use std::path::PathBuf;
     use wz_corpus::Corpus;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "test_double_knob_gate");
+    }
 
     fn holds(which: &str) {
         let (name, src, kinds, knobs) = cases().into_iter().find(|c| c.0 == which).unwrap();
@@ -756,16 +751,13 @@ mod tests {
     fn test_double_knob_gate_selftest_prints_every_case_ok() {
         let report = TestDoubleKnob.selftest(&Context::new(PathBuf::from("/nonexistent")));
         assert_eq!(report.code, 0);
-        assert_eq!(report.stdout.lines().count(), 9);
+        assert_eq!(report.stdout.lines().count(), 10);
         assert!(report.stdout.starts_with("  selftest vacuous: ok\n"));
     }
 
     #[test]
-    fn test_double_knob_gate_blanks_comments_but_not_strings() {
-        assert_eq!(
-            strip_comments("a // b\n\"//x\" /* c\n */d"),
-            "a     \n\"//x\"     \n   d"
-        );
+    fn test_double_knob_gate_reads_no_module_written_inside_a_literal() {
+        holds("in-a-literal");
     }
 
     #[test]

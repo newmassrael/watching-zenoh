@@ -1189,7 +1189,11 @@ mod tests {
         // enqueues onto this backing.
         use wz_session_core::multicast_reply_sink::MulticastReplySink;
         let queue = MulticastReplyQueue::new();
-        let sink = MulticastReplySink::new(queue.clone());
+        let sink = MulticastReplySink::new(
+            queue.clone(),
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            wz_session_core::policy::ReplyErrKey::default(),
+        );
         let drain = queue.clone();
 
         let mut drained_declares = 0usize;
@@ -1321,7 +1325,11 @@ mod tests {
         // next_tx (drains them back out). R311md: the shared MulticastReplySink<Q>.
         use wz_session_core::multicast_reply_sink::MulticastReplySink;
         let queue = MulticastReplyQueue::new();
-        let sink = MulticastReplySink::new(queue.clone());
+        let sink = MulticastReplySink::new(
+            queue.clone(),
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            wz_session_core::policy::ReplyErrKey::default(),
+        );
         let drain = queue.clone();
 
         let mut drained_responses = 0usize;

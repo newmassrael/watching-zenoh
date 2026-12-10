@@ -36,18 +36,31 @@ path = "src/lib.rs"
 crate-type = ["rlib"]
 
 [features]
-# `std`: a wall-clock instant is `std`'s `SystemTime`, the locks are `wz-host-sync`'s in its `std`
-# build (a panicked holder's lock reads as poisoned), and the node clock and the engine port are
-# their `std` forms. On by default, which every build has had.
+# `std`: a wall-clock instant is `std`'s `SystemTime`, the locks are `wz-host-sync`'s (a panicked
+# holder's lock is let go as it was left, not poisoned), and the node clock and the engine port are
+# their `std` forms. On by default, which every build has had. Either lock builds the cache
+# (`advanced_cache`), which answers out of a chain of chunks in several slices
+# (`wz-session-core/advanced-cache`).
 default = ["std", "cache-heap"]
-std = ["dep:wz-host-sync", "wz-host-sync/std", "wz-node-time?/std", "wz-capi-port?/std"]
+std = [
+    "dep:wz-host-sync",
+    "wz-node-time?/std",
+    "wz-capi-port?/std",
+    "wz-session-core/advanced-cache",
+]
 # The host's own lock (`wz-host-sync`), for a build without `std`, and the same host calls for the
 # node clock and the engine port.
-host-sync = ["dep:wz-host-sync", "wz-node-time?/host-sync", "wz-capi-port?/os-sys"]
+host-sync = [
+    "dep:wz-host-sync",
+    "wz-node-time?/host-sync",
+    "wz-capi-port?/os-sys",
+    "wz-session-core/advanced-cache",
+]
 # A cache's samples on the heap (`CacheStore::new`, and a plane's store when the plane names
-# none), for an engine whose sessions reserve no ring of cached samples: the tokio engine's. On by
-# default; the cooperative engine's C library, whose sessions always keep a ring, leaves it off and
-# links the ring's form alone (`CacheStore::in_ring`).
+# none), for an engine whose sessions reserve no memory for cached samples: the tokio engine's. On
+# by default; the cooperative engine's C library, whose sessions always keep that memory, leaves it
+# off and keeps each cache's samples in chains of chunks there or in bytes a program lends
+# (`CacheRows`, `LentCache`).
 cache-heap = []
 # Which upstream's advanced rules an image links (`docs/design/s9-advanced-on-primitives.md`,
 # D-S9-1): each door crate turns on the contract it hands (`AdvancedContract`), zenoh's for the
@@ -109,7 +122,7 @@ advanced-history = ["advanced-recovery"]
 # session does unless its policy of that name is on.
 advanced-retention = ["advanced-recovery"]
 # The subscriber hosted on an engine's port (`advanced_subscriber::host`): its declarations, its
-# gets, its two periodic jobs and its teardown, over `SessionEngine` alone, so the cooperative
+# gets, its two periodic jobs and its teardown, over `SessionApi` alone, so the cooperative
 # engine and the tokio engine run the same host. The widest form (history, which implies recovery),
 # which is what a C ABI's option struct asks for; the setters it uses on the session-core types
 # are turned on here and not by the machine, so a build that wants the machine alone takes none.
@@ -131,6 +144,38 @@ engine-host = [
     "wz-session-core/query-consolidation",
     "wz-session-core/reply-source-info",
     "wz-session-core/ext-pubsub-serde-codec",
+]
+# The publisher's `@adv` entities hosted on an engine's port (`advanced_publisher::host`): the
+# cache's queryable, the token and the beacon's job, over `SessionApi` alone, so every host that
+# holds a session's engine declares them with one body. Its cache lies on the heap, and its beacon is
+# the engine's periodic job.
+publisher-host = [
+    "advanced-publisher",
+    "cache-heap",
+    "ext-pubsub-sample-miss-detection",
+    "dep:wz-capi-port",
+    # The cache's queryable answers through a closure, and the beacon's job is one.
+    "wz-capi-port/shared-sinks",
+    "wz-capi-port/queryable",
+    "wz-capi-port/liveliness",
+]
+# zenoh-ext's group membership (`group`): the publish options of a group's events, which every
+# host of a group sends them with. The tokio runtime's `ext-pubsub-group-membership` forwards here.
+group-events = ["wz-session-core/ext-pubsub-group-membership"]
+# The union a C session reads one group as, and the group a host joins over the engine's port
+# (`group::HostedGroup`): a router node's, and the cooperative engine's behind the zenoh-c ABI.
+# `std`'s, as the C program's thread waits on the union for its size.
+group-membership = [
+    "group-events",
+    "std",
+    "dep:wz-capi-port",
+    # The event subscriber's and the beacon's closures.
+    "wz-capi-port/shared-sinks",
+    # The member's own queryable, which serves its record.
+    "wz-capi-port/queryable",
+    # The unknown member's get is bounded, and takes every answer.
+    "wz-session-core/query-timeout",
+    "wz-session-core/query-consolidation",
 ]
 # A cached sample may hold a buffer of shared memory and a recovery reply sends its descriptor
 # again (`CachedSample::shared`). The tokio runtime's feature of the same name forwards here.
@@ -174,7 +219,9 @@ foldhash = { version = "0.1", default-features = false, optional = true }
 # The responder a test drives the cache's answer through (`QueryResponder`, which stages replies
 # the way a queryable's does) is the request codec's. `rx-shared-bytes` is what makes a range of a
 # lent frame a second reference to it and not a copy, which the recovered-sample test measures.
+# `advanced-cache`: a test lends a reply walked, as the cache answers one, in a build of no lock.
 wz-session-core = { path = "../wz-session-core", default-features = false, features = [
+    "advanced-cache",
     "alloc",
     "codec-request",
     "request-put-del",

@@ -22,7 +22,7 @@
 //!    seven ordered inputs) and moved the upstream half to a gate that derives
 //!    both sides from source — `replication_fingerprint_recipe_gate.py`.
 //! 2. **wz decodes zenohd's Digest.** zenohd publishes its digest on
-//!    `@-digest/<zenohd-zid>/<fp>`; wz's `spawn_digest_aligner` subscriber
+//!    `@-digest/<zenohd-zid>/<fp>`; wz's `DigestAligner` subscriber
 //!    receives + decodes it (zenoh -> wz bincode digest wire parity) and diffs.
 //! 3. **wz's ASK pull interoperates with zenohd's aligner.** On detecting it
 //!    diverges, wz queries zenohd's aligner queryable
@@ -73,34 +73,26 @@
 //! budget over zenohd's 1s digest interval. ([[feedback-no-flaky-ever]])
 
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex as StdMutex};
-use std::thread;
+use std::sync::Arc;
+use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use wz_integration_tests::common::{
     read_captured, storage_manager_plugin, wait_for_tcp_accept_alive, zenoh_pico_cli_binary,
     zenohd_binary, ChildGuard, PortReservation, ZENOHD_TCP_ACCEPT_BUDGET,
 };
+use zenoh::{Config, Session, Wait};
 
-use wz_runtime_tokio::observer::ApplicationLayerObserver;
-use wz_runtime_tokio::runtime_impl::TokioTime;
-use wz_runtime_tokio::session::TokioSession;
-use wz_runtime_tokio::session_glue::drive_session_until_terminal;
-use wz_runtime_tokio::session_open::{
-    connect_and_open_session, DialConfig, OpenedSession, DEFAULT_OPEN_TICK_MS,
-};
-use wz_runtime_tokio::storage_aligner_service::{spawn_digest_aligner, AlignerService};
-use wz_runtime_tokio::storage_replication_service::DigestPublisher;
-use wz_runtime_tokio::timestamp_source::wall_clock_ntp64;
-use wz_runtime_tokio_test_support::zenohd_interop_session_init_params;
-use wz_session_core::locator::parse_any_locator;
+use wz_node_time::timestamp_source::wall_clock_ntp64;
 use wz_session_core::sample::TimestampHint;
-use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_storage::storage_backend::MemoryStorage;
 use wz_storage::storage_replication::ReplicationConfig;
+use wz_storage::storage_service::{Lock, SharedState};
 use wz_storage::storage_state::StorageState;
+use wz_storage_host::aligner::{AlignerService, DigestAligner};
+use wz_storage_host::replication::DigestPublisher;
+use wz_storage_host::session_zid;
 
-const ITER_CAP: usize = 256;
 /// The storage key space (the replication-config fingerprint seed). MUST match
 /// the `key_expr` in the zenohd storage config below.
 const STORAGE_KEYEXPR: &str = "data/test/**";
@@ -254,7 +246,7 @@ fn spawn_seeding_zpub(key: &str, value: &str, port: u16) -> ChildGuard {
             if cap.contains("Unable to open session") || Instant::now() >= deadline {
                 break;
             }
-            thread::sleep(Duration::from_millis(50));
+            sleep(Duration::from_millis(50));
         }
         let _ = child.child_mut().kill();
         let _ = child.child_mut().wait();
@@ -263,35 +255,25 @@ fn spawn_seeding_zpub(key: &str, value: &str, port: u16) -> ChildGuard {
     panic!("pico z_pub failed to seed zenohd after {ATTEMPTS} attempts");
 }
 
-/// Dial zenohd in-process and reach Established, retrying to absorb zenohd's
-/// cold-start window between "listener up" (the TCP-accept gate) and
-/// "handshake-ready" (transport/routing tasks scheduled). The open params are
-/// the shared [`zenohd_interop_session_init_params`] (real batch_size / res 2)
-/// — a strict zenohd rejects the wz<->wz fixture shape (batch_size 0) at
-/// InitSyn.
-async fn connect_to_zenohd(port: u16) -> OpenedSession {
-    let locator = parse_any_locator(&format!("tcp/127.0.0.1:{port}")).expect("parse locator");
-    for attempt in 1..=20 {
-        let params = zenohd_interop_session_init_params();
-        let cfg = DialConfig::default();
-        match connect_and_open_session(
-            locator.clone(),
-            params,
-            &cfg,
-            TokioTime::new(),
-            Some(ITER_CAP),
-            DEFAULT_OPEN_TICK_MS,
-        )
-        .await
-        {
-            Ok(opened) => return opened,
-            Err(_) if attempt < 20 => {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-            Err(e) => panic!("wz never reached Established against zenohd: {e:?}"),
+/// Open a wz client session of the cooperative engine on zenohd, retrying to absorb
+/// zenohd's cold-start window between "listener up" (the TCP-accept gate) and
+/// "handshake-ready" (transport/routing tasks scheduled).
+fn connect_to_zenohd(port: u16) -> Session {
+    let config = format!(
+        r#"{{ mode: "client",
+              connect: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},
+              scouting: {{ multicast: {{ enabled: false }} }} }}"#
+    );
+    let mut last = None;
+    for _ in 0..20 {
+        let config = Config::from_json5(&config).expect("a configuration zenoh reads");
+        match zenoh::open(config).wait() {
+            Ok(session) => return session,
+            Err(e) => last = Some(e),
         }
+        sleep(Duration::from_millis(100));
     }
-    unreachable!("the loop returns or panics")
+    panic!("wz never opened a session on zenohd: {last:?}");
 }
 
 /// An in-process wz storage replica converges to a zenohd that holds an entry
@@ -308,9 +290,9 @@ async fn connect_to_zenohd(port: u16) -> OpenedSession {
 // wz-proves: query-reply zenohd->wz
 // wz-proves: codec-response zenohd->wz
 // wz-proves: pubsub-sample zenohd->wz
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[test]
 #[ignore = "binary-dep e2e (zenohd storage-manager replication); needs target/zenohd/{zenohd,libzenoh_plugin_storage_manager.so}; run via Layer Z / --ignored"]
-async fn wz_replica_converges_to_zenohd_storage_manager() {
+fn wz_replica_converges_to_zenohd_storage_manager() {
     // The config wz uses MUST hash to the same fingerprint as the zenohd storage
     // config (1.0s interval, etc.) — pin the cross-impl parity before any I/O.
     let config = ReplicationConfig::new(STORAGE_KEYEXPR, None, 1000, 5, 6, 30, 250);
@@ -329,73 +311,43 @@ async fn wz_replica_converges_to_zenohd_storage_manager() {
     let _seed = spawn_seeding_zpub(DATA_KEY, SEED_VALUE, port);
     drop(port_res);
 
-    // ── Dial zenohd in-process and bring the wz session up.
-    let mut opened = connect_to_zenohd(port).await;
-    let timeouts = SessionTimeouts::spec_defaults();
+    // ── Open the wz session on zenohd.
+    let session = connect_to_zenohd(port);
 
     // ── The wz REPLICA store: a separate, empty StorageState. The wz session has
     //    NO capture subscriber on the storage keyexpr, so it gains the seeded
     //    entry only by pulling it back from zenohd through the aligner.
-    let replica: Arc<StdMutex<StorageState<MemoryStorage>>> = Arc::new(StdMutex::new(
-        StorageState::new(MemoryStorage::new()).unwrap(),
-    ));
-
-    let observer = Arc::new(wz_runtime_tokio::sync::PlainMutex::new(
-        ApplicationLayerObserver::new(),
-    ));
-    let session = TokioSession::new(opened.actions.clone(), observer, Arc::new(opened.clock));
+    let replica: SharedState<MemoryStorage> =
+        Arc::new(Lock::new(StorageState::new(MemoryStorage::new()).unwrap()));
 
     // Wire the digest -> aligner handoff: wz subscribes to zenohd's digest
-    // (@-digest/*/<fp>, Remote), and on detecting divergence auto-pulls off
+    // (@-digest/*/<fp>, Remote), and on detecting divergence pulls off
     // zenohd's aligner (@zid/<zenohd-zid>/<fp>/aligner).
-    let _digest_aligner = spawn_digest_aligner(&session, replica.clone(), config.clone())
+    let _digest_aligner = DigestAligner::declare(&session, replica.clone(), config.clone())
         .expect("wz wires its digest -> aligner pull");
 
-    let session_drive = session.clone();
-    let drive = drive_session_until_terminal(
-        &mut opened.inbound,
-        &opened.actions,
-        &mut opened.engine,
-        None,
-        &opened.clock,
-        &timeouts,
-        move |event| session_drive.dispatch_iteration_event(event),
-    );
-
-    let scenario = {
-        let replica = replica.clone();
-        async move {
-            // Poll until the wz replica converges (pulled zenohd's seeded entry).
-            // The pico `z_pub` value carries an "[ N] " iteration prefix, so match
-            // the seed marker as a substring (CONTAINS, not exact equal) — wz
-            // pulled zenohd's stored bytes verbatim, prefix included. Monotonic;
-            // generous budget over zenohd's 1s digest interval.
-            for _ in 0..400 {
-                {
-                    let held = replica.lock().unwrap().get_newest(Some(DATA_KEY)).unwrap();
-                    if held
-                        .is_some_and(|s| String::from_utf8_lossy(&s.payload).contains(SEED_VALUE))
-                    {
-                        return;
-                    }
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-            panic!("wz replica did not converge (never pulled {DATA_KEY}) within ~20s");
+    // Poll until the wz replica converges (pulled zenohd's seeded entry). The pico
+    // `z_pub` value carries an "[ N] " iteration prefix, so match the seed marker as a
+    // substring (CONTAINS, not exact equal) — wz pulled zenohd's stored bytes
+    // verbatim, prefix included. Monotonic; generous budget over zenohd's 1s digest
+    // interval.
+    let converged = (0..400).any(|_| {
+        let held = replica.with(|st| st.get_newest(Some(DATA_KEY)).unwrap());
+        if held.is_some_and(|s| String::from_utf8_lossy(&s.payload).contains(SEED_VALUE)) {
+            return true;
         }
-    };
-
-    tokio::select! {
-        _ = drive => panic!("wz drive loop ended unexpectedly (zenohd link lost?)"),
-        _ = scenario => {}
-    }
+        sleep(Duration::from_millis(50));
+        false
+    });
+    assert!(
+        converged,
+        "wz replica did not converge (never pulled {DATA_KEY}) within ~20s"
+    );
 
     // ── Converged: the wz replica holds zenohd's entry, pulled over the wire via
     //    the real zenoh replication aligner protocol.
-    let guard = replica.lock().unwrap();
-    let stored = guard
-        .get_newest(Some(DATA_KEY))
-        .unwrap()
+    let stored = replica
+        .with(|st| st.get_newest(Some(DATA_KEY)).unwrap())
         .expect("wz replica converged: zenohd's entry is present");
     let got = String::from_utf8_lossy(&stored.payload);
     assert!(
@@ -448,9 +400,9 @@ async fn wz_replica_converges_to_zenohd_storage_manager() {
 // wz-proves: declare-subscriber wz->zenohd
 // wz-proves: query-get wz->zenohd
 // wz-proves: query-reply zenohd->wz
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[test]
 #[ignore = "binary-dep e2e (zenohd storage-manager replication); needs target/zenohd/{zenohd,libzenoh_plugin_storage_manager.so}; run via Layer Z / --ignored"]
-async fn wz_replica_registers_wildcard_event_from_zenohd_storage_manager() {
+fn wz_replica_registers_wildcard_event_from_zenohd_storage_manager() {
     // The config wz uses MUST hash to the same fingerprint as the zenohd storage
     // config — pin the cross-impl parity before any I/O (identical to the ASK
     // test; the two only meet on @-digest/<zid>/<fp> if their fingerprints are
@@ -473,69 +425,40 @@ async fn wz_replica_registers_wildcard_event_from_zenohd_storage_manager() {
     let _seed = spawn_seeding_zpub(WC_KEYEXPR, WC_SEED_VALUE, port);
     drop(port_res);
 
-    // ── Dial zenohd in-process and bring the wz session up.
-    let mut opened = connect_to_zenohd(port).await;
-    let timeouts = SessionTimeouts::spec_defaults();
+    // ── Open the wz session on zenohd.
+    let session = connect_to_zenohd(port);
 
     // ── The wz REPLICA store: a separate, empty StorageState with no capture
     //    subscriber, so it can only gain the wildcard update by pulling it off
     //    zenohd's aligner.
-    let replica: Arc<StdMutex<StorageState<MemoryStorage>>> = Arc::new(StdMutex::new(
-        StorageState::new(MemoryStorage::new()).unwrap(),
-    ));
+    let replica: SharedState<MemoryStorage> =
+        Arc::new(Lock::new(StorageState::new(MemoryStorage::new()).unwrap()));
 
-    let observer = Arc::new(wz_runtime_tokio::sync::PlainMutex::new(
-        ApplicationLayerObserver::new(),
-    ));
-    let session = TokioSession::new(opened.actions.clone(), observer, Arc::new(opened.clock));
-
-    let _digest_aligner = spawn_digest_aligner(&session, replica.clone(), config.clone())
+    let _digest_aligner = DigestAligner::declare(&session, replica.clone(), config.clone())
         .expect("wz wires its digest -> aligner pull");
 
-    let session_drive = session.clone();
-    let drive = drive_session_until_terminal(
-        &mut opened.inbound,
-        &opened.actions,
-        &mut opened.engine,
-        None,
-        &opened.clock,
-        &timeouts,
-        move |event| session_drive.dispatch_iteration_event(event),
-    );
-
-    let scenario = {
-        let replica = replica.clone();
-        async move {
-            // Poll until the wz replica registers the pulled wildcard EVENT: its
-            // wildcard_puts registry gains an entry. Monotonic; generous budget
-            // over zenohd's 1s digest interval.
-            for _ in 0..400 {
-                {
-                    let guard = replica.lock().unwrap();
-                    if guard.wildcard_registry_lens().0 >= 1 {
-                        return;
-                    }
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-            panic!(
-                "wz replica never registered a wildcard update (wildcard_puts stayed \
-                 empty) within ~20s"
-            );
+    // Poll until the wz replica registers the pulled wildcard EVENT: its
+    // wildcard_puts registry gains an entry. Monotonic; generous budget over
+    // zenohd's 1s digest interval.
+    let registered = (0..400).any(|_| {
+        if replica.with(|st| st.wildcard_registry_lens().0) >= 1 {
+            return true;
         }
-    };
-
-    tokio::select! {
-        _ = drive => panic!("wz drive loop ended unexpectedly (zenohd link lost?)"),
-        _ = scenario => {}
-    }
+        sleep(Duration::from_millis(50));
+        false
+    });
+    assert!(
+        registered,
+        "wz replica never registered a wildcard update (wildcard_puts stayed empty) \
+         within ~20s"
+    );
 
     // ── Converged: the wz replica registered zenohd's wildcard-update EVENT in
     //    its own wildcard_puts registry, pulled over the real zenoh replication
     //    aligner and decoded as `Action::WildcardPut` (not collapsed to a plain
     //    concrete Put). This is the align-path registration the concrete-value
     //    convergence does not exercise.
-    let (puts, deletes) = replica.lock().unwrap().wildcard_registry_lens();
+    let (puts, deletes) = replica.with(|st| st.wildcard_registry_lens());
     assert!(
         puts >= 1,
         "wz replica registered zenohd's WildcardPut event via cross-impl alignment; \
@@ -581,7 +504,7 @@ fn zget_once(key: &str, port: u16) -> String {
         if captured.contains(">> Received") || Instant::now() >= deadline {
             break;
         }
-        thread::sleep(Duration::from_millis(50));
+        sleep(Duration::from_millis(50));
     }
     let _ = child.child_mut().kill();
     let _ = child.child_mut().wait();
@@ -632,9 +555,9 @@ fn zget_once(key: &str, port: u16) -> String {
 // wz-proves: codec-response wz->zenohd
 // wz-proves: codec-request zenohd->wz
 // wz-proves: codec-declare wz->zenohd
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[test]
 #[ignore = "binary-dep e2e (zenohd storage-manager replication); needs target/zenohd/{zenohd,libzenoh_plugin_storage_manager.so}; run via Layer Z / --ignored"]
-async fn zenohd_converges_to_wz_replica() {
+fn zenohd_converges_to_wz_replica() {
     // Same replication config as the ASK test — pin the cross-impl fingerprint
     // parity before any I/O (wz and zenohd only meet on @-digest/<zid>/<fp> and
     // @zid/<zid>/<fp>/aligner if their config fingerprints are EQUAL).
@@ -653,86 +576,59 @@ async fn zenohd_converges_to_wz_replica() {
     let _zenohd = spawn_zenohd_storage_replica(port);
     drop(port_res);
 
-    // ── Dial zenohd in-process. wz's storage zid is its session zid, read from
-    //    the SAME SSOT `connect_to_zenohd` opens the session with (deterministic,
-    //    so no drift) — zenohd learns this zid (from wz's `Discovery` reply, or
-    //    its digest keyexpr) and GETs the concrete `@zid/<that-zid>/<fp>/aligner`
-    //    with `All`, which is exactly where wz declares its aligner queryable.
-    let wz_zid = zenohd_interop_session_init_params().zid;
-    let mut opened = connect_to_zenohd(port).await;
-    let timeouts = SessionTimeouts::spec_defaults();
+    // ── Open the wz session on zenohd. wz's storage zid is its session zid:
+    //    zenohd learns it (from wz's `Discovery` reply, or its digest keyexpr)
+    //    and GETs the concrete `@zid/<that-zid>/<fp>/aligner` with `All`, which
+    //    is exactly where wz declares its aligner queryable.
+    let session = connect_to_zenohd(port);
+    let wz_zid = session_zid(&session);
 
     // ── The wz SOURCE replica: a StorageState holding the entry zenohd lacks,
     //    stamped with a wall-clock NTP64 timestamp so it lands in a live era (a
     //    zenoh storage requires a timestamp).
-    let replica: Arc<StdMutex<StorageState<MemoryStorage>>> = Arc::new(StdMutex::new(
-        StorageState::new(MemoryStorage::new()).unwrap(),
-    ));
+    let replica: SharedState<MemoryStorage> =
+        Arc::new(Lock::new(StorageState::new(MemoryStorage::new()).unwrap()));
     replica
-        .lock()
-        .unwrap()
-        .process_put(
-            Some(WZ_DATA_KEY),
-            WZ_SEED_VALUE.as_bytes().to_vec(),
-            None,
-            TimestampHint::new(wall_clock_ntp64(), &wz_zid).unwrap(),
-        )
+        .with(|st| {
+            st.process_put(
+                Some(WZ_DATA_KEY),
+                WZ_SEED_VALUE.as_bytes().to_vec(),
+                None,
+                TimestampHint::new(wall_clock_ntp64(), wz_zid.as_slice()).unwrap(),
+            )
+        })
         .expect("the in-memory backend commits");
-
-    let observer = Arc::new(wz_runtime_tokio::sync::PlainMutex::new(
-        ApplicationLayerObserver::new(),
-    ));
-    let session = TokioSession::new(opened.actions.clone(), observer, Arc::new(opened.clock));
 
     // ── wz's ANSWER side: declare the aligner answer queryable
     //    (@zid/<wz-zid>/<fp>/aligner, Remote) + spawn the periodic digest
     //    publisher (@-digest/<wz-zid>/<fp>). Both reach zenohd through its
     //    routing tables; the handles are held for the whole test (RAII).
-    let _aligner = AlignerService::declare(&session, replica.clone(), config.clone(), wz_zid)
+    let _aligner = AlignerService::declare(&session, replica.clone(), config.clone())
         .expect("wz declares its aligner answer queryable");
-    let _digest_pub = DigestPublisher::spawn(&session, replica.clone(), config.clone(), wz_zid);
-
-    let session_drive = session.clone();
-    let drive = drive_session_until_terminal(
-        &mut opened.inbound,
-        &opened.actions,
-        &mut opened.engine,
-        None,
-        &opened.clock,
-        &timeouts,
-        move |event| session_drive.dispatch_iteration_event(event),
-    );
+    let _digest_pub = DigestPublisher::spawn(&session, replica.clone(), config.clone())
+        .expect("wz starts its digest publications");
 
     // ── Witness convergence: poll a foreign pico z_get against zenohd until it
-    //    returns wz's value. z_get is one-shot + blocking, so each probe runs on
-    //    a blocking thread, leaving the wz drive loop free to answer zenohd's
-    //    inbound alignment queries. Generous budget over zenohd's 1s digest
-    //    interval; converges once zenohd has pulled + stored wz's entry.
-    let scenario = async move {
-        for _ in 0..30 {
-            let captured = tokio::task::spawn_blocking(move || zget_once(WZ_DATA_KEY, port))
-                .await
-                .expect("z_get probe thread");
-            if captured.contains(WZ_SEED_VALUE) {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(250)).await;
+    //    returns wz's value. The wz session answers zenohd's alignment queries on
+    //    its own threads while the probes run. Generous budget over zenohd's 1s
+    //    digest interval; converges once zenohd has pulled + stored wz's entry.
+    let converged = (0..30).any(|_| {
+        if zget_once(WZ_DATA_KEY, port).contains(WZ_SEED_VALUE) {
+            return true;
         }
-        panic!("zenohd did not converge (foreign z_get never returned wz's value) within budget");
-    };
-
-    tokio::select! {
-        _ = drive => panic!("wz drive loop ended unexpectedly (zenohd link lost?)"),
-        _ = scenario => {}
-    }
+        sleep(Duration::from_millis(250));
+        false
+    });
+    assert!(
+        converged,
+        "zenohd did not converge (foreign z_get never returned wz's value) within budget"
+    );
 
     // ── Converged: zenohd pulled wz's entry over the real zenoh replication
     //    aligner. wz still holds its source entry (sanity — the source side is
     //    unchanged by answering an alignment query).
-    let guard = replica.lock().unwrap();
-    let stored = guard
-        .get_newest(Some(WZ_DATA_KEY))
-        .unwrap()
+    let stored = replica
+        .with(|st| st.get_newest(Some(WZ_DATA_KEY)).unwrap())
         .expect("wz still holds its source entry after answering zenohd's alignment");
     assert_eq!(
         stored.payload,

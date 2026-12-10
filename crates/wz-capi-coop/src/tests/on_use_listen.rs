@@ -11,11 +11,12 @@ use super::Engine;
 /// A session whose tables take their memory on use and that listens holds the links it takes to
 /// the faces it may hold, though no table of buffers refuses a link any more (each link's buffers
 /// are its own, of the heap): a connection that arrives when it holds as many faces as `max_faces`
-/// admits is closed unread, the buffers its accept took let go of with it. The first connection is
+/// admits is closed unread under `link-refusal` `fin`, the buffers its accept took let go of with
+/// it. The first connection is
 /// that face, from its take on, in its handshake; the handshakes admitted are two, so only the
 /// count of faces refuses the second. CONTROL: the first connection is kept, and with room for
 /// another face the second is too. The bound is the face table's count, which
-/// `Core::takes_a_face` asks before a link is given a face (`Core::faces_full`), and behind it
+/// `AddedFaces::take_face` asks before a link is given a face (`AddedFaces::faces_full`), and behind it
 /// the index of the held faces, counted at the open to the sets the plan counts
 /// (`Sets::face_places`). Turned red by a take of a face that asks neither, which gives the
 /// second connection a face and keeps it open.
@@ -39,7 +40,12 @@ fn an_on_use_listener_closes_a_link_past_its_faces_unread() {
         };
         // Past the test: a connection that never speaks is not let go of for its silence here.
         config.timeouts.accepting_inactivity_ms = 10_000;
-        let engine = super::open_with(config);
+        // Closed unread, as zenoh-pico's accept task closes one past its count.
+        let mut policy = crate::engine::resolve_policy(&config);
+        policy
+            .select_link_refusal(wz_session_core::policy::LinkRefusal::Fin)
+            .expect("policy-selection keeps every value in the test build's domain");
+        let engine = super::open_with_policy(config, policy);
         let endpoint = engine.listening().pop().expect("one port is bound");
         let port = endpoint
             .rsplit(':')

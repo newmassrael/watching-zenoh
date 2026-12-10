@@ -3,12 +3,23 @@
 
 //! `facade-forward`: a facade feature must reach every runtime that can carry it.
 //!
-//! The port of `scripts/lib/facade_forward_gate.py`, whose docstring states the hazard of
-//! cargo's `dep?/feature` forward. For each feature of `wz` that forwards to `<runtime>?/<f>`,
-//! every runtime crate that declares a feature `f` must be forwarded too, and every runtime
-//! forwarded must declare it; the feature tables come from `cargo metadata`.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as
+//! `scripts/wz-verify.sh facade_forward_gate`. It is the port of the script of the same name,
+//! whose output it gave byte for byte; that script is deleted, and the rule is this file's.
 //!
-//! Differences:
+//! # The rule
+//!
+//! `crates/wz` forwards its features to the runtime crates with cargo's optional-dependency
+//! form, `<runtime>?/<f>`, which turns on nothing when that runtime is not in the build: a
+//! forward that names one runtime leaves the feature inert on the other, while the facade still
+//! offers it and nothing says so. So for each feature of `wz` that forwards to `<runtime>?/<f>`,
+//! every runtime crate that declares a feature `f` must be forwarded too, and every runtime
+//! forwarded must declare it. The population is derived rather than listed: a runtime that
+//! cannot carry a capability does not declare its feature, and the rule does not reach it. The
+//! feature tables come from `cargo metadata`, so no second reading of the manifest format can
+//! disagree with cargo's.
+//!
+//! Differences from the script:
 //! 1. A `cargo metadata` that cannot be run, exits non-zero or prints no JSON is a refusal on
 //!    stderr, exit 1, where the script dies with a traceback (exit 1).
 //! 2. A feature table whose member is not a string reads that member as no forward.
@@ -18,7 +29,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use wz_corpus::py::J;
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: true,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
 
 const FACADE: &str = "wz";
 /// The runtime crates the facade forwards into; a name that is no workspace member is a finding.
@@ -286,8 +305,16 @@ pub struct FacadeForwardGate;
 pub const GATE: &dyn Gate = &FacadeForwardGate;
 
 impl Gate for FacadeForwardGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/facade_forward_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify facade_forward_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

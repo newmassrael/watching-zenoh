@@ -4,6 +4,10 @@
 //! `armed-oracle`: every adjudicator `run-ci.sh` arms names what a machine must already have,
 //! and `--probe` asks a machine whether it has it.
 //!
+//! The pre-push hook and `scripts/run-ci.sh` run this gate as `scripts/wz-verify.sh
+//! armed_oracle_census`, in place of its script. The script stays for the modules that import it
+//! (`runci_plan`), until they are ported.
+//!
 //! The port of `scripts/lib/armed_oracle_census.py`, whose docstring states the rule, the
 //! population and the closed set of oracle kinds. `--check` reads `scripts/run-ci.sh`,
 //! `.github/workflows/ci.yml` and the rows' test sources through the corpus. `--probe` and
@@ -18,17 +22,25 @@
 //! 2. A row's test is located among the corpus's files (`pylib::test_sources`, difference 1).
 
 use std::collections::BTreeSet;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::LazyLock;
 
 use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
-use wz_corpus::Corpus;
+use wz_corpus::{Corpus, Tracer};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::pylib::test_sources;
 use crate::text::{py_str_list, py_tuple};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &["the oracles installed on this machine or on the host a probe names"],
+};
 
 const RUN_CI: &str = "scripts/run-ci.sh";
 const TESTS: &str = "crates/wz-integration-tests/tests";
@@ -102,11 +114,6 @@ const ROWS: &[Row] = &[
             ("python-module", "ensurepip"),
             ("file", "/usr/include/google/protobuf/descriptor.proto"),
         ],
-    },
-    Row {
-        flag: "WZ_PICO_FORMS_REQUIRE",
-        test: "wz-integration-tests/tests/it/files/pico_additional_split_wire.rs",
-        oracles: &[("program", "cc")],
     },
 ];
 
@@ -183,23 +190,68 @@ fn test_path(corpus: &Corpus, test: &str) -> String {
         .unwrap_or_else(|| format!("{TESTS}/{test}"))
 }
 
-fn armings(text: &str) -> BTreeSet<String> {
-    ARMING.findall(text).into_iter().collect()
+/// The script's commands as the shell reads them: a line ending in `\` joined to the next with
+/// one space, each with the number of its first line. A comment's last `\` continues nothing.
+fn logical_lines(text: &str) -> Vec<(usize, String)> {
+    let mut out: Vec<(usize, String)> = Vec::new();
+    let mut open: Option<(usize, String)> = None;
+    for (number, line) in text.split('\n').enumerate() {
+        let (first, mut joined) = match open.take() {
+            Some((first, head)) => (first, format!("{head} {}", py::lstrip(line))),
+            None => (number + 1, line.to_string()),
+        };
+        if !py::lstrip(line).starts_with('#') && joined.ends_with('\\') {
+            joined.pop();
+            open = Some((first, py::rstrip(&joined).to_string()));
+        } else {
+            out.push((first, joined));
+        }
+    }
+    out.extend(open);
+    out
 }
 
-/// Assignments that are neither an arming nor prose about one, decided by where they sit.
+/// Whether byte `at` of a command sits inside a double-quoted string: a message, never a run.
+fn quoted(line: &str, at: usize) -> bool {
+    let mut inside = false;
+    let mut escaped = false;
+    for c in line[..at].chars() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '"' => inside = !inside,
+            _ => {}
+        }
+    }
+    inside
+}
+
+fn armings(text: &str) -> BTreeSet<String> {
+    logical_lines(text)
+        .iter()
+        .flat_map(|(_, line)| ARMING.findall(line))
+        .collect()
+}
+
+/// Assignments that are neither an arming nor prose about one, decided by where they sit in the
+/// command the shell reads: an arming prefixes `cargo`, after an `env` or across a continued
+/// line too, and prose is a comment, an `echo` or a double-quoted string.
 fn unclassifiable(text: &str) -> Vec<(usize, String, String)> {
     let mut out = Vec::new();
-    for (number, line) in text.split('\n').enumerate() {
+    for (number, line) in logical_lines(text) {
+        let line = line.as_str();
         let nested: BTreeSet<usize> = NESTED.finditer(line).iter().map(|m| m.start()).collect();
         for m in ANY_ASSIGN.finditer(line) {
             if m.g(2).starts_with("cargo") || nested.contains(&m.start()) {
                 continue;
             }
-            if py::lstrip(line).starts_with('#') || line[..m.start()].contains("echo ") {
+            if py::lstrip(line).starts_with('#')
+                || line[..m.start()].contains("echo ")
+                || quoted(line, m.start())
+            {
                 continue;
             }
-            out.push((number + 1, m.g(1).to_string(), m.g(2).to_string()));
+            out.push((number, m.g(1).to_string(), m.g(2).to_string()));
         }
     }
     out
@@ -462,16 +514,20 @@ fn check(corpus: &Corpus) -> Report {
 }
 
 /// Is this oracle present, here or on `host`? One shell command either way.
-fn run_probe(kind: &str, name: &str, host: Option<&str>) -> bool {
+/// What a probe reads outside the tree: what is installed here, or on the host it names.
+const PROBED: &str = "the oracles installed on this machine or on the host a probe names";
+
+fn run_probe(tracer: &Tracer, kind: &str, name: &str, host: Option<&str>) -> bool {
     let cmd = probe_command(kind, name);
+    let outside = tracer.outside(PROBED);
     let mut command = match host {
         Some(host) => {
-            let mut ssh = Command::new("ssh");
+            let mut ssh = outside.command("ssh");
             ssh.args(["-o", "ConnectTimeout=10", host, &cmd]);
             ssh
         }
         None => {
-            let mut bash = Command::new("bash");
+            let mut bash = outside.command("bash");
             bash.args(["-c", &cmd]);
             bash
         }
@@ -484,7 +540,7 @@ fn run_probe(kind: &str, name: &str, host: Option<&str>) -> bool {
         .is_ok_and(|status| status.success())
 }
 
-fn probe(tables: &Tables, host: Option<&str>) -> Report {
+fn probe(tracer: &Tracer, tables: &Tables, host: Option<&str>) -> Report {
     let mut report = Report::default();
     if tables.rows.is_empty() {
         report.out(
@@ -502,7 +558,7 @@ fn probe(tables: &Tables, host: Option<&str>) -> Report {
             if !seen.insert((kind, name)) {
                 continue;
             }
-            let ok = run_probe(kind, name, host);
+            let ok = run_probe(tracer, kind, name, host);
             report.out(format!(
                 "  {:8} {kind:13} {name}",
                 if ok { "present" } else { "ABSENT " }
@@ -714,7 +770,7 @@ fn selftest_failures(corpus: &Corpus, presence: bool) -> (Vec<String>, usize) {
     }
     if presence {
         for (kind, name, want) in PRESENCE {
-            let got = run_probe(kind, name, None);
+            let got = run_probe(corpus.tracer(), kind, name, None);
             if got != want {
                 failures.push(format!(
                     "the presence test for {kind} `{name}` answered {} and \
@@ -730,7 +786,7 @@ fn selftest_failures(corpus: &Corpus, presence: bool) -> (Vec<String>, usize) {
         rows: &[],
         provided: PROVIDED_BY,
     };
-    if probe(&empty, None).code == 0 {
+    if probe(corpus.tracer(), &empty, None).code == 0 {
         failures.push("an empty ROWS table reported the machine as ready".to_string());
     }
     (failures, cases.len())
@@ -771,8 +827,16 @@ const CLI: Cli = Cli::new(&[
 }]);
 
 impl Gate for ArmedOracle {
-    fn python(&self) -> &'static str {
-        "scripts/lib/armed_oracle_census.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/armed_oracle_census.py")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
@@ -791,7 +855,7 @@ impl Gate for ArmedOracle {
             return self.selftest(cx);
         }
         if args.flag("probe") {
-            probe(&REAL, host)
+            probe(cx.tracer(), &REAL, host)
         } else {
             self.check(cx)
         }
@@ -846,6 +910,12 @@ mod tests {
         selftest_failures, shlex_quote, unclassifiable, Tables, CONTROL, REAL,
     };
     use wz_corpus::Corpus;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "armed_oracle_census");
+    }
 
     /// The files the selftest reads from the tree: the row's test and a ci.yml that arms the
     /// nested flag of the control.
@@ -918,6 +988,29 @@ mod tests {
             [(1, "WZ_P_REQUIRE".to_string(), "Ewire".to_string())]
         );
         assert!(unclassifiable(nested).is_empty());
+    }
+
+    #[test]
+    fn armed_oracle_reads_a_continued_arming_and_a_quoted_message() {
+        // Red if a continued line is read alone: the arming before the `\` prefixes no `cargo`.
+        let text = concat!(
+            "    _runci_guarded_test \"label\" env WZ_X_REQUIRE=1 \\\n",
+            "        cargo test -p x\n",
+            "    _runci_leg absent -- _x_absent \\\n",
+            "        \"  FAIL: absent but WZ_Y_REQUIRE=1 \u{2014} the job\" \\\n",
+            "        \"    provisions it.\"\n",
+            "# a comment ends in \\\n",
+            "WZ_Z_REQUIRE=1 env y\n",
+        );
+        assert_eq!(
+            armings(text).into_iter().collect::<Vec<_>>(),
+            ["WZ_X_REQUIRE"]
+        );
+        // Red if a quoted message is read as code, or a comment's `\` hides the next command.
+        assert_eq!(
+            unclassifiable(text),
+            [(7, "WZ_Z_REQUIRE".to_string(), "env".to_string())]
+        );
     }
 
     #[test]

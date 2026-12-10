@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+name: Keep the run-ci logs of a failed lane
+description: >-
+  Upload the run-ci log directory: the run's whole log and, under failed/<lane>, what each
+  failing lane left (its files, and its test children's captures). A job runs this last, under
+  if failure(); scripts/lib/failed_lane_evidence_gate.py holds every lane job to it.
+inputs:
+  name:
+    description: The artifact's name, one per job and matrix leg of a run.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Upload the run-ci log directory
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ inputs.name }}
+        path: crates/target/run-ci-logs
+        retention-days: 7
+        if-no-files-found: warn
+        overwrite: true

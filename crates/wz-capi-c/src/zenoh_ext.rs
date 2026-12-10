@@ -22,7 +22,7 @@
 //!
 //! Both families are composed from `z_declare_subscriber`, `z_declare_queryable`,
 //! `z_get` and `z_query_reply` — the same public functions a C program would
-//! call — rather than from the `SharedSession` registry underneath them. This
+//! call — rather than from the engine underneath them, so they run on either. This
 //! mirrors how upstream builds them (zenoh-ext is written against the zenoh API,
 //! not against its internals) and it buys the property that matters here: the
 //! cache's queryable and the querying subscriber's subscriber cannot drift from
@@ -52,7 +52,7 @@
 //! - Each reply is filtered by the query's `_time` range, and only when the query
 //!   carries a range upstream's parser accepts AND the sample carries a
 //!   timestamp: an unreadable `_time`, or a sample with no timestamp, is not
-//!   filtered. The range is [`wz_runtime_tokio::time_range`], the one reader the
+//!   filtered. The range is [`wz_ext_pubsub::time_range`], the one reader the
 //!   advanced cache uses too.
 //!
 //! ## `QueryingSubscriber` semantics
@@ -72,10 +72,12 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
-use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::sync::Arc;
 
-use wz_runtime_tokio::time_range::{contains_ntp64, of_parameters, TimeRange};
+use std::time::SystemTime;
+use wz_host_sync::Mutex;
+
+use wz_ext_pubsub::time_range::{contains_ntp64, of_parameters, TimeRange};
 
 use crate::fetching::Fetching;
 
@@ -87,7 +89,6 @@ use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::{keyexpr_str, DeclaredKeyexpr};
 use crate::publisher::{zc_locality_default, zc_locality_t};
 use crate::result::{ZResult, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_OK};
-use crate::session::{not_a_registry, session_state};
 
 /// `ze_owned_publication_cache_t` / `ze_loaned_publication_cache_t`
 /// (`zenoh_opaque.h:960-962,989-991`). Unmoved by either feature axis: the type
@@ -267,7 +268,7 @@ impl CacheCore {
             Some(suffix) => format!("{}/{}", sample.keyexpr, suffix),
             None => sample.keyexpr.clone(),
         };
-        let mut rings = self.rings.lock().expect("publication cache ring poisoned");
+        let mut rings = self.rings.lock();
         if let Some(queue) = rings.get_mut(&key) {
             if queue.len() >= self.history {
                 queue.pop_front();
@@ -444,7 +445,7 @@ unsafe extern "C" fn cache_on_query(query: *mut z_loaned_query_t, context: *mut 
     let query_ke = query_ke.to_owned();
     // SAFETY: `query` is the loaned query this callback was handed.
     let time_range = unsafe { query_time_range(query) };
-    let rings = core.rings.lock().expect("publication cache ring poisoned");
+    let rings = core.rings.lock();
     // Upstream branches on the LITERAL presence of `*`, not on "is this a
     // pattern" — reproduced rather than improved, because a difference from
     // upstream here is exactly the defect this family exists to avoid.
@@ -453,7 +454,7 @@ unsafe extern "C" fn cache_on_query(query: *mut z_loaned_query_t, context: *mut 
         let matches = if exact {
             key == &query_ke
         } else {
-            wz_runtime_tokio::keyexpr_match::keyexpr_intersects(&query_ke, key)
+            wz_session_core::keyexpr_match::keyexpr_intersects(&query_ke, key)
         };
         if !matches {
             continue;
@@ -565,6 +566,35 @@ unsafe fn reply_cached(query: *const z_loaned_query_t, sample: &CachedSample) {
     unsafe { crate::query::z_query_reply(query, ke, &mut moved_payload, &mut opts) };
 }
 
+/// Whether the session `session` stamps what it publishes, which a publication cache needs: it
+/// answers a query's `_time` range by the stamps its samples carry. `Err` with the code the call
+/// answers where there is no session to ask: `Z_ENULL` for a handle that is not there, and on the
+/// tokio engine `Z_EUNAVAILABLE` for a session that is a node.
+///
+/// # Safety
+/// `session` must be null or a live loaned session.
+#[cfg(feature = "engine-tokio")]
+unsafe fn session_stamps(session: *const z_loaned_session_t) -> Result<bool, ZResult> {
+    // SAFETY: the caller's contract.
+    match unsafe { crate::session::session_state(session) } {
+        Some(state) => Ok(state.shared.local_session().node_hlc().is_stamping()),
+        // SAFETY: the caller's contract.
+        None => Err(unsafe { crate::session::not_a_registry(session) }),
+    }
+}
+
+/// Whether the session `session` stamps what it publishes: the node clock the engine's place
+/// holds, which stamps the session's own publications, as the advanced publisher reads it.
+///
+/// # Safety
+/// `session` must be null or a live loaned session.
+#[cfg(feature = "os-host")]
+unsafe fn session_stamps(session: *const z_loaned_session_t) -> Result<bool, ZResult> {
+    // SAFETY: the caller's contract.
+    let held = unsafe { crate::session::session_handle(session) }.ok_or(Z_ENULL)?;
+    Ok(held.engine().node_clock().view().is_stamping())
+}
+
 /// Declare a publication cache (zenoh-c `ze_declare_publication_cache`,
 /// `zenoh_commons.h:6101-6105`).
 ///
@@ -600,7 +630,7 @@ pub unsafe extern "C" fn ze_declare_publication_cache(
             Some(s) => format!("{ke}/{s}"),
             None => ke.clone(),
         };
-        if wz_runtime_tokio::keyexpr_canon::check_outbound_keyexpr_pico_safe(&queryable_ke).is_err()
+        if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&queryable_ke).is_err()
         {
             return Z_EINVAL;
         }
@@ -612,12 +642,10 @@ pub unsafe extern "C" fn ze_declare_publication_cache(
         // `if conf.session.hlc().is_none() {`). Refused here, before anything is
         // declared, so the caller is left holding the gravestone written above.
         // SAFETY: the caller's contract.
-        let Some(state) = (unsafe { session_state(session) }) else {
-            // SAFETY: the caller's contract.
-            return unsafe { not_a_registry(session) };
-        };
-        if !state.shared.local_session().node_hlc().is_stamping() {
-            return Z_EGENERIC;
+        match unsafe { session_stamps(session) } {
+            Ok(true) => {}
+            Ok(false) => return Z_EGENERIC,
+            Err(code) => return code,
         }
 
         let core = Arc::new(CacheCore {

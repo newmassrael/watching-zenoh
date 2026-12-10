@@ -115,7 +115,7 @@ fn hearing<E, T>(
     read: fn(&SampleRef<'_>) -> T,
 ) -> Arc<std::sync::Mutex<Vec<T>>>
 where
-    E: SessionDrive + wz_capi_port::SessionEngine,
+    E: SessionDrive + wz_capi_port::SessionApi<Callbacks = wz_capi_port::PortCallbacks>,
     T: Send + 'static,
 {
     use wz_capi_port::{SubscriberSink, WireKey};
@@ -129,12 +129,12 @@ where
                 pattern,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         into.lock().unwrap().push(read(sample));
                     }),
-                },
+                ),
             )
             .expect("the session declares the subscriber");
     });
@@ -151,7 +151,7 @@ fn payload(sample: &SampleRef<'_>) -> Vec<u8> {
 #[cfg(any(feature = "listen", all(feature = "group", feature = "app-transport")))]
 fn put<E>(session: &OwnThread<E>, keyexpr: &'static str, payload: &'static [u8])
 where
-    E: SessionDrive + wz_capi_port::SessionEngine,
+    E: SessionDrive + wz_capi_port::SessionApi,
 {
     use wz_capi_port::WireKey;
     use wz_session_core::locality::Locality;
@@ -269,13 +269,20 @@ mod listen {
     }
 
     /// Whether the other end has closed `stream` within `within`: a read that returns end of
-    /// stream. A stream still open is a read that times out.
+    /// stream, past what the other end wrote before it. A stream still open is a read that times
+    /// out.
     fn closed_by_peer(stream: &mut TcpStream, within: Duration) -> bool {
         stream
             .set_read_timeout(Some(within))
             .expect("a read timeout");
-        let mut byte = [0u8; 1];
-        matches!(stream.read(&mut byte), Ok(0))
+        let mut buf = [0u8; 64];
+        loop {
+            match stream.read(&mut buf) {
+                Ok(0) => return true,
+                Ok(_) => {}
+                Err(_) => return false,
+            }
+        }
     }
 
     /// A listener of one thread takes two clients of one thread, hears what each puts, and holds
@@ -325,7 +332,7 @@ mod listen {
     /// each face is sent a leg of its own, the listener's dial role, which holds no link, at rest.
     /// CONTROL: the walk of a publish reaches both faces before the put is made. Turned red by a
     /// put of the shared place that holds the dial role's place alone (the dial role's
-    /// `CoopEngine::on_faces`, which answers `Ok(0)` where that place holds no link) or reaches
+    /// `Session::on_faces`, which answers `Ok(0)` where that place holds no link) or reaches
     /// its faces through a held wire (`FaceTx::held_wire` answering `Some`): neither client hears
     /// it. The count of legs is turned red by a shared place that hands each face a leg.
     #[test]
@@ -355,6 +362,40 @@ mod listen {
                     .any(|got| got == b"to-every-face")
             })
         });
+    }
+
+    /// An operation of a listener of one thread holds no face's send place across its sends,
+    /// whether the faces share the session's lock as their one place or each keeps its own
+    /// (`face-send-places`): inside it, each face of the two clients it took is reached by a try
+    /// of that face's own place, which finds the place free. CONTROL: the listener holds both
+    /// faces. Turned red by an operation that takes the faces' places before the session's lock
+    /// (`Session::live_on_link` holding every face), which a send then reaches through a held
+    /// wire and a try finds held. Twin of
+    /// `listen::an_operation_holds_no_face_place_and_tries_each_as_it_sends`.
+    #[test]
+    fn an_operation_of_a_listener_of_one_thread_holds_no_face_place() {
+        let (listener, endpoint) = listening(0xa1, |_| {});
+        let _first = client(&endpoint, 0xc1);
+        let _second = client(&endpoint, 0xc2);
+        eventually("the listener to hold both faces", || {
+            faces_up(&listener) == 2
+        });
+        let (reached, held) = listener.call(|engine| {
+            (
+                engine.faces_reached_by_an_operation(),
+                engine.places_held_by_an_operation(),
+            )
+        });
+        assert_eq!(
+            reached,
+            (0, 2),
+            "each face is reached by a try of its own place, through no held wire"
+        );
+        assert_eq!(
+            held,
+            (0, 2),
+            "each face whose place holds a link is free inside the operation"
+        );
     }
 
     /// A node of one thread dialled twice by one peer of one thread holds the first link and
@@ -433,13 +474,14 @@ mod listen {
     }
 
     /// A connection that arrives when a listener of one thread holds as many faces as it may is
-    /// closed unread, and the face it holds stands: the face table gives the link no row. CONTROL:
-    /// with room for another face the connection is kept, its handshake under way. Twin of
+    /// closed, told why first under the session's `link-refusal` policy, and the face it holds
+    /// stands: the face table gives the link no row. CONTROL: with room for another face the
+    /// connection is kept, its handshake under way. Twin of
     /// `listen::a_connection_past_max_faces_is_closed_unread`. Turned red by a take of a face
-    /// past `max_faces` (`Core::takes_a_face`), or an accept that makes a link's session where
-    /// the table gave no row (`CoopEngine::accept_links`).
+    /// past `max_faces` (`AddedFaces::take_face`), or an accept that makes a link's session where
+    /// the table gave no row (`Session::accept_links`).
     #[test]
-    fn a_connection_past_max_faces_is_closed_unread_by_a_listener_of_one_thread() {
+    fn a_connection_past_max_faces_is_closed_by_a_listener_of_one_thread() {
         let (full, endpoint) = listening(0xa1, |config| config.max_faces = 1);
         let held = client(&endpoint, 0xc1);
         eventually("the one face to be up", || faces_up(&full) == 1);
@@ -467,7 +509,7 @@ mod listen {
     /// bound the connection is kept. Twin of
     /// `listen::a_connection_that_never_speaks_is_let_go_when_the_bound_passes`. Turned red by a
     /// going the read's look at the life does not carry out (`Effects::removes` in
-    /// `CoopEngine::drive_link`): the row stays taken and the client after it is closed unread.
+    /// `Session::look`): the row stays taken and the client after it is closed unread.
     #[test]
     fn a_connection_that_never_speaks_to_a_listener_of_one_thread_is_let_go_at_the_bound() {
         let (listener, endpoint) = listening(0xa1, |config| {
@@ -492,7 +534,7 @@ mod listen {
     /// A listener of one thread with room for one face takes a second client in the place of the
     /// first once it went, and hears it: the row the first face's going let go of is made anew for
     /// the next link. CONTROL: the first client is heard. Turned red by a going that keeps the
-    /// face's record (`Core::remove_face` in `CoopEngine::drive_link`), or a row whose place a
+    /// face's record (`FaceLinks::remove_face` in `Session::look`), or a row whose place a
     /// link taken after it finds still holding the last one's (`DirectFace::clear`).
     #[test]
     fn a_listener_of_one_thread_takes_a_client_in_the_place_of_one_that_went() {
@@ -526,9 +568,8 @@ mod shared_key_ids {
     use std::sync::Arc;
 
     use crate::tests::host_links;
-    use wz_capi_port::{SessionEngine, WireKey};
-    use wz_runtime_posix::stream::PosixTcpDial;
-    use wz_runtime_posix::{PosixClock, PosixEntropy};
+    use wz_capi_port::{SessionApi, WireKey};
+    use wz_runtime_posix::host;
     use wz_session_core::locality::Locality;
     use wz_session_core::policy::{KeyWireForm, SessionPolicy};
     use wz_session_core::publish_options::PublishOptions;
@@ -551,9 +592,9 @@ mod shared_key_ids {
             .select_key_wire_form(KeyWireForm::Shared)
             .expect("a host build allows every value of the key-wire form");
         Engine::open_with_key_ids(
-            host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
-            PosixClock,
-            PosixEntropy,
+            host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+            host::Clock,
+            host::Entropy,
             config,
             policy,
             OpenKeyIds::shared(ids),
@@ -623,7 +664,7 @@ mod group {
     use std::sync::Arc;
 
     use wz_capi_port::group::GroupDeclarations;
-    use wz_capi_port::{PeerLists, SessionEngine, WireKey};
+    use wz_capi_port::{PeerLists, SessionApi, WireKey};
     use wz_session_core::locality::Locality;
     use wz_session_core::publish_options::PublishOptions;
 
@@ -702,7 +743,7 @@ mod group {
     /// A put of a member of one thread reaches the group once, written under the take that decides
     /// it where each face's leg is sent apart, and by the one leg where the faces share one send
     /// place: one datagram of the member's carries it. Turned red by a put written on no group's
-    /// row (`CoopEngine::put_on_faces` without its groups), or on the group by two paths.
+    /// row (`Session::put_on_faces` without its groups), or on the group by two paths.
     #[test]
     fn a_put_of_a_member_of_one_thread_reaches_the_group_once() {
         let network = Arc::new(Network::default());
@@ -733,7 +774,7 @@ mod group {
     /// sent apart. Counted inside one call on the member's thread, which no read steps meanwhile.
     /// The first put, the CONTROL, takes the group's first JOIN out ahead of it. Turned red by a put
     /// that takes the session again after its decision, by a group's leg written beside a face's
-    /// (`CoopEngine::put_on_faces`, `CoopEngine::fan_out_leg`), or by a face's place tried on a
+    /// (`Session::put_on_faces`, `Session::fan_out_leg`), or by a face's place tried on a
     /// session that holds no link. Twin of `group::a_put_on_a_group_session_is_one_write`.
     #[test]
     fn a_put_of_a_member_of_one_thread_is_one_write() {
@@ -799,7 +840,7 @@ mod group {
                     "demo/group/plain",
                     &WireKey::literal(),
                     None,
-                    false,
+                    Locality::Remote,
                     None,
                 )
                 .expect("a session with ids left declares")
@@ -832,7 +873,7 @@ mod group {
     /// A member of one thread that joins a group after another declared a keyexpr on it asks the
     /// group for its members' keyexprs as it comes up, from its own reads, and so takes a put named
     /// by that declaration, which it never heard declared. Turned red by a read that leaves a
-    /// join's ask owed (`Core::ask_group_for_keyexprs` in `CoopEngine::group_look`). Twin of
+    /// join's ask owed (`Groups::ask_group` in `Session::group_look`). Twin of
     /// `group::mapped::a_put_by_a_declared_keyexpr_reaches_a_member_that_asked_for_it`.
     #[test]
     fn a_member_of_one_thread_that_joins_late_asks_the_group_for_its_keyexprs() {
@@ -882,7 +923,7 @@ mod group {
     /// period later, its new session built in the place of the read slot its first join was
     /// given: the members learn each other again and a put crosses the group joined again, and
     /// the member made one place for the group's session in all. Turned red by a join again that
-    /// gives the group's session a place of its own (`LinkRx::seat_group`). Twin of
+    /// gives the group's session a place of its own (`GroupFaces::join_group`). Twin of
     /// `group::a_member_whose_group_link_is_lost_joins_the_group_again`.
     #[test]
     fn a_member_of_one_thread_whose_group_link_is_lost_joins_again_in_the_same_place() {
@@ -1005,7 +1046,7 @@ mod group {
     /// refused join leaves the stack holding no link of it, so the same member opens again over
     /// the same stack and joins. The CONTROL is that open. Turned red by an open that answers
     /// with the session up and no group, or by a refused join that leaves its link with the stack
-    /// (`Core::join_groups`).
+    /// (`Groups::join_groups`).
     #[cfg(not(feature = "multicast-beside-unicast"))]
     #[test]
     fn a_refused_join_leaves_no_carrier() {

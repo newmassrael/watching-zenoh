@@ -71,6 +71,7 @@ use alloc::vec::Vec;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use core::alloc::Layout;
 use critical_section::{CriticalSection, Mutex};
+use wz_runtime_core::error::SpawnRefusal;
 use wz_runtime_core::RuntimeError;
 
 use crate::atomic::{AtomicBool, Ordering};
@@ -750,19 +751,6 @@ impl TakesMemory for Growing {
         };
         fitted(cell, need, align)
     }
-}
-
-/// Why a spawn was refused.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum SpawnRefusal {
-    /// Every cell is taken.
-    NoTaskCell,
-    /// The future and its output do not fit a cell, or ask for more alignment than
-    /// a cell has.
-    TooLarge,
-    /// The heap refused the bytes a cell that takes them at the spawn (a grown table's, or one
-    /// an open adds) was to be given: a full heap, not a task past what a cell can hold.
-    HeapRefused,
 }
 
 /// How a pass left a cell it took (`Polling`).

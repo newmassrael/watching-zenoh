@@ -782,6 +782,20 @@ int wz_tls_session_peer_zid(const struct wz_tls_session *s, uint8_t zid[WZ_TLS_Z
 	return zid_of(&peer->pk, zid);
 }
 
+int wz_tls_session_peer_end(const struct wz_tls_session *s, const unsigned char **der, size_t *len)
+{
+	/* The session keeps the certificate itself (MBEDTLS_SSL_KEEP_PEER_CERTIFICATE), its DER
+	 * as the peer sent it in `raw`. */
+	const mbedtls_x509_crt *peer = mbedtls_ssl_get_peer_cert(&s->ssl);
+
+	if (peer == NULL || peer->raw.p == NULL) {
+		return WZ_TLS_E_NO_PEER_CERT;
+	}
+	*der = peer->raw.p;
+	*len = peer->raw.len;
+	return 0;
+}
+
 const char *wz_tls_session_suite(const struct wz_tls_session *s)
 {
 	if (!mbedtls_ssl_is_handshake_over((mbedtls_ssl_context *)&s->ssl)) {
@@ -958,3 +972,156 @@ int wz_tls_identity_es256_sign(const struct wz_tls_identity *id, const uint8_t *
 	}
 	return written == 64 ? 0 : PSA_ERROR_GENERIC_ERROR;
 }
+
+#if defined(WZ_TLS_QUIC)
+/* QUIC's packet protection (`wz_tls.h`). Its secrets are bytes the caller holds, as the TLS 1.3
+ * key schedule's are (`ssl_tls13_keys.c`), so HKDF takes them as input bytes and imports nothing;
+ * the keys are imported once and held, since a connection uses each for every packet. */
+
+/* The tag of TLS_AES_128_GCM_SHA256, which every payload ends with. */
+#define QUIC_TAG_LEN 16
+
+/* A key the caller names by its id; ids are what a volatile key is imported under, with no owner. */
+static mbedtls_svc_key_id_t quic_key(uint32_t id)
+{
+	return mbedtls_svc_key_id_make(0, id);
+}
+
+/* Runs one HKDF step whose two inputs are bytes; the derivation is aborted whatever happened. */
+static int quic_hkdf(psa_algorithm_t alg, psa_key_derivation_step_t first_step, const uint8_t *first,
+		     size_t first_len, psa_key_derivation_step_t second_step, const uint8_t *second,
+		     size_t second_len, uint8_t *out, size_t out_len)
+{
+	if (!started) {
+		return WZ_TLS_E_STATE;
+	}
+	psa_key_derivation_operation_t operation = PSA_KEY_DERIVATION_OPERATION_INIT;
+	psa_status_t st = psa_key_derivation_setup(&operation, alg);
+	if (st == PSA_SUCCESS) {
+		st = psa_key_derivation_input_bytes(&operation, first_step, first, first_len);
+	}
+	if (st == PSA_SUCCESS) {
+		st = psa_key_derivation_input_bytes(&operation, second_step, second, second_len);
+	}
+	if (st == PSA_SUCCESS) {
+		st = psa_key_derivation_output_bytes(&operation, out, out_len);
+	}
+	psa_status_t aborted = psa_key_derivation_abort(&operation);
+	if (st == PSA_SUCCESS) {
+		st = aborted;
+	}
+	return st == PSA_SUCCESS ? 0 : (int)st;
+}
+
+int wz_tls_quic_extract(const uint8_t *salt, size_t salt_len, const uint8_t *input,
+			size_t input_len, uint8_t secret[32])
+{
+	return quic_hkdf(PSA_ALG_HKDF_EXTRACT(PSA_ALG_SHA_256), PSA_KEY_DERIVATION_INPUT_SALT, salt,
+			 salt_len, PSA_KEY_DERIVATION_INPUT_SECRET, input, input_len, secret, 32);
+}
+
+int wz_tls_quic_expand(const uint8_t secret[32], const uint8_t *info, size_t info_len, uint8_t *out,
+		       size_t out_len)
+{
+	return quic_hkdf(PSA_ALG_HKDF_EXPAND(PSA_ALG_SHA_256), PSA_KEY_DERIVATION_INPUT_SECRET, secret,
+			 32, PSA_KEY_DERIVATION_INPUT_INFO, info, info_len, out, out_len);
+}
+
+/* Imports a 16-byte AES key whose policy is `alg` and `usage` alone. */
+static int quic_import(const uint8_t key[16], psa_algorithm_t alg, psa_key_usage_t usage,
+		       uint32_t *id)
+{
+	if (!started) {
+		return WZ_TLS_E_STATE;
+	}
+	psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
+	psa_set_key_type(&attributes, PSA_KEY_TYPE_AES);
+	psa_set_key_bits(&attributes, 128);
+	psa_set_key_usage_flags(&attributes, usage);
+	psa_set_key_algorithm(&attributes, alg);
+	mbedtls_svc_key_id_t imported = MBEDTLS_SVC_KEY_ID_INIT;
+	psa_status_t st = psa_import_key(&attributes, key, 16, &imported);
+	psa_reset_key_attributes(&attributes);
+	if (st != PSA_SUCCESS) {
+		return (int)st;
+	}
+	*id = MBEDTLS_SVC_KEY_ID_GET_KEY_ID(imported);
+	return 0;
+}
+
+int wz_tls_quic_packet_key(const uint8_t key[16], uint32_t *id)
+{
+	return quic_import(key, PSA_ALG_GCM, PSA_KEY_USAGE_ENCRYPT | PSA_KEY_USAGE_DECRYPT, id);
+}
+
+int wz_tls_quic_header_key(const uint8_t key[16], uint32_t *id)
+{
+	return quic_import(key, PSA_ALG_ECB_NO_PADDING, PSA_KEY_USAGE_ENCRYPT, id);
+}
+
+void wz_tls_quic_key_destroy(uint32_t id)
+{
+	if (started) {
+		(void)psa_destroy_key(quic_key(id));
+	}
+}
+
+/* In place, as Mbed TLS seals and opens its own records (`ssl_msg.c`): PSA reads each input
+ * byte before it writes the output byte at the same place. */
+int wz_tls_quic_seal(uint32_t id, const uint8_t nonce[12], const uint8_t *header, size_t header_len,
+		     uint8_t *payload, size_t payload_len)
+{
+	if (!started) {
+		return WZ_TLS_E_STATE;
+	}
+	if (payload_len < QUIC_TAG_LEN) {
+		return PSA_ERROR_INVALID_ARGUMENT;
+	}
+	size_t written = 0;
+	psa_status_t st = psa_aead_encrypt(quic_key(id), PSA_ALG_GCM, nonce, 12, header, header_len,
+					   payload, payload_len - QUIC_TAG_LEN, payload, payload_len,
+					   &written);
+	if (st != PSA_SUCCESS) {
+		return (int)st;
+	}
+	return written == payload_len ? 0 : PSA_ERROR_GENERIC_ERROR;
+}
+
+int wz_tls_quic_open(uint32_t id, const uint8_t nonce[12], const uint8_t *header, size_t header_len,
+		     uint8_t *payload, size_t payload_len)
+{
+	if (!started) {
+		return WZ_TLS_E_STATE;
+	}
+	if (payload_len < QUIC_TAG_LEN) {
+		return PSA_ERROR_INVALID_ARGUMENT;
+	}
+	size_t written = 0;
+	psa_status_t st = psa_aead_decrypt(quic_key(id), PSA_ALG_GCM, nonce, 12, header, header_len,
+					   payload, payload_len, payload, payload_len - QUIC_TAG_LEN,
+					   &written);
+	if (st == PSA_SUCCESS) {
+		return 1;
+	}
+	if (st == PSA_ERROR_INVALID_SIGNATURE) {
+		return 0;
+	}
+	return (int)st;
+}
+
+int wz_tls_quic_header_mask(uint32_t id, const uint8_t sample[16], uint8_t mask[5])
+{
+	if (!started) {
+		return WZ_TLS_E_STATE;
+	}
+	uint8_t block[16];
+	size_t written = 0;
+	psa_status_t st = psa_cipher_encrypt(quic_key(id), PSA_ALG_ECB_NO_PADDING, sample, 16, block,
+					     sizeof(block), &written);
+	if (st != PSA_SUCCESS) {
+		return (int)st;
+	}
+	memcpy(mask, block, 5);
+	return 0;
+}
+#endif

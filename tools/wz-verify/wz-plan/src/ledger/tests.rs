@@ -256,7 +256,7 @@ fn ledger_plans_reuse_a_pass_and_never_a_failure() {
     // base does not would refuse the plan.
     assert_eq!(
         lanes.compared,
-        [base.clone()],
+        std::slice::from_ref(&base),
         "the base's lane set is read as a compared tree, the tip's as the judged one"
     );
 
@@ -579,6 +579,89 @@ fn ledger_plans_reuse_a_pass_and_never_a_failure() {
         ),
         other => panic!("a tree the lane module cannot read is a LedgerError: {other:?}"),
     }
+}
+
+#[test]
+fn ledger_a_lane_whose_legs_no_record_holds_runs() {
+    let tmp = TempDir::new("wz-plan-ledger-").expect("a temporary directory");
+    let root = tmp.path.clone();
+    let repo = Repo {
+        _tmp: tmp,
+        root: root.clone(),
+        scratch: TempDir::new("wz-plan-scratch-").expect("scratch"),
+        seq: Cell::new(0),
+    };
+    let mut lanes = FakeDigest {
+        root: root.clone(),
+        spec: vec![("A", "D", "a.txt"), ("B", "E", "b.txt")],
+        reads: vec![],
+        tiers: vec![],
+        opaque: vec![],
+        compared: vec![],
+    };
+    git(&root, &["init", "-q", "-b", "main"], true).expect("init");
+    repo.put("a.txt", "0\n");
+    repo.put("b.txt", "0\n");
+    let base = repo.commit("base");
+
+    // Red when a lane whose legs no record holds is read as verified by its base or a pass, a
+    // label with an expansion or a row of another layer is taken for a record of it.
+    repo.put(
+        RUNCI,
+        "layer_b() {\n    _runci_leg one -- _runci_guarded_test 'B one' cargo test -p x\n    _runci_guarded_test \"B $part\" cargo test -p y\n    _b_more\n}\n_b_more() {\n    if true; then _runci_guarded_test B2 cargo test -p z; fi\n}\nrun_layer B layer_b || overall=1\n",
+    );
+    repo.put(&format!("{TEST_SETS}/B.txt"), "\"B2 :: z|lib|t\" = \"\"\n");
+    repo.put(
+        &format!("{TEST_SETS}/C1.txt"),
+        "\"B one :: x|lib|t\" = \"\"\n",
+    );
+    let bare = repo.commit("B's legs, one of them recorded");
+    let missing = unrecorded_at(&root, &bare).expect("the records");
+    assert_eq!(
+        missing.into_iter().collect::<Vec<_>>(),
+        [("B".to_string(), vec!["B one".to_string()])],
+        "a label with an expansion is left out, and another layer's row is not this one's"
+    );
+    let plan = make_plan(&root, &mut lanes, "changed", &base, &bare, None).expect("a plan");
+    let row = plan.rows.iter().find(|r| r.id == "B").expect("B");
+    assert_eq!(
+        (state(&plan, "A"), row.state, row.unrecorded.clone()),
+        (Some("unchanged"), "run", vec!["B one".to_string()]),
+        "a lane with a leg no record holds runs, though its base admitted its inputs"
+    );
+    assert!(
+        describe(row).contains("no test record of its leg(s) B one"),
+        "the plan says which leg no record holds: {}",
+        describe(row)
+    );
+
+    // Red when a pass at the lane's digest stands for a record no run wrote.
+    repo.judge(&mut lanes, "changed", &bare, &[("B", J::Int(0))], None);
+    let plan = make_plan(&root, &mut lanes, "changed", &base, &bare, None).expect("a plan");
+    assert_eq!(
+        state(&plan, "B"),
+        Some("run"),
+        "a pass is not a record of the legs"
+    );
+
+    // Red when a lane whose every label a record or a pending file holds is still run for it.
+    repo.put(
+        &format!("{TEST_SETS}/pending/B.0123456789ab.txt"),
+        "\"B one :: x|lib|t\" = \"\"\n",
+    );
+    let filed = repo.commit("B's other leg pended");
+    assert!(
+        unrecorded_at(&root, &filed)
+            .expect("the records")
+            .is_empty(),
+        "a pending file holds a label as the record does"
+    );
+    let plan = make_plan(&root, &mut lanes, "changed", &base, &filed, None).expect("a plan");
+    assert_eq!(
+        state(&plan, "B"),
+        Some("unchanged"),
+        "a lane whose legs are all recorded is planned by its digest"
+    );
 }
 
 #[test]
@@ -934,5 +1017,97 @@ fn ledger_a_receipt_names_the_log_the_run_kept() {
         (rec.get("log_sha256").cloned(), rec.get("log_ref").cloned()),
         (Some(J::s(digest)), Some(J::s(reference))),
         "the receipt names the kept log"
+    );
+}
+
+#[test]
+fn ledger_only_red_follows_what_this_line_judged_at_other_inputs() {
+    let tmp = TempDir::new("wz-plan-ledger-").expect("a temporary directory");
+    let root = tmp.path.clone();
+    let repo = Repo {
+        _tmp: tmp,
+        root: root.clone(),
+        scratch: TempDir::new("wz-plan-scratch-").expect("scratch"),
+        seq: Cell::new(0),
+    };
+    let mut lanes = FakeDigest {
+        root: root.clone(),
+        spec: vec![
+            ("R", "D", "r.txt"),
+            ("N", "D", "n.txt"),
+            ("S", "D", "s.txt"),
+            ("P", "D", "p.txt"),
+        ],
+        reads: vec![],
+        tiers: vec![],
+        opaque: vec![],
+        compared: vec![],
+    };
+    git(&root, &["init", "-q", "-b", "main"], true).expect("init");
+    for name in ["r.txt", "n.txt", "s.txt", "p.txt"] {
+        repo.put(name, "0\n");
+    }
+    let base = repo.commit("base");
+    repo.put("r.txt", "1\n");
+    repo.commit("r");
+    repo.put("p.txt", "1\n");
+    let judged = repo.commit("p");
+    repo.judge(
+        &mut lanes,
+        "changed",
+        &judged,
+        &[("R", J::Int(1)), ("P", J::Int(0))],
+        None,
+    );
+    repo.sh(&["checkout", "-q", "-b", "side", &base]);
+    repo.put("s.txt", "1\n");
+    let side = repo.commit("s");
+    repo.judge(&mut lanes, "changed", &side, &[("S", J::Int(1))], None);
+    repo.sh(&["checkout", "-q", "main"]);
+    repo.sh(&["merge", "-q", "--no-ff", "--no-edit", "side"]);
+    repo.put("r.txt", "2\n");
+    repo.commit("r repaired");
+    repo.put("p.txt", "2\n");
+    let repaired = repo.commit("p moved");
+    let plan = make_plan(&root, &mut lanes, "only-red", &base, &repaired, None).expect("a plan");
+    // Red when --only-red reads the current digest alone: the repair moved R's digest, R would
+    // drop out, and the plan would say every red lane passes with R never judged again. Red too
+    // when a lane the line passed and a later commit moved is left out, when a lane never judged
+    // on the line is called red, or when a merged side's fail is not on the line.
+    assert_eq!(
+        states(&plan),
+        pairs(&[("P", "run"), ("R", "run"), ("S", "run")]),
+        "--only-red runs the failed lanes and the lanes this line judged whose digest moved"
+    );
+    let said = describe(plan.rows.iter().find(|r| r.id == "R").expect("R"));
+    // Red when the row does not say what the line last said of the lane.
+    assert!(
+        said.contains(&format!("judged it fail on {}", &judged[..12])),
+        "{said}"
+    );
+    repo.judge(
+        &mut lanes,
+        "changed",
+        &repaired,
+        &[("R", J::Int(0)), ("P", J::Int(0))],
+        None,
+    );
+    let plan = make_plan(&root, &mut lanes, "only-red", &base, &repaired, None).expect("a plan");
+    assert_eq!(
+        states(&plan),
+        pairs(&[("S", "run")]),
+        "a pass at the new digest clears it; a fail at unmoved inputs stands"
+    );
+    repo.sh(&["checkout", "-q", "-b", "other", &base]);
+    repo.put("n.txt", "1\n");
+    let other = repo.commit("n");
+    repo.judge(&mut lanes, "changed", &other, &[("N", J::Int(1))], None);
+    repo.sh(&["checkout", "-q", "main"]);
+    let plan = make_plan(&root, &mut lanes, "only-red", &base, &repaired, None).expect("a plan");
+    // Red when a fail on a branch the head does not contain is read as this line's.
+    assert_eq!(
+        state(&plan, "N"),
+        None,
+        "a fail on another line is not this line's"
     );
 }

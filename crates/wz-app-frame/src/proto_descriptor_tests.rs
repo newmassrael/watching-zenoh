@@ -803,3 +803,128 @@ fn a_payload_is_written_and_read_by_the_compiled_schema() {
         "an integer into a string field is refused"
     );
 }
+
+/// The words each refusal of a descriptor set, of a message's name and of a decoding is said in,
+/// whole. Turned red by a word or a number of one changed.
+#[test]
+fn the_refusals_are_said_in_these_words() {
+    let mut editions = Vec::new();
+    len_field(&mut editions, 12, b"editions");
+    let mut weak = Vec::new();
+    int_field(&mut weak, 11, 0);
+    let entry = |key_type: i64| {
+        message(
+            "VEntry",
+            &[
+                field("key", 1, OPTIONAL, key_type, None),
+                field("value", 2, OPTIONAL, STRING, None),
+            ],
+            &[],
+            true,
+        )
+    };
+    let holder = |label: i64, key_type: i64| {
+        set(&[file(
+            "a.proto",
+            &[],
+            &[message(
+                "M",
+                &[field("v", 1, label, MESSAGE, Some(".p.M.VEntry"))],
+                &[entry(key_type)],
+                false,
+            )],
+            &[],
+        )])
+    };
+    let sets = [
+        alloc::vec![0x0a, 0x05, 0x01],
+        set(&[file("a.proto", &[], &[], &editions)]),
+        set(&[
+            file("b.proto", &[], &[], &[]),
+            file("a.proto", &["b.proto"], &[], &weak),
+        ]),
+        set(&[
+            file("a.proto", &[], &[], &[]),
+            file("a.proto", &[], &[], &[]),
+        ]),
+        set(&[file("a.proto", &["absent.proto"], &[], &[])]),
+        one_message(&[field("m", 1, OPTIONAL, MESSAGE, Some(".p.Missing"))]),
+        one_message(&[field("m", 1, OPTIONAL, MESSAGE, Some("M"))]),
+        one_message(&[field("e", 1, OPTIONAL, 14, Some(".p.M"))]),
+        one_message(&[field("n", 0, OPTIONAL, INT32, None)]),
+        one_message(&[field("n", 536_870_912, OPTIONAL, INT32, None)]),
+        one_message(&[field("n", 19_000, OPTIONAL, INT32, None)]),
+        one_message(&[
+            field("a", 1, OPTIONAL, INT32, None),
+            field("b", 1, OPTIONAL, INT32, None),
+        ]),
+        one_message(&[field("n", 1, OPTIONAL, 19, None)]),
+        one_message(&[field("n", 1, 4, INT32, None)]),
+        holder(OPTIONAL, INT32),
+        holder(REPEATED, 1),
+    ];
+    let mut said: Vec<String> = sets
+        .iter()
+        .map(|bytes| refusal(bytes).to_string())
+        .collect();
+    let schema = compiled();
+    for name in ["wz.common.Quality", "wz.fixture.Nothing"] {
+        said.push(schema.message(name).expect_err("refused"));
+    }
+    let reading = schema
+        .message("wz.fixture.Reading")
+        .expect("the message is in the set");
+    let wire: [&[u8]; 8] = [
+        &[0x08],
+        &[
+            0x08, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x02,
+        ],
+        &[
+            0x08, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01,
+        ],
+        &[0x1a, 0x05, b'a'],
+        &[0x0b],
+        &[0x0e],
+        &[0x80, 0x80, 0x80, 0x80, 0x10],
+        &[0x0d, 0x01],
+    ];
+    for bytes in wire {
+        said.push(
+            schema
+                .decode(reading, bytes)
+                .expect_err("refused")
+                .to_string(),
+        );
+    }
+    assert_eq!(said, REFUSED_WORDS);
+}
+
+/// What `the_refusals_are_said_in_these_words` holds each refusal to, in its order.
+const REFUSED_WORDS: &[&str] = &[
+    "the bytes are not a FileDescriptorSet: byte 1: a length of 5 byte(s) runs past the end of the message (1 left)",
+    "a.proto: editions are not supported",
+    "a.proto: a weak import is not supported: a build may leave the file it names out, so the names it would declare cannot be relied on",
+    "a.proto: the descriptor set holds two files of this name: imports are resolved by name, so each name can stand for one file",
+    "a.proto: it imports \"absent.proto\", which the descriptor set does not hold: compile the schema with protoc --include_imports",
+    "a.proto: \".p.Missing\" is not defined in the descriptor set",
+    "a.proto: the type name \"M\" is not a full name (protoc writes a leading dot)",
+    "a.proto: the field \"p.M.e\" is of enum type and names a message",
+    "a.proto: the field \"p.M.n\" has no number from 1 to 536870911",
+    "a.proto: the field \"p.M.n\" has no number from 1 to 536870911",
+    "a.proto: the field \"p.M.n\" has a number in 19000 through 19999, which the protocol buffer library reserves",
+    "a.proto: the field \"p.M.b\" has the number 1, which another field of the message has",
+    "a.proto: the field \"p.M.n\" has the unknown type 19",
+    "a.proto: the field \"p.M.n\" has the unknown label 4",
+    "a.proto: the field \"p.M.v\" holds a map entry and is not repeated",
+    "a.proto: the map field \"p.M.v\" has a key that is not an integral type, bool or string",
+    "`wz.common.Quality` is an enum, not a message",
+    "no declared schema file defines the message `wz.fixture.Nothing` (the name is the full name, package included)",
+    "byte 1: the bytes end inside a varint",
+    "byte 1: a varint does not fit 64 bits",
+    "byte 1: a varint does not fit 64 bits",
+    "byte 1: a length of 5 byte(s) runs past the end of the message (1 left)",
+    "byte 1: wire type 3 is a group marker: groups are written with the deprecated group markers, which this reader does not walk",
+    "byte 1: wire type 6 is not a wire type",
+    "byte 0: field number 536870912 is above the largest, 2^29 - 1",
+    "byte 1: the bytes end inside a 4-byte value (1 left)",
+];

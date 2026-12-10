@@ -161,32 +161,15 @@ mod replay_types {
     );
 }
 
-// The closures the supervision and replay doors take, and the time base they hold, behind gated
-// private modules as the replay types are.
-#[cfg(feature = "e2e-supervision")]
-mod stream_loss_types {
+// The closures the replay and transfer doors take, the supervisor the message catalog adds to, and
+// the time base they hold, behind gated private modules as the replay types are.
+#[cfg(all(feature = "e2e-supervision", feature = "message-catalog"))]
+mod supervisor_types {
     use super::{view, InCore};
 
     stands_for!(
-        view::closures::zext_stream_loss_t => crate::closures::zext_stream_loss_t,
-        view::closures::zext_owned_closure_stream_loss_t => crate::closures::zext_owned_closure_stream_loss_t,
-        view::closures::zext_loaned_closure_stream_loss_t => crate::closures::zext_loaned_closure_stream_loss_t,
-        view::closures::zext_moved_closure_stream_loss_t => crate::closures::zext_moved_closure_stream_loss_t,
+        view::stream_supervision::zext_loaned_stream_supervisor_t => crate::stream_supervision::zext_loaned_stream_supervisor_t,
     );
-
-    // The view holds a loss as storage of the size the core states, which the door that builds
-    // the loss holds its struct to; the core's own closure type, only pointed at, states none.
-    const _: () = {
-        use core::mem::{align_of, size_of};
-        assert!(view::closures::STREAM_LOSS_BYTES == crate::closures::STREAM_LOSS_BYTES);
-        assert!(view::closures::STREAM_LOSS_ALIGN == crate::closures::STREAM_LOSS_ALIGN);
-        assert!(
-            size_of::<view::closures::zext_stream_loss_t>() == crate::closures::STREAM_LOSS_BYTES
-        );
-        assert!(
-            align_of::<view::closures::zext_stream_loss_t>() == crate::closures::STREAM_LOSS_ALIGN
-        );
-    };
 }
 
 #[cfg(feature = "replay-cache")]
@@ -387,36 +370,17 @@ fn every_function_the_replay_doors_import_has_the_core_s_signature() {
     same_fn!(decl_watch::zext_closure_declaration_event_move(_));
 }
 
-#[cfg(feature = "e2e-supervision")]
+#[cfg(all(feature = "e2e-supervision", feature = "message-catalog"))]
 #[test]
-fn every_function_and_value_of_the_loss_closure_is_the_core_s() {
-    same_fn!(closures::zext_closure_stream_loss(_, _, _, _));
-    same_fn!(closures::zext_closure_stream_loss_call(_, _));
-    same_fn!(closures::zext_closure_stream_loss_loan(_));
-    same_fn!(closures::zext_closure_stream_loss_move(_));
-    same_fn!(closures::zext_closure_stream_loss_drop(_));
-    same_fn!(closures::zext_internal_closure_stream_loss_null(_));
-    same_fn!(closures::zext_internal_closure_stream_loss_check(_));
-    same_size!(
-        view::closures::zext_owned_closure_stream_loss_t,
-        crate::closures::zext_owned_closure_stream_loss_t
-    );
-    same_fields!(
-        view::closures::zext_owned_closure_stream_loss_t,
-        crate::closures::zext_owned_closure_stream_loss_t;
-        context,
-        call,
-        drop
-    );
-    same_size!(
-        view::closures::zext_moved_closure_stream_loss_t,
-        crate::closures::zext_moved_closure_stream_loss_t
-    );
-    same_fields!(
-        view::closures::zext_moved_closure_stream_loss_t,
-        crate::closures::zext_moved_closure_stream_loss_t;
-        _this
-    );
+fn every_function_the_message_catalog_adds_supervision_rows_by_is_the_core_s() {
+    same_fn!(stream_supervision::zext_stream_supervisor_add(
+        _,
+        _,
+        _,
+        _,
+        _,
+        _
+    ));
 }
 
 #[cfg(feature = "replay-cache")]
@@ -566,6 +530,10 @@ fn every_value_the_doors_allocate_has_the_core_s_layout() {
         struct_size,
         message_catalog_entries,
         e2e_supervised_streams,
+        e2e_sender_slots,
+        instance_key_fields,
+        instances_per_message,
+        catalog_replay_depth_max,
     );
 }
 
@@ -620,7 +588,7 @@ fn every_value_the_replay_doors_allocate_has_the_core_s_layout() {
         accept_replies,
     );
     // A block, as above.
-    #[cfg(feature = "local-queryable")]
+    #[cfg(feature = "locality-options-query")]
     {
         same_fields!(view::get::z_get_options_t, crate::get::z_get_options_t; allowed_destination);
     }
@@ -644,6 +612,8 @@ fn every_value_the_replay_doors_allocate_has_the_core_s_layout() {
         destination,
         fallback,
         reserved,
+        report,
+        reserved_report,
     );
     same_size!(
         view::decl_watch::zext_declaration_event_t,
@@ -672,7 +642,8 @@ fn every_value_the_replay_doors_allocate_has_the_core_s_layout() {
     same_fields!(
         view::decl_watch::zext_owned_declaration_listener_t,
         crate::decl_watch::zext_owned_declaration_listener_t;
-        _handle
+        _handle,
+        _pad
     );
     same_size!(
         view::decl_watch::zext_owned_closure_declaration_event_t,

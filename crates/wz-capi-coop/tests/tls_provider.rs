@@ -34,10 +34,9 @@ use rcgen::ExtendedKeyUsagePurpose;
 use common::{library, Authority, End};
 use wz_capi_coop::tls::{HostTls, HostTlsError};
 use wz_platform::tls_material::CapiTlsConfig;
-use wz_runtime_coop::session_drive::LinkOpenError;
 use wz_runtime_coop::stream_link::{StreamDial, StreamListen, StreamSocket};
-use wz_runtime_posix::stream::PosixTcpDial;
-use wz_runtime_posix::PosixClock;
+use wz_runtime_posix::host;
+use wz_session_core::transport_refusal::LinkOpenError;
 
 const LOOPBACK: [u8; 4] = [127, 0, 0, 1];
 
@@ -52,9 +51,9 @@ const STALL: Duration = Duration::from_secs(10);
 /// September 2020, inside the year the lapsed certificate below was valid for.
 const WITHIN_2020: i64 = 1_600_000_000;
 
-type Provider = HostTls<PosixTcpDial, PosixClock>;
+type Provider = HostTls<host::TcpDial, host::Clock>;
 type Stream = <Provider as StreamDial>::Stream;
-type Listener = Box<dyn StreamListen<Stream = Stream>>;
+type Listener = <Provider as StreamDial>::Listener;
 
 /// Why a client's ping was carried no answer it can read: its dial was refused, or the stream it
 /// was handed refused the ping. Under TLS 1.3 a client's dial completes before the listener has
@@ -96,7 +95,7 @@ fn listen_config(server: &End, client_roots: Option<&Authority>) -> CapiTlsConfi
 }
 
 fn provider(config: &CapiTlsConfig) -> Provider {
-    Provider::from_config(PosixTcpDial, config, ACCEPT_MS, &PosixClock)
+    Provider::from_config(host::TcpDial::DEFAULT, config, ACCEPT_MS, &host::Clock)
         .unwrap_or_else(|e| panic!("the config makes a provider: {e}"))
 }
 
@@ -336,7 +335,8 @@ fn a_config_that_cannot_make_a_channel_is_a_typed_error() {
         listen_cert_pem: Some(bytes(server.chain_pem())),
         ..CapiTlsConfig::default()
     };
-    let refused = Provider::from_config(PosixTcpDial, &half, ACCEPT_MS, &PosixClock).err();
+    let refused =
+        Provider::from_config(host::TcpDial::DEFAULT, &half, ACCEPT_MS, &host::Clock).err();
     assert!(
         matches!(refused, Some(HostTlsError::Config(_))),
         "half a listener: {refused:?}"
@@ -347,7 +347,8 @@ fn a_config_that_cannot_make_a_channel_is_a_typed_error() {
         require_client_auth: true,
         ..listen_config(&server, None)
     };
-    let refused = Provider::from_config(PosixTcpDial, &no_roots, ACCEPT_MS, &PosixClock).err();
+    let refused =
+        Provider::from_config(host::TcpDial::DEFAULT, &no_roots, ACCEPT_MS, &host::Clock).err();
     assert!(
         matches!(refused, Some(HostTlsError::Config(_))),
         "a mutual listener without roots: {refused:?}"
@@ -359,7 +360,8 @@ fn a_config_that_cannot_make_a_channel_is_a_typed_error() {
         listen_key_pem: Some(bytes(other.key_pem())),
         ..listen_config(&server, None)
     };
-    let refused = Provider::from_config(PosixTcpDial, &crossed, ACCEPT_MS, &PosixClock).err();
+    let refused =
+        Provider::from_config(host::TcpDial::DEFAULT, &crossed, ACCEPT_MS, &host::Clock).err();
     assert!(
         matches!(refused, Some(HostTlsError::Tls(_))),
         "a key that is not the chain's: {refused:?}"
@@ -370,7 +372,8 @@ fn a_config_that_cannot_make_a_channel_is_a_typed_error() {
         root_ca_pem: Some(b"-----BEGIN CERTIFICATE-----\0".to_vec()),
         ..CapiTlsConfig::default()
     };
-    let refused = Provider::from_config(PosixTcpDial, &nul, ACCEPT_MS, &PosixClock).err();
+    let refused =
+        Provider::from_config(host::TcpDial::DEFAULT, &nul, ACCEPT_MS, &host::Clock).err();
     assert!(
         matches!(refused, Some(HostTlsError::Config(_))),
         "a PEM with a NUL: {refused:?}"
@@ -474,12 +477,14 @@ fn a_begun_dial_meets_the_listener_on_one_thread_and_no_roots_refuse_it() {
 /// for a dropped handshake follows, whose first integer says the failure was neither a stall nor a
 /// want of room and whose second is the channel's own code, which a failed handshake has. The log
 /// is read from its end as it stood, and the library is held, so no other test's handshake is read.
+/// The process's instruments are opened over the host's pages first, as an ABI's first object
+/// opens them.
 #[cfg(feature = "event-ring")]
 #[test]
 fn a_connection_that_is_no_handshake_is_dropped_and_the_event_log_is_told() {
     use std::io::Write;
 
-    use wz_capi_port::observation::events::{
+    use wz_node_time::observation::events::{
         self, Read, LEVEL_LIBRARY, SOURCE_TLS_HANDSHAKE_DROPPED, TLS_DROP_OTHER,
     };
 
@@ -488,9 +493,13 @@ fn a_connection_that_is_no_handshake_is_dropped_and_the_event_log_is_told() {
     let server = authority.issue(ExtendedKeyUsagePurpose::ServerAuth);
     let (_server, listener, port) = bind(&listen_config(&server, None));
 
+    wz_node_time::instruments::open_on_host_pages().expect("the process's instruments open");
+    let read = |cursor: &mut u64, args: &mut [u64]| {
+        events::read(cursor, args).expect("the log is open and nothing lets it go")
+    };
     let mut cursor = 0u64;
     let mut args = [0u64; 4];
-    while events::read(&mut cursor, &mut args) != Read::Empty {}
+    while read(&mut cursor, &mut args) != Read::Empty {}
 
     let mut junk = std::net::TcpStream::connect(at(port)).expect("the port accepts");
     junk.write_all(&[b'G'; 200]).expect("the bytes leave");
@@ -507,7 +516,7 @@ fn a_connection_that_is_no_handshake_is_dropped_and_the_event_log_is_told() {
             Ok(Some(_)) => panic!("bytes that are no handshake made a stream"),
             Err(e) => panic!("the listener broke: {e:?}"),
         }
-        match events::read(&mut cursor, &mut args) {
+        match read(&mut cursor, &mut args) {
             Read::Record {
                 level,
                 arg_count,

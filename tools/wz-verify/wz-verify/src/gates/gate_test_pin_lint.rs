@@ -4,11 +4,19 @@
 //! `gate_test_pin_lint`: every test name a run-ci.sh lane pins (`for name in \` ... `do`) is
 //! still declared as a function in the crate that lane tests.
 //!
-//! The port of `scripts/lib/gate_test_pin_lint.py`, whose docstring says why a pin goes stale
-//! (a test renamed, deleted or moved to another crate), why only the leaf of a pin is checked,
-//! and how a block's crate is read from the nearest `cargo test -p` above it.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! gate_test_pin_lint`. It is the port of the script of the same name, whose output it gave byte
+//! for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! Every test name a run-ci lane pins (a `for name in ... do` block) is still declared as a
+//! function in the crate that lane tests, which is read from the nearest `cargo test -p` above the
+//! block; only the leaf of a pinned path is checked. A pin whose test was renamed, deleted or moved
+//! to another crate is a finding, because the lane would pass with fewer tests or go red on a test
+//! that was only rehoused.
+//!
+//! # Differences from the script
 //!
 //! 1. The file a first argument names is read from the tree, by its path from the root; the
 //!    script reads it from the disk, so a fixture outside the tree reads there and is "cannot
@@ -27,7 +35,15 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 const RUN_CI: &str = "scripts/run-ci.sh";
 const BLOCK_OPENER: &str = "for name in \\";
@@ -230,8 +246,16 @@ impl GateTestPinLint {
 }
 
 impl Gate for GateTestPinLint {
-    fn python(&self) -> &'static str {
-        "scripts/lib/gate_test_pin_lint.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify gate_test_pin_lint")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -256,6 +280,12 @@ impl Gate for GateTestPinLint {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "gate_test_pin_lint");
+    }
 
     const MANIFEST: &str = "[package]\nname = \"wz-a\"\nversion = \"0.1.0\"\n";
     const RUN_CI_TEXT: &str = "layer() {\n    out=\"$(cargo test -p wz-a --lib -- --list)\"\n    for name in \\\n        tests::kept \\\n        mod_x::tests::gone \\\n    ; do\n    do\n        grep \"$name\"\n    done\n}\n";

@@ -69,6 +69,14 @@ const _: () = assert!(
 /// library's cooperative presets turn on): a session there holds no handshake byte on the heap.
 #[cfg(not(feature = "session-fixed-storage"))]
 pub type SessionBytes<const N: usize> = Vec<u8>;
+
+/// Whether this build's sessions keep their storage fixed at the open
+/// (`session-fixed-storage`): a session there grows nothing on the heap after its open.
+///
+/// A constant and not only a `cfg`, as [`crate::driver_loop::RX_LENT_ONLY`] is, so a crate that
+/// counts what a session allocates after its open holds the fixed form to none and reads the
+/// growable form's count as what it is.
+pub const SESSION_FIXED_STORAGE: bool = cfg!(feature = "session-fixed-storage");
 /// See the growable form of this alias.
 #[cfg(feature = "session-fixed-storage")]
 pub type SessionBytes<const N: usize> = heapless::Vec<u8, N>;
@@ -621,11 +629,11 @@ pub struct TxQueueConf {
     /// up to `wait_before_close`. The profile's, not a key of a zenoh configuration.
     pub held_drop: HeldDrop,
     /// The `tx-fragment-credit` policy, in a build with that capability: whether a chain of
-    /// fragments draws on the session's fragment budget (`set_fragment_tx_budget`) and, cut
-    /// short once some of it left, ends with the stop fragment that tells the peer to let go of
-    /// it. `true` is zenoh's chain, whose budget is unbounded until a host declares one and
-    /// whose cut ends with a stop fragment; `false` is zenoh-pico's, which draws on nothing and
-    /// ends at the fragment whose write failed. A build without the capability has neither.
+    /// fragments draws on the session's fragment budget (`set_fragment_tx_budget`). `true` is
+    /// zenoh's chain, whose budget is unbounded until a host declares one; `false` is
+    /// zenoh-pico's, which draws on nothing. A chain cut short once some of it left ends with the
+    /// stop fragment that tells the peer to let go of it whatever this says, in a build with the
+    /// capability; a build without it has neither.
     pub fragment_credit: bool,
     /// The `query-replies-with-final` policy, in a build with that capability: whether the
     /// replies a face's queryables make wait in their conduits' open frames for the query's
@@ -634,6 +642,19 @@ pub struct TxQueueConf {
     /// zenoh-pico's, which sends each reply as its callback makes it and the `Final` after them.
     /// A build without the capability holds none.
     pub replies_with_final: bool,
+    /// How a query's `Final` is sent: as a message that may not be dropped whatever the
+    /// congestion control of the QoS it carries (`true`), as zenoh-pico sends each, the one ending
+    /// a query's replies and the one answering a put or a delete sent as a request, with no QoS
+    /// written into it (`vendor/zenoh-pico/src/net/query.c` @
+    /// `z_result_t ret = _z_send_n_msg(session, &z_msg, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK, NULL);`,
+    /// `vendor/zenoh-pico/src/session/rx.c` @
+    /// `z_result_t ret = _z_send_n_msg(zn, &final, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK, NULL);`),
+    /// or by that congestion control (`false`), as zenoh's queue reads it off the `Final`'s
+    /// `ext_qos`
+    /// (`commons/zenoh-protocol/src/network/mod.rs` @
+    /// `NetworkBodyRef::ResponseFinal(msg) => msg.ext_qos.get_congestion_control(),`). The
+    /// profile's, not a key of a zenoh configuration.
+    pub finals_block: bool,
 }
 
 /// What a droppable message does when the conduit it would be staged on is held by another
@@ -747,6 +768,7 @@ impl TxQueueConf {
             held_drop: HeldDrop::WaitForRoom,
             fragment_credit: true,
             replies_with_final: true,
+            finals_block: false,
         }
     }
 
@@ -798,6 +820,7 @@ impl TxQueueConf {
             },
             fragment_credit: policy.tx_fragment_credit(),
             replies_with_final: policy.query_replies_with_final(),
+            finals_block: true,
         }
     }
 
@@ -827,14 +850,17 @@ impl TxQueueConf {
 
     /// The shape a link of a session with this configuration takes at
     /// Established, given whether the session negotiated QoS, the link's
-    /// negotiated batch MTU, and the session's configured batch size, the unit
-    /// a lane's bound counts in ([`crate::link::TxQueueShape::queue_unit_bytes`]).
+    /// negotiated batch MTU, the session's configured batch size, the unit
+    /// a lane's bound counts in ([`crate::link::TxQueueShape::queue_unit_bytes`]),
+    /// and the session's keep-alive interval in microseconds, the wait of the
+    /// link's close ([`crate::link::TxPipeline::close_wait_us`]).
     /// The unit is never less than the batch MTU.
     pub const fn shape(
         &self,
         qos: bool,
         batch_bytes: usize,
         configured_batch_bytes: usize,
+        keep_alive_us: u64,
     ) -> crate::link::TxQueueShape {
         crate::link::TxQueueShape {
             sizes: self.sizes,
@@ -848,6 +874,7 @@ impl TxQueueConf {
             pipeline: crate::link::TxPipeline {
                 batching_time_limit_us: self.batching_time_limit_us,
                 allocation: self.allocation,
+                close_wait_us: keep_alive_us,
             },
         }
     }
@@ -969,9 +996,10 @@ mod shape_tests {
     #[test]
     fn a_lane_is_counted_in_the_configured_batch_and_never_below_the_links() {
         let conf = zenoh_queue();
-        let udp = conf.shape(true, 1450, 65535);
+        let keep_alive_us = crate::link::DEFAULT_KEEP_ALIVE_US;
+        let udp = conf.shape(true, 1450, 65535, keep_alive_us);
         assert_eq!((udp.batch_bytes, udp.queue_unit_bytes), (1450, 65535));
-        let small = conf.shape(true, 2048, 1024);
+        let small = conf.shape(true, 2048, 1024, keep_alive_us);
         assert_eq!((small.batch_bytes, small.queue_unit_bytes), (2048, 2048));
     }
 
@@ -979,7 +1007,7 @@ mod shape_tests {
     /// handed at Established, and a session configured with none hands them the writer's own.
     #[test]
     fn the_batching_bound_reaches_the_shape_a_link_takes() {
-        let bare = zenoh_queue().shape(true, 65535, 65535);
+        let bare = zenoh_queue().shape(true, 65535, 65535, crate::link::DEFAULT_KEEP_ALIVE_US);
         assert_eq!(bare.pipeline, crate::link::TxPipeline::DEFAULT);
         assert_eq!(
             bare.pipeline.batching_time_limit_us,
@@ -990,9 +1018,13 @@ mod shape_tests {
             allocation: crate::link::QueueAllocation::Init,
             ..zenoh_queue()
         };
-        let shaped = configured.shape(true, 65535, 65535).pipeline;
+        let shaped = configured.shape(true, 65535, 65535, 1_234).pipeline;
         assert_eq!(shaped.batching_time_limit_us, 3_000);
         assert_eq!(shaped.allocation, crate::link::QueueAllocation::Init);
+        assert_eq!(
+            shaped.close_wait_us, 1_234,
+            "the close waits the interval it is told"
+        );
     }
 }
 
@@ -1144,9 +1176,9 @@ mod cookie_bound_tests {
     /// the field, which is why the ceiling is the INIT body's.
     #[test]
     fn the_ceiling_is_the_capacity_the_init_body_declares() {
-        let sources = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sources/codecs");
         let open =
-            std::fs::read_to_string(sources.join("open_body.scxml")).expect("open body source");
+            std::fs::read_to_string(wz_codegen_build::data("sources/codecs/open_body.scxml"))
+                .expect("open body source");
         let at = open
             .find("sce:length-field=\"cookie_len\"")
             .expect("the open cookie field");
@@ -1156,7 +1188,8 @@ mod cookie_bound_tests {
             "the OPEN cookie field now has a bound: {element:?}"
         );
         let init =
-            std::fs::read_to_string(sources.join("init_body.scxml")).expect("init body source");
+            std::fs::read_to_string(wz_codegen_build::data("sources/codecs/init_body.scxml"))
+                .expect("init body source");
         // The element that carries the cookie's length field, whole: its attributes may run over
         // several lines.
         let at = init
@@ -1279,6 +1312,16 @@ mod no_progress_tests {
         );
     }
 
+    /// zenoh's queue sends a `Final` by the congestion control of the QoS it carries, and pico's
+    /// sends each as one that may not be dropped, as zenoh-pico's queryable does whatever its query
+    /// asked. Turned red by a profile that sends its Finals the other's way.
+    #[test]
+    fn each_profile_states_how_it_sends_a_final() {
+        assert!(!TxQueueConf::upstream().finals_block);
+        assert!(!zenoh_queue().finals_block);
+        assert!(pico_queue().finals_block);
+    }
+
     /// pico's queue waits for room behind a held conduit only under the `tx-held-wait` policy, and
     /// drops at once with it off, as zenoh-pico's try-lock does; zenoh's queue waits whatever the
     /// snapshot says. Turned red by `pico_of_snapshot` reading anything but the policy, or
@@ -1310,10 +1353,10 @@ mod no_progress_tests {
         }
     }
 
-    /// zenoh's queue credits its fragments whatever the snapshot says, as zenoh's chain ends with
-    /// a stop fragment; pico's does only under the `tx-fragment-credit` policy, and with the
-    /// policy off ends a chain where it was cut, as zenoh-pico's does. Turned red by
-    /// `pico_of_snapshot` reading anything but the policy, or `of_snapshot` reading it.
+    /// zenoh's queue credits its fragments whatever the snapshot says, as zenoh's chain draws on
+    /// its budget; pico's does only under the `tx-fragment-credit` policy, and with the policy
+    /// off draws on nothing, as zenoh-pico's does. Turned red by `pico_of_snapshot` reading
+    /// anything but the policy, or `of_snapshot` reading it.
     #[test]
     fn a_pico_queue_credits_its_fragments_only_under_its_policy() {
         use crate::policy::TxFragmentCredit;

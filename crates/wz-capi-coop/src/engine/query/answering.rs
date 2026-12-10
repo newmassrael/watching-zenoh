@@ -38,6 +38,10 @@ pub(in crate::engine) struct Answer {
     pub(in crate::engine) qos: QosLevel,
     /// The facts of the query's key, found once for the call.
     pub(in crate::engine) facts: KeyFacts,
+    /// Where the query's replies go: the place of the engine its row came by, read off the row
+    /// once for the answer (`FinalHolds::place_of`), which they go to while that place holds the
+    /// session of `generation`. `None` for a query that holds no row, whose replies go nowhere.
+    pub(in crate::engine) at: Option<usize>,
     /// Whether a reply of this turn raised the hold on the link's replies, which the turn's end
     /// lets go of.
     pub(in crate::engine) raised: Cell<bool>,
@@ -171,6 +175,7 @@ mod tests {
             accept: ReplyKeyExpr::default(),
             qos: QosLevel::DEFAULT,
             facts: KeyFacts::default(),
+            at: None,
             raised: Cell::new(false),
         }
     }

@@ -7,17 +7,16 @@
 //!
 //! A C callback never runs under the session's lock (decision D8), and the observer asks a
 //! queryable from inside its dispatch, which runs under it. So a query that reaches a queryable's
-//! row ([`QueryableRow`]) only begins a call on the row, is held in the session's round of
-//! deliveries where its parts lie (`crate::round`) and HOLDS its `ResponseFinal` in the session
-//! core's query plane ([`wz_session_core::query_plane`]); the C callback runs when the deliveries
-//! are handed out, writes its replies into a responder built as the dispatch's would have been,
-//! and the replies go out on the query's link before the hold is let go. The dispatch's own Final for that request id waits for the last
+//! row ([`QueryableRow`]) only begins a call on the row and HOLDS its `ResponseFinal` in the
+//! session core's query plane ([`wz_session_core::query_plane`]); the C callback runs once the
+//! session is let go of, writes its replies into a responder built as the dispatch's would have
+//! been, and the replies go out on the query's link before the hold is let go. The dispatch's own Final for that request id waits for the last
 //! hold, so it never overtakes a reply. That is the order zenoh-pico keeps by answering in its read
 //! task before the Final (`vendor/zenoh-pico/src/session/queryable.c` @
 //! `z_result_t _z_trigger_queryables(`), and zenoh keeps by sending the Final when the last `Query` is
 //! dropped (`zenoh/src/api/queryable.rs` @ `impl Drop for QueryInner {`).
 //!
-//! A query the callback keeps ([`wz_capi_port::SessionEngine::keep_query`]) is one hold more,
+//! A query the callback keeps ([`wz_capi_port::SessionApi::keep_query`]) is one hold more,
 //! released when the C
 //! program lets it go; until then it answers on its own link. Its row keeps what a reply is built
 //! from beside the key (the replies its parameters accept and its QoS); the program's copy keeps
@@ -28,8 +27,8 @@
 //! the frame lies: the read hands it to each queryable it reaches, one call at a time with the
 //! session let go of, before the next record (`queries`).
 //!
-//! The session's own get is the exception to the round (`local-queryable`): the queryables it
-//! matched are noted by the plane and the get hands each of them its own view ([`OwnGet`]) once
+//! The session's own get is the exception (`local-queryable`): the queryables it
+//! matched are noted by the plane and the get hands each of them its own view (`OwnQuery`) once
 //! the session's lock is let go, inside the call. Nothing of the query is copied: a queryable
 //! whose callback the asking thread is inside of is called there too, as zenoh-pico calls it.
 //!
@@ -46,29 +45,25 @@
 
 #[allow(unused_imports)]
 use crate::prelude::*;
+use wz_capi_port::EngineCallbacks;
 
 use core::cell::Cell;
 
-use wz_capi_port::{QueryRow, QueryableSink, Refusal};
+use wz_capi_port::{QueryRow, Refusal};
+use wz_session_core::callbacks::QueryableCallback;
 
 use super::CoopLinks;
 use wz_runtime_coop::ClockSource;
 use wz_session_core::keyexpr_match::KeyFacts;
 use wz_session_core::query::QueryResponder;
-#[cfg(feature = "local-queryable")]
-use wz_session_core::query_options::QueryOptionsOf;
 use wz_session_core::query_sink::{QueryRef, ReplyError, ReplyOut};
 use wz_session_core::reply_acceptance::ReplyKeyExpr;
 use wz_session_core::reply_stage::{ReplyParts, StagesReplies};
 use wz_session_core::row_callback::RowCallback;
-#[cfg(feature = "local-queryable")]
-use wz_session_core::sample::EncodingHint;
-#[cfg(feature = "local-queryable")]
-use wz_session_core::sample::QosLevel;
 
 use crate::calls::CoopCalls;
 
-use super::CoopEngine;
+use super::Session;
 
 pub(super) mod answering;
 
@@ -80,17 +75,34 @@ pub(super) mod answering;
 /// (P11): a call is begun on the row's latch as a query arrives, under the session's lock, and
 /// ended once the query was handed to the callback, or dropped unhanded, with no lock held; an
 /// undeclared row is let go of by whoever ends its last call.
-pub(crate) type QueryableRow = super::LatchedRow<QueryableSink>;
+pub(crate) type QueryableRow<Abi> =
+    super::LatchedRow<<Abi as wz_session_core::callbacks::AbiCallbacks>::Queryable, QueryableShown>;
 
-impl QueryableRow {
-    /// Hand `query` to the callback with `row`, which it answers and keeps the query by, unless
-    /// the queryable was undeclared since the call was begun: the one place a query is handed to a
-    /// queryable's callback.
+/// What a queryable's callback is shown beside each query: the id the session's tables numbered
+/// the queryable by, told to the row before it is written (`RowCallback::numbered`), which the
+/// queryable's replies name. The one id of the entity, as upstream's queryable keeps the one
+/// `runtime.next_id()` it was declared under (`zenoh/src/api/session.rs` @
+/// `let qable_state = Arc::new(QueryableState {`).
+#[derive(Default)]
+pub(crate) struct QueryableShown(wz_session_core::wire_id::EntityId);
+
+impl super::PlainShown for QueryableShown {}
+
+impl super::RowShown for QueryableShown {
+    fn numbered(&mut self, id: wz_session_core::wire_id::EntityId) {
+        self.0 = id;
+    }
+}
+
+impl<Q: QueryableCallback> super::LatchedRow<Q, QueryableShown> {
+    /// Hand `query` to the callback with `row`, which it answers and keeps the query by, and the
+    /// queryable's id, unless the queryable was undeclared since the call was begun: the one place
+    /// a query is handed to a queryable's callback.
     fn ask(&self, query: &QueryRef<'_>, row: QueryRow) {
         if self.latch.retired() {
             return;
         }
-        self.sink.call(query, row);
+        self.sink.ask(query, row, self.shown.0);
     }
 }
 
@@ -99,8 +111,8 @@ impl QueryableRow {
 /// copied nor dropped unended: each is ended once ([`Self::end`]), or its row would keep its slot
 /// for good.
 #[must_use = "a call is ended, or its row is never let go of"]
-pub(crate) struct QueryableCall {
-    call: super::RowCall<QueryableSink>,
+pub(crate) struct QueryableCall<Q> {
+    call: super::RowCall<Q, QueryableShown>,
 }
 
 // SAFETY: a call reaches its row through a shared borrow alone, and of the row it reads only what
@@ -108,17 +120,29 @@ pub(crate) struct QueryableCall {
 // call (`crate::form::CoopForm`): its latch, and its callback, which is `Send + Sync` and called
 // through a shared borrow. The row lies in the session's arena, which
 // the tables never move a row in, until its last call ended.
-unsafe impl Send for QueryableCall {}
+unsafe impl<Q: QueryableCallback> Send for QueryableCall<Q> {}
 
-impl QueryableCall {
+impl<Q: QueryableCallback> QueryableCall<Q> {
     /// A call begun on `row`'s latch, under the session's lock as a query arrives: `None` past the
     /// most calls the latch counts, which hands the row nothing.
-    pub(super) fn begin(row: &QueryableRow) -> Option<Self> {
+    pub(super) fn begin(row: &super::LatchedRow<Q, QueryableShown>) -> Option<Self> {
         RowCallback::begin(row).map(|call| Self { call })
     }
 
+    /// The call a pin of the one table of entities began on a queryable's row, as the pin holds
+    /// it beside the calls of the other kinds (`ListenerCall::Queries`).
+    pub(super) fn of(call: super::RowCall<Q, QueryableShown>) -> Self {
+        Self { call }
+    }
+
+    /// The call as a pin of the one table of entities holds it, beside the calls of the other
+    /// kinds: [`Self::of`] takes it back.
+    pub(super) fn into_row_call(self) -> super::RowCall<Q, QueryableShown> {
+        self.call
+    }
+
     /// The row, where it lies.
-    fn row(&self) -> &QueryableRow {
+    fn row(&self) -> &super::LatchedRow<Q, QueryableShown> {
         // SAFETY: the row lies where the call began until its last call ended, and this one has
         // not.
         unsafe { self.call.0.as_ref() }
@@ -145,47 +169,35 @@ impl QueryableCall {
     }
 }
 
-/// Where a query's replies go as its queryable makes them: each one onto the link the query came in
-/// on, written into the link's transmit slot under the session's lock
-/// ([`ResponseSink::send_reply_parts`](wz_session_core::response_sink::ResponseSink)), or to the
-/// session's own get. Nothing is staged outside the link's own open frame, where zenoh-pico's
-/// `z_query_reply` sends its reply at the call (`vendor/zenoh-pico/src/net/primitives.c` @
+/// The replies of one answer as its queryable makes them, written by the engine where the
+/// answer's record says its query's row came by ([`answering::Answer::at`], read off the row once
+/// for the answer): onto that place's link, into the link's transmit slot under the session's lock,
+/// or to the session's own get. Nothing is staged outside the link's own open frame, where
+/// zenoh-pico's `z_query_reply` sends its reply at the call
+/// (`vendor/zenoh-pico/src/net/primitives.c` @
 /// `if (_z_send_n_msg(zn, &z_msg, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK, NULL) != _Z_RES_OK) {`),
 /// so a query is answered with no buffer of its replies and as many replies as its queryable makes;
 /// the payload bound the session states (`MAX_REPLY_PAYLOAD_BYTES`) still refuses a longer one.
-/// The query's Final follows when its hold is let go of ([`CoopEngine::answer`]). The first reply
-/// holds the link's replies in that frame, so the rest and the Final leave with it in one send at
-/// the end of the turn.
-pub(super) struct Onward<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> {
-    engine: &'a CoopEngine<L, C>,
-    generation: u64,
-    /// Whether a reply of this turn raised the hold on the link's replies: the turn's own flag,
-    /// shared by every reply of the turn, which the turn's end reads.
-    raised: &'a Cell<bool>,
+/// The query's Final follows when its hold is let go of ([`Session::answer`]). The first reply
+/// holds the link's replies in that frame, through the record's `raised`, so the rest and the
+/// Final leave with it in one send at the end of the turn. The session core's one responder builds
+/// each reply and writes it through this ([`StagesReplies`]): the responder serves every engine,
+/// and the write is this engine's, over its links.
+struct Replying<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+{
+    engine: &'a Session<L, C, Abi>,
+    answer: &'a answering::Answer,
 }
 
-impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Onward<'a, L, C> {
-    /// The replies to a query that came in under `generation`, in the turn whose flag `raised` is.
-    pub(super) fn to(
-        engine: &'a CoopEngine<L, C>,
-        generation: u64,
-        raised: &'a Cell<bool>,
-    ) -> Self {
-        Self {
-            engine,
-            generation,
-            raised,
-        }
-    }
-}
-
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> StagesReplies for Onward<'_, L, C> {
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> StagesReplies
+    for Replying<'_, L, C, Abi>
+{
     fn stage_reply(&mut self, parts: ReplyParts<'_>) -> Result<(), ReplyError> {
-        self.engine.send_reply(self.generation, parts, self.raised)
+        self.engine.send_reply(self.answer, parts)
     }
 }
 
-/// What the end of a turn of an answer lets go of ([`CoopEngine::answer`]).
+/// What the end of a turn of an answer lets go of ([`Session::answer`]).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Release {
     /// One hold of the query's Final: its callback returned.
@@ -202,7 +214,7 @@ pub(super) enum Release {
 /// the port's locks. The plane is shared with what answers outside the session's lock, and
 /// everything that shares it lies in the engine, which a kept query reaches by a weak handle
 /// alone, so none of them reads a row of its held Finals after the arena that lent them went.
-pub(super) type QueryPlane = wz_session_core::query_plane::QueryPlane<CoopCalls>;
+pub(super) type QueryPlane<Abi> = wz_session_core::query_plane::QueryPlane<CoopCalls<Abi>>;
 
 // The rows a form that lays its state out at the open lends the queries answered; the on-use form
 // counts them in its own tables and names none.
@@ -220,95 +232,23 @@ pub(super) use wz_session_core::query_plane::LOCAL_QUERY;
 /// The row of the plane's held Finals a get of the session's own takes before any of its legs is
 /// issued.
 #[cfg(feature = "local-queryable")]
-pub(super) type OwnFinalHold<'a> = wz_session_core::query_plane::OwnFinalHold<'a, CoopCalls>;
+pub(super) type OwnFinalHold<'a, Abi> =
+    wz_session_core::query_plane::OwnFinalHold<'a, CoopCalls<Abi>>;
 
 /// The calls begun on the queryables of the session one of its own gets reached, held in the get's
 /// own frame: `MAX_QUERYABLES` row addresses and a length (808 bytes on a 64-bit target and 404 on
 /// a 32-bit one at the build's default of 100 queryables), nested at most `MAX_PENDING_FINALS`
 /// deep.
 #[cfg(feature = "local-queryable")]
-pub(super) type Asked = wz_session_core::query_plane::Asked<CoopCalls>;
+pub(super) type Asked<Abi> = wz_session_core::query_plane::Asked<CoopCalls<Abi>>;
 
-// A call is a row's address alone; the stack cost stated on `Asked` holds while it stays so.
+// A call is a row's address alone, whatever set's callback the row holds; the stack cost stated on
+// `Asked` holds while it stays so.
 #[cfg(feature = "local-queryable")]
-const _: () = assert!(core::mem::size_of::<QueryableCall>() <= core::mem::size_of::<usize>());
-
-/// The session's own get as each of its queryables is shown it: the get's own key and options,
-/// read where they lie. What it shows is what the loopback body the wire builder makes of the same
-/// options carries (`QueryOptions::loopback_query`): the parameters and the attachment when not
-/// empty, and the value when its payload is not empty or its encoding is not the default one.
-#[cfg(feature = "local-queryable")]
-pub(super) struct OwnGet<'a> {
-    keyexpr: &'a str,
-    opts: &'a QueryOptionsOf<'a>,
-    /// The parameters as the get sends them (`QueryOptionsOf::sent_parameters`): the options' own
-    /// bytes, copied only for a get that appends the reply-keyexpr-any flag to stated ones.
-    parameters: Option<alloc::borrow::Cow<'a, [u8]>>,
-    /// The value's encoding as the view hands it to a queryable of the session: the one the get
-    /// states, else the default one when it carries a value. A view hands an encoding out as a
-    /// hint, so a lent one is copied for the session's own queryables.
-    encoding: Option<EncodingHint>,
-    carries_value: bool,
-    rid: wz_session_core::wire_id::RequestId,
-    qos: QosLevel,
-}
-
-#[cfg(feature = "local-queryable")]
-impl<'a> OwnGet<'a> {
-    pub(super) fn of(
-        keyexpr: &'a str,
-        opts: &'a QueryOptionsOf<'a>,
-        rid: wz_session_core::wire_id::RequestId,
-    ) -> Self {
-        let payload = opts.payload.as_deref().unwrap_or_default();
-        let stated = opts.encoding.as_ref().map(|encoding| encoding.view());
-        let names_one = |encoding: wz_session_core::sample::EncodingRef<'_>| {
-            encoding.packed_id >> 1 != 0 || encoding.schema.is_some()
-        };
-        let carries_value = !payload.is_empty() || stated.is_some_and(names_one);
-        Self {
-            keyexpr,
-            opts,
-            parameters: opts.sent_parameters(),
-            encoding: carries_value.then(|| {
-                stated
-                    .map(|encoding| encoding.to_hint())
-                    .unwrap_or_default()
-            }),
-            carries_value,
-            rid,
-            qos: opts.qos.unwrap_or(QosLevel::DEFAULT),
-        }
-    }
-}
-
-#[cfg(feature = "local-queryable")]
-impl OwnGet<'_> {
-    /// The get as the record each of the session's own queryables is handed.
-    pub(super) fn record(&self) -> QueryRef<'_> {
-        QueryRef {
-            parameters: self
-                .parameters
-                .as_deref()
-                .filter(|parameters| !parameters.is_empty()),
-            attachment: self
-                .opts
-                .attachment
-                .as_deref()
-                .filter(|attachment| !attachment.is_empty()),
-            source_info: self.opts.source_info.as_ref(),
-            payload: self
-                .carries_value
-                .then(|| self.opts.payload.as_deref().unwrap_or_default()),
-            encoding: self
-                .encoding
-                .as_ref()
-                .map(|encoding| (encoding.packed_id, encoding.schema.as_deref())),
-            is_local: true,
-            ..QueryRef::new(self.rid, self.keyexpr, self.qos)
-        }
-    }
-}
+const _: () = assert!(
+    core::mem::size_of::<QueryableCall<wz_capi_port::QueryableSink>>()
+        <= core::mem::size_of::<usize>()
+);
 
 /// A plane that holds the Finals of at most `rows` queries at once, in rows lent from an arena
 /// the test leaks, or counted where the tables take their memory on use. Only the registry's tests
@@ -323,13 +263,13 @@ impl OwnGet<'_> {
         all(wz_on_use, feature = "std", feature = "liveliness", feature = "listen")
     )
 ))]
-pub(super) fn leaked_plane(rows: usize) -> Box<QueryPlane> {
+pub(super) fn leaked_plane<Abi: EngineCallbacks>(rows: usize) -> Box<QueryPlane<Abi>> {
     let holds = leaked_holds(rows);
-    let mut place = Box::<QueryPlane>::new_uninit();
+    let mut place = Box::<QueryPlane<Abi>>::new_uninit();
     // SAFETY: the box's place is valid for writes of the plane, which stays there.
     unsafe {
         QueryPlane::init_at(
-            core::ptr::NonNull::from(&mut *place).cast::<QueryPlane>(),
+            core::ptr::NonNull::from(&mut *place).cast::<QueryPlane<Abi>>(),
             holds,
         );
         place.assume_init()
@@ -370,11 +310,20 @@ fn leaked_holds(rows: usize) -> PlaneHolds {
     )
 }
 
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> {
-    /// How many arrivals at a queryable were refused for want of a row to hold their Final.
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    Session<L, C, Abi>
+{
+    /// How many arrivals at a queryable were refused for want of a row to hold their Final, or
+    /// of room among the Requests the reader keeps for a link it owes answers (`parked`).
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn queries_refused(&self) -> u64 {
-        self.plane.refused()
+        self.plane.refused().saturating_add(self.requests_refused())
+    }
+
+    /// How many Requests were refused for want of room among those the reader keeps.
+    #[cfg(all(test, feature = "std", feature = "queryable"))]
+    fn requests_refused(&self) -> u64 {
+        self.requests_kept.refused()
     }
 
     /// How many replies and Finals were dropped for a place that holds another session than their
@@ -384,16 +333,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         self.plane.stale()
     }
 
+    /// How many answers of the session's reader found no place while their link had no room: replies
+    /// refused to their callbacks for want of a head or the bytes to hold them, and refused
+    /// Requests' Finals a link's row had no place for (`owed::OwedAnswers::unheld`).
+    #[cfg(all(test, feature = "std", feature = "queryable"))]
+    pub(crate) fn replies_unheld(&self) -> u64 {
+        self.answers_owed.unheld()
+    }
+
+    /// How many answers the reader owed a link were sent past its wait for room, left to the
+    /// session's expiry policy (`owed::OwedAnswers::expired`).
+    #[cfg(all(test, feature = "std", feature = "queryable"))]
+    pub(crate) fn answers_expired(&self) -> u64 {
+        self.answers_owed.expired()
+    }
+
     /// Keep the query `row` names, whose callback this thread runs: its row keeps what its replies
     /// are built from beside its key, read from the thread's record of the answer, which the
     /// caller keeps, and one hold more of its Final. A query kept already is kept once more. The
     /// row answered is `row` itself; `None`, holding nothing, when `row` is not the query this
     /// thread's innermost callback answers on this engine, since a hold taken anywhere else would
     /// come after the Final it was meant to keep. Refused as
-    /// [`super::SessionEngine::keep_query`] says.
+    /// [`super::SessionApi::keep_query`] says.
     pub(super) fn keep_row(&self, row: QueryRow) -> Result<Option<QueryRow>, Refusal> {
-        if super::SessionEngine::is_closed(self) {
+        if super::SessionApi::is_closed(self) {
             return Err(Refusal::Closed);
+        }
+        #[cfg(feature = "router")]
+        if row.generation == super::router_role::ROUTED_QUERY {
+            return self.keep_routed(row);
         }
         let me = core::ptr::from_ref(self) as usize;
         let answer = answering::HEADS
@@ -425,8 +393,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         key: &str,
         write: impl FnOnce(&mut dyn ReplyOut) -> R,
     ) -> Result<R, Option<ReplyError>> {
-        if super::SessionEngine::is_closed(self) {
+        if super::SessionApi::is_closed(self) {
             return Err(None);
+        }
+        #[cfg(feature = "router")]
+        if row.generation == super::router_role::ROUTED_QUERY {
+            return self.reply_routed(row.rid, write);
         }
         let me = core::ptr::from_ref(self) as usize;
         let mut write = Some(write);
@@ -436,35 +408,59 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     return None;
                 }
                 let write = write.take()?;
-                let mut onward = Onward::to(self, row.generation, &answer.raised);
-                let mut responder = QueryResponder::of_facts(
-                    row.rid,
-                    key,
-                    answer.facts,
-                    answer.accept,
-                    answer.qos,
-                    &mut onward,
-                );
-                Some(write(&mut responder))
+                Some(self.write_answer(answer, key, write))
             })
             .flatten();
         if let Some(written) = in_turn {
             return Ok(written);
         }
-        let kept = self
-            .plane
-            .with_holds(|holds| holds.kept_answer(row.generation, row.rid));
-        let (Some((accept, qos)), Some(write)) = (kept, write) else {
+        // A kept query's record is made for the reply from what its keep keeps and the place its
+        // row came by, read under one hold of the plane.
+        let kept = self.plane.with_holds(|holds| {
+            let (accept, qos) = holds.kept_answer(row.generation, row.rid)?;
+            Some((accept, qos, holds.place_of(row.generation, row.rid)))
+        });
+        let (Some((accept, qos, at)), Some(write)) = (kept, write) else {
             return Err(Some(ReplyError::NoQuery));
         };
-        let raised = Cell::new(false);
-        let written = {
-            let mut onward = Onward::to(self, row.generation, &raised);
-            let mut responder = QueryResponder::borrowing(row.rid, key, accept, qos, &mut onward);
-            write(&mut responder)
+        let answer = answering::Answer {
+            engine: me,
+            generation: row.generation,
+            rid: row.rid,
+            accept,
+            qos,
+            facts: KeyFacts::of(key),
+            at,
+            raised: Cell::new(false),
         };
-        self.answer(row.generation, row.rid, Release::Turn, raised.get());
+        let written = self.write_answer(&answer, key, write);
+        self.answer(row.generation, row.rid, Release::Turn, answer.raised.get());
         Ok(written)
+    }
+
+    /// `write` into a responder built from `answer`, whose key is `key`: every reply it makes
+    /// written where the answer's record says ([`Replying`]).
+    // Out of line: a reply in its query's turn and one by a kept query each inlined the build.
+    #[inline(never)]
+    fn write_answer<R>(
+        &self,
+        answer: &answering::Answer,
+        key: &str,
+        write: impl FnOnce(&mut dyn ReplyOut) -> R,
+    ) -> R {
+        let mut replying = Replying {
+            engine: self,
+            answer,
+        };
+        let mut responder = QueryResponder::of_facts(
+            answer.rid,
+            key,
+            answer.facts,
+            answer.accept,
+            answer.qos,
+            &mut replying,
+        );
+        write(&mut responder)
     }
 
     /// The record of the answer to `query`, which came in on the link of `generation`: what each
@@ -477,6 +473,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             accept: ReplyKeyExpr::from_parameter_bytes_in(self.reply_keys, query.parameters),
             qos: query.qos,
             facts: KeyFacts::of(query.keyexpr),
+            at: self
+                .plane
+                .with_holds(|holds| holds.place_of(generation, query.rid)),
             raised: Cell::new(false),
         }
     }

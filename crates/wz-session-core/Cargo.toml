@@ -67,6 +67,7 @@ feature-sets = [
         "session-fixed-storage",
         "session-keeps-keyexprs",
         "limits-lent-at-open",
+        "heap-tables-refused",
         "no_std",
     ] },
     # The slot profile, with every other feature beside it: the build `--all-features` makes.
@@ -137,12 +138,24 @@ log = ["dep:log", "sce-rust-runtime?/log"]
 # dev-dependency.
 policy-selection = []
 
+# `original-<original>`: the build serves the ABI that stands in for that original, whose crate
+# names it in every build. The generated domain of each policy that original's own build gives
+# another value than its declared default keeps that value beside the build's defaults where the
+# build states nothing of it (`Domain::keeping`), so the ABI's sessions open at it
+# (`SessionPolicy::of_original`) even in a build that keeps only its defaults. It only widens a
+# domain, so unified across a graph that serves two ABIs it narrows neither.
+original-zenoh-pico = []
+original-zenoh-c = []
+original-zenoh = []
+
 # `carries-<capability>`: the build carries the code of a capability of the C ABI whose behaviour
 # a policy turns on (the policy's `capability` in deploy/wz-config.toml). The generated domain of
 # that policy reads it: without it the policy allows upstream's value alone, so a document that
-# turns the behaviour on is refused rather than taken by a build that has no code to run. Each
-# carries no code of this crate; the ABI's capability of the same name forwards it
-# (`wz_config.py --check`, rule 11).
+# turns the behaviour on is refused rather than taken by a build that has no code to run. The ABI's
+# capability of the same name forwards it (`wz_config.py --check`, rule 11). Each carries no code of
+# this crate but `carries-local-subscriber` and `carries-local-queryable`, which keep a write
+# filter's count of the session's own entities (`session_tables::CountsOwn`): a build without
+# them delivers nothing to those entities, so no filter compiles a walk over them.
 carries-multicast-declarations = []
 carries-local-subscriber = []
 carries-local-queryable = []
@@ -158,21 +171,21 @@ carries-tx-fragment-credit = []
 carries-tx-held-wait = []
 carries-dial-in-flight = []
 carries-dial-address-reader = []
+carries-listen-in-background = []
+carries-accept-pending-close = []
+carries-concurrent-reads = []
 carries-interest-future = []
 carries-interest-answer = []
 carries-query-replies-with-final = []
+carries-reassembly-router = []
 carries-multicast-send-hold = []
+carries-access-acl-multicast = []
 carries-link-admission = []
 carries-handshake-regions = []
 carries-ext-body-rules = []
 carries-outbound-key-canon = []
-# A build of the pico ABI whose sessions run on the tokio engine (`wz-capi-core`), which runs
-# some policies' behaviour one way whatever a session states (the policy's `engine_fixed` in
-# deploy/wz-config.toml): their generated domains allow that value alone and default to it, so a
-# statement of the other is refused rather than run as something the engine does not do. Turned on
-# by `wz-capi-pico`'s `engine-tokio` (`wz_config.py --check`); carries no code. The zenoh-c ABI
-# carries none of those capabilities, and its sessions read none of those policies.
-fixed-by-engine-tokio = []
+carries-tls-material-at-link = []
+carries-tls-empty-roots-refused = []
 
 # `south-subregions`: a node whose south is a list of subregions a remote is placed in by rule (the
 # pin's `gateway/south` given as a list): `region_partition::SouthPartition::Custom`, its filters,
@@ -250,6 +263,14 @@ outbound-key-canon = []
 # own `key-matching-listener`, which the pico C ABI leaves off.
 key-matching-listener = []
 
+# `declaration-aggregation`: a row of the one table of entities that stands for the subscribers an
+# aggregate of the session's `aggregation/subscribers` includes (`ListenerKind::Aggregate`): told
+# to the peers as a subscriber on the aggregate, it calls nothing and hears nothing, while each
+# subscriber under it keeps its row, hears by its own key and is told to no peer
+# (`EntityAsk::untold`). Off by default; the cooperative engine names it through its
+# `open-plan`, the one way a plan's `aggregation/*` reaches it, which the pico C ABI leaves off.
+declaration-aggregation = []
+
 # `shared-application-half`: an application half that several faces share, each face with its own
 # peer (docs/c-abi-l3-tables.md, section 7). A matching watch keeps the vote of each peer whose
 # declarations match it and judges by their union (`declare::matching::MatchingVoter`), and a
@@ -279,6 +300,13 @@ link-sets = []
 # the pico ABI's capability of the same name selects.
 link-peer = []
 
+# `sample-verdict`: the verdict a session's judge gave a received sample, carried by the sample's
+# record (`SampleRef::verdict`) to every subscriber it is handed to, so a frame protected end to end
+# is judged once however many subscribers its key reaches (`sink::SampleJudge`). Without it a
+# record keeps no room for one. Off by default; named by the cooperative engine's `sample-verdict`,
+# which the pico ABI's `config-e2e` selects.
+sample-verdict = []
+
 # `publish-statements`: what a publish may state beside what it sends, each a policy of the session
 # model that only some engines carry out: a set of links (`entity-link-restriction`), a retry for a
 # publish that found no room (`publisher-admission-retry`) and the all-or-none form
@@ -290,6 +318,19 @@ link-peer = []
 # and the C ABI's own engine), and the pico ABI, which has no such door, leaves it off.
 publish-statements = []
 
+# `addressed-gets`: a pending get may take the replies and the Final of one node alone, by the
+# member of a group each came from (`SessionTables::admit_answers_only_of`): what an engine sets
+# where it asks a get addressed to one node of a group that holds that node beside others, whose
+# other members answer it too. Off by default, as upstream's get takes every answer; named by the
+# cooperative engine's `get-to-peer`.
+addressed-gets = []
+
+# `link-report`: a get's options may carry the caller's report of what became of each of its
+# sends, link by link (`link_report::LinkReport`), which the engine notes an entry in for each
+# face or group a send was decided for. Off by default, as upstream reports no link apart; named
+# by the cooperative engine's `link-report`.
+link-report = []
+
 # `face-departures`: a face's departure is held for the session's watchers of its faces until it is
 # told, and its place with it. The dial role's lost link waits in `Departing` until its owner says
 # the departure is told (`link_life::LinkIo::departure`). Without it no departure is held, as in a
@@ -299,6 +340,27 @@ publish-statements = []
 # for it: the crates whose builds tell faces to watchers name it (the cooperative engine's and the
 # coop runtime's `connectivity`).
 face-departures = []
+
+# `transport-closed-whole`: a session keeps whether its transport was closed whole (by this side,
+# by the peer's Close of the session, by a sender that found no room) rather than lost with its
+# link (`SessionLinkActions::note_closed_whole`), which a face's departure then tells
+# (`FaceSnapshot::closed_whole`). Upstream zenoh deletes no link of a transport it closes, so the
+# zenoh-c ABI tells no link's going for it; zenoh-pico's ABI does not tell the two apart. Off by
+# default, so a build whose ABI does not read it keeps no flag and notes nothing: every departure
+# there is told as a lost link's.
+transport-closed-whole = ["face-departures"]
+
+# `close-scope-link`: every Close this session writes names its link alone (`FLAG_T_CLOSE_S`
+# clear), the session's last link's as well, as zenoh's transport writes each Close
+# (`io/zenoh-transport/src/unicast/universal/transport.rs` @
+# `async fn close(&self, reason: u8) -> ZResult<()> {`, whose Close is `session: false`; no Close
+# of zenoh's transport sets the flag); the peer then deletes the link and with its last the
+# transport, and tells the link's going. Off, a link that is the whole of an established session
+# closes the session (the flag set), as zenoh-pico's transport does: its close passes
+# `link_only = false` (`src/transport/transport.c` @ `_z_transport_close(_z_transport_t *zt`),
+# which sets the flag (`src/protocol/definitions/transport.c` @ `if (link_only == false) {`). The
+# zenoh-c ABI turns it on; the zenoh-pico ABI keeps it off.
+close-scope-link = ["codec-close"]
 
 # The Put and Del bodies of a Request, which zenoh-pico's decoder takes and zenoh 1.10.1's does not
 # (its `RequestBody` has the Query alone): the arms of `wz-codecs/request-put-del` and the code that
@@ -326,6 +388,7 @@ alloc = [
     "dep:hashbrown",
     "zeroize/alloc",
     "dep:wz-heap",
+    "wz-keyexpr-match/alloc",
 ]
 
 # `storage-profile` -- a STORAGE PROFILE is selected, so the session tier's modules
@@ -333,7 +396,8 @@ alloc = [
 # tables, the session bundle) are compiled. There are two: the heap profile
 # (`alloc`, growable `Vec` / `String` / `Box`, the AP's and the default) and the
 # per-session slot profile (`session-slot`, storage of fixed size, NO allocator).
-# It is implied by each of the two and is not meant to be named on its own.
+# It is implied by each of the two and is not meant to be named on its own: a build
+# that has it without either is refused by name (`compile_error!` in `lib.rs`).
 #
 # It is what the module gates say where they used to say `alloc`: the machinery is
 # the same under either profile, and what differs is what it is made of. An item that
@@ -365,7 +429,7 @@ peer-row-pools = ["storage-profile"]
 # dependency line, where workspace feature unification would hand the AP the
 # capped backing. It implies nothing: without `alloc` the backing is already
 # fixed.
-bounded-heapless = []
+bounded-heapless = ["wz-keyexpr-match/bounded-heapless"]
 
 # `action-trace` keeps the session machine's action counters (`action_trace::ActionTrace`): every
 # action the unicast machine runs counts itself under the session's lock, and
@@ -383,6 +447,14 @@ action-trace = []
 # session has no gate to install and admits every reply, and a reply written from its parts never
 # builds the owned message a gate would read, so a library with no access policy links neither.
 reply-egress-gate = ["alloc"]
+
+# `egress-qos-overwrite` lets a link's egress gate (`SessionLinkActions::set_egress_gate`) answer
+# a QoS of its own for a publication or a query it admits (`EgressVerdict::AdmitWith`), which the
+# send writes the message with and routes it by, as upstream's QoS overwrite rewrites a message
+# before its face schedules it. Named by the cooperative engine's `access-qos-overwrite`. Without it
+# the gate admits or refuses, and no send carries the code that rewrites a message. `pubsub-qos`
+# because a publication written from its parts carries a QoS only with it.
+egress-qos-overwrite = ["reply-egress-gate", "storage-profile", "codec-push", "pubsub-qos"]
 
 # `key-set-closed` compiles in the closed key set: the sealed key table, the delivery of a message
 # by the selection of its key, the refusal of a key outside the set and the per-peer allowance. It
@@ -459,6 +531,13 @@ ext-pubsub-group-membership = ["alloc", "wire-bincode"]
 # alloc-independent so the no-alloc MCU reassembly lane (Layer G.8) is
 # unaffected (the alloc-gated `inbound` module is simply not compiled there).
 reassembly = ["dep:sce-rust-runtime", "codec-frame", "wz-codecs/codec-fragment"]
+
+# `growing-chains`: a table of the allocator's chain buffers whose buffers start empty and grow as
+# their chain is written, up to the table's bound (`HeapByteCells::try_growing`), as upstream's
+# defragmentation buffer grows to its `max_message_size`
+# (`io/zenoh-transport/src/common/defragmentation.rs` @ `if new_len > self.capacity {`). For the
+# zenoh-c preset on a host; a build without it keeps every buffer at its claimed room.
+growing-chains = ["alloc", "reassembly"]
 
 # transport-fragmentation (R311jm) — TX-side fragmentation: the action
 # layer splits an oversize FRAME into a `T_MID_FRAGMENT` chain
@@ -677,6 +756,16 @@ session-fixed-storage = []
 # its one link and reads its own aliases from that link's table; `wz-runtime-tokio` asserts at
 # build time that it is off (`declared_keyexprs::SESSION_KEEPS_KEYEXPRS`).
 session-keeps-keyexprs = []
+# No table of the growable policy (`bounded::Heap`) is built: its rows' column, chunks that are only
+# ever added (`slot_map::Chunked`), is not compiled, so where a row lies is one place and every
+# table's inlined row access reads it without asking whether the column is chunked. A table of that
+# policy is refused by the compiler where the build makes one (`slot_map::HeapRowsRefused`). A
+# SELECTOR, named by the final build of a C library on the cooperative engine (`wz-capi-pico`'s
+# `os-host`, `os-zephyr`), whose tables are of the lent, region and on-use policies, and by no
+# dependency line: the AP engine and the zenoh-c ABI's faces keep their tables on the growable
+# policy, and a crate whose tables are of it refuses a graph that unified the selector in
+# (`slot_map::HEAP_TABLES_REFUSED`).
+heap-tables-refused = []
 codec-push = ["codec-frame", "wz-codecs/codec-push", "wz-codecs-test-support/codec-push"]
 codec-request = ["codec-frame", "wz-codecs/codec-request", "wz-codecs-test-support/codec-request"]
 codec-response = ["codec-frame", "wz-codecs/codec-response", "wz-codecs-test-support/codec-response"]
@@ -925,6 +1014,22 @@ scout-rx-verdicts = []
 # needed). The wz-runtime-tokio `transport-unicast` foundational feature
 # forwards here.
 session-unicast = ["dep:sce-rust-runtime", "link-dial-walk"]
+
+# `retry-schedule`: the waits between the tries of a link's open, and between the rounds of a
+# session that dials its endpoints again, grow by a rule its owner states (`link_life::PaceRule`,
+# zenoh's `connect/retry`), and a session that dials again grows its waits until a link is up.
+# Off, every pace is zenoh-pico's fixed one and the rule holds nothing, so an image that names no
+# schedule carries neither the growth's arithmetic nor a field of it.
+retry-schedule = ["session-unicast"]
+
+# `limits-zenoh`: the build is a zenoh preset's, so each limit whose upstream key states it
+# (`zenoh_build` in `deploy/wz-config.toml`) defaults to zenoh's own value of that key, and the
+# preset opens upstream's own document: the zenoh-c ABI on the cooperative engine turns it on.
+# Cargo unifies it over a graph, so the build script states it (`links`) and a C ABI crate's
+# conformance statement reads what was compiled. Off, every limit keeps the declared default. The
+# host's pool of threads is sized by a limit too, in `wz-host-sync` below this crate, which reads
+# the same declaration under its own feature of the name, forwarded here.
+limits-zenoh = ["wz-platform?/limits-zenoh"]
 
 # `link-dial-walk`: the life of a face's link (`link_life`) walks the session's endpoints itself,
 # dialling each and running its handshake in the machine's `Dialing` and `Handshaking`, and stands
@@ -1285,9 +1390,9 @@ interest-answer = []
 # preset's group answers what is declared now and keeps no row. Gate-only.
 interest-future = ["interest-answer"]
 declare-queryable = ["codec-declare"]
-# R311jf — keyexpr matching composition toggles (§5.6). Gate-only (no
-# dep): each strips a branch in `keyexpr_match.rs` (an always-compiled
-# module). Off-semantics = the pattern token degrades to a literal
+# R311jf — keyexpr matching composition toggles (§5.6). Each forwards to
+# the matcher's switch of the same name (wz-keyexpr-match, re-exported as
+# the always-compiled `keyexpr_match`), which strips a branch. Off-semantics = the pattern token degrades to a literal
 # chunk compare. In `default` (above) so the matcher is batteries-
 # included for AP + every `cargo test -p wz-session-core` subset; a
 # minimal profile opts out via `--no-default-features` (MCU) and the
@@ -1296,10 +1401,10 @@ declare-queryable = ["codec-declare"]
 # (literal / canon / mapping / intersect) ship always-on with no feature
 # here (intersect is called unconditionally by the always-compiled
 # subscriber/queryable has_matching).
-keyexpr-wildcard-single = []
-keyexpr-wildcard-double = []
-keyexpr-dollar-star = []
-keyexpr-includes = []
+keyexpr-wildcard-single = ["wz-keyexpr-match/keyexpr-wildcard-single"]
+keyexpr-wildcard-double = ["wz-keyexpr-match/keyexpr-wildcard-double"]
+keyexpr-dollar-star = ["wz-keyexpr-match/keyexpr-dollar-star"]
+keyexpr-includes = ["wz-keyexpr-match/keyexpr-includes"]
 # R311y105 — keyexpr-prefix: the ungated non-wild-prefix SSOT (`keyexpr_prefix`
 # module: the `NonWildKeyExpr` newtype + `strip_nonwild_prefix`, the wz port of
 # zenoh `keyexpr::strip_nonwild_prefix`). A SELECTED primitive (the
@@ -1358,6 +1463,12 @@ liveliness-get = ["codec-declare", "rx-control"]
 # Standalone gate-only (no wz-codecs forward); wz-runtime-tokio forwards
 # its same-named feature here.
 transport-batching = []
+# `paced-window`: the link's window that the session's own senders write, for an engine whose
+# links have no writer to pull what the session stages (`SessionLinkActions::pace_link_window`),
+# and the count of what each link heard that tells them when to write it. Off, which is every
+# engine with a writer per link and zenoh-pico's one executor, a send never asks whether its
+# window is paced and a receipt counts nothing.
+paced-window = ["transport-batching", "session-unicast", "alloc"]
 
 # chunk-5 (SessionLinkActions struct move) — transport-keepalive gates
 # the migrated `start_keepalive_worker` / `stop_keepalive_worker` action
@@ -1558,12 +1669,32 @@ tx-lend-only = ["transport-tx-lend"]
 # decides; a statement of the count is refused by name and a build that states one does not
 # compile.
 tx-expiry-run = []
-# `tx-fragment-credit`: the session's budget of fragments (`set_fragment_tx_budget`) and the stop
-# fragment that tells the peer a chain was abandoned once some of it left, for a queue that credits
-# its fragments (`TxQueueConf::fragment_credit`: zenoh's always, pico's under the policy of the
-# same name, whose `on` the `carries-` feature admits). Without it, or off, a chain is
-# never cut for want of credit, and one cut by its link (no room, no slot) ends where it was cut,
-# as zenoh-pico's does, with the sequence number of the fragment that did not leave given back.
+# `serialize-quota`: a serializer held to the quota of its storage's bytes the process's runtime
+# limits state (`SERIALIZE_QUOTA_BYTES`, `serde_format::Quota`), a value past it refused whole
+# and counted. Without it a serializer keeps no quota and no count, as upstream's refuse no value:
+# its `Quota` is the storage alone, in the storage's bytes, its refusal of a value one no write
+# makes, and a statement of the quota is refused by name.
+serialize-quota = []
+# `e2e-sender-demux` and `instance-key`: the receiving judge's slots by sender and the instance
+# keyer, whose bounds (`E2E_SENDER_SLOTS`; `INSTANCE_KEY_FIELDS`, `INSTANCES_PER_MESSAGE`) the
+# process's runtime limits lend them (`process_limits::ProcessRows`). The machines are
+# `wz-app-frame`'s and the doors the pico ABI's; here each feature holds its rows in the process's
+# limits. Without it the rows are not held, a statement of them is refused by name, and the build's
+# value is what a machine made anyway is bounded by.
+e2e-sender-demux = []
+instance-key = []
+# `event-ring`: the process's event log, whose records (`EVENT_RING_SLOTS`) the process's runtime
+# limits lend it (`process_limits::ProcessRows`) when its owner opens. The ring is this crate's
+# (`event_ring`) and the log `wz-node-time`'s; without it the row is not held and a statement of
+# the limit is refused by name.
+event-ring = []
+# `tx-fragment-credit`: the session's budget of fragments (`set_fragment_tx_budget`), for a queue
+# that credits its fragments (`TxQueueConf::fragment_credit`: zenoh's always, pico's under the
+# policy of the same name, whose `on` the `carries-` feature admits), and the stop fragment that
+# tells the peer a chain was abandoned once some of it left, which ends every chain cut short,
+# whatever the queue. Without it a chain is never cut for want of credit, and one cut by its link
+# (no room, no slot) ends where it was cut, as zenoh-pico's does, with the sequence number of the
+# fragment that did not leave given back.
 tx-fragment-credit = []
 # `tx-held-wait`: a droppable message that finds its conduit held by another sender waits for room
 # out of its own `wait_before_drop` (`HeldDrop::WaitForRoom`: zenoh's queue, and pico's under the
@@ -1601,14 +1732,30 @@ multicast-locator-keys = []
 # and the keepalive reads no clock and asks the driver nothing. On by default.
 link-wire-reports = []
 
+# `link-quic-datagram`: `quic-datagram/`, wz's own name of the link of QUIC datagrams alone, is a
+# scheme of the endpoint grammar (`Scheme::QuicDatagram`), turned on by the runtime that carries
+# that link. Without it the name is no link's, and a build that carries no QUIC holds no row for it.
+# Said to direct dependents as `DEP_WZ_SESSION_CORE_QUIC_DATAGRAM`, for their matches of the tag.
+link-quic-datagram = []
+
 # `link-loss-count`: a count, on each link's transmit half, of the frames the session handed the
 # link that it did not write (`transport_tx::LinkTx::lost_frames`): each write its driver answered
 # dropped, whatever the cause, and each frame a lend-only send gave up after it was encoded for the
 # link. A send the session refused before it handed a frame over is its sender's error and the
-# transport's refusal count, not a loss of the link's. A word per link, which zenoh-pico's link
-# keeps no room for: off by default, named by the engines that tell a program a link's facts (the
-# pico ABI's `link-facts`).
+# transport's refusal count, not a loss of the link's. Beside it, the network messages the session
+# accepted for the link that did not reach the wire in the link's current life
+# (`transport_tx::LinkTx::messages_lost_this_life`): those of a batch its send place gave up, a
+# chain of fragments once, and one answered as sent that found no room. Two words per link, which
+# zenoh-pico's link keeps no room for: off by default, named by the engines that tell a program a
+# link's facts (the pico ABI's `link-facts`).
 link-loss-count = []
+
+# `row-said-at`: each row of a face's link names where the engine that made it keeps what the link
+# said as it came up (`face::SaidAt`, two words; of no size without it), so a reader handed the row
+# with no lock of the engine's asks it back for those facts while the link stands. Off by default,
+# as zenoh-pico's link keeps none of them: named by the engines that answer a program's link
+# accessors (the pico ABI's `link-accessors`).
+row-said-at = []
 
 # `declaration-sync-watch`: the no-progress watch of the peer's initial declarations
 # (`DECLARATION_SYNC_RX_NO_PROGRESS_MS` under a reacting `reliable-gap-reconnect`): the progress
@@ -1693,10 +1840,55 @@ transport-compose = [
 # supervisor name it; a build without it holds no process-wide state.
 process-runtime = ["dep:wz-platform"]
 
+# The listener rows a session holds for an extension (`ext_listeners`): the advanced subscriber's
+# sample-miss listeners, keyed by their subscriber, which the engine holds and walks without reading
+# the event, each row's callback under the platform's lock (`wz-platform`). An engine whose ABI
+# hosts the advanced plane names it, through the engine port's feature of the same name; a build
+# without it has no table.
+ext-listeners = ["alloc", "dep:wz-platform"]
+# A listener that may retract itself, or be retracted, from inside its own call: the table counts
+# each row's calls and lets a retracted row's callback go with its last call, so a call runs with the
+# table's lock released. wz's own; without it the rows are held as zenoh-pico holds its miss
+# handlers, called with the table's lock held, so a retraction made inside a call of the same table
+# never returns, as zenoh-pico's does not. Only `wz-capi-pico`'s `advanced-miss-self-retract` names
+# it, as the ABI's calls of `retract` are spelled for the build its feature says.
+ext-listeners-reentrant = ["ext-listeners"]
+
+# The set of a program's listeners declared on one entity of a C ABI (`listener_set`): any number
+# of them, each removed by the id it was given and called with the set unlocked, under the
+# platform's lock (`wz-platform`). The zenoh-c ABI names it for its advanced subscriber's miss
+# listeners; a build without it has no set.
+listener-sets = ["alloc", "dep:wz-platform"]
+
+# The queries an engine keeps on the heap past their callbacks (`held_slab`), for an engine whose
+# runtime holds a kept query as a value of its own (the tokio registry's faces, a router node),
+# under the platform's lock (`wz-platform`). The cooperative engine keeps a kept query in the row
+# of its Final and names none of it.
+held-slab = ["alloc", "dep:wz-platform"]
+# A periodic job as an engine that runs it in a task or a thread of its own holds it (`held_tick`),
+# under the platform's lock and condition variable (`wz-platform`): the tokio engine's tickers. The
+# cooperative engine runs its jobs in its own turn and holds none.
+held-tick = ["alloc", "dep:wz-platform"]
+
+# A byte string that goes on along a chain of fixed chunks past its first slice
+# (`byte_run::RunRef::chained`): what an advanced publisher's cache, which keeps a sample in a chain of fixed chunks, answers a
+# get out of. `wz-ext-pubsub` turns it on wherever it builds that cache; a build without it lends
+# every byte string in one slice, and its readers read one slice.
+advanced-cache = []
+
 # R311y22b — no [build-dependencies]: the statechart codegen moved to the
 # committed out/wz-session-core/*_sm.rs via the `xtask` codegen SSOT, so its
 # build script (build.rs, which states the cfgs its features decide) generates
 # nothing and the crate pulls no sce-codegen toolchain.
+
+# What the serialization format costs per fixed-width number, written and read back, one value at
+# a time and as a run (benches/serde_numbers_cost.rs): the instrument the move of those bytes into
+# SCE documents is held to, built against the tree before the move and after. `harness = false`
+# because the libtest bench harness is nightly-only and this toolchain is pinned stable.
+[[bench]]
+name = "serde_numbers_cost"
+harness = false
+required-features = ["ext-pubsub-serde-codec"]
 
 [dependencies]
 # Why a link went (`link::LinkCause`), the kinds a face's departure is told with and the one reading of
@@ -1747,13 +1939,15 @@ wz-switchboard-schema = { path = "../wz-switchboard-schema", optional = true }
 # declared direct so the import path `sce_forge_runtime::codec::CodecError`
 # resolves without going through wz-codecs's namespace.
 sce-forge-runtime = { path = "../../vendor/sce/backends/rust/forge-runtime", default-features = false }
-# The schema units this crate includes (`key_facts_schema`, `keyexpr_shape_schema`)
-# implement `::sce_portable_bytes::MapKey`, so a payload can key a map (SCE ADR 0108
+# The schema units this crate includes (`reset_peer_schema`, `fragment_pacing_step` and the
+# others of its generated records) implement `::sce_portable_bytes::MapKey`, so a payload can key a map (SCE ADR 0108
 # D1). The crate is already in the graph through wz-codecs; declared direct so the
 # generated path resolves. No feature here: `MapKey` and an `Inline` map need no
 # allocator. `alloc` forwards `sce-portable-bytes/alloc` because the heap profile's
 # reset table names the `Heap` storage, which exists only under it.
 sce-portable-bytes = { path = "../../vendor/sce/backends/rust/portable-bytes", default-features = false }
+# The keyexpr matcher (`keyexpr_match`), its backing and wildcards this crate's features.
+wz-keyexpr-match = { path = "../wz-keyexpr-match", default-features = false }
 # R311di-13 — hashbrown for the resolve_wireexpr peer-keyexpr-table
 # lookup (HashMap<u64, String>). default-features = false stays
 # no_std-clean; the wz-runtime-tokio side already depends on hashbrown
@@ -1843,6 +2037,9 @@ wz-session-core = { path = ".", default-features = false, features = ["transport
 # The host's lock for the process's snapshot in the test build (`process-runtime`), which links no
 # critical-section implementation.
 wz-platform = { path = "../wz-platform", features = ["std"] }
+# The matcher's count of its walks, which the tests of the registries read to tell an answer from
+# the keys' facts from a walk.
+wz-keyexpr-match = { path = "../wz-keyexpr-match", default-features = false, features = ["walk-count"] }
 # R311ds — the four declare/* registries' wider behavioural tests
 # (callback fan-out value capture, mixed-message dispatch) migrated
 # here from the wz-runtime-tokio shells, joining the existing R311dm
@@ -1851,6 +2048,8 @@ wz-platform = { path = "../wz-platform", features = ["std"] }
 # path-dep boundary keeps zero test-only code in the production
 # artifact regardless of workspace-level Cargo feature unification.
 wz-session-core-test-support = { path = "../wz-session-core-test-support" }
+# The files of the checkout the tests read at run time, each named by its tree path.
+wz-codegen-build = { path = "../wz-codegen-build" }
 # R311fu — owned->wire `TestWire` projection SSOT for the request/
 # response builder byte-compare tests (request_build / response_build /
 # query). This crate's `codec-request` / `codec-response` features

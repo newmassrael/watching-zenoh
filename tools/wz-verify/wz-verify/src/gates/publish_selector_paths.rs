@@ -4,6 +4,10 @@
 //! `publish_selector_paths`: the registry of every fact the dissection's declared shape has
 //! published to a selector, kept as the append-only ledger it is.
 //!
+//! The pre-push hook and `scripts/run-ci.sh` run this gate's check as `scripts/wz-verify.sh
+//! publish_selector_paths`, in place of its script. The script stays for `--append`, which writes
+//! the ledger, and for its selftest.
+//!
 //! The port of `scripts/lib/publish_selector_paths.py`'s gate half, whose docstring (printed on a
 //! usage error) states the modes: `--check <ref>` refuses a line `<ref>` published and this
 //! tree lost or changed, `--selftest` checks the append and the comparison against fixtures. The
@@ -22,10 +26,21 @@
 
 use std::collections::BTreeSet;
 
-use wz_corpus::{git, py, Corpus};
+use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Docstring, Gate, Origin, Reads, Report};
 use crate::text::{py_str, py_str_list};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &["crates/wz-session-core/src/published_selector_paths.txt"],
+    env: &[],
+    outside: &[
+        "the ledger as the ref the command line names holds it, through git",
+        "the location of the tree",
+    ],
+};
 
 const LEDGER_REL: &str = "crates/wz-session-core/src/published_selector_paths.txt";
 const MARK: &str = "PUBLISH\t";
@@ -38,7 +53,7 @@ const APPEND_STAYS: &str =
 /// The ref the CI checks against.
 const CHECK_REF: &str = "origin/main";
 
-const DOC: &str = r#"R4234 (no register item) -- the registry of every fact the dissection's
+const DOC: Docstring = r#"R4234 (no register item) -- the registry of every fact the dissection's
 declared shape has published to a selector (`crates/wz-session-core/src/published_selector_paths.txt`), kept as
 the append-only ledger it is.
 
@@ -135,10 +150,16 @@ pub fn lost<'a>(before: &'a str, after: &str) -> Vec<&'a str> {
         .collect()
 }
 
+/// The ledger as another ref of the repository holds it: history, not the tree.
+const AT_REF: &str = "the ledger as the ref the command line names holds it, through git";
+
 /// The ledger as `reference` holds it, None where that ref has none yet; Err when git cannot run.
 fn ledger_at(cx: &Context, reference: &str) -> Result<Option<String>, String> {
     let spec = format!("{reference}:{LEDGER_REL}");
-    let done = git::command(cx.root(), &["show", &spec])
+    let done = cx
+        .tracer()
+        .outside(AT_REF)
+        .git_command(cx.root(), &["show", &spec])
         .stdin(std::process::Stdio::null())
         .output()
         .map_err(|e| format!("cannot run git ({e})"))?;
@@ -269,8 +290,16 @@ pub struct PublishSelectorPaths;
 pub const GATE: &dyn Gate = &PublishSelectorPaths;
 
 impl Gate for PublishSelectorPaths {
-    fn python(&self) -> &'static str {
-        "scripts/lib/publish_selector_paths.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/publish_selector_paths.py")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -318,6 +347,12 @@ impl Gate for PublishSelectorPaths {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "publish_selector_paths");
+    }
 
     #[test]
     fn publish_selector_paths_every_selftest_check_holds() {

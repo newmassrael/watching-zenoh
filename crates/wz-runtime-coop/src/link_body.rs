@@ -10,25 +10,27 @@
 //! the variant the link was made as: one tag, one test.
 
 use core::cell::Cell;
+use core::marker::PhantomData;
 use core::mem::MaybeUninit;
+use core::ops::{Deref, DerefMut};
 
 use wz_session_core::byte_cells::CellFlag;
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
 #[cfg(not(feature = "session-unicast-accept"))]
 use wz_session_core::link::LinkRoom;
-#[cfg(feature = "alloc")]
+#[cfg(any(feature = "alloc", feature = "link-interfaces"))]
 use wz_session_core::link::LinkSubject;
 use wz_session_core::link::{
-    BoxedLinkDriver, LinkEnds, LinkSendOutcome, LostCause, RoomAnswer, RoomWait, TxSlot,
-    TxSlotGrant,
+    BoxedLinkDriver, LinkEnds, LinkSendOutcome, LostCause, RoomAnswer, RoomWait, TxLent,
+    TxQueueShape, TxSlot,
 };
 use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
 
-use crate::erased_socket::SocketFault;
-use crate::session_drive::SessionDatagramLink;
+use crate::erased_socket::{PlacedSockets, SocketFault};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::WaitOn;
+use crate::session_drive::{CloseTurn, SessionDatagramLink};
 use crate::stream_link::StreamFlow;
 use crate::udp_link::DatagramFlow;
 
@@ -42,7 +44,9 @@ pub(crate) const ADDED: u8 = 2;
 /// A session's link over one platform socket, its buffers in regions of flags `C`: a datagram
 /// socket's or a stream's, as the stack that made it opened it; or the one kind of link `X` the
 /// set it is read through adds beside the stack's ([`Self::Added`]), [`NoLink`] where it adds
-/// none, which no link can be, so every match of the variant drops its arm.
+/// none, which no link can be, so every match of the variant drops its arm. `K` states which
+/// flows a link of the body can be made as ([`Flows`]): a flow it holds none of has no value in
+/// the body ([`Held`]), so every call reaches past its arm and no code of that flow is built.
 ///
 /// The socket of either flow is held in the place `P` its composer states
 /// ([`crate::erased_socket`]): every socket of the links that compose it, so one body of each flow
@@ -55,11 +59,11 @@ pub(crate) const ADDED: u8 = 2;
 // link on a heap the slot profile does not have.
 #[allow(clippy::large_enum_variant)]
 #[repr(u8)]
-pub enum LinkBody<P, C: CellFlag = Cell<bool>, X = NoLink> {
+pub enum LinkBody<P, C: CellFlag = Cell<bool>, X = NoLink, K = EveryFlow> {
     /// A link over a datagram socket, bound to one peer.
-    Datagram(DatagramFlow<P, C>) = DATAGRAM,
+    Datagram(Held<DatagramFlow<P, C>, K>) = DATAGRAM,
     /// A link over a connected stream, under its framing.
-    Stream(StreamFlow<P, C>) = STREAM,
+    Stream(Held<StreamFlow<P, C>, K>) = STREAM,
     /// A link the stack does not open, of the one kind its composer holds: made and placed by the
     /// composer (`crate::session_drive::HoldsLink`), never one where it holds [`NoLink`].
     Added(X) = ADDED,
@@ -67,13 +71,13 @@ pub enum LinkBody<P, C: CellFlag = Cell<bool>, X = NoLink> {
 
 impl<P, C: CellFlag, X> From<DatagramFlow<P, C>> for LinkBody<P, C, X> {
     fn from(flow: DatagramFlow<P, C>) -> Self {
-        Self::Datagram(flow)
+        Self::Datagram(Held::from(flow))
     }
 }
 
 impl<P, C: CellFlag, X> From<StreamFlow<P, C>> for LinkBody<P, C, X> {
     fn from(flow: StreamFlow<P, C>) -> Self {
-        Self::Stream(flow)
+        Self::Stream(Held::from(flow))
     }
 }
 
@@ -87,6 +91,82 @@ macro_rules! on_flow {
         }
     };
 }
+
+/// The flows a link of a [`LinkBody`] can be made as, which the body's composer states from the
+/// sockets it composes: a stack whose dials carry no stream names a body that holds no stream
+/// link, and one with no datagram socket a body that holds no datagram link.
+pub trait Flows {
+    /// Whether a link of the body can be made over a datagram socket.
+    const DATAGRAM: bool;
+    /// Whether a link of the body can be made over a stream.
+    const STREAM: bool;
+}
+
+/// Both flows: the body of a composer that states no narrower set.
+#[derive(Debug)]
+pub struct EveryFlow;
+
+impl Flows for EveryFlow {
+    const DATAGRAM: bool = true;
+    const STREAM: bool = true;
+}
+
+/// The flow `F` of a body of flows `K`, laid out as the flow alone. One is made only where `K`
+/// holds the flow (`Held::datagram`, `Held::stream`), so a body that holds none of a flow has no
+/// value of its variant, and every call through the variant is known not to be reached.
+#[repr(transparent)]
+#[derive(Debug)]
+pub struct Held<F, K>(F, PhantomData<K>);
+
+impl<F> From<F> for Held<F, EveryFlow> {
+    fn from(flow: F) -> Self {
+        Self(flow, PhantomData)
+    }
+}
+
+/// The constructor and the reach of [`Held`] for one flow, read from the fact of `K` that says
+/// whether the body holds it.
+macro_rules! held_flow {
+    ($flow:ident, $fact:ident, $new:ident) => {
+        impl<P, C: CellFlag, K: Flows> Held<$flow<P, C>, K> {
+            /// `flow` in a body of flows `K`; none where `K` holds no link of it.
+            #[inline(always)]
+            pub fn $new(flow: $flow<P, C>) -> Option<Self> {
+                K::$fact.then_some(Self(flow, PhantomData))
+            }
+        }
+
+        impl<P, C: CellFlag, K: Flows> Deref for Held<$flow<P, C>, K> {
+            type Target = $flow<P, C>;
+
+            #[inline(always)]
+            fn deref(&self) -> &$flow<P, C> {
+                if !K::$fact {
+                    // SAFETY: this constructor and the body's `try_` makers in place are the
+                    // only makers of a value for a `K` other than `EveryFlow`, which holds every
+                    // flow, and they make none where `K` holds no link of this flow; `K::$fact`
+                    // is a constant, so no value is here.
+                    unsafe { core::hint::unreachable_unchecked() }
+                }
+                &self.0
+            }
+        }
+
+        impl<P, C: CellFlag, K: Flows> DerefMut for Held<$flow<P, C>, K> {
+            #[inline(always)]
+            fn deref_mut(&mut self) -> &mut $flow<P, C> {
+                if !K::$fact {
+                    // SAFETY: as in `deref`.
+                    unsafe { core::hint::unreachable_unchecked() }
+                }
+                &mut self.0
+            }
+        }
+    };
+}
+
+held_flow!(DatagramFlow, DATAGRAM, datagram);
+held_flow!(StreamFlow, STREAM, stream);
 
 /// The kind of link a set that adds none to its stack's names ([`LinkBody::Added`]): no value of
 /// it can be made, so the variant over it is no link a stack holds.
@@ -130,7 +210,8 @@ impl<P, C: CellFlag, X> LinkBody<P, C, X> {
         make: impl FnOnce(&mut MaybeUninit<DatagramFlow<P, C>>) -> &mut DatagramFlow<P, C>,
     ) -> &mut Self {
         // SAFETY: `DATAGRAM` is the discriminant of the variant whose field is a
-        // `DatagramFlow<P, C>`, and `make` leaves a whole one at the place it is handed (its type).
+        // `DatagramFlow<P, C>` held by a body of every flow, laid out as the flow alone, and
+        // `make` leaves a whole one at the place it is handed (its type).
         unsafe { write_tagged(place, DATAGRAM, make) }
     }
 
@@ -139,9 +220,37 @@ impl<P, C: CellFlag, X> LinkBody<P, C, X> {
         place: &mut MaybeUninit<Self>,
         make: impl FnOnce(&mut MaybeUninit<StreamFlow<P, C>>) -> &mut StreamFlow<P, C>,
     ) -> &mut Self {
-        // SAFETY: `STREAM` is the discriminant of the variant whose field is a `StreamFlow<P, C>`,
-        // and `make` leaves a whole one at the place it is handed (its type).
+        // SAFETY: as in `Self::datagram_in`, for the stream variant.
         unsafe { write_tagged(place, STREAM, make) }
+    }
+}
+
+impl<P: PlacedSockets, C: CellFlag, X, K: Flows> LinkBody<P, C, X, K> {
+    /// [`Self::datagram_in`] in a body of flows `K`: none, `make` not called and `place` as it
+    /// was, where `K` holds no datagram link.
+    pub fn try_datagram_in(
+        place: &mut MaybeUninit<Self>,
+        make: impl FnOnce(&mut MaybeUninit<DatagramFlow<P, C>>) -> &mut DatagramFlow<P, C>,
+    ) -> Option<&mut Self> {
+        if !K::DATAGRAM {
+            return None;
+        }
+        // SAFETY: `DATAGRAM` is the discriminant of the variant whose field is a held
+        // `DatagramFlow<P, C>`, laid out as the flow alone, and `make` leaves a whole one at the
+        // place it is handed (its type); `K` holds the flow, as `Held::datagram` requires.
+        Some(unsafe { write_tagged(place, DATAGRAM, make) })
+    }
+
+    /// [`Self::try_datagram_in`] for the stream link `make` writes.
+    pub fn try_stream_in(
+        place: &mut MaybeUninit<Self>,
+        make: impl FnOnce(&mut MaybeUninit<StreamFlow<P, C>>) -> &mut StreamFlow<P, C>,
+    ) -> Option<&mut Self> {
+        if !K::STREAM {
+            return None;
+        }
+        // SAFETY: as in `Self::try_datagram_in`, for the stream variant.
+        Some(unsafe { write_tagged(place, STREAM, make) })
     }
 
     /// The same link, waited on by its owner when its socket can be
@@ -179,8 +288,8 @@ impl<P, C: CellFlag, X> LinkBody<P, C, X> {
 /// `make`, where the field lies, then its tag.
 ///
 /// # Safety
-/// `E` is a `repr(u8)` enum whose variant `tag` has one field, of type `V`, and `make` leaves a
-/// whole `V` at the place it is handed.
+/// `E` is a `repr(u8)` enum whose variant `tag` has one field, of type `V` or laid out as one
+/// (`repr(transparent)` over a `V`), and `make` leaves a whole `V` at the place it is handed.
 pub(crate) unsafe fn write_tagged<E, V>(
     place: &mut MaybeUninit<E>,
     tag: u8,
@@ -206,25 +315,23 @@ pub(crate) unsafe fn write_tagged<E, V>(
 // where it sets it up or ends it, none of them on the walk of its input, and each carries a call
 // instead of the test and every variant. Left inline are the entries whose answer is one
 // variant's alone.
-impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> BoxedLinkDriver
-    for LinkBody<P, C, X>
+impl<
+        P: PlacedSockets,
+        C: CellFlag,
+        X: SessionDatagramLink + BoxedLinkDriver + 'static,
+        K: Flows,
+    > BoxedLinkDriver for LinkBody<P, C, X, K>
 {
     // The copying send over the link's own type (`crate::link_storage::send_copied`), not the
-    // flow's: the slot entries are reached as this type's, and no table of a flow is built for the
-    // send; the answer is checked as the flow's own send would check it. A link the set adds sends
-    // as it sends itself.
+    // flow's: the ring's entries are reached as this type's, and no table of a flow is built for
+    // the send. A link the set adds sends as it sends itself.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     #[inline(never)]
     fn send_blocking(&self, bytes: &[u8], reliability: Reliability) -> LinkSendOutcome {
         if let LinkBody::Added(link) = self {
             return link.send_blocking(bytes, reliability);
         }
-        let sent = crate::link_storage::send_copied(self, bytes, reliability, Priority::DEFAULT);
-        match self {
-            LinkBody::Datagram(flow) => flow.check_copied(sent),
-            LinkBody::Stream(flow) => flow.copied(sent),
-            LinkBody::Added(_) => sent,
-        }
+        crate::link_storage::send_copied(self, bytes, reliability, Priority::DEFAULT)
     }
 
     #[cfg(not(all(feature = "alloc", not(feature = "session-slot"))))]
@@ -254,7 +361,7 @@ impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> BoxedLi
         class: Reliability,
         priority: Priority,
         wait: RoomWait,
-    ) -> (RoomAnswer, Option<TxSlotGrant>) {
+    ) -> (RoomAnswer, Option<TxLent>) {
         match self {
             #[cfg(feature = "session-unicast-accept")]
             LinkBody::Datagram(flow) => flow.wait_for_room_lent(class, priority, wait),
@@ -267,14 +374,11 @@ impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> BoxedLi
         }
     }
 
+    // The slot and its memory in one answer of the variant's region: the parts the trait derives
+    // it from by default are not asked of the body.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
-    fn tx_slot_acquire(&self, want: usize, priority: Priority) -> Option<TxSlotGrant> {
-        on_flow!(self, flow => flow.tx_slot_acquire(want, priority))
-    }
-
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
-    fn tx_slot_storage(&self, slot: TxSlot) -> (*mut u8, usize) {
-        on_flow!(self, flow => flow.tx_slot_storage(slot))
+    fn tx_lend(&self, want: usize, priority: Priority) -> Option<TxLent> {
+        on_flow!(self, flow => flow.tx_lend(want, priority))
     }
 
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
@@ -289,25 +393,95 @@ impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> BoxedLi
         on_flow!(self, flow => flow.tx_slot_send(slot, start, len, reliability, priority))
     }
 
+    // A datagram socket takes each datagram whole at its send, so only a stream has a frame to
+    // finish before it begins another.
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    fn tx_offer(
+        &self,
+        slot: TxSlot,
+        start: usize,
+        len: usize,
+        reliability: Reliability,
+        priority: Priority,
+    ) -> Option<LinkSendOutcome> {
+        match self {
+            LinkBody::Datagram(flow) => {
+                Some(flow.tx_slot_send(slot, start, len, reliability, priority))
+            }
+            LinkBody::Stream(flow) => flow.tx_offer(slot, start, len, reliability, priority),
+            LinkBody::Added(link) => link.tx_offer(slot, start, len, reliability, priority),
+        }
+    }
+
+    // Copied into a slot and offered as a lent frame is, through this body's own entries, so a
+    // stream still writing an earlier frame answers `None` and the sender keeps the bytes.
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    fn tx_offer_copied(
+        &self,
+        bytes: &[u8],
+        reliability: Reliability,
+        priority: Priority,
+    ) -> Option<LinkSendOutcome> {
+        if let LinkBody::Added(link) = self {
+            return link.tx_offer_copied(bytes, reliability, priority);
+        }
+        crate::link_storage::offer_copied(self, bytes, reliability, priority)
+    }
+
+    // A stream publishes the Close behind every frame lent before it; a datagram socket takes each
+    // datagram whole and at once, whatever its band, so its Close is sent as any datagram of the
+    // link is.
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    fn tx_last(&self, close: &[u8], reliability: Reliability, at_once: bool) -> LinkSendOutcome {
+        match self {
+            LinkBody::Stream(flow) => flow.tx_last(close),
+            LinkBody::Added(link) => link.tx_last(close, reliability, at_once),
+            LinkBody::Datagram(_) => self.send_blocking(close, reliability),
+        }
+    }
+
+    // A flow's ring never refuses a frame handed back, so no sender keeps one for it.
+    fn tx_kept_none(&self) {
+        if let LinkBody::Added(link) = self {
+            link.tx_kept_none();
+        }
+    }
+
+    // A flow never waits for its peer to read: what its stream does not take waits in its ring.
+    fn set_lease(&self, lease_ms: u64) {
+        if let LinkBody::Added(link) = self {
+            link.set_lease(lease_ms);
+        }
+    }
+
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn tx_slot_abort(&self, slot: TxSlot) {
         on_flow!(self, flow => flow.tx_slot_abort(slot))
     }
 
+    // A flow's ring is its own memory, which no other link takes and no frame of its own
+    // reserves: a frame lent may stay open, and the room of one is the ring's.
     #[cfg(feature = "session-unicast-accept")]
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn tx_slot_spare(&self) -> bool {
-        on_flow!(self, flow => flow.tx_slot_spare())
+        match self {
+            LinkBody::Added(link) => link.tx_slot_spare(),
+            LinkBody::Stream(_) | LinkBody::Datagram(_) => true,
+        }
     }
 
     #[cfg(feature = "session-unicast-accept")]
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn tx_slot_claimable(&self) -> bool {
-        on_flow!(self, flow => flow.tx_slot_claimable())
+        match self {
+            LinkBody::Added(link) => link.tx_slot_claimable(),
+            LinkBody::Stream(_) | LinkBody::Datagram(_) => true,
+        }
     }
 
     fn tx_reserve(&self, on: bool) -> bool {
-        on_flow!(self, flow => flow.tx_reserve(on))
+        match self {
+            LinkBody::Added(link) => link.tx_reserve(on),
+            LinkBody::Stream(_) | LinkBody::Datagram(_) => false,
+        }
     }
 
     fn open_blocking(&self) {
@@ -324,7 +498,7 @@ impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> BoxedLi
         on_flow!(self, flow => flow.link_ends())
     }
 
-    #[cfg(feature = "alloc")]
+    #[cfg(any(feature = "alloc", feature = "link-interfaces"))]
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn link_subject(&self) -> Option<&LinkSubject> {
         on_flow!(self, flow => flow.link_subject())
@@ -363,13 +537,85 @@ impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> BoxedLi
     fn link_rx_capacity(&self) -> usize {
         on_flow!(self, flow => flow.link_rx_capacity())
     }
+
+    // A stream is told the most one frame of the session's batch takes; a datagram socket takes a
+    // datagram whole and keeps no mark, and a link the set adds answers for itself.
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    fn shape_tx_queue(&self, shape: TxQueueShape) {
+        match self {
+            LinkBody::Datagram(_) => {}
+            LinkBody::Stream(flow) => flow.shape_tx_queue(shape),
+            LinkBody::Added(link) => link.shape_tx_queue(shape),
+        }
+    }
+
+    // A stream link may carry its best-effort frames apart (`StreamSocket::apart_mtu`); a
+    // datagram link carries both classes alike, and a link the set adds answers for itself.
+    #[cfg(feature = "quic")]
+    #[inline(never)]
+    fn wait_for_room_for(
+        &self,
+        class: Reliability,
+        priority: Priority,
+        wait: RoomWait,
+    ) -> RoomAnswer {
+        match self {
+            LinkBody::Datagram(_) => self.wait_for_room(priority, wait),
+            LinkBody::Stream(flow) => flow.wait_for_room_for(class, priority, wait),
+            LinkBody::Added(link) => link.wait_for_room_for(class, priority, wait),
+        }
+    }
+
+    #[cfg(feature = "quic")]
+    #[inline(never)]
+    fn link_mtu_for(&self, class: Reliability) -> usize {
+        match self {
+            LinkBody::Datagram(flow) => flow.link_mtu(),
+            LinkBody::Stream(flow) => flow.link_mtu_for(class),
+            LinkBody::Added(link) => link.link_mtu_for(class),
+        }
+    }
+
+    #[cfg(feature = "quic")]
+    #[inline(never)]
+    fn batch_length_prefixed_for(&self, class: Reliability) -> bool {
+        match self {
+            LinkBody::Datagram(_) => false,
+            LinkBody::Stream(flow) => flow.batch_length_prefixed_for(class),
+            LinkBody::Added(link) => link.batch_length_prefixed_for(class),
+        }
+    }
+
+    #[cfg(feature = "quic")]
+    #[inline(never)]
+    fn carries_apart(&self, class: Reliability) -> bool {
+        match self {
+            LinkBody::Datagram(_) => false,
+            LinkBody::Stream(flow) => flow.carries_apart(class),
+            LinkBody::Added(link) => link.carries_apart(class),
+        }
+    }
+
+    #[cfg(feature = "quic")]
+    #[inline(never)]
+    fn ms_since_wire_write_for(&self, class: Reliability) -> Option<u64> {
+        match self {
+            LinkBody::Datagram(_) => None,
+            LinkBody::Stream(flow) => flow.ms_since_wire_write_for(class),
+            LinkBody::Added(link) => link.ms_since_wire_write_for(class),
+        }
+    }
 }
 
 // Inline, every entry but the two marked: the session's walk of a link's input (its turn, the
 // read, the take of what was read) reaches these at each message received, where a call would be
 // paid per message.
-impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> SessionDatagramLink
-    for LinkBody<P, C, X>
+impl<
+        P: PlacedSockets,
+        C: CellFlag,
+        X: SessionDatagramLink + BoxedLinkDriver + 'static,
+        K: Flows,
+    > SessionDatagramLink for LinkBody<P, C, X, K>
 {
     fn service(&self) {
         on_flow!(self, flow => flow.service())
@@ -448,12 +694,30 @@ impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> Session
         }
     }
 
+    fn close_turn(&self, now_us: u64) -> CloseTurn {
+        match self {
+            LinkBody::Datagram(_) => CloseTurn::Ended,
+            LinkBody::Stream(flow) => flow.close_turn(now_us),
+            LinkBody::Added(link) => link.close_turn(now_us),
+        }
+    }
+
     fn keeps_input(&self) -> bool {
         on_flow!(self, flow => flow.keeps_input())
     }
 
     fn keep(&self) {
         on_flow!(self, flow => flow.keep())
+    }
+
+    // A datagram carries a lean unit whole, as it carries any batch.
+    #[cfg(feature = "transport-lowlatency")]
+    fn lean_framing(&self) {
+        match self {
+            LinkBody::Datagram(_) => {}
+            LinkBody::Stream(flow) => flow.lean_framing(),
+            LinkBody::Added(link) => link.lean_framing(),
+        }
     }
 
     fn lends_until_next_receive(&self) -> bool {
@@ -472,6 +736,26 @@ impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> Session
             LinkBody::Datagram(_) => None,
             LinkBody::Stream(flow) => flow.room_wait(),
             LinkBody::Added(link) => link.room_wait(),
+        }
+    }
+
+    // A datagram link's socket has no timer of its own.
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn step_due_ms(&self) -> Option<u64> {
+        match self {
+            LinkBody::Datagram(_) => None,
+            LinkBody::Stream(flow) => flow.step_due_ms(),
+            LinkBody::Added(link) => link.step_due_ms(),
+        }
+    }
+
+    // A datagram link's socket is no secure channel's.
+    #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+    fn expiry_left_ms(&self) -> Option<u64> {
+        match self {
+            LinkBody::Datagram(_) => None,
+            LinkBody::Stream(flow) => flow.expiry_left_ms(),
+            LinkBody::Added(link) => link.expiry_left_ms(),
         }
     }
 }

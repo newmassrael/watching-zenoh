@@ -44,7 +44,7 @@
 //!
 //! Everything below the ABI — the face registry, the declaration SSOT replayed
 //! per face, the drive thread and its race-free close — is
-//! [`wz_capi_core`], the same code the zenoh-pico ABI runs on. Two
+//! `wz_capi_core`, the same code the zenoh-pico ABI runs on. Two
 //! ABIs, one model; see that crate's docs for why duplicating it was the worse
 //! option.
 
@@ -57,6 +57,90 @@
 // fire on macro-generated identifiers — so this is not a relaxation of what was
 // being enforced.
 #![allow(non_camel_case_types)]
+
+// A session runs on an engine (docs/design/tokio-engine-exit.md, T3), so a build that names
+// neither has no `z_open` to give; it is refused here, by name, rather than by the unresolved
+// crates of the engine the doors would have reached.
+#[cfg(not(any(feature = "engine-tokio", feature = "os-host")))]
+compile_error!(
+    "wz-capi-c: a build needs an engine to run its sessions: `engine-tokio` for the session on \
+     its own threads and runtime, `os-host` for the one the program's calls step on its host"
+);
+// A library has one engine (docs/c-abi-engine-and-memory.md, E1 and E3).
+#[cfg(all(feature = "engine-tokio", feature = "os-host"))]
+compile_error!(
+    "wz-capi-c: a build has one engine, and this one names both `engine-tokio` and `os-host`"
+);
+// The cooperative engine's `serial/` links open the host's serial lines, which `wz-runtime-posix`
+// opens as ttys on Linux, Android and macOS and as COM ports on Windows
+// (`wz_capi_coop::host_serial`); on another host of that crate (QNX Neutrino, which it has no
+// line opener for) the build is refused by name rather than by the missing opener of
+// `src/session/coop_engine.rs`.
+#[cfg(all(
+    feature = "transport_serial",
+    feature = "os-host",
+    not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        windows
+    ))
+))]
+compile_error!(
+    "wz-capi-c: `transport_serial` on the cooperative engine (`os-host`) opens the host's serial \
+     lines, which `wz-runtime-posix` opens on Linux, Android, macOS and Windows only: drop the \
+     feature from this library, or build the tokio engine's"
+);
+// Its `unixpipe/` links open the host's named FIFOs, on Linux, Android and macOS
+// (`wz_capi_coop::host_unixpipe`). Another Unix host is refused by name; on a host with no named
+// FIFO (Windows) the feature is inert, as upstream's unixpipe link is
+// (`io/zenoh-links/zenoh-link-unixpipe/src/lib.rs` @ `#[cfg(unix)]`).
+#[cfg(all(
+    feature = "transport_unixpipe",
+    feature = "os-host",
+    unix,
+    not(any(target_os = "linux", target_os = "android", target_os = "macos"))
+))]
+compile_error!(
+    "wz-capi-c: `transport_unixpipe` on the cooperative engine (`os-host`) opens the host's \
+     named FIFOs, which `wz-runtime-posix` opens on Linux, Android and macOS only: drop the \
+     feature from this library, or build the tokio engine's"
+);
+// The policies over a TLS link's certificate material are read only where a tls/ or quic/ link
+// is: a build that names them with neither would let a document select a value nothing reads.
+#[cfg(all(
+    any(feature = "tls-material-at-link", feature = "tls-empty-roots-refused"),
+    not(any(feature = "transport_tls", feature = "transport_quic"))
+))]
+compile_error!(
+    "wz-capi-c: `tls-material-at-link` and `tls-empty-roots-refused` are what a TLS link \
+     provides, and this build names none: add `transport_tls` or `transport_quic`, or drop them"
+);
+
+// The program's transport, the application's drive and its step run on the cooperative engine
+// alone: the tokio engine's runtime holds its sockets and threads to itself, so a build of either
+// door set on it is refused here, by name, rather than by doors it would carry out otherwise than
+// they state (`deploy/wz-config.toml`, `coop_only_abis`).
+#[cfg(all(feature = "app-transport", feature = "engine-tokio"))]
+compile_error!(
+    "wz-capi-c: `app-transport` opens sessions over the program's transport on the cooperative \
+     engine (`os-host`) alone; the tokio engine (`engine-tokio`) does not carry it"
+);
+#[cfg(all(feature = "reassembly-router", feature = "engine-tokio"))]
+compile_error!(
+    "wz-capi-c: `reassembly-router` chooses the cooperative engine's (`os-host`) reassembly stage; \
+     the tokio engine (`engine-tokio`) rejoins its links' messages in a Router of its own"
+);
+#[cfg(all(feature = "config-drive", feature = "engine-tokio"))]
+compile_error!(
+    "wz-capi-c: `config-drive` lets the application drive a session on the cooperative engine \
+     (`os-host`) alone; the tokio engine (`engine-tokio`) drives its sessions on its runtime"
+);
+#[cfg(all(feature = "session-step", feature = "engine-tokio"))]
+compile_error!(
+    "wz-capi-c: `session-step` steps a session on the cooperative engine (`os-host`) alone; the \
+     tokio engine (`engine-tokio`) runs its sessions on threads of its own, with no step to make"
+);
 
 pub mod abi;
 // WHERE each footprint in `abi` comes from, as data rather than as a comment.
@@ -92,6 +176,8 @@ pub mod bytes;
 // is UNSTABLE-gated upstream and is gated the same way here.
 #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
 pub mod cancellation;
+// The configuration doors read a document with no engine in them (`wz-open-plan`), so every build
+// has them, whichever engine its sessions run on.
 pub mod config;
 // R2300 (open-debt item 631) — EMITTING a stock-zenoh config and JUDGING one.
 // A wz-own surface rather than a drop-in one, so it carries no
@@ -143,6 +229,13 @@ mod ffi;
 #[cfg(feature = "query")]
 pub mod get;
 mod loan_at;
+// The tables of the doors that hand a name to C, each of which is a non-default capability.
+#[cfg(any(
+    feature = "layout-doors",
+    feature = "config-verdict",
+    feature = "config-surface"
+))]
+mod nul_names;
 // R2932 — zenoh-ext's group membership, under wz's own `wz_capi_c_` prefix
 // (upstream zenoh-c has no group surface to be a drop-in for; the module doc
 // states the naming rule). On the unstable arm only, because zenoh-ext's
@@ -157,6 +250,17 @@ pub mod keyexpr;
 // observation plane is (`lifecycle-doors`): a build that names it pays for it, and no other does.
 #[cfg(feature = "lifecycle-doors")]
 pub mod lifecycle;
+// The layout report: this build's footprint of each zenoh-c type it lays out, with its name, for the
+// gates that hold the types to upstream's. A wz-own door upstream has no counterpart of, so it is a
+// capability that is off by default, as `lifecycle-doors` is (`layout-doors`).
+#[cfg(feature = "layout-doors")]
+pub mod layout;
+// The config surface: which keys of a stock zenoh config this build honours, and what it does with
+// one asked by name, for the tools that classify a document or compare two builds. A wz-own door
+// upstream has no counterpart of, so it is a capability that is off by default, as `layout-doors`
+// is (`config-surface`).
+#[cfg(feature = "config-surface")]
+pub mod config_surface;
 // The SENDING side of a declared segment profile: one message cut into the pieces the profile's
 // header describes, put on a publisher or handed to a callback. A wz-own door upstream has no
 // counterpart of, so it is a capability that is off by default, as `lifecycle-doors` is.
@@ -174,7 +278,8 @@ pub mod offload;
 #[cfg(feature = "identity-make")]
 pub mod identity;
 // What one message may weigh, asked before it is sent. A wz-own door like
-// `config_verdict`, so ungated for the same reason: upstream reports no limit.
+// `config_verdict`, so under no capability for the same reason: upstream reports no limit. Each
+// engine's session answers it.
 pub mod limits;
 #[cfg(feature = "liveliness")]
 pub mod liveliness;
@@ -233,8 +338,8 @@ pub mod slice;
 #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
 pub mod source_info;
 // What a call states beyond the zenoh-c options (links, retry, all-or-none, a target node), as the
-// carriers the bodies shared by the `z_*` functions and the `switch_doors` doors take. Ungated: the
-// `z_*` functions pass the carrier that states nothing.
+// carriers the bodies shared by the `z_*` functions and the `switch_doors` doors take. Under no capability:
+// the `z_*` functions pass the carrier that states nothing.
 pub(crate) mod statement;
 pub mod string;
 pub mod string_array;
@@ -255,6 +360,33 @@ pub mod task;
 #[cfg(feature = "time-base")]
 pub mod time_base;
 pub mod timestamp;
+// A transport the program supplies in place of the system's sockets (`wz_capi_c_transport_*`,
+// `wz_capi_c_config_transport`), the pico ABI's `zext_transport_*` under this ABI's names. A
+// wz-own door set upstream has no counterpart of, off by default.
+#[cfg(feature = "app-transport")]
+pub mod app_transport;
+// How a session is driven, by its read task or by the application on the thread that opened it
+// (`wz_capi_c_config_drive`), the pico ABI's `zext_config_set_drive`. wz's own, off by default.
+#[cfg(feature = "config-drive")]
+pub mod drive_mode;
+// One step of a session on the program's thread (`wz_capi_c_session_step`), the pico ABI's
+// `zext_session_step`. wz's own, off by default.
+#[cfg(feature = "session-step")]
+pub mod session_step;
+// The simulated world of the unit tests: sessions over a transport the program supplies, driven by
+// the application and stepped from the test's thread. A build without `peer` has no listener for
+// its turns to step a session to: its tests open a session alone and read the open's refusal.
+#[cfg_attr(not(feature = "peer"), allow(dead_code))]
+#[cfg(all(
+    test,
+    feature = "app-transport",
+    feature = "config-drive",
+    feature = "session-step"
+))]
+mod sim_world;
+// The program's own size of a struct it hands a door or has one fill.
+#[cfg(any(feature = "app-transport", feature = "session-step"))]
+mod sized;
 // R311y573 — zenoh-ext's DEPRECATED standalone families
 // (`ze_publication_cache` / `ze_querying_subscriber`). Upstream declares BOTH
 // behind `#if defined(Z_FEATURE_UNSTABLE_API)` (`zenoh_commons.h:6083,6101,
@@ -263,6 +395,7 @@ pub mod timestamp;
 // symbols on the no-unstable arm — the direction R311y570's reverse census
 // exists to catch, and the y536 rule read forwards: every user of the option
 // structs' unstable fields is gated, so the module is.
+// Both are made of this crate's own doors, so they are built on either engine.
 #[cfg(all(
     feature = "query",
     feature = "queryable",

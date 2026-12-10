@@ -4,16 +4,20 @@
 //! The host's interface table, read without `std`: the interfaces a node can join a group on, send
 //! a Scout from or name in a locator's `#iface=`.
 //!
-//! On a POSIX host every question is a visit of one walk, `each_interface`, over `getifaddrs`'
-//! list where the system holds it, read once per question: the visit tests each entry and folds
+//! On a POSIX host every question is a visit of one walk, `each_interface`, over the host's
+//! list, read once per question: the visit tests each entry and folds
 //! what it keeps into the caller's own buffer, each answer once, and says when the buffer had no
-//! room for one ([`Kept`]). What a question decides is told on an [`InterfaceTable`] made for it
+//! room for one ([`Kept`]). What a question decides is told on an `InterfaceTable` made for it
 //! (one row per address an interface holds, with its name, index and flags) as well as on the
 //! host's list, since the table's rows are the same walk's input, and the host's answer copies no
 //! row of the list and makes no list of its own. The list is read live each time: an interface that
 //! comes up after the process started is in the next answer, where upstream answers from a snapshot
-//! taken at its first lookup. The C library takes the list from its own heap and is given it back
-//! before the reading returns.
+//! taken at its first lookup. With `interface-list-no-heap` the walk on Linux reads the kernel's
+//! routing socket into a buffer of its own (`netlink`), so a question takes nothing from any heap:
+//! a link made after a session opens asks one. Otherwise it walks `getifaddrs`' list, which the C
+//! library takes from its own heap and is given back before the reading returns, as zenoh-pico's
+//! link reads it; there a link made after the open allocates in the C library, the no-heap
+//! contract's open cell, which every host but Linux with the switch keeps.
 //!
 //! The rules are those of the tokio runtime's host crate (`wz-host-net`'s `link_interfaces`),
 //! which reads the same table for the same questions: an interface that can carry multicast is up,
@@ -25,6 +29,9 @@
 //! address, read from the adapter table (`GetAdaptersAddresses`) as upstream reads it there; the
 //! others answer that they could not be read, which leaves a socket on the system's own choice of
 //! interface, as the host crate answers them there.
+
+#[cfg(all(target_os = "linux", feature = "interface-list-no-heap"))]
+mod netlink;
 
 #[cfg(feature = "host-multicast")]
 use alloc::vec::Vec;
@@ -242,6 +249,14 @@ enum Question<'q, 'b> {
     MulticastInterfaces {
         out: &'q mut Fold<'b, MulticastInterface>,
     },
+    /// The name of every interface that holds `address`, a canonical address, or of every
+    /// interface when it is the unspecified one, handed to `each`; `unnamed` notes an entry that
+    /// would be named and whose name is not text.
+    NamesOfAddress {
+        address: IpAddr,
+        each: &'q mut dyn FnMut(&str),
+        unnamed: &'q mut bool,
+    },
 }
 
 /// What a walk saw of the interface a question names: whether an entry of it was listed, and
@@ -310,6 +325,19 @@ impl Question<'_, '_> {
                 let index = entry.interface_index();
                 if out.held().iter().all(|taken| taken.index != index) {
                     out.keep(MulticastInterface { index, ipv4 });
+                }
+            }
+            Question::NamesOfAddress {
+                address,
+                each,
+                unnamed,
+            } => {
+                if !address.is_unspecified() && entry.address != Some(*address) {
+                    return;
+                }
+                match core::str::from_utf8(entry.name) {
+                    Ok(name) => each(name),
+                    Err(_) => **unnamed = true,
                 }
             }
         }
@@ -405,6 +433,26 @@ fn indices_of_address_in(source: Source<'_>, address: IpAddr, out: &mut [u32]) -
     read.then_some(fold.kept)
 }
 
+/// The name of every interface `source` lists that holds `address`, handed to `each` once for
+/// each of its entries that holds it; for the unspecified address, every entry's, as a socket bound
+/// to it is on every interface, as upstream names it (`commons/zenoh-util/src/net/mod.rs` @
+/// `pub fn get_interface_names_by_addr(addr: IpAddr) -> ZResult<Vec<String>> {`). `false` when
+/// the entries could not be read, or one that would be named has a name that is not text, which
+/// leaves the answer undetermined rather than short of that interface.
+#[cfg(unix)]
+fn names_of_address_in(source: Source<'_>, address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+    let mut unnamed = false;
+    let read = ask(
+        source,
+        &mut Question::NamesOfAddress {
+            address: address.to_canonical(),
+            each,
+            unnamed: &mut unnamed,
+        },
+    );
+    read && !unnamed
+}
+
 /// The first IPv4 address of every interface `source` lists that can carry multicast, one for each
 /// interface, folded into `out`: an entry is taken when no answer of its interface's index was, so
 /// the walk keeps no list of names and makes none. `None` when the entries could not be read. See
@@ -419,10 +467,22 @@ fn multicast_interfaces_in(source: Source<'_>, out: &mut [MulticastInterface]) -
     read.then_some(fold.kept)
 }
 
+/// The one walk of the host's interfaces on Linux: every entry `getifaddrs` would list, read from
+/// the kernel's routing socket into the walk's own buffer and handed to `visit` in that list's
+/// order. `false` when the list could not be read whole.
+#[cfg(all(target_os = "linux", feature = "interface-list-no-heap"))]
+#[inline(never)]
+fn each_interface(visit: &mut dyn FnMut(Entry<'_>)) -> bool {
+    netlink::each_entry(visit)
+}
+
 /// The one walk of the host's interfaces: every entry of `getifaddrs`' list that names its
 /// interface, read where the system holds it and handed to `visit` in the list's order. `false`,
 /// `visit` not called, when the list could not be read.
-#[cfg(unix)]
+#[cfg(all(
+    unix,
+    not(all(target_os = "linux", feature = "interface-list-no-heap"))
+))]
 #[inline(never)]
 fn each_interface(visit: &mut dyn FnMut(Entry<'_>)) -> bool {
     let Some(list) = HostList::read() else {
@@ -434,13 +494,26 @@ fn each_interface(visit: &mut dyn FnMut(Entry<'_>)) -> bool {
     true
 }
 
-/// The system's list as `getifaddrs` gives it, held until it is dropped, which gives it back.
-#[cfg(unix)]
+/// The system's list as `getifaddrs` gives it, held until it is dropped, which gives it back: the
+/// walk of a build that does not read Linux's routing socket, and the table's reading everywhere.
+#[cfg(all(
+    unix,
+    any(
+        not(all(target_os = "linux", feature = "interface-list-no-heap")),
+        feature = "host-multicast"
+    )
+))]
 struct HostList {
     head: *mut libc::ifaddrs,
 }
 
-#[cfg(unix)]
+#[cfg(all(
+    unix,
+    any(
+        not(all(target_os = "linux", feature = "interface-list-no-heap")),
+        feature = "host-multicast"
+    )
+))]
 impl HostList {
     /// The host's list now, or `None` when `getifaddrs` could not read it.
     fn read() -> Option<Self> {
@@ -462,7 +535,13 @@ impl HostList {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(
+    unix,
+    any(
+        not(all(target_os = "linux", feature = "interface-list-no-heap")),
+        feature = "host-multicast"
+    )
+))]
 impl Drop for HostList {
     fn drop(&mut self) {
         // SAFETY: `head` is the list a successful `getifaddrs` returned, given back once; no
@@ -472,14 +551,26 @@ impl Drop for HostList {
 }
 
 /// A walk of a [`HostList`]'s entries.
-#[cfg(unix)]
+#[cfg(all(
+    unix,
+    any(
+        not(all(target_os = "linux", feature = "interface-list-no-heap")),
+        feature = "host-multicast"
+    )
+))]
 #[derive(Clone)]
 struct HostEntries<'a> {
     at: *mut libc::ifaddrs,
     _list: core::marker::PhantomData<&'a HostList>,
 }
 
-#[cfg(unix)]
+#[cfg(all(
+    unix,
+    any(
+        not(all(target_os = "linux", feature = "interface-list-no-heap")),
+        feature = "host-multicast"
+    )
+))]
 impl<'a> Iterator for HostEntries<'a> {
     type Item = Entry<'a>;
 
@@ -607,11 +698,29 @@ impl InterfaceTable {
         )
         .unwrap_or_default()
     }
+
+    /// The name of every interface that holds `address`, handed to `each` once for each row that
+    /// holds it, in the table's order; for the unspecified address every row's, as a socket bound
+    /// to it is on every interface. An IPv4 address an IPv6 socket reports in its mapped form is
+    /// the IPv4 address. `false` when a row that would be named has a name that is not text.
+    pub fn names_of_address(&self, address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+        names_of_address_in(
+            &|visit: &mut dyn FnMut(Entry<'_>)| self.each(visit),
+            address,
+            each,
+        )
+    }
 }
 
 /// The IP address a `sockaddr` of the table carries, or `None` for a null pointer or a family
 /// other than the two (the link-layer entries the table also lists).
-#[cfg(unix)]
+#[cfg(all(
+    unix,
+    any(
+        not(all(target_os = "linux", feature = "interface-list-no-heap")),
+        feature = "host-multicast"
+    )
+))]
 fn sockaddr_ip(sa: *const libc::sockaddr) -> Option<IpAddr> {
     if sa.is_null() {
         return None;
@@ -636,14 +745,20 @@ fn sockaddr_ip(sa: *const libc::sockaddr) -> Option<IpAddr> {
 }
 
 /// The family field of a socket address as the kernel's family numbers are typed.
-#[cfg(unix)]
+#[cfg(all(
+    unix,
+    any(
+        not(all(target_os = "linux", feature = "interface-list-no-heap")),
+        feature = "host-multicast"
+    )
+))]
 fn c_int_of(family: libc::sa_family_t) -> libc::c_int {
     libc::c_int::from(family)
 }
 
 /// The first IPv4 address of every interface that can carry multicast, read from the host's list
 /// now and folded into `out`; `None` when it could not be read. See
-/// [`InterfaceTable::multicast_interface_addresses`].
+/// `InterfaceTable::multicast_interface_addresses`.
 #[cfg(unix)]
 pub fn multicast_interface_addresses(out: &mut [MulticastInterface]) -> Option<Kept> {
     multicast_interfaces_in(&each_interface, out)
@@ -690,7 +805,7 @@ fn index_of_name_bytes(name: &[u8]) -> u32 {
 
 /// The interface an unpinned multicast link of the family `v6` names joins and sends on, read from
 /// the host's list now where the system holds it; `Ok(None)` when no interface holds such an
-/// address. See [`InterfaceTable::link_interface`].
+/// address. See `InterfaceTable::link_interface`.
 #[cfg(unix)]
 pub fn link_interface(v6: bool) -> Result<Option<LinkInterface>, IfaceResolveError> {
     link_interface_in(&each_interface, v6)
@@ -698,7 +813,7 @@ pub fn link_interface(v6: bool) -> Result<Option<LinkInterface>, IfaceResolveErr
 
 /// The unicast addresses `keep` takes of the interface named `name`, read from the host's list now
 /// where the system holds it and folded into `out`. See
-/// [`InterfaceTable::unicast_addresses_of_interface`].
+/// `InterfaceTable::unicast_addresses_of_interface`.
 #[cfg(unix)]
 pub fn unicast_addresses_of_interface(
     name: &str,
@@ -722,7 +837,7 @@ pub fn interface_index_of_name(name: &str) -> Result<u32, IfaceResolveError> {
 
 /// The index of every interface that holds `address`, read from the host's list now where the
 /// system holds it, each asked of the system by its name, and folded into `out`. See
-/// [`InterfaceTable::indices_of_address`].
+/// `InterfaceTable::indices_of_address`.
 #[cfg(unix)]
 pub fn interface_indices_of_address(
     address: IpAddr,
@@ -731,8 +846,32 @@ pub fn interface_indices_of_address(
     indices_of_address_in(&each_interface, address, out).ok_or(IfaceResolveError::Undetermined)
 }
 
-/// Windows lists no interface by flags here: a scouting window asks on its group socket alone, as
-/// the host crate's reading answers there.
+/// The names of the interfaces that hold `address`, read from the host's list now where the
+/// system holds it and handed to `each`: what a socket of this host answers of the NICs its end
+/// sits on (`StreamSocket::interfaces_of`, `DatagramSocket::interfaces_of`), with the rule of
+/// `InterfaceTable::names_of_address`. `false` when the list could not be read.
+#[cfg(unix)]
+pub fn interface_names_of_address(address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+    names_of_address_in(&each_interface, address, each)
+}
+
+/// The first IPv4 address of the interface named `name`, as zenoh reads an interface's name in
+/// its scouting config (`commons/zenoh-util/src/net/mod.rs` @
+/// `pub fn get_interface(name: &str) -> ZResult<Option<IpAddr>> {`): none for a name the host does
+/// not know, an interface that is down or without a carrier, or one that holds no IPv4 address.
+#[cfg(unix)]
+pub fn interface_ipv4_of_name(name: &str) -> Option<Ipv4Addr> {
+    let mut first = [IpAddr::V4(Ipv4Addr::UNSPECIFIED)];
+    let kept = unicast_addresses_of_interface(name, &IpAddr::is_ipv4, &mut first).ok()?;
+    match first.get(..kept.len)?.first()? {
+        IpAddr::V4(address) => Some(*address),
+        IpAddr::V6(_) => None,
+    }
+}
+
+/// Windows lists no interface by flags here: a scouting window asks by the group family's
+/// wildcard, its egress the system's choice, as zenoh-pico's scout asks there with no interface
+/// iterator.
 #[cfg(windows)]
 pub fn multicast_interface_addresses(out: &mut [MulticastInterface]) -> Option<Kept> {
     let _ = out;
@@ -793,6 +932,155 @@ pub fn interface_indices_of_address(
     Ok(fold.kept)
 }
 
+/// The adapters that hold `address`, by `AdapterName`, handed to `each`; a table that cannot be read
+/// is undetermined, not "on no adapter".
+///
+/// A specified address is looked up in the system's table of unicast addresses
+/// (`GetUnicastIpAddressTable`), which the system allocates and is given back (`FreeMibTable`), as
+/// `getifaddrs`' list is on a POSIX host, and each adapter that holds it is named by its interface
+/// identifier written as `AdapterName` writes it ([`guid_text`]): a link made after a session
+/// opens asks this, and the session takes nothing from the heap after its open. The unspecified
+/// address names every adapter of the adapter table, as upstream names them
+/// (`adapter_names_of`); the system's interface table answers it without a buffer of ours once the
+/// rule that picks its adapters is settled (`ADAPTER_RULES`).
+#[cfg(windows)]
+pub fn interface_names_of_address(address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+    use windows_sys::Win32::Networking::WinSock::AF_UNSPEC;
+    let address = address.to_canonical();
+    if !address.is_unspecified() {
+        return unicast_table_names(address, each);
+    }
+    let Some(rows) = read_adapter_rows(u32::from(AF_UNSPEC)) else {
+        return false;
+    };
+    adapter_names_of(&rows, address, each);
+    true
+}
+
+/// A table the system allocated for a call of its interface helper, given back when dropped.
+#[cfg(windows)]
+struct MibTable<T>(*mut T);
+
+#[cfg(windows)]
+impl<T> Drop for MibTable<T> {
+    fn drop(&mut self) {
+        // SAFETY: the table a successful `Get...Table` call returned, given back once.
+        unsafe { windows_sys::Win32::NetworkManagement::IpHelper::FreeMibTable(self.0.cast()) };
+    }
+}
+
+/// The `AdapterName` of each adapter that holds `address`, a specified canonical address, in the
+/// order of the system's table of unicast addresses; `false` when the table could not be read or an
+/// adapter's identifier could not be written.
+#[cfg(windows)]
+fn unicast_table_names(address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        ConvertInterfaceLuidToGuid, GetUnicastIpAddressTable, MIB_UNICASTIPADDRESS_ROW,
+        MIB_UNICASTIPADDRESS_TABLE,
+    };
+    use windows_sys::Win32::Networking::WinSock::AF_UNSPEC;
+
+    let mut head: *mut MIB_UNICASTIPADDRESS_TABLE = core::ptr::null_mut();
+    // SAFETY: the call writes the head of a table it allocates through the out-pointer and returns
+    // 0 on success; on failure `head` is not read.
+    if unsafe { GetUnicastIpAddressTable(AF_UNSPEC, &mut head) } != 0 || head.is_null() {
+        return false;
+    }
+    let table = MibTable(head);
+    // SAFETY: a successful call's table holds `NumEntries` rows from `Table`, live until it is
+    // given back, which `table` does after the walk.
+    let rows: &[MIB_UNICASTIPADDRESS_ROW] = unsafe {
+        core::slice::from_raw_parts(
+            core::ptr::addr_of!((*table.0).Table).cast(),
+            (*table.0).NumEntries as usize,
+        )
+    };
+    for row in rows {
+        let held = windows_sockaddr_ip(core::ptr::from_ref(&row.Address).cast());
+        if held.map(|held| held.to_canonical()) != Some(address) {
+            continue;
+        }
+        let mut guid = windows_sys::core::GUID {
+            data1: 0,
+            data2: 0,
+            data3: 0,
+            data4: [0; 8],
+        };
+        // SAFETY: both point at whole values live for the call, the one read and the other written.
+        if unsafe { ConvertInterfaceLuidToGuid(&row.InterfaceLuid, &mut guid) } != 0 {
+            return false;
+        }
+        let text = guid_text(guid.data1, guid.data2, guid.data3, guid.data4);
+        let Ok(name) = core::str::from_utf8(&text) else {
+            return false;
+        };
+        each(name);
+    }
+    true
+}
+
+/// An interface identifier written as `AdapterName` writes it: the GUID in braces, its hex digits
+/// upper case, `{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}`.
+#[cfg(any(windows, test))]
+fn guid_text(data1: u32, data2: u16, data3: u16, data4: [u8; 8]) -> [u8; 38] {
+    const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
+    let mut bytes = [0u8; 16];
+    bytes[..4].copy_from_slice(&data1.to_be_bytes());
+    bytes[4..6].copy_from_slice(&data2.to_be_bytes());
+    bytes[6..8].copy_from_slice(&data3.to_be_bytes());
+    bytes[8..].copy_from_slice(&data4);
+    let mut text = [b'-'; 38];
+    text[0] = b'{';
+    text[37] = b'}';
+    let mut at = 1;
+    for (place, byte) in bytes.iter().enumerate() {
+        // A dash stands before the bytes of each group after the first: 4, 2, 2, 2 and 6 bytes.
+        if matches!(place, 4 | 6 | 8 | 10) {
+            at += 1;
+        }
+        text[at] = DIGITS[usize::from(byte >> 4)];
+        text[at + 1] = DIGITS[usize::from(byte & 0xF)];
+        at += 2;
+    }
+    text
+}
+
+/// One rule of which rows of the system's interface table (`GetIfTable2`) are the adapters of the
+/// adapter table (`GetAdaptersAddresses`): the row's `InterfaceAndOperStatusFlags` bit `bit`, the
+/// flag `flag`, must read `keeps`.
+#[cfg(all(windows, test))]
+struct AdapterRule {
+    flag: &'static str,
+    bit: u8,
+    keeps: bool,
+    /// Whether a host's comparison read the rule green
+    /// (`the_interface_table_names_the_adapters_the_adapter_table_lists`); upstream states none.
+    settled: bool,
+}
+
+/// Which interfaces the unspecified address names. Upstream names every adapter the adapter table
+/// lists for both families, with no rule of its own (`commons/zenoh-util/src/net/mod.rs` @
+/// `pub fn get_interface_names_by_addr(addr: IpAddr) -> ZResult<Vec<String>> {`), and zenoh-pico
+/// reads no adapter list on Windows. Which rows of the system's interface table are those adapters
+/// is not upstream's to say: the rows below are candidates, and the interface table answers the
+/// unspecified address only once a host's comparison settles every row.
+#[cfg(all(windows, test))]
+const ADAPTER_RULES: &[AdapterRule] = &[AdapterRule {
+    flag: "FilterInterface",
+    bit: 1,
+    keeps: false,
+    settled: false,
+}];
+
+/// See the Unix form: an adapter is named by its `AdapterName`, its `FriendlyName` or its
+/// `Description`, read from the IPv4 adapter table as zenoh reads it there; a table that cannot
+/// be read names none.
+#[cfg(windows)]
+pub fn interface_ipv4_of_name(name: &str) -> Option<Ipv4Addr> {
+    use windows_sys::Win32::Networking::WinSock::AF_INET;
+    adapter_ipv4_of_name(&read_adapter_rows(u32::from(AF_INET))?, name)
+}
+
 /// One adapter of the Windows adapter table, as far as a multicast socket asks of it.
 #[cfg(any(windows, all(test, feature = "host-multicast")))]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -801,6 +1089,38 @@ struct AdapterRow {
     ipv6_if_index: u32,
     /// Every unicast address of the adapter, in the table's order.
     unicast: Vec<IpAddr>,
+    /// The names the adapter answers to: its `AdapterName`, `FriendlyName` and `Description`.
+    names: [alloc::string::String; 3],
+}
+
+/// The first IPv4 address of the first adapter named `name` that holds one, an adapter named by
+/// any of its names, as zenoh's `get_interface` reads the table
+/// (`commons/zenoh-util/src/net/mod.rs` @ `|| name == ffi::pwstr_to_string(iface.FriendlyName)`).
+#[cfg(any(windows, all(test, feature = "host-multicast")))]
+fn adapter_ipv4_of_name(rows: &[AdapterRow], name: &str) -> Option<Ipv4Addr> {
+    rows.iter()
+        .filter(|row| row.names.iter().any(|named| named == name))
+        .find_map(|row| {
+            row.unicast.iter().find_map(|address| match address {
+                IpAddr::V4(address) => Some(*address),
+                IpAddr::V6(_) => None,
+            })
+        })
+}
+
+/// The `AdapterName` of every adapter that holds `address`, handed to `each` in the table's order,
+/// and of every adapter for the unspecified address, as upstream names them on Windows
+/// (`commons/zenoh-util/src/net/mod.rs` @
+/// `pub fn get_interface_names_by_addr(addr: IpAddr) -> ZResult<Vec<String>> {`). An IPv4 address
+/// an IPv6 socket reports in its mapped form is the IPv4 address.
+#[cfg(any(windows, all(test, feature = "host-multicast")))]
+fn adapter_names_of(rows: &[AdapterRow], address: IpAddr, each: &mut dyn FnMut(&str)) {
+    let address = address.to_canonical();
+    for row in rows {
+        if address.is_unspecified() || row.unicast.contains(&address) {
+            each(&row.names[0]);
+        }
+    }
 }
 
 /// The index of every adapter that holds `address`, in the table's order.
@@ -871,10 +1191,51 @@ fn read_adapter_rows(family: u32) -> Option<Vec<AdapterRow>> {
         rows.push(AdapterRow {
             ipv6_if_index: adapter.Ipv6IfIndex,
             unicast,
+            // SAFETY: each is null or a NUL-terminated text of the list described above.
+            names: unsafe {
+                [
+                    narrow_text(adapter.AdapterName),
+                    wide_text(adapter.FriendlyName),
+                    wide_text(adapter.Description),
+                ]
+            },
         });
         cursor = adapter.Next;
     }
     Some(rows)
+}
+
+/// The text of a NUL-terminated byte string of the adapter table, empty for a null pointer.
+///
+/// # Safety
+/// `text` is null or points at a NUL-terminated string that lives for the call.
+#[cfg(windows)]
+unsafe fn narrow_text(text: *const u8) -> alloc::string::String {
+    if text.is_null() {
+        return alloc::string::String::new();
+    }
+    // SAFETY: the caller's contract.
+    unsafe { core::ffi::CStr::from_ptr(text.cast()) }
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// The text of a NUL-terminated UTF-16 string of the adapter table, empty for a null pointer.
+///
+/// # Safety
+/// `text` is null or points at a NUL-terminated UTF-16 string that lives for the call.
+#[cfg(windows)]
+unsafe fn wide_text(text: *const u16) -> alloc::string::String {
+    if text.is_null() {
+        return alloc::string::String::new();
+    }
+    let mut len = 0;
+    // SAFETY: the caller's contract: every unit up to the NUL is readable.
+    while unsafe { *text.add(len) } != 0 {
+        len += 1;
+    }
+    // SAFETY: the `len` units before the NUL, read above.
+    alloc::string::String::from_utf16_lossy(unsafe { core::slice::from_raw_parts(text, len) })
 }
 
 /// The IP address a Windows `SOCKADDR` of the adapter table holds, or `None` for another family.
@@ -912,6 +1273,55 @@ mod tests {
         text.parse().expect("an address")
     }
 
+    /// The Windows adapter table names the adapters that hold an address by their `AdapterName`,
+    /// as upstream does: one for each that holds it, an IPv4 address in its mapped form as the
+    /// IPv4 one, every adapter for the unspecified address, and none for an address no adapter
+    /// holds. Turned red by a name other than the `AdapterName` (`names[0]`), a mapped address
+    /// compared as it is, or the unspecified address naming none.
+    #[test]
+    fn an_address_names_every_adapter_that_holds_it_by_its_adapter_name() {
+        use alloc::borrow::ToOwned;
+        use alloc::string::String;
+        use alloc::vec::Vec;
+
+        let names = |adapter: &str| {
+            [
+                adapter.to_owned(),
+                "Ethernet".to_owned(),
+                "Intel(R) Ethernet".to_owned(),
+            ]
+        };
+        let rows = alloc::vec![
+            AdapterRow {
+                ipv6_if_index: 1,
+                unicast: alloc::vec![ip("127.0.0.1"), ip("::1")],
+                names: names("{LOOPBACK}"),
+            },
+            AdapterRow {
+                ipv6_if_index: 12,
+                unicast: alloc::vec![ip("fe80::5"), ip("10.0.0.5")],
+                names: names("{A}"),
+            },
+            AdapterRow {
+                ipv6_if_index: 14,
+                unicast: alloc::vec![ip("fe80::5")],
+                names: names("{B}"),
+            },
+        ];
+        let of = |address: &str| {
+            let mut named: Vec<String> = Vec::new();
+            adapter_names_of(&rows, ip(address), &mut |name: &str| {
+                named.push(name.to_owned());
+            });
+            named
+        };
+        assert_eq!(of("10.0.0.5"), ["{A}"]);
+        assert_eq!(of("::ffff:10.0.0.5"), ["{A}"], "the mapped form");
+        assert_eq!(of("fe80::5"), ["{A}", "{B}"]);
+        assert!(of("192.0.2.1").is_empty());
+        assert_eq!(of("0.0.0.0"), ["{LOOPBACK}", "{A}", "{B}"]);
+    }
+
     /// The Windows adapter table's answer: an address selects the `Ipv6IfIndex` of every adapter
     /// that holds it, for an IPv4 address as for an IPv6 one, and one no adapter holds selects none.
     #[test]
@@ -920,14 +1330,17 @@ mod tests {
             AdapterRow {
                 ipv6_if_index: 1,
                 unicast: alloc::vec![ip("::1"), ip("127.0.0.1")],
+                names: Default::default(),
             },
             AdapterRow {
                 ipv6_if_index: 12,
                 unicast: alloc::vec![ip("fe80::5"), ip("10.0.0.5")],
+                names: Default::default(),
             },
             AdapterRow {
                 ipv6_if_index: 14,
                 unicast: alloc::vec![ip("fe80::5")],
+                names: Default::default(),
             },
         ];
         assert_eq!(adapter_indices_of(&rows, ip("10.0.0.5")), [12]);
@@ -980,6 +1393,78 @@ mod tests {
                 row("v6only", 6, MULTICAST, Some("fd00::6")),
                 row("v6only", 6, MULTICAST, Some("fe80::5")),
             ])
+        }
+
+        /// The names of the interfaces that hold an address, `table`'s and none other's.
+        fn names(address: &str) -> (bool, alloc::vec::Vec<alloc::string::String>) {
+            let mut named = alloc::vec::Vec::new();
+            let answered = table().names_of_address(ip(address), &mut |name: &str| {
+                named.push(name.to_owned());
+            });
+            (answered, named)
+        }
+
+        /// An address names every interface that holds it, once for each of its entries that holds
+        /// it: one two interfaces hold names both, an IPv4 address in its mapped form is the IPv4
+        /// one, the unspecified address names every entry (upstream's wildcard rule), and one no
+        /// interface holds names none, which is an answer. Turned red by a walk that compares the
+        /// address as an IPv6 socket reports it, that names nothing of the unspecified address, or
+        /// that answers `false` for an address no interface holds.
+        #[test]
+        fn an_address_names_every_interface_that_holds_it() {
+            let one = |name: &str| (true, alloc::vec![name.to_owned()]);
+            assert_eq!(names("10.0.0.5"), one("eth0"));
+            assert_eq!(names("::ffff:10.0.0.5"), one("eth0"), "the mapped form");
+            assert_eq!(names("::1"), one("lo"));
+            assert_eq!(
+                names("fe80::5"),
+                (true, alloc::vec!["eth0".to_owned(), "v6only".to_owned()])
+            );
+            assert_eq!(names("192.0.2.1"), (true, alloc::vec::Vec::new()));
+            let every: alloc::vec::Vec<alloc::string::String> =
+                table().rows.iter().map(|row| row.name.clone()).collect();
+            assert_eq!(names("0.0.0.0"), (true, every.clone()));
+            assert_eq!(names("::"), (true, every));
+        }
+
+        /// An entry that would be named and whose name is not text leaves the answer undetermined
+        /// rather than short of that interface; an entry that would not be named is not read. A
+        /// list that cannot be read is undetermined too. Turned red by a walk that skips such a
+        /// name and answers `true`.
+        #[test]
+        fn a_name_that_is_not_text_leaves_the_answer_undetermined() {
+            let source = |visit: &mut dyn FnMut(Entry<'_>)| {
+                visit(Entry {
+                    name: b"eth\xff",
+                    index: Some(7),
+                    up: true,
+                    running: true,
+                    multicast: true,
+                    address: Some(ip("10.0.0.7")),
+                });
+                true
+            };
+            let mut named = 0;
+            assert!(!names_of_address_in(
+                &source,
+                ip("10.0.0.7"),
+                &mut |_: &str| {
+                    named += 1;
+                }
+            ));
+            assert!(names_of_address_in(
+                &source,
+                ip("10.0.0.8"),
+                &mut |_: &str| {
+                    named += 1;
+                }
+            ));
+            assert!(!names_of_address_in(
+                &|_: &mut dyn FnMut(Entry<'_>)| false,
+                ip("10.0.0.7"),
+                &mut |_: &str| named += 1,
+            ));
+            assert_eq!(named, 0, "nothing named");
         }
 
         /// A scouting window asks on the first IPv4 address of each interface that is up, running
@@ -1252,9 +1737,10 @@ mod tests {
         }
 
         /// The walk of the host's list, its iterator and the table read from it list the same
-        /// entries in the same order, and each entry's index is the one its name finds. Turned red
-        /// by a walk that skips an entry or reads a field otherwise than the table, or an index
-        /// asked by a name cut short.
+        /// entries in the same order, and each entry's index is the one its name finds. On Linux
+        /// with `interface-list-no-heap` the walk reads the routing socket and the table
+        /// `getifaddrs`, so this holds the one to the other. Turned red by a walk that skips an entry or reads a field otherwise than the
+        /// table, or an index asked by a name cut short.
         #[test]
         fn the_walk_and_the_table_read_the_same_entries() {
             type Seen = (Vec<u8>, bool, bool, bool, Option<IpAddr>);
@@ -1322,5 +1808,166 @@ mod tests {
             );
             assert_eq!(index_of_name_bytes(&[b'a'; libc::IF_NAMESIZE]), 0);
         }
+    }
+
+    /// An adapter is named by any of its three names, and a name stands for the first IPv4 address
+    /// of the first adapter of that name that holds one; a name no adapter answers to names none.
+    /// Turned red by a reading of one of the names alone, or one that gave an IPv6 address.
+    #[test]
+    fn an_adapter_is_named_by_any_of_its_names() {
+        let named = |names: [&str; 3]| names.map(alloc::string::String::from);
+        let rows = alloc::vec![
+            AdapterRow {
+                ipv6_if_index: 3,
+                unicast: alloc::vec![ip("fe80::3")],
+                names: named(["{A3}", "Ethernet", "Intel(R) Ethernet"]),
+            },
+            AdapterRow {
+                ipv6_if_index: 4,
+                unicast: alloc::vec![ip("fe80::4"), ip("10.0.0.4"), ip("10.0.0.5")],
+                names: named(["{A4}", "Ethernet", "Realtek Ethernet"]),
+            },
+            AdapterRow {
+                ipv6_if_index: 7,
+                unicast: alloc::vec![ip("192.168.1.7")],
+                names: named(["{A7}", "Wi-Fi", "Wireless Adapter"]),
+            },
+        ];
+        for name in ["{A7}", "Wi-Fi", "Wireless Adapter"] {
+            assert_eq!(
+                adapter_ipv4_of_name(&rows, name),
+                Some(Ipv4Addr::new(192, 168, 1, 7)),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            adapter_ipv4_of_name(&rows, "Ethernet"),
+            Some(Ipv4Addr::new(10, 0, 0, 4)),
+            "the first adapter of the name that holds an IPv4 address, its first"
+        );
+        assert_eq!(adapter_ipv4_of_name(&rows, "{A3}"), None, "no IPv4 address");
+        assert_eq!(adapter_ipv4_of_name(&rows, "wifi"), None);
+    }
+}
+
+/// The identifier `AdapterName` gives an adapter is its interface GUID in braces, upper case.
+#[cfg(test)]
+mod guid_tests {
+    /// A GUID is written in its five groups, each in the byte order of its field. Turned red by a
+    /// group written in memory order or lower case.
+    #[test]
+    fn an_interface_guid_is_written_as_adapter_name_writes_it() {
+        let text = super::guid_text(
+            0x4D36_E972,
+            0xE325,
+            0x11CE,
+            [0xBF, 0xC1, 0x08, 0x00, 0x2B, 0xE1, 0x03, 0x18],
+        );
+        assert_eq!(&text, b"{4D36E972-E325-11CE-BFC1-08002BE10318}");
+    }
+}
+
+/// The two tables of a Windows host compared: the adapter table upstream reads, and the system's
+/// tables a link made after the open reads.
+#[cfg(all(test, windows))]
+mod adapter_table_tests {
+    use super::*;
+    use alloc::string::String;
+    use std::println;
+    use windows_sys::Win32::Networking::WinSock::AF_UNSPEC;
+
+    /// The `AdapterName` of every row of the system's interface table that `ADAPTER_RULES` keeps,
+    /// with every row's name and flags printed; `None` when the table could not be read.
+    fn interface_table_names() -> Option<Vec<String>> {
+        use windows_sys::Win32::NetworkManagement::IpHelper::{
+            GetIfTable2, MIB_IF_ROW2, MIB_IF_TABLE2,
+        };
+        let mut head: *mut MIB_IF_TABLE2 = core::ptr::null_mut();
+        // SAFETY: as `GetUnicastIpAddressTable`'s call in `unicast_table_names`.
+        if unsafe { GetIfTable2(&mut head) } != 0 || head.is_null() {
+            return None;
+        }
+        let table = MibTable(head);
+        // SAFETY: as the rows of `unicast_table_names`.
+        let rows: &[MIB_IF_ROW2] = unsafe {
+            core::slice::from_raw_parts(
+                core::ptr::addr_of!((*table.0).Table).cast(),
+                (*table.0).NumEntries as usize,
+            )
+        };
+        let mut kept = Vec::new();
+        for row in rows {
+            let guid = row.InterfaceGuid;
+            let text = guid_text(guid.data1, guid.data2, guid.data3, guid.data4);
+            let name = String::from_utf8_lossy(&text).into_owned();
+            let flags = row.InterfaceAndOperStatusFlags._bitfield;
+            let keeps = ADAPTER_RULES
+                .iter()
+                .all(|rule| (flags >> rule.bit) & 1 == u8::from(rule.keeps));
+            println!(
+                "interface-table: {name} type={} flags={flags:08b} kept={keeps}",
+                row.Type
+            );
+            if keeps && !kept.contains(&name) {
+                kept.push(name);
+            }
+        }
+        Some(kept)
+    }
+
+    /// Which rows of the interface table are adapters: the two lists printed, then held equal. Run
+    /// on a Windows host to settle `ADAPTER_RULES`; until it reads green there, the unspecified
+    /// address keeps the adapter table.
+    #[test]
+    #[ignore = "settles a rule against one host's two system tables; run where it is to be settled"]
+    fn the_interface_table_names_the_adapters_the_adapter_table_lists() {
+        let adapters: Vec<String> = read_adapter_rows(u32::from(AF_UNSPEC))
+            .expect("the adapter table is read")
+            .into_iter()
+            .map(|row| row.names[0].clone())
+            .collect();
+        for name in &adapters {
+            println!("adapter-table: {name}");
+        }
+        let interfaces = interface_table_names().expect("the interface table is read");
+        let missing: Vec<&String> = adapters
+            .iter()
+            .filter(|name| !interfaces.contains(name))
+            .collect();
+        let extra: Vec<&String> = interfaces
+            .iter()
+            .filter(|name| !adapters.contains(name))
+            .collect();
+        for rule in ADAPTER_RULES {
+            println!(
+                "rule: {} bit {} keeps {} settled {}",
+                rule.flag, rule.bit, rule.keeps, rule.settled
+            );
+        }
+        println!("missing from the interface table: {missing:?}");
+        println!("extra in the interface table: {extra:?}");
+        assert!(missing.is_empty() && extra.is_empty());
+    }
+
+    /// Every address an adapter holds is named, by the table of unicast addresses, as the adapter
+    /// table names it. Turned red by an identifier written otherwise than `AdapterName`, or an
+    /// address compared in another form.
+    #[test]
+    fn a_specified_address_is_named_as_the_adapter_table_names_it() {
+        let rows = read_adapter_rows(u32::from(AF_UNSPEC)).expect("the adapter table is read");
+        let mut compared = 0;
+        for address in rows.iter().flat_map(|row| row.unicast.iter().copied()) {
+            let mut upstream: Vec<String> = Vec::new();
+            adapter_names_of(&rows, address, &mut |name| upstream.push(name.into()));
+            let mut ours: Vec<String> = Vec::new();
+            assert!(unicast_table_names(address.to_canonical(), &mut |name| {
+                ours.push(name.into())
+            }));
+            upstream.sort();
+            ours.sort();
+            assert_eq!(ours, upstream, "{address}");
+            compared += 1;
+        }
+        assert!(compared > 0, "the host's adapters hold no address");
     }
 }

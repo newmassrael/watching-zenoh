@@ -43,9 +43,9 @@ rustflags = ["-C", "llvm-args=-x86-experimental-pref-innermost-loop-alignment=0"
 # link (`wz-capi-pico-lib/build.rs`, `/NODEFAULTLIB`). So the DLL builds where no Visual Studio is
 # installed and imports no C runtime DLL of Visual Studio's. The linker is a configuration key, which
 # a `RUSTFLAGS` in the environment does not replace; the flavor beside it is the one the
-# compiler reads from that name. A crate with `std` built with this configuration (the split
-# form's additional library) still links the C runtime, which this linker finds where Visual
-# Studio is installed.
+# compiler reads from that name. The split form's additional library is linked the same way
+# (`wz-capi-pico-ext/build.rs`): without `std` under this profile, it defines that C runtime for
+# itself and needs no library of Visual Studio either.
 [target.x86_64-pc-windows-msvc]
 linker = "rust-lld"
 rustflags = ["-C", "linker-flavor=lld-link"]

@@ -54,8 +54,16 @@
 //!   negotiates neither on unicast, and this ABI offers neither either.
 //! - `z_link_group`, `z_link_auth_identifier`, `z_link_interfaces`,
 //!   `z_link_priorities` and `z_link_reliability` are stubs in pico (empty
-//!   string, empty array, `false`). They are the same here, for the same reason
-//!   the reference gives: there is nothing behind them.
+//!   string, empty array, `false`). In the pico preset they are the same here.
+//!   With `link-accessors` (off by default) each answers what the link said:
+//!   `z_link_interfaces` the NICs its stack named as it came up,
+//!   `z_link_auth_identifier` the common name of the certificate its TLS or QUIC
+//!   peer presented and `z_link_priorities` the band its handshake settled, each
+//!   asked back of the session by where the link's row names them while that link
+//!   stands, and nothing once it went or another link took its place;
+//!   `z_link_group` a member's group; `z_link_reliability` a unicast link's. The
+//!   link value keeps no block for them, only the words its texts leave unused
+//!   (`LinkReach`).
 //!
 //! ## Undeclaring waits for the callback, as pico does
 //!
@@ -69,9 +77,9 @@
 //!
 //! A listener declared with `history` is told the peers first, on the calling thread, before
 //! the declare returns, and then each change after them, once. It is registered in the engine's
-//! span in which no change is taken out to be told (`SessionEngine::begin_face_history`), which
+//! span in which no change is taken out to be told (`wz_capi_port::SessionApi::begin_face_history`), which
 //! answers the number of the first change it is owed: its history is the faces as the changes
-//! numbered below it left them (`SessionEngine::announced_face_link_at`), and the hub tells it a
+//! numbered below it left them (`wz_capi_port::SessionApi::announced_face_link_at`), and the hub tells it a
 //! change only when the change's number is at its start or past it. Until the history ends nothing
 //! is handed out, so the faces it reads are one state while it is read with no lock of the engine
 //! held; the faces go on changing meanwhile, and their changes wait in their places. That is the
@@ -88,13 +96,14 @@
 //! that came and went inside one pass, its place changing a third time before the hand-out, is
 //! told neither, which a hand-out after every step that changes a face keeps from happening.
 
+use core::cell::UnsafeCell;
 use core::ffi::{c_int, c_void};
+use core::mem::MaybeUninit;
 use core::ptr::{addr_of_mut, NonNull};
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use wz_platform::os::{mutex_in, CalledGuard, Mutex};
 
-use wz_capi_port::SessionEngine;
 use wz_session_core::bounded::PlacedRows;
 use wz_session_core::face::{FaceEventKind, FaceLinkRow, LinkTexts, NumberedRow};
 use wz_session_core::limit_binding::Quota;
@@ -103,11 +112,10 @@ use wz_session_core::text_out::{SliceText, TextOut};
 
 use crate::abi::z_owned_string_t;
 use crate::bytes::{store_owned_string, NoRoom};
-use crate::ffi::{catch, guarded, CClosure, HeldIn};
+use crate::entity_handle::BlockWord;
+use crate::ffi::{catch, guarded, CClosure};
 use crate::link_properties::pico_link_properties;
-use crate::object_slot::{
-    count_in_entity, hold_entity, kept_at, retire_entity, Answering, Kind, Slot,
-};
+use crate::option_defaults::{write_defaults, Defaults};
 use crate::pubsub::{
     z_closure_drop_callback_t, z_sample_kind_t, Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT,
 };
@@ -227,6 +235,23 @@ impl ConnText {
 
     fn is_null(&self) -> bool {
         self.start.is_null()
+    }
+
+    /// The two words the text leaves unused, pico's deleter and its context: where a link keeps
+    /// what reaches the session it was read from (`LinkReach`), no part of the text's block.
+    #[cfg(feature = "link-accessors")]
+    fn words(&self) -> [usize; 2] {
+        [self._deleter, self._context]
+    }
+
+    /// This text with `words` in its two unused words.
+    #[cfg(feature = "link-accessors")]
+    fn with_words(self, [deleter, context]: [usize; 2]) -> Self {
+        Self {
+            _deleter: deleter,
+            _context: context,
+            ..self
+        }
     }
 
     fn as_bytes(&self) -> &[u8] {
@@ -469,7 +494,7 @@ fn pico_transport(zid: [u8; 16], whatami: u8, is_multicast: bool) -> z_loaned_tr
 fn rows(engine: &Engine) -> impl Iterator<Item = (FaceLinkRow, LinkTexts)> + '_ {
     let mut at = 0;
     core::iter::from_fn(move || {
-        let row = SessionEngine::face_link_at(engine, at)?;
+        let row = wz_capi_port::SessionApi::face_link_at(engine, at)?;
         // No engine holds a row at `usize::MAX`, so the walk ends there.
         at = at.saturating_add(1);
         Some(row)
@@ -570,6 +595,140 @@ fn link_of_row(row: &FaceLinkRow, texts: &LinkTexts) -> Result<z_loaned_link_t, 
     })
 }
 
+/// The place word of a group member's link, which names no face of the session: a member is a peer
+/// its group's face holds, and what a program reads of it is its value's own.
+#[cfg(feature = "link-accessors")]
+const MEMBER_PLACE: usize = usize::MAX;
+
+/// What a link value keeps of where it was read (`link-accessors`), in the two words each of its
+/// texts leaves unused, so the value holds no block and no count beyond zenoh-pico's link: in its
+/// `src`'s, the engine of the session that handed it out (`EngineHandle::at`); in its `dst`'s,
+/// where that engine keeps what the link said as it came up (`FaceLinkRow::said`), or, for a
+/// member of a group, the member's place word and no generation. A clone copies it, a drop lets
+/// nothing go for it, and the null link's names no engine and no link.
+#[cfg(feature = "link-accessors")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LinkReach {
+    engine: wz_capi_port::cancellation::EngineAt,
+    said: wz_session_core::face::SaidAt,
+}
+
+#[cfg(feature = "link-accessors")]
+impl LinkReach {
+    /// Where the link of `row` was read: of the engine `engine` reaches.
+    fn of_row(engine: &crate::session::EngineHandle, row: &FaceLinkRow) -> Self {
+        let said = if row.group.is_some() {
+            wz_session_core::face::SaidAt {
+                place: MEMBER_PLACE,
+                generation: 0,
+            }
+        } else {
+            row.said
+        };
+        Self {
+            engine: engine.at(),
+            said,
+        }
+    }
+
+    /// What `link` keeps of where it was read.
+    fn of(link: &z_loaned_link_t) -> Self {
+        let [row, generation] = link.src.words();
+        let [place, said] = link.dst.words();
+        Self {
+            engine: wz_capi_port::cancellation::EngineAt {
+                row,
+                // Written from a `u32` (`Self::kept_in`), so the word holds no more.
+                generation: generation as u32,
+            },
+            said: wz_session_core::face::SaidAt {
+                place,
+                generation: said,
+            },
+        }
+    }
+
+    /// `link`, keeping this.
+    fn kept_in(self, link: z_loaned_link_t) -> z_loaned_link_t {
+        z_loaned_link_t {
+            src: link
+                .src
+                .with_words([self.engine.row, self.engine.generation as usize]),
+            dst: link.dst.with_words([self.said.place, self.said.generation]),
+            ..link
+        }
+    }
+
+    /// Whether the link is a member of a group.
+    fn is_member(&self) -> bool {
+        self.said.generation == 0 && self.said.place == MEMBER_PLACE
+    }
+
+    /// The NICs the link sits on, as its stack named them when it came up, asked back of the
+    /// session that handed the link out while that link stands: an array of them, empty where the
+    /// stack named none. The null array, as zenoh-pico's stub answers, where the stack could not
+    /// say, for a member of a group, once the link went or another link came up at its place, once
+    /// the session closed, and when the heap refuses the array.
+    fn interfaces(&self) -> z_owned_string_array_t {
+        // SAFETY: what a link keeps was written from a handle of this process's engines
+        // (`Self::of_row`), or is the null link's zero, which names no engine.
+        let handle = unsafe { crate::session::EngineHandle::at_row(self.engine) };
+        handle
+            .upgrade()
+            .and_then(|engine| {
+                engine.with_said_link(self.said, |said| {
+                    said.interfaces.map(|names| {
+                        z_owned_string_array_t::of_copies(
+                            names.len(),
+                            names.iter().map(str::as_bytes),
+                        )
+                    })
+                })
+            })
+            .flatten()
+            .unwrap_or_else(z_owned_string_array_t::null_value)
+    }
+
+    /// The first and the last of the priorities the link serves, each its number on the wire, as
+    /// its handshake settled them, asked back of the session that handed the link out while that
+    /// link stands. `None` for a link whose session negotiated no QoS, which is every link of a
+    /// session of the zenoh-pico door, whose config states no QoS mode, for a member of a group,
+    /// once the link went or another link came up at its place, and once the session closed.
+    fn priorities(&self) -> Option<(u8, u8)> {
+        // SAFETY: what a link keeps was written from a handle of this process's engines
+        // (`Self::of_row`), or is the null link's zero, which names no engine.
+        let handle = unsafe { crate::session::EngineHandle::at_row(self.engine) };
+        handle
+            .upgrade()
+            .and_then(|engine| engine.with_said_link(self.said, |said| said.priorities))
+            .flatten()
+    }
+
+    /// Writes into `out` the common name of the end certificate the link's peer presented, as its
+    /// TLS or QUIC stack read it when the link came up, asked back of the session that handed the
+    /// link out while that link stands. `out` is left at the null string, as zenoh-pico's stub
+    /// answers, for a link that carries no certificate or whose peer presented none or one whose
+    /// subject names none, for a member of a group, once the link went or another link came up at
+    /// its place, once the session closed, and when the heap refuses the copy.
+    ///
+    /// # Safety
+    ///
+    /// `out` points at a string the caller may write, holding the null string.
+    unsafe fn write_auth_identifier(&self, out: *mut z_owned_string_t) {
+        // SAFETY: what a link keeps was written from a handle of this process's engines
+        // (`Self::of_row`), or is the null link's zero, which names no engine.
+        let handle = unsafe { crate::session::EngineHandle::at_row(self.engine) };
+        if let Some(engine) = handle.upgrade() {
+            // A refused copy leaves the null string, a call with no result's answer.
+            let _ = engine.with_said_link(self.said, |said| {
+                said.cert_common_name
+                    // SAFETY: `out` is the caller's to write (this function's contract).
+                    .map(|name| unsafe { store_owned_string(out, name.as_bytes()) })
+            });
+        }
+    }
+}
+
 /// What `engine` says of the link `link` reports, read as the link stands now: the facts beside
 /// the row whose link, written as `z_info_links` writes it, has `link`'s peer and both its ends.
 /// `None` when no link of the session is it: gone since the program was handed it, or a value
@@ -581,7 +740,7 @@ pub(crate) fn facts_of_link(
     link: &z_loaned_link_t,
 ) -> Result<Option<wz_capi_port::LinkFacts>, NoRoom> {
     let mut at = 0;
-    while let Some((row, texts, facts)) = SessionEngine::face_link_facts_at(engine, at) {
+    while let Some((row, texts, facts)) = wz_capi_port::SessionApi::face_link_facts_at(engine, at) {
         // No engine holds a row at `usize::MAX`, so the walk ends there.
         at = at.saturating_add(1);
         if row_is_link(&row, &texts, link)? {
@@ -612,7 +771,7 @@ fn row_is_link(
 #[cfg(feature = "link-facts")]
 pub(crate) fn each_link_facts(engine: &Engine, mut each: impl FnMut(wz_capi_port::LinkFacts)) {
     let mut at = 0;
-    while let Some((_, _, facts)) = SessionEngine::face_link_facts_at(engine, at) {
+    while let Some((_, _, facts)) = wz_capi_port::SessionApi::face_link_facts_at(engine, at) {
         at = at.saturating_add(1);
         each(facts);
     }
@@ -655,6 +814,23 @@ enum ConnEvent {
         #[cfg_attr(not(feature = "link-event-cause"), allow(dead_code))]
         wz_session_core::link::LinkCause,
     ),
+}
+
+#[cfg(feature = "link-accessors")]
+impl ConnEvent {
+    /// This event, a link's keeping where it was read: of `engine`, from `row` (`LinkReach`).
+    fn reached(self, engine: &crate::session::EngineHandle, row: &FaceLinkRow) -> Self {
+        match self {
+            Self::Link(event, cause) => Self::Link(
+                z_loaned_link_event_t {
+                    link: LinkReach::of_row(engine, row).kept_in(event.link),
+                    ..event
+                },
+                cause,
+            ),
+            transport => transport,
+        }
+    }
 }
 
 impl ConnEvent {
@@ -873,31 +1049,8 @@ impl Drop for Delivery {
     }
 }
 
-/// Behind an owned listener of either plane: its id on its session's hub, which the listener's
-/// undeclare takes off the hub its engine keeps (`Connectivity::of`). It lies in the listener's
-/// place, a place of the session's own for the listener's plane
-/// (`crate::object_slot::Kind::TransportEventsListener`,
-/// `crate::object_slot::Kind::LinkEventsListener`), whose lender holds the engine.
-pub(crate) struct ListenerState {
-    id: u64,
-    /// The session's engine on the tokio engine, whose places are its pools' and hold none.
-    #[cfg(feature = "engine-tokio")]
-    engine: crate::session::EngineHold,
-}
-
-/// A listener reaches its session's engine through its place, whose lender keeps the one count.
-impl crate::object_slot::SessionEntity for ListenerState {
-    #[cfg(not(feature = "engine-tokio"))]
-    type Placed = ListenerPlace;
-
-    #[cfg(feature = "engine-tokio")]
-    fn kept_engine(&self) -> &crate::session::EngineHold {
-        &self.engine
-    }
-}
-
-/// What a listener's place keeps past its handle, which the hub calls: its delivery, of its
-/// plane, and the transport a link listener is filtered to, if any.
+/// What a listener's row of its hub keeps, which the hub calls: its delivery, of its plane, and
+/// the transport a link listener is filtered to, if any.
 pub(crate) struct Listener {
     delivery: Delivery,
     /// `(zid, is_multicast)` — pico's transport filter matches on exactly these
@@ -907,6 +1060,33 @@ pub(crate) struct Listener {
 }
 
 impl Listener {
+    /// A listener of `plane`'s events delivered to `closure` in `shape`, filtered to `filter`,
+    /// made at `at`, where it stays: its delivery's lock is made there.
+    ///
+    /// # Safety
+    /// `at` is valid for writes of a listener, aligned for it and holds none; the listener is not
+    /// moved from it until it is dropped there. `closure`'s function reads `plane`'s events.
+    unsafe fn write_in(
+        at: NonNull<Self>,
+        plane: ListenerPlane,
+        shape: EventShape,
+        filter: Option<([u8; 16], bool)>,
+        closure: CClosure<EventCall>,
+    ) {
+        let at = at.as_ptr();
+        // SAFETY: the caller's: each field is written once through a pointer to it, not null as it
+        // is inside the place, the delivery's lock made where it stays.
+        unsafe {
+            Delivery::write_in(
+                NonNull::new_unchecked(addr_of_mut!((*at).delivery)),
+                plane,
+                shape,
+                closure,
+            );
+            addr_of_mut!((*at).filter).write(filter);
+        }
+    }
+
     /// Whether the listener is told of a change of `row`: unless it is filtered to another
     /// transport.
     fn wants(&self, row: &FaceLinkRow) -> bool {
@@ -924,68 +1104,21 @@ impl Listener {
     }
 }
 
-/// A listener's place, of either plane: its handle's state, which the handle lets go of (none for
-/// a background listener), and what the hub calls, kept past it; the last of the handle, the
-/// hub's hold and a dispatch in flight gives the place back (`crate::object_slot::Answering`).
-pub(crate) type ListenerPlace = Answering<ListenerState, Listener>;
-
-// The hub's retire takes the closure out of the delivery and leaves its gate, whose lock is made
-// where it lies: the place ends the part there, so a kernel's lock is destroyed as it goes back.
-impl crate::object_slot::KeptPast for Listener {
-    const END: Option<unsafe fn(*mut Self)> = Some(end_listener);
+/// What an owned listener's C block holds, of either plane: a count of its session's engine,
+/// first, so the block's first word is never null while the listener stands and a block of zero
+/// bits is null, and the listener's id on the hub that engine keeps (`Connectivity::of`), which
+/// its release takes off the hub. No place of the session's is taken for the listener: what the
+/// hub calls lies in the hub's row of it.
+#[repr(C)]
+pub(crate) struct ListenerHandle {
+    engine: crate::session::EngineHold,
+    id: BlockWord,
 }
 
-/// The place of a listener goes back: what its kept part still holds is dropped where it lies, the
-/// delivery's emptied gate and its lock.
-///
-/// # Safety
-/// `kept` is the kept part of a listener's place going back, which nothing reads again; called
-/// once.
-unsafe fn end_listener(kept: *mut Listener) {
-    // SAFETY: the caller's: the part was written whole with the place (`place_listener`) and is
-    // dropped once, here, where it was made.
-    unsafe { core::ptr::drop_in_place(kept) };
-}
-
-#[cfg(test)]
-mod kept_tests {
-    use super::*;
-
-    /// A listener's kept part is dropped where it lies as its place goes back: its delivery's drop
-    /// runs, which lets go of a closure still in the gate, and then the gate's lock's.
-    ///
-    /// # Control
-    ///
-    /// A `KeptPast` for `Listener` that names no `END` fails the `expect`; an `end_listener`
-    /// that forgets the part leaves the closure's drop unrun.
-    #[test]
-    fn a_listeners_kept_part_is_dropped_where_it_lies_as_its_place_goes() {
-        static DROPS: AtomicUsize = AtomicUsize::new(0);
-        unsafe extern "C" fn on_drop(_context: *mut c_void) {
-            DROPS.fetch_add(1, Ordering::SeqCst);
-        }
-        let end = <Listener as crate::object_slot::KeptPast>::END
-            .expect("a listener's place ends its kept part");
-        let mut place = core::mem::MaybeUninit::<Listener>::uninit();
-        let at = place.as_mut_ptr();
-        // SAFETY: the place is valid for one listener and holds none; each field is written once
-        // through a pointer to it, the delivery's lock made where it stays, and the part is ended
-        // once, there, and not read after.
-        unsafe {
-            Delivery::write_in(
-                NonNull::new_unchecked(addr_of_mut!((*at).delivery)),
-                ListenerPlane::Transports,
-                EventShape::Pico,
-                CClosure::uncounted(core::ptr::null_mut(), None, Some(on_drop)),
-            );
-            addr_of_mut!((*at).filter).write(None);
-            end(at);
-        }
-        assert_eq!(
-            DROPS.load(Ordering::SeqCst),
-            1,
-            "the end dropped the delivery, and with it the closure its gate held"
-        );
+impl ListenerHandle {
+    /// The id of the listener on its hub.
+    fn id(&self) -> u64 {
+        self.id.get()
     }
 }
 
@@ -1239,46 +1372,76 @@ mod cause_tests {
     }
 }
 
-/// A declared listener as the hub holds it: its id, the plane it is of, its object, and the hub's
-/// hold of its place, which keeps the place standing while a dispatch can reach it.
-struct Entry {
-    id: u64,
-    plane: ListenerPlane,
-    object: *mut ListenerState,
-    held: HeldIn,
+/// Where a hub's row stands with the listener made in it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Standing {
+    /// No listener: the row is free, and its listener's storage holds none.
+    Free,
+    /// A listener the hub tells, of `plane`, named `id`.
+    Told { id: u64, plane: ListenerPlane },
+    /// Taken off the hub, its closure being let go of by the thread that took it, which marks it
+    /// [`Self::Left`] once that is done.
+    Leaving,
+    /// Taken off the hub and its closure let go of: the listener is ended where it lies as the
+    /// last call that reached it returns.
+    Left,
 }
 
-// SAFETY: the object is reached only through the place the entry holds, whose kept part is behind
-// its own locks; the entry is moved between threads only under the hub's lock.
-unsafe impl Send for Entry {}
-
-/// A row of a hub's listeners: the listener that holds it, if any, and the number of the first
-/// change of the faces it is told.
-#[derive(Default)]
+/// A row of a hub's listeners: where it stands, the number of the first change of the faces its
+/// listener is told, and the calls of its listener made out of the hub's lock that have not
+/// returned. The listener itself lies in the hub's storage of the row ([`Connectivity::kept`]).
 struct ListenerRow {
-    entry: Option<Entry>,
-    /// The number the engine started the listener at (`SessionEngine::begin_face_history`): the
+    standing: Standing,
+    /// The number the engine started the listener at (`wz_capi_port::SessionApi::begin_face_history`): the
     /// changes numbered below it were taken out before the listener was registered, so its
     /// history holds what they did and it is told none of them.
     since: u64,
+    calls: usize,
 }
 
 impl ListenerRow {
-    /// The listener of `plane` that holds the row, if one does.
-    fn of_plane(&self, plane: ListenerPlane) -> Option<&Entry> {
-        self.entry.as_ref().filter(|entry| entry.plane == plane)
+    const FREE: Self = Self {
+        standing: Standing::Free,
+        since: 0,
+        calls: 0,
+    };
+
+    /// Whether the row holds a listener of `plane` the hub tells.
+    fn tells(&self, plane: ListenerPlane) -> bool {
+        matches!(self.standing, Standing::Told { plane: of, .. } if of == plane)
     }
 }
 
-/// The storage of a hub's rows: one for each listener the build's limits of the two planes admit
-/// together. A session makes as many of them as its own limits admit (`Table::write_in`).
-type ListenerRows = PlacedRows<
-    ListenerRow,
-    {
-        wz_session_core::caps::MAX_TRANSPORT_EVENTS_LISTENERS
-            + wz_session_core::caps::MAX_LINK_EVENTS_LISTENERS
-    },
+/// How the rows of a hub are shared between its two planes: `TRANSPORTS` rows the transport
+/// listeners' and `LINKS` the link listeners', each plane held to its own share whatever its
+/// session's limits leave unbounded.
+struct PlaneShares<const TRANSPORTS: usize, const LINKS: usize>;
+
+impl<const TRANSPORTS: usize, const LINKS: usize> PlaneShares<TRANSPORTS, LINKS> {
+    /// The rows of both shares.
+    const ROWS: usize = TRANSPORTS + LINKS;
+
+    /// The share of `plane`.
+    const fn of(plane: ListenerPlane) -> usize {
+        match plane {
+            ListenerPlane::Transports => TRANSPORTS,
+            ListenerPlane::Links => LINKS,
+        }
+    }
+}
+
+/// The shares of a hub's rows: the build's listeners of each plane.
+type HubShares = PlaneShares<
+    { wz_session_core::caps::MAX_TRANSPORT_EVENTS_LISTENERS },
+    { wz_session_core::caps::MAX_LINK_EVENTS_LISTENERS },
 >;
+
+/// The storage of a hub's rows: both planes' shares ([`HubShares`]). A session makes as many of
+/// them as its own limits admit (`Table::write_in`).
+type ListenerRows = PlacedRows<ListenerRow, { HubShares::ROWS }>;
+
+/// The rows of a hub ([`ListenerRows`]).
+const ROWS: usize = ListenerRows::ROWS;
 
 /// A hub's listeners: one table of rows, each naming the plane of the listener that holds it, the
 /// most listeners of each plane its session holds, and the id the next listener of either plane is
@@ -1286,22 +1449,26 @@ type ListenerRows = PlacedRows<
 struct Table {
     rows: ListenerRows,
     /// The session's `MAX_TRANSPORT_EVENTS_LISTENERS`, as its limits state it, at most the
-    /// build's.
+    /// plane's share of the rows.
     transports: Quota,
-    /// The session's `MAX_LINK_EVENTS_LISTENERS`, as its limits state it, at most the build's.
+    /// The session's `MAX_LINK_EVENTS_LISTENERS`, as its limits state it, at most the plane's
+    /// share of the rows.
     links: Quota,
     last_id: u64,
 }
 
 impl Table {
     /// The table of a session that holds at most `transports` transport listeners and `links`
-    /// link listeners, made in `place` and lent back: a row made for each, as many as the build's
-    /// storage holds, and no listener.
+    /// link listeners, each within its plane's share of the rows, made in `place` and lent back: a
+    /// row made for each, and no listener.
     fn write_in(
         place: &mut core::mem::MaybeUninit<Self>,
         transports: Quota,
         links: Quota,
     ) -> &mut Self {
+        let transports =
+            transports.tighter(Quota::at_most(HubShares::of(ListenerPlane::Transports)));
+        let links = links.tighter(Quota::at_most(HubShares::of(ListenerPlane::Links)));
         let at = place.as_mut_ptr();
         // SAFETY: `at` is valid for writes of a table, borrowed through `place`; each field is
         // written once through a pointer to it, the rows whole once `init_at` has made them, so the
@@ -1314,7 +1481,7 @@ impl Table {
             place.assume_init_mut()
         };
         let rows = rows_of(transports).saturating_add(rows_of(links));
-        table.rows.make_with(rows, |_| ListenerRow::default());
+        table.rows.make_with(rows, |_| ListenerRow::FREE);
         table
     }
 
@@ -1326,17 +1493,19 @@ impl Table {
         }
     }
 
-    /// A row no listener holds, while the listeners of `plane` are below its limit.
-    fn free_row(&mut self, plane: ListenerPlane) -> Option<&mut ListenerRow> {
-        let held = self
-            .rows
-            .iter()
-            .filter(|row| row.of_plane(plane).is_some())
-            .count();
-        if !self.limit(plane).admits(held.saturating_add(1)) {
+    /// How many listeners of `plane` the hub tells.
+    fn told(&self, plane: ListenerPlane) -> usize {
+        self.rows.iter().filter(|row| row.tells(plane)).count()
+    }
+
+    /// The index of a free row, while the listeners of `plane` are below its limit.
+    fn free_row(&self, plane: ListenerPlane) -> Option<usize> {
+        if !self.limit(plane).admits(self.told(plane).saturating_add(1)) {
             return None;
         }
-        self.rows.iter_mut().find(|row| row.entry.is_none())
+        self.rows
+            .iter()
+            .position(|row| row.standing == Standing::Free)
     }
 }
 
@@ -1346,43 +1515,54 @@ fn rows_of(quota: Quota) -> usize {
     quota.most().unwrap_or(usize::MAX)
 }
 
-/// What the listener whose state is at `object` keeps past its handle.
-///
-/// # Safety
-/// `object` is the state of a listener's place that stands while the returned borrow is used.
-unsafe fn listener_at<'a>(object: *const ListenerState) -> &'a Listener {
-    // SAFETY: the caller's: the place holds a `ListenerPlace`, whose kept part is read only
-    // through its locks.
-    unsafe { &*kept_at::<ListenerState, Listener>(object) }
-}
+/// The storage of the listener of one row of a hub: written as the row is taken, read by the
+/// calls the row counts, and ended where it lies as the row goes free, each under the hub's lock
+/// or while the row counts the reader.
+struct KeptListener(UnsafeCell<MaybeUninit<Listener>>);
 
-/// Let go of a listener taken off the hub: its closure, once no call is running it, and the hub's
-/// hold of its place, which gives the place back when its owner went first.
-fn retire_entry(entry: Entry) {
-    // SAFETY: the entry's hold keeps the place standing until it is dropped below.
-    unsafe { listener_at(entry.object) }.delivery.retire();
-    // The hold may be the place's last, whose give-back takes the session's lock.
-    debug_assert!(
-        !wz_platform::sync::SessionHeld::any_here(),
-        "a connectivity listener's place is let go of under a session's lock"
-    );
-    drop(entry.held);
-}
+// SAFETY: a row's listener is written and ended only under the hub's lock with no call of it
+// counted, and is otherwise reached only through `&`, its delivery behind its own lock.
+unsafe impl Sync for KeptListener {}
 
-/// Count the closure of the listener at `object` in its place: the place stands until its
-/// `drop(context)` has run, which the hub's let-go runs while it still holds the place, and
-/// nothing is allocated for the closure's release.
-///
-/// # Safety
-/// As [`count_in_entity`]: `object` is the place of a [`ListenerPlace`] its owner filled and
-/// holds.
-unsafe fn count_closure(object: *const ListenerState) {
-    // SAFETY: the caller's.
-    let delivery = &unsafe { listener_at(object) }.delivery;
-    if let Some(closure) = lock(&delivery.gate).as_mut() {
-        // SAFETY: the caller's.
-        unsafe { count_in_entity::<ListenerState, Listener, _>(object, closure) };
+impl KeptListener {
+    /// Where the listener lies.
+    fn listener(&self) -> *mut Listener {
+        self.0.get().cast::<Listener>()
     }
+}
+
+/// A call of the listener of a row of a hub, made out of the hub's lock: the row counts it, so
+/// its listener stands until it is dropped, which ends the listener if its row was taken off the
+/// hub meanwhile.
+struct Call<'h> {
+    hub: &'h Connectivity,
+    at: usize,
+    /// The storage of the row's listener.
+    kept: &'h KeptListener,
+}
+
+impl Call<'_> {
+    /// The listener called.
+    fn listener(&self) -> &Listener {
+        // SAFETY: the row counts this call, so its listener is whole and is not ended until the
+        // call is dropped.
+        unsafe { &*self.kept.listener() }
+    }
+}
+
+impl Drop for Call<'_> {
+    fn drop(&mut self) {
+        self.hub.let_go(self.at, LetGo::Returned);
+    }
+}
+
+/// Why the row of a listener is let go of ([`Connectivity::let_go`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LetGo {
+    /// A call of the listener out of the hub's lock returned.
+    Returned,
+    /// The listener, taken off the hub, had its closure let go of.
+    Retired,
 }
 
 /// The event of `plane` that tells `row` came (`PUT`) or left, as `kind` says: its face's
@@ -1422,11 +1602,17 @@ fn event_of_row(
 /// module doc for why there is one.
 pub(crate) struct Connectivity {
     listeners: Mutex<Table>,
+    /// The listener of each row of the table, by the row's index.
+    kept: [KeptListener; ROWS],
+    /// The engine that keeps the hub, which each link it tells keeps (`LinkReach`): a handle,
+    /// which keeps nothing of the engine standing.
+    #[cfg(feature = "link-accessors")]
+    engine: crate::session::EngineHandle,
 }
 
 impl Connectivity {
     /// A session's hub with no listener, kept by `engine` for its life
-    /// (`SessionEngine::keep_abi_value`), with its locks made where it lies: one holder and no
+    /// (`wz_capi_port::SessionApi::keep_abi_value`), with its locks made where it lies: one holder and no
     /// count, every reach of it borrowing it through an engine it holds, and of each plane as many
     /// listeners as `limits`, the session's, state. `None` when the engine keeps no such value, or
     /// keeps one already.
@@ -1437,7 +1623,7 @@ impl Connectivity {
         // SAFETY: the hub is made whole at the place below before this returns, and `drop_hub`
         // drops it where it lies.
         let place = unsafe {
-            SessionEngine::keep_abi_value(
+            wz_capi_port::SessionApi::keep_abi_value(
                 crate::session::EngineHold::as_ref(engine),
                 core::alloc::Layout::new::<Self>(),
                 drop_hub,
@@ -1447,6 +1633,12 @@ impl Connectivity {
         // SAFETY: the place is the engine's, valid and aligned for one hub, holding none, never
         // moved while the engine stands.
         unsafe { Self::init_at(place, limits) };
+        #[cfg(feature = "link-accessors")]
+        // SAFETY: the hub's place, as above; the field is written once, before the hub is read.
+        unsafe {
+            addr_of_mut!((*place.as_ptr()).engine)
+                .write(crate::session::EngineHold::downgrade(engine));
+        }
         // SAFETY: made just above; it stands while the engine `engine` holds does.
         Some(unsafe { place.as_ref() })
     }
@@ -1459,17 +1651,9 @@ impl Connectivity {
     /// the hub stands.
     unsafe fn init_at(at: NonNull<Self>, limits: &SessionLimits) {
         let at = at.as_ptr();
-        // The rows are sized by the build's listeners of each plane, so a plane holds no more than
-        // those, which a session whose limits a heap build leaves unbounded would pass.
         let (transports, links) = (
-            limits
-                .max_transport_events_listeners()
-                .tighter(Quota::at_most(
-                    wz_session_core::caps::MAX_TRANSPORT_EVENTS_LISTENERS,
-                )),
-            limits.max_link_events_listeners().tighter(Quota::at_most(
-                wz_session_core::caps::MAX_LINK_EVENTS_LISTENERS,
-            )),
+            limits.max_transport_events_listeners(),
+            limits.max_link_events_listeners(),
         );
         // SAFETY: the caller's: the lock is made once through a pointer to it, not null as it is
         // inside the place, and its table is made where it stays.
@@ -1479,117 +1663,163 @@ impl Connectivity {
                 |table| Table::write_in(table, transports, links),
             );
         }
+        // The storage of the rows' listeners holds none until a row is taken (`Self::admit`).
     }
 
     /// The hub `engine` keeps for this ABI ([`Self::keep_in`]), borrowed while it is held.
     pub(crate) fn of(engine: &crate::session::EngineHold) -> Option<&Self> {
-        let at = SessionEngine::abi_value(crate::session::EngineHold::as_ref(engine))?;
+        let at = wz_capi_port::SessionApi::abi_value(crate::session::EngineHold::as_ref(engine))?;
         // SAFETY: the one value this ABI keeps in its sessions' engines is their hub (`keep_in`),
         // which stands while the engine `engine` holds does.
         Some(unsafe { at.cast::<Self>().as_ref() })
     }
 
     /// The listener of `plane` owed change `change` of the first row from `at` on that holds
-    /// one, and a hold of its place for the call, with `at` moved past its row; `None` past the
-    /// last row. A listener started past the change (`ListenerRow::since`) is not owed it: its
-    /// history held what it did. The table's lock is let go of before this returns, so a call made
-    /// with the hold does not wait on it.
-    fn next_listener(
-        &self,
-        plane: ListenerPlane,
-        change: u64,
-        at: &mut usize,
-    ) -> Option<(*mut ListenerState, HeldIn)> {
-        let table = lock(&self.listeners);
-        while let Some(row) = table.rows.get(*at) {
-            *at = at.saturating_add(1);
-            if let Some(entry) = row.of_plane(plane).filter(|_| row.since <= change) {
-                // SAFETY: the entry's place stands while the entry holds it, which it does under
-                // the lock held here.
-                let hold = unsafe { hold_entity::<ListenerState, Listener>(entry.object) };
-                return Some((entry.object, hold));
+    /// one, counted as called in its row, with `at` moved past its row; `None` past the last row.
+    /// A listener started past the change (`ListenerRow::since`) is not owed it: its history held
+    /// what it did. The table's lock is let go of before this returns, so a call made with the
+    /// listener does not wait on it.
+    fn next_listener(&self, plane: ListenerPlane, change: u64, at: &mut usize) -> Option<Call<'_>> {
+        let mut table = lock(&self.listeners);
+        while let Some((row, kept)) = table.rows.get_mut(*at).zip(self.kept.get(*at)) {
+            let here = *at;
+            *at = here.saturating_add(1);
+            if row.tells(plane) && row.since <= change {
+                row.calls = row.calls.saturating_add(1);
+                return Some(Call {
+                    hub: self,
+                    at: here,
+                    kept,
+                });
             }
         }
         None
     }
 
-    /// The entry of listener `id`, of either plane, taken off the table; `None` when no listener
-    /// has that id.
-    fn take(&self, id: u64) -> Option<Entry> {
-        lock(&self.listeners)
-            .rows
-            .iter_mut()
-            .find_map(|row| row.entry.take_if(|entry| entry.id == id))
+    /// The row at `at` let go of as `why` says: a call of its listener returned, or its listener,
+    /// taken off the hub, had its closure let go of and is marked left. The last of the two, once
+    /// no call reaches the listener, ends it where it lies and frees the row.
+    // Out of line: a call's return and an undeclaration end a listener by this one body.
+    #[inline(never)]
+    fn let_go(&self, at: usize, why: LetGo) {
+        let mut table = lock(&self.listeners);
+        let Some((row, kept)) = table.rows.get_mut(at).zip(self.kept.get(at)) else {
+            return;
+        };
+        match why {
+            LetGo::Returned => row.calls = row.calls.saturating_sub(1),
+            LetGo::Retired => row.standing = Standing::Left,
+        }
+        if row.calls == 0 && row.standing == Standing::Left {
+            row.standing = Standing::Free;
+            // SAFETY: the row was the listener's, which no call reaches now and none can reach
+            // again while the lock held here is held.
+            unsafe { end_listener(kept.listener()) };
+        }
     }
 
-    /// Any entry left in the table, taken off it.
-    fn take_any(&self) -> Option<Entry> {
-        lock(&self.listeners)
-            .rows
-            .iter_mut()
-            .find_map(|row| row.entry.take())
+    /// The row of listener `id` among those the hub tells, or of any of them for `None`, marked
+    /// leaving; `None` when it names none.
+    // Out of line: an undeclaration and the end of the session take a row by this one body.
+    #[inline(never)]
+    fn take(&self, id: Option<u64>) -> Option<usize> {
+        let mut table = lock(&self.listeners);
+        let (at, row) = table.rows.iter_mut().enumerate().find(|(_, row)| {
+            matches!(row.standing, Standing::Told { id: of, .. } if id.is_none_or(|want| want == of))
+        })?;
+        row.standing = Standing::Leaving;
+        Some(at)
     }
 
-    /// Put the listener whose owner holds the place at `object` in a free row of `plane`, owed
-    /// the changes numbered `since` and past, holding its place for the hub, and tell `name` its
-    /// id before the row can be read. When every row of the plane is held, the entry made for it,
-    /// which the caller lets go of with [`retire_entry`] and then gives its owner's place back:
-    /// called in the engine's span that starts the listener, this lets nothing go, as a place
-    /// given back takes the session's lock.
-    ///
-    /// # Safety
-    /// `object` is a place of a [`ListenerPlace`] its owner filled and holds.
-    unsafe fn admit(
+    /// Let go of the listener of the row at `at`, which [`Self::take`] marked leaving: its
+    /// closure, once no call is running it, and then the listener itself, at once when no call
+    /// reaches it or as the last returns.
+    fn retire(&self, at: usize) {
+        // A closure's `drop(context)` may reach the session, whose lock is then taken again.
+        debug_assert!(
+            !wz_platform::sync::SessionHeld::any_here(),
+            "a connectivity listener is let go of under a session's lock"
+        );
+        if let Some(kept) = self.kept.get(at) {
+            // SAFETY: a leaving row's listener is ended only once this marks it left below.
+            unsafe { &*kept.listener() }.delivery.retire();
+        }
+        self.let_go(at, LetGo::Retired);
+    }
+
+    /// Make the listener of `plane` delivering to `closure` in `shape`, filtered to `filter`, in a
+    /// free row, owed the changes numbered `since` and past: its id, and a call of it counted in
+    /// its row, which keeps it standing for its history. The closure back when every row of the
+    /// plane is held: called in the engine's span that starts the listener, this lets nothing go,
+    /// as a closure's `drop(context)` may reach the session.
+    fn admit(
         &self,
         plane: ListenerPlane,
-        object: *mut ListenerState,
-        name: impl FnOnce(u64),
+        shape: EventShape,
+        filter: Option<([u8; 16], bool)>,
+        closure: CClosure<EventCall>,
         since: u64,
-    ) -> Result<(), Entry> {
-        // SAFETY: the caller's: the owner holds the place.
-        let held = unsafe { hold_entity::<ListenerState, Listener>(object) };
+    ) -> Result<(u64, Call<'_>), CClosure<EventCall>> {
         let mut table = lock(&self.listeners);
         let id = table.last_id.wrapping_add(1);
-        let entry = Entry {
-            id,
-            plane,
-            object,
-            held,
+        let Some(at) = table.free_row(plane) else {
+            return Err(closure);
         };
-        let Some(row) = table.free_row(plane) else {
-            return Err(entry);
+        let Some((row, kept)) = table.rows.get_mut(at).zip(self.kept.get(at)) else {
+            return Err(closure);
         };
-        name(id);
-        row.entry = Some(entry);
-        row.since = since;
+        // SAFETY: a free row's storage holds no listener and nothing reaches it; the door erased a
+        // callback of `plane`.
+        unsafe {
+            Listener::write_in(
+                NonNull::new_unchecked(kept.listener()),
+                plane,
+                shape,
+                filter,
+                closure,
+            );
+        }
+        *row = ListenerRow {
+            standing: Standing::Told { id, plane },
+            since,
+            calls: 1,
+        };
         table.last_id = id;
-        Ok(())
+        Ok((
+            id,
+            Call {
+                hub: self,
+                at,
+                kept,
+            },
+        ))
     }
 
     /// A row of a face that arrived or left: tell every listener, in pico's order.
     ///
     /// Arrival is the transport, at the face's first row, then each link; departure is each
     /// link, then the transport, at the face's last row. A face with no link is told by one row,
-    /// which is its transport alone.
+    /// which is its transport alone; a link that joined a face that stands, or left it, by its
+    /// link's row alone.
     pub(crate) fn on_face_row(&self, kind: FaceEventKind, told: &NumberedRow) {
         let row = &told.row;
         let has_link = row.links > 0;
-        match kind {
-            FaceEventKind::Up => {
-                if row.link == 0 {
-                    self.fan(ListenerPlane::Transports, Z_SAMPLE_KIND_PUT, told);
-                }
-                if has_link {
-                    self.fan(ListenerPlane::Links, Z_SAMPLE_KIND_PUT, told);
-                }
+        // A link that joined a face that stands or left it is its link's event alone: its
+        // transport neither came nor went.
+        let of_face = kind.of_face();
+        if kind.is_arrival() {
+            if of_face && row.link == 0 {
+                self.fan(ListenerPlane::Transports, Z_SAMPLE_KIND_PUT, told);
             }
-            FaceEventKind::Down => {
-                if has_link {
-                    self.fan(ListenerPlane::Links, Z_SAMPLE_KIND_DELETE, told);
-                }
-                if row.is_last_of_face() {
-                    self.fan(ListenerPlane::Transports, Z_SAMPLE_KIND_DELETE, told);
-                }
+            if has_link {
+                self.fan(ListenerPlane::Links, Z_SAMPLE_KIND_PUT, told);
+            }
+        } else {
+            if has_link {
+                self.fan(ListenerPlane::Links, Z_SAMPLE_KIND_DELETE, told);
+            }
+            if of_face && row.is_last_of_face() {
+                self.fan(ListenerPlane::Transports, Z_SAMPLE_KIND_DELETE, told);
             }
         }
     }
@@ -1600,81 +1830,27 @@ impl Connectivity {
     fn fan(&self, plane: ListenerPlane, kind: z_sample_kind_t, told: &NumberedRow) {
         let row = &told.row;
         let mut at = 0;
-        while let Some((object, hold)) = self.next_listener(plane, told.at, &mut at) {
-            // SAFETY: `hold` keeps the place, and so its listener, standing for the call.
-            let listener = unsafe { listener_at(object) };
+        while let Some(call) = self.next_listener(plane, told.at, &mut at) {
+            let listener = call.listener();
             if listener.wants(row) {
                 if let Some(event) = event_of_row(plane, kind, row, &told.texts) {
+                    #[cfg(feature = "link-accessors")]
+                    let event = event.reached(&self.engine, row);
                     listener.delivery.call(event);
                 }
             }
-            drop(hold);
         }
     }
 
-    /// A listener of `plane` in a place of `engine`'s session for the plane, its owner holding
-    /// it: its delivery to `closure`, `filter` kept with it, and its closure counted in the
-    /// place. `None` when every place of the plane is held; the closure is let go of then, which
-    /// runs its `drop(context)`.
-    fn place_listener(
-        engine: &crate::session::EngineHold,
-        plane: ListenerPlane,
-        shape: EventShape,
-        filter: Option<([u8; 16], bool)>,
-        closure: CClosure<EventCall>,
-    ) -> Option<*mut ListenerState> {
-        let kind = match plane {
-            ListenerPlane::Transports => Kind::TransportEventsListener,
-            ListenerPlane::Links => Kind::LinkEventsListener,
-        };
-        let place = Slot::<ListenerPlace>::take_entity(engine, kind)?;
-        let state = ListenerState {
-            id: 0,
-            #[cfg(feature = "engine-tokio")]
-            engine: crate::session::EngineHold::clone(engine),
-        };
-        let write_state = |at: NonNull<ListenerState>| {
-            // SAFETY: the place `write_at` hands is valid for writes of the state and holds none.
-            unsafe { at.as_ptr().write(state) }
-        };
-        let write_kept = |at: NonNull<Listener>| {
-            let listener = at.as_ptr();
-            // SAFETY: the place is the listener's, valid for its delivery and filter, holding
-            // none, never moved while the listener's place stands; each field is written once
-            // through a pointer to it, not null as it is inside the place; the door erased a
-            // callback of `plane`.
-            unsafe {
-                Delivery::write_in(
-                    NonNull::new_unchecked(addr_of_mut!((*listener).delivery)),
-                    plane,
-                    shape,
-                    closure,
-                );
-                addr_of_mut!((*listener).filter).write(filter);
-            }
-        };
-        let write = |at: *mut ListenerPlace| {
-            // SAFETY: the slot hands a place valid for writes of a `ListenerPlace`, holding none;
-            // the two writers write its state and what it keeps whole.
-            unsafe { Answering::write_at(at, write_state, write_kept) }
-        };
-        // SAFETY: `write` leaves a whole `ListenerPlace` in the place it is handed.
-        let object = unsafe { place.fill_in_place(write) }.cast::<ListenerState>();
-        // SAFETY: the place was filled just above and its owner holds it; the closure is counted
-        // in it before anything can call it or let it go.
-        unsafe { count_closure(object) };
-        Some(object)
-    }
-
-    /// Declare a listener of `plane` in a place of `engine`'s session, telling it the faces as
+    /// Declare a listener of `plane` on the hub of `engine`'s session, telling it the faces as
     /// they were announced first when `history` is set; `filter` narrows a link listener to one
-    /// transport. Its object, which its owner lets go of with [`release_listener`].
-    /// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when every place or every row of the plane is held (the
-    /// session's `MAX_TRANSPORT_EVENTS_LISTENERS` or `MAX_LINK_EVENTS_LISTENERS`); the closure is
-    /// let go of then, which runs its `drop(context)`.
+    /// transport. Its id, which its handle's release takes off the hub ([`release_listener`]).
+    /// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when every row of the plane is held (the session's
+    /// `MAX_TRANSPORT_EVENTS_LISTENERS` or `MAX_LINK_EVENTS_LISTENERS`); the closure is let go of
+    /// then, which runs its `drop(context)`.
     ///
     /// The listener is put in the hub in the engine's span in which no change is taken out
-    /// (`SessionEngine::begin_face_history`), starting at the number the engine answers there:
+    /// (`wz_capi_port::SessionApi::begin_face_history`), starting at the number the engine answers there:
     /// it is told each change numbered at it and past, and its history is the faces as the
     /// changes below it left them, so no change is missed or told twice. Until the history ends
     /// the engine hands nothing out, so the faces read stay one state while each row is told with
@@ -1688,55 +1864,82 @@ impl Connectivity {
         history: bool,
         filter: Option<([u8; 16], bool)>,
         closure: CClosure<EventCall>,
-    ) -> Result<*mut ListenerState, ZResult> {
-        let Some(object) = Self::place_listener(engine, plane, shape, filter, closure) else {
-            return Err(Z_ERR_SYSTEM_OUT_OF_MEMORY);
-        };
+    ) -> Result<u64, ZResult> {
         let engine = crate::session::EngineHold::as_ref(engine);
-        let mut refused = None;
-        SessionEngine::begin_face_history(engine, &mut |since: u64| {
-            // SAFETY: the place was filled by `place_listener` and its owner holds it; the id is
-            // written before the entry can be read.
-            refused = unsafe { hub.admit(plane, object, |id| (*object).id = id, since) }.err();
+        let mut closure = Some(closure);
+        let mut admitted = None;
+        wz_capi_port::SessionApi::begin_face_history(engine, &mut |since: u64| {
+            admitted = closure
+                .take()
+                .map(|closure| hub.admit(plane, shape, filter, closure, since));
         });
-        if history && refused.is_none() {
-            // SAFETY: the owner holds the place for the length of the history.
-            let listener = unsafe { listener_at(object) };
+        if let Some(Ok((_, call))) = admitted.as_ref().filter(|_| history) {
+            let listener = call.listener();
             let mut at = 0;
-            while let Some((row, texts)) = SessionEngine::announced_face_link_at(engine, at) {
+            while let Some((row, texts)) =
+                wz_capi_port::SessionApi::announced_face_link_at(engine, at)
+            {
                 // No engine holds a row at `usize::MAX`, so the walk ends there.
                 at = at.saturating_add(1);
                 if listener.hears(&row) {
                     if let Some(event) = event_of_row(plane, Z_SAMPLE_KIND_PUT, &row, &texts) {
+                        #[cfg(feature = "link-accessors")]
+                        let event = event.reached(&hub.engine, &row);
                         listener.delivery.call(event);
                     }
                 }
             }
         }
-        SessionEngine::end_face_history(engine);
-        if let Some(entry) = refused {
-            retire_entry(entry);
-            // SAFETY: the owner lets go of the place once, here, with no other hold left.
-            unsafe { retire_entity::<ListenerState, Listener>(object) };
-            return Err(Z_ERR_SYSTEM_OUT_OF_MEMORY);
+        wz_capi_port::SessionApi::end_face_history(engine);
+        // A closure no row took is let go of here, past the engine's span.
+        match admitted {
+            Some(Ok((id, _))) => Ok(id),
+            _ => Err(Z_ERR_SYSTEM_OUT_OF_MEMORY),
         }
-        Ok(object)
     }
 
     /// Take listener `id`, of either plane, off the hub and let go of it; nothing when no listener
     /// has that id.
     fn undeclare(&self, id: u64) {
-        if let Some(entry) = self.take(id) {
-            retire_entry(entry);
+        if let Some(at) = self.take(Some(id)) {
+            self.retire(at);
         }
     }
 
     /// Let go of every listener, which releases their C contexts.
     pub(crate) fn shutdown(&self) {
-        while let Some(entry) = self.take_any() {
-            retire_entry(entry);
+        while let Some(at) = self.take(None) {
+            self.retire(at);
         }
     }
+}
+
+// The listeners left in the hub's rows as its engine goes, a background listener's of a session
+// never closed among them, are ended where they lie, which lets their closures go.
+impl Drop for Connectivity {
+    fn drop(&mut self) {
+        let Self {
+            listeners, kept, ..
+        } = self;
+        for (row, kept) in listeners.get_mut().rows.iter().zip(kept.iter()) {
+            if row.standing != Standing::Free {
+                // SAFETY: a row not free holds its listener, which nothing reaches as the hub goes.
+                unsafe { end_listener(kept.0.get().cast::<Listener>()) };
+            }
+        }
+    }
+}
+
+/// The listener at `kept` ended where it lies: its delivery's drop, which lets go of a closure
+/// still in its gate, and then the gate's lock's.
+///
+/// # Safety
+/// `kept` holds a whole listener, ended once, here, which nothing reaches after.
+// Out of line: a row's last let-go and the hub's own end each end a listener by this one body.
+#[inline(never)]
+unsafe fn end_listener(kept: *mut Listener) {
+    // SAFETY: the caller's.
+    unsafe { core::ptr::drop_in_place(kept) };
 }
 
 /// The hub an engine kept ([`Connectivity::keep_in`]) dropped where it lies, as the engine goes.
@@ -2055,6 +2258,11 @@ unsafe fn value_clone(obj: *mut u8, src: *const u8, facts: &ValueFacts) -> ZResu
         for k in 0..LINK_TEXTS {
             let text = texts.add(k);
             match (*text).duplicate() {
+                // What the link keeps in the words its texts leave unused reaches the session and
+                // owns nothing, so the copy keeps it as the source does.
+                #[cfg(feature = "link-accessors")]
+                Ok(copy) => text.write(copy.with_words((*text).words())),
+                #[cfg(not(feature = "link-accessors"))]
                 Ok(copy) => text.write(copy),
                 Err(no_room) => {
                     // The texts before this one are the copy's own; this one and those after it
@@ -2310,60 +2518,134 @@ pub unsafe extern "C" fn z_link_is_reliable(link: *const z_loaned_link_t) -> boo
     !link.is_null() && (*link).is_reliable
 }
 
-/// The link's multicast group (pico `z_link_group`): the null string, as pico's
-/// stub answers.
+/// The link's multicast group (pico `z_link_group`). With `link-accessors`, a member's group,
+/// written as pico writes the endpoint it was joined by (the member's `src`), and the null string
+/// for a unicast link, which is of no group, and when the heap refuses the copy. Without it the
+/// null string, as pico's stub answers. A null `str_out` is left alone.
 #[no_mangle]
 pub unsafe extern "C" fn z_link_group(
-    _link: *const z_loaned_link_t,
+    link: *const z_loaned_link_t,
     str_out: *mut z_owned_string_t,
 ) {
-    if !str_out.is_null() {
-        *str_out = z_owned_string_t::null_value();
+    if str_out.is_null() {
+        return;
     }
+    *str_out = z_owned_string_t::null_value();
+    #[cfg(feature = "link-accessors")]
+    if let Some(link) = link.as_ref() {
+        if LinkReach::of(link).is_member() {
+            // A refused copy leaves the null string written above, a call with no result's answer.
+            let _ = copy_text(&link.src, str_out);
+        }
+    }
+    #[cfg(not(feature = "link-accessors"))]
+    let _ = link;
 }
 
-/// The link's authenticated identity (pico `z_link_auth_identifier`): the null
-/// string, as pico's stub answers.
+/// The link's authenticated identity (pico `z_link_auth_identifier`). With `link-accessors`, as
+/// zenoh's `Link::auth_identifier` answers it (`zenoh/src/api/info.rs` @
+/// `LinkAuthId::Tls(Some(s)) | LinkAuthId::Quic(Some(s)) => Some(s.clone()),`): the common name
+/// of the end certificate the peer of a TLS or QUIC link presented, asked back of the session
+/// while that link stands (`LinkReach::write_auth_identifier`); the null string for every other
+/// link, once the link went and where nothing names one. Without it the null string, as pico's
+/// stub answers. A null `str_out` is left alone.
 #[no_mangle]
 pub unsafe extern "C" fn z_link_auth_identifier(
-    _link: *const z_loaned_link_t,
+    link: *const z_loaned_link_t,
     str_out: *mut z_owned_string_t,
 ) {
-    if !str_out.is_null() {
-        *str_out = z_owned_string_t::null_value();
+    if str_out.is_null() {
+        return;
     }
+    *str_out = z_owned_string_t::null_value();
+    #[cfg(feature = "link-accessors")]
+    if let Some(link) = link.as_ref() {
+        LinkReach::of(link).write_auth_identifier(str_out);
+    }
+    #[cfg(not(feature = "link-accessors"))]
+    let _ = link;
 }
 
-/// The network interfaces the link uses (pico `z_link_interfaces`): the null
-/// array, as pico's stub answers.
+/// The network interfaces the link uses (pico `z_link_interfaces`). With `link-accessors`, the
+/// NICs the link's stack named for its own end as it came up, asked back of the session that
+/// handed the link out while that link stands (`LinkReach::interfaces`); the null array once the
+/// link went, or another link came up at its place, and where nothing names them. Without it the
+/// null array, as pico's stub answers. A null `interfaces_out` is left alone.
 #[no_mangle]
 pub unsafe extern "C" fn z_link_interfaces(
-    _link: *const z_loaned_link_t,
+    link: *const z_loaned_link_t,
     interfaces_out: *mut z_owned_string_array_t,
 ) {
-    if !interfaces_out.is_null() {
-        *interfaces_out = z_owned_string_array_t::null_value();
+    if interfaces_out.is_null() {
+        return;
     }
+    #[cfg(feature = "link-accessors")]
+    let interfaces = link
+        .as_ref()
+        .map_or_else(z_owned_string_array_t::null_value, |link| {
+            LinkReach::of(link).interfaces()
+        });
+    #[cfg(not(feature = "link-accessors"))]
+    let interfaces = {
+        let _ = link;
+        z_owned_string_array_t::null_value()
+    };
+    *interfaces_out = interfaces;
 }
 
-/// The link's priority range (pico `z_link_priorities`): `false`, as pico's
-/// stub answers.
+/// The link's priority range (pico `z_link_priorities`). With `link-accessors`, the band the
+/// link's handshake settled, as upstream's link reports it (`zenoh/src/api/info.rs` @
+/// `let priorities = if is_qos {`), asked back of the session that handed the link out while
+/// that link stands (`LinkReach::priorities`): its first and last priority, each its number on
+/// the wire, written to `min_out` and `max_out` with `true`. `false`, nothing written, for a
+/// link whose session negotiated no QoS, for a member of a group, once the link went, and for a
+/// null link or a null out. Without it `false`, as pico's stub answers.
 #[no_mangle]
 pub unsafe extern "C" fn z_link_priorities(
-    _link: *const z_loaned_link_t,
-    _min_out: *mut u8,
-    _max_out: *mut u8,
+    link: *const z_loaned_link_t,
+    min_out: *mut u8,
+    max_out: *mut u8,
 ) -> bool {
+    #[cfg(feature = "link-accessors")]
+    if let Some(link) = link
+        .as_ref()
+        .filter(|_| !min_out.is_null() && !max_out.is_null())
+    {
+        if let Some((min, max)) = LinkReach::of(link).priorities() {
+            *min_out = min;
+            *max_out = max;
+            return true;
+        }
+    }
+    #[cfg(not(feature = "link-accessors"))]
+    let _ = (link, min_out, max_out);
     false
 }
 
-/// The link's reliability (pico `z_link_reliability`): `false`, as pico's stub
-/// answers.
+/// The link's reliability (pico `z_link_reliability`). With `link-accessors`, a unicast link's,
+/// as `z_link_is_reliable` reads it, written to `reliability_out` with `true`; `false`, nothing
+/// written, for a member of a group, which states none of its own, a null link and a null
+/// `reliability_out`. Without it `false`, as pico's stub answers.
 #[no_mangle]
 pub unsafe extern "C" fn z_link_reliability(
-    _link: *const z_loaned_link_t,
-    _reliability_out: *mut c_int,
+    link: *const z_loaned_link_t,
+    reliability_out: *mut c_int,
 ) -> bool {
+    #[cfg(feature = "link-accessors")]
+    if let Some(link) = link.as_ref().filter(|_| !reliability_out.is_null()) {
+        if zid_is_set(&link.zid) && !LinkReach::of(link).is_member() {
+            let reliability = if link.is_reliable {
+                crate::pubsub::Z_RELIABILITY_RELIABLE
+            } else {
+                crate::pubsub::Z_RELIABILITY_BEST_EFFORT
+            };
+            // Both values are small, and the C enum is an `int` wide.
+            *reliability_out = reliability as c_int;
+            return true;
+        }
+    }
+    #[cfg(not(feature = "link-accessors"))]
+    let _ = (link, reliability_out);
     false
 }
 
@@ -2481,12 +2763,14 @@ pub struct z_info_links_options_t {
     pub transport: *mut z_moved_transport_t,
 }
 
+/// The defaults [`z_info_links_options_default`] writes: every transport's links.
+static INFO_LINKS_DEFAULTS: Defaults = Defaults::of::<z_info_links_options_t>(&[]);
+
 /// Default `z_info_links` options (pico `z_info_links_options_default`).
 #[no_mangle]
 pub unsafe extern "C" fn z_info_links_options_default(options: *mut z_info_links_options_t) {
-    if !options.is_null() {
-        (*options).transport = core::ptr::null_mut();
-    }
+    // SAFETY: the caller's.
+    unsafe { write_defaults(options.cast(), &INFO_LINKS_DEFAULTS) };
 }
 
 /// Take the transport filter out of an options' moved transport, releasing the
@@ -2536,6 +2820,8 @@ pub unsafe extern "C" fn z_info_links(
         let Some(handle) = session_handle(zs) else {
             return Z_ERR_NULL;
         };
+        #[cfg(feature = "link-accessors")]
+        let engine = crate::session::EngineHold::downgrade(crate::session::engine_held(handle));
         for (row, texts) in rows(engine_ref(handle)) {
             if let Some((zid, multicast)) = filter {
                 if zid != row.zid || multicast != row.is_multicast {
@@ -2549,6 +2835,8 @@ pub unsafe extern "C" fn z_info_links(
                 Ok(link) => link,
                 Err(no_room) => return no_room.code(),
             };
+            #[cfg(feature = "link-accessors")]
+            let link = LinkReach::of_row(&engine, &row).kept_in(link);
             let mut held = HeldLink(link);
             if let Some(call) = closure.call {
                 call(&mut held.0, closure.context.0);
@@ -2579,53 +2867,72 @@ pub struct z_link_events_listener_options_t {
     pub transport: *mut z_moved_transport_t,
 }
 
+/// The defaults [`z_transport_events_listener_options_default`] writes: no history.
+static TRANSPORT_EVENTS_DEFAULTS: Defaults =
+    Defaults::of::<z_transport_events_listener_options_t>(&[]);
+
 /// Default transport listener options (pico
 /// `z_transport_events_listener_options_default`).
 #[no_mangle]
 pub unsafe extern "C" fn z_transport_events_listener_options_default(
     options: *mut z_transport_events_listener_options_t,
 ) {
-    if !options.is_null() {
-        (*options).history = false;
-    }
+    // SAFETY: the caller's.
+    unsafe { write_defaults(options.cast(), &TRANSPORT_EVENTS_DEFAULTS) };
 }
+
+/// The defaults [`z_link_events_listener_options_default`] writes: no history, every transport.
+static LINK_EVENTS_DEFAULTS: Defaults = Defaults::of::<z_link_events_listener_options_t>(&[]);
 
 /// Default link listener options (pico `z_link_events_listener_options_default`).
 #[no_mangle]
 pub unsafe extern "C" fn z_link_events_listener_options_default(
     options: *mut z_link_events_listener_options_t,
 ) {
-    if !options.is_null() {
-        (*options).history = false;
-        (*options).transport = core::ptr::null_mut();
+    // SAFETY: the caller's.
+    unsafe { write_defaults(options.cast(), &LINK_EVENTS_DEFAULTS) };
+}
+
+#[cfg(test)]
+mod option_default_tests {
+    use super::*;
+    use crate::option_defaults::defaulted;
+
+    /// Each connectivity door's default is written by its own row through the one writer: no
+    /// history and no transport, every byte zero. Turned red by a default door that writes its
+    /// struct itself or by another door's row.
+    #[test]
+    fn each_connectivity_default_is_written_by_its_row() {
+        let zero = |bytes: std::vec::Vec<u8>| bytes.iter().all(|byte| *byte == 0);
+        // SAFETY: each door fills a struct of its own type.
+        unsafe {
+            assert!(zero(defaulted(&INFO_LINKS_DEFAULTS, |at| {
+                z_info_links_options_default(at.cast());
+            })));
+            assert!(zero(defaulted(&TRANSPORT_EVENTS_DEFAULTS, |at| {
+                z_transport_events_listener_options_default(at.cast());
+            })));
+            assert!(zero(defaulted(&LINK_EVENTS_DEFAULTS, |at| {
+                z_link_events_listener_options_default(at.cast());
+            })));
+        }
     }
 }
 
-/// Undeclare the listener of either plane whose state is at `object` and let go of its handle:
-/// taken off its hub, its closure let go of once no call is running it (which runs its
-/// `drop(context)`), and its state dropped; the place goes back with the last of the handle and
-/// a dispatch in flight.
+/// Undeclare the listener of either plane whose handle is in the owned block at `block`: taken
+/// off the hub its engine keeps, its closure let go of once no call is running it (which runs its
+/// `drop(context)`), and then the block's count of the engine given back. A listener the end of
+/// its session let go of already is no longer on the hub, and nothing is let go of twice.
 ///
 /// # Safety
-/// `object` is a live handle [`Connectivity::declare`] answered, let go of once, here.
-unsafe fn release_listener(object: *mut ListenerState) {
-    // SAFETY: the caller's: the state and the engine its place holds stand until `retire_entity`
-    // below.
-    let (engine, id) = unsafe { (crate::object_slot::entity_engine(object), (*object).id) };
-    if let Some(hub) = Connectivity::of(engine) {
-        hub.undeclare(id);
+/// `block` is a listener's owned block holding a live handle, let go of once, here.
+unsafe fn release_listener(block: *mut u8) -> ZResult {
+    // SAFETY: the caller's: the block holds a live handle, read out once and not used after.
+    let handle = unsafe { block.cast::<ListenerHandle>().read() };
+    if let Some(hub) = Connectivity::of(&handle.engine) {
+        hub.undeclare(handle.id());
     }
-    // SAFETY: the caller's; the owner lets go of the place once, here.
-    unsafe { retire_entity::<ListenerState, Listener>(object) };
-}
-
-/// What lets go of a live listener's handle, for its undeclaration and its drop alike
-/// ([`release_listener`]).
-///
-/// # Safety
-/// `handle` is a live handle [`Connectivity::declare`] answered, let go of once.
-unsafe fn release_listener_handle(handle: *mut c_void) {
-    release_listener(handle.cast::<ListenerState>());
+    Z_OK
 }
 
 /// Generates the handle functions of one listener family: the owned, loaned and
@@ -2636,8 +2943,8 @@ macro_rules! listener_family {
         null: $null:ident, check: $check:ident, loan: $loan:ident, loan_mut: $loan_mut:ident,
         mv: $mv:ident, take: $take:ident $(,)?
     ) => {
-        /// Owned listener (40 B measured): our handle in slot 0, zero padding to
-        /// the reference size.
+        /// Owned listener (40 B measured): our handle (`ListenerHandle`) from slot 0, zero
+        /// padding to the reference size.
         #[repr(C)]
         pub struct $owned {
             pub(crate) handle: *mut c_void,
@@ -2657,10 +2964,13 @@ macro_rules! listener_family {
             pub(crate) _this: $owned,
         }
 
-        crate::abi::impl_type_facts!(
-            $owned,
-            Some(release_listener_handle as unsafe fn(*mut c_void))
+        const _: () = assert!(
+            core::mem::size_of::<ListenerHandle>() <= core::mem::size_of::<$owned>()
+                && core::mem::align_of::<ListenerHandle>() <= core::mem::align_of::<$owned>(),
+            "a listener's block holds its handle"
         );
+
+        crate::abi::impl_type_facts!($owned, block release_listener);
 
         /// Null an owned listener.
         #[no_mangle]
@@ -2810,7 +3120,7 @@ pub unsafe extern "C" fn z_declare_background_link_events_listener(
 static TRANSPORT_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_transport_events_listener_t>(),
-    declare: crate::door::Declare::Place(declare_transport_listener_row, None),
+    declare: crate::door::Declare::Written(declare_transport_listener_row),
     background: false,
 };
 
@@ -2818,7 +3128,7 @@ static TRANSPORT_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
 static BACKGROUND_TRANSPORT_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_transport_events_listener_t>(),
-    declare: crate::door::Declare::Place(declare_transport_listener_row, Some(let_go_listener)),
+    declare: crate::door::Declare::Written(declare_transport_listener_row),
     background: true,
 };
 
@@ -2827,12 +3137,12 @@ static BACKGROUND_TRANSPORT_LISTENER: crate::door::DeclareRow = crate::door::Dec
 static ZEXT_LINK_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_link_events_listener_t>(),
-    declare: crate::door::Declare::Place(declare_zext_link_listener_row, None),
+    declare: crate::door::Declare::Written(declare_zext_link_listener_row),
     background: false,
 };
 
 /// Declare a link listener that is lent wz's link event (`zext_loaned_link_event_with_cause_t`):
-/// pico's event and why its link left, beside it. Its options, its places
+/// pico's event and why its link left, beside it. Its options, its rows
 /// (`MAX_LINK_EVENTS_LISTENERS`), its order of events and its undeclaration
 /// (`z_undeclare_link_events_listener`) are pico's link listener's; pico's listener keeps pico's
 /// event as it is.
@@ -2840,7 +3150,7 @@ static ZEXT_LINK_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
 /// Z_OK; Z_ERR_NULL for a NULL `listener` or `callback`, the closure left the program's. Past
 /// those the closure is moved in, the library's on every path: Z_EINVAL for an options transport
 /// that holds nothing; `_Z_ERR_SESSION_CLOSED` for a NULL or closed session;
-/// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when every place of the plane is held; on each the listener is
+/// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when every row of the plane is held; on each the listener is
 /// left null and the closure's `drop` runs once.
 ///
 /// # Safety
@@ -2868,7 +3178,7 @@ pub unsafe extern "C" fn zext_declare_link_events_listener(
 static LINK_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_link_events_listener_t>(),
-    declare: crate::door::Declare::Place(declare_link_listener_row, None),
+    declare: crate::door::Declare::Written(declare_link_listener_row),
     background: false,
 };
 
@@ -2876,17 +3186,26 @@ static LINK_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
 static BACKGROUND_LINK_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_link_events_listener_t>(),
-    declare: crate::door::Declare::Place(declare_link_listener_row, Some(let_go_listener)),
+    declare: crate::door::Declare::Written(declare_link_listener_row),
     background: true,
 };
 
-/// Let go of the handle of a listener no handle will undeclare: the listener stays, its place
-/// held by the hub until the session's end.
+/// Write the handle of listener `id` on the hub of `engine` into the owned block at `out`; none
+/// into a background door's null `out`, whose listener stays on the hub until the end of its
+/// session lets it go.
 ///
 /// # Safety
-/// `state` is a declared listener a listener row's kind answered, let go of once.
-unsafe fn let_go_listener(state: *mut c_void) {
-    retire_entity::<ListenerState, Listener>(state.cast::<ListenerState>());
+/// `out` is null or a writable listener's owned block.
+unsafe fn write_handle(out: *mut c_void, engine: &crate::session::EngineHold, id: u64) {
+    if !out.is_null() {
+        // SAFETY: the caller's: the block holds a handle (the assertion of each family).
+        unsafe {
+            out.cast::<ListenerHandle>().write(ListenerHandle {
+                engine: crate::session::EngineHold::clone(engine),
+                id: BlockWord::new(id),
+            });
+        }
+    }
 }
 
 /// The transport listener's kind of the declaration body: a NULL session refused before the
@@ -2900,8 +3219,9 @@ unsafe fn declare_transport_listener_row(
     _keyexpr: *const crate::abi::z_loaned_keyexpr_t,
     callback: *mut c_void,
     options: *const c_void,
-    _background: bool,
-) -> Result<*mut c_void, ZResult> {
+    out: *mut c_void,
+    _stated: crate::door::Stated,
+) -> Result<(), ZResult> {
     let Some((handle, hub)) = hub_of(zs) else {
         return Err(Z_ERR_SESSION_CLOSED);
     };
@@ -2917,18 +3237,12 @@ unsafe fn declare_transport_listener_row(
         return Err(Z_ERR_SESSION_CLOSED);
     }
     let history = transport_listener_history(options.cast());
-    let plane = ListenerPlane::Transports;
-    let shape = EventShape::Pico;
-    Connectivity::declare(
-        hub,
-        engine_held(handle),
-        plane,
-        shape,
-        history,
-        None,
-        closure,
-    )
-    .map(|object| object.cast::<c_void>())
+    let engine = engine_held(handle);
+    let (plane, shape) = (ListenerPlane::Transports, EventShape::Pico);
+    let id = Connectivity::declare(hub, engine, plane, shape, history, None, closure)?;
+    // SAFETY: the caller's: `out` is null or a transport listener's owned block.
+    unsafe { write_handle(out, engine, id) };
+    Ok(())
 }
 
 /// Whether a transport listener's options ask for the transports already up first. NULL options
@@ -2970,8 +3284,9 @@ unsafe fn declare_link_listener_row(
     _keyexpr: *const crate::abi::z_loaned_keyexpr_t,
     callback: *mut c_void,
     options: *const c_void,
-    _background: bool,
-) -> Result<*mut c_void, ZResult> {
+    out: *mut c_void,
+    _stated: crate::door::Stated,
+) -> Result<(), ZResult> {
     let Some((handle, hub)) = hub_of(zs) else {
         return Err(Z_ERR_SESSION_CLOSED);
     };
@@ -2988,18 +3303,12 @@ unsafe fn declare_link_listener_row(
     if handle.drive.is_closed() {
         return Err(Z_ERR_SESSION_CLOSED);
     }
-    let plane = ListenerPlane::Links;
-    let shape = EventShape::Pico;
-    Connectivity::declare(
-        hub,
-        engine_held(handle),
-        plane,
-        shape,
-        history,
-        filter,
-        closure,
-    )
-    .map(|object| object.cast::<c_void>())
+    let engine = engine_held(handle);
+    let (plane, shape) = (ListenerPlane::Links, EventShape::Pico);
+    let id = Connectivity::declare(hub, engine, plane, shape, history, filter, closure)?;
+    // SAFETY: the caller's: `out` is null or a link listener's owned block.
+    unsafe { write_handle(out, engine, id) };
+    Ok(())
 }
 
 /// wz's link listener's kind of the declaration body: the closure adopted first, so every refusal
@@ -3015,8 +3324,9 @@ unsafe fn declare_zext_link_listener_row(
     _keyexpr: *const crate::abi::z_loaned_keyexpr_t,
     callback: *mut c_void,
     options: *const c_void,
-    _background: bool,
-) -> Result<*mut c_void, ZResult> {
+    out: *mut c_void,
+    _stated: crate::door::Stated,
+) -> Result<(), ZResult> {
     let closure = adopt(
         callback.cast::<crate::closures::zext_moved_closure_link_event_with_cause_t>(),
         |c| {
@@ -3033,23 +3343,18 @@ unsafe fn declare_zext_link_listener_row(
     if handle.drive.is_closed() {
         return Err(Z_ERR_SESSION_CLOSED);
     }
+    let engine = engine_held(handle);
     let (plane, shape) = (ListenerPlane::Links, EventShape::WithCause);
-    Connectivity::declare(
-        hub,
-        engine_held(handle),
-        plane,
-        shape,
-        history,
-        filter,
-        closure,
-    )
-    .map(|object| object.cast::<c_void>())
+    let id = Connectivity::declare(hub, engine, plane, shape, history, filter, closure)?;
+    // SAFETY: the caller's: `out` is null or a link listener's owned block.
+    unsafe { write_handle(out, engine, id) };
+    Ok(())
 }
 
 crate::abi::retire_doors! {
     /// Undeclare a transport listener (pico `z_undeclare_transport_events_listener`): taken off
-    /// its hub and its place let go of. Idempotent on a null pointer or a null handle, which it
-    /// answers `Z_OK` as pico's does, asking nothing of its value
+    /// its hub and its handle's count of the engine given back. Idempotent on a null pointer or a
+    /// null handle, which it answers `Z_OK` as pico's does, asking nothing of its value
     /// (`vendor/zenoh-pico/src/api/connectivity.c` @
     /// `_z_session_rc_t session_rc = _z_session_weak_upgrade(&listener->_session);`).
     z_undeclare_transport_events_listener(
@@ -3066,1308 +3371,6 @@ crate::abi::retire_doors! {
     ) -> ZResult, vacant crate::result::Z_OK;
     /// Drop a link listener (pico `z_link_events_listener_drop`): its undeclaration.
     z_link_events_listener_drop(z_moved_link_events_listener_t => z_owned_link_events_listener_t);
-}
-
-/// The hub's own behaviour, over the tokio engine's registry as the engine a listener is declared
-/// on: the hub reads the faces through the port, and a registry with no face is an engine with
-/// none to tell in a history.
-/// Also the counting allocator of the library's test binary, which other modules' tests read
-/// through `allocations`.
-#[cfg(all(test, feature = "engine-tokio"))]
-pub(crate) mod tests {
-    use super::*;
-
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
-    use wz_capi_port::lodge::Strong;
-
-    use std::sync::OnceLock;
-    use wz_capi_core::faces::SharedSession;
-    use wz_session_core::face::{FaceSnapshot, LinkSnapshot};
-    use wz_session_core::link::LinkKind;
-
-    use wz_capi_core::runtime::runtime_impl::TokioTime;
-
-    /// What a test callback saw, in order, and how many times its context was
-    /// released. Leaked, so a raw pointer to it can ride as the C `context`.
-    #[derive(Default)]
-    struct Log {
-        seen: Mutex<Vec<String>>,
-        released: AtomicUsize,
-        /// A listener the transport callback undeclares, from inside its call.
-        undeclare: OnceLock<(&'static Connectivity, u64)>,
-    }
-
-    fn log() -> &'static Log {
-        Box::leak(Box::default())
-    }
-
-    fn ctx(log: &'static Log) -> *mut c_void {
-        log as *const Log as *mut c_void
-    }
-
-    fn seen(log: &Log) -> Vec<String> {
-        lock(&log.seen).clone()
-    }
-
-    fn kind_name(kind: z_sample_kind_t) -> &'static str {
-        if kind == Z_SAMPLE_KIND_PUT {
-            "PUT"
-        } else {
-            "DEL"
-        }
-    }
-
-    unsafe extern "C" fn on_transport(
-        event: *mut z_loaned_transport_event_t,
-        context: *mut c_void,
-    ) {
-        let log = &*(context as *const Log);
-        let event = &*event;
-        lock(&log.seen).push(format!(
-            "transport {} {}",
-            kind_name(event.kind),
-            event.transport.zid.id[0]
-        ));
-        if let Some((hub, id)) = log.undeclare.get() {
-            hub.undeclare(*id);
-        }
-    }
-
-    unsafe extern "C" fn on_link(event: *mut z_loaned_link_event_t, context: *mut c_void) {
-        let log = &*(context as *const Log);
-        let event = &*event;
-        lock(&log.seen).push(format!(
-            "link {} {}",
-            kind_name(event.kind),
-            String::from_utf8_lossy(event.link.src.as_bytes())
-        ));
-    }
-
-    unsafe extern "C" fn released(context: *mut c_void) {
-        (*(context as *const Log))
-            .released
-            .fetch_add(1, Ordering::SeqCst);
-    }
-
-    fn transport_closure(log: &'static Log) -> CClosure<EventCall> {
-        CClosure::uncounted(
-            ctx(log),
-            erase_transport_call(Some(on_transport)),
-            Some(released),
-        )
-    }
-
-    /// A delivery to `log`'s transport closure, made in a box of its own with its lock made
-    /// there, as a listener's is made in its place.
-    fn delivery_in_heap(log: &'static Log) -> Strong<Delivery> {
-        let closure = transport_closure(log);
-        let make = |place: NonNull<Delivery>| {
-            // SAFETY: the place is the box's, valid for one delivery, holding none, never moved;
-            // the closure reads transport events.
-            unsafe {
-                Delivery::write_in(place, ListenerPlane::Transports, EventShape::Pico, closure)
-            }
-        };
-        // SAFETY: `make` makes the whole delivery in the place it is handed.
-        unsafe { Strong::try_boxed_in(make) }.expect("the test's heap")
-    }
-
-    /// The hub `engine` keeps, as a session's open keeps it under the build's limits.
-    fn kept_hub(engine: &crate::session::EngineHold) -> &Connectivity {
-        Connectivity::keep_in(engine, &SessionLimits::BUILD).expect("the engine keeps the hub")
-    }
-
-    /// A transport listener of `hub`, as the door declares one.
-    fn declare_transport(
-        hub: &Connectivity,
-        engine: &crate::session::EngineHold,
-        history: bool,
-        closure: CClosure<EventCall>,
-    ) -> Result<*mut ListenerState, ZResult> {
-        let plane = ListenerPlane::Transports;
-        Connectivity::declare(hub, engine, plane, EventShape::Pico, history, None, closure)
-    }
-
-    /// A link listener of `hub`, filtered to the transport `filter` names, as the door declares one.
-    fn declare_link(
-        hub: &Connectivity,
-        engine: &crate::session::EngineHold,
-        history: bool,
-        filter: Option<([u8; 16], bool)>,
-        closure: CClosure<EventCall>,
-    ) -> Result<*mut ListenerState, ZResult> {
-        Connectivity::declare(
-            hub,
-            engine,
-            ListenerPlane::Links,
-            EventShape::Pico,
-            history,
-            filter,
-            closure,
-        )
-    }
-
-    fn link_closure(log: &'static Log) -> CClosure<EventCall> {
-        CClosure::uncounted(ctx(log), erase_link_call(Some(on_link)), Some(released))
-    }
-
-    /// The transport event `kind` of the peer whose zid starts with `first`.
-    fn event_of(kind: z_sample_kind_t, first: u8) -> ConnEvent {
-        ConnEvent::Transport(z_loaned_transport_event_t {
-            kind,
-            transport: transport_with_zid(first),
-        })
-    }
-
-    pub(crate) use crate::test_heap::allocations;
-
-    fn transport_with_zid(first: u8) -> z_loaned_transport_t {
-        let mut zid = [0u8; 16];
-        zid[0] = first;
-        z_loaned_transport_t {
-            zid: z_id_t { id: zid },
-            whatami: WHATAMI_PEER,
-            is_qos: false,
-            is_multicast: false,
-            is_shm: false,
-        }
-    }
-
-    /// Tell `hub` of `face` as an engine tells it, a row at a time, as the change numbered `0`,
-    /// which every listener of a registry that told no change is owed.
-    fn tell(hub: &Connectivity, kind: FaceEventKind, face: &FaceSnapshot) {
-        tell_numbered(hub, kind, face, 0);
-    }
-
-    /// Tell `hub` of `face` as the change numbered `at`.
-    fn tell_numbered(hub: &Connectivity, kind: FaceEventKind, face: &FaceSnapshot, at: u64) {
-        FaceLinkRow::each_of_snapshot(face, |row, texts| {
-            hub.on_face_row(kind, &NumberedRow { at, row, texts })
-        });
-    }
-
-    /// The transport pico reports for `face`, read off its first row as an event's is.
-    fn transport_of(face: &FaceSnapshot) -> z_loaned_transport_t {
-        transport_of_row(&FaceLinkRow::of_face_alone(face))
-    }
-
-    /// The link pico reports for `link` of the peer `zid`, read off its row as an event's is.
-    fn link_of(zid: [u8; 16], link: &LinkSnapshot) -> z_loaned_link_t {
-        let face = FaceSnapshot {
-            zid,
-            whatami: 1,
-            is_qos: false,
-            is_multicast: link.group.is_some(),
-            is_shm: false,
-            links: vec![link.clone()],
-        };
-        let (row, texts) = FaceLinkRow::of_snapshot(&face, 0).expect("the face's one link");
-        link_of_row(&row, &texts).expect("the test's heap")
-    }
-
-    fn face(first: u8, multicast: bool, src: &str) -> FaceSnapshot {
-        let mut zid = [0u8; 16];
-        zid[0] = first;
-        FaceSnapshot {
-            zid,
-            whatami: 1,
-            is_qos: true,
-            is_multicast: multicast,
-            is_shm: true,
-            links: vec![LinkSnapshot {
-                cause: wz_session_core::link::LinkCause::UNSTATED,
-                src: src.to_owned(),
-                dst: "tcp/127.0.0.1:1".to_owned(),
-                kind: Some(LinkKind::Tcp),
-                interfaces: None,
-                mtu: 2048,
-                group: None,
-                cert_common_name: None,
-                priorities: None,
-                reliable: None,
-            }],
-        }
-    }
-
-    fn shared() -> SharedSession {
-        SharedSession::new(
-            TokioTime::new(),
-            [0x11; 16].into(),
-            wz_session_core::policy::SessionPolicy::defaults(),
-        )
-        .expect("test host entropy")
-    }
-
-    /// A group endpoint is written as pico writes one. MEASURED first: the real
-    /// `z_info` printed `src=udp/224.0.0.225:7449iface=lo` for a group joined as
-    /// `udp/224.0.0.225:7449#iface=lo`.
-    #[test]
-    fn a_group_endpoint_reads_as_pico_writes_it() {
-        for (joined, pico) in [
-            (
-                "udp/224.0.0.224:7447#iface=lo",
-                "udp/224.0.0.224:7447iface=lo",
-            ),
-            ("udp/224.0.0.224:7447", "udp/224.0.0.224:7447"),
-            // pico's own key order, whatever the order given.
-            (
-                "udp/224.0.0.224:7447#join=224.0.0.9;iface=eth0",
-                "udp/224.0.0.224:7447iface=eth0;join=224.0.0.9",
-            ),
-            // The last of a key given twice.
-            (
-                "udp/224.0.0.224:7447#iface=a;iface=b",
-                "udp/224.0.0.224:7447iface=b",
-            ),
-            // Read up to the first key pico does not know.
-            (
-                "udp/224.0.0.224:7447#iface=lo;ttl=5;tout=1",
-                "udp/224.0.0.224:7447iface=lo",
-            ),
-            // No locator metadata.
-            (
-                "udp/224.0.0.224:7447?rel=0#iface=lo",
-                "udp/224.0.0.224:7447iface=lo",
-            ),
-            // A raweth endpoint keeps the raweth link's keys. MEASURED on the real library:
-            // `src=reth/30:03:8c:c8:00:a2iface=lo;whitelist=30:03:8c:c8:00:a1,`.
-            (
-                "reth/30:03:8c:c8:00:a2#iface=lo;whitelist=30:03:8c:c8:00:a1,",
-                "reth/30:03:8c:c8:00:a2iface=lo;whitelist=30:03:8c:c8:00:a1,",
-            ),
-            (
-                "reth/30:03:8c:c8:00:a2#whitelist=30:03:8c:c8:00:a1,;mapping=a#aa:bb:cc:dd:ee:01#,;ethtype=72e0;iface=lo",
-                "reth/30:03:8c:c8:00:a2iface=lo;ethtype=72e0;mapping=a#aa:bb:cc:dd:ee:01#,;whitelist=30:03:8c:c8:00:a1,",
-            ),
-        ] {
-            let mut text = ConnText::written(|out| write_group_text(joined, out)).expect("the test's heap");
-            assert_eq!(text.as_bytes(), pico.as_bytes(), "{joined}");
-            // SAFETY: the text was made here and no copy of it is in use.
-            unsafe { text.release() };
-        }
-    }
-
-    /// A group member's link reads as pico's does: from the endpoint the session joined
-    /// by, written as pico writes it, to the member's address, with the UDP multicast
-    /// link's fixed properties. A unicast link keeps its own `src`.
-    ///
-    /// # Control
-    ///
-    /// Reading `src` off the snapshot whatever its group reds the first assert with the
-    /// node's own locator.
-    #[test]
-    fn a_group_members_link_starts_at_the_joined_endpoint() {
-        let member = LinkSnapshot {
-            cause: wz_session_core::link::LinkCause::UNSTATED,
-            src: "udp/127.0.0.1:40000".to_owned(),
-            dst: "udp/127.0.0.1:40001".to_owned(),
-            kind: Some(LinkKind::Udp),
-            interfaces: None,
-            mtu: 0,
-            group: Some(wz_capi_core::faces::GroupLink {
-                locator: "udp/224.0.0.224:7447".to_owned(),
-                endpoint: "udp/224.0.0.224:7447#iface=lo".to_owned(),
-            }),
-            cert_common_name: None,
-            priorities: None,
-            reliable: None,
-        };
-        let held = HeldLink(link_of([7; 16], &member));
-        assert_eq!(held.0.src.as_bytes(), b"udp/224.0.0.224:7447iface=lo");
-        assert_eq!(held.0.dst.as_bytes(), b"udp/127.0.0.1:40001");
-        assert_eq!(
-            (held.0.mtu, held.0.is_streamed, held.0.is_reliable),
-            (1450, false, false)
-        );
-        let unicast = face(7, false, "tcp/127.0.0.1:7447");
-        let held = HeldLink(link_of(unicast.zid, &unicast.links[0]));
-        assert_eq!(held.0.src.as_bytes(), b"tcp/127.0.0.1:7447");
-    }
-
-    /// A raweth group member's link reads as the real library's: from the joined endpoint
-    /// with the raweth link's keys, to no `dst`, with the raweth link's 1514-byte frame.
-    /// MEASURED on the real library (`pico_raweth_on_wz_capi.rs`).
-    ///
-    /// # Control
-    ///
-    /// The UDP group's member above keeps its `dst` and the UDP link's 1450.
-    #[test]
-    fn a_raweth_group_members_link_reads_as_pico_labels_it() {
-        let member = LinkSnapshot {
-            cause: wz_session_core::link::LinkCause::UNSTATED,
-            src: "reth/30:03:8c:c8:00:a2".to_owned(),
-            dst: "reth/30:03:8c:c8:00:a1".to_owned(),
-            kind: None,
-            interfaces: None,
-            mtu: 0,
-            group: Some(wz_capi_core::faces::GroupLink {
-                locator: "reth/aa:bb:cc:dd:ee:ff".to_owned(),
-                endpoint: "reth/30:03:8c:c8:00:a2#iface=lo;whitelist=30:03:8c:c8:00:a1,".to_owned(),
-            }),
-            cert_common_name: None,
-            priorities: None,
-            reliable: None,
-        };
-        let held = HeldLink(link_of([7; 16], &member));
-        assert_eq!(
-            held.0.src.as_bytes(),
-            b"reth/30:03:8c:c8:00:a2iface=lo;whitelist=30:03:8c:c8:00:a1,"
-        );
-        assert_eq!(held.0.dst.as_bytes(), b"");
-        assert_eq!(
-            (held.0.mtu, held.0.is_streamed, held.0.is_reliable),
-            (1514, false, false)
-        );
-    }
-
-    /// Arrival is the transport and then its link; departure is the link and
-    /// then the transport — pico's order, which a program holding both
-    /// listeners sees in its output.
-    ///
-    /// # Control
-    ///
-    /// Dispatching a departure transport-first (the order a watcher per
-    /// listener would give, since the transport listener is declared first) reds
-    /// the last two lines.
-    #[test]
-    fn arrival_is_the_transport_then_the_link_and_departure_the_link_then_the_transport() {
-        let engine: Arc<Engine> = Arc::new(shared());
-        let hub = kept_hub(&engine);
-        let log = log();
-        // Declared transport FIRST, so a registry that hands each watcher the
-        // event in declaration order would put the transport ahead on a
-        // departure too.
-        let transport = declare_transport(hub, &engine, false, transport_closure(log))
-            .expect("a place is free");
-        let link =
-            declare_link(hub, &engine, false, None, link_closure(log)).expect("a place is free");
-
-        let peer = face(7, false, "tcp/127.0.0.1:7447");
-        tell(hub, FaceEventKind::Up, &peer);
-        tell(hub, FaceEventKind::Down, &peer);
-        assert_eq!(
-            seen(log),
-            [
-                "transport PUT 7",
-                "link PUT tcp/127.0.0.1:7447",
-                "link DEL tcp/127.0.0.1:7447",
-                "transport DEL 7",
-            ]
-        );
-        // SAFETY: the listeners declared above, each let go of once.
-        unsafe {
-            release_listener(transport);
-            release_listener(link);
-        }
-    }
-
-    /// A link listener bound to one transport hears that transport's links and
-    /// nobody else's; the transport is identified by zid AND multicast flag, as
-    /// pico's filter matches.
-    ///
-    /// # Control
-    ///
-    /// Matching on the zid alone reds the multicast leg.
-    #[test]
-    fn a_link_filter_matches_the_zid_and_the_multicast_flag() {
-        let engine: Arc<Engine> = Arc::new(shared());
-        let hub = kept_hub(&engine);
-        let log = log();
-        let mut zid = [0u8; 16];
-        zid[0] = 7;
-        let link = declare_link(hub, &engine, false, Some((zid, false)), link_closure(log))
-            .expect("a place is free");
-
-        tell(hub, FaceEventKind::Up, &face(7, false, "tcp/a"));
-        tell(hub, FaceEventKind::Up, &face(8, false, "tcp/other-zid"));
-        tell(hub, FaceEventKind::Up, &face(7, true, "tcp/multicast"));
-        assert_eq!(seen(log), ["link PUT tcp/a"]);
-        // SAFETY: the listener declared above, let go of once.
-        unsafe { release_listener(link) };
-    }
-
-    /// A listener is told the changes numbered at its start and past, and none before it: its
-    /// history held what those did. Turned red by a hub that tells every listener every change,
-    /// which tells the change numbered below the start too.
-    #[test]
-    fn a_listener_is_told_the_changes_numbered_from_its_start() {
-        let engine: Arc<Engine> = Arc::new(shared());
-        let hub = kept_hub(&engine);
-        let log = log();
-        let object = declare_transport(hub, &engine, false, transport_closure(log))
-            .expect("a place is free");
-        for row in lock(&hub.listeners).rows.iter_mut() {
-            row.since = 3;
-        }
-        tell_numbered(hub, FaceEventKind::Up, &face(2, false, "tcp/a"), 2);
-        tell_numbered(hub, FaceEventKind::Up, &face(3, false, "tcp/b"), 3);
-        tell_numbered(hub, FaceEventKind::Down, &face(3, false, "tcp/b"), 4);
-        assert_eq!(seen(log), ["transport PUT 3", "transport DEL 3"]);
-        // SAFETY: the listener declared above, let go of once.
-        unsafe { release_listener(object) };
-    }
-
-    /// Ids are the hub's, not a plane's: undeclaring a link listener by its id takes no transport
-    /// listener, though each is the first of its plane.
-    ///
-    /// # Control
-    ///
-    /// A table that numbers each plane's listeners apart gives both the id 1, and the undeclare
-    /// of the link listener's takes the transport listener, which then hears nothing and reds the
-    /// list.
-    #[test]
-    fn undeclaring_a_listener_takes_no_listener_of_the_other_plane() {
-        let engine: Arc<Engine> = Arc::new(shared());
-        let hub = kept_hub(&engine);
-        let log = log();
-        let transport = declare_transport(hub, &engine, false, transport_closure(log))
-            .expect("a transport row is free");
-        let link =
-            declare_link(hub, &engine, false, None, link_closure(log)).expect("a link row is free");
-        // SAFETY: the listeners' owner holds them until the end of the test.
-        let (transport_id, link_id) = unsafe { ((*transport).id, (*link).id) };
-        assert_ne!(transport_id, link_id, "the hub numbers its listeners once");
-        hub.undeclare(link_id);
-        tell(hub, FaceEventKind::Up, &face(5, false, "tcp/z"));
-        assert_eq!(seen(log), ["transport PUT 5"]);
-        // SAFETY: the listeners declared above, each let go of once.
-        unsafe {
-            release_listener(transport);
-            release_listener(link);
-        }
-        assert_eq!(log.released.load(Ordering::SeqCst), 2);
-    }
-
-    /// A delivery hands its closure the events of its own plane alone: a link event handed to a
-    /// transport listener's delivery reaches no callback and is released, and the delivery goes on
-    /// telling transport events.
-    ///
-    /// # Control
-    ///
-    /// A call that hands the closure whatever event it is given calls the transport callback with
-    /// a link event, which logs a transport line and reds the first assertion.
-    #[test]
-    fn a_delivery_hands_its_closure_the_events_of_its_plane_alone() {
-        let log = log();
-        let delivery = delivery_in_heap(log);
-        let peer = face(7, false, "tcp/127.0.0.1:7447");
-        delivery.call(ConnEvent::Link(
-            z_loaned_link_event_t {
-                kind: Z_SAMPLE_KIND_PUT,
-                link: link_of(peer.zid, &peer.links[0]),
-            },
-            wz_session_core::link::LinkCause::UNSTATED,
-        ));
-        assert!(
-            seen(log).is_empty(),
-            "a link event reaches no transport callback"
-        );
-        delivery.call(event_of(Z_SAMPLE_KIND_PUT, 3));
-        assert_eq!(seen(log), ["transport PUT 3"]);
-    }
-
-    /// Undeclaring runs the closure's `drop(context)` exactly once, before it
-    /// returns, and what arrives afterwards is silent.
-    ///
-    /// A dispatcher that copied the listener out of the set before the undeclare
-    /// — which is what a face event in flight holds — is held across it, because
-    /// that is the case that matters: the context is released by the undeclare
-    /// and not whenever that copy goes, which is pico's wait on its sync group.
-    ///
-    /// # Control
-    ///
-    /// Leaving the closure in place on undeclare (releasing the listener only
-    /// when the last copy goes) reds the release count.
-    #[test]
-    fn undeclaring_releases_the_context_once_and_silences_the_listener() {
-        let engine: Arc<Engine> = Arc::new(shared());
-        let hub = kept_hub(&engine);
-        let log = log();
-        let object = declare_transport(hub, &engine, false, transport_closure(log))
-            .expect("a place is free");
-        // SAFETY: the listener's owner holds it until the end of the test.
-        let id = unsafe { (*object).id };
-        tell(hub, FaceEventKind::Up, &face(3, false, "tcp/x"));
-        assert_eq!(log.released.load(Ordering::SeqCst), 0);
-
-        let mut at = 0;
-        let in_flight = hub.next_listener(ListenerPlane::Transports, 0, &mut at);
-        assert!(in_flight.is_some(), "the dispatcher holds the listener");
-        hub.undeclare(id);
-        assert_eq!(
-            log.released.load(Ordering::SeqCst),
-            1,
-            "the context is released by the time undeclare returns"
-        );
-        tell(hub, FaceEventKind::Down, &face(3, false, "tcp/x"));
-        assert_eq!(
-            seen(log),
-            ["transport PUT 3"],
-            "an undeclared listener hears nothing"
-        );
-
-        hub.undeclare(id);
-        assert_eq!(
-            log.released.load(Ordering::SeqCst),
-            1,
-            "a second undeclare is a no-op"
-        );
-        // The dispatcher's hold going changes nothing: the closure was released.
-        drop(in_flight);
-        assert_eq!(log.released.load(Ordering::SeqCst), 1);
-        // SAFETY: the listener declared above, let go of once.
-        unsafe { release_listener(object) };
-        assert_eq!(log.released.load(Ordering::SeqCst), 1);
-    }
-
-    /// A callback that undeclares its own listener returns; the listener's `drop(context)` runs
-    /// once, as that call returns, and the listener hears nothing after. The telling runs on a
-    /// thread of its own so that a wait on itself is read as a failure, not a hung run.
-    ///
-    /// # Control
-    ///
-    /// An undeclare that takes the closure out under the gate its own call holds (retiring
-    /// with no regard to the thread calling) never returns, which reds the first assertion.
-    #[test]
-    fn a_callback_that_undeclares_its_own_listener_returns() {
-        /// The leaked hub, reached from the telling thread.
-        struct Across(*const Connectivity);
-        // SAFETY: the hub is leaked below, so it stands for every thread that reaches it, and
-        // it is reached through its own locks.
-        unsafe impl Send for Across {}
-        impl Across {
-            fn hub(&self) -> &Connectivity {
-                // SAFETY: as `Across`'s `Send`.
-                unsafe { &*self.0 }
-            }
-        }
-
-        let held: Arc<Engine> = Arc::new(shared());
-        let engine: &'static Arc<Engine> = Box::leak(Box::new(held));
-        let hub: &'static Connectivity = kept_hub(engine);
-        let log = log();
-        let object =
-            declare_transport(hub, engine, false, transport_closure(log)).expect("a place is free");
-        // SAFETY: the listener's owner holds it until the end of the test.
-        let id = unsafe { (*object).id };
-        log.undeclare.set((hub, id)).ok();
-
-        let across = Across(hub);
-        let (returned, returns) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            tell(across.hub(), FaceEventKind::Up, &face(3, false, "tcp/x"));
-            returned.send(()).ok();
-        });
-        assert!(
-            returns
-                .recv_timeout(std::time::Duration::from_secs(10))
-                .is_ok(),
-            "a call that undeclares its own listener returns"
-        );
-        assert_eq!(
-            log.released.load(Ordering::SeqCst),
-            1,
-            "the context is released once, as the call returned"
-        );
-        tell(hub, FaceEventKind::Down, &face(3, false, "tcp/x"));
-        assert_eq!(
-            seen(log),
-            ["transport PUT 3"],
-            "an undeclared listener hears nothing"
-        );
-        // SAFETY: the listener declared above, let go of once.
-        unsafe { release_listener(object) };
-        assert_eq!(log.released.load(Ordering::SeqCst), 1);
-    }
-
-    /// Shutting the hub down — a session ending — releases every listener's
-    /// context, background ones included.
-    #[test]
-    fn shutting_the_hub_down_releases_every_context() {
-        let engine: Arc<Engine> = Arc::new(shared());
-        let hub = kept_hub(&engine);
-        let log = log();
-        let transport = declare_transport(hub, &engine, false, transport_closure(log))
-            .expect("a place is free");
-        let link =
-            declare_link(hub, &engine, false, None, link_closure(log)).expect("a place is free");
-        hub.shutdown();
-        assert_eq!(log.released.load(Ordering::SeqCst), 2);
-        hub.shutdown();
-        assert_eq!(
-            log.released.load(Ordering::SeqCst),
-            2,
-            "shutdown is idempotent"
-        );
-        // The handle let go of after the end finds its listener released already.
-        // SAFETY: the listeners declared above, each let go of once.
-        unsafe {
-            release_listener(transport);
-            release_listener(link);
-        }
-        assert_eq!(log.released.load(Ordering::SeqCst), 2);
-    }
-
-    /// An engine keeps one hub, which every reach finds through it: a second keep is refused.
-    /// Turned red by an engine that keeps a second value beside the first.
-    #[test]
-    fn an_engine_keeps_one_hub_and_refuses_a_second() {
-        let engine: Arc<Engine> = Arc::new(shared());
-        assert!(
-            Connectivity::of(&engine).is_none(),
-            "no hub before it is kept"
-        );
-        let kept =
-            Connectivity::keep_in(&engine, &SessionLimits::BUILD).expect("CONTROL: the first keep");
-        let reached = Connectivity::of(&engine).expect("the hub kept");
-        assert!(core::ptr::eq(kept, reached), "the one hub");
-        assert!(
-            Connectivity::keep_in(&engine, &SessionLimits::BUILD).is_none(),
-            "one hub to an engine"
-        );
-    }
-
-    /// A listener whose handle outlives the session's own hold of the engine reaches the hub
-    /// through the engine its place holds: its release takes it off the hub and lets its closure
-    /// go. Turned red by a listener that holds no engine of its own, or a release that reaches
-    /// another hub than the engine's (the closure is then never released).
-    #[test]
-    fn a_listener_reaches_its_hub_through_the_engine_its_place_holds() {
-        let engine: Arc<Engine> = Arc::new(shared());
-        let log = log();
-        let transport =
-            declare_transport(kept_hub(&engine), &engine, false, transport_closure(log))
-                .expect("a place is free");
-        drop(engine);
-        assert_eq!(
-            log.released.load(Ordering::SeqCst),
-            0,
-            "CONTROL: the listener stands"
-        );
-        // SAFETY: the listener declared above, let go of once.
-        unsafe { release_listener(transport) };
-        assert_eq!(
-            log.released.load(Ordering::SeqCst),
-            1,
-            "the release took the listener off the engine's hub"
-        );
-    }
-
-    /// A hub holds as many transport listeners as its rows, and one more is refused with
-    /// nothing declared and its context released; a row given back is taken again. Turned red by
-    /// a hub that admits a listener past its rows, or one whose undeclare leaves its row held.
-    #[test]
-    fn a_listener_past_the_hubs_rows_is_refused_and_released() {
-        let engine: Arc<Engine> = Arc::new(shared());
-        let hub = kept_hub(&engine);
-        let log = log();
-        let rows = wz_session_core::caps::MAX_TRANSPORT_EVENTS_LISTENERS;
-        let held: Vec<*mut ListenerState> = (0..rows)
-            .map(|_| {
-                declare_transport(hub, &engine, false, transport_closure(log))
-                    .expect("a row is free")
-            })
-            .collect();
-        assert_eq!(
-            declare_transport(hub, &engine, false, transport_closure(log)).err(),
-            Some(Z_ERR_SYSTEM_OUT_OF_MEMORY)
-        );
-        assert_eq!(
-            log.released.load(Ordering::SeqCst),
-            1,
-            "the refused closure is released"
-        );
-        let mut held = held.into_iter();
-        let first = held.next().expect("at least one row");
-        // SAFETY: each listener declared above, let go of once.
-        unsafe { release_listener(first) };
-        let again = declare_transport(hub, &engine, false, transport_closure(log))
-            .expect("the row given back is taken again");
-        for object in held.chain([again]) {
-            // SAFETY: as above.
-            unsafe { release_listener(object) };
-        }
-        assert_eq!(log.released.load(Ordering::SeqCst), rows + 2);
-    }
-
-    /// A hub holds as many link listeners as its rows, apart from its transport listeners', and
-    /// one more is refused with nothing declared and its context released; an undeclared one
-    /// hears nothing and its row is taken again. Turned red by a hub that admits a link listener
-    /// past its rows, one that counts them against the transport listeners' rows, or one whose
-    /// undeclare leaves its row held or its listener told.
-    #[test]
-    fn a_link_listener_past_the_hubs_rows_is_refused_and_released() {
-        let engine: Arc<Engine> = Arc::new(shared());
-        let hub = kept_hub(&engine);
-        let log = log();
-        let transport = declare_transport(hub, &engine, false, transport_closure(log))
-            .expect("a transport row is free");
-        let rows = wz_session_core::caps::MAX_LINK_EVENTS_LISTENERS;
-        let held: Vec<*mut ListenerState> = (0..rows)
-            .map(|_| {
-                declare_link(hub, &engine, false, None, link_closure(log))
-                    .expect("a link row is free")
-            })
-            .collect();
-        assert_eq!(
-            declare_link(hub, &engine, false, None, link_closure(log)).err(),
-            Some(Z_ERR_SYSTEM_OUT_OF_MEMORY)
-        );
-        assert_eq!(
-            log.released.load(Ordering::SeqCst),
-            1,
-            "the refused closure is released"
-        );
-        let mut held = held.into_iter();
-        let first = held.next().expect("at least one row");
-        // SAFETY: each listener declared above, let go of once.
-        unsafe { release_listener(first) };
-        assert_eq!(log.released.load(Ordering::SeqCst), 2);
-        tell(hub, FaceEventKind::Up, &face(4, false, "tcp/y"));
-        assert_eq!(
-            seen(log)
-                .iter()
-                .filter(|line| line.starts_with("link"))
-                .count(),
-            rows - 1,
-            "the undeclared listener hears nothing"
-        );
-        let again = declare_link(hub, &engine, false, None, link_closure(log))
-            .expect("the row given back is taken again");
-        for object in held.chain([again]) {
-            // SAFETY: as above.
-            unsafe { release_listener(object) };
-        }
-        // SAFETY: as above.
-        unsafe { release_listener(transport) };
-        assert_eq!(log.released.load(Ordering::SeqCst), rows + 3);
-    }
-
-    /// A hub holds each plane's listeners to its session's limits, not the build's: under limits
-    /// of one transport listener fewer than the build's, the last of the build's is refused with
-    /// its context released, while a link listener is still admitted. Turned red by a hub that
-    /// reads the build's `MAX_TRANSPORT_EVENTS_LISTENERS` in place of the session's
-    /// (`Table::limit`), or that makes no row for a listener the session's limits admit
-    /// (`Table::write_in`).
-    #[test]
-    fn a_hub_holds_a_plane_to_its_sessions_limit() {
-        let engine: Arc<Engine> = Arc::new(shared());
-        let rows = wz_session_core::caps::MAX_TRANSPORT_EVENTS_LISTENERS.saturating_sub(1);
-        let mut limits = SessionLimits::BUILD;
-        if limits
-            .select_max_transport_events_listeners(Quota::at_most(rows))
-            .is_err()
-        {
-            // A build that fixes `MAX_TRANSPORT_EVENTS_LISTENERS` states no other value.
-            return;
-        }
-        let hub = Connectivity::keep_in(&engine, &limits).expect("the engine keeps the hub");
-        let log = log();
-        let held: Vec<*mut ListenerState> = (0..rows)
-            .map(|_| {
-                declare_transport(hub, &engine, false, transport_closure(log))
-                    .expect("a row the session's limits admit")
-            })
-            .collect();
-        assert_eq!(
-            declare_transport(hub, &engine, false, transport_closure(log)).err(),
-            Some(Z_ERR_SYSTEM_OUT_OF_MEMORY),
-            "one past the session's limit, below the build's"
-        );
-        assert_eq!(
-            log.released.load(Ordering::SeqCst),
-            1,
-            "the refused closure is released"
-        );
-        let link = declare_link(hub, &engine, false, None, link_closure(log))
-            .expect("the link plane keeps its own limit");
-        for object in held.into_iter().chain([link]) {
-            // SAFETY: each listener declared above, let go of once.
-            unsafe { release_listener(object) };
-        }
-        assert_eq!(log.released.load(Ordering::SeqCst), rows + 2);
-    }
-
-    /// The hub's one table holds each plane's listeners to that plane's limit: with every
-    /// transport listener it admits declared, one more transport listener is refused while a link
-    /// listener is still admitted. Turned red by a table that admits a listener past its plane's
-    /// limit because rows of the other plane are free, or that counts the transport listeners
-    /// against the link listeners' limit.
-    #[test]
-    fn a_plane_full_of_listeners_leaves_the_other_its_rows() {
-        let engine: Arc<Engine> = Arc::new(shared());
-        let hub = kept_hub(&engine);
-        let log = log();
-        let rows = wz_session_core::caps::MAX_TRANSPORT_EVENTS_LISTENERS;
-        let held: Vec<*mut ListenerState> = (0..rows)
-            .map(|_| {
-                declare_transport(hub, &engine, false, transport_closure(log))
-                    .expect("a transport row is free")
-            })
-            .collect();
-        assert_eq!(
-            declare_transport(hub, &engine, false, transport_closure(log)).err(),
-            Some(Z_ERR_SYSTEM_OUT_OF_MEMORY),
-            "a transport listener past its plane's limit"
-        );
-        let link = declare_link(hub, &engine, false, None, link_closure(log))
-            .expect("the link plane keeps its rows");
-        tell(hub, FaceEventKind::Up, &face(5, false, "tcp/z"));
-        assert_eq!(
-            seen(log)
-                .iter()
-                .filter(|line| line.starts_with("transport"))
-                .count(),
-            rows,
-            "each transport listener held is told once"
-        );
-        assert_eq!(
-            seen(log)
-                .iter()
-                .filter(|line| line.starts_with("link"))
-                .count(),
-            1,
-            "the link listener is told once"
-        );
-        for object in held.into_iter().chain([link]) {
-            // SAFETY: each listener declared above, let go of once.
-            unsafe { release_listener(object) };
-        }
-        assert_eq!(log.released.load(Ordering::SeqCst), rows + 2);
-    }
-
-    /// The wire role becomes pico's bitmask, and an unknown role becomes
-    /// pico's "other".
-    #[test]
-    fn the_wire_role_becomes_pico_bitmask() {
-        assert_eq!(
-            [
-                pico_whatami(0),
-                pico_whatami(1),
-                pico_whatami(2),
-                pico_whatami(3)
-            ],
-            [1, 2, 4, 0]
-        );
-    }
-
-    /// pico's transport reports no QoS and no SHM whatever the face negotiated,
-    /// and keeps the multicast flag.
-    #[test]
-    fn a_transport_reports_pico_hard_coded_flags() {
-        let transport = transport_of(&face(4, true, "tcp/x"));
-        assert!(!transport.is_qos && !transport.is_shm);
-        assert!(transport.is_multicast);
-        assert_eq!(transport.whatami, WHATAMI_PEER);
-    }
-
-    /// Copying a link copies its strings, releasing one copy leaves the other
-    /// standing, and taking a link out of a loan nulls the loan.
-    ///
-    /// # Control
-    ///
-    /// A clone that shares the strings frees them twice and reds the readback
-    /// (or the allocator).
-    #[test]
-    fn a_link_clone_is_independent_and_take_from_loaned_moves() {
-        unsafe {
-            let mut original = z_owned_link_t {
-                _val: link_of(
-                    [5; 16],
-                    &LinkSnapshot {
-                        cause: wz_session_core::link::LinkCause::UNSTATED,
-                        src: "tcp/src".into(),
-                        dst: "tcp/dst".into(),
-                        kind: Some(LinkKind::Tcp),
-                        interfaces: None,
-                        mtu: 1,
-                        group: None,
-                        cert_common_name: None,
-                        priorities: None,
-                        reliable: None,
-                    },
-                ),
-            };
-            assert!(z_internal_link_check(&original));
-
-            let mut copy = core::mem::MaybeUninit::<z_owned_link_t>::uninit();
-            assert_eq!(
-                z_link_clone(copy.as_mut_ptr(), z_link_loan(&original)),
-                Z_OK
-            );
-            let mut copy = copy.assume_init();
-            assert_ne!(
-                copy._val.src.start, original._val.src.start,
-                "the strings are copied"
-            );
-
-            z_link_drop(z_link_move(&mut original));
-            assert!(
-                !z_internal_link_check(&original),
-                "dropping a link clears it in place"
-            );
-            // The original's strings are gone; the copy still reads.
-            let mut text = z_owned_string_t::null_value();
-            assert_eq!(z_link_src(z_link_loan(&copy), &mut text), Z_OK);
-            assert_eq!(
-                core::slice::from_raw_parts(
-                    crate::bytes::z_string_data(crate::bytes::z_string_loan(&text)) as *const u8,
-                    crate::bytes::z_string_len(crate::bytes::z_string_loan(&text)),
-                ),
-                b"tcp/src"
-            );
-            crate::bytes::z_string_drop(crate::bytes::z_string_move(&mut text));
-
-            // take_from_loaned moves: the destination holds it, the source is null.
-            let mut moved = core::mem::MaybeUninit::<z_owned_link_t>::uninit();
-            assert_eq!(
-                z_link_take_from_loaned(moved.as_mut_ptr(), z_link_loan_mut(&mut copy)),
-                Z_OK
-            );
-            let mut moved = moved.assume_init();
-            assert!(z_internal_link_check(&moved));
-            assert!(
-                !z_internal_link_check(&copy),
-                "the source of a move is null"
-            );
-            z_link_drop(z_link_move(&mut moved));
-            assert!(!z_internal_link_check(&moved));
-        }
-    }
-
-    /// Every value's null is all zero bits, which lets the families' bodies null a value by its
-    /// size alone (`ValueFacts`), and each value's facts state its own size.
-    ///
-    /// # Control
-    ///
-    /// A `null()` that sets any field (an event's kind a delete, say) differs from the zeroed
-    /// value and reds its comparison.
-    #[test]
-    fn every_value_null_is_all_zero_bits() {
-        fn transport_fields(t: &z_loaned_transport_t) -> ([u8; 16], z_whatami_t, [bool; 3]) {
-            (t.zid.id, t.whatami, [t.is_qos, t.is_multicast, t.is_shm])
-        }
-        fn link_fields(l: &z_loaned_link_t) -> ([u8; 16], [usize; 4], u16, [bool; 2]) {
-            (
-                l.zid.id,
-                [
-                    l.src.start as usize,
-                    l.src.len,
-                    l.dst.start as usize,
-                    l.dst.len,
-                ],
-                l.mtu,
-                [l.is_streamed, l.is_reliable],
-            )
-        }
-        // SAFETY: every field of the four values is an integer, a bool or a raw pointer, for each
-        // of which zero bits are a value.
-        let (transport, link, transport_event, link_event) = unsafe {
-            (
-                core::mem::zeroed::<z_loaned_transport_t>(),
-                core::mem::zeroed::<z_loaned_link_t>(),
-                core::mem::zeroed::<z_loaned_transport_event_t>(),
-                core::mem::zeroed::<z_loaned_link_event_t>(),
-            )
-        };
-        assert_eq!(
-            transport_fields(&transport),
-            transport_fields(&z_loaned_transport_t::null())
-        );
-        assert_eq!(link_fields(&link), link_fields(&z_loaned_link_t::null()));
-        let null_transport_event = z_loaned_transport_event_t::null();
-        assert_eq!(transport_event.kind, null_transport_event.kind);
-        assert_eq!(
-            transport_fields(&transport_event.transport),
-            transport_fields(&null_transport_event.transport)
-        );
-        let null_link_event = z_loaned_link_event_t::null();
-        assert_eq!(link_event.kind, null_link_event.kind);
-        assert_eq!(
-            link_fields(&link_event.link),
-            link_fields(&null_link_event.link)
-        );
-
-        assert_eq!(
-            [
-                TRANSPORT.size,
-                LINK.size,
-                TRANSPORT_EVENT.size,
-                LINK_EVENT.size
-            ]
-            .map(usize::from),
-            [
-                core::mem::size_of::<z_loaned_transport_t>(),
-                core::mem::size_of::<z_loaned_link_t>(),
-                core::mem::size_of::<z_loaned_transport_event_t>(),
-                core::mem::size_of::<z_loaned_link_event_t>(),
-            ]
-        );
-    }
-
-    /// Each value's check reads the zid where that value holds it: an event's lies inside the
-    /// value the event carries, past the event's kind.
-    ///
-    /// # Control
-    ///
-    /// An event's facts that place its zid at the carried value's own offset read the kind, a
-    /// delete, as a set zid, and the first check of each event reds.
-    #[test]
-    fn the_facts_find_each_values_zid() {
-        let zid = z_id_t { id: [7; 16] };
-        unsafe {
-            let mut transport = z_owned_transport_t {
-                _val: z_loaned_transport_t::null(),
-            };
-            transport._val.whatami = 4;
-            assert!(!z_internal_transport_check(&transport));
-            transport._val.zid = zid;
-            assert!(z_internal_transport_check(&transport));
-
-            let mut link = z_owned_link_t {
-                _val: z_loaned_link_t::null(),
-            };
-            link._val.mtu = 1500;
-            assert!(!z_internal_link_check(&link));
-            link._val.zid = zid;
-            assert!(z_internal_link_check(&link));
-
-            let mut transport_event = z_owned_transport_event_t {
-                _val: z_loaned_transport_event_t::null(),
-            };
-            transport_event._val.kind = Z_SAMPLE_KIND_DELETE;
-            assert!(
-                !z_internal_transport_event_check(&transport_event),
-                "a kind is not a peer"
-            );
-            transport_event._val.transport.zid = zid;
-            assert!(z_internal_transport_event_check(&transport_event));
-
-            let mut link_event = z_owned_link_event_t {
-                _val: z_loaned_link_event_t::null(),
-            };
-            link_event._val.kind = Z_SAMPLE_KIND_DELETE;
-            assert!(
-                !z_internal_link_event_check(&link_event),
-                "a kind is not a peer"
-            );
-            link_event._val.link.zid = zid;
-            assert!(z_internal_link_event_check(&link_event));
-
-            assert!(!z_internal_link_event_check(core::ptr::null()));
-        }
-    }
-
-    /// A link event's clone owns both of its link's texts, and dropping a link event releases
-    /// them and leaves it null, its kind included.
-    ///
-    /// # Control
-    ///
-    /// Link event facts without the texts' offset copy the event bitwise: the copy shares the
-    /// original's texts and the `assert_ne!` of their starts reds.
-    #[test]
-    fn a_link_event_clone_owns_its_texts_and_drop_releases_them() {
-        unsafe {
-            let mut original = z_owned_link_event_t {
-                _val: z_loaned_link_event_t {
-                    kind: Z_SAMPLE_KIND_DELETE,
-                    link: link_of(
-                        [9; 16],
-                        &LinkSnapshot {
-                            cause: wz_session_core::link::LinkCause::UNSTATED,
-                            src: "tcp/a".into(),
-                            dst: "tcp/b".into(),
-                            kind: Some(LinkKind::Tcp),
-                            interfaces: None,
-                            mtu: 1,
-                            group: None,
-                            cert_common_name: None,
-                            priorities: None,
-                            reliable: None,
-                        },
-                    ),
-                },
-            };
-            let mut copy = core::mem::MaybeUninit::<z_owned_link_event_t>::uninit();
-            assert_eq!(
-                z_link_event_clone(copy.as_mut_ptr(), z_link_event_loan(&original)),
-                Z_OK
-            );
-            let mut copy = copy.assume_init();
-            assert_eq!(copy._val.kind, Z_SAMPLE_KIND_DELETE);
-            assert_eq!(copy._val.link.zid.id, [9; 16]);
-            assert_ne!(
-                copy._val.link.src.start, original._val.link.src.start,
-                "the src is copied"
-            );
-            assert_ne!(
-                copy._val.link.dst.start, original._val.link.dst.start,
-                "the dst is copied"
-            );
-
-            z_link_event_drop(z_link_event_move(&mut original));
-            assert!(original._val.link.src.is_null() && original._val.link.dst.is_null());
-            assert!(!z_internal_link_event_check(&original));
-            assert_eq!(original._val.kind, Z_SAMPLE_KIND_PUT);
-            // The original's texts are gone; the copy's still read.
-            assert_eq!(copy._val.link.src.as_bytes(), b"tcp/a");
-            assert_eq!(copy._val.link.dst.as_bytes(), b"tcp/b");
-
-            z_link_event_drop(z_link_event_move(&mut copy));
-            assert!(copy._val.link.src.is_null() && copy._val.link.dst.is_null());
-        }
-    }
-
-    /// A transport event's take moves the whole event and leaves the source null; a take or a
-    /// clone handed a null pointer is refused and touches nothing.
-    ///
-    /// # Control
-    ///
-    /// Transport event facts of the transport's size move the event short of its last bytes:
-    /// the taken event's multicast flag reads false and reds.
-    #[test]
-    fn a_transport_event_take_moves_and_nulls_the_source() {
-        unsafe {
-            let mut source = z_owned_transport_event_t {
-                _val: z_loaned_transport_event_t {
-                    kind: Z_SAMPLE_KIND_DELETE,
-                    transport: transport_of(&face(3, true, "tcp/x")),
-                },
-            };
-            let mut taken = z_owned_transport_event_t {
-                _val: z_loaned_transport_event_t::null(),
-            };
-            z_transport_event_take(&mut taken, z_transport_event_move(&mut source));
-            assert_eq!(taken._val.kind, Z_SAMPLE_KIND_DELETE);
-            assert_eq!(taken._val.transport.zid.id[0], 3);
-            assert!(taken._val.transport.is_multicast);
-            assert!(!z_internal_transport_event_check(&source));
-            assert_eq!(source._val.kind, Z_SAMPLE_KIND_PUT);
-            assert!(!source._val.transport.is_multicast);
-
-            assert_eq!(
-                z_transport_event_take_from_loaned(
-                    core::ptr::null_mut(),
-                    z_transport_event_loan_mut(&mut taken)
-                ),
-                Z_ERR_NULL
-            );
-            assert!(
-                z_internal_transport_event_check(&taken),
-                "a refused take leaves its source"
-            );
-            assert_eq!(
-                z_transport_event_clone(&mut source, core::ptr::null()),
-                Z_ERR_NULL
-            );
-            assert!(
-                !z_internal_transport_event_check(&source),
-                "a refused clone writes nothing"
-            );
-        }
-    }
-
-    /// `z_link_group`, `z_link_auth_identifier`, `z_link_interfaces`,
-    /// `z_link_priorities` and `z_link_reliability` are pico's stubs, and say
-    /// nothing rather than something plausible.
-    #[test]
-    fn the_stub_accessors_say_nothing() {
-        unsafe {
-            let link = link_of(
-                [1; 16],
-                &LinkSnapshot {
-                    cause: wz_session_core::link::LinkCause::UNSTATED,
-                    src: "tcp/s".into(),
-                    dst: "tcp/d".into(),
-                    kind: Some(LinkKind::Tcp),
-                    interfaces: Some(vec!["eth0".into()]),
-                    mtu: 1,
-                    group: None,
-                    cert_common_name: None,
-                    priorities: None,
-                    reliable: None,
-                },
-            );
-            let mut group = z_owned_string_t::null_value();
-            z_link_group(&link, &mut group);
-            assert!(group.handle.is_null());
-            let mut auth = z_owned_string_t::null_value();
-            z_link_auth_identifier(&link, &mut auth);
-            assert!(auth.handle.is_null());
-            let mut interfaces = z_owned_string_array_t::null_value();
-            z_link_interfaces(&link, &mut interfaces);
-            assert!(interfaces.handle.is_null());
-            let (mut lo, mut hi, mut reliability) = (9u8, 9u8, 9 as c_int);
-            assert!(!z_link_priorities(&link, &mut lo, &mut hi));
-            assert!(!z_link_reliability(&link, &mut reliability));
-            assert_eq!(
-                (lo, hi, reliability),
-                (9, 9, 9),
-                "a false answer writes nothing"
-            );
-            let mut link = link;
-            link.clear();
-        }
-    }
-
-    /// The listener option defaults are pico's: no history, no transport.
-    #[test]
-    fn the_option_defaults_are_pico() {
-        unsafe {
-            let mut transport = z_transport_events_listener_options_t { history: true };
-            z_transport_events_listener_options_default(&mut transport);
-            assert!(!transport.history);
-            let mut link = z_link_events_listener_options_t {
-                history: true,
-                transport: 1 as *mut z_moved_transport_t,
-            };
-            z_link_events_listener_options_default(&mut link);
-            assert!(!link.history && link.transport.is_null());
-            let mut info = z_info_links_options_t {
-                transport: 1 as *mut z_moved_transport_t,
-            };
-            z_info_links_options_default(&mut info);
-            assert!(info.transport.is_null());
-        }
-    }
-
-    /// The four closure families are the same struct: building one writes
-    /// `{ context, call, drop }`, taking one nulls the source so `drop` runs
-    /// once, and dropping runs it and nulls.
-    #[test]
-    fn a_closure_takes_and_drops_once() {
-        unsafe {
-            let log = log();
-            let mut closure = z_owned_closure_link_event_t {
-                context: core::ptr::null_mut(),
-                call: None,
-                drop: None,
-            };
-            assert_eq!(
-                z_closure_link_event(&mut closure, Some(on_link), Some(released), ctx(log)),
-                Z_OK
-            );
-            assert!(z_internal_closure_link_event_check(&closure));
-
-            let mut taken = core::mem::MaybeUninit::<z_owned_closure_link_event_t>::uninit();
-            z_internal_closure_link_event_null(taken.as_mut_ptr());
-            z_closure_link_event_take(taken.as_mut_ptr(), z_closure_link_event_move(&mut closure));
-            assert!(
-                !z_internal_closure_link_event_check(&closure),
-                "the source is nulled"
-            );
-
-            let mut taken = taken.assume_init();
-            z_closure_link_event_drop(z_closure_link_event_move(&mut taken) as *mut _);
-            z_closure_link_event_drop(z_closure_link_event_move(&mut taken) as *mut _);
-            assert_eq!(
-                log.released.load(Ordering::SeqCst),
-                1,
-                "drop(context) ran once"
-            );
-        }
-    }
 }
 
 /// The rows the hub keeps as it told its listeners they came, with any engine.
@@ -4607,6 +3610,193 @@ mod told_tests {
         }
     }
 
+    /// The bytes of the string `write` writes, `None` for the null string; the string is dropped.
+    ///
+    /// # Safety
+    /// `write` writes an owned string of this library, or the null one, through its argument.
+    unsafe fn string_out(write: impl FnOnce(*mut z_owned_string_t)) -> Option<Vec<u8>> {
+        use crate::bytes::{
+            z_internal_string_check, z_string_data, z_string_drop, z_string_len, z_string_loan,
+            z_string_move,
+        };
+        let mut out = MaybeUninit::<z_owned_string_t>::uninit();
+        write(out.as_mut_ptr());
+        let mut out = out.assume_init();
+        let bytes = z_internal_string_check(&out).then(|| {
+            let loaned = z_string_loan(&out);
+            let len = z_string_len(loaned);
+            if len == 0 {
+                Vec::new()
+            } else {
+                core::slice::from_raw_parts(z_string_data(loaned).cast::<u8>(), len).to_vec()
+            }
+        });
+        z_string_drop(z_string_move(&mut out));
+        bytes
+    }
+
+    /// The strings of the array `write` writes, `None` for the null array; the array is dropped.
+    ///
+    /// # Safety
+    /// `write` writes an owned array of this library, or the null one, through its argument.
+    unsafe fn array_out(write: impl FnOnce(*mut z_owned_string_array_t)) -> Option<Vec<Vec<u8>>> {
+        use crate::bytes::{z_string_data, z_string_len};
+        use crate::string_array::{
+            z_internal_string_array_check, z_string_array_drop, z_string_array_get,
+            z_string_array_len, z_string_array_loan, z_string_array_move,
+        };
+        let mut out = MaybeUninit::<z_owned_string_array_t>::uninit();
+        write(out.as_mut_ptr());
+        let mut out = out.assume_init();
+        let strings = z_internal_string_array_check(&out).then(|| {
+            let loaned = z_string_array_loan(&out);
+            (0..z_string_array_len(loaned))
+                .map(|k| {
+                    let string = z_string_array_get(loaned, k);
+                    let len = z_string_len(string);
+                    if len == 0 {
+                        Vec::new()
+                    } else {
+                        core::slice::from_raw_parts(z_string_data(string).cast::<u8>(), len)
+                            .to_vec()
+                    }
+                })
+                .collect()
+        });
+        z_string_array_drop(z_string_array_move(&mut out));
+        strings
+    }
+
+    /// In the pico preset the five accessors zenoh-pico leaves as stubs answer as its stubs do, for
+    /// a unicast link and a member's alike: the null string, the null array and `false`, nothing
+    /// written. Turned red by an accessor that answers a fact without `link-accessors`.
+    #[cfg(not(feature = "link-accessors"))]
+    #[test]
+    fn the_preset_answers_the_link_accessors_as_picos_stubs() {
+        for (told, texts) in [
+            row(3, "tcp/127.0.0.1:7447"),
+            member_of("udp/224.0.0.224:7447"),
+        ] {
+            let held = HeldLink(link_of_row(&told, &texts).expect("the test's heap"));
+            // SAFETY: the link is the test's, and every out a local.
+            unsafe {
+                assert_eq!(string_out(|out| z_link_group(&held.0, out)), None);
+                assert_eq!(string_out(|out| z_link_auth_identifier(&held.0, out)), None);
+                assert_eq!(array_out(|out| z_link_interfaces(&held.0, out)), None);
+                let (mut min, mut max) = (7, 7);
+                assert!(!z_link_priorities(&held.0, &mut min, &mut max));
+                assert_eq!((min, max), (7, 7), "nothing written");
+                let mut reliability: c_int = 7;
+                assert!(!z_link_reliability(&held.0, &mut reliability));
+                assert_eq!(reliability, 7, "nothing written");
+            }
+        }
+    }
+
+    /// `row`'s link as `z_info_links` hands it out of an engine that no session holds.
+    #[cfg(feature = "link-accessors")]
+    fn reached_link(row: &FaceLinkRow, texts: &LinkTexts) -> HeldLink {
+        let link = link_of_row(row, texts).expect("the test's heap");
+        HeldLink(LinkReach::of_row(&crate::session::EngineHandle::vacant(), row).kept_in(link))
+    }
+
+    /// A member's link names its group as pico writes the endpoint it was joined by, and states
+    /// neither NICs nor a reliability of its own. Turned red by a member read as a unicast link
+    /// (its group the null string, a reliability written), or by a group read from another text.
+    #[cfg(feature = "link-accessors")]
+    #[test]
+    fn a_members_link_names_its_group_and_no_nic_or_reliability() {
+        let (member, texts) = member_of("udp/224.0.0.224:7447#iface=lo");
+        let held = reached_link(&member, &texts);
+        // SAFETY: the link is the test's, and every out a local.
+        unsafe {
+            assert_eq!(
+                string_out(|out| z_link_group(&held.0, out)).as_deref(),
+                Some(&b"udp/224.0.0.224:7447iface=lo"[..])
+            );
+            assert_eq!(array_out(|out| z_link_interfaces(&held.0, out)), None);
+            let mut reliability: c_int = 7;
+            assert!(!z_link_reliability(&held.0, &mut reliability));
+            assert_eq!(reliability, 7, "nothing written");
+            assert_eq!(string_out(|out| z_link_auth_identifier(&held.0, out)), None);
+            assert!(!z_link_priorities(&held.0, &mut 0, &mut 0));
+        }
+    }
+
+    /// A unicast link is of no group and states its reliability as `z_link_is_reliable` reads it;
+    /// what it keeps of where it was read is the row's, a clone keeps it and a drop leaves the null
+    /// link's; a link of no session names no NIC. A null link and a null out answer nothing. Turned
+    /// red by a clone that writes its texts' unused words anew (the clone then reaches nothing), by
+    /// a reach read from other words than it was written to, or by a reliability not written.
+    #[cfg(feature = "link-accessors")]
+    #[test]
+    fn a_unicast_link_states_its_reliability_and_a_clone_keeps_its_reach() {
+        let (mut unicast, texts) = row(3, "tcp/127.0.0.1:7447");
+        unicast.kind = Some(wz_session_core::link::LinkKind::Tcp);
+        unicast.said = wz_session_core::face::SaidAt {
+            place: 2,
+            generation: 9,
+        };
+        let held = reached_link(&unicast, &texts);
+        assert!(held.0.is_reliable, "CONTROL: a TCP link delivers reliably");
+        assert_eq!(
+            LinkReach::of(&held.0),
+            LinkReach {
+                engine: crate::session::EngineHandle::vacant().at(),
+                said: unicast.said,
+            }
+        );
+        // SAFETY: the links are the test's, and every out a local.
+        unsafe {
+            assert_eq!(
+                string_out(|out| z_link_group(&held.0, out)),
+                None,
+                "a unicast link is of no group"
+            );
+            let mut reliability: c_int = 7;
+            assert!(z_link_reliability(&held.0, &mut reliability));
+            assert_eq!(reliability, crate::pubsub::Z_RELIABILITY_RELIABLE as c_int);
+            assert_eq!(
+                array_out(|out| z_link_interfaces(&held.0, out)),
+                None,
+                "a link of no session names no NIC"
+            );
+            let (mut min, mut max) = (9, 9);
+            assert!(
+                !z_link_priorities(&held.0, &mut min, &mut max),
+                "a link of no session states no band"
+            );
+            assert_eq!((min, max), (9, 9), "nothing written");
+
+            let mut copy = MaybeUninit::<z_owned_link_t>::uninit();
+            assert_eq!(z_link_clone(copy.as_mut_ptr(), &held.0), Z_OK);
+            let mut copy = copy.assume_init();
+            assert_eq!(LinkReach::of(&copy._val), LinkReach::of(&held.0));
+            z_link_drop(z_link_move(&mut copy));
+            assert_eq!(
+                LinkReach::of(&copy._val),
+                LinkReach::of(&z_loaned_link_t::null())
+            );
+
+            let null = z_loaned_link_t::null();
+            let mut reliability: c_int = 7;
+            assert!(!z_link_reliability(&null, &mut reliability));
+            assert!(!z_link_reliability(core::ptr::null(), &mut reliability));
+            assert!(!z_link_reliability(&held.0, core::ptr::null_mut()));
+            assert_eq!(reliability, 7, "nothing written");
+            assert_eq!(
+                array_out(|out| z_link_interfaces(core::ptr::null(), out)),
+                None
+            );
+            assert_eq!(string_out(|out| z_link_group(core::ptr::null(), out)), None);
+            assert!(!z_link_priorities(core::ptr::null(), &mut min, &mut max));
+            assert!(!z_link_priorities(&held.0, core::ptr::null_mut(), &mut max));
+            assert!(!z_link_priorities(&held.0, &mut min, core::ptr::null_mut()));
+            z_link_interfaces(&held.0, core::ptr::null_mut());
+            z_link_group(&held.0, core::ptr::null_mut());
+        }
+    }
+
     /// The row of a member at `192.0.2.9:7447` of the group joined by `joined`, with the texts it
     /// names: the group's endpoint.
     fn member_of(joined: &str) -> (FaceLinkRow, LinkTexts) {
@@ -4638,17 +3828,19 @@ mod told_tests {
             kind: None,
             mtu: 0,
             group,
+            closed_whole: false,
+            said: wz_session_core::face::SaidAt::NONE,
         };
         (row, texts)
     }
 }
 
-/// The places of the transport events listeners of a session of the cooperative engine, let go
-/// of as the session ends. A place given back takes the session's lock, so one given back under
-/// it fails the debug build's mark of a held lock (`wz_platform::sync::SessionHeld`) at once
-/// instead of waiting on itself.
-#[cfg(all(test, not(feature = "engine-tokio"), feature = "peer"))]
-mod place_tests {
+/// The rows of the listeners of a session of the cooperative engine, given back by their handles'
+/// undeclarations and let go of as the session ends. A listener's closure may reach its session as
+/// it is dropped, so one let go of under the session's lock fails the debug build's mark of a held
+/// lock (`wz_platform::sync::SessionHeld`) at once instead of waiting on itself.
+#[cfg(all(test, feature = "peer"))]
+mod session_row_tests {
     use super::*;
     use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -4659,11 +3851,23 @@ mod place_tests {
 
     unsafe extern "C" fn on_event(_: *mut z_loaned_transport_event_t, _: *mut c_void) {}
 
-    /// How many places of `kind` `engine` has free: each claimed, then all given back.
-    fn free(engine: &crate::session::EngineHold, kind: Kind) -> usize {
-        let claimed: Vec<Slot<u64>> =
-            core::iter::from_fn(|| Slot::<u64>::take_entity(engine, kind)).collect();
-        claimed.len()
+    /// The hub of `engine`'s session.
+    fn hub_of_engine(engine: &crate::session::EngineHold) -> &Connectivity {
+        Connectivity::of(engine).expect("an open session keeps its hub")
+    }
+
+    /// How many rows of the hub of `engine`'s session are free.
+    fn free_rows(engine: &crate::session::EngineHold) -> usize {
+        lock(&hub_of_engine(engine).listeners)
+            .rows
+            .iter()
+            .filter(|row| row.standing == Standing::Free)
+            .count()
+    }
+
+    /// How many listeners of `plane` the hub of `engine`'s session tells.
+    fn told(engine: &crate::session::EngineHold, plane: ListenerPlane) -> usize {
+        lock(&hub_of_engine(engine).listeners).told(plane)
     }
 
     /// A closure that counts its drops in `drops`.
@@ -4688,25 +3892,25 @@ mod place_tests {
     }
 
     /// Run `declare`, a declare of one transport listener on `engine`'s session, and check that it
-    /// took one of the session's places.
-    fn taking_a_place(engine: &crate::session::EngineHold, declare: impl FnOnce() -> ZResult) {
-        let places = free(engine, Kind::TransportEventsListener);
+    /// took one of the hub's rows.
+    fn taking_a_row(engine: &crate::session::EngineHold, declare: impl FnOnce() -> ZResult) {
+        let free = free_rows(engine);
         assert_eq!(declare(), Z_OK);
         assert_eq!(
-            Some(free(engine, Kind::TransportEventsListener)),
-            places.checked_sub(1),
-            "the listener holds a place"
+            Some(free_rows(engine)),
+            free.checked_sub(1),
+            "the listener holds a row"
         );
     }
 
-    /// A background listener on a session of `engine`'s, in a place of its own.
+    /// A background listener on a session of `engine`'s, in a row of its hub.
     fn declare_background(
         session: &z_owned_session_t,
         engine: &crate::session::EngineHold,
         drops: &'static AtomicUsize,
     ) {
         let mut closure = counting(drops);
-        taking_a_place(engine, || {
+        taking_a_row(engine, || {
             // SAFETY: a live session and a local closure, consumed by the declare.
             unsafe {
                 z_declare_background_transport_events_listener(
@@ -4718,7 +3922,7 @@ mod place_tests {
         });
     }
 
-    /// A listener with a handle on a session of `engine`'s, in a place of its own: the handle.
+    /// A listener with a handle on a session of `engine`'s, in a row of its hub: the handle.
     fn declare_handled(
         session: &z_owned_session_t,
         engine: &crate::session::EngineHold,
@@ -4727,7 +3931,7 @@ mod place_tests {
         let mut closure = counting(drops);
         // SAFETY: a listener's null value is all zero bits.
         let mut listener: z_owned_transport_events_listener_t = unsafe { core::mem::zeroed() };
-        taking_a_place(engine, || {
+        taking_a_row(engine, || {
             // SAFETY: a live session, a local handle and a local closure, consumed by the declare.
             unsafe {
                 z_declare_transport_events_listener(
@@ -4748,19 +3952,19 @@ mod place_tests {
         engine_held(handle.expect("an open session has its handle")).clone()
     }
 
-    /// Closing a session lets go of its listener's closure with no lock of the session held: a
-    /// background listener's place with it, and a handle's listener's place at the handle's
-    /// undeclare after the close. Each on a session of its own, as a session opens under the pico
-    /// preset, whose `MAX_TRANSPORT_EVENTS_LISTENERS` admits one listener. Turned red, in a debug
-    /// build, by a close that gives a place back under the session's lock.
+    /// Closing a session lets go of its listeners' closures with no lock of the session held and
+    /// frees their rows: a background listener's, and a handle's listener's, whose undeclare after
+    /// the close finds it gone and lets nothing go twice. Each on a session of its own, as a
+    /// session opens under the pico preset, whose `MAX_TRANSPORT_EVENTS_LISTENERS` admits one
+    /// listener. Turned red, in a debug build, by a close that lets a listener go under the
+    /// session's lock, and by one that leaves a row held.
     #[test]
     fn closing_a_session_lets_its_listeners_go_with_no_lock_held() {
         static DROPS: AtomicUsize = AtomicUsize::new(0);
-        let kind = Kind::TransportEventsListener;
 
         let mut session = listening_on_loopback();
         let engine = engine_of_session(&session);
-        let places = free(&engine, kind);
+        let free = free_rows(&engine);
         declare_background(&session, &engine, &DROPS);
         // SAFETY: the session is live and owned here.
         let closed = unsafe { z_close(z_session_loan_mut(&mut session), core::ptr::null()) };
@@ -4771,9 +3975,9 @@ mod place_tests {
             "the close released the background listener's context"
         );
         assert_eq!(
-            free(&engine, kind),
-            places,
-            "the close gave the background listener's place back"
+            free_rows(&engine),
+            free,
+            "the close freed the background listener's row"
         );
         drop(engine);
         // SAFETY: the session is owned here, and given up by this call.
@@ -4781,7 +3985,7 @@ mod place_tests {
 
         let mut session = listening_on_loopback();
         let engine = engine_of_session(&session);
-        let places = free(&engine, kind);
+        let free = free_rows(&engine);
         let mut listener = declare_handled(&session, &engine, &DROPS);
         // SAFETY: the session is live and owned here.
         let closed = unsafe { z_close(z_session_loan_mut(&mut session), core::ptr::null()) };
@@ -4791,11 +3995,7 @@ mod place_tests {
             2,
             "the close released the handle's listener's context"
         );
-        assert_eq!(
-            Some(free(&engine, kind)),
-            places.checked_sub(1),
-            "the handle holds its place past the close"
-        );
+        assert_eq!(free_rows(&engine), free, "the close freed the row");
         // SAFETY: the handle written by the declare above, let go of once.
         let undeclared = unsafe {
             z_undeclare_transport_events_listener(z_transport_events_listener_move(&mut listener))
@@ -4803,26 +4003,23 @@ mod place_tests {
         assert_eq!(undeclared, Z_OK);
         assert!(listener.handle.is_null());
         assert_eq!(DROPS.load(Ordering::SeqCst), 2, "nothing is released twice");
-        assert_eq!(
-            free(&engine, kind),
-            places,
-            "the undeclare gave the place back"
-        );
+        assert_eq!(free_rows(&engine), free);
         drop(engine);
         // SAFETY: the session is owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }
 
     /// Dropping the session with no close lets go of its listener as the session goes, with no
-    /// lock of the session held; a listener undeclared by its handle before gives its place back
-    /// to the next. Turned red, in a debug build, by a drop that gives a place back under the
-    /// session's lock.
+    /// lock of the session held; a listener undeclared by its handle before frees its row for the
+    /// next. Turned red, in a debug build, by a drop that lets a listener go under the session's
+    /// lock, and by a handle whose undeclare leaves its row held (the background declare then
+    /// finds no row).
     #[test]
     fn dropping_a_session_lets_its_listeners_go_with_no_lock_held() {
         static DROPS: AtomicUsize = AtomicUsize::new(0);
         let mut session = listening_on_loopback();
         let engine = engine_of_session(&session);
-        let places = free(&engine, Kind::TransportEventsListener);
+        let free = free_rows(&engine);
         let mut listener = declare_handled(&session, &engine, &DROPS);
         // SAFETY: the handle written by the declare above, let go of once.
         let undeclared = unsafe {
@@ -4834,11 +4031,7 @@ mod place_tests {
             1,
             "the undeclare released its context"
         );
-        assert_eq!(
-            free(&engine, Kind::TransportEventsListener),
-            places,
-            "the undeclare gave its place back"
-        );
+        assert_eq!(free_rows(&engine), free, "the undeclare freed its row");
         declare_background(&session, &engine, &DROPS);
         drop(engine);
         // SAFETY: the session is owned here, and given up by this call.
@@ -4850,17 +4043,20 @@ mod place_tests {
         );
     }
 
-    /// A session holds as many transport listeners as its places, and one more is refused with
-    /// `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, nothing declared and its context released. Turned red by a
-    /// declare that holds a listener past the session's places, or keeps a refused closure.
+    /// A session holds as many transport listeners as its limit admits, and one more is refused
+    /// with `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, nothing declared and its context released. Turned red
+    /// by a declare that holds a listener past the session's limit, or keeps a refused closure.
     #[test]
-    fn a_listener_past_the_sessions_places_is_refused_and_released() {
+    fn a_listener_past_the_sessions_limit_is_refused_and_released() {
         static DROPS: AtomicUsize = AtomicUsize::new(0);
         let mut session = listening_on_loopback();
         let engine = engine_of_session(&session);
-        let places = free(&engine, Kind::TransportEventsListener);
-        assert!(places > 0, "the session lays transport listener places out");
-        for _ in 0..places {
+        let most = lock(&hub_of_engine(&engine).listeners)
+            .limit(ListenerPlane::Transports)
+            .most()
+            .expect("a session's transport listeners are bounded");
+        assert!(most > 0, "the session admits transport listeners");
+        for _ in 0..most {
             declare_background(&session, &engine, &DROPS);
         }
         let mut closure = counting(&DROPS);
@@ -4887,21 +4083,20 @@ mod place_tests {
         unsafe { z_session_drop(z_session_move(&mut session)) };
         assert_eq!(
             Some(DROPS.load(Ordering::SeqCst)),
-            places.checked_add(1),
+            most.checked_add(1),
             "the session's end released every background listener's context"
         );
     }
 
-    /// A link events listener lies in a place of its session's own, and its undeclare gives the
-    /// place back. Turned red by a link listener kept outside its session's places, or by an
-    /// undeclare that leaves its place held.
+    /// A link events listener is told by a row of its session's hub, which its undeclare takes off
+    /// the hub and frees. Turned red by a link listener's block whose drop releases nothing (its
+    /// type's facts naming no release), or by an undeclare that leaves its row held.
     #[test]
-    fn a_link_events_listener_holds_a_place_of_its_session() {
+    fn a_link_listeners_undeclare_frees_its_row() {
         unsafe extern "C" fn on_link_event(_: *mut z_loaned_link_event_t, _: *mut c_void) {}
         let mut session = listening_on_loopback();
         let engine = engine_of_session(&session);
-        let places = free(&engine, Kind::LinkEventsListener);
-        assert!(places > 0, "the session lays link listener places out");
+        let (free, links) = (free_rows(&engine), told(&engine, ListenerPlane::Links));
         // SAFETY: a zeroed closure is the null one, which the constructor overwrites.
         let mut closure: z_owned_closure_link_event_t = unsafe { core::mem::zeroed() };
         // SAFETY: a local closure with no context.
@@ -4927,18 +4122,18 @@ mod place_tests {
         };
         assert_eq!(declared, Z_OK);
         assert_eq!(
-            free(&engine, Kind::LinkEventsListener),
-            places - 1,
-            "the listener holds a place"
+            (free_rows(&engine), told(&engine, ListenerPlane::Links)),
+            (free - 1, links + 1),
+            "the listener holds a row, told as a link listener"
         );
         // SAFETY: the handle written by the declare above, let go of once.
         let undeclared =
             unsafe { z_undeclare_link_events_listener(z_link_events_listener_move(&mut listener)) };
         assert_eq!(undeclared, Z_OK);
         assert_eq!(
-            free(&engine, Kind::LinkEventsListener),
-            places,
-            "the undeclare gives the place back"
+            (free_rows(&engine), told(&engine, ListenerPlane::Links)),
+            (free, links),
+            "the undeclare frees the row"
         );
         drop(engine);
         // SAFETY: the session is owned here, and given up by this call.
@@ -4952,7 +4147,7 @@ mod place_tests {
 /// program's transport and stepped by the world's turns from the test's thread. A history is the
 /// faces as the changes taken out before the listener's start left them, read as one state, and
 /// each change after it is told once; a history's callback may read the session. A test holds the
-/// hand-out as another listener's history holds it (`SessionEngine::begin_face_history`), which
+/// hand-out as another listener's history holds it (`wz_capi_port::SessionApi::begin_face_history`), which
 /// is how a change stays untold for as long as the test needs. Each verdict is read once an event
 /// proves the change it is about was handed out: a listener of the other plane, declared first and
 /// told every change, is told a change after the listener under test (an arrival is the transport
@@ -4961,18 +4156,17 @@ mod place_tests {
 /// the session, which is that test's subject.
 #[cfg(all(
     test,
-    not(feature = "engine-tokio"),
     feature = "app-transport",
     feature = "peer",
     feature = "session-step",
-    feature = "config-drive"
+    feature = "config-drive",
+    feature = "time-base"
 ))]
 mod history_tests {
     use super::*;
     use core::ptr::addr_of_mut;
     use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Mutex as StdMutex;
-    use std::time::Duration;
 
     use crate::sim_world::{Node, World};
     use crate::zid::z_info_zid;
@@ -5067,7 +4261,7 @@ mod history_tests {
 
     /// How many faces stand on `session`'s engine.
     fn standing(session: &z_owned_session_t) -> usize {
-        SessionEngine::face_snapshots(&*engine_of(session)).len()
+        wz_capi_port::SessionApi::face_snapshots(&*engine_of(session)).len()
     }
 
     fn zid_of(session: &z_owned_session_t) -> [u8; 16] {
@@ -5196,13 +4390,13 @@ mod history_tests {
         let session = world.listening();
         let counting = count_links(&session, counted);
         let engine = engine_of(&session);
-        SessionEngine::begin_face_history(&*engine, &mut |_: u64| {});
+        wz_capi_port::SessionApi::begin_face_history(&*engine, &mut |_: u64| {});
         let dialler = world.dialling();
         world.turns_until("the dialler's face to stand", || standing(&session) == 1);
         assert_eq!(counted.came(), 0, "CONTROL: the arrival is held untold");
         let listener =
             transport_listener(session.place(), heard_transport, context_of(heard), true);
-        SessionEngine::end_face_history(&*engine);
+        wz_capi_port::SessionApi::end_face_history(&*engine);
         drop(engine);
         world.turns_until("the arrival to be handed out", || counted.came() == 1);
         assert_eq!(
@@ -5231,12 +4425,12 @@ mod history_tests {
             counted.came() == 1
         });
         let engine = engine_of(&session);
-        SessionEngine::begin_face_history(&*engine, &mut |_: u64| {});
+        wz_capi_port::SessionApi::begin_face_history(&*engine, &mut |_: u64| {});
         assert_eq!(world.close(&mut dialler), Z_OK);
         world.turns_until("the dialler's face to go", || standing(&session) == 0);
         assert_eq!(counted.went(), 0, "CONTROL: the departure is held untold");
         let listener = link_listener(&session, heard_link, context_of(heard), true);
-        SessionEngine::end_face_history(&*engine);
+        wz_capi_port::SessionApi::end_face_history(&*engine);
         drop(engine);
         world.turns_until("the departure to be handed out", || counted.went() == 1);
         assert_eq!(
@@ -5386,15 +4580,12 @@ mod history_tests {
         }
     }
 
-    /// How long the test waits for the declaring thread's answer before it calls the run stalled:
-    /// a guard against a hang, never a verdict.
-    const STALL: Duration = Duration::from_secs(30);
-
     /// A history callback runs on the thread that declares, before the declare returns, with no
     /// lock of the engine held, so one that reads the session's list of transports completes and
-    /// reads the face its history told. The declare runs on a thread of its own so that a wait on
-    /// itself is reported, past [`STALL`], rather than hanging the run: a liveness property has
-    /// no verdict but the guard. Turned red by a history called under the engine's lock, whose
+    /// reads the face its history told. The declare runs on a thread of its own, whose identity the
+    /// history must report, and the test waits for its answer with no deadline: a declare that
+    /// waits on itself hangs the run, which the lane's progress limit ends, where a bound of the
+    /// wall clock would fail a run whose host was only slow. Turned red by a history called under the engine's lock, whose
     /// list read waits on that lock.
     #[test]
     fn a_history_callback_that_reads_the_transports_completes() {
@@ -5418,7 +4609,7 @@ mod history_tests {
         });
         let across = Across(session.place(), reading);
         let (answered, answers) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        let declaring_thread = std::thread::spawn(move || {
             let across = across;
             let mut listener =
                 transport_listener(across.0, reading_the_list, across.1.cast_mut().cast(), true);
@@ -5439,8 +4630,9 @@ mod history_tests {
                 .ok();
         });
         let (calls, undeclared, declaring) = answers
-            .recv_timeout(STALL)
-            .expect("STALL: a declare whose history reads the transports returns");
+            .recv()
+            .expect("the declaring thread answers before it ends");
+        declaring_thread.join().expect("the declaring thread ends");
         assert_eq!(calls, 1, "the history was told before the declare returned");
         assert_eq!(undeclared, Z_OK);
         assert_eq!(
@@ -5456,6 +4648,54 @@ mod history_tests {
             );
         }
         world.end([dialler, session]);
+    }
+}
+
+/// A hub's rows are shared between its planes by its storage's type.
+#[cfg(test)]
+mod share_tests {
+    use super::*;
+
+    /// A plane whose session's limits leave it unbounded, as a heap build's do, holds its own
+    /// share of the rows and no more, the other plane's share left free for it. Turned red by a
+    /// table that holds a plane to the rows of both shares.
+    #[test]
+    fn a_plane_is_held_to_its_share_of_the_rows() {
+        let mut place = core::mem::MaybeUninit::<Table>::uninit();
+        let table = Table::write_in(&mut place, Quota::UNBOUNDED, Quota::UNBOUNDED);
+        let share = HubShares::of(ListenerPlane::Transports);
+        assert_eq!(
+            table.limit(ListenerPlane::Transports),
+            Quota::at_most(share)
+        );
+        assert_eq!(
+            table.limit(ListenerPlane::Links),
+            Quota::at_most(HubShares::of(ListenerPlane::Links))
+        );
+        for id in 0..share {
+            let at = table
+                .free_row(ListenerPlane::Transports)
+                .expect("a row of the transports' share");
+            let row = table.rows.get_mut(at).expect("a free row is a row");
+            *row = ListenerRow {
+                standing: Standing::Told {
+                    id: id as u64,
+                    plane: ListenerPlane::Transports,
+                },
+                since: 0,
+                calls: 0,
+            };
+        }
+        assert_eq!(
+            table.free_row(ListenerPlane::Transports),
+            None,
+            "past its share"
+        );
+        assert_eq!(
+            table.free_row(ListenerPlane::Links).is_some(),
+            HubShares::of(ListenerPlane::Links) > 0,
+            "the other plane's share is its own"
+        );
     }
 }
 
@@ -5562,6 +4802,129 @@ mod listener_door_tests {
                 z_undeclare_transport_events_listener(core::ptr::null_mut()),
                 Z_OK
             );
+        }
+    }
+}
+
+/// A link value handed out by `z_info_links` over the simulated world (`crate::sim_world`) reaches
+/// the record of its link in the session that handed it out, while that link stands and no longer.
+#[cfg(all(
+    test,
+    feature = "link-accessors",
+    feature = "app-transport",
+    feature = "peer",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "time-base"
+))]
+mod accessor_tests {
+    use super::*;
+    use std::sync::Mutex as StdMutex;
+
+    use crate::sim_world::{Node, World};
+    use crate::z_session_loan;
+
+    unsafe extern "C" fn keep_link(link: *mut z_loaned_link_t, context: *mut c_void) {
+        // SAFETY: the context is the walk's `StdMutex`, standing for the walk, and the link the
+        // walk's for the call, copied into a value of the test's own.
+        unsafe {
+            let kept = &*context.cast::<StdMutex<Vec<z_owned_link_t>>>();
+            let mut copy = MaybeUninit::<z_owned_link_t>::uninit();
+            assert_eq!(z_link_clone(copy.as_mut_ptr(), link), Z_OK);
+            kept.lock()
+                .expect("an unpoisoned lock")
+                .push(copy.assume_init());
+        }
+    }
+
+    /// A copy of each link `node`'s session hands out, read with `z_info_links` as a program does.
+    fn links_of(node: &Node) -> Vec<z_owned_link_t> {
+        let kept = StdMutex::new(Vec::new());
+        // SAFETY: a zeroed closure is the null one, which the constructor overwrites; its context
+        // outlives the walk, which consumes it.
+        unsafe {
+            let mut closure: z_owned_closure_link_t = core::mem::zeroed();
+            assert_eq!(
+                z_closure_link(
+                    &mut closure,
+                    Some(keep_link),
+                    None,
+                    core::ptr::from_ref(&kept).cast_mut().cast()
+                ),
+                Z_OK
+            );
+            assert_eq!(
+                z_info_links(
+                    z_session_loan(node.place()),
+                    z_closure_link_move(&mut closure),
+                    core::ptr::null_mut()
+                ),
+                Z_OK
+            );
+        }
+        kept.into_inner().expect("an unpoisoned lock")
+    }
+
+    /// How many links `node`'s session hands out now.
+    fn count_links(node: &Node) -> usize {
+        let mut links = links_of(node);
+        let count = links.len();
+        for link in &mut links {
+            // SAFETY: a copy of the test's own, dropped once.
+            unsafe { z_link_drop(z_link_move(link)) };
+        }
+        count
+    }
+
+    /// Whether the session `link` was read from still keeps the record its value names.
+    fn reaches_its_record(link: &z_owned_link_t) -> bool {
+        let reach = LinkReach::of(&link._val);
+        // SAFETY: the words were written by `z_info_links` from a handle of this process's engine.
+        let handle = unsafe { crate::session::EngineHandle::at_row(reach.engine) };
+        handle
+            .upgrade()
+            .and_then(|engine| engine.with_said_link(reach.said, |_| ()))
+            .is_some()
+    }
+
+    /// The dialler's link value names the record of its link while the link stands, and nothing
+    /// once the listener closed and the link went, the value itself unchanged; the world's links
+    /// carry no certificate, so the link names no identity. Turned red by a value that keeps no
+    /// reach of its session (the first read fails), by a record read past its link, or by an
+    /// identity answered for a link whose peer presented no certificate.
+    #[test]
+    fn a_link_reaches_its_record_while_it_stands_and_nothing_once_it_went() {
+        let world = World::new();
+        let mut listener = world.listening();
+        let dialler = world.dialling();
+        world.turns_until("the dialler's link to stand", || count_links(&dialler) == 1);
+        let mut kept = links_of(&dialler);
+        assert_eq!(kept.len(), 1, "one link on the dialler");
+        assert_ne!(
+            LinkReach::of(&kept[0]._val).said.generation,
+            0,
+            "the value names its link's record"
+        );
+        assert!(reaches_its_record(&kept[0]), "the link stands");
+        let mut name = MaybeUninit::<z_owned_string_t>::uninit();
+        // SAFETY: a link of the test's own, and a string the call writes.
+        let name = unsafe {
+            z_link_auth_identifier(&kept[0]._val, name.as_mut_ptr());
+            name.assume_init()
+        };
+        // SAFETY: the string the call wrote.
+        let named = unsafe { crate::bytes::z_internal_string_check(&name) };
+        assert!(
+            !named,
+            "a link that carries no certificate names no identity while it stands"
+        );
+
+        assert_eq!(world.close(&mut listener), Z_OK);
+        world.turns_until("the dialler's link to go", || count_links(&dialler) == 0);
+        assert!(!reaches_its_record(&kept[0]), "the link went");
+        for link in &mut kept {
+            // SAFETY: a copy of the test's own, dropped once.
+            unsafe { z_link_drop(z_link_move(link)) };
         }
     }
 }

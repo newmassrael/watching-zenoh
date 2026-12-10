@@ -2,16 +2,24 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
 //! What a session says of each of its links through the C doors (`zext_link_get_facts`,
-//! `zext_session_get_links`), over loopback TCP on the build's engine: a peer that listens and a
-//! client that dials it. Each end reads which side opened their link, both read it synced once
-//! each told the other what it held, neither reads a frame lost, and the counts follow the link
+//! `zext_session_get_links`), between sessions of the simulated world (`crate::world`) over
+//! streams of the program's transport (`crate::streams`): a peer that listens and a client that
+//! dials it. Every wait is a count of turns, so the outcome is the same on every host. Each end reads which side opened their link, both read it synced once
+//! each told the other what it held, neither reads a frame or a message lost, and the counts follow the link
 //! down when the client closes.
 
-#![cfg(all(feature = "link-facts", feature = "peer"))]
+// The sessions are driven by the program on its own time over the program's transport.
+#![cfg(all(
+    feature = "link-facts",
+    feature = "peer",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
 
-use std::ffi::{c_void, CStr, CString};
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::ffi::{c_void, CStr};
+use std::sync::{Arc, Mutex};
 
 use wz_capi_pico::connectivity::{
     z_closure_link, z_closure_link_move, z_info_links, z_loaned_link_t, z_owned_closure_link_t,
@@ -22,31 +30,28 @@ use wz_capi_pico::link_facts::{
 };
 use wz_capi_pico::result::{ZResult, Z_ERR_SESSION_CLOSED};
 use wz_capi_pico::{
-    z_close, z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
-    z_owned_session_t, z_session_drop, z_session_loan, z_session_loan_mut, z_session_move,
+    z_config_default, z_config_loan_mut, z_owned_config_t, z_owned_session_t, z_session_loan,
     zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_OK,
 };
-use wz_runtime_tokio_test_support::free_port;
 
-/// How long a wait may take before the test calls the run stalled: a guard, never a verdict.
-const STALL: Duration = Duration::from_secs(20);
+use crate::streams::Streams;
+use crate::world::{Node, World};
 
-unsafe fn open(entries: &[(u8, &CStr)]) -> Option<z_owned_session_t> {
+/// A session of `world` in `mode`, whose `key` names the streams' locator.
+unsafe fn open(world: &World, streams: &Arc<Streams>, mode: &CStr, key: u8) -> Node {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
-    for (key, value) in entries {
-        assert_eq!(
-            zp_config_insert(z_config_loan_mut(&mut cfg), *key, value.as_ptr()),
-            Z_OK
-        );
-    }
-    let mut session: z_owned_session_t = std::mem::zeroed();
-    (z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()) == Z_OK).then_some(session)
-}
-
-unsafe fn drop_session(mut session: z_owned_session_t) {
-    z_close(z_session_loan_mut(&mut session), std::ptr::null());
-    z_session_drop(z_session_move(&mut session));
+    assert_eq!(
+        zp_config_insert(
+            z_config_loan_mut(&mut cfg),
+            Z_CONFIG_MODE_KEY,
+            mode.as_ptr()
+        ),
+        Z_OK
+    );
+    streams
+        .open_with(world, &mut cfg, &[(key, Streams::LOCATOR)])
+        .expect("a session of the world opens")
 }
 
 fn counts(session: &z_owned_session_t) -> (ZResult, zext_session_links_t) {
@@ -58,18 +63,12 @@ fn counts(session: &z_owned_session_t) -> (ZResult, zext_session_links_t) {
         dialled_synced: 0,
         accepted_synced: 0,
         lost_frames: u64::MAX,
+        messages_lost_this_life: u64::MAX,
+        links_lost: u64::MAX,
     };
     // SAFETY: a session of this test's and a local struct.
     let code = unsafe { zext_session_get_links(z_session_loan(session), &mut out) };
     (code, out)
-}
-
-fn until(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + STALL;
-    while !done() {
-        assert!(Instant::now() < deadline, "STALL: {what}");
-        std::thread::sleep(Duration::from_millis(5));
-    }
 }
 
 /// What one walk of a session's links read, each link's answer and facts.
@@ -87,6 +86,7 @@ unsafe extern "C" fn read_link(link: *mut z_loaned_link_t, context: *mut c_void)
         declarations_synced: false,
         reserved: [0; 6],
         lost_frames: 0xA5A5,
+        messages_lost_this_life: 0xA5A5,
     };
     let code = zext_link_get_facts(z_session_loan(read.session), link, &mut out);
     read.facts.lock().unwrap().push((code, out));
@@ -130,19 +130,14 @@ fn links_of(session: &z_owned_session_t) -> Vec<(ZResult, zext_link_facts_t)> {
 #[test]
 fn each_end_reads_which_side_opened_their_link_and_counts_it() {
     let _program = crate::programs::admit();
-    let at = CString::new(format!("tcp/127.0.0.1:{}", free_port())).unwrap();
+    let world = World::new();
+    let streams = Streams::new();
     // SAFETY: local configs, consumed by the opens.
-    let listener = unsafe { open(&[(Z_CONFIG_MODE_KEY, c"peer"), (Z_CONFIG_LISTEN_KEY, &at)]) }
-        .expect("the listener opens");
-    let mut client = None;
-    until("the client to open", || {
-        // SAFETY: a local config, consumed by the open.
-        client = unsafe { open(&[(Z_CONFIG_MODE_KEY, c"client"), (Z_CONFIG_CONNECT_KEY, &at)]) };
-        client.is_some()
-    });
-    let client = client.expect("opened");
+    let listener = unsafe { open(&world, &streams, c"peer", Z_CONFIG_LISTEN_KEY) };
+    // SAFETY: as above.
+    let mut client = unsafe { open(&world, &streams, c"client", Z_CONFIG_CONNECT_KEY) };
 
-    until("both ends to count their link synced", || {
+    world.until("both ends to count their link synced", || {
         let (listener_code, listener_counts) = counts(&listener);
         let (client_code, client_counts) = counts(&client);
         listener_code == Z_OK
@@ -173,7 +168,7 @@ fn each_end_reads_which_side_opened_their_link_and_counts_it() {
     assert_eq!(dialled[0].0, Z_OK);
     assert_eq!(dialled[0].1.role, ZEXT_LINK_ROLE_DIALLED);
     assert!(dialled[0].1.declarations_synced);
-    // Loopback writes every frame each end hands its link, and each end keeps the count.
+    // The streams carry every frame each end hands its link, and each end keeps the count.
     assert_eq!(
         accepted[0].1.lost_frames, 0,
         "the listener's link lost none"
@@ -181,17 +176,28 @@ fn each_end_reads_which_side_opened_their_link_and_counts_it() {
     assert_eq!(dialled[0].1.lost_frames, 0, "the client's link lost none");
     assert_eq!(counts(&listener).1.lost_frames, 0);
     assert_eq!(counts(&client).1.lost_frames, 0);
+    assert_eq!(
+        counts(&listener).1.links_lost,
+        0,
+        "CONTROL: no link went yet"
+    );
+    assert_eq!(
+        (
+            accepted[0].1.messages_lost_this_life,
+            dialled[0].1.messages_lost_this_life,
+            counts(&listener).1.messages_lost_this_life,
+            counts(&client).1.messages_lost_this_life,
+        ),
+        (0, 0, 0, 0),
+        "nor any message"
+    );
 
-    let mut client = client;
-    // SAFETY: the client's session, open and owned here.
-    unsafe { z_close(z_session_loan_mut(&mut client), std::ptr::null()) };
+    world.close_keeping(&mut client);
     assert_eq!(counts(&client).0, Z_ERR_SESSION_CLOSED);
-    until("the listener to count no link", || {
+    world.until("the listener to count no link", || {
         counts(&listener).1.accepted == 0
     });
-    // SAFETY: both sessions are owned here and let go of once.
-    unsafe {
-        drop_session(client);
-        drop_session(listener);
-    }
+    assert_eq!(counts(&listener).1.links_lost, 1, "the client's link went");
+    World::release(client);
+    world.close(listener);
 }

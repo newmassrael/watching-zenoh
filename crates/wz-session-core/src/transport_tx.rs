@@ -15,15 +15,21 @@
 //! walk borrows it with the state for each send ([`TxRoute`]).
 //!
 //! The conduits' own types are defined here with the state that holds them: the stage of each
-//! conduit ([`BatchTx`]), the windows over them, the frame numbers ([`FrameTxConduits`]), the
+//! conduit ([`BatchTx`]), the windows over them, each conduit's frame numbers ([`ConduitTxSn`]), the
 //! counts of where frames were written, and the values the walk hands between its steps.
 
 use crate::link::SessionRuntime;
 use crate::qos::Priority;
-// The keepalive reads and clears a link's `spoke` bit in one swap, which a core without
-// compare-and-swap (`thumbv6m`) does not have: there it is portable-atomic's, which the crate
-// depends on for every core with no 64-bit atomic, and so for that one. Chosen by the target, as
-// `session_tables` chooses its counter, so a core with compare-and-swap keeps core's.
+
+// A link's transport as a send place's wire, and the bytes one conduit's batches are written in.
+#[cfg(wz_data_send)]
+mod link_place;
+#[cfg(wz_data_send)]
+pub use link_place::{LinkLend, LinkWire};
+// The keepalive reads and clears a link's transmitted mark in one swap (`FlagCell::reset`), which
+// a core without compare-and-swap (`thumbv6m`) does not have: there it is portable-atomic's, which
+// the crate depends on for every core with no 64-bit atomic, and so for that one. Chosen by the
+// target, as `session_tables` chooses its counter, so a core with compare-and-swap keeps core's.
 #[cfg(all(feature = "transport-keepalive", target_has_atomic = "8"))]
 use core::sync::atomic::AtomicBool;
 #[cfg(all(feature = "transport-keepalive", not(target_has_atomic = "8")))]
@@ -33,12 +39,9 @@ use portable_atomic::AtomicBool;
 pub struct TransportTx<R: SessionRuntime> {
     /// One lock per conduit, and the windows over them. A sender holds its conduit's lock from the
     /// mint of a frame's sequence number to the frame's emit, so the order of the numbers is the
-    /// order on the wire, and a fragment chain stays whole on it.
+    /// order on the wire, and a fragment chain stays whole on it. Each conduit's next numbers are
+    /// its own, under that lock ([`BatchTx::sn`]).
     pub(crate) conduits: TxConduits<R>,
-    /// The next sequence number of each conduit and reliability channel. Raw and monotonic: the
-    /// wire value is masked to the negotiated ring where it is minted, so the counter's own wrap
-    /// is the ring's successor too. The first frame takes the initial number the Open announced.
-    pub(crate) frame_sn: FrameTxConduits<R::Word>,
     /// R311y9 — the transport's wire byte and message counters, on the atomics of their own: what
     /// it sends, counted where a frame is handed to its link, and what it receives, counted where
     /// `crate::drive::dispatch_datagram` reads a datagram. Read through
@@ -105,19 +108,7 @@ pub struct TransportTx<R: SessionRuntime> {
     #[cfg(all(
         feature = "transport-fragmentation",
         feature = "tx-fragment-credit",
-        any(
-            feature = "session-unicast",
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
+        any(feature = "session-unicast", wz_data_send)
     ))]
     fragment_credit: R::Mutex<usize>,
     /// The shape the transport's links' queues took when it was established
@@ -126,22 +117,7 @@ pub struct TransportTx<R: SessionRuntime> {
     /// transport's send limits are settled, when no data frame is sent. A lock of its own
     /// ([`crate::link::OwnLocked`]): the session settles it where the link is established, and a
     /// send of any thread reads it with only that send's locks held.
-    #[cfg(all(
-        feature = "alloc",
-        feature = "transport-fragmentation",
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token"
-        )
-    ))]
+    #[cfg(all(feature = "alloc", feature = "transport-fragmentation", wz_data_send))]
     lanes: R::OwnLock<Option<crate::link::TxQueueShape>>,
 }
 
@@ -154,8 +130,7 @@ impl<R: SessionRuntime> TransportTx<R> {
         #[cfg(feature = "transport-stats")] metrics: crate::stats_registry::TransportMetrics,
     ) -> Self {
         Self {
-            conduits: TxConduits::new(),
-            frame_sn: FrameTxConduits::new(initial_sn),
+            conduits: TxConduits::new(initial_sn),
             #[cfg(feature = "transport-stats")]
             stats: crate::stats::TransportStats::default(),
             #[cfg(feature = "transport-stats")]
@@ -168,37 +143,10 @@ impl<R: SessionRuntime> TransportTx<R> {
             #[cfg(all(
                 feature = "transport-fragmentation",
                 feature = "tx-fragment-credit",
-                any(
-                    feature = "session-unicast",
-                    feature = "codec-push",
-                    feature = "codec-request",
-                    feature = "codec-response",
-                    feature = "codec-response-final",
-                    feature = "declare-keyexpr",
-                    feature = "declare-subscriber",
-                    feature = "declare-queryable",
-                    feature = "declare-token",
-                    feature = "declare-interest",
-                    feature = "liveliness-token",
-                )
+                any(feature = "session-unicast", wz_data_send)
             ))]
             fragment_credit: R::new_mutex(usize::MAX),
-            #[cfg(all(
-                feature = "alloc",
-                feature = "transport-fragmentation",
-                any(
-                    feature = "codec-push",
-                    feature = "codec-request",
-                    feature = "codec-response",
-                    feature = "codec-response-final",
-                    feature = "declare-keyexpr",
-                    feature = "declare-subscriber",
-                    feature = "declare-queryable",
-                    feature = "declare-token",
-                    feature = "declare-interest",
-                    feature = "liveliness-token"
-                )
-            ))]
+            #[cfg(all(feature = "alloc", feature = "transport-fragmentation", wz_data_send))]
             lanes: R::own_lock(None),
         }
     }
@@ -209,8 +157,26 @@ impl<R: SessionRuntime> TransportTx<R> {
     /// history, which a reopen continues.
     #[cfg(all(feature = "session-reconnect", feature = "session-unicast"))]
     pub(crate) fn reset(&self, initial_sn: u64) {
-        self.conduits.reset();
-        self.frame_sn.reset(initial_sn);
+        self.conduits.reset(initial_sn);
+    }
+
+    /// Start every conduit and channel at `initial_sn`, each under its conduit's lock: the origin
+    /// the Open derived, or the one stated for a group's link.
+    pub(crate) fn start_at(&self, initial_sn: u64) {
+        self.conduits.start_at(initial_sn);
+    }
+
+    /// Mint the next number of `priority`'s conduit on `reliable`'s channel on the ring of
+    /// `mask`, under the conduit's lock: a unicast session's door to its numbers.
+    #[cfg(feature = "session-unicast")]
+    pub(crate) fn mint(
+        &self,
+        priority: Priority,
+        reliable: bool,
+        mask: crate::sn::Sn,
+    ) -> crate::sn::Sn {
+        self.conduits
+            .with_conduit(priority, |batch| batch.numbers_mut().mint(reliable, mask))
     }
 
     /// Declare how many more fragments this transport may send, or `usize::MAX` for no bound;
@@ -241,18 +207,7 @@ impl<R: SessionRuntime> TransportTx<R> {
     #[cfg(all(
         feature = "transport-fragmentation",
         feature = "tx-fragment-credit",
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
+        wz_data_send
     ))]
     pub(crate) fn take_fragment_credit(&self) -> bool {
         R::with_mutex_mut(&self.fragment_credit, |slot| {
@@ -273,18 +228,7 @@ impl<R: SessionRuntime> TransportTx<R> {
         feature = "session-unicast",
         feature = "alloc",
         feature = "transport-fragmentation",
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token"
-        )
+        wz_data_send
     ))]
     pub(crate) fn shape_lanes(&self, shape: crate::link::TxQueueShape) {
         R::with_own_lock(&self.lanes, |lanes| *lanes = Some(shape));
@@ -292,22 +236,7 @@ impl<R: SessionRuntime> TransportTx<R> {
 
     /// The bytes the queue a frame of `priority` goes to holds before it refuses one
     /// ([`crate::link::TxQueueShape::lane_bytes`]); no bound before the shape is recorded.
-    #[cfg(all(
-        feature = "alloc",
-        feature = "transport-fragmentation",
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token"
-        )
-    ))]
+    #[cfg(all(feature = "alloc", feature = "transport-fragmentation", wz_data_send))]
     pub(crate) fn lane_bytes(&self, priority: crate::qos::Priority) -> usize {
         R::with_own_lock(&self.lanes, |lanes| {
             lanes.map_or(usize::MAX, |shape| shape.lane_bytes(priority))
@@ -382,6 +311,10 @@ impl<R: SessionRuntime> TransportTx<R> {
     /// single seam every send of a session funnels through (the reliability-routed data send and
     /// the per-link keepalive and close), so every TX path stamps the link it actually used.
     ///
+    /// Whether the link wrote the frame, or `None` where a frame in `lent` could not begin yet
+    /// ([`crate::tx_lease::TxLease::offer`]), the slot still the lease's, or one handed over as
+    /// bytes to begin only now ([`Handover::Offered`]) could not: nothing of it read or counted.
+    ///
     /// R311y516 — the establishment codecs are ROLE-CONJOINED: both funnels into this seam are
     /// themselves role-gated, so an establishment codec with neither unicast role reaches it from
     /// nowhere.
@@ -397,17 +330,7 @@ impl<R: SessionRuntime> TransportTx<R> {
                 feature = "transport-keepalive",
             )
         ),
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-interest",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "liveliness-token",
-        feature = "transport-batching",
+        wz_data_send
     ))]
     // Out of line: every send path ends here, and a copy inlined into each of them cost more
     // than the call.
@@ -419,10 +342,8 @@ impl<R: SessionRuntime> TransportTx<R> {
         lent: Option<&mut crate::tx_lease::TxLease<'_, R::Driver>>,
         reliability: crate::reliability::Reliability,
         priority: crate::qos::Priority,
-        // The frame carries no sequence number and may overtake what the link has queued
-        // (`BoxedLinkDriver::send_urgent`); only the keepalive says so.
-        urgent: bool,
-    ) {
+        hand: Handover,
+    ) -> Option<bool> {
         // ARCHITECTURE section 9.1 — when the caller encoded the frame into a
         // slot THIS link lent (`lent`), the frame IS that slot's bytes, `bytes`
         // is empty, and the slot is handed to the link instead of a copy of it.
@@ -451,15 +372,13 @@ impl<R: SessionRuntime> TransportTx<R> {
             if !facts.carries_apart(reliability)
                 && (priority == crate::qos::Priority::Control || !facts.reports_wire_writes())
             {
-                link.spoke
-                    .store(true, core::sync::atomic::Ordering::Relaxed);
+                link.transmitted.mark();
             }
         }
         // Without `link-wire-reports` no driver has a queue or a carriage apart to report, so
         // every frame handed over is the line speaking.
         #[cfg(all(feature = "transport-keepalive", not(feature = "link-wire-reports")))]
-        link.spoke
-            .store(true, core::sync::atomic::Ordering::Relaxed);
+        link.transmitted.mark();
 
         // Each write handed over is charged on the side its outcome puts it
         // ([`Self::count_wire`]); without `transport-stats` nothing is charged.
@@ -533,7 +452,21 @@ impl<R: SessionRuntime> TransportTx<R> {
                 // dry pool into a dead session. (The lend-only profile raises
                 // this itself, before a write; a driver that can take a write
                 // only into a buffer of its own may report it here.)
-                crate::link::LinkDropCause::NoTxSlot => {}
+                //
+                // Either way the message never reached the wire for want of a
+                // slot, which a lend-only session counts as its refusal
+                // (`TxRefusalCounts::no_slot`): a frame handed over as bytes,
+                // such as the Close a datagram link copies into one of its slots,
+                // finds them out only in the link. The drop itself is charged
+                // above (`count_tx_wire`), so only the refusal is counted here.
+                crate::link::LinkDropCause::NoTxSlot => {
+                    #[cfg(feature = "tx-lend-only")]
+                    crate::runtime_cell::WordCell::fetch_add(
+                        &self.refused_no_slot,
+                        1,
+                        core::sync::atomic::Ordering::Relaxed,
+                    );
+                }
                 // NOT terminal either: a datagram the link has no room for at this moment is
                 // lost, as a datagram is, and the link takes the next one once it has room;
                 // closing the gate would turn one full buffer into a dead session.
@@ -567,7 +500,7 @@ impl<R: SessionRuntime> TransportTx<R> {
                 core::sync::atomic::Ordering::Relaxed,
             );
             let _ = self.refuse(crate::link::LinkDropCause::NoTxSlot);
-            return;
+            return Some(false);
         }
         #[cfg(all(feature = "transport-compression", not(feature = "tx-lend-only")))]
         if link.compresses_batches() {
@@ -581,39 +514,26 @@ impl<R: SessionRuntime> TransportTx<R> {
             }
             // transport-stats — count the ACTUAL wire bytes (post-compression).
             let outcome = match link.hold() {
-                Some(driver) if urgent => {
-                    crate::link::BoxedLinkDriver::send_urgent(&*driver, &wrapped, reliability)
-                }
-                Some(driver) => crate::link::BoxedLinkDriver::send_prioritized(
-                    &*driver,
-                    &wrapped,
-                    reliability,
-                    priority,
-                ),
+                Some(driver) => hand.to(&*driver, &wrapped, reliability, priority)?,
                 None => {
                     crate::link::LinkSendOutcome::Dropped(crate::link::LinkDropCause::WriterGone)
                 }
             };
             count_tx_wire(wrapped.len(), outcome);
             dispose(outcome);
-            return;
+            return Some(outcome == crate::link::LinkSendOutcome::Sent);
         }
         let wire_len = frame.len();
         let outcome = match lent {
-            // The slot the frame was encoded into goes to the link as it is.
+            // The slot the frame was encoded into goes to the link as it is: a send place's
+            // batch where the link can begin it now, any other frame to wait in the link.
+            #[cfg(wz_link_keeps)]
+            Some(slot) if hand == Handover::Offered => slot.offer(reliability, priority)?,
             Some(slot) => slot.hand_over(reliability, priority),
             // Resolved per send: a link retired under the half answers as one whose writer is
             // gone, which the disposal below takes as it takes a driver's own.
             None => match link.hold() {
-                Some(driver) if urgent => {
-                    crate::link::BoxedLinkDriver::send_urgent(&*driver, bytes, reliability)
-                }
-                Some(driver) => crate::link::BoxedLinkDriver::send_prioritized(
-                    &*driver,
-                    bytes,
-                    reliability,
-                    priority,
-                ),
+                Some(driver) => hand.to(&*driver, bytes, reliability, priority)?,
                 None => {
                     crate::link::LinkSendOutcome::Dropped(crate::link::LinkDropCause::WriterGone)
                 }
@@ -621,6 +541,7 @@ impl<R: SessionRuntime> TransportTx<R> {
         };
         count_tx_wire(wire_len, outcome);
         dispose(outcome);
+        Some(outcome == crate::link::LinkSendOutcome::Sent)
     }
 
     /// Fixed-memory step S4 — the answer of a lend-only send the link took no slot for: the
@@ -633,30 +554,21 @@ impl<R: SessionRuntime> TransportTx<R> {
     #[cfg(all(
         feature = "tx-lend-only",
         any(
-            // The session's own sends, and the compression arm of `emit_on_link`, which is
-            // compiled where that seam is (its union, which `transport-keepalive` joins).
+            // The handshake's lent sends (`SessionLinkActions::send_control_lent`).
             all(
                 feature = "session-unicast",
-                any(
-                    all(
-                        any(feature = "codec-init-body", feature = "codec-open-body"),
-                        any(feature = "session-unicast-open", feature = "session-unicast-accept")
-                    ),
-                    feature = "codec-close",
-                    all(feature = "transport-compression", feature = "transport-keepalive"),
-                )
+                any(feature = "codec-init-body", feature = "codec-open-body"),
+                any(feature = "session-unicast-open", feature = "session-unicast-accept")
             ),
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-            feature = "transport-batching",
+            // The compression arm of `emit_on_link`, compiled where that seam is. A Close is
+            // handed to its link as bytes and refuses nothing of its own (`tx_last`).
+            all(
+                feature = "session-unicast",
+                feature = "transport-compression",
+                any(feature = "codec-close", feature = "transport-keepalive")
+            ),
+            // The data sends, through a link's send place (`LinkLend`).
+            wz_data_send
         )
     ))]
     // Out of line, as the emit is: every lend-only refusal reaches it.
@@ -734,13 +646,17 @@ pub struct LinkTx<R: SessionRuntime> {
     /// ([`crate::link::BoxedLinkDriver::tx_writer_only`]): the ask outlives the link it was made
     /// of, and is made again of each link placed after it.
     writer_only: R::Flag,
-    /// Whether the line spoke in the keepalive tick that runs: set by every frame this link
+    /// Whether the line spoke in the keepalive tick that runs: marked by every frame this link
     /// hands its driver as the line's speech (`TransportTx::emit_on_link`) and read and
-    /// cleared where the tick ends, which sends a KeepAlive only when it is clear. A bit and not a
-    /// stamp: zenoh-pico's `_transmitted` flag (`src/transport/common/tx.c`), so the send path
-    /// writes one word and reads no clock.
+    /// cleared where the tick ends, which sends a KeepAlive only when it is clear: the one column
+    /// and rule a group's transmit state keeps too ([`crate::transmitted`]).
     #[cfg(feature = "transport-keepalive")]
-    pub spoke: AtomicBool,
+    pub transmitted: crate::transmitted::Transmitted<AtomicBool>,
+    /// Whether a KeepAlive is owed: its tick ended while the link had no room for it, and it is
+    /// sent at the link's next turn unless the line spoke first
+    /// (`SessionLinkActions::send_owed_keep_alive`).
+    #[cfg(feature = "transport-keepalive")]
+    pub keep_alive_owed: R::Flag,
     /// Whether this link's batches leave compressed and are read so: settled where the link is
     /// established, from the capability its session negotiated, and withdrawn by a reopen
     /// (`SessionLinkActions::compresses_batches`). The link's and not
@@ -770,13 +686,18 @@ pub struct LinkTx<R: SessionRuntime> {
     /// second link of a session declares counters of its own, and what one link is owed is
     /// neither forgotten nor confused by the other's establishment. Replaced by every Open
     /// message the link sends, which drops the previous lease and returns its counters.
+    ///
+    /// A lock of its own ([`crate::link::OwnLocked`]): the handshake sets it from the read's
+    /// step, and a send of a buffer reads it from whichever of the link's holders sends, the face's
+    /// send place or the session's lock, which share no lock where several threads drive the
+    /// faces.
     #[cfg(feature = "session-extshm")]
-    pub shm_tx: R::Mutex<Option<alloc::sync::Arc<dyn crate::extshm::ShmTxHandoff>>>,
+    pub(crate) shm_tx: R::OwnLock<ShmTxSlot>,
     /// ARCHITECTURE section 9.1 -- the slots THIS link lent for batch frames
     /// still open, one record per TX conduit (the conduit's index). A batching
     /// window opens a conduit's frame in a slot of the link that conduit routes
     /// to; the frame itself, with where the slot's memory is, is the conduit's
-    /// (`BatchStage::lent`), so the calls that fill it take no lock of the link's
+    /// (its send place's [`LinkLend`]), so the calls that fill it take no lock of the link's
     /// and ask its driver nothing, and the record here says which link lent it.
     /// Written when the frame opens and cleared before its slot is sent or given
     /// back, so a record that names the slot is what says it is still lent.
@@ -786,13 +707,35 @@ pub struct LinkTx<R: SessionRuntime> {
     /// came from cannot be mistaken for another link's, whatever the link set of
     /// an aggregated session does meanwhile; and when the link itself goes, its
     /// drop gives back whatever it still holds, so no path leaks a slot.
-    #[cfg(all(feature = "transport-batching", feature = "transport-tx-lend"))]
+    #[cfg(feature = "transport-tx-lend")]
     pub(crate) batch_slots: [LentRecord<R::Word>; TX_CONDUITS],
     /// The frames the session handed this link that it did not write ([`Self::lost_frames`]),
     /// counted where the emit learns it (`TransportTx::emit_on_link`). The half's and not the
     /// transport's: an aggregate's links lose apart, and a program asks of one link.
     #[cfg(feature = "link-loss-count")]
     lost: R::Word,
+    /// The network messages the session accepted for this link that did not reach the wire in
+    /// the link's current life ([`Self::messages_lost_this_life`]).
+    #[cfg(feature = "link-loss-count")]
+    lost_messages: R::Word,
+}
+
+/// What a link keeps as a sender of shared memory ([`LinkTx::shm_handoff`]).
+#[cfg(feature = "session-extshm")]
+pub type ShmTxSlot = Option<alloc::sync::Arc<dyn crate::extshm::ShmTxHandoff>>;
+
+#[cfg(feature = "session-extshm")]
+impl<R: SessionRuntime> LinkTx<R> {
+    /// The handoff this link keeps as a sender, `None` where its Open message declared none.
+    pub fn shm_handoff(&self) -> ShmTxSlot {
+        R::with_own_lock(&self.shm_tx, |slot| slot.clone())
+    }
+
+    /// Keep `tx` as this link's handoff, and hand back the one it kept, which the caller drops
+    /// with no lock held: a handoff that drops gives its counters back.
+    pub(crate) fn replace_shm_handoff(&self, tx: ShmTxSlot) -> ShmTxSlot {
+        R::with_own_lock(&self.shm_tx, |slot| core::mem::replace(slot, tx))
+    }
 }
 
 impl<R: SessionRuntime> LinkTx<R> {
@@ -826,7 +769,9 @@ impl<R: SessionRuntime> LinkTx<R> {
             transport_available: crate::send_gate::SendGate::new(false),
             writer_only: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
             #[cfg(feature = "transport-keepalive")]
-            spoke: AtomicBool::new(false),
+            transmitted: crate::transmitted::Transmitted::default(),
+            #[cfg(feature = "transport-keepalive")]
+            keep_alive_owed: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
             #[cfg(feature = "transport-compression")]
             compresses: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
             #[cfg(feature = "transport-stats")]
@@ -834,11 +779,13 @@ impl<R: SessionRuntime> LinkTx<R> {
                 crate::stats_registry::LinkSlot::word_of(stats_slot),
             ),
             #[cfg(feature = "session-extshm")]
-            shm_tx: R::new_mutex(None),
-            #[cfg(all(feature = "transport-batching", feature = "transport-tx-lend"))]
+            shm_tx: R::own_lock(None),
+            #[cfg(feature = "transport-tx-lend")]
             batch_slots: core::array::from_fn(|_| LentRecord::new()),
             #[cfg(feature = "link-loss-count")]
             lost: <R::Word as crate::runtime_cell::WordCell>::new(0),
+            #[cfg(feature = "link-loss-count")]
+            lost_messages: <R::Word as crate::runtime_cell::WordCell>::new(0),
         }
     }
 
@@ -850,6 +797,40 @@ impl<R: SessionRuntime> LinkTx<R> {
     #[cfg(feature = "link-loss-count")]
     pub fn lost_frames(&self) -> u64 {
         crate::runtime_cell::WordCell::load(&self.lost, core::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The network messages the session accepted for this link that did not reach the wire in
+    /// the link's current life: every message of a batch its send place gave up (a frame the
+    /// link did not write among them), the one message of a chain of fragments once any of them
+    /// was lost, and a message dropped for want of room before it entered a frame. Unlike
+    /// [`Self::lost_frames`] it starts again at zero where a reconnect places the next link in
+    /// this half's place (`Self::begin_life`).
+    #[cfg(feature = "link-loss-count")]
+    pub fn messages_lost_this_life(&self) -> u64 {
+        crate::runtime_cell::WordCell::load(
+            &self.lost_messages,
+            core::sync::atomic::Ordering::Relaxed,
+        )
+    }
+
+    /// Count `messages` more lost in this link's life ([`Self::messages_lost_this_life`]).
+    #[cfg(feature = "link-loss-count")]
+    pub(crate) fn count_lost_messages(&self, messages: u64) {
+        crate::runtime_cell::WordCell::fetch_add(
+            &self.lost_messages,
+            messages,
+            core::sync::atomic::Ordering::Relaxed,
+        );
+    }
+
+    /// A new life of the link in this half's place: its lost messages start again at zero.
+    #[cfg(feature = "link-loss-count")]
+    pub(crate) fn begin_life(&self) {
+        crate::runtime_cell::WordCell::store(
+            &self.lost_messages,
+            0,
+            core::sync::atomic::Ordering::Relaxed,
+        );
     }
 
     /// The link this half sends by, resolved under its place's hold, which the answer keeps until
@@ -984,17 +965,8 @@ impl<R: SessionRuntime> LinkTx<R> {
         feature = "transport-compression",
         any(
             feature = "session-unicast",
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-            feature = "transport-batching",
+            wz_data_send,
+            feature = "transport-batching"
         )
     ))]
     #[inline]
@@ -1019,7 +991,7 @@ impl<R: SessionRuntime> LinkTx<R> {
 /// it still holds. A session that is dropped with a batching window open, or a
 /// link dropped by its last holder, would otherwise keep those slots out of the
 /// driver's pool for good: a held slot has no driver of its own to return to.
-#[cfg(all(feature = "transport-batching", feature = "transport-tx-lend"))]
+#[cfg(feature = "transport-tx-lend")]
 impl<R: SessionRuntime> Drop for LinkTx<R> {
     fn drop(&mut self) {
         for record in &self.batch_slots {
@@ -1041,67 +1013,48 @@ impl<R: SessionRuntime> Drop for LinkTx<R> {
 /// appends, the flush, the abort of a reopen and the move off a leaving link all hold it), or by
 /// the link's drop, which has the link alone. The lock orders them, so they are `Relaxed`: no
 /// record is read by a thread that did not take that lock after the last write to it.
-#[cfg(all(feature = "transport-batching", feature = "transport-tx-lend"))]
+#[cfg(feature = "transport-tx-lend")]
 pub(crate) struct LentRecord<W: crate::runtime_cell::WordCell> {
     slot: W,
 }
 
-#[cfg(all(feature = "transport-batching", feature = "transport-tx-lend"))]
+#[cfg(feature = "transport-tx-lend")]
 impl<W: crate::runtime_cell::WordCell> LentRecord<W> {
     fn new() -> Self {
         Self { slot: W::new(0) }
     }
 
-    /// The word that names `slot` as held.
+    /// The word that names `slot` as held: read where a slot is recorded (`Self::hold`) or
+    /// compared (`Self::holds`).
+    #[cfg(wz_data_send)]
     fn word_of(slot: crate::link::TxSlot) -> u64 {
         u64::from(slot.0) + 1
     }
 
     /// Record `slot` as held for the conduit: the open of a batch frame in a lent slot, which
     /// exists where a data send does.
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    ))]
+    #[cfg(wz_data_send)]
     fn hold(&self, slot: crate::link::TxSlot) {
         self.slot
             .store(Self::word_of(slot), core::sync::atomic::Ordering::Relaxed);
     }
 
     /// Whether the link holds a slot for the conduit. Read by the send of a link's open batches
-    /// alone, which exists where a data send does.
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    ))]
+    /// alone, which exists where a data send opens windows.
+    #[cfg(all(feature = "transport-batching", wz_data_send))]
     pub(crate) fn is_held(&self) -> bool {
         self.slot.load(core::sync::atomic::Ordering::Relaxed) != 0
     }
 
     /// Whether the link holds exactly `slot` for the conduit.
+    #[cfg(all(feature = "transport-tx-lend", wz_data_send))]
     pub(crate) fn holds(&self, slot: crate::link::TxSlot) -> bool {
         self.slot.load(core::sync::atomic::Ordering::Relaxed) == Self::word_of(slot)
     }
 
     /// Clear the record, with the slot it held.
     pub(crate) fn take(&self) -> Option<crate::link::TxSlot> {
-        // The word is a `u32` name plus one (`Self::word_of`), so the name fits.
+        // The word is a `u32` name plus one, so the name fits.
         let held = self
             .slot
             .load(core::sync::atomic::Ordering::Relaxed)
@@ -1142,28 +1095,23 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     ///
     /// R311y205 (slice-1 MF-E) — gated on the EXACT codec union of its sole caller
     /// [`Self::send_wire`]: codec-close + transport-keepalive are EXCLUDED (those
-    /// TX paths route through `send_wire_this_link`, not `send_wire`, so a build
+    /// TX paths route through `send_unframed`, not `send_wire`, so a build
     /// with ONLY codec-close / transport-keepalive has no `select_link` caller and
     /// must not carry the dead seam — the same cfg-skew class run-ci caught for
     /// `send_wire`). It names `Reliability` (codec-union-gated import), so a
-    /// `transport-multilink`-only build with no data-send codec omits it too.
+    /// `transport-multilink`-only build with no data-send codec omits it too. An
+    /// establishment codec reaches it through `send_wire` alone, so only where
+    /// `send_wire` takes one: with a role that sends it and the byte door.
     #[cfg(all(
         feature = "transport-multilink",
         feature = "session-unicast",
         any(
-            feature = "codec-init-body",
-            feature = "codec-open-body",
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-interest",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "liveliness-token",
-            feature = "transport-batching",
+            all(
+                not(feature = "tx-lend-only"),
+                any(feature = "codec-init-body", feature = "codec-open-body"),
+                any(feature = "session-unicast-open", feature = "session-unicast-accept")
+            ),
+            wz_data_send
         )
     ))]
     fn select_link(
@@ -1244,19 +1192,22 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// the slot guard drops before the blocking send so the
     /// non-reentrant MCU mutex never spans link IO.
     ///
+    /// Handed over as `hand` says: whether the link wrote the frame, or `None` where one
+    /// offered ([`Handover::Offered`]) was not begun ([`TransportTx::emit_on_link`]).
+    ///
     /// cfg = the union of the routed emit bodies (the `Reliability`
     /// import union above): the handshake / close encoders, the
-    /// frame_encode consumer-plane union, the batch flush, and the
-    /// keepalive emitter. A build with no active wire-emit body must
+    /// frame_encode consumer-plane union, whose send places flush their
+    /// batches through it. A build with no active wire-emit body must
     /// not carry the dead seam (CI denies warnings on the minimal MCU
     /// lanes).
     // R311y205 — codec-close / transport-keepalive are NOT in this union: the
     // close + keepalive + link-close TX paths route through
-    // [`Self::send_wire_this_link`] (per-link control, not reliability-routed),
+    // [`Self::send_unframed`] (per-link control, not reliability-routed),
     // so a build that enables ONLY codec-close / transport-keepalive (e.g. a
     // bare `transport-multicast` MCU lane) has no `send_wire` caller and must
     // not compile the dead seam. `emit_on_link` keeps the full union (both
-    // send_wire and send_wire_this_link funnel through it).
+    // send_wire and send_unframed funnel through it).
     //
     // R311y516 — the establishment codecs are ROLE-CONJOINED here for the same
     // reason one level over: `codec-init-body` / `codec-open-body` describe a
@@ -1271,7 +1222,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     // Fixed-memory step S4 — `not(tx-lend-only)`: the lend-only profile has no
     // byte door for a frame built elsewhere. Every message it sends is written
     // into a slot the link lends and leaves through `emit_on_link` directly (the
-    // keep-alive, a one-byte constant, through `send_wire_this_link`).
+    // keep-alive, a one-byte constant, through `send_unframed`).
     #[cfg(all(
         not(feature = "tx-lend-only"),
         any(
@@ -1280,17 +1231,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 any(feature = "codec-init-body", feature = "codec-open-body"),
                 any(feature = "session-unicast-open", feature = "session-unicast-accept")
             ),
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-interest",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "liveliness-token",
-            feature = "transport-batching",
+            wz_data_send
         )
     ))]
     pub(crate) fn send_wire(
@@ -1298,14 +1239,15 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         bytes: &[u8],
         reliability: crate::reliability::Reliability,
         priority: crate::qos::Priority,
-    ) {
+        hand: Handover,
+    ) -> Option<bool> {
         // R311y205 (transport-multilink IMPL-2b-iii) — reliability-routed data
         // send: an AGGREGATING session (`select_link` -> Some) emits on the
         // reliability-pref link (else first alive = failover) from the shared
         // link set — the wz mirror of zenoh's per-channel `select`; a SINGLE-link
         // session (empty set -> None) and every NON-feature build emit on this
         // route's own link, byte-identical to today. Keepalive / close
-        // are per-link and bypass routing ([`Self::send_wire_this_link`]).
+        // are per-link and bypass routing ([`Self::send_unframed`]).
         //
         // R311y217 — `priority` is the SECOND routing key: `select_link` pins each
         // `(priority, reliability)` conduit to one link. Callers MUST pass the
@@ -1319,65 +1261,46 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         // queue by (`BoxedLinkDriver::send_prioritized`).
         #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
         if let Some(target) = self.select_link(reliability, priority) {
-            self.tx
-                .emit_on_link(&target.tx, bytes, None, reliability, priority, false);
-            return;
+            return self
+                .tx
+                .emit_on_link(&target.tx, bytes, None, reliability, priority, hand);
         }
         self.tx
-            .emit_on_link(self.own, bytes, None, reliability, priority, false);
+            .emit_on_link(self.own, bytes, None, reliability, priority, hand)
     }
 
-    /// R311y205 (transport-multilink IMPL-2b-iii) — emit on THIS binding's own
-    /// link, bypassing reliability routing. Keepalive and CLOSE are per-link
-    /// control (zenoh keepalives each link on its own timer; a link-only close
-    /// targets that link), so they must reach the physical link the drive loop
-    /// monitors — NOT the reliability-selected data link. At N=1 identical to
-    /// [`Self::send_wire`].
-    ///
-    /// R2919 — `priority` is the lane the link's writer queues the frame on,
-    /// and the two callers differ on purpose, as zenoh's do: a keepalive goes
-    /// at `crate::qos::Priority::Control` (zenoh's tx task writes it directly, ahead of any
-    /// queued batch — `io/zenoh-transport/src/unicast/universal/link.rs`
-    /// @ `let n = link.send(&message, Some(Priority::Control)).await?;`), and a
-    /// close at `Priority::Background`, BEHIND everything already queued, so
-    /// the data a caller sent before closing leaves before the close does
-    /// (`io/zenoh-transport/src/unicast/universal/transport.rs`
-    /// @ `p.push_transport_message(msg, Priority::Background);`).
-    // Fixed-memory step S4 — under `tx-lend-only` a close leaves through
-    // `send_control_lent`, so this byte door is the close's alone; the keep-alive
-    // leaves through `send_wire_urgent_this_link`.
-    // `send_link_close` (multilink) reaches it whichever the profile.
+    /// Send `bytes`, a transport message of this link that no frame carries, on this binding's
+    /// own link: a link's own message goes through the link's door, data through the conduits'
+    /// send places. A KeepAlive and a Close speak for their link (zenoh keepalives each link on its
+    /// own timer; a link-only close targets that link), so neither takes the link a conduit
+    /// routes to, and neither takes a conduit's lock: a sender may hold one while it waits for
+    /// room, and the KeepAlive is what the peer's lease judges. A caller that drains the open
+    /// batches first drains them through their places (`TxRoute::drain_conduits`). Whether the
+    /// link took it.
     #[cfg(all(
         feature = "session-unicast",
-        feature = "codec-close",
-        any(not(feature = "tx-lend-only"), feature = "transport-multilink"),
+        any(feature = "transport-keepalive", feature = "codec-close")
     ))]
-    pub(crate) fn send_wire_this_link(
-        &self,
-        bytes: &[u8],
-        reliability: crate::reliability::Reliability,
-        priority: crate::qos::Priority,
-    ) {
+    pub(crate) fn send_unframed(&self, bytes: &[u8], message: Unframed) -> bool {
+        let (reliability, priority, hand) = match message {
+            #[cfg(feature = "transport-keepalive")]
+            Unframed::KeepAlive(class) => (class, crate::qos::Priority::Control, Handover::Urgent),
+            #[cfg(feature = "codec-close")]
+            Unframed::Close => (
+                crate::reliability::Reliability::Reliable,
+                crate::qos::Priority::Background,
+                Handover::Last,
+            ),
+            #[cfg(all(feature = "codec-close", feature = "transport-keepalive"))]
+            Unframed::CloseAtOnce => (
+                crate::reliability::Reliability::Reliable,
+                crate::qos::Priority::Control,
+                Handover::LastAtOnce,
+            ),
+        };
         self.tx
-            .emit_on_link(self.own, bytes, None, reliability, priority, false);
-    }
-
-    /// `Self::send_wire_this_link` for a message that may overtake what the link has queued
-    /// ([`BoxedLinkDriver::send_urgent`](crate::link::BoxedLinkDriver::send_urgent)): the keepalive, which carries no sequence number.
-    #[cfg(all(feature = "transport-keepalive", feature = "session-unicast"))]
-    pub(crate) fn send_wire_urgent_this_link(
-        &self,
-        bytes: &[u8],
-        reliability: crate::reliability::Reliability,
-    ) {
-        self.tx.emit_on_link(
-            self.own,
-            bytes,
-            None,
-            reliability,
-            crate::qos::Priority::Control,
-            true,
-        );
+            .emit_on_link(self.own, bytes, None, reliability, priority, hand)
+            == Some(true)
     }
 
     /// R2923 — run `f` on the link a `(reliability, priority)` conduit's frames
@@ -1386,18 +1309,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// the link the frame will actually take. An aggregating session picks it
     /// from its link set; a single-link session and every non-multilink build
     /// has only its own link.
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    ))]
+    #[cfg(wz_data_send)]
     pub(crate) fn with_conduit_link<O>(
         &self,
         reliability: crate::reliability::Reliability,
@@ -1415,8 +1327,8 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
 
     /// Whether [`Self::send_wire`] would put a `(reliability, priority)` frame
     /// on `link`: the same routing, asked as a question.
-    #[cfg(all(feature = "transport-batching", feature = "transport-tx-lend"))]
-    pub(crate) fn conduit_routes_to(
+    #[cfg(all(feature = "transport-tx-lend", wz_data_send))]
+    fn conduit_routes_to(
         &self,
         link: &LinkTx<R>,
         reliability: crate::reliability::Reliability,
@@ -1440,8 +1352,8 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// binding's own link first, which is one read of its record, then (an
     /// aggregated session) every link of the set, the binding that opened the
     /// frame being free to be another one.
-    #[cfg(all(feature = "transport-batching", feature = "transport-tx-lend"))]
-    pub(crate) fn with_batch_holder<O>(
+    #[cfg(all(feature = "transport-tx-lend", wz_data_send))]
+    fn with_batch_holder<O>(
         &self,
         idx: usize,
         slot: crate::link::TxSlot,
@@ -1475,94 +1387,12 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         f(None)
     }
 
-    /// ARCHITECTURE section 9.1 -- close the frame open in a lent slot: send the
-    /// slot as the frame, on its own conduit (the frame's R flag and the
-    /// conduit's band). The flush paths' half of the append that keeps it open.
-    #[cfg(all(feature = "transport-batching", feature = "transport-tx-lend"))]
-    fn close_lent_batch(&self, batch: &mut BatchTx, idx: usize, priority: crate::qos::Priority) {
-        batch.stage.count = 0;
-        let Some(open) = batch.stage.lent.take() else {
-            return;
-        };
-        let lend = &mut batch.lend;
-        self.with_batch_holder(idx, open.slot(), |found| {
-            let Some(link) = found else {
-                // The link that lent the slot has gone and gave it back as it went.
-                lend.lost = lend.lost.wrapping_add(1);
-                return;
-            };
-            let _ = link.batch_slots.get(idx).and_then(LentRecord::take);
-            let Some(driver) = link.hold() else {
-                // The link was retired with its slots, the frame in this one among them.
-                lend.lost = lend.lost.wrapping_add(1);
-                return;
-            };
-            // SAFETY: `link` recorded the slot for this conduit until the line above, and every
-            // send or abort of a conduit's lent slot clears the record first, under the
-            // conduit's lock, which the caller holds (`batch`).
-            let mut slot = unsafe { crate::tx_lease::TxLease::pick_up(&*driver, open) };
-            let channel = crate::frame_encode::frame_wire_reliability(slot.as_slice());
-            self.send_lent_batch(link, &mut slot, channel, priority, lend);
-        });
-    }
-
-    /// ARCHITECTURE section 9.1 -- send a closed batch frame that lives in a
-    /// slot `link` lent. When the conduit still routes to that link the slot is
-    /// handed over as it is (`TransportTx::emit_on_link`, the one emit seam): the flush
-    /// copies nothing. When it does not (an aggregated session moved the conduit
-    /// to another link meanwhile), the frame is copied out, the slot goes back
-    /// to its lender, and the bytes take the route the heap stage's frame would
-    /// take (`TxRoute::send_wire`), counted `moved_to_heap`.
-    ///
-    /// The lease is borrowed and settled here, handed over or given back, so its drop where the
-    /// caller picked it up finds nothing to give back. Taken by value it would be copied whole into
-    /// a second lease on the send of every message that does not join the open frame.
-    #[cfg(all(feature = "transport-batching", feature = "transport-tx-lend"))]
-    pub(crate) fn send_lent_batch(
-        &self,
-        link: &LinkTx<R>,
-        slot: &mut crate::tx_lease::TxLease<'_, R::Driver>,
-        channel: crate::reliability::Reliability,
-        priority: crate::qos::Priority,
-        lend: &mut BatchLendCounts,
-    ) {
-        if self.conduit_routes_to(link, channel, priority) {
-            self.tx
-                .emit_on_link(link, &[], Some(slot), channel, priority, false);
-            return;
-        }
-        // Fixed-memory step S4 — the conduit now routes to another link, which
-        // can send only a slot IT lent, and the heap copy that stood in for one is
-        // not available under `tx-lend-only`: the frame is given up, counted as
-        // lost and as a refusal. (Only an aggregating session gets here, and
-        // `transport-multilink` is outside what the lend-only profile covers.)
-        #[cfg(feature = "tx-lend-only")]
-        {
-            slot.give_back();
-            lend.lost = lend.lost.wrapping_add(1);
-            #[cfg(feature = "link-loss-count")]
-            crate::runtime_cell::WordCell::fetch_add(
-                &link.lost,
-                1,
-                core::sync::atomic::Ordering::Relaxed,
-            );
-            let _ = self.tx.refuse(crate::link::LinkDropCause::NoTxSlot);
-            let _ = (channel, priority);
-        }
-        #[cfg(not(feature = "tx-lend-only"))]
-        {
-            let bytes = slot.as_slice().to_vec();
-            slot.give_back();
-            lend.moved_to_heap = lend.moved_to_heap.wrapping_add(1);
-            self.send_wire(&bytes, channel, priority);
-        }
-    }
-
     /// Send the frame open in one conduit, under that conduit's lock (`batch`): the body of
     /// the walks of `SessionLinkActions::flush_open_batch` and
     /// `SessionLinkActions::try_flush_open_batch`, and of a send that finds a frame open it does
-    /// not join. Out of line: that send is every message's, and the frame is open there only
-    /// while replies are held or a window is drained.
+    /// not join. A frame in a slot its link lent leaves as that slot, with nothing copied
+    /// ([`LinkLend`]). Out of line: that send is every message's, and the frame is open there
+    /// only while replies are held or a window is drained.
     #[cfg(feature = "transport-batching")]
     #[inline(never)]
     pub(crate) fn flush_conduit(&self, priority: crate::qos::Priority, batch: &mut BatchTx) {
@@ -1574,34 +1404,16 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         {
             self.tx.conduits.control_taken();
         }
-        // ARCHITECTURE section 9.1 -- a frame open in a lent slot leaves
-        // as that slot, with nothing copied.
-        //
-        // Fixed-memory step S4 — under `tx-lend-only` no frame is staged
-        // on the heap, so a conduit with no lent frame open has nothing
-        // to drain, and this is all the drain there is.
-        #[cfg(feature = "tx-lend-only")]
-        if batch.stage.lent.is_some() {
-            self.close_lent_batch(batch, TxConduits::<R>::conduit_index(priority), priority);
-        }
-        #[cfg(all(feature = "transport-tx-lend", not(feature = "tx-lend-only")))]
-        if batch.stage.lent.is_some() {
-            self.close_lent_batch(batch, TxConduits::<R>::conduit_index(priority), priority);
-            return;
-        }
-        #[cfg(not(feature = "tx-lend-only"))]
+        #[cfg(not(feature = "transport-qos"))]
+        let _ = priority;
+        // A build that sends no network message opens no frame.
+        #[cfg(wz_data_send)]
         {
-            let stage = &mut batch.stage;
-            if stage.buf.is_empty() {
-                return;
-            }
-            stage.count = 0;
-            let frame = core::mem::take(&mut stage.buf);
-            let channel = crate::frame_encode::frame_wire_reliability(&frame);
-            // Route each frame by its OWN conduit (y217 #3) — this drain path
-            // carries no caller priority, so the band comes from the walk.
-            self.send_wire(&frame, channel, priority);
+            batch.count = 0;
+            batch.place.flush(&LinkWire::new(self));
         }
+        #[cfg(not(wz_data_send))]
+        let _ = batch;
     }
 
     /// Send the frames open in the conduits whose index `takes` answers `true` for, in
@@ -1630,6 +1442,36 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         every_conduit
     }
 
+    /// Offer again, in ascending band, each conduit's batch its link had no room to begin
+    /// ([`crate::send_place::SendPlace::offer_held`]), under that conduit's lock taken only if
+    /// free: the step of the drive once its link may have written what stood in the way. A
+    /// conduit a sender holds is that sender's: its push offers the kept batch before anything of
+    /// its own. Walks only where a link answered that it had no room since the last walk.
+    #[cfg(wz_link_keeps)]
+    #[inline(never)]
+    pub(crate) fn offer_kept(&self) {
+        if !self.tx.conduits.take_kept() {
+            return;
+        }
+        let mut kept = false;
+        for idx in 0..TX_CONDUITS {
+            let priority = TxConduits::<R>::conduit_priority(idx);
+            kept |= self
+                .tx
+                .conduits
+                .try_with_conduit(priority, |batch| {
+                    batch.place.offer_held(&LinkWire::new(self))
+                })
+                .unwrap_or(true);
+        }
+        if kept {
+            self.tx.conduits.keeps_batch();
+        } else if let Some(driver) = self.own.hold() {
+            // What the link holds back to write last may go now.
+            crate::link::BoxedLinkDriver::tx_kept_none(&*driver);
+        }
+    }
+
     /// Send the batches open in slots `link` lent, each as its conduit's flush sends it
     /// ([`Self::flush_conduit`]), under that conduit's lock taken only if free: the caller holds
     /// its own conduit's, and a conduit a sender holds is that sender's to send. Whether any
@@ -1637,18 +1479,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     #[cfg(all(
         feature = "transport-batching",
         feature = "transport-tx-lend",
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
+        wz_data_send
     ))]
     fn send_open_lent_batches(&self, link: &LinkTx<R>) -> bool {
         let mut taken = false;
@@ -1676,27 +1507,13 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     #[cfg(all(
         feature = "transport-tx-lend",
         any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
+            wz_data_send,
             all(
                 feature = "tx-lend-only",
                 feature = "session-unicast",
-                any(
-                    all(
-                        any(feature = "codec-init-body", feature = "codec-open-body"),
-                        any(feature = "session-unicast-open", feature = "session-unicast-accept")
-                    ),
-                    feature = "codec-close",
-                )
-            ),
+                any(feature = "codec-init-body", feature = "codec-open-body"),
+                any(feature = "session-unicast-open", feature = "session-unicast-accept")
+            )
         )
     ))]
     pub(crate) fn lease_on<'l>(
@@ -1711,45 +1528,16 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         }
         // With one conduit the only batch a link can hold open is the caller's, whose lock it
         // holds: there is nothing else to send. A build that sends no data opens no batch.
-        #[cfg(all(
-            feature = "transport-batching",
-            any(
-                feature = "codec-push",
-                feature = "codec-request",
-                feature = "codec-response",
-                feature = "codec-response-final",
-                feature = "declare-keyexpr",
-                feature = "declare-subscriber",
-                feature = "declare-queryable",
-                feature = "declare-token",
-                feature = "declare-interest",
-                feature = "liveliness-token",
-            )
-        ))]
+        #[cfg(all(feature = "transport-batching", wz_data_send))]
         if TX_CONDUITS > 1 && self.send_open_lent_batches(link) {
             return crate::tx_lease::TxLease::acquire(driver, want, priority);
         }
-        #[cfg(not(all(
-            feature = "transport-batching",
-            any(
-                feature = "codec-push",
-                feature = "codec-request",
-                feature = "codec-response",
-                feature = "codec-response-final",
-                feature = "declare-keyexpr",
-                feature = "declare-subscriber",
-                feature = "declare-queryable",
-                feature = "declare-token",
-                feature = "declare-interest",
-                feature = "liveliness-token",
-            )
-        )))]
+        #[cfg(not(all(feature = "transport-batching", wz_data_send)))]
         let _ = link;
         None
     }
 
-    /// The lend of one transport message written whole into a slot `link` lends, a frame the
-    /// batch window never keeps open (a lean frame) or a handshake or close message:
+    /// The lend of one handshake message written whole into a slot `link` lends:
     /// the slot asked for ([`Self::lease_on`]), `write` putting the message into it, and the
     /// slot sent through `TransportTx::emit_on_link`. A link that lent no slot is `Lend::NoSlot`; a
     /// message `write` refused, a slot too short for it among the reasons, is `Lend::Refused`,
@@ -1757,34 +1545,11 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     ///
     /// Out of line, with the message's writer a trait object: every such send is this one body,
     /// and none carries the lend, the refusal and the emit again.
-    #[cfg(any(
-        all(
-            feature = "transport-tx-lend",
-            feature = "transport-lowlatency",
-            any(
-                feature = "codec-push",
-                feature = "codec-request",
-                feature = "codec-response",
-                feature = "codec-response-final",
-                feature = "declare-keyexpr",
-                feature = "declare-subscriber",
-                feature = "declare-queryable",
-                feature = "declare-token",
-                feature = "declare-interest",
-                feature = "liveliness-token",
-            )
-        ),
-        all(
-            feature = "tx-lend-only",
-            feature = "session-unicast",
-            any(
-                all(
-                    any(feature = "codec-init-body", feature = "codec-open-body"),
-                    any(feature = "session-unicast-open", feature = "session-unicast-accept")
-                ),
-                feature = "codec-close",
-            )
-        ),
+    #[cfg(all(
+        feature = "tx-lend-only",
+        feature = "session-unicast",
+        any(feature = "codec-init-body", feature = "codec-open-body"),
+        any(feature = "session-unicast-open", feature = "session-unicast-accept")
     ))]
     #[inline(never)]
     pub(crate) fn send_lent_on(
@@ -1795,7 +1560,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         want: usize,
         write: &dyn LentWrite,
     ) -> Lend<sce_forge_runtime::codec::CodecError> {
-        // Lent from where `acquire` wrote it, as `write_n_msg` lends its slot; the hold the
+        // Lent from where `acquire` wrote it, as a frame's claim lends its slot; the hold the
         // link was resolved under is kept until the slot is sent.
         let held = link.hold();
         let mut lent = held
@@ -1804,78 +1569,34 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         let Some(slot) = lent.as_mut() else {
             return Lend::NoSlot;
         };
-        if let Err(why) = write.write_lent(slot.frame_mut()) {
+        // Written through the buffer the send places write their batches with, so a build has one
+        // writer of lent bytes.
+        let mut frame = crate::tx_buf::SliceTxBuf::new(slot.rest_mut());
+        if let Err(why) = write.write_lent(&mut frame) {
             return Lend::Refused(why);
         }
-        self.tx
-            .emit_on_link(link, &[], Some(slot), reliability, priority, false);
+        let written = crate::tx_buf::TxBuf::len(&frame);
+        slot.advance(written);
+        // Handed to the link to wait behind what it is writing, as a frame of bytes waits.
+        self.tx.emit_on_link(
+            link,
+            &[],
+            Some(slot),
+            reliability,
+            priority,
+            Handover::Queued,
+        );
         Lend::Sent
-    }
-
-    /// The lend for a path that writes its own frame (a lean frame): the link
-    /// `send_wire` would route to lends the slot ([`Self::send_lent_on`]). A `Frame`'s lend is
-    /// `Self::write_n_msg`.
-    ///
-    /// `write` answers whether the slot now holds a frame to send. `Err(why)`
-    /// abandons the slot (the lease's drop gives it back) and the caller encodes
-    /// on the heap, so the answer is also how a path says "this frame does not
-    /// fit, or must be cut up", in its own words (`Lend::Refused`); a link
-    /// that lent no slot at all is `Lend::NoSlot`. The decision belongs to the
-    /// path, and the slot, the routing and the single send funnel do not.
-    #[cfg(all(
-        feature = "transport-tx-lend",
-        feature = "transport-lowlatency",
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ))]
-    pub(crate) fn send_lent(
-        &self,
-        reliability: crate::reliability::Reliability,
-        priority: crate::qos::Priority,
-        want: usize,
-        write: &dyn LentWrite,
-    ) -> Lend<sce_forge_runtime::codec::CodecError> {
-        self.with_conduit_link(reliability, priority, |link| {
-            self.send_lent_on(link, reliability, priority, want, write)
-        })
     }
 
     /// The room the link a frame of `reliability` and `priority` leaves by has within what is
     /// left of `deadline`, which the ask spends: free, full for the whole of it, or gone, the link
     /// retired under the half. A sender that holds the room (`reserved`, see
     /// `DispatchStage::Reserved`) asks nothing and is answered free: asking would count its own
-    /// promise against the lane and find it full when it is exactly full enough. One body for every
-    /// ask a send makes before its frame takes an SN. A build that lends slots asks it only
-    /// where no frame follows the answer (a wait for the conduit's lock); a frame's own ask takes
-    /// its slot with its room (`Self::room_lent_within`).
-    #[cfg(all(
-        any(
-            not(feature = "transport-tx-lend"),
-            all(feature = "alloc", feature = "tx-held-wait")
-        ),
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ))]
+    /// promise against the lane and find it full when it is exactly full enough. Asked only where
+    /// no frame follows the answer, by a held send waiting for the conduit's lock; a frame's own
+    /// ask is its link's, made by its send place ([`LinkWire`]).
+    #[cfg(all(feature = "alloc", feature = "tx-held-wait", wz_data_send))]
     pub(crate) fn room_within(
         &self,
         reliability: crate::reliability::Reliability,
@@ -1904,86 +1625,33 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         answer.room
     }
 
-    /// `Self::room_within` with the room taken: the slot the link lent with its answer
-    /// (`BoxedLinkDriver::wait_for_room_lent`) comes back held for the frame, whose lease takes
-    /// it on that link, and a slot the frame does not take goes back unsent when the hold goes.
-    /// A link whose slots a pool lends to other sessions' links too answers so: after a `Free`
-    /// that only looked, another link can take the slot before this frame asks for it, and the
-    /// frame told it had room is refused for a slot. A sender that holds the room asks nothing,
-    /// as there, and holds no slot.
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    ))]
-    pub(crate) fn room_lent_within(
+    /// The lease of the slot a frame written on `link` takes, through `driver`, the link's held
+    /// driver: the slot the link lent with the frame's room (`lent`, `RoomLent::take_on`), or one
+    /// of `want` bytes the conduit of `priority` is asked for at the write (`Self::lease_on`).
+    // Out of line: a frame's write and each fragment's write of a chain lease their slot through
+    // this one body.
+    #[cfg(all(feature = "transport-tx-lend", wz_data_send))]
+    #[inline(never)]
+    fn lease_with_room<'l>(
         &self,
-        reliability: crate::reliability::Reliability,
+        link: &LinkTx<R>,
+        driver: &'l R::Driver,
+        lent: Option<crate::link::TxLent>,
+        want: usize,
         priority: crate::qos::Priority,
-        reserved: bool,
-        deadline: &mut crate::tx_deadline::PushDeadline,
-    ) -> (crate::link::LinkRoom, RoomLent<'_, R>) {
-        #[cfg(not(feature = "transport-tx-lend"))]
-        {
-            (
-                self.room_within(reliability, priority, reserved, deadline),
-                RoomLent::none(),
-            )
-        }
-        #[cfg(feature = "transport-tx-lend")]
-        {
-            if reserved {
-                return (crate::link::LinkRoom::Free, RoomLent::none());
-            }
-            let on = self.conduit_link_on(reliability, priority);
-            let (answer, grant) = match on.tx().hold() {
-                Some(driver) => crate::link::BoxedLinkDriver::wait_for_room_lent(
-                    &*driver,
-                    reliability,
-                    priority,
-                    deadline.ask(),
-                ),
-                // A retired link has no room to wait for: the send answers that its writer went.
-                None => (
-                    crate::link::RoomAnswer::at_once(crate::link::LinkRoom::Gone),
-                    None,
-                ),
-            };
-            deadline.spend(answer.waited_us);
-            (
-                answer.room,
-                RoomLent {
-                    on: Some(on),
-                    grant,
-                },
-            )
+    ) -> Option<crate::tx_lease::TxLease<'l, R::Driver>> {
+        match lent {
+            // SAFETY: `driver` is the held driver of `link`, which lent the slot with its room
+            // (`RoomLent::take_on` hands over only a slot `link` lent), and the slot was neither
+            // sent nor aborted since: it was held for this frame alone.
+            Some(lent) => Some(unsafe { crate::tx_lease::TxLease::lent(driver, lent) }),
+            None => self.lease_on(link, driver, want, priority),
         }
     }
 
     /// The link `Self::with_conduit_link` runs on, kept past the call: the link a slot lent with
     /// a room is given back on.
-    #[cfg(all(
-        feature = "transport-tx-lend",
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ))]
+    #[cfg(all(feature = "transport-tx-lend", wz_data_send))]
     fn conduit_link_on(
         &self,
         reliability: crate::reliability::Reliability,
@@ -2001,18 +1669,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// The answer of a send whose link is gone ([`Self::room_within`]): nothing is written and
     /// no SN minted, and the link's send gate is closed, as a write its writer refused closes it
     /// (`TransportTx::emit_on_link`), so the next send is refused before its room is asked.
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    ))]
+    #[cfg(wz_data_send)]
     fn writer_gone(
         &self,
         reliability: crate::reliability::Reliability,
@@ -2038,18 +1695,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`). It is
     /// dropped only behind another sender: a holder that is not one (the writer's flush of what is
     /// staged) lets go once it has written, and is waited for.
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    ))]
+    #[cfg(wz_data_send)]
     pub(crate) fn push(
         &self,
         take: ConduitTake,
@@ -2065,34 +1711,35 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 deadline: left.get(),
                 ..emit
             };
-            self.write(batch, on.held, on.priority, on.reserved, emit, body)
+            self.write(batch, on, emit, body)
         };
         let conduits = &self.tx.conduits;
+        // A probe's one try is the first try of a take that tries until the lock is free, through
+        // the one body of the try: a try of its own would carry the write inlined once more.
         let held_drop = match take {
-            ConduitTake::Wait => {
-                return Pushed::Written(conduits.with_conduit(on.priority, write));
-            }
+            ConduitTake::Wait => return conduits.with_conduit(on.priority, write),
             #[cfg(all(feature = "alloc", feature = "session-unicast"))]
-            ConduitTake::Once => {
-                return match conduits.try_with_conduit(on.priority, write) {
-                    Some(pushed) => Pushed::Written(pushed),
-                    None => Pushed::NotTaken,
-                };
-            }
-            ConduitTake::Try(held_drop) => held_drop,
+            ConduitTake::Once => None,
+            ConduitTake::Try(held_drop) => Some(held_drop),
         };
-        #[cfg(not(all(feature = "alloc", feature = "tx-held-wait")))]
-        let _ = held_drop;
         let mut write = Some(write);
         loop {
             let taken = conduits
                 .try_with_conduit(on.priority, |batch| write.take().map(|write| write(batch)));
             match taken {
-                Some(Some(pushed)) => return Pushed::Written(pushed),
+                Some(Some(pushed)) => return pushed,
                 // The write runs in the one call that takes the lock.
-                Some(None) => return Pushed::Written(Ok(UnicastPush::Congested)),
+                Some(None) => {
+                    return Pushed::Written(Ok(crate::tx_deadline::PushOutcome::Congested))
+                }
                 None => {}
             }
+            // A probe waits for nothing: a held lane has no room for it.
+            let Some(held_drop) = held_drop else {
+                return Pushed::NotTaken;
+            };
+            #[cfg(not(all(feature = "alloc", feature = "tx-held-wait")))]
+            let _ = held_drop;
             #[cfg(all(feature = "alloc", feature = "tx-held-wait"))]
             if held_drop == crate::session_init_params::HeldDrop::WaitForRoom {
                 let mut spent = left.get();
@@ -2103,7 +1750,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 match room {
                     crate::link::LinkRoom::Free => {}
                     crate::link::LinkRoom::Congested => {
-                        return Pushed::Written(Ok(UnicastPush::Congested));
+                        return Pushed::Written(Ok(crate::tx_deadline::PushOutcome::Congested));
                     }
                     crate::link::LinkRoom::Gone => {
                         return Pushed::Written(Err(self.writer_gone(reliability, on.priority)));
@@ -2122,42 +1769,44 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         }
     }
 
-    /// One message on the conduit its sender holds (`batch`), from the lock on. The sender is
-    /// marked inside the conduit for the whole of it, a wait for room included. One load of the
-    /// windows decides whether the message joins the conduit's open frame (`held`: a reply under
-    /// the hold of the replies joins it as a message of a window does) and whether a frame it does
-    /// not join may be open; such a frame leaves first, so the message's SN follows it on the wire
-    /// (an earlier SN sent after it would read as stale to the peer's reliable channel). The frame
-    /// is then written by [`Self::write_n_msg`].
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    ))]
-    #[inline]
+    /// One message on the conduit its sender holds (`batch`), from the lock on, written by the
+    /// conduit's send place over the wire of this route ([`LinkWire`]). The sender is marked
+    /// inside the conduit for the whole of it, a wait for room included. One load of the windows
+    /// decides whether the message joins the conduit's open frame (`held`: a reply under the hold
+    /// of the replies joins it as a message of a window does) and whether a frame it does not join
+    /// may be open; such a frame leaves first, so the message's SN follows it on the wire (an
+    /// earlier SN sent after it would read as stale to the peer's reliable channel).
+    ///
+    /// The place asks the conduit's link for room before a frame opens (none when the sender
+    /// holds it, `reserved`), writes the frame where the link lends a slot for it and numbers it
+    /// once it is written, keeps it open for the messages after it in the window or sends it at
+    /// once, and cuts a message past the budget into a chain. An express message leaves with what
+    /// its sender drains after it, the more urgent conduits first, so the place keeps it as any.
+    /// The place's answer is the sender's, but for a chain the wire put down for a sender that may
+    /// not wait ([`Pushed::ChainPutDown`]), which the place answers congested.
+    #[cfg(wz_data_send)]
+    #[inline(never)]
     pub(crate) fn write(
         &self,
         batch: &mut BatchTx,
-        held: bool,
-        priority: Priority,
-        reserved: bool,
+        on: PushOn,
         emit: FrameEmit,
         encode_body: &dyn crate::tx_buf::WireWrite,
-    ) -> Result<UnicastPush, crate::send_wire_error::SendWireError> {
+    ) -> Pushed {
+        use crate::send_place::{PlaceMessage, PlaceRide};
+        let PushOn {
+            priority,
+            held,
+            reserved,
+            ..
+        } = on;
         let _sender = SenderInside::mark(self.tx.conduits.sender_flag(priority));
         #[cfg(feature = "transport-batching")]
         let windows = self.tx.conduits.windows();
         #[cfg(feature = "transport-batching")]
         let in_window = window_joins(windows, held);
         #[cfg(feature = "transport-batching")]
-        if !in_window && window_may_hold_open(windows) && batch.stage.is_open() {
+        if !in_window && window_may_hold_open(windows) && batch.place.open_frame().is_some() {
             self.flush_conduit(priority, batch);
         }
         // A build without batching opens no window and holds no reply.
@@ -2166,978 +1815,66 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             let _ = held;
             false
         };
-        self.write_n_msg(batch, in_window, priority, reserved, emit, encode_body)
-    }
-
-    /// The frame one message goes into, in one body from the open frame to the answer, for every
-    /// build. In the batch window (`in_window`) the message first joins the frame its conduit
-    /// holds open, in a lent slot or, in a build with a heap, on the heap, which needs no room
-    /// check; a frame it does not join, of the other reliability or with no room left for it, is
-    /// sent, once, rolled back to the messages it held, and a fresh one opens. To open one, the
-    /// conduit's link is asked for room out of `emit`'s deadline (none when the sender holds it,
-    /// `reserved`) and, with `transport-tx-lend`, for a slot: of the whole batch budget for a
-    /// window's frame and for every frame of a lend-only build, of the message's worst case for a
-    /// frame a build with a heap sends whole. The SN is minted once a slot is lent, and the frame
-    /// is written into the slot held to the budget, kept open for the messages after it in the
-    /// window or sent at once. A message past the budget leaves as a chain of lent fragments. A
-    /// frame no slot takes (none lent, one short of the frame, or without fragmentation one past
-    /// the budget) is written on the heap by a build that has one, its SN given back and minted
-    /// again there, and refused by a lend-only build, which has no answer in the heap; a message
-    /// its encoder refuses is refused in either, and an SN minted for a frame that does not leave
-    /// is given back.
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    ))]
-    #[inline(never)]
-    pub(crate) fn write_n_msg(
-        &self,
-        batch: &mut BatchTx,
-        in_window: bool,
-        priority: crate::qos::Priority,
-        reserved: bool,
-        mut emit: FrameEmit,
-        encode_body: &dyn crate::tx_buf::WireWrite,
-    ) -> Result<UnicastPush, crate::send_wire_error::SendWireError> {
-        let reliability = crate::reliability::Reliability::from_reliable_bool(emit.reliable);
-        // The frame the conduit holds open in a lent slot takes a message of its reliability while
-        // the budget it was held to has room, which it had when it opened. A message of the other
-        // reliability, or one the frame has no room left for, sends it, once, rolled back to the
-        // messages it held, and opens the next frame below.
-        #[cfg(all(feature = "transport-batching", feature = "transport-tx-lend"))]
-        if in_window {
-            if let Some(open_slot) = batch
-                .stage
-                .lent
-                .as_ref()
-                .map(crate::tx_lease::OpenSlot::slot)
-            {
-                let idx = TxConduits::<R>::conduit_index(priority);
-                // Found where it was put down, under the conduit's lock the caller holds: no other
-                // lock is taken and the driver is asked nothing. Its lender is this binding's own
-                // link for every session but an aggregated one whose conduit moved.
-                let joined = self.with_batch_holder(idx, open_slot, |found| {
-                    let Some(link) = found else {
-                        // No link records the slot: the link that lent it has gone and gave it
-                        // back as it went, and the open frame with it.
-                        batch.stage.lent = None;
-                        batch.stage.count = 0;
-                        batch.lend.lost = batch.lend.lost.wrapping_add(1);
-                        return false;
-                    };
-                    let Some(open) = batch.stage.lent.as_mut() else {
-                        return false;
-                    };
-                    // SAFETY (the three reads and writes of the open frame below): `link` records
-                    // the slot for this conduit, so it lent it, and every send or abort of a
-                    // conduit's lent slot clears the record first, under the conduit's lock, which
-                    // the caller holds (`batch`): the slot is still lent and unsettled.
-                    let open_channel =
-                        crate::frame_encode::frame_wire_reliability(unsafe { open.written() });
-                    if open_channel == reliability {
-                        // The message is written where the frame lies, and kept there.
-                        let wpos = open.len();
-                        let appended = {
-                            let mut sink = crate::tx_buf::TxSink::new(unsafe { open.frame_mut() });
-                            encode_body.write_body(&mut sink).is_ok()
-                        };
-                        if appended {
-                            batch.stage.count = batch.stage.count.saturating_add(1);
-                            return true;
-                        }
-                        open.truncate(wpos);
-                    }
-                    // The frame leaves before the next opens: only now is it taken out of the
-                    // stage and picked up to be sent.
-                    let Some(open) = batch.stage.lent.take() else {
-                        return false;
-                    };
-                    let _ = link.batch_slots.get(idx).and_then(LentRecord::take);
-                    batch.stage.count = 0;
-                    let Some(driver) = link.hold() else {
-                        // The link was retired with its slots, the frame in this one among them.
-                        batch.lend.lost = batch.lend.lost.wrapping_add(1);
-                        return false;
-                    };
-                    // SAFETY: as above; the record is cleared just now, under the same lock.
-                    let mut slot = unsafe { crate::tx_lease::TxLease::pick_up(&*driver, open) };
-                    self.send_lent_batch(link, &mut slot, open_channel, priority, &mut batch.lend);
-                    false
-                });
-                if joined {
-                    return Ok(UnicastPush::Pushed);
-                }
-            }
-        }
-        // The same for a frame open on the heap, which a lent slot did not take when it opened.
-        // The frame's own R flag names the conduit it leaves on (R311y222): a frame never mixes
-        // the two, as zenoh's per-(priority, reliability) frame does not
-        // (`zenoh-codec` `CurrentFrame`/`NewFrame`), where zenoh-pico appends a message of either
-        // reliability to whatever frame is open (`tx.c` `_z_transport_tx_send_n_msg_inner`).
-        #[cfg(all(feature = "transport-batching", not(feature = "tx-lend-only")))]
-        if in_window && !batch.stage.buf.is_empty() {
-            let stage = &mut batch.stage;
-            let open_channel = crate::frame_encode::frame_wire_reliability(&stage.buf);
-            if open_channel == reliability {
-                let wpos = stage.buf.len();
-                let appended = {
-                    let mut sink = crate::tx_buf::TxSink::new(&mut stage.buf);
-                    encode_body.write_body(&mut sink)
-                };
-                if let Err(refused) = appended {
-                    // The body refused its message: its partial bytes are rolled back and the
-                    // frame open before it stays as it was.
-                    stage.buf.truncate(wpos);
-                    return Err(crate::send_wire_error::SendWireError::Codec(refused));
-                }
-                if stage.buf.len() <= emit.mtu {
-                    // One more message than the frame held, which holds at most a batch.
-                    stage.count = stage.count.saturating_add(1);
-                    return Ok(UnicastPush::Pushed);
-                }
-                // Overflow (zenoh-pico's `_z_transport_tx_batch_overflow`): rolled back, and
-                // the frame leaves before the next opens.
-                stage.buf.truncate(wpos);
-            }
-            let prev = core::mem::take(&mut stage.buf);
-            stage.count = 0;
-            self.send_wire(&prev, open_channel, priority);
-        }
-        // The room comes with the slot its link lent for the frame, which the lease below takes.
-        let (room, room_lent) =
-            self.room_lent_within(reliability, priority, reserved, &mut emit.deadline);
-        match room {
-            crate::link::LinkRoom::Free => {}
-            crate::link::LinkRoom::Congested => return Ok(UnicastPush::Congested),
-            // A retired link takes no frame: the send is refused before an SN is minted for it,
-            // rather than written for no link and answered as sent.
-            crate::link::LinkRoom::Gone => return Err(self.writer_gone(reliability, priority)),
-        }
-        #[cfg(feature = "transport-tx-lend")]
-        let mut room_lent = room_lent;
-        // A build that lends no slot is lent none with its room.
-        #[cfg(not(feature = "transport-tx-lend"))]
-        let _ = room_lent;
-        // A build without batching opens no window, and has no open frame to join.
-        #[cfg(not(feature = "transport-batching"))]
-        let in_window = {
-            let _ = in_window;
-            false
-        };
-        // A build that neither batches nor lends reads it nowhere else.
-        #[cfg(not(any(feature = "transport-batching", feature = "transport-tx-lend")))]
-        let _ = in_window;
-        // Why a window's frame is staged on the heap, counted once it is.
-        #[cfg(all(
-            feature = "transport-batching",
-            feature = "transport-tx-lend",
-            not(feature = "tx-lend-only")
-        ))]
-        let mut heap_why = HeapStage::NoSlot;
-        // A lend-only build asks for the whole budget for every frame, as zenoh-pico's batch is the
-        // budget whatever it carries, so nothing measures a message before it is written; a build
-        // with a heap asks that for a window's frame, which grows to it, and the message's worst
-        // case for a frame sent whole.
-        #[cfg(feature = "tx-lend-only")]
-        let want = emit.mtu;
-        #[cfg(all(feature = "transport-tx-lend", not(feature = "tx-lend-only")))]
-        let want = if in_window {
-            emit.mtu
-        } else {
-            // The widest prefix and a possible ext_qos, as the heap frame reserves.
-            emit.worst_case_payload.saturating_add(1 + 10 + 2)
-        };
-        // A window in its conduit's band, a frame sent whole on the conduit its ext_qos names, as
-        // the heap frame's send does.
-        #[cfg(feature = "transport-tx-lend")]
-        let lend_priority = if in_window {
-            priority
-        } else {
-            emit.ext_qos.unwrap_or(crate::qos::Priority::DEFAULT)
-        };
-        // The SN is minted where the frame is written, once a slot was lent: a link that lent none
-        // leaves it unminted, and a frame that does not leave gives it back below.
-        #[cfg(feature = "transport-tx-lend")]
-        let mut minted: Option<crate::sn::Sn> = None;
-        #[cfg(feature = "transport-tx-lend")]
-        let lent = self.with_conduit_link(reliability, lend_priority, |link| {
-            use sce_forge_runtime::codec::CodecError;
-            // The slot lent with the room, when this link lent it, and asked for now otherwise.
-            let grant = room_lent.take_on(link);
-            // Lent from where `acquire` wrote it: bound out of its `Option` it would be copied
-            // first. A link retired under the half lends nothing, and the heap frame's send
-            // answers that its writer went; the slot it lent with the room it gave back as it
-            // went.
-            let held = link.hold();
-            let mut lease = held.as_deref().and_then(|driver| match grant {
-                Some(grant) => crate::tx_lease::TxLease::lent(driver, grant),
-                None => self.lease_on(link, driver, want, lend_priority),
-            });
-            let Some(slot) = lease.as_mut() else {
-                return FrameLend::Heap;
-            };
-            // A window's frame grows across calls up to the whole budget, which a shorter slot
-            // would close earlier than the budget does: refused before an SN is minted for it.
-            if in_window && slot.capacity() < emit.mtu {
-                #[cfg(all(feature = "transport-batching", not(feature = "tx-lend-only")))]
-                {
-                    heap_why = HeapStage::ShortSlot;
-                }
-                return FrameLend::Heap;
-            }
-            // Over a slot that holds the whole budget a frame that crosses it is past the budget;
-            // over a shorter one the slot is what is short.
-            let whole_budget = slot.capacity() >= emit.mtu;
-            let sn = self.tx.frame_sn.mint(priority, emit.reliable, emit.sn_mask);
-            minted = Some(sn);
-            // Held to the budget, so a message past it is refused where it crosses it and its
-            // payload is not copied in; a window kept open keeps the hold for what is appended.
-            slot.hold_to(emit.mtu);
-            let written = crate::frame_encode::encode_frame_envelope_into(
-                slot.frame_mut(),
-                crate::sn::to_wire(sn),
-                crate::frame_encode::frame_flags(emit.reliable),
-                emit.ext_qos,
-                crate::tx_buf::wire_body(encode_body),
-            );
-            match written {
-                Ok(()) => {}
-                Err(CodecError::BufferOverflow) if whole_budget => {
-                    // The chain's first fragment is written in this slot again.
-                    #[cfg(feature = "transport-fragmentation")]
-                    if let Some(lease) = lease.take() {
-                        room_lent.keep(link, lease);
-                    }
-                    return FrameLend::PastMtu;
-                }
-                Err(CodecError::BufferOverflow) => return FrameLend::Heap,
-                // An encoder's refusal in a window's slot takes the oversize path, whose first
-                // fragment's write runs the encoder again and answers the refusal there
-                // (`send_fragment`).
-                Err(_) if in_window => return FrameLend::PastMtu,
-                Err(refused) => return FrameLend::Refused(refused),
-            }
-            #[cfg(feature = "transport-batching")]
-            if in_window {
-                let idx = TxConduits::<R>::conduit_index(priority);
-                if let Some(stale) = link.batch_slots.get(idx).and_then(LentRecord::take) {
-                    // A record with no open frame naming it: the stage and the link disagree,
-                    // which the shared conduit lock rules out. Give the slot back rather than
-                    // lose it, and say so.
-                    if let Some(driver) = held.as_deref() {
-                        crate::link::BoxedLinkDriver::tx_slot_abort(driver, stale);
-                    }
-                    batch.lend.lost = batch.lend.lost.wrapping_add(1);
-                }
-                batch.lend.slot_frames = batch.lend.slot_frames.wrapping_add(1);
-                // A link whose slots come from a pool the session's other links share keeps none
-                // past this message while the pool has no other free: the frame leaves now with
-                // this message alone, as the window's flush would send it, and the next link that
-                // asks for a slot finds one.
-                #[cfg(feature = "session-unicast-accept")]
-                let keeps = held
-                    .as_deref()
-                    .is_none_or(crate::link::BoxedLinkDriver::tx_slot_spare);
-                #[cfg(not(feature = "session-unicast-accept"))]
-                let keeps = true;
-                if keeps {
-                    let open = lease.take().map(crate::tx_lease::TxLease::keep_open);
-                    if let (Some(record), Some(open)) = (link.batch_slots.get(idx), open.as_ref()) {
-                        record.hold(open.slot());
-                    }
-                    batch.stage.lent = open;
-                    batch.stage.count = 1;
-                    return FrameLend::Sent;
-                }
-                batch.stage.count = 0;
-            }
-            self.tx
-                .emit_on_link(link, &[], Some(slot), reliability, lend_priority, false);
-            FrameLend::Sent
-        });
-        #[cfg(feature = "transport-tx-lend")]
-        if let Some(sn) = minted {
-            emit.sn = sn;
-        }
-        // A window counts its own opening (above); a frame sent whole is counted here.
-        #[cfg(feature = "transport-tx-lend")]
-        if lent == FrameLend::Sent && !in_window {
-            batch.frame_lend.slot_frames = batch.frame_lend.slot_frames.wrapping_add(1);
-        }
-        #[cfg(feature = "tx-lend-only")]
-        {
-            match lent {
-                FrameLend::Sent => Ok(UnicastPush::Pushed),
-                #[cfg(feature = "transport-fragmentation")]
-                FrameLend::PastMtu => self.emit_fragment_chain(
-                    batch,
-                    crate::frame_encode::FragmentBody::Encoded(encode_body),
-                    emit,
-                    room_lent,
-                ),
-                #[cfg(not(feature = "transport-fragmentation"))]
-                FrameLend::PastMtu => {
-                    // What only a fragment chain reads is unread here, as in
-                    // `emit_frame_or_fragments` without fragmentation.
-                    let _ = (
-                        emit.sn,
-                        emit.sn_mask,
-                        emit.max_reassembly_bytes,
-                        emit.deadline,
-                    );
-                    // The frame took the SN it was written with before it crossed the budget:
-                    // given back, as a refused encode's is, or the conduit's next frame leaves a
-                    // gap in a reliable channel that no frame fills.
-                    self.tx.frame_sn.unmint(priority, emit.reliable);
-                    Err(crate::send_wire_error::SendWireError::LinkRefused(
-                        self.tx.refuse(crate::link::LinkDropCause::Oversize),
-                    ))
-                }
-                // No slot, or one short of the frame. A slot that was lent and then found short
-                // took the SN its frame was written with, which is given back, as a refused
-                // encode's is, so the conduit's next frame carries it: kept, it would be a gap in a
-                // reliable channel that no frame fills. A link that lent none took no SN.
-                FrameLend::Heap => {
-                    if minted.is_some() {
-                        self.tx.frame_sn.unmint(priority, emit.reliable);
-                    }
-                    Err(crate::send_wire_error::SendWireError::LinkRefused(
-                        self.tx.refuse(crate::link::LinkDropCause::NoTxSlot),
-                    ))
-                }
-                // Refused before a byte left: the SN minted for it is given back.
-                FrameLend::Refused(refused) => {
-                    self.tx.frame_sn.unmint(priority, emit.reliable);
-                    Err(crate::send_wire_error::SendWireError::Codec(refused))
-                }
-            }
-        }
-        #[cfg(all(feature = "transport-tx-lend", not(feature = "tx-lend-only")))]
-        match lent {
-            FrameLend::Sent => return Ok(UnicastPush::Pushed),
-            #[cfg(feature = "transport-fragmentation")]
-            FrameLend::PastMtu => {
-                return self.emit_fragment_chain(
-                    batch,
-                    crate::frame_encode::FragmentBody::Encoded(encode_body),
-                    emit,
-                    room_lent,
-                )
-            }
-            // Refused before a byte left: the SN minted for it is given back.
-            FrameLend::Refused(refused) => {
-                self.tx.frame_sn.unmint(priority, emit.reliable);
-                return Err(crate::send_wire_error::SendWireError::Codec(refused));
-            }
-            // Written on the heap below, under the SN given back here, which is the one the heap
-            // frame mints: nothing else takes one while the conduit's lock is held.
-            _ => {
-                if minted.is_some() {
-                    self.tx.frame_sn.unmint(priority, emit.reliable);
-                }
-                if !in_window {
-                    batch.frame_lend.heap_frames = batch.frame_lend.heap_frames.wrapping_add(1);
-                }
-            }
-        }
-        // The heap frame, for every frame no lent slot took: under the conduit's lock the SN is
-        // minted, the frame written and emitted (zenoh-pico's TX mutex, R311kf).
+        let place = &mut batch.place;
+        place.frame_by(emit.mtu, emit.sn_mask, emit.max_reassembly_bytes);
+        place.numbers_mut().on_ring(emit.sn_mask);
         #[cfg(not(feature = "tx-lend-only"))]
-        {
-            emit.sn = self.tx.frame_sn.mint(priority, emit.reliable, emit.sn_mask);
-            #[cfg(feature = "transport-batching")]
-            if in_window {
-                let stage = &mut batch.stage;
-                // +2 for a possible ext_qos ([0x31][VLE(priority)]) that begin_frame may append
-                // (symmetric with encode_frame_envelope).
-                stage
-                    .buf
-                    .reserve(emit.worst_case_payload.saturating_add(1 + 10 + 2));
-                let staged = match crate::frame_encode::begin_frame(
-                    &mut stage.buf,
-                    crate::sn::to_wire(emit.sn),
-                    crate::frame_encode::frame_flags(emit.reliable),
-                    emit.ext_qos,
-                ) {
-                    Ok(()) => {
-                        let mut sink = crate::tx_buf::TxSink::new(&mut stage.buf);
-                        encode_body.write_body(&mut sink)
-                    }
-                    Err(refused) => Err(refused),
-                };
-                if let Err(refused) = staged {
-                    // The body refused its message: the frame it opened is dropped whole and its
-                    // SN given back, before a byte left.
-                    stage.buf.clear();
-                    stage.count = 0;
-                    self.tx.frame_sn.unmint(priority, emit.reliable);
-                    return Err(crate::send_wire_error::SendWireError::Codec(refused));
-                }
-                if stage.buf.len() > emit.mtu {
-                    // The message alone is past the budget, which no batch carries: it leaves by
-                    // the oversize path, still under the lock, and the stage is left empty, so a
-                    // refusal there stages nothing for a later flush to send half of.
-                    let frame = core::mem::take(&mut stage.buf);
-                    stage.count = 0;
-                    return self.emit_frame_or_fragments(batch, &frame, emit);
-                }
-                stage.count = 1;
-                #[cfg(feature = "transport-tx-lend")]
-                batch.lend.count_heap(heap_why);
-                return Ok(UnicastPush::Pushed);
-            }
-            let wire = match crate::frame_encode::encode_frame_envelope(
-                crate::sn::to_wire(emit.sn),
-                crate::frame_encode::frame_flags(emit.reliable),
-                emit.worst_case_payload,
-                emit.ext_qos,
-                crate::tx_buf::wire_body(encode_body),
-            ) {
-                Ok(wire) => wire,
-                // The body refused its message: refused before a byte left, with its SN given
-                // back.
-                Err(refused) => {
-                    self.tx.frame_sn.unmint(priority, emit.reliable);
-                    return Err(crate::send_wire_error::SendWireError::Codec(refused));
-                }
-            };
-            self.emit_frame_or_fragments(batch, &wire, emit)
-        }
-    }
-
-    /// R311jq — terminal emit for one already-encoded outbound frame:
-    /// send as-is when it fits `mtu`, else re-frame the network-message
-    /// body as a `T_MID_FRAGMENT` chain (zenoh-pico
-    /// `_z_transport_tx_send_fragment` parity). Shared by the immediate
-    /// path and the batching oversize arm so the fragment decision stays
-    /// in one place.
-    ///
-    /// The FRAME body is the tail after the 1-byte header + `VLE(sn)`;
-    /// slice it rather than re-encoding (`vle_width` = base-128 width of
-    /// `sn`). The oversize FRAME's already-minted `sn` IS the first
-    /// fragment's SN; the chain reserves only the `count - 1` follow-on SNs
-    /// (`fragment_body` projects the walk onto the ring of `sn_mask`, R311kb),
-    /// so the chunk SNs are ring-consecutive from `sn` with NO skipped SN
-    /// (R311y206 — matching zenoh `pipeline.rs` + the
-    /// `multicast_frame_or_fragments` twin; the pre-y206 code discarded `sn`
-    /// and reserved a fresh block, leaving a 1-SN wire gap). The caller's `sn`
-    /// mint and this follow-on reserve both run inside the one conduit-lock
-    /// hold, so the split reservation is atomic w.r.t. a concurrent sender
-    /// (the reassembly dispatcher aborts a non-consecutive chain).
-    ///
-    /// Fixed-memory step S4 — the heap frame's terminal emit: under
-    /// `tx-lend-only` there is no heap frame to emit, so the function is not
-    /// compiled (its callers are the heap arms, which are not either).
-    #[cfg(all(
-        not(feature = "tx-lend-only"),
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ))]
-    fn emit_frame_or_fragments(
-        &self,
-        batch: &mut BatchTx,
-        frame: &[u8],
-        emit: FrameEmit,
-    ) -> Result<UnicastPush, crate::send_wire_error::SendWireError> {
-        let FrameEmit {
-            ext_qos,
-            sn,
-            reliable,
-            mtu,
-            ..
-        } = emit;
-        let reliability = if reliable {
-            crate::reliability::Reliability::Reliable
-        } else {
-            crate::reliability::Reliability::BestEffort
+        place.lend_mut().size_next_frame(emit.worst_case_payload);
+        #[cfg(feature = "transport-batching")]
+        let open_before = place.open_frame();
+        let wire = LinkWire::new(self);
+        let message = PlaceMessage {
+            priority,
+            reliable: emit.reliable,
+            express: false,
+            droppable: emit.deadline.droppable(),
         };
-        #[cfg(feature = "transport-fragmentation")]
-        {
-            if frame.len() > mtu {
-                // R311y215 — strip the frame's own ext_qos (if any) along with the
-                // header + VLE(sn): the fragments re-frame their OWN ext_qos,
-                // so `body` must be ONLY the NetworkMessage batch (else the stale
-                // `[0x31][priority]` prepends to the reassembled batch and breaks
-                // the peer's parse_frame_payload).
-                let body =
-                    crate::frame_encode::frame_wire_body(frame, crate::sn::to_wire(sn), ext_qos);
-                return self.emit_fragment_chain(
-                    batch,
-                    crate::frame_encode::FragmentBody::Bytes(body),
-                    emit,
-                    RoomLent::none(),
-                );
+        // A lean message is a batch of its own, which leaves no frame open behind it.
+        #[cfg(feature = "transport-lowlatency")]
+        if on.lean {
+            let pushed = place.push_lean(&wire, message, encode_body, reserved, emit.deadline);
+            #[cfg(feature = "transport-batching")]
+            {
+                batch.count = 0;
             }
+            return Pushed::Written(pushed);
         }
-        // Without fragmentation a frame past the budget leaves whole, so what
-        // only a chain reads is unread here.
-        #[cfg(not(feature = "transport-fragmentation"))]
-        let _ = (
-            batch,
-            sn,
-            mtu,
-            emit.sn_mask,
-            emit.max_reassembly_bytes,
+        let pushed = place.push_riding(
+            &wire,
+            message,
+            encode_body,
+            PlaceRide {
+                in_window,
+                reserved,
+            },
             emit.deadline,
         );
-        // The frame's conduit reconstructed from its own ext_qos (`Some(p)` iff
-        // `p != DEFAULT`, else `None -> DEFAULT`) — the same key the SN mint used.
-        self.send_wire(
-            frame,
-            reliability,
-            ext_qos.unwrap_or(crate::qos::Priority::DEFAULT),
-        );
-        Ok(UnicastPush::Pushed)
-    }
-
-    /// The fragment chain of a message, whichever form the message is in
-    /// ([`crate::frame_encode::FragmentBody`]): the bytes of a heap frame, or the
-    /// encoder a lent chain re-runs per fragment, each fragment encoded straight
-    /// into a slot the conduit's link lends with the encoder keeping only that
-    /// fragment's range of the message (`frame_encode::write_fragment`). One walk,
-    /// so the two forms cannot differ in anything but where the bytes are written.
-    ///
-    /// Nothing measures the message first: the first fragment's write runs the
-    /// encoder over the whole message, the plan cuts that fragment as every message
-    /// past one chunk is cut (`FragmentPlan::measured_by_first`), and the chain is
-    /// admitted between that write and its emit. `emit.sn` was minted for the frame
-    /// the message did not fit, and every end of the chain before its first fragment
-    /// left gives it back.
-    #[cfg(all(
-        feature = "transport-fragmentation",
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ))]
-    // Out of line, so the heap frame's emit and the lent entry share one walk.
-    #[cold]
-    #[inline(never)]
-    fn emit_fragment_chain<'s>(
-        &'s self,
-        batch: &mut BatchTx,
-        body: crate::frame_encode::FragmentBody<'_>,
-        emit: FrameEmit,
-        mut lent: RoomLent<'s, R>,
-    ) -> ChainEnd {
-        let FrameEmit {
-            ext_qos,
-            sn,
-            reliable,
-            mtu,
-            sn_mask,
-            deadline,
-            ..
-        } = emit;
-        let reliability = crate::reliability::Reliability::from_reliable_bool(reliable);
-        // The conduit the follow-on SNs reserve on IS the frame's conduit:
-        // `ext_qos = Some(p)` iff the effective priority `p != DEFAULT`
-        // (dispatch_network_message_at), and a DEFAULT frame carries `None`,
-        // so `ext_qos.unwrap_or(DEFAULT)` reconstructs the effective
-        // priority exactly (no separate param — keeps the arg count sane).
-        let priority = ext_qos.unwrap_or(crate::qos::Priority::DEFAULT);
-        // R311y215 — a QoS chain carries an ext_qos on every fragment, so
-        // the count (which the follow-on SN reserve below must match) uses
-        // the same qos budget the `fragment_body` chunker does.
-        // R2238 (open-debt item 580) — the chain STREAMS: one fragment
-        // is built, paid for out of the session's finite fragment TX
-        // budget, and written, and only then is the next one built.
-        //
-        // The pre-R2238 code reserved `count - 1` follow-on SNs up
-        // front and then walked a `Vec` the encoder had already
-        // materialised whole. Both halves of that are now per-fragment,
-        // and the SN policy is UNCHANGED by it: the oversize frame's
-        // already-minted `sn` IS the first fragment's SN and each
-        // further fragment reserves exactly one more, so the chain
-        // stays ring-consecutive from `sn` with no skipped SN
-        // (R311y206; zenoh `io/zenoh-transport/src/common/pipeline.rs`
-        // @ `fn on_next_fragment` reuses
-        // the frame SN slot and the `multicast_frame_or_fragments`
-        // twin does the same). Reserving as we go rather than in
-        // advance is not a weakening: the whole walk runs inside the
-        // one conduit-lock hold, which is what made the split
-        // reservation atomic w.r.t. a concurrent sender in the first
-        // place. What it BUYS is that an abandoned chain reserves
-        // only the SNs it actually put on the wire, instead of
-        // punching a `count`-wide hole in the conduit's ring.
-        //
-        // R311y215 — every reserve is on the SAME (priority, reliable)
-        // conduit the first fragment minted from (the base-mint +
-        // reserve MUST share one conduit key, else conduit[priority]
-        // under-advances and reuses an SN).
-        //
-        // ARCHITECTURE section 9.1 — the PLAN walks the chain and each
-        // fragment is written by `Self::send_fragment`, into a lent slot
-        // where the link lends one and on the heap where it does not.
-        let mut plan =
-            crate::frame_encode::FragmentPlan::measured_by_first(mtu, sn, sn_mask, ext_qos);
-        // A fresh plan opens with its first span.
-        let Some(first) = plan.next_span() else {
-            return Ok(UnicastPush::Pushed);
-        };
-        // The chain is admitted by its first fragment's send, between that fragment's write and
-        // its emit (`Self::admit_chain`). That fragment is written in the slot lent with the room
-        // the frame asked for.
-        let on = ChainConduit { reliable, ext_qos };
-        let len = match self.send_fragment(batch, &first, body, on, Some(&emit), &mut lent) {
-            Ok(len) => len,
-            // Nothing of the message left. The conduit's lock has been held since `sn` was
-            // minted, so it is still the last one, and the next frame on the channel must
-            // carry it again. Left spent it is a 1-SN hole in the reliable ring, which the
-            // half-window check of a peer that does not tolerate it (zenoh-pico: the session
-            // closes at the next frame) turns into a lost session, while the caller was told
-            // only that this one message failed.
-            Err(end) => {
-                self.tx.frame_sn.unmint(priority, reliable);
-                return end;
-            }
-        };
-        plan.measure(len);
-        let mut deadline = deadline;
-        deadline.next_fragment();
-        // A chain abandoned once some of it is on the wire ends in one place: the stop fragment
-        // at the SN the abandoned fragment would have had, reserved first unless the fragment
-        // reserved it already, and the answer the abandon gives.
-        let (stop_sn, reserve_stop, abandoned) = loop {
-            // The span is taken before the draw, so its SN names the fragment
-            // this iteration is about to send — which is also the SN
-            // the stop fragment takes if the draw fails, keeping the
-            // conduit's ring gapless across the abandon. The plan is not read
-            // again once a draw fails.
-            let Some(span) = plan.next_span() else {
-                return Ok(UnicastPush::Pushed);
-            };
-            let this_sn = span.sn;
-            // R2926 — each further fragment waits for room against the
-            // message's ONE deadline, as upstream's chain waits for a
-            // batch per fragment (`io/zenoh-transport/src/common/pipeline.rs`
-            // @ `// Otherwise, an ephemeral batch is created to send the stop fragment`).
-            // The first fragment's room was asked before its SN was
-            // minted. A chain that runs out mid-way is abandoned the way
-            // a spent fragment budget abandons it just below: under the
-            // `tx-fragment-credit` policy the stop fragment, outside the queue's bound as upstream's
-            // ephemeral batch is outside its pool, and the message is a
-            // congestion drop. A chain whose every frame's room the sender reserved asks for
-            // none: that room is the sender's, and asking would count its own promise.
-            if !deadline.is_covered() {
-                // A slot still held for the chain goes back before the next is asked for, and
-                // the one lent with this room is the fragment's.
-                lent.give_back();
-                let room;
-                (room, lent) = self.room_lent_within(reliability, priority, false, &mut deadline);
-                if room == crate::link::LinkRoom::Congested {
-                    // (A stop marker the link lends no slot for is lost, and the
-                    // peer's staged chain with it: there is nothing more to send
-                    // it on a profile that has no heap frame to fall back to.)
-                    break (this_sn, true, Ok(UnicastPush::Congested));
-                }
-            }
-            // Fragments are already on the wire and the peer is
-            // staging them. Tell it to stop — the marker is the
-            // abandon NOTICE, not chain payload, so it is drawn
-            // OUTSIDE the budget (upstream's ephemeral stop batch
-            // is outside its pool for the same reason). It does
-            // spend an SN, which zenoh's receive-side `SeqNum::roll`
-            // requires of every accepted transport message.
-            #[cfg(feature = "tx-fragment-credit")]
-            if deadline.credits_fragments() && !self.tx.take_fragment_credit() {
-                break (
-                    this_sn,
-                    true,
-                    Err(crate::send_wire_error::SendWireError::FragmentTxBudgetExhausted),
-                );
-            }
-            self.tx.frame_sn.reserve_next(priority, reliable);
-            // Every fragment rides the frame's conduit (`priority`
-            // reconstructed above == the SN-mint conduit) so the whole
-            // chain pins to one link (y217 one-conduit=one-link).
-            // A fragment that does not leave ends the chain after the ones already on the wire,
-            // as below: the stop marker on the SN reserved for it, or that SN given back.
-            if let Err(end) = self.send_fragment(batch, &span, body, on, None, &mut lent) {
-                break (this_sn, false, end);
-            }
-            deadline.next_fragment();
-        };
-        #[cfg(feature = "tx-fragment-credit")]
-        if deadline.credits_fragments() {
-            if reserve_stop {
-                self.tx.frame_sn.reserve_next(priority, reliable);
-            }
-            let _ = self.send_fragment(
-                batch,
-                &crate::frame_encode::FragmentSpan::stop(stop_sn),
-                body,
-                on,
-                None,
-                &mut lent,
-            );
-            return abandoned;
-        }
-        // Without the stop fragment (the policy off, or a build without it) the chain ends where
-        // it was cut, as zenoh-pico's does when a
-        // fragment's write fails: nothing more of it leaves, and the peer lets go of what it
-        // staged when the next chain begins. The sequence number of the fragment that did not
-        // leave is given back where it was reserved, so the conduit's ring has no gap.
-        #[cfg(not(feature = "tx-fragment-credit"))]
-        let _ = stop_sn;
-        if !reserve_stop {
-            self.tx.frame_sn.unmint(priority, reliable);
-        }
-        abandoned
-    }
-
-    /// Put ONE fragment of a chain on its conduit's link: written straight into
-    /// a slot that link lends when it lends one that holds the fragment, else
-    /// written on the heap and sent through the byte door. The bytes are the
-    /// same either way (`frame_encode::write_fragment` writes both); where they
-    /// went is counted on the conduit ([`FragmentLendCounts`]). Answers the length
-    /// of the message the fragment was cut from, which its write measures.
-    ///
-    /// The conduit is the frame's: `ext_qos` reconstructs its priority as the
-    /// SN mint did, so every fragment of a chain is lent by, and sent on, the
-    /// one link the conduit is routed to.
-    ///
-    /// `admit` is the frame a chain's first fragment is cut from, which the chain is admitted
-    /// by between that fragment's write and its emit, with the length the write measured
-    /// ([`Self::admit_chain`]): a refusal ends the chain with the fragment unsent (a lent slot
-    /// goes back with the lease).
-    #[cfg(all(
-        feature = "transport-fragmentation",
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ))]
-    // Out of line: the chain writes a fragment from its loop and its stop marker from one body.
-    #[inline(never)]
-    fn send_fragment(
-        &self,
-        batch: &mut BatchTx,
-        span: &crate::frame_encode::FragmentSpan,
-        body: crate::frame_encode::FragmentBody<'_>,
-        on: ChainConduit,
-        admit: Option<&FrameEmit>,
-        lent: &mut RoomLent<'_, R>,
-    ) -> Result<usize, ChainEnd> {
-        let ChainConduit { reliable, ext_qos } = on;
-        let reliability = crate::reliability::Reliability::from_reliable_bool(reliable);
-        let priority = ext_qos.unwrap_or(crate::qos::Priority::DEFAULT);
-        // A build that lends no slot holds none for the fragment.
-        #[cfg(not(feature = "transport-tx-lend"))]
-        let _ = lent;
-        // The fragment in a slot the conduit's link lends: `Ok` once the slot decided it (sent,
-        // or the chain ended by `admit`), `Err(None)` when the link lent none, and
-        // `Err(Some(why))` when the write refused the slot it was lent.
-        #[cfg(feature = "transport-tx-lend")]
-        let lent = self.with_conduit_link(reliability, priority, |link| {
-            // The slot lent with the room the fragment asked for, when this link lent it.
-            let grant = lent.take_on(link);
-            // Lent from where `acquire` wrote it, as `write_n_msg` lends its slot.
-            let held = link.hold();
-            let mut lease = held.as_deref().and_then(|driver| match grant {
-                Some(grant) => crate::tx_lease::TxLease::lent(driver, grant),
-                None => self.lease_on(link, driver, span.wire_bound(), priority),
-            });
-            let Some(slot) = lease.as_mut() else {
-                return Err(None);
-            };
-            let len = match crate::frame_encode::write_fragment(
-                slot.frame_mut(),
-                span,
-                body,
-                reliable,
-                ext_qos,
-            ) {
-                Ok(len) => len,
-                Err(why) => return Err(Some(why)),
-            };
-            if let Some(Err(end)) = admit.map(|emit| self.admit_chain(len, span, emit)) {
-                return Ok(Err(end));
-            }
-            self.tx
-                .emit_on_link(link, &[], Some(slot), reliability, priority, false);
-            Ok(Ok(len))
-        });
-        #[cfg(feature = "transport-tx-lend")]
-        let short = match lent {
-            Ok(answer) => {
-                if answer.is_ok() {
-                    let counts = &mut batch.frag_lend;
-                    counts.slot_fragments = counts.slot_fragments.wrapping_add(1);
-                }
-                return answer;
-            }
-            // A refusal that is not for room is the encoder's, which no other buffer would
-            // answer otherwise.
-            Err(Some(why)) if why != sce_forge_runtime::codec::CodecError::BufferOverflow => {
-                return Err(Err(crate::send_wire_error::SendWireError::Codec(why)));
-            }
-            Err(short) => short.is_some(),
-        };
-        // Fixed-memory step S4 — under `tx-lend-only` no slot, or one the
-        // fragment does not fit, is a refusal, and the fragment is not written on
-        // the heap.
-        #[cfg(feature = "tx-lend-only")]
+        // How many messages the open frame holds: one more where this one joined it, one where it
+        // opened it, none where no frame is left open.
+        #[cfg(feature = "transport-batching")]
         {
-            let _ = short;
-            Err(Err(crate::send_wire_error::SendWireError::LinkRefused(
-                self.tx.refuse(crate::link::LinkDropCause::NoTxSlot),
-            )))
-        }
-        #[cfg(not(feature = "tx-lend-only"))]
-        {
-            // A fragment the slot cannot hold gave the slot back (the lease's drop) and is
-            // written on the heap below.
-            #[cfg(feature = "transport-tx-lend")]
-            {
-                let counts = &mut batch.frag_lend;
-                if short {
-                    counts.heap_short_slot = counts.heap_short_slot.wrapping_add(1);
-                } else {
-                    counts.heap_no_slot = counts.heap_no_slot.wrapping_add(1);
+            let open_after = batch.place.open_frame();
+            batch.count = match open_after {
+                None => 0,
+                Some(_) if open_after != open_before => 1,
+                Some(_) if pushed == Ok(crate::tx_deadline::PushOutcome::Pushed) => {
+                    batch.count.saturating_add(1)
                 }
+                Some(_) => batch.count,
+            };
+        }
+        match pushed {
+            #[cfg(all(feature = "transport-fragmentation", feature = "alloc"))]
+            Ok(crate::tx_deadline::PushOutcome::Congested) if wire.put_chain_down() => {
+                Pushed::ChainPutDown
             }
-            #[cfg(not(feature = "transport-tx-lend"))]
-            let _ = batch;
-            let mut wire = alloc::vec::Vec::with_capacity(span.wire_bound());
-            // The vector refuses no write, but the body can refuse itself (an encoder that composes
-            // its message as it writes it), as it does in a slot: refused before a byte leaves.
-            let len =
-                match crate::frame_encode::write_fragment(&mut wire, span, body, reliable, ext_qos)
-                {
-                    Ok(len) => len,
-                    Err(why) => return Err(Err(crate::send_wire_error::SendWireError::Codec(why))),
-                };
-            if let Some(Err(end)) = admit.map(|emit| self.admit_chain(len, span, emit)) {
-                return Err(end);
-            }
-            self.send_wire(&wire, reliability, priority);
-            Ok(len)
+            pushed => Pushed::Written(pushed),
         }
-    }
-
-    /// Whether a chain whose first fragment measured its message at `len` bytes may begin: asked
-    /// between that fragment's write and its emit, in this order, so a refusal ends the chain
-    /// before a byte of it leaves. `first` is that fragment's span and `emit` the frame the
-    /// message did not fit.
-    #[cfg(all(
-        feature = "transport-fragmentation",
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ))]
-    fn admit_chain(
-        &self,
-        len: usize,
-        first: &crate::frame_encode::FragmentSpan,
-        emit: &FrameEmit,
-    ) -> Result<(), ChainEnd> {
-        // `len` is EXACTLY what a receiver stages: the chunks carry it and nothing else, and
-        // the reassembler rejoins them into it. So it is the right unit to test against the
-        // slot cap — the framed message would over-count by the header the fragments strip,
-        // and the caller's payload would under-count by the network-message envelope they
-        // keep. A message past the cap spends no fragment credit.
-        if len > emit.max_reassembly_bytes {
-            return Err(Err(
-                crate::send_wire_error::SendWireError::ExceedsReassemblyCap,
-            ));
-        }
-        // A sender that may not wait can send a chain only when the lane holds the whole of it
-        // at once. A chain is wire-atomic: it is not put down at the fragment the lane fills at
-        // and picked up again later, so a chain the lane cannot hold would be begun, abandoned
-        // at the same fragment and begun again, for ever, by a sender that asks for room
-        // without waiting. Every fragment but the last has to find the lane under its bound
-        // with the ones before it queued, and a fragment weighs at most `mtu`. The sender sends
-        // it waiting. The chain that fits may still find the lane full and is abandoned and put
-        // down for later, which is what a probe does with a frame. A probe exists where the
-        // session has its heap (`alloc`).
-        #[cfg(feature = "alloc")]
-        if emit.deadline.is_probe() {
-            let priority = emit.ext_qos.unwrap_or(crate::qos::Priority::DEFAULT);
-            let before_last = first.fragments_after(len).saturating_mul(emit.mtu);
-            if before_last >= self.tx.lane_bytes(priority) {
-                return Err(Ok(UnicastPush::Chain));
-            }
-        }
-        #[cfg(not(feature = "alloc"))]
-        let _ = first;
-        // Nothing left this session, and nothing has left for THIS message: there is no chain
-        // for a peer to be holding, so no marker is due. Upstream's equivalent arm restores the
-        // SN and writes nothing (`common/pipeline.rs`, `ext_first.is_some()`), and so does
-        // this.
-        #[cfg(feature = "tx-fragment-credit")]
-        if emit.deadline.credits_fragments() && !self.tx.take_fragment_credit() {
-            return Err(Err(
-                crate::send_wire_error::SendWireError::FragmentTxBudgetExhausted,
-            ));
-        }
-        Ok(())
     }
 }
 
-/// How a chain ends before its walk is done: the answer the push gives, a refusal among them.
-#[cfg(all(
-    feature = "transport-fragmentation",
-    any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    )
-))]
-type ChainEnd = Result<UnicastPush, crate::send_wire_error::SendWireError>;
-
-/// The limits a group's frames are cut, numbered and waited for by, settled when the group is
-/// joined: a group has no handshake, so its terms are its own and every member's
+/// The limits a group's frames are cut and numbered by, settled when the group is joined: a
+/// group has no handshake, so its terms are its own and every member's
 /// (`crate::multicast_params::MulticastParams`), where a link's are settled by its establishment.
 #[derive(Debug, Clone)]
 pub struct GroupTxLimits {
@@ -3154,15 +1891,13 @@ pub struct GroupTxLimits {
     /// Whether the group's batches are compressed. Read only where the build compresses
     /// (`transport-compression`).
     pub compresses: bool,
-    /// The waits a message may spend for room, by whether it may be dropped.
-    pub tx_queue: crate::session_init_params::TxQueueConf,
 }
 
 impl GroupTxLimits {
     /// The limits of the group `params` describes, which its JOIN states and every member frames
     /// by: its frames cut to the group's frame budget and numbered on its ring, its conduits and
-    /// compression as it runs them, the waits of its queue, and no bound on a chain, since a
-    /// member's reassembly cap is its own.
+    /// compression as it runs them, and no bound on a chain, since a member's reassembly cap is
+    /// its own. The waits of its queue are its sender's (`MulticastParams::tx_queue`).
     pub fn of_group(params: &crate::multicast_params::MulticastParams) -> Self {
         Self {
             frame_budget: params.frame_budget(),
@@ -3170,7 +1905,6 @@ impl GroupTxLimits {
             max_reassembly_bytes: usize::MAX,
             qos: params.is_qos,
             compresses: params.compression,
-            tx_queue: params.tx_queue,
         }
     }
 
@@ -3198,18 +1932,7 @@ impl GroupTxLimits {
 
 /// The conduit a network message rides: its priority and whether its reliable channel. Two bytes,
 /// passed in a register.
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Conduit {
     /// The priority the message is sent at, before its transport maps it to a conduit it runs.
@@ -3222,18 +1945,7 @@ pub struct Conduit {
     pub held: bool,
 }
 
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 impl Conduit {
     /// The conduit of a message that is not held.
     pub fn new(priority: Priority, reliable: bool) -> Self {
@@ -3250,55 +1962,16 @@ impl Conduit {
 /// by it, and a link that sizes its slot by the ask is asked for it. A lend-only build has neither:
 /// each of its frames asks for the whole batch budget, as zenoh-pico's batch is the budget whatever
 /// it carries, so its sends measure nothing and the hint is nothing.
-#[cfg(all(
-    not(feature = "tx-lend-only"),
-    any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    )
-))]
+#[cfg(all(not(feature = "tx-lend-only"), wz_data_send))]
 pub type SizeHint = usize;
 
 /// [`SizeHint`] of a lend-only build: nothing.
-#[cfg(all(
-    feature = "tx-lend-only",
-    any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    )
-))]
+#[cfg(all(feature = "tx-lend-only", wz_data_send))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SizeHint;
 
 /// The hint of a message `measure` sizes, measured only where a frame is sized by it.
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 #[inline(always)]
 pub fn size_hint(measure: impl FnOnce() -> usize) -> SizeHint {
     #[cfg(not(feature = "tx-lend-only"))]
@@ -3319,18 +1992,7 @@ pub fn size_hint(measure: impl FnOnce() -> usize) -> SizeHint {
 /// whatever the transport: a link's dispatch and a group's transmit state read it alike, as
 /// zenoh-pico's one send reads one `_z_network_message_t` for either
 /// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `z_result_t _z_send_n_msg(`).
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Outbound {
     /// The conduit and channel the message rides.
@@ -3341,18 +2003,7 @@ pub struct Outbound {
     pub size: SizeHint,
 }
 
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 impl Outbound {
     /// A publication: on the band its publisher chose, on its channel, by its own QoS.
     pub fn publication(
@@ -3407,36 +2058,14 @@ impl Outbound {
 /// describe the transport, so every message, a link's or a group's, is counted on the band of the
 /// conduit its frame rides, which the transport reads where it counts. Without `transport-stats`
 /// there is nothing to count and it holds nothing.
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 #[derive(Clone, Copy)]
 pub struct TxCount {
     #[cfg(feature = "transport-stats")]
     class: crate::stats::NetworkStatsClass,
 }
 
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 impl TxCount {
     /// A message of `class`. A sender of a build without `transport-stats` hands
     /// `NetworkStatsClass::unread`, which is not kept.
@@ -3463,18 +2092,7 @@ impl TxCount {
 /// ([`Outbound`]), what the counters take of it once pushed ([`TxCount`]) and the encoder that
 /// writes its body where the frame is built. A message written from borrowed parts is sent as this
 /// and is never an owned message, so it costs no allocation of its own.
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 #[derive(Clone, Copy)]
 pub struct OutboundMessage<'a> {
     /// Its conduit and channel, its own QoS and the bound of its body.
@@ -3485,18 +2103,7 @@ pub struct OutboundMessage<'a> {
     pub body: &'a (dyn crate::tx_buf::WireWrite + 'a),
 }
 
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 impl<'a> OutboundMessage<'a> {
     /// `outbound`, of `class`, written by `body`: the one way a message a link or a group sends is
     /// made.
@@ -3627,6 +2234,10 @@ pub struct GroupTx<R: SessionRuntime> {
     tx: TransportTx<R>,
     link: LinkTx<R>,
     limits: GroupTxLimits,
+    /// The waits a message of the group may spend for room, by whether it may be dropped. A
+    /// build that sends no network message sends nothing that waits.
+    #[cfg(wz_data_send)]
+    tx_queue: crate::session_init_params::TxQueueConf,
     /// The set an aggregated unicast session routes by: a group sends on its one link, so the set
     /// is empty and every frame leaves by `link`.
     #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
@@ -3635,14 +2246,21 @@ pub struct GroupTx<R: SessionRuntime> {
 
 impl<R: SessionRuntime> GroupTx<R> {
     /// The transmit state of a group that sends on `driver`, every conduit and channel at
-    /// `initial_sn`, framed by `limits`. Its send gate is open at once: the limits a link waits
-    /// for its establishment to settle are the group's from the start. Its link has no cells in a
-    /// registry partition: what it hands over is counted in its wire counters alone.
-    pub fn new(driver: R::LinkSink, initial_sn: u64, limits: GroupTxLimits) -> Self {
+    /// `initial_sn`, framed by `limits`, its messages waiting for room as `tx_queue` says. Its
+    /// send gate is open at once: the limits a link waits for its establishment to settle are the
+    /// group's from the start. Its link has no cells in a registry partition: what it hands over
+    /// is counted in its wire counters alone.
+    pub fn new(
+        driver: R::LinkSink,
+        initial_sn: u64,
+        limits: GroupTxLimits,
+        tx_queue: crate::session_init_params::TxQueueConf,
+    ) -> Self {
         Self::made(
             R::place_link(driver),
             initial_sn,
             limits,
+            tx_queue,
             #[cfg(feature = "transport-stats")]
             crate::stats_registry::TransportMetrics::default(),
             #[cfg(feature = "transport-stats")]
@@ -3658,6 +2276,7 @@ impl<R: SessionRuntime> GroupTx<R> {
         driver: R::LinkSink,
         initial_sn: u64,
         limits: GroupTxLimits,
+        tx_queue: crate::session_init_params::TxQueueConf,
         metrics: crate::stats_registry::TransportMetrics,
         slot: crate::stats_registry::LinkSlot,
     ) -> Self {
@@ -3665,6 +2284,7 @@ impl<R: SessionRuntime> GroupTx<R> {
             R::place_link(driver),
             initial_sn,
             limits,
+            tx_queue,
             metrics,
             Some(slot),
         )
@@ -3673,11 +2293,17 @@ impl<R: SessionRuntime> GroupTx<R> {
     /// [`Self::new`] over a link its holder placed already: `place`, the handle the group's
     /// transmit half keeps on the link, which a holder that keeps the link in a row of its own
     /// made, and lets go of after the group's state.
-    pub fn placed(place: R::LinkPlace, initial_sn: u64, limits: GroupTxLimits) -> Self {
+    pub fn placed(
+        place: R::LinkPlace,
+        initial_sn: u64,
+        limits: GroupTxLimits,
+        tx_queue: crate::session_init_params::TxQueueConf,
+    ) -> Self {
         Self::made(
             place,
             initial_sn,
             limits,
+            tx_queue,
             #[cfg(feature = "transport-stats")]
             crate::stats_registry::TransportMetrics::default(),
             #[cfg(feature = "transport-stats")]
@@ -3691,19 +2317,23 @@ impl<R: SessionRuntime> GroupTx<R> {
         place: R::LinkPlace,
         initial_sn: u64,
         limits: GroupTxLimits,
+        tx_queue: crate::session_init_params::TxQueueConf,
         metrics: crate::stats_registry::TransportMetrics,
         slot: crate::stats_registry::LinkSlot,
     ) -> Self {
-        Self::made(place, initial_sn, limits, metrics, Some(slot))
+        Self::made(place, initial_sn, limits, tx_queue, metrics, Some(slot))
     }
 
     fn made(
         place: R::LinkPlace,
         initial_sn: u64,
         limits: GroupTxLimits,
+        tx_queue: crate::session_init_params::TxQueueConf,
         #[cfg(feature = "transport-stats")] metrics: crate::stats_registry::TransportMetrics,
         #[cfg(feature = "transport-stats")] slot: Option<crate::stats_registry::LinkSlot>,
     ) -> Self {
+        #[cfg(not(wz_data_send))]
+        let _ = tx_queue;
         let link = LinkTx::over_place(
             place,
             #[cfg(feature = "transport-stats")]
@@ -3720,6 +2350,8 @@ impl<R: SessionRuntime> GroupTx<R> {
             ),
             link,
             limits,
+            #[cfg(wz_data_send)]
+            tx_queue,
             #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
             no_links: crate::session_actions::LinkSet::<R>::default(),
         }
@@ -3739,7 +2371,15 @@ impl<R: SessionRuntime> GroupTx<R> {
     /// takes, in the group's ring: what the group's JOIN advertises. A frame the walk handed its
     /// link is behind it, whether or not the socket has written it yet.
     pub fn next_sn(&self, priority: Priority, reliable: bool) -> crate::sn::Sn {
-        crate::sn::from_wire(self.tx.frame_sn.next(priority, reliable)) & self.limits.sn_mask
+        self.tx
+            .conduits
+            .with_conduit(priority, |batch| self.sn_of(batch, reliable))
+    }
+
+    /// The number the next frame of `reliable`'s channel on the conduit `batch` takes, in the
+    /// group's ring, read by the holder of the conduit's lock.
+    fn sn_of(&self, batch: &BatchTx, reliable: bool) -> crate::sn::Sn {
+        crate::sn::from_wire(batch.numbers().count(reliable)) & self.limits.sn_mask
     }
 
     /// Start every conduit and channel at `initial_sn`, the origin stated for the group's link, in
@@ -3747,7 +2387,7 @@ impl<R: SessionRuntime> GroupTx<R> {
     /// next number. Called before the group's first send: a later call would number its frames
     /// back.
     pub fn start_at(&self, initial_sn: u64) {
-        self.tx.frame_sn.reset(initial_sn);
+        self.tx.start_at(initial_sn);
     }
 
     /// The counters the group's sends are counted into: the walk's emit counts each frame it
@@ -3793,36 +2433,19 @@ impl<R: SessionRuntime> GroupTx<R> {
     /// conduit's lock on: the conduit locked, the frame opened or joined, its room asked within
     /// the message's wait, its sequence number minted and the frame handed to the group's link,
     /// or cut into a chain past the frame budget. A message that may be dropped and finds its
-    /// conduit held by another sender does what the queue profile of the group's limits says
+    /// conduit held by another sender does what the group's queue profile says
     /// (`TxQueueConf::held_drop`): zenoh's asks the link for room within its wait, pico's drops it
     /// at once (`PushOutcome::Held`), as zenoh-pico's dropping send fails its try of the transmit
     /// lock; one that may not be dropped waits for the lock. A control message is sent behind what
     /// the link holds. A body the codec refuses is `PushOutcome::Refused`; a group whose link's
     /// writer is gone, or a send the link refused, is the error.
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    ))]
+    #[cfg(wz_data_send)]
     pub fn send(
         &self,
         message: Outbound,
         body: &dyn crate::tx_buf::WireWrite,
     ) -> Result<crate::tx_deadline::PushOutcome, crate::send_wire_error::SendWireError> {
-        self.send_within(
-            message,
-            body,
-            &self.limits.tx_queue,
-            message.droppable(),
-            false,
-        )
+        self.send_within(message, body, &self.tx_queue, message.droppable(), false)
     }
 
     /// [`Self::send`] of a message that may not wait, whatever its congestion control: its room is
@@ -3830,18 +2453,7 @@ impl<R: SessionRuntime> GroupTx<R> {
     /// (`PushOutcome::Held`), whatever the queue profile says. What the group's own step sends (a
     /// reply its dispatch answers) runs inside the wait a sender of the group waits with, so a
     /// wait of its own could only wait on itself.
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    ))]
+    #[cfg(wz_data_send)]
     pub fn send_at_once(
         &self,
         message: Outbound,
@@ -3853,7 +2465,7 @@ impl<R: SessionRuntime> GroupTx<R> {
             wait_before_close_us: 0,
             no_progress_us: None,
             held_drop: crate::session_init_params::HeldDrop::DropAtOnce,
-            ..self.limits.tx_queue
+            ..self.tx_queue
         };
         self.send_within(message, body, &at_once, true, false)
     }
@@ -3897,7 +2509,7 @@ impl<R: SessionRuntime> GroupTx<R> {
         message: Outbound,
         body: &dyn crate::tx_buf::WireWrite,
     ) -> Result<crate::tx_deadline::PushOutcome, crate::send_wire_error::SendWireError> {
-        self.send_within(message, body, &self.limits.tx_queue, false, true)
+        self.send_within(message, body, &self.tx_queue, false, true)
     }
 
     /// Write into `on` the next number of every conduit and channel: what a JOIN the group sends
@@ -3911,11 +2523,11 @@ impl<R: SessionRuntime> GroupTx<R> {
             let priority = Priority::from_wire(wire as u8);
             self.tx
                 .conduits
-                .with_conduit(priority, |_batch: &mut BatchTx| {
+                .with_conduit(priority, |batch: &mut BatchTx| {
                     #[cfg(feature = "transport-batching")]
-                    self.route().flush_conduit(priority, _batch);
+                    self.route().flush_conduit(priority, batch);
                     for reliable in [true, false] {
-                        on.set_next(priority, reliable, self.next_sn(priority, reliable));
+                        on.set_next(priority, reliable, self.sn_of(batch, reliable));
                     }
                 });
         }
@@ -3926,18 +2538,7 @@ impl<R: SessionRuntime> GroupTx<R> {
 
     /// The conduit a message of `priority` rides in this group ([`GroupTxLimits::conduit_of`]):
     /// what a message's drop is counted against.
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    ))]
+    #[cfg(wz_data_send)]
     pub fn conduit_of(&self, priority: Priority) -> Priority {
         self.limits.conduit_of(priority)
     }
@@ -3945,18 +2546,7 @@ impl<R: SessionRuntime> GroupTx<R> {
     /// The one body of the group's sends: `message` written within the waits of `conf`, its
     /// conduit's lock tried (`try_lock`) or waited for, and its room asked for or, where its
     /// sender holds it (`reserved`), not.
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    ))]
+    #[cfg(wz_data_send)]
     fn send_within(
         &self,
         message: Outbound,
@@ -3970,11 +2560,6 @@ impl<R: SessionRuntime> GroupTx<R> {
             return Err(crate::send_wire_error::SendWireError::TransportUnavailable);
         }
         let priority = self.conduit_of(message.conduit.priority);
-        // A frame of the default priority carries no QoS extension, as a unicast frame does not.
-        #[cfg(feature = "transport-qos")]
-        let ext_qos = (priority != Priority::DEFAULT).then_some(priority);
-        #[cfg(not(feature = "transport-qos"))]
-        let ext_qos = None;
         // A control message is a barrier, as the unicast dispatch makes it on its link: what the
         // link holds leaves before it, so a retraction never overtakes data sent before it that
         // still names what it retracts.
@@ -4000,10 +2585,10 @@ impl<R: SessionRuntime> GroupTx<R> {
                 priority,
                 held: false,
                 reserved,
+                #[cfg(feature = "transport-lowlatency")]
+                lean: false,
             },
             FrameEmit {
-                ext_qos,
-                sn: 0,
                 reliable: message.conduit.reliable,
                 mtu: self.limits.frame_budget,
                 sn_mask: self.limits.sn_mask,
@@ -4015,6 +2600,9 @@ impl<R: SessionRuntime> GroupTx<R> {
             body,
         ) {
             Pushed::Written(pushed) => pushed,
+            // A chain is put down so only for a probe, which a group's sender is not.
+            #[cfg(all(feature = "transport-fragmentation", feature = "alloc"))]
+            Pushed::ChainPutDown => Ok(PushOutcome::Congested),
             Pushed::NotTaken => return Ok(PushOutcome::Held),
         };
         // An express message takes what its conduit and the more urgent ones hold open with it.
@@ -4023,17 +2611,7 @@ impl<R: SessionRuntime> GroupTx<R> {
             let band = TxConduits::<R>::conduit_index(priority);
             route.drain_conduits(&|idx| idx <= band, true);
         }
-        match pushed {
-            Ok(UnicastPush::Pushed) => Ok(PushOutcome::Pushed),
-            Ok(UnicastPush::Congested) => Ok(PushOutcome::Congested),
-            // A chain is refused so only to a probe, which a group's sender is not.
-            #[cfg(all(feature = "transport-fragmentation", feature = "alloc"))]
-            Ok(UnicastPush::Chain) => Ok(PushOutcome::Congested),
-            Err(crate::send_wire_error::SendWireError::Codec(error)) => {
-                Ok(PushOutcome::Refused(error))
-            }
-            Err(error) => Err(error),
-        }
+        pushed
     }
 
     /// Whether a sender holds one of the group's conduits now: staging its message, writing its
@@ -4041,18 +2619,7 @@ impl<R: SessionRuntime> GroupTx<R> {
     /// the same task would take a conduit a second time, which no lock of a cooperative runtime
     /// allows, so a task that steps the group beside its senders reads no input while this answers
     /// `true` and leaves the input in the socket for its next step.
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    ))]
+    #[cfg(wz_data_send)]
     pub fn sending(&self) -> bool {
         self.tx.conduits.sending.iter().any(|flag| {
             crate::runtime_cell::FlagCell::load(flag, core::sync::atomic::Ordering::Relaxed)
@@ -4123,65 +2690,93 @@ impl<R: SessionRuntime> core::fmt::Debug for TransportTx<R> {
 /// and no invariant spans two conduits. That independence is what lets a
 /// congested low-priority conduit wait for its link without stalling a
 /// higher-priority one.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct BatchTx {
-    /// This conduit's open frame. Without `transport-batching` nothing stages
-    /// and the field is gone, leaving `BatchTx` its TX-ORDER lock role alone.
-    #[cfg(feature = "transport-batching")]
-    pub(crate) stage: BatchStage,
-    /// Where this conduit's batch frames were staged, counted. Cumulative: a
-    /// reopen resets the stage and keeps these, as it keeps the action trace.
-    #[cfg(all(feature = "transport-batching", feature = "transport-tx-lend"))]
-    pub(crate) lend: BatchLendCounts,
-    /// Where this conduit's fragments were written, counted. Cumulative, as
-    /// `lend` is.
-    #[cfg(all(
-        feature = "transport-fragmentation",
-        feature = "transport-tx-lend",
-        any(
-            feature = "session-unicast",
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ))]
-    pub(crate) frag_lend: FragmentLendCounts,
-    /// Where this conduit's frames sent whole, outside a batch window, were
-    /// written, counted. Cumulative, as `lend` is.
-    #[cfg(all(
-        feature = "transport-tx-lend",
-        any(
-            feature = "session-unicast",
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ))]
-    pub(crate) frame_lend: FrameLendCounts,
+    /// This conduit's send place: its batch, written where its link lends, and its numbers.
+    #[cfg(wz_data_send)]
+    pub(crate) place: crate::send_place::SendPlace<LinkLend, ConduitTxSn>,
+    /// This conduit's next number on each channel, in a build that sends no network message: a
+    /// sender's door to them is all that numbers its frames.
+    #[cfg(not(wz_data_send))]
+    sn: ConduitTxSn,
+    /// Network messages in the open frame: zenoh-pico's batch count, read per conduit. The flush
+    /// trigger is the byte budget, never this count.
+    #[cfg(all(feature = "transport-batching", wz_data_send))]
+    pub(crate) count: usize,
+}
+
+/// A conduit with nothing staged, whose first frame on either channel is numbered zero: what a
+/// runtime's own lock of a conduit is made over where no session numbers it.
+impl Default for BatchTx {
+    fn default() -> Self {
+        Self::numbered_from(0)
+    }
 }
 
 impl BatchTx {
-    /// The stage back to its initial state, the counts kept. The reopen
-    /// path's, and gated as it is.
-    #[cfg(all(feature = "session-reconnect", feature = "session-unicast"))]
-    fn reset(&mut self) {
-        #[cfg(feature = "transport-batching")]
+    /// A conduit with nothing staged, whose first frame on either channel is numbered
+    /// `initial_sn`. Its frames are cut by what each sender states (`SendPlace::frame_by`): the
+    /// conduit is the place's own, mapped by the sender, and the link compresses what it is handed.
+    fn numbered_from(initial_sn: u64) -> Self {
+        Self {
+            #[cfg(wz_data_send)]
+            place: crate::send_place::SendPlace::numbered(
+                LinkLend::new(),
+                ConduitTxSn::new(initial_sn),
+                GroupTxLimits {
+                    frame_budget: 0,
+                    sn_mask: crate::sn::Sn::MAX,
+                    max_reassembly_bytes: usize::MAX,
+                    qos: true,
+                    compresses: false,
+                },
+                // A batch its link has no room to begin is kept and offered again: a link
+                // answers so while it writes the rest of an earlier frame, which is no room a
+                // wait under the conduit's lock would make. A build whose links keep none waits
+                // for the link's room before it writes.
+                cfg!(wz_link_keeps),
+            ),
+            #[cfg(not(wz_data_send))]
+            sn: ConduitTxSn::new(initial_sn),
+            #[cfg(all(feature = "transport-batching", wz_data_send))]
+            count: 0,
+        }
+    }
+
+    /// This conduit's next number on each channel.
+    pub(crate) fn numbers(&self) -> &ConduitTxSn {
+        #[cfg(wz_data_send)]
         {
-            self.stage = BatchStage::default();
+            self.place.numbers()
+        }
+        #[cfg(not(wz_data_send))]
+        {
+            &self.sn
+        }
+    }
+
+    /// This conduit's next number on each channel, to take one or start them again.
+    pub(crate) fn numbers_mut(&mut self) -> &mut ConduitTxSn {
+        #[cfg(wz_data_send)]
+        {
+            self.place.numbers_mut()
+        }
+        #[cfg(not(wz_data_send))]
+        {
+            &mut self.sn
+        }
+    }
+
+    /// The stage back to its initial state and the numbers to `initial_sn`, the counts kept.
+    /// The reopen path's, and gated as it is: a slot the batch held was given back first.
+    #[cfg(all(feature = "session-reconnect", feature = "session-unicast"))]
+    fn reset(&mut self, initial_sn: u64) {
+        self.numbers_mut().reset(initial_sn);
+        #[cfg(wz_data_send)]
+        self.place.lose_batch();
+        #[cfg(all(feature = "transport-batching", wz_data_send))]
+        {
+            self.count = 0;
         }
     }
 }
@@ -4267,7 +2862,8 @@ pub struct FragmentLendCounts {
 #[cfg(all(
     feature = "transport-fragmentation",
     feature = "transport-tx-lend",
-    feature = "session-unicast"
+    feature = "session-unicast",
+    wz_data_send
 ))]
 impl FragmentLendCounts {
     fn add(&mut self, other: &Self) {
@@ -4297,7 +2893,11 @@ pub struct FrameLendCounts {
     pub heap_frames: u32,
 }
 
-#[cfg(all(feature = "transport-tx-lend", feature = "session-unicast"))]
+#[cfg(all(
+    feature = "transport-tx-lend",
+    feature = "session-unicast",
+    wz_data_send
+))]
 impl FrameLendCounts {
     fn add(&mut self, other: &Self) {
         self.slot_frames = self.slot_frames.wrapping_add(other.slot_frames);
@@ -4308,34 +2908,11 @@ impl FrameLendCounts {
 /// What one lend came to (`SessionLinkActions::send_lent_on`): the message left
 /// as the slot, the link lent no slot, or the writer refused the slot it was lent
 /// for a reason of its own.
-#[cfg(any(
-    all(
-        feature = "transport-tx-lend",
-        feature = "transport-lowlatency",
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ),
-    all(
-        feature = "tx-lend-only",
-        feature = "session-unicast",
-        any(
-            all(
-                any(feature = "codec-init-body", feature = "codec-open-body"),
-                any(feature = "session-unicast-open", feature = "session-unicast-accept")
-            ),
-            feature = "codec-close",
-        )
-    ),
+#[cfg(all(
+    feature = "tx-lend-only",
+    feature = "session-unicast",
+    any(feature = "codec-init-body", feature = "codec-open-body"),
+    any(feature = "session-unicast-open", feature = "session-unicast-accept")
 ))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Lend<E> {
@@ -4351,34 +2928,11 @@ pub(crate) enum Lend<E> {
 /// handed over as a trait object so the lend is one body whatever the message. A trait of its
 /// own and not `dyn Fn`: a closure's `dyn Fn` table also holds its `FnOnce` shim, which
 /// carries a second copy of the writer's body.
-#[cfg(any(
-    all(
-        feature = "transport-tx-lend",
-        feature = "transport-lowlatency",
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ),
-    all(
-        feature = "tx-lend-only",
-        feature = "session-unicast",
-        any(
-            all(
-                any(feature = "codec-init-body", feature = "codec-open-body"),
-                any(feature = "session-unicast-open", feature = "session-unicast-accept")
-            ),
-            feature = "codec-close",
-        )
-    ),
+#[cfg(all(
+    feature = "tx-lend-only",
+    feature = "session-unicast",
+    any(feature = "codec-init-body", feature = "codec-open-body"),
+    any(feature = "session-unicast-open", feature = "session-unicast-accept")
 ))]
 pub(crate) trait LentWrite {
     /// Write the message into `buf`, or refuse it.
@@ -4388,34 +2942,11 @@ pub(crate) trait LentWrite {
     ) -> Result<(), sce_forge_runtime::codec::CodecError>;
 }
 
-#[cfg(any(
-    all(
-        feature = "transport-tx-lend",
-        feature = "transport-lowlatency",
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ),
-    all(
-        feature = "tx-lend-only",
-        feature = "session-unicast",
-        any(
-            all(
-                any(feature = "codec-init-body", feature = "codec-open-body"),
-                any(feature = "session-unicast-open", feature = "session-unicast-accept")
-            ),
-            feature = "codec-close",
-        )
-    ),
+#[cfg(all(
+    feature = "tx-lend-only",
+    feature = "session-unicast",
+    any(feature = "codec-init-body", feature = "codec-open-body"),
+    any(feature = "session-unicast-open", feature = "session-unicast-accept")
 ))]
 impl<F> LentWrite for F
 where
@@ -4431,34 +2962,11 @@ where
 
 /// `write` as a [`LentWrite`]: a closure handed to a lend is written here, where its argument's
 /// type comes from the bound, and not where a `dyn LentWrite` is expected, which names none.
-#[cfg(any(
-    all(
-        feature = "transport-tx-lend",
-        feature = "transport-lowlatency",
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ),
-    all(
-        feature = "tx-lend-only",
-        feature = "session-unicast",
-        any(
-            all(
-                any(feature = "codec-init-body", feature = "codec-open-body"),
-                any(feature = "session-unicast-open", feature = "session-unicast-accept")
-            ),
-            feature = "codec-close",
-        )
-    ),
+#[cfg(all(
+    feature = "tx-lend-only",
+    feature = "session-unicast",
+    any(feature = "codec-init-body", feature = "codec-open-body"),
+    any(feature = "session-unicast-open", feature = "session-unicast-accept")
 ))]
 pub(crate) fn lent_write<F>(write: F) -> F
 where
@@ -4467,77 +2975,16 @@ where
     write
 }
 
-/// What putting one frame into a slot its link lends came to
-/// (`TxRoute::write_n_msg`).
-#[cfg(all(
-    feature = "transport-tx-lend",
-    any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    )
-))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FrameLend {
-    /// The frame left as the slot.
-    Sent,
-    /// The frame is past the batch budget: nothing was sent and the slot is
-    /// back. With fragmentation the message leaves as a chain of lent
-    /// fragments; without it, as one frame from the heap.
-    PastMtu,
-    /// Nothing was sent: no slot, or a slot too short to say; encode on the
-    /// heap as before.
-    Heap,
-    /// Nothing was sent: the message's own encoder refused it, which no other
-    /// buffer would answer otherwise.
-    Refused(sce_forge_runtime::codec::CodecError),
-}
-
 /// The link a slot lent with a room was lent by, kept as the routing gave it: a session's own link
 /// by its borrow, a link of an aggregated session's set by its share.
-#[cfg(all(
-    feature = "transport-tx-lend",
-    any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    )
-))]
+#[cfg(all(feature = "transport-tx-lend", wz_data_send))]
 enum LentOn<'a, R: SessionRuntime> {
     Own(&'a LinkTx<R>),
     #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
     Set(R::Shared<crate::session_actions::LinkState<R>>),
 }
 
-#[cfg(all(
-    feature = "transport-tx-lend",
-    any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    )
-))]
+#[cfg(all(feature = "transport-tx-lend", wz_data_send))]
 impl<R: SessionRuntime> LentOn<'_, R> {
     fn tx(&self) -> &LinkTx<R> {
         match self {
@@ -4548,148 +2995,65 @@ impl<R: SessionRuntime> LentOn<'_, R> {
     }
 }
 
-/// The room a send asked for, held until its frame is written (`TxRoute::room_lent_within`): the
-/// slot its link lent with the answer, which the frame's lease takes on that link, and which goes
-/// back unsent with this value when the frame did not take it. A build that lends no slot holds
-/// nothing in it.
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+/// The room a send asked for, held until its frame is written ([`LinkWire`]'s ask for a frame's
+/// room): the slot its link lent with the answer, which the frame's lease takes on that link, and
+/// which goes back unsent with this value when the frame did not take it.
+#[cfg(all(feature = "transport-tx-lend", wz_data_send))]
 pub(crate) struct RoomLent<'a, R: SessionRuntime> {
-    #[cfg(feature = "transport-tx-lend")]
     on: Option<LentOn<'a, R>>,
-    #[cfg(feature = "transport-tx-lend")]
-    grant: Option<crate::link::TxSlotGrant>,
-    #[cfg(not(feature = "transport-tx-lend"))]
-    _route: core::marker::PhantomData<&'a LinkTx<R>>,
+    lent: Option<crate::link::TxLent>,
 }
 
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(all(feature = "transport-tx-lend", wz_data_send))]
 impl<R: SessionRuntime> RoomLent<'_, R> {
     /// No room held: a send that asked for none.
     pub(crate) fn none() -> Self {
         Self {
-            #[cfg(feature = "transport-tx-lend")]
             on: None,
-            #[cfg(feature = "transport-tx-lend")]
-            grant: None,
-            #[cfg(not(feature = "transport-tx-lend"))]
-            _route: core::marker::PhantomData,
+            lent: None,
         }
     }
 
     /// The slot held for a frame written on `link`, when `link` lent it with the room. A slot
     /// another link lent (the routing moved between the ask and the write) goes back first, so
     /// the frame's own acquire finds the pool as the room left it.
-    #[cfg(feature = "transport-tx-lend")]
-    fn take_on(&mut self, link: &LinkTx<R>) -> Option<crate::link::TxSlotGrant> {
+    fn take_on(&mut self, link: &LinkTx<R>) -> Option<crate::link::TxLent> {
         if self.lent_by(link) {
-            return self.grant.take();
+            return self.lent.take();
         }
         self.give_back();
         None
     }
 
-    #[cfg(feature = "transport-tx-lend")]
     fn lent_by(&self, link: &LinkTx<R>) -> bool {
         self.on
             .as_ref()
             .is_some_and(|on| core::ptr::eq(on.tx(), link))
     }
 
-    /// Hold the slot of a lease its frame did not leave in, written on `link`, as the room of
-    /// the frame that follows on that link: a message past the budget is cut into a chain whose
-    /// first fragment is written in this slot again from its front, rather than left to find it
-    /// taken by another link of the pool. A lease of another link, or one past a slot already
-    /// held, goes back.
-    #[cfg(all(feature = "transport-tx-lend", feature = "transport-fragmentation"))]
-    fn keep(&mut self, link: &LinkTx<R>, lease: crate::tx_lease::TxLease<'_, R::Driver>) {
-        if self.grant.is_none() && self.lent_by(link) {
-            self.grant = Some(lease.into_grant());
-        }
-    }
-
     /// Give the held slot back unsent, on the link that lent it. A link retired since gave back
     /// what it lent as it went.
-    #[cfg(any(feature = "transport-tx-lend", feature = "transport-fragmentation"))]
-    pub(crate) fn give_back(&mut self) {
-        #[cfg(feature = "transport-tx-lend")]
-        if let (Some(on), Some(grant)) = (self.on.as_ref(), self.grant.take()) {
+    fn give_back(&mut self) {
+        if let (Some(on), Some(lent)) = (self.on.as_ref(), self.lent.take()) {
             if let Some(driver) = on.tx().hold() {
-                crate::link::BoxedLinkDriver::tx_slot_abort(&*driver, grant.slot);
+                crate::link::BoxedLinkDriver::tx_slot_abort(&*driver, lent.grant.slot);
             }
         }
     }
 }
 
-#[cfg(all(
-    feature = "transport-tx-lend",
-    any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    )
-))]
+#[cfg(all(feature = "transport-tx-lend", wz_data_send))]
 impl<R: SessionRuntime> Drop for RoomLent<'_, R> {
     fn drop(&mut self) {
         self.give_back();
     }
 }
 
-/// The conduit every fragment of one chain rides: the reliability of the frame it was cut from
-/// and the `ext_qos` that frame carried, which names its priority.
-#[cfg(all(
-    feature = "transport-fragmentation",
-    any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    )
-))]
-#[derive(Clone, Copy)]
-struct ChainConduit {
-    reliable: bool,
-    ext_qos: Option<crate::qos::Priority>,
-}
-
 #[cfg(all(
     feature = "transport-batching",
     feature = "transport-tx-lend",
-    feature = "session-unicast"
+    feature = "session-unicast",
+    wz_data_send
 ))]
 impl BatchLendCounts {
     fn add(&mut self, other: &Self) {
@@ -4710,19 +3074,7 @@ pub(crate) const WINDOW_CALLER: u64 = 1;
 /// own: `zp_batch_stop` closes the window the caller opened and must not close this one.
 #[cfg(all(
     feature = "transport-batching",
-    any(
-        feature = "session-unicast",
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    )
+    any(feature = "session-unicast", wz_data_send)
 ))]
 const WINDOW_LINK: u64 = 1 << 1;
 /// The face's read holds the replies it sends in their conduits' open frames
@@ -4730,19 +3082,7 @@ const WINDOW_LINK: u64 = 1 << 1;
 /// at once, after what the replies left open, so a hold opens no window for them.
 #[cfg(all(
     feature = "transport-batching",
-    any(
-        feature = "session-unicast",
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    )
+    any(feature = "session-unicast", wz_data_send)
 ))]
 pub(crate) const WINDOW_REPLIES: u64 = 1 << 2;
 /// Whether a face's read holds its replies at all (`query-replies-with-final`): read as a constant,
@@ -4757,21 +3097,7 @@ const WINDOW_DRAINING: u64 = 1 << 3;
 /// Whether a message joins its conduit's open frame under `windows` (one read of the word):
 /// inside the caller's or the link's window, or, for a `reply`, inside the hold of the replies.
 /// Gated as the emit chokepoint that reads it.
-#[cfg(all(
-    feature = "transport-batching",
-    any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    )
-))]
+#[cfg(all(feature = "transport-batching", wz_data_send))]
 fn window_joins(windows: u64, reply: bool) -> bool {
     windows & (WINDOW_CALLER | WINDOW_LINK) != 0 || (reply && windows & WINDOW_REPLIES != 0)
 }
@@ -4779,21 +3105,7 @@ fn window_joins(windows: u64, reply: bool) -> bool {
 /// Whether a conduit may hold a frame open under `windows` that a message joining none sends
 /// before itself: a window is open, or the drain of one just closed is under way. With none, no
 /// conduit holds a frame open, so such a message reads no conduit's frame for it.
-#[cfg(all(
-    feature = "transport-batching",
-    any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    )
-))]
+#[cfg(all(feature = "transport-batching", wz_data_send))]
 fn window_may_hold_open(windows: u64) -> bool {
     windows != 0
 }
@@ -4859,6 +3171,98 @@ fn close_and_drain<W: crate::runtime_cell::WordCell>(word: &W, bit: u64, drain: 
     end_drain(word);
 }
 
+/// When the window the session's senders pace was last written, before its first write: a sender
+/// then finds the link quiet whatever the clock reads.
+#[cfg(all(feature = "paced-window", target_has_atomic = "ptr"))]
+const NEVER_WRITTEN: u64 = u64::MAX;
+
+/// The link's window where the session's own senders write it
+/// (`SessionLinkActions::pace_link_window`), for a link with no writer of its own to pull what the
+/// session stages: whether they pace it, when it was last written, what the link had heard by then,
+/// whether a sender left a frame in it that no write carries yet, and the wake of the thread that
+/// writes such a frame when no sender does.
+#[cfg(all(feature = "paced-window", target_has_atomic = "ptr"))]
+struct PacedWindow<R: SessionRuntime> {
+    /// Read by every send that stages into the window.
+    on: R::Flag,
+    /// On the session's clock in microseconds, [`NEVER_WRITTEN`] before the first write.
+    written_us: R::Word,
+    /// The transport messages the link received while the window was paced, counted one each:
+    /// what tells a sender that answers what it heard from a sender of a stream.
+    heard: R::Word,
+    /// [`Self::heard`] as the window's last write found it.
+    heard_at_write: R::Word,
+    owed: R::Flag,
+    wake: PacedWake,
+}
+
+#[cfg(all(feature = "paced-window", target_has_atomic = "ptr"))]
+impl<R: SessionRuntime> PacedWindow<R> {
+    fn new() -> Self {
+        Self {
+            on: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
+            written_us: <R::Word as crate::runtime_cell::WordCell>::new(NEVER_WRITTEN),
+            heard: <R::Word as crate::runtime_cell::WordCell>::new(0),
+            heard_at_write: <R::Word as crate::runtime_cell::WordCell>::new(0),
+            owed: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
+            wake: PacedWake::new(),
+        }
+    }
+}
+
+/// The wake of a paced window's flusher, kept once and for the session's life: the sender that
+/// leaves the first frame owed reads it under no lock the session's other holders share (its own
+/// face's alone, where the faces send apart), so it is written once and never moved or let go of
+/// while the window stands.
+#[cfg(all(feature = "paced-window", target_has_atomic = "ptr"))]
+struct PacedWake(core::sync::atomic::AtomicPtr<alloc::sync::Arc<dyn Fn() + Send + Sync>>);
+
+#[cfg(all(feature = "paced-window", target_has_atomic = "ptr"))]
+impl PacedWake {
+    fn new() -> Self {
+        Self(core::sync::atomic::AtomicPtr::new(core::ptr::null_mut()))
+    }
+
+    /// Keep `wake` where no wake is kept; one already kept stays.
+    fn keep(&self, wake: alloc::sync::Arc<dyn Fn() + Send + Sync>) {
+        let boxed = alloc::boxed::Box::into_raw(alloc::boxed::Box::new(wake));
+        if self
+            .0
+            .compare_exchange(
+                core::ptr::null_mut(),
+                boxed,
+                core::sync::atomic::Ordering::AcqRel,
+                core::sync::atomic::Ordering::Acquire,
+            )
+            .is_err()
+        {
+            // SAFETY: `boxed` came from `Box::into_raw` above and was not published.
+            drop(unsafe { alloc::boxed::Box::from_raw(boxed) });
+        }
+    }
+
+    /// Call the kept wake, where one is.
+    fn wake(&self) {
+        let kept = self.0.load(core::sync::atomic::Ordering::Acquire);
+        // SAFETY: a pointer that is not null was published by `keep` from `Box::into_raw` and is
+        // let go of only by `drop`, which no borrow of `self` outlives.
+        if let Some(wake) = unsafe { kept.as_ref() } {
+            wake();
+        }
+    }
+}
+
+#[cfg(all(feature = "paced-window", target_has_atomic = "ptr"))]
+impl Drop for PacedWake {
+    fn drop(&mut self) {
+        let kept = *self.0.get_mut();
+        if !kept.is_null() {
+            // SAFETY: published by `keep` from `Box::into_raw`, and this is its one release.
+            drop(unsafe { alloc::boxed::Box::from_raw(kept) });
+        }
+    }
+}
+
 /// R2920 — the session's TX conduits: one [`BatchTx`] behind its own lock
 /// per priority (one in all, without `transport-qos`), and the batching
 /// windows they share.
@@ -4879,6 +3283,13 @@ pub struct TxConduits<R: SessionRuntime> {
     /// a declaration staged before it, which is the order this is kept for.
     #[cfg(all(feature = "transport-batching", feature = "transport-qos"))]
     control_open: R::Flag,
+    /// A conduit's place may keep a batch its link had no room to begin (`SendPlace::offer_held`):
+    /// raised as a link answers so, lowered by the walk that offers the kept batches again
+    /// ([`TxRoute::offer_kept`]), and raised again where one is still kept. Raised with nothing
+    /// kept costs the next walk a try of each conduit; lowered with one kept would leave it to
+    /// the next push on its conduit, which is why only the walk lowers it, before it looks.
+    #[cfg(wz_link_keeps)]
+    kept: R::Flag,
     /// Each behind a lock of its own (`SessionRuntime::OwnLock`), whatever holds the rest of the
     /// session: a send, the link's writer and the read's own sends each reach a conduit on a path
     /// of their own, and a dropping send reads a failed try of it.
@@ -4890,19 +3301,11 @@ pub struct TxConduits<R: SessionRuntime> {
     /// holds (`vendor/zenoh-pico/src/transport/common/tx.c` @
     /// `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`), so a
     /// profile that drops at once (`HeldDrop::DropAtOnce`) reads this to tell the two apart.
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    ))]
+    #[cfg(wz_data_send)]
     sending: [R::Flag; TX_CONDUITS],
+    /// The link's window where the session's own senders write it.
+    #[cfg(all(feature = "paced-window", target_has_atomic = "ptr"))]
+    paced: PacedWindow<R>,
 }
 
 /// A sender inside its conduit, marked for as long as this lives: set when the sender has taken
@@ -4918,32 +3321,10 @@ pub struct TxConduits<R: SessionRuntime> {
 /// the message as zenoh-pico's try-lock does when it loses to a sender that is just leaving, and
 /// a stronger ordering would change neither: no ordering makes a store visible sooner. The flag
 /// is the runtime's (`R::Flag`): a cell where the senders are one task, which orders nothing.
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 struct SenderInside<'a, F: crate::runtime_cell::FlagCell>(&'a F);
 
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 impl<'a, F: crate::runtime_cell::FlagCell> SenderInside<'a, F> {
     fn mark(flag: &'a F) -> Self {
         flag.store(true, core::sync::atomic::Ordering::Relaxed);
@@ -4951,18 +3332,7 @@ impl<'a, F: crate::runtime_cell::FlagCell> SenderInside<'a, F> {
     }
 }
 
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 impl<F: crate::runtime_cell::FlagCell> Drop for SenderInside<'_, F> {
     fn drop(&mut self) {
         self.0.store(false, core::sync::atomic::Ordering::Relaxed);
@@ -4997,50 +3367,85 @@ fn conduit_row<T>(rows: &[T; TX_CONDUITS], priority: Priority) -> &T {
 }
 
 impl<R: SessionRuntime> TxConduits<R> {
-    fn new() -> Self {
+    /// Every conduit empty, each channel's first frame numbered `initial_sn`.
+    fn new(initial_sn: u64) -> Self {
         Self {
             #[cfg(feature = "transport-batching")]
             window: <R::Word as crate::runtime_cell::WordCell>::new(0),
             #[cfg(all(feature = "transport-batching", feature = "transport-qos"))]
             control_open: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
+            #[cfg(wz_link_keeps)]
+            kept: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
             // A blocking sender keeps its conduit while it waits for room (a chain's fragments
             // keep their sequence numbers), and a probe takes it without waiting
             // (`DispatchStage::Probe`): the lock is one held across a wait for an event, which
             // the conduit's own lock is (`SessionRuntime::OwnLock`).
-            conduits: core::array::from_fn(|_| R::own_lock(BatchTx::default())),
-            #[cfg(any(
-                feature = "codec-push",
-                feature = "codec-request",
-                feature = "codec-response",
-                feature = "codec-response-final",
-                feature = "declare-keyexpr",
-                feature = "declare-subscriber",
-                feature = "declare-queryable",
-                feature = "declare-token",
-                feature = "declare-interest",
-                feature = "liveliness-token",
-            ))]
+            conduits: core::array::from_fn(|_| R::own_lock(BatchTx::numbered_from(initial_sn))),
+            #[cfg(wz_data_send)]
             sending: core::array::from_fn(|_| {
                 <R::Flag as crate::runtime_cell::FlagCell>::new(false)
             }),
+            #[cfg(all(feature = "paced-window", target_has_atomic = "ptr"))]
+            paced: PacedWindow::new(),
         }
     }
 
     /// Whether a sender holds the conduit `priority` rides: the conduit's `sending` flag.
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    ))]
+    #[cfg(wz_data_send)]
     pub(crate) fn sender_flag(&self, priority: Priority) -> &R::Flag {
         conduit_row(&self.sending, priority)
+    }
+
+    /// Whether a conduit's place keeps a chain for `sender` (`SendPlace::keeps_chain_for`). A
+    /// conduit another holds now is not waited for: the one who asks holds its face's place, which
+    /// a sender takes before any conduit, and asks again on its next pass, so a conduit held now
+    /// answers for no chain.
+    // Asked only by the session's actions (`SessionLinkActions::keeps_chain_for`), which a build
+    // has under its storage profile with unicast sessions.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "storage-profile",
+        feature = "session-unicast"
+    ))]
+    pub(crate) fn keeps_chain_for(&self, sender: u64) -> bool {
+        #[cfg(all(feature = "transport-fragmentation", wz_data_send))]
+        {
+            self.conduits.iter().any(|conduit| {
+                R::try_with_own_lock(conduit, |batch| batch.place.keeps_chain_for(sender))
+                    .unwrap_or(false)
+            })
+        }
+        #[cfg(not(all(feature = "transport-fragmentation", wz_data_send)))]
+        {
+            let _ = sender;
+            false
+        }
+    }
+
+    /// How many fragments left of the chain a conduit's place keeps for `sender`
+    /// (`SendPlace::kept_chain_sent`), the most of any conduit's, `None` where none keeps one. A
+    /// conduit another holds now answers for no chain, as for [`Self::keeps_chain_for`].
+    #[cfg(all(
+        feature = "alloc",
+        feature = "storage-profile",
+        feature = "session-unicast"
+    ))]
+    pub(crate) fn kept_chain_sent(&self, sender: u64) -> Option<usize> {
+        #[cfg(all(feature = "transport-fragmentation", wz_data_send))]
+        {
+            self.conduits
+                .iter()
+                .filter_map(|conduit| {
+                    R::try_with_own_lock(conduit, |batch| batch.place.kept_chain_sent(sender))
+                        .flatten()
+                })
+                .max()
+        }
+        #[cfg(not(all(feature = "transport-fragmentation", wz_data_send)))]
+        {
+            let _ = sender;
+            None
+        }
     }
 
     /// Run `f` on the conduit `priority` rides, under its lock, waiting for a holder: one of the
@@ -5058,19 +3463,7 @@ impl<R: SessionRuntime> TxConduits<R> {
 
     /// [`Self::with_conduit`] that waits for no holder: `None`, and `f` not run, where another
     /// holds the conduit now. Its takers are a send of a network message and a batch's drain.
-    #[cfg(any(
-        feature = "transport-batching",
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    ))]
+    #[cfg(any(feature = "transport-batching", wz_data_send))]
     #[inline(always)]
     pub(crate) fn try_with_conduit<U>(
         &self,
@@ -5111,24 +3504,14 @@ impl<R: SessionRuntime> TxConduits<R> {
     /// drain (`pipeline.rs` pulls `for prio in 0..NUM_PRIO`). Off the feature
     /// every priority collapses onto the single conduit.
     // Its readers are the batching paths of a build that sends network messages (the dispatch and
-    // `write_n_msg`, under the one list of message features both read, and the express flush
-    // within it), and `flush_conduit`'s Control mark under `transport-qos` and its close of a lent
-    // frame under `transport-tx-lend`.
-    #[cfg(all(
-        feature = "transport-batching",
-        any(
-            feature = "transport-qos",
-            feature = "transport-tx-lend",
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
+    // `Self::write`, under the one list of message features both read, and the express flush
+    // within it), `flush_conduit`'s Control mark under `transport-qos` and its close of a lent
+    // frame under `transport-tx-lend`, and the slot record of a lent batch (`LinkLend`).
+    #[cfg(any(
+        all(feature = "transport-batching", feature = "transport-qos"),
+        all(
+            any(feature = "transport-batching", feature = "transport-tx-lend"),
+            wz_data_send
         )
     ))]
     pub(crate) const fn conduit_index(priority: Priority) -> usize {
@@ -5147,7 +3530,7 @@ impl<R: SessionRuntime> TxConduits<R> {
     /// `Self::conduit_index`, used by the drain to route each flushed frame by
     /// its OWN conduit (y217 #3: splitting one conduit across links would trip
     /// the peer's per-conduit RX SN gate).
-    #[cfg(feature = "transport-batching")]
+    #[cfg(any(feature = "transport-batching", wz_link_keeps))]
     pub(crate) const fn conduit_priority(idx: usize) -> Priority {
         #[cfg(feature = "transport-qos")]
         {
@@ -5164,18 +3547,7 @@ impl<R: SessionRuntime> TxConduits<R> {
     #[cfg(all(
         feature = "transport-batching",
         feature = "session-unicast",
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
+        wz_data_send
     ))]
     pub(crate) fn is_active(&self) -> bool {
         self.windows() & (WINDOW_CALLER | WINDOW_LINK) != 0
@@ -5184,19 +3556,7 @@ impl<R: SessionRuntime> TxConduits<R> {
     /// The face's windows as they stand (the `window` field), in one load.
     #[cfg(all(
         feature = "transport-batching",
-        any(
-            feature = "session-unicast",
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
+        any(feature = "session-unicast", wz_data_send)
     ))]
     fn windows(&self) -> u64 {
         crate::runtime_cell::WordCell::load(&self.window, core::sync::atomic::Ordering::SeqCst)
@@ -5234,6 +3594,140 @@ impl<R: SessionRuntime> TxConduits<R> {
         self.set_window(WINDOW_LINK, auto);
     }
 
+    /// Whether the session's own senders write the link's window (`PacedWindow`): never in a
+    /// build that has no such window.
+    #[cfg(all(feature = "transport-batching", feature = "session-unicast"))]
+    pub(crate) fn paced(&self) -> bool {
+        #[cfg(all(feature = "paced-window", target_has_atomic = "ptr"))]
+        {
+            crate::runtime_cell::FlagCell::load(
+                &self.paced.on,
+                core::sync::atomic::Ordering::SeqCst,
+            )
+        }
+        #[cfg(not(all(feature = "paced-window", target_has_atomic = "ptr")))]
+        {
+            false
+        }
+    }
+
+    /// Open the link's window for the session's senders to pace, `wake` called when a sender
+    /// leaves a frame in it where none was owed. The first wake given is the one kept.
+    #[cfg(all(feature = "paced-window", target_has_atomic = "ptr"))]
+    pub(crate) fn pace(&self, wake: alloc::sync::Arc<dyn Fn() + Send + Sync>) {
+        self.paced.wake.keep(wake);
+        crate::runtime_cell::FlagCell::store(
+            &self.paced.on,
+            true,
+            core::sync::atomic::Ordering::SeqCst,
+        );
+        self.set_auto(true);
+    }
+
+    /// Close the window the senders paced and run `drain`, which writes what it holds, counted
+    /// as a drain under way as a window closed by its caller is: nothing is owed after it.
+    #[cfg(all(feature = "paced-window", target_has_atomic = "ptr"))]
+    pub(crate) fn end_pace(&self, drain: impl FnOnce()) {
+        crate::runtime_cell::FlagCell::store(
+            &self.paced.on,
+            false,
+            core::sync::atomic::Ordering::SeqCst,
+        );
+        self.close_and_drain(WINDOW_LINK, drain);
+        crate::runtime_cell::FlagCell::store(
+            &self.paced.owed,
+            false,
+            core::sync::atomic::Ordering::SeqCst,
+        );
+    }
+
+    /// Whether a sender at `now_us` writes the paced window itself, `limit_us` the batching time
+    /// limit: the window was never written, or its last write lies the quiet floor
+    /// ([`crate::link::SENDER_QUIET_FLOOR_US`]) or more before and either the link received
+    /// something since that write, a turn of a conversation, or the limit has passed, the longest
+    /// a batch would wait anyway. A sender of a one-way stream has neither, however slowly it
+    /// sends, so what it leaves is written by a batch that fills or by the thread the window's wake
+    /// wakes at the limit, as the tokio engine's writer leaves a stream's messages to its batches
+    /// (`a_sender_may_write`, `wz-runtime-tokio/src/writer_queue.rs`).
+    #[cfg(all(feature = "paced-window", target_has_atomic = "ptr", wz_data_send))]
+    pub(crate) fn paced_may_write(&self, now_us: u64, limit_us: u64) -> bool {
+        use crate::runtime_cell::WordCell;
+        let last = WordCell::load(&self.paced.written_us, core::sync::atomic::Ordering::SeqCst);
+        if last == NEVER_WRITTEN {
+            return true;
+        }
+        let quiet_us = now_us.saturating_sub(last);
+        if quiet_us < crate::link::SENDER_QUIET_FLOOR_US {
+            return false;
+        }
+        quiet_us >= limit_us
+            || WordCell::load(&self.paced.heard, core::sync::atomic::Ordering::Relaxed)
+                != WordCell::load(
+                    &self.paced.heard_at_write,
+                    core::sync::atomic::Ordering::Relaxed,
+                )
+    }
+
+    /// The link received a transport message: counted where the window is paced, for
+    /// `Self::paced_may_write`. One reader steps a face at a time, so the count has one writer.
+    #[cfg(all(feature = "paced-window", target_has_atomic = "ptr"))]
+    #[inline]
+    pub(crate) fn paced_heard(&self) {
+        use crate::runtime_cell::{FlagCell, WordCell};
+        if FlagCell::load(&self.paced.on, core::sync::atomic::Ordering::Relaxed) {
+            let heard = WordCell::load(&self.paced.heard, core::sync::atomic::Ordering::Relaxed);
+            WordCell::store(
+                &self.paced.heard,
+                heard.wrapping_add(1),
+                core::sync::atomic::Ordering::Relaxed,
+            );
+        }
+    }
+
+    /// The paced window is written at `now_us`: nothing a sender left in it is owed any more.
+    #[cfg(all(feature = "paced-window", target_has_atomic = "ptr"))]
+    pub(crate) fn paced_written(&self, now_us: u64) {
+        crate::runtime_cell::FlagCell::store(
+            &self.paced.owed,
+            false,
+            core::sync::atomic::Ordering::SeqCst,
+        );
+        crate::runtime_cell::WordCell::store(
+            &self.paced.heard_at_write,
+            crate::runtime_cell::WordCell::load(
+                &self.paced.heard,
+                core::sync::atomic::Ordering::Relaxed,
+            ),
+            core::sync::atomic::Ordering::Relaxed,
+        );
+        crate::runtime_cell::WordCell::store(
+            &self.paced.written_us,
+            now_us,
+            core::sync::atomic::Ordering::SeqCst,
+        );
+    }
+
+    /// A sender left a frame in the paced window that no write carries: the flusher is woken
+    /// where nothing was owed before, so a burst wakes it once.
+    #[cfg(all(feature = "paced-window", target_has_atomic = "ptr"))]
+    pub(crate) fn owe_paced(&self) {
+        if self.paced_owed() {
+            return;
+        }
+        crate::runtime_cell::FlagCell::store(
+            &self.paced.owed,
+            true,
+            core::sync::atomic::Ordering::SeqCst,
+        );
+        self.paced.wake.wake();
+    }
+
+    /// Whether a sender left a frame in the paced window that no write carries yet.
+    #[cfg(all(feature = "paced-window", target_has_atomic = "ptr"))]
+    pub(crate) fn paced_owed(&self) -> bool {
+        crate::runtime_cell::FlagCell::load(&self.paced.owed, core::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Whether the face's read holds its replies ([`WINDOW_REPLIES`]). Gated as the conduit of a
     /// reply that reads it (`SessionLinkActions::reply_conduit`).
     #[cfg(all(
@@ -5267,18 +3761,7 @@ impl<R: SessionRuntime> TxConduits<R> {
     #[cfg(all(
         feature = "transport-batching",
         feature = "transport-qos",
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
+        wz_data_send
     ))]
     pub(crate) fn leave_control_open(&self) {
         crate::runtime_cell::FlagCell::store(
@@ -5293,18 +3776,7 @@ impl<R: SessionRuntime> TxConduits<R> {
     #[cfg(all(
         feature = "transport-batching",
         feature = "transport-qos",
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
+        wz_data_send
     ))]
     pub(crate) fn control_left_open(&self) -> bool {
         crate::runtime_cell::FlagCell::load(
@@ -5324,17 +3796,49 @@ impl<R: SessionRuntime> TxConduits<R> {
         );
     }
 
+    /// A conduit's place keeps a batch its link had no room to begin (the `kept` mark).
+    #[cfg(wz_link_keeps)]
+    pub(crate) fn keeps_batch(&self) {
+        crate::runtime_cell::FlagCell::store(
+            &self.kept,
+            true,
+            core::sync::atomic::Ordering::SeqCst,
+        );
+    }
+
+    /// Lower the `kept` mark: whether it was raised, so a walk of the conduits is owed.
+    #[cfg(wz_link_keeps)]
+    fn take_kept(&self) -> bool {
+        let kept =
+            crate::runtime_cell::FlagCell::load(&self.kept, core::sync::atomic::Ordering::SeqCst);
+        if kept {
+            crate::runtime_cell::FlagCell::store(
+                &self.kept,
+                false,
+                core::sync::atomic::Ordering::SeqCst,
+            );
+        }
+        kept
+    }
+
     /// Every conduit back to its initial state, the window closed. The
     /// reopen path's (`reset_for_reopen`), and gated as that arm is.
     #[cfg(all(feature = "session-reconnect", feature = "session-unicast"))]
-    fn reset(&self) {
+    fn reset(&self, initial_sn: u64) {
         #[cfg(feature = "transport-batching")]
         self.set_active(false);
         for conduit in &self.conduits {
-            R::with_own_lock(conduit, BatchTx::reset);
+            R::with_own_lock(conduit, |batch| batch.reset(initial_sn));
         }
         #[cfg(all(feature = "transport-batching", feature = "transport-qos"))]
         self.control_taken();
+    }
+
+    /// Every conduit and channel's next frame numbered `initial_sn`, each under its lock.
+    fn start_at(&self, initial_sn: u64) {
+        for conduit in &self.conduits {
+            R::with_own_lock(conduit, |batch| batch.numbers_mut().reset(initial_sn));
+        }
     }
 
     /// Where the conduits' batch frames were staged, summed over them: in a lent slot, or on the
@@ -5345,10 +3849,17 @@ impl<R: SessionRuntime> TxConduits<R> {
         feature = "session-unicast"
     ))]
     pub(crate) fn batch_lend_counts(&self) -> BatchLendCounts {
-        let mut sum = BatchLendCounts::default();
-        for conduit in &self.conduits {
-            R::with_own_lock(conduit, |batch| sum.add(&batch.lend));
-        }
+        // A build that sends no network message has no place, and lends nothing.
+        #[cfg(not(wz_data_send))]
+        let sum = BatchLendCounts::default();
+        #[cfg(wz_data_send)]
+        let sum = self
+            .conduits
+            .iter()
+            .fold(BatchLendCounts::default(), |mut sum, conduit| {
+                R::with_own_lock(conduit, |batch| sum.add(&batch.place.lend().batch_counts()));
+                sum
+            });
         sum
     }
 
@@ -5360,10 +3871,19 @@ impl<R: SessionRuntime> TxConduits<R> {
         feature = "session-unicast"
     ))]
     pub(crate) fn fragment_lend_counts(&self) -> FragmentLendCounts {
-        let mut sum = FragmentLendCounts::default();
-        for conduit in &self.conduits {
-            R::with_own_lock(conduit, |batch| sum.add(&batch.frag_lend));
-        }
+        // A build that sends no network message has no place, and lends nothing.
+        #[cfg(not(wz_data_send))]
+        let sum = FragmentLendCounts::default();
+        #[cfg(wz_data_send)]
+        let sum = self
+            .conduits
+            .iter()
+            .fold(FragmentLendCounts::default(), |mut sum, conduit| {
+                R::with_own_lock(conduit, |batch| {
+                    sum.add(&batch.place.lend().fragment_counts())
+                });
+                sum
+            });
         sum
     }
 
@@ -5371,10 +3891,17 @@ impl<R: SessionRuntime> TxConduits<R> {
     /// them: in a lent slot, or on the heap.
     #[cfg(all(feature = "transport-tx-lend", feature = "session-unicast"))]
     pub(crate) fn frame_lend_counts(&self) -> FrameLendCounts {
-        let mut sum = FrameLendCounts::default();
-        for conduit in &self.conduits {
-            R::with_own_lock(conduit, |batch| sum.add(&batch.frame_lend));
-        }
+        // A build that sends no network message has no place, and lends nothing.
+        #[cfg(not(wz_data_send))]
+        let sum = FrameLendCounts::default();
+        #[cfg(wz_data_send)]
+        let sum = self
+            .conduits
+            .iter()
+            .fold(FrameLendCounts::default(), |mut sum, conduit| {
+                R::with_own_lock(conduit, |batch| sum.add(&batch.place.lend().frame_counts()));
+                sum
+            });
         sum
     }
 }
@@ -5387,363 +3914,231 @@ impl<R: SessionRuntime> core::fmt::Debug for TxConduits<R> {
     }
 }
 
-/// R311y835 — ONE priority conduit's staged outbound frame: the transport
-/// header byte + `VLE(sn)` + N appended network-message bodies, plus pico's
-/// batch counter for observability. An empty `buf` means no frame is open on
-/// this conduit. Was `BatchTx`'s inline `buf` / `count` pair, lifted into a
-/// value so the eight conduits can be an array rather than eight fields.
-#[cfg(feature = "transport-batching")]
-#[derive(Debug, Default)]
-pub(crate) struct BatchStage {
-    /// The open outbound frame bytes when the frame is staged on the heap
-    /// (empty = no heap frame open). Fixed-memory step S4 -- absent under
-    /// `tx-lend-only`, where no frame is ever staged on the heap: the open
-    /// frame is in a lent slot or there is none.
-    #[cfg(not(feature = "tx-lend-only"))]
-    pub(crate) buf: alloc::vec::Vec<u8>,
-    /// Network messages absorbed into the open frame. The flush trigger is
-    /// the byte budget (`params.batch_size`), never this count.
-    pub(crate) count: usize,
-    /// ARCHITECTURE section 9.1 -- the open frame, when it lives in a slot a link
-    /// lent rather than in `buf` (which is then empty): the slot with where its
-    /// memory is, kept here between the calls that fill it, so an append takes no
-    /// other lock and asks the driver nothing. Which link lent it is recorded on
-    /// that link (`LinkTx::batch_slots`, at this conduit's index), because only
-    /// that link can send or abort it, a record kept there is found by where it
-    /// is and not by a name that could come to mean another link, and a link that
-    /// goes gives back what it still records. The two are set and cleared
-    /// together, under this conduit's lock, and the record is what says the slot
-    /// here is still lent ([`crate::tx_lease::TxLease::pick_up`]).
-    #[cfg(feature = "transport-tx-lend")]
-    pub(crate) lent: Option<crate::tx_lease::OpenSlot>,
-}
-
-#[cfg(feature = "transport-batching")]
-impl BatchStage {
-    /// Whether a frame is open on this conduit, in a lent slot or on the heap. Read where a
-    /// message that joins no window may find one open (`window_may_hold_open`), and compiled
-    /// where that is.
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    ))]
-    fn is_open(&self) -> bool {
-        #[cfg(feature = "transport-tx-lend")]
-        if self.lent.is_some() {
-            return true;
-        }
-        #[cfg(not(feature = "tx-lend-only"))]
-        if !self.buf.is_empty() {
-            return true;
-        }
-        false
-    }
-}
-
-/// Why a batch frame was opened on the heap and not in a lent slot (the
-/// heap-stage reasons of [`BatchLendCounts`]). Gated, as the item below is, on the data path
-/// that opens a batch frame on the heap, which a lend-only build has none of.
-#[cfg(all(
-    feature = "transport-batching",
-    feature = "transport-tx-lend",
-    not(feature = "tx-lend-only"),
-    any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    )
-))]
+/// R311y214 — one conduit's outbound Frame SN generator, SPLIT per reliability channel, held
+/// under the conduit's lock (`BatchTx::sn`). Both zenoh and zenoh-pico split the TX SN by
+/// reliability even at one priority conduit: zenoh's non-QoS `TransportPriorityTx { reliable,
+/// best_effort }` still holds two generators (`io/zenoh-transport/src/common/priority.rs`), and
+/// pico's `_z_transport_tx_get_sn(ztc, reliability)` mints from `_sn_tx_reliable` /
+/// `_sn_tx_best_effort` (`src/transport/common/tx.c:52-59`), so each channel is a contiguous ring
+/// from `initial_sn`. Both channels seed from the one `params.initial_sn` (the OpenSyn/OpenAck
+/// origin) and share the negotiated ring mask.
+///
+/// The counts are raw and monotonic: the wire value is masked to the ring where it is minted, so
+/// the count's own wrap is the ring's successor too, and a mask the session settles later reads
+/// the same counts. Every mint, give-back and reseed is made by the holder of the conduit's lock,
+/// which orders them; with the lock taken per conduit, one conduit per `(priority, reliability)`
+/// is what makes a multilink priority-select safe (R311y216): `select_link` pins one conduit to
+/// one link, so two priorities ride separate rings gated on separate RX conduits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum HeapStage {
-    /// The link lent no slot.
-    NoSlot,
-    /// The slot lent was smaller than the batch budget.
-    ShortSlot,
+pub struct ConduitTxSn {
+    /// Next count for the reliable channel (pico `_sn_tx_reliable`).
+    reliable: u64,
+    /// Next count for the best-effort channel (pico `_sn_tx_best_effort`).
+    best_effort: u64,
+    /// The ring the conduit's send place numbers its frames on, which its sender states with
+    /// each message; the whole count's low half until one does.
+    ring: crate::sn::Sn,
 }
 
-#[cfg(all(
-    feature = "transport-batching",
-    feature = "transport-tx-lend",
-    not(feature = "tx-lend-only"),
-    any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    )
-))]
-impl BatchLendCounts {
-    /// Count a batch frame staged on the heap.
-    fn count_heap(&mut self, why: HeapStage) {
-        match why {
-            HeapStage::NoSlot => self.heap_no_slot = self.heap_no_slot.wrapping_add(1),
-            HeapStage::ShortSlot => self.heap_short_slot = self.heap_short_slot.wrapping_add(1),
-        }
-    }
-}
-
-/// R311y214 — the unicast outbound Frame SN generator, SPLIT per
-/// reliability channel: the shared twin of the plain-`u64` multicast
-/// [`crate::sn::TxSn`] (which the single-task multicast drive loop mints
-/// under no lock), over the runtime's word (`W`, `SessionRuntime::Word`):
-/// atomic where the senders are threads, a cell where they are one task.
-/// Both zenoh and zenoh-pico split the TX SN by
-/// reliability even at one priority conduit: zenoh's non-QoS
-/// `TransportPriorityTx { reliable, best_effort }` still holds two
-/// generators (`io/zenoh-transport/src/common/priority.rs`), and pico's
-/// `_z_transport_tx_get_sn(ztc, reliability)` mints from
-/// `_sn_tx_reliable` / `_sn_tx_best_effort` (`src/transport/common/tx.c:52-59`).
-/// wz's prior single shared `AtomicU64` was a divergence from BOTH: a
-/// reliable and a best-effort Frame drew from ONE ring, so each channel
-/// saw a gapped (but forward) SN cadence the peer's per-channel
-/// `_z_sn_precedes` gate merely tolerated. Splitting makes each channel a
-/// contiguous ring from `initial_sn`, matching pico exactly. Both channels
-/// seed from the one `params.initial_sn` (the OpenSyn/OpenAck origin) and
-/// share the negotiated ring mask. The mint stays lock-free (every mint
-/// site already runs under its conduit's TX lock; the atomic additionally keeps a
-/// straggling reset from reordering — the SeqCst contract the reset store
-/// pairs with). R311y215 arrays this per `Priority` conduit behind
-/// `transport-qos`.
-#[derive(Debug)]
-pub struct ConduitTxSn<W: crate::runtime_cell::WordCell> {
-    /// Next SN for the reliable channel (pico `_sn_tx_reliable`).
-    reliable: W,
-    /// Next SN for the best-effort channel (pico `_sn_tx_best_effort`).
-    best_effort: W,
-}
-
-impl<W: crate::runtime_cell::WordCell> ConduitTxSn<W> {
-    /// Seed both channels at `initial_sn` (the OpenSyn/OpenAck origin) so
-    /// the first Frame on either channel is exactly `initial_sn` — the peer
-    /// seeds its per-channel RX gate one before this ([`crate::sn::RxSn::seed`]).
+impl ConduitTxSn {
+    /// Seed both channels at `initial_sn` (the OpenSyn/OpenAck origin) so the first Frame on
+    /// either channel is exactly `initial_sn`, which the peer seeds its per-channel RX gate one
+    /// before ([`crate::sn::RxSn::seed`]).
     pub fn new(initial_sn: u64) -> Self {
         Self {
-            reliable: W::new(initial_sn),
-            best_effort: W::new(initial_sn),
+            reliable: initial_sn,
+            best_effort: initial_sn,
+            ring: crate::sn::Sn::MAX,
         }
     }
 
-    /// Mint the next SN on `reliable`'s channel as a ring position of
-    /// `mask`, advancing that channel one step (the shared twin of
-    /// [`crate::sn::TxSn::mint`]). Masking a raw monotonic `fetch_add` IS
-    /// the ring walk — `(n + 1) & mask` is the ring successor of `n & mask`
-    /// across the `u64` boundary too, and the low bits of the count
-    /// ([`crate::sn::from_wire`]) hold every ring the build runs.
-    pub fn mint(&self, reliable: bool, mask: crate::sn::Sn) -> crate::sn::Sn {
-        let slot = if reliable {
-            &self.reliable
+    fn channel(&mut self, reliable: bool) -> &mut u64 {
+        if reliable {
+            &mut self.reliable
         } else {
-            &self.best_effort
-        };
-        crate::sn::from_wire(slot.fetch_add(1, core::sync::atomic::Ordering::SeqCst)) & mask
+            &mut self.best_effort
+        }
     }
 
-    /// Reserve (burn) one SN on `reliable`'s channel WITHOUT returning it —
-    /// the fragment-chain follow-on walk reserves `count - 1` SNs after the
-    /// first fragment's already-minted `sn` so the chain is ring-consecutive
-    /// on its own channel (R311y206).
-    pub fn reserve_next(&self, reliable: bool) {
-        let slot = if reliable {
-            &self.reliable
-        } else {
-            &self.best_effort
-        };
-        slot.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+    /// Mint the next SN on `reliable`'s channel as a ring position of `mask`, advancing that
+    /// channel one step (the twin of [`crate::sn::TxSn::mint`]). Masking a monotonic count IS
+    /// the ring walk: `(n + 1) & mask` is the ring successor of `n & mask` across the `u64`
+    /// boundary too, and the low bits of the count ([`crate::sn::from_wire`]) hold every ring
+    /// the build runs.
+    pub fn mint(&mut self, reliable: bool, mask: crate::sn::Sn) -> crate::sn::Sn {
+        let slot = self.channel(reliable);
+        let sn = crate::sn::from_wire(*slot) & mask;
+        *slot = slot.wrapping_add(1);
+        sn
     }
 
-    /// Give back the SN the LAST mint on `reliable`'s channel handed out, for a
-    /// send that was refused before any byte of it left: the channel's next
-    /// frame then carries that SN again, and the peer sees no gap.
-    ///
-    /// Only correct for the caller that minted it and still holds the conduit's
-    /// TX lock, so no other mint can have followed; every mint site does, and
-    /// this is called nowhere else. Upstream does the same when a message gives
-    /// up before its first fragment: it restores the SN and writes nothing.
-    pub fn unmint(&self, reliable: bool) {
-        let slot = if reliable {
-            &self.reliable
+    /// The count the next mint on `reliable`'s channel masks.
+    pub fn count(&self, reliable: bool) -> u64 {
+        if reliable {
+            self.reliable
         } else {
-            &self.best_effort
-        };
-        slot.fetch_sub(1, core::sync::atomic::Ordering::SeqCst);
+            self.best_effort
+        }
     }
 
-    /// The SN the next mint on `reliable`'s channel takes, raw: the count the mint masks.
-    pub fn next(&self, reliable: bool) -> u64 {
-        let slot = if reliable {
-            &self.reliable
-        } else {
-            &self.best_effort
-        };
-        slot.load(core::sync::atomic::Ordering::SeqCst)
+    /// Number the conduit's frames on the ring of `mask` from now on; the counts are kept.
+    pub fn on_ring(&mut self, mask: crate::sn::Sn) {
+        self.ring = mask;
     }
 
-    /// Re-seed BOTH channels to `initial_sn` on reopen (the fresh-rebuild
-    /// path). SeqCst pairs with `mint` / `reserve_next` so the store cannot
-    /// reorder against a straggling in-flight mint.
-    pub fn reset(&self, initial_sn: u64) {
-        self.reliable
-            .store(initial_sn, core::sync::atomic::Ordering::SeqCst);
-        self.best_effort
-            .store(initial_sn, core::sync::atomic::Ordering::SeqCst);
+    /// Re-seed both channels to `initial_sn`, on the ring they are numbered on.
+    pub fn reset(&mut self, initial_sn: u64) {
+        self.reliable = initial_sn;
+        self.best_effort = initial_sn;
     }
 }
 
-/// R311y215 (transport-qos) — the outbound Frame SN generators: ONE
-/// [`ConduitTxSn`] per `Priority` conduit when `transport-qos` compiles (zenoh
-/// `priority_tx: Arc<[TransportPriorityTx]>`, `universal/transport.rs`), else the
-/// single R311y214 conduit. The array SHAPE is compile-time behind the feature
-/// so an MCU no-alloc build never sizes a heap array by the runtime `is_qos`
-/// flag; at runtime a non-QoS session mints only `conduit[Priority::DEFAULT]`
-/// (the send seam forces `priority = Data` when `!is_qos()`), leaving the other
-/// conduits idle. Every conduit is seeded from the one `initial_sn` (zenoh seeds
-/// each `TransportPriorityTx` from the single `config.tx_initial_sn`).
+/// One conduit's numbers, as its send place takes them: the conduit is the place's own, so the
+/// priority names it and reads nothing, and each number is its count's position on the ring the
+/// sender stated last.
+impl crate::sn::TxNumbers for ConduitTxSn {
+    fn next(&self, _priority: Priority, reliable: bool) -> crate::sn::Sn {
+        crate::sn::from_wire(self.count(reliable)) & self.ring
+    }
+
+    fn mint(&mut self, _priority: Priority, reliable: bool) -> crate::sn::Sn {
+        let ring = self.ring;
+        ConduitTxSn::mint(self, reliable, ring)
+    }
+
+    fn start_at(&mut self, sn: crate::sn::Sn) {
+        self.reset(crate::sn::to_wire(sn));
+    }
+}
+
+/// A transport message of a link that no frame carries, as it leaves its own link
+/// ([`TxRoute::send_unframed`]): on which lane of the link's writer, and whether it overtakes
+/// what the link holds.
 ///
-/// The one-conduit-per-`(priority,reliability)` gate is what makes a multilink
-/// priority-select SAFE (R311y216): `select_link` pins one conduit to one link,
-/// so a reliable+high and a reliable+low Frame ride SEPARATE SN rings gated on
-/// SEPARATE RX conduits — no cross-link stale-drop. Splitting ONE conduit across
-/// links (a load-balancer) would reintroduce the hazard and is forbidden.
-pub struct FrameTxConduits<W: crate::runtime_cell::WordCell> {
-    #[cfg(feature = "transport-qos")]
-    conduits: [ConduitTxSn<W>; Priority::NUM],
-    #[cfg(not(feature = "transport-qos"))]
-    conduit: ConduitTxSn<W>,
-}
-
-impl<W: crate::runtime_cell::WordCell> FrameTxConduits<W> {
-    /// Seed every conduit at `initial_sn` (the OpenSyn/OpenAck origin).
-    pub fn new(initial_sn: u64) -> Self {
-        Self {
-            #[cfg(feature = "transport-qos")]
-            conduits: core::array::from_fn(|_| ConduitTxSn::new(initial_sn)),
-            #[cfg(not(feature = "transport-qos"))]
-            conduit: ConduitTxSn::new(initial_sn),
-        }
-    }
-
-    /// The `(priority)` conduit — `conduits[priority]` under `transport-qos`,
-    /// the single conduit otherwise (priority ignored, no cfg-skew).
-    #[inline]
-    fn select(&self, _priority: Priority) -> &ConduitTxSn<W> {
-        #[cfg(feature = "transport-qos")]
-        {
-            _priority.of(&self.conduits)
-        }
-        #[cfg(not(feature = "transport-qos"))]
-        {
-            &self.conduit
-        }
-    }
-
-    /// Mint the next SN for `(priority, reliable)` — see [`ConduitTxSn::mint`].
-    pub fn mint(&self, priority: Priority, reliable: bool, mask: crate::sn::Sn) -> crate::sn::Sn {
-        self.select(priority).mint(reliable, mask)
-    }
-
-    /// Reserve one follow-on SN on `(priority, reliable)` — the fragment walk.
-    pub fn reserve_next(&self, priority: Priority, reliable: bool) {
-        self.select(priority).reserve_next(reliable);
-    }
-
-    /// Give back the SN the last mint on `(priority, reliable)` handed out, for a
-    /// send refused before any byte of it left — see [`ConduitTxSn::unmint`].
-    pub fn unmint(&self, priority: Priority, reliable: bool) {
-        self.select(priority).unmint(reliable);
-    }
-
-    /// The raw SN the next mint on `(priority, reliable)` takes — see [`ConduitTxSn::next`].
-    pub fn next(&self, priority: Priority, reliable: bool) -> u64 {
-        self.select(priority).next(reliable)
-    }
-
-    /// Re-seed EVERY conduit to `initial_sn` on reopen.
-    pub fn reset(&self, initial_sn: u64) {
-        #[cfg(feature = "transport-qos")]
-        for c in &self.conduits {
-            c.reset(initial_sn);
-        }
-        #[cfg(not(feature = "transport-qos"))]
-        self.conduit.reset(initial_sn);
-    }
-}
-
-/// R2923 / R2926 — what the unicast dispatch found when it put a message on its conduit's link:
-/// the message is on the link's queue, or no room was found within its deadline (a congestion
-/// drop), or it is a chain of fragments that the sender asked not to wait for.
-///
-/// The multicast queue's own [`crate::tx_deadline::PushOutcome`] has the first two and cannot
-/// meet the third, which is why the third is not there: a result a caller of the multicast
-/// queue could be handed and never is would be an arm each of them has to write.
+/// R2919 — the lanes differ on purpose, as zenoh's do: a keepalive goes at
+/// `crate::qos::Priority::Control` (zenoh's tx task writes it directly, ahead of any queued
+/// batch — `io/zenoh-transport/src/unicast/universal/link.rs`
+/// @ `let n = link.send(&message, Some(Priority::Control)).await?;`), and a close at
+/// `Priority::Background`, BEHIND everything already queued, so the data a caller sent before
+/// closing leaves before the close does (`io/zenoh-transport/src/unicast/universal/transport.rs`
+/// @ `p.push_transport_message(msg, Priority::Background);`).
+#[cfg(all(
+    feature = "session-unicast",
+    any(feature = "transport-keepalive", feature = "codec-close")
+))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unframed {
+    /// A KeepAlive of the carriage `.0`: it carries no sequence number and overtakes what the
+    /// link holds ([`BoxedLinkDriver::send_urgent`](crate::link::BoxedLinkDriver::send_urgent)).
+    #[cfg(feature = "transport-keepalive")]
+    KeepAlive(crate::reliability::Reliability),
+    /// A Close, the link's last write
+    /// ([`BoxedLinkDriver::tx_last`](crate::link::BoxedLinkDriver::tx_last)).
+    #[cfg(feature = "codec-close")]
+    Close,
+    /// A Close of a link taken down at once, which overtakes what the link holds.
+    #[cfg(all(feature = "codec-close", feature = "transport-keepalive"))]
+    CloseAtOnce,
+}
+
+/// How a frame handed over as bytes reaches its link ([`TransportTx::emit_on_link`]).
 #[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
+    all(
+        feature = "session-unicast",
+        any(
+            all(
+                any(feature = "codec-init-body", feature = "codec-open-body"),
+                any(feature = "session-unicast-open", feature = "session-unicast-accept")
+            ),
+            feature = "codec-close",
+            feature = "transport-keepalive",
+        )
+    ),
+    wz_data_send
 ))]
-pub(crate) enum UnicastPush {
-    /// The message is on the link's queue.
-    Pushed,
-    /// No room was found within the message's deadline.
-    Congested,
-    /// The message is a chain of fragments and the sender asked not to wait
-    /// (`PushDeadline::probe`): nothing was sent, and the sequence number the message took was
-    /// given back.
-    ///
-    /// A chain is wire-atomic, so it cannot be put down half way and picked up again: the peer is
-    /// told to drop what it staged. A sender that may not wait for room between two fragments
-    /// would send the first of them, find the lane full at the next, abandon the chain and begin
-    /// it again at the next notice, for ever, if the lane cannot hold the chain whole, since
-    /// every try gets as far as the lane is deep and no further. Such a message is the caller's
-    /// to send with a wait; a chain the lane can hold whole is probed like a frame.
-    ///
-    /// Only a build that fragments has a chain to refuse, and only one with its heap (`alloc`) has
-    /// a sender that may not wait (`PushDeadline::probe`).
-    #[cfg(all(feature = "transport-fragmentation", feature = "alloc"))]
-    Chain,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Handover {
+    /// Behind what the link holds (`wz_hands_queued`).
+    #[cfg(any(wz_hands_queued, all(test, wz_tests_hand_queued)))]
+    Queued,
+    // The three below are made by `TxRoute::send_unframed` alone, which only a unicast session has.
+    /// Ahead of what the link has queued: the frame carries no sequence number
+    /// ([`BoxedLinkDriver::send_urgent`](crate::link::BoxedLinkDriver::send_urgent)).
+    #[cfg(all(feature = "session-unicast", feature = "transport-keepalive"))]
+    Urgent,
+    /// Only where the link can begin it now, its sender keeping it otherwise
+    /// ([`BoxedLinkDriver::tx_offer`](crate::link::BoxedLinkDriver::tx_offer) of a lent slot,
+    /// [`BoxedLinkDriver::tx_offer_copied`](crate::link::BoxedLinkDriver::tx_offer_copied) of
+    /// bytes).
+    #[cfg(wz_link_keeps)]
+    Offered,
+    /// As the link's last write, a Close
+    /// ([`BoxedLinkDriver::tx_last`](crate::link::BoxedLinkDriver::tx_last)).
+    #[cfg(all(feature = "session-unicast", feature = "codec-close"))]
+    Last,
+    /// As [`Self::Last`], for a link taken down at once.
+    #[cfg(all(
+        feature = "session-unicast",
+        feature = "codec-close",
+        feature = "transport-keepalive"
+    ))]
+    LastAtOnce,
+}
+
+#[cfg(any(
+    all(
+        feature = "session-unicast",
+        any(
+            all(
+                any(feature = "codec-init-body", feature = "codec-open-body"),
+                any(feature = "session-unicast-open", feature = "session-unicast-accept")
+            ),
+            feature = "codec-close",
+            feature = "transport-keepalive",
+        )
+    ),
+    wz_data_send
+))]
+impl Handover {
+    /// Hand `bytes` to `driver` as this says: what the link made of them, or `None` where an
+    /// offered frame was not begun.
+    fn to<D: crate::link::BoxedLinkDriver + ?Sized>(
+        self,
+        driver: &D,
+        bytes: &[u8],
+        reliability: crate::reliability::Reliability,
+        priority: crate::qos::Priority,
+    ) -> Option<crate::link::LinkSendOutcome> {
+        use crate::link::BoxedLinkDriver;
+        // Only a frame that waits in a conduit's turn, or is offered to one, names its band.
+        #[cfg(not(any(wz_hands_queued, wz_link_keeps)))]
+        let _ = priority;
+        match self {
+            #[cfg(any(wz_hands_queued, all(test, wz_tests_hand_queued)))]
+            Self::Queued => Some(BoxedLinkDriver::send_prioritized(
+                driver,
+                bytes,
+                reliability,
+                priority,
+            )),
+            #[cfg(all(feature = "session-unicast", feature = "transport-keepalive"))]
+            Self::Urgent => Some(BoxedLinkDriver::send_urgent(driver, bytes, reliability)),
+            #[cfg(wz_link_keeps)]
+            Self::Offered => BoxedLinkDriver::tx_offer_copied(driver, bytes, reliability, priority),
+            #[cfg(all(feature = "session-unicast", feature = "codec-close"))]
+            Self::Last => Some(BoxedLinkDriver::tx_last(driver, bytes, reliability, false)),
+            #[cfg(all(
+                feature = "session-unicast",
+                feature = "codec-close",
+                feature = "transport-keepalive"
+            ))]
+            Self::LastAtOnce => Some(BoxedLinkDriver::tx_last(driver, bytes, reliability, true)),
+        }
+    }
 }
 
 /// How a sender takes the lock of the conduit its message rides ([`TxRoute::push`]).
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 #[derive(Clone, Copy)]
 pub(crate) enum ConduitTake {
     /// Wait for the lock: a message that may not be dropped, or one under room its sender holds.
@@ -5763,86 +4158,58 @@ pub(crate) enum ConduitTake {
 /// The conduit a message is pushed on and how it joins it ([`TxRoute::push`]): its priority,
 /// whether it joins the conduit's open frame as a message of a window does (`held`), and whether
 /// its sender holds the room of its frames (`reserved`).
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 #[derive(Clone, Copy)]
 pub(crate) struct PushOn {
     pub(crate) priority: Priority,
     pub(crate) held: bool,
     pub(crate) reserved: bool,
+    /// The message is one of the lean transport: a batch of its own, no frame
+    /// ([`crate::send_place::SendPlace::push_lean`]).
+    #[cfg(feature = "transport-lowlatency")]
+    pub(crate) lean: bool,
 }
 
 /// What a push came to ([`TxRoute::push`]).
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 pub(crate) enum Pushed {
-    /// The conduit's lock was taken and the message's write ran under it.
-    Written(Result<UnicastPush, crate::send_wire_error::SendWireError>),
+    /// The conduit's lock was taken and the message's write ran under it: the place's answer.
+    /// A link takes or loses each datagram it is handed, so the place answers none held.
+    Written(Result<crate::tx_deadline::PushOutcome, crate::send_wire_error::SendWireError>),
+    /// The message is a chain of fragments and the sender asked not to wait
+    /// (`PushDeadline::probe`): nothing was sent, and the sequence number the message took was
+    /// given back.
+    ///
+    /// A chain is wire-atomic, so it cannot be put down half way and picked up again: the peer is
+    /// told to drop what it staged. A sender that may not wait for room between two fragments
+    /// would send the first of them, find the lane full at the next, abandon the chain and begin
+    /// it again at the next notice, for ever, if the lane cannot hold the chain whole, since
+    /// every try gets as far as the lane is deep and no further. Such a message is the caller's
+    /// to send with a wait; a chain the lane can hold whole is probed like a frame.
+    ///
+    /// Only a build that fragments has a chain to refuse, and only one with its heap (`alloc`) has
+    /// a sender that may not wait (`PushDeadline::probe`). The place answers it congested; the
+    /// wire tells it apart (`LinkWire::put_chain_down`).
+    #[cfg(all(feature = "transport-fragmentation", feature = "alloc"))]
+    ChainPutDown,
     /// The lock was not taken and nothing was written: another sender held it, or, for a probe,
     /// anyone did.
     NotTaken,
 }
 
-/// The per-frame context `TxRoute::emit_frame_or_fragments`
-/// needs to decide between one frame and a fragment chain, and to route
-/// whichever it emits.
-///
-/// Grouped rather than passed as six positional arguments: they are ONE
-/// decision's inputs, they are resolved together at the top of
-/// `dispatch_network_message_at` (before the conduit lock is taken), and they travel
-/// together to both call sites. All `Copy`, so the grouping is free.
-///
-/// Carries the SAME feature gate as
-/// `TxRoute::emit_frame_or_fragments`, its only consumer: a
-/// build with none of these codecs (the lwIP MCU profiles reach it) emits
-/// no network message at all, and an ungated struct is dead code the
-/// workspace's `-D warnings` rejects.
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+/// What a sender states with each message its conduit's place writes ([`TxRoute::write`]): the
+/// channel, the limits its frames are cut and numbered by, the deadline it waits within and the
+/// bound of its body. Resolved together before the conduit's lock is taken, by a link's dispatch
+/// and a group's send alike. All `Copy`, so the grouping is free.
+#[cfg(wz_data_send)]
 #[derive(Clone, Copy)]
 pub(crate) struct FrameEmit {
-    /// The frame's own `ext_qos` — `Some(p)` iff the effective priority is
-    /// non-DEFAULT, which is also how the emit reconstructs the SN conduit.
-    pub(crate) ext_qos: Option<Priority>,
-    /// The already-minted Frame SN. A fragment chain reuses it as the FIRST
-    /// fragment's SN (R311y206) rather than re-minting a block.
-    pub(crate) sn: crate::sn::Sn,
-    /// Reliable vs best-effort — selects the conduit and the frame's R flag.
+    /// Reliable vs best-effort — selects the channel and the frame's R flag.
     pub(crate) reliable: bool,
     /// The outbound budget one frame may occupy; over it, the message
-    /// fragments (or is emitted as-is when fragmentation is compiled out).
+    /// fragments (or is refused where fragmentation is compiled out).
     pub(crate) mtu: usize,
-    /// The negotiated SN ring the chain's follow-on SNs walk.
+    /// The negotiated SN ring the conduit's frames are numbered on.
     pub(crate) sn_mask: crate::sn::Sn,
     /// This profile's reassembly cap — a chain longer than this is refused,
     /// because no same-profile peer could rejoin it. `usize::MAX` = no cap.
@@ -5851,8 +4218,8 @@ pub(crate) struct FrameEmit {
     /// ask for the first frame's room: a fragment chain asks again before each
     /// further fragment, against the same deadline.
     pub(crate) deadline: crate::tx_deadline::PushDeadline,
-    /// The bound the message's codec gives its bytes: a heap frame reserves it, and a frame
-    /// sent whole asks a slot of it. A lend-only build measures nothing.
+    /// The bound the message's codec gives its bytes: a frame sent whole asks a slot of it. A
+    /// lend-only build measures nothing.
     #[cfg(not(feature = "tx-lend-only"))]
     pub(crate) worst_case_payload: usize,
 }
@@ -5860,15 +4227,14 @@ pub(crate) struct FrameEmit {
 mod conduit_tx_sn_tests {
     use super::ConduitTxSn;
     use crate::sn::{mask_from_res, to_wire};
-    use core::cell::Cell;
 
     /// A channel's count runs past 32 bits on a long session, and what it mints is still the
-    /// count's position on the ring in either word: the 28-bit ring wraps to 0 where the count
-    /// crosses 2^32, and the channel steps on from there.
+    /// count's position on the ring: the 28-bit ring wraps to 0 where the count crosses 2^32, and
+    /// the channel steps on from there.
     #[test]
-    fn a_count_past_32_bits_mints_its_ring_position_in_either_word() {
+    fn a_count_past_32_bits_mints_its_ring_position() {
         let mask = mask_from_res(0x02);
-        let tx = ConduitTxSn::<Cell<u64>>::new(u64::from(u32::MAX));
+        let mut tx = ConduitTxSn::new(u64::from(u32::MAX));
         assert_eq!(to_wire(tx.mint(true, mask)), 0x0FFF_FFFF);
         assert_eq!(
             to_wire(tx.mint(true, mask)),
@@ -5882,23 +4248,39 @@ mod conduit_tx_sn_tests {
             "the other channel did not move"
         );
     }
+
+    /// A send place reads and takes the conduit's numbers on the ring its sender stated last: a
+    /// count past the ring reads as its position there, a mint moves only its own channel, and a
+    /// start puts both channels at the origin. Turned red by a read that ignores the stated ring,
+    /// a mint that moves the other channel, or a start that keeps one channel's count.
+    #[test]
+    fn a_place_takes_the_conduits_numbers_on_the_ring_its_sender_stated() {
+        use crate::qos::Priority;
+        use crate::sn::TxNumbers;
+        let mut tx = ConduitTxSn::new(u64::from(u32::MAX) + 3);
+        assert_eq!(
+            TxNumbers::next(&tx, Priority::DEFAULT, true),
+            crate::sn::from_wire(u64::from(u32::MAX) + 3),
+            "CONTROL: no ring stated, the count as the build's word holds it"
+        );
+        tx.on_ring(mask_from_res(0x02));
+        assert_eq!(to_wire(TxNumbers::next(&tx, Priority::DEFAULT, true)), 2);
+        assert_eq!(
+            to_wire(TxNumbers::mint(&mut tx, Priority::DEFAULT, true)),
+            2
+        );
+        assert_eq!(to_wire(TxNumbers::next(&tx, Priority::DEFAULT, true)), 3);
+        assert_eq!(
+            to_wire(TxNumbers::next(&tx, Priority::DEFAULT, false)),
+            2,
+            "the best-effort channel did not move"
+        );
+        TxNumbers::start_at(&mut tx, 40);
+        assert_eq!((tx.count(true), tx.count(false)), (40, 40));
+    }
 }
 
-#[cfg(all(
-    test,
-    any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    )
-))]
+#[cfg(all(test, wz_data_send))]
 mod sender_inside_tests {
     use super::SenderInside;
     use core::sync::atomic::{AtomicBool, Ordering};
@@ -5944,19 +4326,7 @@ mod sender_inside_tests {
 #[cfg(all(
     test,
     feature = "transport-batching",
-    any(
-        feature = "session-unicast",
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    )
+    any(feature = "session-unicast", wz_data_send)
 ))]
 mod window_word_tests {
     use super::{close_and_drain, set_window, WINDOW_CALLER, WINDOW_DRAINING, WINDOW_REPLIES};
@@ -6027,22 +4397,7 @@ mod window_word_tests {
     }
 }
 
-#[cfg(all(
-    test,
-    feature = "transport-batching",
-    any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    )
-))]
+#[cfg(all(test, feature = "transport-batching", wz_data_send))]
 mod window_join_tests {
     use super::{
         window_joins, window_may_hold_open, WINDOW_CALLER, WINDOW_DRAINING, WINDOW_LINK,
@@ -6093,10 +4448,6 @@ mod group_conduit_tests {
             max_reassembly_bytes: usize::MAX,
             qos,
             compresses: false,
-            tx_queue: crate::session_init_params::TxQueueConf::of_snapshot(
-                &crate::policy::SessionPolicy::defaults(),
-                &crate::limits::SessionLimits::BUILD,
-            ),
         }
     }
 

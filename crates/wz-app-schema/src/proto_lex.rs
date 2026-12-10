@@ -36,6 +36,9 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use wz_session_core::sentence;
+use wz_session_core::text_out::{hexadecimal, PieceOut, Pieces};
+
 pub use crate::proto_types::Pos;
 
 /// A lexical or syntactic refusal, with the place it is blamed on.
@@ -54,6 +57,72 @@ impl SyntaxError {
     }
 }
 
+/// One ASCII punctuation character, the only kind of symbol a `.proto` file has. Only the
+/// tokenizer makes one, of a byte it checked, and the grammar names the ones it reads by the
+/// constants below, so a symbol is always one byte of text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Punct(u8);
+
+impl Punct {
+    /// `.`
+    pub const DOT: Self = Self(b'.');
+    /// `;`
+    pub const SEMICOLON: Self = Self(b';');
+    /// `=`
+    pub const EQUALS: Self = Self(b'=');
+    /// `,`
+    pub const COMMA: Self = Self(b',');
+    /// `-`
+    pub const MINUS: Self = Self(b'-');
+    /// `{`
+    pub const OPEN_BRACE: Self = Self(b'{');
+    /// `}`
+    pub const CLOSE_BRACE: Self = Self(b'}');
+    /// `(`
+    pub const OPEN_PAREN: Self = Self(b'(');
+    /// `)`
+    pub const CLOSE_PAREN: Self = Self(b')');
+    /// `[`
+    pub const OPEN_BRACKET: Self = Self(b'[');
+    /// `]`
+    pub const CLOSE_BRACKET: Self = Self(b']');
+    /// `<`
+    pub const LESS: Self = Self(b'<');
+    /// `>`
+    pub const GREATER: Self = Self(b'>');
+
+    /// The symbol `b` is, when it is ASCII punctuation.
+    fn of_byte(b: u8) -> Option<Self> {
+        b.is_ascii_punctuation().then_some(Self(b))
+    }
+}
+
+impl Pieces for Punct {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        // An ASCII byte is the UTF-8 text of its character.
+        out.put(core::str::from_utf8(core::slice::from_ref(&self.0)).unwrap_or_default());
+    }
+}
+
+/// The text of `src` from byte `from` to byte `to`, or the refusal at `pos` when the two do not
+/// bound whole characters of it. The tokenizer stops only on ASCII bytes, so they do; a slice
+/// that panicked instead would link a panic's report into every image that reads a schema.
+#[inline(never)]
+pub(crate) fn span(src: &str, from: usize, to: usize, pos: Pos) -> Result<&str, SyntaxError> {
+    src.get(from..to).ok_or_else(|| {
+        SyntaxError::new(
+            pos,
+            sentence![
+                "bytes ",
+                from,
+                " to ",
+                to,
+                " do not bound whole characters of the file"
+            ],
+        )
+    })
+}
+
 /// What a token is.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tok<'a> {
@@ -68,7 +137,7 @@ pub enum Tok<'a> {
     /// text is the parser's question, asked only where a string is USED.
     Str(Vec<u8>),
     /// One punctuation character.
-    Sym(char),
+    Sym(Punct),
     /// The end of the file.
     Eof,
 }
@@ -262,7 +331,7 @@ impl<'a> Lexer<'a> {
             match self.byte(0) {
                 Some(b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c) => self.bump(),
                 _ => match self.comment_start() {
-                    Some(CommentStart::Line) => self.line_comment(&mut String::new()),
+                    Some(CommentStart::Line) => self.line_comment(&mut String::new())?,
                     Some(CommentStart::Block(started)) => {
                         self.block_comment(&mut String::new(), started)?;
                     }
@@ -303,7 +372,7 @@ impl<'a> Lexer<'a> {
 
     /// The rest of a `//` comment: the text after the slashes up to and including
     /// the line break, which is what `protoc` keeps.
-    fn line_comment(&mut self, out: &mut String) {
+    fn line_comment(&mut self, out: &mut String) -> Result<(), SyntaxError> {
         let from = self.at;
         while !matches!(self.byte(0), None | Some(b'\n')) {
             self.bump();
@@ -311,7 +380,8 @@ impl<'a> Lexer<'a> {
         if self.byte(0) == Some(b'\n') {
             self.bump();
         }
-        out.push_str(&self.src[from..self.at]);
+        out.push_str(span(self.src, from, self.at, self.pos())?);
+        Ok(())
     }
 
     /// The rest of a `/* */` comment, as `protoc` reads it: each line's leading
@@ -330,16 +400,17 @@ impl<'a> Lexer<'a> {
                     // line a person must fix.
                     return Err(SyntaxError::new(
                         self.pos(),
-                        alloc::format!(
-                            "end of file inside a block comment that began at line {}, column {}",
+                        sentence![
+                            "end of file inside a block comment that began at line ",
                             started.line,
+                            ", column ",
                             started.col
-                        ),
+                        ],
                     ));
                 }
                 Some(b'\n') => {
                     self.bump();
-                    out.push_str(&self.src[from..self.at]);
+                    out.push_str(span(self.src, from, self.at, self.pos())?);
                     self.blanks();
                     if self.byte(0) == Some(b'*') {
                         self.bump();
@@ -354,7 +425,7 @@ impl<'a> Lexer<'a> {
                     self.bump();
                     if self.byte(0) == Some(b'/') {
                         self.bump();
-                        out.push_str(&self.src[from..self.at - 2]);
+                        out.push_str(span(self.src, from, self.at - 2, self.pos())?);
                         return Ok(());
                     }
                 }
@@ -376,7 +447,7 @@ impl<'a> Lexer<'a> {
             self.blanks();
             match self.comment_start() {
                 Some(CommentStart::Line) => {
-                    self.line_comment(c.line_buffer());
+                    self.line_comment(c.line_buffer())?;
                     // The lines below do not join a trailing comment.
                     c.flush();
                 }
@@ -407,7 +478,7 @@ impl<'a> Lexer<'a> {
         loop {
             self.blanks();
             match self.comment_start() {
-                Some(CommentStart::Line) => self.line_comment(c.line_buffer()),
+                Some(CommentStart::Line) => self.line_comment(c.line_buffer())?,
                 Some(CommentStart::Block(started)) => {
                     self.block_comment(c.block_buffer(), started)?;
                     // The rest of the line is not a blank line.
@@ -480,7 +551,7 @@ impl<'a> Lexer<'a> {
             while self.byte(0).is_some_and(is_ident_continue) {
                 self.bump();
             }
-            return Ok(Tok::Ident(&self.src[start..self.at]));
+            return Ok(Tok::Ident(span(self.src, start, self.at, pos)?));
         }
         if b.is_ascii_digit() || (b == b'.' && self.byte(1).is_some_and(|n| n.is_ascii_digit())) {
             return self.number(pos);
@@ -488,20 +559,31 @@ impl<'a> Lexer<'a> {
         if b == b'"' || b == b'\'' {
             return Ok(Tok::Str(self.string(b)?));
         }
-        if b.is_ascii_punctuation() {
+        if let Some(symbol) = Punct::of_byte(b) {
             self.bump();
-            return Ok(Tok::Sym(b as char));
+            return Ok(Tok::Sym(symbol));
         }
         // Anything else is a control byte or the first byte of a non-ASCII
         // character outside a string or comment. The character is named by its
         // code point when it is one, because "invalid character" alone sends a
         // reader hunting for a byte they cannot see.
-        let reason = match self.src[self.at..].chars().next() {
-            Some(c) if !c.is_ascii() => alloc::format!(
-                "the character U+{:04X} is not allowed outside a string or a comment",
-                c as u32
-            ),
-            _ => alloc::format!("the control byte 0x{b:02X} is not allowed in a .proto file"),
+        let reason = match span(self.src, self.at, self.src.len(), pos)?.chars().next() {
+            Some(c) if !c.is_ascii() => sentence![
+                "the character U+",
+                UpperHex {
+                    value: u32::from(c),
+                    width: 4
+                },
+                " is not allowed outside a string or a comment"
+            ],
+            _ => sentence![
+                "the control byte 0x",
+                UpperHex {
+                    value: u32::from(b),
+                    width: 2
+                },
+                " is not allowed in a .proto file"
+            ],
         };
         Err(SyntaxError::new(pos, reason))
     }
@@ -523,7 +605,7 @@ impl<'a> Lexer<'a> {
                     "\"0x\" must be followed by hexadecimal digits",
                 ));
             }
-            value = u64::from_str_radix(&self.src[digits..self.at], 16)
+            value = u64::from_str_radix(span(self.src, digits, self.at, start)?, 16)
                 .map_err(|_| SyntaxError::new(start, "integer out of range"))?;
         } else {
             while self.byte(0).is_some_and(|d| d.is_ascii_digit()) {
@@ -562,15 +644,15 @@ impl<'a> Lexer<'a> {
             if float {
                 value = 0;
             } else {
-                let text = &self.src[begin..self.at];
-                if text.len() > 1 && text.starts_with('0') {
-                    if text.bytes().any(|d| d == b'8' || d == b'9') {
+                let text = span(self.src, begin, self.at, start)?;
+                if let Some(octal) = text.strip_prefix('0').filter(|o| !o.is_empty()) {
+                    if octal.bytes().any(|d| d == b'8' || d == b'9') {
                         return Err(SyntaxError::new(
                             start,
                             "a number starting with a zero must be octal",
                         ));
                     }
-                    value = u64::from_str_radix(&text[1..], 8)
+                    value = u64::from_str_radix(octal, 8)
                         .map_err(|_| SyntaxError::new(start, "integer out of range"))?;
                 } else {
                     value = text
@@ -723,6 +805,26 @@ fn hex_value(d: u8) -> u32 {
     }
 }
 
+/// A number as `{value:0width$X}` prints it: its uppercase hexadecimal digits, zeros in front up
+/// to `width`, the way a refusal names a code point and a byte.
+struct UpperHex {
+    value: u32,
+    width: usize,
+}
+
+impl Pieces for UpperHex {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        // `hexadecimal` leaves the bytes before its digits as they were: zeros.
+        let mut nibbles = [b'0'; 32];
+        let digits = hexadecimal(u128::from(self.value), &mut nibbles).len();
+        let start = nibbles.len().saturating_sub(digits.max(self.width));
+        if let Some(text) = nibbles.get_mut(start..) {
+            text.make_ascii_uppercase();
+            out.put(core::str::from_utf8(text).unwrap_or_default());
+        }
+    }
+}
+
 /// Append the UTF-8 encoding of `code`, or `None` when it is not a scalar value.
 fn push_char(out: &mut Vec<u8>, code: u32) -> Option<()> {
     let c = char::from_u32(code)?;
@@ -759,7 +861,7 @@ mod tests {
         assert!(toks.contains(&Tok::Int(0x1F)));
         assert!(toks.contains(&Tok::Str(b"x\n".to_vec())));
         assert!(toks.contains(&Tok::Float));
-        assert!(toks.contains(&Tok::Sym('{')));
+        assert!(toks.contains(&Tok::Sym(Punct::OPEN_BRACE)));
     }
 
     #[test]
@@ -775,7 +877,7 @@ mod tests {
         assert_eq!(all(".5").expect("lexes"), [Tok::Float]);
         assert_eq!(
             all(".pkg").expect("lexes"),
-            [Tok::Sym('.'), Tok::Ident("pkg")]
+            [Tok::Sym(Punct::DOT), Tok::Ident("pkg")]
         );
     }
 
@@ -975,5 +1077,83 @@ mod tests {
         let mut lex = Lexer::new("ok \"unterminated");
         assert_eq!(lex.next_token().expect("first").tok, Tok::Ident("ok"));
         assert!(lex.next_token().is_err());
+    }
+    #[test]
+    fn the_refusals_of_the_text_are_worded_byte_for_byte() {
+        assert_eq!(
+            err("message M {}\n  /* never closed").reason,
+            "end of file inside a block comment that began at line 2, column 3"
+        );
+        let outside = [
+            ("\u{e9}", "U+00E9"),
+            ("\u{20ac}", "U+20AC"),
+            ("\u{1f600}", "U+1F600"),
+        ];
+        for (text, point) in outside {
+            assert_eq!(
+                err(text).reason,
+                String::from("the character ")
+                    + point
+                    + " is not allowed outside a string or a comment"
+            );
+        }
+        for (text, byte) in [("\u{1}", "0x01"), ("\u{1b}", "0x1B"), ("\u{7f}", "0x7F")] {
+            assert_eq!(
+                err(text).reason,
+                String::from("the control byte ") + byte + " is not allowed in a .proto file"
+            );
+        }
+    }
+    #[test]
+    fn symbols_are_one_punctuation_byte_no_panic() {
+        let named = [
+            (Punct::DOT, "."),
+            (Punct::SEMICOLON, ";"),
+            (Punct::EQUALS, "="),
+            (Punct::COMMA, ","),
+            (Punct::MINUS, "-"),
+            (Punct::OPEN_BRACE, "{"),
+            (Punct::CLOSE_BRACE, "}"),
+            (Punct::OPEN_PAREN, "("),
+            (Punct::CLOSE_PAREN, ")"),
+            (Punct::OPEN_BRACKET, "["),
+            (Punct::CLOSE_BRACKET, "]"),
+            (Punct::LESS, "<"),
+            (Punct::GREATER, ">"),
+        ];
+        for (symbol, text) in named {
+            assert_eq!(Punct::of_byte(symbol.0), Some(symbol));
+            assert_eq!(sentence![symbol], text);
+        }
+        assert_eq!(
+            Punct::of_byte(b'~').map(|p| sentence![p]).as_deref(),
+            Some("~")
+        );
+        for not_one in [b'a', b'0', b' ', 0x1b, 0x7f, 0xc3] {
+            assert_eq!(Punct::of_byte(not_one), None, "{not_one:#x}");
+        }
+        assert_eq!(
+            all("a{").expect("lexes"),
+            [Tok::Ident("a"), Tok::Sym(Punct::OPEN_BRACE)]
+        );
+    }
+
+    #[test]
+    fn a_span_off_a_character_is_refused_no_panic() {
+        let at = Pos { line: 1, col: 2 };
+        assert_eq!(span("x\u{e9}y", 1, 3, at), Ok("\u{e9}"));
+        assert_eq!(
+            span("x\u{e9}y", 1, 2, at),
+            Err(SyntaxError::new(
+                at,
+                "bytes 1 to 2 do not bound whole characters of the file"
+            ))
+        );
+        assert_eq!(
+            span("xy", 1, 9, at).map_err(|e| e.reason),
+            Err(String::from(
+                "bytes 1 to 9 do not bound whole characters of the file"
+            ))
+        );
     }
 }

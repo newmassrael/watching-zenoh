@@ -3,15 +3,15 @@
  * SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
  *
  * zext/routing.h -- declarations and queries among the session's peers: the
- * declaration listener, a get and the declaring doors with what this library
- * adds to upstream's options (a set of links, one node, the end told), a
- * closed key set, a token's state, declarations told again and the key ids a
+ * declaration listener, a get and the declaring functions with what this
+ * library adds to upstream's options (a set of links, one node, the end told),
+ * a closed key set, a token's state, declarations told again and the key ids a
  * deployment shares.
  *
  * Part of zext.h, whose opening comment states the rules every declaration
  * here follows; a program includes zext.h after zenoh-pico.h. Its types and
- * constants are declared in every build; a door is declared in a build with
- * its capability.
+ * constants are declared in every build; a function is declared in a build
+ * with its capability.
  */
 
 #ifndef INCLUDE_ZEXT_ROUTING_H
@@ -21,6 +21,7 @@
 #include "errors.h"
 #include "handles.h"
 #include "links.h"
+#include "publication.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -64,6 +65,13 @@ typedef uint8_t zext_get_end_t;
 #define ZEXT_GET_CLOSED ((zext_get_end_t)3)
 #define ZEXT_GET_REFUSED ((zext_get_end_t)4)
 
+/* How a get's destination no link reaches is asked (the fallback member of
+ * zext_get_options_t): by nobody (0), or of each multicast group whose
+ * members include the destination, its replies and final alone taken. Since
+ * revision @abi-revision(close-keep-open-refuse-pending). */
+#define ZEXT_GET_FALLBACK_NONE ((uint8_t)0)
+#define ZEXT_GET_FALLBACK_GROUP ((uint8_t)1)
+
 /* Where a liveliness token stands (zext_liveliness_token_state_t::phase). */
 typedef uint8_t zext_token_phase_t;
 #define ZEXT_TOKEN_PENDING ((zext_token_phase_t)0)
@@ -74,7 +82,7 @@ typedef uint8_t zext_token_phase_t;
 /* ================================================ the declaration listener
  *
  * What the peers of a session declare and retract, told to the program. The
- * doors are in a build with the remote-declaration-watch or the
+ * functions are in a build with the remote-declaration-watch or the
  * declarations-synced-event capability.
  *
  * A listener is of one kind of entity (ZEXT_ENTITY_SUBSCRIBER, _QUERYABLE or
@@ -138,13 +146,17 @@ typedef struct zext_declaration_event_t {
   uint8_t reserved_tail[7]; /* zero */
 } zext_declaration_event_t;
 
-/* A declaration listener (the L2 forms). An owned listener holds none when
- * _handle is NULL. */
+/* A declaration listener, in a handle's owned, loaned and moved forms. An
+ * owned listener holds none when _handle is NULL. Its three words hold an
+ * entity's handle, as a matching listener's do: the session's engine, which
+ * _handle is, and the listener's row there; _pad is the library's. */
 typedef struct zext_owned_declaration_listener_t {
   void *_handle;
+  void *_pad[2];
 } zext_owned_declaration_listener_t;
 typedef struct zext_loaned_declaration_listener_t {
   void *_handle;
+  void *_pad[2];
 } zext_loaned_declaration_listener_t;
 typedef struct zext_moved_declaration_listener_t {
   zext_owned_declaration_listener_t _this;
@@ -200,7 +212,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_declare_declaration_listener(
  * returns, and the closure's drop has run by then, unless this is called from
  * inside the listener's own call, when it runs as the call returns. A NULL
  * listener, or one that holds none, is left as it is.
- * zext_declaration_listener_drop is the same door. */
+ * zext_declaration_listener_drop is the same function. */
 ZEXT_API void ZEXT_CALL zext_undeclare_declaration_listener(
     zext_moved_declaration_listener_t *listener);
 ZEXT_API void ZEXT_CALL zext_declaration_listener_drop(
@@ -219,10 +231,10 @@ ZEXT_API bool ZEXT_CALL zext_internal_declaration_listener_check(
 
 /* ================================================ a get, and a declaration on a set of links
  *
- * Each door is its upstream call with one sized options struct more, ext, its
- * last parameter (see SIZED STRUCTS): NULL, or every member zero, as
+ * Each function is its upstream call with one sized options struct more, ext,
+ * its last parameter (see SIZED STRUCTS): NULL, or every member zero, as
  * zext_X_options_default writes them, makes the call its upstream twin's. A
- * door is in a build with the capability of any member of its options; a
+ * function is in a build with the capability of any member of its options; a
  * member whose capability the build lacks, set, is refused with
  * ZEXT_ERR_UNSUPPORTED. What the call moves in (a closure, the options' moved
  * values) is consumed on every path, as the upstream call consumes it, a
@@ -266,8 +278,26 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  * Z_EINVAL for an all-zero id; ZEXT_ERR_UNSUPPORTED when the session's
  * engine cannot address a get to one node.
  *
- * fallback is reserved and only 0 is taken; reserved is zero; another value
- * of either is ZEXT_ERR_UNSUPPORTED. */
+ * fallback (get-to-peer, with a destination): ZEXT_GET_FALLBACK_GROUP asks a
+ * destination no link reaches of each joined multicast group whose members
+ * include it and that asks queries, and takes the replies and the final of
+ * that member alone: the other members' answers never reach the callback. A
+ * link that reaches the destination is asked instead, and no group. A session
+ * that joins no group answers ZEXT_ERR_UNSUPPORTED. Since revision
+ * @abi-revision(close-keep-open-refuse-pending). ZEXT_GET_FALLBACK_NONE (0)
+ * asks nobody.
+ *
+ * report (link-report): where what became of each send of the get is
+ * written, link by link (zext_link_report_t, zext/publication.h); NULL for
+ * none. A report the call cannot fill refuses the get with the code its
+ * reading answers, nothing asked; an engine that cannot say what became of
+ * each send apart (the tokio engine) answers ZEXT_ERR_UNSUPPORTED, nothing
+ * asked. Since revision
+ * @abi-revision(get-link-report): the base of the struct ends where
+ * report begins, so a program built before it states none.
+ *
+ * Another fallback, a fallback without a destination or a reserved byte not
+ * zero (reserved_report's included) is ZEXT_ERR_UNSUPPORTED. */
 typedef struct zext_get_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -278,21 +308,37 @@ typedef struct zext_get_options_t {
   const z_id_t *destination;
   uint8_t fallback;
   uint8_t reserved[7];
+  zext_link_report_t *report;
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_report; /* zero; report takes 8 bytes on every target */
+#endif
 } zext_get_options_t;
 
-/* A liveliness get's options beside upstream's: ended as a get's
- * (get-options). A snapshot is asked of every link, so a destination is
- * ZEXT_ERR_UNSUPPORTED; fallback and reserved as a get's. */
+/* A liveliness get's options beside upstream's.
+ *
+ * ended as a get's (get-options). A snapshot is asked of links, never of one
+ * node, so a destination is ZEXT_ERR_UNSUPPORTED; fallback, reserved and
+ * reserved_size as a get's.
+ *
+ * links (switch-doors): the links the snapshot's Interest is sent on, as a
+ * get's set; a set of no slot states none, and the snapshot is asked of every
+ * link, as zenoh-pico asks it. The session's entity-link-restriction policy
+ * decides whether a set is allowed, as for a get. Since revision
+ * @abi-revision(liveliness-get-on-a-link-set). */
 typedef struct zext_liveliness_get_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
   zext_get_end_fn *ended;
   const z_id_t *destination;
   uint8_t fallback;
   uint8_t reserved[7];
+  zext_link_set_t links;
 } zext_liveliness_get_options_t;
 
-/* The options of each declaring door beside upstream's: the set of links the
- * entity, or the key's declaration, is declared on. */
+/* The options of each declaring function beside upstream's: the set of links
+ * the entity, or the key's declaration, is declared on. */
 typedef struct zext_subscriber_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -301,6 +347,7 @@ typedef struct zext_subscriber_options_t {
   zext_link_set_t links;
 } zext_subscriber_options_t;
 
+/* A queryable's: the set of links it is declared on. */
 typedef struct zext_queryable_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -309,6 +356,7 @@ typedef struct zext_queryable_options_t {
   zext_link_set_t links;
 } zext_queryable_options_t;
 
+/* A querier's: the set of links its gets are asked on. */
 typedef struct zext_querier_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -317,6 +365,7 @@ typedef struct zext_querier_options_t {
   zext_link_set_t links;
 } zext_querier_options_t;
 
+/* A liveliness token's: the set of links it is declared on. */
 typedef struct zext_liveliness_token_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -325,6 +374,7 @@ typedef struct zext_liveliness_token_options_t {
   zext_link_set_t links;
 } zext_liveliness_token_options_t;
 
+/* A liveliness subscriber's: the set of links it is declared on. */
 typedef struct zext_liveliness_subscriber_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -374,7 +424,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_liveliness_get(
     const zext_liveliness_get_options_t *ext);
 #endif
 
-/* The declaring doors with ext.
+/* The declaring functions with ext.
  * Requires: switch-doors, Z_FEATURE_QUERY, Z_FEATURE_QUERYABLE,
  * Z_FEATURE_LIVELINESS. */
 #if defined(ZEXT_FEATURE_SWITCH_DOORS) && ZEXT_FEATURE_SWITCH_DOORS == 1 && \
@@ -439,14 +489,15 @@ ZEXT_API z_result_t ZEXT_CALL zext_declare_keyexpr(
  * as the set admits them: a declaration on a key outside the set answers
  * ZEXT_ERR_KEY_OUTSIDE_SET, one in a role the set does not declare on its key
  * ZEXT_ERR_KEY_ROLE_UNDECLARED. A closed session handed no set takes no key.
- * Sized: the whole struct is its base. Part of the unstable surface; the door
- * is in a build with the key-set-closed capability. */
+ * Sized: the whole struct is its base. Part of the unstable surface; the
+ * function is in a build with the key-set-closed capability. */
 typedef struct zext_key_set_entity_t {
   zext_entity_kind_t kind;
   uint8_t reserved; /* zero */
   uint16_t key;     /* the key's place in the sorted key table */
 } zext_key_set_entity_t;
 
+/* The closed key set, as stated above, handed to zext_config_set_key_set. */
 typedef struct zext_key_set_t {
   size_t struct_size;
   const char *text;
@@ -489,9 +540,9 @@ ZEXT_API z_result_t ZEXT_CALL zext_config_set_key_set(
  * slot names; last_error is ZEXT_ERR_TRANSPORT_TX_FAILED while a link that owes
  * it waits to send again a turn it refused, Z_OK otherwise. The reserved
  * members are written zero. Sized: the whole struct is its base. Part of the
- * unstable surface; the door is in a build with the token-state capability,
- * apart from switch-doors: a program reads a token's state without stating
- * any set. */
+ * unstable surface; the function is in a build with the token-state
+ * capability, apart from switch-doors: a program reads a token's state without
+ * stating any set. */
 typedef struct zext_liveliness_token_state_t {
   size_t struct_size;
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -606,7 +657,7 @@ zext_config_set_key_wire_form(z_loaned_config_t *config, const char *locator,
                               const char *form);
 #endif /* ZEXT_FEATURE_SHARED_KEY_IDS */
 
-/* ================================================ pointer types of the doors (rule D1) */
+/* ================================================ pointer types of the functions */
 
 typedef void (ZEXT_CALL *zext_pfn_declaration_listener_options_default_t)(
     zext_declaration_listener_options_t *options);
@@ -684,7 +735,7 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_config_set_key_ids_t)(
 typedef z_result_t (ZEXT_CALL *zext_pfn_config_set_key_wire_form_t)(
     z_loaned_config_t *config, const char *locator, const char *form);
 
-/* The doors that name zenoh-pico's liveliness types. */
+/* The functions that name zenoh-pico's liveliness types. */
 #if defined(Z_FEATURE_LIVELINESS) && Z_FEATURE_LIVELINESS == 1
 typedef z_result_t (ZEXT_CALL *zext_pfn_liveliness_get_t)(
     const z_loaned_session_t *session, const z_loaned_keyexpr_t *keyexpr,

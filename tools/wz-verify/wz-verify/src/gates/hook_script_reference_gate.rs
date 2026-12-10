@@ -3,11 +3,18 @@
 
 //! `hook-script-reference`: every `scripts/…` path a git hook names exists.
 //!
-//! The port of `scripts/lib/hook_script_reference_gate.py`, whose docstring states why the
-//! subject is the hooks, why every mention (a comment's too) is claimed, and the two
-//! population-zero refusals.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! hook_script_reference_gate`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! Every `scripts/...` path a git hook names exists. The population is the files under `.githooks`,
+//! and every `scripts/<path>.sh` or `.py` token they contain, in a comment too, must name a file of
+//! the tree; a hook directory with no file, or hooks that name no script, is a failure rather than
+//! a pass.
+//!
+//! # Differences from the script
 //!
 //! 1. The hooks are the corpus's files under `.githooks` (tracked, and untracked ones git does
 //!    not ignore), where the script lists `git ls-files .githooks`; a named path exists when
@@ -22,8 +29,25 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::text::py_str;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
+
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
 
 /// A `scripts/…` path token, never started mid-token inside a longer path.
 static REFERENCE: LazyLock<Re> =
@@ -244,8 +268,20 @@ fn selftest() -> Report {
 }
 
 impl Gate for HookScriptReference {
-    fn python(&self) -> &'static str {
-        "scripts/lib/hook_script_reference_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify hook_script_reference_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -268,7 +304,7 @@ impl Gate for HookScriptReference {
             return self.check(cx);
         }
         let mut report =
-            Report::refused("usage: hook_script_reference_gate.py [--check | --selftest]");
+            Report::refused("usage: wz-verify hook_script_reference_gate [--check | --selftest]");
         report.code = 2;
         report
     }
@@ -280,6 +316,12 @@ mod tests {
     use crate::gate::{Context, Gate};
     use std::path::PathBuf;
     use wz_corpus::Corpus;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "hook_script_reference_gate");
+    }
 
     fn fixture(name: &str) {
         let fixture = FIXTURES.iter().find(|f| f.0 == name).unwrap();
@@ -354,7 +396,7 @@ mod tests {
             (r.code, r.stderr.as_str()),
             (
                 2,
-                "usage: hook_script_reference_gate.py [--check | --selftest]\n"
+                "usage: wz-verify hook_script_reference_gate [--check | --selftest]\n"
             )
         );
     }

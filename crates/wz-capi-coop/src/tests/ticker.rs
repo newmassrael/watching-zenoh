@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The periodic jobs a program starts on the session (`SessionEngine::start_ticker`): one runs
+//! The periodic jobs a program starts on the session (`SessionApi::start_ticker`): one runs
 //! from the call that steps the session once its time has come and not before, a period after
 //! its last run ended, never alongside itself, outside the session's lock, and ends when it says
 //! so or is stopped.
@@ -15,7 +15,7 @@
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{SessionDrive, SessionEngine, Tick, Tickers, WireKey};
+use wz_capi_port::{SessionDrive, Tick, WireKey};
 use wz_session_core::publish_options::PublishOptions;
 
 use super::sim::Sim;
@@ -78,10 +78,10 @@ fn a_job_runs_from_the_step_after_its_time_and_not_before() {
 /// A read with no job due takes the session's lock only as its form's pass takes it, the jobs
 /// taking none of their own: the step looks for a due job under the take that serves the session's
 /// own entry, by its own reading of the clock. Where the read keeps its wait's set across reads
-/// (`threads` with `listen` or `group`, outside the round: `KeptWaits`), a read on a quiet world
+/// (`threads` with `listen` or `group`: `KeptWaits`), a read on a quiet world
 /// waits on that set and takes nothing; where one thread makes every call (no `threads`, with
 /// `listen` or `group`), its wait takes one, the face's look one and the session's own entry
-/// (`CoopEngine::end_pass`) one more; elsewhere its wait takes one and its step one. The CONTROL
+/// (`Session::end_pass`) one more; elsewhere its wait takes one and its step one. The CONTROL
 /// is a read that runs a due job: two takes more than the pass that found it due, one to take the
 /// job and one to put it back and look for the next. On the kept set that pass is one gathered
 /// whole, the session's due having come: its wait under one take and its entry under one more.
@@ -125,6 +125,48 @@ fn a_read_with_no_job_due_takes_the_session_for_its_wait_and_its_step_alone() {
         "CONTROL: the run takes the job in one take, puts it back and looks for the next in one more"
     );
     engine.stop_ticker(id);
+}
+
+/// A job's time bounds what a read waits for, read with the session's own due (`Timing::dues`):
+/// a job started ends the session's dues at its time, the clock moved on brings that time nearer,
+/// and a job stopped bounds them no longer. CONTROL: before any job nothing is due as soon. Turned
+/// red by dues that leave the jobs out (the wait runs past the job's time), or by a due kept from
+/// before the job stopped (`Timing::left_dues` reading a stale timers' due).
+#[test]
+fn the_sessions_dues_end_at_the_next_jobs_time() {
+    const PERIOD_MS: u32 = 50;
+    const MOVED_MS: u32 = 20;
+    let sim = Sim::new(SEED);
+    let _router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(sim.config());
+    sim.rest(&engine);
+    let before = engine.dues_left_ms();
+    assert!(
+        before > PERIOD_MS,
+        "CONTROL: nothing due as soon as the job: {before} ms"
+    );
+    let runs = Arc::new(AtomicUsize::new(0));
+    let id = engine
+        .start_ticker(u64::from(PERIOD_MS), counting(&runs))
+        .expect("the engine runs periodic jobs");
+    let started = engine.dues_left_ms();
+    assert!(
+        (PERIOD_MS - 1..=PERIOD_MS).contains(&started),
+        "the dues end at the job's time: {started} ms"
+    );
+    sim.advance_ms(u64::from(MOVED_MS));
+    let moved = engine.dues_left_ms();
+    assert!(
+        (PERIOD_MS - MOVED_MS - 1..=PERIOD_MS - MOVED_MS).contains(&moved),
+        "the job's time nearer by the clock: {moved} ms"
+    );
+    engine.stop_ticker(id);
+    let stopped = engine.dues_left_ms();
+    assert!(
+        stopped > PERIOD_MS,
+        "a stopped job bounds the dues no longer: {stopped} ms"
+    );
+    assert_eq!(runs.load(Ordering::SeqCst), 0, "no run was due");
 }
 
 /// A run is due a period after the PREVIOUS run ended, so a job is not run again to catch up,

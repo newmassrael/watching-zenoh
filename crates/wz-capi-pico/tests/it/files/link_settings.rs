@@ -31,11 +31,42 @@ use wz_capi_pico::{
     z_owned_session_t, z_session_drop, z_session_move, zp_config_insert, Z_CONFIG_CONNECT_KEY,
     Z_OK,
 };
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 
 /// A loopback endpoint on `port`, as a config writes it.
 fn loopback(port: u16) -> CString {
     CString::new(format!("tcp/127.0.0.1:{port}")).unwrap()
+}
+
+/// A statement of every member the session's, as the door's default writes it.
+fn session_statement() -> zext_link_settings_t {
+    // SAFETY: all-zero bytes are a statement, and the default writes within its size.
+    unsafe {
+        let mut settings: zext_link_settings_t = std::mem::zeroed();
+        settings.struct_size = std::mem::size_of::<zext_link_settings_t>();
+        zext_link_settings_default(&mut settings);
+        settings
+    }
+}
+
+/// A statement of `width` and `origin`, every other member the session's.
+fn width_and_origin(width: zext_sn_resolution_t, origin: Option<u64>) -> zext_link_settings_t {
+    let mut settings = session_statement();
+    settings.sn_resolution = width;
+    if let Some(origin) = origin {
+        settings.initial_sn_stated = 1;
+        settings.initial_sn = origin;
+    }
+    settings
+}
+
+/// State `settings` for the link to `locator` of `cfg`.
+unsafe fn state_whole(
+    cfg: &mut z_owned_config_t,
+    locator: &CStr,
+    settings: &zext_link_settings_t,
+) -> i8 {
+    zext_config_set_link_settings(z_config_loan_mut(cfg), locator.as_ptr(), settings)
 }
 
 /// State `width` and `origin` for the link to `locator` of `cfg`, every other member the
@@ -46,15 +77,7 @@ unsafe fn state_for(
     width: zext_sn_resolution_t,
     origin: Option<u64>,
 ) -> i8 {
-    let mut settings: zext_link_settings_t = std::mem::zeroed();
-    settings.struct_size = std::mem::size_of::<zext_link_settings_t>();
-    zext_link_settings_default(&mut settings);
-    settings.sn_resolution = width;
-    if let Some(origin) = origin {
-        settings.initial_sn_stated = 1;
-        settings.initial_sn = origin;
-    }
-    zext_config_set_link_settings(z_config_loan_mut(cfg), locator.as_ptr(), &settings)
+    state_whole(cfg, locator, &width_and_origin(width, origin))
 }
 
 /// A config that holds `entries`.
@@ -80,25 +103,6 @@ unsafe fn open_answer(mut cfg: z_owned_config_t) -> i8 {
     code
 }
 
-/// The tokio engine opens every link with the session's width, origin and carrier, so a config
-/// that states any link apart is refused at the open, a well-formed statement included. Turned
-/// red by an engine that reads the statement and opens the link otherwise.
-#[cfg(feature = "engine-tokio")]
-#[test]
-fn the_tokio_engine_refuses_a_link_stated_apart() {
-    let _program = crate::programs::admit();
-    let dial = loopback(free_port());
-    unsafe {
-        let mut cfg = config_of(&[(Z_CONFIG_CONNECT_KEY, &dial)]);
-        assert_eq!(
-            state_for(&mut cfg, &dial, ZEXT_SN_RESOLUTION_BITS_16, Some(1)),
-            Z_OK
-        );
-        assert_eq!(open_answer(cfg), wz_capi_pico::result::ZEXT_ERR_UNSUPPORTED);
-    }
-}
-
-#[cfg(not(feature = "engine-tokio"))]
 mod cooperative {
     use std::io::{Read, Write};
     use std::net::{Shutdown, TcpListener, TcpStream};
@@ -176,6 +180,43 @@ mod cooperative {
             return PROTOCOL_DEFAULT_RESOLUTIONS;
         }
         message[past_zid(message)]
+    }
+
+    /// An OPEN's `T` flag: the lease is in seconds.
+    const FLAG_OPEN_SECONDS: u8 = 0x40;
+    /// A JOIN's `T` flag: the lease is in seconds.
+    #[cfg(all(feature = "app-transport", feature = "multicast-transport"))]
+    const FLAG_JOIN_SECONDS: u8 = 0x20;
+    /// The batch an INIT or a JOIN without `S` stands for.
+    const PROTOCOL_DEFAULT_BATCH: u16 = u16::MAX;
+
+    /// The batch an INIT or a JOIN states: the two bytes after its resolutions.
+    fn batch_size(message: &[u8]) -> u16 {
+        if message[0] & FLAG_SIZE == 0 {
+            return PROTOCOL_DEFAULT_BATCH;
+        }
+        let at = past_zid(message) + 1;
+        u16::from_le_bytes([message[at], message[at + 1]])
+    }
+
+    /// The lease an OPEN advertises, in milliseconds.
+    fn open_lease_ms(message: &[u8]) -> u64 {
+        assert_eq!(message[0] & 0x1F, MID_OPEN, "an OPEN: {message:02x?}");
+        let mut at = 1;
+        let lease = zint(message, &mut at);
+        if message[0] & FLAG_OPEN_SECONDS != 0 {
+            lease * 1_000
+        } else {
+            lease
+        }
+    }
+
+    /// The batches of a stream that carry a keep-alive alone.
+    fn keep_alives(stream: &[u8]) -> usize {
+        batches(stream)
+            .iter()
+            .filter(|batch| batch.len() == 1 && batch[0] & 0x1F == MID_KEEP_ALIVE)
+            .count()
     }
 
     /// The initial sequence number an OPEN announces: the zint after the lease.
@@ -332,13 +373,28 @@ mod cooperative {
     /// a listener on loopback stated `listener`, dialled through a relay by a session stated
     /// `dialler` for the relay's endpoint.
     fn exchange(dialler: Stated, listener: Stated) -> (Read3, Read3) {
+        let whole =
+            |stated: Stated| stated.map(|(width, origin)| width_and_origin(width, Some(origin)));
+        let (up, down, _) = exchange_whole(whole(dialler), whole(listener), Duration::ZERO);
+        (up, down)
+    }
+
+    /// What the dialler and the listener sent, each read once its handshake and a frame are in,
+    /// and the whole stream the dialler sent once the link has stood `hold` more: a listener on
+    /// loopback stated `listener`, dialled through a relay by a session stated `dialler` for the
+    /// relay's endpoint.
+    fn exchange_whole(
+        dialler: Option<zext_link_settings_t>,
+        listener: Option<zext_link_settings_t>,
+        hold: Duration,
+    ) -> (Read3, Read3, Vec<u8>) {
         let port = free_port();
         let listen = loopback(port);
         let relay = Relay::to(port);
         unsafe {
             let mut cfg = config_of(&[(Z_CONFIG_LISTEN_KEY, &listen)]);
-            if let Some((width, origin)) = listener {
-                assert_eq!(state_for(&mut cfg, &listen, width, Some(origin)), Z_OK);
+            if let Some(settings) = listener {
+                assert_eq!(state_whole(&mut cfg, &listen, &settings), Z_OK);
             }
             let mut listening: z_owned_session_t = std::mem::zeroed();
             assert_eq!(
@@ -348,8 +404,8 @@ mod cooperative {
             );
             let heard_by_listener = subscribe(&listening);
             let mut cfg = config_of(&[(Z_CONFIG_CONNECT_KEY, &relay.at)]);
-            if let Some((width, origin)) = dialler {
-                assert_eq!(state_for(&mut cfg, &relay.at, width, Some(origin)), Z_OK);
+            if let Some(settings) = dialler {
+                assert_eq!(state_whole(&mut cfg, &relay.at, &settings), Z_OK);
             }
             let mut dialling: z_owned_session_t = std::mem::zeroed();
             assert_eq!(
@@ -371,10 +427,12 @@ mod cooperative {
                 );
                 std::thread::sleep(Duration::from_millis(5));
             };
+            std::thread::sleep(hold);
+            let sent = relay.toward_listener.lock().unwrap().clone();
             close(dialling, heard_by_dialler);
             close(listening, heard_by_listener);
             relay.thread.join().expect("the relay ends");
-            read
+            (read.0, read.1, sent)
         }
     }
 
@@ -453,6 +511,94 @@ mod cooperative {
         assert_eq!(open_initial_sn(&down.open), 0x11);
     }
 
+    /// A dialler that states a batch and a lease for its endpoint offers the batch in its InitSyn,
+    /// is answered the smaller of its batch and the listener's, and advertises the lease in its
+    /// OpenSyn; a listener that states nothing answers with the session's lease. Turned red by a
+    /// link opened with the session's batch or lease where its endpoint states its own.
+    #[test]
+    fn a_dialled_link_offers_the_batch_and_lease_its_endpoint_states() {
+        let _program = crate::programs::admit();
+        let (control, _, _) = exchange_whole(None, None, Duration::ZERO);
+        let session_batch = batch_size(&control.init);
+        let session_lease = open_lease_ms(&control.open);
+        let stated = zext_link_settings_t {
+            batch_size: 1024,
+            lease_ms: 4_500,
+            ..session_statement()
+        };
+        assert!(
+            session_batch > stated.batch_size && session_lease != stated.lease_ms,
+            "CONTROL: the session's own differ from the statement's: {session_batch} {session_lease}"
+        );
+        let (up, down, _) = exchange_whole(Some(stated), None, Duration::ZERO);
+        assert_eq!(
+            batch_size(&up.init),
+            1024,
+            "the InitSyn offers the stated batch"
+        );
+        assert_eq!(
+            batch_size(&down.init),
+            1024,
+            "the InitAck answers the smaller"
+        );
+        assert_eq!(
+            open_lease_ms(&up.open),
+            4_500,
+            "the OpenSyn advertises the stated lease"
+        );
+        assert_eq!(open_lease_ms(&down.open), session_lease);
+    }
+
+    /// A link taken on a listener that states a batch and a lease answers the dialler's InitSyn
+    /// with that batch and advertises that lease in its OpenAck. Turned red by an accepted link
+    /// opened with the session's own.
+    #[test]
+    fn a_link_taken_on_a_listener_answers_with_the_batch_and_lease_it_states() {
+        let _program = crate::programs::admit();
+        let stated = zext_link_settings_t {
+            batch_size: 1024,
+            lease_ms: 4_500,
+            ..session_statement()
+        };
+        let (up, down, _) = exchange_whole(None, Some(stated), Duration::ZERO);
+        assert!(
+            batch_size(&up.init) > 1024,
+            "the dialler offers the session's"
+        );
+        assert_eq!(batch_size(&down.init), 1024);
+        assert_eq!(open_lease_ms(&down.open), 4_500);
+    }
+
+    /// A link whose endpoint states more keep-alives in a lease sends them more often on an idle
+    /// link than one that states only the lease. Turned red by a link that keeps the session's
+    /// count where its endpoint states its own.
+    #[test]
+    fn a_link_sends_as_many_keep_alives_in_a_lease_as_its_endpoint_states() {
+        let _program = crate::programs::admit();
+        // One lease and a keep-alive every tenth of it, against the session's count of the same
+        // lease; the listener's lease is longer, so the shorter is the one both adopt or own.
+        let hold = Duration::from_millis(1_500);
+        let lease = zext_link_settings_t {
+            lease_ms: 1_000,
+            ..session_statement()
+        };
+        let often = zext_link_settings_t {
+            keep_alive: 10,
+            ..lease
+        };
+        let (_, _, stated) = exchange_whole(Some(often), None, hold);
+        let (_, _, control) = exchange_whole(Some(lease), None, hold);
+        let (stated, control) = (keep_alives(&stated), keep_alives(&control));
+        assert!(
+            stated >= 7,
+            "a keep-alive every 100 ms over 1.5 s: {stated}"
+        );
+        assert!(
+            control < stated / 2,
+            "CONTROL: the session's count sends fewer over the same lease: {control} against {stated}"
+        );
+    }
+
     /// `z_open` refuses a statement it cannot honour before anything is dialled: one for an
     /// endpoint the config does not name, and an origin past the session's ring where the
     /// statement leaves the width to the session. The endpoint the config dials sees no
@@ -492,25 +638,31 @@ mod cooperative {
         );
     }
 
-    /// A group joined over the program's transport with a width and an origin stated for its
-    /// endpoint: its JOIN states the width and the origin as each channel's next number, and its
-    /// first frame is numbered with it; the program's `open` of the group reads its binding with
-    /// `zext_group_binding_from_locator`. Turned red by a group whose conduits start where the session would
-    /// start them, or a binding door that cannot read the locator `open` is handed.
+    /// A group joined over the program's transport, whose datagrams the program records: the
+    /// group `GROUP` names, stated `settings` for its endpoint, its session's datagrams read
+    /// until `done` holds of them, and what the program's `open` read of the group's binding.
     #[cfg(all(feature = "app-transport", feature = "multicast-transport"))]
-    #[test]
-    fn a_group_joins_with_the_width_and_origin_its_endpoint_states() {
-        let _program = crate::programs::admit();
+    mod over_program {
+        use std::ffi::CStr;
+        use std::sync::{Arc, Mutex};
+        use std::time::Instant;
+
         use wz_capi_pico::app_transport::{
             zext_config_set_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
             zext_owned_transport_t, zext_transport_drop, zext_transport_loan, zext_transport_move,
             zext_transport_new, zext_transport_t, ZEXT_LINK_CLOSED, ZEXT_LINK_GROUP, ZEXT_LINK_OK,
         };
         use wz_capi_pico::group_binding::{zext_group_binding_from_locator, zext_group_binding_t};
-        use wz_capi_pico::Z_CONFIG_MODE_KEY;
+        use wz_capi_pico::link_settings::zext_link_settings_t;
+        use wz_capi_pico::{
+            z_config_loan_mut, z_config_move, z_open, z_owned_session_t, Z_CONFIG_LISTEN_KEY,
+            Z_CONFIG_MODE_KEY, Z_OK,
+        };
+
+        use super::{close, config_of, state_whole, subscribe, WAIT_BOUND};
 
         /// The group, which the program carries. Synthetic.
-        const GROUP: &CStr = c"udp/239.7.7.9:7447#iface=lan9";
+        pub(super) const GROUP: &CStr = c"udp/239.7.7.9:7447#iface=lan9";
 
         type Sent = Mutex<Vec<Vec<u8>>>;
 
@@ -562,82 +714,175 @@ mod cooperative {
             drop(Arc::from_raw(context as *const Sent));
         }
 
-        let origin = 0x2A;
-        let sent: Arc<Sent> = Arc::default();
-        unsafe {
-            let calls = zext_transport_t {
-                struct_size: std::mem::size_of::<zext_transport_t>(),
-                context: Arc::into_raw(Arc::clone(&sent)) as *mut std::ffi::c_void,
-                open: Some(open),
-                send: Some(send),
-                close: Some(closed),
-                drained: None,
-                drop: Some(dropped),
-            };
-            let mut transport: zext_owned_transport_t = std::mem::zeroed();
-            assert_eq!(zext_transport_new(&mut transport, &calls), Z_OK);
-            let mut cfg = config_of(&[(Z_CONFIG_MODE_KEY, c"peer"), (Z_CONFIG_LISTEN_KEY, GROUP)]);
-            assert_eq!(
-                zext_config_set_transport(
-                    z_config_loan_mut(&mut cfg),
-                    zext_transport_loan(&transport)
-                ),
-                Z_OK
-            );
-            assert_eq!(
-                state_for(&mut cfg, GROUP, ZEXT_SN_RESOLUTION_BITS_16, Some(origin)),
-                Z_OK
-            );
-            let mut session: z_owned_session_t = std::mem::zeroed();
-            assert_eq!(
-                z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
-                Z_OK,
-                "the group is joined over the program's transport"
-            );
-            let subscriber = subscribe(&session);
-            let deadline = Instant::now() + WAIT_BOUND;
-            let (join, first_frame_sn) = loop {
-                let datagrams = sent.lock().unwrap().clone();
-                let join = datagrams
-                    .iter()
-                    .find(|datagram| datagram.first().is_some_and(|h| h & 0x1F == MID_JOIN))
-                    .cloned();
-                let frame = datagrams
-                    .iter()
-                    .filter_map(|datagram| frame_sn(datagram))
-                    .find(|(_, reliable)| *reliable);
-                if let (Some(join), Some((sn, _))) = (join, frame) {
-                    break (join, sn);
-                }
-                assert!(
-                    Instant::now() < deadline,
-                    "no JOIN and frame within {WAIT_BOUND:?}"
+        /// The datagrams the session sent on the group once `done` holds of them, and what the
+        /// program's `open` read of the group's binding.
+        pub(super) fn joined(
+            settings: &zext_link_settings_t,
+            done: impl Fn(&[Vec<u8>]) -> bool,
+        ) -> (Vec<Vec<u8>>, Option<(i8, String)>) {
+            let sent: Arc<Sent> = Arc::default();
+            unsafe {
+                let calls = zext_transport_t {
+                    struct_size: std::mem::size_of::<zext_transport_t>(),
+                    context: Arc::into_raw(Arc::clone(&sent)) as *mut std::ffi::c_void,
+                    open: Some(open),
+                    send: Some(send),
+                    close: Some(closed),
+                    drained: None,
+                    drop: Some(dropped),
+                    datagram_facts: 0,
+                    reserved: 0,
+                };
+                let mut transport: zext_owned_transport_t = std::mem::zeroed();
+                assert_eq!(zext_transport_new(&mut transport, &calls), Z_OK);
+                let mut cfg =
+                    config_of(&[(Z_CONFIG_MODE_KEY, c"peer"), (Z_CONFIG_LISTEN_KEY, GROUP)]);
+                assert_eq!(
+                    zext_config_set_transport(
+                        z_config_loan_mut(&mut cfg),
+                        zext_transport_loan(&transport)
+                    ),
+                    Z_OK
                 );
-                std::thread::sleep(Duration::from_millis(5));
-            };
-            close(session, subscriber);
-            zext_transport_drop(zext_transport_move(&mut transport));
-
-            assert_eq!(resolutions(&join) & 0x03, 0x01, "the JOIN states 16 bits");
-            let mut at = past_zid(&join) + 3;
-            let _lease = zint(&join, &mut at);
-            let reliable = zint(&join, &mut at);
-            let best_effort = zint(&join, &mut at);
-            assert!(
-                (origin..origin + 8).contains(&reliable),
-                "the JOIN's reliable next number counts from the origin: {reliable:#x}"
-            );
-            assert_eq!(best_effort, origin, "nothing was sent best effort");
-            assert_eq!(
-                first_frame_sn, origin,
-                "the first frame is numbered from it"
-            );
+                assert_eq!(state_whole(&mut cfg, GROUP, settings), Z_OK);
+                let mut session: z_owned_session_t = std::mem::zeroed();
+                assert_eq!(
+                    z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
+                    Z_OK,
+                    "the group is joined over the program's transport"
+                );
+                let subscriber = subscribe(&session);
+                let deadline = Instant::now() + WAIT_BOUND;
+                let datagrams = loop {
+                    let datagrams = sent.lock().unwrap().clone();
+                    if done(&datagrams) {
+                        break datagrams;
+                    }
+                    assert!(
+                        Instant::now() < deadline,
+                        "the group's datagrams not in within {WAIT_BOUND:?}"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                };
+                close(session, subscriber);
+                zext_transport_drop(zext_transport_move(&mut transport));
+                (datagrams, BOUND.lock().unwrap().take())
+            }
         }
+    }
+
+    /// The JOINs among a group's datagrams.
+    #[cfg(all(feature = "app-transport", feature = "multicast-transport"))]
+    fn joins(datagrams: &[Vec<u8>]) -> Vec<&Vec<u8>> {
+        datagrams
+            .iter()
+            .filter(|datagram| datagram.first().is_some_and(|h| h & 0x1F == MID_JOIN))
+            .collect()
+    }
+
+    /// The lease a JOIN advertises, in milliseconds: the zint after its batch.
+    #[cfg(all(feature = "app-transport", feature = "multicast-transport"))]
+    fn join_lease_ms(join: &[u8]) -> u64 {
+        let mut at = past_zid(join) + if join[0] & FLAG_SIZE != 0 { 3 } else { 0 };
+        let lease = zint(join, &mut at);
+        if join[0] & FLAG_JOIN_SECONDS != 0 {
+            lease * 1_000
+        } else {
+            lease
+        }
+    }
+
+    /// A group joined over the program's transport with a width and an origin stated for its
+    /// endpoint: its JOIN states the width and the origin as each channel's next number, and its
+    /// first frame is numbered with it; the program's `open` of the group reads its binding with
+    /// `zext_group_binding_from_locator`. Turned red by a group whose conduits start where the session would
+    /// start them, or a binding door that cannot read the locator `open` is handed.
+    #[cfg(all(feature = "app-transport", feature = "multicast-transport"))]
+    #[test]
+    fn a_group_joins_with_the_width_and_origin_its_endpoint_states() {
+        let _program = crate::programs::admit();
+        let origin = 0x2A;
+        let first_frame = |datagrams: &[Vec<u8>]| {
+            datagrams
+                .iter()
+                .filter_map(|datagram| frame_sn(datagram))
+                .find(|(_, reliable)| *reliable)
+                .map(|(sn, _)| sn)
+        };
+        let (datagrams, bound) = over_program::joined(
+            &width_and_origin(ZEXT_SN_RESOLUTION_BITS_16, Some(origin)),
+            |datagrams| !joins(datagrams).is_empty() && first_frame(datagrams).is_some(),
+        );
+        let join = joins(&datagrams)[0];
+        let first_frame_sn = first_frame(&datagrams).expect("a frame");
+
+        assert_eq!(resolutions(join) & 0x03, 0x01, "the JOIN states 16 bits");
+        let mut at = past_zid(join) + 3;
+        let _lease = zint(join, &mut at);
+        let reliable = zint(join, &mut at);
+        let best_effort = zint(join, &mut at);
+        assert!(
+            (origin..origin + 8).contains(&reliable),
+            "the JOIN's reliable next number counts from the origin: {reliable:#x}"
+        );
+        assert_eq!(best_effort, origin, "nothing was sent best effort");
         assert_eq!(
-            BOUND.lock().unwrap().clone(),
+            first_frame_sn, origin,
+            "the first frame is numbered from it"
+        );
+        assert_eq!(
+            bound,
             Some((Z_OK, "lan9".to_owned())),
             "the program's open reads the group's binding by the session's reader"
         );
+    }
+
+    /// A group whose endpoint states a batch, a lease and a beacon interval beacons at that
+    /// interval, each JOIN stating the batch and the lease, where the group's own beacons once in
+    /// the same time. Turned red by a group opened with its profile's batch, lease or interval
+    /// where its endpoint states its own.
+    #[cfg(all(feature = "app-transport", feature = "multicast-transport"))]
+    #[test]
+    fn a_group_beacons_with_the_batch_lease_and_interval_its_endpoint_states() {
+        let _program = crate::programs::admit();
+        let window = Duration::from_millis(1_000);
+        let beacons_for = |settings: &zext_link_settings_t| {
+            let started = Instant::now();
+            let (datagrams, _) = over_program::joined(settings, |datagrams| {
+                !joins(datagrams).is_empty() && started.elapsed() >= window
+            });
+            datagrams
+        };
+        let control = beacons_for(&session_statement());
+        let control_joins = joins(&control);
+        let profile_batch = batch_size(control_joins[0]);
+        let profile_lease = join_lease_ms(control_joins[0]);
+        let stated = zext_link_settings_t {
+            batch_size: 1024,
+            lease_ms: 4_500,
+            join_interval_ms: 100,
+            ..session_statement()
+        };
+        assert!(
+            profile_batch > stated.batch_size && profile_lease != stated.lease_ms,
+            "CONTROL: the profile's own differ from the statement's: {profile_batch} {profile_lease}"
+        );
+        let beacons = beacons_for(&stated);
+        let stated_joins = joins(&beacons);
+        assert!(
+            stated_joins.len() >= 5,
+            "a JOIN every 100 ms over 1 s: {}",
+            stated_joins.len()
+        );
+        assert!(
+            control_joins.len() <= 2,
+            "CONTROL: the profile's interval beacons once or twice in 1 s: {}",
+            control_joins.len()
+        );
+        for join in stated_joins {
+            assert_eq!(batch_size(join), 1024, "the JOIN states the batch");
+            assert_eq!(join_lease_ms(join), 4_500, "the JOIN states the lease");
+        }
     }
 
     /// One session over both stacks: it dials its peer over the program's transport, a bridge of
@@ -902,6 +1147,8 @@ mod cooperative {
                     close: Some(close),
                     drained: None,
                     drop: Some(dropped),
+                    datagram_facts: 0,
+                    reserved: 0,
                 };
                 let transport: *mut zext_owned_transport_t =
                     Box::into_raw(Box::new(std::mem::zeroed()));

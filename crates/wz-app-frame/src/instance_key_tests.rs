@@ -954,3 +954,182 @@ fn a_payload_longer_than_an_instances_room_keeps_the_value_before() {
     );
     assert_eq!(last.last(0), Some(&zone_only(5)[..]));
 }
+
+/// The words each refusal of a keyer, its storage and its streams is said in, whole, and a key
+/// value as a report shows it. Turned red by a word or a number of one changed.
+#[test]
+fn the_refusals_are_said_in_these_words() {
+    let one = |path: &str, values: &str| {
+        format!(
+            r#"{{"message": "syn.keyed.Sample", "fields": [{{"path": "{path}", "values": {values}}}]}}"#
+        )
+    };
+    let mut descriptions: Vec<String> = [
+        r#"{"message": "syn.keyed.Nothing", "fields": [{"path": "zone", "values": [1]}]}"#,
+        r#"{"message": "syn.keyed.Lane", "fields": [{"path": "zone", "values": [1]}]}"#,
+        r#"{"message": "syn.keyed.Sample", "fields": []}"#,
+        r#"{"message": "syn.keyed.Sample", "fields": [{"path": "zone", "valuez": [1]}]}"#,
+        r#"{"message": "syn.keyed.Sample", "keys": [], "fields": []}"#,
+        r#"{"message": "syn.keyed.Sample", "report_interval_ms": -1,
+            "fields": [{"path": "zone", "values": [1]}]}"#,
+    ]
+    .iter()
+    .map(|d| String::from(*d))
+    .collect();
+    for bad in [
+        "nothing",
+        "many",
+        "flag",
+        "blob",
+        "level",
+        "spot",
+        "zone.slot",
+        "spot..lane",
+        "",
+    ] {
+        descriptions.push(one(bad, "[1]"));
+    }
+    for values in [
+        "[-1]",
+        "[0x100000000]",
+        "[1, \"2\"]",
+        "[1.5]",
+        "[5, 5]",
+        r#"[4, {"range": [3, 5]}]"#,
+        r#"[{"range": [5, 3]}]"#,
+        r#"[{"range": [5]}]"#,
+        r#"[{"range": [0, 1], "step": 2}]"#,
+        "[]",
+    ] {
+        descriptions.push(one("zone", values));
+    }
+    descriptions.push(one("tag", "[\"a\", 2]"));
+    let three = r#"{"message": "syn.keyed.Sample", "fields": [
+        {"path": "zone", "values": [1]},
+        {"path": "lane", "values": [3]},
+        {"path": "tag", "values": ["a"]}]}"#;
+    descriptions.push(String::from(three));
+    let mut said: Vec<String> = descriptions
+        .iter()
+        .map(|d| format!("{}", refused(d, LIMITS)))
+        .collect();
+    let small = Limits {
+        fields: 2,
+        instances: 4,
+    };
+    said.push(format!("{}", refused(ZONE_LANE, small)));
+    let broken = [ProtoFile {
+        name: "broken.proto",
+        text: b"message {",
+    }];
+    let schema = Keyer::new(&broken, ZONE_LANE, LIMITS).expect_err("refused");
+    said.push(format!("{schema}"));
+    said.extend([
+        format!("{}", Refusal::Undecodable),
+        format!("{}", Refusal::Absent { field: 1 }),
+        format!("{}", Refusal::NotListed { field: 2 }),
+        format!(
+            "{}",
+            StorageTooSmall {
+                needed: Some(8),
+                given: 7
+            }
+        ),
+        format!(
+            "{}",
+            StorageTooSmall {
+                needed: None,
+                given: 0
+            }
+        ),
+        format!(
+            "{}",
+            RecordError::NoSuchInstance {
+                instance: 2,
+                instances: 2
+            }
+        ),
+        format!(
+            "{}",
+            RecordError::TooLong {
+                len: 5,
+                capacity: 4
+            }
+        ),
+        format!("{}", JudgeError::SenderKeyed),
+        format!(
+            "{}",
+            JudgeError::TooFewStreams {
+                streams: 1,
+                instances: 2
+            }
+        ),
+        format!(
+            "{}",
+            JudgeError::TooFewLastValues {
+                kept: 1,
+                instances: 2
+            }
+        ),
+        format!(
+            "{}",
+            ProtectError::TooFewStreams {
+                streams: 1,
+                instances: 2
+            }
+        ),
+        format!("{}", KeyValue::Integer(-7)),
+        format!("{}", KeyValue::Integer(i128::MIN)),
+        format!("{}", KeyValue::Integer(i128::MAX)),
+        format!("{}", KeyValue::Text(String::from("a\"b\n'c\u{301}\u{7f}"))),
+    ]);
+    assert_eq!(said, KEY_WORDS);
+}
+
+/// What `the_refusals_are_said_in_these_words` holds each refusal to, in its order.
+const KEY_WORDS: &[&str] = &[
+    "description: /message: no declared schema file defines the message `syn.keyed.Nothing` (the name is the full name, package included)",
+    "description: /message: `syn.keyed.Lane` is an enum, not a message",
+    "description: /fields: a keyer names at least one key field",
+    "description: /fields/0/valuez: unknown key `valuez` (allowed here: path, values)",
+    "description: /keys: unknown key `keys` (allowed here: message, fields, report_interval_ms)",
+    "description: /report_interval_ms: -1 is not a number of milliseconds",
+    "description: /fields/0/path: the message `syn.keyed.Sample` has no field `nothing`",
+    "description: /fields/0/path: `many` is repeated: a key field holds one value",
+    "description: /fields/0/path: `flag` is a bool: a key field is an integer, an enumeration or a string",
+    "description: /fields/0/path: `blob` is a bytes: a key field is an integer, an enumeration or a string",
+    "description: /fields/0/path: `level` is a double: a key field is an integer, an enumeration or a string",
+    "description: /fields/0/path: `spot` is a message, a map or a group: a key field is an integer, an enumeration or a string",
+    "description: /fields/0/path: `zone` is not a message field, so no field is inside it",
+    "description: /fields/0/path: `spot..lane` is not a field path: names joined by single dots",
+    "description: /fields/0/path: `` is not a field path: names joined by single dots",
+    "description: /fields/0/values/0: -1 does not fit the field, whose values are 0 to 4294967295",
+    "description: /fields/0/values/0: 4294967296 does not fit the field, whose values are 0 to 4294967295",
+    "description: /fields/0/values/1: an integer field's value is a number or {\"range\": [low, high]}, found a string",
+    "description: /fields/0/values/0: `1.5` is not an integer of at most 64 bits",
+    "description: /fields/0/values/1: the value 5 is listed twice",
+    "description: /fields/0/values/1: the value 4 is listed twice",
+    "description: /fields/0/values/0/range: the range starts at 5, above where it ends, 3",
+    "description: /fields/0/values/0/range: a range is two integers, the lowest and the highest value",
+    "description: /fields/0/values/0/step: unknown key `step` (allowed here: range)",
+    "description: /fields/0/values: a key field lists at least one value",
+    "description: /fields/0/values/1: a string field's value is a string, found a number",
+    "3 key fields are named, and the build allows at most 2",
+    "the lists make more than the 4 instances the build allows",
+    "schema: broken.proto: line 1: expected a message name, found `{`",
+    "the payload is not a message of the schema",
+    "key field 1 is not in the payload",
+    "the value of key field 2 is not listed",
+    "the storage is 7 bytes and the last values need 8",
+    "the last values need more bytes than an address can count",
+    "instance 2 is not one of the 2 the storage holds",
+    "a value of 5 bytes does not fit the 4 each instance has",
+    "the receiver keeps its streams per sender, and instance keys and sender slots are exclusive on one message",
+    "the receiver keeps 1 streams and the keyer has 2 instances",
+    "the last values hold 1 instances and the keyer has 2",
+    "the sender keeps 1 streams and the keyer has 2 instances",
+    "-7",
+    "-170141183460469231731687303715884105728",
+    "170141183460469231731687303715884105727",
+    "\"a\\\"b\\n'c\\u{301}\\u{7f}\"",
+];

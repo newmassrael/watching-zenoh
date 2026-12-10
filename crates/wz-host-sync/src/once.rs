@@ -64,6 +64,32 @@ impl<T> OnceLock<T> {
         }
     }
 
+    /// Fill the cell with `value` if no value has been made: `Err(value)` when one has. A caller
+    /// that finds another making one waits for it, and is then refused.
+    pub fn set(&self, value: T) -> Result<(), T> {
+        self.set_with(value, |value| value)
+    }
+
+    /// Fill the cell with what `make` makes of `value` if no value has been made: `Err(value)`,
+    /// `make` not called, when one has. For a cell whose value is made from a value of another
+    /// type, which a refusal hands back as it came.
+    pub fn set_with<V>(&self, value: V, make: impl FnOnce(V) -> T) -> Result<(), V> {
+        if self.filled.load(Ordering::Acquire) {
+            return Err(value);
+        }
+        self.making.lock();
+        let _held = Held(&self.making);
+        if self.filled.load(Ordering::Acquire) {
+            return Err(value);
+        }
+        let made = make(value);
+        // SAFETY: the lock is held and the cell is empty, so no reference to the value exists and
+        // no other thread writes it.
+        unsafe { (*self.value.get()).write(made) };
+        self.filled.store(true, Ordering::Release);
+        Ok(())
+    }
+
     #[cold]
     fn make(&self, make: impl FnOnce() -> T) -> &T {
         self.making.lock();
@@ -120,6 +146,36 @@ mod tests {
     use std::sync::Arc;
     #[cfg(not(feature = "one-thread"))]
     use std::vec::Vec;
+
+    /// A set fills an empty cell and is refused, with its value handed back, once the cell holds
+    /// one; a set made from a value of another type makes nothing when refused. Turned red by a set
+    /// that replaces a value, keeps a refused one, or calls the maker of a refused one.
+    #[test]
+    fn a_set_fills_an_empty_cell_and_is_refused_by_a_filled_one() {
+        let cell = OnceLock::new();
+        assert_eq!(cell.set(1_u32), Ok(()));
+        assert_eq!(cell.set(2), Err(2), "a filled cell refuses the value");
+        assert_eq!(cell.get(), Some(&1), "and keeps the one it holds");
+
+        let boxed: OnceLock<std::boxed::Box<u32>> = OnceLock::new();
+        let mut made = 0;
+        assert_eq!(
+            boxed.set_with(3_u32, |value| {
+                made += 1;
+                std::boxed::Box::new(value)
+            }),
+            Ok(())
+        );
+        assert_eq!(
+            boxed.set_with(4_u32, |value| {
+                made += 1;
+                std::boxed::Box::new(value)
+            }),
+            Err(4)
+        );
+        assert_eq!(made, 1, "a refused value is not made");
+        assert_eq!(boxed.get().map(|value| **value), Some(3));
+    }
 
     #[test]
     fn an_empty_cell_reads_none_and_the_first_maker_fills_it() {

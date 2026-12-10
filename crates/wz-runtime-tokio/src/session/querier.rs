@@ -233,6 +233,8 @@ impl From<SendWireError> for LivelinessGetError {
             // An Interest its link did not take within its deadline, the session kept: the
             // transport did not take it now, as above.
             SendWireError::Expired => LivelinessGetError::NotEstablished,
+            // Answered by a link's egress gate, which no session of this engine installs.
+            SendWireError::EgressRefused => LivelinessGetError::NotEstablished,
             // A link that refuses a frame it lends no slot for exists only in a lend-only build,
             // which this crate refuses to be built in (`lib.rs`): the arm keeps the match whole
             // there, so the refusal stays the one error such a build reports.
@@ -399,6 +401,8 @@ impl From<SendWireError> for QueryAliasError {
             // A query its link did not take within its deadline, the session kept: the
             // transport did not take it now.
             SendWireError::Expired => QueryAliasError::TransportUnavailable,
+            // Answered by a link's egress gate, which no session of this engine installs.
+            SendWireError::EgressRefused => QueryAliasError::TransportUnavailable,
             // A link that refuses a frame it lends no slot for exists only in a lend-only build,
             // which this crate refuses to be built in (`lib.rs`): the arm keeps the match whole
             // there, so the refusal stays the one error such a build reports.
@@ -751,7 +755,7 @@ impl<R: SessionRuntime, T: TimeSource> Querier<R, T> {
             let complete_required = self.complete_required();
             R::with_mutex_mut(&self.session.observer, |obs| {
                 #[cfg(feature = "declare-queryable")]
-                let remote = obs.face_ref().remote_queryables.has_matching_at(
+                let remote = obs.face_ref().remote.queryables().has_matching_at(
                     &self.keyexpr,
                     locality,
                     complete_required,
@@ -949,7 +953,7 @@ impl<R: SessionRuntime, T: TimeSource> Querier<R, T> {
             obs.with_parts(|app, face| {
                 app.admits_matching_listener().then(|| {
                     app.remote_queryables.declare_matching_listener_seeded(
-                        face.remote_queryables.shared(),
+                        face.remote.queryables(),
                         criterion,
                         local,
                         sink,
@@ -1204,7 +1208,7 @@ impl<R: SessionRuntime, T: TimeSource> QuerierAliased<R, T> {
             let complete_required = self.options.matching_needs_complete();
             R::with_mutex_mut(&self.session.observer, |obs| {
                 #[cfg(feature = "declare-queryable")]
-                let remote = obs.face_ref().remote_queryables.has_matching_at(
+                let remote = obs.face_ref().remote.queryables().has_matching_at(
                     &_effective_keyexpr,
                     locality,
                     complete_required,

@@ -20,10 +20,8 @@
 use core::ffi::c_char;
 
 use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL, Z_OK};
-#[cfg(not(feature = "engine-tokio"))]
 use crate::result::{ZEXT_ERR_APP_DRIVEN, ZEXT_ERR_READ_TASK_RUNS, Z_ERR_SESSION_CLOSED};
 use crate::session::{session_handle, z_loaned_session_t, PicoSessionHandle};
-#[cfg(not(feature = "engine-tokio"))]
 use wz_capi_coop::ProgramTaskRefused;
 
 /// The name of the read task, the one task of a session of the cooperative engine.
@@ -32,12 +30,6 @@ const READ_TASK: &core::ffi::CStr = c"read";
 /// How many tasks `handle`'s session runs: its read task, or none for a session the application
 /// drives; `None` on the tokio engine, whose session runs on a thread of its own.
 fn task_count(handle: &PicoSessionHandle) -> Option<usize> {
-    #[cfg(feature = "engine-tokio")]
-    {
-        let _ = handle;
-        None
-    }
-    #[cfg(not(feature = "engine-tokio"))]
     Some(usize::from(handle.drive_thread.is_none()))
 }
 
@@ -126,18 +118,12 @@ pub unsafe extern "C" fn zext_session_task_arm(
         let Some(handle) = session_handle(session) else {
             return Z_ERR_NULL;
         };
-        #[cfg(not(feature = "engine-tokio"))]
         if handle.drive_thread.is_some() {
             return ZEXT_ERR_APP_DRIVEN;
         }
         if let Err(code) = task_of(handle, index) {
             return code;
         }
-        #[cfg(feature = "engine-tokio")]
-        {
-            ZEXT_ERR_UNSUPPORTED
-        }
-        #[cfg(not(feature = "engine-tokio"))]
         match handle.drive.arm_program_read_task() {
             Ok(()) => Z_OK,
             Err(ProgramTaskRefused::Closed) => Z_ERR_SESSION_CLOSED,
@@ -168,11 +154,6 @@ pub unsafe extern "C" fn zext_session_task_run(
         if let Err(code) = task_of(handle, index) {
             return code;
         }
-        #[cfg(feature = "engine-tokio")]
-        {
-            ZEXT_ERR_UNSUPPORTED
-        }
-        #[cfg(not(feature = "engine-tokio"))]
         match handle.drive.run_program_read_task() {
             Ok(()) => Z_OK,
             Err(ProgramTaskRefused::Stopped) if handle.is_closed() => Z_ERR_SESSION_CLOSED,
@@ -201,11 +182,6 @@ pub unsafe extern "C" fn zext_session_task_cancel(
         if let Err(code) = task_of(handle, index) {
             return code;
         }
-        #[cfg(feature = "engine-tokio")]
-        {
-            ZEXT_ERR_UNSUPPORTED
-        }
-        #[cfg(not(feature = "engine-tokio"))]
         match handle.drive.cancel_program_read_task() {
             Ok(()) => Z_OK,
             Err(_) => Z_EINVAL,

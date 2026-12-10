@@ -31,20 +31,63 @@ use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
+mod data;
+mod fixture;
+mod network;
 mod oracle_store;
+mod pico_oracle;
+mod plugin_version;
 mod scratch;
 pub mod spawn;
 mod zenohd_oracle;
 
+pub use data::{data, data_dir, data_in, DataKind};
+pub use fixture::{
+    ensure_fixture, ensure_fixture_with, try_ensure_fixture, try_ensure_fixture_with,
+    FIXTURES_PROGRAM,
+};
+pub use network::{enter_network, NetworkRun, BASE_NETWORK, NETWORK_PROGRAM, NET_FIXTURE_ENV};
+
+/// The name libtest knows test function `$test` of the calling file by, for a test binary that
+/// runs one of its own tests again as a child (`<exe> --exact <name>`).
+///
+/// That name is the function's path below the crate root, so it moves when the file moves: a file
+/// that is one of a merged executable is the module `files::<file>`, and the merge of the test
+/// files made every bare name a child was started with match nothing. The child ran 0 tests,
+/// exited 0, and a caller that counted `1 passed` failed (Layer Z, the namespaced zscout legs); one
+/// that did not count would have been green over nothing. Spelling the name from the function and
+/// `module_path!()` here keeps it right wherever the file goes, and naming the function makes a
+/// rename a compile error instead of a child that runs nothing.
+#[macro_export]
+macro_rules! libtest_name {
+    ($test:ident) => {{
+        let _: fn() = $test;
+        $crate::libtest_path(::core::module_path!(), ::core::stringify!($test))
+    }};
+}
+
+/// [`libtest_name!`]'s rule: `module` (a `module_path!()`) less its first segment, the crate,
+/// then `test`. A test at the crate root has no module below it, and its name is itself.
+pub fn libtest_path(module: &str, test: &str) -> String {
+    match module.split_once("::") {
+        Some((_, below_root)) => format!("{below_root}::{test}"),
+        None => test.to_string(),
+    }
+}
 pub use oracle_store::{
     oracle_store_root, oracle_store_root_in, sce_codegen_store_entry, toolchain_channel,
     ORACLE_STORE_ENV, SCE_CODEGEN_RECIPE,
 };
+pub use pico_oracle::{
+    assert_oracle_provenance, assert_zenoh_pico_oracle_fresh, mbedtls_prefix,
+    zenoh_pico_build_root, ZENOH_PICO_FIXTURE,
+};
+pub use plugin_version::{emit_plugin_long_version, PLUGIN_LONG_VERSION_ENV};
 pub use scratch::ScratchDir;
 pub use spawn::{judge, SceCodegen, SceResources, SpawnRefusal};
 pub use zenohd_oracle::{
     assert_zenohd_at_pin, zenohd_binary, zenohd_pin_in, zenohd_pin_verdict, zenohd_version_in,
-    ZenohdPinVerdict, ZENOHD_BIN_ENV, ZENOHD_BUILD_SCRIPT,
+    ZenohdPinVerdict, ZENOHD_BIN_ENV, ZENOHD_BUILD_SCRIPT, ZENOHD_FIXTURE,
 };
 
 /// The variable that moves every product of this checkout out of it -- the
@@ -656,21 +699,42 @@ impl Codegen {
         if let Err(refusal) = self.codegen.run(args) {
             panic!("sce-codegen generate --with-imports for {stems:?}: {refusal}");
         }
-        let written = std::fs::read_dir(staging)
-            .unwrap_or_else(|e| panic!("read {}: {e}", staging.display()));
-        for entry in written {
-            let from = entry
-                .unwrap_or_else(|e| panic!("read {}: {e}", staging.display()))
-                .path();
-            // The generator's side artifact, never included (see the sourcemap note in xtask).
-            if from.extension().and_then(OsStr::to_str) != Some("rs") {
-                continue;
-            }
-            strip_inner_attrs_file(&from);
-            let to = out_dir.join(from.file_name().expect("a generated file has a name"));
-            std::fs::copy(&from, &to)
-                .unwrap_or_else(|e| panic!("copy {} to {}: {e}", from.display(), to.display()));
+        copy_stripped(staging, out_dir);
+    }
+
+    /// Codegen the instance of the generic `sce:kind="algorithm"` document `stem` of
+    /// `resource_dir` at `type_args`, each `(parameter, type)` bound as the root's
+    /// `--type-arg`, into `$OUT_DIR` with its inner attributes stripped.
+    ///
+    /// The generator names the unit by the generic and an encoding of its arguments (SCE ADR
+    /// 0166, D6), so the file is read from the listing of a directory of its own, as
+    /// [`Self::emit_algorithm_set`] reads a set's. One document per run: the generator refuses
+    /// the flags on a set.
+    pub fn emit_instance(
+        &self,
+        stem: &str,
+        type_args: &[(&str, &str)],
+        resource_dir: &Path,
+        out_dir: &Path,
+    ) {
+        let scratch = ScratchDir::new(&format!("wz-codegen-instance-{stem}"));
+        let staging = scratch.path();
+        let document = resource_dir.join(format!("{stem}.scxml"));
+        let flags = type_arg_flags(type_args);
+        let mut args: Vec<&OsStr> = vec![
+            OsStr::new("generate"),
+            OsStr::new("--language"),
+            OsStr::new("rust"),
+            OsStr::new("--no-std"),
+            OsStr::new("--output-dir"),
+            staging.as_os_str(),
+        ];
+        args.extend(flags.iter().map(OsStr::new));
+        args.push(document.as_os_str());
+        if let Err(refusal) = self.codegen.run(args) {
+            panic!("sce-codegen generate for {stem} at {type_args:?}: {refusal}");
         }
+        copy_stripped(staging, out_dir);
     }
 
     /// Codegen one `sce:kind="event-schema"` document into `$OUT_DIR/{stem}.rs`, stripping
@@ -736,6 +800,35 @@ impl Codegen {
     }
 }
 
+/// Every `.rs` file the generator wrote into `staging`, its inner attributes stripped, copied
+/// into `out_dir`. The generator's side artifacts are left behind (see the sourcemap note in
+/// xtask).
+fn copy_stripped(staging: &Path, out_dir: &Path) {
+    let written =
+        std::fs::read_dir(staging).unwrap_or_else(|e| panic!("read {}: {e}", staging.display()));
+    for entry in written {
+        let from = entry
+            .unwrap_or_else(|e| panic!("read {}: {e}", staging.display()))
+            .path();
+        if from.extension().and_then(OsStr::to_str) != Some("rs") {
+            continue;
+        }
+        strip_inner_attrs_file(&from);
+        let to = out_dir.join(from.file_name().expect("a generated file has a name"));
+        std::fs::copy(&from, &to)
+            .unwrap_or_else(|e| panic!("copy {} to {}: {e}", from.display(), to.display()));
+    }
+}
+
+/// The `--type-arg NAME=TYPE` flags that bind a root document's type parameters, one pair per
+/// argument, in the order given.
+fn type_arg_flags(type_args: &[(&str, &str)]) -> Vec<String> {
+    type_args
+        .iter()
+        .flat_map(|(name, ty)| ["--type-arg".to_owned(), format!("{name}={ty}")])
+        .collect()
+}
+
 /// Drop the trailing `#[cfg(test)] mod generated_tests { ... }` block —
 /// returns the line index to truncate at (the block is the last in the
 /// template, so this also drops everything after it). Cuts from the
@@ -787,4 +880,22 @@ fn read(path: &Path) -> String {
 
 fn write(path: &Path, contents: &str) {
     std::fs::write(path, contents).unwrap_or_else(|e| panic!("write {}: {e}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::type_arg_flags;
+
+    #[test]
+    fn each_type_argument_binds_as_one_flag_in_the_order_given() {
+        assert_eq!(
+            type_arg_flags(&[("W", "uint16"), ("E", "string[32]")]),
+            ["--type-arg", "W=uint16", "--type-arg", "E=string[32]"]
+        );
+    }
+
+    #[test]
+    fn no_type_argument_adds_no_flag() {
+        assert!(type_arg_flags(&[]).is_empty());
+    }
 }

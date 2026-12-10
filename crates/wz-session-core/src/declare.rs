@@ -74,9 +74,9 @@ pub mod liveliness_subscriber;
 // its OWN tokens has no local-token state to reply with.
 // R311hn (Track 2, Decision 2 no-heap emit) — un-gated from `alloc`: the
 // bounded token table and the answer written through the borrowed writer
-// (`TokenAnswers::answer_view` into a `DeclareReplySink`) compile on the
+// (`local_token::answer_view` into a `DeclareReplySink`) compile on the
 // MCU no-heap profile; only the owned `InterestOwned`-consuming inbound
-// parse (`TokenAnswers::answer` / `answer_messages`, which resolve keyexprs
+// parse (`local_token::answer` / `answer_messages`, which resolve keyexprs
 // through the peer `HashMap`) stays `alloc`-gated per-method. The owned
 // `DeclareOwned` builders moved to the AP sink (wz-runtime-tokio), which
 // implements the borrowed emit seam.

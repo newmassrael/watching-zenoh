@@ -4,11 +4,20 @@
 //! `doc-merge`: a module is documented in its own file: a `mod NAME;` whose file opens with
 //! inner docs (`//!`) carries no outer doc (`///`) of its own.
 //!
-//! The port of `scripts/lib/doc_merge_gate.py`, whose docstring states why rustdoc merges the
-//! two texts, what is refused and the population. Its output is that script's, byte for byte,
-//! on a tree where the two readers agree.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! doc_merge_gate`. It is the port of the script of the same name, whose output it gave byte for
+//! byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A module is documented in its own file: a `mod NAME;` whose file opens with an inner doc carries
+//! no outer doc of its own, because rustdoc reads the two as one text and resolves its links in the
+//! parent's scope. A declaration at any depth of inline modules with an outer doc in the run of
+//! attributes, comments and blank lines above it (`///`, `/** */`, `#[doc = ..]`, or `doc` under
+//! `cfg_attr`) is a finding when the file the compiler reads the module from opens with an inner
+//! doc.
+//!
+//! # Differences from the script
 //!
 //! 1. The population is the corpus's: the tracked files under `crates/` and the untracked ones
 //!    git does not ignore. The script lists `git ls-files -- crates`, tracked files alone.
@@ -23,8 +32,25 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus, Literals};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::text::{py_str_list, py_tuple};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
+
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
 
 /// The tree graded, relative to the root.
 const CORPUS: &str = "crates";
@@ -617,8 +643,20 @@ pub struct DocMerge;
 pub const GATE: &dyn Gate = &DocMerge;
 
 impl Gate for DocMerge {
-    fn python(&self) -> &'static str {
-        "scripts/lib/doc_merge_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify doc_merge_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -643,7 +681,7 @@ impl Gate for DocMerge {
                     ..Report::default()
                 };
                 report.err(
-                    "usage: doc_merge_gate.py --check | --selftest (a mode is required; there is \
+                    "usage: wz-verify doc_merge_gate --check | --selftest (a mode is required; there is \
                      no default)",
                 );
                 report
@@ -655,6 +693,12 @@ impl Gate for DocMerge {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "doc_merge_gate");
+    }
 
     #[test]
     fn doc_merge_holds_every_fixture_row() {
@@ -692,7 +736,7 @@ mod tests {
             assert_eq!(report.code, 2);
             assert_eq!(
                 report.stderr,
-                "usage: doc_merge_gate.py --check | --selftest (a mode is required; there is no default)\n"
+                "usage: wz-verify doc_merge_gate --check | --selftest (a mode is required; there is no default)\n"
             );
         }
     }

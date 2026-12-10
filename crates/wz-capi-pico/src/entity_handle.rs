@@ -9,10 +9,6 @@
 //! body lets every kind go ([`release_entity_handle`]).
 
 use wz_capi_port::{EntityRow, KeyView};
-// The engine's operations, which a build of the cooperative engine reaches as its own type; a
-// build that reaches it as the port's object calls them on that object.
-#[cfg(not(feature = "engine-tokio"))]
-use wz_capi_port::SessionEngine;
 
 use crate::abi::z_loaned_keyexpr_t;
 use crate::session::EngineHold;
@@ -78,7 +74,7 @@ impl EntityHandle {
     #[cfg(any(
         feature = "unstable-api",
         feature = "link-set-reads",
-        all(test, not(feature = "engine-tokio"), feature = "peer")
+        all(test, feature = "peer")
     ))]
     pub(crate) fn engine(&self) -> &EngineHold {
         &self.engine
@@ -89,7 +85,7 @@ impl EntityHandle {
     #[cfg(any(
         feature = "unstable-api",
         feature = "link-set-reads",
-        all(test, not(feature = "engine-tokio"), feature = "peer")
+        all(test, feature = "peer")
     ))]
     pub(crate) fn row(&self) -> EntityRow {
         EntityRow::from_bits(self.row.get())
@@ -122,19 +118,36 @@ pub(crate) unsafe fn entity_of<'a>(block: *const core::ffi::c_void) -> Option<&'
 
 /// The one release of every entity kind's block: the entity undeclared, which returns once its
 /// callback has been let go of as the engine's undeclaration does, and the block's count of the
-/// engine given back. The caller nulls the block after ([`crate::abi::obj_retire`]). Answers
-/// what the undeclaration found ([`retraction_code`]).
+/// engine given back. The caller nulls the block after ([`crate::abi::obj_retire`]). Answers as
+/// the kind's undeclaration door does in zenoh-pico, which the row's word tells
+/// ([`undeclare_code`]).
 ///
 /// # Safety
 /// `block` is an entity's owned block holding a live handle, let go of once, here.
+// Out of line: `obj_retire` calls it for every entity kind, and an undeclaration expanded there
+// would grow the one body every family's drop shares.
+#[inline(never)]
 pub(crate) unsafe fn release_entity_handle(block: *mut u8) -> crate::result::ZResult {
     // SAFETY: the caller's: the block holds a live handle, read out once and not used after.
     let handle = unsafe { block.cast::<EntityHandle>().read() };
-    retraction_code(
-        handle
-            .engine
-            .undeclare_entity(EntityRow::from_bits(handle.row.get())),
-    )
+    let row = EntityRow::from_bits(handle.row.get());
+    undeclare_code(row, handle.engine.undeclare_entity(row))
+}
+
+/// The code the undeclaration of the entity `row` names answers for what it found: `Z_OK`
+/// whatever it found for a matching listener, whose row carries a listener's tag on either engine
+/// (`EntityRow::of_matching`) and whose removal from its filter zenoh-pico answers nothing of
+/// (`vendor/zenoh-pico/src/net/matching.c` @ `_z_write_filter_ctx_remove_callback`); what it
+/// found for every other kind ([`retraction_code`]).
+pub(crate) fn undeclare_code(
+    row: EntityRow,
+    found: wz_capi_port::Retraction,
+) -> crate::result::ZResult {
+    if row.as_matching().is_some() {
+        crate::result::Z_OK
+    } else {
+        retraction_code(found)
+    }
 }
 
 /// The code an undeclaration answers for what it found, zenoh-pico's: an entity a close had ended
@@ -152,6 +165,37 @@ pub(crate) fn retraction_code(found: wz_capi_port::Retraction) -> crate::result:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A matching listener's row answers `Z_OK` for every finding, and an entity's and a
+    /// declaration watch's each finding's own code. Turned red by `undeclare_code` reading the
+    /// tag of another kind as a listener's, or a listener's as any other.
+    #[test]
+    fn a_listeners_row_answers_ok_and_any_other_what_it_found() {
+        use wz_capi_port::Retraction;
+        for found in [
+            Retraction::Retracted,
+            Retraction::Closed,
+            Retraction::Unknown,
+        ] {
+            assert_eq!(
+                undeclare_code(EntityRow::of_matching(7), found),
+                crate::result::Z_OK
+            );
+            assert_eq!(
+                undeclare_code(EntityRow::by_id(7), found),
+                retraction_code(found)
+            );
+            assert_eq!(
+                undeclare_code(EntityRow::of_decl_watch(7), found),
+                retraction_code(found)
+            );
+        }
+        assert_ne!(
+            retraction_code(Retraction::Closed),
+            crate::result::Z_OK,
+            "CONTROL: a finding the two rules answer apart"
+        );
+    }
 
     /// Each finding of an undeclaration answers its own code, a closed session's apart from an
     /// unknown entity's.
@@ -188,6 +232,10 @@ mod tests {
             core::mem::size_of::<EntityHandle>()
                 <= core::mem::size_of::<crate::liveliness::z_owned_liveliness_token_t>()
         );
+        assert!(
+            core::mem::size_of::<EntityHandle>()
+                <= core::mem::size_of::<crate::matching::z_owned_matching_listener_t>()
+        );
     }
 
     /// A null pointer and a block of zero bits name no entity.
@@ -203,7 +251,7 @@ mod tests {
 
     /// A subscriber declared on an open session, through its door, with a closure that calls
     /// nothing, on `key`; the code its door answered.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[cfg(feature = "peer")]
     fn declare_subscriber(
         session: &crate::session::z_owned_session_t,
         out: &mut crate::pubsub::z_owned_subscriber_t,
@@ -236,7 +284,7 @@ mod tests {
     /// The CONTROL is the session's count of its engine before the declaration. Turned red by a
     /// release that does not undeclare (the row stands), one that keeps the count, or one that
     /// reaches the engine again for a null block.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[cfg(feature = "peer")]
     #[test]
     fn a_handle_names_its_row_and_its_release_undeclares_it_once() {
         use crate::pubsub::{
@@ -307,7 +355,6 @@ mod tests {
     /// which a session holds its keys to only where its `outbound-key-canon` policy is on, so the
     /// session is opened under it; a build without the gate has none to make.
     #[cfg(all(
-        not(feature = "engine-tokio"),
         feature = "peer",
         feature = "outbound-key-canon",
         feature = "config-policy"
@@ -346,7 +393,7 @@ mod tests {
     /// stands while the row does: the loan is where the engine keeps the row's words and reads the
     /// key, and once the subscriber is let go of its null block lends nothing. Turned red by a loan
     /// written anywhere but the row, or a loan lent past its entity.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[cfg(feature = "peer")]
     #[test]
     fn a_key_loan_stands_while_its_row_does() {
         use crate::pubsub::{

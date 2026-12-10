@@ -141,7 +141,7 @@ pub(super) fn of_put(stated: RowLinks, publisher: RowLinks) -> RowLinks {
 
 /// Whether `links` may reach any group at all: every link, or a set that names a group's slot. A
 /// get whose set names none ends with its links' legs, and walks no group.
-#[cfg(feature = "query")]
+#[cfg(all(feature = "query", feature = "group"))]
 pub(super) fn may_reach_a_group(links: RowLinks) -> bool {
     #[cfg(feature = "link-sets")]
     {
@@ -184,23 +184,27 @@ pub(super) fn of_publish(opts: &PublishOptions<'_>) -> LinkRestriction {
     }
 }
 
-/// What this engine refuses of a publish's statements, by name: the all-or-none form always, a
-/// set of links where `refuses_links` says the session does not honour one (a build without
-/// `link-sets`, or a session whose `entity-link-restriction` is off), a retry where
-/// `refuses_retry` says the session does not carry one out (a build or an arm that cannot, or a
-/// session whose `publisher-admission-retry` is off), each asked only of a publish that states
-/// it, and a target node in a build without `publish-target`. The first statement refused, in
+/// What this engine refuses of a publish's statements, by name: a set of links where
+/// `refuses_links` says the session does not honour one (a build without `link-sets`, or a
+/// session whose `entity-link-restriction` is off), a retry where `refuses_retry` says the
+/// session does not carry one out (a build or an arm that cannot, or a session whose
+/// `publisher-admission-retry` is off), the all-or-none form where `refuses_atomic` says the
+/// session does not carry it out (a build or an arm that cannot, a session whose
+/// `multi-route-atomic-tx` is off or that joins a group), each asked only of a publish that
+/// states it, and a target node in a build without `publish-target`. The first statement refused, in
 /// the order [`StatementNotHonoured::of_publish`] names them. A build that reads none of the
 /// statements refuses every statement by that order.
 pub(super) fn refused_of_publish(
     opts: &PublishOptions<'_>,
     refuses_links: impl FnOnce() -> bool,
     refuses_retry: impl FnOnce() -> bool,
+    refuses_atomic: impl FnOnce() -> bool,
 ) -> Result<(), StatementNotHonoured> {
     #[cfg(any(
         feature = "link-sets",
         feature = "admission-retry",
-        feature = "publish-target"
+        feature = "publish-target",
+        feature = "atomic-tx"
     ))]
     {
         #[cfg(feature = "link-sets")]
@@ -216,7 +220,7 @@ pub(super) fn refused_of_publish(
         if opts.admission_retry.is_some() && refuses_retry() {
             return Err(StatementNotHonoured::AdmissionRetry);
         }
-        if opts.atomic_tx {
+        if opts.atomic_tx && refuses_atomic() {
             return Err(StatementNotHonoured::AtomicTx);
         }
         #[cfg(not(feature = "publish-target"))]
@@ -228,10 +232,11 @@ pub(super) fn refused_of_publish(
     #[cfg(not(any(
         feature = "link-sets",
         feature = "admission-retry",
-        feature = "publish-target"
+        feature = "publish-target",
+        feature = "atomic-tx"
     )))]
     {
-        let _ = (refuses_links, refuses_retry);
+        let _ = (refuses_links, refuses_retry, refuses_atomic);
         StatementNotHonoured::of_publish(opts)
     }
 }
@@ -239,8 +244,11 @@ pub(super) fn refused_of_publish(
 /// What this engine refuses of a query's statements, by name, in the order
 /// [`StatementNotHonoured::of_query`] names them: a set of links where `refuses_links` says the
 /// session does not honour one (a build without `link-sets` always), asked only of a query that
-/// states a set; then a target node in a build without `get-to-peer`. A target is a zid by its
-/// type, so one that names no node's identity cannot be stated.
+/// states a set; then a target node in a build without `get-to-peer`, and a target's fallback to
+/// its groups in a build that joins none; then a report of the sends link by link in a build
+/// without `link-report`, whose options can hold one where another crate of the graph builds the
+/// session core's `link-report`. A target is a zid by its type, so one that names no node's
+/// identity cannot be stated.
 #[cfg(feature = "query")]
 pub(super) fn refused_of_query(
     opts: &QueryOptionsOf<'_>,
@@ -258,6 +266,17 @@ pub(super) fn refused_of_query(
     }
     if cfg!(not(feature = "get-to-peer")) && opts.target_peer.is_some() {
         return Err(StatementNotHonoured::TargetPeer);
+    }
+    // A node no link reaches is asked of its groups only where the session joins groups: a build
+    // without them would ask nobody, which is not what the call stated.
+    if cfg!(not(feature = "group"))
+        && opts.target_peer.is_some()
+        && opts.node_fallback == wz_session_core::peer_target::NodeFallback::Groups
+    {
+        return Err(StatementNotHonoured::TargetPeer);
+    }
+    if cfg!(not(feature = "link-report")) && opts.states_link_report() {
+        return Err(StatementNotHonoured::LinkReport);
     }
     Ok(())
 }
@@ -344,7 +363,7 @@ mod tests {
     /// A get walks the groups only where its set may reach one: every link, or a set that names a
     /// group's slot. Turned red by a test that reads the set's unicast slots as groups', or that
     /// never walks the groups for a set.
-    #[cfg(feature = "query")]
+    #[cfg(all(feature = "query", feature = "group"))]
     #[test]
     fn a_get_walks_the_groups_only_where_its_set_names_one() {
         assert!(may_reach_a_group(of_set(LinkRestriction::Any)));
@@ -406,6 +425,59 @@ mod query_target_refusals {
             "CONTROL: a query to every node"
         );
     }
+
+    /// A query to a node that falls back to its groups is asked where the build addresses gets
+    /// and joins groups, and refused by name otherwise; a fallback with no node named states
+    /// nothing and is asked. Turned red by a fallback let through a build that joins no group
+    /// (`refused_of_query`), or one refused where the build can ask it.
+    #[test]
+    fn a_fallback_to_the_groups_is_refused_where_the_build_joins_none() {
+        use wz_session_core::peer_target::NodeFallback;
+        let falls_back = QueryOptionsOf::default()
+            .with_target_peer([0xc3, 0x01])
+            .with_node_fallback(NodeFallback::Groups);
+        let honoured = refused_of_query(&falls_back, || false);
+        if cfg!(all(feature = "get-to-peer", feature = "group")) {
+            assert_eq!(honoured, Ok(()), "asked where the build can");
+        } else {
+            assert_eq!(honoured, Err(StatementNotHonoured::TargetPeer));
+        }
+        let unnamed = QueryOptionsOf::default().with_node_fallback(NodeFallback::Groups);
+        assert_eq!(
+            refused_of_query(&unnamed, || false),
+            Ok(()),
+            "CONTROL: no node, no fallback read"
+        );
+    }
+
+    /// A report of the sends link by link is asked where the build reports links, whether or not
+    /// the session honours a set of links: the report restricts no link. Turned red by a report
+    /// refused in the build that fills it (`refused_of_query`).
+    #[cfg(feature = "link-report")]
+    #[test]
+    fn a_report_of_the_links_is_asked_where_the_build_reports_them() {
+        use wz_session_core::link_report::{LinkOutcome, LinkReport};
+        use wz_session_core::link_restriction::LinkSlot;
+        use wz_session_core::session_zid::SessionZid;
+
+        #[derive(Debug)]
+        struct Nothing;
+        impl LinkReport for Nothing {
+            fn note(
+                &self,
+                _: Option<LinkSlot>,
+                _: Option<&SessionZid>,
+                _: LinkOutcome,
+            ) -> Option<usize> {
+                None
+            }
+            fn settle(&self, _: usize, _: LinkOutcome) {}
+        }
+
+        let stated = QueryOptionsOf::default().with_link_report(&Nothing);
+        assert_eq!(refused_of_query(&stated, || true), Ok(()));
+        assert_eq!(refused_of_query(&stated, || false), Ok(()));
+    }
 }
 
 /// What a publish's statements are refused by, in every build: the test build states each one
@@ -415,14 +487,14 @@ mod publish_refusals {
     use super::*;
 
     /// A publish's set is refused only where the session does not honour one, and only when it
-    /// states one; the all-or-none form is refused whatever the session honours. The CONTROL is
-    /// the publish that states nothing, never refused.
+    /// states one; the all-or-none form is refused where the session carries none out. The
+    /// CONTROL is the publish that states nothing, never refused.
     #[test]
     fn a_publishs_set_is_refused_only_where_the_session_honours_none() {
         let one = LinkRestriction::only([1]).expect("one slot");
         let plain = PublishOptions::put();
         assert_eq!(
-            refused_of_publish(&plain, || true, || true),
+            refused_of_publish(&plain, || true, || true, || true),
             Ok(()),
             "CONTROL"
         );
@@ -430,12 +502,30 @@ mod publish_refusals {
         #[cfg(feature = "link-sets")]
         assert_eq!(of_publish(&limited), one);
         assert_eq!(
-            refused_of_publish(&limited, || true, || false),
+            refused_of_publish(&limited, || true, || false, || false),
             Err(StatementNotHonoured::Links)
         );
         assert_eq!(
-            refused_of_publish(&PublishOptions::put().with_atomic_tx(), || false, || false),
+            refused_of_publish(
+                &PublishOptions::put().with_atomic_tx(),
+                || false,
+                || false,
+                || true
+            ),
             Err(StatementNotHonoured::AtomicTx)
+        );
+    }
+
+    /// The all-or-none form passes where the session carries it out, in a build that reads it;
+    /// a build that reads none of the statements refuses it whatever the session says. Turned red
+    /// by the form refused where the session carries it out.
+    #[cfg(feature = "atomic-tx")]
+    #[test]
+    fn the_all_or_none_form_passes_where_the_session_carries_it_out() {
+        let atomic = PublishOptions::put().with_atomic_tx();
+        assert_eq!(
+            refused_of_publish(&atomic, || true, || true, || false),
+            Ok(())
         );
     }
 
@@ -450,10 +540,16 @@ mod publish_refusals {
         {
             let one = LinkRestriction::only([1]).expect("one slot");
             let limited = PublishOptions::put().with_links(one);
-            assert_eq!(refused_of_publish(&limited, || false, || true), Ok(()));
+            assert_eq!(
+                refused_of_publish(&limited, || false, || true, || true),
+                Ok(())
+            );
         }
         let retried = PublishOptions::put().with_admission_retry(RETRY);
-        assert_eq!(refused_of_publish(&retried, || true, || false), Ok(()));
+        assert_eq!(
+            refused_of_publish(&retried, || true, || false, || true),
+            Ok(())
+        );
     }
 
     /// A retry is refused where the session does not carry one out, and a set of links the
@@ -463,14 +559,14 @@ mod publish_refusals {
     fn a_retry_is_refused_where_the_session_carries_none_out() {
         let retried = PublishOptions::put().with_admission_retry(RETRY);
         assert_eq!(
-            refused_of_publish(&retried, || false, || true),
+            refused_of_publish(&retried, || false, || true, || true),
             Err(StatementNotHonoured::AdmissionRetry)
         );
         let both = PublishOptions::put()
             .with_links(LinkRestriction::only([1]).expect("one slot"))
             .with_admission_retry(RETRY);
         assert_eq!(
-            refused_of_publish(&both, || true, || true),
+            refused_of_publish(&both, || true, || true, || true),
             Err(StatementNotHonoured::Links)
         );
     }
@@ -496,14 +592,14 @@ mod target_tests {
     fn a_target_is_refused_only_where_the_build_does_not_send_one() {
         let node = wz_session_core::session_zid::SessionZid::new(&[0xc7]).expect("a zid");
         let addressed = PublishOptions::put().with_target_peer(node);
-        let answer = refused_of_publish(&addressed, || false, || false);
+        let answer = refused_of_publish(&addressed, || false, || false, || false);
         if cfg!(feature = "publish-target") {
             assert_eq!(answer, Ok(()));
         } else {
             assert_eq!(answer, Err(StatementNotHonoured::TargetPeer));
         }
         assert_eq!(
-            refused_of_publish(&PublishOptions::put(), || true, || true),
+            refused_of_publish(&PublishOptions::put(), || true, || true, || true),
             Ok(()),
             "CONTROL"
         );

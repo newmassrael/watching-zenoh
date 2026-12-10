@@ -227,9 +227,34 @@ impl CongestionControl {
     }
 }
 
+/// The priorities a link serves, as upstream's link reports them (`zenoh/src/api/info.rs` @
+/// `let priorities = if is_qos {`): on a transport that negotiated QoS (`is_qos`), the band its
+/// handshake settled (`band`), and every priority from [`Priority::Control`] to
+/// [`Priority::Background`] where it settled none; none on a transport that negotiated no QoS.
+/// Each priority is its number on the wire, the highest first.
+pub fn reported_priorities(is_qos: bool, band: Option<(u8, u8)>) -> Option<(u8, u8)> {
+    is_qos.then(|| {
+        band.unwrap_or((
+            Priority::Control.wire_byte(),
+            Priority::Background.wire_byte(),
+        ))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A transport of no QoS reports no priorities whatever band it holds, one of QoS the band it
+    /// settled, and every priority where it settled none. Turned red by a band reported without
+    /// QoS, or by a QoS transport of no band read as none.
+    #[test]
+    fn a_link_reports_its_band_only_on_a_transport_of_qos() {
+        assert_eq!(reported_priorities(false, None), None);
+        assert_eq!(reported_priorities(false, Some((6, 7))), None);
+        assert_eq!(reported_priorities(true, Some((6, 7))), Some((6, 7)));
+        assert_eq!(reported_priorities(true, None), Some((0, 7)));
+    }
 
     /// R121j-1h — Priority::wire_byte and CongestionControl::wire_bit
     /// match the zenoh-pico enum literal values verbatim. Decouples

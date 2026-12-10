@@ -40,23 +40,17 @@
 
 use std::ffi::OsStr;
 use std::io::Write;
-use std::path::PathBuf;
 use std::process::Command;
 
 use serde_json::Value;
 use wz_session_core::session_slot_pool_mcu as generated;
 
 /// The deploy file whose machine declares the table, and the machine.
-const DEPLOY_FILE: &str = "deploy/mcu_client_and_group.yaml";
 const MACHINE: &str = "mcu_node";
 
 /// The arming flag: set, this test FAILS on a host that cannot read the deploy
 /// file instead of skipping. [`required`] reads it under this exact name.
 const FLAG: &str = "WZ_DEPLOY_REPORT_REQUIRE";
-
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
 
 /// Whether this host can run the validator.
 #[derive(Debug, PartialEq, Eq)]
@@ -171,11 +165,10 @@ fn report() -> Option<Value> {
         }
         Verdict::Fail(why) => panic!("{why}"),
     }
-    let root = repo_root();
     let output = Command::new("python3")
-        .arg(root.join("scripts/lib/deploy_sessions.py"))
+        .arg(wz_codegen_build::data("scripts/lib/deploy_sessions.py"))
         .arg("--report")
-        .arg(root.join(DEPLOY_FILE))
+        .arg(wz_codegen_build::data("deploy/mcu_client_and_group.yaml"))
         .arg(MACHINE)
         .output()
         .expect("python3 ran a moment ago and must run the validator");

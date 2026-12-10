@@ -79,6 +79,17 @@ fn read_envelope_extensions(
     )
 }
 
+/// The id of the Request `record` lends and the QoS its Final carries, read as its dispatch reads
+/// them (`QueryPeer::pin_request_in_place`): what a reader that refuses the Request before any
+/// dispatch of it answers it with. `None` for a record that is no Request.
+pub fn request_final(
+    record: &InPlaceRecord<'_, '_>,
+) -> Option<(crate::wire_id::RequestId, crate::sample::QosLevel)> {
+    let read = record.request_read()?;
+    let (_, carried) = read_envelope_extensions(&read.exts);
+    Some((read.view.rid, record.effective_qos().unwrap_or(carried)))
+}
+
 /// Whether the Query of the Request whose kept entries are `exts` carries its value as a list of
 /// slices: the shape the owned path un-swaps before routing (`QueryPeer::unswap_query_value`
 /// reads the value, the last entry of its identity, when it has slices).
@@ -329,11 +340,11 @@ impl QueryPeer {
         let RequestViewVariant::CodecZenohQuery(query) = &request.body else {
             return Ok(None);
         };
-        let Some(arrival) = Arrival::of(&mut *pending_final_rids, request.rid) else {
-            return Ok(None);
-        };
         let (target, carried) = read_envelope_extensions(exts);
         let qos = record.effective_qos().unwrap_or(carried);
+        let Some(arrival) = Arrival::answering(&mut *pending_final_rids, request.rid, qos) else {
+            return Ok(None);
+        };
         if has_sliced_value(exts) {
             return lent_form_refused(qos, arrival);
         }
@@ -614,7 +625,7 @@ mod tests {
     fn read_of(wire: &[u8]) -> RequestRead<'_> {
         let view = RequestView::decode(&mut SceCursor::new(wire)).expect("the record decodes");
         let exts = RequestExts::walked(&view);
-        RequestRead { view, exts }
+        RequestRead { view, wire, exts }
     }
 
     fn recording() -> (Registry, Arc<Mutex<Vec<Seen>>>) {

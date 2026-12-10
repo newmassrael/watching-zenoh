@@ -4,11 +4,18 @@
 //! `packet-fixture-lint`: every crate that lays packets by hand names a test that reads the
 //! checksum counters back, and no fixture writes into a checksummed frame without refilling it.
 //!
-//! The port of `scripts/lib/packet_fixture_lint.py`, whose docstring states the two failures
-//! it ends and what it deliberately does not check. Its output is that script's, byte for byte,
-//! on a tree where the two readers agree.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! packet_fixture_lint`. It is the port of the script of the same name, whose output it gave byte
+//! for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! Every crate that lays packets by hand (a dependent of `wz-packet-fixtures`, read from the
+//! manifests) names a test that reads the checksum counters back off a capture it built, and no
+//! fixture writes into a checksummed frame without refilling its checksum. A crate with no such
+//! witness, or a write into a finished frame that is not refilled, is a finding.
+//!
+//! # Differences from the script
 //!
 //! 1. The sources are the corpus's `.rs` files under `crates/` (tracked, and untracked but not
 //!    ignored), less a `target` or `vendor` tree's, and the manifests are its
@@ -26,7 +33,24 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
+
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
 
 const FIXTURE_CRATE: &str = "wz-packet-fixtures";
 
@@ -288,7 +312,7 @@ fn check(corpus: &Corpus) -> Result<Report, String> {
         for f in findings {
             report.err(format!("  - {f}"));
         }
-        report.err("\n  Edit packet_fixture_lint.py in the same commit as the change.");
+        report.err("\n  Edit packet_fixture_lint.rs in the same commit as the change.");
         return Ok(report);
     }
     report.out(format!(
@@ -449,8 +473,20 @@ pub struct PacketFixtureLint;
 pub const GATE: &dyn Gate = &PacketFixtureLint;
 
 impl Gate for PacketFixtureLint {
-    fn python(&self) -> &'static str {
-        "scripts/lib/packet_fixture_lint.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify packet_fixture_lint")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -485,6 +521,12 @@ impl Gate for PacketFixtureLint {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "packet_fixture_lint");
+    }
 
     fn holds(prefix: &str) {
         let case = cases()

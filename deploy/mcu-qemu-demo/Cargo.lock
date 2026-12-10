@@ -859,6 +859,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-keyexpr-match"
+version = "0.1.0"
+dependencies = [
+ "sce-forge-runtime",
+ "sce-portable-bytes",
+]
+
+[[package]]
 name = "wz-link-cause"
 version = "0.1.0"
 dependencies = [
@@ -872,6 +880,7 @@ version = "0.1.0"
 dependencies = [
  "heapless",
  "lwip-sys",
+ "sce-forge-runtime",
  "wz-runtime-core",
 ]
 
@@ -893,6 +902,7 @@ dependencies = [
  "critical-section",
  "portable-atomic",
  "portable-atomic-util",
+ "sce-forge-runtime",
  "wz-heap",
  "wz-host-sync",
  "wz-runtime-core",
@@ -916,6 +926,7 @@ dependencies = [
  "sha2",
  "wz-codecs",
  "wz-heap",
+ "wz-keyexpr-match",
  "wz-link-cause",
  "wz-runtime-core",
  "zeroize",

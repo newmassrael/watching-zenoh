@@ -4,8 +4,8 @@
 //! R311kw / R311kx — keepalive TX track tests.
 //!
 //! R311kw: every production TX path funnels through the
-//! `SessionLinkActions::send_wire` seam, which marks the link's `spoke`
-//! bit — zenoh-pico's `_z_transport_common_t._transmitted` flag (set on
+//! `SessionLinkActions::send_wire` seam, which marks the link's
+//! `transmitted` column — zenoh-pico's `_z_transport_common_t._transmitted` flag (set on
 //! every send in common/tx.c:98/153, consumed by the keepalive tasks
 //! in unicast/lease.c:183/196 to suppress a KeepAlive when the line
 //! already spoke). The mark tests pin that behaviour for the direct
@@ -55,11 +55,7 @@ fn fresh_setup() -> (
 fn the_line_has_not_spoken_at_construction() {
     let (actions, _engine) = fresh_setup();
     assert!(
-        !actions
-            .link
-            .tx
-            .spoke
-            .load(core::sync::atomic::Ordering::Relaxed),
+        !actions.link.tx.transmitted.spoke(),
         "no TX has happened at construction"
     );
     assert_eq!(actions.link.fact_keepalive_tick_at(|slot| *slot), None);
@@ -75,11 +71,7 @@ fn close_emit_marks_the_line_spoken() {
     let (actions, _engine) = fresh_setup();
     actions.send_close_with_reason(CloseReason::Generic);
     assert!(
-        actions
-            .link
-            .tx
-            .spoke
-            .load(core::sync::atomic::Ordering::Relaxed),
+        actions.link.tx.transmitted.spoke(),
         "CLOSE emit must mark the line (pico sets _transmitted on every t_msg send)"
     );
     assert_eq!(
@@ -104,11 +96,7 @@ fn handshake_emit_marks_the_line_spoken() {
     engine.process_event(E::LinkOpened);
     assert_eq!(engine.get_current_state(), S::SentInitSyn);
     assert!(
-        actions
-            .link
-            .tx
-            .spoke
-            .load(core::sync::atomic::Ordering::Relaxed),
+        actions.link.tx.transmitted.spoke(),
         "InitSyn emit must mark the line"
     );
 }
@@ -387,11 +375,7 @@ mod keepalive_emitter {
         let (_driver, actions, _engine) = queued_setup(None);
         actions.send_close_with_reason(CloseReason::Generic);
         assert!(
-            !actions
-                .link
-                .tx
-                .spoke
-                .load(core::sync::atomic::Ordering::Relaxed),
+            !actions.link.tx.transmitted.spoke(),
             "a frame still in the writer's queue has not spoken on the line"
         );
     }
@@ -488,11 +472,7 @@ mod keepalive_emitter {
         // Past the 10_000/3 interval from establishment, with a control frame on
         // the streams in the tick that ends.
         let idle_check = actions.clock.now_monotonic_ms() + 4_000;
-        actions
-            .link
-            .tx
-            .spoke
-            .store(true, core::sync::atomic::Ordering::Relaxed);
+        actions.link.tx.transmitted.mark();
         assert_eq!(
             check_keepalive_deadline(&actions, idle_check),
             KeepAliveCheckOutcome::Emitted

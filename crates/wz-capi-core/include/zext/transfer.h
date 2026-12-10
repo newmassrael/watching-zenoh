@@ -147,9 +147,9 @@ typedef uint8_t zext_transfer_rollover_t;
  * receiver and the closure on every path. A refusal string is the program's
  * to drop.
  *
- * THREADS. One receiver may be called from several threads, each door under
- * its lock. The time base and the closure run inside that lock, on the
- * calling thread, so neither may call a door of its own receiver. */
+ * THREADS. One receiver may be called from several threads, each function
+ * under its lock. The time base and the closure run inside that lock, on the
+ * calling thread, so neither may call a function of its own receiver. */
 
 typedef struct zext_owned_transfer_receiver_t {
   void *_handle;
@@ -265,7 +265,7 @@ ZEXT_API void ZEXT_CALL zext_transfer_receiver_options_default(
  * Z_OK; ZEXT_ERR_NULL for a NULL this_, storage, shape or
  * segment_profile_json, a NULL or dropped protection, or a dropped time base;
  * ZEXT_ERR_UNSUPPORTED for a time base in a build without the time base's
- * doors; Z_EINVAL for text that is not UTF-8, a struct_size short of its
+ * functions; Z_EINVAL for text that is not UTF-8, a struct_size short of its
  * struct, a shape refused as zext_transfer_receiver_storage_size refuses it,
  * or a storage shorter than streams times the size of one stream;
  * ZEXT_ERR_CONFIG_INVALID_VALUE (-89) for a segment profile refused, a shape
@@ -354,9 +354,9 @@ ZEXT_API bool ZEXT_CALL zext_internal_transfer_receiver_check(
  * the null state; it takes the e2e sender on every path. A refusal string is
  * the program's to drop.
  *
- * THREADS. One sender may be called from several threads, each door under its
- * lock, so the frames of two messages never interleave; a visitor runs inside
- * that lock and must not call its own sender. */
+ * THREADS. One sender may be called from several threads, each function under
+ * its lock, so the frames of two messages never interleave; a visitor runs
+ * inside that lock and must not call its own sender. */
 
 typedef struct zext_owned_transfer_sender_t {
   void *_handle;
@@ -393,7 +393,7 @@ typedef struct zext_transfer_result_t {
 } zext_transfer_result_t;
 
 /* What a split hands each protected frame to, with the context the split was
- * given last (rule C1). frame is valid only during the call. Anything but
+ * given last. frame is valid only during the call. Anything but
  * Z_OK stops the transfer, and the split returns it. */
 typedef z_result_t ZEXT_CALL
 zext_transfer_frame_fn(const uint8_t *frame, size_t len, void *context);
@@ -479,7 +479,7 @@ ZEXT_API bool ZEXT_CALL zext_internal_transfer_sender_check(
     const zext_owned_transfer_sender_t *this_);
 #endif /* ZEXT_FEATURE_TRANSFER_SENDER */
 
-/* ================================================ pointer types of the doors (rule D1) */
+/* ================================================ pointer types of the functions */
 
 typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_receiver_storage_size_t)(
     const zext_transfer_shape_t *shape, size_t *out);

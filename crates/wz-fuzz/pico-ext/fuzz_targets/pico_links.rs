@@ -744,6 +744,7 @@ struct Channel<K: Kind> {
     storage: Vec<Chunk>,
     handle: Box<K::Owned>,
     capacity: usize,
+    max_bytes: usize,
     dropped: bool,
 }
 
@@ -757,16 +758,24 @@ impl<K: Kind> Channel<K> {
         // SAFETY: a whole options struct.
         unsafe { zext_channel_options_default(&mut options) };
         assert_eq!(
-            (options.struct_size, options.capacity, options.full),
-            (size, 256, ZEXT_CHANNEL_FULL_REFUSE),
+            (
+                options.struct_size,
+                options.capacity,
+                options.full,
+                options.max_bytes
+            ),
+            (size, 256, ZEXT_CHANNEL_FULL_REFUSE, 0),
             "the channel options' defaults"
         );
         let shape = a.u8();
         options.capacity = usize::from(a.u8() % CAPACITY);
         options.full = shape % 3;
+        if shape & 0x40 != 0 {
+            options.max_bytes = usize::from(a.u8());
+        }
         let cut = shape & 0x10 != 0;
         if cut {
-            options.struct_size -= 1;
+            options.struct_size = core::mem::offset_of!(zext_channel_options_t, max_bytes) - 1;
         }
         let refused = cut || options.capacity == 0 || options.full > ZEXT_CHANNEL_FULL_DROP_OLDEST;
         let mut bytes = usize::MAX;
@@ -823,6 +832,7 @@ impl<K: Kind> Channel<K> {
                 storage,
                 handle,
                 capacity: options.capacity,
+                max_bytes: options.max_bytes,
                 dropped: false,
             },
             callback,
@@ -873,6 +883,16 @@ impl<K: Kind> Channel<K> {
             counts.held,
             counts.capacity,
             counts.most_held
+        );
+        assert!(
+            counts.held_bytes <= counts.most_held_bytes
+                && (self.max_bytes == 0 || counts.most_held_bytes <= self.max_bytes)
+                && (counts.held != 0 || counts.held_bytes == 0),
+            "{}: holds {} payload bytes, at most {}, of a bound of {}",
+            K::NAME,
+            counts.held_bytes,
+            counts.most_held_bytes,
+            self.max_bytes
         );
         if last == Z_RES_CHANNEL_CLOSED {
             assert!(
@@ -1135,13 +1155,8 @@ fn retry(a: &mut Reader) -> (Option<(zext_retry_t, bool)>, Option<ZResult>) {
     } else {
         raw_delay
     };
-    let refusal = if cut {
-        Some(Z_EINVAL)
-    } else if !(1..=255).contains(&attempts) || !(1..=65_535).contains(&delay_ms) {
-        Some(Z_EINVAL)
-    } else {
-        None
-    };
+    let refusal = (cut || !(1..=255).contains(&attempts) || !(1..=65_535).contains(&delay_ms))
+        .then_some(Z_EINVAL);
     (Some((zext_retry_t { attempts, delay_ms }, cut)), refusal)
 }
 

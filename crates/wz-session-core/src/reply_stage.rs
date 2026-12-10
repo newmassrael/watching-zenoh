@@ -23,6 +23,7 @@
 //!   for it would spend the application's work on an answer nobody can be told is complete.
 
 use crate::bounded::Storage;
+use crate::byte_run::RunRef;
 use crate::caps;
 use crate::limit_binding::Quota;
 use crate::query_sink::ReplyError;
@@ -34,6 +35,43 @@ use crate::sample::{QosLevel, SourceInfo};
 /// where their holder keeps them. The one borrowed encoding of the crate, so a reply's encoding
 /// and a publication's are the same value.
 pub type EncodingParts<'a> = crate::sample::EncodingRef<'a>;
+
+/// A reply's encoding as it goes out: the wire `packed_id` and the schema, read where the
+/// responder keeps it, in one slice or in several it walks ([`RunRef`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReplyEncoding<'a> {
+    /// The packed wire word.
+    pub packed_id: u32,
+    /// The schema's bytes.
+    pub schema: Option<RunRef<'a>>,
+}
+
+impl<'a> ReplyEncoding<'a> {
+    /// The encoding `encoding` names, its schema in one slice.
+    pub const fn of(encoding: EncodingParts<'a>) -> Self {
+        Self {
+            packed_id: encoding.packed_id,
+            schema: match encoding.schema {
+                Some(schema) => Some(RunRef::of(schema)),
+                None => None,
+            },
+        }
+    }
+
+    /// [`Self::of`] of an encoding that may be absent.
+    pub const fn of_some(encoding: Option<EncodingParts<'a>>) -> Option<Self> {
+        match encoding {
+            Some(encoding) => Some(Self::of(encoding)),
+            None => None,
+        }
+    }
+}
+
+impl<'a> From<EncodingParts<'a>> for ReplyEncoding<'a> {
+    fn from(encoding: EncodingParts<'a>) -> Self {
+        Self::of(encoding)
+    }
+}
 
 /// A reply's value timestamp as borrowed parts: the time and the identity bytes
 /// of the clock that stamped it, a slice of the caller's own buffer.
@@ -116,11 +154,11 @@ pub enum PartsKind<'a> {
         /// The Put payload or the Del.
         body: PartsBody<'a>,
         /// The value's encoding (the inner body's E-flag), if any.
-        encoding: Option<EncodingParts<'a>>,
+        encoding: Option<ReplyEncoding<'a>>,
         /// The value's timestamp, if any.
         timestamp: Option<TimestampParts<'a>>,
         /// The opaque attachment, if any.
-        attachment: Option<&'a [u8]>,
+        attachment: Option<RunRef<'a>>,
         /// The sample's source info, if any.
         source_info: Option<&'a SourceInfo>,
     },
@@ -180,6 +218,58 @@ impl<'a> ReplyParts<'a> {
         }
     }
 
+    /// The parts as the wire carries them under `reply-err-key` = `key`: an Err names no key under
+    /// `empty` (an empty `keyexpr`, which every writer of a reply writes as id 0 and no text), and
+    /// every other reply, and every reply under `query-key`, is as it is.
+    // The key is cleared where the parts lie, so the parts are moved once, not once for each arm.
+    pub fn with_err_key(self, key: crate::policy::ReplyErrKey) -> Self {
+        #[cfg(feature = "query-reply-err")]
+        let mut parts = self;
+        #[cfg(feature = "query-reply-err")]
+        if key == crate::policy::ReplyErrKey::Empty && matches!(parts.kind, PartsKind::Err { .. }) {
+            parts.keyexpr = "";
+        }
+        #[cfg(not(feature = "query-reply-err"))]
+        let (parts, _) = (self, key);
+        parts
+    }
+
+    /// The payload of the Err a session sends in the place of a reply whose own bytes it could not
+    /// write ([`Self::err_in_place`]).
+    #[cfg(feature = "query-reply-err")]
+    pub const UNWRITABLE_PAYLOAD: &'static [u8] = b"the reply could not be written";
+
+    /// The Err that stands in the place of this reply where its own bytes cannot be written: of
+    /// the same envelope (request, key, responder, QoS), its payload
+    /// [`Self::UNWRITABLE_PAYLOAD`], so the query's requester reads a failure rather than a reply
+    /// that never comes. `None` for an Err,
+    /// in whose place nothing stands, and in a build that writes no Err (`query-reply-err`).
+    pub fn err_in_place(self) -> Option<Self> {
+        #[cfg(feature = "query-reply-err")]
+        if matches!(self.kind, PartsKind::Reply { .. }) {
+            return Some(Self {
+                kind: PartsKind::Err {
+                    encoding: None,
+                    payload: Self::UNWRITABLE_PAYLOAD,
+                },
+                ..self
+            });
+        }
+        #[cfg(not(feature = "query-reply-err"))]
+        let _ = self;
+        None
+    }
+
+    /// Whether the parts are an Err that names no key ([`Self::with_err_key`]): the one reply a
+    /// writer writes with no key.
+    pub fn is_keyless_err(&self) -> bool {
+        #[cfg(feature = "query-reply-err")]
+        if matches!(self.kind, PartsKind::Err { .. }) {
+            return self.keyexpr.is_empty();
+        }
+        false
+    }
+
     /// The lengths a reply's payload bound (`MAX_REPLY_PAYLOAD_BYTES`) is read on: its payload's,
     /// none for a Del or for a buffer of shared memory, which is not copied, and its attachment's.
     /// What a reply is refused by as too large ([`ReplyBounds`]).
@@ -194,7 +284,7 @@ impl<'a> ReplyParts<'a> {
                     #[cfg(feature = "transport-shm")]
                     PartsBody::Shared(_) => 0,
                 },
-                attachment.map_or(0, <[u8]>::len),
+                attachment.map_or(0, |attachment| attachment.len()),
             ),
             #[cfg(feature = "query-reply-err")]
             PartsKind::Err { payload, .. } => (payload.len(), 0),
@@ -228,6 +318,14 @@ pub trait RequestFinals {
     /// nor closed ([`Arrival`]): a defect of the dispatch, counted where the keeper counts, and the
     /// `Final` owed with the default QoS so the requester is answered rather than left to time out.
     fn forget(&mut self, rid: crate::wire_id::RequestId);
+
+    /// The request `rid`, whose `Final` would carry `qos`, was refused ([`Self::arrive`]
+    /// answered `false`): a keeper that answers a refused query with its `Final` alone keeps it
+    /// here ([`Arrival::answering`]). Provided as nothing: the query is refused unanswered, as
+    /// zenoh-pico refuses one it cannot build.
+    fn refused(&mut self, rid: crate::wire_id::RequestId, qos: QosLevel) {
+        let _ = (rid, qos);
+    }
 }
 
 /// A request a dispatch took ([`RequestFinals::arrive`]), which the dispatch must leave owing its
@@ -245,6 +343,24 @@ impl<'f, F: RequestFinals + ?Sized> Arrival<'f, F> {
     /// The request `rid` arrives at `finals`: its arrival, `None` with its refusal counted.
     pub fn of(finals: &'f mut F, rid: crate::wire_id::RequestId) -> Option<Self> {
         if !finals.arrive(rid) {
+            return None;
+        }
+        Some(Self {
+            finals,
+            rid,
+            open: true,
+        })
+    }
+
+    /// [`Self::of`] for a request whose `Final` would carry `qos`: one refused is told to
+    /// `finals` with that QoS ([`RequestFinals::refused`]), for a keeper that answers it.
+    pub fn answering(
+        finals: &'f mut F,
+        rid: crate::wire_id::RequestId,
+        qos: QosLevel,
+    ) -> Option<Self> {
+        if !finals.arrive(rid) {
+            finals.refused(rid, qos);
             return None;
         }
         Some(Self {
@@ -409,13 +525,60 @@ mod tests {
             responder,
             QosLevel::DEFAULT,
             PartsKind::Reply {
-                body: PartsBody::Put(payload),
+                body: PartsBody::Put(crate::byte_run::RunRef::of(payload)),
                 encoding: None,
                 timestamp: None,
                 attachment: None,
                 source_info: None,
             },
         )
+    }
+
+    /// What a keeper of Finals was told of each Request, in order.
+    #[derive(Default)]
+    struct Told {
+        rows: usize,
+        arrived: alloc::vec::Vec<crate::wire_id::RequestId>,
+        refused: alloc::vec::Vec<(crate::wire_id::RequestId, QosLevel)>,
+    }
+
+    impl RequestFinals for Told {
+        fn arrive(&mut self, rid: crate::wire_id::RequestId) -> bool {
+            if self.arrived.len() == self.rows {
+                return false;
+            }
+            self.arrived.push(rid);
+            true
+        }
+
+        fn owe_final(&mut self, _rid: crate::wire_id::RequestId, _qos: QosLevel) {}
+
+        fn close(&mut self, _rid: crate::wire_id::RequestId) {}
+
+        fn forget(&mut self, _rid: crate::wire_id::RequestId) {}
+
+        fn refused(&mut self, rid: crate::wire_id::RequestId, qos: QosLevel) {
+            self.refused.push((rid, qos));
+        }
+    }
+
+    /// A request taken by `Arrival::answering` is taken as `Arrival::of` takes it, and one refused
+    /// is told to its keeper with the QoS its Final would carry; `Arrival::of` tells nothing past
+    /// the refusal. Turned red by an `answering` that tells a request taken, or drops the QoS.
+    #[test]
+    fn a_refused_request_is_told_to_its_keeper_with_its_finals_qos() {
+        let block = crate::declare_ext_qos::QOS_DECLARE;
+        let mut finals = Told {
+            rows: 1,
+            ..Told::default()
+        };
+        Arrival::answering(&mut finals, 1, block)
+            .expect("CONTROL: the one row takes the first")
+            .close();
+        assert!(Arrival::answering(&mut finals, 2, block).is_none());
+        assert!(Arrival::of(&mut finals, 3).is_none());
+        assert_eq!(finals.arrived, [1]);
+        assert_eq!(finals.refused, [(2, block)], "told once, with its QoS");
     }
 
     /// The bound a `static` session slot holds is zero bytes until the slot's open states the

@@ -24,41 +24,26 @@
 //!    nobody: plain wz members of a plain group are listed
 //!    (`a_stock_zenohd_admits_plain_wz_members_of_a_plain_group`).
 //!
-//! A member that sends over the host's default interface is heard by no zenohd that joined on
-//! `lo`, and a JOIN whose batch size is not the link's is dropped by zenohd whatever else it
-//! says; both are why the members below are built as they are.
+//! Each wz member is a zenoh session of the cooperative engine that joins the group as an
+//! application joins one, from a configuration that states the key or not. It joins on
+//! loopback, because a member that sends over the host's default interface is heard by no
+//! zenohd that joined on `lo`; and its batch is zenoh's multicast one, because a JOIN whose
+//! batch size is not the link's is dropped by zenohd whatever else it says.
 //!
 //! Opt-in (`#[ignore]`, run-ci Layer Ewirez): it needs a zenohd built at the pin, and a host
 //! that delivers multicast on loopback. The test names carry `zenohd` because Layer C0's skip
 //! rule reads the function name.
 
-use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::{Ipv4Addr, UdpSocket};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
-
-use tokio::net::{TcpStream, UdpSocket as TokioUdpSocket};
 
 use wz_integration_tests::common::{
     spawn_zenohd_dialer_on_ephemeral_tcp_with_cfgs, zenohd_binary, ChildGuard, PortReservation,
 };
-use wz_runtime_tokio::multicast_glue::{
-    drive_multicast_session, MulticastDriveConfig, MulticastLink, MulticastTxProducer,
-};
-use wz_runtime_tokio::observer::ApplicationLayerObserver;
-use wz_runtime_tokio::runtime_impl::TokioTime;
-use wz_runtime_tokio::session::{QueryOptions, TokioSession};
-use wz_runtime_tokio::session_glue::drive_session_until_terminal;
-use wz_runtime_tokio::session_open::{initiate_and_open_session, DialedLink, DEFAULT_OPEN_TICK_MS};
-use wz_runtime_tokio::UdpDriver;
-use wz_runtime_tokio_test_support::zenohd_interop_session_init_params;
 use wz_session_core::compression::decompress_batch;
-use wz_session_core::multicast_dispatch::{MulticastConfig, MulticastDispatcher};
 use wz_session_core::multicast_join::decode_join;
-use wz_session_core::multicast_params::MulticastParams;
-use wz_session_core::session_timeouts::SessionTimeouts;
-use wz_session_core::WhatAmI;
+use zenoh::{Config, Session, Wait};
 
 /// The group zenoh's own multicast transport defaults to.
 const GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 224);
@@ -71,7 +56,6 @@ const RECV_BUDGET: Duration = Duration::from_secs(20);
 const MULTICAST_BATCH: usize = 8_192;
 
 const ADMIN_SELECTOR: &str = "@/*/router";
-const ITER_CAP: usize = 4096;
 
 /// Spawn a stock zenohd that beacons on a multicast group, with or without
 /// `transport/multicast/compression/enabled`.
@@ -203,81 +187,44 @@ fn a_stock_zenohd_beacons_a_plain_group_as_bare_joins() {
     }
 }
 
-/// A TX-only group member, as the loopback leg of the runtime builds one: an ephemeral-bound
-/// socket targeting the group, which beacons and is admitted by the group's other members.
+/// A wz member of the group on `port`, named by `zid_byte` repeated, whose group compresses
+/// or not as `compression` says.
 ///
-/// Its multicast interface is loopback, because zenohd joined the group on `lo` alone
-/// (`#iface=lo`): a datagram this socket sent out of the host's default interface would be
-/// heard by nobody that is listening on `lo`, and the member would never be listed whatever it
-/// said.
-async fn bind_member(port: u16) -> std::io::Result<UdpDriver> {
-    let raw = socket2::Socket::new(
-        socket2::Domain::IPV4,
-        socket2::Type::DGRAM,
-        Some(socket2::Protocol::UDP),
-    )?;
-    raw.set_multicast_if_v4(&Ipv4Addr::LOCALHOST)?;
-    raw.set_multicast_loop_v4(true)?;
-    raw.bind(&std::net::SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0).into())?;
-    raw.set_nonblocking(true)?;
-    let socket = TokioUdpSocket::from_std(raw.into())?;
-    Ok(UdpDriver::from_socket(
-        socket,
-        SocketAddr::from((GROUP, port)),
-    ))
-}
-
-/// A member's parameters. The batch size is the group's, which is zenoh's multicast one: a
-/// zenohd drops a JOIN whose batch size is not the link's (`io/zenoh-transport/src/multicast/rx.rs`
-/// @ `Unsupported Batch Size`), so a member of another size is never listed, whatever else it
-/// states.
-fn member_params(zid_byte: u8, compression: bool) -> MulticastParams {
-    MulticastParams {
-        whatami: WhatAmI::Peer,
-        zid: [zid_byte; 4].into(),
-        lease_ms: 5_000,
-        join_interval_ms: 100,
-        seq_num_res: 0x02,
-        req_id_res: 0x02,
-        batch_size: MULTICAST_BATCH as u16,
-        is_qos: false,
-        compression,
-        tx_queue: wz_session_core::session_init_params::TxQueueConf::of_snapshot(
-            &wz_runtime_tokio_test_support::fixture_policy(),
-            &wz_session_core::limits::SessionLimits::BUILD,
-        ),
-        link_rx: wz_session_core::session_init_params::LinkRxConf::default(),
-        join_rule: wz_session_core::multicast_params::GroupJoinRule::Zenoh,
-        max_sessions: None,
-        policy: wz_runtime_tokio_test_support::fixture_policy(),
-        limits: wz_session_core::limits::SessionLimits::BUILD,
-    }
+/// It joins on loopback, because zenohd joined the group on `lo` alone (`#iface=lo`): a
+/// datagram sent out of the host's default interface would be heard by nobody that is listening
+/// on `lo`, and the member would never be listed whatever it said. Its batch is the group's,
+/// which is zenoh's multicast one: a zenohd drops a JOIN whose batch size is not the link's
+/// (`io/zenoh-transport/src/multicast/rx.rs` @ `Unsupported Batch Size`), and the engine bounds a
+/// group's batch by that size whatever the document states.
+fn member(port: u16, zid_byte: u8, compression: bool) -> Session {
+    let id = format!("{zid_byte:02x}").repeat(4);
+    let config = format!(
+        r#"{{ id: "{id}", mode: "peer",
+              listen: {{ endpoints: ["udp/{GROUP}:{port}#iface=127.0.0.1"] }},
+              scouting: {{ multicast: {{ enabled: false }}, gossip: {{ enabled: false }} }},
+              transport: {{ multicast: {{ join_interval: 100,
+                                          compression: {{ enabled: {compression} }} }} }} }}"#
+    );
+    zenoh::open(Config::from_json5(&config).expect("a configuration zenoh reads"))
+        .wait()
+        .unwrap_or_else(|e| panic!("the wz member {id} does not join the group: {e:?}"))
 }
 
 /// The text of what zenohd's admin space says about the router, asked through `session`: its
 /// reply is a JSON document that lists every session of the router, a multicast member among
 /// them as `{"peer": "<zid>", "group": ...}`.
-async fn admin_text(session: &TokioSession) -> String {
-    let (tx, rx) = mpsc::channel::<Vec<u8>>();
-    let answered = Arc::new(AtomicBool::new(false));
-    let done = answered.clone();
-    session
-        .query(
-            ADMIN_SELECTOR,
-            QueryOptions::default(),
-            move |reply| {
-                let _ = tx.send(reply.payload.to_vec());
-            },
-            move |_rid| done.store(true, Ordering::SeqCst),
-        )
+fn admin_text(session: &Session) -> String {
+    let replies = session
+        .get(ADMIN_SELECTOR)
+        .wait()
         .expect("session A sends its admin query");
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !answered.load(Ordering::SeqCst) && Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
     let mut text = String::new();
-    while let Ok(payload) = rx.try_recv() {
-        text.push_str(&String::from_utf8_lossy(&payload));
+    // The channel closes once the query's last reply is handed out.
+    while let Ok(Some(reply)) = replies.recv_deadline(deadline) {
+        if let Ok(sample) = reply.result() {
+            text.push_str(&String::from_utf8_lossy(&sample.payload().to_bytes()));
+        }
     }
     text.to_ascii_lowercase()
 }
@@ -292,11 +239,7 @@ fn listed_peer(byte: u8) -> String {
 /// while. Each member is `(zid byte, compression)`; the group compresses or not as zenohd is
 /// told. The first member must be listed, or this panics: a harness that listed nobody would
 /// leave every "is not listed" below to be satisfied by a wire nothing was heard on.
-async fn what_zenohd_lists(
-    group_compresses: bool,
-    first: (u8, bool),
-    second: (u8, bool),
-) -> String {
+fn what_zenohd_lists(group_compresses: bool, first: (u8, bool), second: (u8, bool)) -> String {
     let reservation = PortReservation::pick();
     let group_port = reservation.port();
     let mut cfgs = vec!["transport/multicast/join_interval:200"];
@@ -313,62 +256,36 @@ async fn what_zenohd_lists(
     );
 
     // Session A, a client dialled to the router, reads its admin space.
-    let stream = TcpStream::connect(("127.0.0.1", tcp_port))
-        .await
-        .expect("session A dials zenohd");
-    let mut opened = initiate_and_open_session(
-        DialedLink::Tcp(stream),
-        zenohd_interop_session_init_params(),
-        TokioTime::new(),
-        Some(ITER_CAP),
-        DEFAULT_OPEN_TICK_MS,
+    let session_a = zenoh::open(
+        Config::from_json5(&format!(
+            r#"{{ mode: "client",
+                  connect: {{ endpoints: ["tcp/127.0.0.1:{tcp_port}"] }},
+                  scouting: {{ multicast: {{ enabled: false }} }} }}"#
+        ))
+        .expect("a configuration zenoh reads"),
     )
-    .await
-    .expect("session A reaches Established against zenohd");
-    let session_a = TokioSession::new(
-        opened.actions.clone(),
-        Arc::new(wz_runtime_tokio::sync::PlainMutex::new(
-            ApplicationLayerObserver::new(),
-        )),
-        Arc::new(opened.clock),
-    );
-    let timeouts = SessionTimeouts::spec_defaults();
-    let drive_a = {
-        let session = session_a.clone();
-        drive_session_until_terminal(
-            &mut opened.inbound,
-            &opened.actions,
-            &mut opened.engine,
-            None,
-            &opened.clock,
-            &timeouts,
-            move |event| session.dispatch_iteration_event(event),
-        )
-    };
+    .wait()
+    .expect("session A opens against zenohd");
 
-    // The two members, each a TX-only drive loop beaconing on the group.
-    let clock = Arc::new(TokioTime::new());
-    let first_params = member_params(first.0, first.1);
-    let second_params = member_params(second.0, second.1);
-    let mut first_link = MulticastLink::new(|| bind_member(group_port));
-    let mut second_link = MulticastLink::new(|| bind_member(group_port));
-    let mut first_dispatcher = MulticastDispatcher::<8>::new(MulticastConfig::new(5_000));
-    let mut second_dispatcher = MulticastDispatcher::<8>::new(MulticastConfig::new(5_000));
-    let first_producer = MulticastTxProducer::new();
-    let second_producer = MulticastTxProducer::new();
-    let drive_first = drive_multicast_session(
-        &mut first_dispatcher,
-        MulticastDriveConfig {
-            params: &first_params,
-            tick_ms: 10,
-            max_iters: None,
-        },
-        &mut first_link,
-        clock.as_ref(),
-        |_| {},
-        &first_producer,
-    );
-    // The second member starts once zenohd lists the first: from then on the group is known to
+    let first_member = member(group_port, first.0, first.1);
+    // zenohd lists the first member once it has read a beacon of it.
+    let first_peer = listed_peer(first.0);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let text = admin_text(&session_a);
+        if text.contains(&first_peer) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "zenohd never listed the wz member {first_peer} (compression {}) of a group that {} \
+             compress; its admin space said: {text}",
+            first.1,
+            if group_compresses { "does" } else { "does not" }
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    // The second member joins once zenohd lists the first: from then on the group is known to
     // be heard, so what the second does not get is a reading of its beacon and not of a wire
     // nothing was listening on, and what it does to the group cannot reach the first's listing.
     // The order is load-bearing for a second reason: zenohd ends its whole multicast transport when
@@ -376,60 +293,14 @@ async fn what_zenohd_lists(
     // `decoding error` is the error, and `io/zenoh-transport/src/multicast/link.rs` @
     // `RX task failed` the end of the receive task and the delete of the transport), so a member
     // that disagrees about the wrap, started with the first, took the first's listing with it.
-    let first_listed = AtomicBool::new(false);
-    let drive_second = async {
-        while !first_listed.load(Ordering::SeqCst) {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        drive_multicast_session(
-            &mut second_dispatcher,
-            MulticastDriveConfig {
-                params: &second_params,
-                tick_ms: 10,
-                max_iters: None,
-            },
-            &mut second_link,
-            clock.as_ref(),
-            |_| {},
-            &second_producer,
-        )
-        .await
-    };
-
-    let first_peer = listed_peer(first.0);
-    let scenario = async {
-        // zenohd lists the first member once it has read a beacon of it.
-        let deadline = Instant::now() + Duration::from_secs(15);
-        loop {
-            let text = admin_text(&session_a).await;
-            if text.contains(&first_peer) {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "zenohd never listed the wz member {first_peer} (compression {}) of a group \
-                 that {} compress; its admin space said: {text}",
-                first.1,
-                if group_compresses { "does" } else { "does not" }
-            );
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
-        first_listed.store(true, Ordering::SeqCst);
-        // The second member beacons every 100 ms from now, and has a dozen beacons behind it
-        // by the time zenohd is asked: if zenohd were going to read it, it would have.
-        tokio::time::sleep(Duration::from_millis(1_500)).await;
-        admin_text(&session_a).await
-    };
-
-    let mut drive_a = Box::pin(drive_a);
-    let mut drive_first = Box::pin(drive_first);
-    let mut drive_second = Box::pin(drive_second);
-    let text = tokio::select! {
-        outcome = &mut drive_a => panic!("session A's drive loop ended: {outcome:?}"),
-        outcome = &mut drive_first => panic!("the first member's loop ended: {outcome:?}"),
-        outcome = &mut drive_second => panic!("the second member's loop ended: {outcome:?}"),
-        text = scenario => text,
-    };
+    let second_member = member(group_port, second.0, second.1);
+    // The second member beacons every 100 ms from now, and has a dozen beacons behind it by the
+    // time zenohd is asked: if zenohd were going to read it, it would have.
+    std::thread::sleep(Duration::from_millis(1_500));
+    let text = admin_text(&session_a);
+    for session in [second_member, first_member, session_a] {
+        let _ = session.close().wait();
+    }
     let _ = zenohd.child_mut().kill();
     let _ = zenohd.child_mut().wait();
     text
@@ -439,10 +310,10 @@ async fn what_zenohd_lists(
 /// that could not get a wz member listed at all would make the two witnesses below say
 /// nothing, so this is the one that fails first when a parameter of the member is wrong.
 // wz-proves: none -- the subject is zenohd's reading of wz's beacon; the admin query only reads it
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test]
 #[ignore = "binary-dep e2e (zenohd on a multicast endpoint); Layer Ewirez runs via --ignored"]
-async fn a_stock_zenohd_admits_plain_wz_members_of_a_plain_group() {
-    let text = what_zenohd_lists(false, (0xd1, false), (0xd2, false)).await;
+fn a_stock_zenohd_admits_plain_wz_members_of_a_plain_group() {
+    let text = what_zenohd_lists(false, (0xd1, false), (0xd2, false));
     assert!(
         text.contains(&listed_peer(0xd2)),
         "zenohd did not list the second plain member of a plain group: {text}"
@@ -455,12 +326,12 @@ async fn a_stock_zenohd_admits_plain_wz_members_of_a_plain_group() {
 /// admits anything it hears: a plain JOIN is read behind a header it does not have, and is
 /// dropped.
 // wz-proves: none -- the subject is zenohd's reading of wz's beacon; the admin query only reads it
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test]
 #[ignore = "binary-dep e2e (zenohd on a multicast endpoint); Layer Ewirez runs via --ignored"]
-async fn a_stock_zenohd_admits_a_compressing_wz_member_and_not_a_plain_one() {
+fn a_stock_zenohd_admits_a_compressing_wz_member_and_not_a_plain_one() {
     // `what_zenohd_lists` returns only once zenohd has listed the compressing member, which is
     // the half of this witness that says zenohd reads wz's compressed beacon.
-    let text = what_zenohd_lists(true, (0xd1, true), (0xd2, false)).await;
+    let text = what_zenohd_lists(true, (0xd1, true), (0xd2, false));
     assert!(
         !text.contains(&listed_peer(0xd2)),
         "zenohd listed a plain wz member of a compressing group: {text}"
@@ -470,10 +341,10 @@ async fn a_stock_zenohd_admits_a_compressing_wz_member_and_not_a_plain_one() {
 /// The converse: on a group that does not compress, zenohd lists a plain wz member and not a
 /// compressing one, whose JOIN it reads as a bare JOIN behind a header it did not expect.
 // wz-proves: none -- the subject is zenohd's reading of wz's beacon; the admin query only reads it
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test]
 #[ignore = "binary-dep e2e (zenohd on a multicast endpoint); Layer Ewirez runs via --ignored"]
-async fn a_stock_zenohd_of_a_plain_group_does_not_admit_a_compressing_wz_member() {
-    let text = what_zenohd_lists(false, (0xd1, false), (0xd2, true)).await;
+fn a_stock_zenohd_of_a_plain_group_does_not_admit_a_compressing_wz_member() {
+    let text = what_zenohd_lists(false, (0xd1, false), (0xd2, true));
     assert!(
         !text.contains(&listed_peer(0xd2)),
         "zenohd listed a compressing wz member of a plain group: {text}"

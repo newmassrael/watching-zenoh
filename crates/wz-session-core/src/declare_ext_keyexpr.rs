@@ -480,7 +480,7 @@ mod tests {
         let ext = build_ext_keyexpr("demo/sub").unwrap();
         let table = HashMap::new();
         assert_eq!(
-            resolve_ext_keyexpr(Some(&vec![ext]), &table),
+            resolve_ext_keyexpr(Some(&[ext]), &table),
             Some(String::from("demo/sub"))
         );
     }
@@ -499,7 +499,7 @@ mod tests {
         let mut table = HashMap::new();
         table.insert(7u64, String::from("demo/"));
         assert_eq!(
-            resolve_ext_keyexpr(Some(&vec![aliased]), &table),
+            resolve_ext_keyexpr(Some(&[aliased]), &table),
             Some(String::from("demo/x"))
         );
     }
@@ -515,7 +515,7 @@ mod tests {
             }),
         };
         let table = HashMap::new();
-        assert_eq!(resolve_ext_keyexpr(Some(&vec![aliased]), &table), None);
+        assert_eq!(resolve_ext_keyexpr(Some(&[aliased]), &table), None);
     }
 
     #[test]
@@ -533,7 +533,7 @@ mod tests {
         let mut table = HashMap::new();
         table.insert(129u64, String::from("demo/sub"));
         assert_eq!(
-            resolve_ext_keyexpr(Some(&vec![aliased]), &table),
+            resolve_ext_keyexpr(Some(&[aliased]), &table),
             Some(String::from("demo/sub"))
         );
     }
@@ -553,7 +553,7 @@ mod tests {
         let mut table = HashMap::new();
         table.insert(7u64, String::from("demo/"));
         assert_eq!(
-            resolve_ext_keyexpr(Some(&vec![wide]), &table),
+            resolve_ext_keyexpr(Some(&[wide]), &table),
             Some(String::from("demo/x"))
         );
     }
@@ -570,7 +570,7 @@ mod tests {
             }),
         };
         let table = HashMap::new();
-        assert_eq!(resolve_ext_keyexpr(Some(&vec![truncated]), &table), None);
+        assert_eq!(resolve_ext_keyexpr(Some(&[truncated]), &table), None);
     }
 
     /// An aliased `ext_keyexpr` (id 7, suffix `x`); the extension carries no

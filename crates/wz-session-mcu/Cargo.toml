@@ -43,8 +43,9 @@ path = "src/lib.rs"
 # built with it. Each profile is a set of its own, with every other feature.
 [package.metadata.wz-docs]
 feature-sets = [
-    # The heap profile: every feature but the slot selector, every target.
-    { name = "heap", except = ["session-slot"] },
+    # The heap profile: every feature but the slot selector, every target. It keeps `alloc`: without
+    # it and without the slot selector the runtime has no task pool, which `wz-runtime-coop` refuses.
+    { name = "heap", keeps = ["alloc"], except = ["session-slot"] },
     # The slot profile, with every other feature beside it: the build `--all-features` makes.
     { name = "slot", except = [] },
 ]
@@ -136,7 +137,7 @@ transport-multicast = [
     "wz-session-core/codec-close",
 ]
 # The group's send place keeps the datagram the socket had no room for and the send returns, the
-# next send offering it first (`wz-session-core`'s `group_send`): a behaviour. Off, the send
+# next send offering it first (`wz-session-core`'s `send_place`): a behaviour. Off, the send
 # waits on the socket until it takes the datagram, as zenoh-pico's group send blocks. The holder
 # of a shared stage keeps by the session's policy (`group_drive::ReadyDriver::over`) and a lent
 # transmit state always, so an image selects the hold by its build and a session by its policy.
@@ -145,6 +146,10 @@ multicast-send-hold = ["wz-session-core/storage-profile"]
 # until the frame fills, an express message takes it, or the window is flushed or stopped, the
 # session core's window over the group's conduits. The pump flushes it ahead of each beacon.
 transport-batching = ["wz-session-core/transport-batching"]
+# The messages a group's link lost in the join's life (`GroupTxCounts::messages_lost_this_life`):
+# beside the messages dropped before a frame took them, every message of a datagram the send place
+# gave up or the stack failed, counted as the session core's send place tells them.
+link-loss-count = ["wz-session-core/link-loss-count"]
 # The group session counts what it sends and receives into the counters of its transmit state
 # (`GroupTxCore::stats`, `MulticastPump::stats`): the bytes and transport
 # messages of each datagram either way, and each network message a member sent, the session core's
@@ -335,8 +340,10 @@ wz-codecs = { path = "../wz-codecs", default-features = false }
 # The conformance table of decision D7 (`contract` re-exports it), which this crate's own tests
 # run its transports through, and the action counters a failed handshake's assertion prints
 # (`action-trace`). The tests select every value of a policy, which `policy-selection` keeps in
-# its domain for the test build alone.
+# its domain for the test build alone. A test lends a payload walked (`advanced-cache`), as an
+# advanced publisher's cache of the session lends one.
 wz-session-core = { path = "../wz-session-core", default-features = false, features = [
+    "advanced-cache",
     "session-unicast-accept",
     "accept-cookie",
     "lifecycle-contract",

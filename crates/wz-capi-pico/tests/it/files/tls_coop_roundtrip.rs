@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-#![cfg(feature = "tls-mbedtls")]
+#![cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
 
 //! The `tls/` link on the cooperative engine, reached through the exported `z_*` symbols as a C
 //! program would reach it (step T4 of L6, `docs/capi-pico-on-coop-engine.md`): a session listens
@@ -8,11 +8,15 @@
 //! second dials it with the roots `Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY` names, and what
 //! each puts reaches the other. The keys are the inline base64 forms, which the stock examples use
 //! and which leave no file to clean up, and the path forms, whose files the library reads through
-//! its own host layer (a library without `std`, as zenoh-pico's Mbed TLS reads them).
+//! its own host layer (a library without `std`, as zenoh-pico's Mbed TLS reads them). The same
+//! holds of either secure channel the cooperative engine is built with: Mbed TLS (`tls-mbedtls`)
+//! and rustls (`transport-link-tls`), whose dial with no roots of its config's trusts only the
+//! public authorities, which vouch for none of these certificates.
 //!
 //! What is held: a dial that trusts the listener's certificate opens a session that carries a put
 //! each way, by either form of the keys; a dial that trusts another certificate does not open; a
-//! path that names an empty file or none refuses the open; a dial checks the listener's name
+//! path that names an empty file or none refuses the open, and so do roots that hold no
+//! certificate; a dial checks the listener's name
 //! unless the key turns the check off, as zenoh-pico's does; and a `tls/` locator's own keys make
 //! its dial and its listen, laid over the session's, as zenoh-pico lays them: its roots alone
 //! open a dial, its name-check key stands over the session's, and its mutual TLS keys present the
@@ -44,7 +48,7 @@ use wz_capi_pico::{
     Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY, Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY,
     Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY, Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY, Z_OK,
 };
-use wz_runtime_tokio_test_support::{
+use wz_host_test_support::{
     free_port, localhost_cert_key_pem, loopback_cert_key_pem_expiring_at, named_cert_key_pem,
 };
 
@@ -383,6 +387,38 @@ fn a_path_that_names_an_empty_file_or_none_refuses_the_open() {
         let root = scratch.file("root.pem", &cert);
         let (mut client, rc) = dial_by(port, Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY, &root);
         assert_eq!(rc, Z_OK, "the dial with a readable roots file opens");
+
+        close_session(&mut client);
+        close_session(&mut listener);
+    }
+}
+
+/// A dial whose roots hold no certificate does not open, as zenoh-pico's does not: it reads its
+/// roots with Mbed TLS, which makes nothing of them and fails the link
+/// (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @
+/// `int ret = mbedtls_x509_crt_parse_file(&ctx->_ca_cert, ca_cert_str);`). The session refuses such
+/// roots (`tls-empty-roots-refused`, on in zenoh-pico's own reading and in the release library's
+/// build), and an Mbed TLS dial, which trusts only the roots a config names, refuses them whatever
+/// the policy. The roots are the inline key's, which decodes to a bundle with no certificate in
+/// it; an empty file is refused before, as unreadable material (the test above). The CONTROL: the
+/// same dial trusting the listener's certificate opens, so the refusal is the roots'. Turned red
+/// by a dial that takes such roots for no roots named and verifies nothing.
+#[test]
+fn a_dial_whose_roots_hold_no_certificate_does_not_open() {
+    let _program = crate::programs::admit();
+    unsafe {
+        let (cert, key) = localhost_cert_key_pem();
+        let port = free_port();
+        let mut listener = listen(port, &cert, &key);
+
+        let (_session, rc) = dial(port, "\n");
+        assert_ne!(
+            rc, Z_OK,
+            "roots that hold no certificate are refused, not taken for none named"
+        );
+
+        let (mut client, rc) = dial(port, &cert);
+        assert_eq!(rc, Z_OK, "CONTROL: the dial that trusts the listener opens");
 
         close_session(&mut client);
         close_session(&mut listener);

@@ -6,8 +6,8 @@
 //! callback that row's record ([`ReplyRow`]), whose life is the row's latch (P11), as a
 //! subscriber's is. A reply let through to the get, what the get held back and its timeout are
 //! each handed to the callback by a call begun on the latch under the session's lock and made
-//! after it ([`GetCall`]); the call that ends last of a get retired while it ran leaves the row
-//! for the session's walk (`SessionTables::release_drained_get`).
+//! after it ([`GetCall`]); the call that ends last of a get retired while it ran lets its row go
+//! where it lies (`SessionTables::release_get_over`).
 //!
 //! A get ends in one of two ways, and its calls tell them apart. Ended by its answer or its
 //! deadline, it still hands what it held back and its timeout, by calls the deliveries begin before
@@ -16,8 +16,8 @@
 //! returns only once no call of it runs, as zenoh and zenoh-pico end a get's delivery when its
 //! asker undeclares it.
 
-use wz_capi_port::cancellation::CancellableFan;
-use wz_capi_port::{GetOutcome, ReplyCallback};
+use wz_capi_port::cancellation::TokenLink;
+use wz_capi_port::{GetOutcome, PortReply};
 use wz_session_core::reply_sink::ReplyRef;
 
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -27,8 +27,8 @@ use crate::form::Latch;
 
 /// What a get's callback is shown beside what it is handed, and the one end of the get its calls
 /// read: whether a reply keeps its timestamp (`entity-timestamp-opt-in`, read once as the get is
-/// asked), whether it was cancelled, and the fan of a get its caller asked under a token, which
-/// names the get's row as it is attached. The tables' row says whether the get stands or how its
+/// asked), whether it was cancelled, and the link of a get its caller asked under a token, which
+/// names the get's row as it is registered. The tables' row says whether the get stands or how its
 /// answer or its deadline ended it (`GetEnd`); a cancellation retires the row at once, so what a
 /// call made after it reads is kept here, where the call finds it.
 pub(crate) struct GetShown {
@@ -38,15 +38,19 @@ pub(crate) struct GetShown {
     /// it is made, with no lock held.
     cancelled: AtomicBool,
     /// The engine's hold of the place of the column that owns the get
-    /// ([`ReplyCallback::owner`]), let go of with the row, after the callback, whose drop is the
+    /// ([`PortReply::owned_context`]), let go of with the row, after the callback, whose drop is the
     /// get's end.
     #[cfg(feature = "advanced")]
     _hold: Option<wz_capi_port::column::ColumnHold>,
     /// The get's registration on the token its caller asked it under
-    /// (`wz_capi_port::SessionEngine::get`), registered once the row lies where it stays, before the
+    /// (`wz_capi_port::SessionApi::get`), registered once the row lies where it stays, before the
     /// get's first leg is asked; let go of after the callback, so a cancel waiting on it returns
     /// after the callback's drop. None for a get of no token.
-    fan: Option<CancellableFan>,
+    link: Option<TokenLink>,
+    /// What completes the timestamp stack of each reply as it is admitted, ahead of the
+    /// consolidation that may hold it, when the get's options state it.
+    #[cfg(feature = "pubsub-ts-stack")]
+    arrival: Option<wz_session_core::reply_sink::ReplyArrival>,
 }
 
 impl GetShown {
@@ -57,22 +61,39 @@ impl GetShown {
             cancelled: AtomicBool::new(false),
             #[cfg(feature = "advanced")]
             _hold: None,
-            fan: None,
+            link: None,
+            #[cfg(feature = "pubsub-ts-stack")]
+            arrival: None,
         }
     }
 
-    /// The get shown so, with a fan for its token when `cancellable`, which the get's issue
-    /// registers once the row lies where it stays (`CoopEngine::hold_leg`).
-    pub(crate) fn fanned(self, cancellable: bool) -> Self {
+    /// The get shown so, with a link for its token when `cancellable`, which the get's issue
+    /// registers once the row lies where it stays (`Session::hold_leg`).
+    pub(crate) fn linked(self, cancellable: bool) -> Self {
         Self {
-            fan: cancellable.then(CancellableFan::new),
+            link: cancellable.then(TokenLink::new),
             ..self
         }
     }
 
-    /// The get's fan, where its row lies.
-    pub(crate) fn fan(&self) -> Option<&CancellableFan> {
-        self.fan.as_ref()
+    /// The get's link, where its row lies.
+    pub(crate) fn link(&self) -> Option<&TokenLink> {
+        self.link.as_ref()
+    }
+
+    /// The get shown so, its replies' stacks completed by `arrival` as each is admitted.
+    #[cfg(feature = "pubsub-ts-stack")]
+    pub(crate) fn arriving(
+        self,
+        arrival: Option<wz_session_core::reply_sink::ReplyArrival>,
+    ) -> Self {
+        Self { arrival, ..self }
+    }
+
+    /// What completes the stack of each of the get's replies as it is admitted, if anything.
+    #[cfg(feature = "pubsub-ts-stack")]
+    pub(crate) fn arrival(&self) -> Option<&wz_session_core::reply_sink::ReplyArrival> {
+        self.arrival.as_ref()
     }
 
     /// The get shown so, holding the place of the column that owns it while its row stands.
@@ -86,12 +107,12 @@ impl GetShown {
 }
 
 impl super::RowShown for GetShown {
-    /// The fan leaves its token's list as the row is retired, where it lies: the tables move the
-    /// retired row out of its slot to let it go, and a token reaches a listed fan where it lies.
-    /// The token still counts the fan until the row is let go of, after its callback.
+    /// The link leaves its token's list as the row is retired, where it lies: the tables move the
+    /// retired row out of its slot to let it go, and a token reaches a listed link where it lies.
+    /// The token still counts the link until the row is let go of, after its callback.
     fn retired(&self) {
-        if let Some(fan) = &self.fan {
-            fan.leave_token();
+        if let Some(link) = &self.link {
+            link.leave_token();
         }
     }
 }
@@ -99,11 +120,12 @@ impl super::RowShown for GetShown {
 /// A get of the session's own as its row in the tables holds it: the program's callback and what
 /// it is shown. A get keeps no key of the ABI's (its gate is the tables' copy), so its row keeps
 /// no anchor.
-pub(crate) type ReplyRow = LatchedRow<ReplyCallback, GetShown, ()>;
+pub(crate) type ReplyRow<Abi> =
+    LatchedRow<<Abi as wz_session_core::callbacks::AbiCallbacks>::Reply, GetShown, ()>;
 
-impl ReplyRow {
+impl<R: PortReply> LatchedRow<R, GetShown, ()> {
     /// A get handing its replies to `callback`, shown `shown`.
-    pub(crate) fn for_get(callback: ReplyCallback, shown: GetShown) -> Self {
+    pub(crate) fn for_get(callback: R, shown: GetShown) -> Self {
         Self {
             _anchor: (),
             sink: callback,
@@ -120,7 +142,7 @@ impl ReplyRow {
 
     /// Refuse the get, with the session held, in the hold that decides the call answers an error:
     /// no call of its callback hands anything from here, and its callback is told it was refused
-    /// whatever end its retirement notes after (`ReplyCallback::refuse`).
+    /// whatever end its retirement notes after (`PortReply::refuse`).
     pub(crate) fn refuse(&self) {
         self.cancel();
         self.sink.refuse();
@@ -138,9 +160,9 @@ impl ReplyRow {
         self.end_as(end);
     }
 
-    /// Whether the get was asked for `owner` ([`ReplyCallback::of_owner`]): what a cancellation of
+    /// Whether the get was asked for `owner` ([`PortReply::owner`]): what a cancellation of
     /// that owner's gets retires.
-    pub(crate) fn owned_by(&self, owner: *const core::ffi::c_void) -> bool {
+    pub(crate) fn owned_by(&self, owner: wz_capi_port::GetsOwner) -> bool {
         self.sink.owner() == Some(owner)
     }
 }
@@ -149,13 +171,13 @@ impl ReplyRow {
 /// through, a reply the get held back, or its timeout. Neither copied nor dropped unended: each is
 /// ended once ([`Self::end`]), or the get's row would keep its slot for good.
 #[must_use = "a call is ended, or its get's row is never let go of"]
-pub(crate) struct GetCall {
-    call: RowCall<ReplyCallback, GetShown, ()>,
+pub(crate) struct GetCall<R> {
+    call: RowCall<R, GetShown, ()>,
 }
 
-impl GetCall {
+impl<R: PortReply> GetCall<R> {
     /// `call`, begun on a get's row.
-    pub(crate) fn new(call: RowCall<ReplyCallback, GetShown, ()>) -> Self {
+    pub(crate) fn new(call: RowCall<R, GetShown, ()>) -> Self {
         Self { call }
     }
 
@@ -173,9 +195,9 @@ impl GetCall {
             return;
         }
         if row.shown.expose {
-            row.sink.call(reply);
+            row.sink.hand(reply);
         } else {
-            row.sink.call(&reply.without_timestamp());
+            row.sink.hand(&reply.without_timestamp());
         }
     }
 
@@ -202,13 +224,13 @@ mod tests {
     use crate::engine::CallEnd;
 
     /// A get's row whose callback counts what it is handed in `handed`.
-    fn counting(handed: &Arc<AtomicUsize>) -> ReplyRow {
+    fn counting(handed: &Arc<AtomicUsize>) -> ReplyRow<wz_capi_port::PortCallbacks> {
         let seen = handed.clone();
         let callback =
             ReplyCallback::shared(move |_reply: &wz_session_core::reply_sink::ReplyRef<'_>| {
                 seen.fetch_add(1, Ordering::Relaxed);
             });
-        ReplyRow::for_get(callback, GetShown::new(true))
+        ReplyRow::<wz_capi_port::PortCallbacks>::for_get(callback, GetShown::new(true))
     }
 
     /// A get ended by its answer still hands the calls the deliveries began before they retired

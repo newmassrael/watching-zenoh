@@ -1,0 +1,48 @@
+# The scripts a port of tools/wz-verify judges in their place, which stay
+# for the modules that import them or the modes the port does not run.
+# Their code changes only with their port: a row's digest is the sha256 of
+# the script with the module-level assignments of its `data` (and the
+# comment lines directly above each) cut out. Those tables are the one
+# copy: the port reads them from the script's syntax, so a lane adds a row
+# there as it always did. Any other edit reds retired_script_gate until it
+# is carried into the port and the digest written here in the same commit.
+script	data	digest
+scripts/lib/armed_oracle_census.py	-	905198bf72db9ebf962209b8a11f632c92db65b6b3e4915d43122734f57687fb
+scripts/lib/artifact_root.py	-	400c630b42e926bedb5d928aa5147849866b48cead06a7100a5c4dafcd4803c6
+scripts/lib/atom_test_graph.py	-	b9d67c86582a460ca97cdd7285de44a286fe31ffb7f3fd1629c5576a22ae397e
+scripts/lib/atomic_ledger.py	-	c8efc95d488a14c9580113eef48074b020a0e7476befa7dd8cbd2774ccece397
+scripts/lib/capi_abi_pin.py	EXPECTED_VERSION,EXPECTED_SYMBOLS	d33564c16c2df91e07059ca490357343e35f5a47abfd9abd810ffdbc0ac9d317
+scripts/lib/capi_c_wz_door_header.py	-	3528e81e5a918e4a930f97be70d309ca04e032c1efd8719bf95d01fcc6cc7995
+scripts/lib/census_shard_plan.py	-	940b7bb8d653bb23359da66c2049aaad08f1258fc948efa81cb571920cccd705
+scripts/lib/completeness_gate.py	-	43988ef8a2acc2010526be206f48ef6cb409c8f8bfec75422b62fc19cfeed302
+scripts/lib/crossimpl_corpus.py	-	84baa6916ef609ff4af9d3e7a8bf81c11cb32eb69eccd0aa176bd0b4fbbbebe0
+scripts/lib/depth_axis_census.py	-	d720f9fc087c3790cc54f63bdf8726c6490771c72ef5b806e5746ba3d1e93a3d
+scripts/lib/doc_feature_sets.py	-	53bf7f3f3903f4e478e56f89f361f7b6d5d02928fb9bb065fd4806730168bfae
+scripts/lib/fuzz_seeds.py	-	6f0a26fbfdb42054557021b8d68a937a8c49f0bce8719e75cd5765e7c5d68f6a
+scripts/lib/gate_reason_claims.py	-	b6261fe0238dad1cdf135bda08b8dc1ae94322251ba1653523bfeb2689d9a103
+scripts/lib/lane_decline_read.py	-	1a28838b637e3f852c57ddbb43acf418c37573c5e9173f1d5d74d11330f90fe7
+scripts/lib/lane_reach_gate.py	-	7ab1729a95d2865f908c5503a76c3eef274e36b603329d337f93115536e694ef
+scripts/lib/logic_census_coverage_gate.py	-	4fcc770c47eece62659662ca1eed692f82439f1bc8dd8d43022075ed7d93cd0f
+scripts/lib/no_heap_ratchet_gate.py	-	f98d5f0d5ea08e7322035d83067eec06b63d7b37a14b8fab6cabbf8aeb954d6b
+scripts/lib/nondefault_feature_legs_gate.py	GOVERNED,EXEMPT	941dcedd18f8187565f9dfb49fc2f9ecd6b420f02141e49d76621794f40ecc25
+scripts/lib/oracle_pin_gate.py	-	d6da8bc48e5fd95fe0ecfeb8616d2bac4f40dcbd4c46393e8732b4728439fb8a
+scripts/lib/platform_surface_matrix.py	-	a8cf999f494d24e9a62fd319735ac83e09e2ed443985c1b539f051f8df4f14b3
+scripts/lib/publish_selector_paths.py	-	b81a48823f1baaae31a96337f9132b0b0a9a58d98bffc89cbbac14cc99f58e18
+scripts/lib/reduced_docs_gate.py	-	2b01748c0a680e4acbb02d6bc4914c6b134897f05bbe3b906eab281ed684b619
+scripts/lib/relicense_spdx.py	-	ac1ff7ae79551a01325fa3a4199cdc9cca267d43079447e7df0279d1feb75087
+scripts/lib/resource_budget_gate.py	-	2e25c871cd9c2c80b77aa54bb62c04f54f9c5e6d1a96e178f14cce4e313bbcfc
+scripts/lib/rust_comments.py	-	c96380ccf06fe6007ab426d68249d6eeddf0531f1f0881ee3143639f37b9cf2b
+scripts/lib/sce_feature_model.py	-	4d0c4a76fede45ad35a770997286c537f32799053ab411d4b70656b71bb387e9
+scripts/lib/soft_job_gate.py	-	55cf2a0b834f149773cb21955f7ed41aad6f70149a5fde81684b67ebe4771d2e
+scripts/lib/stack_bound_gate.py	-	e649e36ec8a84a9dc766cc2c3da922f09ccc1e2094ee46ec0cd5269292639fc4
+scripts/lib/stack_frame_gate.py	IMAGES	bd670646262c2bbe8e4a6bc1778b5a87378c0de3a44e40f832420e2c5e39bd05
+scripts/lib/text_owner_gate.py	-	ba858ead3d9e6a2edf019023b03b61d5673d1b8a074c0da0dd2abd71da6e0c14
+scripts/lib/upstream_citation_anchor_gate.py	-	886c3e6fbbc25ce07f5e664cad6b4f98354d1b9968bd42f109da3240b1829830
+scripts/lib/upstream_feature_census.py	-	175694612e425ee2630a34593fef5ae89c01b6d8fc1302cb9ae09fa8e0b6510f
+scripts/lib/upstream_link_axis_gate.py	-	a71fd217c5c86323f615f62b3cc6dabde75ae65358ac411f5061588267e0a6bf
+scripts/lib/verdict_reason_lint.py	-	53abcdc5eafd97eba42803eb44cd64cb571a099db0a4292671c85db1f05305ab
+scripts/lib/z8_expectation_gate.py	-	be55fe146118bfb16d094471be429711f8b82fdce22ef9a3e0657c3cd03f8c2f
+scripts/lib/zenoh_c_archive_arm.py	CAPABILITY_FEATURES,ENGINE_FEATURES	53c79c3d1096f6de7f8f5716f4105d98d9b43294162c4206176faee5c9fe7fdc
+scripts/lib/zenoh_c_oracle_arms.py	-	850d5d74a7701b145bbcb096c9cd4d4802d348a4274a082ca7ea2e62f1b82786
+scripts/lib/zenoh_stats_golden.py	-	d9f516215c0cfc230a1020a4b9c5b3a056661d94683884944348a2468cb30e7e
+scripts/lib/zephyr_board_table_gate.py	-	0d78079be7220225e3b9c5ac1ebf96930838b4a58c9a9c0457409eced37a5f0b

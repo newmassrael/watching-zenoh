@@ -4,13 +4,30 @@
 //! `build-evidence`: a build the tree's scripts run must not have its output thrown away, piped
 //! into `grep -q`, or shown only as a `tail`.
 //!
-//! The port of `scripts/lib/build_evidence_lint.py`, whose docstring states the three arms, which
-//! files and spellings are a build and what it deliberately does not check. With no argument (as
-//! `run-ci.sh` and the push hook run it) it runs its selftest and then holds the tree; with
-//! `--selftest` anywhere in its arguments it runs the selftest alone. Every other argument is
-//! ignored, as the script reads `sys.argv`.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! build_evidence_lint`. It is the port of the script of the same name, whose output it gave byte
+//! for byte; that script is deleted, and the rule is this file's. With no argument (as `run-ci.sh`
+//! and the push hook run it) it runs its selftest and then holds the tree; with `--selftest`
+//! anywhere in its arguments it runs the selftest alone. Every other argument is ignored, as the
+//! script read `sys.argv`.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A build the tree's shell scripts and hooks run must not throw its evidence away. Three arms: a
+//! build line must not send both streams to `/dev/null`; a build must not be piped into `grep -q`,
+//! which keeps nothing and races its upstream's SIGPIPE under `pipefail`; and a failure path must
+//! not show only a `tail` of what a build wrote (a file a build line redirected into, or a variable
+//! its output was captured into), since the cause can sit above the window: it sources
+//! `scripts/lib/build-evidence.sh` and calls `wz_build_evidence`. The files are every tracked shell
+//! script and every hook. A build is `cargo` build, test, run, check, clippy, doc or nextest (and
+//! `cargo` with an array subcommand), `west`, `cmake --build`, `make`, `ninja`, a remote `bx ...
+//! --`, or a script that itself runs one, derived to a fixed point; a version or help probe and
+//! `command -v` are not builds. Lines are logical, joined at a trailing backslash, `|`, `&&` or
+//! `||`, and a message or plain assignment is not read for a build. Every other discarded stream
+//! (probes, selftests run on bad input) is out of the rule on purpose, which keeps it without an
+//! exemption table.
+//!
+//! # Differences from the script
 //!
 //! 1. The population is the corpus's `*.sh` files and the files under `.githooks/`, not `git
 //!    ls-files`: a file git does not ignore and nobody has added yet is read too. A tree with no
@@ -28,16 +45,39 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::LazyLock;
 
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::scratch::TempDir;
-use wz_corpus::Corpus;
+use wz_corpus::{Corpus, Read, Tracer};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::text::{py_str, py_str_list};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[
+        "the bash that sources the build-evidence helper",
+        "the location of the tree",
+    ],
+};
+
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &["scripts/lib/build-evidence.sh"],
+    env: &[],
+    outside: &[
+        "the bash that sources the build-evidence helper",
+        "the location of the tree",
+    ],
+};
 
 pub const HELPER: &str = "scripts/lib/build-evidence.sh";
 
@@ -474,9 +514,19 @@ fn selftest_wrappers() -> Result<(), String> {
 }
 
 /// What `bash -c 'source "$1" && wz_build_evidence - <n>' _ <helper>` prints, fed `input`.
-fn run_helper(helper: &Path, input: &str, lines: &str) -> Result<(i32, String, String), String> {
+/// What runs the helper, read outside the tree.
+const SHELL: &str = "the bash that sources the build-evidence helper";
+
+fn run_helper(
+    tracer: &Tracer,
+    helper: &Path,
+    input: &str,
+    lines: &str,
+) -> Result<(i32, String, String), String> {
     let script = format!("source \"$1\" && wz_build_evidence - {lines}");
-    let mut child = Command::new("bash")
+    let mut child = tracer
+        .outside(SHELL)
+        .command("bash")
         .arg("-c")
         .arg(&script)
         .arg("_")
@@ -502,7 +552,7 @@ fn run_helper(helper: &Path, input: &str, lines: &str) -> Result<(i32, String, S
 
 /// The remedy the third arm names shows a cause a tail would not: a synthetic log puts its error
 /// above a three-line window, the window alone misses it, the tree's helper prints it.
-fn selftest_helper(corpus: Option<&Corpus>, root: &Path) -> Result<(), String> {
+fn selftest_helper(tracer: &Tracer, corpus: Option<&Corpus>, root: &Path) -> Result<(), String> {
     let mut lines = vec![
         "   Compiling x v0.1.0".to_string(),
         "error[E0425]: cannot find value `y` in this scope".to_string(),
@@ -523,9 +573,13 @@ fn selftest_helper(corpus: Option<&Corpus>, root: &Path) -> Result<(), String> {
             std::fs::write(&path, text).map_err(|e| format!("OSError: {e}"))?;
             path
         }
-        _ => root.join(HELPER),
+        _ => {
+            // Sourced from the disk, the tree's file is what the run reads.
+            tracer.record(Read::Path(HELPER.to_string()));
+            root.join(HELPER)
+        }
     };
-    let (code, stdout, stderr) = run_helper(&helper, &log, "3")?;
+    let (code, stdout, stderr) = run_helper(tracer, &helper, &log, "3")?;
     holds(code == 0, || {
         format!("selftest: the helper exited {code}: {stderr}")
     })?;
@@ -535,7 +589,7 @@ fn selftest_helper(corpus: Option<&Corpus>, root: &Path) -> Result<(), String> {
     holds(stdout.contains("could not compile"), || {
         "selftest: the helper dropped the tail".to_string()
     })?;
-    let (_, quiet, _) = run_helper(&helper, "a\nb\n", "2")?;
+    let (_, quiet, _) = run_helper(tracer, &helper, "a\nb\n", "2")?;
     holds(
         quiet.contains("no line of the build carries an error marker"),
         || {
@@ -601,7 +655,7 @@ fn selftest_piped() -> Result<(), String> {
         "    WZ_X=\"$y\" cargo test -p x --quiet 2>&1 | tee /dev/stderr | grep -Eq 'passed'",
     ];
     let clean = [
-        "    _runci_guarded_test C1x 5 cargo test -p x --quiet \\\n        || return 1",
+        "    _runci_guarded_test C1x cargo test -p x --quiet \\\n        || return 1",
         "    out=\"$(cd crates && cargo test -p x --quiet 2>&1)\" || return 1",
         "    grep -qE '^test result: ok\\. 5 passed' <<<\"$out\" || return 1",
         "    # cargo test -p x 2>&1 | grep -qE 'passed' is the shape this forbids",
@@ -622,11 +676,11 @@ fn selftest_piped() -> Result<(), String> {
 }
 
 /// The detector checked on a fixture before it is trusted on the files, in the script's order.
-fn selftest_checks(corpus: Option<&Corpus>, root: &Path) -> Result<(), String> {
+fn selftest_checks(tracer: &Tracer, corpus: Option<&Corpus>, root: &Path) -> Result<(), String> {
     selftest_spellings()?;
     selftest_wrappers()?;
     selftest_tails()?;
-    selftest_helper(corpus, root)?;
+    selftest_helper(tracer, corpus, root)?;
     selftest_piped()
 }
 
@@ -690,7 +744,7 @@ fn judge(texts: &BTreeMap<String, Vec<String>>) -> Report {
                  without a `tee` a red carries no evidence, and with one the `tee` takes the \
                  SIGPIPE on its next write, which `set -o pipefail` turns into a red for a run \
                  whose tests all passed (item 858). Run it through `_runci_guarded_test <label> \
-                 <N> cargo test ...`, which streams the output and asserts the captured \
+                 cargo test ...`, which streams the output and judges the captured \
                  copy.\n      {}",
                 at + 1,
                 head(&segment)
@@ -725,7 +779,7 @@ fn judge(texts: &BTreeMap<String, Vec<String>>) -> Report {
 
 /// The script's `main` without `--selftest`: the selftest, then the tree.
 fn check_with(corpus: &Corpus, root: &Path) -> Report {
-    if let Err(raised) = selftest_checks(Some(corpus), root) {
+    if let Err(raised) = selftest_checks(corpus.tracer(), Some(corpus), root) {
         return Report::refused(raised);
     }
     judge(&population(corpus))
@@ -738,8 +792,20 @@ pub struct BuildEvidenceLint;
 pub const GATE: &dyn Gate = &BuildEvidenceLint;
 
 impl Gate for BuildEvidenceLint {
-    fn python(&self) -> &'static str {
-        "scripts/lib/build_evidence_lint.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify build_evidence_lint")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -749,7 +815,7 @@ impl Gate for BuildEvidenceLint {
     fn check(&self, cx: &Context) -> Report {
         match cx.corpus() {
             Ok(corpus) => check_with(corpus, cx.root()),
-            Err(e) => match selftest_checks(None, cx.root()) {
+            Err(e) => match selftest_checks(cx.tracer(), None, cx.root()) {
                 Err(raised) => Report::refused(raised),
                 Ok(()) => Report::refused(format!(
                     "build-evidence: FAIL -- the population of shell scripts is unknown: {e}"
@@ -759,7 +825,7 @@ impl Gate for BuildEvidenceLint {
     }
 
     fn selftest(&self, cx: &Context) -> Report {
-        match selftest_checks(cx.corpus().ok(), cx.root()) {
+        match selftest_checks(cx.tracer(), cx.corpus().ok(), cx.root()) {
             Err(raised) => Report::refused(raised),
             Ok(()) => {
                 let mut report = Report::default();
@@ -781,6 +847,12 @@ impl Gate for BuildEvidenceLint {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "build_evidence_lint");
+    }
 
     /// A helper that keeps the contract: the first error lines numbered, then the tail.
     const GOOD_HELPER: &str = r#"wz_build_evidence() {
@@ -834,9 +906,12 @@ mod tests {
     #[test]
     fn the_helper_arm_reads_the_trees_helper() {
         let good = tree(&[(HELPER, GOOD_HELPER)]);
-        assert_eq!(selftest_helper(Some(&good), nowhere()), Ok(()));
+        assert_eq!(
+            selftest_helper(good.tracer(), Some(&good), nowhere()),
+            Ok(())
+        );
         let tail = tree(&[(HELPER, TAIL_HELPER)]);
-        let raised = selftest_helper(Some(&tail), nowhere()).unwrap_err();
+        let raised = selftest_helper(tail.tracer(), Some(&tail), nowhere()).unwrap_err();
         assert!(
             raised.starts_with(
                 "AssertionError: selftest: wz_build_evidence did not print the first error line:\n"
@@ -844,7 +919,7 @@ mod tests {
             "{raised}"
         );
         let none = tree(&[]);
-        let raised = selftest_helper(Some(&none), nowhere()).unwrap_err();
+        let raised = selftest_helper(none.tracer(), Some(&none), nowhere()).unwrap_err();
         assert!(
             raised.starts_with("AssertionError: selftest: the helper exited 1: "),
             "{raised}"

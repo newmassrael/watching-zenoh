@@ -4,11 +4,20 @@
 //! `qemu-guest-clock`: QEMU starts only through `scripts/qemu-arm.sh`, which decides the guest's
 //! clock.
 //!
-//! The port of `scripts/lib/qemu_guest_clock_gate.py`, whose docstring states the population,
-//! what a start is and the findings. Its output is that script's, byte for byte, on a tree where
-//! the two readers agree.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! qemu_guest_clock_gate`. It is the port of the script of the same name, whose output it gave byte
+//! for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! QEMU starts only through `scripts/qemu-arm.sh`, which decides the guest's clock (`-icount`), so
+//! a deadline in an image does not depend on the host's load. The population is every tracked file
+//! a lane, a hook, a runner or a test executes (`.sh`, `.py`, `.rs`, `.toml`, `.yml`, `.yaml` and
+//! the hooks), each read with its comments removed and its strings kept. A start of
+//! `qemu-system-<arch>` followed by an option, or a Rust `Command::new` of it, anywhere but in the
+//! one script is a finding.
+//!
+//! # Differences from the script
 //!
 //! 1. The population is the corpus's entries: the tracked files and the untracked ones git does
 //!    not ignore, where the Python reads `git ls-files -s` (tracked only). An untracked
@@ -27,7 +36,24 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, pytok, strip, Literals};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
+
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
 
 const WRAPPER: &str = "scripts/qemu-arm.sh";
 const SUFFIXES: [&str; 6] = [".sh", ".py", ".rs", ".toml", ".yml", ".yaml"];
@@ -39,12 +65,12 @@ const EXEMPT: [(&str, &str); 3] = [
         "a fixture of run-ci.sh text its selftest parses; nothing runs it",
     ),
     (
-        "scripts/lib/qemu_guest_clock_gate.py",
-        "this gate's own fixtures",
+        "tools/wz-verify/wz-verify/src/gates/zephyr_board_table_gate.rs",
+        "the board table gate's Rust port: the same run-ci.sh fixture; nothing runs it",
     ),
     (
         "tools/wz-verify/wz-verify/src/gates/qemu_guest_clock_gate.rs",
-        "the Rust port of this gate: its own fixtures",
+        "this gate's own fixtures",
     ),
 ];
 
@@ -330,8 +356,20 @@ pub struct QemuGuestClock;
 pub const GATE: &dyn Gate = &QemuGuestClock;
 
 impl Gate for QemuGuestClock {
-    fn python(&self) -> &'static str {
-        "scripts/lib/qemu_guest_clock_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify qemu_guest_clock_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -423,7 +461,7 @@ impl Gate for QemuGuestClock {
                     code: 2,
                     ..Report::default()
                 };
-                report.err("usage: qemu_guest_clock_gate.py --check | --selftest (a mode is required; there is no default)");
+                report.err("usage: wz-verify qemu_guest_clock_gate --check | --selftest (a mode is required; there is no default)");
                 report
             }
         }
@@ -443,7 +481,7 @@ type Row = (
 /// The selftest's rows, in its order: each a name, the tree, the executable paths and the
 /// needle a finding must carry (none: no finding).
 fn rows() -> Vec<Row> {
-    let base: [(&str, &str); 3] = [
+    let base: [(&str, &str); 2] = [
         (
             WRAPPER,
             "exec qemu-system-arm \"$@\" -icount shift=5 -rtc clock=vm\n",
@@ -451,10 +489,6 @@ fn rows() -> Vec<Row> {
         (
             "scripts/lib/zephyr_board_table_gate.py",
             "X = \"\"\"\nqemu-system-arm -cpu m3\n\"\"\"\n",
-        ),
-        (
-            "scripts/lib/qemu_guest_clock_gate.py",
-            "qemu-system-arm -cpu\n",
         ),
     ];
     let exe: BTreeSet<String> = [WRAPPER.to_string()].into();
@@ -553,7 +587,10 @@ fn rows() -> Vec<Row> {
         ),
         (
             "a stale exemption",
-            vec![("scripts/lib/qemu_guest_clock_gate.py", "nothing\n")],
+            vec![(
+                "tools/wz-verify/wz-verify/src/gates/qemu_guest_clock_gate.rs",
+                "nothing\n",
+            )],
             true,
             Some("stale"),
         ),
@@ -591,6 +628,12 @@ fn empty_population_holds() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "qemu_guest_clock_gate");
+    }
 
     #[test]
     fn qemu_guest_clock_gate_every_selftest_row_holds() {
@@ -648,7 +691,7 @@ mod tests {
             assert_eq!(report.code, 2);
             assert_eq!(
                 report.stderr,
-                "usage: qemu_guest_clock_gate.py --check | --selftest (a mode is required; there is no default)\n"
+                "usage: wz-verify qemu_guest_clock_gate --check | --selftest (a mode is required; there is no default)\n"
             );
         }
     }

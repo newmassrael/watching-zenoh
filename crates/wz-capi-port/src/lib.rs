@@ -21,8 +21,8 @@
 //! a declaration is a [`Refusal`], which no id stands for. The multicast groups
 //! an ABI asks a session to join, and what it tells them, are [`group`]'s, read by either engine.
 //!
-//! The operations an engine implements are [`SessionEngine`]: what a zenoh-pico client asks of a
-//! session, which an ABI reaches through `Arc<dyn SessionEngine>` and nothing else; and
+//! The operations an engine implements are [`SessionApi`]: what a zenoh-pico client asks of a
+//! session, which an ABI reaches through `Arc<dyn SessionApi>` and nothing else; and
 //! [`SessionDrive`], the session as a C handle holds it (its close, and how it is driven).
 //!
 //! A queryable's callback is handed the row of the query it answers ([`QueryRow`]), so a query a
@@ -77,6 +77,7 @@ use alloc::sync::Arc;
 use core::mem::ManuallyDrop;
 use core::ops::Deref;
 
+use wz_session_core::decl_watch::DeclWatchId;
 use wz_session_core::declare::liveliness_sample::LivelinessSample;
 use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::sink::SampleRef;
@@ -90,94 +91,63 @@ mod deliveries;
 mod drive;
 mod engine;
 pub mod entity_place;
-#[cfg(feature = "ext-listeners")]
-pub mod ext_listeners;
 // The faces of an engine that tells snapshots, as its watchers were last told them. Such an engine
 // tells them from tasks of a host's runtime, so the record is a host's: it is made as a value
 // under the host's lock, which may move, where an image's kernel lock is made where it stays
 // (`wz_platform::os::mutex_in`) and an image's engine numbers its changes in its own plane.
 #[cfg(any(feature = "std", feature = "os-sys"))]
 pub mod face_record;
-// A watcher of rows in a place of its maker's, and a watcher of the faces' snapshots told through
-// their rows.
-pub mod face_rows;
 pub mod group;
-pub mod held_key;
 // The calls of a host engine's queryable callbacks, found through a thread-local head.
 #[cfg(feature = "std")]
 pub mod answering;
-mod held_slab;
-mod held_tick;
-pub mod listeners;
 // What an engine says of each link beside its row: which end opened it, whether the two ends
 // have told each other their declarations.
 mod link_facts;
 pub mod lodge;
-// The instruments of the observation plane keep process-wide state under the host's lock and read
-// its clocks (`wz-host-sync`): a host's, with `std` or its own calls (`os-sys`). An image's kernel
-// answers neither, so a build of one without a host is refused here by name.
-#[cfg(all(
-    any(
-        feature = "clock-source",
-        feature = "event-ring",
-        feature = "supervision",
-        feature = "resource-snapshot"
-    ),
-    not(any(feature = "std", feature = "os-sys"))
-))]
-compile_error!(
-    "wz-capi-port: the observation plane needs a host's lock and clock: `std`, or `os-sys` for a \
-     host library without it"
-);
-
-// What the doors of the observation plane do, for every C ABI: one behaviour, named by each ABI
-// for itself. Only the features of the instruments compile it.
-#[cfg(any(
-    feature = "clock-source",
-    feature = "event-ring",
-    feature = "supervision",
-    feature = "resource-snapshot"
-))]
-pub mod observation;
 mod peers;
 mod query;
 mod refusal;
 pub mod scout_ask;
-pub use decl_watch::{
-    DeclPhase, DeclPlane, DeclWatchEvent, DeclWatchId, DeclWatchKey, DeclWatchSink,
-};
+// An in-memory network of groups over the program's transport, for the tests of both engines.
+#[cfg(feature = "test-groups")]
+pub mod test_groups;
+pub use decl_watch::{DeclWatchMarshal, DeclWatchSink};
 pub use declare_request::{
-    non_wild_prefix, DeclareRefusal, DeclareRequest, DeclaredFiltered, EntityOrder, FilterOrder,
-    FilteredRequest, HeldDeclaration, InterestRule, OwnPrefix,
+    non_wild_prefix, writer_kind, DeclareRefusal, DeclareRequest, DeclaredFiltered, EntityOrder,
+    FilterOrder, FilteredRequest, HeldDeclaration, InterestRule, OrderCallback, OrderCallbacks,
+    OrderKind, OwnDeclaration, OwnKeyStep, OwnPrefix,
 };
-pub use deliveries::{DeferredLetGo, EngineDeliveries};
+pub use deliveries::DeferredLetGo;
 pub use drive::{
-    CalledFromReadTask, ReadTaskStartRefused, SessionClosed, SessionDrive, StepRefused,
-    TransmitHoldRefused,
+    CalledFromReadTask, DriveHandle, DrivenOwner, DrivenRun, DrivenSession, DrivenTurn,
+    ReadTaskStartRefused, SessionClosed, SessionDrive, StepRefused, TransmitHoldRefused,
 };
 pub use engine::{
     EngineHolder, FilterLinks, FilterWords, GetAsk, GetOf, IdentifiedLoan, KeyHolds, LoanOwner,
-    RedeclareRefusal, Retraction, SessionEngine, Tickers, TokenState,
+    RedeclareRefusal, Retraction, SessionApi, Tickers, TokenState,
 };
-pub use entity_place::{CacheBytes, EntityKind, EntityPlace, PlaceLender, ENTITY_KINDS};
-pub use held_key::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
-pub use held_slab::{HeldSlab, CALL_ROWS};
-pub use held_tick::HeldTick;
-pub use link_facts::{LinkFacts, LinkRole};
+pub use entity_place::{keeps_place, CacheChunks, EntityPlace, PlaceLender};
+pub use link_facts::{LinkFacts, LinkRole, SessionLinkCounts};
 pub use peers::{
     each_group_member, each_known_node, each_peer, KnownNode, PeerIdentity, PeerLists,
 };
 pub use query::{
-    CQueryCallback, CQueryMarshal, CReplyCallback, CReplyMarshal, GetOutcome, QblId, QueryRow,
-    QueryableSink, RawQueryCallback, RawQueryFn, ReplyCallback, SessionWord, SharedQueryFn,
+    CQueryCallback, CQueryMarshal, CReplyCallback, CReplyMarshal, GetOutcome, GetsOwner, MadeReply,
+    PortReply, QblId, QueryRow, QueryableSink, RawQueryCallback, RawQueryFn, ReplyCallback,
+    SessionWord, SharedQueryFn, ToldState, CALL_ROWS,
 };
 pub use refusal::Refusal;
 pub use scout_ask::ScoutAsk;
+// Whether a thread delivers for an engine is the session core's question; the port's engines and
+// its doors name it here as they did before it moved.
+pub use wz_session_core::callbacks::EngineDeliveries;
+pub use wz_session_core::held_key::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
 
 /// The entity id a subscription is declared under on the wire, of upstream's width (`EntityId`,
 /// `u32`): an engine that has handed out every one refuses the declaration
-/// ([`SessionEngine::next_entity_id`]). What an ABI's object of the subscription keeps is its row
-/// ([`EntityRow`]), the id being read off it ([`SessionEngine::entity_id_of`]).
+/// ([`crate::SessionApi::next_entity_id`]). What an ABI's object of the subscription keeps is its row
+/// ([`EntityRow`]), the id being read off it ([`crate::SessionApi::entity_id_of`]).
 pub type SubId = wz_session_core::wire_id::EntityId;
 
 /// A C-level matching-listener id, keying what an engine holds for one C declaration. Every value
@@ -333,12 +303,12 @@ impl<M> Drop for PlainCallback<M> {
 
 /// The one letting go of a plain closure's parts, whatever it is called with: its C drop with its
 /// context, then what was held with it. Apart from [`PlainCallback`]'s marshal type, so every sink
-/// lets go through one body.
+/// lets go through one body, an ABI's own callback set's among them.
 ///
 /// # Safety
 /// As the constructor's that took the parts: called once, after the closure's last call.
 #[inline(never)]
-unsafe fn let_go_c(context: *mut core::ffi::c_void, drop: Option<CDrop>, then: Option<LetGo>) {
+pub unsafe fn let_go_c(context: *mut core::ffi::c_void, drop: Option<CDrop>, then: Option<LetGo>) {
     if let Some(drop) = drop {
         // SAFETY: the caller's: the drop's one call, after the last call of the closure.
         unsafe { drop(context) };
@@ -496,6 +466,159 @@ impl SubscriberSink {
     }
 }
 
+impl wz_session_core::callbacks::SampleCallback for SubscriberSink {
+    #[inline]
+    fn hand(&self, sample: &SampleRef<'_>, shows_timestamp: bool) {
+        self.call_ref(sample, shows_timestamp);
+    }
+}
+
+/// What an engine asks of a subscriber callback past handing it a sample: the route of a side
+/// subscription, which the engine walks through its subscriber's column instead of calling it.
+pub trait PortSample: wz_session_core::callbacks::SampleCallback {
+    /// The route of a side subscription, none for a callback: a set with no column form of its
+    /// own answers none for each of its callbacks.
+    #[cfg(feature = "column-sides")]
+    fn column_route(&self) -> Option<ColumnRoute> {
+        None
+    }
+}
+
+impl PortSample for SubscriberSink {
+    #[cfg(feature = "column-sides")]
+    fn column_route(&self) -> Option<ColumnRoute> {
+        SubscriberSink::column_route(self)
+    }
+}
+
+/// The subscriber callbacks a plane over an engine makes itself, rather than take from a program:
+/// a Rust function over a context, and a side subscription walked through a subscriber's column.
+/// What the advanced subscriber's host asks of its engine's set, and no engine.
+pub trait MadeSample: PortSample + Sized {
+    /// A closure given as a Rust function, as [`SubscriberSink::raw`] makes it.
+    ///
+    /// # Safety
+    /// [`SubscriberSink::raw`]'s.
+    unsafe fn raw(
+        call: unsafe fn(context: *mut core::ffi::c_void, sample: &SampleRef<'_>),
+        context: *mut core::ffi::c_void,
+        drop: Option<unsafe fn(context: *mut core::ffi::c_void)>,
+    ) -> Self;
+
+    /// A side subscription walked through the column of `row` as `side`.
+    #[cfg(feature = "column-sides")]
+    fn column(row: EntityRow, side: column::Side) -> Self;
+}
+
+impl MadeSample for SubscriberSink {
+    unsafe fn raw(
+        call: unsafe fn(context: *mut core::ffi::c_void, sample: &SampleRef<'_>),
+        context: *mut core::ffi::c_void,
+        drop: Option<unsafe fn(context: *mut core::ffi::c_void)>,
+    ) -> Self {
+        // SAFETY: the caller's, which is this constructor's.
+        unsafe { SubscriberSink::raw(call, context, drop) }
+    }
+
+    #[cfg(feature = "column-sides")]
+    fn column(row: EntityRow, side: column::Side) -> Self {
+        SubscriberSink::column(row, side)
+    }
+}
+
+/// What an engine asks of a liveliness subscriber's callback past handing it a change: the row of
+/// a side subscription, whose changes the engine walks through that subscriber's column instead of
+/// calling it.
+pub trait PortLiveliness: wz_session_core::callbacks::LivelinessCallback {
+    /// The subscriber row whose column walks this side subscription's changes, none for a
+    /// callback: a set with no column form of its own answers none for each of its callbacks.
+    #[cfg(feature = "column-sides")]
+    fn column_route(&self) -> Option<EntityRow> {
+        None
+    }
+
+    /// Hand `sample` to the callback as the change of a token that reached the engine through leg
+    /// `leg`, a name the engine gives each face it tells the subscription through: a callback
+    /// that tells its legs apart pairs a token's `Delete` with its `Put` within the leg, so two
+    /// faces' tokens under one id stay two. Any other callback is handed it as [`Self::hand`]
+    /// hands it.
+    ///
+    /// [`Self::hand`]: wz_session_core::callbacks::LivelinessCallback::hand
+    fn hand_through(&self, leg: u64, sample: LivelinessSample<'_>) {
+        let _ = leg;
+        self.hand(sample);
+    }
+}
+
+impl PortLiveliness for LivelinessSink {
+    #[cfg(feature = "column-sides")]
+    fn column_route(&self) -> Option<EntityRow> {
+        LivelinessSink::column_route(self)
+    }
+
+    fn hand_through(&self, leg: u64, sample: LivelinessSample<'_>) {
+        self.call_through(leg, sample);
+    }
+}
+
+// A set whose build keeps no liveliness subscriber names no callback of the kind.
+impl PortLiveliness for core::convert::Infallible {}
+
+/// The liveliness callback a plane over an engine makes itself, rather than take from a program: a
+/// side subscription walked through a subscriber's column. What the advanced subscriber's host asks
+/// of its engine's set, as [`MadeSample`].
+pub trait MadeLiveliness: PortLiveliness + Sized {
+    /// A side subscription walked through the column of `row`.
+    #[cfg(feature = "column-sides")]
+    fn column(row: EntityRow) -> Self;
+}
+
+impl MadeLiveliness for LivelinessSink {
+    #[cfg(feature = "column-sides")]
+    fn column(row: EntityRow) -> Self {
+        LivelinessSink::column(row)
+    }
+}
+
+/// A callback set an engine of this port takes: each callback what the engine asks of it.
+pub trait EngineCallbacks:
+    wz_session_core::callbacks::AbiCallbacks<
+        Sample: PortSample,
+        Liveliness: PortLiveliness,
+        Reply: PortReply,
+    > + Send
+    + Sync
+{
+}
+
+impl<
+        A: wz_session_core::callbacks::AbiCallbacks<
+                Sample: PortSample,
+                Liveliness: PortLiveliness,
+                Reply: PortReply,
+            > + Send
+            + Sync,
+    > EngineCallbacks for A
+{
+}
+
+/// The port's callback set: the sinks every ABI over the port shares, the form of the tokio engine
+/// and of the Rust ABIs. An ABI whose engine takes a set of its own names that set instead.
+pub enum PortCallbacks {}
+
+impl wz_session_core::callbacks::AbiCallbacks for PortCallbacks {
+    type Sample = SubscriberSink;
+    type Liveliness = LivelinessSink;
+    type Matching = MatchingSink;
+    type Queryable = QueryableSink;
+    type Reply = ReplyCallback;
+    type DeclWatch = DeclWatchSink;
+}
+
+/// An engine held as an object, over the port's callback set: what every ABI that holds its engine
+/// behind a pointer names.
+pub type PortEngine = dyn SessionApi<Callbacks = PortCallbacks>;
+
 /// The entity id a liveliness token is declared under on the wire, of the width [`SubId`] has for
 /// the same reason; what an ABI's object of the token keeps is its row ([`EntityRow`]).
 pub type TokenId = wz_session_core::wire_id::EntityId;
@@ -526,6 +649,13 @@ pub enum Tick {
 /// A Rust program's periodic job, as an engine that runs it in a task of its own shares it
 /// ([`Tick::into_shared`]).
 pub type SharedTickFn = dyn Fn() -> bool + Send + Sync;
+
+// A job's run as the session core's holder of a periodic job asks for it.
+impl wz_session_core::callbacks::PeriodicJob for Tick {
+    fn call(&self) -> bool {
+        Tick::call(self)
+    }
+}
 
 /// The parts of a job of an owner's about one of its parts ([`Tick::Owned`]).
 #[derive(Clone, Copy)]
@@ -574,7 +704,7 @@ impl Tick {
     }
 
     /// A job of `owner`'s: `call` with `owner` each time it is due, and nothing as it is let go
-    /// of. An engine that holds a column at `owner` ([`crate::SessionEngine::attach_column`])
+    /// of. An engine that holds a column at `owner` ([`crate::SessionApi::attach_column`])
     /// holds the column's place for the job until it lets the job go.
     ///
     /// # Safety
@@ -743,6 +873,13 @@ pub trait SharedLiveliness: Send + Sync {
     /// The callback of one more leg: one for a callback made per leg ([`LivelinessSink::per_leg`]),
     /// none for one called the same way through every leg.
     fn mint_leg(&self) -> Option<Box<SharedLivelinessFn>>;
+
+    /// Hand `sample` to the callback of the leg the engine names `leg`
+    /// ([`LivelinessSink::call_through`]): the one callback where every leg is called the same way.
+    fn call_through(&self, leg: u64, sample: LivelinessSample<'_>) {
+        let _ = leg;
+        self.call(sample);
+    }
 }
 
 /// A callback called the same way through every leg ([`LivelinessSink::shared`]).
@@ -766,6 +903,10 @@ impl<F: for<'a> Fn(LivelinessSample<'a>) + Send + Sync> SharedLiveliness for Eve
 struct PerLeg<M> {
     mint: M,
     first: Box<SharedLivelinessFn>,
+    /// The legs an engine named (`call_through`), each minted the first time it was named and
+    /// kept with the subscription: an engine names a leg by a face's place, which a face that
+    /// comes later takes again once every token of the one before was told gone through it.
+    named: wz_platform::sync::Lock<alloc::vec::Vec<(u64, Arc<SharedLivelinessFn>)>>,
 }
 
 #[cfg(feature = "shared-sinks")]
@@ -776,6 +917,132 @@ impl<M: Fn() -> Box<SharedLivelinessFn> + Send + Sync> SharedLiveliness for PerL
 
     fn mint_leg(&self) -> Option<Box<SharedLivelinessFn>> {
         Some((self.mint)())
+    }
+
+    fn call_through(&self, leg: u64, sample: LivelinessSample<'_>) {
+        // Called with the lock let go of, so a callback that reaches the subscription again
+        // finds it free.
+        let minted = self.named.with(|named| {
+            if let Some((_, minted)) = named.iter().find(|(named, _)| *named == leg) {
+                return Arc::clone(minted);
+            }
+            let minted: Arc<SharedLivelinessFn> = Arc::from((self.mint)());
+            named.push((leg, Arc::clone(&minted)));
+            minted
+        });
+        minted(sample);
+    }
+}
+
+/// Which tokens a liveliness subscription has been told of, by key: a key is alive while any
+/// source holds a token on it, and the subscription hears of the key when its first source comes
+/// and of its going when its last is retracted. A source is a leg an engine tells the subscription
+/// through (a face, or the session itself) and the id its token has there: a token id is numbered
+/// by the session that declares it, so two legs may name two tokens alike. Upstream's routing
+/// tables keep a key this way between a node's faces and its session; a preset whose contract is
+/// a key's keeps it here, for an engine that tells its session of each face's tokens directly
+/// ([`LivelinessSink::per_key`]).
+#[cfg(feature = "shared-sinks")]
+pub struct KeyPresence {
+    table: wz_platform::sync::Lock<PresenceTable>,
+}
+
+#[cfg(feature = "shared-sinks")]
+struct PresenceTable {
+    next_leg: u64,
+    alive: alloc::collections::BTreeMap<
+        alloc::string::String,
+        alloc::collections::BTreeSet<(u64, u64)>,
+    >,
+}
+
+#[cfg(feature = "shared-sinks")]
+impl KeyPresence {
+    /// A presence no leg has told anything yet, shared by the legs it mints.
+    pub fn shared() -> Arc<Self> {
+        Arc::new(Self {
+            table: wz_platform::sync::Lock::new(PresenceTable {
+                next_leg: 0,
+                alive: alloc::collections::BTreeMap::new(),
+            }),
+        })
+    }
+
+    /// One more leg of the subscription, a source apart from every other leg's.
+    pub fn leg(self: &Arc<Self>) -> KeyPresenceLeg {
+        let leg = self.table.with(|table| {
+            let leg = table.next_leg;
+            // A subscription mints a leg for each face it is told through, which no process
+            // lives long enough to number past a u64.
+            table.next_leg = leg.wrapping_add(1);
+            leg
+        });
+        KeyPresenceLeg {
+            presence: Arc::clone(self),
+            leg,
+        }
+    }
+}
+
+/// One leg's view of the [`KeyPresence`] its subscription shares.
+#[cfg(feature = "shared-sinks")]
+pub struct KeyPresenceLeg {
+    presence: Arc<KeyPresence>,
+    leg: u64,
+}
+
+#[cfg(feature = "shared-sinks")]
+impl KeyPresenceLeg {
+    /// Whether `change`, told through this leg, is told to the subscription: a `Put` that is the
+    /// key's first source, a `Delete` that leaves the key with none.
+    pub fn tells(&self, change: &LivelinessSample<'_>) -> bool {
+        use wz_session_core::declare::liveliness_sample::LivelinessSampleKind;
+        match change.kind {
+            LivelinessSampleKind::Put => self.arrives(change.keyexpr, change.token_id),
+            LivelinessSampleKind::Delete => self.leaves(change.keyexpr, change.token_id),
+        }
+    }
+
+    /// Token `id` is alive on `key` at this leg: whether it is the first source of the key.
+    fn arrives(&self, key: &str, id: u64) -> bool {
+        self.presence.table.with(|table| {
+            let sources = table.alive.entry(key.into()).or_default();
+            let first = sources.is_empty();
+            sources.insert((self.leg, id));
+            first
+        })
+    }
+
+    /// Token `id` is retracted on `key` at this leg: whether no source of the key is left. A
+    /// retraction of a token no leg told of (one a peer names by its key) is told when nothing
+    /// else keeps the key alive.
+    fn leaves(&self, key: &str, id: u64) -> bool {
+        self.presence.table.with(|table| {
+            let Some(sources) = table.alive.get_mut(key) else {
+                return true;
+            };
+            sources.remove(&(self.leg, id));
+            if sources.is_empty() {
+                table.alive.remove(key);
+                true
+            } else {
+                false
+            }
+        })
+    }
+}
+
+#[cfg(feature = "shared-sinks")]
+impl Drop for KeyPresenceLeg {
+    /// A leg that goes holds no token alive any longer.
+    fn drop(&mut self) {
+        let leg = self.leg;
+        self.presence.table.with(|table| {
+            table.alive.retain(|_, sources| {
+                sources.retain(|(source, _)| *source != leg);
+                !sources.is_empty()
+            });
+        });
     }
 }
 
@@ -876,7 +1143,29 @@ impl LivelinessSink {
     #[cfg(feature = "shared-sinks")]
     pub fn per_leg(mint: impl Fn() -> Box<SharedLivelinessFn> + Send + Sync + 'static) -> Self {
         let first = mint();
-        Self::Shared(ManuallyDrop::new(Arc::new(PerLeg { mint, first })))
+        Self::Shared(ManuallyDrop::new(Arc::new(PerLeg {
+            mint,
+            first,
+            named: wz_platform::sync::Lock::new(alloc::vec::Vec::new()),
+        })))
+    }
+
+    /// A Rust program's closure told of a key, not of each token on it: the key's `Put` when its
+    /// first token comes through any leg, and its `Delete` when the last of them is retracted
+    /// ([`KeyPresence`]). The engine tells each token through the leg of the face that holds it
+    /// ([`Self::call_through`]), so two faces' tokens under one id are two sources.
+    #[cfg(feature = "shared-sinks")]
+    pub fn per_key(call: impl for<'a> Fn(LivelinessSample<'a>) + Send + Sync + 'static) -> Self {
+        let call = Arc::new(call);
+        let presence = KeyPresence::shared();
+        Self::per_leg(move || -> Box<SharedLivelinessFn> {
+            let (call, leg) = (Arc::clone(&call), presence.leg());
+            Box::new(move |change: LivelinessSample<'_>| {
+                if leg.tells(&change) {
+                    (*call)(change);
+                }
+            })
+        })
     }
 
     /// The callback of one more leg of the subscription, for an engine that tells it through
@@ -890,6 +1179,20 @@ impl LivelinessSink {
             Self::Column(_) => None,
             Self::Shared(shared) => shared.mint_leg(),
         }
+    }
+
+    /// Hand `sample` to the callback of the leg `leg` names, minted the first time it is named,
+    /// for a callback made per leg (`Self::per_leg`): an engine that tells the subscription a
+    /// token of each face through a leg of that face's keeps two faces' tokens under one id apart.
+    /// Any other callback is called as [`Self::call`] calls it.
+    pub fn call_through(&self, leg: u64, sample: LivelinessSample<'_>) {
+        #[cfg(feature = "shared-sinks")]
+        if let Self::Shared(shared) = self {
+            shared.call_through(leg, sample);
+            return;
+        }
+        let _ = leg;
+        self.call(sample);
     }
 
     /// Hand `sample` to the callback: one minted per leg is told through the leg it was made with.
@@ -919,6 +1222,13 @@ impl LivelinessSink {
             Self::Column(row) => Some(*row),
             _ => None,
         }
+    }
+}
+
+impl wz_session_core::callbacks::LivelinessCallback for LivelinessSink {
+    #[inline]
+    fn hand(&self, sample: LivelinessSample<'_>) {
+        self.call(sample);
     }
 }
 
@@ -1055,6 +1365,13 @@ impl MatchingSink {
     }
 }
 
+impl wz_session_core::callbacks::MatchingCallback for MatchingSink {
+    #[inline]
+    fn tell(&self, matching: bool) {
+        self.call(matching);
+    }
+}
+
 /// Which declarations a write filter counts: pico's `_Z_WRITE_FILTER_SUBSCRIBER` for a
 /// publisher, `_Z_WRITE_FILTER_QUERYABLE` for a querier (`vendor/zenoh-pico/src/net/filtering.c`
 /// @ `ctx->target_type = expects_queryable ? _Z_WRITE_FILTER_QUERYABLE : _Z_WRITE_FILTER_SUBSCRIBER;`).
@@ -1163,6 +1480,10 @@ pub enum StatementNotHonoured {
     /// The one node a query (policy `targeted-query`), a publish or a publisher (policy
     /// `targeted-publication`) is addressed to.
     TargetPeer,
+    /// A report of what became of each send of a query, link by link: an engine that cannot tell
+    /// one link's send from another's would leave it empty, which reads as a query that reached
+    /// no link.
+    LinkReport,
 }
 
 impl StatementNotHonoured {
@@ -1188,6 +1509,8 @@ impl StatementNotHonoured {
             Err(Self::Links)
         } else if opts.target_peer.is_some() {
             Err(Self::TargetPeer)
+        } else if opts.states_link_report() {
+            Err(Self::LinkReport)
         } else {
             Ok(())
         }
@@ -1219,6 +1542,7 @@ impl core::fmt::Display for StatementNotHonoured {
                 "this engine does not address a query, a publish or a publisher to one node \
                  (policy targeted-query or targeted-publication)"
             }
+            Self::LinkReport => "this engine does not report a query's sends link by link",
         })
     }
 }
@@ -1259,7 +1583,7 @@ impl core::fmt::Display for LinksNotHonoured {
 impl core::error::Error for LinksNotHonoured {}
 
 /// What a `zp_batch_*` call asks of every batch window of a session
-/// ([`SessionEngine::batch_all`]).
+/// ([`crate::SessionApi::batch_all`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BatchStep {
     /// Open a window (zenoh-pico `zp_batch_start`).
@@ -1270,13 +1594,13 @@ pub enum BatchStep {
     Stop,
 }
 
-/// What a write of a declared entity brings of its own ([`SessionEngine::publish_filtered`]).
+/// What a write of a declared entity brings of its own ([`crate::SessionApi::publish_filtered`]).
 #[derive(Clone, Copy)]
 pub enum FilteredWrite<'a> {
     /// Options of its own: the write goes the general way, sent and judged by them.
     Options(&'a wz_session_core::publish_options::PublishOptions<'a>),
     /// Nothing of its own: the write goes the plain way its filter's row keeps
-    /// ([`SessionEngine::keep_write_filter_plain`]), and rides as [`BareWrite`] says.
+    /// ([`crate::SessionApi::keep_write_filter_plain`]), and rides as [`BareWrite`] says.
     Bare(BareWrite),
 }
 
@@ -1493,7 +1817,7 @@ pub struct KeyHold {
 
 impl KeyHold {
     /// The hold on `mapping_id` an engine took in `row` of its tables
-    /// ([`SessionEngine::acquire_keyexpr`]), kept by this from here on.
+    /// ([`crate::SessionApi::acquire_keyexpr`]), kept by this from here on.
     pub fn taken(
         mapping_id: wz_session_core::wire_id::ExprId,
         row: wz_session_core::session_tables::KeyexprHandle,
@@ -1550,6 +1874,48 @@ impl KeyHold {
     /// The declaration held.
     pub fn mapping_id(&self) -> wz_session_core::wire_id::ExprId {
         self.mapping_id
+    }
+
+    /// The hold as an object of an ABI keeps it in words of its own: the row it was taken in and
+    /// the address of the row's count ([`Self::row_address`]), still a hold, which nothing gives
+    /// back while it is apart; [`Self::from_parts`] makes it a hold again. The id is not kept: it
+    /// is read again at the row's address.
+    pub fn into_parts(
+        self,
+    ) -> (
+        Option<wz_session_core::session_tables::KeyexprHandle>,
+        usize,
+    ) {
+        let Self {
+            mapping_id: _,
+            row,
+            head,
+        } = self;
+        (row, head)
+    }
+
+    /// The hold [`Self::into_parts`] kept apart, a hold again: its id read at the row's count
+    /// ([`KeyexprFacts`](wz_session_core::session_tables::KeyexprFacts)), `0` for a hold that
+    /// names no count, which holds nothing.
+    ///
+    /// # Safety
+    /// `row` and `head` are what `into_parts` gave for a hold that has not been made one again
+    /// since, of a session that stands for the call, so a count it names lies where it was.
+    pub unsafe fn from_parts(
+        row: Option<wz_session_core::session_tables::KeyexprHandle>,
+        head: usize,
+    ) -> Self {
+        let mut hold = Self {
+            mapping_id: 0,
+            row,
+            head,
+        };
+        // SAFETY: the caller's: a count named is a row's, standing for the call.
+        if let Some(count) = unsafe { hold.head() } {
+            // SAFETY: every count lies first in its row's facts.
+            hold.mapping_id = unsafe { count.facts() }.id();
+        }
+        hold
     }
 
     /// The row the hold was taken in, `None` when it holds nothing.
@@ -1742,7 +2108,7 @@ impl KeyView {
 
 /// Bytes an engine's record of an entity keeps, read where they lie: named by their start and
 /// length because they are lent past the engine's lock, the record keeping them at one address
-/// while the entity stands (a publisher's schema, [`SessionEngine::filter_schema`]).
+/// while the entity stands (a publisher's schema, [`crate::SessionApi::filter_schema`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BytesView {
     /// The first byte.
@@ -1818,7 +2184,7 @@ impl Declared<wz_session_core::wire_id::EntityId> {
 /// named by the first one's, and a row of one table names nothing in another. An engine that keeps
 /// no rows names an entity by the id the wire names it by ([`Self::by_id`]). The id is read off
 /// the engine where the wire or an ABI's identity of the entity names it
-/// ([`SessionEngine::entity_id_of`]), not kept beside the row.
+/// ([`crate::SessionApi::entity_id_of`]), not kept beside the row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EntityRow(u64);
 
@@ -1843,7 +2209,53 @@ impl EntityRow {
     pub fn as_id(self) -> Option<wz_session_core::wire_id::EntityId> {
         wz_session_core::wire_id::EntityId::try_from(self.0).ok()
     }
+
+    /// The row of the matching listener `id` names, `id` the word the engine names its listener
+    /// by (its id, or its row's handle widened): the word under the tag of a listener, which no
+    /// entity's row and no watch's sets ([`Self::as_id`], [`Self::of_decl_watch`]), on either
+    /// engine, so its undeclaration tells them apart. A word's own two top bits are not kept; an
+    /// engine numbers its listeners from one up, or by a handle's 32 bits, and never reaches them.
+    pub const fn of_matching(id: MatchId) -> Self {
+        Self(MATCHING_ROW | (id & !ROW_TAG))
+    }
+
+    /// The id of a matching listener's row ([`Self::of_matching`]); `None` for any other word.
+    pub const fn as_matching(self) -> Option<MatchId> {
+        self.tagged(MATCHING_ROW)
+    }
+
+    /// The row of the declaration watch `id` names: the id under the word's tag of a watch, which
+    /// no entity's row and no matching listener's sets, on either engine, so the one
+    /// undeclaration of every entity retracts it ([`crate::SessionApi::undeclare_entity`]). An id's
+    /// own two top bits are not kept; an engine numbers its watches from one up and never reaches
+    /// them.
+    pub const fn of_decl_watch(id: DeclWatchId) -> Self {
+        Self(DECL_WATCH_ROW | (id & !ROW_TAG))
+    }
+
+    /// The id of a declaration watch's row ([`Self::of_decl_watch`]); `None` for any other word.
+    pub const fn as_decl_watch(self) -> Option<DeclWatchId> {
+        self.tagged(DECL_WATCH_ROW)
+    }
+
+    /// The id under the word's tag when the tag is `tag`.
+    const fn tagged(self, tag: u64) -> Option<u64> {
+        if self.0 & ROW_TAG == tag {
+            Some(self.0 & !ROW_TAG)
+        } else {
+            None
+        }
+    }
 }
+
+/// The two top bits of a row's word, which tell a row an engine names by an id apart from an
+/// entity's: none set for an entity's row, whose word no id and no cooperative row reaches
+/// (`DeclaredRow::to_bits` keeps a table's code, a byte, above the handle's 32 bits).
+const ROW_TAG: u64 = 0b11 << 62;
+/// The tag of a matching listener's row ([`EntityRow::of_matching`]).
+const MATCHING_ROW: u64 = 0b10 << 62;
+/// The tag of a declaration watch's row ([`EntityRow::of_decl_watch`]).
+const DECL_WATCH_ROW: u64 = 0b01 << 62;
 
 /// The declaration an engine's record of an entity holds for the entity's key ([`KeyView`]): the
 /// declaration of the entity's own key, or else the one its key is named by, either of which the
@@ -2082,8 +2494,7 @@ impl WireKey {
     /// and the record takes one of its own. `own` names it with the row its holder holds it at,
     /// or by its id alone where none knows one.
     pub fn with_own(mut self, own: wz_session_core::session_tables::KeyexprRef) -> Self {
-        self.own = own;
-        self.own_handed = false;
+        self.own_in_place(own, false);
         self
     }
 
@@ -2092,13 +2503,30 @@ impl WireKey {
     /// answers `Ok` counts it as the record's own, taking none of its own, and the caller lets go
     /// of it unreturned ([`KeyHold::handed_over`]); a refusal leaves it with the caller, who gives
     /// it back. A hold that holds nothing names the declaration and hands nothing.
-    pub fn handing_own(mut self, hold: &KeyHold) -> Self {
-        self.own = wz_session_core::session_tables::KeyexprRef {
+    pub fn handing_own(self, hold: &KeyHold) -> Self {
+        self.handing_own_at(wz_session_core::session_tables::KeyexprRef {
             id: hold.mapping_id,
             row: hold.row,
-        };
-        self.own_handed = hold.row.is_some();
+        })
+    }
+
+    /// This key, naming `own` as the declaration of the key of the entity it announces and
+    /// handing the entity's record the hold its declarer took of it at its row, as
+    /// [`Self::handing_own`] hands a [`KeyHold`]'s: what an engine that declares the key and the
+    /// entity under one take of its session names, holding no `KeyHold` between the two. A
+    /// declaration named at no row hands nothing.
+    pub fn handing_own_at(mut self, own: wz_session_core::session_tables::KeyexprRef) -> Self {
+        self.own_in_place(own, true);
         self
+    }
+
+    /// Name `own` as the declaration of the key of the entity this key announces, in the key's
+    /// place: handing the entity's record the hold its declarer took where `handed`, as
+    /// [`Self::handing_own_at`] does, or else naming it as [`Self::with_own`] does. A key in a
+    /// row's order is named where it lies, not moved out and back.
+    pub fn own_in_place(&mut self, own: wz_session_core::session_tables::KeyexprRef, handed: bool) {
+        self.own = own;
+        self.own_handed = handed && own.row.is_some();
     }
 
     /// This key, naming its declaration at `row`, the row of the session's tables the holder of
@@ -2396,6 +2824,160 @@ mod shared_sink_tests {
         );
     }
 
+    /// A leg an engine names is minted the first time it is named and told again through the same
+    /// callback after, each name its own; a callback shared the same way through every leg is
+    /// called for each name. Turned red by a `call_through` that mints at every call (three legs
+    /// minted past the first), that tells every name through one leg (`[3, 0]`), or that keeps
+    /// the shared callback from a named call.
+    #[test]
+    fn a_named_leg_is_minted_once_and_told_what_came_through_it() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        use wz_session_core::declare::liveliness_sample::LivelinessSampleKind;
+        static MINTED: AtomicUsize = AtomicUsize::new(0);
+        static TOLD: [AtomicUsize; 3] = [
+            AtomicUsize::new(0),
+            AtomicUsize::new(0),
+            AtomicUsize::new(0),
+        ];
+        let sink = LivelinessSink::per_leg(|| -> Box<SharedLivelinessFn> {
+            let leg = MINTED.fetch_add(1, Ordering::SeqCst);
+            Box::new(move |_sample: LivelinessSample<'_>| {
+                if let Some(told) = TOLD.get(leg) {
+                    told.fetch_add(1, Ordering::SeqCst);
+                }
+            })
+        });
+        let sample = LivelinessSample {
+            kind: LivelinessSampleKind::Put,
+            keyexpr: "demo/named",
+            token_id: 1,
+        };
+        sink.call_through(7, sample);
+        sink.call_through(9, sample);
+        sink.call_through(7, sample);
+        assert_eq!(
+            MINTED.load(Ordering::SeqCst),
+            3,
+            "the sink's own leg and one for each name"
+        );
+        assert_eq!(
+            TOLD.each_ref().map(|told| told.load(Ordering::SeqCst)),
+            [0, 2, 1],
+            "each name told through its own leg, the sink's own told nothing"
+        );
+        let shared_calls = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&shared_calls);
+        let shared = LivelinessSink::shared(move |_sample: LivelinessSample<'_>| {
+            counted.fetch_add(1, Ordering::SeqCst);
+        });
+        shared.call_through(7, sample);
+        shared.call_through(9, sample);
+        assert_eq!(shared_calls.load(Ordering::SeqCst), 2);
+    }
+
+    fn presence_legs(n: usize) -> alloc::vec::Vec<KeyPresenceLeg> {
+        let presence = KeyPresence::shared();
+        (0..n).map(|_| presence.leg()).collect()
+    }
+
+    fn change(
+        kind: wz_session_core::declare::liveliness_sample::LivelinessSampleKind,
+        keyexpr: &str,
+        token_id: u64,
+    ) -> LivelinessSample<'_> {
+        LivelinessSample {
+            kind,
+            keyexpr,
+            token_id,
+        }
+    }
+
+    fn put(keyexpr: &str, token_id: u64) -> LivelinessSample<'_> {
+        change(
+            wz_session_core::declare::liveliness_sample::LivelinessSampleKind::Put,
+            keyexpr,
+            token_id,
+        )
+    }
+
+    fn delete(keyexpr: &str, token_id: u64) -> LivelinessSample<'_> {
+        change(
+            wz_session_core::declare::liveliness_sample::LivelinessSampleKind::Delete,
+            keyexpr,
+            token_id,
+        )
+    }
+
+    /// Turned red by a presence that tells every token, or forgets a key while a token holds it.
+    #[test]
+    fn a_key_is_told_when_its_first_token_comes_and_its_last_goes() {
+        let leg = presence_legs(1).remove(0);
+        assert!(leg.tells(&put("a/b", 1)));
+        assert!(!leg.tells(&put("a/b", 2)), "a second token on the key");
+        assert!(!leg.tells(&delete("a/b", 1)), "one of two is retracted");
+        assert!(leg.tells(&delete("a/b", 2)), "the last one");
+        assert!(leg.tells(&put("a/b", 3)), "the key is alive again");
+    }
+
+    /// Turned red by a presence that keeps a source by its id alone.
+    #[test]
+    fn tokens_of_two_legs_under_one_id_keep_a_key_alive_together() {
+        let mut all = presence_legs(2);
+        let (first, second) = (all.remove(0), all.remove(0));
+        assert!(first.tells(&put("k", 7)));
+        assert!(!second.tells(&put("k", 7)));
+        assert!(!first.tells(&delete("k", 7)));
+        assert!(second.tells(&delete("k", 7)));
+    }
+
+    /// Turned red by a retraction of an unknown key that is dropped.
+    #[test]
+    fn a_retraction_of_a_key_nobody_told_of_is_told() {
+        let leg = presence_legs(1).remove(0);
+        assert!(leg.tells(&delete("sourced/key", 0)));
+    }
+
+    /// Turned red by a leg whose drop leaves its tokens behind.
+    #[test]
+    fn a_leg_that_goes_keeps_nothing_alive() {
+        let mut all = presence_legs(2);
+        let (first, second) = (all.remove(0), all.remove(0));
+        assert!(first.tells(&put("k", 1)));
+        assert!(!second.tells(&put("k", 1)));
+        drop(first);
+        assert!(
+            second.tells(&delete("k", 1)),
+            "the other leg's token was the last"
+        );
+    }
+
+    /// A sink told of a key hears one `Put` for two legs' tokens under one id and one `Delete`
+    /// when the last goes, whatever leg names them. Turned red by a sink that tells each token
+    /// (`per_key` built on `shared`) or calls every name through one leg.
+    #[test]
+    fn a_sink_told_of_a_key_hears_its_first_token_and_its_last_retraction() {
+        use wz_session_core::declare::liveliness_sample::LivelinessSampleKind;
+        let told = Arc::new(wz_platform::sync::Lock::new(alloc::vec::Vec::new()));
+        let heard = Arc::clone(&told);
+        let sink = LivelinessSink::per_key(move |sample: LivelinessSample<'_>| {
+            heard.with(|heard| heard.push((sample.kind, sample.token_id)));
+        });
+        sink.call_through(3, put("k", 0));
+        sink.call_through(4, put("k", 0));
+        sink.call_through(3, delete("k", 0));
+        let after_first = told.with(|told| told.clone());
+        sink.call_through(4, delete("k", 0));
+        let after_last = told.with(|told| told.clone());
+        assert_eq!(after_first, [(LivelinessSampleKind::Put, 0)]);
+        assert_eq!(
+            after_last,
+            [
+                (LivelinessSampleKind::Put, 0),
+                (LivelinessSampleKind::Delete, 0)
+            ]
+        );
+    }
+
     /// A Rust closure, which reads the sample itself, is handed the session's sample when it is to
     /// see the timestamp and one with none when it is not, and the session's sample keeps its
     /// own. Turned red by the shared arm of `call_ref` handing the sample on without `shown`.
@@ -2474,10 +3056,51 @@ mod tests {
     #[cfg(feature = "owned-key-rests")]
     use alloc::string::String;
 
-    /// A C program's callback is handed the session's own sample as it lies when the engine holds
-    /// one ([`SubscriberSink::call_ref`]), and one read once off a view otherwise
-    /// ([`SubscriberSink::call`]), with the parts the view handed. Turned red by a raw call that
-    /// rebuilds a sample the engine already holds.
+    /// A matching listener's row names its id back and no entity's, and an entity's row names no
+    /// listener, on an engine that names both by ids. Turned red by a listener's row read as an
+    /// entity's id, an entity's as a listener's, or an id lost on the way.
+    #[test]
+    fn a_matching_listeners_row_and_an_entitys_name_each_other_apart() {
+        let listener = EntityRow::of_matching(7);
+        assert_eq!(listener.as_matching(), Some(7));
+        assert_eq!(listener.as_id(), None, "no entity's id");
+        let entity = EntityRow::by_id(7);
+        assert_eq!(entity.as_id(), Some(7));
+        assert_eq!(entity.as_matching(), None, "no listener's id");
+        assert_ne!(listener, entity);
+        assert_eq!(
+            EntityRow::of_matching(u64::from(u32::MAX)).as_matching(),
+            Some(u64::from(u32::MAX))
+        );
+    }
+
+    /// A declaration watch's row names its id back, and neither a matching listener's nor an
+    /// entity's, on either engine: an id-numbered entity's, and a cooperative row's of the last
+    /// table. Turned red by a watch's row read as another kind's, another kind's read as a
+    /// watch's, or an id lost on the way.
+    #[test]
+    fn a_declaration_watchs_row_names_no_other_kinds() {
+        let watch = EntityRow::of_decl_watch(7);
+        assert_eq!(watch.as_decl_watch(), Some(7));
+        assert_eq!(watch.as_matching(), None, "no listener's id");
+        assert_eq!(watch.as_id(), None, "no entity's id");
+        let listener = EntityRow::of_matching(7);
+        assert_eq!(listener.as_decl_watch(), None, "a listener's is no watch's");
+        assert_ne!(watch, listener);
+        assert_eq!(EntityRow::by_id(7).as_decl_watch(), None);
+        let last_table = EntityRow::from_bits((5 << 32) | u64::from(u32::MAX));
+        assert_eq!(last_table.as_decl_watch(), None, "a cooperative row's");
+        assert_eq!(last_table.as_matching(), None);
+        assert_eq!(
+            EntityRow::of_decl_watch(u64::from(u32::MAX)).as_decl_watch(),
+            Some(u64::from(u32::MAX))
+        );
+    }
+
+    /// A C program's callback is handed the session's own sample as it lies by either door,
+    /// [`SubscriberSink::call_ref`] and [`SubscriberSink::call`], which takes the record as it is,
+    /// with every part the record holds. Turned red by a raw call that rebuilds a sample the engine
+    /// already holds.
     #[test]
     fn a_raw_sink_is_handed_the_sessions_sample_as_it_lies() {
         use core::sync::atomic::{AtomicUsize, Ordering};
@@ -2503,17 +3126,18 @@ mod tests {
         assert_eq!(HANDED.load(Ordering::SeqCst), at, "the engine's own sample");
         assert_eq!(READ.load(Ordering::SeqCst), 14);
 
+        HANDED.store(0, Ordering::SeqCst);
         READ.store(0, Ordering::SeqCst);
         sink.call(&sample);
-        assert_ne!(
+        assert_eq!(
             HANDED.load(Ordering::SeqCst),
             at,
-            "a view is read into a sample of its own"
+            "the record is handed as it is, no copy of it made"
         );
         assert_eq!(
             READ.load(Ordering::SeqCst),
             14,
-            "with every part the view handed"
+            "with every part the record holds"
         );
     }
 
@@ -2739,6 +3363,69 @@ mod tests {
         );
         assert_eq!(DROPPED.load(Ordering::SeqCst), 0, "not dropped while held");
         drop(sink);
+        assert_eq!(DROPPED.load(Ordering::SeqCst), 1, "dropped once");
+    }
+
+    /// The port's callback set is its sink: a sample callback made as a Rust function is handed
+    /// the sample and the choice of timestamp as the sink's own call is, and let go of once; one
+    /// made as a side subscription routes to its row and side, which a callback does not. Turned
+    /// red by the set's `hand` dropping the timestamp choice, or by a made form that is another.
+    #[test]
+    fn the_port_set_hands_and_makes_its_sinks_as_the_sink_does() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        use wz_session_core::callbacks::{AbiCallbacks, SampleCallback};
+        use wz_session_core::reliability::Reliability;
+        use wz_session_core::sample::SampleKind;
+        static SHOWN: AtomicUsize = AtomicUsize::new(2);
+        static CONTEXT: AtomicUsize = AtomicUsize::new(0);
+        static DROPPED: AtomicUsize = AtomicUsize::new(0);
+        unsafe fn note(context: *mut core::ffi::c_void, sample: &SampleRef<'_>) {
+            CONTEXT.store(context as usize, Ordering::SeqCst);
+            SHOWN.store(usize::from(sample.timestamp.is_some()), Ordering::SeqCst);
+        }
+        unsafe fn dropped(_context: *mut core::ffi::c_void) {
+            DROPPED.fetch_add(1, Ordering::SeqCst);
+        }
+        type Sample = <PortCallbacks as AbiCallbacks>::Sample;
+        let context = 0x5c_usize as *mut core::ffi::c_void;
+        // SAFETY: both functions read only what they are handed, from any thread.
+        let made = unsafe { <Sample as MadeSample>::raw(note, context, Some(dropped)) };
+        let mut sample = SampleRef::new("demo/set", b"p", SampleKind::Put, Reliability::Reliable);
+        sample.timestamp = Some((7, &[1u8, 2][..]));
+        for shows in [false, true] {
+            SHOWN.store(2, Ordering::SeqCst);
+            made.hand(&sample, shows);
+            assert_eq!(
+                SHOWN.load(Ordering::SeqCst),
+                usize::from(shows),
+                "shown {shows}"
+            );
+        }
+        assert_eq!(
+            CONTEXT.load(Ordering::SeqCst),
+            0x5c,
+            "called with its context"
+        );
+        #[cfg(feature = "column-sides")]
+        {
+            assert_eq!(
+                PortSample::column_route(&made),
+                None,
+                "a callback routes nowhere"
+            );
+            let row = EntityRow::from_bits(0x11);
+            let side = <Sample as MadeSample>::column(row, column::Side::Heartbeat);
+            assert_eq!(
+                PortSample::column_route(&side),
+                Some(ColumnRoute {
+                    row,
+                    side: column::Side::Heartbeat
+                }),
+                "a side subscription routes to its row and side"
+            );
+        }
+        assert_eq!(DROPPED.load(Ordering::SeqCst), 0, "not dropped while held");
+        drop(made);
         assert_eq!(DROPPED.load(Ordering::SeqCst), 1, "dropped once");
     }
 
@@ -3026,6 +3713,37 @@ mod tests {
             WireKey::literal().handing_own(&empty).own_declared(),
             KeyexprRef::by_id(6)
         );
+    }
+
+    /// A key named in its place states the declaration as `with_own` and `handing_own_at` do:
+    /// handed only where asked and named at a row, and a later naming replaces the earlier.
+    ///
+    /// # Control
+    ///
+    /// An `own_in_place` that ignores `handed` reds the second `hands_own`; one that hands a
+    /// declaration of no row reds the third; one that leaves `own` unwritten reds the first
+    /// `own_declared`.
+    #[test]
+    fn a_key_named_in_place_hands_only_a_declaration_at_a_row_when_asked() {
+        use wz_session_core::session_tables::KeyexprRef;
+        let row = wz_session_core::slot_map::Handle::from_bits(
+            core::num::NonZeroU32::new(0x0002_0003).expect("not zero"),
+        )
+        .expect("a row's bits");
+        let at_row = KeyexprRef {
+            id: 7,
+            row: Some(row),
+        };
+        let mut key = WireKey::literal();
+        key.own_in_place(at_row, true);
+        assert_eq!(key.own_declared(), at_row);
+        assert!(key.hands_own(), "asked, at a row: handed");
+        key.own_in_place(at_row, false);
+        assert!(!key.hands_own(), "not asked: named alone");
+        key.own_in_place(KeyexprRef::by_id(8), true);
+        assert!(!key.hands_own(), "no row: nothing to hand");
+        assert_eq!(key.own_declared(), KeyexprRef::by_id(8));
+        assert!(key.is_literal(), "the wire still names no declaration");
     }
 
     /// A key names its declaration with the row its holder gave, kept through `keeping` and

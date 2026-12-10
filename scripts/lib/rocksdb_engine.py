@@ -32,6 +32,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from artifact_root import artifact  # noqa: E402  (a sibling: where products are)
+import jobs as wz_jobs  # noqa: E402  (a sibling: the one count of every pool's workers)
 
 ROOT = Path(__file__).resolve().parents[2]
 CODECS = ("SNAPPY", "LZ4", "ZLIB", "ZSTD", "BZ2")
@@ -207,7 +208,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--key", action="store_true", help="print the source/recipe/compiler cache key")
     parser.add_argument("--verify", action="store_true", help="verify without rebuilding or exporting")
-    parser.add_argument("--jobs", type=int, default=min(os.cpu_count() or 2, 4))
+    parser.add_argument("--jobs", type=int, default=wz_jobs.jobs(),
+                        help="the build's jobs (default: scripts/lib/jobs.py)")
     args = parser.parse_args()
     expected = identity()
     key = hashlib.sha256(json.dumps(expected, sort_keys=True).encode()).hexdigest()

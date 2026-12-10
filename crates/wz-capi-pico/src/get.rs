@@ -17,15 +17,14 @@
 //! (`_z_query`/`_z_trigger_query_reply_final`, and `_z_drop_handler_execute`
 //! directly when `remaining_finals == 0`, `src/net/primitives.c:560-562`). Here
 //! the engine is handed the get's one callback, which it drops once, when the
-//! get is over (`SessionEngine::get`): once its last leg ended and its
+//! get is over (`wz_capi_port::SessionApi::get`): once its last leg ended and its
 //! issue returned, or within the call for a get that reached nobody or was
-//! refused. A get with no token and no told end is handed its C closure's own
-//! parts (`reply_callback`), whose drop is the C `drop(context)`; one with
-//! either lies in a place of its session's (`GetPlace`, the program's kind of the
-//! row's record, `crate::get_row::GetRecord`), which keeps its registration on
-//! the token or how its end is told, and is handed a callback over the place,
-//! whose drop gives the place back, which drops the closure → the C
-//! `drop(context)`.
+//! refused. The cooperative engine is handed the get's C closure's own parts
+//! (`reply_callback`), whose drop is the C `drop(context)`, with how its end is
+//! told where the program asked for it: the engine's row of the get is all of it.
+//! On the tokio engine a told get lies in a place of its session's (`GetPlace`,
+//! `crate::get_row::GetRecord`), which keeps how its end is told, and is handed a
+//! callback over the place, whose drop gives the place back.
 //!
 //! The legs are the engine's to count, where they are its fact: the cooperative
 //! engine keeps one row a get, which its legs and its asker's own leg hold; the
@@ -133,13 +132,14 @@ use core::ffi::c_void;
 use wz_capi_port::lodge::Strong;
 
 use wz_capi_port::cancellation::{CancellationToken, TokenRef};
-use wz_capi_port::{Refusal, ReplyCallback};
+use wz_capi_port::Refusal;
 // The cooperative engine is its own type, so its operations are the trait's methods in scope; the
 // tokio engine is a trait object, whose methods need no import.
-#[cfg(not(feature = "engine-tokio"))]
-use wz_capi_port::SessionEngine as _;
+use wz_capi_port::SessionApi as _;
+use wz_session_core::byte_run::RunRef;
 use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::locality::Locality;
+use wz_session_core::peer_target::NodeFallback;
 use wz_session_core::query_mode::{ConsolidationMode, QueryTarget};
 use wz_session_core::query_options::QueryOptionsOf;
 use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
@@ -148,8 +148,8 @@ use wz_session_core::session_zid::SessionZid;
 use crate::abi::{z_loaned_bytes_t, z_loaned_keyexpr_t, z_moved_bytes_t};
 use crate::door_links::DoorLinks;
 use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
-use crate::get_row::GetRecord;
 use crate::keyexpr::wire_key_of;
+use crate::option_defaults::{write_defaults, Defaults};
 use crate::option_fields::{field, field_at};
 use crate::pubsub::{z_closure_drop_callback_t, z_loaned_sample_t, SampleMarshal, SampleParts};
 use crate::refusal::{refusal_code, Door};
@@ -340,23 +340,36 @@ impl Holders {
 }
 
 impl ReplyMarshal {
+    /// [`Self::over`] a reply each byte string of which lies in one slice, for the tests.
+    ///
+    /// # Safety
+    /// As [`Self::over`]'s.
+    #[cfg(test)]
+    unsafe fn new(view: &ReplyRef<'_>) -> Self {
+        let parts = whole_parts(view).expect("a reply that lies whole");
+        // SAFETY: the caller's.
+        unsafe { Self::over(view, parts) }
+    }
+
     /// Build the marshal for one inbound reply, cached views still UNBOUND —
     /// [`Self::bind`] must run at the final address (see [`SampleMarshal::write_over`]). Its
     /// payload and attachment are read where the view holds them, as a subscriber's sample's are;
     /// what is kept past the call is copied when it is kept ([`Self::deep_copy_into`]).
     ///
     /// # Safety
-    /// The marshal is dropped before the borrow of `view` ends.
-    unsafe fn new(view: &ReplyRef<'_>) -> Self {
+    /// The marshal is dropped before the borrow of `view` ends, and before the borrow of `parts`,
+    /// the reply's payload, attachment and encoding schema each in one slice ([`lend_whole`]).
+    unsafe fn over(view: &ReplyRef<'_>, parts: Whole<'_>) -> Self {
         let view = *view;
+        let [payload, attachment, schema] = parts;
         let kind = view.kind;
         let is_ok = !matches!(kind, ReplyKind::Err);
         // A Del reply carries no payload bytes; an Err's payload is the error
         // blob and belongs on the err arm, not the sample.
         let (sample_payload, err_payload) = match kind {
-            ReplyKind::Put => (view.payload, crate::bytes::ByteBuf::new()),
+            ReplyKind::Put => (payload, crate::bytes::ByteBuf::new()),
             ReplyKind::Del => (&[][..], crate::bytes::ByteBuf::new()),
-            ReplyKind::Err => (&[][..], crate::bytes::ByteBuf::lent(view.payload)),
+            ReplyKind::Err => (&[][..], crate::bytes::ByteBuf::lent(payload)),
         };
         let sample_kind = match kind {
             // Only Put/Del reach a sample; the Err arm's value is inert (the C
@@ -381,8 +394,10 @@ impl ReplyMarshal {
         // encoding for an error answered the default encoding whatever the peer sent
         // (pico's answers what the error carried: `vendor/zenoh-pico/src/api/api.c` @
         // `z_reply_err_encoding`).
-        sample.attachment = view.attachment;
-        sample.encoding = view.encoding;
+        sample.attachment = view.attachment.map(|_| attachment);
+        sample.encoding = view
+            .encoding
+            .map(|(packed_id, held)| (packed_id, held.map(|_| schema)));
         sample.timestamp = view.timestamp.map(|stamp| (stamp.time, stamp.zid));
         // A reply carries a source identity: `has_source_info` is computed off the shared
         // push-body `_commons` before the `_is_put` split
@@ -425,7 +440,7 @@ impl ReplyMarshal {
 
     /// An INDEPENDENT copy, for `z_reply_take_from_loaned` to escape the
     /// callback with. Cached views stay UNBOUND until [`Self::bind`] runs at
-    /// the copy's final address — see [`SampleParts::kept`]. Refused when there is no
+    /// the copy's final address — see [`SampleParts::write_kept`]. Refused when there is no
     /// room for the bytes the view lent.
     #[cfg(test)]
     fn deep_copy(&self) -> Result<Self, crate::bytes::NoRoom> {
@@ -437,20 +452,22 @@ impl ReplyMarshal {
         }
     }
 
-    /// An INDEPENDENT copy written at `at`, where it stays, so no frame moves it there: the parts
-    /// that can be refused are made first, so a refusal leaves nothing written and lets go of what
-    /// was made, and then each field is written once in place.
+    /// An INDEPENDENT copy written at `at`, where it stays, so no frame moves it there: the error's
+    /// copy is made first and the parts are written where they lie after it, a kept sample's
+    /// way, so a refusal of either leaves nothing written and lets go of what was made; then each
+    /// other field is written once in place.
     ///
     /// # Safety
     /// `at` is valid for writes of a `Self`, aligned for one and holds none.
     unsafe fn deep_copy_into(&self, at: *mut Self) -> Result<(), crate::bytes::NoRoom> {
-        let parts = SampleParts::kept(&self.sample)?;
         let err_payload = self.err_payload.try_clone()?;
+        // SAFETY: the caller's: the parts' place in the copy holds nothing, and a refusal writes
+        // nothing there and drops the error's copy on its way out.
+        unsafe { SampleParts::write_kept(core::ptr::addr_of_mut!((*at).parts), &self.sample)? };
         // SAFETY: the caller's: each field is written once through a pointer to it.
         unsafe {
             core::ptr::addr_of_mut!((*at).is_ok).write(self.is_ok);
             core::ptr::addr_of_mut!((*at).sample).write(SampleMarshal::unbound());
-            core::ptr::addr_of_mut!((*at).parts).write(parts);
             core::ptr::addr_of_mut!((*at).err_payload).write(err_payload);
             core::ptr::addr_of_mut!((*at).loaned_err_payload).write(z_loaned_bytes_t {
                 handle: core::ptr::null_mut(),
@@ -631,7 +648,7 @@ impl z_owned_closure_reply_t {
 pub(crate) type CReplyClosure = FfiClosure<z_closure_reply_callback_t>;
 
 // Who calls a get's C closure, and on which thread: the querier plane's own argument, which
-// `reply_callback` hands `ReplyCallback::c`. It is genuinely different from the sample / query
+// `reply_callback` hands the session's get callback (`held_reply`). It is genuinely different from the sample / query
 // planes' and must not be paraphrased from them — in particular the "drive-task-only" phrasing
 // they use is FALSE here. Each leg of the get calls its one callback through a shared borrow,
 // from whichever thread delivers.
@@ -665,32 +682,57 @@ pub(crate) type CReplyClosure = FfiClosure<z_closure_reply_callback_t>;
 /// The get's one callback, made of its adopted C closure: each reply a leg of the get was handed,
 /// which the get's row admitted, goes to the C function through [`hand_reply`], and its drop at
 /// the get's end runs the C `drop(context)` and then lets `then` go, the hold of whom the get
-/// was asked under (its session, or its querier), so a close or an undeclaration made from inside
-/// the closure's own callback finds that owner's place standing until the drop has run. The
+/// was asked under (its session; a querier's get holds none, the engine's row of it holding the
+/// closure), so a close made from inside the closure's own callback finds the session's place
+/// standing until the drop has run. The
 /// callback is the get's own: a get with no token and no told end is handed to the engine as it
 /// is, and lies in no place.
 pub(crate) fn reply_callback(
     closure: CReplyClosure,
     then: Option<wz_capi_port::LetGo>,
-) -> ReplyCallback {
-    /// # Safety
-    /// `call` is a reply callback `erase_reply_call` erased, and the port's contract for a call
-    /// of the get's callback holds.
-    unsafe fn marshal(call: wz_capi_port::CCall, context: *mut c_void, view: &ReplyRef<'_>) {
-        // SAFETY: the caller's: `call` was erased from this type, and is called only as it.
-        let call = unsafe {
-            core::mem::transmute::<
-                wz_capi_port::CCall,
-                unsafe extern "C" fn(*mut z_loaned_reply_t, *mut c_void),
-            >(call)
-        };
-        hand_reply(call, context, view);
-    }
+) -> crate::session::Reply {
     let (context, call, drop) = closure.into_c_parts();
-    // SAFETY: `marshal` calls the closure's own C function with its own context from the threads
-    // the argument above names, and the engine runs the drop once, after the last call, and lets
-    // `then` go after it.
-    unsafe { ReplyCallback::c(marshal, call.map(erase_reply_call), context, drop, then) }
+    // SAFETY: `marshal_reply` calls the closure's own C function with its own context from the
+    // threads the argument above names, and the engine runs the drop once, after the last call,
+    // and lets `then` go after it.
+    unsafe { held_reply(call.map(erase_reply_call), context, drop, then) }
+}
+
+/// Hand `view` to a C reply closure: the function the get's callback holds, erased, called with
+/// `context`.
+///
+/// # Safety
+/// `call` is a reply callback `erase_reply_call` erased, `context` its closure's context, and
+/// the call may be made from here, now.
+pub(crate) unsafe fn marshal_reply(
+    call: wz_capi_port::CCall,
+    context: *mut c_void,
+    view: &ReplyRef<'_>,
+) {
+    // SAFETY: the caller's: `call` was erased from this type, and is called only as it.
+    let call = unsafe {
+        core::mem::transmute::<
+            wz_capi_port::CCall,
+            unsafe extern "C" fn(*mut z_loaned_reply_t, *mut c_void),
+        >(call)
+    };
+    hand_reply(call, context, view);
+}
+
+/// A C reply closure's parts as the cooperative engine's get holds them: this ABI's own get
+/// callback.
+///
+/// # Safety
+/// [`crate::callbacks::PicoReply::c`]'s.
+#[inline(always)]
+unsafe fn held_reply(
+    call: Option<wz_capi_port::CCall>,
+    context: *mut c_void,
+    drop: Option<wz_capi_port::CDrop>,
+    then: Option<wz_capi_port::LetGo>,
+) -> crate::session::Reply {
+    // SAFETY: the caller's.
+    unsafe { crate::callbacks::PicoReply::c(call, context, drop, then) }
 }
 
 /// The C function of a reply closure, its first argument erased as the port holds it.
@@ -718,8 +760,21 @@ fn hand_reply(
     context: *mut c_void,
     view: &ReplyRef<'_>,
 ) {
-    // SAFETY: the marshal is dropped at the end of this call, inside the borrow of `view`.
-    let mut marshal = unsafe { ReplyMarshal::new(view) };
+    // A reply lent walked that the payload pools hold no copy of is not handed, as zenoh-pico
+    // drops a reply its heap cannot hold.
+    lend_whole(view, &mut |parts| hand_whole(call, context, view, parts));
+}
+
+/// [`hand_reply`] of `view` read with its byte strings in `parts`.
+fn hand_whole(
+    call: unsafe extern "C" fn(*mut z_loaned_reply_t, *mut c_void),
+    context: *mut c_void,
+    view: &ReplyRef<'_>,
+    parts: Whole<'_>,
+) {
+    // SAFETY: the marshal is dropped at the end of this call, inside the borrows of `view` and
+    // `parts`.
+    let mut marshal = unsafe { ReplyMarshal::over(view, parts) };
     // Bind AFTER the move out of `new` — final address only here.
     marshal.bind();
     let reply_ptr = &mut marshal as *mut ReplyMarshal as *mut z_loaned_reply_t;
@@ -732,6 +787,67 @@ fn hand_reply(
             call(reply_ptr, context);
         });
     });
+}
+
+/// A reply's payload, attachment and encoding schema, in that order, each in one slice: what its
+/// marshal reads them from. A part the reply lacks is of no byte.
+type Whole<'a> = [&'a [u8]; 3];
+
+/// The byte strings of `view` where each lies in one slice; `None` where one is lent walked.
+fn whole_parts<'a>(view: &ReplyRef<'a>) -> Option<Whole<'a>> {
+    let flat = |run: Option<RunRef<'a>>| run.map_or(Some(&[][..]), |run| run.flat());
+    Some([
+        view.payload.flat()?,
+        flat(view.attachment)?,
+        flat(view.encoding.and_then(|(_, schema)| schema))?,
+    ])
+}
+
+/// Lend `then` the byte strings of `view` each in one slice: where they lie, or, for a reply
+/// whose answerer lent one walked across its memory (a cache of this session answering the
+/// session's own get out of its chunks), copied whole into one block of the payload pools, held
+/// for the call. `false`, and `then` not called, when the pools have no room for the copy.
+// Out of line: a reply handed from a get's callback and one handed as a get is made both read
+// their parts through this one body.
+#[inline(never)]
+fn lend_whole(view: &ReplyRef<'_>, then: &mut dyn FnMut(Whole<'_>)) -> bool {
+    match whole_parts(view) {
+        Some(parts) => {
+            then(parts);
+            true
+        }
+        None => lend_copied(view, then),
+    }
+}
+
+/// [`lend_whole`] of a reply lent walked: its payload, attachment and schema copied into one
+/// block, which it reads them from.
+// Out of line: only a reply a cache of this session answers its own get with takes the copy.
+#[inline(never)]
+fn lend_copied(view: &ReplyRef<'_>, then: &mut dyn FnMut(Whole<'_>)) -> bool {
+    let schema = view.encoding.and_then(|(_, schema)| schema);
+    let runs = [
+        view.payload,
+        view.attachment.unwrap_or(RunRef::EMPTY),
+        schema.unwrap_or(RunRef::EMPTY),
+    ];
+    let mut starts = [core::ptr::null::<u8>(); 3];
+    let Some(block) = crate::bytes::Block::kept_parts(&runs, &mut starts) else {
+        return false;
+    };
+    // SAFETY: `kept_parts` wrote each run whole at its start of `block`, which is held until
+    // `then` returns, and nothing writes it meanwhile.
+    let [payload, attachment, schema] = runs;
+    let [at_payload, at_attachment, at_schema] = starts;
+    then(unsafe {
+        [
+            core::slice::from_raw_parts(at_payload, payload.len()),
+            core::slice::from_raw_parts(at_attachment, attachment.len()),
+            core::slice::from_raw_parts(at_schema, schema.len()),
+        ]
+    });
+    drop(block);
+    true
 }
 
 // --- closure_reply exports -------------------------------------------------
@@ -808,9 +924,9 @@ pub struct z_get_options_t {
     pub congestion_control: crate::qos::z_congestion_control_t,
     pub priority: crate::qos::z_priority_t,
     pub is_express: bool,
-    /// Only with `local-queryable`, between `is_express` and `target` as pico
+    /// Only with `locality-options-query`, between `is_express` and `target` as pico
     /// declares it; `target` moves from 32 to 36 and nothing after it moves.
-    #[cfg(feature = "local-queryable")]
+    #[cfg(feature = "locality-options-query")]
     pub allowed_destination: crate::locality::z_locality_t,
     pub target: z_query_target_t,
     pub timeout_ms: u64,
@@ -865,7 +981,7 @@ const _: () = {
     // The local queryable's field takes the padding after `is_express`.
     assert!(
         core::mem::offset_of!(z_get_options_t, target)
-            == if cfg!(feature = "local-queryable") {
+            == if cfg!(feature = "locality-options-query") {
                 36
             } else {
                 32
@@ -912,6 +1028,62 @@ const _: () = {
 #[cfg(doc)]
 pub struct GetOptionsLayoutProvenance;
 
+/// A get's shape at pico's defaults ([`GetShape::defaults`]), each field where `$options` holds it,
+/// and with `local-queryable` the destination pico's default reaches every queryable by
+/// (`Z_LOCALITY_ANY`): the fields a default lays in every options struct that states a get's
+/// shape, so its default reads back through its row as the shape a NULL pointer means.
+macro_rules! shape_defaults {
+    ($options:ty) => {
+        [
+            $crate::option_defaults::preset!(
+                $options,
+                target: $crate::get::z_query_target_t = $crate::get::GetShape::defaults().target
+            ),
+            $crate::option_defaults::preset!(
+                $options,
+                consolidation.mode: $crate::get::z_consolidation_mode_t =
+                    $crate::get::GetShape::defaults().consolidation
+            ),
+            $crate::option_defaults::preset!(
+                $options,
+                timeout_ms: u64 = $crate::get::GetShape::defaults().timeout_ms
+            ),
+            $crate::option_defaults::preset!(
+                $options,
+                accept_replies: $crate::reply_keyexpr::z_reply_keyexpr_t =
+                    $crate::get::GetShape::defaults().accept_replies
+            ),
+            $crate::option_defaults::preset!(
+                $options,
+                congestion_control: $crate::qos::z_congestion_control_t =
+                    $crate::get::GetShape::defaults().qos.congestion_control
+            ),
+            $crate::option_defaults::preset!(
+                $options,
+                priority: $crate::qos::z_priority_t = $crate::get::GetShape::defaults().qos.priority
+            ),
+            $crate::option_defaults::preset!(
+                $options,
+                is_express: bool = $crate::get::GetShape::defaults().qos.is_express
+            ),
+            #[cfg(feature = "locality-options-query")]
+            $crate::option_defaults::preset!(
+                $options,
+                allowed_destination: $crate::locality::z_locality_t =
+                    $crate::locality::Z_LOCALITY_ANY
+            ),
+        ]
+    };
+}
+
+pub(crate) use shape_defaults;
+
+/// The defaults [`z_get_options_default`] writes: a get's shape at pico's defaults, the moved
+/// fields null.
+static GET_DEFAULTS: Defaults = Defaults::of::<z_get_options_t>(crate::option_defaults::image!(
+    &shape_defaults!(z_get_options_t)
+));
+
 /// Fill default get options (pico `z_get_options_default`,
 /// `src/api/api.c:1723-1741`).
 ///
@@ -922,32 +1094,8 @@ pub struct GetOptionsLayoutProvenance;
 /// [`Z_GET_TIMEOUT_DEFAULT`] — 0 here means "default", never "infinite".
 #[no_mangle]
 pub unsafe extern "C" fn z_get_options_default(options: *mut z_get_options_t) {
-    if options.is_null() {
-        return;
-    }
-    (*options).payload = core::ptr::null_mut();
-    (*options).encoding = core::ptr::null_mut();
-    (*options).consolidation = z_query_consolidation_t {
-        mode: Z_CONSOLIDATION_MODE_AUTO,
-    };
-    // `z_internal_congestion_control_default_request()` = BLOCK
-    // (`api/constants.h:224-226`) — NOT the DROP the push-side default uses.
-    (*options).congestion_control = crate::qos::Z_CONGESTION_CONTROL_BLOCK;
-    (*options).priority = crate::qos::Z_PRIORITY_DEFAULT;
-    (*options).is_express = false;
-    #[cfg(feature = "local-queryable")]
-    {
-        (*options).allowed_destination = crate::locality::Z_LOCALITY_ANY;
-    }
-    (*options).target = Z_QUERY_TARGET_BEST_MATCHING;
-    (*options).timeout_ms = 0;
-    (*options).attachment = core::ptr::null_mut();
-    #[cfg(feature = "unstable-api")]
-    {
-        (*options).source_info = core::ptr::null_mut();
-        (*options).cancellation_token = core::ptr::null_mut();
-    }
-    (*options).accept_replies = crate::reply_keyexpr::Z_REPLY_KEYEXPR_MATCHING_QUERY;
+    // SAFETY: the caller's.
+    unsafe { write_defaults(options.cast(), &GET_DEFAULTS) };
 }
 
 // --- query-option constructors ---------------------------------------------
@@ -1185,10 +1333,11 @@ impl GetMoved {
     /// room.
     ///
     /// `allowed_destination` is the shape's ([`PicoQueryQos::destination`]):
-    /// `Locality::Remote` without `local-queryable`, where pico's field does not exist
-    /// (`Z_FEATURE_LOCAL_QUERYABLE` defaults to 0) and a default pico build has no
-    /// local queryable for a get to reach; the caller's own value with it, where a
-    /// get reaches the session's own queryables inside the call, on the calling
+    /// the caller's own value with `locality-options-query`, and without the field
+    /// (`Z_FEATURE_LOCAL_QUERYABLE` defaults to 0) `Locality::Remote` where the build has
+    /// no `local-queryable`, as a default pico build has no local queryable for a get to
+    /// reach, and `Locality::Any` where it has, the session's policy deciding. A get that
+    /// reaches the session's own queryables does so inside the call, on the calling
     /// thread, as pico's `_z_session_deliver_query_locally` does. See the
     /// argument above [`reply_callback`] for what each arm means for the
     /// reply callback.
@@ -1248,12 +1397,10 @@ impl GetMoved {
             opts.set_source_info(si);
         }
 
-        // `Z_QUERY_TARGET_BEST_MATCHING` is deliberately NOT representable in wz's
-        // `QueryTarget`: pico's encoder clears the target ext when the value is
-        // BEST_MATCHING (`protocol/definitions/network.c:27`), so "no ext" IS how
-        // BEST_MATCHING is transmitted and leaving `opts.target` unset reproduces
-        // those bytes exactly. An unknown value takes the same path as pico's own
-        // `!=` predicate would.
+        // `Z_QUERY_TARGET_BEST_MATCHING` is the default `QueryTarget` leaves unset, and an
+        // unknown value takes the same path. A target set here is the get's own, kept with
+        // it as pico keeps `pq->_target`; its Request carries none in the session's wire
+        // dialect (`WireDialect::requests_carry_target`), as pico's carries none.
         match target {
             Z_QUERY_TARGET_ALL => opts.set_target(QueryTarget::All),
             Z_QUERY_TARGET_ALL_COMPLETE => opts.set_target(QueryTarget::AllComplete),
@@ -1332,7 +1479,7 @@ impl GetShape {
     /// What a NULL options pointer of either door means: the values `z_get_options_default` and
     /// `z_querier_options_default` write, as pico reads a NULL pointer as its defaults
     /// (`api.c:1756-1761`).
-    pub(crate) fn defaults() -> Self {
+    pub(crate) const fn defaults() -> Self {
         Self {
             target: Z_QUERY_TARGET_BEST_MATCHING,
             consolidation: Z_CONSOLIDATION_MODE_AUTO,
@@ -1364,15 +1511,17 @@ impl GetShape {
                     congestion_control: field(options, facts.congestion_control),
                     priority: field(options, facts.priority),
                     is_express: field(options, facts.is_express),
-                    #[cfg(feature = "local-queryable")]
+                    #[cfg(feature = "locality-options-query")]
                     destination: crate::locality::locality_from_pico(field(
                         options,
                         facts.destination,
                     )),
-                    // Without the field a get reaches remote queryables only, as pico's does
-                    // without `Z_FEATURE_LOCAL_QUERYABLE`.
-                    #[cfg(not(feature = "local-queryable"))]
-                    destination: Locality::Remote,
+                    // Without the field a get takes the locality of every entity of the build:
+                    // remote only without the delivery, as pico's without
+                    // `Z_FEATURE_LOCAL_QUERYABLE`, and every one with it, the session's policy
+                    // deciding.
+                    #[cfg(not(feature = "locality-options-query"))]
+                    destination: crate::locality::default_locality!("local-queryable"),
                 },
             }
         }
@@ -1392,8 +1541,8 @@ pub(crate) struct ShapeFacts {
     pub(crate) congestion_control: usize,
     pub(crate) priority: usize,
     pub(crate) is_express: usize,
-    /// Only with `local-queryable`: without it the structs have no such field.
-    #[cfg(feature = "local-queryable")]
+    /// Only with `locality-options-query`: without it the structs have no such field.
+    #[cfg(feature = "locality-options-query")]
     pub(crate) destination: usize,
 }
 
@@ -1406,7 +1555,7 @@ pub(crate) static GET_SHAPE: ShapeFacts = ShapeFacts {
     congestion_control: field_at!(z_get_options_t, congestion_control: crate::qos::z_congestion_control_t),
     priority: field_at!(z_get_options_t, priority: crate::qos::z_priority_t),
     is_express: field_at!(z_get_options_t, is_express: bool),
-    #[cfg(feature = "local-queryable")]
+    #[cfg(feature = "locality-options-query")]
     destination: field_at!(z_get_options_t, allowed_destination: crate::locality::z_locality_t),
 };
 
@@ -1471,18 +1620,22 @@ pub(crate) enum GetFrom {
         keyexpr: *const z_loaned_keyexpr_t,
         options: *mut z_get_options_t,
         addressed: Result<Option<SessionZid>, ZResult>,
+        /// How the node `addressed` names is asked where no link reaches it.
+        fallback: NodeFallback,
         links: DoorLinks,
     },
     Querier {
         querier: *const crate::querier::z_loaned_querier_t,
         options: *mut crate::querier::z_querier_get_options_t,
     },
-    /// A liveliness snapshot of the tokens alive under the key, on the session `zs` names.
+    /// A liveliness snapshot of the tokens alive under the key, on the session `zs` names, asked
+    /// on the links of `links` (`zext_liveliness_get`), every link for the upstream door.
     #[cfg(feature = "liveliness-get")]
     Liveliness {
         zs: *const z_loaned_session_t,
         keyexpr: *const z_loaned_keyexpr_t,
         options: *mut crate::liveliness::z_liveliness_get_options_t,
+        links: DoorLinks,
     },
 }
 
@@ -1508,21 +1661,22 @@ pub(crate) struct GetSource<'a> {
     pub(crate) asked_for: GetFor,
     /// The get's one callback, which holds whom the get is asked under until the closure's drop
     /// has run ([`reply_callback`]).
-    pub(crate) callback: ReplyCallback,
+    pub(crate) callback: crate::session::Reply,
 }
 
 /// Whom a get is asked for beside its key: the node it is addressed to (`zext_get`), the
 /// write filter of the querier asking, by which the engine decides the links the get goes out on
 /// as the session's `write-filter-scope` says
-/// ([`wz_capi_port::SessionEngine::get_through_filter`]), and the set of links the get or its
+/// ([`wz_capi_port::SessionApi::get_through_filter`]), and the set of links the get or its
 /// querier was limited to (`zext_get`, `zext_declare_querier`). None of them,
 /// for a get of the session.
 pub(crate) struct GetFor {
-    /// Whom the get is asked for, which ends it as it goes: a querier's place, as zenoh-pico's
-    /// querier undeclaration ends its pending queries (`SessionEngine::cancel_gets_of`). Null for
-    /// a get of the session.
-    pub(crate) owner: *const c_void,
+    /// Whom the get is asked for, which ends it as it goes: a querier, as zenoh-pico's querier
+    /// undeclaration ends its pending queries (`wz_capi_port::SessionApi::cancel_gets_of`). None for a get of
+    /// the session.
+    pub(crate) owner: Option<wz_capi_port::GetsOwner>,
     pub(crate) target_peer: Option<SessionZid>,
+    pub(crate) node_fallback: NodeFallback,
     pub(crate) filter: Option<wz_capi_port::FilterId>,
     pub(crate) links: LinkRestriction,
 }
@@ -1530,8 +1684,9 @@ pub(crate) struct GetFor {
 impl GetFor {
     /// A get of the session: no node, no filter, no set of links, no owner.
     pub(crate) const SESSION: Self = Self {
-        owner: core::ptr::null(),
+        owner: None,
         target_peer: None,
+        node_fallback: NodeFallback::Nothing,
         filter: None,
         links: LinkRestriction::Any,
     };
@@ -1592,13 +1747,17 @@ pub(crate) unsafe fn get_family(
             keyexpr,
             options,
             addressed,
+            fallback,
             links,
         } => {
             let asks = Asks::Query {
                 shape: GetShape::of(options.cast(), &GET_SHAPE),
                 fallback: None,
             };
-            session_source(zs, keyexpr, asks, addressed, links, closure)
+            session_source(zs, keyexpr, asks, addressed, links, closure).map(|mut source| {
+                source.asked_for.node_fallback = fallback;
+                source
+            })
         }
         GetFrom::Querier { querier, .. } => crate::querier::source_of(querier, closure),
         #[cfg(feature = "liveliness-get")]
@@ -1606,7 +1765,8 @@ pub(crate) unsafe fn get_family(
             zs,
             keyexpr,
             options,
-        } => crate::liveliness::source_of(zs, keyexpr, options, closure),
+            links,
+        } => crate::liveliness::source_of(zs, keyexpr, options, links, closure),
     };
     // A refusal drops the closure adopted above, or the callback made of it, so the get is
     // reported over with nothing sent.
@@ -1624,16 +1784,17 @@ pub(crate) unsafe fn get_family(
     let GetFor {
         owner,
         target_peer,
+        node_fallback,
         filter,
         links,
     } = asked_for;
     let token = moved.token.take().map(TokenRef::shared);
     let mut request;
-    let (kind, of) = match asks {
+    // The set a snapshot is asked on: a query carries its own in its options.
+    let (kind, of, snapshot_links) = match asks {
         Asks::Query { shape, fallback } => {
             // A get on a session the application drives while no link of it is up is refused and
-            // counted, as a put is (`wz_capi_coop::CoopEngine::write_unlinked`).
-            #[cfg(not(feature = "engine-tokio"))]
+            // counted, as a put is (`wz_capi_coop::Session::write_unlinked`).
             if engine.write_unlinked() {
                 return crate::result::Z_ERR_TRANSPORT_NOT_AVAILABLE;
             }
@@ -1642,6 +1803,12 @@ pub(crate) unsafe fn get_family(
             // set asks no link and the get answers `ZEXT_ERR_UNSUPPORTED`
             // (`refusal::refusal_code`).
             request.links = links;
+            // SAFETY: the door's report stands for the call (`zext_get`'s frame), and the options
+            // lend it for the call alone.
+            #[cfg(feature = "link-report")]
+            if let Some(report) = unsafe { ext.report() } {
+                request.link_report = Some(report);
+            }
             // A target reaches here only from `zext_get`'s destination, admitted by the
             // session's snapshot, so only a build whose domain allows the `targeted-query` policy
             // on can be handed one. Read as a `const` item, the domain is decided when the crate
@@ -1653,10 +1820,12 @@ pub(crate) unsafe fn get_family(
             const TARGETED: bool = crate::get_to_peer::TARGETED_IN_DOMAIN;
             if TARGETED {
                 request.target_peer = target_peer;
+                request.node_fallback = node_fallback;
             }
             (
                 crate::object_slot::Kind::Get,
                 wz_capi_port::GetOf::Query(&request),
+                LinkRestriction::Any,
             )
         }
         // A snapshot is asked as a declaration-plane Interest, not as a query: it carries none of
@@ -1671,6 +1840,7 @@ pub(crate) unsafe fn get_family(
                 // never hands an error reply: the deadline wz keeps ends it with the drop alone.
                 told: wz_session_core::reply_sink::DeadlineTold::Silent,
             },
+            links,
         ),
     };
     fan_get_told(
@@ -1686,9 +1856,16 @@ pub(crate) unsafe fn get_family(
                 wire: &wire,
                 of,
             };
-            let leg = leg.asked_for(owner);
+            let leg = match owner {
+                Some(owner) => leg.asked_for(owner),
+                None => leg,
+            };
             match filter {
                 Some(filter) => engine.get_through_filter(filter, ask, token, leg),
+                // Read as a constant first, so a build whose doors state no set keeps no branch.
+                None if cfg!(feature = "switch-doors") && snapshot_links.is_restricted() => {
+                    engine.get_on_link_set(ask, snapshot_links, token, leg)
+                }
                 None => engine.get(ask, token, leg),
             }
         },
@@ -1777,7 +1954,8 @@ pub(crate) struct PicoQueryQos {
     /// Bypass batching for lower latency.
     pub(crate) is_express: bool,
     /// Where the query may go: the options' `allowed_destination` with
-    /// `local-queryable`, remote only without it. Not a QoS field, but declared by
+    /// `locality-options-query`, and without it the locality of every entity of the build
+    /// (`default_locality`). Not a QoS field, but declared by
     /// the same two structs and inherited by a querier's gets the same way.
     pub(crate) destination: Locality,
 }
@@ -1789,7 +1967,7 @@ impl PicoQueryQos {
     /// to `QosLevel::DEFAULT`'s neighbourhood but NOT to it — pico's request
     /// default is BLOCK where the wire DEFAULT byte is DROP — so a default
     /// `z_get` does put a QoS ext on the wire, which is what pico itself does.
-    pub(crate) fn defaults() -> Self {
+    pub(crate) const fn defaults() -> Self {
         Self {
             congestion_control: crate::qos::Z_CONGESTION_CONTROL_BLOCK,
             priority: crate::qos::Z_PRIORITY_DEFAULT,
@@ -1802,14 +1980,14 @@ impl PicoQueryQos {
 /// The engine's issue of one get, as [`fan_get_told`] hands it the key, the token that cancels it
 /// and the get's one callback.
 pub(crate) type IssueGet<'a> =
-    dyn FnMut(&str, Option<TokenRef>, ReplyCallback) -> Result<usize, Refusal> + 'a;
+    dyn FnMut(&str, Option<TokenRef>, crate::session::Reply) -> Result<usize, Refusal> + 'a;
 
 // Its tests ask a session of the cooperative engine that listens.
-#[cfg(all(test, not(feature = "engine-tokio"), feature = "peer"))]
+#[cfg(all(test, feature = "peer"))]
 pub(crate) fn fan_get(
     engine: &EngineHold,
     kind: crate::object_slot::Kind,
-    callback: ReplyCallback,
+    callback: crate::session::Reply,
     keyexpr: &str,
     token: Option<TokenRef>,
     issue: &mut IssueGet<'_>,
@@ -1827,7 +2005,7 @@ pub(crate) fn fan_get(
 
 /// Ask one C get of the engine across every connected face and, where its destination admits
 /// session-local traffic, of the session's own queryables, returning `Z_OK`. The legs are the
-/// engine's one get ([`wz_capi_port::SessionEngine::get`]): the tokio engine's registry fan,
+/// engine's one get ([`wz_capi_port::SessionApi::get`]): the tokio engine's registry fan,
 /// shared with the zenoh-c ABI, or the cooperative engine's links, groups and own queryables.
 ///
 /// A get is handed to the engine with its token, which the engine registers the get's fan on
@@ -1837,18 +2015,20 @@ pub(crate) fn fan_get(
 /// `vendor/zenoh-pico/src/session/cancellation.c` @ `? Z_ERR_CANCELLED`). A get with no told end
 /// is handed as its one callback, made of its C closure ([`reply_callback`]), and lies in no
 /// place: the engine's row of it is all it holds, and the engine's table of pending gets is what
-/// refuses one past its bound. A told get lies in a place of its session's ([`GetPlace`], of
-/// `kind`): its callback and how its end is told, so it takes no memory of its own. A session
-/// with no place left refuses it, as pico refuses a pending query its heap cannot hold
+/// refuses one past its bound. A told get on the cooperative engine is so too: its callback holds
+/// how its end is told (`crate::callbacks::PicoReply::told`), so the engine's row is all of it
+/// and `kind` names no place. On the tokio engine a told get lies in a place of its session's
+/// (`GetPlace`, of `kind`): its callback and how its end is told. A session with no place left
+/// refuses it, as pico refuses a pending query its heap cannot hold
 /// (`_Z_ERR_SYSTEM_OUT_OF_MEMORY`), the callback dropped, so the get is reported over with
-/// nothing sent. The engine is handed a callback over the place ([`get_callback`]), whose drop at
+/// nothing sent; the engine is handed a callback over the place (`get_callback`), whose drop at
 /// the get's end gives the place back. The door reads nothing of the get after it handed the
 /// callback over: the engine may have ended the get before it returned.
 ///
 /// The get's end is told through the door's half `ext` names, when it names one: an engine that
-/// keeps no end of a get refuses it with `ZEXT_ERR_UNSUPPORTED` before it takes a place, and the
-/// place made keeps how the end reaches the program (`crate::get_end::ToldEnd`), told by the
-/// place's callback as the engine lets it go, the door telling nothing of it after.
+/// keeps no end of a get refuses it with `ZEXT_ERR_UNSUPPORTED` before anything of it is made,
+/// and the get's callback, or its place, keeps how the end reaches the program, told as the engine
+/// lets the callback go, the door telling nothing of it after.
 ///
 /// An engine issues its legs with none of its locks held across a leg: a leg can
 /// stage work whose drain fires a C callback, and a pico callback is explicitly
@@ -1869,7 +2049,7 @@ pub(crate) fn fan_get(
 pub(crate) fn fan_get_told(
     engine: &EngineHold,
     kind: crate::object_slot::Kind,
-    callback: ReplyCallback,
+    callback: crate::session::Reply,
     keyexpr: &str,
     token: Option<TokenRef>,
     ext: crate::get_end::GetExt,
@@ -1882,37 +2062,19 @@ pub(crate) fn fan_get_told(
     if door.is_some() && !engine.tells_get_ends() {
         return crate::result::ZEXT_ERR_UNSUPPORTED;
     }
-    #[cfg(feature = "get-options")]
-    let told = door.is_some();
     #[cfg(not(feature = "get-options"))]
-    let told = {
-        let _ = ext;
-        false
-    };
+    let _ = ext;
     // The token is the get's, handed to the engine, which registers the get's fan on it before
     // any leg is asked and keeps it with its own record of the get, after its callback.
-    let issued = if !told {
-        // Nothing of the get is the door's to keep: its callback is all of it.
+    let issued = {
+        // The get's row is all of it, a told one's end in its callback: no place of `kind`.
+        let _ = (engine, kind);
+        #[cfg(feature = "get-options")]
+        let callback = match door {
+            Some(door) => callback.told(door),
+            None => callback,
+        };
         issue(keyexpr, token, callback)
-    } else {
-        let Some(slot) = crate::object_slot::Slot::<GetRecord>::take_entity(engine, kind) else {
-            return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
-        };
-        // SAFETY: the place is sized and aligned for a record and holds none, and a whole one is
-        // written there.
-        let place = unsafe {
-            slot.fill_in_place(|at| {
-                at.write(GetRecord {
-                    program: core::mem::ManuallyDrop::new(GetPlace {
-                        callback,
-                        #[cfg(feature = "get-options")]
-                        told: door.map(crate::get_end::DoorTold::placed_end),
-                    }),
-                });
-            })
-        };
-        // SAFETY: the place was filled just above, and its one callback is made here.
-        issue(keyexpr, token, unsafe { get_callback(place) })
     };
     // R2959 — a declared key goes out as its alias where the leg can name one, and the row's
     // reply gate still matches the literal. The engine drops the callback once the get is over,
@@ -1923,96 +2085,6 @@ pub(crate) fn fan_get_told(
         Ok(_) => Z_OK,
         Err(refused) => refusal_code(refused, Door::Get),
     }
-}
-
-/// The record of one get the program issued with a told end, the program's kind of its row's
-/// (`GetRecord::program`), held by the callback over it ([`get_callback`]), whose drop at the
-/// get's end gives the row back: the get's one callback is dropped, its C `drop(context)` runs,
-/// and the get is over.
-pub(crate) struct GetPlace {
-    callback: ReplyCallback,
-    /// How the get's end reaches a program that asked to be told it (`crate::get_end`).
-    #[cfg(feature = "get-options")]
-    told: Option<crate::get_end::ToldEnd>,
-}
-
-/// The callback the engine is handed over a get's place: it hands each reply the get's row
-/// admitted to the get's one callback, and its drop, the get's end, gives the
-/// place back ([`end_get`]).
-///
-/// # Safety
-/// `place` holds a filled record of the program's kind ([`GetPlace`]) no callback of which was
-/// made: the one made here is what gives it back.
-unsafe fn get_callback(place: *mut GetRecord) -> ReplyCallback {
-    /// # Safety
-    /// `context` is a place the callback holds.
-    unsafe fn call(context: *mut c_void, view: &ReplyRef<'_>) {
-        // SAFETY: the caller's: the place stands while the callback holds it.
-        let get = unsafe { &(*context.cast::<GetRecord>()).program };
-        get.callback.call(view);
-    }
-    /// # Safety
-    /// `context` is a place the callback holds.
-    #[cfg(feature = "get-options")]
-    unsafe fn told(context: *mut c_void, end: wz_capi_port::GetOutcome) {
-        // SAFETY: the caller's: the place stands while the callback holds it.
-        if let Some(told) = unsafe { told_of(context.cast::<GetRecord>()) } {
-            // SAFETY: the port tells the end once, as the callback is let go of, before its drop
-            // (`end_get`) runs the closure's.
-            unsafe { told.tell(end) };
-        }
-    }
-    // SAFETY: the caller's: the place stands until `end_get` gives it back. `call` reads the
-    // get's callback through a shared borrow, which it admits from any thread
-    // ([`reply_callback`]), and `end_get` runs once, after the last call. `told` runs once,
-    // as the callback is let go of, before `end_get`.
-    #[cfg(feature = "get-options")]
-    if unsafe { told_of(place) }.is_some() {
-        return unsafe {
-            ReplyCallback::raw_told(call, place.cast::<c_void>(), Some(end_get), told)
-        };
-    }
-    unsafe { ReplyCallback::raw(call, place.cast::<c_void>(), Some(end_get)) }
-}
-
-/// The end of a program's get: its record, at `context`, dropped where it lies (the C closure
-/// first, then its registration on its token) and its row given back. The one body that does it,
-/// for the callback's drop and for a get refused before its callback was made ([`fan_get_told`]), so
-/// the record's drop is compiled once; out of line, since the callback reaches it through a
-/// pointer whatever the inliner does with the other caller.
-///
-/// # Safety
-/// `context` holds a filled record of the program's kind ([`GetPlace`]) nothing else gives back,
-/// not read after this call.
-#[inline(never)]
-unsafe fn end_get(context: *mut c_void) {
-    let place = context.cast::<GetRecord>();
-    // A told get's end was told as its callback was let go of, just before this: the closure's
-    // drop, which the door took off it, runs now, before the rest of the record goes.
-    #[cfg(feature = "get-options")]
-    // SAFETY: the caller's: the place stands until it is given back below.
-    if let Some(told) = unsafe { told_of(place) } {
-        // SAFETY: the port told the end once, before this drop of the callback; this is the
-        // closure's one drop.
-        unsafe { told.drop_closure() };
-    }
-    // SAFETY: the caller's: the row was written with the program's record, dropped once, here,
-    // and the place given back after it.
-    unsafe {
-        core::mem::ManuallyDrop::drop(&mut (*place).program);
-        crate::object_slot::release_entity(place);
-    }
-}
-
-/// How the end of the get whose place is `place` reaches its program, when it was asked to be told.
-///
-/// # Safety
-/// `place` holds a filled record of the program's kind, standing for `'a`.
-#[cfg(feature = "get-options")]
-unsafe fn told_of<'a>(place: *mut GetRecord) -> Option<&'a crate::get_end::ToldEnd> {
-    // SAFETY: the caller's.
-    let program: &'a GetPlace = unsafe { &(*place).program };
-    program.told.as_ref()
 }
 
 /// Send a distributed query (pico `z_get`). Consumes the moved closure and the
@@ -2054,6 +2126,7 @@ pub unsafe extern "C" fn z_get(
                 keyexpr,
                 options,
                 addressed: Ok(None),
+                fallback: NodeFallback::Nothing,
                 links: DoorLinks::NONE,
             },
             parameters,
@@ -2083,6 +2156,7 @@ pub unsafe extern "C" fn z_get_with_parameters_substr(
                 keyexpr,
                 options,
                 addressed: Ok(None),
+                fallback: NodeFallback::Nothing,
                 links: DoorLinks::NONE,
             },
             parameters,
@@ -2409,7 +2483,7 @@ mod tests {
 
     /// A reply names the node at the far end of its link where its engine stated one, and a copy
     /// kept past its callback keeps it; a reply its engine stated none for is answered as one of no
-    /// link. Turned red by a marshal that does not read it off its view (`ReplyMarshal::new`) or a
+    /// link. Turned red by a marshal that does not read it off its view (`ReplyMarshal::over`) or a
     /// kept copy that drops it (`SampleParts::write_kept`).
     #[cfg(feature = "link-peer")]
     #[test]
@@ -2467,7 +2541,7 @@ mod tests {
         marshal.bind();
         assert_eq!(
             read(&marshal),
-            view.payload.as_ptr(),
+            view.payload.flat().expect("one slice").as_ptr(),
             "read where the view holds it"
         );
         let mut kept = marshal.deep_copy().expect("room for the copy");
@@ -2475,9 +2549,107 @@ mod tests {
         kept.bind();
         assert_ne!(
             read(&kept),
-            view.payload.as_ptr(),
+            view.payload.flat().expect("one slice").as_ptr(),
             "the kept reply owns its bytes"
         );
+    }
+
+    /// A reply whose byte strings its answerer lends along chains of its chunks, as a cache of the
+    /// session answers its own get, is marshalled with each of them whole, in order, read from a
+    /// copy held for the call: its payload, attachment, schema and timestamp. An error lent along
+    /// a chain is read whole the same way; a reply that lies whole is lent where it
+    /// lies, with no copy; and one the pools have no room to copy is not lent at all. Turned red by
+    /// a copy of a walked run's first slice alone, a part of the copy dropped, a copy made of a
+    /// reply that lies whole (`whole_parts`), or a reply lent with no room for its copy.
+    #[test]
+    fn a_reply_lent_walked_is_read_whole_from_a_copy_held_for_the_call() {
+        use wz_session_core::byte_run::{laid_in_chunks, ChainRun};
+        use wz_session_core::chunks::{ChunkId, ChunkSpan};
+        let (mut payload, mut schema, mut attachment) = ([0u8; 32], [0u8; 32], [0u8; 32]);
+        let payload = laid_in_chunks(&mut payload, 3, b"PAYLOAD").expect("a chain");
+        let schema = laid_in_chunks(&mut schema, 2, b"text").expect("a chain");
+        let attachment = laid_in_chunks(&mut attachment, 3, b"ATTACHED").expect("a chain");
+        let view = ReplyRef {
+            payload: payload.run(),
+            encoding: Some((0x0B, Some(schema.run()))),
+            attachment: Some(attachment.run()),
+            ..stamped(Some(42))
+        };
+        let mut read = None;
+        let lent = lend_whole(&view, &mut |parts| {
+            // SAFETY: the marshal is dropped before `view` and `parts`.
+            let mut marshal = unsafe { ReplyMarshal::over(&view, parts) };
+            marshal.bind();
+            let sample = marshal.sample.as_loaned();
+            // SAFETY: the sample is the marshal's, alive and bound while it is read.
+            read = Some(unsafe {
+                let bytes = |bytes: *const crate::abi::z_loaned_bytes_t| {
+                    crate::bytes::bytes_ref(bytes)
+                        .expect("bytes")
+                        .as_slice()
+                        .to_vec()
+                };
+                let encoding = crate::pubsub::z_sample_encoding(sample);
+                let state = &*(*encoding).handle.cast::<crate::encoding::EncodingState>();
+                (
+                    bytes(crate::pubsub::z_sample_payload(sample)),
+                    bytes(crate::pubsub::z_sample_attachment(sample)),
+                    state.view().schema.map(<[u8]>::to_vec),
+                    (*crate::pubsub::z_sample_timestamp(sample)).time,
+                )
+            });
+        });
+        assert!(lent, "a reply lent walked is lent whole");
+        assert_eq!(
+            read,
+            Some((
+                b"PAYLOAD".to_vec(),
+                b"ATTACHED".to_vec(),
+                Some(b"text".to_vec()),
+                42
+            ))
+        );
+
+        let error = ReplyRef {
+            payload: payload.run(),
+            ..ReplyRef::new(1, "demo/err", ReplyKind::Err, &[])
+        };
+        let mut error_read = None;
+        lend_whole(&error, &mut |parts| {
+            // SAFETY: as above.
+            let marshal = unsafe { ReplyMarshal::over(&error, parts) };
+            error_read = Some(marshal.err_payload.as_slice().to_vec());
+        });
+        assert_eq!(error_read, Some(b"PAYLOAD".to_vec()), "an error, whole");
+
+        let flat = stamped(Some(42));
+        let mut at = None;
+        lend_whole(&flat, &mut |[payload, _, _]| at = Some(payload.as_ptr()));
+        assert_eq!(
+            at,
+            flat.payload.flat().map(<[u8]>::as_ptr),
+            "a reply that lies whole is lent where it lies"
+        );
+
+        // A run longer than any block of the pools: one chunk's bytes, its length claimed past them.
+        let mut one = [0u8; 8];
+        laid_in_chunks(&mut one, 4, b"huge").expect("a chunk");
+        let huge = ChainRun::of(
+            ChunkSpan::over_bytes(&mut one, 8),
+            ChunkId::from_index(0),
+            0,
+            usize::MAX / 2,
+        );
+        let too_long = ReplyRef {
+            payload: huge.run(),
+            ..stamped(None)
+        };
+        let mut called = false;
+        assert!(
+            !lend_whole(&too_long, &mut |_| called = true),
+            "no room for the copy, nothing is lent"
+        );
+        assert!(!called);
     }
 
     /// A reply and a reply error are cloned through one body: each owned copy holds a kept reply
@@ -2526,6 +2698,40 @@ mod tests {
         }
     }
 
+    /// A kept reply's parts are written where they lie in the copy and read back as the reply lent
+    /// them once the lent one is gone: its payload, its attachment and its timestamp. Turned red
+    /// by a copy that writes its parts anywhere but its own field (`ReplyMarshal::deep_copy_into`)
+    /// or reads one part for another.
+    #[test]
+    fn a_kept_reply_reads_back_the_parts_it_was_lent() {
+        let view = ReplyRef {
+            attachment: Some(wz_session_core::byte_run::RunRef::of(b"att")),
+            ..stamped(Some(42))
+        };
+        // SAFETY: the marshal is dropped before `view`.
+        let mut marshal = unsafe { ReplyMarshal::new(&view) };
+        marshal.bind();
+        let mut kept = marshal.deep_copy().expect("room for the copy");
+        drop(marshal);
+        kept.bind();
+        let sample = kept.sample.as_loaned();
+        // SAFETY: the copy is bound and alive while it is read.
+        unsafe {
+            let bytes = |at| {
+                crate::bytes::bytes_ref(at)
+                    .expect("a part")
+                    .as_slice()
+                    .to_vec()
+            };
+            assert_eq!(bytes(crate::pubsub::z_sample_payload(sample)), b"v");
+            assert_eq!(bytes(crate::pubsub::z_sample_attachment(sample)), b"att");
+            let stamp = &*crate::pubsub::z_sample_timestamp(sample);
+            assert!(stamp.valid);
+            assert_eq!(stamp.time, 42);
+            assert_eq!(stamp.id.id[..2], [7, 8]);
+        }
+    }
+
     /// A kept reply cloned is the one object held once more: the clone takes no place of the pool
     /// of replies, reads the reply after the first owner's drop, and the place goes back at the
     /// last owner's drop alone. An owned error of the kept reply is one owner more of it too.
@@ -2563,8 +2769,8 @@ mod tests {
             ))
             .expect("a payload");
             assert_eq!(
-                payload.as_slice(),
                 view.payload,
+                payload.as_slice(),
                 "read after the other owners let go"
             );
             assert!(let_go_of_reply(again), "the last owner gives it back");
@@ -2650,7 +2856,7 @@ mod tests {
     /// source of the reply's sample, for an Ok reply and an Err alike, and a reply kept past its
     /// callback names the same one. Turned red by a door that answers the sample's source info
     /// (`z_reply_replier_id`), by a marshal that does not read the view's responder
-    /// (`ReplyMarshal::new`), or by a kept copy that does not carry it (`deep_copy_into`).
+    /// (`ReplyMarshal::over`), or by a kept copy that does not carry it (`deep_copy_into`).
     #[cfg(feature = "unstable-api")]
     #[test]
     fn a_replier_is_the_responder_the_response_names_not_the_sample_source() {
@@ -3141,16 +3347,15 @@ mod tests {
         );
         assert_eq!(named(7, ""), None);
     }
-    /// A get with no told end lies in no place: the engine is handed its one callback, made of its
-    /// C closure, whose drop is the get's end, so a session whose places are all held still asks
-    /// it; a get with no leg and a refused get are over within the call, their callback dropped by
-    /// the engine. A get with a token is handed so too, its token handed to the engine to register
-    /// the get's fan on in its own record, the door registering nothing; the engine's refusal of a
-    /// token cancelling already answers `Z_ERR_CANCELLED`. Turned red by a get that takes a place
-    /// (the count of free places falls while its callback is held, or it is refused with every
-    /// place held), by a token the engine is not handed or the door registers itself, or by a
-    /// callback dropped twice or never.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    /// A get lies in no place: the session lays out none, and the engine is handed its one
+    /// callback, made of its C closure, whose drop is the get's end; a get with no leg and a
+    /// refused get are over within the call, their callback dropped by the engine. A get with a
+    /// token is handed so too, its token handed to the engine to register the get's fan on in its
+    /// own record, the door registering nothing; the engine's refusal of a token cancelling
+    /// already answers `Z_ERR_CANCELLED`. Turned red by a session that lays out a get's place, by
+    /// a token the engine is not handed or the door registers itself, or by a callback dropped
+    /// twice or never.
+    #[cfg(feature = "peer")]
     #[test]
     fn a_get_of_no_told_end_takes_no_place_and_hands_its_token_to_the_engine() {
         use crate::object_slot::{Kind, Slot};
@@ -3175,14 +3380,10 @@ mod tests {
         // SAFETY: the session is live and owned by this frame.
         let handle = unsafe { session_handle(z_session_loan(&session)) };
         let engine = engine_held(handle.expect("an open session has its handle")).clone();
-        // How many get places `engine` has free: each claimed, then all given back.
-        let free = |engine: &EngineHold| {
-            let claimed: Vec<Slot<u64>> =
-                core::iter::from_fn(|| Slot::<u64>::take_entity(engine, Kind::Get)).collect();
-            claimed.len()
-        };
-        let places = free(&engine);
-        assert!(places > 0, "the session's limit admits pending gets");
+        assert!(
+            Slot::<u64>::take_entity(&engine, Kind::Get).is_none(),
+            "the session lays out no place of a get"
+        );
 
         let mut held = None;
         let code = fan_get(
@@ -3207,7 +3408,6 @@ mod tests {
             0,
             "the callback the engine holds holds the get"
         );
-        assert_eq!(free(&engine), places, "a get with no token takes no place");
         drop(held.take());
         assert_eq!(
             DROPS.load(Ordering::SeqCst),
@@ -3240,11 +3440,8 @@ mod tests {
             3,
             "a refused get is over once"
         );
-        assert_eq!(free(&engine), places);
 
         let token = CancellationToken::new().expect("a token place is free");
-        let all: Vec<Slot<u64>> =
-            core::iter::from_fn(|| Slot::<u64>::take_entity(&engine, Kind::Get)).collect();
         let code = fan_get(
             &engine,
             Kind::Get,
@@ -3253,7 +3450,7 @@ mod tests {
             None,
             &mut |_, _, _| Ok(0),
         );
-        assert_eq!(code, Z_OK, "a get in no place is not refused by the places");
+        assert_eq!(code, Z_OK, "a get that reached nobody is over");
         assert_eq!(DROPS.load(Ordering::SeqCst), 4);
         // A get with a token lies in no place either: its token is handed to the engine, which
         // registers the get's fan in its own record of the get.
@@ -3270,17 +3467,12 @@ mod tests {
                 Ok(1)
             },
         );
-        assert_eq!(
-            code, Z_OK,
-            "a get with a token is not refused by the places"
-        );
+        assert_eq!(code, Z_OK, "a get with a token is asked");
         assert_eq!(
             token.active(),
             0,
             "the door registered nothing on the token"
         );
-        drop(all);
-        assert_eq!(free(&engine), places, "and took no place");
         drop(kept);
         assert_eq!(
             DROPS.load(Ordering::SeqCst),
@@ -3310,6 +3502,78 @@ mod tests {
         // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }
+
+    /// Each get door's default is written by its own row through the one writer, as pico's
+    /// defaults by name: a struct that held `0xAA` in every byte holds what a zeroed struct given
+    /// pico's defaults field by field holds, a get's shape where its struct states one. Turned red
+    /// by a default door that writes its struct itself or by another door's row, a row whose size
+    /// leaves a byte unwritten, or a shape default laid at another field's offset.
+    #[test]
+    fn each_get_default_is_written_by_its_row() {
+        use crate::option_defaults::defaulted;
+        use crate::option_fields::zeroed_with;
+        use crate::qos::{Z_CONGESTION_CONTROL_BLOCK, Z_PRIORITY_DEFAULT};
+        use crate::querier::{
+            z_querier_get_options_default, z_querier_get_options_t, z_querier_options_default,
+            z_querier_options_t, QUERIER_DEFAULTS, QUERIER_GET_DEFAULTS,
+        };
+        use crate::reply_keyexpr::Z_REPLY_KEYEXPR_MATCHING_QUERY;
+        // SAFETY: each door fills a struct of its own type; each expected value is a zeroed
+        // struct given pico's defaults by name.
+        unsafe {
+            let get = defaulted(&GET_DEFAULTS, |at| z_get_options_default(at.cast()));
+            let want = zeroed_with(|want: &mut z_get_options_t| {
+                want.consolidation = z_query_consolidation_t {
+                    mode: Z_CONSOLIDATION_MODE_AUTO,
+                };
+                want.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
+                want.priority = Z_PRIORITY_DEFAULT;
+                want.target = Z_QUERY_TARGET_BEST_MATCHING;
+                want.accept_replies = Z_REPLY_KEYEXPR_MATCHING_QUERY;
+                #[cfg(feature = "locality-options-query")]
+                {
+                    want.allowed_destination = crate::locality::Z_LOCALITY_ANY;
+                }
+            });
+            assert_eq!(get, want, "pico's get defaults");
+
+            let querier = defaulted(&QUERIER_DEFAULTS, |at| z_querier_options_default(at.cast()));
+            let want = zeroed_with(|want: &mut z_querier_options_t| {
+                want.consolidation = z_query_consolidation_t {
+                    mode: Z_CONSOLIDATION_MODE_AUTO,
+                };
+                want.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
+                want.priority = Z_PRIORITY_DEFAULT;
+                want.target = Z_QUERY_TARGET_BEST_MATCHING;
+                want.accept_replies = Z_REPLY_KEYEXPR_MATCHING_QUERY;
+                #[cfg(feature = "locality-options-query")]
+                {
+                    want.allowed_destination = crate::locality::Z_LOCALITY_ANY;
+                }
+            });
+            assert_eq!(querier, want, "pico's querier defaults");
+
+            let querier_get = defaulted(&QUERIER_GET_DEFAULTS, |at| {
+                z_querier_get_options_default(at.cast());
+            });
+            let want = zeroed_with(|_: &mut z_querier_get_options_t| {});
+            assert_eq!(querier_get, want, "every querier get option null");
+
+            #[cfg(feature = "liveliness-get")]
+            {
+                use crate::liveliness::{
+                    z_liveliness_get_options_default, z_liveliness_get_options_t,
+                    LIVELINESS_GET_DEFAULTS,
+                };
+                let liveliness = defaulted(&LIVELINESS_GET_DEFAULTS, |at| {
+                    assert_eq!(z_liveliness_get_options_default(at.cast()), Z_OK);
+                });
+                let want = zeroed_with(|_: &mut z_liveliness_get_options_t| {});
+                assert_eq!(liveliness, want, "a zero timeout and no token");
+            }
+        }
+    }
+
     /// A NULL options pointer shapes a get as the options `z_get_options_default` writes do, read
     /// through the one reader a caller's options go through.
     #[test]

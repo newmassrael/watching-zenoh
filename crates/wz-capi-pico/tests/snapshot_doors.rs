@@ -5,14 +5,30 @@
 //! observation plane).
 //!
 //! One test, in a process of its own, because the sampler is the process's: the arms run in order
-//! against it. Two sessions handshake over loopback, so the listening one has received the
-//! handshake's messages; the snapshot is taken of that session. The period is the build's
-//! (`SNAPSHOT_PERIOD_MS`, 1000 by default), and the arm that waits past it sleeps for it.
+//! against it. Two sessions of the simulated world (`crate::world`) handshake over streams of the
+//! program's transport (`crate::streams`), so the listening one has received the handshake's
+//! messages; the snapshot is taken of that session. The arms run in a simulation of the model
+//! checker (`wz_host_sync::model`), whose clock is the one the sampler reads and moves only where
+//! the test sleeps: the period is the build's (`SNAPSHOT_PERIOD_MS`, 1000 by default), a poll at
+//! once finds none due however long the host kept the test's thread, and the arm that waits past
+//! the period sleeps for it.
 
-#![cfg(all(feature = "resource-snapshot", feature = "peer"))]
+#![cfg(all(
+    feature = "resource-snapshot",
+    feature = "peer",
+    feature = "model",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
 
-use std::ffi::{c_void, CString};
-use std::time::Duration;
+#[path = "support/program_streams.rs"]
+mod streams;
+#[path = "support/program_world.rs"]
+mod world;
+
+use std::ffi::c_void;
 
 use wz_capi_pico::result::{Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK};
 use wz_capi_pico::snapshot::{
@@ -20,38 +36,22 @@ use wz_capi_pico::snapshot::{
     zext_snapshot_set_source, ZEXT_SNAPSHOT_HAS_CPU, ZEXT_SNAPSHOT_HAS_HEAP,
     ZEXT_SNAPSHOT_HAS_TASKS,
 };
-use wz_capi_pico::{
-    z_close, z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
-    z_owned_session_t, z_session_drop, z_session_loan, z_session_loan_mut, z_session_move,
-    zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
-};
-use wz_runtime_tokio_test_support::free_port;
+use wz_capi_pico::{z_config_default, z_owned_config_t, z_session_loan};
 use wz_session_core::caps::{SNAPSHOT_HISTOGRAM_BUCKETS, SNAPSHOT_PERIOD_MS};
 use wz_session_core::resource_snapshot::{
     feature_bits, Snapshot, HAS_CPU, HAS_EVENTS, HAS_HEAP, HAS_TASKS, LAYOUT_VERSION,
 };
 
+use streams::Streams;
+use world::World;
+
 type Decoded = Snapshot<SNAPSHOT_HISTOGRAM_BUCKETS>;
 
-unsafe fn open_on(key: u8, port: u16) -> z_owned_session_t {
-    let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+/// A config at its defaults.
+unsafe fn config() -> z_owned_config_t {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
-    assert_eq!(
-        zp_config_insert(z_config_loan_mut(&mut cfg), key, endpoint.as_ptr()),
-        Z_OK
-    );
-    let mut session: z_owned_session_t = std::mem::zeroed();
-    assert_eq!(
-        z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
-        Z_OK
-    );
-    session
-}
-
-unsafe fn close_session(session: &mut z_owned_session_t) {
-    z_close(z_session_loan_mut(session), std::ptr::null());
-    z_session_drop(z_session_move(session));
+    cfg
 }
 
 /// The latest snapshot as the door writes it, decoded.
@@ -85,11 +85,16 @@ unsafe extern "C" fn platform(out: *mut zext_resource_reading_t, _context: *mut 
 
 #[test]
 fn a_snapshot_is_taken_on_its_period_and_read_as_bytes() {
+    wz_host_sync::model::simulate(arms);
+}
+
+/// The arms, in order, on the simulation's clock.
+fn arms() {
     assert_eq!(ZEXT_SNAPSHOT_HAS_CPU, HAS_CPU);
     assert_eq!(ZEXT_SNAPSHOT_HAS_HEAP, HAS_HEAP);
     assert_eq!(ZEXT_SNAPSHOT_HAS_TASKS, HAS_TASKS);
-    // SAFETY: fresh configs and sessions, each closed before the function returns; the buffers are
-    // sized by the door's own answer.
+    // SAFETY: fresh configs and sessions of the world, each closed before the function returns; the
+    // buffers are sized by the door's own answer.
     unsafe {
         // ARM 1: before the first snapshot there is nothing to read, and the size is the build's.
         assert_eq!(zext_snapshot_get_size(), Decoded::SIZE);
@@ -102,10 +107,15 @@ fn a_snapshot_is_taken_on_its_period_and_read_as_bytes() {
         );
         assert_eq!(zext_snapshot_poll(std::ptr::null()), Z_ERR_NULL);
 
-        // The listening session receives the handshake of the one that dials it.
-        let port = free_port();
-        let mut listener = open_on(Z_CONFIG_LISTEN_KEY, port);
-        let mut dialler = open_on(Z_CONFIG_CONNECT_KEY, port);
+        // The listening session receives the handshake of the one that dials it: the dialler's
+        // link is up once the listener has answered the last of it.
+        let world = World::new();
+        let streams = Streams::new();
+        let listener = streams.open_listening(&world, &mut config());
+        let dialler = streams.open_dialling(&world, &mut config());
+        world.until("the dialler's link to come up", || {
+            world.faces_up(&dialler) > 0
+        });
 
         // ARM 2: with a source set, the first poll takes a snapshot of what the source answered and
         // of the messages the session received; a second poll at once finds none due.
@@ -113,8 +123,8 @@ fn a_snapshot_is_taken_on_its_period_and_read_as_bytes() {
             zext_snapshot_set_source(Some(platform), std::ptr::null_mut()),
             Z_OK
         );
-        assert_eq!(zext_snapshot_poll(z_session_loan(&listener)), 1);
-        assert_eq!(zext_snapshot_poll(z_session_loan(&listener)), 0);
+        assert_eq!(zext_snapshot_poll(z_session_loan(&*listener)), 1);
+        assert_eq!(zext_snapshot_poll(z_session_loan(&*listener)), 0);
         let first = read_latest();
         // The ring's loss count is the library's to state, so it is measured exactly when the
         // build has the ring, whatever the program's source answers.
@@ -178,10 +188,10 @@ fn a_snapshot_is_taken_on_its_period_and_read_as_bytes() {
         // ARM 5: past the period the next poll takes another, numbered after the first; with no
         // source the platform's parts are marked unavailable and not read as zero. The dialling
         // session is closed first, and the count of what the node received does not fall with it.
-        close_session(&mut dialler);
-        std::thread::sleep(Duration::from_millis(SNAPSHOT_PERIOD_MS as u64 + 100));
+        world.close(dialler);
+        wz_host_sync::sleep_ms(SNAPSHOT_PERIOD_MS as u64 + 100);
         assert_eq!(zext_snapshot_set_source(None, std::ptr::null_mut()), Z_OK);
-        assert_eq!(zext_snapshot_poll(z_session_loan(&listener)), 1);
+        assert_eq!(zext_snapshot_poll(z_session_loan(&*listener)), 1);
         let second = read_latest();
         assert_eq!(second.sequence, first.sequence.wrapping_add(1));
         assert_eq!(
@@ -197,6 +207,6 @@ fn a_snapshot_is_taken_on_its_period_and_read_as_bytes() {
         );
         assert!(second.interval_sum_us >= first.interval_sum_us);
 
-        close_session(&mut listener);
+        world.close(listener);
     }
 }

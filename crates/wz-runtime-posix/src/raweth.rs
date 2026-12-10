@@ -19,7 +19,8 @@ use core::ffi::c_int;
 
 use wz_runtime_coop::group_transport::GroupSend;
 use wz_runtime_coop::raweth_group::{RawEthDevice, RawEthOpen};
-use wz_runtime_coop::session_drive::{LinkOpenError, WaitOn};
+use wz_runtime_coop::session_drive::WaitOn;
+use wz_session_core::transport_refusal::LinkOpenError;
 
 use crate::net::errno;
 

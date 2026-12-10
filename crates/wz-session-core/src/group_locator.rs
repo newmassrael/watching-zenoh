@@ -33,7 +33,7 @@ use crate::caps::MAX_GROUP_ENDPOINT_LEN;
 use crate::endpoint::{read_endpoint, Scheme};
 #[cfg(feature = "multicast-locator-keys")]
 use crate::locator_grammar::parse_dscp_value;
-use crate::locator_grammar::{config_value, config_values};
+use crate::locator_grammar::{config_value, config_values, span_in, span_text};
 /// `iface=<name-or-address>` (zenoh `BIND_INTERFACE`): the key whose presence in a `udp/`
 /// endpoint's config span makes the endpoint a group pico's listen opens.
 pub const IFACE_KEY: &str = "iface";
@@ -61,11 +61,6 @@ const SHORTEST_GROUP_HEAD: usize = "udp/[ff00::]:0#".len();
 
 /// The shortest text one more extra group takes in a config span.
 const SHORTEST_JOIN: usize = ";join=ff00::".len();
-
-/// The longest interface name or address an endpoint of [`MAX_GROUP_ENDPOINT_LEN`] bytes can
-/// give `iface`: what its field holds.
-pub const GROUP_IFACE_CAPACITY: usize =
-    MAX_GROUP_ENDPOINT_LEN.saturating_sub(SHORTEST_GROUP_HEAD + "iface=".len());
 
 /// The most extra groups an endpoint of [`MAX_GROUP_ENDPOINT_LEN`] bytes can name: what its field
 /// holds. The first `join` of a span needs no separator before it, hence the one byte added.
@@ -104,15 +99,29 @@ impl GroupLocator {
             Self::Udp(_) => None,
         }
     }
+
+    /// The endpoint the group was read from, as written: the one copy of its text, whose views
+    /// the group's fields are. A member's link is reported by it, and a stack whose links are a
+    /// program's hands it the program as it is.
+    pub fn endpoint(&self) -> &str {
+        match self {
+            Self::Udp(group) => group.endpoint(),
+            #[cfg(feature = "transport-link-raweth")]
+            Self::RawEth(group) => group.endpoint(),
+        }
+    }
 }
 
 /// A UDP multicast group and the socket keys its endpoint states. Made only by
 /// [`parse_group_locator`], so each extra group and the bound address are of the group's family.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UdpGroup {
+    /// The endpoint as written, the one copy of its text: `iface` is a view of it.
+    endpoint: heapless::String<MAX_GROUP_ENDPOINT_LEN>,
     group: SocketAddr,
-    /// Empty when the endpoint names no interface, as an empty `iface=` names none.
-    iface: heapless::String<GROUP_IFACE_CAPACITY>,
+    /// Where `iface=`'s value lies in `endpoint`: empty when the endpoint names no interface, as
+    /// an empty `iface=` names none.
+    iface: (u16, u16),
     joins: heapless::Vec<IpAddr, GROUP_JOIN_CAPACITY>,
     #[cfg(feature = "multicast-locator-keys")]
     ttl: Option<u32>,
@@ -123,6 +132,11 @@ pub struct UdpGroup {
 }
 
 impl UdpGroup {
+    /// The endpoint the group was read from, as written.
+    pub fn endpoint(&self) -> &str {
+        &self.endpoint
+    }
+
     /// The group's address and port; port 0 asks the host for one when the group is joined.
     pub fn group(&self) -> SocketAddr {
         self.group
@@ -131,7 +145,8 @@ impl UdpGroup {
     /// `iface=`: the interface, by name or by one of its addresses, the membership is installed
     /// on and what is sent leaves by; `None` leaves the choice to the host.
     pub fn iface(&self) -> Option<&str> {
-        (!self.iface.is_empty()).then_some(self.iface.as_str())
+        let iface = span_text(&self.endpoint, self.iface);
+        (!iface.is_empty()).then_some(iface)
     }
 
     /// Every `join=` group, in the order written, each of the group's family: joined beside the
@@ -180,15 +195,14 @@ impl UdpGroup {
         }
     }
 
-    /// The keys of `config` for the group `group` names.
-    fn read(group: SocketAddr, config: &str) -> Result<Self, GroupLocatorError> {
+    /// The keys of `config`, a view of `endpoint`, for the group `group` names: `endpoint` kept as
+    /// written, a key's text held as a span of it.
+    fn read(endpoint: &str, group: SocketAddr, config: &str) -> Result<Self, GroupLocatorError> {
         let first = |key: &'static str| config_value(config, key);
-        let mut iface = heapless::String::new();
-        if let Some(name) = first(IFACE_KEY) {
-            iface
-                .push_str(name)
-                .map_err(|()| GroupLocatorError::BadValue(IFACE_KEY))?;
-        }
+        let iface = match first(IFACE_KEY) {
+            Some(name) => span_in(endpoint, name).ok_or(GroupLocatorError::BadValue(IFACE_KEY))?,
+            None => (0, 0),
+        };
         let mut joins = heapless::Vec::new();
         for text in config_values(config, JOIN_KEY).filter(|text| !text.is_empty()) {
             let join = read_ip_addr(text.as_bytes())
@@ -229,7 +243,11 @@ impl UdpGroup {
                 Some(parse_dscp_value(text).ok_or(GroupLocatorError::BadValue(DSCP_KEY))?)
             }
         };
+        let mut text = heapless::String::new();
+        text.push_str(endpoint)
+            .map_err(|()| GroupLocatorError::TooLong)?;
         Ok(Self {
+            endpoint: text,
             group,
             iface,
             joins,
@@ -316,7 +334,7 @@ pub fn parse_group_locator(endpoint: &str) -> Result<GroupLocator, GroupLocatorE
         .filter(|group| group.ip().is_multicast())
         .ok_or(GroupLocatorError::NotAGroup)?;
     kept_metadata(parts.metadata)?;
-    UdpGroup::read(group, parts.config).map(GroupLocator::Udp)
+    UdpGroup::read(endpoint, group, parts.config).map(GroupLocator::Udp)
 }
 
 /// Whether every `key=value` of `metadata` is one a group's link keeps.
@@ -439,6 +457,38 @@ mod tests {
             [IpAddr::V6(Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 1))]
         );
         assert_eq!((v6.ttl(), v6.bind(), v6.dscp()), (None, None, None));
+    }
+
+    /// The endpoint is kept as written, in its case and the form its address was written in, and
+    /// the interface read from it is a view of that one text: a member's link is reported by the
+    /// endpoint as zenoh-pico reports it, the address as the user wrote it
+    /// (`vendor/zenoh-pico/src/link/endpoint.c` @
+    /// `static z_result_t _z_locator_address_from_string(_z_string_t *address, const _z_string_t *str) {`),
+    /// while the group is read to its value. Turned red by an endpoint written back from the
+    /// parsed address (`[ff02::1]` for `[FF02:0:0:0:0:0:0:1]`), or an interface kept apart and
+    /// read back otherwise.
+    #[test]
+    fn the_endpoint_is_held_as_written_and_its_interface_is_a_view_of_it() {
+        for (endpoint, iface) in [
+            ("udp/224.0.0.224:7446#iface=eth0", Some("eth0")),
+            ("udp/[FF02:0:0:0:0:0:0:1]:7447#iface=eth1", Some("eth1")),
+            ("udp/[ff02::AB]:7447?rel=0#join=ff02::1;iface=", None),
+            ("udp/[ff05::7a:7703]:0", None),
+        ] {
+            let group = udp(endpoint);
+            assert_eq!(group.endpoint(), endpoint, "{endpoint}");
+            assert_eq!(
+                parse_group_locator(endpoint)
+                    .map(|read| alloc::string::String::from(read.endpoint())),
+                Ok(alloc::string::String::from(endpoint))
+            );
+            assert_eq!(group.iface(), iface, "{endpoint}");
+        }
+        assert_eq!(
+            udp("udp/[FF02:0:0:0:0:0:0:1]:7447").group(),
+            SocketAddr::from((Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 1), 7447)),
+            "the address is read to its value whatever its form"
+        );
     }
 
     /// The group's address and a `join` are read as `core::net` reads an address of either
@@ -663,7 +713,7 @@ mod tests {
         }
         assert_eq!(
             udp(&endpoint).iface().map(str::len),
-            Some(GROUP_IFACE_CAPACITY)
+            Some(MAX_GROUP_ENDPOINT_LEN - "udp/[ff00::]:0#iface=".len())
         );
 
         let mut endpoint = String::from("udp/[ff00::]:0#join=ff00::");

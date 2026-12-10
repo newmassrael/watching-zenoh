@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The gate is its port, run as scripts/wz-verify.sh armed_oracle_census by
+# every caller of the gate. This file stays for the modules that import it
+# until they are ported: lib/runci_plan.py.
 
 """R2208 (no register item) — WHAT A MACHINE MUST ALREADY HAVE for the lanes
 `run-ci.sh` arms, and a way to ASK a machine whether it has them.
@@ -89,7 +93,8 @@ import shlex
 import subprocess
 import sys
 
-import test_sources
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import test_sources  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 RUN_CI = ROOT / "scripts" / "run-ci.sh"
@@ -175,13 +180,6 @@ ROWS: dict[str, tuple[str, tuple[tuple[str, str], ...]]] = {
             ("python-module", "ensurepip"),
             ("file", "/usr/include/google/protobuf/descriptor.proto"),
         ),
-    ),
-    # The two forms of the pico library (one, and the core with its additional library) compiled
-    # by `scripts/pico-additional-forms.sh` and driven by one C scenario each: the test builds the
-    # scenario with the host's C compiler (`CC`, `cc` by default) against each form's headers.
-    "WZ_PICO_FORMS_REQUIRE": (
-        "wz-integration-tests/tests/it/files/pico_additional_split_wire.rs",
-        (("program", "cc"),),
     ),
 }
 

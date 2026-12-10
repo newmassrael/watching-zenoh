@@ -15,16 +15,20 @@
 //! unsigned 128-bit number zenoh compares, so two spellings of one zid on the wire are one key.
 //!
 //! Each profile states the table's bound and where the map keeps its entries (SCE ADR 0108, D4
-//! "Storage"): a fixed-memory node the room it was built with, held inline in the table so that it
-//! never allocates whatever else the build links, and a heap node [`HEAP_RESET_PEERS`], which no
-//! node reaches, held on the heap. The storage is a parameter of the table's type rather than a
+//! "Storage"): a fixed-memory node the room it was built with, held in the table with no index
+//! ([`Linear`]), so that it never allocates whatever else the build links and hashes no key, a scan
+//! of the few peers it holds reading them for less than an index would; and a heap node
+//! [`HEAP_RESET_PEERS`], which no node reaches, held on the heap. The storage is a parameter of the table's type rather than a
 //! consequence of the build's features, because Cargo unifies an `alloc` feature across every
 //! crate of one build, and a fixed-memory table must stay inline beside a heap one.
 
 use sce_portable_bytes::BoundedMap;
-/// The storage of a fixed-memory node's table, which never allocates (SCE ADR 0108, D4), named
-/// here so that a node names it without depending on the map's crate.
+/// The storage of a table held in the table with an index of its keys, which never allocates
+/// (SCE ADR 0108, D4), named here so that a node names it without depending on the map's crate.
 pub use sce_portable_bytes::Inline;
+/// The storage of a fixed-memory node's table: held in the table with no index, so that it never
+/// allocates, hashes no key and reads no seed (SCE ADR 0108, D4), named here as [`Inline`] is.
+pub use sce_portable_bytes::Linear;
 /// The key a table's index hashes peers under (SCE ADR 0108, D8), which its host hands it.
 pub use sce_portable_bytes::MapSeed;
 use sce_portable_bytes::MapStorage;
@@ -118,6 +122,23 @@ impl<const N: usize, S: MapStorage> ResetGenerations<N, S> {
     /// Whether the table holds no peer's generation.
     pub fn is_empty(&self) -> bool {
         self.taken.is_empty()
+    }
+}
+
+impl<const N: usize> ResetGenerations<N, Linear> {
+    /// The empty table in [`Linear`] storage, which needs no seed, since none of its look-ups
+    /// hashes a key: `const`, all zero bytes, so a `static` holding it is placed in `.bss`.
+    pub const fn new() -> Self {
+        Self {
+            taken: BoundedMap::new(),
+        }
+    }
+}
+
+/// The empty table in [`Linear`] storage ([`ResetGenerations::new`]).
+impl<const N: usize> Default for ResetGenerations<N, Linear> {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -221,6 +242,44 @@ mod tests {
         static TABLE: ResetGenerations<4, Inline> = ResetGenerations::with_seed(UNDRAWN_SEED);
         assert!(TABLE.is_empty());
         assert_eq!(TABLE.len(), 0);
+    }
+
+    /// A table with no index answers as one with an index of the same bound, the full table
+    /// refusing a new peer and evicting none. Turned red by a scan that misses a held peer or lets
+    /// one past the bound.
+    #[test]
+    fn a_linear_table_answers_as_an_inline_one_of_the_same_bound() {
+        let mut inline = ResetGenerations::<2, Inline>::with_seed(SEED);
+        let mut linear = ResetGenerations::<2, Linear>::new();
+        let steps = [
+            (1, 7),
+            (1, 7),
+            (1, 3),
+            (2, 1),
+            (3, 1),
+            (1, 8),
+            (2, 0),
+            (3, 2),
+        ];
+        for (last, generation) in steps {
+            let expected = inline.take(&zid(last), generation);
+            assert_eq!(
+                linear.take(&zid(last), generation),
+                expected,
+                "{last} {generation}"
+            );
+        }
+        assert_eq!(linear.take(&zid(3), 4), Generation::NoRoom);
+        assert_eq!(linear.len(), 2);
+    }
+
+    #[test]
+    fn a_linear_table_can_be_a_static_built_empty() {
+        static TABLE: ResetGenerations<4, Linear> = ResetGenerations::new();
+        assert!(TABLE.is_empty());
+        let mut table = ResetGenerations::<1, Linear>::default();
+        assert!(table.is_empty());
+        assert_eq!(table.take(&zid(1), 1), Generation::Taken);
     }
 
     /// The storage changes where the entries are kept, never what the table answers: a heap table

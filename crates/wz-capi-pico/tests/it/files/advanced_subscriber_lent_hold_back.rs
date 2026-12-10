@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
 //! An advanced subscriber that holds the samples its history waits for in bytes the program lends
-//! it (`zext_declare_advanced_subscriber`), across two sessions on loopback: a listener whose
+//! it (`zext_declare_advanced_subscriber`), across two sessions: a listener whose
 //! advanced publisher keeps four samples in its cache, and a dialler whose subscriber asks for
 //! them.
 //!
@@ -20,16 +20,27 @@
 //!
 //! ## What keeps it non-vacuous
 //!
-//! A history get asked before the publisher's cache was declared to the dialler ends with nothing:
-//! the subscriber is declared again until its history arrives, each declaration undeclared and its
-//! bytes counted released, so the assertions read a history that came through the lent bytes.
+//! A history get asked before the publisher's cache was declared to the dialler ends with nothing,
+//! so the subscriber is declared once the cache's declaration has crossed the link, and its
+//! history is waited for: the assertions read a history that came through the lent bytes.
+//!
+//! The sessions are sessions of the simulated world (`crate::world`) over streams of the
+//! program's transport (`crate::streams`): every wait is a count of turns, so the outcome is the
+//! same on every host.
 
-#![cfg(all(feature = "peer", feature = "advanced"))]
+// The sessions are driven by the program on its own time over the program's transport.
+#![cfg(all(
+    feature = "peer",
+    feature = "advanced",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
 
 use std::ffi::{c_void, CStr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use wz_capi_pico::advanced::{
     ze_advanced_publisher_loan, ze_advanced_publisher_move, ze_advanced_publisher_options_default,
@@ -46,14 +57,14 @@ use wz_capi_pico::history_storage::{
     ZEXT_HISTORY_EVICT_OLDEST, ZEXT_HISTORY_REFUSE_NEW,
 };
 use wz_capi_pico::{
-    z_bytes_copy_from_str, z_bytes_move, z_bytes_to_slice, z_close, z_closure_sample,
-    z_closure_sample_move, z_config_default, z_config_loan_mut, z_config_move, z_loaned_sample_t,
-    z_open, z_owned_config_t, z_owned_session_t, z_owned_slice_t, z_sample_payload, z_session_drop,
-    z_session_loan, z_session_loan_mut, z_session_move, z_slice_data, z_slice_drop, z_slice_len,
-    z_slice_loan, z_slice_move, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t,
-    zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK,
+    z_bytes_copy_from_str, z_bytes_move, z_bytes_to_slice, z_closure_sample, z_closure_sample_move,
+    z_config_default, z_loaned_sample_t, z_owned_config_t, z_owned_session_t, z_owned_slice_t,
+    z_sample_payload, z_session_loan, z_slice_data, z_slice_drop, z_slice_len, z_slice_loan,
+    z_slice_move, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, Z_OK,
 };
-use wz_runtime_tokio_test_support::free_port;
+
+use crate::streams::Streams;
+use crate::world::{Node, World};
 
 /// What the subscriber was delivered, each payload as text.
 type Delivered = Arc<Mutex<Vec<String>>>;
@@ -63,6 +74,9 @@ const HISTORY: [&CStr; 4] = [c"one", c"two", c"three", c"four"];
 
 /// The longest sample any test here puts: its key and payload together, with room to spare.
 const SAMPLE_BYTES: usize = 64;
+
+/// World time past a publisher's declaration by which the dialler holds it: a few turns.
+const CACHE_DECLARED_MS: u64 = 100;
 
 unsafe extern "C" fn on_sample(sample: *const z_loaned_sample_t, ctx: *mut c_void) {
     let delivered = &*(ctx as *const Mutex<Vec<String>>);
@@ -91,34 +105,21 @@ unsafe extern "C" fn count_release(_bytes: *mut c_void, context: *mut c_void) {
     (*(context as *const AtomicUsize)).fetch_add(1, Ordering::SeqCst);
 }
 
-unsafe fn open_with(key: u8, endpoint: &CStr) -> Option<z_owned_session_t> {
+/// A config at its defaults.
+unsafe fn config() -> z_owned_config_t {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
-    assert_eq!(
-        zp_config_insert(z_config_loan_mut(&mut cfg), key, endpoint.as_ptr()),
-        Z_OK
-    );
-    let mut session: z_owned_session_t = std::mem::zeroed();
-    (z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()) == Z_OK).then_some(session)
+    cfg
 }
 
-/// Two sessions on loopback: a listener and a dialler.
-unsafe fn connected_pair() -> (z_owned_session_t, z_owned_session_t) {
-    let port = free_port();
-    let endpoint = std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
-    let listener = open_with(Z_CONFIG_LISTEN_KEY, &endpoint).expect("the listener opens");
-    for _ in 0..250 {
-        if let Some(dialler) = open_with(Z_CONFIG_CONNECT_KEY, &endpoint) {
-            return (listener, dialler);
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    panic!("the dialler never opened");
-}
-
-unsafe fn close(mut session: z_owned_session_t) {
-    z_close(z_session_loan_mut(&mut session), std::ptr::null());
-    z_session_drop(z_session_move(&mut session));
+/// Two sessions of `world`: a listener and a dialler, each with its link up.
+unsafe fn connected_pair(world: &World, streams: &Arc<Streams>) -> (Node, Node) {
+    let listener = streams.open_listening(world, &mut config());
+    let dialler = streams.open_dialling(world, &mut config());
+    world.until("both links to come up", || {
+        world.faces_up(&listener) > 0 && world.faces_up(&dialler) > 0
+    });
+    (listener, dialler)
 }
 
 /// An advanced publisher on `key` of `session` with a cache of eight samples, which has put
@@ -163,85 +164,65 @@ unsafe fn put(publisher: &ze_owned_advanced_publisher_t, payload: &CStr) {
     );
 }
 
-/// Wait until `delivered` holds `count` payloads, for at most `budget`.
-fn wait_for(delivered: &Delivered, count: usize, budget: Duration) -> bool {
-    let deadline = Instant::now() + budget;
-    while delivered.lock().unwrap().len() < count {
-        if Instant::now() >= deadline {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    true
-}
-
 /// A subscriber of `session` on `key` asking for its history, declared over `words` lent
-/// with `overflow` until the history's first `first` samples arrive: each declaration whose get
-/// ended before the publisher's cache was known is undeclared and declared again. The subscriber,
-/// what it was delivered, and how many declarations were made.
+/// with `overflow`, once the publisher's cache has been declared to `session`, and turned until
+/// the history's first `first` samples arrive. The subscriber and what it was delivered.
 unsafe fn subscribed_with_history(
+    world: &World,
     session: &z_owned_session_t,
     key: &z_view_keyexpr_t,
     words: &mut [u64],
     overflow: zext_history_overflow_t,
     released: &AtomicUsize,
     first: usize,
-) -> (ze_owned_advanced_subscriber_t, Delivered, usize) {
-    for declarations in 1..=20 {
-        let ext = zext_advanced_subscriber_options_t {
-            storage: zext_history_storage_t {
-                bytes: words.as_mut_ptr().cast(),
-                len: std::mem::size_of_val(words),
-                release: Some(count_release),
-                release_context: released as *const AtomicUsize as *mut c_void,
-                overflow,
-                reserved: [0; 7],
-            },
-            ..zext_advanced_subscriber_options_t::DEFAULT
-        };
-        let mut options: ze_advanced_subscriber_options_t = std::mem::zeroed();
-        ze_advanced_subscriber_options_default(&mut options);
-        options.history.is_enabled = true;
-        options.history.max_samples = 8;
-        options.recovery.is_enabled = false;
-        let delivered: Delivered = Arc::new(Mutex::new(Vec::new()));
-        let mut closure = std::mem::zeroed();
-        assert_eq!(
-            z_closure_sample(
-                &mut closure,
-                Some(on_sample),
-                Some(on_drop),
-                Arc::into_raw(delivered.clone()) as *mut c_void,
-            ),
-            Z_OK
-        );
-        let mut subscriber: ze_owned_advanced_subscriber_t = std::mem::zeroed();
-        assert_eq!(
-            zext_declare_advanced_subscriber(
-                z_session_loan(session),
-                &mut subscriber,
-                z_view_keyexpr_loan(key),
-                z_closure_sample_move(&mut closure),
-                &mut options,
-                &ext,
-            ),
-            Z_OK
-        );
-        assert_eq!(
-            released.load(Ordering::SeqCst),
-            declarations - 1,
-            "held while declared"
-        );
-        if wait_for(&delivered, first, Duration::from_secs(2)) {
-            return (subscriber, delivered, declarations);
-        }
-        assert_eq!(
-            ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut subscriber)),
-            Z_OK
-        );
-        assert_eq!(released.load(Ordering::SeqCst), declarations);
-    }
-    panic!("no declaration of the subscriber was answered with its history");
+) -> (ze_owned_advanced_subscriber_t, Delivered) {
+    // The cache's declaration crosses the link in the turns that follow its put; a get asked
+    // before it has arrived ends with nothing.
+    world.for_ms(CACHE_DECLARED_MS);
+    let ext = zext_advanced_subscriber_options_t {
+        storage: zext_history_storage_t {
+            bytes: words.as_mut_ptr().cast(),
+            len: std::mem::size_of_val(words),
+            release: Some(count_release),
+            release_context: released as *const AtomicUsize as *mut c_void,
+            overflow,
+            reserved: [0; 7],
+        },
+        ..zext_advanced_subscriber_options_t::DEFAULT
+    };
+    let mut options: ze_advanced_subscriber_options_t = std::mem::zeroed();
+    ze_advanced_subscriber_options_default(&mut options);
+    options.history.is_enabled = true;
+    options.history.max_samples = 8;
+    options.recovery.is_enabled = false;
+    let delivered: Delivered = Arc::new(Mutex::new(Vec::new()));
+    let mut closure = std::mem::zeroed();
+    assert_eq!(
+        z_closure_sample(
+            &mut closure,
+            Some(on_sample),
+            Some(on_drop),
+            Arc::into_raw(delivered.clone()) as *mut c_void,
+        ),
+        Z_OK
+    );
+    let mut subscriber: ze_owned_advanced_subscriber_t = std::mem::zeroed();
+    assert_eq!(
+        zext_declare_advanced_subscriber(
+            z_session_loan(session),
+            &mut subscriber,
+            z_view_keyexpr_loan(key),
+            z_closure_sample_move(&mut closure),
+            &mut options,
+            &ext,
+        ),
+        Z_OK
+    );
+    assert_eq!(released.load(Ordering::SeqCst), 0, "held while declared");
+    world.until("the subscriber's history to arrive", || {
+        delivered.lock().unwrap().len() >= first
+    });
+    (subscriber, delivered)
 }
 
 /// Lent bytes sized for `samples` samples of [`SAMPLE_BYTES`], as words.
@@ -258,7 +239,9 @@ fn lent_words(samples: usize) -> Vec<u64> {
 fn lent_bytes_sized_for_the_history_deliver_it_whole_and_in_order() {
     let _program = crate::programs::admit();
     unsafe {
-        let (listener, dialler) = connected_pair();
+        let world = World::new();
+        let streams = Streams::new();
+        let (listener, dialler) = connected_pair(&world, &streams);
         let mut key: z_view_keyexpr_t = std::mem::zeroed();
         assert_eq!(
             z_view_keyexpr_from_str(&mut key, c"demo/lent/whole".as_ptr()),
@@ -267,7 +250,8 @@ fn lent_bytes_sized_for_the_history_deliver_it_whole_and_in_order() {
         let mut publisher = publisher_with_history(&listener, &key, true);
         let released = AtomicUsize::new(0);
         let mut words = lent_words(HISTORY.len());
-        let (mut subscriber, delivered, declarations) = subscribed_with_history(
+        let (mut subscriber, delivered) = subscribed_with_history(
+            &world,
             &dialler,
             &key,
             &mut words,
@@ -286,15 +270,15 @@ fn lent_bytes_sized_for_the_history_deliver_it_whole_and_in_order() {
         );
         assert_eq!(
             released.load(Ordering::SeqCst),
-            declarations,
-            "released once per declaration, by its undeclare"
+            1,
+            "released once, by its undeclare"
         );
         assert_eq!(
             ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher)),
             Z_OK
         );
-        close(dialler);
-        close(listener);
+        world.close(dialler);
+        world.close(listener);
     }
 }
 
@@ -302,7 +286,9 @@ fn lent_bytes_sized_for_the_history_deliver_it_whole_and_in_order() {
 fn lent_bytes_that_refuse_new_keep_the_first_and_go_on_live_past_the_rest() {
     let _program = crate::programs::admit();
     unsafe {
-        let (listener, dialler) = connected_pair();
+        let world = World::new();
+        let streams = Streams::new();
+        let (listener, dialler) = connected_pair(&world, &streams);
         let mut key: z_view_keyexpr_t = std::mem::zeroed();
         assert_eq!(
             z_view_keyexpr_from_str(&mut key, c"demo/lent/refuse".as_ptr()),
@@ -311,7 +297,8 @@ fn lent_bytes_that_refuse_new_keep_the_first_and_go_on_live_past_the_rest() {
         let mut publisher = publisher_with_history(&listener, &key, true);
         let released = AtomicUsize::new(0);
         let mut words = lent_words(1);
-        let (mut subscriber, delivered, declarations) = subscribed_with_history(
+        let (mut subscriber, delivered) = subscribed_with_history(
+            &world,
             &dialler,
             &key,
             &mut words,
@@ -320,17 +307,16 @@ fn lent_bytes_that_refuse_new_keep_the_first_and_go_on_live_past_the_rest() {
             1,
         );
         // Whatever else the get's end would deliver has arrived by now.
-        std::thread::sleep(Duration::from_millis(300));
+        world.for_ms(300);
         assert_eq!(
             *delivered.lock().unwrap(),
             ["one"],
             "the bytes held the first sample and refused the rest"
         );
         put(&publisher, c"five");
-        assert!(
-            wait_for(&delivered, 2, Duration::from_secs(10)),
-            "the live put arrives"
-        );
+        world.until("the live put to arrive", || {
+            delivered.lock().unwrap().len() >= 2
+        });
         assert_eq!(
             *delivered.lock().unwrap(),
             ["one", "five"],
@@ -340,13 +326,13 @@ fn lent_bytes_that_refuse_new_keep_the_first_and_go_on_live_past_the_rest() {
             ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut subscriber)),
             Z_OK
         );
-        assert_eq!(released.load(Ordering::SeqCst), declarations);
+        assert_eq!(released.load(Ordering::SeqCst), 1);
         assert_eq!(
             ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher)),
             Z_OK
         );
-        close(dialler);
-        close(listener);
+        world.close(dialler);
+        world.close(listener);
     }
 }
 
@@ -354,7 +340,9 @@ fn lent_bytes_that_refuse_new_keep_the_first_and_go_on_live_past_the_rest() {
 fn lent_bytes_that_refuse_a_timestamped_sample_count_it_lost() {
     let _program = crate::programs::admit();
     unsafe {
-        let (listener, dialler) = connected_pair();
+        let world = World::new();
+        let streams = Streams::new();
+        let (listener, dialler) = connected_pair(&world, &streams);
         let mut key: z_view_keyexpr_t = std::mem::zeroed();
         assert_eq!(
             z_view_keyexpr_from_str(&mut key, c"demo/lent/stamped".as_ptr()),
@@ -363,7 +351,8 @@ fn lent_bytes_that_refuse_a_timestamped_sample_count_it_lost() {
         let mut publisher = publisher_with_history(&listener, &key, false);
         let released = AtomicUsize::new(0);
         let mut words = lent_words(1);
-        let (mut subscriber, delivered, declarations) = subscribed_with_history(
+        let (mut subscriber, delivered) = subscribed_with_history(
+            &world,
             &dialler,
             &key,
             &mut words,
@@ -372,7 +361,7 @@ fn lent_bytes_that_refuse_a_timestamped_sample_count_it_lost() {
             1,
         );
         // Whatever else the get's end would deliver has arrived by now.
-        std::thread::sleep(Duration::from_millis(300));
+        world.for_ms(300);
         assert_eq!(
             *delivered.lock().unwrap(),
             ["one"],
@@ -402,12 +391,12 @@ fn lent_bytes_that_refuse_a_timestamped_sample_count_it_lost() {
             ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut subscriber)),
             Z_OK
         );
-        assert_eq!(released.load(Ordering::SeqCst), declarations);
+        assert_eq!(released.load(Ordering::SeqCst), 1);
         assert_eq!(
             ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher)),
             Z_OK
         );
-        close(dialler);
-        close(listener);
+        world.close(dialler);
+        world.close(listener);
     }
 }

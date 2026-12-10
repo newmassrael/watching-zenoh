@@ -38,7 +38,7 @@
 *	P	@caller	_z_bytes_is_empty
 *	P	@caller	_z_bytes_check
 *	W	@caller	core::str::converts::from_utf8
-*	W	@caller	*CoopEngine*>::live
+*	W	@caller	*engine::Session<*>::live
 *	W	@caller	*LiveCore* as core::ops::drop::Drop>::drop
 *	W	@caller	*>::key
 *	W	@caller	*KeyRef as core::ops::drop::Drop>::drop
@@ -48,14 +48,14 @@
 *	W	@caller	*CountIn*
 *	W	@caller	*wz_session_core::slot_map::*
 *	W	@caller	core::ptr::drop_glue::<wz_capi_port::LinkKey>
-*	W	@caller	*CoopEngine*>::read_matching
+*	W	@caller	*engine::Session<*>::read_matching
 *	W	@caller	z_task_loan
 *	W	@caller	wz_session_core::keyexpr_canon::*
 *	W	@caller	*keyexpr_canon::*
 *	W	@caller	*RawLock*
 *	W	@caller	*core::str::pattern::*
 *	W	@caller	*CancellableFan*
-*	W	@caller	*KeyMaker*>::shared
+*	W	@caller	*KeyMaker*>::key
 *	W	@caller	*Ledger>::settle
 *	W	@caller	*EntityPlaces>::*
 *	W	@caller	wz_capi_coop::engine::registry::place_of
@@ -100,7 +100,7 @@ get	P	entry	_z_parameters_has_anyke
 # the pending get registered: its leg or list node, its id, its deadline, the options read
 get	W	register	wz_capi_pico::get::issue_get
 get	W	register	wz_capi_pico::get::fan_get*
-get	W	register	*CoopEngine*>::hold_leg
+get	W	register	*engine::Session<*>::hold_leg
 get	W	register	*Lock*>::with::<*open_leg*
 get	W	register	*>::next_up_face
 get	W	register	*QueryOptionsOf>::*
@@ -122,7 +122,7 @@ get	W	request	*lent_request::*
 get	W	request	*multicast_tx_request*
 get	W	request	*SessionLinkActions*>::write_n_msg
 get	W	request	*SessionLinkActions*>::emit_on_link
-get	W	request	*CoopEngine*>::send_handed_now
+get	W	request	*engine::Session<*>::send_handed_now
 get	W	request	*tx_lease::*
 get	W	request	*TxSink*
 get	W	request	*TxLender*
@@ -134,9 +134,9 @@ get	W	request	*StreamSocket>::write
 get	W	request	*SessionLinkActions*>::dispatch_network_message_in*
 get	W	request	*TxRoute*
 get	W	request	*TransportTx*>::emit_on_link
-get	W	request	*CoopEngine*>::ask_get_legs*
+get	W	request	*engine::Session<*>::ask_get_legs*
 get	W	request	wz_capi_coop::engine::send_through*
-get	W	request	*CoopEngine*>::hold_faces
+get	W	request	*engine::Session<*>::hold_faces
 get	W	request	*direct::FacesMark*
 get	W	request	*direct::FacesHeld*
 get	W	request	*faces::SiteSend*
@@ -164,7 +164,7 @@ get	W	wait	*IdleWait>::wait*
 get	W	wait	*LinkSupervisor*>::waited
 get	W	wait	*ClockSource>::now_us
 get	W	wait	wz_host_sync::*
-get	W	wait	*CoopEngine*>::link_wait
+get	W	wait	*engine::Session<*>::link_wait
 get	W	wait	*Iter<wz_runtime_coop::session_drive::LinkWait>*
 get	*	wait	poll
 get	*	wait	select
@@ -177,16 +177,16 @@ get	P	wait	zp_clock_*
 # what the read runs and when: zenoh-pico's executor over its futures; on wz, a face's turn (its
 # life looked at, its pump stepped, its timers' next due, the facts the step tells its place) and
 # the drain of the deliveries a frame put off
-get	W	executor	*CoopEngine*>::step_after
+get	W	executor	*engine::Session<*>::step_after
 get	W	executor	*Core*>::run_tasks_at
 get	W	executor	*ExecutorState>::*
 get	W	executor	wz_runtime_coop::executor::*
 get	W	executor	*RoundGate*
 get	W	executor	*round::Round*
-get	W	executor	*CoopEngine*>::hand_out
+get	W	executor	*engine::Session<*>::hand_out
 get	W	executor	*executor::Taking*
-get	W	executor	*CoopEngine*>::face_turn
-get	W	executor	*CoopEngine*>::step_pump
+get	W	executor	*engine::Session<*>::face_turn
+get	W	executor	*engine::Session<*>::step_pump
 get	W	executor	*TransportTimers>::*
 get	W	executor	*DirectSlot*>::tell_facts
 get	W	executor	*DirectSlot*>::pay_site
@@ -245,22 +245,22 @@ get	P	decode	_z_*_decode_as_ref
 get	P	decode	_z_bytes_decode
 # the reply handed to its get and to the program's callback
 get	W	reply	*FaceDispatch*
-get	W	reply	*CoopEngine*>::deliver*
+get	W	reply	*engine::Session<*>::deliver*
 get	W	reply	*ReplyRegistry*>::deliver_lent*
 get	W	reply	*ConsolidatingSink*>::on_reply
 get	W	reply	*ConsolidatingSink* as *ReplySink>::*
 get	W	reply	*HeldReply*
 get	W	reply	*LentReply*
 get	W	reply	wz_capi_pico::get::leg_callback::call
-get	W	reply	wz_session_core::keyexpr_match::*
+get	W	reply	wz_keyexpr_match::*
 get	W	reply	*flush_pending_replies*
 get	W	reply	wz_capi_pico::reply_keyexpr::*
 get	W	reply	wz_capi_coop::engine::registry::admit_to
 get	W	reply	*Registry>::admit_reply
 get	W	reply	*Registry>::take_lent_answer
-get	W	reply	*CoopEngine*>::hand_lent_reply
-get	W	reply	*CoopEngine*>::hand_reply
-get	W	reply	*CoopEngine*>::make_get_call
+get	W	reply	*engine::Session<*>::hand_lent_reply
+get	W	reply	*engine::Session<*>::hand_reply
+get	W	reply	*engine::Session<*>::make_get_call
 get	W	reply	*DirectSink* as wz_session_core::driver_loop::EventSink>::event
 get	W	reply	*SampleMarshal>::bind_over
 get	*	reply	z_reply_is_ok
@@ -281,13 +281,13 @@ get	P	reply	_z_declared_keyexpr_move
 get	W	final	wz_capi_pico::get::leg_callback::end_leg
 get	W	final	*release_entity*
 get	W	final	*object_slot::Lender*::give_back
-get	W	final	*CoopEngine*>::let_go_of_released
+get	W	final	*engine::Session<*>::let_go_of_released
 get	W	final	core::ptr::drop_glue::<*ConsolidatingSink*
 get	W	final	*reconcile_face
 get	W	final	*SessionTables<*>::retire_get
 get	W	final	*SessionTables<*>::end_leg
 get	W	final	*Registry>::forget_get
-get	W	final	*CoopEngine*>::end_asker*
+get	W	final	*engine::Session<*>::end_asker*
 get	W	final	wz_capi_pico::get::release_get
 get	W	final	wz_capi_pico::object_slot::give_back_lent_place
 get	P	final	_z_trigger_reply_final

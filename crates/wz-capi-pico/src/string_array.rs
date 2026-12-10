@@ -143,14 +143,8 @@ pub(crate) struct OwnedStringArray {
 impl OwnedStringArray {
     /// An array of copies of `items`, at most `count` of them, or [`NoRoom`] with nothing kept
     /// when the heap refuses an entry or the array: what a scouted hello too long for a table of
-    /// views is handed through.
-    #[cfg(any(
-        test,
-        all(
-            feature = "engine-tokio",
-            any(feature = "scout", feature = "scout-mcu")
-        )
-    ))]
+    /// views is handed through, and a link's NICs (`link-accessors`).
+    #[cfg(any(test, feature = "link-accessors"))]
     pub(crate) fn of_copies<'a>(
         count: usize,
         items: impl Iterator<Item = &'a [u8]>,
@@ -320,6 +314,19 @@ impl z_owned_string_array_t {
         Self {
             handle: core::ptr::null_mut(),
             _pad: [core::ptr::null_mut(); 3],
+        }
+    }
+
+    /// An owned array of copies of `items`, `count` of them, empty for none; the null array when
+    /// the heap refuses an entry or the array, as a call with no result answers it.
+    #[cfg(feature = "link-accessors")]
+    pub(crate) fn of_copies<'a>(count: usize, items: impl Iterator<Item = &'a [u8]>) -> Self {
+        match OwnedStringArray::of_copies(count, items) {
+            Ok(array) => Self {
+                handle: Box::into_raw(array) as *mut c_void,
+                _pad: [core::ptr::null_mut(); 3],
+            },
+            Err(NoRoom) => Self::null_value(),
         }
     }
 }

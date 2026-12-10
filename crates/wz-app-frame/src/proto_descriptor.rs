@@ -43,9 +43,10 @@
 
 use alloc::collections::btree_map::Entry;
 use alloc::collections::{BTreeMap, BTreeSet};
-use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+
+use wz_session_core::sentence;
 
 use crate::proto_decode::{DecodedField, SchemaSet, Value};
 use crate::proto_types::{
@@ -93,7 +94,7 @@ impl SchemaSet {
             .message("google.protobuf.FileDescriptorSet")
             .map_err(ProtoDiagnostic::argument)?;
         let listing = meta.decode(root, bytes).map_err(|e| {
-            ProtoDiagnostic::argument(format!("the bytes are not a FileDescriptorSet: {e}"))
+            ProtoDiagnostic::argument(sentence!["the bytes are not a FileDescriptorSet: ", e])
         })?;
         let mut reader = Reader::default();
         for file in messages(&listing, 1) {
@@ -133,7 +134,7 @@ fn meta_schema() -> SchemaSet {
     };
     let table = |name: &str, fields: Vec<Fld>| {
         Msg::new(
-            format!("google.protobuf.{name}"),
+            sentence!["google.protobuf.", name],
             0,
             None,
             Syntax::Proto2,
@@ -288,7 +289,7 @@ fn join(scope: &str, name: &str) -> String {
     if scope.is_empty() {
         String::from(name)
     } else {
-        format!("{scope}.{name}")
+        sentence![scope, ".", name]
     }
 }
 
@@ -351,7 +352,7 @@ fn nanopb_options(out: &mut Vec<FieldOption>, extension: &str, set: &[DecodedFie
             (Value::Bool(b), _) => boolean(*b),
             _ => continue,
         };
-        out.push(option(format!("({extension}).{key}"), value));
+        out.push(option(sentence!["(", extension, ").", key], value));
     }
 }
 
@@ -444,7 +445,7 @@ impl<'d> Reader<'d> {
             Some(other) => {
                 return Err(ProtoDiagnostic::in_file(
                     name,
-                    format!("the syntax \"{other}\" is not proto2 or proto3"),
+                    sentence!["the syntax \"", other, "\" is not proto2 or proto3"],
                 ))
             }
         };
@@ -476,10 +477,12 @@ impl<'d> Reader<'d> {
                 if !self.files.iter().any(|f| f.name == *import) {
                     return Err(self.refuse(
                         at,
-                        format!(
-                            "it imports \"{import}\", which the descriptor set does not hold: \
-                             compile the schema with protoc --include_imports"
-                        ),
+                        sentence![
+                            "it imports \"",
+                            import,
+                            "\", which the descriptor set does not hold: compile the schema \
+                             with protoc --include_imports"
+                        ],
                     ));
                 }
             }
@@ -497,7 +500,11 @@ impl<'d> Reader<'d> {
         match self.names.entry(full) {
             Entry::Occupied(taken) => Err(ProtoDiagnostic::in_file(
                 file_name,
-                format!("\"{}\" is defined twice in the descriptor set", taken.key()),
+                sentence![
+                    "\"",
+                    taken.key(),
+                    "\" is defined twice in the descriptor set"
+                ],
             )),
             Entry::Vacant(slot) => {
                 slot.insert(named);
@@ -534,7 +541,7 @@ impl<'d> Reader<'d> {
         desc: &'d [DecodedField],
     ) -> Result<(), ProtoDiagnostic> {
         let Some(name) = text(desc, 1) else {
-            return Err(self.refuse(file, format!("a message in \"{scope}\" has no name")));
+            return Err(self.refuse(file, sentence!["a message in \"", scope, "\" has no name"]));
         };
         let full = join(scope, name);
         if message(desc, 7).and_then(|options| flag(options, 7)) == Some(true) {
@@ -564,7 +571,7 @@ impl<'d> Reader<'d> {
         desc: &[DecodedField],
     ) -> Result<(), ProtoDiagnostic> {
         let Some(name) = text(desc, 1) else {
-            return Err(self.refuse(file, format!("an enum in \"{scope}\" has no name")));
+            return Err(self.refuse(file, sentence!["an enum in \"", scope, "\" has no name"]));
         };
         let full = join(scope, name);
         let mut values = Vec::new();
@@ -572,7 +579,11 @@ impl<'d> Reader<'d> {
             let (Some(value_name), Some(number)) = (text(value, 1), int(value, 2)) else {
                 return Err(self.refuse(
                     file,
-                    format!("a value of the enum \"{full}\" has no name or no number"),
+                    sentence![
+                        "a value of the enum \"",
+                        full,
+                        "\" has no name or no number"
+                    ],
                 ));
             };
             values.push((String::from(value_name), i128::from(number)));
@@ -591,15 +602,17 @@ impl<'d> Reader<'d> {
         let Some(full) = written.strip_prefix('.') else {
             return Err(self.refuse(
                 file,
-                format!(
-                    "the type name \"{written}\" is not a full name (protoc writes a leading dot)"
-                ),
+                sentence![
+                    "the type name \"",
+                    written,
+                    "\" is not a full name (protoc writes a leading dot)"
+                ],
             ));
         };
         self.names.get(full).copied().ok_or_else(|| {
             self.refuse(
                 file,
-                format!("\"{written}\" is not defined in the descriptor set"),
+                sentence!["\"", written, "\" is not defined in the descriptor set"],
             )
         })
     }
@@ -612,7 +625,7 @@ impl<'d> Reader<'d> {
         desc: &[DecodedField],
     ) -> Result<Named<'d>, ProtoDiagnostic> {
         let Some(written) = text(desc, 6) else {
-            return Err(self.refuse(file, format!("the field \"{field}\" names no type")));
+            return Err(self.refuse(file, sentence!["the field \"", field, "\" names no type"]));
         };
         self.resolve(file, written)
     }
@@ -635,23 +648,35 @@ impl<'d> Reader<'d> {
                 Named::Message(target) => Ok(FieldKind::Message(target)),
                 Named::Entry(..) => Err(self.refuse(
                     file,
-                    format!("the field \"{field}\" holds a map entry and is not repeated"),
+                    sentence![
+                        "the field \"",
+                        field,
+                        "\" holds a map entry and is not repeated"
+                    ],
                 )),
                 Named::Enum(_) => Err(self.refuse(
                     file,
-                    format!("the field \"{field}\" is of message type and names an enum"),
+                    sentence![
+                        "the field \"",
+                        field,
+                        "\" is of message type and names an enum"
+                    ],
                 )),
             },
             TYPE_ENUM => match self.message_type(file, field, desc)? {
                 Named::Enum(target) => Ok(FieldKind::Enum(target)),
                 Named::Message(_) | Named::Entry(..) => Err(self.refuse(
                     file,
-                    format!("the field \"{field}\" is of enum type and names a message"),
+                    sentence![
+                        "the field \"",
+                        field,
+                        "\" is of enum type and names a message"
+                    ],
                 )),
             },
             _ => Err(self.refuse(
                 file,
-                format!("the field \"{field}\" has the unknown type {ty}"),
+                sentence!["the field \"", field, "\" has the unknown type ", ty],
             )),
         }
     }
@@ -664,7 +689,8 @@ impl<'d> Reader<'d> {
         entry: &[DecodedField],
     ) -> Result<FieldKind, ProtoDiagnostic> {
         let member = |number: i64| messages(entry, 2).find(|f| int(f, 3) == Some(number));
-        let refuse = |what: &str| self.refuse(file, format!("the map field \"{field}\" {what}"));
+        let refuse =
+            |what: &str| self.refuse(file, sentence!["the map field \"", field, "\" ", what]);
         let (Some(key), Some(value)) = (member(1), member(2)) else {
             return Err(refuse("has an entry without a key or a value"));
         };
@@ -735,25 +761,29 @@ impl<'d> Reader<'d> {
         let mut linked = Vec::with_capacity(fields.len());
         for f in fields {
             let Some(name) = text(f, 1) else {
-                return Err(
-                    self.refuse(file, format!("a field of \"{}\" has no name", m.full_name))
-                );
+                return Err(self.refuse(
+                    file,
+                    sentence!["a field of \"", m.full_name, "\" has no name"],
+                ));
             };
             let full = join(&m.full_name, name);
-            let refuse = |what: String| self.refuse(file, format!("the field \"{full}\" {what}"));
+            let refuse =
+                |what: String| self.refuse(file, sentence!["the field \"", full, "\" ", what]);
             let number = int(f, 3)
                 .and_then(|n| u64::try_from(n).ok())
                 .filter(|n| (1..=MAX_FIELD_NUMBER).contains(n))
-                .ok_or_else(|| refuse(format!("has no number from 1 to {MAX_FIELD_NUMBER}")))?;
+                .ok_or_else(|| refuse(sentence!["has no number from 1 to ", MAX_FIELD_NUMBER]))?;
             if (19_000..=19_999).contains(&number) {
                 return Err(refuse(String::from(
                     "has a number in 19000 through 19999, which the protocol buffer library reserves",
                 )));
             }
             if !numbers.insert(number) {
-                return Err(refuse(format!(
-                    "has the number {number}, which another field of the message has"
-                )));
+                return Err(refuse(sentence![
+                    "has the number ",
+                    number,
+                    ", which another field of the message has"
+                ]));
             }
             let Some(ty) = int(f, 5) else {
                 return Err(refuse(String::from("has no type")));
@@ -763,9 +793,11 @@ impl<'d> Reader<'d> {
                 None => None,
                 Some(o) => {
                     let Some(slot) = usize::try_from(o).ok().and_then(|o| kept.get(o)) else {
-                        return Err(refuse(format!(
-                            "names the oneof {o}, which the message has not"
-                        )));
+                        return Err(refuse(sentence![
+                            "names the oneof ",
+                            o,
+                            ", which the message has not"
+                        ]));
                     };
                     *slot
                 }
@@ -794,7 +826,7 @@ impl<'d> Reader<'d> {
                             }
                         }
                         Some(other) => {
-                            return Err(refuse(format!("has the unknown label {other}")))
+                            return Err(refuse(sentence!["has the unknown label ", other]))
                         }
                         None => return Err(refuse(String::from("has no label"))),
                     };

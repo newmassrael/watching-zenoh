@@ -41,3 +41,43 @@ mod link_roundtrip;
 ))]
 #[path = "../support/program_transports.rs"]
 mod program_transports;
+
+// A zenoh-pico peer's Join and the members a session lists, for the file of the transport doors
+// under the model and the file of a session's groups, each in the form it builds in.
+#[cfg(all(
+    feature = "multicast-transport",
+    feature = "app-transport",
+    feature = "peer",
+    feature = "query",
+    feature = "queryable",
+    any(
+        feature = "model",
+        all(
+            feature = "session-groups",
+            feature = "time-base",
+            feature = "session-step",
+            feature = "config-drive"
+        )
+    )
+))]
+mod group_peers;
+
+// The simulated world the files that play a program step their sessions in, on the program's
+// time; loaded here once, as `program_transports` is.
+#[cfg(all(
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
+#[path = "../support/program_world.rs"]
+mod world;
+
+// The streams of that world, over the program's transport.
+#[cfg(all(
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
+#[path = "../support/program_streams.rs"]
+mod streams;

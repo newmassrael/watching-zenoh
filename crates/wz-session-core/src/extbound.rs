@@ -295,6 +295,26 @@ pub fn multicast_region_and_bound_of(mode: WhatAmI, remote: WhatAmI) -> Option<(
 /// `_Z_RETURN_IF_ERR(_z_interest_send_declare_final(zn, 0, peer));`).
 pub const INITIAL_INTEREST_ID: u64 = 0;
 
+/// Whether a declaration whose envelope carries `interest_id` answers a CURRENT interest a
+/// session sent, which only its subscribers that asked for history are told.
+///
+/// A peer's declarations of the initial interest carry [`INITIAL_INTEREST_ID`] although no
+/// session sent it: they are what the peer holds as it meets a new face, which a subscriber with
+/// no history is owed as news. zenoh-pico reads them so
+/// (`vendor/zenoh-pico/src/session/interest.c` @
+/// `ignore 0 id, since it is the one initially used by peers for declarations propagation`) and
+/// hands every token to every liveliness subscriber whatever the id
+/// (`vendor/zenoh-pico/src/session/liveliness.c` @ `_z_liveliness_process_remote_token_declare(`);
+/// zenoh's peer hat answers them on the session's behalf, so its session is told them as live
+/// declarations. No session mints the id for an interest of its own (`crate::wire_id::next_interest_id`
+/// starts at 1).
+pub const fn answers_current_interest(interest_id: Option<u64>) -> bool {
+    match interest_id {
+        Some(id) => id != INITIAL_INTEREST_ID,
+        None => false,
+    }
+}
+
 /// Whether a node of role `mode` ends the declarations it sends a new face with the
 /// `DeclareFinal` of [`INITIAL_INTEREST_ID`]: upstream's
 /// `let do_initial_interest = ctx.src_face.region.bound().is_north() && ctx.src_face.remote_bound.is_north();`
@@ -592,5 +612,16 @@ mod tests {
             }
         }
         assert_eq!(INITIAL_INTEREST_ID, 0, "upstream's `INITIAL_INTEREST_ID`");
+    }
+
+    /// A declaration answers a CURRENT interest only when its envelope names an interest other
+    /// than the initial one: a live declaration names none, and a peer's initial declarations
+    /// name the initial interest, which no session asked.
+    #[test]
+    fn only_an_asked_interest_makes_a_declaration_historical() {
+        assert!(!answers_current_interest(None));
+        assert!(!answers_current_interest(Some(INITIAL_INTEREST_ID)));
+        assert!(answers_current_interest(Some(1)));
+        assert!(answers_current_interest(Some(u64::from(u32::MAX))));
     }
 }

@@ -6,15 +6,16 @@
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
-// are gated on the `alloc` feature (see
+// exist where the runtime is built with its `alloc` feature (see
 // `backends/rust/forge-runtime/src/codec.rs`). MCU / `no_std` consumers see
-// only the sink-based primary `encode` + `SliceSink` paths.
-#[cfg(feature = "alloc")]
-extern crate alloc;
-#[cfg(feature = "alloc")]
-use alloc::vec::Vec;
-#[cfg(feature = "alloc")]
-use sce_forge_runtime::codec::VecSink;
+// only the sink-based primary `encode` + `SliceSink` paths. The runtime's
+// `with_alloc!` reads that choice where the runtime is built, so this unit
+// names no feature of the crate that includes it (docs/adr/0053, amendment
+// of 2026-12-07).
+sce_forge_runtime::with_alloc! {
+    use sce_forge_runtime::__private::Vec;
+    use sce_forge_runtime::codec::VecSink;
+}
 
 
 // pub API: codecs are intended for cross-crate consumption (SCE_FORGE.md
@@ -153,7 +154,7 @@ impl<S: StreamEnvelopeStorage> StreamEnvelopeIn<S> {
     /// Decode the next frame from `cursor`. On success the cursor advances
     /// past the consumed bytes; on a refusal it does not move, so a caller that
     /// receives `NeedMoreBytes` reads the frame again from the same place once
-    /// more bytes have arrived (RFC §synth-5-B L494-519, docs/adr/0128).
+    /// more bytes have arrived (RFC §synth-5-B, docs/adr/0128).
     pub fn decode<'f>(cursor: &mut SceCursor<'f>) -> Result<Self, CodecError> where S: StreamEnvelopeFrom<'f> {
         cursor.read_frame(Self::read)
     }
@@ -238,10 +239,9 @@ impl<S: StreamEnvelopeStorage> StreamEnvelopeIn<S> {
         Self::read(cursor)
     }
 
-    /// Worst-case encoded byte count for this codec — the upper bound
-    /// against which `VecSink::new` reserves capacity in the
-    /// `encode_to_vec` facade, and the natural reserve hint for
-    /// caller-owned `SliceSink` allocations.
+    /// The largest frame of this codec: no value encodes to more bytes.
+    /// What `encode_to_vec` reserves, and the size of a caller-owned
+    /// `SliceSink` that holds every frame.
     pub const MAX_ENCODED_BYTES: usize = 65537;
 
     /// Encode `self` into the caller-owned sink. Every value has a frame
@@ -253,23 +253,25 @@ impl<S: StreamEnvelopeStorage> StreamEnvelopeIn<S> {
         StreamEnvelopeWire::encode_form(self, w)
     }
 
-    /// Heap-backed convenience facade. Pre-reserves
-    /// `MAX_ENCODED_BYTES` so the worst-case write path performs at
-    /// most one allocation, then delegates to `encode` over a
-    /// `VecSink`, and returns the freshly-encoded bytes: the encode refuses
-    /// no value and the vector cannot run out of room. Callers targeting
-    /// zero-alloc hot paths should call `encode` directly against a
-    /// caller-owned sink.
-    ///
-    /// Gated on the `alloc` feature — `VecSink` lives behind the
-    /// same gate (see `backends/rust/forge-runtime/src/codec.rs`). MCU /
-    /// `no_std` builds without `alloc` only see the sink-based
-    /// primary `encode`.
-    #[cfg(feature = "alloc")]
-    pub fn encode_to_vec(&self) -> Vec<u8> where S: StreamEnvelopeWrite {
-        let mut _sce_v: Vec<u8> = Vec::with_capacity(Self::MAX_ENCODED_BYTES);
-        let Ok(()) = self.encode(&mut VecSink::new(&mut _sce_v));
-        _sce_v
+    sce_forge_runtime::with_alloc! {
+        /// Heap-backed convenience facade. Pre-reserves
+        /// `MAX_ENCODED_BYTES` so the worst-case write path performs at
+        /// most one allocation, then delegates to `encode` over a
+        /// `VecSink`, and returns the freshly-encoded bytes: the encode refuses
+        /// no value and the vector cannot run out of room. Callers targeting
+        /// zero-alloc hot paths should call `encode` directly against a
+        /// caller-owned sink.
+        ///
+        /// Present exactly where `sce-forge-runtime` is built with its `alloc`
+        /// feature, as `VecSink` is: the runtime's `with_alloc!` reads that
+        /// choice, so the crate that includes this unit declares nothing for it
+        /// (docs/adr/0053, amendment of 2026-12-07). `no_std` builds without
+        /// `alloc` see only the sink-based primary `encode`.
+        pub fn encode_to_vec(&self) -> Vec<u8> where S: StreamEnvelopeWrite {
+            let mut _sce_v: Vec<u8> = Vec::with_capacity(Self::MAX_ENCODED_BYTES);
+            let Ok(()) = self.encode(&mut VecSink::new(&mut _sce_v));
+            _sce_v
+        }
     }
 }
 
@@ -420,19 +422,26 @@ impl StreamEnvelopeWire {
         let _d_payload_len: u16 = _n_d_payload_len_0 as u16;
         ::sce_forge_runtime::cold::put_u8(w, (_d_payload_len & 0xFF) as u8)?;
         ::sce_forge_runtime::cold::put_u8(w, (_d_payload_len >> 8 & 0xFF) as u8)?;
-        for _s in ::sce_forge_runtime::codec::ByteRun::slices(src.payload().inner()) {
-            ::sce_forge_runtime::cold::put_slice(w, _s)?;
-        }
+        ::sce_forge_runtime::cold::put_run(w, src.payload().inner())?;
         Ok(())
     }
 
-    /// The bytes [`Self::write_printed`] writes for `src`, counted with
-    /// nothing written.
-    #[doc(hidden)]
-    pub fn count_printed<S: StreamEnvelopeForm + ?Sized>(src: &S) -> usize {
-        let mut _c = ::sce_forge_runtime::codec::CountSink::new();
-        let Ok(()) = Self::write_printed(src, &mut _c);
-        _c.len()
+    /// The bytes [`Self::encode_form`] writes for `src`, found without
+    /// writing them: the sum of the widths of its fields, each codec it
+    /// holds by its own `size_of` (docs/adr/0200).
+    pub fn size_of<S: StreamEnvelopeForm + ?Sized>(src: &S) -> usize {
+        src.lowered(Self::size_parts)
+    }
+
+    /// The bytes the parts writer writes for the parts `src`.
+    #[allow(unused_variables, unused_assignments)]
+    fn size_parts(src: &StreamEnvelopeParts<'_>) -> usize {
+        let mut _n: usize = 0;
+        let _n_d_payload_len_0: usize = src.payload().len();
+        let _d_payload_len: u16 = _n_d_payload_len_0 as u16;
+        _n += 2;
+        _n += src.payload().len();
+        _n
     }
 }
 
@@ -441,6 +450,11 @@ impl<S: StreamEnvelopeForm + ?Sized> ::sce_forge_runtime::codec::SourceWrite<S> 
 
     fn write<K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> where CodecError: From<K::Error> {
         <S as StreamEnvelopeForm>::write_form(src, w)
+    }
+
+    #[inline]
+    fn size(src: &S) -> Result<usize, Self::Error<::core::convert::Infallible>> {
+        Ok(Self::size_of(src))
     }
 }
 
@@ -494,6 +508,31 @@ pub trait StreamEnvelopeHook<'f> {
     ) -> Option<Result<(), ::sce_forge_runtime::codec::EntryRefused>> {
         None
     }
+
+    /// The set of rules the `ChainHook` of the type of `entry` judges the entries
+    /// of the chain `site` by (docs/adr/0199, D1); `None` for an entry of a type no
+    /// chain the read reaches holds.
+    #[doc(hidden)]
+    fn table_admission(
+        &self,
+        _entry: &'static ::sce_forge_runtime::table::TableKey,
+        _site: ::sce_forge_runtime::codec::ChainSite,
+    ) -> Option<&'static ::sce_forge_runtime::codec::AdmissionSet> {
+        None
+    }
+
+    /// Hand `refused`, the entry of the chain `site` its admission refused, to the
+    /// `ChainHook` of the type of `entry` (docs/adr/0199, D5); false for an entry of
+    /// a type no chain the read reaches holds.
+    #[doc(hidden)]
+    fn table_refused(
+        &mut self,
+        _entry: &'static ::sce_forge_runtime::table::TableKey,
+        _site: ::sce_forge_runtime::codec::ChainSite,
+        _refused: ::sce_forge_runtime::codec::RefusedEntry,
+    ) -> bool {
+        false
+    }
 }
 
 impl<'f, H: ?Sized> StreamEnvelopeHook<'f> for H {}
@@ -517,6 +556,24 @@ impl<'f, H: ?Sized + StreamEnvelopeHook<'f>> ::sce_forge_runtime::table::TableHo
         entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
     ) -> Result<(), ::sce_forge_runtime::codec::EntryRefused> {
         <H as StreamEnvelopeHook<'f>>::show_table_entry(self.0, site, bytes, entry).unwrap_or(Ok(()))
+    }
+
+    fn admission(
+        &self,
+        entry: &'static ::sce_forge_runtime::table::TableKey,
+        site: ::sce_forge_runtime::codec::ChainSite,
+    ) -> &'static ::sce_forge_runtime::codec::AdmissionSet {
+        <H as StreamEnvelopeHook<'f>>::table_admission(self.0, entry, site)
+            .unwrap_or(&::sce_forge_runtime::codec::AdmissionSet::DOCUMENT)
+    }
+
+    fn refused(
+        &mut self,
+        entry: &'static ::sce_forge_runtime::table::TableKey,
+        site: ::sce_forge_runtime::codec::ChainSite,
+        refused: ::sce_forge_runtime::codec::RefusedEntry,
+    ) {
+        <H as StreamEnvelopeHook<'f>>::table_refused(self.0, entry, site, refused);
     }
 }
 

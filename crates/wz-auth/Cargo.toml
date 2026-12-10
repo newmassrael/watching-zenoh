@@ -25,6 +25,12 @@ description = "Auth methods for the wz session handshake, the zenoh transport's 
 name = "wz_auth"
 path = "src/lib.rs"
 
+[features]
+# The pubkey method (`pubkey`): RSA through the `rsa` crate, which requires `std`, and the accepted
+# key set every handshake shares behind a lock. So this feature is what turns `std` on in this
+# crate; usrpwd needs neither.
+pubkey = ["dep:rsa", "dep:rand"]
+
 [dependencies]
 # The dispatch a method plugs into (`AuthMethod`, `AuthSubExt`, the method ids) and the zenoh
 # `ZBuf` record codec (`vle::{read_zbuf, write_zbuf}`) the usrpwd body is written in.
@@ -35,6 +41,11 @@ sce-forge-runtime = { path = "../../vendor/sce/backends/rust/forge-runtime", def
 # so usrpwd interop with zenohd requires SHA3, not the SHA-2 of the session cookie. Both no_std.
 hmac = { version = "0.12", default-features = false }
 sha3 = { version = "0.10", default-features = false }
+# zenoh's pubkey method is RustCrypto `rsa` 0.9 with PKCS#1 v1.5 and the blinded decrypt (the
+# RUSTSEC-2023-0071 mitigation upstream takes). `rand` supplies the `OsRng` its padding, its
+# blinding and its keys draw from (rand_core 0.6, as rsa 0.9 takes). Both need `std`.
+rsa = { version = "0.9", optional = true }
+rand = { version = "0.8", optional = true }
 
 [dev-dependencies]
 # `tests/dissect_usrpwd.rs`: the core's dissector reads the OpenSyn the core's own encoder writes

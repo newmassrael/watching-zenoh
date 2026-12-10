@@ -1,0 +1,453 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! Two sessions over the program's transport, each stepped by its read task, as an ABI's session
+//! is: a program of the test's own carries each stream one session dials to the other's listener,
+//! handing in on one side what the other sent, as a program hands its links in.
+
+use std::collections::HashMap;
+use std::ops::Deref;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::{Duration, Instant};
+
+use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
+use wz_runtime_posix::host;
+use wz_session_core::app_link_table::{
+    AppLinkKind, AppLinkTable, LinkHandle, ProgramEvent, ProgramOpen, ProgramSend,
+};
+use wz_session_core::app_transport::{
+    AppPort, AppTransport, LockedCall, SessionTransport, TableLock,
+};
+use wz_session_core::locality::Locality;
+use wz_session_core::publish_options::PublishOptions;
+use wz_session_core::sink::SampleRef;
+use wz_session_core::WhatAmI;
+
+use super::{app_links, client_config, config_zid, AppLinks};
+use crate::{CoopConfig, EngineHold, Session};
+
+type Engine = Session<AppLinks, host::Clock>;
+
+/// How long a wait for an event of the sessions may take before the test calls the run stalled: a
+/// guard against a hang, never a verdict.
+const STALL: Duration = Duration::from_secs(20);
+
+/// The locator the listener listens on and the dialler dials: the program's, which no socket of
+/// the host's serves.
+const AT: &str = "tcp/192.0.2.9:7447";
+
+/// The program's table of links, behind a lock of the test's own.
+struct Table(Mutex<AppLinkTable>);
+
+impl TableLock for Table {
+    fn lock_with(&self, f: &mut dyn FnMut(&mut AppLinkTable) -> LockedCall) -> LockedCall {
+        f(&mut self.0.lock().unwrap())
+    }
+}
+
+/// Which session's transport an end of the program serves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Side {
+    Listener,
+    Dialler,
+}
+
+impl Side {
+    fn other(self) -> Self {
+        match self {
+            Self::Listener => Self::Dialler,
+            Self::Dialler => Self::Listener,
+        }
+    }
+}
+
+/// The program between the two sessions: each one's transport, the listener's port, and the link
+/// on the other side each stream link carries its bytes to. A group a session joins is joined at
+/// once and joined by no other member, so what is sent on it goes nowhere.
+#[derive(Default)]
+struct Bridge {
+    listener: OnceLock<Weak<AppTransport>>,
+    dialler: OnceLock<Weak<AppTransport>>,
+    port: Mutex<Option<LinkHandle>>,
+    peers: Mutex<HashMap<(Side, LinkHandle), LinkHandle>>,
+    /// Each group link a session joined, by the session's side.
+    groups: Mutex<Vec<(Side, LinkHandle)>>,
+    /// What the test asks at each write of a stream link of a side, before its bytes are handed
+    /// on, and the side.
+    watch: Mutex<Option<Watch>>,
+}
+
+/// A side whose stream writes the test watches, and what it asks at each.
+type Watch = (Side, Box<dyn Fn() + Send>);
+
+impl Bridge {
+    /// The transport of the session on `side`, while it lasts.
+    fn transport(&self, side: Side) -> Option<Arc<AppTransport>> {
+        let held = match side {
+            Side::Listener => &self.listener,
+            Side::Dialler => &self.dialler,
+        };
+        held.get()?.upgrade()
+    }
+
+    /// The link on the other side that `link` of `side` carries its bytes to.
+    fn peer(&self, side: Side, link: LinkHandle) -> Option<LinkHandle> {
+        self.peers.lock().unwrap().get(&(side, link)).copied()
+    }
+
+    /// Ask `watch` at each write of a stream link of `side` from now on, until
+    /// [`Self::unwatch`].
+    #[cfg(all(feature = "group", feature = "transport-shm"))]
+    fn watch(&self, side: Side, watch: impl Fn() + Send + 'static) {
+        *self.watch.lock().unwrap() = Some((side, Box::new(watch)));
+    }
+
+    /// Ask nothing at the writes [`Self::watch`] asked at.
+    #[cfg(all(feature = "group", feature = "transport-shm"))]
+    fn unwatch(&self) {
+        *self.watch.lock().unwrap() = None;
+    }
+
+    /// How many group links the session on `side` holds joined.
+    #[cfg(all(feature = "group", feature = "transport-shm"))]
+    fn groups_of(&self, side: Side) -> usize {
+        self.groups
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(joined, _)| *joined == side)
+            .count()
+    }
+}
+
+/// The program as one session's transport sees it.
+struct End(Arc<Bridge>, Side);
+
+impl AppPort for End {
+    // The listener's port is up at once; a dial is the listener's accept, up at once too.
+    fn open(&self, link: LinkHandle, kind: AppLinkKind, _locator: &str) -> ProgramOpen {
+        let Self(bridge, side) = self;
+        match (side, kind) {
+            (Side::Listener, AppLinkKind::StreamListen) => {
+                *bridge.port.lock().unwrap() = Some(link);
+                ProgramOpen::Up
+            }
+            (Side::Dialler, AppLinkKind::StreamDial) => {
+                let port = *bridge.port.lock().unwrap();
+                let (Some(port), Some(listener)) = (port, bridge.transport(Side::Listener)) else {
+                    return ProgramOpen::Refused;
+                };
+                let Ok(accepted) = listener.accepted(port, "tcp/198.51.100.3:50000") else {
+                    return ProgramOpen::Refused;
+                };
+                let mut peers = bridge.peers.lock().unwrap();
+                peers.insert((Side::Dialler, link), accepted);
+                peers.insert((Side::Listener, accepted), link);
+                ProgramOpen::Up
+            }
+            (_, AppLinkKind::Group) => {
+                bridge.groups.lock().unwrap().push((*side, link));
+                ProgramOpen::Up
+            }
+            _ => ProgramOpen::Refused,
+        }
+    }
+
+    fn send(&self, link: LinkHandle, bytes: &[u8]) -> ProgramSend {
+        let Self(bridge, side) = self;
+        if bridge.groups.lock().unwrap().contains(&(*side, link)) {
+            return ProgramSend::Wrote(bytes.len());
+        }
+        if let Some((watched, watch)) = bridge.watch.lock().unwrap().as_ref() {
+            if watched == side {
+                watch();
+            }
+        }
+        let (Some(peer), Some(other)) = (bridge.peer(*side, link), bridge.transport(side.other()))
+        else {
+            return ProgramSend::Closed;
+        };
+        match other.received(peer, bytes, None) {
+            Ok(()) => ProgramSend::Wrote(bytes.len()),
+            Err(_) => ProgramSend::Failed,
+        }
+    }
+
+    fn close(&self, link: LinkHandle) {
+        let Self(bridge, side) = self;
+        bridge
+            .groups
+            .lock()
+            .unwrap()
+            .retain(|joined| *joined != (*side, link));
+        let peer = bridge.peers.lock().unwrap().remove(&(*side, link));
+        if let (Some(peer), Some(other)) = (peer, bridge.transport(side.other())) {
+            let _ = other.event(peer, ProgramEvent::Closed);
+        }
+    }
+}
+
+/// A session whose read task is running, closed when it is let go of.
+struct Stepped(EngineHold<Engine>);
+
+impl Stepped {
+    fn new(engine: EngineHold<Engine>) -> Self {
+        SessionDrive::start_read_task(&*engine).expect("the read task starts");
+        Self(engine)
+    }
+}
+
+impl Deref for Stepped {
+    type Target = Engine;
+
+    fn deref(&self) -> &Engine {
+        &self.0
+    }
+}
+
+impl Drop for Stepped {
+    fn drop(&mut self) {
+        SessionDrive::close(&*self.0);
+    }
+}
+
+/// A session on `side` of `bridge` opened with `config`, its transport the bridge's, and the
+/// transport, which the session's links hold.
+fn open_on(bridge: &Arc<Bridge>, side: Side, config: CoopConfig) -> (Stepped, Arc<AppTransport>) {
+    let transport = Arc::new(AppTransport::new(
+        Box::new(Table(Mutex::new(AppLinkTable::new()))),
+        Box::new(End(Arc::clone(bridge), side)),
+    ));
+    let held = match side {
+        Side::Listener => &bridge.listener,
+        Side::Dialler => &bridge.dialler,
+    };
+    assert!(
+        held.set(Arc::downgrade(&transport)).is_ok(),
+        "one session a side"
+    );
+    let links = app_links(SessionTransport::new(
+        Arc::clone(&transport),
+        &config.limits,
+    ))
+    .waited_by_owner();
+    let engine = Session::open(links, host::Clock, host::Entropy, config)
+        .expect("the session opens over the program's transport");
+    (Stepped::new(engine), transport)
+}
+
+/// A listener of the program's transport waits on the set it kept between the puts of a client:
+/// its port is asked for a stream once a wait finds the program's accept, which wakes the wait,
+/// so it owes the session no look at each step. CONTROL: each put was heard. Turned red by a
+/// listener of the program's asked at every step (`AppStreamListener::asked_when_ready` false),
+/// which keeps every read off its kept set.
+#[test]
+fn an_app_listener_s_read_waits_on_its_kept_set_between_puts() {
+    const KEY: &str = "demo/app/kept";
+    let bridge = Arc::new(Bridge::default());
+    let (listener, _listening) = open_on(
+        &bridge,
+        Side::Listener,
+        CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(0xa1),
+            listen: vec![AT.to_owned()],
+            idle_wait_ms: 2_000,
+            lease_ms: 60_000,
+            ..client_config()
+        },
+    );
+    let heard = Arc::new(AtomicUsize::new(0));
+    let count = heard.clone();
+    listener
+        .declare_entity_on_wire(
+            KEY,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                }),
+            ),
+        )
+        .expect("the listener declares the subscriber");
+    let (dialler, _dialling) = open_on(
+        &bridge,
+        Side::Dialler,
+        CoopConfig {
+            endpoints: vec![AT.to_owned()],
+            zid: config_zid(0xc1),
+            lease_ms: 60_000,
+            ..client_config()
+        },
+    );
+    let remote = PublishOptions::put().with_locality(Locality::Remote);
+    let stalled = Instant::now() + STALL;
+    while heard.load(Ordering::SeqCst) == 0 {
+        assert!(
+            Instant::now() < stalled,
+            "STALL: no put reached the listener"
+        );
+        dialler
+            .publish_on_wire_all(KEY, &WireKey::literal(), b"first", &remote)
+            .expect("a put the link carries");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let kept_before = listener.takes.kept_waits.load(Ordering::SeqCst);
+    for _ in 0..20 {
+        let before = heard.load(Ordering::SeqCst);
+        dialler
+            .publish_on_wire_all(KEY, &WireKey::literal(), b"next", &remote)
+            .expect("a put the link carries");
+        let stalled = Instant::now() + STALL;
+        while heard.load(Ordering::SeqCst) == before {
+            assert!(Instant::now() < stalled, "STALL: a put was not heard");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let kept = listener.takes.kept_waits.load(Ordering::SeqCst) - kept_before;
+    assert!(
+        kept > 0,
+        "the listener's read waited on its kept set between puts"
+    );
+    drop(dialler);
+    drop(listener);
+}
+
+/// A session that joins a group beside its links (`multicast-beside-unicast`), over the program's
+/// transport: the group is one no other member joins, so its legs reach no peer.
+#[cfg(all(
+    feature = "group",
+    feature = "multicast-beside-unicast",
+    feature = "transport-shm"
+))]
+mod beside_a_group {
+    use wz_shm_host::shm_buffer::{reference_state, IssuedBuffer, ReferenceState};
+
+    use super::*;
+    use crate::tests::group_stack::{member_config, GROUP};
+    use crate::SessionShm;
+
+    /// The bytes the publisher writes into the buffer it puts.
+    const IN_BUFFER: &[u8] = b"beside a group";
+
+    /// What the reader keeps of each payload it is handed: its bytes, and whether they lie in
+    /// shared memory.
+    type Kept = Arc<Mutex<Vec<(Vec<u8>, bool)>>>;
+
+    /// A buffer its owner gave up, put by a session that joins a group that is not one of shared
+    /// memory beside its links, to a peer that reads shared memory, is held by that peer alone at
+    /// each write of the put: the put counts the group's leg only where the group's row says it
+    /// sends the descriptor, so the group's leg, which sends the bytes, leaves no reference of the
+    /// plan behind while the reader may read the buffer. The CONTROL is that the publisher joined
+    /// its group and the reader is handed the buffer as shared memory. Turned red by a count of
+    /// every group the session joined (the header then counts a reference for the group's leg
+    /// until the put returns).
+    #[test]
+    fn a_buffer_given_up_beside_a_group_not_of_shared_memory_is_held_by_its_reader_alone() {
+        let bridge = Arc::new(Bridge::default());
+        let (publisher, _listening) = open_on(
+            &bridge,
+            Side::Listener,
+            CoopConfig {
+                listen: vec![AT.to_owned()],
+                shared_memory: Some(SessionShm::of_process()),
+                lease_ms: 60_000,
+                ..member_config(0xa1, GROUP)
+            },
+        );
+        let (reader, _dialling) = open_on(
+            &bridge,
+            Side::Dialler,
+            CoopConfig {
+                endpoints: vec![AT.to_owned()],
+                zid: config_zid(0xc1),
+                shared_memory: Some(SessionShm::of_process()),
+                lease_ms: 60_000,
+                ..client_config()
+            },
+        );
+        let kept: Kept = Arc::default();
+        let into = Arc::clone(&kept);
+        reader
+            .declare_entity_on_wire(
+                "shm/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        let shm = sample
+                            .payload_shared_owned()
+                            .is_some_and(|shared| shared.shm_chunk().is_some());
+                        into.lock().unwrap().push((sample.payload.to_vec(), shm));
+                    }),
+                ),
+            )
+            .expect("the reader declares the subscriber");
+        let remote = PublishOptions::put().with_locality(Locality::Remote);
+        // The reader's subscriber reaches the publisher before the buffer is put: one put before
+        // is not routed.
+        let stalled = Instant::now() + STALL;
+        while kept.lock().unwrap().is_empty() {
+            assert!(Instant::now() < stalled, "STALL: no put reached the reader");
+            publisher
+                .publish_on_wire_all("shm/warm", &WireKey::literal(), b"warm", &remote)
+                .expect("a put the link carries");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let mut issued = IssuedBuffer::alloc(IN_BUFFER.len()).expect("the host gives a buffer");
+        issued.write(IN_BUFFER);
+        let descriptor = issued.descriptor();
+        let seen: Arc<Mutex<Vec<Option<ReferenceState>>>> = Arc::default();
+        let record = Arc::clone(&seen);
+        bridge.watch(Side::Listener, move || {
+            record.lock().unwrap().push(reference_state(&descriptor));
+        });
+        publisher
+            .publish_shm_on_wire_all(
+                "shm/rig",
+                &WireKey::literal(),
+                IssuedBuffer::into_send_handle(Arc::new(issued)),
+                &remote,
+            )
+            .expect("the publisher puts the buffer");
+        bridge.unwatch();
+        let seen = std::mem::take(&mut *seen.lock().unwrap());
+        assert!(
+            !seen.is_empty()
+                && seen
+                    .iter()
+                    .all(|state| *state == Some(ReferenceState::Held(1))),
+            "the header at each write of the put: {seen:?}"
+        );
+        let stalled = Instant::now() + STALL;
+        let handed = loop {
+            let handed: Vec<bool> = kept
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(bytes, _)| bytes.as_slice() == IN_BUFFER)
+                .map(|(_, shm)| *shm)
+                .collect();
+            if !handed.is_empty() {
+                break handed;
+            }
+            assert!(
+                Instant::now() < stalled,
+                "STALL: the buffer did not reach the reader"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(
+            (handed, bridge.groups_of(Side::Listener)),
+            (vec![true], 1),
+            "CONTROL: the reader handed the buffer as shared memory, the publisher its one group"
+        );
+        drop(reader);
+        drop(publisher);
+    }
+}

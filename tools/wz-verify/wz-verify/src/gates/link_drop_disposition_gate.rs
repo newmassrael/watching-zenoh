@@ -4,11 +4,22 @@
 //! `link-drop-disposition`: every reason a link driver can refuse a write has a decided arm on
 //! the session's send gate, and a test that names it.
 //!
-//! The port of `scripts/lib/link_drop_disposition_gate.py`, whose docstring states the rule and
-//! the three anchors it derives the population, the disposition and the witnesses from. It is
-//! run with no argument (`run-ci.sh` does), and `--selftest` drives the readers over fixtures.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! link_drop_disposition_gate`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's. It is run with no argument
+//! (`run-ci.sh` does), and `--selftest` drives the readers over fixtures.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! Every reason a link driver can refuse a write has a decided disposition on the session's send
+//! gate, and a test that witnesses it. The population is `LinkDropCause`'s variants, parsed out of
+//! its `enum` in `crates/wz-session-core/src/link.rs`; the disposition is read from the `dispose`
+//! closure of `emit_on_link` in `transport_tx.rs`, anchored to the binding; and the witnesses are
+//! the `#[test]` bodies of `crates/wz-runtime-tokio/src/session/tests.rs` that name a variant.
+//! Exhaustiveness decides each variant at compile time, and this holds that each is also reached by
+//! a test. Every anchor that cannot be found, and an empty population, is a failure.
+//!
+//! # Differences from the script
 //!
 //! 1. A comment is blanked by the corpus's lexer ([`wz_corpus::strip`]) where the script removes
 //!    it with `rust_comments.strip_comments`; the readers match names and lines, which a run of
@@ -23,8 +34,20 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus, Literals};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::text::{py_str, py_str_list};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[
+        "crates/wz-runtime-tokio/src/session/tests.rs",
+        "crates/wz-session-core/src/link.rs",
+        "crates/wz-session-core/src/transport_tx.rs",
+    ],
+    env: &[],
+    outside: &[],
+};
 
 pub const LINK_RS: &str = "crates/wz-session-core/src/link.rs";
 pub const DISPOSE_RS: &str = "crates/wz-session-core/src/transport_tx.rs";
@@ -345,8 +368,16 @@ pub struct LinkDropDisposition;
 pub const GATE: &dyn Gate = &LinkDropDisposition;
 
 impl Gate for LinkDropDisposition {
-    fn python(&self) -> &'static str {
-        "scripts/lib/link_drop_disposition_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify link_drop_disposition_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -399,6 +430,12 @@ impl Gate for LinkDropDisposition {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "link_drop_disposition_gate");
+    }
 
     #[test]
     fn the_selftest_fixtures_hold() {
@@ -465,7 +502,7 @@ mod tests {
         assert_eq!(
             run(&["-h"]).stdout,
             concat!(
-                "usage: link_drop_disposition_gate.py [-h] [--selftest]\n",
+                "usage: wz-verify link_drop_disposition_gate [-h] [--selftest]\n",
                 "\n",
                 "Grade that every LinkDropCause has a decided disposition on the F2 send gate\n",
                 "and a test that witnesses it.\n",
@@ -477,9 +514,9 @@ mod tests {
         );
         let unknown = run(&["--check"]);
         assert_eq!(unknown.code, 2);
-        assert!(unknown
-            .stderr
-            .ends_with("link_drop_disposition_gate.py: error: unrecognized arguments: --check\n"));
+        assert!(unknown.stderr.ends_with(
+            "wz-verify link_drop_disposition_gate: error: unrecognized arguments: --check\n"
+        ));
     }
 
     #[test]

@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  Byte k of the serialization format's VarInt of a value (docs/design/sce-generic-instances.md,
+  section 6): canonical LEB128, the low seven bits first, the high bit set on every byte a byte
+  follows. The writer writes bytes 0 to serde_leb128_length(value) - 1 in that order.
+
+  A byte past the tenth is 0: no byte of the format stands there. Every shift is by 7 times a
+  byte's place below 10, proved within 64 bits, and a byte with its high bit is at most 127 + 128;
+  the document declares no failure of its own.
+
+  Vectors: 300 -> byte 0 AC, byte 1 02 · 2^64 - 1 -> bytes 0 to 8 FF, byte 9 01 · 0 -> byte 0 00.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="algorithm"
+       name="serde_leb128_byte"
+       version="1.0">
+  <sce:signature>
+    <sce:param name="value" type="uint64"/>
+    <sce:param name="k" type="uint32"/>
+    <sce:return type="uint8"/>
+  </sce:signature>
+  <sce:body>
+    <sce:if cond="k &lt; 10">
+      <sce:var name="low" type="uint8" init="(value &gt;&gt; (7 * k)) &amp; 127"/>
+      <sce:if cond="k &lt; 9">
+        <sce:if cond="(value &gt;&gt; (7 * (k + 1))) !== 0">
+          <sce:return expr="low + 128"/>
+        </sce:if>
+      </sce:if>
+      <sce:return expr="low"/>
+    </sce:if>
+    <sce:return expr="0"/>
+  </sce:body>
+</scxml>

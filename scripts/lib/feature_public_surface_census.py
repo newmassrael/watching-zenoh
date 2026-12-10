@@ -9,7 +9,7 @@ FEATURES GATE A PUBLIC ITEM, DERIVED RATHER THAN ESTIMATED.
 
 The debt this answers, 532, lives in the half of the register that is not the
 store, so there is no `debt-` id to cite and the convention's explicit
-declaration is the only true one. Its siblings `prose_feature_gate.py` and
+declaration is the only true one. Its siblings `prose_feature_gate` and
 `prose_dep_graph_gate.py` stand in the same place for the same reason. The item
 is named in full below, which is what a reader grepping for it will find.
 
@@ -81,8 +81,9 @@ package's default closure. Every pair must be one of:
   * DEFERRED         -- that module's waiting list, for packages the axis HAS
                         taken: gates a public item, not probed yet, reason
                         given per feature;
-  * OFF_AXIS         -- named HERE, per package, for packages the axis has not
-                        taken at all. One reason for the whole package.
+  * OFF_AXIS         -- named HERE (its rows in `feature_surface_rows.toml`), per
+                        package, for packages the axis has not taken at all.
+                        One reason for the whole package.
 
 A pair in none of the four is a FINDING, so the population cannot grow in
 silence: a feature added tomorrow that gates a public item reds this until
@@ -98,6 +99,15 @@ inflates the work remaining rather than hiding it, and each such pair can be
 retired into NO_PUBLIC_PATH with that as its reason. Narrowing it needs module
 reachability, which is the rustdoc-shaped question this file avoided; the
 retirement path exists so the number can still reach zero.
+
+The other direction is read, because it under-reports: a feature that gates a
+module which is not `pub` takes away every item of the module, and an item of
+an `impl` there carries no attribute of its own while it is still a method of a
+type a consumer may name. So such a module is followed, out of line and inline,
+to any depth, and each `pub` item of an `impl` in it is a site of the feature
+(`gated_module_items`). A free `pub` item there is not: a consumer reaches it
+only through a `pub use`, which needs the feature's attribute and is a site of
+its own.
 """
 
 from __future__ import annotations
@@ -105,6 +115,7 @@ from __future__ import annotations
 import collections
 import functools
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -117,6 +128,7 @@ CRATES = ROOT / "crates"
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import feature_gate_diagnostic as fgd  # noqa: E402 -- after the path insert
+import row_table  # noqa: E402
 
 FEATURE = re.compile(r'feature\s*=\s*"([^"]+)"')
 
@@ -279,1147 +291,24 @@ UNCLASSIFIED_DECLARED: dict[str, str] = {}
 # A SET, not a count, in both halves. A feature that gates a public item and is
 # in none of the tables FAILS; a name here that no longer gates one FAILS; and
 # a package that has joined the axis while still listed here FAILS.
-OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
-    "wz": (
-        "the facade: each of these re-exports a whole runtime or platform "
-        "subtree, so one probe per feature is a probe of somebody else's "
-        "public surface and belongs to that crate's row instead",
-        frozenset(
-            {
-                "api-compat-c",
-                "api-compat-pico",
-                "api-compat-rust",
-                "platform-freertos",
-                # `platform-zephyr` LEFT this set: its only "public" sites were the
-                # facade's `compile_error!` guards (one RTOS per deploy), which the
-                # scan counted as macro calls that might expand to an item until it
-                # learned that a `compile_error!` never does. It gates no public
-                # item, so there is nothing for a probe to wait on.
-                "platform-zephyr-fixed",
-                "rest-http-bridge",
-                "runtime-coop-core",
-                "runtime-coop-fixed",
-                "runtime-tokio",
-                "session-lwip-fixed",
-                # `transport-unicast` gates `ext::redeclare`, the door that tells a session's
-                # peers its declarations again; it is a forward of the tokio runtime's unicast
-                # transport, whose own row is where its surface is probed.
-                "transport-unicast",
-            }
-        ),
-    ),
-    # R3059 -- `transport-shm` gates `SharedSession::publish_shm_all` and
-    # `publish_shm_aliased_all`, the model's shared-memory publish, which exists only where
-    # the runtime's own `transport-shm` does. The row is PROSE and sits in `PROSE_ONLY`
-    # while it is: the claim is about who consumes the crate, not about what the feature
-    # gates. The node-config features join it: `access-extauth-usrpwd` gates `NodeAuth` (the
-    # credentials a node's config states) and `interceptors` gates `NodePolicy` (its
-    # `access_control`, `low_pass_filter` and `downsampling`). The zenoh-c ABI crate turns both
-    # on unconditionally and the pico ABI crate neither, so what a program reaches is that
-    # crate's symbols, and the items are exercised through `z_open` by its `listener_auth` and
-    # `interceptors*` legs, with a control beside every refusal.
-    # R3418 -- the two node-config features left the row when Round 3417 made them
-    # capabilities, on in this crate's default build: a default feature is not on this
-    # census's axis, and a row that keeps naming one waits for nothing.
-    # 2026-11-05 -- `router-node` (and the `routing-namespace` it implies) left the `wz-capi-core`
-    # row when it became a capability on in the default build (`deploy/wz-config.toml`): the
-    # router node (`drive::RouterState`, `OpenArguments::run_router`) and the namespace of the
-    # node are what a default build holds, the top crate `zenoh` still turning both on for its
-    # own router and namespace tests.
-    # R3494 -- a member of the zenoh compatibility family (`api-compat-rust`): its features are
-    # the arms of upstream's own surface. Held to `FAMILY_GRADED` below.
-    "zenoh-keyexpr": (
-        "a crate of the zenoh compatibility family: `unstable` and `internal` are arms of upstream's "
-        "own public surface that `scripts/lib/rust_api_surface.py` emits the wz crate with and "
-        "holds it to (`internal`, the doc-hidden set upstream's `zenoh` turns on for this crate in "
-        "every build, read with its hidden items), and `conformance/differential` enables both on "
-        "both crates. Held to `FAMILY_GRADED` below rather than to this sentence",
-        frozenset({"internal", "unstable"}),
-    ),
-    # R3525 -- the second family member with features of its own.
-    "zenoh-buffers": (
-        "a crate of the zenoh compatibility family: `shared-memory` is an arm of upstream's own "
-        "public surface that `scripts/lib/rust_api_surface.py` emits the wz crate with and holds "
-        "it to (it adds the kind a slice carries). The `test` feature, whose doc-hidden random "
-        "constructors sit in a gated `impl` and so attach to no public item the census reads, "
-        "is held as an arm there too. Held to `FAMILY_GRADED` below rather than to this "
-        "sentence",
-        frozenset({"shared-memory"}),
-    ),
-    # R3538 -- the third family member with features of its own.
-    "zenoh-protocol": (
-        "a crate of the zenoh compatibility family: `shared-memory` is an arm of upstream's own "
-        "public surface that `scripts/lib/rust_api_surface.py` emits the wz crate with and holds "
-        "it to (it adds the shared-memory extension of a put, a reply error and a query body). "
-        "`internal` and `test` are the doc-hidden sets (the widened visibility zenoh's own "
-        "crates use, and the random constructors) that the arm list leaves out and "
-        "`conformance/differential` enables on both crates. The `unstable` arm leaves this row "
-        "until a `#[cfg]` of the crate attaches it to a public item. Held to `FAMILY_GRADED` "
-        "below rather than to this sentence",
-        frozenset({"internal", "shared-memory", "test"}),
-    ),
-    # R3565 -- the fourth family member with features of its own.
-    "zenoh-codec": (
-        "a crate of the zenoh compatibility family: `shared-memory` is an arm of upstream's own "
-        "public surface that `scripts/lib/rust_api_surface.py` emits the wz crate with and holds "
-        "it to (it adds the codec of a buffer that is sliced). Held to `FAMILY_GRADED` below "
-        "rather than to this sentence",
-        frozenset({"shared-memory"}),
-    ),
-    # R3586 -- the fifth family member with a feature of its own.
-    "zenoh-shm": (
-        "a crate of the zenoh compatibility family: `test` is an arm of upstream's own public "
-        "surface that `scripts/lib/rust_api_surface.py` emits the wz crate with and holds it to "
-        "(it makes the internal modules public, so the tests of the crate and the differential "
-        "tests that drive both crates alike can reach them). Held to `FAMILY_GRADED` below "
-        "rather than to this sentence",
-        frozenset({"test"}),
-    ),
-    # R3625 -- the sixth family member with a feature of its own.
-    "zenoh-util": (
-        "a crate of the zenoh compatibility family: `test` is an arm of upstream's own public "
-        "surface that `scripts/lib/rust_api_surface.py` emits the wz crate with and holds it to "
-        "(it adds the logging setup the valgrind lane uses). Held to `FAMILY_GRADED` below "
-        "rather than to this sentence",
-        frozenset({"test"}),
-    ),
-    # R3673 -- the top crate, `zenoh`, the eighth family member with a feature of its own.
-    # R3681 -- `unstable` and `internal` join with the cancellation module, the first public
-    # items of the crate that those two features gate.
-    # R3688 -- `plugins` joins with the config module: it gates the subscription of the
-    # configuration's notifier, and is enabled on the crate by `conformance/differential`, which
-    # exercises what a subscriber receives.
-    "zenoh": (
-        "the top crate of the zenoh compatibility family: `shared-memory` and `unstable` are "
-        "arms of upstream's own public surface that `scripts/lib/rust_api_surface.py` emits "
-        "the wz crate with and holds it to (`shared-memory` adds the buffer of a payload in "
-        "shared memory and the `shm` module, `unstable` the cancellation token), `internal` "
-        "is enabled on the crate by `conformance/differential`, which exercises the group under "
-        "the token with it, and `plugins` is enabled there too, which exercises the "
-        "subscription of the configuration's notifier. Held to `FAMILY_GRADED` below rather "
-        "than to this sentence. `admission-retry`, `atomic-publish`, `link-restriction` and "
-        "`targeted-query` are wz's own additions beyond upstream's surface, each the Rust "
-        "door of a default-off policy switch, and `open-policies` is the Rust door of the "
-        "open's own layer of policies and of the snapshot an open resolved; all five are held "
-        "to `WZ_EXTENSION` below: no upstream arm, and a leg of the non-default tests gate "
-        "runs the crate with each on",
-        frozenset(
-            {
-                "admission-retry",
-                "atomic-publish",
-                "internal",
-                "link-restriction",
-                "open-policies",
-                "plugins",
-                "shared-memory",
-                "targeted-query",
-                "unstable",
-            }
-        ),
-    ),
-    "wz-capi-core": (
-        "the ABI-neutral session model: a workspace-internal rlib whose only "
-        "consumers are the two C ABI crates, and the one of them that turns the "
-        "shared-memory feature on does it from its own shared-memory arm "
-        "(`wz-capi-c`'s `zenoh-c-shared-memory`). What a C program can reach is "
-        "that crate's symbol set, graded against upstream's own library, and the "
-        "gated methods are exercised by that arm's legs against upstream's own "
-        "subscriber; `resource-snapshot` "
-        "gates the accessor `SharedSession::message_reading`, the node's received-message "
-        "count, which the pico crate's `snapshot_doors` test reads through the doors; "
-        "`shared-key-ids` gates `faces::KeyIdPlan`, the key ids and each face's key-wire form "
-        "the registry hands its face sessions, and `SharedSession::names_keys_by_link`, which "
-        "the pico crate's `key_ids` test drives through the doors in its tokio build",
-        frozenset({"resource-snapshot", "shared-key-ids", "transport-shm"}),
-    ),
-    "wz-capi-coop": (
-        "the cooperative engine behind a wz C ABI: a workspace-internal rlib the C ABI crate "
-        "selects as its engine, with no path a C program names; its features that gate a "
-        "public items, `scout`, `scout-datagram`, `listen` and `tls-mbedtls`, are the blocking "
-        "scouting window, the window over one datagram socket of the stack the engine runs on "
-        "(`scout_datagram::scout_window`, which the pico ABI's `scout-mcu` asks through, and "
-        "`run_scout` and `scout_first` over it), the listening role's `CoopEngine::listening` and the host's `tls/` link "
-        "(`tls::HostTls`), and all four are run by this crate's own tests: the second by "
-        "`scout_datagram`'s unit tests, the others over loopback sockets "
-        "(`tests/tls_provider.rs` for the last, and again through the pico ABI's "
-        "`tls_coop_roundtrip`); `shared-key-ids` gates `OpenKeyIds::shared` and "
-        "`OpenKeyIds::new`, the dictionary and the endpoints' key-wire forms an open hands the "
-        "session, which `tests/shared_key_ids.rs` runs over loopback; `app-transport` gates the "
-        "`app_link` re-export of the runtime's links over a transport the program supplies, "
-        "which the pico ABI's `app_transport_doors` opens a session over; `group-host` gates "
-        "`host_group::HostGroups`, the groups a session joins on the host's own sockets, which "
-        "`host_group`'s unit tests run and Layer M runs over a real group; "
-        "`transport-stats` gates `CoopEngine::transport_stats`, the session's transport "
-        "counters, a Rust surface neither C ABI reports, which the crate's own "
-        "`tests::congestion` reads; `time-base` gates `ClockMoves`, the word of a clock the "
-        "program moves that ends a read's wait, which the pico ABI's time base hands the engine "
-        "and the crate's own `clock_moves_tests` run; `runtime-plan` gates `ArenaPlan::rows`, "
-        "the plan of a session's arena read row by row, `PlanFrom::Config` and `CoopEngine::open` "
-        "with the opens beside it, the plan laid out from the config at the open, which the "
-        "crate's own tests run whatever it says (`tests::arena` and every engine test) and the "
-        "pico ABI's `config-limits` and `config-document` builds open through; `raweth` gates the "
-        "`raweth_group` re-export of the runtime's joiner of `reth/` groups, which the pico "
-        "ABI's `raweth-transport` wraps the host's groups in and the runtime's own "
-        "`raweth_group` unit tests run; `advanced-cache` gates `SessionRows::cache_bytes`, the "
-        "row of a session's arena the advanced publishers' caches keep their samples in, which "
-        "the open claims and the crate's own "
-        "`an_open_keeps_a_zeroed_ring_of_its_own_for_its_caches` runs; `query` gates "
-        "`SessionRows::held_replies`, the replies the consolidating gets hold, which the open "
-        "lends and `tests::arena` holds to the lent rows; "
-        "`resource-snapshot` gates `CoopEngine::message_reading`, what the receive paths of the "
-        "session's links and groups counted, which `tests::congestion` and `tests::group` read; "
-        "`udp-listen` gates `PlanShape::over_udp` and `group` gates `PlanShape::joining`, the "
-        "shapes of a session that listens on `udp/` and of a group's member, by which the pico "
-        "ABI's `udp-listen` and `multicast-transport` builds lay out the regions of those "
-        "sessions when they are compiled (`session::preset_shapes`), and which the crate's own "
-        "`tests::arena` holds to the shape of the config each stands for "
-        "(`a_listeners_shape_is_the_shape_of_its_config`, "
-        "`a_group_members_shape_is_the_shape_of_its_config`); `queryable` gates "
-        "`CoopEngine::history_queryables`, `share_history_queryables` and the refusal "
-        "`HistoryShareRefused`, the share of the rows an open kept for the history caches' "
-        "queryables, which the pico ABI's history-queryables door states and the crate's own "
-        "`a_history_cache_takes_a_kept_row_and_then_the_common_one` runs; `key-set-closed` "
-        "gates `CoopEngine::hold_key_set`, the closed key set an assembled engine holds before "
-        "its open, which the pico ABI's `zext_config_set_key_set` hands it and `tests::key_set` "
-        "runs; `link-peer` gates `LINK_PEER_CARRIED`, whether the engine's messages name the "
-        "node at the far end of their link, which the pico ABI's link-peer doors read and "
-        "`tests::link_peer` asserts; `node-clock` gates `NodeClockAsk`, `CoopEngine::node_clock` and "
-        "`OpenError::ClockRefused`, the session's node clock the open builds from the config's ask "
-        "and keeps in the engine's place, which the pico ABI's stampers borrow through the engine "
-        "and the crate's own `the_open_builds_the_node_clock_its_config_asks_for_over_the_sessions_zid` "
-        "and `an_open_whose_clock_bound_is_refused_opens_nothing` run",
-        frozenset(
-            {
-                "advanced-cache",
-                "app-transport",
-                "group",
-                "group-host",
-                "key-set-closed",
-                "link-peer",
-                "listen",
-                "node-clock",
-                "query",
-                "queryable",
-                "raweth",
-                "resource-snapshot",
-                "runtime-plan",
-                "scout",
-                "scout-datagram",
-                "shared-key-ids",
-                "time-base",
-                "tls-mbedtls",
-                "transport-stats",
-                "udp-listen",
-            }
-        ),
-    ),
-    "wz-tls-mbedtls": (
-        "the secure channel over Mbed TLS that the cooperative engine's `tls/` link runs (its "
-        "consumers are `wz-capi-coop`, whose `tls-mbedtls` turns both features on, and the deploy "
-        "images); it is not a surface the analyzer's diagnostic axis probes. The one public item "
-        "the two gate together is `channel::HOST_KEY_SLOTS`, the number of keys the host build's "
-        "key store holds (`host-lock` selects the host configuration, `vendored` builds it), "
-        "which this crate's own tests hold to the library's store (`tests.rs` and "
-        "`tests/key_store_exhaustion.rs`). `session-slot` (with `alloc`) selects the slot form of "
-        "the cooperative engine's task, and what it gates off, `CountedTlsListener` and "
-        "`TlsDial::listen_counted`, is the heap form's accept counting that the cooperative "
-        "engine's listener calls, run by its `stream` tests. `es256` gates `es256::PsaEs256` and "
-        "`random_echo`, the ES256 verifier and the echo of a sealed lifecycle command over PSA "
-        "(decision D17), which a fixed node's verbs verify with and the crate's `es256` tests "
-        "hold to a signature `ring` made",
-        frozenset({"host-lock", "vendored", "session-slot", "es256"}),
-    ),
-    "wz-capi-port": (
-        "the port between a wz C ABI and its engine: a workspace-internal rlib with no path a C "
-        "program names. Its four features gate `observation`, the one behaviour of the node's "
-        "clock registry, event log, supervisor and resource sampler that the doors of both C ABIs "
-        "call; each function in it is run by this crate's own tests and again through each ABI's "
-        "doors (`wz-capi-pico`'s `observation_links` and `wz-capi-c`'s door tests). "
-        "`shared-key-ids` gates `wire_on_link` and `interest_on_link`, a key and an Interest's "
-        "key as one link's key-wire form names them, which both engines call for each link, this "
-        "crate's `link_form_tests` run and the cooperative engine's `shared_key_ids` tests run; "
-        "`shared-sinks` gates `SubscriberSink::shared`, `MatchingSink::shared`, "
-        "`LivelinessSink::shared`, `LivelinessSink::per_leg`, `LivelinessSink::mint_leg`, "
-        "`SharedLiveliness`, `SharedLivelinessFn` and "
-        "`SharedSampleFn`, a Rust program's own closure as a callback, which the engines with a "
-        "Rust API name and this crate's `shared_sink_tests` and the cooperative engine's tests run. "
-        "`key-anchors` gates `WireKey::keeping` and `WireKey::aliased_in`, a key that keeps an "
-        "object of the ABI's alive past its declaration, which the advanced subscriber's host, the "
-        "Rust API and the cooperative engine's `liveliness` tests make and this crate's own "
-        "`tests::a_kept_` run; without it `KeyAnchor` is of no size, which "
-        "`tests::an_anchor_is_of_no_size_where_no_abi_keeps_one` holds. "
-        "`owned-key-rests` gates `WireKey::aliased`, a key whose rest is a copy of its own, which "
-        "the Rust API and the advanced subscriber's host make, `key-anchors` names and this "
-        "crate's own `tests::an_owned_rest_` run; without it a key has no drop, which "
-        "`tests::a_key_holds_no_text_of_its_own_where_no_abi_makes_one` holds. "
-        "`ext-listeners` gates `ext_listeners` and `SessionEngine::ext_listeners`, the "
-        "listener rows a session holds for an extension's listeners, which an engine whose ABI "
-        "hosts the advanced plane holds and this crate's `ext_listeners::tests` run; without it "
-        "the port has no table and no entry for one. "
-        "`column-sides` gates `SubscriberSink::Column`, `LivelinessSink::Column` and "
-        "`ColumnRoute`, a side subscription whose deliveries are walked through a subscriber's "
-        "column by the route its engine's form has, which an engine whose ABI hosts the advanced "
-        "plane names, the advanced subscriber's host declares and the cooperative engine's and the "
-        "core's `column` tests run; without it each sink keeps its callback forms alone. "
-        "`os-sys` asks the platform (`wz-platform`) for the lock, condition variable and threads "
-        "`std` makes, of the host's own calls, for a host library built without `std`, and "
-        "gates the port's own `face_record` with `std`, a host's record of a face; every site "
-        "is `any(std, os-sys)`, so it gates no name a default build lacks, and the pico ABI's "
-        "default `os-host` turns it on",
-        frozenset(
-            {
-                "clock-source",
-                "column-sides",
-                "event-ring",
-                "ext-listeners",
-                "key-anchors",
-                "os-sys",
-                "owned-key-rests",
-                "resource-snapshot",
-                "shared-key-ids",
-                "shared-sinks",
-                "supervision",
-            }
-        ),
-    ),
-    "wz-platform": (
-        "the platform the session core, the engine port, the engines and the C ABIs stand on: a "
-        "workspace-internal rlib with no path a C program names. `os-sys` makes, for a host "
-        "library built without `std`, the lock, condition variable and threads `std` makes, of "
-        "the host's own calls (`os`: the `wz-host-sync` re-export, `StaticMutex`, "
-        "`StaticCondvar`); every site is `any(std, os-sys)`, so it gates no name a default "
-        "build lacks, and the pico ABI's default `os-host` turns it on through the port's "
-        "`os-sys`",
-        frozenset({"os-sys"}),
-    ),
-    "wz-capi-c": (
-        "a C ABI crate: its public contract is the SYMBOL SET a C program "
-        "links against, not a Rust path a consumer names, and that contract "
-        "is already measured against upstream's own library on all four ABI "
-        "arms. Held to `ABI_CONTRACT` below rather than to this sentence",
-        # The four instruments of the observation plane gate `pub mod clock_source`, `event_log`,
-        # `supervision` and `snapshot`, whose public items are wz's own `wz_capi_c_*` doors, each
-        # `#[no_mangle] extern "C"`, and the types and constants they take, all declared in
-        # `wz_capi_c.h`. Off by default as the reference build is; upstream has no name for them.
-        # `identity-make` the same: it gates `pub mod identity`, whose public items are the door
-        # `wz_capi_c_identity_make` and the struct it fills, declared in `wz_capi_c.h`; off by
-        # default for the size of the certificate writer it links.
-        # `switch-doors` the same: it gates `pub mod switch_doors`, whose public items are the
-        # ten `wz_capi_c_*_ext` doors (the liveliness get's with `liveliness-get` too), the three
-        # `_default` functions and the three statement structs, declared in `wz_capi_c.h`; off by
-        # default, as upstream has no such statements.
-        # `segment-sender` the same: it gates `pub mod segment_sender`, whose public items are the
-        # `wz_capi_c_segment_*` doors and the structs and constants they take, declared in
-        # `wz_capi_c.h`; off by default, as upstream has no such doors.
-        # `rx-callback-offload` the same: it gates `pub mod offload`, whose public items are the
-        # three `wz_capi_c_*offload*` doors and the structs and constants they take, declared in
-        # `wz_capi_c.h`; off by default, as upstream runs a callback where the sample arrives.
-        # `time-base` the same: it gates `pub mod time_base`, whose public items are the
-        # `wz_capi_c_time_base_*` doors, `wz_capi_c_config_time_base` and the structs and function
-        # types they take, declared in `wz_capi_c.h`; off by default, as upstream times its sessions
-        # by the system's clock alone.
-        frozenset(
-            {
-                "clock-source",
-                "event-ring",
-                "identity-make",
-                "lifecycle-doors",
-                "resource-snapshot",
-                "rx-callback-offload",
-                "segment-sender",
-                "supervision",
-                "switch-doors",
-                "time-base",
-                "zenoh-c-no-unstable-api",
-                "zenoh-c-shared-memory",
-            }
-        ),
-    ),
-    # R3416 -- `admin-space` (pico's `Z_FEATURE_ADMIN_SPACE`, off by default as upstream's is)
-    # gates `pub mod admin_space`, whose two public items are pico's `zp_start_admin_space` and
-    # `zp_stop_admin_space`, both `#[no_mangle] extern "C"`. It is the first non-default feature
-    # of this crate to gate a public item; the others gate private modules or default-on ones.
-    "wz-capi-pico": (
-        "a C ABI crate: its public contract is the SYMBOL SET a C program "
-        "links against, not a Rust path a consumer names, and that set is "
-        "measured against upstream's own library. Held to `ABI_CONTRACT` "
-        "below rather than to this sentence",
-        # `clock-source` gates `pub mod clock_source`, whose three public items are wz's own
-        # doors `zext_clock_source_register`, `zext_clock_source_unregister` and
-        # `zext_clock_report`, each `#[no_mangle] extern "C"` and declared in `zext.h`. Like
-        # `admin-space` it is off by default; unlike it, upstream has no name for them.
-        # `event-ring` gates `pub mod event_log`, whose public items are wz's own doors
-        # `zext_event_emit`, `zext_event_read`, `zext_event_advance` and
-        # `zext_event_get_dropped`, declared in `zext.h`, off by default as `clock-source` is.
-        # `supervision` gates `pub mod supervision`, whose public items are wz's own doors
-        # `zext_supervision_set_hook`, `_start`, `_feed`, `_stop`, `_check`, `_get_healthy` and
-        # `_get_state`, declared in `zext.h`, off by default as `event-ring` is.
-        # `resource-snapshot` gates `pub mod snapshot`, whose public items are wz's own doors
-        # `zext_snapshot_set_source`, `_poll`, `_get_size` and `_read`, and the types they take,
-        # declared in `zext.h`, off by default as `supervision` is.
-        # `segment-sender` gates `pub mod segment_sender`, whose public items are wz's own doors
-        # `zext_segment_sender_new`, `_put`, `_split`, `_next`, `_set`, `_loan`, `_move`,
-        # `_drop`, `zext_segment_put_options_default` and the two `zext_internal_*` doors,
-        # and the types and constants they take, declared in `zext.h`; off by default, as
-        # upstream has no such doors.
-        # `e2e-sender` gates `pub mod e2e_sender` and `e2e-receiver` gates `pub mod e2e_receiver`,
-        # whose public items are wz's own doors `zext_e2e_sender_*` and `zext_e2e_receiver_*`,
-        # the types and constants they take, declared in `zext.h` (what both share is the
-        # private `mod e2e`); `e2e-sender-demux` gates the receiver's two slot doors
-        # `zext_e2e_receiver_get_counts` and `_get_slot_sender` inside it. Off by default in
-        # this ABI, as upstream has no such doors.
-        # `scout-mcu` gates `pub mod scout` beside the default `scout`: the same module, whose
-        # public items are pico's `z_scout`, `z_hello_*` and `z_closure_hello*` doors, each
-        # `#[no_mangle] extern "C"`, and the types they take; the feature only changes the window
-        # the doors ask through (one datagram socket of the engine's stack, for an image).
-        # `remote-declaration-watch` and `declarations-synced-event` each gate `pub mod
-        # decl_watch` (either one is enough), whose public items are wz's own doors
-        # `zext_declare_declaration_listener` and `zext_undeclare_declaration_listener`, the event
-        # struct, the owned listener and the constants they take, declared in `zext.h`, off by
-        # default as the observation plane's doors are.
-        # `e2e-supervision` gates `pub mod stream_supervision`, whose public items are wz's own
-        # doors `zext_stream_supervisor_new`, `_add`, `_received`, `_set_condition`,
-        # `_set_sender_present`, `_set_callback`, `_poll`, `_get_stream_errors`,
-        # `_get_node_errors`, `_get_phase`, `_get_notify`, `_start_task`, `_stop_task`, `_loan`,
-        # `_loan_mut`, `_move`, `_drop` and the two
-        # `zext_internal_*` doors, and the types and constants they take, declared in
-        # `zext.h`; off by default, as upstream has no such doors.
-        # `app-transport` gates `pub mod app_transport`, whose public items are wz's own doors
-        # `zext_transport_new`, `_received`, `_event`, `_accepted`, `_loan`, `_move`, `_drop`,
-        # `zext_config_set_transport` and the two `zext_internal_transport_*` doors, and the types
-        # and constants they take, declared in `zext.h`; off by default, as upstream has no such
-        # doors.
-        # `link-event-cause` gates, beside `app-transport`, `pub mod link_cause`, and inside it
-        # wz's own doors `zext_link_event_get_cause`, `_get_event`, `zext_link_event_with_cause_*`
-        # and the owned and moved structs of the event, and in `pub mod connectivity` the door
-        # `zext_declare_link_events_listener`, declared in `zext.h`; off by default, as upstream
-        # has no such doors.
-        # `supervision`, `e2e-supervision`, `replay-cache`, `link-event-cause` and either of
-        # `remote-declaration-watch` and `declarations-synced-event` each gate in `pub mod
-        # closures` one `zext_closure_family!` call, which expands to the closure doors of its
-        # event (`zext_closure_<event>`, `_call`, `_loan`, `_move`, `_drop` and the two
-        # `zext_internal_closure_<event>_*` doors) and the event, callback and closure types they
-        # take, declared in `zext/handles.h`; `ABI_CONTRACT` reads the macro's definition.
-        # `capability-query` gates `pub mod capability`, whose public item is wz's own door
-        # `zext_capability_present`, declared in `zext.h`; off by default, as upstream has no such
-        # door and an image built for one deployment knows its capabilities when it is compiled.
-        # `time-base` gates `pub mod time_base`, whose public items are wz's own doors
-        # `zext_time_base_new`, `_advanced`, `_loan`, `_move`, `_drop`,
-        # `zext_config_set_time_base` and the two `zext_internal_time_base_*` doors, and the types
-        # they take, declared in `zext.h`; off by default, as upstream has no such doors.
-        # `shared-key-ids` gates the doors `zext_config_set_key_ids` and
-        # `zext_config_set_key_wire_form` of `pub mod key_ids`, declared in `zext.h`; off by
-        # default, as upstream has no such doors.
-        # `config-document` gates the door `zext_config_apply_document` of `pub mod config_policy`
-        # (its two siblings are in every build), declared in `zext.h`; off by default, as
-        # zenoh-pico reads no document and the door links a JSON5 reader.
-        # `replay-cache` gates `pub mod replay_publisher` and `pub mod replay_subscriber`, whose
-        # public items are wz's own doors `zext_replay_publisher_storage_size`, `_new`,
-        # `_record`, `_put`, `_serve`, `_get_phase`, `_get_counts`, `_loan`, `_move`, `_drop`,
-        # `zext_replay_serve_options_default`, `zext_replay_subscriber_options_default`,
-        # `_new`, `_poll`, `_get_phase`, `_get_counts`, `_loan`, `_move`, `_drop` and the four
-        # `zext_internal_replay_*` doors, and the types and constants they take, declared in
-        # `zext.h`; off by default, as upstream has no such doors.
-        # `message-catalog` gates `pub mod message_catalog`, whose public items are wz's own doors
-        # `zext_message_catalog_new`, `_len`, `_find`, `_find_id`, `_find_node`, `_get_entry`,
-        # `_get_direction`, `_get_supervision_start_delay`, `_loan`, `_move`, `_drop`, the two
-        # `zext_internal_message_catalog_*` doors, and, beside `e2e-sender`, `e2e-receiver` and
-        # `e2e-supervision`, `zext_e2e_sender_from_catalog`, `zext_e2e_receiver_from_catalog`,
-        # `_get_supervision_rows` and `_supervise`, with the types and constants they take,
-        # declared in `zext.h`; off by default, as upstream has no such doors.
-        # `instance-key` gates `pub mod instance_key`, whose public items are wz's own doors
-        # `zext_instance_keyer_from_descriptor_set`, `_get_instances`, `_index`, `_flush`,
-        # `_get_counts`, `_get_last`, `_set_last`, `_loan`, `_move`, `_drop`,
-        # `zext_instance_keyer_options_default` and the
-        # two `zext_internal_instance_keyer_*` doors, and the types and constants they take,
-        # declared in `zext.h`; `e2e-receiver` and `e2e-sender` gate its `_judge` and `_protect`
-        # doors inside it. Off by default, as upstream has no such doors.
-        # `message-payload` gates `pub mod message_payload`, whose public items are wz's own doors
-        # `zext_payload_schema_from_descriptor_set`, `_loan`, `_move`, `_drop`, `zext_message_payload_new`,
-        # `_options_default`, `_storage_size`, `_get_key_expr`, the six `_set_*` and six `_get_*`
-        # doors, `_get_count`, `_clear`, `_reset`, `_encode`, `_decode`, `_refusal`, `_loan`, `_move`, `_drop`, the four `zext_internal_*`
-        # doors of the two handles, and the types they take, declared in `zext.h`; off by
-        # default, as upstream has no such doors.
-        # `proto-text` gates the doors `zext_payload_schema_new` (inside `message-payload`'s
-        # module) and `zext_instance_keyer_new` (inside `instance-key`'s), which read a schema
-        # from `.proto` text, and, beside either of those two, `pub mod proto_file`, whose one
-        # public item is the `zext_proto_file_t` struct both take, declared in `zext.h`; off
-        # by default, as upstream has no such doors and a schema is otherwise read from the
-        # `FileDescriptorSet` `protoc` compiled.
-        # `object-pool` gates `pub mod object_pool`, whose public items are wz's own doors
-        # `zext_object_pool_storage_size`, `_reserve`, `_get_class` and `_release`, the
-        # `ZEXT_OBJECT_POOL_CLASSES` constant and the two structs they take, declared in
-        # `zext.h`; `object-pool-region` gates its `zext_object_pool_place` door inside it. Off
-        # by default, as upstream has no such doors.
-        # Each of `e2e-sender`, `e2e-receiver`, `e2e-supervision`, `instance-key`,
-        # `message-catalog` and `replay-cache` also gates `pub mod ext_interface`, the versioned
-        # interface the doors of those capabilities reach the core through, whose public items are
-        # wz's own doors `zext_interface_version`, `_session_facts`, `_bytes_view` and
-        # `_run_in_callback`, and the types and constants they take, declared in `zext.h`; and
-        # `pub mod additional`, whose public item is wz's own door `zext_additional_interface`.
-        # `session-memory` gates `pub mod session_memory`, whose public items are wz's own doors
-        # `zext_session_get_memory` and `zext_session_get_memory_row` and the two structs they
-        # write, declared in `zext.h`; off by default, as upstream has no such doors.
-        # `switch-doors` gates `pub mod link_sets`, whose public items are wz's own doors
-        # `zext_link_set_from_slots` and the declaring doors with an options struct
-        # (`zext_declare_subscriber`, `zext_declare_queryable`, `zext_declare_querier`,
-        # `zext_liveliness_declare_token`, `zext_liveliness_declare_subscriber`), their
-        # `*_options_default` doors and structs, and the `zext_link_set_t` they take, declared in
-        # `zext.h`; off by default, as upstream has no such doors. A door of several members is
-        # gated by any capability one of them needs: `switch-doors` gates, beside
-        # `publication-options`, the doors of `pub mod publication` that take a set of links
-        # (`zext_put`, `zext_declare_publisher`) and, beside `get-options`, those of
-        # `pub mod get_end`.
-        # `publish-retry` gates, beside `publication-options`, the write doors of
-        # `pub mod publication` (`zext_put`, `zext_delete`, `zext_publisher_put`,
-        # `zext_publisher_delete`, their `*_options_default` doors) and the `zext_retry_t` they
-        # take; `matching-links`, `link-set-reads` and
-        # `keyexpr-on-links` each gate `pub mod link_reads`, whose public items are the doors that
-        # read a write filter link by link, an entity's set and a key's set, and the structs they
-        # write; `entity-link-table` gates `pub mod link_table`, whose public items are
-        # `zext_config_set_entity_links` and the row it takes. All declared in `zext.h`; off by
-        # default, as upstream has no such doors.
-        # `placed-channels` gates `pub mod placed_channel`, whose public items are wz's own doors
-        # `zext_channel_options_default`, `zext_channel_storage_held` and, for each of the sample,
-        # query and reply kinds, `zext_channel_*_storage_size`, `_new_in`, `_try_recv`, `_recv`,
-        # `_get_counts`, `_loan`, `_move`, `_drop` and the two `zext_internal_channel_*` doors, and
-        # the types and constants they take, declared in `zext.h`; off by default, as upstream has
-        # no such doors.
-        # Each of the following gates wz's own doors, declared in `zext.h` and off by default, as
-        # upstream has no such doors, and the types and constants they take: `encoding-parts`
-        # `pub mod encoding_parts` (`zext_encoding_get_parts`); `key-set-closed` `pub mod key_set`
-        # (`zext_config_set_key_set`); `link-facts` `pub mod link_facts` (`zext_link_get_facts`,
-        # `zext_session_get_links`); `link-peer` `pub mod link_peer` (`zext_sample_get_link_peer`,
-        # `zext_query_get_link_peer`, `zext_reply_get_link_peer`); `link-settings`
-        # `pub mod link_settings` (`zext_link_settings_default`, `zext_config_set_link_settings`);
-        # `open-declared` `pub mod open_declared` (`zext_open`, `zext_close`);
-        # `publisher-settings` `pub mod publisher_settings` (`zext_publisher_get_settings`,
-        # `zext_publisher_set_settings`, `zext_publisher_get_encoding`) and, beside
-        # `publication-options`, the `ZEXT_QOS_*` mask of `pub mod publication`;
-        # `publication-options` the doors of `pub mod publication` (`zext_put`, `zext_delete`,
-        # `zext_publisher_put`, `zext_publisher_delete`, `zext_declare_publisher` and their
-        # `*_options_default` doors) with the `ZEXT_SEND_*` outcomes and the `zext_qos_t` they
-        # take; `get-options` the doors of `pub mod get_end` (`zext_get`,
-        # `zext_get_options_default` and, beside `liveliness-get`, `zext_liveliness_get`) with the
-        # `ZEXT_GET_*` ends; `locality-check` the two doors
-        # `zext_locality_allows_local` and `_remote` of `pub mod locality`; `tls-mbedtls`
-        # `pub mod tls_memory` (`zext_tls_memory_place`, `zext_tls_memory_release`), the memory
-        # of the TLS library's arena; `token-state` `pub mod token_state`
-        # (`zext_liveliness_token_get_state`); and `testing-doors` `pub mod transmit_hold`
-        # (`zext_session_hold_transmit`), a test door of `zext_testing.h` which no release has,
-        # where `transmit-hold` is the engine's hold behind it and gates no item of this crate.
-        # `transfer-receiver` gates `pub mod transfer_receiver`, whose public items are wz's own
-        # doors `zext_transfer_receiver_storage_size`, `_options_default`, `_new_in`, `_receive`,
-        # `_poll`, `_reset`, `_get_phase`, `_get_counts`, `_loan`, `_loan_mut`, `_move`, `_drop`
-        # and the two `zext_internal_transfer_receiver_*` doors, the `transfer` closure's doors,
-        # and the types and constants they take, declared in `zext.h`; off by default, as
-        # upstream has no such doors. `transfer-sender` gates `pub mod transfer_sender`, whose
-        # public items are wz's own doors `zext_transfer_sender_options_default`, `_new`, `_put`,
-        # `_split`, `_get_frame_size`, `_get_next`, `_set_next`, `_loan`, `_loan_mut`, `_move`,
-        # `_drop` and the two `zext_internal_transfer_sender_*` doors, and the types and constants
-        # they take, declared in `zext.h`; off by default for the same reason.
-        frozenset(
-            {
-                "admin-space",
-                "app-transport",
-                "capability-query",
-                "clock-source",
-                "config-document",
-                "declarations-synced-event",
-                "e2e-receiver",
-                "e2e-sender",
-                "e2e-sender-demux",
-                "e2e-supervision",
-                "encoding-parts",
-                "entity-link-table",
-                "event-ring",
-                "get-options",
-                "instance-key",
-                "key-set-closed",
-                "keyexpr-on-links",
-                "link-event-cause",
-                "link-facts",
-                "link-peer",
-                "link-set-reads",
-                "link-settings",
-                "locality-check",
-                "matching-links",
-                "message-catalog",
-                "message-payload",
-                "object-pool",
-                "object-pool-region",
-                "open-declared",
-                "placed-channels",
-                "proto-text",
-                "publication-options",
-                "publish-retry",
-                "publisher-settings",
-                "query-request-id",
-                "remote-declaration-watch",
-                "replay-cache",
-                "resource-snapshot",
-                "scout-mcu",
-                "segment-sender",
-                "session-memory",
-                "shared-key-ids",
-                "supervision",
-                "switch-doors",
-                "time-base",
-                "tls-mbedtls",
-                "testing-doors",
-                "token-state",
-                "transfer-receiver",
-                "transfer-sender",
-            }
-        ),
-    ),
-    # The second form of the pico C ABI (docs/capi-pico-additional-library.md): the doors of the
-    # additional capabilities compiled again, by `#[path]`, from `wz-capi-pico`'s own door files
-    # into a library of their own over the core library. Each feature here is `wz-capi-pico`'s of
-    # that name: `e2e-sender`, `e2e-receiver`, `e2e-supervision`, `instance-key`,
-    # `message-catalog`, `message-payload`, `replay-cache` and `transfer-receiver` gate the
-    # `pub mod` of their door files, and each of them but `message-payload` and
-    # `transfer-receiver` (whose `e2e-receiver` does) gates `pub mod additional` too;
-    # `transfer-receiver` gates the transfer closure's view as well; `transfer-sender` gates
-    # `pub mod transfer_sender` and, with `replay-cache`, the publisher's view it puts on;
-    # `proto-text` gates the two doors that read a schema from text inside those files and `pub mod proto_file`;
-    # `event-ring`, `replay-cache` and `time-base` gate the modules of `src/core_view.rs`, the
-    # core's C ABI as the doors import it, and their re-exports at the crate root, where the door
-    # files name them; `time-base` gates too the two interface calls through which the doors hold
-    # and read the program's time base. A `#[path]` module, an inline module and a re-export are
-    # shapes `ABI_CONTRACT` refuses, so the row is held to `PROSE_ONLY` below.
-    "wz-capi-pico-ext": (
-        "a C ABI library built as a `cdylib` alone, so no Rust consumer can take a dependency on "
-        "it and name a path; its exports are the doors of `wz-capi-pico`'s own files, which that "
-        "package's row holds to `ABI_CONTRACT`, and `additional_view_tests` in that crate holds "
-        "what it imports of the core to the core's declarations",
-        frozenset(
-            {
-                "e2e-receiver",
-                "e2e-sender",
-                "e2e-supervision",
-                "event-ring",
-                "instance-key",
-                "message-catalog",
-                "message-payload",
-                "proto-text",
-                "replay-cache",
-                "time-base",
-                "transfer-receiver",
-                "transfer-sender",
-            }
-        ),
-    ),
-    "wz-codecs-test-support": (
-        "a test-support crate: `publish = false`, and NO workspace library "
-        "consumes it -- every edge into it is a `dev-dependency`, so the only "
-        "Rust sites that can name its gated paths are this workspace's own "
-        "test targets. Held to `TEST_ONLY_REACH` below rather than to this "
-        "sentence",
-        frozenset(
-            {
-                "codec-declare",
-                "codec-push",
-                "codec-request",
-                "codec-response",
-                "codec-response-final",
-            }
-        ),
-    ),
-    "wz-link-lwip": (
-        "an MCU link crate whose consumers are the deploy probes, not an "
-        "external caller reaching for a path",
-        # `tx-pool` gates the transmit pool (`pub mod tx_pool` and its generated
-        # emit) at the crate root, a firmware's to install; `mac-rx-pool` the
-        # receive pool (`pub mod mac_rx_pool` and its emit) the same way, and
-        # `rx-hold` the sockets that hold lent frames (`pub mod rx_hold`).
-        # Round 3277 -- `static-link-storage` joins: a SELECTOR for the MCU final
-        # binary (it takes the allocating constructors out and puts the pool-taking
-        # ones in), gating `pub mod static_slots` and the `*_in` binders. `tcp` gates
-        # `pub mod tcp` (the stream socket over lwIP's raw TCP API) at the crate root,
-        # a firmware's to use; it also builds lwIP's TCP sources (`lwip-sys/tcp`).
-        frozenset(
-            {
-                "buffer-pool-session-rx-slim",
-                "mac-rx-pool",
-                "rx-hold",
-                "static-link-storage",
-                "tcp",
-                "test-support",
-                "tx-pool",
-            }
-        ),
-    ),
-    "wz-packet-socket": (
-        "one feature, gating a Linux-only capture path",
-        frozenset({"tap"}),
-    ),
-    "wz-host-net": (
-        "the host's network facts and the multicast sockets built from them, reached through "
-        "the tokio runtime's `link-interfaces` and `locator-iface` (which forward here) and by "
-        "the cooperative host; it is not a surface the analyzer's diagnostic axis probes, and "
-        "its one feature, `locator-iface`, is run by this crate's own tests on the host's "
-        "interface table",
-        frozenset({"locator-iface"}),
-    ),
-    "wz-ext-pubsub": (
-        "the rules of the advanced publisher and subscriber that no runtime owns, reached through "
-        "the tokio runtime's re-exports at the paths it has always had and by the cooperative "
-        "engine; it is not a surface the analyzer's diagnostic axis probes, and the features "
-        "that gate a public item are run by this crate's own tests: `transport-shm` (a cached "
-        "sample may hold a buffer of shared memory; the chunk the publisher puts, the tokio "
-        "runtime's feature of that name forwarded), `advanced-publisher` (the publisher's "
-        "composite and its plane, which the tokio runtime's `ext-pubsub-advanced-publisher` "
-        "turns on), `ext-pubsub-sample-miss-detection` (the options a heartbeat beacon is "
-        "sent with, forwarded the same way) and the subscriber's three, `advanced-subscriber` "
-        "(its options and its ordering machine), `advanced-recovery` (the gap-recovery half) "
-        "and `advanced-history` (the startup and late-publisher history), which the tokio "
-        "runtime's `ext-pubsub-advanced-subscriber`, `-recovery` and `-history` turn on, "
-        "`advanced-retention` (the sweep of the sources that went away, which the tokio "
-        "runtime's `-recovery` turns on and the pico ABI's `advanced-source-retention`), "
-        "`engine-host` (the subscriber hosted on an engine's port, which the cooperative "
-        "engine's C ABI turns on), and `callback-outlet` (the subscriber's machine handing its "
-        "samples and holes to callbacks it holds itself, which the tokio runtime's subscriber "
-        "turns on and every test build of this crate keeps). `host-sync` is the one this "
-        "crate's tests do not turn on: its "
-        "one public item is `advanced_cache`, the module `std` gates, behind a cfg of either, and "
-        "what it changes is the lock beneath it, the host's own calls in place of `std`'s, for the "
-        "C library's `os-host` form, which selects it where `advanced` builds the plane; the "
-        "note rustc gives for a compound cfg names no feature, so the axis has nothing of it to "
-        "probe",
-        frozenset(
-            {
-                "host-sync",
-                "transport-shm",
-                "advanced-publisher",
-                "advanced-subscriber",
-                "advanced-recovery",
-                "advanced-history",
-                "advanced-retention",
-                "engine-host",
-                "callback-outlet",
-                "ext-pubsub-sample-miss-detection",
-            }
-        ),
-    ),
-    "wz-node-time": (
-        "the node's time (the wall clock in NTP64, the node HLC with its per-role switch, the "
-        "fallback stamper), reached through the tokio runtime's re-exports at the paths it has "
-        "always had and by the cooperative engine; it is not a surface the analyzer's diagnostic "
-        "axis probes, and its features that gate a public item are forwarded from the session "
-        "core or the tokio runtime and run by this crate's own tests: `codec-push` (the "
-        "forward-path stamp over a Push), `time-hlc` (the node clock) and `clock-source` (the "
-        "clock registry an application registers sources in, which the node clock then reads) "
-        "and `pubsub-ts-stack` (the clock the interceptions of a timestamp stack are recorded "
-        "with, which a forwarder takes a stamp from), and `event-ring` (the node's event log, "
-        "one ring the node writes events into, stamped with the node clock), and `time-base` "
-        "(the time base a program supplies, which the tokio runtime's `program-time` re-exports "
-        "and the pico ABI's door makes, and which a session's timers then read and wait on). "
-        "`host-sync` is the one the crate's tests do not turn on: its one public item is "
-        "`timestamp_source`, the module `std` gates, behind a cfg of either, and what it changes "
-        "is the wall clock and the lock beneath it, the host's own calls in place of `std`'s, for "
-        "the C library's `os-host` form, which selects it where a capability brings this crate "
-        "in; the note rustc gives for a compound cfg names no feature, so the axis has nothing of "
-        "it to probe",
-        frozenset(
-            {
-                "clock-source",
-                "codec-push",
-                "event-ring",
-                "host-sync",
-                "pubsub-ts-stack",
-                "time-base",
-                "time-hlc",
-            }
-        ),
-    ),
-    "wz-rest": (
-        "the REST bridge: the facade re-exports the whole crate as `wz::rest` "
-        "and is its ONLY workspace consumer, so the path a Rust caller names "
-        "into this gated surface is the facade's. Held to `FACADE_ONLY` below "
-        "rather than to this sentence",
-        frozenset({"adminspace-plugins-handlers"}),
-    ),
-    "wz-runtime-coop": (
-        "the no_std runtime: reached through the facade's `runtime-coop`, so "
-        "the facade row above is where a consumer-facing probe would sit",
-        # R2572 — `switchboard` joins the row. It gates a crate-root `pub use`
-        # of the §5.20 ingress port, the same shape `scouting-static` already
-        # has here, and it arrived with the facade forward that made
-        # `wz --features runtime-coop,switchboard` activate anything at all.
-        # `reassembly-slots` gates the session's own reassembly arena
-        # (`reassembly_rx::ReassemblyArena` and its re-exports,
-        # `SessionPump::reassembly`). The re-exports in `pub mod reassembly_rx` name one item
-        # each under the bare feature, the shape the submodule derivation probes; the rest sit
-        # in an `impl` or behind an `all(..)` with `reassembly`.
-        # Round 3279 -- `session-slot` joins: the per-session-slot SELECTOR for the
-        # MCU final binary, gating `session_runtime::new_session_in_slot` and the
-        # slot handle bindings in `pub mod`s (the shape the sites above have).
-        # S9e -- `runtime` joins: the runtime proper (the executor, the task pool
-        # and the session-drive modules) is present without the heap, so it sits
-        # behind its own name and `alloc` adds the heap forms; the sites are `pub
-        # mod`s and re-exports, the shape the sites above have.
-        # `app-link` joins: the cooperative engine's links over a transport the program supplies
-        # (`pub mod app_link`: the stream, datagram and group sockets and `AppLinks`), selected
-        # by the pico ABI's `app-transport` through `wz-capi-coop`, which is where a consumer
-        # reaches it; a site inside a `pub mod`, the shape `reassembly-slots`'s sites have.
-        # `udp-listen` joins: the heap profile's `udp/` listener (`udp_link::UdpPort`,
-        # `PortPeer`, `PortPeerError`, `PORT_PEER_BACKLOG` in `pub mod udp_link`), selected by
-        # `wz-capi-coop`'s `listen`, which is where a consumer reaches it; sites inside a `pub mod`,
-        # the shape `app-link`'s have.
-        # `session-unicast-accept` joins: the pooled link storage a listening session's links share
-        # (`link_storage::LinkRx`, `LinkTxStore`, `LinkStorage::claim`) and the faces' owed writes
-        # (`Faces::write_owed_now`, `owing_waits`), selected by `wz-capi-coop`'s `listen`; sites
-        # inside a `pub mod` or an `impl`, the shape `udp-listen`'s have.
-        # `serial` joins: the locator of a link over a serial line (`Locator::Serial`,
-        # `SerialLocator`, `SerialLine`, `SerialPath`, `SERIAL_PATH_LEN` in `pub mod session_drive`),
-        # selected by the pico ABI's `transport-link-serial`; sites inside a `pub mod` or an `impl`,
-        # the shape `udp-listen`'s have.
-        # `ws` joins the same way: the locator of a WebSocket link (`Locator::Ws`, `WsLocator`,
-        # `Locator::ws`, `Locator::as_ws` in `pub mod session_drive`), selected by the pico ABI's
-        # `transport-link-ws`.
-        # `unixpipe` joins: the locator of a link over a pair of named FIFOs (`Locator::Unixpipe`,
-        # `UnixpipeLocator`, `UnixpipePath`, `UNIXPIPE_PATH_LEN` in `pub mod session_drive`), selected
-        # by the pico ABI's `transport-link-unixpipe`; the shape `serial`'s have.
-        # `raweth` joins: the groups over raw Ethernet (`pub mod raweth_group`: `RawEthDevice`,
-        # `RawEthOpen`, `RawEthGroup`, `RawethJoiner`), selected by the crate that joins
-        # `reth/` groups on this engine; the shape `app-link`'s site has.
-        # Six join with the session's faces and transport state held in the runtime (`faces`,
-        # `transport::state`), each selected by `wz-capi-coop`'s feature of the same name, which
-        # is where a consumer reaches it. `listen` gates `faces::Accepted`, the reassembly's
-        # `SessionPeers` and the listening methods of `LinkSupervisor` and `TransportState`
-        # (`listen`, `accept_at`, `next_accepted`); `resource-snapshot` gates
-        # `faces::MessageCount` and the faces' `message_reading`: both have module-level sites
-        # the derivation reads. `group` gates `transport::GroupHalves`, a module-level site of
-        # `pub mod transport` the derivation probes, and the group methods of `TransportState`
-        # (`open_group`, `add_group`, `groups_due_ms` and the rest), `query` and `queryable`
-        # the faces a get or a reply is routed over (`next_up_face`, `next_group_to_ask`,
-        # `write_answers`, `group_answer_sink`), and `shared-key-ids` the key-wire form of a
-        # face (`TransportState::key_form_of`): methods of an `impl`, some behind an `any(..)`,
-        # which the second clause reads off the sites. `held-sessions` gates `pub mod held_gates`
-        # (the runtime's table of gates, `SessionKey`, `SessionRead`), `CoopRuntime::held` and the
-        # held sessions of `pub mod owned_session` (`held_actions`, `owned_actions`, `OwnedPump`,
-        # `HeldKey`): a crate-root module and items of a module, the shapes the sites above have.
-        # Two join, each selected by `wz-capi-coop`'s feature of the same name. `link-settings`
-        # gates the session over both stacks at once (`either_links::BothStacks`, `BothWaits`,
-        # module-level sites of `pub mod either_links`) and the dial, the listener and the
-        # settings of one link by its endpoint (`LinkSupervisor::begin_dial_on`, `listen_on`,
-        # `TransportState::link_settings_of`), methods of an `impl`. `link-loss-count` gates,
-        # beside `resource-snapshot` in an `any(..)`, `faces::MessageCount` and
-        # `FaceAt::counted_by`, the count of the frames a link did not write.
-        frozenset(
-            {
-                "alloc",
-                "app-link",
-                "group",
-                "held-sessions",
-                "link-loss-count",
-                "link-settings",
-                "listen",
-                "query",
-                "queryable",
-                "raweth",
-                "reassembly",
-                "reassembly-slots",
-                "resource-snapshot",
-                "runtime",
-                "scouting-static",
-                "serial",
-                "session-slot",
-                "session-unicast",
-                "session-unicast-accept",
-                "shared-key-ids",
-                "switchboard",
-                "udp-listen",
-                "unixpipe",
-                "ws",
-            }
-        ),
-    ),
-    # The schema's readers, moved out of the application frame into a crate built for size. Its
-    # one non-default feature that gates a public item, `proto-text`, gates the `.proto` text
-    # reader's three crate-root modules (`proto_lex`, `proto_parse`, `proto_schema`), which a
-    # consumer types at `wz-app-frame`'s paths, re-exported there behind that crate's own
-    # `proto-text`, the probe the axis runs for it. Held to `AXIS_REACHABLE` below.
-    "wz-app-schema": (
-        "the schema readers of the application frame, built for size in a crate of their own: "
-        "its consumers are `wz-app-frame`, whose `proto-text` re-exports the text reader at the "
-        "paths it had there, and `wz-capture` (`docs`). Held to `AXIS_REACHABLE` below rather "
-        "than to this sentence",
-        frozenset({"proto-text"}),
-    ),
-    "wz-runtime-core": (
-        "the trait skeleton; its one non-default feature gates the alloc-only "
-        "half of that skeleton",
-        frozenset({"alloc"}),
-    ),
-    "wz-link-cause": (
-        "why a link went, read by the engines: its one non-default feature gates the reading of "
-        "a `std::io::Error` (`LinkCause::of_io_error`), a method a runtime with `std` reads its "
-        "sockets' failures through; a program meets the kinds through the C ABI's "
-        "`zext_link_cause_t`, never by this path. Held to `AXIS_REACHABLE` below rather than to "
-        "this sentence",
-        frozenset({"std"}),
-    ),
-    # `wz-runtime-tokio` used to sit here, carrying all 62 of its
-    # public-gating features. R2194 put it ON the axis, so its features are
-    # decided in `feature_gate_diagnostic`'s own tables now -- 44 probed from
-    # the crate root, 18 deferred with a reason. Listing it in both places
-    # would be the second copy of one fact that this file exists to refuse
-    # elsewhere, and the check below fails if a package on the axis reappears
-    # here.
-    "wz-runtime-tokio-test-support": (
-        "a test-support crate: `publish = false`, and the one workspace "
-        "library consuming it outside a `dev-dependency` (`wz-e2e-harness`) "
-        "is itself consumed only by packages with no library target, so no "
-        "library a Rust consumer could name reaches its gated paths. NOT "
-        "\"same reason as the other one\", which is what this row used to say "
-        "and which the graph refuted. Held to `TEST_ONLY_REACH` below",
-        frozenset({"tls-fixtures", "multicast"}),
-    ),
-    # `wz-session-core` used to sit here with all 65 of its public-gating
-    # features -- 65 of the 90 pairs no axis had taken, the longest row this
-    # table ever held. R2207 put it ON the axis, so its features are decided in
-    # `feature_gate_diagnostic`'s own tables now; listing it in both places
-    # would be the second copy of one fact this file refuses elsewhere, and the
-    # check below fails if a package on the axis reappears here.
-    #
-    # ⛔ ITS REASON WAS REFUTED, not outgrown, and that is worth the sentence.
-    # It read "probing here and at the runtime would ask the same question
-    # twice". MEASURED when the axis came to take it: of the 65, only 23 are
-    # probed at `wz-runtime-tokio` at all and 31 exist there under no name. And
-    # even where the NAME is shared the two are not one question -- rustc
-    # attaches its "gated behind the `x` feature" note to the ITEM it configured
-    # out, so a probe spelling `wz_runtime_tokio::…` says nothing whatever about
-    # a consumer who types `wz_session_core::…`. A reason that sounds structural
-    # can still be a guess, and this table is where such a guess goes to live
-    # for months.
-    # R2829 — no longer "one feature": R2828 added `adminspace-write` (the
-    # node's config-write host, `admin_host`) and R2829 `adminspace-core` (its
-    # admin GET answerer, `admin_status`), each gating a `pub mod`. The row
-    # stays off the axis for the reason the rest of the sentence gave, restated
-    # so it is still true: the crate's consumers are MCU firmware images and
-    # deploy probes that compile it with a fixed feature set, not a library a
-    # Rust caller adds and then reaches into.
-    # R2973 — three features join the row: `codec-response`,
-    # `codec-response-final` and `liveliness-token` gate `pub struct
-    # MulticastReplyQueue` in `multicast_drive.rs` through one `any(..)` that
-    # rustfmt wraps onto four lines, which the scan could not read before it
-    # read whole attributes. The facade weak-forwards all three
-    # (`wz-session-lwip?/codec-response` and its two siblings), so they are
-    # reached through it exactly as the first three are.
-    # Round 3277 / 3279 -- `static-link-storage` (S7) and `session-slot` (S5) join.
-    # They are SELECTORS an MCU final binary turns on, never a library's
-    # dependency line, and the facade deliberately does not forward them (a
-    # forward would let workspace feature unification take the heap constructors
-    # away from the AP host tests). The predicate this row is held to measures the
-    # WORKSPACE edges into the crate, which is the facade's alone; the firmware
-    # images that name these two are deploy crates outside this workspace, and the
-    # predicate does not speak for them.
-    # Round 3286 -- `session-unicast-accept` and `reassembly` join. The first gates
-    # the listener and the session host of the `session-slot` profile
-    # (`pub mod listener`, `pub mod session_host`), the second the pump that carries
-    # its reassembly table in its cell: both are choices an MCU final binary makes
-    # next to the two selectors above, and the facade forwards neither, for the
-    # same reason; the sentence above about what the predicate does and does not
-    # speak for holds for them as it does for those.
-    "wz-session-lwip": (
-        "the lwip session glue; its consumers are MCU firmware images and "
-        "deploy probes built with a fixed feature set",
-        frozenset(
-            {
-                "adminspace-core",
-                # Round 3301 -- `adminspace-fixed` joins, for the same reason as
-                # `adminspace-core` beside it: the admin node's slot-profile form is
-                # chosen by an MCU final binary, and the facade weak-forwards it.
-                "adminspace-fixed",
-                "adminspace-write",
-                "codec-response",
-                "codec-response-final",
-                "liveliness-token",
-                "reassembly",
-                "session-slot",
-                "session-unicast-accept",
-                "static-link-storage",
-                # `tcp` joins, for the same reason as `static-link-storage`: the cooperative
-                # engine's TCP stream (`pub mod stream`) is chosen by an MCU final binary, and
-                # the facade forwards it no more than it does the storage selector.
-                "tcp",
-                "transport-multicast",
-            }
-        ),
-    ),
-    # R3080 — the MCU session shell, split out of `wz-session-lwip` so a board
-    # on another network stack does not carry lwIP. It brings its features with
-    # it: `adminspace-write` and `adminspace-core` gate the node's `pub mod`s
-    # exactly as they gated them in the lwIP crate (which now forwards both),
-    # and `test-support` exposes the in-memory network for a sibling crate's
-    # tests. Its consumers are that crate and MCU firmware images built with a
-    # fixed feature set, not a library a Rust caller adds a feature to and then
-    # reaches into. Held to `AXIS_REACHABLE` below, not to prose: the axis has
-    # not been extended to this package, which is a decision about
-    # `feature_gate_diagnostic` and not a sentence about this crate.
-    "wz-session-mcu": (
-        "the MCU session shell; its consumers are the lwip session crate and "
-        "MCU firmware images built with a fixed feature set",
-        # Round 3279 -- `session-slot` joins: the selector that takes `dial`,
-        # `admin_node` and `memory` out of the shell and lets a slot handle stand in
-        # for the `Rc` one (`app_layer::dispatch_to` takes either).
-        frozenset(
-            {
-                # D17 -- `sealed-commands` gates `admin_fixed::FixedSeal` and
-                # `admin_fixed::distinct_commanders`, the fixed node's verifier of a sealed
-                # lifecycle command and its size, chosen by the declared node's `verbs`.
-                "sealed-commands",
-                "adminspace-core",
-                # Round 3301 -- `adminspace-fixed` joins (see the lwip row above).
-                "adminspace-fixed",
-                "adminspace-write",
-                # Round 3338 -- the group drive loop moves here from
-                # `wz-session-lwip` (`pub mod group_drive`, behind
-                # `transport-multicast`), and brings the three reply features that
-                # gate its reply queue. They are the features the lwip row above
-                # names for the same items, chosen by an MCU final binary through
-                # the lwip crate's forwards.
-                "codec-response",
-                "codec-response-final",
-                # The client node: `dial` gates the dialler and the connection manager,
-                # `client-core` adds the wire halves of a queryable and a subscriber on
-                # either memory profile, and `client-node` the heap node. (`client-slot`
-                # is a forward of `session-slot` and `client-core` and gates nothing.)
-                "client-core",
-                "client-node",
-                "dial",
-                "liveliness-token",
-                # A node that ASKS: `SlotDispatch::get`, its request and its error, in
-                # `app_layer` behind `all(session-slot, query-get)`, and the sweep of
-                # expired queries in the dispatch. Selected by an image (`host-slot-node
-                # --features get`), never added to by a library caller.
-                "query-get",
-                # The client node as a member of a multicast group (`slot_group`, behind
-                # `all(session-slot, client-core, transport-multicast, codec-push)`): the group
-                # plane's Put offer needs `codec-push` as the group drive's own does, and
-                # `group` (the feature an image selects) is a forward of the three and gates
-                # nothing. Selected by an image (`host-slot-node --features multicast`).
-                "codec-push",
-                # The fixed node's close, reset and status (`NodeDesk`, `StoreNode`,
-                # `LifecyclePermits` and `ConnectManager::reset_node` in `connect_manager`,
-                # and the flags, mirror and record of generations behind them in its store).
-                # Items of one module behind a feature, not a crate-root `pub mod`, selected
-                # by an image or a host node that binds the verbs (`host-slot-node
-                # --features control`), never added to by a library caller.
-                "lifecycle-verbs",
-                # The verbs that machinery serves, each a capability of the build: `reset` gates
-                # `NodeDesk::take_generation` and `ConnectManager::reset_node` (and the record of
-                # generations), `status` gates `NodeDesk::read_machines` and the test seam,
-                # selected by an image that binds the verb and never added to by a library
-                # caller. `close` gates no item, only the bodies of `NodeDesk` and the manager's
-                # tick through `cfg!`, so the census has nothing of it to grade.
-                "lifecycle-reset",
-                "lifecycle-status",
-                # The verbs a client of the slot profile binds in band (`InBandVerbs::name`, `answer`,
-                # `VERB_REPLY_BYTES`, `slot_client::Answer::Verbs`, `slot_node::Entities::verbs`):
-                # items of modules behind a feature, selected by an image whose declaration
-                # names a commander (`host-slot-node --features verbs`), never added to by a
-                # library caller.
-                "client-verbs",
-                "session-slot",
-                "test-support",
-                "transport-multicast",
-                # The counters a group session counts what it sends and receives into
-                # (`GroupTxCore::stats`, `MulticastPump::stats`): methods of
-                # the group drive's types, selected by the cooperative C engine's
-                # `transport-stats`, which no MCU image selects.
-                "transport-stats",
-                # The group's batch window (`GroupTxCore::batch_start`, `batch_flush`,
-                # `batch_stop`): methods of the group drive's transmit state, selected by
-                # the cooperative C engine, whose every build compiles the window.
-                "transport-batching",
-            }
-        ),
-    ),
-    # Fixed-memory step S9c -- the acceptor e2e crate's one feature that gates a public
-    # item: `fixed-memory` takes the heap form out and puts `pub mod fixed`
-    # (`run_acceptor_e2e_fixed`, `AcceptorStatics`) in its place. Its consumers are
-    # the QEMU image of `deploy/mcu-session-acceptor` (a crate outside this
-    # workspace, built with a fixed feature set) and its own host test, which is a
-    # test target of the crate itself. Held to `AXIS_REACHABLE` below.
-    "wz-mcu-session-acceptor": (
-        "the MCU acceptor e2e library; its consumers are the QEMU image and its own "
-        "host test, built with a fixed feature set",
-        frozenset({"fixed-memory"}),
-    ),
-    # The multicast e2e crate has the same shape and the same one feature: `fixed-memory`
-    # gates `mod fixed` (`run_multicast_e2e_fixed`, `MulticastE2eStatics`). Its
-    # consumers are the multicast QEMU image and its own host test.
-    "wz-mcu-multicast-e2e": (
-        "the MCU multicast e2e library; its consumers are the QEMU image and its own "
-        "host test, built with a fixed feature set",
-        frozenset({"fixed-memory"}),
-    ),
-    # Fixed-memory step S9c -- the Zephyr runtime profile's one feature that gates a
-    # public item: `session-slot` takes `pub mod links` (`ZephyrLinks`, the heap
-    # `SessionLinks` seam over Zephyr's sockets) out, because the slot profile has no
-    # such seam. Its consumers are the facade (`platform-zephyr`, which forwards no
-    # selector) and the Zephyr firmware images, which are crates outside this workspace
-    # built with a fixed feature set. Held to `AXIS_REACHABLE` below.
-    # S9e -- the heap profile (`alloc`: `ZephyrAllocator`, and `pub mod net` and `links`,
-    # the Zephyr socket stack) is this crate's DEFAULT feature, so it is in the census's
-    # denominator no more than any default is; the facade's `platform-zephyr` names it and
-    # the no-heap form (`platform-zephyr-fixed`) leaves it off.
-    "wz-runtime-zephyr": (
-        "the Zephyr cooperative runtime profile; its consumers are the facade and "
-        "Zephyr firmware images built with a fixed feature set",
-        frozenset({"session-slot"}),
-    ),
-    # The host cooperative single-thread profile with no allocator: the Zephyr profile's
-    # shape over a POSIX libc. `session-slot` builds `net::PosixStack` and
-    # `net::PosixUdpDriver`, the stack the slot profile's session host is given; its one
-    # consumer is `deploy/host-slot-node`, a crate outside this workspace built with a fixed
-    # feature set (`--no-default-features --features session-slot`), so no probe of this
-    # workspace can name the gated items. `host-multicast` builds the host's multicast
-    # sockets (`interfaces`, `multicast`, `scouting`) the cooperative engine scouts and joins
-    # groups on, a heap-profile surface of the host library and no diagnostic surface. The
-    # default (`alloc`) only lets the crate compile beside the crates that need the heap form
-    # of the cooperative runtime in a workspace-wide build.
-    "wz-runtime-posix": (
-        "the host cooperative runtime profile with no allocator; the consumer of "
-        "`session-slot` is `deploy/host-slot-node`, a crate outside this workspace built with "
-        "a fixed feature set; `host-multicast` gates the host's interface table, a group's "
-        "sockets and a scouting window's sockets (`interfaces`, `multicast`, `scouting`), which "
-        "the cooperative engine's `scout` and `group-host` open and this crate's own tests run; "
-        "`serial` gates the host's ttys as serial lines (`serial`), which the cooperative engine's "
-        "serial links open and this crate's own tests run; `unixpipe` gates the host's named FIFOs "
-        "(`unixpipe`), which the cooperative engine's unixpipe links open and this crate's own "
-        "tests run; `raweth` gates the host's raw packet sockets (`raweth`), which the "
-        "cooperative engine's `reth/` groups open and this crate's own tests run; `ws` gates "
-        "the opener of the cooperative engine's WebSocket links over the host's TCP (`ws`), "
-        "which this crate's own tests run; `scout-group-socket` gates the socket a scouting "
-        "window reads the scouting group by (`multicast::bind_scout_group`, "
-        "`scouting::ScoutMembers::listening_on_group`), a capability the zenoh-pico preset "
-        "leaves off, which the cooperative engine's `scout` opens and this crate's own tests run",
-        frozenset(
-            {
-                "host-multicast",
-                "raweth",
-                "scout-group-socket",
-                "serial",
-                "session-slot",
-                "unixpipe",
-                "ws",
-            }
-        ),
-    ),
-    "wz-tls-record": (
-        "`publish = false`, and the only workspace edge that turns `fixtures` "
-        "on is a `dev-dependency`; no feature definition anywhere in this "
-        "workspace enables it either, so the only sites that can name its "
-        "gated paths are test targets. The CRATE is not test-only -- "
-        "`wz-analyze` takes it as a normal dependency -- which is why this is "
-        "held to `TEST_ONLY_FEATURE` below and not to `TEST_ONLY_REACH`",
-        frozenset({"fixtures"}),
-    ),
-}
+# The rows are data, in `scripts/lib/feature_surface_rows.toml` (`row_table.SURFACE_TABLE`), each
+# feature a row of its own with the clause of the reason that is about it, and a comment about a
+# package or a feature kept with its row. A package's reason is its sentence and, after it, the
+# clauses of its features in the order of their rows (`_off_axis`).
+_SURFACE = row_table.parse((ROOT / row_table.SURFACE_TABLE).read_text(encoding="utf-8"))
+
+
+def _off_axis(table: row_table.Table) -> dict[str, tuple[str, frozenset[str]]]:
+    return {
+        pkg: (
+            why + "".join(f"; {clause}" for clause in members.values() if clause),
+            frozenset(members),
+        )
+        for pkg, (why, members) in row_table.grouped(table, "off_axis").items()
+    }
+
+
+OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = _off_axis(_SURFACE)
 
 # R2260 (open-debt item 593's residue) — the packages whose `OFF_AXIS` reason is
 # the claim "this crate's public contract is a C ABI symbol set, not a Rust
@@ -1573,13 +462,21 @@ ABI_MACRO_CALL = re.compile(
 #: non-dev edges. Empty means no library consumes it at all.
 TEST_ONLY_REACH: dict[str, frozenset[str]] = {
     "wz-codecs-test-support": frozenset(),
-    # `wz-integration-tests` (a `publish = false` library) became a consumer
-    # through a normal edge when `PortReservation` began drawing its numbers
-    # from `bind_unautoselected`, so that the child reservations and `free_port`
-    # share one picker; `wz-host-interop-tests` reaches it through that library.
-    # Both are test-only crates and the predicate above holds them.
-    "wz-runtime-tokio-test-support": frozenset(
-        {"wz-e2e-harness", "wz-integration-tests", "wz-host-interop-tests"}
+    "wz-runtime-tokio-test-support": frozenset({"wz-e2e-harness"}),
+    # The port pickers and TLS fixtures that left `wz-runtime-tokio-test-support` for a crate
+    # naming no engine; that crate re-exports them through a normal edge, so its closure is
+    # this one's too, and it is a test-only crate the predicate above holds. `wz-integration-tests`
+    # (a `publish = false` library) consumes it through a normal edge: `PortReservation` draws
+    # its numbers from `bind_unautoselected`, so that the child reservations and `free_port`
+    # share one picker; `wz-host-interop-tests` reaches it through that library. Both are
+    # test-only crates and the predicate above holds them.
+    "wz-host-test-support": frozenset(
+        {
+            "wz-runtime-tokio-test-support",
+            "wz-e2e-harness",
+            "wz-integration-tests",
+            "wz-host-interop-tests",
+        }
     ),
 }
 
@@ -1607,6 +504,8 @@ TEST_ONLY_REACH: dict[str, frozenset[str]] = {
 #     is worse than prose that admits what it is.
 #: package -> the features of its `OFF_AXIS` row that are test-only
 TEST_ONLY_FEATURE: dict[str, frozenset[str]] = {
+    "wz-keyexpr-match": frozenset({"walk-count"}),
+    "wz-quic": frozenset({"conformance"}),
     "wz-tls-record": frozenset({"fixtures"}),
 }
 
@@ -1673,17 +572,6 @@ FACADE = "wz"
 # is the facade's, so THAT row is where the question belongs.
 #: package -> the features of its `OFF_AXIS` row reached only through the facade
 FACADE_ONLY: dict[str, frozenset[str]] = {
-    # R2680 — `wz-rest` gained its first feature to gate a public item
-    # (`RestAdmin::plugin_record` / `status_leaves`, behind
-    # `adminspace-plugins-handlers`), which is what put it in this file's
-    # population at all. MEASURED against `cargo metadata`, not asserted: the
-    # workspace holds exactly ONE edge into the crate, `wz` -> `wz-rest`
-    # (normal, optional), and `wz`'s own `OFF_AXIS` row names
-    # `rest-http-bridge`, whose definition opens with `dep:wz-rest`. The facade
-    # re-exports the whole crate (`pub use wz_rest as rest;`), so the path a
-    # caller names is `wz::rest::..` and the consumer-facing surface is the
-    # facade's.
-    "wz-rest": frozenset({"adminspace-plugins-handlers"}),
     # R2829 — the two admin features join, and the row is whole again: the
     # facade's `adminspace-core` / `adminspace-write` now weak-forward to this
     # crate, so they are reached through the facade exactly as
@@ -1697,7 +585,6 @@ FACADE_ONLY: dict[str, frozenset[str]] = {
             "codec-response",
             "codec-response-final",
             "liveliness-token",
-            "reassembly",
             "session-slot",
             "session-unicast-accept",
             "static-link-storage",
@@ -1779,164 +666,8 @@ def code_naming_crate(consumer: str, pkg: str, root: pathlib.Path | None = None)
 # crate.
 #: package -> the features of its `OFF_AXIS` row the axis could probe today
 AXIS_REACHABLE: dict[str, frozenset[str]] = {
-    # R2572 — `switchboard` is reachable by the derivation, not excused from it:
-    # it gates `pub use wz_session_core::switchboard::EventInjector;` at the
-    # crate root, which is the simple crate-root shape this axis names. It goes
-    # in the same commit as the OFF_AXIS row above, so the row never states a
-    # reach the axis does not have.
-    # `app-link` joins with its OFF_AXIS row: its one site, `pub mod app_link`, is at the crate
-    # root behind `all(app-link, alloc, not(session-slot))`, a compound the crate-root derivation
-    # cannot name, which is the second clause's subject.
-    # `udp-listen` joins with its OFF_AXIS row: its sites (`UdpPort`, `PortPeer`, `PortPeerError`,
-    # `PORT_PEER_BACKLOG`) sit inside `pub mod udp_link` behind `all(udp-listen,
-    # not(session-slot))`, compound and nested, which the second clause reads off the sites.
-    # `serial` joins with its OFF_AXIS row: its sites sit inside `pub mod session_drive`, nested,
-    # which the second clause reads off the sites. `ws` and `unixpipe` join the same way.
-    # `raweth` joins with its OFF_AXIS row: its one site, `pub mod raweth_group`, is at the crate
-    # root behind `all(raweth, not(session-slot))`, the compound `app-link`'s site has.
-    # `listen` and `resource-snapshot` join with their OFF_AXIS row: each has module-level sites
-    # in `pub mod faces` (`Accepted`, `MessageCount`) that the derivation probes. `group` has one
-    # too, `transport::GroupHalves` in `pub mod transport`, defined there and not in the private
-    # module whose method returns it, so its path is gated by `group` alone. `query`, `queryable`
-    # and `shared-key-ids` join as `group`'s methods do: every site is a method of
-    # `TransportState` or `LinkSupervisor`, some behind an `any(..)`, which the second clause reads.
-    # `link-settings` joins with its OFF_AXIS row: its module-level sites (`BothStacks`,
-    # `BothWaits`) are in `pub mod either_links`, which the derivation probes, as `listen`'s in
-    # `pub mod faces`; the rest are methods. `link-loss-count` joins the same way: both of its
-    # sites are behind an `any(..)` with `resource-snapshot`, which the second clause reads.
-    "wz-runtime-coop": frozenset(
-        {
-            "alloc",
-            "app-link",
-            "group",
-            "held-sessions",
-            "link-loss-count",
-            "link-settings",
-            "listen",
-            "query",
-            "queryable",
-            "raweth",
-            "reassembly",
-            "reassembly-slots",
-            "resource-snapshot",
-            "runtime",
-            "scouting-static",
-            "serial",
-            "session-slot",
-            "session-unicast",
-            "session-unicast-accept",
-            "shared-key-ids",
-            "switchboard",
-            "udp-listen",
-            "unixpipe",
-            "ws",
-        }
-    ),
-    # R2298 — the last three, and they failed R2297's first clause on ONE
-    # feature each for the SAME derivable reason. See the second clause of
-    # `axis_reachable_findings`: `wz-runtime-core/alloc` gates a `cfg_attr(not(
-    # ..))` enum and an `impl` method, `wz-link-lwip/test-support` an
-    # `any(test, feature = ..)`, `wz/session-lwip` an `all(feature = ..,
-    # lwip_real_build)` whose second conjunct is a BUILD cfg and not a feature
-    # at all. None is a simple crate-root item, so none is a shape the
-    # derivation could have named. `tx-pool` gates two crate-root `pub mod`s,
-    # the simple shape the derivation names, and so do `mac-rx-pool` (the
-    # receive pool's emit and `mac_rx_pool`) and `rx-hold` (`rx_hold`). `tcp` gates one
-    # crate-root `pub mod tcp`, the same simple shape.
-    "wz-link-lwip": frozenset(
-        {
-            "buffer-pool-session-rx-slim",
-            "mac-rx-pool",
-            "rx-hold",
-            "static-link-storage",
-            "tcp",
-            "test-support",
-            "tx-pool",
-        }
-    ),
-    # R3080 — the MCU session shell. Its row is the same three features the
-    # derivation either names (a crate-root `pub mod`) or reads as compound
-    # (`any(test, feature = ..)`, `all(core, write)`), which is the second
-    # clause's subject; the row is excused only while that stays true.
-    "wz-session-mcu": frozenset(
-        {
-            # D17 -- `sealed-commands` (see its OFF_AXIS row).
-            "sealed-commands",
-            "adminspace-core",
-            "adminspace-fixed",
-            "adminspace-write",
-            "client-core",
-            "client-node",
-            "client-verbs",
-            "codec-push",
-            "codec-response",
-            "codec-response-final",
-            "dial",
-            "lifecycle-reset",
-            "lifecycle-status",
-            "lifecycle-verbs",
-            "liveliness-token",
-            "query-get",
-            "session-slot",
-            "test-support",
-            "transport-multicast",
-            "transport-stats",
-            # `transport-batching` joins with its OFF_AXIS row: its sites are methods of the group
-            # drive's transmit state, which the second clause reads off the sites.
-            "transport-batching",
-        }
-    ),
-    # `proto-text` gates three crate-root `pub mod`s under a simple cfg, the shape the derivation
-    # probes, so the row is excused only while the axis could take it for free.
-    "wz-app-schema": frozenset({"proto-text"}),
-    "wz-runtime-core": frozenset({"alloc"}),
-    # `std` gates one site, `LinkCause::of_io_error`, a method inside `impl LinkCause`: nested,
-    # which the second clause reads off the site, as `wz-runtime-core`'s `alloc` method is.
-    "wz-link-cause": frozenset({"std"}),
-    "wz-runtime-zephyr": frozenset({"session-slot"}),
-    # The host profile: `session-slot` gates one crate-root `pub mod slot`, and `host-multicast`
-    # three crate-root modules, the simple shape the axis names, so the row is excused only while
-    # the axis could take it for free. `raweth` gates one crate-root `pub mod raweth` behind
-    # `all(raweth, not(session-slot))`, the compound `wz-runtime-coop`'s `app-link` site has.
-    # `scout-group-socket` joins with its OFF_AXIS row: its column-zero site,
-    # `multicast::bind_scout_group`, sits in the crate-root `pub mod multicast`, which the
-    # submodule derivation names with `host-multicast` as its extra.
-    "wz-runtime-posix": frozenset(
-        {
-            "host-multicast",
-            "raweth",
-            "scout-group-socket",
-            "serial",
-            "session-slot",
-            "unixpipe",
-            "ws",
-        }
-    ),
-    # Fixed-memory step S9c -- `wz-mcu-session-acceptor` joins. Its one row,
-    # `fixed-memory`, gates `pub mod fixed` and its re-export behind
-    # `all(feature = .., lwip_real_build)`, a compound the derivation reads.
-    "wz-mcu-session-acceptor": frozenset({"fixed-memory"}),
-    "wz-mcu-multicast-e2e": frozenset({"fixed-memory"}),
-    "wz": frozenset(
-        {
-            "api-compat-c",
-            "api-compat-pico",
-            "api-compat-rust",
-            "platform-freertos",
-            # `platform-zephyr` left with the OFF_AXIS row above, for the same
-            # reason: its sites are `compile_error!` guards, never an item.
-            "platform-zephyr-fixed",
-            "rest-http-bridge",
-            "runtime-coop-core",
-            "runtime-coop-fixed",
-            "runtime-tokio",
-            "session-lwip-fixed",
-            # `transport-unicast` joins with its OFF_AXIS row: its one site, `ext::redeclare`,
-            # is inside `pub mod ext` behind `all(runtime-tokio, transport-unicast)`, nested and
-            # compound, which the second clause reads off the site.
-            "transport-unicast",
-        }
-    ),
+    pkg: frozenset(members)
+    for pkg, (_none, members) in row_table.grouped(_SURFACE, "axis_reachable").items()
 }
 
 #: The target kinds cargo gives a library a dependent can name by its crate path.
@@ -2010,6 +741,7 @@ FAMILY_GRADED: dict[str, frozenset[str]] = {
     "zenoh-shm": frozenset({"test"}),
     "zenoh-util": frozenset({"test"}),
     "zenoh": frozenset({"internal", "plugins", "shared-memory", "unstable"}),
+    "zenoh-ext": frozenset({"internal", "unstable"}),
 }
 
 # The features of a family member that are wz's OWN additions, the other half of such a row.
@@ -2024,7 +756,17 @@ FAMILY_GRADED: dict[str, frozenset[str]] = {
 # not only compiled. Each is a default-off switch of the policy catalogue, stated through
 # the Rust API of the crate; the policy decides what a build does with a statement. One is the
 # door of the open's own layer of policies (`open-policies`), whose statements the build's
-# domains decide in the same way.
+# domains decide in the same way. `advanced-host` is no policy's door: it is what the ecosystem
+# crate `zenoh-ext` hosts its advanced entities through (`internal::advanced_host`), the engine a
+# session runs on and its node clock, which upstream's `zenoh-ext` reaches by paths of its own.
+# Nor is `program-driver`, the open that hands its session to a driver of the program's, which
+# the cooperative engine alone carries and a build that runs the tokio engine refuses by name,
+# nor `app-transport`, the transport a program supplies in place of the system's sockets, which
+# that engine alone carries too and the tokio engine's build refuses by name,
+# nor `time-base`, the time a program supplies in place of the system's clock, carried and
+# refused the same way,
+# nor `engine-coop`, the build whose sessions run on that engine where nothing else claims them,
+# which names the engine's holder an advanced entity keeps (`internal::advanced_host`).
 #
 # A row covered half by `FAMILY_GRADED` and half by this table is covered ENTIRELY: the row is
 # exactly the union, so neither predicate leaves a feature excused by prose.
@@ -2032,16 +774,24 @@ WZ_EXTENSION: dict[str, frozenset[str]] = {
     "zenoh": frozenset(
         {
             "admission-retry",
+            "advanced-host",
+            "app-transport",
             "atomic-publish",
+            "declaration-watch",
+            "engine-coop",
             "link-restriction",
             "open-policies",
+            "program-driver",
+            "storage-placement",
             "targeted-query",
+            "time-base",
         }
     ),
 }
 
-#: the script whose `LEGS` table names the feature sets the non-default tests are RUN under
-NONDEFAULT_TESTS_GATE = ROOT / "scripts" / "lib" / "nondefault-tests-gate.sh"
+#: the table of the legs of `nondefault-tests-gate.sh`, which names the feature sets the non-default
+#: tests are RUN under
+NONDEFAULT_TEST_LEGS = ROOT / row_table.LEGS_TABLE
 
 #: The manifest of the differential workspace, whose dependency line names the features the wz
 #: crate is exercised with.
@@ -2104,8 +854,27 @@ FAMILY_DIFFERENTIAL_MANIFEST = ROOT / "conformance" / "differential" / "Cargo.to
 # beside the crate root and refuses a re-export, and this crate's door modules are `#[path]` files
 # of the other crate and its view of the core an inline module re-exported at the root, so no
 # predicate above holds the row; the doors themselves are held under `wz-capi-pico`.
+#
+# `wz-open-plan` too, for the reason `wz-node-time` is: who consumes the crate (the tokio
+# runtime's re-exports and the tokio engine's C ABI crate) is a claim no predicate above holds a
+# row to.
+#
+# `wz-auth` for the same reason: who turns its `pubkey` on (the tokio runtime's
+# `access-extauth-pubkey` and the tokio engine's C ABI crate through it) is a claim no predicate
+# above holds a row to.
+#
+# `wz-shm-host` too: who links it (both engines, the zenoh-c ABI and the top crate) and who turns
+# its `session-extshm` on is a claim no predicate above holds a row to.
+#
+# `wz-storage-volumes` as well: who names it (the tokio engine's storage manager, the Rust API's
+# storage host and the demo) and who turns its features on is a claim no predicate above holds a
+# row to.
+#
+# `wz-session-control` too: the cooperative engine is the one crate that names it and turns its
+# `group` on, a claim no predicate above holds a row to.
 PROSE_ONLY: frozenset[str] = frozenset(
     {
+        "wz-auth",
         "wz-capi-core",
         "wz-capi-coop",
         "wz-capi-pico-ext",
@@ -2113,7 +882,11 @@ PROSE_ONLY: frozenset[str] = frozenset(
         "wz-host-net",
         "wz-ext-pubsub",
         "wz-node-time",
+        "wz-open-plan",
         "wz-platform",
+        "wz-session-control",
+        "wz-shm-host",
+        "wz-storage-volumes",
         "wz-tls-mbedtls",
     }
 )
@@ -2269,15 +1042,20 @@ def owner(path: str, dirs: dict[str, str]) -> str | None:
     return best[1] if best else None
 
 
-def classify(following: str) -> str:
-    """Which class the item an attribute is attached to belongs to."""
+def classify(following: str, in_list: bool = False) -> str:
+    """Which class the item an attribute is attached to belongs to.
+
+    `in_list` says the attribute stands in a list of values (`in_element_list`): what it gates
+    there, past an item keyword, is an element of an array or an argument of a call, which no
+    item can be, a macro call by its path (`$crate::m!(`) as well as by its name.
+    """
     if PUBLIC_ITEM.match(following):
         return "public-item"
     if RESTRICTED_ITEM.match(following):
         return "restricted-item"
     if PRIVATE_ITEM.match(following) or EMPTY_FOREIGN_BLOCK.match(following):
         return "private-item"
-    if ASSERTION.match(following):
+    if ASSERTION.match(following) or in_list:
         return "not-an-item"
     if MACRO_CALL.match(following):
         if macro_call_is_expression(following):
@@ -2446,6 +1224,34 @@ def is_cfg_attr(text: str) -> bool:
     return text.lstrip().startswith("#[cfg_attr")
 
 
+def in_element_list(lines: list[str], start: int) -> bool:
+    """True when the attribute at `start` stands in a list of values, not among items.
+
+    A gated element of an array, `[a, #[cfg(..)] m!(..), ]`, or argument of a call follows a
+    line that opens the list (`[`, `(`) or ends the element before it (`,`); an item follows
+    the end of another item, a block's `{` or the file's start. Read from the last code line
+    above the attribute's stack, every attribute of the stack skipped whole: a macro call that
+    wraps onto lines of its own (`preset!(` with its arguments below) is no expression on its
+    line alone, so this is what says a defaults table's gated row is no item.
+    """
+    j = start - 1
+    while j >= 0:
+        s = lines[j].strip()
+        if s == "" or s.startswith("//") or s.startswith("#["):
+            j -= 1
+            continue
+        if s.endswith("]"):
+            # The last line of an attribute that spans lines: skip to the line that opens it.
+            k = j - 1
+            while k >= 0 and not lines[k].strip().startswith("#[") and j - k < 16:
+                k -= 1
+            if k >= 0 and lines[k].strip().startswith("#[") and attribute_span(lines, k)[1] == j:
+                j = k - 1
+                continue
+        return s.endswith(("[", "(", ","))
+    return False
+
+
 def attached(lines: list[str], start: int) -> str | None:
     """The source line the attribute at `start` is attached to.
 
@@ -2485,6 +1291,151 @@ def attached(lines: list[str], start: int) -> str | None:
             continue
         return lines[j]
     return None
+
+
+#: A module declared without `pub` (private, or `pub(...)`), out of line (`mod m;`) or inline
+#: (`mod m {`). A feature that gates one takes away every item in it, the public ones too.
+HIDDEN_MOD = re.compile(r"^\s*(?:pub\s*\([^)]*\)\s*)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*([;{])")
+#: Any module declared out of line, inside a module a feature gates: it is gated with it.
+OUT_OF_LINE_MOD = re.compile(r"^\s*(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;")
+PATH_ATTR = re.compile(r'#\[path\s*=\s*"([^"]+)"\]')
+#: The first line of an `impl` block's header, inherent or of a trait.
+IMPL_HEADER = re.compile(r"^(?:unsafe\s+)?impl\b")
+
+
+def item_at(lines: list[str], start: int) -> int | None:
+    """The index of the line holding the item the attribute at `start` is attached to: the
+    attribute's own last line when the item shares it, else the first line past the stack that is
+    no attribute, blank or comment, as `attached` reads it."""
+    text, last = attribute_span(lines, start)
+    if after_attributes(text) is not None:
+        return last
+    j = last + 1
+    while j < len(lines):
+        s = lines[j].strip()
+        if s == "" or s.startswith("//"):
+            j += 1
+            continue
+        if s.startswith("#["):
+            stacked, end = attribute_span(lines, j)
+            if after_attributes(stacked) is not None:
+                return end
+            j = end + 1
+            continue
+        return j
+    return None
+
+
+def module_file(root: pathlib.Path, rel: str, name: str, path: str | None) -> str | None:
+    """The file of module `name` declared out of line in `rel`, as rustc finds it: beside a crate
+    root or a `mod.rs`, below a directory named for any other file, or where a `#[path]` names
+    it; None where no such file is there."""
+    here = pathlib.PurePosixPath(rel)
+    if path is not None:
+        candidates = [here.parent / path]
+    else:
+        beside_root = here.name in ("lib.rs", "main.rs", "mod.rs")
+        below = here.parent if beside_root else here.parent / here.stem
+        candidates = [below / f"{name}.rs", below / name / "mod.rs"]
+    for candidate in candidates:
+        if (root / candidate).is_file():
+            return os.path.normpath(str(candidate))
+    return None
+
+
+def in_impl_block(lines: list[str], at: int) -> bool:
+    """True when the item at `lines[at]` is an item of an `impl` block (a method, an associated
+    const or type), read off rustfmt's layout: the block that holds it opens at the nearest line
+    above it indented less, and its header starts on the first line at that indentation which is
+    no `{`, `where` or closer of a header wrapped onto lines of its own."""
+    column = len(lines[at]) - len(lines[at].lstrip())
+    if column == 0:
+        return False
+    depth: int | None = None
+    for j in range(at - 1, -1, -1):
+        s = lines[j].strip()
+        if s == "" or s.startswith(("//", "#[", "#![")):
+            continue
+        indent = len(lines[j]) - len(lines[j].lstrip())
+        if depth is None:
+            if indent >= column:
+                continue
+            depth = indent
+        elif indent > depth:
+            continue
+        elif indent < depth:
+            return False
+        if s == "{" or s.startswith(("where", ")", ">")):
+            continue
+        return IMPL_HEADER.match(s) is not None
+    return False
+
+
+def methods_below(
+    root: pathlib.Path, rel: str, lines: list[str], begin: int, end: int, seen: set[str]
+) -> list[tuple[str, int, str]]:
+    """(file, line, text) of every `pub` item of an `impl` block in `lines[begin:end]` of `rel`
+    and in every module those lines declare out of line, at any depth: what a feature that gates
+    the module around them takes away from a type the consumer may name. A free `pub` item there
+    is out of a consumer's reach unless a `pub use` names it, and that re-export needs the
+    feature's attribute of its own, a site in its own right. `seen` keeps a file from being read
+    twice."""
+    found: list[tuple[str, int, str]] = []
+    for n in range(begin, end):
+        line = lines[n]
+        if PUBLIC_ITEM.match(line) and in_impl_block(lines, n):
+            found.append((rel, n + 1, line))
+        declared = OUT_OF_LINE_MOD.match(line)
+        if declared is None:
+            continue
+        stack = " ".join(
+            lines[k] for k in range(max(begin, n - 8), n) if lines[k].strip().startswith("#[")
+        )
+        named = PATH_ATTR.search(stack)
+        child = module_file(root, rel, declared.group(1), named.group(1) if named else None)
+        if child is None or child in seen:
+            continue
+        seen.add(child)
+        try:
+            inner = (root / child).read_text(encoding="utf-8").split("\n")
+        except (UnicodeDecodeError, OSError):
+            continue
+        found.extend(methods_below(root, child, inner, 0, len(inner), seen))
+    return found
+
+
+def gated_module_items(
+    root: pathlib.Path, rel: str, lines: list[str], start: int
+) -> list[tuple[str, int, str]]:
+    """The `pub` items a module takes away with it when the attribute at `start` is attached to
+    the declaration of a module that is not `pub` itself; nothing for any other item.
+
+    Such a declaration is a private item, so the module is no site of the denominator, and
+    every item inside carries no attribute of the feature: read item by item, a feature that
+    gates a module of `pub` methods of a public type would gate nothing. Each of them is a
+    site of the feature here, as the doc above counts a `pub` item of a private module."""
+    at = item_at(lines, start)
+    if at is None:
+        return []
+    declared = HIDDEN_MOD.match(lines[at])
+    if declared is None:
+        return []
+    if declared.group(2) == "{":
+        opened = sum(len(lines[k]) + 1 for k in range(at)) + lines[at].index("{", declared.start(2))
+        text = "\n".join(lines)
+        closed = _matching_bracket(text, opened)
+        end = text.count("\n", 0, closed) + 1 if closed is not None else len(lines)
+        return methods_below(root, rel, lines, at + 1, end, {rel})
+    stack = " ".join(lines[k] for k in range(start, at))
+    named = PATH_ATTR.search(stack)
+    child = module_file(root, rel, declared.group(1), named.group(1) if named else None)
+    if child is None:
+        return []
+    try:
+        inner = (root / child).read_text(encoding="utf-8").split("\n")
+    except (UnicodeDecodeError, OSError):
+        return []
+    return methods_below(root, child, inner, 0, len(inner), {rel, child})
 
 
 def scan(
@@ -2532,7 +1483,7 @@ def scan(
                 counts["UNCLASSIFIED"] += 1
                 unclassified.append((rel, i + 1, "<no line after the attribute>"))
                 continue
-            kind = classify(following)
+            kind = classify(following, in_element_list(lines, i))
             counts[kind] += 1
             if kind == "UNCLASSIFIED":
                 unclassified.append((rel, i + 1, following.strip()[:60]))
@@ -2548,6 +1499,18 @@ def scan(
                     if f in nondefault.get(pkg, ()):
                         denom.add((pkg, f))
                         sites[(pkg, f)].append(shape)
+            elif kind in ("private-item", "restricted-item") and pkg is not None:
+                for where, at, item in gated_module_items(root, rel, lines, i):
+                    counts["method-in-gated-module"] += 1
+                    shape = Shape(
+                        where=f"{where}:{at}",
+                        compound=bool(COMPOUND.search(text)),
+                        column=len(item) - len(item.lstrip()),
+                    )
+                    for f in feats:
+                        if f in nondefault.get(pkg, ()) and shape not in sites[(pkg, f)]:
+                            denom.add((pkg, f))
+                            sites[(pkg, f)].append(shape)
     return counts, denom, unclassified, sites
 
 
@@ -3113,14 +2076,11 @@ def family_graded_findings(
 
 
 def _test_leg_features(text: str) -> dict[str, set[str]]:
-    """package -> every feature some leg of the non-default tests gate turns on for it. A row of
-    the table is `package|scope|features|filter|handoff`, a string literal that may continue
-    over lines with a backslash, with the features separated by commas."""
-    joined = re.sub(r"\\\n\s*", "", text)
+    """package -> every feature some leg of the non-default tests gate turns on for it, read from
+    the table of legs (`row_table.legs`); `ValueError` where the text is no table of legs."""
     legs: dict[str, set[str]] = collections.defaultdict(set)
-    for m in re.finditer(r'^\s+"([A-Za-z0-9_-]+)\|([a-z]+)\|([^|"]*)\|', joined, re.M):
-        pkg, _scope, feats = m.groups()
-        legs[pkg].update(f.strip() for f in feats.split(",") if f.strip())
+    for leg in row_table.legs(row_table.parse(text)):
+        legs[leg.package].update(leg.tokens)
     return legs
 
 
@@ -3136,10 +2096,17 @@ def wz_extension_findings(
         members = {m.package: m for m in ras.MEMBERS}
     if legs_text is None:
         try:
-            legs_text = NONDEFAULT_TESTS_GATE.read_text(encoding="utf-8")
+            legs_text = NONDEFAULT_TEST_LEGS.read_text(encoding="utf-8")
         except OSError as e:
-            return [f"cannot read {NONDEFAULT_TESTS_GATE} ({e}), so `WZ_EXTENSION` is held to no leg"]
-    legs = _test_leg_features(legs_text)
+            return [
+                f"cannot read {NONDEFAULT_TEST_LEGS} ({e}), so `WZ_EXTENSION` is held to no leg"
+            ]
+    try:
+        legs = _test_leg_features(legs_text)
+    except ValueError as e:
+        return [
+            f"{NONDEFAULT_TEST_LEGS} is no table of legs ({e}), so `WZ_EXTENSION` is held to no leg"
+        ]
     findings: list[str] = []
     for pkg in sorted(WZ_EXTENSION):
         ext = set(WZ_EXTENSION[pkg])
@@ -3776,6 +2743,7 @@ def _fixture() -> dict[str, str]:
     """One file per class, plus the shapes an earlier scanner got WRONG."""
     a = _ATTR.format(f="alpha")
     b = _ATTR.format(f="beta")
+    g = _ATTR.format(f="gamma")
 
     return {
         "demo/src/pub_item.rs": f"{a}\npub fn reach() {{}}\n",
@@ -3832,6 +2800,23 @@ def _fixture() -> dict[str, str]:
         "demo/src/macro_value.rs": (
             f"fn f() {{\n    {b}\n    addr_of_mut!((*at).x).write(None);\n}}\n"
         ),
+        # Modules the feature gates that are not `pub`: out of line, inline and
+        # `pub(crate)`, and one a `#[path]` places. The methods of their `impl`s are
+        # the feature's sites; their free `pub` items, a private method and a
+        # function nested in a function are not.
+        "demo/src/gated_mod.rs": (
+            f"{g}\nmod hidden;\n{g}\npub(crate) mod shared {{\n    pub fn free_in_inline() {{}}\n"
+            "    pub struct T;\n    impl T {\n        pub fn inline_method(&self) {}\n    }\n}\n"
+            f'{g}\n#[path = "elsewhere/pathed.rs"]\nmod pathed;\n'
+        ),
+        "demo/src/gated_mod/hidden.rs": (
+            "pub struct Inner;\n\nimpl Inner {\n    pub fn reach_in(&self) {}\n"
+            "    fn private(&self) {}\n}\n\nimpl<T>\n    Wrapped<T>\nwhere\n    T: Clone,\n{\n"
+            "    pub fn wrapped(&self) {}\n}\n\nfn outer() {\n    pub fn nested() {}\n}\n\n"
+            "pub fn free() {}\n\nmod deeper;\n"
+        ),
+        "demo/src/gated_mod/hidden/deeper.rs": "impl super::Inner {\n    pub fn deeper(&self) {}\n}\n",
+        "demo/src/elsewhere/pathed.rs": "impl crate::Thing {\n    pub fn pathed(&self) {}\n}\n",
     }
 
 
@@ -4206,7 +3191,7 @@ def wz_extension_selftest() -> int:
 
     pkg = "demo-family"
     member = Fixture((("default", ""), ("unstable", "unstable")))
-    legs = '    "demo-family|hook|own-switch,other|"\n    "demo-family|hook|a,\\\n      b|x"\n'
+    legs = row_table.legs_text(["demo-family|hook|own-switch,other|", "demo-family|hook|a,b|x"])
     saved = (OFF_AXIS.get(pkg), dict(FAMILY_GRADED), dict(WZ_EXTENSION))
     try:
         OFF_AXIS[pkg] = ("fixture", frozenset({"unstable", "own-switch"}))
@@ -4215,7 +3200,7 @@ def wz_extension_selftest() -> int:
         WZ_EXTENSION.clear()
         WZ_EXTENSION[pkg] = frozenset({"own-switch"})
         control = wz_extension_findings({pkg: member}, legs)
-        # a leg continued over lines is read as one row
+        # every token row of every leg of the package is read
         continued = _test_leg_features(legs)[pkg]
         # an extension no leg runs
         WZ_EXTENSION[pkg] = frozenset({"own-switch", "unrun"})
@@ -4225,7 +3210,16 @@ def wz_extension_selftest() -> int:
         WZ_EXTENSION[pkg] = frozenset({"own-switch", "unstable"})
         FAMILY_GRADED[pkg] = frozenset()
         OFF_AXIS[pkg] = ("fixture", frozenset({"own-switch", "unstable"}))
-        is_arm = wz_extension_findings({pkg: member}, legs + '    "demo-family|hook|unstable|"\n')
+        is_arm = wz_extension_findings(
+            {pkg: member},
+            row_table.legs_text(
+                [
+                    "demo-family|hook|own-switch,other|",
+                    "demo-family|hook|a,b|x",
+                    "demo-family|hook|unstable|",
+                ]
+            ),
+        )
         # the row is not the union of the two tables
         WZ_EXTENSION[pkg] = frozenset({"own-switch"})
         FAMILY_GRADED[pkg] = frozenset({"unstable"})
@@ -4250,7 +3244,7 @@ def wz_extension_selftest() -> int:
     checks = (
         (not control, "the CONTROL -- an arm and an extension a leg runs -- must PASS"),
         (continued == {"own-switch", "other", "a", "b"},
-         "a leg continued over lines with a backslash must be read as one row"),
+         "every token row of every leg of a package must be read"),
         (any("no leg of" in f and "`unrun`" in f for f in unrun),
          "an extension no leg runs must be reported"),
         (any("belongs in `FAMILY_GRADED`" in f for f in is_arm),
@@ -4804,6 +3798,35 @@ def attribute_selftest() -> int:
                 f"{want!r} and got {classify(line)!r}"
             )
             return 1
+    listed = [
+        ("a gated row of a defaults array",
+         ["static D: [u8; 1] = [", '    #[cfg(feature = "a")]', "    preset!(", "        a", "    ),"],
+         1, True),
+        ("a row after a row", ["    m!(a),", '    #[cfg(feature = "a")]', "    $crate::m!("], 1, True),
+        ("a row behind an attribute that spans lines",
+         ["    m!(a),", "    #[cfg(any(", '        feature = "a",', '        feature = "b"', "    ))]",
+          '    #[cfg(feature = "c")]', "    m!("],
+         5, True),
+        ("an item after an item", ["fn f() {}", '#[cfg(feature = "a")]', "helper! {"], 1, False),
+        ("an item at a block's start", ["mod m {", '    #[cfg(feature = "a")]', "    helper!("], 1,
+         False),
+        ("an item at the file's start", ['#[cfg(feature = "a")]', "helper!("], 0, False),
+    ]
+    for label, lines, at, want in listed:
+        if in_element_list(lines, at) != want:
+            print(
+                f"feature-public-surface: SELFTEST FAIL -- in_element_list, {label}: expected "
+                f"{want!r}"
+            )
+            return 1
+    for line, want in (("$crate::m!(", "not-an-item"), ("preset!(", "not-an-item"),
+                       ("pub fn f() {}", "public-item")):
+        if classify(line, True) != want:
+            print(
+                f"feature-public-surface: SELFTEST FAIL -- classify in a list of values, {line!r}: "
+                f"expected {want!r} and got {classify(line, True)!r}"
+            )
+            return 1
     if not is_cfg_attr("#[cfg_attr(feature = \"a\", derive(Debug))]") or is_cfg_attr(
         '#[cfg(feature = "a")]'
     ):
@@ -4818,7 +3841,7 @@ def attribute_selftest() -> int:
 def selftest() -> int:
     """Every class, both denominator members, and the two late repairs."""
     dirs = {"demo": "demo"}
-    nondefault = {"demo": {"alpha", "beta"}}
+    nondefault = {"demo": {"alpha", "beta", "gamma"}}
     with tempfile.TemporaryDirectory() as tmp:
         home = pathlib.Path(tmp)
         fixture = _fixture()
@@ -4833,9 +3856,12 @@ def selftest() -> int:
         # pub_item, stacked, wrapped, commented, wrapped_stack's first attribute
         "public-item": 5,
         "macro-invocation": 1,
-        "restricted-item": 1,
-        # private, macro_rules
-        "private-item": 2,
+        # restricted, gated_mod's `shared`
+        "restricted-item": 2,
+        # private, macro_rules, gated_mod's `hidden` and `pathed`
+        "private-item": 4,
+        # gated_mod's
+        "method-in-gated-module": 5,
         # expr, field, assertion, guard, inline, param, macro_value
         "not-an-item": 7,
         "UNCLASSIFIED": 1,
@@ -4857,12 +3883,24 @@ def selftest() -> int:
         return 1
     if attribute_selftest() != 0:
         return 1
-    if denom != {("demo", "alpha"), ("demo", "beta")}:
+    if denom != {("demo", "alpha"), ("demo", "beta"), ("demo", "gamma")}:
         print(
             f"feature-public-surface: SELFTEST FAIL -- the denominator must "
             f"hold the public item's feature AND the macro invocation's, and "
             f"it held {sorted(denom)}. A macro can expand to a public item, so "
             f"leaving it out is the under-reporting direction."
+        )
+        return 1
+    followed = set()
+    for shape in sites[("demo", "gamma")]:
+        rel, _, line = shape.where.rpartition(":")
+        followed.add(fixture[rel].split("\n")[int(line) - 1].split("fn ")[1].split("(")[0])
+    if followed != {"reach_in", "wrapped", "deeper", "pathed", "inline_method"}:
+        print(
+            f"feature-public-surface: SELFTEST FAIL -- a feature that gates a module "
+            f"that is not `pub` must charge it the methods of the `impl`s inside, "
+            f"at any depth and where a `#[path]` puts the file, and nothing else "
+            f"there; the scan charged {sorted(followed)}"
         )
         return 1
     if [rel for rel, _l, _w in unclassified] != ["demo/src/weird.rs"]:

@@ -8,18 +8,18 @@
 //! on the host reserves, which an open in the simulated world, over links and a clock of the
 //! world's, does not measure.
 
-use wz_runtime_posix::PosixClock;
+use wz_runtime_posix::host;
 use wz_session_core::limit_binding::LimitValue;
 use wz_session_core::limits::{SessionLimits, SESSION_LIMITS};
 
 use super::arena::{pico_preset_limits, plan_over};
-use super::{client_config, PosixLinks};
+use super::{client_config, HostLinks};
 use crate::arena::{ArenaPlan, ArenaRefused, HeldPlaces};
 use crate::CoopConfig;
 
 /// The arena an open of `config` over the host's links reserves, with no place of the ABI's.
 fn host_plan(config: &CoopConfig) -> Result<ArenaPlan, ArenaRefused> {
-    plan_over::<PosixLinks, PosixClock>(config, &HeldPlaces::NONE)
+    plan_over::<HostLinks, host::Clock>(config, &HeldPlaces::NONE)
 }
 
 /// What a listener's open reserves when it is opened at the build's own limits and at the pico
@@ -96,6 +96,61 @@ fn print_the_arena_a_listener_reserves_at_each_default() {
     }
 }
 
+/// The arena the pico ABI's client opens under the limits of the speed matrix's arm W
+/// (`deploy/zephyr-mcu-speed/arm_w.conf`): the pico preset with that image's own values, a
+/// client of one router dialled on `udp/` with no face besides its dial, on the preset's batch.
+/// Each row is printed with its count, entry and bytes, so the image's rest is read row by row.
+/// The links' cells are the host's; the other rows do not depend on the links. Read with
+/// `--ignored --nocapture`.
+#[test]
+#[ignore = "a measurement: prints the arena of the speed matrix's client under arm W's limits"]
+fn print_the_arena_of_the_speed_client_under_arm_w_limits() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../deploy/zephyr-mcu-speed/arm_w.conf"
+    );
+    let conf = std::fs::read_to_string(path).expect("arm W's configuration is in the tree");
+    let mut limits = pico_preset_limits();
+    for line in conf.lines() {
+        let Some((id, value)) = line
+            .strip_prefix("CONFIG_WZ_LIMIT_")
+            .and_then(|stated| stated.split_once('='))
+        else {
+            continue;
+        };
+        let Ok(value) = value.trim().parse::<usize>() else {
+            continue;
+        };
+        match selecting(limits, id, value) {
+            Some(selected) => limits = selected,
+            None => std::println!("{id}={value}: not a limit this build selects at an open"),
+        }
+    }
+    let config = CoopConfig {
+        endpoints: vec!["udp/10.0.2.2:7447".to_owned()],
+        max_faces: 0,
+        batch_size: u16::try_from(limits.pico_unicast_batch_bytes()).unwrap_or(u16::MAX),
+        limits,
+        ..client_config()
+    };
+    let plan = host_plan(&config).expect("arm W's limits lay an arena out");
+    std::println!(
+        "arm W client: batch {}, {} B reserved",
+        config.batch_size,
+        plan.reserved_bytes().unwrap_or(usize::MAX)
+    );
+    for row in plan.rows() {
+        std::println!(
+            "  {:<40} {:>6} x {:>7} = {:>9} B ({})",
+            row.part(),
+            row.count,
+            row.entry_bytes,
+            row.bytes().unwrap_or(usize::MAX),
+            row.basis()
+        );
+    }
+}
+
 /// The counts of each kind the pico preset is to be raised to, by the limit that counts it.
 const RAISED_PRESET: [(&str, usize); 4] = [
     ("MAX_PUBLISHERS", 100),
@@ -154,4 +209,183 @@ fn selecting(mut limits: SessionLimits, id: &str, value: usize) -> Option<Sessio
         .select(&mut limits, LimitValue::Integer(value))?
         .ok()?;
     Some(limits)
+}
+
+/// What an open over the system's fresh pages makes resident of its block, read on the hosts that
+/// state it (`wz_host_sync::pages::resident_bytes`): an arena is reserved whole at the open and
+/// its pages are made resident only as the session writes them.
+#[cfg(all(
+    feature = "listen",
+    not(wz_on_use),
+    any(target_os = "linux", target_os = "android")
+))]
+mod resident {
+    use core::alloc::Layout;
+    use core::ptr::NonNull;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    use wz_host_sync::pages;
+    use wz_runtime_posix::host;
+    use wz_session_core::limits::SessionLimits;
+    use wz_session_core::WhatAmI;
+
+    use super::super::{config_zid, host_links, Engine, LOOPBACK};
+    use super::{host_plan, listener_config};
+    use crate::arena::ArenaMemory;
+    use crate::{CoopConfig, OpenKeyIds};
+
+    /// The system's fresh pages, said zero or not as `zeroed` states, keeping where the block
+    /// they gave last starts and its bytes, so a test reads which of its pages the open wrote.
+    struct Recorded {
+        zeroed: bool,
+        block: [AtomicUsize; 2],
+    }
+
+    impl Recorded {
+        const fn new(zeroed: bool) -> Self {
+            Self {
+                zeroed,
+                block: [AtomicUsize::new(0), AtomicUsize::new(0)],
+            }
+        }
+    }
+
+    impl ArenaMemory for Recorded {
+        fn reserve(&self, layout: Layout) -> Option<NonNull<u8>> {
+            if layout.align() > pages::ALIGN {
+                return None;
+            }
+            let base = pages::reserve(layout.size())?;
+            self.block[0].store(base.as_ptr() as usize, Ordering::SeqCst);
+            self.block[1].store(layout.size(), Ordering::SeqCst);
+            Some(base)
+        }
+
+        fn reserves_zeroed(&self) -> bool {
+            self.zeroed
+        }
+
+        unsafe fn release(&self, base: NonNull<u8>, layout: Layout) {
+            // SAFETY: the caller's contract: `reserve` mapped `base` for `layout.size()` bytes,
+            // and it is given back once.
+            unsafe { pages::release(base, layout.size()) }
+        }
+    }
+
+    /// Fresh pages said zero, as `crate::arena::HostPages` says them.
+    static SAID_ZERO: Recorded = Recorded::new(true);
+    /// The same pages said not zero, as the allocator's blocks are.
+    static SAID_WRITTEN: Recorded = Recorded::new(false);
+
+    /// The rows of tables of buffers a session lends its links, none of which a link has used
+    /// while none is open: each link's transmit ring, written by nothing until a link sends.
+    const SLOT_PARTS: [&str; 1] = ["link transmit slots"];
+
+    /// The row of the receive pool's buffers, each behind the head that counts its holders: the
+    /// open writes every head (`CountedByteCells::within`), so a page of a buffer is resident
+    /// for each head it holds and no other.
+    const RECEIVE_PART: &str = "link receive buffers";
+
+    /// A peer that listens with the faces and handshakes the build admits, on the largest batch
+    /// it admits, so the tables of buffers span many pages.
+    fn listening() -> CoopConfig {
+        let limits = SessionLimits::defaults();
+        CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(0x6e),
+            batch_size: u16::try_from(limits.pico_unicast_batch_bytes()).unwrap_or(u16::MAX),
+            ..listener_config(limits).expect("the build admits its own faces")
+        }
+    }
+
+    /// The bytes of the whole pages of each of the rows `parts` names and the bytes of them that
+    /// are resident, a pair for each in the order named, and the count of the receive pool's
+    /// buffers, once [`listening`] is opened over `memory`. The arena is the block's last bytes,
+    /// after the session's image (`image::take_block`), its rows in the plan's order.
+    fn pages_once_opened(
+        memory: &'static Recorded,
+        parts: &[&str],
+    ) -> (Vec<(usize, usize)>, usize) {
+        let plan = host_plan(&listening()).expect("the build's limits lay an arena out");
+        let reserved = plan.reserved_bytes().expect("within the address space");
+        let config = listening();
+        let policy = crate::engine::resolve_policy(&config);
+        let engine = Engine::open_in(
+            host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+            host::Clock,
+            host::Entropy,
+            config,
+            policy,
+            OpenKeyIds::none(),
+            memory,
+        )
+        .expect("the session opens");
+        assert_eq!(engine.arena_bytes(), reserved, "the open reserves its plan");
+        let (base, block) = (
+            memory.block[0].load(Ordering::SeqCst),
+            memory.block[1].load(Ordering::SeqCst),
+        );
+        let page = pages::page_bytes();
+        let mut at = base + block - reserved;
+        let mut read = std::vec![None; parts.len()];
+        let mut receive_cells = 0;
+        for row in plan.rows() {
+            let span = row.span().expect("within the address space");
+            if row.part() == RECEIVE_PART {
+                receive_cells = row.count;
+            }
+            if let Some(named) = parts.iter().position(|part| *part == row.part()) {
+                let bytes = row.bytes().expect("within the address space");
+                let (first, end) = (at.next_multiple_of(page), (at + bytes) / page * page);
+                let whole = end.saturating_sub(first);
+                let resident = match NonNull::new(first as *mut u8) {
+                    Some(start) if whole > 0 => pages::resident_bytes(start, whole)
+                        .expect("the system states the block's pages"),
+                    _ => 0,
+                };
+                read[named] = Some((whole, resident));
+            }
+            at += span;
+        }
+        drop(engine);
+        let read = read
+            .into_iter()
+            .map(|pair| pair.expect("the plan lays each table out"))
+            .collect();
+        (read, receive_cells)
+    }
+
+    /// An open of a listener over the system's fresh pages said zero makes no page of its links'
+    /// slots resident and, of the receive pool's buffers, only the page each buffer's head lies
+    /// in: it lays its arena over the block as it lies and writes no table whose empty rows are
+    /// zero bytes, so of the arena only what the session uses is resident. The CONTROL is the
+    /// same open over the same pages said not zero, which writes each of those tables zero, so
+    /// every page of them is resident. Turned red by an open that writes its tables over memory
+    /// said zero (`Arena::cell_spans`'s `self.zeroed`, the `zeroed` of the image's tail),
+    /// or by a block whose first write makes a huge page resident (`pages`'s
+    /// `MADV_NOHUGEPAGE`).
+    #[test]
+    fn an_open_over_fresh_pages_leaves_its_links_buffers_unwritten() {
+        let page = pages::page_bytes();
+        let (slots, _) = pages_once_opened(&SAID_ZERO, &SLOT_PARTS);
+        assert!(
+            slots.iter().any(|(whole, _)| *whole > 0),
+            "the slots span whole pages: {slots:?}"
+        );
+        assert!(
+            slots.iter().all(|(_, resident)| *resident == 0),
+            "no page of the links' slots is resident: {slots:?}"
+        );
+        let (receive, cells) = pages_once_opened(&SAID_ZERO, &[RECEIVE_PART]);
+        assert!(cells > 0, "the plan lays a receive pool out");
+        assert!(
+            receive[0].1 <= cells * page,
+            "a page of the receive pool for each head at most: {receive:?}, {cells} cells"
+        );
+        let (written, _) = pages_once_opened(&SAID_WRITTEN, &[SLOT_PARTS[0], RECEIVE_PART]);
+        assert!(
+            written.iter().all(|(whole, resident)| resident == whole),
+            "CONTROL: an open over memory said not zero writes them: {written:?}"
+        );
+    }
 }

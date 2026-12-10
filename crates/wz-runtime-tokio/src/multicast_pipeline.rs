@@ -655,13 +655,13 @@ impl Link {
         #[cfg(feature = "transport-stats")]
         let (tx, counts) = match counts {
             Some((counts, partition, slot)) => (
-                GroupTx::with_partition(sink, 0, limits, partition, slot),
+                GroupTx::with_partition(sink, 0, limits, params.tx_queue, partition, slot),
                 Some(counts),
             ),
-            None => (GroupTx::new(sink, 0, limits), None),
+            None => (GroupTx::new(sink, 0, limits, params.tx_queue), None),
         };
         #[cfg(not(feature = "transport-stats"))]
-        let tx = GroupTx::new(sink, 0, limits);
+        let tx = GroupTx::new(sink, 0, limits, params.tx_queue);
         Self {
             #[cfg(any(
                 feature = "codec-push",
@@ -783,7 +783,11 @@ impl Link {
         use wz_session_core::multicast_tx::multicast_tx_frames;
         let item = self.namespaced(item)?;
         // A message no owned framing carries (an undecoded body) reaches no lane.
-        let Some(message) = wz_session_core::owned_send::with_send(&item, |m| m.outbound) else {
+        let Some(message) = wz_session_core::owned_send::with_send(
+            &item,
+            self.params.policy.declare_qos_ext(),
+            |m| m.outbound,
+        ) else {
             return Ok(None);
         };
         let datagrams = multicast_tx_frames(&item, &self.params);
@@ -817,17 +821,21 @@ impl Link {
         use wz_session_core::tx_deadline::PushOutcome;
         // Framed as a link frames its owned sends. A message no owned framing carries (an
         // undecoded body) is refused as a body its codec refuses is.
-        wz_session_core::owned_send::with_send(item, |message| {
-            let outcome =
-                send(&self.tx, message.outbound, message.body).unwrap_or(PushOutcome::Pushed);
-            #[cfg(feature = "transport-stats")]
-            self.count(
-                self.tx.conduit_of(message.outbound.conduit.priority),
-                &message.count,
-                outcome,
-            );
-            outcome
-        })
+        wz_session_core::owned_send::with_send(
+            item,
+            self.params.policy.declare_qos_ext(),
+            |message| {
+                let outcome =
+                    send(&self.tx, message.outbound, message.body).unwrap_or(PushOutcome::Pushed);
+                #[cfg(feature = "transport-stats")]
+                self.count(
+                    self.tx.conduit_of(message.outbound.conduit.priority),
+                    &message.count,
+                    outcome,
+                );
+                outcome
+            },
+        )
         .unwrap_or(PushOutcome::Refused(
             sce_forge_runtime::codec::CodecError::UndeclaredEnumValue,
         ))
@@ -1027,11 +1035,15 @@ impl MulticastTxPlane {
         let params = framed.as_ref().unwrap_or(params);
         let (lanes, mut queued) = pipeline_lanes();
         // A multicast group sends the configured batch, so the batch the link
-        // sends and the batch a lane is counted in are the same number.
+        // sends and the batch a lane is counted in are the same number. A group
+        // bounds a batch's send by its join interval, as upstream's does
+        // (`io/zenoh-transport/src/multicast/link.rs` @
+        // `tokio::time::timeout(config.join_interval, link.send_batch(&mut b))`).
         lanes.reshape(params.tx_queue.shape(
             params.is_qos,
             usize::from(params.batch_size),
             usize::from(params.batch_size),
+            params.join_interval_ms.saturating_mul(1_000),
         ));
         let sender = match driver.datagram_sender() {
             Ok(sender) => Some(sender),
@@ -1200,6 +1212,7 @@ impl MulticastTxTap {
             params.is_qos,
             usize::from(params.batch_size),
             usize::from(params.batch_size),
+            params.join_interval_ms.saturating_mul(1_000),
         ));
         let link = Arc::new(Link::over(
             lanes,
@@ -1822,6 +1835,7 @@ mod tests {
             group.is_qos,
             usize::from(group.batch_size),
             usize::from(group.batch_size),
+            group.join_interval_ms.saturating_mul(1_000),
         ));
         producer.attach(Arc::new(Link::over(
             lanes,

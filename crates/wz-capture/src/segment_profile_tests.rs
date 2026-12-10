@@ -180,6 +180,12 @@ fn every_inconsistency_is_refused_at_its_place() {
             r#""cover":["check"]"#,
             "/segments/crc/cover/0",
         ),
+        // A segment's header starts it: the word for bytes before a header names no field here.
+        (
+            r#""cover":["mark","origin","number","size","at","@chunk"]"#,
+            r#""cover":["mark","@lead"]"#,
+            "/segments/crc/cover/1",
+        ),
         (
             r#""field":"check""#,
             r#""field":"mark""#,

@@ -11,12 +11,12 @@
 //! it makes is the chosen stack's, carried in an enum of the same two sides, and a call on it is
 //! one match, resolved when the build is made.
 //!
-//! With `link-settings` the value may be both at once ([`EitherLinks::Both`]): a session whose
+//! With `link-settings` the value may be both at once (`EitherLinks::Both`): a session whose
 //! endpoints state the system's sockets for some links and the program's transport for others
 //! holds the two stacks side by side, as zenoh's transport manager holds a manager of each kind of
 //! link, and opens each link over the one its endpoint states. Each link is still one stack's,
 //! carried in the same enum, placed in the session's cells and given the session's buffers as a
-//! link of either stack alone is, and one wait parks for the links of both ([`BothWaits`]).
+//! link of either stack alone is, and one wait parks for the links of both (`BothWaits`).
 
 #[cfg(feature = "link-settings")]
 use core::task::Waker;
@@ -31,11 +31,11 @@ use crate::link_cells::{CellRef, CountKind};
 #[cfg(feature = "link-settings")]
 use crate::session_drive::StackWake;
 use crate::session_drive::{
-    Dialled, DynLink, DynSink, LinkListener, LinkOpenError, LinkWait, LinkWaits, Locator,
-    OpenedLink, PendingDial, PortOpen, SessionDatagramLink, SessionLinks, SessionWake, SharedPump,
-    WaitOn,
+    CloseTurn, Dialled, DynLink, DynSink, LinkListener, LinkWait, LinkWaits, Locator, OpenedLink,
+    PendingDial, PortOpen, SessionDatagramLink, SessionLinks, SessionWake, SharedPump, WaitOn,
 };
 use crate::stream_link::DialPeer;
+use wz_session_core::transport_refusal::LinkOpenError;
 
 /// One of two network stacks, the one a session opens over: every link it opens is that stack's;
 /// or, with `link-settings`, both, each link opened over the one its endpoint states.
@@ -113,7 +113,7 @@ pub enum EitherDial<D, E, M> {
 }
 
 /// The waits of [`EitherLinks`]: the chosen stack's, which every handle its links name is one of,
-/// or both stacks' ([`BothWaits`]).
+/// or both stacks' (`BothWaits`).
 #[derive(Clone)]
 pub enum EitherWaits<V, W> {
     /// The first stack's waits.
@@ -318,6 +318,12 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for BothWaits<V, W> {
         }
     }
 
+    // Either stack may hold any of the session's handles, so each keeps for all of them.
+    fn hold_links(&self, links: usize) -> Result<(), crate::session_drive::LinksRefused> {
+        self.system.hold_links(links)?;
+        self.program.hold_links(links)
+    }
+
     fn wait_room(&self, on: WaitOn, timeout_us: u64) -> bool {
         if matches!(on, WaitOn::AppLink(_)) {
             self.program.wait_room(on, timeout_us)
@@ -434,12 +440,21 @@ impl<P: SessionDatagramLink, Q: SessionDatagramLink> SessionDatagramLink for Eit
         on_side!(EitherPump, self, link => link.write_owed_now())
     }
 
+    fn close_turn(&self, now_us: u64) -> CloseTurn {
+        on_side!(EitherPump, self, link => link.close_turn(now_us))
+    }
+
     fn keeps_input(&self) -> bool {
         on_side!(EitherPump, self, link => link.keeps_input())
     }
 
     fn keep(&self) {
         on_side!(EitherPump, self, link => link.keep())
+    }
+
+    #[cfg(feature = "transport-lowlatency")]
+    fn lean_framing(&self) {
+        on_side!(EitherPump, self, link => link.lean_framing())
     }
 
     fn lends_until_next_receive(&self) -> bool {
@@ -452,6 +467,16 @@ impl<P: SessionDatagramLink, Q: SessionDatagramLink> SessionDatagramLink for Eit
 
     fn room_wait(&self) -> Option<WaitOn> {
         on_side!(EitherPump, self, link => link.room_wait())
+    }
+
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn step_due_ms(&self) -> Option<u64> {
+        on_side!(EitherPump, self, link => link.step_due_ms())
+    }
+
+    #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+    fn expiry_left_ms(&self) -> Option<u64> {
+        on_side!(EitherPump, self, link => link.expiry_left_ms())
     }
 }
 
@@ -483,6 +508,14 @@ where
             Self::Left(dial) => dial.poll().map(|made| made.map(left_link)),
             Self::Right(dial) => dial.poll().map(|made| made.map(right_link)),
             Self::Made(dial) => dial.poll(),
+        }
+    }
+
+    fn answered_between_steps(&self) -> bool {
+        match self {
+            Self::Left(dial) => dial.answered_between_steps(),
+            Self::Right(dial) => dial.answered_between_steps(),
+            Self::Made(dial) => dial.answered_between_steps(),
         }
     }
 }
@@ -523,6 +556,10 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for EitherWaits<V, W> {
         on_waits!(self, waits => waits.attach(on))
     }
 
+    fn hold_links(&self, links: usize) -> Result<(), crate::session_drive::LinksRefused> {
+        on_waits!(self, waits => waits.hold_links(links))
+    }
+
     fn wait_room(&self, on: WaitOn, timeout_us: u64) -> bool {
         on_waits!(self, waits => waits.wait_room(on, timeout_us))
     }
@@ -533,6 +570,26 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for EitherWaits<V, W> {
 
     fn any_ready(&self, on: &[LinkWait]) -> bool {
         on_waits!(self, waits => waits.any_ready(on))
+    }
+
+    // The chosen stack's set; where both stacks' links lie side by side no set holds both, and
+    // the session's reader waits on them as it gathers its waits.
+    fn ready_set(&self) -> Option<alloc::boxed::Box<dyn crate::session_drive::ReadySet>> {
+        match self {
+            EitherWaits::Left(waits) => waits.ready_set(),
+            EitherWaits::Right(waits) => waits.ready_set(),
+            #[cfg(feature = "link-settings")]
+            EitherWaits::Both(_) => None,
+        }
+    }
+
+    fn makes_ready_sets(&self) -> bool {
+        match self {
+            EitherWaits::Left(waits) => waits.makes_ready_sets(),
+            EitherWaits::Right(waits) => waits.makes_ready_sets(),
+            #[cfg(feature = "link-settings")]
+            EitherWaits::Both(_) => false,
+        }
     }
 
     type Wake = EitherWake<V::Wake, W::Wake>;
@@ -610,6 +667,24 @@ where
 
     fn asked_when_ready(&self) -> bool {
         on_side!(EitherListener, self, listener => listener.asked_when_ready())
+    }
+
+    fn accept_may_start_work(&self) -> bool {
+        on_side!(EitherListener, self, listener => listener.accept_may_start_work())
+    }
+
+    #[cfg(feature = "secure-stream")]
+    fn waits_for_room(&self) -> bool {
+        on_side!(EitherListener, self, listener => listener.waits_for_room())
+    }
+
+    fn wake_on_progress(&self, waker: &core::task::Waker) {
+        on_side!(EitherListener, self, listener => listener.wake_on_progress(waker));
+    }
+
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn step_due_ms(&self) -> Option<u64> {
+        on_side!(EitherListener, self, listener => listener.step_due_ms())
     }
 
     fn opening(&self) -> PortOpen {
@@ -767,6 +842,19 @@ where
         }
     }
 
+    #[cfg(feature = "link-interfaces")]
+    fn hold_interfaces_to(&mut self, bounds: wz_session_core::link::InterfaceBounds) {
+        match self {
+            Self::Left(links) => links.hold_interfaces_to(bounds),
+            Self::Right(links) => links.hold_interfaces_to(bounds),
+            #[cfg(feature = "link-settings")]
+            Self::Both(both) => {
+                both.system.hold_interfaces_to(bounds);
+                both.program.hold_interfaces_to(bounds);
+            }
+        }
+    }
+
     #[cfg(feature = "dial-address-reader")]
     fn read_dial_addresses(&mut self, reads: bool) {
         match self {
@@ -810,6 +898,19 @@ where
             Self::Both(both) => {
                 both.system.lend_groups(groups);
                 both.program.lend_groups(groups);
+            }
+        }
+    }
+
+    #[cfg(feature = "quic")]
+    fn wake_on_progress(&mut self, waker: &core::task::Waker) {
+        match self {
+            Self::Left(links) => links.wake_on_progress(waker),
+            Self::Right(links) => links.wake_on_progress(waker),
+            #[cfg(feature = "link-settings")]
+            Self::Both(both) => {
+                both.system.wake_on_progress(waker);
+                both.program.wake_on_progress(waker);
             }
         }
     }
@@ -872,18 +973,43 @@ where
         }
     }
 
+    fn open_listener_for(
+        &self,
+        at: Locator,
+        endpoint: &str,
+    ) -> Result<Self::Listener, LinkOpenError> {
+        match self {
+            Self::Left(links) => links
+                .open_listener_for(at, endpoint)
+                .map(EitherListener::Left),
+            Self::Right(links) => links
+                .open_listener_for(at, endpoint)
+                .map(EitherListener::Right),
+            #[cfg(feature = "link-settings")]
+            Self::Both(both) => both
+                .program
+                .open_listener_for(at, endpoint)
+                .map(EitherListener::Right),
+        }
+    }
+
     fn open_group(
         &self,
         endpoint: &str,
         group: &GroupLocator,
+        options: crate::group_transport::GroupOptions,
     ) -> Result<Self::Group, LinkOpenError> {
         match self {
-            Self::Left(links) => links.open_group(endpoint, group).map(EitherGroup::Left),
-            Self::Right(links) => links.open_group(endpoint, group).map(EitherGroup::Right),
+            Self::Left(links) => links
+                .open_group(endpoint, group, options)
+                .map(EitherGroup::Left),
+            Self::Right(links) => links
+                .open_group(endpoint, group, options)
+                .map(EitherGroup::Right),
             #[cfg(feature = "link-settings")]
             Self::Both(both) => both
                 .program
-                .open_group(endpoint, group)
+                .open_group(endpoint, group, options)
                 .map(EitherGroup::Right),
         }
     }
@@ -893,7 +1019,7 @@ where
         &self,
         peer: DialPeer<'_>,
         carrier: LinkCarrier,
-    ) -> Result<crate::dial::Begun<Self::Dial>, crate::transport::Refusal>
+    ) -> Result<crate::dial::Begun<Self::Dial>, wz_session_core::transport_refusal::Refusal>
     where
         Self: Sized,
     {
@@ -912,14 +1038,19 @@ where
     fn open_listener_on(
         &self,
         at: Locator,
+        endpoint: &str,
         carrier: LinkCarrier,
     ) -> Result<Self::Listener, LinkOpenError> {
         match self {
-            Self::Both(both) if BothStacks::<A, B>::rides_program(carrier) => {
-                both.program.open_listener(at).map(EitherListener::Right)
-            }
-            Self::Both(both) => both.system.open_listener(at).map(EitherListener::Left),
-            _ => self.open_listener(at),
+            Self::Both(both) if BothStacks::<A, B>::rides_program(carrier) => both
+                .program
+                .open_listener_for(at, endpoint)
+                .map(EitherListener::Right),
+            Self::Both(both) => both
+                .system
+                .open_listener_for(at, endpoint)
+                .map(EitherListener::Left),
+            _ => self.open_listener_for(at, endpoint),
         }
     }
 
@@ -928,18 +1059,31 @@ where
         &self,
         endpoint: &str,
         group: &GroupLocator,
+        options: crate::group_transport::GroupOptions,
         carrier: LinkCarrier,
     ) -> Result<Self::Group, LinkOpenError> {
         match self {
             Self::Both(both) if BothStacks::<A, B>::rides_program(carrier) => both
                 .program
-                .open_group(endpoint, group)
+                .open_group(endpoint, group, options)
                 .map(EitherGroup::Right),
             Self::Both(both) => both
                 .system
-                .open_group(endpoint, group)
+                .open_group(endpoint, group, options)
                 .map(EitherGroup::Left),
-            _ => self.open_group(endpoint, group),
+            _ => self.open_group(endpoint, group, options),
+        }
+    }
+
+    fn tells_groups_apart(&self) -> bool {
+        match self {
+            Self::Left(links) => links.tells_groups_apart(),
+            Self::Right(links) => links.tells_groups_apart(),
+            // Either stack may carry a group, so both must tell groups apart.
+            #[cfg(feature = "link-settings")]
+            Self::Both(both) => {
+                both.system.tells_groups_apart() && both.program.tells_groups_apart()
+            }
         }
     }
 }
@@ -1034,6 +1178,79 @@ mod tests {
         assert_eq!(side.0.load(Ordering::Relaxed), 5, "the right side's");
     }
 
+    /// Waits that count the handles kept for them, refusing past `most`.
+    struct Keeps {
+        kept: core::sync::atomic::AtomicUsize,
+        most: usize,
+    }
+    impl Keeps {
+        fn up_to(most: usize) -> Self {
+            Self {
+                kept: core::sync::atomic::AtomicUsize::new(0),
+                most,
+            }
+        }
+    }
+    impl LinkWaits for Keeps {
+        type Wake = crate::session_drive::StackWake;
+
+        fn wait(&self, _on: &[LinkWait], _timeout_ms: u32) {}
+        fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
+            true
+        }
+        fn hold_links(&self, links: usize) -> Result<(), crate::session_drive::LinksRefused> {
+            if links > self.most {
+                return Err(crate::session_drive::LinksRefused::NoMemory { bytes: links });
+            }
+            self.kept
+                .fetch_add(links, core::sync::atomic::Ordering::Relaxed);
+            Ok(())
+        }
+    }
+
+    /// Either stack's waits keep the session's handles on the chosen side, and both stacks' on
+    /// each side, a refusal of either side the answer. Turned red by an either that leaves
+    /// `hold_links` to the provided form, which keeps nothing, or a `BothWaits` that asks one side.
+    #[test]
+    fn either_stacks_waits_keep_the_sessions_handles_on_the_chosen_side() {
+        use crate::session_drive::LinksRefused;
+        use core::sync::atomic::Ordering;
+
+        let left: EitherWaits<Keeps, Room<true>> = EitherWaits::Left(Keeps::up_to(8));
+        assert_eq!(left.hold_links(4), Ok(()));
+        let EitherWaits::Left(side) = &left else {
+            panic!("made on the left");
+        };
+        assert_eq!(side.kept.load(Ordering::Relaxed), 4, "the left side's");
+        let right: EitherWaits<Room<true>, Keeps> = EitherWaits::Right(Keeps::up_to(2));
+        assert_eq!(
+            right.hold_links(3),
+            Err(LinksRefused::NoMemory { bytes: 3 }),
+            "the right side's refusal"
+        );
+        #[cfg(feature = "link-settings")]
+        {
+            let both: EitherWaits<Keeps, Keeps> =
+                EitherWaits::Both(BothWaits::new(Keeps::up_to(8), Keeps::up_to(8)));
+            assert_eq!(both.hold_links(5), Ok(()));
+            let EitherWaits::Both(waits) = &both else {
+                panic!("made of both");
+            };
+            assert_eq!(waits.system.kept.load(Ordering::Relaxed), 5, "the system's");
+            assert_eq!(
+                waits.program.kept.load(Ordering::Relaxed),
+                5,
+                "the program's"
+            );
+            let refused: EitherWaits<Keeps, Keeps> =
+                EitherWaits::Both(BothWaits::new(Keeps::up_to(8), Keeps::up_to(1)));
+            assert!(
+                refused.hold_links(5).is_err(),
+                "either side's refusal is the answer"
+            );
+        }
+    }
+
     /// Both stacks' waits register each link's wait with the waits of the stack it is a link of:
     /// a program link's with the program's, a socket with the system's. Turned red by a
     /// `BothWaits::attach` that registers with one stack alone, or by an either that leaves
@@ -1060,6 +1277,42 @@ mod tests {
             5,
             "the program's link the program's"
         );
+    }
+
+    /// Waits that tell they make ready sets without making one, as a host's that registers a
+    /// socket once tells it.
+    #[derive(Clone, Copy, Default)]
+    struct MakesSets;
+    impl LinkWaits for MakesSets {
+        type Wake = crate::session_drive::StackWake;
+
+        fn wait(&self, _on: &[LinkWait], _timeout_ms: u32) {}
+        fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
+            true
+        }
+        fn makes_ready_sets(&self) -> bool {
+            true
+        }
+    }
+
+    /// Either stack tells whether it makes ready sets as its chosen side tells it, and both stacks
+    /// side by side make none, since a set waits on the links of one stack. CONTROL: a stack that
+    /// makes no set tells none. Turned red by an either that leaves the question to the provided
+    /// form, which asks `ready_set` and finds none here, or by both stacks telling a set.
+    #[test]
+    fn either_stack_makes_ready_sets_as_its_side_and_both_make_none() {
+        let none: EitherWaits<Room<true>, Room<true>> = EitherWaits::Left(Room);
+        assert!(!none.makes_ready_sets(), "CONTROL: a stack of no set");
+        let left: EitherWaits<MakesSets, Room<true>> = EitherWaits::Left(MakesSets);
+        assert!(left.makes_ready_sets(), "the left side's");
+        let right: EitherWaits<Room<true>, MakesSets> = EitherWaits::Right(MakesSets);
+        assert!(right.makes_ready_sets(), "the right side's");
+        #[cfg(feature = "link-settings")]
+        {
+            let both: EitherWaits<MakesSets, MakesSets> =
+                EitherWaits::Both(BothWaits::new(MakesSets, MakesSets));
+            assert!(!both.makes_ready_sets(), "both stacks make none");
+        }
     }
 
     /// Waits that find room exactly when `ROOM`.
@@ -1390,7 +1643,11 @@ mod tests {
         let group = "udp/239.1.2.3:7447#iface=lo";
         let read = wz_session_core::group_locator::parse_group_locator(group).expect("a group");
         assert!(matches!(
-            left().open_group(group, &read),
+            left().open_group(
+                group,
+                &read,
+                crate::group_transport::GroupOptions::default()
+            ),
             Err(LinkOpenError::Unsupported)
         ));
     }
@@ -1683,15 +1940,15 @@ mod tests {
             let links = both();
             let at = Locator::tcp(AT);
             assert!(matches!(
-                links.open_listener_on(at, LinkCarrier::Program),
+                links.open_listener_on(at, "", LinkCarrier::Program),
                 Ok(EitherListener::Right(_))
             ));
             assert!(matches!(
-                links.open_listener_on(at, LinkCarrier::Config),
+                links.open_listener_on(at, "", LinkCarrier::Config),
                 Ok(EitherListener::Right(_))
             ));
             assert!(matches!(
-                links.open_listener_on(at, LinkCarrier::System),
+                links.open_listener_on(at, "", LinkCarrier::System),
                 Err(LinkOpenError::Unsupported)
             ));
             assert!(matches!(

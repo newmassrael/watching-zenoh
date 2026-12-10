@@ -22,7 +22,10 @@
 //! its INIT again after the peer's RESET, and releases or keeps the port when the link closes.
 //! Nothing here allocates: the line is a file descriptor.
 
-#![cfg(any(target_os = "linux", target_os = "android"))]
+// The termios calls, `TIOCEXCL` and `flock` a line is set and held with are every host's of this
+// crate but Neutrino's, whose terminal driver is not measured for them; Windows has its own
+// (`crate::windows::serial`).
+#![cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 
 use core::ffi::c_int;
 
@@ -30,8 +33,10 @@ wz_runtime_coop::with_heap_link_seams! {
     use wz_runtime_coop::session_drive::WaitOn;
 }
 use wz_runtime_coop::serial_link::{SerialDevice, SerialOpen};
-use wz_runtime_coop::session_drive::{LinkOpenError, SerialLine, SerialLocator, SERIAL_PATH_LEN};
+use wz_runtime_coop::session_drive::{SerialLocator, SERIAL_PATH_LEN};
 use wz_runtime_coop::ClockSource;
+use wz_session_core::locator_grammar::SerialAddress;
+use wz_session_core::transport_refusal::LinkOpenError;
 
 use crate::net::{errno, poll_writable};
 
@@ -280,9 +285,9 @@ impl SerialOpen for PosixSerialOpen {
     type Device = PosixSerialLine;
 
     fn open(&self, at: &SerialLocator) -> Result<PosixSerialLine, LinkOpenError> {
-        let path = match &at.line {
-            SerialLine::Device(path) => path.as_str(),
-            SerialLine::Pins { .. } => return Err(open_refused(PosixSerialError::Pins)),
+        let path = match at.address() {
+            SerialAddress::Device(path) => path,
+            SerialAddress::Pins { .. } => return Err(open_refused(PosixSerialError::Pins)),
         };
         PosixSerialLine::open(path, at.baudrate, at.options.exclusive).map_err(open_refused)
     }
@@ -309,7 +314,8 @@ wz_runtime_coop::with_heap_link_seams! {
         >;
 }
 
-#[cfg(test)]
+// The pseudo-terminals the tests open are Linux's (`ptsname_r`).
+#[cfg(all(test, any(target_os = "linux", target_os = "android")))]
 mod tests {
     use super::*;
     use wz_runtime_coop::locator_text::parse_locator;

@@ -3,6 +3,10 @@
 
 //! `crossimpl_corpus`: the cross-implementation proof corpus, one predicate for two consumers.
 //!
+//! `scripts/run-ci.sh` runs this gate as `scripts/wz-verify.sh crossimpl_corpus`, in place of its
+//! script. The script stays for the modules that import it (`binary_freshness_lint`,
+//! `crossimpl_audit`, `test_discipline_gate`), until they are ported.
+//!
 //! The port of `scripts/lib/crossimpl_corpus.py`, whose docstring states the two questions
 //! (does a test spawn an external binary; does it witness a foreign implementation), why they
 //! are answered through the call graph and not a grep, and the proof classes. The script is a
@@ -34,9 +38,26 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::pylib::test_sources;
 use crate::text::py_str_list;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
+
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &["crates/wz-integration-tests/src/lib.rs"],
+    env: &[],
+    outside: &[],
+};
 
 const TESTS_DIR: &str = "crates/wz-integration-tests/tests";
 const LIB_RS: &str = "crates/wz-integration-tests/src/lib.rs";
@@ -1528,8 +1549,20 @@ pub struct CrossimplCorpus;
 pub const GATE: &dyn Gate = &CrossimplCorpus;
 
 impl Gate for CrossimplCorpus {
-    fn python(&self) -> &'static str {
-        "scripts/lib/crossimpl_corpus.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/crossimpl_corpus.py")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     /// The script has no `--check`: with no argument it scans the corpus and prints nothing.
@@ -1583,6 +1616,12 @@ mod tests {
         attribute_spans, listings, scan_all, selftest, strip_code, unescape_rust_string, LIB_RS,
     };
     use wz_corpus::Corpus;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "crossimpl_corpus");
+    }
 
     /// A harness library whose one helper reaches zenohd through a wrapper.
     const LIB: &str = "pub mod common {\n    pub fn spawn_zenohd() -> Child {\n        let bin = zenohd_binary();\n        start(bin)\n    }\n    pub fn start(bin: PathBuf) -> Child {\n        todo()\n    }\n}\n";

@@ -3,14 +3,15 @@
 
 //! What a plain put through a publisher's write filter costs the session: the takes of its lock and
 //! the searches of what its peers declared, counted through the engine's test seams
-//! (`CoopEngine::takes`, `CoopEngine::peer_looks`).
+//! (`Session::takes`, `Session::peer_looks`).
 
 use std::sync::atomic::Ordering;
 
 use wz_capi_port::{
-    FilterId, FilterPlane, FilteredPut, KeyHold, PeerLists, SessionDrive, SessionEngine, WireKey,
+    FilterId, FilterPlane, FilteredPut, KeyHold, PeerLists, SessionApi, SessionDrive, WireKey,
 };
 use wz_session_core::declare_form::InterestAsk;
+use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::{PlainPutParams, PublishOptions};
 use wz_session_core::reliability::Reliability;
 
@@ -29,7 +30,7 @@ fn filter_on(engine: &Engine, key: &str) -> FilterId {
                 suffix: Some(key),
                 aggregate: false,
             }),
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares")
@@ -50,7 +51,7 @@ fn filter_named(engine: &Engine, key: &str, wire: &WireKey) -> FilterId {
                 suffix: Some(key),
                 aggregate: false,
             }),
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares")
@@ -62,10 +63,11 @@ fn takes(engine: &Engine) -> usize {
     engine.takes.core.load(Ordering::SeqCst)
 }
 
-/// A plain put through a write filter takes the session's lock once, for the filter's answer and
-/// its send together, whether the filter holds it back or lets it through, as zenoh-pico's put
-/// reads its filter's state and takes its transmit lock alone. The filter's own question takes it
-/// once too, on a build with groups as on one without.
+/// A plain put through a write filter takes the session's lock once to send, and not at all when
+/// the filter holds it back: its filter's word answers it with nothing taken
+/// (`Session::way_of`), as zenoh-pico's put reads its filter's state before it takes its
+/// transmit lock. The filter's own question takes it once, on a build with groups as on one
+/// without. Turned red by a held-back put asked again under a take.
 #[test]
 fn a_plain_put_through_a_write_filter_takes_the_session_once() {
     let router = Router::start(CatchAll::None);
@@ -84,7 +86,11 @@ fn a_plain_put_through_a_write_filter_takes_the_session_once() {
         FilteredPut::Suppressed,
         "no subscriber yet: the put is held back"
     );
-    assert_eq!(takes(&engine) - before, 1, "a held-back put takes it once");
+    assert_eq!(
+        takes(&engine) - before,
+        0,
+        "a held-back put takes it not at all"
+    );
 
     router.send(Command::DeclareSubscriber(1, "demo/**"));
     until(&engine, "the filter to open", || {
@@ -111,13 +117,13 @@ fn a_plain_put_through_a_write_filter_takes_the_session_once() {
     );
 }
 
-/// A put with options of a publisher asks its write filter under the take its own leg makes: held
-/// back, it takes the session once and sends nothing; let through, each takes it once and is sent.
+/// A put with options of a publisher reads its write filter's word before any take: held back, it
+/// takes the session not at all and sends nothing; let through, each takes it once and is sent.
 /// A session whose `local-subscriber` policy is off, as upstream's, takes it no more to find its
 /// own subscribers, in a build that carries them as in one without
-/// (`CoopEngine::publish_to_subscribers`). Turned red by a put with options that asks its filter
-/// by a take of its own before it publishes, by one held back whose leg still sends, or by a take
-/// for the session's own subscribers its policy does not deliver to.
+/// (`Session::publish_to_subscribers`). Turned red by a put with options that asks its filter
+/// under a take, by one held back whose leg still sends, or by a take for the session's own
+/// subscribers its policy does not deliver to.
 #[test]
 fn a_put_with_options_asks_its_filter_under_its_own_take() {
     let router = Router::start(CatchAll::None);
@@ -136,8 +142,8 @@ fn a_put_with_options_asks_its_filter_under_its_own_take() {
     );
     assert_eq!(
         takes(&engine) - before,
-        1,
-        "a held-back put with options takes it once"
+        0,
+        "a held-back put with options takes it not at all"
     );
 
     router.send(Command::DeclareSubscriber(1, "demo/**"));
@@ -166,14 +172,14 @@ fn a_put_with_options_asks_its_filter_under_its_own_take() {
     );
 }
 
-/// A put none of whose legs reaches the session, its one link lost, is answered under one take of
-/// its own and sends nothing: a bare put of its publisher's way and one with options alike are
-/// held back by a filter nothing opened. The session dials its router again, so it outlives the
-/// link: one that dials none ends with its one link, and a closed session holds nothing back.
-/// Turned red by a put that asks its filter by two takes once no leg holds the session, or by one
-/// answered as sent by a filter that holds it back.
+/// A put none of whose legs reaches the session, its one link lost, is answered by its filter's
+/// word with nothing taken and sends nothing: a bare put of its publisher's way and one with
+/// options alike are held back by a filter nothing opened. The session dials its router again, so
+/// it outlives the link: one that dials none ends with its one link, and a closed session holds
+/// nothing back. Turned red by a put that asks its filter under a take once no leg holds the
+/// session, or by one answered as sent by a filter that holds it back.
 #[test]
-fn a_put_with_no_link_up_is_answered_under_one_take() {
+fn a_put_with_no_link_up_is_answered_with_nothing_taken() {
     let router = Router::start(CatchAll::None);
     let engine = open_with(CoopConfig {
         redial_ms: Some(50),
@@ -217,7 +223,7 @@ fn a_put_with_no_link_up_is_answered_under_one_take() {
             FilteredPut::Suppressed,
             "a filter nothing opened holds the put back"
         );
-        assert_eq!(takes(&engine) - before, 1, "one take for its answer");
+        assert_eq!(takes(&engine) - before, 0, "its filter's word answers it");
     }
 }
 
@@ -540,9 +546,9 @@ fn way_on(engine: &Engine, router: &Router, key: &str) -> (KeyHold, FilterId) {
 /// `way_on` whose bare put is sent from `params`. The router declares the subscriber that opens
 /// the filter whether or not it holds a catch-all, which it tells a session only in answer to an
 /// Interest, and its session answers one only with `interest-answer` (`CatchAll`). Where it does,
-/// the filter opens at the first of the two declarations; the other moves the send epoch only at
-/// the step that reads it, so the puts made between two steps share one epoch.
-fn way_with(
+/// the filter opens at the first of the two declarations; the other moves what a plan stands on
+/// only at the step that reads it, so the puts made between two steps share one plan.
+pub(super) fn way_with(
     engine: &Engine,
     router: &Router,
     key: &str,
@@ -564,11 +570,32 @@ fn way_with(
     (hold, filter)
 }
 
-/// A publisher's bare put moves no count the session's send epoch adds up: the links, what the
+/// A second publisher's way, on the declared key `key` under `demo/`, beside one `way_with` made
+/// first: the router's subscriber that opened the first opens this one's filter too.
+#[cfg(all(wz_send_lock, feature = "listen"))]
+pub(super) fn another_way(
+    engine: &Engine,
+    key: &str,
+    params: PlainPutParams,
+) -> (KeyHold, FilterId) {
+    let hold = engine
+        .acquire_keyexpr(key)
+        .expect("a session with ids left declares");
+    let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
+    let filter = filter_named(engine, key, &wire);
+    until(engine, "the second filter to open", || {
+        !engine.write_filter_active(filter)
+    });
+    engine.keep_write_filter_plain(filter, Some((params, wire.declared())));
+    (hold, filter)
+}
+
+/// A publisher's bare put moves no count its plan stands on (`PlanInputs`): the links, what the
 /// peers declared and the session's subscribers are as they were, so the plan its first put made
-/// stands for the next. Turned red by a put that counts a change of any of the three.
+/// stands for the next. Turned red by a put that counts a change of any of the three, or a hold
+/// that forgets a plan when none moved (`Declarations::publish_verdicts`).
 #[test]
-fn a_bare_put_moves_no_part_of_the_send_epoch() {
+fn a_bare_put_moves_nothing_its_plan_stands_on() {
     let router = Router::start(CatchAll::None);
     let engine = open(&router);
     let (_hold, filter) = way_on(&engine, &router, "demo/x");
@@ -593,15 +620,20 @@ fn a_bare_put_moves_no_part_of_the_send_epoch() {
         before,
         "(links' changes, peers' declarations written, subscribers' epoch)"
     );
+    assert_eq!(
+        engine.plan_state(filter),
+        (true, true, Some(true)),
+        "the plan stands after the puts"
+    );
 }
 
-/// The bare puts of a publisher at one send epoch: the first is sent by its filter's answer and
-/// its key's naming, and plans its way; each after it is written from the plan, its key named no
-/// more, and every one from the head. CONTROL: a way the caller gives (`put_plain_filtered`) names
+/// The bare puts of a publisher while nothing its plan stands on moves: the first is sent by its
+/// filter's answer and its key's naming, and plans its way; each after it is written from the
+/// plan, its key named no more, and every one from the head. CONTROL: a way the caller gives (`put_plain_filtered`) names
 /// its key at each put. Turned red by a way never planned, by a planned put that names its key or
 /// reads its filter again, or by a planned put not written from the head.
 #[test]
-fn the_puts_of_a_publisher_at_one_send_epoch_are_written_from_its_plan() {
+fn the_puts_of_a_publisher_are_written_from_its_plan_while_it_stands() {
     let router = Router::start(CatchAll::None);
     let engine = open(&router);
     let (_hold, filter) = way_on(&engine, &router, "demo/x");
@@ -651,6 +683,89 @@ fn the_puts_of_a_publisher_at_one_send_epoch_are_written_from_its_plan() {
     });
 }
 
+/// How many puts were sent as their plan prepared them, with nothing of the session taken.
+#[cfg(wz_prepared_puts)]
+pub(super) fn prepared(engine: &Engine) -> usize {
+    engine.takes.prepared.load(Ordering::SeqCst)
+}
+
+/// Where each face's leg is sent apart, and where every face is sent under the session's send lock,
+/// the bare puts of a publisher after the first two are sent as the take of the second prepared
+/// them, with nothing of the session taken but the place they are sent under: the first plans
+/// its way under a take, the second is written from the plan under a take and prepares it, and
+/// each after it takes nothing and still reaches the router. A way stated again forgets what was
+/// prepared as its hold lets go, so the next two bare puts take the session again. CONTROL: a put
+/// that brings its own facts takes the session at each put and is never sent as prepared. Turned
+/// red by a prepared put sent under a take (`Session::put_prepared`), by one kept past a hold that
+/// moved its way (`PreparedPuts::forget_all`), or by one never kept (`Session::put_on_faces`,
+/// `Session::put_leg`).
+#[cfg(wz_prepared_puts)]
+#[test]
+fn a_bare_put_its_plan_prepared_is_sent_with_nothing_of_the_session_taken() {
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let (hold, filter) = way_on(&engine, &router, "demo/x");
+    let bare_puts = |count: usize| {
+        for _ in 0..count {
+            assert_eq!(
+                engine.publish_filtered(filter, b"v", super::bare()),
+                FilteredPut::Sent(Ok(0))
+            );
+        }
+    };
+
+    let (taken, ready) = (takes(&engine), prepared(&engine));
+    bare_puts(5);
+    assert_eq!(
+        takes(&engine) - taken,
+        2,
+        "the put that plans and the one that prepares take the session"
+    );
+    assert_eq!(
+        prepared(&engine) - ready,
+        3,
+        "each put after them is sent as prepared"
+    );
+    until(&engine, "the router to receive the puts", || {
+        router.seen(|s| s.pushes) == 5
+    });
+
+    let params = PublishOptions::put()
+        .plain_put_params()
+        .expect("a plain put");
+    let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
+    engine.keep_write_filter_plain(filter, Some((params, wire.declared())));
+    let (taken, ready) = (takes(&engine), prepared(&engine));
+    bare_puts(3);
+    assert_eq!(
+        takes(&engine) - taken,
+        2,
+        "a way stated again is planned and prepared again under takes"
+    );
+    assert_eq!(
+        prepared(&engine) - ready,
+        1,
+        "and the put after them is sent as prepared"
+    );
+
+    let (taken, ready) = (takes(&engine), prepared(&engine));
+    for _ in 0..2 {
+        assert_eq!(
+            engine.put_plain_filtered(filter, b"v", &params),
+            FilteredPut::Sent(Ok(0))
+        );
+    }
+    assert_eq!(
+        takes(&engine) - taken,
+        2,
+        "CONTROL: a put that brings its facts takes the session at each put"
+    );
+    assert_eq!(prepared(&engine), ready, "and is never sent as prepared");
+    until(&engine, "the router to receive every put", || {
+        router.seen(|s| s.pushes) == 10
+    });
+}
+
 /// How often a put looked its write filter's row up since the open.
 fn filter_rows(engine: &Engine) -> usize {
     engine.filter_rows()
@@ -658,8 +773,8 @@ fn filter_rows(engine: &Engine) -> usize {
 
 /// A put through a publisher's write filter looks the filter's row up once, for its plan, its
 /// filter's answer and the head its plain way wrote, which the leg's send writes it from: a planned
-/// bare put and a put with options once each, and the first bare put at a send epoch once more,
-/// to plan its way. The put with options is still written from that head where its build names
+/// bare put and a put with options once each, and the first bare put with no plan once more, to
+/// plan its way. The put with options is still written from that head where its build names
 /// the key by the head's declaration. CONTROL: a publish no publisher made has no row to look up.
 /// Turned red by a leg that looks the row up again to find the head, or by a put with options
 /// handed no head by its decision.
@@ -757,68 +872,51 @@ fn a_filtered_put_goes_on_the_key_its_filters_row_keeps() {
     );
 }
 
-/// How often the session's send epoch was read since the open.
-fn epoch_reads(engine: &Engine) -> usize {
-    engine.epoch_reads()
-}
-
-/// A bare put of a publisher's way reads the session's send epoch once: the first at an epoch to
-/// look for its plan, which it then plans the way at once it is sent, and each after it to find
-/// the plan standing there. CONTROL: a put with options and a put of a way its caller gives look
-/// for no plan and read none. Turned red by a leg that reads the epoch a second time to plan the
-/// way.
+/// A bare put of a publisher whose filter's row keeps no plain way is not plain on this session,
+/// and its filter's word says so with nothing taken; a plain put that brings its own facts on the
+/// same row is sent under one take. CONTROL: held back first, by a filter nothing opened, it is
+/// answered so before its way is read. Turned red by a bare put that takes the session to learn
+/// its row keeps no way (`Session::decide_put`), or a word that answers a put that brings its
+/// facts by the row's way (`FilterVerdicts::way`).
 #[test]
-fn a_bare_put_reads_the_send_epoch_once() {
+fn a_bare_put_of_a_row_with_no_way_is_answered_with_nothing_taken() {
     let router = Router::start(CatchAll::None);
     let engine = open(&router);
-    let (_hold, filter) = way_on(&engine, &router, "demo/x");
-
-    let (before, plans_before) = (epoch_reads(&engine), plans(&engine));
+    let filter = filter_on(&engine, "demo/x");
+    until(&engine, "the router to see the Interest", || {
+        router.seen(|s| s.interests) > 0
+    });
     assert_eq!(
         engine.publish_filtered(filter, b"v", super::bare()),
-        FilteredPut::Sent(Ok(0))
+        FilteredPut::Suppressed,
+        "CONTROL: held back before its way is read"
     );
-    assert_eq!(
-        epoch_reads(&engine) - before,
-        1,
-        "the first put reads it to look for its plan, and plans at that reading"
-    );
-    let before = epoch_reads(&engine);
+    router.send(Command::DeclareSubscriber(1, "demo/**"));
+    until(&engine, "the filter to open", || {
+        !engine.write_filter_active(filter)
+    });
+    let before = takes(&engine);
     assert_eq!(
         engine.publish_filtered(filter, b"v", super::bare()),
-        FilteredPut::Sent(Ok(0))
+        FilteredPut::NotPlain,
+        "its row keeps no way"
     );
-    assert_eq!(
-        epoch_reads(&engine) - before,
-        1,
-        "a planned put reads it once"
-    );
-    assert_eq!(
-        plans(&engine) - plans_before,
-        1,
-        "CONTROL: the second put is written from the plan made at the first one's reading"
-    );
-
-    let options = PublishOptions::put();
+    assert_eq!(takes(&engine) - before, 0, "its filter's word answers it");
     let params = PublishOptions::put()
         .plain_put_params()
         .expect("a plain put");
-    let before = epoch_reads(&engine);
-    assert!(matches!(
-        engine.publish_filtered(filter, b"v", wz_capi_port::FilteredWrite::Options(&options)),
-        FilteredPut::Sent(Ok(_))
-    ));
+    let before = takes(&engine);
     assert_eq!(
         engine.put_plain_filtered(filter, b"v", &params),
         FilteredPut::Sent(Ok(0))
     );
     assert_eq!(
-        epoch_reads(&engine),
-        before,
-        "CONTROL: a put with options and a given way read no epoch"
+        takes(&engine) - before,
+        1,
+        "CONTROL: a put that brings its facts is sent under one take"
     );
-    until(&engine, "the router to receive every put", || {
-        router.seen(|s| s.pushes) == 4
+    until(&engine, "the router to receive the put", || {
+        router.seen(|s| s.pushes) == 1
     });
 }
 
@@ -827,7 +925,7 @@ fn plan_links(engine: &Engine) -> usize {
     engine.plan_links()
 }
 
-/// The first bare put at a send epoch plans its publisher's way asking the links how they name its
+/// The first bare put with no plan plans its publisher's way asking the links how they name its
 /// key only where a link may name a key its own way (`shared-key-ids`): there each link up is
 /// asked once; without them every link names every key as the session does, and none is asked.
 /// CONTROL: the put after it is written from the plan either way. Turned red by a plan that walks
@@ -862,7 +960,7 @@ fn a_plan_asks_the_links_only_where_they_name_keys_their_own_way() {
 }
 
 /// A bare put of a publisher's best-effort way rides as the way says whether its key is named or
-/// its plan writes it: the first at a send epoch and the planned one after it both reach the
+/// its plan writes it: the first, with no plan, and the planned one after it both reach the
 /// router on the best-effort channel, as the router's catch-all records the frame each came in.
 /// CONTROL: the second was written from the plan. Turned red by a plain put sent by facts other
 /// than its way's in either arm.
@@ -899,10 +997,11 @@ fn a_bare_put_rides_as_its_way_says_named_or_planned() {
     );
 }
 
-/// A plan stands at its send epoch alone: once the router retracts the subscriber that opened the
-/// filter, the epoch has moved and the publisher's bare put is held back, not written from the
-/// plan. CONTROL: the put before the retraction is written from it. Turned red by an epoch that
-/// does not count what the peers declared, whose plan would send the put the filter holds back.
+/// A plan stands while what it stands on does: once the router retracts the subscriber that
+/// opened the filter, the hold that read it forgot the plan and the publisher's bare put is held
+/// back, not written from the plan. CONTROL: the put before the retraction is written from it.
+/// Turned red by a plan that does not stand on what the peers declared (`PlanInputs`), which
+/// would send the put the filter holds back.
 #[test]
 fn a_plan_is_not_taken_once_a_peer_retracts_what_opened_its_filter() {
     let router = Router::start(CatchAll::None);
@@ -934,7 +1033,7 @@ fn a_plan_is_not_taken_once_a_peer_retracts_what_opened_its_filter() {
     assert_eq!(
         plans(&engine),
         before,
-        "the plan of the old epoch is not taken"
+        "the plan made before the retraction is not taken"
     );
 }
 
@@ -1002,13 +1101,12 @@ fn a_plan_is_made_again_over_a_link_dialled_again() {
 }
 
 /// A put with options for the session alone, whose destination admits no peer, is answered by its
-/// write filter under one take of its own, as no face's take decided it: held back, it answers
-/// `Suppressed` and reaches no link. CONTROL: once a peer's subscriber opens the filter, the same
-/// put is answered as sent. Turned red by a put no face's take decided that is answered as sent
-/// without asking its filter (`CoopEngine::put_on_links`, `CoopEngine::decide_alone`), or that
-/// asks it by more than one take.
+/// write filter's word with nothing taken: held back, it answers `Suppressed` and reaches no link.
+/// CONTROL: once a peer's subscriber opens the filter, the same put is answered as sent. Turned
+/// red by a put no face's take decided that is answered as sent without its filter's word
+/// (`Session::put_on_links`, `Session::way_of`), or that asks it under a take.
 #[test]
-fn a_put_no_face_decides_is_answered_by_its_filter_under_one_take() {
+fn a_put_no_face_decides_is_answered_by_its_filters_word() {
     let router = Router::start(CatchAll::None);
     let engine = open(&router);
     let filter = filter_on(&engine, "demo/x");
@@ -1023,7 +1121,7 @@ fn a_put_no_face_decides_is_answered_by_its_filter_under_one_take() {
         FilteredPut::Suppressed,
         "no subscriber yet: the put is held back"
     );
-    assert_eq!(takes(&engine) - before, 1, "one take for its answer");
+    assert_eq!(takes(&engine) - before, 0, "its filter's word answers it");
     router.send(Command::DeclareSubscriber(1, "demo/**"));
     until(&engine, "the filter to open", || {
         !engine.write_filter_active(filter)
@@ -1036,4 +1134,170 @@ fn a_put_no_face_decides_is_answered_by_its_filter_under_one_take() {
         "CONTROL: the open filter lets it through"
     );
     assert_eq!(router.seen(|s| s.pushes), 0, "no link was sent either put");
+}
+
+/// A router stand-in and a session open to it under `aggregate-filter-match` at `rule`.
+fn open_matching_aggregates_by(
+    rule: wz_session_core::policy::AggregateFilterMatch,
+) -> (Router, crate::EngineHold<Engine>) {
+    let mut policy = wz_session_core::policy::SessionPolicy::defaults();
+    policy
+        .select_aggregate_filter_match(rule)
+        .expect("the test build keeps every value of aggregate-filter-match in its domain");
+    let router = Router::start(CatchAll::None);
+    let engine = super::open_with_policy(config(&router), policy);
+    (router, engine)
+}
+
+/// A write filter on `key` whose Interest asks its peers for an aggregated answer, as a zenoh-pico
+/// client's publisher asks, or that asks nothing for `aggregate` `None`.
+fn filter_asking(engine: &Engine, key: &'static str, aggregate: Option<bool>) -> FilterId {
+    engine
+        .declare_write_filter(
+            FilterPlane::Subscribers,
+            key,
+            &WireKey::literal(),
+            aggregate.map(|aggregate| InterestAsk {
+                mapping_id: 0,
+                suffix: Some(key),
+                aggregate,
+            }),
+            Locality::Remote,
+            None,
+        )
+        .expect("a session with ids left declares")
+        .id
+}
+
+/// A write filter that asked its peers for an aggregated answer, as a zenoh-pico client's publisher
+/// asks, is opened under `aggregate-filter-match`'s `equals` only by a declaration on its own
+/// key of a peer that answers the session's Interests, and under `intersects` by one whose key
+/// meets its own. The router answers the filter's Interest with a subscriber on a wider key, as a
+/// router answers one aggregated for another filter, then declares one on the filter's key. The
+/// CONTROL is the filter on the same key that asks nothing, which the wider key opens under either
+/// value, so the closed filter is read after the declaration arrived. Turned red by a verdict that
+/// reads every filter by intersection (`Peers::declares_asked`), a session whose filters do not
+/// read its policy (`Declarations::peers`), or a peer's tables that do not take a stamped answer for
+/// one (`RemoteDeclPeer::interest_named`).
+#[test]
+fn an_aggregated_filter_is_opened_by_a_declaration_on_its_own_key_alone_under_equals() {
+    use wz_session_core::policy::AggregateFilterMatch;
+
+    const KEY: &str = "demo/agg/a";
+    for rule in [
+        AggregateFilterMatch::Intersects,
+        AggregateFilterMatch::Equals,
+    ] {
+        let (router, engine) = open_matching_aggregates_by(rule);
+        let aggregated = filter_asking(&engine, KEY, Some(true));
+        let control = filter_asking(&engine, KEY, None);
+        // The filter's Interest, which the initial one of a peer's session is not.
+        let asked = || {
+            router.seen(|s| {
+                s.interest_ids
+                    .iter()
+                    .rev()
+                    .copied()
+                    .find(|&id| id != wz_session_core::extbound::INITIAL_INTEREST_ID)
+            })
+        };
+        until(&engine, "the router to see the filter's Interest", || {
+            asked().is_some()
+        });
+        let interest = asked().expect("the filter's Interest arrived");
+        router.send(Command::AnswerSubscriber(interest, 7, "demo/agg/**"));
+        until(&engine, "the wider subscriber to open the control", || {
+            !engine.write_filter_active(control)
+        });
+        assert_eq!(
+            engine.write_filter_active(aggregated),
+            rule == AggregateFilterMatch::Equals,
+            "{rule:?}: the wider key opens the aggregated filter under intersects alone"
+        );
+        router.send(Command::DeclareSubscriber(8, KEY));
+        until(
+            &engine,
+            "a subscriber on the key to open the filter",
+            || !engine.write_filter_active(aggregated),
+        );
+    }
+}
+
+/// A write filter that asked for an aggregated answer is opened under `equals` by a subscriber on
+/// a wider key that a peer answering no Interest pushed, as a zenoh-pico peer a client dials pushes
+/// what it holds: nobody aggregated it, so it is a subscriber of the filter's key, and a put is
+/// sent to it, where zenoh-pico's client keeps the filter shut and answers each put `Z_OK` and
+/// sends it nowhere. The CONTROL is the filter before the declaration, which holds the put back.
+/// Compiled where the stand-in's session core answers no Interest itself, so the stand-in is such a
+/// peer. Turned red by a filter that reads every peer's rows by equality under `equals`
+/// (`KeyRule::for_peer`).
+#[cfg(not(wz_interest_answer))]
+#[test]
+fn a_peer_that_answers_no_interest_opens_an_aggregated_filter_by_a_wider_key_under_equals() {
+    use wz_session_core::policy::AggregateFilterMatch;
+
+    let (router, engine) = open_matching_aggregates_by(AggregateFilterMatch::Equals);
+    let aggregated = filter_asking(&engine, "demo/agg/a", Some(true));
+    until(&engine, "the router to see the Interest", || {
+        router.seen(|s| s.interests) > 0
+    });
+    let params = PublishOptions::put()
+        .plain_put_params()
+        .expect("a plain put");
+    assert_eq!(
+        engine.put_plain_filtered(aggregated, b"v", &params),
+        FilteredPut::Suppressed,
+        "CONTROL: no subscriber yet, the put is held back"
+    );
+    router.send(Command::DeclareSubscriber(7, "demo/agg/**"));
+    until(
+        &engine,
+        "the pushed wider subscriber to open the filter",
+        || !engine.write_filter_active(aggregated),
+    );
+    assert_eq!(
+        engine.put_plain_filtered(aggregated, b"v", &params),
+        FilteredPut::Sent(Ok(0))
+    );
+    until(&engine, "the router to receive the put", || {
+        router.seen(|s| s.pushes) == 1
+    });
+}
+
+/// Each put a write filter holds back is counted, a plain one and one with options alike, and a
+/// put the filter lets through is not. Turned red by a held-back put that is answered without
+/// `Session::count_held_back`, or by a count of a put that is sent.
+#[test]
+fn a_put_its_write_filter_holds_back_is_counted() {
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let filter = filter_on(&engine, "demo/x");
+    until(&engine, "the router to see the Interest", || {
+        router.seen(|s| s.interests) > 0
+    });
+    let params = PublishOptions::put()
+        .plain_put_params()
+        .expect("a plain put");
+    assert_eq!(engine.held_back_puts(), 0);
+    for _ in 0..3 {
+        assert_eq!(
+            engine.put_plain_filtered(filter, b"v", &params),
+            FilteredPut::Suppressed
+        );
+    }
+    let options = PublishOptions::put().with_attachment(b"a");
+    assert_eq!(
+        engine.publish_filtered(filter, b"v", wz_capi_port::FilteredWrite::Options(&options)),
+        FilteredPut::Suppressed
+    );
+    assert_eq!(engine.held_back_puts(), 4, "each held-back put is counted");
+    router.send(Command::DeclareSubscriber(1, "demo/**"));
+    until(&engine, "the filter to open", || {
+        !engine.write_filter_active(filter)
+    });
+    assert_eq!(
+        engine.put_plain_filtered(filter, b"v", &params),
+        FilteredPut::Sent(Ok(0))
+    );
+    assert_eq!(engine.held_back_puts(), 4, "a put that is sent is not");
 }

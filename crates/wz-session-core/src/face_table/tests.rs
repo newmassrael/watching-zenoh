@@ -69,6 +69,7 @@ fn put<S: PlaceStore<Place>, const N: usize>(
                     dropped: Rc::clone(dropped),
                 },
                 told: 0,
+                up: FaceUp::default(),
                 record: (),
             });
         })
@@ -203,6 +204,47 @@ fn the_dial_roles_place_is_kept_until_the_table_goes() {
     );
 }
 
+/// The first free place past the dial role's is where a face taken beside it goes: the dial role's
+/// place is never handed out, even free, a held place is passed over, a place let go is handed out
+/// again, and a table every place of which is held hands out none. Turned red by a search that
+/// starts at the dial role's place or hands out a held one (`FaceTable::first_free_place`).
+#[test]
+fn the_first_free_place_past_the_dial_roles_is_handed_out() {
+    let dropped = Rc::new(Cell::new(0));
+    let (mut lender, _) = arena(4096);
+    let store = strided(&mut lender, 3, 0);
+    let mut table = FaceTable::<Place, _, 3>::over(store);
+    assert_eq!(
+        table.first_free_place(),
+        Some(1),
+        "the dial role's place is not handed out, even free"
+    );
+    assert_eq!(
+        put(&mut table, 0, FaceKind::Dial, 10, &dropped),
+        (true, true)
+    );
+    assert_eq!(
+        put(&mut table, 1, FaceKind::Taken, 11, &dropped),
+        (true, true)
+    );
+    assert_eq!(
+        table.first_free_place(),
+        Some(2),
+        "a held place is passed over"
+    );
+    assert_eq!(
+        put(&mut table, 2, FaceKind::Taken, 12, &dropped),
+        (true, true)
+    );
+    assert_eq!(table.first_free_place(), None, "every place is held");
+    assert!(table.let_go(1));
+    assert_eq!(
+        table.first_free_place(),
+        Some(1),
+        "a place let go is handed out again"
+    );
+}
+
 /// A table every place of which is held refuses a take at each place, past them too, and runs no
 /// maker, so the parts a maker would have moved in stay the caller's. The CONTROL is the same take
 /// once a place is free. Turned red by a take that runs its maker for a held place
@@ -228,6 +270,7 @@ fn a_full_table_refuses_a_face_and_leaves_its_parts_with_the_caller() {
                     place.write(FacePlace {
                         row: parts.take().expect("the parts are handed once"),
                         told: 0,
+                        up: FaceUp::default(),
                         record: (),
                     });
                 })
@@ -440,6 +483,7 @@ fn a_take_is_handed_the_tables_maker() {
                         dropped: Rc::clone(&dropped),
                     },
                     told: 0,
+                    up: FaceUp::default(),
                     record: (),
                 });
             })
@@ -463,8 +507,15 @@ fn facts(n: u8) -> PeerFacts {
 }
 
 /// Take place `at` of a table of peers for a group's face, its row tagged `tag`.
-fn put_group<S: PlaceStore<Place>, const N: usize, const PN: usize, const FN: usize, P: Storage>(
-    table: &mut FaceTable<Place, S, N, (), PeerRows<PN, FN, P>>,
+fn put_group<
+    S: PlaceStore<Place>,
+    const N: usize,
+    const PN: usize,
+    const FN: usize,
+    P: Storage,
+    G: TableGrowth,
+>(
+    table: &mut FaceTable<Place, S, N, (), PeerRows<PN, FN, P, G>>,
     at: usize,
     dropped: &Rc<Cell<u32>>,
 ) {
@@ -477,6 +528,7 @@ fn put_group<S: PlaceStore<Place>, const N: usize, const PN: usize, const FN: us
                     dropped: Rc::clone(dropped),
                 },
                 told: 0,
+                up: FaceUp::default(),
                 record: (),
             });
         })
@@ -655,6 +707,54 @@ fn a_peers_changes_are_told_in_order_and_a_gone_peer_waits_for_its_departure() {
     );
 }
 
+/// Every peer of a face whose session ended goes: where something can watch the faces, each
+/// departure is held untold and its row kept until it is told; where nothing can, each row is
+/// freed at once. Another face's peers stay. Turned red by a peer left standing, a departure not
+/// held where something watches, or a row kept where nothing does (`FaceTable::peers_went`).
+#[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
+#[test]
+fn a_faces_peers_all_go_held_untold_where_watched_and_freed_where_not() {
+    use crate::face_plane::{FacePlane, UntoldChange};
+    use crate::plane_lock::StdLocks;
+    // SAFETY: the box's place is valid for writes of the plane, which stays there.
+    let plane: alloc::boxed::Box<FacePlane<StdLocks>> =
+        crate::plane_lock::boxed_at(|at| unsafe { FacePlane::init_at(at) });
+    let dropped = Rc::new(Cell::new(0));
+    let (mut lender, _) = arena(4096);
+    let store = strided(&mut lender, 3, 0);
+    let mut table = FaceTable::<Place, _, 3, (), PeerRows<4, 3>>::made_by(store, ());
+    put_group(&mut table, 1, &dropped);
+    put_group(&mut table, 2, &dropped);
+    let a = table.add_peer(1, facts(1)).expect("a free row");
+    let b = table.add_peer(1, facts(2)).expect("a free row");
+    let c = table.add_peer(2, facts(3)).expect("a free row");
+    table.peers_went(1, &*plane);
+    assert!(
+        table.peers_of(1).next().is_none(),
+        "every peer of the face went"
+    );
+    assert!(table.peer(a).is_none() && table.peer(b).is_none());
+    assert_eq!(
+        table.peer(c).map(|facts| facts.addr.port()),
+        Some(3),
+        "another face's peer stays"
+    );
+    assert!(
+        matches!(table.take_peer_untold(a), Some((UntoldChange::Went(()), _))),
+        "a departure held untold where something watches"
+    );
+    assert!(matches!(
+        table.take_peer_untold(b),
+        Some((UntoldChange::Went(()), _))
+    ));
+    table.peers_went(2, &());
+    assert!(table.peers_of(2).next().is_none());
+    assert!(
+        table.take_peer_untold(c).is_none(),
+        "where nothing can watch, the row is freed at once"
+    );
+}
+
 /// A peer's row answers the face place it is a peer of while the row is held, and nothing once it
 /// went; another face's peer answers its own place. Turned red by a place read off another row, or
 /// answered for a peer whose row is freed.
@@ -771,6 +871,50 @@ fn a_faces_peer_is_found_by_its_address_on_that_face_alone() {
     );
 }
 
+/// A table that grows past the rows its policy gave takes a peer past them in a grown row, chained
+/// after the face's others, found by its key and its address, and freed for the next peer; a table
+/// that does not grow refuses that peer. Turned red by a `free_row` that refuses where the table
+/// grows, a grown row read at another index than the one its key names (`PeerRows::slot`), or a
+/// grown row freed and not taken again.
+#[cfg(feature = "alloc")]
+#[test]
+fn a_table_that_grows_takes_a_peer_past_its_rows() {
+    use crate::table_growth::GrowingTable;
+    let dropped = Rc::new(Cell::new(0));
+    let (mut lender, _) = arena(4096);
+    let store = strided(&mut lender, 3, 0);
+    let mut fixed = FaceTable::<Place, _, 3, (), PeerRows<2, 3>>::made_by(store, ());
+    put_group(&mut fixed, 1, &dropped);
+    assert!(fixed.add_peer(1, facts(1)).is_some());
+    assert!(fixed.add_peer(1, facts(2)).is_some());
+    assert!(
+        fixed.add_peer(1, facts(3)).is_none(),
+        "CONTROL: a fixed table refuses a peer past its rows"
+    );
+
+    let (mut lender, _) = arena(4096);
+    let store = strided(&mut lender, 3, 0);
+    let mut table =
+        FaceTable::<Place, _, 3, (), PeerRows<2, 3, Profile, GrowingTable>>::made_by(store, ());
+    put_group(&mut table, 1, &dropped);
+    let first = table.add_peer(1, facts(1)).expect("a row the policy gave");
+    let _ = table.add_peer(1, facts(2)).expect("the second");
+    let grown = table.add_peer(1, facts(3)).expect("a row grown past them");
+    assert_eq!(peer_ports(&table, 1), [1, 2, 3], "chained after the others");
+    assert_eq!(table.peer(grown).map(|facts| facts.addr.port()), Some(3));
+    assert_eq!(table.peer_place(grown), Some(1));
+    assert_eq!(table.peer_by_addr(1, facts(3).addr), Some(grown));
+    assert!(table.drop_peer(1, grown));
+    assert_eq!(table.peer(grown), None, "the grown row's peer went");
+    let again = table
+        .add_peer(1, facts(4))
+        .expect("the grown row taken again");
+    assert_eq!(peer_ports(&table, 1), [1, 2, 4]);
+    assert!(table.drop_peer(1, first));
+    assert_eq!(peer_ports(&table, 1), [2, 4]);
+    assert_eq!(table.peer(again).map(|facts| facts.addr.port()), Some(4));
+}
+
 /// The ports of the peers of face place `at` that stand, in the order they came.
 fn peer_ports<
     S: PlaceStore<Place>,
@@ -778,8 +922,9 @@ fn peer_ports<
     const PN: usize,
     const FN: usize,
     P: Storage,
+    G: TableGrowth,
 >(
-    table: &FaceTable<Place, S, N, (), PeerRows<PN, FN, P>>,
+    table: &FaceTable<Place, S, N, (), PeerRows<PN, FN, P, G>>,
     at: usize,
 ) -> std::vec::Vec<u16> {
     table

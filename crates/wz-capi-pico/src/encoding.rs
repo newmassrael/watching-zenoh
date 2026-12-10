@@ -1503,7 +1503,6 @@ mod tests {
 
     /// An owned encoding lies in a slot of the pool of encodings, not on the heap, in a library
     /// with the process pools.
-    #[cfg(wz_process_pools)]
     #[test]
     fn an_owned_encoding_lies_in_the_pool_of_encodings() {
         let mut owned = z_owned_encoding_t::null_value();

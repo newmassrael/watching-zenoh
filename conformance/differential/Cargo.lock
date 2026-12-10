@@ -162,6 +162,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
+name = "bincode"
+version = "1.3.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b1f45e9417d87227c7a56d22e471c6206462cba514c7590c09aff4cf6d1ddcad"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "bit-vec"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -643,12 +652,6 @@ name = "find-msvc-tools"
 version = "0.1.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
-
-[[package]]
-name = "fixedbitset"
-version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0ce7134b9999ecaf8bcd65542e436736ef32ddca1b3e06094cb6ec5755203b80"
 
 [[package]]
 name = "fixedbitset"
@@ -1232,6 +1235,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "leb128"
+version = "0.2.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c83bff1d572d6b9aeef67ddfc8448e4a3737909cb28e81f97c791b9018703e52"
+
+[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1288,6 +1297,15 @@ dependencies = [
  "scoped-tls",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "lru"
+version = "0.16.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f66e8d5d03f609abc3a39e6f08e4164ebf1447a732906d39eb9b99b7919ef39"
+dependencies = [
+ "hashbrown 0.16.1",
 ]
 
 [[package]]
@@ -1606,21 +1624,11 @@ dependencies = [
 
 [[package]]
 name = "petgraph"
-version = "0.6.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b4c5cc86750666a3ed20bdaf5ca2a0344f9c67674cae0515bec2da16fbaa47db"
-dependencies = [
- "fixedbitset 0.4.2",
- "indexmap 2.14.2",
-]
-
-[[package]]
-name = "petgraph"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8701b58ea97060d5e5b155d383a69952a60943f0e6dfe30b04c287beb0b27455"
 dependencies = [
- "fixedbitset 0.5.7",
+ "fixedbitset",
  "hashbrown 0.15.5",
  "indexmap 2.14.2",
  "serde",
@@ -2257,6 +2265,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sce-contract-observer"
+version = "0.1.0"
+
+[[package]]
 name = "sce-decimal"
 version = "0.1.0"
 
@@ -2290,6 +2302,8 @@ dependencies = [
  "heapless",
  "log",
  "portable-atomic",
+ "sce-contract-observer",
+ "sce-forge-runtime",
  "sce-json-text",
  "sce-portable-bytes",
  "thiserror",
@@ -3585,10 +3599,12 @@ dependencies = [
 name = "wz-admin"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "heapless",
  "log",
  "wz-runtime-core",
  "wz-session-core",
+ "wz-storage",
 ]
 
 [[package]]
@@ -3596,9 +3612,35 @@ name = "wz-auth"
 version = "0.1.0"
 dependencies = [
  "hmac",
+ "rand 0.8.8",
+ "rsa",
  "sce-forge-runtime",
  "sha3",
  "wz-session-core",
+]
+
+[[package]]
+name = "wz-capi-coop"
+version = "0.1.0"
+dependencies = [
+ "portable-atomic",
+ "sce-forge-runtime",
+ "wz-admin",
+ "wz-auth",
+ "wz-capi-port",
+ "wz-host-net",
+ "wz-host-sync",
+ "wz-node-time",
+ "wz-open-plan",
+ "wz-platform",
+ "wz-router-core",
+ "wz-routing-graph",
+ "wz-runtime-coop",
+ "wz-runtime-core",
+ "wz-runtime-posix",
+ "wz-session-control",
+ "wz-session-core",
+ "wz-session-mcu",
 ]
 
 [[package]]
@@ -3610,6 +3652,7 @@ dependencies = [
  "wz-auth",
  "wz-capi-port",
  "wz-codecs",
+ "wz-open-plan",
  "wz-platform",
  "wz-routing-graph",
  "wz-runtime-core",
@@ -3621,8 +3664,6 @@ dependencies = [
 name = "wz-capi-port"
 version = "0.1.0"
 dependencies = [
- "wz-host-sync",
- "wz-node-time",
  "wz-platform",
  "wz-session-core",
 ]
@@ -3633,6 +3674,26 @@ version = "0.1.0"
 dependencies = [
  "sce-forge-runtime",
  "sce-portable-bytes",
+]
+
+[[package]]
+name = "wz-codegen-build"
+version = "0.1.0"
+
+[[package]]
+name = "wz-dgram-dest"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "wz-driver-tokio"
+version = "0.1.0"
+dependencies = [
+ "tokio",
+ "wz-capi-port",
 ]
 
 [[package]]
@@ -3683,6 +3744,8 @@ dependencies = [
  "zenoh-config 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
  "zenoh-core 1.10.2",
  "zenoh-core 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-ext 1.10.2",
+ "zenoh-ext 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
  "zenoh-keyexpr 1.10.2",
  "zenoh-keyexpr 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
  "zenoh-protocol 1.10.2",
@@ -3716,6 +3779,7 @@ dependencies = [
  "log",
  "socket2 0.6.5",
  "windows-sys 0.61.2",
+ "wz-dgram-dest",
 ]
 
 [[package]]
@@ -3724,6 +3788,14 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "wz-keyexpr-match"
+version = "0.1.0"
+dependencies = [
+ "sce-forge-runtime",
+ "sce-portable-bytes",
 ]
 
 [[package]]
@@ -3744,6 +3816,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-open-plan"
+version = "0.1.0"
+dependencies = [
+ "num-bigint-dig",
+ "num-integer",
+ "num-traits",
+ "pkcs1",
+ "pkcs8",
+ "wz-access-control",
+ "wz-capi-port",
+ "wz-codecs",
+ "wz-node-time",
+ "wz-platform",
+ "wz-router-core",
+ "wz-routing-graph",
+ "wz-session-core",
+ "wz-tls-pem",
+ "zeroize",
+]
+
+[[package]]
 name = "wz-platform"
 version = "0.1.0"
 dependencies = [
@@ -3752,13 +3845,52 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-router-core"
+version = "0.1.0"
+dependencies = [
+ "arc-swap",
+ "foldhash 0.1.5",
+ "getrandom 0.2.17",
+ "hashbrown 0.15.5",
+ "parking_lot",
+ "sce-forge-runtime",
+ "siphasher",
+ "tracing",
+ "wz-access-control",
+ "wz-admin",
+ "wz-codecs",
+ "wz-host-sync",
+ "wz-node-time",
+ "wz-routing-graph",
+ "wz-runtime-core",
+ "wz-session-core",
+]
+
+[[package]]
 name = "wz-routing-graph"
 version = "0.1.0"
 dependencies = [
- "log",
- "petgraph 0.6.5",
+ "hashbrown 0.15.5",
+ "petgraph",
  "sce-forge-runtime",
+ "siphasher",
  "wz-codecs",
+ "wz-session-core",
+]
+
+[[package]]
+name = "wz-runtime-coop"
+version = "0.1.0"
+dependencies = [
+ "critical-section",
+ "portable-atomic",
+ "portable-atomic-util",
+ "sce-forge-runtime",
+ "wz-auth",
+ "wz-heap",
+ "wz-host-sync",
+ "wz-runtime-core",
+ "wz-session-core",
 ]
 
 [[package]]
@@ -3766,11 +3898,21 @@ name = "wz-runtime-core"
 version = "0.1.0"
 
 [[package]]
+name = "wz-runtime-posix"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+ "wz-host-sync",
+ "wz-runtime-coop",
+ "wz-session-core",
+]
+
+[[package]]
 name = "wz-runtime-tokio"
 version = "0.1.0"
 dependencies = [
  "allocator-api2",
- "arc-swap",
  "bytes",
  "futures-util",
  "getrandom 0.2.17",
@@ -3781,9 +3923,9 @@ dependencies = [
  "portable-atomic",
  "quinn",
  "rand 0.8.8",
- "rsa",
  "rustls-pemfile",
  "sce-forge-runtime",
+ "sce-portable-bytes",
  "sce-rust-runtime",
  "socket2 0.6.5",
  "tokio",
@@ -3796,17 +3938,29 @@ dependencies = [
  "wz-admin",
  "wz-auth",
  "wz-codecs",
+ "wz-codegen-build",
  "wz-ext-pubsub",
  "wz-host-net",
  "wz-link-cause",
  "wz-node-time",
+ "wz-open-plan",
+ "wz-platform",
+ "wz-router-core",
  "wz-routing-graph",
  "wz-runtime-core",
  "wz-session-core",
+ "wz-shm-host",
  "wz-storage",
  "wz-tls-pem",
  "x509-parser",
  "zeroize",
+]
+
+[[package]]
+name = "wz-session-control"
+version = "0.1.0"
+dependencies = [
+ "wz-session-core",
 ]
 
 [[package]]
@@ -3826,6 +3980,7 @@ dependencies = [
  "sha2",
  "wz-codecs",
  "wz-heap",
+ "wz-keyexpr-match",
  "wz-link-cause",
  "wz-platform",
  "wz-runtime-core",
@@ -3833,10 +3988,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-session-mcu"
+version = "0.1.0"
+dependencies = [
+ "heapless",
+ "wz-admin",
+ "wz-runtime-coop",
+ "wz-runtime-core",
+ "wz-session-core",
+ "wz-workload",
+]
+
+[[package]]
+name = "wz-shm-host"
+version = "0.1.0"
+dependencies = [
+ "wz-ext-pubsub",
+ "wz-session-core",
+ "zenoh-core 1.10.2",
+ "zenoh-result 1.10.2",
+ "zenoh-shm 1.10.2",
+]
+
+[[package]]
 name = "wz-storage"
 version = "0.1.0"
 dependencies = [
  "log",
+ "wz-platform",
  "wz-session-core",
 ]
 
@@ -3845,6 +4024,13 @@ name = "wz-tls-pem"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+]
+
+[[package]]
+name = "wz-workload"
+version = "0.1.0"
+dependencies = [
+ "libm",
 ]
 
 [[package]]
@@ -3890,10 +4076,19 @@ dependencies = [
  "tokio",
  "tracing",
  "uhlc",
+ "wz-admin",
+ "wz-auth",
+ "wz-capi-coop",
  "wz-capi-core",
  "wz-capi-port",
+ "wz-driver-tokio",
+ "wz-node-time",
+ "wz-open-plan",
+ "wz-platform",
+ "wz-runtime-posix",
  "wz-runtime-tokio",
  "wz-session-core",
+ "wz-storage",
  "zenoh-buffers 1.10.2",
  "zenoh-codec 1.10.2",
  "zenoh-collections 1.10.2",
@@ -3929,7 +4124,7 @@ dependencies = [
  "lazy_static",
  "nonempty-collections",
  "once_cell",
- "petgraph 0.8.3",
+ "petgraph",
  "phf",
  "rand 0.8.8",
  "rustc_version",
@@ -4105,6 +4300,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "zenoh-ext"
+version = "1.10.2"
+dependencies = [
+ "flume",
+ "futures",
+ "serde",
+ "tokio",
+ "tracing",
+ "wz-ext-pubsub",
+ "wz-session-core",
+ "zenoh 1.10.2",
+ "zenoh-macros 1.10.2",
+]
+
+[[package]]
+name = "zenoh-ext"
+version = "1.10.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "55970106a26186b71550ca1229f69788b98d6f746e7ad03f38becd56f258fc8b"
+dependencies = [
+ "bincode",
+ "flume",
+ "futures",
+ "leb128",
+ "lru",
+ "serde",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uhlc",
+ "zenoh 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-macros 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "zenoh-util 1.10.2 (registry+https://github.com/rust-lang/crates.io-index)",
+]
+
+[[package]]
 name = "zenoh-keyexpr"
 version = "1.10.2"
 dependencies = [
@@ -4114,7 +4345,7 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "token-cell",
- "wz-session-core",
+ "wz-keyexpr-match",
  "zenoh-result 1.10.2",
 ]
 

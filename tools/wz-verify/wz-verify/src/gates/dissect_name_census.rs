@@ -3,12 +3,22 @@
 
 //! `dissect_name_census`: the dissect walkers' field names against the generated codecs'.
 //!
-//! The port of `scripts/lib/dissect_name_census.py`, whose docstring states the four invariants
-//! and why this is a census rather than a golden test. The script takes no argparse: `--selftest`
-//! as its first argument runs the selftest, any other first argument is the walker file to read in
-//! place of `dissect.rs`, and no argument reads the tree.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! dissect_name_census`. It is the port of the script of the same name, whose output it gave byte
+//! for byte; that script is deleted, and the rule is this file's. It takes no argparse:
+//! `--selftest` as its first argument runs the selftest, any other first argument is the walker
+//! file to read in place of `dissect.rs`, and no argument reads the tree.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! The dissect walkers' field names agree with the generated codecs'. Four invariants hold: every
+//! walker name is a codec field or declared protocol or own vocabulary; every codec field is
+//! emitted by a walker or declared as awaiting one; no declared entry is stale; and every
+//! identifier a declaration's reason cites is a live name. A census rather than a golden output: a
+//! new walker does not red it, an accidental rename does, and a gap is carried by name with its
+//! reason.
+//!
+//! # Differences from the script
 //!
 //! 1. A walker file named on the command line is looked up in the corpus first (relative to the
 //!    root, or absolute under it) and read from the disk only when the corpus has no such file;
@@ -26,13 +36,31 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Literals};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::text::{py_str, py_str_list};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[
+        "crates/wz-session-core/src/dissect.rs",
+        "crates/wz-session-core/src/dissect_schema.rs",
+        "crates/wz-session-core/src/ext_name.rs",
+        "out/wz-codecs",
+    ],
+    env: &[],
+    outside: &[
+        "a file the argument names outside the tree's files",
+        "the location of the tree",
+    ],
+};
 
 const DISSECT: &str = "crates/wz-session-core/src/dissect.rs";
 const SCHEMA: &str = "crates/wz-session-core/src/dissect_schema.rs";
 const EXT_NAME: &str = "crates/wz-session-core/src/ext_name.rs";
 const CODECS: &str = "out/wz-codecs";
+/// A file an argument names that the tree does not hold, read from the disk.
+const GIVEN: &str = "a file the argument names outside the tree's files";
 
 /// The zenoh wire spec's flag letters: neither a codec field nor wz's to choose.
 pub const PROTOCOL_FLAGS: &[&str] = &["a", "c", "e", "i", "l", "m", "n", "p", "r", "t", "z", "mid"];
@@ -722,9 +750,10 @@ fn walker_file(
             return Ok((shown, name, Some(text.to_string())));
         }
     }
+    let given = cx.tracer().outside(GIVEN);
     let text = disk
-        .filter(|path| path.is_file())
-        .and_then(|path| std::fs::read(path).ok())
+        .filter(|path| given.is_file(path))
+        .and_then(|path| given.read(path).ok())
         .map(|bytes| py::decode_replace(&bytes));
     Ok((shown, name, text))
 }
@@ -966,8 +995,16 @@ fn census(cx: &Context, arg: Option<&str>) -> Report {
 }
 
 impl Gate for DissectNameCensus {
-    fn python(&self) -> &'static str {
-        "scripts/lib/dissect_name_census.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify dissect_name_census")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -1210,6 +1247,12 @@ fn case_overrides() -> Result<(Vec<String>, usize), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "dissect_name_census");
+    }
 
     fn holds(case: Case) {
         let (bad, _) = case().expect("the case refuses nothing");

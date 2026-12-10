@@ -34,12 +34,15 @@ struct Rec {
     /// order, read from the answer itself, so a test can tell "the cache
     /// dropped it" from "the recorder dropped it".
     metas: Vec<RecMeta>,
+    /// Whether each Put's payload was staged walked across its holder's memory rather than in one
+    /// slice, in emit order.
+    walked: Vec<bool>,
 }
 impl ReplyOut for Rec {
     fn send(&mut self, parts: AnswerParts<'_>) -> Result<(), ReplyError> {
         let Some(keyexpr) = parts.key else {
             // An answer under the query's own key is not the cache's: recorded by arm alone.
-            match parts.body.bytes() {
+            match parts.body.payload() {
                 Some(payload) => {
                     self.keyed.push((String::new(), payload.to_vec()));
                     self.arms.push("put");
@@ -51,8 +54,8 @@ impl ReplyOut for Rec {
         self.metas.push((
             parts
                 .encoding
-                .map(|e| (e.packed_id, e.schema.map(<[u8]>::to_vec))),
-            parts.attachment.map(<[u8]>::to_vec),
+                .map(|e| (e.packed_id, e.schema.map(|schema| schema.to_vec()))),
+            parts.attachment.map(|attachment| attachment.to_vec()),
         ));
         let source = parts
             .source_info
@@ -61,9 +64,10 @@ impl ReplyOut for Rec {
             .timestamp
             .expect("the cache always stamps a timestamp")
             .time;
-        match parts.body.bytes() {
+        match parts.body.payload() {
             Some(payload) => {
                 self.keyed.push((keyexpr.to_string(), payload.to_vec()));
+                self.walked.push(payload.flat().is_none());
                 self.sourced.push(source);
                 self.arms.push("put");
             }
@@ -165,8 +169,10 @@ fn a_selector_value_is_read_as_a_u32_is() {
 /// number does.
 #[test]
 fn a_max_past_u32_caps_nothing_and_a_signed_one_caps_by_its_number() {
-    let ring = test_ring::HeapRing::new(1024);
-    let store = ring_store(&ring, 4);
+    let store = CacheStore::new(CacheConfig {
+        max_samples: 4,
+        ..CacheConfig::default()
+    });
     for sn in 0..3u32 {
         keep_plain(&store, sn);
     }
@@ -823,64 +829,24 @@ fn a_sample_keeps_what_it_retains_until_the_ring_lets_it_go() {
     );
 }
 
-/// A put of `payload` under `sn`, carrying an encoding with a schema and an attachment, as a
-/// publisher hands it to its cache.
-fn keep_numbered(store: &CacheStore, sn: u32, payload: &[u8]) {
-    store.retain(
-        SampleBody {
-            keyexpr: "demo/k",
-            payload,
-            kind: SampleKind::Put,
-            encoding: Some(EncodingRef {
-                packed_id: 0x0B,
-                schema: Some(b"utf8"),
-            }),
-            attachment: Some(b"side-band"),
-            #[cfg(feature = "transport-shm")]
-            shared: None,
-        },
-        Some(&SourceInfo::new(&[0x07], 9, sn)),
-        &TimestampHint::new(100 + u64::from(sn), &[1]).unwrap(),
-    );
-}
-
-/// A put of eight bytes under `sn` and nothing else: a record of 104 bytes, a header of 88, the
-/// key's 6 and the payload's 8, padded to 104.
+/// A put of eight bytes under `sn` and nothing else, as a publisher hands it to its cache.
 fn keep_plain(store: &CacheStore, sn: u32) {
     store.retain(
-        SampleBody {
-            keyexpr: "demo/k",
-            payload: &[sn as u8; 8],
-            kind: SampleKind::Put,
-            encoding: None,
-            attachment: None,
-            #[cfg(feature = "transport-shm")]
-            shared: None,
-        },
+        plain_body(sn),
         Some(&SourceInfo::new(&[0x07], 9, sn)),
         &TimestampHint::new(100 + u64::from(sn), &[1]).unwrap(),
     );
-}
-
-/// The bytes of a ring holding three plain records exactly.
-const THREE_PLAIN: usize = ring::RING_HEAD_BYTES + 3 * 104;
-
-/// A cache of `depth` samples in `ring`.
-fn ring_store(ring: &test_ring::HeapRing, depth: usize) -> CacheStore {
-    CacheStore::in_ring(
-        CacheConfig {
-            max_samples: depth,
-            ..CacheConfig::default()
-        },
-        Box::new(ring.clone()),
-    )
-    .expect("the ring holds a record")
 }
 
 /// The sequence numbers `store` answers a query of `params` with, in the order it replies.
 fn answered(store: &CacheStore, params: Option<&'static [u8]>) -> Vec<u32> {
     let mut replies = Rec::default();
     store.query_handler(|| 0)(&query(params), &mut replies);
+    sns(&replies)
+}
+
+/// The sequence numbers of `replies`, in the order they were sent.
+fn sns(replies: &Rec) -> Vec<u32> {
     replies
         .sourced
         .iter()
@@ -888,81 +854,162 @@ fn answered(store: &CacheStore, params: Option<&'static [u8]>) -> Vec<u32> {
         .collect()
 }
 
-/// A record is its header of 88 bytes and its parts, padded to eight, and the ring keeps 32 bytes
-/// of its own: the arithmetic the reasons of `ADVANCED_CACHE_BYTES` state, ten records of the
-/// longest key zenoh-pico's advanced tests publish on (58 bytes) and a payload of one byte for
-/// the pico preset, of fifteen for the default.
-#[test]
-fn a_record_is_its_header_and_its_parts_padded_to_eight() {
-    assert_eq!(ring::RECORD_HEAD_BYTES, 88);
-    assert_eq!(ring::RING_HEAD_BYTES, 32);
-    let key = "zenoh-pico/advanced-pubsub/test/retransmission_sample_miss";
-    assert_eq!(key.len(), 58);
-    let record = |payload: &[u8]| {
-        ring::record_bytes(&SampleBody {
-            keyexpr: key,
-            payload,
-            kind: SampleKind::Put,
-            encoding: None,
-            attachment: None,
-            #[cfg(feature = "transport-shm")]
-            shared: None,
-        })
-    };
-    assert_eq!(record(b"1"), Some(152));
-    assert_eq!(record(&[b'9'; 15]), Some(168));
-    assert_eq!(10 * 152 + ring::RING_HEAD_BYTES, 1552);
-    assert_eq!(10 * 168 + ring::RING_HEAD_BYTES, 1712);
+/// A table laid over zeroed bytes of its own, as a session's open lays its caches' table.
+struct Span {
+    /// The bytes the table lies in, which stand while it does.
+    _words: Vec<u64>,
+    table: chunks::CacheTable,
 }
 
-/// A sample made on the heap and pushed into a cache in the ring is copied into a record, as a
-/// put's is, and the ring's depth bounds it. Turned red by a push that reaches the heap's form for
-/// a store in the ring, or leaves the sample out.
-#[test]
-fn a_sample_pushed_into_a_cache_in_the_ring_is_kept_as_a_record() {
-    let ring = test_ring::HeapRing::new(1024);
-    let store = ring_store(&ring, 2);
-    for sn in 0..3u32 {
-        store.cache_sample(CachedSample::new(
-            "demo/k",
-            vec![sn as u8],
-            Some(SourceInfo::new(&[0x07], 9, sn)),
-            TimestampHint::new(u64::from(sn) << 32, &[1]).unwrap(),
-            SampleKind::Put,
-        ));
+impl Span {
+    /// A table of `chunks` chunks.
+    fn of(chunks: usize) -> Self {
+        let mut words = vec![0u64; chunks::span_bytes(chunks).expect("a span").div_ceil(8)];
+        let len = words.len() * 8;
+        let bytes = core::ptr::NonNull::slice_from_raw_parts(
+            core::ptr::NonNull::from(&mut words[..]).cast::<u8>(),
+            len,
+        );
+        // SAFETY: the words are zero and stand, unmoved, as long as the table does, which alone
+        // uses them.
+        let table = unsafe { chunks::lent_table(bytes) }.expect("a table of chunks");
+        Self {
+            _words: words,
+            table,
+        }
     }
-    assert_eq!(store.len(), 2, "the oldest went for the third");
+
+    /// The table.
+    fn table(&mut self) -> &mut chunks::CacheTable {
+        &mut self.table
+    }
+}
+
+/// A cache of `depth` samples declared in `span`'s table.
+fn declared(span: &mut Span, depth: usize) -> CacheRows {
+    CacheRows::declare(
+        CacheConfig {
+            max_samples: depth,
+            ..CacheConfig::default()
+        },
+        span.table(),
+    )
+    .expect("the span holds a table with a chunk free")
+}
+
+/// A sample under `sn` of `payload`, carrying an encoding with a schema and an attachment.
+fn numbered_body(payload: &[u8]) -> SampleBody<'_> {
+    SampleBody {
+        keyexpr: "demo/k",
+        payload,
+        kind: SampleKind::Put,
+        encoding: Some(EncodingRef {
+            packed_id: 0x0B,
+            schema: Some(b"utf8"),
+        }),
+        attachment: Some(b"side-band"),
+        #[cfg(feature = "transport-shm")]
+        shared: None,
+    }
+}
+
+/// Admit and keep `body` numbered `sn` in the cache `rows` of `span`, as a put does: the
+/// admission's answer.
+fn rows_put(
+    rows: &CacheRows,
+    span: &mut Span,
+    sn: u32,
+    body: SampleBody<'_>,
+) -> Result<(), PublishError> {
+    let room = rows.check_room(span.table(), &body)?;
+    rows.keep(
+        span.table(),
+        room,
+        body,
+        Some(&SourceInfo::new(&[0x07], 9, sn)),
+        &TimestampHint::new(100 + u64::from(sn), &[1]).unwrap(),
+    );
+    Ok(())
+}
+
+/// What the cache `rows` of `span` answers a query of `params` with, read with zenoh's grammar.
+fn rows_answered(rows: &CacheRows, span: &mut Span, params: Option<&'static [u8]>) -> Rec {
     let mut replies = Rec::default();
-    store.query_handler(|| 0)(&query(None), &mut replies);
+    rows.answer(
+        span.table(),
+        "demo/k",
+        &query(params),
+        &mut replies,
+        0,
+        &TimeGrammar(wz_session_core::time_range::core_float),
+    );
+    replies
+}
+
+/// A chunk holds a sample's header and sixteen bytes of its stream, so a sample of sixteen bytes
+/// (zenoh-pico's tests cache fifteen) lies in one and every longer one in a chain; a span holds
+/// its head, a chunk for the cache's queue and each sample's chain. Turned red by a chunk of
+/// another size, a sample counted without its header, or a span sized without its queue's chunk.
+#[test]
+fn a_span_holds_a_queue_and_a_chain_of_chunks_for_each_sample() {
+    use wz_session_core::chunks::LINK_BYTES;
+    assert_eq!(chunks::CHUNK_BYTES, chunks::SAMPLE_HEAD_BYTES + 16);
+    #[cfg(not(feature = "transport-shm"))]
+    assert_eq!(chunks::CHUNK_BYTES, 96);
+    // What the reason of `ADVANCED_CACHE_BYTES` (deploy/wz-config.toml) counts: its default holds
+    // seventeen chunks and nothing beside them.
+    #[cfg(not(feature = "transport-shm"))]
+    assert_eq!(
+        (
+            chunks::span_bytes(17),
+            wz_session_core::cache_chunk::table_bytes(1712)
+        ),
+        (Some(1632), 1632)
+    );
+    let stream = chunks::CHUNK_BYTES - LINK_BYTES;
+    assert_eq!(chunks::chunks_of_sample(0), Some(1));
+    assert_eq!(
+        chunks::chunks_of_sample(16),
+        Some(1),
+        "a header and sixteen bytes"
+    );
+    assert_eq!(chunks::chunks_of_sample(17), Some(2));
+    assert_eq!(chunks::chunks_of_sample(16 + stream), Some(2));
+    assert_eq!(chunks::chunks_of_sample(17 + stream), Some(3));
+    assert_eq!(lent_span_bytes(3, 16), chunks::span_bytes(4));
+    assert_eq!(
+        lent_span_bytes(0, 17),
+        chunks::span_bytes(3),
+        "one sample at least"
+    );
+    assert_eq!(lent_span_bytes(usize::MAX, 8), None);
+}
+
+/// A cache in its session's table answers as one on the heap does: its newest samples of its
+/// depth, oldest first, each with its payload, number, encoding and attachment, read across the
+/// chunks it lies in, every one on the publisher's key. Turned red by a sample read from another
+/// place of its chain than it was written to, or an answer that drops a part.
+#[test]
+fn a_cache_in_the_table_replies_its_newest_samples_oldest_first() {
+    let mut span = Span::of(16);
+    let rows = declared(&mut span, 2);
+    let payloads: Vec<Vec<u8>> = (0..3u8).map(|sn| vec![sn; 200]).collect();
+    for (sn, payload) in payloads.iter().enumerate() {
+        assert_eq!(
+            rows_put(&rows, &mut span, sn as u32, numbered_body(payload)),
+            Ok(())
+        );
+    }
+    assert_eq!(rows.live(span.table()), 2, "the oldest went for the third");
+    let replies = rows_answered(&rows, &mut span, None);
     assert_eq!(
         replies.keyed,
         vec![
-            ("demo/k".to_string(), vec![1]),
-            ("demo/k".to_string(), vec![2])
+            ("demo/k".to_string(), vec![1u8; 200]),
+            ("demo/k".to_string(), vec![2u8; 200]),
         ]
     );
-}
-
-/// A cache in the ring answers as one on the heap does: its newest samples of its depth, oldest
-/// first, each with its key, payload, number, encoding and attachment.
-#[test]
-fn a_cache_in_the_ring_replies_its_newest_samples_oldest_first() {
-    let ring = test_ring::HeapRing::new(1024);
-    let store = ring_store(&ring, 2);
-    for sn in 0..3u32 {
-        keep_numbered(&store, sn, &[sn as u8; 3]);
-    }
-    assert_eq!(store.len(), 2, "the oldest went for the third");
-
-    let mut replies = Rec::default();
-    store.query_handler(|| 0)(&query(None), &mut replies);
-    assert_eq!(
-        replies.keyed,
-        vec![
-            ("demo/k".to_string(), vec![1u8; 3]),
-            ("demo/k".to_string(), vec![2u8; 3]),
-        ]
-    );
+    assert_eq!(replies.walked, vec![true; 2], "lent where it lies");
     assert_eq!(
         replies.sourced,
         vec![Some((vec![0x07], 9, 1)), Some((vec![0x07], 9, 2))]
@@ -977,238 +1024,173 @@ fn a_cache_in_the_ring_replies_its_newest_samples_oldest_first() {
             2
         ]
     );
-    assert_eq!(answered(&store, Some(b"_max=1")), vec![2]);
-}
-
-/// Two caches keep their records in one ring, each its own depth, and each answers only its own.
-#[test]
-fn two_caches_share_the_ring_and_each_answers_its_own() {
-    let ring = test_ring::HeapRing::new(2048);
-    let (first, second) = (ring_store(&ring, 2), ring_store(&ring, 3));
-    for sn in 0..4u32 {
-        keep_plain(&first, sn);
-        keep_plain(&second, 10 + sn);
-    }
-    assert_eq!(answered(&first, None), vec![2, 3]);
-    assert_eq!(answered(&second, None), vec![11, 12, 13]);
-}
-
-/// A record that finds no room lets the ring's oldest records go, whichever cache kept them.
-#[test]
-fn a_record_that_finds_no_room_lets_the_oldest_go_whoever_kept_it() {
-    let ring = test_ring::HeapRing::new(THREE_PLAIN);
-    let (first, second) = (ring_store(&ring, 5), ring_store(&ring, 5));
-    keep_plain(&first, 0);
-    keep_plain(&first, 1);
-    keep_plain(&second, 10);
-    keep_plain(&second, 11);
-    assert_eq!(answered(&first, None), vec![1], "the ring's oldest went");
-    assert_eq!(answered(&second, None), vec![10, 11]);
-}
-
-/// The ring writes a record that does not fit before its end at its start, and answers oldest
-/// first across the end.
-#[test]
-fn the_ring_wraps_and_answers_oldest_first_across_its_end() {
-    let ring = test_ring::HeapRing::new(THREE_PLAIN);
-    let store = ring_store(&ring, 10);
-    for sn in 0..5u32 {
-        keep_plain(&store, sn);
-    }
-    assert_eq!(answered(&store, None), vec![2, 3, 4]);
-    assert_eq!(answered(&store, Some(b"_max=2")), vec![3, 4]);
-}
-
-/// A cache past its depth lets its own oldest record go and no other cache's; a cache that goes
-/// lets all of its records go, and their bytes come back to the others.
-#[test]
-fn a_cache_lets_its_own_records_go_past_its_depth_and_when_it_goes() {
-    let ring = test_ring::HeapRing::new(THREE_PLAIN);
-    let (first, second) = (ring_store(&ring, 1), ring_store(&ring, 5));
-    keep_plain(&first, 0);
-    keep_plain(&first, 1);
-    keep_plain(&second, 10);
-    assert_eq!(answered(&first, None), vec![1], "its own oldest went");
-    assert_eq!(answered(&second, None), vec![10], "the other's stayed");
-
-    drop(first);
-    keep_plain(&second, 11);
-    keep_plain(&second, 12);
     assert_eq!(
-        answered(&second, None),
-        vec![10, 11, 12],
-        "the records of the cache that went made room before any of this one's"
+        sns(&rows_answered(&rows, &mut span, Some(b"_max=1"))),
+        vec![2]
     );
 }
 
-/// A record longer than the whole ring is refused and kept nowhere; a ring too short for one
-/// record makes no cache; the heap keeps a sample of any size.
+/// A sample whose stream lies in its first chunk is lent in one slice. Turned red by a short
+/// sample staged as walked, which a sink that reads one slice would copy for nothing.
 #[test]
-fn a_record_past_the_ring_is_refused_and_a_ring_too_short_makes_no_cache() {
-    let ring = test_ring::HeapRing::new(THREE_PLAIN);
-    let store = ring_store(&ring, 5);
-    let heap = CacheStore::new(CacheConfig::default());
-    let body = |payload: &'static [u8]| SampleBody {
-        keyexpr: "demo/k",
-        payload,
-        kind: SampleKind::Put,
-        encoding: None,
-        attachment: None,
-        #[cfg(feature = "transport-shm")]
-        shared: None,
-    };
-    static FILLS: [u8; 3 * 104 - 88 - 6] = [0; 3 * 104 - 88 - 6];
-    static PAST: [u8; 3 * 104 - 88 - 6 + 1] = [0; 3 * 104 - 88 - 6 + 1];
+fn a_sample_in_one_chunk_is_replied_in_one_slice() {
+    let mut span = Span::of(4);
+    let rows = declared(&mut span, 2);
+    assert_eq!(rows_put(&rows, &mut span, 0, plain_body(0)), Ok(()));
+    let replies = rows_answered(&rows, &mut span, None);
+    assert_eq!(replies.keyed, vec![("demo/k".to_string(), vec![0u8; 8])]);
+    assert_eq!(replies.walked, vec![false]);
+}
+
+/// A cache lets go of its own samples alone: a put of a cache with nothing of its own to let go
+/// of is refused, before it is sent, when the table is full of another cache's samples, which all
+/// stay; a put of the cache that fills the table lets its own oldest go. A cache retracted gives
+/// its chunks back to the others. Turned red by a put that takes another cache's chunks, or a
+/// retraction that leaves its samples' chunks taken.
+#[test]
+fn a_cache_never_loses_a_sample_to_another_caches_put() {
+    // Two queues and four samples of one chunk each.
+    let mut span = Span::of(6);
+    let (first, second) = (declared(&mut span, 10), declared(&mut span, 10));
+    for sn in 0..4 {
+        assert_eq!(rows_put(&first, &mut span, sn, plain_body(sn)), Ok(()));
+    }
     assert_eq!(
-        store.check_room(&body(&FILLS)),
-        Ok(()),
-        "the whole ring fits"
-    );
-    assert_eq!(
-        store.check_room(&body(&PAST)),
+        rows_put(&second, &mut span, 10, plain_body(10)),
         Err(PublishError::ExceedsCacheRoom),
-        "a byte past it does not"
+        "nothing of its own to let go of"
     );
-    assert_eq!(heap.check_room(&body(&PAST)), Ok(()));
-    store.retain(body(&PAST), None, &TimestampHint::default());
-    assert!(store.is_empty(), "a record past the ring is not kept");
-    store.retain(body(&FILLS), None, &TimestampHint::default());
-    assert_eq!(store.len(), 1);
-
-    let short = test_ring::HeapRing::new(ring::RING_HEAD_BYTES + 80);
-    assert!(CacheStore::in_ring(CacheConfig::default(), Box::new(short)).is_none());
-}
-
-/// A lender of a ring that counts how many times the ring is taken.
-struct CountedRing {
-    ring: test_ring::HeapRing,
-    takes: Arc<std::sync::atomic::AtomicUsize>,
-}
-
-impl CacheBytes for CountedRing {
-    fn with_bytes(&self, with: &mut dyn FnMut(&mut [u8])) {
-        self.takes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        self.ring.with_bytes(with);
-    }
-}
-
-/// A cache in the ring takes the ring's lock once for an answer, its count of the matches and its
-/// replies both, and once for a put, and keeps no lock of its own beside it. Turned red by an
-/// answer whose two walks each take the ring (a put between them would change the `_max` cut), or
-/// by a put that takes the ring twice.
-#[test]
-fn a_ring_cache_takes_the_ring_once_for_an_answer_and_once_for_a_put() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    let takes = Arc::new(AtomicUsize::new(0));
-    let store = CacheStore::in_ring(
-        CacheConfig {
-            max_samples: 3,
-            ..CacheConfig::default()
-        },
-        Box::new(CountedRing {
-            ring: test_ring::HeapRing::new(1024),
-            takes: Arc::clone(&takes),
-        }),
-    )
-    .expect("the ring holds a record");
-    assert_eq!(takes.load(Ordering::SeqCst), 1, "the cache's owner id");
-    takes.store(0, Ordering::SeqCst);
-    keep_plain(&store, 0);
-    assert_eq!(takes.load(Ordering::SeqCst), 1, "a put takes the ring once");
-    keep_plain(&store, 1);
-    keep_plain(&store, 2);
-    takes.store(0, Ordering::SeqCst);
-    assert_eq!(answered(&store, Some(b"_max=+2")), vec![1, 2]);
     assert_eq!(
-        takes.load(Ordering::SeqCst),
-        1,
-        "an answer counts and replies under one take"
+        sns(&rows_answered(&first, &mut span, None)),
+        vec![0, 1, 2, 3]
+    );
+    assert_eq!(second.live(span.table()), 0);
+    assert_eq!(rows_put(&first, &mut span, 4, plain_body(4)), Ok(()));
+    assert_eq!(
+        sns(&rows_answered(&first, &mut span, None)),
+        vec![1, 2, 3, 4],
+        "its own oldest went"
+    );
+    first.retract(span.table());
+    assert_eq!(rows_put(&second, &mut span, 10, plain_body(10)), Ok(()));
+    assert_eq!(sns(&rows_answered(&second, &mut span, None)), vec![10]);
+}
+
+/// A cache answers the newest samples of its own depth whatever another cache of the session
+/// puts, as each upstream cache owns its queue: here the table holds exactly the samples both
+/// depths promise, and a busy cache past its depth lets go of its own oldest sample, not the other
+/// cache's. A subscriber recovering the quiet cache's first sample asks for it by number. Red on a
+/// store that makes room from its oldest sample whichever cache kept it.
+#[test]
+fn a_busy_cache_lets_go_of_no_sample_another_cache_keeps_within_its_depth() {
+    // Two queues and four samples of one chunk each: both depths, whole.
+    let mut span = Span::of(6);
+    let (quiet, busy) = (declared(&mut span, 2), declared(&mut span, 2));
+    for sn in 0..2 {
+        assert_eq!(rows_put(&quiet, &mut span, sn, plain_body(sn)), Ok(()));
+    }
+    for sn in 10..14 {
+        assert_eq!(rows_put(&busy, &mut span, sn, plain_body(sn)), Ok(()));
+    }
+    assert_eq!(
+        sns(&rows_answered(&busy, &mut span, None)),
+        vec![12, 13],
+        "the busy cache's own depth"
+    );
+    assert_eq!(
+        sns(&rows_answered(&quiet, &mut span, Some(b"_sn=0..0"))),
+        vec![0],
+        "the recovering subscriber gets the sample the quiet cache promised"
+    );
+    assert_eq!(
+        sns(&rows_answered(&quiet, &mut span, None)),
+        vec![0, 1],
+        "the quiet cache's whole depth"
     );
 }
 
-/// A cache that is data of its publisher's row keeps its newest samples of its depth in the ring
-/// it is handed, answers them oldest first, refuses a record longer than the ring, and lets every
-/// record go when its publisher is retracted, with no reach of the ring of its own.
+/// A put's admission takes the room its sample will be kept in, so another cache's put admitted
+/// after it finds the chunks taken; withdrawn, the room comes back. Turned red by an admission that
+/// only counts the chunks free, or a withdrawal that keeps them.
+#[test]
+fn an_admitted_room_stands_until_it_is_kept_or_withdrawn() {
+    let mut span = Span::of(3);
+    let (first, second) = (declared(&mut span, 4), declared(&mut span, 4));
+    let room = first
+        .check_room(span.table(), &plain_body(0))
+        .expect("a chunk free");
+    assert_eq!(
+        second.check_room(span.table(), &plain_body(1)),
+        Err(PublishError::ExceedsCacheRoom),
+        "the one free chunk is admitted to the first cache's put"
+    );
+    first.withdraw(span.table(), room);
+    assert_eq!(first.live(span.table()), 0, "a withdrawn put keeps nothing");
+    assert_eq!(rows_put(&second, &mut span, 1, plain_body(1)), Ok(()));
+}
+
+/// A sample longer than the table's chunks hold is refused and nothing is let go for it; bytes too
+/// few for a table, or not laid on its alignment, make no cache. Turned red by an admission that
+/// lets the cache's samples go for a sample that can never fit, or a cache declared over bytes
+/// it cannot lay a table on.
+#[test]
+fn a_sample_past_the_table_is_refused_and_bytes_too_few_make_no_cache() {
+    let mut span = Span::of(4);
+    let rows = declared(&mut span, 4);
+    assert_eq!(rows_put(&rows, &mut span, 0, plain_body(0)), Ok(()));
+    let long = [0u8; 2048];
+    assert_eq!(
+        rows.check_room(span.table(), &numbered_body(&long)),
+        Err(PublishError::ExceedsCacheRoom)
+    );
+    assert_eq!(rows.live(span.table()), 1, "nothing went for it");
+
+    let mut short = vec![0u64; chunks::span_bytes(1).expect("a span") / 8 - 1];
+    let short_len = short.len() * 8;
+    let short = core::ptr::NonNull::slice_from_raw_parts(
+        core::ptr::NonNull::from(&mut short[..]).cast::<u8>(),
+        short_len,
+    );
+    // SAFETY: the words are zero and stand past the call.
+    assert!(unsafe { chunks::lent_table(short) }.is_none());
+    let mut words = vec![0u64; chunks::span_bytes(4).expect("a span") / 8 + 1];
+    let base = core::ptr::NonNull::from(&mut words[..]).cast::<u8>();
+    // SAFETY: one byte past the base, and four chunks from there, stay in the words.
+    let skewed = core::ptr::NonNull::slice_from_raw_parts(
+        unsafe { base.add(1) },
+        chunks::span_bytes(4).expect("a span"),
+    );
+    // SAFETY: as above.
+    assert!(unsafe { chunks::lent_table(skewed) }.is_none());
+    assert!(CacheRows::declare(CacheConfig::default(), &mut chunks::CacheTable::none()).is_none());
+}
+
+/// A cache that is data of its publisher's row keeps its newest samples of its depth in the table
+/// it is handed, answers them oldest first, and lets every sample go when its publisher is
+/// retracted, with no reach of the table of its own.
 ///
 /// # Control
 ///
-/// A keep that ignores the depth reds the count; an answer that walks another owner's records reds
-/// the replies; a `forget` that leaves the records reds the last count.
+/// A keep that ignores the depth reds the count; an answer that walks another queue reds the
+/// replies; a retraction that leaves the samples reds the last count.
 #[test]
-fn a_cache_as_row_data_keeps_answers_and_forgets_in_the_ring_it_is_handed() {
-    let ring = test_ring::HeapRing::new(1024);
-    let mut rows = None;
-    ring.with_bytes(&mut |span| {
-        rows = CacheRows::register(
-            CacheConfig {
-                max_samples: 2,
-                ..CacheConfig::default()
-            },
-            span,
-        );
-    });
-    let rows = rows.expect("the ring holds a record");
-    let body = |payload: &'static [u8]| SampleBody {
-        keyexpr: "demo/k",
-        payload,
-        kind: SampleKind::Put,
-        encoding: None,
-        attachment: None,
-        #[cfg(feature = "transport-shm")]
-        shared: None,
-    };
-    for (sn, payload) in [(0u32, b"a"), (1, b"b"), (2, b"c")] {
-        let stamp = TimestampHint::new(100 + u64::from(sn), &[1]).unwrap();
-        assert_eq!(rows.check_room(&body(&payload[..])), Ok(()));
-        ring.with_bytes(&mut |span| {
-            rows.keep(
-                span,
-                body(&payload[..]),
-                Some(&SourceInfo::new(&[0x07], 9, sn)),
-                &stamp,
-            );
-        });
+fn a_cache_as_row_data_keeps_answers_and_retracts_in_the_table_it_is_handed() {
+    let mut span = Span::of(8);
+    let rows = declared(&mut span, 2);
+    let other = declared(&mut span, 2);
+    assert_eq!(rows_put(&other, &mut span, 9, plain_body(9)), Ok(()));
+    for sn in 0..3 {
+        assert_eq!(rows_put(&rows, &mut span, sn, plain_body(sn)), Ok(()));
     }
-    let mut live = 0;
-    ring.with_bytes(&mut |span| live = rows.live(span));
-    assert_eq!(live, 2, "the oldest went for the third");
-
-    let mut replies = Rec::default();
-    ring.with_bytes(&mut |span| {
-        rows.answer(
-            span,
-            &query(None),
-            &mut replies,
-            0,
-            &TimeGrammar(wz_session_core::time_range::core_float),
-        );
-    });
+    assert_eq!(rows.live(span.table()), 2, "the oldest went for the third");
+    assert_eq!(sns(&rows_answered(&rows, &mut span, None)), vec![1, 2]);
+    rows.retract(span.table());
+    assert_eq!(sns(&rows_answered(&other, &mut span, None)), vec![9]);
     assert_eq!(
-        replies.keyed,
-        vec![
-            ("demo/k".to_string(), b"b".to_vec()),
-            ("demo/k".to_string(), b"c".to_vec())
-        ]
+        other.live(span.table()),
+        1,
+        "the other cache's sample stays"
     );
-
-    let long = [0u8; 2048];
-    assert_eq!(
-        rows.check_room(&SampleBody {
-            keyexpr: "demo/k",
-            payload: &long,
-            kind: SampleKind::Put,
-            encoding: None,
-            attachment: None,
-            #[cfg(feature = "transport-shm")]
-            shared: None,
-        }),
-        Err(PublishError::ExceedsCacheRoom)
-    );
-
-    ring.with_bytes(&mut |span| rows.forget(span));
-    ring.with_bytes(&mut |span| live = rows.live(span));
-    assert_eq!(live, 0, "the publisher's retraction let its records go");
 }
 
 /// A cache read with zenoh-pico's reader answers a `_time` range as zenoh-pico's cache does: a
@@ -1220,48 +1202,34 @@ fn a_cache_as_row_data_keeps_answers_and_forgets_in_the_ring_it_is_handed() {
 /// Answering with zenoh's grammar reads the instant and filters, which reds the last assertion.
 #[test]
 fn a_cache_read_with_zenoh_picos_reader_answers_its_ranges() {
-    let ring = test_ring::HeapRing::new(1024);
-    let mut rows = None;
-    ring.with_bytes(&mut |span| {
-        rows = CacheRows::register(
-            CacheConfig {
-                max_samples: 4,
-                ..CacheConfig::default()
-            },
-            span,
-        );
-    });
-    let rows = rows.expect("the ring holds a record");
+    let mut span = Span::of(8);
+    let rows = declared(&mut span, 4);
     for (sn, secs) in [(0u32, 10u64), (1, 20), (2, 30)] {
-        let stamp = TimestampHint::new(secs << 32, &[1]).unwrap();
-        ring.with_bytes(&mut |span| {
-            rows.keep(
-                span,
-                SampleBody {
-                    keyexpr: "demo/k",
-                    payload: &[sn as u8],
-                    kind: SampleKind::Put,
-                    encoding: None,
-                    attachment: None,
-                    #[cfg(feature = "transport-shm")]
-                    shared: None,
-                },
-                Some(&SourceInfo::new(&[0x07], 9, sn)),
-                &stamp,
-            );
-        });
+        let body = SampleBody {
+            payload: &[sn as u8],
+            encoding: None,
+            attachment: None,
+            ..plain_body(sn)
+        };
+        let room = rows.check_room(span.table(), &body).expect("room");
+        rows.keep(
+            span.table(),
+            room,
+            body,
+            Some(&SourceInfo::new(&[0x07], 9, sn)),
+            &TimestampHint::new(secs << 32, &[1]).unwrap(),
+        );
     }
-    let answered = |params: &'static [u8]| {
+    let mut answered = |params: &'static [u8]| {
         let mut replies = Rec::default();
-        ring.with_bytes(&mut |span| {
-            rows.answer(
-                span,
-                &query(Some(params)),
-                &mut replies,
-                30u64 << 32,
-                &PicoTimeReader(crate::pico_time_range::core_head),
-            );
-        });
+        rows.answer(
+            span.table(),
+            "demo/k",
+            &query(Some(params)),
+            &mut replies,
+            30u64 << 32,
+            &PicoTimeReader(crate::pico_time_range::core_head),
+        );
         replies
             .keyed
             .iter()
@@ -1277,7 +1245,7 @@ fn a_cache_read_with_zenoh_picos_reader_answers_its_ranges() {
     );
 }
 
-/// `len` zeroed bytes laid on a record's alignment, and the span over them.
+/// `len` bytes laid on a table's alignment, every one set, and the span over them.
 fn lent_words(len: usize) -> (Vec<u64>, core::ptr::NonNull<[u8]>) {
     let mut words = vec![0xA5A5_A5A5_A5A5_A5A5u64; len.div_ceil(8)];
     let base = core::ptr::NonNull::from(&mut words[..]).cast::<u8>();
@@ -1304,17 +1272,18 @@ unsafe fn lent_cache(
             span,
         )
     }
-    .expect("the span holds a record")
+    .expect("the span holds a table")
 }
 
-/// A plain body of eight bytes: a record of 104 bytes.
+/// A plain body of eight bytes: a sample of one chunk.
 fn plain_body(sn: u32) -> SampleBody<'static> {
-    const PAYLOADS: [[u8; 8]; 8] = [
-        [0; 8], [1; 8], [2; 8], [3; 8], [4; 8], [5; 8], [6; 8], [7; 8],
+    const PAYLOADS: [[u8; 8]; 16] = [
+        [0; 8], [1; 8], [2; 8], [3; 8], [4; 8], [5; 8], [6; 8], [7; 8], [8; 8], [9; 8], [10; 8],
+        [11; 8], [12; 8], [13; 8], [14; 8], [15; 8],
     ];
     SampleBody {
         keyexpr: "demo/k",
-        payload: &PAYLOADS[sn as usize % 8],
+        payload: &PAYLOADS[sn as usize % 16],
         kind: SampleKind::Put,
         encoding: None,
         attachment: None,
@@ -1326,8 +1295,9 @@ fn plain_body(sn: u32) -> SampleBody<'static> {
 /// Admit and keep a plain sample numbered `sn` in `cache`, as a put does: the admission's
 /// answer.
 fn lent_put(cache: &LentCache, sn: u32) -> Result<(), PublishError> {
-    cache.check_room(&plain_body(sn))?;
+    let room = cache.check_room(&plain_body(sn))?;
     cache.keep(
+        room,
         plain_body(sn),
         Some(&SourceInfo::new(&[0x07], 9, sn)),
         &TimestampHint::new(100 + u64::from(sn), &[1]).unwrap(),
@@ -1335,25 +1305,22 @@ fn lent_put(cache: &LentCache, sn: u32) -> Result<(), PublishError> {
     Ok(())
 }
 
-/// The sequence numbers `cache` answers every sample with, oldest first.
-fn lent_answered(cache: &LentCache) -> Vec<u32> {
+/// What `cache` answers a query of every sample with.
+fn lent_replies(cache: &LentCache) -> Rec {
     let mut replies = Rec::default();
     cache.answer(
+        "demo/k",
         &query(None),
         &mut replies,
         0,
         &TimeGrammar(wz_session_core::time_range::core_float),
     );
     replies
-        .sourced
-        .iter()
-        .map(|source| source.as_ref().map_or(u32::MAX, |(_, _, sn)| *sn))
-        .collect()
 }
 
 /// A cache in lent bytes that lets its oldest go keeps its newest `depth` samples, and the bytes
 /// it is lent are zeroed first, whatever they held. Turned red by a cache made over the bytes as
-/// they were (the garbage reads as records), or a keep that ignores the depth.
+/// they were (the garbage reads as a table), or a keep that ignores the depth.
 #[test]
 fn a_lent_cache_that_evicts_keeps_its_newest_samples() {
     let (_words, span) = lent_words(1024);
@@ -1363,37 +1330,33 @@ fn a_lent_cache_that_evicts_keeps_its_newest_samples() {
     for sn in 0..6 {
         assert_eq!(lent_put(&cache, sn), Ok(()));
     }
-    assert_eq!(lent_answered(&cache), [3, 4, 5]);
+    assert_eq!(sns(&lent_replies(&cache)), [3, 4, 5]);
 }
 
-/// A cache in lent bytes that refuses a new sample refuses it past its depth and past its bytes,
-/// keeping what it holds, and counts what it admitted and has not kept yet: a second admission
-/// that would not fit beside the first is refused until the first is withdrawn. Turned red by an
-/// admission that reads only what is kept, or a keep under `Room::Bounded`.
+/// A cache in lent bytes that refuses a new sample refuses it past its depth and past its chunks,
+/// keeping what it holds, and its admissions hold their room: a second admission that would not
+/// fit beside the first is refused until the first is withdrawn. Turned red by an admission that
+/// reads only what is kept, or a keep that lets a kept sample go.
 #[test]
-fn a_lent_cache_that_refuses_new_keeps_what_it_holds_and_counts_what_it_admitted() {
-    let (_words, span) = lent_words(lent_span_bytes(2, 14).expect("a size"));
-    assert_eq!(
-        lent_span_bytes(2, 14),
-        Some(ring::RING_HEAD_BYTES + 2 * 104)
-    );
+fn a_lent_cache_that_refuses_new_keeps_what_it_holds_and_holds_what_it_admitted() {
+    let (_words, span) = lent_words(lent_span_bytes(2, 8).expect("a size"));
     // SAFETY: `_words` outlives the cache.
     let by_bytes = unsafe { lent_cache(span, 9, Overflow::RefuseNew) };
     assert_eq!(lent_put(&by_bytes, 0), Ok(()));
-    assert_eq!(by_bytes.check_room(&plain_body(1)), Ok(()), "admitted");
+    let admitted = by_bytes.check_room(&plain_body(1)).expect("admitted");
     assert_eq!(
         by_bytes.check_room(&plain_body(2)),
         Err(PublishError::ExceedsCacheRoom),
-        "the bytes are kept or admitted"
+        "the chunks are kept or admitted"
     );
-    by_bytes.withdraw(&plain_body(1));
+    by_bytes.withdraw(admitted);
     assert_eq!(
         lent_put(&by_bytes, 2),
         Ok(()),
         "the withdrawal gave the room back"
     );
     assert_eq!(lent_put(&by_bytes, 3), Err(PublishError::ExceedsCacheRoom));
-    assert_eq!(lent_answered(&by_bytes), [0, 2]);
+    assert_eq!(sns(&lent_replies(&by_bytes)), [0, 2]);
 
     let (_words, span) = lent_words(1024);
     // SAFETY: as above.
@@ -1402,42 +1365,25 @@ fn a_lent_cache_that_refuses_new_keeps_what_it_holds_and_counts_what_it_admitted
         assert_eq!(lent_put(&by_depth, sn), Ok(()));
     }
     assert_eq!(lent_put(&by_depth, 2), Err(PublishError::ExceedsCacheRoom));
-    assert_eq!(lent_answered(&by_depth), [0, 1]);
+    assert_eq!(sns(&lent_replies(&by_depth)), [0, 1]);
 }
 
 /// A sample kept in lent bytes is answered with everything it was sent with: its key, payload,
-/// encoding and schema, attachment, time and source. Turned red by a lent cache that keeps frames
-/// only.
+/// encoding and schema, attachment, time and source. Turned red by a lent cache that keeps a part
+/// short.
 #[test]
 fn a_lent_cache_answers_a_sample_with_all_it_was_sent_with() {
     let (_words, span) = lent_words(1024);
     // SAFETY: `_words` outlives the cache.
     let cache = unsafe { lent_cache(span, 4, Overflow::RefuseNew) };
-    let body = || SampleBody {
-        keyexpr: "demo/k",
-        payload: b"payload",
-        kind: SampleKind::Put,
-        encoding: Some(EncodingRef {
-            packed_id: 0x0B,
-            schema: Some(b"utf8"),
-        }),
-        attachment: Some(b"side-band"),
-        #[cfg(feature = "transport-shm")]
-        shared: None,
-    };
-    assert_eq!(cache.check_room(&body()), Ok(()));
+    let room = cache.check_room(&numbered_body(b"payload")).expect("room");
     cache.keep(
-        body(),
+        room,
+        numbered_body(b"payload"),
         Some(&SourceInfo::new(&[0x07], 9, 41)),
         &TimestampHint::new(1234, &[1]).unwrap(),
     );
-    let mut replies = Rec::default();
-    cache.answer(
-        &query(None),
-        &mut replies,
-        0,
-        &TimeGrammar(wz_session_core::time_range::core_float),
-    );
+    let replies = lent_replies(&cache);
     assert_eq!(replies.keyed, [("demo/k".to_string(), b"payload".to_vec())]);
     assert_eq!(replies.sourced, [Some((vec![0x07], 9, 41))]);
     assert_eq!(
@@ -1450,8 +1396,8 @@ fn a_lent_cache_answers_a_sample_with_all_it_was_sent_with() {
 }
 
 /// Once a lent cache let its bytes go it reads them no more: it admits, keeps and answers
-/// nothing, and a second let-go does nothing. Turned red by a let-go that only forgets the
-/// records (a later put writes the program's bytes again).
+/// nothing, and a second let-go does nothing. Turned red by a let-go that only lets the samples
+/// go (a later put writes the program's bytes again).
 #[test]
 fn a_lent_cache_let_go_of_reads_its_bytes_no_more() {
     let (words, span) = lent_words(1024);
@@ -1461,22 +1407,27 @@ fn a_lent_cache_let_go_of_reads_its_bytes_no_more() {
     cache.let_go();
     cache.let_go();
     assert_eq!(cache.len(), 0);
-    assert!(lent_answered(&cache).is_empty());
+    assert!(lent_replies(&cache).sourced.is_empty());
     assert_eq!(
         cache.check_room(&plain_body(1)),
         Err(PublishError::ExceedsCacheRoom)
     );
     let before = words.clone();
-    cache.keep(plain_body(1), None, &TimestampHint::new(1, &[1]).unwrap());
+    cache.keep(
+        CacheRoom::unreserved(),
+        plain_body(1),
+        None,
+        &TimestampHint::new(1, &[1]).unwrap(),
+    );
     assert_eq!(words, before, "nothing was written after the let-go");
 }
 
-/// Bytes too short for one record, or not laid on a record's alignment, make no cache and are
-/// left as they were. Turned red by a cache made over a span it cannot hold a record in, or
-/// bytes zeroed before the refusal.
+/// Bytes too few for the cache's queue and one sample, or not laid on a table's alignment, make no
+/// cache and are left as they were. Turned red by a cache made over a span it cannot keep a
+/// sample in, or bytes zeroed before the refusal.
 #[test]
 fn lent_bytes_too_short_or_misaligned_make_no_cache() {
-    let (words, span) = lent_words(ring::RING_HEAD_BYTES + ring::RECORD_HEAD_BYTES - 8);
+    let (words, span) = lent_words(chunks::span_bytes(2).expect("a size") - 8);
     let config = CacheConfig::default();
     // SAFETY: `words` outlives the call.
     assert!(unsafe { LentCache::over(config, Overflow::EvictOldest, span) }.is_none());
@@ -1491,4 +1442,105 @@ fn lent_bytes_too_short_or_misaligned_make_no_cache() {
     // SAFETY: as above.
     assert!(unsafe { LentCache::over(config, Overflow::RefuseNew, skewed) }.is_none());
     assert!(words.iter().all(|word| *word == 0xA5A5_A5A5_A5A5_A5A5));
+}
+
+/// A cache in lent bytes is the cache a session's table holds, over bytes of its own: the same
+/// depth lets the same oldest go, the same query is answered with the same replies, and a sample
+/// past its chunks is refused as the rows refuse one past theirs. Turned red by a lent keep that
+/// takes another room than the rows', or an answer that reads another queue or another reply QoS.
+#[test]
+fn a_lent_cache_keeps_and_answers_as_the_rows_of_a_table_do() {
+    let config = CacheConfig {
+        max_samples: 2,
+        ..CacheConfig::default()
+    };
+    let mut span = Span::of(16);
+    let rows = CacheRows::declare(config, span.table()).expect("a table");
+    let (_words, lent_span) = lent_words(chunks::span_bytes(16).expect("a size"));
+    // SAFETY: `_words` outlives the cache.
+    let lent = unsafe { LentCache::over(config, Overflow::EvictOldest, lent_span) }
+        .expect("the span holds a table");
+    let payloads: Vec<Vec<u8>> = (0..3u8).map(|sn| vec![sn; 120]).collect();
+    for (sn, payload) in payloads.iter().enumerate() {
+        let sn = sn as u32;
+        assert_eq!(
+            rows_put(&rows, &mut span, sn, numbered_body(payload)),
+            Ok(())
+        );
+        let room = lent.check_room(&numbered_body(payload)).expect("room");
+        lent.keep(
+            room,
+            numbered_body(payload),
+            Some(&SourceInfo::new(&[0x07], 9, sn)),
+            &TimestampHint::new(100 + u64::from(sn), &[1]).unwrap(),
+        );
+    }
+    let (from_rows, from_lent) = (rows_answered(&rows, &mut span, None), lent_replies(&lent));
+    assert_eq!(sns(&from_rows), [1, 2]);
+    assert_eq!(from_lent.sourced, from_rows.sourced);
+    assert_eq!(from_lent.keyed, from_rows.keyed);
+    assert_eq!(from_lent.metas, from_rows.metas);
+    assert_eq!(lent.len(), 2);
+
+    let long = [0u8; 4096];
+    assert_eq!(
+        rows.check_room(span.table(), &numbered_body(&long)),
+        Err(PublishError::ExceedsCacheRoom)
+    );
+    assert_eq!(
+        lent.check_room(&numbered_body(&long)),
+        Err(PublishError::ExceedsCacheRoom)
+    );
+}
+
+/// A reading chosen for each query reads and holds a range as the reader it names does, each
+/// refusing what that reader refuses, and its range is that reader's.
+#[test]
+fn a_chosen_time_filter_reads_and_holds_as_the_reader_it_names() {
+    let now = 30u64 << 32;
+    let grammar = TimeGrammar(wz_session_core::time_range::core_float);
+    let pico = PicoTimeReader(crate::pico_time_range::core_head);
+    let (as_grammar, as_pico) = (ChosenTime::Grammar(grammar), ChosenTime::Pico(pico));
+    assert!(matches!(
+        as_grammar.read("[now(-15s)..]", now),
+        Some(ChosenTimeRange::Grammar(_))
+    ));
+    assert!(matches!(
+        as_pico.read("[now(-15s)..]", now),
+        Some(ChosenTimeRange::Pico(_))
+    ));
+    let mut held = 0usize;
+    for value in [
+        "[now(-15s)..]",
+        "]now(-10s)..now()[",
+        "[2100-01-01T00:00:00Z..]",
+        "not a range",
+    ] {
+        let (chosen, alone) = (as_grammar.read(value, now), grammar.read(value, now));
+        assert_eq!(chosen.is_some(), alone.is_some(), "grammar, {value}");
+        if let (Some(chosen), Some(alone)) = (&chosen, &alone) {
+            for sample in [10u64 << 32, 20u64 << 32, 29u64 << 32, 31u64 << 32] {
+                assert_eq!(
+                    ChosenTime::contains(chosen, sample),
+                    TimeGrammar::contains(alone, sample),
+                    "grammar, {value}, {sample}"
+                );
+                held += 1;
+            }
+        }
+        let (chosen, alone) = (as_pico.read(value, now), pico.read(value, now));
+        assert_eq!(chosen.is_some(), alone.is_some(), "pico, {value}");
+        if let (Some(chosen), Some(alone)) = (&chosen, &alone) {
+            for sample in [10u64 << 32, 20u64 << 32, 29u64 << 32, 31u64 << 32] {
+                assert_eq!(
+                    ChosenTime::contains(chosen, sample),
+                    PicoTimeReader::contains(alone, sample),
+                    "pico, {value}, {sample}"
+                );
+                held += 1;
+            }
+        }
+    }
+    assert!(held >= 8, "both readers held a range");
+    assert!(as_pico.read("not a range", now).is_none());
 }

@@ -31,6 +31,17 @@
 # written as the files of the round that will repay it, with the `scripts/land.sh` line that
 # files them beside the fix (`postsubmit.py`, "Finding the culprit"). Nothing is reverted.
 #
+# ## The sheriff
+#
+# In the one clone marked `git config wz.postsubmit-sheriff true`, a tip with a red unit that
+# main's `deploy/red-lanes.json` has no row of gets one (`postsubmit.py rows`: its digest, the
+# first tip it failed at, the culprit's Change-Id when the search named one), committed on the tip
+# and landed through `scripts/land.sh`; from then on gate 0t closes the queue to the landings
+# that move that unit. A row goes when the unit passes at a tip that carries a commit saying
+# `Repays: <unit>`, and no other way. At a tip where the API twin's lane (Layer C1tw) passed,
+# the same commit carries the size ledger's job ceilings lowered to its reading
+# (docs/design/twin-reading-per-landing.md). Any other clone judges and writes no row.
+#
 # ## Where it runs
 #
 # In a worktree of its own, with a detached HEAD: it checks out the commit it judges, because a
@@ -47,8 +58,8 @@
 #
 # Nothing in the landing queue yet: bx's `[land]` declares no step after a landing (bx RFC 0024,
 # 4.11), and an integrator's clone does not share this clone's receipt store. It is idempotent per
-# tip, so the main session runs it after each `scripts/land.sh` that landed, and a run with
-# nothing new says so and runs nothing.
+# tip, so the main session runs it after each landing (`scripts/land.sh --wait <item>` says
+# when one landed), and a run with nothing new says so and runs nothing.
 #
 # Exit codes: 0 every lane passed at the tip; 1 a lane is red or was not measured, or (--plan)
 # lanes are still to judge; 2 usage, a checkout this cannot use, no bx, or a plan that could not
@@ -267,14 +278,76 @@ find_culprit() {
     done
 }
 
+# keep_ceilings: in the sheriff's clone, the size ledger's job ceilings lowered to the reading of
+# the twin's lane where it passed at the tip (`postsubmit.py ceilings`); 0 when it wrote the
+# ledger. The reading is a line of the unit's log, which bx keeps with its pass and hands back to
+# --show-passing for that one unit, running nothing when it holds the pass (bx RFC 0020).
+keep_ceilings() {
+    local ledger_file="deploy/size_ledger.json" lane ceil_rc=0
+    lane="$(python3 -I "$tool" ceilings --head "$tip")" || return 1
+    set +e
+    "$bx_bin" --checks ci --show-passing --results "$work/results-twin.jsonl" -- \
+        python3 -I "$tool" units --head "$tip" --ids "$lane" >"$work/twin.log" 2>&1
+    set -e
+    python3 -I "$tool" ceilings --head "$tip" --log "$work/twin.log" --write "$ledger_file" \
+        || ceil_rc=$?
+    case "$ceil_rc" in
+    10)
+        return 0
+        ;;
+    0 | 7 | 8)
+        return 1
+        ;;
+    *)
+        echo "postsubmit: the ceilings could not be read or written (exit $ceil_rc)" >&2
+        git checkout -q -- "$ledger_file"
+        return 1
+        ;;
+    esac
+}
+
+# keep_rows: the rows of deploy/red-lanes.json the tip's record asks for and the ceilings
+# keep_ceilings lowers, written, committed on the tip in one commit and landed, in the sheriff's
+# clone; nothing in any other (`postsubmit.py rows`, `ceilings`).
+keep_rows() {
+    local rows_rc=0 file="deploy/red-lanes.json" ledger_file="deploy/size_ledger.json"
+    local kept=()
+    python3 -I "$tool" rows --head "$tip" --write "$file" || rows_rc=$?
+    case "$rows_rc" in
+    0 | 7) ;;
+    10)
+        kept+=("$file")
+        ;;
+    *)
+        echo "postsubmit: the red rows could not be read or written (exit $rows_rc)" >&2
+        git checkout -q -- "$file"
+        return 1
+        ;;
+    esac
+    if keep_ceilings; then
+        kept+=("$ledger_file")
+    fi
+    [[ ${#kept[@]} -gt 0 ]] || return 0
+    if ! printf '%s\n' "chore(postsubmit): Keep what the tier judged at ${tip:0:12}" "" \
+        "- red rows and lowered job ceilings the sheriff wrote at the tip" \
+        | git commit -q -F - -- "${kept[@]}"; then
+        echo "postsubmit: the commit of the red rows and ceilings was refused" >&2
+        git checkout -q -- "${kept[@]}"
+        return 1
+    fi
+    bash scripts/land.sh
+}
+
 close_rc=0
 python3 -I "$tool" close --head "$tip" --red-out "$work/red" || close_rc=$?
 case "$close_rc" in
 0)
+    keep_rows || echo "postsubmit: the red rows of ${tip:0:12} did not land (above)" >&2
     echo "postsubmit: every lane passed at ${tip:0:12}"
     exit 0
     ;;
 3)
+    keep_rows || echo "postsubmit: the red rows of ${tip:0:12} did not land (above)" >&2
     echo "postsubmit: no lane is red at ${tip:0:12}, and a lane is flaky (above)" >&2
     exit 3
     ;;
@@ -292,6 +365,7 @@ if [[ -s "$work/red" ]]; then
         find_culprit "$lane" || echo "postsubmit: no culprit named for $lane (above)" >&2
     done
     checkout "$tip"
+    keep_rows || echo "postsubmit: the red rows of ${tip:0:12} did not land (above)" >&2
 fi
 echo "postsubmit: a lane is red or unmeasured at ${tip:0:12} (above)" >&2
 exit 1

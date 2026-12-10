@@ -47,10 +47,28 @@
 #        - resolved ledger entries (entry stale, drift catch)
 #      (R408: round-trip dimension retired; scan is store-direct)
 #
+# Checks 5 to 13 follow: the identity and the home paths a commit would
+# publish, the locks a staged manifest moves, that every staged shell script
+# parses, that no caller is left of a python module the commit removes, that
+# a module of scripts/lib puts its own directory on sys.path before it imports
+# a sibling, that the fleet's planner reads the plan the commit carries, that no
+# test leg counts its tests by hand, and that every generated file under out/**
+# still states the digest of the documents it is generated from.
+# Owner decision 2026-12-05: local verification takes minutes,
+# and every other check is judged by hosted CI on each push to main. The lock
+# freshness check over every lock (hosted Layer L) and the pico C ABI register
+# check (`abi_register --check`, a leg of hosted Layer C0; the landing's
+# `abi-file` action numbers what it finds) left this hook with that decision;
+# Check 7 asks, in seconds, only the locks a commit's manifests move.
+#
 # Install via:
 #   git config core.hooksPath .githooks
 # (one-time per clone; `.githooks/` is tracked, `.git/hooks/` is not)
 set -euo pipefail
+# The hooks are installed together (`core.hooksPath`), so their floor is one:
+# bash 4.0, which `commit-msg` reads the message with (`mapfile`).
+# shellcheck source=scripts/lib/bash-floor.sh
+source "$(dirname "$0")/../scripts/lib/bash-floor.sh" 4 0 || exit 1
 
 repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
@@ -209,27 +227,8 @@ if [[ -n "$staged_rs" ]]; then
         exit 1
     fi
     wz_fmt_scope_load ':' 'pre-commit' || exit 1
-    fmt_bad=""
-    fmt_nl=$'\n'
-    while IFS= read -r path; do
-        [[ -n "$path" ]] || continue
-        place="$(wz_fmt_place "$path")"
-        [[ -n "$place" ]] || continue
-        IFS=$'\t' read -r fmt_pkg fmt_ws <<<"$place"
-        if ! edition="$(wz_fmt_edition ':' "$fmt_pkg" "$fmt_ws")"; then
-            echo "pre-commit: cannot resolve the Rust edition for ${path} from" >&2
-            echo "  the index: $(wz_fmt_manifest_of "$fmt_pkg") inherits one that" >&2
-            echo "  $(wz_fmt_manifest_of "$fmt_ws") does not state, or a manifest" >&2
-            echo "  cannot be read. A guessed edition formats differently, so" >&2
-            echo "  this refuses rather than assumes." >&2
-            exit 1
-        fi
-        [[ "$edition" != - ]] || continue
-        if ! fmt_out="$(git show ":${path}" | rustfmt --check --edition "$edition" 2>&1)" \
-            || [[ -n "$fmt_out" ]]; then
-            fmt_bad="${fmt_bad}${fmt_bad:+$fmt_nl}${path} (edition ${edition})"
-        fi
-    done <<< "$staged_rs"
+    wz_fmt_grade ':' 'pre-commit' rustfmt <<<"$staged_rs" || exit 1
+    fmt_bad="${WZ_FMT_UNFORMATTED%$'\n'}"
     if [[ -n "$fmt_bad" ]]; then
         echo "" >&2
         echo "pre-commit: rustfmt FAIL on the bytes this commit would carry" >&2
@@ -333,40 +332,189 @@ fi
 
 wz_home_path_pending 'pre-commit' ':' || exit 1
 
-# ─── Check 7: every committed lock still resolves (R3013) ──────────
+# ─── Check 7: the locks a staged manifest moves still resolve ──────
 # grades: worktree
 #
-# The commit that moves a lock's SUBJECT owes the lock. Hosted Layer L ("every
-# committed Cargo.lock resolves") is the gate that says so, and it ran only
-# there: the default pre-push defers it, and the commit that moves the subject
-# touches neither lock, so nothing local can fail on it. MEASURED, R3009: the
-# SCE pin took libxml, bindgen and minijinja out of the crate graph, and two
-# standalone workspaces (`deploy/mcu-admin-node`, `deploy/zephyr-app/rust`)
-# kept locks that still listed them. Hosted Layer L went red on the push, and a
-# consumer's `cargo build --locked` of the first target failed with "cannot
-# update the lock file" -- found by them, not by a gate, a day later.
+# A path crate's manifest is read by every workspace that depends on it, so the commit
+# that moves one owes each lock that resolves it, not only crates/Cargo.lock (Check 1).
+# MEASURED, 2026-12-06: after 1af7a43b6c refreshed the side workspaces' locks, a day of
+# manifest commits and SCE pin moves left four of them stale (crates/wz-fuzz,
+# conformance/differential, conformance/differential-shm, examples/pinned-library), so a
+# `cargo build --locked` there failed; hosted Layer L was the only judge, and the runs on
+# main that day were cancelled before it reported.
 #
-# The subject is: the `vendor/sce` pin (a gitlink, which `--name-only` lists as
-# the bare path), any manifest or lock, or the toolchain pin. The check runs
-# only when one is staged, so an ordinary commit pays nothing; when one is, the
-# layer costs about 5 s offline.
+# The narrowed successor of the check the owner decision of 2026-12-05 took out of this
+# hook (c790669d28: local verification in seconds, the heavy checks in hosted CI). That
+# one ran the whole of Layer L over every lock; this one asks only the locks that resolve
+# the package of a staged manifest, a staged lock itself, and for a staged SCE pin the
+# locks that resolve a package of vendor/sce, each with one offline `cargo metadata
+# --locked`: 0.1 to 0.6 s a lock, 6.5 s for all 24 at once (measured 2026-12-06). A
+# commit that stages none of these pays nothing.
 #
-# `worktree` and not `index-content`, the distinction Check 4 records: `cargo
-# metadata` reads the CHECKOUT and has no index mode, so a partly staged lock
-# is graded by the file that is not being committed. Declared rather than
-# repaired, as Check 4's header says.
-staged_lock_subject=$(_staged_matching '(^vendor/sce$|(^|/)Cargo\.(toml|lock)$|^rust-toolchain)') || exit 1
-if [[ -n "$staged_lock_subject" ]]; then
-    lock_rc=0
-    lock_out="$(bash scripts/run-ci.sh --layer L 2>&1)" || lock_rc=$?
-    if (( lock_rc != 0 )); then
-        printf '%s\n' "$lock_out" | grep -E '^\s*L (FAIL|\./)|Layer L' >&2 || printf '%s\n' "$lock_out" >&2
-        echo "" >&2
-        echo "pre-commit: a lock, manifest or pin is staged and a committed Cargo.lock" >&2
-        echo "  no longer resolves against its manifests (Layer L, above)." >&2
-        echo "  Refresh each lock it names, in ITS directory, and stage it:" >&2
-        echo "    (cd <dir> && cargo update --workspace) && git add <dir>/Cargo.lock" >&2
+# Offline, only cargo's `--locked` refusal is a verdict. Any other failure (a crate not
+# in the local cache, no cargo) cannot be classified here; the lock is named with the
+# reason, passed, and left to hosted Layer L, which retries with the index.
+#
+# `worktree`: `cargo metadata` reads the checkout and has no index mode, so a partly
+# staged manifest or lock is graded by the file that is not being committed.
+#
+# A merge is told what it owes, and the commit after it is the one refused (2026-12-07).
+# `merge_keeps_parents_gate.py` holds a merge to its conflict resolution and nothing
+# else, so a merge whose two sides each moved a manifest cannot carry the lock the merged
+# manifests need: this check refused the merge until that lock was staged, and that gate
+# then refused the merge that staged it. MEASURED, 2026-12-07: four lanes stopped between
+# the two, each holding a conflicted merge of main it could conclude neither way. So the
+# commit that concludes a merge (MERGE_HEAD) goes through with the debt named, and the
+# commit whose parent is a merge asks every lock, whether it stages a subject or not.
+# That second half also covers the merge git concludes by itself, which runs no
+# pre-commit at all: conformance/differential-coop/Cargo.lock went stale on main that
+# way the same day, through merges nothing here ever saw.
+
+# The package name of a manifest, from the checkout, or from HEAD when the commit deletes
+# it; empty for a virtual workspace root.
+_lock_manifest_name() {
+    local text
+    if [[ -f "$1" ]]; then
+        text="$(cat -- "$1")" || return 1
+    elif ! text="$(git show "HEAD:$1" 2>/dev/null)"; then
+        return 0
+    fi
+    awk '/^\[/ { inpkg = ($0 ~ /^\[package\][[:space:]]*$/); next }
+         inpkg && /^name[[:space:]]*=/ {
+             v = $0; sub(/^name[[:space:]]*=[[:space:]]*"/, "", v); sub(/".*$/, "", v)
+             print v; exit
+         }' <<<"$text"
+}
+
+# 0 when the lock <1> resolves, as a path package (an entry with no source), one of the
+# newline-separated names <2>.
+_lock_resolves_any() {
+    awk -v names="$2" '
+        BEGIN { n = split(names, a, "\n"); for (i = 1; i <= n; i++) if (a[i] != "") want[a[i]] = 1 }
+        function judge() { if (name != "" && !src && (name in want)) found = 1 }
+        /^\[\[package\]\]/ { judge(); if (found) exit; name = ""; src = 0; next }
+        /^name = "/ && name == "" { name = $0; sub(/^name = "/, "", name); sub(/".*$/, "", name); next }
+        /^source = / { src = 1 }
+        END { judge(); exit (found ? 0 : 1) }' "$1"
+}
+
+staged_lock_subject=$(_staged_matching '(^vendor/sce$|(^|/)Cargo\.(toml|lock)$)') || exit 1
+lock_concludes_merge=0
+if git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
+    lock_concludes_merge=1
+fi
+lock_follows_merge=0
+if (( ! lock_concludes_merge )) && git rev-parse -q --verify 'HEAD^2' >/dev/null 2>&1; then
+    lock_follows_merge=1
+fi
+if [[ -n "$staged_lock_subject" ]] || (( lock_follows_merge )); then
+    lock_names=""
+    lock_direct=""
+    while IFS= read -r subject; do
+        [[ -n "$subject" ]] || continue
+        case "$subject" in
+            vendor/sce)
+                if [[ -d vendor/sce ]] \
+                    && sce_manifests="$(find vendor/sce -name Cargo.toml -not -path '*/target/*')" \
+                    && [[ -n "$sce_manifests" ]]; then
+                    while IFS= read -r manifest; do
+                        lock_names+="$(_lock_manifest_name "$manifest")"$'\n'
+                    done <<<"$sce_manifests"
+                else
+                    echo "pre-commit: the SCE pin is staged and vendor/sce holds no manifest;" \
+                        "the locks that resolve it are left to hosted Layer L" >&2
+                fi
+                ;;
+            Cargo.lock | */Cargo.lock)
+                lock_direct+="$subject"$'\n'
+                ;;
+            *)
+                manifest_name="$(_lock_manifest_name "$subject")" || exit 1
+                if [[ -n "$manifest_name" ]]; then
+                    lock_names+="$manifest_name"$'\n'
+                elif [[ "$subject" == */* ]]; then
+                    lock_direct+="${subject%/*}/Cargo.lock"$'\n'
+                else
+                    lock_direct+="Cargo.lock"$'\n'
+                fi
+                ;;
+        esac
+    done <<<"$staged_lock_subject"
+
+    if ! all_locks="$(git ls-files -- ':(glob)**/Cargo.lock' ':(exclude)vendor/**')"; then
+        echo "pre-commit: git ls-files could not list the committed locks." >&2
         exit 1
+    fi
+    asked_locks=""
+    while IFS= read -r lock; do
+        [[ -n "$lock" && -f "$lock" ]] || continue
+        if (( lock_follows_merge )) \
+            || [[ $'\n'"$lock_direct" == *$'\n'"$lock"$'\n'* ]] \
+            || { [[ -n "${lock_names//$'\n'/}" ]] && _lock_resolves_any "$lock" "$lock_names"; }; then
+            asked_locks+="$lock"$'\n'
+        fi
+    done <<<"$all_locks"
+
+    if [[ -n "$asked_locks" ]] && ! command -v cargo >/dev/null 2>&1; then
+        echo "pre-commit: no cargo on PATH; the locks this commit moves are left to" \
+            "hosted Layer L:" >&2
+        while IFS= read -r lock; do
+            if [[ -n "$lock" ]]; then
+                echo "    $lock" >&2
+            fi
+        done <<<"$asked_locks"
+        asked_locks=""
+    fi
+    lock_stale=""
+    while IFS= read -r lock; do
+        [[ -n "$lock" ]] || continue
+        lock_dir="."
+        [[ "$lock" == */* ]] && lock_dir="${lock%/*}"
+        if lock_out="$(cd "$lock_dir" && cargo metadata --locked --offline --format-version 1 \
+            2>&1 >/dev/null)"; then
+            continue
+        fi
+        if [[ "$lock_out" == *"because --locked was passed"* ]]; then
+            lock_stale+="$lock"$'\n'
+            continue
+        fi
+        lock_why="cargo metadata failed"
+        while IFS= read -r line; do
+            if [[ "$line" == error* ]]; then
+                lock_why="$line"
+                break
+            fi
+        done <<<"$lock_out"
+        echo "pre-commit: $lock does not resolve offline ($lock_why); passed," \
+            "hosted Layer L judges it" >&2
+    done <<<"$asked_locks"
+
+    if [[ -n "$lock_stale" ]]; then
+        if (( lock_concludes_merge )); then
+            echo "pre-commit: this commit concludes a merge, and these committed locks no" >&2
+            echo "  longer resolve against the merged manifests (cargo metadata --locked):" >&2
+        elif (( lock_follows_merge )); then
+            echo "pre-commit: the commit before this one is a merge, and these committed locks" >&2
+            echo "  no longer resolve against their manifests (cargo metadata --locked):" >&2
+        else
+            echo "pre-commit: this commit moves what these committed locks resolve, and they" >&2
+            echo "  no longer resolve against their manifests (cargo metadata --locked):" >&2
+        fi
+        while IFS= read -r lock; do
+            if [[ -n "$lock" ]]; then
+                echo "    $lock" >&2
+            fi
+        done <<<"$lock_stale"
+        if (( lock_concludes_merge )); then
+            echo "  A merge carries its conflict resolution and nothing else, so it goes through" >&2
+            echo "  WITHOUT them. The next commit owes each, as a commit of its own, and is" >&2
+            echo "  refused here until every lock resolves:" >&2
+            echo "    (cd <dir> && cargo update --workspace) && git add <dir>/Cargo.lock" >&2
+        else
+            echo "  Refresh each in its own directory, with no version moved, and stage it:" >&2
+            echo "    (cd <dir> && cargo update --workspace) && git add <dir>/Cargo.lock" >&2
+            exit 1
+        fi
     fi
 fi
 
@@ -374,8 +522,8 @@ fi
 # grades: index-content
 #
 # A script that no longer parses fails every lane that sources it, and nothing
-# local refused it: Layer L parses `scripts/run-ci.sh` only when a lock subject
-# is staged (Check 7), so a commit touching the script alone went through. MEASURED,
+# local refused it: no check here ran the script, so a commit touching it alone
+# went through. MEASURED,
 # 2026-12-05: an apostrophe in a quoted `${var:-default}` left run-ci.sh unparsable
 # and reached the integration branch. `bash -n` reads the STAGED BYTES, so the
 # check grades what this commit carries, in milliseconds a file.
@@ -396,6 +544,101 @@ if [[ -n "$staged_shell" ]]; then
     fi
 fi
 
+# ─── Check 9: no caller is left of a python module this commit removes ─
+# grades: index-content
+#
+# A module a commit deletes or renames while a file it carries still imports it
+# or names its path fails every lane that loads that file, and no check here
+# asked: on 2026-12-08 a branch deleted two gates under scripts/lib while three
+# other gates still imported them, and lanes found it one at a time. The gate
+# reads the commit's own deletions and renames and the STAGED bytes of every
+# python, shell, YAML, TOML and Rust file and of the hooks, and names each call
+# it finds by file and line (scripts/lib/removed_module_callers_gate.py).
+removed_callers_rc=0
+python3 -I scripts/lib/removed_module_callers_gate.py ':' || removed_callers_rc=$?
+if (( removed_callers_rc )); then
+    echo "  Move each caller named above off the module and stage it, or keep the module." >&2
+    exit 1
+fi
+
+# ─── Check 10: scripts/lib puts its directory on sys.path (2026-12-08) ─
+# grades: index-content
+#
+# `python3 -I`, the spelling this hook and others call their gates with, leaves
+# the script's directory off sys.path. A module of scripts/lib that imports a
+# sibling without inserting its own directory first ran when called the one way
+# and failed with ModuleNotFoundError when called the other. The gate reads the
+# index (`':'`), so it grades what this commit carries, in about 3 s; a commit
+# that stages no module of scripts/lib pays nothing.
+staged_lib_py=$(_staged_matching '^scripts/lib/[^/]+\.py$') || exit 1
+if [[ -n "$staged_lib_py" ]]; then
+    sibling_rc=0
+    python3 -I scripts/lib/sibling_import_path_gate.py --check ':' || sibling_rc=$?
+    if (( sibling_rc )); then
+        echo "  Put the line before the import and stage the module again." >&2
+        exit 1
+    fi
+fi
+
+# ─── Check 11: the fleet's planner reads the plan this commit carries ─
+# grades: index-content
+#
+# A lane declared in scripts/lib/lanes.toml and dispatched in run-ci.sh with no
+# workflow step to run it made the fleet's planner refuse every tree after it
+# (2026-12-07), and `runci_plan.py --check`, which names such a lane, ran only on
+# hosted CI after the landing. A commit that stages one of the plan's inputs (the
+# dispatch script, the hosted workflows, bx.toml, the lane declaration, the
+# planner's own modules) has the STAGED texts judged by the same check; any other
+# commit passes it untouched (`--tree ':'`).
+plan_rc=0
+python3 -I scripts/lib/runci_plan.py --check --tree ':' || plan_rc=$?
+if (( plan_rc )); then
+    echo "  Stage the step, the declaration or the dispatch line the planner asks for above." >&2
+    exit 1
+fi
+
+# ─── Check 12: no test leg counts its tests by hand (2026-12-08) ─
+# grades: index-content
+#
+# A test leg is judged by the names its harness lists (scripts/lib/test_sets.py);
+# a `passed` count matched out of libtest's summary, or a count handed to
+# `_runci_guarded_test`, is the hand-kept number that judgement replaced, and the
+# record tables have one form. The check reads the index (`--tree ':'`), so it
+# grades what this commit carries, in under a second, and only when this commit
+# stages a script, a workflow, a hook or a record.
+staged_test_sets=$(_staged_matching '^(scripts/[^/]+\.sh|scripts/lib/[^/]+\.(py|sh)|\.github/workflows/|\.githooks/|deploy/test-sets/)') || exit 1
+if [[ -n "$staged_test_sets" ]]; then
+    test_sets_rc=0
+    python3 -I scripts/lib/test_sets.py --check --tree ':' || test_sets_rc=$?
+    if (( test_sets_rc )); then
+        echo "  Run the command through _runci_guarded_test, or put the record row in its form." >&2
+        exit 1
+    fi
+fi
+
+# ─── Check 13: a generated file still describes its sources (2026-12-10) ─
+# grades: index-content
+#
+# Every file under out/** that opens with SCE's drift header states the digest of
+# the documents it is generated from, imports included (SCE ADR 0094). A commit
+# that edits one of those documents and does not regenerate leaves the header
+# describing the old bytes, and only Layer B2, a lane run after the landing,
+# regenerated to see it: on 2026-12-10 four commits added switches to the session
+# core's feature model, which three statecharts import, and the nightly lane named
+# the three files a day later. The gate recomputes each digest from the STAGED
+# bytes (`':'`) by the pinned SCE's rule, in about a second and without SCE, and
+# names every file to regenerate; a commit that stages no SCXML document, nothing
+# under out/ and no SCE pin pays nothing.
+staged_codegen=$(_staged_matching '(\.scxml$|^out/|^vendor/sce$)') || exit 1
+if [[ -n "$staged_codegen" ]]; then
+    source_hash_rc=0
+    python3 -I scripts/lib/out_source_hash_gate.py --check ':' || source_hash_rc=$?
+    if (( source_hash_rc )); then
+        echo "  Regenerate out/** with the pinned SCE and stage what it writes." >&2
+        exit 1
+    fi
+fi
+
 # ─── Check 4: Mnemosyne SSOT gate ──────────────────────────────────
 # grades: worktree
 #
@@ -407,10 +650,14 @@ fi
 # header already records that shape ("Check 4 is blind to the schema
 # case in the shape that has actually fired") — this line makes it a
 # declaration the gate holds rather than a note in a neighbour.
+#
+# Through scripts/lib/validate_once.py, which replays a pass recorded for the
+# same checkout, index, committed store and program, and runs the validator
+# otherwise; its docstring lists what the key holds.
 if ! command -v mnemosyne-cli >/dev/null 2>&1; then
     echo "pre-commit: mnemosyne-cli not on PATH — install with" >&2
     echo "  cargo install --path /path/to/mnemosyne/crates/mnemosyne-cli" >&2
     exit 1
 fi
 
-exec mnemosyne-cli validate-workspace
+exec python3 -I scripts/lib/validate_once.py

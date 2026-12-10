@@ -1,6 +1,6 @@
-# Formal models of wz: the promises are written here, and SCE's judge checks them once wz pins it
+# Formal models of wz: the promises are written here, and SCE's judge checks them
 
-Status, 2026-11-28: each configuration here has been run by hand with the TLC release SCE pins (1.7.4), and each run's outcome is the one models.json declares, but for the configurations section 7 changed or added, which have not been run since; the judge itself, which also checks state counts, promises and what stays possible, waits for SCE (section 4).
+Status, 2026-12-08: every manifest here is judged by the judge of the SCE revision wz pins, `sce-codegen formal models --manifest`, in Layer FM, once a night (nightly.yml, `formal-models`; section 6). Its refusals of the declarations and how each is met are section 7.
 
 wz is to be generated from SCE documents for Rust and C, and checked with TLA+ as SCE ADR 0115 lays
 out (`vendor/sce/docs/adr/0115-*.md`): a promise module (level 1) says what a user may rely on, a
@@ -30,10 +30,15 @@ promises those levels will be held to.
 | `FragmentPacingService.tla` | 1, promise | A paced writer's fragments: at most `Burst` in a row each less than `Gap` after the one before, none delayed past the gap after the last write, a datagram that is not a fragment never delayed, and `Burst` fragments let through between two waits |
 | `FragmentPacing.tla` | 2, protocol | The pacer (S1 29): the rule `sources/algorithms/fragment_pacing_wait.scxml`, its run taken and given back. `Refines` checks it against the promise |
 | `FragmentPacing*.cfg` | bounded exploration | A burst of two, a gap of three, six datagrams of either kind over five ticks; one configuration per part taken out |
-| `PicoApiService.tla` | 1, promise | What a program written to zenoh-pico's API may rely on: a session opened and closed, declarations and their undeclaration, the samples a put or a delete delivers by reliability and congestion control, a get's replies and its one end (`QueryFinalService` instantiated whole as the queryable's clause), what a liveliness subscriber is told; the network's faults as environment |
+| `ApiService.tla` | 1, promise | What a program written to the zenoh API may rely on of one session, every preset keeping it: declarations on an open session ended by its close, no callback of what is gone, a sample given on a key it intersects once and in its publisher's and channel's order with no reliable BLOCK one skipped while the link holds, a get's sent replies and its one end, liveliness tellings that alternate and tell no death of a token alive while the link holds; no mechanism, nothing taken as given |
+| `PicoApiService.tla` | 2, protocol | `Refines` checks it against `ApiService`, each part needed for that. What a program written to zenoh-pico's API may rely on: a session opened and closed, declarations and their undeclaration, the samples a put or a delete delivers by reliability and congestion control, a get's replies and its one end (`QueryFinalService` instantiated whole as the queryable's clause), what a liveliness subscriber is told; the network's faults as environment |
 | `PicoApiService*.cfg` | bounded exploration | One of each over one session; three samples of one publisher on two keys in every class; two tokens and two liveliness subscribers; two gets reaching two queryables; one configuration per assumption taken out |
+| `WzApiService.tla` | 2, protocol | wz's API promise: every clause of `PicoApiService` and DELIVERED, a reliable BLOCK sample reaching every subscriber known at its put before the next settle (`DeliveredBySettle`), which zenoh-pico does not keep; `WzRefines` checks `ApiService` with DELIVERED beside it, `RefinesPico` that it is a promise of the preset's too |
+| `WzApi.tla` | 2, composition | One session of wz's C API whole: `EntityLifecycleService` (the life, at the grain of a call's begin and return on threads) and `WzApiService` (the data) joined at the calls they share; `ApiRefines` checks `WzRefines` with the life beside it, `RefinesData` and `RefinesLife` every behaviour is one of each |
+| `WzApiService*.cfg`, `WzApi*.cfg` | bounded exploration | The samples run of `PicoApiService` under the settle, and its run without `TimelyLink`; two threads over a publisher and a subscriber, a get and a queryable, a token and a liveliness subscriber |
+| `api-trace/` | 5, a run of the code | `TraceWzApi.tla`, the trace validation of a run of the pico C ABI the `api-trace` door recorded against `WzApi`, its checker `scripts/lib/api_trace_check.py`, and the traces its selftest judges; its README says what is recorded, how a run is projected on each session, and what a trace cannot say |
 | `conn-events/` | 1 and 2, with its own manifest | `ConnEventsService` (what a connectivity listener of a pico C ABI session may rely on: an attach for every face attached when it registers, then every change of each place in order, none twice) and `ConnEvents` (two slots a place, one sequence, one deliverer, the registration's history), their configurations and `conn-events/models.json`, and the inductive invariant `IndInv` Apalache checks at three sizes (`apalache/` holds its obligations for manual runs, outside the judge); its README says what each part keeps |
-| `app-transport/` | 1 and 2, with its own manifest | `AppTransportService` (what a program that supplies a session's transport and the session may rely on: one call of the session's at a time on a link, the next bytes offered in order, a run handed in taken whole or not at all, drained only before the close, no close on a link the program ended, no call after release) and `AppTransport` (the table of a transport's links, the host, the writers and reader, the program as environment), their configurations and `app-transport/models.json`; its README says what each part keeps and the four defects of the table the model found, fixed 2026-12-01 |
+| `app-transport/` | 1 and 2, with its own manifest | `AppTransportService` (what a program that supplies a session's transport and the session may rely on: one call of the session's at a time on a link, the next bytes offered in order, a run handed in taken whole or not at all, drained only before the close, no close on a link the program ended, no call after release) and `AppTransport` (the table of a transport's links, the host, the writers and reader, the program as environment), their configurations and `app-transport/models.json`; its README says what each part keeps and the four defects of the table the model found, fixed 2026-12-01; the inductive invariant `IndInvBounded` Apalache checks at four sizes |
 | `transport/` | 4, generated, with its own manifest | The proposed transport chart's model as SCE writes it, and the contract modules of its two seams (`transport_seam`, stacked on SCE's `link_tx`, and `session_seam`); its README says what each run checks, the bounds and why they suffice |
 | `DeclarationReplicaService.tla` | 1, promise | What a peer reached through a face or a group may rely on of a session's declarations: told the state once while its destination is up, then every change of a row its link set admits; with the exclusion switch, a told peer holds exactly that state and never an entity without its key expression |
 | `DeclarationReplicas.tla` | 2, protocol | How the session keeps it (`docs/design/d4-declarations-once.md`): one fan-out over the destinations the admit predicate passes, one transfer when a destination comes up, a refusing destination excluded under the switch. `Refines` checks it against the promise |
@@ -249,7 +254,7 @@ profiles); it still refines the service, whose promise without the switch does n
 |---|---|---|---|
 | `Exclusion` | a destination that refuses a delta is excluded and told the state again when it returns | a synced peer that lacks a row (`Exact`) | kept (the preset's own) |
 | `Synced` | a delta waits for the destination's transfer | a row told twice, by the delta and by the transfer (`AtMostOnce`) | broken |
-| `KeysFirst` | the transfer sends key expressions before the entities that name them | an entity told before its key expression (`InOrder`) | broken |
+| `KeysFirst` | the transfer sends key expressions before the entities that name them | an entity told before its key expression (`InOrder`) | kept: the promise states what a peer holds once its link is read, which the order of one transfer does not change; the order is the wire's clause |
 
 Not modelled: the paced transfer (its cursor keeps the order and the once of the one-lap form,
 and is compiled only where the pacing policy is reachable), the Interests a peer asks (a filtered
@@ -410,37 +415,33 @@ Carried:
   seam's frame and not the frame below it; and its world counts no frames, so that a send hands the
   link one frame is not stated. Both are with the SCE session.
 
-## 3. The judge is SCE's, and the SCE revision wz pins cannot run it on this manifest
+## 3. The judge is SCE's
 
-- At wz's pin (`vendor/sce` at 2d736122d01, SCE's main on 2026-11-27) the judge is
-  `scripts/formal/models.py`. It reads one manifest, its own tree's
-  (`ROOT = Path(__file__).resolve().parents[2]`, `MANIFEST = FORMAL / "models.json"`, lines 58-60),
-  and has no option for another (`--self-test`, `--record`, `--only`, `--shard`, `--workers`).
-  Running it by its path from the vendored tree is the plan SCE ADR 0146 rejected: a path and keys
-  that no contract states, and a second runner of TLC beside the generator's.
-- The judge wz runs is `sce-codegen formal models --manifest <file>` (SCE ADR 0146, D1 and D7). It
-  reads the modules beside the manifest, pins TLC 1.7.4 by digest in
-  `sce-build/src/formal/toolchain.json`, fetches nothing (`sce-codegen formal install` does),
-  refuses a manifest that names a tool, and leaves with 15 when a tool is missing. It is on SCE's
-  branch `adr0144-formal-judge` (92dee02bf86), item 446 of SCE's landing queue, and not yet on
-  SCE's main.
-- What SCE has to land for wz: that branch on its main. Levels 1 and 2 need nothing more.
-- Landed: SCE's main carries `sce-codegen formal` from 3fbffb5110d (models, proofs, traces,
-  isolation, properties, quantities, install). The formal track names the revision on or after it
-  that wz pins; section 6 is the gate wz applies with that pin move.
+- The judge wz runs is `sce-codegen formal models --manifest <file>` (SCE ADR 0146, D1 and D7),
+  of the revision `vendor/sce` pins (ac5e3072e04, 2026-12-07), reached as every consumer reaches
+  the pinned binary (`sce_codegen_ensure` and `sce_codegen_binary` of
+  `scripts/lib/sce-codegen-oracle.sh`). It reads the modules beside the manifest, pins TLC 1.7.4
+  and Apalache by digest in `sce-build/src/formal/toolchain.json`, fetches nothing
+  (`sce-codegen formal install` does), refuses a manifest that names a tool, and leaves with 15 when
+  a tool is missing.
+- wz keeps no judge of its own: a second reader of TLC's answers would judge what the judge judges,
+  and less soundly (TLC ends every violated property with exit 13 and names none of the temporal
+  ones, so a property is read only by a run that checks it alone).
+- A module SCE generates (`transport/`) carries the digest of the semantics it was generated
+  against, and the judge refuses one generated at another revision: it is generated again at the
+  revision wz pins, in the commit that moves the pin.
 
 ## 4. Order of work
 
 1. Done: the promise and the protocol of the query's Final (sections 1 and 2).
-2. When item 446 is on SCE's main: move `vendor/sce` to it; build `sce-codegen` from the pin
-   (`cargo build --bin sce-codegen --features cli -p sce-build`); `sce-codegen formal install
-   --tool tlc`; `sce-codegen formal models --manifest docs/formal/models.json --record`, which
-   writes the two holding runs' counts of distinct states that `models.json` does not record yet
-   (the judge refuses a holding run without one), and read the diff; then the same command without
-   `--record` must exit 0. Then register it as a lane: exit 1 is a verdict, 15 is "could not run"
-   and no pass.
-3. Promises of the next mechanisms, level 1 first: the declaration sync (S2 44 of
-   `docs/zenoh-logic-as-sce-kinds.md`) and the unicast link (`sources/session/unicast_link.scxml`).
+2. Done: `vendor/sce` pins the judge, and Layer FM runs it (section 6).
+3. Promises of the next mechanisms, level 1 first: each link's replay of the session's
+   declarations in the cooperative engine, which tells whether every link's peer has been told them all
+   (`crates/wz-capi-coop/src/engine.rs` @ `pub fn declarations_synced(&self) -> bool {`), and the
+   unicast link (`sources/session/unicast_link.scxml`). The replay does the work of the
+   declaration sync (S2 44 of `docs/zenoh-logic-as-sce-kinds.md`), a table of the tokio engine's
+   alone that retires with `wz-runtime-tokio` at row T9 of `docs/design/tokio-engine-exit.md`
+   (section 7.4 of the census, W16).
    The link is an SCE document already, so its protocol model is the one D7 generates; only its
    promise is written by hand.
 4. When SCE builds D7 (`sce-codegen model`): the table of held Finals moves into an SCE document,
@@ -458,94 +459,117 @@ Carried:
   check says so until level 5 reads runs of the code.
 - That the promise is what a querier and a queryable rely on. A person reads it.
 
-## 6. The gate, ready to apply with the pin move
+## 6. Layer FM: every manifest, judged
 
-Nothing of this runs before `vendor/sce` moves to the revision the formal track names green. The
-pin move is its own commit, by its own procedure, the submodule pointer checked; the steps below go
-in the same integration.
+`layer_fm_formal_models` in `scripts/run-ci.sh` runs the pinned judge on `docs/formal/models.json`
+and on every `docs/formal/*/models.json`. Exit 0 passes, 1 is a verdict, and 15 (a pinned tool
+missing) is a FAIL. The lane has the judge install TLC and Apalache first, each with the Java it
+runs on, into `~/.cache/sce-formal`, fetching only what is not already the pinned one; `scripts/lib/formal_tools.py` keeps the same cache for the one other
+reader of a module here, `api_trace_check.py`. `WZ_FM_SHARDS=N` with `WZ_FM_SHARD=K` judges the
+part K+1 of N of each manifest's runs (`--shard`).
 
-1. **Tools.** `sce-codegen formal install --tool tlc` and `--tool apalache` (each installs the Java
-   runtime it runs on): TLC for every run, Apalache for its standard module `Apalache`, which
-   both modules of `conn-events/` extend and the judge hands TLC from the pinned Apalache, and for
-   the inductive runs of `conn-events/models.json`, which it checks itself.
-   They are kept under `~/.cache/sce-formal` (TLC also where `TLA2TOOLS` names), admitted by the
-   digests of `vendor/sce/sce-build/src/formal/toolchain.json`. A build host carries them through a
-   `[tools]` row of `bx.toml` whose `version_file` is that file, as `arm-gnu-toolchain`'s row
-   reads its script.
-2. **The first record, once, by the integration.** For each manifest:
-   `sce-codegen formal models --manifest docs/formal/models.json --record` and
-   `sce-codegen formal models --manifest docs/formal/conn-events/models.json --record`, the binary
-   reached as every other consumer reaches it (`sce_codegen_ensure` and `sce_codegen_binary` of
-   `scripts/lib/sce-codegen-oracle.sh`). Read the diff: only `states` may move. The counts written
-   by hand (`PicoApiService`, `FragmentPacing`, the four of `conn-events`) must come back unchanged
-   or their difference be read before it is committed. `--record` runs past the problems of the
-   declaration (`models.rs`, `run`: they stop only a run without it), so it writes the counts even
-   where the declaration is refused. Section 7's last two rows are fixed in the declaration and
-   their runs are read by hand, not run: this first record is their first run, and the layer is
-   applied once it answers as declared; `conn-events/models.json` is refused nothing.
-3. **The layer, in `scripts/run-ci.sh`**, beside Layer B2, its id free today (`FM`):
+The hosted job `formal-models` of `.github/workflows/nightly.yml` builds the pinned `sce-codegen`
+(`scripts/build-sce.sh`) and runs the layer in three shards, armed and installing. On a machine of
+its own: `bash scripts/run-ci.sh --layer FM`.
 
-   ```bash
-   layer_fm_formal_models() {
-       sce_codegen_ensure "Layer FM"
-       case $? in
-           0) ;;
-           2) echo "Layer FM SKIP (see the reason above)"; return 0 ;;
-           *) echo "Layer FM FAIL: sce-codegen oracle" >&2; return 1 ;;
-       esac
-       local bin manifest rc failed=0
-       bin="$(sce_codegen_binary "$WZ_SCE_DIR")"
-       for manifest in docs/formal/models.json docs/formal/*/models.json; do
-           "$bin" formal models --manifest "$manifest"
-           rc=$?
-           case $rc in
-               0) ;;
-               15) if [[ "${WZ_SCE_ORACLE_REQUIRE:-0}" == "1" ]]; then
-                       echo "Layer FM FAIL: $manifest: a pinned formal tool is missing" >&2
-                       failed=1
-                   else
-                       echo "Layer FM SKIP ($manifest: a pinned formal tool is missing; run: $bin formal install)"
-                   fi ;;
-               *) echo "Layer FM FAIL: $manifest (exit $rc)" >&2; failed=1 ;;
-           esac
-       done
-       return "$failed"
-   }
-   ```
+A holding run records the distinct states it explores, and the judge refuses one that records
+none or whose count moved: `sce-codegen formal models --manifest <file> --record` writes them, and
+its diff is read before it is committed (only `states` may move).
 
-   registered as `run_layer FM layer_fm_formal_models || overall=1` after `run_layer B2`, and in
-   every list of the layers the plan and the census read (`--layer` help, `[checks.ci]` of
-   `bx.toml`, `scripts/lib/runci_plan.py`). Exit 1 is a verdict; 15 is "could not run", never a
-   pass.
-4. **The hosted job.** `codegen-verify` in `.github/workflows/ci.yml` (Layers B, B2 and Bc), which
-   already builds the pinned `sce-codegen`: a step that restores `~/.cache/sce-formal` keyed by the
-   hash of `toolchain.json` and runs `formal install` on a miss, then
-   `bash scripts/run-ci.sh --layer FM` with `WZ_SCE_ORACLE_REQUIRE=1`. The job's 30-minute budget
-   is measured on the first hosted run (the largest run here is
-   `conn-events/ConnEvents_four_changes.cfg`, 5,169,983 states), and `conn-events/` adds 31
-   Apalache checks (three obligations for each of three holding inductive runs, base and step for
-   each of eleven violating ones); past it the runs are spread with `--shard k/N` over a matrix.
-5. **Not in this step:** `formal isolation` (a gate of the push's ranges) and `formal proofs`; wz has
-   no proofs manifest.
+## 7. What the judge at the pin refused of these manifests, and how each is met
 
-## 7. What the judge at 3fbffb5110d refuses of these manifests today
+Its declaration checks, run on 2026-12-08 with the pinned binary (`--only` naming no module, so
+TLC ran nothing), refused nothing of `conn-events/models.json` or `transport/models.json`. What it
+refused of the other two, each met by adding a run, never by taking a check out:
 
-Read by hand against `declared` in `sce-build/src/formal/models.rs` at that revision, not run.
-`conn-events/models.json`: nothing, its inductive runs read against `declared` in
-`sce-build/src/formal/inductive.rs` at the same revision. `models.json`:
-
-| Model | Refused | Fix |
+| Manifest | Refused | Met by |
 |---|---|---|
-| `QueryFinals`, `ResetGenerations`, `SecondLinks`, `FaceCollisions`, `E2eCounters` | a holding run records no distinct states (nine runs) | the first `--record` (section 6, step 2) |
-| `ResetGenerations`, `SecondLinks`, `FaceCollisions`, `E2eCounters`, `FragmentPacing` | a model that states no progress must say why | `no_progress` declared with the reason, 2026-11-28 |
-| `FragmentPacing` | its holding run recorded no states | 57,162, the count of the hand run (section 2) |
-| `ResetGenerations` | `ResetGenerations.cfg` checks `Refines`, a temporal property, under `CONSTRAINT Short`, where a cut behaviour meets its fairness for nothing | fixed: the holding run and the run without `RefuseFull` (whose promise run checks `Refines`) take no constraint. With `Remember`, `Latest` and `NeverEvict` in, a peer's endings rise, so it has at most one a generation and the states are finite by the model's constants; `Short` stays in the three runs that take one of those out, which check an invariant only |
-| `FaceCollisions` | `GraphKept` is checked, and no run shows it can fail | fixed: `FaceCollisions_without_park_graph.cfg` takes `Park` out and checks `GraphKept`. The graph is keyed by the node's zid, so a kept link admitted beside the face it replaces loses the node's link when that face departs: the trace `Fresh(l1)`, `Rival(l2, l1, TRUE)`, `Depart(l1)` ends with `faces = {l2}` and `graph = FALSE`. That is why `Park` exists; the promise is broken by the same trace's second step, two faces held |
+| `models.json` | a holding run records no distinct states (QueryFinals, ResetGenerations, SecondLinks, FaceCollisions, E2eCounters, WzApiService, WzApi) | `--record`, its diff read (section 6) |
+| `models.json` | `EntityLifecycles_without_fairness.cfg` and `_inside_waits_without_program_order.cfg` do not say whether the promise is broken or kept | broken without the fairness (`EntityLifecycleService`'s `Spec` carries it: TLC finds `Refines` violated); kept without the program's order (the promise takes `ProgramOrder` as given: `Refines` holds) |
+| `models.json` | `WzApiService` and `WzApi` check invariants no run shows can fail | each part of `PicoApiService` taken out of `WzApiService` by a run of its own; `TimelyLink` and `StreamLink` out of `WzApi`; the refinements broken by mutants (section 8) |
+| `models.json` | `WzApiService` refines `PicoApiService` and `WzApi` refines `WzApiService`, neither abstract | the promise written as ADR 0115 D1 has it: `ApiService`, abstract, which `PicoApiService`, `WzApiService` and `WzApi` each refine, the last two by a composition (section 8) |
+| `models.json`, `app-transport/models.json` | `DeclarationReplicas_without_order.cfg`, and the runs without `SeeWritables` or `KeepLentRow` and `AppTransport_counter_wraps.cfg`, say the promise broken where TLC finds it kept | each declared kept, with why: the replicas' promise states what a peer holds once its link is read, not the order it reads in; the transport's promise is of safety alone and names no row |
+| `app-transport/models.json` | `AppTransport_without_release_accepted_with_listener.cfg` declares `AcceptedLetGo` violated and checks `Refines` too (TLC names no temporal property it finds violated) | two runs of the same part, each checking one property |
+| `app-transport/models.json` | `Unblocks`, `DrainedTold`, `Forgotten`, `CloseOnce` and `TypeOK` of `AppTransport`, and the checks of `AppTransportEndCause`, shown by no run to fail | runs of parts and mutants (`app-transport/README.md`, "Each check has a run that fails it"), and three parts of the causes |
 
-Every module of `docs/formal` is in the manifest, every configuration is declared, and no module
-takes anything on trust. Neither fix changes an action of a model: the `ResetGenerations` one moves
-where the constraint is, its finiteness read from the actions; the `FaceCollisions` one adds a
-configuration whose trace is read by hand. Neither is run: the first record (section 6, step 2)
-runs both, and a `GraphKept` run that holds, or a `ResetGenerations.cfg` that does not end, is a
-finding to read before the record is committed. With them, and the nine counts recorded, the judge
-refuses nothing of `models.json`, so section 6's layer runs both manifests without `--record`.
+## 8. wz's promise past the preset's, and a run of the code read against it (2026-12-08)
+
+Two defects of the pico C ABI broke what `PicoApiService` and `EntityLifecycleService` state: a
+close returned while a queryable's or a liveliness subscriber's callback it ended still ran on
+another thread (`vendor/zenoh-pico/tests/z_api_callback_drop_on_undeclare_test.c` @
+`void test_queryable_callback_drop_on_undeclare(bool background) {`, the close of
+the background form), and a declared publisher's samples did not reach a peer that did not answer
+its Interest. No check tied the code to the models, so the models did not see either.
+
+**The promise.** The second defect is not one of the preset's promise: zenoh-pico 1.10.2 drops
+the sample there too, a publisher's write waiting on its write filter
+(`vendor/zenoh-pico/src/api/api.c` @ `// Check if write filter is active before writing`), and
+the upstream control run of the defect lost it. Under the coordinator's ruling of 2026-12-08,
+`PicoApiService` stays the preset's promise and a run of zenoh-pico is read against it alone;
+`WzApiService` extends it with DELIVERED, wz's stronger promise, and a run of wz is read against
+`WzApi`, which holds it. The difference is the row "a reliable BLOCK sample to a subscriber
+whose session does not answer the publisher's Interest" of section 7 of
+`docs/upstream-parity.md`, the table of where a preset departs from its original by decision,
+which names this section; the two say one fact.
+
+DELIVERED is stated with a settle: an environment step that says a lease has passed with every
+link holding. A subscriber is known once a settle has passed since its declaration, so its
+declaration has reached every session; under `TimelyLink` no settle passes while a reliable BLOCK
+sample put to a known subscriber is still in flight, and a link lost forgets what was owed. The
+configuration without `TimelyLink` finds the settle that passes with a sample owed.
+
+**The composition.** `WzApi` joins the life and the data where they meet: a declaration is taken
+by both, an undeclaration and a close begin in the life and end the data's entity when they
+return, a callback begins in the life as the data hands it a sample, a query, a reply or a
+liveliness telling, and a get's Final or timeout is both. It is the mapping of the API promise's
+samples and queries onto the life promise. Its runs check
+`RefinesData` and `RefinesLife`, run by Layer FM (section 6).
+
+**The promise they refine.** `ApiService` is the promise of SCE ADR 0115, D1: what a program
+written to the zenoh API may rely on of one session, every preset keeping it, and no mechanism
+(no route, queue, frame or lease; nothing taken as given). It is abstract: it is run by what
+refines it. `PicoApiService` refines it under the mapping of its variables, the samples due to a
+subscriber being the reliable BLOCK samples in flight to it (`Refines`), and each of its parts is
+needed for that. `WzApiService` and `WzApi` refine the same promise, each by a composition, as
+SCE composes its timed module's (`W3CTest388Timed`, `TimedRefines == Refines /\ UntimedFair`):
+`WzRefines == Refines /\ []DeliveredBySettle`, the refinement it extends from `PicoApiService`
+with its own clause beside it, and `ApiRefines == WzRefines /\ RefinesLife`, the life's promise
+beside that. That a behaviour of `WzApiService` is one of `PicoApiService` (`RefinesPico`) and one
+of `WzApi` one of `WzApiService` (`RefinesData`) is still checked, each as a property of the
+holding runs.
+
+**What each check is shown to fail by.** `WzApiService` takes out each part of
+`PicoApiService` in a run of its own, and `WzApi` `TimelyLink` and `StreamLink`; with each part
+out the promise is broken, `TimelyLink` by DELIVERED and the rest by `ApiService`. Two runs
+keep it, each saying why: `PicoApiService` without the clock's fairness (`ApiService` is of
+safety alone) and `CallSampleUnpaid` (the joint's debt is no part of the promise: a settle waits
+until nothing is owed). A refinement holds of each
+step of a composition by construction, so its run puts a mutant in place of one step (the
+"Mutants" of each module, TLC's `<-`): `SettleLosing` for `Settle` breaks `RefinesPico` (a settle
+that loses what is in flight on a link that holds), `CallSampleUnpaid` for `CallSample` breaks
+`RefinesData` (a delivery that leaves what it gave owed), and `CallSampleAfterEnd` for
+`CallSample` breaks `RefinesLife` (a callback begun on a row whose end began). `NothingAfterGone`
+is kept twice in `WzApi`: by the data's `WaitsForCallbacks` and by the life, which begins no
+callback of a row whose end began. With either alone taken out it holds (TLC to the end at
+`WzApi_samples.cfg`'s bounds, exit 0: without `WaitsForCallbacks`, 10,008 distinct states;
+`CallSampleAfterEnd` alone, 42,855); `WzApi_samples_without_waits_mutant_after_end.cfg` takes out
+both and finds a sample given after its subscriber's undeclaration returned.
+
+`WzApi_liveliness.cfg` runs one liveliness subscriber. With two, TLC passed 36 million distinct
+states and 5.6 GB with the threads' nestings still unexplored, and was stopped: a run of two is
+owed, debt `wzapi-liveliness-two-subscribers`. It is read again by Apalache's symbolic run of the
+invariants, or by TLC with the two subscribers a symmetry set (sound for the invariants; the two
+refinements are temporal, where TLC's symmetry is not), and paid when a run of two subscribers
+ends in Layer FM's time.
+
+**The run of the code** (level 5): `api-trace/README.md`. The trace of the first defect is the
+control: `api-trace/traces/refuse_close_returns_inside_query.jsonl` is refused at the close's
+return; the second's, `refuse_settle_with_sample_owed.jsonl`, at the settle.
+
+The checker is wz's until SCE's judge takes a trace of a hand-written model: SCE's `sce-codegen
+formal traces` reads the runs of a document against `AppendixD`, and the runs of a door's and a
+link's tables against `HostHandle` and `LinkChannel`, and no other model. Asked of SCE on
+2026-12-08 (through its requests session); the checker moves into the judge when a traces
+manifest can name a module, its configuration and the mapping of a run's events to its actions,
+and judges altered runs the same way. Until then the move is debt `api-trace-checker-in-sce` of
+`docs/formal/api-trace/README.md`, section 6.

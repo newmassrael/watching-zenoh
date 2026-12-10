@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The gate is its port, run as scripts/wz-verify.sh lane_reach_gate by every
+# caller of the gate. This file stays for the modules that import it until they
+# are ported: lib/test_discipline_gate.py.
 
 """R2222 (no register item) -- which `wz-integration-tests` fixtures are run by
 NO lane at all.
@@ -91,19 +95,18 @@ import re
 import sys
 import tempfile
 
-import retarget_test_refs
-import test_sources
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import layer_e_oracle_scope_gate  # noqa: E402
+import retarget_test_refs  # noqa: E402
+import test_sources  # noqa: E402
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
 
 TESTS_REL = "crates/wz-integration-tests/tests"
 RUNCI_REL = "scripts/run-ci.sh"
 
-# The lane whose sweep runs a fixture without naming it, and the command line
-# the token list is scraped out of. Both are asserted rather than assumed: if
-# either moves, this gate FAILs instead of grading against a stale shape.
-SWEEP_FN = "layer_e_ap_demo_round_trip() {"
-SWEEP_CMD = "cargo test -p wz-integration-tests --quiet -- --ignored"
+# The command line of Layer E's sweep, as the selftest's fixtures write it.
+SWEEP_CMD = "cargo test -p wz-integration-tests -- --ignored"
 
 TEST_ATTR = re.compile(r"#\[(?:tokio::)?test\b")
 IGNORE_ATTR = re.compile(r"#\[ignore\b")
@@ -115,7 +118,6 @@ FN_NAME = re.compile(r"^\s*(?:pub\s+)?(?:async\s+)?fn\s+([A-Za-z0-9_]+)")
 RUST_COMMENT = re.compile(r"^\s*(?://|/\*|\*)")
 BASH_COMMENT = re.compile(r"^\s*#")
 NAMED_TEST = re.compile(r"--test\s+([A-Za-z0-9_]+)")
-SKIP_TOKEN = re.compile(r"--skip\s+([A-Za-z0-9_]+)")
 
 
 class Unreadable(Exception):
@@ -123,25 +125,16 @@ class Unreadable(Exception):
 
 
 def skip_tokens(runci_text):
-    """Layer E's own `--skip` list, scraped from Layer E's own invocation.
-
-    Scoped to the function rather than the file for the reason R311y838
-    recorded when it made the same scrape: a whole-file search finds this
-    check's own prose first and reads English words as tokens.
+    """Layer E's own `--skip` list, read by the one reader of it
+    (`layer_e_oracle_scope_gate.tokens_in`), which Layer E's count of a family and the gate of
+    what its sweep may select read too: a second scrape here would drift the day the sweep moves.
     """
-    at = runci_text.find("\n" + SWEEP_FN)
-    if at < 0:
+    try:
+        tokens = sorted(set(layer_e_oracle_scope_gate.tokens_in(runci_text)))
+    except layer_e_oracle_scope_gate.SweepUnreadable as exc:
         raise Unreadable(
-            "{} was not found in run-ci.sh, so the token list Layer E sweeps "
-            "with cannot be read".format(SWEEP_FN.rstrip("() {"))
-        )
-    body = runci_text[at:runci_text.find("\n}", at)]
-    if SWEEP_CMD not in body:
-        raise Unreadable(
-            "Layer E no longer runs `{}`, so what its sweep reaches is not what "
-            "this gate grades against".format(SWEEP_CMD)
-        )
-    tokens = sorted(set(SKIP_TOKEN.findall(body)))
+            "the token list Layer E sweeps with cannot be read: {}".format(exc)
+        ) from exc
     if not tokens:
         raise Unreadable("Layer E's sweep names no --skip token")
     return tokens
@@ -227,7 +220,7 @@ def check(root):
                 stem, ", ".join(fns)))
         print("    Layer E's sweep skips {}".format(", ".join(tokens)))
         print("    Fix: register the file in the lane that provisions its")
-        print("    binaries, with a count guard (`_runci_guarded_test <lane> <n>`),")
+        print("    binaries, through `_runci_guarded_test <lane>`, which lists what it runs,")
         print("    so a dropped #[ignore] cannot select zero tests and pass.")
         return 1
     print("  lane-reach: {} fixture(s) with tests, all reached by a lane".format(

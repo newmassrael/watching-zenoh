@@ -110,10 +110,46 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 use wz_corpus::pyre::{self, Re};
-use wz_corpus::{git, py, SourceFile};
+use wz_corpus::trace::{Outside, LOCATION};
+use wz_corpus::{py, SourceFile, Tracer};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use wz_corpus::argparse::{Arg, Cli};
+use wz_corpus::jobs::par_map;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[
+        "CARGO_HOME",
+        "HOME",
+        "WZ_ARTIFACT_ROOT",
+        "WZ_ORACLE_STORE",
+        "XDG_CACHE_HOME",
+        "ZENOHD_SRC",
+    ],
+    outside: &[
+        "the checkout of vendor/zenoh-pico",
+        "the location of the tree",
+        "the pinned upstream checkout",
+        "the prose files --prose names",
+        "the selftest's own checkouts",
+    ],
+};
+
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[
+        "the checkout of vendor/zenoh-pico",
+        "the location of the tree",
+        "the selftest's own checkouts",
+    ],
+};
 
 /// Tracked subtrees and the one file that are not this tree's prose (the script's docstring of
 /// `SKIP_PREFIXES` says why each).
@@ -666,23 +702,33 @@ fn pathlib_parent(path: &str) -> String {
     }
 }
 
+/// The pinned upstream checkout, and the places it is looked for: on the machine, in no tree.
+pub const UPSTREAM: &str = "the pinned upstream checkout";
+/// The submodule's checkout the pico axis resolves against, named as [`wz_corpus::Corpus::submodule`]
+/// names the checkout it reads.
+pub const PICO_CHECKOUT: &str = "the checkout of vendor/zenoh-pico";
+/// The prose files `--prose` names, read from the disk.
+const PROSE: &str = "the prose files --prose names";
+/// The checkouts a selftest writes in a directory of its own.
+pub const FIXTURES: &str = "the selftest's own checkouts";
+
 /// A text as `read_text(errors="replace")` gives it: lossy UTF-8, universal newlines.
-fn read_text(path: &Path) -> Option<String> {
-    std::fs::read(path)
+fn read_text(up: Outside<'_>, path: &Path) -> Option<String> {
+    up.read(path)
         .ok()
         .map(|bytes| py::universal_newlines(&py::decode_replace(&bytes)))
 }
 
-fn is_file(path: &Path) -> bool {
-    std::fs::metadata(path).is_ok_and(|m| m.is_file())
+fn is_file(up: Outside<'_>, path: &Path) -> bool {
+    up.metadata(path).is_ok_and(|m| m.is_file())
 }
 
-fn is_dir(path: &Path) -> bool {
-    std::fs::metadata(path).is_ok_and(|m| m.is_dir())
+fn is_dir(up: Outside<'_>, path: &Path) -> bool {
+    up.metadata(path).is_ok_and(|m| m.is_dir())
 }
 
-fn lexists(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok()
+fn lexists(up: Outside<'_>, path: &Path) -> bool {
+    up.symlink_metadata(path).is_ok()
 }
 
 /// A pinned upstream checkout: walked once for the directories `glob("**/...")` visits, each
@@ -692,18 +738,29 @@ pub struct Pin {
     shown: String,
     dirs: OnceLock<Vec<String>>,
     texts: Mutex<HashMap<String, Arc<str>>>,
+    /// What records each read of the checkout, an answer held from an earlier read included.
+    tracer: Tracer,
+    /// The name the reads are recorded under.
+    what: &'static str,
 }
 
 impl Pin {
-    /// The checkout at `path`, shown as `str(Path(path))`.
-    pub fn at(path: &str) -> Pin {
+    /// The checkout at `path`, shown as `str(Path(path))`, its reads recorded by `tracer` as
+    /// reads of `what`.
+    pub fn at(path: &str, tracer: &Tracer, what: &'static str) -> Pin {
         let shown = pathlib_str(path);
         Pin {
             root: PathBuf::from(&shown),
             shown,
             dirs: OnceLock::new(),
             texts: Mutex::new(HashMap::new()),
+            tracer: tracer.clone(),
+            what,
         }
+    }
+
+    fn reader(&self) -> Outside<'_> {
+        self.tracer.outside(self.what)
     }
 
     /// `str(ref)`.
@@ -723,17 +780,30 @@ impl Pin {
 
     /// `(ref / rel).is_file()`.
     pub fn is_file(&self, rel: &str) -> bool {
-        is_file(&self.path(rel))
+        is_file(self.reader(), &self.path(rel))
+    }
+
+    /// `(ref / rel).is_dir()`.
+    pub fn is_dir(&self, rel: &str) -> bool {
+        is_dir(self.reader(), &self.path(rel))
+    }
+
+    /// The checkout's files, read once per process ([`wz_corpus::Corpus::external`]); each run
+    /// that asks records the read.
+    pub fn tree(&self) -> Result<Arc<wz_corpus::Corpus>, String> {
+        self.reader().tree(&self.root).map_err(|e| e.to_string())
     }
 
     /// `(ref / rel).read_text(errors="replace")`.
     pub fn text(&self, rel: &str) -> Arc<str> {
         let key = parts(rel).join("/");
+        let up = self.reader();
         let mut texts = self.texts.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(text) = texts.get(&key) {
+            up.note();
             return Arc::clone(text);
         }
-        let text: Arc<str> = read_text(&self.path(&key)).unwrap_or_default().into();
+        let text: Arc<str> = read_text(up, &self.path(&key)).unwrap_or_default().into();
         texts.insert(key, Arc::clone(&text));
         text
     }
@@ -745,10 +815,12 @@ impl Pin {
 
     /// The directories `glob("**/...")` starts from, relative ("" for the root), in its order.
     fn dirs(&self) -> &[String] {
+        let up = self.reader();
+        up.note();
         self.dirs.get_or_init(|| {
             let mut out = vec![String::new()];
-            if is_dir(&self.root) {
-                walk(&self.root, "", &mut out);
+            if is_dir(up, &self.root) {
+                walk(up, &self.root, "", &mut out);
             }
             out
         })
@@ -762,6 +834,7 @@ impl Pin {
         if comps.is_empty() {
             return hits;
         }
+        let up = self.reader();
         for dir in self.dirs() {
             let mut cur = dir.clone();
             let mut found = true;
@@ -774,7 +847,7 @@ impl Pin {
                 if *comp != ".." {
                     let at = self.root.join(&next);
                     let last = i + 1 == comps.len();
-                    if !lexists(&at) || (!last && !is_dir(&at)) {
+                    if !lexists(up, &at) || (!last && !is_dir(up, &at)) {
                         found = false;
                         break;
                     }
@@ -790,12 +863,13 @@ impl Pin {
 
     /// The names of the root's directories that are not hidden.
     pub fn top_dirs(&self) -> BTreeSet<String> {
-        let Ok(entries) = std::fs::read_dir(&self.root) else {
+        let up = self.reader();
+        let Ok(entries) = up.read_dir(&self.root) else {
             return BTreeSet::new();
         };
         entries
             .filter_map(Result::ok)
-            .filter(|entry| is_dir(&entry.path()))
+            .filter(|entry| is_dir(up, &entry.path()))
             .map(|entry| entry.file_name().to_string_lossy().into_owned())
             .filter(|name| !name.starts_with('.'))
             .collect()
@@ -804,13 +878,13 @@ impl Pin {
 
 /// `Path.walk(follow_symlinks=False)` as `glob("**")` takes it: each directory's subdirectories,
 /// in the order the directory lists them, when the walk reaches it, depth first.
-fn walk(root: &Path, rel: &str, out: &mut Vec<String>) {
+fn walk(up: Outside<'_>, root: &Path, rel: &str, out: &mut Vec<String>) {
     let dir = if rel.is_empty() {
         root.to_path_buf()
     } else {
         root.join(rel)
     };
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Ok(entries) = up.read_dir(dir) else {
         return;
     };
     let kids: Vec<String> = entries
@@ -827,7 +901,7 @@ fn walk(root: &Path, rel: &str, out: &mut Vec<String>) {
         .collect();
     out.extend(kids.iter().cloned());
     for kid in &kids {
-        walk(root, kid, out);
+        walk(up, root, kid, out);
     }
 }
 
@@ -976,30 +1050,6 @@ fn findings_repr(findings: &[Finding]) -> String {
 
 /// Each declared segment's directories at the pin, relative ("" for the root), sorted.
 pub type RootlessLoc = BTreeMap<String, Vec<String>>;
-
-/// `f(item)` of every item, in their order, over the machine's cores.
-fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    let workers = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .min(items.len());
-    if workers <= 1 {
-        return items.iter().map(&f).collect();
-    }
-    let chunk = items.len().div_ceil(workers);
-    std::thread::scope(|scope| {
-        let handles: Vec<_> = items
-            .chunks(chunk)
-            .map(|part| scope.spawn(|| part.iter().map(&f).collect::<Vec<R>>()))
-            .collect();
-        handles
-            .into_iter()
-            .flat_map(|handle| match handle.join() {
-                Ok(part) => part,
-                Err(panic) => std::panic::resume_unwind(panic),
-            })
-            .collect()
-    })
-}
 
 /// `scan`: every occurrence of the zenoh-Rust forms, in exactly one bucket, and the findings.
 ///
@@ -1228,6 +1278,8 @@ fn rootless_finding(
 pub struct PicoCheckout {
     /// The submodule's checkout, when it is at the commit the tree records.
     pub dir: Option<PathBuf>,
+    /// What records each read of the checkout ([`PICO_CHECKOUT`]).
+    pub tracer: Tracer,
     /// Whether the tree records the submodule at all.
     pub recorded: bool,
     /// Why there is no checkout to resolve against.
@@ -1239,6 +1291,7 @@ impl PicoCheckout {
     pub fn unrecorded() -> PicoCheckout {
         PicoCheckout {
             dir: None,
+            tracer: Tracer::default(),
             recorded: false,
             why: format!("this tree records no {PICO_ROOT} submodule"),
         }
@@ -1247,48 +1300,45 @@ impl PicoCheckout {
 
 /// `pico_checkout`: the submodule checkout the pico axis resolves against, used only at the
 /// commit the index records for it.
-pub fn pico_checkout(root: &Path) -> PicoCheckout {
-    let staged: Vec<String> = git::git(root, &["ls-files", "-s", "--", PICO_ROOT])
-        .map(|out| {
-            py::split_ws(&py::decode_replace(&out))
-                .into_iter()
-                .map(String::from)
-                .collect()
-        })
-        .unwrap_or_default();
-    if staged.len() < 2 || staged[0] != "160000" {
-        return PicoCheckout::unrecorded();
-    }
-    let sub = root.join(PICO_ROOT);
+pub fn pico_checkout(cx: &Context) -> Result<PicoCheckout, String> {
+    let corpus = cx.corpus().map_err(|e| e.to_string())?;
+    let Some(recorded) = corpus.gitlinks().get(PICO_ROOT).cloned() else {
+        return Ok(PicoCheckout::unrecorded());
+    };
+    let tracer = cx.tracer();
+    let checkout = tracer.outside(PICO_CHECKOUT);
+    let sub = cx.root().join(PICO_ROOT);
     let none = |why: String| PicoCheckout {
         dir: None,
+        tracer: tracer.clone(),
         recorded: true,
         why,
     };
-    if !sub.join(".git").exists() {
-        return none(format!("{PICO_ROOT} is not checked out here"));
+    if !checkout.exists(sub.join(".git")) {
+        return Ok(none(format!("{PICO_ROOT} is not checked out here")));
     }
-    let Ok(head) = git::git_line(&sub, &["rev-parse", "HEAD"]) else {
-        return none(format!("{PICO_ROOT} has no readable HEAD"));
+    let Ok(head) = checkout.git_line(&sub, &["rev-parse", "HEAD"]) else {
+        return Ok(none(format!("{PICO_ROOT} has no readable HEAD")));
     };
-    if head != staged[1] {
+    if head != recorded {
         let short = |s: &str| s.chars().take(10).collect::<String>();
-        return none(format!(
+        return Ok(none(format!(
             "{PICO_ROOT} is checked out at {} and this tree records {}",
             short(&head),
-            short(&staged[1])
-        ));
+            short(&recorded)
+        )));
     }
-    PicoCheckout {
+    Ok(PicoCheckout {
         dir: Some(sub),
+        tracer: tracer.clone(),
         recorded: true,
         why: String::new(),
-    }
+    })
 }
 
 /// The submodule's sources as the pico axis reads them, each once.
 struct PicoSource<'a> {
-    dir: Option<&'a Path>,
+    dir: Option<PicoDir<'a>>,
     cache: Mutex<HashMap<String, Option<Arc<str>>>>,
 }
 
@@ -1298,11 +1348,11 @@ impl PicoSource<'_> {
         if let Some(found) = cache.get(path) {
             return found.clone();
         }
-        let found = self.dir.and_then(|dir| {
+        let found = self.dir.and_then(|PicoDir { dir, reader }| {
             let tail: String = path.chars().skip(PICO_ROOT.chars().count() + 1).collect();
             let file = dir.join(tail);
-            if is_file(&file) {
-                read_text(&file).map(Arc::from)
+            if is_file(reader, &file) {
+                read_text(reader, &file).map(Arc::from)
             } else {
                 None
             }
@@ -1312,9 +1362,16 @@ impl PicoSource<'_> {
     }
 }
 
+/// The submodule's checkout and the reader its reads are recorded by.
+#[derive(Clone, Copy)]
+pub struct PicoDir<'a> {
+    pub dir: &'a Path,
+    pub reader: Outside<'a>,
+}
+
 /// `scan_pico`: the pico axis, every occurrence in one of three buckets and, when `pico_dir` is
 /// the submodule's checkout, a finding for each citation it does not support.
-pub fn scan_pico(files: &[Cited], pico_dir: Option<&Path>) -> (PicoCounts, Vec<Finding>) {
+pub fn scan_pico(files: &[Cited], pico_dir: Option<PicoDir<'_>>) -> (PicoCounts, Vec<Finding>) {
     let source = PicoSource {
         dir: pico_dir,
         cache: Mutex::new(HashMap::new()),
@@ -1707,7 +1764,7 @@ pub fn rootless_locations(pin: &Pin) -> RootlessLoc {
             .iter()
             .filter(|dir| {
                 let at = pin.root.join(rel_join(dir, seg));
-                lexists(&at) && is_dir(&at)
+                lexists(pin.reader(), &at) && is_dir(pin.reader(), &at)
             })
             .cloned()
             .collect();
@@ -1736,21 +1793,20 @@ pub struct Budgets {
 
 /// `ROOTLESS_RESIDUE_BY_SEGMENT`: the undeclared root-less occurrences each candidate segment may
 /// hold.
-const RESIDUE_ROWS: [(&str, usize); 28] = [
-    ("auth", 5),
+const RESIDUE_ROWS: [(&str, usize); 27] = [
+    ("auth", 4),
     ("codec", 3),
-    ("dispatcher", 46),
+    ("dispatcher", 44),
     ("establishment", 32),
     ("ext", 13),
     ("lowlatency", 3),
     ("memory_backend", 11),
     ("protocol", 7),
-    ("replication", 2),
     ("routing", 1),
     ("runtime", 1),
     ("storages_mgt", 23),
-    ("unicast", 73),
-    ("universal", 6),
+    ("unicast", 72),
+    ("universal", 5),
     ("zenoh-backend-traits", 8),
     ("zenoh-codec", 40),
     ("zenoh-config", 12),
@@ -1772,19 +1828,19 @@ impl Budgets {
     /// that moves is a commit that moves its budget here.
     pub fn tree() -> Budgets {
         Budgets {
-            line: 280,
-            bare: 51,
+            line: 267,
+            bare: 46,
             rootless_line: 74,
-            rootless_bare: 23,
+            rootless_bare: 21,
             rootless_stale_line: 0,
             residue: RESIDUE_ROWS
                 .iter()
                 .map(|(seg, n)| (seg.to_string(), *n))
                 .collect(),
-            rootless_total: 451,
-            pico_line: 302,
-            pico_bare: 122,
-            basename_line: 1125,
+            rootless_total: 442,
+            pico_line: 296,
+            pico_bare: 117,
+            basename_line: 1079,
         }
     }
 
@@ -1807,11 +1863,14 @@ pub struct Tree {
     pub runci: Option<String>,
 }
 
-/// `git ls-files` of the tree at `root`, split on whitespace as the script splits it.
-fn listing(root: &Path) -> Result<Vec<String>, String> {
-    let listing = git::git(root, &["ls-files"]).map_err(|e| e.to_string())?;
-    Ok(py::split_ws(&py::decode_replace(&listing))
-        .into_iter()
+/// `git ls-files` of the tree at `cx`, split on whitespace as the script splits it: the index's
+/// paths, gitlinks among them, in its order.
+fn listing(cx: &Context) -> Result<Vec<String>, String> {
+    let corpus = cx.corpus().map_err(|e| e.to_string())?;
+    Ok(corpus
+        .entries()
+        .keys()
+        .flat_map(|path| py::split_ws(path))
         .map(String::from)
         .collect())
 }
@@ -1824,16 +1883,15 @@ fn unskipped(listed: Vec<String>) -> Vec<String> {
         .collect()
 }
 
-/// `tracked_files`: the tracked paths of the tree at `root`, the skipped subtrees left out.
-pub fn tracked_files(root: &Path) -> Result<Vec<String>, String> {
-    Ok(unskipped(listing(root)?))
+/// `tracked_files`: the tracked paths of the tree at `cx`, the skipped subtrees left out.
+pub fn tracked_files(cx: &Context) -> Result<Vec<String>, String> {
+    Ok(unskipped(listing(cx)?))
 }
 
 impl Tree {
     /// The work tree of `cx`, each file read once through its corpus.
     pub fn of_work_tree(cx: &Context) -> Result<Tree, String> {
-        let root = cx.root();
-        let listed = listing(root)?;
+        let listed = listing(cx)?;
         let names = listed
             .iter()
             .map(|p| p.rsplit('/').next().unwrap_or(p).to_string())
@@ -1859,7 +1917,7 @@ impl Tree {
             files,
             cited,
             names,
-            pico: pico_checkout(root),
+            pico: pico_checkout(cx)?,
             runci,
         })
     }
@@ -1905,19 +1963,21 @@ pub fn resolution_arm_is_wired(runci: Option<&str>) -> bool {
     })
 }
 
-pub(crate) fn env(name: &str) -> Option<String> {
-    std::env::var_os(name).map(|v| v.to_string_lossy().into_owned())
+pub(crate) fn env(tracer: &Tracer, name: &str) -> Option<String> {
+    tracer
+        .var_os(name)
+        .map(|v| v.to_string_lossy().into_owned())
 }
 
 /// `os.path.expanduser` of `~` and `~/...` from `HOME`.
-pub(crate) fn expanduser(path: &str) -> String {
+pub(crate) fn expanduser(tracer: &Tracer, path: &str) -> String {
     let Some(rest) = path
         .strip_prefix('~')
         .filter(|rest| rest.is_empty() || rest.starts_with('/'))
     else {
         return path.to_string();
     };
-    match env("HOME") {
+    match env(tracer, "HOME") {
         Some(home) => {
             let joined = format!("{}{rest}", home.trim_end_matches('/'));
             if joined.is_empty() {
@@ -1940,19 +2000,19 @@ fn join_path(a: &str, b: &str) -> String {
 }
 
 /// `Path(os.environ.get("HOME", "~"))`, before `expanduser`.
-fn home_raw() -> String {
-    pathlib_str(&env("HOME").unwrap_or_else(|| "~".to_string()))
+fn home_raw(tracer: &Tracer) -> String {
+    pathlib_str(&env(tracer, "HOME").unwrap_or_else(|| "~".to_string()))
 }
 
 /// The directories under `dir` that `glob` lists for a wildcard: not hidden, a directory
 /// (following a link), named as `keep` accepts; in the directory's order.
-fn glob_dirs(dir: &str, keep: impl Fn(&str) -> bool) -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(if dir.is_empty() { "." } else { dir }) else {
+fn glob_dirs(up: Outside<'_>, dir: &str, keep: impl Fn(&str) -> bool) -> Vec<String> {
+    let Ok(entries) = up.read_dir(if dir.is_empty() { "." } else { dir }) else {
         return Vec::new();
     };
     entries
         .filter_map(Result::ok)
-        .filter(|entry| is_dir(&entry.path()))
+        .filter(|entry| is_dir(up, &entry.path()))
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .filter(|name| !name.starts_with('.') && keep(name))
         .collect()
@@ -1960,7 +2020,13 @@ fn glob_dirs(dir: &str, keep: impl Fn(&str) -> bool) -> Vec<String> {
 
 /// The places the pinned zenoh manifest is looked for (`upstream_feature_census.upstream_anchors`,
 /// its manifests), in order; an error is the `ValueError` of a relative `WZ_ARTIFACT_ROOT`.
-fn manifest_candidates(checkout: &Path, version: &str) -> Result<Vec<String>, String> {
+fn manifest_candidates(
+    tracer: &Tracer,
+    checkout: &Path,
+    version: &str,
+) -> Result<Vec<String>, String> {
+    let up = tracer.outside(UPSTREAM);
+    let env = |name: &str| env(tracer, name);
     let mut out = Vec::new();
     if let Some(explicit) = env("ZENOHD_SRC").filter(|v| !v.is_empty()) {
         out.push(join_path(&pathlib_str(&explicit), "zenoh/Cargo.toml"));
@@ -1984,9 +2050,9 @@ fn manifest_candidates(checkout: &Path, version: &str) -> Result<Vec<String>, St
         None => {
             let cache = env("XDG_CACHE_HOME")
                 .filter(|v| !v.is_empty())
-                .unwrap_or_else(|| join_path(&home_raw(), ".cache"));
+                .unwrap_or_else(|| join_path(&home_raw(tracer), ".cache"));
             join_path(
-                &pathlib_str(&expanduser(&pathlib_str(&cache))),
+                &pathlib_str(&expanduser(tracer, &pathlib_str(&cache))),
                 "watching-zenoh/oracles",
             )
         }
@@ -1995,14 +2061,16 @@ fn manifest_candidates(checkout: &Path, version: &str) -> Result<Vec<String>, St
         &store,
         &format!("zenohd/{version}/src/zenoh/Cargo.toml"),
     ));
-    let home = pathlib_str(&expanduser(&home_raw()));
+    let home = pathlib_str(&expanduser(tracer, &home_raw(tracer)));
     let checkouts = join_path(&home, ".cargo/git/checkouts");
     let mut found = Vec::new();
-    for repo in glob_dirs(&checkouts, |name| name.starts_with("zenoh-")) {
+    for repo in glob_dirs(up, &checkouts, |name| name.starts_with("zenoh-")) {
         let repo = join_path(&checkouts, &repo);
-        for rev in glob_dirs(&repo, |_| true) {
+        for rev in glob_dirs(up, &repo, |_| true) {
             let crate_dir = join_path(&repo, &format!("{rev}/zenoh"));
-            if is_dir(Path::new(&crate_dir)) && lexists(&Path::new(&crate_dir).join("Cargo.toml")) {
+            if is_dir(up, Path::new(&crate_dir))
+                && lexists(up, &Path::new(&crate_dir).join("Cargo.toml"))
+            {
                 found.push(format!("{crate_dir}/Cargo.toml"));
             }
         }
@@ -2015,9 +2083,11 @@ fn manifest_candidates(checkout: &Path, version: &str) -> Result<Vec<String>, St
     };
     let registry = join_path(&cargo_home, "registry/src");
     let mut found = Vec::new();
-    for index in glob_dirs(&registry, |_| true) {
+    for index in glob_dirs(up, &registry, |_| true) {
         let crate_dir = join_path(&registry, &format!("{index}/zenoh-{version}"));
-        if is_dir(Path::new(&crate_dir)) && lexists(&Path::new(&crate_dir).join("Cargo.toml")) {
+        if is_dir(up, Path::new(&crate_dir))
+            && lexists(up, &Path::new(&crate_dir).join("Cargo.toml"))
+        {
             found.push(format!("{crate_dir}/Cargo.toml"));
         }
     }
@@ -2028,7 +2098,7 @@ fn manifest_candidates(checkout: &Path, version: &str) -> Result<Vec<String>, St
 
 /// `checkout_at_pin`: whether the checkout at `root` declares version `want` (the `zenoh`
 /// crate's manifest, else the workspace's).
-pub fn checkout_at_pin(root: &str, want: &str) -> bool {
+pub fn checkout_at_pin(up: Outside<'_>, root: &str, want: &str) -> bool {
     static VERSION: LazyLock<Re> =
         LazyLock::new(|| Re::new(r#"^version\s*=\s*"([^"]+)""#, pyre::M));
     let root = Path::new(root);
@@ -2036,10 +2106,10 @@ pub fn checkout_at_pin(root: &str, want: &str) -> bool {
         root.join("zenoh").join("Cargo.toml"),
         root.join("Cargo.toml"),
     ] {
-        if !is_file(&manifest) {
+        if !is_file(up, &manifest) {
             continue;
         }
-        let text = read_text(&manifest).unwrap_or_default();
+        let text = read_text(up, &manifest).unwrap_or_default();
         if VERSION.search(&text).is_some_and(|m| m.g(1) == want) {
             return true;
         }
@@ -2049,9 +2119,14 @@ pub fn checkout_at_pin(root: &str, want: &str) -> bool {
 
 /// `upstream_root`: the first candidate checkout that holds the protocol crate and declares the
 /// pinned version; none when none does.
-pub fn upstream_root(checkout: &Path, version: &str) -> Result<Option<Pin>, String> {
-    for manifest in manifest_candidates(checkout, version)? {
-        if !is_file(Path::new(&manifest)) {
+pub fn upstream_root(
+    tracer: &Tracer,
+    checkout: &Path,
+    version: &str,
+) -> Result<Option<Pin>, String> {
+    let up = tracer.outside(UPSTREAM);
+    for manifest in manifest_candidates(tracer, checkout, version)? {
+        if !is_file(up, Path::new(&manifest)) {
             continue;
         }
         let root = pathlib_parent(&pathlib_parent(&manifest));
@@ -2060,11 +2135,11 @@ pub fn upstream_root(checkout: &Path, version: &str) -> Result<Option<Pin>, Stri
             .join("zenoh-protocol")
             .join("src")
             .join("lib.rs");
-        if !is_file(&protocol) {
+        if !is_file(up, &protocol) {
             continue;
         }
-        if checkout_at_pin(&root, version) {
-            return Ok(Some(Pin::at(&root)));
+        if checkout_at_pin(up, &root, version) {
+            return Ok(Some(Pin::at(&root, tracer, UPSTREAM)));
         }
     }
     Ok(None)
@@ -2083,9 +2158,13 @@ pub fn upstream_version(cx: &Context) -> Option<String> {
 
 /// The pinned checkout of the tree at `cx`, or none.
 pub fn pinned(cx: &Context) -> Result<Option<Pin>, String> {
-    let checkout = std::fs::canonicalize(cx.root()).unwrap_or_else(|_| cx.root().to_path_buf());
+    let checkout = cx
+        .tracer()
+        .outside(LOCATION)
+        .canonicalize(cx.root())
+        .unwrap_or_else(|_| cx.root().to_path_buf());
     match upstream_version(cx) {
-        Some(version) => upstream_root(&checkout, &version),
+        Some(version) => upstream_root(cx.tracer(), &checkout, &version),
         None => Ok(None),
     }
 }
@@ -2354,7 +2433,11 @@ pub fn run(tree: &Tree, pin: Option<&Pin>, resolve: bool, budgets: &Budgets) -> 
         failed = true;
     }
 
-    let (pico_counts, pico_findings) = scan_pico(&tree.cited, tree.pico.dir.as_deref());
+    let pico_dir = tree.pico.dir.as_deref().map(|dir| PicoDir {
+        dir,
+        reader: tree.pico.tracer.outside(PICO_CHECKOUT),
+    });
+    let (pico_counts, pico_findings) = scan_pico(&tree.cited, pico_dir);
     let basenames = scan_basenames(&tree.cited, &tree.names);
     let resolved = match &tree.pico.dir {
         Some(_) => "resolved against the submodule at its recorded commit".to_string(),
@@ -2427,9 +2510,10 @@ pub fn check_prose(cx: &Context, paths: &[String]) -> Report {
     }
     let mut rels = Vec::new();
     let mut missing = Vec::new();
+    let prose = cx.tracer().outside(PROSE);
     for given in paths {
-        match std::fs::canonicalize(given) {
-            Ok(resolved) if resolved.is_file() => rels.push(
+        match prose.canonicalize(given) {
+            Ok(resolved) if prose.is_file(&resolved) => rels.push(
                 resolved
                     .to_string_lossy()
                     .trim_start_matches('/')
@@ -2459,7 +2543,7 @@ pub fn check_prose(cx: &Context, paths: &[String]) -> Report {
     let cited: Vec<Cited> = rels
         .iter()
         .filter_map(|rel| {
-            let bytes = std::fs::read(Path::new("/").join(rel)).ok()?;
+            let bytes = prose.read(Path::new("/").join(rel)).ok()?;
             Cited::of_bytes(rel, &bytes)
         })
         .collect();
@@ -2556,12 +2640,27 @@ pub struct UpstreamCitationAnchor;
 pub const GATE: &dyn Gate = &UpstreamCitationAnchor;
 
 impl Gate for UpstreamCitationAnchor {
-    fn python(&self) -> &'static str {
-        "scripts/lib/upstream_citation_anchor_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/upstream_citation_anchor_gate.py")
     }
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
+    }
+
+    /// The resolution arm the oracle lane runs, and a round's prose, which this gate reads from
+    /// the working directory: in a test, the crate's own.
+    #[cfg(test)]
+    fn lane_forms(&self) -> &'static [&'static [&'static str]] {
+        &[&["--check", "--resolve"], &["--prose", "../README.md"]]
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -2587,7 +2686,7 @@ pub fn selftest(cx: &Context) -> Report {
     let own_candidates = Tree::of_work_tree(cx)
         .map(|tree| rootless_candidates(&tree.cited, &own_directory_names(&tree.files)));
     match own_candidates {
-        Ok(own_candidates) => selftest_with(&own_candidates),
+        Ok(own_candidates) => selftest_with(cx.tracer(), &own_candidates),
         Err(message) => Report::refused(format!(
             "  upstream-citation-anchor: SELFTEST FAIL -- the tree cannot be read: {message}"
         )),
@@ -2595,8 +2694,8 @@ pub fn selftest(cx: &Context) -> Report {
 }
 
 /// The selftest, with the tree's candidate segments given.
-fn selftest_with(own_candidates: &BTreeSet<String>) -> Report {
-    let fx = match Fx::new() {
+fn selftest_with(tracer: &Tracer, own_candidates: &BTreeSet<String>) -> Report {
+    let fx = match Fx::new(tracer) {
         Ok(fx) => fx,
         Err(message) => {
             return Report::refused(format!(
@@ -2722,6 +2821,7 @@ struct Fx {
     pin3: Pin,
     pin4: Pin,
     pico: PathBuf,
+    tracer: Tracer,
     n: Names,
 }
 
@@ -2730,7 +2830,15 @@ const NEEDLE_NET: &str = "let scout: ScoutingMessage = Scout {";
 const NEEDLE_SRC: &str = "pub const VERSION: u8 = 0x09;";
 
 impl Fx {
-    fn new() -> Result<Fx, String> {
+    /// The pico checkout the cases resolve against.
+    fn pico_dir(&self) -> PicoDir<'_> {
+        PicoDir {
+            dir: &self.pico,
+            reader: self.tracer.outside(FIXTURES),
+        }
+    }
+
+    fn new(tracer: &Tracer) -> Result<Fx, String> {
         let dir = wz_corpus::scratch::TempDir::new("wz-upstream-citation-anchor-")
             .map_err(|e| e.to_string())?;
         let base = dir.path.clone();
@@ -2773,13 +2881,14 @@ impl Fx {
             &p(&["pico", "src", "net", "names.c"]),
             "const char *uri = \"a/b\";\n",
         )?;
-        let pin = |name: &str| Pin::at(&base.join(name).to_string_lossy());
+        let pin = |name: &str| Pin::at(&base.join(name).to_string_lossy(), tracer, FIXTURES);
         Ok(Fx {
             pin: pin("ref"),
             pin2: pin("ref2"),
             pin3: pin("ref3"),
             pin4: pin("ref4"),
             pico: base.join("pico"),
+            tracer: tracer.clone(),
             n,
             _dir: dir,
         })
@@ -3889,9 +3998,10 @@ fn pico_paths() -> (String, String, String) {
 fn case_pico_axis(s: &mut Sel) {
     let fx = s.fx;
     let (src, cfg, names) = pico_paths();
-    let pico_text = |body: &str, dir: Option<&Path>| scan_pico(&[Cited::new("f.rs", body)], dir);
+    let pico_text =
+        |body: &str, dir: Option<PicoDir<'_>>| scan_pico(&[Cited::new("f.rs", body)], dir);
     let good = format!("// `{src}` @\n// `int pico_keeper(void)`\n// {src}:2 and {cfg}\n");
-    let (c, f) = pico_text(&good, Some(fx.pico.as_path()));
+    let (c, f) = pico_text(&good, Some(fx.pico_dir()));
     let one_each = PicoCounts {
         anchored: 1,
         line: 1,
@@ -3938,7 +4048,7 @@ fn case_pico_axis(s: &mut Sel) {
         ("q.toml", format!("reason = '{quoted}'\n"), 1),
         ("q.rs", format!("// {quoted}\n"), 1),
     ] {
-        let (qc, qf) = scan_pico(&[Cited::new(name, &body)], Some(fx.pico.as_path()));
+        let (qc, qf) = scan_pico(&[Cited::new(name, &body)], Some(fx.pico_dir()));
         if qc.anchored != 1 || qf.len() != want {
             s.fail(format!(
                 "pico axis: an escaped-quote needle in {} must count one anchor with {want} \
@@ -3968,11 +4078,11 @@ fn case_pico_axis(s: &mut Sel) {
         ));
     }
     let dead = good.replace("pico_keeper", "pico_gone");
-    let (dc, df) = pico_text(&dead, Some(fx.pico.as_path()));
+    let (dc, df) = pico_text(&dead, Some(fx.pico_dir()));
     if pico_verdict(&dc, &df, 0, true, &on).0 != 1 {
         s.fail("pico axis: a DEAD needle did not turn the verdict to 1");
     }
-    let (pc, pf) = pico_text(&good.replace(":2 ", ":9 "), Some(fx.pico.as_path()));
+    let (pc, pf) = pico_text(&good.replace(":2 ", ":9 "), Some(fx.pico_dir()));
     if pico_verdict(&pc, &pf, 0, true, &on).0 != 1 {
         s.fail("pico axis: a line past the end did not refuse");
     }
@@ -4152,7 +4262,7 @@ mod tests {
             .iter()
             .find(|(n, _)| *n == name)
             .expect("a case of that name");
-        let fx = Fx::new().expect("the fixtures");
+        let fx = Fx::new(&Tracer::default()).expect("the fixtures");
         let own = proxy_candidates();
         let mut sel = Sel::new(&fx, &own);
         case(&mut sel);
@@ -4251,7 +4361,7 @@ mod tests {
 
     #[test]
     fn selftest_passes_every_case_and_prints_the_scripts_words() {
-        let report = selftest_with(&proxy_candidates());
+        let report = selftest_with(&Tracer::default(), &proxy_candidates());
         assert_eq!(report.code, 0, "{}", report.stderr);
         assert!(report.stdout.ends_with(&format!("{PASSED}\n")));
         assert!(!report.stderr.contains("SELFTEST FAIL"));
@@ -4345,8 +4455,12 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, "\n").unwrap();
         }
-        let pin = Pin::at(&dir.path.to_string_lossy());
+        let tracer = Tracer::default();
+        let pin = Pin::at(&dir.path.to_string_lossy(), &tracer, FIXTURES);
+        tracer.begin();
         let mut got = pin.glob(&file);
+        let read: Vec<String> = tracer.end().iter().map(ToString::to_string).collect();
+        assert_eq!(read, [FIXTURES]);
         assert_eq!(got.len(), 4);
         assert_eq!(got[0], file);
         got.sort();

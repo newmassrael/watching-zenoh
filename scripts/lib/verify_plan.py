@@ -174,6 +174,11 @@ UNITS: tuple[Unit, ...] = (
                   "tests::an_uncontended_release_frees_the_word",
                   "tests::a_waiter_wakes_on_the_notification_and_sees_the_write",
                   "in_place::tests::a_waiter_on_a_typed_lock_is_counted_and_the_guard_wakes_it")),
+    # The turn: a record posted while another thread holds it is run by that holder as it lets
+    # go, a record pushed as the holder lets go is run by the let-go's second look or the
+    # poster's try, and a record's drop waits for its run; the interpreter reads each hand-over
+    # of a record that lies in its poster's frame.
+    Unit("turn", "wz-host-sync", "args", (), lanes=MIRI, filters=("turn::",)),
     # The reader's seat: what the reader owns stays in its place (an `UnsafeCell`) and sitting
     # only marks it taken, under a lock and condition in a build of threads and a flag in one of
     # one thread; the interpreter reads each form's hand-over of that place.
@@ -213,6 +218,7 @@ PROGRAMS: tuple[tuple[str, str], ...] = (
     ("crates/wz-capi-pico/examples/c/keyed.c", "a keyed topic with a last value per instance"),
     ("crates/wz-capi-pico/examples/c/history.c", "history for a late subscriber"),
     ("crates/wz-capi-pico/examples/c/redial.c", "a client that dials its lost link again"),
+    ("crates/wz-capi-pico/examples/c/config_file.c", "a session configured from one file"),
 )
 
 
@@ -393,7 +399,7 @@ def selftest() -> int:
     args = parse_profile_args("--no-default-features --features os-host,peer,query\n")
     assert args == ("--no-default-features", "--features", "os-host,peer,query"), args
     assert library_features(args) == "peer,query"
-    for bad, needle in (("--no-default-features --features engine-tokio,peer", "cooperative engine"),
+    for bad, needle in (("--no-default-features --features peer,query", "cooperative engine"),
                         ("--no-default-features", "not "),
                         ("--features os-host extra words", "not ")):
         try:

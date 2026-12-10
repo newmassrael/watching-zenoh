@@ -7,7 +7,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{ReplyCallback, SessionEngine, WireKey};
+use wz_capi_port::{ReplyCallback, WireKey};
 use wz_session_core::locality::Locality;
 use wz_session_core::query_options::QueryOptions;
 use wz_session_core::query_sink::AnswerParts;
@@ -23,22 +23,22 @@ fn answering(session: &HandedSession, key: &'static str) {
             "demo/t/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Queryable {
-                complete: false,
-                history: false,
-                allowed_origin: Locality::Any,
-                sink: crate::tests::answering(session.holder(), move |_query, out| {
+            wz_capi_port::EntityOrder::queryable(
+                Locality::Any,
+                false,
+                false,
+                crate::tests::answering(session.holder(), move |_query, out| {
                     out.send(AnswerParts::keyed(key, b"answer"))
                         .expect("a reply on a key under the query's");
                 }),
-            },
+            ),
         )
         .expect("the engine has queryables in this build");
 }
 
 /// A get of `opts` on `demo/t/*` asked of `session`, run until it ends: how many legs it issued
 /// and the keys of the replies it was handed, sorted.
-fn ask(sim: &Sim, session: &dyn SessionEngine, opts: &QueryOptions) -> (usize, Vec<String>) {
+fn ask(sim: &Sim, session: &wz_capi_port::PortEngine, opts: &QueryOptions) -> (usize, Vec<String>) {
     struct End(Arc<Mutex<bool>>);
     impl Drop for End {
         fn drop(&mut self) {
@@ -73,7 +73,7 @@ fn ask(sim: &Sim, session: &dyn SessionEngine, opts: &QueryOptions) -> (usize, V
 /// node alone; one addressed to a node no face reaches asks nobody and ends with no reply, never
 /// widened. The CONTROL is the same get addressed to no node: a leg for each face and both
 /// answers. Run under each seed of `SEEDS`. Turned red by a walk of the faces that reads no
-/// target (`Core::next_face_on` without `Reach::reaches_peer`), or a reach of a get that keeps
+/// target (`FaceWires::next_face_on` without `Reach::reaches_peer`), or a reach of a get that keeps
 /// none (`Reach::of_query`).
 #[test]
 fn an_addressed_get_asks_the_face_of_its_node_alone() {

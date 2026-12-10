@@ -3,12 +3,20 @@
 
 //! `literal-key`: no shipped path builds a cookie signing key from a literal.
 //!
-//! The port of `scripts/lib/literal_key_gate.py`, whose docstring states why the property is held
-//! per site rather than counted per file, how a site is classed and the blind spots. With no
-//! argument (as `run-ci.sh` runs it), with `--root ROOT` and with `--selftest` it prints what the
-//! script prints, on the same streams, with the same exit codes.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! literal_key_gate`. It is the port of the script of the same name, whose output it gave byte for
+//! byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! No shipped path builds a cookie signing key from a literal. The population is every site of the
+//! needle in the tracked `*.rs` files with a `/src/` component under `crates/` or `deploy/`,
+//! outside `tests/` directories, and a population of zero is a finding. A site inside an item whose
+//! `cfg` requires `test`, or in a file reachable only through such an item (followed through
+//! `#[cfg(test)] mod name;` declarations), is allowed with no row; a site in a file named in the
+//! exemption table is held to that file's count both ways; any other site is a finding.
+//!
+//! # Differences from the script
 //!
 //! 1. The population is the corpus's `.rs` files, not `git ls-files`: a file git does not ignore
 //!    and nobody has added yet is read too, and a module a declaration names is looked for among
@@ -29,10 +37,31 @@ use std::sync::LazyLock;
 use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
+use wz_corpus::trace::LOCATION;
 use wz_corpus::Corpus;
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::text::{py_str, py_str_list};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &["the location of the tree", "the tree --root names"],
+};
+
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
+
+/// A tree `--root` names other than the context's, read whole outside it.
+const OTHER_TREE: &str = "the tree --root names";
 
 /// A construction, found on the masked text so a call quoted in a comment is not one.
 static CALL: LazyLock<Re> = LazyLock::new(|| Re::new(r"SigningKey\s*::\s*new\s*\(\s*", pyre::NONE));
@@ -975,8 +1004,20 @@ pub struct LiteralKeyGate;
 pub const GATE: &dyn Gate = &LiteralKeyGate;
 
 impl Gate for LiteralKeyGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/literal_key_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify literal_key_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -1011,13 +1052,21 @@ impl Gate for LiteralKeyGate {
         let root = if given.is_absolute() {
             given
         } else {
-            std::env::current_dir().map_or(given.clone(), |cwd| cwd.join(&given))
+            cx.tracer()
+                .current_dir()
+                .map_or(given.clone(), |cwd| cwd.join(&given))
         };
-        let same = |a: &std::path::Path, b: &std::path::Path| matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b);
+        let location = cx.tracer().outside(LOCATION);
+        let same = |a: &std::path::Path, b: &std::path::Path| {
+            matches!(
+                (location.canonicalize(a), location.canonicalize(b)),
+                (Ok(a), Ok(b)) if a == b
+            )
+        };
         if same(&root, cx.root()) {
             return self.check(cx);
         }
-        self.check(&Context::new(root))
+        self.check(&cx.elsewhere(root, OTHER_TREE))
     }
 
     fn cli(&self) -> Cli {
@@ -1028,6 +1077,12 @@ impl Gate for LiteralKeyGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "literal_key_gate");
+    }
 
     fn argv(args: &[&str]) -> Vec<String> {
         args.iter().map(|a| a.to_string()).collect()
@@ -1206,7 +1261,7 @@ mod tests {
             (
                 0,
                 concat!(
-                    "usage: literal_key_gate.py [-h] [--root ROOT] [--selftest]\n",
+                    "usage: wz-verify literal_key_gate [-h] [--root ROOT] [--selftest]\n",
                     "\n",
                     "options:\n",
                     "  -h, --help   show this help message and exit\n",
@@ -1215,18 +1270,18 @@ mod tests {
                 )
             )
         );
-        let usage = "usage: literal_key_gate.py [-h] [--root ROOT] [--selftest]\n";
+        let usage = "usage: wz-verify literal_key_gate [-h] [--root ROOT] [--selftest]\n";
         let unknown = LiteralKeyGate.main(&cx, &argv(&["--bogus"]));
         assert_eq!(unknown.code, 2);
         assert_eq!(
             unknown.stderr,
-            format!("{usage}literal_key_gate.py: error: unrecognized arguments: --bogus\n")
+            format!("{usage}wz-verify literal_key_gate: error: unrecognized arguments: --bogus\n")
         );
         let bare = LiteralKeyGate.main(&cx, &argv(&["--root"]));
         assert_eq!(bare.code, 2);
         assert_eq!(
             bare.stderr,
-            format!("{usage}literal_key_gate.py: error: argument --root: expected one argument\n")
+            format!("{usage}wz-verify literal_key_gate: error: argument --root: expected one argument\n")
         );
         let selftest = LiteralKeyGate.main(&cx, &argv(&["--sel"]));
         assert_eq!(selftest.code, 0);

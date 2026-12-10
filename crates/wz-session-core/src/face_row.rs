@@ -185,17 +185,16 @@ impl<P: Storage, R> FaceRow<P, R> {
 }
 
 impl<P: LaidOut, R> FaceRow<P, R> {
-    /// The description of a row at `at`: its peer's tables' lines and, where the session answers
-    /// its peer's queries, the line of their Finals over `finals_rows` (a
-    /// [`FinalHoldRows`](crate::query_rows::FinalHoldRows) where it lies beside the row; a policy
-    /// whose peer's tables keep no stage of them has none). A plan keeps no rows and lends each
-    /// line the arena's next span, so it reads no offset of rows.
-    pub const fn places(at: usize, finals_rows: Option<usize>) -> RegionLines<FACE_ROW_LINES> {
+    /// The description of a row at `at`: its peer's tables' lines and, with `finals` (where the
+    /// session answers its peer's queries), the line of their Finals; a policy whose peer's tables
+    /// keep no stage of them has none. A plan lends each line the arena's next span.
+    pub const fn places(at: usize, finals: bool) -> RegionLines<FACE_ROW_LINES> {
         let peer = at.wrapping_add(core::mem::offset_of!(Self, peer));
         let lines = RegionLines::EMPTY.with(&PeerTables::<P>::places(peer), 0);
-        match finals_rows {
-            Some(rows) => lines.seq(PeerTables::<P>::finals_place(peer, rows)),
-            None => lines,
+        if finals {
+            lines.seq(PeerTables::<P>::finals_place(peer))
+        } else {
+            lines
         }
     }
 }

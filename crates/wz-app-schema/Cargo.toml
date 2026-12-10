@@ -39,7 +39,7 @@ default = ["alloc"]
 # read with the core's reader (`wz_session_core::json5`, behind the core's own `alloc`), and the
 # type tables of a `.proto` schema (`proto_types`). Off, the crate is `message_catalog_table`,
 # `crc_table` and `judge_config`, which an image with no allocator links.
-alloc = ["dep:wz-session-core", "wz-session-core/alloc"]
+alloc = ["wz-session-core/alloc"]
 
 # `proto-text`: the `.proto` text reader (`proto_lex`, `proto_parse`, `proto_schema`), which
 # tokenizes, parses and links the files a program hands over when it runs, into the type tables
@@ -57,7 +57,9 @@ proto-text = ["alloc"]
 docs = ["proto-text"]
 
 [dependencies]
-wz-session-core = { path = "../wz-session-core", default-features = false, optional = true }
+# Every build links it: a refusal of the CRC parameters puts its sentence through the core's text
+# pieces (`wz_session_core::text_out`), which need no allocator and no `core::fmt`.
+wz-session-core = { path = "../wz-session-core", default-features = false }
 
 [lints]
 workspace = true

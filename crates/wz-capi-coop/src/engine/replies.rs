@@ -17,30 +17,52 @@
 //! pump's, which the read holds through the delivery (`pinned`).
 
 use super::*;
+use wz_capi_port::EngineCallbacks;
 
 #[cfg(feature = "liveliness-get")]
 use wz_session_core::declare::liveliness_get::token_reply;
 
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> {
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    Session<L, C, Abi>
+{
     /// Hand `reply`, read under `held` for face `face`, to the get it answers: admitted to the
     /// get's row under the lock, and handed to its callback by the call that admission began once
     /// the lock is let go of.
     pub(super) fn hand_reply(
         &self,
-        mut held: LiveCore<'_, L, C>,
+        mut held: LiveCore<'_, L, C, Abi>,
         face: HeldFace,
+        #[cfg(wz_group_senders)] sender: Option<
+            wz_session_core::multicast_peer_lost::MulticastPeerId,
+        >,
         reply: &ReplyRef<'_>,
     ) {
         // Named before the admission, which may hold the reply for its get's consolidation and
         // hand it out at the get's end, with what it held.
         #[cfg(feature = "link-peer")]
         let linked = ReplyRef {
-            link_peer: link_peer_of(&held.0.session.faces, face),
+            link_peer: link_peer_of(&held.0.faces, face),
             ..*reply
         };
         #[cfg(feature = "link-peer")]
         let reply = &linked;
-        let call = held.0.hand().admit_reply(face, reply);
+        // Completed before the admission, which holds a reply it holds back with the stack it
+        // was admitted with.
+        #[cfg(feature = "pubsub-ts-stack")]
+        let arrived = held.0.hand().arrived_stack(reply);
+        #[cfg(feature = "pubsub-ts-stack")]
+        let completed = ReplyRef {
+            ts_stack: arrived.as_ref().or(reply.ts_stack),
+            ..*reply
+        };
+        #[cfg(feature = "pubsub-ts-stack")]
+        let reply = &completed;
+        let call = held.0.hand().admit_reply(
+            face,
+            #[cfg(wz_group_senders)]
+            sender,
+            reply,
+        );
         self.hand_admitted(held, call, reply);
     }
 
@@ -49,7 +71,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// reaching one get's row at most. Nothing for a reply its get held back or dropped.
     // Out of line: both kinds of reply a get is handed reach it through this one body.
     #[inline(never)]
-    fn hand_admitted(&self, held: LiveCore<'_, L, C>, call: Option<GetCall>, reply: &ReplyRef<'_>) {
+    fn hand_admitted(
+        &self,
+        held: LiveCore<'_, L, C, Abi>,
+        call: Option<GetCall<Abi::Reply>>,
+        reply: &ReplyRef<'_>,
+    ) {
         drop(held);
         if let Some(call) = call {
             // A read a callback makes reads nothing, so no record is handed out inside the call.
@@ -66,7 +93,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(feature = "liveliness-get")]
     pub(super) fn hand_token(
         &self,
-        mut held: LiveCore<'_, L, C>,
+        mut held: LiveCore<'_, L, C, Abi>,
         face: HeldFace,
         interest_id: u64,
         keyexpr: &str,
@@ -74,7 +101,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let reply = token_reply(interest_id, keyexpr);
         #[cfg(feature = "link-peer")]
         let reply = ReplyRef {
-            link_peer: link_peer_of(&held.0.session.faces, face),
+            link_peer: link_peer_of(&held.0.faces, face),
             ..reply
         };
         let call = held.0.hand().admit_token(face, interest_id, &reply);

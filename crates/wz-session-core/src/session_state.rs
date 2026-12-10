@@ -2,8 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The session's state as its layer (L3) holds it, apart from what the links carry and from the
-//! engine that drives both: what the session declared and asked, over every link, and the round its
-//! deliveries go through.
+//! engine that drives both: what the session declared and asked, over every link.
 //!
 //! The state is a value with no I/O of its own. An engine names the parts it keeps of an engine of
 //! its own kind through [`SessionParts`]: the application's half that holds its tables, what
@@ -32,10 +31,14 @@ use crate::wire_id::{EntityId, RequestId};
 /// itself: it keeps the session's tables ([`Self::tables`]), which the session's own declarations
 /// are numbered and named by and its pending gets are rows of.
 pub trait SessionParts {
+    /// What the engine keeps of its own beside the session under the same hold: its links and
+    /// what they run on, its config and its policies. The state's first part, dropped first, so a
+    /// link is let go of before the tables and keys its declarations name.
+    type Engine;
     /// The session's table of its faces: each face's row, what its watchers are still to be told of
     /// it, and the kind of face each place holds ([`crate::face_table::FaceTable`]), the rows its
-    /// link machine reads by the face's place. Dropped first of the state's parts: its rows read
-    /// the keys the application's half holds.
+    /// link machine reads by the face's place. Dropped after the engine's part and before the
+    /// session's other parts: its rows read the keys the application's half holds.
     type Faces;
     /// What the application holds: the session's tables, once for the session however many faces
     /// it holds. Dropped after the faces' rows, whose sets read the keys it holds.
@@ -58,8 +61,8 @@ pub trait SessionParts {
     /// The program's watches of what the peers declare, beside the watchers of the faces: what
     /// the dispatch of a face's records tells them is held for them.
     type DeclWatches;
-    /// Where what the dispatch of a face's records matches goes: handles of the session's round of
-    /// deliveries and of its queryables' plane, which each dispatch borrows.
+    /// Where what the dispatch of a face's records matches goes: a handle of the session's
+    /// queryables' plane, which each dispatch borrows.
     type Delivery;
     /// How many rows each table of the session's own declarations was lent: what a write filter of
     /// each plane is held to.
@@ -68,13 +71,14 @@ pub trait SessionParts {
     type Queryables;
     /// The plane the session's gets are handed their replies through.
     type Gets;
-    /// The session's round of deliveries, which every link's gate asks before it reads a record.
-    type Lane;
     /// The key ids every node of the deployment shares, which the session was opened with
     /// (`shared_key_ids`, an `Option` of them where the engine keeps them).
     type KeyIds;
     /// The ids of the session's gets of its own queryables ([`LocalRequests`]).
     type LocalRequests;
+    /// What the state keeps only to drop it after every other part: the memory the other parts lie
+    /// in and the owners that give it back. The state's last part.
+    type Holds;
 
     /// The session's tables, where `app` keeps them, to read.
     fn tables(app: &Self::App) -> &SessionTables<Self::Callbacks, Self::Storage>;
@@ -114,9 +118,14 @@ impl<P: SessionParts> SessionState<P> {
 }
 
 /// The session's part of an engine's state: the tables of what it declared and asked, over every
-/// link. Its fields are dropped in the order they are declared, the faces' table first, then the
-/// application's half.
+/// link, between what the engine keeps beside them and what is held only to be dropped after them.
+/// Its fields are dropped in the order they are declared: the engine's part, the faces' table, the
+/// application's half, and the held parts last. Laid out as declared (`repr(C)`), so the engine's
+/// part stays at the start, where its small fields lead.
+#[repr(C)]
 pub struct SessionState<P: SessionParts> {
+    /// What the engine keeps beside the session ([`SessionParts::Engine`]).
+    pub engine: P::Engine,
     /// The session's table of its faces ([`SessionParts::Faces`]).
     pub faces: P::Faces,
     /// What the application holds: the session's tables.
@@ -128,7 +137,7 @@ pub struct SessionState<P: SessionParts> {
     /// The program's watches of what the peers declare.
     pub decl_watches: P::DeclWatches,
     /// Where what the dispatch of a face's records matches goes ([`SessionParts::Delivery`]):
-    /// before the plane and the round it reaches, so it goes before them.
+    /// before the plane it reaches, so it goes before it.
     pub delivery: P::Delivery,
     /// How many rows each table of the session's own declarations was lent.
     pub entities: P::Entities,
@@ -150,8 +159,8 @@ pub struct SessionState<P: SessionParts> {
     pub plane: P::Queryables,
     /// The plane the session's gets are handed their replies through.
     pub gets: P::Gets,
-    /// The session's round of deliveries.
-    pub lane: P::Lane,
+    /// What is held only to be dropped after every other part ([`SessionParts::Holds`]).
+    pub holds: P::Holds,
 }
 
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
@@ -186,10 +195,26 @@ where
 }
 
 impl<P: SessionParts> SessionState<P> {
-    /// When the earliest pending get is due: a query's or a liveliness snapshot's, on any face,
-    /// read off the tables, whose rows the gets are.
+    /// At or before the earliest pending get's deadline: a query's or a liveliness snapshot's, on
+    /// any face, read off the tables, whose rows the gets are. A get that ended may leave it early;
+    /// the tables' walk of the expired gets settles it ([`SessionTables::next_expired_get`]).
     pub fn next_get_deadline_ms(&self) -> Option<u64> {
         self.tables().next_get_deadline()
+    }
+
+    /// End the session's gets whose deadline passed by `now_ms`, each timed out where it stands,
+    /// its callback owed a timeout after what it held. The tables keep a due time at or before the
+    /// earliest deadline of a standing get, read with no walk, so a call no get is due at walks
+    /// none; a walk runs to its end, where the tables settle the due time on the gets still
+    /// standing.
+    pub fn time_out_gets(&mut self, now_ms: u64) {
+        let tables = self.tables_mut();
+        if tables.next_get_deadline().is_some_and(|due| due <= now_ms) {
+            let mut cursor = 0;
+            while let Some(get) = tables.next_expired_get(now_ms, &mut cursor) {
+                tables.time_out_get(get);
+            }
+        }
     }
 }
 
@@ -247,7 +272,8 @@ impl MatchingRead {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bounded::{Arena, Profile, ARENA_ALIGN};
+    use crate::bounded::{Arena, ARENA_ALIGN};
+    use crate::built_tables::Built;
     use crate::key_arena::KeySpace;
     use crate::limits::SessionLimits;
     use crate::session_tables::Absent;
@@ -268,22 +294,55 @@ mod tests {
         type LivelinessPresence = Absent;
         type FilterPresence = Absent;
         type GetPresence = Absent;
+        type Told<K> = crate::session_tables::told::Untold<K>;
         type GetLegs = crate::get_legs::OwedLegs<0, 0>;
+        type Published<Row> = crate::session_tables::Unpublished;
     }
 
-    type Tables = SessionTables<NoCallbacks, Profile>;
+    /// Rows that hold no callback, whose tables keep the session's gets.
+    enum GetCallbacks {}
 
-    /// The parts of an engine whose application's half is its tables alone, which builds no
-    /// face's set, reports its faces to `$watchers`, delivers through `$lane` and
-    /// keeps no other part.
+    impl RowCallbacks for GetCallbacks {
+        type Subscriber = ();
+        type Queryable = ();
+        type LivelinessSubscriber = ();
+        type Matching = ();
+        type Reply = ();
+        type QueryablePresence = Absent;
+        type LivelinessPresence = Absent;
+        type FilterPresence = Absent;
+        type GetPresence = crate::session_tables::Present;
+        type Told<K> = crate::session_tables::told::Untold<K>;
+        type GetLegs = crate::get_legs::OwedLegs<1, 2>;
+        type Published<Row> = crate::session_tables::Unpublished;
+    }
+
+    /// Tables a test's state is opened with: of no rows, of the build's policy.
+    trait BuiltApp {
+        fn built() -> Self;
+    }
+
+    impl<F: RowCallbacks> BuiltApp for SessionTables<F, Built> {
+        fn built() -> Self {
+            crate::built_tables::of_build::<F>()
+        }
+    }
+
+    /// The parts of an engine whose application's half is its tables alone, of rows that hold
+    /// `$calls` (none where unnamed), which builds no face's set, reports its faces to `$watchers`
+    /// and keeps no other part.
     macro_rules! tables_only {
-        ($name:ident, $watchers:ty, $lane:ty) => {
+        ($name:ident, $watchers:ty) => {
+            tables_only!($name, $watchers, NoCallbacks);
+        };
+        ($name:ident, $watchers:ty, $calls:ty) => {
             enum $name {}
 
             impl SessionParts for $name {
-                type App = Tables;
-                type Callbacks = NoCallbacks;
-                type Storage = Profile;
+                type Engine = ();
+                type App = SessionTables<$calls, Built>;
+                type Callbacks = $calls;
+                type Storage = Built;
                 type Keys = KeySpace;
                 type Watchers = $watchers;
                 type DeclWatches = ();
@@ -293,24 +352,27 @@ mod tests {
                 type Entities = ();
                 type Queryables = ();
                 type Gets = ();
-                type Lane = $lane;
                 type KeyIds = ();
                 type LocalRequests = LocalRequests;
+                type Holds = ();
 
-                fn tables(app: &Tables) -> &Tables {
+                fn tables(app: &SessionTables<$calls, Built>) -> &SessionTables<$calls, Built> {
                     app
                 }
 
-                fn tables_mut(app: &mut Tables) -> &mut Tables {
+                fn tables_mut(
+                    app: &mut SessionTables<$calls, Built>,
+                ) -> &mut SessionTables<$calls, Built> {
                     app
                 }
             }
         };
     }
 
-    tables_only!(Unwatched, (), ());
+    tables_only!(Unwatched, ());
+    tables_only!(WithGets, (), GetCallbacks);
     #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
-    tables_only!(Watched, WatchedPlane, ());
+    tables_only!(Watched, WatchedPlane);
 
     /// A plane of the faces, made in a box of its own, as the state's field of a test.
     #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
@@ -381,7 +443,7 @@ mod tests {
     fn new_state<P>() -> SessionState<P>
     where
         P: SessionParts<
-            App = Tables,
+            Engine = (),
             Departed = (),
             Faces = (),
             DeclWatches = (),
@@ -392,33 +454,14 @@ mod tests {
             KeyIds = (),
             Keys = KeySpace,
             LocalRequests = LocalRequests,
+            Holds = (),
         >,
-        P::Watchers: Default,
-        P::Lane: Default,
-    {
-        new_state_with(Default::default())
-    }
-
-    /// A state that delivers through `lane`.
-    fn new_state_with<P>(lane: P::Lane) -> SessionState<P>
-    where
-        P: SessionParts<
-            App = Tables,
-            Departed = (),
-            Faces = (),
-            DeclWatches = (),
-            Delivery = (),
-            Entities = (),
-            Queryables = (),
-            Gets = (),
-            KeyIds = (),
-            Keys = KeySpace,
-            LocalRequests = LocalRequests,
-        >,
+        P::App: BuiltApp,
         P::Watchers: Default,
     {
         SessionState {
-            app: Tables::default(),
+            engine: (),
+            app: <P::App as BuiltApp>::built(),
             departed: (),
             faces: (),
             watchers: Default::default(),
@@ -432,7 +475,7 @@ mod tests {
             replay_pacing: None,
             plane: (),
             gets: (),
-            lane,
+            holds: (),
         }
     }
 
@@ -447,6 +490,49 @@ mod tests {
             state.next_get_deadline_ms(),
             state.tables().next_get_deadline(),
             "read off the tables"
+        );
+    }
+
+    /// The gets whose deadline passed are timed out where they stand, and only those: a get due
+    /// later stands on, and the tables' due time moves past the get that timed out. A call before
+    /// any deadline ends none. Turned red by a call that ends a get not yet due, or leaves a due one
+    /// standing (`SessionState::time_out_gets`).
+    #[test]
+    fn the_gets_past_their_deadline_time_out_and_the_others_stand() {
+        use crate::query_mode::ConsolidationMode;
+        use crate::reply_acceptance::ReplyAcceptance;
+        use crate::reply_sink::DeadlineTold;
+        use crate::session_tables::{GetEnd, GetKind, PendingGetAsk, PendingGetHandle};
+        let ask = |deadline| PendingGetAsk {
+            kind: GetKind::Query,
+            accept: ReplyAcceptance::Any,
+            mode: ConsolidationMode::None,
+            deadline,
+            told: DeadlineTold::Reply,
+        };
+        let end = |state: &SessionState<WithGets>, get: PendingGetHandle| {
+            state.tables().kept_pending_get(get).map(|row| row.end())
+        };
+        let mut state = new_state::<WithGets>();
+        let early = state.tables_mut().begin_get(ask(50), ()).unwrap().handle;
+        let late = state.tables_mut().begin_get(ask(100), ()).unwrap().handle;
+        state.time_out_gets(40);
+        assert_eq!(
+            (end(&state, early), end(&state, late)),
+            (Some(GetEnd::Standing), Some(GetEnd::Standing)),
+            "no deadline passed"
+        );
+        state.time_out_gets(60);
+        assert_eq!(end(&state, early), Some(GetEnd::TimedOut));
+        assert_eq!(
+            end(&state, late),
+            Some(GetEnd::Standing),
+            "a get due later stands"
+        );
+        assert_eq!(
+            state.next_get_deadline_ms(),
+            Some(100),
+            "the due time moved past the get that timed out"
         );
     }
 

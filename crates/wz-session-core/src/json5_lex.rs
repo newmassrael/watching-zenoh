@@ -28,6 +28,20 @@ pub struct Json5Error {
     pub expected: &'static str,
 }
 
+impl Json5Error {
+    /// What [`Self::expected`] names when the destination of a decoded value had no room for it:
+    /// a fixed buffer that was full, or a heap that refused memory. It is the one refusal that is
+    /// not about the document, so a caller tells it apart ([`Self::is_no_room`]) to answer that the
+    /// reader could not hold the document rather than that the document is malformed.
+    pub const NO_ROOM: &'static str = "room for the decoded value";
+
+    /// Whether the read stopped because a destination had no room ([`Self::NO_ROOM`]), not at a
+    /// fault of the document.
+    pub fn is_no_room(&self) -> bool {
+        self.expected == Self::NO_ROOM
+    }
+}
+
 impl core::fmt::Display for Json5Error {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "at byte {}: expected {}", self.offset, self.expected)
@@ -105,7 +119,7 @@ impl<'a> Json5Str<'a> {
             let text = core::str::from_utf8(self.raw).unwrap_or("");
             return out.write_str(text).map_err(|_| Json5Error {
                 offset: self.at,
-                expected: "room for the decoded string",
+                expected: Json5Error::NO_ROOM,
             });
         }
         let mut lex = Lexer {
@@ -146,6 +160,16 @@ impl<'a> Lexer<'a> {
     /// The current byte offset.
     pub fn pos(&self) -> usize {
         self.base.saturating_add(self.pos)
+    }
+
+    /// The bytes from `start`, an offset [`Self::pos`] reported, to the current one: the text of
+    /// what was read since, for a reader that hands a value it stepped over whole to a reader of
+    /// its own. Empty for an offset before this lexer's input or past the current one.
+    pub fn since(&self, start: usize) -> &'a [u8] {
+        start
+            .checked_sub(self.base)
+            .and_then(|from| self.bytes.get(from..self.pos))
+            .unwrap_or_default()
     }
 
     /// Whether the whole input has been consumed.
@@ -328,9 +352,7 @@ impl<'a> Lexer<'a> {
     ) -> Result<(), Json5Error> {
         let mut emit = |lex: &Self, s: &str| -> Result<(), Json5Error> {
             match out.as_deref_mut() {
-                Some(w) => w
-                    .write_str(s)
-                    .map_err(|_| lex.err("room for the decoded string")),
+                Some(w) => w.write_str(s).map_err(|_| lex.err(Json5Error::NO_ROOM)),
                 None => Ok(()),
             }
         };
@@ -597,7 +619,8 @@ mod tests {
 
         let mut tight = Fixed::<4>::new();
         let e = s.decode_into(&mut tight).unwrap_err();
-        assert_eq!(e.expected, "room for the decoded string");
+        assert_eq!(e.expected, Json5Error::NO_ROOM);
+        assert!(e.is_no_room());
 
         lex.skip_trivia().unwrap();
         let t = lex.string().unwrap();
@@ -605,6 +628,21 @@ mod tests {
         t.decode_into(&mut room).unwrap();
         assert_eq!(room.as_str(), "x\ty");
         assert!(lex.at_end());
+    }
+
+    /// The text from an offset to the cursor is what was read between them, as it lies in the
+    /// input, and an offset past the cursor names none. Turned red by a reading that starts at the
+    /// input's start whatever the offset, or ends past the cursor.
+    #[test]
+    fn since_is_the_text_read_from_an_offset() {
+        let text = "[1, {b: 'c'}]";
+        let mut lex = Lexer::new(text);
+        let start = lex.pos();
+        lex.skip_value(4).unwrap();
+        assert_eq!(lex.since(start), text.as_bytes());
+        assert_eq!(lex.since(start + 1), &text.as_bytes()[1..]);
+        assert_eq!(lex.since(lex.pos()), b"");
+        assert_eq!(lex.since(lex.pos() + 1), b"", "an offset past the cursor");
     }
 
     #[test]

@@ -33,11 +33,11 @@ use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, SignatureSch
 use common::{
     hello_reader, library, now_unix, rustls_client, serve, server_config, Authority, End,
 };
-use wz_runtime_coop::session_drive::LinkOpenError;
 use wz_runtime_coop::stream_link::{DialPeer, StreamDial, StreamListen, StreamSocket};
 use wz_runtime_coop::ClockSource;
 use wz_runtime_posix::stream::PosixTcpDial;
 use wz_session_core::credential_identity::zid_from_spki_der;
+use wz_session_core::transport_refusal::LinkOpenError;
 use wz_tls_mbedtls::channel::{Identity, Trust};
 use wz_tls_mbedtls::stream::{AcceptBudget, ChainTrust, ClockedAccept, HandshakeBudget, TlsDial};
 
@@ -82,7 +82,7 @@ fn chain_dial(
     mutual_as: Option<&End>,
 ) -> TlsDial<PosixTcpDial> {
     TlsDial::chain(
-        PosixTcpDial,
+        PosixTcpDial::DEFAULT,
         ChainTrust {
             identity: mutual_as.map(identity),
             roots: Some(roots(authority)),
@@ -97,7 +97,7 @@ fn chain_dial(
 /// vouches for.
 fn chain_listener(server: &End, mutual_roots: Option<&Authority>) -> TlsDial<PosixTcpDial> {
     TlsDial::chain(
-        PosixTcpDial,
+        PosixTcpDial::DEFAULT,
         ChainTrust {
             identity: Some(identity(server)),
             roots: mutual_roots.map(roots),
@@ -183,6 +183,54 @@ fn a_chain_dial_verifies_the_server_and_offers_no_credential_zid() {
         None,
         "no client certificate was asked for"
     );
+}
+
+/// The common names a stream names for its peer.
+fn common_names<S: StreamSocket>(stream: &S) -> Vec<String> {
+    let mut names = Vec::new();
+    stream.peer_common_name(&mut |name| names.push(name.to_owned()));
+    names
+}
+
+/// A chain dial names the server by the common name of the end certificate it presented, and a
+/// mutual listener the client by its own; a listener that asked for no client certificate names
+/// none. Turned red by `MbedChannel::lend_peer_end` left at the provided form, or by a C side
+/// that lends a certificate other than the peer's end (`wz_tls_session_peer_end`).
+#[test]
+fn each_end_names_its_peer_by_the_common_name_of_its_end_certificate() {
+    let _library = library();
+    let authority = Authority::new();
+    let server = authority.issue_named(ExtendedKeyUsagePurpose::ServerAuth, "router.example");
+    let (port, served) = serve(server_config(&server, None));
+    let stream = chain_dial(&authority, true, None)
+        .dial(at(port))
+        .expect("the chain verifies");
+    assert_eq!(common_names(&stream), ["router.example"]);
+    echo_through(&stream);
+    stream.shutdown();
+    served.join().expect("thread").expect("served");
+
+    let client = authority.issue_named(ExtendedKeyUsagePurpose::ClientAuth, "device-7");
+    let listener = chain_listener(&server, Some(&authority))
+        .listen(at(0))
+        .expect("the port opens");
+    let good = rustls_client(listener.local().port(), &authority, Some(&client));
+    let stream = accept_within(&listener, Duration::from_secs(10)).expect("the vouched client");
+    assert_eq!(common_names(&stream), ["device-7"]);
+    serve_echo(&stream);
+    good.join().expect("thread").expect("the client served");
+
+    let open = chain_listener(&server, None)
+        .listen(at(0))
+        .expect("the port opens");
+    let bare = rustls_client(open.local().port(), &authority, None);
+    let stream = accept_within(&open, Duration::from_secs(10)).expect("a verified client");
+    assert!(
+        common_names(&stream).is_empty(),
+        "no client certificate was asked for"
+    );
+    serve_echo(&stream);
+    bare.join().expect("thread").expect("the client verified");
 }
 
 #[test]
@@ -336,7 +384,7 @@ fn a_mutual_dial_presents_its_chain_and_a_policy_missing_a_half_is_unsupported()
     // Mutual TLS with no chain of the end's own is a configuration error, not a plain dial: it
     // never connects (the port has no listener to take the connection, and none is asked).
     let half = TlsDial::chain(
-        PosixTcpDial,
+        PosixTcpDial::DEFAULT,
         ChainTrust {
             identity: None,
             roots: Some(roots(&authority)),
@@ -410,7 +458,7 @@ fn a_peer_that_stalls_or_speaks_junk_is_dropped_and_the_next_is_served() {
         timeout_ms: 300,
     };
     // The typed listener, not the boxed one a dial's `listen` returns, so its counters are read.
-    let inner = PosixTcpDial.listen(at(0)).expect("the port opens");
+    let inner = PosixTcpDial::DEFAULT.listen(at(0)).expect("the port opens");
     let listener = chain_listener(&server, None)
         .with_accept(quick)
         .listener(inner)
@@ -468,7 +516,7 @@ fn a_stalled_handshake_is_timed_by_the_sessions_clock_and_not_by_the_wall() {
     let authority = Authority::new();
     let server = authority.issue(ExtendedKeyUsagePurpose::ServerAuth);
     let now_us = Arc::new(AtomicU64::new(0));
-    let inner = PosixTcpDial.listen(at(0)).expect("the port opens");
+    let inner = PosixTcpDial::DEFAULT.listen(at(0)).expect("the port opens");
     let listener = chain_listener(&server, None)
         .with_accept(ClockedAccept {
             clock: HandClock(now_us.clone()),
@@ -570,7 +618,7 @@ fn a_pinned_listener_names_the_client_by_the_zid_of_its_key() {
     let device = Box::leak(Box::new(
         Identity::generate(c"CN=wz-listener").expect("the listener's identity"),
     ));
-    let listener = TlsDial::new(PosixTcpDial, device)
+    let listener = TlsDial::new(PosixTcpDial::DEFAULT, device)
         .with_accept(ACCEPT)
         .listen(at(0))
         .expect("the port opens");
@@ -622,7 +670,7 @@ fn a_dial_that_cannot_accept_does_not_take_the_port() {
     let device = Box::leak(Box::new(
         Identity::generate(c"CN=wz-dial-only").expect("an identity"),
     ));
-    let dial_only = TlsDial::new(PosixTcpDial, device);
+    let dial_only = TlsDial::new(PosixTcpDial::DEFAULT, device);
     assert!(matches!(
         dial_only.listen(at(0)),
         Err(LinkOpenError::Unsupported)

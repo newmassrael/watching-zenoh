@@ -10,14 +10,25 @@ comment "Each limit sizes a table of every session of the image; a build states 
 
 config WZ_LIMITS_ZENOH_PICO
 	bool "The limits zenoh-pico bounds itself, at its own bound"
+	default y
 	help
 	  Each limit zenoh-pico bounds by a constant or a structure of its own build that
 	  no value switch sets (the peers a listener holds, the links accepted at once,
 	  its one receive and one write buffer) defaults to that bound instead of the
 	  value that sizes a host's session; each preset's reason cites the bound in
 	  zenoh-pico's source. A limit zenoh-pico bounds by no count, a list on its heap,
-	  keeps the build's value. zenoh-pico's defconfig turns it on; an MCU image states
-	  its own sizes in its own Kconfig. A limit the image states is its own either way.
+	  keeps the build's value. On by default, as zenoh-pico's own build is; the zenoh
+	  and zenoh-c defconfigs turn it off. A limit an image states is its own either way.
+
+config WZ_LIMITS_NO_OS
+	bool
+	help
+	  The image's Rust target has no operating system (target_os "none"), as a
+	  microcontroller image's library has: each limit declared with a default for
+	  such a target takes it here, as the Rust build itself does when no value is
+	  stated. It has no prompt: an image's own Kconfig turns it on (the Zephyr
+	  images', deploy/zephyr-common/Kconfig.wz), and a host's configuration cannot.
+	  A limit an image states is its own either way.
 
 config WZ_LIMIT_MAX_KEYEXPR_BYTES
 	int "MAX_KEYEXPR_BYTES"
@@ -277,6 +288,20 @@ config WZ_LIMIT_ENGINE_ROWS
 	  is vacant, and the table keeps the row for the next open, as zenoh-pico
 	  allocates each session it opens.
 
+config WZ_LIMIT_HOST_THREADS
+	int "HOST_THREADS"
+	default 64
+	help
+	  The threads a host process runs at once through the library: the records of
+	  the one pool a host's threads are started from, which lie in static memory, a
+	  read task of each open session among them (two each for a library whose read
+	  task is a team). A thread past them is refused as a system that gives no
+	  thread refuses it, and the open that asked for it fails. A task a program
+	  starts through the zenoh-c ABI (z_task_init) is a thread of the same pool, so
+	  the z_task a program runs at once are bound by HOST_THREADS, and one past them
+	  is refused with Z_EINVAL. An MCU image sizes its own kernel's threads in its
+	  own Kconfig and holds no such pool.
+
 config WZ_LIMIT_HELD_SAMPLES
 	int "HELD_SAMPLES"
 	default 18
@@ -408,6 +433,19 @@ config WZ_LIMIT_HELD_ENCODINGS
 	  publisher's for as long as the publisher stands. An encoding of no schema is
 	  its well-known constant and takes none, and the schema of a sample, reply or
 	  query a program keeps lies in the payloads' area. One more is refused with
+	  _Z_ERR_SYSTEM_OUT_OF_MEMORY and left null.
+
+config WZ_LIMIT_HELD_WRITERS
+	int "HELD_WRITERS"
+	default 16
+	help
+	  The bytes writers and serializers (z_owned_bytes_writer_t,
+	  ze_owned_serializer_t) a program of the pico C ABI holds at once: the most
+	  slots of the pool of writers the library reserves at its first open, the
+	  count that open's config states (ZEXT_CONFIG_LIMITS_KEY) and this value
+	  where it states none. A writer takes one from z_bytes_writer_empty or
+	  ze_serializer_empty until it is finished into a payload or dropped; the
+	  bytes it writes lie in the payload blocks. One more is refused with
 	  _Z_ERR_SYSTEM_OUT_OF_MEMORY and left null.
 
 config WZ_LIMIT_MAX_ENCODING_SCHEMA_BYTES
@@ -633,11 +671,13 @@ config WZ_LIMIT_ADVANCED_CACHE_BYTES
 	default 1712
 	help
 	  The bytes the caches of a session's advanced publishers keep their samples in
-	  together, reserved when the session opens: one ring of records, each a
-	  sample's header, key, encoding schema, payload and attachment, as long as they
-	  are. A cache keeps at most its own max_samples records; a new record that finds
-	  no room lets the oldest records go first. A put whose record is longer than the
-	  whole ring is refused with _Z_ERR_SYSTEM_OUT_OF_MEMORY, nothing sent.
+	  together, reserved when the session opens: a table of fixed chunks, each cache
+	  a queue in a chunk of its own and each sample a chain of chunks holding its
+	  header, encoding schema, payload and attachment. A cache keeps at most its own
+	  max_samples samples; a sample that finds no chunks free lets that cache's own
+	  oldest samples go, never another cache's. A put its cache cannot hold even with
+	  all of its own let go is refused with _Z_ERR_SYSTEM_OUT_OF_MEMORY before it is
+	  sent, letting nothing go.
 
 config WZ_LIMIT_MAX_ADVANCED_PUBLISHERS
 	int "MAX_ADVANCED_PUBLISHERS"
@@ -693,12 +733,18 @@ config WZ_LIMIT_ADVANCED_SUBSCRIBER_PENDING_BYTES
 
 config WZ_LIMIT_MAX_LOCATOR_LEN
 	int "MAX_LOCATOR_LEN"
-	default 64
+	default 64 if WZ_LIMITS_NO_OS
+	default 270
 	help
 	  The longest locator, in bytes, a node stores: one it is told to connect
-	  to, or one it listens on (for example udp/192.168.1.10:7447). A longer one
-	  is skipped, never cut short. The default fits an IPv6 locator with its
-	  scheme and port.
+	  to, or one it listens on (for example udp/192.168.1.10:7447), and the
+	  longest named end of a link it reports. A program that states a longer one
+	  is refused where it states it, asked to raise this value; one a peer
+	  advertises longer is skipped and counted. Never cut short. The default
+	  holds a host named by the longest name RFC 1035 allows, 253 bytes, after
+	  the longest scheme, with the widest port and the metadata a link writes
+	  (quic/<name>:65535?rel=0, 270 bytes). A build for a target with no
+	  operating system defaults to 64.
 
 config WZ_LIMIT_MAX_GROUP_ENDPOINT_LEN
 	int "MAX_GROUP_ENDPOINT_LEN"
@@ -737,6 +783,16 @@ config WZ_LIMIT_MAX_GROUP_MEMBERS
 	  session. A JOIN from one more member is not admitted while every row is
 	  held, and is heard again once a member is lost.
 
+config WZ_LIMIT_MAX_SESSION_GROUPS
+	int "MAX_SESSION_GROUPS"
+	default 4
+	help
+	  The multicast groups a session joins at once: the group its listen key
+	  names and the rows its config states beside it (the pico ABI's
+	  zext_config_group, zext/groups and the group entries of listen/endpoints).
+	  An open whose groups are more is refused before anything is joined. At most
+	  32, the group slots of a set of links, whatever the build's value.
+
 config WZ_LIMIT_MAX_MEMBER_KEYEXPRS
 	int "MAX_MEMBER_KEYEXPRS"
 	default 16
@@ -748,6 +804,27 @@ config WZ_LIMIT_MAX_MEMBER_KEYEXPRS
 	  undeclared id is. The group's face reserves this many aliases for each of
 	  its MAX_GROUP_MEMBERS members when the session opens. The default is
 	  MAX_PEER_KEYEXPR_ALIASES, one peer's.
+
+config WZ_LIMIT_MAX_GOSSIP_NODES
+	int "MAX_GOSSIP_NODES"
+	default 16
+	help
+	  The nodes a session's gossip holds beside its own, each the row of a node a
+	  face reached or a list told of: its zid, role, sequence number, locators and
+	  links. A node told of when every row is held is not kept, not dialled and
+	  counted, and is told of again by the next list that names it. A face whose
+	  far end finds no row is held and told nothing. Read only by a build with
+	  gossip, and reserved only by a session that gossips.
+
+config WZ_LIMIT_MAX_GOSSIP_LOCATORS
+	int "MAX_GOSSIP_LOCATORS"
+	default 4
+	help
+	  The locators a session's gossip keeps of one node, each a row of
+	  MAX_LOCATOR_LEN bytes, in the order the node advertised them. A locator past
+	  them, or longer than a row, is skipped whole and counted, never cut short;
+	  the node is dialled at the first of the kept locators a dial begins to. Read
+	  only by a build with gossip, and reserved only by a session that gossips.
 
 config WZ_LIMIT_MAX_SCOUT_INTERFACES
 	int "MAX_SCOUT_INTERFACES"
@@ -764,6 +841,47 @@ config WZ_LIMIT_MAX_STATIC_CONNECT
 	  The locators a node is told to connect to. A fixed image holds this many
 	  rows and names a few peers; on the heap the list grows with no bound unless
 	  one is stated, and an open whose list is longer is refused by name.
+
+config WZ_LIMIT_LINK_INTERFACES
+	int "LINK_INTERFACES"
+	default 4
+	help
+	  The network interfaces one link names as the ones its local address sits on,
+	  read from the stack once when the link is made (link-interfaces). Every
+	  link holds this many names in place, on the heap as in a fixed image, so a
+	  link made after the open takes no memory for them. A link whose stack names
+	  more is reported as on interfaces it could not tell, never on a part of them.
+
+config WZ_LIMIT_LINK_INTERFACE_NAME_BYTES
+	int "LINK_INTERFACE_NAME_BYTES"
+	default 40
+	help
+	  The longest network interface name, in bytes, a link keeps among the
+	  interfaces it names (link-interfaces). The default holds a Windows adapter's
+	  identifier, a GUID in braces of 38 bytes, and every Linux interface name. A
+	  link whose stack names a longer one is reported as on interfaces it could not
+	  tell, never with the name cut short.
+
+config WZ_LIMIT_LINK_COMMON_NAME_BYTES
+	int "LINK_COMMON_NAME_BYTES"
+	default 256
+	help
+	  The longest common name, in bytes, a link keeps of its peer's leaf
+	  certificate, which a snapshot of the link reports and a rule narrowed by
+	  certificate names reads. A certificate whose common name is longer is
+	  refused with its link, as one that cannot be read is, never kept cut
+	  short. The default holds the longest common name X.509 allows,
+	  ub-common-name, 64 characters, each of up to four bytes in UTF-8.
+
+config WZ_LIMIT_MAX_FACE_LINKS
+	int "MAX_FACE_LINKS"
+	default 8
+	help
+	  The links one face holds to its peer at most: the most a session of the
+	  build may state as transport/unicast/max_links, and the links a snapshot of
+	  a face holds in place. An open that states more is refused, asked to raise
+	  this value. Read only by a build with multilink; a face of any other build
+	  holds one link.
 
 config WZ_LIMIT_MAX_PEER_NODES
 	int "MAX_PEER_NODES"
@@ -803,6 +921,46 @@ config WZ_LIMIT_MAX_ACCEPT_PENDING
 	  link past MAX_FACES can be taken off its port and closed, and a session may
 	  lower this and never raise it.
 
+config WZ_LIMIT_ROUTER_MAX_SUBSCRIBERS
+	int "ROUTER_MAX_SUBSCRIBERS"
+	default 64
+	help
+	  The subscribers a node that routes holds for all its faces at once, those its
+	  clients declared and those its mesh neighbours sourced. A declaration that
+	  would add one more is refused and counted: it is not held, not passed on,
+	  and its withdrawal finds nothing. A declaration of an id the face holds
+	  already changes no count and is taken.
+
+config WZ_LIMIT_ROUTER_MAX_QUERYABLES
+	int "ROUTER_MAX_QUERYABLES"
+	default 64
+	help
+	  The queryables a node that routes holds for all its faces at once, those its
+	  clients declared and those its mesh neighbours sourced. A declaration that
+	  would add one more is refused and counted: it is not held, not passed on,
+	  and its withdrawal finds nothing. A declaration of an id the face holds
+	  already changes no count and is taken.
+
+config WZ_LIMIT_ROUTER_MAX_TOKENS
+	int "ROUTER_MAX_TOKENS"
+	default 64
+	help
+	  The liveliness tokens a node that routes holds for all its faces at once, those its
+	  clients declared and those its mesh neighbours sourced. A declaration that
+	  would add one more is refused and counted: it is not held, not passed on,
+	  and its withdrawal finds nothing. A declaration of an id the face holds
+	  already changes no count and is taken.
+
+config WZ_LIMIT_ROUTER_MAX_INTERESTS
+	int "ROUTER_MAX_INTERESTS"
+	default 64
+	help
+	  The future interests a node that routes holds for all its faces at once, one
+	  row for each kind of declaration an interest asks for. An interest that would
+	  add a row past it is answered with what the node holds now and its final, and
+	  is not kept: nothing declared later is pushed for it, and the refusal is
+	  counted. An interest of an id the face holds already changes no count.
+
 config WZ_LIMIT_RX_POOL_BUFFERS
 	int "RX_POOL_BUFFERS"
 	range 1 4294967295
@@ -818,23 +976,6 @@ config WZ_LIMIT_RX_POOL_BUFFERS
 	  links a session may hold is held to them. At least 1; a session may lower it and
 	  never raise it.
 
-config WZ_LIMIT_TX_POOL_SLOTS
-	int "TX_POOL_SLOTS"
-	range 1 4294967295
-	default 2 if WZ_LIMITS_ZENOH_PICO
-	default 4
-	help
-	  How many outbound slots, each of the batch a session advertises, the links of a
-	  session share when its engine lends their buffers from the session's memory at
-	  open. A link holds one from the moment it encodes a frame until the frame is
-	  written; a frame the stream took in part keeps it until the link's later steps
-	  have written the rest. A batch frame left open for later messages keeps one only
-	  while the pool keeps another free, and is sent with the messages it holds
-	  otherwise. A link that finds every slot held is congested, as one whose stream
-	  takes nothing is: a droppable message is dropped. A pool as large as the links a
-	  session may hold keeps every link's slot its own, and is held to them. At least
-	  1; a session may lower it and never raise it.
-
 config WZ_LIMIT_REASSEMBLY_CHAINS
 	int "REASSEMBLY_CHAINS"
 	default 3
@@ -844,14 +985,16 @@ config WZ_LIMIT_REASSEMBLY_CHAINS
 	  session's memory at open: one pool for the session, whatever its faces. A
 	  chain holds one from its first fragment until it ends, and the message it
 	  rejoined keeps it until its records are handed out. With the reassembly
-	  Router (capability reassembly-router), a reliable first fragment that
+	  Router (policy reassembly-router), a reliable first fragment that
 	  finds none free is left unread on its link until a buffer is given back; a
 	  best-effort one is refused and counted, and its message is dropped; the
 	  link stays up either way. Without it, as zenoh-pico, which ends the link
 	  whose buffer it cannot allocate, a first fragment of either reliability
 	  that finds none free closes the session. The default holds a chain of each
 	  reliability and the message the last of them rejoined; 0 rejoins no
-	  fragmented message.
+	  fragmented message. The engine lends no more than its links and groups can
+	  hold at once: a link that rejoins in its own buffers holds one for each
+	  reliability, so a session of one such link is lent two.
 
 config WZ_LIMIT_SESSION_MAX_PEER_KEYEXPR_ALIASES
 	int "SESSION_MAX_PEER_KEYEXPR_ALIASES"
@@ -1018,7 +1161,8 @@ config WZ_LIMIT_SNAPSHOT_HISTOGRAM_BUCKETS
 	  2^b to 2^(b+1) - 1 microseconds, and the last bucket everything above it, so 24
 	  buckets tell intervals up to about 8 seconds apart and 32 cover the whole range.
 	  More buckets spread the tail of the distribution further out and make the
-	  snapshot longer. At least 1 and at most 32.
+	  snapshot longer; the snapshot states its count in its header. At least 1 and at
+	  most 32; a run-time document may only lower the build's value.
 
 config WZ_LIMIT_SUPERVISION_CHECKPOINTS
 	int "SUPERVISION_CHECKPOINTS"
@@ -1057,15 +1201,30 @@ config WZ_LIMIT_APP_LINK_QUEUE_BYTES
 	  plus 2: the resolver raises a value nothing states to it and refuses a value
 	  stated under it.
 
+config WZ_LIMIT_SERIALIZE_QUOTA_BYTES
+	int "SERIALIZE_QUOTA_BYTES"
+	depends on WZ_CAP_SERIALIZE_QUOTA
+	range 0 4294967295
+	default 0
+	help
+	  The most bytes the storage of one serializer takes under the quota the process's
+	  runtime limits state (`Quota::held_to`): a value a serializer writes whose
+	  encoding would pass what is left is refused whole, before a byte of it is
+	  written. 0 states no quota, so every write fits, as in upstream's codecs, whose
+	  serializers fail on no value; every preset states none. A process that
+	  serializes values a peer or the program does not bound states one.
+
 config WZ_LIMIT_EVENT_RING_SLOTS
 	int "EVENT_RING_SLOTS"
+	depends on WZ_CAP_EVENT_RING
 	range 1 1073741823
 	default 64
 	help
 	  How many event records the node's event ring holds. When the ring is full,
 	  the event-ring-full policy decides which record is lost: the oldest or the
 	  newest. Each record is a few words, a fixed size, so the ring's memory is this
-	  number times that size. At least 1.
+	  number times that size. At least 1. A run-time document may only lower the
+	  build's value.
 
 config WZ_LIMIT_EVENT_RECORD_ARGS
 	int "EVENT_RECORD_ARGS"
@@ -1077,25 +1236,48 @@ config WZ_LIMIT_EVENT_RECORD_ARGS
 	  and the arguments fill it. An event with more arguments than this keeps the
 	  first of them. At most 255.
 
+config WZ_LIMIT_LOG_RECORDS_HELD
+	int "LOG_RECORDS_HELD"
+	range 1 65535
+	default 32
+	help
+	  How many records of the library's log the process holds between the points
+	  they are handed to the program's sink (log-sink). A record is formatted where
+	  it is written, into a place of its own of LOG_MESSAGE_BYTES, so this times
+	  that is the ring's memory. A record written while every place holds one is
+	  dropped and counted, and the next delivery tells how many first.
+
+config WZ_LIMIT_LOG_MESSAGE_BYTES
+	int "LOG_MESSAGE_BYTES"
+	range 16 4096
+	default 256
+	help
+	  The most bytes of one message of the library's log (log-sink), before the
+	  NUL that ends it. A longer message is cut at the last whole character that
+	  fits and handed on marked truncated.
+
 config WZ_LIMIT_CLOCK_SOURCES
 	int "CLOCK_SOURCES"
+	depends on WZ_CAP_CLOCK_SOURCE
 	default 1
 	help
 	  How many clock sources an application can register with the node at once, when
 	  the clock-source capability is on. A node reads its time from the registered
 	  sources in the order they were registered, and the first that can say what time
 	  it is answers; with none registered it reads the system clock. 0 registers
-	  none, which leaves the system clock as the only source.
+	  none, which leaves the system clock as the only source. A run-time document
+	  may only lower the build's value.
 
 config WZ_LIMIT_E2E_SENDER_SLOTS
 	int "E2E_SENDER_SLOTS"
+	depends on WZ_CAP_E2E_SENDER_DEMUX
 	default 8
 	help
 	  How many senders one receiving judge of end-to-end protected frames keeps a
 	  counter for, when the e2e-sender-demux capability is on. Each slot is one
 	  sender, bound by a list or taken by the first intact frame of a sender in
 	  arrival order; a frame of a sender no slot holds is not judged and is counted.
-	  At least 1.
+	  At least 1. A run-time document may only lower the build's value.
 
 config WZ_LIMIT_REPLAY_DEPTH_MAX
 	int "REPLAY_DEPTH_MAX"
@@ -1115,8 +1297,19 @@ config WZ_LIMIT_MESSAGE_CATALOG_ENTRIES
 	  the generator of a fixed-memory image refuses to write its tables. At least 1.
 	  A run-time document may only lower the build's value.
 
+config WZ_LIMIT_CATALOG_REPLAY_DEPTH_MAX
+	int "CATALOG_REPLAY_DEPTH_MAX"
+	default 32
+	help
+	  The deepest replay one message of a message catalog may state, when the
+	  message-catalog capability is on: a catalog whose message states a deeper one,
+	  or a depth of 0, is refused when it is read. A session's replay cache judges the
+	  depth again against that session's REPLAY_DEPTH_MAX when it is made. At least 1.
+	  A run-time document may only lower the build's value.
+
 config WZ_LIMIT_INSTANCE_KEY_FIELDS
 	int "INSTANCE_KEY_FIELDS"
+	depends on WZ_CAP_INSTANCE_KEY
 	default 2
 	help
 	  How many fields of a payload one message's instance key names, when the
@@ -1127,13 +1320,15 @@ config WZ_LIMIT_INSTANCE_KEY_FIELDS
 
 config WZ_LIMIT_INSTANCES_PER_MESSAGE
 	int "INSTANCES_PER_MESSAGE"
+	depends on WZ_CAP_INSTANCE_KEY
 	default 32
 	help
 	  How many instances one message's instance key may tell apart, when the
 	  instance-key capability is on: the product of the lengths of the lists of
 	  values its key fields may take. Each instance is a stream of the end-to-end
-	  doors and a last value, so this bounds the state kept per message. A
-	  description whose lists make more is refused. At least 1.
+	  functions and a last value, so this bounds the state kept per message. A
+	  description whose lists make more is refused. At least 1. A run-time document
+	  may only lower the build's value.
 
 config WZ_LIMIT_CLOCK_MAX_FORWARD_STEP_MS
 	int "CLOCK_MAX_FORWARD_STEP_MS"
@@ -1265,17 +1460,25 @@ config WZ_LIMIT_PICO_UNICAST_BATCH_BYTES
 	  MAX_LIVELINESS_SUBSCRIPTIONS, as the cooperative engine's build asserts; a build
 	  that raises this raises DELIVERY_LANE_BYTES with it. A build whose engine lends
 	  each link's buffers from the session's memory when it opens holds a stated value
-	  to the build's own: a session may lower it, never raise it.
+	  to the build's own: a session may lower it, never raise it. Such an engine holds
+	  each link's receive buffer and transmit slot at the larger of this and the room
+	  of the widest handshake message the build sends or reads, a few hundred bytes
+	  that grow with HANDSHAKE_COOKIE_BYTES, as the handshake is sent before any batch
+	  is negotiated: a value under that room costs the room's memory and still frames
+	  the link's batches at this value.
 
 config WZ_LIMIT_PICO_MULTICAST_BATCH_BYTES
 	int "PICO_MULTICAST_BATCH_BYTES"
 	range 1 65535
 	default 2048
 	help
-	  The batch size, in bytes, a session of the zenoh-pico interface advertises in
-	  the Join of a multicast group, as zenoh-pico's BATCH_MULTICAST_SIZE. zenoh-pico
-	  refuses a member whose Join states another size, so every member of a group
-	  states the same. At least 1 and at most 65535.
+	  The most batch size, in bytes, a session of the zenoh-pico interface may
+	  advertise in the Join of a multicast group, as zenoh-pico's
+	  BATCH_MULTICAST_SIZE, and the size of the buffers a group's datagrams are read
+	  into. A session advertises 2048, zenoh-pico's CMake default, or this value
+	  where it is less, unless its configuration states another up to this value.
+	  zenoh-pico refuses a member whose Join states another size, so every member of
+	  a group states the same. At least 1 and at most 65535.
 
 config WZ_LIMIT_PICO_LEASE_MS
 	int "PICO_LEASE_MS"
@@ -1335,5 +1538,51 @@ config WZ_LIMIT_PICO_KEEPALIVES_PER_LEASE
 	  as zenoh-pico's Z_TRANSPORT_LEASE_EXPIRE_FACTOR: whenever the line has been
 	  idle for the adopted lease divided by this, the session sends one. At least 1.
 	  The lease is the smaller of the two the peers advertised.
+
+config WZ_LIMIT_QUIC_SENT_ROWS
+	int "QUIC_SENT_ROWS"
+	range 1 65535
+	default 16
+	help
+	  How many packets a QUIC connection of a fixed-memory build has in flight at
+	  once that its peer must acknowledge: the rows of its table of what it sent,
+	  20 bytes each. With packets of 1,200 bytes it bounds the congestion window to
+	  this many packets. When every row is held the connection sends nothing more a
+	  peer must acknowledge until one is acknowledged or declared lost. At least 1.
+
+config WZ_LIMIT_QUIC_RANGE_ROWS
+	int "QUIC_RANGE_ROWS"
+	range 1 255
+	default 4
+	help
+	  How many gaps a QUIC connection of a fixed-memory build keeps in what it has
+	  received, for each of the packet numbers, its stream and a CRYPTO stream: the
+	  rows of each table of received ranges, 8 bytes each. A packet whose bytes would
+	  need one more row is dropped whole and not acknowledged, which a receiver may
+	  always do; the peer sends it again. At least 1.
+
+config WZ_LIMIT_QUIC_SEND_RING_BYTES
+	int "QUIC_SEND_RING_BYTES"
+	range 1200 4294967295
+	default 2920
+	help
+	  The bytes of its stream a QUIC connection of a fixed-memory build holds once
+	  written and not yet acknowledged: its send buffer, as a TCP connection's is. A
+	  write takes what the ring and the window have room for and leaves the rest
+	  owed. The default is the send buffer of the slot profile's tcp/ link over lwIP
+	  (TCP_SND_BUF, two segments of 1,460 bytes), which holds one batch of 1,472 bytes
+	  and a packet. At least one packet of 1,200 bytes.
+
+config WZ_LIMIT_QUIC_RECEIVE_RING_BYTES
+	int "QUIC_RECEIVE_RING_BYTES"
+	range 1200 4294967295
+	default 3072
+	help
+	  The bytes of its stream a QUIC connection of a fixed-memory build holds once
+	  received and not yet read by its link, which is the window it states to its
+	  peer: no peer may send past it. The default is the receive ring of the slot
+	  profile's tcp/ link over lwIP (3,072 bytes, at least lwIP's window of two
+	  segments of 1,460 bytes). At least one packet of 1,200 bytes, so a packet is
+	  never dropped for want of room the window allowed.
 
 endmenu

@@ -85,11 +85,28 @@
           "states": 17209
         },
         {
+          "config": "AppTransport_live_without_fairness.cfg",
+          "expect": "violates",
+          "property": "Forgotten",
+          "against": "the fairness of LiveSpec",
+          "promise": "kept",
+          "why": "the promise AppTransportService states is of safety alone (Spec has no fairness), so no behaviour without the fairness leaves it; Forgotten stands on that fairness"
+        },
+        {
           "config": "AppTransport_without_see_writables.cfg",
           "expect": "violates",
           "invariant": "BlockedOwed",
           "without": "SeeWritables",
-          "promise": "broken"
+          "promise": "kept",
+          "why": "the promise AppTransportService states is of safety alone (its Spec has no fairness): a writer parked with no writable owed sends nothing more, which no clause of the promise forbids; what the part keeps is that the link sends again, Unblocks under LiveSpec (AppTransport_without_see_writables_unblocks.cfg)"
+        },
+        {
+          "config": "AppTransport_without_see_writables_unblocks.cfg",
+          "expect": "violates",
+          "property": "Unblocks",
+          "without": "SeeWritables",
+          "promise": "kept",
+          "why": "Unblocks is a progress of the table, stated under LiveSpec; the promise AppTransportService states is of safety alone (its Spec has no fairness), so a link left blocked for good is still one of its behaviours"
         },
         {
           "config": "AppTransport_without_resume_at_offset.cfg",
@@ -116,6 +133,13 @@
           "config": "AppTransport_without_drained_at_half.cfg",
           "expect": "violates",
           "property": "Refines",
+          "without": "DrainedAtHalf",
+          "promise": "broken"
+        },
+        {
+          "config": "AppTransport_without_drained_at_half_told.cfg",
+          "expect": "violates",
+          "property": "DrainedTold",
           "without": "DrainedAtHalf",
           "promise": "broken"
         },
@@ -155,6 +179,13 @@
           "promise": "broken"
         },
         {
+          "config": "AppTransport_without_release_accepted_with_listener_let_go.cfg",
+          "expect": "violates",
+          "property": "AcceptedLetGo",
+          "without": "ReleaseAcceptedWithListener",
+          "promise": "broken"
+        },
+        {
           "config": "AppTransport_without_listener_carries_nothing.cfg",
           "expect": "violates",
           "property": "Refines",
@@ -173,14 +204,107 @@
           "expect": "violates",
           "invariant": "LentRowHeld",
           "without": "KeepLentRow",
-          "promise": "broken"
+          "promise": "kept",
+          "why": "the promise names no row: the link has ended in both, and what the part keeps is the memory a lent run points into (LentRowHeld), which no clause of the promise reads; the promise's own clause on a released link, that no call of the session's is out on it, still holds"
         },
         {
           "config": "AppTransport_counter_wraps.cfg",
           "expect": "violates",
           "invariant": "BlockedOwed",
           "against": "WritableMark = \"counter\" at WrapAt = 2",
-          "promise": "broken"
+          "promise": "kept",
+          "why": "the promise AppTransportService states is of safety alone (its Spec has no fairness): two writables read as none park a writer that then sends nothing more, which no clause of the promise forbids; what is lost is progress"
+        },
+        {
+          "config": "AppTransport_mutant_writables_over_wrap.cfg",
+          "expect": "violates",
+          "invariant": "TypeOK",
+          "against": "WritableOverWrap in place of Writable: the counter of writables wraps one past its modulus",
+          "promise": "kept",
+          "why": "the promise reads no counter of writables (the mapping names writableSince and blockedAns): TLC finds Refines held with the mutant in, 39,633 distinct states"
+        },
+        {
+          "config": "AppTransport_without_one_call_per_link_mutant_close_kept_due.cfg",
+          "expect": "violates",
+          "invariant": "CloseOnce",
+          "without": "OneCallPerLink",
+          "promise": "broken",
+          "why": "CloseOnce is kept twice, by next_due marking a close taken when it hands it out and by OneCallPerLink, with which next_due passes over a link with a call out (HostTakeCloseKeepsDue in place of HostTakeClose takes the first out): with either alone taken out it holds (TLC to the end, exit 0), so this run takes out both"
+        }
+      ],
+      "inductive": [
+        {
+          "invariant": "IndInvBounded",
+          "implies": [
+            "OffsetIsTaken",
+            "HandedIsGiven",
+            "OneCall",
+            "BlockedOwed",
+            "CloseOnce",
+            "NothingOnFreed",
+            "OfferFromTaken",
+            "LentRowHeld"
+          ],
+          "runs": [
+            {
+              "config": "AppTransport_inductive.cfg",
+              "expect": "holds"
+            },
+            {
+              "config": "AppTransport_inductive_wide.cfg",
+              "expect": "holds"
+            },
+            {
+              "config": "AppTransport_inductive_accept.cfg",
+              "expect": "holds"
+            },
+            {
+              "config": "AppTransport_inductive_coop.cfg",
+              "expect": "holds"
+            },
+            {
+              "config": "AppTransport_inductive_without_see_writables.cfg",
+              "expect": "violates",
+              "obligation": "step",
+              "without": "SeeWritables"
+            },
+            {
+              "config": "AppTransport_inductive_without_resume_at_offset.cfg",
+              "expect": "violates",
+              "obligation": "step",
+              "without": "ResumeAtOffset"
+            },
+            {
+              "config": "AppTransport_inductive_without_one_call_per_link.cfg",
+              "expect": "violates",
+              "obligation": "step",
+              "without": "OneCallPerLink"
+            },
+            {
+              "config": "AppTransport_inductive_without_refuse_takes_nothing.cfg",
+              "expect": "violates",
+              "obligation": "step",
+              "without": "RefuseTakesNothing"
+            },
+            {
+              "config": "AppTransport_inductive_without_free_when_no_call_out.cfg",
+              "expect": "violates",
+              "obligation": "step",
+              "without": "FreeWhenNoCallOut"
+            },
+            {
+              "config": "AppTransport_inductive_without_one_lender.cfg",
+              "expect": "violates",
+              "obligation": "step",
+              "without": "OneLender"
+            },
+            {
+              "config": "AppTransport_inductive_without_keep_lent_row.cfg",
+              "expect": "violates",
+              "obligation": "step",
+              "without": "KeepLentRow"
+            }
+          ]
         }
       ]
     },
@@ -188,7 +312,18 @@
       "module": "AppTransportEndCause",
       "decision": "why a link ended: the table decides it once, in the step that ends the link, and every reach of the session tells it, crates/wz-session-core/src/app_link_table.rs (end_cause), 2026-12-02",
       "parts": {
-        "EndByEvent": "TRUE"
+        "EndByEvent": "TRUE",
+        "DecideOnce": "TRUE",
+        "DecideAtEnd": "TRUE",
+        "EveryEndDecides": "TRUE",
+        "SeeWritables": "TRUE",
+        "ResumeAtOffset": "TRUE",
+        "OneCallPerLink": "TRUE",
+        "RefuseTakesNothing": "TRUE",
+        "DrainedAtHalf": "TRUE",
+        "FreeWhenNoCallOut": "TRUE",
+        "OneLender": "TRUE",
+        "KeepLentRow": "TRUE"
       },
       "promise": "Refines",
       "refines": "AppTransportService",
@@ -220,8 +355,115 @@
           "without": "EndByEvent",
           "promise": "kept",
           "why": "the service promise states no cause; the cause is the clause of zext.h's link event (zext_link_event_get_cause, the cause the session was told), which EndToldAsDecided states"
+        },
+        {
+          "config": "AppTransportEndCause_without_decide_once.cfg",
+          "expect": "violates",
+          "property": "DecidedOnce",
+          "without": "DecideOnce",
+          "promise": "kept",
+          "why": "a superposition: the part decides the cause, a variable no step of the table reads, so the table refines the promise as it does with the part in"
+        },
+        {
+          "config": "AppTransportEndCause_without_decide_at_end.cfg",
+          "expect": "violates",
+          "invariant": "DecidedOnEnd",
+          "without": "DecideAtEnd",
+          "promise": "kept",
+          "why": "a superposition: the part decides the cause, a variable no step of the table reads, so the table refines the promise as it does with the part in"
+        },
+        {
+          "config": "AppTransportEndCause_without_every_end_decides.cfg",
+          "expect": "violates",
+          "invariant": "EndDecidedWhileHeld",
+          "without": "EveryEndDecides",
+          "promise": "kept",
+          "why": "a superposition: the part decides the cause, a variable no step of the table reads, so the table refines the promise as it does with the part in"
+        },
+        {
+          "config": "AppTransportEndCause_without_see_writables.cfg",
+          "expect": "violates",
+          "invariant": "BlockedOwed",
+          "without": "SeeWritables",
+          "promise": "kept",
+          "why": "the promise AppTransportService states is of safety alone (its Spec has no fairness): a writer parked with no writable owed sends nothing more, which no clause of the promise forbids; what the part keeps is that the link sends again, Unblocks under LiveSpec (AppTransport_without_see_writables_unblocks.cfg)"
+        },
+        {
+          "config": "AppTransportEndCause_without_resume_at_offset.cfg",
+          "expect": "violates",
+          "invariant": "OffsetIsTaken",
+          "without": "ResumeAtOffset",
+          "promise": "broken"
+        },
+        {
+          "config": "AppTransportEndCause_without_one_call_per_link.cfg",
+          "expect": "violates",
+          "invariant": "OneCall",
+          "without": "OneCallPerLink",
+          "promise": "broken"
+        },
+        {
+          "config": "AppTransportEndCause_without_refuse_takes_nothing.cfg",
+          "expect": "violates",
+          "invariant": "HandedIsGiven",
+          "without": "RefuseTakesNothing",
+          "promise": "broken"
+        },
+        {
+          "config": "AppTransportEndCause_without_free_when_no_call_out.cfg",
+          "expect": "violates",
+          "invariant": "NothingOnFreed",
+          "without": "FreeWhenNoCallOut",
+          "promise": "broken"
+        },
+        {
+          "config": "AppTransportEndCause_without_one_lender.cfg",
+          "expect": "violates",
+          "invariant": "OfferFromTaken",
+          "without": "OneLender",
+          "promise": "broken"
+        },
+        {
+          "config": "AppTransportEndCause_without_keep_lent_row.cfg",
+          "expect": "violates",
+          "invariant": "LentRowHeld",
+          "without": "KeepLentRow",
+          "promise": "kept",
+          "why": "the promise names no row: the link has ended in both, and what the part keeps is the memory a lent run points into (LentRowHeld), which no clause of the promise reads; the promise's own clause on a released link, that no call of the session's is out on it, still holds"
+        },
+        {
+          "config": "AppTransportEndCause_without_drained_at_half.cfg",
+          "expect": "violates",
+          "property": "Refines",
+          "without": "DrainedAtHalf",
+          "promise": "broken"
+        },
+        {
+          "config": "AppTransportEndCause_mutant_writables_over_wrap.cfg",
+          "expect": "violates",
+          "invariant": "TypeOK",
+          "against": "WritableOverWrap in place of Writable: the counter of writables wraps one past its modulus",
+          "promise": "kept",
+          "why": "the promise reads no counter of writables (the mapping names writableSince and blockedAns): TLC finds Refines held with the mutant in, 27,035 distinct states"
+        },
+        {
+          "config": "AppTransportEndCause_mutant_unnamed_cause.cfg",
+          "expect": "violates",
+          "invariant": "TypeEC",
+          "against": "DecideUnnamed in place of Decide: an end recorded with a cause no reach of the session names",
+          "promise": "kept",
+          "why": "a superposition: the part decides the cause, a variable no step of the table reads, so the table refines the promise as it does with the part in"
+        },
+        {
+          "config": "AppTransportEndCause_without_one_call_per_link_mutant_close_kept_due.cfg",
+          "expect": "violates",
+          "invariant": "CloseOnce",
+          "without": "OneCallPerLink",
+          "promise": "broken",
+          "why": "CloseOnce is kept twice, by next_due marking a close taken when it hands it out and by OneCallPerLink, with which next_due passes over a link with a call out (HostTakeCloseKeepsDue in place of HostTakeClose takes the first out): with either alone taken out it holds (TLC to the end, exit 0), so this run takes out both"
         }
-      ]
+      ],
+      "no_progress": "a superposition on AppTransport, whose runs state the table's progress (Unblocks, DrainedTold, Forgotten, AcceptedLetGo); the cause is decided within a step of the table, and what this module states of it is safety"
     }
   ]
 }

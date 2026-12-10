@@ -25,19 +25,18 @@ checksum = "7d902e3d592a523def97af8f317b08ce16b7ab854c1985a0c671e6f15cebc236"
 
 [[package]]
 name = "bindgen"
-version = "0.72.1"
+version = "0.73.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "993776b509cfb49c750f11b8f07a46fa23e0a1386ffc01fb1e7d343efc387895"
+checksum = "787ef8ef523575546b106a58213d6e6b06198a05c2f757258c68a74273670cfa"
 dependencies = [
  "bitflags",
  "cexpr",
  "clang-sys",
- "itertools",
  "proc-macro2",
  "quote",
  "regex",
  "rustc-hash",
- "shlex 1.3.0",
+ "shlex",
  "syn 2.0.118",
 ]
 
@@ -75,7 +74,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f74872d07caf508b30a21f6836e7d7016a2eaf7d9ff4f48deaa58cd8a0407630"
 dependencies = [
  "find-msvc-tools",
- "shlex 2.0.1",
+ "shlex",
 ]
 
 [[package]]
@@ -415,9 +414,9 @@ dependencies = [
 
 [[package]]
 name = "libxml"
-version = "0.3.14"
+version = "0.3.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d3e969617eea4e728856e3629229ed5ee92aa0b0a8cc2b7b42171b8a9ba4916e"
+checksum = "7204718b82c01bba243ef1f83679a8266a0e907e26d9fcf284c4bcd0e6db13ec"
 dependencies = [
  "bindgen",
  "libc",
@@ -675,6 +674,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sce-contract-observer"
+version = "0.1.0"
+
+[[package]]
 name = "sce-decimal"
 version = "0.1.0"
 
@@ -716,6 +719,8 @@ dependencies = [
  "heapless",
  "log",
  "portable-atomic",
+ "sce-contract-observer",
+ "sce-forge-runtime",
  "sce-json-text",
  "sce-portable-bytes",
  "thiserror",
@@ -821,12 +826,6 @@ checksum = "f40ca3c46823713e0d4209592e8d6e826aa57e928f09752619fc696c499637f6"
 dependencies = [
  "lazy_static",
 ]
-
-[[package]]
-name = "shlex"
-version = "1.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0fda2ff0d084019ba4d7c6f371c95d8fd75ce3524c3cb8fb653a3023f6323e64"
 
 [[package]]
 name = "shlex"
@@ -1166,6 +1165,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-keyexpr-match"
+version = "0.1.0"
+dependencies = [
+ "sce-forge-runtime",
+ "sce-portable-bytes",
+]
+
+[[package]]
 name = "wz-link-cause"
 version = "0.1.0"
 dependencies = [
@@ -1192,6 +1199,7 @@ dependencies = [
  "sha2",
  "wz-codecs",
  "wz-heap",
+ "wz-keyexpr-match",
  "wz-link-cause",
  "wz-runtime-core",
  "zeroize",

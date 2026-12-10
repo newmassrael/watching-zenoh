@@ -31,7 +31,7 @@ copy-pasted and nobody owned them.
 
 ## What it pins
 
-Every `apt-install.sh` invocation in `.github/workflows/ci.yml`, as a
+Every `apt-install.sh` invocation in the lane workflows (`runci_plan.HOSTED_WORKFLOWS`), as a
 `<job>::<package>` SET -- not a count, which moves for two reasons and says
 which neither. A site absent from ADJUDICATED is a package nobody justified;
 a row with no site is a justification that outlived its code (the shape
@@ -147,11 +147,15 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 
-import cargo_activation
-import cargo_workspaces
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cargo_activation  # noqa: E402
+import cargo_workspaces  # noqa: E402
+from runci_plan import HOSTED_WORKFLOWS  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-CI_YML = ROOT / ".github/workflows/ci.yml"
+# The workflows whose jobs run the lanes: the push run, the nightly run and the mutation run. The
+# ADJUDICATED keys, the cmake derivation and the BINDGEN_FREE rows are about their jobs, by id.
+LANE_WORKFLOWS = tuple(ROOT / p for p in HOSTED_WORKFLOWS)
 RUN_CI = ROOT / "scripts/run-ci.sh"
 
 # `<job>::<package>` -> why that job needs it. The job key is the YAML job id
@@ -196,6 +200,9 @@ _add("bubblewrap", "Layer C1ob builds every consumer bundle in a bwrap sandbox w
 _add("valgrind", "Layer C1cc runs zenoh-c's two leak programs as upstream's CMake does, through "
      "its `run_leak_check.sh` under valgrind (`z_leak_pub_sub_test`, "
      "`z_leak_queryable_get_test`); the job sets WZ_C1CC_REQUIRE.", ["capi-c-arms"])
+_add("valgrind", "Layer Zpu plays zenoh-pico's leak script (tests/memory_leak.py), which runs its "
+     "programs under valgrind and holds them to its report; a host without it measures nothing "
+     "of that case (pico_upstream_programs.py VALGRIND).", ["pico-upstream-linux"])
 
 
 # bindgen, which is where libclang is consumed. 25.2 MB of a 32.3 MB job, and
@@ -235,9 +242,16 @@ _add(
         # Layer C1p32's own job: the pico C ABI library built for i686, whose
         # host preset reaches zenoh-pico-sys (bindgen over pico's headers).
         "pico-i686",
+        # Layer Zpu's own job: it builds the pico C ABI library for the host, whose preset
+        # reaches zenoh-pico-sys (bindgen over pico's headers), as Layer C1p32's does.
+        "pico-upstream-linux",
         # R3016 -- Layers B and B2 and the sce-codegen build left
         # `validate-codegen` for this job and took the install line with them.
         "codegen-verify",
+        # Layer FM's job builds sce-codegen (scripts/build-sce.sh) at sce-build's
+        # default features, whose `xsd` reaches the `libxml` crate: bindgen over
+        # libxml2's headers.
+        "formal-models",
         "verdict-legs",
         # The session-planes job, peeled off `ci` for its budget. It builds only
         # wz-session-core, and `cargo tree -p wz-session-core --all-features
@@ -287,6 +301,9 @@ _add(
         # C1z, C1bl, C1bi), none reaching `zenoh-pico-sys` or
         # `wz-integration-tests`, so it takes this row's package and not cmake.
         "feature-gates-peel",
+        # The third peel (night run 48197397628) builds what C1j builds, so it
+        # takes the rows the job above takes.
+        "feature-gates-peel-3",
         # Six lanes peeled off `feature-gates` for its budget a second time (C2,
         # C4, C4b, C1i, C1bo, C1cj). C2 is the workspace clippy, so every member
         # this row reaches is reached.
@@ -322,7 +339,10 @@ _add(
     [
         "ci",
         "pico-i686",
+        # Layer Zpu's own job: the same build as pico-i686's, for the host.
+        "pico-upstream-linux",
         "codegen-verify",
+        "formal-models",
         "verdict-legs",
         "session-planes",
         # Layer C1g, peeled off session-planes for its budget: the same build.
@@ -365,6 +385,9 @@ _add(
         # C1z, C1bl, C1bi), none reaching `zenoh-pico-sys` or
         # `wz-integration-tests`, so it takes this row's package and not cmake.
         "feature-gates-peel",
+        # The third peel (night run 48197397628) builds what C1j builds, so it
+        # takes the rows the job above takes.
+        "feature-gates-peel-3",
         # The second peel: C2 is the workspace clippy (see the libclang row).
         "feature-gates-peel-2",
         "routing-adminspace",
@@ -430,6 +453,9 @@ _add(
         # C1z, C1bl, C1bi), none reaching `zenoh-pico-sys` or
         # `wz-integration-tests`, so it takes this row's package and not cmake.
         "feature-gates-peel",
+        # The third peel (night run 48197397628) builds what C1j builds, so it
+        # takes the rows the job above takes.
+        "feature-gates-peel-3",
         # The second peel: C2 is the workspace clippy, which selects the TLS and
         # QUIC link features where `ring` is reached.
         "feature-gates-peel-2",
@@ -609,8 +635,14 @@ _add(
     [
         "ci",
         "pico-i686",
+        # Layer Zpu's own job: it builds zenoh-pico and Mbed TLS by cmake, whose TLS arm reads
+        # `.pc` files with this tool.
+        "pico-upstream-linux",
         "validate-codegen",
         "codegen-verify",
+        # The sce-codegen build of Layer FM's job reaches `libxml`, whose build
+        # script probes libxml-2.0 through this tool.
+        "formal-models",
         "verdict-legs",
         # The session-planes job, peeled off `ci` for its budget. It builds only
         # wz-session-core (and what that crate resolves), which reaches neither
@@ -658,6 +690,9 @@ _add(
         # C1z, C1bl, C1bi), none reaching `zenoh-pico-sys` or
         # `wz-integration-tests`, so it takes this row's package and not cmake.
         "feature-gates-peel",
+        # The third peel (night run 48197397628) builds what C1j builds, so it
+        # takes the rows the job above takes.
+        "feature-gates-peel-3",
         "feature-gates-peel-2",
         "routing-adminspace",
         # The adminspace lanes, peeled off the job above for its budget: the same
@@ -806,7 +841,7 @@ def site_packages(text: str, job: str, where: str) -> set[str]:
     return {w for w in words if not w.startswith("-")}
 
 
-def list_file_findings(path: Path = CI_YML) -> list[str]:
+def list_file_findings(path: Path) -> list[str]:
     """Each list file of a workflow is read by the job it is named after, and
     each `--list` site of that workflow reads a file that exists."""
     findings: list[str] = []
@@ -842,27 +877,37 @@ def list_file_findings(path: Path = CI_YML) -> list[str]:
     return findings
 
 
-def ci_sites() -> dict[str, set[str]]:
-    """job id -> the packages its `apt-install.sh` steps install."""
-    lines = CI_YML.read_text().splitlines()
-    job = None
+def lane_sites() -> dict[str, set[str]]:
+    """job id -> the packages its `apt-install.sh` steps install, over the lane workflows.
+
+    A job id is a key of ADJUDICATED alone, so two lane workflows may not both install
+    packages in a job of one id."""
     out: dict[str, set[str]] = {}
-    for i, line in enumerate(lines):
-        m = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", line)
-        if m:
-            job = m.group(1)
-        if "apt-install.sh" not in line or line.strip().startswith("#"):
-            continue
-        if job is None:
-            raise RuntimeError(f"{CI_YML.name}:{i + 1}: an apt step outside any job")
-        text = line.split("apt-install.sh", 1)[1]
-        j = i
-        # A package list may be wrapped across continuation lines.
-        while lines[j].rstrip().endswith("\\"):
-            j += 1
-            text += " " + lines[j]
-        pkgs = site_packages(text, job, f"{CI_YML.name}:{i + 1}")
-        out.setdefault(job, set()).update(pkgs)
+    owner: dict[str, str] = {}
+    for path in LANE_WORKFLOWS:
+        lines = path.read_text().splitlines()
+        job = None
+        for i, line in enumerate(lines):
+            m = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", line)
+            if m:
+                job = m.group(1)
+            if "apt-install.sh" not in line or line.strip().startswith("#"):
+                continue
+            if job is None:
+                raise RuntimeError(f"{path.name}:{i + 1}: an apt step outside any job")
+            if owner.setdefault(job, path.name) != path.name:
+                raise RuntimeError(
+                    f"{path.name}:{i + 1}: job `{job}` installs packages in {owner[job]} too, "
+                    "and ADJUDICATED names a job by its id alone"
+                )
+            text = line.split("apt-install.sh", 1)[1]
+            j = i
+            # A package list may be wrapped across continuation lines.
+            while lines[j].rstrip().endswith("\\"):
+                j += 1
+                text += " " + lines[j]
+            pkgs = site_packages(text, job, f"{path.name}:{i + 1}")
+            out.setdefault(job, set()).update(pkgs)
     return out
 
 
@@ -1027,23 +1072,25 @@ def with_helpers(fn: str) -> str:
     return "\n".join(bodies)
 
 
-def job_yml_lines(path: Path = CI_YML) -> dict[str, list[str]]:
-    """job id -> the lines of its block in `path`, from its `  <id>:` line on."""
-    job = None
+def job_yml_lines(path: Path | None = None) -> dict[str, list[str]]:
+    """job id -> the lines of its block in `path`, from its `  <id>:` line on; with no
+    `path`, of every lane workflow (an id two of them share collects both blocks)."""
     raw: dict[str, list[str]] = {}
-    for line in path.read_text().splitlines():
-        m = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", line)
-        if m:
-            job = m.group(1)
-        if job:
-            raw.setdefault(job, []).append(line)
+    for one in ([path] if path is not None else LANE_WORKFLOWS):
+        job = None
+        for line in one.read_text().splitlines():
+            m = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", line)
+            if m:
+                job = m.group(1)
+            if job:
+                raw.setdefault(job, []).append(line)
     return raw
 
 
-def job_reachable_text(path: Path = CI_YML) -> dict[str, str]:
+def job_reachable_text(path: Path | None = None) -> dict[str, str]:
     """job id -> everything that job runs, followed one level deep.
 
-    `path` defaults to `ci.yml`, which is what the arms above are about. The
+    `path` defaults to the lane workflows, which are what the arms above are about. The
     shortfall arm passes every workflow in turn, because a requirement can go
     unmet in any of them and `release.yml` was the one it was unmet in.
 
@@ -1697,7 +1744,8 @@ BINDGEN_FREE: dict[str, BindgenFree] = {
     "validate-codegen": BindgenFree(
         layers=frozenset({
             # R4290: C0 left this job; its one run is armed in gate-provenance.
-            "0", "A", "A2", "A3", "A4", "A5",
+            # Layer 0 left it for nightly.yml's preflight-lints.
+            "A", "A2", "A3", "A4", "A5",
             "C0s", "C0i", "C0b", "C0g", "C0d", "C0e", "C0f", "U",
         }),
         exempt={
@@ -1706,6 +1754,14 @@ BINDGEN_FREE: dict[str, BindgenFree] = {
                 "tree is the 56 crates the hosted job log lists (tree-sitter, "
                 "serde, regex, the mnemosyne crates and their build helpers): "
                 "no `bindgen` and no `clang-sys`, and nothing of this workspace."
+            ),
+            "wz-verify.sh": (
+                "`cargo build` of the static gates' own workspace, tools/wz-verify "
+                "(wz-verify and wz-corpus over regex, serde_json, toml and their "
+                "dependencies, 59 crates by `cargo tree -e normal,build` on "
+                "2026-12-07): no `bindgen`, no `clang-sys`, no `cc`, and nothing "
+                "of crates/. Layer C0i reaches it through append-round.sh, whose "
+                "prose precondition runs the citation gate on a prose file."
             ),
         },
         measured=(
@@ -1739,7 +1795,7 @@ def bindgen_free_findings(
     for job, row in sorted(rows.items()):
         if job not in ci_lines:
             findings.append(
-                f"BINDGEN_FREE names job `{job}`, which ci.yml does not have. "
+                f"BINDGEN_FREE names job `{job}`, which no lane workflow has. "
                 f"A measurement that outlives its job is open-debt item 47's shape "
                 f"-- delete the row."
             )
@@ -1813,26 +1869,57 @@ def bindgen_free() -> list[str]:
     return bindgen_free_findings(
         BINDGEN_FREE,
         job_yml_lines(),
-        ci_sites(),
+        lane_sites(),
         lambda layer: with_helpers(layer_dispatch().get(layer, "")),
         _read_script,
     )
 
 
 _RECORDER = """#!/usr/bin/env bash
-# Records every cargo call; refuses the ones that compile.
+# Records every cargo call and the script that made it (the first word of the
+# calling process that ends in .sh, relative to scripts/, as BindgenFree.exempt
+# names it); refuses the ones that compile unless that script is in
+# WZ_RECORD_EXEMPT.
+set -f
 verb=""
 for a in "$@"; do
     case "$a" in +*|-*) ;; *) verb="$a"; break ;; esac
 done
-printf '%s\\t%s\\t%s\\n' "${WZ_RECORD_TAG:-?}" "$verb" "$*" >> "$WZ_RECORD_LOG"
+caller=""
+if [ -r "/proc/$PPID/cmdline" ]; then
+    for w in $(tr '\\0' ' ' < "/proc/$PPID/cmdline"); do
+        case "$w" in *.sh) caller="${w##*scripts/}"; break ;; esac
+    done
+fi
+printf '%s\\t%s\\t%s\\t%s\\n' "${WZ_RECORD_TAG:-?}" "$verb" "$*" "$caller" >> "$WZ_RECORD_LOG"
 case "$verb" in
     build|test|run|check|clippy|doc|bench|rustc|install|b|t|r|c)
+        if [ -n "$caller" ]; then
+            case " ${WZ_RECORD_EXEMPT:-} " in
+                *" $caller "*) exec "$WZ_REAL_CARGO" "$@" ;;
+            esac
+        fi
         echo "cargo recorder: refused $verb" >&2
         exit 97 ;;
 esac
 exec "$WZ_REAL_CARGO" "$@"
 """
+
+
+def recorded_compiles(calls: str, exempt: dict[str, str]) -> tuple[list[str], list[str]]:
+    """(refused, exempted): the compiling calls of a recorder log, whose lines are
+    the layer, the verb, the arguments and the calling script. A compile made by a
+    script the row exempts is the one the exemption's reason answers for; any other
+    is what the measurement refutes."""
+    refused: list[str] = []
+    exempted: list[str] = []
+    for line in calls.splitlines():
+        tag, verb, args, caller = (line.split("\t") + ["", "", ""])[:4]
+        if COMPILE_VERB.search(f"cargo {verb} {args}"):
+            shown = f"{tag}: cargo {verb} {args}"[:160]
+            (exempted if caller and caller in exempt else refused).append(
+                f"{shown} (from {caller or 'no script'})")
+    return refused, exempted
 
 
 def measure_bindgen_free(job: str) -> int:
@@ -1861,6 +1948,7 @@ def measure_bindgen_free(job: str) -> int:
     ))
     verbs: dict[str, dict[str, int]] = {}
     refused: list[str] = []
+    exempted: list[str] = []
     failed_layers: list[str] = []
     with tempfile.TemporaryDirectory() as tmp:
         shim = Path(tmp) / "cargo"
@@ -1878,6 +1966,7 @@ def measure_bindgen_free(job: str) -> int:
                 "WZ_REAL_CARGO": real,
                 "WZ_RECORD_LOG": str(log),
                 "WZ_RECORD_TAG": layer,
+                "WZ_RECORD_EXEMPT": " ".join(sorted(row.exempt)),
             })
             proc = subprocess.run(
                 ["bash", str(RUN_CI), "--layer", layer],
@@ -1889,16 +1978,18 @@ def measure_bindgen_free(job: str) -> int:
                 print(f"  measure: layer {layer} rc={proc.returncode}, last lines:\n"
                       + "\n".join(f"    {t[:200]}" for t in tail), file=sys.stderr)
         if log.is_file():
-            for line in log.read_text().splitlines():
-                tag, verb, args = (line.split("\t") + ["", ""])[:3]
+            calls = log.read_text()
+            for line in calls.splitlines():
+                tag, verb = (line.split("\t") + [""])[:2]
                 verbs.setdefault(tag, {}).setdefault(verb, 0)
                 verbs[tag][verb] += 1
-                if COMPILE_VERB.search(f"cargo {verb} {args}"):
-                    refused.append(f"{tag}: cargo {verb} {args}"[:160])
+            refused, exempted = recorded_compiles(calls, row.exempt)
     for layer in sorted(row.layers):
         calls = verbs.get(layer, {})
         shown = ", ".join(f"{v or '?'} x{n}" for v, n in sorted(calls.items()))
         print(f"  measure[{job}] layer {layer}: {shown or 'no cargo call'}")
+    for line in exempted:
+        print(f"  measure: a compile by an exempt script, which its reason answers for -- {line}")
     for line in refused:
         print(f"  measure FAIL: asked cargo to compile -- {line}", file=sys.stderr)
     for layer in failed_layers:
@@ -1966,7 +2057,7 @@ def selftest() -> int:
            run(layer_text="    bash scripts/build-sce.sh\n"), "SCE")
     expect("a comment is not a call",
            run(ci={"j": steps["j"] + ["        # cargo test -p wz"]}), None)
-    expect("a row whose job is gone", run(ci={}), "does not have")
+    expect("a row whose job is gone", run(ci={}), "no lane workflow has")
 
     # The list-file reader (item 945): canonical accepted, every other spelling
     # of the same packages refused, so equal lists can only hash equal.
@@ -1998,14 +2089,73 @@ def selftest() -> int:
                 failures.append(f"the {name} list was not refused by its cause: {got!r}")
     if site_packages("cmake clang \\", "j", "fixture") != {"cmake", "clang"}:
         failures.append("an argument site did not read its arguments")
+    failures += _selftest_recorder()
     if failures:
         for f in failures:
             print(f"  apt-packages selftest FAIL: {f}", file=sys.stderr)
         return 1
     print("  apt-packages selftest: the bindgen-free arm refuses a covered-layer "
           "gap, an installed package, a compiling line in a layer or script and an "
-          "SCE reach, and accepts a clean job, an exempt script and a read-only call")
+          "SCE reach, and accepts a clean job, an exempt script and a read-only call; "
+          "the measurement's cargo lets only an exempt script compile")
     return 0
+
+
+def _selftest_recorder() -> list[str]:
+    """The measurement's recording cargo and the reading of its log, both ways."""
+    failures: list[str] = []
+    refused, exempted = recorded_compiles(
+        "C0i\tbuild\tbuild -p wz-verify\twz-verify.sh\n"
+        "C0i\tbuild\tbuild -p wz\tother.sh\n"
+        "A\tmetadata\tmetadata --no-deps\t\n"
+        "A\ttest\ttest -p x\t\n",
+        {"wz-verify.sh": "fixture"},
+    )
+    if len(exempted) != 1 or "wz-verify" not in exempted[0]:
+        failures.append(f"an exempt script's compile was not set apart: {exempted}")
+    if len(refused) != 2 or not any("other.sh" in r for r in refused) or not any(
+        "no script" in r for r in refused
+    ):
+        failures.append(f"a compile by another script or by none was not refused: {refused}")
+    if not Path("/proc/self/cmdline").is_file():
+        # The recorder names its caller from /proc; the measurement runs on Linux.
+        return failures
+    import os
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "scripts").mkdir()
+        shim = root / "cargo"
+        shim.write_text(_RECORDER)
+        shim.chmod(0o755)
+        real = root / "real-cargo"
+        real.write_text("#!/bin/sh\nexit 0\n")
+        real.chmod(0o755)
+        for name in ("wz-verify.sh", "other.sh"):
+            (root / "scripts" / name).write_text("cargo build -p x\n")
+        log = root / "calls.tsv"
+        env = dict(os.environ)
+        env.update({
+            "PATH": f"{tmp}{os.pathsep}{env['PATH']}",
+            "WZ_REAL_CARGO": str(real),
+            "WZ_RECORD_LOG": str(log),
+            "WZ_RECORD_TAG": "L",
+            "WZ_RECORD_EXEMPT": "install-mnemosyne-cli.sh wz-verify.sh",
+        })
+        rcs = {
+            name: subprocess.run(
+                ["bash", str(root / "scripts" / name)],
+                env=env, capture_output=True, text=True, check=False,
+            ).returncode
+            for name in ("wz-verify.sh", "other.sh")
+        }
+        if rcs != {"wz-verify.sh": 0, "other.sh": 97}:
+            failures.append(f"the recorder's verdicts per calling script: {rcs}")
+        callers = [line.split("\t")[3] for line in log.read_text().splitlines()]
+        if callers != ["wz-verify.sh", "other.sh"]:
+            failures.append(f"the recorder named its callers as {callers}")
+    return failures
 
 
 def main() -> int:
@@ -2018,14 +2168,15 @@ def main() -> int:
               f"(--selftest | --measure-bindgen-free [job])", file=sys.stderr)
         return 2
     try:
-        sites = ci_sites()
+        sites = lane_sites()
     except (OSError, RuntimeError) as e:
         print(f"  apt-packages FAIL: {e}", file=sys.stderr)
         return 1
     if not sites:
         # A census that measured nothing must never read as one that found
         # nothing.
-        print("  apt-packages FAIL: no apt-install.sh step found in ci.yml", file=sys.stderr)
+        print("  apt-packages FAIL: no apt-install.sh step found in the lane workflows",
+              file=sys.stderr)
         return 1
 
     found = {f"{job}::{pkg}" for job, pkgs in sites.items() for pkg in pkgs}
@@ -2052,8 +2203,8 @@ def main() -> int:
     for key in sorted(ADJUDICATED.keys() - found):
         failed = True
         print(
-            f"  apt-packages FAIL: ADJUDICATED names `{key}`, which ci.yml no "
-            f"longer installs. A justification that outlives its code is the "
+            f"  apt-packages FAIL: ADJUDICATED names `{key}`, which no lane workflow "
+            f"installs any longer. A justification that outlives its code is the "
             f"shape open-debt item 47 is about — delete the row in the commit "
             f"that removed the package.",
             file=sys.stderr,

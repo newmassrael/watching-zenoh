@@ -29,6 +29,7 @@
 //! file proves it works in the wz consumer crate context.
 
 use core::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use sce_rust_runtime::helpers::hierarchy::BoundedVec;
@@ -37,9 +38,45 @@ use sce_rust_runtime::{
     Hal, HistoryId, NoHistory, RunStore, StateId, StateKind, StatePolicy, StateRow, Target,
     TransitionId, TransitionRow, Workspace, GENERAL_WALK,
 };
-use wz_runtime_tokio_test_support::{
-    test_hal_advance_ticks, test_hal_now_ticks, test_hal_set_ticks, TestHal,
-};
+
+/// The synthetic tick [`TestHal::now_ticks_ms`] reads. `Hal`'s methods take no `self`, so the
+/// state is process-global, and the tests of this file share it under [`hal_lock`].
+static TEST_HAL_TICK_MS: AtomicU64 = AtomicU64::new(0);
+
+/// A [`Hal`] whose clock is a tick the test sets and advances by hand, so the engine's scheduler
+/// reads a time the test chose: `sched_now()` goes through `<P::Hal as Hal>::now_ticks_ms()` on
+/// every profile, as SCE's own `hal_clock_routing` test holds. `wake` does nothing and
+/// `irq_save` runs the closure, as `StdHal` does for its single-threaded engine.
+#[derive(Debug, Clone, Copy, Default)]
+struct TestHal;
+
+impl Hal for TestHal {
+    fn now_ticks_ms() -> u64 {
+        TEST_HAL_TICK_MS.load(Ordering::SeqCst)
+    }
+    fn wake() {}
+    fn irq_save<F, R>(f: F) -> R
+    where
+        F: FnOnce() -> R,
+    {
+        f()
+    }
+}
+
+/// Set the tick to `ms`: a test anchors itself to an epoch of its own at entry.
+fn test_hal_set_ticks(ms: u64) {
+    TEST_HAL_TICK_MS.store(ms, Ordering::SeqCst);
+}
+
+/// Advance the tick by `delta_ms`, and the tick it is then.
+fn test_hal_advance_ticks(delta_ms: u64) -> u64 {
+    TEST_HAL_TICK_MS.fetch_add(delta_ms, Ordering::SeqCst) + delta_ms
+}
+
+/// The tick now.
+fn test_hal_now_ticks() -> u64 {
+    TEST_HAL_TICK_MS.load(Ordering::SeqCst)
+}
 
 /// Serializes every test in this binary so the process-global
 /// `TestHal` tick state isn't read while another test is mutating

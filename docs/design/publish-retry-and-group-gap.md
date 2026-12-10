@@ -83,11 +83,23 @@ the decision kept in `wz_session_core::admission_retry` so both engines read one
   offered the owned message, again at the probe stage
   (`SessionLinkActions::try_send_network_message_qos`), built again on each pass. A chain of
   fragments longer than the link's queue is refused on that link (section 2).
-- A face that took it ends the publish: the faces that had no room are passed over, as a
-  congestion drop passes them. No face took it and some had none: the publisher waits
-  `delay_ms` with nothing of the session held, has every link write what it owes under a take of
-  the session, and offers the frame again to the faces that had no room and to no other. After
-  `attempts` such passes the publish ends having reached no face: `Ok(0)`, the session open.
+- Each face is retried on its own. When some face had no room, the publisher waits `delay_ms`
+  with nothing of the session held and has every link write what it owes under a take of the
+  session. It then offers the frame again to the faces that had no room and to no other.
+  - A face that took the frame is not offered it again, so none gets it twice.
+  - A face that took the frame does not end the retry of a face that had none: upstream's router
+    sends each face its own push and judges a face's congestion on that face's queue alone
+    (`zenoh/src/net/routing/dispatcher/pubsub.rs` @
+    `if dst_face.primitives.send_push(msg, reliability) {`).
+  - After `attempts` further passes, a face that still had no room is not sent the frame. The
+    answer is `Ok` and the session stays open.
+  - An earlier form of this rule ended the publish once any face took the frame, so that the
+    frame would not go twice to that face. The pass after the first already reaches the faces
+    that had no room alone, so that coupling only made one face's congestion decide another's.
+- An all-or-none publish (`multi-route-atomic-tx`) keeps retrying every face together. A pass in
+  which some face had too little room gives every promise back and sends nothing, so a further
+  pass asks every face again and nothing can reach a face twice. The form binds the faces
+  together by its definition.
 - A face that fails ends the publish with its failure, as without a retry. A droppable put whose
   face's send place another send holds is answered by the queue profile as without a retry.
 - The groups' rows and the session's own subscribers are sent the put once, as now: a group's
@@ -97,8 +109,9 @@ Which faces still owe the frame is a set of the face table's places on the publi
 (`FaceSlots`, the set a droppable publish's drops are kept in), filled by a pass with the faces
 that had no room and read by the next. A column of the face table would serve one publish at a
 time: two publishers on two threads retrying at once would write each other's marks. No list is
-made on the heap, and the pass after the first still visits only faces the take found up
-(`DirectFace::up_at_take`).
+made on the heap, and the pass after the first still visits only faces the take found up, a set
+of the same kind the take reads onto the publisher's stack (`Session::faces_reached`), with the
+face's `up_from_take` passing over a link placed after the take.
 
 **Where.** The arm whose faces' legs are sent apart (`wz_face_places`) of a build that takes
 faces on its ports (`listen`), the release form: that is where a link's owed bytes are written
@@ -160,14 +173,15 @@ cooperative engine redials a link it dialled. TCP does not jump, so the measured
 
 ## 7. Tests
 
-- `wz-session-core`: the passes of `RetryPasses` (one face took: done; no room anywhere:
-  `attempts` pauses then done; nothing had no room: done); the dispatcher's gap answers on each
-  channel; a walk under `always` lets a member go on a reliable jump and admits it again at its
-  next JOIN, under `off` hands the frame on, a best-effort jump is handed on, and each
-  `until-*` acts as `always`.
+- `wz-session-core`: the passes of `RetryPasses` (one face took and another had no room: a
+  further pass; no room anywhere: `attempts` pauses then done; nothing had no room: done); the
+  dispatcher's gap answers on each channel; a walk under `always` lets a member go on a reliable
+  jump and admits it again at its next JOIN, under `off` hands the frame on, a best-effort jump
+  is handed on, and each `until-*` acts as `always`.
 - `wz-capi-coop`: a retried put on a link with no room answers `Ok(0)` after `attempts`
-  pauses with the session open; with room it is heard once and pauses none; a session whose
-  policy is off refuses it; a chain the lane holds is taken and one longer than it is refused
+  pauses with the session open; with room it is heard once and pauses none; on two faces, one
+  full, it is heard once on the face with room and offered again on the full one each pass; a
+  session whose policy is off refuses it; a chain the lane holds is taken and one longer than it is refused
   by name with nothing sent; a retried delete on a full link spends its passes (run with and
   without `transport-stats`, the owned offer and the lent one); the refusal rule; the asks owed
   when a member let go for a gap arrives again, and not for one that left another way; on a

@@ -6,15 +6,16 @@
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
-// are gated on the `alloc` feature (see
+// exist where the runtime is built with its `alloc` feature (see
 // `backends/rust/forge-runtime/src/codec.rs`). MCU / `no_std` consumers see
-// only the sink-based primary `encode` + `SliceSink` paths.
-#[cfg(feature = "alloc")]
-extern crate alloc;
-#[cfg(feature = "alloc")]
-use alloc::vec::Vec;
-#[cfg(feature = "alloc")]
-use sce_forge_runtime::codec::VecSink;
+// only the sink-based primary `encode` + `SliceSink` paths. The runtime's
+// `with_alloc!` reads that choice where the runtime is built, so this unit
+// names no feature of the crate that includes it (docs/adr/0053, amendment
+// of 2026-12-07).
+sce_forge_runtime::with_alloc! {
+    use sce_forge_runtime::__private::Vec;
+    use sce_forge_runtime::codec::VecSink;
+}
 
 use sce_forge_runtime::codec::{Bounded, ListView};
 use super::decl_final::DeclFinalView;
@@ -292,7 +293,7 @@ impl<S: DeclareStorage> DeclareIn<S> {
     /// Decode the next frame from `cursor`. On success the cursor advances
     /// past the consumed bytes; on a refusal it does not move, so a caller that
     /// receives `NeedMoreBytes` reads the frame again from the same place once
-    /// more bytes have arrived (RFC §synth-5-B L494-519, docs/adr/0128).
+    /// more bytes have arrived (RFC §synth-5-B, docs/adr/0128).
     pub fn decode<'f>(cursor: &mut SceCursor<'f>) -> Result<Self, CodecError> where S: DeclareFrom<'f> {
         let mut _out = Self::default();
         Self::decode_into(cursor, &mut _out)?;
@@ -509,23 +510,25 @@ impl<S: DeclareStorage> DeclareIn<S> {
         DeclareWire::encode_form(self, w)
     }
 
-    /// Heap-backed convenience facade. It reserves nothing, since the
-    /// largest frame passes `u32` (docs/adr/0077 §7), and delegates to
-    /// `encode` over a
-    /// `VecSink`, and returns the freshly-encoded bytes: the encode refuses
-    /// no value and the vector cannot run out of room. Callers targeting
-    /// zero-alloc hot paths should call `encode` directly against a
-    /// caller-owned sink.
-    ///
-    /// Gated on the `alloc` feature — `VecSink` lives behind the
-    /// same gate (see `backends/rust/forge-runtime/src/codec.rs`). MCU /
-    /// `no_std` builds without `alloc` only see the sink-based
-    /// primary `encode`.
-    #[cfg(feature = "alloc")]
-    pub fn encode_to_vec(&self) -> Vec<u8> where S: DeclareWrite {
-        let mut _sce_v: Vec<u8> = Vec::new();
-        let Ok(()) = self.encode(&mut VecSink::new(&mut _sce_v));
-        _sce_v
+    sce_forge_runtime::with_alloc! {
+        /// Heap-backed convenience facade. It reserves nothing, since the
+        /// codec has no largest frame or one past `u32` (docs/adr/0077 §7), and
+        /// delegates to `encode` over a
+        /// `VecSink`, and returns the freshly-encoded bytes: the encode refuses
+        /// no value and the vector cannot run out of room. Callers targeting
+        /// zero-alloc hot paths should call `encode` directly against a
+        /// caller-owned sink.
+        ///
+        /// Present exactly where `sce-forge-runtime` is built with its `alloc`
+        /// feature, as `VecSink` is: the runtime's `with_alloc!` reads that
+        /// choice, so the crate that includes this unit declares nothing for it
+        /// (docs/adr/0053, amendment of 2026-12-07). `no_std` builds without
+        /// `alloc` see only the sink-based primary `encode`.
+        pub fn encode_to_vec(&self) -> Vec<u8> where S: DeclareWrite {
+            let mut _sce_v: Vec<u8> = Vec::new();
+            let Ok(()) = self.encode(&mut VecSink::new(&mut _sce_v));
+            _sce_v
+        }
     }
 }
 
@@ -585,7 +588,7 @@ pub trait DeclareEnvelopeForm: ::sce_forge_runtime::__private::Form {
     /// The `interest_id` field.
     fn interest_id(&self) -> Option<u64>;
     /// The `extensions` field.
-    fn extensions(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::ext_entry::ExtEntryForm> + Clone, { usize::MAX }, 1>>;
+    fn extensions(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::ext_entry::ExtEntryForm> + Clone, { usize::MAX }, 1>>;
 }
 
 /// The forms of `Declare` its printed body writes: their fields
@@ -613,7 +616,7 @@ impl<T: DeclareEnvelopeForm + ?Sized> DeclareEnvelopeForm for &T {
     fn interest_id(&self) -> Option<u64> {
         (**self).interest_id()
     }
-    fn extensions(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::ext_entry::ExtEntryForm> + Clone, { usize::MAX }, 1>> {
+    fn extensions(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::ext_entry::ExtEntryForm> + Clone, { usize::MAX }, 1>> {
         (**self).extensions()
     }
 }
@@ -716,7 +719,7 @@ impl<'a> DeclareEnvelopeForm for DeclareParts<'a> {
     fn interest_id(&self) -> Option<u64> {
         self.interest_id.as_option().copied()
     }
-    fn extensions(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::ext_entry::ExtEntryForm> + Clone, { usize::MAX }, 1>> {
+    fn extensions(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::ext_entry::ExtEntryForm> + Clone, { usize::MAX }, 1>> {
         self.extensions.as_option().map(|_l| _l.iter())
     }
 }
@@ -749,7 +752,7 @@ impl<'a> DeclareEnvelopeForm for DeclareEnvelopeParts<'a> {
     fn interest_id(&self) -> Option<u64> {
         self.interest_id.as_option().copied()
     }
-    fn extensions(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::ext_entry::ExtEntryForm> + Clone, { usize::MAX }, 1>> {
+    fn extensions(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::ext_entry::ExtEntryForm> + Clone, { usize::MAX }, 1>> {
         self.extensions.as_option().map(|_l| _l.iter())
     }
 }
@@ -799,7 +802,7 @@ impl<S: DeclareWrite> DeclareEnvelopeForm for DeclareOwned<S> {
     fn interest_id(&self) -> Option<u64> {
         self.interest_id.as_option().copied()
     }
-    fn extensions(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::ext_entry::ExtEntryForm> + Clone, { usize::MAX }, 1>> {
+    fn extensions(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::ext_entry::ExtEntryForm> + Clone, { usize::MAX }, 1>> {
         self.extensions.as_option().map(|_l| _l.list_iter())
     }
 }
@@ -834,7 +837,7 @@ impl<'a> DeclareEnvelopeForm for DeclareView<'a> {
     fn interest_id(&self) -> Option<u64> {
         self.interest_id.as_option().copied()
     }
-    fn extensions(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::ext_entry::ExtEntryForm> + Clone, { usize::MAX }, 1>> {
+    fn extensions(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::ext_entry::ExtEntryForm> + Clone, { usize::MAX }, 1>> {
         self.extensions.as_option().map(|_l| _l.iter())
     }
 }
@@ -908,7 +911,7 @@ impl DeclareWire {
     /// returned it: one copy for the values whose fields have these types,
     /// whatever arm each holds (docs/adr/0126).
     #[inline(never)]
-    fn write_envelope<K: SceSink>(_s_header: u8, _s_interest_id: Option<u64>, _s_extensions: Option<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::ext_entry::ExtEntryForm> + Clone, { usize::MAX }, 1>>, w: &mut K) -> Result<(), K::Error> {
+    fn write_envelope<K: SceSink>(_s_header: u8, _s_interest_id: Option<u64>, _s_extensions: Option<::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::ext_entry::ExtEntryForm> + Clone, { usize::MAX }, 1>>, w: &mut K) -> Result<(), K::Error> {
         let _k_extensions: usize = _s_extensions.clone().map_or(0, |_l| _l.len());
         let _p_header_i_0: bool = _s_interest_id.is_some();
         let _p_header_z_0: bool = _s_extensions.clone().is_some();
@@ -925,13 +928,38 @@ impl DeclareWire {
         Ok(())
     }
 
-    /// The bytes [`Self::write_printed`] writes for `src`, counted with
-    /// nothing written.
-    #[doc(hidden)]
-    pub fn count_printed<S: DeclareForm + ?Sized>(src: &S) -> usize {
-        let mut _c = ::sce_forge_runtime::codec::CountSink::new();
-        let Ok(()) = Self::write_printed(src, &mut _c);
-        _c.len()
+    /// The bytes [`Self::encode_form`] writes for `src`, found without
+    /// writing them: the sum of the widths of its fields, each codec it
+    /// holds by its own `size_of` (docs/adr/0200).
+    #[allow(unused_variables, unused_assignments)]
+    pub fn size_of<S: DeclareForm + ?Sized>(src: &S) -> usize {
+        let mut _n: usize = 0;
+        let _k_extensions: usize = src.extensions().map_or(0, |_l| _l.len());
+        let _p_header_i_0: bool = src.interest_id().is_some();
+        let _p_header_z_0: bool = src.extensions().is_some();
+        let _c_header: u8 = (((src.header() & !0x20) | (u8::from(_p_header_i_0) << 5)) & !0x80) | (u8::from(_p_header_z_0) << 7);
+        _n += 1;
+        if let Some(_v) = src.interest_id() {
+            _n += ::sce_forge_runtime::codec::vle_width(_v, 64);
+        }
+        if let Some(_v) = src.extensions() {
+            for (_i, _e) in _v.enumerate() {
+                _n += super::ext_entry::ExtEntryWire::size_of_in(&_e, &super::ext_entry::ExtEntryOverrides::header_z(_i + 1 < _k_extensions));
+            }
+        }
+        _n += match src.body() {
+            DeclareVariantForm::CodecZenohDeclKexpr(_b) => super::decl_kexpr::DeclKexprWire::size_of(_b),
+            DeclareVariantForm::CodecZenohUndeclKexpr(_b) => super::undecl_kexpr::UndeclKexprWire::size_of(_b),
+            DeclareVariantForm::CodecZenohDeclSubscriber(_b) => super::decl_subscriber::DeclSubscriberWire::size_of(_b),
+            DeclareVariantForm::CodecZenohUndeclSubscriber(_b) => super::undecl_subscriber::UndeclSubscriberWire::size_of(_b),
+            DeclareVariantForm::CodecZenohDeclQueryable(_b) => super::decl_queryable::DeclQueryableWire::size_of(_b),
+            DeclareVariantForm::CodecZenohUndeclQueryable(_b) => super::undecl_queryable::UndeclQueryableWire::size_of(_b),
+            DeclareVariantForm::CodecZenohDeclToken(_b) => super::decl_token::DeclTokenWire::size_of(_b),
+            DeclareVariantForm::CodecZenohUndeclToken(_b) => super::undecl_token::UndeclTokenWire::size_of(_b),
+            DeclareVariantForm::CodecZenohDeclFinal(_b) => super::decl_final::DeclFinalWire::size_of(_b),
+            DeclareVariantForm::Default { body: _b, .. } => super::decl_final::DeclFinalWire::size_of(_b),
+        };
+        _n
     }
 
     /// Encode the fields `src` holds beside the arm and `body`, the body of
@@ -952,12 +980,27 @@ impl DeclareWire {
     }
 
     /// The bytes [`Self::write_codec_zenoh_decl_kexpr`] writes for `src` and `body`,
-    /// counted with nothing written.
+    /// found without writing them: the sum of their widths
+    /// (docs/adr/0200).
+    #[allow(unused_variables, unused_assignments)]
     #[doc(hidden)]
     pub fn count_codec_zenoh_decl_kexpr(src: &DeclareEnvelopeParts<'_>, body: &super::decl_kexpr::DeclKexprParts<'_>) -> usize {
-        let mut _c = ::sce_forge_runtime::codec::CountSink::new();
-        let Ok(()) = Self::write_codec_zenoh_decl_kexpr(src, body, &mut _c);
-        _c.len()
+        let mut _n: usize = 0;
+        let _k_extensions: usize = src.extensions().map_or(0, |_l| _l.len());
+        let _p_header_i_0: bool = src.interest_id().is_some();
+        let _p_header_z_0: bool = src.extensions().is_some();
+        let _c_header: u8 = (((src.header() & !0x20) | (u8::from(_p_header_i_0) << 5)) & !0x80) | (u8::from(_p_header_z_0) << 7);
+        _n += 1;
+        if let Some(_v) = src.interest_id() {
+            _n += ::sce_forge_runtime::codec::vle_width(_v, 64);
+        }
+        if let Some(_v) = src.extensions() {
+            for (_i, _e) in _v.enumerate() {
+                _n += super::ext_entry::ExtEntryWire::size_of_in(&_e, &super::ext_entry::ExtEntryOverrides::header_z(_i + 1 < _k_extensions));
+            }
+        }
+        _n += super::decl_kexpr::DeclKexprWire::size_of(body);
+        _n
     }
 
     /// Encode the fields `src` holds beside the arm and `body`, the body of
@@ -978,12 +1021,27 @@ impl DeclareWire {
     }
 
     /// The bytes [`Self::write_codec_zenoh_undecl_kexpr`] writes for `src` and `body`,
-    /// counted with nothing written.
+    /// found without writing them: the sum of their widths
+    /// (docs/adr/0200).
+    #[allow(unused_variables, unused_assignments)]
     #[doc(hidden)]
     pub fn count_codec_zenoh_undecl_kexpr(src: &DeclareEnvelopeParts<'_>, body: &super::undecl_kexpr::UndeclKexprParts<'_>) -> usize {
-        let mut _c = ::sce_forge_runtime::codec::CountSink::new();
-        let Ok(()) = Self::write_codec_zenoh_undecl_kexpr(src, body, &mut _c);
-        _c.len()
+        let mut _n: usize = 0;
+        let _k_extensions: usize = src.extensions().map_or(0, |_l| _l.len());
+        let _p_header_i_0: bool = src.interest_id().is_some();
+        let _p_header_z_0: bool = src.extensions().is_some();
+        let _c_header: u8 = (((src.header() & !0x20) | (u8::from(_p_header_i_0) << 5)) & !0x80) | (u8::from(_p_header_z_0) << 7);
+        _n += 1;
+        if let Some(_v) = src.interest_id() {
+            _n += ::sce_forge_runtime::codec::vle_width(_v, 64);
+        }
+        if let Some(_v) = src.extensions() {
+            for (_i, _e) in _v.enumerate() {
+                _n += super::ext_entry::ExtEntryWire::size_of_in(&_e, &super::ext_entry::ExtEntryOverrides::header_z(_i + 1 < _k_extensions));
+            }
+        }
+        _n += super::undecl_kexpr::UndeclKexprWire::size_of(body);
+        _n
     }
 
     /// Encode the fields `src` holds beside the arm and `body`, the body of
@@ -1004,12 +1062,27 @@ impl DeclareWire {
     }
 
     /// The bytes [`Self::write_codec_zenoh_decl_subscriber`] writes for `src` and `body`,
-    /// counted with nothing written.
+    /// found without writing them: the sum of their widths
+    /// (docs/adr/0200).
+    #[allow(unused_variables, unused_assignments)]
     #[doc(hidden)]
     pub fn count_codec_zenoh_decl_subscriber(src: &DeclareEnvelopeParts<'_>, body: &super::decl_subscriber::DeclSubscriberParts<'_>) -> usize {
-        let mut _c = ::sce_forge_runtime::codec::CountSink::new();
-        let Ok(()) = Self::write_codec_zenoh_decl_subscriber(src, body, &mut _c);
-        _c.len()
+        let mut _n: usize = 0;
+        let _k_extensions: usize = src.extensions().map_or(0, |_l| _l.len());
+        let _p_header_i_0: bool = src.interest_id().is_some();
+        let _p_header_z_0: bool = src.extensions().is_some();
+        let _c_header: u8 = (((src.header() & !0x20) | (u8::from(_p_header_i_0) << 5)) & !0x80) | (u8::from(_p_header_z_0) << 7);
+        _n += 1;
+        if let Some(_v) = src.interest_id() {
+            _n += ::sce_forge_runtime::codec::vle_width(_v, 64);
+        }
+        if let Some(_v) = src.extensions() {
+            for (_i, _e) in _v.enumerate() {
+                _n += super::ext_entry::ExtEntryWire::size_of_in(&_e, &super::ext_entry::ExtEntryOverrides::header_z(_i + 1 < _k_extensions));
+            }
+        }
+        _n += super::decl_subscriber::DeclSubscriberWire::size_of(body);
+        _n
     }
 
     /// Encode the fields `src` holds beside the arm and `body`, the body of
@@ -1030,12 +1103,27 @@ impl DeclareWire {
     }
 
     /// The bytes [`Self::write_codec_zenoh_undecl_subscriber`] writes for `src` and `body`,
-    /// counted with nothing written.
+    /// found without writing them: the sum of their widths
+    /// (docs/adr/0200).
+    #[allow(unused_variables, unused_assignments)]
     #[doc(hidden)]
     pub fn count_codec_zenoh_undecl_subscriber(src: &DeclareEnvelopeParts<'_>, body: &super::undecl_subscriber::UndeclSubscriberParts<'_>) -> usize {
-        let mut _c = ::sce_forge_runtime::codec::CountSink::new();
-        let Ok(()) = Self::write_codec_zenoh_undecl_subscriber(src, body, &mut _c);
-        _c.len()
+        let mut _n: usize = 0;
+        let _k_extensions: usize = src.extensions().map_or(0, |_l| _l.len());
+        let _p_header_i_0: bool = src.interest_id().is_some();
+        let _p_header_z_0: bool = src.extensions().is_some();
+        let _c_header: u8 = (((src.header() & !0x20) | (u8::from(_p_header_i_0) << 5)) & !0x80) | (u8::from(_p_header_z_0) << 7);
+        _n += 1;
+        if let Some(_v) = src.interest_id() {
+            _n += ::sce_forge_runtime::codec::vle_width(_v, 64);
+        }
+        if let Some(_v) = src.extensions() {
+            for (_i, _e) in _v.enumerate() {
+                _n += super::ext_entry::ExtEntryWire::size_of_in(&_e, &super::ext_entry::ExtEntryOverrides::header_z(_i + 1 < _k_extensions));
+            }
+        }
+        _n += super::undecl_subscriber::UndeclSubscriberWire::size_of(body);
+        _n
     }
 
     /// Encode the fields `src` holds beside the arm and `body`, the body of
@@ -1056,12 +1144,27 @@ impl DeclareWire {
     }
 
     /// The bytes [`Self::write_codec_zenoh_decl_queryable`] writes for `src` and `body`,
-    /// counted with nothing written.
+    /// found without writing them: the sum of their widths
+    /// (docs/adr/0200).
+    #[allow(unused_variables, unused_assignments)]
     #[doc(hidden)]
     pub fn count_codec_zenoh_decl_queryable(src: &DeclareEnvelopeParts<'_>, body: &super::decl_queryable::DeclQueryableParts<'_>) -> usize {
-        let mut _c = ::sce_forge_runtime::codec::CountSink::new();
-        let Ok(()) = Self::write_codec_zenoh_decl_queryable(src, body, &mut _c);
-        _c.len()
+        let mut _n: usize = 0;
+        let _k_extensions: usize = src.extensions().map_or(0, |_l| _l.len());
+        let _p_header_i_0: bool = src.interest_id().is_some();
+        let _p_header_z_0: bool = src.extensions().is_some();
+        let _c_header: u8 = (((src.header() & !0x20) | (u8::from(_p_header_i_0) << 5)) & !0x80) | (u8::from(_p_header_z_0) << 7);
+        _n += 1;
+        if let Some(_v) = src.interest_id() {
+            _n += ::sce_forge_runtime::codec::vle_width(_v, 64);
+        }
+        if let Some(_v) = src.extensions() {
+            for (_i, _e) in _v.enumerate() {
+                _n += super::ext_entry::ExtEntryWire::size_of_in(&_e, &super::ext_entry::ExtEntryOverrides::header_z(_i + 1 < _k_extensions));
+            }
+        }
+        _n += super::decl_queryable::DeclQueryableWire::size_of(body);
+        _n
     }
 
     /// Encode the fields `src` holds beside the arm and `body`, the body of
@@ -1082,12 +1185,27 @@ impl DeclareWire {
     }
 
     /// The bytes [`Self::write_codec_zenoh_undecl_queryable`] writes for `src` and `body`,
-    /// counted with nothing written.
+    /// found without writing them: the sum of their widths
+    /// (docs/adr/0200).
+    #[allow(unused_variables, unused_assignments)]
     #[doc(hidden)]
     pub fn count_codec_zenoh_undecl_queryable(src: &DeclareEnvelopeParts<'_>, body: &super::undecl_queryable::UndeclQueryableParts<'_>) -> usize {
-        let mut _c = ::sce_forge_runtime::codec::CountSink::new();
-        let Ok(()) = Self::write_codec_zenoh_undecl_queryable(src, body, &mut _c);
-        _c.len()
+        let mut _n: usize = 0;
+        let _k_extensions: usize = src.extensions().map_or(0, |_l| _l.len());
+        let _p_header_i_0: bool = src.interest_id().is_some();
+        let _p_header_z_0: bool = src.extensions().is_some();
+        let _c_header: u8 = (((src.header() & !0x20) | (u8::from(_p_header_i_0) << 5)) & !0x80) | (u8::from(_p_header_z_0) << 7);
+        _n += 1;
+        if let Some(_v) = src.interest_id() {
+            _n += ::sce_forge_runtime::codec::vle_width(_v, 64);
+        }
+        if let Some(_v) = src.extensions() {
+            for (_i, _e) in _v.enumerate() {
+                _n += super::ext_entry::ExtEntryWire::size_of_in(&_e, &super::ext_entry::ExtEntryOverrides::header_z(_i + 1 < _k_extensions));
+            }
+        }
+        _n += super::undecl_queryable::UndeclQueryableWire::size_of(body);
+        _n
     }
 
     /// Encode the fields `src` holds beside the arm and `body`, the body of
@@ -1108,12 +1226,27 @@ impl DeclareWire {
     }
 
     /// The bytes [`Self::write_codec_zenoh_decl_token`] writes for `src` and `body`,
-    /// counted with nothing written.
+    /// found without writing them: the sum of their widths
+    /// (docs/adr/0200).
+    #[allow(unused_variables, unused_assignments)]
     #[doc(hidden)]
     pub fn count_codec_zenoh_decl_token(src: &DeclareEnvelopeParts<'_>, body: &super::decl_token::DeclTokenParts<'_>) -> usize {
-        let mut _c = ::sce_forge_runtime::codec::CountSink::new();
-        let Ok(()) = Self::write_codec_zenoh_decl_token(src, body, &mut _c);
-        _c.len()
+        let mut _n: usize = 0;
+        let _k_extensions: usize = src.extensions().map_or(0, |_l| _l.len());
+        let _p_header_i_0: bool = src.interest_id().is_some();
+        let _p_header_z_0: bool = src.extensions().is_some();
+        let _c_header: u8 = (((src.header() & !0x20) | (u8::from(_p_header_i_0) << 5)) & !0x80) | (u8::from(_p_header_z_0) << 7);
+        _n += 1;
+        if let Some(_v) = src.interest_id() {
+            _n += ::sce_forge_runtime::codec::vle_width(_v, 64);
+        }
+        if let Some(_v) = src.extensions() {
+            for (_i, _e) in _v.enumerate() {
+                _n += super::ext_entry::ExtEntryWire::size_of_in(&_e, &super::ext_entry::ExtEntryOverrides::header_z(_i + 1 < _k_extensions));
+            }
+        }
+        _n += super::decl_token::DeclTokenWire::size_of(body);
+        _n
     }
 
     /// Encode the fields `src` holds beside the arm and `body`, the body of
@@ -1134,12 +1267,27 @@ impl DeclareWire {
     }
 
     /// The bytes [`Self::write_codec_zenoh_undecl_token`] writes for `src` and `body`,
-    /// counted with nothing written.
+    /// found without writing them: the sum of their widths
+    /// (docs/adr/0200).
+    #[allow(unused_variables, unused_assignments)]
     #[doc(hidden)]
     pub fn count_codec_zenoh_undecl_token(src: &DeclareEnvelopeParts<'_>, body: &super::undecl_token::UndeclTokenParts<'_>) -> usize {
-        let mut _c = ::sce_forge_runtime::codec::CountSink::new();
-        let Ok(()) = Self::write_codec_zenoh_undecl_token(src, body, &mut _c);
-        _c.len()
+        let mut _n: usize = 0;
+        let _k_extensions: usize = src.extensions().map_or(0, |_l| _l.len());
+        let _p_header_i_0: bool = src.interest_id().is_some();
+        let _p_header_z_0: bool = src.extensions().is_some();
+        let _c_header: u8 = (((src.header() & !0x20) | (u8::from(_p_header_i_0) << 5)) & !0x80) | (u8::from(_p_header_z_0) << 7);
+        _n += 1;
+        if let Some(_v) = src.interest_id() {
+            _n += ::sce_forge_runtime::codec::vle_width(_v, 64);
+        }
+        if let Some(_v) = src.extensions() {
+            for (_i, _e) in _v.enumerate() {
+                _n += super::ext_entry::ExtEntryWire::size_of_in(&_e, &super::ext_entry::ExtEntryOverrides::header_z(_i + 1 < _k_extensions));
+            }
+        }
+        _n += super::undecl_token::UndeclTokenWire::size_of(body);
+        _n
     }
 
     /// Encode the fields `src` holds beside the arm and `body`, the body of
@@ -1160,12 +1308,27 @@ impl DeclareWire {
     }
 
     /// The bytes [`Self::write_codec_zenoh_decl_final`] writes for `src` and `body`,
-    /// counted with nothing written.
+    /// found without writing them: the sum of their widths
+    /// (docs/adr/0200).
+    #[allow(unused_variables, unused_assignments)]
     #[doc(hidden)]
     pub fn count_codec_zenoh_decl_final(src: &DeclareEnvelopeParts<'_>, body: &super::decl_final::DeclFinalParts<'_>) -> usize {
-        let mut _c = ::sce_forge_runtime::codec::CountSink::new();
-        let Ok(()) = Self::write_codec_zenoh_decl_final(src, body, &mut _c);
-        _c.len()
+        let mut _n: usize = 0;
+        let _k_extensions: usize = src.extensions().map_or(0, |_l| _l.len());
+        let _p_header_i_0: bool = src.interest_id().is_some();
+        let _p_header_z_0: bool = src.extensions().is_some();
+        let _c_header: u8 = (((src.header() & !0x20) | (u8::from(_p_header_i_0) << 5)) & !0x80) | (u8::from(_p_header_z_0) << 7);
+        _n += 1;
+        if let Some(_v) = src.interest_id() {
+            _n += ::sce_forge_runtime::codec::vle_width(_v, 64);
+        }
+        if let Some(_v) = src.extensions() {
+            for (_i, _e) in _v.enumerate() {
+                _n += super::ext_entry::ExtEntryWire::size_of_in(&_e, &super::ext_entry::ExtEntryOverrides::header_z(_i + 1 < _k_extensions));
+            }
+        }
+        _n += super::decl_final::DeclFinalWire::size_of(body);
+        _n
     }
 
     /// Encode the fields `src` holds beside the arm and `body`, the body of
@@ -1187,12 +1350,28 @@ impl DeclareWire {
     }
 
     /// The bytes [`Self::write_default`] writes for `src` and `body`,
-    /// counted with nothing written.
+    /// found without writing them: the sum of their widths
+    /// (docs/adr/0200).
+    #[allow(unused_variables, unused_assignments)]
     #[doc(hidden)]
     pub fn count_default(src: &DeclareEnvelopeParts<'_>, tag: DeclareUnknownTag, body: &super::decl_final::DeclFinalParts<'_>) -> usize {
-        let mut _c = ::sce_forge_runtime::codec::CountSink::new();
-        let Ok(()) = Self::write_default(src, tag, body, &mut _c);
-        _c.len()
+        let _ = tag;
+        let mut _n: usize = 0;
+        let _k_extensions: usize = src.extensions().map_or(0, |_l| _l.len());
+        let _p_header_i_0: bool = src.interest_id().is_some();
+        let _p_header_z_0: bool = src.extensions().is_some();
+        let _c_header: u8 = (((src.header() & !0x20) | (u8::from(_p_header_i_0) << 5)) & !0x80) | (u8::from(_p_header_z_0) << 7);
+        _n += 1;
+        if let Some(_v) = src.interest_id() {
+            _n += ::sce_forge_runtime::codec::vle_width(_v, 64);
+        }
+        if let Some(_v) = src.extensions() {
+            for (_i, _e) in _v.enumerate() {
+                _n += super::ext_entry::ExtEntryWire::size_of_in(&_e, &super::ext_entry::ExtEntryOverrides::header_z(_i + 1 < _k_extensions));
+            }
+        }
+        _n += super::decl_final::DeclFinalWire::size_of(body);
+        _n
     }
 }
 
@@ -1201,6 +1380,11 @@ impl<S: DeclareForm + ?Sized> ::sce_forge_runtime::codec::SourceWrite<S> for Dec
 
     fn write<K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> where CodecError: From<K::Error> {
         <S as DeclareForm>::write_form(src, w)
+    }
+
+    #[inline]
+    fn size(src: &S) -> Result<usize, Self::Error<::core::convert::Infallible>> {
+        Ok(Self::size_of(src))
     }
 }
 
@@ -1314,6 +1498,70 @@ pub trait DeclareHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_
         }
         None
     }
+
+    /// The set of rules the `ChainHook` of the type of `entry` judges the entries
+    /// of the chain `site` by (docs/adr/0199, D1); `None` for an entry of a type no
+    /// chain the read reaches holds.
+    #[doc(hidden)]
+    fn table_admission(
+        &self,
+        entry: &'static ::sce_forge_runtime::table::TableKey,
+        site: ::sce_forge_runtime::codec::ChainSite,
+    ) -> Option<&'static ::sce_forge_runtime::codec::AdmissionSet> {
+        if let Some(set) = <Self as super::ext_entry::ExtEntryHook<'f>>::table_admission(self, entry, site) {
+            return Some(set);
+        }
+        if let Some(set) = <Self as super::decl_kexpr::DeclKexprHook<'f>>::table_admission(self, entry, site) {
+            return Some(set);
+        }
+        if let Some(set) = <Self as super::undecl_kexpr::UndeclKexprHook<'f>>::table_admission(self, entry, site) {
+            return Some(set);
+        }
+        if let Some(set) = <Self as super::decl_subscriber::DeclSubscriberHook<'f>>::table_admission(self, entry, site) {
+            return Some(set);
+        }
+        if let Some(set) = <Self as super::undecl_subscriber::UndeclSubscriberHook<'f>>::table_admission(self, entry, site) {
+            return Some(set);
+        }
+        if let Some(set) = <Self as super::decl_queryable::DeclQueryableHook<'f>>::table_admission(self, entry, site) {
+            return Some(set);
+        }
+        if let Some(set) = <Self as super::undecl_queryable::UndeclQueryableHook<'f>>::table_admission(self, entry, site) {
+            return Some(set);
+        }
+        if let Some(set) = <Self as super::decl_token::DeclTokenHook<'f>>::table_admission(self, entry, site) {
+            return Some(set);
+        }
+        if let Some(set) = <Self as super::undecl_token::UndeclTokenHook<'f>>::table_admission(self, entry, site) {
+            return Some(set);
+        }
+        if let Some(set) = <Self as super::decl_final::DeclFinalHook<'f>>::table_admission(self, entry, site) {
+            return Some(set);
+        }
+        None
+    }
+
+    /// Hand `refused`, the entry of the chain `site` its admission refused, to the
+    /// `ChainHook` of the type of `entry` (docs/adr/0199, D5); false for an entry of
+    /// a type no chain the read reaches holds.
+    #[doc(hidden)]
+    fn table_refused(
+        &mut self,
+        entry: &'static ::sce_forge_runtime::table::TableKey,
+        site: ::sce_forge_runtime::codec::ChainSite,
+        refused: ::sce_forge_runtime::codec::RefusedEntry,
+    ) -> bool {
+        <Self as super::ext_entry::ExtEntryHook<'f>>::table_refused(self, entry, site, refused)
+            || <Self as super::decl_kexpr::DeclKexprHook<'f>>::table_refused(self, entry, site, refused)
+            || <Self as super::undecl_kexpr::UndeclKexprHook<'f>>::table_refused(self, entry, site, refused)
+            || <Self as super::decl_subscriber::DeclSubscriberHook<'f>>::table_refused(self, entry, site, refused)
+            || <Self as super::undecl_subscriber::UndeclSubscriberHook<'f>>::table_refused(self, entry, site, refused)
+            || <Self as super::decl_queryable::DeclQueryableHook<'f>>::table_refused(self, entry, site, refused)
+            || <Self as super::undecl_queryable::UndeclQueryableHook<'f>>::table_refused(self, entry, site, refused)
+            || <Self as super::decl_token::DeclTokenHook<'f>>::table_refused(self, entry, site, refused)
+            || <Self as super::undecl_token::UndeclTokenHook<'f>>::table_refused(self, entry, site, refused)
+            || <Self as super::decl_final::DeclFinalHook<'f>>::table_refused(self, entry, site, refused)
+    }
 }
 
 impl<'f, H: ?Sized> DeclareHook<'f> for H where H: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>> + super::ext_entry::ExtEntryHook<'f> + super::decl_kexpr::DeclKexprHook<'f> + super::undecl_kexpr::UndeclKexprHook<'f> + super::decl_subscriber::DeclSubscriberHook<'f> + super::undecl_subscriber::UndeclSubscriberHook<'f> + super::decl_queryable::DeclQueryableHook<'f> + super::undecl_queryable::UndeclQueryableHook<'f> + super::decl_token::DeclTokenHook<'f> + super::undecl_token::UndeclTokenHook<'f> + super::decl_final::DeclFinalHook<'f> {}
@@ -1337,6 +1585,24 @@ impl<'f, H: ?Sized + DeclareHook<'f>> ::sce_forge_runtime::table::TableHook<'f> 
         entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
     ) -> Result<(), ::sce_forge_runtime::codec::EntryRefused> {
         <H as DeclareHook<'f>>::show_table_entry(self.0, site, bytes, entry).unwrap_or(Ok(()))
+    }
+
+    fn admission(
+        &self,
+        entry: &'static ::sce_forge_runtime::table::TableKey,
+        site: ::sce_forge_runtime::codec::ChainSite,
+    ) -> &'static ::sce_forge_runtime::codec::AdmissionSet {
+        <H as DeclareHook<'f>>::table_admission(self.0, entry, site)
+            .unwrap_or(&::sce_forge_runtime::codec::AdmissionSet::DOCUMENT)
+    }
+
+    fn refused(
+        &mut self,
+        entry: &'static ::sce_forge_runtime::table::TableKey,
+        site: ::sce_forge_runtime::codec::ChainSite,
+        refused: ::sce_forge_runtime::codec::RefusedEntry,
+    ) {
+        <H as DeclareHook<'f>>::table_refused(self.0, entry, site, refused);
     }
 }
 
@@ -1408,6 +1674,11 @@ impl<'a> Default for DeclareViewVariant<'a> {
     }
 }
 
+/// The site the entries of the chain `extensions` are shown to a hook at
+/// (docs/adr/0130), which a hook that tells its chains apart names rather
+/// than spells (docs/adr/0199, D6).
+pub const DECLARE_EXTENSIONS_SITE: ::sce_forge_runtime::codec::ChainSite = ::sce_forge_runtime::codec::ChainSite { codec: "declare", field: "extensions" };
+
 /// How `extensions` reads its entries: the walk of every list of `ExtEntryView` that
 /// carries nothing from one entry to the next.
 #[allow(dead_code)]
@@ -1417,7 +1688,7 @@ pub type DeclareExtensionsWalk = super::ext_entry::ExtEntryWalk;
 /// its depth, the bits of its entry's carrier that end it and the site its
 /// entries are shown to a hook at, as data the runtime's one scan reads.
 static DECLARE_EXTENSIONS_SCAN: ::sce_forge_runtime::codec::ChainScanTable = ::sce_forge_runtime::codec::ChainScanTable::new(
-    ::sce_forge_runtime::codec::ChainSite { codec: "declare", field: "extensions" },
+    DECLARE_EXTENSIONS_SITE,
     ::sce_forge_runtime::codec::ChainTable::new(
         ::sce_forge_runtime::codec::ChainEnd::Flag,
         None,
@@ -1510,7 +1781,7 @@ impl<'a> DeclareView<'a> {
         let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, _, 0>(cursor, &DECLARE_EXTENSIONS_SCAN, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, &mut ());
+            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, 0>(cursor, &DECLARE_EXTENSIONS_SCAN, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, None);
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
         } else {
             extensions = None;
@@ -1661,13 +1932,14 @@ impl<'a> DeclareView<'a> {
         DeclareWire::encode_form(self, w)
     }
 
-    /// Heap-backed convenience facade over [`Self::encode`], which refuses no
-    /// value (docs/adr/0065).
-    #[cfg(feature = "alloc")]
-    pub fn encode_to_vec(&self) -> Vec<u8> {
-        let mut _sce_v: Vec<u8> = Vec::new();
-        let Ok(()) = self.encode(&mut VecSink::new(&mut _sce_v));
-        _sce_v
+    sce_forge_runtime::with_alloc! {
+        /// Heap-backed convenience facade over [`Self::encode`], which refuses no
+        /// value (docs/adr/0065).
+        pub fn encode_to_vec(&self) -> Vec<u8> {
+            let mut _sce_v: Vec<u8> = Vec::new();
+            let Ok(()) = self.encode(&mut VecSink::new(&mut _sce_v));
+            _sce_v
+        }
     }
 
     pub fn mid(&self) -> u8 {
@@ -1848,7 +2120,7 @@ impl<'a, D> DeclareIn<::sce_forge_runtime::codec::Lent<'a, D>> where D: DeclareL
         Ok(DeclareOwned {
             header: self.header,
             interest_id: self.interest_id,
-            extensions: self.extensions.into_option().map(|_v| ::sce_forge_runtime::codec::try_collect_bounded(_v, |_e| _e.try_into_owned_in::<S>())).transpose()?.into(),
+            extensions: ::sce_forge_runtime::codec::try_collect_optional(self.extensions, |_e| _e.try_into_owned_in::<S>())?,
             body: self.body.try_into_owned_in::<S>()?,
         })
     }
@@ -1955,7 +2227,7 @@ impl<'a, D> DeclareIn<::sce_forge_runtime::codec::Lent<'a, D>> where D: DeclareL
         Ok(DeclareOwned {
             header: self.header,
             interest_id: self.interest_id,
-            extensions: self.extensions.into_option().map(|_v| ::sce_forge_runtime::codec::try_collect_bounded(_v, |_e| _e.try_into_owned_in_origin::<S>(origin))).transpose()?.into(),
+            extensions: ::sce_forge_runtime::codec::try_collect_optional(self.extensions, |_e| _e.try_into_owned_in_origin::<S>(origin))?,
             body: self.body.try_into_owned_in_origin::<S>(origin)?,
         })
     }

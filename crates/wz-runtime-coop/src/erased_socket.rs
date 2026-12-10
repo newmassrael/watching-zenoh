@@ -23,11 +23,21 @@
 //! socket added to the composition widens the place by construction. A link and every type that
 //! holds one name the place they were composed with, so links that share one body of their
 //! drivers (a build's host stacks and its program's transport) state one place for all of them.
+//!
+//! The table is the erasure only where the build needs one: a place also states, for each flow,
+//! the one socket type it holds there where it holds one ([`PlacedSockets`]), as the place of a
+//! stack of one datagram socket and one stream does ([`StackSockets`]). A holder of that flow's
+//! socket ([`Side`]) then reads the socket as its type with no table between: each call is the
+//! socket's own method, which the compiler inlines, and no table of the type is made. The calls
+//! mean the same in both forms; only how they are reached differs.
 
+use core::any::TypeId;
 use core::cell::{Cell, UnsafeCell};
 use core::ffi::c_int;
 use core::marker::PhantomData;
 use core::mem::MaybeUninit;
+#[cfg(feature = "link-interfaces")]
+use core::net::IpAddr;
 use core::net::SocketAddr;
 #[cfg(target_has_atomic = "8")]
 use core::sync::atomic::AtomicBool;
@@ -35,6 +45,8 @@ use core::sync::atomic::AtomicBool;
 use wz_session_core::byte_cells::CellFlag;
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
 use wz_session_core::link::LostCause;
+#[cfg(feature = "quic")]
+use wz_session_core::qos::Priority;
 
 use crate::datagram_loss::DatagramLoss;
 #[cfg(feature = "serial")]
@@ -42,8 +54,8 @@ use crate::serial_link::SerialDevice;
 use crate::session_drive::PostedRead;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::WaitOn;
-use crate::stream_link::{StreamEnds, StreamSocket};
-use crate::udp_link::{DatagramSocket, Received};
+use crate::stream_link::{NoStream, StreamEnds, StreamSocket};
+use crate::udp_link::{DatagramSocket, NoDatagram, Received};
 
 /// The memory an [`ErasedSocket`] holds its socket in, as its table's calls name it: the bytes of
 /// its place, of no stated length, written through a shared reference as a socket's own cells are.
@@ -55,6 +67,130 @@ pub type SocketPlace = UnsafeCell<[MaybeUninit<u8>]>;
 pub union OneOf<A, B> {
     _a: core::mem::ManuallyDrop<A>,
     _b: core::mem::ManuallyDrop<B>,
+}
+
+/// What a place states of the sockets held in it beyond its layout: for each flow, the one socket
+/// type it holds there, where it holds one. A holder of a flow the place names one type for reads
+/// its socket as that type with no table ([`ErasedSocket`]); one of a flow the place names none for
+/// reads the table its socket was held with. A place that composes several sockets of one flow
+/// (any [`OneOf`]) names none, the default.
+pub trait PlacedSockets: 'static {
+    /// The one datagram socket type the place holds, if one.
+    const DATAGRAM: Option<OneSocket> = None;
+    /// The one stream type the place holds, if one.
+    const STREAM: Option<OneSocket> = None;
+}
+
+impl<A: 'static, B: 'static> PlacedSockets for OneOf<A, B> {}
+
+/// The place of a stack's sockets: its datagram socket `U`, the plain stream `S` its `tcp/` links
+/// run over and the secure channel `T` its `tls/` links run over, laid out as their union is
+/// ([`OneOf`]). Its datagram flow holds `U` alone, and its stream flow the one stream the stack
+/// carries ([`StreamSocket::CARRIED`]), or either where it carries both, read through their tables.
+/// Never made: [`ErasedSocket`] reads only its layout and these facts.
+pub struct StackSockets<U, S, T> {
+    _sockets: OneOf<U, OneOf<S, T>>,
+}
+
+impl<U, S, T> PlacedSockets for StackSockets<U, S, T>
+where
+    U: DatagramSocket + 'static,
+    S: StreamSocket + 'static,
+    T: StreamSocket + 'static,
+{
+    const DATAGRAM: Option<OneSocket> = Some(OneSocket::datagram::<U>());
+    const STREAM: Option<OneSocket> = match (S::CARRIED, T::CARRIED) {
+        (_, false) => Some(OneSocket::stream::<S>()),
+        (false, true) => Some(OneSocket::stream::<T>()),
+        (true, true) => None,
+    };
+}
+
+/// The place of a link over one stream type `S` alone.
+pub type OneStream<S> = StackSockets<NoDatagram, S, NoStream>;
+
+/// The place of a link over one datagram socket type `U` alone.
+pub type OneDatagram<U> = StackSockets<U, NoStream, NoStream>;
+
+/// The one socket type a place holds for a flow ([`PlacedSockets`]): the table of the type, which
+/// a holder reads as a constant, so each of its calls is the socket's own method, the drop of the
+/// type, which is all a holder keeps of it, and the type's identity, which a socket held there is
+/// checked against.
+#[derive(Clone, Copy)]
+pub struct OneSocket {
+    ops: &'static SocketOps,
+    dropper: &'static Dropper,
+    id: fn() -> TypeId,
+}
+
+impl OneSocket {
+    /// The stream type `S`.
+    pub const fn stream<S: StreamSocket + 'static>() -> Self {
+        Self {
+            ops: SocketOps::stream::<S>(),
+            dropper: &DropOf::<S>::DROPPER,
+            id: TypeId::of::<S>,
+        }
+    }
+
+    /// The datagram socket type `S`.
+    pub const fn datagram<S: DatagramSocket + 'static>() -> Self {
+        Self {
+            ops: SocketOps::datagram::<S>(),
+            dropper: &DropOf::<S>::DROPPER,
+            id: TypeId::of::<S>,
+        }
+    }
+
+    /// Whether the type is `S`.
+    pub fn is<S: 'static>(&self) -> bool {
+        (self.id)() == TypeId::of::<S>()
+    }
+}
+
+/// The flows whose sockets a holder ([`ErasedSocket`]) holds, and so which of its place's types
+/// it reads ([`PlacedSockets`]): [`DatagramSide`] (a datagram link's), [`StreamSide`] (a stream
+/// link's, a serial line's among them) or [`AnySide`] (either, always through the table).
+pub trait Side: 'static {
+    /// Whether the holder holds datagram sockets.
+    const DATAGRAMS: bool;
+    /// Whether it holds streams.
+    const STREAMS: bool;
+}
+
+/// A holder of a datagram socket.
+pub enum DatagramSide {}
+
+/// A holder of a stream, or of a serial line.
+pub enum StreamSide {}
+
+/// A holder of a socket of either flow, which reads every socket through its table.
+pub enum AnySide {}
+
+impl Side for DatagramSide {
+    const DATAGRAMS: bool = true;
+    const STREAMS: bool = false;
+}
+
+impl Side for StreamSide {
+    const DATAGRAMS: bool = false;
+    const STREAMS: bool = true;
+}
+
+impl Side for AnySide {
+    const DATAGRAMS: bool = true;
+    const STREAMS: bool = true;
+}
+
+/// The one socket type the place `P` names for the holders of side `W`, if one.
+struct SideOf<P, W>(PhantomData<fn() -> (P, W)>);
+
+impl<P: PlacedSockets, W: Side> SideOf<P, W> {
+    const ONE: Option<OneSocket> = match (W::DATAGRAMS, W::STREAMS) {
+        (true, false) => P::DATAGRAM,
+        (false, true) => P::STREAM,
+        _ => None,
+    };
 }
 
 /// How a socket carries its bytes, which the link over it reads off its table.
@@ -102,26 +238,67 @@ impl SocketFault {
 /// serial line's `line`): each a forward to the socket's trait over the place its
 /// [`ErasedSocket`] holds it in. A call of another flow's is a shared body that answers it
 /// refused.
+#[repr(C)]
 pub struct SocketOps {
+    /// First, so a holder keeps one word whichever form it was made in (`ErasedSocket::by`).
+    dropper: Dropper,
     flow: Flow,
     /// The socket's type, which a test asks before it reads the socket as its own.
     #[cfg(test)]
     type_id: fn() -> core::any::TypeId,
-    drop: unsafe fn(&mut SocketPlace),
     wait_readable: unsafe fn(&SocketPlace, c_int),
+    // A read posted into the link's buffer is a stack's that completes it there later; a build
+    // whose sockets read in the call carries none of it (`posted-reads`).
+    #[cfg(feature = "posted-reads")]
     posted_read: unsafe fn(&SocketPlace) -> PostedRead,
+    #[cfg(feature = "posted-reads")]
     completes_into_buffer: bool,
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     input_wait: unsafe fn(&SocketPlace) -> Option<WaitOn>,
+    #[cfg(all(
+        feature = "secure-stream",
+        feature = "alloc",
+        not(feature = "session-slot")
+    ))]
+    holds_unread: unsafe fn(&SocketPlace) -> bool,
     // A stream's.
     write: unsafe fn(&SocketPlace, &[u8]) -> Result<usize, SocketFault>,
+    // A frame written where its priority goes, for a stream that carries each apart; a build with
+    // no such stream carries none of it (`quic`).
+    #[cfg(feature = "quic")]
+    write_lane: unsafe fn(&SocketPlace, &[u8], Priority) -> Result<usize, SocketFault>,
+    // The frames a connection carries apart from its streams (`quic`).
+    #[cfg(feature = "quic")]
+    apart_mtu: unsafe fn(&SocketPlace) -> Option<usize>,
+    #[cfg(feature = "quic")]
+    apart_only: unsafe fn(&SocketPlace) -> bool,
+    #[cfg(feature = "quic")]
+    send_apart: unsafe fn(&SocketPlace, &[u8]) -> Result<bool, SocketFault>,
+    #[cfg(feature = "quic")]
+    ms_since_apart: unsafe fn(&SocketPlace) -> Option<u64>,
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    step_due_ms: unsafe fn(&SocketPlace) -> Option<u64>,
+    #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+    expiry_left_ms: unsafe fn(&SocketPlace) -> Option<u64>,
     wait_writable: unsafe fn(&SocketPlace, u64) -> (bool, u64),
+    set_send_low_water: unsafe fn(&SocketPlace, usize),
     try_read: unsafe fn(&SocketPlace, &mut [u8]) -> Result<Option<usize>, SocketFault>,
+    #[cfg(feature = "posted-reads")]
     read_posted: unsafe fn(&SocketPlace, &mut [u8]) -> Result<Option<usize>, SocketFault>,
     connected: unsafe fn(&mut SocketPlace) -> Result<bool, SocketFault>,
     shutdown: unsafe fn(&SocketPlace),
+    delivered: unsafe fn(&SocketPlace) -> bool,
     ends: for<'a> unsafe fn(&'a SocketPlace) -> Option<StreamEnds<'a>>,
+    #[cfg(feature = "link-interfaces")]
+    interfaces_of: InterfacesOf,
     peer_credential_zid: unsafe fn(&SocketPlace) -> Option<[u8; CREDENTIAL_ZID_BYTES]>,
+    #[cfg(all(
+        feature = "peer-cert-names",
+        feature = "secure-stream",
+        feature = "alloc",
+        not(feature = "session-slot")
+    ))]
+    peer_common_name: PeerCommonName,
     writes_now: bool,
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     room_wait: unsafe fn(&SocketPlace) -> Option<WaitOn>,
@@ -132,8 +309,11 @@ pub struct SocketOps {
     set_receive_timeout: unsafe fn(&SocketPlace, c_int) -> bool,
     recv_waiting: unsafe fn(&SocketPlace, &mut [u8]) -> Result<Option<Received>, SocketFault>,
     try_recv: unsafe fn(&SocketPlace, &mut [u8]) -> Result<Option<Received>, SocketFault>,
+    #[cfg(feature = "posted-reads")]
     recv_posted: unsafe fn(&SocketPlace, &mut [u8]) -> Result<Option<Received>, SocketFault>,
     holds_datagram: unsafe fn(&SocketPlace) -> bool,
+    #[cfg(feature = "udp-listen")]
+    holds_port_source: unsafe fn(&SocketPlace) -> bool,
     can_set_receive_timeout: bool,
     /// The longest datagram the socket lends where it queued it, `0` for a socket that does not
     /// lend (`DatagramSocket::LENT_CAPACITY`).
@@ -141,10 +321,41 @@ pub struct SocketOps {
     lend_recv: LendRecv,
 }
 
+/// The drop of a socket type: the first field of its table ([`SocketOps`]), and the whole of what a
+/// holder keeps of the type where its place names that type for the holder's flow ([`OneSocket`]).
+#[repr(C)]
+pub struct Dropper {
+    drop: unsafe fn(&mut SocketPlace),
+}
+
+/// The drop of the socket type `S` alone.
+struct DropOf<S>(PhantomData<fn() -> S>);
+
+impl<S> DropOf<S> {
+    const DROPPER: Dropper = Dropper {
+        drop: drop_socket::<S>,
+    };
+}
+
 /// A datagram socket's lend of the datagram at the head of its queue to a reader, where the socket
 /// queued it (`DatagramSocket::lend_recv`): whether one was lent, the reader's answer passed on.
 type LendRecv =
     unsafe fn(&SocketPlace, &mut dyn FnMut(&[u8], SocketAddr) -> bool) -> Result<bool, SocketFault>;
+
+/// A stream socket's answer of the NICs that hold an address, handed to the visitor one name at a
+/// time (`StreamSocket::interfaces_of`): whether its stack could answer.
+#[cfg(feature = "link-interfaces")]
+type InterfacesOf = unsafe fn(&SocketPlace, IpAddr, &mut dyn FnMut(&str)) -> bool;
+
+/// A stream socket's common name of the certificate its peer presented, handed to the reader
+/// (`StreamSocket::peer_common_name`).
+#[cfg(all(
+    feature = "peer-cert-names",
+    feature = "secure-stream",
+    feature = "alloc",
+    not(feature = "session-slot")
+))]
+type PeerCommonName = unsafe fn(&SocketPlace, &mut dyn FnMut(&str));
 
 /// The socket of type `S` in `place`.
 ///
@@ -172,38 +383,86 @@ unsafe fn socket_mut<S>(place: &mut SocketPlace) -> &mut S {
 struct StreamTable<S>(PhantomData<fn() -> S>);
 
 impl<S: StreamSocket + 'static> StreamTable<S> {
-    const OPS: SocketOps = SocketOps {
-        flow: Flow::Stream,
-        #[cfg(test)]
-        type_id: core::any::TypeId::of::<S>,
-        drop: drop_socket::<S>,
-        wait_readable: stream_wait_readable::<S>,
-        posted_read: stream_posted_read::<S>,
-        completes_into_buffer: S::COMPLETES_INTO_BUFFER,
-        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-        input_wait: stream_input_wait::<S>,
-        write: stream_write::<S>,
-        wait_writable: stream_wait_writable::<S>,
-        try_read: stream_try_read::<S>,
-        read_posted: stream_read_posted::<S>,
-        connected: stream_connected::<S>,
-        shutdown: stream_shutdown::<S>,
-        ends: stream_ends::<S>,
-        peer_credential_zid: stream_peer_credential_zid::<S>,
-        writes_now: S::WRITES_NOW,
-        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-        room_wait: stream_room_wait::<S>,
-        local: no_local,
-        send_to: no_send_to,
-        times_out: no_answer,
-        set_receive_timeout: no_receive_timeout,
-        recv_waiting: no_recv,
-        try_recv: no_recv,
-        recv_posted: no_recv,
-        holds_datagram: no_answer,
-        can_set_receive_timeout: false,
-        lent_capacity: 0,
-        lend_recv: no_lend,
+    const OPS: SocketOps = {
+        // A stream whose reads complete into the buffer is refused where its table is made, in a
+        // build that cannot read it so (`posted-reads`).
+        #[cfg(not(feature = "posted-reads"))]
+        assert!(
+            !S::COMPLETES_INTO_BUFFER,
+            "a stream whose reads complete into the buffer needs the `posted-reads` feature"
+        );
+        SocketOps {
+            flow: Flow::Stream,
+            #[cfg(test)]
+            type_id: core::any::TypeId::of::<S>,
+            dropper: Dropper {
+                drop: drop_socket::<S>,
+            },
+            wait_readable: stream_wait_readable::<S>,
+            #[cfg(feature = "posted-reads")]
+            posted_read: stream_posted_read::<S>,
+            #[cfg(feature = "posted-reads")]
+            completes_into_buffer: S::COMPLETES_INTO_BUFFER,
+            #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+            input_wait: stream_input_wait::<S>,
+            #[cfg(all(
+                feature = "secure-stream",
+                feature = "alloc",
+                not(feature = "session-slot")
+            ))]
+            holds_unread: stream_holds_unread::<S>,
+            write: stream_write::<S>,
+            #[cfg(feature = "quic")]
+            write_lane: stream_write_lane::<S>,
+            #[cfg(feature = "quic")]
+            apart_mtu: stream_apart_mtu::<S>,
+            #[cfg(feature = "quic")]
+            apart_only: stream_apart_only::<S>,
+            #[cfg(feature = "quic")]
+            send_apart: stream_send_apart::<S>,
+            #[cfg(feature = "quic")]
+            ms_since_apart: stream_ms_since_apart::<S>,
+            #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+            step_due_ms: stream_step_due_ms::<S>,
+            #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+            expiry_left_ms: stream_expiry_left_ms::<S>,
+            wait_writable: stream_wait_writable::<S>,
+            set_send_low_water: stream_set_send_low_water::<S>,
+            try_read: stream_try_read::<S>,
+            #[cfg(feature = "posted-reads")]
+            read_posted: stream_read_posted::<S>,
+            connected: stream_connected::<S>,
+            shutdown: stream_shutdown::<S>,
+            delivered: stream_delivered::<S>,
+            ends: stream_ends::<S>,
+            #[cfg(feature = "link-interfaces")]
+            interfaces_of: stream_interfaces_of::<S>,
+            peer_credential_zid: stream_peer_credential_zid::<S>,
+            #[cfg(all(
+                feature = "peer-cert-names",
+                feature = "secure-stream",
+                feature = "alloc",
+                not(feature = "session-slot")
+            ))]
+            peer_common_name: stream_peer_common_name::<S>,
+            writes_now: S::WRITES_NOW,
+            #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+            room_wait: stream_room_wait::<S>,
+            local: no_local,
+            send_to: no_send_to,
+            times_out: no_answer,
+            set_receive_timeout: no_receive_timeout,
+            recv_waiting: no_recv,
+            try_recv: no_recv,
+            #[cfg(feature = "posted-reads")]
+            recv_posted: no_recv,
+            holds_datagram: no_answer,
+            #[cfg(feature = "udp-listen")]
+            holds_port_source: no_answer,
+            can_set_receive_timeout: false,
+            lent_capacity: 0,
+            lend_recv: no_lend,
+        }
     };
 }
 
@@ -211,41 +470,93 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
 struct DatagramTable<S>(PhantomData<fn() -> S>);
 
 impl<S: DatagramSocket + 'static> DatagramTable<S> {
-    const OPS: SocketOps = SocketOps {
-        flow: Flow::Datagram,
-        #[cfg(test)]
-        type_id: core::any::TypeId::of::<S>,
-        drop: drop_socket::<S>,
-        wait_readable: datagram_wait_readable::<S>,
-        posted_read: datagram_posted_read::<S>,
-        completes_into_buffer: S::COMPLETES_INTO_BUFFER,
-        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-        input_wait: datagram_input_wait::<S>,
-        write: no_write,
-        wait_writable: no_room,
-        try_read: no_read,
-        read_posted: no_read,
-        connected: no_connection,
-        shutdown: no_shutdown,
-        ends: no_ends,
-        peer_credential_zid: no_credential,
-        writes_now: false,
-        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-        room_wait: no_wait,
-        local: datagram_local::<S>,
-        send_to: datagram_send_to::<S>,
-        times_out: datagram_times_out::<S>,
-        set_receive_timeout: datagram_set_receive_timeout::<S>,
-        recv_waiting: datagram_recv_waiting::<S>,
-        try_recv: datagram_try_recv::<S>,
-        recv_posted: datagram_recv_posted::<S>,
-        holds_datagram: datagram_holds_datagram::<S>,
-        can_set_receive_timeout: S::CAN_SET_RECEIVE_TIMEOUT,
-        lent_capacity: match S::LENT_CAPACITY {
-            Some(len) => len,
-            None => 0,
-        },
-        lend_recv: datagram_lend_recv::<S>,
+    const OPS: SocketOps = {
+        // As a stream's (`StreamTable::OPS`).
+        #[cfg(not(feature = "posted-reads"))]
+        assert!(
+            !S::COMPLETES_INTO_BUFFER,
+            "a socket whose receives complete into the buffer needs the `posted-reads` feature"
+        );
+        SocketOps {
+            flow: Flow::Datagram,
+            #[cfg(test)]
+            type_id: core::any::TypeId::of::<S>,
+            dropper: Dropper {
+                drop: drop_socket::<S>,
+            },
+            wait_readable: datagram_wait_readable::<S>,
+            #[cfg(feature = "posted-reads")]
+            posted_read: datagram_posted_read::<S>,
+            #[cfg(feature = "posted-reads")]
+            completes_into_buffer: S::COMPLETES_INTO_BUFFER,
+            #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+            input_wait: datagram_input_wait::<S>,
+            #[cfg(all(
+                feature = "secure-stream",
+                feature = "alloc",
+                not(feature = "session-slot")
+            ))]
+            holds_unread: no_holds_unread,
+            write: no_write,
+            #[cfg(feature = "quic")]
+            write_lane: no_write_lane,
+            #[cfg(feature = "quic")]
+            apart_mtu: no_apart_mtu,
+            #[cfg(feature = "quic")]
+            apart_only: no_apart_only,
+            #[cfg(feature = "quic")]
+            send_apart: no_send_apart,
+            #[cfg(feature = "quic")]
+            ms_since_apart: no_ms,
+            #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+            step_due_ms: no_ms,
+            #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+            expiry_left_ms: no_expiry,
+            wait_writable: no_room,
+            set_send_low_water: no_low_water,
+            try_read: no_read,
+            #[cfg(feature = "posted-reads")]
+            read_posted: no_read,
+            connected: no_connection,
+            shutdown: no_shutdown,
+            delivered: no_delivery,
+            ends: no_ends,
+            #[cfg(feature = "link-interfaces")]
+            interfaces_of: no_interfaces,
+            peer_credential_zid: no_credential,
+            #[cfg(all(
+                feature = "peer-cert-names",
+                feature = "secure-stream",
+                feature = "alloc",
+                not(feature = "session-slot")
+            ))]
+            peer_common_name: no_common_name,
+            writes_now: false,
+            #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+            room_wait: no_wait,
+            local: datagram_local::<S>,
+            send_to: datagram_send_to::<S>,
+            times_out: datagram_times_out::<S>,
+            set_receive_timeout: datagram_set_receive_timeout::<S>,
+            recv_waiting: datagram_recv_waiting::<S>,
+            try_recv: datagram_try_recv::<S>,
+            #[cfg(feature = "posted-reads")]
+            recv_posted: datagram_recv_posted::<S>,
+            holds_datagram: datagram_holds_datagram::<S>,
+            #[cfg(feature = "udp-listen")]
+            holds_port_source: datagram_holds_port_source::<S>,
+            can_set_receive_timeout: S::CAN_SET_RECEIVE_TIMEOUT,
+            lent_capacity: match S::LENT_CAPACITY {
+                Some(len) => len,
+                None => 0,
+            },
+            // Named only for a socket that lends: the table is a constant, so a socket that does
+            // not compiles no lend of its own.
+            lend_recv: match S::LENT_CAPACITY {
+                Some(_) => datagram_lend_recv::<S>,
+                None => no_lend,
+            },
+        }
     };
 }
 
@@ -259,20 +570,58 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         flow: Flow::Line,
         #[cfg(test)]
         type_id: core::any::TypeId::of::<S>,
-        drop: drop_socket::<S>,
+        dropper: Dropper {
+            drop: drop_socket::<S>,
+        },
         wait_readable: line_wait_readable::<S>,
+        #[cfg(feature = "posted-reads")]
         posted_read: no_posted_read,
+        #[cfg(feature = "posted-reads")]
         completes_into_buffer: false,
         #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
         input_wait: line_input_wait::<S>,
+        #[cfg(all(
+            feature = "secure-stream",
+            feature = "alloc",
+            not(feature = "session-slot")
+        ))]
+        holds_unread: no_holds_unread,
         write: line_write::<S>,
+        #[cfg(feature = "quic")]
+        write_lane: line_write_lane::<S>,
+        // A line carries every frame on its one stream of bytes.
+        #[cfg(feature = "quic")]
+        apart_mtu: no_apart_mtu,
+        #[cfg(feature = "quic")]
+        apart_only: no_apart_only,
+        #[cfg(feature = "quic")]
+        send_apart: no_send_apart,
+        #[cfg(feature = "quic")]
+        ms_since_apart: no_ms,
+        #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+        step_due_ms: no_ms,
+        #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+        expiry_left_ms: no_expiry,
         wait_writable: line_wait_writable::<S>,
+        // A line's frame grows with the bytes it stuffs: its link states no mark for it.
+        set_send_low_water: no_low_water,
         try_read: line_try_read::<S>,
+        #[cfg(feature = "posted-reads")]
         read_posted: line_try_read::<S>,
         connected: no_connection,
         shutdown: no_shutdown,
+        delivered: no_delivery,
         ends: no_ends,
+        #[cfg(feature = "link-interfaces")]
+        interfaces_of: no_interfaces,
         peer_credential_zid: no_credential,
+        #[cfg(all(
+            feature = "peer-cert-names",
+            feature = "secure-stream",
+            feature = "alloc",
+            not(feature = "session-slot")
+        ))]
+        peer_common_name: no_common_name,
         // A line's write takes what it has room for and returns (`SerialDevice::write`).
         writes_now: true,
         #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -283,8 +632,11 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         set_receive_timeout: no_receive_timeout,
         recv_waiting: no_recv,
         try_recv: no_recv,
+        #[cfg(feature = "posted-reads")]
         recv_posted: no_recv,
         holds_datagram: no_answer,
+        #[cfg(feature = "udp-listen")]
+        holds_port_source: no_answer,
         can_set_receive_timeout: false,
         lent_capacity: 0,
         lend_recv: no_lend,
@@ -324,15 +676,20 @@ impl<S> HoldsSocket<S> for Cell<bool> {}
 #[cfg(target_has_atomic = "8")]
 impl<S: Send + Sync> HoldsSocket<S> for AtomicBool {}
 
-/// A platform socket held by value in its place `P` beside the table of its type: the link's one
-/// form of a socket. `P` is the place its composer states (the module's docs); `F` is the form of
-/// the flags of the link's regions, which says whether the link may move to another thread
-/// ([`HoldsSocket`]).
-pub struct ErasedSocket<P, F: CellFlag = Cell<bool>> {
+/// A platform socket held by value in its place `P`, read as its type: the link's one form of a
+/// socket. `P` is the place its composer states (the module's docs); `F` is the form of the flags
+/// of the link's regions, which says whether the link may move to another thread
+/// ([`HoldsSocket`]); `W` is the flow whose sockets it holds ([`Side`]). Where the place names one
+/// socket type for that flow the socket is read as that type directly; elsewhere through the
+/// table of its type, held beside it.
+pub struct ErasedSocket<P, F: CellFlag = Cell<bool>, W = AnySide> {
     place: UnsafeCell<MaybeUninit<P>>,
-    ops: &'static SocketOps,
+    /// The drop of the socket's type: its table, whose first field is the drop, where the holder
+    /// reads one (`Self::table`), the type's drop alone where the place names the type
+    /// ([`OneSocket`]).
+    by: *const Dropper,
     /// Neither moved nor shared between threads, save where the flags' form says so (below).
-    held: PhantomData<(F, *const ())>,
+    held: PhantomData<(F, W, *const ())>,
 }
 
 // SAFETY: a socket held with atomic flags is one that moves and is shared between threads
@@ -340,61 +697,17 @@ pub struct ErasedSocket<P, F: CellFlag = Cell<bool>> {
 // place, whose type is its layout alone: no value of it is made), and the table is plain function
 // pointers.
 #[cfg(target_has_atomic = "8")]
-unsafe impl<P> Send for ErasedSocket<P, AtomicBool> {}
+unsafe impl<P, W> Send for ErasedSocket<P, AtomicBool, W> {}
 // SAFETY: as above.
 #[cfg(target_has_atomic = "8")]
-unsafe impl<P> Sync for ErasedSocket<P, AtomicBool> {}
+unsafe impl<P, W> Sync for ErasedSocket<P, AtomicBool, W> {}
 
-impl<P, F: CellFlag> ErasedSocket<P, F> {
+impl<P, F: CellFlag, W> ErasedSocket<P, F, W> {
     /// Whether a socket `S` fits the place: as long and as aligned as it is at most. A socket that
     /// does not is refused where it is held, at compile time.
     pub const fn fits<S>() -> bool {
         core::mem::size_of::<S>() <= core::mem::size_of::<P>()
             && core::mem::align_of::<S>() <= core::mem::align_of::<P>()
-    }
-
-    /// `socket`, a stream, held in the place.
-    pub fn stream<S: StreamSocket + 'static>(socket: S) -> Self
-    where
-        F: HoldsSocket<S>,
-    {
-        Self::hold(socket, SocketOps::stream::<S>())
-    }
-
-    /// `socket`, a datagram socket, held in the place.
-    pub fn datagram<S: DatagramSocket + 'static>(socket: S) -> Self
-    where
-        F: HoldsSocket<S>,
-    {
-        Self::hold(socket, SocketOps::datagram::<S>())
-    }
-
-    /// `line`, a serial line, held in the place.
-    #[cfg(feature = "serial")]
-    pub fn line<S: SerialDevice + 'static>(line: S) -> Self
-    where
-        F: HoldsSocket<S>,
-    {
-        Self::hold(line, SocketOps::line::<S>())
-    }
-
-    /// `socket` written into the place, read from here on by `ops` alone, the table of its type.
-    fn hold<S>(socket: S, ops: &'static SocketOps) -> Self {
-        const {
-            assert!(
-                Self::fits::<S>(),
-                "the socket does not fit the place its composer stated"
-            );
-        }
-        let place = UnsafeCell::new(MaybeUninit::<P>::uninit());
-        // SAFETY: the place is at least as long as `S` and aligned for it (checked above), and
-        // nothing lies in it yet; the socket is moved in whole and dropped only by `ops`'s drop.
-        unsafe { place.get().cast::<S>().write(socket) };
-        Self {
-            place,
-            ops,
-            held: PhantomData,
-        }
     }
 
     fn place(&self) -> &SocketPlace {
@@ -416,22 +729,100 @@ impl<P, F: CellFlag> ErasedSocket<P, F> {
         // SAFETY: as in `Self::place`, and the place is borrowed alone.
         unsafe { &mut *(bytes as *mut SocketPlace) }
     }
+}
+
+impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
+    /// `socket`, a stream, held in the place.
+    pub fn stream<S: StreamSocket + 'static>(socket: S) -> Self
+    where
+        F: HoldsSocket<S>,
+    {
+        const { assert!(W::STREAMS, "a holder of datagram sockets holds no stream") }
+        Self::hold(socket, SocketOps::stream::<S>())
+    }
+
+    /// `socket`, a datagram socket, held in the place.
+    pub fn datagram<S: DatagramSocket + 'static>(socket: S) -> Self
+    where
+        F: HoldsSocket<S>,
+    {
+        const { assert!(W::DATAGRAMS, "a holder of streams holds no datagram socket") }
+        Self::hold(socket, SocketOps::datagram::<S>())
+    }
+
+    /// `line`, a serial line, held in the place: only in a place that names no one stream type,
+    /// whose stream holders read every stream through its table.
+    #[cfg(feature = "serial")]
+    pub fn line<S: SerialDevice + 'static>(line: S) -> Self
+    where
+        F: HoldsSocket<S>,
+    {
+        const {
+            assert!(
+                W::STREAMS && SideOf::<P, W>::ONE.is_none(),
+                "a serial line is held only in a place that names no one stream type"
+            )
+        }
+        Self::hold(line, SocketOps::line::<S>())
+    }
+
+    /// `socket` written into the place, read from here on as the one type the place names for the
+    /// holder's flow, which it must be, or else by `ops` alone, the table of its type.
+    fn hold<S: 'static>(socket: S, ops: &'static SocketOps) -> Self {
+        const {
+            assert!(
+                Self::fits::<S>(),
+                "the socket does not fit the place its composer stated"
+            );
+        }
+        let by = match SideOf::<P, W>::ONE {
+            // A comparison of two constants, gone from a build whose sockets are the place's.
+            Some(one) => {
+                assert!(
+                    one.is::<S>(),
+                    "the socket is not the one type its place holds for its flow"
+                );
+                core::ptr::from_ref(one.dropper)
+            }
+            // The table's own address, so the whole table is read back from it (`Self::table`).
+            None => core::ptr::from_ref(ops).cast::<Dropper>(),
+        };
+        let place = UnsafeCell::new(MaybeUninit::<P>::uninit());
+        // SAFETY: the place is at least as long as `S` and aligned for it (checked above), and
+        // nothing lies in it yet; the socket is moved in whole and dropped only by `by`, the drop
+        // of its type.
+        unsafe { place.get().cast::<S>().write(socket) };
+        Self {
+            place,
+            by,
+            held: PhantomData,
+        }
+    }
+
+    /// The table of the socket's type: a constant where the place names the type for the holder's
+    /// flow, so each call through it is the socket's own method, and the table held where it does
+    /// not.
+    #[inline(always)]
+    fn table(&self) -> &'static SocketOps {
+        match SideOf::<P, W>::ONE {
+            Some(one) => one.ops,
+            // SAFETY: a holder whose place names no type for its flow keeps the address of its
+            // socket's table (`Self::hold`), whose first field is the drop (`SocketOps` is
+            // `repr(C)`).
+            None => unsafe { &*self.by.cast::<SocketOps>() },
+        }
+    }
 
     /// How the socket carries its bytes.
     pub fn flow(&self) -> Flow {
-        self.ops.flow
-    }
-
-    /// The table of the socket's type.
-    pub fn ops(&self) -> &'static SocketOps {
-        self.ops
+        self.table().flow
     }
 
     /// The socket, read as the `S` a test placed: what the test's own socket recorded.
     #[cfg(test)]
     pub(crate) fn peek<S: 'static>(&self) -> &S {
         assert!(
-            (self.ops.type_id)() == core::any::TypeId::of::<S>(),
+            (self.table().type_id)() == core::any::TypeId::of::<S>(),
             "the socket is read as the type it was placed as"
         );
         // SAFETY: the place holds the socket of the table's type (`hold`), which is `S`.
@@ -442,43 +833,128 @@ impl<P, F: CellFlag> ErasedSocket<P, F> {
     /// `DatagramSocket::wait_readable`).
     pub fn wait_readable(&self, timeout_ms: c_int) {
         // SAFETY: the place holds the socket of the table's type (`hold`).
-        unsafe { (self.ops.wait_readable)(self.place(), timeout_ms) }
+        unsafe { (self.table().wait_readable)(self.place(), timeout_ms) }
     }
 
     /// Where the read or receive last posted stands.
     pub fn posted_read(&self) -> PostedRead {
-        // SAFETY: as in `Self::wait_readable`.
-        unsafe { (self.ops.posted_read)(self.place()) }
+        #[cfg(feature = "posted-reads")]
+        {
+            // SAFETY: as in `Self::wait_readable`.
+            unsafe { (self.table().posted_read)(self.place()) }
+        }
+        // No socket of the build posts one (the tables' refusal).
+        #[cfg(not(feature = "posted-reads"))]
+        {
+            PostedRead::None
+        }
     }
 
-    /// Whether a read of the socket completes into the buffer after the call returns.
+    /// Whether a read of the socket completes into the buffer after the call returns: never in a
+    /// build without `posted-reads`, a constant there, so a link's posted-read paths fold away.
     pub fn completes_into_buffer(&self) -> bool {
-        self.ops.completes_into_buffer
+        #[cfg(feature = "posted-reads")]
+        {
+            self.table().completes_into_buffer
+        }
+        #[cfg(not(feature = "posted-reads"))]
+        {
+            false
+        }
     }
 
     /// What another thread waits on for the socket's input.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     pub fn input_wait(&self) -> Option<WaitOn> {
         // SAFETY: as in `Self::wait_readable`.
-        unsafe { (self.ops.input_wait)(self.place()) }
+        unsafe { (self.table().input_wait)(self.place()) }
+    }
+
+    /// Whether the socket holds input no wait on it finds (`StreamSocket::holds_unread`).
+    #[cfg(all(
+        feature = "secure-stream",
+        feature = "alloc",
+        not(feature = "session-slot")
+    ))]
+    pub fn holds_unread(&self) -> bool {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.table().holds_unread)(self.place()) }
     }
 
     /// Write as much of `bytes` as the stream takes (`StreamSocket::write`).
     pub fn write(&self, bytes: &[u8]) -> Result<usize, SocketFault> {
         // SAFETY: as in `Self::wait_readable`.
-        unsafe { (self.ops.write)(self.place(), bytes) }
+        unsafe { (self.table().write)(self.place(), bytes) }
+    }
+
+    /// Write `bytes`, a frame sent at the priority `lane`, as far as the stream takes them
+    /// (`StreamSocket::write_lane`).
+    #[cfg(feature = "quic")]
+    pub fn write_lane(&self, bytes: &[u8], lane: Priority) -> Result<usize, SocketFault> {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.table().write_lane)(self.place(), bytes, lane) }
+    }
+
+    /// The longest frame the connection carries apart from its streams, `None` for one that
+    /// carries none (`StreamSocket::apart_mtu`).
+    #[cfg(feature = "quic")]
+    pub fn apart_mtu(&self) -> Option<usize> {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.table().apart_mtu)(self.place()) }
+    }
+
+    /// Whether the connection carries every frame apart (`StreamSocket::apart_only`).
+    #[cfg(feature = "quic")]
+    pub fn apart_only(&self) -> bool {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.table().apart_only)(self.place()) }
+    }
+
+    /// Send `frame` apart from the streams, whole (`StreamSocket::send_apart`).
+    #[cfg(feature = "quic")]
+    pub fn send_apart(&self, frame: &[u8]) -> Result<bool, SocketFault> {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.table().send_apart)(self.place(), frame) }
+    }
+
+    /// How long ago the connection last took a frame apart (`StreamSocket::ms_since_apart`).
+    #[cfg(feature = "quic")]
+    pub fn ms_since_apart(&self) -> Option<u64> {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.table().ms_since_apart)(self.place()) }
+    }
+
+    /// How long until the stream is to be read whatever comes in (`StreamSocket::step_due_ms`).
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    pub fn step_due_ms(&self) -> Option<u64> {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.table().step_due_ms)(self.place()) }
+    }
+
+    /// How long until the stream closes at its peer's expiry (`StreamSocket::expiry_left_ms`).
+    #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+    pub fn expiry_left_ms(&self) -> Option<u64> {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.table().expiry_left_ms)(self.place()) }
     }
 
     /// Wait up to `timeout_us` for room on the stream (`StreamSocket::wait_writable`).
     pub fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
         // SAFETY: as in `Self::wait_readable`.
-        unsafe { (self.ops.wait_writable)(self.place(), timeout_us) }
+        unsafe { (self.table().wait_writable)(self.place(), timeout_us) }
+    }
+
+    /// Have the stream answer room only while it can take `bytes` more
+    /// (`StreamSocket::set_send_low_water`); a socket of another flow keeps nothing.
+    pub fn set_send_low_water(&self, bytes: usize) {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.table().set_send_low_water)(self.place(), bytes) }
     }
 
     /// Read what the stream holds into `buf` without waiting (`StreamSocket::try_read`).
     pub fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, SocketFault> {
         // SAFETY: as in `Self::wait_readable`.
-        unsafe { (self.ops.try_read)(self.place(), buf) }
+        unsafe { (self.table().try_read)(self.place(), buf) }
     }
 
     /// Take what a read posted into `buf` completed with, or post one
@@ -488,88 +964,124 @@ impl<P, F: CellFlag> ErasedSocket<P, F> {
     ///
     /// The contract of `StreamSocket::read_posted` for `buf`.
     pub unsafe fn read_posted(&self, buf: &mut [u8]) -> Result<Option<usize>, SocketFault> {
-        // SAFETY: as in `Self::wait_readable`; the caller keeps the posted read's contract.
-        unsafe { (self.ops.read_posted)(self.place(), buf) }
+        #[cfg(feature = "posted-reads")]
+        {
+            // SAFETY: as in `Self::wait_readable`; the caller keeps the posted read's contract.
+            unsafe { (self.table().read_posted)(self.place(), buf) }
+        }
+        // The provided form of `StreamSocket::read_posted`, every socket's in such a build.
+        #[cfg(not(feature = "posted-reads"))]
+        {
+            self.try_read(buf)
+        }
     }
 
     /// Whether a connection begun without waiting is made (`StreamSocket::connected`).
     pub fn connected(&mut self) -> Result<bool, SocketFault> {
-        let connected = self.ops.connected;
+        let connected = self.table().connected;
         // SAFETY: as in `Self::wait_readable`.
         unsafe { connected(self.place_mut()) }
     }
 
-    /// End the connection in both directions (`StreamSocket::shutdown`).
+    /// End the stream's sending direction (`StreamSocket::shutdown`).
     pub fn shutdown(&self) {
         // SAFETY: as in `Self::wait_readable`.
-        unsafe { (self.ops.shutdown)(self.place()) }
+        unsafe { (self.table().shutdown)(self.place()) }
+    }
+
+    /// Whether the peer has every byte written before the shutdown, as far as letting go of the
+    /// stream is concerned (`StreamSocket::delivered`); `true` for a socket with no stream.
+    pub fn delivered(&self) -> bool {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.table().delivered)(self.place()) }
     }
 
     /// The two ends of a stream's connection (`StreamSocket::ends`); `None` for a datagram
     /// socket, which has no connection.
     pub fn ends(&self) -> Option<StreamEnds<'_>> {
         // SAFETY: as in `Self::wait_readable`.
-        unsafe { (self.ops.ends)(self.place()) }
+        unsafe { (self.table().ends)(self.place()) }
+    }
+
+    /// The NICs that hold `address`, as the stream's stack knows them
+    /// (`StreamSocket::interfaces_of`); `false`, naming none, for a socket of another flow.
+    #[cfg(feature = "link-interfaces")]
+    pub(crate) fn interfaces_of(&self, address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.table().interfaces_of)(self.place(), address, each) }
     }
 
     /// The zid of the key the peer proved, for a secure channel.
     pub fn peer_credential_zid(&self) -> Option<[u8; CREDENTIAL_ZID_BYTES]> {
         // SAFETY: as in `Self::wait_readable`.
-        unsafe { (self.ops.peer_credential_zid)(self.place()) }
+        unsafe { (self.table().peer_credential_zid)(self.place()) }
+    }
+
+    /// The common name of the certificate the peer presented, for a secure channel
+    /// (`StreamSocket::peer_common_name`); none for a socket of another flow.
+    #[cfg(all(
+        feature = "peer-cert-names",
+        feature = "secure-stream",
+        feature = "alloc",
+        not(feature = "session-slot")
+    ))]
+    pub(crate) fn peer_common_name(&self, read: &mut dyn FnMut(&str)) {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.table().peer_common_name)(self.place(), read) }
     }
 
     /// Whether a write returns without waiting for the stream (`StreamSocket::WRITES_NOW`).
     pub fn writes_now(&self) -> bool {
-        self.ops.writes_now
+        self.table().writes_now
     }
 
     /// What another thread waits on for room on the stream.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     pub fn room_wait(&self) -> Option<WaitOn> {
         // SAFETY: as in `Self::wait_readable`.
-        unsafe { (self.ops.room_wait)(self.place()) }
+        unsafe { (self.table().room_wait)(self.place()) }
     }
 
     /// The address a datagram socket is bound to; `None` for a stream, whose ends say it.
     pub fn local(&self) -> Option<SocketAddr> {
         // SAFETY: as in `Self::wait_readable`.
-        unsafe { (self.ops.local)(self.place()) }
+        unsafe { (self.table().local)(self.place()) }
     }
 
     /// Send one datagram to `to` (`DatagramSocket::send_to`).
     pub fn send_to(&self, to: SocketAddr, bytes: &[u8]) -> Result<(), SocketFault> {
         // SAFETY: as in `Self::wait_readable`.
-        unsafe { (self.ops.send_to)(self.place(), to, bytes) }
+        unsafe { (self.table().send_to)(self.place(), to, bytes) }
     }
 
     /// Whether a waiting receive gives up (`DatagramSocket::times_out`).
     pub fn times_out(&self) -> bool {
         // SAFETY: as in `Self::wait_readable`.
-        unsafe { (self.ops.times_out)(self.place()) }
+        unsafe { (self.table().times_out)(self.place()) }
     }
 
     /// Whether the socket's receive timeout can be set
     /// (`DatagramSocket::CAN_SET_RECEIVE_TIMEOUT`).
     pub fn can_set_receive_timeout(&self) -> bool {
-        self.ops.can_set_receive_timeout
+        self.table().can_set_receive_timeout
     }
 
     /// Bound every blocking receive by `ms` (`DatagramSocket::set_receive_timeout`).
     pub fn set_receive_timeout(&self, ms: c_int) -> bool {
         // SAFETY: as in `Self::wait_readable`.
-        unsafe { (self.ops.set_receive_timeout)(self.place(), ms) }
+        unsafe { (self.table().set_receive_timeout)(self.place(), ms) }
     }
 
     /// Wait for a datagram and take it (`DatagramSocket::recv_waiting`).
     pub fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, SocketFault> {
         // SAFETY: as in `Self::wait_readable`.
-        unsafe { (self.ops.recv_waiting)(self.place(), buf) }
+        unsafe { (self.table().recv_waiting)(self.place(), buf) }
     }
 
     /// Take a queued datagram without waiting (`DatagramSocket::try_recv`).
     pub fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, SocketFault> {
         // SAFETY: as in `Self::wait_readable`.
-        unsafe { (self.ops.try_recv)(self.place(), buf) }
+        unsafe { (self.table().try_recv)(self.place(), buf) }
     }
 
     /// Take what a receive posted into `buf` completed with, or post one
@@ -579,21 +1091,37 @@ impl<P, F: CellFlag> ErasedSocket<P, F> {
     ///
     /// The contract of `DatagramSocket::recv_posted` for `buf`.
     pub unsafe fn recv_posted(&self, buf: &mut [u8]) -> Result<Option<Received>, SocketFault> {
-        // SAFETY: as in `Self::wait_readable`; the caller keeps the posted receive's contract.
-        unsafe { (self.ops.recv_posted)(self.place(), buf) }
+        #[cfg(feature = "posted-reads")]
+        {
+            // SAFETY: as in `Self::wait_readable`; the caller keeps the posted receive's contract.
+            unsafe { (self.table().recv_posted)(self.place(), buf) }
+        }
+        // The provided form of `DatagramSocket::recv_posted`, every socket's in such a build.
+        #[cfg(not(feature = "posted-reads"))]
+        {
+            self.try_recv(buf)
+        }
     }
 
     /// Whether a datagram for the link was taken off the stack already
     /// (`DatagramSocket::holds_datagram`).
     pub fn holds_datagram(&self) -> bool {
         // SAFETY: as in `Self::wait_readable`.
-        unsafe { (self.ops.holds_datagram)(self.place()) }
+        unsafe { (self.table().holds_datagram)(self.place()) }
+    }
+
+    /// Whether a read of the link took a new source off a socket it shares with its port, which
+    /// waits for the port (`DatagramSocket::holds_port_source`).
+    #[cfg(feature = "udp-listen")]
+    pub fn holds_port_source(&self) -> bool {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.table().holds_port_source)(self.place()) }
     }
 
     /// Whether the socket lends each datagram where it queued it
     /// (`DatagramSocket::LENT_CAPACITY`).
     pub fn lends_in_place(&self) -> bool {
-        self.ops.lent_capacity != 0
+        self.table().lent_capacity != 0
     }
 
     /// Lend the oldest queued datagram to `f` where the socket holds it
@@ -603,14 +1131,15 @@ impl<P, F: CellFlag> ErasedSocket<P, F> {
         f: &mut dyn FnMut(&[u8], SocketAddr) -> bool,
     ) -> Result<bool, SocketFault> {
         // SAFETY: as in `Self::wait_readable`.
-        unsafe { (self.ops.lend_recv)(self.place(), f) }
+        unsafe { (self.table().lend_recv)(self.place(), f) }
     }
 }
 
-impl<P, F: CellFlag> Drop for ErasedSocket<P, F> {
+impl<P, F: CellFlag, W> Drop for ErasedSocket<P, F, W> {
     fn drop(&mut self) {
-        let drop = self.ops.drop;
-        // SAFETY: the place holds the socket of the table's type, dropped here once: nothing reads
+        // SAFETY: `by` is a drop of a table or of a type, which lives as long as the program.
+        let drop = unsafe { (*self.by).drop };
+        // SAFETY: the place holds the socket of the drop's type, dropped here once: nothing reads
         // it after.
         unsafe { drop(self.place_mut()) }
     }
@@ -650,6 +1179,7 @@ unsafe fn stream_wait_readable<S: StreamSocket>(place: &SocketPlace, timeout_ms:
     unsafe { socket::<S>(place) }.wait_readable(timeout_ms);
 }
 
+#[cfg(feature = "posted-reads")]
 unsafe fn stream_posted_read<S: StreamSocket>(place: &SocketPlace) -> PostedRead {
     // SAFETY: the caller's contract.
     unsafe { socket::<S>(place) }.posted_read()
@@ -659,6 +1189,25 @@ unsafe fn stream_posted_read<S: StreamSocket>(place: &SocketPlace) -> PostedRead
 unsafe fn stream_input_wait<S: StreamSocket>(place: &SocketPlace) -> Option<WaitOn> {
     // SAFETY: the caller's contract.
     unsafe { socket::<S>(place) }.input_wait()
+}
+
+#[cfg(all(
+    feature = "secure-stream",
+    feature = "alloc",
+    not(feature = "session-slot")
+))]
+unsafe fn stream_holds_unread<S: StreamSocket>(place: &SocketPlace) -> bool {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.holds_unread()
+}
+
+#[cfg(all(
+    feature = "secure-stream",
+    feature = "alloc",
+    not(feature = "session-slot")
+))]
+unsafe fn no_holds_unread(_: &SocketPlace) -> bool {
+    false
 }
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -677,12 +1226,70 @@ unsafe fn stream_write<S: StreamSocket>(
         .map_err(stream_fault::<S>)
 }
 
+#[cfg(feature = "quic")]
+unsafe fn stream_write_lane<S: StreamSocket>(
+    place: &SocketPlace,
+    bytes: &[u8],
+    lane: Priority,
+) -> Result<usize, SocketFault> {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }
+        .write_lane(bytes, lane)
+        .map_err(stream_fault::<S>)
+}
+
+#[cfg(feature = "quic")]
+unsafe fn stream_apart_mtu<S: StreamSocket>(place: &SocketPlace) -> Option<usize> {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.apart_mtu()
+}
+
+#[cfg(feature = "quic")]
+unsafe fn stream_apart_only<S: StreamSocket>(place: &SocketPlace) -> bool {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.apart_only()
+}
+
+#[cfg(feature = "quic")]
+unsafe fn stream_send_apart<S: StreamSocket>(
+    place: &SocketPlace,
+    frame: &[u8],
+) -> Result<bool, SocketFault> {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }
+        .send_apart(frame)
+        .map_err(stream_fault::<S>)
+}
+
+#[cfg(feature = "quic")]
+unsafe fn stream_ms_since_apart<S: StreamSocket>(place: &SocketPlace) -> Option<u64> {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.ms_since_apart()
+}
+
+#[cfg(all(feature = "quic", not(feature = "session-slot")))]
+unsafe fn stream_step_due_ms<S: StreamSocket>(place: &SocketPlace) -> Option<u64> {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.step_due_ms()
+}
+
+#[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+unsafe fn stream_expiry_left_ms<S: StreamSocket>(place: &SocketPlace) -> Option<u64> {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.expiry_left_ms()
+}
+
 unsafe fn stream_wait_writable<S: StreamSocket>(
     place: &SocketPlace,
     timeout_us: u64,
 ) -> (bool, u64) {
     // SAFETY: the caller's contract.
     unsafe { socket::<S>(place) }.wait_writable(timeout_us)
+}
+
+unsafe fn stream_set_send_low_water<S: StreamSocket>(place: &SocketPlace, bytes: usize) {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.set_send_low_water(bytes)
 }
 
 unsafe fn stream_try_read<S: StreamSocket>(
@@ -695,6 +1302,7 @@ unsafe fn stream_try_read<S: StreamSocket>(
         .map_err(stream_fault::<S>)
 }
 
+#[cfg(feature = "posted-reads")]
 unsafe fn stream_read_posted<S: StreamSocket>(
     place: &SocketPlace,
     buf: &mut [u8],
@@ -716,9 +1324,24 @@ unsafe fn stream_shutdown<S: StreamSocket>(place: &SocketPlace) {
     unsafe { socket::<S>(place) }.shutdown();
 }
 
+unsafe fn stream_delivered<S: StreamSocket>(place: &SocketPlace) -> bool {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.delivered()
+}
+
 unsafe fn stream_ends<S: StreamSocket + 'static>(place: &SocketPlace) -> Option<StreamEnds<'_>> {
     // SAFETY: the caller's contract.
     Some(unsafe { socket::<S>(place) }.ends())
+}
+
+#[cfg(feature = "link-interfaces")]
+unsafe fn stream_interfaces_of<S: StreamSocket>(
+    place: &SocketPlace,
+    address: IpAddr,
+    each: &mut dyn FnMut(&str),
+) -> bool {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.interfaces_of(address, each)
 }
 
 unsafe fn stream_peer_credential_zid<S: StreamSocket>(
@@ -726,6 +1349,20 @@ unsafe fn stream_peer_credential_zid<S: StreamSocket>(
 ) -> Option<[u8; CREDENTIAL_ZID_BYTES]> {
     // SAFETY: the caller's contract.
     unsafe { socket::<S>(place) }.peer_credential_zid()
+}
+
+#[cfg(all(
+    feature = "peer-cert-names",
+    feature = "secure-stream",
+    feature = "alloc",
+    not(feature = "session-slot")
+))]
+unsafe fn stream_peer_common_name<S: StreamSocket>(
+    place: &SocketPlace,
+    read: &mut dyn FnMut(&str),
+) {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.peer_common_name(read);
 }
 
 /// A serial line's failure as the link acts on it: its link ends, for a failure the line names no
@@ -769,6 +1406,17 @@ unsafe fn line_write<S: SerialDevice>(
         .map_err(line_fault::<S>)
 }
 
+// A line carries one stream of bytes, every priority's.
+#[cfg(all(feature = "serial", feature = "quic"))]
+unsafe fn line_write_lane<S: SerialDevice>(
+    place: &SocketPlace,
+    bytes: &[u8],
+    _lane: Priority,
+) -> Result<usize, SocketFault> {
+    // SAFETY: the caller's contract.
+    unsafe { line_write::<S>(place, bytes) }
+}
+
 #[cfg(feature = "serial")]
 unsafe fn line_wait_writable<S: SerialDevice>(place: &SocketPlace, timeout_us: u64) -> (bool, u64) {
     // SAFETY: the caller's contract.
@@ -793,6 +1441,7 @@ unsafe fn datagram_wait_readable<S: DatagramSocket>(place: &SocketPlace, timeout
     unsafe { socket::<S>(place) }.wait_readable(timeout_ms);
 }
 
+#[cfg(feature = "posted-reads")]
 unsafe fn datagram_posted_read<S: DatagramSocket>(place: &SocketPlace) -> PostedRead {
     // SAFETY: the caller's contract.
     unsafe { socket::<S>(place) }.posted_read()
@@ -850,6 +1499,7 @@ unsafe fn datagram_try_recv<S: DatagramSocket>(
         .map_err(datagram_fault::<S>)
 }
 
+#[cfg(feature = "posted-reads")]
 unsafe fn datagram_recv_posted<S: DatagramSocket>(
     place: &SocketPlace,
     buf: &mut [u8],
@@ -862,6 +1512,12 @@ unsafe fn datagram_recv_posted<S: DatagramSocket>(
 unsafe fn datagram_holds_datagram<S: DatagramSocket>(place: &SocketPlace) -> bool {
     // SAFETY: the caller's contract.
     unsafe { socket::<S>(place) }.holds_datagram()
+}
+
+#[cfg(feature = "udp-listen")]
+unsafe fn datagram_holds_port_source<S: DatagramSocket>(place: &SocketPlace) -> bool {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.holds_port_source()
 }
 
 unsafe fn datagram_lend_recv<S: DatagramSocket>(
@@ -880,6 +1536,38 @@ unsafe fn no_write(_: &SocketPlace, _: &[u8]) -> Result<usize, SocketFault> {
     Err(SocketFault::WRONG_FLOW)
 }
 
+#[cfg(feature = "quic")]
+unsafe fn no_write_lane(_: &SocketPlace, _: &[u8], _: Priority) -> Result<usize, SocketFault> {
+    Err(SocketFault::WRONG_FLOW)
+}
+
+#[cfg(feature = "quic")]
+unsafe fn no_apart_mtu(_: &SocketPlace) -> Option<usize> {
+    None
+}
+
+#[cfg(feature = "quic")]
+unsafe fn no_apart_only(_: &SocketPlace) -> bool {
+    false
+}
+
+#[cfg(feature = "quic")]
+unsafe fn no_send_apart(_: &SocketPlace, _: &[u8]) -> Result<bool, SocketFault> {
+    Err(SocketFault::WRONG_FLOW)
+}
+
+// No time of a socket with no timer and no carriage apart.
+#[cfg(feature = "quic")]
+unsafe fn no_ms(_: &SocketPlace) -> Option<u64> {
+    None
+}
+
+// No date of a socket that is no secure channel's.
+#[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+unsafe fn no_expiry(_: &SocketPlace) -> Option<u64> {
+    None
+}
+
 unsafe fn no_room(_: &SocketPlace, _: u64) -> (bool, u64) {
     (true, 0)
 }
@@ -888,7 +1576,7 @@ unsafe fn no_read(_: &SocketPlace, _: &mut [u8]) -> Result<Option<usize>, Socket
     Err(SocketFault::WRONG_FLOW)
 }
 
-#[cfg(feature = "serial")]
+#[cfg(all(feature = "serial", feature = "posted-reads"))]
 unsafe fn no_posted_read(_: &SocketPlace) -> PostedRead {
     PostedRead::None
 }
@@ -899,13 +1587,33 @@ unsafe fn no_connection(_: &mut SocketPlace) -> Result<bool, SocketFault> {
 
 unsafe fn no_shutdown(_: &SocketPlace) {}
 
+// A socket with no stream has no shutdown to deliver behind.
+unsafe fn no_delivery(_: &SocketPlace) -> bool {
+    true
+}
+
+unsafe fn no_low_water(_: &SocketPlace, _: usize) {}
+
 unsafe fn no_ends(_: &SocketPlace) -> Option<StreamEnds<'_>> {
     None
+}
+
+#[cfg(feature = "link-interfaces")]
+unsafe fn no_interfaces(_: &SocketPlace, _: IpAddr, _: &mut dyn FnMut(&str)) -> bool {
+    false
 }
 
 unsafe fn no_credential(_: &SocketPlace) -> Option<[u8; CREDENTIAL_ZID_BYTES]> {
     None
 }
+
+#[cfg(all(
+    feature = "peer-cert-names",
+    feature = "secure-stream",
+    feature = "alloc",
+    not(feature = "session-slot")
+))]
+unsafe fn no_common_name(_: &SocketPlace, _: &mut dyn FnMut(&str)) {}
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 unsafe fn no_wait(_: &SocketPlace) -> Option<WaitOn> {

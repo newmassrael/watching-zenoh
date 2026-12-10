@@ -45,11 +45,11 @@ use critical_section::Mutex;
 use wz_runtime_core::TimeSource;
 use wz_session_core::caps;
 use wz_session_core::drive::new_session_engine_in;
-use wz_session_core::drive::LentDatagram;
 use wz_session_core::drive::SessionEngine;
 #[cfg(not(all(feature = "session-slot", feature = "reassembly")))]
 use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::driver_loop::{DriverOutcome, EventSink};
+use wz_session_core::face_read::{FaceRead, FaceRx, ReadInput};
 use wz_session_core::link::BoxedLinkDriver;
 use wz_session_core::link::LostCause;
 #[cfg(feature = "serial")]
@@ -61,6 +61,7 @@ use wz_session_core::locator_grammar::{write_unixpipe_path_with_config, UNIXPIPE
 use wz_session_core::session_fsm_unicast::SessionFsmUnicastEvent;
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::text_out::{FixedText, TextOut};
+use wz_session_core::transport_refusal::LinkOpenError;
 use wz_session_core::unicast_rx::RxReassembly;
 use wz_session_core::unicast_transport::{InputTurn, UnicastTransport};
 
@@ -79,6 +80,23 @@ use crate::{yield_now, ClockSource, CoopRuntime, CoopTime};
 // and the pump's on it.
 #[cfg(any(feature = "reassembly", feature = "session-slot"))]
 use crate::{CoopLocalJoinHandle, CoopLocalSet};
+
+/// Where a link's close stands after one of its turns ([`SessionDatagramLink::close_turn`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloseTurn {
+    /// The link wrote all it held, or gave up on its stack: its stream's sending half has ended.
+    Ended,
+    /// The link still owes its stack bytes, and gives up on it at `due_us`, on the clock of whoever
+    /// closes it, unless the stack takes some of them before then.
+    Owes {
+        /// When the link's close gives up, unless its stack takes bytes first.
+        due_us: u64,
+    },
+    /// The link's place is held by another thread now, so this turn reached nothing of it: a
+    /// later turn may, and the place's holder closes it whole as it lets go if none does. A link
+    /// itself never answers it; a view of a face's place does (`crate::faces::SiteWire`).
+    Held,
+}
 
 /// What a face reads of its link with no step of it: whether the link holds input, owes its stack a
 /// write or waits for a receive buffer. A face keeps its link behind this table alone
@@ -101,6 +119,13 @@ pub trait LinkReadiness {
 
     /// [`SessionDatagramLink::write_owed_now`].
     fn fact_write_owed_now(&self);
+
+    /// [`SessionDatagramLink::close_turn`].
+    fn fact_close_turn(&self, now_us: u64) -> CloseTurn;
+
+    /// [`SessionDatagramLink::step_due_ms`].
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn fact_step_due_ms(&self) -> Option<u64>;
 }
 
 impl<T: SessionDatagramLink> LinkReadiness for T {
@@ -123,6 +148,15 @@ impl<T: SessionDatagramLink> LinkReadiness for T {
 
     fn fact_write_owed_now(&self) {
         self.write_owed_now();
+    }
+
+    fn fact_close_turn(&self, now_us: u64) -> CloseTurn {
+        self.close_turn(now_us)
+    }
+
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn fact_step_due_ms(&self) -> Option<u64> {
+        self.step_due_ms()
     }
 }
 
@@ -223,8 +257,11 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// link for something of its own. A wait on its input would end at once and the step
     /// that follows would read nothing, so its owner leaves it out of the wait; the step that
     /// gives a buffer back is woken by the holder's own input, and the link is waited on again
-    /// once a buffer is free. The provided form answers `false`: a link that receives into a
-    /// buffer of its own always can. Only a build that accepts links has pools.
+    /// once a buffer is free. A `udp/` port's link answers so as well while a new source its
+    /// read took off the socket it shares with the port waits for the port's accept, which no
+    /// wait on the socket finds: its owner gathers a wait anew, which asks the port. The provided
+    /// form answers `false`: a link that receives into a buffer of its own always can. Only a
+    /// build that accepts links has pools.
     #[cfg(feature = "session-unicast-accept")]
     fn waits_for_buffer(&self) -> bool {
         false
@@ -258,6 +295,18 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// has pools.
     fn write_owed_now(&self) {}
 
+    /// One turn of the link's close, at `now_us` on the clock of whoever closes it, once its
+    /// session staged its Close: the link writes what it owes as far as its stack takes it now,
+    /// and ends its stream's sending half once nothing is left or its stack has taken none of it
+    /// for its close's wait ([`wz_session_core::link::TxPipeline::close_wait_us`]). The turns of
+    /// several links are taken side by side, so a close of many waits for the slowest alone. The
+    /// provided form has nothing to write and ends nothing: a link that writes each frame whole,
+    /// whose stack its session's end lets go of.
+    fn close_turn(&self, now_us: u64) -> CloseTurn {
+        let _ = now_us;
+        CloseTurn::Ended
+    }
+
     /// Whether the link can keep the datagram it is lending ([`Self::keep`]) and lend the same
     /// bytes again: a link that receives into a buffer of its own, which nothing writes until it
     /// reads the next datagram. A session whose delivery cannot take all of a datagram then stops
@@ -271,6 +320,17 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// the next `recv_with` lend the same bytes again, before any other datagram. Does nothing on
     /// a link that does not keep ([`Self::keeps_input`]).
     fn keep(&self) {}
+
+    /// The link's session established the lean transport (`transport-lowlatency`, zenoh's
+    /// `TransportUnicastLowlatency`): every batch the link writes and reads from now on is framed
+    /// as that transport frames it, on a stream behind a length of four bytes
+    /// (`wz_session_core::stream_window::prefix_width`). Called from inside the `f` of
+    /// [`Self::recv_with`] that lent the unit which established it, before the link reads the
+    /// front of the next unit, so a unit the peer wrote behind it, read in the same read, is read in
+    /// the framing it was written in. The provided form does nothing: a datagram, and a framing
+    /// that frames its messages itself, carries a lean unit as it carries any.
+    #[cfg(feature = "transport-lowlatency")]
+    fn lean_framing(&self) {}
 
     /// Whether the bytes [`Self::recv_with`] lends stay where they lie, unwritten, after `f`
     /// returns, until the link is next asked to receive or to be serviced: what lets the link's
@@ -303,11 +363,32 @@ pub trait SessionDatagramLink: LinkReadiness {
     fn room_wait(&self) -> Option<WaitOn> {
         None
     }
+
+    /// How long, in milliseconds, until the link is to be stepped whatever input comes: when its
+    /// stack's own next timer falls due (a QUIC connection's acknowledgement, loss and idle
+    /// timers), `None` for a link with none. An owner that waits on the link's input
+    /// ([`Self::input_wait`]) bounds its wait by it, as the link's own loop bounds its wait by
+    /// the timer itself; the step that follows runs what came due.
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn step_due_ms(&self) -> Option<u64> {
+        None
+    }
+
+    /// How long, in milliseconds, until the link is to be ended because the certificate chain its
+    /// peer presented is no longer valid: 0 once it has expired, `None` for a link that ends at
+    /// no date, which is every link but one over a secure channel told to close at its peer's
+    /// expiry (`StreamSocket::expiry_left_ms`). The link's session asks it when the last answer
+    /// has run out, never more than [`EXPIRY_LOOK_MAX_MS`] apart, and ends the link at 0
+    /// ([`LinkSession::due_ms`]).
+    #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+    fn expiry_left_ms(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// Where a read a socket posted into its link's buffer stands, for a socket whose reads complete
 /// into the buffer they are given after the call that posts them (a Windows socket on a completion
-/// port, docs/win-budget/win-io-structure.md section 4): the link keeps its buffer where it is
+/// port, docs/size/win-budget/win-io-structure.md section 4): the link keeps its buffer where it is
 /// while one is posted, and steps the link before any wait once one has completed. A socket whose
 /// reads complete in the call answers [`PostedRead::None`] always.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -391,16 +472,20 @@ impl SessionWake for StackWake {
 }
 
 /// One entry of a wait over several links ([`LinkWaits::wait`]): the link, and whether the wait
-/// ends on its room as well as on its input. A link that owes its stack the rest of a frame
+/// ends on its input, on its room, or on either. A link that owes its stack the rest of a frame
 /// ([`SessionDatagramLink::owes_write`]) is waited on for both, so the rest is written as soon as
 /// the stack takes it; one that owes nothing for its input alone, so a link with room does not
-/// wake its owner.
+/// wake its owner; one whose close drains it for its room alone
+/// ([`SessionDatagramLink::close_turn`]), so input its peer still sends, which nothing reads any
+/// more, does not wake its closer.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LinkWait {
     /// The link waited on.
     pub on: WaitOn,
-    /// Whether room on the link ends the wait as well.
+    /// Whether input on the link ends the wait.
+    pub input: bool,
+    /// Whether room on the link ends the wait.
     pub room: bool,
 }
 
@@ -408,12 +493,30 @@ pub struct LinkWait {
 impl LinkWait {
     /// A wait for the input of `on`.
     pub const fn input(on: WaitOn) -> Self {
-        Self { on, room: false }
+        Self {
+            on,
+            input: true,
+            room: false,
+        }
     }
 
     /// A wait for the input of `on` or for room on it.
     pub const fn input_or_room(on: WaitOn) -> Self {
-        Self { on, room: true }
+        Self {
+            on,
+            input: true,
+            room: true,
+        }
+    }
+
+    /// A wait for room on `on` alone. A stack that cannot tell its input from its room ends the
+    /// wait on either, which its waiter reads as a wait that ended early.
+    pub const fn room(on: WaitOn) -> Self {
+        Self {
+            on,
+            input: false,
+            room: true,
+        }
     }
 }
 
@@ -450,7 +553,7 @@ pub trait LinkWaits: Send + Sync {
     /// Register `on`, the input wait of a link just placed in its session, for as long as the link
     /// lives: what a stack whose waits are made by registration and not gathered each pass needs
     /// once a link (a Windows socket on the session's completion port, the key of its packets
-    /// `on` itself; docs/win-budget/win-io-structure.md section 4.1). Called by the session's one
+    /// `on` itself; docs/size/win-budget/win-io-structure.md section 4.1). Called by the session's one
     /// reader, as the link is placed. Nothing undoes it: the registration ends with the link's
     /// handle, and a packet that names a handle closed meanwhile is a hint the step looks at
     /// again, as every wait's answer is ([`WaitOn`]). What the stack wrote into a link's buffer
@@ -460,6 +563,19 @@ pub trait LinkWaits: Send + Sync {
     /// provided form registers nothing, for a stack that gathers its waits.
     fn attach(&self, on: WaitOn) {
         let _ = on;
+    }
+
+    /// Keep now, for as long as these waits live, what each of `links` handles the session's
+    /// waits may hold at once takes once they hold it ([`Self::attach`], a wait that names it):
+    /// asked once, as the session opens and before its first link or listener is placed, with every
+    /// handle its admission may hold at once (its links and its listeners). A stack that keeps
+    /// something of its own for each handle it registers takes it from what this kept and nothing
+    /// of the heap after; one that finds none left leaves the handle to be waited on as
+    /// [`Self::attach`] leaves one it cannot register. The provided form keeps nothing, for a
+    /// stack that registers nothing.
+    fn hold_links(&self, links: usize) -> Result<(), LinksRefused> {
+        let _ = links;
+        Ok(())
     }
 
     /// Wait up to `timeout_us` microseconds for `on` to take more bytes: `true` once it will
@@ -492,6 +608,71 @@ pub trait LinkWaits: Send + Sync {
         let _ = on;
         true
     }
+
+    /// A readiness set of this stack's, made for one thread that owns some of a session's links
+    /// and waits on them alone ([`ReadySet`]): each link registered once, for as long as the
+    /// thread owns it, rather than gathered into a wait at every pass. `None` for a stack that
+    /// has none, whose links the session's reader keeps waiting on as it gathers its waits; the
+    /// provided form has none.
+    fn ready_set(&self) -> Option<Box<dyn ReadySet>> {
+        None
+    }
+
+    /// Whether [`Self::ready_set`] makes a set, told without making one: what decides, at a start
+    /// of a session's read task, whether its links go to threads that own them. The provided form
+    /// makes one to tell.
+    fn makes_ready_sets(&self) -> bool {
+        self.ready_set().is_some()
+    }
+}
+
+/// A readiness set: the links one thread owns, each held once under a key of the owner's
+/// (`LinkWaits::ready_set`), and a wake of the set's own, waited on together by one wait that
+/// answers the keys of the links found ready. A link is held and let go of, and the set woken,
+/// from any thread; the wait is made by the set's owner alone. A link's readiness is level: one
+/// whose input stays unread is found ready again by the next wait. What a wait answers is a hint,
+/// as every wait's is: the step that follows reads the link.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub trait ReadySet: Send + Sync {
+    /// Hold `on` under `key`, waited on for its input and, where `room`, for room as well; a
+    /// link held already keeps its key and has what it is waited on for changed. A wait under way
+    /// sees the change by its end at the latest. `false` where the stack refused, the link then
+    /// not held.
+    fn hold(&self, on: WaitOn, key: usize, room: bool) -> bool;
+
+    /// Let go of `on`, held before; nothing for a link not held.
+    fn let_go(&self, on: WaitOn);
+
+    /// End the wait under way, or the next one where none is.
+    fn wake(&self);
+
+    /// Wait up to `timeout_ms` for a link held to be ready, or for the wake: the keys of the
+    /// links found ready written to the front of `keys`, how many, at most its length. A wake
+    /// found is taken and answers no key; a wait that failed answers none, and the owner's step
+    /// reads each of its links as after a bound.
+    fn wait(&self, keys: &mut [usize], timeout_ms: u32) -> usize;
+
+    /// The set itself as a handle the host's readiness waits on, by the stack's number for it
+    /// (an `epoll` or a `kqueue` descriptor): ready while a link it holds is ready or its wake
+    /// was made, so a driver of an executor waits on it in the owner's place and the owner's next
+    /// [`Self::wait`], bounded at nothing, takes what it found. `None` for a set no readiness of
+    /// the host names, whose owner is looked at again after a millisecond; the provided form has
+    /// none.
+    fn handle(&self) -> Option<usize> {
+        None
+    }
+}
+
+/// Why a stack's waits could not keep what the handles of a session's links take
+/// ([`LinkWaits::hold_links`]). Nothing was kept.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinksRefused {
+    /// The memory had none to give.
+    NoMemory {
+        /// The bytes asked for.
+        bytes: usize,
+    },
 }
 
 /// The waits of a stack whose links name nothing to wait on: each of them waits in its own loop,
@@ -567,12 +748,21 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).write_owed_now()
     }
 
+    fn close_turn(&self, now_us: u64) -> CloseTurn {
+        (**self).close_turn(now_us)
+    }
+
     fn keeps_input(&self) -> bool {
         (**self).keeps_input()
     }
 
     fn keep(&self) {
         (**self).keep()
+    }
+
+    #[cfg(feature = "transport-lowlatency")]
+    fn lean_framing(&self) {
+        (**self).lean_framing()
     }
 
     fn lends_until_next_receive(&self) -> bool {
@@ -587,6 +777,16 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
     #[cfg(feature = "alloc")]
     fn room_wait(&self) -> Option<WaitOn> {
         (**self).room_wait()
+    }
+
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn step_due_ms(&self) -> Option<u64> {
+        (**self).step_due_ms()
+    }
+
+    #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+    fn expiry_left_ms(&self) -> Option<u64> {
+        (**self).expiry_left_ms()
     }
 }
 
@@ -641,12 +841,21 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).write_owed_now()
     }
 
+    fn close_turn(&self, now_us: u64) -> CloseTurn {
+        (**self).close_turn(now_us)
+    }
+
     fn keeps_input(&self) -> bool {
         (**self).keeps_input()
     }
 
     fn keep(&self) {
         (**self).keep()
+    }
+
+    #[cfg(feature = "transport-lowlatency")]
+    fn lean_framing(&self) {
+        (**self).lean_framing()
     }
 
     fn lends_until_next_receive(&self) -> bool {
@@ -661,6 +870,16 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     #[cfg(feature = "alloc")]
     fn room_wait(&self) -> Option<WaitOn> {
         (**self).room_wait()
+    }
+
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn step_due_ms(&self) -> Option<u64> {
+        (**self).step_due_ms()
+    }
+
+    #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+    fn expiry_left_ms(&self) -> Option<u64> {
+        (**self).expiry_left_ms()
     }
 }
 
@@ -715,12 +934,21 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).write_owed_now()
     }
 
+    fn close_turn(&self, now_us: u64) -> CloseTurn {
+        (**self).close_turn(now_us)
+    }
+
     fn keeps_input(&self) -> bool {
         (**self).keeps_input()
     }
 
     fn keep(&self) {
         (**self).keep()
+    }
+
+    #[cfg(feature = "transport-lowlatency")]
+    fn lean_framing(&self) {
+        (**self).lean_framing()
     }
 
     fn lends_until_next_receive(&self) -> bool {
@@ -735,6 +963,16 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     #[cfg(feature = "alloc")]
     fn room_wait(&self) -> Option<WaitOn> {
         (**self).room_wait()
+    }
+
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn step_due_ms(&self) -> Option<u64> {
+        (**self).step_due_ms()
+    }
+
+    #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+    fn expiry_left_ms(&self) -> Option<u64> {
+        (**self).expiry_left_ms()
     }
 }
 
@@ -772,7 +1010,7 @@ impl LinkProto {
     /// (`BoxedLinkDriver::link_subject`): its kind, which says whether it is streamed and how
     /// reliable. The NICs its address sits on are not resolved, so they read as undetermined and
     /// not as none: an answer a link that does not ask the platform cannot give.
-    #[cfg(feature = "alloc")]
+    #[cfg(any(feature = "alloc", feature = "link-interfaces"))]
     pub fn subject(self) -> &'static wz_session_core::link::LinkSubject {
         use wz_session_core::link::{LinkKind, LinkSubject};
         static UDP: LinkSubject = LinkSubject {
@@ -800,6 +1038,10 @@ impl LinkProto {
 /// stack is asked for any link by one type and answers for the kinds it carries; a kind it does not
 /// carry is [`LinkOpenError::Unsupported`]. The text of a locator is read in one place
 /// (`crate::locator_text`) and written in one ([`Locator::text`]).
+// A path's text is held in place up to MAX_LOCATOR_LEN, with a heap or without one, so the
+// variants that name a path are as large as the bound; a value of this type is a step's, on the
+// stack, never a table's row, and boxing the large ones would take the heap a fixed build has not.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Locator {
     /// A link over IP: `udp/`, `tcp/` or `tls/` to an address and a port.
@@ -813,6 +1055,15 @@ pub enum Locator {
     /// A link over a pair of named FIFOs on this host: `unixpipe/` to a base path.
     #[cfg(feature = "unixpipe")]
     Unixpipe(UnixpipeLocator),
+    /// A link over a Unix-domain stream socket on this host: `unixsock-stream/` to its path.
+    #[cfg(feature = "unixsock-stream")]
+    UnixsockStream(UnixsockLocator),
+    /// A link over a vsock socket: `vsock/` to a context and a port.
+    #[cfg(feature = "vsock")]
+    Vsock(VsockLocator),
+    /// A QUIC connection: `quic/` to an address and a port, with the streams it offers.
+    #[cfg(feature = "quic")]
+    Quic(QuicLocator),
 }
 
 /// The kind of link a [`Locator`] names, with none of the end it reaches: what a reader that answers
@@ -828,6 +1079,12 @@ pub enum LocatorKind {
     Ws,
     /// A pair of named FIFOs on this host.
     Unixpipe,
+    /// A Unix-domain stream socket on this host.
+    UnixsockStream,
+    /// A vsock socket, between a virtual machine and its host or another machine of the host.
+    Vsock,
+    /// A QUIC connection over UDP.
+    Quic,
 }
 
 /// The locator of a link over IP: a protocol and the end it reaches, an IPv4 or an IPv6 address
@@ -899,25 +1156,53 @@ pub struct SerialLocator {
     pub options: SerialOptions,
 }
 
-/// The line a serial link runs over.
+/// The line a serial link runs over: a device a host opens by its path, or a UART an MCU names
+/// by its transmit and receive pins. The path has one slot, empty for a pin pair, and the line is
+/// read as the grammar names it ([`Self::address`]): a variant holding the path beside one
+/// holding two pins would make the pins as large as the path and set the kinds' sizes apart.
 #[cfg(feature = "serial")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SerialLine {
-    /// A device a host opens by its path.
-    Device(SerialPath),
-    /// A UART an MCU names by its transmit and receive pins.
-    Pins {
-        /// The transmit pin.
-        tx: u32,
-        /// The receive pin.
-        rx: u32,
-    },
+pub struct SerialLine {
+    /// The device's path; empty for a pin pair.
+    device: SerialPath,
+    /// The transmit and receive pins of a pin pair; zero for a device.
+    pins: (u32, u32),
+}
+
+#[cfg(feature = "serial")]
+impl SerialLine {
+    /// The device at `path`.
+    pub const fn device(path: SerialPath) -> Self {
+        Self {
+            device: path,
+            pins: (0, 0),
+        }
+    }
+
+    /// The UART on the transmit pin `tx` and the receive pin `rx`.
+    pub const fn pins(tx: u32, rx: u32) -> Self {
+        Self {
+            device: SerialPath::EMPTY,
+            pins: (tx, rx),
+        }
+    }
+
+    /// The line as the grammar names it: the device's path, or the pin pair.
+    pub fn address(&self) -> SerialAddress<'_> {
+        if self.device.is_empty() {
+            let (tx, rx) = self.pins;
+            SerialAddress::Pins { tx, rx }
+        } else {
+            SerialAddress::Device(self.device.as_str())
+        }
+    }
 }
 
 /// A path held inline so a [`Locator`] stays `Copy`: at most `N` bytes, the most a locator of
 /// its kind in a row of the build ([`MAX_LOCATOR_LEN`](caps::MAX_LOCATOR_LEN)) can name, so a link
-/// over any path it holds can be named in its faces' rows (`SerialPath`, `UnixpipePath`).
-#[cfg(any(feature = "serial", feature = "unixpipe"))]
+/// over any path it holds can be named in its faces' rows (`SerialPath`, `UnixpipePath`,
+/// `UnixsockPath`).
+#[cfg(any(feature = "serial", feature = "unixpipe", feature = "unixsock-stream"))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct LinkPath<const N: usize> {
     bytes: [u8; N],
@@ -931,7 +1216,8 @@ pub type SerialPath = LinkPath<SERIAL_PATH_LEN>;
 /// The longest device path a [`SerialPath`] holds: what a row of
 /// [`MAX_LOCATOR_LEN`](caps::MAX_LOCATOR_LEN) bytes leaves after `serial/`.
 #[cfg(feature = "serial")]
-pub const SERIAL_PATH_LEN: usize = caps::MAX_LOCATOR_LEN.saturating_sub(SERIAL_SCHEME.len() + 1);
+pub const SERIAL_PATH_LEN: usize =
+    wz_session_core::locator_directory::LOCATOR_TEXT_BYTES.saturating_sub(SERIAL_SCHEME.len() + 1);
 
 /// The base path of a unixpipe link's FIFOs.
 #[cfg(feature = "unixpipe")]
@@ -943,15 +1229,43 @@ pub type UnixpipePath = LinkPath<UNIXPIPE_PATH_LEN>;
 /// (`io/zenoh-links/zenoh-link-unixpipe/src/unix/unicast.rs` @ `let suffix_str = suffix.to_string();`),
 /// so both ends of every link over the path are named in its faces' rows.
 #[cfg(feature = "unixpipe")]
-pub const UNIXPIPE_PATH_LEN: usize =
-    caps::MAX_LOCATOR_LEN.saturating_sub(UNIXPIPE_SCHEME.len() + 1 + UNIXPIPE_LONGEST_SUFFIX.len());
+pub const UNIXPIPE_PATH_LEN: usize = wz_session_core::locator_directory::LOCATOR_TEXT_BYTES
+    .saturating_sub(UNIXPIPE_SCHEME.len() + 1 + UNIXPIPE_LONGEST_SUFFIX.len());
 
 /// The longest suffix a unixpipe link appends to its base path.
 #[cfg(feature = "unixpipe")]
 const UNIXPIPE_LONGEST_SUFFIX: &str = "_downlink4294967295";
 
-#[cfg(any(feature = "serial", feature = "unixpipe"))]
+/// The scheme of a link over a Unix-domain stream socket, as zenoh names it
+/// (`io/zenoh-links/zenoh-link-unixsock_stream/src/lib.rs` @
+/// `pub const UNIXSOCKSTREAM_LOCATOR_PREFIX: &str = "unixsock-stream";`).
+#[cfg(feature = "unixsock-stream")]
+pub const UNIXSOCK_STREAM_SCHEME: &str = wz_session_core::endpoint::Scheme::UnixsockStream.as_str();
+
+/// The path of a Unix-domain stream socket.
+#[cfg(feature = "unixsock-stream")]
+pub type UnixsockPath = LinkPath<UNIXSOCK_PATH_LEN>;
+
+/// The longest socket path a [`UnixsockPath`] holds: what a row of
+/// [`MAX_LOCATOR_LEN`](caps::MAX_LOCATOR_LEN) bytes leaves after `unixsock-stream/`, so the
+/// listening end of every link over the path is named in its faces' rows.
+#[cfg(feature = "unixsock-stream")]
+pub const UNIXSOCK_PATH_LEN: usize = wz_session_core::locator_directory::LOCATOR_TEXT_BYTES
+    .saturating_sub(UNIXSOCK_STREAM_SCHEME.len() + 1);
+
+#[cfg(any(feature = "serial", feature = "unixpipe", feature = "unixsock-stream"))]
 impl<const N: usize> LinkPath<N> {
+    /// No path: what a value that names none holds in its place (a serial line of pins).
+    pub const EMPTY: Self = Self {
+        bytes: [0; N],
+        len: 0,
+    };
+
+    /// Whether the path is empty, which [`Self::new`] never makes.
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
     /// The path `path`, or `None` when it is empty or longer than `N` bytes.
     pub fn new(path: &str) -> Option<Self> {
         let mut bytes = [0u8; N];
@@ -972,7 +1286,7 @@ impl<const N: usize> LinkPath<N> {
     }
 }
 
-#[cfg(any(feature = "serial", feature = "unixpipe"))]
+#[cfg(any(feature = "serial", feature = "unixpipe", feature = "unixsock-stream"))]
 impl<const N: usize> core::fmt::Debug for LinkPath<N> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         core::fmt::Debug::fmt(self.as_str(), f)
@@ -1006,14 +1320,164 @@ impl UnixpipeLocator {
     }
 }
 
+/// The locator of a link over a Unix-domain stream socket, as zenoh's unixsock-stream link reads
+/// one: `unixsock-stream/<path>`, the path taken verbatim, with no key of its own
+/// (`io/zenoh-links/zenoh-link-unixsock_stream/src/lib.rs` @
+/// `pub fn get_unix_path_as_string(address: Address<'_>) -> String {`).
+#[cfg(feature = "unixsock-stream")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnixsockLocator {
+    /// The path of the socket.
+    pub path: UnixsockPath,
+}
+
+#[cfg(feature = "unixsock-stream")]
+impl UnixsockLocator {
+    /// Write zenoh's text of the locator into `out`: the scheme and the path.
+    fn write<W: TextOut>(&self, out: &mut W) {
+        out.push_str(UNIXSOCK_STREAM_SCHEME);
+        out.push_str("/");
+        out.push_str(self.path.as_str());
+    }
+}
+
+/// The scheme of a link over a vsock socket, as zenoh names it
+/// (`io/zenoh-links/zenoh-link-vsock/src/lib.rs` @ `pub const VSOCK_LOCATOR_PREFIX: &str = "vsock";`).
+#[cfg(feature = "vsock")]
+pub const VSOCK_SCHEME: &str = wz_session_core::endpoint::Scheme::Vsock.as_str();
+
+/// The locator of a link over a vsock socket, as zenoh's vsock link reads one:
+/// `vsock/<cid>:<port>`, a context and a port, each a number or one of the kernel's names for one
+/// (`io/zenoh-links/zenoh-link-vsock/src/unicast.rs` @
+/// `pub fn get_vsock_addr(address: Address<'_>) -> ZResult<VsockAddr> {`). Written with both as
+/// numbers, so the text dials again what it names.
+#[cfg(feature = "vsock")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VsockLocator {
+    /// The context: a machine's id, or `VMADDR_CID_ANY` for any of this machine's.
+    pub cid: u32,
+    /// The port: a number, or `VMADDR_PORT_ANY` for one the kernel chooses.
+    pub port: u32,
+}
+
+#[cfg(feature = "vsock")]
+impl VsockLocator {
+    /// Write zenoh's text of the locator into `out`: the scheme and the address.
+    fn write<W: TextOut>(&self, out: &mut W) {
+        out.push_str(VSOCK_SCHEME);
+        out.push_str("/");
+        self.write_address(out);
+    }
+
+    /// Write the address alone, `<cid>:<port>`, the name a link's end has after the scheme.
+    pub fn write_address<W: TextOut>(&self, out: &mut W) {
+        out.push_u64(u64::from(self.cid));
+        out.push_str(":");
+        out.push_u64(u64::from(self.port));
+    }
+}
+
+/// The locator of a QUIC link, as zenoh's QUIC links read one:
+/// `quic/<address>:<port>[?multistream=<v>;mixed_rel=<v>]` for a streamed link, the socket address
+/// the connection is made to and the two keys that choose the application protocols it offers
+/// (`io/zenoh-link-commons/src/quic/unicast.rs` @ `fn compute_alpn_protocols(`), and
+/// `quic/<address>:<port>?rel=0` for a link of the connection's datagrams alone. The keys are the
+/// session core's to read (`QuicStreams::from_metadata`), so this engine and the heap profile's
+/// reader take the same values.
+#[cfg(feature = "quic")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QuicLocator {
+    /// The end the link reaches.
+    pub at: SocketAddr,
+    /// How the link carries its frames, as its keys chose it.
+    pub carriage: wz_session_core::locator::QuicCarriage,
+}
+
+#[cfg(feature = "quic")]
+impl QuicLocator {
+    /// Write zenoh's text of the locator into `out`: the IP form under the `quic` scheme, with
+    /// `rel=0` for a link of datagrams as upstream writes that link's own locator, and for a
+    /// streamed link each key whose value is not its default, in the order upstream reads them, so
+    /// a locator read back from its text offers what this one offers.
+    fn write<W: TextOut>(&self, out: &mut W) {
+        use wz_session_core::locator::{QuicCarriage, QuicStreamChoice, QuicStreams};
+        let streams = match self.carriage {
+            QuicCarriage::Streams(streams) => streams,
+            QuicCarriage::Datagrams => {
+                quic_ends(true, self.at, self.at).write_src(out);
+                return;
+            }
+        };
+        quic_ends(false, self.at, self.at).write_src(out);
+        let value = |choice: QuicStreamChoice| match choice {
+            QuicStreamChoice::Disabled => "0",
+            QuicStreamChoice::Enabled => "1",
+            QuicStreamChoice::Auto => "auto",
+        };
+        let keys = [
+            (
+                "multistream",
+                streams.multistream,
+                QuicStreams::DEFAULT.multistream,
+            ),
+            (
+                "mixed_rel",
+                streams.mixed_rel,
+                QuicStreams::DEFAULT.mixed_rel,
+            ),
+        ];
+        let mut separator = "?";
+        for (key, choice, default) in keys {
+            if choice != default {
+                out.push_str(separator);
+                out.push_str(key);
+                out.push_str("=");
+                out.push_str(value(choice));
+                separator = ";";
+            }
+        }
+    }
+}
+
+/// The ends of a QUIC link from `local` to `peer`, of datagrams alone when `datagrams` says so:
+/// a streamed link's are written with no keys, as upstream writes a QUIC link's ends, the streams
+/// it offers being its dial's and its listener's; a link of datagrams writes `rel=0` on each.
+#[cfg(feature = "quic")]
+pub fn quic_ends<'a>(
+    datagrams: bool,
+    local: SocketAddr,
+    peer: SocketAddr,
+) -> wz_session_core::link::LinkEnds<'a> {
+    use wz_session_core::link::LinkKind;
+    let kind = if datagrams {
+        LinkKind::QuicDatagram
+    } else {
+        LinkKind::Quic
+    };
+    wz_session_core::link::LinkEnds::ip(kind, local, peer)
+}
+
+/// Whether both ends of a QUIC link from `local` to `peer` ([`quic_ends`]) are written in the
+/// bound the build's reader keeps them in
+/// ([`LinkEndpoints::BOUND`](wz_session_core::link::LinkEndpoints::BOUND)), as
+/// [`crate::udp_link::ends_fit`] asks of an IP link's.
+#[cfg(feature = "quic")]
+pub fn quic_ends_fit(datagrams: bool, local: SocketAddr, peer: SocketAddr) -> bool {
+    wz_session_core::link::LinkEndpoints::BOUND.is_none_or(|bound| {
+        bound >= LONGEST_QUIC_ENDS_LEN
+            || [local, peer].into_iter().all(|at| {
+                let mut text = FixedText::<LONGEST_QUIC_ENDS_LEN>::new();
+                quic_ends(datagrams, at, at).write_src(&mut text);
+                text.demanded() <= bound
+            })
+    })
+}
+
 #[cfg(feature = "serial")]
 impl SerialLocator {
     /// The line as the grammar writes it.
     pub fn address(&self) -> SerialAddress<'_> {
-        match &self.line {
-            SerialLine::Device(path) => SerialAddress::Device(path.as_str()),
-            SerialLine::Pins { tx, rx } => SerialAddress::Pins { tx: *tx, rx: *rx },
-        }
+        self.line.address()
     }
 
     /// Write zenoh's text of the locator into `out`: the scheme, the line and the config the
@@ -1052,6 +1516,21 @@ impl Locator {
         Self::Ws(WsLocator { at })
     }
 
+    /// A QUIC locator that offers `streams`.
+    #[cfg(feature = "quic")]
+    pub const fn quic(at: SocketAddr, streams: wz_session_core::locator::QuicStreams) -> Self {
+        Self::quic_carrying(at, wz_session_core::locator::QuicCarriage::Streams(streams))
+    }
+
+    /// A QUIC locator whose link carries its frames as `carriage` says.
+    #[cfg(feature = "quic")]
+    pub const fn quic_carrying(
+        at: SocketAddr,
+        carriage: wz_session_core::locator::QuicCarriage,
+    ) -> Self {
+        Self::Quic(QuicLocator { at, carriage })
+    }
+
     /// The kind of link this locator names, with none of the end it reaches.
     pub const fn kind(self) -> LocatorKind {
         match self {
@@ -1062,6 +1541,12 @@ impl Locator {
             Self::Ws(_) => LocatorKind::Ws,
             #[cfg(feature = "unixpipe")]
             Self::Unixpipe(_) => LocatorKind::Unixpipe,
+            #[cfg(feature = "unixsock-stream")]
+            Self::UnixsockStream(_) => LocatorKind::UnixsockStream,
+            #[cfg(feature = "vsock")]
+            Self::Vsock(_) => LocatorKind::Vsock,
+            #[cfg(feature = "quic")]
+            Self::Quic(_) => LocatorKind::Quic,
         }
     }
 
@@ -1076,6 +1561,12 @@ impl Locator {
             Self::Ws(_) => None,
             #[cfg(feature = "unixpipe")]
             Self::Unixpipe(_) => None,
+            #[cfg(feature = "unixsock-stream")]
+            Self::UnixsockStream(_) => None,
+            #[cfg(feature = "vsock")]
+            Self::Vsock(_) => None,
+            #[cfg(feature = "quic")]
+            Self::Quic(_) => None,
         }
     }
 
@@ -1106,6 +1597,33 @@ impl Locator {
         }
     }
 
+    /// The locator of a unixsock-stream link, or `None` for a link of another kind.
+    #[cfg(feature = "unixsock-stream")]
+    pub const fn as_unixsock_stream(self) -> Option<UnixsockLocator> {
+        match self {
+            Self::UnixsockStream(unixsock) => Some(unixsock),
+            _ => None,
+        }
+    }
+
+    /// The locator of a vsock link, or `None` for a link of another kind.
+    #[cfg(feature = "vsock")]
+    pub const fn as_vsock(self) -> Option<VsockLocator> {
+        match self {
+            Self::Vsock(vsock) => Some(vsock),
+            _ => None,
+        }
+    }
+
+    /// The locator of a QUIC link, or `None` for a link of another kind.
+    #[cfg(feature = "quic")]
+    pub const fn as_quic(self) -> Option<QuicLocator> {
+        match self {
+            Self::Quic(quic) => Some(quic),
+            _ => None,
+        }
+    }
+
     /// zenoh's text of the locator, the [`Display`](core::fmt::Display) text, written without
     /// `core::fmt` into text that holds the longest locator of every kind the build carries.
     pub fn text(&self) -> FixedText<LONGEST_LOCATOR_LEN> {
@@ -1118,6 +1636,12 @@ impl Locator {
             Self::Ws(ws) => ws.write(&mut text),
             #[cfg(feature = "unixpipe")]
             Self::Unixpipe(unixpipe) => unixpipe.write(&mut text),
+            #[cfg(feature = "unixsock-stream")]
+            Self::UnixsockStream(unixsock) => unixsock.write(&mut text),
+            #[cfg(feature = "vsock")]
+            Self::Vsock(vsock) => vsock.write(&mut text),
+            #[cfg(feature = "quic")]
+            Self::Quic(quic) => quic.write(&mut text),
         }
         text
     }
@@ -1149,6 +1673,33 @@ pub const LONGEST_SERIAL_LOCATOR_LEN: usize = SERIAL_SCHEME.len()
 pub const LONGEST_UNIXPIPE_LOCATOR_LEN: usize =
     UNIXPIPE_SCHEME.len() + 1 + UNIXPIPE_PATH_LEN + "#file_mask=4294967295".len();
 
+/// The longest unixsock-stream locator text: `unixsock-stream/` and the longest path.
+#[cfg(feature = "unixsock-stream")]
+pub const LONGEST_UNIXSOCK_LOCATOR_LEN: usize =
+    UNIXSOCK_STREAM_SCHEME.len() + 1 + UNIXSOCK_PATH_LEN;
+
+/// The longest vsock locator text: `vsock/` and two numbers of ten digits about a `:`.
+#[cfg(feature = "vsock")]
+pub const LONGEST_VSOCK_LOCATOR_LEN: usize = VSOCK_SCHEME.len() + 1 + 10 + 1 + 10;
+
+/// The longest text of a QUIC address, `quic/` and the widest IPv6 end: one letter longer than an
+/// IP link's, its scheme being four.
+#[cfg(feature = "quic")]
+const LONGEST_QUIC_ADDRESS_LEN: usize =
+    "quic/[ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff%4294967295]:65535".len();
+
+/// The longest text of a QUIC link's end ([`quic_ends`]): the widest address with the `rel=0` a
+/// link of datagrams writes on it.
+#[cfg(feature = "quic")]
+pub const LONGEST_QUIC_ENDS_LEN: usize = LONGEST_QUIC_ADDRESS_LEN + "?rel=0".len();
+
+/// The longest QUIC locator text: the widest address and both keys at their widest written value. A
+/// key at its default is not written, so `multistream`, whose default is `auto`, is written at
+/// most as one digit; a locator of datagrams writes `rel=0` alone, which is shorter.
+#[cfg(feature = "quic")]
+pub const LONGEST_QUIC_LOCATOR_LEN: usize =
+    LONGEST_QUIC_ADDRESS_LEN + "?multistream=0;mixed_rel=auto".len();
+
 /// The longest locator text of every kind of link the build carries, which [`Locator::text`]
 /// writes into.
 pub const LONGEST_LOCATOR_LEN: usize = longest(&[
@@ -1157,6 +1708,12 @@ pub const LONGEST_LOCATOR_LEN: usize = longest(&[
     LONGEST_SERIAL_LOCATOR_LEN,
     #[cfg(feature = "unixpipe")]
     LONGEST_UNIXPIPE_LOCATOR_LEN,
+    #[cfg(feature = "unixsock-stream")]
+    LONGEST_UNIXSOCK_LOCATOR_LEN,
+    #[cfg(feature = "vsock")]
+    LONGEST_VSOCK_LOCATOR_LEN,
+    #[cfg(feature = "quic")]
+    LONGEST_QUIC_LOCATOR_LEN,
 ]);
 
 /// The largest of `lens`, for the constants above.
@@ -1186,25 +1743,6 @@ impl core::fmt::Display for Locator {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(self.text().finish().map_err(|_| core::fmt::Error)?)
     }
-}
-
-/// Why a stack could not open a link.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LinkOpenError {
-    /// The stack has no socket, port or buffer left to give. Worth trying
-    /// again later, which is why a dial that meets it is retried.
-    Exhausted,
-    /// The stack cannot open a link of the locator's protocol at all (an lwIP
-    /// image asked for `tcp/`), or the link's ends are longer than the build
-    /// names them in (`crate::udp_link::ends_fit`). Permanent for the
-    /// locator: a retry would meet the same answer.
-    Unsupported,
-    /// The stack tried and the other end did not take the link (a TCP
-    /// connection refused or unreachable). Worth trying again later.
-    Refused,
-    /// The local address the link binds is held by another socket (a port
-    /// listened on that another holds). Worth trying again once it is let go.
-    AddressInUse,
 }
 
 /// The two halves of one session link, as a stack opens them: the outbound half
@@ -1496,7 +2034,7 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
 
     /// Whether the stack's network answers a host name with its addresses ([`Self::resolve`]).
     /// `false`, the default, for a network without a resolver: the dial of a name over it is
-    /// refused before any link is begun (`crate::locator_text::DialRefused::NoResolver`).
+    /// refused before any link is begun (`wz_session_core::transport_refusal::DialRefused::NoResolver`).
     const RESOLVES: bool = false;
 
     /// The addresses the host `name` stands for on the stack's network, each at its port, written
@@ -1588,6 +2126,18 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         let _ = in_flight;
     }
 
+    /// The most every link the stack makes from now on keeps of the interfaces its stack names:
+    /// `bounds`, what the process's runtime lends, at most the build's, told before the session
+    /// dials. A link whose set is past them tells none, as one past the build's does. A stack
+    /// told nothing holds its links to the build's ([`InterfaceBounds::BUILD`]). The default
+    /// ignores it, as a stack whose links name no interface does.
+    ///
+    /// [`InterfaceBounds::BUILD`]: wz_session_core::link::InterfaceBounds::BUILD
+    #[cfg(feature = "link-interfaces")]
+    fn hold_interfaces_to(&mut self, bounds: wz_session_core::link::InterfaceBounds) {
+        let _ = bounds;
+    }
+
     /// Whether a dial over the stack from now on reads the address its endpoint writes with wz's
     /// reader and hands the resolver names alone, or hands the resolver every host it names, as
     /// zenoh-pico hands each to `getaddrinfo`: the `dial-address-reader` policy of the session
@@ -1633,6 +2183,18 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         let _ = groups;
     }
 
+    /// Have the links the stack dials from now on wake `waker` whenever a call other than a
+    /// link's read moves its work where no wait on its input finds it: a QUIC connection's input
+    /// a write over it took off its socket into its stack, where only the link's read finds it.
+    /// The session's wake is what the node gives, before it dials, so a wait over its links ends
+    /// for that work as it ends for their input. The ports take it apart
+    /// ([`LinkListener::wake_on_progress`]). The default keeps nothing: a stack whose links'
+    /// work every wait on their input finds.
+    #[cfg(feature = "quic")]
+    fn wake_on_progress(&mut self, waker: &core::task::Waker) {
+        let _ = waker;
+    }
+
     /// [`Self::open_initiator`], begun without waiting for the link's connection to be made: the
     /// dial is asked again ([`PendingDial::poll`]) until its link is made or refused, so a dial that
     /// is slow to be answered or refused (a stream's connect) does not hold whoever holds the
@@ -1653,6 +2215,10 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         to: Locator,
         peer: crate::stream_link::DialPeer<'_>,
     ) -> Result<Self::Dial, LinkOpenError> {
+        // A stack that does not hand the endpoint on sizes no stream by it.
+        #[cfg(feature = "stream-socket-buffers")]
+        crate::stream_link::refuse_stated_buffers(peer.endpoint())?;
+        #[cfg(not(feature = "stream-socket-buffers"))]
         let _ = peer;
         self.begin_initiator(to)
     }
@@ -1667,19 +2233,40 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         Err(LinkOpenError::Unsupported)
     }
 
+    /// [`Self::open_listener`] on `at` for `endpoint`, the text the session listens on: what the
+    /// session calls for every port, as [`Self::begin_initiator_for`] is for a dial. A stack that
+    /// listens on a stream it sizes by the endpoint hands the text on
+    /// (`StreamDial::listen_for`); the provided form refuses an endpoint that states a buffer
+    /// (`stream-socket-buffers`), as a stack that hands no text on sizes nothing by it.
+    #[cfg(feature = "alloc")]
+    fn open_listener_for(
+        &self,
+        at: Locator,
+        endpoint: &str,
+    ) -> Result<Self::Listener, LinkOpenError> {
+        #[cfg(feature = "stream-socket-buffers")]
+        crate::stream_link::refuse_stated_buffers(endpoint)?;
+        #[cfg(not(feature = "stream-socket-buffers"))]
+        let _ = endpoint;
+        self.open_listener(at)
+    }
+
     /// The multicast group `group` names, joined: the transport ([`Self::Group`]) a group session
     /// runs over, opened as the session's link when the session takes it. `group` is the endpoint
     /// as `wz_session_core::group_locator::parse_group_locator` read it, once, for every stack;
     /// `endpoint` is the text it was read from, which a stack whose links are a program's hands
     /// the program as written. A stack that joins no group, or not the one named, is
     /// [`LinkOpenError::Unsupported`]: the default, so a stack without groups writes nothing here.
+    /// `options` is what the session states of the group beside its endpoint
+    /// ([`GroupJoiner::join`](crate::group_transport::GroupJoiner::join) reads it so).
     #[cfg(feature = "alloc")]
     fn open_group(
         &self,
         endpoint: &str,
         group: &wz_session_core::group_locator::GroupLocator,
+        options: crate::group_transport::GroupOptions,
     ) -> Result<Self::Group, LinkOpenError> {
-        let _ = (endpoint, group);
+        let _ = (endpoint, group, options);
         Err(LinkOpenError::Unsupported)
     }
 
@@ -1709,7 +2296,7 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         &self,
         peer: crate::stream_link::DialPeer<'_>,
         carrier: wz_session_core::link_settings::LinkCarrier,
-    ) -> Result<crate::dial::Begun<Self::Dial>, crate::transport::Refusal>
+    ) -> Result<crate::dial::Begun<Self::Dial>, wz_session_core::transport_refusal::Refusal>
     where
         Self: Sized,
     {
@@ -1717,16 +2304,17 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         crate::dial::begin::<N, Self>(peer, self)
     }
 
-    /// [`Self::open_listener`] over the stack a link stated to ride `carrier` rides
+    /// [`Self::open_listener_for`] over the stack a link stated to ride `carrier` rides
     /// (`link-settings`), as [`Self::begin_dial_on`] dials.
     #[cfg(all(feature = "link-settings", feature = "alloc"))]
     fn open_listener_on(
         &self,
         at: Locator,
+        endpoint: &str,
         carrier: wz_session_core::link_settings::LinkCarrier,
     ) -> Result<Self::Listener, LinkOpenError> {
         let _ = carrier;
-        self.open_listener(at)
+        self.open_listener_for(at, endpoint)
     }
 
     /// [`Self::open_group`] over the stack a link stated to ride `carrier` rides
@@ -1736,10 +2324,19 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         &self,
         endpoint: &str,
         group: &wz_session_core::group_locator::GroupLocator,
+        options: crate::group_transport::GroupOptions,
         carrier: wz_session_core::link_settings::LinkCarrier,
     ) -> Result<Self::Group, LinkOpenError> {
         let _ = carrier;
-        self.open_group(endpoint, group)
+        self.open_group(endpoint, group, options)
+    }
+
+    /// Whether the groups these links join keep each datagram by the address it was sent to
+    /// ([`GroupJoiner::tells_groups_apart`](crate::group_transport::GroupJoiner::tells_groups_apart)):
+    /// what lets a session join groups that share a port. The provided form does not.
+    #[cfg(feature = "alloc")]
+    fn tells_groups_apart(&self) -> bool {
+        false
     }
 }
 
@@ -1776,10 +2373,55 @@ pub trait LinkListener<
 
     /// Whether a connection lies on the port only while its wait ([`Self::input_wait`]) finds it
     /// ready, so the node asks for one only after a wait did: a stream port's queue of
-    /// connections. `false` for a port whose accept does work of its own, or takes what a link
-    /// read off a socket they share, which the node asks at every step.
+    /// connections. `false` for a port whose accept does work of its own, which the node asks at
+    /// every step. Asked at each wait, so a port whose accept has work of its own under way only
+    /// at times (a secure channel's handshake, a QUIC endpoint's) answers `false` while it has,
+    /// and `true` otherwise: a session with such a port open is asked nothing at every step while
+    /// none is under way.
     fn asked_when_ready(&self) -> bool {
         false
+    }
+
+    /// Whether an accept may leave work of the port's own under way that no wait it named finds:
+    /// a handshake the accept begins, or sources its read sorted past the one it took. The node
+    /// reads [`Self::asked_when_ready`] again after each accept of such a port, and asks it at
+    /// every step once the answer turned. The provided answer is no, for a port whose answer no
+    /// accept changes, so a build whose ports all answer no asks nothing after an accept.
+    fn accept_may_start_work(&self) -> bool {
+        false
+    }
+
+    /// Whether the port's wait ([`Self::input_wait`]) ends for room on what it names as well as
+    /// for its input: a secure channel's handshake under way whose flight the stream below had no
+    /// room for, which only room moves on. The provided form waits for input alone, as does every
+    /// port of a build that links no secure channel (`secure-stream`).
+    #[cfg(feature = "secure-stream")]
+    fn waits_for_room(&self) -> bool {
+        false
+    }
+
+    /// Have the port wake `waker` from now on whenever work of its own moves where no wait on
+    /// its input ([`Self::input_wait`]) finds it: a connection that came, or a handshake that
+    /// ended, in a call over another user of a socket they share, or input of a link it took that
+    /// such a call took off the socket into the link's stack, where only the link's read finds
+    /// it. The session's wake is what the node gives it, so a wait over the session's links ends
+    /// for that work as it ends for their input. The provided form keeps nothing: a port whose
+    /// work every wait on its input finds, or whose links tell of it, as a `udp/` port's do: a
+    /// link that read a new source off the socket they share waits as a link waits for a buffer
+    /// (`SessionDatagramLink::waits_for_buffer`), and the port names no wait and is asked at
+    /// every step while the source waits for it ([`Self::asked_when_ready`]).
+    fn wake_on_progress(&self, waker: &core::task::Waker) {
+        let _ = waker;
+    }
+
+    /// How long, in milliseconds, until the listener is to be asked for a connection whatever
+    /// input comes: when its stack's own next timer falls due (a QUIC endpoint's timers of the
+    /// handshakes under way on its port), `None` for a listener with none. The node bounds its
+    /// wait on the port ([`Self::input_wait`]) by it, and the ask that follows runs what came
+    /// due.
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn step_due_ms(&self) -> Option<u64> {
+        None
     }
 
     /// Where the port's open stands: [`PortOpen::Listening`], the default, for a stack whose
@@ -1872,6 +2514,36 @@ where
         }
     }
 
+    fn accept_may_start_work(&self) -> bool {
+        match self {
+            Self::Stack(port) => port.accept_may_start_work(),
+            Self::Own(port) => port.accept_may_start_work(),
+        }
+    }
+
+    #[cfg(feature = "secure-stream")]
+    fn waits_for_room(&self) -> bool {
+        match self {
+            Self::Stack(port) => port.waits_for_room(),
+            Self::Own(port) => port.waits_for_room(),
+        }
+    }
+
+    fn wake_on_progress(&self, waker: &core::task::Waker) {
+        match self {
+            Self::Stack(port) => port.wake_on_progress(waker),
+            Self::Own(port) => port.wake_on_progress(waker),
+        }
+    }
+
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn step_due_ms(&self) -> Option<u64> {
+        match self {
+            Self::Stack(port) => port.step_due_ms(),
+            Self::Own(port) => port.step_due_ms(),
+        }
+    }
+
     fn opening(&self) -> PortOpen {
         match self {
             Self::Stack(port) => port.opening(),
@@ -1903,6 +2575,24 @@ impl<P: SharedPump<N>, N: crate::link_cells::CountKind, T: LinkListener<P, N> + 
         (**self).asked_when_ready()
     }
 
+    fn accept_may_start_work(&self) -> bool {
+        (**self).accept_may_start_work()
+    }
+
+    #[cfg(feature = "secure-stream")]
+    fn waits_for_room(&self) -> bool {
+        (**self).waits_for_room()
+    }
+
+    fn wake_on_progress(&self, waker: &core::task::Waker) {
+        (**self).wake_on_progress(waker);
+    }
+
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn step_due_ms(&self) -> Option<u64> {
+        (**self).step_due_ms()
+    }
+
     fn opening(&self) -> PortOpen {
         (**self).opening()
     }
@@ -1919,6 +2609,15 @@ pub trait PendingDial<
     /// The link, once its connection is made; the refusal, once the other end or the stack has
     /// refused it; `None` while it is still being made, and after it has answered.
     fn poll(&mut self) -> Option<Result<OpenedLink<P, N>, LinkOpenError>>;
+
+    /// Whether the dial's answer is handed in between the session's steps, on the thread that
+    /// steps it (a program's transport bound to its drive thread): the step after the answer is
+    /// the first that can read it, so each step asks the dial, as it asks a port whose open is
+    /// under way. `false`, the default, for a dial the stack gives no word of, which is asked
+    /// at the pace of a dial under way (`faces::DIAL_LOOK_MS`).
+    fn answered_between_steps(&self) -> bool {
+        false
+    }
 }
 
 /// A dial whose link was made by the time it was begun: what a stack whose dials do not wait
@@ -2110,7 +2809,7 @@ pub struct PumpFields<
 /// deadline, keepalive deadline — is written ONCE and both drivers share
 /// it: the synchronous `run_session` loop, and `session_task`, the
 /// `!Send` future that runs the session as a task ON the cooperative
-/// executor via [`CoopLocalSet::spawn_local`].
+/// executor via `CoopLocalSet::spawn_local`.
 ///
 /// Generic over the link `L` it OWNS: the synchronous loop may hand it a
 /// borrow-backed link, while a spawned task must be `'static` and therefore
@@ -2143,6 +2842,14 @@ pub struct SessionPump<
     transport: UnicastTransport<R>,
 }
 
+/// The longest the session of a link that ends at its peer's expiry goes between two asks of how
+/// long is left ([`SessionDatagramLink::expiry_left_ms`]). The date is read on the host's wall
+/// clock, which its administrator sets, so the time left is asked again and never trusted for
+/// longer, as upstream zenoh sleeps towards an expiry (`io/zenoh-link-commons/src/tls.rs` @
+/// `const MAX_SLEEP_DURATION: tokio::time::Duration = tokio::time::Duration::from_secs(600);`).
+#[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+pub const EXPIRY_LOOK_MAX_MS: u64 = 600_000;
+
 /// The session of one link a pump steps, apart from the transport it is stepped with: the
 /// runtime it was built against, the link it reads, its actions, its clock and its machine. A
 /// [`SessionPump`] holds one beside a transport of its own; an owner that keeps the transport
@@ -2168,6 +2875,11 @@ pub struct LinkSession<
     /// session's first byte leaves after every table it needs has said yes.
     #[cfg(feature = "session-slot")]
     pending_role: Option<SessionRole>,
+    /// When, on the session's clock, the link is next asked how long is left before its peer's
+    /// expiry ([`SessionDatagramLink::expiry_left_ms`]): 0 until the first ask, and `None` for a
+    /// link that ends at no date, which is asked nothing and adds nothing to a deadline.
+    #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+    expiry_look_ms: Option<u64>,
     iter: usize,
     max_iters: Option<usize>,
 }
@@ -2186,7 +2898,7 @@ impl<
     /// Takes its collaborators BY VALUE. Every one of them is a cheap
     /// shared handle (`CoopRuntime` is `Arc`-backed; the action bundle is
     /// `Rc`; `CoopTime` is a clock handle), so owning them costs a refcount
-    /// and buys the `'static` that [`CoopLocalSet::spawn_local`] requires.
+    /// and buys the `'static` that `CoopLocalSet::spawn_local` requires.
     ///
     /// R2965 (open-debt item 847) — never inlined, for the caller's STACK. The
     /// engine is built here as a local and MOVED into the pump; inlined, both
@@ -2447,18 +3159,6 @@ impl<
             .take_input_now(&mut self.transport, now_ms, on_event)
     }
 
-    /// `datagram`, a unit of the link's input its owner read, handed to the session at `now_ms`
-    /// ([`LinkSession::walk_datagram`]).
-    pub fn walk_datagram<F: EventSink>(
-        &mut self,
-        datagram: LentDatagram<'_>,
-        now_ms: u64,
-        on_event: &mut F,
-    ) {
-        self.session
-            .walk_datagram(&mut self.transport, datagram, now_ms, on_event);
-    }
-
     /// The first instant at which this session's bookkeeping falls due ([`LinkSession::due_ms`]).
     pub fn due_ms(&mut self, now_ms: u64) -> Option<u64> {
         self.session.due_ms(&mut self.transport, now_ms)
@@ -2547,6 +3247,10 @@ impl<
                 wz_session_core::drive::step_session(engine, *event);
             }
 
+            // Read while the link is still here to ask: a link is made once its stream's
+            // handshake is done, so one that ends at a date knows it by now.
+            #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+            core::ptr::addr_of_mut!((*at).expiry_look_ms).write(link.expiry_left_ms().map(|_| 0));
             core::ptr::addr_of_mut!((*at).runtime).write(runtime);
             core::ptr::addr_of_mut!((*at).link).write(link);
             core::ptr::addr_of_mut!((*at).actions).write(actions);
@@ -2584,6 +3288,8 @@ impl<
         let due_ms = transport
             .due_ms(&self.engine, &self.actions, now_ms)
             .unwrap_or(u64::MAX);
+        #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+        let due_ms = due_ms.min(self.expiry_due_ms(now_ms).unwrap_or(u64::MAX));
         let mut wait_ms = due_ms.saturating_sub(now_ms);
         if let Some(timer_us) = self.runtime.time_to_next_timer_us() {
             wait_ms = wait_ms.min(timer_us.div_ceil(1000));
@@ -2602,11 +3308,16 @@ impl<
     /// have the session drive the pool that is currently polling it, which
     /// is precisely the inversion `CoopLocalSet` exists to remove.
     ///
-    /// One iteration is [`Self::service_due`]'s work around [`Self::take_input_now`]'s, in the
-    /// order a task that is polled once a pass needs, which the transport's turn keeps
-    /// ([`UnicastTransport::begin_input`]): what falls due before input is raised, one unit is
-    /// taken, and the timers are handed the time after it, so the lease is judged after what the
-    /// peer sent last.
+    /// One iteration is the session's opening (the role's deferred activation, the end of a
+    /// finished session, a request from outside the loop, the link's own service), then the walk
+    /// of the session's receive that every read of a face walks ([`FaceRead::walk`]): the units
+    /// the link holds, each handed before the next is read, and the session's bookkeeping at its
+    /// time ([`UnicastTransport::on_time`]) after the first of them, or with none where the link
+    /// held none. The opening comes first, so no unit is read before the role is active. The
+    /// application layer's wake and the sweep of the fragment chains are part of that bookkeeping,
+    /// so they come after the first unit and not before it: one order for every walk of a face's
+    /// read, which judges the lease after what the peer sent last. A session that ends in the
+    /// walk is found final by the next step.
     pub fn step<R: RxReassembly, F: EventSink>(
         &mut self,
         transport: &mut UnicastTransport<R>,
@@ -2617,25 +3328,18 @@ impl<
             Opened::Raised => return None,
             Opened::Ready => {}
         }
-        let now_ms = self.clock.now_monotonic_ms();
-        let turn = transport.begin_input(&self.actions, now_ms, &mut *on_event);
-
         // A Router lent to the receive only for its session's step (`RxReassembly::ready`): outside
-        // the lend the step takes no input, which the link keeps for a step that can stage it.
-        if !turn.ready() {
+        // the lend the step walks nothing, and the link keeps its input for a step that can stage
+        // it.
+        if !transport.ready() {
             return None;
         }
-
-        // One unit of input at most a step. A link that is gone ends the step once the session is
-        // told: the next step finds the engine final.
-        //
-        // The session's timers are handed the time whether or not a unit was taken: a peer that
-        // sends faster than this end reads leaves a unit waiting at every step, and a step that
-        // ended on its unit would never send the keep-alive this end owes, so the peer's lease of
-        // this end would run out while its input is being read.
-        if let Some((turn, _taken)) = self.take_or_lose(turn, on_event) {
-            turn.end(&mut self.engine, &self.actions, on_event);
-        }
+        let now_ms = self.clock.now_monotonic_ms();
+        FaceRead::over(PumpRx {
+            session: self,
+            transport,
+        })
+        .walk(ReadInput::Due, now_ms, on_event);
         None
     }
 
@@ -2657,6 +3361,12 @@ impl<
             Opened::Raised => return None,
             Opened::Ready => {}
         }
+        // A session told its link is lost is handed no time in the same turn: the next service
+        // finds it finished.
+        #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+        if self.lose_expired(transport, now_ms, on_event) {
+            return None;
+        }
         transport.on_time(&mut self.engine, &self.actions, now_ms, on_event);
         None
     }
@@ -2675,24 +3385,6 @@ impl<
         turn.ready() && matches!(self.take_or_lose(turn, on_event), Some((_, true)))
     }
 
-    /// `datagram`, a unit of the link's input its owner read rather than the link lent inside a
-    /// call of its own, handed to the session at `now_ms` through `transport`, with none of the
-    /// bookkeeping of [`Self::service_due`]. Nothing is handed while the Router is not lent to the
-    /// receive. Its owner holds the datagram, so the walk keeps none of it when it stops.
-    pub fn walk_datagram<R: RxReassembly, F: EventSink>(
-        &mut self,
-        transport: &mut UnicastTransport<R>,
-        datagram: LentDatagram<'_>,
-        now_ms: u64,
-        on_event: &mut F,
-    ) {
-        let mut turn = transport.input_at(now_ms);
-        if turn.ready() {
-            let mut sink = wz_session_core::driver_loop::ReadSink::new(false, &mut *on_event);
-            turn.datagram_in(datagram, &mut self.engine, &self.actions, &mut sink);
-        }
-    }
-
     /// The first instant, in the session's monotonic milliseconds, at which this session's
     /// bookkeeping falls due ([`Self::service_due`]): its transport's ([`UnicastTransport::due_ms`]:
     /// the handshake's, the lease's, the keep-alive's and the application layer's) and the
@@ -2700,6 +3392,9 @@ impl<
     /// its chains with its owner, which sweeps it. `None` when nothing is armed. A session whose
     /// machine finished is due at once: the service that ends it is all it owes
     /// ([`Self::service_due`]), and a step that finished it by what it took serves nothing.
+    // Out of line: a link's look asks it before the walk and the walk again after, and each ask
+    // inlined is a copy of the transport's and the timers' reading.
+    #[inline(never)]
     pub fn due_ms<R: RxReassembly>(
         &mut self,
         transport: &mut UnicastTransport<R>,
@@ -2713,10 +3408,60 @@ impl<
             .runtime
             .time_to_next_timer_us()
             .map(|timer_us| now_ms.saturating_add(timer_us.div_ceil(1000)));
+        // The link's expiry is the session's deadline too, though no timer of its transport's.
+        #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+        let session = match (session, self.expiry_due_ms(now_ms)) {
+            (Some(session), Some(expiry)) => Some(session.min(expiry)),
+            (due, None) | (None, due) => due,
+        };
         match (session, runtime) {
             (Some(session), Some(runtime)) => Some(session.min(runtime)),
             (due, None) | (None, due) => due,
         }
+    }
+
+    /// When, on the session's clock, the link is next to be asked how long is left before its
+    /// peer's expiry, which is when it expires once that is nearer than
+    /// [`EXPIRY_LOOK_MAX_MS`]: `None` for a link that ends at no date. The link is asked here
+    /// once the last answer has run out, and an answer of 0, the chain expired, is due at
+    /// `now_ms`. A link that no longer says how long is left ends at no date from then on.
+    #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+    fn expiry_due_ms(&mut self, now_ms: u64) -> Option<u64> {
+        let look_ms = self.expiry_look_ms?;
+        if now_ms < look_ms {
+            return Some(look_ms);
+        }
+        self.expiry_look_ms = self
+            .link
+            .expiry_left_ms()
+            .map(|left_ms| now_ms.saturating_add(left_ms.min(EXPIRY_LOOK_MAX_MS)));
+        self.expiry_look_ms
+    }
+
+    /// End the link when the chain its peer presented has expired at `now_ms`: the session is
+    /// told its link is lost ([`LostCause::CertificateExpired`]) and `on_event` the outcome, with
+    /// no Close sent, as upstream zenoh closes the link alone
+    /// (`io/zenoh-link-commons/src/tls.rs` @ `return link.expire().await;`). Whether it was
+    /// ended: once, as the link is asked for no date after it.
+    #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+    fn lose_expired<R: RxReassembly, F: EventSink>(
+        &mut self,
+        transport: &mut UnicastTransport<R>,
+        now_ms: u64,
+        on_event: &mut F,
+    ) -> bool {
+        let expired = self
+            .expiry_due_ms(now_ms)
+            .is_some_and(|due_ms| due_ms <= now_ms);
+        if expired {
+            self.expiry_look_ms = None;
+            transport.input_at(now_ms).lose(
+                &mut self.engine,
+                LostCause::CertificateExpired,
+                on_event,
+            );
+        }
+        expired
     }
 
     /// The session's clock now, in the milliseconds its timers count: the reading a step of the
@@ -2779,6 +3524,9 @@ impl<
         } else {
             self.link.service();
         }
+        // The service may have written the frame that stood in front of a batch a conduit keeps
+        // for want of the link's room to begin it: offered again here, the step that owns it.
+        self.actions.offer_kept();
         Opened::Ready
     }
 
@@ -2824,6 +3572,12 @@ impl<
             let mut sink =
                 wz_session_core::driver_loop::ReadSink::new(link.keeps_input(), &mut *on_event);
             turn.datagram(unit, engine, actions, &mut sink);
+            // The unit that established the lean transport is the last one of the universal
+            // framing: the link reads the front of the next one after this returns.
+            #[cfg(feature = "transport-lowlatency")]
+            if actions.is_lowlatency() && actions.is_established() {
+                link.lean_framing();
+            }
             // The dispatch stopped where the session took no further record: the link keeps
             // the datagram, and a later step reads on from there, where the receive noted.
             #[cfg(feature = "alloc")]
@@ -2831,6 +3585,76 @@ impl<
                 link.keep();
             }
         })
+    }
+}
+
+/// The receive of a pump's session as the walk of a face's read drives it ([`LinkSession::step`]):
+/// the session and the transport it is stepped with, its opening already made by the step that
+/// walks it, so the bookkeeping the walk serves is the time handed to the transport and nothing
+/// of the opening.
+struct PumpRx<
+    'p,
+    C: ClockSource,
+    L: SessionDatagramLink,
+    D: BoxedLinkDriver + ?Sized + 'static,
+    K: LockKind,
+    R,
+> {
+    session: &'p mut LinkSession<C, L, D, K>,
+    transport: &'p mut UnicastTransport<R>,
+}
+
+impl<
+        C: ClockSource,
+        L: SessionDatagramLink,
+        D: BoxedLinkDriver + ?Sized + 'static,
+        K: LockKind,
+        R: RxReassembly,
+    > FaceRx for PumpRx<'_, C, L, D, K, R>
+{
+    fn take_held<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
+        self.session.take_input_now(self.transport, now_ms, sink)
+    }
+
+    fn serve<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
+        // Judged before the time is handed, as the opening judges it: a session told its link is
+        // lost, or that read its peer's close, is handed no time.
+        if self.session.engine.is_in_final_state() {
+            return true;
+        }
+        #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+        if self.session.lose_expired(self.transport, now_ms, sink) {
+            return true;
+        }
+        self.transport.on_time(
+            &mut self.session.engine,
+            &self.session.actions,
+            now_ms,
+            sink,
+        );
+        false
+    }
+
+    fn time_now(&mut self) -> (u64, bool) {
+        let now_ms = self.session.now_ms();
+        // A request from outside the loop is the opening's to raise, which the walk does not
+        // make: the next step raises it, after the run of units the link already holds.
+        let due = self
+            .session
+            .due_ms(self.transport, now_ms)
+            .is_some_and(|due| due <= now_ms);
+        (now_ms, due)
+    }
+
+    fn holds_input(&self) -> bool {
+        self.session.link.holds_input() && !self.transport.rx().waits_for_chain_buffer()
+    }
+    fn holds_whole_unit(&self) -> bool {
+        self.session.link.holds_whole_unit() && !self.transport.rx().waits_for_chain_buffer()
+    }
+
+    fn established(&self) -> bool {
+        self.session.handshake_completed()
     }
 }
 
@@ -2845,7 +3669,7 @@ enum Opened {
 }
 
 /// The MCU session AS A TASK — the `!Send` future that
-/// [`CoopLocalSet::spawn_local`] hosts.
+/// `CoopLocalSet::spawn_local` hosts.
 ///
 /// R2364. This is the MCU answer to what `TokioRuntime::spawn` gives the AP
 /// profile: the MCU action bundle is `Rc`-backed and `!Send` on purpose (that
@@ -2930,6 +3754,20 @@ where
     }
 }
 
+/// A stage its session chose at its open (`wz_session_core::unicast_rx::ChosenStage`) is its own
+/// maker, as each stage it may hold is: the pump holds it as the receive's stage.
+#[cfg(all(feature = "reassembly", not(feature = "session-slot")))]
+impl<R, O> MakeRouter<wz_session_core::unicast_rx::ChosenStage<R, O>>
+    for wz_session_core::unicast_rx::ChosenStage<R, O>
+{
+    fn make_in(
+        self,
+        place: &mut MaybeUninit<wz_session_core::unicast_rx::ChosenStage<R, O>>,
+    ) -> &mut wz_session_core::unicast_rx::ChosenStage<R, O> {
+        place.write(self)
+    }
+}
+
 /// A session's task over a reassembly Router its maker builds: a session whose fragment chains
 /// stage into buffers its session's arena lent.
 ///
@@ -2950,7 +3788,7 @@ pub fn spawn_session_with_router<C, L, R, M, F, K, D>(
     fields: PumpFields<C, L, D, K>,
     make_router: M,
     on_event: F,
-) -> Result<CoopLocalJoinHandle<DriverOutcome>, crate::executor::SpawnRefusal>
+) -> Result<CoopLocalJoinHandle<DriverOutcome>, wz_runtime_core::error::SpawnRefusal>
 where
     C: ClockSource + 'static,
     L: SessionDatagramLink + 'static,
@@ -3086,7 +3924,7 @@ where
 /// The bytes of the cell that holds the task of a session over these types
 /// ([`RouterSessionTask`]) and its outcome: the size a runtime reserved before the session opens
 /// gives its cells, so that a layer that grows is a number that follows and not a spawn that is
-/// refused ([`crate::executor::SpawnRefusal::TooLarge`]).
+/// refused ([`wz_runtime_core::error::SpawnRefusal::TooLarge`]).
 #[cfg(all(feature = "reassembly", not(feature = "session-slot")))]
 pub const fn router_session_task_bytes<C, L, R, M, F, K, D>() -> usize
 where
@@ -3233,7 +4071,7 @@ pub enum SessionSpawnRefused {
     /// Every cell of the pump table is taken.
     NoPumpCell,
     /// The task table refused the task.
-    Task(crate::executor::SpawnRefusal),
+    Task(wz_runtime_core::error::SpawnRefusal),
 }
 
 /// One cell of a [`PumpSlots`] table.
@@ -3410,12 +4248,21 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
         self.0.write_owed_now()
     }
 
+    fn close_turn(&self, now_us: u64) -> CloseTurn {
+        self.0.close_turn(now_us)
+    }
+
     fn keeps_input(&self) -> bool {
         self.0.keeps_input()
     }
 
     fn keep(&self) {
         self.0.keep()
+    }
+
+    #[cfg(feature = "transport-lowlatency")]
+    fn lean_framing(&self) {
+        self.0.lean_framing()
     }
 
     fn lends_until_next_receive(&self) -> bool {
@@ -3706,7 +4553,7 @@ where
 /// The bytes of a task cell that holds the task of a session ([`pump_task`]) over these types:
 /// the size an image declares for its runtime's cells, as a constant of the types it names, so
 /// that a layer that grows is a number that follows and not a spawn that is refused
-/// ([`crate::executor::SpawnRefusal::TooLarge`]).
+/// ([`wz_runtime_core::error::SpawnRefusal::TooLarge`]).
 #[cfg(feature = "session-slot")]
 pub const fn pump_task_cell_bytes<C, L, D, F>() -> usize
 where
@@ -3793,6 +4640,12 @@ mod wake_budget_tests {
         gone: core::cell::Cell<Option<LostCause>>,
         /// How many times the link was asked for a datagram.
         reads: core::cell::Cell<u32>,
+        /// What the link says is left until it ends at its peer's expiry.
+        #[cfg(feature = "link-expiry")]
+        expiry_left_ms: core::cell::Cell<Option<u64>>,
+        /// How many times the link was asked how long is left.
+        #[cfg(feature = "link-expiry")]
+        expiry_asks: core::cell::Cell<u32>,
     }
 
     impl SessionDatagramLink for Recording {
@@ -3809,6 +4662,11 @@ mod wake_budget_tests {
         }
         fn lost(&self) -> Option<LostCause> {
             self.gone.get()
+        }
+        #[cfg(feature = "link-expiry")]
+        fn expiry_left_ms(&self) -> Option<u64> {
+            self.expiry_asks.set(self.expiry_asks.get() + 1);
+            self.expiry_left_ms.get()
         }
     }
 
@@ -4387,7 +5245,7 @@ mod wake_budget_tests {
                         !fits,
                         "a cell of {cell} bytes, which fits, refused the session"
                     );
-                    assert_eq!(why, crate::executor::SpawnRefusal::TooLarge);
+                    assert_eq!(why, wz_runtime_core::error::SpawnRefusal::TooLarge);
                 }
             }
         }
@@ -4672,6 +5530,11 @@ mod wake_budget_tests {
     /// An acceptor's pump over the test's link, the session's clock reading when it was made, and
     /// the hold that owns the session's sink, kept for as long as the pump steps.
     fn acceptor() -> (HeldNull, SessionPump<Stopped, Rc<Recording>>, u64) {
+        acceptor_over(Rc::new(Recording::default()))
+    }
+
+    /// [`acceptor`] over `link`, as the test made it.
+    fn acceptor_over(link: Rc<Recording>) -> (HeldNull, SessionPump<Stopped, Rc<Recording>>, u64) {
         let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
         let clock = CoopTime::new(&runtime);
         let (actions, hold, _key) = held(Null, clock.clone());
@@ -4682,7 +5545,6 @@ mod wake_budget_tests {
             role: SessionRole::Acceptor,
             max_iters: None,
         };
-        let link = Rc::new(Recording::default());
         // The hold first, so a caller's bindings let the pump go before the actions it holds.
         (
             hold,
@@ -4753,6 +5615,145 @@ mod wake_budget_tests {
             session.due_ms(transport, now_ms),
             Some(now_ms + 3),
             "the deadline the owner's transport reads"
+        );
+    }
+
+    /// A link that ends at its peer's expiry makes its session due then: the nearest deadline the
+    /// pump names and the longest wait it allows its link are what the link says is left, and the
+    /// link is asked again only once that has run out, never trusted for longer than
+    /// `EXPIRY_LOOK_MAX_MS`; one that stops saying ends at no date from then on. CONTROL: the
+    /// same session over a link that ends at no date, asked once when it was made, has nothing
+    /// due that near. Turned red by a `due_ms` or a `wake_budget_ms` that leaves the expiry out,
+    /// by an `expiry_due_ms` that asks the link at every reading or looks no sooner than the
+    /// date, and by an `init_in` that asks a link nothing.
+    #[cfg(feature = "link-expiry")]
+    #[test]
+    fn a_link_that_ends_at_its_peers_expiry_is_due_then_and_asked_no_sooner() {
+        let plain = Rc::new(Recording::default());
+        let (_hold, mut control, now_ms) = acceptor_over(plain.clone());
+        assert!(
+            !control
+                .due_ms(now_ms)
+                .is_some_and(|due_ms| due_ms <= now_ms + 5),
+            "CONTROL: a link that ends at no date is not due within 5 ms"
+        );
+        let _ = control.step(&mut |_event: IterationEvent<'_, '_>| {});
+        assert!(
+            plain.budgets.borrow().last().is_some_and(|&ms| ms > 5),
+            "CONTROL: and may wait longer than 5 ms"
+        );
+        assert_eq!(
+            plain.expiry_asks.get(),
+            1,
+            "CONTROL: asked once, when its session was made"
+        );
+
+        let link = Rc::new(Recording::default());
+        link.expiry_left_ms.set(Some(5));
+        let (_hold, mut pump, now_ms) = acceptor_over(link.clone());
+        assert_eq!(pump.due_ms(now_ms), Some(now_ms + 5));
+        let asks = link.expiry_asks.get();
+        // The date its host's clock moved away is not seen before the look.
+        link.expiry_left_ms.set(Some(700_000));
+        assert_eq!(pump.due_ms(now_ms + 4), Some(now_ms + 5));
+        let _ = pump.step(&mut |_event: IterationEvent<'_, '_>| {});
+        assert_eq!(
+            link.budgets.borrow().last().copied(),
+            Some(5),
+            "the link may wait until the look and no longer"
+        );
+        assert_eq!(link.expiry_asks.get(), asks, "not asked before the look");
+        assert_eq!(
+            pump.session.expiry_due_ms(now_ms + 5),
+            Some(now_ms + 5 + EXPIRY_LOOK_MAX_MS),
+            "asked at the look, and trusted no longer than the bound"
+        );
+        assert_eq!(link.expiry_asks.get(), asks + 1);
+
+        link.expiry_left_ms.set(None);
+        let later_ms = now_ms + 5 + EXPIRY_LOOK_MAX_MS;
+        assert_eq!(pump.session.expiry_due_ms(later_ms), None);
+        link.expiry_left_ms.set(Some(0));
+        assert_eq!(
+            pump.session.expiry_due_ms(later_ms + 1),
+            None,
+            "a link that stopped saying is asked no more"
+        );
+    }
+
+    /// A link whose peer's chain has expired is lost to its session at the service that finds it
+    /// so, with that cause and once, and the session ends at the next; no time is handed to a
+    /// session told so. CONTROL: the service a millisecond before the expiry, which leaves the
+    /// session standing. Turned red by a `service_due` that does not judge the expiry, one that
+    /// judges it early, and a `lose_expired` that tells the session again or under another cause.
+    #[cfg(all(feature = "link-expiry", feature = "session-unicast-accept"))]
+    #[test]
+    fn a_link_whose_peers_chain_expired_is_lost_once_with_that_cause() {
+        let link = Rc::new(Recording::default());
+        link.expiry_left_ms.set(Some(5));
+        let (_hold, mut pump, now_ms) = acceptor_over(link.clone());
+        assert_eq!(pump.due_ms(now_ms), Some(now_ms + 5));
+        let mut lost = Vec::new();
+        let mut record = |event: IterationEvent<'_, '_>| {
+            if let IterationEvent::Poll(DriverLoopOutcome::LinkLost(cause)) = event {
+                lost.push(*cause);
+            }
+        };
+        assert_eq!(pump.service_due(now_ms + 4, &mut record), None);
+        assert!(
+            !pump.session.engine.is_in_final_state(),
+            "CONTROL: the session stands a millisecond before the expiry"
+        );
+        link.expiry_left_ms.set(Some(0));
+        assert_eq!(
+            pump.service_due(now_ms + 5, &mut record),
+            None,
+            "the service that tells the session"
+        );
+        assert!(pump.session.engine.is_in_final_state());
+        assert_eq!(pump.session.expiry_due_ms(now_ms + 6), None);
+        assert_eq!(
+            pump.service_due(now_ms + 6, &mut record),
+            Some(DriverOutcome::Terminated)
+        );
+        assert_eq!(
+            lost,
+            vec![LostCause::CertificateExpired],
+            "told once, with its cause"
+        );
+    }
+
+    /// A session stepped by its own loop ends a link whose peer's chain has expired in the walk
+    /// of the step that finds it so, as the service of a session its owner steps does. CONTROL:
+    /// the first step, before the expiry, which ends nothing. Turned red by a walk whose
+    /// bookkeeping (`PumpRx::serve`) does not judge the expiry.
+    #[cfg(all(feature = "link-expiry", feature = "session-unicast-accept"))]
+    #[test]
+    fn a_step_ends_a_link_whose_peers_chain_expired() {
+        let link = Rc::new(Recording::default());
+        link.expiry_left_ms.set(Some(0));
+        let (_hold, mut pump, _now_ms) = acceptor_over(link);
+        // The session's clock stands still, so the look is moved by hand: out of reach first, as
+        // a date ahead is, then to an instant that has come.
+        pump.session.expiry_look_ms = Some(u64::MAX);
+        let mut lost = Vec::new();
+        let mut record = |event: IterationEvent<'_, '_>| {
+            if let IterationEvent::Poll(DriverLoopOutcome::LinkLost(cause)) = event {
+                lost.push(*cause);
+            }
+        };
+        assert_eq!(pump.step(&mut record), None);
+        assert!(
+            !pump.session.engine.is_in_final_state(),
+            "CONTROL: a step before the look ends nothing"
+        );
+        pump.session.expiry_look_ms = Some(0);
+        assert_eq!(pump.step(&mut record), None, "the step that tells it");
+        assert_eq!(pump.step(&mut record), Some(DriverOutcome::Terminated));
+        assert_eq!(
+            lost,
+            vec![LostCause::CertificateExpired],
+            "told once, with its cause"
         );
     }
 
@@ -5059,6 +6060,182 @@ mod in_place_tests {
     }
 }
 
+/// The step of a pump in the slot profile, whose role is activated by its first step.
+#[cfg(all(test, feature = "session-slot"))]
+mod slot_step_tests {
+    use core::cell::Cell;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    use wz_session_core::driver_loop::IterationEvent;
+    use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome};
+    use wz_session_core::reliability::Reliability;
+    use wz_session_core::session_init_params::{cookie_bytes, SessionInitParams};
+    use wz_session_core::session_slot::SessionSlots;
+    use wz_session_core::session_timeouts::SessionTimeouts;
+    use wz_session_core::signing_key::SigningKey;
+
+    use super::{PumpSlots, SessionDatagramLink, SessionDriveConfig, SessionRole};
+    use crate::session_runtime::new_session_in_slot;
+    use crate::{ClockSource, CoopRuntime, CoopTime, RuntimeCell};
+
+    #[derive(Clone, Copy)]
+    struct Stopped;
+    impl ClockSource for Stopped {
+        fn now_us(&self) -> u64 {
+            1_000_000
+        }
+    }
+
+    /// The times the session opened its link through its driver.
+    static OPENED: AtomicUsize = AtomicUsize::new(0);
+
+    /// A driver that counts the opens the session asks of it.
+    struct Counted;
+    impl BoxedLinkDriver for Counted {
+        fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+            LinkSendOutcome::Sent
+        }
+        fn open_blocking(&self) {
+            OPENED.fetch_add(1, Ordering::SeqCst);
+        }
+        fn close_blocking(&self) {}
+    }
+
+    /// A link that notes how often the session had opened it when the session first asked it for
+    /// a unit.
+    #[derive(Default)]
+    struct Noting {
+        asked_after: Cell<Option<usize>>,
+    }
+    impl SessionDatagramLink for Noting {
+        fn service(&self) {}
+        fn recv_with(&self, _f: &mut dyn FnMut(&[u8])) -> bool {
+            if self.asked_after.get().is_none() {
+                self.asked_after.set(Some(OPENED.load(Ordering::SeqCst)));
+            }
+            false
+        }
+    }
+
+    struct Counting(u8);
+    impl wz_session_core::entropy::EntropySource for Counting {
+        fn try_fill_bytes(
+            &mut self,
+            buf: &mut [u8],
+        ) -> Result<(), wz_session_core::entropy::EntropyUnavailable> {
+            for slot in buf.iter_mut() {
+                *slot = self.0;
+                self.0 = self.0.wrapping_add(1);
+            }
+            Ok(())
+        }
+    }
+
+    fn params() -> SessionInitParams {
+        SessionInitParams {
+            whatami: wz_session_core::WhatAmI::Peer,
+            zid: wz_session_core::session_zid::SessionZid::from_array([0x0A; 4]),
+            seq_num_res: wz_session_core::policy::SnResolution::Bits32,
+            req_id_res: 2,
+            batch_size: 1024,
+            lease_ms: 10_000,
+            keep_alive: wz_session_core::session_init_params::KeepAliveConf::PICO,
+            initial_sn: 0,
+            cookie: cookie_bytes([]),
+            tx_queue: wz_session_core::session_init_params::TxQueueConf::of_snapshot(
+                &wz_session_core::policy::SessionPolicy::defaults(),
+                &wz_session_core::limits::SessionLimits::BUILD,
+            ),
+            link_rx: wz_session_core::session_init_params::LinkRxConf::default(),
+            policy: wz_session_core::policy::SessionPolicy::defaults(),
+            limits: wz_session_core::limits::SessionLimits::BUILD,
+            cookie_signing_key: SigningKey::from_slice(&[7u8; 32]).expect("key").into(),
+            region: None,
+            key_gate: wz_session_core::session_init_params::OutboundKeyGate::Canon,
+        }
+    }
+
+    static RUNTIME: RuntimeCell<Stopped, 1, 64, 1> = RuntimeCell::new();
+    static SESSIONS: SessionSlots<
+        CoopRuntime<Stopped, Counted>,
+        CoopTime<Stopped>,
+        Counted,
+        Counting,
+        1,
+    > = SessionSlots::new();
+    static PUMPS: PumpSlots<Stopped, Noting, 1, Counted> = PumpSlots::new();
+
+    /// The first step of a dialling pump activates its role, whose machine opens its link
+    /// (`LinkOpening`'s `link_driver_open`), before the link is asked for a unit: what the link
+    /// held before the role was active is read by a session that has its role. Turned red by a
+    /// step that walks the link's input before its opening (`LinkSession::open_step`), which asks
+    /// the link while the machine has not opened it.
+    #[test]
+    fn the_first_step_asks_the_link_for_a_unit_only_once_the_role_is_active() {
+        let runtime: CoopRuntime<Stopped, Counted> =
+            RUNTIME.start(Stopped).expect("the runtime is started once");
+        let Ok(claim) = SESSIONS.claim(Counted, Counting(1)) else {
+            panic!("a session slot is free");
+        };
+        let (actions, entropy) = new_session_in_slot(claim, params, CoopTime::new(&runtime));
+        let config = SessionDriveConfig {
+            timeouts: SessionTimeouts::from_build(),
+            role: SessionRole::Initiator,
+            max_iters: None,
+        };
+        let Ok(mut pump) = PUMPS.claim(
+            runtime.clone(),
+            Noting::default(),
+            actions,
+            entropy,
+            CoopTime::new(&runtime),
+            config,
+        ) else {
+            panic!("a pump cell is free");
+        };
+        assert_eq!(
+            OPENED.load(Ordering::SeqCst),
+            0,
+            "a pump of the slot profile opens nothing when it is built"
+        );
+        assert!(pump
+            .step(&mut |_event: IterationEvent<'_, '_>| {})
+            .is_none());
+        let asked_after = pump.link().asked_after.get();
+        assert!(
+            asked_after.is_some_and(|opened| opened >= 1),
+            "the link was first asked after {asked_after:?} opens, not after the role's"
+        );
+    }
+}
+
+#[cfg(all(test, feature = "serial"))]
+mod serial_line_tests {
+    use super::{SerialLine, SerialPath};
+    use core::mem::size_of;
+    use wz_session_core::locator_grammar::SerialAddress;
+
+    /// A device line reads back its path and a pin line its pins, the one path slot empty for
+    /// pins; the line is its path's slot and a pin pair, no larger. Red when a pin line reads as
+    /// a device, a device as pins, or the line holds its kinds apart again.
+    #[test]
+    fn a_serial_line_holds_one_path_slot_and_reads_back_its_kind() {
+        let path = SerialPath::new("/dev/ttyACM0").expect("a short path");
+        let device = SerialLine::device(path);
+        assert_eq!(device.address(), SerialAddress::Device("/dev/ttyACM0"));
+        let pins = SerialLine::pins(3, 4);
+        assert_eq!(pins.address(), SerialAddress::Pins { tx: 3, rx: 4 });
+        assert_ne!(device, pins);
+        assert!(SerialPath::EMPTY.is_empty() && !path.is_empty());
+        assert_eq!(
+            size_of::<SerialLine>(),
+            (size_of::<SerialPath>() + 2 * size_of::<u32>())
+                .div_ceil(core::mem::align_of::<SerialLine>())
+                * core::mem::align_of::<SerialLine>()
+        );
+    }
+}
+
 #[cfg(test)]
 mod locator_kind_tests {
     use super::{LinkProto, Locator, LocatorKind};
@@ -5078,5 +6255,127 @@ mod locator_kind_tests {
     fn a_websocket_locator_is_its_own_kind() {
         let at = SocketAddr::from(([192, 0, 2, 1], 7447));
         assert_eq!(Locator::ws(at).kind(), LocatorKind::Ws);
+    }
+
+    /// A QUIC locator is its own kind and no IP locator, and its widest text, the widest IPv6
+    /// end with both keys written at their widest, is the bound it is written in, whole; a locator
+    /// of datagrams is written with `rel=0` alone, and its widest text is the widest end a link
+    /// reports. Turned red by a bound shorter than a text the writer writes, by a writer that
+    /// writes a key at its default, or by a locator of datagrams written as a streamed one.
+    #[cfg(feature = "quic")]
+    #[test]
+    fn a_quic_locator_is_its_own_kind_and_its_widest_text_is_written_whole() {
+        use super::{
+            quic_ends, quic_ends_fit, FixedText, LONGEST_QUIC_ADDRESS_LEN, LONGEST_QUIC_ENDS_LEN,
+            LONGEST_QUIC_LOCATOR_LEN,
+        };
+        use core::net::{Ipv6Addr, SocketAddrV6};
+        use wz_session_core::locator::{QuicCarriage, QuicStreamChoice, QuicStreams};
+        let at = SocketAddr::from(([192, 0, 2, 1], 7447));
+        let plain = Locator::quic(at, QuicStreams::DEFAULT);
+        assert_eq!(plain.kind(), LocatorKind::Quic);
+        assert_eq!(plain.as_ip(), None);
+        assert_eq!(plain.text().finish(), Ok("quic/192.0.2.1:7447"));
+        let widest = SocketAddr::V6(SocketAddrV6::new(
+            Ipv6Addr::new(
+                0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff,
+            ),
+            65535,
+            0,
+            u32::MAX,
+        ));
+        let streams = QuicStreams {
+            multistream: QuicStreamChoice::Disabled,
+            mixed_rel: QuicStreamChoice::Auto,
+        };
+        let text = Locator::quic(widest, streams).text();
+        assert_eq!(
+            text.finish().map(str::len),
+            Ok(LONGEST_QUIC_LOCATOR_LEN),
+            "{:?}",
+            text.finish()
+        );
+        assert_eq!(
+            Locator::quic(widest, QuicStreams::DEFAULT)
+                .text()
+                .finish()
+                .map(str::len),
+            Ok(LONGEST_QUIC_ADDRESS_LEN)
+        );
+        let datagrams = Locator::quic_carrying(at, QuicCarriage::Datagrams);
+        assert_eq!(datagrams.kind(), LocatorKind::Quic);
+        assert_eq!(datagrams.text().finish(), Ok("quic/192.0.2.1:7447?rel=0"));
+        assert_eq!(
+            Locator::quic_carrying(widest, QuicCarriage::Datagrams)
+                .text()
+                .finish()
+                .map(str::len),
+            Ok(LONGEST_QUIC_ENDS_LEN)
+        );
+        let mut end = FixedText::<LONGEST_QUIC_ENDS_LEN>::new();
+        quic_ends(true, widest, widest).write_src(&mut end);
+        assert_eq!(end.finish().map(str::len), Ok(LONGEST_QUIC_ENDS_LEN));
+        assert!(quic_ends_fit(false, at, at));
+        assert!(quic_ends_fit(true, at, at));
+    }
+
+    /// A unixsock-stream locator is its own kind and no IP locator, and the longest path it holds
+    /// is written whole in the text its locator is written in: the scheme, a `/` and the path,
+    /// the absolute path's own `/` kept. Turned red by a bound shorter than the text, or a
+    /// writer that drops a slash.
+    #[cfg(feature = "unixsock-stream")]
+    #[test]
+    fn a_unixsock_locator_is_its_own_kind_and_its_longest_text_is_written_whole() {
+        extern crate std;
+        use super::{
+            UnixsockLocator, UnixsockPath, LONGEST_UNIXSOCK_LOCATOR_LEN, UNIXSOCK_PATH_LEN,
+        };
+        let at = Locator::UnixsockStream(UnixsockLocator {
+            path: UnixsockPath::new("/tmp/wz.sock").expect("a short path"),
+        });
+        assert_eq!(at.kind(), LocatorKind::UnixsockStream);
+        assert_eq!(at.as_ip(), None);
+        assert_eq!(
+            at.as_unixsock_stream().map(|at| at.path),
+            UnixsockPath::new("/tmp/wz.sock")
+        );
+        assert_eq!(at.text().finish(), Ok("unixsock-stream//tmp/wz.sock"));
+        let longest = std::string::String::from("a").repeat(UNIXSOCK_PATH_LEN);
+        let widest = Locator::UnixsockStream(UnixsockLocator {
+            path: UnixsockPath::new(&longest).expect("the longest path a row holds"),
+        });
+        assert_eq!(
+            widest.text().finish().map(str::len),
+            Ok(LONGEST_UNIXSOCK_LOCATOR_LEN)
+        );
+        assert_eq!(
+            LONGEST_UNIXSOCK_LOCATOR_LEN,
+            wz_session_core::caps::MAX_LOCATOR_LEN
+        );
+        assert!(UnixsockPath::new(&std::format!("{longest}a")).is_none());
+        assert!(UnixsockPath::new("").is_none());
+    }
+
+    /// A vsock locator is its own kind and no IP locator, written as its scheme and two numbers,
+    /// the widest of them as long as the bound says. Turned red by a bound shorter than the
+    /// widest text, or a writer that writes a name of the kernel's where its number is.
+    #[cfg(feature = "vsock")]
+    #[test]
+    fn a_vsock_locator_is_its_own_kind_and_its_widest_text_is_written_whole() {
+        use super::{VsockLocator, LONGEST_VSOCK_LOCATOR_LEN};
+        let at = Locator::Vsock(VsockLocator { cid: 1, port: 7447 });
+        assert_eq!(at.kind(), LocatorKind::Vsock);
+        assert_eq!(at.as_ip(), None);
+        assert_eq!(at.as_vsock(), Some(VsockLocator { cid: 1, port: 7447 }));
+        assert_eq!(at.text().finish(), Ok("vsock/1:7447"));
+        let widest = Locator::Vsock(VsockLocator {
+            cid: u32::MAX,
+            port: u32::MAX,
+        });
+        assert_eq!(widest.text().finish(), Ok("vsock/4294967295:4294967295"));
+        assert_eq!(
+            widest.text().finish().map(str::len),
+            Ok(LONGEST_VSOCK_LOCATOR_LEN)
+        );
     }
 }

@@ -9,14 +9,13 @@
 
 use std::sync::Arc;
 
+use wz_capi_port::{DeclWatchSink, EntityRow, Refusal, Retraction};
 #[cfg(any(
     feature = "remote-declaration-watch",
     feature = "declarations-synced-event"
 ))]
-use wz_capi_port::DeclPhase;
-use wz_capi_port::{
-    DeclPlane, DeclWatchEvent, DeclWatchKey, DeclWatchSink, Refusal, SessionEngine,
-};
+use wz_session_core::decl_watch::DeclPhase;
+use wz_session_core::decl_watch::{DeclPlane, DeclWatchEvent, DeclWatchKey};
 
 use super::{open, CatchAll, Router};
 
@@ -40,7 +39,8 @@ fn a_declaration_watch_is_refused_by_name_and_holds_nothing() {
         DeclPlane::Tokens,
     ] {
         assert_eq!(
-            engine.declare_decl_watch(
+            wz_capi_port::SessionApi::declare_decl_watch(
+                &*engine,
                 plane,
                 DeclWatchKey::default(),
                 DeclWatchSink::Shared(Arc::clone(&sink))
@@ -54,8 +54,9 @@ fn a_declaration_watch_is_refused_by_name_and_holds_nothing() {
         1,
         "the engine kept no sink of a watch it refused"
     );
-    assert!(
-        !engine.undeclare_decl_watch(1),
+    assert_eq!(
+        engine.undeclare_entity(EntityRow::of_decl_watch(1)),
+        Retraction::Unknown,
         "no watch is held to undeclare"
     );
 }
@@ -175,12 +176,12 @@ mod watched {
         cfg!(feature = "remote-declaration-watch").then(|| vec![ROUTER_ZID; 4])
     }
 
-    fn watch(engine: &Engine, plane: DeclPlane, log: &Log) -> u64 {
+    fn watch(engine: &Engine, plane: DeclPlane, log: &Log) -> EntityRow {
         watch_on(engine, plane, None, log)
     }
 
     /// A watch of `plane` narrowed to `key`, every key with none.
-    fn watch_on(engine: &Engine, plane: DeclPlane, key: Option<&str>, log: &Log) -> u64 {
+    fn watch_on(engine: &Engine, plane: DeclPlane, key: Option<&str>, log: &Log) -> EntityRow {
         engine
             .declare_decl_watch(
                 plane,
@@ -198,20 +199,17 @@ mod watched {
         }
     }
 
-    /// A catch-up longer than a round of one thread holds is told whole, in the order the peer's
-    /// table hands it, with nothing lost, and a sample its link brought before the watch came is
-    /// handed after it: the link is read no further while the catch-up is owed. A round of threads
-    /// takes it at once. Turned red by a catch-up a round too small for it tells as a loss, or one a
-    /// sample overtakes.
+    /// A catch-up of several declarations is told whole, in the order the peer's table hands it,
+    /// with nothing lost, and a sample its link brought before the watch came is handed after it:
+    /// the read walks the catch-up a declaration at a time and reads the link no further while it
+    /// is owed. Turned red by a catch-up told in part or as a loss, or one a sample overtakes.
     #[test]
-    fn a_catch_up_longer_than_a_round_is_told_whole_and_in_order_before_what_follows() {
+    fn a_catch_up_is_told_whole_and_in_order_before_what_follows() {
         use wz_capi_port::{SubscriberSink, WireKey};
         use wz_session_core::locality::Locality;
-        use wz_session_core::round::ONE_THREAD_RECORDS;
         use wz_session_core::sink::SampleRef;
 
         const KEYS: [&str; 4] = ["demo/w/a", "demo/w/b", "demo/w/c", "demo/w/d"];
-        const _: () = assert!(KEYS.len() > ONE_THREAD_RECORDS);
         let router = Router::start(CatchAll::None);
         let engine = open(&router);
         let order: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -221,12 +219,12 @@ mod watched {
                 "demo/w/push",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         into.lock().unwrap().push("sample".to_owned());
                     }),
-                },
+                ),
             )
             .expect("the session declares the subscriber");
         let early = Log::new();
@@ -474,8 +472,8 @@ mod watched {
     /// of at once, as on a session that goes on: the ended session keeps what it holds until the
     /// program's close, but not a watch the program undeclared, whose owner waits for its sink to be
     /// let go of. The CONTROL is the sink the ended session still holds before the undeclare.
-    /// Turned red by an undeclare that reaches only a live session (`CoopEngine::live` in place of
-    /// `CoopEngine::unreleased`), which leaves the sink to the close.
+    /// Turned red by an undeclare that reaches only a live session (`Session::live` in place of
+    /// `Session::unreleased`), which leaves the sink to the close.
     #[test]
     fn a_watch_undeclared_after_a_step_ended_the_session_is_let_go_of_at_once() {
         let router = Router::start(CatchAll::None);
@@ -492,9 +490,13 @@ mod watched {
             2,
             "CONTROL: the ended session still holds the sink"
         );
-        assert!(engine.undeclare_decl_watch(id));
+        assert_eq!(engine.undeclare_entity(id), Retraction::Retracted);
         assert_eq!(Arc::strong_count(&log.sink), 1, "the engine let go of it");
-        assert!(!engine.undeclare_decl_watch(id), "undeclared once only");
+        assert_ne!(
+            engine.undeclare_entity(id),
+            Retraction::Retracted,
+            "undeclared once only"
+        );
         SessionDrive::close(&*engine);
     }
 
@@ -509,9 +511,13 @@ mod watched {
         let kept = Log::new();
         let id = watch(&engine, DeclPlane::Subscribers, &gone);
         watch(&engine, DeclPlane::Subscribers, &kept);
-        assert!(engine.undeclare_decl_watch(id));
+        assert_eq!(engine.undeclare_entity(id), Retraction::Retracted);
         assert_eq!(Arc::strong_count(&gone.sink), 1, "the engine let go of it");
-        assert!(!engine.undeclare_decl_watch(id), "undeclared once only");
+        assert_eq!(
+            engine.undeclare_entity(id),
+            Retraction::Unknown,
+            "undeclared once only"
+        );
 
         router.send(Command::DeclareSubscriber(3, "demo/w/sub"));
         let declared = Seen::Declared(3, "demo/w/sub".to_owned());
@@ -648,11 +654,11 @@ mod watched {
         }
     }
 
-    /// A watch declared from inside another watch's call, while the round is handed out, is
-    /// declared, not refused, and told what the peer held by the next round.
+    /// A watch declared from inside another watch's call, while the watches' calls are handed out,
+    /// is declared, not refused, and told what the peer held by a later hand-out.
     #[cfg(any(feature = "query", feature = "queryable"))]
     #[test]
-    fn a_watch_declared_inside_a_call_is_told_what_the_peer_held_by_the_next_round() {
+    fn a_watch_declared_inside_a_call_is_told_what_the_peer_held_by_a_later_hand_out() {
         use crate::EngineHold;
 
         let router = Router::start(CatchAll::None);
@@ -666,7 +672,7 @@ mod watched {
         });
 
         let late = Arc::new(Log::new());
-        let declared_inside: Arc<Mutex<Option<Result<u64, Refusal>>>> = Arc::default();
+        let declared_inside: Arc<Mutex<Option<Result<EntityRow, Refusal>>>> = Arc::default();
         let trigger: SharedCall = {
             let session = EngineHold::downgrade(&engine);
             let late = Arc::clone(&late);
@@ -709,7 +715,7 @@ mod watched {
     }
 
     /// What a peer declares is told in the order it arrived among the session's other deliveries:
-    /// a declaration ahead of the sample the peer sent after it, as records of one round.
+    /// a declaration ahead of the sample the peer sent after it, each handed as it is read.
     #[test]
     fn a_declaration_is_told_ahead_of_the_sample_sent_after_it() {
         use wz_capi_port::{SubscriberSink, WireKey};
@@ -739,15 +745,12 @@ mod watched {
                 "demo/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: {
-                        let order = Arc::clone(&order);
-                        SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                            order.lock().unwrap().push("sample");
-                        })
-                    },
-                },
+                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                    let order = Arc::clone(&order);
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                        order.lock().unwrap().push("sample");
+                    })
+                }),
             )
             .expect("declared");
         router.send(Command::DeclareSubscriber(3, "demo/w/order"));
@@ -770,7 +773,7 @@ mod watched {
         let engine = open(&router);
         let kept = Log::new();
         watch(&engine, DeclPlane::Subscribers, &kept);
-        let own: Arc<Mutex<Option<u64>>> = Arc::default();
+        let own: Arc<Mutex<Option<EntityRow>>> = Arc::default();
         let undeclared: Arc<Mutex<Vec<bool>>> = Arc::default();
         let told: Arc<Mutex<Vec<Seen>>> = Arc::default();
         let sink: SharedCall = {
@@ -792,7 +795,7 @@ mod watched {
                     undeclared
                         .lock()
                         .unwrap()
-                        .push(engine.undeclare_decl_watch(own));
+                        .push(engine.undeclare_entity(own) == Retraction::Retracted);
                 }
             })
         };

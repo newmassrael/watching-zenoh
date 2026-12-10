@@ -1,0 +1,979 @@
+//
+// Copyright (c) 2023 ZettaScale Technology
+//
+// This program and the accompanying materials are made available under the
+// terms of the Eclipse Public License 2.0 which is available at
+// http://www.eclipse.org/legal/epl-2.0, or the Apache License, Version 2.0
+// which is available at https://www.apache.org/licenses/LICENSE-2.0.
+//
+// SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+//
+// Contributors:
+//   ZettaScale Zenoh Team, <zenoh@zettascale.tech>
+//
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+// Modified by newmassrael in 2026 for watching-zenoh. Derived from zenoh 1.10.2, files
+// src/api/plugins.rs and src/net/runtime/adminspace.rs (https://github.com/eclipse-zenoh/zenoh, tag
+// 1.10.2): the names and the signatures of `RunningPlugin`, `Response` and the
+// `RunningPluginTrait` methods `config_checker` and `adminspace_getter`, the admin space's check of
+// a plugin's configuration, which puts a change to the started plugin of that name, and its
+// `plugins_status` handler, which asks each started plugin for its part of the space. The plugins
+// manager and the loading and the starting of a plugin are not here.
+
+//! The plugins a node runs, as a change of the node's configuration reaches them.
+//!
+//! Upstream hot-reloads a plugin through its configuration: a write below `plugins/<name>`, by the
+//! admin space's `config/**` or by the application, merges into the plugin's document, and the
+//! document before and the one after are put to the started plugin `<name>`
+//! ([`RunningPluginTrait::config_checker`]) before the write lands. The plugin applies the change
+//! there (the storage manager adds and removes its storages), may answer with another document
+//! to hold instead, or refuses, and a refused write leaves the configuration as it was. A plugin
+//! that is not started accepts any document.
+//!
+//! The admin space hangs that check on the node's configuration when it starts
+//! (`zenoh/src/net/runtime/adminspace.rs` @ `config.set_plugin_validator(Arc::downgrade(&admin));`),
+//! and this crate's does the same, whichever engine the node runs on. What starts a plugin here is
+//! the application, by [`Session::start_plugin`](crate::Session::start_plugin), where upstream's
+//! plugins manager starts one from the configuration.
+//!
+//! The admin space lists the started plugins and answers `status/plugins/<name>/**` with what the
+//! plugin of that name answers ([`RunningPluginTrait::adminspace_getter`]), as upstream's handler
+//! asks it at each query.
+
+#[cfg(wz_engine)]
+use std::panic::AssertUnwindSafe;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
+
+#[cfg(wz_engine)]
+use wz_admin::adminspace::{AdminPlugin, AdminPluginState, AdminPluginStatusLeaf};
+#[cfg(wz_engine)]
+use zenoh_keyexpr::keyexpr;
+use zenoh_result::{bail, ZResult};
+use zenoh_util::ffi::{JsonKeyValueMap, JsonValue};
+
+use crate::api::key_expr::KeyExpr;
+
+type Document = serde_json::Map<String, serde_json::Value>;
+
+/// A started plugin.
+pub type RunningPlugin = Box<dyn RunningPluginTrait + Send + Sync + 'static>;
+
+/// A Response for the administration space.
+#[non_exhaustive]
+#[derive(Debug, Clone)]
+pub struct Response {
+    /// The key the response is replied under.
+    pub key: String,
+    /// The value replied, as JSON.
+    pub value: JsonValue,
+}
+
+impl Response {
+    /// A response of `value` under `key`.
+    pub fn new(key: String, value: serde_json::Value) -> Self {
+        Self {
+            key,
+            value: value.into(),
+        }
+    }
+}
+
+/// What a started plugin answers. Of upstream's trait, the check of a change of the plugin's
+/// configuration and its part of the admin space; its report arrives with the plugins manager.
+/// Its versions are the two methods upstream's trait does not have: upstream's plugins manager
+/// reads them off the plugin's type (`Plugin::PLUGIN_VERSION`, `Plugin::PLUGIN_LONG_VERSION`), and
+/// a plugin an application starts here states them itself.
+pub trait RunningPluginTrait: Send + Sync {
+    /// The plugin's version, which the admin space reports in the plugin's record, as upstream's
+    /// reports a statically linked plugin's
+    /// (`plugins/zenoh-plugin-trait/src/manager/static_plugin.rs` @ `Some(P::PLUGIN_VERSION)`).
+    /// Upstream's plugins state the version of their crate
+    /// (`plugins/zenoh-plugin-trait/src/plugin.rs` @ `env!("CARGO_PKG_VERSION")`).
+    fn plugin_version(&self) -> &'static str;
+
+    /// The plugin's long version, which the admin space reports in the plugin's record, as
+    /// upstream's reports a statically linked plugin's
+    /// (`plugins/zenoh-plugin-trait/src/manager/static_plugin.rs` @ `Some(P::PLUGIN_LONG_VERSION)`).
+    /// Upstream's plugins state the git description of the build, `v` before it, and `v` before
+    /// their crate's version when the build has no git (`plugins/zenoh-plugin-trait/src/plugin.rs`
+    /// @ `git_version!(prefix = "v", cargo_prefix = "v")`); a plugin here states the same by
+    /// calling that macro itself.
+    fn plugin_long_version(&self) -> &'static str;
+
+    /// Function that will be called when the configuration relevant to the plugin is about to change.
+    ///
+    /// This function is called with 3 arguments:
+    /// * `path`, the relative path from the plugin's configuration root to the changed value.
+    /// * `current`, the current configuration of the plugin (from its root).
+    /// * `new`, the proposed new configuration of the plugin.
+    ///
+    /// It may return one of 3 cases:
+    /// * `Err` indicates that the plugin refuses this configuration change, cancelling it altogether.
+    ///   Useful when the changes affect settings that aren't hot-configurable for your plugin.
+    /// * `Ok(None)` indicates that the plugin has accepted the configuration change.
+    /// * `Ok(Some(value))` indicates that the plugin would rather the new configuration be `value`.
+    fn config_checker(
+        &self,
+        _path: &str,
+        _current: &JsonKeyValueMap,
+        _new: &JsonKeyValueMap,
+    ) -> ZResult<Option<JsonKeyValueMap>> {
+        bail!("Runtime configuration change not supported");
+    }
+    /// Used to request the plugin's status for the administration space.
+    /// Function called on any query on the admin space that matches this plugin's sub-part of the admin space.
+    /// Thus the plugin can reply with its contribution to the global admin space of this zenohd.
+    /// Parameters:
+    /// * `key_expr`: the key_expr selector of the query. This key_expr is
+    ///   exactly the same as it was requested by the user, for example "@/ROUTER_ID/router/plugins/PLUGIN_NAME/some/plugin/info" or "@/*/router/plugins/*/foo/bar".
+    ///   But the plugin's [RunningPluginTrait::adminspace_getter] is called only if the key_expr matches the `plugin_status_key`
+    /// * `plugin_status_key`: the actual path to the plugin's status in the admin space. For example "@/ROUTER_ID/router/plugins/PLUGIN_NAME"
+    ///   Return value:
+    /// * `Ok(Vec<Response>)`: the list of responses to the query. For example if plugins can return information on subkeys "foo", "bar", "foo/buzz" and "bar/buzz"
+    ///   and it's requested with the query "@/ROUTER_ID/router/plugins/PLUGIN_NAME/*", it should return only information on "foo" and "bar" subkeys, but not on "foo/buzz" and "bar/buzz",
+    ///   as they don't match the query.
+    /// * `Err(ZError)`: A problem occurred when processing the query.
+    ///
+    /// If the plugin implements subplugins (as the storage plugin), then it should also reply with information about its subplugins with the same rules.
+    ///
+    /// A response whose key is not below `plugin_status_key` is not replied: the space answers a
+    /// plugin's leaves below the plugin's own key.
+    fn adminspace_getter<'a>(
+        &'a self,
+        _key_expr: &'a KeyExpr<'a>,
+        _plugin_status_key: &str,
+    ) -> ZResult<Vec<Response>> {
+        Ok(Vec::new())
+    }
+}
+
+/// A started plugin, as the table of a node holds it.
+type Shared = Arc<dyn RunningPluginTrait + Send + Sync>;
+
+/// The plugins started on a node, by name, which every session of the node shares.
+#[derive(Clone, Default)]
+pub(crate) struct StartedPlugins(Arc<Started>);
+
+#[derive(Default)]
+struct Started(Mutex<BTreeMap<String, Shared>>);
+
+impl StartedPlugins {
+    /// Run `plugin` as the started plugin `name`, in place of one started under that name before.
+    pub(crate) fn start(&self, name: &str, plugin: RunningPlugin) {
+        let replaced = self.0.lock().insert(name.to_owned(), Arc::from(plugin));
+        // Dropped once the table is let go of: a plugin's drop undeclares what it declared on the
+        // node, and may wait for a callback of its own that writes a plugin's configuration, which
+        // asks this table.
+        drop(replaced);
+    }
+
+    /// Stop the started plugin `name`; whether one was started.
+    pub(crate) fn stop(&self, name: &str) -> bool {
+        let stopped = self.0.lock().remove(name);
+        stopped.is_some()
+    }
+
+    /// Stop every started plugin, as the node closes: a plugin holds entities of the node's
+    /// sessions, which hold the node, so a plugin left in the table would keep the node alive.
+    pub(crate) fn stop_all(&self) {
+        let stopped = std::mem::take(&mut *self.0.lock());
+        drop(stopped);
+    }
+
+    /// Put every later change of a plugin's document in `config` to the plugin of that name. The
+    /// configuration holds the check weakly; the node holds it for as long as it lives. A build
+    /// with no engine opens no node to hang it on.
+    #[cfg(any(wz_engine, test))]
+    pub(crate) fn check_changes_of(
+        &self,
+        config: &crate::api::config::Notifier<zenoh_config::ExpandedConfig>,
+    ) {
+        config.lock().set_plugin_validator(Arc::downgrade(&self.0));
+    }
+
+    /// The plugins' part of the admin space of the node `zid` runs as `whatami`.
+    #[cfg(wz_engine)]
+    pub(crate) fn admin_status(&self, zid: &str, whatami: &str) -> PluginsStatus {
+        PluginsStatus {
+            plugins: self.clone(),
+            root: format!("@/{zid}/{whatami}/status/plugins"),
+        }
+    }
+}
+
+/// The started plugins as a node's admin space lists them, and the key their own parts hang off.
+/// The admin space is a node's, so a build with no engine has none.
+#[cfg(wz_engine)]
+#[derive(Clone)]
+pub(crate) struct PluginsStatus {
+    plugins: StartedPlugins,
+    root: String,
+}
+
+#[cfg(wz_engine)]
+impl PluginsStatus {
+    /// The record of each started plugin at a query of `query`, with the leaves of the plugin's own
+    /// part of the space the plugin answers (upstream's `plugins_status`,
+    /// `zenoh/src/net/runtime/adminspace.rs` @
+    /// `plugin.instance().adminspace_getter(key_expr, plugin_key)`). A plugin's path is the one of
+    /// a plugin built into the program, as the admin space reports every such plugin.
+    pub(crate) fn records(&self, query: &str) -> Vec<AdminPlugin> {
+        // Asked once the table is let go of, as a check is: a plugin may start or stop another.
+        let started: Vec<(String, Shared)> = self
+            .plugins
+            .0
+            .lock()
+            .iter()
+            .map(|(name, plugin)| (name.clone(), plugin.clone()))
+            .collect();
+        let query = KeyExpr::try_from(query).ok();
+        started
+            .into_iter()
+            .map(|(name, plugin)| {
+                let leaves = query
+                    .as_ref()
+                    .map(|query| self.leaves(&name, plugin.as_ref(), query))
+                    .unwrap_or_default();
+                AdminPlugin::wz_static(
+                    &name,
+                    &name,
+                    Some(plugin.plugin_version()),
+                    AdminPluginState::Started,
+                )
+                .with_long_version(plugin.plugin_long_version())
+                .with_status_leaves(leaves)
+            })
+            .collect()
+    }
+
+    /// What the plugin `name` answers of its part of the space to `query`: nothing for a query
+    /// that does not reach into it, for a plugin that fails or panics, and for a response under a
+    /// key outside it or that is no key.
+    fn leaves(
+        &self,
+        name: &str,
+        plugin: &(dyn RunningPluginTrait + Send + Sync),
+        query: &KeyExpr<'_>,
+    ) -> Vec<AdminPluginStatusLeaf> {
+        let plugin_key = format!("{}/{name}", self.root);
+        let reached =
+            keyexpr::new(&format!("{plugin_key}/**")).is_ok_and(|space| query.intersects(space));
+        if !reached {
+            return Vec::new();
+        }
+        let answered = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            plugin.adminspace_getter(query, &plugin_key)
+        }));
+        let responses = match answered {
+            Ok(Ok(responses)) => responses,
+            Ok(Err(e)) => {
+                tracing::error!("Plugin {} bailed from responding to {}: {}", name, query, e);
+                return Vec::new();
+            }
+            Err(panic) => {
+                match panic
+                    .downcast_ref::<String>()
+                    .map(String::as_str)
+                    .or_else(|| panic.downcast_ref::<&str>().copied())
+                {
+                    Some(e) => tracing::error!(
+                        "Plugin {} panicked while responding to {}: {}",
+                        name,
+                        query,
+                        e
+                    ),
+                    None => tracing::error!(
+                        "Plugin {} panicked while responding to {}. The panic message couldn't be recovered.",
+                        name,
+                        query
+                    ),
+                }
+                return Vec::new();
+            }
+        };
+        responses
+            .into_iter()
+            .filter_map(|response| {
+                let suffix = response
+                    .key
+                    .strip_prefix(plugin_key.as_str())
+                    .and_then(|rest| rest.strip_prefix('/'))
+                    .filter(|_| keyexpr::new(response.key.as_str()).is_ok());
+                let Some(suffix) = suffix else {
+                    tracing::error!("Error: plugin {} replied with an invalid key", plugin_key);
+                    return None;
+                };
+                let body = serde_json::Value::from(response.value).to_string();
+                Some(AdminPluginStatusLeaf::new(suffix, body))
+            })
+            .collect()
+    }
+}
+
+/// Where the storage a node hosts is placed when its add named no volume (wz's
+/// `storage-placement` door), which every session of the node shares.
+#[cfg(feature = "storage-placement")]
+pub use wz_admin::adminspace::UnnamedStorageVolume;
+
+/// The node's placement of a storage added without a volume, shared by its sessions as the
+/// started plugins are.
+#[cfg(feature = "storage-placement")]
+#[derive(Clone, Default)]
+pub(crate) struct UnnamedStorages(Arc<Mutex<UnnamedStorageVolume>>);
+
+#[cfg(feature = "storage-placement")]
+impl UnnamedStorages {
+    pub(crate) fn set(&self, placement: UnnamedStorageVolume) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = placement;
+    }
+
+    #[cfg(wz_engine)]
+    pub(crate) fn get(&self) -> UnnamedStorageVolume {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl Started {
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Shared>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// Upstream's `impl ConfigValidator for AdminSpace`: the started plugin of the name checks the
+/// change, and one that is not started accepts it.
+impl zenoh_config::ConfigValidator for Started {
+    fn check_config(
+        &self,
+        name: &str,
+        path: &str,
+        current: &Document,
+        new: &Document,
+    ) -> ZResult<Option<Document>> {
+        // The plugin is taken out of the table before it is asked, so a plugin that starts or
+        // stops another one while it checks does not wait on itself.
+        let Some(plugin) = self.lock().get(name).cloned() else {
+            tracing::warn!("Plugin `{}` is not started", name);
+            return Ok(None);
+        };
+        plugin
+            .config_checker(path, &current.into(), &new.into())
+            .map(|answer| answer.map(Into::into))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use zenoh_result::{bail, ZResult};
+    use zenoh_util::ffi::JsonKeyValueMap;
+
+    use super::{RunningPluginTrait, StartedPlugins};
+    use crate::api::config::Notifier;
+
+    /// What a plugin is asked, and how it answers.
+    struct Checker {
+        asked: Arc<Mutex<Vec<(String, serde_json::Value, serde_json::Value)>>>,
+        answer: fn(&JsonKeyValueMap) -> ZResult<Option<JsonKeyValueMap>>,
+    }
+
+    impl RunningPluginTrait for Checker {
+        fn plugin_version(&self) -> &'static str {
+            "0.0.1"
+        }
+
+        fn plugin_long_version(&self) -> &'static str {
+            "v0.0.1"
+        }
+
+        fn config_checker(
+            &self,
+            path: &str,
+            current: &JsonKeyValueMap,
+            new: &JsonKeyValueMap,
+        ) -> ZResult<Option<JsonKeyValueMap>> {
+            self.asked.lock().unwrap().push((
+                path.to_owned(),
+                serde_json::Value::Object(current.into()),
+                serde_json::Value::Object(new.into()),
+            ));
+            (self.answer)(new)
+        }
+    }
+
+    struct Silent;
+    impl RunningPluginTrait for Silent {
+        fn plugin_version(&self) -> &'static str {
+            "0.0.1"
+        }
+
+        fn plugin_long_version(&self) -> &'static str {
+            "v0.0.1"
+        }
+    }
+
+    fn node() -> (Notifier<zenoh_config::ExpandedConfig>, StartedPlugins) {
+        let config = Notifier::new(zenoh_config::Config::default().expanded());
+        let plugins = StartedPlugins::default();
+        plugins.check_changes_of(&config);
+        (config, plugins)
+    }
+
+    /// A change of a started plugin's document is put to it with the document before and after
+    /// and the path below the plugin, and lands as it answers: as written, as the document it
+    /// would rather hold, or not at all. Turned red by a check that does not reach the plugin of
+    /// the name, by a refusal that still lands, or by an answer that is not what lands.
+    #[test]
+    fn a_change_of_a_started_plugin_lands_as_the_plugin_answers() {
+        let (config, plugins) = node();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        plugins.start(
+            "probe",
+            Box::new(Checker {
+                asked: asked.clone(),
+                answer: |new| {
+                    let new: serde_json::Map<String, serde_json::Value> = new.into();
+                    match new.get("mode").and_then(serde_json::Value::as_str) {
+                        Some("refuse") => bail!("not this one"),
+                        Some("swap") => Ok(Some(
+                            serde_json::json!({ "mode": "swapped" })
+                                .as_object()
+                                .expect("an object")
+                                .into(),
+                        )),
+                        _ => Ok(None),
+                    }
+                },
+            }),
+        );
+
+        config
+            .insert_json5("plugins/probe/mode", r#""kept""#)
+            .expect("accepted");
+        assert_eq!(
+            config.lock().get_json("plugins/probe/mode").expect("held"),
+            r#""kept""#
+        );
+        assert!(config
+            .insert_json5("plugins/probe/mode", r#""refuse""#)
+            .is_err());
+        assert_eq!(
+            config.lock().get_json("plugins/probe/mode").expect("held"),
+            r#""kept""#,
+            "a refused change does not land"
+        );
+        config
+            .insert_json5("plugins/probe/mode", r#""swap""#)
+            .expect("accepted");
+        assert_eq!(
+            config.lock().get_json("plugins/probe/mode").expect("held"),
+            r#""swapped""#
+        );
+        config.remove("plugins/probe/mode").expect("accepted");
+
+        let asked = asked.lock().unwrap();
+        let paths: Vec<&str> = asked.iter().map(|(path, _, _)| path.as_str()).collect();
+        assert_eq!(paths, ["mode", "mode", "mode", "mode"]);
+        assert_eq!(asked[0].1, serde_json::json!({}));
+        assert_eq!(asked[0].2, serde_json::json!({ "mode": "kept" }));
+        assert_eq!(asked[2].1, serde_json::json!({ "mode": "kept" }));
+        assert_eq!(asked[3].1, serde_json::json!({ "mode": "swapped" }));
+        assert_eq!(asked[3].2, serde_json::json!({}));
+    }
+
+    /// A plugin that is not started, or no longer, accepts any document, and one whose check is
+    /// upstream's default refuses every change. Turned red by a check put to a plugin of another
+    /// name, by a stopped plugin still asked, or by a default that accepts.
+    #[test]
+    fn a_change_of_a_plugin_not_started_lands_as_written() {
+        let (config, plugins) = node();
+        config
+            .insert_json5("plugins/other/a", "1")
+            .expect("nobody checks it");
+        plugins.start("other", Box::new(Silent));
+        assert!(config.insert_json5("plugins/other/a", "2").is_err());
+        assert_eq!(
+            config.lock().get_json("plugins/other/a").expect("held"),
+            "1"
+        );
+        assert!(plugins.stop("other"));
+        assert!(!plugins.stop("other"));
+        config
+            .insert_json5("plugins/other/a", "3")
+            .expect("nobody checks it");
+        assert_eq!(
+            config.lock().get_json("plugins/other/a").expect("held"),
+            "3"
+        );
+    }
+    /// A plugin started on a node a runtime opened checks each write of its configuration that
+    /// comes by the admin space, as one on a node `open` made does: the runtime starts the space
+    /// for its node on a session of its own, and the write of another session of the node reaches
+    /// it. Turned red by a runtime that starts no admin space for its node.
+    #[cfg(wz_engine)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_started_plugin_of_a_runtime_checks_the_writes_of_its_admin_space() {
+        use std::time::{Duration, Instant};
+
+        use zenoh_core::Wait;
+
+        use crate::api::runtime::{init, RuntimeBuilder};
+
+        let config: zenoh_config::Config = crate::config::Config::from_json5(
+            r#"{ mode: "peer",
+                 listen: { endpoints: ["tcp/127.0.0.1:0"] },
+                 scouting: { multicast: { enabled: false } },
+                 adminspace: { enabled: true, permissions: { read: true, write: true } } }"#,
+        )
+        .expect("a configuration zenoh reads")
+        .into();
+        let mut runtime = RuntimeBuilder::new(config).build().await.expect("builds");
+        runtime.start().await.expect("starts");
+        let session = init(runtime.clone().into()).await.expect("a session");
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        session.start_plugin(
+            "volumes",
+            Box::new(Checker {
+                asked: asked.clone(),
+                answer: |_| Ok(None),
+            }),
+        );
+        let zid = session.zid();
+        session
+            .put(
+                format!("@/{zid}/peer/config/plugins/volumes/volume"),
+                r#""mem""#,
+            )
+            .wait()
+            .expect("puts");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while asked.lock().unwrap().is_empty() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        {
+            let asked = asked.lock().unwrap();
+            let [(path, current, new)] = asked.as_slice() else {
+                panic!("the plugin is asked once: {asked:?}");
+            };
+            assert_eq!(path, "volume");
+            assert_eq!(current, &serde_json::json!({}));
+            assert_eq!(new, &serde_json::json!({ "volume": "mem" }));
+        }
+        assert_eq!(
+            session
+                .config()
+                .get("plugins/volumes/volume")
+                .expect("the write landed"),
+            r#""mem""#
+        );
+        runtime.close().await.expect("closes");
+    }
+
+    /// A storage intent written to the admin space reaches the storage manager as the write of its
+    /// document it leaves: an add declares the storage, a removal leaves it out, and an add of a
+    /// storage the document declares writes nothing. Turned red by an admin space that writes the
+    /// intent as a key of the configuration (`write_storage_intent` in `on_config_write`).
+    #[cfg(wz_engine)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_storage_intent_of_the_admin_space_is_a_write_of_the_managers_document() {
+        use std::time::{Duration, Instant};
+
+        use zenoh_core::Wait;
+
+        let config = crate::config::Config::from_json5(
+            r#"{ mode: "peer",
+                 scouting: { multicast: { enabled: false } },
+                 adminspace: { enabled: true, permissions: { read: true, write: true } } }"#,
+        )
+        .expect("a configuration zenoh reads");
+        let session = crate::open(config).await.expect("opens");
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        session.start_plugin(
+            "storage_manager",
+            Box::new(Checker {
+                asked: asked.clone(),
+                answer: |_| Ok(None),
+            }),
+        );
+        let zid = session.zid();
+        let act = |key: &str, payload: &str| {
+            session
+                .put(format!("@/{zid}/peer/config/{key}"), payload.to_owned())
+                .wait()
+                .expect("puts");
+        };
+        let asked_times = |times: usize| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while asked.lock().unwrap().len() < times && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            asked.lock().unwrap().len()
+        };
+
+        act("storage-add", "s1:demo/**");
+        assert_eq!(asked_times(1), 1);
+        act("storage-add", "s1:other/**");
+        act("storage-del", "s1");
+        assert_eq!(
+            asked_times(2),
+            2,
+            "an add of a declared storage writes nothing"
+        );
+
+        let declared = serde_json::json!({
+            "storages": { "s1": { "key_expr": "demo/**", "volume": "memory" } }
+        });
+        {
+            let asked = asked.lock().unwrap();
+            assert_eq!(
+                asked[0],
+                (String::new(), serde_json::json!({}), declared.clone())
+            );
+            assert_eq!(
+                asked[1],
+                (
+                    String::new(),
+                    declared,
+                    serde_json::json!({ "storages": {} })
+                )
+            );
+        }
+        assert_eq!(
+            session
+                .config()
+                .get("plugins/storage_manager")
+                .expect("the document is held"),
+            r#"{"storages":{}}"#
+        );
+        session.close().await.expect("closes");
+    }
+
+    /// A storage intent that names no volume is written where the node places such storages: on
+    /// its filesystem volume, in the directory of the storage's name in upstream's object form,
+    /// and a name that cannot be a directory writes nothing. Turned red by an admin space that
+    /// does not read the node's placement (`Session::place_unnamed_storages`).
+    #[cfg(all(feature = "storage-placement", wz_engine))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_storage_intent_naming_no_volume_is_written_where_the_node_places_it() {
+        use std::time::{Duration, Instant};
+
+        use zenoh_core::Wait;
+
+        use super::UnnamedStorageVolume;
+
+        let config = crate::config::Config::from_json5(
+            r#"{ mode: "peer",
+                 scouting: { multicast: { enabled: false } },
+                 adminspace: { enabled: true, permissions: { read: true, write: true } } }"#,
+        )
+        .expect("a configuration zenoh reads");
+        let session = crate::open(config).await.expect("opens");
+        session.place_unnamed_storages(UnnamedStorageVolume::Filesystem("fs".to_owned()));
+        let zid = session.zid();
+        let act = |payload: &str| {
+            session
+                .put(
+                    format!("@/{zid}/peer/config/storage-add"),
+                    payload.to_owned(),
+                )
+                .wait()
+                .expect("puts");
+        };
+        let document = || session.config().get("plugins/storage_manager").ok();
+
+        act("a/b:refused/**");
+        act("s1:demo/**");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while document().is_none() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let written: serde_json::Value =
+            serde_json::from_str(&document().expect("the document is held")).expect("JSON");
+        assert_eq!(
+            written,
+            serde_json::json!({
+                "storages": { "s1": { "key_expr": "demo/**", "volume": { "id": "fs", "dir": "s1" } } }
+            })
+        );
+        session.close().await.expect("closes");
+    }
+
+    /// A plugin that says when it is dropped.
+    struct Dropped(Arc<std::sync::atomic::AtomicBool>);
+
+    impl RunningPluginTrait for Dropped {
+        fn plugin_version(&self) -> &'static str {
+            "0.0.1"
+        }
+
+        fn plugin_long_version(&self) -> &'static str {
+            "v0.0.1"
+        }
+    }
+
+    impl Drop for Dropped {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    fn dropped() -> (Dropped, Arc<std::sync::atomic::AtomicBool>) {
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        (Dropped(flag.clone()), flag)
+    }
+
+    /// Stopping every plugin drops each one and leaves none to check a change. Turned red by a
+    /// stop that leaves a plugin in the table.
+    #[test]
+    fn stopping_every_plugin_drops_each_one() {
+        let (config, plugins) = node();
+        let (first, first_dropped) = dropped();
+        let (second, second_dropped) = dropped();
+        plugins.start("first", Box::new(first));
+        plugins.start("second", Box::new(second));
+        plugins.stop_all();
+        assert!(first_dropped.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(second_dropped.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(!plugins.stop("first"), "no plugin is left started");
+        config
+            .insert_json5("plugins/first/a", "1")
+            .expect("nobody checks it");
+    }
+
+    /// The plugins of a node are stopped when the node closes, whether a session `open` made or
+    /// the runtime closes it: a plugin holds entities of the node, which hold the node. Turned red
+    /// by a close of either that leaves its plugins started (`close_inner` of the session that
+    /// owns the engine, `RuntimeCore::close`).
+    #[cfg(wz_engine)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_node_that_closes_stops_its_plugins() {
+        use crate::api::runtime::{init, RuntimeBuilder};
+
+        let peer = || {
+            crate::config::Config::from_json5(
+                r#"{ mode: "peer", scouting: { multicast: { enabled: false } } }"#,
+            )
+            .expect("a configuration zenoh reads")
+        };
+
+        let opened = crate::open(peer()).await.expect("opens");
+        let (plugin, opened_dropped) = dropped();
+        opened.start_plugin("probe", Box::new(plugin));
+        opened.close().await.expect("closes");
+        assert!(
+            opened_dropped.load(std::sync::atomic::Ordering::SeqCst),
+            "the close of an opened node stops its plugins"
+        );
+
+        let mut runtime = RuntimeBuilder::new(peer().into())
+            .build()
+            .await
+            .expect("builds");
+        runtime.start().await.expect("starts");
+        let session = init(runtime.clone().into()).await.expect("a session");
+        let (plugin, runtime_dropped) = dropped();
+        session.start_plugin("probe", Box::new(plugin));
+        runtime.close().await.expect("closes");
+        assert!(
+            runtime_dropped.load(std::sync::atomic::Ordering::SeqCst),
+            "the close of a runtime stops the plugins of its node"
+        );
+    }
+
+    /// A plugin that answers its part of the admin space: two leaves of its own, each only to a
+    /// query it reaches, and always one under a key beside its own; it counts the queries it is
+    /// asked.
+    #[cfg(wz_engine)]
+    struct Reporter(Arc<std::sync::atomic::AtomicUsize>);
+
+    #[cfg(wz_engine)]
+    impl RunningPluginTrait for Reporter {
+        fn plugin_version(&self) -> &'static str {
+            "1.2.3"
+        }
+
+        fn plugin_long_version(&self) -> &'static str {
+            "v1.2.3-4-g0123abc"
+        }
+
+        fn adminspace_getter<'a>(
+            &'a self,
+            key_expr: &'a crate::api::key_expr::KeyExpr<'a>,
+            plugin_status_key: &str,
+        ) -> ZResult<Vec<super::Response>> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let responses = [
+                super::Response::new(
+                    format!("{plugin_status_key}/version"),
+                    serde_json::json!("1.2.3"),
+                ),
+                super::Response::new(
+                    format!("{plugin_status_key}/stores/a"),
+                    serde_json::json!({ "count": 1 }),
+                ),
+            ];
+            let mut reached: Vec<super::Response> = responses
+                .into_iter()
+                .filter(|response| {
+                    zenoh_keyexpr::keyexpr::new(&response.key)
+                        .expect("a key")
+                        .intersects(key_expr)
+                })
+                .collect();
+            reached.push(super::Response::new(
+                format!("{plugin_status_key}-beside/leaf"),
+                serde_json::json!(0),
+            ));
+            Ok(reached)
+        }
+    }
+
+    /// A plugin whose part of the admin space fails.
+    #[cfg(wz_engine)]
+    struct Bailing;
+
+    #[cfg(wz_engine)]
+    impl RunningPluginTrait for Bailing {
+        fn plugin_version(&self) -> &'static str {
+            "0.0.1"
+        }
+
+        fn plugin_long_version(&self) -> &'static str {
+            "v0.0.1"
+        }
+
+        fn adminspace_getter<'a>(
+            &'a self,
+            _key_expr: &'a crate::api::key_expr::KeyExpr<'a>,
+            _plugin_status_key: &str,
+        ) -> ZResult<Vec<super::Response>> {
+            bail!("no status")
+        }
+    }
+
+    /// The admin space lists the started plugins and answers each one's part of it with what the
+    /// plugin answers: its path, and the leaves below its own key that the query reaches. A
+    /// plugin is not asked by a query that does not reach its part, a failing one answers its path
+    /// alone, and a stopped one is not listed; its record carries the version it states and
+    /// upstream's path of a statically linked plugin. Turned red by an admin space that hosts no
+    /// plugin (`plugins: &[]` in either engine's host), by a leaf replied outside the plugin's
+    /// key, by a plugin asked for a query of another part, by a record with no version
+    /// (`Some(plugin.plugin_version())` in `records`), or by a path other than upstream's.
+    #[cfg(wz_engine)]
+    #[test]
+    fn the_admin_space_answers_each_started_plugin_with_what_it_answers() {
+        use std::time::Duration;
+
+        use zenoh_core::Wait;
+
+        let session = crate::open(
+            crate::config::Config::from_json5(
+                r#"{ mode: "peer",
+                     scouting: { multicast: { enabled: false } },
+                     adminspace: { enabled: true } }"#,
+            )
+            .expect("a configuration zenoh reads"),
+        )
+        .wait()
+        .expect("opens");
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        session.start_plugin("reporter", Box::new(Reporter(asked.clone())));
+        session.start_plugin("bailing", Box::new(Bailing));
+        let root = format!("@/{}/peer", session.zid());
+        let answers = |selector: &str| -> Vec<(String, String)> {
+            let replies = session.get(selector).wait().expect("asks");
+            let mut got = Vec::new();
+            while let Ok(Some(reply)) = replies.recv_timeout(Duration::from_secs(2)) {
+                let sample = reply.result().expect("a sample");
+                got.push((
+                    sample.key_expr().as_str().to_owned(),
+                    sample
+                        .payload()
+                        .try_to_string()
+                        .expect("a text")
+                        .into_owned(),
+                ));
+            }
+            got.sort();
+            got
+        };
+        let status = format!("{root}/status/plugins");
+
+        assert_eq!(
+            answers(&format!("{status}/**")),
+            [
+                (
+                    format!("{status}/bailing/__path__"),
+                    "__static_lib__".to_owned()
+                ),
+                (
+                    format!("{status}/reporter/__path__"),
+                    "__static_lib__".to_owned()
+                ),
+                (
+                    format!("{status}/reporter/stores/a"),
+                    r#"{"count":1}"#.to_owned()
+                ),
+                (
+                    format!("{status}/reporter/version"),
+                    r#""1.2.3""#.to_owned()
+                ),
+            ]
+        );
+        assert_eq!(
+            answers(&format!("{status}/reporter/stores/*")),
+            [(
+                format!("{status}/reporter/stores/a"),
+                r#"{"count":1}"#.to_owned()
+            )]
+        );
+        let asked_before = asked.load(std::sync::atomic::Ordering::SeqCst);
+        let [(_, document)]: [(String, String); 1] =
+            answers(&root).try_into().expect("one root document");
+        let document: serde_json::Value = serde_json::from_str(&document).expect("JSON");
+        assert_eq!(
+            document["plugins"],
+            serde_json::json!({
+                "bailing": { "name": "bailing", "path": "__static_lib__" },
+                "reporter": { "name": "reporter", "path": "__static_lib__" },
+            })
+        );
+        assert_eq!(
+            asked.load(std::sync::atomic::Ordering::SeqCst),
+            asked_before,
+            "a query of the root does not reach a plugin's part"
+        );
+        // The record of a plugin linked into the program carries the version the plugin states
+        // and upstream's path of a statically linked plugin.
+        let [(_, record)]: [(String, String); 1] = answers(&format!("{root}/plugins/reporter"))
+            .try_into()
+            .expect("one record");
+        let record: serde_json::Value = serde_json::from_str(&record).expect("JSON");
+        assert_eq!(record["id"], "reporter");
+        assert_eq!(record["version"], "1.2.3");
+        assert_eq!(record["long_version"], "v1.2.3-4-g0123abc");
+        assert_eq!(record["path"], "__static_lib__");
+        assert_eq!(record["state"], "Started");
+
+        assert!(session.stop_plugin("reporter"));
+        assert_eq!(
+            answers(&format!("{status}/**")),
+            [(
+                format!("{status}/bailing/__path__"),
+                "__static_lib__".to_owned()
+            )]
+        );
+        session.close().wait().expect("closes");
+    }
+}

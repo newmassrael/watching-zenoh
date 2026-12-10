@@ -20,11 +20,16 @@
 //! * DUPLICATE ACKS: a segment with no data, no SYN, FIN or RST, acknowledging
 //!   what the direction's previous acknowledgement did with the same window,
 //!   while the peer has data outstanding;
-//! * RETRANSMISSIONS by kind, as the definitions Wireshark's TCP analysis uses
-//!   draw them: SPURIOUS when the peer had already acknowledged the data, FAST
-//!   when the peer sent two or more duplicate acknowledgements of its start and
-//!   the last within 20 ms, TIMEOUT otherwise; a keep-alive (one byte or none
-//!   just below the next sequence number) is none of them;
+//! * RETRANSMISSIONS by kind: SPURIOUS when the peer had already acknowledged
+//!   the data; FAST when the peer sent two or more duplicate acknowledgements
+//!   of its start and the last within 20 ms, as Wireshark's TCP analysis
+//!   draws it, or any duplicate acknowledgement of its start when the resend
+//!   came sooner after the data's first transmission than [`RTO_MIN_NS`];
+//!   PROBE when it came that soon and the peer had sent no duplicate
+//!   acknowledgement of its start; TIMEOUT otherwise. A keep-alive (one byte
+//!   or none just below the next sequence number) is none of them. Each
+//!   carries the time from its data's first transmission, and is marked when
+//!   a later D-SACK from the peer says it was not needed;
 //! * the gap from a SMALL segment (shorter than the receiver's stated maximum
 //!   segment size, 536 when the SYN was not seen) to the acknowledgement that
 //!   covers it, as its median and maximum: Nagle's algorithm meeting a delayed
@@ -51,6 +56,38 @@
 //! round trip in SYN to SYN/ACK and almost nothing in SYN/ACK to ACK; a tap
 //! beside the acceptor the reverse. Both are written, so a reader sees which
 //! side the tap stood on from which one is large.
+//!
+//! # Which transmission a retransmission is timed from
+//!
+//! The first transmission of the data it resends. A retransmission timer
+//! (RFC 6298, section 5) starts on a send with nothing outstanding and
+//! restarts on an acknowledgement of new data, both at or after the first
+//! transmission of the oldest data outstanding, and that is the data its
+//! expiry resends (rule 5.4). So an expiry comes at least one timeout after
+//! that transmission, and a resend sooner than the smallest timeout is not
+//! one. The probe timer of RACK-TLP (RFC 8985, section 7) restarts on each
+//! transmission of new data, and a tail loss probe with no new data to send
+//! resends the last segment sent, so for a probe the last new data and the
+//! resent data's first transmission are one instant. Timed from the last new
+//! data instead, an expiry of a timer started long before it would read as a
+//! probe. A direction remembers the first transmissions of the last
+//! [`SENT_HELD`] segments of its data the peer has not acknowledged; a resend
+//! of data older than those, or of a packet with no clock, is not timed, and so
+//! is neither a probe nor fast for coming early.
+//!
+//! # What a D-SACK says of a retransmission
+//!
+//! A receiver that gets bytes it already holds reports them in the first
+//! block of a SACK option (a D-SACK, RFC 2883), which tells the sender its
+//! retransmission of them was not needed (RFC 3708). Here the first block,
+//! when it lies below the acknowledgement or inside the second block, marks
+//! the most recent retransmission of the acknowledged direction that holds it
+//! and that no D-SACK marked before: the duplicate a receiver reports is the
+//! copy that arrived second, the later transmission. The kind stays what the
+//! resend was, so a probe the peer received twice is a probe that was not
+//! needed. A D-SACK that names no retransmission the direction remembers (the
+//! network duplicated a segment, or the retransmission is older than the last
+//! [`RESENT_HELD`]) marks nothing.
 //!
 //! # Where a flight ends
 //!
@@ -85,16 +122,26 @@ pub const GAPS_HELD: usize = 4096;
 /// How recent the last duplicate acknowledgement must be for a retransmission
 /// to be fast.
 pub const FAST_RETRANSMIT_NS: u64 = 20_000_000;
+/// The smallest retransmission timeout this reading holds a sender to: Linux's
+/// `TCP_RTO_MIN`, 200 ms. A resend sooner than this after its data was first
+/// sent is read as no timeout. A stack may be set lower (FreeBSD's default
+/// floor is 30 ms), so each retransmission carries that time, and a reader
+/// that holds a sender to a lower floor reads it as a timeout from there.
+pub const RTO_MIN_NS: u64 = 200_000_000;
+/// First transmissions of unacknowledged data one direction remembers, to time
+/// a retransmission from.
+pub const SENT_HELD: usize = 64;
+/// Retransmissions one direction remembers for a later D-SACK to mark.
+pub const RESENT_HELD: usize = 16;
 /// The maximum segment size a receiver is held to when its SYN was not seen
 /// (RFC 9293, section 3.7.1).
 pub const DEFAULT_MSS: u16 = 536;
 /// The idle, with nothing outstanding, after which a direction's next data
 /// segment begins a send burst. RFC 5681 (section 4.1) restarts the congestion
-/// window after an idle longer than the retransmission timeout, and the
-/// smallest timeout a common stack uses is Linux's `TCP_RTO_MIN`, 200 ms. A
-/// burst names the idle it followed, so a reader that holds a sender to a
-/// longer timeout reads past the shorter ones.
-pub const IDLE_RESTART_NS: u64 = 200_000_000;
+/// window after an idle longer than the retransmission timeout, so the idle is
+/// [`RTO_MIN_NS`]. A burst names the idle it followed, so a reader that holds
+/// a sender to a longer timeout reads past the shorter ones.
+pub const IDLE_RESTART_NS: u64 = RTO_MIN_NS;
 /// Send bursts of two flights or more one direction keeps.
 pub const BURSTS_HELD: usize = 16;
 /// Flights a burst keeps.
@@ -113,13 +160,21 @@ fn seq_le(a: u32, b: u32) -> bool {
 /// The kind of a retransmission. The closed set the documents write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Retransmit {
-    /// Resent with no sign the peer asked for it: a timer ran out.
+    /// Resent with no sign the peer asked for it, at least [`RTO_MIN_NS`]
+    /// after its data was first sent or at a time not known: a timer ran out.
     Timeout,
     /// Resent after the peer's duplicate acknowledgements of it.
     Fast,
     /// Resent although the peer had already acknowledged it.
     Spurious,
+    /// Resent sooner than [`RTO_MIN_NS`] after its data was first sent, the
+    /// peer having asked for nothing: no retransmission timer could have run
+    /// out, and a tail loss probe (RFC 8985, section 7) is what resends so.
+    Probe,
 }
+
+/// How many kinds [`Retransmit`] has.
+pub const RETRANSMIT_KINDS: usize = 4;
 
 impl Retransmit {
     /// The word this kind is written as.
@@ -128,28 +183,34 @@ impl Retransmit {
             Retransmit::Timeout => "timeout",
             Retransmit::Fast => "fast",
             Retransmit::Spurious => "spurious",
+            Retransmit::Probe => "probe",
         }
     }
 
-    fn index(self) -> usize {
+    /// Where this kind is counted in [`Half::retransmits`] and
+    /// [`Half::dsacked`], the order of [`Self::all`].
+    pub const fn index(self) -> usize {
         match self {
             Retransmit::Timeout => 0,
             Retransmit::Fast => 1,
             Retransmit::Spurious => 2,
+            Retransmit::Probe => 3,
         }
     }
 
     /// Every kind, from an exhaustive match.
-    pub fn all() -> [Retransmit; 3] {
+    pub fn all() -> [Retransmit; RETRANSMIT_KINDS] {
         let one = |r: Retransmit| match r {
             Retransmit::Timeout => Retransmit::Timeout,
             Retransmit::Fast => Retransmit::Fast,
             Retransmit::Spurious => Retransmit::Spurious,
+            Retransmit::Probe => Retransmit::Probe,
         };
         [
             one(Retransmit::Timeout),
             one(Retransmit::Fast),
             one(Retransmit::Spurious),
+            one(Retransmit::Probe),
         ]
     }
 
@@ -219,6 +280,24 @@ pub struct Event {
     pub kind: Retransmit,
     /// The segment that resent.
     pub at: Moment,
+    /// From the first transmission of the data it resent to it; `None` when
+    /// the direction no longer remembers that transmission or a clock is
+    /// missing.
+    pub since_sent_ns: Option<u64>,
+    /// A later D-SACK from the peer reported its bytes received twice: it was
+    /// not needed.
+    pub dsack: bool,
+}
+
+/// A retransmission a later D-SACK may mark.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Resent {
+    start: u32,
+    end: u32,
+    kind: Retransmit,
+    /// Its place in [`Half::events`], when it is listed there.
+    event: Option<usize>,
+    dsack: bool,
 }
 
 /// One span of a zero window.
@@ -351,8 +430,11 @@ pub struct Half {
     pub copies_given_up: u64,
     /// The last acknowledgement seen.
     pub last_ack: Option<Moment>,
-    /// Retransmissions by kind: timeout, fast, spurious.
-    pub retransmits: [u64; 3],
+    /// Retransmissions by kind, in the order of [`Retransmit::all`].
+    pub retransmits: [u64; RETRANSMIT_KINDS],
+    /// Retransmissions a later D-SACK from the peer reported as not needed,
+    /// by kind, those past the list's bound included.
+    pub dsacked: [u64; RETRANSMIT_KINDS],
     /// The retransmissions, the first few.
     pub events: Vec<Event>,
     /// The retransmissions and zero-window spans past the lists' bound.
@@ -381,6 +463,11 @@ pub struct Half {
     dup_run: u32,
     dup_last_ns: Option<u64>,
     pending: VecDeque<(u32, u64)>,
+    /// The first transmission of each unacknowledged data segment: its start,
+    /// its end and the instant, in sequence order.
+    sent: VecDeque<(u32, u32, u64)>,
+    /// The last retransmissions, for a D-SACK to mark.
+    resent: VecDeque<Resent>,
 }
 
 impl Half {
@@ -457,12 +544,85 @@ impl Half {
         self.last_data_ns = at.at_ns;
     }
 
-    fn record(&mut self, kind: Retransmit, at: Moment) {
+    /// A retransmission of `start..end`, remembered for a D-SACK.
+    fn record(
+        &mut self,
+        kind: Retransmit,
+        at: Moment,
+        since_sent_ns: Option<u64>,
+        start: u32,
+        end: u32,
+    ) {
         self.retransmits[kind.index()] += 1;
-        if self.events.len() < EVENTS_HELD {
-            self.events.push(Event { kind, at });
+        let event = if self.events.len() < EVENTS_HELD {
+            self.events.push(Event {
+                kind,
+                at,
+                since_sent_ns,
+                dsack: false,
+            });
+            Some(self.events.len() - 1)
         } else {
             self.more += 1;
+            None
+        };
+        if self.resent.len() == RESENT_HELD {
+            self.resent.pop_front();
+        }
+        self.resent.push_back(Resent {
+            start,
+            end,
+            kind,
+            event,
+            dsack: false,
+        });
+    }
+
+    /// When the data at `seq` was first sent, while it is remembered.
+    fn first_sent(&self, seq: u32) -> Option<u64> {
+        self.sent
+            .iter()
+            .find(|&&(start, end, _)| seq_le(start, seq) && seq_lt(seq, end))
+            .map(|&(_, _, at)| at)
+    }
+
+    /// New data `start..end` sent for the first time at `at_ns`.
+    fn first_sending(&mut self, start: u32, end: u32, at_ns: u64) {
+        // The oldest goes first: a timer's expiry resends the oldest, and at
+        // least one timeout has passed since it was sent whether or not it is
+        // remembered, while a probe resends the newest.
+        if self.sent.len() == SENT_HELD {
+            self.sent.pop_front();
+        }
+        self.sent.push_back((start, end, at_ns));
+    }
+
+    /// The peer acknowledged everything before `ack`.
+    fn acknowledged(&mut self, ack: u32) {
+        while self
+            .sent
+            .front()
+            .is_some_and(|&(_, end, _)| seq_le(end, ack))
+        {
+            self.sent.pop_front();
+        }
+    }
+
+    /// The peer reported `left..right` received twice: the most recent
+    /// retransmission that holds it and no D-SACK marked is marked.
+    fn dsack(&mut self, left: u32, right: u32) {
+        let Some(r) = self
+            .resent
+            .iter_mut()
+            .rev()
+            .find(|r| !r.dsack && seq_le(r.start, left) && seq_le(right, r.end))
+        else {
+            return;
+        };
+        r.dsack = true;
+        self.dsacked[r.kind.index()] += 1;
+        if let Some(e) = r.event.and_then(|i| self.events.get_mut(i)) {
+            e.dsack = true;
         }
     }
 }
@@ -697,6 +857,10 @@ impl TcpFacts {
             if peer.flight_mark.is_some_and(|m| seq_le(m, ack)) {
                 peer.flight_mark = None;
             }
+            peer.acknowledged(ack);
+            if let Some((left, right)) = s.tcp.dsack {
+                peer.dsack(left, right);
+            }
             while let Some(&(end, sent)) = peer.pending.front() {
                 if !seq_le(end, ack) {
                     break;
@@ -730,19 +894,36 @@ impl TcpFacts {
                 let keepalive = len <= 1 && s.seq == next.wrapping_sub(1);
                 if seq_lt(s.seq, next) && !keepalive {
                     resent = true;
-                    let kind = if peer_ack.is_some_and(|a| seq_le(end, a)) {
-                        Retransmit::Spurious
-                    } else if peer_dup_run >= 2
-                        && peer_ack == Some(s.seq)
+                    let since_sent_ns = since(h.first_sent(s.seq));
+                    let early = since_sent_ns.is_some_and(|gap| gap < RTO_MIN_NS);
+                    // The peer's duplicate acknowledgements of its start, and
+                    // whether they are the ones Wireshark reads as fast.
+                    let asked = peer_ack == Some(s.seq) && peer_dup_run >= 1;
+                    let recent_dups = peer_dup_run >= 2
                         && peer_dup_last
                             .zip(at_ns)
-                            .is_some_and(|(dup, t)| t >= dup && t - dup <= FAST_RETRANSMIT_NS)
-                    {
+                            .is_some_and(|(dup, t)| t >= dup && t - dup <= FAST_RETRANSMIT_NS);
+                    let kind = if peer_ack.is_some_and(|a| seq_le(end, a)) {
+                        Retransmit::Spurious
+                    } else if asked && (recent_dups || early) {
                         Retransmit::Fast
+                    } else if early {
+                        Retransmit::Probe
                     } else {
                         Retransmit::Timeout
                     };
-                    h.record(kind, at);
+                    h.record(kind, at, since_sent_ns, s.seq, end);
+                }
+            }
+            // The bytes sent for the first time: all of new data, and the new
+            // end of a resend that carried new data after the old.
+            if let Some(t) = at_ns {
+                let start = match h.next_seq {
+                    Some(n) if seq_lt(s.seq, n) => seq_lt(n, end).then_some(n),
+                    _ => Some(s.seq),
+                };
+                if let Some(start) = start {
+                    h.first_sending(start, end, t);
                 }
             }
             // The window's edge, under the peer's scale.
@@ -846,6 +1027,19 @@ pub(crate) mod tests {
         feed(&mut answered, data(111, 100, 12), 43_000_000);
         feed(&mut answered, data(211, 100, 13), 44_000_000);
         feed(&mut answered, data(211, 100, 14), 400_000_000);
+        // Acknowledged, new data and the same resent 8 ms later with nothing
+        // asked: a probe, which the peer then reports received twice.
+        feed(&mut answered, ack(311, 15), 401_000_000);
+        feed(&mut answered, data(311, 100, 16), 500_000_000);
+        feed(&mut answered, data(311, 100, 17), 508_000_000);
+        feed(
+            &mut answered,
+            S {
+                dsack: Some((311, 411)),
+                ..ack(411, 18)
+            },
+            510_000_000,
+        );
 
         let mut refused = TcpFacts::default();
         let syn = S {
@@ -892,6 +1086,7 @@ pub(crate) mod tests {
         len: usize,
         packet: usize,
         interface: Option<u32>,
+        dsack: Option<(u32, u32)>,
     }
 
     fn feed(f: &mut TcpFacts, s: S, at_ns: u64) {
@@ -926,7 +1121,11 @@ pub(crate) mod tests {
             },
             tunnel: Tunnel::none(),
             ip: IpFacts {
-                interface: s.interface,
+                interface: s.interface.map(|id| crate::ip_facts::PacketInterface {
+                    section: 0,
+                    id,
+                    resolution: crate::capture_time::TsResolution::MICROS,
+                }),
                 ..IpFacts::default()
             },
             tcp: TcpHeader {
@@ -934,6 +1133,7 @@ pub(crate) mod tests {
                 window: s.window,
                 window_scale: s.scale,
                 mss: s.mss,
+                dsack: s.dsack,
             },
         };
         with(&segment)
@@ -1102,7 +1302,11 @@ pub(crate) mod tests {
         feed(&mut f, data(301, 18), 6_000_000);
         feed(&mut f, data(301, 19), 300_000_000);
         let a = &f.halves()[0];
-        assert_eq!(a.retransmits, [1, 1, 1], "timeout, fast, spurious");
+        assert_eq!(
+            a.retransmits,
+            [1, 1, 1, 0],
+            "timeout, fast, spurious, probe"
+        );
         assert_eq!(
             a.events
                 .iter()
@@ -1114,6 +1318,216 @@ pub(crate) mod tests {
                 (Retransmit::Timeout, 19),
             ]
         );
+    }
+
+    /// Direction `a` sends `seq..seq + 100` as `packet`.
+    fn a_data(seq: u32, packet: usize) -> S {
+        S {
+            a_to_b: true,
+            seq,
+            ack: Some(501),
+            window: 502,
+            len: 100,
+            packet,
+            ..S::default()
+        }
+    }
+
+    /// Direction `b` acknowledges up to `n` as `packet`, under a window
+    /// other than its SYN/ACK's, so its first is no duplicate.
+    fn b_ack(n: u32, packet: usize) -> S {
+        S {
+            seq: 501,
+            ack: Some(n),
+            window: 500,
+            packet,
+            ..S::default()
+        }
+    }
+
+    /// Direction `a`'s retransmissions: kind, packet, time since its data
+    /// was first sent, D-SACK mark.
+    fn resends(f: &TcpFacts) -> Vec<(Retransmit, usize, Option<u64>, bool)> {
+        f.halves()[0]
+            .events
+            .iter()
+            .map(|e| (e.kind, e.at.packet, e.since_sent_ns, e.dsack))
+            .collect()
+    }
+
+    /// The four kinds, each from a connection of its own: `101..201` sent at
+    /// 1 ms and resent.
+    #[test]
+    fn a_resend_is_told_by_the_time_since_its_data_was_first_sent() {
+        let sent = |then: &dyn Fn(&mut TcpFacts)| {
+            let mut f = TcpFacts::default();
+            handshake(&mut f);
+            feed(&mut f, a_data(101, 3), 1_000_000);
+            then(&mut f);
+            f
+        };
+        // 8 ms later, nothing asked: no timer could have run out.
+        let probe = sent(&|f| feed(f, a_data(101, 4), 9_000_000));
+        assert_eq!(
+            resends(&probe),
+            alloc::vec![(Retransmit::Probe, 4, Some(8_000_000), false)]
+        );
+        assert_eq!(probe.halves()[0].retransmits, [0, 0, 0, 1]);
+        // 250 ms later: a timer's expiry.
+        let timeout = sent(&|f| feed(f, a_data(101, 4), 251_000_000));
+        assert_eq!(
+            resends(&timeout),
+            alloc::vec![(Retransmit::Timeout, 4, Some(250_000_000), false)]
+        );
+        // After three duplicate acknowledgements of its start.
+        let fast = sent(&|f| {
+            feed(f, a_data(201, 4), 1_100_000);
+            feed(f, b_ack(101, 5), 2_000_000);
+            for k in 0..3 {
+                feed(f, b_ack(101, 6 + k), 2_100_000 + k as u64 * 100_000);
+            }
+            feed(f, a_data(101, 9), 3_000_000);
+        });
+        assert_eq!(fast.halves()[1].dup_acks, 3);
+        assert_eq!(
+            resends(&fast),
+            alloc::vec![(Retransmit::Fast, 9, Some(2_000_000), false)]
+        );
+        // Already acknowledged, however soon.
+        let spurious = sent(&|f| {
+            feed(f, b_ack(201, 4), 2_000_000);
+            feed(f, a_data(101, 5), 9_000_000);
+        });
+        assert_eq!(resends(&spurious)[0].0, Retransmit::Spurious);
+    }
+
+    /// A duplicate acknowledgement too few for Wireshark's fast makes an
+    /// early resend fast and leaves a late one a timeout.
+    #[test]
+    fn one_duplicate_acknowledgement_makes_an_early_resend_fast() {
+        let after = |at_ns: u64| {
+            let mut f = TcpFacts::default();
+            handshake(&mut f);
+            feed(&mut f, a_data(101, 3), 1_000_000);
+            feed(&mut f, a_data(201, 4), 1_100_000);
+            feed(&mut f, b_ack(101, 5), 2_000_000);
+            feed(&mut f, b_ack(101, 6), 2_100_000);
+            feed(&mut f, a_data(101, 7), at_ns);
+            assert_eq!(f.halves()[1].dup_acks, 1);
+            resends(&f)[0].0
+        };
+        assert_eq!(after(50_000_000), Retransmit::Fast);
+        assert_eq!(after(250_000_000), Retransmit::Timeout);
+    }
+
+    /// Timed from the resent data's first transmission: 10 ms after the last
+    /// new data but 205 ms after its own, a resend is a timeout.
+    #[test]
+    fn a_resend_is_timed_from_its_own_data_and_not_the_last_new_data() {
+        let mut f = TcpFacts::default();
+        handshake(&mut f);
+        feed(&mut f, a_data(101, 3), 1_000_000);
+        feed(&mut f, a_data(201, 4), 196_000_000);
+        feed(&mut f, a_data(101, 5), 206_000_000);
+        assert_eq!(
+            resends(&f),
+            alloc::vec![(Retransmit::Timeout, 5, Some(205_000_000), false)]
+        );
+    }
+
+    /// The first transmissions are bounded and the oldest are let go: a resend
+    /// of data let go is not timed, one of the newest still is. The peer's
+    /// acknowledgement lets go of what it covers.
+    #[test]
+    fn the_first_transmissions_are_bounded_and_let_go_when_acknowledged() {
+        let mut f = TcpFacts::default();
+        handshake(&mut f);
+        let held = SENT_HELD as u32;
+        for k in 0..=held {
+            feed(&mut f, a_data(101 + 100 * k, 3 + k as usize), 1_000_000);
+        }
+        assert_eq!(f.halves()[0].sent.len(), SENT_HELD);
+        let last = 101 + 100 * held;
+        feed(&mut f, a_data(101, 100), 9_000_000);
+        feed(&mut f, a_data(last, 101), 9_000_000);
+        assert_eq!(
+            resends(&f),
+            alloc::vec![
+                (Retransmit::Timeout, 100, None, false),
+                (Retransmit::Probe, 101, Some(8_000_000), false),
+            ]
+        );
+        feed(&mut f, b_ack(last, 102), 10_000_000);
+        assert_eq!(
+            f.halves()[0].sent.len(),
+            1,
+            "only the last is unacknowledged"
+        );
+        feed(&mut f, b_ack(last + 100, 103), 11_000_000);
+        assert!(f.halves()[0].sent.is_empty());
+    }
+
+    /// A D-SACK marks the most recent retransmission that holds its block and
+    /// that none marked, once: not a second time, not data never resent.
+    #[test]
+    fn a_dsack_marks_the_retransmission_it_reports_and_no_other() {
+        let mut f = TcpFacts::default();
+        handshake(&mut f);
+        let dsack = |n: u32, block: (u32, u32), packet: usize| S {
+            dsack: Some(block),
+            ..b_ack(n, packet)
+        };
+        feed(&mut f, a_data(101, 3), 1_000_000);
+        feed(&mut f, a_data(101, 4), 9_000_000);
+        feed(&mut f, dsack(201, (101, 201), 5), 10_000_000);
+        feed(&mut f, dsack(201, (101, 201), 6), 10_100_000);
+        assert_eq!(f.halves()[0].dsacked, [0, 0, 0, 1], "marked once");
+        // Bytes never resent.
+        feed(&mut f, a_data(201, 7), 20_000_000);
+        feed(&mut f, dsack(301, (201, 301), 8), 21_000_000);
+        assert_eq!(f.halves()[0].dsacked, [0, 0, 0, 1]);
+        // Resent twice: the D-SACK names the later.
+        feed(&mut f, a_data(301, 9), 30_000_000);
+        feed(&mut f, a_data(301, 10), 38_000_000);
+        feed(&mut f, a_data(301, 11), 300_000_000);
+        feed(&mut f, dsack(401, (301, 401), 12), 301_000_000);
+        assert_eq!(f.halves()[0].dsacked, [1, 0, 0, 1]);
+        assert_eq!(
+            resends(&f),
+            alloc::vec![
+                (Retransmit::Probe, 4, Some(8_000_000), true),
+                (Retransmit::Probe, 10, Some(8_000_000), false),
+                (Retransmit::Timeout, 11, Some(270_000_000), true),
+            ]
+        );
+        assert_eq!(f.halves()[1].dsacked, [0, 0, 0, 0], "b resent nothing");
+    }
+
+    /// A retransmission past the events' bound is still marked, in the count,
+    /// and the retransmissions a D-SACK can mark are bounded.
+    #[test]
+    fn a_dsack_past_the_bounds_is_counted_and_the_marks_are_bounded() {
+        let mut f = TcpFacts::default();
+        handshake(&mut f);
+        feed(&mut f, a_data(101, 3), 1_000_000);
+        for k in 0..=EVENTS_HELD {
+            feed(&mut f, a_data(101, 4 + k), 300_000_000 + k as u64);
+        }
+        assert_eq!(f.halves()[0].more, 1);
+        for packet in 100..=100 + RESENT_HELD {
+            feed(
+                &mut f,
+                S {
+                    dsack: Some((101, 201)),
+                    ..b_ack(201, packet)
+                },
+                400_000_000,
+            );
+        }
+        let a = &f.halves()[0];
+        assert_eq!(a.dsacked, [RESENT_HELD as u64, 0, 0, 0]);
+        let listed = a.events.iter().filter(|e| e.dsack).count();
+        assert_eq!(listed, RESENT_HELD - 1, "the last resend is past the list");
     }
 
     #[test]
@@ -1275,7 +1689,11 @@ pub(crate) mod tests {
         assert_eq!(a.bursts[1].idle_ns, Some(300_000_000));
         assert_eq!(segments(&a.bursts[1]), alloc::vec![10, 20, 1]);
         assert_eq!(a.bursts[1].flights[1].bytes, 20_000);
-        assert_eq!(a.retransmits[0], 1, "the resend is a retransmission");
+        assert_eq!(
+            a.retransmits,
+            [0, 0, 0, 1],
+            "the resend, 20 us after its data, is a retransmission and a probe"
+        );
         assert!(f.halves()[1].bursts.is_empty(), "b sent no data");
     }
 
@@ -1323,7 +1741,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_words_are_the_declared_families() {
-        assert_eq!(Retransmit::names(), crate::doc_revision::TCP_RETRANSMIT_R78);
+        assert_eq!(Retransmit::names(), crate::doc_revision::TCP_RETRANSMIT_R98);
         assert_eq!(SynAnswer::names(), crate::doc_revision::TCP_SYN_ANSWER_R78);
     }
 
@@ -1415,7 +1833,7 @@ pub(crate) mod tests {
             assert_eq!(f.attempts()[0].syns, 1);
             assert_eq!(f.attempts()[0].answer, SynAnswer::SynAck);
             for (h, folded) in f.halves().iter().zip(folded) {
-                assert_eq!(h.retransmits, [0, 0, 0]);
+                assert_eq!(h.retransmits, [0, 0, 0, 0]);
                 assert!(h.events.is_empty());
                 assert_eq!(h.dup_acks, 0);
                 assert_eq!(h.folded_copies, folded);
@@ -1515,7 +1933,7 @@ pub(crate) mod tests {
             .collect();
         let (sent, copy) = (crate::tcp::Sighting::Sent, crate::tcp::Sighting::Copy);
         assert_eq!(sightings, alloc::vec![sent, copy, sent, copy]);
-        assert_eq!(f.halves()[0].retransmits, [1, 0, 0], "one timeout");
+        assert_eq!(f.halves()[0].retransmits, [1, 0, 0, 0], "one timeout");
         assert_eq!(f.halves()[0].events[0].at.packet, 12);
         assert_eq!(f.halves()[0].folded_copies, 2);
     }

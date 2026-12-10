@@ -8,9 +8,9 @@
 //! through it so too. Each link is held by one owner, the session's sink, and what a face keeps
 //! to wait on the link reads it behind a table.
 //!
-//! The links the stacks wrapping it make (`ws/`, `unixpipe/`, `serial/`) are the stack's own
-//! body's stream variant, placed in its cells ([`PlacesStream`]). The one kind of link the stack's
-//! composer makes and places itself ([`HeldKind`]) is the variant [`LinkBody::Added`]
+//! The links the stacks wrapping it make (`ws/`, `unixpipe/`, `quic/`, `serial/`) are the stack's
+//! own body's stream variant, placed in its cells ([`PlacesStream`]). The one kind of link the
+//! stack's composer makes and places itself ([`HeldKind`]) is the variant [`LinkBody::Added`]
 //! ([`HoldsLink`]), whose sends then go through the stack's one type as the stack's links' do, so
 //! a build holds one instance of the walk a session sends with. A stack whose composer holds none
 //! names [`NoLink`], which no link can be, and the variant costs such a build nothing.
@@ -23,15 +23,29 @@ use core::ptr::NonNull;
 
 use wz_session_core::link::{BoxedLinkDriver, LostCause};
 
+use crate::erased_socket::PlacedSockets;
 use crate::ip_stack::{heap_link, LinkCell};
 pub use crate::link_body::NoLink;
 use crate::link_body::{write_tagged, LinkBody, ADDED};
 use crate::link_cells::{CellOwner, CellRc, CellRef, CountKind, HeapCells};
 use crate::session_drive::{
-    HeldLink, HoldsLink, LinkOpenError, OpenedLink, SessionDatagramLink, SessionLinks, SharedPump,
+    CloseTurn, HeldLink, HoldsLink, OpenedLink, SessionDatagramLink, SessionLinks, SharedPump,
     WaitOn,
 };
 use crate::stream_link::StreamFlow;
+#[cfg(any(
+    feature = "unixpipe",
+    feature = "unixsock-stream",
+    feature = "vsock",
+    feature = "quic"
+))]
+use crate::{
+    erased_socket::HoldsSocket,
+    link_cells::CellSource,
+    link_storage::BufferSource,
+    stream_link::{link_over_in, stream_ends_fit, StreamSocket, STREAM_RX_CAPACITY},
+};
+use wz_session_core::transport_refusal::LinkOpenError;
 
 /// A link the stack opens, of [`IpLink`]: a `udp/` link (a dial's, an acceptor's, or, in a build
 /// that listens on `udp/`, a port's peer's over its share of the port), a `tcp/` link over a plain
@@ -60,7 +74,7 @@ impl<X: SessionDatagramLink + BoxedLinkDriver + 'static> HeldKind for X {}
 /// it for a socket held in its words. A link refused is never made, and what `make` would have
 /// made it of is let go of where it lies.
 #[inline]
-pub(crate) fn open_link<N: CountKind, P: 'static, X: HeldKind>(
+pub(crate) fn open_link<N: CountKind, P: PlacedSockets, X: HeldKind>(
     cell: LinkCell<IpLink<N, P, X>, N>,
     make: impl FnOnce(&mut MaybeUninit<IpLink<N, P, X>>) -> &mut IpLink<N, P, X>,
 ) -> crate::ip_stack::IpOpened<N, P, X> {
@@ -94,7 +108,7 @@ unsafe fn field_of<E, V>(whole: NonNull<E>) -> NonNull<V> {
 impl<N, P, X> HoldsLink<X, N> for LinkBody<P, N::Flag, X>
 where
     N: CountKind,
-    P: 'static,
+    P: PlacedSockets,
     X: SessionDatagramLink + BoxedLinkDriver + 'static,
 {
     unsafe fn hold(link: X) -> Option<HeldLink<Self, X, N>> {
@@ -121,7 +135,7 @@ where
 pub trait PlacesStream<N: CountKind>: SessionLinks<N> {
     /// The place the stack holds every link's socket in ([`crate::erased_socket`]), the wrapping
     /// stack's streams too: a stream that does not fit it does not compile where it is held.
-    type Place: 'static;
+    type Place: PlacedSockets;
 
     /// The link as the wrapping stack holds it until it is the session's: a handle on its cell.
     type Placed;
@@ -141,11 +155,134 @@ pub trait PlacesStream<N: CountKind>: SessionLinks<N> {
     fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N>;
 }
 
+/// What every stream link a wrapping stack makes over a stream of its own (a `unixpipe/` pair of
+/// FIFOs, a `quic/` connection) is given besides the stream: the session's tables and cells when it
+/// lent them, the slots its frames are encoded into, and whether its owner waits.
+#[cfg(any(
+    feature = "unixpipe",
+    feature = "unixsock-stream",
+    feature = "vsock",
+    feature = "quic"
+))]
+pub(crate) struct WrappedShape<N: CountKind> {
+    pub(crate) lent: N::Buffers,
+    pub(crate) cells: N::Cells,
+    pub(crate) owner_waits: bool,
+    pub(crate) tx_slots: usize,
+    pub(crate) tx_capacity: usize,
+    /// The most every link keeps of the interfaces its stack names
+    /// (`SessionLinks::hold_interfaces_to`).
+    #[cfg(feature = "link-interfaces")]
+    pub(crate) interfaces: wz_session_core::link::InterfaceBounds,
+}
+
+// Not derived: a derive would ask `N: Clone` and `N: Default` of a kind of count.
+#[cfg(any(
+    feature = "unixpipe",
+    feature = "unixsock-stream",
+    feature = "vsock",
+    feature = "quic"
+))]
+impl<N: CountKind> Clone for WrappedShape<N> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+#[cfg(any(
+    feature = "unixpipe",
+    feature = "unixsock-stream",
+    feature = "vsock",
+    feature = "quic"
+))]
+impl<N: CountKind> Copy for WrappedShape<N> {}
+
+#[cfg(any(
+    feature = "unixpipe",
+    feature = "unixsock-stream",
+    feature = "vsock",
+    feature = "quic"
+))]
+impl<N: CountKind> Default for WrappedShape<N> {
+    fn default() -> Self {
+        Self {
+            lent: Default::default(),
+            cells: Default::default(),
+            owner_waits: false,
+            tx_slots: 0,
+            tx_capacity: 0,
+            #[cfg(feature = "link-interfaces")]
+            interfaces: wz_session_core::link::InterfaceBounds::BUILD,
+        }
+    }
+}
+
+#[cfg(any(
+    feature = "unixpipe",
+    feature = "unixsock-stream",
+    feature = "vsock",
+    feature = "quic"
+))]
+impl<N: CountKind> WrappedShape<N> {
+    /// The same shape for sessions that count the handles on a link as `M` does: what the links
+    /// were told, and nothing lent yet, which a session lends after it is opened over them.
+    pub(crate) fn counted_by<M: CountKind>(self) -> WrappedShape<M> {
+        debug_assert!(
+            self.cells.table().is_none() && self.lent.tables().is_none(),
+            "cells and buffers are lent after the links are made"
+        );
+        WrappedShape {
+            lent: Default::default(),
+            cells: Default::default(),
+            owner_waits: self.owner_waits,
+            tx_slots: self.tx_slots,
+            tx_capacity: self.tx_capacity,
+            #[cfg(feature = "link-interfaces")]
+            interfaces: self.interfaces,
+        }
+    }
+
+    /// The stream link over `stream`, its connection made: buffers claimed as every link's of the
+    /// stack are, refused when the rows of the build do not name both its ends, made in a cell
+    /// when the stack was lent some. The link is placed by the stack `T` as one of its own.
+    pub(crate) fn link<S, T>(&self, stream: S) -> Result<OpenedLink<T::Pump, N>, LinkOpenError>
+    where
+        S: StreamSocket + 'static,
+        N::Flag: HoldsSocket<S>,
+        T: PlacesStream<N>,
+    {
+        let (rx, tx) = self
+            .lent
+            .buffers(STREAM_RX_CAPACITY, self.tx_slots, self.tx_capacity)?;
+        let fits = stream_ends_fit(&stream);
+        let placed = T::place(&self.cells, fits, |place| {
+            let link = link_over_in(place, stream, rx, tx);
+            if self.owner_waits {
+                link.wait_by_owner();
+            }
+            #[cfg(feature = "link-interfaces")]
+            link.hold_interfaces_to(self.interfaces);
+            link
+        })?;
+        Ok(T::opened(placed))
+    }
+}
+
 /// A stack of the tests whose links are read behind their tables places a wrapping stack's stream
 /// link ([`PlacesStream`]) so too, in a cell of the body every link is ([`LinkBody`]), held by
 /// its sink, as an owned open set does: `places_behind_tables!(Stack, Place)` for a stack of `OneTask`'s sessions whose
 /// links hold their sockets in `Place`. Only the wrapping stacks' tests name it.
-#[cfg(all(test, any(feature = "serial", feature = "ws", feature = "unixpipe")))]
+#[cfg(all(
+    test,
+    any(
+        feature = "serial",
+        feature = "ws",
+        feature = "unixpipe",
+        feature = "unixsock-stream",
+        feature = "vsock",
+        feature = "quic"
+    )
+))]
 macro_rules! places_behind_tables {
     ($stack:ty, $place:ty) => {
         impl $crate::ip_link::PlacesStream<$crate::link_cells::OneTask> for $stack {
@@ -171,7 +308,7 @@ macro_rules! places_behind_tables {
                     $place,
                     <$crate::link_cells::OneTask as $crate::link_cells::CountKind>::Flag,
                 >,
-            ) -> Result<Self::Placed, $crate::session_drive::LinkOpenError> {
+            ) -> Result<Self::Placed, wz_session_core::transport_refusal::LinkOpenError> {
                 $crate::ip_link::placed_behind_tables::<_, $crate::link_cells::OneTask>(
                     cells,
                     fits,
@@ -191,7 +328,17 @@ macro_rules! places_behind_tables {
         }
     };
 }
-#[cfg(all(test, any(feature = "serial", feature = "ws", feature = "unixpipe")))]
+#[cfg(all(
+    test,
+    any(
+        feature = "serial",
+        feature = "ws",
+        feature = "unixpipe",
+        feature = "unixsock-stream",
+        feature = "vsock",
+        feature = "quic"
+    )
+))]
 pub(crate) use places_behind_tables;
 
 /// A link of the driver `V` that `make` writes in a cell of `cells`, of the driver's own type:
@@ -260,7 +407,17 @@ where
 /// ([`PlacesStream::opened`]), with the count not asked.
 #[cfg(any(
     feature = "app-link",
-    all(test, any(feature = "serial", feature = "ws", feature = "unixpipe"))
+    all(
+        test,
+        any(
+            feature = "serial",
+            feature = "ws",
+            feature = "unixpipe",
+            feature = "unixsock-stream",
+            feature = "vsock",
+            feature = "quic"
+        )
+    )
 ))]
 pub(crate) fn owned_open_opened<E, N>(whole: CellRc<E, N>) -> OwnedOpenLink<N>
 where
@@ -404,12 +561,21 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
         self.0.write_owed_now();
     }
 
+    fn close_turn(&self, now_us: u64) -> CloseTurn {
+        self.0.close_turn(now_us)
+    }
+
     fn keeps_input(&self) -> bool {
         self.0.keeps_input()
     }
 
     fn keep(&self) {
         self.0.keep();
+    }
+
+    #[cfg(feature = "transport-lowlatency")]
+    fn lean_framing(&self) {
+        self.0.lean_framing();
     }
 
     fn lends_until_next_receive(&self) -> bool {
@@ -422,5 +588,15 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
 
     fn room_wait(&self) -> Option<WaitOn> {
         self.0.room_wait()
+    }
+
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn step_due_ms(&self) -> Option<u64> {
+        self.0.step_due_ms()
+    }
+
+    #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+    fn expiry_left_ms(&self) -> Option<u64> {
+        self.0.expiry_left_ms()
     }
 }

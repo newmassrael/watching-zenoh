@@ -63,9 +63,11 @@ disagreeing ids otherwise.
 from __future__ import annotations
 
 import os
+import pathlib
 import sys
 
-import inventory_kinds
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import inventory_kinds  # noqa: E402
 
 # The floor exists to catch an EMPTY or truncated read, not to pin the census --
 # pinning is the SET comparison below. Each kind must be non-empty, which is the

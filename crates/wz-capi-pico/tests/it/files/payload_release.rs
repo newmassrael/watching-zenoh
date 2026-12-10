@@ -31,26 +31,37 @@
 //! `z_publisher_put` is measured twice because R2962 gave it a write filter
 //! that SENDS NOTHING while no subscriber matches, and a suppressed put must
 //! still consume its payload: pico drops it unconditionally after the check.
+//!
+//! The sessions are sessions of the simulated world (`crate::world`) over streams of the
+//! program's transport (`crate::streams`): every wait is a count of turns, so the outcome is the
+//! same on every host.
 
-#![cfg(feature = "peer")]
+// The sessions are driven by the program on its own time over the program's transport.
+#![cfg(all(
+    feature = "peer",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use wz_capi_pico::platform::z_bytes_from_buf;
 use wz_capi_pico::{
-    z_bytes_move, z_bytes_to_slice, z_close, z_closure_sample, z_config_default, z_config_loan_mut,
-    z_config_move, z_declare_publisher, z_declare_subscriber, z_loaned_bytes_t, z_loaned_sample_t,
-    z_open, z_owned_config_t, z_owned_publisher_t, z_owned_session_t, z_owned_slice_t,
-    z_owned_subscriber_t, z_publisher_loan, z_publisher_move, z_publisher_put, z_put,
-    z_sample_payload, z_session_drop, z_session_loan, z_session_loan_mut, z_session_move,
+    z_bytes_move, z_bytes_to_slice, z_closure_sample, z_config_default, z_declare_publisher,
+    z_declare_subscriber, z_loaned_bytes_t, z_loaned_sample_t, z_owned_config_t,
+    z_owned_publisher_t, z_owned_session_t, z_owned_slice_t, z_owned_subscriber_t,
+    z_publisher_loan, z_publisher_move, z_publisher_put, z_put, z_sample_payload, z_session_loan,
     z_slice_data, z_slice_drop, z_slice_len, z_slice_loan, z_slice_move, z_subscriber_move,
     z_undeclare_publisher, z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan,
-    z_view_keyexpr_t, zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK,
+    z_view_keyexpr_t, Z_OK,
 };
-use wz_runtime_tokio_test_support::free_port;
+
+use crate::streams::Streams;
+use crate::world::{Node, World};
 
 /// The bytes the caller hands over, and the byte the deleter overwrites them
 /// with. Distinct from anything a sample could legitimately carry.
@@ -88,19 +99,11 @@ unsafe extern "C" fn on_sample(sample: *const z_loaned_sample_t, ctx: *mut c_voi
     }
 }
 
-unsafe fn open_with(key: u8, endpoint: &std::ffi::CStr) -> Option<z_owned_session_t> {
+/// A config at its defaults.
+unsafe fn config() -> z_owned_config_t {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
-    assert_eq!(
-        zp_config_insert(z_config_loan_mut(&mut cfg), key, endpoint.as_ptr()),
-        Z_OK
-    );
-    let mut session: z_owned_session_t = std::mem::zeroed();
-    if z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()) == Z_OK {
-        Some(session)
-    } else {
-        None
-    }
+    cfg
 }
 
 /// A subscriber on `keyexpr` recording every payload it is delivered.
@@ -171,19 +174,15 @@ unsafe fn consume_over_callers_buffer(
     drop(Box::from_raw(buffer));
 }
 
-/// Retry until the peer's subscription has propagated and one sample arrived.
-fn wait_for_delivery(delivered: &Delivered, mut put_once: impl FnMut()) {
-    for _ in 0..250 {
-        if !delivered.lock().unwrap().is_empty() {
-            return;
-        }
-        put_once();
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert!(
-        !delivered.lock().unwrap().is_empty(),
-        "CALIBRATION FAILED: nothing crossed the wire at all, so the assertions \
-         on what arrived measure nothing"
+/// Put again every 20 ms of the program's time until the peer's subscription has reached the
+/// putting session and one sample arrived.
+fn wait_for_delivery(world: &World, delivered: &Delivered, put_once: impl FnMut()) {
+    world.every_until(
+        "CALIBRATION: a sample crosses the wire, or the assertions on what arrived measure \
+         nothing",
+        20,
+        put_once,
+        || !delivered.lock().unwrap().is_empty(),
     );
 }
 
@@ -201,33 +200,29 @@ fn assert_only_the_callers_bytes(delivered: &Delivered, what: &str) {
     }
 }
 
-/// Two sessions on loopback: a listener and a dialer.
-unsafe fn connected_pair() -> (z_owned_session_t, z_owned_session_t) {
-    let port = free_port();
-    let listen = std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
-    let connect = std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
-    let listener = open_with(Z_CONFIG_LISTEN_KEY, &listen).expect("listener z_open failed");
-    for _ in 0..250 {
-        if let Some(dialer) = open_with(Z_CONFIG_CONNECT_KEY, &connect) {
-            return (listener, dialer);
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    panic!("dialer z_open never succeeded");
+/// Two sessions of `world` over `streams`, a listener and a dialer, with the dialer's link up: a put on a
+/// session with no link is refused.
+unsafe fn connected_pair(world: &World, streams: &Arc<Streams>) -> (Node, Node) {
+    let listener = streams.open_listening(world, &mut config());
+    let dialer = streams.open_dialling(world, &mut config());
+    world.until("the dialer's link to come up", || {
+        world.faces_up(&dialer) > 0
+    });
+    (listener, dialer)
 }
 
-unsafe fn close_both(mut listener: z_owned_session_t, mut dialer: z_owned_session_t) {
-    z_close(z_session_loan_mut(&mut dialer), std::ptr::null());
-    z_session_drop(z_session_move(&mut dialer));
-    z_close(z_session_loan_mut(&mut listener), std::ptr::null());
-    z_session_drop(z_session_move(&mut listener));
+fn close_both(world: &World, listener: Node, dialer: Node) {
+    world.close(dialer);
+    world.close(listener);
 }
 
 #[test]
 fn z_put_releases_the_callers_buffer_when_it_returns_and_after_sending() {
     let _program = crate::programs::admit();
+    let world = World::new();
+    let streams = Streams::new();
     unsafe {
-        let (listener, dialer) = connected_pair();
+        let (listener, dialer) = connected_pair(&world, &streams);
         let delivered: Delivered = Arc::new(Mutex::new(Vec::new()));
         let (mut subscriber, ctx) =
             declare_recording_subscriber(&listener, c"demo/release/put", &delivered);
@@ -237,10 +232,10 @@ fn z_put_releases_the_callers_buffer_when_it_returns_and_after_sending() {
             z_view_keyexpr_from_str(&mut ke, c"demo/release/put".as_ptr()),
             Z_OK
         );
-        wait_for_delivery(&delivered, || {
+        wait_for_delivery(&world, &delivered, || {
             consume_over_callers_buffer("z_put", |payload| {
                 z_put(
-                    z_session_loan(&dialer),
+                    z_session_loan(&*dialer),
                     z_view_keyexpr_loan(&ke),
                     payload,
                     std::ptr::null(),
@@ -250,7 +245,7 @@ fn z_put_releases_the_callers_buffer_when_it_returns_and_after_sending() {
         assert_only_the_callers_bytes(&delivered, "z_put");
 
         z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
-        close_both(listener, dialer);
+        close_both(&world, listener, dialer);
         drop(Box::from_raw(ctx as *mut Ctx));
     }
 }
@@ -258,8 +253,10 @@ fn z_put_releases_the_callers_buffer_when_it_returns_and_after_sending() {
 #[test]
 fn z_publisher_put_releases_the_callers_buffer_whether_or_not_the_filter_sends() {
     let _program = crate::programs::admit();
+    let world = World::new();
+    let streams = Streams::new();
     unsafe {
-        let (listener, dialer) = connected_pair();
+        let (listener, dialer) = connected_pair(&world, &streams);
 
         let mut ke: z_view_keyexpr_t = std::mem::zeroed();
         assert_eq!(
@@ -269,7 +266,7 @@ fn z_publisher_put_releases_the_callers_buffer_whether_or_not_the_filter_sends()
         let mut publisher: z_owned_publisher_t = std::mem::zeroed();
         assert_eq!(
             z_declare_publisher(
-                z_session_loan(&dialer),
+                z_session_loan(&*dialer),
                 &mut publisher,
                 z_view_keyexpr_loan(&ke),
                 std::ptr::null(),
@@ -289,7 +286,7 @@ fn z_publisher_put_releases_the_callers_buffer_whether_or_not_the_filter_sends()
         let delivered: Delivered = Arc::new(Mutex::new(Vec::new()));
         let (mut subscriber, ctx) =
             declare_recording_subscriber(&listener, c"demo/release/pub", &delivered);
-        wait_for_delivery(&delivered, || {
+        wait_for_delivery(&world, &delivered, || {
             consume_over_callers_buffer("z_publisher_put (sent)", |payload| {
                 z_publisher_put(z_publisher_loan(&publisher), payload, std::ptr::null())
             });
@@ -298,7 +295,7 @@ fn z_publisher_put_releases_the_callers_buffer_whether_or_not_the_filter_sends()
 
         z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
         z_undeclare_publisher(z_publisher_move(&mut publisher));
-        close_both(listener, dialer);
+        close_both(&world, listener, dialer);
         drop(Box::from_raw(ctx as *mut Ctx));
     }
 }

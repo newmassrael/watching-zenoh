@@ -469,11 +469,21 @@ the system layer's.
 
 - the wall clock: `Instant::now`, `SystemTime`, `thread::sleep`, `PosixClock`;
 - the host's sockets: `UdpSocket`, `TcpListener`, `TcpStream`, `PosixLinks`, `host_links(`,
-  `PosixTcpDial`, and the host stand-in `Router::start`;
-- threads of its own: `thread::spawn`, `thread::Builder` (a thread the subject starts itself,
-  such as `start_read_task`, is the subject's and not the test's);
+  `PosixTcpDial`, the host stand-in `Router::start`, and the host's Unix sockets and raw
+  sockets (`UnixStream`, `UnixListener`, `UnixDatagram`, `socket2::`), and the shared test
+  support's port pickers and binders (`free_port`, `refusing_port`, `bind_unautoselected`),
+  each of which binds a host socket and hands back a port that is free only until another process
+  takes it;
+- threads of its own: `thread::spawn`, `thread::Builder`, `thread::scope`, and a runtime's
+  workers or blocking pool (`spawn_blocking`, `new_multi_thread`, `worker_threads`); a thread
+  the subject starts itself, such as `start_read_task`, is the subject's and not the test's. A
+  runtime's timers are not read: a paused clock (`start_paused`) is virtual time, and the text
+  cannot tell it from a running one, nor read the `flavor` a literal names;
 - the host's randomness: `PosixEntropy`, `rand::`, `OsRng`, `getrandom`;
-- processes: `Command::new`.
+- processes: `Command::new`;
+- state every test of the process shares: `env::set_var`, `env::remove_var`,
+  `set_current_dir`, `static mut`. libtest runs a binary's tests on threads of one process, so
+  a write there is read by whichever test the schedule puts after it.
 
 **System layer**: a module that needs one of those (real I/O, the host's scheduler, another
 implementation of the protocol) is declared, with the reason, in the gate's table. Within it:
@@ -489,15 +499,20 @@ implementation of the protocol) is declared, with the reason, in the gate's tabl
 
 ## 5. The gate
 
-`scripts/lib/deterministic_test_layer_gate.py`, `--check`, `--selftest` and `--rows`, Python 3.10
-at the lowest, a text read with no build:
+`tools/wz-verify/wz-verify/src/gates/deterministic_test_layer_gate.rs`, run as
+`scripts/wz-verify.sh deterministic_test_layer_gate` with `--check`, `--selftest` or `--rows`, a
+text read with no build:
 
 - **Population**, derived: every tracked `.rs` file of a covered crate whose path is a test's (a
   `tests/` or `benches/` directory, a file named `tests.rs` or `*_tests.rs`). The covered crates
   are derived, not listed: every crate with a tracked manifest below `crates/` that declares a
   `[package]`, and a file belongs to the deepest of them whose directory holds it. Each file is
-  read with its comments and the bodies of its literals blanked
-  (`scripts/lib/rust_comments.py`).
+  read with its comments and the bodies of its literals blanked by the language's lexer
+  (`wz_corpus::strip`). In every covered crate, each
+  outermost inline module of a product file that a `cfg` naming `test` compiles only into a
+  test build is a module too, named by the file's path and its inline modules
+  (`src/held_tick.rs::tests`); it reaches what its own text names, its file's product items
+  unread.
 - **Place**, derived: the target a module is compiled into and its path from that target's
   root. Each target (`src/lib.rs`, `src/main.rs`, `src/bin/*`, each `tests/*`, `benches/*` and
   `examples/*`, and every target path a manifest names) is walked from its root through the
@@ -521,8 +536,8 @@ at the lowest, a text read with no build:
   the unit layer.
 - **Table**: `docs/deterministic-tests/system-layer.tsv`, a header and one row per system-layer
   module: path, kind (`pending`: owed a move to the simulated world; `system`: the host is its
-  subject), the sources it reaches (`clock`, `socket`, `thread`, `random`, `process`), the
-  reason.
+  subject), the sources it reaches (`clock`, `socket`, `thread`, `random`, `process`,
+  `global`), the reason.
 - **Findings**: a module that reaches a source and has no row; a row for a path that is not a
   tracked test module of a covered crate, or a second row; a kind, a source list or a reason that
   does not read; a row that declares a source its module no longer reaches (the row is stale:
@@ -539,14 +554,26 @@ at the lowest, a text read with no build:
   is unit-layer today; that rule is the review's: the gate cannot tell a new system-layer module
   from a unit module that went back to the host. The census rows of `wz-capi-pico` were reviewed
   the day they landed: 15 are `system` (a raw host stream, a child process, a tty pair, threads at
-  once or under load), the other 40 `pending`, each with what it reaches as its reason.
+  once or under load), the other 40 `pending`, each with what it reaches as its reason. On
+  2026-12-07 `thread::scope` joined the thread source and `wz-session-core` joined
+  `INLINE_CRATES`: nine file modules took a `system` row each, its reason read from the test,
+  six rows took `thread`, and each of the
+  twelve inline test modules of `wz-session-core` that reach a source took a `system` row
+  naming the cross-thread subject or the host clock it measures (184 such modules across every
+  crate, 172 outside it, wait for their crates to join). On 2026-12-10 the inline test modules of
+  every crate joined, with the `global` source and a runtime's workers and the Unix and raw
+  sockets: 267 modules took a row (265 `pending`, each reason naming the seam it is owed a
+  move to; the two of `wz-integration-tests` `system`), and 80 rows took a source they reach.
+  Later that day the shared test support's port pickers joined `socket`: 22 modules took a row
+  and 100 rows took `socket`.
 - **Census**: `--rows` prints to stdout, and writes nothing, a row for each module of the tree
   that reaches a source and has no row, in the table's form; the table is changed by a commit
   that adds what it printed.
-- **Wiring**, beside the census coverage gate: the pre-push list (`.githooks/pre-push`, after
-  `"logic_census_coverage_gate.py --check"`), and in Layer C0 of `scripts/run-ci.sh` the two legs
-  `deterministic_test_layer_gate.selftest` and `deterministic_test_layer_gate`, the second
-  `--after` the first.
+- **Wiring**: pre-push gate 1g (`.githooks/pre-push`), on the commit a landing puts on main, so a
+  table the code has left is refused before it lands; and in Layer C0 of `scripts/run-ci.sh` the
+  two legs `deterministic_test_layer_gate.selftest` and `deterministic_test_layer_gate`, the
+  second `--after` the first. Layer C0 alone ran it until 2026-12-10, after the landing, and a
+  change of the needles landed a table with 62 stale sources that no landing was refused for.
 - **Selftest**: a fixture tree whose modules each hold one way to reach a source: a needle named
   directly, an item imported from the test root, an item of the root that names another, a type
   whose impl block names one, `super::super` from an inline module, a path in code; and, held
@@ -562,13 +589,23 @@ at the lowest, a text read with no build:
   `#[path]` test file and a file an inline module declares; each is placed where the compiler
   puts it and reaches what it takes, the CONTROLs (an item that reaches nothing, a root that
   only declares) reach nothing, and the census gives the interoperation suites kind `system`,
-  another crate `pending`, and no row to a module with one or that reaches nothing.
+  another crate `pending`, and no row to a module with one or that reaches nothing. A product
+  file of a covered crate holds an inline test module, one behind `cfg(all(test, ..))` and a
+  visibility, one inside a plain module, and as CONTROLs a `cfg(not(test))` module, a plain one
+  and one in a comment: the three test modules alone are found, each reaches what it names and
+  no product item's needle; an inline test module of another crate reaches what it names, and
+  as a CONTROL a test file holds no inline test module of its own. Each source's needles are
+  held one case each (an environment write, a working directory, a mutable static, a blocking
+  pool, a runtime's workers, a Unix socket pair, a raw socket, each of the three port pickers),
+  beside CONTROLs that reach
+  nothing: an environment read, a child's environment (`process` alone), a static that is not
+  `mut`, a runtime of the current thread.
 
 What the gate does not see, by its construction: a source reached through a macro, a re-export,
 an impl block in another file than its type, or a product item; a module an `include!` brings or
 a `path` a `cfg_attr` gives is not walked; an inline `#[cfg(test)] mod tests` inside a product
-file is outside the population (section 2); and a `cfg` is not read, so a source under a `cfg`
-no lane builds still counts.
+file is in the population in every covered crate; and a `cfg` is
+not read, so a source under a `cfg` no lane builds still counts.
 
 ## 6. Migration order
 
@@ -670,7 +707,7 @@ size and instruction lanes read the same as on its base.
 | `tests::dial_in_flight` | The lost link is dialled again at once from the first endpoint, as the face's life, and a read asks the dial under way | same | same, the dials counted | a read that drives a life of its own, or begins the dial under way again |
 | `tests::dial_in_flight` | An attached dial never answered is given up once the open's time is over, and dialled once; CONTROL: the dial role's link stands | 300 ms open time on the wall clock, a 5 s loop | the open's 300 ms on the session's clock, moved 10 ms a step: still dialling at 290 ms, given up after | a read that keeps no time for a dial it did not begin (`DirectSlot::wake_for_record_dial`) |
 | `tests::queryable` | The stand-in's query is answered by the session's queryable outside the session's lock, the Final after the replies | host stand-in thread, reads for up to 5 s | the world's stand-in sends `Command::Query`; steps until the answers come, under each seed of `SEEDS` | a callback run under the session's lock (its own read inside it waits on it), a Final before a reply |
-| `tests::queryable` | A kept query holds its Final until it is let go; a query past the Finals held is refused with no callback and no Final | 400 ms of wall-clock reads, then the absence asserted | the session at rest (`Sim::rest`: a step made at rest leaves no input held, no write owed, nothing waiting for the session or a stand-in), then the absence asserted | a Final sent while its query is kept, a refused query answered |
+| `tests::queryable` | A kept query holds its Final until it is let go; a query past the Finals held is refused with no callback and ended by its Final alone | 400 ms of wall-clock reads, then the absence asserted | the session at rest (`Sim::rest`: a step made at rest leaves no input held, no write owed, nothing waiting for the session or a stand-in), then the absence asserted | a Final sent while its query is kept, a refused query left with no Final or handed to a callback |
 | `tests::congestion` | The session's counters and its message reading are its links' | host stand-in thread over loopback | the world's stand-in, under each seed of `SEEDS` | puts not counted on the link, a reading the port leaves at `None` |
 | `tests::congestion` | A droppable publish behind the one face's held send place is dropped at once and told, under pico's profile; CONTROL: sent with the place free | a second thread publishes while the test holds the place, its answer awaited 2 s | the publish made inside the test's own hold of the place (`holding_the_dial_send_place`), under each seed; the hold bars a wait on a face (`NoFaceWait`), so a wait there fails at once; run where the bar is kept, a debug build on `std`'s locks; CONTROL: inside the hold a wait on another face is refused where a face's lend waits | a droppable leg that waits for the place as a blocking one does: the wait's panic, not a hang |
 | `tests::congestion` | Behind a blocking publish that holds its full link waiting, a droppable one asks for room within its own `wait_before_drop` under zenoh's profile and is dropped with success, closing nothing; the blocking one waits out `wait_before_close` and the session closes | a peer over TCP that stops reading; blocking publishes of 64 KiB from a thread until one stops moving for 300 ms; times on the wall clock (droppable under 1 s, blocking at least 2 s) | the publisher dials a stand-in listening on TCP (`Sim::tcp_stand_in`) and the stream to it is withheld of room (`Sim::withhold_room`); blocking publishes until one waits (the stream owes the first, the next asks for room), the droppable made inside that wait (`Sim::beside_withheld_room`); built with `tx-stream-owed`, whose stream link answers a question of room by its stream; times on the session's clock, which a withheld wait spends whole (droppable at least its 1 ms and under 1 s, blocking at least 2 s); the close stepped to (`Sim::steps_until_closed`) | a droppable publish that waits for the session, or one that asks no room; a blocking one that does not wait its bound |
@@ -727,8 +764,8 @@ The same rule holds for the selftests of the tools under `scripts/`: a selftest 
 its script. Its exit code is a verdict a lane reads, and a selftest that reads the order of a set
 of strings is a function of a seed Python draws at random for each process.
 
-`scripts/lib/python_selftest_determinism.py`, `--check`, `--selftest` and `--list`, Python 3.10
-at the lowest, standard library only:
+`scripts/wz-verify.sh python_selftest_determinism`, `--check`, `--selftest` and `--list`, the
+port in `tools/wz-verify`, which runs each selftest with the `python3` of the lane:
 
 - **Population**, derived: every tracked `.py` file below `scripts/` whose code reads
   `--selftest` from its command line. A file that carries `--selftest` as a string constant (AST,
@@ -744,25 +781,28 @@ at the lowest, standard library only:
   hands out. The runs are compared on their exit codes and on their stdout and stderr, each read
   with its run's `TMPDIR` as one token and each entry directly below it named by its order of
   first appearance (tempfile draws those names from the system's randomness, which no seed
-  reaches). Verdicts: SAME; NONDETERMINISTIC, with the first line that differs; FAILING, both
-  runs exit non-zero, outside this judgement and reported apart; STALLED, a run passed the stall
+  reaches). Verdicts: SAME; NONDETERMINISTIC, with the first line that differs; NOT-MEASURED,
+  both runs exit 2, the status by which a selftest says it gives no verdict because what it
+  needs is absent on this machine (a tool, a source), which the machine is given (a tool of
+  `bx.toml`) and not the member a row; FAILING, both runs exit non-zero otherwise, outside this
+  judgement and reported apart; STALLED, a run passed the stall
   guard (300 s by default, `--stall`), which is a guard named as one and judges nothing.
   `--check` prints a line per member (its verdict and its seconds) and then the count of runs,
-  same, different, failing and stalled.
+  same, different, not measured, failing and stalled.
 - **Table**: `docs/deterministic-tests/python-nondeterministic.tsv`, a header (`path`,
   `reason`) and one row per selftest known to differ. The first table is written from the
   first run of `--check`; a selftest made deterministic deletes its row, and a row is added
   only with a reason why the selftest cannot be one yet.
 - **Findings**: a member that differs and has no row; a row whose member ran the same twice (the
   row is stale); a row for a path that is not a member, a second row, a row with no reason, a
-  line that does not read as a row, a table with no header; a member that fails both runs or
-  stalls; a run of no selftest. A table of a header and no row is the ratchet's end and not a
+  line that does not read as a row, a table with no header; a member not measured, one that
+  fails both runs or stalls; a run of no selftest. A table of a header and no row is the ratchet's end and not a
   lost subject: the subject is the population, and a run of nothing is the finding for it.
 - **Selftest**: fixture scripts written to a temporary directory and run through the same
   judgement with a guard of one second: a steady one (the CONTROL, SAME), one that prints a set
   of strings in its order (NONDETERMINISTIC), one that prints the paths tempfile gives it (SAME),
   one whose exit code counts its runs (NONDETERMINISTIC on the exit code alone), one that always
-  fails (FAILING) and one that never ends (STALLED); one tabled copy that differs (no finding)
+  fails (FAILING), one that exits 2 (NOT-MEASURED) and one that never ends (STALLED); one tabled copy that differs (no finding)
   and one tabled copy that does not (stale). The judgement takes its runner as a parameter, and a
   runner of no process drives a stall of the second run and the table's findings.
 
@@ -792,8 +832,9 @@ Rust test module is (sections 4 and 5).
 - the host's randomness: the functions of `random`, `random.Random()` built with no seed (one
   the test seeds is its own), `secrets`, `os.urandom`, `uuid.uuid1`, `uuid.uuid4`.
 
-`scripts/lib/python_selftest_layer_gate.py`, `--check`, `--selftest` and `--rows`, Python 3.10
-at the lowest, standard library only, a read by `ast` with nothing run:
+`tools/wz-verify/wz-verify/src/gates/python_selftest_layer_gate.rs`, run as
+`scripts/wz-verify.sh python_selftest_layer_gate` with `--check`, `--selftest` or `--rows`, a
+read of each script's syntax tree with nothing run:
 
 - **Population**, derived: every tracked `.py` file below `scripts/` with a selftest entry: a
   top-level function named `selftest` or `_selftest`; what the `--selftest` branch of `main` or
@@ -803,11 +844,14 @@ at the lowest, standard library only, a read by `ast` with nothing run:
 - **Reach**, derived: from the entries, a call whose dotted name, every import alias resolved
   (`import subprocess as sp`, `from time import sleep`), is one of a source's. The read follows,
   to a fixed point, what each unit it reaches names: a function or class of its own file, a
-  method by its name (of its own file or of a file it imports), and a function or class of a
-  module it imports from its own directory or from `scripts/lib` (`from m import f`, `import m`
-  then `m.f`, `from m import *`). A class reaches what its body and its dunder methods call; a
-  file reached runs its top level; a name a function binds itself hides its file's item of that
-  name. Each source a script reaches carries the trail from an entry to the call, and the finding
+  method of its own file or of a file it imports, and a function or class of a module it imports
+  from its own directory or from `scripts/lib` (`from m import f`, `import m` then `m.f`,
+  `from m import *`). A method call is read by the method's name and reaches that method of each
+  class of the file the reach has named (through a call, a base or a value), one it inherits
+  included. A class reaches what its body and its dunder methods call; a file reached runs its
+  top level; a name a function binds itself hides its file's item of that name; in a file that
+  postpones its annotations (`from __future__ import annotations`), what an annotation names is
+  no reach. Each source a script reaches carries the trail from an entry to the call, and the finding
   of a script with no row prints it.
 - **Table**: `docs/deterministic-tests/python-system-layer.tsv`, a header (`path`, `kind`,
   `sources`, `reason`) and one row per system-layer script. `pending`: owed the split of its
@@ -830,19 +874,21 @@ at the lowest, standard library only, a read by `ast` with nothing run:
   `scripts/lib` by name, by module and by star, a method of the file and of an imported class, a
   dunder method, a subclass of a thread class, the `--selftest` branch of `main`, a mode table
   and the `__main__` block, an imported module's top level, a `test_*` function, an import from
-  the file's own directory, a generator built with no seed; and, held to reach nothing, the
+  the file's own directory, a generator built with no seed, a method of a class named after the
+  call, an inherited method, an annotation the file evaluates; and, held to reach nothing, the
   CONTROL (a selftest that calls no source, its source in a comment and a string, the other
   branch of `main` naming one), a nested function hiding the file's function of its name, an
-  imported function that reaches nothing, and a seeded generator. Against a table that declares
+  imported function that reaches nothing, a seeded generator, a method of a class nothing names
+  and a postponed annotation. Against a table that declares
   them it is green; each finding above is driven from it, and an empty population and a table of
   no row are each refused.
 
 What the read does not see: a dynamic call (`getattr`, a function looked up in a table built at
 run time, `importlib`), `exec` and `eval`; a source bound to a plain name by assignment or handed
 on as a value and called under another name; a read of the environment; a write to the file
-system; the code of `main` outside its `--selftest` branch. A method is joined by its name alone,
-so a method of the same name on another type joins it too: the read errs to reaching, and a
-`pending` row it gives is the review's to confirm.
+system; the code of `main` outside its `--selftest` branch. A method call is joined by its name to every
+named class of its file that has the method, so a method of the same name on another named class
+joins it too: the read errs to reaching, and a `pending` row it gives is the review's to confirm.
 
 ## 11. What the system-layer modules keep
 

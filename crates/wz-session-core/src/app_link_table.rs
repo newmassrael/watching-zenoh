@@ -40,9 +40,21 @@
 //! names a handle the transport no longer holds. A link the session lets go owes the program no
 //! drained. The TLA+ model `docs/formal/app-transport/AppTransport.tla` states these rules and
 //! the configuration that fails without each.
+//!
+//! # Destinations
+//!
+//! A program whose stack tells where each group datagram was sent says so once for its
+//! transport ([`AppLinkTable::state_datagram_facts`]) and hands each one with its destination
+//! ([`AppLinkTable::received_meta`]). Such a datagram goes to every open group link that keeps
+//! that destination, whichever link it was handed on, so groups that share a port are each read
+//! their own datagrams alone; one that no open group link keeps is dropped and counted. A group
+//! link keeps the canonical text of its group and of each `join=` group on its port, written
+//! when it is reserved ([`AppLinkTable::aim_group`]), and a destination is compared with them
+//! byte for byte, so nothing is parsed per datagram.
 
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::fmt::Write as _;
 use core::task::Waker;
 
 use sce_rust_runtime::helpers::session_id::SessionId;
@@ -102,6 +114,31 @@ impl AppLinkKind {
     pub const fn is_listener(self) -> bool {
         matches!(self, Self::StreamListen | Self::DatagramListen)
     }
+
+    /// The longest locator the program is handed for a link of this kind: a group's endpoint,
+    /// with the socket keys it is joined by, to the group's bound, any other kind's to a
+    /// locator's.
+    pub const fn longest_locator(self) -> usize {
+        match self {
+            Self::Group => crate::caps::MAX_GROUP_ENDPOINT_LEN,
+            _ => crate::locator_directory::LOCATOR_TEXT_BYTES,
+        }
+    }
+
+    /// The longest locator the program is handed for a link of any kind
+    /// ([`Self::longest_locator`]): what a port that holds every locator it is handed in one row
+    /// sizes the row by.
+    pub const LONGEST_LOCATOR: usize = {
+        let (group, other) = (
+            Self::Group.longest_locator(),
+            Self::StreamDial.longest_locator(),
+        );
+        if group > other {
+            group
+        } else {
+            other
+        }
+    };
 
     /// The kind of the links the program accepts on a listener of this kind.
     const fn accepted(self) -> Option<Self> {
@@ -191,10 +228,65 @@ pub enum InboundRefusal {
     /// datagram longer than [`DATAGRAM_MAX`], or a locator longer than [`SOURCE_MAX`]. Handed in
     /// again it is refused again; a stream's bytes are taken in smaller calls.
     TooLarge,
+    /// A group's datagram came without a fact the transport said each of its group datagrams
+    /// carries ([`AppLinkTable::state_datagram_facts`]): nothing was taken.
+    FactMissing,
+}
+
+/// What a transport's program hands with every group datagram, stated once for the transport
+/// ([`AppLinkTable::state_datagram_facts`]). None, the default, is a transport whose program
+/// hands each group link its own group's datagrams alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DatagramFacts(u32);
+
+impl DatagramFacts {
+    /// The address each group datagram was sent to, its destination.
+    pub const DESTINATION: Self = Self(1);
+    /// The interface each group datagram arrived on.
+    pub const INTERFACE: Self = Self(2);
+    /// Every fact this build reads.
+    const KNOWN: u32 = Self::DESTINATION.0 | Self::INTERFACE.0;
+
+    /// The facts `bits` names, or `None` where it names one this build does not read: a
+    /// program that hands a fact the session cannot use is told so rather than ignored.
+    pub const fn from_bits(bits: u32) -> Option<Self> {
+        if bits & !Self::KNOWN == 0 {
+            Some(Self(bits))
+        } else {
+            None
+        }
+    }
+
+    /// The facts as the bits [`Self::from_bits`] reads.
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+
+    /// Whether every fact of `facts` is stated.
+    pub const fn contains(self, facts: Self) -> bool {
+        self.0 & facts.0 == facts.0
+    }
+}
+
+/// What the program hands with one datagram ([`AppLinkTable::received_meta`]): the locator it
+/// came from, the address it was sent to and the interface it arrived on, each when it names one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DatagramMeta<'a> {
+    /// The locator the datagram came from, `udp/<address>:<port>`.
+    pub source: Option<&'a str>,
+    /// The address a group datagram was sent to, `udp/<group>:<port>` in its canonical text.
+    pub destination: Option<&'a str>,
+    /// The interface a group datagram arrived on, named as the program reads `iface=`.
+    pub interface: Option<&'a str>,
 }
 
 /// The most bytes one datagram a link carries holds: the widest batch the wire can state.
 pub const DATAGRAM_MAX: usize = u16::MAX as usize;
+
+/// The largest frame a stream link writes: a batch of the largest length its prefix states, with
+/// the prefix. What a stream has room for until its link states the frame its session negotiated
+/// ([`AppLinkTable::set_send_low_water`]).
+pub const STREAM_FRAME_MAX: usize = u16::MAX as usize + crate::link::STREAM_BATCH_LENGTH_BYTES;
 
 /// The longest locator a datagram is queued with: one less than a byte holds, as the record's
 /// length byte keeps 0 for no locator.
@@ -642,6 +734,10 @@ struct Link {
     /// `APP_LINK_QUEUE_BYTES` of the session that opened the link, or of the listener it was
     /// accepted on.
     queue: Quota,
+    /// The most bytes one frame of the link takes, its send low-water mark: a stream has room
+    /// while what it holds leaves room for this much more within its bound
+    /// ([`AppLinkTable::set_send_low_water`]).
+    low_water: usize,
     /// The program's close is due ([`Due::Close`]).
     close_due: bool,
     /// The program is due to be told the link drained ([`Due::Drained`]).
@@ -656,6 +752,11 @@ struct Link {
     /// meets the end reads it here ([`AppLinkTable::end_cause`]), so the cause told does not
     /// depend on whether a read or a send met the end first.
     ended: Option<crate::link::LostCause>,
+    /// The destinations a group link keeps ([`AppLinkTable::aim_group`]), each a canonical
+    /// `udp/<address>:<port>` and a space after it; empty for any other link.
+    aimed_at: String,
+    /// The interface a group link's locator names (`iface=`), as written; empty for none.
+    iface: String,
 }
 
 impl Link {
@@ -680,11 +781,14 @@ impl Link {
             refused_full: false,
             remainder: Remainder::with_capacity(remainder),
             queue: Quota::at_most(0),
+            low_water: STREAM_FRAME_MAX,
             close_due: false,
             drained_due: false,
             wake_due: Wakes::default(),
             cause: crate::link::LinkCause::UNSTATED,
             ended: None,
+            aimed_at: String::new(),
+            iface: String::new(),
         }
     }
 
@@ -714,8 +818,11 @@ impl Link {
         self.refused_full = false;
         self.remainder.clear();
         self.queue = queue;
+        self.low_water = STREAM_FRAME_MAX;
         self.cause = crate::link::LinkCause::UNSTATED;
         self.ended = None;
+        self.aimed_at.clear();
+        self.iface.clear();
     }
 
     /// Whether the link takes what would leave `count` bytes queued in one direction. A quota of
@@ -781,6 +888,62 @@ impl Link {
         }
     }
 
+    /// Whether the link takes `len` bytes the program hands in, queued in `stored` bytes of its
+    /// storage: refused past its bound at once ([`InboundRefusal::TooLarge`]), and past what its
+    /// queue holds now ([`InboundRefusal::Full`]), when the program is told once it is read down.
+    /// An empty queue takes whatever is within the bound: the storage holds the bound.
+    fn admit(&mut self, len: usize, stored: usize) -> Result<(), InboundRefusal> {
+        let widest = self.queue.most().map(|most| most.max(1));
+        if widest.is_some_and(|widest| len > widest) {
+            return Err(InboundRefusal::TooLarge);
+        }
+        if widest.is_none() {
+            self.rx.grow_for(stored);
+        }
+        if !self.rx.is_empty()
+            && (!self.admits(self.queued().saturating_add(len)) || stored > self.rx.free())
+        {
+            self.refused_full = true;
+            return Err(InboundRefusal::Full);
+        }
+        Ok(())
+    }
+
+    /// Queue `bytes`, which [`Self::admit`] took, with the locator a datagram came from, and
+    /// wake the reader.
+    fn push(&mut self, bytes: &[u8], source: Option<&str>) -> Effects {
+        if self.kind.is_datagram() {
+            let name = source.map_or(&[][..], str::as_bytes);
+            // Both fit their bytes: the lengths were checked against DATAGRAM_MAX and SOURCE_MAX.
+            let [low, high] = u16::try_from(bytes.len()).unwrap_or(u16::MAX).to_le_bytes();
+            let named = match source {
+                Some(_) => u8::try_from(name.len())
+                    .unwrap_or(u8::MAX)
+                    .saturating_add(1),
+                None => 0,
+            };
+            self.rx.push(&[low, high, named]);
+            self.rx.push(name);
+        }
+        self.rx.push(bytes);
+        self.queued = self.queued.saturating_add(bytes.len());
+        let reader = self.reader.take();
+        self.wake(reader)
+    }
+
+    /// Whether a group datagram sent to `destination`, arriving on `interface` where the program
+    /// named one, is this link's: an open group link that keeps the destination, on the interface
+    /// its locator names where both name one.
+    fn is_sent_to(&self, destination: &str, interface: Option<&str>) -> bool {
+        self.kind == AppLinkKind::Group
+            && matches!(self.state(), AppLinkState::Open | AppLinkState::Blocked)
+            && self
+                .aimed_at
+                .split(' ')
+                .any(|kept| keeps_destination(kept, destination))
+            && (self.iface.is_empty() || interface.is_none_or(|named| named == self.iface))
+    }
+
     /// Run `event` and keep what it asked of the host as due. The event that ends a link that
     /// carried decides why it ended.
     fn drive(&mut self, event: AppLinkEvent) -> Effects {
@@ -814,6 +977,36 @@ fn end_of(event: AppLinkEvent) -> Option<crate::link::LostCause> {
         AppLinkEvent::SendFailed => Some(LostCause::OsError(0)),
         _ => None,
     }
+}
+
+/// The bytes of a link's storage that `bytes` takes queued: a datagram's head and locator beside
+/// it.
+fn stored_len(datagram: bool, bytes: &[u8], source: Option<&str>) -> usize {
+    if datagram {
+        RECORD_HEAD
+            .saturating_add(source.map_or(0, str::len))
+            .saturating_add(bytes.len())
+    } else {
+        bytes.len()
+    }
+}
+
+/// Whether a link that keeps `kept` reads a datagram sent to `destination`: the same text, or, for
+/// a group named on port 0, whose port the program's stack chose, the same address with any port
+/// in its canonical text (decimal, no leading zero, not 0).
+fn keeps_destination(kept: &str, destination: &str) -> bool {
+    if kept.is_empty() {
+        return false;
+    }
+    let Some(address) = kept.strip_suffix(":0") else {
+        return kept == destination;
+    };
+    destination.rsplit_once(':').is_some_and(|(sent_to, port)| {
+        sent_to == address
+            && !port.starts_with('0')
+            && port.bytes().all(|digit| digit.is_ascii_digit())
+            && port.parse::<u16>().is_ok_and(|port| port != 0)
+    })
 }
 
 fn keep(slot: &mut Option<Waker>, waker: Option<&Waker>) {
@@ -866,6 +1059,11 @@ pub struct AppLinkTable {
     /// Datagram sends not made since this was last taken, their thread not allowed to call the
     /// program.
     sends_not_made: u32,
+    /// What the program hands with every group datagram ([`Self::state_datagram_facts`]).
+    facts: DatagramFacts,
+    /// Group datagrams handed with a destination no open group link keeps, since this was last
+    /// taken.
+    for_no_link: u32,
 }
 
 impl Default for AppLinkTable {
@@ -885,6 +1083,8 @@ impl AppLinkTable {
             drive_binders: 0,
             calling: 0,
             sends_not_made: 0,
+            facts: DatagramFacts(0),
+            for_no_link: 0,
         }
     }
 
@@ -918,6 +1118,24 @@ impl AppLinkTable {
     /// The datagram sends not made since the last take, counted anew from here.
     pub fn take_sends_not_made(&mut self) -> u32 {
         core::mem::take(&mut self.sends_not_made)
+    }
+
+    /// The program hands `facts` with every group datagram of this transport: from here a group
+    /// datagram handed without one of them is refused ([`InboundRefusal::FactMissing`]), and one
+    /// handed with its destination goes to the group links that keep it ([`Self::received_meta`]).
+    pub fn state_datagram_facts(&mut self, facts: DatagramFacts) {
+        self.facts = facts;
+    }
+
+    /// What the program hands with every group datagram of this transport.
+    pub fn datagram_facts(&self) -> DatagramFacts {
+        self.facts
+    }
+
+    /// The group datagrams handed with a destination that no open group link kept, dropped since
+    /// the last take, counted anew from here.
+    pub fn take_datagrams_for_no_link(&mut self) -> u32 {
+        core::mem::take(&mut self.for_no_link)
     }
 
     /// Bind the thread the program is called on to `word`, the ABI's word for the calling thread,
@@ -1143,6 +1361,39 @@ impl AppLinkTable {
         handle
     }
 
+    /// Keep, for group link `handle`, where its datagrams are sent, read from its `locator`: the
+    /// canonical text of its group and of each `join=` group on its port (an IPv6 address in the
+    /// RFC 5952 form, in brackets), and the interface it names. A locator that is no UDP group
+    /// keeps none, and no destination reaches its link; any other kind of link keeps none.
+    pub fn aim_group(&mut self, handle: LinkHandle, locator: &str) {
+        let Some(link) = self.link_mut(handle) else {
+            return;
+        };
+        link.aimed_at.clear();
+        link.iface.clear();
+        if link.kind != AppLinkKind::Group {
+            return;
+        }
+        let Ok(read) = crate::group_locator::parse_group_locator(locator) else {
+            return;
+        };
+        let Some(udp) = read.udp() else {
+            return;
+        };
+        let port = udp.group().port();
+        for address in core::iter::once(udp.group().ip()).chain(udp.joins().iter().copied()) {
+            // A scope is no part of the text a destination is handed in.
+            let _ = write!(
+                link.aimed_at,
+                "udp/{} ",
+                core::net::SocketAddr::new(address, port)
+            );
+        }
+        if let Some(iface) = udp.iface() {
+            link.iface.push_str(iface);
+        }
+    }
+
     /// What the program's `open` of `handle` answered.
     pub fn opened(&mut self, handle: LinkHandle, answer: ProgramOpen) -> Effects {
         let Some(link) = self.link_mut(handle) else {
@@ -1303,16 +1554,50 @@ impl AppLinkTable {
         bytes: &[u8],
         source: Option<&str>,
     ) -> Result<Effects, InboundRefusal> {
+        self.received_meta(
+            handle,
+            bytes,
+            DatagramMeta {
+                source,
+                ..DatagramMeta::default()
+            },
+        )
+    }
+
+    /// [`Self::received`] with what the program hands with the datagram. On a group link a fact
+    /// the transport states ([`Self::state_datagram_facts`]) is required, and a datagram with a
+    /// destination goes to every open group link that keeps it, on the interface it arrived on
+    /// where both name one, whichever group link it was handed on: refused whole when one of
+    /// them refuses it, dropped and counted when none keeps it ([`Self::take_datagrams_for_no_link`]).
+    /// On any other link the destination and interface are not read.
+    pub fn received_meta(
+        &mut self,
+        handle: LinkHandle,
+        bytes: &[u8],
+        meta: DatagramMeta<'_>,
+    ) -> Result<Effects, InboundRefusal> {
+        let facts = self.facts;
         let link = self.link_mut(handle).ok_or(InboundRefusal::NoSuchLink)?;
         if link.kind.is_listener() {
             return Err(InboundRefusal::WrongKind);
+        }
+        if link.kind == AppLinkKind::Group {
+            let missing = (facts.contains(DatagramFacts::DESTINATION)
+                && meta.destination.is_none())
+                || (facts.contains(DatagramFacts::INTERFACE) && meta.interface.is_none());
+            if missing {
+                return Err(InboundRefusal::FactMissing);
+            }
+            if let Some(destination) = meta.destination {
+                return self.received_sent_to(destination, bytes, meta);
+            }
         }
         match link.state() {
             AppLinkState::Opening => return Err(InboundRefusal::NotOpen),
             AppLinkState::Closing | AppLinkState::Closed => return Err(InboundRefusal::Closed),
             AppLinkState::Open | AppLinkState::Blocked => {}
         }
-        if link.kind == AppLinkKind::Group && source.is_none() {
+        if link.kind == AppLinkKind::Group && meta.source.is_none() {
             return Err(InboundRefusal::NoSource);
         }
         // An empty stream chunk carries nothing; an empty datagram is a datagram.
@@ -1321,50 +1606,47 @@ impl AppLinkTable {
         }
         let datagram = link.kind.is_datagram();
         // A stream's bytes carry no locator: a source the program names with them is dropped.
-        let source = if datagram { source } else { None };
-        let widest = link.queue.most().map(|most| most.max(1));
-        if widest.is_some_and(|widest| bytes.len() > widest)
-            || (datagram
-                && (bytes.len() > DATAGRAM_MAX
-                    || source.is_some_and(|named| named.len() > SOURCE_MAX)))
+        let source = if datagram { meta.source } else { None };
+        if datagram
+            && (bytes.len() > DATAGRAM_MAX || source.is_some_and(|named| named.len() > SOURCE_MAX))
         {
             return Err(InboundRefusal::TooLarge);
         }
-        let stored = if datagram {
-            RECORD_HEAD
-                .saturating_add(source.map_or(0, str::len))
-                .saturating_add(bytes.len())
-        } else {
-            bytes.len()
-        };
-        if widest.is_none() {
-            link.rx.grow_for(stored);
+        link.admit(bytes.len(), stored_len(datagram, bytes, source))?;
+        Ok(link.push(bytes, source))
+    }
+
+    /// A group datagram sent to `destination`, queued on every link that keeps it once each of
+    /// them has taken it ([`Link::is_sent_to`]).
+    fn received_sent_to(
+        &mut self,
+        destination: &str,
+        bytes: &[u8],
+        meta: DatagramMeta<'_>,
+    ) -> Result<Effects, InboundRefusal> {
+        let source = meta.source.ok_or(InboundRefusal::NoSource)?;
+        if bytes.len() > DATAGRAM_MAX || source.len() > SOURCE_MAX {
+            return Err(InboundRefusal::TooLarge);
         }
-        // Past the bound nothing is taken, and the program learns when to hand it in again. An
-        // empty queue takes whatever passed the checks above: the storage holds the bound.
-        if !link.rx.is_empty()
-            && (!link.admits(link.queued().saturating_add(bytes.len())) || stored > link.rx.free())
-        {
-            link.refused_full = true;
-            return Err(InboundRefusal::Full);
+        let stored = stored_len(true, bytes, Some(source));
+        let mut kept = false;
+        for row in &mut self.rows {
+            if row.handle != 0 && row.link.is_sent_to(destination, meta.interface) {
+                row.link.admit(bytes.len(), stored)?;
+                kept = true;
+            }
         }
-        if datagram {
-            let name = source.map_or(&[][..], str::as_bytes);
-            // Both fit their bytes: the lengths were checked against DATAGRAM_MAX and SOURCE_MAX.
-            let [low, high] = u16::try_from(bytes.len()).unwrap_or(u16::MAX).to_le_bytes();
-            let named = match source {
-                Some(_) => u8::try_from(name.len())
-                    .unwrap_or(u8::MAX)
-                    .saturating_add(1),
-                None => 0,
-            };
-            link.rx.push(&[low, high, named]);
-            link.rx.push(name);
+        if !kept {
+            self.for_no_link = self.for_no_link.saturating_add(1);
+            return Ok(Effects::default());
         }
-        link.rx.push(bytes);
-        link.queued = link.queued.saturating_add(bytes.len());
-        let reader = link.reader.take();
-        Ok(link.wake(reader))
+        let mut effects = Effects::default();
+        for row in &mut self.rows {
+            if row.handle != 0 && row.link.is_sent_to(destination, meta.interface) {
+                effects.absorb(row.link.push(bytes, Some(source)));
+            }
+        }
+        Ok(effects)
     }
 
     /// Copy what is queued on stream `handle` into `buf`, as much as fits.
@@ -1535,26 +1817,22 @@ impl AppLinkTable {
     }
 
     /// Whether a writer that holds what the program does not take ([`Self::hold_remainder`]) has
-    /// room on stream `handle` for a frame of up to `frame` bytes now: the link is up and holds
-    /// nothing for a program that takes bytes, or what it holds leaves room for `frame` more
-    /// within its bound, whether or not the program takes bytes this moment. That is a socket's
-    /// room, whose send buffer is writable while it has room and not only once it is empty: the
-    /// bytes wait behind what is held and leave once the program is writable. `waker` is kept when
-    /// there is none, and woken when the program reports the link writable, up or closed, or a
-    /// drain empties what is held. A link that is closing, closed or unknown answers `true`: the
-    /// send that follows meets its end. A link that is not a stream has the room of
+    /// room on stream `handle` for a frame of its link now: the link is up and holds nothing for a
+    /// program that takes bytes, or what it holds leaves room for one more frame within its bound,
+    /// whether or not the program takes bytes this moment. A frame is the most bytes one frame of
+    /// the link takes, the link's send low-water mark ([`Self::set_send_low_water`]). That is a
+    /// socket's room, whose send buffer is writable while it has room and not only once it is
+    /// empty: the bytes wait behind what is held and leave once the program is writable. `waker`
+    /// is kept when there is none, and woken when the program reports the link writable, up or
+    /// closed, or a drain empties what is held. A link that is closing, closed or unknown answers
+    /// `true`: the send that follows meets its end. A link that is not a stream has the room of
     /// [`Self::poll_writable`].
-    pub fn poll_stream_room(
-        &mut self,
-        handle: LinkHandle,
-        frame: usize,
-        waker: Option<&Waker>,
-    ) -> bool {
+    pub fn poll_stream_room(&mut self, handle: LinkHandle, waker: Option<&Waker>) -> bool {
         let Some(link) = self.link_mut(handle) else {
             return true;
         };
-        let behind =
-            link.kind.is_stream() && link.admits(link.remainder.len().saturating_add(frame));
+        let behind = link.kind.is_stream()
+            && link.admits(link.remainder.len().saturating_add(link.low_water));
         match link.state() {
             AppLinkState::Open if link.remainder.is_empty() => true,
             AppLinkState::Open | AppLinkState::Blocked if behind => true,
@@ -1567,6 +1845,18 @@ impl AppLinkTable {
                 keep(&mut link.writer, waker);
                 false
             }
+        }
+    }
+
+    /// Have stream `handle` answer room ([`Self::poll_stream_room`]) while what it holds leaves
+    /// room for `bytes` more within its bound: the most one frame of its link takes, which the
+    /// link knows once its session has negotiated its batch, as a socket's send low-water mark
+    /// (`SO_SNDLOWAT`) is the room its writability asks for. Until it is set, a frame is the
+    /// largest a stream carries ([`STREAM_FRAME_MAX`]). A handle that names no link is passed
+    /// over.
+    pub fn set_send_low_water(&mut self, handle: LinkHandle, bytes: usize) {
+        if let Some(link) = self.link_mut(handle) {
+            link.low_water = bytes;
         }
     }
 
@@ -2480,8 +2770,9 @@ mod tests {
         const FRAME: usize = 8;
         let mut table = AppLinkTable::new();
         let handle = open_stream_under(&mut table, Quota::at_most(4 * FRAME));
+        table.set_send_low_water(handle, FRAME);
         assert!(
-            table.poll_stream_room(handle, FRAME, None),
+            table.poll_stream_room(handle, None),
             "an open link with nothing held"
         );
         let SendGate::Go(ticket) = table.begin_send(handle, None) else {
@@ -2497,20 +2788,20 @@ mod tests {
             "CONTROL: the program takes nothing now"
         );
         assert!(
-            table.poll_stream_room(handle, FRAME, None),
+            table.poll_stream_room(handle, None),
             "room for a frame behind what is held"
         );
         table
             .hold_remainder(handle, &[0; 2 * FRAME])
             .expect("held within the bound");
         assert!(
-            table.poll_stream_room(handle, FRAME, None),
+            table.poll_stream_room(handle, None),
             "three frames held, room for the fourth"
         );
         table.hold_remainder(handle, &[0; 1]).expect("held");
         let (count, waker) = counter();
         assert!(
-            !table.poll_stream_room(handle, FRAME, Some(&waker)),
+            !table.poll_stream_room(handle, Some(&waker)),
             "no room for a whole frame more"
         );
         assert_eq!(
@@ -2522,20 +2813,74 @@ mod tests {
         assert_eq!(count.0.load(Ordering::SeqCst), 1, "the writer is woken");
 
         let small = open_stream_under(&mut table, Quota::at_most(FRAME - 1));
+        table.set_send_low_water(small, FRAME);
         assert!(
-            table.poll_stream_room(small, FRAME, None),
+            table.poll_stream_room(small, None),
             "a bound below a frame: room while nothing is held"
         );
         table.hold_remainder(small, &[0; 1]).expect("held");
         assert!(
-            !table.poll_stream_room(small, FRAME, None),
+            !table.poll_stream_room(small, None),
             "and none once anything is"
         );
         let gone = open_stream(&mut table);
         let _ = table.event(gone, ProgramEvent::Closed).expect("closed");
         assert!(
-            table.poll_stream_room(gone, FRAME, None),
+            table.poll_stream_room(gone, None),
             "a closed link answers at once"
+        );
+    }
+
+    /// A stream whose link states no frame has room for the largest a stream carries
+    /// ([`STREAM_FRAME_MAX`]), so behind what it holds it has none under a bound below that; the
+    /// frame its link states is its room from then on, and a frame past what the bound leaves has
+    /// none. A link made anew in the row its link left takes the largest frame again, and a handle
+    /// that names no link is passed over. Turned red by a room asked for a frame other than the
+    /// one its link stated, or a frame that outlives its link.
+    #[test]
+    fn a_streams_room_is_for_the_frame_its_link_states() {
+        const FRAME: usize = 8;
+        let mut table = AppLinkTable::new();
+        let handle = open_stream_under(&mut table, Quota::at_most(4 * FRAME));
+        let SendGate::Go(ticket) = table.begin_send(handle, None) else {
+            panic!("an open link takes a send");
+        };
+        let (step, _) = table.send_answered(ticket, FRAME, ProgramSend::WouldBlock);
+        assert_eq!(step, SendStep::Blocked);
+        table
+            .hold_remainder(handle, &[0; FRAME])
+            .expect("held within the bound");
+        assert!(
+            !table.poll_stream_room(handle, None),
+            "CONTROL: no room behind what is held for the largest frame"
+        );
+        table.set_send_low_water(handle, FRAME);
+        assert!(
+            table.poll_stream_room(handle, None),
+            "room for the frame its link states"
+        );
+        table.set_send_low_water(handle, 3 * FRAME + 1);
+        assert!(
+            !table.poll_stream_room(handle, None),
+            "none for a frame past what the bound leaves"
+        );
+        table.set_send_low_water(0, FRAME);
+
+        let _ = table.release(handle);
+        let _ = table.close_done(handle);
+        assert_eq!(table.state(handle), None, "CONTROL: the row is free");
+        let next = open_stream_under(&mut table, Quota::at_most(4 * FRAME));
+        let SendGate::Go(ticket) = table.begin_send(next, None) else {
+            panic!("an open link takes a send");
+        };
+        let (step, _) = table.send_answered(ticket, FRAME, ProgramSend::WouldBlock);
+        assert_eq!(step, SendStep::Blocked);
+        table
+            .hold_remainder(next, &[0; FRAME])
+            .expect("held within the bound");
+        assert!(
+            !table.poll_stream_room(next, None),
+            "a new link has room for the largest frame until its link states its own"
         );
     }
 
@@ -3549,5 +3894,311 @@ mod tests {
         let _ = table.event(handle, ProgramEvent::Writable).unwrap();
         let (step, _) = table.send_answered(ticket, 2, ProgramSend::WouldBlock);
         assert_eq!(step, SendStep::Retry);
+    }
+    /// A member's locator, as a group datagram names where it came from.
+    const MEMBER: &str = "udp/192.0.2.9:7000";
+
+    /// A group link the program reports up, which keeps the destinations `locator` names and
+    /// queues at most `queue` bytes.
+    fn open_group_under(table: &mut AppLinkTable, locator: &str, queue: Quota) -> LinkHandle {
+        let handle = table.reserve(AppLinkKind::Group, queue);
+        table.aim_group(handle, locator);
+        let _ = table.opened(handle, ProgramOpen::Up);
+        handle
+    }
+
+    /// [`open_group_under`] of a link whose test does not reach its bound.
+    fn open_group(table: &mut AppLinkTable, locator: &str) -> LinkHandle {
+        open_group_under(table, locator, QUEUE)
+    }
+
+    /// What `meta` hands with a datagram sent to `destination` by [`MEMBER`], arriving on
+    /// `interface` where it names one.
+    fn sent_to<'a>(destination: &'a str, interface: Option<&'a str>) -> DatagramMeta<'a> {
+        DatagramMeta {
+            source: Some(MEMBER),
+            destination: Some(destination),
+            interface,
+        }
+    }
+
+    /// The next datagram queued on `handle`, its bytes alone, or `None` for none.
+    fn next_bytes(table: &mut AppLinkTable, handle: LinkHandle) -> Option<Vec<u8>> {
+        match table.read_datagram(handle, None, |datagram| datagram.to_received()) {
+            DatagramRead::Datagram(received) => Some(received.bytes),
+            _ => None,
+        }
+    }
+
+    /// The facts are read from their bits, and a bit this build does not read is refused. Turned
+    /// red by a fact constant moved off its ABI value or a bits reader that drops an unknown bit.
+    #[test]
+    fn the_datagram_facts_are_read_from_their_bits() {
+        assert_eq!(DatagramFacts::DESTINATION.bits(), 1);
+        assert_eq!(DatagramFacts::INTERFACE.bits(), 2);
+        let both = DatagramFacts::from_bits(3).expect("both are read");
+        assert!(
+            both.contains(DatagramFacts::DESTINATION) && both.contains(DatagramFacts::INTERFACE)
+        );
+        let none = DatagramFacts::from_bits(0).expect("none is read");
+        assert_eq!(none, DatagramFacts::default());
+        assert!(!none.contains(DatagramFacts::DESTINATION));
+        assert_eq!(
+            DatagramFacts::from_bits(4),
+            None,
+            "a fact this build does not read"
+        );
+        assert_eq!(DatagramFacts::from_bits(5), None);
+        let mut table = AppLinkTable::new();
+        assert_eq!(
+            table.datagram_facts(),
+            DatagramFacts::default(),
+            "a new table states none"
+        );
+        table.state_datagram_facts(both);
+        assert_eq!(table.datagram_facts(), both);
+    }
+
+    /// A group link keeps its group's canonical text and each `join=` group's on its port, an
+    /// IPv6 address lower case and compressed in brackets; any other link, and a locator that is
+    /// no group, keep none. Turned red by a kept text in another form than a destination is
+    /// handed in, or a join left out.
+    #[test]
+    fn a_group_link_keeps_the_canonical_text_of_each_group_it_joins() {
+        let mut table = AppLinkTable::new();
+        let v4 = open_group(&mut table, "udp/239.10.0.1:7450#iface=lo;join=239.10.0.8");
+        let v6 = open_group(&mut table, "udp/[FF02::AB]:7451#iface=lo");
+        let held = |table: &AppLinkTable, handle| {
+            let link = table.link(handle).expect("held");
+            (link.aimed_at.clone(), link.iface.clone())
+        };
+        assert_eq!(
+            held(&table, v4),
+            (
+                String::from("udp/239.10.0.1:7450 udp/239.10.0.8:7450 "),
+                String::from("lo")
+            )
+        );
+        assert_eq!(
+            held(&table, v6),
+            (String::from("udp/[ff02::ab]:7451 "), String::from("lo"))
+        );
+        let stream = open_stream(&mut table);
+        table.aim_group(stream, "udp/239.10.0.1:7450#iface=lo");
+        assert_eq!(
+            held(&table, stream),
+            (String::new(), String::new()),
+            "no group's"
+        );
+        let unread = open_group(&mut table, "udp/192.0.2.1:7450#iface=lo");
+        assert_eq!(
+            held(&table, unread),
+            (String::new(), String::new()),
+            "no group"
+        );
+    }
+
+    /// Over a transport that hands destinations, a datagram handed on one group's link reaches
+    /// the link of the group it was sent to alone; one for no group, one in another text than the
+    /// canonical, and one for a group whose link is closing are dropped and counted, the call
+    /// answering as taken; one handed with no destination is refused, through either door.
+    /// Turned red by a datagram queued on the link it was handed on, a count that misses a drop,
+    /// or a destination parsed rather than compared.
+    #[test]
+    fn a_datagram_goes_to_the_group_link_it_was_sent_to_alone() {
+        let mut table = AppLinkTable::new();
+        table.state_datagram_facts(DatagramFacts::DESTINATION);
+        let g1 = open_group(&mut table, "udp/239.10.0.1:7450#iface=lo");
+        let g2 = open_group(&mut table, "udp/239.10.0.2:7450#iface=lo");
+        let _ = table
+            .received_meta(g1, b"to g2", sent_to("udp/239.10.0.2:7450", None))
+            .expect("taken");
+        assert_eq!(next_bytes(&mut table, g2), Some(b"to g2".to_vec()));
+        assert_eq!(
+            next_bytes(&mut table, g1),
+            None,
+            "nothing on the link it was handed on"
+        );
+        let _ = table
+            .received_meta(g1, b"to g1", sent_to("udp/239.10.0.1:7450", None))
+            .expect("taken");
+        assert_eq!(
+            next_bytes(&mut table, g1),
+            Some(b"to g1".to_vec()),
+            "CONTROL"
+        );
+        assert_eq!(
+            table.take_datagrams_for_no_link(),
+            0,
+            "CONTROL: nothing dropped"
+        );
+
+        assert_eq!(
+            table.received_meta(
+                g1,
+                b"anon",
+                DatagramMeta {
+                    source: Some(MEMBER),
+                    ..DatagramMeta::default()
+                }
+            ),
+            Err(InboundRefusal::FactMissing)
+        );
+        assert_eq!(
+            table.received(g1, b"anon", Some(MEMBER)),
+            Err(InboundRefusal::FactMissing),
+            "the door with no destination is refused alike"
+        );
+        for elsewhere in [
+            "udp/239.10.0.3:7450",
+            "udp/239.010.0.2:7450",
+            "udp/239.10.0.2:07450",
+            "udp/239.10.0.2:7451",
+        ] {
+            assert_eq!(
+                table.received_meta(g1, b"x", sent_to(elsewhere, None)),
+                Ok(Effects::default())
+            );
+        }
+        assert_eq!(table.take_datagrams_for_no_link(), 4);
+        assert_eq!(table.take_datagrams_for_no_link(), 0, "counted anew");
+        assert_eq!(
+            (next_bytes(&mut table, g1), next_bytes(&mut table, g2)),
+            (None, None)
+        );
+
+        let _ = table.event(g2, ProgramEvent::Closed).expect("closed");
+        assert_eq!(
+            table.received_meta(g1, b"late", sent_to("udp/239.10.0.2:7450", None)),
+            Ok(Effects::default())
+        );
+        assert_eq!(
+            table.take_datagrams_for_no_link(),
+            1,
+            "a closing link is no target"
+        );
+        assert_eq!(next_bytes(&mut table, g1), None);
+    }
+
+    /// A destination reaches every link that keeps it: a `join=` group's, and one group joined on
+    /// two interfaces, told apart by the interface where the program names one. Refused whole when
+    /// one of its links is full, which is then told when it drains, and queued on none. Turned red
+    /// by an interface that is not read, a join left out, or a datagram queued on some links of a
+    /// refused one.
+    #[test]
+    fn a_destination_reaches_each_link_that_keeps_it_or_none() {
+        let mut table = AppLinkTable::new();
+        table.state_datagram_facts(DatagramFacts::from_bits(3).expect("both"));
+        let joined = open_group(&mut table, "udp/239.10.0.1:7450#iface=eth0;join=239.10.0.8");
+        let small = Quota::at_most(4);
+        let other = open_group_under(&mut table, "udp/239.10.0.8:7450#iface=eth1", small);
+        assert_eq!(
+            table.received_meta(joined, b"x", sent_to("udp/239.10.0.8:7450", None)),
+            Err(InboundRefusal::FactMissing),
+            "the interface is a stated fact"
+        );
+        let _ = table
+            .received_meta(joined, b"one", sent_to("udp/239.10.0.8:7450", Some("eth0")))
+            .expect("taken");
+        assert_eq!(
+            next_bytes(&mut table, joined),
+            Some(b"one".to_vec()),
+            "the join's"
+        );
+        assert_eq!(
+            next_bytes(&mut table, other),
+            None,
+            "not on the other interface"
+        );
+        let _ = table
+            .received_meta(
+                joined,
+                b"full",
+                sent_to("udp/239.10.0.8:7450", Some("eth1")),
+            )
+            .expect("taken");
+        assert_eq!(table.queued_bytes(other), 4);
+
+        // Without the fact stated, a destination with no interface reaches every link that keeps
+        // it, as where only one of them names one.
+        table.state_datagram_facts(DatagramFacts::DESTINATION);
+        assert_eq!(
+            table.received_meta(joined, b"both", sent_to("udp/239.10.0.8:7450", None)),
+            Err(InboundRefusal::Full)
+        );
+        assert_eq!(
+            table.queued_bytes(joined),
+            0,
+            "nothing of a refused datagram is queued"
+        );
+        assert_eq!(next_bytes(&mut table, other), Some(b"full".to_vec()));
+        assert_eq!(
+            drained(&mut table),
+            [other],
+            "the full link is told once it drains"
+        );
+        let _ = table
+            .received_meta(joined, b"both", sent_to("udp/239.10.0.8:7450", None))
+            .expect("taken");
+        assert_eq!(next_bytes(&mut table, joined), Some(b"both".to_vec()));
+        assert_eq!(next_bytes(&mut table, other), Some(b"both".to_vec()));
+        assert_eq!(table.take_datagrams_for_no_link(), 0);
+    }
+
+    /// A transport that states no fact is read as before: a group datagram with no destination is
+    /// its own link's, and needs a source; one with a destination still goes by it; a unicast
+    /// link reads no destination. A group named on port 0 keeps its address on any port in its
+    /// canonical text. Turned red by a refusal where no fact is stated, a destination read on a
+    /// unicast link, or a port-0 group that no destination reaches.
+    #[test]
+    fn a_transport_that_states_no_fact_hands_each_link_its_own() {
+        let mut table = AppLinkTable::new();
+        let g1 = open_group(&mut table, "udp/239.10.0.1:7450#iface=lo");
+        let g2 = open_group(&mut table, "udp/239.10.0.2:7450#iface=lo");
+        let _ = table.received(g1, b"own", Some(MEMBER)).expect("taken");
+        assert_eq!(next_bytes(&mut table, g1), Some(b"own".to_vec()));
+        assert_eq!(
+            table.received(g1, b"anon", None),
+            Err(InboundRefusal::NoSource)
+        );
+        assert_eq!(
+            table.received_meta(
+                g1,
+                b"anon",
+                DatagramMeta {
+                    destination: Some("udp/239.10.0.2:7450"),
+                    ..DatagramMeta::default()
+                }
+            ),
+            Err(InboundRefusal::NoSource)
+        );
+        let _ = table
+            .received_meta(g1, b"to g2", sent_to("udp/239.10.0.2:7450", None))
+            .expect("taken");
+        assert_eq!(next_bytes(&mut table, g2), Some(b"to g2".to_vec()));
+
+        let dial = table.reserve(AppLinkKind::Datagram, QUEUE);
+        let _ = table.opened(dial, ProgramOpen::Up);
+        let _ = table
+            .received_meta(dial, b"unicast", sent_to("udp/239.10.0.2:7450", None))
+            .expect("taken");
+        assert_eq!(next_bytes(&mut table, dial), Some(b"unicast".to_vec()));
+        assert_eq!(next_bytes(&mut table, g2), None);
+
+        let any_port = open_group(&mut table, "udp/239.10.0.4:0#iface=lo");
+        let _ = table
+            .received_meta(g1, b"chosen", sent_to("udp/239.10.0.4:40000", None))
+            .expect("taken");
+        assert_eq!(next_bytes(&mut table, any_port), Some(b"chosen".to_vec()));
+        for elsewhere in [
+            "udp/239.10.0.4:040000",
+            "udp/239.10.0.4:0",
+            "udp/239.10.0.4:",
+            "udp/239.10.0.4:70000",
+        ] {
+            let _ = table.received_meta(g1, b"x", sent_to(elsewhere, None));
+        }
+        assert_eq!(table.take_datagrams_for_no_link(), 4);
+        assert_eq!(next_bytes(&mut table, any_port), None);
     }
 }

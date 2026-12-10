@@ -363,11 +363,15 @@ mod tests {
     /// Sessions of the cooperative engine opened from a config that holds a table, read back by
     /// the doors of `link-set-reads`.
     #[cfg(all(
-        not(feature = "engine-tokio"),
         feature = "peer",
         feature = "config-policy",
         feature = "config-limits",
-        feature = "link-set-reads"
+        feature = "link-set-reads",
+        feature = "app-transport",
+        feature = "session-step",
+        feature = "config-drive",
+        feature = "connectivity",
+        feature = "time-base"
     ))]
     mod sessions {
         use super::*;
@@ -375,7 +379,7 @@ mod tests {
             zext_entity_links_t, zext_liveliness_token_get_link_set, zext_publisher_get_link_set,
             zext_querier_get_link_set, zext_queryable_get_link_set, zext_subscriber_get_link_set,
         };
-        use crate::link_sets::tests::sessions::{close, config_for, key, listen_locator};
+        use crate::link_sets::tests::sessions::{key, state, Node, World};
         use crate::link_sets::{
             zext_declare_querier, zext_declare_subscriber, zext_querier_options_t,
             zext_subscriber_options_t, DeclareOptions,
@@ -387,13 +391,12 @@ mod tests {
         use crate::result::Z_ERR_CONFIG_INVALID_VALUE;
         use crate::{
             z_closure_query, z_closure_query_move, z_closure_sample, z_closure_sample_move,
-            z_config_loan_mut, z_config_move, z_declare_publisher, z_declare_querier,
-            z_declare_queryable, z_declare_subscriber, z_open, z_owned_closure_query_t,
-            z_owned_closure_sample_t, z_owned_config_t, z_owned_publisher_t, z_owned_querier_t,
-            z_owned_queryable_t, z_owned_session_t, z_owned_subscriber_t, z_publisher_drop,
-            z_publisher_loan, z_publisher_move, z_querier_drop, z_querier_loan, z_querier_move,
-            z_queryable_drop, z_queryable_loan, z_queryable_move, z_session_loan,
-            z_subscriber_drop, z_subscriber_loan, z_subscriber_move, Z_CONFIG_LISTEN_KEY,
+            z_declare_publisher, z_declare_querier, z_declare_queryable, z_declare_subscriber,
+            z_loaned_config_t, z_owned_closure_query_t, z_owned_closure_sample_t,
+            z_owned_publisher_t, z_owned_querier_t, z_owned_queryable_t, z_owned_subscriber_t,
+            z_publisher_drop, z_publisher_loan, z_publisher_move, z_querier_drop, z_querier_loan,
+            z_querier_move, z_queryable_drop, z_queryable_loan, z_queryable_move, z_session_loan,
+            z_subscriber_drop, z_subscriber_loan, z_subscriber_move,
         };
 
         /// What `door` writes, `Z_OK` expected: `(restricted, slots)`.
@@ -419,40 +422,65 @@ mod tests {
             closure
         }
 
-        /// A config of the session tests, its `entity-link-restriction` stated `value`, handed
+        /// Have the next session `world` opens state the session tests' config, its
+        /// `entity-link-restriction` `value`, handed `rows`, and then what `more` states.
+        ///
+        /// # Safety
+        /// `rows` outlives every session opened from the config.
+        unsafe fn configure_with(
+            world: &World,
+            value: &'static CStr,
+            rows: &[zext_entity_links_row_t],
+            more: impl FnOnce(*mut z_loaned_config_t) + Send + 'static,
+        ) {
+            let (at, len) = (rows.as_ptr() as usize, rows.len());
+            world.configure_next_open(move |config| {
+                // SAFETY: the config of the world's next open, loaned mutably; the rows the
+                // caller lends.
+                unsafe {
+                    state(config, value);
+                    assert_eq!(
+                        zext_config_set_entity_links(
+                            config,
+                            at as *const zext_entity_links_row_t,
+                            len
+                        ),
+                        Z_OK
+                    );
+                }
+                more(config);
+            });
+        }
+
+        /// A listening session of a world of its own, opened from the session tests' config with
         /// `rows`.
-        unsafe fn config_with(value: &CStr, rows: &[zext_entity_links_row_t]) -> z_owned_config_t {
-            let mut config = config_for(Z_CONFIG_LISTEN_KEY, &listen_locator(), value);
-            assert_eq!(
-                zext_config_set_entity_links(
-                    z_config_loan_mut(&mut config),
-                    rows.as_ptr(),
-                    rows.len()
-                ),
-                Z_OK
-            );
-            config
+        ///
+        /// # Safety
+        /// As [`configure_with`].
+        unsafe fn listening_with(
+            value: &'static CStr,
+            rows: &[zext_entity_links_row_t],
+        ) -> (std::sync::Arc<World>, Node) {
+            let world = World::new();
+            configure_with(&world, value, rows, |_| ());
+            let node = world.listening();
+            (world, node)
         }
 
         /// Each kind of entity declared by its upstream call takes the set of the first row that
         /// includes its key, an entity on a key no row includes keeps none, a zext door handed NULL
         /// options takes the table's set and one handed a set keeps its own. Turned red by a
         /// declaration path that does not read the table (`declare_entity`,
-        /// `declare_publisher_with`, `declare_querier_at`), or a querier door whose NULL set
-        /// writes over the table's (`declare_querier_into`).
+        /// `declare_publisher_into`, `declare_querier_into`), or a querier door whose NULL set
+        /// writes over the table's.
         #[test]
         fn an_entity_declared_with_no_set_takes_the_first_row_that_includes_its_key() {
             let rows = [row(c"demo/table/a/**", 1 << 1), row(c"demo/table/**", 1)];
             // SAFETY: every pointer is to a live value of this frame, the rows outliving the
             // session; each owned block starts null and is dropped once below.
             unsafe {
-                let mut config = config_with(c"on", &rows);
-                let mut session: z_owned_session_t = core::mem::zeroed();
-                assert_eq!(
-                    z_open(&mut session, z_config_move(&mut config), core::ptr::null()),
-                    Z_OK
-                );
-                let zs = z_session_loan(&session);
+                let (world, session) = listening_with(c"on", &rows);
+                let zs = z_session_loan(&*session);
                 let a = key("demo/table/a/x");
                 let b = key("demo/table/b");
                 let none = key("demo/other");
@@ -589,7 +617,7 @@ mod tests {
                     assert_eq!(read, expected, "a querier of the door");
                     z_querier_drop(z_querier_move(&mut querier));
                 }
-                close(session);
+                world.end([session]);
             }
         }
 
@@ -608,20 +636,14 @@ mod tests {
             // sessions; each owned block starts null and is dropped once below.
             unsafe {
                 for (rows, expected) in [(&lent[..0], (true, 1 << 1)), (&lent[..], (true, 1))] {
-                    let mut config = config_with(c"on", rows);
-                    assert_eq!(
-                        zext_config_apply_document(
-                            z_config_loan_mut(&mut config),
-                            document.as_ptr()
-                        ),
-                        Z_OK
-                    );
-                    let mut session: z_owned_session_t = core::mem::zeroed();
-                    assert_eq!(
-                        z_open(&mut session, z_config_move(&mut config), core::ptr::null()),
-                        Z_OK
-                    );
-                    let zs = z_session_loan(&session);
+                    let world = World::new();
+                    configure_with(&world, c"on", rows, move |config| {
+                        // Within this block: the config of the world's next open, loaned mutably.
+                        let applied = zext_config_apply_document(config, document.as_ptr());
+                        assert_eq!(applied, Z_OK);
+                    });
+                    let session = world.listening();
+                    let zs = z_session_loan(&*session);
                     let on = key("demo/doc/a/x");
                     let mut publisher: z_owned_publisher_t = core::mem::zeroed();
                     assert_eq!(
@@ -633,18 +655,19 @@ mod tests {
                     });
                     assert_eq!(read, expected, "with {} lent row(s)", rows.len());
                     z_publisher_drop(z_publisher_move(&mut publisher));
-                    close(session);
+                    world.end([session]);
                 }
-                let mut config = config_with(c"off", &[]);
+                let world = World::new();
+                configure_with(&world, c"off", &[], move |config| {
+                    // Within this block: the config of the world's next open, loaned mutably.
+                    let applied = zext_config_apply_document(config, document.as_ptr());
+                    assert_eq!(applied, Z_OK);
+                });
                 assert_eq!(
-                    zext_config_apply_document(z_config_loan_mut(&mut config), document.as_ptr()),
-                    Z_OK
+                    world.try_listening().err(),
+                    Some(Z_ERR_CONFIG_INVALID_VALUE)
                 );
-                let mut session: z_owned_session_t = core::mem::zeroed();
-                assert_eq!(
-                    z_open(&mut session, z_config_move(&mut config), core::ptr::null()),
-                    Z_ERR_CONFIG_INVALID_VALUE
-                );
+                world.end([]);
             }
         }
 
@@ -656,19 +679,15 @@ mod tests {
             let rows = [row(c"demo/table/**", 1)];
             // SAFETY: as above.
             unsafe {
-                let mut config = config_with(c"off", &rows);
-                let mut session: z_owned_session_t = core::mem::zeroed();
+                let world = World::new();
+                configure_with(&world, c"off", &rows, |_| ());
                 assert_eq!(
-                    z_open(&mut session, z_config_move(&mut config), core::ptr::null()),
-                    Z_ERR_CONFIG_INVALID_VALUE
+                    world.try_listening().err(),
+                    Some(Z_ERR_CONFIG_INVALID_VALUE)
                 );
-                let mut config = config_with(c"off", &[]);
-                let mut session: z_owned_session_t = core::mem::zeroed();
-                assert_eq!(
-                    z_open(&mut session, z_config_move(&mut config), core::ptr::null()),
-                    Z_OK
-                );
-                close(session);
+                world.end([]);
+                let (world, session) = listening_with(c"off", &[]);
+                world.end([session]);
             }
         }
     }

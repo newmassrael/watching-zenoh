@@ -15,6 +15,7 @@
 
 #![cfg(feature = "peer")]
 
+use crate::opened::Opened;
 use std::ffi::{c_void, CString};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -28,8 +29,8 @@ use wz_capi_c::abi::{
 };
 use wz_capi_c::abi::{
     z_loaned_sample_t, z_moved_bytes_t, z_moved_closure_sample_t, z_moved_config_t,
-    z_moved_session_t, z_owned_bytes_t, z_owned_closure_sample_t, z_owned_config_t,
-    z_owned_session_t, z_owned_subscriber_t, z_view_keyexpr_t,
+    z_owned_bytes_t, z_owned_closure_sample_t, z_owned_config_t, z_owned_session_t,
+    z_owned_subscriber_t, z_view_keyexpr_t,
 };
 #[cfg(feature = "router-node")]
 use wz_capi_c::abi::{z_moved_keyexpr_t, z_owned_keyexpr_t};
@@ -94,7 +95,7 @@ use wz_capi_c::result::Z_EUNAVAILABLE;
 use wz_capi_c::result::{Z_EINVAL, Z_ENETWORK, Z_OK};
 #[cfg(feature = "router-node")]
 use wz_capi_c::session::z_session_is_closed;
-use wz_capi_c::session::{z_close, z_open, z_session_drop, z_session_loan, z_session_loan_mut};
+use wz_capi_c::session::{z_close, z_open, z_session_loan, z_session_loan_mut};
 #[cfg(feature = "router-node")]
 use wz_capi_c::sub::z_undeclare_subscriber;
 use wz_capi_c::sub::{z_closure_sample, z_declare_subscriber};
@@ -104,7 +105,7 @@ use wz_capi_c::timestamp::{
 };
 #[cfg(feature = "router-node")]
 use wz_capi_c::zid::z_info_zid;
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 
 const KEYEXPR: &str = "wz/session-roles/demo";
 
@@ -113,7 +114,7 @@ const SCOUTING: (&str, &str) = ("scouting/multicast/enabled", "false");
 
 /// Open with `entries` inserted as json5 values, returning the result code and the session (in
 /// its gravestone state when the code is not `Z_OK`).
-unsafe fn open_with(entries: &[(&str, String)]) -> (i8, z_owned_session_t) {
+unsafe fn open_with(entries: &[(&str, String)]) -> (i8, Opened) {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     for (key, value) in entries {
@@ -130,7 +131,7 @@ unsafe fn open_with(entries: &[(&str, String)]) -> (i8, z_owned_session_t) {
         (&mut cfg as *mut z_owned_config_t).cast::<z_moved_config_t>(),
         std::ptr::null(),
     );
-    (rc, session)
+    (rc, Opened::new(session))
 }
 
 /// A config of the given mode with scouting off, plus the endpoints stated.
@@ -152,9 +153,9 @@ fn endpoint(port: u16) -> String {
     format!("[\"tcp/127.0.0.1:{port}\"]")
 }
 
-unsafe fn close_session(mut session: z_owned_session_t) {
-    let _ = z_close(z_session_loan_mut(&mut session), std::ptr::null_mut());
-    z_session_drop((&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>());
+unsafe fn close_session(mut session: Opened) {
+    let _ = z_close(z_session_loan_mut(&mut *session), std::ptr::null_mut());
+    drop(session);
 }
 
 struct CountCtx {
@@ -300,6 +301,34 @@ fn a_router_opened_through_the_c_abi_forwards_between_its_clients() {
     }
 }
 
+/// On the cooperative engine the session is the router, and a router asked to aggregate the
+/// session's declarations opens through the C ABI and keeps them, as a peer does: its router hosts
+/// each aggregate as one subscriber. The CONTROL is the same router without the key.
+#[cfg(all(feature = "router-node", feature = "os-host"))]
+#[test]
+fn a_cooperative_router_asked_to_aggregate_opens_as_a_peer_does() {
+    let aggregation = r#"{ subscribers: ["wz/session-roles/**"] }"#;
+    // SAFETY: a fresh config and session.
+    let (rc, session) = unsafe { open_with(&stated("router", Some(free_port()), None)) };
+    assert_eq!(rc, Z_OK, "CONTROL: the same router without the key opens");
+    // SAFETY: a live session this test opened.
+    unsafe { close_session(session) };
+    let mut router = stated("router", Some(free_port()), None);
+    router.push(("aggregation", aggregation.to_owned()));
+    // SAFETY: a fresh config and session.
+    let (rc, session) = unsafe { open_with(&router) };
+    assert_eq!(rc, Z_OK, "a router asked to aggregate its declarations");
+    // SAFETY: a live session this test opened.
+    unsafe { close_session(session) };
+    let mut peer = stated("peer", Some(free_port()), None);
+    peer.push(("aggregation", aggregation.to_owned()));
+    // SAFETY: a fresh config and session.
+    let (rc, session) = unsafe { open_with(&peer) };
+    assert_eq!(rc, Z_OK, "a peer asked to aggregate its declarations");
+    // SAFETY: a live session this test opened.
+    unsafe { close_session(session) };
+}
+
 /// A client fails its open when it has nothing to dial, whether or not it states a listener:
 /// zenoh's `start_client` bails once scouting is off and no peer is stated.
 #[test]
@@ -374,7 +403,7 @@ fn a_node_counts_the_messages_its_faces_received_for_a_snapshot() {
         assert_eq!(rc, Z_OK, "a peer dials the node");
 
         assert_eq!(
-            wz_capi_c_snapshot_poll(z_session_loan(&node)),
+            wz_capi_c_snapshot_poll(z_session_loan(&*node)),
             1,
             "the first poll of a node takes a snapshot"
         );
@@ -405,7 +434,7 @@ fn a_node_counts_the_messages_its_faces_received_for_a_snapshot() {
         for round in 1..=3 {
             std::thread::sleep(Duration::from_millis(SNAPSHOT_PERIOD_MS as u64 + 100));
             assert_eq!(
-                wz_capi_c_snapshot_poll(z_session_loan(&node)),
+                wz_capi_c_snapshot_poll(z_session_loan(&*node)),
                 1,
                 "a period after the last, a poll takes a snapshot (round {round})"
             );
@@ -443,18 +472,18 @@ fn a_gateway_south_of_subregions_opens_a_node_that_carries_little_yet() {
         );
         // SAFETY: a live session this test opened, loaned for each call.
         unsafe {
-            let id = z_info_zid(z_session_loan(&session));
+            let id = z_info_zid(z_session_loan(&*session));
             assert!(
                 id.id.iter().any(|byte| *byte != 0),
                 "the node has its own id ({mode})"
             );
-            assert!(!z_session_is_closed(z_session_loan(&session)));
+            assert!(!z_session_is_closed(z_session_loan(&*session)));
             assert_eq!(
-                z_close(z_session_loan_mut(&mut session), std::ptr::null_mut()),
+                z_close(z_session_loan_mut(&mut *session), std::ptr::null_mut()),
                 Z_OK
             );
             assert!(
-                z_session_is_closed(z_session_loan(&session)),
+                z_session_is_closed(z_session_loan(&*session)),
                 "closed ({mode})"
             );
             close_session(session);
@@ -550,10 +579,10 @@ fn a_node_stamps_a_timestamp_and_declares_a_key() {
     // SAFETY: the node is live, and every handle below is this test's own.
     unsafe {
         let mut stamp: z_timestamp_t = std::mem::zeroed();
-        assert_eq!(z_timestamp_new(&mut stamp, z_session_loan(&node)), Z_OK);
+        assert_eq!(z_timestamp_new(&mut stamp, z_session_loan(&*node)), Z_OK);
         assert_eq!(
             z_timestamp_id(&stamp).id,
-            z_info_zid(z_session_loan(&node)).id,
+            z_info_zid(z_session_loan(&*node)).id,
             "the stamp names the node that minted it"
         );
         // The wall clock, as the registry's stamp: seconds since 1970 in the high half.
@@ -573,7 +602,7 @@ fn a_node_stamps_a_timestamp_and_declares_a_key() {
         let mut declared: z_owned_keyexpr_t = std::mem::zeroed();
         assert_eq!(
             z_declare_keyexpr(
-                z_session_loan(&node),
+                z_session_loan(&*node),
                 &mut declared,
                 z_view_keyexpr_loan(&view)
             ),
@@ -590,7 +619,7 @@ fn a_node_stamps_a_timestamp_and_declares_a_key() {
             assert_eq!(z_bytes_copy_from_str(&mut payload, text.as_ptr()), Z_OK);
             assert_eq!(
                 z_put(
-                    z_session_loan(&node),
+                    z_session_loan(&*node),
                     z_keyexpr_loan(&declared),
                     (&mut payload as *mut z_owned_bytes_t).cast::<z_moved_bytes_t>(),
                     std::ptr::null_mut(),
@@ -605,7 +634,7 @@ fn a_node_stamps_a_timestamp_and_declares_a_key() {
         );
         assert_eq!(
             z_undeclare_keyexpr(
-                z_session_loan(&node),
+                z_session_loan(&*node),
                 (&mut declared as *mut z_owned_keyexpr_t).cast::<z_moved_keyexpr_t>()
             ),
             Z_OK
@@ -646,7 +675,7 @@ fn a_publisher_declared_on_a_node_publishes() {
         let mut publisher: z_owned_publisher_t = std::mem::zeroed();
         assert_eq!(
             z_declare_publisher(
-                z_session_loan(&node),
+                z_session_loan(&*node),
                 &mut publisher,
                 z_view_keyexpr_loan(&view),
                 std::ptr::null_mut(),
@@ -665,7 +694,7 @@ fn a_publisher_declared_on_a_node_publishes() {
             let id = z_publisher_id(loaned);
             assert_eq!(
                 id.zid.id,
-                z_info_zid(z_session_loan(&node)).id,
+                z_info_zid(z_session_loan(&*node)).id,
                 "the publisher is an entity of the node's session"
             );
         }
@@ -941,7 +970,7 @@ fn a_put_of_shared_memory_on_a_node_reaches_a_peer_as_shared_memory() {
         assert_eq!(z_view_keyexpr_from_str(&mut view, ke.as_ptr()), Z_OK);
         assert_eq!(
             z_declare_subscriber(
-                z_session_loan(&peer),
+                z_session_loan(&*peer),
                 &mut sub,
                 z_view_keyexpr_loan(&view),
                 (&mut closure as *mut z_owned_closure_sample_t).cast::<z_moved_closure_sample_t>(),
@@ -973,7 +1002,7 @@ fn a_put_of_shared_memory_on_a_node_reaches_a_peer_as_shared_memory() {
             );
             assert_eq!(
                 z_put(
-                    z_session_loan(&node),
+                    z_session_loan(&*node),
                     z_view_keyexpr_loan(&view),
                     (&mut payload as *mut z_owned_bytes_t).cast::<z_moved_bytes_t>(),
                     std::ptr::null_mut(),
@@ -1041,7 +1070,7 @@ fn a_node_obtains_its_own_shared_memory_provider() {
         let mut state: z_shm_provider_state = -1;
         let mut obtained: z_owned_shared_shm_provider_t = std::mem::zeroed();
         assert_eq!(
-            z_obtain_shm_provider(z_session_loan(&off), true, &mut obtained, &mut state),
+            z_obtain_shm_provider(z_session_loan(&*off), true, &mut obtained, &mut state),
             Z_EUNAVAILABLE
         );
         assert_eq!(
@@ -1063,7 +1092,7 @@ fn a_node_obtains_its_own_shared_memory_provider() {
         assert_eq!(z_view_keyexpr_from_str(&mut view, ke.as_ptr()), Z_OK);
         assert_eq!(
             z_declare_subscriber(
-                z_session_loan(&peer),
+                z_session_loan(&*peer),
                 &mut sub,
                 z_view_keyexpr_loan(&view),
                 (&mut closure as *mut z_owned_closure_sample_t).cast::<z_moved_closure_sample_t>(),
@@ -1073,7 +1102,7 @@ fn a_node_obtains_its_own_shared_memory_provider() {
         );
 
         assert_eq!(
-            z_obtain_shm_provider(z_session_loan(&node), true, &mut obtained, &mut state),
+            z_obtain_shm_provider(z_session_loan(&*node), true, &mut obtained, &mut state),
             Z_OK
         );
         assert_eq!(
@@ -1102,7 +1131,7 @@ fn a_node_obtains_its_own_shared_memory_provider() {
             );
             assert_eq!(
                 z_put(
-                    z_session_loan(&node),
+                    z_session_loan(&*node),
                     z_view_keyexpr_loan(&view),
                     (&mut payload as *mut z_owned_bytes_t).cast::<z_moved_bytes_t>(),
                     std::ptr::null_mut(),
@@ -1188,7 +1217,7 @@ fn a_get_on_a_node_is_ended_by_its_cancellation_token() {
         let mut queryable: z_owned_queryable_t = std::mem::zeroed();
         assert_eq!(
             z_declare_queryable(
-                z_session_loan(&peer),
+                z_session_loan(&*peer),
                 &mut queryable,
                 z_view_keyexpr_loan(&view),
                 (&mut closure as *mut z_owned_closure_query_t).cast::<z_moved_closure_query_t>(),
@@ -1201,7 +1230,7 @@ fn a_get_on_a_node_is_ended_by_its_cancellation_token() {
         let mut querier: z_owned_querier_t = std::mem::zeroed();
         assert_eq!(
             z_declare_querier(
-                z_session_loan(&node),
+                z_session_loan(&*node),
                 &mut querier,
                 z_view_keyexpr_loan(&view),
                 std::ptr::null_mut(),
@@ -1241,7 +1270,7 @@ fn a_get_on_a_node_is_ended_by_its_cancellation_token() {
             .cast::<z_moved_cancellation_token_t>();
         assert_eq!(
             z_get(
-                z_session_loan(&node),
+                z_session_loan(&*node),
                 z_view_keyexpr_loan(&view),
                 std::ptr::null(),
                 (&mut reply_closure as *mut z_owned_closure_reply_t)
@@ -1331,12 +1360,12 @@ fn a_get_on_a_closed_node_is_refused_and_its_closure_let_go_of() {
             "CONTROL: the taken get ends"
         );
         assert_eq!(
-            z_close(z_session_loan_mut(&mut node), std::ptr::null_mut()),
+            z_close(z_session_loan_mut(&mut *node), std::ptr::null_mut()),
             Z_OK
         );
         assert_eq!(get(&node), Z_ESESSION_CLOSED, "a closed node");
         assert_eq!(over.load(Ordering::SeqCst), 2, "let go of within the call");
-        z_session_drop((&mut node as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        drop(node);
         drop(Box::from_raw(over_ctx));
     }
 }
@@ -1398,12 +1427,7 @@ unsafe fn asker_and_answering_peer(
     node_asks: bool,
     on_query: unsafe extern "C" fn(*mut z_loaned_query_t, *mut c_void),
     ctx: *mut c_void,
-) -> (
-    z_owned_session_t,
-    z_owned_session_t,
-    z_owned_queryable_t,
-    z_owned_querier_t,
-) {
+) -> (Opened, Opened, z_owned_queryable_t, z_owned_querier_t) {
     let (port_asker, port_peer) = (free_port(), free_port());
     let mut asker_entries = stated("peer", Some(port_asker), None);
     if node_asks {
@@ -1424,7 +1448,7 @@ unsafe fn asker_and_answering_peer(
     let mut queryable: z_owned_queryable_t = std::mem::zeroed();
     assert_eq!(
         z_declare_queryable(
-            z_session_loan(&peer),
+            z_session_loan(&*peer),
             &mut queryable,
             z_view_keyexpr_loan(&view),
             (&mut closure as *mut z_owned_closure_query_t).cast::<z_moved_closure_query_t>(),
@@ -1435,7 +1459,7 @@ unsafe fn asker_and_answering_peer(
     let mut querier: z_owned_querier_t = std::mem::zeroed();
     assert_eq!(
         z_declare_querier(
-            z_session_loan(&asker),
+            z_session_loan(&*asker),
             &mut querier,
             z_view_keyexpr_loan(&view),
             std::ptr::null_mut(),
@@ -1659,7 +1683,7 @@ fn a_node_opened_through_the_c_abi_takes_part_in_liveliness() {
         let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
         assert_eq!(
             z_liveliness_declare_subscriber(
-                z_session_loan(&node),
+                z_session_loan(&*node),
                 &mut subscriber,
                 z_view_keyexpr_loan(&view),
                 (&mut closure as *mut z_owned_closure_sample_t).cast::<z_moved_closure_sample_t>(),
@@ -1781,7 +1805,7 @@ fn the_matching_of_a_node_publisher_and_querier_reads_the_peer() {
         let mut querier: z_owned_querier_t = std::mem::zeroed();
         assert_eq!(
             z_declare_publisher(
-                z_session_loan(&node),
+                z_session_loan(&*node),
                 &mut publisher,
                 z_view_keyexpr_loan(&view),
                 std::ptr::null_mut()
@@ -1790,7 +1814,7 @@ fn the_matching_of_a_node_publisher_and_querier_reads_the_peer() {
         );
         assert_eq!(
             z_declare_publisher(
-                z_session_loan(&node),
+                z_session_loan(&*node),
                 &mut elsewhere,
                 z_view_keyexpr_loan(&other_view),
                 std::ptr::null_mut()
@@ -1799,7 +1823,7 @@ fn the_matching_of_a_node_publisher_and_querier_reads_the_peer() {
         );
         assert_eq!(
             z_declare_querier(
-                z_session_loan(&node),
+                z_session_loan(&*node),
                 &mut querier,
                 z_view_keyexpr_loan(&view),
                 std::ptr::null_mut()
@@ -2012,7 +2036,7 @@ fn a_client_publisher_with_no_listener_polls_the_subscribers_the_router_holds() 
         let declare = |publisher: &mut z_owned_publisher_t| {
             assert_eq!(
                 z_declare_publisher(
-                    z_session_loan(&publishing),
+                    z_session_loan(&*publishing),
                     publisher,
                     z_view_keyexpr_loan(&view),
                     std::ptr::null_mut()
@@ -2109,7 +2133,7 @@ fn a_subscriber_that_goes_after_the_publisher_that_asked_is_retracted_from_the_c
         let declare = |publisher: &mut z_owned_publisher_t| {
             assert_eq!(
                 z_declare_publisher(
-                    z_session_loan(&publishing),
+                    z_session_loan(&*publishing),
                     publisher,
                     z_view_keyexpr_loan(&view),
                     std::ptr::null_mut()
@@ -2190,7 +2214,7 @@ fn a_querier_declared_on_a_node_asks() {
         let mut querier: z_owned_querier_t = std::mem::zeroed();
         assert_eq!(
             z_declare_querier(
-                z_session_loan(&node),
+                z_session_loan(&*node),
                 &mut querier,
                 z_view_keyexpr_loan(&view),
                 std::ptr::null_mut(),
@@ -2207,7 +2231,7 @@ fn a_querier_declared_on_a_node_asks() {
         #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
         assert_eq!(
             z_querier_id(loaned).zid.id,
-            z_info_zid(z_session_loan(&node)).id,
+            z_info_zid(z_session_loan(&*node)).id,
             "the querier is an entity of the node's session"
         );
         assert!(

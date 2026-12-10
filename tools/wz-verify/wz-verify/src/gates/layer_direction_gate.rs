@@ -4,11 +4,20 @@
 //! `layer-direction`: the server layer sits above the session engine, never below it, and the
 //! extension doors of the pico C ABI reach its core only as a library of their own could.
 //!
-//! The port of `scripts/lib/layer_direction_gate.py`, whose docstring states the nine rules, the
-//! tables they read and why. Its output is that script's, byte for byte, on a tree where the two
-//! readers agree.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! layer_direction_gate`. It is the port of the script of the same name, whose output it gave byte
+//! for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! The server layer sits above the session engine, never below it, and the extension doors of the
+//! pico C ABI reach its core only as a library of their own could. A server-layer module
+//! (`storage_*`, `admin*`, `extauth_*`) in `crates/wz-session-core/src` is a finding; the core, and
+//! every crate the server layer is built on, names none of the server-layer crates (`wz-storage`,
+//! `wz-admin`, `wz-auth`, `wz-app-frame`, `wz-app-schema`) as a dependency or by path in its
+//! source; and the tables the rules read are held to the tree in both directions.
+//!
+//! # Differences from the script
 //!
 //! 1. Comments and literal bodies are blanked by the language's lexer (`SourceFile::stripped`),
 //!    not by `rust_comments.strip_comments`. Lines agree.
@@ -28,10 +37,28 @@ use std::sync::LazyLock;
 use serde_json::Value;
 use wz_corpus::py::{rstrip, splitlines, strip};
 use wz_corpus::pyre::{self, Re};
+use wz_corpus::trace::LOCATION;
 use wz_corpus::{Corpus, Literals, SourceFile};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::pylib::cargo_workspaces;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: true,
+    paths: &[""],
+    env: &[],
+    outside: &["the location of the tree"],
+};
+
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
 
 const CORE: &str = "wz-session-core";
 
@@ -52,7 +79,11 @@ const ABOVE_CORE: [(&str, &str); 5] = [
 ];
 
 /// The crates below the core (rule 9) and the workspace members each may depend on.
-const BELOW_CORE: [(&str, &[&str]); 1] = [("wz-platform", &["wz-host-sync"])];
+const BELOW_CORE: [(&str, &[&str]); 2] = [
+    ("wz-platform", &["wz-host-sync"]),
+    // The one body of every global heap block: built on the allocator trait alone.
+    ("wz-heap", &["wz-runtime-core"]),
+];
 
 /// The server modules not yet moved: a ratchet, empty since the last one moved.
 const IN_CORE: [&str; 0] = [];
@@ -72,11 +103,10 @@ static UPPER_PATH: LazyLock<Re> = LazyLock::new(|| {
 const PICO: &str = "wz-capi-pico";
 
 /// The modules of the extension layer.
-const EXTENSION_DOORS: [&str; 13] = [
+const EXTENSION_DOORS: [&str; 12] = [
     "e2e",
     "e2e_sender",
     "e2e_receiver",
-    "stream_supervision",
     "instance_key",
     "replay_publisher",
     "replay_subscriber",
@@ -91,19 +121,34 @@ const EXTENSION_DOORS: [&str; 13] = [
 /// The versioned C interface the core exports for the doors.
 const EXTENSION_INTERFACE: &str = "ext_interface";
 
-/// Helpers of a core module that hold no state of the core.
-const BOUNDARY_TOOLKIT: [(&str, &[&str]); 4] = [
+/// Helpers of a core module that hold no state of the core: a panic guard and a pointer marked
+/// `Send`, the writer of a struct the program sized (`sized`, with its test of a short struct), the
+/// reader of one (`sized_in`, with its test of the size rule), the one writer of an options
+/// struct's defaults with the row a door hands it and the macro that names a row's field
+/// (`option_defaults`), the test that a sized struct's defaults stop at its size (`sized_options`,
+/// whose file also gives a row the program's size), the runtime's rows and the program's time base
+/// held as a clock, each read through the interface (`door_reads`), and a judge's verdict as C reads
+/// it with its writer (`e2e_verdict`).
+const BOUNDARY_TOOLKIT: [(&str, &[&str]); 7] = [
     ("ffi", &["catch", "guarded", "guard_val", "SendPtr"]),
     (
         "sized",
         &["Out", "SizedOut", "a_short_struct_is_refused_untouched"],
     ),
     ("sized_in", &["SizedIn", "read_in", "the_size_rule_holds"]),
+    ("option_defaults", &["Defaults", "preset", "write_defaults"]),
     (
         "sized_options",
+        &["the_default_writes_no_further_than_its_size"],
+    ),
+    ("door_reads", &["Clock", "TimeBaseLoan", "runtime_facts"]),
+    (
+        "e2e_verdict",
         &[
-            "write_default",
-            "the_default_writes_no_further_than_its_size",
+            "to_c",
+            "zext_e2e_verdict_t",
+            "ZEXT_E2E_FIRST",
+            "ZEXT_E2E_INTEGRITY",
         ],
     ),
 ];
@@ -111,7 +156,7 @@ const TOOLKIT_MODULES: [&str; 1] = ["prelude"];
 
 const LIBRARY_CRATES: [&str; 2] = ["wz_app_frame", "wz_host_sync"];
 const SESSION_CORE_IDENT: &str = "wz_session_core";
-const SESSION_CORE_LIBRARY: [&str; 8] = [
+const SESSION_CORE_LIBRARY: [&str; 9] = [
     "keyexpr_canon",
     "limit_binding",
     "policy",
@@ -120,6 +165,8 @@ const SESSION_CORE_LIBRARY: [&str; 8] = [
     "replay_subscriber",
     "session_zid",
     "stream_supervisor",
+    // The macro that builds a sentence of its pieces (`text_out`), exported at the crate's root.
+    "sentence",
 ];
 const EXTENSION_LIMITS: [&str; 6] = [
     "E2E_SENDER_SLOTS",
@@ -1230,7 +1277,7 @@ fn graded(cx: &Context) -> Result<(Vec<String>, String), String> {
     let run = cargo_workspaces::metadata(corpus, "crates")?;
     let meta = run.json()?;
     let mut roots = vec![cx.root().to_string_lossy().into_owned()];
-    if let Ok(canonical) = std::fs::canonicalize(cx.root()) {
+    if let Ok(canonical) = cx.tracer().outside(LOCATION).canonicalize(cx.root()) {
         roots.push(canonical.to_string_lossy().into_owned());
     }
     let tree = Tree { corpus, roots };
@@ -1269,8 +1316,20 @@ pub struct LayerDirection;
 pub const GATE: &dyn Gate = &LayerDirection;
 
 impl Gate for LayerDirection {
-    fn python(&self) -> &'static str {
-        "scripts/lib/layer_direction_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify layer_direction_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -1291,7 +1350,7 @@ impl Gate for LayerDirection {
                     ..Report::default()
                 };
                 report.err(
-                    "usage: layer_direction_gate.py --check | --selftest (a mode is required; \
+                    "usage: wz-verify layer_direction_gate --check | --selftest (a mode is required; \
                      there is no default)",
                 );
                 report
@@ -1349,8 +1408,19 @@ impl Fixture {
             })
         };
         let mut packages = vec![package(CORE, &self.core_deps)];
-        packages.push(package("wz-host-sync", &[]));
-        packages.push(package("wz-platform", &self.platform_deps));
+        // Every crate of `BELOW_CORE` and every member its rows allow, so the fixture follows the
+        // table.
+        let below: BTreeSet<&str> = BELOW_CORE
+            .iter()
+            .flat_map(|(name, allowed)| std::iter::once(*name).chain(allowed.iter().copied()))
+            .collect();
+        for name in below {
+            if name == "wz-platform" {
+                packages.push(package(name, &self.platform_deps));
+            } else {
+                packages.push(package(name, &[]));
+            }
+        }
         for (name, deps) in &self.upper {
             packages.push(package(name, deps));
         }
@@ -1868,8 +1938,8 @@ fn extension_rows() -> Vec<ExtRow> {
         ),
         refused(
             "a name of the defaults writer that is no helper",
-            "use crate::sized_options::Defaults;\n",
-            "boundary helpers of `crate::sized_options`",
+            "use crate::option_defaults::Preset;\n",
+            "boundary helpers of `crate::option_defaults`",
         ),
         refused(
             "an inline path to a restricted helper",
@@ -2173,6 +2243,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "layer_direction_gate");
+    }
+
+    #[test]
     fn layer_direction_gate_graph_and_source_rows_hold() {
         let mut report = Report::default();
         assert_eq!(graph_rows(&mut report), 0, "{}", report.stderr);
@@ -2215,7 +2291,7 @@ mod tests {
         assert_eq!(
             census,
             "1 server module(s) still in wz-session-core of 1 listed; 0 of 5 upper crate(s) \
-             built; 1 platform crate(s) read; 4 core Rust file(s) read"
+             built; 2 platform crate(s) read; 4 core Rust file(s) read"
         );
     }
 
@@ -2269,7 +2345,7 @@ mod tests {
         assert_eq!(report.code, 2);
         assert_eq!(
             report.stderr,
-            "usage: layer_direction_gate.py --check | --selftest (a mode is required; there is \
+            "usage: wz-verify layer_direction_gate --check | --selftest (a mode is required; there is \
              no default)\n"
         );
         assert_eq!(GATE.main(&cx, &[]).code, 2);

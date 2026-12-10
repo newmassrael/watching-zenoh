@@ -6,7 +6,7 @@
 //! a thread beside the program's calls, so the runtime is made of no cell
 //! (`CoopRuntime::placed`), and the build links no walk that polls, settles or drops a task.
 
-use wz_runtime_posix::PosixClock;
+use wz_runtime_posix::host;
 
 #[cfg(not(wz_on_use))]
 use crate::arena::{AllocatorMemory, ArenaPlan, SessionArena};
@@ -19,19 +19,19 @@ fn assert_no_cell(tables: RuntimeTables) {
     #[cfg(not(wz_on_use))]
     let (runtime, local) = {
         let bytes = tables
-            .placed_bytes::<PosixClock>()
+            .placed_bytes::<host::Clock>()
             .expect("a span of the tables' rows");
         let mut plan = ArenaPlan::vacant();
         plan.holding_runtime(bytes).expect("the span fits");
         let mut arena = SessionArena::reserve(&plan, &AllocatorMemory).expect("the host has it");
         let place = arena.runtime_place(bytes).expect("the plan holds the span");
         tables
-            .runtime(PosixClock, place)
+            .runtime(host::Clock, place)
             .expect("the span fits the runtime")
     };
     #[cfg(wz_on_use)]
     let (runtime, local) = tables
-        .made(PosixClock)
+        .made(host::Clock)
         .expect("the allocator has room for the runtime");
     assert!(
         local.try_spawn_local(async { 1u8 }).is_err(),

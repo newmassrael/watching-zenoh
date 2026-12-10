@@ -141,9 +141,7 @@ fn rebuild() -> Vec<u8> {
 #[test]
 #[ignore = "REFRESHER, not a check: rewrites the tracked capture"]
 fn refresh_the_tracked_midsession_capture() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join(TRACKED_PATH);
+    let path = wz_codegen_build::data("captures/fragmented-push-midsession-and-established.pcap");
     let bytes = rebuild();
     std::fs::write(&path, &bytes).unwrap_or_else(|e| panic!("writing {path:?}: {e}"));
     std::println!(

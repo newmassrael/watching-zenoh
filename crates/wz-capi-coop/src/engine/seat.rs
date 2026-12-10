@@ -55,6 +55,13 @@ pub(crate) struct SeatMark {
     /// waiting tells nobody, which on a host is a call of the system saved at every read.
     #[cfg(feature = "threads")]
     waiting: u32,
+    /// Whether a read of the program's is the session's one reader ([`SoleRead`]).
+    #[cfg(wz_leaders)]
+    program_reads: bool,
+    /// The threads of the read task in their run, together the session's one reader
+    /// ([`SoleRead`]).
+    #[cfg(wz_leaders)]
+    task_reads: u32,
 }
 
 impl SeatMark {
@@ -64,6 +71,10 @@ impl SeatMark {
             seated: false,
             #[cfg(feature = "threads")]
             waiting: 0,
+            #[cfg(wz_leaders)]
+            program_reads: false,
+            #[cfg(wz_leaders)]
+            task_reads: 0,
         }
     }
 }
@@ -98,6 +109,79 @@ pub(crate) fn tell_waiting<M: SeatMonitor>(monitor: &M) {
     let held = monitor.hold();
     if held.waiting > 0 {
         monitor.tell(&held);
+    }
+}
+
+/// The session's one reader where reads lead and follow each other (`leader_seat`) and the
+/// session's `concurrent-reads` policy is off, as zenoh-pico runs one read task a session: the read
+/// task, every thread of its team, for its whole run, or one read of the program's at a time. The
+/// read it admits leads and follows on the seat as any read does, with no reader of another kind
+/// beside it. Its mark lies in [`SeatMark`], under the session's lock; it is let go of as it
+/// drops, and a reader that waits for it is told then.
+#[cfg(wz_leaders)]
+pub(crate) struct SoleRead<'m, M: SeatMonitor> {
+    monitor: &'m M,
+    /// Whether a thread of the read task holds it, else a read of the program's.
+    task: bool,
+}
+
+#[cfg(wz_leaders)]
+impl<'m, M: SeatMonitor> SoleRead<'m, M> {
+    /// A read of the program's, admitted where neither the read task runs nor another read of the
+    /// program's reads; `None` at once otherwise, as a read that finds the seat taken is refused
+    /// where reads do not lead and follow each other ([`ReaderSeat::sit`]).
+    pub(crate) fn program(monitor: &'m M) -> Option<Self> {
+        let mut mark = monitor.hold();
+        if mark.program_reads || mark.task_reads > 0 {
+            return None;
+        }
+        mark.program_reads = true;
+        drop(mark);
+        Some(Self {
+            monitor,
+            task: false,
+        })
+    }
+
+    /// A thread of the read task, for its run: it waits while a read of the program's reads and
+    /// `keep` holds, as the read task waits for the seat where reads do not lead and follow each
+    /// other ([`ReaderSeat::sit_while`]); `None` where `keep` stopped holding first. `keep` is
+    /// read under the session's lock, and whatever ends it tells the waiting readers
+    /// ([`tell_waiting`]) after it changed.
+    pub(crate) fn task(monitor: &'m M, mut keep: impl FnMut() -> bool) -> Option<Self> {
+        let _waits = crate::form::rank_waited(HoldRank::Seat);
+        let mut mark = monitor.hold();
+        while mark.program_reads && keep() {
+            mark.waiting = mark.waiting.saturating_add(1);
+            mark = monitor.wait(mark);
+            mark.waiting = mark.waiting.saturating_sub(1);
+        }
+        if mark.program_reads {
+            return None;
+        }
+        mark.task_reads = mark.task_reads.saturating_add(1);
+        drop(mark);
+        Some(Self {
+            monitor,
+            task: true,
+        })
+    }
+}
+
+#[cfg(wz_leaders)]
+impl<M: SeatMonitor> Drop for SoleRead<'_, M> {
+    /// Let the session's one reader go: a thread of the read task counted out, a read of the
+    /// program's cleared, and a reader that waits told before the lock is let go.
+    fn drop(&mut self) {
+        let mut mark = self.monitor.hold();
+        if self.task {
+            mark.task_reads = mark.task_reads.saturating_sub(1);
+        } else {
+            mark.program_reads = false;
+        }
+        if mark.waiting > 0 {
+            self.monitor.tell(&mark);
+        }
     }
 }
 
@@ -213,7 +297,7 @@ impl<T> ReaderSeat<T> {
             if let Some(seated) = seated {
                 return seated;
             }
-            core::hint::spin_loop();
+            wz_host_sync::spin_loop();
         }
     }
 }
@@ -499,5 +583,86 @@ mod tests {
         assert!(monitor.seated(), "the sitter still sits");
         assert_eq!(monitor.hold().waiting, 0, "the waiter counted itself out");
         drop(held);
+    }
+
+    /// Where reads lead and follow each other and the session has one reader, a read of the
+    /// program's is admitted alone: not beside another, and not beside the read task, whose
+    /// threads are admitted together; each is admitted again once the reader before it let go.
+    /// CONTROL: a first read of the program's is admitted. Turned red by a mark that admits two
+    /// reads of the program's, a read of the program's beside the task, the task beside a read of
+    /// the program's, or a let-go that leaves the mark set.
+    #[cfg(wz_leaders)]
+    #[test]
+    fn the_sole_reader_is_the_read_task_or_one_read_of_the_programs() {
+        use super::SoleRead;
+        let monitor = Monitor::new();
+        let program = SoleRead::program(&monitor).expect("CONTROL: a first read is admitted");
+        assert!(
+            SoleRead::program(&monitor).is_none(),
+            "a second read of the program's is refused"
+        );
+        assert!(
+            SoleRead::task(&monitor, || false).is_none(),
+            "the task does not begin beside a read of the program's"
+        );
+        drop(program);
+        let first = SoleRead::task(&monitor, || true).expect("the task begins once it returned");
+        let second = SoleRead::task(&monitor, || true).expect("a second thread of the task too");
+        assert!(
+            SoleRead::program(&monitor).is_none(),
+            "a read of the program's beside the task is refused"
+        );
+        drop(first);
+        assert!(
+            SoleRead::program(&monitor).is_none(),
+            "refused while a thread of the task runs"
+        );
+        drop(second);
+        assert!(
+            SoleRead::program(&monitor).is_some(),
+            "admitted once the task's run is over"
+        );
+        assert_eq!(monitor.tells.load(Ordering::SeqCst), 0, "nobody waited");
+    }
+
+    /// A thread of the read task that comes while a read of the program's reads waits for it and
+    /// begins once it returned, told by its let-go; one whose run ends first gives the wait up
+    /// once told. Turned red by a let-go that tells no waiting thread, which then waits for good,
+    /// or a wait that does not look at its run again after a wake.
+    #[cfg(wz_leaders)]
+    #[test]
+    fn the_read_task_begins_once_the_programs_read_returned() {
+        use super::SoleRead;
+        let monitor = Monitor::new();
+        let program = SoleRead::program(&monitor).expect("CONTROL: a first read is admitted");
+        std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| SoleRead::task(&monitor, || true).is_some());
+            until_waiting(&monitor, 1);
+            drop(program);
+            assert!(
+                waiting.join().expect("the task's thread"),
+                "the task begins once the read returned"
+            );
+        });
+        assert_eq!(
+            monitor.tells.load(Ordering::SeqCst),
+            1,
+            "the let-go told it"
+        );
+        let program = SoleRead::program(&monitor).expect("admitted once the task let go");
+        let run_over = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let waiting = scope
+                .spawn(|| SoleRead::task(&monitor, || !run_over.load(Ordering::SeqCst)).is_none());
+            until_waiting(&monitor, 1);
+            run_over.store(true, Ordering::SeqCst);
+            super::tell_waiting(&monitor);
+            assert!(
+                waiting.join().expect("the task's thread"),
+                "a run over gives the wait up"
+            );
+        });
+        assert_eq!(monitor.hold().waiting, 0, "the waiter counted itself out");
+        drop(program);
     }
 }

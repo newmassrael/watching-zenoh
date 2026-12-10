@@ -70,7 +70,7 @@
 #
 # `<oracle root>/.wz-oracle.pin`, one filename, at the root of the output
 # directory a resolver names. That is what lets
-# `scripts/lib/oracle_provenance_gate.py` DERIVE coverage instead of being told
+# `tools/wz-verify/wz-verify/src/gates/oracle_provenance_gate.rs` DERIVE coverage instead of being told
 # it: the gate reads the resolver layer for `target/<root>` sites, finds the
 # script that assigns each root, and requires that script to stamp it. A
 # per-oracle filename would have made the coverage question unanswerable without
@@ -88,7 +88,7 @@
 # that builds is how a wrapper starts compiling before it has parsed its
 # arguments. Do not add top-level statements beyond these constants.
 
-# The one stamp filename. Read by `oracle_provenance_gate.py` (which parses it
+# The one stamp filename. Read by `oracle_provenance_gate` (which parses it
 # out of THIS assignment rather than carrying a copy) and by the Rust consumer
 # in `crates/wz-integration-tests/src/lib.rs`.
 WZ_ORACLE_STAMP_NAME=".wz-oracle.pin"
@@ -274,7 +274,7 @@ vendored_oracle_write_stamp() {
 # vendored_oracle_stamp_root <oracle-root> <token>
 #
 # The convention-located form: stamp the root a resolver names. This is the
-# entry point `oracle_provenance_gate.py` derives coverage from, so a
+# entry point `oracle_provenance_gate` derives coverage from, so a
 # provisioner that stamps its root any other way is not covered -- deliberately,
 # because a stamp the gate cannot find is a stamp no consumer can rely on.
 #

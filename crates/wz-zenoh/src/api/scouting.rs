@@ -192,7 +192,7 @@ where
     }
 }
 
-#[cfg(all(test, feature = "engine-tokio"))]
+#[cfg(all(test, wz_engine))]
 mod tests {
     use std::{
         sync::{
@@ -211,7 +211,7 @@ mod tests {
     /// A group and port of this test's own, so that tests that run side by side, and nodes that
     /// run beside them, do not answer each other's scouts.
     fn group() -> String {
-        let port = wz_runtime_tokio_test_support::free_port();
+        let port = wz_host_test_support::free_port();
         format!("224.0.0.231:{port}")
     }
 
@@ -239,7 +239,7 @@ mod tests {
     }
 
     fn free_tcp_port() -> u16 {
-        wz_runtime_tokio_test_support::free_port()
+        wz_host_test_support::free_port()
     }
 
     #[test]

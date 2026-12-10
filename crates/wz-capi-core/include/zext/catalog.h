@@ -47,11 +47,11 @@ typedef uint8_t zext_message_has_t;
  * values), the senders a receiver binds its slots to, its instance key, its
  * replay depth, its supervision and its segment profile. The library reads
  * and judges it once; the program then asks, per message, for its entry and
- * for the pieces the other doors take, so one library serves every deployment
- * whose catalog it is given. The shape is the catalog's JSON Schema, which a
- * package ships as config/message-catalog.schema.json.
+ * for the pieces the other functions take, so one library serves every
+ * deployment whose catalog it is given. The shape is the catalog's JSON
+ * Schema, which a package ships as config/message-catalog.schema.json.
  * Part of the unstable surface, and present only in a build with the
- * message-catalog capability; the doors that make a sender, a receiver or
+ * message-catalog capability; the functions that make a sender, a receiver or
  * supervision rows also need e2e-sender, e2e-receiver or e2e-supervision.
  *
  * A message and a node are named by their index: the place of the message in
@@ -86,9 +86,10 @@ typedef struct zext_message_entry_t {
 } zext_message_entry_t;
 
 /* Read and judge the catalog text, against the process's
- * MESSAGE_CATALOG_ENTRIES (zext_runtime_limits_apply_document) and the build's
- * REPLAY_DEPTH_MAX, E2E_SENDER_SLOTS,
- * INSTANCE_KEY_FIELDS and INSTANCES_PER_MESSAGE. this_ holds
+ * MESSAGE_CATALOG_ENTRIES, CATALOG_REPLAY_DEPTH_MAX, E2E_SENDER_SLOTS,
+ * INSTANCE_KEY_FIELDS and INSTANCES_PER_MESSAGE
+ * (zext_runtime_limits_apply_document); a session's replay cache judges a
+ * message's depth again against its REPLAY_DEPTH_MAX. this_ holds
  * the null state on every error; refusal may be NULL and, on
  * ZEXT_ERR_CONFIG_INVALID_VALUE (-89), holds why: the refusal's word (the
  * schema's `x-zext-refusals`, such as duplicate_id or replay_depth_out_of_range),
@@ -172,9 +173,9 @@ ZEXT_API z_result_t ZEXT_CALL zext_e2e_receiver_from_catalog(
 #endif
 
 /* With e2e-supervision: how many rows a reception supervisor of node takes
- * for message index (one per sender the entry lists, else one), and the door
- * that adds them to supervisor: the message's period and factor, each row's
- * sender the index of the node that sends the stream (the number
+ * for message index (one per sender the entry lists, else one), and the
+ * function that adds them to supervisor: the message's period and factor, each
+ * row's sender the index of the node that sends the stream (the number
  * zext_stream_supervisor_set_sender_present takes). The stream numbers are
  * written to out_streams in the order of the receiver's slots, and how many
  * to written.
@@ -207,7 +208,7 @@ ZEXT_API bool ZEXT_CALL
 zext_internal_message_catalog_check(const zext_owned_message_catalog_t *this_);
 #endif /* ZEXT_FEATURE_MESSAGE_CATALOG */
 
-/* ================================================ pointer types of the doors (rule D1) */
+/* ================================================ pointer types of the functions */
 
 typedef z_result_t (ZEXT_CALL *zext_pfn_message_catalog_new_t)(
     zext_owned_message_catalog_t *this_, const char *text,

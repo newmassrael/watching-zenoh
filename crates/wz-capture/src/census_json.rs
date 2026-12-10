@@ -2120,11 +2120,15 @@ pub(crate) mod fed_tests {
     pub(crate) fn id_named_keyexpr_capture() -> (Dissection, Vec<u8>) {
         let declare = framed_frame(
             0,
-            &wz_session_core::declare_build::build_declare_kexpr(17, "demo/sensor")
-                .expect("the production keyexpr-declaration builder")
-                .try_as_borrowed()
-                .expect("re-borrow")
-                .encode_to_vec(),
+            &wz_session_core::declare_build::build_declare_kexpr(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                17,
+                "demo/sensor",
+            )
+            .expect("the production keyexpr-declaration builder")
+            .try_as_borrowed()
+            .expect("re-borrow")
+            .encode_to_vec(),
         );
         let put = framed_frame(1, &push(sender_space(17, Some("/temp")), b"hello"));
         let mut low = framed_init(&ZID_A);
@@ -2334,19 +2338,29 @@ pub(crate) mod fed_tests {
         // that arrives on `demo/q`.
         let declare_sub = framed_frame(
             0,
-            &wz_session_core::declare_build::build_declare_subscriber(1, 0, Some("demo/**"))
-                .expect("the production subscriber builder")
-                .try_as_borrowed()
-                .expect("re-borrow")
-                .encode_to_vec(),
+            &wz_session_core::declare_build::build_declare_subscriber(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                1,
+                0,
+                Some("demo/**"),
+            )
+            .expect("the production subscriber builder")
+            .try_as_borrowed()
+            .expect("re-borrow")
+            .encode_to_vec(),
         );
         let declare_qbl = framed_frame(
             0,
-            &wz_session_core::declare_build::build_declare_queryable(2, 0, Some("demo/q"))
-                .expect("the production queryable builder")
-                .try_as_borrowed()
-                .expect("re-borrow")
-                .encode_to_vec(),
+            &wz_session_core::declare_build::build_declare_queryable(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                2,
+                0,
+                Some("demo/q"),
+            )
+            .expect("the production queryable builder")
+            .try_as_borrowed()
+            .expect("re-borrow")
+            .encode_to_vec(),
         );
         // R311y870 — the QUESTION, and it is deliberately one NOBODY ANSWERS:
         // A asks for B's SUBSCRIBERS and B declares a queryable. That is the

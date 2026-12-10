@@ -21,7 +21,7 @@ use wz_runtime_coop::faces::{EndpointTextRefused, EndpointTexts};
 use wz_session_core::locator_directory::LocatorText;
 
 use crate::arena::ArenaRefused;
-use crate::engine::{CoopConfig, EndpointAt, EndpointRefusal, OpenError, Refusal};
+use crate::engine::{CoopConfig, EndpointRefusal, OpenError, Refusal};
 
 /// Which of a session's endpoints a text is: one it dials, or one it listens on.
 pub use wz_runtime_coop::faces::EndpointRole;
@@ -68,12 +68,15 @@ pub struct Counted {
 impl Counted {
     /// The count of `texts`.
     pub fn of<'a>(texts: impl IntoIterator<Item = &'a str>) -> Self {
-        texts
-            .into_iter()
-            .fold(Self::default(), |counted, endpoint| Self {
-                count: counted.count.saturating_add(1),
-                udp: counted.udp.saturating_add(usize::from(is_udp(endpoint))),
-            })
+        Self::default().and(texts)
+    }
+
+    /// This count with `texts` counted after it: a list read in two parts.
+    pub fn and<'a>(self, texts: impl IntoIterator<Item = &'a str>) -> Self {
+        texts.into_iter().fold(self, |counted, endpoint| Self {
+            count: counted.count.saturating_add(1),
+            udp: counted.udp.saturating_add(usize::from(is_udp(endpoint))),
+        })
     }
 }
 
@@ -196,8 +199,7 @@ fn write_text(
 fn unwritten(why: EndpointTextRefused, role: EndpointRole, row: usize) -> OpenError {
     match why {
         EndpointTextRefused::TooLong { .. } => {
-            let refusal =
-                EndpointRefusal::new(EndpointAt::of_role(role, row), Refusal::TextTooLong);
+            let refusal = EndpointRefusal::new(role.at(row), Refusal::TextTooLong);
             match role {
                 EndpointRole::Listen => OpenError::Listen(refusal),
                 EndpointRole::Dial => OpenError::Unreachable(refusal),

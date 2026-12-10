@@ -33,19 +33,23 @@
 //! the pair and can tell "the sender counts differently" from "bytes were
 //! damaged" instead of reading both as damage.
 //!
-//! A frame shorter than the header is the only thing [`open`] refuses; every
-//! other defect is a fact in the result. The body is whatever follows the
-//! header: its extent is never taken from the length field.
+//! A frame that ends before its header does is the only thing [`open`]
+//! refuses; every other defect is a fact in the result. The body is whatever
+//! is not the header: the bytes after it, and the bytes before it when the
+//! profile places the header after an offset ([`body`] joins the two). Its
+//! extent is never taken from the length field.
 
-use alloc::format;
+use alloc::borrow::Cow;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
 use wz_session_core::json5::Json5Value;
+use wz_session_core::text_out::{show, PieceOut, Pieces};
+use wz_session_core::{put_pieces, sentence};
 
 use crate::e2e_crc::Digest;
-use crate::e2e_profile::{child, read_json, Cover, DocError, Pointer, Profile};
+use crate::e2e_profile::{child, read_json, Cover, DocError, Field, Part, Pointer, Profile};
 
 /// What the caller supplies for one field.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -190,24 +194,87 @@ pub enum BuildError {
         /// The largest value the field holds.
         max: u64,
     },
+    /// The body is shorter than the bytes the profile places before the
+    /// header (`frame.header_offset`).
+    PayloadShorterThanOffset {
+        /// The body's size.
+        payload_bytes: usize,
+        /// The bytes of body the header follows.
+        header_offset: usize,
+    },
+    /// The frame's whole size lies outside the profile's `frame` bounds.
+    FrameSize {
+        /// The frame's size.
+        frame_bytes: usize,
+        /// The fewest bytes the profile allows, when it bounds them.
+        min_bytes: Option<usize>,
+        /// The most bytes the profile allows, when it bounds them.
+        max_bytes: Option<usize>,
+    },
 }
 
-impl core::fmt::Display for BuildError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Pieces for BuildError {
+    fn put_to(&self, out: &mut dyn PieceOut) {
         match self {
-            Self::Values(e) => write!(f, "{e}"),
+            Self::Values(e) => put_pieces!(out, e),
             Self::PayloadTooLong {
                 payload_bytes,
                 length,
                 field,
                 field_bytes,
                 max,
-            } => write!(
-                f,
-                "a body of {payload_bytes} bytes makes the length {length}, which does not \
-                 fit the {field_bytes}-byte length field `{field}` (largest {max})"
+            } => put_pieces!(
+                out,
+                "a body of ",
+                payload_bytes,
+                " bytes makes the length ",
+                length,
+                ", which does not \
+                 fit the ",
+                field_bytes,
+                "-byte length field `",
+                field,
+                "` (largest ",
+                max,
+                ")"
             ),
+            Self::PayloadShorterThanOffset {
+                payload_bytes,
+                header_offset,
+            } => put_pieces!(
+                out,
+                "a body of ",
+                payload_bytes,
+                " bytes is shorter than the ",
+                header_offset,
+                " bytes the \
+                 profile places before the header"
+            ),
+            Self::FrameSize {
+                frame_bytes,
+                min_bytes,
+                max_bytes,
+            } => {
+                put_pieces!(
+                    out,
+                    "a frame of ",
+                    frame_bytes,
+                    " bytes is outside the profile's frame"
+                );
+                match (min_bytes, max_bytes) {
+                    (Some(min), Some(max)) => put_pieces!(out, " of ", min, " to ", max, " bytes"),
+                    (Some(min), None) => put_pieces!(out, " of at least ", min, " bytes"),
+                    (None, Some(max)) => put_pieces!(out, " of at most ", max, " bytes"),
+                    (None, None) => {}
+                }
+            }
         }
+    }
+}
+
+impl core::fmt::Display for BuildError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        show(self, f)
     }
 }
 
@@ -221,16 +288,49 @@ pub enum OpenError {
         /// The header's size.
         need: usize,
     },
+    /// The frame ends before the header the profile places after some bytes
+    /// of the body (`frame.header_offset`) does.
+    ShortOfHeaderEnd {
+        /// The frame's size.
+        have: usize,
+        /// The bytes of body before the header.
+        header_offset: usize,
+        /// Where the header ends.
+        need: usize,
+    },
+}
+
+impl Pieces for OpenError {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        match self {
+            Self::ShortFrame { have, need } => put_pieces!(
+                out,
+                "the frame is ",
+                have,
+                " bytes and the header alone is ",
+                need
+            ),
+            Self::ShortOfHeaderEnd {
+                have,
+                header_offset,
+                need,
+            } => put_pieces!(
+                out,
+                "the frame is ",
+                have,
+                " bytes and its header, after ",
+                header_offset,
+                " bytes of the \
+                 body, ends at byte ",
+                need
+            ),
+        }
+    }
 }
 
 impl core::fmt::Display for OpenError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Self::ShortFrame { have, need } => write!(
-                f,
-                "the frame is {have} bytes and the header alone is {need}"
-            ),
-        }
+        show(self, f)
     }
 }
 
@@ -252,7 +352,9 @@ pub struct FieldReport {
 /// A frame [`build`] made, with every step it took.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuiltFrame {
-    /// The frame: header, then body.
+    /// The frame: the bytes of the body the profile places before the header
+    /// ([`Profile::header_offset`], none by default), the header, then the
+    /// rest of the body.
     pub bytes: Vec<u8>,
     /// Every header field, in wire order.
     pub fields: Vec<FieldReport>,
@@ -260,9 +362,9 @@ pub struct BuiltFrame {
     pub crc: u64,
     /// The length that was written.
     pub length: u64,
-    /// Where the body starts.
+    /// Where the body after the header starts.
     pub payload_offset: usize,
-    /// The body's size.
+    /// The size of the body after the header.
     pub payload_bytes: usize,
 }
 
@@ -283,9 +385,10 @@ pub struct OpenedFrame {
     pub length_expected: u64,
     /// Whether they agree. Information, not a verdict.
     pub length_matches_frame: bool,
-    /// Where the body starts.
+    /// Where the body after the header starts.
     pub payload_offset: usize,
-    /// The body's size: the frame less the header.
+    /// The size of the body after the header: the frame less the header and
+    /// the bytes before it.
     pub payload_bytes: usize,
 }
 
@@ -299,7 +402,7 @@ impl OpenedFrame {
 /// The value of `bytes`, most significant first: the inverse of `write_be`, and
 /// a copy into the tail of a value's big-endian bytes for the same reason. A
 /// field is at most 8 bytes wide (the profile refuses a wider one).
-fn read_be(bytes: &[u8]) -> u64 {
+pub(crate) fn read_be(bytes: &[u8]) -> u64 {
     let mut be = [0u8; 8];
     be[8 - bytes.len()..].copy_from_slice(bytes);
     u64::from_be_bytes(be)
@@ -321,8 +424,39 @@ pub(crate) fn feed(profile: &Profile, digest: &mut Digest<'_>, item: Cover, fram
             let field = &profile.fields()[index];
             digest.update(&frame[field.offset..field.offset + field.bytes]);
         }
-        Cover::Payload => digest.update(&frame[profile.header_bytes()..]),
+        Cover::Payload => digest.update(&frame[profile.body_offset()..]),
+        Cover::Lead => digest.update(&frame[..profile.header_offset()]),
     }
+}
+
+/// The body of `frame` with the header taken out: where it lies when the
+/// header starts the frame, and the bytes before the header joined to the
+/// ones after it when the profile places it after an offset. `None` for a
+/// frame that ends before its header does. [`Profile::frame_offset_of`] says
+/// where a byte of it sits in the frame.
+pub fn body<'f>(profile: &Profile, frame: &'f [u8]) -> Option<Cow<'f, [u8]>> {
+    let tail = frame.get(profile.body_offset()..)?;
+    let lead = profile.header_offset();
+    if lead == 0 {
+        return Some(Cow::Borrowed(tail));
+    }
+    let mut joined = Vec::with_capacity(lead + tail.len());
+    joined.extend_from_slice(&frame[..lead]);
+    joined.extend_from_slice(tail);
+    Some(Cow::Owned(joined))
+}
+
+/// Refused when `payload_bytes` of body cannot fill the bytes `profile` places
+/// before the header.
+pub(crate) fn lead_fits(profile: &Profile, payload_bytes: usize) -> Result<(), BuildError> {
+    let header_offset = profile.header_offset();
+    if payload_bytes >= header_offset {
+        return Ok(());
+    }
+    Err(BuildError::PayloadShorterThanOffset {
+        payload_bytes,
+        header_offset,
+    })
 }
 
 /// The CRC of `frame` as the profile feeds it: the covered pieces, in the
@@ -347,7 +481,13 @@ fn address_for(address: Option<u64>, what: &str) -> Result<u64, BuildError> {
     address.ok_or_else(|| {
         invalid(
             String::new(),
-            format!("no `{ADDRESS}` is stated, and {what} is derived from it"),
+            sentence![
+                "no `",
+                ADDRESS,
+                "` is stated, and ",
+                what,
+                " is derived from it"
+            ],
         )
     })
 }
@@ -367,13 +507,16 @@ fn resolve(
         if supplied.is_some() {
             return Err(invalid(
                 path(),
-                format!(
-                    "the field `{}` is derived from `{ADDRESS}`: leave it out",
-                    field.name
-                ),
+                sentence![
+                    "the field `",
+                    field.name,
+                    "` is derived from `",
+                    ADDRESS,
+                    "`: leave it out"
+                ],
             ));
         }
-        let address = address_for(address, &format!("the field `{}`", field.name))?;
+        let address = address_for(address, &sentence!["the field `", field.name, "`"])?;
         return Ok((derive.apply(address), Vec::new()));
     }
     let all_derived = !field.parts.is_empty() && field.parts.iter().all(|p| p.derive.is_some());
@@ -384,7 +527,7 @@ fn resolve(
         None => {
             return Err(invalid(
                 String::new(),
-                format!("no value for the field `{}`", field.name),
+                sentence!["no value for the field `", field.name, "`"],
             ))
         }
     };
@@ -394,21 +537,16 @@ fn resolve(
                 let names: Vec<&str> = field.parts.iter().map(|p| p.name.as_str()).collect();
                 return Err(invalid(
                     path(),
-                    format!(
-                        "the field `{}` is split into parts: supply an object with {}",
+                    sentence![
+                        "the field `",
                         field.name,
+                        "` is split into parts: supply an object with ",
                         names.join(", ")
-                    ),
+                    ],
                 ));
             }
-            if *value > field.max_value() {
-                return Err(invalid(
-                    path(),
-                    format!(
-                        "{value} does not fit the {}-byte field `{}`",
-                        field.bytes, field.name
-                    ),
-                ));
+            if let Some(why) = field_value_refused(field, *value) {
+                return Err(invalid(path(), why));
             }
             Ok((*value, Vec::new()))
         }
@@ -416,29 +554,40 @@ fn resolve(
             if field.parts.is_empty() {
                 return Err(invalid(
                     path(),
-                    format!("the field `{}` is not split: supply a number", field.name),
+                    sentence!["the field `", field.name, "` is not split: supply a number"],
                 ));
             }
             for (i, (name, _)) in given.iter().enumerate() {
                 let Some(part) = field.parts.iter().find(|p| &p.name == name) else {
                     return Err(invalid(
                         child(&path(), name),
-                        format!("the field `{}` has no part called `{name}`", field.name),
+                        sentence![
+                            "the field `",
+                            field.name,
+                            "` has no part called `",
+                            name,
+                            "`"
+                        ],
                     ));
                 };
                 if given[..i].iter().any(|(earlier, _)| earlier == name) {
                     return Err(invalid(
                         child(&path(), name),
-                        format!("the part `{name}` is supplied twice"),
+                        sentence!["the part `", name, "` is supplied twice"],
                     ));
                 }
                 if part.derive.is_some() {
                     return Err(invalid(
                         child(&path(), name),
-                        format!(
-                            "the part `{name}` of `{}` is derived from `{ADDRESS}`: leave it out",
-                            field.name
-                        ),
+                        sentence![
+                            "the part `",
+                            name,
+                            "` of `",
+                            field.name,
+                            "` is derived from `",
+                            ADDRESS,
+                            "`: leave it out"
+                        ],
                     ));
                 }
             }
@@ -446,7 +595,7 @@ fn resolve(
             let mut out = Vec::with_capacity(field.parts.len());
             for part in &field.parts {
                 if let Some(derive) = &part.derive {
-                    let what = format!("the part `{}` of `{}`", part.name, field.name);
+                    let what = sentence!["the part `", part.name, "` of `", field.name, "`"];
                     let v = derive.apply(address_for(address, &what)?);
                     value |= v << part.lsb;
                     out.push(v);
@@ -455,17 +604,17 @@ fn resolve(
                 let Some((_, v)) = given.iter().find(|(n, _)| n == &part.name) else {
                     return Err(invalid(
                         path(),
-                        format!("no value for the part `{}` of `{}`", part.name, field.name),
+                        sentence![
+                            "no value for the part `",
+                            part.name,
+                            "` of `",
+                            field.name,
+                            "`"
+                        ],
                     ));
                 };
-                if *v > part.max_value() {
-                    return Err(invalid(
-                        child(&path(), &part.name),
-                        format!(
-                            "{v} does not fit the {}-bit part `{}` of `{}`",
-                            part.width, part.name, field.name
-                        ),
-                    ));
+                if let Some(why) = part_value_refused(field, part, *v) {
+                    return Err(invalid(child(&path(), &part.name), why));
                 }
                 value |= *v << part.lsb;
                 out.push(*v);
@@ -487,17 +636,207 @@ pub fn logical_value(profile: &Profile, index: usize, values: &Values) -> Result
     if index == profile.crc().field || index == profile.length().field {
         return Err(invalid(
             child("", &field.name),
-            format!(
-                "the field `{}` is computed: it has no value to expect",
-                field.name
-            ),
+            sentence![
+                "the field `",
+                field.name,
+                "` is computed: it has no value to expect"
+            ],
         ));
     }
     resolve(profile, index, values.get(&field.name), values.address).map(|(value, _)| value)
 }
 
-/// Build the frame for `values` and `payload` under `profile`.
+/// The value part `part` of the split field at `index` carries in a frame
+/// built from `values`: the value a receiver expects of it. Unlike
+/// [`logical_value`], the other parts of the field need not be stated. A
+/// derived part is computed from the address; a part the caller supplies is
+/// refused as [`build`] refuses it (missing, or not fitting), and so is a part
+/// the field does not have, one stated twice, and a value for a derived one.
+pub(crate) fn part_value(
+    profile: &Profile,
+    index: usize,
+    part: usize,
+    values: &Values,
+) -> Result<u64, BuildError> {
+    let field = &profile.fields()[index];
+    let wanted = &field.parts[part];
+    let path = || child("", &field.name);
+    let given: &[(String, u64)] = match values.get(&field.name) {
+        Some(Supplied::Parts(given)) => given,
+        Some(Supplied::Whole(_)) => {
+            return Err(invalid(
+                path(),
+                sentence![
+                    "the field `",
+                    field.name,
+                    "` is split into parts: supply an object"
+                ],
+            ))
+        }
+        None => &[],
+    };
+    for (i, (name, _)) in given.iter().enumerate() {
+        let Some(stated) = field.parts.iter().find(|p| &p.name == name) else {
+            return Err(invalid(
+                child(&path(), name),
+                sentence![
+                    "the field `",
+                    field.name,
+                    "` has no part called `",
+                    name,
+                    "`"
+                ],
+            ));
+        };
+        if given[..i].iter().any(|(earlier, _)| earlier == name) {
+            return Err(invalid(
+                child(&path(), name),
+                sentence!["the part `", name, "` is supplied twice"],
+            ));
+        }
+        if stated.derive.is_some() {
+            return Err(invalid(
+                child(&path(), name),
+                sentence![
+                    "the part `",
+                    name,
+                    "` of `",
+                    field.name,
+                    "` is derived from `",
+                    ADDRESS,
+                    "`: leave it out"
+                ],
+            ));
+        }
+    }
+    if let Some(derive) = &wanted.derive {
+        let what = sentence!["the part `", wanted.name, "` of `", field.name, "`"];
+        return Ok(derive.apply(address_for(values.address, &what)?));
+    }
+    let Some((_, value)) = given.iter().find(|(name, _)| name == &wanted.name) else {
+        return Err(invalid(
+            path(),
+            sentence![
+                "no value for the part `",
+                wanted.name,
+                "` of `",
+                field.name,
+                "`"
+            ],
+        ));
+    };
+    if let Some(why) = part_value_refused(field, wanted, *value) {
+        return Err(invalid(child(&path(), &wanted.name), why));
+    }
+    Ok(*value)
+}
+
+/// Why `value` cannot be stated in the plain field `field`: it does not fit the
+/// field's bytes, or it is above the field's `max`.
+fn field_value_refused(field: &Field, value: u64) -> Option<String> {
+    if value > field.max_value() {
+        return Some(sentence![
+            value,
+            " does not fit the ",
+            field.bytes,
+            "-byte field `",
+            field.name,
+            "`"
+        ]);
+    }
+    (value > field.largest()).then(|| {
+        sentence![
+            value,
+            " is above the max ",
+            field.largest(),
+            " of the field `",
+            field.name,
+            "`"
+        ]
+    })
+}
+
+/// Why `value` cannot be stated in the part `part` of `field`: it does not fit
+/// the part's bits, or it is above the part's `max`.
+fn part_value_refused(field: &Field, part: &Part, value: u64) -> Option<String> {
+    if value > part.max_value() {
+        return Some(sentence![
+            value,
+            " does not fit the ",
+            part.width,
+            "-bit part `",
+            part.name,
+            "` of `",
+            field.name,
+            "`"
+        ]);
+    }
+    (value > part.largest()).then(|| {
+        sentence![
+            value,
+            " is above the max ",
+            part.largest(),
+            " of the part `",
+            part.name,
+            "` of `",
+            field.name,
+            "`"
+        ]
+    })
+}
+
+/// Refused when a frame of `frame_bytes` lies outside `profile`'s `frame` bounds.
+pub(crate) fn frame_size(profile: &Profile, frame_bytes: usize) -> Result<(), BuildError> {
+    let bounds = profile.frame();
+    if bounds.admits(frame_bytes) {
+        return Ok(());
+    }
+    Err(BuildError::FrameSize {
+        frame_bytes,
+        min_bytes: bounds.min_bytes,
+        max_bytes: bounds.max_bytes,
+    })
+}
+
+/// Build the frame for `values` and `payload` under `profile`. The payload's
+/// first `frame.header_offset` bytes, when the profile states one, come before
+/// the header and the rest after it. A payload shorter than that offset, and a
+/// frame outside the profile's `frame` bounds, are refused.
 pub fn build(profile: &Profile, values: &Values, payload: &[u8]) -> Result<BuiltFrame, BuildError> {
+    build_sized(profile, values, payload, true)
+}
+
+/// The header a sender stamps every frame from: [`build`] of no payload, which
+/// neither the profile's `frame` bounds nor its header offset judge, as no
+/// frame is ever that header alone unless a payload makes it one. The bytes
+/// before the header, when the profile places some there, are zeros that
+/// every frame's own bytes replace.
+pub(crate) fn build_template(profile: &Profile, values: &Values) -> Result<BuiltFrame, BuildError> {
+    build_sized(profile, values, &[], false)
+}
+
+/// What [`build_template`] refuses of `values`, judged without writing the header or computing
+/// its CRC: a reader that only judges whether a sender could be made links neither.
+pub(crate) fn check_template(profile: &Profile, values: &Values) -> Result<(), BuildError> {
+    resolve_header(profile, values, 0, false).map(|_| ())
+}
+
+/// What a header carries before it is written.
+struct Resolved {
+    length: u64,
+    /// Each field's logical value and parts, in the profile's order; the CRC's value is 0.
+    fields: Vec<(u64, Vec<u64>)>,
+}
+
+/// What a frame of `values` and a payload of `payload_bytes` carries in its header, refused in
+/// the order [`build`] refuses: the names `values` states, the length, the bounds when
+/// `bounded`, then each field.
+fn resolve_header(
+    profile: &Profile,
+    values: &Values,
+    payload_bytes: usize,
+    bounded: bool,
+) -> Result<Resolved, BuildError> {
     let fields = profile.fields();
     let (crc_at, length_at) = (profile.crc().field, profile.length().field);
 
@@ -505,13 +844,22 @@ pub fn build(profile: &Profile, values: &Values, payload: &[u8]) -> Result<Built
         // Built only for a refusal: a value that is accepted names no path.
         let path = || child("", name);
         let Some(index) = profile.field_index(name) else {
-            return Err(invalid(path(), format!("no field is called `{name}`")));
+            return Err(invalid(
+                path(),
+                sentence!["no field is called `", name, "`"],
+            ));
         };
         if index == crc_at || index == length_at {
             let role = if index == crc_at { "crc" } else { "length" };
             return Err(invalid(
                 path(),
-                format!("the {role} field `{name}` is computed: leave it out"),
+                sentence![
+                    "the ",
+                    role,
+                    " field `",
+                    name,
+                    "` is computed: leave it out"
+                ],
             ));
         }
         if values.entries[..i]
@@ -520,16 +868,16 @@ pub fn build(profile: &Profile, values: &Values, payload: &[u8]) -> Result<Built
         {
             return Err(invalid(
                 path(),
-                format!("the field `{name}` is supplied twice"),
+                sentence!["the field `", name, "` is supplied twice"],
             ));
         }
     }
 
-    let length = profile.length_for(payload.len());
+    let length = profile.length_for(payload_bytes);
     let length_field = &fields[length_at];
     if length > length_field.max_value() {
         return Err(BuildError::PayloadTooLong {
-            payload_bytes: payload.len(),
+            payload_bytes,
             length,
             field: length_field.name.clone(),
             field_bytes: length_field.bytes,
@@ -537,19 +885,47 @@ pub fn build(profile: &Profile, values: &Values, payload: &[u8]) -> Result<Built
         });
     }
 
-    let header = profile.header_bytes();
-    let mut bytes = vec![0u8; header + payload.len()];
-    bytes[header..].copy_from_slice(payload);
+    if bounded {
+        lead_fits(profile, payload_bytes)?;
+        frame_size(profile, profile.header_bytes() + payload_bytes)?;
+    }
 
-    let mut reports: Vec<FieldReport> = Vec::with_capacity(fields.len());
+    let mut resolved = Vec::with_capacity(fields.len());
     for (index, field) in fields.iter().enumerate() {
-        let (value, parts) = if index == crc_at {
+        resolved.push(if index == crc_at {
             (0, Vec::new())
         } else if index == length_at {
             (length, Vec::new())
         } else {
             resolve(profile, index, values.get(&field.name), values.address)?
-        };
+        });
+    }
+    Ok(Resolved {
+        length,
+        fields: resolved,
+    })
+}
+
+fn build_sized(
+    profile: &Profile,
+    values: &Values,
+    payload: &[u8],
+    bounded: bool,
+) -> Result<BuiltFrame, BuildError> {
+    let Resolved {
+        length,
+        fields: resolved,
+    } = resolve_header(profile, values, payload.len(), bounded)?;
+    let fields = profile.fields();
+    let crc_at = profile.crc().field;
+    let (lead, header) = (profile.header_offset(), profile.header_bytes());
+    let (before, after) = payload.split_at(payload.len().min(lead));
+    let mut bytes = vec![0u8; lead + header + after.len()];
+    bytes[..before.len()].copy_from_slice(before);
+    bytes[lead + header..].copy_from_slice(after);
+
+    let mut reports: Vec<FieldReport> = Vec::with_capacity(fields.len());
+    for (index, (field, (value, parts))) in fields.iter().zip(resolved).enumerate() {
         let raw = value ^ field.xor;
         write_be(&mut bytes[field.offset..field.offset + field.bytes], raw);
         reports.push(FieldReport {
@@ -574,8 +950,8 @@ pub fn build(profile: &Profile, values: &Values, payload: &[u8]) -> Result<Built
         fields: reports,
         crc,
         length,
-        payload_offset: header,
-        payload_bytes: payload.len(),
+        payload_offset: lead + header,
+        payload_bytes: after.len(),
     })
 }
 
@@ -630,7 +1006,7 @@ pub fn expect(
     for (i, (name, supplied)) in expected.entries.iter().enumerate() {
         let path = doc.key(name);
         let Some(index) = profile.field_index(name) else {
-            return Err(path.refuse(format!("no field is called `{name}`")));
+            return Err(path.refuse(sentence!["no field is called `", name, "`"]));
         };
         if index == crc_at || index == length_at {
             let (role, judged_by) = if index == crc_at {
@@ -638,15 +1014,21 @@ pub fn expect(
             } else {
                 ("length", "length_matches_frame")
             };
-            return Err(path.refuse(format!(
-                "the {role} field `{name}` is judged by `{judged_by}`: leave it out"
-            )));
+            return Err(path.refuse(sentence![
+                "the ",
+                role,
+                " field `",
+                name,
+                "` is judged by `",
+                judged_by,
+                "`: leave it out"
+            ]));
         }
         if expected.entries[..i]
             .iter()
             .any(|(earlier, _)| earlier == name)
         {
-            return Err(path.refuse(format!("the field `{name}` is stated twice")));
+            return Err(path.refuse(sentence!["the field `", name, "` is stated twice"]));
         }
         let field = &profile.fields()[index];
         let report = &opened.fields[index];
@@ -654,16 +1036,15 @@ pub fn expect(
             Supplied::Whole(value) => {
                 if !field.parts.is_empty() {
                     let names: Vec<&str> = field.parts.iter().map(|p| p.name.as_str()).collect();
-                    return Err(path.refuse(format!(
-                        "the field `{name}` is split into parts: state an object with some of {}",
+                    return Err(path.refuse(sentence![
+                        "the field `",
+                        name,
+                        "` is split into parts: state an object with some of ",
                         names.join(", ")
-                    )));
+                    ]));
                 }
-                if *value > field.max_value() {
-                    return Err(path.refuse(format!(
-                        "{value} does not fit the {}-byte field `{name}`",
-                        field.bytes
-                    )));
+                if let Some(why) = field_value_refused(field, *value) {
+                    return Err(path.refuse(why));
                 }
                 checked += 1;
                 if *value != report.value {
@@ -677,27 +1058,34 @@ pub fn expect(
             }
             Supplied::Parts(given) => {
                 if field.parts.is_empty() {
-                    return Err(
-                        path.refuse(format!("the field `{name}` is not split: state a number"))
-                    );
+                    return Err(path.refuse(sentence![
+                        "the field `",
+                        name,
+                        "` is not split: state a number"
+                    ]));
                 }
                 for (j, (part_name, value)) in given.iter().enumerate() {
                     let at = path.key(part_name);
                     let Some(position) = field.parts.iter().position(|p| &p.name == part_name)
                     else {
-                        return Err(at.refuse(format!(
-                            "the field `{name}` has no part called `{part_name}`"
-                        )));
+                        return Err(at.refuse(sentence![
+                            "the field `",
+                            name,
+                            "` has no part called `",
+                            part_name,
+                            "`"
+                        ]));
                     };
                     if given[..j].iter().any(|(earlier, _)| earlier == part_name) {
-                        return Err(at.refuse(format!("the part `{part_name}` is stated twice")));
+                        return Err(at.refuse(sentence![
+                            "the part `",
+                            part_name,
+                            "` is stated twice"
+                        ]));
                     }
                     let part = &field.parts[position];
-                    if *value > part.max_value() {
-                        return Err(at.refuse(format!(
-                            "{value} does not fit the {}-bit part `{part_name}` of `{name}`",
-                            part.width
-                        )));
+                    if let Some(why) = part_value_refused(field, part, *value) {
+                        return Err(at.refuse(why));
                     }
                     checked += 1;
                     let found = report.parts[position];
@@ -737,13 +1125,19 @@ pub struct OpenedView<'f> {
     pub length_expected: u64,
     /// Whether they agree. Information, not a verdict.
     pub length_matches_frame: bool,
-    /// Where the body starts.
+    /// Where the body after the header starts.
     pub payload_offset: usize,
-    /// The body's size: the frame less the header.
+    /// The size of the body after the header: the frame less the header and
+    /// the bytes before it.
     pub payload_bytes: usize,
 }
 
 impl OpenedView<'_> {
+    /// The frame's whole size.
+    pub fn frame_bytes(&self) -> usize {
+        self.frame.len()
+    }
+
     /// The integer the field at `index` holds on the wire.
     pub fn raw(&self, profile: &Profile, index: usize) -> u64 {
         let field = &profile.fields()[index];
@@ -769,21 +1163,28 @@ impl OpenedView<'_> {
 
 /// Read `frame` under `profile`, where it lies.
 pub fn open_view<'f>(profile: &Profile, frame: &'f [u8]) -> Result<OpenedView<'f>, OpenError> {
-    let header = profile.header_bytes();
-    if frame.len() < header {
-        return Err(OpenError::ShortFrame {
-            have: frame.len(),
-            need: header,
+    let (lead, header) = (profile.header_offset(), profile.header_bytes());
+    let need = profile.body_offset();
+    if frame.len() < need {
+        let have = frame.len();
+        return Err(if lead == 0 {
+            OpenError::ShortFrame { have, need }
+        } else {
+            OpenError::ShortOfHeaderEnd {
+                have,
+                header_offset: lead,
+                need,
+            }
         });
     }
     let crc_field = &profile.fields()[profile.crc().field];
     let crc_found = read_be(&frame[crc_field.offset..crc_field.offset + crc_field.bytes]);
     let crc_computed = crc_over(profile, frame);
-    let payload_bytes = frame.len() - header;
+    let payload_bytes = frame.len() - need;
     let length_field = &profile.fields()[profile.length().field];
     let length_found =
         read_be(&frame[length_field.offset..length_field.offset + length_field.bytes]);
-    let length_expected = profile.length_for(payload_bytes);
+    let length_expected = profile.length_for(frame.len() - header);
     Ok(OpenedView {
         frame,
         crc_found,
@@ -792,7 +1193,7 @@ pub fn open_view<'f>(profile: &Profile, frame: &'f [u8]) -> Result<OpenedView<'f
         length_found,
         length_expected,
         length_matches_frame: length_found == length_expected,
-        payload_offset: header,
+        payload_offset: need,
         payload_bytes,
     })
 }

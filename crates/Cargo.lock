@@ -3,6 +3,12 @@
 version = 4
 
 [[package]]
+name = "adler2"
+version = "2.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
+
+[[package]]
 name = "advisory-lock"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -441,6 +447,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "crc32fast"
+version = "1.5.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b929dd2a135771f40afabd1073f85eed59c800b7c61901e5c254270497dad64"
+dependencies = [
+ "cfg-if",
+]
+
+[[package]]
 name = "critical-section"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -679,9 +694,19 @@ checksum = "5baebc0774151f905a1a2cc41989300b1e6fbb29aff0ceffa1064fdd3088d582"
 
 [[package]]
 name = "fixedbitset"
-version = "0.4.2"
+version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0ce7134b9999ecaf8bcd65542e436736ef32ddca1b3e06094cb6ec5755203b80"
+checksum = "5905ec755cc8386d7928353e4d356d2be3e89e81e5ca01fe630a1ca4d08dc175"
+
+[[package]]
+name = "flate2"
+version = "1.1.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4"
+dependencies = [
+ "crc32fast",
+ "miniz_oxide",
+]
 
 [[package]]
 name = "flume"
@@ -1396,6 +1421,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
 
 [[package]]
+name = "miniz_oxide"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b63fbc4a50860e98e7b2aa7804ded1db5cbc3aff9193adaff57a6931bf7c4b4c"
+dependencies = [
+ "adler2",
+ "simd-adler32",
+]
+
+[[package]]
 name = "mio"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1695,12 +1730,14 @@ dependencies = [
 
 [[package]]
 name = "petgraph"
-version = "0.6.5"
+version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b4c5cc86750666a3ed20bdaf5ca2a0344f9c67674cae0515bec2da16fbaa47db"
+checksum = "8701b58ea97060d5e5b155d383a69952a60943f0e6dfe30b04c287beb0b27455"
 dependencies = [
  "fixedbitset",
+ "hashbrown 0.15.5",
  "indexmap 2.14.0",
+ "serde",
 ]
 
 [[package]]
@@ -2301,6 +2338,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sce-contract-observer"
+version = "0.1.0"
+
+[[package]]
 name = "sce-decimal"
 version = "0.1.0"
 
@@ -2349,6 +2390,7 @@ dependencies = [
  "heapless",
  "log",
  "portable-atomic",
+ "sce-contract-observer",
  "sce-forge-runtime",
  "sce-json-text",
  "sce-portable-bytes",
@@ -2633,6 +2675,12 @@ dependencies = [
  "digest",
  "rand_core 0.6.4",
 ]
+
+[[package]]
+name = "simd-adler32"
+version = "0.3.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 
 [[package]]
 name = "siphasher"
@@ -3810,12 +3858,15 @@ dependencies = [
  "wz-runtime-tokio",
  "wz-runtime-zephyr",
  "wz-session-lwip",
+ "wz-storage-filesystem",
+ "wz-storage-host",
  "zenoh",
  "zenoh-buffers",
  "zenoh-codec",
  "zenoh-collections",
  "zenoh-config",
  "zenoh-core",
+ "zenoh-ext",
  "zenoh-keyexpr",
  "zenoh-macros",
  "zenoh-protocol",
@@ -3843,10 +3894,12 @@ dependencies = [
 name = "wz-admin"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "hashbrown 0.15.5",
  "heapless",
  "log",
  "serde_json",
+ "wz-codegen-build",
  "wz-runtime-core",
  "wz-session-core",
  "wz-storage",
@@ -3877,7 +3930,9 @@ dependencies = [
  "wz",
  "wz-abi-stamp",
  "wz-ap-demo-app",
+ "wz-codegen-build",
  "wz-runtime-tokio-test-support",
+ "wz-storage-volumes",
  "wz-workload",
 ]
 
@@ -3888,9 +3943,10 @@ dependencies = [
  "sce-forge-runtime",
  "sce-rust-runtime",
  "wz-codecs",
- "wz-runtime-tokio",
+ "wz-host-test-support",
  "wz-session-core",
  "wz-switchboard-schema",
+ "zenoh",
 ]
 
 [[package]]
@@ -3913,6 +3969,8 @@ name = "wz-auth"
 version = "0.1.0"
 dependencies = [
  "hmac",
+ "rand 0.8.6",
+ "rsa",
  "sce-forge-runtime",
  "sha3",
  "wz-codecs",
@@ -3924,21 +3982,32 @@ name = "wz-capi-c"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "rcgen",
  "tempfile",
- "tokio",
  "wz-abi-stamp",
  "wz-app-frame",
  "wz-auth",
+ "wz-capi-coop",
  "wz-capi-core",
  "wz-capi-port",
  "wz-capture",
  "wz-cdylib-build",
+ "wz-codecs",
  "wz-codegen-build",
  "wz-conformance-build",
  "wz-ext-pubsub",
+ "wz-host-file",
+ "wz-host-net",
+ "wz-host-sync",
+ "wz-host-test-support",
+ "wz-node-time",
+ "wz-open-plan",
+ "wz-router-core",
+ "wz-runtime-posix",
  "wz-runtime-tokio",
- "wz-runtime-tokio-test-support",
  "wz-session-core",
+ "wz-shm-host",
+ "wz-tls-rustls",
  "zenoh-core",
  "zenoh-shm",
 ]
@@ -3948,21 +4017,34 @@ name = "wz-capi-coop"
 version = "0.1.0"
 dependencies = [
  "critical-section",
+ "libc",
  "portable-atomic",
  "rcgen",
  "rustls",
  "sce-forge-runtime",
+ "wz-admin",
+ "wz-auth",
  "wz-capi-port",
  "wz-codecs",
+ "wz-codegen-build",
  "wz-ext-pubsub",
+ "wz-host-net",
  "wz-host-sync",
+ "wz-link-quic",
  "wz-node-time",
+ "wz-open-plan",
  "wz-platform",
+ "wz-router-core",
+ "wz-routing-graph",
  "wz-runtime-coop",
+ "wz-runtime-core",
  "wz-runtime-posix",
+ "wz-session-control",
  "wz-session-core",
  "wz-session-mcu",
+ "wz-shm-host",
  "wz-tls-mbedtls",
+ "wz-tls-rustls",
 ]
 
 [[package]]
@@ -3972,11 +4054,11 @@ dependencies = [
  "getrandom 0.2.17",
  "tempfile",
  "tokio",
- "tracing",
- "tracing-subscriber",
  "wz-auth",
  "wz-capi-port",
  "wz-codecs",
+ "wz-ext-pubsub",
+ "wz-open-plan",
  "wz-platform",
  "wz-routing-graph",
  "wz-runtime-core",
@@ -3984,6 +4066,7 @@ dependencies = [
  "wz-runtime-tokio-test-support",
  "wz-session-core",
  "wz-session-wire-fixtures",
+ "wz-shm-host",
 ]
 
 [[package]]
@@ -4006,22 +4089,22 @@ dependencies = [
  "base64",
  "getrandom 0.2.17",
  "libc",
- "tokio",
  "windows-sys 0.61.2",
  "wz-abi-stamp",
  "wz-app-frame",
  "wz-capi-coop",
- "wz-capi-core",
  "wz-capi-port",
+ "wz-cdylib-runtime",
  "wz-codecs",
+ "wz-codegen-build",
  "wz-conformance-build",
  "wz-ext-pubsub",
  "wz-host-sync",
- "wz-msvc-runtime",
+ "wz-host-test-support",
  "wz-node-time",
  "wz-platform",
+ "wz-router-core",
  "wz-runtime-posix",
- "wz-runtime-tokio-test-support",
  "wz-runtime-zephyr",
  "wz-session-core",
  "wz-tls-pem",
@@ -4033,6 +4116,7 @@ version = "0.1.0"
 dependencies = [
  "wz-app-frame",
  "wz-cdylib-build",
+ "wz-cdylib-runtime",
  "wz-host-sync",
  "wz-session-core",
 ]
@@ -4049,8 +4133,6 @@ dependencies = [
 name = "wz-capi-port"
 version = "0.1.0"
 dependencies = [
- "wz-host-sync",
- "wz-node-time",
  "wz-platform",
  "wz-session-core",
 ]
@@ -4072,6 +4154,7 @@ dependencies = [
  "wz-app-frame",
  "wz-app-schema",
  "wz-codecs",
+ "wz-codegen-build",
  "wz-packet-fixtures",
  "wz-session-core",
  "wz-session-wire-fixtures",
@@ -4080,6 +4163,18 @@ dependencies = [
 [[package]]
 name = "wz-cdylib-build"
 version = "0.1.0"
+dependencies = [
+ "wz-codegen-build",
+]
+
+[[package]]
+name = "wz-cdylib-runtime"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+ "wz-msvc-runtime",
+]
 
 [[package]]
 name = "wz-codecs"
@@ -4087,6 +4182,7 @@ version = "0.1.0"
 dependencies = [
  "sce-forge-runtime",
  "sce-portable-bytes",
+ "wz-codegen-build",
 ]
 
 [[package]]
@@ -4127,6 +4223,23 @@ dependencies = [
  "serde",
  "sha2",
  "toml",
+ "wz-codegen-build",
+]
+
+[[package]]
+name = "wz-dgram-dest"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "wz-driver-tokio"
+version = "0.1.0"
+dependencies = [
+ "tokio",
+ "wz-capi-port",
 ]
 
 [[package]]
@@ -4257,12 +4370,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-host-file"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "wz-session-core",
+]
+
+[[package]]
 name = "wz-host-interop-tests"
 version = "0.1.0"
 dependencies = [
  "tempfile",
+ "wz-host-test-support",
  "wz-integration-tests",
- "wz-runtime-tokio-test-support",
 ]
 
 [[package]]
@@ -4273,6 +4394,7 @@ dependencies = [
  "log",
  "socket2",
  "windows-sys 0.61.2",
+ "wz-dgram-dest",
 ]
 
 [[package]]
@@ -4284,6 +4406,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-host-test-support"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rcgen",
+ "rustls",
+ "socket2",
+]
+
+[[package]]
 name = "wz-integration-tests"
 version = "0.1.0"
 dependencies = [
@@ -4291,32 +4423,48 @@ dependencies = [
  "hmac",
  "libc",
  "libloading",
+ "proc-macro2",
  "proptest",
  "sce-forge-runtime",
  "sce-rust-mesh",
  "sce-rust-runtime",
  "sha3",
  "socket2",
+ "syn 2.0.117",
  "tempfile",
  "tokio",
- "tokio-serial",
  "wz",
  "wz-abi-stamp",
  "wz-auth",
  "wz-capi-dissect",
- "wz-capi-pico",
  "wz-capture",
  "wz-codecs",
  "wz-codegen-build",
  "wz-command-seal",
+ "wz-host-net",
+ "wz-host-test-support",
  "wz-mesh-client",
+ "wz-node-time",
+ "wz-open-plan",
  "wz-packet-fixtures",
- "wz-runtime-tokio",
- "wz-runtime-tokio-test-support",
+ "wz-runtime-coop",
+ "wz-runtime-posix",
  "wz-session-core",
  "wz-session-wire-fixtures",
+ "wz-shm-host",
  "wz-storage",
+ "wz-storage-host",
+ "wz-storage-volumes",
+ "zenoh",
  "zenoh-pico-sys",
+]
+
+[[package]]
+name = "wz-keyexpr-match"
+version = "0.1.0"
+dependencies = [
+ "sce-forge-runtime",
+ "sce-portable-bytes",
 ]
 
 [[package]]
@@ -4333,8 +4481,23 @@ version = "0.1.0"
 dependencies = [
  "heapless",
  "lwip-sys",
+ "sce-forge-runtime",
  "wz-link-lwip",
  "wz-runtime-core",
+]
+
+[[package]]
+name = "wz-link-quic"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "quinn-proto",
+ "rcgen",
+ "rustls",
+ "wz-host-sync",
+ "wz-runtime-coop",
+ "wz-session-core",
+ "wz-tls-rustls",
 ]
 
 [[package]]
@@ -4379,9 +4542,8 @@ name = "wz-mesh-client"
 version = "0.1.0"
 dependencies = [
  "sce-rust-mesh",
- "tokio",
- "wz-runtime-tokio",
- "wz-session-core",
+ "wz-host-test-support",
+ "zenoh",
 ]
 
 [[package]]
@@ -4406,6 +4568,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-open-plan"
+version = "0.1.0"
+dependencies = [
+ "num-bigint-dig",
+ "num-integer",
+ "num-traits",
+ "pkcs1",
+ "pkcs8",
+ "rand 0.8.6",
+ "rsa",
+ "tempfile",
+ "wz-access-control",
+ "wz-capi-port",
+ "wz-codecs",
+ "wz-node-time",
+ "wz-platform",
+ "wz-router-core",
+ "wz-routing-graph",
+ "wz-session-core",
+ "wz-tls-pem",
+ "zeroize",
+]
+
+[[package]]
 name = "wz-packet-fixtures"
 version = "0.1.0"
 
@@ -4423,6 +4609,8 @@ name = "wz-platform"
 version = "0.1.0"
 dependencies = [
  "critical-section",
+ "tracing",
+ "tracing-subscriber",
  "wz-host-sync",
 ]
 
@@ -4435,7 +4623,17 @@ name = "wz-plugin-example"
 version = "0.1.0"
 dependencies = [
  "wz-cdylib-build",
+ "wz-codegen-build",
  "wz-plugin-abi",
+]
+
+[[package]]
+name = "wz-quic"
+version = "0.1.0"
+dependencies = [
+ "ring",
+ "rustls",
+ "wz-tls-record",
 ]
 
 [[package]]
@@ -4458,21 +4656,47 @@ dependencies = [
 name = "wz-rest"
 version = "0.1.0"
 dependencies = [
+ "serde_json",
  "tokio",
- "wz-admin",
- "wz-runtime-tokio",
- "wz-runtime-tokio-test-support",
+ "wz-codegen-build",
+ "wz-host-test-support",
  "wz-session-core",
+ "zenoh",
+]
+
+[[package]]
+name = "wz-router-core"
+version = "0.1.0"
+dependencies = [
+ "arc-swap",
+ "foldhash 0.1.5",
+ "getrandom 0.2.17",
+ "hashbrown 0.15.5",
+ "parking_lot",
+ "sce-forge-runtime",
+ "siphasher",
+ "tracing",
+ "wz-access-control",
+ "wz-admin",
+ "wz-codecs",
+ "wz-host-sync",
+ "wz-node-time",
+ "wz-routing-graph",
+ "wz-runtime-core",
+ "wz-session-core",
+ "wz-shm-host",
 ]
 
 [[package]]
 name = "wz-routing-graph"
 version = "0.1.0"
 dependencies = [
- "log",
+ "hashbrown 0.15.5",
  "petgraph",
  "sce-forge-runtime",
+ "siphasher",
  "wz-codecs",
+ "wz-session-core",
 ]
 
 [[package]]
@@ -4482,10 +4706,13 @@ dependencies = [
  "critical-section",
  "portable-atomic",
  "portable-atomic-util",
+ "sce-forge-runtime",
+ "wz-auth",
  "wz-heap",
  "wz-host-sync",
  "wz-runtime-core",
  "wz-session-core",
+ "wz-shm-host",
 ]
 
 [[package]]
@@ -4508,6 +4735,8 @@ dependencies = [
  "critical-section",
  "libc",
  "windows-sys 0.61.2",
+ "wz-codegen-build",
+ "wz-dgram-dest",
  "wz-host-sync",
  "wz-runtime-coop",
  "wz-session-core",
@@ -4518,7 +4747,6 @@ name = "wz-runtime-tokio"
 version = "0.1.0"
 dependencies = [
  "allocator-api2",
- "arc-swap",
  "base64",
  "bytes",
  "dunce",
@@ -4528,19 +4756,16 @@ dependencies = [
  "io-uring",
  "libc",
  "libloading",
- "librocksdb-sys",
  "log",
- "mime_guess",
  "parking_lot",
  "portable-atomic",
  "quinn",
  "quinn-proto",
  "rand 0.8.6",
  "rcgen",
- "rocksdb",
- "rsa",
  "rustls-pemfile",
  "sce-forge-runtime",
+ "sce-portable-bytes",
  "sce-rust-runtime",
  "serde_json",
  "socket2",
@@ -4554,7 +4779,6 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
- "walkdir",
  "webpki-roots",
  "windows-sys 0.61.2",
  "wz-access-control",
@@ -4569,23 +4793,25 @@ dependencies = [
  "wz-host-net",
  "wz-link-cause",
  "wz-node-time",
+ "wz-open-plan",
  "wz-packet-socket",
+ "wz-platform",
  "wz-plugin-abi",
+ "wz-router-core",
  "wz-routing-graph",
  "wz-runtime-core",
  "wz-runtime-tokio-test-support",
  "wz-session-core",
  "wz-session-core-test-support",
  "wz-session-wire-fixtures",
+ "wz-shm-host",
  "wz-statechart-bridge",
  "wz-storage",
+ "wz-storage-filesystem",
+ "wz-storage-volumes",
  "wz-switchboard-schema",
  "wz-tls-pem",
- "wz-volume-abi",
  "x509-parser",
- "zenoh-core",
- "zenoh-result",
- "zenoh-shm",
  "zeroize",
 ]
 
@@ -4602,12 +4828,8 @@ dependencies = [
 name = "wz-runtime-tokio-test-support"
 version = "0.1.0"
 dependencies = [
- "libc",
- "rcgen",
- "sce-rust-runtime",
- "socket2",
  "tokio",
- "tokio-rustls",
+ "wz-host-test-support",
  "wz-runtime-tokio",
 ]
 
@@ -4618,6 +4840,13 @@ dependencies = [
  "wz-runtime-coop",
  "wz-session-core",
  "zephyr-sys",
+]
+
+[[package]]
+name = "wz-session-control"
+version = "0.1.0"
+dependencies = [
+ "wz-session-core",
 ]
 
 [[package]]
@@ -4643,8 +4872,10 @@ dependencies = [
  "sha3",
  "wz-codecs",
  "wz-codecs-test-support",
+ "wz-codegen-build",
  "wz-command-seal",
  "wz-heap",
+ "wz-keyexpr-match",
  "wz-link-cause",
  "wz-platform",
  "wz-runtime-core",
@@ -4698,6 +4929,18 @@ name = "wz-session-wire-fixtures"
 version = "0.1.0"
 
 [[package]]
+name = "wz-shm-host"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.2.17",
+ "wz-ext-pubsub",
+ "wz-session-core",
+ "zenoh-core",
+ "zenoh-result",
+ "zenoh-shm",
+]
+
+[[package]]
 name = "wz-spi-scb"
 version = "0.1.0"
 dependencies = [
@@ -4719,8 +4962,59 @@ dependencies = [
  "bincode",
  "log",
  "serde",
+ "wz-platform",
  "wz-session-core",
  "xxhash-rust",
+]
+
+[[package]]
+name = "wz-storage-filesystem"
+version = "0.1.0"
+dependencies = [
+ "dunce",
+ "librocksdb-sys",
+ "log",
+ "mime_guess",
+ "rocksdb",
+ "tempfile",
+ "walkdir",
+ "wz-session-core",
+ "wz-storage",
+]
+
+[[package]]
+name = "wz-storage-host"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "serde_json",
+ "tempfile",
+ "wz-admin",
+ "wz-codegen-build",
+ "wz-host-test-support",
+ "wz-node-time",
+ "wz-platform",
+ "wz-session-core",
+ "wz-storage",
+ "wz-storage-volumes",
+ "zenoh",
+ "zenoh-buffers",
+ "zenoh-protocol",
+ "zenoh-util",
+]
+
+[[package]]
+name = "wz-storage-volumes"
+version = "0.1.0"
+dependencies = [
+ "libloading",
+ "log",
+ "tempfile",
+ "wz-codegen-build",
+ "wz-session-core",
+ "wz-storage",
+ "wz-storage-filesystem",
+ "wz-volume-abi",
 ]
 
 [[package]]
@@ -4764,6 +5058,7 @@ dependencies = [
  "wz-cdylib-build",
  "wz-command-seal",
  "wz-host-sync",
+ "wz-quic",
  "wz-runtime-coop",
  "wz-runtime-posix",
  "wz-session-core",
@@ -4784,6 +5079,18 @@ dependencies = [
  "rustls",
  "wz-capture",
  "wz-packet-fixtures",
+]
+
+[[package]]
+name = "wz-tls-rustls"
+version = "0.1.0"
+dependencies = [
+ "rcgen",
+ "rustls",
+ "webpki-roots",
+ "wz-host-sync",
+ "wz-runtime-coop",
+ "wz-session-core",
 ]
 
 [[package]]
@@ -4846,18 +5153,30 @@ dependencies = [
  "flume",
  "futures",
  "json5",
+ "libc",
  "phf",
+ "rcgen",
  "serde",
  "serde_json",
  "tokio",
  "tracing",
  "tracing-subscriber",
  "uhlc",
+ "wz-admin",
+ "wz-auth",
+ "wz-capi-coop",
  "wz-capi-core",
  "wz-capi-port",
+ "wz-driver-tokio",
+ "wz-host-test-support",
+ "wz-node-time",
+ "wz-open-plan",
+ "wz-platform",
+ "wz-runtime-posix",
  "wz-runtime-tokio",
- "wz-runtime-tokio-test-support",
  "wz-session-core",
+ "wz-shm-host",
+ "wz-storage",
  "zenoh-buffers",
  "zenoh-codec",
  "zenoh-collections",
@@ -4936,6 +5255,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "zenoh-ext"
+version = "1.10.2"
+dependencies = [
+ "flume",
+ "futures",
+ "serde",
+ "tokio",
+ "tracing",
+ "wz-ext-pubsub",
+ "wz-host-test-support",
+ "wz-session-core",
+ "zenoh",
+ "zenoh-macros",
+]
+
+[[package]]
 name = "zenoh-keyexpr"
 version = "1.10.2"
 dependencies = [
@@ -4945,7 +5280,7 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "token-cell",
- "wz-session-core",
+ "wz-keyexpr-match",
  "zenoh-result",
 ]
 

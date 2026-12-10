@@ -28,6 +28,8 @@ use core::sync::atomic::{fence, AtomicBool, AtomicU64, Ordering};
 
 use wz_runtime_coop::faces::{LentRows, RowsLent};
 
+use wz_session_core::bounded::{rows_of, rows_of_mut};
+
 use crate::arena::FACE_SLOT_WORDS;
 
 /// The rows of the face table lent to the steps of reads that led a pass and stood up, as the
@@ -47,7 +49,7 @@ impl LentSet {
 
     /// Lend the row `at`, claimed by a read for its step.
     pub(crate) fn lend(&mut self, at: usize) {
-        if let Some(word) = self.words.get_mut(at / 64) {
+        if let Some(word) = rows_of_mut(&mut self.words).get_mut(at / 64) {
             *word |= 1 << (at % 64);
         }
     }
@@ -68,7 +70,10 @@ impl LentSet {
     /// each word swapped only where something was given back in it. Whether a row came back
     /// whose turn was not told to the seat (`ReturnedRows::give_back`'s `untold`), told once.
     pub(crate) fn fold(&mut self, returned: &ReturnedRows) -> bool {
-        for (word, back) in self.words.iter_mut().zip(&returned.words) {
+        for (word, back) in rows_of_mut(&mut self.words)
+            .iter_mut()
+            .zip(rows_of(&returned.words))
+        {
             if back.load(Ordering::Relaxed) != 0 {
                 // Acquire: the slots of the rows given back were let go of before the bits were
                 // set, so a try of their slots after this finds them free.
@@ -81,16 +86,42 @@ impl LentSet {
     /// Take the rows of `rows` out of the rows lent: given back by a read that sits in the seat,
     /// their slots let go of already.
     pub(crate) fn give_back(&mut self, rows: &LentSet) {
-        for (word, back) in self.words.iter_mut().zip(rows.words) {
+        for (word, back) in rows_of_mut(&mut self.words)
+            .iter_mut()
+            .zip(rows_of(&rows.words))
+        {
             *word &= !back;
         }
     }
 
+    /// The places of the rows lent, from the first.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        rows_of(&self.words)
+            .iter()
+            .enumerate()
+            .flat_map(|(index, &word)| {
+                let base = index.saturating_mul(u64::BITS as usize);
+                let mut left = word;
+                core::iter::from_fn(move || {
+                    if left == 0 {
+                        return None;
+                    }
+                    let bit = left.trailing_zeros() as usize;
+                    left &= left.wrapping_sub(1);
+                    Some(base.saturating_add(bit))
+                })
+            })
+    }
+
     /// The rows lent, as a wait over the session's links passes them over.
     pub(crate) fn rows(&self) -> LentRows<'_> {
-        LentRows::of(&self.words)
+        LentRows::of(rows_of(&self.words))
     }
 }
+
+/// No row lent, in the type of the leader's waits: a wait that lends none, the open's, takes it
+/// so that the build holds one body of the wait for both (`Session::link_wait`).
+pub(crate) const NONE_LENT: LentRows<'static> = LentRows::of(&[]);
 
 /// The rows the reads gave back to the read in the seat since it last folded them in
 /// (`LentSet::fold`): a bit a row, set by whichever read stepped it; and when the wait of the read
@@ -119,7 +150,7 @@ impl ReturnedRows {
     /// ends where one waits with rows lent: the caller wakes it where a row given back is to be in
     /// that wait. Of this and a wait begun at once (`Self::begin_wait`), one reads the other.
     pub(crate) fn give_back(&self, rows: &LentSet, untold: bool) -> Option<u64> {
-        for (back, word) in self.words.iter().zip(rows.words) {
+        for (back, &word) in rows_of(&self.words).iter().zip(rows_of(&rows.words)) {
             if word != 0 {
                 // Release: the slots were let go of before, which a fold reads after.
                 back.fetch_or(word, Ordering::Release);
@@ -140,7 +171,7 @@ impl ReturnedRows {
     pub(crate) fn begin_wait(&self, ends_us: u64) -> bool {
         self.wait_ends_us.store(ends_us.max(1), Ordering::Relaxed);
         fence(Ordering::SeqCst);
-        self.words
+        rows_of(&self.words)
             .iter()
             .any(|word| word.load(Ordering::Relaxed) != 0)
     }
@@ -162,7 +193,7 @@ mod tests {
     use std::sync::{Condvar, Mutex, MutexGuard};
     use std::vec::Vec;
 
-    use super::{LentSet, ReturnedRows};
+    use super::{LentSet, ReturnedRows, RowsLent, NONE_LENT};
     use crate::arena::MAX_FACE_SETS;
     use crate::engine::seat::{ReaderSeat, SeatMark, SeatMonitor};
 
@@ -270,6 +301,29 @@ mod tests {
         assert!(!returned.begin_wait(9), "folded in: nothing given back");
     }
 
+    /// The rows lent are named from the first, once each, across the words they lie in, and none
+    /// that is not lent. CONTROL: a set with nothing lent names none. Turned red by a walk that
+    /// skips the bit it clears, or that counts a word's rows from the wrong place.
+    #[test]
+    fn the_rows_lent_are_named_in_their_order() {
+        assert_eq!(LentSet::new().iter().count(), 0, "CONTROL: nothing lent");
+        let last = MAX_FACE_SETS - 1;
+        let mut lent = LentSet::new();
+        let mut rows: Vec<usize> = [last, 0, 63, 1]
+            .into_iter()
+            .filter(|&at| at <= last)
+            .collect();
+        if last >= 64 {
+            rows.push(64);
+        }
+        for &at in &rows {
+            lent.lend(at);
+        }
+        rows.sort_unstable();
+        rows.dedup();
+        assert_eq!(lent.iter().collect::<Vec<_>>(), rows);
+    }
+
     /// A row past the table is never lent: a lend of it marks nothing.
     #[test]
     fn a_row_past_the_words_is_not_lent() {
@@ -278,6 +332,19 @@ mod tests {
         lent.lend(past);
         assert!(lent.none());
         assert!(!lent.holds(past));
+    }
+
+    /// The rows none lent read as a set with nothing lent does: no row of the table, the first or
+    /// the last, is passed over. Turned red by a word in `NONE_LENT`.
+    #[test]
+    fn the_rows_none_lent_pass_no_row_over() {
+        let empty = LentSet::new();
+        assert!(empty.none(), "CONTROL: a new set lends nothing");
+        assert!(NONE_LENT.none());
+        for at in [0, 63, 64, MAX_FACE_SETS - 1] {
+            assert_eq!(NONE_LENT.holds(at), empty.holds(at), "row {at}");
+            assert!(!NONE_LENT.holds(at), "row {at}");
+        }
     }
 
     /// The rows of the test's table: each a slot, tried as a face's read slot is, and what its

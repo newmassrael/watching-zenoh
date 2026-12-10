@@ -19,12 +19,28 @@
 //! `drop-newest` nothing is freed by reading; the program says how far it is done with
 //! (`zext_event_advance`), and that is what makes room.
 //!
-//! What the log does is [`wz_capi_port::observation::events`]'s, which the zenoh-c ABI's doors act
+//! What the log does is [`wz_node_time::observation::events`]'s, which the zenoh-c ABI's doors act
 //! on too; this file is the pico ABI's names and result codes for it.
+//!
+//! The log is the process's instruments' (`wz_node_time::instruments`): the program's first object
+//! opens them over the block it reserves (`crate::process_pool`), and `zext_object_pool_release`
+//! lets them go with it. A door before the one is refused with `ZEXT_ERR_PROCESS_NOT_OPEN`, and
+//! after the other, until a next first object opens them, with `ZEXT_ERR_PROCESS_RELEASED`.
 
-use crate::result::{ZResult, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK};
+use crate::result::{
+    ZResult, ZEXT_ERR_PROCESS_NOT_OPEN, ZEXT_ERR_PROCESS_RELEASED, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK,
+};
 use crate::sized::{Out, SizedOut};
-use wz_capi_port::observation::events::{self, Read};
+use wz_node_time::observation::events::{self, LogRefusal, Read};
+
+/// The code of a refusal of the log: its state's by name, a full log's `Z_ERR_OVERFLOW`.
+fn refused(refusal: LogRefusal) -> ZResult {
+    match refusal {
+        LogRefusal::NotOpen => ZEXT_ERR_PROCESS_NOT_OPEN,
+        LogRefusal::Released => ZEXT_ERR_PROCESS_RELEASED,
+        LogRefusal::Full => Z_ERR_OVERFLOW,
+    }
+}
 
 /// What a read found, one of the `ZEXT_EVENT_*` kinds below.
 pub type zext_event_kind_t = u8;
@@ -119,7 +135,8 @@ unsafe impl SizedOut for zext_event_t {
 /// registered when `clock-source` is on, the system clock otherwise.
 ///
 /// `Z_ERR_OVERFLOW` when a full log under `drop-newest` refused the event (it was counted);
-/// `Z_ERR_NULL` for a null `args` with a count.
+/// `Z_ERR_NULL` for a null `args` with a count; `ZEXT_ERR_PROCESS_NOT_OPEN` or
+/// `ZEXT_ERR_PROCESS_RELEASED` when there is no log to write.
 ///
 /// # Safety
 /// `args` must be null or point to `arg_count` readable integers.
@@ -139,10 +156,9 @@ pub unsafe extern "C" fn zext_event_emit(
         } else {
             core::slice::from_raw_parts(args, arg_count)
         };
-        // The only refusal a write has is a full log.
         match events::emit(level, source, args) {
             Ok(()) => Z_OK,
-            Err(_) => Z_ERR_OVERFLOW,
+            Err(refusal) => refused(refusal),
         }
     })
 }
@@ -152,7 +168,8 @@ pub unsafe extern "C" fn zext_event_emit(
 /// receives the result; the event's integers go to `args`, up to `args_capacity` of them (`args`
 /// may be null when the capacity is 0). `Z_ERR_NULL` for a null `cursor` or `out`, or a null `args`
 /// with a capacity; `Z_EINVAL` for a `struct_size` short of the struct, nothing read or written
-/// and the cursor where it was.
+/// and the cursor where it was; `ZEXT_ERR_PROCESS_NOT_OPEN` or `ZEXT_ERR_PROCESS_RELEASED` when
+/// there is no log to read, nothing written and the cursor where it was.
 ///
 /// # Safety
 /// `cursor` must be valid and writable, `out` a struct of `struct_size` writable bytes, and
@@ -177,7 +194,11 @@ pub unsafe extern "C" fn zext_event_read(
         } else {
             core::slice::from_raw_parts_mut(args, args_capacity)
         };
-        out.put(&match events::read(&mut *cursor, args) {
+        let read = match events::read(&mut *cursor, args) {
+            Ok(read) => read,
+            Err(refusal) => return refused(refusal),
+        };
+        out.put(&match read {
             Read::Record {
                 level,
                 arg_count,
@@ -209,19 +230,22 @@ pub unsafe extern "C" fn zext_event_read(
 
 /// Say that every event before sequence number `upto` has been read and may be overwritten. Only
 /// forward; a number past the last event frees what there is. Under `overwrite-oldest` nothing
-/// waits for it, and it changes nothing a reader sees.
+/// waits for it, and it changes nothing a reader sees. `ZEXT_ERR_PROCESS_NOT_OPEN` or
+/// `ZEXT_ERR_PROCESS_RELEASED` when there is no log.
 #[no_mangle]
 pub extern "C" fn zext_event_advance(upto: u64) -> ZResult {
-    crate::ffi::guarded(|| {
-        events::release(upto);
-        Z_OK
+    crate::ffi::guarded(|| match events::release(upto) {
+        Ok(()) => Z_OK,
+        Err(refusal) => refused(refusal),
     })
 }
 
-/// How many events a full log refused under `drop-newest`. `0` under `overwrite-oldest`.
+/// How many events a full log refused under `drop-newest`. `0` under `overwrite-oldest`, and `0`
+/// when there is no log, which refused nothing: the door has no code to answer, and the doors that
+/// have one say why there is none.
 #[no_mangle]
 pub extern "C" fn zext_event_get_dropped() -> u32 {
-    events::dropped()
+    events::dropped().unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -241,6 +265,16 @@ mod tests {
         assert_eq!(offset_of!(zext_event_t, sequence), 16);
         assert_eq!(offset_of!(zext_event_t, timestamp), 24);
         assert_eq!(size_of::<zext_event_t>(), 32);
+    }
+
+    /// Each refusal of the log has its code, the two states of no log each its own name in the
+    /// instruments' band. Turned red by a state answered as a full log, or the two answered alike.
+    #[test]
+    fn each_refusal_of_the_log_has_its_code() {
+        assert_eq!(refused(LogRefusal::NotOpen), ZEXT_ERR_PROCESS_NOT_OPEN);
+        assert_eq!(refused(LogRefusal::Released), ZEXT_ERR_PROCESS_RELEASED);
+        assert_eq!(refused(LogRefusal::Full), Z_ERR_OVERFLOW);
+        assert_ne!(ZEXT_ERR_PROCESS_NOT_OPEN, ZEXT_ERR_PROCESS_RELEASED);
     }
 
     /// A read into a struct a byte short of the event's is refused untouched, and the cursor stays

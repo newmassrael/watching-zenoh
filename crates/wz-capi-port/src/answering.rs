@@ -6,7 +6,7 @@
 //! forwarder): the record of the call, which lies in the dispatch's frame for the call
 //! ([`answering`]), and the calling thread's innermost one, which a reply and a keep by the
 //! query's row read ([`reply`], [`keep`]), as the engine's
-//! [`crate::SessionEngine::answer_query`] and [`crate::SessionEngine::keep_query`] do.
+//! [`crate::SessionApi::answer_query`] and [`crate::SessionApi::keep_query`] do.
 //!
 //! The record lends the dispatch's responder for the length of the call, so a reply by the row is
 //! written into it and leaves with the dispatch's replies, before its Final. Each call is handed a

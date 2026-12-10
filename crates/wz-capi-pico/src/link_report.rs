@@ -1,0 +1,437 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The report of what became of each send of one get, link by link (`zext_link_report_t`): an
+//! array the program owns, which the engine fills with one entry for each face or group a send of
+//! the get was decided for, in the order it decided them, and the count of the sends that found no
+//! room left in it. The report is the `report` member of `zext_get`'s options (`link-report`).
+//! Nothing is allocated: the entries are the program's, and the door counts on its own frame and
+//! writes the counts back before it returns. zenoh-pico reports no link apart.
+
+/// The slot of an entry for a link no slot names (a port past the slots `zext_link_set_t`
+/// numbers).
+pub const ZEXT_LINK_SLOT_NONE: u8 = u8::MAX;
+
+/// What became of one send on one link or group: the link's slot, as `zext_link_set_t` numbers
+/// it, what became of the send (a `ZEXT_SEND_*` value) and the node at the link's far end, all
+/// zero for a group or a peer that named none.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct zext_link_outcome_t {
+    pub slot: u8,
+    pub outcome: u8,
+    /// Written zero.
+    pub reserved: [u8; 6],
+    pub node: crate::zid::z_id_t,
+}
+
+/// The program's report of a get's sends. `entries` and `capacity` are the program's; `count`
+/// and `past_capacity` are written by the door before it returns, on every path it read the
+/// report on.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct zext_link_report_t {
+    pub struct_size: usize,
+    /// Zero: with it `struct_size` takes 8 bytes on every target; no byte on a 64-bit one.
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
+    /// The program's array of `capacity` entries; NULL with a capacity of zero.
+    pub entries: *mut zext_link_outcome_t,
+    pub capacity: usize,
+    /// The entries written, from the first.
+    pub count: usize,
+    /// The sends that found no room left in the array.
+    pub past_capacity: usize,
+}
+
+// SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its defaults (no entry, no
+// room).
+#[cfg(feature = "link-report")]
+unsafe impl crate::sized_in::SizedIn for zext_link_report_t {
+    const BASE: usize = core::mem::size_of::<Self>();
+}
+
+/// A program's report read at the door, the entries it noted counted on the door's frame.
+#[cfg(feature = "link-report")]
+#[derive(Debug)]
+pub(crate) struct ReportOut {
+    at: *mut zext_link_report_t,
+    entries: *mut zext_link_outcome_t,
+    capacity: usize,
+    count: core::cell::Cell<usize>,
+    past: core::cell::Cell<usize>,
+}
+
+// SAFETY: a report is read by `zext_get` and lent to the one get of the call, whose options keep
+// none of it past the call (`QueryOptionsOf::into_owned`); the engine that honours a report notes
+// and settles its entries within the call, on the calling thread, and an engine that cannot
+// refuses it by name, so no two threads touch its cells or its entries.
+#[cfg(feature = "link-report")]
+unsafe impl Sync for ReportOut {}
+
+#[cfg(feature = "link-report")]
+impl ReportOut {
+    /// The program's report at `at`, read under the size rule: its codes, `ZEXT_ERR_UNSUPPORTED`
+    /// for a reserved byte set and `Z_EINVAL` for a NULL array with room. Nothing is written.
+    ///
+    /// # Safety
+    /// `at` points at a report of its `struct_size`, and its `entries` at `capacity` entries,
+    /// both writable for as long as the [`ReportOut`] is used. No alignment is assumed.
+    pub(crate) unsafe fn of(at: *mut zext_link_report_t) -> Result<Self, crate::result::ZResult> {
+        // SAFETY: the caller's.
+        let read = unsafe { crate::sized_in::read_in(at.cast_const()) }?;
+        if read.reserved_size.iter().any(|byte| *byte != 0) {
+            return Err(crate::result::ZEXT_ERR_UNSUPPORTED);
+        }
+        if read.entries.is_null() && read.capacity != 0 {
+            return Err(crate::result::Z_EINVAL);
+        }
+        Ok(Self {
+            at,
+            entries: read.entries,
+            capacity: read.capacity,
+            count: core::cell::Cell::new(0),
+            past: core::cell::Cell::new(0),
+        })
+    }
+
+    /// Write the counts into the program's report.
+    pub(crate) fn finish(&self) {
+        // SAFETY: `of`'s caller's: the report is writable for the whole struct this build reads,
+        // which its `struct_size` covers.
+        unsafe {
+            core::ptr::addr_of_mut!((*self.at).count).write_unaligned(self.count.get());
+            core::ptr::addr_of_mut!((*self.at).past_capacity).write_unaligned(self.past.get());
+        }
+    }
+}
+
+/// The `ZEXT_SEND_*` value an entry holds for `outcome`.
+#[cfg(feature = "link-report")]
+fn outcome_code(outcome: wz_session_core::link_report::LinkOutcome) -> u8 {
+    use wz_session_core::link_report::LinkOutcome;
+    match outcome {
+        LinkOutcome::Sent => crate::publication::ZEXT_SEND_SENT,
+        LinkOutcome::NoRoute => crate::publication::ZEXT_SEND_NO_ROUTE,
+        LinkOutcome::Dropped => crate::publication::ZEXT_SEND_DROPPED,
+        LinkOutcome::Refused => crate::publication::ZEXT_SEND_REFUSED,
+    }
+}
+
+#[cfg(feature = "link-report")]
+impl wz_session_core::link_report::LinkReport for ReportOut {
+    fn note(
+        &self,
+        slot: Option<wz_session_core::link_restriction::LinkSlot>,
+        node: Option<&wz_session_core::session_zid::SessionZid>,
+        outcome: wz_session_core::link_report::LinkOutcome,
+    ) -> Option<usize> {
+        let at = self.count.get();
+        if at >= self.capacity {
+            self.past.set(self.past.get().saturating_add(1));
+            return None;
+        }
+        let entry = zext_link_outcome_t {
+            slot: slot.map_or(ZEXT_LINK_SLOT_NONE, |slot| slot.get()),
+            outcome: outcome_code(outcome),
+            reserved: [0; 6],
+            node: node.map_or_else(crate::zid::z_id_t::empty, |node| {
+                crate::zid::z_id_t::from_wire(node.as_slice())
+            }),
+        };
+        // SAFETY: `of`'s caller's: `at` is under `capacity`, within the program's array.
+        unsafe { self.entries.add(at).write_unaligned(entry) };
+        self.count.set(at.saturating_add(1));
+        Some(at)
+    }
+
+    fn settle(&self, entry: usize, outcome: wz_session_core::link_report::LinkOutcome) {
+        if entry >= self.count.get() {
+            return;
+        }
+        // SAFETY: as `note`'s: `entry` was written, so it lies within the program's array.
+        unsafe {
+            core::ptr::addr_of_mut!((*self.entries.add(entry)).outcome)
+                .write_unaligned(outcome_code(outcome));
+        }
+    }
+}
+
+#[cfg(all(test, feature = "link-report"))]
+mod tests {
+    use super::*;
+    use wz_session_core::link_report::{LinkOutcome, LinkReport};
+    use wz_session_core::link_restriction::LinkSlot;
+    use wz_session_core::session_zid::SessionZid;
+
+    const BLANK: zext_link_outcome_t = zext_link_outcome_t {
+        slot: 0xee,
+        outcome: 0xee,
+        reserved: [0xee; 6],
+        node: crate::zid::z_id_t { id: [0xee; 16] },
+    };
+
+    fn report_of(entries: *mut zext_link_outcome_t, capacity: usize) -> zext_link_report_t {
+        zext_link_report_t {
+            struct_size: core::mem::size_of::<zext_link_report_t>(),
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+            entries,
+            capacity,
+            count: 7,
+            past_capacity: 7,
+        }
+    }
+
+    /// Each note fills the next entry with the link's slot, the send's code and the peer's id
+    /// (all zero for none), a settle rewrites the outcome of a written entry alone, and a note
+    /// past the room is counted; the counts reach the program only at `finish`. Turned red by a
+    /// note that writes past `capacity`, a settle of an entry never written, a node not zeroed
+    /// for a group, or counts written before `finish`.
+    #[test]
+    fn a_report_fills_the_programs_entries_and_counts_the_sends_past_them() {
+        let mut entries = [BLANK; 3];
+        let mut report = report_of(entries.as_mut_ptr(), 2);
+        // SAFETY: `report` and its entries stand for the test.
+        let out = unsafe { ReportOut::of(&mut report) }.expect("a report of two entries");
+        let peer = SessionZid::from_array([3; 16]);
+        assert_eq!(
+            out.note(LinkSlot::new(2), Some(&peer), LinkOutcome::Sent),
+            Some(0)
+        );
+        assert_eq!(
+            out.note(LinkSlot::new(33), None, LinkOutcome::Dropped),
+            Some(1)
+        );
+        assert_eq!(out.note(None, None, LinkOutcome::Refused), None);
+        out.settle(0, LinkOutcome::Refused);
+        out.settle(2, LinkOutcome::Sent);
+        assert_eq!(report.count, 7, "nothing counted before finish");
+        out.finish();
+        assert_eq!((report.count, report.past_capacity), (2, 1));
+        let [first, second, third] = entries;
+        assert_eq!(
+            (first.slot, first.outcome, first.reserved, first.node.id),
+            (2, crate::publication::ZEXT_SEND_REFUSED, [0; 6], [3; 16])
+        );
+        assert_eq!(
+            (second.slot, second.outcome, second.node.id),
+            (33, crate::publication::ZEXT_SEND_DROPPED, [0; 16])
+        );
+        assert_eq!(
+            (third.slot, third.outcome),
+            (0xee, 0xee),
+            "nothing past the room"
+        );
+    }
+
+    /// A report the door cannot fill is refused before anything is written: a NULL array with
+    /// room, a size short of the struct, a reserved byte set. No room and no array counts every
+    /// send past it. Turned red by `ReportOut::of` taking any of the refused ones.
+    #[test]
+    fn a_report_the_door_cannot_fill_is_refused() {
+        let mut report = report_of(core::ptr::null_mut(), 1);
+        // SAFETY: as above; the refusals read the struct alone.
+        assert_eq!(
+            unsafe { ReportOut::of(&mut report) }.err(),
+            Some(crate::result::Z_EINVAL)
+        );
+        report.capacity = 0;
+        report.struct_size -= 1;
+        // SAFETY: as above.
+        assert_eq!(
+            unsafe { ReportOut::of(&mut report) }.err(),
+            Some(crate::result::Z_EINVAL)
+        );
+        report.struct_size += 1;
+        // A 64-bit target has no reserved byte to set.
+        if let Some(byte) = report.reserved_size.first_mut() {
+            *byte = 1;
+        }
+        if report.reserved_size.iter().any(|byte| *byte != 0) {
+            // SAFETY: as above.
+            assert_eq!(
+                unsafe { ReportOut::of(&mut report) }.err(),
+                Some(crate::result::ZEXT_ERR_UNSUPPORTED)
+            );
+            report.reserved_size = [0; 8 - core::mem::size_of::<usize>()];
+        }
+        // SAFETY: as above.
+        let out = unsafe { ReportOut::of(&mut report) }.expect("CONTROL: no room, no array");
+        assert_eq!(out.note(None, None, LinkOutcome::Sent), None);
+        out.finish();
+        assert_eq!((report.count, report.past_capacity), (0, 1));
+    }
+
+    /// The entry and the report have the layout the header declares: an entry of 24 bytes on
+    /// every target, its node at 8, and a report sized by its first field whose members past
+    /// `struct_size` start at 8 on every target, with no byte a C compiler pads. Turned red by a
+    /// report without `reserved_size` on a 32-bit target, a member moved, or tail padding.
+    #[test]
+    fn the_entry_and_the_report_have_the_layout_the_header_declares() {
+        use crate::sized_in::SizedIn;
+        use core::mem::{align_of, offset_of, size_of};
+        assert_eq!(offset_of!(zext_link_outcome_t, slot), 0);
+        assert_eq!(offset_of!(zext_link_outcome_t, outcome), 1);
+        assert_eq!(offset_of!(zext_link_outcome_t, reserved), 2);
+        assert_eq!(offset_of!(zext_link_outcome_t, node), 8);
+        assert_eq!(size_of::<zext_link_outcome_t>(), 24);
+        assert_eq!(align_of::<zext_link_outcome_t>(), 1);
+        let word = size_of::<usize>();
+        assert_eq!(offset_of!(zext_link_report_t, struct_size), 0);
+        assert_eq!(offset_of!(zext_link_report_t, entries), 8);
+        assert_eq!(offset_of!(zext_link_report_t, capacity), 8 + word);
+        assert_eq!(offset_of!(zext_link_report_t, count), 8 + 2 * word);
+        assert_eq!(offset_of!(zext_link_report_t, past_capacity), 8 + 3 * word);
+        assert_eq!(size_of::<zext_link_report_t>(), 8 + 4 * word);
+        assert_eq!(
+            <zext_link_report_t as SizedIn>::BASE,
+            size_of::<zext_link_report_t>()
+        );
+    }
+}
+
+/// A report of a get the program asks through `zext_get` on the simulated world's sessions.
+#[cfg(all(
+    test,
+    feature = "link-report",
+    feature = "queryable",
+    feature = "app-transport",
+    feature = "peer",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "connectivity",
+    feature = "time-base"
+))]
+mod world_tests {
+    use core::ffi::c_void;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+    use crate::get::{z_moved_closure_reply_t, z_owned_closure_reply_t};
+    use crate::get_end::{zext_get, zext_get_options_t};
+    use crate::sim_world::{Node, World};
+    use crate::{
+        z_closure_query, z_closure_query_move, z_declare_queryable, z_owned_closure_query_t,
+        z_owned_queryable_t, z_queryable_drop, z_queryable_move, z_session_loan,
+        z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, Z_OK,
+    };
+
+    unsafe extern "C" fn count_drop(context: *mut c_void) {
+        // SAFETY: the context is a live counter of the test's frame.
+        unsafe { &*context.cast::<AtomicUsize>() }.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// `zext_get` on `node`'s session of `key` with `report`, its closure's drop counted in
+    /// `ended`, and what it answered.
+    fn get(
+        node: &Node,
+        key: &z_view_keyexpr_t,
+        report: &mut zext_link_report_t,
+        ended: &AtomicUsize,
+    ) -> crate::result::ZResult {
+        let ext = zext_get_options_t {
+            report,
+            ..zext_get_options_t::default()
+        };
+        let mut callback = z_moved_closure_reply_t {
+            _this: z_owned_closure_reply_t {
+                context: core::ptr::from_ref(ended).cast_mut().cast(),
+                call: None,
+                drop: Some(count_drop),
+            },
+        };
+        // SAFETY: a session of the world's, a key, closure and options of this frame, and a
+        // report whose entries stand for the call.
+        unsafe {
+            zext_get(
+                z_session_loan(node.place()),
+                z_view_keyexpr_loan(key),
+                core::ptr::null(),
+                &mut callback,
+                core::ptr::null_mut(),
+                &ext,
+            )
+        }
+    }
+
+    /// A get the dialling session asks through `zext_get` reports the one link it went out on:
+    /// the link the session dialled, slot 0, the listening session's id at its far end and the
+    /// send taken; a report with no room counts the same send past it. The CONTROL is the get's
+    /// end, answered by the listening session's queryable. Turned red by a door that lends the
+    /// options no report (`get_family`'s `link_report`), writes no counts (`zext_get`'s
+    /// `finish`), or names the peer by another id.
+    #[test]
+    fn a_gets_report_names_the_link_it_went_out_on_by_its_slot_and_its_peer() {
+        let world = World::new();
+        let listening = world.listening();
+        let dialling = world.dialling();
+        // SAFETY: all-zero blocks are null ones.
+        let (mut key, mut queryable): (z_view_keyexpr_t, z_owned_queryable_t) =
+            unsafe { (core::mem::zeroed(), core::mem::zeroed()) };
+        // SAFETY: every pointer is to a live value of this frame or the node's session.
+        unsafe {
+            assert_eq!(
+                z_view_keyexpr_from_str(&mut key, c"demo/report".as_ptr()),
+                Z_OK
+            );
+            let mut closure: z_owned_closure_query_t = core::mem::zeroed();
+            assert_eq!(
+                z_closure_query(&mut closure, None, None, core::ptr::null_mut()),
+                Z_OK
+            );
+            assert_eq!(
+                z_declare_queryable(
+                    z_session_loan(listening.place()),
+                    &mut queryable,
+                    z_view_keyexpr_loan(&key),
+                    z_closure_query_move(&mut closure),
+                    core::ptr::null(),
+                ),
+                Z_OK
+            );
+        }
+        world.turns_to_rest();
+        // SAFETY: a session of the world's.
+        let peer = unsafe { crate::zid::z_info_zid(z_session_loan(listening.place())) };
+
+        let mut entries = [zext_link_outcome_t {
+            slot: 0xee,
+            outcome: 0xee,
+            reserved: [0xee; 6],
+            node: crate::zid::z_id_t { id: [0xee; 16] },
+        }];
+        let mut report = zext_link_report_t {
+            struct_size: core::mem::size_of::<zext_link_report_t>(),
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+            entries: entries.as_mut_ptr(),
+            capacity: entries.len(),
+            count: 7,
+            past_capacity: 7,
+        };
+        let ended = AtomicUsize::new(0);
+        assert_eq!(get(&dialling, &key, &mut report, &ended), Z_OK);
+        assert_eq!((report.count, report.past_capacity), (1, 0));
+        let [entry] = entries;
+        assert_eq!(
+            (entry.slot, entry.outcome, entry.reserved),
+            (0, crate::publication::ZEXT_SEND_SENT, [0; 6])
+        );
+        assert_eq!(entry.node.id, peer.id, "the listening session, by its id");
+        world.turns_until("CONTROL: the get to end", || {
+            ended.load(Ordering::SeqCst) == 1
+        });
+
+        let mut no_room = zext_link_report_t {
+            entries: core::ptr::null_mut(),
+            capacity: 0,
+            ..report
+        };
+        assert_eq!(get(&dialling, &key, &mut no_room, &ended), Z_OK);
+        assert_eq!((no_room.count, no_room.past_capacity), (0, 1));
+        world.turns_until("the second get to end", || {
+            ended.load(Ordering::SeqCst) == 2
+        });
+        // SAFETY: the queryable of this frame, declared above.
+        unsafe { z_queryable_drop(z_queryable_move(&mut queryable)) };
+        world.end([dialling, listening]);
+    }
+}

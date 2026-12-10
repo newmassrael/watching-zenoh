@@ -6,15 +6,16 @@
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
-// are gated on the `alloc` feature (see
+// exist where the runtime is built with its `alloc` feature (see
 // `backends/rust/forge-runtime/src/codec.rs`). MCU / `no_std` consumers see
-// only the sink-based primary `encode` + `SliceSink` paths.
-#[cfg(feature = "alloc")]
-extern crate alloc;
-#[cfg(feature = "alloc")]
-use alloc::vec::Vec;
-#[cfg(feature = "alloc")]
-use sce_forge_runtime::codec::VecSink;
+// only the sink-based primary `encode` + `SliceSink` paths. The runtime's
+// `with_alloc!` reads that choice where the runtime is built, so this unit
+// names no feature of the crate that includes it (docs/adr/0053, amendment
+// of 2026-12-07).
+sce_forge_runtime::with_alloc! {
+    use sce_forge_runtime::__private::Vec;
+    use sce_forge_runtime::codec::VecSink;
+}
 
 use super::ext_unit::ExtUnit;
 use super::ext_zint::ExtZint;
@@ -232,7 +233,7 @@ impl<S: ExtEntryStorage> ExtEntryIn<S> {
     /// Decode the next frame from `cursor`. On success the cursor advances
     /// past the consumed bytes; on a refusal it does not move, so a caller that
     /// receives `NeedMoreBytes` reads the frame again from the same place once
-    /// more bytes have arrived (RFC §synth-5-B L494-519, docs/adr/0128).
+    /// more bytes have arrived (RFC §synth-5-B, docs/adr/0128).
     pub fn decode<'f>(cursor: &mut SceCursor<'f>) -> Result<Self, CodecError> where S: ExtEntryFrom<'f> {
         let mut _out = Self::default();
         Self::decode_into(cursor, &mut _out)?;
@@ -460,23 +461,25 @@ impl<S: ExtEntryStorage> ExtEntryIn<S> {
         ExtEntryWire::encode_form(self, w)
     }
 
-    /// Heap-backed convenience facade. It reserves nothing, since the
-    /// largest frame passes `u32` (docs/adr/0077 §7), and delegates to
-    /// `encode` over a
-    /// `VecSink`, and returns the freshly-encoded bytes: the encode refuses
-    /// no value and the vector cannot run out of room. Callers targeting
-    /// zero-alloc hot paths should call `encode` directly against a
-    /// caller-owned sink.
-    ///
-    /// Gated on the `alloc` feature — `VecSink` lives behind the
-    /// same gate (see `backends/rust/forge-runtime/src/codec.rs`). MCU /
-    /// `no_std` builds without `alloc` only see the sink-based
-    /// primary `encode`.
-    #[cfg(feature = "alloc")]
-    pub fn encode_to_vec(&self) -> Vec<u8> where S: ExtEntryWrite {
-        let mut _sce_v: Vec<u8> = Vec::new();
-        let Ok(()) = self.encode(&mut VecSink::new(&mut _sce_v));
-        _sce_v
+    sce_forge_runtime::with_alloc! {
+        /// Heap-backed convenience facade. It reserves nothing, since the
+        /// codec has no largest frame or one past `u32` (docs/adr/0077 §7), and
+        /// delegates to `encode` over a
+        /// `VecSink`, and returns the freshly-encoded bytes: the encode refuses
+        /// no value and the vector cannot run out of room. Callers targeting
+        /// zero-alloc hot paths should call `encode` directly against a
+        /// caller-owned sink.
+        ///
+        /// Present exactly where `sce-forge-runtime` is built with its `alloc`
+        /// feature, as `VecSink` is: the runtime's `with_alloc!` reads that
+        /// choice, so the crate that includes this unit declares nothing for it
+        /// (docs/adr/0053, amendment of 2026-12-07). `no_std` builds without
+        /// `alloc` see only the sink-based primary `encode`.
+        pub fn encode_to_vec(&self) -> Vec<u8> where S: ExtEntryWrite {
+            let mut _sce_v: Vec<u8> = Vec::new();
+            let Ok(()) = self.encode(&mut VecSink::new(&mut _sce_v));
+            _sce_v
+        }
     }
 }
 
@@ -849,13 +852,40 @@ impl ExtEntryWire {
         Ok(())
     }
 
-    /// The bytes [`Self::write_printed`] writes for `src`, counted with
-    /// nothing written.
-    #[doc(hidden)]
-    pub fn count_printed<S: ExtEntryForm + ?Sized>(src: &S) -> usize {
-        let mut _c = ::sce_forge_runtime::codec::CountSink::new();
-        let Ok(()) = Self::write_printed(src, &mut _c);
-        _c.len()
+    /// The bytes [`Self::encode_form`] writes for `src`, found without
+    /// writing them: the sum of the widths of its fields, each codec it
+    /// holds by its own `size_of` (docs/adr/0200).
+    #[inline]
+    pub fn size_of<S: ExtEntryForm + ?Sized>(src: &S) -> usize {
+        Self::size_of_in(src, &ExtEntryOverrides::default())
+    }
+
+    /// [`Self::size_of`] with the flags a parent sets in place of the
+    /// ones `src` holds, the size of `write_printed_in`.
+    pub fn size_of_in<S: ExtEntryForm + ?Sized>(src: &S, over: &ExtEntryOverrides) -> usize {
+        src.lowered(|_p| Self::size_parts(_p, over))
+    }
+
+    /// The bytes the parts writer writes for the parts `src`.
+    #[allow(unused_variables, unused_assignments)]
+    fn size_parts(src: &ExtEntryParts<'_>, over: &ExtEntryOverrides) -> usize {
+        let mut _n: usize = 0;
+        let _d_header_enc: u8 = src.body().tag();
+        let mut _c_header: u8 = (src.header() & !0x60) | (_d_header_enc << 5);
+        if let Some(_o) = over.header_m {
+            _c_header = (_c_header & !0x10) | (u8::from(_o) << 4);
+        }
+        if let Some(_o) = over.header_z {
+            _c_header = (_c_header & !0x80) | (u8::from(_o) << 7);
+        }
+        _n += 1;
+        _n += match src.body() {
+            ExtEntryVariantForm::CodecZenohExtUnit(_b) => super::ext_unit::ExtUnitWire::size_of(_b),
+            ExtEntryVariantForm::CodecZenohExtZint(_b) => super::ext_zint::ExtZintWire::size_of(_b),
+            ExtEntryVariantForm::CodecZenohExtZbuf(_b) => super::ext_zbuf::ExtZbufWire::size_of(_b),
+            ExtEntryVariantForm::Default { body: _b, .. } => super::ext_unit::ExtUnitWire::size_of(_b),
+        };
+        _n
     }
 
     /// Encode the fields `src` holds beside the arm and `body`, the body of
@@ -881,12 +911,12 @@ impl ExtEntryWire {
     }
 
     /// The bytes [`Self::write_codec_zenoh_ext_unit`] writes for `src` and `body`,
-    /// counted with nothing written.
+    /// found without writing them: the sum of their widths
+    /// (docs/adr/0200).
+    #[allow(unused_variables, unused_assignments)]
     #[doc(hidden)]
     pub fn count_codec_zenoh_ext_unit(src: &ExtEntryEnvelopeParts, body: &super::ext_unit::ExtUnitParts) -> usize {
-        let mut _c = ::sce_forge_runtime::codec::CountSink::new();
-        let Ok(()) = Self::write_codec_zenoh_ext_unit(src, body, &mut _c);
-        _c.len()
+        Self::size_parts(&ExtEntryParts { header: src.header, body: ExtEntryPartsBody::CodecZenohExtUnit(body.clone()) }, &ExtEntryOverrides::default())
     }
 
     /// Encode the fields `src` holds beside the arm and `body`, the body of
@@ -912,12 +942,12 @@ impl ExtEntryWire {
     }
 
     /// The bytes [`Self::write_codec_zenoh_ext_zint`] writes for `src` and `body`,
-    /// counted with nothing written.
+    /// found without writing them: the sum of their widths
+    /// (docs/adr/0200).
+    #[allow(unused_variables, unused_assignments)]
     #[doc(hidden)]
     pub fn count_codec_zenoh_ext_zint(src: &ExtEntryEnvelopeParts, body: &super::ext_zint::ExtZintParts) -> usize {
-        let mut _c = ::sce_forge_runtime::codec::CountSink::new();
-        let Ok(()) = Self::write_codec_zenoh_ext_zint(src, body, &mut _c);
-        _c.len()
+        Self::size_parts(&ExtEntryParts { header: src.header, body: ExtEntryPartsBody::CodecZenohExtZint(body.clone()) }, &ExtEntryOverrides::default())
     }
 
     /// Encode the fields `src` holds beside the arm and `body`, the body of
@@ -943,12 +973,12 @@ impl ExtEntryWire {
     }
 
     /// The bytes [`Self::write_codec_zenoh_ext_zbuf`] writes for `src` and `body`,
-    /// counted with nothing written.
+    /// found without writing them: the sum of their widths
+    /// (docs/adr/0200).
+    #[allow(unused_variables, unused_assignments)]
     #[doc(hidden)]
     pub fn count_codec_zenoh_ext_zbuf(src: &ExtEntryEnvelopeParts, body: &super::ext_zbuf::ExtZbufParts<'_>) -> usize {
-        let mut _c = ::sce_forge_runtime::codec::CountSink::new();
-        let Ok(()) = Self::write_codec_zenoh_ext_zbuf(src, body, &mut _c);
-        _c.len()
+        Self::size_parts(&ExtEntryParts { header: src.header, body: ExtEntryPartsBody::CodecZenohExtZbuf(body.clone()) }, &ExtEntryOverrides::default())
     }
 
     /// Encode the fields `src` holds beside the arm and `body`, the body of
@@ -974,12 +1004,12 @@ impl ExtEntryWire {
     }
 
     /// The bytes [`Self::write_default`] writes for `src` and `body`,
-    /// counted with nothing written.
+    /// found without writing them: the sum of their widths
+    /// (docs/adr/0200).
+    #[allow(unused_variables, unused_assignments)]
     #[doc(hidden)]
     pub fn count_default(src: &ExtEntryEnvelopeParts, tag: ExtEntryUnknownTag, body: &super::ext_unit::ExtUnitParts) -> usize {
-        let mut _c = ::sce_forge_runtime::codec::CountSink::new();
-        let Ok(()) = Self::write_default(src, tag, body, &mut _c);
-        _c.len()
+        Self::size_parts(&ExtEntryParts { header: src.header, body: ExtEntryPartsBody::Default { tag, body: body.clone() } }, &ExtEntryOverrides::default())
     }
 }
 
@@ -988,6 +1018,11 @@ impl<S: ExtEntryForm + ?Sized> ::sce_forge_runtime::codec::SourceWrite<S> for Ex
 
     fn write<K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> where CodecError: From<K::Error> {
         <S as ExtEntryForm>::write_form(src, w)
+    }
+
+    #[inline]
+    fn size(src: &S) -> Result<usize, Self::Error<::core::convert::Infallible>> {
+        Ok(Self::size_of(src))
     }
 }
 
@@ -1059,6 +1094,42 @@ pub trait ExtEntryHook<'f>: super::ext_unit::ExtUnitHook<'f> + super::ext_zint::
         }
         None
     }
+
+    /// The set of rules the `ChainHook` of the type of `entry` judges the entries
+    /// of the chain `site` by (docs/adr/0199, D1); `None` for an entry of a type no
+    /// chain the read reaches holds.
+    #[doc(hidden)]
+    fn table_admission(
+        &self,
+        entry: &'static ::sce_forge_runtime::table::TableKey,
+        site: ::sce_forge_runtime::codec::ChainSite,
+    ) -> Option<&'static ::sce_forge_runtime::codec::AdmissionSet> {
+        if let Some(set) = <Self as super::ext_unit::ExtUnitHook<'f>>::table_admission(self, entry, site) {
+            return Some(set);
+        }
+        if let Some(set) = <Self as super::ext_zint::ExtZintHook<'f>>::table_admission(self, entry, site) {
+            return Some(set);
+        }
+        if let Some(set) = <Self as super::ext_zbuf::ExtZbufHook<'f>>::table_admission(self, entry, site) {
+            return Some(set);
+        }
+        None
+    }
+
+    /// Hand `refused`, the entry of the chain `site` its admission refused, to the
+    /// `ChainHook` of the type of `entry` (docs/adr/0199, D5); false for an entry of
+    /// a type no chain the read reaches holds.
+    #[doc(hidden)]
+    fn table_refused(
+        &mut self,
+        entry: &'static ::sce_forge_runtime::table::TableKey,
+        site: ::sce_forge_runtime::codec::ChainSite,
+        refused: ::sce_forge_runtime::codec::RefusedEntry,
+    ) -> bool {
+        <Self as super::ext_unit::ExtUnitHook<'f>>::table_refused(self, entry, site, refused)
+            || <Self as super::ext_zint::ExtZintHook<'f>>::table_refused(self, entry, site, refused)
+            || <Self as super::ext_zbuf::ExtZbufHook<'f>>::table_refused(self, entry, site, refused)
+    }
 }
 
 impl<'f, H: ?Sized> ExtEntryHook<'f> for H where H: super::ext_unit::ExtUnitHook<'f> + super::ext_zint::ExtZintHook<'f> + super::ext_zbuf::ExtZbufHook<'f> {}
@@ -1082,6 +1153,24 @@ impl<'f, H: ?Sized + ExtEntryHook<'f>> ::sce_forge_runtime::table::TableHook<'f>
         entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
     ) -> Result<(), ::sce_forge_runtime::codec::EntryRefused> {
         <H as ExtEntryHook<'f>>::show_table_entry(self.0, site, bytes, entry).unwrap_or(Ok(()))
+    }
+
+    fn admission(
+        &self,
+        entry: &'static ::sce_forge_runtime::table::TableKey,
+        site: ::sce_forge_runtime::codec::ChainSite,
+    ) -> &'static ::sce_forge_runtime::codec::AdmissionSet {
+        <H as ExtEntryHook<'f>>::table_admission(self.0, entry, site)
+            .unwrap_or(&::sce_forge_runtime::codec::AdmissionSet::DOCUMENT)
+    }
+
+    fn refused(
+        &mut self,
+        entry: &'static ::sce_forge_runtime::table::TableKey,
+        site: ::sce_forge_runtime::codec::ChainSite,
+        refused: ::sce_forge_runtime::codec::RefusedEntry,
+    ) {
+        <H as ExtEntryHook<'f>>::table_refused(self.0, entry, site, refused);
     }
 }
 
@@ -1212,21 +1301,18 @@ impl<'a> ExtEntryView<'a> {
     /// with what the frame says, and no arm's body is installed before it is
     /// read. Every read is total, each refusal is recorded in the reader and the
     /// first of them is the frame's verdict.
-    pub fn read(cursor: &mut SceReader<'a>) -> Self {
-        Self::read_with(cursor, &mut ())
-    }
-
-    /// [`Self::read`], each entry of every chain the frame holds, this view's
-    /// and those of every body it reads, shown to `_hook` right after the entry
-    /// is read (docs/adr/0130). What the hook refuses is the frame's refusal.
-    /// The hook is generic, so a read with `()` is [`Self::read`] itself. A
-    /// view that embeds, dispatches to or lists this one reads it through this
-    /// one function, out of line where the set reads it from two sites or more
-    /// so that no site holds a copy (docs/adr/0136, docs/adr/0137).
+    ///
+    /// No read of this view reaches a chain, so no hook is shown an entry: the
+    /// body is read here, one function whatever hook [`Self::read_with`] is
+    /// handed (docs/adr/0195), and a view that embeds, dispatches to or lists
+    /// this one reads it through this one function, out of line where the set
+    /// reads it from two sites or more so that no site holds a copy
+    /// (docs/adr/0136, docs/adr/0137).
     /// A body on the build's hot path reads the same body by
     /// [`Self::read_with_inline`], held in place (docs/adr/0140).
     #[inline(never)]
-    pub fn read_with<H: ExtEntryHook<'a>>(cursor: &mut SceReader<'a>, _hook: &mut H) -> Self {
+    pub fn read(cursor: &mut SceReader<'a>) -> Self {
+        let _hook = &mut ();
         // Decode fixed prefix (RFC §synth-5-B variant primitive: fields
         // sit before the variant suffix on the wire).
         let raw = cursor.take_array::<1>();
@@ -1250,6 +1336,15 @@ impl<'a> ExtEntryView<'a> {
             body,
         }
 
+    }
+
+    /// [`Self::read`], under the name every view reads with a chain hook
+    /// (docs/adr/0130): no read of this view reaches a chain, so `_hook` is
+    /// shown nothing and the read is one body whatever the hook
+    /// (docs/adr/0195).
+    #[inline(always)]
+    pub fn read_with<H: ExtEntryHook<'a>>(cursor: &mut SceReader<'a>, _hook: &mut H) -> Self {
+        Self::read(cursor)
     }
 
     /// [`Self::read_with`] held in place where it is called: the same body,
@@ -1349,13 +1444,14 @@ impl<'a> ExtEntryView<'a> {
         ExtEntryWire::encode_form(self, w)
     }
 
-    /// Heap-backed convenience facade over [`Self::encode`], which refuses no
-    /// value (docs/adr/0065).
-    #[cfg(feature = "alloc")]
-    pub fn encode_to_vec(&self) -> Vec<u8> {
-        let mut _sce_v: Vec<u8> = Vec::new();
-        let Ok(()) = self.encode(&mut VecSink::new(&mut _sce_v));
-        _sce_v
+    sce_forge_runtime::with_alloc! {
+        /// Heap-backed convenience facade over [`Self::encode`], which refuses no
+        /// value (docs/adr/0065).
+        pub fn encode_to_vec(&self) -> Vec<u8> {
+            let mut _sce_v: Vec<u8> = Vec::new();
+            let Ok(()) = self.encode(&mut VecSink::new(&mut _sce_v));
+            _sce_v
+        }
     }
 
     pub fn ext_id(&self) -> u8 {

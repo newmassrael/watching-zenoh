@@ -62,21 +62,22 @@
 //!   name as its `type`, where pico could not encode the document at all.
 
 use alloc::sync::Arc;
-use core::fmt::Write;
 
-use wz_capi_port::{QueryRow, QueryableSink, SessionEngine};
+use wz_capi_port::{QblId, QueryRow};
 use wz_host_sync::{Mutex, MutexGuard};
 use wz_session_core::face::FaceLinkRow;
+use wz_session_core::json::escape_pieces;
 use wz_session_core::keyexpr_match::keyexpr_intersects_text;
 use wz_session_core::link::LinkKind;
+use wz_session_core::locator_grammar::{split_byte, split_once_byte};
 use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::sample::EncodingHint;
-use wz_session_core::text_out::{FixedText, SliceText};
+use wz_session_core::text_out::{FixedText, PieceOut, SliceText};
 use wz_session_core::WhatAmI;
 
 use crate::ffi::guarded;
 use crate::link_properties::pico_link_properties;
-use crate::prelude::{format, String, ToOwned};
+use crate::prelude::{String, ToOwned};
 use crate::query::PlainQueryable;
 use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
 use crate::session::{engine_held, session_handle, z_loaned_session_t, PicoSessionHandle};
@@ -163,13 +164,19 @@ pub unsafe extern "C" fn zp_start_admin_space(zs: *mut z_loaned_session_t) -> ZR
         let identity = Identity {
             zid: zid_string(&handle.drive.zid()),
             mode: ext.mode,
-            link: ext
-                .admin_space
-                .transport_endpoint
-                .as_deref()
-                .and_then(TransportLink::parse),
+            // A session whose config states no locator reports the one its lookup found and its
+            // link is up on, as pico reports the link its transport opened
+            // (`vendor/zenoh-pico/src/api/admin_space.c` @
+            // `return _ze_admin_space_encode_link(je, common->_link);`).
+            link: match &ext.admin_space.transport_endpoint {
+                Some(stated) => TransportLink::parse(stated),
+                None => crate::session::engine_ref(handle)
+                    .dialled_text()
+                    .as_deref()
+                    .and_then(TransportLink::parse),
+            },
         };
-        let key = format!("@/{}/pico/**", identity.zid);
+        let key = queryable_key(&identity.zid);
         #[cfg(feature = "resource-snapshot")]
         let snapshot_zid = identity.zid.clone();
         let answerer = Arc::new(Answerer {
@@ -179,9 +186,11 @@ pub unsafe extern "C" fn zp_start_admin_space(zs: *mut z_loaned_session_t) -> ZR
             session: crate::session::EngineHold::downgrade(engine_held(handle)),
             identity,
         });
-        let sink = QueryableSink::shared(move |query: &QueryRef<'_>, row: QueryRow| {
-            answerer.answer(query, row)
-        });
+        let sink = crate::query::shared_queryable(
+            move |query: &QueryRef<'_>, row: QueryRow, _queryable: QblId| {
+                answerer.answer(query, row)
+            },
+        );
         let pico = match PlainQueryable::declare(
             PicoSession::of(handle),
             &key,
@@ -222,20 +231,24 @@ fn declare_snapshot(handle: &PicoSessionHandle, zid: &str) -> Result<PlainQuerya
     let declared = key.clone();
     // Weak, as the admin space's own queryable holds its session.
     let session = crate::session::EngineHold::downgrade(engine_held(handle));
-    let sink = QueryableSink::shared(move |query: &QueryRef<'_>, row: QueryRow| {
-        // A session that is gone answers nothing, and nothing before the first snapshot.
-        let (Some(engine), Some(body)) = (session.upgrade(), crate::snapshot::latest_json()) else {
-            return;
-        };
-        // The queryable is declared on this one key, so every query it is handed reaches it.
-        let _ = SessionEngine::answer_query(&*engine, row, query.keyexpr, &mut |out| {
-            let _ = out.send(wz_session_core::query_sink::AnswerParts::keyed_encoded(
-                &key,
-                body.as_bytes(),
-                Some((&EncodingHint::APPLICATION_JSON).into()),
-            ));
-        });
-    });
+    let sink = crate::query::shared_queryable(
+        move |query: &QueryRef<'_>, row: QueryRow, _queryable: QblId| {
+            // A session that is gone answers nothing, and nothing before the first snapshot.
+            let (Some(engine), Some(body)) = (session.upgrade(), crate::snapshot::latest_json())
+            else {
+                return;
+            };
+            // The queryable is declared on this one key, so every query it is handed reaches it.
+            let _ =
+                wz_capi_port::SessionApi::answer_query(&*engine, row, query.keyexpr, &mut |out| {
+                    let _ = out.send(wz_session_core::query_sink::AnswerParts::keyed_encoded(
+                        &key,
+                        body.as_bytes(),
+                        Some((&EncodingHint::APPLICATION_JSON).into()),
+                    ));
+                });
+        },
+    );
     PlainQueryable::declare(
         PicoSession::of(handle),
         &declared,
@@ -288,9 +301,12 @@ struct TransportLink {
 
 impl TransportLink {
     /// `<protocol>/<address>[?metadata][#config]`, as pico splits an endpoint.
+    // Cut by bytes, as every reader of a locator's text cuts it: a search for a char links the
+    // char searcher and its `memchr` for these cuts alone.
     fn parse(endpoint: &str) -> Option<Self> {
-        let end = endpoint.find(['?', '#']).unwrap_or(endpoint.len());
-        let (protocol, address) = endpoint[..end].split_once('/')?;
+        let head = split_once_byte(endpoint, b'#').map_or(endpoint, |(head, _)| head);
+        let head = split_once_byte(head, b'?').map_or(head, |(head, _)| head);
+        let (protocol, address) = split_once_byte(head, b'/')?;
         if protocol.is_empty() || address.is_empty() {
             return None;
         }
@@ -320,10 +336,11 @@ impl Answerer {
         let Some(engine) = self.session.upgrade() else {
             return;
         };
-        let faces = EngineRows(&*engine);
-        let write = |out: &mut dyn Write| write_replies(out, &self.identity, &faces, query.keyexpr);
+        let faces = EngineRows(&engine);
+        let write =
+            |out: &mut dyn PieceOut| write_replies(out, &self.identity, &faces, query.keyexpr);
         let _ = with_written(&write, |records| {
-            SessionEngine::answer_query(&*engine, row, query.keyexpr, &mut |out| {
+            wz_capi_port::SessionApi::answer_query(&*engine, row, query.keyexpr, &mut |out| {
                 send_records(out, records);
             })
         });
@@ -339,7 +356,10 @@ const WRITES: usize = 3;
 /// length, handed to `use_text`; an empty text takes no area. A text that grew between its count
 /// and its write (a face came up) is written again into an area of its new length, up to
 /// [`WRITES`] times in all. `None` past them, and when the pools have no area that long.
-fn with_written<R>(write: &dyn Fn(&mut dyn Write), use_text: impl FnOnce(&str) -> R) -> Option<R> {
+fn with_written<R>(
+    write: &dyn Fn(&mut dyn PieceOut),
+    use_text: impl FnOnce(&str) -> R,
+) -> Option<R> {
     let mut nothing = [0u8; 0];
     let mut counted = SliceText::new(&mut nothing);
     write(&mut counted);
@@ -367,7 +387,7 @@ fn with_written<R>(write: &dyn Fn(&mut dyn Write), use_text: impl FnOnce(&str) -
 }
 
 /// The rows of a session's established faces, read one at a time where the session keeps them
-/// (`SessionEngine::face_link_at`), with no copy of them all.
+/// (`wz_capi_port::SessionApi::face_link_at`), with no copy of them all.
 trait FaceRows {
     /// The row at cursor `at`; `None` past the last.
     fn row_at(&self, at: usize) -> Option<FaceLinkRow>;
@@ -377,8 +397,10 @@ trait FaceRows {
 struct EngineRows<'a>(&'a crate::session::Engine);
 
 impl FaceRows for EngineRows<'_> {
+    // Out of line: the answer's walk and its documents read each face through this one body.
+    #[inline(never)]
     fn row_at(&self, at: usize) -> Option<FaceLinkRow> {
-        SessionEngine::face_link_at(self.0, at).map(|(row, _)| row)
+        wz_capi_port::SessionApi::face_link_at(self.0, at).map(|(row, _)| row)
     }
 }
 
@@ -417,7 +439,7 @@ fn peers(faces: &dyn FaceRows) -> impl Iterator<Item = Peer> + '_ {
 
 /// Send each record of `records` ([`write_replies`]) into `out`, in order.
 fn send_records(out: &mut dyn ReplyOut, records: &str) {
-    let mut fields = records.split('\0');
+    let mut fields = split_byte(records, 0);
     while let (Some(key), Some(body)) = (fields.next(), fields.next()) {
         // Every key intersects the query, so a refusal is a full reply
         // stage, which pico logs and moves past to the next reply.
@@ -435,10 +457,10 @@ const KEY_BYTES: usize = "@/".len() + 32 + "/pico/session/transports/0/peers/".l
 /// Write every `(key, document)` pico answers a query on `query` with, in pico's order, into
 /// `out` as records: the key, a zero byte, the document and a zero byte. Neither holds a zero byte
 /// of its own (a key is the zid's digits and fixed text, a document escapes every control byte,
-/// [`push_json_str`]), so the records read back by splitting at them ([`send_records`]). Only a
+/// [`escape_pieces`]), so the records read back by splitting at them ([`send_records`]). Only a
 /// key the query reaches has its document written, so a narrow query pays for the documents it
 /// asked for and no others.
-fn write_replies(out: &mut dyn Write, identity: &Identity, faces: &dyn FaceRows, query: &str) {
+fn write_replies(out: &mut dyn PieceOut, identity: &Identity, faces: &dyn FaceRows, query: &str) {
     let base = |key: &mut FixedText<KEY_BYTES>, tail: &str| {
         put(key, "@/");
         put(key, &identity.zid);
@@ -451,47 +473,24 @@ fn write_replies(out: &mut dyn Write, identity: &Identity, faces: &dyn FaceRows,
     let transport = identity.link.as_ref().filter(|_| peers_written);
 
     let mut key = FixedText::<KEY_BYTES>::new();
-    let mut each = |tail: &str, written: bool, document: &dyn Fn(&mut dyn Write)| {
+    let mut each = |tail: &str, written: bool, depth: Depth| {
         if !written {
             return;
         }
         key.clear();
         base(&mut key, tail);
         if let Some(key) = reached(&key, query) {
-            record(out, key, document);
+            record(out, key, &|out: &mut dyn PieceOut| {
+                tree_doc(out, depth, identity, transport, faces)
+            });
         }
     };
-    let root = |out: &mut dyn Write| {
-        if let Some(link) = transport {
-            put(out, "{\"session\":");
-            session_doc(out, identity, link, faces);
-            put(out, "}");
-        }
-    };
-    let session = |out: &mut dyn Write| {
-        if let Some(link) = transport {
-            session_doc(out, identity, link, faces);
-        }
-    };
-    let transports = |out: &mut dyn Write| {
-        if let Some(link) = transport {
-            put(out, "[");
-            transport_doc(out, link, faces);
-            put(out, "]");
-        }
-    };
-    let transport_zero = |out: &mut dyn Write| {
-        if let Some(link) = transport {
-            transport_doc(out, link, faces);
-        }
-    };
-    let peer_list = |out: &mut dyn Write| peers_doc(out, faces);
     let with_transport = transport.is_some();
-    each("", with_transport, &root);
-    each("/session", with_transport, &session);
-    each("/session/transports", with_transport, &transports);
-    each("/session/transports/0", with_transport, &transport_zero);
-    each("/session/transports/0/peers", peers_written, &peer_list);
+    each("", with_transport, Depth::Root);
+    each("/session", with_transport, Depth::Session);
+    each("/session/transports", with_transport, Depth::Transports);
+    each("/session/transports/0", with_transport, Depth::Transport);
+    each("/session/transports/0/peers", peers_written, Depth::Peers);
     for peer in peers(faces) {
         let Some(role) = peer.role() else {
             continue;
@@ -500,7 +499,7 @@ fn write_replies(out: &mut dyn Write, identity: &Identity, faces: &dyn FaceRows,
         base(&mut key, "/session/transports/0/peers/");
         put(&mut key, zid_text(&peer.zid).as_str());
         if let Some(key) = reached(&key, query) {
-            record(out, key, &|out: &mut dyn Write| {
+            record(out, key, &|out: &mut dyn PieceOut| {
                 peer_doc(out, &peer.zid, role)
             });
         }
@@ -515,7 +514,7 @@ fn reached<'k>(key: &'k FixedText<KEY_BYTES>, query: &str) -> Option<&'k str> {
 }
 
 /// Write one record of [`write_replies`]: `key`, then `document`, each closed by a zero byte.
-fn record(out: &mut dyn Write, key: &str, document: &dyn Fn(&mut dyn Write)) {
+fn record(out: &mut dyn PieceOut, key: &str, document: &dyn Fn(&mut dyn PieceOut)) {
     put(out, key);
     put(out, "\0");
     document(out);
@@ -524,49 +523,87 @@ fn record(out: &mut dyn Write, key: &str, document: &dyn Fn(&mut dyn Write)) {
 
 /// Write `piece` into `out`. A sink that refuses it counts it ([`SliceText`],
 /// [`FixedText`]), and the text is then refused whole, so there is nothing to do here.
-fn put(out: &mut dyn Write, piece: &str) {
-    let _ = out.write_str(piece);
+// Out of line: every piece of every document is written through this one call, and the sink's
+// write in line at each piece is the same code again.
+#[inline(never)]
+fn put(out: &mut dyn PieceOut, piece: &str) {
+    out.put(piece);
 }
 
-/// `{"zid":..,"whatami":..,"transports":[TRANSPORT]}`.
-fn session_doc(
-    out: &mut dyn Write,
+/// Where in the tree of documents one starts: each depth's document holds the next one's whole,
+/// so every document is the same text cut at its depth.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Depth {
+    /// `{"session":SESSION}`.
+    Root,
+    /// `{"zid":..,"whatami":..,"transports":TRANSPORTS}`.
+    Session,
+    /// `[TRANSPORT]`: the C surface establishes unicast transports only, so one.
+    Transports,
+    /// `{"type":"unicast","link":LINK,"peers":PEERS}`.
+    Transport,
+    /// `[PEER, ...]`.
+    Peers,
+}
+
+/// The document at `depth` ([`Depth`]), written by one body for every depth: the openings of
+/// the depths above the peers down to `depth`, the peers, then the same depths' closings. A
+/// document above the peers holds the transport, which is written only with `link`.
+fn tree_doc(
+    out: &mut dyn PieceOut,
+    depth: Depth,
     identity: &Identity,
-    link: &TransportLink,
+    link: Option<&TransportLink>,
     faces: &dyn FaceRows,
 ) {
-    put(out, "{\"zid\":");
-    push_json_str(out, &identity.zid);
-    put(out, ",\"whatami\":");
-    push_json_str(out, identity.mode.to_str());
-    put(out, ",\"transports\":[");
-    transport_doc(out, link, faces);
-    put(out, "]}");
-}
-
-/// `{"type":"unicast","link":LINK,"peers":[PEER, ...]}`: the C surface
-/// establishes unicast transports only.
-fn transport_doc(out: &mut dyn Write, link: &TransportLink, faces: &dyn FaceRows) {
-    put(out, "{\"type\":\"unicast\",\"link\":");
-    link_doc(out, link);
-    put(out, ",\"peers\":");
+    if depth == Depth::Root {
+        put(out, "{\"session\":");
+    }
+    if depth <= Depth::Session {
+        put(out, "{\"zid\":");
+        escape_pieces(&identity.zid, out);
+        put(out, ",\"whatami\":");
+        escape_pieces(identity.mode.to_str(), out);
+        put(out, ",\"transports\":");
+    }
+    if depth <= Depth::Transports {
+        put(out, "[");
+    }
+    if depth <= Depth::Transport {
+        put(out, "{\"type\":\"unicast\",\"link\":");
+        if let Some(link) = link {
+            link_doc(out, link);
+        }
+        put(out, ",\"peers\":");
+    }
     peers_doc(out, faces);
-    put(out, "}");
+    if depth <= Depth::Transport {
+        put(out, "}");
+    }
+    if depth <= Depth::Transports {
+        put(out, "]");
+    }
+    if depth <= Depth::Session {
+        put(out, "}");
+    }
+    if depth == Depth::Root {
+        put(out, "}");
+    }
 }
 
 /// pico's link document (`_ze_admin_space_encode_link`), with the flow and
 /// reliability pico's link of that kind reports.
-fn link_doc(out: &mut dyn Write, link: &TransportLink) {
+fn link_doc(out: &mut dyn PieceOut, link: &TransportLink) {
     let (_, is_streamed, is_reliable) = pico_link_properties(link_kind(&link.protocol), 0);
     put(out, "{\"type\":");
-    push_json_str(out, &link.protocol);
+    escape_pieces(&link.protocol, out);
     put(
         out,
         ",\"endpoint\":{\"locator\":{\"metadata\":{},\"protocol\":",
     );
-    push_json_str(out, &link.protocol);
+    escape_pieces(&link.protocol, out);
     put(out, ",\"address\":");
-    push_json_str(out, &link.address);
+    escape_pieces(&link.address, out);
     put(
         out,
         "},\"config\":{}},\"capabilities\":{\"transport\":\"unicast\",\"flow\":",
@@ -603,7 +640,7 @@ fn link_kind(protocol: &str) -> Option<LinkKind> {
 
 /// `[PEER, ...]`, one per established face. A peer pico cannot encode is left out, which only a
 /// face that came up after [`write_replies`] read the roles meets.
-fn peers_doc(out: &mut dyn Write, faces: &dyn FaceRows) {
+fn peers_doc(out: &mut dyn PieceOut, faces: &dyn FaceRows) {
     put(out, "[");
     let mut first = true;
     for peer in peers(faces) {
@@ -620,11 +657,11 @@ fn peers_doc(out: &mut dyn Write, faces: &dyn FaceRows) {
 }
 
 /// `{"zid":..,"whatami":..}`.
-fn peer_doc(out: &mut dyn Write, zid: &[u8; 16], role: WhatAmI) {
+fn peer_doc(out: &mut dyn PieceOut, zid: &[u8; 16], role: WhatAmI) {
     put(out, "{\"zid\":");
-    push_json_str(out, zid_text(zid).as_str());
+    escape_pieces(zid_text(zid).as_str(), out);
     put(out, ",\"whatami\":");
-    push_json_str(out, role.to_str());
+    escape_pieces(role.to_str(), out);
     put(out, "}");
 }
 
@@ -642,49 +679,27 @@ fn zid_text(zid: &[u8; 16]) -> ZidText {
     ZidText(zid_hex(zid))
 }
 
+/// The key the admin space's queryable is declared on, `@/<zid>/pico/**`
+/// (`vendor/zenoh-pico/src/api/admin_space.c` @
+/// `// ke = _Z_KEYEXPR_AT / ZID / _Z_KEYEXPR_PICO / Z_KEYEXPR_STARSTAR`), written a piece at a
+/// time: a `format!` would link `core::fmt`'s writer into the library for this one key.
+fn queryable_key(zid: &str) -> String {
+    let mut key = String::new();
+    key.push_str("@/");
+    key.push_str(zid);
+    key.push_str("/pico/**");
+    key
+}
+
 /// A zid as `z_id_to_string` spells it, kept for the life of an admin space.
 fn zid_string(zid: &[u8; 16]) -> String {
     zid_text(zid).as_str().to_owned()
 }
 
-/// `value` as a JSON string, escaped exactly as pico's encoder escapes: the two
-/// mandatory escapes, the five short forms, `\u00xx` for any other control
-/// byte, and everything else verbatim.
-fn push_json_str(out: &mut dyn Write, value: &str) {
-    put(out, "\"");
-    // The bytes between two escapes are written as one piece.
-    let mut plain = 0;
-    for (at, c) in value.char_indices() {
-        let mut code = [b'\\', b'u', b'0', b'0', 0, 0];
-        let escape = match c {
-            '"' => "\\\"",
-            '\\' => "\\\\",
-            '\u{08}' => "\\b",
-            '\u{0c}' => "\\f",
-            '\n' => "\\n",
-            '\r' => "\\r",
-            '\t' => "\\t",
-            c if u32::from(c) < 0x20 => {
-                const DIGITS: &[u8; 16] = b"0123456789abcdef";
-                let byte = c as usize;
-                code[4] = DIGITS[byte >> 4];
-                code[5] = DIGITS[byte & 0xf];
-                core::str::from_utf8(&code).unwrap_or_default()
-            }
-            _ => continue,
-        };
-        put(out, &value[plain..at]);
-        put(out, escape);
-        plain = at + c.len_utf8();
-    }
-    put(out, &value[plain..]);
-    put(out, "\"");
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::prelude::Vec;
+    use crate::prelude::{format, Vec};
     use core::cell::Cell;
     use wz_session_core::face::FaceSnapshot;
 
@@ -707,7 +722,7 @@ mod tests {
     }
 
     /// What `write` writes.
-    fn text(write: impl Fn(&mut dyn Write)) -> String {
+    fn text(write: impl Fn(&mut dyn PieceOut)) -> String {
         let mut out = String::new();
         write(&mut out);
         out
@@ -733,7 +748,8 @@ mod tests {
             is_qos: false,
             is_multicast: false,
             is_shm: false,
-            links: Vec::new(),
+            links: wz_session_core::face::FaceLinks::new(),
+            closed_whole: false,
         })
     }
 
@@ -761,6 +777,33 @@ mod tests {
             keys(&got),
             expected.iter().map(String::as_str).collect::<Vec<_>>()
         );
+    }
+
+    /// Each document of the tree is the one below it whole, in pico's punctuation: the root is
+    /// the session, the session the transports, the transports the transport and the transport the
+    /// peers, each wrapped as pico's encoder writes it. Turned red by a depth of `tree_doc` that
+    /// opens or closes another depth's text than its own.
+    #[test]
+    fn each_document_holds_the_one_below_it_whole() {
+        let faces = [face(0x0a, 2), face(0x0b, 1)];
+        let got = replies(
+            &identity(Some("tcp/127.0.0.1:7447")),
+            &faces,
+            &format!("@/{ZID}/pico/**"),
+        );
+        let doc = |at: usize| got[at].1.as_str();
+        assert_eq!(doc(0), format!("{{\"session\":{}}}", doc(1)));
+        assert_eq!(
+            doc(1),
+            format!(
+                "{{\"zid\":\"{ZID}\",\"whatami\":\"peer\",\"transports\":{}}}",
+                doc(2)
+            )
+        );
+        assert_eq!(doc(2), format!("[{}]", doc(3)));
+        assert!(doc(3).starts_with("{\"type\":\"unicast\",\"link\":{\"type\":\"tcp\""));
+        assert!(doc(3).ends_with(&format!(",\"peers\":{}}}", doc(4))));
+        assert_eq!(doc(4), format!("[{},{}]", doc(5), doc(6)));
     }
 
     #[test]
@@ -847,6 +890,50 @@ mod tests {
         );
     }
 
+    /// A [`ReplyOut`] that keeps the key and the payload of each answer it is handed.
+    #[derive(Default)]
+    struct KeyTap {
+        sent: Vec<(String, Vec<u8>)>,
+    }
+
+    impl ReplyOut for KeyTap {
+        fn send(
+            &mut self,
+            parts: wz_session_core::query_sink::AnswerParts<'_>,
+        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+            let payload = parts.body.bytes().unwrap_or_default().to_vec();
+            self.sent
+                .push((parts.key.unwrap_or_default().to_owned(), payload));
+            Ok(())
+        }
+        fn send_err(
+            &mut self,
+            _parts: wz_session_core::query_sink::ErrParts<'_>,
+        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+            Ok(())
+        }
+        fn with_responder(&mut self, _zid: &[u8], _eid: u32) {}
+        fn clear_responder(&mut self) {}
+        fn responder(&self) -> Option<(&[u8], u32)> {
+            None
+        }
+    }
+
+    /// Each record is sent as its key and its document, in order, and a key with no document
+    /// after it sends nothing. Turned red by records cut anywhere but at their zero bytes.
+    #[test]
+    fn the_records_are_sent_as_their_keys_and_documents() {
+        let mut out = KeyTap::default();
+        send_records(&mut out, "@/a\0{\"x\":1}\0@/b\0{}\0@/c");
+        assert_eq!(
+            out.sent,
+            [
+                ("@/a".to_owned(), b"{\"x\":1}".to_vec()),
+                ("@/b".to_owned(), b"{}".to_vec()),
+            ]
+        );
+    }
+
     #[test]
     fn an_endpoint_splits_as_picos_does() {
         assert_eq!(
@@ -855,6 +942,14 @@ mod tests {
                 protocol: "udp".to_owned(),
                 address: "10.0.0.1:7447".to_owned(),
             })
+        );
+        assert_eq!(
+            TransportLink::parse("tcp/10.0.0.1:7447#rel=1?iface=lo"),
+            Some(TransportLink {
+                protocol: "tcp".to_owned(),
+                address: "10.0.0.1:7447".to_owned(),
+            }),
+            "the head ends at the first of the two, a config before a metadata"
         );
         assert_eq!(TransportLink::parse("no-separator"), None);
         assert_eq!(TransportLink::parse("/127.0.0.1:7447"), None);
@@ -884,7 +979,7 @@ mod tests {
     #[test]
     fn strings_are_escaped_as_picos_encoder_escapes() {
         let mut out = String::new();
-        push_json_str(&mut out, "a\"b\\c\u{08}\u{0c}\n\r\t\u{01}\u{1f}\u{7f}é");
+        escape_pieces("a\"b\\c\u{08}\u{0c}\n\r\t\u{01}\u{1f}\u{7f}é", &mut out);
         assert_eq!(out, "\"a\\\"b\\\\c\\b\\f\\n\\r\\t\\u0001\\u001f\u{7f}é\"");
     }
 
@@ -918,12 +1013,12 @@ mod tests {
     #[test]
     fn a_text_is_counted_then_written_whole_into_an_area_of_its_length() {
         let long: String = core::iter::repeat_n('x', 1000).collect();
-        let got = with_written(&|out: &mut dyn Write| put(out, &long), |text: &str| {
+        let got = with_written(&|out: &mut dyn PieceOut| put(out, &long), |text: &str| {
             text.to_owned()
         });
         assert_eq!(got.as_deref(), Some(long.as_str()));
         assert_eq!(
-            with_written(&|_: &mut dyn Write| {}, |text: &str| text.len()),
+            with_written(&|_: &mut dyn PieceOut| {}, |text: &str| text.len()),
             Some(0)
         );
     }
@@ -933,7 +1028,7 @@ mod tests {
     #[test]
     fn a_text_that_grows_after_its_count_is_written_again_at_its_new_length() {
         let calls = Cell::new(0usize);
-        let grows_once = |out: &mut dyn Write| {
+        let grows_once = |out: &mut dyn PieceOut| {
             let call = calls.get();
             calls.set(call + 1);
             put(out, if call == 0 { "ab" } else { "abc" });
@@ -943,7 +1038,7 @@ mod tests {
             Some("abc")
         );
         calls.set(0);
-        let grows_always = |out: &mut dyn Write| {
+        let grows_always = |out: &mut dyn PieceOut| {
             let call = calls.get();
             calls.set(call + 1);
             for _ in 0..=call {
@@ -958,6 +1053,39 @@ mod tests {
             calls.get(),
             WRITES,
             "counted once and written at most twice"
+        );
+    }
+
+    /// The queryable is declared on pico's key for the admin space, byte for byte
+    /// (`vendor/zenoh-pico/src/api/admin_space.c` @
+    /// `// ke = _Z_KEYEXPR_AT / ZID / _Z_KEYEXPR_PICO / Z_KEYEXPR_STARSTAR`). Turned red by a key
+    /// that drops a separator, the `pico` chunk or the wildcard.
+    #[test]
+    fn the_queryable_is_declared_on_picos_key() {
+        assert_eq!(
+            queryable_key(ZID),
+            "@/0123456789abcdef0123456789abcdef/pico/**"
+        );
+    }
+
+    /// The transport document of a session opened on an endpoint with metadata and config is
+    /// pico's byte for byte: the locator's `?` and `#` parts are left out of its address, and a
+    /// UDP link reports pico's datagram flags. Turned red by an address that keeps the metadata, a
+    /// protocol cut short, or a document whose punctuation differs from pico's encoder's.
+    #[test]
+    fn a_transport_document_is_picos_byte_for_byte() {
+        let got = replies(
+            &identity(Some("udp/10.0.0.1:7447?iface=lo#rel=1")),
+            &[face(1, 1)],
+            &format!("@/{ZID}/pico/session/transports/0"),
+        );
+        assert_eq!(got.len(), 1, "only the exact key intersects an exact query");
+        assert_eq!(
+            got[0].1,
+            "{\"type\":\"unicast\",\"link\":{\"type\":\"udp\",\"endpoint\":{\"locator\":\
+             {\"metadata\":{},\"protocol\":\"udp\",\"address\":\"10.0.0.1:7447\"},\"config\":{}},\
+             \"capabilities\":{\"transport\":\"unicast\",\"flow\":\"datagram\",\"is_reliable\":false}},\
+             \"peers\":[{\"zid\":\"00000000000000000000000000000001\",\"whatami\":\"peer\"}]}"
         );
     }
 

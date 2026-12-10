@@ -22,7 +22,7 @@
 
 use std::ffi::c_void;
 
-use wz_capi_core::runtime::time_base::TimeBaseHold;
+use wz_node_time::time_base::TimeBaseHold;
 
 use crate::abi::{z_loaned_config_t, Handle};
 use crate::config::config_state;
@@ -31,10 +31,10 @@ use crate::result::{ZResult, Z_ENULL, Z_OK};
 
 /// The program's read of its time: nanoseconds since an epoch of its choosing. Called from
 /// whichever thread reads a session's clock, possibly several at once.
-pub type wz_capi_c_time_base_now_fn = wz_capi_core::runtime::time_base::NowFn;
+pub type wz_capi_c_time_base_now_fn = wz_node_time::time_base::NowFn;
 
 /// The program's `drop(context)`, run once when the time base is gone.
-pub type wz_capi_c_time_base_drop_fn = wz_capi_core::runtime::time_base::DropFn;
+pub type wz_capi_c_time_base_drop_fn = wz_node_time::time_base::DropFn;
 
 /// The calls the program supplies. `now_ns` is required; `drop` may be NULL.
 #[repr(C)]
@@ -115,9 +115,8 @@ pub unsafe extern "C" fn wz_capi_c_time_base_new(
             return Z_ENULL;
         };
         // SAFETY: the caller's contract on `now_ns`, `drop` and `context`.
-        let hold = unsafe {
-            wz_capi_core::runtime::time_base::over_calls(calls.context, now_ns, calls.drop)
-        };
+        let hold =
+            unsafe { wz_node_time::time_base::over_calls(calls.context, now_ns, calls.drop) };
         // SAFETY: the caller's contract.
         unsafe {
             *this_ = wz_capi_c_owned_time_base_t {

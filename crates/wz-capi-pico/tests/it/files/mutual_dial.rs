@@ -37,7 +37,7 @@ use wz_capi_pico::{
     zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_SESSION_ZID_KEY,
     Z_EINVAL, Z_OK,
 };
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 
 /// A session that listens on `listen` and, when `connect` names a port, dials it.
 /// A session that listens on `listen`, dials `connect` when given, and opens on `zid`: the id
@@ -89,7 +89,7 @@ unsafe fn close_session(session: &mut z_owned_session_t) {
 
 /// The restart race and the reads it makes: the transports each session lists and the samples
 /// each hears, built where the test is (its own comment says which builds keep one link a node).
-#[cfg(any(feature = "link-admission", feature = "engine-tokio"))]
+#[cfg(feature = "link-admission")]
 mod restart {
     use super::*;
 

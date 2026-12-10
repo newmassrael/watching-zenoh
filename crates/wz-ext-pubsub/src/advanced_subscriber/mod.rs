@@ -23,16 +23,19 @@
 #[cfg(feature = "advanced-recovery")]
 type HashSet<T> = hashbrown::HashSet<T, foldhash::fast::FixedState>;
 
+#[cfg(feature = "advanced-recovery")]
+pub(crate) mod held;
 #[cfg(feature = "engine-host")]
 pub mod host;
 pub mod options;
 pub mod plans;
 pub mod state;
+pub mod walked;
 
 #[cfg(feature = "engine-host")]
 pub use host::{
     CallScope, Callbacks, Declarer, EngineSubscriber, EntityRole, HostError, LentCore, Literal,
-    MissEvent, SubscriberCore,
+    MissEvent, OrderOf, SubscriberCore, SubscriberHost,
 };
 
 #[cfg(feature = "advanced-history")]
@@ -59,3 +62,4 @@ pub use state::{
 };
 #[cfg(feature = "advanced-recovery")]
 pub use state::{PeriodicList, RecoveryRequest, SourceTag};
+pub use walked::WalkedSample;

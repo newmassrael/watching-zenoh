@@ -16,3 +16,7 @@
 
 pub mod link_interfaces;
 pub mod multicast;
+
+// Where a group link's datagrams were sent and which it keeps, for a runtime that reads them off a
+// socket built here (`multicast::Bound::told`).
+pub use wz_dgram_dest as dgram_dest;

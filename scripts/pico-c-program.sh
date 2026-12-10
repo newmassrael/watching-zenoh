@@ -33,17 +33,17 @@
 # there is the value of the rendered header's switch too; a source file given with a feature
 # list is linked against the library with those features.
 #
-# WZ_PICO_ENGINE names the engine the library runs its sessions on: `tokio` (or unset), or
-# `coop`, the cooperative engine alone (`--no-default-features` with `os-host` and the feature
-# list), whose header arm is rendered with `--engine coop`. The library is the C library's crate,
-# `wz-capi-pico-lib`, each feature named through its dependency on the ABI crate (`abi/`).
-#
-# WZ_PICO_FORM names the standard library of the library, which its engine decides: `std` for the
-# tokio engine, `nostd` for the cooperative one (docs/win-budget/std-heap.md, S1: the C library on
-# that engine has no `std` form), built as the host library without `std` is: the `capi-nostd`
-# profile and its configuration (`crates/.cargo/capi-nostd.toml`), for the host's own target, so it
-# lives in a target directory of its own. Unset, it is the engine's; a form the engine's library
-# does not have is refused.
+# The library runs its sessions on the cooperative engine, the pico ABI's one
+# (`--no-default-features` with `os-host` and the feature list), whose header arm is rendered with
+# `--engine coop`. A list naming `default` is the crate's default build, the zenoh-pico preset its
+# manifest declares (`[features] default` of crates/wz-capi-pico/Cargo.toml), and the rest of the
+# list over it; an empty list is `default` alone. Any other list is the whole of the build's
+# capabilities, as a profile resolves them, over `os-host`. The library is the C library's crate, `wz-capi-pico-lib`, each feature named
+# through its dependency on the ABI crate (`abi/`). It has no `std` form
+# (docs/size/win-budget/std-heap.md, S1), so it is built as the host library without `std` is: the
+# `capi-nostd` profile and its configuration (`crates/.cargo/capi-nostd.toml`), for the host's
+# own target, so it lives in a target directory of its own. WZ_PICO_ENGINE and WZ_PICO_FORM, when
+# set, name that engine (`coop`) and that form (`nostd`); any other is refused.
 #
 # The words after the feature list are the program's own arguments, given to its one process as
 # they are (the package's check program takes the digest of the build's statement and a catalog);
@@ -55,8 +55,8 @@
 # the shape of a program whose sessions cannot share a thread, as two single-threaded sessions
 # that dial each other cannot. The program passes when every process exits 0.
 #
-# WZ_PICO_SANITIZER, when set, is `thread`, `address` or `undefined`, on Linux, for either form of
-# the library (scripts/verify.sh, Layers Vtsan and Vasan, run it on the cooperative engine).
+# WZ_PICO_SANITIZER, when set, is `thread`, `address` or `undefined`, on Linux (scripts/verify.sh,
+# Layers Vtsan and Vasan, run it).
 # `undefined` is the C compiler's UndefinedBehaviorSanitizer over the program alone, every report
 # fatal (`-fno-sanitize-recover`), and the library built as it is without a sanitizer: Rust has no
 # such sanitizer, and its own undefined behaviour is the interpreter's lane (Layer Vmiri). With
@@ -82,12 +82,23 @@
 # done what it states fails. The roles' processes print together, so a program run with
 # WZ_PICO_PROGRAM_ROLES states no such line, and one that does is refused.
 #
+# A program may state the files it reads, one `program-arg: <path>` each in its source's comment
+# (` * program-arg: ...`), each a path relative to the source's directory: the run hands each to
+# the program as an absolute path, in the order stated, so the program finds its data from any
+# working directory (the Windows package's test hands the same, scripts/lib/pico_windows_package.py).
+# A run of roles hands each process its role and port, so a program run with WZ_PICO_PROGRAM_ROLES
+# states no such file, and one that does is refused.
+#
 # PICO_C_PROGRAM_OUT=<path> builds the program to <path> and does not run it, on Linux and
 # macOS: for a caller that runs it itself, with arguments (scripts/app-plane-oracle.sh). The
 # header tree of the library's arm is left beside it, as <dir>/pico-arm-include-<name>, so
-# that caller can compile other programs against the same arm.
+# that caller can compile other programs against the same arm, and so is a copy of the library it
+# links (<dir>/libwz_capi_pico.so, .dylib on macOS): the next build replaces the one in the target
+# directory, and where that directory is stays this script's.
 
 set -u
+# shellcheck source=scripts/lib/bash-floor.sh
+source "$(dirname "$0")/lib/bash-floor.sh" 3 2 || exit 2
 
 if [ "$#" -lt 2 ]; then
     echo "usage: $0 <source.c> <what the program shows> [<wz-capi-pico features> [<argument>...]]" >&2
@@ -95,33 +106,21 @@ if [ "$#" -lt 2 ]; then
 fi
 src="$1"
 what="$2"
-# The capabilities beyond the default build that the program's doors need (a comma list of
-# wz-capi-pico features); none for a program of the default build.
+# The program's capabilities (a comma list of wz-capi-pico features): `default` and the ones beyond
+# it its doors need, or a build's whole list; none for a program of the default build.
 features="${3:-}"
+if [ -z "$features" ]; then
+    features=default
+fi
 program_args=("${@:4}")
-engine="${WZ_PICO_ENGINE:-tokio}"
-case "$engine" in
-    tokio | coop) ;;
-    *)
-        echo "pico-c-program: WZ_PICO_ENGINE is \`tokio\` or \`coop\`, not \`$engine\`" >&2
-        exit 2
-        ;;
-esac
-engine_form=std
-[ "$engine" = coop ] && engine_form=nostd
-form="${WZ_PICO_FORM:-$engine_form}"
-case "$form" in
-    std | nostd)
-        if [ "$form" != "$engine_form" ]; then
-            echo "pico-c-program: the $engine engine's library is built $engine_form, not $form" >&2
-            exit 2
-        fi
-        ;;
-    *)
-        echo "pico-c-program: WZ_PICO_FORM is \`std\` or \`nostd\`, not \`$form\`" >&2
-        exit 2
-        ;;
-esac
+if [ "${WZ_PICO_ENGINE:-coop}" != coop ]; then
+    echo "pico-c-program: the pico library's one engine is \`coop\`, not \`$WZ_PICO_ENGINE\`" >&2
+    exit 2
+fi
+if [ "${WZ_PICO_FORM:-nostd}" != nostd ]; then
+    echo "pico-c-program: the pico library is built \`nostd\`, not \`$WZ_PICO_FORM\`" >&2
+    exit 2
+fi
 roles="${WZ_PICO_PROGRAM_ROLES:-}"
 # wz's extension header, for a program that uses a zext_* door.
 ext_inc="$PWD/crates/wz-capi-core/include"
@@ -130,7 +129,6 @@ os="${RUNNER_OS:-$(uname -s)}"
 # shellcheck source=scripts/lib/artifact-root.sh
 source "$(dirname "$0")/lib/artifact-root.sh"
 wz_artifact_root_init "$PWD" || exit 2
-lib_dir="$WZ_ARTIFACTS/crates/target/debug"
 sanitizer="${WZ_PICO_SANITIZER:-}"
 case "$sanitizer" in
     "") ;;
@@ -170,8 +168,8 @@ if [ ! -f "$src" ]; then
     echo "pico-c-program: no such source: $src" >&2
     exit 2
 fi
-# Read as bash 3.2 reads a list (no `mapfile`); [[:space:]] takes a CR of a source checked out
-# with CRLF line ends too.
+# A list is read with `while read`, which the bash floor has (scripts/lib/bash-floor.sh);
+# [[:space:]] takes a CR of a source checked out with CRLF line ends too.
 expected=()
 while IFS= read -r line; do
     expected+=("$line")
@@ -180,63 +178,35 @@ if [ -n "$roles" ] && [ "${#expected[@]}" -gt 0 ]; then
     echo "pico-c-program: $src states the lines its run prints, which a run of roles does not read" >&2
     exit 2
 fi
+src_dir="$(cd "$(dirname "$src")" && pwd)"
+stated_files=()
+while IFS= read -r arg; do
+    stated_files+=("$src_dir/$arg")
+done < <(sed -n 's/^[[:space:]]*\*[[:space:]]*program-arg: \(.*[^[:space:]]\)[[:space:]]*$/\1/p' "$src")
+# The files the source states come first, so a program reads its own data at the same place
+# whatever the caller adds after it.
+program_args=(${stated_files[@]+"${stated_files[@]}"} ${program_args[@]+"${program_args[@]}"})
 if [ -n "$roles" ] && [ "${#program_args[@]}" -gt 0 ]; then
-    echo "pico-c-program: a run of roles gives each process its role and port, not arguments of the caller's" >&2
+    echo "pico-c-program: a run of roles gives each process its role and port, not arguments of the caller's or files its source states" >&2
     exit 2
 fi
 
-# The crate's default build is the cooperative engine (docs/c-abi-engine-and-memory.md, P1). The
-# tokio engine is that build's list with `os-host` replaced by the tokio option's features
-# (`wz_config.py --build-cargo-args tokio`), without the default features, and the program's
-# capabilities; its header is the default build's, as the capabilities are. The cooperative engine
-# here is `os-host` in front of the program's capabilities alone, built without `std` (below), and
-# the header renderer is told that engine.
-build_features="$features"
-engine_args=()
-header_engine=()
-if [ "$engine" = coop ]; then
-    build_features="os-host${features:+,$features}"
-    engine_args=(--no-default-features)
-    header_engine=(--engine coop)
-else
-    if [ "$os" = Windows ]; then
-        list_py="$(command -v python || command -v python3 || true)"
-    else
-        list_py="$(command -v python3 || command -v python || true)"
-    fi
-    if [ -z "$list_py" ] || ! tokio_words="$("$list_py" scripts/lib/wz_config.py \
-            --build-cargo-args tokio "$features")"; then
-        say "pico-program-probe on ${os}: the tokio engine's feature list did not resolve NOT-MEASURED"
-        exit 1
-    fi
-    tokio_words="${tokio_words#--no-default-features --features }"
-    build_features="${tokio_words//abi\//}"
-    engine_args=(--no-default-features)
+# The cooperative engine is `os-host` in front of the program's capabilities alone, built
+# without `std`, and the header renderer is told that engine.
+build_features="os-host${features:+,$features}"
+header_engine=(--engine coop)
+host_triple="$(rustc -vV | sed -n 's/^host: //p' | tr -d '\r')"
+if [ -z "$host_triple" ]; then
+    say "pico-program-probe on ${os}: rustc named no host target NOT-MEASURED"
+    exit 1
 fi
-if [ "$form" = nostd ]; then
-    host_triple="$(rustc -vV | sed -n 's/^host: //p' | tr -d '\r')"
-    if [ -z "$host_triple" ]; then
-        say "pico-program-probe on ${os}: rustc named no host target NOT-MEASURED"
-        exit 1
-    fi
-    engine_args=(--no-default-features --profile capi-nostd --config .cargo/capi-nostd.toml
-        --target "$host_triple")
-    lib_dir="$WZ_ARTIFACTS/crates/target/$host_triple/capi-nostd"
-fi
+engine_args=(--no-default-features --profile capi-nostd --config .cargo/capi-nostd.toml
+    --target "$host_triple")
+lib_dir="$WZ_ARTIFACTS/crates/target/$host_triple/capi-nostd"
 if [ "$sanitizer" = thread ] || [ "$sanitizer" = address ]; then
-    host_triple="$(rustc -vV | sed -n 's/^host: //p' | tr -d '\r')"
-    if [ -z "$host_triple" ]; then
-        say "pico-program-probe on ${os}: rustc named no host target NOT-MEASURED"
-        exit 1
-    fi
-    if [ "$form" = nostd ]; then
-        sanitized_dir="$WZ_ARTIFACTS/crates/target/sanitizer-$sanitizer"
-        engine_args+=("-Zbuild-std=std,panic_abort" --target-dir "$sanitized_dir")
-        lib_dir="$sanitized_dir/$host_triple/capi-nostd"
-    else
-        engine_args+=(-Zbuild-std --target "$host_triple")
-        lib_dir="$WZ_ARTIFACTS/crates/target/$host_triple/debug"
-    fi
+    sanitized_dir="$WZ_ARTIFACTS/crates/target/sanitizer-$sanitizer"
+    engine_args+=("-Zbuild-std=std,panic_abort" --target-dir "$sanitized_dir")
+    lib_dir="$sanitized_dir/$host_triple/capi-nostd"
 fi
 feature_args=()
 if [ -n "$build_features" ]; then
@@ -248,7 +218,8 @@ fi
 # the wrong arm whenever cargo kept this build's script output from an earlier run, and a program
 # compiled against another arm's struct sizes than the library's smashed its stack.
 build_report="$(mktemp)"
-# Expanded as `${a[@]+...}`: macOS's bash 3.2 reads an empty array as unbound under `set -u`.
+# Expanded as `${a[@]+...}`: a bash before 4.4, the floor among them, reads an empty array as
+# unbound under `set -u`.
 if ! (cd crates && cargo build --message-format=json-render-diagnostics -p zenoh-pico-sys \
     -p wz-capi-pico-lib ${engine_args[@]+"${engine_args[@]}"} \
     ${feature_args[@]+"${feature_args[@]}"}) > "$build_report"; then
@@ -385,7 +356,15 @@ if [ "$compiled" != PASS ]; then
 fi
 
 if [ -n "$out_exe" ]; then
-    say "pico-program-probe on ${os} (${compiler}): ${what}: built ${exe} against ${lib_dir}"
+    lib_file=libwz_capi_pico.so
+    if [ "$os" = macOS ]; then
+        lib_file=libwz_capi_pico.dylib
+    fi
+    if ! cp "$lib_dir/$lib_file" "$temp/"; then
+        say "pico-program-probe on ${os} (${compiler}): ${what}: the library did not copy beside the program NOT-MEASURED"
+        exit 1
+    fi
+    say "pico-program-probe on ${os} (${compiler}): ${what}: built ${exe} against ${lib_dir}, the library copied beside it"
     exit 0
 fi
 

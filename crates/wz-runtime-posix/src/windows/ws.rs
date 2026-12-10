@@ -23,7 +23,7 @@ wz_runtime_coop::with_heap_link_seams! {
         type Dial = WindowsTcpDial;
 
         fn stream_dial(&self) -> &WindowsTcpDial {
-            &WindowsTcpDial
+            &WindowsTcpDial::DEFAULT
         }
     }
 
@@ -67,7 +67,7 @@ wz_runtime_coop::with_heap_link_seams! {
         #[test]
         fn a_dial_and_a_listener_upgrade_a_loopback_connection() {
             let links =
-                WindowsWsLinks::new(WindowsLinks::new(LOOPBACK, WindowsTcpDial), WindowsWsOpen, 1);
+                WindowsWsLinks::new(WindowsLinks::new(LOOPBACK, WindowsTcpDial::DEFAULT), WindowsWsOpen, 1);
             let listener = links
                 .open_listener(Locator::ws(SocketAddr::new(LOOPBACK, 0)))
                 .expect("a listener");

@@ -98,6 +98,31 @@ the landing's, and the round that pays it is the fix's.
 Everything a run decides is a function of the receipts at each lane's digest, so a second run of
 the same tip, from any worktree of the clone, decides the same and runs nothing that was judged.
 
+## The sheriff
+
+One clone writes main's red rows (`deploy/red-lanes.json`, `red_lanes.py`), the one whose git
+configuration says `wz.postsubmit-sheriff = true`, as one clone is main's writer (gate 0p's
+`wz.land-integrator`). After a tip is judged, `rows` reads its record and the file at the tip and
+writes a row for each unit red there that has none: its digest, the first tip of main it failed at
+(the landing the culprit search named, else the tip judged), that landing's Change-Id when it is
+named, and the day. A row goes when its unit passes at a tip that carries a commit after the
+row's tip saying `Repays: <unit>` (`cleared_rows`): the claim alone opens nothing, and a pass
+nothing claimed may be a flake of a red unit. `scripts/postsubmit.sh` commits the file and lands it
+through `scripts/land.sh`; gate 0t holds no landing that changes that file alone. In any other
+clone `rows` writes nothing and says so.
+
+The sheriff also keeps the size ledger's ratchet (docs/design/twin-reading-per-landing.md): at a
+tip where the twin's lane (`TWIN_LANE`, Layer C1tw) passed, `ceilings` reads the lane's reading
+from its kept log, which `scripts/postsubmit.sh` asks bx for (`--show-passing`), and writes each
+job ceiling of `deploy/size_ledger.json` lowered to it (`size_ledger_gate.lowered_text`). The
+script commits it with the red rows of the same tip, in one commit, and gate 0t holds no landing
+that changes those two files and only lowers ceilings in the ledger.
+
+Hosted CI runs on each push to main until the sheriff has judged the newest three tips of main one
+after another (`schedule-ready`, which reads the sheriff's records of main's first parents and is
+0 then); only after it says so does the workflow leave the push for a daily run at 00:00 UTC and a
+manual one. Asked in another clone it answers nothing, as those records are not the sheriff's.
+
 ## What it does not do
 
 It moves no branch and reverts nothing: a red on main is a debt paid in a round of its own (RFC
@@ -112,6 +137,9 @@ Usage:
     python3 scripts/lib/postsubmit.py close --head <tip> [--red-out <file>]
     python3 scripts/lib/postsubmit.py show --head <tip>
     python3 scripts/lib/postsubmit.py culprit --lane <id> --tip <tip> [--depth N] [--next-out <file>]
+    python3 scripts/lib/postsubmit.py rows --head <tip> --write <file>
+    python3 scripts/lib/postsubmit.py ceilings --head <tip> [--log <file> --write <file>]
+    python3 scripts/lib/postsubmit.py schedule-ready [--head <ref>] [--count N]
     python3 scripts/lib/postsubmit.py --selftest
 """
 
@@ -122,12 +150,14 @@ import hashlib
 import json
 import re
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gate_ledger as ledger  # noqa: E402
 import lane_decl  # noqa: E402
 import quarantine_gate  # noqa: E402
+import red_lanes  # noqa: E402
 
 REPO_ROOT = ledger.REPO_ROOT
 #: The tips' records and the kept logs, beside the lanes' directories of the store.
@@ -152,6 +182,22 @@ DEPTH = 40
 NOT_GREEN = ("red", "unmeasured")
 #: Between an S lane's id and the number of one run of its sample, in the run's unit name.
 SAMPLE_RUN = ".run"
+#: The git configuration that marks the one clone whose tier writes the red rows of main
+#: (`red_lanes.py`), as `wz.land-integrator` marks main's one writer (pre-push gate 0p).
+SHERIFF_KEY = "wz.postsubmit-sheriff"
+#: Exit codes of `rows`: the file holds what the tip's record asks for; it was written; this
+#: clone is not the sheriff's, and wrote nothing.
+ROWS_KEPT, ROWS_WRITTEN, NOT_SHERIFF = 0, 10, 7
+#: How many consecutive tips of main the sheriff's records must hold before hosted CI leaves the
+#: push to main for a daily schedule (`schedule-ready`).
+SCHEDULE_AFTER = 3
+#: The lane that reads the API twin's jobs at a tip (Layer C1tw), and the size ledger whose job
+#: ceilings the sheriff lowers to the lane's passing reading (`ceilings`).
+TWIN_LANE = "C1tw"
+SIZE_LEDGER = "deploy/size_ledger.json"
+#: Exit codes of `ceilings`: the ledger holds the reading already; it was written; there is no
+#: reading to lower to (the lane did not pass at the tip, or its log carries no reading).
+CEILINGS_KEPT, CEILINGS_WRITTEN, CEILINGS_UNREAD = 0, 10, 8
 
 
 # ---------------------------------------------------------------------------
@@ -637,32 +683,229 @@ def culprit(root: Path, provider, lane_id: str, tip: str, depth: int, next_out: 
         if next_out is not None:
             next_out.write_text(commit, encoding="utf-8")
         return JUDGE
-    judged = sum(1 for c in candidates[:-1] if verdicts[c] is not None)
     rows = [(good, digests[good], "pass")]
     rows += [(c, digests[c], str(verdicts[c])) for c in candidates if verdicts[c] is not None]
     if rows[-1][0] != tip_sha:
         rows.append((tip_sha, tip_digest, "fail"))
+    here, texts = keep_repay(root, lane_id, tip_sha, good, commit, candidates, verdicts, rows, len(span))
+    print(texts["decision.txt"].rstrip())
+    print(repay_line(here))
+    return NAMED
+
+
+def keep_repay(root: Path, lane_id: str, tip: str, good: str, commit: str, candidates: list[str],
+               verdicts: dict[str, str | None], rows: list[tuple[str, str, str]],
+               landings: int) -> tuple[Path, dict[str, str]]:
+    """Write the files of the round that repays a red whose culprit search named `commit`, under
+    `postsubmit/repay/<lane>/<tip>/` of the store, with `culprit.json` (which `first_red` reads
+    the culprit's Change-Id through); the directory and the texts. Every culprit search writes
+    here, the fleet's (`culprit`) and the hosted push runs' (`scripts/lib/hosted_ranges.py`), so a
+    repay has one shape whoever found it."""
+    judged = sum(1 for c in candidates[:-1] if verdicts.get(c) is not None)
     subject = ledger.git(root, "log", "-1", "--format=%s", commit).strip()
     first = ledger.git(root, "rev-parse", f"{commit}^1", check=False).strip()
     commits = ledger.git(root, "log", "--no-merges", "--format=%h %s", f"{first}..{commit}").splitlines() \
         if first else []
-    texts = repay_texts(lane_id, tip_sha, good, len(span), commit, subject, candidates, judged, rows,
-                        commits)
-    here = ledger.store_root(root) / TIPS_DIR / REPAY_DIR / ledger.safe(lane_id) / tip_sha
+    texts = repay_texts(lane_id, tip, good, landings, commit, subject, candidates, judged, rows, commits)
+    here = ledger.store_root(root) / TIPS_DIR / REPAY_DIR / ledger.safe(lane_id) / tip
     here.mkdir(parents=True, exist_ok=True)
     for name, text in texts.items():
         (here / name).write_text(text, encoding="utf-8")
     (here / "culprit.json").write_text(json.dumps({
-        "lane_id": lane_id, "tip": tip_sha, "good": good, "culprit": commit,
+        "lane_id": lane_id, "tip": tip, "good": good, "culprit": commit,
         "candidates": candidates, "verdicts": verdicts,
         "digests": {c: d for c, d, _ in rows}}, indent=1, sort_keys=True) + "\n",
         encoding="utf-8")
-    print(texts["decision.txt"].rstrip())
-    print(f"postsubmit: the round's files are in {here}; land the fix with")
-    print(f"  bash scripts/land.sh -- --decision-file {here}/decision.txt "
-          f"--verification-file {here}/verification.txt --carry-file {here}/carry.txt "
-          f"--changes-file <the fix's changes> --impact <store section ids>")
-    return NAMED
+    return here, texts
+
+
+def repay_line(here: Path) -> str:
+    """Where a repay's files are, and the `scripts/land.sh` line that files them with the fix."""
+    return (f"postsubmit: the round's files are in {here}; land the fix with\n"
+            f"  bash scripts/land.sh -- --decision-file {here}/decision.txt "
+            f"--verification-file {here}/verification.txt --carry-file {here}/carry.txt "
+            f"--changes-file <the fix's changes> --impact <store section ids>")
+
+
+def red_rows(rows: list[dict], record: dict, firsts: dict[str, tuple[str, str | None]],
+             today: str) -> list[dict]:
+    """`rows` with a row added for each unit the tip's `record` says is red (two failures at its
+    digest; a quarantined, flaky or unmeasured unit is none) that has no row yet. `firsts` gives
+    each such unit the first tip of main it failed at and that landing's Change-Id, when the culprit
+    search named one; else the tip judged and no Change-Id."""
+    out = list(rows)
+    lanes = record.get("lanes") or {}
+    for unit in record.get("red") or []:
+        lane = lanes.get(unit) or {}
+        if lane.get("outcome") != "red" or red_lanes.row_of(out, unit) is not None:
+            continue
+        tip, change = firsts.get(unit, (str(record.get("tip")), None))
+        out.append({"lane": unit, "digest": lane.get("digest"), "tip": tip, "culprit": change,
+                    "since": today})
+    return out
+
+
+def cleared_rows(rows: list[dict], record: dict, repaid: set[str]) -> list[dict]:
+    """`rows` without the row of each unit the tip's `record` observed pass whose repay the tip
+    carries (`repaid`): a repay's claim alone opens nothing, and neither does a pass of a unit
+    nothing said it repays, which may be a flake of a red one."""
+    lanes = record.get("lanes") or {}
+    return [r for r in rows
+            if not (r.get("lane") in repaid and (lanes.get(r.get("lane")) or {}).get("outcome") == "pass")]
+
+
+def repaid_at(root: Path, row: dict, tip: str) -> bool:
+    """Whether a commit main took after the row's first red tip, up to `tip`, says it repays the
+    row's unit (`Repays: <unit>`, COMMIT_FORMAT.md 3a)."""
+    said = ledger.git(root, "log", "--format=%B%x00", f"{row.get('tip')}..{tip}", check=False)
+    return any(row.get("lane") in red_lanes.repays_of(m) for m in said.split("\0") if m.strip())
+
+
+def first_red(root: Path, unit: str, tip: str) -> tuple[str, str | None]:
+    """The first tip of main `unit` failed at, read from the culprit search's record at `tip`:
+    the landing it named, with the Change-Id of the item that landing merged; the tip itself and
+    none while the search has named no landing."""
+    path = ledger.store_root(root) / TIPS_DIR / REPAY_DIR / ledger.safe(unit) / tip / "culprit.json"
+    try:
+        named = json.loads(path.read_text(encoding="utf-8")).get("culprit")
+    except (OSError, ValueError, AttributeError):
+        return tip, None
+    if not (isinstance(named, str) and red_lanes.COMMIT.match(named)):
+        return tip, None
+    said = ledger.git(root, "log", "-1", "--format=%(trailers:key=Change-Id,valueonly,separator=%x20)",
+                      f"{named}^2", check=False).split()
+    change = next((c for c in said if red_lanes.CHANGE_ID.match(c)), None)
+    return named, change
+
+
+def judged_run(chain: list[str], judged: Callable[[str], bool]) -> int:
+    """How many tips of `chain` (main's first parents, newest first) in a row from the newest the
+    store holds a record of."""
+    n = 0
+    for tip in chain:
+        if not judged(tip):
+            break
+        n += 1
+    return n
+
+
+def schedule_ready(root: Path, head: str, count: int) -> int:
+    """0 when the sheriff's clone holds a record of each of the `count` newest tips of main, one
+    after another: the condition for hosted CI to run on a schedule instead of on each push. 1
+    while it does not; NOT_SHERIFF in any other clone, whose records are not the sheriff's."""
+    if count < 1:
+        raise ledger.LedgerError(f"--count is how many tips in a row, at least 1 (got {count})")
+    if not is_sheriff(root):
+        print(f"postsubmit: this clone is not the postsubmit sheriff's (git config {SHERIFF_KEY}); "
+              f"its records do not say what the sheriff judged")
+        return NOT_SHERIFF
+    chain = first_parents(root, ledger.resolve(root, head), count - 1)
+    n = judged_run(chain, lambda tip: newest_record(root, tip) is not None)
+    for i, tip in enumerate(chain):
+        print(f"  {tip[:12]}  {'judged' if i < n else 'not judged'}")
+    if n < count:
+        print(f"postsubmit: the sheriff judged {n} of the {count} newest tips of main in a row; hosted CI "
+              f"stays on each push to main")
+        return RED
+    print(f"postsubmit: the sheriff judged the {count} newest tips of main; hosted CI may run daily")
+    return GREEN
+
+
+def is_sheriff(root: Path) -> bool:
+    return ledger.git(root, "config", "--type=bool", "--get", SHERIFF_KEY, check=False).strip() == "true"
+
+
+def rows(root: Path, head: str, write: Path) -> int:
+    """As the sheriff's clone, the red rows of main the tip's record asks for (`red_rows`,
+    `cleared_rows`), written to `write` when they differ from the tip's own file; any other clone
+    writes none."""
+    if not is_sheriff(root):
+        print(f"postsubmit: this clone is not the postsubmit sheriff's (git config {SHERIFF_KEY}); "
+              f"it writes no row of {red_lanes.RED_LANES}")
+        return NOT_SHERIFF
+    head_sha = ledger.resolve(root, head)
+    rec = newest_record(root, head_sha)
+    if rec is None:
+        raise ledger.LedgerError(f"{head_sha[:12]} has no record; a tip is judged before its rows are written")
+    text = ledger.git(root, "show", f"{head_sha}:{red_lanes.RED_LANES}", check=False) or None
+    have, problems = red_lanes.load(text)
+    if problems:
+        raise ledger.LedgerError(f"{red_lanes.RED_LANES} at {head_sha[:12]} does not read: {'; '.join(problems)}")
+    firsts = {unit: first_red(root, unit, head_sha) for unit in rec.get("red") or []}
+    want = red_rows(have, rec, firsts, ledger.today_utc().isoformat())
+    want = cleared_rows(want, rec, {str(r.get("lane")) for r in have if repaid_at(root, r, head_sha)})
+    added = [r for r in want if red_lanes.row_of(have, r["lane"]) is None]
+    gone = [r for r in have if red_lanes.row_of(want, str(r.get("lane"))) is None]
+    if not added and not gone:
+        print(f"postsubmit: {red_lanes.RED_LANES} at {head_sha[:12]} holds what the tip's record says")
+        return ROWS_KEPT
+    for row in gone:
+        text = red_lanes.opened(text, str(row.get("lane")))
+        print(f"postsubmit: {row.get('lane')} passed at {head_sha[:12]}, which carries its repay; its row "
+              f"opens the queue again")
+    for row in added:
+        try:
+            text = red_lanes.closed(text, row)
+        except ValueError as exc:
+            raise ledger.LedgerError(f"the row of {row['lane']} is not one {red_lanes.RED_LANES} holds: {exc}") from exc
+        print(f"postsubmit: {row['lane']} is red on main since {str(row['tip'])[:12]}; its row closes the queue "
+              f"to the landings that move it")
+    write.write_text(text, encoding="utf-8")
+    return ROWS_WRITTEN
+
+
+def twin_passed(record: dict) -> bool:
+    """Whether the twin's lane passed at the tip a record judged."""
+    lane = (record.get("lanes") or {}).get(TWIN_LANE)
+    return isinstance(lane, dict) and lane.get("outcome") == "pass"
+
+
+def twin_ceilings(ledger_text: str, log_text: str) -> tuple[str, list[str]]:
+    """The size ledger's text with each case's ceilings lowered to its reading in a log of the
+    twin's lane, and a line per ceiling moved (`size_ledger_gate.lowered_text`); ValueError when
+    the log carries no reading or one that is not of this ledger."""
+    import size_ledger_gate  # noqa: E402  (its readers are heavy; only this step needs them)
+
+    readings = size_ledger_gate.landing_readings(log_text)
+    if not readings:
+        raise ValueError(f"the log carries no `{size_ledger_gate.LANDING_LINE.strip()}` line")
+    return size_ledger_gate.lowered_text(ledger_text, readings)
+
+
+def ceilings(root: Path, head: str, log: Path | None, write: Path | None) -> int:
+    """As the sheriff's clone, the size ledger's job ceilings at the tip lowered to the twin lane's
+    passing reading in `log` (the unit's kept log), written to `write` when one moves. Without a
+    log it prints the lane whose log it wants and says whether it wants one. Any other clone
+    writes none."""
+    if not is_sheriff(root):
+        print(f"postsubmit: this clone is not the postsubmit sheriff's (git config {SHERIFF_KEY}); "
+              f"it lowers no ceiling of {SIZE_LEDGER}", file=sys.stderr)
+        return NOT_SHERIFF
+    head_sha = ledger.resolve(root, head)
+    rec = newest_record(root, head_sha)
+    if rec is None:
+        raise ledger.LedgerError(f"{head_sha[:12]} has no record; a tip is judged before its ceilings move")
+    if not twin_passed(rec):
+        print(f"postsubmit: {TWIN_LANE} did not pass at {head_sha[:12]}; no ceiling of {SIZE_LEDGER} "
+              f"moves", file=sys.stderr)
+        return CEILINGS_UNREAD
+    if log is None or write is None:
+        print(TWIN_LANE)
+        return CEILINGS_KEPT
+    text = ledger.git(root, "show", f"{head_sha}:{SIZE_LEDGER}")
+    try:
+        lowered, said = twin_ceilings(text, log.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, ValueError) as exc:
+        print(f"postsubmit: {TWIN_LANE}'s reading at {head_sha[:12]} cannot lower {SIZE_LEDGER}: {exc}",
+              file=sys.stderr)
+        return CEILINGS_UNREAD
+    if not said:
+        print(f"postsubmit: {SIZE_LEDGER} at {head_sha[:12]} holds {TWIN_LANE}'s reading already")
+        return CEILINGS_KEPT
+    write.write_text(lowered, encoding="utf-8")
+    for line in said:
+        print(f"postsubmit: lowered {line}")
+    return CEILINGS_WRITTEN
 
 
 def keep_flake(root: Path, lane_id: str, digest: str, recs: list[dict]) -> Path:
@@ -968,6 +1211,65 @@ def selftest() -> int:
     expect("a receipt is named by the SHA-256 of its bytes",
            receipt_id(r) == hashlib.sha256(ledger.encode(r)).hexdigest())
 
+    # Red when a unit red at the tip gets no row, a unit that already has one gets a second, a
+    # unit only unmeasured, flaky or quarantined gets one, or the culprit's tip and Change-Id are
+    # not the row's.
+    tip = "e" * 40
+    record = {"tip": tip, "red": ["A", "B", "C", "D"],
+              "lanes": {"A": {"outcome": "red", "digest": "1" * 64},
+                        "B": {"outcome": "red", "digest": "2" * 64},
+                        "C": {"outcome": "unmeasured", "digest": "3" * 64},
+                        "D": {"outcome": "quarantined", "observed": "red", "digest": "4" * 64},
+                        "E": {"outcome": "flaky", "digest": "5" * 64}}}
+    kept = [{"lane": "B", "digest": "9" * 64, "tip": "d" * 40, "culprit": None, "since": "2026-12-01"}]
+    got = red_rows(kept, record, {"A": ("c" * 40, "I" + "a" * 40)}, "2026-12-05")
+    expect("a unit red at the tip gets one row, at the first tip it failed at, and no other unit does",
+           got == kept + [{"lane": "A", "digest": "1" * 64, "tip": "c" * 40, "culprit": "I" + "a" * 40,
+                           "since": "2026-12-05"}], got)
+    unnamed = red_rows([], record, {}, "2026-12-05")
+    expect("a red unit whose culprit is not named is red since the tip judged, with no culprit",
+           [(r["lane"], r["tip"], r["culprit"]) for r in unnamed] == [("A", tip, None), ("B", tip, None)], unnamed)
+    # Red when a row is opened by a pass with no repay, by a repay with no pass (the unit still red
+    # or unmeasured), or kept after a pass of the unit at a tip that carries its repay.
+    seen = {"tip": tip, "lanes": {"A": {"outcome": "pass"}, "B": {"outcome": "red"},
+                                  "C": {"outcome": "pass"}, "D": {"outcome": "unmeasured"}}}
+    open_rows = [{"lane": u} for u in ("A", "B", "C", "D")]
+    expect("only a pass at a tip that carries the unit's repay opens its row",
+           cleared_rows(open_rows, seen, {"A", "B", "D"}) == [{"lane": "B"}, {"lane": "C"}, {"lane": "D"}],
+           cleared_rows(open_rows, seen, {"A", "B", "D"}))
+    # Red when a tip judged after a gap counts toward the run, or the run does not stop at the
+    # first tip with no record.
+    judged = {"a", "b", "d"}
+    expect("the sheriff's run is the judged tips from the newest, stopping at the first gap",
+           judged_run(["a", "b", "c", "d"], judged.__contains__) == 2
+           and judged_run(["c", "a"], judged.__contains__) == 0
+           and judged_run(["a", "b", "d"], judged.__contains__) == 3)
+    try:
+        held = all(red_lanes.closed(None, r) for r in got[1:] + unnamed)
+    except ValueError as exc:
+        held = False
+        print(f"postsubmit selftest: {exc}", file=sys.stderr)
+    expect("every row written is one the red lanes file holds", held)
+
+    # Red when the sheriff lowers the ratchet at a tip where the twin's lane did not pass, or reads
+    # another line of its log as the reading, or moves a ceiling up.
+    expect("the twin's ceilings move only at a tip where its lane passed",
+           twin_passed({"lanes": {TWIN_LANE: {"outcome": "pass"}}})
+           and not twin_passed({"lanes": {TWIN_LANE: {"outcome": "red"}}})
+           and not twin_passed({"lanes": {}}))
+    small_ledger = ('{\n  "jobs": {\n    "ceilings": {\n      "c": {\n        "date": "2026-12-01",\n'
+                    '        "wz_at_most": {"a": 10, "b": 10}\n      }\n    }\n  }\n}\n')
+    twin_log = ("  size-ledger: c: something else\n"
+                '  size-ledger-landing: {"case": "c", "date": "2026-12-08", "jobs": {"a": 7, "b": 11}}\n')
+    got = twin_ceilings(small_ledger, twin_log)
+    expect("the sheriff lowers each ceiling to the twin's reading and raises none",
+           got[1] == ["c: job a 10 -> 7"] and json.loads(got[0])["jobs"]["ceilings"]["c"]
+           == {"date": "2026-12-08", "wz_at_most": {"a": 7, "b": 10}}, got)
+    try:
+        twin_ceilings(small_ledger, "no reading here\n")
+        expect("a log with no reading lowers nothing", False)
+    except ValueError:
+        expect("a log with no reading lowers nothing", True)
     print(f"postsubmit selftest: {'OK' if not failures else 'FAILED: ' + ', '.join(failures)}")
     return 1 if failures else 0
 
@@ -1009,6 +1311,16 @@ def main() -> int:
     p.add_argument("--next-out", type=Path, help="write the commit to judge next here")
     p = sub.add_parser("show")
     p.add_argument("--head", default="HEAD")
+    p = sub.add_parser("schedule-ready")
+    p.add_argument("--head", default="origin/main")
+    p.add_argument("--count", type=int, default=SCHEDULE_AFTER)
+    p = sub.add_parser("rows")
+    p.add_argument("--head", default="HEAD")
+    p.add_argument("--write", type=Path, required=True, help="the red lanes file to write when it changes")
+    p = sub.add_parser("ceilings")
+    p.add_argument("--head", default="HEAD")
+    p.add_argument("--log", type=Path, help="the twin lane's kept log; without it, the lane is printed")
+    p.add_argument("--write", type=Path, help="the size ledger to write when a ceiling moves")
     args = parser.parse_args()
     if args.selftest:
         return selftest()
@@ -1018,6 +1330,15 @@ def main() -> int:
     try:
         if args.cmd == "show":
             return show(REPO_ROOT, args.head)
+        if args.cmd == "rows":
+            return rows(REPO_ROOT, args.head, args.write)
+        if args.cmd == "ceilings":
+            if (args.log is None) != (args.write is None):
+                print("postsubmit: ceilings takes --log and --write together, or neither", file=sys.stderr)
+                return USAGE
+            return ceilings(REPO_ROOT, args.head, args.log, args.write)
+        if args.cmd == "schedule-ready":
+            return schedule_ready(REPO_ROOT, args.head, args.count)
         provider = ledger.LaneDigest(REPO_ROOT)
         if args.cmd == "plan":
             return plan(REPO_ROOT, provider, args.head, args.ids_out)

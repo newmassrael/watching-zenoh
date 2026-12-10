@@ -496,6 +496,10 @@ fn a_report_of_drops_is_an_event_of_the_nodes_log() {
     let _program = crate::programs::admit();
     use wz_capi_pico::event_log::*;
     unsafe {
+        // The log is the process's instruments', which the first object opens.
+        let mut first: wz_capi_pico::z_owned_config_t = std::mem::zeroed();
+        assert_eq!(wz_capi_pico::z_config_default(&mut first), Z_OK);
+        wz_capi_pico::z_config_drop(wz_capi_pico::z_config_move(&mut first));
         let k = keyer(SCHEMA_SET, DESCRIPTION, None).expect("made");
         // A tilt in no list, reported at once as the first drop.
         let key = index(&k, &reading(12, 9, b""), 0);
@@ -533,6 +537,7 @@ mod streams {
     use super::*;
     use wz_capi_pico::e2e_receiver::*;
     use wz_capi_pico::e2e_sender::*;
+    use wz_capi_pico::e2e_verdict::*;
 
     const PROFILE: &str = r#"{
       "name": "door-keyed",
@@ -818,3 +823,51 @@ fn a_keyer_made_from_the_schemas_text_is_the_compiled_ones() {
         assert!(!zext_internal_instance_keyer_check(&this));
     }
 }
+
+/// The words a keyer is refused in through the door, whole. Turned red by a word of one changed.
+#[test]
+fn a_keyers_refusals_are_said_in_these_words() {
+    let _program = crate::programs::admit();
+    unsafe {
+        let mut storage = vec![0u8; 6 * 4 - 1];
+        let mut options: zext_instance_keyer_options_t = std::mem::zeroed();
+        options.struct_size = core::mem::size_of::<zext_instance_keyer_options_t>();
+        zext_instance_keyer_options_default(&mut options);
+        options.storage = storage.as_mut_ptr();
+        options.storage_len = storage.len();
+        options.value_capacity = 4;
+        let said = vec![
+            keyer(&[0xFF, 0xFE], DESCRIPTION, None).unwrap_err().1,
+            keyer(&SCHEMA_SET[..SCHEMA_SET.len() - 1], DESCRIPTION, None)
+                .unwrap_err()
+                .1,
+            keyer(
+                SCHEMA_SET,
+                r#"{"message": "syn.door.Nothing", "fields": []}"#,
+                None,
+            )
+            .unwrap_err()
+            .1,
+            keyer(
+                SCHEMA_SET,
+                r#"{"message": "syn.door.Reading", "fields": [{"path": "body", "values": [1]}]}"#,
+                None,
+            )
+            .unwrap_err()
+            .1,
+            keyer(SCHEMA_SET, DESCRIPTION, Some(&options))
+                .unwrap_err()
+                .1,
+        ];
+        assert_eq!(said, DOOR_WORDS);
+    }
+}
+
+/// What `a_keyers_refusals_are_said_in_these_words` holds each refusal to, in its order.
+const DOOR_WORDS: &[&str] = &[
+    "schema: the bytes are not a FileDescriptorSet: byte 0: the bytes end inside a tag",
+    "schema: the bytes are not a FileDescriptorSet: byte 1: a length of 112 byte(s) runs past the end of the message (111 left)",
+    "description: /message: no declared schema file defines the message `syn.door.Nothing` (the name is the full name, package included)",
+    "description: /fields/0/path: `body` is a bytes: a key field is an integer, an enumeration or a string",
+    "storage: the storage is 23 bytes and the last values need 24",
+];

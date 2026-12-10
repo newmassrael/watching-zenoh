@@ -20,7 +20,7 @@ members sum to 55,697 B, and this note reads that sum. zenoh-pico's GROUP job is
 \`src/transport/multicast.c\` 217, \`udp_multicast.h\` 10. Its send (\`src/transport/common/tx.c\`) is
 the unicast one and lies outside the job, as does \`sync_group.c\`. The excess is **45,099 B**.
 
-**Instructions.** \`docs/win-budget/ir-multicast.md\` 1.2 and 7.9, the fourth reading (the
+**Instructions.** \`docs/size/win-budget/ir-multicast.md\` 1.2 and 7.9, the fourth reading (the
 \`PICO_CMP_TRANSPORT=multicast\` arm, callgrind, inclusive Ir a message):
 
 | cell | wz | zenoh-pico | excess |
@@ -229,6 +229,7 @@ Order: MP1 now. G1 to G5 and U1 S2 as group-face orders them; MP3 after G1; MP4 
 MP6 and MP7 after G2 and K4; MP8 after U3 TL3 and G5; MP2's row half now and its machine half at
 the SCE pin that compiles the chart (transport-l2 6.10);
 MP9 after G3; MP10 with codec-forge F1; MP11 after MP3 and U6-4.
+MP11 is done inside D5 of `api-one-body-per-job.md` section 3.4 (owner, 2026-12-07).
 
 ### 4.1 Tests that pin the behaviour
 

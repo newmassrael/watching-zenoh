@@ -4,6 +4,10 @@
 //! `oracle-arms`: every zenoh-c oracle prefix a lane measures is provisioned by an installer of
 //! this tree, at an arm no other prefix carries, and every installed prefix is read by a lane.
 //!
+//! The pre-push hook and `scripts/run-ci.sh` run this gate as `scripts/wz-verify.sh
+//! zenoh_c_oracle_arms`, in place of its script. The script stays for the modules that import it
+//! (`zenoh_c_census_arm_reach`), until they are ported.
+//!
 //! The port of `scripts/lib/zenoh_c_oracle_arms.py`, whose docstring states the rule. The
 //! archive installer's arm is `zenoh_c_archive_arm`'s one derived fact ([`ARCHIVE_ARM`]).
 //!
@@ -20,8 +24,25 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::gates::zenoh_c_archive_arm::{ARCHIVE_ARM, ARMS};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
+
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
 
 /// `${WZ_ZENOH_C_ANYTHING_PREFIX:-<default>}`: the default runs to the closing brace.
 static PREFIX_DEFAULT: LazyLock<Re> =
@@ -368,8 +389,20 @@ fn graded(corpus: &Corpus, report: &mut Report) {
 }
 
 impl Gate for ZenohCOracleArms {
-    fn python(&self) -> &'static str {
-        "scripts/lib/zenoh_c_oracle_arms.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/zenoh_c_oracle_arms.py")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn cli(&self) -> Cli {
@@ -422,6 +455,12 @@ impl Gate for ZenohCOracleArms {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "zenoh_c_oracle_arms");
+    }
 
     #[test]
     fn zenoh_c_oracle_arms_selftest_cases_give_both_verdicts() {

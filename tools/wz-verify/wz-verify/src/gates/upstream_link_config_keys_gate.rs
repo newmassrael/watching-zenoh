@@ -5,11 +5,21 @@
 //! consumes is read by wz or named in its atom's reason, and every socket wz makes reaches the
 //! options seam.
 //!
-//! The port of `scripts/lib/upstream_link_config_keys_gate.py`, whose docstring states both
-//! halves. The key half reads the pinned upstream checkout ([`cite::pinned`], the anchor gate's
-//! resolver) as `Corpus::external`; the path half reads wz's own sources.
+//! The gate Layers C0 and Z of `scripts/run-ci.sh` run, as
+//! `scripts/wz-verify.sh upstream_link_config_keys_gate`. It is the port of the script of the same
+//! name, whose output it gave byte for byte; that script is deleted, and the rule is this file's.
+//! The key half reads the pinned upstream checkout ([`cite::pinned`], the anchor gate's resolver)
+//! as `Corpus::external`; the path half reads wz's own sources.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! Every locator config key an upstream link crate declares or consumes is read by wz or named in
+//! its atom's reason, and every socket wz makes reaches the options seam. The key half reads the
+//! `pub mod config` blocks and the consumers of the zenoh link crates at the pin, and with
+//! `--require` an absent pin fails; the path half reads wz's own sources for sockets made past the
+//! seam.
+//!
+//! # Differences from the script
 //!
 //! 1. The wz files are the tracked `crates/**/*.rs` (README, case 12); Python walks the disk.
 //! 2. The upstream checkout is its tracked files when it is a checkout's top level
@@ -32,7 +42,6 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::Path;
 use std::rc::Rc;
 use std::sync::LazyLock;
 
@@ -40,9 +49,37 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Caps, Re};
 use wz_corpus::{py, Corpus, Literals, SourceFile};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Docstring, Gate, Origin, Reads, Report};
 use crate::gates::upstream_citation_anchor_gate as cite;
 use crate::text::py_str_list;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[
+        "CARGO_HOME",
+        "HOME",
+        "WZ_ARTIFACT_ROOT",
+        "WZ_ORACLE_STORE",
+        "XDG_CACHE_HOME",
+        "ZENOHD_SRC",
+    ],
+    outside: &[
+        "the checkout of vendor/zenoh-pico",
+        "the location of the tree",
+        "the pinned upstream checkout",
+    ],
+};
+
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
 
 /// The atomic store, read (never written) for the inventory reasons.
 const STORE: &str = "docs/.atomic/workspace.atomic.json";
@@ -72,7 +109,7 @@ const PICO_SUBMODULE: &str = "vendor/zenoh-pico";
 const PICO_HEADER_IN_SUBMODULE: &str = "include/zenoh-pico/config.h.in";
 
 /// wz's zenoh-config reader, whose `HONOURED_CONFIG_KEYS` is the SSOT that reader tests.
-const ZENOH_CONFIG_RS: &str = concat!("crates/wz-runtime-tokio/src/zenoh_config", ".rs");
+const ZENOH_CONFIG_RS: &str = crate::pylib::config_reader_source::ZENOH_CONFIG_RS;
 
 const SEAM_TRAIT: &str = "SocketOptionTarget";
 /// Constructors of sockets the seam cannot configure, or cannot configure before they bind.
@@ -1349,10 +1386,8 @@ pub fn seam_path_findings(corpus: &Corpus) -> Result<(Vec<String>, Population), 
 // The gate.
 
 /// The pinned checkout, when it has the link crates: `upstream_root()`.
-fn upstream_root(cx: &Context) -> Result<Option<String>, String> {
-    Ok(cite::pinned(cx)?
-        .map(|pin| pin.shown().to_string())
-        .filter(|root| Path::new(root).join("io").join("zenoh-links").is_dir()))
+fn upstream_root(cx: &Context) -> Result<Option<cite::Pin>, String> {
+    Ok(cite::pinned(cx)?.filter(|pin| pin.is_dir("io/zenoh-links")))
 }
 
 /// The pico config header, from the submodule; none when it is not checked out or has none.
@@ -1403,7 +1438,7 @@ fn check_into(cx: &Context, require: bool, report: &mut Report) -> Result<u8, St
         name(parent(crate_src)),
         seam_names.join(", ")
     ));
-    let Some(root) = root else {
+    let Some(pin) = root else {
         if require {
             report.out(
                 "upstream-link-config-keys: FAIL -- the population is upstream's and there is no \
@@ -1420,7 +1455,8 @@ fn check_into(cx: &Context, require: bool, report: &mut Report) -> Result<u8, St
         );
         return Ok(0);
     };
-    let up = Corpus::external(Path::new(&root)).map_err(|e| e.to_string())?;
+    let up = pin.tree()?;
+    let root = pin.shown();
     let (declared_by_link, mut findings) = upstream_keys(&up)?;
     let commons = Commons::new(&up)?;
     let (keys, spellings) = merged_population(&up, &commons, &declared_by_link)?;
@@ -2138,7 +2174,7 @@ fn selftest() -> Report {
 // The command line.
 
 /// The script's docstring, its argparse description.
-const DESCRIPTION: &str = r#"R2363 (no register item) — EVERY LOCATOR CONFIG KEY AN UPSTREAM LINK CRATE
+const DESCRIPTION: Docstring = r#"R2363 (no register item) — EVERY LOCATOR CONFIG KEY AN UPSTREAM LINK CRATE
 DECLARES IS EITHER READ BY WZ OR NAMED AS THAT ATOM'S RESIDUAL.
 
 ## Why the citation says no item while the file answers for one
@@ -2276,8 +2312,20 @@ pub const GATE: &dyn Gate = &UpstreamLinkConfigKeysGate;
 pub struct UpstreamLinkConfigKeysGate;
 
 impl Gate for UpstreamLinkConfigKeysGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/upstream_link_config_keys_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify upstream_link_config_keys_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn cli(&self) -> Cli {
@@ -2314,6 +2362,12 @@ impl Gate for UpstreamLinkConfigKeysGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "upstream_link_config_keys_gate");
+    }
 
     #[test]
     fn upstream_link_config_keys_gate_grades_the_seam_paths_of_the_fixture_crate() {
@@ -2374,7 +2428,7 @@ mod tests {
         assert_eq!(report.code, 2);
         assert!(report
             .stdout
-            .starts_with("usage: upstream_link_config_keys_gate.py"));
+            .starts_with("usage: wz-verify upstream_link_config_keys_gate"));
         assert!(report.stderr.is_empty());
     }
 }

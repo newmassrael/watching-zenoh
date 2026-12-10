@@ -5,11 +5,22 @@
 //! expansion of `args.rs` has no emission site for, or one it emits only behind a guard that
 //! names the partner.
 //!
-//! The port of `scripts/lib/flag_precondition_gate.py`, whose docstring states where the rules
-//! and the sites are derived from and what the gate does not claim. Its output is that script's,
-//! byte for byte, on a tree where the two readers agree.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! flag_precondition_gate`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A flag the demo binary refuses without a partner is either one the config expansion has no site
+//! for, or one it emits only behind a guard. The rules come from the files the Rust
+//! argv-precondition test reads, named by its `REFUSAL_SOURCES`; the sites come from `args.rs`:
+//! every `Expansion::pair` and `Expansion::presence` call and every raw `added.push`, table-driven
+//! ones resolved through the literal they loop over. For every guarded site it prints whether the
+//! partner is named in the guard directly, through one binding, or not textually. Whether a guard
+//! is the right one is the dynamic test's half, and a precondition the binary does not enforce by
+//! refusing is not in the rule set.
+//!
+//! # Differences from the script
 //!
 //! 1. Comments are blanked by the language's lexer (`wz_corpus::strip`), not by
 //!    `rust_comments.py`.
@@ -27,8 +38,24 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus, Literals};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Docstring, Gate, Origin, Reads, Report};
 use crate::text::{py_str, py_str_list};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[
+        "crates/wz-ap-demo/src/args.rs",
+        "crates/wz-ap-demo/src/main.rs",
+        "crates/wz-open-plan/src/lib.rs",
+        "crates/wz-open-plan/src/zenoh_config.rs",
+        "crates/wz-runtime-tokio/src/lib.rs",
+        "crates/wz-runtime-tokio/src/zenoh_config.rs",
+        "crates/wz-runtime-tokio/src/zenoh_config/mod.rs",
+    ],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 const DEMO_SRC: &str = "crates/wz-ap-demo/src";
 const ARGS_RS: &str = "crates/wz-ap-demo/src/args.rs";
@@ -72,6 +99,10 @@ static GUARD_IDENT_RE: LazyLock<Re> =
 
 /// The facade's re-exports a table path may start with, and the crate each names.
 const FACADE_CRATES: &[(&str, &str)] = &[("wz::runtime_tokio", "wz-runtime-tokio")];
+/// A crate's root handing on a module of another crate, by the name the path reaches it by or
+/// under another (`pub use other::inner as name;`); `{0}` is that name, escaped.
+const REEXPORT_RE: &str =
+    r"^\s*pub\s+use\s+([a-z_][a-z0-9_]*)::(?:({0})|([a-z_][a-z0-9_]*)\s+as\s+{0})\s*;";
 
 /// An anchor did not resolve, or the population came back empty: the message.
 type Fail = String;
@@ -441,20 +472,9 @@ fn resolve_const(tree: &Tree, src: &str, path: &str) -> Result<String, Fail> {
                  this reader cannot map to a workspace crate."
             ));
         };
-        let mut base = format!("crates/{krate}/src");
-        for part in module.iter().skip(2) {
-            base = py::join(&base, part);
-        }
-        let candidates = [format!("{base}.rs"), format!("{base}/mod.rs")];
-        let Some(found) = candidates.iter().find(|p| tree.is_file(&py::normpath(p))) else {
-            return Err(format!(
-                "flag-precondition: FAIL -- the table `{path}` names a module with no file at \
-                 {} or {}.",
-                tree.absolute(&candidates[0]),
-                tree.absolute(&candidates[1])
-            ));
-        };
-        tree.text(&py::normpath(found))?.to_string()
+        let inner: Vec<String> = module.iter().skip(2).map(|p| p.to_string()).collect();
+        let found = module_file(tree, krate, inner, path)?;
+        tree.text(&found)?.to_string()
     } else {
         let declared = Re::new(&format!(r"const\s+{}\s*:", pyre::escape(name)), pyre::NONE);
         if declared.is_match(src) {
@@ -473,6 +493,68 @@ fn resolve_const(tree: &Tree, src: &str, path: &str) -> Result<String, Fail> {
             "flag-precondition: FAIL -- no `const {name}` array literal was found for the table \
              `{path}`. The flags it emits would go uncounted."
         )),
+    }
+}
+
+/// The file of `module` in the crate whose directory is `crates/<krate>`, following a re-export at
+/// a crate's root to the crate it names, as the compiler does: a module lifted into another crate
+/// stays reachable by its old path through one. A crate the re-export names that has no
+/// `src/lib.rs`, and a chain of re-exports that comes back to a crate it left, fail.
+fn module_file(
+    tree: &Tree,
+    krate: &str,
+    mut module: Vec<String>,
+    path: &str,
+) -> Result<String, Fail> {
+    let mut krate = krate.to_string();
+    let mut seen: Vec<String> = Vec::new();
+    loop {
+        let mut base = format!("crates/{krate}/src");
+        for part in &module {
+            base = py::join(&base, part);
+        }
+        let candidates = [format!("{base}.rs"), format!("{base}/mod.rs")];
+        if let Some(found) = candidates.iter().find(|p| tree.is_file(&py::normpath(p))) {
+            return Ok(py::normpath(found));
+        }
+        let lib = format!("crates/{krate}/src/lib.rs");
+        let hop = match module.first() {
+            Some(head) if tree.is_file(&lib) => {
+                let pattern = Re::new(&REEXPORT_RE.replace("{0}", &pyre::escape(head)), pyre::M);
+                let text = tree.text(&lib)?;
+                pattern.search(text).map(|m| {
+                    let renamed = m.get(2).or_else(|| m.get(3)).unwrap_or_default();
+                    (m.g(1).to_string(), renamed.to_string())
+                })
+            }
+            _ => None,
+        };
+        let Some((named, inner)) = hop else {
+            return Err(format!(
+                "flag-precondition: FAIL -- the table `{path}` names a module with no file at \
+                 {} or {}, and {} re-exports no module of that name.",
+                tree.absolute(&candidates[0]),
+                tree.absolute(&candidates[1]),
+                tree.absolute(&lib)
+            ));
+        };
+        seen.push(krate);
+        krate = named.replace('_', "-");
+        module[0] = inner;
+        if seen.contains(&krate) {
+            return Err(format!(
+                "flag-precondition: FAIL -- the table `{path}` is re-exported from `{named}`, \
+                 a crate the chain of re-exports already left."
+            ));
+        }
+        let next_lib = format!("crates/{krate}/src/lib.rs");
+        if !tree.is_file(&next_lib) {
+            return Err(format!(
+                "flag-precondition: FAIL -- the table `{path}` is re-exported from `{named}`, \
+                 which has no {}.",
+                tree.absolute(&next_lib)
+            ));
+        }
     }
 }
 
@@ -906,7 +988,7 @@ fn run(tree: &Tree, verbose: bool) -> Report {
 const CLI: Cli = Cli::new(&[Arg::flag(&["--verbose"], "verbose")]).description(DOC);
 
 /// The script's docstring, which its argparse prints as the description.
-const DOC: &str = r#"R2144 (no register item) — THE PRECONDITION SET, DERIVED FROM BOTH SIDES.
+const DOC: Docstring = r#"R2144 (no register item) — THE PRECONDITION SET, DERIVED FROM BOTH SIDES.
 
 The citation is `no register item` for the reason its siblings give: the item
 this closes -- unregistered open-debt item 218 -- lives in the agent-memory
@@ -981,7 +1063,7 @@ a failure rather than a clean run. A gate that cannot find its subject must not
 report on it.
 
 Usage:
-    python3 scripts/lib/flag_precondition_gate.py [--verbose]
+    bash scripts/wz-verify.sh flag_precondition_gate [--verbose]
 "#;
 
 /// The gate.
@@ -1001,8 +1083,16 @@ fn tree_of(cx: &Context) -> Result<Tree<'_>, Report> {
 }
 
 impl Gate for FlagPrecondition {
-    fn python(&self) -> &'static str {
-        "scripts/lib/flag_precondition_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify flag_precondition_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -1041,6 +1131,12 @@ impl Gate for FlagPrecondition {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "flag_precondition_gate");
+    }
 
     const MAIN_RS: &str = concat!(
         "fn main() {\n",
@@ -1219,6 +1315,53 @@ mod tests {
         assert_eq!(got, [("--named", "k"), ("--y", "p"), ("--x", "q")]);
     }
 
+    /// A table's module is read where it is, and through a re-export at a crate's root (by its
+    /// name and under another) when it was lifted into another crate; a re-export that cannot be
+    /// followed is refused. Red on `module_file` reading only the path's own file.
+    #[test]
+    fn flag_precondition_follows_a_module_reexported_from_another_crate() {
+        let corpus = Corpus::in_memory([
+            ("crates/home/src/lib.rs", "pub mod cfg;\n"),
+            ("crates/home/src/cfg.rs", "pub const T: [u8; 1] = [1];\n"),
+            ("crates/home/src/deep/mod.rs", "\n"),
+            (
+                "crates/old/src/lib.rs",
+                "pub use home::cfg;\n#[cfg(x)]\npub use home::deep as nested;\n",
+            ),
+            ("crates/alias/src/lib.rs", "pub use home::cfg as config;\n"),
+            ("crates/none/src/lib.rs", "pub mod other;\n"),
+            ("crates/gone/src/lib.rs", "pub use absent::cfg;\n"),
+            ("crates/loop-a/src/lib.rs", "pub use loop_b::cfg;\n"),
+            ("crates/loop-b/src/lib.rs", "pub use loop_a::cfg;\n"),
+        ]);
+        let tree = tree(&corpus);
+        let file =
+            |krate: &str, module: &str| module_file(&tree, krate, vec![module.to_string()], "p");
+        assert_eq!(file("home", "cfg").unwrap(), "crates/home/src/cfg.rs");
+        assert_eq!(file("old", "cfg").unwrap(), "crates/home/src/cfg.rs");
+        assert_eq!(file("alias", "config").unwrap(), "crates/home/src/cfg.rs");
+        assert_eq!(
+            file("old", "nested").unwrap(),
+            "crates/home/src/deep/mod.rs"
+        );
+        assert_eq!(
+            file("none", "cfg").unwrap_err(),
+            "flag-precondition: FAIL -- the table `p` names a module with no file at \
+             /root/crates/none/src/cfg.rs or /root/crates/none/src/cfg/mod.rs, and \
+             /root/crates/none/src/lib.rs re-exports no module of that name."
+        );
+        assert_eq!(
+            file("gone", "cfg").unwrap_err(),
+            "flag-precondition: FAIL -- the table `p` is re-exported from `absent`, which has \
+             no /root/crates/absent/src/lib.rs."
+        );
+        assert_eq!(
+            file("loop-a", "cfg").unwrap_err(),
+            "flag-precondition: FAIL -- the table `p` is re-exported from `loop_a`, a crate \
+             the chain of re-exports already left."
+        );
+    }
+
     #[test]
     fn flag_precondition_mirrors_its_argparse() {
         let cx = Context::new(std::path::PathBuf::from("/nonexistent"));
@@ -1226,12 +1369,12 @@ mod tests {
         assert_eq!(report.code, 2);
         assert_eq!(
             report.stderr,
-            "usage: flag_precondition_gate.py [-h] [--verbose]\n\
-             flag_precondition_gate.py: error: unrecognized arguments: --selftest\n"
+            "usage: wz-verify flag_precondition_gate [-h] [--verbose]\n\
+             wz-verify flag_precondition_gate: error: unrecognized arguments: --selftest\n"
         );
         let help = GATE.main(&cx, &["--help".to_string()]);
         assert!(help.stdout.starts_with(
-            "usage: flag_precondition_gate.py [-h] [--verbose]\n\nR2144 (no register item)"
+            "usage: wz-verify flag_precondition_gate [-h] [--verbose]\n\nR2144 (no register item)"
         ));
         assert!(help
             .stdout

@@ -11,8 +11,10 @@
 //! registers it as a read callback; the node's clock then reads it, and `z_timestamp_new` gives a
 //! program that clock's time.
 //!
-//! What the registry does is [`wz_capi_port::observation::clock`]'s, which the pico ABI's
-//! `zext_clock_*` doors act on too; this file is this ABI's names and result codes for it.
+//! What the registry does is [`wz_node_time::observation::clock`]'s, which the pico ABI's
+//! `zext_clock_*` doors act on too; this file is this ABI's names and result codes for it. The
+//! registry is the process's instruments', which the first config opens: before it every door is
+//! refused by name.
 //!
 //! The library cannot know whether the registered clock follows a reference. The program can, so
 //! it reports it (`wz_capi_c_clock_report`), and a build whose `clock-quality-stamping` policy is
@@ -21,10 +23,12 @@
 
 use std::ffi::c_void;
 
-use wz_capi_port::observation::{clock, Refusal};
+use wz_node_time::observation::clock::{self, ClockRefusal};
 
 use crate::ffi::guarded;
-use crate::result::{ZResult, WZ_CAPI_C_E_FULL, Z_EINVAL, Z_ENULL, Z_OK};
+use crate::result::{
+    ZResult, WZ_CAPI_C_E_FULL, WZ_CAPI_C_E_NOT_OPEN, WZ_CAPI_C_E_RELEASED, Z_EINVAL, Z_ENULL, Z_OK,
+};
 
 /// What a registered clock is read through: the time since the Unix epoch, as whole seconds and
 /// the nanoseconds within the second. Returns 0 with both outputs written, or any other value
@@ -45,10 +49,12 @@ pub const WZ_CAPI_C_CLOCK_SYNC_LOST: wz_capi_c_clock_event_t = clock::SYNC_LOST;
 pub const WZ_CAPI_C_CLOCK_HOLDOVER_EXPIRED: wz_capi_c_clock_event_t = clock::HOLDOVER_EXPIRED;
 
 /// This ABI's code for a refusal of the clock doors.
-fn code(refusal: Refusal) -> ZResult {
+fn code(refusal: ClockRefusal) -> ZResult {
     match refusal {
-        Refusal::Full => WZ_CAPI_C_E_FULL,
-        Refusal::Invalid | Refusal::Unavailable => Z_EINVAL,
+        ClockRefusal::Full => WZ_CAPI_C_E_FULL,
+        ClockRefusal::Invalid => Z_EINVAL,
+        ClockRefusal::NotOpen => WZ_CAPI_C_E_NOT_OPEN,
+        ClockRefusal::Released => WZ_CAPI_C_E_RELEASED,
     }
 }
 
@@ -56,7 +62,9 @@ fn code(refusal: Refusal) -> ZResult {
 /// registered (the first that can say what time it is answers). `out_handle` receives the handle
 /// `wz_capi_c_clock_source_unregister` takes; it may be null.
 ///
-/// `Z_ENULL` for a null `read`; `WZ_CAPI_C_E_FULL` when the build's `CLOCK_SOURCES` are all taken.
+/// `Z_ENULL` for a null `read`; `WZ_CAPI_C_E_FULL` when the places the runtime limits lend the
+/// registry (`CLOCK_SOURCES`) are all taken; `WZ_CAPI_C_E_NOT_OPEN` before the first config,
+/// `WZ_CAPI_C_E_RELEASED` after the pico ABI let the instruments go.
 ///
 /// # Safety
 /// `read` must be a function that is safe to call from any thread for as long as the source is
@@ -85,7 +93,8 @@ pub unsafe extern "C" fn wz_capi_c_clock_source_register(
     })
 }
 
-/// Remove a clock registered earlier. `Z_EINVAL` for a handle that is not registered.
+/// Remove a clock registered earlier. `Z_EINVAL` for a handle that is not registered;
+/// `WZ_CAPI_C_E_NOT_OPEN` or `WZ_CAPI_C_E_RELEASED` when there is no registry.
 ///
 /// After it returns the library no longer calls the callback, and the program may release the
 /// context. A call already running on another thread may still be inside the callback.
@@ -99,8 +108,8 @@ pub extern "C" fn wz_capi_c_clock_source_unregister(handle: u32) -> ZResult {
 
 /// Tell the library whether the registered clock follows a reference: one of
 /// `WZ_CAPI_C_CLOCK_SYNC_ACQUIRED`, `WZ_CAPI_C_CLOCK_SYNC_LOST` and
-/// `WZ_CAPI_C_CLOCK_HOLDOVER_EXPIRED`. `Z_EINVAL` for another value. Reporting what is already so
-/// is not an error.
+/// `WZ_CAPI_C_CLOCK_HOLDOVER_EXPIRED`. `Z_EINVAL` for another value; `WZ_CAPI_C_E_NOT_OPEN` or
+/// `WZ_CAPI_C_E_RELEASED` when there is no registry. Reporting what is already so is not an error.
 #[no_mangle]
 pub extern "C" fn wz_capi_c_clock_report(event: wz_capi_c_clock_event_t) -> ZResult {
     guarded(|| match clock::report(event) {
@@ -123,8 +132,31 @@ mod tests {
         0
     }
 
+    /// Make a config and drop it: the first opens the process's instruments.
+    fn a_config_is_made() {
+        use crate::abi::z_owned_config_t;
+        use crate::config::{z_config_default, z_config_drop};
+        let mut config = std::mem::MaybeUninit::<z_owned_config_t>::uninit();
+        // SAFETY: `config` is writable; made, it is dropped once.
+        unsafe {
+            assert_eq!(z_config_default(config.as_mut_ptr()), Z_OK);
+            z_config_drop(config.as_mut_ptr().cast());
+        }
+    }
+
+    /// Each refusal of the registry has its code, the two states of no registry each its own
+    /// name. Turned red by a state answered as a handle not registered, or the two answered alike.
+    #[test]
+    fn each_refusal_of_the_registry_has_its_code() {
+        assert_eq!(code(ClockRefusal::Full), WZ_CAPI_C_E_FULL);
+        assert_eq!(code(ClockRefusal::Invalid), Z_EINVAL);
+        assert_eq!(code(ClockRefusal::NotOpen), WZ_CAPI_C_E_NOT_OPEN);
+        assert_eq!(code(ClockRefusal::Released), WZ_CAPI_C_E_RELEASED);
+    }
+
     #[test]
     fn a_null_callback_is_null_and_an_unknown_handle_and_event_are_invalid() {
+        a_config_is_made();
         // SAFETY: a null callback and a null handle slot, which the door takes.
         let rc = unsafe {
             wz_capi_c_clock_source_register(None, std::ptr::null_mut(), std::ptr::null_mut())
@@ -136,6 +168,7 @@ mod tests {
 
     #[test]
     fn a_registered_clock_is_given_a_handle_and_removed_by_it() {
+        a_config_is_made();
         let mut handle = u32::MAX;
         // SAFETY: a function safe to call from any thread, no context, a writable handle.
         let rc = unsafe {
@@ -157,6 +190,7 @@ mod tests {
 
     #[test]
     fn the_three_reports_a_program_may_make_are_accepted() {
+        a_config_is_made();
         for event in [
             WZ_CAPI_C_CLOCK_SYNC_ACQUIRED,
             WZ_CAPI_C_CLOCK_SYNC_LOST,

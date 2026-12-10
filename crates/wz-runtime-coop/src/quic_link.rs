@@ -1,0 +1,513 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The session's link over a QUIC connection (`quic/`), as zenoh's QUIC link makes one, and the
+//! stack that opens it beside the links of another.
+//!
+//! A host supplies a [`QuicOpen`]: it dials and listens over its own UDP sockets, runs each
+//! connection's TLS 1.3 handshake with the application protocols the locator's carriage offers
+//! (`QuicCarriage::offer`), and hands every connection back as one stream ([`StreamSocket`]). The
+//! rest is here, written once: a dial asked again until its handshake is done, a listener that
+//! takes the connections the host made, and the batches crossing each connection behind their
+//! length, as over any stream, through the stream link ([`StreamFlow`]).
+//!
+//! A connection that negotiated a stream per priority (`zenoh-ms`) writes each frame where its
+//! priority goes: the link hands every frame over with the priority the session sent it at
+//! ([`StreamSocket::write_lane`]), and the bidirectional stream carries `Control`, the handshake
+//! among it, as upstream's link does
+//! (`io/zenoh-link-commons/src/quic/unicast.rs` @ `let prio = priority.unwrap_or(Priority::Control) as usize;`).
+//! A connection that agreed on the datagram companion (`zenoh-mr`, `zenoh-ms-mr`) carries the
+//! best-effort frames apart, each whole on a datagram of its own ([`StreamSocket::apart_mtu`]), and
+//! the session sizes and keeps alive that carriage by its own bound and clock. A connection of
+//! datagrams alone (`quic/...?rel=0`) opens no stream and carries every frame so
+//! ([`StreamSocket::apart_only`]), as upstream's link of QUIC datagrams writes each on a datagram
+//! (`io/zenoh-links/zenoh-link-quic_datagram/src/unicast.rs` @
+//! `.send_datagram(Bytes::copy_from_slice(buffer))?;`).
+//!
+//! [`QuicOpen`]: crate::quic_link::QuicOpen
+//! [`StreamFlow`]: crate::stream_link::StreamFlow
+//! [`StreamSocket`]: crate::stream_link::StreamSocket
+//! [`StreamSocket::write_lane`]: crate::stream_link::StreamSocket::write_lane
+//! [`StreamSocket::apart_mtu`]: crate::stream_link::StreamSocket::apart_mtu
+//! [`StreamSocket::apart_only`]: crate::stream_link::StreamSocket::apart_only
+
+use core::marker::PhantomData;
+use core::net::SocketAddr;
+
+use wz_session_core::group_locator::GroupLocator;
+use wz_session_core::locator::QuicCarriage;
+use wz_session_core::transport_refusal::LinkOpenError;
+
+use crate::erased_socket::HoldsSocket;
+use crate::ip_link::{PlacesStream, WrappedShape};
+use crate::link_cells::{CellRc, CountKind, OneTask};
+use crate::session_drive::{
+    LinkListener, ListenerBeside, Locator, OpenedLink, PendingDial, SessionLinks, WaitOn,
+};
+use crate::stream_link::{DialPeer, StreamFlow, StreamListen, StreamSocket};
+
+/// How a stack opens the QUIC connections its `quic/` links run over: a value the stack holds.
+///
+/// Each connection is a stream ([`StreamSocket`]) whose ends are [`StreamEnds::Quic`], read and
+/// written as the host's QUIC stack carries it:
+///
+/// - [`StreamSocket::connected`] answers whether its handshake is done, and its failure once the
+///   peer refused it or the host's handshake timeout passed: a dial is asked until it answers.
+/// - [`StreamSocket::write_lane`] writes a frame on the stream of its priority when the connection
+///   negotiated a stream per priority, on the bidirectional stream otherwise and for `Control`;
+///   [`StreamSocket::write`] is the bidirectional stream's.
+/// - [`StreamSocket::try_read`] reads the bytes of every stream the peer writes, each frame whole
+///   behind its length before another stream's: the link reads them as one stream. A datagram the
+///   peer sent apart is read as such a frame too, behind the length it came without.
+/// - [`StreamSocket::apart_mtu`] answers the companion's batch size on a connection that agreed on
+///   it, and [`StreamSocket::send_apart`] puts a best-effort frame on a datagram of its own.
+/// - On a connection of datagrams alone ([`QuicCarriage::Datagrams`]) no stream is opened:
+///   [`StreamSocket::apart_only`] answers `true`, [`StreamSocket::apart_mtu`] the largest
+///   datagram the connection carries, and every frame goes by [`StreamSocket::send_apart`].
+///
+/// [`StreamEnds::Quic`]: crate::stream_link::StreamEnds::Quic
+pub trait QuicOpen {
+    /// The connection a dial or a listener yields.
+    type Connection: StreamSocket;
+
+    /// What accepts the connections dialled to an address: each it yields has made its handshake.
+    type Listener: StreamListen<Stream = Self::Connection>;
+
+    /// Begin a connection to `at` carrying its frames as `carriage` says and offering its
+    /// protocols, the server checked by the
+    /// host name `peer` names or by `at` where it names none: the connection, whose
+    /// [`StreamSocket::connected`] tells when its handshake is done. [`LinkOpenError::Exhausted`]
+    /// when the host had no socket or memory for it; [`LinkOpenError::Unsupported`] when it cannot
+    /// make one at all (no TLS material for the dial).
+    fn dial(
+        &self,
+        at: SocketAddr,
+        carriage: QuicCarriage,
+        peer: DialPeer<'_>,
+    ) -> Result<Self::Connection, LinkOpenError>;
+
+    /// Listen on `at` for connections that carry their frames as `carriage` says, offering its
+    /// protocols. [`LinkOpenError::AddressInUse`] when another socket holds the address;
+    /// [`LinkOpenError::Unsupported`] when the host cannot listen (no identity to present).
+    fn listen(
+        &self,
+        at: SocketAddr,
+        carriage: QuicCarriage,
+    ) -> Result<Self::Listener, LinkOpenError>;
+
+    /// Have each connection [`Self::dial`] makes from now on wake `waker` whenever a call other
+    /// than its read (a write from another thread) takes input of its off its socket into its
+    /// stack, where no wait on the socket finds it (`SessionLinks::wake_on_progress`). The
+    /// provided form keeps nothing, for a stack whose connections' input every wait finds.
+    fn wake_on_progress(&mut self, waker: &core::task::Waker) {
+        let _ = waker;
+    }
+}
+
+/// The link over a QUIC connection, as a stack of the heap profile holds it: placed by the stack
+/// the QUIC links wrap as its own stream link ([`PlacesStream`]), holding its connection in the
+/// place `P` that stack states for every socket of its links ([`crate::erased_socket`]).
+pub type QuicDriver<P, N> = StreamFlow<P, <N as CountKind>::Flag>;
+
+/// A `quic/` dial: the connection being made, asked until its handshake is done. Its link is
+/// placed by the stack `T` the QUIC links wrap.
+pub struct QuicDial<O: QuicOpen, T, N: CountKind = OneTask> {
+    connection: Option<O::Connection>,
+    shape: WrappedShape<N>,
+    placing: PhantomData<fn() -> T>,
+}
+
+impl<O: QuicOpen, T: PlacesStream<N>, N: CountKind> QuicDial<O, T, N>
+where
+    O::Connection: 'static,
+    <N as CountKind>::Flag: HoldsSocket<O::Connection>,
+{
+    /// The link once the handshake is done; [`LinkOpenError::Refused`] once it failed; `None`
+    /// while it is under way, and after it has answered.
+    fn step(&mut self) -> Option<Result<OpenedLink<T::Pump, N>, LinkOpenError>> {
+        match self.connection.as_mut()?.connected() {
+            Ok(false) => None,
+            Err(_) => {
+                self.connection = None;
+                Some(Err(LinkOpenError::Refused))
+            }
+            Ok(true) => {
+                let connection = self.connection.take()?;
+                Some(self.shape.link::<_, T>(connection))
+            }
+        }
+    }
+}
+
+impl<O: QuicOpen, T: PlacesStream<N>, N: CountKind> PendingDial<T::Pump, N> for QuicDial<O, T, N>
+where
+    O::Connection: 'static,
+    <N as CountKind>::Flag: HoldsSocket<O::Connection>,
+{
+    fn poll(&mut self) -> Option<Result<OpenedLink<T::Pump, N>, LinkOpenError>> {
+        self.step()
+    }
+}
+
+/// The accepting end of a `quic/` address: the host's listener, whose connections have made their
+/// handshake, each taken into a link of its own placed by the stack `T` the QUIC links wrap.
+pub struct QuicListener<O: QuicOpen, T, N: CountKind = OneTask> {
+    listener: O::Listener,
+    carriage: QuicCarriage,
+    shape: WrappedShape<N>,
+    placing: PhantomData<fn() -> T>,
+}
+
+impl<O: QuicOpen, T: PlacesStream<N>, N: CountKind> LinkListener<T::Pump, N>
+    for QuicListener<O, T, N>
+where
+    O::Connection: 'static,
+    <N as CountKind>::Flag: HoldsSocket<O::Connection>,
+{
+    // The carriage the listener offers, as a peer that dials the locator offers it.
+    fn local(&self) -> Locator {
+        Locator::quic_carrying(self.listener.local(), self.carriage)
+    }
+
+    // A connection the session's tables have no buffers or cell left for is let go.
+    fn accept(&self) -> Result<Option<OpenedLink<T::Pump, N>>, LinkOpenError> {
+        match self.listener.accept()? {
+            Some(connection) => self.shape.link::<_, T>(connection).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    fn input_wait(&self) -> Option<WaitOn> {
+        self.listener.input_wait()
+    }
+
+    fn asked_when_ready(&self) -> bool {
+        self.listener.asked_when_ready()
+    }
+
+    // An accept steps the endpoint, which begins the handshakes of the connections it read.
+    fn accept_may_start_work(&self) -> bool {
+        true
+    }
+
+    fn wake_on_progress(&self, waker: &core::task::Waker) {
+        self.listener.wake_on_progress(waker);
+    }
+
+    // The endpoint's timers of the handshakes under way on the port send their lost flights
+    // again, which no input on the port wakes the node for.
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn step_due_ms(&self) -> Option<u64> {
+        self.listener.step_due_ms()
+    }
+}
+
+/// A dial of [`QuicLinks`]: the stack's, or a QUIC one.
+// Held by value in its face's row of the dials, as `ip_stack::LinkDial` is: not boxed.
+#[allow(clippy::large_enum_variant)]
+pub enum QuicLinksDial<D, O: QuicOpen, T, N: CountKind = OneTask> {
+    /// A dial of the stack the QUIC links stand beside.
+    Links(D),
+    /// A `quic/` dial.
+    Quic(QuicDial<O, T, N>),
+}
+
+impl<D, O, T, N> PendingDial<T::Pump, N> for QuicLinksDial<D, O, T, N>
+where
+    D: PendingDial<T::Pump, N>,
+    O: QuicOpen,
+    O::Connection: 'static,
+    <N as CountKind>::Flag: HoldsSocket<O::Connection>,
+    T: PlacesStream<N>,
+    N: CountKind,
+{
+    fn poll(&mut self) -> Option<Result<OpenedLink<T::Pump, N>, LinkOpenError>> {
+        match self {
+            Self::Links(dial) => dial.poll(),
+            Self::Quic(dial) => dial.poll(),
+        }
+    }
+
+    fn answered_between_steps(&self) -> bool {
+        match self {
+            Self::Links(dial) => dial.answered_between_steps(),
+            Self::Quic(dial) => dial.answered_between_steps(),
+        }
+    }
+}
+
+/// A link made at once is the stack's: a QUIC link is made by its handshake.
+impl<D, O, T, N> From<OpenedLink<T::Pump, N>> for QuicLinksDial<D, O, T, N>
+where
+    D: From<OpenedLink<T::Pump, N>>,
+    O: QuicOpen,
+    T: SessionLinks<N>,
+    N: CountKind,
+{
+    fn from(opened: OpenedLink<T::Pump, N>) -> Self {
+        Self::Links(D::from(opened))
+    }
+}
+
+/// The links of the stack `S` and QUIC links beside them, over the connections `O` makes: a
+/// `quic/` locator is dialled and listened on here, any other is the stack's. QUIC links take their
+/// buffers and cells from what the session lends the stack, and are placed by the stack as its own
+/// stream links ([`PlacesStream`]). `N` is how the sessions they serve count the handles on a
+/// link, as `S`'s sessions do.
+pub struct QuicLinks<S, O, N: CountKind = OneTask> {
+    links: S,
+    opener: O,
+    shape: WrappedShape<N>,
+}
+
+impl<S, O: QuicOpen> QuicLinks<S, O> {
+    /// The links of `links`, and QUIC links over the connections `opener` makes.
+    pub fn new(links: S, opener: O) -> Self {
+        Self {
+            links,
+            opener,
+            shape: WrappedShape::default(),
+        }
+    }
+}
+
+impl<S, O: QuicOpen, N: CountKind> QuicLinks<S, O, N> {
+    /// The same links, for sessions that count the handles on a link as `M` does, over `links`,
+    /// the stack's links counted so: asked before a session is opened over them, which is when it
+    /// lends them its cells.
+    pub fn counted_by<M: CountKind, T>(self, links: T) -> QuicLinks<T, O, M> {
+        QuicLinks {
+            links,
+            opener: self.opener,
+            shape: self.shape.counted_by(),
+        }
+    }
+
+    /// QUIC links whose owner waits for their input, as the stack's links that are told so.
+    #[must_use]
+    pub fn waited_by_owner(mut self) -> Self {
+        self.shape.owner_waits = true;
+        self
+    }
+
+    /// QUIC links that lend the session `slots` buffers of `bytes` each to encode its frames into.
+    #[must_use]
+    pub fn with_tx_buffers(mut self, slots: usize, bytes: usize) -> Self {
+        self.shape.tx_slots = slots;
+        self.shape.tx_capacity = bytes;
+        self
+    }
+
+    /// The dial of `at`, offering the protocols its carriage states.
+    fn dial<T>(
+        &self,
+        at: crate::session_drive::QuicLocator,
+        peer: DialPeer<'_>,
+    ) -> Result<QuicDial<O, T, N>, LinkOpenError> {
+        Ok(QuicDial {
+            connection: Some(self.opener.dial(at.at, at.carriage, peer)?),
+            shape: self.shape,
+            placing: PhantomData,
+        })
+    }
+}
+
+impl<S, O, N: CountKind> SessionLinks<N> for QuicLinks<S, O, N>
+where
+    S: PlacesStream<N> + 'static,
+    O: QuicOpen + 'static,
+    O::Connection: 'static,
+    <N as CountKind>::Flag: HoldsSocket<O::Connection>,
+{
+    // A QUIC link is one of the wrapped stack's own stream links, placed by it.
+    type Pump = S::Pump;
+
+    type Dial = QuicLinksDial<S::Dial, O, S, N>;
+
+    // The groups of the stack these links wrap, which joins every group they are asked for.
+    type Group = S::Group;
+
+    type Listener = ListenerBeside<S::Listener, QuicListener<O, S, N>>;
+
+    const IPV6: bool = S::IPV6;
+
+    // A name is resolved by the network the stack's IP links are opened on, a `quic/` one's too.
+    const RESOLVES: bool = S::RESOLVES;
+
+    fn resolve(
+        &self,
+        name: &crate::locator_text::NamedHost<'_>,
+        found: &mut [core::net::SocketAddr],
+    ) -> usize {
+        self.links.resolve(name, found)
+    }
+
+    fn resolves(&self) -> bool {
+        self.links.resolves()
+    }
+
+    type Waits = S::Waits;
+
+    fn waits(&self) -> S::Waits {
+        self.links.waits()
+    }
+
+    fn open_acceptor(&self, port: u16) -> Result<OpenedLink<S::Pump, N>, LinkOpenError> {
+        self.links.open_acceptor(port)
+    }
+
+    // A QUIC link is made by its handshake, which runs on the session's turns: only a dial begun
+    // and asked again there waits for it (`Self::begin_initiator`). An open that is not asked
+    // again would hold its caller's thread for the whole handshake, so it is refused, and no
+    // connection is begun for it.
+    fn open_initiator(&self, to: Locator) -> Result<OpenedLink<S::Pump, N>, LinkOpenError> {
+        match to.as_quic() {
+            Some(_) => Err(LinkOpenError::Unsupported),
+            None => self.links.open_initiator(to),
+        }
+    }
+
+    fn lend_buffers(&mut self, tables: N::Buffers) {
+        self.shape.lent = tables;
+        self.links.lend_buffers(tables);
+    }
+
+    // A stack that places its links on the heap has the QUIC links placed there too.
+    const LINK_CELL_BYTES: usize = match S::LINK_CELL_BYTES {
+        0 => 0,
+        links => {
+            crate::link_cells::larger_cell(links, CellRc::<QuicDriver<S::Place, N>>::cell_bytes())
+        }
+    };
+
+    fn lend_cells(&mut self, cells: N::Cells) {
+        self.shape.cells = cells;
+        self.links.lend_cells(cells);
+    }
+
+    // A `quic/` dial is the stack's own; the IP links it wraps are told.
+    #[cfg(feature = "dial-in-flight")]
+    fn dial_in_flight(&mut self, in_flight: bool) {
+        self.links.dial_in_flight(in_flight);
+    }
+
+    // The stack's own links and the IP links it wraps are held alike.
+    #[cfg(feature = "link-interfaces")]
+    fn hold_interfaces_to(&mut self, bounds: wz_session_core::link::InterfaceBounds) {
+        self.shape.interfaces = bounds;
+        self.links.hold_interfaces_to(bounds);
+    }
+
+    // A dial the wrapped stack plans reads its endpoint as that stack was told.
+    #[cfg(feature = "dial-address-reader")]
+    fn read_dial_addresses(&mut self, reads: bool) {
+        self.links.read_dial_addresses(reads);
+    }
+
+    #[cfg(feature = "dial-address-reader")]
+    fn reads_dial_addresses(&self) -> bool {
+        self.links.reads_dial_addresses()
+    }
+
+    #[cfg(feature = "udp-listen")]
+    fn lend_ports(&mut self, ports: N::Ports) -> Result<(), usize> {
+        self.links.lend_ports(ports)
+    }
+
+    fn lend_groups(&mut self, groups: N::Groups) {
+        self.links.lend_groups(groups);
+    }
+
+    // The QUIC connections this stack dials, and the links of the stack it wraps.
+    fn wake_on_progress(&mut self, waker: &core::task::Waker) {
+        self.opener.wake_on_progress(waker);
+        self.links.wake_on_progress(waker);
+    }
+
+    fn begin_initiator(&self, to: Locator) -> Result<Self::Dial, LinkOpenError> {
+        self.begin_initiator_for(to, DialPeer::NONE)
+    }
+
+    // A `quic/` dial checks the server by the host name its endpoint names, as a `tls/` one does.
+    fn begin_initiator_for(
+        &self,
+        to: Locator,
+        peer: DialPeer<'_>,
+    ) -> Result<Self::Dial, LinkOpenError> {
+        match to.as_quic() {
+            Some(at) => self.dial::<S>(at, peer).map(QuicLinksDial::Quic),
+            None => self
+                .links
+                .begin_initiator_for(to, peer)
+                .map(QuicLinksDial::Links),
+        }
+    }
+
+    // The stack beside is handed the text its stream may be sized by; a QUIC endpoint's buffers
+    // are refused by its reader.
+    #[cfg(feature = "stream-socket-buffers")]
+    fn open_listener_for(
+        &self,
+        at: Locator,
+        endpoint: &str,
+    ) -> Result<Self::Listener, LinkOpenError> {
+        if at.as_quic().is_some() {
+            return self.open_listener(at);
+        }
+        self.links
+            .open_listener_for(at, endpoint)
+            .map(ListenerBeside::Stack)
+    }
+
+    fn open_listener(&self, at: Locator) -> Result<Self::Listener, LinkOpenError> {
+        let Some(at) = at.as_quic() else {
+            return self.links.open_listener(at).map(ListenerBeside::Stack);
+        };
+        Ok(ListenerBeside::Own(QuicListener {
+            listener: self.opener.listen(at.at, at.carriage)?,
+            carriage: at.carriage,
+            shape: self.shape,
+            placing: PhantomData,
+        }))
+    }
+
+    fn open_group(
+        &self,
+        endpoint: &str,
+        group: &GroupLocator,
+        options: crate::group_transport::GroupOptions,
+    ) -> Result<S::Group, LinkOpenError> {
+        self.links.open_group(endpoint, group, options)
+    }
+}
+
+/// The stream links a stack wrapping these makes are placed by the stack these wrap, as these
+/// place their own.
+impl<S, O, N> PlacesStream<N> for QuicLinks<S, O, N>
+where
+    S: PlacesStream<N> + 'static,
+    O: QuicOpen + 'static,
+    O::Connection: 'static,
+    <N as CountKind>::Flag: HoldsSocket<O::Connection>,
+    N: CountKind,
+{
+    type Place = S::Place;
+    type Placed = S::Placed;
+
+    fn place(
+        cells: &N::Cells,
+        fits: bool,
+        make: impl FnOnce(
+            &mut core::mem::MaybeUninit<StreamFlow<S::Place, N::Flag>>,
+        ) -> &mut StreamFlow<S::Place, N::Flag>,
+    ) -> Result<Self::Placed, LinkOpenError> {
+        S::place(cells, fits, make)
+    }
+
+    fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N> {
+        S::opened(placed)
+    }
+}
+
+#[cfg(test)]
+mod tests;

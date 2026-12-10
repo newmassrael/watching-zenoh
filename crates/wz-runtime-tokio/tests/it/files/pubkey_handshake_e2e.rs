@@ -8,7 +8,7 @@
 //! payoff, now driving pubkey's RSA challenge) and the initiator runs
 //! `connect_and_open_session_with_auth`, both with a `PubKeyMethod` dispatch.
 //!
-//! This is the transport-level counterpart of the `extauth_pubkey` kernel unit
+//! This is the transport-level counterpart of the `wz_auth::pubkey` kernel unit
 //! tests (which drive the four-stage exchange through `AuthDispatch` in
 //! isolation): it proves the mutual RSA challenge-response authenticates over the
 //! same method-agnostic wiring + open seams as usrpwd, end-to-end on a socket.
@@ -19,8 +19,8 @@
 
 use tokio::net::TcpListener;
 
-use wz_runtime_tokio::extauth_pubkey::{generate_keypair, PubKeyMethod};
-use wz_runtime_tokio::rsa::RsaPublicKey;
+use wz_auth::pubkey::rsa::RsaPublicKey;
+use wz_auth::pubkey::{generate_keypair, PubKeyMethod};
 use wz_runtime_tokio::runtime_impl::TokioTime;
 use wz_runtime_tokio::session_open::{
     accept_and_open_session_with_auth, connect_and_open_session_with_auth, DialConfig, DialedLink,
@@ -163,8 +163,8 @@ impl<M: wz_session_core::auth_dispatch::AuthMethod> wz_session_core::auth_dispat
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn usrpwd_and_pubkey_challenge_the_initiator_with_different_values() {
     use std::sync::{Arc, Mutex};
+    use wz_auth::pubkey::rsa::Pkcs1v15Encrypt;
     use wz_auth::usrpwd::UsrPwdMethod;
-    use wz_runtime_tokio::rsa::Pkcs1v15Encrypt;
     use wz_session_core::auth_dispatch::AuthSubExt;
     use wz_session_core::vle::read_zbuf;
 
@@ -260,7 +260,7 @@ async fn usrpwd_and_pubkey_challenge_the_initiator_with_different_values() {
 /// initiator claiming `initiator_zid` and holding `init_priv`; answers whether
 /// each side's session holds a VERIFIED peer afterwards (responder, initiator).
 async fn verified_after_handshake(
-    init_priv: wz_runtime_tokio::rsa::RsaPrivateKey,
+    init_priv: wz_auth::pubkey::rsa::RsaPrivateKey,
     initiator_zid: Vec<u8>,
 ) -> (bool, bool) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -323,7 +323,7 @@ async fn verified_after_handshake(
 /// a missing feature.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_proved_key_over_plain_tcp_verifies_nobody() {
-    use wz_runtime_tokio::rsa::pkcs8::EncodePublicKey;
+    use wz_auth::pubkey::rsa::pkcs8::EncodePublicKey;
     use wz_session_core::credential_identity::zid_from_spki_der;
 
     let init_priv = generate_keypair(KEY_BITS).expect("initiator keypair");

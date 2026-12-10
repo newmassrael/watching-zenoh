@@ -10,11 +10,12 @@
 //! refusal, the refusal ([`DocError`]) and the typed reads that refuse at that place.
 //! `wz-app-frame` re-exports them at the paths they had in its `e2e_profile`.
 
-use alloc::format;
 use alloc::string::String;
 
 use wz_session_core::json5::{self, Json5Value};
 use wz_session_core::json5_lex::{Json5Error, Lexer};
+use wz_session_core::text_out::{show, PieceOut, Pieces};
+use wz_session_core::{put_pieces, sentence};
 
 /// Deepest nesting a profile or a values text may have. The deepest legitimate
 /// profile has five levels (the document, `fields`, a field, `split`, a part);
@@ -50,15 +51,21 @@ impl DocError {
     }
 }
 
-impl core::fmt::Display for DocError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Pieces for DocError {
+    fn put_to(&self, out: &mut dyn PieceOut) {
         match self {
             Self::Syntax { offset, expected } => {
-                write!(f, "not JSON at byte {offset}: expected {expected}")
+                put_pieces!(out, "not JSON at byte ", offset, ": expected ", expected)
             }
-            Self::Invalid { path, reason } if path.is_empty() => f.write_str(reason),
-            Self::Invalid { path, reason } => write!(f, "{path}: {reason}"),
+            Self::Invalid { path, reason } if path.is_empty() => out.put(reason),
+            Self::Invalid { path, reason } => put_pieces!(out, path, ": ", reason),
         }
+    }
+}
+
+impl core::fmt::Display for DocError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        show(self, f)
     }
 }
 
@@ -136,7 +143,6 @@ impl<'a> Pointer<'a> {
     }
 
     fn write_into(&self, out: &mut String) {
-        use core::fmt::Write as _;
         if let Some(parent) = self.parent {
             parent.write_into(out);
         }
@@ -152,9 +158,9 @@ impl<'a> Pointer<'a> {
                     }
                 }
             }
-            // Writing into a `String` does not fail.
             Step::Index(index) => {
-                let _ = write!(out, "/{index}");
+                out.push('/');
+                index.put_to(out);
             }
         }
     }
@@ -173,7 +179,7 @@ impl<'a> Pointer<'a> {
     pub fn object<'v>(&self, value: &'v Json5Value) -> Result<&'v Entries, DocError> {
         match value {
             Json5Value::Object(entries) => Ok(entries),
-            other => Err(self.refuse(format!("expected an object, found {}", describe(other)))),
+            other => Err(self.refuse(sentence!["expected an object, found ", describe(other)])),
         }
     }
 
@@ -182,7 +188,7 @@ impl<'a> Pointer<'a> {
     pub fn array<'v>(&self, value: &'v Json5Value) -> Result<&'v [Json5Value], DocError> {
         match value {
             Json5Value::Array(items) => Ok(items),
-            other => Err(self.refuse(format!("expected an array, found {}", describe(other)))),
+            other => Err(self.refuse(sentence!["expected an array, found ", describe(other)])),
         }
     }
 
@@ -193,10 +199,13 @@ impl<'a> Pointer<'a> {
     pub fn check_keys(&self, entries: &Entries, allowed: &[&str]) -> Result<(), DocError> {
         for (key, _) in entries {
             if !allowed.contains(&key.as_str()) {
-                return Err(self.key(key).refuse(format!(
-                    "unknown key `{key}` (allowed here: {})",
-                    allowed.join(", ")
-                )));
+                return Err(self.key(key).refuse(sentence![
+                    "unknown key `",
+                    key,
+                    "` (allowed here: ",
+                    allowed.join(", "),
+                    ")"
+                ]));
             }
         }
         self.check_distinct(entries)
@@ -210,7 +219,7 @@ impl<'a> Pointer<'a> {
             if entries[..i].iter().any(|(earlier, _)| earlier == key) {
                 return Err(self
                     .key(key)
-                    .refuse(format!("the key `{key}` appears twice")));
+                    .refuse(sentence!["the key `", key, "` appears twice"]));
             }
         }
         Ok(())
@@ -224,7 +233,8 @@ impl<'a> Pointer<'a> {
         entries: &'v Entries,
         key: &str,
     ) -> Result<&'v Json5Value, DocError> {
-        optional(entries, key).ok_or_else(|| self.refuse(format!("the key `{key}` is required")))
+        optional(entries, key)
+            .ok_or_else(|| self.refuse(sentence!["the key `", key, "` is required"]))
     }
 
     /// An unsigned integer as a profile or a values document writes one: a
@@ -236,18 +246,20 @@ impl<'a> Pointer<'a> {
                 if is_plain_decimal(text) {
                     uint_from_text(text)
                 } else {
-                    Err(format!(
-                        "`{text}` is not a plain unsigned decimal number: write hexadecimal \
+                    Err(sentence![
+                        "`",
+                        text,
+                        "` is not a plain unsigned decimal number: write hexadecimal \
                          as a string such as \"0x1f\""
-                    ))
+                    ])
                 }
             }
             Json5Value::String(text) => uint_from_text(text),
-            other => Err(format!(
+            other => Err(sentence![
                 "expected an unsigned integer (a number, or a string of decimal or 0x hex \
-                 digits), found {}",
+                 digits), found ",
                 describe(other)
-            )),
+            ]),
         };
         result.map_err(|reason| self.refuse(reason))
     }
@@ -257,7 +269,7 @@ impl<'a> Pointer<'a> {
     pub fn read_bool(&self, value: &Json5Value) -> Result<bool, DocError> {
         match value {
             Json5Value::Bool(b) => Ok(*b),
-            other => Err(self.refuse(format!("expected true or false, found {}", describe(other)))),
+            other => Err(self.refuse(sentence!["expected true or false, found ", describe(other)])),
         }
     }
 
@@ -266,7 +278,7 @@ impl<'a> Pointer<'a> {
     pub fn read_string<'v>(&self, value: &'v Json5Value) -> Result<&'v str, DocError> {
         match value {
             Json5Value::String(s) => Ok(s),
-            other => Err(self.refuse(format!("expected a string, found {}", describe(other)))),
+            other => Err(self.refuse(sentence!["expected a string, found ", describe(other)])),
         }
     }
 }
@@ -336,18 +348,24 @@ fn is_plain_decimal(text: &str) -> bool {
 }
 
 fn uint_from_text(text: &str) -> Result<u64, String> {
-    let does_not_fit = || format!("`{text}` does not fit in 64 bits");
+    let does_not_fit = || sentence!["`", text, "` does not fit in 64 bits"];
     if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
         if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(format!("`{text}` is not hexadecimal digits after `0x`"));
+            return Err(sentence![
+                "`",
+                text,
+                "` is not hexadecimal digits after `0x`"
+            ]);
         }
         return u64::from_str_radix(hex, 16).map_err(|_| does_not_fit());
     }
     if !is_plain_decimal(text) {
-        return Err(format!(
-            "`{text}` is not an unsigned integer: write decimal digits with no sign or \
+        return Err(sentence![
+            "`",
+            text,
+            "` is not an unsigned integer: write decimal digits with no sign or \
              leading zero, or `0x` and hex digits"
-        ));
+        ]);
     }
     text.parse().map_err(|_| does_not_fit())
 }

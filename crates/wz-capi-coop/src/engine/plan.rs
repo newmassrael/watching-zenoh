@@ -19,8 +19,8 @@
 //! ([`PlanRoom::wait_moved`]), which every ticket's advance and every slot let go of rings.
 //!
 //! A build of one thread has no one to wait behind a face's write and decides and sends under the
-//! one hold, as the round does: this module is the form's where a read task beside the program's
-//! calls steps the faces (`wz_plans`).
+//! one hold, as the one-lock form does: this module is the form's where a read task beside the
+//! program's calls steps the faces (`wz_plans`).
 
 use core::cell::{Cell, UnsafeCell};
 use core::mem::MaybeUninit;
@@ -83,7 +83,7 @@ pub(super) struct Entry {
 
 /// What an operation decided to tell the faces, owned: its entries and the texts they name.
 /// Only its slot's holder writes it, under the session's lock; read by that holder as it writes
-/// the legs, and by a writer of another slot under the session's lock (`Core::leg_refused`).
+/// the legs, and by a writer of another slot under the session's lock (`Session::leg_refused`).
 pub(super) struct Plan {
     entries: [MaybeUninit<Entry>; PLAN_ENTRIES],
     len: usize,
@@ -93,7 +93,20 @@ pub(super) struct Plan {
     text_len: usize,
     /// The declaration the operation fails whole where a write refuses it (`Draft::fails_whole`).
     whole: Option<DeclaredRow>,
+    /// The entries' kinds, one bit each in a word of 16 bits per kind (`Told::kind_bits`): the
+    /// operation's own message ([`KIND_OWN`]), an entry a refusal leaves to the face's replay
+    /// ([`KIND_REPLAYED`]) and the Final of a transfer ([`KIND_FINAL`]). One word, so a plan's
+    /// layout keeps the fields every write reads where they were.
+    kinds: u64,
 }
+
+/// The bit of an entry that is the operation's own message, at index 0 ([`Plan::kinds`]).
+pub(super) const KIND_OWN: u64 = 1;
+/// The bit of an entry a refusal leaves to the face's replay, its declarations and the Final of
+/// a transfer, which the replay tells again in its own order, at index 0.
+pub(super) const KIND_REPLAYED: u64 = 1 << 16;
+/// The bit of an entry that is the Final of a transfer, at index 0.
+pub(super) const KIND_FINAL: u64 = 1 << 32;
 
 impl Plan {
     /// Write an empty plan at `at`: its entries and its text are read only up to what was written.
@@ -106,6 +119,7 @@ impl Plan {
             addr_of_mut!((*at).len).write(0);
             addr_of_mut!((*at).text_len).write(0);
             addr_of_mut!((*at).whole).write(None);
+            addr_of_mut!((*at).kinds).write(0);
         }
     }
 
@@ -114,6 +128,7 @@ impl Plan {
         self.len = 0;
         self.text_len = 0;
         self.whole = None;
+        self.kinds = 0;
     }
 
     /// The declaration the operation fails whole where a write refuses it (`Draft::fails_whole`).
@@ -149,11 +164,30 @@ impl Plan {
     }
 
     /// Put `entry` last in the plan: its index, or `None` where the plan holds every entry it can.
+    /// Its kind is kept as its bit in the words a write reads by kind, so a write reads which of a
+    /// leg's entries are of a kind by one mask, not by a walk of the entries.
     fn push(&mut self, entry: Entry) -> Option<usize> {
         let index = self.len;
         self.entries.get_mut(index)?.write(entry);
         self.len = index.saturating_add(1);
+        self.kinds |= entry.told.kind_bits() << index;
         Some(index)
+    }
+
+    /// Whether the entries `entries` tell the operation's own message.
+    pub(super) fn tells_own(&self, entries: u16) -> bool {
+        u64::from(entries) & self.kinds != 0
+    }
+
+    /// Of the entries `entries`, those a refusal leaves to the face's replay: the declarations
+    /// and the Final of a transfer.
+    pub(super) fn replayed(&self, entries: u16) -> u16 {
+        entries & (self.kinds / KIND_REPLAYED) as u16
+    }
+
+    /// Whether the entries `entries` hold the Final of a transfer.
+    pub(super) fn holds_final(&self, entries: u16) -> bool {
+        (u64::from(entries) * KIND_FINAL) & self.kinds != 0
     }
 
     /// The entry at `index`, while the plan holds one there.
@@ -172,9 +206,6 @@ pub(super) struct FaceLegs {
     next: AtomicU64,
     /// The ticket whose writer writes the face now.
     turn: AtomicU64,
-    /// How often the face's link changed: the decision keeps it with its leg, and a leg found at
-    /// its write on another link is the replay's of that link (`CoopEngine::write_leg`).
-    link: AtomicU64,
     /// For each slot: its ticket, the link it was decided on and the entries the face is told,
     /// none while the slot's plan has no leg to the face.
     owed: [AtomicU64; caps::PLAN_SLOTS],
@@ -188,7 +219,9 @@ pub(super) struct FaceLegs {
 pub(super) struct Leg {
     /// The ticket of the face the decision took.
     pub(super) ticket: u32,
-    /// The face's link the decision found up.
+    /// The generation of the face's link the decision found, as the face's gate holds it, its low
+    /// bits: a leg found at its write on another link is the replay's of that link
+    /// (`Session::write_leg`).
     link: u16,
     /// The plan's entries the face is told, one bit each.
     pub(super) entries: u16,
@@ -203,6 +236,11 @@ impl Leg {
             link: (word >> ENTRY_BITS) as u16,
             entries: bits & !LEG,
         })
+    }
+
+    /// Whether it was decided on the link of generation `link`, as the face's gate holds it now.
+    pub(super) fn is_on(self, link: u16) -> bool {
+        self.link == link
     }
 
     /// The word that holds it.
@@ -223,25 +261,15 @@ impl FaceLegs {
         unsafe {
             addr_of_mut!((*at).next).write(AtomicU64::new(0));
             addr_of_mut!((*at).turn).write(AtomicU64::new(0));
-            addr_of_mut!((*at).link).write(AtomicU64::new(0));
             addr_of_mut!((*at).owed).write([const { AtomicU64::new(0) }; caps::PLAN_SLOTS]);
             addr_of_mut!((*at).aside).write(AtomicU64::new(0));
         }
     }
 
-    /// The face's link changed: a leg decided on the link it had is not written on another.
-    pub(super) fn link_changed(&self) {
-        self.link.fetch_add(1, Ordering::AcqRel);
-    }
-
-    /// The link the face has now, as a leg keeps it.
-    fn link_now(&self) -> u16 {
-        self.link.load(Ordering::Acquire) as u16
-    }
-
     /// Tell the face the entry `entry` of the plan of slot `slot`, under the session's lock: the
-    /// first entry the plan tells it takes the face's next ticket and the link it has now.
-    fn mark(&self, slot: usize, entry: usize) {
+    /// first entry the plan tells it takes the face's next ticket and `link`, the generation of
+    /// the link it has now.
+    fn mark(&self, slot: usize, entry: usize, link: u16) {
         let Some(owed) = self.owed.get(slot) else {
             return;
         };
@@ -255,7 +283,7 @@ impl FaceLegs {
                 self.next.store(ticket.wrapping_add(1), Ordering::Relaxed);
                 Leg {
                     ticket: ticket as u32,
-                    link: self.link_now(),
+                    link,
                     entries: 1 << entry,
                 }
             }
@@ -271,11 +299,6 @@ impl FaceLegs {
     /// Whether the leg `leg` is at its turn: every writer before it has written the face.
     pub(super) fn at_turn(&self, leg: Leg) -> bool {
         self.turn.load(Ordering::SeqCst) as u32 == leg.ticket
-    }
-
-    /// Whether the face's link is the one `leg` was decided on.
-    pub(super) fn on_its_link(&self, leg: Leg) -> bool {
-        self.link_now() == leg.link
     }
 
     /// Leave the entries `entries` of slot `slot`'s leg untold: what a refusal of an earlier
@@ -553,6 +576,14 @@ impl PlanRoom {
         if self.waiting.load(Ordering::SeqCst) == 0 {
             return;
         }
+        self.ring_waiting();
+    }
+
+    /// Wake the writers and operations that wait on the room ([`Self::ring`]).
+    // Out of line: each place a ticket advances or a slot comes free inlined the lock and the
+    // wake, where only the read of whether one waits is the common path.
+    #[inline(never)]
+    fn ring_waiting(&self) {
         let mut moves = self.moves.lock();
         *moves = moves.wrapping_add(1);
         drop(moves);
@@ -601,8 +632,9 @@ impl PlanRoom {
 
 /// Where the face table keeps each face's legs ([`FaceLegs`]), by its place.
 pub(super) trait LegsOf {
-    /// The legs of the face at place `at`, while the table has a row there.
-    fn legs_at(&self, at: usize) -> Option<&FaceLegs>;
+    /// The legs of the face at place `at` and the generation of its link as its gate holds it
+    /// now, the bits a leg keeps ([`Leg::is_on`]), while the table has a row there.
+    fn legs_at(&self, at: usize) -> Option<(&FaceLegs, u16)>;
 }
 
 /// What an operation's decision writes its legs into ([`super::replay`]'s tells): the plan of the
@@ -661,8 +693,8 @@ impl<'a> Draft<'a> {
     /// Tell the face at place `at` of the face table the entry `entry`. A place with no row tells
     /// nothing.
     pub(super) fn leg(&mut self, at: usize, entry: usize) {
-        if let Some(legs) = self.faces.legs_at(at) {
-            legs.mark(self.slot, entry);
+        if let Some((legs, link)) = self.faces.legs_at(at) {
+            legs.mark(self.slot, entry, link);
         }
     }
 }
@@ -720,13 +752,14 @@ mod tests {
     /// The first entry a decision tells a face takes the face's next ticket and the link it has,
     /// later entries join that leg, and each slot's leg is the face's in the order of its decision:
     /// the second is at its turn only once the first is written. Turned red by a second entry that
-    /// takes a ticket of its own, or a written leg that does not pass the turn on.
+    /// takes a ticket of its own, a written leg that does not pass the turn on, or a leg that keeps
+    /// another link than the one it was decided on.
     #[test]
     fn a_faces_legs_are_at_their_turn_in_the_order_of_their_decisions() {
         let face = legs();
-        face.mark(0, 0);
-        face.mark(0, 2);
-        face.mark(1, 1);
+        face.mark(0, 0, 0);
+        face.mark(0, 2, 0);
+        face.mark(1, 1, 3);
         let first = face.leg(0).expect("slot 0 has a leg");
         let second = face.leg(1).expect("slot 1 has a leg");
         assert_eq!(first.entries, 0b101, "both entries in one leg");
@@ -739,9 +772,8 @@ mod tests {
         face.written(0);
         assert_eq!(face.leg(0), None);
         assert!(face.at_turn(second));
-        assert!(face.on_its_link(second));
-        face.link_changed();
-        assert!(!face.on_its_link(second), "a leg decided on another link");
+        assert!(second.is_on(3), "CONTROL: the link it was decided on");
+        assert!(!second.is_on(4), "a leg decided on another link");
     }
 
     /// Entries left untold leave the leg its ticket, so its writer still passes its turn on, and
@@ -750,8 +782,8 @@ mod tests {
     #[test]
     fn entries_left_untold_keep_their_legs_ticket() {
         let face = legs();
-        face.mark(0, 0);
-        face.mark(0, 1);
+        face.mark(0, 0, 0);
+        face.mark(0, 1, 0);
         face.leave_untold(0, 0b01);
         assert_eq!(face.leg(0).map(|leg| leg.entries), Some(0b10));
         face.leave_untold(0, 0b10);
@@ -773,11 +805,11 @@ mod tests {
     #[test]
     fn a_leg_left_for_room_steps_aside_and_passes_its_turn_on() {
         let face = legs();
-        face.mark(0, 0);
-        face.mark(0, 1);
-        face.mark(0, 2);
-        face.mark(1, 0);
-        face.mark(2, 0);
+        face.mark(0, 0, 0);
+        face.mark(0, 1, 0);
+        face.mark(0, 2, 0);
+        face.mark(1, 0, 0);
+        face.mark(2, 0, 0);
         let (first, next, last) = (
             face.leg(0).expect("slot 0 has a leg"),
             face.leg(1).expect("slot 1 has a leg"),
@@ -812,7 +844,7 @@ mod tests {
     fn a_plans_declaration_that_fails_whole_is_its_own_decisions() {
         struct NoFaces;
         impl LegsOf for NoFaces {
-            fn legs_at(&self, _: usize) -> Option<&FaceLegs> {
+            fn legs_at(&self, _: usize) -> Option<(&FaceLegs, u16)> {
                 None
             }
         }

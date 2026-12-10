@@ -1780,6 +1780,9 @@ impl<'f> ResponseExts<'f> {
 pub struct RequestRead<'f> {
     /// The record as the codec's view: its key, its body and its chains as the bytes they occupy.
     pub(crate) view: wz_codecs::request::RequestView<'f>,
+    /// The bytes the record occupies where its frame lies, as its reader read them: what a reader
+    /// that dispatches the Request later keeps (`lend_kept_request`).
+    pub(crate) wire: &'f [u8],
     /// What the dispatch reads of its chains.
     #[cfg(feature = "storage-profile")]
     pub(crate) exts: RequestExts<'f>,
@@ -2546,9 +2549,65 @@ fn read_request<'f>(
     // Read as its view, where the eager record is over a kilobyte (its extension vectors are
     // inline, sized for their declared maximum), each chain judged as the read shows it and the
     // entries its dispatch reads kept from that one decode.
+    let record = cursor.peek_slice(cursor.remaining()).unwrap_or_default();
     let admission = request_read::read_request_view(rules, cursor, request)
         .map_err(crate::parse_error::InboundParseError::Codec)?;
+    let read = record.len().saturating_sub(cursor.remaining());
+    request.wire = record.get(..read).unwrap_or_default();
     admit_lent(admission)
+}
+
+/// Lend `lend` the Request whose bytes are `wire`, as the walk of its frame lent it
+/// ([`crate::driver_loop::InPlaceRecord::request_wire`] gave the bytes), its key named by the
+/// literal `key`, on the `reliable` channel at `priority`: a Request its reader kept to dispatch
+/// later, read again where its bytes are kept now. The key was resolved as the Request was first
+/// read, so no declaration its peer made or let go of since names it another way; its chains were
+/// judged then too, and are not judged again. `None` for bytes that read as no Request and for a
+/// key past the protocol's bound.
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "codec-request",
+    feature = "session-unicast"
+))]
+pub fn lend_kept_request<'f, R>(
+    wire: &'f [u8],
+    key: &'f str,
+    reliable: bool,
+    priority: crate::qos::Priority,
+    lend: impl FnOnce(&crate::driver_loop::InPlaceRecord<'_, 'f>) -> R,
+) -> Option<R> {
+    use sce_forge_runtime::codec::{Maybe, Text};
+    use wz_codecs::wireexpr::WireexprViewVariant;
+    let mut request = RequestRead::default();
+    let mut cursor = SceCursor::new(wire);
+    request_read::read_request_view(
+        crate::ext_admit::ChainRules::BUILD,
+        &mut cursor,
+        &mut request,
+    )
+    .ok()?;
+    request.wire = wire;
+    let text = Text::try_from(key).ok()?;
+    let len = Maybe::some(key.len() as u64);
+    match &mut request.view.keyexpr.body {
+        WireexprViewVariant::WireexprLocal(arm) => {
+            arm.id = 0;
+            arm.suffix = Maybe::some(text);
+            arm.suffix_len = len;
+        }
+        WireexprViewVariant::WireexprNonlocal(arm) => {
+            arm.id = 0;
+            arm.suffix = Maybe::some(text);
+            arm.suffix_len = len;
+        }
+    }
+    let record = crate::driver_loop::InPlaceRecord::of_frame(
+        crate::driver_loop::RecordView::Request(&request),
+        reliable,
+        0,
+        priority,
+    );
+    Some(lend(&record))
 }
 
 #[cfg(all(
@@ -3619,7 +3678,7 @@ pub fn network_message_priority(msg: &NetworkMessage) -> crate::qos::Priority {
         #[cfg(feature = "codec-response-final")]
         NetworkMessage::ResponseFinal(f) => qos::read_response_final_qos(f).priority(),
         #[cfg(feature = "codec-declare")]
-        NetworkMessage::Declare(d) => qos::read_declare_qos(d).priority(),
+        NetworkMessage::Declare(d) => qos::carried_declare_qos(d).priority(),
         NetworkMessage::Oam(o) => qos::read_oam_qos(o).priority(),
         NetworkMessage::Interest(i) => qos::read_interest_qos(i).priority(),
         NetworkMessage::Unknown { .. } => crate::qos::Priority::DEFAULT,
@@ -3889,7 +3948,7 @@ pub fn reply_parts_stats_class(
             body, attachment, ..
         } => {
             #[cfg(feature = "pubsub-attachment")]
-            let attachment = attachment.map_or(0, <[u8]>::len);
+            let attachment = attachment.map_or(0, |attachment| attachment.len());
             #[cfg(not(feature = "pubsub-attachment"))]
             let attachment = {
                 let _ = attachment;
@@ -5278,7 +5337,15 @@ mod record_walk_tests {
 
         /// A DeclSubscriber of `id` on a literal keyexpr.
         fn subscriber(id: u64) -> Vec<u8> {
-            declare_bytes(&build_declare_subscriber(id, 0, Some("a/b")).expect("build"))
+            declare_bytes(
+                &build_declare_subscriber(
+                    crate::policy::DeclareQosExt::Stamped,
+                    id,
+                    0,
+                    Some("a/b"),
+                )
+                .expect("build"),
+            )
         }
 
         /// A mandatory unit extension no message defines: upstream refuses a
@@ -5332,7 +5399,7 @@ mod record_walk_tests {
                     crate::sample::QosLevel::default(),
                 )),
                 oam_record(2),
-                declare_bytes(&build_declare_final()),
+                declare_bytes(&build_declare_final(crate::policy::DeclareQosExt::Stamped)),
             ]
             .concat()
         }
@@ -5452,7 +5519,7 @@ mod record_walk_tests {
         fn a_mandatory_extension_nobody_defines_refuses_each_control_kind() {
             let before = subscriber(1);
             let declare = {
-                let mut d = build_declare_final();
+                let mut d = build_declare_final(crate::policy::DeclareQosExt::Stamped);
                 d.extensions = Some(crate::held_list::one_entry(mandatory_unknown())).into();
                 declare_bytes(&d)
             };
@@ -6847,12 +6914,16 @@ mod mandatory_extension_rule_tests {
     #[test]
     fn a_declare_defines_the_node_id_and_only_an_undeclare_the_wire_expression() {
         every_header("declare envelope", &[NODE_ID], |header| {
-            let mut declare = crate::declare_build::build_declare_final();
+            let mut declare =
+                crate::declare_build::build_declare_final(crate::policy::DeclareQosExt::Stamped);
             declare.extensions = Some(crate::held_list::one_entry(entry(header))).into();
             NetworkMessage::Declare(Box::new(declare))
         });
         every_header("undeclare subscriber", &[WIRE_EXPR], |header| {
-            let mut declare = crate::declare_build::build_undeclare_subscriber(1);
+            let mut declare = crate::declare_build::build_undeclare_subscriber(
+                crate::policy::DeclareQosExt::Stamped,
+                1,
+            );
             match &mut declare.body {
                 wz_codecs::declare::DeclareOwnedVariant::CodecZenohUndeclSubscriber(d) => {
                     d.extensions = Some(crate::held_list::one_entry(entry(header))).into();
@@ -6862,8 +6933,13 @@ mod mandatory_extension_rule_tests {
             NetworkMessage::Declare(Box::new(declare))
         });
         every_header("declare subscriber", &[], |header| {
-            let mut declare =
-                crate::declare_build::build_declare_subscriber(1, 0, Some("k")).unwrap();
+            let mut declare = crate::declare_build::build_declare_subscriber(
+                crate::policy::DeclareQosExt::Stamped,
+                1,
+                0,
+                Some("k"),
+            )
+            .unwrap();
             match &mut declare.body {
                 wz_codecs::declare::DeclareOwnedVariant::CodecZenohDeclSubscriber(d) => {
                     d.extensions = Some(crate::held_list::one_entry(entry(header))).into();
@@ -7559,7 +7635,10 @@ mod repeated_extension_tests {
     /// `ext_wire_expr = we;`) and a queryable's info (the same file @ `ext_info = i;`).
     #[test]
     fn a_declare_and_its_bodies_read_a_repeated_extension_by_its_last_entry() {
-        let mut undeclare = crate::declare_build::build_undeclare_subscriber(1);
+        let mut undeclare = crate::declare_build::build_undeclare_subscriber(
+            crate::policy::DeclareQosExt::Stamped,
+            1,
+        );
         undeclare.extensions = Some(chain(alloc::vec![
             z64(QOS, 5),
             z64(NODE_ID, 7),
@@ -7619,8 +7698,13 @@ mod repeated_extension_tests {
             Some("first"),
         );
 
-        let mut queryable = crate::declare_build::build_declare_queryable(1, 0, Some("k"))
-            .expect("a literal queryable");
+        let mut queryable = crate::declare_build::build_declare_queryable(
+            crate::policy::DeclareQosExt::Stamped,
+            1,
+            0,
+            Some("k"),
+        )
+        .expect("a literal queryable");
         let info = crate::queryable_info::QUERYABLE_INFO_EXT_HEADER;
         let (info_first, info_last) = (0x01, 0x0300);
         match &mut queryable.body {
@@ -8089,7 +8173,10 @@ mod repeated_extension_tests {
             "response: the routed message is routed as it came"
         );
 
-        let mut undeclare = crate::declare_build::build_undeclare_subscriber(1);
+        let mut undeclare = crate::declare_build::build_undeclare_subscriber(
+            crate::policy::DeclareQosExt::Stamped,
+            1,
+        );
         undeclare.extensions = Some(chain(alloc::vec![z64(UNDECLARED, 1), z64(NODE_ID, 7)])).into();
         crate::ext_nodeid::sync_header_z(&mut undeclare.header, true);
         match &mut undeclare.body {
@@ -8187,8 +8274,13 @@ mod repeated_extension_tests {
         use super::as_routed;
         use crate::ext_nodeid::MESSAGE_FLAG_Z;
 
-        let mut subscriber = crate::declare_build::build_declare_subscriber(1, 0, Some("k"))
-            .expect("a literal subscriber");
+        let mut subscriber = crate::declare_build::build_declare_subscriber(
+            crate::policy::DeclareQosExt::Stamped,
+            1,
+            0,
+            Some("k"),
+        )
+        .expect("a literal subscriber");
         match &mut subscriber.body {
             wz_codecs::declare::DeclareOwnedVariant::CodecZenohDeclSubscriber(d) => {
                 d.extensions = Some(chain(alloc::vec![z64(UNDECLARED, 2)])).into();

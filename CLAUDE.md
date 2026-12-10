@@ -61,43 +61,54 @@ restructure the prose. Background: `docs/agent-reference.md` § Atomic store.
 
 ## Local CI gates
 
-One-time per clone: `git config core.hooksPath .githooks`. Requires
-`mnemosyne-cli` and `python3` on `PATH` (a missing python3 is a hard FAIL).
+One-time per clone: `git config core.hooksPath .githooks`, and the merge
+driver of `deploy/tokio_exit_ratchet.json` (`docs/agent-reference.md`
+§ Local CI gates). Requires `mnemosyne-cli` and `python3` on `PATH` (a missing python3 is a hard FAIL).
 
 - **pre-commit** — Cargo.toml ↔ Cargo.lock pairing, `cargo fmt --check`,
   schema pin (store `schema_version` ≤ `MNEMOSYNE_MAX_SCHEMA`; bump
   `MNEMOSYNE_REV` and `MNEMOSYNE_MAX_SCHEMA` together in their own commit),
-  `mnemosyne-cli validate-workspace` (no new T1 orphan).
+  `mnemosyne-cli validate-workspace` (no new T1 orphan), and the identity,
+  home paths and shell syntax the commit would publish.
 - **commit-msg** — enforces `COMMIT_FORMAT.md`: subject and body ≤72 bytes per
   line, no multi-line bullet wraps, no Co-Authored-By / "Generated with Claude
   Code" / emoji.
 - **Push to `main` only with `bash scripts/land.sh`** (owner, 2026-10-27). It
-  submits HEAD to the landing queue (`bx --land`, `[land]` in `bx.toml`) and
-  waits; the queue's one integrator merges it, files its ledger round with the
-  number the store gives it there, judges it with the pre-push hook and pushes.
-  It runs no lane first: the lanes a landing moved run once, by digest, with
-  `bash scripts/verify-once.sh` (receipts; `--plan` shows them), and a red
-  re-runs only that lane (`--only-red`). Never chain the whole gate by hand.
+  submits HEAD to the landing queue (`bx --land`, `[land]` in `bx.toml`),
+  prints `LAND_ITEM=<id>` and ends; `bash scripts/land.sh --wait <item>`
+  waits for its end and moves the branch onto `origin/main`. The queue's one
+  integrator merges it, files its ledger round with the number the store
+  gives it there, judges it with the pre-push hook and pushes.
+  No lane runs before `land.sh`, and neither it nor the queue runs one
+  (owner, 2026-12-05: local verification and a landing each within five
+  minutes). Hosted CI judges the lanes on every push to main, and a red there
+  is a round with an owner. `bash scripts/verify-once.sh` is used only to run
+  again a red lane named by that run (`--only-red`); it is no step of a
+  landing. Never chain the whole gate by hand.
   Append-round arguments after `--` (no `--entry-id`) become a round
   descriptor committed under `docs/rounds/pending/` (`scripts/file-round.sh`).
   Pre-push gate 0p refuses a push to main from any clone but the integrator's
-  (`wz.land-integrator`). Acknowledging a red hosted run is a row in
-  `docs/hosted-red-acks.md` in a commit of the item, not an option.
-- **pre-push** — publication, SSOT and the few checks that refuse often; the
-  rest belongs to hosted CI (owner, 2026-09-23 and 2026-10-27). Deferral is
-  printed and is not a local pass. Verify the change's focused behavior while
-  developing; do not repeat a broad sweep because a push is near.
-  `WZ_PREPUSH_EXTENDED=1 bash scripts/land.sh` requests the extended sweep;
-  `bash scripts/run-ci.sh` is the full local CI.
-  Gate list, timings and opt-ins: `docs/agent-reference.md` § Local CI gates.
-- **Verification is batched** (owner, 2026-10-09). A
-  worker on one item verifies only that item: its build, its tests, and clippy
-  of the crates it touched (per crate; never two crates with `--all-features`
-  in one command) — not the full gate array, Layer C0 family or count-guard
-  oracle. Finished work merges into ONE integration branch; the preflight runs
-  ONCE there and the branch is pushed ONCE with one acknowledgement row. Do not
-  hold work waiting for a hosted run; read its result when it arrives. Never
-  skip a failing gate and never bypass the hooks.
+  (`wz.land-integrator`).
+- **pre-push** — the publication gates, main's one writer, the schema pin, no
+  pending ABI record on main, and the SSOT; everything else belongs to hosted
+  CI (owner, 2026-09-23, 2026-10-27 and 2026-12-05). Deferral is printed and is
+  not a local pass. Before `land.sh` an author checks the crates it touched
+  (`cargo check`) and runs the tests it wrote or changed, by name; do not
+  repeat a broad sweep because a push is near.
+  The hook has no opt-in sweep: `bash scripts/verify-once.sh` re-runs a named
+  red lane and `bash scripts/run-ci.sh` is the full local CI.
+  Gate list and timings: `docs/agent-reference.md` § Local CI gates.
+- **One lane, one item** (owner, 2026-12-10; 2026-12-05 for what a worker
+  runs). A worker on one item verifies only that item: `cargo check` of the
+  crates it touched and the tests it wrote or changed, by name — not clippy,
+  the full gate array, the Layer C0 family or the count-guard oracle, which
+  hosted CI runs on each push to main. Each lane lands as an item of its own
+  with `bash scripts/land.sh`; no branch merges lanes by hand to be judged
+  as one, so the queue returns only the item that broke. The cost the batch
+  of 2026-10-09 shared is shared by the input-keyed receipts: a lane or build
+  shape whose key holds a pass is run by nobody again. Do not hold work
+  waiting for a hosted run; read its result when it arrives. Never skip a
+  failing gate and never bypass the hooks.
 
 ## A change keeps its name
 

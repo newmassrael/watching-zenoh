@@ -895,10 +895,10 @@ mod tests {
         let mut out = Staged::default();
         latest.handle_typed(&ASKED, &mut out);
         assert!(out.0.is_empty(), "a cell nothing reached answers nothing");
-        cells.put(0, 8, "demo/in", b"9.5", SampleKind::Del);
+        cells.put(0, 8, "demo/in", b"9.5".into(), SampleKind::Del);
         latest.handle_typed(&ASKED, &mut out);
         assert!(out.0.is_empty(), "a delete is no value to answer with");
-        cells.put(0, 8, "demo/in", b"21.5", SampleKind::Put);
+        cells.put(0, 8, "demo/in", b"21.5".into(), SampleKind::Put);
         latest.handle_typed(&ASKED, &mut out);
         assert_eq!(
             out.0,

@@ -140,7 +140,9 @@ done < "$scratch/party-words"
 
 # ── wz's party, once per reply shape the checks need ─────────────────────────────────────
 
-features="e2e-sender,e2e-receiver,segment-sender,replay-cache"
+# The crate's default build (`default`, as scripts/pico-c-program.sh reads a list) and the
+# application plane's capabilities over it.
+features="default,e2e-sender,e2e-receiver,segment-sender,replay-cache"
 extra_features="$(tr -d '[:space:]' < "$scratch/wz-features")"
 if [ -n "$extra_features" ]; then
     features="$features,$extra_features"
@@ -151,7 +153,6 @@ while IFS= read -r line; do
 done < "$scratch/wz-build-env"
 connect_mode="$(tr -d '[:space:]' < "$scratch/connect-mode")"
 
-lib_dir="$WZ_ARTIFACTS/crates/target/debug"
 build_wz() {
     local variant="$1" out="$scratch/wz-$1" shape
     case "$variant" in
@@ -159,13 +160,13 @@ build_wz() {
         *) shape=frame-per-sample ;;
     esac
     mkdir -p "$out" || return 1
-    # The library is copied out once built: the next variant's build replaces the one in the
-    # target directory, and a party runs against the copy of its own variant.
+    # The build leaves a copy of its library beside the party (PICO_C_PROGRAM_OUT): the next
+    # variant's build replaces the one in the target directory, and a party runs against the copy
+    # of its own variant.
     env ${build_env[@]+"${build_env[@]}"} WZ_POLICY_REPLAY_REPLY_SHAPE="$shape" \
         PICO_C_PROGRAM_OUT="$out/wz_party" \
         bash scripts/pico-c-program.sh "$here/wz_party.c" "app-plane oracle party ($variant)" "$features" \
         > "$out/build.log" 2>&1 || return 1
-    cp "$lib_dir/libwz_capi_pico.so" "$out/" || return 1
 }
 
 variants="$(cut -f3 "$scratch/checks.tsv" | sort -u)"

@@ -44,30 +44,20 @@
 //!
 //! ## Harness shape
 //!
-//! Mirrors `wz_qos_congestion_express_to_pico_zsub.rs` (in-test wz acceptor +
-//! `Session::publish` + `select!` drive-vs-scenario + pico CLI dial-in with
-//! accept-retry + a readiness gate on the line pico prints once its subscriber
-//! is declared, then one Put).
-//! The only deltas: the `with_source_info` publish and the source_info
-//! assertion.
+//! The wz end is a peer of the zenoh API on the cooperative engine, listening on loopback, and
+//! pico's `z_sub_attachment` is a client dialled into it, started again until it subscribes
+//! (`coop_peer_to_pico`). The peer declares its publisher, waits until the publisher matches
+//! pico's subscriber, and makes one Put stating the source info; what
+//! is waited for after it is the `with source_info` line.
 
-use std::process::{Command, Stdio};
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use tokio::net::TcpListener;
+use zenoh::sample::SourceInfo;
+use zenoh::session::{EntityGlobalId, ZenohId};
+use zenoh::Wait;
 
-use wz_integration_tests::common::{read_captured, zenoh_pico_cli_binary, ChildGuard};
-use wz_runtime_tokio::observer::ApplicationLayerObserver;
-use wz_runtime_tokio::runtime_impl::TokioTime;
-use wz_runtime_tokio::session::{PublishOptions, TokioSession};
-use wz_runtime_tokio::session_glue::drive_session_until_terminal;
-use wz_runtime_tokio::session_open::{accept_and_open_session, DialedLink, DEFAULT_OPEN_TICK_MS};
-use wz_runtime_tokio_test_support::fixture_session_init_params;
-use wz_session_core::sample::SourceInfo;
-use wz_session_core::session_timeouts::SessionTimeouts;
+use super::coop_peer_to_pico::{peer_and_pico_subscriber, publisher_matching};
 
-const ITER_CAP: usize = 4096;
 const PUBLISH_KEYEXPR: &str = "demo/srcinfo";
 const SUB_KEYEXPR: &str = "demo/**";
 const PAYLOAD: &str = "source-info-hello-from-wz";
@@ -79,176 +69,39 @@ const STALL: Duration = Duration::from_secs(12);
 
 // wz-proves: pubsub-source-info wz->pico partial
 // wz-proves: pubsub-put wz->pico
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test]
 #[ignore = "binary-dep e2e (zenoh-pico CLI z_sub_attachment); Layer E runs via --ignored"]
-async fn wz_put_source_info_decoded_by_pico_zsub_attachment() {
-    let z_sub = zenoh_pico_cli_binary("z_sub_attachment");
-
-    // wz acceptor binds first so pico's client dial lands in the listen
-    // backlog and `accept()` resolves it.
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind wz acceptor");
-    let addr = listener.local_addr().expect("local_addr");
-    let endpoint = format!("tcp/{addr}");
-
-    // Accept + handshake WITH RETRY (same rationale as the sibling qos
-    // witnesses): pico's one-shot open transient must be a retry, not a red
-    // build. The common case succeeds on attempt 1.
-    const OPEN_ATTEMPTS: usize = 6;
-    let established = {
-        let mut acc = None;
-        for attempt in 1..=OPEN_ATTEMPTS {
-            let z_sub_stdout = tempfile::tempfile().expect("tempfile for z_sub stdout");
-            let z_sub_stdout_writer = z_sub_stdout.try_clone().expect("dup z_sub stdout handle");
-            let z_sub_stdout_reader = z_sub_stdout;
-            let mut z_sub_child = ChildGuard::wrap(
-                "z_sub_attachment client (zenoh-pico)",
-                Command::new("stdbuf")
-                    .args(["-oL", "-eL"])
-                    .arg(&z_sub)
-                    .args(["-k", SUB_KEYEXPR, "-e", &endpoint, "-m", "client"])
-                    .stdout(Stdio::from(z_sub_stdout_writer))
-                    .stderr(Stdio::inherit())
-                    .spawn()
-                    .expect("spawn z_sub_attachment via stdbuf"),
-            );
-            let accepted = tokio::time::timeout(Duration::from_secs(8), listener.accept()).await;
-            let stream = match accepted {
-                Ok(Ok((stream, _peer))) => stream,
-                _ => {
-                    let _ = z_sub_child.child_mut().kill();
-                    let _ = z_sub_child.child_mut().wait();
-                    eprintln!(
-                        "attempt {attempt}/{OPEN_ATTEMPTS}: pico did not connect within 8s; retrying"
-                    );
-                    continue;
-                }
-            };
-            // Default (non-fragmenting) batch: a small Put stays one frame; the
-            // proof is the decoded source_info, not fragmentation.
-            let params = fixture_session_init_params();
-            match accept_and_open_session(
-                DialedLink::Tcp(stream),
-                params,
-                TokioTime::new(),
-                Some(ITER_CAP),
-                DEFAULT_OPEN_TICK_MS,
-            )
-            .await
-            {
-                Ok(opened) => {
-                    acc = Some((opened, z_sub_child, z_sub_stdout_reader));
-                    break;
-                }
-                Err(e) => {
-                    let _ = z_sub_child.child_mut().kill();
-                    let _ = z_sub_child.child_mut().wait();
-                    eprintln!(
-                        "attempt {attempt}/{OPEN_ATTEMPTS}: wz<->pico handshake failed ({e:?}); retrying"
-                    );
-                    continue;
-                }
-            }
-        }
-        acc.expect(
-            "wz acceptor reached Established against a pico z_sub_attachment client within OPEN_ATTEMPTS",
-        )
-    };
-    let (mut opened, mut z_sub_child, mut z_sub_stdout_reader) = established;
-
-    // Publisher over the accepted session's actions (Arc-shared); the drive
-    // loop below borrows `&opened.actions`, the publisher holds an independent
-    // Arc clone.
-    let publisher = TokioSession::new(
-        opened.actions.clone(),
-        Arc::new(wz_runtime_tokio::sync::PlainMutex::new(
-            ApplicationLayerObserver::new(),
-        )),
-        Arc::new(opened.clock),
-    );
-
-    let timeouts = SessionTimeouts::spec_defaults();
-    let mut observer = ApplicationLayerObserver::new();
-    let drive = drive_session_until_terminal(
-        &mut opened.inbound,
-        &opened.actions,
-        &mut opened.engine,
-        None,
-        &opened.clock,
-        &timeouts,
-        |event| observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered),
-    );
+fn wz_put_source_info_decoded_by_pico_zsub_attachment() {
+    let (peer, mut pico) = peer_and_pico_subscriber(SUB_KEYEXPR);
+    let publisher = peer
+        .declare_publisher(PUBLISH_KEYEXPR)
+        .wait()
+        .expect("the wz peer declares its publisher");
+    publisher_matching(&publisher, STALL);
+    // zid [0xAB,0xCD] is arbitrary and not the peer's own: pico is the subscriber
+    // here, so the send path encodes the source info verbatim.
+    let zid = ZenohId::try_from(&[0xAB_u8, 0xCD][..]).expect("a two-byte zid");
+    publisher
+        .put(PAYLOAD)
+        .source_info(SourceInfo::new(EntityGlobalId::new(zid, SRC_EID), SRC_SN))
+        .wait()
+        .expect("the source_info put is sent");
 
     let received_witness = ">> [Subscriber] Received";
     // eid 66 + sn 153; a dropped source_info would print NO `with source_info`
     // line (the CLI guards on `z_sample_source_info != NULL`), so the exact
     // line discriminates propagated from dropped AND proves the VLE fields.
-    let source_info_witness = "with source_info eid: 66 sn: 153";
-    // `z_sub_attachment.c` prints this once `z_declare_subscriber` has returned, so the
-    // subscriber is installed in pico before the Put is made (the line it prints
-    // before the call, "Declaring Subscriber on", is not).
-    let subscribed_witness = "Press CTRL-C to quit...";
-    // zid [0xAB,0xCD] is arbitrary + distinct from the wz session zid (self-echo
-    // dedup is a receive-side concern; pico is the subscriber here, so the send
-    // path encodes source_info verbatim).
-    let source_info = SourceInfo::new(&[0xAB, 0xCD], SRC_EID, SRC_SN);
-    let scenario = async {
-        let ready_stall = Instant::now() + STALL;
-        loop {
-            let captured = read_captured(&mut z_sub_stdout_reader);
-            if captured.contains(subscribed_witness) {
-                break;
-            }
-            if Instant::now() >= ready_stall {
-                return Err(format!(
-                    "stalled waiting for pico z_sub_attachment to declare its subscriber.\n\
-                     --- captured stdout ---\n{captured}"
-                ));
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        // One Put: pico's subscriber is installed and the link is a stream, so it
-        // arrives, and what is waited for below is pico's lines.
-        publisher
-            .publish(
-                PUBLISH_KEYEXPR,
-                PAYLOAD.as_bytes(),
-                PublishOptions::put().with_source_info(source_info.clone()),
-            )
-            .expect("source_info publish builds and routes through the send seam");
-        let stall = Instant::now() + STALL;
-        loop {
-            let captured = read_captured(&mut z_sub_stdout_reader);
-            if captured.contains(received_witness)
+    let source_info_witness = format!("with source_info eid: {SRC_EID} sn: {SRC_SN}");
+    if let Err(msg) = pico.printed(
+        STALL,
+        "to decode wz's source_info Put (a dropped source_info would print NO \
+         'with source_info' line)",
+        |captured| {
+            captured.contains(received_witness)
                 && captured.contains(PAYLOAD)
-                && captured.contains(source_info_witness)
-            {
-                return Ok(());
-            }
-            if Instant::now() >= stall {
-                return Err(format!(
-                    "stalled waiting for pico z_sub_attachment to decode wz's source_info Put.\n\
-                     Expected '{received_witness}' + payload '{PAYLOAD}' + '{source_info_witness}' \
-                     (a dropped source_info would print NO 'with source_info' line).\n\
-                     --- captured stdout ---\n{captured}"
-                ));
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    };
-
-    let result = tokio::select! {
-        _ = drive => panic!(
-            "wz drive loop reached a terminal state before pico decoded the source_info Put"
-        ),
-        r = scenario => r,
-    };
-
-    let _ = z_sub_child.child_mut().kill();
-    let _ = z_sub_child.child_mut().wait();
-
-    if let Err(msg) = result {
+                && captured.contains(&source_info_witness)
+        },
+    ) {
         panic!("wz->pico Put-source_info interop FAILED.\n{msg}");
     }
 }

@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The gate is its port, run as scripts/wz-verify.sh soft_job_gate by every
+# caller of its check. This file stays for --hosted and --hosted-last, which
+# ask GitHub, and for its selftest.
 """R4583 (no register item) -- every soft job of a workflow carries a promise, and keeps it.
 
 ## The defect this closes
 
 A job or step with `continue-on-error` reads as a pass whatever it did: the run
-concludes `success`, so the previous-run gate (pre-push gate 2c) never sees it. The
+concludes `success`, so a reader of run verdicts never sees it. The
 Windows package jobs of `platform.yml` failed on every hosted run from the day they
 were added (the packager decoded `cargo metadata` in the runner's ANSI code page),
 and every one of those runs concluded `success`. Each soft site's own comment
@@ -57,24 +61,67 @@ expiry by at most MAX_TERM_DAYS from the day it was made, with a reason).
               renewal that does not extend the expiry, or one with no reason
   NAMELESS    a soft step with no `name:` (a declaration keys on it)
   UNREADABLE  a site the hosted half could not find: a job name that does not
-              render, a step name with an expression in it, a step log anchor
-              another step of the job shares, two soft steps of one job with one
-              name, an observe-only key that is not an instance of the job
+              render, a step name with an expression in it, a script's log anchor
+              another step of the job shares, a step that calls an action with a
+              step after it, or an earlier call of that action, that has no plain
+              name, two soft steps of one job with one name, an observe-only key
+              that is not an instance of the job
   READERS     the text scan and the YAML parse disagree on the soft sites
   EMPTY       no workflow was read
+  OVERSIZE    a workflow file larger than WORKFLOW_SIZE_CEILING bytes
+  PUSH_JOBS   the workflows a push to main starts can hold more than PUSH_JOB_CEILING runners
+              at once, or one of their jobs has a matrix this reader cannot expand or a
+              `needs` cycle
+  PUSH_TIME   the longest `needs` chain of a push run's jobs, by `timeout-minutes`, is longer
+              than PUSH_MINUTES_CEILING
 
 The expiry makes the check depend on the calendar on purpose: a soft site that
 nobody revisits turns Layer C0 red on its own date.
 
+A workflow file too large loses every verdict of its jobs at once, more quietly
+than a soft site does. GitHub starts no run of a workflow file larger than 500 KB:
+"Each workflow file in the .github/workflows directory must be 500 KB or smaller
+to trigger a run" (https://docs.github.com/en/actions/reference/limits, "Workflow
+file size"). A push then makes a run with no job whose only word is "workflow file
+issue", and so does every push after it. ci.yml reached the limit one job at a
+time: a run of it at 510,000 bytes started and one at 517,361 bytes did not, so the
+500 KB is WORKFLOW_SIZE_LIMIT, 512,000 bytes. OVERSIZE fails a file at
+WORKFLOW_SIZE_CEILING, a few jobs short of the limit, so the file is split (into a
+second workflow, a reusable workflow or a composite action, as GitHub advises)
+while each of its runs still starts. The size is the file's on disk.
+
+A push that asks for more runners than it gets loses its verdict as surely. The
+account's twenty runners are shared with another repository that holds about
+fourteen, and the owner held a push to six runners and 60 minutes (2026-12-06;
+docs/verdicts-in-the-fleet.md, "One push in six slots"). A run that asks for more
+queues for hours, every landing behind it waits in its concurrency group and is
+replaced with no job run, and main goes ungraded: run 47711311365 made 42 jobs, and
+70 minutes after it started 32 of them still waited. PUSH_JOBS counts the jobs of
+every workflow a push to main starts, a matrix row as a job, leaving out a job whose
+`if` names the night alone (in the words `lanes_gate.py` holds such a
+workflow's jobs to), and takes the most of them that no `needs` orders: two jobs
+of which one waits for the other never hold runners together. That is the width of
+the order, which Dilworth's theorem gives as the jobs less a largest matching of
+each to one that waits for it. PUSH_TIME adds the `timeout-minutes` along each
+`needs` chain of those jobs; a job that declares none counts GitHub's 360. Both
+read what the workflows allow, not what a run took: the wait for a free runner is
+in neither.
+
 ## Hosted (--hosted <run-id>... | --hosted-last [N])
 
-Reads each named run, or the last N completed push runs on main of every
-workflow with a declared site (N defaults to the largest window a declaration
+Reads each named run, or the last N completed push runs and the last N completed
+scheduled runs on main of every workflow with a declared site (a lane judged once a
+night runs only in the scheduled ones, and a job a run did not start is left out of
+its reading) (N defaults to the largest window a declaration
 needs), through `gh api repos/<owner>/<repo>/actions/...` with the owner and repo
 read from `git remote get-url origin`. A job-level site is read from its job's
 conclusion; a step-level one from its section of the job log, from
 `##[group]Run <first line of its script>` to the next step: any `##[error]` line in
-it is red, and for a warning-swallow step any `##[warning]` line too.
+it is red, and for a warning-swallow step any `##[warning]` line too. A step that
+calls an action opens `##[group]Run <the action>` and the action's own steps open
+groups inside it, so its section runs to the group of the job's next step that ran,
+which the jobs API names; one action called twice in a job is told apart by which
+of the calls ran, and a count of groups those steps do not account for is unread.
 
 Per instance of the job (a matrix row), newest run first, leaving out the runs
 it did not run in: FAIL when the newest red streak is longer than
@@ -114,6 +161,22 @@ WORKFLOWS_DIR = ".github/workflows"
 DECLARATIONS = "deploy/soft_jobs.json"
 
 MAX_TERM_DAYS = 90
+#: GitHub's 500 KB per workflow file, in the bytes a run of ci.yml measured it at.
+WORKFLOW_SIZE_LIMIT = 512_000
+#: The largest workflow file OVERSIZE passes: about 30 KB, a few jobs, under the limit.
+WORKFLOW_SIZE_CEILING = 480_000
+#: The most runners one push to main may hold at once (the owner's decision, in the docstring).
+PUSH_JOB_CEILING = 6
+#: The most minutes the longest `needs` chain of a push's jobs may take, by the same decision.
+PUSH_MINUTES_CEILING = 60
+#: GitHub's `timeout-minutes` of a job that declares none.
+DEFAULT_JOB_MINUTES = 360
+#: How a job's `if` names its run in a workflow a push starts that has a night (a dispatch with
+#: the `night` input), in the words `lanes_gate.py` (CADENCE) holds it to: a push job, a
+#: push-only job, a job of the night. The same text as there, which the selftest holds.
+PUSH_RUN = "(github.event_name != 'workflow_dispatch' || !inputs.night)"
+PUSH_ONLY = "github.event_name == 'push'"
+NIGHTLY_RUN = "(github.event_name == 'workflow_dispatch' && inputs.night)"
 SOON_DAYS = 14
 MIN_PROSE = 20
 GH_TIMEOUT_S = 120
@@ -179,6 +242,11 @@ class Site:
     line: int = 0
     instances: list[str] | None = None
     anchor: str | None = None
+    # A step that calls an action: the names of the job's earlier steps calling the same
+    # one, and (name, anchor) of every step after it, which bound its section of the log.
+    calls_action: bool = False
+    before: list = field(default_factory=list)
+    after: list = field(default_factory=list)
 
     @property
     def key(self) -> tuple:
@@ -320,8 +388,9 @@ def text_sites(rel: str, text: str) -> tuple[list, list]:
     return found, problems
 
 
-def render_instances(job_key: str, job: dict):
-    """The job's run names, one per matrix row, or None when one cannot be rendered."""
+def matrix_rows(job: dict):
+    """The rows of the job's matrix as GitHub expands it, each a dict of its values: [{}] for a
+    job with no matrix, None for a matrix this reader cannot expand."""
     strategy = job.get("strategy")
     matrix = strategy.get("matrix") if isinstance(strategy, dict) else None
     combos: list = [{}]
@@ -347,6 +416,14 @@ def render_instances(job_key: str, job: dict):
                     matched = True
             if not matched:
                 combos.append(dict(inc))
+    return combos
+
+
+def render_instances(job_key: str, job: dict):
+    """The job's run names, one per matrix row, or None when one cannot be rendered."""
+    combos = matrix_rows(job)
+    if combos is None:
+        return None
     template = job.get("name")
     names = []
     for c in combos:
@@ -378,6 +455,12 @@ def step_anchor(step: dict):
 
 def anchor_regex(anchor: str):
     return re.compile(".*?".join(re.escape(p) for p in ANY_EXPR.split(anchor)))
+
+
+def _plain_name(step: dict) -> bool:
+    """Whether the jobs API lists the step under the name the workflow spells."""
+    name = step.get("name")
+    return isinstance(name, str) and bool(name.strip()) and not ANY_EXPR.search(name)
 
 
 def scan_workflow(rel: str, text: str, scan: Scan) -> None:
@@ -416,15 +499,41 @@ def scan_workflow(rel: str, text: str, scan: Scan) -> None:
                         "step by its rendered name, which a declaration cannot spell"
                     )
                 anchor = anchors[idx]
-                if anchor is None or anchors.count(anchor) > 1:
+                calls_action = anchor is not None and not isinstance(step.get("run"), str)
+                twins = [i for i, a in enumerate(anchors) if a == anchor and i != idx]
+                before: list = []
+                after: list = []
+                if anchor is None or (twins and not calls_action):
                     why = "missing" if anchor is None else "shared by another step of the job"
                     scan.problems.append(
                         f"UNREADABLE {rel}: job {job_key}, step {name!r}: its log anchor "
                         f"{anchor!r} is {why}, so the hosted reading cannot find its section"
                     )
+                elif calls_action:
+                    earlier = [steps[i] for i in twins if i < idx]
+                    unnamed = sum(1 for s in earlier + steps[idx + 1:] if not _plain_name(s))
+                    if unnamed:
+                        scan.problems.append(
+                            f"UNREADABLE {rel}: job {job_key}, step {name!r} calls an action, "
+                            "whose log section ends at the job's next step that ran: "
+                            f"{unnamed} step(s) after it, or calling the same action before it, "
+                            "have no plain `name:`, so the jobs API cannot say which of them ran"
+                        )
+                    before = [s.get("name") for s in earlier]
+                    after = [(s.get("name"), anchors[i]) for i, s in enumerate(steps) if i > idx]
                 for kind in kinds:
                     job_sites.append(
-                        Site(rel, job_key, name, kind, instances=instances, anchor=anchor)
+                        Site(
+                            rel,
+                            job_key,
+                            name,
+                            kind,
+                            instances=instances,
+                            anchor=anchor,
+                            calls_action=calls_action,
+                            before=before,
+                            after=after,
+                        )
                     )
             if job_sites and instances is None:
                 scan.problems.append(
@@ -643,12 +752,229 @@ def check(texts: dict, doc, today: date):
     return problems, scan, decls
 
 
-def read_tree():
+def oversize(sizes: dict) -> list:
+    """The OVERSIZE problems of workflow files, given each file's size in bytes by its path."""
+    problems = []
+    for rel in sorted(sizes):
+        size = sizes[rel]
+        if size <= WORKFLOW_SIZE_CEILING:
+            continue
+        if size > WORKFLOW_SIZE_LIMIT:
+            past = f"past GitHub's limit of {WORKFLOW_SIZE_LIMIT:,}, so no run of it starts"
+        else:
+            past = (
+                f"{WORKFLOW_SIZE_LIMIT - size:,} bytes under GitHub's limit of "
+                f"{WORKFLOW_SIZE_LIMIT:,}"
+            )
+        problems.append(
+            f"OVERSIZE {rel}: {size:,} bytes, over the ceiling of {WORKFLOW_SIZE_CEILING:,} "
+            f"({past}); move jobs to another workflow, a reusable workflow or a composite action"
+        )
+    return problems
+
+
+def _workflow_files() -> list:
     wf_dir = ROOT / WORKFLOWS_DIR
+    if not wf_dir.is_dir():
+        return []
+    return sorted(list(wf_dir.glob("*.yml")) + list(wf_dir.glob("*.yaml")))
+
+
+def workflow_sizes() -> dict:
+    return {f"{WORKFLOWS_DIR}/{p.name}": p.stat().st_size for p in _workflow_files()}
+
+
+def _triggers(doc: dict) -> dict:
+    """The events that start a workflow, each with its filters. PyYAML reads `on` as True."""
+    on = doc.get("on", doc.get(True))
+    if isinstance(on, str):
+        return {on: None}
+    if isinstance(on, list):
+        return {str(event): None for event in on}
+    if isinstance(on, dict):
+        return {str(event): filters for event, filters in on.items()}
+    return {}
+
+
+def starts_on_push_to_main(doc) -> bool:
+    """Whether a push to main starts the workflow: a `push` trigger whose filters let main's
+    branch through (one of tags alone, or of branches that are not main, does not)."""
+    if not isinstance(doc, dict):
+        return False
+    triggers = _triggers(doc)
+    if "push" not in triggers:
+        return False
+    push = triggers["push"]
+    if not isinstance(push, dict):
+        return True
+    branches = push.get("branches")
+    if isinstance(branches, list):
+        return any(branch in ("main", "*", "**") for branch in branches)
+    ignored = push.get("branches-ignore")
+    if isinstance(ignored, list):
+        return "main" not in ignored
+    return "tags" not in push
+
+
+def on_push_run(job: dict) -> bool:
+    """Whether a push runs the job: a job whose `if` names the night alone does not; one that
+    names neither run, or both, is counted."""
+    cond = str(job.get("if") or "")
+    return not (NIGHTLY_RUN in cond and PUSH_RUN not in cond and PUSH_ONLY not in cond)
+
+
+def _needs(job: dict) -> list:
+    needs = job.get("needs")
+    if isinstance(needs, str):
+        return [needs]
+    if isinstance(needs, list):
+        return [str(n) for n in needs]
+    return []
+
+
+def _minutes(job: dict) -> int:
+    value = job.get("timeout-minutes")
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    return DEFAULT_JOB_MINUTES
+
+
+def _earlier(needs: dict) -> dict:
+    """Each job's jobs it waits for, directly or through others; ValueError naming the job a
+    walk of `needs` met twice."""
+    out: dict = {}
+
+    def walk(job: str, path: set) -> set:
+        if job in out:
+            return out[job]
+        if job in path:
+            raise ValueError(job)
+        path.add(job)
+        got: set = set()
+        for n in needs[job]:
+            if n in needs:
+                got.add(n)
+                got |= walk(n, path)
+        path.discard(job)
+        out[job] = got
+        return got
+
+    for job in needs:
+        walk(job, set())
+    return out
+
+
+def widest(rows: dict, earlier: dict) -> int:
+    """The most runners the jobs (`rows[job]` runners each) can hold at once: the width of the
+    order `earlier` puts on them, the runners less a largest matching of each runner to one
+    that waits for it (Dilworth's theorem)."""
+    nodes = [job for job in sorted(rows) for _ in range(rows[job])]
+    later = [
+        [v for v, w in enumerate(nodes) if nodes[u] in earlier[w]] for u in range(len(nodes))
+    ]
+    taken: dict = {}
+
+    def augment(u: int, seen: set) -> bool:
+        for v in later[u]:
+            if v in seen:
+                continue
+            seen.add(v)
+            if v not in taken or augment(taken[v], seen):
+                taken[v] = u
+                return True
+        return False
+
+    return len(nodes) - sum(1 for u in range(len(nodes)) if augment(u, set()))
+
+
+def longest(jobs: dict, needs: dict, pushed: set) -> tuple:
+    """(minutes, jobs) of the longest `needs` chain by `timeout-minutes`, of the jobs a push
+    runs; a job it skips takes no time and still orders the jobs around it."""
+    best: dict = {}
+
+    def walk(job: str) -> tuple:
+        if job in best:
+            return best[job]
+        before = (0, [])
+        for n in sorted(set(needs[job])):
+            if n in needs:
+                got = walk(n)
+                if got[0] > before[0]:
+                    before = got
+        own = [job] if job in pushed else []
+        best[job] = (before[0] + (_minutes(jobs[job]) if own else 0), before[1] + own)
+        return best[job]
+
+    top = (0, [])
+    for job in sorted(needs):
+        got = walk(job)
+        if got[0] > top[0]:
+            top = got
+    return top
+
+
+def push_load(texts: dict) -> tuple:
+    """(problems, runners, minutes): the PUSH_JOBS and PUSH_TIME problems of the workflows (texts
+    by path) a push to main starts, the most runners they can hold at once and the longest
+    chain of their jobs in minutes."""
+    problems: list = []
+    widths: list = []
+    minutes = 0
+    for rel in sorted(texts):
+        try:
+            doc = _yaml_load(texts[rel], rel)
+        except Unreadable:
+            continue
+        if not starts_on_push_to_main(doc):
+            continue
+        raw = doc.get("jobs")
+        jobs = {}
+        if isinstance(raw, dict):
+            jobs = {str(k): v for k, v in raw.items() if isinstance(v, dict)}
+        triggers = _triggers(doc)
+        pushed = {key for key, job in jobs.items() if on_push_run(job)}
+        rows: dict = {}
+        for key in sorted(pushed):
+            combos = matrix_rows(jobs[key])
+            if combos is None:
+                problems.append(
+                    f"PUSH_JOBS {rel} [{key}]: a matrix this reader cannot expand, so the runners "
+                    "a push holds cannot be counted; write its rows out"
+                )
+                rows[key] = 1
+            else:
+                rows[key] = len(combos)
+        needs = {key: _needs(job) for key, job in jobs.items()}
+        try:
+            earlier = _earlier(needs)
+        except ValueError as exc:
+            problems.append(
+                f"PUSH_JOBS {rel}: job {exc} is on a cycle of `needs`, so no run of it starts"
+            )
+            continue
+        widths.append((rel, widest(rows, earlier)))
+        took, chain = longest(jobs, needs, pushed)
+        minutes = max(minutes, took)
+        if took > PUSH_MINUTES_CEILING:
+            problems.append(
+                f"PUSH_TIME {rel}: the longest chain of a push run's jobs by `timeout-minutes` is "
+                f"{took} min ({' -> '.join(chain)}), over the ceiling of {PUSH_MINUTES_CEILING}; a "
+                f"job that declares none counts GitHub's {DEFAULT_JOB_MINUTES}"
+            )
+    runners = sum(width for _, width in widths)
+    if runners > PUSH_JOB_CEILING:
+        each = ", ".join(f"{rel} {width}" for rel, width in widths)
+        problems.append(
+            f"PUSH_JOBS a push to main can hold {runners} runners at once ({each}), over the "
+            f"ceiling of {PUSH_JOB_CEILING}; move the jobs whose lanes can wait to the night"
+        )
+    return problems, runners, minutes
+
+
+def read_tree():
     texts = {}
-    if wf_dir.is_dir():
-        for p in sorted(list(wf_dir.glob("*.yml")) + list(wf_dir.glob("*.yaml"))):
-            texts[f"{WORKFLOWS_DIR}/{p.name}"] = p.read_text(encoding="utf-8")
+    for p in _workflow_files():
+        texts[f"{WORKFLOWS_DIR}/{p.name}"] = p.read_text(encoding="utf-8")
     path = ROOT / DECLARATIONS
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
@@ -669,6 +995,9 @@ def run_check(today: date) -> int:
         print(f"soft-job gate FAIL: {DECLARATIONS} is missing", file=sys.stderr)
         return EXIT_FAIL
     problems, scan, decls = check(texts, doc, today)
+    problems += oversize(workflow_sizes())
+    load, runners, minutes = push_load(texts)
+    problems += load
     if problems:
         print(f"soft-job gate FAIL: {len(problems)} problem(s)", file=sys.stderr)
         for p in problems:
@@ -681,6 +1010,10 @@ def run_check(today: date) -> int:
                 f"  soft-job gate: {decl.get('job')} / {decl.get('step')!r} lapses on {lapse}, "
                 f"{(lapse - today).days} day(s) from now"
             )
+    print(
+        f"  soft-job gate: a push to main holds at most {runners} of {PUSH_JOB_CEILING} runner(s) "
+        f"at once, its longest chain of jobs {minutes} of {PUSH_MINUTES_CEILING} min"
+    )
     nearest = min((lapse for lapse, _ in lapses if lapse is not None), default=None)
     print(
         f"  soft-job gate: {len(scan.sites)} soft site(s) in {scan.workflows} workflow(s), each "
@@ -697,20 +1030,71 @@ def normalize_log(raw: bytes) -> list:
     return [LOG_STAMP.sub("", line.rstrip("\r")) for line in text.split("\n")]
 
 
+def _groups(lines: list, anchor: str, start: int = 0) -> list:
+    """Where the log opens `Run <anchor>`, from line `start` on."""
+    rx = anchor_regex(anchor)
+    return [
+        i
+        for i in range(start, len(lines))
+        if lines[i].startswith(GROUP_RUN) and rx.fullmatch(lines[i][len(GROUP_RUN):].strip())
+    ]
+
+
 def step_section(lines: list, anchor: str):
     """The lines of the one step whose group opens with `Run <anchor>`, or None."""
-    rx = anchor_regex(anchor)
-    starts = [
-        i
-        for i, line in enumerate(lines)
-        if line.startswith(GROUP_RUN) and rx.fullmatch(line[len(GROUP_RUN):].strip())
-    ]
+    starts = _groups(lines, anchor)
     if len(starts) != 1:
         return None
     end = starts[0] + 1
     while end < len(lines) and not lines[end].startswith(GROUP_RUN) and lines[end] not in SECTION_ENDS:
         end += 1
     return lines[starts[0]:end]
+
+
+def _ran(job: dict, name):
+    """Whether the job's one step of that name ran; None when the jobs API does not say."""
+    found = [s for s in job.get("steps") or [] if isinstance(s, dict) and s.get("name") == name]
+    if len(found) != 1 or found[0].get("conclusion") is None:
+        return None
+    return found[0]["conclusion"] != "skipped"
+
+
+def action_section(lines: list, site: Site, job: dict) -> tuple:
+    """(section, None) of a step that calls an action, or (None, why it cannot be told).
+
+    The action's own steps open groups of their own, so the section does not end at the
+    next group: it ends where the job's next step that ran opens its. Which steps ran is
+    the jobs API's answer. A step of an action can open the very group a step of the job
+    opens, so a count of groups the steps that ran do not account for is no reading.
+    """
+    earlier = [_ran(job, name) for name in site.before]
+    later = [(_ran(job, name), anchor) for name, anchor in site.after]
+    if None in earlier or any(ran is None for ran, _ in later):
+        return None, "the jobs API does not say which of the job's other steps ran"
+    calls = _groups(lines, site.anchor)
+    nth = sum(earlier)
+    want = nth + 1 + sum(1 for ran, anchor in later if ran and anchor == site.anchor)
+    if len(calls) != want:
+        return None, f"{len(calls)} log group(s) `Run {site.anchor}` for the {want} call(s) that ran"
+    begin = calls[nth]
+    end = len(lines)
+    following = [anchor for ran, anchor in later if ran]
+    if following:
+        nxt = following[0]
+        if nxt is None:
+            return None, "the job's next step that ran has no log anchor"
+        opens = _groups(lines, nxt, begin + 1)
+        if len(opens) != following.count(nxt):
+            return None, (
+                f"{len(opens)} log group(s) `Run {nxt}` after the step for the "
+                f"{following.count(nxt)} step(s) that ran"
+            )
+        end = opens[0]
+    for i in range(begin + 1, end):
+        if lines[i] in SECTION_ENDS:
+            end = i
+            break
+    return lines[begin:end], None
 
 
 def _ran_a_step(job: dict) -> bool:
@@ -758,9 +1142,14 @@ def read_site(site: Site, job, log) -> tuple:
         lines = log(job["id"])
     except Unreadable as exc:
         return UNREAD, str(exc)
-    section = step_section(lines, site.anchor)
-    if section is None:
-        return UNREAD, f"no single log group `Run {site.anchor}`"
+    if site.calls_action:
+        section, why = action_section(lines, site, job)
+        if section is None:
+            return UNREAD, why
+    else:
+        section = step_section(lines, site.anchor)
+        if section is None:
+            return UNREAD, f"no single log group `Run {site.anchor}`"
     marks = ("##[error]",) if site.kind == KIND_COE else ("##[error]", "##[warning]")
     hits = [line for line in section if line.startswith(marks)]
     if hits:
@@ -939,6 +1328,40 @@ def origin_repo() -> tuple:
     return m.group(1), m.group(2)
 
 
+#: The events of a main run: a push judges the lanes a push runs, a schedule the lanes judged
+#: once a night. The API filters one event a request, so each is read and the two are merged.
+MAIN_EVENTS = ("push", "schedule")
+
+
+def main_events(doc) -> tuple:
+    """The events whose runs on main are the workflow's main runs: its push and scheduled runs,
+    and its dispatched ones when a dispatch starts it. The nights are dispatched once main moved
+    (night-dispatch.yml, docs/design/hosted-verdict-flow.md 2.4). A dispatch whose inputs narrow
+    its run (ci.yml's night, platform.yml's `host`) starts fewer jobs, and a job a run did not
+    start reads as not run (`read_site`), which no judgement counts."""
+    triggers = _triggers(doc) if isinstance(doc, dict) else {}
+    if "workflow_dispatch" not in triggers:
+        return MAIN_EVENTS
+    return (*MAIN_EVENTS, "workflow_dispatch")
+
+
+#: The name a run of a release candidate carries after its workflow's own (`<title> @ <sha>`,
+#: scripts/lib/night_dispatch.py): it is dispatched on main, and judges another commit than main's.
+CANDIDATE_RUN = re.compile(r" @ [0-9a-f]{40}$")
+
+
+def newest_first(by_event) -> list:
+    """The runs of every event in one list, newest first, each run once, with no run of a
+    release candidate: such a run says nothing of main's own soft jobs."""
+    seen: dict = {}
+    for runs in by_event:
+        for run in runs:
+            if CANDIDATE_RUN.search(str(run.get("display_title") or "")):
+                continue
+            seen.setdefault(run.get("id"), run)
+    return sorted(seen.values(), key=lambda r: str(r.get("created_at") or ""), reverse=True)
+
+
 class Api:
     def __init__(self, owner: str, repo: str):
         self.base = f"repos/{owner}/{repo}/actions"
@@ -949,14 +1372,18 @@ class Api:
             raise Unreadable(f"run {run_id}: the answer carries no run")
         return doc
 
-    def main_runs(self, workflow: str, n: int) -> list:
+    def main_runs(self, workflow: str, n: int, events: tuple = MAIN_EVENTS) -> list:
         name = workflow.rsplit("/", 1)[-1]
-        doc = _gh_json(
-            f"{self.base}/workflows/{name}/runs?branch=main&event=push&status=completed&per_page={n}"
-        )
-        if not isinstance(doc, dict) or not isinstance(doc.get("workflow_runs"), list):
-            raise Unreadable(f"{workflow}: the answer carries no `workflow_runs` list")
-        return doc["workflow_runs"]
+        by_event = []
+        for event in events:
+            doc = _gh_json(
+                f"{self.base}/workflows/{name}/runs?branch=main&event={event}"
+                f"&status=completed&per_page={n}"
+            )
+            if not isinstance(doc, dict) or not isinstance(doc.get("workflow_runs"), list):
+                raise Unreadable(f"{workflow}: the {event} answer carries no `workflow_runs` list")
+            by_event.append(doc["workflow_runs"])
+        return newest_first(by_event)
 
     def jobs(self, run_id) -> list:
         out: list = []
@@ -1001,7 +1428,7 @@ def run_hosted(argv: list) -> int:
             for rid in argv[1:]:
                 run = api.run(rid)
                 wf = str(run.get("path") or "").split("@", 1)[0]
-                if run.get("head_branch") != "main" or run.get("event") != "push":
+                if run.get("head_branch") != "main" or run.get("event") not in MAIN_EVENTS:
                     print(
                         f"soft-job hosted: run {rid} is a {run.get('event')} run on "
                         f"{run.get('head_branch')}; read as given"
@@ -1012,8 +1439,9 @@ def run_hosted(argv: list) -> int:
         else:
             n = int(argv[1]) if len(argv) == 2 else window
             for wf in sorted({s.workflow for s, _ in entries}):
-                runs_by_wf[wf] = api.main_runs(wf, n)
-                print(f"soft-job hosted: {wf}: {len(runs_by_wf[wf])} completed main push run(s)")
+                events = main_events(_yaml_load(texts.get(wf) or "", wf))
+                runs_by_wf[wf] = api.main_runs(wf, n, events)
+                print(f"soft-job hosted: {wf}: {len(runs_by_wf[wf])} completed main run(s) of {', '.join(events)}")
     except Unreadable as exc:
         print(f"soft-job hosted NOT-MEASURED: {exc}", file=sys.stderr)
         return EXIT_NOT_MEASURED
@@ -1057,6 +1485,32 @@ jobs:
     steps:
       - name: dry run
         run: cargo publish --dry-run || echo "::warning::dry run failed"
+"""
+
+ACTION = "./.github/actions/programs"
+FIXTURE_CALLS = f"""\
+name: Calls
+on:
+  push:
+    branches: [main]
+jobs:
+  called:
+    runs-on: windows-latest
+    steps:
+      - name: build
+        run: cargo build
+      - name: first arm
+        continue-on-error: true
+        uses: {ACTION}
+        with:
+          arm: first
+      - name: second arm
+        continue-on-error: true
+        uses: {ACTION}
+        with:
+          arm: second
+      - name: sizes
+        run: bash sizes.sh
 """
 
 
@@ -1189,6 +1643,23 @@ def _selftest_static(say) -> None:
     )
     got = run(_fixture_decls(), shared)
     say("UNREADABLE: two steps of a job share a log anchor", has(got, "UNREADABLE"), got)
+    calls = scan_tree({FX: FIXTURE_CALLS})
+    first = calls.sites.get((FX, "called", "first arm", KIND_COE))
+    second = calls.sites.get((FX, "called", "second arm", KIND_COE))
+    sizes = ("sizes", "bash sizes.sh")
+    say(
+        "one action called twice is two sites, each bounded by the steps around it",
+        not calls.problems
+        and first is not None
+        and second is not None
+        and (first.calls_action, first.before, first.after) == (True, [], [("second arm", ACTION), sizes])
+        and (second.calls_action, second.before, second.after) == (True, ["first arm"], [sizes]),
+        (calls.problems, first, second),
+    )
+    got = scan_tree(
+        {FX: FIXTURE_CALLS.replace("      - name: sizes\n        run:", "      - run:")}
+    ).problems
+    say("UNREADABLE: an unnamed step after a step that calls an action", has(got, "UNREADABLE"), got)
     doc = _fixture_decls()
     doc["sites"][1]["observe_only"] = {"plain (macos-latest)": "a row the job does not have, for the arm"}
     say("UNREADABLE: an observe-only key that is no instance", has(run(doc), "UNREADABLE"), run(doc))
@@ -1209,6 +1680,136 @@ def _selftest_static(say) -> None:
 
     got = run(_fixture_decls(), texts={})
     say("EMPTY: no workflow read", has(got, "EMPTY"), got)
+
+    ci = f"{WORKFLOWS_DIR}/ci.yml"
+    got = oversize({ci: 431_179, f"{WORKFLOWS_DIR}/nightly.yml": 93_582})
+    say("control: workflow files under the size ceiling", not got, got)
+    got = oversize({ci: WORKFLOW_SIZE_CEILING})
+    say("control: a workflow file at the size ceiling exactly", not got, got)
+    got = oversize({ci: WORKFLOW_SIZE_CEILING + 1, FX: 10_000})
+    say(
+        "OVERSIZE: a workflow file one byte over the ceiling, and only it",
+        len(got) == 1 and got[0].startswith(f"OVERSIZE {ci}: 480,001 bytes")
+        and "31,999 bytes under GitHub's limit" in got[0],
+        got,
+    )
+    got = oversize({ci: 517_361})
+    say(
+        "OVERSIZE: a workflow file past GitHub's limit says no run starts",
+        len(got) == 1 and "517,361 bytes" in got[0] and "no run of it starts" in got[0],
+        got,
+    )
+    got = oversize({f"{WORKFLOWS_DIR}/b.yaml": 500_000, f"{WORKFLOWS_DIR}/a.yml": 490_000})
+    say(
+        "OVERSIZE: each workflow file over the ceiling is named, in path order",
+        [p.split(":")[0] for p in got]
+        == [f"OVERSIZE {WORKFLOWS_DIR}/a.yml", f"OVERSIZE {WORKFLOWS_DIR}/b.yaml"],
+        got,
+    )
+
+    px = f"{WORKFLOWS_DIR}/push.yml"
+    base = [
+        _push_job("a", 20, matrix="[0, 1]"),
+        _push_job("b", 30),
+        _push_job("c", 30),
+        _push_job("d", 30),
+        _push_job("g", 30),
+        _push_job("e", 5, needs="a", cond="${{ !cancelled() }}"),
+        _push_job("f", 10, needs="[a, b, c, d, e, g]", cond="always()"),
+    ]
+    got = push_load({px: _push_wf(base)})
+    say("control: a push of six runners at once and a 40-minute chain", got == ([], 6, 40), got)
+    got = push_load({px: _push_wf(base + [_push_job("h", 30)])})
+    say(
+        "PUSH_JOBS: a seventh job a push starts beside the others",
+        len(got[0]) == 1 and got[0][0].startswith("PUSH_JOBS a push to main can hold 7 runners")
+        and f"({px} 7)" in got[0][0],
+        got,
+    )
+    got = push_load({px: _push_wf(base + [_push_job("h", 30, needs="b")])})
+    say(
+        "control: a job that waits for another holds no runner beside it, at 60 minutes exactly",
+        got == ([], 6, 60),
+        got,
+    )
+    import lanes_gate  # the words of a run a job's `if` holds are lanes_gate's (CADENCE)
+
+    say("the words of each run are lanes_gate's",
+        (PUSH_RUN, PUSH_ONLY, NIGHTLY_RUN) == (lanes_gate.PUSH_RUN, lanes_gate.PUSH_ONLY, lanes_gate.NIGHTLY_RUN))
+    nightly_too = ("  push:\n    branches: [main]\n  workflow_dispatch:\n    inputs:\n      night:\n"
+                   "        type: boolean\n")
+    got = push_load({px: _push_wf(base + [_push_job("h", 30, cond=NIGHTLY_RUN)], on=nightly_too)})
+    say("control: a job of the night alone is not counted", got == ([], 6, 40), got)
+    got = push_load({px: _push_wf(base + [_push_job("h", 30)], on=nightly_too)})
+    say(
+        "PUSH_JOBS: a job that names neither run is counted",
+        len(got[0]) == 1 and got[0][0].startswith("PUSH_JOBS a push to main can hold 7"),
+        got,
+    )
+    others = {
+        f"{WORKFLOWS_DIR}/night.yml": _push_wf(
+            [_push_job("n1", 30), _push_job("n2", 30)], on="  schedule:\n    - cron: \"13 0 * * *\"\n"
+        ),
+        f"{WORKFLOWS_DIR}/tags.yml": _push_wf([_push_job("t1", 30)], on="  push:\n    tags: ['v*']\n"),
+        f"{WORKFLOWS_DIR}/side.yml": _push_wf([_push_job("s1", 30)], on="  push:\n    branches: [next]\n"),
+    }
+    got = push_load({px: _push_wf(base), **others})
+    say("control: workflows a push to main does not start are not counted", got == ([], 6, 40), got)
+    py2 = f"{WORKFLOWS_DIR}/push2.yml"
+    got = push_load({px: _push_wf(base), py2: _push_wf([_push_job("p", 5)])})
+    say(
+        "PUSH_JOBS: the workflows a push starts are summed",
+        len(got[0]) == 1 and f"can hold 7 runners at once ({px} 6, {py2} 1)" in got[0][0],
+        got,
+    )
+    slow = [j.replace("timeout-minutes: 5\n", "timeout-minutes: 45\n") for j in base]
+    got = push_load({px: _push_wf(slow)})
+    say(
+        "PUSH_TIME: a chain past 60 minutes is named job by job",
+        len(got[0]) == 1 and got[0][0].startswith(f"PUSH_TIME {px}: ")
+        and "is 75 min (a -> e -> f)" in got[0][0],
+        got,
+    )
+    bare = [_push_job("b")] + [j for j in base if not j.startswith("  b:")]
+    got = push_load({px: _push_wf(bare)})
+    say(
+        "PUSH_TIME: a job with no timeout counts GitHub's 360 minutes",
+        len(got[0]) == 1 and "is 370 min (b -> f)" in got[0][0] and "GitHub's 360" in got[0][0],
+        got,
+    )
+    loose = [_push_job("a", 20, matrix="${{ fromJSON('[0, 1]') }}")] + base[1:]
+    got = push_load({px: _push_wf(loose)})
+    say(
+        "PUSH_JOBS: a matrix this reader cannot expand is named",
+        len(got[0]) == 1 and got[0][0].startswith(f"PUSH_JOBS {px} [a]: a matrix"),
+        got,
+    )
+    got = push_load({px: _push_wf([_push_job("x", 5, needs="y"), _push_job("y", 5, needs="x")])})
+    say(
+        "PUSH_JOBS: a cycle of needs is named",
+        len(got[0]) == 1 and got[0][0].startswith(f"PUSH_JOBS {px}: job ")
+        and "is on a cycle of `needs`" in got[0][0],
+        got,
+    )
+
+
+def _push_wf(jobs: list, on: str = "  push:\n    branches: [main]\n") -> str:
+    """A workflow of the jobs' texts, started by `on`."""
+    return "name: Push\non:\n" + on + "jobs:\n" + "".join(jobs)
+
+
+def _push_job(key: str, minutes=None, needs=None, cond=None, matrix=None) -> str:
+    """One job's text; `needs` and `matrix` are YAML as written."""
+    lines = [f"  {key}:\n", "    runs-on: ubuntu-22.04\n"]
+    if minutes is not None:
+        lines.append(f"    timeout-minutes: {minutes}\n")
+    if needs is not None:
+        lines.append(f"    needs: {needs}\n")
+    if cond is not None:
+        lines.append(f"    if: {cond}\n")
+    if matrix is not None:
+        lines.append(f"    strategy:\n      matrix:\n        shard: {matrix}\n")
+    return "".join(lines)
 
 
 def _api_job(jid, name, conclusion, steps=(), started=True):
@@ -1240,6 +1841,28 @@ def _selftest_hosted(say) -> None:
 
     def no_log(_):
         raise Unreadable("no log in this arm")
+
+    pushes = [{"id": 3, "created_at": "2026-12-07T09:00:00Z"}, {"id": 1, "created_at": "2026-12-06T09:00:00Z"}]
+    nights = [{"id": 2, "created_at": "2026-12-07T02:43:00Z"}, {"id": 3, "created_at": "2026-12-07T09:00:00Z"}]
+    say(
+        "main runs: the push and the scheduled runs are one list, newest first, each run once",
+        [r["id"] for r in newest_first([pushes, nights])] == [3, 2, 1],
+    )
+    say("main runs: a workflow with no scheduled run reads its push runs", newest_first([pushes, []]) == pushes)
+    # Red if a release candidate's run, dispatched on main to judge another commit, is read as one
+    # of main's runs, or a run merely named with an @ is dropped.
+    candidate = {"id": 4, "created_at": "2026-12-07T10:00:00Z", "display_title": "CI night @ " + "a" * 40}
+    named = {"id": 5, "created_at": "2026-12-07T11:00:00Z", "display_title": "CI @ main"}
+    say("main runs: a release candidate's run is not one of main's",
+        [r["id"] for r in newest_first([pushes, nights + [candidate, named]])] == [5, 3, 2, 1])
+    # Red if a dispatch that narrows its run is read as a main run, or a whole one is not.
+    say("main events: a dispatch with no input is a main run",
+        main_events({"on": {"workflow_dispatch": None}}) == (*MAIN_EVENTS, "workflow_dispatch"))
+    say("main events: a dispatch with inputs is read too, the jobs it did not start as not run",
+        main_events({"on": {"schedule": [], "workflow_dispatch": {"inputs": {"only": {}}}}})
+        == (*MAIN_EVENTS, "workflow_dispatch"))
+    say("main events: a workflow with no dispatch reads its push and scheduled runs",
+        main_events({"on": {"push": None}}) == MAIN_EVENTS)
 
     def reading(site, job, log=no_log):
         return read_site(site, job, log)[0]
@@ -1288,6 +1911,46 @@ def _selftest_hosted(say) -> None:
     )
     got = read_site(swallow, pjob, lambda _: warned)
     say("swallow: a warning in its section is red", got[0] == RED, got)
+
+    calls = scan_tree({FX: FIXTURE_CALLS})
+    first = calls.sites[(FX, "called", "first arm", KIND_COE)]
+    second = calls.sites[(FX, "called", "second arm", KIND_COE)]
+
+    def called(first_arm="success", sizes="success"):
+        steps = [("build", "success"), ("first arm", first_arm), ("second arm", "success"), ("sizes", sizes)]
+        return _api_job(4, "called", "success", steps)
+
+    inner = ("##[group]Run bash toolchain.sh", "ok", "##[endgroup]", "##[group]Run python programs.py")
+    exit_1 = "##[error]Process completed with exit code 1."
+    both = _log(
+        "##[group]Run cargo build",
+        f"##[group]Run {ACTION}",
+        *inner,
+        exit_1,
+        f"##[group]Run {ACTION}",
+        *inner,
+        "every line PASS",
+        "##[group]Run bash sizes.sh",
+        exit_1,
+        "Post job cleanup.",
+    )
+    got = read_site(first, called(), lambda _: both)
+    say("action step: a red behind the groups the action's own steps open is the step's", got[0] == RED, got)
+    got = read_site(second, called(), lambda _: both)
+    say("action step: the second call reads neither the first's red nor the next step's", got[0] == GREEN, got)
+    one = _log(f"##[group]Run {ACTION}", *inner, exit_1, "Post job cleanup.")
+    got = read_site(second, called(first_arm="skipped", sizes="skipped"), lambda _: one)
+    say("action step: with the first call skipped the one group is the second's", got[0] == RED, got)
+    got = read_site(first, called(sizes="skipped"), lambda _: one)
+    say("action step: fewer groups than the calls that ran is unread, never green", got[0] == UNREAD, got)
+    alone = _api_job(4, "called", "success", [("second arm", "success")])
+    got = read_site(second, alone, lambda _: one)
+    say("action step: a job whose other steps the API does not list is unread", got[0] == UNREAD, got)
+    nested = _log(
+        f"##[group]Run {ACTION}", "##[group]Run bash sizes.sh", exit_1, "##[group]Run bash sizes.sh", "ok"
+    )
+    got = read_site(second, called(first_arm="skipped"), lambda _: nested)
+    say("action step: an action's step that opens the next step's group is unread", got[0] == UNREAD, got)
 
     for readings, allowance, want in (
         ([RED, GREEN], 1, "OK"),

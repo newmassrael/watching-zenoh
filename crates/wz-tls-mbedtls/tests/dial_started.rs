@@ -24,9 +24,9 @@ use std::time::{Duration, Instant};
 use rcgen::ExtendedKeyUsagePurpose;
 
 use common::{library, now_unix, serve, server_config, Authority};
-use wz_runtime_coop::session_drive::LinkOpenError;
 use wz_runtime_coop::stream_link::{StreamDial, StreamSocket};
 use wz_runtime_posix::stream::PosixTcpDial;
+use wz_session_core::transport_refusal::LinkOpenError;
 use wz_tls_mbedtls::channel::Trust;
 use wz_tls_mbedtls::stream::{ChainTrust, TlsDial, TlsStreamError};
 
@@ -41,7 +41,7 @@ fn chain_dial(authority: &Authority) -> TlsDial<PosixTcpDial> {
         Trust::roots(&authority.root_pem(), Some(now_unix())).expect("the roots"),
     ));
     TlsDial::chain(
-        PosixTcpDial,
+        PosixTcpDial::DEFAULT,
         ChainTrust {
             identity: None,
             roots: Some(roots),

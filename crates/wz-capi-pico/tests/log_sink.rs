@@ -1,0 +1,486 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+//
+//! The library's own log handed to a sink the program sets, through the C doors
+//! (`zext_log_set_callback`, `zext_log_set_level`).
+//!
+//! The sink, the level and the logger are the process's, so the tests run in a process of their
+//! own and one at a time (`alone`), each setting its own sink and leaving none set.
+
+#![cfg(feature = "log-sink")]
+
+use std::cell::Cell;
+use std::ffi::{c_void, CStr};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::thread::ThreadId;
+
+use wz_capi_pico::log_sink::{
+    zext_log_record_t, zext_log_set_callback, zext_log_set_level, zext_log_sink_t,
+    ZEXT_LOG_LEVEL_DEBUG, ZEXT_LOG_LEVEL_ERROR, ZEXT_LOG_LEVEL_OFF, ZEXT_LOG_LEVEL_WARN,
+};
+use wz_capi_pico::result::{ZResult, ZEXT_ERR_LOG_REENTERED, Z_OK};
+use wz_session_core::caps::LOG_MESSAGE_BYTES;
+
+/// The target the tests write their own records to.
+const TARGET: &str = "sink-test";
+
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+/// The process's sink held by one test at a time.
+fn alone() -> MutexGuard<'static, ()> {
+    ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A record as the sink copied it out in its call, with the thread it was called on.
+#[derive(Clone, Debug, PartialEq)]
+struct Seen {
+    level: u8,
+    module: String,
+    message: String,
+    dropped: u32,
+    truncated: bool,
+    thread: ThreadId,
+}
+
+/// What a test's sink was handed, how often its `drop` ran, and what the doors answered when it
+/// called them from inside its `write`.
+#[derive(Default)]
+struct Kept {
+    records: Mutex<Vec<Seen>>,
+    drops: AtomicUsize,
+    call_doors: AtomicBool,
+    answered: Mutex<Vec<(ZResult, ZResult)>>,
+}
+
+impl Kept {
+    /// A sink the process keeps for as long as it runs: a sink is the library's until its `drop`.
+    fn leaked() -> &'static Self {
+        Box::leak(Box::default())
+    }
+
+    /// The sink's table over this `Kept`.
+    fn sink(&'static self) -> zext_log_sink_t {
+        zext_log_sink_t {
+            struct_size: std::mem::size_of::<zext_log_sink_t>(),
+            context: std::ptr::from_ref(self).cast_mut().cast(),
+            write: Some(keep),
+            drop: Some(let_go),
+        }
+    }
+
+    /// The records of `module` handed to the sink so far.
+    fn of(&self, module: &str) -> Vec<Seen> {
+        self.records
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|seen| seen.module == module)
+            .cloned()
+            .collect()
+    }
+
+    /// The messages of `module` handed to the sink so far, with their levels.
+    fn messages(&self, module: &str) -> Vec<(u8, String)> {
+        self.of(module)
+            .into_iter()
+            .map(|seen| (seen.level, seen.message))
+            .collect()
+    }
+}
+
+/// The sink's `write`: copy the record out, and call the doors when the test asks.
+unsafe extern "C" fn keep(context: *mut c_void, record: *const zext_log_record_t) {
+    // SAFETY: the context is a leaked `Kept`, the record the library's for the call, its texts
+    // NUL-terminated.
+    let (kept, record) = unsafe { (&*(context as *const Kept), &*record) };
+    let text = |at: *const std::ffi::c_char| {
+        // SAFETY: as above.
+        unsafe { CStr::from_ptr(at) }.to_string_lossy().into_owned()
+    };
+    assert_eq!(record.struct_size, std::mem::size_of::<zext_log_record_t>());
+    kept.records
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(Seen {
+            level: record.level,
+            module: text(record.module),
+            message: text(record.message),
+            dropped: record.dropped,
+            truncated: record.truncated,
+            thread: std::thread::current().id(),
+        });
+    if kept.call_doors.swap(false, Ordering::SeqCst) {
+        // SAFETY: null is no sink; the door refuses it before reading it here.
+        let set = unsafe { zext_log_set_callback(std::ptr::null()) };
+        let level = zext_log_set_level(ZEXT_LOG_LEVEL_DEBUG);
+        kept.answered
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((set, level));
+    }
+}
+
+/// The sink's `drop`: counted.
+unsafe extern "C" fn let_go(context: *mut c_void) {
+    // SAFETY: the context is a leaked `Kept`.
+    unsafe { &*(context as *const Kept) }
+        .drops
+        .fetch_add(1, Ordering::SeqCst);
+}
+
+/// Set `kept`'s sink.
+fn set(kept: &'static Kept) {
+    let sink = kept.sink();
+    // SAFETY: a table of its size, whose calls stay valid for as long as the process runs.
+    assert_eq!(unsafe { zext_log_set_callback(&sink) }, Z_OK);
+}
+
+/// Set no sink.
+fn unset() {
+    // SAFETY: null is no sink.
+    assert_eq!(unsafe { zext_log_set_callback(std::ptr::null()) }, Z_OK);
+}
+
+/// Counts the times it is formatted.
+struct Counted<'a>(&'a Cell<u32>);
+
+impl std::fmt::Display for Counted<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.set(self.0.get() + 1);
+        f.write_str("counted")
+    }
+}
+
+/// A record at the level reaches the sink with its level, module and message at the next
+/// delivery, and one written with no target under "session"; one below the level is not formatted,
+/// and is once the level is lowered; with no sink set nothing is formatted, and the sink let go of
+/// had its `drop` run once. Turned red by a level read the wrong way round, a record without a
+/// target handed on under its module's path, a record formatted for no sink, or a sink dropped
+/// twice or never.
+#[test]
+fn a_record_at_the_level_reaches_the_sink_and_one_below_is_not_formatted() {
+    let _alone = alone();
+    let kept = Kept::leaked();
+    set(kept);
+    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
+    let formatted = Cell::new(0);
+    wz_session_core::diag_warn!(target: TARGET, "lost {}", 3);
+    wz_session_core::diag_debug!(target: TARGET, "{}", Counted(&formatted));
+    wz_session_core::diag::flush();
+    assert_eq!(
+        formatted.get(),
+        0,
+        "a record below the level is not formatted"
+    );
+    assert_eq!(
+        kept.messages(TARGET),
+        [(ZEXT_LOG_LEVEL_WARN, "lost 3".to_owned())]
+    );
+
+    // A record that names no target reaches the sink under "session", never the path of the module
+    // that wrote it.
+    wz_session_core::diag_warn!("untargeted {}", 7177);
+    wz_session_core::diag::flush();
+    assert!(
+        kept.messages("session")
+            .contains(&(ZEXT_LOG_LEVEL_WARN, "untargeted 7177".to_owned())),
+        "{:?}",
+        kept.records.lock().unwrap_or_else(PoisonError::into_inner)
+    );
+
+    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_DEBUG), Z_OK);
+    wz_session_core::diag_debug!(target: TARGET, "{}", Counted(&formatted));
+    wz_session_core::diag::flush();
+    assert_eq!(formatted.get(), 1);
+    assert_eq!(
+        kept.messages(TARGET).last(),
+        Some(&(ZEXT_LOG_LEVEL_DEBUG, "counted".to_owned()))
+    );
+
+    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_OFF), Z_OK);
+    wz_session_core::diag_error!(target: TARGET, "{}", Counted(&formatted));
+    assert_eq!(formatted.get(), 1, "off formats nothing");
+    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
+
+    unset();
+    assert_eq!(kept.drops.load(Ordering::SeqCst), 1, "dropped once");
+    wz_session_core::diag_error!(target: TARGET, "{}", Counted(&formatted));
+    wz_session_core::diag::flush();
+    assert_eq!(formatted.get(), 1, "with no sink nothing is formatted");
+    assert_eq!(kept.of(TARGET).len(), 2, "nor handed to the sink let go of");
+}
+
+/// A sink replaced is dropped once and handed nothing after; the records go to the one that
+/// replaced it, and the doors called from inside its `write` are refused, the sink and the level
+/// left as they were. Turned red by a replaced sink still written to, a drop run on the wrong
+/// sink, or a door that changed the sink from inside a delivery.
+#[test]
+fn a_sink_replaced_is_dropped_once_and_the_doors_are_refused_inside_write() {
+    let _alone = alone();
+    let (first, second) = (Kept::leaked(), Kept::leaked());
+    set(first);
+    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
+    set(second);
+    assert_eq!(first.drops.load(Ordering::SeqCst), 1);
+    assert_eq!(second.drops.load(Ordering::SeqCst), 0);
+
+    second.call_doors.store(true, Ordering::SeqCst);
+    wz_session_core::diag_warn!(target: TARGET, "to the second");
+    wz_session_core::diag::flush();
+    assert_eq!(
+        *second
+            .answered
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner),
+        [(ZEXT_ERR_LOG_REENTERED, ZEXT_ERR_LOG_REENTERED)]
+    );
+    wz_session_core::diag_warn!(target: TARGET, "still the second");
+    wz_session_core::diag_debug!(target: TARGET, "below the level kept");
+    wz_session_core::diag::flush();
+    assert!(
+        first.of(TARGET).is_empty(),
+        "the replaced sink is handed nothing"
+    );
+    assert_eq!(
+        second.messages(TARGET),
+        [
+            (ZEXT_LOG_LEVEL_WARN, "to the second".to_owned()),
+            (ZEXT_LOG_LEVEL_WARN, "still the second".to_owned()),
+        ]
+    );
+    unset();
+    assert_eq!(second.drops.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        first.drops.load(Ordering::SeqCst),
+        1,
+        "the first is not dropped again"
+    );
+}
+
+/// A message past the build's bound reaches the sink cut at the bound and marked; one of the
+/// bound is whole and unmarked. Turned red by a cut that is not marked, or a record that is not
+/// cut.
+#[test]
+fn a_message_past_the_bound_reaches_the_sink_cut_and_marked() {
+    let _alone = alone();
+    let kept = Kept::leaked();
+    set(kept);
+    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
+    let whole = "x".repeat(LOG_MESSAGE_BYTES);
+    wz_session_core::diag_warn!(target: TARGET, "{whole}");
+    wz_session_core::diag_error!(target: TARGET, "{whole}tail");
+    wz_session_core::diag::flush();
+    let seen: Vec<(u8, usize, bool)> = kept
+        .of(TARGET)
+        .into_iter()
+        .map(|seen| (seen.level, seen.message.len(), seen.truncated))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (ZEXT_LOG_LEVEL_WARN, LOG_MESSAGE_BYTES, false),
+            (ZEXT_LOG_LEVEL_ERROR, LOG_MESSAGE_BYTES, true),
+        ]
+    );
+    unset();
+}
+
+/// An open whose endpoint refuses the dial tells the library's log why, named by the endpoint,
+/// and the record reaches the sink by the open's return. Turned red by a refusal kept with no
+/// record, or a record left in the ring past the open.
+#[cfg(feature = "peer")]
+#[test]
+fn an_open_refused_by_its_endpoint_tells_the_sink_why() {
+    use wz_capi_pico::{
+        z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
+        z_owned_session_t, zp_config_insert, Z_CONFIG_CONNECT_KEY,
+    };
+    let _alone = alone();
+    let kept = Kept::leaked();
+    set(kept);
+    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
+    let locator = std::ffi::CString::new(format!(
+        "tcp/127.0.0.1:{}",
+        wz_host_test_support::free_port()
+    ))
+    .expect("no NUL");
+    // SAFETY: a fresh config, moved into the open, and a session the failed open left unopened.
+    let opened = unsafe {
+        let mut cfg: z_owned_config_t = std::mem::zeroed();
+        assert_eq!(z_config_default(&mut cfg), Z_OK);
+        assert_eq!(
+            zp_config_insert(
+                z_config_loan_mut(&mut cfg),
+                Z_CONFIG_CONNECT_KEY,
+                locator.as_ptr()
+            ),
+            Z_OK
+        );
+        let mut session: z_owned_session_t = std::mem::zeroed();
+        z_open(&mut session, z_config_move(&mut cfg), std::ptr::null())
+    };
+    assert_ne!(opened, Z_OK, "nothing listens on the port");
+    let link = kept.of("link");
+    assert!(
+        link.iter()
+            .any(|seen| seen.level == ZEXT_LOG_LEVEL_WARN && seen.message.contains("to dial: ")),
+        "the refusal reached the sink by the open's return: {link:?}"
+    );
+    unset();
+}
+
+/// In sessions the application drives, every record is handed on a drive thread: the listener's
+/// and the dialer's, each its session's opening thread, and the end of the dialer's link, which the
+/// listener's close makes and the dialer's step writes, reaches the sink. The ring is the
+/// process's and a delivery hands on whatever it holds, so that record is handed on by the
+/// dialer's step, or by the listener's close where its delivery began after the record was
+/// written. Turned red by a delivery on a thread of the library, or a link's end that tells the
+/// sink nothing.
+#[cfg(all(
+    feature = "peer",
+    feature = "multi-thread",
+    feature = "session-step",
+    feature = "config-drive"
+))]
+#[test]
+fn in_sessions_the_application_drives_records_are_handed_on_their_drive_threads() {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+    use wz_capi_pico::drive_mode::{zext_config_set_drive, ZEXT_DRIVE_APPLICATION};
+    use wz_capi_pico::session_step::{zext_session_step, zext_session_step_report_t};
+    use wz_capi_pico::{
+        z_close, z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
+        z_owned_session_t, z_session_drop, z_session_loan, z_session_loan_mut, z_session_move,
+        zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
+    };
+
+    /// A session the application drives, of one locator under `key`, opened on this thread.
+    unsafe fn open_driven(key: u8, locator: &CStr) -> z_owned_session_t {
+        let mut cfg: z_owned_config_t = std::mem::zeroed();
+        assert_eq!(z_config_default(&mut cfg), Z_OK);
+        assert_eq!(
+            zp_config_insert(z_config_loan_mut(&mut cfg), key, locator.as_ptr()),
+            Z_OK
+        );
+        assert_eq!(
+            zext_config_set_drive(z_config_loan_mut(&mut cfg), ZEXT_DRIVE_APPLICATION),
+            Z_OK
+        );
+        let mut session: z_owned_session_t = std::mem::zeroed();
+        assert_eq!(
+            z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
+            Z_OK
+        );
+        session
+    }
+
+    /// Tells the listener to close when dropped.
+    struct CloseOnDrop(Arc<AtomicBool>);
+    impl Drop for CloseOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    let _alone = alone();
+    let kept = Kept::leaked();
+    set(kept);
+    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
+    let locator = Arc::new(
+        std::ffi::CString::new(format!(
+            "tcp/127.0.0.1:{}",
+            wz_host_test_support::free_port()
+        ))
+        .expect("no NUL"),
+    );
+    let (listening, close) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let listener = {
+        let (locator, listening, close) = (locator.clone(), listening.clone(), close.clone());
+        std::thread::spawn(move || {
+            // SAFETY: a session of this thread, stepped and closed on it alone.
+            unsafe {
+                let mut session = open_driven(Z_CONFIG_LISTEN_KEY, &locator);
+                listening.store(true, Ordering::SeqCst);
+                while !close.load(Ordering::SeqCst) {
+                    zext_session_step(z_session_loan(&session), 10, std::ptr::null_mut());
+                }
+                z_close(z_session_loan_mut(&mut session), std::ptr::null());
+                z_session_drop(z_session_move(&mut session));
+            }
+            std::thread::current().id()
+        })
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !listening.load(Ordering::SeqCst) {
+        assert!(Instant::now() < deadline, "the listener did not open");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let dialer = {
+        let (locator, close) = (locator.clone(), close.clone());
+        std::thread::spawn(move || {
+            // The listener is let go of however the dialer ends, so a failed dialer fails the
+            // test rather than leaving it waiting on the listener's thread.
+            let _close = CloseOnDrop(close.clone());
+            // SAFETY: a session of this thread, stepped and closed on it alone.
+            unsafe {
+                let mut session = open_driven(Z_CONFIG_CONNECT_KEY, &locator);
+                // The listener closes once the dialer's link is up, and the link's end is told on
+                // one of the dialer's steps.
+                let deadline = Instant::now() + Duration::from_secs(10);
+                let mut report = zext_session_step_report_t::default();
+                while report.faces_up == 0 {
+                    assert!(
+                        Instant::now() < deadline,
+                        "the dialer's link did not come up"
+                    );
+                    zext_session_step(z_session_loan(&session), 10, &mut report);
+                }
+                close.store(true, Ordering::SeqCst);
+                let ended = format!(
+                    "link to {} ended: ",
+                    locator.to_str().expect("a locator of ASCII")
+                );
+                while !kept
+                    .of("link")
+                    .iter()
+                    .any(|seen| seen.message.starts_with(&ended))
+                {
+                    assert!(
+                        Instant::now() < deadline,
+                        "no link's end reached the sink on the dialer's step: {:?}",
+                        kept.of("link")
+                    );
+                    zext_session_step(z_session_loan(&session), 10, std::ptr::null_mut());
+                }
+                z_close(z_session_loan_mut(&mut session), std::ptr::null());
+                z_session_drop(z_session_move(&mut session));
+            }
+            std::thread::current().id()
+        })
+    };
+    let dialer = dialer.join().expect("the dialer ran");
+    let listener = listener.join().expect("the listener ran");
+    let records = kept
+        .records
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    assert!(!records.is_empty());
+    for seen in &records {
+        assert!(
+            seen.thread == dialer || seen.thread == listener,
+            "handed on a thread no session is driven on: {seen:?}"
+        );
+    }
+    assert!(
+        records
+            .iter()
+            .any(|seen| seen.thread == dialer && seen.message.contains("ended: ")),
+        "the dialer's link's end reached the sink on its own step: {records:?}"
+    );
+    unset();
+}

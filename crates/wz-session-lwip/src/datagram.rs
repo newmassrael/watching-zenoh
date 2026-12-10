@@ -16,7 +16,7 @@
 //! ## One outbound slot
 //!
 //! lwIP copies a datagram into a buffer of its own as it is sent, so a slot a link lends its
-//! session is back at the send. A heap link lends one ([`LWIP_LINK_TX_SLOTS`]), as zenoh-pico's
+//! session is back at the send. A heap link lends one (`LWIP_LINK_TX_SLOTS`), as zenoh-pico's
 //! session encodes into its one write buffer and sends it with `_z_link_send_wbuf`
 //! (`vendor/zenoh-pico/src/transport/common/tx.c` @
 //! `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`), whose lwIP write is
@@ -48,7 +48,9 @@ use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 use core::ops::Deref;
 
 use wz_link_lwip::rx_sockets::{SessionRxSocket, SESSION_RX_SLOT_SIZE};
-use wz_link_lwip::{ipv4_addr_from_octets, ipv4_octets, route_source, LinkError, LwipLink};
+use wz_link_lwip::{
+    ipv4_addr_from_octets, ipv4_octets, netif_names_of, route_source, LinkError, LwipLink,
+};
 use wz_runtime_coop::datagram_loss::{lwip_rows, DatagramLoss, LossRows};
 #[cfg(feature = "session-slot")]
 use wz_runtime_coop::ip_stack::{IpDriverOf, IpStack};
@@ -58,14 +60,14 @@ use wz_runtime_coop::ip_stack::{IpLinks, IpSockets};
 use wz_runtime_coop::link_cells::OneTask;
 #[cfg(feature = "session-slot")]
 use wz_runtime_coop::session_drive::DriverPump;
-#[cfg(all(feature = "session-slot", feature = "session-unicast-accept"))]
-use wz_runtime_coop::session_drive::LinkOpenError;
 use wz_runtime_coop::stream_link::NoDial;
 #[cfg(all(feature = "session-slot", feature = "session-unicast-accept"))]
 use wz_runtime_coop::udp_lanes::{LaneHold, LaneSocket};
 use wz_runtime_coop::udp_link::{DatagramSocket, Received};
 #[cfg(feature = "session-slot")]
 use wz_session_core::byte_cells::{ByteCells, ByteSource};
+#[cfg(all(feature = "session-slot", feature = "session-unicast-accept"))]
+use wz_session_core::transport_refusal::LinkOpenError;
 
 use crate::links::{LwipLinks, StackHandle};
 
@@ -211,6 +213,13 @@ impl<L: Deref<Target = LwipLink> + Clone> LwipDatagram<L> {
     pub fn rx_drop_count(&self) -> u32 {
         self.socket.borrow().rx_drop_count()
     }
+
+    /// How many datagrams the socket dropped whole because each was longer than it takes
+    /// (`SESSION_RX_SLOT_SIZE`), which lwIP tells by the datagram's whole length: none is
+    /// lent in part.
+    pub fn rx_cut_count(&self) -> u32 {
+        self.socket.borrow().rx_cut_count()
+    }
 }
 
 /// A socket bound for a listener (`crate::listener::SessionListener::listen`): on `port`, on every
@@ -273,6 +282,14 @@ impl<L: Deref<Target = LwipLink> + Clone + 'static> DatagramSocket for LwipDatag
         Ok(Self::over(net.link().clone(), socket, *at.ip()))
     }
 
+    // As a stream's (`LwipTcpStream`): the netifs lwIP lists that hold the address.
+    fn interfaces_of(&self, address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+        match address {
+            IpAddr::V4(address) => netif_names_of(ipv4_addr_from_octets(address.octets()), each),
+            IpAddr::V6(_) => false,
+        }
+    }
+
     fn local(&self) -> SocketAddr {
         socket_addr(self.local.get(), self.port)
     }
@@ -324,13 +341,13 @@ impl<L: Deref<Target = LwipLink> + Clone + 'static> DatagramSocket for LwipDatag
         Ok(None)
     }
 
-    // The lent datagram copied out, as much of it as `buf` holds.
+    // The lent datagram copied out, as much of it as `buf` holds, told cut when that is not all.
     fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, LwipDatagramError> {
         let mut got = None;
         self.lend_recv(&mut |datagram, from| {
-            let len = datagram.len().min(buf.len());
-            buf[..len].copy_from_slice(&datagram[..len]);
-            got = Some((len, from));
+            let taken = Received::copied(datagram.len(), buf.len(), from);
+            buf[..taken.len].copy_from_slice(&datagram[..taken.len]);
+            got = Some(taken);
             true
         })?;
         Ok(got)
@@ -374,8 +391,8 @@ mod tests {
     use std::vec::Vec;
 
     use wz_link_lwip::lwip_test_link;
-    use wz_runtime_coop::session_drive::LinkOpenError;
     use wz_runtime_coop::udp_link::bind_refused;
+    use wz_session_core::transport_refusal::LinkOpenError;
 
     type Link = &'static LwipLink;
 
@@ -397,6 +414,61 @@ mod tests {
 
     fn at(port: u16) -> SocketAddr {
         SocketAddr::from(([127, 0, 0, 1], port))
+    }
+
+    /// A socket of the stack names the netif that holds an address as lwIP names it, and no netif
+    /// of an address none holds, which is an answer. Turned red by a socket that leaves the
+    /// question to the provided answer (undetermined), or names a netif by another address.
+    #[test]
+    fn a_socket_names_the_netif_that_holds_an_address() {
+        let (_gate, link) = lwip_test_link();
+        let link: Link = Box::leak(Box::new(link));
+        let socket = LwipDatagram::bind(&net(link), at(7486)).expect("bind");
+        let names = |address: [u8; 4]| {
+            let mut named = Vec::new();
+            assert!(
+                socket.interfaces_of(IpAddr::from(address), &mut |name: &str| {
+                    named.push(std::string::String::from(name));
+                })
+            );
+            named
+        };
+        assert_eq!(names([127, 0, 0, 1]), ["lo0"]);
+        assert!(names([192, 0, 2, 1]).is_empty());
+    }
+
+    /// A datagram longer than the socket takes is lent to nobody and counted as cut, not as a
+    /// full queue; one of exactly that length is read whole (the CONTROL). Turned red by a
+    /// socket that lends the first `SESSION_RX_SLOT_SIZE` bytes of a longer datagram, or counts
+    /// it with the back-pressure drops.
+    #[test]
+    fn a_datagram_longer_than_the_socket_is_counted_cut_and_read_by_nobody() {
+        let (_gate, link) = lwip_test_link();
+        let link: Link = Box::leak(Box::new(link));
+        let socket = LwipDatagram::bind(&net(link), at(7515)).expect("bind");
+        let wide: wz_link_lwip::LwipUdpSocket<{ SESSION_RX_SLOT_SIZE + 1 }, 2> =
+            wz_link_lwip::test_bind::bind(link, 7516).expect("bind the wide socket");
+        let to = wz_link_lwip::ipv4_addr_loopback();
+        let past = std::vec![0x5Au8; SESSION_RX_SLOT_SIZE + 1];
+        let mut buf = std::vec![0u8; SESSION_RX_SLOT_SIZE];
+
+        wide.send_to(to, 7515, &past)
+            .expect("a datagram past the socket leaves a wider one");
+        link.poll_loopback();
+        link.check_timeouts();
+        assert_eq!(socket.try_recv(&mut buf), Ok(None));
+        assert_eq!(socket.rx_cut_count(), 1);
+        assert_eq!(socket.rx_drop_count(), 0);
+
+        wide.send_to(to, 7515, &past[..SESSION_RX_SLOT_SIZE])
+            .expect("CONTROL: a datagram of the socket's length leaves");
+        link.poll_loopback();
+        link.check_timeouts();
+        assert_eq!(
+            socket.try_recv(&mut buf),
+            Ok(Some(Received::whole(SESSION_RX_SLOT_SIZE, at(7516))))
+        );
+        assert_eq!(socket.rx_cut_count(), 1);
     }
 
     /// Everything `socket` is lent now, each taken off its queue.
@@ -663,25 +735,27 @@ mod tests {
 
         let mut first = None;
         for (round, want) in [1, 1_000_000].into_iter().enumerate() {
-            let grant = sink
-                .tx_slot_acquire(want, Priority::DEFAULT)
+            let lent = sink
+                .tx_lend(want, Priority::DEFAULT)
                 .unwrap_or_else(|| panic!("round {round}: the one slot"));
-            assert_eq!(grant.headroom, 0, "lwIP writes its own headers in front");
-            let (base, len) = sink.tx_slot_storage(grant.slot);
             assert_eq!(
-                len, SESSION_RX_SLOT_SIZE,
+                lent.grant.headroom, 0,
+                "lwIP writes its own headers in front"
+            );
+            assert_eq!(
+                lent.len, SESSION_RX_SLOT_SIZE,
                 "round {round}: the whole slot, whatever was asked"
             );
             assert_eq!(
-                *first.get_or_insert(base),
-                base,
+                *first.get_or_insert(lent.base),
+                lent.base,
                 "round {round}: the same memory at every lend"
             );
             assert!(
-                sink.tx_slot_acquire(8, Priority::DEFAULT).is_none(),
+                sink.tx_lend(8, Priority::DEFAULT).is_none(),
                 "round {round}: no second slot"
             );
-            sink.tx_slot_abort(grant.slot);
+            sink.tx_slot_abort(lent.grant.slot);
         }
 
         assert_eq!(
@@ -734,11 +808,17 @@ mod tests {
             .expect("bind the acceptor");
         let sink = &**opened.sink();
         for round in 0..2 {
-            let grant = sink
-                .tx_slot_acquire(8, Priority::DEFAULT)
+            let lent = sink
+                .tx_lend(8, Priority::DEFAULT)
                 .unwrap_or_else(|| panic!("round {round}: the one slot is lent"));
             assert_eq!(
-                sink.tx_slot_send(grant.slot, 0, 4, Reliability::Reliable, Priority::DEFAULT),
+                sink.tx_slot_send(
+                    lent.grant.slot,
+                    0,
+                    4,
+                    Reliability::Reliable,
+                    Priority::DEFAULT
+                ),
                 LinkSendOutcome::Dropped(LinkDropCause::WriterGone),
                 "round {round}: a send with no peer is reported"
             );

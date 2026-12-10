@@ -68,8 +68,17 @@ linked routers), `bin` (a file). `ap_matrix.py cells` lists them with their kind
 
 The defaults of a run: 5 repetitions (3 at the least), a 3 s warm-up, a 10 s window, 20,000 round trips
 and 20,000 timed queries,
-the client side on CPUs 4-7, the server side on 8-11, the router side on 12-19; the run states them in
-its record.
+the client, server and router sides derived from the host's topology by the one rule of
+`scripts/host-bench/cpu_layout.py` (plan `routed`: whole physical cores a side, the core of CPU 0 left to
+the system and the runner, docs/design/measurement-cpu-layout.md) unless a flag names them; the run
+states the layout in its record (`layout`). A `fanout` cell gives its subscribers' (server) side CPUs in
+proportion to its subscribers (`cpu_layout.fanout_floor`, section 8 of that note) and runs on a layout
+of its own, stated under `cell_layouts`; a host that cannot hold it refuses the cell before anything
+is built, its reason under `not_measured`, and its rows read NOT-MEASURED with that reason, never a
+pass. `ap_matrix.py plan --cells ...` prints the same derivation without running. Each stream
+repetition keeps every side's share of its CPUs (`sides`), the evidence the proportion is read from.
+Readings made before the record ran on CPUs 4-7, 8-11 and 12-19 unless they say otherwise, and are read
+as LEGACY.
 
 ## 4. The verdict and the noise rule
 
@@ -108,7 +117,7 @@ inventory, or `debt-TBD` until one is filed. A row that is filled and not locked
 placeholder, as the pico host ceiling does (`capability_cost_gate.py`). A lock drops the placeholder.
 
 Every cell starts null. The rows are exactly the population of the matrix, and a cell added to the matrix
-without its row fails (`--check-table`, Layer C0, with the selftest). `--check-table` also holds each
+without its row fails (`--check-table`, Layer C0hb, with the selftest). `--check-table` also holds each
 filled completeness row to the figure the tree states at that commit, since those figures need no run.
 
 | command | does |
@@ -129,7 +138,7 @@ no harness. A full run exits 3 while any cell has no harness: such a cell is a d
 |---|---|---|
 | `api/complete/z8-tests/0/shortfall` | files of upstream's `zenoh/tests` and of its ecosystem crate that neither pass against wz-zenoh nor run no test upstream either (`fail`, `no-compile`, `unmeasured`) | `docs/z8-expected.tsv`, the table `z8_expectation_gate.py` grades Z8's runs against |
 | `api/complete/z8-examples/0/shortfall` | scenarios of upstream's example programs that do not show the same on wz-zenoh as on upstream | `docs/z8-examples-expected.tsv` |
-| `router/complete/config-keys/0/shortfall` | keys of zenohd's configuration the wz reader does not honour | `UNHONOURED_UPSTREAM_CONFIG_KEYS` in `crates/wz-runtime-tokio/src/zenoh_config.rs`, read by `deepenable_audit.rust_const`; Layer Z's `upstream_carries_the_surface.py` holds that the list names keys zenohd carries |
+| `router/complete/config-keys/0/shortfall` | keys of zenohd's configuration the wz reader does not honour | `UNHONOURED_UPSTREAM_CONFIG_KEYS` in `crates/wz-open-plan/src/zenoh_config.rs`, read by `deepenable_audit.rust_const`; Layer Z's `upstream_carries_the_surface.py` holds that the list names keys zenohd carries |
 | `router/complete/plugin-storage-manager/0/shortfall` | checks of zenohd's storage manager configuration the wz router answers unlike zenohd | a run's probe (below) |
 | `router/complete/plugin-rest/0/shortfall` | the same for the REST plugin | a run's probe (below) |
 
@@ -170,7 +179,7 @@ a router document. `--config` hosts a storage manager only on the storage host, 
 document that declares a storage selects, and on a router document reports `plugins` as not run
 (withheld from the run-mode, or without a sink in a build that has no storage host); and the
 REST bridge (`wz-rest`) is a library no run-mode starts from `plugins.rest`, whose leaves the reader
-declares unhonoured (`plugins_leaf_disposition` in `crates/wz-runtime-tokio/src/zenoh_config.rs`). So
+declares unhonoured (`plugins_leaf_disposition` in `crates/wz-open-plan/src/zenoh_config.rs`). So
 every check but `starts` is expected short until the router run-mode hosts both; the probe measures
 that, it does not assume it.
 
@@ -197,9 +206,10 @@ that, it does not assume it.
   workflow (`unwired_lane_lint.py`, and `runci_plan.py` refuses a lane no hosted step runs), and the
   figures of this matrix are a quiet host's, which a hosted runner is not (D10 item 7). The measuring run
   is therefore a command run through `bx` on a host chosen for it, as `scripts/pico-compare.sh perf` is;
-  the selftest and the table run in Layer C0 on every hosted run.
+  the selftest and the table run in Layer C0hb on every hosted run and before a branch that moves them
+  lands.
 - **Not in the pre-push round-fed list.** That list runs `scripts/lib/<name>` only, and its twin
-  `perf_matrix.py` is held in Layer C0 alone; the same holds here.
+  `perf_matrix.py` is held in Layer C0hb alone; the same holds here.
 - **One load program of wz's own, generated into upstream's package.** The flows, query and churn
   workloads need programs upstream does not ship. Written against the zenoh API and compiled in the
   generated examples package of each arm, the program is the same source over either crate, with

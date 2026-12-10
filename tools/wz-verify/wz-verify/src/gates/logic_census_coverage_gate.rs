@@ -5,6 +5,10 @@
 //! reason; every file of a crate a slice reads is cited by a slice's rows, or left out with a
 //! reason.
 //!
+//! The pre-push hook and `scripts/run-ci.sh` run this gate as `scripts/wz-verify.sh
+//! logic_census_coverage_gate`, in place of its script. The script stays for the modules that
+//! import it (`completeness_gate`), until they are ported.
+//!
 //! The port of `scripts/lib/logic_census_coverage_gate.py`, whose docstring states both levels
 //! and their findings. Its output is that script's, byte for byte, on a tree where the two
 //! readers agree.
@@ -25,8 +29,25 @@ use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::text::{py_str, py_str_list};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
+
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
 
 const CENSUS_DIR: &str = "docs/zenoh-logic-as-sce-kinds";
 const TABLE: &str = "docs/zenoh-logic-as-sce-kinds/crates.md";
@@ -50,8 +71,14 @@ static ROW: LazyLock<Re> = LazyLock::new(|| {
     )
 });
 static SLICE: LazyLock<Re> = LazyLock::new(|| Re::new(r"^S[0-9]+$", pyre::NONE));
-static TABLE_ROW_LINE: LazyLock<Re> =
-    LazyLock::new(|| Re::new(r"^\|\s*[0-9A-Z][0-9A-Za-z.-]*\s*\|", pyre::NONE));
+/// `doc_rows.ROW_ID_LINE`: a table line led by a row's id, a legacy one or a name (lowercase
+/// words joined by `-`), which `scripts/lib/doc_rows.py` holds for every reader of a row's id.
+static TABLE_ROW_LINE: LazyLock<Re> = LazyLock::new(|| {
+    Re::new(
+        r"^\|\s*([0-9A-Z][0-9A-Za-z.-]*|[a-z][a-z0-9]*(?:-[a-z0-9]+)*)\s*\|",
+        pyre::NONE,
+    )
+});
 static FILE_PATH: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"^crates/([^/]+)/src/(.+\.rs)$", pyre::NONE));
 static DIR_CITE: LazyLock<Re> = LazyLock::new(|| {
@@ -191,6 +218,31 @@ pub fn slice_rows(slice_text: &BTreeMap<String, String>) -> BTreeMap<String, Str
             (s.clone(), rows.join("\n"))
         })
         .collect()
+}
+
+/// An id two rows of one slice carry, which a citation of the row cannot tell apart.
+pub fn duplicate_row_ids(slice_text: &BTreeMap<String, String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for (s, text) in slice_text {
+        let mut lines: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        for (n, line) in py::splitlines(text).into_iter().enumerate() {
+            if let Some(m) = TABLE_ROW_LINE.match_(line) {
+                lines.entry(m.g(1)).or_default().push(n + 1);
+            }
+        }
+        for (row_id, at) in lines {
+            if at.len() > 1 {
+                let at: Vec<String> = at.iter().map(usize::to_string).collect();
+                out.push(format!(
+                    "slice {s}: row id {row_id} is carried by {} rows (lines {}); keep it on the \
+                     row its citations mean and give the others names",
+                    at.len(),
+                    at.join(", ")
+                ));
+            }
+        }
+    }
+    out
 }
 
 fn split_path(path: &str) -> Option<(String, String)> {
@@ -378,6 +430,7 @@ pub fn coverage(corpus: &Corpus) -> Result<(Vec<String>, Counts), String> {
     }
     let mut found = bad;
     found.extend(findings(&rows, &crates, &slice_text));
+    found.extend(duplicate_row_ids(&slice_text));
     let mut file_rows = Vec::new();
     let mut files = Vec::new();
     match read(corpus, FILE_TABLE)? {
@@ -741,6 +794,58 @@ fn expectations() -> Vec<(&'static str, bool, String, String)> {
         fhas("`crates/beta/src/loud.rs`: a `scope` exclusion"),
         b(true),
     );
+
+    let slices = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(s, t)| (s.to_string(), t.to_string()))
+            .collect()
+    };
+    let twice = duplicate_row_ids(&slices(&[
+        (
+            "S1",
+            "| # | R |\n|---|---|\n| 1 | a |\n| 2 | b |\n\n## More\n\n| 2 | c |\n| C3 | d |\n",
+        ),
+        ("S2", "| 1 | a |\n| C3 | d |\n"),
+    ]));
+    expect(
+        "an id two rows of one slice carry is a finding, named with its lines",
+        py_str_list(&twice),
+        py_str_list(&[
+            "slice S1: row id 2 is carried by 2 rows (lines 4, 8); keep it on the row \
+                       its citations mean and give the others names",
+        ]),
+    );
+    expect(
+        "the same id in two slices is no finding",
+        py_str_list(&duplicate_row_ids(&slices(&[
+            ("S1", "| 7 | a |\n"),
+            ("S2", "| 7 | b |\n"),
+        ]))),
+        "[]".to_string(),
+    );
+    // Red if a row added with a name is not read as a row: its citations would cover no file,
+    // and two rows of one name would pass.
+    let named = slice_rows(&slices(&[(
+        "S1",
+        "| driven-reader | r | `crates/alpha/src/named.rs:3` |\n",
+    )]));
+    expect(
+        "a named row is a row of its slice",
+        b(rows_name_file(&named["S1"], "alpha", "named.rs")),
+        b(true),
+    );
+    expect(
+        "a name two rows of one slice carry is a finding",
+        py_str_list(&duplicate_row_ids(&slices(&[(
+            "S1",
+            "| one-row | a |\n| one-row | b |\n",
+        )]))),
+        py_str_list(&[
+            "slice S1: row id one-row is carried by 2 rows (lines 1, 2); keep it on the \
+                       row its citations mean and give the others names",
+        ]),
+    );
     out
 }
 
@@ -761,8 +866,20 @@ const CLI: Cli = Cli::new(&[
 pub const GATE: &dyn Gate = &LogicCensusCoverage;
 
 impl Gate for LogicCensusCoverage {
-    fn python(&self) -> &'static str {
-        "scripts/lib/logic_census_coverage_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/logic_census_coverage_gate.py")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -843,6 +960,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "logic_census_coverage_gate");
+    }
+
+    #[test]
     fn logic_census_coverage_gate_every_selftest_expectation_holds() {
         let failed: Vec<String> = expectations()
             .into_iter()
@@ -850,7 +973,7 @@ mod tests {
             .map(|(name, _, got, want)| format!("{name}: got {got} want {want}"))
             .collect();
         assert_eq!(failed, Vec::<String>::new());
-        assert_eq!(expectations().len(), 34);
+        assert_eq!(expectations().len(), 38);
     }
 
     #[test]

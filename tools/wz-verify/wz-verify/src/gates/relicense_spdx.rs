@@ -3,6 +3,10 @@
 
 //! `relicense_spdx`: no tracked file still carries the SPDX expression the tree moved away from.
 //!
+//! The pre-push hook and `scripts/run-ci.sh` run this gate's check as `scripts/wz-verify.sh
+//! relicense_spdx`, in place of its script. The script stays for `--apply`, which rewrites the
+//! tree, and for its selftest.
+//!
 //! The port of `scripts/lib/relicense_spdx.py`, whose docstring says why the substitution is an
 //! exact literal, why the count is the verdict, and why a mode is required. The old expression
 //! is built by concatenation here as it is there: this file is itself a tracked file the check
@@ -24,7 +28,24 @@
 use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
+
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
 
 const OLD: &str = concat!(
     "AGPL-3.0-or-later",
@@ -302,8 +323,20 @@ pub struct RelicenseSpdx;
 pub const GATE: &dyn Gate = &RelicenseSpdx;
 
 impl Gate for RelicenseSpdx {
-    fn python(&self) -> &'static str {
-        "scripts/lib/relicense_spdx.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/relicense_spdx.py")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -342,6 +375,12 @@ impl Gate for RelicenseSpdx {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "relicense_spdx");
+    }
 
     fn argv(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()

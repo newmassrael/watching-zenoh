@@ -236,22 +236,63 @@ pub(crate) const UNUSED_ENTRY: ExtEntryParts<'static> = ExtEntryParts {
     body: ExtEntryPartsBody::CodecZenohExtZint(ExtZintParts { value: 0 }),
 };
 
-/// The entries of `wanted` that are there, in order, at the front of `chain`, and the part of
-/// `chain` they fill: the extension chain of a message described in the codec's parts, or the
-/// chain of a source of a codec of this crate's own. The two arrays are of one length, so every
-/// wanted entry has its slot.
+/// The extension chain of a message described in the codec's parts, staged in an array of the
+/// chain's longest length: each entry a writer presents is stored after the ones before it, and
+/// [`Self::as_slice`] is the part the entries fill, which the codec's list borrows.
+///
+/// A writer presents each entry it may carry once, in the wire's order, so the array is sized by
+/// the number of its presentations and no entry finds the array full. Stored in place, an entry
+/// is moved once; no array of the absent ones is made and walked, and no slot is a copy of
+/// another entry.
 #[cfg(any(
     feature = "codec-response",
     feature = "codec-request",
     all(feature = "codec-push", feature = "alloc")
 ))]
-pub(crate) fn filled<T, const N: usize>(chain: &mut [T; N], wanted: [Option<T>; N]) -> &mut [T] {
-    let mut count = 0usize;
-    for (slot, entry) in chain.iter_mut().zip(wanted.into_iter().flatten()) {
-        *slot = entry;
-        count = count.saturating_add(1);
+pub(crate) struct EntrySlots<T, const N: usize> {
+    /// The entries stored, then slots no entry was stored in, which hold what [`Self::new`] was
+    /// given and are never read.
+    slots: [T; N],
+    /// How many entries are stored, at most `N`.
+    len: usize,
+}
+
+#[cfg(any(
+    feature = "codec-response",
+    feature = "codec-request",
+    all(feature = "codec-push", feature = "alloc")
+))]
+impl<T, const N: usize> EntrySlots<T, N> {
+    /// No entry yet, over `unused`: a value for each slot, which no list reads.
+    pub(crate) fn new(unused: [T; N]) -> Self {
+        Self {
+            slots: unused,
+            len: 0,
+        }
     }
-    chain.get_mut(..count).unwrap_or_default()
+
+    /// `entry` after the entries stored, when it is there. An entry past the last slot is not
+    /// stored: no writer presents more entries than its array has slots.
+    pub(crate) fn push(&mut self, entry: Option<T>) {
+        let Some(entry) = entry else {
+            return;
+        };
+        if let Some(slot) = self.slots.get_mut(self.len) {
+            *slot = entry;
+            self.len = self.len.wrapping_add(1);
+        }
+    }
+
+    /// The entries stored, in the order they were presented.
+    pub(crate) fn as_slice(&self) -> &[T] {
+        self.slots.get(..self.len).unwrap_or_default()
+    }
+
+    /// Whether no entry is stored.
+    #[cfg(all(feature = "codec-push", feature = "alloc"))]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.len == 0
+    }
 }
 
 /// The bytes of an identity extension's body at its longest: the length nibble, a 16-byte zid,
@@ -695,6 +736,46 @@ mod tests {
         assert_eq!(responder.value().len(), 1 + 16 + 5);
         assert_eq!(responder.value()[0], 0xf0);
         assert_eq!(responder.value()[17..], [0xff, 0xff, 0xff, 0xff, 0x0f]);
+    }
+
+    /// A chain holds the entries presented to it, in their order, and leaves the absent ones out;
+    /// its slice is the entries stored and none of the slots no entry was stored in. Turned red by a
+    /// push that stores an absent entry or one past the last slot, stores out of order, or a slice
+    /// that reaches past the entries stored.
+    #[cfg(any(
+        feature = "codec-response",
+        feature = "codec-request",
+        all(feature = "codec-push", feature = "alloc")
+    ))]
+    #[test]
+    fn a_chain_holds_the_entries_presented_in_order() {
+        let mut chain = EntrySlots::new([0u8; 3]);
+        assert!(chain.as_slice().is_empty(), "no entry yet");
+        chain.push(None);
+        chain.push(Some(7));
+        chain.push(None);
+        chain.push(Some(9));
+        assert_eq!(chain.as_slice(), [7u8, 9]);
+        chain.push(Some(11));
+        chain.push(Some(13));
+        assert_eq!(
+            chain.as_slice(),
+            [7u8, 9, 11],
+            "an entry past the last slot is not stored"
+        );
+    }
+
+    /// A chain says it is empty until an entry is stored, absent ones not counted. Turned red by an
+    /// `is_empty` that reads the slots and not the entries stored.
+    #[cfg(all(feature = "codec-push", feature = "alloc"))]
+    #[test]
+    fn a_chain_is_empty_until_an_entry_is_stored() {
+        let mut chain = EntrySlots::new([0u8; 2]);
+        assert!(chain.is_empty());
+        chain.push(None);
+        assert!(chain.is_empty(), "an absent entry stores nothing");
+        chain.push(Some(1));
+        assert!(!chain.is_empty());
     }
 
     /// A count past `usize` saturates, so it asks for a window no buffer lends.

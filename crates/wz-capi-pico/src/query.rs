@@ -28,7 +28,7 @@
 //! (R2953, open-debt item 836): it answers on the query's own route and holds
 //! the `ResponseFinal` until the copy is let go, as pico's `_z_query_clear`
 //! does. Either engine keeps the query by the row it handed the callback and
-//! names the keep by a row of its own (`SessionEngine::keep_query`), and the
+//! names the keep by a row of its own (`wz_capi_port::SessionApi::keep_query`), and the
 //! copy owns its key and parameters (in
 //! the process pools' payload blocks, or on the heap in a library without
 //! them) and holds its session weakly, as pico's `_z_query_t` owns its key and
@@ -41,7 +41,7 @@
 //! ## Replies
 //!
 //! `z_query_reply` hands its reply to the session's engine by the row of the
-//! query (`SessionEngine::answer_query`), read where the caller holds it: no
+//! query (`wz_capi_port::SessionApi::answer_query`), read where the caller holds it: no
 //! copy of the caller's key and no list of replies is kept for later. While the
 //! C callback runs, the row is the call's, and the engine writes the reply into
 //! the responder of the dispatch the query arrived in, whose `Response`s leave
@@ -55,7 +55,7 @@ use core::ffi::c_void;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use wz_capi_port::{QueryRow, QueryableSink, Refusal};
+use wz_capi_port::{QueryRow, Refusal};
 use wz_session_core::keyexpr_canon::CanonKey;
 use wz_session_core::query_sink::{
     AnswerParts, ErrParts, QueryAnswer, QueryRef, ReplyError, ReplyMeta, ReplyOut,
@@ -66,6 +66,9 @@ use crate::abi::{
 };
 use crate::ffi::{guarded, CClosure as FfiClosure};
 use crate::keyexpr::keyexpr_str;
+use crate::option_defaults::{preset, write_defaults, Defaults};
+use crate::option_fields::field_at;
+use crate::pubsub::{SendFacts, SendParts};
 use crate::result::{
     ZResult, Z_EINVAL, Z_ERR_KEYEXPR_NOT_MATCH, Z_ERR_NULL, Z_ERR_SESSION_CLOSED,
     Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
@@ -76,9 +79,7 @@ use crate::session::{z_loaned_session_t, EngineHandle};
 // `crate::qos`. Both are documented "Deprecated: ignored, taken from query" on the
 // reply options (`~/zenoh-pico/include/zenoh-pico/api/types.h:318-321`), so the reply
 // options below carry them for layout only.
-use crate::qos::{
-    z_congestion_control_t, z_priority_t, Z_CONGESTION_CONTROL_BLOCK, Z_PRIORITY_DEFAULT,
-};
+use crate::qos::{z_congestion_control_t, z_priority_t};
 use crate::reply_keyexpr::{
     parameters_has_anyke, z_reply_keyexpr_t, Z_REPLY_KEYEXPR_ANY, Z_REPLY_KEYEXPR_MATCHING_QUERY,
 };
@@ -179,7 +180,7 @@ fn name_the_responder(out: &mut dyn ReplyOut, zid: &wz_session_core::session_zid
 }
 
 /// Answer the query `row` names, whose key is `query_key`, on the engine of `session`, through
-/// `write` ([`wz_capi_port::SessionEngine::answer_query`]): the one route of every reply, in
+/// `write` ([`wz_capi_port::SessionApi::answer_query`]): the one route of every reply, in
 /// the callback and after a keep, each reply naming the session as its responder
 /// ([`name_the_responder`]). A session gone answers nothing.
 fn answer_by_row(
@@ -191,8 +192,8 @@ fn answer_by_row(
     let Some(engine) = session.upgrade() else {
         return Ok(());
     };
-    let zid = wz_capi_port::SessionEngine::session_zid(&*engine);
-    wz_capi_port::SessionEngine::answer_query(
+    let zid = wz_capi_port::SessionApi::session_zid(&*engine);
+    wz_capi_port::SessionApi::answer_query(
         &*engine,
         row,
         query_key,
@@ -258,7 +259,8 @@ fn reply_code(staged: Result<(), wz_session_core::query_sink::ReplyError>) -> ZR
         Ok(()) => Z_OK,
         Err(wz_session_core::query_sink::ReplyError::KeyExprNotMatch) => Z_ERR_KEYEXPR_NOT_MATCH,
         // A reply the thread that reads the links made with no room on the query's link, which it
-        // may not wait for: told as pico's put tells a send its held transmit lock dropped.
+        // may not wait for, past the replies the session holds for that link: told as pico's put
+        // tells a send its held transmit lock dropped.
         Err(wz_session_core::query_sink::ReplyError::NoRoom) => Z_ERR_TRANSPORT_TX_FAILED,
         Err(refused) => {
             debug_assert!(false, "the session's responder refused a reply: {refused}");
@@ -339,7 +341,7 @@ impl Drop for Deferred {
         tests::KEEPS_RELEASED.with(|released| released.set(released.get() + 1));
         // A session gone took its keep of the query with its memory.
         if let Some(engine) = self.engine.upgrade() {
-            wz_capi_port::SessionEngine::release_query(&*engine, self.row);
+            wz_capi_port::SessionApi::release_query(&*engine, self.row);
         }
     }
 }
@@ -394,7 +396,7 @@ impl QueryCall for RowCall<'_> {
 
     fn keep(&self) -> Result<Option<QueryRow>, Refusal> {
         match self.session.upgrade() {
-            Some(engine) => wz_capi_port::SessionEngine::keep_query(&*engine, self.row),
+            Some(engine) => wz_capi_port::SessionApi::keep_query(&*engine, self.row),
             None => Err(Refusal::Closed),
         }
     }
@@ -430,11 +432,11 @@ pub(crate) struct QueryMarshal {
     /// synthesised per call for the same reason every cached view here is: the
     /// accessor returns a pointer, and a stack temporary would dangle.
     source_info: Option<crate::pubsub::z_source_info_t>,
-    /// The query's ENCODING, if it carried one. Unlike the payload this stays
-    /// an `Option`, because `z_query_encoding` hands back a POINTER and pico
-    /// distinguishes "no encoding" from "the default encoding". Held in the
-    /// marshal and pointed at by `loaned_encoding` once [`Self::bind`] runs, so
-    /// it is let go of with the marshal and costs no allocation of its own.
+    /// The query's ENCODING, if it carried one. A query that carried none lends
+    /// the default encoding's constant view rather than a view of its own
+    /// (`z_query_encoding`). Held in the marshal and pointed at by
+    /// `loaned_encoding` once [`Self::bind`] runs, so it is let go of with the
+    /// marshal and costs no allocation of its own.
     encoding: Option<crate::encoding::EncodingState>,
     /// The query's value payload, EMPTY when the query carried no value ext.
     ///
@@ -637,10 +639,10 @@ impl QueryMarshal {
     /// What a copy kept past the dispatch copies of this query: the bytes it reads that no row of
     /// the engine lends (its key, its parameters, its payload, its attachment and its encoding's
     /// schema), copied once into one block, as a kept sample's are
-    /// ([`crate::pubsub::SampleParts::kept`]). Made before the hold is taken, so that no room for
+    /// ([`crate::pubsub::SampleParts::write_kept`]). Made before the hold is taken, so that no room for
     /// them holds nothing open; refused as zenoh-pico refuses a copy it cannot allocate.
     fn escaped_parts(&self) -> Result<EscapedParts, crate::bytes::NoRoom> {
-        let lent: [&[u8]; 5] = [
+        let lent = [
             self.key_text().as_bytes(),
             self.parameter_bytes(),
             self.payload.as_slice(),
@@ -649,7 +651,8 @@ impl QueryMarshal {
                 .as_ref()
                 .and_then(|encoding| encoding.view().schema)
                 .unwrap_or_default(),
-        ];
+        ]
+        .map(wz_session_core::byte_run::RunRef::of);
         let mut starts = [core::ptr::null::<u8>(); 5];
         let block =
             crate::bytes::Block::kept_parts(&lent, &mut starts).ok_or(crate::bytes::NoRoom)?;
@@ -962,43 +965,6 @@ fn hand_query(
     });
 }
 
-// The weak session a queryable's row keeps lies in the two words the port holds for it.
-const _: () = assert!(
-    core::mem::size_of::<EngineHandle>() <= core::mem::size_of::<[usize; 2]>()
-        && core::mem::align_of::<EngineHandle>() <= core::mem::align_of::<[usize; 2]>()
-);
-
-/// `session`, moved into the two words a queryable's row keeps it in
-/// ([`wz_capi_port::SessionWord`]), let go of once with the row's callback where the handle has
-/// anything to let go of: the weak count of the tokio engine's, none of the cooperative engine's,
-/// which is plain words itself.
-fn session_word(session: EngineHandle) -> wz_capi_port::SessionWord {
-    let session = core::mem::ManuallyDrop::new(session);
-    let mut words = [0_usize; 2];
-    // SAFETY: the handle fits the words and their alignment (checked above) and is moved into them
-    // bitwise, the original never dropped; `release_session_word` takes it back once, and the
-    // marshal reads it where the row keeps the words.
-    unsafe {
-        core::ptr::copy_nonoverlapping(
-            core::ptr::from_ref::<EngineHandle>(&session).cast::<u8>(),
-            words.as_mut_ptr().cast::<u8>(),
-            core::mem::size_of::<EngineHandle>(),
-        );
-        let release = core::mem::needs_drop::<EngineHandle>()
-            .then_some(release_session_word as unsafe fn([usize; 2]));
-        wz_capi_port::SessionWord::new(words, release)
-    }
-}
-
-/// Let go of the handle [`session_word`] moved into `words`, by its own drop.
-///
-/// # Safety
-/// `words` hold a handle `session_word` moved into them, let go of once, here.
-unsafe fn release_session_word(mut words: [usize; 2]) {
-    // SAFETY: the caller's: the words hold the handle, aligned for it, dropped in place once.
-    unsafe { core::ptr::drop_in_place(words.as_mut_ptr().cast::<EngineHandle>()) };
-}
-
 /// The C function of a queryable's closure, its first argument erased as the port holds it.
 fn erase_query_call(
     call: unsafe extern "C" fn(*const z_loaned_query_t, *mut c_void),
@@ -1024,43 +990,63 @@ pub(crate) fn queryable_sink(
     closure: CQueryClosure,
     session: EngineHandle,
     then: Option<wz_capi_port::LetGo>,
-) -> QueryableSink {
-    /// # Safety
-    /// `call` is a query callback `erase_query_call` erased, `session` a word `session_word`
-    /// made, and the port's contract for a call of the row's callback holds.
-    unsafe fn marshal(
-        call: wz_capi_port::CCall,
-        context: *mut c_void,
-        session: &wz_capi_port::SessionWord,
-        view: &QueryRef<'_>,
-        row: QueryRow,
-    ) {
-        // SAFETY: the caller's: `call` was erased from this type, and is called only as it.
-        let call = unsafe {
-            core::mem::transmute::<
-                wz_capi_port::CCall,
-                unsafe extern "C" fn(*const z_loaned_query_t, *mut c_void),
-            >(call)
-        };
-        // SAFETY: the caller's: the words hold the handle `session_word` moved into them, lent for
-        // as long as the row keeps them, which outlives this call.
-        let session = unsafe { &*session.words().as_ptr().cast::<EngineHandle>() };
-        hand_query(call, context, view, row, session);
-    }
+) -> crate::session::Queryable {
     let (context, call, drop) = closure.into_c_parts();
-    // SAFETY: `marshal` calls the closure's own C function with its own context, which a C query
-    // closure admits from any thread and from inside itself (`CQueryClosure` is `Sync` for this
-    // plane); the row runs the drop once, after the last call, lets `then` go after it, and the
-    // session's word last.
-    unsafe {
-        QueryableSink::c(
-            marshal,
-            call.map(erase_query_call),
-            context,
-            session_word(session),
-            drop,
-            then,
-        )
+    // SAFETY: `marshal_query` calls the closure's own C function with its own context, which a C
+    // query closure admits from any thread and from inside itself (`CQueryClosure` is `Sync` for
+    // this plane); the row runs the drop once, after the last call, lets `then` go after it, and
+    // the session last.
+    unsafe { held_queryable(call.map(erase_query_call), context, drop, then, session) }
+}
+
+/// Hand `view` with `row` to a C queryable's closure: the function its row holds, erased, called
+/// with `context`, with `session` the queryable's session for a query the callback keeps.
+///
+/// # Safety
+/// `call` is a query callback `erase_query_call` erased, `context` its closure's context, and
+/// the call may be made from here, now.
+pub(crate) unsafe fn marshal_query(
+    call: wz_capi_port::CCall,
+    context: *mut c_void,
+    view: &QueryRef<'_>,
+    row: QueryRow,
+    session: &EngineHandle,
+) {
+    // SAFETY: the caller's: `call` was erased from this type, and is called only as it.
+    let call = unsafe {
+        core::mem::transmute::<
+            wz_capi_port::CCall,
+            unsafe extern "C" fn(*const z_loaned_query_t, *mut c_void),
+        >(call)
+    };
+    hand_query(call, context, view, row, session);
+}
+
+/// A C queryable closure's parts as the cooperative engine's row holds them, with its session:
+/// this ABI's own queryable callback.
+///
+/// # Safety
+/// [`crate::callbacks::PicoQueryable::c`]'s.
+#[inline(always)]
+unsafe fn held_queryable(
+    call: Option<wz_capi_port::CCall>,
+    context: *mut c_void,
+    drop: Option<wz_capi_port::CDrop>,
+    then: Option<wz_capi_port::LetGo>,
+    session: EngineHandle,
+) -> crate::session::Queryable {
+    // SAFETY: the caller's.
+    unsafe { crate::callbacks::PicoQueryable::c(call, context, drop, then, session) }
+}
+
+/// A Rust closure the library answers queries with itself, as a row of the session holds it: the
+/// admin space's.
+#[cfg(feature = "admin-space")]
+pub(crate) fn shared_queryable(
+    call: impl Fn(&QueryRef<'_>, QueryRow, wz_capi_port::QblId) + Send + Sync + 'static,
+) -> crate::session::Queryable {
+    {
+        crate::callbacks::PicoQueryable::shared(call)
     }
 }
 
@@ -1196,29 +1182,40 @@ pub unsafe extern "C" fn z_closure_query_drop(closure: *mut z_moved_closure_quer
 /// here: the header declares fields/ops unconditionally, the gates decide what a
 /// default build actually has.
 ///
-/// With `local-queryable` the struct gains `allowed_origin` after `complete`
+/// With `locality-options-query` the struct gains `allowed_origin` after `complete`
 /// (`#if Z_FEATURE_LOCAL_QUERYABLE == 1` upstream), 8 B with its alignment.
 #[repr(C)]
 pub struct z_queryable_options_t {
     pub complete: bool,
-    #[cfg(feature = "local-queryable")]
+    #[cfg(feature = "locality-options-query")]
     pub allowed_origin: crate::locality::z_locality_t,
 }
 
-crate::locality::locality_option_field!(z_queryable_options_t, allowed_origin, "local-queryable");
+crate::locality::locality_option_field!(
+    z_queryable_options_t,
+    allowed_origin,
+    "locality-options-query",
+    "local-queryable"
+);
+
+/// The defaults [`z_queryable_options_default`] writes: not complete, and with
+/// `locality-options-query` an `allowed_origin` of `Z_LOCALITY_ANY`.
+static QUERYABLE_DEFAULTS: Defaults =
+    Defaults::of::<z_queryable_options_t>(crate::option_defaults::image!(&[
+        #[cfg(feature = "locality-options-query")]
+        preset!(
+            z_queryable_options_t,
+            allowed_origin: crate::locality::z_locality_t = crate::locality::Z_LOCALITY_ANY
+        ),
+    ]));
 
 /// Fill default queryable options (pico `z_queryable_options_default`):
-/// `complete = false`, the incomplete default, and with `local-queryable` an
+/// `complete = false`, the incomplete default, and with `locality-options-query` an
 /// `allowed_origin` of `Z_LOCALITY_ANY`.
 #[no_mangle]
 pub unsafe extern "C" fn z_queryable_options_default(options: *mut z_queryable_options_t) {
-    if !options.is_null() {
-        (*options).complete = false;
-        #[cfg(feature = "local-queryable")]
-        {
-            (*options).allowed_origin = crate::locality::Z_LOCALITY_ANY;
-        }
-    }
+    // SAFETY: the caller's.
+    unsafe { write_defaults(options.cast(), &QUERYABLE_DEFAULTS) };
 }
 
 /// Reply options (pico `z_query_reply_options_t`, `api/types.h:327-337`).
@@ -1293,56 +1290,47 @@ const _: () = {
     assert!(core::mem::size_of::<z_query_reply_del_options_t>() == 32);
 };
 
-// A reply's options are its encoding followed by a Del's options, field for field, so the doors'
-// one body reads the sample options of both where a Del's lie (`z_query_reply`).
-const _: () = {
-    use core::mem::{offset_of, size_of};
-    const TAIL: usize = offset_of!(z_query_reply_options_t, congestion_control);
-    assert!(TAIL == size_of::<*mut crate::encoding::z_moved_encoding_t>());
-    assert!(offset_of!(z_query_reply_del_options_t, congestion_control) == 0);
-    assert!(
-        offset_of!(z_query_reply_options_t, priority)
-            == TAIL.wrapping_add(offset_of!(z_query_reply_del_options_t, priority))
-    );
-    assert!(
-        offset_of!(z_query_reply_options_t, timestamp)
-            == TAIL.wrapping_add(offset_of!(z_query_reply_del_options_t, timestamp))
-    );
-    assert!(
-        offset_of!(z_query_reply_options_t, is_express)
-            == TAIL.wrapping_add(offset_of!(z_query_reply_del_options_t, is_express))
-    );
-    assert!(
-        offset_of!(z_query_reply_options_t, attachment)
-            == TAIL.wrapping_add(offset_of!(z_query_reply_del_options_t, attachment))
-    );
+/// What `z_query_reply_options_t` sends beside a Put reply ([`SendFacts`]): no levels, which a reply
+/// takes from the query it answers but for its express bit.
+static REPLY_SEND: SendFacts = SendFacts {
+    encoding: Some(field_at!(
+        z_query_reply_options_t,
+        encoding: *mut crate::encoding::z_moved_encoding_t
+    )),
+    attachment: Some(field_at!(z_query_reply_options_t, attachment: *mut z_moved_bytes_t)),
+    timestamp: Some(field_at!(
+        z_query_reply_options_t,
+        timestamp: *mut crate::pubsub::z_timestamp_t
+    )),
     #[cfg(feature = "unstable-api")]
-    assert!(
-        offset_of!(z_query_reply_options_t, source_info)
-            == TAIL.wrapping_add(offset_of!(z_query_reply_del_options_t, source_info))
-    );
-    assert!(
-        size_of::<z_query_reply_options_t>()
-            == TAIL.wrapping_add(size_of::<z_query_reply_del_options_t>())
-    );
+    source_info: Some(field_at!(
+        z_query_reply_options_t,
+        source_info: *mut crate::pubsub::z_source_info_t
+    )),
+    #[cfg(not(feature = "unstable-api"))]
+    source_info: None,
+    is_express: Some(field_at!(z_query_reply_options_t, is_express: bool)),
+    levels: None,
 };
+
+/// The defaults [`z_query_reply_options_default`] writes: the levels pico writes and ignores
+/// (`vendor/zenoh-pico/src/api/api.c` @
+/// `void z_query_reply_options_default(z_query_reply_options_t *options) {`), the rest null and
+/// `false`.
+static REPLY_DEFAULTS: Defaults =
+    Defaults::of::<z_query_reply_options_t>(crate::option_defaults::image!(&[
+        preset!(z_query_reply_options_t, priority: z_priority_t = crate::qos::Z_PRIORITY_DEFAULT),
+        preset!(
+            z_query_reply_options_t,
+            congestion_control: z_congestion_control_t = crate::qos::Z_CONGESTION_CONTROL_BLOCK
+        ),
+    ]));
 
 /// Fill default reply options (pico `z_query_reply_options_default`).
 #[no_mangle]
 pub unsafe extern "C" fn z_query_reply_options_default(options: *mut z_query_reply_options_t) {
-    if options.is_null() {
-        return;
-    }
-    (*options).encoding = core::ptr::null_mut();
-    (*options).congestion_control = Z_CONGESTION_CONTROL_BLOCK;
-    (*options).priority = Z_PRIORITY_DEFAULT;
-    (*options).timestamp = core::ptr::null_mut();
-    (*options).is_express = false;
-    (*options).attachment = core::ptr::null_mut();
-    #[cfg(feature = "unstable-api")]
-    {
-        (*options).source_info = core::ptr::null_mut();
-    }
+    // SAFETY: the caller's.
+    unsafe { write_defaults(options.cast(), &REPLY_DEFAULTS) };
 }
 
 /// Del-reply options (pico `z_query_reply_del_options_t`,
@@ -1373,27 +1361,45 @@ pub struct z_query_reply_del_options_t {
     pub source_info: *mut crate::pubsub::z_source_info_t,
 }
 
-crate::option_fields::unstable_option_fields!(z_query_reply_del_options_t {
-    source_info: *mut crate::pubsub::z_source_info_t = core::ptr::null_mut(),
-});
+/// What `z_query_reply_del_options_t` sends beside a Del reply ([`SendFacts`]): its attachment is
+/// read so that it is spent, and the Del body carries none.
+static REPLY_DEL_SEND: SendFacts = SendFacts {
+    encoding: None,
+    attachment: Some(field_at!(z_query_reply_del_options_t, attachment: *mut z_moved_bytes_t)),
+    timestamp: Some(field_at!(
+        z_query_reply_del_options_t,
+        timestamp: *mut crate::pubsub::z_timestamp_t
+    )),
+    #[cfg(feature = "unstable-api")]
+    source_info: Some(field_at!(
+        z_query_reply_del_options_t,
+        source_info: *mut crate::pubsub::z_source_info_t
+    )),
+    #[cfg(not(feature = "unstable-api"))]
+    source_info: None,
+    is_express: Some(field_at!(z_query_reply_del_options_t, is_express: bool)),
+    levels: None,
+};
+
+/// The defaults [`z_query_reply_del_options_default`] writes: the levels pico writes and ignores,
+/// as a Put reply's, the rest null and `false`.
+static REPLY_DEL_DEFAULTS: Defaults = Defaults::of::<z_query_reply_del_options_t>(
+    crate::option_defaults::image!(&[
+        preset!(z_query_reply_del_options_t, priority: z_priority_t = crate::qos::Z_PRIORITY_DEFAULT),
+        preset!(
+            z_query_reply_del_options_t,
+            congestion_control: z_congestion_control_t = crate::qos::Z_CONGESTION_CONTROL_BLOCK
+        ),
+    ]),
+);
 
 /// Fill default del-reply options (pico `z_query_reply_del_options_default`).
 #[no_mangle]
 pub unsafe extern "C" fn z_query_reply_del_options_default(
     options: *mut z_query_reply_del_options_t,
 ) {
-    if options.is_null() {
-        return;
-    }
-    (*options).congestion_control = Z_CONGESTION_CONTROL_BLOCK;
-    (*options).priority = Z_PRIORITY_DEFAULT;
-    (*options).timestamp = core::ptr::null_mut();
-    (*options).is_express = false;
-    (*options).attachment = core::ptr::null_mut();
-    #[cfg(feature = "unstable-api")]
-    {
-        (*options).source_info = core::ptr::null_mut();
-    }
+    // SAFETY: the caller's.
+    unsafe { write_defaults(options.cast(), &REPLY_DEL_DEFAULTS) };
 }
 
 /// Err-reply options (pico `z_query_reply_err_options_t`) — `{ encoding }`.
@@ -1403,14 +1409,26 @@ pub struct z_query_reply_err_options_t {
     pub encoding: *mut c_void,
 }
 
+/// What `z_query_reply_err_options_t` sends beside an Err reply ([`SendFacts`]): its encoding alone.
+static REPLY_ERR_SEND: SendFacts = SendFacts {
+    encoding: Some(field_at!(z_query_reply_err_options_t, encoding: *mut c_void)),
+    attachment: None,
+    timestamp: None,
+    source_info: None,
+    is_express: None,
+    levels: None,
+};
+
+/// The defaults [`z_query_reply_err_options_default`] writes: a null encoding.
+static REPLY_ERR_DEFAULTS: Defaults = Defaults::of::<z_query_reply_err_options_t>(&[]);
+
 /// Fill default err-reply options (pico `z_query_reply_err_options_default`).
 #[no_mangle]
 pub unsafe extern "C" fn z_query_reply_err_options_default(
     options: *mut z_query_reply_err_options_t,
 ) {
-    if !options.is_null() {
-        (*options).encoding = core::ptr::null_mut();
-    }
+    // SAFETY: the caller's.
+    unsafe { write_defaults(options.cast(), &REPLY_ERR_DEFAULTS) };
 }
 
 // --- queryable handle ------------------------------------------------------
@@ -1442,7 +1460,7 @@ pub struct z_moved_queryable_t {
 }
 
 impl z_owned_queryable_t {
-    #[cfg(all(test, not(feature = "engine-tokio"), feature = "peer"))]
+    #[cfg(all(test, feature = "peer"))]
     #[inline]
     fn null_value() -> Self {
         Self {
@@ -1476,9 +1494,11 @@ impl_handle_ownership7!(
 /// session hold let go of after the closure, and whether it answers completely and whose queries
 /// it answers, from the options.
 ///
-/// R311y554 — `allowed_origin` is the caller's with `local-queryable` and `Locality::Remote`
-/// without it: `Z_FEATURE_LOCAL_QUERYABLE` defaults to 0 upstream, so a default pico build has no
-/// local queryable at all and its `z_queryable_options_t` carries no `allowed_origin` field.
+/// R311y554 — `allowed_origin` is the caller's with `locality-options-query`. Without it
+/// `z_queryable_options_t` carries no `allowed_origin` field, as `Z_FEATURE_LOCAL_QUERYABLE`
+/// defaults to 0 upstream, and the origin is `Locality::Remote` where the build has no
+/// `local-queryable`, as a default pico build has no local queryable at all, and `Locality::Any`
+/// where it has, the session's policy deciding.
 ///
 /// # Safety
 /// `callback` is a valid moved query closure; `options` null or a queryable's options.
@@ -1487,7 +1507,7 @@ unsafe fn queryable_order(
     options: *const c_void,
     engine: &crate::session::EngineHold,
     then: Option<wz_capi_port::LetGo>,
-) -> wz_capi_port::EntityOrder {
+) -> crate::session::Order {
     // SAFETY: the caller's: a valid moved query closure, nulled once adopted, as pico nulls it.
     let closure = unsafe {
         let owned = &mut (*callback.cast::<z_moved_closure_query_t>())._this;
@@ -1497,12 +1517,12 @@ unsafe fn queryable_order(
     };
     // SAFETY: the caller's: null or a queryable's options.
     let (complete, allowed_origin) = unsafe { queryable_asks(options.cast()) };
-    wz_capi_port::EntityOrder::Queryable {
-        complete,
-        history: false,
+    wz_capi_port::EntityOrder::queryable(
         allowed_origin,
-        sink: queryable_sink(closure, crate::session::EngineHold::downgrade(engine), then),
-    }
+        complete,
+        false,
+        queryable_sink(closure, crate::session::EngineHold::downgrade(engine), then),
+    )
 }
 
 /// What a queryable's options ask for: whether it answers completely, and whose queries it
@@ -1531,7 +1551,7 @@ unsafe fn queryable_asks(
 /// unlike the subscriber, which announces on the caller's key. Measured: `DeclKexpr =
 /// demo/kd/qbl` then `DeclQueryable on K + "/*/x"`. A peer or router-hat session retracts the
 /// queryable naming its key (`_z_undeclare_queryable`), the announced one.
-static QUERYABLE_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
+pub(crate) static QUERYABLE_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
     own: wz_capi_port::OwnPrefix::NonWild,
     on_callers_key: false,
     retraction: crate::door::Retraction::ByRole,
@@ -1559,7 +1579,7 @@ impl PlainQueryable {
         keyexpr: &str,
         existing: Option<&crate::keyexpr::DeclaredKeyexpr>,
         complete: bool,
-        sink: QueryableSink,
+        sink: crate::session::Queryable,
         links: wz_session_core::link_restriction::LinkRestriction,
     ) -> Result<Self, ZResult> {
         Self::declare_as(session, keyexpr, existing, complete, false, sink, links)
@@ -1572,7 +1592,7 @@ impl PlainQueryable {
     pub(crate) fn declare_cache(
         session: crate::write_filter::PicoSession<'_>,
         keyexpr: &str,
-        sink: QueryableSink,
+        sink: crate::session::Queryable,
         links: wz_session_core::link_restriction::LinkRestriction,
     ) -> Result<Self, ZResult> {
         Self::declare_as(session, keyexpr, None, false, true, sink, links)
@@ -1586,7 +1606,7 @@ impl PlainQueryable {
         existing: Option<&crate::keyexpr::DeclaredKeyexpr>,
         complete: bool,
         history: bool,
-        sink: QueryableSink,
+        sink: crate::session::Queryable,
         links: wz_session_core::link_restriction::LinkRestriction,
     ) -> Result<Self, ZResult> {
         // Declared as pico declares its own (`z_declare_queryable` with NULL options):
@@ -1598,12 +1618,12 @@ impl PlainQueryable {
             keyexpr,
             existing,
             None,
-            wz_capi_port::EntityOrder::Queryable {
+            wz_capi_port::EntityOrder::queryable(
+                crate::locality::default_locality!("local-queryable"),
                 complete,
                 history,
-                allowed_origin: crate::locality::default_locality!("local-queryable"),
                 sink,
-            },
+            ),
             links,
         )?
         .id;
@@ -1615,7 +1635,6 @@ impl PlainQueryable {
         test,
         feature = "entity-link-table",
         feature = "link-set-reads",
-        not(feature = "engine-tokio"),
         feature = "peer",
         feature = "config-policy",
         feature = "config-limits"
@@ -1627,7 +1646,7 @@ impl PlainQueryable {
     /// Retract the queryable from `engine`, the session it was declared on: once, by its owner,
     /// which lets go of it with this.
     pub(crate) fn retract(self, engine: &crate::session::EngineHold) {
-        wz_capi_port::SessionEngine::undeclare_entity(
+        wz_capi_port::SessionApi::undeclare_entity(
             crate::session::EngineHold::as_ref(engine),
             self.row,
         );
@@ -1694,7 +1713,7 @@ pub(crate) static QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
 /// door's facts, its order marked a cache's, so it takes a row the session's open kept for caches
 /// while the session's share of them has one (`MAX_HISTORY_QUERYABLES`).
 #[cfg(feature = "replay-cache")]
-static HISTORY_QUERYABLE_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
+pub(crate) static HISTORY_QUERYABLE_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
     own: wz_capi_port::OwnPrefix::NonWild,
     on_callers_key: false,
     retraction: crate::door::Retraction::ByRole,
@@ -1713,18 +1732,14 @@ unsafe fn history_queryable_order(
     options: *const c_void,
     engine: &crate::session::EngineHold,
     then: Option<wz_capi_port::LetGo>,
-) -> wz_capi_port::EntityOrder {
+) -> crate::session::Order {
     // SAFETY: the caller's, which are `queryable_order`'s.
-    let mut order = unsafe { queryable_order(callback, options, engine, then) };
-    if let wz_capi_port::EntityOrder::Queryable { history, .. } = &mut order {
-        *history = true;
-    }
-    order
+    unsafe { queryable_order(callback, options, engine, then) }.history_cache()
 }
 
 /// The row of the door a history cache's queryable is declared by.
 #[cfg(feature = "replay-cache")]
-static HISTORY_QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
+pub(crate) static HISTORY_QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_queryable_t>(),
     declare: crate::door::Declare::Entity(&HISTORY_QUERYABLE_FACTS),
@@ -1758,7 +1773,7 @@ pub(crate) unsafe fn declare_history_queryable(
 }
 
 /// The background queryable door's row.
-static BACKGROUND_QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
+pub(crate) static BACKGROUND_QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_queryable_t>(),
     // No handle will undeclare it: the row keeps the closure until the session's close lets it go.
@@ -1901,6 +1916,13 @@ pub unsafe extern "C" fn z_query_attachment(
 /// responder, which reads the query's acceptance in zenoh-pico's dialect (`reply_code`). The
 /// reply goes to the query's responder as it is asked for (see the module doc).
 ///
+/// Inside the callback, on the thread that reads the session's links, a reply its link has no
+/// room for is held for that link, the query's Final after it, and the queries the link sends
+/// until it left are read and kept, each handed once the link owes nothing. The session holds at most `MAX_PENDING_REPLIES` such replies, together the
+/// bytes of one reply of `MAX_REPLY_PAYLOAD_BYTES`: one past them is not sent and is answered
+/// `_Z_ERR_TRANSPORT_TX_FAILED`. To answer more than that from the reader's context, keep the
+/// query (`z_query_clone`) and reply outside the callback, where a reply waits for its link's room.
+///
 /// R311y562 — of `options`, `attachment`, `encoding`, `timestamp` AND
 /// `source_info` are all honoured now. `congestion_control` / `priority` are
 /// documented ignored by pico itself: a reply takes both from the query.
@@ -1917,16 +1939,14 @@ pub unsafe extern "C" fn z_query_reply(
     payload: *mut z_moved_bytes_t,
     options: *const z_query_reply_options_t,
 ) -> ZResult {
-    let (encoding, sample) = match options.as_ref() {
-        // SAFETY: a reply's options are its encoding followed by a Del's options, field for field
-        // (asserted beside the two structs), so the tail is read as a Del's.
-        Some(options) => (
-            options.encoding.cast::<c_void>(),
-            core::ptr::addr_of!(options.congestion_control).cast::<z_query_reply_del_options_t>(),
-        ),
-        None => (core::ptr::null_mut(), core::ptr::null()),
-    };
-    send_reply(ReplyKind::Put, query, keyexpr, payload, encoding, sample)
+    send_reply(
+        ReplyKind::Put,
+        query,
+        keyexpr,
+        payload,
+        options.cast(),
+        &REPLY_SEND,
+    )
 }
 
 /// Reply to a query with a Del (pico `z_query_reply_del`). Consumes the moved
@@ -1952,8 +1972,8 @@ pub unsafe extern "C" fn z_query_reply_del(
         query,
         keyexpr,
         core::ptr::null_mut(),
-        core::ptr::null_mut(),
-        options,
+        options.cast(),
+        &REPLY_DEL_SEND,
     )
 }
 
@@ -1965,61 +1985,55 @@ pub unsafe extern "C" fn z_query_reply_err(
     payload: *mut z_moved_bytes_t,
     options: *const z_query_reply_err_options_t,
 ) -> ZResult {
-    let encoding = options
-        .as_ref()
-        .map_or(core::ptr::null_mut(), |options| options.encoding);
     send_reply(
         ReplyKind::Err,
         query,
         core::ptr::null(),
         payload,
-        encoding,
-        core::ptr::null(),
+        options.cast(),
+        &REPLY_ERR_SEND,
     )
 }
 
 /// The one body of the three reply doors, zenoh-pico's `_z_send_reply` and `_z_send_reply_err`,
 /// over the reply's `kind`: what the door was moved is consumed first, on every path (pico's
-/// "z_move consumes on all paths"), the payload, the options' encoding (`encoding`, a moved
-/// encoding or null) and, of the options a sample carries (`sample`, a Del's or a Put's tail),
-/// its attachment, timestamp, source identity and express bit; then the query the reply answers,
-/// refused on a closed session, the key a sample names judged in canon form and against the
-/// query's, and the reply handed to the query's responder. An Err names no key (`keyexpr` is not
-/// read) and goes out under the query's own. A Del carries no attachment, as a Del body encodes
+/// "z_move consumes on all paths"), the payload and what the options moved in, read with their
+/// stamps and express bit through the door's row of [`SendFacts`] ([`SendParts::of`]); then the
+/// query the reply answers, refused on a closed session, the key a sample names judged in canon
+/// form and against the query's, and the reply handed to the query's responder. An Err names no
+/// key (`keyexpr` is not read) and goes out under the query's own. A Del carries no attachment,
+/// as a Del body encodes
 /// none (`vendor/zenoh-pico/src/protocol/codec/message.c` @ `has_attachment`): the caller's is
 /// taken and dropped, as pico's is. Out of line so that no door holds a copy of it.
 ///
 /// # Safety
 /// `query` is null or a query this crate handed to a callback, or a copy of one, used by its
 /// callback or by the holder of the copy; `keyexpr` is null or a live loaned keyexpr; `payload`
-/// is null or a moved payload; `encoding` is null or a moved encoding; `sample` is null or a
-/// Del's options, or a Put's read as one.
+/// is null or a moved payload; `options` is null or the options struct `facts` was written for.
 #[inline(never)]
 unsafe fn send_reply(
     kind: ReplyKind,
     query: *const z_loaned_query_t,
     keyexpr: *const z_loaned_keyexpr_t,
     payload: *mut z_moved_bytes_t,
-    encoding: *mut c_void,
-    sample: *const z_query_reply_del_options_t,
+    options: *const c_void,
+    facts: &'static SendFacts,
 ) -> ZResult {
     guarded(|| {
         let payload = crate::pubsub::take_moved_bytes(payload);
-        let mut meta = ReplyMetaOwned {
-            encoding: crate::encoding::take_moved_encoding(encoding),
-            ..ReplyMetaOwned::default()
+        let mut parts = SendParts::of(options, facts);
+        let meta = ReplyMetaOwned {
+            encoding: parts.take_encoding(),
+            timestamp: parts.timestamp.take(),
+            source_info: parts.source_info.take(),
+            express: parts.is_express,
         };
-        let mut attachment = Ok(None);
-        if let Some(sample) = sample.as_ref() {
-            if kind == ReplyKind::Put {
-                attachment = crate::pubsub::take_moved_bytes(sample.attachment);
-            } else {
-                crate::pubsub::drop_moved_bytes(sample.attachment);
-            }
-            meta.timestamp = crate::pubsub::timestamp_hint_of(sample.timestamp);
-            meta.source_info = crate::pubsub::source_info_hint_of(sample.source_info());
-            meta.express = sample.is_express;
-        }
+        // A Del's attachment is let go with the parts: its body carries none.
+        let attachment = if kind == ReplyKind::Put {
+            parts.take_attachment()
+        } else {
+            Ok(None)
+        };
         // A payload or an attachment moved out of a callback's sample is copied; with no room for
         // the copy the reply is refused, every moved argument consumed all the same.
         let payload = match payload {
@@ -2062,12 +2076,13 @@ unsafe fn send_reply(
     })
 }
 
-/// The query's ENCODING, or NULL when it carried none (pico
-/// `z_query_encoding`).
+/// The query's ENCODING (pico `z_query_encoding`): the DEFAULT encoding when the
+/// query carried none.
 ///
-/// NULL is reachable and meaningful: pico's `_z_query_t` holds the encoding of
-/// the query's VALUE, and a query with no value has none. `z_queryable_attachment.c`
-/// reads it only after checking the payload, which is the same guard.
+/// pico's `_z_query_t` holds the encoding of the query's VALUE by value, the null
+/// encoding when the query carried none, and its accessor answers that value's
+/// address, never NULL (`vendor/zenoh-pico/src/api/api.c` @
+/// `return &_Z_RC_IN_VAL(query)->_value.encoding;`).
 #[no_mangle]
 pub unsafe extern "C" fn z_query_encoding(
     query: *const z_loaned_query_t,
@@ -2077,7 +2092,7 @@ pub unsafe extern "C" fn z_query_encoding(
     }
     let marshal = &*(query as *const QueryMarshal);
     if marshal.encoding.is_none() {
-        return core::ptr::null();
+        return crate::encoding::z_encoding_loan_default();
     }
     &marshal.loaned_encoding as *const crate::encoding::z_loaned_encoding_t
 }
@@ -2188,11 +2203,10 @@ mod tests {
 
     /// A queryable's options are read for what they ask: NULL asks for the default (incomplete,
     /// the build's default origin), and a filled struct's `complete` and, with
-    /// `local-queryable`, its `allowed_origin` reach the order. Turned red by a
+    /// `locality-options-query`, its `allowed_origin` reach the order. Turned red by a
     /// `queryable_asks` that answers `false` for `complete` or ignores `allowed_origin`.
     #[test]
     fn a_queryables_options_are_read_for_what_they_ask() {
-        use wz_session_core::locality::Locality;
         // SAFETY: null options.
         let (complete, origin) = unsafe { queryable_asks(core::ptr::null()) };
         assert!(!complete);
@@ -2203,23 +2217,23 @@ mod tests {
 
         let options = z_queryable_options_t {
             complete: true,
-            #[cfg(feature = "local-queryable")]
+            #[cfg(feature = "locality-options-query")]
             allowed_origin: crate::locality::Z_LOCALITY_SESSION_LOCAL,
         };
         // SAFETY: options of this frame.
         let (complete, origin) = unsafe { queryable_asks(&options) };
         assert!(complete, "the caller's complete flag is read");
-        #[cfg(feature = "local-queryable")]
+        #[cfg(feature = "locality-options-query")]
         assert_eq!(
             origin,
-            Locality::SessionLocal,
+            wz_session_core::locality::Locality::SessionLocal,
             "the caller's origin is read"
         );
-        #[cfg(not(feature = "local-queryable"))]
+        #[cfg(not(feature = "locality-options-query"))]
         assert_eq!(
             origin,
-            Locality::Remote,
-            "no local queryable without the switch"
+            crate::locality::default_locality!("local-queryable"),
+            "without the field, the origin of every queryable of the build"
         );
     }
 
@@ -2909,7 +2923,8 @@ mod tests {
                 } else {
                     "del"
                 };
-                self.seen.push((arm, parts.attachment.map(<[u8]>::to_vec)));
+                self.seen
+                    .push((arm, parts.attachment.map(|attachment| attachment.to_vec())));
             }
             Ok(())
         }
@@ -2926,10 +2941,10 @@ mod tests {
         }
     }
 
-    /// The one body reads a Put's sample options where a Del's lie: a Put's attachment is moved
-    /// into its reply, and a Del's is consumed and carried by none, as a Del body encodes none.
-    /// Turned red by a Put's options read at another offset than its own (its attachment lost) or
-    /// a Del that carries or leaks the caller's attachment.
+    /// Each reply door reads its options through its own row: a Put's attachment is moved into its
+    /// reply, and a Del's is consumed and carried by none, as a Del body encodes none. Turned red
+    /// by a Put's options read at another offset than its own (its attachment lost) or a Del that
+    /// carries or leaks the caller's attachment.
     #[test]
     fn a_puts_attachment_rides_its_reply_and_a_dels_is_consumed() {
         let view = FakeQuery {
@@ -2981,6 +2996,249 @@ mod tests {
         );
     }
 
+    /// Each reply door's row reads its own options struct: values written into each field by name
+    /// are read back through the one body at that row, and a field the struct has none of is read
+    /// as nothing. Turned red by a row whose offset names another field than the struct holds the
+    /// value in (`REPLY_SEND`, `REPLY_DEL_SEND`, `REPLY_ERR_SEND`).
+    #[test]
+    fn every_reply_row_reads_its_own_struct() {
+        use crate::encoding::{z_encoding_from_str, z_encoding_move, z_owned_encoding_t};
+        let encoding = || {
+            let mut owned = z_owned_encoding_t::null_value();
+            // SAFETY: `owned` is a live, writable struct and the text NUL-terminated.
+            assert_eq!(
+                unsafe { z_encoding_from_str(&mut owned, c"text/plain".as_ptr()) },
+                Z_OK
+            );
+            owned
+        };
+        let bytes = |text: &core::ffi::CStr| {
+            let mut owned = crate::abi::z_owned_bytes_t::null_value();
+            // SAFETY: `owned` is a live, writable struct and the text NUL-terminated.
+            assert_eq!(
+                unsafe { crate::bytes::z_bytes_copy_from_str(&mut owned, text.as_ptr()) },
+                Z_OK
+            );
+            owned
+        };
+        let stamp = |time: u64| crate::pubsub::z_timestamp_t {
+            valid: true,
+            id: crate::zid::z_id_t {
+                id: [7; crate::zid::Z_ID_SIZE],
+            },
+            time,
+        };
+        #[cfg(feature = "unstable-api")]
+        let source = |eid: u32| crate::pubsub::z_source_info_t {
+            _source_id: crate::entity::z_entity_global_id_t {
+                zid: crate::zid::z_id_t {
+                    id: [0xa1; crate::zid::Z_ID_SIZE],
+                },
+                eid,
+            },
+            _source_sn: 1,
+        };
+        // SAFETY: each options struct is a live local; the values moved into it live in this frame.
+        unsafe {
+            let (mut attachment, mut coding, mut ts) = (bytes(c"put"), encoding(), stamp(11));
+            let mut put: z_query_reply_options_t = core::mem::zeroed();
+            z_query_reply_options_default(&mut put);
+            put.attachment = crate::bytes::z_bytes_move(&mut attachment);
+            put.encoding = z_encoding_move(&mut coding);
+            put.timestamp = &mut ts;
+            put.is_express = true;
+            #[cfg(feature = "unstable-api")]
+            let mut info = source(0x11);
+            #[cfg(feature = "unstable-api")]
+            {
+                put.source_info = &mut info;
+            }
+            let mut parts = SendParts::of(core::ptr::from_ref(&put).cast(), &REPLY_SEND);
+            let kept = parts.take_attachment().ok().flatten();
+            assert_eq!(kept.as_ref().map(|b| b.as_slice()), Some(&b"put"[..]));
+            assert!(parts.take_encoding().is_some(), "the Put reply's encoding");
+            assert_eq!(parts.timestamp.as_ref().map(|ts| ts.time), Some(11));
+            assert!(parts.is_express);
+            assert!(parts.levels.is_none(), "a reply's levels are the query's");
+            #[cfg(feature = "unstable-api")]
+            assert_eq!(parts.source_info.as_ref().map(|info| info.eid), Some(0x11));
+            assert!(!crate::bytes::z_internal_bytes_check(&attachment));
+            assert!(!crate::encoding::z_internal_encoding_check(&coding));
+
+            let (mut attachment, mut ts) = (bytes(c"del"), stamp(22));
+            let mut del: z_query_reply_del_options_t = core::mem::zeroed();
+            z_query_reply_del_options_default(&mut del);
+            del.attachment = crate::bytes::z_bytes_move(&mut attachment);
+            del.timestamp = &mut ts;
+            del.is_express = true;
+            #[cfg(feature = "unstable-api")]
+            let mut info = source(0x22);
+            #[cfg(feature = "unstable-api")]
+            {
+                del.source_info = &mut info;
+            }
+            let mut parts = SendParts::of(core::ptr::from_ref(&del).cast(), &REPLY_DEL_SEND);
+            assert!(
+                parts.take_encoding().is_none(),
+                "a Del reply has no encoding"
+            );
+            assert_eq!(parts.timestamp.as_ref().map(|ts| ts.time), Some(22));
+            assert!(parts.is_express);
+            #[cfg(feature = "unstable-api")]
+            assert_eq!(parts.source_info.as_ref().map(|info| info.eid), Some(0x22));
+            let kept = parts.take_attachment().ok().flatten();
+            assert_eq!(kept.as_ref().map(|b| b.as_slice()), Some(&b"del"[..]));
+            assert!(!crate::bytes::z_internal_bytes_check(&attachment));
+
+            let mut coding = encoding();
+            let mut err: z_query_reply_err_options_t = core::mem::zeroed();
+            z_query_reply_err_options_default(&mut err);
+            err.encoding = z_encoding_move(&mut coding).cast();
+            let mut parts = SendParts::of(core::ptr::from_ref(&err).cast(), &REPLY_ERR_SEND);
+            assert!(parts.take_encoding().is_some(), "the Err reply's encoding");
+            assert!(parts.timestamp.is_none() && parts.source_info.is_none());
+            assert!(!parts.is_express);
+            assert!(!crate::encoding::z_internal_encoding_check(&coding));
+        }
+    }
+
+    /// Each reply door's and the queryable's default is written by its own row through the one
+    /// writer, as pico's defaults by name: a struct that held `0xAA` in every byte holds what a
+    /// zeroed struct given pico's defaults field by field holds, the levels a reply ignores among
+    /// them (`Z_CONGESTION_CONTROL_BLOCK`, `Z_PRIORITY_DEFAULT`), and a reply's default reads back
+    /// as nothing stated. Turned red by a default door that writes its struct itself or by another
+    /// door's row, a row whose size leaves a byte unwritten, or a level laid at another field's
+    /// offset.
+    #[test]
+    fn each_reply_default_is_written_by_its_row() {
+        use crate::option_defaults::defaulted;
+        use crate::option_fields::zeroed_with;
+        use crate::qos::{Z_CONGESTION_CONTROL_BLOCK, Z_PRIORITY_DEFAULT};
+        // SAFETY: each door fills a struct of its own type; each expected value is a zeroed
+        // struct given pico's defaults by name.
+        unsafe {
+            let put = defaulted(&REPLY_DEFAULTS, |at| {
+                z_query_reply_options_default(at.cast());
+            });
+            let want = zeroed_with(|want: &mut z_query_reply_options_t| {
+                want.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
+                want.priority = Z_PRIORITY_DEFAULT;
+            });
+            assert_eq!(put, want, "pico's reply defaults");
+
+            let del = defaulted(&REPLY_DEL_DEFAULTS, |at| {
+                z_query_reply_del_options_default(at.cast());
+            });
+            let want = zeroed_with(|want: &mut z_query_reply_del_options_t| {
+                want.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
+                want.priority = Z_PRIORITY_DEFAULT;
+            });
+            assert_eq!(del, want, "pico's Del reply defaults");
+
+            let err = defaulted(&REPLY_ERR_DEFAULTS, |at| {
+                z_query_reply_err_options_default(at.cast());
+            });
+            let want = zeroed_with(|_: &mut z_query_reply_err_options_t| {});
+            assert_eq!(err, want, "the Err reply's encoding null");
+
+            let queryable = defaulted(&QUERYABLE_DEFAULTS, |at| {
+                z_queryable_options_default(at.cast());
+            });
+            #[allow(unused_variables)]
+            let want = zeroed_with(|want: &mut z_queryable_options_t| {
+                #[cfg(feature = "locality-options-query")]
+                {
+                    want.allowed_origin = crate::locality::Z_LOCALITY_ANY;
+                }
+            });
+            assert_eq!(queryable, want, "an incomplete queryable from anywhere");
+
+            let mut put: z_query_reply_options_t = core::mem::zeroed();
+            z_query_reply_options_default(&mut put);
+            let mut parts = SendParts::of(core::ptr::from_ref(&put).cast(), &REPLY_SEND);
+            assert!(parts.take_encoding().is_none() && parts.timestamp.is_none());
+            assert!(parts.source_info.is_none() && !parts.is_express && parts.levels.is_none());
+            assert!(matches!(parts.take_attachment(), Ok(None)));
+        }
+    }
+
+    /// Each reply door hands the one body its own row: the row the body last read after a door's
+    /// call is that door's, and what the options moved in is spent through it even when the query
+    /// is refused. Turned red by a door that reads its options through a body of its own (the body
+    /// would read no row) or hands over another door's row.
+    #[test]
+    fn each_reply_door_reads_its_options_through_its_row() {
+        use crate::pubsub::send_rows::last;
+        let row = |facts: &'static SendFacts| core::ptr::from_ref(facts);
+        let bytes = |text: &core::ffi::CStr| {
+            let mut owned = crate::abi::z_owned_bytes_t::null_value();
+            // SAFETY: `owned` is a live, writable struct and the text NUL-terminated.
+            assert_eq!(
+                unsafe { crate::bytes::z_bytes_copy_from_str(&mut owned, text.as_ptr()) },
+                Z_OK
+            );
+            owned
+        };
+        // SAFETY: each options struct is a live local; the values moved into it live in this
+        // frame; a null query is refused by every door.
+        unsafe {
+            let (mut payload, mut attachment) = (bytes(c"p"), bytes(c"a"));
+            let mut put: z_query_reply_options_t = core::mem::zeroed();
+            z_query_reply_options_default(&mut put);
+            put.attachment = crate::bytes::z_bytes_move(&mut attachment);
+            assert_eq!(
+                z_query_reply(
+                    core::ptr::null(),
+                    core::ptr::null(),
+                    crate::bytes::z_bytes_move(&mut payload),
+                    &put
+                ),
+                Z_EINVAL
+            );
+            assert_eq!(last(), row(&REPLY_SEND), "z_query_reply reads by its row");
+            assert!(!crate::bytes::z_internal_bytes_check(&attachment));
+
+            let mut attachment = bytes(c"a");
+            let mut del: z_query_reply_del_options_t = core::mem::zeroed();
+            z_query_reply_del_options_default(&mut del);
+            del.attachment = crate::bytes::z_bytes_move(&mut attachment);
+            assert_eq!(
+                z_query_reply_del(core::ptr::null(), core::ptr::null(), &del),
+                Z_EINVAL
+            );
+            assert_eq!(
+                last(),
+                row(&REPLY_DEL_SEND),
+                "z_query_reply_del reads by its row"
+            );
+            assert!(!crate::bytes::z_internal_bytes_check(&attachment));
+
+            let mut payload = bytes(c"e");
+            let mut coding = crate::encoding::z_owned_encoding_t::null_value();
+            assert_eq!(
+                crate::encoding::z_encoding_from_str(&mut coding, c"text/plain".as_ptr()),
+                Z_OK
+            );
+            let mut err: z_query_reply_err_options_t = core::mem::zeroed();
+            z_query_reply_err_options_default(&mut err);
+            err.encoding = crate::encoding::z_encoding_move(&mut coding).cast();
+            assert_eq!(
+                z_query_reply_err(
+                    core::ptr::null(),
+                    crate::bytes::z_bytes_move(&mut payload),
+                    &err
+                ),
+                Z_EINVAL
+            );
+            assert_eq!(
+                last(),
+                row(&REPLY_ERR_SEND),
+                "z_query_reply_err reads by its row"
+            );
+            assert!(!crate::encoding::z_internal_encoding_check(&coding));
+        }
+    }
+
     /// A query whose value carries an encoding with a schema.
     struct EncodedQuery {
         encoding: wz_session_core::sample::EncodingHint,
@@ -3000,15 +3258,7 @@ mod tests {
         }
     }
 
-    /// A session that is gone, as a copy made by a test holds it: a reply on the copy is refused as
-    /// on a closed session, and its drop releases nothing.
-    #[cfg(feature = "engine-tokio")]
-    fn no_session() -> EngineHandle {
-        alloc::sync::Weak::<wz_capi_core::faces::SharedSession>::new()
-    }
-
     /// As the tokio engine's: the cooperative engine's session is a type of its own.
-    #[cfg(not(feature = "engine-tokio"))]
     fn no_session() -> EngineHandle {
         EngineHandle::vacant()
     }
@@ -3210,7 +3460,8 @@ mod tests {
     /// `z_query_encoding` hands out points inside the marshal, so the query's encoding took no
     /// allocation of its own and goes with the marshal, and it reads what the view carried. A
     /// query kept past its callback holds an encoding of its own, which reads the same once the
-    /// marshal it was copied from is gone; a query that carried none hands out none.
+    /// marshal it was copied from is gone; a query that carried none hands out the default
+    /// encoding, never NULL.
     #[test]
     fn a_querys_encoding_is_held_in_its_marshal() {
         let view = EncodedQuery {
@@ -3266,7 +3517,11 @@ mod tests {
         let none_query = &none as *const QueryMarshal as *const z_loaned_query_t;
         // SAFETY: a query this crate marshalled and bound.
         let carried = unsafe { z_query_encoding(none_query) };
-        assert!(carried.is_null(), "no encoding carried, none handed out");
+        assert_eq!(
+            carried,
+            crate::encoding::z_encoding_loan_default(),
+            "no encoding carried, the default handed out"
+        );
     }
 
     /// A loaned query answered outside the callback it was handed to has no responder: the reply
@@ -3520,8 +3775,8 @@ mod tests {
             generation: 1,
             rid: 7,
         };
-        sink.call(&view.record(), row);
-        sink.call(&view.record(), row);
+        wz_session_core::callbacks::QueryableCallback::ask(&sink, &view.record(), row, 0);
+        wz_session_core::callbacks::QueryableCallback::ask(&sink, &view.record(), row, 0);
         assert_eq!(ROW_CALLS.load(Ordering::SeqCst), 2);
         assert_eq!(ROW_CONTEXT.load(Ordering::SeqCst), 0x5a);
         assert_eq!(ROW_DROPS.load(Ordering::SeqCst), 0);
@@ -3581,7 +3836,7 @@ mod tests {
         drop(marshal);
         let closure = CQueryClosure::uncounted(core::ptr::null_mut(), Some(cloning_call), None);
         let sink = queryable_sink(closure, no_session(), None);
-        sink.call(&view.record(), row);
+        wz_session_core::callbacks::QueryableCallback::ask(&sink, &view.record(), row, 0);
         assert_eq!(
             CLONED.load(Ordering::SeqCst),
             Z_ERR_SESSION_CLOSED,
@@ -3599,7 +3854,7 @@ mod tests {
     /// declaration (slot 2, the wire), a tag the loan's readers do not know (the copy's row), a copy
     /// that takes no hold of its own or gives none back (the count), or a record whose hold of the
     /// declaration outlives the undeclaration.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[cfg(feature = "peer")]
     #[test]
     fn a_queryables_lent_key_is_the_sessions_record_and_a_copy_holds_its_declaration() {
         use crate::abi::z_owned_keyexpr_t;
@@ -3642,7 +3897,7 @@ mod tests {
         let row = unsafe { crate::entity_handle::entity_of(z_queryable_loan(&queryable).cast()) }
             .expect("the block holds its handle")
             .row();
-        let own = wz_capi_port::SessionEngine::entity_key(shared, row)
+        let own = wz_capi_port::SessionApi::entity_key(shared, row)
             .own
             .expect("the record holds the prefix's declaration");
         assert_eq!(
@@ -3701,7 +3956,7 @@ mod tests {
     /// Declare queryables on `key` with closures that call nothing until the session refuses one,
     /// which is answered with the want of room: the session's queryable rows, all held, handed back
     /// to be let go of.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[cfg(feature = "peer")]
     fn fill_the_queryable_rows(
         session: &crate::session::z_owned_session_t,
         key: &z_loaned_keyexpr_t,
@@ -3738,7 +3993,7 @@ mod tests {
     }
 
     /// Let go of every queryable `held` holds.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[cfg(feature = "peer")]
     fn let_go_of_queryables(held: Vec<z_owned_queryable_t>) {
         for mut queryable in held {
             // SAFETY: a queryable declared and held by the caller, let go of once here.
@@ -3751,7 +4006,7 @@ mod tests {
     /// answers the key's code and a canon key the want of room; with a row given back the canon
     /// key declares. Turned red by a queryable kind that declares before the door's prologue
     /// judges the key, which answers `Z_ERR_SYSTEM_OUT_OF_MEMORY` for no key.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[cfg(feature = "peer")]
     #[test]
     fn a_queryable_judges_its_key_before_the_session_takes_a_row() {
         use crate::result::{Z_EINVAL, Z_ERR_SYSTEM_OUT_OF_MEMORY};
@@ -3804,7 +4059,7 @@ mod tests {
     /// undeclaration of one declared. The CONTROL is the count before the first call. Turned red
     /// by a refusal of the declaration (`crate::door::declare`) that leaves the closure with the
     /// caller or drops it twice.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[cfg(feature = "peer")]
     #[test]
     fn a_queryables_door_consumes_its_closure_once_on_every_path() {
         use crate::result::{Z_EINVAL, Z_ERR_SYSTEM_OUT_OF_MEMORY};
@@ -3878,7 +4133,7 @@ mod tests {
 
 /// What a kept copy reads lies in one block of the pools of payload blocks of the process pools, in
 /// a library that has them.
-#[cfg(all(test, wz_process_pools))]
+#[cfg(test)]
 mod pooled_text_tests {
     use super::*;
 
@@ -3950,32 +4205,45 @@ mod pooled_text_tests {
 
 /// A query a program keeps past its callback on the cooperative engine, asked by a second session
 /// over the loopback: the copy owns its key and parameters, holds its session weakly, and takes
-/// no memory of the heap.
+/// no memory of the heap past what the session's first keep takes in the build's form
+/// ([`FIRST_KEEP_TAKES`]).
 #[cfg(all(
     test,
-    feature = "os-host",
     feature = "peer",
     feature = "query",
-    feature = "multi-thread"
+    feature = "queryable",
+    feature = "app-transport",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "connectivity",
+    feature = "time-base"
 ))]
 mod kept_query_tests {
     use super::*;
     use core::sync::atomic::{AtomicUsize, Ordering};
     use std::ffi::CString;
     use std::sync::Mutex;
-    use std::time::{Duration, Instant};
 
-    use crate::session::{engine_held, listening_on_loopback, session_handle};
+    use crate::session::{engine_held, session_handle};
+    use crate::sim_world::World;
     use crate::{
-        z_bytes_copy_from_str, z_bytes_move, z_close, z_closure_reply, z_closure_reply_move,
-        z_config_default, z_config_loan_mut, z_config_move, z_get, z_get_options_default,
-        z_get_options_t, z_loaned_reply_t, z_open, z_owned_bytes_t, z_owned_closure_reply_t,
-        z_owned_config_t, z_owned_session_t, z_reply_is_ok, z_session_drop, z_session_loan,
-        z_session_loan_mut, z_session_move, z_view_keyexpr_from_str, z_view_keyexpr_loan,
-        z_view_keyexpr_t, zp_config_insert, Z_CONFIG_CONNECT_KEY,
+        z_bytes_copy_from_str, z_bytes_move, z_closure_reply, z_closure_reply_move, z_get,
+        z_get_options_default, z_get_options_t, z_loaned_reply_t, z_owned_bytes_t,
+        z_owned_closure_reply_t, z_reply_is_ok, z_session_loan, z_view_keyexpr_from_str,
+        z_view_keyexpr_loan, z_view_keyexpr_t,
     };
 
     use crate::test_heap::allocations;
+
+    /// What the session's first keep of a query takes of the heap where the open laid its tables
+    /// out (the release's form): nothing, the kept answers' rows lent at the open.
+    #[cfg(not(feature = "tables-on-use"))]
+    const FIRST_KEEP_TAKES: usize = 0;
+    /// Where the tables take their memory at their first row (`tables-on-use`, zenoh-pico's own
+    /// form): the rows of the kept answers' column, all of them in one block, which no later keep
+    /// takes again.
+    #[cfg(feature = "tables-on-use")]
+    const FIRST_KEEP_TAKES: usize = 1;
 
     /// The key the queryable answers and the get asks, and the parameters the get carries.
     const KEY: &core::ffi::CStr = c"demo/kept/q";
@@ -4047,18 +4315,6 @@ mod kept_query_tests {
         asking.ended.store(true, Ordering::SeqCst);
     }
 
-    /// Wait until `done`, at most ten seconds; whether it came.
-    fn within_ten_seconds(done: impl Fn() -> bool) -> bool {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !done() {
-            if Instant::now() >= deadline {
-                return false;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        true
-    }
-
     /// A payload of `text`.
     fn payload(text: &core::ffi::CStr) -> z_owned_bytes_t {
         // SAFETY: a zeroed payload is the null one, which the constructor overwrites.
@@ -4075,11 +4331,12 @@ mod kept_query_tests {
     /// session: the close leaves the copy's reach of its session reaching nothing at once; once
     /// the session is let go of, the test's own hold of the engine is the last, so the engine,
     /// with the arena it lies in, goes with it though the copy is still held; the copy still reads
-    /// its key and its parameters, and a reply on it is refused as on a closed session. Cloning,
-    /// replying and letting the copy go allocate nothing. The CONTROL is the reply that reaches
-    /// the asking session while the listener is open. Turned red by a copy that holds its session
-    /// strongly (a second holder stays), a close that leaves the session reached, or a copy that
-    /// reads its texts where the session kept them.
+    /// its key and its parameters, and a reply on it is refused as on a closed session. Replying
+    /// and letting the copy go allocate nothing, and cloning, the session's first keep, takes what
+    /// the build's form says a first keep takes ([`FIRST_KEEP_TAKES`]). The CONTROL is the reply
+    /// that reaches the asking session while the listener is open. Turned red by a copy that holds
+    /// its session strongly (a second holder stays), a close that leaves the session reached, a
+    /// copy that reads its texts where the session kept them, or a door that allocates past that.
     #[test]
     fn a_kept_query_owns_its_texts_and_holds_none_of_its_session() {
         let seen = Seen::default();
@@ -4087,18 +4344,13 @@ mod kept_query_tests {
         // SAFETY: every pointer is to a live owned value of this frame, and `seen` outlives both
         // sessions, whose callbacks read it.
         unsafe {
-            let mut listener = listening_on_loopback();
+            let world = World::new();
+            let mut listener = world.listening();
             let engine = engine_held(
-                session_handle(z_session_loan(&listener)).expect("an open session has its handle"),
+                session_handle(z_session_loan(&*listener)).expect("an open session has its handle"),
             )
             .clone();
             let session = crate::session::EngineHold::downgrade(&engine);
-            let locator = engine
-                .listening()
-                .into_iter()
-                .next()
-                .expect("the listener is bound");
-            let locator = CString::new(locator).expect("a locator");
 
             let mut key: z_view_keyexpr_t = core::mem::zeroed();
             assert_eq!(z_view_keyexpr_from_str(&mut key, KEY.as_ptr()), Z_OK);
@@ -4112,7 +4364,7 @@ mod kept_query_tests {
             let mut queryable: z_owned_queryable_t = core::mem::zeroed();
             assert_eq!(
                 z_declare_queryable(
-                    z_session_loan(&listener),
+                    z_session_loan(&*listener),
                     &mut queryable,
                     z_view_keyexpr_loan(&key),
                     z_closure_query_move(&mut closure),
@@ -4121,27 +4373,16 @@ mod kept_query_tests {
                 Z_OK
             );
 
-            let mut config: z_owned_config_t = core::mem::zeroed();
-            assert_eq!(z_config_default(&mut config), Z_OK);
-            assert_eq!(
-                zp_config_insert(
-                    z_config_loan_mut(&mut config),
-                    Z_CONFIG_CONNECT_KEY,
-                    locator.as_ptr()
-                ),
-                Z_OK
-            );
-            let mut dialler: z_owned_session_t = core::mem::zeroed();
-            assert_eq!(
-                z_open(&mut dialler, z_config_move(&mut config), core::ptr::null()),
-                Z_OK
-            );
+            // The world rests after the dialler's open: the queryable's declaration has reached
+            // the dialler, so its first get reaches the queryable.
+            let mut dialler = world.dialling();
+            world.turns_to_rest();
 
-            // The dialler asks until a query reaches the queryable: the first may leave before
-            // the queryable's declaration reached it.
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while seen.kept.lock().expect("an unpoisoned lock").is_none() {
-                assert!(Instant::now() < deadline, "no query reached the queryable");
+            // The dialler's get asks for no consolidation, so a reply is handed on as it arrives:
+            // the default, latest, holds it to the get's end, which the kept query's Final holds
+            // back past the control. Its deadline lies past the control's wait, so a reply handed
+            // on only when its get ends fails the control.
+            {
                 let mut reply: z_owned_closure_reply_t = core::mem::zeroed();
                 assert_eq!(
                     z_closure_reply(&mut reply, Some(heard), None, context),
@@ -4149,16 +4390,19 @@ mod kept_query_tests {
                 );
                 let mut get: z_get_options_t = core::mem::zeroed();
                 z_get_options_default(&mut get);
-                get.timeout_ms = 10_000;
+                get.consolidation = crate::get::z_query_consolidation_none();
+                get.timeout_ms = 60_000;
                 let _ = z_get(
-                    z_session_loan(&dialler),
+                    z_session_loan(&*dialler),
                     z_view_keyexpr_loan(&key),
                     PARAMETERS.as_ptr(),
                     z_closure_reply_move(&mut reply),
                     &mut get,
                 );
-                std::thread::sleep(Duration::from_millis(50));
             }
+            world.turns_until("a query to reach the queryable", || {
+                seen.kept.lock().expect("an unpoisoned lock").is_some()
+            });
             let cloned = *seen.cloned.lock().expect("an unpoisoned lock");
             let (code, cloning) = cloned.expect("the callback cloned the query");
             assert_eq!(code, Z_OK);
@@ -4182,7 +4426,7 @@ mod kept_query_tests {
             });
             assert_eq!(answered, Z_OK, "CONTROL: the open session takes the reply");
             assert!(
-                within_ten_seconds(|| seen.replies.load(Ordering::SeqCst) >= 1),
+                world.turn_until(|| seen.replies.load(Ordering::SeqCst) >= 1),
                 "CONTROL: the reply reaches the asking session"
             );
 
@@ -4190,17 +4434,14 @@ mod kept_query_tests {
                 z_undeclare_queryable(z_queryable_move(&mut queryable)),
                 Z_OK
             );
-            assert_eq!(
-                z_close(z_session_loan_mut(&mut listener), core::ptr::null()),
-                Z_OK
-            );
+            assert_eq!(world.close(&mut listener), Z_OK);
             assert!(
                 session.upgrade().is_none(),
                 "closed, the session is reached by nothing"
             );
-            z_session_drop(z_session_move(&mut listener));
+            world.let_go(listener);
             assert!(
-                within_ten_seconds(|| crate::session::EngineHold::holders(&engine) == 1),
+                world.turn_until(|| crate::session::EngineHold::holders(&engine) == 1),
                 "the copy holds nothing of its session"
             );
             drop(engine);
@@ -4235,15 +4476,12 @@ mod kept_query_tests {
             let dropping = allocations(|| z_query_drop(z_query_move(&mut copy)));
             assert_eq!(
                 (cloning, replying, refusing, dropping),
-                (0, 0, 0, 0),
-                "a kept query takes no memory of the heap"
+                (FIRST_KEEP_TAKES, 0, 0, 0),
+                "a kept query takes no memory of the heap past its form's first keep"
             );
 
-            assert_eq!(
-                z_close(z_session_loan_mut(&mut dialler), core::ptr::null()),
-                Z_OK
-            );
-            z_session_drop(z_session_move(&mut dialler));
+            assert_eq!(world.close(&mut dialler), Z_OK);
+            world.end([dialler]);
         }
     }
 
@@ -4262,15 +4500,8 @@ mod kept_query_tests {
         // SAFETY: every pointer is to a live owned value of this frame, and `seen` and `asked`
         // outlive both sessions, whose callbacks read them.
         unsafe {
-            let mut listener = listening_on_loopback();
-            let locator = engine_held(
-                session_handle(z_session_loan(&listener)).expect("an open session has its handle"),
-            )
-            .listening()
-            .into_iter()
-            .next()
-            .expect("the listener is bound");
-            let locator = CString::new(locator).expect("a locator");
+            let world = World::new();
+            let mut listener = world.listening();
 
             let mut key: z_view_keyexpr_t = core::mem::zeroed();
             assert_eq!(z_view_keyexpr_from_str(&mut key, KEY.as_ptr()), Z_OK);
@@ -4284,7 +4515,7 @@ mod kept_query_tests {
             let mut queryable: z_owned_queryable_t = core::mem::zeroed();
             assert_eq!(
                 z_declare_queryable(
-                    z_session_loan(&listener),
+                    z_session_loan(&*listener),
                     &mut queryable,
                     z_view_keyexpr_loan(&key),
                     z_closure_query_move(&mut closure),
@@ -4293,27 +4524,13 @@ mod kept_query_tests {
                 Z_OK
             );
 
-            let mut config: z_owned_config_t = core::mem::zeroed();
-            assert_eq!(z_config_default(&mut config), Z_OK);
-            assert_eq!(
-                zp_config_insert(
-                    z_config_loan_mut(&mut config),
-                    Z_CONFIG_CONNECT_KEY,
-                    locator.as_ptr()
-                ),
-                Z_OK
-            );
-            let mut dialler: z_owned_session_t = core::mem::zeroed();
-            assert_eq!(
-                z_open(&mut dialler, z_config_move(&mut config), core::ptr::null()),
-                Z_OK
-            );
+            // The world rests after the dialler's open: the queryable's declaration has reached
+            // the dialler, so its first get reaches the queryable.
+            let mut dialler = world.dialling();
+            world.turns_to_rest();
 
-            // The dialler asks until a query reaches the queryable, each get under parameters that
-            // name it.
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while seen.kept.lock().expect("an unpoisoned lock").is_none() {
-                assert!(Instant::now() < deadline, "no query reached the queryable");
+            // The dialler asks once, under parameters that name the get.
+            {
                 let asking = Box::new(Asking::default());
                 let get_context = core::ptr::from_ref(&*asking).cast_mut().cast::<c_void>();
                 let named = CString::new(format!("n={}", asked.len())).expect("parameters");
@@ -4335,14 +4552,16 @@ mod kept_query_tests {
                 get.consolidation = crate::get::z_query_consolidation_none();
                 get.timeout_ms = 120_000;
                 let _ = z_get(
-                    z_session_loan(&dialler),
+                    z_session_loan(&*dialler),
                     z_view_keyexpr_loan(&key),
                     named.as_ptr(),
                     z_closure_reply_move(&mut reply),
                     &mut get,
                 );
-                std::thread::sleep(Duration::from_millis(50));
             }
+            world.turns_until("a query to reach the queryable", || {
+                seen.kept.lock().expect("an unpoisoned lock").is_some()
+            });
             let mut first = seen
                 .kept
                 .lock()
@@ -4379,17 +4598,17 @@ mod kept_query_tests {
                 Z_OK
             );
             assert!(
-                within_ten_seconds(|| asking.replies.load(Ordering::SeqCst) >= 1),
+                world.turn_until(|| asking.replies.load(Ordering::SeqCst) >= 1),
                 "CONTROL: the clone's reply reaches the get that asked"
             );
-            std::thread::sleep(Duration::from_millis(200));
+            world.turns_to_rest();
             assert!(
                 !asking.ended.load(Ordering::SeqCst),
                 "the get stays open while the clone holds the query"
             );
             z_query_drop(z_query_move(&mut clone));
             assert!(
-                within_ten_seconds(|| asking.ended.load(Ordering::SeqCst)),
+                world.turn_until(|| asking.ended.load(Ordering::SeqCst)),
                 "the last clone let go of, the Final ends the get"
             );
 
@@ -4398,12 +4617,176 @@ mod kept_query_tests {
                 Z_OK
             );
             for session in [&mut listener, &mut dialler] {
+                assert_eq!(world.close(session), Z_OK);
+            }
+            world.end([listener, dialler]);
+        }
+    }
+
+    /// A get that asked for the latest reply of each key, ended by its deadline while a kept query
+    /// holds its Final, hands what it held as the library's `held-replies-at-deadline` says: its
+    /// reply under `deliver`, and the timeout alone under `discard`, zenoh-pico's own value, which a
+    /// pico library opens at. The CONTROL is a get of the same kind ended by its Final, which hands
+    /// its reply under either value, and the reply of the timed-out get sent while it stood.
+    /// Turned red by an engine that hands what a get held at its deadline whatever the policy
+    /// says (`GetEnd::hands_held`), or by one that keeps no reply of a get its Final ends.
+    #[test]
+    fn a_latest_get_its_deadline_ends_hands_what_it_held_as_the_policy_says() {
+        use wz_session_core::policy::HeldRepliesAtDeadline;
+        let seen = Seen::default();
+        let context = core::ptr::from_ref(&seen).cast_mut().cast::<c_void>();
+        let mut asked: Vec<Box<Asking>> = Vec::new();
+        // SAFETY: every pointer is to a live owned value of this frame, and `seen` and `asked`
+        // outlive both sessions, whose callbacks read them.
+        unsafe {
+            let world = World::new();
+            let mut listener = world.listening();
+
+            let mut key: z_view_keyexpr_t = core::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut key, KEY.as_ptr()), Z_OK);
+            let mut closure: z_owned_closure_query_t = core::mem::zeroed();
+            assert_eq!(
+                z_closure_query(&mut closure, Some(keep_first), None, context),
+                Z_OK
+            );
+            let mut options: z_queryable_options_t = core::mem::zeroed();
+            z_queryable_options_default(&mut options);
+            let mut queryable: z_owned_queryable_t = core::mem::zeroed();
+            assert_eq!(
+                z_declare_queryable(
+                    z_session_loan(&*listener),
+                    &mut queryable,
+                    z_view_keyexpr_loan(&key),
+                    z_closure_query_move(&mut closure),
+                    &options,
+                ),
+                Z_OK
+            );
+
+            // The world rests after the dialler's open: the queryable's declaration has reached
+            // the dialler, so its first get reaches the queryable.
+            let mut dialler = world.dialling();
+            world.turns_to_rest();
+
+            // A latest get under parameters that name it, ended by its Final or by `timeout_ms`.
+            let ask = |asked: &mut Vec<Box<Asking>>, timeout_ms: u64| {
+                let asking = Box::new(Asking::default());
+                let get_context = core::ptr::from_ref(&*asking).cast_mut().cast::<c_void>();
+                let named = CString::new(format!("n={}", asked.len())).expect("parameters");
+                asked.push(asking);
+                let mut reply: z_owned_closure_reply_t = core::mem::zeroed();
                 assert_eq!(
-                    z_close(z_session_loan_mut(session), core::ptr::null()),
+                    z_closure_reply(
+                        &mut reply,
+                        Some(asking_heard),
+                        Some(asking_ended),
+                        get_context
+                    ),
                     Z_OK
                 );
-                z_session_drop(z_session_move(session));
+                let mut get: z_get_options_t = core::mem::zeroed();
+                z_get_options_default(&mut get);
+                get.consolidation = crate::get::z_query_consolidation_latest();
+                get.timeout_ms = timeout_ms;
+                let _ = z_get(
+                    z_session_loan(&*dialler),
+                    z_view_keyexpr_loan(&key),
+                    named.as_ptr(),
+                    z_closure_reply_move(&mut reply),
+                    &mut get,
+                );
+            };
+            // The query kept, the get whose parameters it reads, after it was replied to.
+            let take_replied = |asked: &[Box<Asking>]| -> (z_owned_query_t, usize) {
+                let copy = seen
+                    .kept
+                    .lock()
+                    .expect("an unpoisoned lock")
+                    .take()
+                    .expect("the copy");
+                let query = z_query_loan(&copy);
+                let mut parameters: z_view_string_t = core::mem::zeroed();
+                z_query_parameters(query, &mut parameters);
+                let named = core::slice::from_raw_parts(parameters._start, parameters._len);
+                let get: usize = core::str::from_utf8(named)
+                    .ok()
+                    .and_then(|named| named.strip_prefix("n="))
+                    .and_then(|index| index.parse().ok())
+                    .expect("the kept query reads its parameters");
+                assert!(
+                    !asked[get].ended.load(Ordering::SeqCst),
+                    "CONTROL: the get stands when its reply is sent"
+                );
+                let mut answer = payload(c"held");
+                assert_eq!(
+                    z_query_reply(
+                        query,
+                        z_query_keyexpr(query),
+                        z_bytes_move(&mut answer),
+                        core::ptr::null(),
+                    ),
+                    Z_OK
+                );
+                (copy, get)
+            };
+
+            // The dialler asks once, with a deadline past every turn the test waits: its Final,
+            // sent as the kept query is let go of, ends it.
+            ask(&mut asked, 120_000);
+            world.turns_until("a query to reach the queryable", || {
+                seen.kept.lock().expect("an unpoisoned lock").is_some()
+            });
+            let (mut answered, get) = take_replied(&asked);
+            z_query_drop(z_query_move(&mut answered));
+            assert!(
+                world.turn_until(|| asked[get].ended.load(Ordering::SeqCst)),
+                "CONTROL: the Final ends the get"
+            );
+            assert_eq!(
+                asked[get].replies.load(Ordering::SeqCst),
+                1,
+                "CONTROL: a get its Final ends hands what it held"
+            );
+
+            // One get more, whose deadline passes while its query is kept. A query of a get asked
+            // before the first was kept may reach the queryable first: let go of, its Final ends
+            // that get.
+            ask(&mut asked, 2_000);
+            let get = asked.len() - 1;
+            let mut timed = loop {
+                assert!(
+                    world.turn_until(|| seen.kept.lock().expect("an unpoisoned lock").is_some()),
+                    "the get's query reaches the queryable"
+                );
+                let (mut copy, of) = take_replied(&asked);
+                if of == get {
+                    break copy;
+                }
+                z_query_drop(z_query_move(&mut copy));
+            };
+            assert!(
+                world.turn_until(|| asked[get].ended.load(Ordering::SeqCst)),
+                "the deadline ends the get"
+            );
+            let expected = match crate::session::opening_policy().held_replies_at_deadline() {
+                HeldRepliesAtDeadline::Deliver => 1,
+                HeldRepliesAtDeadline::Discard => 0,
+            };
+            assert_eq!(
+                asked[get].replies.load(Ordering::SeqCst),
+                expected,
+                "what a get its deadline ends hands of what it held"
+            );
+            z_query_drop(z_query_move(&mut timed));
+
+            assert_eq!(
+                z_undeclare_queryable(z_queryable_move(&mut queryable)),
+                Z_OK
+            );
+            for session in [&mut listener, &mut dialler] {
+                assert_eq!(world.close(session), Z_OK);
             }
+            world.end([listener, dialler]);
         }
     }
 
@@ -4414,7 +4797,7 @@ mod kept_query_tests {
     /// after their drops ran: a get a kept query holds open past its Final ends with it. The
     /// CONTROL is that get, open before the undeclaration. Turned red by a querier's get asked for
     /// no owner (`GetFor::owner` left null, so the engine ends none by the querier), or by a
-    /// release that ends none (`free_querier`).
+    /// release that ends none (`release_querier`).
     #[cfg(feature = "unstable-api")]
     #[test]
     fn a_queriers_undeclaration_ends_its_pending_gets_a_token_of_their_own_among_them() {
@@ -4433,15 +4816,8 @@ mod kept_query_tests {
         // SAFETY: every pointer is to a live owned value of this frame, and `seen` and `asked`
         // outlive both sessions, whose callbacks read them.
         unsafe {
-            let mut listener = listening_on_loopback();
-            let locator = engine_held(
-                session_handle(z_session_loan(&listener)).expect("an open session has its handle"),
-            )
-            .listening()
-            .into_iter()
-            .next()
-            .expect("the listener is bound");
-            let locator = CString::new(locator).expect("a locator");
+            let world = World::new();
+            let mut listener = world.listening();
 
             let mut key: z_view_keyexpr_t = core::mem::zeroed();
             assert_eq!(z_view_keyexpr_from_str(&mut key, KEY.as_ptr()), Z_OK);
@@ -4455,7 +4831,7 @@ mod kept_query_tests {
             let mut queryable: z_owned_queryable_t = core::mem::zeroed();
             assert_eq!(
                 z_declare_queryable(
-                    z_session_loan(&listener),
+                    z_session_loan(&*listener),
                     &mut queryable,
                     z_view_keyexpr_loan(&key),
                     z_closure_query_move(&mut closure),
@@ -4464,21 +4840,10 @@ mod kept_query_tests {
                 Z_OK
             );
 
-            let mut config: z_owned_config_t = core::mem::zeroed();
-            assert_eq!(z_config_default(&mut config), Z_OK);
-            assert_eq!(
-                zp_config_insert(
-                    z_config_loan_mut(&mut config),
-                    Z_CONFIG_CONNECT_KEY,
-                    locator.as_ptr()
-                ),
-                Z_OK
-            );
-            let mut dialler: z_owned_session_t = core::mem::zeroed();
-            assert_eq!(
-                z_open(&mut dialler, z_config_move(&mut config), core::ptr::null()),
-                Z_OK
-            );
+            // The world rests after the dialler's open: the queryable's declaration has reached
+            // the dialler, so its first get reaches the queryable.
+            let mut dialler = world.dialling();
+            world.turns_to_rest();
             // No deadline inside the test's waits, so only a Final or the undeclaration ends a get.
             let mut declared: z_querier_options_t = core::mem::zeroed();
             z_querier_options_default(&mut declared);
@@ -4486,7 +4851,7 @@ mod kept_query_tests {
             let mut querier: z_owned_querier_t = core::mem::zeroed();
             assert_eq!(
                 z_declare_querier(
-                    z_session_loan(&dialler),
+                    z_session_loan(&*dialler),
                     &mut querier,
                     z_view_keyexpr_loan(&key),
                     &mut declared,
@@ -4494,11 +4859,9 @@ mod kept_query_tests {
                 Z_OK
             );
 
-            // The querier asks until a query reaches the queryable, each get under parameters that
-            // name it and with a token of its own, which the program never cancels.
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while seen.kept.lock().expect("an unpoisoned lock").is_none() {
-                assert!(Instant::now() < deadline, "no query reached the queryable");
+            // The querier asks once, under parameters that name the get and with a token of its
+            // own, which the program never cancels.
+            {
                 let asking = Box::new(Asking::default());
                 let get_context = core::ptr::from_ref(&*asking).cast_mut().cast::<c_void>();
                 let named = CString::new(format!("n={}", asked.len())).expect("parameters");
@@ -4524,8 +4887,10 @@ mod kept_query_tests {
                     z_closure_reply_move(&mut reply),
                     &mut get,
                 );
-                std::thread::sleep(Duration::from_millis(50));
             }
+            world.turns_until("a query to reach the queryable", || {
+                seen.kept.lock().expect("an unpoisoned lock").is_some()
+            });
             let mut kept = seen
                 .kept
                 .lock()
@@ -4541,7 +4906,7 @@ mod kept_query_tests {
                 .and_then(|named| named.strip_prefix("n="))
                 .and_then(|index| index.parse().ok())
                 .expect("the kept query names its get");
-            std::thread::sleep(Duration::from_millis(200));
+            world.turns_to_rest();
             assert!(
                 !asked[get].ended.load(Ordering::SeqCst),
                 "CONTROL: the kept query holds its get open"
@@ -4562,12 +4927,9 @@ mod kept_query_tests {
                 Z_OK
             );
             for session in [&mut listener, &mut dialler] {
-                assert_eq!(
-                    z_close(z_session_loan_mut(session), core::ptr::null()),
-                    Z_OK
-                );
-                z_session_drop(z_session_move(session));
+                assert_eq!(world.close(session), Z_OK);
             }
+            world.end([listener, dialler]);
         }
     }
 }

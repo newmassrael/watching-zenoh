@@ -14,33 +14,12 @@
 //! the same `cargo test` invocation cannot pick the same port.
 
 pub mod bounded;
+#[cfg(target_os = "linux")]
+pub mod serial_wire;
 
-/// The name libtest knows test function `$test` of the calling file by, for a test binary that
-/// runs one of its own tests again as a child (`<exe> --exact <name>`).
-///
-/// That name is the function's path below the crate root, so it moves when the file moves: a file
-/// that is one of a merged executable is the module `files::<file>`, and the merge of the test
-/// files made every bare name a child was started with match nothing. The child ran 0 tests,
-/// exited 0, and a caller that counted `1 passed` failed (Layer Z, the namespaced zscout legs); one
-/// that did not count would have been green over nothing. Spelling the name from the function and
-/// `module_path!()` here keeps it right wherever the file goes, and naming the function makes a
-/// rename a compile error instead of a child that runs nothing.
-#[macro_export]
-macro_rules! libtest_name {
-    ($test:ident) => {{
-        let _: fn() = $test;
-        $crate::libtest_path(::core::module_path!(), ::core::stringify!($test))
-    }};
-}
-
-/// [`libtest_name!`]'s rule: `module` (a `module_path!()`) less its first segment, the crate,
-/// then `test`. A test at the crate root has no module below it, and its name is itself.
-pub fn libtest_path(module: &str, test: &str) -> String {
-    match module.split_once("::") {
-        Some((_, below_root)) => format!("{below_root}::{test}"),
-        None => test.to_string(),
-    }
-}
+// The name rule lives with the door that re-runs a test (`wz_codegen_build::enter_network`), so
+// it has one home; the tests here spell names through it as before.
+pub use wz_codegen_build::{libtest_name, libtest_path};
 
 pub mod common {
     //! Test harness primitives shared by the `wz_*_round_trip` /
@@ -52,7 +31,7 @@ pub mod common {
     use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
     use std::thread;
     use std::time::{Duration, Instant};
@@ -66,6 +45,7 @@ pub mod common {
     /// one vocabulary.
     use crate::bounded::{BoundedOutput, BoundedStatus};
     use crate::wire_tap::{Recording, Side};
+    use wz_codegen_build::assert_zenoh_pico_oracle_fresh;
 
     fn port_lock() -> &'static Mutex<()> {
         static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -313,27 +293,13 @@ pub mod common {
         ///
         /// The number is claimed against every other picker and checked against the
         /// kernel's socket table
-        /// (`wz_runtime_tokio_test_support::unbound_unautoselected`), and it is NOT
+        /// (`wz_host_test_support::unbound_unautoselected`), and it is NOT
         /// one the kernel autoselects from: a wz session opened as a peer by another
         /// test of the same binary binds a `bind(:0)` listener of its own in the
         /// meantime, and a number from the autoselect pool is in its reach.
         fn unbound_port() -> u16 {
-            wz_runtime_tokio_test_support::unbound_unautoselected()
+            wz_host_test_support::unbound_unautoselected()
         }
-    }
-
-    /// Resolve the watching-zenoh project root from
-    /// `CARGO_MANIFEST_DIR`. Cargo sets this env var to
-    /// `<root>/crates/wz-integration-tests`; the project root is two
-    /// levels up.
-    pub fn project_root() -> PathBuf {
-        let manifest_dir =
-            std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR set by cargo");
-        PathBuf::from(manifest_dir)
-            .parent()
-            .and_then(|p| p.parent())
-            .map(|p| p.to_path_buf())
-            .expect("project root resolves from CARGO_MANIFEST_DIR")
     }
 
     /// Where the build product of the tree path `rel` (relative to the
@@ -341,7 +307,7 @@ pub mod common {
     /// mirroring the tree, and in the checkout otherwise. Every oracle,
     /// cdylib, binary and build directory a fixture reads is resolved
     /// through this; a SOURCE path (a vendored header, a script, a
-    /// declaration) stays on [`project_root`].
+    /// declaration) is declared with `wz_codegen_build::data`.
     ///
     /// `scripts/lib/artifact-root.sh` states the rule, and this delegates to
     /// `wz_codegen_build::artifact` rather than reading it a second time, so
@@ -349,6 +315,47 @@ pub mod common {
     pub fn artifact(rel: impl AsRef<Path>) -> PathBuf {
         wz_codegen_build::artifact(rel)
     }
+
+    /// A workspace binary a test spawns: the build a lane made at the path every lane build of it
+    /// writes (`crates/target/{debug,release}`), else the `<package>` test fixture
+    /// (`scripts/lib/fixtures.toml`) with its default features, so a test run by itself has the
+    /// binary it would otherwise ask someone to build. One that can be had neither way fails the
+    /// test with the reason. A test whose binary needs features states them with
+    /// [`workspace_binary_with`] instead: the lane's build carries whatever features its last
+    /// build gave it.
+    pub fn workspace_binary(package: &str) -> PathBuf {
+        let name = format!("{package}{}", std::env::consts::EXE_SUFFIX);
+        for profile in ["debug", "release"] {
+            let built = artifact(format!("crates/target/{profile}")).join(&name);
+            if built.is_file() {
+                return built;
+            }
+        }
+        workspace_binary_with(package, &[])
+    }
+
+    /// The workspace binary of `package` built with its default features and `features`, the
+    /// form of its test fixture the test asks for (`WZ_FIXTURE_FEATURES`), each form in a target
+    /// directory of its own. Never the lane's build at the shared path, whose features are those of
+    /// whichever build ran last.
+    pub fn workspace_binary_with(package: &str, features: &[&str]) -> PathBuf {
+        let features = features.join(",");
+        let path = wz_codegen_build::ensure_fixture_with(
+            package,
+            &[(PACKAGE_FEATURES_VAR, features.as_str())],
+        );
+        assert!(
+            path.is_file(),
+            "{} is absent although the {package} fixture with features [{features}] \
+             (scripts/lib/fixtures.toml) was made",
+            path.display()
+        );
+        path
+    }
+
+    /// The variable a package fixture's recipe reads its features from
+    /// (`scripts/build-wz-fixture.sh`, `wz_fixture_features`).
+    pub const PACKAGE_FEATURES_VAR: &str = "WZ_FIXTURE_FEATURES";
 
     /// Locate the freshly-built `wz-ap-demo` binary. Cargo emits it at
     /// `crates/target/<profile>/wz-ap-demo`; the test profile is
@@ -369,20 +376,91 @@ pub mod common {
     /// only need the path (usage strings, argv rejection) and staleness cannot
     /// mislead those.
     pub fn wz_ap_demo_binary() -> PathBuf {
-        // The host's own name for an executable: `wz-ap-demo.exe` on Windows.
-        let name = format!("wz-ap-demo{}", std::env::consts::EXE_SUFFIX);
-        let candidates = [
-            artifact("crates/target/debug").join(&name),
-            artifact("crates/target/release").join(&name),
-        ];
-        for c in &candidates {
-            if c.is_file() {
-                return c.clone();
-            }
+        workspace_binary("wz-ap-demo")
+    }
+
+    /// `wz-ap-demo` built with `features` ([`workspace_binary_with`]): what a test that spawns
+    /// it with a role or a transport outside the default build states.
+    pub fn wz_ap_demo_binary_with(features: &[&str]) -> PathBuf {
+        workspace_binary_with("wz-ap-demo", features)
+    }
+
+    /// The flag a leg gives every `wz-ap-demo` it spawns to run it on the zenoh API over the
+    /// cooperative engine (`crates/wz-ap-demo/src/coop_demo.rs`).
+    pub const COOP_ENGINE: &str = "--coop-engine";
+
+    /// The `wz-ap-demo` a leg spawns with [`COOP_ENGINE`]: the binary at the one path every demo
+    /// build writes, which a lane running such legs builds with the demo's `engine-coop` beside the
+    /// features its legs read (run-ci.sh, Layer E). A binary built without it is refused here, by the features its own banner states,
+    /// naming the build to run; otherwise each leg would read its demo's refusal of the flag as a
+    /// fault of the run under test.
+    pub fn wz_ap_demo_coop_engine_binary() -> PathBuf {
+        let demo = wz_ap_demo_binary();
+        let banner = match Command::new(&demo)
+            .arg("--help")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .output_bounded()
+        {
+            Ok(out) => String::from_utf8_lossy(&out.stderr).into_owned(),
+            Err(e) => panic!("{} would not run: {e}", demo.display()),
+        };
+        if let Some(why) = coop_engine_build_refusal(&banner) {
+            panic!("{}: {why}", demo.display());
         }
-        panic!(
-            "wz-ap-demo binary not found in {candidates:?}; run `cargo build -p wz-ap-demo` first"
-        );
+        demo
+    }
+
+    /// Why a demo whose `--help` printed `banner` cannot run a leg on the cooperative engine, or
+    /// `None` when its build carries `engine-coop`.
+    pub(crate) fn coop_engine_build_refusal(banner: &str) -> Option<String> {
+        const BUILD: &str = "build it with `cargo build -p wz-ap-demo --features engine-coop`";
+        match parse_build_features(banner) {
+            Some(features) if features.iter().any(|f| f == "engine-coop") => None,
+            Some(features) => Some(format!(
+                "built without engine-coop (BUILD FEATURES = [{}]); {BUILD}",
+                features.join(" ")
+            )),
+            None => Some(format!("printed no `BUILD FEATURES = [..]` line; {BUILD}")),
+        }
+    }
+
+    /// The engine a leg runs its `wz-ap-demo`s on, and the words the run states the two facts in
+    /// that every leg reads. A leg that stands on both engines takes one of [`TOKIO_RUN`] and
+    /// [`COOP_RUN`] and keeps beside it only the lines its own roles state differently.
+    #[derive(Debug, Clone, Copy)]
+    pub struct DemoRun {
+        /// The demo binary the run spawns, refused before anything is spawned when its build
+        /// cannot run on the engine.
+        pub demo: fn() -> PathBuf,
+        /// What every demo of the run is given before its role.
+        pub args: &'static [&'static str],
+        /// The line a dialling demo logs once its session is open to the node it dialled.
+        pub dialled: &'static str,
+    }
+
+    /// The demo's tokio run, its default.
+    pub const TOKIO_RUN: DemoRun = DemoRun {
+        demo: wz_ap_demo_binary,
+        args: &[],
+        dialled: "connected to",
+    };
+
+    /// The demo's run on the zenoh API over the cooperative engine (`--coop-engine`), whose
+    /// dialler is open once `zenoh::open` returns, as upstream's client is.
+    pub const COOP_RUN: DemoRun = DemoRun {
+        demo: wz_ap_demo_coop_engine_binary,
+        args: &[COOP_ENGINE],
+        dialled: "OPENED SESSION",
+    };
+
+    impl DemoRun {
+        /// A command of `demo`, a binary of [`Self::demo`], given the run's arguments first.
+        pub fn command(&self, demo: &Path) -> Command {
+            let mut command = Command::new(demo);
+            command.args(self.args);
+            command
+        }
     }
 
     /// R311y776 — refuse a `wz-ap-demo` binary OLDER than the sources it is
@@ -442,11 +520,8 @@ pub mod common {
                 return;
             }
         };
-        let crates_dir = project_root().join("crates");
-        if !crates_dir.is_dir() {
-            eprintln!("wz-ap-demo freshness: crates/ unreadable; check SKIPPED");
-            return;
-        }
+        // The demo's link scope is read from the workspace's graph, and its sources from there.
+        let crates_dir = wz_codegen_build::data_dir("crates");
         let scope = demo_link_scope(demo, &crates_dir);
         if let Some((t, path)) = demo_newest_source(&crates_dir, &scope) {
             if t > built {
@@ -699,71 +774,33 @@ pub mod common {
     /// Locate the `wz-e2e-pubsub` binary — the minimal pubsub-only
     /// facade-subset e2e consumer (R311fg). Same debug/release lookup
     /// shape as [`wz_ap_demo_binary`]; the Layer E2 lane builds it
-    /// under its pinned subset before the e2e test drives it, so a
-    /// missing binary is a CI-prep error surfaced as a panic, not a
-    /// graceful SKIP.
+    /// under its pinned subset before the e2e test drives it, so a tree without it
+    /// builds it as a fixture ([`workspace_binary`]).
     pub fn wz_e2e_pubsub_binary() -> PathBuf {
-        let candidates = [
-            artifact("crates/target/debug/wz-e2e-pubsub"),
-            artifact("crates/target/release/wz-e2e-pubsub"),
-        ];
-        for c in &candidates {
-            if c.is_file() {
-                return c.clone();
-            }
-        }
-        panic!(
-            "wz-e2e-pubsub binary not found in {candidates:?}; \
-             run `cargo build -p wz-e2e-pubsub` first"
-        );
+        workspace_binary("wz-e2e-pubsub")
     }
 
     /// Locate the `wz-e2e-queryable` binary — the minimal queryable-only
     /// facade-subset e2e consumer (sibling of [`wz_e2e_pubsub_binary`]).
     /// Same debug/release lookup shape; the Layer E2 lane builds it
-    /// under its pinned subset before the e2e test drives it, so a
-    /// missing binary is a CI-prep error surfaced as a panic, not a
-    /// graceful SKIP.
+    /// under its pinned subset before the e2e test drives it, so a tree without it
+    /// builds it as a fixture ([`workspace_binary`]).
     pub fn wz_e2e_queryable_binary() -> PathBuf {
-        let candidates = [
-            artifact("crates/target/debug/wz-e2e-queryable"),
-            artifact("crates/target/release/wz-e2e-queryable"),
-        ];
-        for c in &candidates {
-            if c.is_file() {
-                return c.clone();
-            }
-        }
-        panic!(
-            "wz-e2e-queryable binary not found in {candidates:?}; \
-             run `cargo build -p wz-e2e-queryable` first"
-        );
+        workspace_binary("wz-e2e-queryable")
     }
 
     /// Locate the `wz-e2e-silent-peer` binary — the R311y338 test double
     /// that completes the session handshake and then never answers a
     /// Request. Same debug/release lookup shape as its siblings; Layer E
-    /// builds it before the query-timeout e2e drives it, so a missing
-    /// binary is a CI-prep error surfaced as a panic, not a graceful SKIP.
+    /// builds it before the query-timeout e2e drives it, so a tree without it
+    /// builds it as a fixture ([`workspace_binary`]).
     ///
     /// Its silence is enforced by its manifest (no `codec-response` /
     /// `codec-response-final` / `query-queryable`, so a Reply and a
     /// ResponseFinal are types it does not have), which is the whole reason
     /// it exists — see its `Cargo.toml`.
     pub fn wz_e2e_silent_peer_binary() -> PathBuf {
-        let candidates = [
-            artifact("crates/target/debug/wz-e2e-silent-peer"),
-            artifact("crates/target/release/wz-e2e-silent-peer"),
-        ];
-        for c in &candidates {
-            if c.is_file() {
-                return c.clone();
-            }
-        }
-        panic!(
-            "wz-e2e-silent-peer binary not found in {candidates:?}; \
-             run `cargo build -p wz-e2e-silent-peer` first"
-        );
+        workspace_binary("wz-e2e-silent-peer")
     }
 
     /// Locate the `wz-e2e-admin-probe` binary — R2745 (open-debt item 665),
@@ -773,22 +810,10 @@ pub mod common {
     /// CONNECTION. Every foreign client this tree can drive is one-shot, so
     /// that distinction had no instrument before this. Same debug/release
     /// lookup shape as its siblings; the lane builds it before driving it, so
-    /// a missing binary is a CI-prep error surfaced as a panic, not a
-    /// graceful SKIP.
+    /// a tree without it
+    /// builds it as a fixture ([`workspace_binary`]).
     pub fn wz_e2e_admin_probe_binary() -> PathBuf {
-        let candidates = [
-            artifact("crates/target/debug/wz-e2e-admin-probe"),
-            artifact("crates/target/release/wz-e2e-admin-probe"),
-        ];
-        for c in &candidates {
-            if c.is_file() {
-                return c.clone();
-            }
-        }
-        panic!(
-            "wz-e2e-admin-probe binary not found in {candidates:?}; \
-             run `cargo build -p wz-e2e-admin-probe` first"
-        );
+        workspace_binary("wz-e2e-admin-probe")
     }
 
     /// Locate the `wz-e2e-zget` binary — the minimal z_get-initiator
@@ -796,44 +821,20 @@ pub mod common {
     /// mirror of [`wz_e2e_queryable_binary`]: wz ISSUES the query, the
     /// foreign peer answers). Same debug/release lookup shape; the Layer
     /// E2 lane builds it under its pinned subset before the e2e test
-    /// drives it, so a missing binary is a CI-prep error surfaced as a
-    /// panic, not a graceful SKIP.
+    /// drives it, so a tree without it
+    /// builds it as a fixture ([`workspace_binary`]).
     pub fn wz_e2e_zget_binary() -> PathBuf {
-        let candidates = [
-            artifact("crates/target/debug/wz-e2e-zget"),
-            artifact("crates/target/release/wz-e2e-zget"),
-        ];
-        for c in &candidates {
-            if c.is_file() {
-                return c.clone();
-            }
-        }
-        panic!(
-            "wz-e2e-zget binary not found in {candidates:?}; \
-             run `cargo build -p wz-e2e-zget` first"
-        );
+        workspace_binary("wz-e2e-zget")
     }
 
     /// Locate the `wz-e2e-liveliness` binary — the minimal liveliness-
     /// subscriber-only facade-subset e2e consumer (sibling of
     /// [`wz_e2e_pubsub_binary`] / [`wz_e2e_queryable_binary`]). Same
     /// debug/release lookup shape; the Layer E2 lane builds it under its
-    /// pinned subset before the e2e test drives it, so a missing binary
-    /// is a CI-prep error surfaced as a panic, not a graceful SKIP.
+    /// pinned subset before the e2e test drives it, so a tree without it
+    /// builds it as a fixture ([`workspace_binary`]).
     pub fn wz_e2e_liveliness_binary() -> PathBuf {
-        let candidates = [
-            artifact("crates/target/debug/wz-e2e-liveliness"),
-            artifact("crates/target/release/wz-e2e-liveliness"),
-        ];
-        for c in &candidates {
-            if c.is_file() {
-                return c.clone();
-            }
-        }
-        panic!(
-            "wz-e2e-liveliness binary not found in {candidates:?}; \
-             run `cargo build -p wz-e2e-liveliness` first"
-        );
+        workspace_binary("wz-e2e-liveliness")
     }
 
     /// Locate the `wz-e2e-liveliness-token` binary — the minimal
@@ -842,19 +843,7 @@ pub mod common {
     /// debug/release lookup shape; the Layer E2 lane builds it under its
     /// pinned subset before the e2e test drives it.
     pub fn wz_e2e_liveliness_token_binary() -> PathBuf {
-        let candidates = [
-            artifact("crates/target/debug/wz-e2e-liveliness-token"),
-            artifact("crates/target/release/wz-e2e-liveliness-token"),
-        ];
-        for c in &candidates {
-            if c.is_file() {
-                return c.clone();
-            }
-        }
-        panic!(
-            "wz-e2e-liveliness-token binary not found in {candidates:?}; \
-             run `cargo build -p wz-e2e-liveliness-token` first"
-        );
+        workspace_binary("wz-e2e-liveliness-token")
     }
 
     /// Locate the `wz-e2e-declare-observer` binary — the minimal
@@ -862,22 +851,10 @@ pub mod common {
     /// OBSERVER; wz passively decodes a foreign z_sub's proactive
     /// `DeclSubscriber`). Same debug/release lookup shape; the Layer E2
     /// lane builds it under its pinned subset before the e2e test drives
-    /// it, so a missing binary is a CI-prep error surfaced as a panic,
-    /// not a graceful SKIP.
+    /// it, so a tree without it
+    /// builds it as a fixture ([`workspace_binary`]).
     pub fn wz_e2e_declare_observer_binary() -> PathBuf {
-        let candidates = [
-            artifact("crates/target/debug/wz-e2e-declare-observer"),
-            artifact("crates/target/release/wz-e2e-declare-observer"),
-        ];
-        for c in &candidates {
-            if c.is_file() {
-                return c.clone();
-            }
-        }
-        panic!(
-            "wz-e2e-declare-observer binary not found in {candidates:?}; \
-             run `cargo build -p wz-e2e-declare-observer` first"
-        );
+        workspace_binary("wz-e2e-declare-observer")
     }
 
     /// Locate the `wz-capi-pico` C-ABI shared object — the artifact a
@@ -899,28 +876,127 @@ pub mod common {
     /// witnesses the real deployment: a C program picks ONE `libzenohpico`-
     /// shaped library at link time.
     ///
-    /// The ENGINE the artifact runs its sessions on is a second axis of the same ABI
-    /// (`docs/capi-pico-on-coop-engine.md`): unset or `tokio`, `WZ_PICO_ENGINE` names the tokio
-    /// engine's library, and `coop` the cooperative engine's, a build of its own in
-    /// [`PICO_COOP_TARGET_DIR`] because each build is `libwz_capi_pico.so` and a shared
-    /// directory would hold whichever ran last. The programs and the header arm are the same;
-    /// only the library they link differs, which is what makes one file the witness of both.
-    /// Both are the C library's crate, `wz-capi-pico-lib` (the ABI crate is an rlib); where each
-    /// lands is [`pico_cdylib_candidates`].
+    /// The library is the C library's crate, `wz-capi-pico-lib` (the ABI crate is an rlib), built
+    /// over the cooperative engine in the form the lane running the leg states it built
+    /// ([`PicoLibraryForm::stated`]), each form in a directory of its own because each build is
+    /// `libwz_capi_pico.so` and a shared directory would hold whichever ran last; where it lands
+    /// is [`pico_cdylib_candidates`].
     pub fn wz_capi_pico_cdylib() -> PathBuf {
-        let coop = pico_engine_is_coop();
-        let target = artifact("crates").join(if coop { PICO_COOP_TARGET_DIR } else { "target" });
-        let features = if coop {
-            "$(python3 ../scripts/lib/wz_config.py --build-cargo-args coop)"
-        } else {
-            "$(python3 ../scripts/lib/wz_config.py --build-cargo-args tokio transport-link-tls)"
-        };
-        find_pico_cdylib(&target, coop, || {
-            format!(
-                "from crates/, run `{}`",
-                pico_cdylib_build_words(features, &target, coop)
-            )
-        })
+        wz_capi_pico_cdylib_of(PicoLibraryForm::stated())
+    }
+
+    /// [`wz_capi_pico_cdylib`] of the form `form`, in its own directory, made present first by the
+    /// form's test fixture, with a panic that names how that form is built when it is not there.
+    pub fn wz_capi_pico_cdylib_of(form: PicoLibraryForm) -> PathBuf {
+        wz_codegen_build::ensure_fixture(form.fixture());
+        let target = artifact("crates").join(form.target_dir());
+        find_pico_cdylib(&target, || form.build_hint(&target))
+    }
+
+    /// Which build of the pico C library a lane made for the legs it runs, stated to them by
+    /// [`PicoLibraryForm::STATED_BY`] (`scripts/run-ci.sh`, `pico_library_dir`). The two are
+    /// different libraries, so a leg that read one where its lane built the other would judge a
+    /// library the lane did not build; each has a directory of its own and a leg reads the one
+    /// its lane names.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum PicoLibraryForm {
+        /// The build of the reference header arm (`pico_build_coop_reference`): the features its
+        /// config.h states, with the host's secure channel, under the policies zenoh-pico built
+        /// from that header runs. The drop-in legs of Layers E, E5, E10, M, S and Z link it.
+        Reference,
+        /// The C library's crate with its default features, the library a program that names no
+        /// feature gets (`pico_build_default`). Layers Epico and C1cc link it.
+        Default,
+    }
+
+    impl PicoLibraryForm {
+        /// The variable a lane states the form it built in, by its [`Self::word`].
+        pub const STATED_BY: &'static str = "WZ_PICO_LIBRARY_FORM";
+
+        /// Every form, in the order a refusal names them.
+        pub const ALL: [Self; 2] = [Self::Reference, Self::Default];
+
+        /// The word a lane states this form by.
+        pub fn word(self) -> &'static str {
+            match self {
+                Self::Reference => "reference",
+                Self::Default => "default",
+            }
+        }
+
+        /// The form `word` states, or `None` for a word that names none.
+        pub fn of_word(word: &str) -> Option<Self> {
+            Self::ALL.into_iter().find(|form| form.word() == word)
+        }
+
+        /// The form the lane running this leg states ([`Self::STATED_BY`]), else, where no lane
+        /// states one (a test run by itself), the reference form: the build of zenoh-pico's own
+        /// reference header, the form a drop-in is compared with and the one most lanes state. Each
+        /// form is a test fixture ([`Self::fixture`]), so the form read is the form built. A word
+        /// that names no form is refused with each form's build named.
+        pub fn stated() -> Self {
+            let stated = std::env::var(Self::STATED_BY).ok();
+            if let Some(form) = Self::of_stated(stated.as_deref()) {
+                return form;
+            }
+            let builds: Vec<String> = Self::ALL
+                .into_iter()
+                .map(|form| {
+                    let target = artifact("crates").join(form.target_dir());
+                    format!("`{}`: {}", form.word(), form.build_hint(&target))
+                })
+                .collect();
+            panic!(
+                "{} is {stated:?}, which names no build of the pico C library; state the form the \
+                 library was built in, one of {}",
+                Self::STATED_BY,
+                builds.join("; ")
+            );
+        }
+
+        /// The form `stated`, the value of [`Self::STATED_BY`], names: the reference form where
+        /// it is unset or empty, `None` for a word that names no form.
+        pub fn of_stated(stated: Option<&str>) -> Option<Self> {
+            match stated {
+                None | Some("") => Some(Self::Reference),
+                Some(word) => Self::of_word(word),
+            }
+        }
+
+        /// The test fixture that builds this form (`scripts/lib/fixtures.toml`), in
+        /// [`Self::target_dir`].
+        pub fn fixture(self) -> &'static str {
+            match self {
+                Self::Reference => "wz-capi-pico-reference",
+                Self::Default => "wz-capi-pico-default",
+            }
+        }
+
+        /// The target directory, under `crates/`, this form lands in. A tree path: read it through
+        /// [`artifact`], which moves it under the artifact root.
+        pub fn target_dir(self) -> &'static str {
+            match self {
+                Self::Reference => "target/wz-capi-pico-coop",
+                Self::Default => "target/wz-capi-pico-default-nostd",
+            }
+        }
+
+        /// How this form is built into `target`, from `crates/`.
+        pub(crate) fn build_hint(self, target: &Path) -> String {
+            match self {
+                Self::Reference => format!(
+                    "from crates/, run `{}` under the policies of                      `python3 ../scripts/lib/wz_config.py --env pico <the reference config.h>`                      (`pico_build_coop_reference` in scripts/run-ci.sh)",
+                    pico_cdylib_build_words(
+                        "$(python3 ../scripts/lib/wz_config.py --build-cargo-args coop)",
+                        target
+                    )
+                ),
+                Self::Default => format!(
+                    "from crates/, run `{}` (`pico_build_default` in scripts/run-ci.sh)",
+                    pico_cdylib_build_words("", target)
+                ),
+            }
+        }
     }
 
     /// What the pico C library [`wz_capi_pico_cdylib`] finds does beyond the zenoh-pico preset,
@@ -959,52 +1035,36 @@ pub mod common {
     /// form and so does not unwind, which no other profile builds (`crates/wz-capi-pico-lib`).
     pub const PICO_NOSTD_PROFILE: &str = "capi-nostd";
 
-    /// Where a build of the pico C library into the target directory `target` puts it: the
-    /// cooperative engine's (`coop`), built by [`PICO_NOSTD_PROFILE`] for [`HOST_TARGET`], in
-    /// that one directory; the tokio engine's, built without `--target`, in either profile's.
-    pub fn pico_cdylib_candidates(target: &Path, coop: bool) -> Vec<PathBuf> {
-        if coop {
-            vec![target
-                .join(HOST_TARGET)
-                .join(PICO_NOSTD_PROFILE)
-                .join("libwz_capi_pico.so")]
-        } else {
-            vec![
-                target.join("debug/libwz_capi_pico.so"),
-                target.join("release/libwz_capi_pico.so"),
-            ]
-        }
+    /// Where a build of the pico C library into the target directory `target` puts it: built by
+    /// [`PICO_NOSTD_PROFILE`] for [`HOST_TARGET`], in that one directory.
+    pub fn pico_cdylib_candidates(target: &Path) -> Vec<PathBuf> {
+        vec![target
+            .join(HOST_TARGET)
+            .join(PICO_NOSTD_PROFILE)
+            .join("libwz_capi_pico.so")]
     }
 
     /// The cargo command, run from `crates/`, that builds the pico C library with the cargo
     /// feature words `features` into `target`, where [`pico_cdylib_candidates`] looks for it.
-    pub fn pico_cdylib_build_words(features: &str, target: &Path, coop: bool) -> String {
-        let form = if coop {
-            format!(
-                " --profile {PICO_NOSTD_PROFILE} --config .cargo/capi-nostd.toml \
-                 --target {HOST_TARGET}"
-            )
-        } else {
-            String::new()
-        };
+    pub fn pico_cdylib_build_words(features: &str, target: &Path) -> String {
         format!(
-            "cargo build -p wz-capi-pico-lib {features}{form} --target-dir {}",
+            "cargo build -p wz-capi-pico-lib {features} --profile {PICO_NOSTD_PROFILE} \
+             --config .cargo/capi-nostd.toml --target {HOST_TARGET} --target-dir {}",
             target.display()
         )
     }
 
     /// The first of [`pico_cdylib_candidates`] on disk, held not to be older than the ABI
-    /// crate's sources and to be the library of the engine `coop` asks for, as its facts note
-    /// names it; with none there, or one of another engine, a panic naming it and `how` to build
-    /// the one asked for. A plain build of the C library's crate is the cooperative engine's and
-    /// lands where the tokio engine's is read, so the file name does not say which it is.
-    fn find_pico_cdylib(target: &Path, coop: bool, how: impl FnOnce() -> String) -> PathBuf {
-        let crates_dir = project_root().join("crates");
-        let candidates = pico_cdylib_candidates(target, coop);
+    /// crate's sources and to be the cooperative engine's library, as its facts note names it;
+    /// with none there, or one its note does not name so, a panic naming it and `how` to build
+    /// it.
+    fn find_pico_cdylib(target: &Path, how: impl FnOnce() -> String) -> PathBuf {
+        let package = wz_codegen_build::data_dir("crates/wz-capi-pico");
+        let candidates = pico_cdylib_candidates(target);
         let Some(found) = candidates.iter().find(|c| c.is_file()) else {
             panic!("libwz_capi_pico.so is not in {candidates:?}; {}", how());
         };
-        assert_capi_cdylib_is_not_stale(found, &crates_dir, "wz-capi-pico");
+        assert_capi_cdylib_is_not_stale(found, &package, "wz-capi-pico");
         let bytes =
             std::fs::read(found).unwrap_or_else(|e| panic!("cannot read {}: {e}", found.display()));
         let built: Option<Vec<&str>> = match wz_abi_stamp::read_facts(&bytes) {
@@ -1017,33 +1077,23 @@ pub mod common {
                 how()
             ),
         };
-        if let Some(refused) = pico_engine_refusal(coop, built.as_deref()) {
+        if let Some(refused) = pico_engine_refusal(built.as_deref()) {
             panic!("{}: {refused}; {}", found.display(), how());
         }
         found.clone()
     }
 
-    /// The engine `WZ_PICO_ENGINE` asks for (the cooperative one when `coop`), in the word a
-    /// library's facts note names it by.
-    fn pico_engine_word(coop: bool) -> &'static str {
-        if coop {
-            wz_abi_stamp::ENGINE_COOP
-        } else {
-            wz_abi_stamp::ENGINE_TOKIO
-        }
-    }
-
     /// Why a pico C library whose facts note lists `built` as its engine (`None` for a library
-    /// with no such list) is not the library of the engine `coop` asks for; `None` when it is.
-    pub(crate) fn pico_engine_refusal(coop: bool, built: Option<&[&str]>) -> Option<String> {
-        let asked = pico_engine_word(coop);
+    /// with no such list) is not the cooperative engine's library; `None` when it is. A library
+    /// built before the cooperative engine was the only one names another engine.
+    pub(crate) fn pico_engine_refusal(built: Option<&[&str]>) -> Option<String> {
+        let asked = wz_abi_stamp::ENGINE_COOP;
         match built {
             Some([engine]) if *engine == asked => None,
             Some([engine]) => Some(format!(
-                "it is the {engine} engine's library, and `WZ_PICO_ENGINE` asks for the {asked} \
-                 engine's (unset or `tokio` the tokio engine's, `coop` the cooperative engine's): \
-                 a program linked to it would be judged against a library it was not built for. \
-                 Rebuild it"
+                "it is the {engine} engine's library, where the library runs its sessions on the \
+                 {asked} engine: a program linked to it would be judged against a library it was \
+                 not built for. Rebuild it"
             )),
             Some(listed) => Some(format!(
                 "its facts note lists {listed:?} as its engine, where a library has one. Rebuild it"
@@ -1053,20 +1103,6 @@ pub mod common {
                  is cannot be read. Rebuild it",
                 wz_abi_stamp::ENGINE_FACT
             )),
-        }
-    }
-
-    /// The target directory, under `crates/`, the cooperative engine's C library lands in.
-    /// A tree path: read it through [`artifact`], which moves it under the artifact root.
-    pub const PICO_COOP_TARGET_DIR: &str = "target/wz-capi-pico-coop";
-
-    /// Whether `WZ_PICO_ENGINE` names the cooperative engine. Unset or `tokio` is the tokio
-    /// engine; any other value is a refusal, not a guess.
-    pub fn pico_engine_is_coop() -> bool {
-        match std::env::var("WZ_PICO_ENGINE").as_deref() {
-            Ok("coop") => true,
-            Ok("tokio") | Err(_) => false,
-            Ok(other) => panic!("WZ_PICO_ENGINE is `tokio` or `coop`, not `{other}`"),
         }
     }
 
@@ -1084,7 +1120,8 @@ pub mod common {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum PicoHeaderArm {
         /// The reference CMake arm (unstable API, advanced, TLS, serial and
-        /// connectivity on, `Z_FEATURE_MULTI_THREAD 1`) and wz's default build.
+        /// connectivity on, `Z_FEATURE_MULTI_THREAD 1`), whose programs link the build of the
+        /// pico C library their lane states ([`PicoLibraryForm::stated`]).
         MultiThreaded,
         /// The reference arm with `Z_FEATURE_MULTI_THREAD 0` (`-st`): wz without
         /// `multi-thread`. `z_open_options_t` is 1 B against 16, `_z_fifo_mt_t`
@@ -1115,6 +1152,32 @@ pub mod common {
     }
 
     impl PicoHeaderArm {
+        /// Every arm, in the order a refusal names them.
+        pub const ALL: [Self; 7] = [
+            Self::MultiThreaded,
+            Self::SingleThreaded,
+            Self::UpstreamDefault,
+            Self::Local,
+            Self::McastDeclarations,
+            Self::RawEth,
+            Self::Integration,
+        ];
+
+        /// The test fixture (`scripts/lib/fixtures.toml`) that builds wz's library of this arm
+        /// into [`Self::wz_target_dir`] (`pico_build_arm` in scripts/lib/wz-builds.sh); the
+        /// reference arm's is the form of the library its lane states ([`PicoLibraryForm::fixture`]).
+        pub fn wz_fixture(self) -> &'static str {
+            match self {
+                Self::MultiThreaded => PicoLibraryForm::stated().fixture(),
+                Self::SingleThreaded => "wz-capi-pico-arm-st",
+                Self::UpstreamDefault => "wz-capi-pico-arm-default",
+                Self::Local => "wz-capi-pico-arm-local",
+                Self::McastDeclarations => "wz-capi-pico-arm-mcdecl",
+                Self::RawEth => "wz-capi-pico-arm-reth",
+                Self::Integration => "wz-capi-pico-arm-integration",
+            }
+        }
+
         /// The suffix `build-zenoh-pico-cli.sh` gives this arm's CMake directory.
         fn cmake_suffix(self) -> &'static str {
             match self {
@@ -1128,25 +1191,18 @@ pub mod common {
             }
         }
 
-        /// The target directory, under `crates/`, wz's build of this arm lands in: the tokio
-        /// engine's, or with `WZ_PICO_ENGINE=coop` the cooperative engine's, a directory of its
-        /// own because each build is `libwz_capi_pico.so`. A tree path, read through [`artifact`].
-        pub fn wz_target_dir(self) -> String {
-            let tokio = match self {
-                Self::MultiThreaded => "target",
-                Self::SingleThreaded => "target/wz-capi-pico-st",
-                Self::UpstreamDefault => "target/wz-capi-pico-default",
-                Self::Local => "target/wz-capi-pico-local",
-                Self::McastDeclarations => "target/wz-capi-pico-mcdecl",
-                Self::RawEth => "target/wz-capi-pico-reth",
-                Self::Integration => "target/wz-capi-pico-integration",
-            };
-            if !pico_engine_is_coop() {
-                return tokio.to_owned();
-            }
+        /// The target directory, under `crates/`, wz's build of this arm lands in, a directory
+        /// of its own because each build is `libwz_capi_pico.so`. A tree path, read through
+        /// [`artifact`].
+        pub fn wz_target_dir(self) -> &'static str {
             match self {
-                Self::MultiThreaded => PICO_COOP_TARGET_DIR.to_owned(),
-                _ => format!("{tokio}-coop"),
+                Self::MultiThreaded => PicoLibraryForm::stated().target_dir(),
+                Self::SingleThreaded => "target/wz-capi-pico-st-coop",
+                Self::UpstreamDefault => "target/wz-capi-pico-default-coop",
+                Self::Local => "target/wz-capi-pico-local-coop",
+                Self::McastDeclarations => "target/wz-capi-pico-mcdecl-coop",
+                Self::RawEth => "target/wz-capi-pico-reth-coop",
+                Self::Integration => "target/wz-capi-pico-integration-coop",
             }
         }
 
@@ -1163,11 +1219,11 @@ pub mod common {
                     let generated = zenoh_pico_generated_include_dir(self.cmake_suffix());
                     assert!(
                         generated.is_dir(),
-                        "the {self:?} zenoh-pico config.h dir is missing at {}; run \
-                         scripts/build-zenoh-pico-cli.sh first",
+                        "the {self:?} zenoh-pico config.h dir is missing at {}, and the \
+                         zenoh-pico fixture (scripts/lib/fixtures.toml) makes it",
                         generated.display()
                     );
-                    let vendored = project_root().join("vendor/zenoh-pico/include");
+                    let vendored = wz_codegen_build::data_dir("vendor/zenoh-pico/include");
                     // The local arm keeps the reference arm's TLS and so reaches Mbed
                     // TLS headers; upstream's default has TLS off, and its third slot
                     // repeats the vendored headers rather than naming a directory the
@@ -1190,18 +1246,13 @@ pub mod common {
             if self == Self::MultiThreaded {
                 return wz_capi_pico_cdylib();
             }
-            let coop = pico_engine_is_coop();
+            let fixture = self.wz_fixture();
+            wz_codegen_build::ensure_fixture(fixture);
             let target = artifact("crates").join(self.wz_target_dir());
-            find_pico_cdylib(&target, coop, || {
+            find_pico_cdylib(&target, || {
                 format!(
-                    "this is wz's {self:?} build: from crates/, run `{}`, each feature of \
-                     `python3 ../scripts/lib/wz_config.py --features pico --engine {} {}` \
-                     named through the C library's dependency on the ABI crate (`abi/<feature>`)",
-                    pico_cdylib_build_words("<those features>", &target, coop),
-                    pico_engine_word(coop),
-                    zenoh_pico_generated_include_dir(self.cmake_suffix())
-                        .join("zenoh-pico/config.h")
-                        .display(),
+                    "this is wz's {self:?} build, which the test fixture `{fixture}` \
+                     (scripts/lib/fixtures.toml) made and which put no library there"
                 )
             })
         }
@@ -1242,8 +1293,9 @@ pub mod common {
             "ABI ARM MISMATCH: the cdylib on disk is the {} arm and this oracle's header \
              is the {} one. Every field past the short prefix of a feature-conditional \
              options struct would be read at the wrong offset, and any diff downstream \
-             would report that as a behavioural divergence. Build the matching arm \
-             (`cargo build -p wz-capi-c{}`) or run Layer C1cc, which does it for you.",
+             would report that as a behavioural divergence. The oracle form is built in the arm \
+             of the header at WZ_ZENOH_C_PREFIX, so a library at hand that is not that form \
+             was named by hand (`cargo build -p wz-capi-c{}` builds the matching arm).",
             if wz_is_unstable {
                 "unstable"
             } else {
@@ -1273,22 +1325,56 @@ pub mod common {
     /// before the edit and the oracle reported PASS, which is the exact shape
     /// R311y482 named: a damage probe reading green because the damage never
     /// reached the artifact.
+    ///
+    /// It is the oracle form, the test fixture [`WZ_CAPI_C_ORACLE_FIXTURE`]: built in the arm of
+    /// the zenoh-c oracle the caller compares against (`WZ_ZENOH_C_PREFIX`, else the `zenoh-c`
+    /// fixture), on the engine it names (`WZ_CAPI_C_ENGINE`, else the cooperative one), with the
+    /// observation plane on, in a target directory of its own (`scripts/lib/wz-builds.sh`).
     pub fn wz_capi_c_cdylib() -> PathBuf {
-        let crates_dir = project_root().join("crates");
-        let candidates = [
-            artifact("crates/target/debug/libwz_capi_c.so"),
-            artifact("crates/target/release/libwz_capi_c.so"),
-        ];
-        for c in &candidates {
-            if c.is_file() {
-                assert_capi_cdylib_is_not_stale(c, &crates_dir, "wz-capi-c");
-                return c.clone();
-            }
+        let library = wz_codegen_build::ensure_fixture(WZ_CAPI_C_ORACLE_FIXTURE);
+        assert_capi_cdylib_is_not_stale(&library, &capi_c_package(), "wz-capi-c");
+        library
+    }
+
+    /// The test fixture of the zenoh-c ABI's library in the oracle's arm (`scripts/lib/fixtures.toml`).
+    pub const WZ_CAPI_C_ORACLE_FIXTURE: &str = "wz-capi-c-oracle";
+
+    /// The test fixture of the zenoh-c ABI's library at the crate's default features.
+    pub const WZ_CAPI_C_DEFAULT_FIXTURE: &str = "wz-capi-c-default";
+
+    /// The test fixture of the zenoh-c ABI's library with the doors a lifecycle client calls.
+    pub const WZ_CAPI_C_LIFECYCLE_FIXTURE: &str = "wz-capi-c-lifecycle";
+
+    /// The variable a caller names the capabilities of its own library in, a comma list of
+    /// feature names over the crate's default.
+    pub const WZ_CAPI_C_CAPABILITIES_ON: &str = "WZ_CAPI_C_CAPABILITIES_ON";
+
+    /// The features [`wz_capi_c_cdylib`] was built with over the crate's default, a comma list:
+    /// what the caller names in [`WZ_CAPI_C_CAPABILITIES_ON`], else what the oracle form's
+    /// build wrote beside its target directory (`capabilities-on`).
+    pub fn wz_capi_c_capabilities_on() -> String {
+        if let Some(stated) = std::env::var_os(WZ_CAPI_C_CAPABILITIES_ON) {
+            return stated.to_string_lossy().into_owned();
         }
-        panic!(
-            "libwz_capi_c.so not found in {candidates:?}; \
-             run `cargo build -p wz-capi-c` first"
-        );
+        let library = wz_capi_c_cdylib();
+        let record = capabilities_record(&library);
+        std::fs::read_to_string(&record)
+            .map(|text| text.trim().to_owned())
+            .unwrap_or_else(|e| {
+                panic!(
+                    "the oracle form {library:?} has no record of its features at {record:?}: {e}"
+                )
+            })
+    }
+
+    /// Where the oracle form's build records its features: beside its profile directories, in
+    /// the target directory the library is in.
+    pub(crate) fn capabilities_record(library: &Path) -> PathBuf {
+        library
+            .parent()
+            .and_then(Path::parent)
+            .unwrap_or_else(|| panic!("{library:?} is not in a profile of a target directory"))
+            .join("capabilities-on")
     }
 
     /// R3365 — the same cdylib, but the RELEASE build and only that.
@@ -1300,65 +1386,123 @@ pub mod common {
     /// compares speed asks for this one, and the guard against a stale artifact
     /// is the one the debug resolver has.
     pub fn wz_capi_c_release_cdylib() -> PathBuf {
-        let crates_dir = project_root().join("crates");
         let release = artifact("crates/target/release/libwz_capi_c.so");
         assert!(
             release.is_file(),
             "{release:?} not found; run `cargo build --release -p wz-capi-c` first"
         );
-        assert_capi_cdylib_is_not_stale(&release, &crates_dir, "wz-capi-c");
+        assert_capi_cdylib_is_not_stale(&release, &capi_c_package(), "wz-capi-c");
         release
     }
 
-    /// The zenoh-c ABI's STATIC library (`crate-type` `staticlib`), which the same
-    /// `cargo build -p wz-capi-c` writes beside the shared one. Resolved and guarded as
-    /// [`wz_capi_c_cdylib`] is: the debug build first, and refused when older than the
-    /// sources it is built from.
-    pub fn wz_capi_c_staticlib() -> PathBuf {
-        let crates_dir = project_root().join("crates");
-        let candidates = [
-            artifact("crates/target/debug/libwz_capi_c.a"),
-            artifact("crates/target/release/libwz_capi_c.a"),
-        ];
-        for c in &candidates {
-            if c.is_file() {
-                assert_capi_cdylib_is_not_stale(c, &crates_dir, "wz-capi-c");
-                return c.clone();
-            }
-        }
-        panic!(
-            "libwz_capi_c.a not found in {candidates:?}; \
-             run `cargo build -p wz-capi-c` first"
-        );
+    /// The zenoh-c ABI's cdylib built with the crate's default features and no other, which is
+    /// zenoh-c's own default build: the library a program that names no feature gets, and the
+    /// one a claim about a capability left off is read from. [`wz_capi_c_cdylib`] is the build a
+    /// lane makes with capabilities on, and both are `libwz_capi_c.so`, so this form has a target
+    /// directory of its own. Guarded against a stale artifact as that one is.
+    pub fn wz_capi_c_default_cdylib() -> PathBuf {
+        let library = wz_codegen_build::ensure_fixture(WZ_CAPI_C_DEFAULT_FIXTURE);
+        assert_capi_cdylib_is_not_stale(&library, &capi_c_package(), "wz-capi-c");
+        library
     }
 
-    /// The zenoh-c ORACLE on this machine: its include dir, its library dir, and
-    /// its example corpus.
-    ///
-    /// `None` when any part is missing. It is machine-local — the headers are an
-    /// installed artifact and the examples are a clone — so a caller must decide
-    /// whether absence is a SKIP or a hard failure. The lane makes that decision
-    /// with an arming flag; this function only reports.
-    ///
-    /// Overridable with `WZ_ZENOH_C_PREFIX` / `WZ_ZENOH_C_EXAMPLES` so a CI job
-    /// that provisions the oracle elsewhere does not need this list edited.
-    pub fn zenoh_c_oracle() -> Option<(PathBuf, PathBuf, PathBuf)> {
-        let home = PathBuf::from(std::env::var("HOME").ok()?);
-        let prefix = std::env::var("WZ_ZENOH_C_PREFIX")
+    /// The zenoh-c ABI's cdylib with `lifecycle-doors` and `identity-make`, both off by
+    /// default: the library the caller names in `WZ_CAPI_C_LIFECYCLE_LIB`, else the test fixture
+    /// [`WZ_CAPI_C_LIFECYCLE_FIXTURE`].
+    pub fn wz_capi_c_lifecycle_cdylib() -> PathBuf {
+        named_location("WZ_CAPI_C_LIFECYCLE_LIB").unwrap_or_else(|| {
+            let library = wz_codegen_build::ensure_fixture(WZ_CAPI_C_LIFECYCLE_FIXTURE);
+            assert_capi_cdylib_is_not_stale(&library, &capi_c_package(), "wz-capi-c");
+            library
+        })
+    }
+
+    /// The zenoh-c ABI's STATIC library (`crate-type` `staticlib`) of the oracle form, which
+    /// the same build writes beside the shared one ([`wz_capi_c_cdylib`]).
+    pub fn wz_capi_c_staticlib() -> PathBuf {
+        let library = wz_capi_c_cdylib().with_extension("a");
+        assert!(
+            library.is_file(),
+            "the build of the oracle form wrote no static library at {library:?}"
+        );
+        assert_capi_cdylib_is_not_stale(&library, &capi_c_package(), "wz-capi-c");
+        library
+    }
+
+    /// The test fixture that holds the zenoh-c oracle at its pin (`scripts/lib/fixtures.toml`).
+    pub const ZENOH_C_FIXTURE: &str = "zenoh-c";
+
+    /// A location the caller names in `var`; an empty value names none, as the lanes' `${VAR:-}`
+    /// defaults read it.
+    fn named_location(var: &str) -> Option<PathBuf> {
+        std::env::var_os(var)
+            .filter(|value| !value.is_empty())
             .map(PathBuf::from)
-            .unwrap_or_else(|_| home.join(".local"));
-        let examples = std::env::var("WZ_ZENOH_C_EXAMPLES")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| home.join("zenoh-c-ref/examples"));
+    }
+
+    /// Where the zenoh-c oracle is read: its install prefix and its example corpus, each where the
+    /// caller names it (`WZ_ZENOH_C_PREFIX`; `WZ_ZENOH_C_EXAMPLES`, else the examples of the
+    /// source tree `WZ_ZENOH_C_REF`) and otherwise at the tree paths the `zenoh-c` fixture is
+    /// linked at. The flag says whether either is the fixture's, which is when it must be made.
+    pub(crate) fn zenoh_c_locations(
+        prefix: Option<PathBuf>,
+        examples: Option<PathBuf>,
+        source: Option<PathBuf>,
+    ) -> (PathBuf, PathBuf, bool) {
+        let fixture = prefix.is_none() || (examples.is_none() && source.is_none());
+        let prefix = prefix.unwrap_or_else(|| wz_codegen_build::artifact("target/zenoh-c"));
+        let examples = examples.unwrap_or_else(|| {
+            source
+                .unwrap_or_else(|| wz_codegen_build::artifact("target/zenoh-c-ref"))
+                .join("examples")
+        });
+        (prefix, examples, fixture)
+    }
+
+    /// The zenoh-c oracle's prefix and examples, the fixture made present first when either is
+    /// its. A fixture that cannot be made fails the caller with the store's reason.
+    fn zenoh_c_provided() -> (PathBuf, PathBuf) {
+        let (prefix, examples, fixture) = zenoh_c_locations(
+            named_location("WZ_ZENOH_C_PREFIX"),
+            named_location("WZ_ZENOH_C_EXAMPLES"),
+            named_location("WZ_ZENOH_C_REF"),
+        );
+        if fixture {
+            wz_codegen_build::ensure_fixture(ZENOH_C_FIXTURE);
+        }
+        (prefix, examples)
+    }
+
+    /// The zenoh-c oracle's install prefix (`include/`, `lib/`), made present when it is the
+    /// fixture's.
+    pub fn zenoh_c_prefix() -> PathBuf {
+        zenoh_c_provided().0
+    }
+
+    /// The zenoh-c ORACLE: its include dir, its library dir, and its example corpus.
+    ///
+    /// The `zenoh-c` test fixture unless the caller names its own (`zenoh_c_locations`), so a
+    /// test run by name provides it as a lane does. A part missing from the locations read fails
+    /// the caller with the part and the path: the oracle is something the tree makes, so its
+    /// absence is never a reason to skip.
+    pub fn zenoh_c_oracle() -> (PathBuf, PathBuf, PathBuf) {
+        let (prefix, examples) = zenoh_c_provided();
         let include = prefix.join("include");
         let libdir = prefix.join("lib");
-        if !include.join("zenoh.h").is_file()
-            || !libdir.join("libzenohc.so").is_file()
-            || !examples.join("z_put.c").is_file()
-        {
-            return None;
+        for (part, path) in [
+            ("headers", include.join("zenoh.h")),
+            ("library", libdir.join("libzenohc.so")),
+            ("examples", examples.join("z_put.c")),
+        ] {
+            assert!(
+                path.is_file(),
+                "the zenoh-c oracle has no {part} at {}: a location named by WZ_ZENOH_C_PREFIX, \
+                 WZ_ZENOH_C_EXAMPLES or WZ_ZENOH_C_REF lacks it, or the zenoh-c fixture is not \
+                 whole (python3 scripts/lib/fixtures.py ensure zenoh-c)",
+                path.display()
+            );
         }
-        Some((include, libdir, examples))
+        (include, libdir, examples)
     }
 
     /// The REAL `libzenohc.so` — the zenoh-c ORACLE, as an artifact.
@@ -1373,12 +1517,10 @@ pub mod common {
     ///
     /// It is exactly what made `api-compat-c` carry no reference-implementation
     /// proof while a twice-and-diff against that very library ran on every C1cc
-    /// pass. Returns `None` rather than panicking, because the oracle is
-    /// machine-local and each caller decides whether absence is a skip.
-    pub fn zenoh_c_shared_library() -> Option<PathBuf> {
-        let (_include, libdir, _examples) = zenoh_c_oracle()?;
-        let path = libdir.join("libzenohc.so");
-        path.is_file().then_some(path)
+    /// pass. Made present and checked by `zenoh_c_oracle`, which fails the caller when it cannot.
+    pub fn zenoh_c_shared_library() -> PathBuf {
+        let (_include, libdir, _examples) = zenoh_c_oracle();
+        libdir.join("libzenohc.so")
     }
 
     /// Compile ONE upstream zenoh-c example against a chosen library.
@@ -1601,7 +1743,12 @@ pub mod common {
     /// closure. An edit in `wz-runtime-tokio` also staleness the artifact and
     /// this cannot see it; the case it exists for is the one that has actually
     /// happened twice, which is an edit to the ABI crate itself.
-    fn assert_capi_cdylib_is_not_stale(cdylib: &Path, crates_dir: &Path, krate: &str) {
+    /// The zenoh-c ABI's package, whose sources [`assert_capi_cdylib_is_not_stale`] reads.
+    fn capi_c_package() -> PathBuf {
+        wz_codegen_build::data_dir("crates/wz-capi-c")
+    }
+
+    fn assert_capi_cdylib_is_not_stale(cdylib: &Path, package: &Path, krate: &str) {
         fn newest_mtime(dir: &Path) -> Option<std::time::SystemTime> {
             let mut newest = None;
             let mut stack = vec![dir.to_path_buf()];
@@ -1623,8 +1770,8 @@ pub mod common {
             newest
         }
 
-        let src = crates_dir.join(format!("{krate}/src"));
-        let manifest = crates_dir.join(format!("{krate}/Cargo.toml"));
+        let src = package.join("src");
+        let manifest = package.join("Cargo.toml");
         let Ok(lib_mtime) = std::fs::metadata(cdylib).and_then(|m| m.modified()) else {
             return;
         };
@@ -1651,6 +1798,7 @@ pub mod common {
     /// followed by `suffix` (`""` for the reference arm, `"-st"`, `"-mcdecl"`, ...).
     /// A product, so it is read where [`artifact`] puts it.
     fn zenoh_pico_generated_include_dir(suffix: &str) -> PathBuf {
+        wz_codegen_build::ensure_fixture(wz_codegen_build::ZENOH_PICO_FIXTURE);
         artifact(format!("target/zenoh-pico-build{suffix}/zenohpico/include"))
     }
 
@@ -1676,7 +1824,7 @@ pub mod common {
     /// discipline as [`zenoh_pico_cli_binary`]; a missing header set must not
     /// degrade into a green run.
     pub fn zenoh_pico_include_dirs() -> [PathBuf; 3] {
-        let vendored = project_root().join("vendor/zenoh-pico/include");
+        let vendored = wz_codegen_build::data_dir("vendor/zenoh-pico/include");
         let generated = zenoh_pico_generated_include_dir("");
         assert!(
             vendored.is_dir(),
@@ -1686,10 +1834,9 @@ pub mod common {
         );
         assert!(
             generated.is_dir(),
-            "GENERATED zenoh-pico config.h dir missing at {}; run \
-             scripts/build-zenoh-pico-cli.sh first (it is the CMake configure \
-             product, and it pins the Z_FEATURE_* set the pico oracles were \
-             built with)",
+            "GENERATED zenoh-pico config.h dir missing at {}, and the zenoh-pico \
+             fixture (scripts/lib/fixtures.toml) makes it: it is the CMake configure \
+             product, and it pins the Z_FEATURE_* set the pico oracles were built with",
             generated.display()
         );
         [generated, vendored, mbedtls_include_dir()]
@@ -1712,52 +1859,19 @@ pub mod common {
     /// pico CMake configure fails there regardless) would fail much later with a
     /// confusing message. Naming the provisioned prefix makes the dependency the
     /// same fact on every machine.
-    /// The Mbed TLS prefix `scripts/install-mbedtls.sh` provisions, graded
-    /// against the version that script pins.
-    ///
-    /// R2326 — the pin is PARSED OUT OF THE INSTALLER, never copied here. It is
-    /// the same rule `scripts/lib/oracle_pin_gate.py` states for the zenohd
-    /// version: a constant duplicated into the consumer is one fact in two
-    /// places with nothing measuring the gap, and the direction that rots is
-    /// always the copy. When the installer cannot be read the wanted token is
-    /// `None`, which is `Unverifiable` and warns rather than inventing one.
+    /// The Mbed TLS prefix `scripts/install-mbedtls.sh` provisions, graded against the version
+    /// that script pins (`wz_codegen_build::mbedtls_prefix`, the one resolver of the root).
     pub fn mbedtls_prefix() -> PathBuf {
-        let prefix = std::env::var("WZ_MBEDTLS_PREFIX")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| artifact("target/mbedtls"));
-        assert_oracle_provenance(
-            &prefix,
-            mbedtls_pinned_token().as_deref(),
-            "bash scripts/install-mbedtls.sh",
-        );
-        prefix
-    }
-
-    /// `mbedtls-<version>` for the version `scripts/install-mbedtls.sh` pins,
-    /// matching the token that script stamps. `None` when the installer cannot
-    /// be read or carries no such default.
-    fn mbedtls_pinned_token() -> Option<String> {
-        let script =
-            std::fs::read_to_string(project_root().join("scripts/install-mbedtls.sh")).ok()?;
-        // `MBEDTLS_VERSION="${MBEDTLS_VERSION:-3.6.4}"`. Anchored on the
-        // assignment's default so a mention of the variable in a comment
-        // cannot answer for the pin.
-        let needle = "MBEDTLS_VERSION=\"${MBEDTLS_VERSION:-";
-        let version = script
-            .lines()
-            .filter_map(|l| l.trim().strip_prefix(needle))
-            .find_map(|rest| rest.split_once("}\"").map(|(v, _)| v))
-            .filter(|v| !v.is_empty())?;
-        Some(format!("mbedtls-{version}"))
+        wz_codegen_build::mbedtls_prefix()
     }
 
     pub fn mbedtls_include_dir() -> PathBuf {
         let dir = mbedtls_prefix().join("include");
         assert!(
             dir.join("mbedtls/entropy.h").is_file(),
-            "Mbed TLS headers missing at {}; run scripts/install-mbedtls.sh \
-             (build-zenoh-pico-cli.sh calls it, so this usually means the pico \
-             build has not been run on this checkout). They are required by \
+            "Mbed TLS headers missing at {}, a prefix the zenoh-pico fixture \
+             (scripts/lib/fixtures.toml) makes unless WZ_MBEDTLS_PREFIX names \
+             another. They are required by \
              EVERY pico drop-in compile, not just the TLS ones: with \
              Z_FEATURE_LINK_TLS on, zenoh-pico.h reaches mbedtls/*.h through \
              link.h",
@@ -1783,7 +1897,7 @@ pub mod common {
     /// inside the channel macros, `z_open_options_t`) moved between the arms too.
     /// `scripts/build-zenoh-pico-cli.sh` generates this tree.
     pub fn zenoh_pico_include_dirs_single_threaded() -> [PathBuf; 3] {
-        let vendored = project_root().join("vendor/zenoh-pico/include");
+        let vendored = wz_codegen_build::data_dir("vendor/zenoh-pico/include");
         let generated = zenoh_pico_generated_include_dir("-st");
         assert!(
             vendored.is_dir(),
@@ -1793,9 +1907,9 @@ pub mod common {
         );
         assert!(
             generated.is_dir(),
-            "SINGLE-THREADED zenoh-pico config.h dir missing at {}; run \
-             scripts/build-zenoh-pico-cli.sh first (it configures a second CMake \
-             arm whose only delta is -DZ_FEATURE_MULTI_THREAD=0)",
+            "SINGLE-THREADED zenoh-pico config.h dir missing at {}, and the \
+             zenoh-pico fixture (scripts/lib/fixtures.toml) makes it: a second CMake \
+             arm whose only delta is -DZ_FEATURE_MULTI_THREAD=0",
             generated.display()
         );
         [generated, vendored, mbedtls_include_dir()]
@@ -1857,9 +1971,7 @@ pub mod common {
         arm: PicoHeaderArm,
     ) -> Result<PathBuf, String> {
         let includes = arm.include_dirs();
-        let root = project_root();
-        let src = root
-            .join("vendor/zenoh-pico/examples/unix/c11")
+        let src = wz_codegen_build::data_dir("vendor/zenoh-pico/examples/unix/c11")
             .join(format!("{example}.c"));
         assert!(
             src.is_file(),
@@ -1923,7 +2035,8 @@ pub mod common {
         let path = zenoh_pico_library_dir().join("libzenohpico.so");
         assert!(
             path.is_file(),
-            "libzenohpico.so missing at {}; run scripts/build-zenoh-pico-cli.sh first",
+            "libzenohpico.so missing at {}, and the zenoh-pico fixture \
+             (scripts/lib/fixtures.toml) makes it",
             path.display()
         );
         path
@@ -2013,8 +2126,8 @@ pub mod common {
         let dir = root.join("lib");
         assert!(
             dir.is_dir(),
-            "zenoh-pico build lib dir missing at {}; run \
-             scripts/build-zenoh-pico-cli.sh first",
+            "zenoh-pico build lib dir missing at {}, and the zenoh-pico fixture \
+             (scripts/lib/fixtures.toml) makes it",
             dir.display()
         );
         dir
@@ -2025,11 +2138,13 @@ pub mod common {
     /// leg of wz's build with `multicast-declarations` is held to. Checked fresh as
     /// [`zenoh_pico_cli_binary`] is.
     pub fn zenoh_pico_mcdecl_cli_binary(name: &str) -> PathBuf {
+        wz_codegen_build::ensure_fixture(wz_codegen_build::ZENOH_PICO_FIXTURE);
         let root = artifact("target/zenoh-pico-cli-mcdecl");
         let path = root.join(name);
         assert!(
             path.is_file(),
-            "{name} binary missing at {}; run scripts/build-zenoh-pico-cli.sh first",
+            "{name} binary missing at {}, and the zenoh-pico fixture \
+             (scripts/lib/fixtures.toml) makes it",
             path.display()
         );
         assert_zenoh_pico_oracle_fresh(&root);
@@ -2041,11 +2156,13 @@ pub mod common {
     /// wz's build with `raweth-transport` is held to. Checked fresh as
     /// [`zenoh_pico_cli_binary`] is.
     pub fn zenoh_pico_reth_cli_binary(name: &str) -> PathBuf {
+        wz_codegen_build::ensure_fixture(wz_codegen_build::ZENOH_PICO_FIXTURE);
         let root = artifact("target/zenoh-pico-cli-reth");
         let path = root.join(name);
         assert!(
             path.is_file(),
-            "{name} binary missing at {}; run scripts/build-zenoh-pico-cli.sh first",
+            "{name} binary missing at {}, and the zenoh-pico fixture \
+             (scripts/lib/fixtures.toml) makes it",
             path.display()
         );
         assert_zenoh_pico_oracle_fresh(&root);
@@ -2057,11 +2174,13 @@ pub mod common {
     /// protocol patch level, which is the input a wz acceptor's patch answer is measured
     /// against. Checked fresh as [`zenoh_pico_cli_binary`] is.
     pub fn zenoh_pico_nofrag_cli_binary(name: &str) -> PathBuf {
+        wz_codegen_build::ensure_fixture(wz_codegen_build::ZENOH_PICO_FIXTURE);
         let root = artifact("target/zenoh-pico-cli-nofrag");
         let path = root.join(name);
         assert!(
             path.is_file(),
-            "{name} binary missing at {}; run scripts/build-zenoh-pico-cli.sh first",
+            "{name} binary missing at {}, and the zenoh-pico fixture \
+             (scripts/lib/fixtures.toml) makes it",
             path.display()
         );
         assert_zenoh_pico_oracle_fresh(&root);
@@ -2071,11 +2190,13 @@ pub mod common {
     /// Open-debt item 913 — the MULTICAST-DECLARATIONS arm's `libzenohpico` directory
     /// (`target/zenoh-pico-build-mcdecl/lib`), checked fresh.
     pub fn zenoh_pico_mcdecl_library_dir() -> PathBuf {
+        wz_codegen_build::ensure_fixture(wz_codegen_build::ZENOH_PICO_FIXTURE);
         let root = artifact("target/zenoh-pico-build-mcdecl");
         let dir = root.join("lib");
         assert!(
             dir.is_dir(),
-            "zenoh-pico mcdecl lib dir missing at {}; run scripts/build-zenoh-pico-cli.sh first",
+            "zenoh-pico mcdecl lib dir missing at {}, and the zenoh-pico fixture \
+             (scripts/lib/fixtures.toml) makes it",
             dir.display()
         );
         assert_zenoh_pico_oracle_fresh(&root);
@@ -2086,141 +2207,23 @@ pub mod common {
     /// checked fresh: the library upstream's `tests/z_api_*_test.c` are built against in its own
     /// integration workflow, the control for a red of wz's build of the same arm.
     pub fn zenoh_pico_integration_library_dir() -> PathBuf {
+        wz_codegen_build::ensure_fixture(wz_codegen_build::ZENOH_PICO_FIXTURE);
         let root = artifact("target/zenoh-pico-build-integration");
         let dir = root.join("lib");
         assert!(
             dir.is_dir(),
-            "zenoh-pico integration lib dir missing at {}; run scripts/build-zenoh-pico-cli.sh first",
+            "zenoh-pico integration lib dir missing at {}, and the zenoh-pico fixture \
+             (scripts/lib/fixtures.toml) makes it",
             dir.display()
         );
         assert_zenoh_pico_oracle_fresh(&root);
         dir
     }
 
-    /// The `target/zenoh-pico-build` root `scripts/build-zenoh-pico-cli.sh`
-    /// configures — the CMake build tree, as distinct from the
-    /// `target/zenoh-pico-cli` install tree.
-    ///
-    /// Every consumer of anything under it comes through here so the provenance
-    /// question is asked once per root rather than once per caller who
-    /// remembered. Its generated `zenohpico/include/config.h` is the reason the
-    /// distinction matters: that header is what the pico ABI layout probe reads,
-    /// and it is written by CMake's CONFIGURE step from the submodule's
-    /// `CMakeLists.txt`, so it goes stale with the submodule exactly as the
-    /// binaries do.
+    /// The `target/zenoh-pico-build` root `scripts/build-zenoh-pico-cli.sh` configures, graded
+    /// fresh (`wz_codegen_build::zenoh_pico_build_root`, the one resolver of the root).
     pub fn zenoh_pico_build_root() -> PathBuf {
-        let root = artifact("target/zenoh-pico-build");
-        assert_zenoh_pico_oracle_fresh(&root);
-        root
-    }
-
-    /// R2326 (unregistered open-debt item 10) — refuse a FOREIGN ORACLE that
-    /// was provisioned from a different source state than the one this tree
-    /// carries.
-    ///
-    /// EXISTENCE WAS THE ONLY QUESTION ASKED until this round, and it is the
-    /// wrong one. Every foreign-oracle root under `target/` is untracked build
-    /// output, so it survives a submodule pin bump, a branch switch and a
-    /// rebase without changing, and nothing about a stale one looks stale: the
-    /// pico CLI answers the same handshake and prints the same lines whichever
-    /// revision built it. The failure mode is the worst kind — a wire-parity
-    /// verdict rendered against an implementation the tree no longer claims to
-    /// target, read as "wz got it wrong". R2240 measured exactly that for the
-    /// SHM zenohd oracle: the lane was GREEN against a v1.5.0 binary and goes
-    /// RED the moment the oracle is built at the pin.
-    ///
-    /// MTIME IS NOT THE QUESTION EITHER, which is why this compares STRINGS
-    /// with no clock involved. mtime says when a file was written, never what
-    /// from — move a pin backwards and a binary built yesterday is "newer" than
-    /// a pin committed last week. `bx` rsyncs this tree to build hosts without
-    /// `-t`, so mtimes there are transfer times and the defeat is the normal
-    /// case here rather than the exotic one.
-    ///
-    /// The three non-matching verdicts are NOT one verdict:
-    ///
-    /// * `Stale` is refused unconditionally. The root states which source
-    ///   state produced it and it is not this one; there is nothing to weigh.
-    /// * `Unstamped` is refused only where the oracle is declared REQUIRED
-    ///   (`WZ_PICO_REQUIRE` — hosted CI sets it, and every hosted job that
-    ///   consumes the pico oracle runs `build-zenoh-pico-cli.sh` in the same
-    ///   job with no cache in between, so a stamp is always there). Elsewhere
-    ///   it warns. On the day this lands every root in every existing tree is
-    ///   unstamped, and turning that into a hard failure would red every pico
-    ///   lane on every machine at once for a question the tree cannot yet
-    ///   answer. The arming is what keeps that from becoming an escape hatch.
-    /// * `Unverifiable` — no readable checkout, no git — warns for the reason
-    ///   `wz_codegen_build::StampVerdict` gives: a verdict that cannot be
-    ///   computed must not be invented in either direction.
-    fn assert_oracle_provenance(root: &Path, want: Option<&str>, repair: &str) {
-        use wz_codegen_build::StampVerdict;
-
-        let required = std::env::var("WZ_PICO_REQUIRE").is_ok_and(|v| !v.is_empty());
-        match wz_codegen_build::oracle_stamp_verdict(root, want) {
-            StampVerdict::Match => {}
-            StampVerdict::Stale { have, want } => panic!(
-                "foreign oracle at {} is STALE.\n\
-                 \x20 provisioned from: {have}\n\
-                 \x20 this tree carries: {want}\n\
-                 A fixture that uses it would render a wire-parity verdict against an \
-                 implementation this tree no longer carries, which reads as \"wz got it \
-                 wrong\" and sends the diagnosis somewhere else entirely (R2240 paid \
-                 exactly that for the SHM zenohd oracle).\n\
-                 Fix: {repair}",
-                root.display(),
-            ),
-            StampVerdict::Unstamped { want } => {
-                assert!(
-                    !required,
-                    "foreign oracle at {} carries NO provenance stamp, so which source \
-                     state produced it is unknown; this tree carries {want}. \
-                     WZ_PICO_REQUIRE is set, which forbids proceeding on an oracle whose \
-                     origin is not established.\nFix: {repair}",
-                    root.display(),
-                );
-                eprintln!(
-                    "oracle provenance: {} carries no stamp (predates the R2326 gate); \
-                     proceeding unverified. Run `{repair}` to establish it, or set \
-                     WZ_PICO_REQUIRE=1 to make this a failure.",
-                    root.display(),
-                );
-            }
-            StampVerdict::Unverifiable => eprintln!(
-                "oracle provenance: cannot establish what {} should have been built from \
-                 (no readable checkout, or no git); check SKIPPED.",
-                root.display(),
-            ),
-        }
-    }
-
-    /// The `vendor/zenoh-pico` source state every pico oracle root must have
-    /// been provisioned from, or `None` when git cannot answer.
-    ///
-    /// One function so the wanted token is computed the same way for the CLI
-    /// root and the build root — they are provisioned by one script run from
-    /// one checkout, and asking twice in two ways is how the two answers start
-    /// disagreeing.
-    ///
-    /// The RECIPE is part of the answer, not decoration:
-    /// `scripts/build-zenoh-pico-cli.sh` patches four vendored examples in
-    /// place and reverts them on exit, so the committed checkout alone does not
-    /// determine what the binaries embody — the script's own text does the
-    /// rest. `wz_codegen_build::vendored_recipe_token` carries the reasoning
-    /// and the measurement that forced it.
-    fn zenoh_pico_source_token() -> Option<String> {
-        let root = project_root();
-        wz_codegen_build::vendored_recipe_token(
-            &root.join("vendor/zenoh-pico"),
-            &[root.join("scripts/build-zenoh-pico-cli.sh")],
-        )
-    }
-
-    /// Grade one `target/zenoh-pico-*` root against the vendored submodule.
-    fn assert_zenoh_pico_oracle_fresh(root: &Path) {
-        assert_oracle_provenance(
-            root,
-            zenoh_pico_source_token().as_deref(),
-            "bash scripts/build-zenoh-pico-cli.sh",
-        );
+        wz_codegen_build::zenoh_pico_build_root()
     }
 
     /// Locate a zenoh-pico CLI binary under `target/zenoh-pico-cli/`.
@@ -2229,16 +2232,18 @@ pub mod common {
     /// panics with the install hint if the binary is missing.
     ///
     /// R2326 — and refuses one built from a different `vendor/zenoh-pico`
-    /// state; see `assert_oracle_provenance` for why existence was the wrong
+    /// state; see `wz_codegen_build::assert_oracle_provenance` for why existence was the wrong
     /// question. A code span rather than an intra-doc link deliberately: that
     /// function is private, and a public item linking a private one resolves
     /// only under `--document-private-items` and reds `-D warnings` otherwise.
     pub fn zenoh_pico_cli_binary(name: &str) -> PathBuf {
+        wz_codegen_build::ensure_fixture(wz_codegen_build::ZENOH_PICO_FIXTURE);
         let root = artifact("target/zenoh-pico-cli");
         let path = root.join(name);
         assert!(
             path.is_file(),
-            "{name} binary missing at {}; run scripts/build-zenoh-pico-cli.sh first",
+            "{name} binary missing at {}, and the zenoh-pico fixture \
+             (scripts/lib/fixtures.toml) makes it",
             path.display()
         );
         assert_zenoh_pico_oracle_fresh(&root);
@@ -2318,14 +2323,17 @@ pub mod common {
     pub fn zenoh_ext_example_binary(name: &str) -> PathBuf {
         let dir = match std::env::var("WZ_ZENOH_EXT_EXAMPLES_DIR") {
             Ok(d) => PathBuf::from(d),
-            Err(_) => artifact("target/zenohd"),
+            Err(_) => {
+                wz_codegen_build::ensure_fixture(wz_codegen_build::ZENOHD_FIXTURE);
+                artifact("target/zenohd")
+            }
         };
         let path = dir.join(name);
         assert!(
             path.is_file(),
-            "{name} binary missing at {}; set WZ_ZENOH_EXT_EXAMPLES_DIR or run \
-             scripts/build-zenohd.sh first (it builds the zenoh-ext examples \
-             alongside zenohd from the same pinned checkout)",
+            "{name} binary missing at {}: WZ_ZENOH_EXT_EXAMPLES_DIR names it, or the \
+             zenohd fixture (scripts/lib/fixtures.toml) was made without it (a source \
+             build installs the zenoh-ext examples beside zenohd; a crates.io one does not)",
             path.display()
         );
         path
@@ -2360,14 +2368,17 @@ pub mod common {
     pub fn zenoh_core_example_binary(name: &str) -> PathBuf {
         let dir = match std::env::var("WZ_ZENOH_CORE_EXAMPLES_DIR") {
             Ok(d) => PathBuf::from(d),
-            Err(_) => artifact("target/zenohd"),
+            Err(_) => {
+                wz_codegen_build::ensure_fixture(wz_codegen_build::ZENOHD_FIXTURE);
+                artifact("target/zenohd")
+            }
         };
         let path = dir.join(format!("zenoh_{name}"));
         assert!(
             path.is_file(),
-            "zenoh_{name} binary missing at {}; set WZ_ZENOH_CORE_EXAMPLES_DIR or run \
-             scripts/build-zenohd.sh first (it builds the core zenoh examples \
-             alongside zenohd from the same pinned checkout)",
+            "zenoh_{name} binary missing at {}: WZ_ZENOH_CORE_EXAMPLES_DIR names it, or \
+             the zenohd fixture (scripts/lib/fixtures.toml) was made without it (a source \
+             build installs the core zenoh examples beside zenohd; a crates.io one does not)",
             path.display()
         );
         path
@@ -2384,12 +2395,15 @@ pub mod common {
     pub fn zenohd_unixpipe_binary() -> PathBuf {
         let path = match std::env::var("WZ_ZENOHD_UNIXPIPE_BIN") {
             Ok(p) => PathBuf::from(p),
-            Err(_) => artifact("target/zenohd-unixpipe/zenohd"),
+            Err(_) => {
+                wz_codegen_build::ensure_fixture("zenohd-unixpipe");
+                artifact("target/zenohd-unixpipe/zenohd")
+            }
         };
         assert!(
             path.is_file(),
-            "unixpipe-enabled zenohd missing at {}; set WZ_ZENOHD_UNIXPIPE_BIN or run \
-             `ZENOHD_UNIXPIPE=1 scripts/build-zenohd.sh` first",
+            "unixpipe-enabled zenohd missing at {}: WZ_ZENOHD_UNIXPIPE_BIN names it, or the \
+             zenohd-unixpipe fixture (scripts/lib/fixtures.toml) was made without it",
             path.display()
         );
         // Built by the same script from the same pinned checkout as the stock
@@ -2412,72 +2426,53 @@ pub mod common {
     /// and R311y505's defect (wz reading zenoh's `Shm` ZBuf as its own UNIT offer)
     /// is invisible without it.
     ///
-    /// Returns `None` rather than panicking where the runner is not declared to
-    /// provision it, so a developer's machine without the source build SKIPs
-    /// (the vsock precedent). A job that DOES provision it sets
-    /// `WZ_ZENOHD_SHM_REQUIRE`, and there an absent oracle PANICS: see the
-    /// private helper `shm_oracle_or_refusal` just below.
-    pub fn zenohd_shm_binary() -> Option<PathBuf> {
+    /// The router is the `zenohd-shm` test fixture (`scripts/lib/fixtures.toml`), asked for here
+    /// unless the variable names another. A test that needs it fails when it cannot be had, on
+    /// every machine: a leg that returned early on an absent oracle printed `ok` having run
+    /// nothing (open-debt item 901).
+    pub fn zenohd_shm_binary() -> PathBuf {
         let path = match std::env::var("WZ_ZENOHD_SHM_BIN") {
             Ok(p) => PathBuf::from(p),
-            Err(_) => artifact("target/zenohd-shm/zenohd"),
+            Err(_) => {
+                wz_codegen_build::ensure_fixture("zenohd-shm");
+                artifact("target/zenohd-shm/zenohd")
+            }
         };
-        let path = shm_oracle_or_refusal(path)?;
-        // A router present but off the pin is refused, not skipped: its
-        // absence is the only state a leg may skip on (open-debt item 635).
+        assert_shm_oracle_present(&path);
         wz_codegen_build::assert_zenohd_at_pin(&path);
-        Some(path)
+        path
     }
 
-    /// Open-debt item 901 -- what an ABSENT shared-memory oracle means.
-    ///
-    /// Every leg that needs one of these binaries returns early with a note when
-    /// the helper says `None`, and a `return` inside a test prints `ok`. Ten legs
-    /// of Layer C1cc did exactly that on every hosted run, in 0.00 s, because no
-    /// job built the oracle, and the lane's count guard read their `1 passed` as
-    /// ten legs that ran. `--quiet` hid the note.
-    ///
-    /// So the job that PROVISIONS the oracle declares it, with
-    /// `WZ_ZENOHD_SHM_REQUIRE`, and an oracle that is then absent is a failure
-    /// here, at the one door every leg goes through, instead of a decision each of
-    /// the legs would have to remember to make. A runner that does not provision
-    /// it (a laptop without the source build) leaves the flag unset and skips, as
-    /// before. The job that sets it builds the oracle in the same job, behind
-    /// `ensure_zenohd_at_pin.py`, so the arming is a statement and not a hope.
-    fn shm_oracle_or_refusal(path: PathBuf) -> Option<PathBuf> {
-        if path.is_file() {
-            return Some(path);
-        }
-        let required = std::env::var("WZ_ZENOHD_SHM_REQUIRE").is_ok_and(|v| !v.is_empty());
+    /// A program of the shared-memory oracle is absent after its fixture was asked for, or where a
+    /// variable named it: either way the test cannot be judged, which fails it.
+    fn assert_shm_oracle_present(path: &Path) {
         assert!(
-            !required,
-            "WZ_ZENOHD_SHM_REQUIRE is set and {} is absent. This job provisions the \
-             shared-memory zenoh oracle, so its absence is a provisioning regression and \
-             not a reason to skip: every leg that needs it would otherwise return early \
-             and report `ok`. Build it with `ZENOHD_SHM=1 bash \
-             scripts/build-zenohd.sh`.",
+            path.is_file(),
+            "{} is absent: a variable names it, or the zenohd-shm fixture \
+             (scripts/lib/fixtures.toml) was made without it",
             path.display()
         );
-        None
     }
 
     /// Locate one of upstream's own SHM examples (`z_pub_shm`, `z_sub_shm`): the
-    /// `WZ_ZENOH_SHM_EXAMPLES_DIR` env override, else the directory
-    /// `ZENOHD_SHM=1 scripts/build-zenohd.sh` installs them into beside
-    /// [`zenohd_shm_binary`].
+    /// `WZ_ZENOH_SHM_EXAMPLES_DIR` env override, else the directory the `zenohd-shm` fixture
+    /// installs them into beside [`zenohd_shm_binary`].
     ///
     /// They are the only processes on this machine that WRITE a payload through
     /// upstream's metadata segment and READ one back (`zenohd` relays an SHM
     /// buffer and never makes one), so a wz reader or writer of that segment is
-    /// graded against nothing but wz's own counterpart without them. Returns
-    /// `None` rather than panicking, and panics under `WZ_ZENOHD_SHM_REQUIRE`,
-    /// for the reason [`zenohd_shm_binary`] gives.
-    pub fn zenoh_shm_example_binary(name: &str) -> Option<PathBuf> {
+    /// graded against nothing but wz's own counterpart without them.
+    pub fn zenoh_shm_example_binary(name: &str) -> PathBuf {
         let dir = match std::env::var("WZ_ZENOH_SHM_EXAMPLES_DIR") {
             Ok(dir) => PathBuf::from(dir),
-            Err(_) => artifact("target/zenohd-shm"),
+            Err(_) => {
+                wz_codegen_build::ensure_fixture("zenohd-shm");
+                artifact("target/zenohd-shm")
+            }
         };
-        shm_oracle_or_refusal(dir.join(name))
+        let path = dir.join(name);
+        assert_shm_oracle_present(&path);
+        path
     }
 
     /// Locate the VSOCK-enabled `zenohd` (R311y400): the `WZ_ZENOHD_VSOCK_BIN`
@@ -2494,12 +2489,15 @@ pub mod common {
     pub fn zenohd_vsock_binary() -> PathBuf {
         let path = match std::env::var("WZ_ZENOHD_VSOCK_BIN") {
             Ok(p) => PathBuf::from(p),
-            Err(_) => artifact("target/zenohd-vsock/zenohd"),
+            Err(_) => {
+                wz_codegen_build::ensure_fixture("zenohd-vsock");
+                artifact("target/zenohd-vsock/zenohd")
+            }
         };
         assert!(
             path.is_file(),
-            "vsock-enabled zenohd missing at {}; set WZ_ZENOHD_VSOCK_BIN or run \
-             `ZENOHD_VSOCK=1 scripts/build-zenohd.sh` first",
+            "vsock-enabled zenohd missing at {}: WZ_ZENOHD_VSOCK_BIN names it, or the \
+             zenohd-vsock fixture (scripts/lib/fixtures.toml) was made without it",
             path.display()
         );
         // Built by the same script from the same pinned checkout as the stock
@@ -2525,12 +2523,15 @@ pub mod common {
     pub fn zenohd_stats_binary() -> PathBuf {
         let path = match std::env::var("WZ_ZENOHD_STATS_BIN") {
             Ok(p) => PathBuf::from(p),
-            Err(_) => artifact("target/zenohd-stats/zenohd"),
+            Err(_) => {
+                wz_codegen_build::ensure_fixture("zenohd-stats");
+                artifact("target/zenohd-stats/zenohd")
+            }
         };
         assert!(
             path.is_file(),
-            "stats-enabled zenohd missing at {}; set WZ_ZENOHD_STATS_BIN or run \
-             `ZENOHD_STATS=1 scripts/build-zenohd.sh` first",
+            "stats-enabled zenohd missing at {}: WZ_ZENOHD_STATS_BIN names it, or the \
+             zenohd-stats fixture (scripts/lib/fixtures.toml) was made without it",
             path.display()
         );
         // Built by the same script from the same pinned checkout as the stock
@@ -2554,10 +2555,13 @@ pub mod common {
         if let Ok(p) = std::env::var("WZ_STORAGE_MANAGER_SO") {
             return PathBuf::from(p);
         }
+        wz_codegen_build::ensure_fixture(wz_codegen_build::ZENOHD_FIXTURE);
         let path = artifact("target/zenohd/libzenoh_plugin_storage_manager.so");
         assert!(
             path.is_file(),
-            "storage-manager plugin missing at {}; set WZ_STORAGE_MANAGER_SO or run scripts/build-zenohd.sh first",
+            "storage-manager plugin missing at {}, and the zenohd fixture \
+             (scripts/lib/fixtures.toml) was made without it: a crates.io build makes no \
+             plugin (WZ_STORAGE_MANAGER_SO names another)",
             path.display()
         );
         path
@@ -2578,10 +2582,13 @@ pub mod common {
         if let Ok(p) = std::env::var("WZ_REST_PLUGIN_SO") {
             return PathBuf::from(p);
         }
+        wz_codegen_build::ensure_fixture(wz_codegen_build::ZENOHD_FIXTURE);
         let path = artifact("target/zenohd/libzenoh_plugin_rest.so");
         assert!(
             path.is_file(),
-            "REST plugin missing at {}; set WZ_REST_PLUGIN_SO or run scripts/build-zenohd.sh first",
+            "REST plugin missing at {}, and the zenohd fixture (scripts/lib/fixtures.toml) \
+             was made without it: a crates.io build makes no plugin (WZ_REST_PLUGIN_SO \
+             names another)",
             path.display()
         );
         path
@@ -3891,7 +3898,18 @@ pub mod common {
     pub struct ChildGuard {
         child: Child,
         label: String,
+        captures: Vec<File>,
+        keep: Option<PathBuf>,
     }
+
+    /// The directory `run-ci.sh` names for the lane it runs, kept and uploaded when the lane
+    /// fails: a guard dropped by a failing test writes its child's captures under it, in a
+    /// directory named for the test. Unset, as in a test run by hand, a failure prints the end of
+    /// each capture and keeps nothing.
+    pub const FAILED_DIR_ENV: &str = "RUNCI_FAILED_DIR";
+
+    /// How much of the end of a capture a failing test prints; the kept file has all of it.
+    const CAPTURE_TAIL_BYTES: usize = 8 * 1024;
 
     impl ChildGuard {
         /// Wrap an already-spawned `Child` in the panic-safe guard.
@@ -3899,10 +3917,29 @@ pub mod common {
         /// for forensic logs; the label is exposed via `label()` but
         /// otherwise opaque.
         pub fn wrap(label: impl Into<String>, child: Child) -> Self {
+            let keep = std::env::var_os(FAILED_DIR_ENV).map(PathBuf::from);
             Self {
                 child,
                 label: label.into(),
+                captures: Vec::new(),
+                keep: keep.map(|root| test_keep_dir(&root)),
             }
+        }
+
+        /// The guard also holds `capture`, a reader of a file the child writes its output to:
+        /// when the test fails while the guard is alive, the end of the capture is printed and
+        /// the whole of it kept (`FAILED_DIR_ENV`). It is read by position once the child is
+        /// reaped, so the caller may go on reading through a clone of the same handle.
+        pub fn holding(mut self, capture: File) -> Self {
+            self.captures.push(capture);
+            self
+        }
+
+        /// Keep a failure's captures under `root` rather than the lane's directory.
+        #[cfg(test)]
+        pub(crate) fn keeping_in(mut self, root: &Path) -> Self {
+            self.keep = Some(test_keep_dir(root));
+            self
         }
 
         /// Mutable access to the wrapped `Child` for direct
@@ -3920,6 +3957,84 @@ pub mod common {
         pub fn label(&self) -> &str {
             &self.label
         }
+
+        /// What a failing test is told of the captures: the end of each, printed, and the whole
+        /// of each written into the test's directory when there is one. A failure to write is
+        /// said and passed over: this runs while the test unwinds.
+        fn tell_captures(&self) {
+            for (n, capture) in self.captures.iter().enumerate() {
+                let bytes = read_all_quietly(capture);
+                eprintln!(
+                    "--- the end of what `{}` (pid {}) wrote ---\n{}",
+                    self.label,
+                    self.child.id(),
+                    String::from_utf8_lossy(capture_tail(&bytes, CAPTURE_TAIL_BYTES))
+                );
+                let Some(dir) = &self.keep else {
+                    continue;
+                };
+                let path = dir.join(format!(
+                    "{}-{}-{n}.log",
+                    file_name_part(&self.label),
+                    self.child.id()
+                ));
+                match std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&path, &bytes)) {
+                    Ok(()) => eprintln!("    (all of it is kept at {})", path.display()),
+                    Err(e) => eprintln!("    (it could not be kept at {}: {e})", path.display()),
+                }
+            }
+        }
+    }
+
+    /// The directory under `root` for the test running on this thread: libtest names a test's
+    /// thread after the test, and a guard is made where the test runs.
+    fn test_keep_dir(root: &Path) -> PathBuf {
+        root.join(file_name_part(
+            thread::current().name().unwrap_or("unnamed-thread"),
+        ))
+    }
+
+    /// `text` as one part of a file name: every character but an ASCII letter, a digit, `-`,
+    /// `_` and `.` becomes `_`, so a test path `files::a::b` is `files__a__b`.
+    fn file_name_part(text: &str) -> String {
+        text.chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect()
+    }
+
+    /// The last `max` bytes of `bytes` at most, from the start of a line where one starts
+    /// inside them.
+    pub(crate) fn capture_tail(bytes: &[u8], max: usize) -> &[u8] {
+        if bytes.len() <= max {
+            return bytes;
+        }
+        let tail = &bytes[bytes.len() - max..];
+        match tail.iter().position(|&b| b == b'\n') {
+            Some(newline) if newline + 1 < tail.len() => &tail[newline + 1..],
+            _ => tail,
+        }
+    }
+
+    /// Every byte of `file` from its start, read by position, up to the first error: for a
+    /// guard's drop, which must not panic while the test unwinds.
+    fn read_all_quietly(file: &File) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut buf = vec![0u8; CAPTURE_READ_CHUNK];
+        loop {
+            match read_at(file, &mut buf, bytes.len() as u64) {
+                Ok(0) => break,
+                Ok(n) => bytes.extend_from_slice(&buf[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+        bytes
     }
 
     impl Drop for ChildGuard {
@@ -3943,7 +4058,8 @@ pub mod common {
             // The bounded wait states this for the child IT bounds; the
             // listener beside it, the other half of every such failure, said
             // nothing.
-            if std::thread::panicking() {
+            let failing = std::thread::panicking();
+            if failing {
                 if let Ok(None) = self.child.try_wait() {
                     eprintln!(
                         "--- `{}` (pid {}) was still running when the test failed; its threads ---\n{}",
@@ -3955,6 +4071,11 @@ pub mod common {
             }
             let _ = self.child.kill();
             let _ = self.child.wait();
+            // Read once the child is reaped: all it wrote is in the file, and a read that moves
+            // a cursor shared with the child's handle can no longer move where it writes.
+            if failing {
+                self.tell_captures();
+            }
         }
     }
 
@@ -3971,7 +4092,10 @@ pub mod common {
     /// from this lib target), so the caller owns the `tempfile::tempfile()` call
     /// and passes the File in; the helper owns the dup-for-child + Command shape
     /// + ChildGuard wrapping, which is the duplicated bulk.
+    ///
+    /// The acceptor stands on `run`'s engine, `demo` being a binary of it.
     pub fn spawn_listen_acceptor(
+        run: &DemoRun,
         demo: &Path,
         addr: &str,
         key: &str,
@@ -3981,7 +4105,7 @@ pub mod common {
         let writer = stderr.try_clone().expect("dup acceptor stderr handle");
         let guard = ChildGuard::wrap(
             label.to_string(),
-            Command::new(demo)
+            run.command(demo)
                 .arg("--listen")
                 .arg(addr)
                 .arg("--key")
@@ -4281,6 +4405,13 @@ pub mod common {
         dialer_frame_sns: Arc<Mutex<Vec<u64>>>,
         recording: Recording,
         stalls: Arc<AtomicUsize>,
+        stop: Arc<AtomicBool>,
+    }
+
+    impl Drop for CountingRelay {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+        }
     }
 
     impl CountingRelay {
@@ -4394,6 +4525,19 @@ pub mod common {
         /// put on the link, which no relay behaviour changes.
         pub fn recording(&self) -> Vec<(Side, Vec<u8>)> {
             self.recording.lock().expect("relay recording").clone()
+        }
+
+        /// The length of each batch `side` wrote, without its two-byte prefix, in the order
+        /// the relay read them: what a leg reads to hold that a sender kept every batch within
+        /// the size its link negotiated.
+        pub fn batch_lengths(&self, side: Side) -> Vec<usize> {
+            self.recording
+                .lock()
+                .expect("relay recording")
+                .iter()
+                .filter(|(wrote, _)| *wrote == side)
+                .map(|(_, segment)| segment.len() - 2)
+                .collect()
         }
 
         /// R2226 (open-debt item 575) — how many times
@@ -4608,12 +4752,10 @@ pub mod common {
     ///
     /// ## Preconditions the caller owns
     ///
-    /// Two of these the relay cannot check, so they are stated rather than
-    /// enforced — a caller that breaks one gets a HANG or a silently wrong
+    /// One of these the relay cannot check, so it is stated rather than
+    /// enforced — a caller that breaks it gets a HANG or a silently wrong
     /// count, not an error:
     ///
-    ///   * ONE dial. The relay accepts exactly once; a second connection sits
-    ///     unserved in the backlog. A redial leg needs an accept loop first.
     ///   * NOT a lowlatency link. That framing is a 4-byte prefix
     ///     (`stream_link.rs:154-160`), chosen at RUNTIME by an `AtomicBool`, so
     ///     no compile-time gate rules it out — and Layer Z already runs
@@ -4621,7 +4763,7 @@ pub mod common {
     ///     byte-exact (bytes are re-emitted in order), but the counts become
     ///     noise and a misparsed length stalls `read_exact`.
     ///
-    /// The third — `counted_mid` must be a bare 5-bit MID, not a whole header
+    /// The other — `counted_mid` must be a bare 5-bit MID, not a whole header
     /// byte — IS enforced below, because getting it wrong reads as zero
     /// forever, which reds a `>= N` arm loudly but passes a `== 0` calibration
     /// twin SILENTLY, disarming the one assertion whose entire job is to prove
@@ -4703,13 +4845,10 @@ pub mod common {
         let down_conduits = Arc::clone(&conduits);
         let up_frame_sns = Arc::clone(&dialer_frame_sns);
 
-        thread::spawn(move || {
-            // An accept that never comes means the test finished without
-            // dialing — the only silent return here, and a legitimate one.
-            let Ok((dialer_side, _peer)) = listener.accept() else {
-                return;
-            };
-            // Everything past this point is LOUD. A relay that dies quietly
+        // Every connection is served by the same taps, so what a leg reads sums each dial made
+        // to the relay: a client that dials again after an open it gave up on is relayed whole.
+        let serve = move |dialer_side: TcpStream| {
+            // Everything past the accept is LOUD. A relay that dies quietly
             // reads downstream as "no fragments crossed the wire", which points
             // the investigation at the fragmenter instead of at the harness —
             // the failure mode every sibling spawn helper in this module
@@ -4745,6 +4884,14 @@ pub mod common {
             // The fault rides the ACCEPTOR -> DIALER pump only: the dialer under
             // test is the receiver whose recovery path a leg wants to exercise,
             // so the loss has to happen on what reaches it.
+            let (down, down_dropped, down_stalls) = (
+                Arc::clone(&down),
+                Arc::clone(&down_dropped),
+                Arc::clone(&down_stalls),
+            );
+            let (needle, down_interleave) = (needle.clone(), down_interleave.clone());
+            let (down_conduits, down_recording) =
+                (Arc::clone(&down_conduits), Arc::clone(&down_recording));
             thread::spawn(move || {
                 pump_counting(
                     acceptor_side,
@@ -4772,6 +4919,27 @@ pub mod common {
                     ..PumpTaps::faultless(&AtomicUsize::new(0), &up_frame_sns)
                 },
             );
+        };
+        let serve = Arc::new(serve);
+        listener
+            .set_nonblocking(true)
+            .expect("the counting relay's listener polls");
+        let stop = Arc::new(AtomicBool::new(false));
+        let accepting = Arc::clone(&stop);
+        thread::spawn(move || {
+            // Polled, so the loop sees the relay dropped and ends: a relay dialled fewer times
+            // than a leg allowed for, or never, returns quietly.
+            while !accepting.load(Ordering::Relaxed) {
+                let Ok((dialer_side, _peer)) = listener.accept() else {
+                    thread::sleep(RELAY_ACCEPT_POLL);
+                    continue;
+                };
+                dialer_side
+                    .set_nonblocking(false)
+                    .expect("a relayed connection blocks");
+                let serve = Arc::clone(&serve);
+                thread::spawn(move || serve(dialer_side));
+            }
         });
 
         CountingRelay {
@@ -4785,8 +4953,12 @@ pub mod common {
             dialer_frame_sns,
             recording,
             stalls,
+            stop,
         }
     }
+
+    /// How long the relay's accept loop waits before it looks for a dial again.
+    const RELAY_ACCEPT_POLL: Duration = Duration::from_millis(10);
 
     /// Everything one direction of a relay does BESIDES forwarding and counting,
     /// and everywhere it reports.
@@ -4867,6 +5039,7 @@ pub mod common {
     /// What the relay merely SAW is not here: `conduits_seen()` is fed by the
     /// pump regardless of fault, so the calibration twin can report the same
     /// conduits as the proof.
+    #[derive(Clone)]
     struct InterleaveSinks {
         held: Arc<AtomicUsize>,
         overtaken: Arc<AtomicUsize>,
@@ -5285,9 +5458,13 @@ pub mod common {
         mut mk_stderr: impl FnMut() -> File,
     ) -> (ChildGuard, File) {
         const ATTEMPTS: usize = 6;
+        // Every attempt's guard is held to the end: when none subscribed, the panic below
+        // prints and keeps what each attempt wrote.
+        let mut failed_attempts = Vec::with_capacity(ATTEMPTS);
         for attempt in 1..=ATTEMPTS {
             let out = mk_stderr();
             let out_writer = out.try_clone().expect("dup z_sub stdout handle");
+            let held = out.try_clone().expect("dup z_sub capture for its guard");
             let mut out_reader = out;
             let mut child = ChildGuard::wrap(
                 "z_sub client (zenoh-pico)",
@@ -5301,7 +5478,8 @@ pub mod common {
                     .stdout(Stdio::from(out_writer))
                     .spawn()
                     .expect("spawn z_sub via stdbuf"),
-            );
+            )
+            .holding(held);
             let deadline = Instant::now() + Duration::from_secs(8);
             loop {
                 let cap = read_captured(&mut out_reader);
@@ -5318,8 +5496,12 @@ pub mod common {
             let _ = child.child_mut().kill();
             let _ = child.child_mut().wait();
             eprintln!("z_sub open attempt {attempt}/{ATTEMPTS} did not subscribe; retrying");
+            failed_attempts.push(child);
         }
-        panic!("pico z_sub failed to open a session to {router_label} after {ATTEMPTS} attempts");
+        panic!(
+            "pico z_sub failed to open a session to {router_label} after {} attempts",
+            failed_attempts.len()
+        );
     }
 
     /// Spawn a zenoh-pico `z_pub` against a router (`-e <endpoint> -m client`)
@@ -5947,13 +6129,8 @@ pub mod common {
         command
             .arg("--no-multicast-scouting")
             .arg("--rest-http-port")
-            .arg("none")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let mut guard = ChildGuard::wrap(
-            "zenohd (reference router)",
-            command.spawn().expect("spawn zenohd"),
-        );
+            .arg("none");
+        let (mut guard, _log) = spawn_zenohd_captured("zenohd (reference router)", &mut command);
         if let Err(e) =
             wait_for_tcp_accept_alive(guard.child_mut(), accept_port, ZENOHD_TCP_ACCEPT_BUDGET)
         {
@@ -6225,20 +6402,28 @@ pub mod common {
     /// exceed it comfortably — the two numbers are one decision.
     pub const SO_SNDBUF_BYTES: usize = 4096;
 
-    pub fn spawn_zenohd_sn_resolution_and_qos_on_ephemeral_tcp(
+    /// A zenohd whose InitAck carries the values a negotiated-axes leg reads back: its frame-SN
+    /// ring (`resolution`, zenoh's spelling), whether it mirrors the QoS ext, and, when
+    /// `batch_size` is given, the batch it states in place of its stock one
+    /// (`transport/link/tx/batch_size`).
+    pub fn spawn_zenohd_negotiated_axes_on_ephemeral_tcp(
         resolution: &str,
         qos_enabled: bool,
+        batch_size: Option<u16>,
         mut mk_probe_stderr: impl FnMut() -> File,
     ) -> (ChildGuard, u16) {
         let sn = format!("transport/link/tx/sequence_number_resolution:\"{resolution}\"");
         let qos = format!("transport/unicast/qos/enabled:{qos_enabled}");
+        let batch = batch_size.map(|bytes| format!("transport/link/tx/batch_size:{bytes}"));
+        let mut cfgs = vec![sn.as_str(), qos.as_str()];
+        cfgs.extend(batch.as_deref());
         let (guard, port) = spawn_zenohd_dialer_on_ephemeral_tcp_with_cfgs(
             &zenohd_binary(),
-            "zenohd (reference router, sn resolution + qos)",
+            "zenohd (reference router, negotiated axes)",
             None,
             &[],
             None,
-            &[sn.as_str(), qos.as_str()],
+            &cfgs,
         );
         wait_for_zenohd_handshake_ready(&format!("127.0.0.1:{port}"), &mut mk_probe_stderr);
         (guard, port)
@@ -6469,6 +6654,33 @@ pub mod common {
         (writer, reader)
     }
 
+    /// Spawn `command`, a zenohd, with its log at `z=debug`, stdout and stderr alike, written
+    /// into one capture (`zenohd_stdout_capture`): the guard holds the capture, so a test that
+    /// fails prints and keeps what the router logged, and the reader returned is the same
+    /// capture for a caller that parses what zenohd announced.
+    ///
+    /// The level is pinned rather than inherited: zenohd builds its filter with
+    /// `EnvFilter::try_from_default_env()`, so an inherited `RUST_LOG=warn` would filter away
+    /// the announcements the discovering helpers wait on and each would burn its whole budget on
+    /// a healthy router. R2230 (open-debt item 579) moved it from `info` to `debug`, because
+    /// `ZENOHD_LISTENER_LINE` is a `debug!` and the `info!` line read before stopped covering
+    /// loopback in 1.10.0. R311y606 sent stderr to the same capture: the filter can send a
+    /// needle either way, and discarding one half made a failed spawn unanswerable.
+    fn spawn_zenohd_captured(label: &str, command: &mut Command) -> (ChildGuard, File) {
+        let (writer, reader) = zenohd_stdout_capture();
+        command
+            .env("RUST_LOG", "z=debug")
+            .stderr(Stdio::from(
+                writer.try_clone().expect("dup zenohd stderr handle"),
+            ))
+            .stdout(Stdio::from(writer));
+        let child = command
+            .spawn()
+            .unwrap_or_else(|e| panic!("spawn {label}: {e}"));
+        let held = reader.try_clone().expect("dup zenohd capture reader");
+        (ChildGuard::wrap(label, child).holding(held), reader)
+    }
+
     pub fn spawn_zenohd_dialer_on_ephemeral_tcp(
         zenohd_bin: &std::path::Path,
         label: &'static str,
@@ -6537,35 +6749,15 @@ pub mod common {
     ) -> (ChildGuard, Vec<u16>) {
         use super::common::ZENOHD_LISTENER_LINE as LISTEN_LINE;
 
-        let (writer, mut reader) = zenohd_stdout_capture();
         let mut command = Command::new(zenohd_bin);
+        // The announcement this parses is a log line, at the level the spawn pins
+        // (`spawn_zenohd_captured`).
         command
-            // PIN the log level. This helper is the only one in the crate that reads
-            // zenohd's LOG rather than probing its socket, so the announcement it
-            // parses is a functional dependency, not diagnostics: zenohd builds its
-            // filter with `EnvFilter::try_from_default_env()`, so an inherited
-            // `RUST_LOG=warn` silently filters the line away and every leg then burns
-            // its full budget on a healthy process. `spawn_on_ephemeral_port` pins the
-            // same variable for the wz demo for the same reason.
-            //
-            // R2230 (open-debt item 579) — `info` -> `debug`, because
-            // `ZENOHD_LISTENER_LINE` is a `debug!` and the `info!` line this used
-            // to read stopped covering loopback in 1.10.0. Read that constant for
-            // why the needle moved rather than being re-spelled.
-            .env("RUST_LOG", "z=debug")
             .arg("-l")
             .arg("tcp/127.0.0.1:0")
             .arg("--no-multicast-scouting")
             .arg("--rest-http-port")
-            .arg("none")
-            // R311y606 — stderr goes to the SAME capture as stdout rather than
-            // to /dev/null. zenohd's readiness needles are log lines and the
-            // filter can send them either way; discarding one half made a
-            // failed spawn unanswerable.
-            .stderr(Stdio::from(
-                writer.try_clone().expect("dup zenohd stderr handle"),
-            ))
-            .stdout(Stdio::from(writer));
+            .arg("none");
         // Additional listeners (e.g. a unixpipe endpoint alongside the tcp one). Only a
         // TCP announcement carries the `tcp/127.0.0.1:` needle, so a non-tcp extra
         // listen can never be mistaken for the port being discovered.
@@ -6587,10 +6779,7 @@ pub mod common {
         for cfg in extra_cfgs {
             command.arg("--cfg").arg(cfg);
         }
-        let mut guard = ChildGuard::wrap(
-            label,
-            command.spawn().expect("spawn zenohd ephemeral-tcp dialer"),
-        );
+        let (mut guard, mut reader) = spawn_zenohd_captured(label, &mut command);
         // LIVENESS-AWARE: a zenohd that dies at startup (bad --config, unreadable
         // trust anchor) reports its real ExitStatus here in milliseconds instead of
         // costing the full budget and leaving the caller to guess the cause.
@@ -6766,31 +6955,14 @@ pub mod common {
         use super::common::ZENOHD_SCOUT_LINE as SCOUT_LINE;
         let listen_line = listen_needle;
 
-        let (writer, mut reader) = zenohd_stdout_capture();
         let mut command = Command::new(zenohd_binary());
+        // Both readiness needles are log lines, at the level the spawn pins
+        // (`spawn_zenohd_captured`); `SCOUT_LINE` is carried by it too.
         command
-            // PIN the log level for the same reason the dialer helper does: both
-            // readiness needles are LOG lines, so an inherited `RUST_LOG=warn`
-            // would filter them away and the spawn would burn its full budget on
-            // a perfectly healthy router.
-            //
-            // R2230 (open-debt item 579) — `info` -> `debug`, with the port
-            // needle. `SCOUT_LINE` is unaffected either way: `debug` is the more
-            // permissive filter, so a level that carries the new needle carries
-            // the old ones too.
-            .env("RUST_LOG", "z=debug")
             .arg("-l")
             .arg(listen)
             .arg("--rest-http-port")
-            .arg("none")
-            // R311y606 — stderr goes to the SAME capture as stdout rather than
-            // to /dev/null. zenohd's readiness needles are log lines and the
-            // filter can send them either way; discarding one half made a
-            // failed spawn unanswerable.
-            .stderr(Stdio::from(
-                writer.try_clone().expect("dup zenohd stderr handle"),
-            ))
-            .stdout(Stdio::from(writer));
+            .arg("none");
         // LAST, so a caller can override anything above it: zenohd's clap parse
         // keeps the final occurrence, and the readiness needles this helper waits
         // on are what constrain what a caller may sensibly override.
@@ -6801,12 +6973,7 @@ pub mod common {
         // listen address is a parameter of this function for exactly that
         // reason.
         command.args(extra_args);
-        let mut guard = ChildGuard::wrap(
-            label,
-            command
-                .spawn()
-                .expect("spawn zenohd multicast-scouting router"),
-        );
+        let (mut guard, mut reader) = spawn_zenohd_captured(label, &mut command);
         // ONE wait for BOTH needles: the port is only reported once the scout
         // announcement is also present, so a caller that got a port has a router
         // whose group socket is bound and joined.
@@ -6977,13 +7144,9 @@ pub mod common {
             .arg("--cfg")
             .arg("transport/unicast/lowlatency:true")
             .arg("--cfg")
-            .arg("transport/unicast/qos/enabled:false")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let mut guard = ChildGuard::wrap(
-            "zenohd (reference router, lowlatency)",
-            command.spawn().expect("spawn zenohd (lowlatency)"),
-        );
+            .arg("transport/unicast/qos/enabled:false");
+        let (mut guard, _log) =
+            spawn_zenohd_captured("zenohd (reference router, lowlatency)", &mut command);
         if let Err(e) = wait_for_tcp_accept_alive(guard.child_mut(), port, ZENOHD_TCP_ACCEPT_BUDGET)
         {
             panic!("zenohd (lowlatency): {e}");
@@ -7220,13 +7383,9 @@ pub mod common {
             .arg(&cfg_path)
             .arg("--no-multicast-scouting")
             .arg("--rest-http-port")
-            .arg("none")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let mut guard = ChildGuard::wrap(
-            "zenohd (reference router, tls)",
-            command.spawn().expect("spawn zenohd (tls)"),
-        );
+            .arg("none");
+        let (mut guard, _log) =
+            spawn_zenohd_captured("zenohd (reference router, tls)", &mut command);
         if let Err(e) =
             wait_for_tcp_accept_alive(guard.child_mut(), tcp_port, ZENOHD_TCP_ACCEPT_BUDGET)
         {
@@ -7271,13 +7430,9 @@ pub mod common {
             .arg(&cfg_path)
             .arg("--no-multicast-scouting")
             .arg("--rest-http-port")
-            .arg("none")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let mut guard = ChildGuard::wrap(
-            "zenohd (reference router, quic)",
-            command.spawn().expect("spawn zenohd (quic)"),
-        );
+            .arg("none");
+        let (mut guard, _log) =
+            spawn_zenohd_captured("zenohd (reference router, quic)", &mut command);
         if let Err(e) =
             wait_for_tcp_accept_alive(guard.child_mut(), tcp_port, ZENOHD_TCP_ACCEPT_BUDGET)
         {
@@ -7313,7 +7468,8 @@ pub mod common {
         connect: &str,
         mut mk_probe_stderr: impl FnMut() -> File,
     ) {
-        let demo = wz_ap_demo_binary();
+        // A client that connects and puts, which the default build is.
+        let demo = wz_ap_demo_binary_with(&[]);
         assert_demo_binary_newer_than_sources(&demo);
         let probe_stderr = mk_probe_stderr();
         let probe_writer = probe_stderr
@@ -7618,10 +7774,11 @@ pub mod common {
     ///
     /// Construction PANICS on both of the script's non-zero codes: 2 (no `ip`,
     /// or no non-interactive sudo) and 4 (the tools are present and the build
-    /// failed). A test that uses this is `#[ignore]`d and run by a lane, and the
-    /// lane decides whether an absence is a skip, by probing the same script
-    /// before it runs the test. Inside the test a skip would report green over a
-    /// witness that never ran.
+    /// failed). A test that uses this enters a network fixture first
+    /// (`wz_codegen_build::enter_network`), whose stack holds the privilege a pair is
+    /// built with (the sandbox's capabilities, or `sudo -n` where the stack is a
+    /// named namespace), and a host that can make no stack fails the test there with
+    /// its reason. A skip would report green over a witness that never ran.
     pub struct NetnsPair {
         tag: String,
         ns: String,
@@ -8378,7 +8535,7 @@ pub mod common {
     /// interface stem. Panics on both of the script's non-zero codes, with its reason; the
     /// policy is [`NetnsPair`]'s.
     fn topology_call(function: &str, tag: &str, host_cidr: &str, peer_cidr: &str) -> String {
-        let script = project_root().join("scripts/lib/netns-topology.sh");
+        let script = wz_codegen_build::data("scripts/lib/netns-topology.sh");
         let out = Command::new("bash")
             .arg("-c")
             .arg(
@@ -8414,7 +8571,7 @@ pub mod common {
                 .arg("-c")
                 .arg(r#"source "$1" && netns_topology_down "$2""#)
                 .arg("netns-topology")
-                .arg(project_root().join("scripts/lib/netns-topology.sh"))
+                .arg(wz_codegen_build::data("scripts/lib/netns-topology.sh"))
                 .arg(&self.tag)
                 .status_bounded();
         }
@@ -8424,14 +8581,59 @@ pub mod common {
 #[cfg(test)]
 mod tests {
     use super::bounded::{BoundedChild as _, BoundedStatus as _};
+    use super::common::capture_tail;
+
+    /// Each header arm's library is a fixture the declaration builds where the arm reads it, so a
+    /// program of the arm run by itself finds the library its own arm states.
+    #[test]
+    fn each_header_arm_s_library_is_a_fixture_built_where_the_arm_reads_it() {
+        use super::common::PicoHeaderArm;
+        let declared = std::fs::read_to_string(wz_codegen_build::data("scripts/lib/fixtures.toml"))
+            .expect("scripts/lib/fixtures.toml is read");
+        for arm in PicoHeaderArm::ALL {
+            if arm == PicoHeaderArm::MultiThreaded {
+                continue;
+            }
+            let name = format!("name = \"{}\"\n", arm.wz_fixture());
+            let entry = declared
+                .split("[[fixture]]")
+                .find(|entry| entry.contains(&name))
+                .unwrap_or_else(|| panic!("{arm:?}: no fixture declares {name:?}"));
+            let product = format!("\"crates/{}\"", arm.wz_target_dir());
+            assert!(
+                entry.contains(&product),
+                "{arm:?}: its fixture builds no {product}, where the arm reads its library"
+            );
+            assert!(
+                entry.contains("requires = [\"zenoh-pico\"]"),
+                "{arm:?}: its fixture reads the arm's config.h without requiring zenoh-pico"
+            );
+        }
+    }
+
+    #[test]
+    fn the_oracle_forms_feature_record_sits_beside_its_profiles() {
+        let library =
+            std::path::Path::new("/a/fixtures/wz-capi-c-oracle/coop-0123/debug/libwz_capi_c.so");
+        assert_eq!(
+            super::common::capabilities_record(library),
+            std::path::Path::new("/a/fixtures/wz-capi-c-oracle/coop-0123/capabilities-on")
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "is not in a profile of a target directory")]
+    fn a_library_outside_a_target_directory_has_no_feature_record() {
+        super::common::capabilities_record(std::path::Path::new("libwz_capi_c.so"));
+    }
     use super::common::demo_log_filter_over;
     use super::common::{
-        cargo_tree_of_demo, configured_zid_value, demo_newest_source, face_zid_value,
-        has_zid_shape, hello_zid_value, line_with, parse_build_features, parse_igmp_devices,
-        parse_zenoh_admin_session_regions, parse_zenoh_admin_sessions, project_root, read_whole,
-        stale_demo_message, still_running_reason, wait_for_tcp_accept_alive,
-        workspace_crate_dirs_in, CaptureTooLarge, ChildGuard, DemoScope, ZenohSession,
-        ZENOHD_TCP_ACCEPT_BUDGET,
+        cargo_tree_of_demo, configured_zid_value, coop_engine_build_refusal, demo_newest_source,
+        face_zid_value, has_zid_shape, hello_zid_value, line_with, parse_build_features,
+        parse_igmp_devices, parse_zenoh_admin_session_regions, parse_zenoh_admin_sessions,
+        read_whole, stale_demo_message, still_running_reason, wait_for_tcp_accept_alive,
+        workspace_crate_dirs_in, CaptureTooLarge, ChildGuard, DemoScope, ZenohSession, COOP_RUN,
+        TOKIO_RUN, ZENOHD_TCP_ACCEPT_BUDGET,
     };
     use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
@@ -8467,74 +8669,135 @@ mod tests {
     fn the_cooperative_pico_library_is_read_from_the_host_target_nostd_profile() {
         use super::common::{pico_cdylib_candidates, HOST_TARGET};
         assert_eq!(
-            pico_cdylib_candidates(Path::new("/t"), true),
+            pico_cdylib_candidates(Path::new("/t")),
             vec![PathBuf::from(format!(
                 "/t/{HOST_TARGET}/capi-nostd/libwz_capi_pico.so"
             ))]
         );
     }
 
-    /// A pico C library is taken only when its facts note names the engine the run asks for: one
-    /// of the other engine, one that names none and one that names two are each refused, the
-    /// refusal naming the engine the library is. Turned red by a lookup that takes whatever library
-    /// lies under the file name both engines' builds share.
+    /// A pico C library is taken only when its facts note names the cooperative engine: one of
+    /// another engine, one that names none and one that names two are each refused, the refusal
+    /// naming the engine the library is. Turned red by a lookup that takes whatever library lies
+    /// under the file name every build shares.
     #[test]
-    fn a_pico_library_of_the_other_engine_is_refused() {
+    fn a_pico_library_of_another_engine_is_refused() {
         use super::common::pico_engine_refusal;
         let (tokio, coop): (&[&str], &[&str]) = (&["tokio"], &["coop"]);
-        assert_eq!(
-            pico_engine_refusal(false, Some(tokio)),
-            None,
-            "CONTROL: tokio"
-        );
-        assert_eq!(pico_engine_refusal(true, Some(coop)), None, "CONTROL: coop");
-        let other = pico_engine_refusal(false, Some(coop)).expect("the other engine is refused");
-        assert!(other.contains("the coop engine's library"), "{other}");
-        let other = pico_engine_refusal(true, Some(tokio)).expect("the other engine is refused");
+        assert_eq!(pico_engine_refusal(Some(coop)), None, "CONTROL: coop");
+        let other = pico_engine_refusal(Some(tokio)).expect("another engine is refused");
         assert!(other.contains("the tokio engine's library"), "{other}");
         let (none, both): (&[&str], &[&str]) = (&[], &["coop", "tokio"]);
         assert!(
-            pico_engine_refusal(false, None).is_some(),
+            pico_engine_refusal(None).is_some(),
             "a library naming no engine"
         );
         assert!(
-            pico_engine_refusal(true, Some(none)).is_some(),
+            pico_engine_refusal(Some(none)).is_some(),
             "an empty engine list"
         );
-        assert!(
-            pico_engine_refusal(true, Some(both)).is_some(),
-            "two engines"
+        assert!(pico_engine_refusal(Some(both)).is_some(), "two engines");
+    }
+
+    /// Each form of the pico C library a lane states is read by its own word and lies in a
+    /// directory of its own, the reference build where the drop-in legs have always read it; a
+    /// word that names no form names none. Each form's build names its own directory, and only
+    /// the reference build names the reference header's features. Turned red by two forms that
+    /// share a directory, which a leg could read the wrong build from, or a word read as a form it
+    /// does not name.
+    /// The zenoh-c oracle is read where the caller names it and otherwise at the `zenoh-c`
+    /// fixture's tree paths, and the fixture is made exactly when one location read is its. Turned
+    /// red by a default that is not the fixture's (a home-directory install no test provides), or
+    /// by a named oracle that still builds the fixture.
+    #[test]
+    fn the_zenoh_c_oracle_is_the_fixture_unless_each_location_is_named() {
+        use super::common::zenoh_c_locations;
+        let named = |p: &str| Some(PathBuf::from(p));
+        let fixture_prefix = wz_codegen_build::artifact("target/zenoh-c");
+        let fixture_examples = wz_codegen_build::artifact("target/zenoh-c-ref").join("examples");
+        assert_eq!(
+            zenoh_c_locations(None, None, None),
+            (fixture_prefix.clone(), fixture_examples.clone(), true)
+        );
+        assert_eq!(
+            zenoh_c_locations(named("/p"), named("/e"), None),
+            (PathBuf::from("/p"), PathBuf::from("/e"), false)
+        );
+        assert_eq!(
+            zenoh_c_locations(named("/p"), None, named("/r")),
+            (PathBuf::from("/p"), PathBuf::from("/r/examples"), false)
+        );
+        assert_eq!(
+            zenoh_c_locations(named("/p"), named("/e"), named("/r")),
+            (PathBuf::from("/p"), PathBuf::from("/e"), false)
+        );
+        assert_eq!(
+            zenoh_c_locations(None, named("/e"), None),
+            (fixture_prefix, PathBuf::from("/e"), true)
+        );
+        assert_eq!(
+            zenoh_c_locations(named("/p"), None, None),
+            (PathBuf::from("/p"), fixture_examples, true)
         );
     }
 
-    /// The tokio engine's library is built without `--target`, by either profile.
     #[test]
-    fn the_tokio_pico_library_is_read_from_either_profile_without_a_target() {
+    fn each_form_of_the_pico_library_is_stated_by_its_word_and_kept_apart() {
+        use super::common::PicoLibraryForm;
+        for form in PicoLibraryForm::ALL {
+            assert_eq!(PicoLibraryForm::of_word(form.word()), Some(form));
+        }
+        assert_eq!(PicoLibraryForm::of_word(""), None);
+        assert_eq!(PicoLibraryForm::of_word("coop"), None);
         assert_eq!(
-            super::common::pico_cdylib_candidates(Path::new("/t"), false),
-            vec![
-                PathBuf::from("/t/debug/libwz_capi_pico.so"),
-                PathBuf::from("/t/release/libwz_capi_pico.so"),
-            ]
+            PicoLibraryForm::of_stated(None),
+            Some(PicoLibraryForm::Reference)
+        );
+        assert_eq!(
+            PicoLibraryForm::of_stated(Some("")),
+            Some(PicoLibraryForm::Reference)
+        );
+        assert_eq!(
+            PicoLibraryForm::of_stated(Some("default")),
+            Some(PicoLibraryForm::Default)
+        );
+        assert_eq!(PicoLibraryForm::of_stated(Some("coop")), None);
+        assert_ne!(
+            PicoLibraryForm::Reference.fixture(),
+            PicoLibraryForm::Default.fixture()
+        );
+        assert_eq!(
+            PicoLibraryForm::Reference.target_dir(),
+            "target/wz-capi-pico-coop"
+        );
+        assert_ne!(
+            PicoLibraryForm::Reference.target_dir(),
+            PicoLibraryForm::Default.target_dir()
+        );
+        let target = Path::new("/t");
+        let reference = PicoLibraryForm::Reference.build_hint(target);
+        assert!(
+            reference.contains("--build-cargo-args coop") && reference.contains("--target-dir /t"),
+            "{reference}"
+        );
+        let default = PicoLibraryForm::Default.build_hint(target);
+        assert!(
+            !default.contains("wz_config.py") && default.contains("--target-dir /t"),
+            "{default}"
         );
     }
 
     /// The command a missing library names builds the C library's crate into the directory the
-    /// lookup reads: for the cooperative engine with the profile, its configuration and the host
-    /// target that put it there.
+    /// lookup reads, with the profile, its configuration and the host target that put it there.
     #[test]
     fn the_pico_library_build_command_lands_where_the_lookup_reads() {
         use super::common::{pico_cdylib_build_words, HOST_TARGET};
         assert_eq!(
-            pico_cdylib_build_words("--features abi/os-host", Path::new("/t"), true),
+            pico_cdylib_build_words("--features abi/os-host", Path::new("/t")),
             format!(
                 "cargo build -p wz-capi-pico-lib --features abi/os-host --profile capi-nostd \
                  --config .cargo/capi-nostd.toml --target {HOST_TARGET} --target-dir /t"
             )
-        );
-        assert_eq!(
-            pico_cdylib_build_words("--features abi/engine-tokio", Path::new("/t"), false),
-            "cargo build -p wz-capi-pico-lib --features abi/engine-tokio --target-dir /t"
         );
     }
 
@@ -8886,12 +9149,12 @@ mod tests {
     /// R2778 (open-debt item 806) — this file had that shape right and five
     /// other tests in the tree had it wrong, one of them red on hosted CI for
     /// it. The socket is now the SHARED
-    /// `wz_runtime_tokio_test_support::refusing_port`, and the discriminating
+    /// `wz_host_test_support::refusing_port`, and the discriminating
     /// test that guarded this copy — reserved against a concurrent bind AND
     /// refusing a connect — moved there with it, where it guards every user.
     /// The caller MUST hold the guard for the whole test.
-    fn closed_port() -> (wz_runtime_tokio_test_support::RefusingPort, u16) {
-        let held = wz_runtime_tokio_test_support::refusing_port();
+    fn closed_port() -> (wz_host_test_support::RefusingPort, u16) {
+        let held = wz_host_test_support::refusing_port();
         let port = held.addr().port();
         (held, port)
     }
@@ -8971,6 +9234,89 @@ mod tests {
             !pid_alive(pid),
             "ChildGuard::drop did not reap PID {pid} after panic-unwind"
         );
+    }
+
+    /// A guard dropped by a failing test keeps all its child wrote, under a directory named for
+    /// the test, and the guard reads the capture by position, so a caller that read through it
+    /// first loses nothing.
+    #[test]
+    fn a_guard_a_failing_test_drops_keeps_its_childs_capture_under_the_test() {
+        use std::io::Read as _;
+        let root = tempfile::tempdir().expect("tempdir for the kept captures");
+        let kept_root = root.path().to_path_buf();
+        let failed = thread::Builder::new()
+            .name("files::probe::fails_after_its_child_spoke".into())
+            .spawn(move || {
+                let mut capture = tempfile::tempfile().expect("capture file");
+                let writer = capture.try_clone().expect("dup capture for the child");
+                let held = capture.try_clone().expect("dup capture for the guard");
+                let child = Command::new("sh")
+                    .args(["-c", "echo first-line; echo said-before-failing >&2"])
+                    .stdout(std::process::Stdio::from(
+                        writer.try_clone().expect("dup capture for stdout"),
+                    ))
+                    .stderr(std::process::Stdio::from(writer))
+                    .spawn()
+                    .expect("spawn sh");
+                let mut guard = ChildGuard::wrap("probe child", child)
+                    .holding(held)
+                    .keeping_in(&kept_root);
+                guard.child_mut().wait().expect("wait for sh");
+                let mut read_first = String::new();
+                capture
+                    .read_to_string(&mut read_first)
+                    .expect("the caller reads the capture");
+                panic!("the test fails after reading {read_first:?}");
+            })
+            .expect("spawn the failing test's thread")
+            .join();
+        assert!(failed.is_err(), "the probe's thread did not fail");
+        let dir = root
+            .path()
+            .join("files__probe__fails_after_its_child_spoke");
+        let kept: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .unwrap_or_else(|e| panic!("no directory kept for the failed test at {dir:?}: {e}"))
+            .map(|entry| entry.expect("entry of the kept directory").path())
+            .collect();
+        assert_eq!(kept.len(), 1, "one capture held, one kept: {kept:?}");
+        let name = kept[0].file_name().unwrap().to_string_lossy().into_owned();
+        assert!(
+            name.starts_with("probe_child-") && name.ends_with("-0.log"),
+            "the kept file is named for the label, the pid and the capture: {name}"
+        );
+        let text = std::fs::read_to_string(&kept[0]).expect("read the kept capture");
+        assert_eq!(text, "first-line\nsaid-before-failing\n");
+    }
+
+    /// A test that passes keeps nothing.
+    #[test]
+    fn a_guard_a_passing_test_drops_keeps_nothing() {
+        let root = tempfile::tempdir().expect("tempdir for the kept captures");
+        let capture = tempfile::tempfile().expect("capture file");
+        let writer = capture.try_clone().expect("dup capture for the child");
+        let child = Command::new("sh")
+            .args(["-c", "echo passing"])
+            .stdout(std::process::Stdio::from(writer))
+            .spawn()
+            .expect("spawn sh");
+        let mut guard = ChildGuard::wrap("probe child", child)
+            .holding(capture)
+            .keeping_in(root.path());
+        guard.child_mut().wait().expect("wait for sh");
+        drop(guard);
+        let left: Vec<_> = std::fs::read_dir(root.path())
+            .expect("read the root")
+            .collect();
+        assert!(left.is_empty(), "a passing test kept {left:?}");
+    }
+
+    /// The end of a capture is printed from the start of a line inside it, and a capture no
+    /// longer than the end is printed whole.
+    #[test]
+    fn the_tail_of_a_capture_starts_at_a_line() {
+        assert_eq!(capture_tail(b"one\ntwo\n", 64), b"one\ntwo\n");
+        assert_eq!(capture_tail(b"first\nsecond\nthird\n", 10), b"third\n");
+        assert_eq!(capture_tail(b"abcdefghij", 4), b"ghij");
     }
 
     /// The structural property that fixes the R311y376 Layer Z flake: when the
@@ -9083,7 +9429,7 @@ mod tests {
     /// holder.
     #[cfg(target_os = "linux")]
     fn released_port() -> u16 {
-        wz_runtime_tokio_test_support::unbound_unautoselected()
+        wz_host_test_support::unbound_unautoselected()
     }
 
     /// The success path: once the SPAWNED PROCESS is listening on the port, the
@@ -9655,6 +10001,43 @@ mod tests {
         );
     }
 
+    /// A demo carries the cooperative engine when its banner names `engine-coop`, and is refused
+    /// with the build to run when the banner names other features or none. Turned red by a check
+    /// that reads a feature whose name only contains the word, or lets a banner-less demo through.
+    /// A run's command is its binary given the run's engine arguments before anything a leg adds:
+    /// `--coop-engine` for the cooperative run, nothing for the tokio run, which is the demo's
+    /// default. Turned red by a command that drops the flag, or gives the tokio run one.
+    #[test]
+    fn a_runs_command_names_its_engine_before_the_role() {
+        let demo = Path::new("/no/such/wz-ap-demo");
+        let mut coop = COOP_RUN.command(demo);
+        coop.arg("--listen");
+        assert_eq!(coop.get_program(), demo.as_os_str());
+        assert_eq!(
+            coop.get_args().collect::<Vec<_>>(),
+            ["--coop-engine", "--listen"]
+        );
+        let tokio = TOKIO_RUN.command(demo);
+        assert_eq!(tokio.get_args().count(), 0);
+        assert_eq!(COOP_RUN.dialled, "OPENED SESSION");
+        assert_eq!(TOKIO_RUN.dialled, "connected to");
+    }
+
+    #[test]
+    fn a_demo_runs_the_cooperative_engine_only_when_its_banner_names_it() {
+        assert_eq!(
+            coop_engine_build_refusal("wz-ap-demo: BUILD FEATURES = [engine-coop tls]\n"),
+            None
+        );
+        let without =
+            coop_engine_build_refusal("wz-ap-demo: BUILD FEATURES = [engine-coopx tls]\n")
+                .expect("refused");
+        assert!(without.contains("built without engine-coop"), "{without}");
+        assert!(without.contains("--features engine-coop"), "{without}");
+        let silent = coop_engine_build_refusal("an older demo printed nothing\n").expect("refused");
+        assert!(silent.contains("no `BUILD FEATURES"), "{silent}");
+    }
+
     /// The tree reader keeps workspace packages (an absolute path inside
     /// `crates/`, with or without the `(*)` repeat and `(proc-macro)` markers)
     /// and drops registry, git and out-of-tree path packages.
@@ -9689,13 +10072,15 @@ mod tests {
     }
 
     /// The reader against REAL `cargo tree` output, not a fixture of it: the
-    /// default client preset does not link the pico C ABI crate and the full
-    /// preset does, which is exactly the case the register item was filed from
-    /// (an edit in `wz-capi-pico` against a demo built without it). A dev-only
+    /// full preset's REST bridge links `wz-rest` and the client preset does not,
+    /// which is the case the register item was filed from (an edit in a crate
+    /// the demo built under one preset links and the other does not). The pico C
+    /// ABI crate is in neither: it runs on its own cooperative engine, which the
+    /// tokio runtime of both presets refuses in one build graph. A dev-only
     /// crate is in neither, because a binary has no dev-dependencies.
     #[test]
     fn real_cargo_tree_separates_the_client_preset_from_the_full_preset() {
-        let crates = project_root().join("crates");
+        let crates = wz_codegen_build::data_dir("crates");
         let dirs = |features: &[&str]| {
             let owned: Vec<String> = features.iter().map(|f| (*f).to_owned()).collect();
             let tree = cargo_tree_of_demo(&crates, &owned).expect("cargo tree of the demo");
@@ -9707,14 +10092,18 @@ mod tests {
         assert!(client.contains(&canon("wz-ap-demo")));
         assert!(client.contains(&canon("wz")));
         assert!(
-            !client.contains(&canon("wz-capi-pico")),
-            "the client preset must not link the pico C ABI crate"
+            !client.contains(&canon("wz-rest")),
+            "the client preset must not link the REST bridge crate"
         );
         assert!(
-            full.contains(&canon("wz-capi-pico")),
-            "the full preset links the pico C ABI crate"
+            full.contains(&canon("wz-rest")),
+            "the full preset links the REST bridge crate"
         );
         for set in [&client, &full] {
+            assert!(
+                !set.contains(&canon("wz-capi-pico")),
+                "a tokio preset must not link the pico C ABI crate"
+            );
             assert!(!set.contains(&canon("wz-runtime-tokio-test-support")));
         }
     }
@@ -9751,6 +10140,47 @@ mod tests {
                 && unknown.contains("it printed no banner"),
             "an unknown link set must name the forced relink and why: {unknown}"
         );
+    }
+
+    /// The counting relay serves every dial made to it with the same taps: a client that dials
+    /// again is relayed, and what each connection carried is read off the one relay, batch by
+    /// batch.
+    #[test]
+    fn the_counting_relay_serves_each_dial_and_reads_each_batch() {
+        use super::common::{spawn_counting_relay, RelayFault};
+        use super::wire_tap::Side;
+        use std::io::{Read as _, Write as _};
+        use std::net::{TcpListener, TcpStream};
+
+        let upstream = TcpListener::bind("127.0.0.1:0").expect("a stand-in upstream binds");
+        let port = upstream
+            .local_addr()
+            .expect("the upstream's address")
+            .port();
+        let relay = spawn_counting_relay(port, 0x06, RelayFault::None);
+        // A FRAGMENT with its reliable and more flags (0x06 | 0x20 | 0x40) on the first dial, a
+        // FRAME (0x05) on the second; the upstream answers each with a one-byte FRAGMENT.
+        let sent: [&[u8]; 2] = [&[0x66, 1, 2, 3], &[0x05, 9]];
+        for batch in sent {
+            let mut client =
+                TcpStream::connect(("127.0.0.1", relay.port())).expect("the client dials");
+            let (mut served, _) = upstream.accept().expect("the relay dials the upstream");
+            let length = u16::try_from(batch.len()).unwrap().to_le_bytes();
+            client.write_all(&length).unwrap();
+            client.write_all(batch).unwrap();
+            let mut received = vec![0_u8; 2 + batch.len()];
+            served.read_exact(&mut received).unwrap();
+            assert_eq!(received[..2], length, "the prefix is forwarded");
+            assert_eq!(received[2..], *batch, "the batch is forwarded whole");
+            served.write_all(&[1, 0, 0x06]).unwrap();
+            let mut answer = [0_u8; 3];
+            client.read_exact(&mut answer).unwrap();
+            assert_eq!(answer, [1, 0, 0x06], "the answer is forwarded whole");
+        }
+        assert_eq!(relay.batch_lengths(Side::FromDialer), [4, 2]);
+        assert_eq!(relay.batch_lengths(Side::FromListener), [1, 1]);
+        assert_eq!(relay.dialer_to_acceptor_count(), 1);
+        assert_eq!(relay.acceptor_to_dialer_count(), 2);
     }
 }
 

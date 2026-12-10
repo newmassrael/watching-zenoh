@@ -26,3 +26,108 @@
 # (mnemosyne Round 1344), and `load` refuses one whose bytes differ: a checkout that
 # rewrote its line ends would make the whole store unreadable there.
 docs/.atomic/ledger/*.json text eol=lf
+
+# The tokio exit ratchet table is sets of rows, and two branches that each move rows meet in
+# it as a text conflict, though no row conflicts. Writing it again with --fill would merge
+# them and take in, unseen, every row the merged manifests grew. The driver merges the rows
+# as sets and refuses a scalar both sides changed; --check judges the merged table against
+# the merged manifests. git config holds a driver's command, so a clone registers it once
+# (scripts/lib/tokio_exit_ratchet.py, "Merging the table"); a clone that has not falls
+# back to git's text merge, and the landing queue installs its own from bx.toml.
+deploy/tokio_exit_ratchet.json merge=wz-ratchet-table
+
+# The size ledger's job ceilings are a ratchet two writers move: the postsubmit sheriff lowers them
+# to each reading of the API twin, and a change raises one by a size trailer. A case's ceilings are
+# one line, so two such changes meet there as a text conflict though their keys differ. The driver
+# merges the rest of the file as git does and the ceilings key by key, a ceiling both sides lowered
+# taking the lower (scripts/lib/size_ledger_gate.py, "The ratchet at every landing"); a clone that
+# has not registered it falls back to git's text merge, and the landing queue installs its own
+# from bx.toml.
+deploy/size_ledger.json merge=wz-size-ledger
+
+# The legs of the non-default tests gate and the census's off-axis rows are row tables, one fact a
+# line under a key, and two branches that each add a leg, a token, a feature or a note meet in them
+# as a text conflict though no row conflicts. The driver merges them key by key, keeps the notes
+# both sides added above one row, and refuses a row both sides changed differently, leaving git's
+# text merge; the readers' checks judge the merged tree. A clone registers it once
+# (scripts/lib/row_table.py, "Merging a table by its rows"); one that has not falls back to git's
+# text merge, and the landing queue installs its own from bx.toml.
+scripts/lib/nondefault_test_legs.toml merge=wz-row-table
+scripts/lib/feature_surface_rows.toml merge=wz-row-table
+deploy/test-sets/removed.toml merge=wz-row-table
+
+# A derived file is a function of other files: a Cargo.lock of its workspace's manifests, and each
+# file scripts/lib/wz_config.py generates of deploy/wz-config.toml. Two branches that each add a
+# dependency or a capability meet in it as a text conflict though their inputs merge, and a text
+# merge that succeeds can still keep what the merged inputs no longer ask for. The driver merges a
+# lock by its packages and has cargo resolve the merged tree from that lock, offline, from only the
+# crates the merge's copies of the lock pin, and has the merged tree's generator write a generated
+# file; what it cannot derive it leaves to git's text merge or refuses. A clone registers it once
+# (scripts/lib/derived_merge.py, "The driver"); one that has not falls back to git's text merge,
+# and the landing queue installs its own from bx.toml.
+# derived_merge.py --check holds these lines to the files the tree derives.
+Cargo.lock merge=wz-derived
+configs/zenoh-c_defconfig merge=wz-derived
+configs/zenoh-pico_defconfig merge=wz-derived
+configs/zenoh_defconfig merge=wz-derived
+crates/wz-conformance-build/src/items_generated.rs merge=wz-derived
+crates/wz-conformance-build/statement_vectors.json merge=wz-derived
+crates/wz-host-sync/src/limits_generated.rs merge=wz-derived
+crates/wz-quic/src/limits_generated.rs merge=wz-derived
+crates/wz-session-core/src/caps_binding_generated.rs merge=wz-derived
+crates/wz-session-core/src/caps_generated.rs merge=wz-derived
+crates/wz-session-core/src/feature_bits_generated.rs merge=wz-derived
+crates/wz-session-core/src/limits_generated.rs merge=wz-derived
+crates/wz-session-core/src/policy_generated.rs merge=wz-derived
+deploy/Kconfig merge=wz-derived
+deploy/Kconfig.axes merge=wz-derived
+deploy/Kconfig.capabilities merge=wz-derived
+deploy/Kconfig.limits merge=wz-derived
+deploy/Kconfig.policies merge=wz-derived
+deploy/wz-config.schema.json merge=wz-derived
+deploy/zephyr-admin-node/Kconfig.axes merge=wz-derived
+deploy/zephyr-admin-node/Kconfig.policies merge=wz-derived
+deploy/zephyr-admin-node/wz_axes.cmake merge=wz-derived
+
+# The row tables of the logic census and of the tokio exit's note are cited by their rows' ids, and
+# lanes that each add a row meet at the end of a table as a text conflict though no row conflicts.
+# The driver merges each conflict of table rows alone by the rows' first cells and leaves any other
+# conflict as git's; a row added now takes a name, so two lanes' rows never share an id. A clone
+# registers it once (scripts/lib/doc_rows.py, "Merging the files by their rows"); one that has not
+# falls back to git's text merge, and the landing queue installs its own from bx.toml.
+# doc_rows.py --check holds these lines to its PATHS.
+docs/design/tokio-engine-exit.md merge=wz-doc-rows
+docs/zenoh-logic-as-sce-kinds/S1.md merge=wz-doc-rows
+docs/zenoh-logic-as-sce-kinds/S2.md merge=wz-doc-rows
+docs/zenoh-logic-as-sce-kinds/S3.md merge=wz-doc-rows
+docs/zenoh-logic-as-sce-kinds/S4.md merge=wz-doc-rows
+docs/zenoh-logic-as-sce-kinds/S5.md merge=wz-doc-rows
+docs/zenoh-logic-as-sce-kinds/S6.md merge=wz-doc-rows
+docs/zenoh-logic-as-sce-kinds/S7.md merge=wz-doc-rows
+docs/zenoh-logic-as-sce-kinds/S8.md merge=wz-doc-rows
+docs/zenoh-logic-as-sce-kinds/S9.md merge=wz-doc-rows
+docs/zenoh-logic-as-sce-kinds/S10.md merge=wz-doc-rows
+docs/zenoh-logic-as-sce-kinds/S11.md merge=wz-doc-rows
+docs/zenoh-logic-as-sce-kinds/S12.md merge=wz-doc-rows
+docs/zenoh-logic-as-sce-kinds/crates.md merge=wz-doc-rows
+docs/zenoh-logic-as-sce-kinds/files.md merge=wz-doc-rows
+
+# A Rust source a Rust test reads from the tree is the same kind of bytes.
+# `wz-capi-pico`'s `result::tests::no_door_answers_a_bare_number` cuts each
+# file at "#[cfg(test)]\nmod "; on the Windows checkout the sources arrived
+# with CRLF, the cut found nothing, the test module was read as library code,
+# and hosted `C ABI (windows-latest)` failed on run 47512968739 while every
+# Linux lane passed. Every tracked .rs is LF in the index already, so this
+# declares what is there and moves no byte.
+*.rs text eol=lf
+
+# A file the tree pins by the sha256 of its bytes is bytes, not prose: a checkout that rewrote its
+# line ends (core.autocrlf on a Windows host) fails the pin there and nowhere else, as the size
+# ledger's allocator did on the Windows size host. The allocator is picolibc's malloc family,
+# vendored verbatim and pinned file by file in deploy/size_ledger.json (`allocator.files`); a node
+# declaration is pinned by the DECLARATION_SHA256 its generated source carries
+# (scripts/lib/wz_node.py); a synthetic target manifest pins each file of its directory. Every one
+# of them is LF in the index already, so this declares what is there and moves no byte.
+vendor/picolibc-malloc/** -text
+deploy/nodes/*.toml text eol=lf
+deploy/fixtures/manifests/synthetic/** -text

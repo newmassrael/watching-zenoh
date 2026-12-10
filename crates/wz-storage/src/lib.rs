@@ -70,6 +70,10 @@ pub mod storage_volume;
 
 pub mod storage_manager;
 
+// A storage hosted on a session: the capture and the answer over a seam every session
+// implements (`storage_service::StorageHost`), and the data both share.
+pub mod storage_service;
+
 // R2785 — the §5.23 `adminspace-config-hotreload` DECLARATIVE input: the
 // storage manager's `plugins.storage_manager` document read the way upstream's
 // `PluginConfig` reader reads it, and upstream's `ConfigDiff` between two of
@@ -123,3 +127,9 @@ pub mod storage_replication;
 // `storage-aligner` (implies `storage-replication`).
 #[cfg(feature = "storage-aligner")]
 pub mod storage_aligner;
+
+// What the replicas of a storage say to each other, over any session: the digest a replica
+// publishes and the reading of a peer's, and (with `storage-aligner`) the alignment exchange.
+// Each host's driver is the timer, the declarations and the queries of its session around these.
+#[cfg(feature = "storage-replication")]
+pub mod replica_exchange;

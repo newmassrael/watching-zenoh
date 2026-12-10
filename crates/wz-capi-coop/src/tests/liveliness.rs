@@ -9,7 +9,7 @@
 use std::sync::{Arc, Mutex};
 
 use wz_capi_port::lodge::Kept;
-use wz_capi_port::{EntityRow, LivelinessSink, SessionDrive, SessionEngine, WireKey};
+use wz_capi_port::{EntityRow, LivelinessSink, SessionApi, SessionDrive, WireKey};
 use wz_platform::sync::SessionHeld;
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 use wz_session_core::declare_form::RetractionKey;
@@ -35,7 +35,7 @@ fn subscribe(engine: &Engine, keyexpr: &str, history: bool) -> (EntityRow, Heard
             keyexpr,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::LivelinessSubscriber { history, sink },
+            wz_capi_port::EntityOrder::liveliness_subscriber(history, sink),
         )
         .expect("the engine has liveliness")
         .id;
@@ -67,7 +67,7 @@ fn a_token_reaches_the_router_and_goes_when_retracted() {
             "demo/alive/a",
             WireKey::literal(),
             Some(RetractionKey::literal()),
-            wz_capi_port::EntityOrder::Token,
+            wz_capi_port::EntityOrder::token(),
         )
         .map(|declared| declared.id)
         .expect("the engine has liveliness");
@@ -76,7 +76,7 @@ fn a_token_reaches_the_router_and_goes_when_retracted() {
             "demo/alive/b",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Token,
+            wz_capi_port::EntityOrder::token(),
         )
         .map(|declared| declared.id)
         .expect("the engine has liveliness");
@@ -131,7 +131,7 @@ fn a_tokens_kept_name_is_let_go_of_by_its_declaration_with_no_lock_held() {
             "demo/alive/kept",
             wire,
             None,
-            wz_capi_port::EntityOrder::Token,
+            wz_capi_port::EntityOrder::token(),
         )
         .map(|declared| declared.id)
         .expect("the engine has liveliness");
@@ -179,7 +179,7 @@ fn a_token_holds_the_declaration_its_key_is_named_by() {
             "demo/alive/x",
             WireKey::aliased(prefix, Some("/x".to_owned())),
             Some(RetractionKey::declared(prefix, "/x")),
-            wz_capi_port::EntityOrder::Token,
+            wz_capi_port::EntityOrder::token(),
         )
         .map(|declared| declared.id)
         .expect("the engine has liveliness");
@@ -201,6 +201,30 @@ fn a_token_holds_the_declaration_its_key_is_named_by() {
     until(&engine, "the retraction to reach the router", || {
         router.seen(|s| s.tokens.is_empty())
     });
+}
+
+/// The close takes the session's tokens out of its tables with its other entities, by the walk
+/// that lets go of every entity's row. The CONTROL is the session before its close, which holds
+/// the token. Turned red by a close that leaves a token's row in the tables.
+#[test]
+fn the_close_takes_the_sessions_tokens_out_of_its_tables() {
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    engine
+        .declare_entity_on_wire(
+            "demo/closing/token",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::token(),
+        )
+        .expect("the engine has liveliness");
+    assert_eq!(
+        engine.tokens_left(),
+        1,
+        "CONTROL: the open session holds it"
+    );
+    SessionDrive::close(&*engine);
+    assert_eq!(engine.tokens_left(), 0, "the close took it");
 }
 
 /// A liveliness subscriber hears the router's token appear and go, and only on its key; once it
@@ -283,6 +307,65 @@ fn a_history_subscriber_is_told_the_tokens_alive_when_it_asked() {
     });
 }
 
+/// A session whose ABI tells its own tokens to itself (`CoopConfig::liveliness_to_self`) tells
+/// its own liveliness subscribers each of its tokens on their key as it is declared and as it is
+/// retracted, on the thread that declares or retracts it, and a subscriber that asks for history
+/// the ones alive when it asked; its token on another key reaches neither. The CONTROL is a session
+/// whose ABI does not, zenoh-pico's, whose subscribers hear nothing of its own tokens. Turned red
+/// by a declaration or a retraction that tells the session's own subscribers nothing, a history
+/// that lists the peers' tokens alone, or a walk that reads past the subscriber's key.
+#[cfg(feature = "liveliness-to-self")]
+#[test]
+fn a_session_that_tells_itself_tells_its_own_subscribers_its_own_tokens() {
+    for to_self in [true, false] {
+        let router = Router::start(CatchAll::None);
+        let engine = open_with(CoopConfig {
+            liveliness_to_self: to_self.then_some(crate::LivelinessToSelf),
+            ..config(&router)
+        });
+        let token = |key: &str| {
+            engine
+                .declare_entity_on_wire(
+                    key,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::token(),
+                )
+                .expect("the engine has liveliness")
+                .id
+        };
+        let _held = token("demo/self/held");
+        let (_, live) = subscribe(&engine, "demo/self/**", false);
+        let (_, history) = subscribe(&engine, "demo/self/**", true);
+        let fresh = token("demo/self/fresh");
+        let _elsewhere = token("other/self");
+        engine.undeclare_entity(fresh);
+
+        let (told_live, told_history) = if to_self {
+            (
+                vec![put("demo/self/fresh"), delete("demo/self/fresh")],
+                vec![
+                    put("demo/self/held"),
+                    put("demo/self/fresh"),
+                    delete("demo/self/fresh"),
+                ],
+            )
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        assert_eq!(
+            *live.lock().unwrap(),
+            told_live,
+            "liveliness_to_self {to_self}"
+        );
+        assert_eq!(
+            *history.lock().unwrap(),
+            told_history,
+            "liveliness_to_self {to_self}"
+        );
+    }
+}
+
 /// A history subscriber that undeclares itself from inside its history, in a build whose read
 /// steps its one link itself, is let go of as that call ends, before its declaration returns: no
 /// delivery after the declaration is owed the row. The callback cannot be told its own id before
@@ -335,10 +418,7 @@ fn a_history_subscriber_undeclared_from_its_history_is_let_go_of_before_its_decl
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::LivelinessSubscriber {
-                history: true,
-                sink,
-            },
+            wz_capi_port::EntityOrder::liveliness_subscriber(true, sink),
         )
         .expect("the engine has liveliness")
         .id;
@@ -377,7 +457,7 @@ fn a_lost_link_takes_the_routers_tokens_and_a_new_one_is_told_the_sessions() {
             "demo/mine",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Token,
+            wz_capi_port::EntityOrder::token(),
         )
         .map(|declared| declared.id)
         .expect("the engine has liveliness");
@@ -412,6 +492,74 @@ fn a_lost_link_takes_the_routers_tokens_and_a_new_one_is_told_the_sessions() {
         heard.lock().unwrap().last() == Some(&put("demo/again"))
     });
     SessionDrive::close(&*engine);
+}
+
+/// A link that comes up after a liveliness subscriber was declared is asked again for what the
+/// subscriber hears in zenoh's dialect, and in zenoh-pico's only by a client, whose reopen sends its
+/// Interests again: a pico peer tells a new peer its declarations alone. The session's token tells
+/// when the new link's replay has run. The CONTROL is the first router, up when the subscriber
+/// was declared, which hears its Interest in every case. Turned red by a transfer that asks past
+/// the dialect (`TransferTo::asks` in `replay.rs`), or one that does not ask where it does.
+#[test]
+fn a_new_link_is_asked_again_for_a_liveliness_subscriber_as_the_dialect_says() {
+    use wz_capi_port::PeerLists;
+    use wz_session_core::wire_dialect::WireDialect;
+    use wz_session_core::WhatAmI;
+    let cases = [
+        (WireDialect::Zenoh, WhatAmI::Peer, 1),
+        (WireDialect::Pico, WhatAmI::Peer, 0),
+        (WireDialect::Pico, WhatAmI::Client, 1),
+    ];
+    for (dialect, whatami, asked) in cases {
+        let router = Router::start(CatchAll::None);
+        let port = router.port;
+        let engine = open_with(CoopConfig {
+            whatami,
+            wire_dialect: dialect,
+            redial_ms: Some(50),
+            open_timeout_ms: 300,
+            ..config(&router)
+        });
+        let _subscriber = subscribe(&engine, "demo/**", false);
+        let token = engine
+            .declare_entity_on_wire(
+                "demo/mine",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::token(),
+            )
+            .map(|declared| declared.id)
+            .expect("the engine has liveliness");
+        let token = on_wire(&engine, token);
+        until(
+            &engine,
+            "CONTROL: the first router to hear the subscriber's Interest",
+            || router.seen(|s| s.interests == 1),
+        );
+        router.send(Command::Close);
+        drop(router);
+        until(&engine, "the link to be lost", || {
+            engine.peer_identities().is_empty()
+        });
+        let router = Router::start_on(port, CatchAll::None);
+        until(
+            &engine,
+            "the new router to be told the session's token",
+            || router.seen(|s| s.tokens == [(token, "demo/mine".to_owned())]),
+        );
+        // What the replay sends is sent by the turn that told the token; a later read sends no
+        // more of it.
+        let settle = std::time::Instant::now() + std::time::Duration::from_millis(200);
+        while std::time::Instant::now() < settle {
+            let _ = SessionDrive::read(&*engine, false);
+        }
+        assert_eq!(
+            router.seen(|s| s.interests),
+            asked,
+            "{dialect:?} as {whatami:?}: the Interests the new link was sent"
+        );
+        SessionDrive::close(&*engine);
+    }
 }
 
 /// A token that answers a pending snapshot is the snapshot's alone, and a token announced after it
@@ -471,4 +619,80 @@ fn a_token_answering_a_snapshot_is_the_snapshots_and_an_announced_one_the_subscr
         ["demo/ls/held"],
         "the announced token answers no snapshot"
     );
+}
+
+/// A zenoh-pico peer tells a peer it meets the tokens it holds as declarations of the initial
+/// interest, ended by that interest's Final (`vendor/zenoh-pico/src/session/interest.c` @
+/// `z_result_t _z_interest_push_declarations_to_peer(_z_session_t *zn, void *peer) {`), and
+/// zenoh-pico hands each to every liveliness subscriber whatever its history
+/// (`vendor/zenoh-pico/src/session/liveliness.c` @ `_z_liveliness_process_remote_token_declare(`):
+/// a pico-dialect session's subscriber with no history hears its token as the history one does,
+/// so an observer that waits for both asks its liveliness get while the link is up, and the get
+/// asks the peer with an Interest of its own that the peer's token answers. The CONTROL is the
+/// history subscriber, which hears its token either way. Turned red by reading the initial
+/// interest's id as an answer to a CURRENT Interest (`answers_current_interest` in
+/// session-core's `extbound`), which keeps the subscriber with no history deaf to the token
+/// until it goes.
+#[cfg(feature = "liveliness-get")]
+#[test]
+fn a_pico_peers_initial_tokens_reach_every_subscriber_before_a_get_asks_it() {
+    use wz_capi_port::ReplyCallback;
+    use wz_session_core::reply_sink::{DeadlineTold, ReplyRef};
+    use wz_session_core::wire_dialect::WireDialect;
+    use wz_session_core::WhatAmI;
+
+    let router = Router::start(CatchAll::None);
+    let engine = open_with(CoopConfig {
+        whatami: WhatAmI::Peer,
+        wire_dialect: WireDialect::Pico,
+        ..config(&router)
+    });
+    let (_, ready) = subscribe(&engine, "demo/liveliness/ready", false);
+    let (_, alive) = subscribe(&engine, "demo/liveliness/alive", true);
+    until(
+        &engine,
+        "the router to see both subscribers' Interests",
+        || router.seen(|s| s.interests >= 2),
+    );
+    router.send(Command::InitialTokens(&[
+        (1, "demo/liveliness/alive"),
+        (2, "demo/liveliness/ready"),
+    ]));
+    until(
+        &engine,
+        "CONTROL: the history subscriber to hear its token",
+        || *alive.lock().unwrap() == [put("demo/liveliness/alive")],
+    );
+    until(
+        &engine,
+        "the subscriber with no history to hear its token",
+        || *ready.lock().unwrap() == [put("demo/liveliness/ready")],
+    );
+    let asked_before = router.seen(|s| s.interests);
+    let answered: Arc<Mutex<Vec<String>>> = Arc::default();
+    let into = answered.clone();
+    let issued = engine.get(
+        wz_capi_port::GetAsk {
+            keyexpr: "demo/liveliness/alive",
+            wire: &WireKey::literal(),
+            of: wz_capi_port::GetOf::Tokens {
+                timeout_ms: 0,
+                told: DeadlineTold::Reply,
+            },
+        },
+        None,
+        ReplyCallback::shared(move |view: &ReplyRef<'_>| {
+            into.lock().unwrap().push(view.keyexpr.to_owned());
+        }),
+    );
+    assert_eq!(issued, Ok(1), "one leg: the link's peer");
+    until(&engine, "the get's answer", || {
+        !answered.lock().unwrap().is_empty()
+    });
+    assert_eq!(
+        router.seen(|s| s.interests),
+        asked_before + 1,
+        "the get asks the peer with one Interest"
+    );
+    assert_eq!(*answered.lock().unwrap(), ["demo/liveliness/alive"]);
 }

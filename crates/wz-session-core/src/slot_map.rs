@@ -19,6 +19,14 @@
 //! is handed back by the last [`SlotsMut::unpin`], so whatever it owns is dropped after the last
 //! call of it has returned (P11).
 //!
+//! # Kept slots
+//!
+//! A slot may be kept ([`RawSlots::keep`]): its row leaves it as any row does, handed back now or
+//! by its last unpin, but no row takes the slot, and it keeps its generation and its place in the
+//! table's count, until it is let go of ([`RawSlots::let_go_kept`]). What the peers of a session
+//! still hold of a row that went is told off its slot so, and a table whose slots are kept is full
+//! to the next row as any table at its bound is.
+//!
 //! # One untyped core
 //!
 //! The free list, the generations, the pins and the bound are kept in a column of metadata and
@@ -27,11 +35,11 @@
 //! alone ([`RawSlots`]): taking a slot, finding a row and removing one are bodies of no type, which
 //! a caller that names a table by a value and not by a type reaches every table through, and what
 //! is typed is the cast of a place to its row and the growing of the columns. The columns are the
-//! storage policy's ([`SlotColumns`]): sequences fixed on the static policy, lent on the lent one,
-//! growable on the heap one, where `N` is advisory as it is for every table of that policy and the
-//! bound is the one [`SlotMap::limit_to`] sets, or [`MAX_SLOTS`]; on the region policy the table
-//! keeps only its count and its set lends it its rows for each operation. A table at its bound
-//! refuses an insert and hands the value back; nothing grows past it (P3).
+//! storage policy's ([`SlotColumns`]): sequences fixed on the static policy, growable on the heap
+//! one, where `N` is advisory as it is for every table of that policy and the bound is the one
+//! [`SlotMap::limit_to`] sets, or [`MAX_SLOTS`]; on the lent and the region policies the table
+//! keeps its count and its columns' spans, and its set lends it its rows for each operation. A
+//! table at its bound refuses an insert and hands the value back; nothing grows past it (P3).
 //!
 //! # Lends
 //!
@@ -55,9 +63,9 @@ use core::marker::PhantomData;
 use core::num::{NonZeroU16, NonZeroU32};
 
 use crate::bounded::{
-    drop_row, drop_rows_from, first_erased, push_erased, take_row_at, Arena, BoundedVec,
-    CapacityFull, LaidOut, LendRefused, Lent, LentSeq, Profile, SeqBacking, SeqGrow, SeqPlace,
-    SeqsGrow, SetRows, Storage, ZeroEmpty, ZeroSeqs, ARENA_ALIGN,
+    drop_row, drop_rows_from, first_erased, push_erased, set_column, take_row_at, Arena,
+    BoundedVec, CapacityFull, Described, LendRefused, Lent, LentSeq, Profile, SeqBacking, SeqGrow,
+    SeqPlace, SeqsGrow, SetHandle, Span, Storage, ZeroEmpty, ZeroSeqs, ARENA_ALIGN,
 };
 use core::mem::MaybeUninit;
 use core::ptr::NonNull;
@@ -80,6 +88,14 @@ fn linked(link: u16) -> Option<usize> {
     usize::from(link).checked_sub(1)
 }
 
+/// The index a handle names the row at `at` by, one past its place; `None` past [`MAX_SLOTS`].
+/// One body for every kind of handle: its bound checks were a copy at each walk and insert that
+/// makes a handle.
+#[inline(never)]
+fn index_at(at: usize) -> Option<NonZeroU16> {
+    NonZeroU16::new(u16::try_from(at.checked_add(1)?).ok()?)
+}
+
 /// A row of a slot map whose kind is `K`, for as long as the row is in it.
 pub struct Handle<K> {
     index: NonZeroU16,
@@ -89,10 +105,9 @@ pub struct Handle<K> {
 
 impl<K> Handle<K> {
     /// The handle of the row at `at`, taken at `generation`; `None` past [`MAX_SLOTS`].
-    fn at(at: usize, generation: u16) -> Option<Self> {
-        let index = u16::try_from(at.checked_add(1)?).ok()?;
+    pub(crate) fn at(at: usize, generation: u16) -> Option<Self> {
         Some(Self {
-            index: NonZeroU16::new(index)?,
+            index: index_at(at)?,
             generation,
             kind: PhantomData,
         })
@@ -101,6 +116,18 @@ impl<K> Handle<K> {
     /// The place of the row in its table.
     pub(crate) fn place(self) -> usize {
         usize::from(self.index.get()).saturating_sub(1)
+    }
+
+    /// The generation of the row: a row that takes its slot again is of another.
+    pub(crate) fn generation(self) -> u16 {
+        self.generation
+    }
+
+    /// The handle as the word a port names its row by ([`Self::to_bits`], widened): what a get's
+    /// key of cancellation or a key listener's id is.
+    pub fn to_word(self) -> u64 {
+        // The bits as `to_bits` lays them, with no word of zero to rule out on the way.
+        u64::from(u32::from(self.generation).wrapping_shl(16) | u32::from(self.index.get()))
     }
 
     /// The handle as one word, for a C handle to keep: the index in the low half, the generation
@@ -120,6 +147,19 @@ impl<K> Handle<K> {
             generation: word.wrapping_shr(16) as u16,
             kind: PhantomData,
         })
+    }
+
+    /// The handle a step of a walk names by its word ([`Self::to_bits`], [`next_row`]): the walk
+    /// hands back the word beside the row's place, two words a call returns in registers, where a
+    /// handle of two halves beside a place is a value the caller reads back from memory.
+    fn of_step(bits: NonZeroU32) -> Self {
+        let word = bits.get();
+        Self {
+            // A step's word is a handle's, whose low half is never zero.
+            index: NonZeroU16::new((word & 0xFFFF) as u16).unwrap_or(NonZeroU16::MIN),
+            generation: word.wrapping_shr(16) as u16,
+            kind: PhantomData,
+        }
     }
 
     /// The handle apart from its table's kind: what the bodies every table shares name a row by
@@ -210,6 +250,23 @@ impl Slots<'_> {
         let (at, generation) = Core::nth_live(self.meta, rank)?;
         Handle::<()>::at(at, generation).map(Handle::to_bits)
     }
+
+    /// How many slots the table has, free ones among them: the places [`Self::live_at`] reads.
+    pub fn places(self) -> usize {
+        self.meta.len()
+    }
+
+    /// The bits of the handle of the live row in the slot at `place`, `None` for a slot that
+    /// holds none. A slot keeps its place while the rows of other slots come and go, where a
+    /// rank ([`Self::nth_live`]) moves with each row before it, so a walk stopped at a place
+    /// goes on from the same row.
+    pub fn live_at(self, place: usize) -> Option<NonZeroU32> {
+        let slot = self.meta.get(place)?;
+        if slot.state != State::Live {
+            return None;
+        }
+        Handle::<()>::at(place, slot.generation).map(Handle::to_bits)
+    }
 }
 
 /// A row pinned by a call of what it owns: handed back to [`SlotsMut::unpin`] when the call has
@@ -281,6 +338,19 @@ enum State {
     Live,
     /// A row removed while pinned, kept until its last pin is given back.
     Retired,
+    /// No row, and off the free list: a slot kept past its row ([`Core::keep`]).
+    Kept,
+}
+
+impl State {
+    /// The state a walk looks for: a retired row's, or a live one's.
+    fn walked(retired: bool) -> Self {
+        if retired {
+            Self::Retired
+        } else {
+            Self::Live
+        }
+    }
 }
 
 /// One slot's metadata, apart from its row so the core reads no row.
@@ -291,6 +361,8 @@ struct Meta {
     next: u16,
     pins: u16,
     state: State,
+    /// Whether the slot is kept once its row leaves it ([`Core::keep`]).
+    keep: bool,
 }
 
 impl Meta {
@@ -301,6 +373,7 @@ impl Meta {
         next: NIL,
         pins: 0,
         state: State::Free,
+        keep: false,
     };
 }
 
@@ -400,12 +473,20 @@ impl Core {
     }
 
     /// Put the slot at `at` back on the free list.
+    ///
+    /// Out of line: a slot taken and let go of unwritten ([`Vacant`]) frees it at each insert's
+    /// caller, which carried this body again where one call does.
+    #[inline(never)]
     fn free(&mut self, meta: &mut [Meta], at: usize) {
         let Some(slot) = meta.get_mut(at) else {
             return;
         };
-        slot.state = State::Free;
         slot.pins = 0;
+        if slot.keep {
+            slot.state = State::Kept;
+            return;
+        }
+        slot.state = State::Free;
         slot.generation = slot.generation.wrapping_add(1);
         slot.next = self.free;
         self.free = link(at);
@@ -430,6 +511,33 @@ impl Core {
             slot.state = State::Retired;
             Some(Retired::Deferred)
         }
+    }
+
+    /// Keep the slot of the live or retired row at `place` taken at `generation` once its row
+    /// leaves it: no row takes it until [`Self::let_go`]. `false` when it names no such row.
+    #[inline(never)]
+    fn keep(meta: &mut [Meta], place: usize, generation: u16) -> bool {
+        let Some(at) = Self::find(meta, place, generation, true) else {
+            return false;
+        };
+        meta.get_mut(at).map(|slot| slot.keep = true).is_some()
+    }
+
+    /// Let go of the slot at `place` kept at `generation` ([`Self::keep`]): freed now where its
+    /// row left it, or by its row's leaving. `false` when it names no slot kept.
+    #[inline(never)]
+    fn let_go(&mut self, meta: &mut [Meta], place: usize, generation: u16) -> bool {
+        let Some(slot) = meta.get_mut(place) else {
+            return false;
+        };
+        if slot.generation != generation || !slot.keep {
+            return false;
+        }
+        slot.keep = false;
+        if slot.state == State::Kept {
+            self.free(meta, place);
+        }
+        true
     }
 
     /// Pin the live row at `place` taken at `generation`; `false` when it names none or its pins
@@ -736,12 +844,14 @@ pub struct ChainCounts {
 /// Where a column's rows lie, apart from their type: the first of rows that follow one another,
 /// or the list of the places of a column's chunks (`Chunked`), which hold `CHUNK_ROWS` rows
 /// each. What the bodies every table shares ([`RawSlots`]) find a row by, with the bytes of one.
+/// A build that refuses the growable policy's tables (`heap-tables-refused`) has no chunks, so
+/// it carries no flag and every row access it inlines reads one place.
 #[derive(Clone, Copy, Debug)]
 pub struct RowsAt {
     /// The first row, or the first of the chunks' places.
     at: NonNull<u8>,
     /// Whether `at` is the list of the chunks' places.
-    #[cfg(feature = "alloc")]
+    #[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
     chunked: bool,
 }
 
@@ -750,13 +860,13 @@ impl RowsAt {
     fn flat(first: NonNull<u8>) -> Self {
         Self {
             at: first,
-            #[cfg(feature = "alloc")]
+            #[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
             chunked: false,
         }
     }
 
     /// The rows of a column kept in chunks, the place of each listed at `chunks`.
-    #[cfg(feature = "alloc")]
+    #[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
     fn chunks(chunks: NonNull<NonNull<u8>>) -> Self {
         Self {
             at: chunks.cast(),
@@ -769,7 +879,7 @@ impl RowsAt {
     ///
     /// # Safety
     /// `at` is a place the column has made.
-    #[cfg(feature = "alloc")]
+    #[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
     unsafe fn run_of(self, at: usize) -> (NonNull<u8>, usize) {
         if !self.chunked {
             return (self.at, at);
@@ -789,7 +899,7 @@ impl RowsAt {
     ///
     /// # Safety
     /// As the other form's.
-    #[cfg(not(feature = "alloc"))]
+    #[cfg(not(all(feature = "alloc", not(feature = "heap-tables-refused"))))]
     unsafe fn run_of(self, at: usize) -> (NonNull<u8>, usize) {
         (self.at, at)
     }
@@ -814,7 +924,7 @@ impl RowsAt {
     /// # Safety
     /// The column has made `slots` rows.
     unsafe fn place_over(self, slots: usize, at: usize, stride: usize) -> Option<usize> {
-        #[cfg(feature = "alloc")]
+        #[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
         if self.chunked {
             return (0..slots.div_ceil(CHUNK_ROWS)).find_map(|chunk| {
                 let first = chunk.wrapping_mul(CHUNK_ROWS);
@@ -865,9 +975,10 @@ fn find_in(
     named.then(|| unsafe { rows.row(place, stride) })
 }
 
-/// The next slot at or after `cursor` whose state is `state`, the cursor moved past it: its handle
-/// and the place of its row. One body for every table, as [`find_row`] is, which a walk of a table
-/// of any row type steps by: the handle is made here, so a walk inlined in its caller is the call.
+/// The next slot at or after `cursor` whose state is `state`, the cursor moved past it: its handle,
+/// as its word ([`Handle::to_bits`], read back by [`Handle::of_step`]), and the place of its row.
+/// One body for every table, as [`find_row`] is, which a walk of a table of any row type steps by:
+/// the handle is made here, so a walk inlined in its caller is the call.
 #[inline(never)]
 fn next_row(
     meta: &[Meta],
@@ -875,7 +986,7 @@ fn next_row(
     stride: usize,
     cursor: &mut usize,
     state: State,
-) -> Option<(RawHandle, NonNull<u8>)> {
+) -> Option<(NonZeroU32, NonNull<u8>)> {
     next_in_slots(meta, rows, stride, cursor, state)
 }
 
@@ -888,7 +999,7 @@ fn next_in_slots(
     stride: usize,
     cursor: &mut usize,
     state: State,
-) -> Option<(RawHandle, NonNull<u8>)> {
+) -> Option<(NonZeroU32, NonNull<u8>)> {
     while let Some(slot) = meta.get(*cursor) {
         let at = *cursor;
         *cursor = at.saturating_add(1);
@@ -898,7 +1009,7 @@ fn next_in_slots(
         if let Some(handle) = RawHandle::at(at, slot.generation) {
             // SAFETY: `at` is a slot of the metadata column, and the rows' column is at least as
             // long (a slot is added to the rows' column first).
-            return Some((handle, unsafe { rows.row(at, stride) }));
+            return Some((handle.to_bits(), unsafe { rows.row(at, stride) }));
         }
     }
     None
@@ -989,10 +1100,57 @@ impl RawSlots<'_> {
         Core::pin(self.meta, handle.place(), handle.generation)
     }
 
+    /// Keep the slot of the live or retired row `handle` names once its row leaves it, at its
+    /// generation, so no row takes it and `handle` names it still to [`Self::let_go_kept`]:
+    /// `false` when it names no such row.
+    pub fn keep(&mut self, handle: RawHandle) -> bool {
+        Core::keep(self.meta, handle.place(), handle.generation)
+    }
+
+    /// Let go of the slot `handle` names, kept ([`Self::keep`]): free now where its row left it,
+    /// or once its row leaves it. `false` when `handle` names no slot kept.
+    pub fn let_go_kept(&mut self, handle: RawHandle) -> bool {
+        self.core
+            .let_go(self.meta, handle.place(), handle.generation)
+    }
+
+    /// Give back a pin of the row `handle` names: the place of the row when that was the last pin
+    /// of a retired row, its slot free again and the row still lying there for the caller to take
+    /// out, leaving `None`. `None` when the row is still held, or `handle` names no row.
+    #[inline(never)]
+    pub fn unpin(&mut self, handle: RawHandle) -> Option<NonNull<u8>> {
+        self.unpin_at(handle.place(), handle.generation)
+    }
+
+    /// [`Self::unpin`] of the retired row over the address `at`, as [`SlotsRef::handle_over`]
+    /// finds a live one. `None` for an address no retired row covers, the table left as it was.
+    /// `at` is only compared with where the rows lie, never read through.
+    #[inline(never)]
+    pub fn release_over(&mut self, at: usize) -> Option<NonNull<u8>> {
+        // SAFETY: the rows are the column of the table whose made slots are `meta`.
+        let place = unsafe { self.rows.place_over(self.meta.len(), at, self.stride)? };
+        let slot = self.meta.get(place)?;
+        if slot.state != State::Retired {
+            return None;
+        }
+        let generation = slot.generation;
+        self.unpin_at(place, generation)
+    }
+
+    /// The pin of the row at `place` taken at `generation` given back: [`Self::unpin`]'s answer.
+    fn unpin_at(&mut self, place: usize, generation: u16) -> Option<NonNull<u8>> {
+        match self.core.unpin(self.meta, place, generation)? {
+            Unpinned::Held => None,
+            // SAFETY: `at` is a slot of the metadata column, as in `take`.
+            Unpinned::Freed(at) => Some(unsafe { self.rows.row(at, self.stride) }),
+        }
+    }
+
     /// The next live row at or after `cursor`, the cursor moved past it: its handle and the place
     /// of its row, which holds the row's `Some`.
     pub fn next_live(&self, cursor: &mut usize) -> Option<(RawHandle, NonNull<u8>)> {
         next_row(&*self.meta, self.rows, self.stride, cursor, State::Live)
+            .map(|(bits, row)| (RawHandle::of_step(bits), row))
     }
 }
 
@@ -1033,6 +1191,13 @@ pub trait RowColumn<T> {
     fn lent_rows(&mut self) -> Option<NonNull<LentSeq<u8>>> {
         None
     }
+
+    /// The place of the column as one of the on-use policy, apart from its rows' type, where it is
+    /// one, so one body grows every table by its rows' size. `None` for a column that grows by its
+    /// own type.
+    fn first_use_rows(&mut self) -> Option<NonNull<u8>> {
+        None
+    }
 }
 
 // A sequence of a policy that never moves an element to make room: a fixed buffer, or what it was
@@ -1065,10 +1230,14 @@ impl<T, const N: usize, P: SeqsGrow> RowColumn<T> for BoundedVec<T, N, P> {
     fn lent_rows(&mut self) -> Option<NonNull<LentSeq<u8>>> {
         self.as_lent().map(|seq| NonNull::from(seq).cast())
     }
+
+    fn first_use_rows(&mut self) -> Option<NonNull<u8>> {
+        self.as_first_use()
+    }
 }
 
 /// How many rows a chunk of a [`Chunked`] column holds.
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 pub const CHUNK_ROWS: usize = 32;
 
 /// The rows of a table of the growable policy, kept in chunks of [`CHUNK_ROWS`] that are only ever
@@ -1079,7 +1248,7 @@ pub const CHUNK_ROWS: usize = 32;
 ///
 /// The chunks are kept as their places alone, so the list of them is what [`RowsAt`] finds a row
 /// by apart from its type, and every row is reached through the place its chunk was made at.
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 pub struct Chunked<T> {
     /// The place of each chunk, made for `CHUNK_ROWS` rows; growing this list moves the places and
     /// none of the rows.
@@ -1089,13 +1258,13 @@ pub struct Chunked<T> {
 }
 
 // SAFETY: the column owns its rows, as a `Vec<T>` does; the places are of its own chunks.
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 unsafe impl<T: Send> Send for Chunked<T> {}
 // SAFETY: a shared column hands out only `&T`, as a `Vec<T>` does.
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 unsafe impl<T: Sync> Sync for Chunked<T> {}
 
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 impl<T> Chunked<T> {
     /// The memory of one chunk.
     fn chunk_layout() -> Option<core::alloc::Layout> {
@@ -1113,7 +1282,7 @@ impl<T> Chunked<T> {
     }
 }
 
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 impl<T> Drop for Chunked<T> {
     fn drop(&mut self) {
         for at in 0..self.len {
@@ -1135,7 +1304,7 @@ impl<T> Drop for Chunked<T> {
     }
 }
 
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 impl<T> RowColumn<T> for Chunked<T> {
     fn empty() -> Self {
         Self {
@@ -1190,6 +1359,74 @@ impl<T> RowColumn<T> for Chunked<T> {
     }
 }
 
+/// Whether this build refuses a table of the growable policy (`heap-tables-refused`): a constant
+/// beside the `cfg`, so a crate whose tables are of that policy refuses by name, when it is
+/// checked, a build graph that unified the selector in.
+pub const HEAP_TABLES_REFUSED: bool = cfg!(feature = "heap-tables-refused");
+
+/// The rows' column of a table of the growable policy in a build that refuses one
+/// (`heap-tables-refused`, which the final build of a C library on the cooperative engine names):
+/// a column of no room. Its one way to be made is a constant whose assertion fails, so a build
+/// that makes such a table is refused by the compiler, not by a call at run time:
+///
+/// ```compile_fail
+/// use wz_session_core::bounded::Heap;
+/// use wz_session_core::slot_map::SlotMap;
+/// let table = SlotMap::<(), u32, 4, Heap>::new();
+/// assert!(table.is_empty());
+/// ```
+///
+/// where a table of the fixed policy is made:
+///
+/// ```
+/// use wz_session_core::bounded::Static;
+/// use wz_session_core::slot_map::SlotMap;
+/// let table = SlotMap::<(), u32, 4, Static>::new();
+/// assert!(table.is_empty());
+/// ```
+#[cfg(all(feature = "alloc", feature = "heap-tables-refused"))]
+pub struct HeapRowsRefused<T>(PhantomData<fn() -> T>);
+
+#[cfg(all(feature = "alloc", feature = "heap-tables-refused"))]
+impl<T> HeapRowsRefused<T> {
+    /// The column of a table this build refuses: its evaluation fails where a table is made.
+    const MADE: Self = {
+        assert!(
+            !HEAP_TABLES_REFUSED,
+            "a table of the growable policy (`bounded::Heap`) is refused by this build \
+             (`wz-session-core/heap-tables-refused`)"
+        );
+        Self(PhantomData)
+    };
+}
+
+#[cfg(all(feature = "alloc", feature = "heap-tables-refused"))]
+impl<T> RowColumn<T> for HeapRowsRefused<T> {
+    fn empty() -> Self {
+        Self::MADE
+    }
+
+    fn has_room(&self) -> bool {
+        false
+    }
+
+    fn room_for_one(&mut self) -> bool {
+        false
+    }
+
+    fn push(&mut self, value: T) -> Result<(), CapacityFull<T>> {
+        Err(CapacityFull(value))
+    }
+
+    fn rows_at(&self) -> RowsAt {
+        RowsAt::flat(NonNull::dangling())
+    }
+
+    fn rows_at_mut(&mut self) -> RowsAt {
+        RowsAt::flat(NonNull::dangling())
+    }
+}
+
 /// Where a table's two columns lie for one operation, apart from their rows' type: the first of its
 /// slots' metadata, how many slots it has made, and where its rows lie ([`SlotColumns::at`]).
 #[derive(Clone, Copy, Debug)]
@@ -1218,6 +1455,14 @@ pub trait SlotColumns<T> {
     /// What the table's set lends the columns their rows by ([`Storage::Lend`]).
     type Lend: Copy;
 
+    /// Where in the columns a description's lines of them name ([`SeqPlace::seq`]): the metadata
+    /// column's sequence or span, and the rows' ([`Described::SET_COLUMN`]).
+    ///
+    /// [`Described::SET_COLUMN`]: crate::bounded::Described::SET_COLUMN
+    const META_AT: usize;
+    /// See [`Self::META_AT`].
+    const ROWS_AT: usize;
+
     /// Columns of no slot.
     fn empty() -> Self;
 
@@ -1227,18 +1472,88 @@ pub trait SlotColumns<T> {
     /// Whether both columns have a place for one slot more.
     fn has_room(&self) -> bool;
 
+    /// The most slots the columns hold, `bound` the table's type's: that bound where the columns
+    /// keep their rows themselves, and what their set lent them where it lends them.
+    fn ceiling(&self, bound: usize) -> usize {
+        bound
+    }
+
     /// Where the columns lie, to read through, the set lending `lend`.
     fn at(&self, lend: Self::Lend) -> SlotsAt;
 
     /// Where the columns lie, to read and change through, the set lending `lend`.
     fn at_mut(&mut self, lend: Self::Lend) -> SlotsAt;
 
+    /// The place of the row at `place` taken at `generation` while its slot holds it live, or
+    /// with `retired_too` retired, the set lending `lend`; `stride` the bytes of a row's place.
+    fn find(
+        &self,
+        lend: Self::Lend,
+        stride: usize,
+        place: usize,
+        generation: u16,
+        retired_too: bool,
+    ) -> Option<NonNull<u8>> {
+        let at = self.at(lend);
+        // SAFETY: the metadata of the slots made, which the columns' borrow keeps from change.
+        let meta = unsafe { core::slice::from_raw_parts(at.meta.as_ptr(), at.slots) };
+        find_row(meta, at.rows, stride, place, generation, retired_too)
+    }
+
+    /// [`Self::find`], the row reached to change, through the columns' mutable borrow.
+    fn find_mut(
+        &mut self,
+        lend: Self::Lend,
+        stride: usize,
+        place: usize,
+        generation: u16,
+        retired_too: bool,
+    ) -> Option<NonNull<u8>> {
+        let at = self.at_mut(lend);
+        // SAFETY: the metadata of the slots made, which the columns' mutable borrow keeps from
+        // change by anything else.
+        let meta = unsafe { core::slice::from_raw_parts(at.meta.as_ptr(), at.slots) };
+        find_row(meta, at.rows, stride, place, generation, retired_too)
+    }
+
+    /// The next slot at or after `cursor` that holds a live row, or with `retired` a retired
+    /// one, the cursor moved past it, the set lending `lend`: its handle's word and the place of its
+    /// row, `stride` the bytes of a row's place (`next_row`).
+    fn next(
+        &self,
+        lend: Self::Lend,
+        stride: usize,
+        cursor: &mut usize,
+        retired: bool,
+    ) -> Option<(NonZeroU32, NonNull<u8>)> {
+        let at = self.at(lend);
+        // SAFETY: the metadata of the slots made, which the columns' borrow keeps from change.
+        let meta = unsafe { core::slice::from_raw_parts(at.meta.as_ptr(), at.slots) };
+        next_row(meta, at.rows, stride, cursor, State::walked(retired))
+    }
+
     /// Add a slot after every slot made to both columns, its row `None` and its metadata a free
     /// slot's: `false`, nothing added, when either column has no place for it.
     fn grow(&mut self, lend: Self::Lend) -> bool;
 
+    /// The columns as spans and their set's handle, where the set lends them their rows: what
+    /// the one body that adds a slot to every such table reads (`add_free_span_slot`). `None`
+    /// for columns that keep their rows themselves.
+    fn spans(&mut self, lend: Self::Lend) -> Option<(&mut SpanCols, SetHandle)> {
+        let _ = lend;
+        None
+    }
+
+    /// The places of the metadata column and the rows' as columns of the on-use policy, apart from
+    /// the rows' type, where both are: what the one body that adds a slot to every such table reads
+    /// (`add_free_first_use_slot`). `None` for columns of another policy.
+    fn first_use(&mut self) -> Option<[NonNull<u8>; 2]> {
+        None
+    }
+
     /// Drop every row the columns made, where it lies, the set lending `lend`, for columns whose
-    /// rows their own drop does not reach (the region policy's); nothing for the others.
+    /// rows their own drop does not reach (the lent and the region policies'); nothing for the
+    /// others.
     ///
     /// # Safety
     /// `lend` is what the columns' set lends them, and no row is reached after.
@@ -1264,6 +1579,8 @@ impl<T, const N: usize, P: SeqsGrow, R: RowColumn<Option<T>>> SlotColumns<T>
     for OwnSlots<T, N, P, R>
 {
     type Lend = ();
+    const META_AT: usize = core::mem::offset_of!(Self, meta);
+    const ROWS_AT: usize = core::mem::offset_of!(Self, rows);
 
     fn empty() -> Self {
         Self {
@@ -1298,77 +1615,57 @@ impl<T, const N: usize, P: SeqsGrow, R: RowColumn<Option<T>>> SlotColumns<T>
         }
     }
 
-    // Where both columns are lent tables (the lent policy) one body adds a slot to every table by
-    // its rows' stride (`grow_lent_slot`); elsewhere the columns grow by their own type. The rows'
-    // column first: a slot of the metadata column is a place of the rows' column too, so the
-    // metadata column never grows past it. Both columns' room is made before either grows, so a
-    // column that takes its memory at its first row and is refused it leaves the other as it was.
+    // The rows' column first: a slot of the metadata column is a place of the rows' column too, so
+    // the metadata column never grows past it. Both columns' room is made before either grows, so
+    // a column that takes its memory at its first row and is refused it leaves the other as it
+    // was.
     fn grow(&mut self, (): ()) -> bool {
-        if let Some(rows) = self.rows.lent_rows() {
-            if let Some(meta) = self.meta.as_lent() {
-                // SAFETY: `rows` is this table's rows column, a lent table of `Option<T>`, whose
-                // stride is its size, reached by nothing else while the columns are borrowed, and
-                // `write_none::<T>` writes a `None` of that type.
-                return unsafe {
-                    grow_lent_slot(
-                        meta,
-                        rows,
-                        core::mem::size_of::<Option<T>>(),
-                        write_none::<T>,
-                    )
-                };
-            }
-        }
         if !self.meta.make_room() || !self.rows.room_for_one() {
             return false;
         }
         self.rows.push(None).is_ok() && self.meta.push(Meta::FREED).is_ok()
     }
+
+    fn first_use(&mut self) -> Option<[NonNull<u8>; 2]> {
+        Some([self.meta.as_first_use()?, self.rows.first_use_rows()?])
+    }
 }
 
-/// The two columns of a slot map of the region policy: how many slots it has made, the rows of
-/// both lying in its set's [`SlotRows`], which the set lends it for each operation
-/// ([`SetRows`]). The table holds no pointer to them, so its open writes nothing and no reference
-/// to the table reaches a row; its set drops the rows it made ([`SlotMap::drop_lent_rows`]).
-pub struct RegionSlots<T, const N: usize> {
+/// The two columns of a slot map whose set lends it its rows (the lent and the region policies'),
+/// apart from their rows' type: the spans its slots' metadata and its rows lie in from its set's
+/// handle ([`Span`]) and how many slots it has made. One type for every table of both policies, so
+/// the body that adds a slot to them is one (`add_free_span_slot`).
+#[repr(C)]
+#[derive(Debug, Default)]
+pub struct SpanCols {
+    meta: Span,
+    rows: Span,
     slots: u32,
-    kind: PhantomData<fn() -> T>,
 }
 
-// SAFETY: a count of zero slots, and the marker is no bytes.
-unsafe impl<T, const N: usize> ZeroEmpty for RegionSlots<T, N> {}
-
-impl<T, const N: usize> RegionSlots<T, N> {
-    /// The most slots the columns make: the rows the set lays out, under what a slot's index
-    /// names.
-    const ROOM: u32 = if N < MAX_SLOTS {
-        N as u32
-    } else {
-        MAX_SLOTS as u32
-    };
-
-    /// The first of the slots' metadata and of their rows in the rows `lend` names; `None` where
-    /// the set lent none.
-    fn columns(lend: SetRows<SlotRows<T, N>>) -> Option<(NonNull<Meta>, NonNull<u8>)> {
-        let base = lend.get()?.as_ptr().cast::<u8>();
-        // SAFETY: both columns are fields of the rows the set lent, inside them, so neither place
-        // is null; they keep the provenance of the set's pointer, the block's.
-        unsafe {
-            Some((
-                NonNull::new_unchecked(
-                    base.wrapping_add(core::mem::offset_of!(SlotRows<T, N>, meta))
-                        .cast::<Meta>(),
-                ),
-                NonNull::new_unchecked(
-                    base.wrapping_add(core::mem::offset_of!(SlotRows<T, N>, rows)),
-                ),
-            ))
-        }
+impl SpanCols {
+    /// The most slots the columns make: the rows both spans hold. A slot's index is bounded apart
+    /// ([`MAX_SLOTS`], where a slot is added).
+    fn room(&self) -> u32 {
+        self.meta.room().min(self.rows.room())
     }
 
-    /// Where the columns lie in the rows `lend` names; none where the set lent none.
-    fn place(&self, lend: SetRows<SlotRows<T, N>>) -> SlotsAt {
-        let Some((meta, rows)) = Self::columns(lend) else {
+    /// The first of the slots' metadata and of their rows, from `lend`, the set's handle; `None`
+    /// where the set lent none.
+    fn columns(&self, lend: SetHandle) -> Option<(NonNull<Meta>, NonNull<u8>)> {
+        let base = lend.get()?;
+        // SAFETY: `base` is the set's handle, written by the open that wrote both spans with it,
+        // each inside the block it starts.
+        let (meta, rows) = unsafe { (self.meta.first(base), self.rows.first(base)) };
+        Some((meta.cast::<Meta>(), rows))
+    }
+
+    /// Where the columns lie from `lend`; none where the set lent none. One body for every table
+    /// whose set lends it its rows: a read or a change of such a table inlined in its caller is a
+    /// call of it.
+    #[inline(never)]
+    fn place(&self, lend: SetHandle) -> SlotsAt {
+        let Some((meta, rows)) = self.columns(lend) else {
             debug_assert_eq!(self.slots, 0, "a table lent no rows made a slot");
             return SlotsAt::none();
         };
@@ -1378,55 +1675,150 @@ impl<T, const N: usize> RegionSlots<T, N> {
             rows: RowsAt::flat(rows),
         }
     }
+
+    /// [`SlotColumns::find`] of every table whose set lends it its rows, whatever their type: one
+    /// body, which takes the columns from the set's handle and finds the row in one call, so a
+    /// lookup of such a table inlined in its caller is that call alone.
+    #[inline(never)]
+    fn find(
+        &self,
+        lend: SetHandle,
+        stride: usize,
+        place: usize,
+        generation: u16,
+        retired_too: bool,
+    ) -> Option<NonNull<u8>> {
+        let at = self.place(lend);
+        // SAFETY: the metadata of the slots made, which the columns' borrow keeps from change.
+        let meta = unsafe { core::slice::from_raw_parts(at.meta.as_ptr(), at.slots) };
+        find_in(meta, at.rows, stride, place, generation, retired_too)
+    }
+
+    /// [`SlotColumns::next`] of every table whose set lends it its rows, whatever their type: one
+    /// body, as [`Self::find`] is, which takes the columns from the set's handle and steps the walk
+    /// in one call, so a walk of such a table inlined in its caller is that call alone.
+    #[inline(never)]
+    fn next(
+        &self,
+        lend: SetHandle,
+        stride: usize,
+        cursor: &mut usize,
+        retired: bool,
+    ) -> Option<(NonZeroU32, NonNull<u8>)> {
+        let at = self.place(lend);
+        // SAFETY: the metadata of the slots made, which the columns' borrow keeps from change.
+        let meta = unsafe { core::slice::from_raw_parts(at.meta.as_ptr(), at.slots) };
+        next_in_slots(meta, at.rows, stride, cursor, State::walked(retired))
+    }
 }
 
-impl<T, const N: usize> SlotColumns<T> for RegionSlots<T, N> {
-    type Lend = SetRows<SlotRows<T, N>>;
+/// The columns of a slot map whose set lends it its rows, of rows `T` ([`SpanCols`]). The table
+/// holds no pointer to them and no capacity of its type: its room is its spans', data its set's
+/// description wrote, so no reference to the table reaches a row and no code of it reads `N`. Its
+/// set drops the rows it made ([`SlotMap::drop_lent_rows`]).
+#[repr(C)]
+pub struct SpanSlots<T, const N: usize> {
+    cols: SpanCols,
+    kind: PhantomData<Option<T>>,
+}
+
+// SAFETY: two spans of no rows and a count of no slots, and the marker is no bytes.
+unsafe impl<T, const N: usize> ZeroEmpty for SpanSlots<T, N> {}
+
+impl<T, const N: usize> SlotColumns<T> for SpanSlots<T, N> {
+    type Lend = SetHandle;
+    const META_AT: usize =
+        core::mem::offset_of!(Self, cols) + core::mem::offset_of!(SpanCols, meta);
+    const ROWS_AT: usize =
+        core::mem::offset_of!(Self, cols) + core::mem::offset_of!(SpanCols, rows);
 
     fn empty() -> Self {
         Self {
-            slots: 0,
+            cols: SpanCols::default(),
             kind: PhantomData,
         }
     }
 
     fn slots(&self) -> usize {
-        self.slots as usize
+        self.cols.slots as usize
     }
 
     fn has_room(&self) -> bool {
-        self.slots < Self::ROOM
+        self.cols.slots < self.cols.room()
     }
 
-    fn at(&self, lend: Self::Lend) -> SlotsAt {
-        self.place(lend)
+    fn ceiling(&self, _bound: usize) -> usize {
+        self.cols.room() as usize
     }
 
-    fn at_mut(&mut self, lend: Self::Lend) -> SlotsAt {
-        self.place(lend)
+    fn at(&self, lend: SetHandle) -> SlotsAt {
+        self.cols.place(lend)
     }
 
-    fn grow(&mut self, lend: Self::Lend) -> bool {
-        let Some((meta, rows)) = Self::columns(lend) else {
+    fn at_mut(&mut self, lend: SetHandle) -> SlotsAt {
+        self.cols.place(lend)
+    }
+
+    fn find(
+        &self,
+        lend: SetHandle,
+        stride: usize,
+        place: usize,
+        generation: u16,
+        retired_too: bool,
+    ) -> Option<NonNull<u8>> {
+        self.cols.find(lend, stride, place, generation, retired_too)
+    }
+
+    fn find_mut(
+        &mut self,
+        lend: SetHandle,
+        stride: usize,
+        place: usize,
+        generation: u16,
+        retired_too: bool,
+    ) -> Option<NonNull<u8>> {
+        // The rows lie in the set's block, reached from its handle and not through the table, so
+        // the one body that reads them reaches them to change as well.
+        self.cols.find(lend, stride, place, generation, retired_too)
+    }
+
+    fn next(
+        &self,
+        lend: SetHandle,
+        stride: usize,
+        cursor: &mut usize,
+        retired: bool,
+    ) -> Option<(NonZeroU32, NonNull<u8>)> {
+        self.cols.next(lend, stride, cursor, retired)
+    }
+
+    fn grow(&mut self, lend: SetHandle) -> bool {
+        let Some((meta, rows)) = self.cols.columns(lend) else {
             return false;
         };
-        // SAFETY: the set's rows hold `ROOM` places in each column, those past the count holding
+        let room = self.cols.room();
+        // SAFETY: the spans hold `room` places in each column, those past the count holding
         // nothing; the count is this table's, reached by nothing else while it is borrowed; and
         // `write_none::<T>` writes a `None` of the rows' type, whose size is the stride.
         unsafe {
             grow_region_slot(
                 meta,
                 rows,
-                NonNull::from(&mut self.slots),
-                Self::ROOM,
+                NonNull::from(&mut self.cols.slots),
+                room,
                 core::mem::size_of::<Option<T>>(),
                 write_none::<T>,
             )
         }
     }
 
-    unsafe fn drop_lent_rows(&mut self, lend: Self::Lend) {
-        let Some((_, rows)) = Self::columns(lend) else {
+    fn spans(&mut self, lend: SetHandle) -> Option<(&mut SpanCols, SetHandle)> {
+        Some((&mut self.cols, lend))
+    }
+
+    unsafe fn drop_lent_rows(&mut self, lend: SetHandle) {
+        let Some((_, rows)) = self.cols.columns(lend) else {
             return;
         };
         // SAFETY: each of the slots made holds an `Option<T>`, its row or the `None` of a free
@@ -1434,7 +1826,7 @@ impl<T, const N: usize> SlotColumns<T> for RegionSlots<T, N> {
         unsafe {
             drop_rows_from(
                 rows.as_ptr(),
-                NonNull::from(&mut self.slots),
+                NonNull::from(&mut self.cols.slots),
                 0,
                 core::mem::size_of::<Option<T>>(),
                 drop_row::<Option<T>>,
@@ -1443,9 +1835,55 @@ impl<T, const N: usize> SlotColumns<T> for RegionSlots<T, N> {
     }
 }
 
-/// Add a free slot's place to both columns of a table whose columns are lent tables, as
-/// [`SlotColumns::grow`] does: its row's `None` written by `write_none` and its metadata a free
-/// slot's. One body for every row type and bound. `false`, nothing added, when either is full.
+/// Add a free slot to a table whose set lends it its rows, when it is under its limit and both
+/// spans have a place for one: its row's `None` written by `write_none` at the rows' `stride`,
+/// its metadata a free slot's, put on the free list. The one body every such table adds a slot by,
+/// whatever its rows' type and bound.
+///
+/// # Safety
+/// `cols` and `handle` are a table's columns and what its set lends them; its rows are of a
+/// type whose `Option` is `stride` bytes, which `write_none` writes a `None` of.
+#[inline(never)]
+unsafe fn add_free_span_slot(
+    core: &mut Core,
+    cols: &mut SpanCols,
+    handle: SetHandle,
+    stride: usize,
+    write_none: unsafe fn(NonNull<u8>),
+) {
+    let at = cols.slots as usize;
+    // A slot's index is a `u16` counted from one: the place past the last has none.
+    if core.held >= core.limit() || at >= MAX_SLOTS {
+        return;
+    }
+    let Some((meta, rows)) = cols.columns(handle) else {
+        return;
+    };
+    let room = cols.room();
+    // SAFETY: the spans hold `room` places in each column, those past the count holding nothing;
+    // the count is the table's, reached by nothing else while it is borrowed; the caller's
+    // contract for the stride and `write_none`.
+    if !unsafe {
+        grow_region_slot(
+            meta,
+            rows,
+            NonNull::from(&mut cols.slots),
+            room,
+            stride,
+            write_none,
+        )
+    } {
+        return;
+    }
+    // SAFETY: the metadata of the slots made, the one just added among them, reached through the
+    // table's mutable borrow alone.
+    let meta = unsafe { core::slice::from_raw_parts_mut(meta.as_ptr(), cols.slots as usize) };
+    core.adopt(meta, at);
+}
+
+/// Add a free slot's place to both columns of a table whose columns are lent tables, as the slot
+/// chains' head grows ([`ChainSlots`]): its row's `None` written by `write_none` and its metadata
+/// a free slot's. One body for every row type and bound. `false`, nothing added, when either is full.
 ///
 /// # Safety
 /// `rows` points at the table's rows column, a [`LentSeq`] of rows of an `Option<T>` whose size
@@ -1466,8 +1904,8 @@ unsafe fn grow_lent_slot(
     pushed && meta.push(Meta::FREED).is_ok()
 }
 
-/// Add a free slot's place to both columns of a table of the region policy, whose count of slots
-/// is at `slots`: its row's `None` written by `write_none` among the rows from `rows`, and its
+/// Add a free slot's place to both columns of a table whose set lends it its rows, whose count of
+/// slots is at `slots`: its row's `None` written by `write_none` among the rows from `rows`, and its
 /// metadata a free slot's among those from `meta`. One body for every row type and bound, which
 /// counts the row by the body every column shares ([`take_row_at`]). `false`, nothing added,
 /// when `room` slots are made.
@@ -1499,6 +1937,183 @@ unsafe fn grow_region_slot(
     true
 }
 
+/// What the bodies that add or take a slot for every table of a shape (`take_span_slot`,
+/// `add_free_first_use_slot`) read of its rows' type: one constant for each type ([`NoneRow::of`]),
+/// so a table hands them one address.
+struct NoneRow {
+    /// The bytes of a row, an `Option<T>`, which are also the stride between two.
+    size: usize,
+    /// The alignment of a row, which a column of the on-use policy takes its rows at.
+    #[cfg(feature = "alloc")]
+    align: usize,
+    /// The writer of a row's `None`.
+    write_none: unsafe fn(NonNull<u8>),
+}
+
+impl NoneRow {
+    /// The facts of rows of `Option<T>`.
+    const fn of<T>() -> &'static Self {
+        const {
+            &Self {
+                size: core::mem::size_of::<Option<T>>(),
+                #[cfg(feature = "alloc")]
+                align: core::mem::align_of::<Option<T>>(),
+                write_none: write_none::<T>,
+            }
+        }
+    }
+}
+
+/// Add a free slot to a table of the on-use policy, whose columns take their rows at their first
+/// value, when it is under its limit and both columns have a place for one: its row's `None`
+/// written by `row`'s writer, its metadata a free slot's, put on the free list. The one body every
+/// such table adds a slot by, whatever its rows' type and bound, as `add_free_span_slot` is for
+/// the tables whose set lends them their rows. Both columns' room is made before either grows, so
+/// a column the allocator refuses its rows leaves the other as it was.
+///
+/// # Safety
+/// `meta` and `rows` are a table's columns ([`SlotColumns::first_use`]), of the build's bound `n`,
+/// reached by nothing else during the call, which hold `at` slots; its rows are `row`'s, of some
+/// bytes.
+#[cfg(feature = "alloc")]
+#[inline(never)]
+unsafe fn add_free_first_use_slot(
+    core: &mut Core,
+    [meta, rows]: [NonNull<u8>; 2],
+    at: usize,
+    n: usize,
+    row: &NoneRow,
+) {
+    use crate::on_use::{push_one_erased, room_for_one_erased};
+    // A slot's index is a `u16` counted from one: the place past the last has none.
+    if core.held >= core.limit() || at >= MAX_SLOTS {
+        return;
+    }
+    let meta_size = core::mem::size_of::<Meta>();
+    // SAFETY: the caller's contract; the metadata column's rows are `Meta`s.
+    let room = unsafe {
+        room_for_one_erased(meta, n, meta_size, core::mem::align_of::<Meta>())
+            && room_for_one_erased(rows, n, row.size, row.align)
+    };
+    if !room {
+        return;
+    }
+    // SAFETY: room was made in both columns above and nothing put a value in either since; the
+    // writers write a whole `Option<T>` and a whole `Meta`.
+    let (first, slots) = unsafe {
+        push_one_erased(rows, row.size, row.write_none);
+        push_one_erased(meta, meta_size, write_freed)
+    };
+    // SAFETY: the metadata of the slots made, the one just added among them, reached through the
+    // table's mutable borrow alone.
+    let meta = unsafe { core::slice::from_raw_parts_mut(first.cast::<Meta>().as_ptr(), slots) };
+    core.adopt(meta, at);
+}
+
+/// A slot of a table taken for one row, apart from the rows' type: the metadata of the slots made,
+/// the table's core, the slot's handle and the place of its row, which holds `None`. What
+/// [`Vacant`] holds, so the bodies that take a slot for every table of a shape
+/// ([`take_span_slot`], [`take_first_use_slot`]) hand back the table's `Vacant` but for its
+/// type, which its typed face only names.
+struct RawVacant<'a> {
+    meta: &'a mut [Meta],
+    core: &'a mut Core,
+    handle: RawHandle,
+    place: NonNull<u8>,
+}
+
+/// Take a free slot of the columns `at` names ([`RawSlots::take`]), with where they lie.
+///
+/// # Safety
+/// `at` names a table's columns, of rows of `stride` bytes, which nothing else reaches during the
+/// call; `core` is the table's.
+#[inline(always)]
+unsafe fn take_at<'a>(core: &'a mut Core, at: SlotsAt, stride: usize) -> Option<RawVacant<'a>> {
+    // SAFETY: the caller's contract.
+    let meta = unsafe { core::slice::from_raw_parts_mut(at.meta.as_ptr(), at.slots) };
+    let (handle, place) = RawSlots {
+        meta: &mut *meta,
+        core: &mut *core,
+        rows: at.rows,
+        stride,
+    }
+    .take()?;
+    Some(RawVacant {
+        meta,
+        core,
+        handle,
+        place,
+    })
+}
+
+/// Take a free slot for a row of a table whose set lends it its rows, one added first where none is
+/// free ([`add_free_span_slot`]): the one body every such table takes a slot for an insert by,
+/// whatever its rows' type and bound. `None`, nothing taken, when the table is at its bound or has
+/// no slot to add.
+///
+/// # Safety
+/// As [`add_free_span_slot`]'s, its rows those `row` describes; the slot handed back borrows the
+/// columns' rows for `'a`, as `core` is borrowed.
+#[inline(never)]
+unsafe fn take_span_slot<'a>(
+    core: &'a mut Core,
+    cols: &mut SpanCols,
+    handle: SetHandle,
+    row: &NoneRow,
+) -> Option<RawVacant<'a>> {
+    if core.free == NIL {
+        // SAFETY: the caller's contract.
+        unsafe { add_free_span_slot(core, cols, handle, row.size, row.write_none) };
+    }
+    // SAFETY: the columns the set lends from `handle`, of rows of `row.size` bytes, which the
+    // table's mutable borrow reaches alone.
+    unsafe { take_at(core, cols.place(handle), row.size) }
+}
+
+/// Take a free slot for a row of a table of the on-use policy, one added first where none is free
+/// ([`add_free_first_use_slot`]): the one body every such table takes a slot for an insert by, as
+/// [`take_span_slot`] is for the tables whose set lends them their rows.
+///
+/// # Safety
+/// As [`add_free_first_use_slot`]'s, of the columns' `n`; the slot handed back borrows the
+/// columns for `'a`, as `core` is borrowed.
+#[cfg(feature = "alloc")]
+#[inline(never)]
+unsafe fn take_first_use_slot<'a>(
+    core: &'a mut Core,
+    cols: [NonNull<u8>; 2],
+    n: usize,
+    row: &NoneRow,
+) -> Option<RawVacant<'a>> {
+    use crate::on_use::first_erased;
+    let [meta, rows] = cols;
+    if core.free == NIL {
+        // SAFETY: the caller's contract; the metadata column holds a value for each slot made.
+        unsafe { add_free_first_use_slot(core, cols, first_erased(meta).1, n, row) };
+    }
+    // SAFETY: the caller's contract, read after the slot was added.
+    let ((meta, slots), (rows, _)) = unsafe { (first_erased(meta), first_erased(rows)) };
+    let at = SlotsAt {
+        // No slot made, no rows taken: the metadata is an empty slice, read at no address.
+        meta: meta.map_or(NonNull::dangling(), NonNull::<u8>::cast::<Meta>),
+        slots,
+        rows: RowsAt::flat(rows.unwrap_or(NonNull::dangling())),
+    };
+    // SAFETY: the columns' places, of rows of `row.size` bytes, reached by the table's mutable
+    // borrow alone.
+    unsafe { take_at(core, at, row.size) }
+}
+
+/// Write a free slot's metadata at `at`.
+///
+/// # Safety
+/// `at` is valid for writes of a [`Meta`], aligned for it, and holds no value.
+#[cfg(feature = "alloc")]
+unsafe fn write_freed(at: NonNull<u8>) {
+    // SAFETY: the caller's contract.
+    unsafe { at.cast::<Meta>().as_ptr().write(Meta::FREED) }
+}
+
 /// Write the empty row a free slot holds, a `None` of `Option<T>`, at `at`.
 ///
 /// # Safety
@@ -1515,7 +2130,7 @@ pub type SlotsLend<T, const N: usize, P> = <P as Storage>::Lend<SlotRows<T, N>>;
 /// A table of at most `N` rows of `T`, named by [`Handle<K>`], kept as the storage policy `P`
 /// keeps a table. See the module. Every operation on its rows is made through a lend of it, to
 /// read ([`Self::lend_ref`]) or to change ([`Self::lend`], [`Self::lend_for_insert`]), which is
-/// what its set lends it its rows by on the region policy and nothing elsewhere.
+/// what its set lends it its rows by on the lent and the region policies and nothing elsewhere.
 pub struct SlotMap<K, T, const N: usize, P: Storage = Profile> {
     cols: P::SlotColumns<T, N>,
     core: Core,
@@ -1524,19 +2139,21 @@ pub struct SlotMap<K, T, const N: usize, P: Storage = Profile> {
 
 impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
     /// A table of no rows, holding at most `N` on a policy that enforces its capacity and at most
-    /// [`MAX_SLOTS`] on the growable one. On the region policy a table its set lent no rows
-    /// refuses every insert.
+    /// [`MAX_SLOTS`] on the growable one. On the lent and the region policies a table its set lent
+    /// no rows refuses every insert.
     pub fn new() -> Self {
         Self {
             cols: <P::SlotColumns<T, N> as SlotColumns<T>>::empty(),
-            core: Core::new(Self::ceiling()),
+            core: Core::new(Self::bound()),
             kind: PhantomData,
         }
     }
 
-    /// The most rows the policy lets the table hold: `N` where it enforces a capacity.
-    fn ceiling() -> usize {
-        if P::ENFORCES_CAPACITY {
+    /// The most rows the table's type lets it hold: `N` where the policy enforces a capacity on
+    /// rows its tables keep themselves. Where a set lends them, the room it lent bounds the table
+    /// ([`SlotColumns::ceiling`]), as data, so no code of such a table reads `N`.
+    fn bound() -> usize {
+        if P::ENFORCES_CAPACITY && !P::ROWS_LENT_BY_SET {
             N
         } else {
             MAX_SLOTS
@@ -1546,12 +2163,12 @@ impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
     /// build's `N` where the policy enforces it. A bound under the rows held now refuses every
     /// insert until enough leave.
     pub fn limit_to(&mut self, rows: usize) {
-        self.core.limit_to(rows.min(Self::ceiling()));
+        self.core.limit_to(rows.min(Self::bound()));
     }
 
     /// The most rows the table holds at once.
     pub fn capacity(&self) -> usize {
-        usize::from(self.core.limit()).min(Self::ceiling())
+        usize::from(self.core.limit()).min(self.cols.ceiling(Self::bound()))
     }
 
     /// How many slots hold a row, retired rows among them.
@@ -1570,7 +2187,9 @@ impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
         self.core.held >= self.core.limit() || (self.core.free == NIL && !self.cols.has_room())
     }
 
-    /// The table's slots and rows to read, `lend` what its set lends it ([`SlotsRef`]).
+    /// The table's slots and rows to read, `lend` what its set lends it ([`SlotsRef`]). One body
+    /// per table type: the columns' place it reads was a copy at each read of a table.
+    #[inline(never)]
     pub fn lend_ref(&self, lend: SlotsLend<T, N, P>) -> SlotsRef<'_, K, T> {
         let at = self.cols.at(lend);
         SlotsRef {
@@ -1579,6 +2198,86 @@ impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
             held: self.core.held,
             rows: at.rows,
             kind: PhantomData,
+        }
+    }
+
+    /// The live row `handle` names, `lend` what the table's set lends it: [`SlotsRef::get`] of
+    /// [`Self::lend_ref`] in one call, whose body is one for every table of the lent and the
+    /// region policies. Out of line itself, so a lookup inlined in its caller is a call of three
+    /// arguments, not the six of the find it makes.
+    #[inline(never)]
+    pub fn get_in(&self, lend: SlotsLend<T, N, P>, handle: Handle<K>) -> Option<&T> {
+        let row = self.cols.find(
+            lend,
+            core::mem::size_of::<Option<T>>(),
+            handle.place(),
+            handle.generation,
+            false,
+        )?;
+        // SAFETY: the place of a live row of this table, whose `Option<T>` the table's borrow
+        // keeps from change.
+        unsafe { row.cast::<Option<T>>().as_ref() }.as_ref()
+    }
+
+    /// The live row `handle` names, to change, `lend` what the table's set lends it:
+    /// [`SlotsMut::into_mut`] of [`Self::lend`] in one call, through the body [`Self::get_in`]
+    /// reads by.
+    pub fn get_mut_in(&mut self, lend: SlotsLend<T, N, P>, handle: Handle<K>) -> Option<&mut T> {
+        let row = self.cols.find_mut(
+            lend,
+            core::mem::size_of::<Option<T>>(),
+            handle.place(),
+            handle.generation,
+            false,
+        )?;
+        // SAFETY: the place of a live row of this table, reached through its mutable borrow.
+        unsafe { row.cast::<Option<T>>().as_mut() }.as_mut()
+    }
+
+    /// The next live row at or after `cursor`, the cursor moved past it, `lend` what the table's
+    /// set lends it: [`SlotsRef::next_from`] of [`Self::lend_ref`] in one call, whose body is one
+    /// for every table of the lent and the region policies.
+    pub fn next_from_in(
+        &self,
+        lend: SlotsLend<T, N, P>,
+        cursor: &mut usize,
+    ) -> Option<(Handle<K>, &T)> {
+        self.next_lent(lend, cursor, false)
+    }
+
+    /// The next retired row at or after `cursor`, the cursor moved past it, `lend` what the
+    /// table's set lends it: [`SlotsRef::next_retired_from`] of [`Self::lend_ref`] in one call.
+    pub fn next_retired_from_in(
+        &self,
+        lend: SlotsLend<T, N, P>,
+        cursor: &mut usize,
+    ) -> Option<(Handle<K>, &T)> {
+        self.next_lent(lend, cursor, true)
+    }
+
+    /// Every live row, in slot order, `lend` what the table's set lends it: [`SlotsRef::iter`]
+    /// of [`Self::lend_ref`], each step one call ([`Self::next_from_in`]).
+    pub fn iter_in(&self, lend: SlotsLend<T, N, P>) -> impl Iterator<Item = (Handle<K>, &T)> + '_ {
+        let mut cursor = 0;
+        core::iter::from_fn(move || self.next_from_in(lend, &mut cursor))
+    }
+
+    /// The walk of [`Self::next_from_in`] and [`Self::next_retired_from_in`].
+    fn next_lent(
+        &self,
+        lend: SlotsLend<T, N, P>,
+        cursor: &mut usize,
+        retired: bool,
+    ) -> Option<(Handle<K>, &T)> {
+        loop {
+            let (bits, row) =
+                self.cols
+                    .next(lend, core::mem::size_of::<Option<T>>(), cursor, retired)?;
+            // SAFETY: the place of a slot this table made, whose `Option<T>` the table's borrow
+            // keeps from change.
+            if let Some(row) = unsafe { row.cast::<Option<T>>().as_ref() }.as_ref() {
+                return Some((Handle::of_step(bits), row));
+            }
         }
     }
 
@@ -1606,11 +2305,65 @@ impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
         self.lend(lend)
     }
 
+    /// A free slot taken for one row ([`Vacant`]), `lend` what the table's set lends it, a slot
+    /// added first where none is free ([`Self::lend_for_insert`]): `None`, nothing taken, when the
+    /// table is at its bound or has no slot to add. The caller writes its row in the slot, built
+    /// there, so no row is moved through a refusal. The slot is taken by one body for every table of
+    /// the region and the on-use policies, whatever its rows' type (`take_span_slot`,
+    /// `take_first_use_slot`): a body for each table type was the take's glue again, for tables
+    /// one caller inserts into.
+    pub fn vacant_in(&mut self, lend: SlotsLend<T, N, P>) -> Option<Vacant<'_, K, T>> {
+        let raw = if let Some((cols, handle)) = self.cols.spans(lend) {
+            // SAFETY: the table's columns and what its set lends them; its rows are `Option<T>`s,
+            // which `NoneRow::of::<T>` describes.
+            unsafe { take_span_slot(&mut self.core, cols, handle, NoneRow::of::<T>()) }
+        } else {
+            #[cfg(feature = "alloc")]
+            if let Some(cols) = self.cols.first_use() {
+                // SAFETY: the table's columns, of the bound `N`; its rows are `Option<T>`s, which
+                // `NoneRow::of::<T>` describes.
+                let raw =
+                    unsafe { take_first_use_slot(&mut self.core, cols, N, NoneRow::of::<T>()) };
+                return Some(Vacant {
+                    raw: raw?,
+                    kind: PhantomData,
+                });
+            }
+            return self.lend_for_insert(lend).into_vacant();
+        };
+        Some(Vacant {
+            raw: raw?,
+            kind: PhantomData,
+        })
+    }
+
     /// Add a slot after every slot there is, on the free list, when the table is under its bound
     /// and both columns have a place for it. Out of line, so an insert reaches it by one call.
     #[inline(never)]
     fn add_free_slot(&mut self, lend: SlotsLend<T, N, P>) {
+        if let Some((cols, handle)) = self.cols.spans(lend) {
+            // SAFETY: the table's columns and what its set lends them; its rows are `Option<T>`s,
+            // which `write_none::<T>` writes a `None` of.
+            unsafe {
+                add_free_span_slot(
+                    &mut self.core,
+                    cols,
+                    handle,
+                    core::mem::size_of::<Option<T>>(),
+                    write_none::<T>,
+                );
+            }
+            return;
+        }
         let at = self.cols.slots();
+        #[cfg(feature = "alloc")]
+        if let Some(cols) = self.cols.first_use() {
+            // SAFETY: the table's columns, which hold `at` slots, of the bound `N`; its rows are
+            // `Option<T>`s, which `NoneRow::of::<T>` describes, of some bytes: a row type with no
+            // value would make a table nothing is put in.
+            unsafe { add_free_first_use_slot(&mut self.core, cols, at, N, NoneRow::of::<T>()) };
+            return;
+        }
         // A slot's index is a `u16` counted from one: the place past the last has none.
         if self.core.held >= self.core.limit() || at >= MAX_SLOTS || !self.cols.grow(lend) {
             return;
@@ -1623,14 +2376,14 @@ impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
     }
 
     /// Drop every row the table made where it lies, for a table whose own drop does not reach
-    /// them (the region policy's): what its set does as it goes. Nothing elsewhere.
+    /// them (the lent and the region policies'): what its set does as it goes. Nothing elsewhere.
     ///
     /// # Safety
     /// `lend` is what the table's set lends it, and the table's rows are reached by nothing after.
     pub unsafe fn drop_lent_rows(&mut self, lend: SlotsLend<T, N, P>) {
         // SAFETY: the caller's contract.
         unsafe { self.cols.drop_lent_rows(lend) };
-        self.core = Core::new(Self::ceiling());
+        self.core = Core::new(Self::bound());
     }
 }
 
@@ -1684,9 +2437,9 @@ impl<K, T, const N: usize> SlotMap<K, T, N, crate::bounded::OnUse> {
 // the core of zero bytes holds nothing and is bound by its columns, and the marker is no bytes.
 unsafe impl<K, T, const N: usize, P: ZeroSeqs> ZeroEmpty for SlotMap<K, T, N, P> {}
 
-/// The rows of a [`SlotMap`] that a region lays out beside its set: its metadata column's and its
-/// rows' column's, `N` of each, lent to the table by its set ([`SetRows`]) on the region policy,
-/// and standing for a description's offsets on the lent one.
+/// The rows of a [`SlotMap`] whose set lends them: its metadata column's and its rows' column's,
+/// `N` of each, what names, as a type, the rows a set's handle lends a table
+/// ([`Storage::Lend`]).
 #[repr(C)]
 pub struct SlotRows<T, const N: usize> {
     meta: [MaybeUninit<Meta>; N],
@@ -1696,28 +2449,26 @@ pub struct SlotRows<T, const N: usize> {
 // SAFETY: both columns are `MaybeUninit`, valid as any bytes, and hold no value until written.
 unsafe impl<T, const N: usize> ZeroEmpty for SlotRows<T, N> {}
 
-impl<K, T, const N: usize, P: LaidOut> SlotMap<K, T, N, P> {
-    /// The lines of a description ([`lend_seqs`]) of this table's two columns, the table at `at`
-    /// and its rows standing at `rows`: the lent policy's, whose plan lends each column its rows.
-    /// A table whose set lends it its rows (the region policy's) has none, and stops the build
-    /// that asks for them.
+impl<T, const N: usize> SlotRows<T, N> {
+    /// The rows the table holds, read off its type: what a bound derived from the storage reads.
+    pub const ROWS: usize = N;
+}
+
+impl<K, T, const N: usize, P: Described> SlotMap<K, T, N, P> {
+    /// The lines of a description ([`lend_seqs`]) of this table's two columns, the table at `at`:
+    /// a plan lends each column its rows, `N` of each at the build's bound. The capacity is the
+    /// line's, data, and not the code's.
     ///
     /// [`lend_seqs`]: crate::bounded::lend_seqs
-    pub const fn places(at: usize, rows: usize) -> [SeqPlace; 2] {
-        assert!(
-            !P::ROWS_LENT_BY_SET,
-            "a table whose set lends it its rows has no line of its own"
-        );
+    pub const fn places(at: usize) -> [SeqPlace; 2] {
         let cols = at.wrapping_add(core::mem::offset_of!(Self, cols));
         [
-            SeqPlace::of::<Meta>(
-                cols.wrapping_add(core::mem::offset_of!(OwnSlots<T, N, P>, meta)),
-                rows.wrapping_add(core::mem::offset_of!(SlotRows<T, N>, meta)),
+            set_column::<P, Meta>(
+                cols.wrapping_add(<P::SlotColumns<T, N> as SlotColumns<T>>::META_AT),
                 N,
             ),
-            SeqPlace::of::<Option<T>>(
-                cols.wrapping_add(core::mem::offset_of!(OwnSlots<T, N, P>, rows)),
-                rows.wrapping_add(core::mem::offset_of!(SlotRows<T, N>, rows)),
+            set_column::<P, Option<T>>(
+                cols.wrapping_add(<P::SlotColumns<T, N> as SlotColumns<T>>::ROWS_AT),
                 N,
             ),
         ]
@@ -1844,8 +2595,7 @@ impl<'a, K: 'a, T: 'a> SlotsRef<'a, K, T> {
     }
 
     /// The next retired row at or after `cursor`, the cursor moved past it: one removed while
-    /// pinned, which keeps its slot until its last pin is given back. What a walk that finds the
-    /// rows whose last call ended reads, so no list of them is kept beside the table.
+    /// pinned, which keeps its slot until its last pin is given back.
     pub fn next_retired_from(&self, cursor: &mut usize) -> Option<(Handle<K>, &'a T)> {
         self.next_in(cursor, State::Retired)
     }
@@ -1855,10 +2605,10 @@ impl<'a, K: 'a, T: 'a> SlotsRef<'a, K, T> {
     /// call and the check of the row.
     fn next_in(&self, cursor: &mut usize, state: State) -> Option<(Handle<K>, &'a T)> {
         loop {
-            let (handle, row) = next_row(self.meta, self.rows, Self::STRIDE, cursor, state)?;
+            let (bits, row) = next_row(self.meta, self.rows, Self::STRIDE, cursor, state)?;
             // SAFETY: the place of a slot the table made.
             if let Some(row) = unsafe { Self::row(row) } {
-                return Some((handle.tag(), row));
+                return Some((Handle::of_step(bits), row));
             }
         }
     }
@@ -2091,23 +2841,10 @@ impl<'a, K: 'a, T: 'a> SlotsMut<'a, K, T> {
     /// Give back a pin: the row when it was removed while pinned and this was its last pin, for
     /// the caller to drop now that no call of it runs.
     pub fn unpin(&mut self, pinned: Pinned<K>) -> Option<T> {
-        let handle = pinned.handle;
-        match self
-            .core
-            .unpin(self.meta, handle.place(), handle.generation)?
-        {
-            Unpinned::Held => None,
-            // SAFETY: `at` is the slot just freed, a slot of the metadata column, whose rows'
-            // column is at least as long; its row is taken out once, leaving the `None` of a free
-            // slot.
-            Unpinned::Freed(at) => unsafe {
-                self.rows
-                    .row(at, Self::STRIDE)
-                    .cast::<Option<T>>()
-                    .as_ptr()
-                    .replace(None)
-            },
-        }
+        let row = self.raw().unpin(pinned.handle.erase())?;
+        // SAFETY: the place of the row whose slot its last pin just freed, which no take reached
+        // since; the row is taken out once, leaving the `None` of a free slot.
+        unsafe { row.cast::<Option<T>>().as_ptr().replace(None) }
     }
 
     /// Give back the pin a row `handle` names was retired under, by its handle: the row when that
@@ -2123,15 +2860,9 @@ impl<'a, K: 'a, T: 'a> SlotsMut<'a, K, T> {
     /// by a handle. `None` for an address no retired row covers, the table left as it was. `at`
     /// is only compared with where the rows lie, never read through, so any address may be given.
     pub fn release_over(&mut self, at: *const u8) -> Option<T> {
-        let at = at as usize;
-        // SAFETY: the lend's rows are the column of the table whose made slots are `meta`.
-        let place = unsafe { self.rows.place_over(self.meta.len(), at, Self::STRIDE)? };
-        let slot = self.meta.get(place)?;
-        if slot.state != State::Retired {
-            return None;
-        }
-        let handle = Handle::at(place, slot.generation)?;
-        self.release(handle)
+        let row = self.raw().release_over(at as usize)?;
+        // SAFETY: as in `Self::unpin`.
+        unsafe { row.cast::<Option<T>>().as_ptr().replace(None) }
     }
 
     /// A free slot taken for one row ([`Vacant`]), or `None`, nothing taken, when no slot is
@@ -2152,10 +2883,12 @@ impl<'a, K: 'a, T: 'a> SlotsMut<'a, K, T> {
         }
         .take()?;
         Some(Vacant {
-            meta: self.meta,
-            core: self.core,
-            handle,
-            place,
+            raw: RawVacant {
+                meta: self.meta,
+                core: self.core,
+                handle,
+                place,
+            },
             kind: PhantomData,
         })
     }
@@ -2233,12 +2966,12 @@ impl<'a, K: 'a, T: 'a> SlotsMut<'a, K, T> {
         let rows = self.rows;
         let mut cursor = 0;
         core::iter::from_fn(move || loop {
-            let (handle, row) = next_row(meta, rows, Self::STRIDE, &mut cursor, State::Live)?;
+            let (bits, row) = next_row(meta, rows, Self::STRIDE, &mut cursor, State::Live)?;
             // SAFETY: the place of a live row of this table, reached through its mutable lend,
             // which the walk holds for as long as the rows it hands out; the walk hands each row
             // out once, as it moves past each slot once.
             if let Some(row) = unsafe { row.cast::<Option<T>>().as_mut() }.as_mut() {
-                return Some((handle.tag(), row));
+                return Some((Handle::of_step(bits), row));
             }
         })
     }
@@ -2308,10 +3041,7 @@ impl<K, T> Entry<'_, K, T> {
 /// there ([`SlotsMut::vacant`]). While it stands it borrows the table, so no walk of the table meets
 /// the slot without its row. Dropped unwritten, the slot is free again, at its next generation.
 pub struct Vacant<'a, K, T> {
-    meta: &'a mut [Meta],
-    core: &'a mut Core,
-    handle: RawHandle,
-    place: NonNull<u8>,
+    raw: RawVacant<'a>,
     kind: LendOf<K, &'a mut T>,
 }
 
@@ -2320,13 +3050,13 @@ impl<'a, K, T> Vacant<'a, K, T> {
     pub fn insert(self, row: T) -> (Handle<K>, &'a T) {
         // Written, the slot is the row's: it is not freed as an unwritten one is.
         let taken = core::mem::ManuallyDrop::new(self);
-        let place = taken.place.cast::<Option<T>>().as_ptr();
+        let place = taken.raw.place.cast::<Option<T>>().as_ptr();
         // SAFETY: `place` is the row's place in the slot `SlotsMut::vacant` took, which holds
         // `None` and which nothing else reaches while the table is borrowed for `'a`: the row is
         // written once, with nothing dropped under it, and the answer borrows the table for `'a`.
         unsafe {
             place.write(Some(row));
-            (taken.handle.tag(), (*place).as_ref().unwrap_unchecked())
+            (taken.raw.handle.tag(), (*place).as_ref().unwrap_unchecked())
         }
     }
 }
@@ -2334,7 +3064,7 @@ impl<'a, K, T> Vacant<'a, K, T> {
 impl<K, T> Drop for Vacant<'_, K, T> {
     fn drop(&mut self) {
         // Never written: the place still holds `None`, so the slot is freed with nothing dropped.
-        self.core.free(self.meta, self.handle.place());
+        self.raw.core.free(self.raw.meta, self.raw.handle.place());
     }
 }
 
@@ -2359,7 +3089,7 @@ where
     }
 
     pub(crate) fn vacant(&mut self) -> Option<Vacant<'_, K, T>> {
-        self.lend_for_insert(Default::default()).into_vacant()
+        self.vacant_in(Default::default())
     }
 
     pub(crate) fn get(&self, handle: Handle<K>) -> Option<&T> {

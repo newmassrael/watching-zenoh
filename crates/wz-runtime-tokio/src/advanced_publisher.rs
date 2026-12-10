@@ -55,21 +55,6 @@ impl From<LivelinessAliasError> for AdvancedPublisherError {
     }
 }
 
-#[cfg(feature = "transport-shm")]
-impl ShmChunk for crate::shm_buffer::IssuedBuffer {
-    fn bytes(&self) -> &[u8] {
-        crate::shm_buffer::IssuedBuffer::bytes(self)
-    }
-
-    fn send_handle(self: Arc<Self>) -> wz_session_core::extshm::ShmSendHandle {
-        crate::shm_buffer::IssuedBuffer::send_handle(&self)
-    }
-
-    fn into_any(self: Arc<Self>) -> Arc<dyn std::any::Any + Send + Sync> {
-        self
-    }
-}
-
 /// An advanced publisher on a runtime [`Session`]: the session's plain publisher, its `@adv`
 /// entities on their literal keys, and the block its samples are stamped and kept by.
 pub struct AdvancedPublisher<R, T>
@@ -200,7 +185,7 @@ where
         options: AdvancedPutOptions<'_>,
     ) -> Result<usize, PublishError> {
         self.block.put_with(
-            self.session.node_hlc(),
+            self.session.node_hlc().view(),
             payload,
             options,
             |payload, publish| self.session.publish(self.block.keyexpr(), payload, publish),
@@ -212,12 +197,12 @@ where
     #[cfg(feature = "transport-shm")]
     pub fn put_shm_with(
         &self,
-        payload: &Arc<crate::shm_buffer::IssuedBuffer>,
+        payload: &Arc<wz_shm_host::shm_buffer::IssuedBuffer>,
         options: AdvancedPutOptions<'_>,
     ) -> Result<usize, PublishError> {
         let chunk: Arc<dyn ShmChunk> = Arc::clone(payload) as Arc<dyn ShmChunk>;
         self.block
-            .put_shm_with(self.session.node_hlc(), &chunk, options, |publish| {
+            .put_shm_with(self.session.node_hlc().view(), &chunk, options, |publish| {
                 self.session
                     .publish_shm(self.block.keyexpr(), payload, publish)
             })
@@ -227,7 +212,7 @@ where
     /// beside them ([`PublisherBlock::delete`]).
     pub fn delete(&self) -> Result<usize, PublishError> {
         self.block
-            .delete(self.session.node_hlc(), |payload, publish| {
+            .delete(self.session.node_hlc().view(), |payload, publish| {
                 self.session.publish(self.block.keyexpr(), payload, publish)
             })
     }

@@ -14,38 +14,59 @@
 //! Winsock has no per-call flag for; a writer that must have every byte taken waits for room in
 //! `WSAPoll` between writes ([`StreamSocket::write_all`]), as the POSIX half's does. A read is
 //! one `recv` that does not wait, the loop's wait being the poll of
-//! [`StreamSocket::wait_readable`], and the owner's a wait on the event object the socket sets
-//! (`super::SocketEvent`, `super::WindowsWaits`) before the step's read.
+//! [`StreamSocket::wait_readable`]. On the heap profile a stream a session's waits hold
+//! (`super::WindowsWaits`) keeps one overlapped receive standing on the session's completion
+//! port instead ([`StreamSocket::COMPLETES_INTO_BUFFER`]): into the buffer its link owns, or of
+//! no bytes behind a read in the call, and a listener keeps an `AcceptEx` standing there.
 //! `TCP_NODELAY` is set, as zenoh and
 //! zenoh-pico set it on every TCP link (`vendor/zenoh-pico/src/link/transport/tcp/tcp_windows.c` @
 //! `IPPROTO_TCP, TCP_NODELAY`).
+//!
+//! With `stream-socket-buffers` the dial and the listener size each socket's two buffers as the
+//! endpoint's `#config` states (`so_sndbuf`, `so_rcvbuf`) over the layer of its link kind the dial
+//! holds, before it connects or binds, as the POSIX half's do.
 
 use core::ffi::c_int;
 use core::net::SocketAddr;
 
 use windows_sys::Win32::Networking::WinSock as ws;
-use wz_runtime_coop::session_drive::{LinkOpenError, LinkProto};
+use wz_runtime_coop::session_drive::LinkProto;
+#[cfg(feature = "stream-socket-buffers")]
+use wz_runtime_coop::stream_link::{endpoint_buffers, DialPeer};
 use wz_runtime_coop::stream_link::{StreamDial, StreamEnds, StreamListen, StreamSocket};
 use wz_runtime_coop::ClockSource;
+use wz_session_core::locator_grammar::StreamBuffers;
+use wz_session_core::transport_refusal::LinkOpenError;
 
 use super::{
     close, keep_from_children, last_error, name_of, open_socket, poll_readable, poll_writable,
-    set_flag, set_nonblocking, RawAddr, WindowsNetError,
+    set_flag, set_nonblocking, set_option, RawAddr, WindowsNetError,
 };
+
+/// Size `socket`'s two buffers as `buffers` states, the send buffer first, before it binds or
+/// connects, as upstream's tcp link sizes its socket
+/// (`io/zenoh-link-commons/src/tcp.rs` @ `socket.set_send_buffer_size(size)?;`). A size past an
+/// `int` is asked as the widest one.
+fn size_buffers(socket: ws::SOCKET, buffers: StreamBuffers) -> Result<(), WindowsNetError> {
+    for (name, size) in [
+        (ws::SO_SNDBUF, buffers.send),
+        (ws::SO_RCVBUF, buffers.receive),
+    ] {
+        if let Some(size) = size {
+            let bytes = i32::try_from(size).unwrap_or(i32::MAX);
+            set_option(socket, ws::SOL_SOCKET, name, &bytes).map_err(WindowsNetError::Buffer)?;
+        }
+    }
+    Ok(())
+}
 
 /// One connected TCP socket on the host, of the family of the address it connected to.
 pub struct WindowsTcpSocket {
     socket: ws::SOCKET,
     local: SocketAddr,
     peer: SocketAddr,
-    /// The event a wait names the socket by, associated once a wait names it.
-    event: super::SocketEvent,
-}
-
-wz_runtime_coop::with_heap_link_seams! {
-/// What a stream's event is set by: input, the end of the stream, and room after a write that found
-/// none (`WindowsTcpSocket::write`), which a link that owes the rest of a frame waits for.
-const STREAM_EVENTS: u32 = ws::FD_READ | ws::FD_WRITE | ws::FD_CLOSE;
+    /// The receive the stream keeps standing while a session's waits hold it.
+    posted: super::Standing,
 }
 
 /// A failed open of a stream socket as the stack's refusal of the link: a family the system has
@@ -57,6 +78,8 @@ fn open_refused(error: WindowsNetError) -> LinkOpenError {
         WindowsNetError::Socket(ws::WSAEAFNOSUPPORT) => LinkOpenError::Unsupported,
         WindowsNetError::Socket(_) | WindowsNetError::Startup(_) => LinkOpenError::Exhausted,
         WindowsNetError::Bind(ws::WSAEADDRINUSE) => LinkOpenError::AddressInUse,
+        // A size the system refuses is refused for every try of the endpoint.
+        WindowsNetError::Buffer(_) => LinkOpenError::Unsupported,
         _ => LinkOpenError::Refused,
     }
 }
@@ -64,14 +87,21 @@ fn open_refused(error: WindowsNetError) -> LinkOpenError {
 impl WindowsTcpSocket {
     /// Connect to `to`, blocking until the connection is made or refused.
     pub fn connect(to: SocketAddr) -> Result<Self, WindowsNetError> {
+        Self::connect_sized(to, StreamBuffers::NONE)
+    }
+
+    /// [`Self::connect`] over a socket whose two buffers are sized as `buffers` states before it
+    /// connects.
+    pub fn connect_sized(to: SocketAddr, buffers: StreamBuffers) -> Result<Self, WindowsNetError> {
         let socket = open_socket(&to, ws::SOCK_STREAM, ws::IPPROTO_TCP)?;
         // Owned from here, so an early return closes it.
         let mut this = Self {
             socket,
             local: to,
             peer: to,
-            event: super::SocketEvent::new(),
+            posted: super::Standing::stream(socket),
         };
+        size_buffers(socket, buffers)?;
         set_flag(socket, ws::IPPROTO_TCP, ws::TCP_NODELAY).map_err(WindowsNetError::NoDelay)?;
         let peer = RawAddr::of(to);
         // SAFETY: `peer` is a live socket address of the length passed.
@@ -83,6 +113,14 @@ impl WindowsTcpSocket {
         this.peer = name_of(socket, ws::getpeername).map_err(WindowsNetError::PeerName)?;
         Ok(this)
     }
+
+    /// Hold what the system keeps of this stream for its reader to `bytes` (`SO_RCVBUF`), where
+    /// it grows that buffer as data arrives otherwise, as the POSIX half's stream does: a peer that
+    /// writes to an end that stopped reading then finds the stream full after that much and what
+    /// its own end holds. The Winsock code of a refusal.
+    pub fn hold_receive_buffer(&self, bytes: i32) -> Result<(), i32> {
+        super::set_option(self.socket, ws::SOL_SOCKET, ws::SO_RCVBUF, &bytes)
+    }
 }
 
 impl WindowsTcpSocket {
@@ -91,14 +129,24 @@ impl WindowsTcpSocket {
     /// [`StreamSocket::connected`] tells when the connection is made. A refusal Winsock knows at
     /// once is the error here.
     pub fn connect_started(to: SocketAddr) -> Result<Self, WindowsNetError> {
+        Self::connect_started_sized(to, StreamBuffers::NONE)
+    }
+
+    /// [`Self::connect_started`] over a socket whose two buffers are sized as `buffers` states
+    /// before it connects.
+    pub fn connect_started_sized(
+        to: SocketAddr,
+        buffers: StreamBuffers,
+    ) -> Result<Self, WindowsNetError> {
         let socket = open_socket(&to, ws::SOCK_STREAM, ws::IPPROTO_TCP)?;
         // Owned from here, so an early return closes it.
         let this = Self {
             socket,
             local: to,
             peer: to,
-            event: super::SocketEvent::new(),
+            posted: super::Standing::stream(socket),
         };
+        size_buffers(socket, buffers)?;
         set_flag(socket, ws::IPPROTO_TCP, ws::TCP_NODELAY).map_err(WindowsNetError::NoDelay)?;
         set_nonblocking(socket, true).map_err(WindowsNetError::NonBlocking)?;
         let peer = RawAddr::of(to);
@@ -162,34 +210,87 @@ impl WindowsTcpSocket {
 }
 
 /// The host's TCP connect as a stack's dial: the stream a `tcp/` link runs over is a plain
-/// connection.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct WindowsTcpDial;
+/// connection. With `stream-socket-buffers` it holds the buffers of its link kind, which every
+/// socket it opens is given beneath what that socket's endpoint states, as upstream lays an
+/// endpoint's parameters over its kind's.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WindowsTcpDial {
+    #[cfg(feature = "stream-socket-buffers")]
+    layer: StreamBuffers,
+}
+
+impl WindowsTcpDial {
+    /// A dial whose sockets keep the kernel's own buffers where their endpoint states none.
+    pub const DEFAULT: Self = Self {
+        #[cfg(feature = "stream-socket-buffers")]
+        layer: StreamBuffers::NONE,
+    };
+
+    /// A dial whose sockets are given `layer`, the buffers of its link kind
+    /// (`transport/link/tcp`, or `transport/link/tls` for the dial a secure channel runs over),
+    /// where their endpoint states none.
+    #[cfg(feature = "stream-socket-buffers")]
+    pub const fn of_layer(layer: StreamBuffers) -> Self {
+        Self { layer }
+    }
+
+    /// The buffers a socket of this dial is given where its endpoint states none.
+    #[cfg(feature = "stream-socket-buffers")]
+    fn layer(&self) -> StreamBuffers {
+        self.layer
+    }
+
+    /// See the form of this function with `stream-socket-buffers`.
+    #[cfg(not(feature = "stream-socket-buffers"))]
+    fn layer(&self) -> StreamBuffers {
+        StreamBuffers::NONE
+    }
+}
 
 impl StreamDial for WindowsTcpDial {
     type Stream = WindowsTcpSocket;
 
     fn dial(&self, to: SocketAddr) -> Result<WindowsTcpSocket, LinkOpenError> {
-        WindowsTcpSocket::connect(to).map_err(open_refused)
+        WindowsTcpSocket::connect_sized(to, self.layer()).map_err(open_refused)
     }
 
     fn dial_started(&self, to: SocketAddr) -> Result<WindowsTcpSocket, LinkOpenError> {
-        WindowsTcpSocket::connect_started(to).map_err(open_refused)
+        WindowsTcpSocket::connect_started_sized(to, self.layer()).map_err(open_refused)
+    }
+
+    // The socket is sized as the endpoint states, over the kind's layer.
+    #[cfg(feature = "stream-socket-buffers")]
+    fn dial_for(
+        &self,
+        to: SocketAddr,
+        peer: DialPeer<'_>,
+    ) -> Result<WindowsTcpSocket, LinkOpenError> {
+        let buffers = endpoint_buffers(peer.endpoint())?.over(self.layer);
+        WindowsTcpSocket::connect_sized(to, buffers).map_err(open_refused)
+    }
+
+    #[cfg(feature = "stream-socket-buffers")]
+    fn dial_started_for(
+        &self,
+        to: SocketAddr,
+        peer: DialPeer<'_>,
+    ) -> Result<WindowsTcpSocket, LinkOpenError> {
+        let buffers = endpoint_buffers(peer.endpoint())?.over(self.layer);
+        WindowsTcpSocket::connect_started_sized(to, buffers).map_err(open_refused)
     }
 
     wz_runtime_coop::with_heap_link_seams! {
-        #[cfg(feature = "alloc")]
-        fn listen(
-            &self,
-            at: SocketAddr,
-        ) -> Result<alloc::boxed::Box<dyn StreamListen<Stream = WindowsTcpSocket>>, LinkOpenError>
-        {
-            WindowsTcpListener::bind(at)
-                .map(|listener| {
-                    alloc::boxed::Box::new(listener)
-                        as alloc::boxed::Box<dyn StreamListen<Stream = WindowsTcpSocket>>
-                })
-                // The port taken or not the host's to bind is the same answer a retry meets.
+        type Listener = WindowsTcpListener;
+
+        fn listen(&self, at: SocketAddr) -> Result<WindowsTcpListener, LinkOpenError> {
+            WindowsTcpListener::bind_sized(at, self.layer()).map_err(open_refused)
+        }
+
+        // The port's socket is sized as the endpoint states, and a connection it accepts takes the
+        // listening socket's context.
+        #[cfg(feature = "stream-socket-buffers")]
+        fn listen_for(&self, at: SocketAddr, endpoint: &str) -> Result<WindowsTcpListener, LinkOpenError> {
+            WindowsTcpListener::bind_sized(at, endpoint_buffers(endpoint)?.over(self.layer))
                 .map_err(open_refused)
         }
     }
@@ -205,8 +306,8 @@ impl StreamDial for WindowsTcpDial {
 pub struct WindowsTcpListener {
     socket: ws::SOCKET,
     local: SocketAddr,
-    /// The event a wait names the port by, associated once a wait names it.
-    event: super::SocketEvent,
+    /// The `AcceptEx` the port keeps standing while a session's waits hold it.
+    posted: super::Standing,
 }
 
 impl WindowsTcpListener {
@@ -217,13 +318,20 @@ impl WindowsTcpListener {
     /// Listen on `at`, over a socket of its family (port 0: the system picks one, read back with
     /// [`StreamListen::local`]).
     pub fn bind(at: SocketAddr) -> Result<Self, WindowsNetError> {
+        Self::bind_sized(at, StreamBuffers::NONE)
+    }
+
+    /// [`Self::bind`] over a socket whose two buffers are sized as `buffers` states before it
+    /// binds.
+    pub fn bind_sized(at: SocketAddr, buffers: StreamBuffers) -> Result<Self, WindowsNetError> {
         let socket = open_socket(&at, ws::SOCK_STREAM, ws::IPPROTO_TCP)?;
         // Owned from here, so an early return closes it.
         let mut this = Self {
             socket,
             local: at,
-            event: super::SocketEvent::new(),
+            posted: super::Standing::listener(socket, at),
         };
+        size_buffers(socket, buffers)?;
         // The listener never waits: a pass of the node's loop asks, and nothing queued is an
         // answer.
         set_nonblocking(socket, true).map_err(WindowsNetError::NonBlocking)?;
@@ -250,74 +358,111 @@ impl StreamListen for WindowsTcpListener {
     }
 
     wz_runtime_coop::with_heap_link_seams! {
-        // The port's event, set while a connection is queued on it.
+        // The port's socket, whose `AcceptEx` completes on the session's port.
         fn input_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
-            Some(self.event.wait_on(self.socket, ws::FD_ACCEPT))
+            Some(wz_runtime_coop::session_drive::WaitOn::Socket(self.socket))
         }
-
     }
 
     fn accept(&self) -> Result<Option<WindowsTcpSocket>, LinkOpenError> {
-        // `accept` records the port's event again while another connection is queued.
-        self.event.before_read(self.socket);
+        match self.posted.accept() {
+            Some(Ok(Some(socket))) => {
+                // `AcceptEx` leaves the socket without the listener's context, which the calls
+                // that read its names and shut it down need.
+                let listener = self.socket;
+                // SAFETY: the option's value is the listener's handle, of the length passed; both
+                // sockets are live.
+                let rc = unsafe {
+                    ws::setsockopt(
+                        socket,
+                        ws::SOL_SOCKET,
+                        ws::SO_UPDATE_ACCEPT_CONTEXT,
+                        (&listener as *const ws::SOCKET).cast(),
+                        core::mem::size_of::<ws::SOCKET>() as i32,
+                    )
+                };
+                if rc != 0 {
+                    close(socket);
+                    return Ok(None);
+                }
+                return Ok(self.taken(socket));
+            }
+            Some(Ok(None)) => return Ok(None),
+            Some(Err(code)) => return accept_refused(code),
+            None => {}
+        }
         // SAFETY: a null address and length ask for no peer name; the socket is this listener's
         // own.
         let socket =
             unsafe { ws::accept(self.socket, core::ptr::null_mut(), core::ptr::null_mut()) };
         if socket == ws::INVALID_SOCKET {
-            return match last_error() {
-                // Nothing waits, or the connection gave up or was lost on the way before it was
-                // taken, which leaves nothing to take either.
-                ws::WSAEWOULDBLOCK
-                | ws::WSAEINTR
-                | ws::WSAECONNRESET
-                | ws::WSAECONNABORTED
-                | ws::WSAENETDOWN
-                | ws::WSAENETRESET
-                | ws::WSAEHOSTDOWN
-                | ws::WSAEHOSTUNREACH
-                | ws::WSAENETUNREACH => Ok(None),
-                // No socket or buffer to give it: the connection stays queued and a later call
-                // tries again, as a full table is retried.
-                ws::WSAEMFILE | ws::WSAENOBUFS => Err(LinkOpenError::Exhausted),
-                // The listening socket itself is bad: no later call mends it.
-                _ => Err(LinkOpenError::Unsupported),
-            };
+            return accept_refused(last_error());
         }
+        Ok(self.taken(socket))
+    }
+}
+
+impl WindowsTcpListener {
+    /// The stream a connection taken on `socket` is, set up as a dialled one is; `None` where it
+    /// was reset before the set-up, which leaves nothing to take.
+    fn taken(&self, socket: ws::SOCKET) -> Option<WindowsTcpSocket> {
         // Owned from here, so an early return closes it.
-        // The accepted socket holds the port's association until its own naming replaces it,
-        // and the port's mask names nothing a connected socket records.
         let mut stream = WindowsTcpSocket {
             socket,
             local: self.local,
             peer: self.local,
-            event: super::SocketEvent::new(),
+            posted: super::Standing::stream(socket),
         };
         // A connection reset between the accept and these calls is one that gave up: nothing to
-        // take, and the close above is the answer its peer already has. An accepted socket
-        // inherits the listener's non-blocking mode on Windows, which is the mode a dialled one
-        // is given too: its reads do not wait, and a write is tried first.
+        // take, and the close is the answer its peer already has. A socket `accept` made inherits
+        // the listener's non-blocking mode on Windows and one `AcceptEx` was handed does not, so
+        // each is given the mode a dialled one is: its reads do not wait, and a write is tried
+        // first.
         if !keep_from_children(socket)
             || set_nonblocking(socket, true).is_err()
             || set_flag(socket, ws::IPPROTO_TCP, ws::TCP_NODELAY).is_err()
         {
-            return Ok(None);
+            return None;
         }
         let (Ok(local), Ok(peer)) = (
             name_of(socket, ws::getsockname),
             name_of(socket, ws::getpeername),
         ) else {
-            return Ok(None);
+            return None;
         };
         stream.local = local;
         stream.peer = peer;
-        Ok(Some(stream))
+        Some(stream)
+    }
+}
+
+/// An accept that failed with `code` as the listener's answer.
+fn accept_refused(code: i32) -> Result<Option<WindowsTcpSocket>, LinkOpenError> {
+    match code {
+        // Nothing waits, or the connection gave up or was lost on the way before it was taken,
+        // which leaves nothing to take either.
+        ws::WSAEWOULDBLOCK
+        | ws::WSAEINTR
+        | ws::WSAECONNRESET
+        | ws::WSAECONNABORTED
+        | ws::WSAENETDOWN
+        | ws::WSAENETRESET
+        | ws::WSAEHOSTDOWN
+        | ws::WSAEHOSTUNREACH
+        | ws::WSAENETUNREACH => Ok(None),
+        // No socket or buffer to give it: the connection stays queued and a later call tries
+        // again, as a full table is retried.
+        ws::WSAEMFILE | ws::WSAENOBUFS => Err(LinkOpenError::Exhausted),
+        // The listening socket itself is bad: no later call mends it.
+        _ => Err(LinkOpenError::Unsupported),
     }
 }
 
 impl Drop for WindowsTcpListener {
     fn drop(&mut self) {
-        close(self.socket);
+        if self.posted.end() {
+            close(self.socket);
+        }
     }
 }
 
@@ -336,15 +481,21 @@ impl StreamSocket for WindowsTcpSocket {
         }
     }
 
+    // The adapter table is read where the host's interfaces are, a module of `host-multicast`;
+    // without it the stream's NICs are undetermined.
+    #[cfg(feature = "host-multicast")]
+    fn interfaces_of(&self, address: core::net::IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+        crate::interfaces::interface_names_of_address(address, each)
+    }
+
     const WRITES_NOW: bool = true;
 
     // `WSASend` on the non-blocking socket, which takes what Winsock has room for at that moment,
     // `WSAEWOULDBLOCK` being nothing taken: one call for a frame it takes whole. The rest of one
-    // taken in part is offered again until Winsock takes it or says it has no room, since only a
-    // send that found none records the room that comes after on the socket's event, which a link
-    // that owes the rest waits for. A write longer than a `u32` offers that much at a time, and
-    // what it took says so. A failure after a part was taken answers the part, and the next write
-    // meets it.
+    // taken in part is offered again until Winsock takes it or says it has no room, so a link
+    // that owes the rest waits for room only when the stack has none. A write longer than a `u32`
+    // offers that much at a time, and what it took says so. A failure after a part was taken
+    // answers the part, and the next write meets it.
     fn write(&self, bytes: &[u8]) -> Result<usize, WindowsNetError> {
         let mut taken = 0usize;
         while let Some(rest) = bytes.get(taken..).filter(|rest| !rest.is_empty()) {
@@ -405,6 +556,10 @@ impl StreamSocket for WindowsTcpSocket {
     }
 
     fn wait_readable(&self, timeout_ms: c_int) {
+        // A receive standing into the link's buffer would take the bytes the poll waits for.
+        if self.posted.settle_read() {
+            return;
+        }
         poll_readable(self.socket, timeout_ms);
     }
 
@@ -418,13 +573,55 @@ impl StreamSocket for WindowsTcpSocket {
         (room, super::WindowsClock.now_us().saturating_sub(started))
     }
 
+    // Read in the call; on a socket a session's waits hold, a receive of no bytes then stands, so
+    // the session's wait ends when more is queued.
+    fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, WindowsNetError> {
+        self.posted.read_in_call(|| self.recv_now(buf))
+    }
+
+    const COMPLETES_INTO_BUFFER: bool = super::Standing::POSTS;
+
+    unsafe fn read_posted(&self, buf: &mut [u8]) -> Result<Option<usize>, WindowsNetError> {
+        // SAFETY: the caller keeps the trait's contract for `buf`, which is what the receive
+        // posted into it needs.
+        match unsafe { self.posted.read(buf) } {
+            Some(Ok(got)) => Ok(got),
+            Some(Err(code)) => Err(WindowsNetError::Recv(code)),
+            None => self.try_read(buf),
+        }
+    }
+
+    fn posted_read(&self) -> wz_runtime_coop::session_drive::PostedRead {
+        self.posted.standing()
+    }
+
+    // The sending half alone: the peer reads what was sent, then the FIN. Winsock resets a
+    // connection whose receiving half is shut while input is queued on it or arrives after
+    // (`SD_RECEIVE`), and a reset throws away what the stream had still to send.
+    fn shutdown(&self) {
+        // SAFETY: value arguments on this socket's own handle. A stream already shut is not an
+        // error worth reporting here: the link is ending either way.
+        unsafe { ws::shutdown(self.socket, ws::SD_SEND) };
+    }
+
+    wz_runtime_coop::with_heap_link_seams! {
+        // The socket itself, whose receive completes on the session's port.
+        fn input_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
+            Some(wz_runtime_coop::session_drive::WaitOn::Socket(self.socket))
+        }
+
+        // The socket itself: a wait for room asks the stack, as a send that waits does.
+        fn room_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
+            Some(wz_runtime_coop::session_drive::WaitOn::Socket(self.socket))
+        }
+    }
+}
+
+impl WindowsTcpSocket {
     // The socket does not block (it is made so at its connect and its accept), so the read is
     // asked at once and a stream with nothing queued answers `WSAEWOULDBLOCK`: one call, as the
     // POSIX half's `MSG_DONTWAIT` read is, where a poll first made a read of what is queued two.
-    fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, WindowsNetError> {
-        // `recv` records the event again while bytes are left after it; the end of the stream,
-        // recorded once, keeps it set (`SocketEvent`).
-        self.event.before_read(self.socket);
+    fn recv_now(&self, buf: &mut [u8]) -> Result<Option<usize>, WindowsNetError> {
         let room = i32::try_from(buf.len()).unwrap_or(i32::MAX);
         // SAFETY: `buf` is live and writable for the length passed; the socket does not block, so
         // the read does not wait.
@@ -437,29 +634,13 @@ impl StreamSocket for WindowsTcpSocket {
         }
         Ok(Some(got as usize))
     }
-
-    fn shutdown(&self) {
-        // SAFETY: value arguments on this socket's own handle. A stream already shut is not an
-        // error worth reporting here: the link is ending either way.
-        unsafe { ws::shutdown(self.socket, ws::SD_BOTH) };
-    }
-
-    wz_runtime_coop::with_heap_link_seams! {
-        fn input_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
-            Some(self.event.wait_on(self.socket, STREAM_EVENTS))
-        }
-
-        // The socket itself: a wait for room asks the stack, as a send that waits does.
-        fn room_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
-            Some(wz_runtime_coop::session_drive::WaitOn::Socket(self.socket))
-        }
-
-    }
 }
 
 impl Drop for WindowsTcpSocket {
     fn drop(&mut self) {
-        close(self.socket);
+        if self.posted.end() {
+            close(self.socket);
+        }
     }
 }
 
@@ -526,6 +707,168 @@ mod tests {
         on != 0
     }
 
+    /// The socket buffer `option` (`SO_SNDBUF`, `SO_RCVBUF`) the system reports of `socket`.
+    #[cfg(feature = "stream-socket-buffers")]
+    fn buffer_of(socket: ws::SOCKET, option: i32) -> i32 {
+        let mut bytes: i32 = 0;
+        let mut len = core::mem::size_of::<i32>() as i32;
+        // SAFETY: `bytes` and `len` are live and writable, and `len` is `bytes`'s size.
+        let rc = unsafe {
+            ws::getsockopt(
+                socket,
+                ws::SOL_SOCKET,
+                option,
+                (&mut bytes as *mut i32).cast(),
+                &mut len,
+            )
+        };
+        assert_eq!(rc, 0, "the system reports the buffer");
+        bytes
+    }
+
+    /// A dial and a port size their sockets as the endpoint's `#config` states, the system
+    /// reporting what it reports of a socket set to the same sizes directly; an endpoint that
+    /// states none leaves the system's own, and a value the grammar refuses opens nothing. Turned
+    /// red by a dial or a listener that drops the endpoint (`StreamDial::dial_for` and
+    /// `listen_for` left to the provided forms, which refuse).
+    #[cfg(feature = "stream-socket-buffers")]
+    #[test]
+    fn a_dial_and_a_port_size_their_sockets_as_the_endpoint_states() {
+        const SEND: i32 = 8192;
+        const RECEIVE: i32 = 16384;
+        let control = open_socket(&at(0), ws::SOCK_STREAM, ws::IPPROTO_TCP).expect("a control");
+        assert_eq!(
+            set_option(control, ws::SOL_SOCKET, ws::SO_SNDBUF, &SEND),
+            Ok(())
+        );
+        assert_eq!(
+            set_option(control, ws::SOL_SOCKET, ws::SO_RCVBUF, &RECEIVE),
+            Ok(())
+        );
+        let (send, receive) = (
+            buffer_of(control, ws::SO_SNDBUF),
+            buffer_of(control, ws::SO_RCVBUF),
+        );
+        close(control);
+
+        let port = WindowsTcpListener::bind_sized(
+            at(0),
+            endpoint_buffers("tcp/127.0.0.1:0#so_sndbuf=8192;so_rcvbuf=16384")
+                .expect("the endpoint's buffers"),
+        )
+        .expect("a sized port");
+        assert_eq!(buffer_of(port.socket, ws::SO_RCVBUF), receive);
+        let to = port.local();
+        let text = std::format!("tcp/127.0.0.1:{}#so_rcvbuf=16384;so_sndbuf=8192", to.port());
+        let near = WindowsTcpDial::DEFAULT
+            .dial_for(to, DialPeer::of(&text))
+            .expect("a sized dial");
+        assert_eq!(buffer_of(near.socket, ws::SO_SNDBUF), send);
+        assert_eq!(buffer_of(near.socket, ws::SO_RCVBUF), receive);
+        let started = WindowsTcpDial::DEFAULT
+            .dial_started_for(to, DialPeer::of(&text))
+            .expect("a sized dial begun");
+        assert_eq!(buffer_of(started.socket, ws::SO_RCVBUF), receive);
+        let plain = WindowsTcpDial::DEFAULT
+            .dial_for(to, DialPeer::of("tcp/127.0.0.1:1"))
+            .expect("CONTROL: a dial of an endpoint that states no buffer");
+        assert_ne!(
+            buffer_of(plain.socket, ws::SO_RCVBUF),
+            receive,
+            "CONTROL: the system's own buffer differs"
+        );
+        assert_eq!(
+            WindowsTcpDial::DEFAULT
+                .dial_for(to, DialPeer::of("tcp/127.0.0.1:1#so_rcvbuf=big"))
+                .err(),
+            Some(LinkOpenError::Unsupported)
+        );
+        wz_runtime_coop::with_heap_link_seams! {
+            #[cfg(feature = "alloc")]
+            {
+                let listened = WindowsTcpDial::DEFAULT
+                    .listen_for(at(0), "tcp/127.0.0.1:0#so_rcvbuf=16384")
+                    .expect("a sized port through the dial");
+                assert_ne!(listened.local().port(), 0);
+                assert!(WindowsTcpDial::DEFAULT
+                    .listen_for(at(0), "tcp/127.0.0.1:0#so_sndbuf=-1")
+                    .is_err());
+            }
+        }
+        drop(port);
+    }
+
+    /// A dial of a kind's layer gives each socket it opens the layer where the endpoint states no
+    /// buffer, the endpoint's own laid over it key by key, a dial no endpoint names and a port
+    /// alike, each read back from the system against a socket set directly; the dial of no layer
+    /// is the CONTROL. Turned red by a dial that drops its layer (`layer()` answering `NONE`) or
+    /// lays it over the endpoint's own.
+    #[cfg(feature = "stream-socket-buffers")]
+    #[test]
+    fn a_dial_of_a_kinds_layer_sizes_its_sockets_beneath_the_endpoints_own() {
+        let systems = |option: i32, bytes: i32| {
+            let probe = open_socket(&at(0), ws::SOCK_STREAM, ws::IPPROTO_TCP).expect("a probe");
+            assert_eq!(set_option(probe, ws::SOL_SOCKET, option, &bytes), Ok(()));
+            let size = buffer_of(probe, option);
+            close(probe);
+            size
+        };
+        let (send, receive, endpoints) = (
+            systems(ws::SO_SNDBUF, 8192),
+            systems(ws::SO_RCVBUF, 16384),
+            systems(ws::SO_RCVBUF, 32768),
+        );
+        let layered = WindowsTcpDial::of_layer(StreamBuffers {
+            send: Some(8192),
+            receive: Some(16384),
+        });
+        assert_ne!(layered, WindowsTcpDial::DEFAULT);
+        let port = WindowsTcpListener::bind(at(0)).expect("a port");
+        let to = port.local();
+
+        let plain = WindowsTcpDial::DEFAULT.dial(to).expect("CONTROL: a dial");
+        assert_ne!(
+            buffer_of(plain.socket, ws::SO_RCVBUF),
+            receive,
+            "CONTROL: the system's own buffer differs"
+        );
+        let near = layered.dial(to).expect("a dial of the layer");
+        assert_eq!(buffer_of(near.socket, ws::SO_SNDBUF), send);
+        assert_eq!(buffer_of(near.socket, ws::SO_RCVBUF), receive);
+        let started = layered.dial_started(to).expect("a dial of the layer begun");
+        assert_eq!(buffer_of(started.socket, ws::SO_RCVBUF), receive);
+        let unnamed = layered
+            .dial_for(to, DialPeer::NONE)
+            .expect("a dial no endpoint names");
+        assert_eq!(buffer_of(unnamed.socket, ws::SO_RCVBUF), receive);
+        let text = std::format!("tcp/127.0.0.1:{}#so_rcvbuf=32768", to.port());
+        let over = layered
+            .dial_for(to, DialPeer::of(&text))
+            .expect("a dial of the endpoint over the layer");
+        assert_eq!(buffer_of(over.socket, ws::SO_SNDBUF), send, "the layer's");
+        assert_eq!(
+            buffer_of(over.socket, ws::SO_RCVBUF),
+            endpoints,
+            "the endpoint's own"
+        );
+        let over = layered
+            .dial_started_for(to, DialPeer::of(&text))
+            .expect("a dial of the endpoint over the layer begun");
+        assert_eq!(buffer_of(over.socket, ws::SO_RCVBUF), endpoints);
+        wz_runtime_coop::with_heap_link_seams! {
+            #[cfg(feature = "alloc")]
+            {
+                let listened = layered.listen(at(0)).expect("a port of the layer");
+                assert_ne!(listened.local().port(), 0);
+                let listened = layered
+                    .listen_for(at(0), "tcp/127.0.0.1:0#so_rcvbuf=32768")
+                    .expect("a port of the endpoint over the layer");
+                assert_ne!(listened.local().port(), 0);
+            }
+        }
+        drop(port);
+    }
+
     /// A listener on a port the system picked, and that port.
     fn listening() -> (WindowsTcpListener, u16) {
         let listener = WindowsTcpListener::bind(at(0)).expect("a listener");
@@ -544,6 +887,40 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         panic!("no connection arrived");
+    }
+
+    /// A stream's receive buffer held small is the one the system reports, where it began larger.
+    /// Turned red by a hold that sets another option or none.
+    #[test]
+    fn a_held_receive_buffer_is_the_one_the_system_reports() {
+        const ASKED: i32 = 4096;
+        let (near, _far) = pair();
+        let reported = |stream: &WindowsTcpSocket| {
+            let mut bytes: i32 = 0;
+            let mut len = core::mem::size_of::<i32>() as i32;
+            // SAFETY: `bytes` and `len` are live and writable, and `len` is `bytes`'s size.
+            let rc = unsafe {
+                ws::getsockopt(
+                    stream.socket,
+                    ws::SOL_SOCKET,
+                    ws::SO_RCVBUF,
+                    (&mut bytes as *mut i32).cast(),
+                    &mut len,
+                )
+            };
+            assert_eq!(rc, 0, "the system reports the buffer");
+            bytes
+        };
+        assert!(
+            reported(&near) > ASKED,
+            "CONTROL: the stream began with a larger buffer"
+        );
+        assert_eq!(near.hold_receive_buffer(ASKED), Ok(()));
+        let held = reported(&near);
+        assert!(
+            (1..=2 * ASKED).contains(&held),
+            "the system holds {held} bytes for a buffer of {ASKED}"
+        );
     }
 
     #[test]
@@ -867,7 +1244,7 @@ mod tests {
             use wz_runtime_coop::session_drive::LinkWaits;
             let (near, _far) = pair();
             let on = near.room_wait().expect("the stream's handle");
-            let waits = super::super::WindowsWaits;
+            let waits = super::super::WindowsWaits::holding(8);
             assert!(waits.wait_room(on, 1_000), "an empty stream takes bytes");
             let chunk = [0x5au8; 1024];
             let mut written = 0usize;

@@ -36,6 +36,7 @@ use wz_session_core::declare::liveliness_sample::LivelinessSampleKind;
 
 use crate::abi::z_loaned_keyexpr_t;
 use crate::ffi::guarded;
+use crate::option_defaults::{write_defaults, Defaults};
 use crate::pubsub::{liveliness_sink, z_moved_closure_sample_t, z_owned_subscriber_t};
 use crate::refusal::Door;
 use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
@@ -52,7 +53,7 @@ pub struct z_liveliness_token_options_t {
 /// pico `z_liveliness_subscriber_options_t` — `{ bool history }`
 /// (`api/liveliness.h:89-91`), 1 B measured. `history` requests the peer's
 /// CURRENT-state replay at declare time, which wz carries as the `history` of the port's
-/// liveliness subscriber order (`EntityOrder::LivelinessSubscriber`).
+/// liveliness subscriber order (`EntityOrder::liveliness_subscriber`).
 #[repr(C)]
 pub struct z_liveliness_subscriber_options_t {
     pub history: bool,
@@ -89,8 +90,8 @@ unsafe fn token_order(
     _options: *const c_void,
     _engine: &EngineHold,
     _then: Option<wz_capi_port::LetGo>,
-) -> wz_capi_port::EntityOrder {
-    wz_capi_port::EntityOrder::Token
+) -> crate::session::Order {
+    wz_capi_port::EntityOrder::token()
 }
 
 /// A token's facts. R2959 — pico declares the whole key, announces the token on that declaration,
@@ -112,10 +113,7 @@ pub(crate) static TOKEN_FACTS: crate::door::EntityFacts = crate::door::EntityFac
 /// that keeps the token's row itself, on the links of `links` (the composite's set, `Any` for
 /// none). Answers the row, which its owner retracts on the session's engine. `existing` is the
 /// caller's own key when it is already a declaration, which is shared rather than declared again.
-#[cfg(any(
-    feature = "advanced",
-    all(test, not(feature = "engine-tokio"), feature = "peer")
-))]
+#[cfg(any(feature = "advanced", all(test, feature = "peer")))]
 pub(crate) fn declare_token(
     session: crate::write_filter::PicoSession<'_>,
     keyexpr: &str,
@@ -129,11 +127,14 @@ pub(crate) fn declare_token(
         keyexpr,
         existing,
         None,
-        wz_capi_port::EntityOrder::Token,
+        wz_capi_port::EntityOrder::token(),
         links,
     )
     .map(|declared| declared.id)
 }
+
+/// The defaults [`z_liveliness_token_options_default`] writes: its one byte zero.
+static TOKEN_DEFAULTS: Defaults = Defaults::of::<z_liveliness_token_options_t>(&[]);
 
 /// Default token options (pico `z_liveliness_token_options_default`).
 #[no_mangle]
@@ -144,10 +145,14 @@ pub unsafe extern "C" fn z_liveliness_token_options_default(
         if options.is_null() {
             return Z_ERR_NULL;
         }
-        (*options).__dummy = 0;
+        // SAFETY: the caller's.
+        unsafe { write_defaults(options.cast(), &TOKEN_DEFAULTS) };
         Z_OK
     })
 }
+
+/// The defaults [`z_liveliness_subscriber_options_default`] writes: no history.
+static SUBSCRIBER_DEFAULTS: Defaults = Defaults::of::<z_liveliness_subscriber_options_t>(&[]);
 
 /// Default liveliness-subscriber options (pico
 /// `z_liveliness_subscriber_options_default`). `history = false` — future
@@ -160,7 +165,8 @@ pub unsafe extern "C" fn z_liveliness_subscriber_options_default(
         if options.is_null() {
             return Z_ERR_NULL;
         }
-        (*options).history = false;
+        // SAFETY: the caller's.
+        unsafe { write_defaults(options.cast(), &SUBSCRIBER_DEFAULTS) };
         Z_OK
     })
 }
@@ -304,12 +310,13 @@ pub(crate) static LIVELINESS_SUBSCRIBER: crate::door::DeclareRow = crate::door::
 
 /// The background liveliness subscriber door's row: no handle will undeclare it, and the row keeps
 /// the closure until the session's close lets it go.
-static BACKGROUND_LIVELINESS_SUBSCRIBER: crate::door::DeclareRow = crate::door::DeclareRow {
-    takes_closure: true,
-    out_bytes: crate::door::out_bytes::<z_owned_subscriber_t>(),
-    declare: crate::door::Declare::Entity(&LIVELINESS_SUBSCRIBER_FACTS),
-    background: true,
-};
+pub(crate) static BACKGROUND_LIVELINESS_SUBSCRIBER: crate::door::DeclareRow =
+    crate::door::DeclareRow {
+        takes_closure: true,
+        out_bytes: crate::door::out_bytes::<z_owned_subscriber_t>(),
+        declare: crate::door::Declare::Entity(&LIVELINESS_SUBSCRIBER_FACTS),
+        background: true,
+    };
 
 /// The liveliness subscriber's order: the moved sample closure adopted into the row's sink, which
 /// lets a background subscriber's session hold go after the closure, and whether the tokens
@@ -323,16 +330,13 @@ unsafe fn liveliness_subscriber_order(
     options: *const c_void,
     _engine: &EngineHold,
     then: Option<wz_capi_port::LetGo>,
-) -> wz_capi_port::EntityOrder {
+) -> crate::session::Order {
     // SAFETY: the caller's.
     let closure = unsafe { crate::pubsub::adopt_sample_closure(callback.cast()) };
     let options = options.cast::<z_liveliness_subscriber_options_t>();
     // SAFETY: the caller's: null or liveliness subscriber options.
     let history = !options.is_null() && unsafe { (*options).history };
-    wz_capi_port::EntityOrder::LivelinessSubscriber {
-        history,
-        sink: liveliness_sink(closure, then),
-    }
+    wz_capi_port::EntityOrder::liveliness_subscriber(history, liveliness_sink(closure, then))
 }
 
 /// A liveliness subscriber's facts. R2959 — pico declares the WHOLE key for a liveliness
@@ -381,7 +385,7 @@ pub(crate) unsafe fn declare_liveliness_subscriber_in(
         keyexpr,
         existing,
         None,
-        wz_capi_port::EntityOrder::LivelinessSubscriber { history, sink },
+        wz_capi_port::EntityOrder::liveliness_subscriber(history, sink),
         wz_session_core::link_restriction::LinkRestriction::Any,
     )
 }
@@ -442,10 +446,10 @@ pub(crate) static LIVELINESS_GET_MOVED: crate::get::GetFacts = crate::get::GetFa
 };
 
 /// The upstream layout this struct must match, measured against the reference
-/// build's header. Pinned by OFFSET as well as size for the R311y562 reason: a
+/// build's header. Pinned by OFFSET as well as size, because a
 /// wrong size can mean a harmless missing tail or a displaced field, and only an
 /// offset tells those apart. The mechanical gate
-/// (`crates/wz-integration-tests/tests/pico_abi_option_layout.rs`) is what
+/// (`tests/pico_abi_option_layout.rs`) is what
 /// notices upstream MOVING the field; this const is the compile-time floor under
 /// it. Without the unstable API the struct is the 8 B timeout alone.
 ///
@@ -471,6 +475,12 @@ const _: () = {
 #[cfg(all(feature = "liveliness-get", not(feature = "unstable-api")))]
 const _: () = assert!(core::mem::size_of::<z_liveliness_get_options_t>() == 8);
 
+/// The defaults [`z_liveliness_get_options_default`] writes: a zero timeout and, with
+/// `unstable-api`, no token.
+#[cfg(feature = "liveliness-get")]
+pub(crate) static LIVELINESS_GET_DEFAULTS: Defaults =
+    Defaults::of::<z_liveliness_get_options_t>(&[]);
+
 /// Fill default liveliness-get options (pico `z_liveliness_get_options_default`,
 /// `src/api/liveliness.c:111`).
 #[cfg(feature = "liveliness-get")]
@@ -482,16 +492,10 @@ pub unsafe extern "C" fn z_liveliness_get_options_default(
         if options.is_null() {
             return Z_ERR_NULL;
         }
-        (*options).timeout_ms = 0;
-        // R311y575 — upstream writes this too (`src/api/liveliness.c:114`), and
-        // not writing it was the OBSERVABLE half of the 8-vs-16 byte defect: a
-        // caller's 16-byte struct kept whatever its stack held in the tail, so
-        // the very next thing a drop-in program does with these options differs
-        // from upstream on uninitialised memory.
-        #[cfg(feature = "unstable-api")]
-        {
-            (*options).cancellation_token = core::ptr::null_mut();
-        }
+        // The whole struct, its token among it with `unstable-api` (upstream writes it too,
+        // `src/api/liveliness.c:114`): a caller's struct keeps nothing its stack held.
+        // SAFETY: the caller's.
+        unsafe { write_defaults(options.cast(), &LIVELINESS_GET_DEFAULTS) };
         Z_OK
     })
 }
@@ -534,6 +538,7 @@ pub unsafe extern "C" fn z_liveliness_get(
                 zs,
                 keyexpr,
                 options,
+                links: crate::door_links::DoorLinks::NONE,
             },
             core::ptr::null(),
             0,
@@ -544,7 +549,8 @@ pub unsafe extern "C" fn z_liveliness_get(
 }
 
 /// What a liveliness get on the session `zs` names asks under: the session's, as every get a
-/// session asks reads it (`crate::get::session_source`), with how long the snapshot stands.
+/// session asks reads it (`crate::get::session_source`), with how long the snapshot stands and
+/// the set of links `links` admitted, which a refused set answers before the session is read.
 ///
 /// # Safety
 /// `zs` and `keyexpr` are null or live loans; `options` is null or valid.
@@ -553,6 +559,7 @@ pub(crate) unsafe fn source_of<'a>(
     zs: *const z_loaned_session_t,
     keyexpr: *const z_loaned_keyexpr_t,
     options: *mut z_liveliness_get_options_t,
+    links: crate::door_links::DoorLinks,
     closure: crate::get::CReplyClosure,
 ) -> Result<crate::get::GetSource<'a>, ZResult> {
     // A NULL options pointer is pico's "defaults", not an error.
@@ -573,7 +580,7 @@ pub(crate) unsafe fn source_of<'a>(
         keyexpr,
         crate::get::Asks::Tokens { timeout_ms },
         Ok(None),
-        crate::door_links::DoorLinks::NONE,
+        links,
         closure,
     )
 }
@@ -627,6 +634,33 @@ mod tests {
     use core::sync::atomic::{AtomicUsize, Ordering};
     use wz_session_core::declare::liveliness_sample::LivelinessSample;
 
+    /// The token's and the subscriber's defaults are written by their own rows through the one
+    /// writer: zero bytes, no history, and NULL refused. Turned red by a default door that writes
+    /// its struct itself or by another door's row.
+    #[test]
+    fn each_liveliness_default_is_written_by_its_row() {
+        use crate::option_defaults::defaulted;
+        // SAFETY: each door fills a struct of its own type, or refuses NULL.
+        unsafe {
+            let token = defaulted(&TOKEN_DEFAULTS, |at| {
+                assert_eq!(z_liveliness_token_options_default(at.cast()), Z_OK);
+            });
+            assert!(token.iter().all(|byte| *byte == 0), "the token's byte zero");
+            let subscriber = defaulted(&SUBSCRIBER_DEFAULTS, |at| {
+                assert_eq!(z_liveliness_subscriber_options_default(at.cast()), Z_OK);
+            });
+            assert!(subscriber.iter().all(|byte| *byte == 0), "no history");
+            assert_eq!(
+                z_liveliness_token_options_default(core::ptr::null_mut()),
+                Z_ERR_NULL
+            );
+            assert_eq!(
+                z_liveliness_subscriber_options_default(core::ptr::null_mut()),
+                Z_ERR_NULL
+            );
+        }
+    }
+
     static CALLS: AtomicUsize = AtomicUsize::new(0);
     static DROPS: AtomicUsize = AtomicUsize::new(0);
     /// The kind of the last sample the C callback was handed.
@@ -657,11 +691,14 @@ mod tests {
         let context = 0x5c_usize as *mut c_void;
         let closure = crate::pubsub::CClosure::uncounted(context, Some(noted), Some(dropped));
         let sink = liveliness_sink(closure, None);
-        sink.call(LivelinessSample {
-            kind: LivelinessSampleKind::Delete,
-            keyexpr: "demo/alive",
-            token_id: 1,
-        });
+        wz_session_core::callbacks::LivelinessCallback::hand(
+            &sink,
+            LivelinessSample {
+                kind: LivelinessSampleKind::Delete,
+                keyexpr: "demo/alive",
+                token_id: 1,
+            },
+        );
         assert_eq!(CALLS.load(Ordering::SeqCst), 1, "the change handed");
         assert_eq!(
             KIND.load(Ordering::SeqCst),
@@ -716,7 +753,7 @@ mod tests {
     /// Turned red by a request that covers the key's non-wild prefix alone (the program's hold
     /// declares the whole key anew, a count of one), or a key step whose hold the record does not
     /// take over (a count of three).
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[cfg(feature = "peer")]
     #[test]
     fn a_tokens_door_declares_its_whole_key_and_its_record_holds_it_once() {
         use crate::session::{
@@ -738,7 +775,7 @@ mod tests {
         )
         .expect("declared");
         let held =
-            wz_capi_port::SessionEngine::acquire_keyexpr(EngineHold::as_ref(&engine), "demo/tok/*")
+            wz_capi_port::SessionApi::acquire_keyexpr(EngineHold::as_ref(&engine), "demo/tok/*")
                 .expect("room for a hold");
         // SAFETY: the declaration's row stands while the token's record holds it, which it does
         // until the token is dropped below, after the last read of the count.
@@ -750,7 +787,7 @@ mod tests {
         );
         held.release(EngineHold::as_ref(&engine));
         assert_eq!(count.holds(), 1, "the token's record holds it alone");
-        wz_capi_port::SessionEngine::undeclare_entity(EngineHold::as_ref(&engine), token);
+        wz_capi_port::SessionApi::undeclare_entity(EngineHold::as_ref(&engine), token);
         drop(engine);
         // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
@@ -775,7 +812,7 @@ mod tests {
     /// does nothing. The CONTROL is the session's count of its engine before the declaration.
     /// Turned red by a release that leaves the row standing, one that keeps the count, or a block
     /// that holds anything but the handle.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[cfg(feature = "peer")]
     #[test]
     fn a_tokens_block_holds_its_row_and_its_undeclaration_retracts_it_once() {
         use crate::entity_handle::entity_of;
@@ -783,8 +820,6 @@ mod tests {
             engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
             z_session_move,
         };
-        use wz_capi_port::SessionEngine;
-
         let mut session = listening_on_loopback();
         // SAFETY: the session is live and owned by this frame.
         let loaned = unsafe { z_session_loan(&session) };
@@ -805,7 +840,7 @@ mod tests {
         let declared = unsafe { entity_of(z_liveliness_token_loan(&token).cast()) };
         let row = declared.expect("the block holds the handle").row();
         assert!(
-            SessionEngine::entity_id_of(EngineHold::as_ref(&engine), row).is_some(),
+            wz_capi_port::SessionApi::entity_id_of(EngineHold::as_ref(&engine), row).is_some(),
             "the row stands"
         );
         assert_eq!(
@@ -820,7 +855,7 @@ mod tests {
                 Z_OK
             );
             assert!(
-                SessionEngine::entity_id_of(EngineHold::as_ref(&engine), row).is_none(),
+                wz_capi_port::SessionApi::entity_id_of(EngineHold::as_ref(&engine), row).is_none(),
                 "its undeclaration retracted it"
             );
             assert_eq!(

@@ -915,10 +915,7 @@ impl<K: RowKind, const N: usize> LentRows<'_, K, N> {
     #[inline]
     pub fn iter(&self) -> Rows<'_, K> {
         Rows {
-            raw: &*self.raw,
-            space: self.space,
-            at: self.raw.start(self.space),
-            left: self.raw.len,
+            walk: RawWalk::over(&*self.raw, self.space),
             _kind: PhantomData,
         }
     }
@@ -926,12 +923,8 @@ impl<K: RowKind, const N: usize> LentRows<'_, K, N> {
     /// The rows, to write, in the order they were pushed.
     #[inline]
     pub fn iter_mut(&mut self) -> RowsMut<'_, K> {
-        let raw = &*self.raw;
         RowsMut {
-            at: raw.start(self.space),
-            left: raw.len,
-            raw,
-            space: self.space,
+            walk: RawWalk::over(&*self.raw, self.space),
             _kind: PhantomData,
         }
     }
@@ -1097,10 +1090,7 @@ impl<'a, K: RowKind, const N: usize> LentRowsRef<'a, K, N> {
     #[inline]
     pub fn iter(&self) -> Rows<'a, K> {
         Rows {
-            raw: self.raw,
-            space: self.space,
-            at: self.raw.start(self.space),
-            left: self.raw.len,
+            walk: RawWalk::over(self.raw, self.space),
             _kind: PhantomData,
         }
     }
@@ -1121,12 +1111,48 @@ impl<'a, V, const N: usize> LentRowsRef<'a, Keyed<V>, N> {
     }
 }
 
-/// The rows of a lent table, in the order they were pushed.
-pub struct Rows<'a, K: RowKind> {
+/// A walk over one table's rows, untyped: where it stands in the space they lie in and how many
+/// rows are left. What every typed walk ([`Rows`], [`RowsMut`]) is, around the read of a row as
+/// its kind.
+#[derive(Clone, Copy)]
+struct RawWalk<'a> {
     raw: &'a RawRows,
     space: RawSpace,
     at: Option<Place>,
     left: u16,
+}
+
+impl<'a> RawWalk<'a> {
+    /// The walk over the rows `raw` holds in `space`, from its first. Out of line, so a walk
+    /// costs each caller that starts one a call.
+    #[inline(never)]
+    fn over(raw: &'a RawRows, space: RawSpace) -> Self {
+        Self {
+            raw,
+            space,
+            at: raw.start(space),
+            left: raw.len,
+        }
+    }
+
+    /// The next row, the walk moved past it: the step of every typed walk, the rows' kind passed
+    /// as its shape, so each typed walk's step is this call and the read of the row.
+    #[inline(never)]
+    fn next(&mut self, shape: &RowShape) -> Option<NonNull<u8>> {
+        let (_, row) = self.raw.step(self.space, shape, &mut self.at)?;
+        self.left = self.left.saturating_sub(1);
+        Some(row)
+    }
+
+    /// How many rows the walk has left, as its iterator's exact length.
+    fn hint(&self) -> (usize, Option<usize>) {
+        (usize::from(self.left), Some(usize::from(self.left)))
+    }
+}
+
+/// The rows of a lent table, in the order they were pushed.
+pub struct Rows<'a, K: RowKind> {
+    walk: RawWalk<'a>,
     _kind: PhantomData<&'a K>,
 }
 
@@ -1135,15 +1161,14 @@ impl<'a, K: RowKind> Iterator for Rows<'a, K> {
 
     #[inline]
     fn next(&mut self) -> Option<K::Ref<'a>> {
-        let (_, row) = self.raw.step(self.space, K::SHAPE, &mut self.at)?;
-        self.left = self.left.saturating_sub(1);
+        let row = self.walk.next(K::SHAPE)?;
         // SAFETY: the row is one the table holds, holding an item, and the table is borrowed for
         // `'a`, so the row is not written or given back meanwhile.
         Some(unsafe { K::get(row) })
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        (usize::from(self.left), Some(usize::from(self.left)))
+        self.walk.hint()
     }
 }
 
@@ -1151,12 +1176,9 @@ impl<K: RowKind> ExactSizeIterator for Rows<'_, K> {}
 
 /// The rows of a lent table, to write, in the order they were pushed.
 pub struct RowsMut<'a, K: RowKind> {
-    /// The table's head, read only: the walk holds the table's mutable borrow for `'a`, and the rows
-    /// it hands out lie in the space, not in the head.
-    raw: &'a RawRows,
-    space: RawSpace,
-    at: Option<Place>,
-    left: u16,
+    /// The walk over the table's head, read only: the walk holds the table's mutable borrow for
+    /// `'a`, and the rows it hands out lie in the space, not in the head.
+    walk: RawWalk<'a>,
     _kind: PhantomData<&'a mut K>,
 }
 
@@ -1165,15 +1187,14 @@ impl<'a, K: RowKind> Iterator for RowsMut<'a, K> {
 
     #[inline]
     fn next(&mut self) -> Option<K::Mut<'a>> {
-        let (_, row) = self.raw.step(self.space, K::SHAPE, &mut self.at)?;
-        self.left = self.left.saturating_sub(1);
+        let row = self.walk.next(K::SHAPE)?;
         // SAFETY: the table is borrowed mutably for `'a` by this walk alone, which visits each row
         // once, so no other reference to the row is handed out meanwhile.
         Some(unsafe { K::get_mut(row) })
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        (usize::from(self.left), Some(usize::from(self.left)))
+        self.walk.hint()
     }
 }
 
@@ -2016,6 +2037,48 @@ mod tests {
             (0, 0),
             "a clear gives every row back"
         );
+    }
+
+    /// A typed walk is the untyped walk and the read of each row: the walk hands each row the table
+    /// holds once, in push order, counting down what it has left, and none past the last; the
+    /// typed walks over the same rows hand the same values, of the length they say. Turned red by a
+    /// typed walk that steps the table itself again, or a walk that does not count a row it hands.
+    #[test]
+    fn a_raw_walk_hands_each_row_once_counting_down_what_is_left() {
+        let shape = <Seq<u32> as RowKind>::SHAPE;
+        let pool = pool_of::<Seq<u32>>(4);
+        let space = pool.space().raw;
+        let mut raw = RawRows::new();
+        for v in [4, 5, 6] {
+            assert!(raw_push(&mut raw, space, 4, v));
+        }
+        let mut walk = RawWalk::over(&raw, space);
+        assert_eq!(walk.hint(), (3, Some(3)));
+        let mut seen = Vec::new();
+        for left in [2, 1, 0] {
+            let row = walk.next(shape).expect("a row the table holds");
+            // SAFETY: a row of a walk is one the table holds, holding a `u32`.
+            seen.push(unsafe { row.cast::<u32>().read() });
+            assert_eq!(walk.hint(), (left, Some(left)));
+        }
+        assert_eq!(seen, [4, 5, 6]);
+        assert!(walk.next(shape).is_none(), "none past the last");
+        assert_eq!(walk.hint(), (0, Some(0)));
+        // SAFETY: the space is the table's.
+        unsafe { raw.clear(space, shape) };
+
+        let space = pool.space();
+        let mut table = PooledRows::<Seq<u32>, 4>::new();
+        for v in [4, 5, 6] {
+            assert!(lent(&mut table, &space).push(v).is_ok());
+        }
+        assert_eq!(read(&table, &space).iter().len(), 3);
+        for value in lent(&mut table, &space).iter_mut() {
+            *value += 1;
+        }
+        assert_eq!(values(&table, &space), [5, 6, 7]);
+        lent(&mut table, &space).clear();
+        assert_eq!(pool.counts().used, 0);
     }
 
     /// No space is read as none: a table lent it holds nothing there and refuses, and the rows it

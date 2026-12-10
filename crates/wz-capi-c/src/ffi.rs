@@ -21,7 +21,7 @@ use crate::result::{ZResult, Z_EINVAL};
 /// handler queue's items and a task's argument, which the C side hands over for
 /// another thread to use. The safety obligation stays with the C caller; this is
 /// the FFI trust boundary, not a claim wz can check. A closure's context is held
-/// by [`CClosure`], whose type states zenoh-c's contract itself.
+/// by `CClosure`, whose type states zenoh-c's contract itself.
 #[derive(Clone, Copy)]
 pub(crate) struct SendPtr(pub(crate) *mut std::ffi::c_void);
 

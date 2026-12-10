@@ -6,9 +6,9 @@
 //!
 //! A session puts frames on its link through two doors of the link driver. A
 //! data frame (`dispatch_network_message`'s immediate and lowlatency paths) is
-//! encoded into a slot the link lends (`tx_slot_*`); everything else is encoded
+//! encoded into a slot the link lends (`tx_lend`); everything else is encoded
 //! elsewhere and handed over as bytes (`send_blocking`): the handshake (InitSyn,
-//! InitAck, OpenSyn, OpenAck), the keep-alive and the close (`send_wire_this_link`),
+//! InitAck, OpenSyn, OpenAck), the keep-alive and the close (`send_unframed`),
 //! a flushed batch, a fragment. On the T2G kit the second door sent each frame from
 //! a pbuf of lwIP's heap, which the MAC cannot read in place, so every keep-alive of
 //! an idle session was copied into the MAC's ring while the pool sat free (the

@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The gate is its port, run as scripts/wz-verify.sh rust_comments by every
+# caller of the gate. This file stays for the modules that import it until they
+# are ported: lib/atom_test_graph.py, lib/deepenable_audit.py,
+# lib/gate_reason_claims.py.
 
 """R2131 (no register item) — one place that knows a Rust comment is not data.
 

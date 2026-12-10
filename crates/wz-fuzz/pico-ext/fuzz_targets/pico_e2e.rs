@@ -39,6 +39,7 @@ use std::ffi::CString;
 use libfuzzer_sys::fuzz_target;
 use wz_capi_pico::e2e_receiver::*;
 use wz_capi_pico::e2e_sender::*;
+use wz_capi_pico::e2e_verdict::*;
 use wz_capi_pico::result::{
     ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK,
 };
@@ -274,7 +275,9 @@ fn hold_verdict(v: &zext_e2e_verdict_t, frame_len: usize, keying: u8) {
     let checks = ZEXT_E2E_FAILED_CRC
         | ZEXT_E2E_FAILED_IDENT
         | ZEXT_E2E_FAILED_LENGTH
-        | ZEXT_E2E_FAILED_SHORT;
+        | ZEXT_E2E_FAILED_SHORT
+        | ZEXT_E2E_FAILED_FIELD
+        | ZEXT_E2E_FAILED_SIZE;
     assert_eq!(
         v.failed & !checks,
         0,
@@ -465,9 +468,10 @@ fn protect_and_judge(
         "e2e_receiver_judge: a frame the sender built on stream {stream} answered {rc}"
     );
     hold_verdict(&verdict, frame.len(), ZEXT_E2E_KEYING_INDEXED);
-    // The identifier is left out: it is judged against the expected values, which are the
-    // sender's own text only by this target's choice.
-    let intact = ZEXT_E2E_FAILED_CRC | ZEXT_E2E_FAILED_LENGTH | ZEXT_E2E_FAILED_SHORT;
+    // The identifier and the fields the profile lists to expect are left out: they are judged
+    // against the expected values, which are the sender's own text only by this target's choice.
+    let intact =
+        ZEXT_E2E_FAILED_CRC | ZEXT_E2E_FAILED_LENGTH | ZEXT_E2E_FAILED_SHORT | ZEXT_E2E_FAILED_SIZE;
     assert_eq!(
         verdict.failed & intact,
         0,
@@ -485,8 +489,12 @@ fn protect_and_judge(
     } else {
         &frame[verdict.payload_offset..verdict.payload_offset + verdict.payload_len]
     };
+    // A profile that places the header after an offset leaves the payload's first bytes before it,
+    // at the frame's start, and the verdict reports the rest.
+    let lead = payload.len() - reported.len().min(payload.len());
     assert_eq!(
-        reported, payload,
+        (&frame[..lead], reported),
+        (&payload[..lead], &payload[lead..]),
         "the judge reports another payload than the sender protected"
     );
 }

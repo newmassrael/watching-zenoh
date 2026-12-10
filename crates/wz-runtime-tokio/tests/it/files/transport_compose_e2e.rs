@@ -44,9 +44,9 @@ use wz_runtime_tokio::observer::ApplicationLayerObserver;
 use wz_runtime_tokio::runtime_impl::TokioTime;
 use wz_runtime_tokio::session::{PublishOptions, TokioSession};
 use wz_runtime_tokio::session_glue::SessionLinkActions;
-use wz_runtime_tokio::shm_buffer::IssuedBuffer;
 use wz_runtime_tokio_test_support::{establish_capability_pair, LifecycleRecordingDriver};
 use wz_session_core::compression::{decompress_batch, BATCH_HEADER_COMPRESSION};
+use wz_shm_host::shm_buffer::IssuedBuffer;
 
 const KEYEXPR: &str = "demo/compose";
 

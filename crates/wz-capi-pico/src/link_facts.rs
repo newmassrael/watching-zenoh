@@ -3,21 +3,21 @@
 
 //! What a program reads of each link of its session beyond what zenoh-pico's link holds: which
 //! end opened it, whether the two ends have told each other the declarations they held when it
-//! came up, and how many frames the session handed it that it did not write (`zext_link_get_facts`),
-//! and the session's links counted by the first two, with their lost frames summed
-//! (`zext_session_get_links`).
+//! came up, how many frames the session handed it that it did not write, and how many messages it
+//! did not carry in its current life (`zext_link_get_facts`), and the session's links counted by
+//! the first two, with their losses summed, each group's link once (`zext_session_get_links`).
 //! The capability `link-facts`, off by default: zenoh-pico's `z_loaned_link_t` is upstream's
 //! layout and has room for neither, so the facts are read beside it, through the session, and
 //! written into a struct the program sized (`crate::sized`).
 //!
-//! Each is read as it stands when it is asked (`SessionEngine::face_link_facts_at`); nothing is
+//! Each is read as it stands when it is asked (`wz_capi_port::SessionApi::face_link_facts_at`); nothing is
 //! sent and nothing waits.
 
 use crate::connectivity::{each_link_facts, facts_of_link, z_loaned_link_t};
 use crate::result::{ZResult, ZEXT_ERR_LINK_UNKNOWN, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_OK};
 use crate::session::{engine_ref, session_handle, z_loaned_session_t, PicoSessionHandle};
 use crate::sized::{Out, SizedOut};
-use wz_capi_port::{LinkFacts, LinkRole};
+use wz_capi_port::{LinkFacts, LinkRole, SessionLinkCounts};
 
 /// Which end opened a link (`ZEXT_LINK_ROLE_*`).
 pub type zext_link_role_t = u8;
@@ -32,11 +32,15 @@ pub const ZEXT_LINK_ROLE_GROUP: zext_link_role_t = LinkRole::Group as zext_link_
 /// `zext_link_facts_t::lost_frames` of a link whose count the session does not keep: a group's
 /// member, whose frames the group's link sends.
 pub const ZEXT_LINK_LOST_FRAMES_UNREAD: u64 = u64::MAX;
+/// `zext_link_facts_t::messages_lost_this_life` of a link whose count the session does not keep.
+pub const ZEXT_LINK_LOST_MESSAGES_UNREAD: u64 = u64::MAX;
+/// `zext_session_links_t::links_lost` of a session whose engine keeps no such count.
+pub const ZEXT_LINKS_LOST_UNREAD: u64 = u64::MAX;
 
 /// What the session says of one of its links (`zext_link_get_facts`). Sized by the program: a later
-/// build appends its fields at the end, and the door writes no further than `struct_size`. 24
-/// bytes on every target; a program sized before `lost_frames` hands 16, which the door still
-/// writes.
+/// build appends its fields at the end, and the door writes no further than `struct_size`. 32
+/// bytes on every target; a program sized before `lost_frames` hands 16, and one sized before
+/// `messages_lost_this_life` 24, which the door still writes.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct zext_link_facts_t {
@@ -55,6 +59,12 @@ pub struct zext_link_facts_t {
     /// The frames the session handed the link that it did not write, counted since the link
     /// came up; `ZEXT_LINK_LOST_FRAMES_UNREAD` for a link whose count the session does not keep.
     pub lost_frames: u64,
+    /// The network messages the session accepted for the link and did not put on the wire in the
+    /// link's current life, for any cause on its own side: every message of a frame the link did
+    /// not write or a batch given up, one dropped for want of room, and one sent in fragments once.
+    /// A group's member reports its group's link's. `ZEXT_LINK_LOST_MESSAGES_UNREAD` for a link
+    /// whose count the session does not keep.
+    pub messages_lost_this_life: u64,
 }
 
 impl zext_link_facts_t {
@@ -67,6 +77,9 @@ impl zext_link_facts_t {
             declarations_synced: facts.declarations_synced,
             reserved: [0; 6],
             lost_frames: facts.lost_frames.unwrap_or(ZEXT_LINK_LOST_FRAMES_UNREAD),
+            messages_lost_this_life: facts
+                .messages_lost_this_life
+                .unwrap_or(ZEXT_LINK_LOST_MESSAGES_UNREAD),
         }
     }
 }
@@ -79,12 +92,21 @@ const _: () = {
     assert!(offset_of!(zext_link_facts_t, declarations_synced) == 9);
     assert!(offset_of!(zext_link_facts_t, reserved) == 10);
     assert!(offset_of!(zext_link_facts_t, lost_frames) == 16);
-    assert!(size_of::<zext_link_facts_t>() == 24);
+    assert!(offset_of!(zext_link_facts_t, messages_lost_this_life) == 24);
+    assert!(size_of::<zext_link_facts_t>() == 32);
     assert!(offset_of!(zext_session_links_t, dialled) == 8);
     #[cfg(target_pointer_width = "64")]
     assert!(offset_of!(zext_session_links_t, lost_frames) == 40);
+    #[cfg(target_pointer_width = "64")]
+    assert!(offset_of!(zext_session_links_t, messages_lost_this_life) == 48);
+    #[cfg(target_pointer_width = "64")]
+    assert!(offset_of!(zext_session_links_t, links_lost) == 56);
     #[cfg(target_pointer_width = "32")]
     assert!(offset_of!(zext_session_links_t, lost_frames) == 24);
+    #[cfg(target_pointer_width = "32")]
+    assert!(offset_of!(zext_session_links_t, messages_lost_this_life) == 32);
+    #[cfg(target_pointer_width = "32")]
+    assert!(offset_of!(zext_session_links_t, links_lost) == 40);
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first. The base is the struct before `lost_frames`, the size
@@ -94,9 +116,10 @@ unsafe impl SizedOut for zext_link_facts_t {
 }
 
 /// The session's unicast links counted by the end that opened each and by whether its
-/// declarations are synced, with the frames they did not write summed (`zext_session_get_links`). A
-/// group's members, and a link whose role the engine cannot say, are counted in none. Sized by the
-/// program as [`zext_link_facts_t`] is: the base is the struct before `lost_frames`.
+/// declarations are synced, with the frames they did not write summed, and the messages its links
+/// lost in their current lives, each group's link once (`zext_session_get_links`). A group's
+/// members, and a link whose role the engine cannot say, are counted in none. Sized by the program
+/// as [`zext_link_facts_t`] is: the base is the struct before `lost_frames`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct zext_session_links_t {
@@ -116,6 +139,17 @@ pub struct zext_session_links_t {
     /// The frames the session handed the counted links that they did not write, summed; at
     /// `u64::MAX` it stays there. A link whose count the engine does not keep adds none.
     pub lost_frames: u64,
+    /// The messages the counted links lost in their current lives, and those the links of the
+    /// groups the session joined lost in their joins' lives, each group's link once however many
+    /// members it has, summed; at `u64::MAX` it stays there. A link whose count the engine does
+    /// not keep adds none.
+    pub messages_lost_this_life: u64,
+    /// The unicast links of the session that went since it opened, each departure of a link that
+    /// came up counted (a link that comes back and goes again counts again), whether or not a
+    /// listener of its links was declared; no link's life resets it. Saturating;
+    /// `ZEXT_LINKS_LOST_UNREAD` where the session keeps no such count. An operating observation: a
+    /// program that wants a count from a moment of its own subtracts the value it read then.
+    pub links_lost: u64,
 }
 
 impl Default for zext_session_links_t {
@@ -129,6 +163,8 @@ impl Default for zext_session_links_t {
             dialled_synced: 0,
             accepted_synced: 0,
             lost_frames: 0,
+            messages_lost_this_life: 0,
+            links_lost: 0,
         }
     }
 }
@@ -148,6 +184,18 @@ impl zext_session_links_t {
         if let Some(lost) = facts.lost_frames {
             self.lost_frames = self.lost_frames.saturating_add(lost);
         }
+        if let Some(lost) = facts.messages_lost_this_life {
+            self.messages_lost_this_life = self.messages_lost_this_life.saturating_add(lost);
+        }
+    }
+
+    /// Add what the engine counts of its links as a whole: its groups' links, which no member's
+    /// facts are summed for, and the links the session lost.
+    fn add_session(&mut self, counts: SessionLinkCounts) {
+        if let Some(lost) = counts.groups_messages_lost_this_life {
+            self.messages_lost_this_life = self.messages_lost_this_life.saturating_add(lost);
+        }
+        self.links_lost = counts.links_lost.unwrap_or(ZEXT_LINKS_LOST_UNREAD);
     }
 }
 
@@ -219,7 +267,8 @@ pub unsafe extern "C" fn zext_link_get_facts(
 }
 
 /// Write into `out` the session's unicast links that are up, counted by the end that opened
-/// each and by whether its declarations are synced, with the frames they did not write summed:
+/// each and by whether its declarations are synced, with the frames they did not write and the
+/// messages they lost in their current lives summed, its groups' links' messages added once each:
 /// one walk of the links, as `z_info_links` makes, and no callback.
 ///
 /// `Z_OK`, `out` written no further than its `struct_size`; `Z_ERR_NULL` for a NULL
@@ -243,8 +292,10 @@ pub unsafe extern "C" fn zext_session_get_links(
             Ok(handle) => handle,
             Err(code) => return code,
         };
+        let engine = engine_ref(handle);
         let mut counts = zext_session_links_t::default();
-        each_link_facts(engine_ref(handle), |facts| counts.count(facts));
+        each_link_facts(engine, |facts| counts.count(facts));
+        counts.add_session(wz_capi_port::SessionApi::session_link_counts(engine));
         out.put(&counts);
         Z_OK
     })
@@ -262,6 +313,7 @@ mod tests {
             role,
             declarations_synced,
             lost_frames: Some(0),
+            messages_lost_this_life: Some(0),
         }
     }
 
@@ -329,6 +381,7 @@ mod tests {
             declarations_synced: false,
             reserved: [0; 6],
             lost_frames: 0xA5A5,
+            messages_lost_this_life: 0xA5A5,
         };
         // SAFETY: `held` is a live struct of more bytes than its `struct_size`.
         let out = unsafe { Out::of(&mut held) }.expect("a struct of the base is written");
@@ -341,6 +394,25 @@ mod tests {
         assert_eq!(held.role, ZEXT_LINK_ROLE_ACCEPTED);
         assert!(held.declarations_synced);
         assert_eq!(held.lost_frames, 0xA5A5, "nothing past the program's size");
+        assert_eq!(held.messages_lost_this_life, 0xA5A5);
+
+        // A program sized before the messages lost is written its lost frames and no further.
+        let mut held = zext_link_facts_t {
+            struct_size: core::mem::offset_of!(zext_link_facts_t, messages_lost_this_life),
+            ..held
+        };
+        // SAFETY: `held` is a live struct of more bytes than its `struct_size`.
+        let out = unsafe { Out::of(&mut held) }.expect("a struct past the base is written");
+        out.put(&zext_link_facts_t::of(LinkFacts {
+            messages_lost_this_life: Some(4),
+            ..value
+        }));
+        assert_eq!(held.struct_size, 24);
+        assert_eq!(held.lost_frames, 3);
+        assert_eq!(
+            held.messages_lost_this_life, 0xA5A5,
+            "nothing past the program's size"
+        );
     }
 
     /// Each unicast link is counted by its role, and among the synced of that role when it is,
@@ -375,6 +447,95 @@ mod tests {
                 ..zext_session_links_t::default()
             }
         );
+    }
+
+    /// A link's lost messages are written as the engine read them, and a count it does not keep as
+    /// the unread mark, never as none lost. Turned red by an unkept count written as 0, or the
+    /// frames written in the messages' place.
+    #[test]
+    fn lost_messages_of_a_link_are_written_or_the_unread_mark() {
+        let lost = LinkFacts {
+            lost_frames: Some(1),
+            messages_lost_this_life: Some(6),
+            ..facts(LinkRole::Dialled, true)
+        };
+        let written = zext_link_facts_t::of(lost);
+        assert_eq!(
+            (written.lost_frames, written.messages_lost_this_life),
+            (1, 6)
+        );
+        let unread = LinkFacts {
+            messages_lost_this_life: None,
+            ..facts(LinkRole::Group, false)
+        };
+        assert_eq!(
+            zext_link_facts_t::of(unread).messages_lost_this_life,
+            ZEXT_LINK_LOST_MESSAGES_UNREAD
+        );
+        assert_eq!(ZEXT_LINK_LOST_MESSAGES_UNREAD, u64::MAX);
+    }
+
+    /// The messages lost are summed over the unicast links counted, and each group's link is added
+    /// once from what the engine counts as a whole, though each of its members reports it; an
+    /// engine that keeps no such count adds none, and the sum stays at its ceiling. The CONTROL is
+    /// the walk alone, which leaves the members' counts out. Turned red by a sum over the members
+    /// (a group counted once a member), or one that leaves out the groups.
+    #[test]
+    fn lost_messages_are_summed_over_the_links_and_each_group_once() {
+        let mut counts = zext_session_links_t::default();
+        for (role, lost) in [
+            (LinkRole::Dialled, Some(2)),
+            (LinkRole::Accepted, Some(3)),
+            (LinkRole::Accepted, None),
+            (LinkRole::Group, Some(9)),
+            (LinkRole::Group, Some(9)),
+            (LinkRole::Unstated, Some(64)),
+        ] {
+            counts.count(LinkFacts {
+                messages_lost_this_life: lost,
+                ..facts(role, false)
+            });
+        }
+        assert_eq!(counts.messages_lost_this_life, 5, "CONTROL: the walk alone");
+        counts.add_session(SessionLinkCounts {
+            groups_messages_lost_this_life: Some(9),
+            ..SessionLinkCounts::default()
+        });
+        assert_eq!(counts.messages_lost_this_life, 14, "the group once");
+        counts.add_session(SessionLinkCounts::default());
+        assert_eq!(
+            counts.messages_lost_this_life, 14,
+            "an unkept count adds none"
+        );
+        counts.add_session(SessionLinkCounts {
+            groups_messages_lost_this_life: Some(u64::MAX - 1),
+            ..SessionLinkCounts::default()
+        });
+        assert_eq!(counts.messages_lost_this_life, u64::MAX);
+    }
+
+    /// The links the session lost are written as its engine counts them, and a count it does not
+    /// keep as the unread mark, never as none lost. Turned red by an unkept count written as 0, or
+    /// a count summed into rather than written.
+    #[test]
+    fn links_lost_are_the_engines_count_or_the_unread_mark() {
+        let mut counts = zext_session_links_t::default();
+        counts.add_session(SessionLinkCounts {
+            links_lost: Some(3),
+            ..SessionLinkCounts::default()
+        });
+        assert_eq!(counts.links_lost, 3);
+        counts.add_session(SessionLinkCounts {
+            links_lost: Some(4),
+            ..SessionLinkCounts::default()
+        });
+        assert_eq!(
+            counts.links_lost, 4,
+            "the engine's count, not a sum of reads"
+        );
+        counts.add_session(SessionLinkCounts::default());
+        assert_eq!(counts.links_lost, ZEXT_LINKS_LOST_UNREAD);
+        assert_eq!(ZEXT_LINKS_LOST_UNREAD, u64::MAX);
     }
 
     /// The sum of the lost frames stays at its ceiling rather than wrapping to a small count.
@@ -445,11 +606,11 @@ mod tests {
 /// dialling it, each reading the link the other's open brought up.
 #[cfg(all(
     test,
-    not(feature = "engine-tokio"),
     feature = "app-transport",
     feature = "peer",
     feature = "session-step",
-    feature = "config-drive"
+    feature = "config-drive",
+    feature = "time-base"
 ))]
 mod world_tests {
     use super::*;
@@ -476,6 +637,7 @@ mod world_tests {
             role: LinkRole::Unstated,
             declarations_synced: false,
             lost_frames: None,
+            messages_lost_this_life: None,
         });
         // SAFETY: the session the walk is of, the link it handed, and a local struct.
         let code = unsafe { zext_link_get_facts(z_session_loan(read.session), link, &mut out) };
@@ -558,6 +720,14 @@ mod world_tests {
             "the listener's link lost none"
         );
         assert_eq!(dialled[0].1.lost_frames, 0, "the dialler's link lost none");
+        assert_eq!(
+            (
+                accepted[0].1.messages_lost_this_life,
+                dialled[0].1.messages_lost_this_life
+            ),
+            (0, 0),
+            "nor any message"
+        );
 
         assert_eq!(
             counts_of(&listener),
@@ -587,6 +757,7 @@ mod world_tests {
             role: LinkRole::Unstated,
             declarations_synced: false,
             lost_frames: None,
+            messages_lost_this_life: None,
         });
         // SAFETY: a session of the world's, a local link and a local struct.
         let unknown =

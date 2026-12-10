@@ -21,19 +21,19 @@
 //! judging and protecting doors hold the keyer's lock and then the receiver's or the sender's, and
 //! no door takes them the other way round.
 
-use alloc::format;
-use alloc::string::ToString;
 use core::ffi::{c_char, c_void};
 use core::ptr::NonNull;
 
 use wz_app_frame::instance_key::{Dropped, Keyer, LastValues, Limits, NewError, Refusal, Report};
 use wz_app_frame::proto_decode::SchemaSet;
+use wz_session_core::sentence;
 
 use crate::abi::z_owned_string_t;
 use crate::e2e::{
     adopt, behind, bytes_arg, clear_refusal, locked, release, utf8_arg, write_refusal,
 };
 use crate::ffi::{guard_val, guarded};
+use crate::option_defaults::{write_defaults, Defaults};
 #[cfg(feature = "proto-text")]
 use crate::proto_file::{proto_files, zext_proto_file_t};
 use crate::result::{
@@ -327,24 +327,29 @@ fn indexed(instance: usize, last: u8) -> zext_instance_key_t {
     }
 }
 
+/// The defaults [`zext_instance_keyer_options_default`] writes.
+static KEYER_DEFAULTS: Defaults = Defaults::sized::<zext_instance_keyer_options_t>(&[]);
+
 /// Fill in the default keyer options: no last values.
 ///
 /// # Safety
 /// `this_` is null or holds `struct_size` writable bytes, which the defaults go no further than
-/// (`crate::sized_options::write_default`).
+/// (`crate::option_defaults::write_defaults`).
 #[no_mangle]
 pub unsafe extern "C" fn zext_instance_keyer_options_default(
     this_: *mut zext_instance_keyer_options_t,
 ) {
-    crate::sized_options::write_default(this_, &zext_instance_keyer_options_t::default());
+    // SAFETY: the caller's.
+    unsafe { write_defaults(this_.cast(), &KEYER_DEFAULTS) };
 }
 
-/// What the build allows one keyer.
-fn limits() -> Limits {
-    Limits {
-        fields: wz_session_core::caps::INSTANCE_KEY_FIELDS,
-        instances: wz_session_core::caps::INSTANCES_PER_MESSAGE,
-    }
+/// What the process's runtime lends one keyer under the build's `INSTANCE_KEY_FIELDS` and
+/// `INSTANCES_PER_MESSAGE`, read as the keyer is made, after which the process's limits are taken.
+fn limits() -> Result<Limits, ZResult> {
+    crate::door_reads::runtime_facts().map(|facts| Limits {
+        fields: facts.instance_key_fields,
+        instances: facts.instances_per_message,
+    })
 }
 
 /// Write the keyer made, with the last values `options` asks for, to `this_`, or the reason it is
@@ -371,7 +376,7 @@ unsafe fn adopt_keyer(
     let keyer = match made {
         Ok(keyer) => keyer,
         Err(why) => {
-            write_refusal(refusal, &why.to_string());
+            write_refusal(refusal, &sentence![why]);
             return Z_ERR_CONFIG_INVALID_VALUE;
         }
     };
@@ -388,7 +393,7 @@ unsafe fn adopt_keyer(
         match LastValues::new(storage, keyer.instances(), options.value_capacity) {
             Ok(last) => Some(last),
             Err(why) => {
-                write_refusal(refusal, &format!("storage: {why}"));
+                write_refusal(refusal, &sentence!["storage: ", why]);
                 return Z_ERR_CONFIG_INVALID_VALUE;
             }
         }
@@ -442,9 +447,13 @@ pub unsafe extern "C" fn zext_instance_keyer_from_descriptor_set(
         let Some(description) = utf8_arg(description) else {
             return Z_EINVAL;
         };
+        let limits = match limits() {
+            Ok(limits) => limits,
+            Err(code) => return code,
+        };
         let made = SchemaSet::from_descriptor_set(bytes_arg(bytes, len))
             .map_err(NewError::Schema)
-            .and_then(|schema| Keyer::with_schema(schema, description, limits()));
+            .and_then(|schema| Keyer::with_schema(schema, description, limits));
         adopt_keyer(this_, made, options, refusal)
     })
 }
@@ -492,9 +501,13 @@ pub unsafe extern "C" fn zext_instance_keyer_new(
         let Some(description) = utf8_arg(description) else {
             return Z_EINVAL;
         };
+        let limits = match limits() {
+            Ok(limits) => limits,
+            Err(code) => return code,
+        };
         adopt_keyer(
             this_,
-            Keyer::new(&proto, description, limits()),
+            Keyer::new(&proto, description, limits),
             options,
             refusal,
         )
@@ -745,8 +758,9 @@ pub unsafe extern "C" fn zext_instance_keyer_judge(
     len: usize,
     now_ms: u64,
     key: *mut zext_instance_key_t,
-    verdict: *mut crate::e2e_receiver::zext_e2e_verdict_t,
+    verdict: *mut crate::e2e_verdict::zext_e2e_verdict_t,
 ) -> ZResult {
+    use crate::e2e_verdict::zext_e2e_verdict_t;
     use wz_app_frame::e2e_receiver::Receiver;
     use wz_app_frame::instance_key::{judge, JudgeError, Judged, LastOutcome};
 
@@ -756,7 +770,7 @@ pub unsafe extern "C" fn zext_instance_keyer_judge(
             (Err(code), _) | (_, Err(code)) => return code,
         };
         key.put(&zext_instance_key_t::default());
-        verdict.put(&crate::e2e_receiver::zext_e2e_verdict_t::default());
+        verdict.put(&zext_e2e_verdict_t::default());
         let Some(held) = behind::<Held>(word(this_)) else {
             return Z_ERR_NULL;
         };
@@ -788,7 +802,7 @@ pub unsafe extern "C" fn zext_instance_keyer_judge(
                     LastOutcome::NotKept => ZEXT_INSTANCE_KEY_LAST_NOT_KEPT,
                 };
                 key.put(&indexed(instance, last));
-                verdict.put(&crate::e2e_receiver::to_c(&judged));
+                verdict.put(&crate::e2e_verdict::to_c(&judged));
                 Z_OK
             }
             Ok(Judged::Dropped(drop)) => {
@@ -982,6 +996,7 @@ mod tests {
     #[test]
     fn the_options_are_read_and_defaulted_no_further_than_their_size() {
         crate::sized_options::the_default_writes_no_further_than_its_size(
+            &KEYER_DEFAULTS,
             &zext_instance_keyer_options_t::default(),
             |a, b| a == b,
             // SAFETY: the check's buffers hold their `struct_size` bytes, or are null.
@@ -1038,7 +1053,7 @@ mod tests {
     #[cfg(feature = "e2e-receiver")]
     #[test]
     fn a_judgement_with_a_short_struct_writes_neither() {
-        use crate::e2e_receiver::zext_e2e_verdict_t;
+        use crate::e2e_verdict::zext_e2e_verdict_t;
         let mut verdict = zext_e2e_verdict_t {
             reserved_tail: [0; 8 - core::mem::size_of::<usize>()],
             reserved_size: [0; 8 - core::mem::size_of::<usize>()],

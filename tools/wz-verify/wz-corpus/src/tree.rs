@@ -8,18 +8,21 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use indexmap::IndexMap;
 
 use crate::git::{git, git_line, Batch};
+use crate::item_tables::Tables;
 use crate::lines::LineIndex;
 use crate::modules;
 use crate::py;
 use crate::pyre::{self, Re};
+use crate::shapes::Shapes;
 use crate::strip::{strip, Literals};
 use crate::syntax::Syntax;
+use crate::trace::{Read, Tracer, LOCATION};
 
 /// Why the corpus could not answer: a git command failed, a file could not be read or parsed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -158,22 +161,31 @@ pub struct SourceFile {
     stripped_literals: OnceLock<String>,
     lines: OnceLock<LineIndex>,
     syntax: OnceLock<Result<Syntax>>,
+    tables: OnceLock<Result<Tables>>,
+    shapes: OnceLock<Result<Shapes>>,
     toml: OnceLock<Result<toml::Table>>,
     json: OnceLock<Result<serde_json::Value>>,
     sha256: OnceLock<String>,
+    tracer: Tracer,
+    /// The traced run that last read the file ([`Tracer::run`]), so a run records it once.
+    traced: AtomicU64,
 }
 
 impl SourceFile {
-    fn new(path: String, store: Arc<Store>, blob: Option<ObjectId>) -> Self {
+    fn new(path: String, store: Arc<Store>, blob: Option<ObjectId>, tracer: &Tracer) -> Self {
         SourceFile {
             path,
             store,
             blob,
+            tracer: tracer.clone(),
+            traced: AtomicU64::new(0),
             content: OnceLock::new(),
             stripped: OnceLock::new(),
             stripped_literals: OnceLock::new(),
             lines: OnceLock::new(),
             syntax: OnceLock::new(),
+            tables: OnceLock::new(),
+            shapes: OnceLock::new(),
             toml: OnceLock::new(),
             json: OnceLock::new(),
             sha256: OnceLock::new(),
@@ -185,7 +197,16 @@ impl SourceFile {
         &self.path
     }
 
+    /// Record a read of the file in the run being traced.
+    fn note(&self) {
+        let run = self.tracer.run();
+        if run != 0 && self.traced.swap(run, AtomicOrdering::Relaxed) != run {
+            self.tracer.record(Read::Path(self.path.clone()));
+        }
+    }
+
     fn content(&self) -> Result<&Content> {
+        self.note();
         self.content
             .get_or_init(|| {
                 self.store
@@ -209,6 +230,7 @@ impl SourceFile {
     /// The git blob id of the file's content: the one its tree names, or the one its bytes hash
     /// to.
     pub fn blob_id(&self) -> Result<ObjectId> {
+        self.note();
         match self.blob {
             Some(blob) => Ok(blob),
             None => Ok(ObjectId::of_blob(self.bytes()?)),
@@ -241,6 +263,34 @@ impl SourceFile {
         self.syntax
             .get_or_init(|| {
                 Syntax::parse(text).map_err(|e| {
+                    Error::new(format!("{}: the grammar reads no Rust: {e}", self.path))
+                })
+            })
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    /// What the file holds at its top level as data, and what reads it ([`Tables`]); an error
+    /// when the grammar reads no file of items in it.
+    pub fn tables(&self) -> Result<&Tables> {
+        let text = self.text()?;
+        self.tables
+            .get_or_init(|| {
+                Tables::parse(text).map_err(|e| {
+                    Error::new(format!("{}: the grammar reads no Rust: {e}", self.path))
+                })
+            })
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    /// What the file's types and statics hold, and its aliases ([`Shapes`]); an error when the
+    /// grammar reads no Rust in it.
+    pub fn shapes(&self) -> Result<&Shapes> {
+        let text = self.text()?;
+        self.shapes
+            .get_or_init(|| {
+                Shapes::parse(text).map_err(|e| {
                     Error::new(format!("{}: the grammar reads no Rust: {e}", self.path))
                 })
             })
@@ -373,6 +423,7 @@ pub struct Corpus {
     test_only: Mutex<HashMap<String, Arc<BTreeSet<String>>>>,
     cargo: Mutex<CargoRuns>,
     submodules: Mutex<Submodules>,
+    tracer: Tracer,
 }
 
 impl Corpus {
@@ -414,16 +465,18 @@ impl Corpus {
         let store = Arc::new(Store::WorkTree {
             root: root.to_path_buf(),
         });
+        let tracer = Tracer::default();
         let files = listed
             .iter()
             .filter(|(_, entry)| entry.is_blob())
-            .map(|(path, _)| SourceFile::new(path.clone(), Arc::clone(&store), None))
+            .map(|(path, _)| SourceFile::new(path.clone(), Arc::clone(&store), None, &tracer))
             .collect();
         Ok(Corpus::of(
             Some(root.to_path_buf()),
             None,
             listed.into_iter().collect(),
             files,
+            tracer,
         ))
     }
 
@@ -493,15 +546,17 @@ impl Corpus {
         let store = Arc::new(Store::WorkTree {
             root: root.to_path_buf(),
         });
+        let tracer = Tracer::default();
         let files = listed
             .keys()
-            .map(|path| SourceFile::new(path.clone(), Arc::clone(&store), None))
+            .map(|path| SourceFile::new(path.clone(), Arc::clone(&store), None, &tracer))
             .collect();
         Ok(Corpus::of(
             Some(root.to_path_buf()),
             None,
             listed.into_iter().collect(),
             files,
+            tracer,
         ))
     }
 
@@ -522,6 +577,7 @@ impl Corpus {
             root: root.to_path_buf(),
             cat: Mutex::new(None),
         });
+        let tracer = Tracer::default();
         let mut listed = IndexMap::new();
         let mut files = Vec::new();
         for record in entries(&listing) {
@@ -561,6 +617,7 @@ impl Corpus {
                 path.to_string(),
                 Arc::clone(&store),
                 Some(blob),
+                &tracer,
             ));
         }
         Ok(Corpus::of(
@@ -568,6 +625,7 @@ impl Corpus {
             Some(Revision { commit, tree }),
             listed,
             files,
+            tracer,
         ))
     }
 
@@ -579,10 +637,11 @@ impl Corpus {
         T: Into<String>,
     {
         let store = Arc::new(Store::Memory);
+        let tracer = Tracer::default();
         let files: Vec<SourceFile> = files
             .into_iter()
             .map(|(path, text)| {
-                let file = SourceFile::new(path.into(), Arc::clone(&store), None);
+                let file = SourceFile::new(path.into(), Arc::clone(&store), None, &tracer);
                 let _ = file.content.set(Ok(Content {
                     text: text.into(),
                     invalid: None,
@@ -597,7 +656,7 @@ impl Corpus {
                 (file.path.clone(), Entry::Blob { mode })
             })
             .collect();
-        Corpus::of(None, None, listed.into_iter().collect(), files)
+        Corpus::of(None, None, listed.into_iter().collect(), files, tracer)
     }
 
     fn of(
@@ -605,6 +664,7 @@ impl Corpus {
         revision: Option<Revision>,
         entries: IndexMap<String, Entry>,
         mut files: Vec<SourceFile>,
+        tracer: Tracer,
     ) -> Corpus {
         files.sort_by(|a, b| path_order(&a.path, &b.path));
         files.dedup_by(|a, b| a.path == b.path);
@@ -622,11 +682,29 @@ impl Corpus {
             test_only: Mutex::new(HashMap::new()),
             cargo: Mutex::new(HashMap::new()),
             submodules: Mutex::new(HashMap::new()),
+            tracer,
         }
+    }
+
+    /// The corpus with every read of it recorded by `tracer` ([`crate::trace`]) in place of
+    /// the tracer it was read with, which no one else holds.
+    pub fn traced(mut self, tracer: Tracer) -> Corpus {
+        for file in &mut self.files {
+            file.tracer = tracer.clone();
+            file.traced = AtomicU64::new(0);
+        }
+        self.tracer = tracer;
+        self
+    }
+
+    /// What records the reads of this corpus.
+    pub fn tracer(&self) -> &Tracer {
+        &self.tracer
     }
 
     /// The top level of the repository read; none for a corpus handed in whole.
     pub fn root(&self) -> Option<&Path> {
+        self.tracer.record(Read::Outside(LOCATION.to_string()));
         self.root.as_deref()
     }
 
@@ -642,12 +720,14 @@ impl Corpus {
 
     /// Every path of the tree, a submodule's gitlink too, in git's order.
     pub fn entries(&self) -> &IndexMap<String, Entry> {
+        self.tracer.record(Read::Listing(String::new()));
         &self.entries
     }
 
     /// The object id of `path`: a file's blob id ([`SourceFile::blob_id`]), a gitlink's
     /// commit; none for a path the tree does not have.
     pub fn oid(&self, path: &str) -> Result<Option<String>> {
+        self.tracer.record(Read::Path(path.to_string()));
         match self.entries.get(path) {
             None => Ok(None),
             Some(Entry::Gitlink { commit }) => Ok(Some(commit.clone())),
@@ -672,6 +752,7 @@ impl Corpus {
     /// The sorted paths `pattern` matches ([`glob_regex`]).
     pub fn glob(&self, pattern: &str) -> std::result::Result<Vec<String>, String> {
         let rx = glob_regex(pattern)?;
+        self.tracer.record(Read::Listing(glob_directory(pattern)));
         let mut out: Vec<String> = self
             .entries
             .keys()
@@ -684,6 +765,8 @@ impl Corpus {
 
     /// Every path below `directory` ("" is the root), sorted.
     pub fn under(&self, directory: &str) -> Vec<String> {
+        self.tracer
+            .record(Read::Listing(directory.trim_end_matches('/').to_string()));
         let mut out: Vec<String> = if directory.is_empty() {
             self.entries.keys().cloned().collect()
         } else {
@@ -700,6 +783,7 @@ impl Corpus {
 
     /// `{path: commit}` of every submodule gitlink, in git's order.
     pub fn gitlinks(&self) -> IndexMap<String, String> {
+        self.tracer.record(Read::Listing(String::new()));
         self.entries
             .iter()
             .filter_map(|(path, entry)| match entry {
@@ -717,12 +801,16 @@ impl Corpus {
     /// of a checkout), so a gate can say "not checked out" where its script does. Read once per
     /// path per corpus.
     pub fn submodule(&self, path: &str) -> Result<Option<Arc<Corpus>>> {
+        self.tracer.record(Read::Path(path.to_string()));
         let Some(root) = &self.root else {
             return Ok(None);
         };
         if !matches!(self.entries.get(path), Some(Entry::Gitlink { .. })) {
             return Ok(None);
         }
+        // The checkout is read, whatever commit the gitlink the tree holds names.
+        self.tracer
+            .record(Read::Outside(format!("the checkout of {path}")));
         let cell = {
             let mut memo = self
                 .submodules
@@ -774,6 +862,7 @@ impl Corpus {
     }
 
     fn cargo(&self, subcommand: &'static str, dir: &str, args: &[&str]) -> Result<Arc<CargoRun>> {
+        self.tracer.record(Read::Graph(dir.to_string()));
         let key: CargoKey = (
             subcommand,
             dir.to_string(),
@@ -822,17 +911,21 @@ impl Corpus {
 
     /// Every file, ordered by path component by component.
     pub fn files(&self) -> &[SourceFile] {
+        self.tracer.record(Read::Listing(String::new()));
         &self.files
     }
 
     /// The file at `path`.
     pub fn file(&self, path: &str) -> Option<&SourceFile> {
+        self.tracer.record(Read::Path(path.to_string()));
         self.index.get(path).map(|&i| &self.files[i])
     }
 
     /// Every `.rs` file under the directory `dir`, in the corpus's order.
     pub fn rust_sources(&self, dir: &str) -> Vec<&SourceFile> {
-        let prefix = format!("{}/", dir.trim_end_matches('/'));
+        let dir = dir.trim_end_matches('/');
+        self.tracer.record(Read::Listing(dir.to_string()));
+        let prefix = format!("{dir}/");
         self.files
             .iter()
             .filter(|file| file.path.starts_with(&prefix) && file.path.ends_with(".rs"))
@@ -841,8 +934,13 @@ impl Corpus {
 
     /// Every file that exists only in a test build, of those the `.rs` files under `dir`
     /// reach through their module declarations: a module a test-only node declares, and every
-    /// module such a file declares, transitively. Computed once per `dir`.
+    /// module such a file declares, transitively. Computed once per `dir` outside a traced run.
     pub fn test_only_files(&self, dir: &str) -> Result<Arc<BTreeSet<String>>> {
+        if self.tracer.run() != 0 {
+            // A traced run reads the files again, from their parse, so it records what the
+            // answer was read from.
+            return self.find_test_only_files(dir).map(Arc::new);
+        }
         let mut memo = self
             .test_only
             .lock()
@@ -850,57 +948,27 @@ impl Corpus {
         if let Some(found) = memo.get(dir) {
             return Ok(Arc::clone(found));
         }
-        let roots = self.rust_sources(dir);
-        for parsed in self.par_map(&roots, |file| file.syntax().map(|_| ())) {
-            parsed?;
-        }
-        let found = Arc::new(modules::test_only_files(self, &roots)?);
+        let found = Arc::new(self.find_test_only_files(dir)?);
         memo.insert(dir.to_string(), Arc::clone(&found));
         Ok(found)
     }
 
-    /// `f` of every file of `files`, in their order, computed over the machine's cores.
+    fn find_test_only_files(&self, dir: &str) -> Result<BTreeSet<String>> {
+        let roots = self.rust_sources(dir);
+        for parsed in self.par_map(&roots, |file| file.syntax().map(|_| ())) {
+            parsed?;
+        }
+        modules::test_only_files(self, &roots)
+    }
+
+    /// `f` of every file of `files`, in their order, over the workers the run is given
+    /// ([`crate::jobs::jobs`]).
     pub fn par_map<'a, T, F>(&'a self, files: &[&'a SourceFile], f: F) -> Vec<T>
     where
         T: Send,
         F: Fn(&'a SourceFile) -> T + Sync,
     {
-        let workers = std::thread::available_parallelism()
-            .map_or(1, |n| n.get())
-            .min(files.len());
-        if workers <= 1 {
-            return files
-                .iter()
-                .map(|file| crate::pyre::reading(&file.path, || f(file)))
-                .collect();
-        }
-        let next = AtomicUsize::new(0);
-        let mut done: Vec<(usize, T)> = std::thread::scope(|scope| {
-            let handles: Vec<_> = (0..workers)
-                .map(|_| {
-                    scope.spawn(|| {
-                        let mut got = Vec::new();
-                        loop {
-                            let i = next.fetch_add(1, AtomicOrdering::Relaxed);
-                            let Some(file) = files.get(i) else {
-                                return got;
-                            };
-                            got.push((i, crate::pyre::reading(&file.path, || f(file))));
-                        }
-                    })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .flat_map(|handle| {
-                    handle
-                        .join()
-                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-                })
-                .collect()
-        });
-        done.sort_by_key(|(i, _)| *i);
-        done.into_iter().map(|(_, value)| value).collect()
+        crate::jobs::par_map(files, |file| crate::pyre::reading(&file.path, || f(file)))
     }
 }
 
@@ -977,6 +1045,16 @@ pub fn glob_regex(pattern: &str) -> std::result::Result<Re, String> {
     Ok(Re::new(&out, pyre::NONE))
 }
 
+/// The directory whose listing a glob reads: its components before the first that holds a
+/// wildcard, all of them for a pattern that holds none (whose match is that one path).
+fn glob_directory(pattern: &str) -> String {
+    pattern
+        .split('/')
+        .take_while(|part| !part.contains(['*', '?']))
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 /// The NUL-separated entries of a `-z` listing.
 fn entries(listing: &[u8]) -> impl Iterator<Item = String> + '_ {
     listing
@@ -993,6 +1071,144 @@ mod tests {
     use std::cmp::Ordering;
     use std::path::{Path, PathBuf};
     use std::process::Command;
+
+    /// What `corpus` records of what `f` reads, as each read is named.
+    fn traced(corpus: &Corpus, f: impl FnOnce(&Corpus)) -> Vec<String> {
+        corpus.tracer().begin();
+        f(corpus);
+        corpus
+            .tracer()
+            .end()
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn a_traced_run_records_each_path_listing_and_file_it_reads() {
+        let corpus = Corpus::in_memory([("a/x.rs", "x"), ("b/c.toml", "c = 1"), ("c/d.rs", "d")]);
+        // Red when a reader that names a path, or one that lists a directory, records nothing.
+        let got = traced(&corpus, |c| {
+            assert!(c.file("a/x.rs").is_some());
+            assert!(c.file("absent").is_none());
+            assert_eq!(c.under("a/"), ["a/x.rs"]);
+            assert_eq!(c.glob("b/*.toml").unwrap(), ["b/c.toml"]);
+            assert_eq!(c.rust_sources("c").len(), 1);
+            assert!(c.oid("c/d.rs").unwrap().is_some());
+        });
+        assert_eq!(
+            got,
+            [
+                "a/x.rs",
+                "absent",
+                "c/d.rs",
+                "the names under a",
+                "the names under b",
+                "the names under c",
+            ]
+        );
+        // Red when a file read from a listing is not recorded, or a listing of the whole tree is
+        // not.
+        let got = traced(&corpus, |c| {
+            assert_eq!(c.files()[1].text().unwrap(), "c = 1");
+            let _ = c.entries();
+        });
+        assert_eq!(got, ["b/c.toml", "the names of the whole tree"]);
+    }
+
+    #[test]
+    fn a_file_is_recorded_by_each_run_that_reads_it_and_by_nothing_else() {
+        let corpus = Corpus::in_memory([("a.rs", "fn a() {}")]);
+        let file = corpus.file("a.rs").unwrap();
+        assert!(file.syntax().is_ok());
+        // Red when a view computed before the run is answered without recording the read.
+        let syntax = traced(&corpus, |_| {
+            let _ = file.syntax();
+        });
+        assert_eq!(syntax, ["a.rs"]);
+        let blob = traced(&corpus, |_| {
+            let _ = file.blob_id();
+        });
+        assert_eq!(blob, ["a.rs"]);
+        let name = traced(&corpus, |_| {
+            let _ = file.path();
+        });
+        assert!(name.is_empty());
+        assert!(corpus.tracer().end().is_empty());
+    }
+
+    #[test]
+    fn where_the_tree_is_and_what_cargo_and_a_submodule_answer_are_recorded() {
+        let corpus = Corpus::in_memory([("a.rs", "")]);
+        let got = traced(&corpus, |c| {
+            assert_eq!(c.root(), None);
+            assert!(c.cargo_metadata("crates", &["--no-deps"]).is_err());
+            assert!(c.submodule("vendor/x").unwrap().is_none());
+        });
+        assert_eq!(
+            got,
+            [
+                "vendor/x",
+                "the cargo graph of crates",
+                crate::trace::LOCATION,
+            ]
+        );
+        // Red when a gitlink's checkout, which its commit does not pin, is not recorded.
+        let fx = Fixture::new();
+        fx.commit(
+            &[("a.txt", Some("a\n"))],
+            &[("vendor/sub", Some(&"2".repeat(40)))],
+        );
+        // An uninitialised submodule is an empty directory in a checkout.
+        std::fs::create_dir_all(fx.root().join("vendor/sub")).unwrap();
+        let corpus = Corpus::work_tree(fx.root()).unwrap();
+        let got = traced(&corpus, |c| {
+            assert!(c.submodule("vendor/sub").unwrap().is_none());
+        });
+        assert_eq!(got, ["vendor/sub", "the checkout of vendor/sub"]);
+    }
+
+    #[test]
+    fn a_traced_run_reads_again_what_test_only_files_held_from_before() {
+        let corpus = Corpus::in_memory([
+            ("crates/a/src/lib.rs", "#[cfg(test)]\nmod tests;\n"),
+            ("crates/a/src/tests.rs", "fn t() {}\n"),
+        ]);
+        let before = corpus.test_only_files("crates/a").unwrap();
+        assert_eq!(before.iter().collect::<Vec<_>>(), ["crates/a/src/tests.rs"]);
+        // Red when the answer held from outside the run is handed back with nothing recorded.
+        let got = traced(&corpus, |c| {
+            assert_eq!(c.test_only_files("crates/a").unwrap(), before);
+        });
+        assert_eq!(
+            got,
+            [
+                "crates/a/src/lib.rs",
+                "crates/a/src/tests.rs",
+                "the names under crates/a",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_corpus_traced_by_another_tracer_records_every_read_there() {
+        let tracer = crate::Tracer::default();
+        let corpus = Corpus::in_memory([("a.rs", "a")]).traced(tracer.clone());
+        let file = &corpus.files()[0];
+        tracer.begin();
+        assert_eq!(file.text().unwrap(), "a");
+        let got: Vec<String> = tracer.end().iter().map(ToString::to_string).collect();
+        assert_eq!(got, ["a.rs"]);
+    }
+
+    #[test]
+    fn a_glob_reads_the_directory_before_its_first_wildcard() {
+        assert_eq!(super::glob_directory("crates/*/Cargo.toml"), "crates");
+        assert_eq!(super::glob_directory("a/b/**"), "a/b");
+        assert_eq!(super::glob_directory("**/x.rs"), "");
+        assert_eq!(super::glob_directory("a/b?/c"), "a");
+        assert_eq!(super::glob_directory("a/b.rs"), "a/b.rs");
+    }
 
     #[test]
     fn paths_order_by_component() {

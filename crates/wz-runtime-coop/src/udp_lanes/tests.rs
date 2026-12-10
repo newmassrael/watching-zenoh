@@ -148,7 +148,11 @@ fn a_lanes_copying_read_takes_its_own_datagram_only() {
     assert_eq!(a.try_recv(&mut buf), Ok(None), "b's is not a's");
     assert!(port.drop_head().expect("the queue does not fail"));
     queue.arrive(b"for a", A);
-    assert_eq!(a.try_recv(&mut buf), Ok(Some((3, A))), "cut to the buffer");
+    assert_eq!(
+        a.try_recv(&mut buf),
+        Ok(Some(Received::cut_to(3, A))),
+        "cut to the buffer, and told so"
+    );
     assert_eq!(&buf, b"for");
     assert_eq!(queue.queued(), 0, "the read took it off the queue");
 }

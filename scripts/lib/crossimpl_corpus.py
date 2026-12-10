@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The gate is its port, run as scripts/wz-verify.sh crossimpl_corpus by every
+# caller of the gate. This file stays for the modules that import it until they
+# are ported: lib/binary_freshness_lint.py, lib/crossimpl_audit.py,
+# lib/test_discipline_gate.py.
 """R311y259 (no register item) — the CROSS-IMPL PROOF corpus: one predicate, two consumers.
 
 This module answers two questions about `crates/wz-integration-tests/tests/*.rs`,
@@ -70,7 +75,8 @@ import re
 import sys
 from pathlib import Path
 
-import test_sources
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_sources  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TESTS_DIR = REPO_ROOT / "crates" / "wz-integration-tests" / "tests"
@@ -424,6 +430,11 @@ def ignore_reason_at(raw: str, starts: list[int], idx: int) -> str | None:
     return unescape_rust_string(m.group("reason")) if m else None
 
 
+# A raw string's opening, matched in place: a match of the text's rest, sliced off at every
+# character, copies that rest each time and makes the scan quadratic in the file.
+RAW_STRING_START_RE = re.compile(r'(?:b?r)(#*)"')
+
+
 def strip_code(src: str) -> str:
     """Blank out comments, string literals and char literals, PRESERVING line structure.
 
@@ -472,11 +483,11 @@ def strip_code(src: str) -> str:
                 keep(src[i]); i += 1
             continue
         # raw string: r"..." / r#"..."# / br##"..."##
-        m = re.match(r'(?:b?r)(#*)"', src[i:])
+        m = RAW_STRING_START_RE.match(src, i)
         if m and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")):
             hashes = m.group(1)
             close = '"' + hashes
-            end = src.find(close, i + m.end())
+            end = src.find(close, m.end())
             end = n if end == -1 else end + len(close)
             while i < end:
                 keep(src[i]); i += 1

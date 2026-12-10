@@ -9,7 +9,10 @@
 //! `wz_capi_c.h`. An event is a level, a source and up to `EVENT_RECORD_ARGS` integers. It carries
 //! no text: the format it is read with is a constant the reader holds, keyed by the source, so a
 //! record costs a few words and nothing is formatted on the node. The log is one ring for the
-//! process; what a full one gives up is the build's `event-ring-full` policy.
+//! process; what a full one gives up is the build's `event-ring-full` policy. It is the process's
+//! instruments' (`wz_node_time::instruments`), which the program's first config opens: a door
+//! before it is refused with `WZ_CAPI_C_E_NOT_OPEN`, and one after the pico ABI of the same process
+//! let them go, until a next config opens them again, with `WZ_CAPI_C_E_RELEASED`.
 //!
 //! A reader keeps its own cursor, a sequence number, so any number of programs read the same log
 //! and none of them takes an event from another. The cursor starts at 0: a log that has wrapped
@@ -17,13 +20,24 @@
 //! `drop-newest` nothing is freed by reading; the program says how far it is done with
 //! (`wz_capi_c_event_release`), and that is what makes room.
 //!
-//! What the log does is [`wz_capi_port::observation::events`]'s, which the pico ABI's
+//! What the log does is [`wz_node_time::observation::events`]'s, which the pico ABI's
 //! `zext_event_*` doors act on too; this file is this ABI's names and result codes for it.
 
-use wz_capi_port::observation::events::{self, Read};
+use wz_node_time::observation::events::{self, LogRefusal, Read};
 
 use crate::ffi::guarded;
-use crate::result::{ZResult, WZ_CAPI_C_E_FULL, Z_ENULL, Z_OK};
+use crate::result::{
+    ZResult, WZ_CAPI_C_E_FULL, WZ_CAPI_C_E_NOT_OPEN, WZ_CAPI_C_E_RELEASED, Z_ENULL, Z_OK,
+};
+
+/// The code of a refusal of the log: its state's by name, a full log's `WZ_CAPI_C_E_FULL`.
+fn refused(refusal: LogRefusal) -> ZResult {
+    match refusal {
+        LogRefusal::NotOpen => WZ_CAPI_C_E_NOT_OPEN,
+        LogRefusal::Released => WZ_CAPI_C_E_RELEASED,
+        LogRefusal::Full => WZ_CAPI_C_E_FULL,
+    }
+}
 
 /// What a read found: an event.
 pub const WZ_CAPI_C_EVENT_RECORD: u8 = 0;
@@ -66,7 +80,8 @@ pub struct wz_capi_c_event_t {
 /// registered when `clock-source` is on, the system clock otherwise.
 ///
 /// `WZ_CAPI_C_E_FULL` when a full log under `drop-newest` refused the event (it was counted);
-/// `Z_ENULL` for a null `args` with a count.
+/// `Z_ENULL` for a null `args` with a count; `WZ_CAPI_C_E_NOT_OPEN` or `WZ_CAPI_C_E_RELEASED`
+/// when there is no log to write.
 ///
 /// # Safety
 /// `args` must be null or point to `arg_count` readable integers.
@@ -87,10 +102,9 @@ pub unsafe extern "C" fn wz_capi_c_event_emit(
             // SAFETY: non-null and readable for `arg_count` integers, by the contract.
             unsafe { std::slice::from_raw_parts(args, arg_count) }
         };
-        // The only refusal a write has is a full log.
         match events::emit(level, source, args) {
             Ok(()) => Z_OK,
-            Err(_) => WZ_CAPI_C_E_FULL,
+            Err(refusal) => refused(refusal),
         }
     })
 }
@@ -99,7 +113,8 @@ pub unsafe extern "C" fn wz_capi_c_event_emit(
 /// next, 0 at the start; it moves past the event read, or past the events that were lost. `out`
 /// receives the result; the event's integers go to `args`, up to `args_capacity` of them (`args`
 /// may be null when the capacity is 0). `Z_ENULL` for a null `cursor` or `out`, or a null `args`
-/// with a capacity.
+/// with a capacity; `WZ_CAPI_C_E_NOT_OPEN` or `WZ_CAPI_C_E_RELEASED` when there is no log to
+/// read, nothing written and the cursor where it was.
 ///
 /// # Safety
 /// `cursor` and `out` must be valid and writable, and `args` null or writable for `args_capacity`
@@ -123,7 +138,11 @@ pub unsafe extern "C" fn wz_capi_c_event_read(
         };
         // SAFETY: `cursor` and `out` are non-null and writable, by the contract.
         let (cursor, out) = unsafe { (&mut *cursor, &mut *out) };
-        *out = match events::read(cursor, args) {
+        let read = match events::read(cursor, args) {
+            Ok(read) => read,
+            Err(refusal) => return refused(refusal),
+        };
+        *out = match read {
             Read::Record {
                 level,
                 arg_count,
@@ -155,19 +174,22 @@ pub unsafe extern "C" fn wz_capi_c_event_read(
 
 /// Say that every event before sequence number `upto` has been read and may be overwritten. Only
 /// forward; a number past the last event frees what there is. Under `overwrite-oldest` nothing
-/// waits for it, and it changes nothing a reader sees.
+/// waits for it, and it changes nothing a reader sees. `WZ_CAPI_C_E_NOT_OPEN` or
+/// `WZ_CAPI_C_E_RELEASED` when there is no log.
 #[no_mangle]
 pub extern "C" fn wz_capi_c_event_release(upto: u64) -> ZResult {
-    guarded(|| {
-        events::release(upto);
-        Z_OK
+    guarded(|| match events::release(upto) {
+        Ok(()) => Z_OK,
+        Err(refusal) => refused(refusal),
     })
 }
 
-/// How many events a full log refused under `drop-newest`. `0` under `overwrite-oldest`.
+/// How many events a full log refused under `drop-newest`. `0` under `overwrite-oldest`, and `0`
+/// when there is no log, which refused nothing: the door has no code to answer, and the doors that
+/// have one say why there is none.
 #[no_mangle]
 pub extern "C" fn wz_capi_c_event_dropped() -> u32 {
-    events::dropped()
+    events::dropped().unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -177,8 +199,44 @@ mod tests {
     /// An event written is read back from the cursor with its integers, and a reader that has
     /// caught up is told there is nothing newer. The log is the process's, so the test reads
     /// from the sequence number its own event was given and no earlier.
+    /// Make a config and drop it: the first opens the process's instruments.
+    fn a_config_is_made() {
+        use crate::abi::z_owned_config_t;
+        use crate::config::{z_config_default, z_config_drop};
+        let mut config = std::mem::MaybeUninit::<z_owned_config_t>::uninit();
+        // SAFETY: `config` is writable; made, it is dropped once.
+        unsafe {
+            assert_eq!(z_config_default(config.as_mut_ptr()), Z_OK);
+            z_config_drop(config.as_mut_ptr().cast());
+        }
+    }
+
+    /// Each refusal of the log has its code, the two states of no log each its own name. Turned
+    /// red by a state answered as a full log, or the two answered alike.
+    #[test]
+    fn each_refusal_of_the_log_has_its_code() {
+        assert_eq!(refused(LogRefusal::NotOpen), WZ_CAPI_C_E_NOT_OPEN);
+        assert_eq!(refused(LogRefusal::Released), WZ_CAPI_C_E_RELEASED);
+        assert_eq!(refused(LogRefusal::Full), WZ_CAPI_C_E_FULL);
+        assert_ne!(WZ_CAPI_C_E_NOT_OPEN, WZ_CAPI_C_E_RELEASED);
+    }
+
+    /// A config opens the process's instruments over pages of the system, and a second leaves them
+    /// as they are: the doors reach the log after both. Turned red by a config that opens nothing.
+    #[test]
+    fn a_config_opens_the_log() {
+        a_config_is_made();
+        a_config_is_made();
+        assert_eq!(
+            wz_node_time::instruments::standing(),
+            wz_node_time::instruments::Standing::Open
+        );
+        assert_eq!(wz_capi_c_event_release(0), Z_OK);
+    }
+
     #[test]
     fn an_event_written_is_read_back_with_its_integers() {
+        a_config_is_made();
         let args = [11u64, 22, 33];
         // SAFETY: `args` is three readable integers.
         let rc = unsafe { wz_capi_c_event_emit(3, 7, args.as_ptr(), args.len()) };

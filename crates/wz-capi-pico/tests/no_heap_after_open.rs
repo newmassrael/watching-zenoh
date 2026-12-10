@@ -69,8 +69,6 @@
 //! file is an executable of its own. A build with the tokio engine runs its sessions there and is
 //! not the cooperative engine's, so it compiles none of this file.
 
-#![cfg(not(feature = "engine-tokio"))]
-
 use std::alloc::{GlobalAlloc, Layout};
 use std::backtrace::Backtrace;
 use std::cell::Cell;
@@ -94,8 +92,15 @@ mod pipe_pair;
 
 #[cfg(feature = "multicast-transport")]
 use pipe_pair::GroupPair;
+// The socket pair's open is the one caller of a plain put.
+#[cfg(any(
+    all(feature = "link-udp", feature = "udp-listen"),
+    feature = "tls-mbedtls",
+    all(feature = "config-drive", feature = "session-step")
+))]
+use pipe_pair::put;
 use pipe_pair::{
-    close_window, count_panics, get, mark_calling_thread, open_window, payload, put, put_delivered,
+    close_window, count_panics, get, mark_calling_thread, open_window, payload, put_delivered,
     reply_closure, view, wait_for, Injecting, Pair, Seen, CONGESTION_BLOCK, DATA_KEY,
     LIVE_ALLOCATIONS, PANICS, WAIT_BOUND,
 };
@@ -108,6 +113,20 @@ static ALLOCATOR: Sited = Sited;
 
 /// The variable that asks where each counted allocation is made, as well as how many there are.
 const SITES_VARIABLE: &str = "WZ_NO_HEAP_SITES";
+
+/// The variable that names the one stage to run, by its name as the step lines print it, so a run
+/// that stops in one stage is run again alone; with it set the reading is not printed, as the other
+/// stages' families are not counted.
+const STAGE_VARIABLE: &str = "WZ_NO_HEAP_STAGE";
+
+/// The variable that asks for each stage run to be opened and closed that many times with no round
+/// counted, so an open that fails now and then is run until it does.
+const OPENS_VARIABLE: &str = "WZ_NO_HEAP_OPENS";
+
+/// The variable that asks for each stage run to be opened, counted and closed that many times, the
+/// windows of every run of a round read together, so a site that allocates now and then is caught;
+/// with `WZ_NO_HEAP_STAGE` and `WZ_NO_HEAP_SITES` it repeats the one stage and prints its sites.
+const REPEAT_VARIABLE: &str = "WZ_NO_HEAP_REPEAT";
 /// The prefix of a line that says where a round's allocations are made; the gate reads none.
 const SITE_PREFIX: &str = "no-heap-site:";
 /// No round's counted rounds are running.
@@ -392,11 +411,32 @@ enum Round {
     TxExpiryRun,
     LinkTls,
     LeaseExpiryClose,
+    ConfigE2e,
+    BehavedPut,
+    BehavedPutDroppable,
+    BehavedFragments,
+    BehavedGet,
+    BehavedSubscriberDeclare,
+    BehavedAdvancedPut,
+    BehavedAdvancedHistory,
+    GroupSendHeld,
+    GroupRows,
+    BehavedLinkTls,
+    LinkTlsHeld,
+    LogRecord,
+    LinkRedial,
+    BehavedLinkExpire,
+    BehavedLinkRedial,
+    Scout,
+    BehavedScout,
+    SerializeQuota,
+    AcceptPast,
+    ListenAgain,
 }
 
 impl Round {
     /// Every round, in the order they are counted.
-    const ALL: [Round; 73] = [
+    const ALL: [Round; 94] = [
         Round::Idle,
         Round::PublisherDeclare,
         Round::PutSmall,
@@ -470,6 +510,27 @@ impl Round {
         Round::TxExpiryRun,
         Round::LinkTls,
         Round::LeaseExpiryClose,
+        Round::ConfigE2e,
+        Round::BehavedPut,
+        Round::BehavedPutDroppable,
+        Round::BehavedFragments,
+        Round::BehavedGet,
+        Round::BehavedSubscriberDeclare,
+        Round::BehavedAdvancedPut,
+        Round::BehavedAdvancedHistory,
+        Round::GroupSendHeld,
+        Round::GroupRows,
+        Round::BehavedLinkTls,
+        Round::LinkTlsHeld,
+        Round::LogRecord,
+        Round::LinkRedial,
+        Round::BehavedLinkExpire,
+        Round::BehavedLinkRedial,
+        Round::Scout,
+        Round::BehavedScout,
+        Round::SerializeQuota,
+        Round::AcceptPast,
+        Round::ListenAgain,
     ];
 
     /// The stage whose pair the round calls through.
@@ -502,7 +563,8 @@ impl Round {
             | Round::TokenState
             | Round::CapabilityQuery
             | Round::CallbacksRefused
-            | Round::LocalityCheck => Stage::Doors,
+            | Round::LocalityCheck
+            | Round::SerializeQuota => Stage::Doors,
             Round::SwitchDoors
             | Round::PublishRetry
             | Round::PublicationOptions
@@ -516,7 +578,24 @@ impl Round {
             Round::LinkSettings => Stage::LinkSettings,
             Round::TxExpiryRun => Stage::TxExpiry,
             Round::LinkTls => Stage::Tls,
-            Round::LeaseExpiryClose => Stage::LeaseExpiry,
+            Round::LeaseExpiryClose | Round::LinkRedial => Stage::LeaseExpiry,
+            Round::BehavedLinkExpire | Round::BehavedLinkRedial => Stage::BehavedLeaseExpiry,
+            Round::Scout | Round::BehavedScout => Stage::Scout,
+            Round::ConfigE2e => Stage::E2eDocument,
+            Round::BehavedPut
+            | Round::BehavedPutDroppable
+            | Round::BehavedFragments
+            | Round::BehavedGet
+            | Round::BehavedSubscriberDeclare
+            | Round::BehavedAdvancedPut
+            | Round::BehavedAdvancedHistory => Stage::Behaviours,
+            Round::GroupSendHeld => Stage::GroupHeld,
+            Round::GroupRows => Stage::GroupRows,
+            Round::BehavedLinkTls => Stage::BehavedTls,
+            Round::LinkTlsHeld => Stage::TlsHeld,
+            Round::LogRecord => Stage::LogSink,
+            Round::AcceptPast => Stage::AcceptPast,
+            Round::ListenAgain => Stage::ListenBehind,
             _ => Stage::Pipe,
         }
     }
@@ -574,6 +653,19 @@ impl Round {
             Round::CapabilityQuery => cfg!(feature = "capability-query"),
             Round::CallbacksRefused => cfg!(feature = "callbacks-refused"),
             Round::LocalityCheck => cfg!(feature = "locality-check"),
+            Round::SerializeQuota => cfg!(feature = "serialize-quota"),
+            Round::AcceptPast => cfg!(all(
+                feature = "accept-pending-close",
+                feature = "config-policy",
+                feature = "config-limits",
+                feature = "time-base"
+            )),
+            Round::ListenAgain => cfg!(all(
+                feature = "listen-in-background",
+                feature = "config-policy",
+                feature = "unstable-api",
+                feature = "time-base"
+            )),
             Round::SwitchDoors => cfg!(all(feature = "config-policy", feature = "switch-doors")),
             Round::PublishRetry => cfg!(all(feature = "config-policy", feature = "publish-retry")),
             Round::PublicationOptions => cfg!(all(
@@ -599,11 +691,37 @@ impl Round {
             Round::LinkSettings => cfg!(feature = "link-settings"),
             Round::TxExpiryRun => cfg!(feature = "tx-expiry-run"),
             Round::LinkTls => cfg!(all(feature = "link-tls", feature = "tls-mbedtls")),
-            Round::LeaseExpiryClose => cfg!(all(
+            Round::LeaseExpiryClose | Round::LinkRedial => cfg!(all(
                 feature = "lease-expiry-close",
                 feature = "time-base",
                 feature = "link-facts"
             )),
+            Round::BehavedLinkExpire | Round::BehavedLinkRedial => cfg!(all(
+                feature = "lease-expiry-close",
+                feature = "time-base",
+                feature = "link-facts",
+                feature = "config-policy"
+            )),
+            Round::ConfigE2e => cfg!(feature = "config-e2e"),
+            Round::Scout => cfg!(feature = "scout"),
+            Round::BehavedScout => cfg!(all(feature = "scout", feature = "config-policy")),
+            Round::BehavedPut
+            | Round::BehavedPutDroppable
+            | Round::BehavedFragments
+            | Round::BehavedGet
+            | Round::BehavedSubscriberDeclare => cfg!(feature = "config-policy"),
+            Round::BehavedAdvancedPut | Round::BehavedAdvancedHistory => {
+                cfg!(all(feature = "config-policy", feature = "advanced"))
+            }
+            Round::GroupSendHeld => cfg!(all(
+                feature = "multicast-transport",
+                feature = "multicast-send-hold",
+                feature = "config-policy"
+            )),
+            Round::GroupRows => cfg!(feature = "session-groups"),
+            Round::BehavedLinkTls => cfg!(all(feature = "config-policy", feature = "tls-mbedtls")),
+            Round::LinkTlsHeld => cfg!(all(feature = "tls-mbedtls", feature = "session-step")),
+            Round::LogRecord => cfg!(feature = "log-sink"),
             Round::InstanceKey => {
                 cfg!(all(
                     feature = "instance-key",
@@ -641,7 +759,7 @@ enum Part {
 }
 
 /// The operation families the gate holds, each named as `deploy/no_heap_ratchet.json` names it.
-const FAMILIES: [(&str, Round, Part); 77] = [
+const FAMILIES: [(&str, Round, Part); 102] = [
     ("idle", Round::Idle, Part::All),
     ("publisher-declare", Round::PublisherDeclare, Part::All),
     ("put-small", Round::PutSmall, Part::Calling),
@@ -751,6 +869,89 @@ const FAMILIES: [(&str, Round, Part); 77] = [
     ("link-tls", Round::LinkTls, Part::All),
     // A lease that expired, told to the peer with a Close, and the link let go by both sessions.
     ("lease-expiry-close", Round::LeaseExpiryClose, Part::All),
+    // The link stood up again after it expired: the dialler's dial, the listener's accept, the
+    // handshake and the declarations each side replays to the other, until a put and a get cross.
+    ("link-redial", Round::LinkRedial, Part::All),
+    // A put the dialler's document protects and the frame the listener's document judges.
+    ("config-e2e", Round::ConfigE2e, Part::All),
+    // The rounds of sessions whose policies turn on every behaviour of wz's own the build carries
+    // (`Stage::Behaviours`), each read as its twin of the pipe's pair is.
+    ("behaviours-put", Round::BehavedPut, Part::Calling),
+    ("behaviours-receive", Round::BehavedPut, Part::Others),
+    // A put the session may drop, not waited for: what a droppable message's send takes.
+    (
+        "behaviours-put-droppable",
+        Round::BehavedPutDroppable,
+        Part::Calling,
+    ),
+    // A put larger than a batch, cut into fragments and rejoined by the listener.
+    (
+        "behaviours-fragmented-put",
+        Round::BehavedFragments,
+        Part::Calling,
+    ),
+    (
+        "behaviours-fragmented-receive",
+        Round::BehavedFragments,
+        Part::Others,
+    ),
+    ("behaviours-get", Round::BehavedGet, Part::Calling),
+    ("behaviours-reply", Round::BehavedGet, Part::Others),
+    (
+        "behaviours-subscriber-declare",
+        Round::BehavedSubscriberDeclare,
+        Part::All,
+    ),
+    (
+        "behaviours-advanced-put",
+        Round::BehavedAdvancedPut,
+        Part::Calling,
+    ),
+    (
+        "behaviours-advanced-receive",
+        Round::BehavedAdvancedPut,
+        Part::Others,
+    ),
+    (
+        "behaviours-advanced-history",
+        Round::BehavedAdvancedHistory,
+        Part::All,
+    ),
+    // A put whose frame the group's full socket refused, held in the group's slot until the socket
+    // has room and sent then (`multicast-send-hold`).
+    ("group-send-held", Round::GroupSendHeld, Part::All),
+    // A put that crosses the group a member joined by a group row of its config.
+    ("session-groups", Round::GroupRows, Part::All),
+    // A put over TLS between sessions whose policies turn on every behaviour of wz's own.
+    ("behaviours-link-tls", Round::BehavedLinkTls, Part::All),
+    // A put over TLS on a link kept full, its sealed record held until a step of the peer reads,
+    // and that step's read.
+    ("link-tls-held", Round::LinkTlsHeld, Part::All),
+    // A record of the library's log written and handed to the program's sink.
+    ("log-sink", Round::LogRecord, Part::All),
+    (
+        "behaviours-link-expire",
+        Round::BehavedLinkExpire,
+        Part::All,
+    ),
+    (
+        "behaviours-link-redial",
+        Round::BehavedLinkRedial,
+        Part::All,
+    ),
+    // A scout a program asks for beside its sessions: its window's sockets opened, its Scout sent,
+    // what the window reads judged, and the sockets closed.
+    ("scout", Round::Scout, Part::All),
+    ("behaviours-scout", Round::BehavedScout, Part::All),
+    // A run of bytes and a number written through a serializer held to the process's quota, the
+    // serializer finished into a payload, and one number serialized whole by the one-value door.
+    ("serialize-quota", Round::SerializeQuota, Part::All),
+    // A link the listener's program hands it while a handshake holds the one place of
+    // `MAX_ACCEPT_PENDING`, taken and closed at once under the `accept-pending-close` policy.
+    ("accept-pending-close", Round::AcceptPast, Part::All),
+    // The listen locator the program refused at the open, listened on again behind it under the
+    // `listen-in-background` policy once the program's time passes the wait, and refused again.
+    ("listen-in-background", Round::ListenAgain, Part::All),
 ];
 
 /// The allocations and bytes of `part` of what a window saw.
@@ -904,11 +1105,9 @@ impl E2e {
 
     /// Protect one payload and judge the frame.
     unsafe fn round(&mut self) {
-        use wz_capi_pico::e2e_receiver::{
-            zext_e2e_receiver_judge, zext_e2e_receiver_loan, zext_e2e_verdict_t, ZEXT_E2E_FIRST,
-            ZEXT_E2E_OK,
-        };
+        use wz_capi_pico::e2e_receiver::{zext_e2e_receiver_judge, zext_e2e_receiver_loan};
         use wz_capi_pico::e2e_sender::{zext_e2e_sender_loan, zext_e2e_sender_protect};
+        use wz_capi_pico::e2e_verdict::{zext_e2e_verdict_t, ZEXT_E2E_FIRST, ZEXT_E2E_OK};
         let payload = [0xA5u8; 16];
         let mut frame = [0u8; E2E_FRAME_ROOM];
         let mut written = 0usize;
@@ -1107,10 +1306,9 @@ impl Keyed {
 
     /// Protect the payload on its instance's stream and judge the frame in the same instance's.
     unsafe fn round(&mut self) {
-        use wz_capi_pico::e2e_receiver::{
-            zext_e2e_receiver_loan, zext_e2e_verdict_t, ZEXT_E2E_FIRST, ZEXT_E2E_OK,
-        };
+        use wz_capi_pico::e2e_receiver::zext_e2e_receiver_loan;
         use wz_capi_pico::e2e_sender::zext_e2e_sender_loan;
+        use wz_capi_pico::e2e_verdict::{zext_e2e_verdict_t, ZEXT_E2E_FIRST, ZEXT_E2E_OK};
         use wz_capi_pico::instance_key::{
             zext_instance_key_t, zext_instance_keyer_judge, zext_instance_keyer_loan,
             zext_instance_keyer_protect, ZEXT_INSTANCE_KEY_INDEXED,
@@ -1610,12 +1808,39 @@ impl Advanced {
             Z_OK,
             "the advanced publisher is declared"
         );
-        let mut advanced = Self {
+        let advanced = Self {
             publisher,
             subscriber: Self::subscriber(pair),
         };
-        advanced.put_and_hear(&pair.counts);
+        advanced.converge(&pair.counts);
         advanced
+    }
+
+    /// Put through the advanced publisher until the advanced subscriber hears one. The publisher's
+    /// write filter sends nothing until the dialler has heard the subscriber's declaration, which
+    /// crosses the pipe after the declaration returns: a put made before then is taken (`Z_OK`)
+    /// and sent nowhere, as pico's is, and the history the subscriber asked for as it was declared
+    /// held nothing yet. Each put is given a moment to cross before the next, so one in flight is
+    /// not followed by another the round would hear later.
+    unsafe fn converge(&self, counts: &pipe_pair::Counts) {
+        use wz_capi_pico::advanced::{ze_advanced_publisher_loan, ze_advanced_publisher_put};
+        const EACH: Duration = Duration::from_millis(50);
+        let heard = counts.heard.load(Ordering::SeqCst);
+        let tries = WAIT_BOUND.as_millis() / EACH.as_millis();
+        let crossed = (0..tries).any(|_| {
+            let mut bytes = payload();
+            assert_eq!(
+                ze_advanced_publisher_put(
+                    ze_advanced_publisher_loan(&self.publisher),
+                    z_bytes_move(&mut bytes),
+                    std::ptr::null_mut(),
+                ),
+                Z_OK,
+                "an advanced put is taken"
+            );
+            wait_for(EACH, || counts.heard.load(Ordering::SeqCst) > heard)
+        });
+        assert!(crossed, "no advanced put crossed within {WAIT_BOUND:?}");
     }
 
     /// An advanced subscriber of the listening session on `ADVANCED_KEY`, its history on, which
@@ -1736,6 +1961,8 @@ struct Bench {
     pair: Pair,
     /// The payload of a put near the batch limit.
     batch: Vec<u8>,
+    /// The payload of a put longer than a batch, which crosses as fragments.
+    fragments: Vec<u8>,
     /// The dialling session's publisher on the key the listener hears, which a publisher's put
     /// goes through and a matching listener is declared on.
     publisher: z_owned_publisher_t,
@@ -1810,12 +2037,81 @@ unsafe fn bench_config(config: &mut wz_capi_pico::z_owned_config_t) {
     );
 }
 
+/// What the sessions of `Stage::Behaviours` are opened with: the bench's config, and every
+/// behaviour of wz's own the build carries turned on by its policy, the stateless acceptor by the
+/// cookie's. A listener's own two, `listen-in-background` and `accept-pending-close`, act only
+/// where a link is accepted, which no round of this stage does after the open.
+#[cfg(feature = "config-policy")]
+unsafe fn behaved_config(config: &mut wz_capi_pico::z_owned_config_t) {
+    bench_config(config);
+    behaviours(config);
+}
+
+/// Turn on every behaviour of wz's own the build carries by its policy, the stateless acceptor by
+/// the cookie's.
+#[cfg(feature = "config-policy")]
+unsafe fn behaviours(config: &mut wz_capi_pico::z_owned_config_t) {
+    // A build of the policy doors that carries none of the behaviours below states none.
+    let _ = &config;
+    #[cfg(feature = "accept-cookie")]
+    state_policy(config, c"handshake-cookie", c"stateless");
+    #[cfg(feature = "advanced-miss-self-retract")]
+    state_policy(config, c"advanced-miss-self-retract", c"on");
+    #[cfg(feature = "advanced-node-clock")]
+    state_policy(config, c"advanced-node-clock", c"on");
+    #[cfg(feature = "advanced-source-retention")]
+    state_policy(config, c"advanced-source-retention", c"on");
+    #[cfg(feature = "advanced-time-grammar")]
+    state_policy(config, c"advanced-time-grammar", c"on");
+    #[cfg(feature = "concurrent-reads")]
+    state_policy(config, c"concurrent-reads", c"on");
+    #[cfg(feature = "dial-address-reader")]
+    state_policy(config, c"dial-address-reader", c"on");
+    #[cfg(feature = "dial-in-flight")]
+    state_policy(config, c"dial-in-flight", c"on");
+    #[cfg(feature = "ext-body-rules")]
+    state_policy(config, c"ext-body-rules", c"on");
+    #[cfg(feature = "handshake-regions")]
+    state_policy(config, c"handshake-regions", c"on");
+    #[cfg(feature = "interest-answer")]
+    state_policy(config, c"interest-answer", c"on");
+    #[cfg(feature = "interest-future")]
+    state_policy(config, c"interest-future", c"on");
+    #[cfg(feature = "link-admission")]
+    state_policy(config, c"link-admission", c"on");
+    #[cfg(feature = "multicast-send-hold")]
+    state_policy(config, c"multicast-send-hold", c"on");
+    #[cfg(feature = "outbound-key-canon")]
+    state_policy(config, c"outbound-key-canon", c"on");
+    #[cfg(feature = "query-replies-with-final")]
+    state_policy(config, c"query-replies-with-final", c"on");
+    #[cfg(feature = "reassembly-router")]
+    state_policy(config, c"reassembly-router", c"on");
+    #[cfg(feature = "scout-group-socket")]
+    state_policy(config, c"scout-group-socket", c"on");
+    #[cfg(feature = "scout-rx-verdicts")]
+    state_policy(config, c"scout-rx-verdicts", c"on");
+    #[cfg(feature = "scouting-ext-read-past")]
+    state_policy(config, c"scouting-ext-read-past", c"on");
+    #[cfg(feature = "tx-fragment-credit")]
+    state_policy(config, c"tx-fragment-credit", c"on");
+    #[cfg(feature = "tx-held-wait")]
+    state_policy(config, c"tx-held-wait", c"on");
+}
+
 impl Bench {
     unsafe fn open() -> Self {
-        let pair = Pair::open_shaped(true, bench_config);
+        Self::open_with(bench_config)
+    }
+
+    /// As `open`, each session's config handed `shape` before it opens.
+    unsafe fn open_with(shape: pipe_pair::Shape) -> Self {
+        let pair = Pair::open_shaped(true, shape);
         let batch_len =
             wz_session_core::caps::PICO_UNICAST_BATCH_BYTES.saturating_sub(BATCH_HEADROOM);
         assert!(batch_len > 0, "the build's batch leaves room for a payload");
+        let fragments_len = (wz_session_core::caps::PICO_UNICAST_BATCH_BYTES * 2)
+            .min(wz_session_core::caps::PICO_FRAG_MAX_BYTES.saturating_sub(BATCH_HEADROOM));
         #[cfg(feature = "liveliness-get")]
         let alive = {
             use wz_capi_pico::liveliness::{
@@ -1885,6 +2181,7 @@ impl Bench {
         Self {
             pair,
             batch: vec![0x5A; batch_len],
+            fragments: vec![0x5A; fragments_len],
             publisher,
             composed,
             #[cfg(feature = "query")]
@@ -1917,10 +2214,12 @@ impl Bench {
         match round {
             Round::Idle => std::thread::sleep(IDLE_SLICE),
             Round::PublisherDeclare => self.publisher_declare(),
-            Round::PutSmall => {
+            Round::PutSmall | Round::BehavedPut => {
                 let mut bytes = payload();
                 self.put_and_hear(&mut bytes);
             }
+            Round::BehavedPutDroppable => self.put_droppable(),
+            Round::BehavedFragments => self.put_fragments(),
             Round::PutBatch => {
                 let mut bytes: z_owned_bytes_t = std::mem::zeroed();
                 assert_eq!(
@@ -1929,7 +2228,7 @@ impl Bench {
                 );
                 self.put_and_hear(&mut bytes);
             }
-            Round::Get => self.get_and_reply(),
+            Round::Get | Round::BehavedGet => self.get_and_reply(),
             Round::KeyexprDeclare => self.keyexpr_declare(),
             Round::LivelinessToken => {
                 #[cfg(feature = "liveliness")]
@@ -1951,7 +2250,7 @@ impl Bench {
                 #[cfg(feature = "config-document")]
                 config_document();
             }
-            Round::SubscriberDeclare => self.subscriber_declare(),
+            Round::SubscriberDeclare | Round::BehavedSubscriberDeclare => self.subscriber_declare(),
             Round::QueryableDeclare => {
                 #[cfg(feature = "queryable")]
                 self.queryable_declare();
@@ -1975,11 +2274,11 @@ impl Bench {
             Round::PutEncoded => self.put_encoded(),
             Round::PutTimestamped => self.put_timestamped(),
             Round::PutComposed => self.put_composed(),
-            Round::AdvancedPut => {
+            Round::AdvancedPut | Round::BehavedAdvancedPut => {
                 #[cfg(feature = "advanced")]
                 self.advanced.put_and_hear(&self.pair.counts);
             }
-            Round::AdvancedHistory => {
+            Round::AdvancedHistory | Round::BehavedAdvancedHistory => {
                 #[cfg(feature = "advanced")]
                 self.advanced.history(&self.pair);
             }
@@ -2435,6 +2734,33 @@ impl Bench {
         );
     }
 
+    /// Put a sample the session may drop, as a put of the default options is, and do not wait for
+    /// it: a droppable put that finds its link or its session held is let go, and only what the
+    /// call takes is read.
+    unsafe fn put_droppable(&self) {
+        let mut bytes = payload();
+        let taken = pipe_pair::put(self.pair.dialler(), &mut bytes);
+        assert!(
+            taken == Z_OK || taken == wz_capi_pico::result::Z_ERR_TRANSPORT_TX_FAILED,
+            "a droppable put is taken or dropped, and answers {taken}"
+        );
+    }
+
+    /// Put a sample longer than a batch, which leaves as fragments, and wait for the listener to
+    /// hear it rejoined.
+    unsafe fn put_fragments(&self) {
+        assert!(
+            self.fragments.len() > wz_session_core::caps::PICO_UNICAST_BATCH_BYTES,
+            "the build reassembles a put longer than one batch"
+        );
+        let mut bytes: z_owned_bytes_t = std::mem::zeroed();
+        assert_eq!(
+            z_bytes_copy_from_buf(&mut bytes, self.fragments.as_ptr(), self.fragments.len()),
+            Z_OK
+        );
+        self.put_and_hear(&mut bytes);
+    }
+
     /// Ask the listener's queryable from the dialler and wait for the answer and the get's end.
     unsafe fn get_and_reply(&self) {
         let counts = &self.pair.counts;
@@ -2707,7 +3033,8 @@ unsafe fn config_clone() {
     z_config_drop(z_config_move(&mut config));
 }
 
-/// A document the zenoh-c ABI reads too, of which this ABI reads the `zext` member. Synthetic.
+/// A document the zenoh-c ABI reads too, whose `mode` this ABI writes to the config's key: the
+/// config is dropped unopened, so the mode it states opens nothing. Synthetic.
 #[cfg(feature = "config-document")]
 const DOCUMENT: &CStr = c"{ mode: \"peer\" }";
 
@@ -2726,6 +3053,144 @@ unsafe fn config_document() {
         "the document is taken"
     );
     z_config_drop(z_config_move(&mut config));
+}
+
+/// The budget of each round's scouting window: short, as a round waits for no one's answer.
+#[cfg(feature = "scout")]
+const SCOUT_BUDGET_MS: u32 = 5;
+
+/// A Hello's callback that keeps nothing of it.
+#[cfg(feature = "scout")]
+unsafe extern "C" fn hello_seen(
+    _hello: *mut wz_capi_pico::scout::z_loaned_hello_t,
+    _context: *mut std::ffi::c_void,
+) {
+}
+
+/// The scouting group of the scout stage, one no other test scouts on.
+#[cfg(feature = "scout")]
+const SCOUT_GROUP: std::net::Ipv4Addr = std::net::Ipv4Addr::new(224, 0, 0, 239);
+
+/// What the probe of [`ScoutGroup::open`] sends, which no Scout begins with.
+#[cfg(feature = "scout")]
+const SCOUT_PROBE: &[u8] = b"\0wz-probe";
+
+/// The group the scout stage's scouts ask, on a port of its own and by the loopback interface,
+/// so a scout reaches the stage's socket whatever route the host gives the group, and the socket
+/// joined to it there, which reads what each scout sent.
+#[cfg(feature = "scout")]
+struct ScoutGroup {
+    socket: std::net::UdpSocket,
+    locator: std::ffi::CString,
+}
+
+#[cfg(feature = "scout")]
+impl ScoutGroup {
+    /// The group's socket, joined on the loopback interface. A datagram sent to the group by the
+    /// loopback interface must reach it first: a host whose loopback carries no multicast cannot
+    /// hold what the stage reads, and is refused by name rather than read as a scout that took
+    /// nothing because it asked nobody.
+    fn open() -> Self {
+        use std::net::{Ipv4Addr, UdpSocket};
+        use std::time::Duration;
+        let port = wz_host_test_support::free_port();
+        let socket =
+            UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)).expect("the group's port binds");
+        socket
+            .join_multicast_v4(&SCOUT_GROUP, &Ipv4Addr::LOCALHOST)
+            .expect("the group is joined on the loopback interface");
+        let probe =
+            UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("the probe binds the loopback");
+        probe
+            .send_to(SCOUT_PROBE, (SCOUT_GROUP, port))
+            .expect("the probe is sent");
+        socket
+            .set_read_timeout(Some(Duration::from_millis(500)))
+            .expect("a read timeout");
+        let mut buffer = [0u8; 16];
+        let carried = socket
+            .recv_from(&mut buffer)
+            .is_ok_and(|(read, _)| buffer.get(..read) == Some(SCOUT_PROBE));
+        assert!(
+            carried,
+            "NOT-MEASURED: this host's loopback interface carries no multicast to a socket joined \
+             on it, so the scout stage cannot be read here"
+        );
+        socket
+            .set_nonblocking(true)
+            .expect("the group's socket reads without waiting");
+        // Named by its address, which the scout reads before an interface's name, so the stage
+        // asks by the loopback whatever the host calls it.
+        let locator = std::ffi::CString::new(format!("udp/{SCOUT_GROUP}:{port}#iface=127.0.0.1"))
+            .expect("a locator");
+        Self { socket, locator }
+    }
+
+    /// One scout of a config `shape` states, asking this group: a window of `SCOUT_BUDGET_MS`,
+    /// every Hello it reads handed to a callback that keeps nothing, as a program scouts beside
+    /// its sessions.
+    unsafe fn scout(&self, shape: pipe_pair::Shape) {
+        use wz_capi_pico::scout::Z_CONFIG_MULTICAST_LOCATOR_KEY;
+        use wz_capi_pico::{
+            z_config_default, z_config_loan_mut, z_owned_config_t, zp_config_insert,
+        };
+        let mut config: z_owned_config_t = std::mem::zeroed();
+        assert_eq!(z_config_default(&mut config), Z_OK);
+        shape(&mut config);
+        assert_eq!(
+            zp_config_insert(
+                z_config_loan_mut(&mut config),
+                Z_CONFIG_MULTICAST_LOCATOR_KEY,
+                self.locator.as_ptr()
+            ),
+            Z_OK
+        );
+        scout_window(config);
+    }
+
+    /// Whether the scouts reached the group: the stage's socket read at least one datagram that
+    /// is not its probe, so the windows the stage counted asked by the loopback.
+    fn close(self) -> (bool, bool) {
+        let mut buffer = [0u8; 256];
+        let mut scouts = 0usize;
+        while let Ok((read, _)) = self.socket.recv_from(&mut buffer) {
+            if buffer.get(..read) != Some(SCOUT_PROBE) {
+                scouts += 1;
+            }
+        }
+        assert!(
+            scouts > 0,
+            "the stage's scouts reached its group by the loopback"
+        );
+        (true, true)
+    }
+}
+
+/// One scout window over `config`, which it consumes.
+#[cfg(feature = "scout")]
+unsafe fn scout_window(mut config: wz_capi_pico::z_owned_config_t) {
+    use wz_capi_pico::scout::{
+        z_closure_hello, z_closure_hello_move, z_owned_closure_hello_t, z_scout,
+        z_scout_options_default, z_scout_options_t,
+    };
+    use wz_capi_pico::z_config_move;
+    let mut closure: z_owned_closure_hello_t = std::mem::zeroed();
+    assert_eq!(
+        z_closure_hello(&mut closure, Some(hello_seen), None, std::ptr::null_mut()),
+        Z_OK
+    );
+    let mut options: z_scout_options_t = std::mem::zeroed();
+    z_scout_options_default(&mut options);
+    options.timeout_ms = SCOUT_BUDGET_MS;
+    assert_eq!(
+        z_scout(
+            z_config_move(&mut config),
+            z_closure_hello_move(&mut closure),
+            &options
+        ),
+        Z_OK,
+        "a scout runs its window"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3014,6 +3479,10 @@ impl Doors {
                     assert!(!zext_locality_allows_remote(Z_LOCALITY_SESSION_LOCAL));
                     assert!(zext_locality_allows_remote(Z_LOCALITY_REMOTE));
                 }
+            }
+            Round::SerializeQuota => {
+                #[cfg(feature = "serialize-quota")]
+                serialize_quota();
             }
             other => unreachable!("{other:?} runs on its own stage's pair"),
         }
@@ -3904,11 +4373,40 @@ enum Stage {
     /// Two sessions over the program's pipe on a time base the program supplies, whose link each
     /// round lets expire and the dialler dials again.
     LeaseExpiry,
+    /// Two sessions over the program's pipe whose configs' document states the protection of the
+    /// key the listener hears.
+    E2eDocument,
+    /// Two sessions over the program's pipe whose policies turn on every behaviour of wz's own the
+    /// build carries.
+    Behaviours,
+    /// Two members of a group whose policies hold a datagram their full socket refused.
+    GroupHeld,
+    /// Two members of a group the sending one joined by a group row of its config.
+    GroupRows,
+    /// Two sessions over TLS whose policies turn on every behaviour of wz's own the build carries.
+    BehavedTls,
+    /// Two sessions over TLS, the listening one's read task stopped so that the program steps it,
+    /// and a thread of the dialler's that keeps the link full.
+    TlsHeld,
+    /// Two sessions over the program's pipe with the library's log handed to the program's sink.
+    LogSink,
+    /// The lease expiry stage's pair, its sessions opened with every behaviour on as
+    /// `Behaviours`'s are.
+    BehavedLeaseExpiry,
+    /// No pair: the scouts a program asks for with no session.
+    Scout,
+    /// Two sessions over the program's pipe on a time base the program supplies, the listener
+    /// holding one handshake in the one place its `MAX_ACCEPT_PENDING` keeps, under the
+    /// `accept-pending-close` policy.
+    AcceptPast,
+    /// The listening session alone over the program's pipe on a time base the program supplies,
+    /// its listen refused, under the `listen-in-background` policy.
+    ListenBehind,
 }
 
 impl Stage {
     /// Every stage, in the order its pair is opened.
-    const ALL: [Stage; 15] = [
+    const ALL: [Stage; 26] = [
         Stage::Pipe,
         Stage::Group,
         Stage::SharedKeyIds,
@@ -3924,6 +4422,17 @@ impl Stage {
         Stage::TxExpiry,
         Stage::Tls,
         Stage::LeaseExpiry,
+        Stage::E2eDocument,
+        Stage::Behaviours,
+        Stage::GroupHeld,
+        Stage::GroupRows,
+        Stage::BehavedTls,
+        Stage::TlsHeld,
+        Stage::LogSink,
+        Stage::BehavedLeaseExpiry,
+        Stage::Scout,
+        Stage::AcceptPast,
+        Stage::ListenBehind,
     ];
 
     /// The stage's pair, open; `None` in a build without the stage's capability, whose rounds are
@@ -4093,6 +4602,160 @@ impl Stage {
                     None
                 }
             }
+            Stage::E2eDocument => {
+                #[cfg(feature = "config-e2e")]
+                {
+                    Some(Open::E2eDocument(Pair::open_shaped(true, state_e2e)))
+                }
+                #[cfg(not(feature = "config-e2e"))]
+                {
+                    None
+                }
+            }
+            Stage::Behaviours => {
+                #[cfg(feature = "config-policy")]
+                {
+                    Some(Open::Behaviours(Box::new(Bench::open_with(behaved_config))))
+                }
+                #[cfg(not(feature = "config-policy"))]
+                {
+                    None
+                }
+            }
+            Stage::GroupHeld => {
+                #[cfg(all(
+                    feature = "multicast-transport",
+                    feature = "multicast-send-hold",
+                    feature = "config-policy"
+                ))]
+                {
+                    let holding = pipe_pair::Joining {
+                        listen: Some(pipe_pair::GROUP),
+                        shape: hold_group_sends,
+                    };
+                    Some(Open::GroupHeld(GroupPair::open_joining(&holding, &holding)))
+                }
+                #[cfg(not(all(
+                    feature = "multicast-transport",
+                    feature = "multicast-send-hold",
+                    feature = "config-policy"
+                )))]
+                {
+                    None
+                }
+            }
+            Stage::GroupRows => {
+                #[cfg(feature = "session-groups")]
+                {
+                    Some(Open::GroupRows(open_group_rows()))
+                }
+                #[cfg(not(feature = "session-groups"))]
+                {
+                    None
+                }
+            }
+            Stage::BehavedTls => {
+                #[cfg(all(feature = "config-policy", feature = "tls-mbedtls"))]
+                {
+                    Some(Open::BehavedTls(open_behaved_tls()))
+                }
+                #[cfg(not(all(feature = "config-policy", feature = "tls-mbedtls")))]
+                {
+                    None
+                }
+            }
+            Stage::TlsHeld => {
+                #[cfg(all(feature = "tls-mbedtls", feature = "session-step"))]
+                {
+                    Some(Open::TlsHeld(TlsHeld::open()))
+                }
+                #[cfg(not(all(feature = "tls-mbedtls", feature = "session-step")))]
+                {
+                    None
+                }
+            }
+            Stage::LogSink => {
+                #[cfg(feature = "log-sink")]
+                {
+                    Some(Open::LogSink(open_logging()))
+                }
+                #[cfg(not(feature = "log-sink"))]
+                {
+                    None
+                }
+            }
+            Stage::Scout => {
+                #[cfg(feature = "scout")]
+                {
+                    Some(Open::Scout(ScoutGroup::open()))
+                }
+                #[cfg(not(feature = "scout"))]
+                {
+                    None
+                }
+            }
+            Stage::AcceptPast => {
+                #[cfg(all(
+                    feature = "accept-pending-close",
+                    feature = "config-policy",
+                    feature = "config-limits",
+                    feature = "time-base"
+                ))]
+                {
+                    Some(Open::AcceptPast(TimeBasePair::open_holding_a_handshake()))
+                }
+                #[cfg(not(all(
+                    feature = "accept-pending-close",
+                    feature = "config-policy",
+                    feature = "config-limits",
+                    feature = "time-base"
+                )))]
+                {
+                    None
+                }
+            }
+            Stage::ListenBehind => {
+                #[cfg(all(
+                    feature = "listen-in-background",
+                    feature = "config-policy",
+                    feature = "unstable-api",
+                    feature = "time-base"
+                ))]
+                {
+                    Some(Open::ListenBehind(TimeBasePair::open_listening_behind()))
+                }
+                #[cfg(not(all(
+                    feature = "listen-in-background",
+                    feature = "config-policy",
+                    feature = "unstable-api",
+                    feature = "time-base"
+                )))]
+                {
+                    None
+                }
+            }
+            Stage::BehavedLeaseExpiry => {
+                #[cfg(all(
+                    feature = "lease-expiry-close",
+                    feature = "time-base",
+                    feature = "link-facts",
+                    feature = "config-policy"
+                ))]
+                {
+                    Some(Open::LeaseExpiry(TimeBasePair::open_with(
+                        behaved_on_the_pairs_time_base,
+                    )))
+                }
+                #[cfg(not(all(
+                    feature = "lease-expiry-close",
+                    feature = "time-base",
+                    feature = "link-facts",
+                    feature = "config-policy"
+                )))]
+                {
+                    None
+                }
+            }
         }
     }
 }
@@ -4144,6 +4807,43 @@ enum Open {
         feature = "link-facts"
     ))]
     LeaseExpiry(TimeBasePair),
+    #[cfg(feature = "config-e2e")]
+    E2eDocument(Pair),
+    /// Boxed, as the bench is.
+    #[cfg(feature = "config-policy")]
+    Behaviours(Box<Bench>),
+    #[cfg(all(
+        feature = "multicast-transport",
+        feature = "multicast-send-hold",
+        feature = "config-policy"
+    ))]
+    GroupHeld(GroupPair),
+    #[cfg(feature = "session-groups")]
+    GroupRows(GroupPair),
+    #[cfg(all(feature = "config-policy", feature = "tls-mbedtls"))]
+    BehavedTls(SocketPair),
+    #[cfg(all(feature = "tls-mbedtls", feature = "session-step"))]
+    TlsHeld(TlsHeld),
+    #[cfg(feature = "log-sink")]
+    LogSink(Pair),
+    /// No pair: each round's scout takes a config of its own, and asks the group the stage
+    /// listens on.
+    #[cfg(feature = "scout")]
+    Scout(ScoutGroup),
+    #[cfg(all(
+        feature = "accept-pending-close",
+        feature = "config-policy",
+        feature = "config-limits",
+        feature = "time-base"
+    ))]
+    AcceptPast(TimeBasePair),
+    #[cfg(all(
+        feature = "listen-in-background",
+        feature = "config-policy",
+        feature = "unstable-api",
+        feature = "time-base"
+    ))]
+    ListenBehind(TimeBasePair),
 }
 
 impl Open {
@@ -4191,7 +4891,48 @@ impl Open {
                 feature = "time-base",
                 feature = "link-facts"
             ))]
-            Open::LeaseExpiry(pair) => pair.expire_and_redial(),
+            Open::LeaseExpiry(pair) => pair.run(round),
+            #[cfg(feature = "config-e2e")]
+            Open::E2eDocument(pair) => pair_put_and_hear(pair),
+            #[cfg(feature = "config-policy")]
+            Open::Behaviours(bench) => bench.run(round),
+            #[cfg(all(
+                feature = "multicast-transport",
+                feature = "multicast-send-hold",
+                feature = "config-policy"
+            ))]
+            Open::GroupHeld(group) => group_send_held(group),
+            #[cfg(feature = "session-groups")]
+            Open::GroupRows(group) => group_row_put_and_hear(group),
+            #[cfg(all(feature = "config-policy", feature = "tls-mbedtls"))]
+            Open::BehavedTls(pair) => pair.put_and_hear(),
+            #[cfg(all(feature = "tls-mbedtls", feature = "session-step"))]
+            Open::TlsHeld(held) => held.read_held(),
+            #[cfg(feature = "log-sink")]
+            Open::LogSink(_) => log_and_hand_on(),
+            #[cfg(feature = "scout")]
+            Open::Scout(group) => match round {
+                Round::Scout => group.scout(pipe_pair::unshaped),
+                Round::BehavedScout => {
+                    #[cfg(feature = "config-policy")]
+                    group.scout(behaved_config);
+                }
+                other => unreachable!("{other:?} runs on its own stage's pair"),
+            },
+            #[cfg(all(
+                feature = "accept-pending-close",
+                feature = "config-policy",
+                feature = "config-limits",
+                feature = "time-base"
+            ))]
+            Open::AcceptPast(pair) => pair.close_past_the_bound(),
+            #[cfg(all(
+                feature = "listen-in-background",
+                feature = "config-policy",
+                feature = "unstable-api",
+                feature = "time-base"
+            ))]
+            Open::ListenBehind(pair) => pair.listen_again(),
         }
     }
 
@@ -4201,12 +4942,7 @@ impl Open {
         match self {
             Open::Pipe(bench) => bench.close(),
             #[cfg(feature = "multicast-transport")]
-            Open::Group(group) => {
-                let counts = std::sync::Arc::clone(&group.counts);
-                drop(group);
-                // The group's transports are released by its drop, which counts none.
-                (closures_dropped(&counts), true)
-            }
+            Open::Group(group) => close_group(group),
             #[cfg(feature = "shared-key-ids")]
             Open::SharedKeyIds(pair) => pair.close(),
             #[cfg(all(feature = "link-udp", feature = "udp-listen"))]
@@ -4256,6 +4992,40 @@ impl Open {
                 feature = "link-facts"
             ))]
             Open::LeaseExpiry(pair) => pair.close(),
+            #[cfg(feature = "config-e2e")]
+            Open::E2eDocument(pair) => pair.close(),
+            #[cfg(feature = "config-policy")]
+            Open::Behaviours(bench) => bench.close(),
+            #[cfg(all(
+                feature = "multicast-transport",
+                feature = "multicast-send-hold",
+                feature = "config-policy"
+            ))]
+            Open::GroupHeld(group) => close_group(group),
+            #[cfg(feature = "session-groups")]
+            Open::GroupRows(group) => close_group(group),
+            #[cfg(all(feature = "config-policy", feature = "tls-mbedtls"))]
+            Open::BehavedTls(pair) => pair.close(),
+            #[cfg(all(feature = "tls-mbedtls", feature = "session-step"))]
+            Open::TlsHeld(held) => held.close(),
+            #[cfg(feature = "log-sink")]
+            Open::LogSink(pair) => close_logging(pair),
+            #[cfg(feature = "scout")]
+            Open::Scout(group) => group.close(),
+            #[cfg(all(
+                feature = "accept-pending-close",
+                feature = "config-policy",
+                feature = "config-limits",
+                feature = "time-base"
+            ))]
+            Open::AcceptPast(pair) => pair.close(),
+            #[cfg(all(
+                feature = "listen-in-background",
+                feature = "config-policy",
+                feature = "unstable-api",
+                feature = "time-base"
+            ))]
+            Open::ListenBehind(pair) => pair.close(),
         }
     }
 }
@@ -4291,6 +5061,101 @@ unsafe fn group_put_and_hear(group: &GroupPair) {
     );
 }
 
+/// Close a group pair: whether every closure was dropped. Its transports are released by its
+/// drop, which counts none.
+#[cfg(feature = "multicast-transport")]
+fn close_group(group: GroupPair) -> (bool, bool) {
+    let counts = std::sync::Arc::clone(&group.counts);
+    drop(group);
+    (closures_dropped(&counts), true)
+}
+
+/// State the policy under which a member holds the frame its full group socket refused.
+#[cfg(all(
+    feature = "multicast-transport",
+    feature = "multicast-send-hold",
+    feature = "config-policy"
+))]
+unsafe fn hold_group_sends(config: &mut wz_capi_pico::z_owned_config_t) {
+    state_policy(config, c"multicast-send-hold", c"on");
+}
+
+/// Put on the group while the sending member's socket is full, so that it refuses the put's frame,
+/// and then give the socket room and say so: the frame was held, and leaves once the socket has
+/// room, which the receiving member's hearing it is the control of.
+#[cfg(all(
+    feature = "multicast-transport",
+    feature = "multicast-send-hold",
+    feature = "config-policy"
+))]
+unsafe fn group_send_held(group: &GroupPair) {
+    let counts = &group.counts;
+    let heard = counts.heard.load(Ordering::SeqCst);
+    let (_, refused) = group.refused();
+    group.fill_senders_socket();
+    let mut bytes = payload();
+    assert_eq!(
+        pipe_pair::put(group.sender(), &mut bytes),
+        Z_OK,
+        "a put on the full group is taken"
+    );
+    assert!(
+        wait_for(WAIT_BOUND, || group.refused().1 > refused),
+        "the full socket was not offered the put's frame within {WAIT_BOUND:?}"
+    );
+    assert_eq!(
+        counts.heard.load(Ordering::SeqCst),
+        heard,
+        "a frame the full socket refused did not leave"
+    );
+    group.free_senders_socket();
+    assert!(
+        wait_for(WAIT_BOUND, || counts.heard.load(Ordering::SeqCst) > heard),
+        "the held frame did not leave within {WAIT_BOUND:?} of the socket's room"
+    );
+}
+
+/// Join `ROW_GROUP` by a group row of the config, beside what its listen key joins.
+#[cfg(feature = "session-groups")]
+unsafe fn join_row_group(config: &mut wz_capi_pico::z_owned_config_t) {
+    assert_eq!(
+        wz_capi_pico::session_groups::zext_config_group(
+            wz_capi_pico::z_config_loan_mut(config),
+            std::ptr::null(),
+            pipe_pair::ROW_GROUP.as_ptr(),
+            std::ptr::null(),
+        ),
+        Z_OK,
+        "the config holds the group's row"
+    );
+}
+
+/// A sending member in `GROUP` by its listen key and in `ROW_GROUP` by a row, and a receiving
+/// member in `ROW_GROUP` alone: a put is heard only across the row's group.
+#[cfg(feature = "session-groups")]
+unsafe fn open_group_rows() -> GroupPair {
+    let in_both = pipe_pair::Joining {
+        listen: Some(pipe_pair::GROUP),
+        shape: join_row_group,
+    };
+    let in_the_row_group = pipe_pair::Joining {
+        listen: Some(pipe_pair::ROW_GROUP),
+        shape: pipe_pair::unshaped,
+    };
+    GroupPair::open_joining(&in_the_row_group, &in_both)
+}
+
+/// A put heard across the row's group, which carried it.
+#[cfg(feature = "session-groups")]
+unsafe fn group_row_put_and_hear(group: &GroupPair) {
+    let carried = group.carried_on_row();
+    group_put_and_hear(group);
+    assert!(
+        group.carried_on_row() > carried,
+        "the put the receiving member heard crossed the row's group"
+    );
+}
+
 /// The id every node of the shared pair's deployment names `DATA_KEY` by. Synthetic.
 #[cfg(feature = "shared-key-ids")]
 const SHARED_ID: u16 = 40;
@@ -4323,13 +5188,50 @@ unsafe fn state_key_ids(config: &mut wz_capi_pico::z_owned_config_t) {
     );
 }
 
+/// The document both sessions of the protected pair open with: one node, which publishes the key
+/// the listener hears and subscribes to it, under a profile of a three-byte header, so the
+/// dialler's put is the frame that protects it and the listener judges that frame before its
+/// subscriber is handed it. The programs' pipe carries the links. Synthetic.
+#[cfg(feature = "config-e2e")]
+const E2E_DOCUMENT: &CStr = c"{ zext: { transport: 'application', e2e: { node: 'node', catalog: {
+  nodes: [{name: 'node'}],
+  e2e_profiles: {
+    ev: {name: 'ev',
+         fields: [{name: 'crc', bytes: 1}, {name: 'counter', bytes: 1}, {name: 'length', bytes: 1}],
+         crc: {field: 'crc', width: 8, poly: '0x2F', init: '0xFF', refin: false, refout: false,
+               xorout: '0x00', cover: ['counter', 'length', '@payload']},
+         length: {field: 'length', counts: 'frame'},
+         counter: {field: 'counter', max_gap: 2, timeout_ms: 0},
+         frame: {max_bytes: 128}},
+  },
+  messages: [
+    {key_expr: 'faults/data', id: 1, publishers: ['node'], subscribers: ['node'],
+     protection: {profile: 'ev', values: {}}},
+  ],
+} } } }";
+
+/// Hand a config of the protected pair the document that states the protection of `DATA_KEY`.
+#[cfg(feature = "config-e2e")]
+unsafe fn state_e2e(config: &mut wz_capi_pico::z_owned_config_t) {
+    use wz_capi_pico::config_policy::zext_config_apply_document;
+    assert_eq!(
+        zext_config_apply_document(
+            wz_capi_pico::z_config_loan_mut(config),
+            E2E_DOCUMENT.as_ptr()
+        ),
+        Z_OK,
+        "the config takes the document that protects the key"
+    );
+}
+
 /// Put from `pair`'s dialler on the key its listener hears and wait for the listener to hear it.
 #[cfg(any(
     feature = "shared-key-ids",
     all(feature = "config-policy", feature = "key-set-closed"),
     feature = "object-pool-region",
     feature = "link-settings",
-    feature = "tx-expiry-run"
+    feature = "tx-expiry-run",
+    feature = "config-e2e"
 ))]
 unsafe fn pair_put_and_hear(pair: &Pair) {
     let counts = &pair.counts;
@@ -4499,6 +5401,82 @@ impl SocketPair {
     }
 }
 
+/// The records the program's log sink of `Stage::LogSink` was handed.
+#[cfg(feature = "log-sink")]
+static LOGGED: AtomicUsize = AtomicUsize::new(0);
+
+/// The times that sink was let go of.
+#[cfg(feature = "log-sink")]
+static LOG_SINKS_DROPPED: AtomicUsize = AtomicUsize::new(0);
+
+/// Where the records of the `log-sink` family are written.
+#[cfg(feature = "log-sink")]
+const LOG_TARGET: &str = "no-heap";
+
+#[cfg(feature = "log-sink")]
+unsafe extern "C" fn count_record(
+    _context: *mut std::ffi::c_void,
+    _record: *const wz_capi_pico::log_sink::zext_log_record_t,
+) {
+    LOGGED.fetch_add(1, Ordering::SeqCst);
+}
+
+#[cfg(feature = "log-sink")]
+unsafe extern "C" fn count_sink_dropped(_context: *mut std::ffi::c_void) {
+    LOG_SINKS_DROPPED.fetch_add(1, Ordering::SeqCst);
+}
+
+/// The pipe pair, opened with the library's log handed to a sink of the program's at warnings.
+#[cfg(feature = "log-sink")]
+unsafe fn open_logging() -> Pair {
+    use wz_capi_pico::log_sink::{
+        zext_log_set_callback, zext_log_set_level, zext_log_sink_t, ZEXT_LOG_LEVEL_WARN,
+    };
+    let sink = zext_log_sink_t {
+        struct_size: std::mem::size_of::<zext_log_sink_t>(),
+        context: std::ptr::null_mut(),
+        write: Some(count_record),
+        drop: Some(count_sink_dropped),
+    };
+    assert_eq!(zext_log_set_callback(&sink), Z_OK, "the sink is set");
+    assert_eq!(
+        zext_log_set_level(ZEXT_LOG_LEVEL_WARN),
+        Z_OK,
+        "the level is set"
+    );
+    Pair::open(true)
+}
+
+/// Write a warning and hand on what the log holds: the sink is handed the record, here or by a
+/// session's thread that hands it on first.
+#[cfg(feature = "log-sink")]
+fn log_and_hand_on() {
+    let logged = LOGGED.load(Ordering::SeqCst);
+    wz_session_core::diag_warn!(target: LOG_TARGET, "record {}", logged);
+    wz_session_core::diag::flush();
+    assert!(
+        wait_for(WAIT_BOUND, || LOGGED.load(Ordering::SeqCst) > logged),
+        "the sink was not handed the record within {WAIT_BOUND:?}"
+    );
+}
+
+/// Close the pair, then set no sink: whether the pair's closures were dropped and the sink was
+/// let go of once.
+#[cfg(feature = "log-sink")]
+unsafe fn close_logging(pair: Pair) -> (bool, bool) {
+    let dropped = LOG_SINKS_DROPPED.load(Ordering::SeqCst);
+    let (closures, transports) = pair.close();
+    assert_eq!(
+        wz_capi_pico::log_sink::zext_log_set_callback(std::ptr::null()),
+        Z_OK,
+        "no sink is set"
+    );
+    (
+        closures,
+        transports && LOG_SINKS_DROPPED.load(Ordering::SeqCst) == dropped + 1,
+    )
+}
+
 /// A config given nothing besides its endpoint.
 #[cfg(any(
     all(feature = "link-udp", feature = "udp-listen"),
@@ -4515,7 +5493,7 @@ fn nothing_given(_config: &mut wz_capi_pico::z_owned_config_t) {}
 fn loopback(scheme: &str) -> std::ffi::CString {
     std::ffi::CString::new(format!(
         "{scheme}/127.0.0.1:{}",
-        wz_runtime_tokio_test_support::free_port()
+        wz_host_test_support::free_port()
     ))
     .expect("no NUL in an endpoint")
 }
@@ -4530,13 +5508,19 @@ unsafe fn open_udp() -> SocketPair {
 /// `localhost`, which the dialler trusts, the name left unchecked as the address is dialled.
 #[cfg(feature = "tls-mbedtls")]
 unsafe fn open_tls() -> SocketPair {
+    open_tls_with(&|_| {})
+}
+
+/// As `open_tls`, each session's config given `given` besides.
+#[cfg(feature = "tls-mbedtls")]
+unsafe fn open_tls_with(given: Given) -> SocketPair {
     use base64::Engine;
     use wz_capi_pico::{
         z_config_loan_mut, zp_config_insert, Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY,
         Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY, Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY,
         Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY,
     };
-    let (cert, key) = wz_runtime_tokio_test_support::localhost_cert_key_pem();
+    let (cert, key) = wz_host_test_support::localhost_cert_key_pem();
     let base64 = |pem: &str| {
         std::ffi::CString::new(base64::engine::general_purpose::STANDARD.encode(pem))
             .expect("no NUL in base64")
@@ -4551,12 +5535,145 @@ unsafe fn open_tls() -> SocketPair {
     let listening = |config: &mut wz_capi_pico::z_owned_config_t| {
         insert(config, Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY, &cert);
         insert(config, Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY, &key);
+        given(config);
     };
     let dialling = |config: &mut wz_capi_pico::z_owned_config_t| {
         insert(config, Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY, &cert);
         insert(config, Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY, c"false");
+        given(config);
     };
     SocketPair::open(&loopback("tls"), &listening, &dialling, false)
+}
+
+/// Two sessions over TLS whose policies turn on every behaviour of wz's own the build carries.
+#[cfg(all(feature = "config-policy", feature = "tls-mbedtls"))]
+unsafe fn open_behaved_tls() -> SocketPair {
+    open_tls_with(&|config| behaviours(config))
+}
+
+/// How long a put waits for room before the link it waits on is taken to be full: far past the
+/// time a put with room takes.
+#[cfg(all(feature = "tls-mbedtls", feature = "session-step"))]
+const STALLED: Duration = Duration::from_millis(20);
+
+/// What the putting thread of `TlsHeld` shares with the rounds.
+#[cfg(all(feature = "tls-mbedtls", feature = "session-step"))]
+struct Feed {
+    /// The puts the dialler took.
+    taken: AtomicUsize,
+    /// Whether the thread is to stop putting.
+    quit: AtomicBool,
+    /// Whether it stopped.
+    stopped: AtomicBool,
+    /// What each put carries: as much as one batch of the build holds.
+    batch: Vec<u8>,
+}
+
+/// Two sessions over TLS, the listening one's read task stopped so that it reads only when a round
+/// steps it, and a thread of the dialler's that puts without end, each put waiting for room: the
+/// link stays full, so the record each put seals is held until a step of the listener makes room.
+#[cfg(all(feature = "tls-mbedtls", feature = "session-step"))]
+struct TlsHeld {
+    /// Boxed: the putting thread holds the dialling session's address, which then stays where it
+    /// is as the stage moves.
+    pair: Box<SocketPair>,
+    feed: std::sync::Arc<Feed>,
+    putter: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(all(feature = "tls-mbedtls", feature = "session-step"))]
+impl TlsHeld {
+    unsafe fn open() -> Self {
+        let mut pair = Box::new(open_tls());
+        assert_eq!(
+            wz_capi_pico::zp_stop_read_task(wz_capi_pico::z_session_loan_mut(&mut pair.listener)),
+            Z_OK,
+            "the listening session's read task stops"
+        );
+        let batch_len =
+            wz_session_core::caps::PICO_UNICAST_BATCH_BYTES.saturating_sub(BATCH_HEADROOM);
+        assert!(batch_len > 0, "the build's batch leaves room for a payload");
+        let feed = std::sync::Arc::new(Feed {
+            taken: AtomicUsize::new(0),
+            quit: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
+            batch: vec![0x5A; batch_len],
+        });
+        let dialler = &pair.dialler as *const wz_capi_pico::z_owned_session_t as usize;
+        let putter = std::thread::Builder::new()
+            .name("tls-held-putter".into())
+            .spawn({
+                let feed = std::sync::Arc::clone(&feed);
+                move || feed_puts(&feed, dialler)
+            })
+            .expect("the putting thread starts");
+        Self {
+            pair,
+            feed,
+            putter: Some(putter),
+        }
+    }
+
+    /// One round: the thread's put waits on the full link, its record held, and the listener is
+    /// stepped until that put's record has left and the listener heard a put.
+    unsafe fn read_held(&self) {
+        let counts = &self.pair.counts;
+        let feed = &*self.feed;
+        let deadline = std::time::Instant::now() + WAIT_BOUND;
+        let (mut seen, mut since) = (feed.taken.load(Ordering::SeqCst), std::time::Instant::now());
+        while since.elapsed() < STALLED {
+            std::thread::sleep(Duration::from_millis(1));
+            let now = feed.taken.load(Ordering::SeqCst);
+            if now != seen {
+                (seen, since) = (now, std::time::Instant::now());
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the puts did not fill the link within {WAIT_BOUND:?}"
+            );
+        }
+        let heard = counts.heard.load(Ordering::SeqCst);
+        step_until(&self.pair.listener, || {
+            feed.taken.load(Ordering::SeqCst) > seen && counts.heard.load(Ordering::SeqCst) > heard
+        });
+    }
+
+    /// Stop the putting thread, the listener stepped until the put it waits in is taken, then
+    /// close both sessions.
+    unsafe fn close(mut self) -> (bool, bool) {
+        let feed = std::sync::Arc::clone(&self.feed);
+        feed.quit.store(true, Ordering::SeqCst);
+        step_until(&self.pair.listener, || feed.stopped.load(Ordering::SeqCst));
+        if let Some(putter) = self.putter.take() {
+            putter.join().expect("the putting thread ends");
+        }
+        (*self.pair).close()
+    }
+}
+
+/// The putting thread of `TlsHeld`: put `Feed::batch` from the dialler at `dialler`, each put
+/// waiting for room, until it is told to stop.
+#[cfg(all(feature = "tls-mbedtls", feature = "session-step"))]
+fn feed_puts(feed: &Feed, dialler: usize) {
+    while !feed.quit.load(Ordering::SeqCst) {
+        // SAFETY: the dialler lives in the box `TlsHeld` holds its pair in, and `TlsHeld` joins
+        // this thread before it closes the dialler.
+        unsafe {
+            let dialler = &*(dialler as *const wz_capi_pico::z_owned_session_t);
+            let mut bytes: z_owned_bytes_t = std::mem::zeroed();
+            assert_eq!(
+                z_bytes_copy_from_buf(&mut bytes, feed.batch.as_ptr(), feed.batch.len()),
+                Z_OK
+            );
+            assert_eq!(
+                put_delivered(dialler, &mut bytes),
+                Z_OK,
+                "a put waiting for room on the link is taken"
+            );
+        }
+        feed.taken.fetch_add(1, Ordering::SeqCst);
+    }
+    feed.stopped.store(true, Ordering::SeqCst);
 }
 
 /// Two sessions over TCP on the loopback, the dialler driven by the program's steps on this
@@ -4615,6 +5732,19 @@ unsafe fn on_the_pairs_time_base(config: &mut wz_capi_pico::z_owned_config_t) {
     );
 }
 
+/// What the sessions of `Stage::BehavedLeaseExpiry` are opened with: the pair's time base and
+/// every behaviour on (`behaved_config`).
+#[cfg(all(
+    feature = "lease-expiry-close",
+    feature = "time-base",
+    feature = "link-facts",
+    feature = "config-policy"
+))]
+unsafe fn behaved_on_the_pairs_time_base(config: &mut wz_capi_pico::z_owned_config_t) {
+    on_the_pairs_time_base(config);
+    behaved_config(config);
+}
+
 /// Two sessions over the program's pipe whose configs name one time base the program supplies, so
 /// each holds a watch of it, and the time base itself.
 #[cfg(feature = "time-base")]
@@ -4627,6 +5757,18 @@ struct TimeBasePair {
 impl TimeBasePair {
     /// The time base, and the pair opened on it with its route made.
     unsafe fn open() -> Self {
+        Self::open_with(on_the_pairs_time_base)
+    }
+
+    /// As `open`, each session's config handed `shape`, which hands it the pair's time base
+    /// (`on_the_pairs_time_base`).
+    unsafe fn open_with(shape: pipe_pair::Shape) -> Self {
+        Self::open_over(|| Pair::open_shaped(true, shape))
+    }
+
+    /// The time base, and the pair `open` opens on it: its configs are handed the time base
+    /// (`on_the_pairs_time_base`) while `open` runs.
+    unsafe fn open_over(open: impl FnOnce() -> Pair) -> Self {
         use wz_capi_pico::time_base::{
             zext_owned_time_base_t, zext_time_base_new, zext_time_base_t,
         };
@@ -4643,7 +5785,7 @@ impl TimeBasePair {
             "the program's time base is made"
         );
         PAIR_TIME_BASE.store(&mut *time_base, Ordering::SeqCst);
-        let pair = Pair::open_shaped(true, on_the_pairs_time_base);
+        let pair = open();
         PAIR_TIME_BASE.store(std::ptr::null_mut(), Ordering::SeqCst);
         Self { pair, time_base }
     }
@@ -4674,6 +5816,178 @@ impl TimeBasePair {
         let closed = pair.close();
         zext_time_base_drop(zext_time_base_move(&mut *time_base));
         closed
+    }
+}
+
+/// One round of the `serialize-quota` family: a run of bytes written through a serializer made
+/// under the process's quota and finished into a payload, and a number serialized whole by the
+/// one-value door, which writes through a serializer of its own; both payloads let go.
+#[cfg(feature = "serialize-quota")]
+unsafe fn serialize_quota() {
+    use wz_capi_pico::{
+        z_bytes_drop, ze_owned_serializer_t, ze_serialize_uint32, ze_serializer_empty,
+        ze_serializer_finish, ze_serializer_loan_mut, ze_serializer_move,
+        ze_serializer_serialize_buf,
+    };
+    const RUN: [u8; 16] = *b"sixteen bytes ok";
+    let mut serializer: ze_owned_serializer_t = std::mem::zeroed();
+    assert_eq!(
+        ze_serializer_empty(&mut serializer),
+        Z_OK,
+        "a serializer is made"
+    );
+    assert_eq!(
+        ze_serializer_serialize_buf(
+            ze_serializer_loan_mut(&mut serializer),
+            RUN.as_ptr(),
+            RUN.len()
+        ),
+        Z_OK,
+        "the run fits the quota"
+    );
+    let mut bytes: z_owned_bytes_t = std::mem::zeroed();
+    ze_serializer_finish(ze_serializer_move(&mut serializer), &mut bytes);
+    z_bytes_drop(z_bytes_move(&mut bytes));
+    let mut one: z_owned_bytes_t = std::mem::zeroed();
+    assert_eq!(
+        ze_serialize_uint32(&mut one, 0x0403_0201),
+        Z_OK,
+        "a number is serialized whole"
+    );
+    z_bytes_drop(z_bytes_move(&mut one));
+}
+
+/// What the sessions of `Stage::AcceptPast` are opened with: the pair's time base, one handshake
+/// of an inbound link at a time (`MAX_ACCEPT_PENDING`), and the `accept-pending-close` policy.
+#[cfg(all(
+    feature = "accept-pending-close",
+    feature = "config-policy",
+    feature = "config-limits",
+    feature = "time-base"
+))]
+unsafe fn holding_one_handshake(config: &mut wz_capi_pico::z_owned_config_t) {
+    on_the_pairs_time_base(config);
+    assert_eq!(
+        wz_capi_pico::zp_config_insert(
+            wz_capi_pico::z_config_loan_mut(config),
+            wz_capi_pico::config_limits::ZEXT_CONFIG_LIMITS_KEY,
+            c"MAX_ACCEPT_PENDING=1".as_ptr()
+        ),
+        Z_OK,
+        "the session states one handshake at a time"
+    );
+    state_policy(config, c"accept-pending-close", c"on");
+}
+
+/// What the session of `Stage::ListenBehind` is opened with: the pair's time base, a peer's
+/// role, a listen the open does not require and tries without end, and the
+/// `listen-in-background` policy, so a listen refused at the open is listened on again behind it.
+#[cfg(all(
+    feature = "listen-in-background",
+    feature = "config-policy",
+    feature = "unstable-api",
+    feature = "time-base"
+))]
+unsafe fn listening_behind(config: &mut wz_capi_pico::z_owned_config_t) {
+    use wz_capi_pico::config::{Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY, Z_CONFIG_LISTEN_TIMEOUT_KEY};
+    on_the_pairs_time_base(config);
+    for (key, value) in [
+        (wz_capi_pico::Z_CONFIG_MODE_KEY, c"peer"),
+        (Z_CONFIG_LISTEN_TIMEOUT_KEY, c"-1"),
+        (Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY, c"false"),
+    ] {
+        assert_eq!(
+            wz_capi_pico::zp_config_insert(
+                wz_capi_pico::z_config_loan_mut(config),
+                key,
+                value.as_ptr()
+            ),
+            Z_OK,
+            "the config takes {value:?} at {key:#x}"
+        );
+    }
+    state_policy(config, c"listen-in-background", c"on");
+}
+
+/// How far a round of the `listen-in-background` family moves the program's time: the longest
+/// wait between two listens of the pace zenoh-pico's backoff keeps (`RetryPace::MOST_MS`, a
+/// second), so each round passes the next listen's time whatever wait the pace has reached.
+#[cfg(all(
+    feature = "listen-in-background",
+    feature = "config-policy",
+    feature = "unstable-api",
+    feature = "time-base"
+))]
+const LISTEN_AGAIN_NS: u64 = 1_000_000_000;
+
+#[cfg(all(
+    feature = "accept-pending-close",
+    feature = "config-policy",
+    feature = "config-limits",
+    feature = "time-base"
+))]
+impl TimeBasePair {
+    /// The pair of `Stage::AcceptPast`, its listener holding a handshake in the one place
+    /// `MAX_ACCEPT_PENDING` keeps: a link accepted beside the pair whose peer never speaks, which
+    /// the program's time, standing still, never lets go. A second link, past the place, closed at
+    /// once, says the first holds it.
+    unsafe fn open_holding_a_handshake() -> Self {
+        let held = Self::open_with(holding_one_handshake);
+        assert!(
+            held.pair.pipe.accept_beside(),
+            "the listener takes the link that holds the place"
+        );
+        held.close_past_the_bound();
+        held
+    }
+
+    /// One round of the `accept-pending-close` family: the program hands the listener a link
+    /// while the one place of its handshakes is held, and the listener takes it and closes it at
+    /// once; the round ends when the program is told it closed.
+    unsafe fn close_past_the_bound(&self) {
+        let pipe = &self.pair.pipe;
+        let closed = pipe.beside_closed();
+        assert!(
+            pipe.accept_beside(),
+            "the listener takes the link past the place"
+        );
+        assert!(
+            wait_for(WAIT_BOUND, || pipe.beside_closed() > closed),
+            "the link past MAX_ACCEPT_PENDING was not closed within {WAIT_BOUND:?}"
+        );
+    }
+}
+
+#[cfg(all(
+    feature = "listen-in-background",
+    feature = "config-policy",
+    feature = "unstable-api",
+    feature = "time-base"
+))]
+impl TimeBasePair {
+    /// The listening session of `Stage::ListenBehind` alone, on the pair's time base, over a
+    /// pipe that refuses its listen: its open tried the listen once and went on.
+    unsafe fn open_listening_behind() -> Self {
+        let held = Self::open_over(|| Pair::open_refusing_listens(listening_behind));
+        assert_eq!(
+            held.pair.pipe.listens_refused(),
+            1,
+            "the open tried the listen once and went on"
+        );
+        held
+    }
+
+    /// One round of the `listen-in-background` family: the program's time passes the next
+    /// listen's, the session listens on the locator again and the program refuses it again; the
+    /// round ends when the program has refused it.
+    unsafe fn listen_again(&self) {
+        let pipe = &self.pair.pipe;
+        let refused = pipe.listens_refused();
+        self.advance_by(LISTEN_AGAIN_NS);
+        assert!(
+            wait_for(WAIT_BOUND, || pipe.listens_refused() > refused),
+            "the session did not listen again within {WAIT_BOUND:?}"
+        );
     }
 }
 
@@ -4722,6 +6036,18 @@ const EXPIRY_TAIL: Duration = Duration::from_millis(10);
     feature = "link-facts"
 ))]
 impl TimeBasePair {
+    /// One round of `round`, a round of a lease expiry stage.
+    unsafe fn run(&self, round: Round) {
+        match round {
+            Round::LeaseExpiryClose | Round::BehavedLinkExpire => self.expire_and_redial(),
+            Round::LinkRedial | Round::BehavedLinkRedial => {
+                uncounted(|| self.expire());
+                self.redial();
+            }
+            other => unreachable!("{other:?} runs on its own stage's pair"),
+        }
+    }
+
     /// One round of the `lease-expiry-close` family: the pipe carries nothing and the program's
     /// time moves past the lease, so each session finds its peer's lease expired and writes the
     /// peer a Close, then on past the closing window, so each lets the link go; the round ends once
@@ -4732,6 +6058,12 @@ impl TimeBasePair {
     /// answers dials again, the time moves on to the redial, and a put and a get cross the new
     /// link.
     unsafe fn expire_and_redial(&self) {
+        self.expire();
+        uncounted(|| self.redial());
+    }
+
+    /// The link expires on both sides and ends, as a round of `lease-expiry-close` counts it.
+    unsafe fn expire(&self) {
         let pipe = &self.pair.pipe;
         pipe.mute(true);
         pipe.refuse_dials(true);
@@ -4755,12 +6087,16 @@ impl TimeBasePair {
             PROGRAM_NS.load(Ordering::SeqCst)
         );
         std::thread::sleep(EXPIRY_TAIL);
-        uncounted(|| {
-            pipe.mute(false);
-            pipe.refuse_dials(false);
-            self.advance_by(REDIAL_PASSED_NS);
-            self.pair.converge();
-        });
+    }
+
+    /// The pipe carries and answers dials again, and the program's time moves on to the dialler's
+    /// redial, until a put and a get cross the new link: what a round of `link-redial` counts.
+    unsafe fn redial(&self) {
+        let pipe = &self.pair.pipe;
+        pipe.mute(false);
+        pipe.refuse_dials(false);
+        self.advance_by(REDIAL_PASSED_NS);
+        self.pair.converge();
     }
 
     /// The links up: those the dialler dialled, and those the listener accepted.
@@ -4839,7 +6175,42 @@ static TABLE_ROWS: TableRows = TableRows([wz_capi_pico::link_table::zext_entity_
 }]);
 
 /// State `policy` `value` on a config.
-#[cfg(feature = "config-policy")]
+#[cfg(all(
+    feature = "config-policy",
+    any(
+        feature = "switch-doors",
+        feature = "publish-retry",
+        feature = "publication-options",
+        feature = "get-to-peer",
+        feature = "keyexpr-on-links",
+        feature = "entity-link-table",
+        feature = "key-set-closed",
+        feature = "accept-cookie",
+        feature = "advanced-miss-self-retract",
+        feature = "advanced-node-clock",
+        feature = "advanced-source-retention",
+        feature = "advanced-time-grammar",
+        feature = "concurrent-reads",
+        feature = "dial-address-reader",
+        feature = "dial-in-flight",
+        feature = "ext-body-rules",
+        feature = "handshake-regions",
+        feature = "interest-answer",
+        feature = "interest-future",
+        feature = "link-admission",
+        feature = "multicast-send-hold",
+        feature = "outbound-key-canon",
+        feature = "query-replies-with-final",
+        feature = "reassembly-router",
+        feature = "scout-group-socket",
+        feature = "scout-rx-verdicts",
+        feature = "scouting-ext-read-past",
+        feature = "tx-fragment-credit",
+        feature = "tx-held-wait",
+        feature = "accept-pending-close",
+        feature = "listen-in-background"
+    )
+))]
 unsafe fn state_policy(config: &mut wz_capi_pico::z_owned_config_t, policy: &CStr, value: &CStr) {
     assert_eq!(
         wz_capi_pico::config_policy::zext_config_set_policy(
@@ -5267,7 +6638,7 @@ unsafe fn region_bytes() -> usize {
     let short = leaked_region(short_len);
     let endpoint = std::ffi::CString::new(format!(
         "tcp/127.0.0.1:{}",
-        wz_runtime_tokio_test_support::free_port()
+        wz_host_test_support::free_port()
     ))
     .expect("no NUL in an endpoint");
     let mut config: z_owned_config_t = std::mem::zeroed();
@@ -5462,10 +6833,23 @@ fn allocations_after_open_are_counted_per_operation_family() {
     SITES_ON.store(std::env::var_os(SITES_VARIABLE).is_some(), Ordering::SeqCst);
     count_panics();
     mark_calling_thread();
+    let only = std::env::var(STAGE_VARIABLE).ok();
+    let opens: Option<u32> = std::env::var(OPENS_VARIABLE)
+        .ok()
+        .map(|opens| opens.parse().expect("the number of opens is a count"));
+    let repeat: u32 = std::env::var(REPEAT_VARIABLE).ok().map_or(1, |repeat| {
+        repeat.parse().expect("the number of runs is a count")
+    });
     let (seen, balanced, dropped) = unsafe {
         let mut seen: Vec<(Round, Vec<Seen>, u64)> = Vec::new();
         let (mut balanced, mut dropped) = (true, true);
         for stage in Stage::ALL {
+            if only
+                .as_deref()
+                .is_some_and(|name| name != format!("{stage:?}"))
+            {
+                continue;
+            }
             let rounds: Vec<Round> = Round::ALL
                 .into_iter()
                 .filter(|round| round.built() && round.stage() == stage)
@@ -5473,22 +6857,54 @@ fn allocations_after_open_are_counted_per_operation_family() {
             if rounds.is_empty() {
                 continue;
             }
-            let Some(mut open) = stage.open() else {
+            if let Some(opens) = opens {
+                for open in 0..opens {
+                    eprintln!("c1nh: {stage:?} open {open} of {opens}");
+                    let Some(stage_open) = stage.open() else {
+                        break;
+                    };
+                    let (closures, transports) = stage_open.close();
+                    balanced &= closures;
+                    dropped &= transports;
+                }
                 continue;
-            };
-            for round in rounds {
-                let (windows, grown) = measure(&mut open, round);
-                seen.push((round, windows, grown));
             }
-            let (closures, transports) = open.close();
-            balanced &= closures;
-            dropped &= transports;
+            for run in 0..repeat {
+                // A line before and after each step, so a run that stops names the step it stopped
+                // in; none of them carries the reading's prefix.
+                eprintln!("c1nh: {stage:?} opening, run {run} of {repeat}");
+                let Some(mut open) = stage.open() else {
+                    eprintln!("c1nh: {stage:?} not opened");
+                    break;
+                };
+                for round in rounds.iter().copied() {
+                    eprintln!("c1nh: {stage:?} {round:?} counting");
+                    let (windows, grown) = measure(&mut open, round);
+                    eprintln!("c1nh: {stage:?} {round:?} counted");
+                    match seen.iter_mut().find(|(of, _, _)| *of == round) {
+                        Some((_, all, held)) => {
+                            all.extend(windows);
+                            *held += grown;
+                        }
+                        None => seen.push((round, windows, grown)),
+                    }
+                }
+                eprintln!("c1nh: {stage:?} closing");
+                let (closures, transports) = open.close();
+                eprintln!("c1nh: {stage:?} closed");
+                balanced &= closures;
+                dropped &= transports;
+            }
         }
         (seen, balanced, dropped)
     };
     assert!(balanced, "every closure the library was handed is dropped");
     assert!(dropped, "both transports are let go");
     assert_eq!(PANICS.load(Ordering::SeqCst), 0, "a thread panicked");
+
+    if opens.is_some() || (only.is_some() && !SITES_ON.load(Ordering::SeqCst)) {
+        return;
+    }
 
     // With the sites recorded, a window's count holds the records' own allocations too, so the
     // reading is not printed: what is printed is each round's allocations a round, at each site.
@@ -5509,7 +6925,7 @@ fn allocations_after_open_are_counted_per_operation_family() {
             Some((_, windows, grown)) => {
                 let (allocs, bytes, most) = reading_of(windows, part);
                 let least = format!("allocs={allocs} bytes={bytes} rounds={ROUNDS}");
-                let most = format!("windows={WINDOWS} max_allocs={most} grown={grown}");
+                let most = format!("windows={} max_allocs={most} grown={grown}", windows.len());
                 format!("{PREFIX} {name} {least} {most}")
             }
             None => format!("{PREFIX} {name} not-built"),
@@ -5522,6 +6938,24 @@ fn allocations_after_open_are_counted_per_operation_family() {
         std::fs::write(&path, reading)
             .unwrap_or_else(|error| panic!("the reading is written to {path:?}: {error}"));
     }
+}
+
+/// A test runs on a thread of its own and starts others, none of them the harness's thread the
+/// count leaves out, so what a family makes on them is counted whatever the harness prints beside.
+#[test]
+fn no_thread_a_test_runs_is_left_out_of_the_count() {
+    assert!(
+        !pipe_pair::on_the_harness_thread(),
+        "the test's own thread is counted"
+    );
+    assert!(
+        !pipe_pair::on_the_harness_thread(),
+        "the answer read once stands for the thread"
+    );
+    let spawned = std::thread::spawn(pipe_pair::on_the_harness_thread)
+        .join()
+        .expect("the thread ends");
+    assert!(!spawned, "a thread the test starts is counted");
 }
 
 /// The site lines read a site as the reading reads a family: one allocation in every window is

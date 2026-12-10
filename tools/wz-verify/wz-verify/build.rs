@@ -6,11 +6,17 @@
 //! writes the module declarations and `ALL` (ordered by name) to `$OUT_DIR/gates.rs`, so
 //! porting a gate adds one file and edits no list.
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the build script reads the gates' directory and cargo's variables for cargo, in no \
+              gate's run"
+)]
+
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
 /// The words of the command line a gate's name would shadow.
-const COMMANDS: [&str; 3] = ["list", "run", "parity"];
+const COMMANDS: [&str; 4] = ["list", "run", "parity", "trace"];
 
 fn main() {
     let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("set by cargo"));
@@ -63,6 +69,20 @@ fn main() {
         writeln!(out, "    {name:?},").expect("a String takes writes");
     }
     out.push_str("];\n");
+    // One test per gate, so each is run, and fails, by its name.
+    out.push_str(
+        "\n/// Each gate over this repository, held to its exit code and to what its port declares a\n\
+         /// run reads (`gate::hold_over_this_repository`).\n#[cfg(test)]\nmod over_this_repository {\n",
+    );
+    for (name, _) in &gates {
+        writeln!(
+            out,
+            "    #[test]\n    #[ignore = \"runs the gate over this repository: run it by name\"]\n    \
+             fn {name}() {{\n        crate::gate::hold_over_this_repository(super::{name}::GATE);\n    }}"
+        )
+        .expect("a String takes writes");
+    }
+    out.push_str("}\n");
     let target = PathBuf::from(std::env::var_os("OUT_DIR").expect("set by cargo")).join("gates.rs");
     std::fs::write(&target, out).unwrap_or_else(|e| panic!("{}: {e}", target.display()));
 }

@@ -265,7 +265,10 @@ mod tests {
                 .expect("a borrowed view")
                 .encode_to_vec()
         };
-        let wire = lent(&build_declare_final_reply(7));
+        let wire = lent(&build_declare_final_reply(
+            crate::policy::DeclareQosExt::Stamped,
+            7,
+        ));
         let view =
             wz_codecs::declare::DeclareView::decode(&mut SceCursor::new(&wire)).expect("decodes");
         let record = || {
@@ -284,6 +287,7 @@ mod tests {
         assert!(!progress.initial_scope, "interest 7 is not the initial one");
 
         let initial = lent(&build_declare_final_reply(
+            crate::policy::DeclareQosExt::Stamped,
             crate::extbound::INITIAL_INTEREST_ID,
         ));
         let view = wz_codecs::declare::DeclareView::decode(&mut SceCursor::new(&initial))

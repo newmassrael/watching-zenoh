@@ -42,29 +42,22 @@
 //!
 //! ## `timestamp` (R311y501)
 //!
-//! Rendered as zenoh's `uhlc::Timestamp` Display — `<ntp64>/<zid-hex>` — via
-//! the SSOT [`wz_session_core::zid_hex::zid_to_zenoh_hex`]. `null` when the
-//! sample carries none. Both the SSE (`SampleRef`) and query (`ReplyRef`)
-//! paths expose an inline body timestamp.
+//! Rendered as zenoh's `uhlc::Timestamp` Display — `<ntp64>/<zid-hex>`. `null` when the
+//! sample carries none.
 
-use wz_session_core::encoding::{encoding_to_mime, mime_for_id};
 use wz_session_core::json::escape_into;
-use wz_session_core::sample::{EncodingHint, TimestampHint};
-use wz_session_core::zid_hex::zid_to_zenoh_hex;
+use zenoh::bytes::Encoding;
+use zenoh::time::Timestamp;
 
-/// Encoding ids whose payload zenoh embeds as nested JSON
-/// (`Encoding::{APPLICATION_JSON, TEXT_JSON, TEXT_JSON5}`).
-const JSON_IDS: [u16; 3] = [
-    wz_session_core::encoding::ID_APPLICATION_JSON,
-    6,  // text/json
-    11, // text/json5
+/// The encodings whose payload zenoh embeds as nested JSON. Compared whole, as
+/// zenoh compares them: a schema makes another encoding.
+const JSON_ENCODINGS: [Encoding; 3] = [
+    Encoding::APPLICATION_JSON,
+    Encoding::TEXT_JSON,
+    Encoding::TEXT_JSON5,
 ];
-/// Encoding ids whose payload zenoh renders as a bare UTF-8 string
-/// (`Encoding::{ZENOH_STRING, TEXT_PLAIN}`).
-const STRING_IDS: [u16; 2] = [
-    wz_session_core::encoding::ID_ZENOH_STRING,
-    wz_session_core::encoding::ID_TEXT_PLAIN,
-];
+/// The encodings whose payload zenoh renders as a bare UTF-8 string.
+const STRING_ENCODINGS: [Encoding; 2] = [Encoding::ZENOH_STRING, Encoding::TEXT_PLAIN];
 
 /// Recursion cap for [`compact_json`]. This parser runs on attacker-supplied
 /// bytes from the network, so nesting is bounded rather than trusted to the
@@ -98,11 +91,9 @@ pub fn base64_encode(input: &[u8]) -> String {
     out
 }
 
-/// A payload's JSON *value* under zenoh's encoding-driven rule. `encoding_id` /
-/// `has_schema` are the decoded encoding hint (`None` = no hint at all, which
-/// is zenoh's default `zenoh/bytes` and lands on the base64 arm). See the
-/// module docs for the branch table this reproduces.
-pub fn payload_to_json(payload: &[u8], encoding: Option<(u16, bool)>) -> String {
+/// A payload's JSON *value* under zenoh's encoding-driven rule. See the module
+/// docs for the branch table this reproduces.
+pub fn payload_to_json(payload: &[u8], encoding: &Encoding) -> String {
     if payload.is_empty() {
         return "null".to_string();
     }
@@ -111,22 +102,15 @@ pub fn payload_to_json(payload: &[u8], encoding: Option<(u16, bool)>) -> String 
         escape_into(&base64_encode(bytes), &mut out);
         out
     };
-    // A schema-bearing encoding is never one of the named zenoh constants, so
-    // it takes the catch-all base64 arm (measured: `application/json;charset=
+    // A schema-bearing encoding is none of the named zenoh constants, so it
+    // takes the catch-all base64 arm (measured: `application/json;charset=
     // utf-8` renders base64, not embedded JSON).
-    let (id, has_schema) = match encoding {
-        Some(e) => e,
-        None => return base64_string(payload),
-    };
-    if has_schema {
-        return base64_string(payload);
-    }
-    if JSON_IDS.contains(&id) {
+    if JSON_ENCODINGS.contains(encoding) {
         // Encoding says JSON but the bytes are not — zenoh warns and falls back
         // to base64 rather than emitting a malformed document.
         return compact_json(payload).unwrap_or_else(|| base64_string(payload));
     }
-    if STRING_IDS.contains(&id) {
+    if STRING_ENCODINGS.contains(encoding) {
         return match std::str::from_utf8(payload) {
             Ok(s) => {
                 let mut out = String::new();
@@ -139,35 +123,14 @@ pub fn payload_to_json(payload: &[u8], encoding: Option<(u16, bool)>) -> String 
     base64_string(payload)
 }
 
-/// A sample's MIME rendering, with zenoh's DEFAULT for an absent hint.
-///
-/// R311y501 — an absent hint is not an absent encoding: on the wire the `MsgPut`
-/// E-flag is simply unset, and zenoh's `Sample::encoding()` then reads the
-/// `Encoding` default, `zenoh/bytes`. wz rendered the empty string, so an
-/// unencoded sample came out `"encoding":""` where the reference emits
-/// `"encoding":"zenoh/bytes"` (measured on a real DELETE sample). Used for both
-/// the JSON `encoding` field and the `?_raw` Content-Type, which upstream also
-/// takes straight off `sample.encoding()` (`to_raw_response`, lib.rs:219-235).
-pub fn mime_or_default(encoding: Option<&EncodingHint>) -> String {
-    match encoding {
-        Some(e) => encoding_to_mime(e),
-        None => mime_for_id(wz_session_core::encoding::ID_ZENOH_BYTES)
-            .unwrap_or_default()
-            .to_string(),
-    }
-}
-
 /// A sample's `timestamp` field: zenoh's `uhlc::Timestamp` Display
 /// (`<ntp64>/<zid-hex>`) as a JSON string, or `null` when unstamped.
-pub fn timestamp_json(ts: Option<&TimestampHint>) -> String {
+pub fn timestamp_json(ts: Option<&Timestamp>) -> String {
     match ts {
         None => "null".to_string(),
         Some(ts) => {
             let mut out = String::new();
-            escape_into(
-                &format!("{}/{}", ts.time, zid_to_zenoh_hex(&ts.zid)),
-                &mut out,
-            );
+            escape_into(&ts.to_string(), &mut out);
             out
         }
     }
@@ -417,9 +380,9 @@ mod tests {
         assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
     }
 
-    const TEXT_PLAIN: Option<(u16, bool)> = Some((4, false));
-    const JSON: Option<(u16, bool)> = Some((5, false));
-    const OCTET_STREAM: Option<(u16, bool)> = Some((3, false));
+    const TEXT_PLAIN: &Encoding = &Encoding::TEXT_PLAIN;
+    const JSON: &Encoding = &Encoding::APPLICATION_JSON;
+    const OCTET_STREAM: &Encoding = &Encoding::APPLICATION_OCTET_STREAM;
 
     /// Every row of the module-doc branch table, each pinned to the byte string
     /// a live `libzenoh_plugin_rest.so` was MEASURED emitting for that input.
@@ -427,7 +390,7 @@ mod tests {
     fn payload_to_json_matches_the_measured_zenoh_branches() {
         // Empty -> null, whatever the encoding.
         assert_eq!(payload_to_json(b"", TEXT_PLAIN), "null");
-        assert_eq!(payload_to_json(b"", None), "null");
+        assert_eq!(payload_to_json(b"", &Encoding::default()), "null");
         // text/plain -> bare string; invalid UTF-8 -> base64.
         assert_eq!(payload_to_json(b"hello", TEXT_PLAIN), "\"hello\"");
         assert_eq!(payload_to_json(b"a\"b", TEXT_PLAIN), "\"a\\\"b\"");
@@ -441,14 +404,20 @@ mod tests {
         // A schema-bearing JSON encoding is NOT Encoding::APPLICATION_JSON, so
         // it takes the base64 arm (`application/json;charset=utf-8`).
         assert_eq!(
-            payload_to_json(b"{\"c\":9}", Some((5, true))),
+            payload_to_json(
+                b"{\"c\":9}",
+                &Encoding::from("application/json;charset=utf-8")
+            ),
             "\"eyJjIjo5fQ==\""
         );
         // Anything else -> base64, even when the bytes are valid UTF-8. This is
         // the row the old UTF-8-driven rule got wrong.
         assert_eq!(payload_to_json(b"hello", OCTET_STREAM), "\"aGVsbG8=\"");
-        // No encoding hint at all == zenoh's default zenoh/bytes -> base64.
-        assert_eq!(payload_to_json(b"hello", None), "\"aGVsbG8=\"");
+        // zenoh's default zenoh/bytes -> base64.
+        assert_eq!(
+            payload_to_json(b"hello", &Encoding::default()),
+            "\"aGVsbG8=\""
+        );
     }
 
     /// Whitespace (newlines included — the SSE framing requirement) is stripped;
@@ -491,8 +460,12 @@ mod tests {
     /// zenoh's `uhlc::Timestamp` Display — `<ntp64>/<zid-hex>`.
     #[test]
     fn timestamp_json_renders_zenoh_display() {
+        use zenoh::time::{TimestampId, NTP64};
         assert_eq!(timestamp_json(None), "null");
-        let ts = TimestampHint::new(7669276098242084704, &[0x1a, 0x2b, 0x3c]).unwrap();
+        let ts = Timestamp::new(
+            NTP64(7669276098242084704),
+            TimestampId::try_from(&[0x1a, 0x2b, 0x3c][..]).expect("an id of three bytes"),
+        );
         assert_eq!(timestamp_json(Some(&ts)), "\"7669276098242084704/3c2b1a\"");
     }
 

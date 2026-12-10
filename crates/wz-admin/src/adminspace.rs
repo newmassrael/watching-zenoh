@@ -533,15 +533,14 @@ impl AdminPluginState {
     }
 }
 
-/// The wz-native `"__static__"` plugin path marker — the honest superset over
-/// zenoh's dylib path (`PluginStatus::path`, `plugin.rs:83`). zenoh reports a
-/// loaded plugin's `.so` filesystem path (or `"__not_loaded__"` when unloaded,
-/// `plugins/zenoh-plugin-trait/src/manager/dynamic_plugin.rs` @ `"__not_loaded__"`);
-/// wz subsystems are STATICALLY linked
-/// (composed at build time, no dlopen — cf. `wz-rest`'s "compile-time-composed
-/// superset of zenoh's zenoh-plugin-rest"), so there is no dylib path. The marker
-/// mirrors the form of zenoh's `"__not_loaded__"` sentinel.
-pub const WZ_STATIC_PLUGIN_PATH: &str = "__static__";
+/// The path of a plugin linked into the program, as upstream's plugins manager reports a
+/// statically linked plugin's (`PluginStatus::path`,
+/// `plugins/zenoh-plugin-trait/src/manager/static_plugin.rs` @ `"__static_lib__"`). A plugin
+/// loaded from a library reports the library's filesystem path
+/// (`plugins/zenoh-plugin-trait/src/manager/dynamic_plugin.rs` @ `"__not_loaded__"` for one not
+/// loaded yet). wz's subsystems and the plugins an application starts are linked into the
+/// program, so they report this path, as the same plugins of upstream's node do.
+pub const WZ_STATIC_PLUGIN_PATH: &str = "__static_lib__";
 
 /// One leaf of a plugin's OWN admin sub-tree, below
 /// `@/<zid>/<whatami>/status/plugins/<id>` — the wz analogue of a single
@@ -606,6 +605,10 @@ pub struct AdminPlugin {
     /// build version for a static wz subsystem. `None` → the `version` key is
     /// OMITTED from the status body (zenoh's `skip_serializing_if`).
     pub version: Option<String>,
+    /// The plugin's long version (zenoh `PluginStatus::long_version`, `Option`): the
+    /// description of the build the plugin states, as upstream's static plugins state
+    /// theirs. Unlike `version`, `None` is not omitted but written as `null`.
+    pub long_version: Option<String>,
     /// The plugin path — [`WZ_STATIC_PLUGIN_PATH`] for a static wz subsystem.
     pub path: String,
     /// Compiled-in / activated state.
@@ -639,6 +642,7 @@ impl AdminPlugin {
             id: String::from(id),
             name: String::from(name),
             version: version.map(String::from),
+            long_version: None,
             path: String::from(WZ_STATIC_PLUGIN_PATH),
             state,
             status_leaves: Vec::new(),
@@ -651,6 +655,14 @@ impl AdminPlugin {
     /// match the state the rest of the record reports.
     pub fn with_status_leaves(mut self, leaves: Vec<AdminPluginStatusLeaf>) -> Self {
         self.status_leaves = leaves;
+        self
+    }
+
+    /// State the plugin's long version, which upstream reports of every statically
+    /// linked plugin (`plugins/zenoh-plugin-trait/src/manager/static_plugin.rs` @
+    /// `Some(P::PLUGIN_LONG_VERSION)`).
+    pub fn with_long_version(mut self, long_version: &str) -> Self {
+        self.long_version = Some(String::from(long_version));
         self
     }
 }
@@ -668,8 +680,7 @@ impl AdminPlugin {
     /// macro): `name, id, version?, long_version, path, state, report`
     /// (`plugin.rs:92-102`). `version` is OMITTED when `None`
     /// (`skip_serializing_if`), while `long_version` is emitted as `null`
-    /// (asymmetric — only `version` is skipped); wz has no long_version, so it is
-    /// always `null`. `report` is the default `{"level":"Info"}` (zenoh
+    /// (asymmetric — only `version` is skipped). `report` is the default `{"level":"Info"}` (zenoh
     /// `PluginReport::default`; `messages` skipped when empty) — wz subsystems
     /// surface no health report (an extension point).
     #[cfg(test)]
@@ -690,7 +701,12 @@ impl AdminPlugin {
             out.push_str(",\"version\":");
             wz_session_core::json::escape_into(v, out);
         }
-        out.push_str(",\"long_version\":null,\"path\":");
+        out.push_str(",\"long_version\":");
+        match &self.long_version {
+            Some(v) => wz_session_core::json::escape_into(v, out),
+            None => out.push_str("null"),
+        }
+        out.push_str(",\"path\":");
         wz_session_core::json::escape_into(&self.path, out);
         out.push_str(",\"state\":");
         wz_session_core::json::escape_into(self.state.as_str(), out);
@@ -1201,6 +1217,25 @@ pub fn write_admin_linkstate_key<W: TextOut + ?Sized>(
     out.push_str(region);
 }
 
+/// The key of one plane of a node's router tables, `@/<zid>/<whatami>/zext/limits/<plane>`
+/// ([`wz_session_core::wz_root::ADMIN_LIMITS_LEG`]).
+#[cfg(feature = "adminspace-router-linkstate")]
+pub fn write_admin_table_limits_key<W: TextOut + ?Sized>(
+    out: &mut W,
+    zid_hex: &str,
+    whatami: &str,
+    plane: &str,
+) {
+    write_admin_leg_key(
+        out,
+        zid_hex,
+        whatami,
+        wz_session_core::wz_root::ADMIN_LIMITS_LEG,
+    );
+    out.push('/');
+    out.push_str(plane);
+}
+
 /// The text of a graph that holds a node and the nodes it holds a link to, each a
 /// labelled vertex in the order given and no edge between them: what a peer that
 /// does not gossip past its neighbours answers for its `north` region, the pin's
@@ -1274,6 +1309,31 @@ pub fn admin_config_key(zid_hex: &str, whatami: &str) -> String {
 /// own table) plus the remainder as schema.
 #[cfg(feature = "adminspace-metrics")]
 pub const METRICS_ENCODING: &str = "application/openmetrics-text; version=1.0.0; charset=utf-8";
+
+/// The metrics leg's encoding when its document is gzipped: [`METRICS_ENCODING`] with
+/// [`crate::content_encoding::GZIP_SUFFIX`] after it, as upstream appends it. A literal, because
+/// the parts of a leg's encoding are borrowed from constants;
+/// `the_gzip_encoding_is_the_metrics_encoding_with_the_suffix` holds it to the two it is made of.
+#[cfg(feature = "metrics-gzip")]
+pub const METRICS_GZIP_ENCODING: &str =
+    "application/openmetrics-text; version=1.0.0; charset=utf-8;content-encoding=gzip";
+
+/// The encoding the metrics leg answers a query of selector parameters `parameters` in: gzipped
+/// unless the query states `compression=false` where the build compresses (`metrics-gzip`), and
+/// the document as it is written otherwise.
+#[cfg(feature = "adminspace-metrics")]
+fn metrics_encoding_for(parameters: Option<&[u8]>) -> AdminLegEncoding {
+    #[cfg(feature = "metrics-gzip")]
+    if crate::content_encoding::compresses(wz_session_core::selector_params::param_value_bytes(
+        parameters,
+        crate::content_encoding::COMPRESSION_PARAMETER,
+    )) {
+        return AdminLegEncoding::MetricsGzip;
+    }
+    #[cfg(not(feature = "metrics-gzip"))]
+    let _ = parameters;
+    AdminLegEncoding::Metrics
+}
 
 /// R2413 (open-debt item 676) — the admin SURFACE keyexpr
 /// `@/<zid>/<whatami>/zext/surface`: the key under which this node describes its own
@@ -1394,6 +1454,10 @@ pub enum AdminLegEncoding {
     /// The OpenMetrics type, [`METRICS_ENCODING`].
     #[cfg(feature = "adminspace-metrics")]
     Metrics,
+    /// The OpenMetrics type gzipped, [`METRICS_GZIP_ENCODING`]: the document written is
+    /// compressed when it is sent.
+    #[cfg(feature = "metrics-gzip")]
+    MetricsGzip,
 }
 
 impl AdminLegEncoding {
@@ -1416,6 +1480,10 @@ impl AdminLegEncoding {
             ),
             #[cfg(feature = "adminspace-metrics")]
             Self::Metrics => wz_session_core::encoding::encoding_parts_from_mime(METRICS_ENCODING),
+            #[cfg(feature = "metrics-gzip")]
+            Self::MetricsGzip => {
+                wz_session_core::encoding::encoding_parts_from_mime(METRICS_GZIP_ENCODING)
+            }
         }
     }
 
@@ -1515,7 +1583,9 @@ pub fn visit_admin_legs<K: AdminBuffer>(
         write_admin_root_key(k, zid_hex, whatami)
     })?;
     #[cfg(feature = "adminspace-metrics")]
-    leg(key, visit, AdminLegEncoding::Metrics, Single, |k| {
+    // The encoding a GET that states no parameter is answered in.
+    #[cfg(feature = "adminspace-metrics")]
+    leg(key, visit, metrics_encoding_for(None), Single, |k| {
         write_admin_leg_key(k, zid_hex, whatami, "metrics")
     })?;
     leg(key, visit, Json, Single, |k| {
@@ -1577,6 +1647,14 @@ pub fn visit_admin_legs<K: AdminBuffer>(
     if whatami == "router" {
         leg(key, visit, Json, AdminLegCardinality::PerItem, |k| {
             write_admin_leg_key(k, zid_hex, whatami, "route/successor/**")
+        })?;
+    }
+    // `zext/limits/<plane>`: one leg per plane of the router tables, which a peer's node holds as
+    // a router's does; a node whose session holds none answers none.
+    #[cfg(feature = "adminspace-router-linkstate")]
+    if whatami == "router" || whatami == "peer" {
+        leg(key, visit, Json, AdminLegCardinality::PerItem, |k| {
+            write_admin_table_limits_key(k, zid_hex, whatami, "*")
         })?;
     }
     Ok(())
@@ -2597,13 +2675,31 @@ fn reply_leg(
     body: &str,
     encoding: AdminLegEncoding,
 ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+    // An encoding that carries a content encoding is applied here, where every leg is sent, so
+    // the document a leg writes is the same text whether the reply compresses it or not.
+    #[cfg(feature = "metrics-gzip")]
+    if encoding == AdminLegEncoding::MetricsGzip {
+        return send_leg(
+            out,
+            key,
+            &crate::content_encoding::gzip(body.as_bytes()),
+            encoding,
+        );
+    }
+    send_leg(out, key, body.as_bytes(), encoding)
+}
+
+/// [`reply_leg`] of a payload already in the form it is sent in.
+fn send_leg(
+    out: &mut dyn wz_session_core::query_sink::ReplyOut,
+    key: &str,
+    payload: &[u8],
+    encoding: AdminLegEncoding,
+) -> Result<(), wz_session_core::query_sink::ReplyError> {
     let (packed_id, schema) = encoding.parts();
     let staged = out.send(
         wz_session_core::query_sink::AnswerParts::keyed_encoded_parts(
-            key,
-            body.as_bytes(),
-            packed_id,
-            schema,
+            key, payload, packed_id, schema,
         ),
     );
     if let Err(e) = &staged {
@@ -3129,7 +3225,7 @@ where
         // an allocator holds none); it is the only leg here that allocates.
         let parameters = view.parameters;
         run.serve(
-            AdminLegEncoding::Metrics,
+            metrics_encoding_for(parameters),
             |k| write_admin_leg_key(k, zid_hex, whatami, "metrics"),
             |b, _| {
                 let param = |key: &str| {
@@ -3401,6 +3497,72 @@ fn write_route_successor_entry_suffix<W: TextOut + ?Sized>(
     out.push_str(dst_hex);
 }
 
+/// A plane of a node's router tables, as the `zext/limits/<plane>` legs name it
+/// ([`wz_session_core::wz_root::ADMIN_LIMITS_LEG`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdminTablePlane {
+    /// The subscribers the node holds for its faces and sources.
+    Subscriber,
+    /// The queryables.
+    Queryable,
+    /// The liveliness tokens.
+    Token,
+    /// The future interests the node keeps, a row for each kind of declaration one asks for.
+    Interest,
+}
+
+impl AdminTablePlane {
+    /// The plane's chunk of its leg's key.
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Subscriber => "subscriber",
+            Self::Queryable => "queryable",
+            Self::Token => "token",
+            Self::Interest => "interest",
+        }
+    }
+}
+
+/// One plane of a node's router tables as its `zext/limits/<plane>` leg reports it: how near the
+/// plane is to its limit and whether the limit was reached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AdminTableLimit {
+    /// Which plane.
+    pub plane: AdminTablePlane,
+    /// The most rows the node's limits state for the plane; `None` where they state none, which
+    /// is zenohd's behaviour and the default where the tables grow.
+    pub limit: Option<usize>,
+    /// The rows the plane holds now, what the node hosts among them.
+    pub rows: usize,
+    /// The ids the node keeps for the faces that number their declarations of the plane, an index
+    /// the same limit bounds apart from the rows; `None` for a plane that keeps no such index.
+    pub ids: Option<usize>,
+    /// The rows the plane refused because it held as many as its limit, since the node was made.
+    pub refused: usize,
+}
+
+impl AdminTableLimit {
+    /// The leg's document: `{"limit":<n>|null,"rows":<n>,"ids":<n>,"refused":<n>}`, `limit`
+    /// `null` for a plane the node holds to no number and `ids` left out for a plane that keeps
+    /// no index of ids.
+    pub fn write_json<W: TextOut + ?Sized>(&self, out: &mut W) {
+        out.push_str("{\"limit\":");
+        match self.limit {
+            Some(most) => out.push_u64(most as u64),
+            None => out.push_str("null"),
+        }
+        out.push_str(",\"rows\":");
+        out.push_u64(self.rows as u64);
+        if let Some(ids) = self.ids {
+            out.push_str(",\"ids\":");
+            out.push_u64(ids as u64);
+        }
+        out.push_str(",\"refused\":");
+        out.push_u64(self.refused as u64);
+        out.push('}');
+    }
+}
+
 /// R311y204 (§5.23 `adminspace-router-linkstate`) — the pre-rendered ROUTER-tier
 /// topology view an [`answer_router_admin_query`] call replies from. The router
 /// host renders these at the wz-runtime-tokio layer (from its two
@@ -3426,6 +3588,10 @@ pub struct AdminRouterCtx<'a> {
     /// enumeration zenoh's `route_successors()` produces from the router hats;
     /// empty for a node that is no router.
     pub successors: &'a [(String, String, String)],
+    /// Each plane of the node's router tables: one `zext/limits/<plane>` leg each, the plane's
+    /// [`AdminTableLimit::write_json`]. Empty for a node whose session holds no router tables,
+    /// which answers no such leg.
+    pub limits: &'a [AdminTableLimit],
     /// The admin GET permission (zenoh `permissions.read`): `false` answers
     /// nothing, the same gate [`answer_admin_query`] applies.
     pub read: bool,
@@ -3438,7 +3604,8 @@ pub struct AdminRouterCtx<'a> {
 /// one `linkstate/<region>` reply per region the host passed (TEXT_PLAIN graph,
 /// upstream's `fn linkstate_data`), and one `route/successor/src/<src>/dst/<dst>` reply per triple
 /// whose entry key intersects the GET (APPLICATION_JSON, the successor zid as a
-/// JSON string `"<hex>"`, zenoh `:884`). A narrowed `/src/X/dst/Y` GET intersects
+/// JSON string `"<hex>"`, zenoh `:884`), and one `zext/limits/<plane>` reply per plane of
+/// the router tables whose key intersects it ([`AdminTableLimit::write_json`]). A narrowed `/src/X/dst/Y` GET intersects
 /// only its one entry, so the enumerate+intersect path subsumes zenoh's `route_
 /// successor(src,dst)` perf shortcut (`:896-904`) — same observable result, no
 /// separate parse. `read=false` answers NOTHING (the dispatch SSOT still emits the
@@ -3456,6 +3623,169 @@ pub fn answer_router_admin_query(
     let mut key = String::new();
     let mut body = String::new();
     answer_router_admin_query_in(&mut key, &mut body, view, out, ctx).outcome
+}
+
+/// The region a peer's hat holds its graph for, as upstream's `Region` displays it
+/// (`commons/zenoh-protocol/src/core/region.rs` @ `Region::North => f.write_str("north"),`).
+#[cfg(feature = "alloc")]
+const NORTH_REGION: &str = "north";
+
+/// What a node's admin space answers beside its root's own facts at one query, read off the
+/// session as it stands: the root's `sessions` and the members of its groups, each declaration
+/// the entity legs answer, and the router legs' graphs, successor routes and table planes
+/// ([`AdminRouterCtx`]). The rows are the admin documents', built here for every engine's space
+/// to answer from, so no engine keeps a table of them.
+#[cfg(feature = "alloc")]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AdminReading {
+    /// The root's `sessions` rows of the faces of links ([`AdminReading::rows_of_faces`]).
+    pub sessions: Vec<AdminSession>,
+    /// The members of the groups the session joined, listed after the sessions.
+    pub multicast_peers: Vec<AdminMulticastPeer>,
+    /// Each declaration the entity legs answer.
+    pub declarations: Vec<AdminDeclaration>,
+    /// `(region, graph)` for each `linkstate` leg ([`AdminRouterCtx::linkstate`]).
+    pub linkstate: Vec<(String, String)>,
+    /// Each `(source, destination, successor)` route ([`AdminRouterCtx::successors`]).
+    pub successors: Vec<(String, String, String)>,
+    /// Each plane of the router tables ([`AdminRouterCtx::limits`]).
+    pub limits: Vec<AdminTableLimit>,
+}
+
+#[cfg(feature = "alloc")]
+impl AdminReading {
+    /// The graphs a node of role `whatami` answers `linkstate` for, of the `regions` its session
+    /// holds one of: a client's hat holds none, as upstream's
+    /// (@ `.filter(|(_, hat)| hat.mode().is_peer() || hat.mode().is_router())`), and a peer's
+    /// that holds none answers an empty graph (`zenoh/src/net/routing/hat/peer/mod.rs` @
+    /// `.unwrap_or_else(|| "graph {}".to_string())`).
+    pub fn linkstate_of(
+        whatami: wz_session_core::WhatAmI,
+        regions: Vec<(String, String)>,
+    ) -> Vec<(String, String)> {
+        match whatami {
+            wz_session_core::WhatAmI::Client => Vec::new(),
+            _ if regions.is_empty() => {
+                alloc::vec![(String::from(NORTH_REGION), String::from("graph {}"))]
+            }
+            _ => regions,
+        }
+    }
+
+    /// The root's rows of `faces`, each with the region the engine placed its peer in: a
+    /// `sessions` row for each face of a link, and a member row for each member of a group the
+    /// session joined, as upstream lists its unicast transports and then each multicast
+    /// transport's peers (`zenoh/src/net/runtime/adminspace.rs` @
+    /// `let transport_multicast_peer_to_json =`).
+    #[cfg(target_has_atomic = "ptr")]
+    pub fn rows_of_faces(
+        faces: Vec<(wz_session_core::face::FaceSnapshot, Option<String>)>,
+    ) -> (Vec<AdminSession>, Vec<AdminMulticastPeer>) {
+        use wz_session_core::WhatAmI;
+        let mut sessions = Vec::new();
+        let mut members = Vec::new();
+        for (face, region) in faces {
+            let peer_zid_hex = wz_session_core::zid_hex::zid_to_zenoh_hex(&face.zid);
+            let role = WhatAmI::from_wire(face.whatami).map(WhatAmI::to_str);
+            let links = face
+                .links
+                .iter()
+                .map(|link| AdminLink {
+                    src: String::from(link.src.as_str()),
+                    dst: String::from(link.dst.as_str()),
+                })
+                .collect();
+            if face.is_multicast {
+                // A Join of no role the protocol defines admits no member, so a member always
+                // has one.
+                let Some(role) = role else { continue };
+                members.push(AdminMulticastPeer {
+                    peer_zid_hex,
+                    whatami: String::from(role),
+                    group: face
+                        .links
+                        .first()
+                        .and_then(|link| link.group.as_ref())
+                        .map(|group| String::from(group.locator.as_str())),
+                    links,
+                });
+            } else {
+                sessions.push(AdminSession {
+                    peer_zid_hex,
+                    whatami: role.map(String::from),
+                    links,
+                    shm: face.is_shm,
+                    // A weight is a router graph's, which no row of a face holds.
+                    weight: None,
+                    region,
+                });
+            }
+        }
+        (sessions, members)
+    }
+}
+
+#[cfg(all(test, feature = "alloc", target_has_atomic = "ptr"))]
+mod reading_tests {
+    use super::*;
+    use wz_session_core::face::{FaceSnapshot, LinkSnapshot};
+    use wz_session_core::WhatAmI;
+
+    /// A client answers no graph, a peer without one an empty graph, and a peer with one its
+    /// graph. Turned red by a client given a graph or a peer left without one.
+    #[test]
+    fn admin_reading_gives_a_peer_a_graph_and_a_client_none() {
+        let held = alloc::vec![(String::from(NORTH_REGION), String::from("graph { 0 }"))];
+        assert!(AdminReading::linkstate_of(WhatAmI::Client, held.clone()).is_empty());
+        assert_eq!(
+            AdminReading::linkstate_of(WhatAmI::Peer, held.clone()),
+            held
+        );
+        assert_eq!(
+            AdminReading::linkstate_of(WhatAmI::Peer, Vec::new()),
+            alloc::vec![(String::from("north"), String::from("graph {}"))]
+        );
+    }
+
+    /// A face of a link is a session row with its region, and a member of a group a member row
+    /// with its group; a member of no role is left out. Turned red by a member listed as a
+    /// session, a region left out or a member with no role listed.
+    #[test]
+    fn admin_reading_makes_faces_sessions_and_members_a_groups() {
+        let link = LinkSnapshot::unicast("tcp/127.0.0.1:1", "tcp/127.0.0.1:2", None, 512);
+        let unicast = FaceSnapshot {
+            zid: [0x22; 16],
+            whatami: WhatAmI::Peer.to_wire(),
+            is_qos: true,
+            is_multicast: false,
+            is_shm: false,
+            links: wz_session_core::face::FaceLinks::one(link.clone()),
+            closed_whole: false,
+        };
+        let member = FaceSnapshot {
+            is_multicast: true,
+            whatami: WhatAmI::Client.to_wire(),
+            ..unicast.clone()
+        };
+        let roleless = FaceSnapshot {
+            is_multicast: true,
+            whatami: 0xff,
+            ..unicast.clone()
+        };
+        let (sessions, members) = AdminReading::rows_of_faces(alloc::vec![
+            (unicast, Some(String::from("north"))),
+            (member, None),
+            (roleless, None),
+        ]);
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].peer_zid_hex, "22".repeat(16));
+        assert_eq!(sessions[0].whatami.as_deref(), Some("peer"));
+        assert_eq!(sessions[0].region.as_deref(), Some("north"));
+        assert_eq!(sessions[0].links[0].dst, "tcp/127.0.0.1:2");
+        assert_eq!(members.len(), 1);
+        assert_eq!(members[0].whatami, "client");
+        assert_eq!(members[0].group, None);
+    }
 }
 
 // The keys of the documents wz serves that upstream does not are `wz_session_core::wz_root`'s, so a host
@@ -3588,6 +3918,18 @@ pub fn answer_router_admin_query_in<K: AdminBuffer, B: AdminBuffer>(
                 },
                 |b, _| {
                     wz_session_core::json::escape_into(successor_hex, b);
+                    Ok(())
+                },
+            );
+        }
+
+        // `zext/limits/<plane>` — one reply per plane of the router tables the host passed.
+        for limit in ctx.limits {
+            run.serve(
+                AdminLegEncoding::Json,
+                |k| write_admin_table_limits_key(k, zid_hex, whatami, limit.plane.word()),
+                |b, _| {
+                    limit.write_json(b);
                     Ok(())
                 },
             );
@@ -3808,39 +4150,268 @@ impl AdminConfigWrite {
     /// R311y239 — the intent → [`wz_storage::storage_config::StorageConfig`] SSOT: an
     /// [`AddStorage`](Self::AddStorage) intent maps to a `StorageConfig` (zenoh-faithful
     /// defaults, [`StorageConfig::new`](wz_storage::storage_config::StorageConfig::new)) the
-    /// runtime storage manager spawns; any other
-    /// intent yields `None`. Kept here (not at the runtime layer) because both the
-    /// intent and `StorageConfig` sit below the runtime — one mapping, no drift.
-    pub fn to_storage_config(&self) -> Option<wz_storage::storage_config::StorageConfig> {
-        match self {
+    /// runtime storage manager spawns, on the volume it names or, when it names none, where
+    /// `unnamed` places it (the in-memory one is [`DEFAULT_STORAGE_VOLUME_ID`]); any other
+    /// intent yields `None`. Kept here (not at the runtime layer) because both the intent and
+    /// `StorageConfig` sit below the runtime — one mapping, no drift.
+    pub fn to_storage_config(
+        &self,
+        unnamed: &UnnamedStorageVolume,
+    ) -> Option<Result<wz_storage::storage_config::StorageConfig, StorageDocumentRefusal>> {
+        let AdminConfigWrite::AddStorage {
+            name,
+            key_expr,
+            volume_id,
+            volume_cfg,
+        } = self
+        else {
+            return None;
+        };
+        Some(
+            storage_volume(
+                name,
+                volume_id.as_deref(),
+                volume_cfg,
+                unnamed,
+                DEFAULT_STORAGE_VOLUME_ID,
+            )
+            .map(|(volume_id, volume_cfg)| {
+                let mut config =
+                    wz_storage::storage_config::StorageConfig::new(name, key_expr, &volume_id);
+                // R2571 — the per-storage payload rides with it, which keeps the field from
+                // being a knob nothing fills: `Volume::create_storage` already takes
+                // `&StorageConfig`, as upstream hands `volume_cfg` to `create_storage`.
+                config.volume_cfg = volume_cfg;
+                config
+            }),
+        )
+    }
+
+    /// The storage manager's document (`plugins/storage_manager`, upstream's `PluginConfig`)
+    /// this intent leaves of `document`, or why it leaves none; `None` for an intent that is not
+    /// one of the four storage ones.
+    ///
+    /// A node that runs the storage manager as a plugin hosts what that document declares and
+    /// applies a write of it as the difference to the one before
+    /// (`wz_storage::storage_plugin_config::diffs`), so an intent written as the document it
+    /// leaves reaches the storages by the one path a write of the document takes, and the
+    /// document a node reports is what it hosts. The intent keeps the meaning it has on every
+    /// host: an add names what the document does not declare yet and a removal what it does, a
+    /// storage that names no volume is where `unnamed` places it (the manager's built-in volume,
+    /// [`MEMORY_VOLUME`](wz_storage::storage_plugin_config::MEMORY_VOLUME), unless the node
+    /// hosts such storages on a filesystem volume), and a removed volume takes the storages
+    /// declared on it, upstream's `kill_volume`.
+    ///
+    /// Each member it writes is in the form upstream's reader takes: a storage is
+    /// `{ key_expr, volume }`, its volume the bare id or, with per-storage parameters, the object
+    /// `{ id, ... }`; a volume is `{ backend?, ... }` with its parameters as strings, as the
+    /// wire carries them.
+    pub fn storage_manager_document(
+        &self,
+        mut document: wz_session_core::json5::Json5Value,
+        unnamed: &UnnamedStorageVolume,
+    ) -> Option<Result<wz_session_core::json5::Json5Value, StorageDocumentRefusal>> {
+        use wz_session_core::json5::Json5Value;
+        if !matches!(
+            self,
+            AdminConfigWrite::AddStorage { .. }
+                | AdminConfigWrite::RemoveStorage(_)
+                | AdminConfigWrite::AddVolume { .. }
+                | AdminConfigWrite::RemoveVolume(_)
+        ) {
+            return None;
+        }
+        let Json5Value::Object(root) = &mut document else {
+            return Some(Err(StorageDocumentRefusal::NotAnObject("")));
+        };
+        let edited = match self {
             AdminConfigWrite::AddStorage {
                 name,
                 key_expr,
                 volume_id,
                 volume_cfg,
-            } => {
-                let mut config = wz_storage::storage_config::StorageConfig::new(
+            } => document_section(root, "storages").and_then(|storages| {
+                if storages.iter().any(|(declared, _)| declared == name) {
+                    return Err(StorageDocumentRefusal::StorageDeclared(name.clone()));
+                }
+                let (volume_id, volume_cfg) = storage_volume(
                     name,
-                    key_expr,
-                    // A client that named NO volume resolves to the in-memory one,
-                    // which is exactly what the pre-R311y497 wire always encoded — so
-                    // a legacy `<name>:<keyexpr>` payload produces the identical
-                    // config it always did. A host is free to map an un-named storage
-                    // onto its own volume afterwards; it must NOT do that to a storage
-                    // whose volume the client named.
-                    volume_id.as_deref().unwrap_or(DEFAULT_STORAGE_VOLUME_ID),
-                );
-                // R2571 — and the per-storage payload rides with it. This is the
-                // ONE place the wire's object form reaches a `StorageConfig`, and
-                // it is what keeps the field from being a knob nothing fills:
-                // `Volume::create_storage` already takes `&StorageConfig`, so
-                // every backend can read it with no trait change, exactly as
-                // upstream hands `volume_cfg` to `create_storage` untouched.
-                config.volume_cfg = volume_cfg.clone();
-                Some(config)
+                    volume_id.as_deref(),
+                    volume_cfg,
+                    unnamed,
+                    wz_storage::storage_plugin_config::MEMORY_VOLUME,
+                )?;
+                let volume = if volume_cfg.is_empty() {
+                    Json5Value::String(volume_id)
+                } else {
+                    Json5Value::Object(
+                        core::iter::once((String::from("id"), Json5Value::String(volume_id)))
+                            .chain(volume_cfg)
+                            .collect(),
+                    )
+                };
+                storages.push((
+                    name.clone(),
+                    Json5Value::Object(alloc::vec![
+                        (
+                            String::from("key_expr"),
+                            Json5Value::String(key_expr.clone())
+                        ),
+                        (String::from("volume"), volume),
+                    ]),
+                ));
+                Ok(())
+            }),
+            AdminConfigWrite::RemoveStorage(name) => {
+                document_section(root, "storages").and_then(|storages| {
+                    let before = storages.len();
+                    storages.retain(|(declared, _)| declared != name);
+                    if storages.len() == before {
+                        return Err(StorageDocumentRefusal::StorageUndeclared(name.clone()));
+                    }
+                    Ok(())
+                })
             }
-            _ => None,
+            AdminConfigWrite::AddVolume {
+                volume_id,
+                backend,
+                volume_cfg,
+            } => document_section(root, "volumes").and_then(|volumes| {
+                if volumes.iter().any(|(declared, _)| declared == volume_id) {
+                    return Err(StorageDocumentRefusal::VolumeDeclared(volume_id.clone()));
+                }
+                let declaration = backend
+                    .iter()
+                    .map(|backend| (String::from("backend"), Json5Value::String(backend.clone())))
+                    .chain(
+                        volume_cfg
+                            .iter()
+                            .map(|(key, value)| (key.clone(), Json5Value::String(value.clone()))),
+                    )
+                    .collect();
+                volumes.push((volume_id.clone(), Json5Value::Object(declaration)));
+                Ok(())
+            }),
+            AdminConfigWrite::RemoveVolume(volume_id) => remove_document_volume(root, volume_id),
+            _ => unreachable!("the four storage intents were matched above"),
+        };
+        Some(edited.map(|()| document))
+    }
+}
+
+/// Why a storage intent leaves no storage manager's document
+/// ([`AdminConfigWrite::storage_manager_document`]).
+#[cfg(feature = "adminspace-config-hotreload")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StorageDocumentRefusal {
+    /// The document, or its member of this name (`storages`, `volumes`), is not an object; the
+    /// document itself is named by the empty member.
+    NotAnObject(&'static str),
+    /// An add names a storage the document declares.
+    StorageDeclared(String),
+    /// A removal names a storage the document does not declare.
+    StorageUndeclared(String),
+    /// An add names a volume the document declares.
+    VolumeDeclared(String),
+    /// A removal names a volume the document does not declare.
+    VolumeUndeclared(String),
+    /// An add names no volume, the node places such a storage on the filesystem volume
+    /// `volume` in the directory of its name, and the name `storage` cannot be one.
+    NameIsNoDirectory {
+        /// The storage the add names.
+        storage: String,
+        /// The filesystem volume the node places it on.
+        volume: String,
+    },
+}
+
+#[cfg(feature = "adminspace-config-hotreload")]
+impl core::fmt::Display for StorageDocumentRefusal {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let plugin = wz_storage::storage_plugin_config::STORAGE_MANAGER_PLUGIN;
+        match self {
+            StorageDocumentRefusal::NotAnObject("") => {
+                write!(f, "plugins/{plugin} is not an object")
+            }
+            StorageDocumentRefusal::NotAnObject(member) => {
+                write!(f, "`{member}` of plugins/{plugin} is not an object")
+            }
+            StorageDocumentRefusal::StorageDeclared(name) => {
+                write!(f, "a storage named '{name}' is already declared")
+            }
+            StorageDocumentRefusal::StorageUndeclared(name) => {
+                write!(f, "no storage named '{name}' is declared")
+            }
+            StorageDocumentRefusal::VolumeDeclared(id) => {
+                write!(f, "a volume named '{id}' is already declared")
+            }
+            StorageDocumentRefusal::VolumeUndeclared(id) => {
+                write!(f, "no volume named '{id}' is declared")
+            }
+            StorageDocumentRefusal::NameIsNoDirectory { storage, volume } => write!(
+                f,
+                "storage '{storage}' names no volume and would be placed on the filesystem \
+                 volume '{volume}' in the directory of its name, which is one path segment: \
+                 not empty, '.' or '..', and without '/', '\\', ':' or NUL"
+            ),
         }
+    }
+}
+
+#[cfg(feature = "adminspace-config-hotreload")]
+impl core::error::Error for StorageDocumentRefusal {}
+
+/// The member `key` of the document's root, an object, made empty when the document has none.
+#[cfg(feature = "adminspace-config-hotreload")]
+fn document_section<'d>(
+    root: &'d mut Vec<(String, wz_session_core::json5::Json5Value)>,
+    key: &'static str,
+) -> Result<&'d mut Vec<(String, wz_session_core::json5::Json5Value)>, StorageDocumentRefusal> {
+    use wz_session_core::json5::Json5Value;
+    // The last of a key written twice is the one a reader keeps.
+    let at = match root.iter().rposition(|(member, _)| member == key) {
+        Some(at) => at,
+        None => {
+            root.push((String::from(key), Json5Value::Object(Vec::new())));
+            root.len() - 1
+        }
+    };
+    match &mut root[at].1 {
+        Json5Value::Object(entries) => Ok(entries),
+        _ => Err(StorageDocumentRefusal::NotAnObject(key)),
+    }
+}
+
+/// Remove the volume `volume_id` from the document and the storages declared on it.
+#[cfg(feature = "adminspace-config-hotreload")]
+fn remove_document_volume(
+    root: &mut Vec<(String, wz_session_core::json5::Json5Value)>,
+    volume_id: &str,
+) -> Result<(), StorageDocumentRefusal> {
+    let volumes = document_section(root, "volumes")?;
+    let before = volumes.len();
+    volumes.retain(|(declared, _)| declared != volume_id);
+    if volumes.len() == before {
+        return Err(StorageDocumentRefusal::VolumeUndeclared(String::from(
+            volume_id,
+        )));
+    }
+    document_section(root, "storages")?
+        .retain(|(_, storage)| declared_volume(storage) != Some(volume_id));
+    Ok(())
+}
+
+/// The volume a storage's declaration names: its `volume`, or that object's `id`.
+#[cfg(feature = "adminspace-config-hotreload")]
+fn declared_volume(storage: &wz_session_core::json5::Json5Value) -> Option<&str> {
+    use wz_session_core::json5::Json5Value;
+    match storage.get("volume")? {
+        Json5Value::String(id) => Some(id.as_str()),
+        volume @ Json5Value::Object(_) => match volume.get("id")? {
+            Json5Value::String(id) => Some(id.as_str()),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -4297,6 +4868,80 @@ pub fn parse_admin_config_write(
 /// payload" means, in one place.
 #[cfg(feature = "adminspace-config-hotreload")]
 pub const DEFAULT_STORAGE_VOLUME_ID: &str = "mem";
+
+/// Where the node that hosts the storage manager places a storage whose
+/// [`AddStorage`](AdminConfigWrite::AddStorage) named no volume. The node states it, not the
+/// client: a storage's volume is a choice of the deployment, as upstream's storages are
+/// configured on the node that runs them, and a client that names a volume gets that one.
+#[cfg(feature = "adminspace-config-hotreload")]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum UnnamedStorageVolume {
+    /// The manager's in-memory volume.
+    #[default]
+    Memory,
+    /// The filesystem volume of this id, each storage in the directory of its own name below
+    /// the volume's root: upstream's filesystem backend takes no storage without a `dir` of its
+    /// own (R2802).
+    Filesystem(String),
+}
+
+/// The filesystem volume's per-storage parameter that names the storage's directory below the
+/// volume's root.
+#[cfg(feature = "adminspace-config-hotreload")]
+const FILESYSTEM_STORAGE_DIR: &str = "dir";
+
+#[cfg(feature = "adminspace-config-hotreload")]
+impl UnnamedStorageVolume {
+    /// The volume and the per-storage parameters of the storage `name` whose add named none,
+    /// `memory` being the id of the in-memory volume on the manager it is added to.
+    fn place(
+        &self,
+        name: &str,
+        memory: &str,
+    ) -> Result<(String, Vec<(String, wz_session_core::json5::Json5Value)>), StorageDocumentRefusal>
+    {
+        match self {
+            UnnamedStorageVolume::Memory => Ok((String::from(memory), Vec::new())),
+            UnnamedStorageVolume::Filesystem(volume) => {
+                // One normal path segment: a separator, a drive prefix or `..` would put the
+                // storage in another storage's directory or outside the volume's root, where two
+                // storages share files and one reads the other's keys.
+                let one_segment =
+                    !matches!(name, "" | "." | "..") && !name.contains(['/', '\\', ':', '\0']);
+                if !one_segment {
+                    return Err(StorageDocumentRefusal::NameIsNoDirectory {
+                        storage: String::from(name),
+                        volume: volume.clone(),
+                    });
+                }
+                Ok((
+                    volume.clone(),
+                    alloc::vec![(
+                        String::from(FILESYSTEM_STORAGE_DIR),
+                        wz_session_core::json5::Json5Value::String(String::from(name)),
+                    )],
+                ))
+            }
+        }
+    }
+}
+
+/// The volume and per-storage parameters of the storage an add names: the ones it names, or,
+/// for an add that names no volume, where `unnamed` places it. The one place either form of the
+/// add (the config a manager spawns, the document a node hosts) decides a storage's volume.
+#[cfg(feature = "adminspace-config-hotreload")]
+fn storage_volume(
+    name: &str,
+    volume_id: Option<&str>,
+    volume_cfg: &[(String, wz_session_core::json5::Json5Value)],
+    unnamed: &UnnamedStorageVolume,
+    memory: &str,
+) -> Result<(String, Vec<(String, wz_session_core::json5::Json5Value)>), StorageDocumentRefusal> {
+    match volume_id {
+        Some(volume_id) => Ok((String::from(volume_id), volume_cfg.to_vec())),
+        None => unnamed.place(name, memory),
+    }
+}
 
 /// R311y239 (`adminspace-config-hotreload`) — decode a `storage-add` payload
 /// `<name>[@<volume_id>]:<keyexpr>` into `(name, key_expr, volume_id)`.
@@ -5753,6 +6398,304 @@ mod tests {
         );
     }
 
+    // A storage intent as the storage manager's document it leaves.
+    #[cfg(feature = "adminspace-config-hotreload")]
+    mod storage_manager_document {
+        use super::*;
+        use wz_session_core::json5::{parse, Json5Value};
+        use wz_storage::storage_plugin_config::{StoragePluginConfig, STORAGE_MANAGER_PLUGIN};
+
+        fn document(text: &str) -> Json5Value {
+            parse(text).expect("a JSON5 document")
+        }
+
+        fn add_storage(name: &str, key_expr: &str, volume_id: Option<&str>) -> AdminConfigWrite {
+            AdminConfigWrite::AddStorage {
+                name: String::from(name),
+                key_expr: String::from(key_expr),
+                volume_id: volume_id.map(String::from),
+                volume_cfg: Vec::new(),
+            }
+        }
+
+        fn after(
+            intent: &AdminConfigWrite,
+            before: &str,
+        ) -> Result<Json5Value, StorageDocumentRefusal> {
+            intent
+                .storage_manager_document(document(before), &UnnamedStorageVolume::Memory)
+                .expect("a storage intent")
+        }
+
+        /// Turned red by a storage written under another member, by a default volume that is not
+        /// the manager's built-in one, or by per-storage parameters not in the object form.
+        #[test]
+        fn an_added_storage_is_declared_on_the_volume_it_names() {
+            assert_eq!(
+                after(&add_storage("s1", "demo/**", None), "{}"),
+                Ok(document(
+                    r#"{ storages: { s1: { key_expr: "demo/**", volume: "memory" } } }"#
+                ))
+            );
+            assert_eq!(
+                after(
+                    &add_storage("s2", "other/**", Some("v")),
+                    r#"{ volumes: { v: {} },
+                         storages: { s1: { key_expr: "demo/**", volume: "memory" } } }"#
+                ),
+                Ok(document(
+                    r#"{ volumes: { v: {} },
+                         storages: { s1: { key_expr: "demo/**", volume: "memory" },
+                                     s2: { key_expr: "other/**", volume: "v" } } }"#
+                ))
+            );
+            let with_parameters = AdminConfigWrite::AddStorage {
+                name: String::from("s3"),
+                key_expr: String::from("fs/**"),
+                volume_id: Some(String::from("v")),
+                volume_cfg: vec![(String::from("read_only"), Json5Value::Bool(true))],
+            };
+            assert_eq!(
+                after(&with_parameters, "{}"),
+                Ok(document(
+                    r#"{ storages: { s3: { key_expr: "fs/**", volume: { id: "v", read_only: true } } } }"#
+                ))
+            );
+        }
+
+        /// An add of a declared name, a removal of an undeclared one and a document that is not
+        /// an object leave no document. Turned red by an add that replaces what is declared, or a
+        /// removal of nothing that reports a change.
+        #[test]
+        fn an_intent_on_what_the_document_does_not_hold_as_it_says_is_refused() {
+            let declared = r#"{ volumes: { v: { backend: "memory" } },
+                                storages: { s1: { key_expr: "demo/**", volume: "memory" } } }"#;
+            assert_eq!(
+                after(&add_storage("s1", "other/**", None), declared),
+                Err(StorageDocumentRefusal::StorageDeclared(String::from("s1")))
+            );
+            assert_eq!(
+                after(
+                    &AdminConfigWrite::RemoveStorage(String::from("s9")),
+                    declared
+                ),
+                Err(StorageDocumentRefusal::StorageUndeclared(String::from(
+                    "s9"
+                )))
+            );
+            let add_volume = AdminConfigWrite::AddVolume {
+                volume_id: String::from("v"),
+                backend: None,
+                volume_cfg: Vec::new(),
+            };
+            assert_eq!(
+                after(&add_volume, declared),
+                Err(StorageDocumentRefusal::VolumeDeclared(String::from("v")))
+            );
+            assert_eq!(
+                after(
+                    &AdminConfigWrite::RemoveVolume(String::from("memory")),
+                    declared
+                ),
+                Err(StorageDocumentRefusal::VolumeUndeclared(String::from(
+                    "memory"
+                )))
+            );
+            let not_an_object = after(&add_storage("s2", "x/**", None), "[]");
+            assert_eq!(not_an_object, Err(StorageDocumentRefusal::NotAnObject("")));
+            assert_eq!(
+                not_an_object.unwrap_err().to_string(),
+                "plugins/storage_manager is not an object"
+            );
+            let member = after(&add_storage("s2", "x/**", None), "{ storages: 1 }");
+            assert_eq!(member, Err(StorageDocumentRefusal::NotAnObject("storages")));
+            assert_eq!(
+                member.unwrap_err().to_string(),
+                "`storages` of plugins/storage_manager is not an object"
+            );
+        }
+
+        /// Turned red by a removal that keeps the storage, a volume declared without its backend
+        /// or parameters, or a volume removed without the storages declared on it by either form.
+        #[test]
+        fn a_removed_volume_takes_the_storages_declared_on_it() {
+            assert_eq!(
+                after(
+                    &AdminConfigWrite::RemoveStorage(String::from("s1")),
+                    r#"{ storages: { s1: { key_expr: "demo/**", volume: "memory" } } }"#
+                ),
+                Ok(document("{ storages: {} }"))
+            );
+            let add_volume = AdminConfigWrite::AddVolume {
+                volume_id: String::from("v"),
+                backend: Some(String::from("memory")),
+                volume_cfg: vec![(String::from("dir"), String::from("/srv/a"))],
+            };
+            assert_eq!(
+                after(&add_volume, "{}"),
+                Ok(document(
+                    r#"{ volumes: { v: { backend: "memory", dir: "/srv/a" } } }"#
+                ))
+            );
+            assert_eq!(
+                after(
+                    &AdminConfigWrite::RemoveVolume(String::from("v")),
+                    r#"{ volumes: { v: {}, w: {} },
+                         storages: { a: { key_expr: "a/**", volume: "v" },
+                                     b: { key_expr: "b/**", volume: { id: "v", x: 1 } },
+                                     c: { key_expr: "c/**", volume: "w" } } }"#
+                ),
+                Ok(document(
+                    r#"{ volumes: { w: {} },
+                         storages: { c: { key_expr: "c/**", volume: "w" } } }"#
+                ))
+            );
+        }
+
+        /// A storage whose add names no volume is placed where the node hosts such storages: on
+        /// a filesystem volume, in the directory of its name, written in upstream's object form,
+        /// and the config a manager spawns is the one the document reads back as. A storage that
+        /// names its volume keeps it. Turned red by a placement that drops `dir`, a second
+        /// decision that differs between the config and the document, or a placement applied to
+        /// a named volume.
+        #[test]
+        fn a_storage_naming_no_volume_is_placed_where_the_node_hosts_such_storages() {
+            let on_fs = UnnamedStorageVolume::Filesystem(String::from("fs"));
+            let unnamed = add_storage("s1", "demo/**", None);
+            let written = unnamed
+                .storage_manager_document(document("{}"), &on_fs)
+                .expect("a storage intent");
+            assert_eq!(
+                written,
+                Ok(document(
+                    r#"{ storages: { s1: { key_expr: "demo/**", volume: { id: "fs", dir: "s1" } } } }"#
+                ))
+            );
+            let read =
+                StoragePluginConfig::from_json5(STORAGE_MANAGER_PLUGIN, &written.expect("written"))
+                    .expect("the reader takes the document");
+            let spawned = unnamed
+                .to_storage_config(&on_fs)
+                .expect("a storage intent")
+                .expect("placed");
+            assert_eq!(read.storages[0].to_storage_config(), spawned);
+            assert_eq!(spawned.volume_id, "fs");
+            assert_eq!(
+                spawned.volume_cfg,
+                vec![(String::from("dir"), Json5Value::String(String::from("s1")))]
+            );
+            assert_eq!(
+                after(&add_storage("s2", "other/**", Some("v")), "{}"),
+                Ok(document(
+                    r#"{ storages: { s2: { key_expr: "other/**", volume: "v" } } }"#
+                ))
+            );
+            assert_eq!(
+                add_storage("s2", "other/**", Some("v"))
+                    .storage_manager_document(document("{}"), &on_fs),
+                Some(after(&add_storage("s2", "other/**", Some("v")), "{}"))
+            );
+            assert_eq!(
+                unnamed
+                    .to_storage_config(&UnnamedStorageVolume::Memory)
+                    .expect("a storage intent")
+                    .map(|config| config.volume_id),
+                Ok(String::from(DEFAULT_STORAGE_VOLUME_ID))
+            );
+        }
+
+        /// A name that is not one path segment cannot be a storage's directory, so an add that
+        /// names no volume is refused on a node that places such storages on the filesystem
+        /// volume, by the config and the document alike; the in-memory placement and a named
+        /// volume take the same name. Turned red by a name with a separator, a drive prefix or
+        /// `..` accepted as a directory.
+        #[test]
+        fn a_name_that_is_no_directory_is_refused_on_the_filesystem_volume() {
+            let on_fs = UnnamedStorageVolume::Filesystem(String::from("fs"));
+            for name in ["", ".", "..", "a/b", "a\\b", "c:", "a\0b", "../up"] {
+                let refusal = StorageDocumentRefusal::NameIsNoDirectory {
+                    storage: String::from(name),
+                    volume: String::from("fs"),
+                };
+                let intent = add_storage(name, "demo/**", None);
+                assert_eq!(
+                    intent.to_storage_config(&on_fs).expect("a storage intent"),
+                    Err(refusal.clone()),
+                    "{name:?}"
+                );
+                assert_eq!(
+                    intent
+                        .storage_manager_document(document("{}"), &on_fs)
+                        .expect("a storage intent"),
+                    Err(refusal),
+                    "{name:?}"
+                );
+            }
+            assert!(add_storage("a/b", "demo/**", None)
+                .to_storage_config(&UnnamedStorageVolume::Memory)
+                .expect("a storage intent")
+                .is_ok());
+            assert!(add_storage("a/b", "demo/**", Some("fs"))
+                .storage_manager_document(document("{}"), &on_fs)
+                .expect("a storage intent")
+                .is_ok());
+            assert!(add_storage("s.1-x", "demo/**", None)
+                .to_storage_config(&on_fs)
+                .expect("a storage intent")
+                .is_ok());
+        }
+
+        /// Turned red by a document written for an intent that is not a storage one.
+        #[test]
+        fn an_intent_that_is_not_a_storage_one_leaves_no_document() {
+            assert_eq!(
+                AdminConfigWrite::AclDeny(String::from("demo/**"))
+                    .storage_manager_document(document("{}"), &UnnamedStorageVolume::Memory),
+                None
+            );
+        }
+
+        /// What the decoder makes of the wire's `storage-add` and `volume-add` is read back by
+        /// the document's reader as the storage and the volume they name. Turned red by a member
+        /// written in a form upstream's reader does not take, or one it reads as another storage.
+        #[test]
+        fn a_decoded_intent_reads_back_as_what_it_names() {
+            let decoded = |subkey: &str, payload: &[u8]| match parse_admin_config_write(
+                &write_space(),
+                &format!("@/a1b2/peer/config/{subkey}"),
+                AdminConfigWriteBody::Put(payload),
+                true,
+                &stub_config_key,
+            ) {
+                AdminConfigWriteOutcome::Apply(intent) => intent,
+                other => panic!("{subkey} must Apply, got {other:?}"),
+            };
+            let volume = decoded("volume-add", b"v@memory");
+            let storage = decoded("storage-add", b"s@v?read_only=true:demo/**");
+            let written = volume
+                .storage_manager_document(document("{}"), &UnnamedStorageVolume::Memory)
+                .and_then(Result::ok)
+                .and_then(|written| {
+                    storage.storage_manager_document(written, &UnnamedStorageVolume::Memory)
+                })
+                .and_then(Result::ok)
+                .expect("both are written");
+            let read = StoragePluginConfig::from_json5(STORAGE_MANAGER_PLUGIN, &written)
+                .expect("the reader takes the document");
+            assert_eq!(read.volumes.len(), 1);
+            assert_eq!(read.volumes[0].name, "v");
+            assert_eq!(read.volumes[0].backend(), "memory");
+            assert_eq!(read.storages.len(), 1);
+            assert_eq!(
+                read.storages[0].to_storage_config(),
+                storage
+                    .to_storage_config(&UnnamedStorageVolume::Memory)
+                    .expect("a storage intent")
+                    .expect("on the volume it names")
+            );
+        }
+    }
+
     // R311y239 — the config-hotreload storage-lifecycle decode (adminspace-config-hotreload).
     #[cfg(feature = "adminspace-config-hotreload")]
     mod config_hotreload {
@@ -5797,7 +6740,10 @@ mod tests {
             let AdminConfigWriteOutcome::Apply(intent) = out else {
                 panic!("storage-add must Apply");
             };
-            let cfg = intent.to_storage_config().expect("AddStorage -> config");
+            let cfg = intent
+                .to_storage_config(&UnnamedStorageVolume::Memory)
+                .expect("AddStorage -> config")
+                .expect("on its volume");
             assert_eq!(cfg.volume_id, DEFAULT_STORAGE_VOLUME_ID);
             assert_eq!(cfg.volume_id, "mem");
         }
@@ -5827,8 +6773,9 @@ mod tests {
             };
             assert_eq!(
                 intent
-                    .to_storage_config()
+                    .to_storage_config(&UnnamedStorageVolume::Memory)
                     .expect("AddStorage -> config")
+                    .expect("on the volume it names")
                     .volume_id,
                 "wzvol_example",
                 "the NAMED volume reaches the config, not the default"
@@ -5899,7 +6846,10 @@ mod tests {
             let AdminConfigWriteOutcome::Apply(intent) = out else {
                 panic!("expected Apply, got {out:?}")
             };
-            let config = intent.to_storage_config().expect("AddStorage -> config");
+            let config = intent
+                .to_storage_config(&UnnamedStorageVolume::Memory)
+                .expect("AddStorage -> config")
+                .expect("on its volume");
             assert_eq!(config.volume_id, "fsdyn");
             assert_eq!(
                 config.volume_cfg,
@@ -5933,7 +6883,10 @@ mod tests {
             let AdminConfigWriteOutcome::Apply(intent) = out else {
                 panic!("expected Apply, got {out:?}")
             };
-            let config = intent.to_storage_config().expect("AddStorage -> config");
+            let config = intent
+                .to_storage_config(&UnnamedStorageVolume::Memory)
+                .expect("AddStorage -> config")
+                .expect("on its volume");
             assert_eq!(
                 config.volume_cfg,
                 alloc::vec![
@@ -5963,7 +6916,10 @@ mod tests {
             let AdminConfigWriteOutcome::Apply(intent) = out else {
                 panic!("expected Apply, got {out:?}")
             };
-            let config = intent.to_storage_config().expect("AddStorage -> config");
+            let config = intent
+                .to_storage_config(&UnnamedStorageVolume::Memory)
+                .expect("AddStorage -> config")
+                .expect("on its volume");
             assert_eq!(config.volume_id, "fsdyn");
             assert!(config.volume_cfg.is_empty(), "no `?` means upstream's Null");
         }
@@ -6267,86 +7223,104 @@ mod tests {
     /// gauge, which is where upstream appends its own
     /// (`zenoh/src/net/runtime/adminspace.rs` @ `.stats()`). Pinned on the
     /// ANSWERER, not on the
-    /// R2494 (open-debt item 677) — `descriptors=false` strips the `# HELP` and
-    /// `# TYPE` lines, which is the ONE of upstream's six metrics parameters
-    /// that is honourable against wz's body today. The other five quantify over
-    /// structure wz does not emit (no per-transport / per-link / per-key
-    /// breakdown, no disconnected reporting) or need a compressor this tree has
-    /// no dependency for, so implementing them would be five no-ops and a
-    /// manifest decision -- measured, not assumed.
+    /// A build without the compressor answers the metrics leg uncompressed, and the encoding it
+    /// sends never claims a content encoding.
     ///
-    /// ⚠ THE TERMINATOR IS NOT A DESCRIPTOR. Upstream strips every `#` line and
-    /// re-appends `# EOF` with `.chain(["# EOF\n"])` because its terminator sits
-    /// INSIDE the filtered text; wz appends `metrics_eof()` after the filter's
-    /// subject, so copying that re-append here would be cargo-culting a step
-    /// wz's assembly already gives for free. The assertion below pins that.
-    /// R2533 (open-debt item 677) — wz DOES NOT COMPRESS ITS METRICS, and this
-    /// pins that the encoding it sends never claims otherwise.
+    /// Upstream gzips by default, appending `;content-encoding=gzip` to the encoding:
+    /// `zenoh/src/net/runtime/adminspace.rs` @ `if query.parameters().get("compression") != Some("false") {`
+    /// The owner's decision of 2026-12-09 takes that compressor for the zenoh preset alone
+    /// (`metrics-gzip`, tested below) where the one of 2026-09-10 took none; every other build
+    /// still has none, and a consumer reads the encoding to decide whether to inflate, so an
+    /// encoding that claimed gzip over a plain document would break every such consumer while the
+    /// body stayed valid OpenMetrics text.
     ///
-    /// # The decision, and why it needs a guard rather than a comment
-    ///
-    /// Upstream gzips by DEFAULT — `zenoh/src/net/runtime/adminspace.rs` @ `if query.parameters().get("compression") != Some("false") {`
-    /// wraps the body in a `GzEncoder` and then appends `;content-encoding=gzip`
-    /// to the encoding string. The owner's decision (2026-09-10) is that wz does
-    /// NOT take a compressor: this tree has no gzip dependency anywhere, and
-    /// acquiring one would reach the no-alloc tier and the footprint lanes'
-    /// absolute pins for a metrics nicety.
-    ///
-    /// That is a parity DIVERGENCE, and a declined feature is only safe while
-    /// the wire stays honest about it. R2414 made wz send the pin's real
-    /// `METRICS_ENCODING` instead of `text/plain`, so the encoding string is now
-    /// load-bearing: a consumer reads it to decide whether to inflate. If a
-    /// later round ever copies upstream's suffix without copying its compressor,
-    /// every such consumer breaks on wz — and nothing else in this tree would
-    /// notice, because the body would still be valid OpenMetrics text.
-    ///
-    /// # What it grades
-    ///
-    /// The encoding wz ACTUALLY PUT ON THE REPLY, read back off the recorder
-    /// rather than re-derived from the constant — a test that compared
-    /// `METRICS_ENCODING` with itself would pass on any tree. The anti-vacuity
-    /// arm asserts the leg answered with the openmetrics encoding at all, so a
-    /// build that replies with nothing (or drops the encoding) cannot satisfy
-    /// the claim by emitting less.
-    #[cfg(feature = "adminspace-metrics")]
+    /// The encoding graded is the one put on the reply, read back off the recorder, and the leg
+    /// is first shown to answer as OpenMetrics at all, so a build that drops the encoding cannot
+    /// pass by emitting less.
+    #[cfg(all(feature = "adminspace-metrics", not(feature = "metrics-gzip")))]
     #[test]
     fn metrics_encoding_never_claims_a_content_encoding() {
-        let mut out = RecordingReply::default();
-        let view = admin_view("@/a1b2/peer/metrics");
-        let registry = registry_with_traffic();
-        let _ = answer_admin_query(
-            &view,
-            &mut out,
-            &admin_ctx_with_stats(&registry),
-            &[],
-            &[],
-            &[],
-            "{}",
-        );
-        let (_, encoding) = out
-            .replies
-            .iter()
-            .zip(out.encodings.iter())
-            .find(|((k, _), _)| k == "@/a1b2/peer/metrics")
-            .expect("the metrics leg replied");
-        let hint = encoding
-            .as_ref()
-            .expect("the metrics leg carries an encoding");
-        let mime = wz_session_core::encoding::encoding_to_mime(hint);
-
-        // ANTI-VACUITY FIRST: the leg really is answering as openmetrics, so a
-        // build that dropped the encoding cannot pass the claim below.
+        let out = metrics_answer(&registry_with_traffic(), None);
+        let (_, mime) = metrics_reply(&out);
         assert!(
             mime.starts_with("application/openmetrics-text"),
             "the metrics leg must answer as openmetrics; got {mime:?}"
         );
         assert!(
             !mime.contains("content-encoding") && !mime.contains("gzip"),
-            "wz does not compress metrics, so its encoding must not claim a \
-             content-encoding (owner decision, item 677); got {mime:?}"
+            "a build without `metrics-gzip` does not compress metrics, so its encoding must \
+             not claim a content-encoding; got {mime:?}"
         );
     }
 
+    /// The zenoh preset's build compresses the metrics leg as upstream does (the owner's decision
+    /// of 2026-12-09): a GET that states no `compression` is answered with a gzip stream under the
+    /// encoding that says so, and the stream inflates to the very document the uncompressed reply
+    /// carries. Turned red by a leg that compresses without claiming it, claims it without
+    /// compressing, or compresses another document.
+    #[cfg(feature = "metrics-gzip")]
+    #[test]
+    fn metrics_reply_is_gzipped_and_its_encoding_says_so() {
+        let registry = registry_with_traffic();
+        let out = metrics_answer(&registry, None);
+        let (payload, mime) = metrics_reply(&out);
+        assert_eq!(
+            mime,
+            "application/openmetrics-text; version=1.0.0; charset=utf-8;content-encoding=gzip"
+        );
+        assert_eq!(&payload[..2], &[0x1f, 0x8b], "the payload is a gzip stream");
+        let mut expected = String::new();
+        registry.encode_metrics(
+            &mut expected,
+            wz_session_core::stats_registry::MetricsQuery::default(),
+        );
+        assert_eq!(metrics_reply_text(&out), expected);
+    }
+
+    /// `compression=false` is answered with the document as written, under the OpenMetrics
+    /// encoding alone, in every build: the plain path a client that reads no content encoding
+    /// asks for. Turned red, in a build that compresses, by a leg that ignores the parameter.
+    #[cfg(feature = "adminspace-metrics")]
+    #[test]
+    fn metrics_compression_false_answers_the_document_uncompressed() {
+        let registry = registry_with_traffic();
+        let out = metrics_answer(&registry, Some("compression=false"));
+        let (payload, mime) = metrics_reply(&out);
+        assert_eq!(
+            mime,
+            "application/openmetrics-text; version=1.0.0; charset=utf-8"
+        );
+        let mut expected = String::new();
+        registry.encode_metrics(
+            &mut expected,
+            wz_session_core::stats_registry::MetricsQuery::default(),
+        );
+        assert_eq!(payload, expected.as_bytes());
+    }
+
+    /// The gzip encoding is the metrics encoding with upstream's suffix after it, the two
+    /// constants it is written out from. Turned red by an edit of either one alone.
+    #[cfg(feature = "metrics-gzip")]
+    #[test]
+    fn the_gzip_encoding_is_the_metrics_encoding_with_the_suffix() {
+        assert_eq!(
+            METRICS_GZIP_ENCODING,
+            alloc::format!("{METRICS_ENCODING}{}", crate::content_encoding::GZIP_SUFFIX)
+        );
+    }
+
+    /// R2494 (open-debt item 677) — `descriptors=false` strips the `# HELP` and
+    /// `# TYPE` lines, which is the ONE of upstream's six metrics parameters
+    /// that is honourable against wz's body today. The other five quantify over
+    /// structure wz does not emit (no per-transport / per-link / per-key
+    /// breakdown, no disconnected reporting) or, for `compression`, a compressor
+    /// a build carries only with `metrics-gzip` (its own tests below).
+    ///
+    /// ⚠ THE TERMINATOR IS NOT A DESCRIPTOR. Upstream strips every `#` line and
+    /// re-appends `# EOF` with `.chain(["# EOF\n"])` because its terminator sits
+    /// INSIDE the filtered text; wz appends `metrics_eof()` after the filter's
+    /// subject, so copying that re-append here would be cargo-culting a step
+    /// wz's assembly already gives for free. The assertion below pins that.
     #[cfg(feature = "adminspace-metrics")]
     #[test]
     fn metrics_descriptors_false_strips_help_and_type_but_not_eof() {
@@ -6489,12 +7463,7 @@ mod tests {
         let mut out = RecordingReply::default();
         let view = admin_view("@/a1b2/peer/metrics");
         let _ = answer_admin_query(&view, &mut out, &admin_ctx(true), &[], &[], &[], "{}");
-        let body = out
-            .replies
-            .iter()
-            .find(|(k, _)| k == "@/a1b2/peer/metrics")
-            .map(|(_, p)| String::from_utf8_lossy(p).into_owned())
-            .expect("the metrics leg replied");
+        let body = metrics_reply_text(&out);
         assert_eq!(body, metrics_text("a1b2", "peer", "0.1.0") + metrics_eof());
     }
 
@@ -6588,6 +7557,7 @@ mod tests {
                     whatami: "peer",
                     linkstate: &regions,
                     successors: &[],
+                    limits: &fixture_table_limits(),
                     read: true,
                 },
             );
@@ -6686,14 +7656,19 @@ mod tests {
     /// This test is the outside check. It names the expected media type as a
     /// LITERAL rather than deriving it, deliberately: a derivation here would go
     /// through the same renderer and inherit whatever it says.
+    ///
+    /// The row names what a GET that states no parameter is answered in: the build that
+    /// compresses names the gzip content encoding too.
     #[cfg(feature = "adminspace-metrics")]
     #[test]
     fn the_document_names_the_metrics_media_type_literally() {
         let doc = admin_surface_json("a1b2", "peer");
+        #[cfg(not(feature = "metrics-gzip"))]
+        let row = r#""key":"@/a1b2/peer/metrics","encoding":"application/openmetrics-text; version=1.0.0; charset=utf-8""#;
+        #[cfg(feature = "metrics-gzip")]
+        let row = r#""key":"@/a1b2/peer/metrics","encoding":"application/openmetrics-text; version=1.0.0; charset=utf-8;content-encoding=gzip""#;
         assert!(
-            doc.contains(
-                r#""key":"@/a1b2/peer/metrics","encoding":"application/openmetrics-text; version=1.0.0; charset=utf-8""#
-            ),
+            doc.contains(row),
             "the metrics row must carry the OpenMetrics media type verbatim — a \
              renderer that collapses unknown encodings to `application/json` \
              passes its own sibling gate and lies here:\n{doc}"
@@ -7080,6 +8055,7 @@ mod tests {
                     whatami: "peer",
                     linkstate: &regions,
                     successors: &[],
+                    limits: &fixture_table_limits(),
                     read: false,
                 },
             );
@@ -7379,11 +8355,12 @@ mod tests {
             };
             self.replies
                 .push((parts.key.unwrap_or_default().to_string(), payload.to_vec()));
-            self.encodings.push(
-                parts
-                    .encoding
-                    .map(wz_session_core::sample::EncodingRef::to_hint),
-            );
+            self.encodings.push(parts.encoding.map(|encoding| {
+                wz_session_core::sample::EncodingHint {
+                    packed_id: encoding.packed_id,
+                    schema: encoding.schema.map(|schema| schema.to_vec()),
+                }
+            }));
             Ok(())
         }
         fn send_err(
@@ -7499,12 +8476,62 @@ mod tests {
         registry
     }
 
-    /// The metrics leg's body for `parameters`, answered against `registry`.
+    /// The metrics leg's document for `parameters`, answered against `registry`.
     #[cfg(feature = "adminspace-metrics")]
     fn metrics_body(
         registry: &wz_session_core::stats_registry::StatsRegistry,
         parameters: Option<&str>,
     ) -> String {
+        metrics_reply_text(&metrics_answer(registry, parameters))
+    }
+
+    /// The metrics leg's reply and its encoding, as the wire names it.
+    #[cfg(feature = "adminspace-metrics")]
+    fn metrics_reply(out: &RecordingReply) -> (&[u8], String) {
+        let ((_, payload), encoding) = out
+            .replies
+            .iter()
+            .zip(out.encodings.iter())
+            .find(|((k, _), _)| k == "@/a1b2/peer/metrics")
+            .expect("the metrics leg replied");
+        let hint = encoding
+            .as_ref()
+            .expect("the metrics leg carries an encoding");
+        (
+            payload.as_slice(),
+            wz_session_core::encoding::encoding_to_mime(hint),
+        )
+    }
+
+    /// The document of the metrics reply `out` recorded, read back with the one codec of its
+    /// content encoding, so a test of the document reads the same text whether the build
+    /// compresses it or not.
+    #[cfg(feature = "adminspace-metrics")]
+    fn metrics_reply_text(out: &RecordingReply) -> String {
+        let (payload, encoding) = metrics_reply(out);
+        document_of(payload, &encoding)
+    }
+
+    /// The document `payload` carries under `encoding`, inflated where the encoding claims gzip.
+    #[cfg(feature = "metrics-gzip")]
+    fn document_of(payload: &[u8], encoding: &str) -> String {
+        let document = crate::content_encoding::decoded(encoding, payload)
+            .expect("a compressed metrics reply inflates");
+        String::from_utf8_lossy(&document).into_owned()
+    }
+
+    /// The document `payload` carries: a build without the compressor sends it as written.
+    #[cfg(all(feature = "adminspace-metrics", not(feature = "metrics-gzip")))]
+    fn document_of(payload: &[u8], _encoding: &str) -> String {
+        String::from_utf8_lossy(payload).into_owned()
+    }
+
+    /// The metrics leg answered for `parameters` against `registry`.
+    #[cfg(feature = "adminspace-metrics")]
+    fn metrics_answer(
+        registry: &wz_session_core::stats_registry::StatsRegistry,
+        parameters: Option<&str>,
+    ) -> RecordingReply {
         let mut out = RecordingReply::default();
         let view = match parameters {
             Some(p) => admin_view_with_params("@/a1b2/peer/metrics", p),
@@ -7519,11 +8546,7 @@ mod tests {
             &[],
             "{}",
         );
-        out.replies
-            .iter()
-            .find(|(k, _)| k == "@/a1b2/peer/metrics")
-            .map(|(_, p)| String::from_utf8_lossy(p).into_owned())
-            .expect("the metrics leg replied")
+        out
     }
 
     fn admin_view(keyexpr: &str) -> wz_session_core::query_sink::QueryRef<'_> {
@@ -7852,8 +8875,21 @@ mod tests {
                 storage_loaded().to_status_json(),
                 concat!(
                     r#"{"name":"storage_manager","id":"storage_manager","version":"0.1.0","#,
-                    r#""long_version":null,"path":"__static__","state":"Loaded","#,
+                    r#""long_version":null,"path":"__static_lib__","state":"Loaded","#,
                     r#""report":{"level":"Info"}}"#
+                )
+            );
+        }
+
+        #[test]
+        fn status_json_carries_a_stated_long_version_in_its_place() {
+            let p = rest_started().with_long_version("v0.1.0-3-gabc-modified");
+            assert_eq!(
+                p.to_status_json(),
+                concat!(
+                    r#"{"name":"rest","id":"rest","version":"0.1.0","#,
+                    r#""long_version":"v0.1.0-3-gabc-modified","path":"__static_lib__","#,
+                    r#""state":"Started","report":{"level":"Info"}}"#
                 )
             );
         }
@@ -7866,7 +8902,7 @@ mod tests {
             assert_eq!(
                 p.to_status_json(),
                 concat!(
-                    r#"{"name":"rest","id":"rest","long_version":null,"path":"__static__","#,
+                    r#"{"name":"rest","id":"rest","long_version":null,"path":"__static_lib__","#,
                     r#""state":"Started","report":{"level":"Info"}}"#
                 )
             );
@@ -7885,7 +8921,7 @@ mod tests {
             // Only `rest` (Started); `storage_manager` (Loaded) is absent. Each value
             // is `{"name","path"}` (alphabetical), the object keyed+id-sorted.
             assert!(
-                body.contains(r#""plugins":{"rest":{"name":"rest","path":"__static__"}}"#),
+                body.contains(r#""plugins":{"rest":{"name":"rest","path":"__static_lib__"}}"#),
                 "local_data plugins field must list only the started rest: {body}"
             );
         }
@@ -7950,7 +8986,7 @@ mod tests {
             )
             .with_status_leaves(vec![
                 AdminPluginStatusLeaf::new("version", "\"0.1.0\""),
-                AdminPluginStatusLeaf::new("volumes/mem/__path__", "\"__static__\""),
+                AdminPluginStatusLeaf::new("volumes/mem/__path__", "\"__static_lib__\""),
                 AdminPluginStatusLeaf::new("volumes/mem", "{\"capability\":{}}"),
                 AdminPluginStatusLeaf::new("storages/s1", "{\"key_expr\":\"demo/**\"}"),
             ])
@@ -8107,8 +9143,150 @@ mod tests {
             whatami: "router",
             linkstate,
             successors,
+            limits: &[],
             read,
         }
+    }
+
+    /// The planes of a node's router tables the limits leg is tried with: one held to a number,
+    /// with an index of ids, and one held to none, which keeps no index.
+    #[cfg(feature = "adminspace-router-linkstate")]
+    fn fixture_table_limits() -> [AdminTableLimit; 2] {
+        [
+            AdminTableLimit {
+                plane: AdminTablePlane::Subscriber,
+                limit: Some(2),
+                rows: 2,
+                ids: Some(1),
+                refused: 3,
+            },
+            AdminTableLimit {
+                plane: AdminTablePlane::Interest,
+                limit: None,
+                rows: 0,
+                ids: None,
+                refused: 0,
+            },
+        ]
+    }
+
+    /// A router's context with no graph and no route, so that what it answers is its planes.
+    #[cfg(feature = "adminspace-router-linkstate")]
+    fn table_limits_ctx(read: bool, limits: &[AdminTableLimit]) -> AdminRouterCtx<'_> {
+        AdminRouterCtx {
+            zid_hex: "a1b2",
+            whatami: "router",
+            linkstate: &[],
+            successors: &[],
+            limits,
+            read,
+        }
+    }
+
+    /// A GET over the whole space is answered one JSON document per plane, under the plane's
+    /// key: the limit (`null` for none), the rows, the ids where the plane keeps an index of
+    /// them, and the refusals.
+    #[cfg(feature = "adminspace-router-linkstate")]
+    #[test]
+    fn the_table_limits_leg_answers_one_document_per_plane() {
+        let planes = fixture_table_limits();
+        let mut out = RecordingReply::default();
+        let outcome = answer_router_admin_query(
+            &admin_view("@/a1b2/router/**"),
+            &mut out,
+            &table_limits_ctx(true, &planes),
+        );
+        assert_eq!(outcome, AdminAnswerOutcome::Served);
+        let replies: Vec<(&str, &str)> = out
+            .replies
+            .iter()
+            .map(|(key, body)| {
+                (
+                    key.as_str(),
+                    core::str::from_utf8(body).expect("the document is UTF-8"),
+                )
+            })
+            .collect();
+        assert_eq!(
+            replies,
+            [
+                (
+                    "@/a1b2/router/zext/limits/subscriber",
+                    r#"{"limit":2,"rows":2,"ids":1,"refused":3}"#
+                ),
+                (
+                    "@/a1b2/router/zext/limits/interest",
+                    r#"{"limit":null,"rows":0,"refused":0}"#
+                ),
+            ]
+        );
+        for encoding in &out.encodings {
+            assert_eq!(
+                encoding.as_ref().map(leg_encoding_name).as_deref(),
+                Some("application/json")
+            );
+        }
+    }
+
+    /// A GET is answered only the planes whose keys it reaches, nothing when the read permission
+    /// is off (and the outcome says so), and nothing by a node that passes no plane.
+    #[cfg(feature = "adminspace-router-linkstate")]
+    #[test]
+    fn the_table_limits_leg_answers_only_the_planes_a_permitted_get_reaches() {
+        let planes = fixture_table_limits();
+        let answer = |keyexpr: &str, read: bool, planes: &[AdminTableLimit]| {
+            let mut out = RecordingReply::default();
+            let outcome = answer_router_admin_query(
+                &admin_view(keyexpr),
+                &mut out,
+                &table_limits_ctx(read, planes),
+            );
+            let keys: Vec<String> = out.replies.into_iter().map(|(key, _)| key).collect();
+            (outcome, keys)
+        };
+        assert_eq!(
+            answer("@/a1b2/router/zext/limits/interest", true, &planes),
+            (
+                AdminAnswerOutcome::Served,
+                vec![String::from("@/a1b2/router/zext/limits/interest")]
+            )
+        );
+        assert_eq!(
+            answer("@/a1b2/router/config", true, &planes),
+            (AdminAnswerOutcome::Served, Vec::new())
+        );
+        assert_eq!(
+            answer("@/a1b2/router/**", false, &planes),
+            (AdminAnswerOutcome::DeniedRead, Vec::new())
+        );
+        assert_eq!(
+            answer("@/a1b2/router/**", true, &[]),
+            (AdminAnswerOutcome::Served, Vec::new())
+        );
+    }
+
+    /// The manifest of a router and of a peer lists the limits leg, one JSON item per plane; a
+    /// client holds no router tables and lists none.
+    #[cfg(feature = "adminspace-router-linkstate")]
+    #[test]
+    fn a_node_that_routes_lists_its_table_limits_and_a_client_does_not() {
+        for role in ["router", "peer"] {
+            let key = format!("@/a1b2/{role}/zext/limits/*");
+            assert!(
+                admin_legs("a1b2", role).iter().any(|leg| {
+                    leg.key == key
+                        && leg.cardinality == AdminLegCardinality::PerItem
+                        && leg.encoding == "application/json"
+                }),
+                "a {role} lists {key} as a JSON item per plane"
+            );
+        }
+        assert!(
+            !admin_legs("a1b2", "client")
+                .iter()
+                .any(|leg| leg.key.contains("/zext/limits")),
+            "a client lists no limits leg"
+        );
     }
 
     /// A router's two regions, named as upstream's `Region` displays them: its
@@ -8176,6 +9354,7 @@ mod tests {
             whatami: "peer",
             linkstate: &regions,
             successors: &[],
+            limits: &[],
             read: true,
         };
         let mut out = RecordingReply::default();

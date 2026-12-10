@@ -5,7 +5,7 @@ the end without `std` and without a heap. This note lists what the no_std form
 (`pico-client-coop-nostd`: `os-posix,link-udp`, profile `capi-nostd`, fat LTO,
 `panic = "abort"`) and the std cooperative form (`pico-client-coop`) carry beyond their
 function, with an estimate for each target and the change made for it. It is a companion to
-`docs/host-size-debt.md`, which covers the tokio cases and the decisions on planes.
+`docs/size/readings/host-size-debt.md`, which covers the tokio cases and the decisions on planes.
 
 Every figure is labelled. One figure is the main session's own measurement: `pico-client-coop`
 (std) read 1,017,671 after T1 to T3, against 1,037,983 before (-20,312). **Read** figures come from `nm -S`, `readelf -S` and `objdump -d` of
@@ -764,6 +764,14 @@ whatever the handler does with it, so `Formatter::pad_integral` (1,280), `str::c
 (1,472), `slice_error_fail_rt` (896) and the integer formatters stay. They are prebuilt `core`'s;
 on the stable toolchain they leave only with `panic_immediate_abort` (the nightly way of T7).
 What wz's own code adds per panic site is a location (T5), not the formatter.
+
+Read again against the twin of 2026-12-02 (`nm` of the shipped `pico-api-coop-nostd`), this
+correction does not hold under fat LTO: with a handler that reads nothing of its `PanicInfo`,
+`core::fmt::write`, `Formatter::pad_integral` and `<char as Debug>::fmt` are absent and
+`panic_bounds_check` and `slice_error_fail` are 9-byte calls of the handler, since the stores of
+an `fmt::Arguments` nobody reads are dead. They came back with a handler that reads the message
+(`PanicMessage::as_str`); the handler of a build without `panic-report-formatted` reads only
+the place, and the report is the place alone.
 
 ### Per-limit setters: read
 

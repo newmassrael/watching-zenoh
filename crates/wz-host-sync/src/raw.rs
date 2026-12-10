@@ -31,13 +31,16 @@ pub unsafe trait RawMutex: Sized {
     /// (a lock taken under another) has no wait of to order.
     const WAITS: bool = true;
 
-    /// Wait until the lock is the calling thread's.
+    /// Wait until the lock is the calling thread's. A typed lock's take is this, in line at each of
+    /// its sites, so a body longer than a call is kept out of line (`#[inline(never)]`), as the
+    /// flag's, the host's and a kernel's are.
     fn lock(&self);
 
     /// Take the lock if no thread holds it, without waiting: whether it was taken.
     fn try_lock(&self) -> bool;
 
-    /// Let the lock go.
+    /// Let the lock go: in line at each drop of a typed lock's guard, as [`Self::lock`] is at each
+    /// take.
     ///
     /// # Safety
     /// The calling thread holds the lock.
@@ -78,9 +81,9 @@ impl Flag {
         }
     }
 
-    /// Hold the flag. A take that finds it clear is a load and a store in line; one that finds it
-    /// held is out of line.
-    #[inline]
+    /// Hold the flag: one body, a call at each take, as a take of the host's lock is; one that
+    /// finds it held is out of line beyond it.
+    #[inline(never)]
     pub fn lock(&self) {
         if !self.try_lock() {
             self.lock_held();

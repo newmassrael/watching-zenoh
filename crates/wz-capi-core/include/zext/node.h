@@ -3,8 +3,8 @@
  * SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
  *
  * zext/node.h -- the node's services: a clock the program registers, the event
- * log, the supervisor, the resource snapshot and a time base the program
- * supplies.
+ * log, the library's own log handed to the program, the supervisor, the
+ * resource snapshot and a time base the program supplies.
  *
  * Part of zext.h, whose opening comment states the rules every declaration
  * here follows; a program includes zext.h after zenoh-pico.h.
@@ -28,7 +28,7 @@ extern "C" {
 /* ================================================ constants */
 
 /* What the program tells the library about the clock it registered
- * (zext_clock_report). Since revision 11. */
+ * (zext_clock_report). Since revision @abi-revision(zext-final-form). */
 typedef uint8_t zext_clock_event_t;
 #define ZEXT_CLOCK_SYNC_ACQUIRED ((zext_clock_event_t)0)    /* it follows a
                                                                reference */
@@ -41,7 +41,7 @@ typedef uint8_t zext_clock_event_t;
                                                                passed */
 
 /* What a read of the event log found (zext_event_t's kind). Since revision
- * 11. */
+ * @abi-revision(zext-final-form). */
 typedef uint8_t zext_event_kind_t;
 #define ZEXT_EVENT_RECORD ((zext_event_kind_t)0) /* an event */
 #define ZEXT_EVENT_EMPTY ((zext_event_kind_t)1)  /* nothing newer than the
@@ -92,8 +92,20 @@ typedef uint8_t zext_event_kind_t;
 #define ZEXT_EVENT_INSTANCE_KEY_NOT_LISTED ((uint64_t)2)  /* a key value is in
                                                              no list */
 
+/* How serious a record of the library's log is (zext_log_record_t's level),
+ * and the least serious one zext_log_set_level hands on. Since revision
+ * @abi-revision(zextlog-1207). */
+typedef uint8_t zext_log_level_t;
+#define ZEXT_LOG_LEVEL_OFF ((zext_log_level_t)0) /* no record */
+#define ZEXT_LOG_LEVEL_ERROR ((zext_log_level_t)1)
+#define ZEXT_LOG_LEVEL_WARN ((zext_log_level_t)2) /* a link's end and an endpoint
+                                                     that came to no link */
+#define ZEXT_LOG_LEVEL_INFO ((zext_log_level_t)3)
+#define ZEXT_LOG_LEVEL_DEBUG ((zext_log_level_t)4)
+#define ZEXT_LOG_LEVEL_TRACE ((zext_log_level_t)5)
+
 /* The state of a supervised checkpoint (zext_supervision_get_state). Since
- * revision 11. */
+ * revision @abi-revision(zext-final-form). */
 typedef uint8_t zext_supervision_state_t;
 #define ZEXT_SUPERVISION_DISARMED ((zext_supervision_state_t)0) /* not
                                                                    supervised */
@@ -107,7 +119,7 @@ typedef uint8_t zext_supervision_state_t;
 #define ZEXT_SUPERVISION_NO_SUCH_CHECKPOINT ((zext_supervision_state_t)255)
 
 /* Which readings a resource source answers (zext_resource_reading_t's
- * available), one bit each. Since revision 11. */
+ * available), one bit each. Since revision @abi-revision(zext-final-form). */
 typedef uint8_t zext_snapshot_parts_t;
 #define ZEXT_SNAPSHOT_HAS_CPU ((zext_snapshot_parts_t)1)
 #define ZEXT_SNAPSHOT_HAS_HEAP ((zext_snapshot_parts_t)2)
@@ -121,14 +133,16 @@ typedef uint8_t zext_snapshot_parts_t;
  * code when the clock cannot say what time it is: not set, not yet
  * synchronised, its bus silent. It is called from whichever thread stamps,
  * possibly several at once, and must be safe to call that way; context must
- * stay valid for as long as the source is registered. Since revision 11. */
+ * stay valid for as long as the source is registered. Since revision
+ * @abi-revision(zext-final-form). */
 typedef z_result_t ZEXT_CALL zext_clock_read_fn(uint64_t *secs,
                                                 uint32_t *nanos,
                                                 void *context);
 
 /* One event of the log, as zext_event_read writes it into a struct whose
  * struct_size the program set (zext.h, SIZED STRUCTS). 32 bytes on every
- * target: struct_size takes 8 on each (rule V3a). Since revision 11. */
+ * target: struct_size takes 8 on each. Since revision
+ * @abi-revision(zext-final-form). */
 typedef struct zext_event_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -147,11 +161,49 @@ typedef struct zext_event_t {
                          date */
 } zext_event_t;
 
+/* One record of the library's log, lent to the sink's write for the call
+ * only: its texts are the library's and valid until write returns. 32 bytes
+ * on a 64-bit target, 20 on a 32-bit one. struct_size is the bytes the
+ * library filled: a later revision appends members at the end, so a sink
+ * reads a member only when it ends at or under struct_size. Since revision
+ * @abi-revision(zextlog-1207). */
+typedef struct zext_log_record_t {
+  size_t struct_size;     /* the bytes the library filled */
+  zext_log_level_t level; /* ZEXT_LOG_LEVEL_ERROR to _TRACE */
+  bool truncated;         /* the message was cut at the build's
+                             LOG_MESSAGE_BYTES, at its last whole
+                             character */
+  uint16_t reserved;      /* zero */
+  uint32_t dropped;       /* how many records a full ring dropped before this
+                             one: set on the record a delivery hands on first
+                             when it dropped any, 0 on every other */
+  const char *module;     /* the part of the library that wrote it,
+                             NUL-terminated, one of: "session" (the
+                             session's own work), "link" (a link's end and
+                             an endpoint that came to no link), "log" (the
+                             dropped records), "sce" (the statecharts'
+                             runtime) */
+  const char *message;    /* NUL-terminated */
+} zext_log_record_t;
+
+/* The program's sink (zext_log_set_callback). write is required; drop may be
+ * NULL. struct_size is sizeof(zext_log_sink_t) as the program's header
+ * declares it (THE SIZE OF A TABLE, at zext_transport_new). A vtable: its
+ * context comes first, as the receiver. Since revision
+ * @abi-revision(zextlog-1207). */
+typedef struct zext_log_sink_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+  void *context;
+  void (ZEXT_CALL *write)(void *context, const zext_log_record_t *record);
+  void (ZEXT_CALL *drop)(void *context);
+} zext_log_sink_t;
+
 /* A supervised checkpoint that missed its deadline, lent to the hook
  * (zext_owned_closure_supervision_t) for the call only. 16 bytes on a 64-bit
  * target, 12 on a 32-bit one. struct_size is the bytes the library filled:
  * a later revision appends members at the end, so a hook reads a member only
- * when it ends at or under struct_size. Since revision 11. */
+ * when it ends at or under struct_size. Since revision
+ * @abi-revision(zext-final-form). */
 typedef struct zext_supervision_expiry_t {
   size_t struct_size;  /* the bytes the library filled */
   uint8_t checkpoint;  /* the checkpoint's number */
@@ -164,7 +216,7 @@ typedef struct zext_supervision_expiry_t {
  * set to its bytes, every field zeroed, and the source writes no byte past
  * struct_size: a field is only ever added at the end, so a source compiled
  * before it leaves it unanswered. 32 bytes on every target: struct_size
- * takes 8 on each (rule V3a). Since revision 11. */
+ * takes 8 on each. Since revision @abi-revision(zext-final-form). */
 typedef struct zext_resource_reading_t {
   size_t struct_size; /* set by the library; see above */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -184,7 +236,7 @@ typedef struct zext_resource_reading_t {
  * answers Z_OK, or answers any other code when it cannot answer at all, which
  * takes the snapshot with no part available. It runs on the thread that
  * called zext_snapshot_poll, with no lock of the library held, so it may call
- * any of these functions. Since revision 11. */
+ * any of these functions. Since revision @abi-revision(zext-final-form). */
 typedef z_result_t ZEXT_CALL zext_snapshot_source_fn(zext_resource_reading_t *out,
                                                      void *context);
 
@@ -204,12 +256,25 @@ typedef z_result_t ZEXT_CALL zext_snapshot_source_fn(zext_resource_reading_t *ou
  * z_timestamp_new fails; it does not fall back to the system clock of a clock
  * the program chose. out_handle receives the handle
  * zext_clock_source_unregister takes and may be NULL. Z_OK; ZEXT_ERR_NULL for
- * a NULL read; ZEXT_ERR_OVERFLOW when the build's CLOCK_SOURCES are all
- * taken. Since revision 11.
+ * a NULL read; ZEXT_ERR_OVERFLOW when the registry's places are all taken.
+ * Since revision @abi-revision(zext-final-form).
+ *
+ * The registry is the process's instruments', its places laid in the block
+ * the process's first object reserves (z_config_default, or any other first
+ * object), after the event log's, as many as the runtime limits stated before
+ * it say (CLOCK_SOURCES, at most the build's). zext_object_pool_release gives
+ * the block back and the registry with it, its clocks too. Each of the three
+ * functions before the first object answers ZEXT_ERR_PROCESS_NOT_OPEN, and
+ * after the release, until a next first object opens a new registry,
+ * ZEXT_ERR_PROCESS_RELEASED: nothing is registered, removed or reported. With
+ * no clock registered, z_timestamp_new reads the system clock. A read runs
+ * while the library holds the registry, so the release waits for it: read
+ * makes and drops none of the library's objects. Since revision
+ * @abi-revision(process-instruments-hold-the-clock-registry).
  *
  * zext_clock_source_unregister removes a clock registered earlier; the
  * library then no longer calls it. Z_OK; Z_EINVAL for a handle that is not
- * registered.
+ * registered, which a handle of a registry released is not.
  *
  * zext_clock_report tells the library about the registered clock. The library
  * cannot know whether the clock follows a reference; the program can. A build
@@ -249,14 +314,25 @@ ZEXT_API z_result_t ZEXT_CALL zext_clock_get_time(uint64_t *secs,
  *
  * The log is one ring for the process. When it is full, the build's
  * event-ring-full policy says which event is given up: the oldest
- * (overwrite-oldest) or the new one (drop-newest). */
+ * (overwrite-oldest) or the new one (drop-newest).
+ *
+ * The ring is the process's instruments', laid in the block the process's
+ * first object reserves (z_config_default, or any other first object), its
+ * slots as many as the runtime limits stated before it say
+ * (EVENT_RING_SLOTS, at most the build's). zext_object_pool_release gives
+ * the block back and the ring with it. A function before the first object
+ * answers ZEXT_ERR_PROCESS_NOT_OPEN, and one after the release, until a
+ * next first object opens a new ring, ZEXT_ERR_PROCESS_RELEASED: nothing
+ * is written or read, and a cursor does not move. Since revision
+ * @abi-revision(process-instruments-opened-by-first-object). */
 #if defined(ZEXT_FEATURE_EVENT_RING) && ZEXT_FEATURE_EVENT_RING == 1
 /* Write an event. args is arg_count integers (NULL when 0); the log keeps as
  * many as the build allows. The time is the clock's now: the clocks the
  * program registered, or the system clock.
  *
  * Z_OK; ZEXT_ERR_OVERFLOW when a full log under drop-newest refused the event
- * (it is counted); ZEXT_ERR_NULL for a NULL args with a count. */
+ * (it is counted); ZEXT_ERR_NULL for a NULL args with a count;
+ * ZEXT_ERR_PROCESS_NOT_OPEN or ZEXT_ERR_PROCESS_RELEASED with no ring. */
 ZEXT_API z_result_t ZEXT_CALL zext_event_emit(uint8_t level, uint16_t source,
                                               const uint64_t *args,
                                               size_t arg_count);
@@ -267,20 +343,76 @@ ZEXT_API z_result_t ZEXT_CALL zext_event_emit(uint8_t level, uint16_t source,
  * args_capacity of them (args may be NULL when that is 0). Any number of
  * programs read the same log, each with a cursor of its own. Z_OK;
  * ZEXT_ERR_NULL for a NULL cursor or out; Z_EINVAL for a struct_size short of
- * the struct, nothing read or written. */
+ * the struct, nothing read or written; ZEXT_ERR_PROCESS_NOT_OPEN or
+ * ZEXT_ERR_PROCESS_RELEASED with no ring. */
 ZEXT_API z_result_t ZEXT_CALL zext_event_read(uint64_t *cursor,
                                               zext_event_t *out, uint64_t *args,
                                               size_t args_capacity);
 
 /* Move the log's read mark: every event before sequence number upto has been
  * read and may be overwritten. Only forward. Under overwrite-oldest nothing
- * waits for it; under drop-newest it is what makes room. Z_OK. Since
- * revision 11. */
+ * waits for it; under drop-newest it is what makes room. Z_OK;
+ * ZEXT_ERR_PROCESS_NOT_OPEN or ZEXT_ERR_PROCESS_RELEASED with no ring. Since
+ * revision @abi-revision(zext-final-form). */
 ZEXT_API z_result_t ZEXT_CALL zext_event_advance(uint64_t upto);
 
-/* How many events a full log refused under drop-newest. Since revision 11. */
+/* How many events a full log refused under drop-newest; 0 with no ring,
+ * which refused nothing. Since revision @abi-revision(zext-final-form). */
 ZEXT_API uint32_t ZEXT_CALL zext_event_get_dropped(void);
 #endif /* ZEXT_FEATURE_EVENT_RING */
+
+/* ================================================ the library's log
+ *
+ * The records the library writes about itself, handed to a sink the program
+ * sets: a link that ended and why (its kind in words and the stack's number),
+ * an endpoint that came to no link. Requires: the log-sink capability. A build
+ * without it formats no record.
+ *
+ * A record at the level or a more serious one is formatted where it is
+ * written into a ring of the process (LOG_RECORDS_HELD records of
+ * LOG_MESSAGE_BYTES, build limits), with no heap; a record below the level
+ * costs one comparison and is not formatted, and with no sink set none is.
+ * The level starts at ZEXT_LOG_LEVEL_WARN. A full ring drops the newest
+ * record and counts it: the next delivery hands on first one record of module
+ * "log" that says how many, its dropped set to the count. A message
+ * longer than LOG_MESSAGE_BYTES is cut and marked truncated.
+ *
+ * THE THREAD WRITE IS CALLED ON. The records are handed on later, by a thread
+ * that holds no lock of the library, one thread at a time:
+ *   - in a session the library drives, on the thread of its read task, at the
+ *     end of each pass: write runs on a thread of the library, and while it
+ *     runs that session reads nothing, so a write that blocks stops the
+ *     session's reading;
+ *   - in a session the application drives (zext_config_set_drive), at the end
+ *     of each step (zext_session_step, and zp_read and zp_spin_once in the
+ *     single-threaded arm), on its drive thread, and never inside a call into
+ *     the program's transport;
+ *   - at the return of z_open, z_close and z_scout, on the calling thread.
+ * A delivery hands on the records the ring held when it began; a record
+ * written from inside write is handed on by the next. write may call any
+ * function but the two below, which answer ZEXT_ERR_LOG_REENTERED there; a
+ * step of the session it is delivering for answers ZEXT_ERR_STEP_REENTERED. */
+#if defined(ZEXT_FEATURE_LOG_SINK) && ZEXT_FEATURE_LOG_SINK == 1
+/* Set the sink, or none with NULL; its members are copied. The sink it
+ * replaces is handed nothing more, and its drop runs once before this
+ * returns; records the ring holds go to the new sink. A call made while
+ * another thread is in the sink's write waits for that write to return, so
+ * a write must not wait for a thread that sets the sink. Z_OK; ZEXT_ERR_NULL
+ * for a NULL write; Z_EINVAL for a struct_size short of the end of write;
+ * ZEXT_ERR_UNSUPPORTED for a struct_size past this library's table whose bytes
+ * past it are not all zero, or when another logger of the process took the
+ * library's log first; ZEXT_ERR_LOG_REENTERED from inside the sink's write or
+ * drop. Nothing changed on an error. Since revision
+ * @abi-revision(zextlog-1207). */
+ZEXT_API z_result_t ZEXT_CALL
+zext_log_set_callback(const zext_log_sink_t *sink);
+
+/* Hand on records at level and more serious ones; ZEXT_LOG_LEVEL_OFF hands
+ * on none. Z_OK; Z_EINVAL for a level past ZEXT_LOG_LEVEL_TRACE;
+ * ZEXT_ERR_LOG_REENTERED from inside the sink's write or drop. Nothing changed
+ * on an error. Since revision @abi-revision(zextlog-1207). */
+ZEXT_API z_result_t ZEXT_CALL zext_log_set_level(zext_log_level_t level);
+#endif /* ZEXT_FEATURE_LOG_SINK */
 
 /* ================================================ the supervisor
  *
@@ -312,7 +444,7 @@ ZEXT_API uint32_t ZEXT_CALL zext_event_get_dropped(void);
  * made outside the program's callbacks waits until a hook replaced earlier
  * has returned; one made from inside a callback while such a hook still runs
  * answers ZEXT_ERR_GENERIC, the closure dropped and the hook left as it was.
- * Z_OK. Since revision 11. */
+ * Z_OK. Since revision @abi-revision(zext-final-form). */
 ZEXT_API z_result_t ZEXT_CALL
 zext_supervision_set_hook(zext_moved_closure_supervision_t *hook);
 
@@ -340,10 +472,12 @@ ZEXT_API z_result_t ZEXT_CALL zext_supervision_stop(uint8_t checkpoint);
 ZEXT_API z_result_t ZEXT_CALL zext_supervision_check(void);
 
 /* True when at least one checkpoint is supervised and every supervised one is
- * armed. Nothing under watch is not healthy. Since revision 11. */
+ * armed. Nothing under watch is not healthy. Since revision
+ * @abi-revision(zext-final-form). */
 ZEXT_API bool ZEXT_CALL zext_supervision_get_healthy(void);
 
-/* The state of a checkpoint, a ZEXT_SUPERVISION_*. Since revision 11. */
+/* The state of a checkpoint, a ZEXT_SUPERVISION_*. Since revision
+ * @abi-revision(zext-final-form). */
 ZEXT_API zext_supervision_state_t ZEXT_CALL
 zext_supervision_get_state(uint8_t checkpoint);
 #endif /* ZEXT_FEATURE_SUPERVISION */
@@ -359,13 +493,22 @@ zext_supervision_get_state(uint8_t checkpoint);
  * zero. The library holds no thread and no timer: the program calls
  * zext_snapshot_poll on its own cadence, which takes a snapshot when the
  * build's period (SNAPSHOT_PERIOD_MS) has passed since the last, and
- * zext_snapshot_read copies the latest out as bytes. */
+ * zext_snapshot_read copies the latest out as bytes.
+ *
+ * The record states its own size (bytes 2 and 3) and its histogram's bucket
+ * count (byte 4), and a reader reads the count from there, never from what it
+ * was told of the build: a record carries at most the build's
+ * SNAPSHOT_HISTOGRAM_BUCKETS, and fewer where the runtime limits of the node
+ * that took it stated fewer. The buckets keep one scale whatever their count,
+ * the last holding every interval above it. A reader that takes its own count
+ * for the record's is outside this contract. Since revision
+ * @abi-revision(snapshot-states-its-bucket-count). */
 #if defined(ZEXT_FEATURE_RESOURCE_SNAPSHOT) && ZEXT_FEATURE_RESOURCE_SNAPSHOT == 1
 /* Set the source, or clear it with a NULL read. With none set, a snapshot is
  * still taken, with the message counts and no part of the platform's. The
  * source must be safe to call from the thread that calls zext_snapshot_poll,
  * and context must stay valid, for as long as it is set. Z_OK. Since
- * revision 11. */
+ * revision @abi-revision(zext-final-form). */
 ZEXT_API z_result_t ZEXT_CALL
 zext_snapshot_set_source(zext_snapshot_source_fn *read, void *context);
 
@@ -376,14 +519,15 @@ zext_snapshot_set_source(zext_snapshot_source_fn *read, void *context);
 ZEXT_API z_result_t ZEXT_CALL
 zext_snapshot_poll(const z_loaned_session_t *session);
 
-/* How many bytes zext_snapshot_read writes: the size of this build's record,
- * which grows with SNAPSHOT_HISTOGRAM_BUCKETS. Since revision 11. */
+/* The most bytes zext_snapshot_read writes: the size of a record of the
+ * build's SNAPSHOT_HISTOGRAM_BUCKETS, which a record of fewer buckets stays
+ * under. Since revision @abi-revision(zext-final-form). */
 ZEXT_API size_t ZEXT_CALL zext_snapshot_get_size(void);
 
 /* Copy the latest snapshot into out, which has room for capacity bytes, and
- * write its length to length. The record is little-endian and starts with its
- * own layout version and size, so a reader of an older build can tell a newer
- * one. Z_OK; ZEXT_ERR_GENERIC before the first snapshot; ZEXT_ERR_OVERFLOW
+ * write its length to length, the size its header states. The record is
+ * little-endian and starts with its own layout version, size and bucket count,
+ * so a reader of an older build can tell a newer one. Z_OK; ZEXT_ERR_GENERIC before the first snapshot; ZEXT_ERR_OVERFLOW
  * when capacity is less than zext_snapshot_get_size; ZEXT_ERR_NULL for a null
  * out or length. */
 ZEXT_API z_result_t ZEXT_CALL zext_snapshot_read(uint8_t *out, size_t capacity,
@@ -434,7 +578,7 @@ zext_time_base_new(zext_owned_time_base_t *this_,
 /* The session opened from config times its deadlines by time_base; a second
  * call replaces the first. The config holds a reference of its own. Z_OK;
  * ZEXT_ERR_NULL for a NULL config, a NULL time base or the null state. Since
- * revision 11. */
+ * revision @abi-revision(zext-final-form). */
 ZEXT_API z_result_t ZEXT_CALL
 zext_config_set_time_base(z_loaned_config_t *config,
                           const zext_loaned_time_base_t *time_base);
@@ -456,11 +600,11 @@ ZEXT_API bool ZEXT_CALL
 zext_internal_time_base_check(const zext_owned_time_base_t *this_);
 #endif /* ZEXT_FEATURE_TIME_BASE */
 
-/* ================================================ door types
+/* ================================================ function types
  *
- * The type of each door above, for a program that looks the door up in a
- * library it loads itself (GetProcAddress, dlsym): declared in every build,
- * as a type is. Since revision 11. */
+ * The type of each function above, for a program that looks the function up in
+ * a library it loads itself (GetProcAddress, dlsym): declared in every build,
+ * as a type is. Since revision @abi-revision(zext-final-form). */
 typedef z_result_t (ZEXT_CALL *zext_pfn_clock_source_register_t)(
     uint32_t *out_handle, zext_clock_read_fn *read, void *context);
 typedef z_result_t (ZEXT_CALL *zext_pfn_clock_source_unregister_t)(
@@ -477,6 +621,10 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_event_read_t)(uint64_t *cursor,
                                                       size_t args_capacity);
 typedef z_result_t (ZEXT_CALL *zext_pfn_event_advance_t)(uint64_t upto);
 typedef uint32_t (ZEXT_CALL *zext_pfn_event_get_dropped_t)(void);
+typedef z_result_t (ZEXT_CALL *zext_pfn_log_set_callback_t)(
+    const zext_log_sink_t *sink);
+typedef z_result_t (ZEXT_CALL *zext_pfn_log_set_level_t)(
+    zext_log_level_t level);
 typedef z_result_t (ZEXT_CALL *zext_pfn_supervision_set_hook_t)(
     zext_moved_closure_supervision_t *hook);
 typedef z_result_t (ZEXT_CALL *zext_pfn_supervision_start_t)(

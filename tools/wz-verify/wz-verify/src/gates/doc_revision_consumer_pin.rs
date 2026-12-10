@@ -6,12 +6,22 @@
 //! `doc_revision::DOCUMENT_HISTORY` declares, every stale pin reported in one run, and an empty
 //! population on either side a failure.
 //!
-//! The port of `scripts/lib/doc_revision_consumer_pin.py`, whose docstring states the class (the
-//! crate that moves a revision is not the crate that fails) and why every row is checked. No
-//! argument is the check, `--selftest` alone the selftest, anything else refused with exit 2;
-//! each prints what the script prints, on the same streams, with the same exit codes.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! doc_revision_consumer_pin`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's. No argument is the check,
+//! `--selftest` alone the selftest, anything else refused with exit 2; each prints what the script
+//! printed, on the same streams, with the same exit codes.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! Every document revision the C consumer `crates/wz-capi-dissect/tests/c_abi_consumer.c` pins must
+//! be the newest one `doc_revision::DOCUMENT_HISTORY` declares for that document. The revision
+//! lives in two crates, and the one that moves it is not the one that fails, so `cargo test -p
+//! wz-capture` cannot see a stale pin. Every row is checked and every stale pin reported in one
+//! run, since the C loop stops at its first. An empty population on either side is a failure, and
+//! the counts are printed.
+//!
+//! # Differences from the script
 //!
 //! 1. The two files are read from the corpus, not the disk; one the corpus does not have is the
 //!    `FileNotFoundError` line the script's traceback ends with, on stderr, exit 1, and a tree
@@ -32,8 +42,19 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::text::{py_str, py_str_list};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[
+        "crates/wz-capi-dissect/tests/c_abi_consumer.c",
+        "crates/wz-capture/src/doc_revision.rs",
+    ],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 const SSOT: &str = "crates/wz-capture/src/doc_revision.rs";
 const CONSUMER: &str = "crates/wz-capi-dissect/tests/c_abi_consumer.c";
@@ -334,8 +355,16 @@ pub struct DocRevisionConsumerPin;
 pub const GATE: &dyn Gate = &DocRevisionConsumerPin;
 
 impl Gate for DocRevisionConsumerPin {
-    fn python(&self) -> &'static str {
-        "scripts/lib/doc_revision_consumer_pin.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify doc_revision_consumer_pin")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -376,6 +405,12 @@ impl Gate for DocRevisionConsumerPin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "doc_revision_consumer_pin");
+    }
 
     fn holds(index: usize) -> Report {
         let all = cases();

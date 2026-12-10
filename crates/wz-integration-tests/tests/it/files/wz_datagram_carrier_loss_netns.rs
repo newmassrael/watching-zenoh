@@ -21,22 +21,29 @@
 //! removed the read half stays silent. A leg that skipped that would pass for a
 //! stack whose `recvfrom` DOES fail, which is not the case this repairs.
 //!
+//! Both legs run the cooperative engine's own pieces over the host's sockets: the
+//! group leg a group's transport as a session's group face holds it, whose carrier
+//! is what the group drive reads to end the link; the dial leg the host's datagram
+//! socket a UDP link sends through, and the one table of refused datagram sends the
+//! link reads its refusal by, where `None` ends the link's writer.
+//!
 //! # What this does not witness
 //!
-//! The re-join that follows a lost group link (`serve_group`, `GroupRejoin`) is
-//! witnessed by its own paused-time tests and, in a process over a removed and
-//! re-attached interface, by `wz_ap_demo_group_rejoin_netns`; this leg ends where
-//! the link reports `Lost`, which is the seam item 900's re-join loop was waiting on.
+//! The re-join that follows a lost group link is witnessed by its own tests and,
+//! in a process over a removed and re-attached interface, by
+//! `wz_ap_demo_group_rejoin_netns`; this leg ends where the group's carrier is
+//! down, which the group drive reads as the end of the link.
 
-use std::net::{Ipv4Addr, SocketAddr};
-use std::time::Duration;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::thread;
+use std::time::{Duration, Instant};
 
-use wz_integration_tests::common::NetnsPair;
-use wz_runtime_tokio::link_socket::LinkSocket;
-use wz_runtime_tokio::udp_pipeline::{dial_udp, wire_udp_socket};
-use wz_runtime_tokio::{LinkDriver, LinkEvent, LostCause, McastSocketConfig, UdpDriver};
-use wz_session_core::link::BoxedLinkDriver;
-use wz_session_core::reliability::Reliability;
+use wz_integration_tests::bounded::BoundedOutput as _;
+use wz_integration_tests::common::{netns_privileged, NetnsPair};
+use wz_runtime_coop::group_transport::{GroupSend, GroupTransport};
+use wz_runtime_coop::udp_link::DatagramSocket;
+use wz_runtime_posix::host::UdpSocket;
+use wz_runtime_posix::multicast::{bind_link, HostGroupTransport, Loopback, SocketConfig};
 
 /// An organization-local group no other lane, test or zenoh default binds.
 const GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 73, 41);
@@ -53,118 +60,170 @@ const DIAL_PEER_ADDR: Ipv4Addr = Ipv4Addr::new(10, 251, 15, 2);
 
 /// How long a silent half is watched to be sure it is silent.
 const SILENT_FOR: Duration = Duration::from_millis(600);
-/// How long a link that has lost its interface is given to say so. The report
-/// is immediate where it works; this bounds a test waiting for one that never
-/// comes.
-const LOST_WITHIN: Duration = Duration::from_secs(5);
+/// How long a member is given to read a datagram another member sent over the veth.
+const ARRIVES_WITHIN: Duration = Duration::from_secs(5);
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs a network namespace; Layer M runs via --ignored after probing for one"]
-async fn in_a_netns_a_group_link_whose_interface_is_removed_is_lost_at_its_next_write() {
-    let ns = NetnsPair::up("grplost", GROUP_HOST_CIDR, GROUP_PEER_CIDR);
-    let mut link = UdpDriver::bind_multicast_link(
-        GROUP,
+/// A member of [`GROUP`] on the veth host end, as a session's group face holds one. The
+/// datagram one member sends loops back to the other, wherever the operating system's own
+/// setting would not.
+fn member() -> HostGroupTransport<UdpSocket> {
+    let link = bind_link::<UdpSocket>(
+        IpAddr::V4(GROUP),
         GROUP_PORT,
-        McastSocketConfig {
+        &SocketConfig {
             iface: Some(GROUP_HOST_ADDR),
-            ttl: None,
-            extra_joins: &[],
-            bind: None,
-            dscp: None,
-            // The datagram must loop back to the member that sent it, wherever the
-            // operating system's own setting would not.
-            loopback: wz_runtime_tokio::policy::MulticastLoopback::On,
-            link_requires_iface: false,
+            loopback: Loopback::On,
+            ..SocketConfig::default()
         },
     )
-    .await
     .expect("join the group on the veth host end");
-    let sender = link.group_sender().expect("the link's send half");
+    HostGroupTransport::new(link.read, link.write, link.group, None)
+}
 
-    // Up: a write works, and the datagram loops back to the member that sent it,
-    // so the link demonstrably carries data before anything is removed.
-    sender
-        .send(b"before")
-        .await
-        .expect("a group write works while the interface exists");
-    match tokio::time::timeout(LOST_WITHIN, link.poll_event()).await {
-        Ok(LinkEvent::Rx(frame)) => assert_eq!(frame.bytes, b"before"),
-        other => panic!("the link carries its own group datagram while up; got {other:?}"),
+/// The next datagram `group` reads within `within`, or `None`.
+fn read(group: &mut HostGroupTransport<UdpSocket>, within: Duration) -> Option<Vec<u8>> {
+    let deadline = Instant::now() + within;
+    let mut got = None;
+    while Instant::now() < deadline {
+        if group.recv_with(&mut |bytes, _| got = Some(bytes.to_vec())) {
+            return got;
+        }
+        thread::sleep(Duration::from_millis(10));
     }
+    None
+}
+
+/// The length of a datagram `socket` reads within [`SILENT_FOR`], or `None`. A failed read
+/// breaks the premise these legs rest on, that the read half has nothing to say.
+fn read_within_silent_for(socket: &UdpSocket) -> Option<usize> {
+    let mut buf = [0u8; 64];
+    let deadline = Instant::now() + SILENT_FOR;
+    while Instant::now() < deadline {
+        socket.wait_readable(50);
+        match socket.try_recv(&mut buf) {
+            Ok(Some(got)) => return Some(got.len),
+            Ok(None) => {}
+            Err(e) => panic!("the read half reported {e:?}; the premise is that it stays silent"),
+        }
+    }
+    None
+}
+
+#[test]
+#[ignore = "builds a network namespace in a stack of its own; Layer M runs via --ignored"]
+fn in_a_netns_a_group_link_whose_interface_is_removed_is_lost_at_its_next_write() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            in_a_netns_a_group_link_whose_interface_is_removed_is_lost_at_its_next_write
+        ),
+        &[],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
+    let ns = NetnsPair::up("grplost", GROUP_HOST_CIDR, GROUP_PEER_CIDR);
+    let mut watched = member();
+    let mut other = member();
+    assert!(
+        watched.open() && other.open(),
+        "both members hold their sockets"
+    );
+
+    // Up: a write works, and another member reads it, so the link demonstrably
+    // carries data before anything is removed.
+    assert_eq!(other.try_send_to_group(b"before"), GroupSend::Sent);
+    assert_eq!(
+        read(&mut watched, ARRIVES_WITHIN).as_deref(),
+        Some(&b"before"[..]),
+        "the link carries a member's group datagram while up"
+    );
 
     ns.detach();
 
-    // The premise: the read half has nothing to say about a removed interface.
-    let silent = tokio::time::timeout(SILENT_FOR, link.poll_event()).await;
-    assert!(
-        silent.is_err(),
+    // The premise: the read half has nothing to say about a removed interface,
+    // and the carrier is still up for it.
+    assert_eq!(
+        read(&mut watched, SILENT_FOR),
+        None,
         "removal must leave the read half silent (that is why the writer is the \
-         source of this loss); got {silent:?}"
+         source of this loss)"
+    );
+    assert!(
+        watched.carrier_up(),
+        "nothing ended the link before its next write"
     );
 
     // The write fails, and that failure is the link's loss.
-    sender
-        .send(b"after")
-        .await
-        .expect_err("a group write must fail once its interface is gone");
-    let event = tokio::time::timeout(LOST_WITHIN, link.poll_event()).await;
+    assert_eq!(
+        watched.try_send_to_group(b"after"),
+        GroupSend::Failed,
+        "a group write must fail once its interface is gone"
+    );
     assert!(
-        matches!(
-            event,
-            Ok(LinkEvent::Lost {
-                cause: LostCause::OsError(0)
-            })
-        ),
-        "a group link whose write failed must be lost; got {event:?}"
+        !watched.carrier_up(),
+        "a group link whose write failed must be lost"
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs a network namespace; Layer M runs via --ignored after probing for one"]
-async fn in_a_netns_a_dial_link_whose_route_is_removed_is_lost_at_its_next_write() {
+#[test]
+#[ignore = "builds a network namespace in a stack of its own; Layer M runs via --ignored"]
+fn in_a_netns_a_dial_link_whose_route_is_removed_is_lost_at_its_next_write() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            in_a_netns_a_dial_link_whose_route_is_removed_is_lost_at_its_next_write
+        ),
+        &[],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
+    // The claim is about a peer only the veth reaches. The stack is this test's own, made for
+    // this run, so the premise is set here: no default route that would carry the write past
+    // the removal to a gateway, as the stack's host-shaped default route would.
+    let flushed = netns_privileged("ip")
+        .args(["-4", "route", "flush", "exact", "0.0.0.0/0"])
+        .output_bounded()
+        .expect("run ip route flush");
+    assert!(
+        flushed.status.success(),
+        "the stack's default route would not go: {}",
+        String::from_utf8_lossy(&flushed.stderr)
+    );
     let ns = NetnsPair::up("diallost", DIAL_HOST_CIDR, DIAL_PEER_CIDR);
     let peer = SocketAddr::from((DIAL_PEER_ADDR, 9));
-    let socket = dial_udp(peer, &LinkSocket::NONE)
-        .await
-        .expect("dial across the veth");
-    let (mut read, write, _writer) = wire_udp_socket(
-        socket,
-        peer,
-        &wz_runtime_tokio::policy::SessionPolicy::defaults(),
-        &wz_runtime_tokio::limits::SessionLimits::BUILD,
-    );
+    let socket = UdpSocket::bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)))
+        .expect("a socket to dial across the veth from");
 
-    // Nothing has been sent, so nothing has been refused: the link is quiet.
-    let quiet = tokio::time::timeout(SILENT_FOR, read.poll_event()).await;
-    assert!(
-        quiet.is_err(),
-        "a link nobody has written to is quiet; got {quiet:?}"
+    // While the route stands a write goes, and nothing comes back: the link is quiet.
+    socket
+        .send_to(peer, b"before")
+        .expect("a write across the veth goes while the route stands");
+    assert_eq!(
+        read_within_silent_for(&socket),
+        None,
+        "a link nobody answers is quiet"
     );
 
     ns.detach();
 
     // The premise, again: the read half stays silent for the removal itself.
-    let silent = tokio::time::timeout(SILENT_FOR, read.poll_event()).await;
-    assert!(
-        silent.is_err(),
-        "removal must leave the read half silent; got {silent:?}"
+    assert_eq!(
+        read_within_silent_for(&socket),
+        None,
+        "removal must leave the read half silent"
     );
 
-    // A queued write is refused by the kernel and that ends the link.
-    let queued = write.send_blocking(b"after", Reliability::BestEffort);
+    // The write is refused by the kernel, and the table reads the refusal as a
+    // socket that sends no more: the end of the link's writer.
+    let refused = socket
+        .send_to(peer, b"after")
+        .expect_err("a write must be refused once its route is gone");
     assert_eq!(
-        queued,
-        wz_session_core::link::LinkSendOutcome::Sent,
-        "the datagram is accepted by the queue; the kernel refuses it at the writer"
-    );
-    let event = tokio::time::timeout(LOST_WITHIN, read.poll_event()).await;
-    assert!(
-        matches!(
-            event,
-            Ok(LinkEvent::Lost {
-                cause: LostCause::OsError(0)
-            })
-        ),
-        "a dial link whose write failed must be lost; got {event:?}"
+        UdpSocket::lost_datagram(&refused),
+        None,
+        "a dial link whose write was refused for good must be lost, not lose one \
+         datagram: {refused:?}"
     );
 }

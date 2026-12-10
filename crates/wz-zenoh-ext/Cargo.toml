@@ -1,0 +1,92 @@
+# SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# This package reproduces the public API and the documentation of the crate of the same name of
+# eclipse-zenoh/zenoh, which is EPL-2.0 OR Apache-2.0, so the whole package is under that expression.
+# The notices of the upstream files it derives from are kept in its sources (see LICENSES/ and
+# THIRD_PARTY.md at the root of this repository).
+#
+# zenoh-ext -- the ecosystem crate of the pinned zenoh, over the zenoh crate of this family: its
+# advanced entities hosted on the session's own engine by `wz-ext-pubsub`, the hosts the C ABIs
+# run, so no rule of them is written a second time
+# (docs/design/zenoh-ext-on-the-session-engine.md); the entities upstream deprecates for them are
+# upstream's files over the zenoh crate's session API. Named and versioned as the pinned zenoh-ext,
+# as every crate of the family is (`../wz-zenoh-result/Cargo.toml` says why the name is the
+# mechanism). What it does not carry yet is listed in that note, section 5.
+
+[package]
+name = "zenoh-ext"
+version = "1.10.2"
+edition.workspace = true
+rust-version.workspace = true
+license = "EPL-2.0 OR Apache-2.0"
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Zenoh: extensions to the client API (1.10.2), as a drop-in over watching-zenoh."
+
+[lib]
+name = "zenoh_ext"
+path = "src/lib.rs"
+# Upstream's examples open sessions over the network; the behaviour is held by the tests.
+doctest = false
+
+# Upstream's features by their names (`zenoh-ext/Cargo.toml`). The advanced entities are
+# `unstable`, as upstream's are; they are hosted on the session's engine (`zenoh/advanced-host`)
+# by `wz-ext-pubsub` with the features the zenoh-c ABI's `advanced` names: zenoh's contract, its
+# order of a sample's number and time, and the subscriber's periodic gets one job for each source;
+# and the sweep of the sources a subscriber stopped hearing from, upstream's retention period.
+[features]
+default = ["zenoh/default"]
+internal = []
+# `serialize-quota`: a serializer held to the quota of its bytes the process's runtime limits state
+# (`SERIALIZE_QUOTA_BYTES`): `ZSerializer::try_serialize` refuses a value past it whole and
+# `ZSerializer::serialize` panics naming it. wz's own, off as upstream's serializer refuses no value;
+# without it the serializer is its payload alone.
+serialize-quota = ["wz-session-core/serialize-quota"]
+unstable = [
+    "zenoh/internal",
+    "zenoh/unstable",
+    "zenoh/advanced-host",
+    "dep:wz-ext-pubsub",
+    "dep:tracing",
+    "dep:futures",
+    "dep:tokio",
+    "wz-ext-pubsub/publisher-host",
+    "wz-ext-pubsub/engine-host",
+    "wz-ext-pubsub/contract-zenoh",
+    "wz-ext-pubsub/number-after-time",
+    "wz-ext-pubsub/periodic-jobs-per-source",
+    "wz-ext-pubsub/advanced-retention",
+    "wz-ext-pubsub/group-membership",
+    "dep:serde",
+    "dep:flume",
+]
+
+[dependencies]
+zenoh = { path = "../wz-zenoh", default-features = false }
+zenoh-macros = { path = "../wz-zenoh-macros" }
+# The advanced entities' rules and their hosts on an engine, which the C ABIs run.
+wz-ext-pubsub = { path = "../wz-ext-pubsub", optional = true }
+# The serialization format's rules, which this crate's serializer writes into `ZBytes`; and the
+# error a hosted put is refused with, which the put's send answers in.
+wz-session-core = { path = "../wz-session-core", default-features = false, features = ["ext-pubsub-serde-codec"] }
+# What a sample a hosted subscriber could not read is reported by, as the plain subscriber's.
+tracing = { version = "0.1.41", optional = true }
+# The stream and the sink of `SubscriberForward`, whose `Output` names futures' types as upstream's.
+futures = { version = "0.3.31", optional = true }
+# The publication cache's task waits on its two channels and its cancellation at once, as
+# upstream's (`zenoh-ext/src/publication_cache.rs` @
+# `tokio::select! {`); the task itself is `zenoh-task`'s.
+tokio = { version = "1.47.1", default-features = false, features = ["macros"], optional = true }
+# The group's items are upstream's, serialisable as upstream's are, and its events come on
+# upstream's channel.
+serde = { version = "1.0.225", default-features = false, features = ["derive", "std"], optional = true }
+flume = { version = "0.11.1", optional = true }
+
+[dev-dependencies]
+# A port the tests' sessions listen on, which no other socket was handed.
+wz-host-test-support = { path = "../wz-host-test-support" }
+
+[lints]
+workspace = true

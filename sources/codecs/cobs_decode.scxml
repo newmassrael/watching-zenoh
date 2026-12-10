@@ -77,6 +77,13 @@
      Output bound: the destuffed frame is at most pico
      _Z_SERIAL_MFS_SIZE = 1507 (serial_protocol.h:32).
 
+     The return declares may-fail because that bound is not one the
+     input proves: every append follows a read of one input byte, so the
+     output is never longer than `data`, but a stuffed frame is up to
+     1516 bytes (_Z_SERIAL_MAX_COBS_BUF_SIZE), and line noise of that
+     length destuffs to more than 1507. Such an input is refused with
+     capacity-exceeded, never cut to fit.
+
      Reference vectors (inverse of cobs_encode; verified round-trip):
        01            -> (empty)
        01 01         -> 00
@@ -98,7 +105,7 @@
        version="1.0">
   <sce:signature>
     <sce:param name="data" type="bytes"/>
-    <sce:return type="bytes" returns-max-size="1507"/>
+    <sce:return type="bytes" returns-max-size="1507" may-fail="true"/>
   </sce:signature>
   <sce:body>
     <sce:var name="n" type="uint32" init="len(data)"/>

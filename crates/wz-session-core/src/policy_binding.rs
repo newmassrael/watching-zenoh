@@ -366,19 +366,18 @@ impl<T: PolicyValue> Domain<T> {
         Self::with_bits(domain.bits & 1)
     }
 
-    /// This domain, or the value at `index` of [`PolicyValue::ALL`] alone where `fixed`: the
-    /// domain of a policy in a build whose sessions run on an engine that runs the behaviour one
-    /// way whatever is stated (the session core's `fixed-by-engine-<engine>` feature), so that a
-    /// statement of another value is refused rather than run as something the engine does not do.
-    pub const fn engine_fixed(self, fixed: bool, index: usize) -> Self {
-        if !fixed {
-            return self;
+    /// This domain with the value at `index` added where `kept` and the build leaves its allowance
+    /// unstated (`stated`, its `WZ_POLICY_<NAME>_ALLOWS_<VALUE>`): the own value of an original
+    /// whose ABI the build serves (the session core's `original-<original>` feature), which a build
+    /// that keeps only its defaults keeps beside them, so the sessions that ABI opens run it
+    /// ([`SessionPolicy::of_original`](crate::policy::SessionPolicy::of_original)). An allowance the
+    /// build states is its own word, `on` or `off`, and holds.
+    pub const fn keeping(self, stated: Option<&str>, index: usize, kept: bool) -> Self {
+        if kept && stated.is_none() && index < MAX_VALUES {
+            Self::with_bits(self.bits | (1u32 << index))
+        } else {
+            self
         }
-        assert!(
-            index < T::ALL.len(),
-            "an engine runs a value its policy does not have"
-        );
-        Self::with_bits(1u32 << index)
     }
 
     const fn with_bits(bits: u32) -> Self {
@@ -1155,6 +1154,30 @@ mod tests {
         );
     }
 
+    /// A build that keeps only its defaults keeps the own value of an original whose ABI it serves
+    /// beside them, where its allowance is unstated; an allowance the build states holds, and a
+    /// build that does not serve the original keeps nothing more. Turned red by a `keeping` that
+    /// adds the value whatever the allowance says, or adds nothing.
+    #[test]
+    fn a_defaults_only_domain_keeps_an_originals_own_value_beside_the_default() {
+        let unstated = [None, None, None];
+        let defaults = Domain::<Mode>::from_stated(&unstated, 0, true);
+        assert_eq!(defaults.only(), Some(Mode::Low));
+        let kept = defaults.keeping(None, 2, true);
+        assert_eq!(kept, Domain::from_allowed(&[true, false, true]));
+        assert_eq!(kept.held(), 1);
+        assert_eq!(defaults.keeping(None, 2, false), defaults);
+        assert_eq!(defaults.keeping(Some("off"), 2, true), defaults);
+        let on = Domain::<Mode>::from_stated(&[None, None, Some("on")], 0, true);
+        assert_eq!(on.keeping(Some("on"), 2, true), on);
+        assert_eq!(defaults.keeping(None, MAX_VALUES, true), defaults);
+        // A build whose domain already holds the value is unchanged by keeping it.
+        assert_eq!(
+            Domain::<Mode>::from_stated(&unstated, 0, false).keeping(None, 2, true),
+            Domain::full()
+        );
+    }
+
     #[test]
     #[should_panic(expected = "of a capability not in the build")]
     fn a_carried_domain_that_allows_another_value_without_the_capability_is_refused() {
@@ -1167,26 +1190,6 @@ mod tests {
             Domain::<Mode>::from_stated_carried(&[None, None, Some("on")], 0, true, true),
             Domain::from_allowed(&[true, false, true])
         );
-    }
-
-    /// A build whose engine runs the policy one way allows that value alone, whatever domain it
-    /// states, the one-value domain of a build without the capability included; any other build
-    /// keeps the domain it states. Red on an engine's value that leaves the domain as stated.
-    #[test]
-    fn an_engine_that_runs_a_policy_one_way_allows_that_value_alone() {
-        let stated = Domain::<Mode>::full();
-        assert_eq!(stated.engine_fixed(false, 2), stated);
-        let fixed = stated.engine_fixed(true, 2);
-        assert_eq!(fixed.only(), Some(Mode::High));
-        assert_eq!(fixed.held(), 0);
-        let uncarried = Domain::<Mode>::from_stated_carried(&[None, None, None], 0, false, false);
-        assert_eq!(uncarried.engine_fixed(true, 2).only(), Some(Mode::High));
-    }
-
-    #[test]
-    #[should_panic(expected = "a value its policy does not have")]
-    fn an_engine_value_past_the_policys_values_is_refused() {
-        Domain::<Mode>::full().engine_fixed(true, 3);
     }
 
     #[test]

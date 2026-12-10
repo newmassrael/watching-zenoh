@@ -4,7 +4,7 @@
 //! What the session policies that act on a full, stalled or cut link do to a pico program, in
 //! numbers: the measurement `docs/link-policy-effects.md` designs. It holds no verdict about wz; it
 //! writes one JSON line per run, and `scripts/measure-link-policies.sh` builds a library per policy
-//! row, runs this once per row and prints the table (`scripts/lib/link_policy_table.py`).
+//! row, runs this once per row and prints the table (`scripts/wz-verify.sh link_policy_table`).
 //!
 //! ## The runs
 //!
@@ -15,6 +15,10 @@
 //! file each run is appended to (stdout only when unset), `WZ_LINK_POLICY_SCENARIOS` the scenarios
 //! (`S0,S1,S2,S3,S4,S5` when unset) and `WZ_LINK_POLICY_SEED` the group relay's first seed (1
 //! when unset; repeat `i` uses it plus `i`, the same for every row and library).
+//! `WZ_LINK_POLICY_RETRY` (`<attempts>,<delay_ms>`) names a library built with `publish-retry`: its
+//! probe is compiled with the capability, and the `drop` and `drop64` puts of each of its stream runs
+//! state that bounded retry (`zext_publisher_put`). zenoh-pico has no such door, so the control's
+//! runs state none.
 //!
 //! A subscriber that listens and a publisher that dials it through the stream relay, as
 //! `pico_link_qos_on_wz_capi` runs them: the subscriber is a peer, and in client mode the publisher
@@ -48,6 +52,10 @@
 //! 10 s) is recorded with its error and the measurement goes on. The only assertion is that the
 //! control completed a run of every scenario when it was asked for: without that the harness
 //! cannot carry the measurement, and nothing the other rows show can be read.
+//!
+//! In S5 the subscriber counts, from before the impairment to the end of the run, the transports
+//! its session gains and loses (a transport events listener): for a group, the publisher let go of
+//! and admitted again. Both libraries are read by the same code.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -692,6 +700,80 @@ fn cut_and_watch(
     })
 }
 
+/// A bounded retry the drop streams of a library state (`WZ_LINK_POLICY_RETRY`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Retry {
+    attempts: u32,
+    delay_ms: u32,
+}
+
+impl Retry {
+    /// `<attempts>,<delay_ms>`, each in the range `zext_retry_t` takes.
+    fn parse(text: &str) -> Result<Self, String> {
+        let refused = || {
+            format!(
+                "WZ_LINK_POLICY_RETRY is {text:?}, not <attempts>,<delay_ms> with attempts 1 to 255 \
+                 and delay_ms 1 to 65535"
+            )
+        };
+        let (attempts, delay_ms) = text.split_once(',').ok_or_else(refused)?;
+        let attempts: u32 = attempts.trim().parse().map_err(|_| refused())?;
+        let delay_ms: u32 = delay_ms.trim().parse().map_err(|_| refused())?;
+        if !(1..=255).contains(&attempts) || !(1..=65_535).contains(&delay_ms) {
+            return Err(refused());
+        }
+        Ok(Self { attempts, delay_ms })
+    }
+
+    /// The publisher's drop streams state this retry from now on. A probe compiled without the
+    /// door answers that it has none, which is the run's error.
+    fn state(self, publisher: &mut Probe) -> Result<(), String> {
+        let line = publisher.ask(
+            &format!("retry {} {}", self.attempts, self.delay_ms),
+            "retry ",
+            Duration::from_secs(5),
+        )?;
+        if line.starts_with("retry attempts=") {
+            Ok(())
+        } else {
+            Err(format!(
+                "{}: the publisher states no retry (`{line}`)",
+                publisher.label
+            ))
+        }
+    }
+}
+
+impl fmt::Display for Retry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{},{}", self.attempts, self.delay_ms)
+    }
+}
+
+/// S5: the subscriber counts the transports its session gains and loses from now on; `false` for
+/// a probe whose header has no connectivity events, whose runs record no count.
+fn watch_transports(sub: &mut Probe) -> Result<bool, String> {
+    let line = sub.ask("watch", "watch ", Duration::from_secs(5))?;
+    match line.as_str() {
+        "watch rc=0" => Ok(true),
+        "watch unsupported" => Ok(false),
+        _ => Err(format!(
+            "{}: the transport events listener was not declared (`{line}`)",
+            sub.label
+        )),
+    }
+}
+
+/// S5: the transports the subscriber's session lost and gained since `watch`: the publisher let
+/// go of and admitted again.
+fn transports_json(sub: &mut Probe) -> Result<Json, String> {
+    let line = sub.ask("transports", "transports ", Duration::from_secs(5))?;
+    Ok(Json::obj([
+        ("left", need::<u64>(&line, "left")?.into()),
+        ("arrived", need::<u64>(&line, "arrived")?.into()),
+    ]))
+}
+
 /// A run of S0 to S4: a subscriber behind the stream relay (and for S4 a second one the
 /// publisher dials directly), and the two streams through the scenario's fault.
 fn stream_run(
@@ -699,8 +781,9 @@ fn stream_run(
     run: &str,
     mode: &str,
     scenario: Scenario,
+    retry: Option<Retry>,
 ) -> Result<Vec<(String, Json)>, String> {
-    let sub_port = wz_runtime_tokio_test_support::free_port();
+    let sub_port = wz_host_test_support::free_port();
     let mut sub = Probe::spawn(
         exe,
         &["sub", "peer", "listen", &tcp(sub_port)],
@@ -710,7 +793,7 @@ fn stream_run(
     let mut endpoints = vec![tcp(proxy.port)];
     let mut second = None;
     if scenario == Scenario::S4 {
-        let port = wz_runtime_tokio_test_support::free_port();
+        let port = wz_host_test_support::free_port();
         second = Some(Probe::spawn(
             exe,
             &["sub", "peer", "listen", &tcp(port)],
@@ -721,6 +804,9 @@ fn stream_run(
     let mut args = vec!["pub", mode, "connect"];
     args.extend(endpoints.iter().map(String::as_str));
     let mut probe = Probe::spawn(exe, &args, format!("{run} publisher"))?;
+    if let Some(retry) = retry {
+        retry.state(&mut probe)?;
+    }
     if second.is_some() {
         let deadline = Instant::now() + Duration::from_millis(MATCH_WITHIN_MS);
         while session_count(&mut probe, mode)? < 2 {
@@ -863,7 +949,7 @@ fn stream_run(
 /// `|| (zn->_tp._type == _Z_TRANSPORT_MULTICAST_TYPE)`, under
 /// `Z_FEATURE_MULTICAST_DECLARATIONS`, which the reference arm leaves off), so it never turns.
 fn group_run(exe: &Path, run: &str, seed: u64) -> Result<Vec<(String, Json)>, String> {
-    let port = wz_runtime_tokio_test_support::free_port;
+    let port = wz_host_test_support::free_port;
     let publisher_group = SocketAddrV4::new(GROUP_OF_PUBLISHER, port());
     let subscriber_group = SocketAddrV4::new(GROUP_OF_SUBSCRIBER, port());
     let relay = GroupRelay::start(publisher_group, subscriber_group, seed);
@@ -902,6 +988,7 @@ fn group_run(exe: &Path, run: &str, seed: u64) -> Result<Vec<(String, Json)>, St
     }
     warm_up(&mut publisher, &mut sub, "rel", |r| r.rel.received >= 1)?;
     warm_up(&mut publisher, &mut sub, "be", |r| r.be.received >= 1)?;
+    let watching = watch_transports(&mut sub)?;
 
     relay.impair(true);
     let length = Scenario::S5.length();
@@ -923,6 +1010,11 @@ fn group_run(exe: &Path, run: &str, seed: u64) -> Result<Vec<(String, Json)>, St
     }
     std::thread::sleep(SETTLE);
     let lines = sub.report_lines()?;
+    let members = if watching {
+        transports_json(&mut sub)?
+    } else {
+        Json::Null
+    };
     let mut publisher = Publisher {
         probe: publisher,
         exit: None,
@@ -966,6 +1058,7 @@ fn group_run(exe: &Path, run: &str, seed: u64) -> Result<Vec<(String, Json)>, St
                 ("be", accounting("be", &be_run)?),
                 ("missed_reported", missed.into()),
                 ("miss_events", miss_events.into()),
+                ("members", members),
                 (
                     "relay",
                     Json::obj([
@@ -994,6 +1087,7 @@ struct Plan {
     control: bool,
     cdylib: Option<PathBuf>,
     seed: u64,
+    retry: Option<Retry>,
 }
 
 impl Plan {
@@ -1019,6 +1113,9 @@ impl Plan {
             control: std::env::var("WZ_LINK_POLICY_CONTROL").as_deref() == Ok("1"),
             cdylib: std::env::var_os("WZ_LINK_POLICY_CDYLIB").map(PathBuf::from),
             seed: env_number("WZ_LINK_POLICY_SEED", 1),
+            retry: std::env::var("WZ_LINK_POLICY_RETRY")
+                .ok()
+                .map(|text| Retry::parse(&text).unwrap_or_else(|e| panic!("{e}"))),
         }
     }
 
@@ -1041,6 +1138,8 @@ impl Plan {
 /// completed at least one run.
 fn measure(plan: &Plan, exe: &Path, library: &str) -> Vec<Scenario> {
     let mut completed = Vec::new();
+    // Only wz's probe is compiled with the retry's door; the control states none.
+    let retry = plan.retry.filter(|_| library == "wz");
     for mode in ["client", "peer"] {
         for &scenario in &plan.scenarios {
             for repeat in 1..=plan.repeats {
@@ -1055,6 +1154,10 @@ fn measure(plan: &Plan, exe: &Path, library: &str) -> Vec<Scenario> {
                     ("mode".to_owned(), mode.into()),
                     ("scenario".to_owned(), scenario.name().into()),
                     ("repeat".to_owned(), repeat.into()),
+                    (
+                        "retry".to_owned(),
+                        retry.map_or(Json::Null, |r| r.to_string().into()),
+                    ),
                 ];
                 if let Some(why) = scenario.skipped_in(mode) {
                     fields.push(("skipped".to_owned(), why.into()));
@@ -1065,7 +1168,7 @@ fn measure(plan: &Plan, exe: &Path, library: &str) -> Vec<Scenario> {
                 let outcome = if scenario == Scenario::S5 {
                     group_run(exe, &run, plan.seed.wrapping_add(repeat - 1))
                 } else {
-                    stream_run(exe, &run, mode, scenario)
+                    stream_run(exe, &run, mode, scenario, retry)
                 };
                 match outcome {
                     Ok(measured) => {
@@ -1084,6 +1187,39 @@ fn measure(plan: &Plan, exe: &Path, library: &str) -> Vec<Scenario> {
     completed
 }
 
+/// `WZ_LINK_POLICY_RETRY` is read as `zext_retry_t` bounds it, and anything else is refused
+/// before a library is built against it.
+// wz-proves: none -- reads the measurement's own setting; no library is loaded
+#[test]
+fn a_link_policy_retry_is_read_within_the_bounds_of_zext_retry() {
+    assert_eq!(
+        Retry::parse("10,1"),
+        Ok(Retry {
+            attempts: 10,
+            delay_ms: 1
+        })
+    );
+    assert_eq!(
+        Retry::parse(" 255 , 65535 "),
+        Ok(Retry {
+            attempts: 255,
+            delay_ms: 65_535
+        })
+    );
+    assert_eq!(
+        Retry::parse("10,1").map(|r| r.to_string()),
+        Ok("10,1".to_owned())
+    );
+    for refused in [
+        "", "10", "10;1", "0,1", "256,1", "10,0", "10,65536", "a,1", "10,-1",
+    ] {
+        assert!(
+            Retry::parse(refused).is_err(),
+            "{refused:?} was read as a retry"
+        );
+    }
+}
+
 /// The link policies' effect on a pico program, one JSON line per run, for the table of
 /// `docs/link-policy-effects.md`.
 // wz-proves: none -- a measurement that records numbers and judges nothing of wz; both ends of
@@ -1092,7 +1228,10 @@ fn measure(plan: &Plan, exe: &Path, library: &str) -> Vec<Scenario> {
 #[ignore = "a measurement, run by scripts/measure-link-policies.sh"]
 fn link_policy_effects_measurement() {
     let plan = Plan::from_env();
-    let probes = plan.cdylib.as_deref().map(Probes::build_with);
+    let probes = plan
+        .cdylib
+        .as_deref()
+        .map(|cdylib| Probes::build_with(cdylib, plan.retry.is_some()));
     let control = probes.is_none().then(ControlProbe::build);
     let mut libraries: Vec<(&str, &Path)> = Vec::new();
     if let Some(probes) = &probes {

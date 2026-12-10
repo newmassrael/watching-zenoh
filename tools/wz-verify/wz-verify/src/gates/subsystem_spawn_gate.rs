@@ -3,11 +3,22 @@
 
 //! `subsystem-spawn`: a production task names the subsystem it runs on.
 //!
-//! The port of `scripts/lib/subsystem_spawn_gate.py`, whose docstring states the rule, the two
-//! derivations (ambient and named) and the population. Its output is that script's, byte for
-//! byte, on a tree where the two readers agree.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh subsystem_spawn_gate`.
+//! It is the port of the script of the same name, whose output it gave byte for byte; that script
+//! is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A production task names the subsystem it runs on, so `WZ_RUNTIME` paces a running node.
+//! Production is `crates/*/src/**.rs` minus the items and files whose `cfg` requires a test build,
+//! and minus the substrate that defines spawning (`wz-runtime-tokio`'s `runtime_impl.rs` and
+//! `runtime_pool.rs`). Ambient spawns (`tokio::spawn`, `tokio::task::spawn`,
+//! `tokio::task::spawn_blocking`, `TokioRuntime.spawn`, and a spawn handed `Handle::current()`)
+//! must be none; named ones (`WzRuntime::<Subsystem>.` and `PartitionedRuntime::<CONST>.` with
+//! `spawn`, `spawn_blocking` or `handle`) must reach every subsystem the `WzRuntime` enum declares,
+//! a set rather than a count. A handle bound first and passed later is out of its reach.
+//!
+//! # Differences from the script
 //!
 //! 1. Comments are blanked by the language's lexer (`SourceFile::stripped`), not removed by
 //!    `rust_comments.strip_comments`: a pattern that the Python matched across a comment with
@@ -26,8 +37,16 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{strip, Corpus, Literals};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::text::{py_str, py_str_list};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
 
 /// The two modules that define spawning, excluded by identity.
 const SUBSTRATE: [&str; 2] = [
@@ -472,8 +491,16 @@ impl SubsystemSpawn {
 }
 
 impl Gate for SubsystemSpawn {
-    fn python(&self) -> &'static str {
-        "scripts/lib/subsystem_spawn_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify subsystem_spawn_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -719,6 +746,12 @@ fn file_case_failures() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "subsystem_spawn_gate");
+    }
 
     fn real_shape() -> Corpus {
         Corpus::in_memory([

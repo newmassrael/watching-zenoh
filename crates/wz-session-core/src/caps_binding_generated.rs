@@ -334,6 +334,18 @@ pub const ENGINE_ROWS: LimitBinding = LimitBinding {
     wire: Wire::None,
 };
 
+/// Where [`super::HOST_THREADS`] is bound.
+pub const HOST_THREADS: LimitBinding = LimitBinding {
+    kind: LimitKind::Bound,
+    driven: Some(Driven::Local),
+    range: None,
+    storage: Storage::Capacity,
+    scope: &[Scope::Runtime],
+    binding_heap: Some(Binding::Build),
+    binding_fixed: Some(Binding::Build),
+    wire: Wire::None,
+};
+
 /// Where [`super::HELD_SAMPLES`] is bound.
 pub const HELD_SAMPLES: LimitBinding = LimitBinding {
     kind: LimitKind::Bound,
@@ -456,6 +468,18 @@ pub const HELD_LARGE_PAYLOAD_BLOCKS: LimitBinding = LimitBinding {
 
 /// Where [`super::HELD_ENCODINGS`] is bound.
 pub const HELD_ENCODINGS: LimitBinding = LimitBinding {
+    kind: LimitKind::Bound,
+    driven: Some(Driven::Local),
+    range: None,
+    storage: Storage::Capacity,
+    scope: &[Scope::Runtime],
+    binding_heap: Some(Binding::Build),
+    binding_fixed: Some(Binding::Build),
+    wire: Wire::None,
+};
+
+/// Where [`super::HELD_WRITERS`] is bound.
+pub const HELD_WRITERS: LimitBinding = LimitBinding {
     kind: LimitKind::Bound,
     driven: Some(Driven::Local),
     range: None,
@@ -862,8 +886,44 @@ pub const MAX_GROUP_MEMBERS: LimitBinding = LimitBinding {
     wire: Wire::None,
 };
 
+/// Where [`super::MAX_SESSION_GROUPS`] is bound.
+pub const MAX_SESSION_GROUPS: LimitBinding = LimitBinding {
+    kind: LimitKind::Bound,
+    driven: Some(Driven::Local),
+    range: None,
+    storage: Storage::Both,
+    scope: &[Scope::Session],
+    binding_heap: Some(Binding::Open),
+    binding_fixed: Some(Binding::Open),
+    wire: Wire::None,
+};
+
 /// Where [`super::MAX_MEMBER_KEYEXPRS`] is bound.
 pub const MAX_MEMBER_KEYEXPRS: LimitBinding = LimitBinding {
+    kind: LimitKind::Bound,
+    driven: Some(Driven::Remote),
+    range: None,
+    storage: Storage::Capacity,
+    scope: &[Scope::Session],
+    binding_heap: Some(Binding::Build),
+    binding_fixed: Some(Binding::Build),
+    wire: Wire::None,
+};
+
+/// Where [`super::MAX_GOSSIP_NODES`] is bound.
+pub const MAX_GOSSIP_NODES: LimitBinding = LimitBinding {
+    kind: LimitKind::Bound,
+    driven: Some(Driven::Remote),
+    range: None,
+    storage: Storage::Capacity,
+    scope: &[Scope::Session],
+    binding_heap: Some(Binding::Build),
+    binding_fixed: Some(Binding::Build),
+    wire: Wire::None,
+};
+
+/// Where [`super::MAX_GOSSIP_LOCATORS`] is bound.
+pub const MAX_GOSSIP_LOCATORS: LimitBinding = LimitBinding {
     kind: LimitKind::Bound,
     driven: Some(Driven::Remote),
     range: None,
@@ -894,6 +954,54 @@ pub const MAX_STATIC_CONNECT: LimitBinding = LimitBinding {
     storage: Storage::Both,
     scope: &[Scope::Runtime],
     binding_heap: Some(Binding::Open),
+    binding_fixed: Some(Binding::Build),
+    wire: Wire::None,
+};
+
+/// Where [`super::LINK_INTERFACES`] is bound.
+pub const LINK_INTERFACES: LimitBinding = LimitBinding {
+    kind: LimitKind::Bound,
+    driven: Some(Driven::Local),
+    range: None,
+    storage: Storage::Both,
+    scope: &[Scope::Runtime],
+    binding_heap: Some(Binding::Open),
+    binding_fixed: Some(Binding::Build),
+    wire: Wire::None,
+};
+
+/// Where [`super::LINK_INTERFACE_NAME_BYTES`] is bound.
+pub const LINK_INTERFACE_NAME_BYTES: LimitBinding = LimitBinding {
+    kind: LimitKind::Bound,
+    driven: Some(Driven::Local),
+    range: None,
+    storage: Storage::Both,
+    scope: &[Scope::Runtime],
+    binding_heap: Some(Binding::Open),
+    binding_fixed: Some(Binding::Build),
+    wire: Wire::None,
+};
+
+/// Where [`super::LINK_COMMON_NAME_BYTES`] is bound.
+pub const LINK_COMMON_NAME_BYTES: LimitBinding = LimitBinding {
+    kind: LimitKind::Bound,
+    driven: Some(Driven::Remote),
+    range: None,
+    storage: Storage::Capacity,
+    scope: &[Scope::Link],
+    binding_heap: Some(Binding::Build),
+    binding_fixed: Some(Binding::Build),
+    wire: Wire::None,
+};
+
+/// Where [`super::MAX_FACE_LINKS`] is bound.
+pub const MAX_FACE_LINKS: LimitBinding = LimitBinding {
+    kind: LimitKind::Bound,
+    driven: Some(Driven::Local),
+    range: None,
+    storage: Storage::Capacity,
+    scope: &[Scope::Session],
+    binding_heap: Some(Binding::Build),
     binding_fixed: Some(Binding::Build),
     wire: Wire::None,
 };
@@ -934,20 +1042,56 @@ pub const MAX_ACCEPT_PENDING: LimitBinding = LimitBinding {
     wire: Wire::None,
 };
 
-/// Where [`super::RX_POOL_BUFFERS`] is bound.
-pub const RX_POOL_BUFFERS: LimitBinding = LimitBinding {
-    kind: LimitKind::Parameter,
-    driven: None,
-    range: Some((1, 4294967295)),
+/// Where [`super::ROUTER_MAX_SUBSCRIBERS`] is bound.
+pub const ROUTER_MAX_SUBSCRIBERS: LimitBinding = LimitBinding {
+    kind: LimitKind::Bound,
+    driven: Some(Driven::Remote),
+    range: None,
     storage: Storage::Both,
     scope: &[Scope::Session],
     binding_heap: Some(Binding::Open),
-    binding_fixed: Some(Binding::Open),
+    binding_fixed: Some(Binding::Build),
     wire: Wire::None,
 };
 
-/// Where [`super::TX_POOL_SLOTS`] is bound.
-pub const TX_POOL_SLOTS: LimitBinding = LimitBinding {
+/// Where [`super::ROUTER_MAX_QUERYABLES`] is bound.
+pub const ROUTER_MAX_QUERYABLES: LimitBinding = LimitBinding {
+    kind: LimitKind::Bound,
+    driven: Some(Driven::Remote),
+    range: None,
+    storage: Storage::Both,
+    scope: &[Scope::Session],
+    binding_heap: Some(Binding::Open),
+    binding_fixed: Some(Binding::Build),
+    wire: Wire::None,
+};
+
+/// Where [`super::ROUTER_MAX_TOKENS`] is bound.
+pub const ROUTER_MAX_TOKENS: LimitBinding = LimitBinding {
+    kind: LimitKind::Bound,
+    driven: Some(Driven::Remote),
+    range: None,
+    storage: Storage::Both,
+    scope: &[Scope::Session],
+    binding_heap: Some(Binding::Open),
+    binding_fixed: Some(Binding::Build),
+    wire: Wire::None,
+};
+
+/// Where [`super::ROUTER_MAX_INTERESTS`] is bound.
+pub const ROUTER_MAX_INTERESTS: LimitBinding = LimitBinding {
+    kind: LimitKind::Bound,
+    driven: Some(Driven::Remote),
+    range: None,
+    storage: Storage::Both,
+    scope: &[Scope::Session],
+    binding_heap: Some(Binding::Open),
+    binding_fixed: Some(Binding::Build),
+    wire: Wire::None,
+};
+
+/// Where [`super::RX_POOL_BUFFERS`] is bound.
+pub const RX_POOL_BUFFERS: LimitBinding = LimitBinding {
     kind: LimitKind::Parameter,
     driven: None,
     range: Some((1, 4294967295)),
@@ -1134,7 +1278,7 @@ pub const SNAPSHOT_HISTOGRAM_BUCKETS: LimitBinding = LimitBinding {
     storage: Storage::Both,
     scope: &[Scope::Runtime, Scope::Session],
     binding_heap: Some(Binding::Open),
-    binding_fixed: Some(Binding::Build),
+    binding_fixed: Some(Binding::Open),
     wire: Wire::Visible,
 };
 
@@ -1174,6 +1318,18 @@ pub const APP_LINK_QUEUE_BYTES: LimitBinding = LimitBinding {
     wire: Wire::Timing,
 };
 
+/// Where [`super::SERIALIZE_QUOTA_BYTES`] is bound.
+pub const SERIALIZE_QUOTA_BYTES: LimitBinding = LimitBinding {
+    kind: LimitKind::Parameter,
+    driven: None,
+    range: Some((0, 4294967295)),
+    storage: Storage::Quota,
+    scope: &[Scope::Runtime],
+    binding_heap: Some(Binding::Open),
+    binding_fixed: Some(Binding::Open),
+    wire: Wire::None,
+};
+
 /// Where [`super::EVENT_RING_SLOTS`] is bound.
 pub const EVENT_RING_SLOTS: LimitBinding = LimitBinding {
     kind: LimitKind::Parameter,
@@ -1182,7 +1338,7 @@ pub const EVENT_RING_SLOTS: LimitBinding = LimitBinding {
     storage: Storage::Both,
     scope: &[Scope::Runtime],
     binding_heap: Some(Binding::Open),
-    binding_fixed: Some(Binding::Build),
+    binding_fixed: Some(Binding::Open),
     wire: Wire::None,
 };
 
@@ -1198,15 +1354,39 @@ pub const EVENT_RECORD_ARGS: LimitBinding = LimitBinding {
     wire: Wire::None,
 };
 
+/// Where [`super::LOG_RECORDS_HELD`] is bound.
+pub const LOG_RECORDS_HELD: LimitBinding = LimitBinding {
+    kind: LimitKind::Parameter,
+    driven: None,
+    range: Some((1, 65535)),
+    storage: Storage::Capacity,
+    scope: &[Scope::Runtime],
+    binding_heap: Some(Binding::Build),
+    binding_fixed: None,
+    wire: Wire::None,
+};
+
+/// Where [`super::LOG_MESSAGE_BYTES`] is bound.
+pub const LOG_MESSAGE_BYTES: LimitBinding = LimitBinding {
+    kind: LimitKind::Parameter,
+    driven: None,
+    range: Some((16, 4096)),
+    storage: Storage::Capacity,
+    scope: &[Scope::Runtime],
+    binding_heap: Some(Binding::Build),
+    binding_fixed: None,
+    wire: Wire::None,
+};
+
 /// Where [`super::CLOCK_SOURCES`] is bound.
 pub const CLOCK_SOURCES: LimitBinding = LimitBinding {
     kind: LimitKind::Bound,
     driven: Some(Driven::Local),
     range: None,
-    storage: Storage::Quota,
+    storage: Storage::Both,
     scope: &[Scope::Runtime],
     binding_heap: Some(Binding::Open),
-    binding_fixed: None,
+    binding_fixed: Some(Binding::Open),
     wire: Wire::None,
 };
 
@@ -1216,7 +1396,7 @@ pub const E2E_SENDER_SLOTS: LimitBinding = LimitBinding {
     driven: Some(Driven::Remote),
     range: None,
     storage: Storage::Both,
-    scope: &[Scope::Entity],
+    scope: &[Scope::Runtime],
     binding_heap: Some(Binding::Open),
     binding_fixed: Some(Binding::Build),
     wire: Wire::None,
@@ -1246,13 +1426,25 @@ pub const MESSAGE_CATALOG_ENTRIES: LimitBinding = LimitBinding {
     wire: Wire::None,
 };
 
+/// Where [`super::CATALOG_REPLAY_DEPTH_MAX`] is bound.
+pub const CATALOG_REPLAY_DEPTH_MAX: LimitBinding = LimitBinding {
+    kind: LimitKind::Bound,
+    driven: Some(Driven::Local),
+    range: None,
+    storage: Storage::Quota,
+    scope: &[Scope::Runtime],
+    binding_heap: Some(Binding::Open),
+    binding_fixed: Some(Binding::Open),
+    wire: Wire::None,
+};
+
 /// Where [`super::INSTANCE_KEY_FIELDS`] is bound.
 pub const INSTANCE_KEY_FIELDS: LimitBinding = LimitBinding {
     kind: LimitKind::Bound,
     driven: Some(Driven::Local),
     range: None,
     storage: Storage::Both,
-    scope: &[Scope::Entity],
+    scope: &[Scope::Runtime],
     binding_heap: Some(Binding::Open),
     binding_fixed: Some(Binding::Build),
     wire: Wire::None,
@@ -1264,7 +1456,7 @@ pub const INSTANCES_PER_MESSAGE: LimitBinding = LimitBinding {
     driven: Some(Driven::Local),
     range: None,
     storage: Storage::Both,
-    scope: &[Scope::Entity],
+    scope: &[Scope::Runtime],
     binding_heap: Some(Binding::Open),
     binding_fixed: Some(Binding::Build),
     wire: Wire::None,
@@ -1472,4 +1664,52 @@ pub const PICO_KEEPALIVES_PER_LEASE: LimitBinding = LimitBinding {
     binding_heap: Some(Binding::Open),
     binding_fixed: None,
     wire: Wire::Timing,
+};
+
+/// Where [`super::QUIC_SENT_ROWS`] is bound.
+pub const QUIC_SENT_ROWS: LimitBinding = LimitBinding {
+    kind: LimitKind::Parameter,
+    driven: None,
+    range: Some((1, 65535)),
+    storage: Storage::Capacity,
+    scope: &[Scope::Link],
+    binding_heap: None,
+    binding_fixed: Some(Binding::Build),
+    wire: Wire::Timing,
+};
+
+/// Where [`super::QUIC_RANGE_ROWS`] is bound.
+pub const QUIC_RANGE_ROWS: LimitBinding = LimitBinding {
+    kind: LimitKind::Parameter,
+    driven: None,
+    range: Some((1, 255)),
+    storage: Storage::Capacity,
+    scope: &[Scope::Link],
+    binding_heap: None,
+    binding_fixed: Some(Binding::Build),
+    wire: Wire::Timing,
+};
+
+/// Where [`super::QUIC_SEND_RING_BYTES`] is bound.
+pub const QUIC_SEND_RING_BYTES: LimitBinding = LimitBinding {
+    kind: LimitKind::Parameter,
+    driven: None,
+    range: Some((1200, 4294967295)),
+    storage: Storage::Capacity,
+    scope: &[Scope::Link],
+    binding_heap: None,
+    binding_fixed: Some(Binding::Build),
+    wire: Wire::Timing,
+};
+
+/// Where [`super::QUIC_RECEIVE_RING_BYTES`] is bound.
+pub const QUIC_RECEIVE_RING_BYTES: LimitBinding = LimitBinding {
+    kind: LimitKind::Parameter,
+    driven: None,
+    range: Some((1200, 4294967295)),
+    storage: Storage::Capacity,
+    scope: &[Scope::Link],
+    binding_heap: None,
+    binding_fixed: Some(Binding::Build),
+    wire: Wire::Visible,
 };

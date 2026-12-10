@@ -79,7 +79,7 @@ const PUBLISHER_BURST_INTERVAL_MS: u64 = 200;
 /// fixture's own barrier, not this cadence, is what a timeout measures; slow
 /// enough that the line is a verdict rather than a stream. The task logs only
 /// CHANGES, so the cadence never appears in the output.
-const MATCHING_POLL_INTERVAL_MS: u64 = 50;
+pub(crate) const MATCHING_POLL_INTERVAL_MS: u64 = 50;
 
 /// R2578 — the poll's own Established wait. Same budget as the query task's, for
 /// the same reason: past it, the session never came up and the poll would report
@@ -307,12 +307,15 @@ pub(crate) async fn query_task<T>(
 /// error's encoding and payload.
 fn reply_body_text(reply: &ReplyRef<'_>) -> String {
     match reply.kind {
-        ReplyKind::Put => format!("Put payload={:?}", String::from_utf8_lossy(reply.payload)),
+        ReplyKind::Put => format!(
+            "Put payload={:?}",
+            String::from_utf8_lossy(&reply.payload.as_cow())
+        ),
         ReplyKind::Del => "Del".to_string(),
         ReplyKind::Err => format!(
             "Err encoding={:?} payload={:?}",
             reply.encoding,
-            String::from_utf8_lossy(reply.payload),
+            String::from_utf8_lossy(&reply.payload.as_cow()),
         ),
     }
 }
@@ -506,33 +509,17 @@ pub(crate) async fn advanced_publisher_task<T>(
             return;
         }
     };
-    log::info!(
-        "wz-ap-demo: DECLARED ADVANCED PUBLISHER keyexpr='{}' cache_max={:?} count={} \
-         heartbeat_ms={:?}",
-        spec.keyexpr,
-        spec.cache_max,
-        spec.count,
-        spec.heartbeat_ms,
-    );
+    log::info!("{}", crate::advanced_lines::publisher_declared(&spec));
 
     for idx in 0..spec.count {
-        // The `[{idx:4}] {value}` shape mirrors upstream's own `z_advanced_pub`
-        // so a mixed-direction fixture reads the two publishers the same way.
-        let payload = format!("[{idx:4}] {}", spec.value);
+        let payload = crate::advanced_lines::burst_payload(&spec, idx);
         match publisher.put(payload.as_bytes()) {
-            Ok(_) => log::info!(
-                "wz-ap-demo: ADVANCED PUT keyexpr='{}' payload='{payload}'",
-                spec.keyexpr
-            ),
+            Ok(_) => log::info!("{}", crate::advanced_lines::put(&spec, &payload)),
             Err(e) => log::warn!("wz-ap-demo: ADVANCED PUT failed: {e:?}"),
         }
         clock.sleep(spec.interval_ms).await;
     }
-    log::info!(
-        "wz-ap-demo: ADVANCED BURST COMPLETE keyexpr='{}' count={}; cache now serving",
-        spec.keyexpr,
-        spec.count,
-    );
+    log::info!("{}", crate::advanced_lines::burst_complete(&spec));
 
     // Hold the publisher (and with it the cache queryable + the `@adv` liveliness
     // token) alive. Dropping it here would undeclare the very cache a late

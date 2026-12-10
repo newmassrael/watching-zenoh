@@ -14,10 +14,14 @@ reading of the text for one data model.
 
     --check              compare every arm and target with its baseline, and read each arm's C++
                          linkage (also with no argument)
-    --write [--reason R] rewrite the baselines from the headers (an author's act; see below)
+    --write [--reason R] rewrite the baselines from the headers (the landing's act; see below)
     --against REV        with --check: judge the committed baselines' own change since REV
                          (default: the merge base with origin/main), so a hand-edited baseline is
                          judged as the headers are
+    --restate N --reason R
+                         write R as the reason each baseline records for its change of revision
+                         N: the landing's act for a correction of N's words (abi_register.py,
+                         section Corrections); no compiler, and no fact of a baseline moves
     --selftest           every class of change, and C++ linkage, on fixture headers
 
 ## The population
@@ -35,11 +39,17 @@ ADDITIONS: a new function, type or macro; an enumerator added to an enum the bas
 open; a member appended to a sized struct (its first member, at offset 0, is struct_size); the
 interface minor (ZEXT_INTERFACE_MINOR) raised, which zext_spi.h moves when a function or a
 field is added (its major moves when one changes meaning or goes, so a change of the major is a
-break); the revision (ZEXT_ABI_REVISION) raised, which zext/version.h moves with every addition and
+break); a capability macro (ZEXT_FEATURE_*, Z_FEATURE_*) turned on, from 0 to 1, which a program's
+#if reads as a capability the library now has (turned off, from 1 to 0, it is a break: what the
+program asked for is gone); the revision (ZEXT_ABI_REVISION) raised, which the landing moves with every addition and
 never moves back (lowered, it is a break; a change of ZEXT_ABI_MAJOR is one, which the move of the
 major accepts as it accepts any break).
 BREAKS: everything else that differs.
 
+The numbers are not written by a change. A lane declares its change in a pending record
+(docs/abi/pending/), and the landing numbers it in the register (docs/abi/capi-pico/register.toml),
+generates zext/revision.h and revision_generated.rs from it and then runs --write with the pinned
+compiler (scripts/abi-file.sh, docs/design/abi-revision-at-landing.md); a lane runs neither.
 --write refuses additions unless WZ_CAPI_PICO_ABI_REVISION has moved past the revision the baseline
 records, and refuses breaks unless the revision has moved too and --reason names why (kept in the
 baseline's changes list); a break of a major a release has shipped is refused too unless
@@ -48,6 +58,35 @@ refused unless it is an erratum. --check
 refuses a baseline that no longer matches the headers, a baseline whose major or revision is not
 the source's or that holds a key --write does not write, and a committed baseline change that
 --write would have refused.
+
+## Declared changes
+
+A change of the headers lands with a pending record (docs/abi/pending/, abi_register.py) that
+declares its kind, and the kind is held to what the headers show against the baselines, over every
+arm and target at once and the records of one landing together:
+  - a break of classify (a signature, a value or a layout changed) needs a record of
+    change = "break";
+  - an addition of classify (a new name) needs a record of change = "addition" or "break";
+  - a record of change = "addition" needs a new name, or a capability it numbers, whose ZEXT_CAP_
+    macro the landing generates;
+  - a record of change = "break" needs a break, or a capability it retires;
+  - a record of change = "meaning" changes what a door does as its documentation states it, which
+    no probe reads: it needs no change of the surface and covers none.
+The default build of the pico C library, the one a build that names nothing makes, is a surface
+too: abi_stamp_gate.py pins its stamp (EXPECTED, the one list of what each family's default build
+states), and each baseline records the stamp pinned when it was written (its key `stamp`), so the
+pin is held here against the last recorded baseline by the same rules, whatever the merge base
+pins: a break that landed with no record is still one, and can be recorded late, and a break a
+landing has written into the baselines is no change, so it cannot be recorded twice. A capability
+it stated on and states off, a key gone or another value moved is a break; one turned on or a key
+added is an addition, which the baselines record as well. This gate keeps no copy of that pin: it
+reads abi_stamp_gate.py's text (pinned_layouts), and for a baseline written before baselines
+recorded the stamp, that text at the commit that last wrote the baseline.
+The numbers a landing writes from the register (ZEXT_ABI_REVISION, ZEXT_ABI_MAJOR) and the
+interface minor that moves with an addition are no change a record declares. A meaning and a
+break name who approved them (approved_by), which abi_register.py holds. --check judges a checkout
+that holds pending records by these rules, in place of reading its difference as a stale
+baseline, and refuses a difference no record declares; --write writes nothing when they fail.
 
 ## Formats
 
@@ -86,8 +125,8 @@ release has shipped is refused: it moves the major.
 No baseline is frozen, ever (owner's ruling, 2026-12-04). Within one ABI major a release has
 shipped the surface only grows, by the additions above, each moving the revision. A break is made
 whenever a better structure is found, and it moves the major: WZ_CAPI_PICO_ABI_MAJOR in
-crates/wz-capi-pico/src/revision.rs, the one constant the Windows package names the DLL with
-(<library>-<major>.dll), which this gate reads with the package script's own reader
+crates/wz-capi-pico/src/revision_generated.rs, generated from the register, the one number the
+Windows package names the DLL with (<library>-<major>.dll), which this gate reads with the package script's own reader
 (pico_windows_package.abi_major) and zext/version.h states as ZEXT_ABI_MAJOR. A library of a new
 major is a new file, so no program built against the old major loads it. The major never moves
 back. Each baseline records the major it belongs to ("major"; one written before baselines
@@ -95,8 +134,10 @@ recorded it belongs to the ZEXT_ABI_MAJOR its own macros state), and a break is 
 changes as {"major": M, "revision": N, "reason": R, "breaks": [...]}.
 
 A major binds a program only once a library of it has shipped. The majors a release has shipped
-are recorded in one place, WZ_CAPI_PICO_RELEASED_MAJORS beside the major in revision.rs, read by
-the package script's own reader (pico_windows_package.released_majors), whose --release refuses a
+are recorded in one place, the register's released majors (a pending record with release = true
+records the current one at its landing), generated as WZ_CAPI_PICO_RELEASED_MAJORS beside the major
+in revision_generated.rs, read by the package script's own reader
+(pico_windows_package.released_majors), whose --release refuses a
 package of a major the commit does not record, so the record cannot lag a release. A baseline whose
 major is not recorded there belongs to a major no program can have been built against: a break of
 it moves the revision alone, as an addition does, with --reason, and is recorded under that same
@@ -139,6 +180,7 @@ the compiler's words. Neither is seen by a compile-only check: the failure is th
 from __future__ import annotations
 
 import concurrent.futures
+import functools
 import json
 import os
 import pathlib
@@ -148,12 +190,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Collection, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from artifact_root import artifact  # noqa: E402
 import drop_in_header_gate as dig  # noqa: E402  the one list of the extension headers
+import jobs as wz_jobs  # noqa: E402  the one count of every pool's workers
 
 PICO_INCLUDE = ROOT / "vendor" / "zenoh-pico" / "include"
 EXT_INCLUDE = ROOT / "crates" / "wz-capi-core" / "include"
@@ -224,7 +267,7 @@ MACRO_PREFIXES = ("Z_", "ZP_", "ZEXT_")
 STRUCT_SIZE = "struct_size"
 KINDS = ("functions", "types", "macros")
 # The keys of a baseline, in the order --write writes them; a baseline holding another is a finding.
-DOC_KEYS = ("format", "version", "major", "revision", "open_enums", "changes", *KINDS)
+DOC_KEYS = ("format", "version", "major", "revision", "open_enums", "changes", "stamp", *KINDS)
 # A probe's facts carry their format 1 spelling under this key, beside the kinds (section Formats).
 NOTATION_1 = "notation_1"
 NOTATION_CHANGE = "format 2: notation"
@@ -509,11 +552,21 @@ AGGREGATE_TAGS = ("DW_TAG_structure_type", "DW_TAG_union_type")
 
 
 FORM_RE = re.compile(r"^\(\w+\)\s*")
+# A DW_FORM_udata constant readelf printed with a sign: binutils 2.38, the hosted runner's, prints
+# every udata as signed (binutils/dwarf.c @ `printf ("%c%s", delimiter, dwarf_vmatoa ("d", uvalue));`)
+# where 2.42 prints it unsigned (same file @ `printf ("%c%" PRIu64, delimiter, uvalue);`).
+SIGNED_UDATA_RE = re.compile(r"^\(udata\)\s*(-\d+)$")
 
 
 def attr_value(raw: str) -> str:
     """An attribute's value as readelf prints it, without its form ('(ref4) <0x33>, int' is
-    '<0x33>, int') and without the place of a string ('(offset: 0x12): name' is 'name')."""
+    '<0x33>, int') and without the place of a string ('(offset: 0x12): name' is 'name'). A udata
+    constant is unsigned whichever readelf printed it: one printed with a sign is the 64-bit value
+    it was read as ('(udata) -1' is '18446744073709551615'), so an enumerator of UINT64_MAX reads
+    the same on every binutils."""
+    signed = SIGNED_UDATA_RE.match(raw.strip())
+    if signed:
+        return str(int(signed.group(1)) + (1 << 64))
     raw = FORM_RE.sub("", raw.strip())
     if raw.startswith("(") and "): " in raw:
         return raw.split("): ", 1)[1].strip()
@@ -1246,12 +1299,18 @@ def linkage(arm_header: str, functions: list[str]) -> list[str]:
 def linkage_all(jobs: list[tuple[str, str, list[str]]]) -> dict[str, list[str]]:
     """The C++ linkage findings of every (arm, header, functions) in 'jobs', side by side as
     probe_all runs the probes."""
-    if not jobs:
+    return side_by_side(linkage, {arm: (header, functions) for arm, header, functions in jobs},
+                        wz_jobs.process_pool)
+
+
+def side_by_side(run: Callable, calls: dict, pool: wz_jobs.PoolOf) -> dict:
+    """`run(*args)` of each key's `args` in `calls`, by key, on `pool` (`wz_jobs.process_pool`
+    for a run); a call that raises raises here as it would alone."""
+    if not calls:
         return {}
-    with concurrent.futures.ProcessPoolExecutor(max_workers=min(len(jobs), os.cpu_count() or 1)
-                                                or 1) as pool:
-        futures = {arm: pool.submit(linkage, header, functions) for arm, header, functions in jobs}
-        return {arm: future.result() for arm, future in futures.items()}
+    with pool(len(calls)) as running:
+        futures = {key: running.submit(run, *args) for key, args in calls.items()}
+        return {key: future.result() for key, future in futures.items()}
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1285,6 +1344,139 @@ def minor_raised(kind: str, name: str, old: str, new: str) -> bool:
     return bool(o and n) and int(n.group(1)) > int(o.group(1))
 
 
+def capability_turned_on(kind: str, name: str, old: str, new: str) -> bool:
+    """Whether 'new' turns on a capability macro (CAPABILITY_MACRO_RE) that 'old' states off: the
+    declarations under its guards join and nothing a program compiled before reads changes. Any
+    other move of one, off from on among them, is a break."""
+    if kind != "macros" or not CAPABILITY_MACRO_RE.fullmatch(name):
+        return False
+    o, n = INT_MACRO_RE.fullmatch(old), INT_MACRO_RE.fullmatch(new)
+    return bool(o and n) and int(o.group(1)) == 0 and int(n.group(1)) == 1
+
+
+# The numbers a landing writes from the register, and the interface minor that moves with an
+# addition: no change a record declares (section Declared changes).
+NUMBER_LINE_RE = re.compile(r"(?:^|: )macro (?:ZEXT_ABI_REVISION|ZEXT_ABI_MAJOR|ZEXT_INTERFACE_MINOR)[ :]")
+
+
+def declared() -> list[dict]:
+    """The pending records of this checkout, each held to the rules of a record by abi_register.py."""
+    import abi_register
+
+    try:
+        return abi_register.records_fs(ROOT)
+    except abi_register.Refusal as err:
+        raise Refusal(f"a pending record does not read: {err}") from err
+
+
+def kind_findings(adds: list[str], breaks: list[str], records: list[dict]) -> list[str]:
+    """What keeps the change the headers show ('adds' and 'breaks', classify's lines over every arm
+    and target) from being the one 'records' declare (section Declared changes)."""
+    kinds = {record["change"] for record in records}
+
+    def named(kind: str) -> str:
+        return ", ".join(record["name"] for record in records if record["change"] == kind)
+
+    def numbers(kind: str, key: str) -> bool:
+        return any(record[key] for record in records if record["change"] == kind)
+
+    added = [line for line in adds if not NUMBER_LINE_RE.search(line)]
+    broken = [line for line in breaks if not NUMBER_LINE_RE.search(line)]
+    found = []
+    if broken and "break" not in kinds:
+        found.append(f"{len(broken)} break(s) of a signature, a value or a layout, and no pending "
+                     f'record declares change = "break"; first: {broken[0]}')
+    if added and not kinds & {"addition", "break"}:
+        found.append(f"{len(added)} addition(s), and no pending record declares change = "
+                     f'"addition"; first: {added[0]}')
+    if "addition" in kinds and not added and not numbers("addition", "adds"):
+        found.append(f'{named("addition")}: change = "addition", and the headers add no name and '
+                     "the record numbers no capability: a change of what a door does is "
+                     'change = "meaning", with its approver (abi_register.py, section Approvers)')
+    if "break" in kinds and not broken and not numbers("break", "retires"):
+        found.append(f'{named("break")}: change = "break", and no signature, value or layout '
+                     "changed, the default build's stamp lost nothing and the record retires no "
+                     'capability: a change of what a door does is change = "meaning"')
+    return found
+
+
+# The family whose default build abi_stamp_gate.py pins and this gate holds, and the file that pins
+# it (section Declared changes).
+STAMP_FAMILY = "capi-pico"
+STAMP_GATE = ROOT / "scripts" / "lib" / "abi_stamp_gate.py"
+
+
+def stamp_change(old: dict | None, new: dict | None) -> tuple[list[str], list[str]]:
+    """(additions, breaks) of the layout abi_stamp_gate.py pins for the default build, from 'old'
+    to 'new', as classify's lines: a capability stated on and now off, a key gone or any other value
+    moved is a break, as a capability macro turned off is; a capability turned on or a key added is
+    an addition. Nothing where either side pins none."""
+    if old is None or new is None:
+        return [], []
+    adds, breaks = [], []
+    for key in sorted(set(old) | set(new)):
+        line = f"{STAMP_GATE.name}: the default build's stamp {key}"
+        if key not in new:
+            breaks.append(f"{line} removed")
+        elif key not in old:
+            adds.append(f"{line} added")
+        elif old[key] != new[key]:
+            moved = f"{line}: {old[key]!r} -> {new[key]!r}"
+            (adds if old[key] is False and new[key] is True else breaks).append(moved)
+    return adds, breaks
+
+
+def pinned_stamp() -> dict | None:
+    """The layout abi_stamp_gate.py pins for the default build in the checkout; None where it pins
+    none."""
+    import abi_stamp_gate
+
+    return abi_stamp_gate.pinned_layouts(STAMP_GATE.read_text(encoding="utf-8")).get(STAMP_FAMILY)
+
+
+@functools.cache
+def pinned_stamp_at(rev: str) -> dict | None:
+    """The layout abi_stamp_gate.py pinned for the default build at the revision 'rev'; None where
+    the file was not there or pinned none."""
+    import abi_stamp_gate
+
+    rel = STAMP_GATE.relative_to(ROOT).as_posix()
+    done = subprocess.run(["git", "show", f"{rev}:{rel}"], cwd=ROOT, capture_output=True,
+                          text=True)
+    if done.returncode != 0:
+        return None
+    return abi_stamp_gate.pinned_layouts(done.stdout).get(STAMP_FAMILY)
+
+
+def pinned_when_written(path: pathlib.Path, rev: str = "HEAD") -> dict | None:
+    """The default build's stamp pinned at the commit that last wrote the baseline at 'path' as of
+    the revision 'rev'; None for a baseline no commit wrote."""
+    rel = path.relative_to(ROOT).as_posix()
+    done = subprocess.run(["git", "log", "-1", "--format=%H", rev, "--", rel], cwd=ROOT,
+                          capture_output=True, text=True)
+    written = done.stdout.strip() if done.returncode == 0 else ""
+    return pinned_stamp_at(written) if written else None
+
+
+def recorded_stamp(base: dict, when_written: Callable[[], dict | None]) -> dict | None:
+    """The default build's stamp a baseline records: the one it holds, or, for a baseline written
+    before baselines recorded it, the pin when it was written ('when_written', asked only then)."""
+    return base["stamp"] if "stamp" in base else when_written()
+
+
+def stamp_against(recorded: Iterable[dict | None], pinned: dict | None
+                  ) -> tuple[list[str], list[str]]:
+    """stamp_change from each stamp the baselines record to the one pinned now, each line once: the
+    baselines a landing writes together record one stamp, so one change is one line."""
+    adds: list[str] = []
+    breaks: list[str] = []
+    for stamp in recorded:
+        more_adds, more_breaks = stamp_change(stamp, pinned)
+        adds += [line for line in more_adds if line not in adds]
+        breaks += [line for line in more_breaks if line not in breaks]
+    return adds, breaks
+
+
 def classify(old: dict, new: dict, open_enums: set[str]) -> tuple[list[str], list[str]]:
     """(additions, breaks) from old facts to new."""
     adds, breaks = [], []
@@ -1298,7 +1490,8 @@ def classify(old: dict, new: dict, open_enums: set[str]) -> tuple[list[str], lis
             elif o[name] != n[name]:
                 line = f"{kind[:-1]} {name}: {o[name]} -> {n[name]}"
                 added = (grown(o[name], n[name], name, open_enums)
-                         or minor_raised(kind, name, o[name], n[name]))
+                         or minor_raised(kind, name, o[name], n[name])
+                         or capability_turned_on(kind, name, o[name], n[name]))
                 (adds if added else breaks).append(line)
     return adds, breaks
 
@@ -1306,7 +1499,7 @@ def classify(old: dict, new: dict, open_enums: set[str]) -> tuple[list[str], lis
 def source_version() -> tuple[int, int, tuple[int, ...]]:
     """The ABI major, the revision and the released majors the ABI crate states
     (WZ_CAPI_PICO_ABI_MAJOR, WZ_CAPI_PICO_ABI_REVISION, WZ_CAPI_PICO_RELEASED_MAJORS in
-    revision.rs), read by the package script's own readers, so the major this gate judges a break by
+    revision_generated.rs, generated from the register), read by the package script's own readers, so the major this gate judges a break by
     is the one the DLL is named with and the released majors are the ones its --release holds."""
     import pico_windows_package as pk
 
@@ -1332,10 +1525,12 @@ def major_of(base: dict) -> int:
     return int(stated.group(1))
 
 
-def document(major: int, rev: int, open_enums: list[str], changes: list[dict], facts: dict) -> dict:
-    """A baseline as --write writes it: the keys of DOC_KEYS, in that order."""
+def document(major: int, rev: int, open_enums: list[str], changes: list[dict], facts: dict,
+             stamp: dict | None = None) -> dict:
+    """A baseline as --write writes it: the keys of DOC_KEYS, in that order, 'stamp' the default
+    build's stamp pinned as it is written."""
     return {"format": FORMAT, "version": FORMAT_VERSION, "major": major, "revision": rev,
-            "open_enums": open_enums, "changes": changes, **current(facts)}
+            "open_enums": open_enums, "changes": changes, "stamp": stamp, **current(facts)}
 
 
 def document_findings(base: dict, major: int, rev: int) -> list[str]:
@@ -1422,16 +1617,21 @@ def erratum_of(breaks: list[str], reason: str | None,
 
 
 def judge_write(old: dict | None, facts: dict, major: int, rev: int, reason: str | None,
-                prove=None, *, released: Collection[int]) -> tuple[dict, list[str]]:
+                prove=None, *, released: Collection[int], stamp: dict | None = None,
+                recorded: dict | None = None) -> tuple[dict, list[str]]:
     """The baseline --write makes from 'facts' (a probe's) at the source's ABI major 'major' and
     revision 'rev', and the refusals that keep it from writing (section The ABI major). 'released'
     is the majors a release has shipped: a break of one of them moves the major, a break of any
     other the revision alone. 'prove' reads the guards of removed functions for an erratum
-    (guard_prover)."""
+    (guard_prover). 'stamp' is the default build's stamp the baseline records, 'recorded' the one
+    'old' records (recorded_stamp): a change between them is an addition or a break as a change of
+    the headers is (stamp_change)."""
     if old is None:
-        return document(major, rev, sorted(OPEN_ENUMS), [], facts), []
+        return document(major, rev, sorted(OPEN_ENUMS), [], facts, stamp), []
     was = major_of(old)
     adds, breaks = classify(old, in_notation(old, facts), set(old.get("open_enums", [])))
+    stamp_adds, stamp_breaks = stamp_change(recorded, stamp)
+    adds, breaks = adds + stamp_adds, breaks + stamp_breaks
     refusals, erratum, held = [], [], []
     if major < was:
         refusals.append(f"WZ_CAPI_PICO_ABI_MAJOR is {major}, below the major {was} the baseline "
@@ -1468,15 +1668,17 @@ def judge_write(old: dict | None, facts: dict, major: int, rev: int, reason: str
     elif breaks and reason:
         changes.append({"major": major, "revision": rev, "reason": reason, "breaks": breaks})
     open_enums = sorted(set(old.get("open_enums", [])) | OPEN_ENUMS)
-    return document(major, rev, open_enums, changes, facts), refusals
+    return document(major, rev, open_enums, changes, facts, stamp), refusals
 
 
 def judge_history(before: dict | None, after: dict, facts: dict | None = None,
-                  prove=None, *, released: Collection[int]) -> list[str]:
+                  prove=None, *, released: Collection[int],
+                  recorded: dict | None = None) -> list[str]:
     """A committed baseline's own change, judged as --write judges one at the major and revision
     the baseline records. A change of format is judged against 'facts', the probe of the headers
     the baseline is for (Unjudged without it), since only that reading holds both notations;
-    'prove' reads an erratum's guards."""
+    'prove' reads an erratum's guards; 'recorded' is the default build's stamp 'before' records
+    (recorded_stamp), which 'after' records too unless it holds one of its own."""
     if before is None:
         return []
     if set(before.get("open_enums", [])) - set(after.get("open_enums", [])):
@@ -1500,7 +1702,8 @@ def judge_history(before: dict | None, after: dict, facts: dict | None = None,
     else:
         read = facts
     return judge_write(before, read, major_of(after), after.get("revision", 0), reason, prove,
-                       released=released)[1]
+                       released=released, stamp=recorded_stamp(after, lambda: recorded),
+                       recorded=recorded)[1]
 
 
 def committed(path: pathlib.Path, rev: str) -> dict | None:
@@ -1548,11 +1751,8 @@ def probe_all(jobs: list[tuple[str, dict, str]]) -> dict[tuple[str, str], dict]:
     directory and its own reading of their output, so they run side by side in processes (the
     reading is Python, which threads would serialise); a probe that fails raises here as it
     would alone."""
-    with concurrent.futures.ProcessPoolExecutor(max_workers=min(len(jobs), os.cpu_count() or 1)
-                                                or 1) as pool:
-        futures = {(arm, target): pool.submit(probe, spec["headers"][target], target)
-                   for arm, spec, target in jobs}
-        return {key: future.result() for key, future in futures.items()}
+    return side_by_side(probe, {(arm, target): (spec["headers"][target], target)
+                                for arm, spec, target in jobs}, wz_jobs.process_pool)
 
 
 def undeclared_enums(base: dict, declared: frozenset) -> list[str]:
@@ -1574,6 +1774,10 @@ def cmd_check(against: str | None) -> int:
     findings, deferred, expected = [], [], set()
     why_not = compiler()
     since = against or merge_base()
+    records = declared()
+    seen_adds: list[str] = []
+    seen_breaks: list[str] = []
+    stamps: list[dict | None] = []
     no_arms = interpreter()
     if REQUIRED and (why_not or no_arms):
         raise Refusal(f"required (WZ_C0_REQUIRE or WZ_KCONFIG_REQUIRE set) but {no_arms or why_not}")
@@ -1595,15 +1799,19 @@ def cmd_check(against: str | None) -> int:
         if base is None:
             findings.append(f"{path.relative_to(ROOT)}: no baseline for arm {arm} on {target}")
             continue
+        stamps.append(recorded_stamp(base, lambda path=path: pinned_when_written(path)))
         findings += [f"{path.name}: {line}" for line in undeclared_enums(base, OPEN_ENUMS)]
         findings += [f"{path.name}: {line}" for line in document_findings(base, major, rev)]
         if since:
+            before = committed(path, since)
+            was = None if before is None else recorded_stamp(
+                before, lambda path=path: pinned_when_written(path, since))
             try:
                 findings += [f"{path.name} since {since[:10]}: {r}"
-                             for r in judge_history(committed(path, since), base,
-                                                    facts.get((arm, target)),
+                             for r in judge_history(before, base, facts.get((arm, target)),
                                                     guard_prover(spec["headers"][target], target,
-                                                                 why_not), released=released)]
+                                                                 why_not), released=released,
+                                                    recorded=was)]
             except Unjudged as err:
                 deferred.append(f"{arm} on {target}: its change since {since[:10]} is not "
                                 f"judged: {err}")
@@ -1612,12 +1820,26 @@ def cmd_check(against: str | None) -> int:
             continue
         adds, breaks = classify(base, in_notation(base, facts[(arm, target)]),
                                 set(base.get("open_enums", [])))
+        if records:
+            # The checkout's declared change, which its landing writes into the baselines.
+            seen_adds += [f"{path.name}: {line}" for line in adds]
+            seen_breaks += [f"{path.name}: {line}" for line in breaks]
+            continue
         findings += [f"{path.name}: {line}" for line in breaks[:20]]
         if len(breaks) > 20:
             findings.append(f"{path.name}: {len(breaks) - 20} more break(s)")
         if adds:
             findings.append(f"{path.name}: {len(adds)} addition(s) the baseline does not record "
-                            f"(first: {adds[0]}); move the revision and --write")
+                            f"(first: {adds[0]}), and no pending record declares them: a change of "
+                            "the headers lands with one (docs/abi/pending/)")
+    stamp_adds, stamp_breaks = stamp_against(stamps, pinned_stamp())
+    if records and facts:
+        findings += kind_findings(seen_adds + stamp_adds, seen_breaks + stamp_breaks, records)
+    if not records:
+        findings += [f'{line}, which the baselines do not record, and no pending record declares '
+                     'change = "break"' for line in stamp_breaks]
+        findings += [f'{line}, which the baselines do not record, and no pending record declares '
+                     'change = "addition"' for line in stamp_adds]
     if facts:
         findings += cxx_findings(every, facts, deferred)
         findings += rule_lines(facts)
@@ -1654,6 +1876,35 @@ def cxx_findings(every: list, facts: dict, deferred: list[str]) -> list[str]:
     return found
 
 
+def restated(doc: dict, revision: int, reason: str) -> dict | None:
+    """'doc' with 'reason' as the reason of each of its changes of 'revision' that states one (a
+    change of notation states none), or None when it records no such change."""
+    changes = doc.get("changes", [])
+    at = [i for i, change in enumerate(changes)
+          if change.get("revision") == revision and change.get("reason") != NOTATION_CHANGE]
+    if not at:
+        return None
+    return dict(doc, changes=[dict(change, reason=reason) if i in at else change
+                              for i, change in enumerate(changes)])
+
+
+def cmd_restate(revision: int, reason: str) -> int:
+    if not reason.strip():
+        print("capi_abi_baseline_gate: NOT WRITTEN --restate needs a reason")
+        return 1
+    written = 0
+    for path in sorted(BASELINES.glob("*.json")):
+        doc = restated(load(path) or {}, revision, reason)
+        if doc is not None:
+            path.write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8")
+            written += 1
+    if not written:
+        print(f"capi_abi_baseline_gate: NOT WRITTEN no baseline records a change of revision {revision}")
+        return 1
+    print(f"capi_abi_baseline_gate: restated revision {revision} in {written} baseline(s)")
+    return 0
+
+
 def cmd_write(reason: str | None) -> int:
     major, rev, released = source_version()
     BASELINES.mkdir(parents=True, exist_ok=True)
@@ -1662,6 +1913,25 @@ def cmd_write(reason: str | None) -> int:
     every = pairs()
     facts = {} if why_not else probe_all([(arm, spec, target)
                                           for arm, spec, target, held, _ in every if held])
+    pinned = pinned_stamp()
+    recorded: dict[pathlib.Path, dict | None] = {}
+    if facts:
+        seen_adds: list[str] = []
+        seen_breaks: list[str] = []
+        for (arm, target), read in sorted(facts.items()):
+            path = baseline_path(arm, target)
+            old = load(path)
+            if old is not None:
+                recorded[path] = recorded_stamp(old, lambda path=path: pinned_when_written(path))
+                adds, breaks = classify(old, in_notation(old, read), set(old.get("open_enums", [])))
+                seen_adds += [f"{path.name}: {line}" for line in adds]
+                seen_breaks += [f"{path.name}: {line}" for line in breaks]
+        stamp_adds, stamp_breaks = stamp_against(recorded.values(), pinned)
+        undeclared = kind_findings(seen_adds + stamp_adds, seen_breaks + stamp_breaks, declared())
+        for line in undeclared:
+            print(f"capi_abi_baseline_gate: NOT WRITTEN {line}")
+        if undeclared:
+            return 1
     for arm, spec, target, held, why_held in every:
         if not held:
             if held is None:
@@ -1672,7 +1942,8 @@ def cmd_write(reason: str | None) -> int:
             continue
         path = baseline_path(arm, target)
         doc, why = judge_write(load(path), facts[(arm, target)], major, rev, reason,
-                               guard_prover(spec["headers"][target], target, None), released=released)
+                               guard_prover(spec["headers"][target], target, None), released=released,
+                               stamp=pinned, recorded=recorded.get(path))
         if why:
             refusals += [f"{path.name}: {w}" for w in why]
             continue
@@ -1714,6 +1985,7 @@ typedef struct z_named_t { int32_t a; } z_named_t;
 int z_named_take(z_named_t in);
 typedef struct z_array_t { uint8_t id[16]; uint8_t grid[2][3]; } z_array_t;
 int z_array_take(z_array_t in);
+#define ZEXT_ALL_ONES UINT64_MAX
 """
 # Declarations a shipped header makes whose first token a macro of another file writes: stdbool.h's
 # bool, and a shipped macro that pastes the declared name. Through SELFTEST_OUTSIDE, outside.h in
@@ -1852,6 +2124,11 @@ def selftest_prover(header: str, included: dict[str, str] | None = None):
     return prove
 
 
+def selftest_linkage_of(header: str, _functions: list[str]) -> list[str]:
+    """`selftest_linkage` in the shape `linkage_all` calls `linkage` in."""
+    return selftest_linkage(header)
+
+
 def selftest_linkage(header: str) -> list[str]:
     """The C++ linkage findings of a fixture header, over the functions its C probe accepts."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -1859,6 +2136,91 @@ def selftest_linkage(header: str) -> list[str]:
         (work / "probe_head.c").write_text(header, encoding="utf-8")
         facts = probe_in(work, TARGETS[CXX_TARGET]["flags"], [], [str(work.resolve())])
         return linkage_in(work, [], sorted(facts["functions"]))
+
+
+def kind_arms(expect) -> None:
+    """The rules of section Declared changes on classify's lines, which need no compiler."""
+    def record(name: str, change: str, adds: tuple = (), retires: tuple = ()) -> dict:
+        return {"name": name, "change": change, "adds": list(adds), "retires": list(retires)}
+
+    numbers = ["a.json: macro ZEXT_ABI_REVISION: = 19 -> = 20",
+               "a.json: macro ZEXT_INTERFACE_MINOR: = 3 -> = 4"]
+    name = "a.json: function zext_send added"
+    layout = "a.json: function zext_send: int (int) -> int (long)"
+    addition, meaning, broke = record("a", "addition"), record("m", "meaning"), record("b", "break")
+
+    def says(found: list[str], *needles: str) -> bool:
+        return len(found) == len(needles) and all(n in f for n, f in zip(needles, found))
+
+    expect("declared: an addition with a new name passes",
+           kind_findings([name, *numbers], [], [addition]) == [])
+    expect("declared: an addition that numbers a capability passes",
+           kind_findings(numbers, [], [record("a", "addition", adds=("x",))]) == [])
+    expect("declared: a meaning with no change of the surface passes",
+           kind_findings(numbers, [], [meaning]) == [])
+    expect("declared: a break with a break passes", kind_findings([name], [layout], [broke]) == [])
+    expect("declared: a break that retires a capability passes",
+           kind_findings(numbers, [], [record("b", "break", retires=("x",))]) == [])
+    expect("declared: an addition and a meaning of one landing pass together",
+           kind_findings([name], [], [addition, meaning]) == [])
+    expect("declared: an addition with no new name is refused as a meaning",
+           says(kind_findings(numbers, [], [addition]), 'a: change = "addition"'))
+    expect("declared: a break with no break is refused as a meaning",
+           says(kind_findings(numbers, [], [broke]), 'b: change = "break"'))
+    expect("declared: a break under an addition is refused",
+           says(kind_findings([name], [layout], [addition]), 'declares change = "break"'))
+    expect("declared: a new name under a meaning alone is refused",
+           says(kind_findings([name], [], [meaning]), 'declares change = "addition"'))
+    expect("declared: a break under a meaning is refused",
+           says(kind_findings([], [layout], [meaning]), 'declares change = "break"'))
+    expect("declared: a change no record declares is refused",
+           says(kind_findings([name], [layout], []), 'declares change = "break"',
+                'declares change = "addition"'))
+    expect("declared: the numbers a landing writes are no change",
+           kind_findings(numbers, ["a.json: macro ZEXT_ABI_MAJOR: = 1 -> = 2"], []) == [])
+
+    stated = {"multi_thread": True, "unstable_api": True, "admin_space": False}
+    shrunk = stamp_change(stated, {**stated, "unstable_api": False})
+    expect("stamp: a capability the default build stated on and states off is a break",
+           shrunk == ([], ["abi_stamp_gate.py: the default build's stamp unstable_api: "
+                           "True -> False"]))
+    expect("stamp: a capability turned on and a key added are additions",
+           stamp_change(stated, {**stated, "admin_space": True, "shared_memory": False})
+           == (["abi_stamp_gate.py: the default build's stamp admin_space: False -> True",
+                "abi_stamp_gate.py: the default build's stamp shared_memory added"], []))
+    expect("stamp: a key gone is a break",
+           stamp_change(stated, {"multi_thread": True, "unstable_api": True})
+           == ([], ["abi_stamp_gate.py: the default build's stamp admin_space removed"]))
+    expect("stamp: no change where the pin did not move, or one side pins none",
+           stamp_change(stated, dict(stated)) == ([], [])
+           and stamp_change(None, stated) == ([], []) and stamp_change(stated, None) == ([], []))
+    expect("declared: a break whose ground is the default build's stamp alone passes",
+           kind_findings(numbers + shrunk[0], shrunk[1], [broke]) == [])
+    still = stamp_change(stated, dict(stated))
+    expect("declared: a break with no break of the headers or of the stamp is refused",
+           says(kind_findings(numbers + still[0], still[1], [broke]), 'b: change = "break"'))
+    expect("declared: the stamp's break under an addition is refused",
+           says(kind_findings([name, *shrunk[0]], shrunk[1], [addition]),
+                'declares change = "break"'))
+
+    def unasked() -> dict:
+        raise AssertionError("a baseline that records its stamp asks for no pin from history")
+
+    off = {**stated, "unstable_api": False}
+    on_record = recorded_stamp({"stamp": stated}, unasked)
+    expect("stamp: one the merge base pins as the checkout does, shrunk against what the last "
+           "baseline records, is a break",
+           stamp_change(off, dict(off)) == ([], []) and stamp_against([on_record], off) == shrunk)
+    expect("stamp: a baseline written before baselines recorded it reads the pin when written",
+           recorded_stamp({}, lambda: stated) == stated)
+    expect("stamp: baselines that record one stamp give each line once",
+           stamp_against([on_record, dict(stated)], off) == shrunk)
+    filed = stamp_against([recorded_stamp({"stamp": off}, unasked)], off)
+    expect("declared: a break the baselines already record is refused as a second record",
+           filed == ([], []) and says(kind_findings(numbers + filed[0], filed[1], [broke]),
+                                      'b: change = "break"'))
+    expect("declared: a break that landed with no record is recorded late against the baselines",
+           kind_findings(numbers, stamp_against([on_record], off)[1], [broke]) == [])
 
 
 def cmd_selftest() -> int:
@@ -1870,6 +2232,26 @@ def cmd_selftest() -> int:
         if not ok:
             failures.append(label)
 
+    def macro_moves(name: str, old: str, new: str) -> tuple[list[str], list[str]]:
+        return classify({"macros": {name: old}}, {"macros": {name: new}}, set())
+
+    expect("a capability macro turned on is an addition, of either prefix",
+           macro_moves("ZEXT_FEATURE_LOG_SINK", "= 0", "= 1")
+           == (["macro ZEXT_FEATURE_LOG_SINK: = 0 -> = 1"], [])
+           and macro_moves("Z_FEATURE_QUERY", "= 0", "= 1")
+           == (["macro Z_FEATURE_QUERY: = 0 -> = 1"], []))
+    expect("a capability macro turned off is a break",
+           macro_moves("ZEXT_FEATURE_LOG_SINK", "= 1", "= 0")
+           == ([], ["macro ZEXT_FEATURE_LOG_SINK: = 1 -> = 0"]))
+    expect("a capability macro moved other than off to on is a break, and so is any other macro",
+           macro_moves("ZEXT_FEATURE_LOG_SINK", "= 1", "= 2")[1]
+           and macro_moves("ZEXT_FEATURE_LOG_SINK", "= 0", "= 2")[1]
+           and macro_moves("ZEXT_HAS_LOG_SINK", "= 0", "= 1")[1])
+    turned_on = ["host-peer-ext--x86-windows.json: macro ZEXT_FEATURE_LOG_SINK: = 0 -> = 1"]
+    expect("capabilities turned on are covered by a record of an addition and need one",
+           not kind_findings(turned_on, [], [{"name": "doors", "change": "addition",
+                                              "adds": [], "retires": []}])
+           and kind_findings(turned_on, [], []) != [])
     expect("an anonymous struct is keyed by its typedef on every target",
            Model(selftest_dies(None)).label(1) == "struct <z_bytes_t>"
            and Model(selftest_dies("z_bytes_t")).label(1) == "struct <z_bytes_t>")
@@ -1883,6 +2265,10 @@ def cmd_selftest() -> int:
                       "#endif"])
     expect("a declaration's guards are read without the include guard, an #else as its #if false",
            enclosing_conditions(nested, 6) == ["!(defined(A) && A == 1)"])
+    expect("a udata constant reads unsigned whether readelf printed it signed (2.38) or not (2.42)",
+           attr_value("(udata) -1") == attr_value("(udata) 18446744073709551615")
+           == "18446744073709551615"
+           and attr_value("(sdata) -1") == "-1" and attr_value("(udata) 7") == "7")
     expect("a header in a directory under a shipped include directory is shipped, a sibling tree not",
            in_shipped("/w/include/zext/errors.h", ["/w/include"])
            and not in_shipped("/w/include2/zext.h", ["/w/include"]))
@@ -1915,6 +2301,7 @@ def cmd_selftest() -> int:
            and len(document_findings(recorded, 2, 4)) == 1
            and len(document_findings(dict(recorded, frozen=True), 2, 3)) == 1
            and len(document_findings(unrecorded, 1, 3)) == 1)
+    kind_arms(expect)
     why_not = compiler()
     if REQUIRED and why_not:
         raise Refusal(f"required (WZ_C0_REQUIRE or WZ_KCONFIG_REQUIRE set) but {why_not}")
@@ -1935,6 +2322,8 @@ def cmd_selftest() -> int:
     expect("an array member is spelled with its length in each dimension",
            spelled["types"].get("struct <z_array_t>")
            == "struct <z_array_t> size=22 {id@0:uint8_t[16]; grid@16:uint8_t[2][3]}")
+    expect("a macro of UINT64_MAX is read as its unsigned value",
+           spelled["macros"].get("ZEXT_ALL_ONES") == "= 18446744073709551615")
     expect("an anonymous struct passed by value is held under its typedef's key",
            "struct <z_anon_t>" in spelled["types"]
            and spelled["types"].get("z_anon_t") == "typedef z_anon_t = struct <z_anon_t>")
@@ -2110,6 +2499,24 @@ def cmd_selftest() -> int:
     base, why = judge_write(None, first, 1, 1, None, released=shipped)
     expect("a first baseline is written under the source's major, with the keys --write writes",
            not why and base["major"] == 1 and tuple(base) == DOC_KEYS)
+    stated = {"multi_thread": True, "unstable_api": True}
+    off = {**stated, "unstable_api": False}
+    on = {**base, "stamp": stated}
+    doc, why = judge_write(on, first, 1, 2, "fixture", released=(), stamp=off, recorded=stated)
+    expect("a stamp's break is written with its reason, the revision moved, and the stamp recorded",
+           not why and doc["stamp"] == off
+           and doc["changes"][-1]["breaks"] == ["abi_stamp_gate.py: the default build's stamp "
+                                                "unstable_api: True -> False"])
+    expect("a stamp's break is refused without a reason, or with the revision unmoved",
+           judge_write(on, first, 1, 2, None, released=(), stamp=off, recorded=stated)[1]
+           and judge_write(on, first, 1, 1, "fixture", released=(), stamp=off,
+                           recorded=stated)[1])
+    expect("a stamp unmoved is no change of the baseline",
+           not judge_write(on, first, 1, 1, None, released=(), stamp=stated, recorded=stated)[1])
+    expect("a baseline whose stamp was changed by hand, with no reason, is refused",
+           judge_history(on, {**on, "stamp": off}, released=(), recorded=stated) != [])
+    expect("a baseline written by --write with the stamp's break is accepted",
+           judge_history(on, doc, released=(), recorded=stated) == [])
     base["open_enums"] = ["z_open_e"]
 
     def refused(header: str, rev: int = 2, reason: str | None = None, major: int = 1) -> bool:
@@ -2214,6 +2621,25 @@ def cmd_selftest() -> int:
                                                       "int z_only_c(int *restrict p);\ntypedef"))
     expect("a header only C reads is a C++ compile finding",
            len(c_only) == 1 and c_only[0].startswith("the headers do not compile as C++"))
+    alone = {"linked": [], "unlinked": unlinked}
+    calls = {"linked": (SELFTEST_LINKED + inline, []), "unlinked": (SELFTEST_HEADER + inline, [])}
+    # Red if a probe's findings land under another key than the probe's.
+    expect("the probes side by side find what each finds alone, each under its key",
+           side_by_side(selftest_linkage_of, calls, wz_jobs.SerialPool) == alone)
+    noted = {"revision": 1, "reason": NOTATION_CHANGE}
+    stated = {"major": 1, "revision": 2, "reason": "a: A break, approved by a session: why", "breaks": ["b"]}
+    other = {"major": 1, "revision": 3, "reason": "c: why", "breaks": ["d"]}
+    doc = dict(base, changes=[noted, dict(stated, revision=1), stated, other])
+    again = restated(doc, 2, "a: A break, approved by the owner: why")
+    expect("a restatement rewrites the reason of its revision's changes and nothing else",
+           again is not None and again["changes"] == [noted, dict(stated, revision=1),
+                                                       dict(stated, reason="a: A break, approved by the owner: why"),
+                                                       other]
+           and {k: v for k, v in again.items() if k != "changes"} == {k: v for k, v in doc.items() if k != "changes"}
+           and doc["changes"][2] == stated)
+    expect("a restatement of a revision a baseline records no stated change of writes nothing",
+           restated(doc, 4, "why") is None and restated(dict(base, changes=[noted]), 1, "why") is None
+           and restated({}, 1, "why") is None)
     expect("a mangled symbol names its function",
            mangled_function("_Z6z_takePK9z_sized_t9z_plain_t") == "z_take"
            and mangled_function("_ZL8z_inlinev") == "z_inline"
@@ -2234,6 +2660,8 @@ def main(argv: list[str]) -> int:
             return cmd_check(against)
         if args == ["--write"] or (len(args) == 3 and args[:2] == ["--write", "--reason"]):
             return cmd_write(args[2] if len(args) == 3 else None)
+        if len(args) == 4 and args[0] == "--restate" and args[1].isdigit() and args[2] == "--reason":
+            return cmd_restate(int(args[1]), args[3])
         if args[0] == "--selftest":
             return cmd_selftest()
     except Refusal as err:

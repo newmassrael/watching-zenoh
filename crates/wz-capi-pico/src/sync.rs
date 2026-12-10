@@ -52,18 +52,6 @@ use crate::os;
 use crate::platform::z_clock_t;
 use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
 
-/// pico `_Z_ERR_SYSTEM_GENERIC` (`utils/result.h:84`) — what
-/// `_Z_CHECK_SYS_ERR` returns for any non-zero `pthread_*` result. Reproduced
-/// exactly rather than collapsed onto [`crate::result::Z_ERR_GENERIC`]: a
-/// caller distinguishing "the system refused" from "zenoh refused" reads this
-/// code, and pico's own value is the only one that answers correctly.
-pub const Z_ERR_SYSTEM_GENERIC: ZResult = -80;
-
-/// pico `Z_ETIMEDOUT` (`utils/result.h:96`) — the ONE non-generic outcome
-/// `z_condvar_wait_until` reports, and the reason it exists as a distinct
-/// export from `z_condvar_wait`.
-pub const Z_ETIMEDOUT: ZResult = -71;
-
 // ---------------------------------------------------------------------------
 // Mutex
 // ---------------------------------------------------------------------------
@@ -274,8 +262,8 @@ pub unsafe extern "C" fn z_condvar_wait(
 
 /// Wait until an ABSOLUTE monotonic deadline (pico `z_condvar_wait_until`).
 ///
-/// A timeout is [`Z_ETIMEDOUT`] and NOT the generic system error, because that
-/// distinction is the whole point of the call: pico special-cases the timeout
+/// A timeout is [`Z_ETIMEDOUT`](crate::result::Z_ETIMEDOUT) and NOT the generic system error,
+/// because that distinction is the whole point of the call: pico special-cases the timeout
 /// ahead of its generic system-error check (`system.c:199-203` on a Unix,
 /// `system.c:223-229` on Windows), and a caller that cannot tell "deadline
 /// reached" from "the system refused" has no way to decide whether to retry.
@@ -488,6 +476,7 @@ pub unsafe extern "C" fn z_internal_condvar_null(cv: *mut z_owned_condvar_t) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::result::Z_ETIMEDOUT;
 
     // The ABI claim this module rests on, that the owned structs a C program
     // stack-allocates through pico's header are the sizes of the host's own objects,
@@ -556,13 +545,10 @@ mod tests {
             assert_eq!(z_task_detach(z_task_move(&mut task)), Z_OK);
             assert!(task == os::TASK_NULL, "a detached task is zeroed");
         }
-        let started = std::time::Instant::now();
+        // No deadline: a thread that never ran is a hang the lane's progress limit ends, where a
+        // bound of the wall clock would fail a run whose host was only slow to schedule it.
         while !RAN.load(Ordering::SeqCst) {
-            assert!(
-                started.elapsed() < std::time::Duration::from_secs(5),
-                "the detached thread never ran"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            std::thread::yield_now();
         }
     }
 
@@ -691,10 +677,7 @@ mod tests {
 
             let past = crate::platform::z_clock_now();
             assert_eq!(crate::platform::z_sleep_ms(20), Z_OK);
-            assert_eq!(
-                z_condvar_wait_until(z_condvar_loan_mut(&mut cv), z_mutex_loan_mut(&mut m), &past),
-                Z_ETIMEDOUT
-            );
+            assert_eq!(wait_out(&mut cv, &mut m, &past), Z_ETIMEDOUT);
 
             // A FUTURE monotonic deadline must actually wait. Measured, because
             // "it returned Z_ETIMEDOUT" alone cannot tell a correct clock from
@@ -702,10 +685,7 @@ mod tests {
             let started = std::time::Instant::now();
             let mut soon = crate::platform::z_clock_now();
             crate::platform::z_clock_advance_ms(&mut soon, 150);
-            assert_eq!(
-                z_condvar_wait_until(z_condvar_loan_mut(&mut cv), z_mutex_loan_mut(&mut m), &soon),
-                Z_ETIMEDOUT
-            );
+            assert_eq!(wait_out(&mut cv, &mut m, &soon), Z_ETIMEDOUT);
             assert!(
                 started.elapsed() >= std::time::Duration::from_millis(100),
                 "a future monotonic deadline returned in {:?}; the condvar is not \
@@ -716,6 +696,28 @@ mod tests {
             assert_eq!(z_mutex_unlock(z_mutex_loan_mut(&mut m)), Z_OK);
             assert_eq!(z_condvar_drop(z_condvar_move(&mut cv)), Z_OK);
             assert_eq!(z_mutex_drop(z_mutex_move(&mut m)), Z_OK);
+        }
+    }
+
+    /// A wait on `cv` until `deadline`, waited again over each wake that is no timeout: a timed
+    /// wait may return early with no signal (a spurious wake, which POSIX allows), and no signal is
+    /// sent here, so only the deadline ends it. Its answer: the first that is not `Z_OK`.
+    ///
+    /// # Safety
+    /// `cv` and `m` are initialised, and `m` is held by the calling thread.
+    unsafe fn wait_out(
+        cv: &mut z_owned_condvar_t,
+        m: &mut z_owned_mutex_t,
+        deadline: &crate::platform::z_clock_t,
+    ) -> ZResult {
+        loop {
+            // SAFETY: the caller's.
+            let answer = unsafe {
+                z_condvar_wait_until(z_condvar_loan_mut(cv), z_mutex_loan_mut(m), deadline)
+            };
+            if answer != Z_OK {
+                return answer;
+            }
         }
     }
 

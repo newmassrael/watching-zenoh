@@ -73,8 +73,8 @@ pub struct PublishOptions<'a> {
     pub links: LinkRestriction,
     /// The retry the publish makes when no link had room (policy `publisher-admission-retry`).
     /// `None` (the default, and upstream's behaviour) waits for room on every link as before; a
-    /// retry offers the frame without waiting and, when no link queued it, again to the links
-    /// that had no room (see [`AdmissionRetry`]). An engine with one link per node applies it
+    /// retry offers the frame without waiting and, when some link had no room, again to those
+    /// links alone, each on its own (see [`AdmissionRetry`]). An engine with one link per node applies it
     /// per face; the loopback leg is not a link and has no queue to lack room in.
     #[cfg(feature = "publish-statements")]
     pub admission_retry: Option<AdmissionRetry>,
@@ -698,49 +698,65 @@ impl<'a> PublishOptions<'a> {
         }
     }
 
-    /// The sample a publish on `keyexpr` of `payload` delivers to the session's OWN subscribers
+    /// The record a publish on `keyexpr` of `payload` hands the session's OWN subscribers
     /// (`vendor/zenoh-pico/src/session/loopback.c` @ `_z_session_deliver_push_locally`):
-    /// a Put or a Del on the key, with every metadata field the options carry. Shared by every
-    /// engine's loopback leg, so the loopback carries what the wire would compose and no
-    /// engine decides it for itself.
+    /// a Put or a Del on the key, with every metadata field the options carry. Every part is a
+    /// borrow of the call's key and payload or of these options, so handing it to the subscribers
+    /// takes nothing from the heap: a subscriber that keeps the sample copies what it keeps
+    /// ([`crate::sample::Sample::from_record`]), as it keeps a peer's. Shared by every engine's
+    /// loopback leg, so the loopback carries what the wire would compose and no engine decides it
+    /// for itself.
     ///
-    /// Every field flows through its feature gate, read through [`Self::push_metadata`], the
+    /// Every field flows through the feature gate [`Self::push_metadata`] reads it through, the
     /// bundle the wire leg reads, so the two legs cannot gate a field differently (R311y308).
     /// Encoding is Put-only on the wire (a Del has no slot for it, as zenoh-pico's
-    /// `_z_msg_del_t` has none), so a Del's loopback sample has none either.
-    #[cfg(feature = "alloc")]
+    /// `_z_msg_del_t` has none), so a Del's loopback record has none either, and no payload.
+    /// The timestamp stack is the loopback leg's, not the wire's: the session's own subscribers
+    /// are not reached through the routing of the node.
+    pub fn loopback_record<'r>(
+        &'r self,
+        keyexpr: &'r str,
+        payload: &'r [u8],
+    ) -> crate::sink::SampleRef<'r> {
+        let put = self.kind == SampleKind::Put;
+        crate::sink::SampleRef {
+            timestamp: gated_timestamp(self.timestamp.as_ref())
+                .map(|timestamp| (timestamp.time, timestamp.zid.as_slice())),
+            encoding: gated_encoding(self.encoding.as_ref().map(PublishEncoding::view))
+                .filter(|_| put)
+                .map(|encoding| (encoding.packed_id, encoding.schema)),
+            source_info: gated_source_info_lent(self.source_info.as_ref()),
+            attachment: gated_attachment(self.attachment),
+            qos: gated_qos(self.qos),
+            #[cfg(feature = "pubsub-ts-stack")]
+            ts_stack: self.ts_stack.as_ref(),
+            ..crate::sink::SampleRef::new(
+                keyexpr,
+                if put { payload } else { &[] },
+                self.kind,
+                self.reliability,
+            )
+        }
+    }
+
+    /// [`Self::loopback_record`] for a payload held in a shared value the caller owns, such as a
+    /// chunk of shared memory as its subscribers view it: a subscriber that keeps the sample takes
+    /// a second reference to the value rather than a copy of its bytes.
+    pub fn loopback_record_shared<'r>(
+        &'r self,
+        keyexpr: &'r str,
+        payload: &'r crate::link::RxBytes,
+    ) -> crate::sink::SampleRef<'r> {
+        crate::sink::SampleRef {
+            payload_shared: Some(payload),
+            ..self.loopback_record(keyexpr, payload)
+        }
+    }
+
+    /// The sample [`Self::loopback_record`] hands the session's own subscribers, kept whole: for
+    /// a leg that hands its subscribers an owned sample.
     pub fn loopback_sample(&self, keyexpr: &str, payload: &[u8]) -> crate::sample::Sample {
-        use crate::sample::Sample;
-        let mut sample = match self.kind {
-            SampleKind::Put => Sample::new_put(keyexpr, payload.to_vec()),
-            SampleKind::Del => Sample::new_del(keyexpr),
-        };
-        sample = sample.with_reliability(self.reliability);
-        let meta = self.push_metadata();
-        if let Some(timestamp) = meta.timestamp {
-            sample = sample.with_timestamp(timestamp.clone());
-        }
-        if self.kind == SampleKind::Put {
-            if let Some(encoding) = meta.encoding {
-                sample = sample.with_encoding(encoding.to_hint());
-            }
-        }
-        if let Some(source_info) = meta.source_info {
-            sample = sample.with_source_info(source_info);
-        }
-        if let Some(attachment) = meta.attachment {
-            sample = sample.with_attachment(attachment);
-        }
-        if let Some(qos) = meta.qos {
-            sample = sample.with_qos(qos);
-        }
-        // The stack of the loopback leg, not the wire's: the session's own subscribers are not
-        // reached through the routing of the node.
-        #[cfg(feature = "pubsub-ts-stack")]
-        if let Some(ts_stack) = self.ts_stack.clone() {
-            sample = sample.with_ts_stack(ts_stack);
-        }
-        sample
+        crate::sample::Sample::from_record(&self.loopback_record(keyexpr, payload))
     }
 
     /// What a Put needs to be sent when it is plain apart from its QoS, worked out once: a holder
@@ -1058,6 +1074,9 @@ impl From<SendWireError> for PublishError {
             SendWireError::HeldConduit => PublishError::HeldConduit,
             SendWireError::Expired => PublishError::Expired,
             SendWireError::NoRoom => PublishError::NoRoom,
+            // Answered of a request or a liveliness get's Interest alone, never of a publication:
+            // a link's gate that refuses one consumes it as sent.
+            SendWireError::EgressRefused => PublishError::TransportUnavailable,
         }
     }
 }
@@ -1100,6 +1119,7 @@ macro_rules! metadata_gated {
 metadata_gated!(gated_timestamp, "pubsub-timestamp", &TimestampHint);
 metadata_gated!(gated_encoding, "pubsub-encoding", EncodingRef<'_>);
 metadata_gated!(gated_source_info, "pubsub-source-info", SourceInfo);
+metadata_gated!(gated_source_info_lent, "pubsub-source-info", &SourceInfo);
 metadata_gated!(gated_attachment, "pubsub-attachment", &[u8]);
 metadata_gated!(gated_qos, "pubsub-qos", QosLevel);
 
@@ -1248,6 +1268,78 @@ mod plain_put_tests {
             Some(PublishEncoding::Owned(own)) => own.schema.as_deref().map(<[u8]>::as_ptr),
             _ => None,
         }
+    }
+
+    /// The record a put hands the session's own subscribers lends the put's key and payload where
+    /// they lie, and the metadata where the options hold it; a delete's carries no payload and no
+    /// encoding; a shared payload is named so a keeper takes a reference to it. The kept sample is
+    /// the record kept. Turned red by a record that copies a part, or a delete given the put's
+    /// payload or encoding.
+    #[test]
+    fn the_loopback_record_lends_the_parts_of_the_publish() {
+        let payload = b"payload";
+        #[cfg_attr(not(feature = "pubsub-encoding"), allow(unused_mut))]
+        let mut put = PublishOptions::put();
+        #[cfg(feature = "pubsub-encoding")]
+        {
+            put = put.with_encoding(EncodingHint {
+                packed_id: 7,
+                schema: Some(alloc::vec![1, 2]),
+            });
+        }
+        let record = put.loopback_record("demo/k", payload);
+        assert_eq!(record.keyexpr, "demo/k");
+        assert_eq!(record.kind, SampleKind::Put);
+        assert_eq!(
+            record.payload.as_ptr(),
+            payload.as_ptr(),
+            "the payload is lent"
+        );
+        assert!(record.payload_shared.is_none());
+        #[cfg(feature = "pubsub-encoding")]
+        {
+            let schema = match put.encoding.as_ref() {
+                Some(PublishEncoding::Owned(own)) => own.schema.as_deref().map(<[u8]>::as_ptr),
+                _ => None,
+            };
+            assert_eq!(record.encoding.map(|(id, _)| id), Some(7));
+            assert_eq!(
+                record
+                    .encoding
+                    .and_then(|(_, schema)| schema)
+                    .map(<[u8]>::as_ptr),
+                schema,
+                "the schema is lent where the options hold it"
+            );
+        }
+        #[cfg(not(feature = "pubsub-encoding"))]
+        assert!(
+            record.encoding.is_none(),
+            "a build without it carries no encoding"
+        );
+        let kept = put.loopback_sample("demo/k", payload);
+        assert_eq!(kept.keyexpr, "demo/k");
+        assert_eq!(
+            kept.payload.as_ref(),
+            payload,
+            "the kept sample is the record kept"
+        );
+
+        let del = PublishOptions::del();
+        let record = del.loopback_record("demo/k", payload);
+        assert_eq!(record.kind, SampleKind::Del);
+        assert!(record.payload.is_empty(), "a delete carries no payload");
+        assert!(record.encoding.is_none(), "a delete carries no encoding");
+
+        let shared = crate::link::RxBytes::from(payload.to_vec());
+        let record = put.loopback_record_shared("demo/k", &shared);
+        assert!(
+            record
+                .payload_shared
+                .is_some_and(|named| core::ptr::eq(named, &shared)),
+            "the shared payload is named for a keeper"
+        );
+        assert_eq!(record.payload, payload);
     }
 
     /// The constant the engine's tests read the build from is the answer of the function it

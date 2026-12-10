@@ -13,8 +13,8 @@ use std::sync::Arc;
 
 use wz_capi_port::{
     DeclareRefusal, DeclareRequest, EntityOrder, FilterPlane, FilteredRequest, HeldDeclaration,
-    HeldKey, InterestRule, KeyAsk, KeyHold, KeyNotHeld, OwnPrefix, Refusal, SessionDrive,
-    SessionEngine, SessionKeys, SubscriberSink, WireKey,
+    HeldKey, InterestRule, KeyAsk, KeyHold, KeyNotHeld, OwnPrefix, Refusal, SessionApi,
+    SessionDrive, SessionKeys, SubscriberSink, WireKey,
 };
 use wz_session_core::declare_form::RetractionKey;
 use wz_session_core::key_arena::block_bytes;
@@ -202,10 +202,7 @@ fn holds_and_declarations_past_the_arena_leave_it_as_they_found_it() {
                     &key,
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::Subscriber {
-                        allowed_origin: Locality::Any,
-                        sink: sink(&dropped),
-                    },
+                    wz_capi_port::EntityOrder::subscriber(Locality::Any, sink(&dropped)),
                 )
                 .expect("the room given back takes the subscriber")
                 .id;
@@ -326,10 +323,7 @@ fn a_record_takes_over_the_hold_its_key_hands_of_its_own_declaration() {
                 "demo/handed/**",
                 WireKey::literal().handing_own(&handed),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: sink(&dropped),
-                },
+                wz_capi_port::EntityOrder::subscriber(Locality::Any, sink(&dropped)),
             )
             .expect("declared")
             .id;
@@ -374,10 +368,7 @@ fn a_declaration_outlives_the_program_key_until_the_last_row_naming_it_goes() {
                 "demo/holds/a",
                 WireKey::aliased_tail(id, "/a".len()),
                 Some(RetractionKey::declared(id, "/a")),
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: sink(&dropped),
-                },
+                wz_capi_port::EntityOrder::subscriber(Locality::Any, sink(&dropped)),
             )
             .expect("declared")
             .id;
@@ -386,10 +377,7 @@ fn a_declaration_outlives_the_program_key_until_the_last_row_naming_it_goes() {
                 "demo/holds/b",
                 WireKey::literal(),
                 Some(RetractionKey::declared(id, "/b")),
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: sink(&dropped),
-                },
+                wz_capi_port::EntityOrder::subscriber(Locality::Any, sink(&dropped)),
             )
             .expect("declared")
             .id;
@@ -398,10 +386,7 @@ fn a_declaration_outlives_the_program_key_until_the_last_row_naming_it_goes() {
                 "demo/holds/o",
                 WireKey::literal().with_own(KeyexprRef::by_id(id)),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: sink(&dropped),
-                },
+                wz_capi_port::EntityOrder::subscriber(Locality::Any, sink(&dropped)),
             )
             .expect("declared")
             .id;
@@ -439,10 +424,7 @@ fn a_declaration_outlives_the_program_key_until_the_last_row_naming_it_goes() {
                 "demo/holds/c",
                 WireKey::aliased_tail(again, "/c".len()),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: sink(&dropped),
-                },
+                wz_capi_port::EntityOrder::subscriber(Locality::Any, sink(&dropped)),
             )
             .expect("declared");
         SessionDrive::close(&*engine);
@@ -477,10 +459,7 @@ fn a_subscribers_row_is_the_one_holder_of_the_declaration_its_key_is_named_by() 
                 "demo/named/x",
                 WireKey::aliased_tail(id, "/x".len()),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: sink(&dropped),
-                },
+                wz_capi_port::EntityOrder::subscriber(Locality::Any, sink(&dropped)),
             )
             .expect("declared")
             .id;
@@ -531,10 +510,10 @@ fn a_liveliness_subscribers_row_holds_the_declaration_its_interest_names() {
                 "demo/alive/**",
                 WireKey::aliased_tail(id, "/**".len()),
                 None,
-                wz_capi_port::EntityOrder::LivelinessSubscriber {
-                    history: false,
-                    sink: wz_capi_port::LivelinessSink::shared(|_: LivelinessSample<'_>| {}),
-                },
+                wz_capi_port::EntityOrder::liveliness_subscriber(
+                    false,
+                    wz_capi_port::LivelinessSink::shared(|_: LivelinessSample<'_>| {}),
+                ),
             )
             .expect("the engine has liveliness")
             .id;
@@ -581,9 +560,13 @@ fn a_queryables_row_is_the_one_holder_of_the_declaration_its_key_is_named_by() {
         let dropped = Arc::new(AtomicUsize::new(0));
         let sink = || -> QueryableSink {
             let guard = Dropped(dropped.clone());
-            QueryableSink::shared(move |_query: &QueryRef<'_>, _row: wz_capi_port::QueryRow| {
-                let _held = &guard;
-            })
+            QueryableSink::shared(
+                move |_query: &QueryRef<'_>,
+                      _row: wz_capi_port::QueryRow,
+                      _queryable: wz_capi_port::QblId| {
+                    let _held = &guard;
+                },
+            )
         };
         let declare = |rest: &str| {
             engine
@@ -591,12 +574,7 @@ fn a_queryables_row_is_the_one_holder_of_the_declaration_its_key_is_named_by() {
                     &format!("demo/named{rest}"),
                     WireKey::aliased_tail(id, rest.len()),
                     None,
-                    wz_capi_port::EntityOrder::Queryable {
-                        history: false,
-                        complete: false,
-                        allowed_origin: Locality::Any,
-                        sink: sink(),
-                    },
+                    wz_capi_port::EntityOrder::queryable(Locality::Any, false, false, sink()),
                 )
                 .map(|declared| declared.id)
         };
@@ -731,6 +709,53 @@ fn a_copy_of_a_placed_hold_counts_at_its_row_with_no_lock_and_no_declaration() {
     });
 }
 
+/// A hold kept apart as its parts, the row and the count's address, is the same hold again: it
+/// names the declaration's id, read back at the count, and its row, and giving it back retracts the
+/// declaration as the hold would have; a hold that names no count holds nothing and names no id.
+/// Turned red by an id read at another place than the count's facts, or by parts that let the hold
+/// go (the declaration retracted before the hold made again is given back).
+#[test]
+fn a_hold_kept_apart_as_its_parts_is_the_same_hold_again() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let other = engine
+            .acquire_keyexpr("demo/parts/other")
+            .expect("room for a declaration");
+        let program = engine
+            .acquire_keyexpr("demo/parts")
+            .expect("room for a declaration");
+        let (id, row, at) = (program.mapping_id(), program.row(), program.row_address());
+        assert_ne!(at, 0, "CONTROL: the engine places its holds");
+        let (kept_row, head) = program.into_parts();
+        assert_eq!((kept_row, head), (row, at));
+        assert_eq!(
+            engine.keyexpr_declarations().len(),
+            2,
+            "parts kept apart let nothing go"
+        );
+        // SAFETY: the parts are the hold's, made a hold again once, on an engine that stands.
+        let again = unsafe { KeyHold::from_parts(kept_row, head) };
+        assert_eq!(again.mapping_id(), id, "the id is read back at the count");
+        assert_eq!(again.row(), row);
+        again.release(&*engine);
+        assert!(
+            engine
+                .keyexpr_declarations()
+                .iter()
+                .all(|(_, key)| key != "demo/parts"),
+            "giving it back retracted the declaration"
+        );
+        // SAFETY: a hold that names no count reads nothing.
+        let none = unsafe { KeyHold::from_parts(None, 0) };
+        assert_eq!((none.mapping_id(), none.row()), (0, None));
+        none.outlived_its_session();
+        other.release(&*engine);
+        assert_eq!(live_holds(&engine), 0, "no hold is live");
+    });
+}
+
 /// A copy of a hold made after the close takes no count: the close retracted the count where the
 /// row lies, so the copy holds nothing and names no row, and the holder's own going gives nothing
 /// back, each judged by the row's word with no reach of the session. Turned red by a close that
@@ -786,10 +811,7 @@ fn subscriber_request<'a>(
         announced_on: Some(WireKey::literal()),
         retracts_naming_key: true,
         links: wz_session_core::link_restriction::LinkRestriction::Any,
-        order: EntityOrder::Subscriber {
-            allowed_origin: Locality::Any,
-            sink: sink(dropped),
-        },
+        order: EntityOrder::subscriber(Locality::Any, sink(dropped)),
     }
 }
 
@@ -1101,7 +1123,7 @@ fn a_tokens_and_a_liveliness_subscribers_requests_declare_their_whole_keys() {
                 announced_on: None,
                 retracts_naming_key: true,
                 links: wz_session_core::link_restriction::LinkRestriction::Any,
-                order: EntityOrder::Token,
+                order: EntityOrder::token(),
             })
             .expect("the engine has liveliness");
         assert!(token.key.is_absent(), "a token answers no key");
@@ -1113,10 +1135,10 @@ fn a_tokens_and_a_liveliness_subscribers_requests_declare_their_whole_keys() {
                 announced_on: None,
                 retracts_naming_key: false,
                 links: wz_session_core::link_restriction::LinkRestriction::Any,
-                order: EntityOrder::LivelinessSubscriber {
-                    history: false,
-                    sink: LivelinessSink::shared(|_: LivelinessSample<'_>| {}),
-                },
+                order: EntityOrder::liveliness_subscriber(
+                    false,
+                    LivelinessSink::shared(|_: LivelinessSample<'_>| {}),
+                ),
             })
             .expect("the engine has liveliness");
         let texts: Vec<String> = engine
@@ -1160,14 +1182,16 @@ fn a_queryables_request_declares_its_non_wild_prefix() {
                 announced_on: None,
                 retracts_naming_key: true,
                 links: wz_session_core::link_restriction::LinkRestriction::Any,
-                order: EntityOrder::Queryable {
-                    history: false,
-                    complete: false,
-                    allowed_origin: Locality::Any,
-                    sink: QueryableSink::shared(
-                        |_query: &QueryRef<'_>, _row: wz_capi_port::QueryRow| {},
+                order: EntityOrder::queryable(
+                    Locality::Any,
+                    false,
+                    false,
+                    QueryableSink::shared(
+                        |_query: &QueryRef<'_>,
+                         _row: wz_capi_port::QueryRow,
+                         _queryable: wz_capi_port::QblId| {},
                     ),
-                },
+                ),
             })
             .expect("the engine has queryables");
         let texts: Vec<String> = engine
@@ -1383,7 +1407,7 @@ fn a_filter_refused_for_want_of_an_id_leaves_a_handed_hold_with_its_caller() {
             "demo/pub/n",
             &wire,
             None,
-            false,
+            Locality::Remote,
             None,
         );
         assert_eq!(refused.err(), Some(Refusal::NoEntityId));
@@ -1405,9 +1429,195 @@ fn publisher_request(keyexpr: &str, held: Option<HeldDeclaration>) -> FilteredRe
         held,
         plane: FilterPlane::Subscribers,
         interest: InterestRule::Aggregated,
-        count_local: false,
+        destination: Locality::Remote,
         schema: None,
         links: wz_session_core::link_restriction::LinkRestriction::Any,
         node: None,
     }
+}
+
+/// How often `declare` took the session's lock, and what it answered.
+fn takes_of<T>(engine: &SimEngine, declare: impl FnOnce() -> T) -> (usize, T) {
+    let before = engine.takes.core.load(Ordering::SeqCst);
+    let declared = declare();
+    (engine.takes.core.load(Ordering::SeqCst) - before, declared)
+}
+
+/// A request that declares its entity's own key takes the session's lock as often as one whose key
+/// the caller's declaration names already: the key's declaration and the entity's are made under
+/// one take, so the key step takes none of its own, and the entity's row holds the declaration.
+///
+/// # Control
+///
+/// The request on the caller's declaration declares no key, which the list shows. A key step made
+/// under a take of its own (the port's two-take body, `declare_request::declare`) reds the
+/// equality.
+#[test]
+fn a_request_declares_its_key_and_its_entity_under_one_take_of_the_session() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let program = engine
+            .acquire_keyexpr("demo/named")
+            .expect("room for a declaration");
+        let held = HeldDeclaration {
+            declaration: KeyexprRef {
+                id: program.mapping_id(),
+                row: program.row(),
+            },
+            prefix_len: "demo/named".len(),
+        };
+        let (named, on_held) = takes_of(&engine, || {
+            engine.declare_entity(subscriber_request(
+                "demo/named/**",
+                OwnPrefix::NonWild,
+                Some(held),
+                &dropped,
+            ))
+        });
+        let on_held = on_held.expect("declared").id;
+        assert_eq!(
+            engine.keyexpr_declarations().len(),
+            1,
+            "CONTROL: nothing declared beside the caller's"
+        );
+        let (declaring, on_own) = takes_of(&engine, || {
+            engine.declare_entity(subscriber_request(
+                "demo/own/**",
+                OwnPrefix::NonWild,
+                None,
+                &dropped,
+            ))
+        });
+        let on_own = on_own.expect("declared").id;
+        let texts: Vec<String> = engine
+            .keyexpr_declarations()
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect();
+        assert_eq!(texts, ["demo/named", "demo/own"], "its own key declared");
+        assert_eq!(declaring, named, "the key step took no take of its own");
+        assert_eq!(live_holds(&engine), 1, "the caller's hold alone");
+        engine.undeclare_entity(on_own);
+        engine.undeclare_entity(on_held);
+        program.release(&*engine);
+        assert!(engine.keyexpr_declarations().is_empty());
+        assert_eq!(dropped.load(Ordering::SeqCst), 2);
+    });
+}
+
+/// A filtered request that declares its whole key takes the session's lock as often as one whose
+/// key the caller's declaration names: the key, the entity's id and the write filter are made under
+/// one take, and the id taken between the two still comes before the filter's Interest's.
+///
+/// # Control
+///
+/// The request on the caller's declaration declares no key. A key step under a take of its own
+/// reds the equality; an id taken after the filter's reds the order.
+#[test]
+fn a_filtered_request_declares_its_key_its_id_and_its_filter_under_one_take() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let program = engine
+            .acquire_keyexpr("demo/pub/named")
+            .expect("room for a declaration");
+        let held = HeldDeclaration {
+            declaration: KeyexprRef {
+                id: program.mapping_id(),
+                row: program.row(),
+            },
+            prefix_len: "demo/pub/named".len(),
+        };
+        let (named, on_held) = takes_of(&engine, || {
+            engine.declare_filtered(publisher_request("demo/pub/named", Some(held)))
+        });
+        let on_held = on_held.expect("declared");
+        let (declaring, on_own) = takes_of(&engine, || {
+            engine.declare_filtered(publisher_request("demo/pub/own", None))
+        });
+        let on_own = on_own.expect("declared");
+        assert_eq!(declaring, named, "the key step took no take of its own");
+        assert_eq!(
+            engine.keyexpr_declarations().len(),
+            2,
+            "its own key declared beside the caller's"
+        );
+        let next = engine.next_entity_id().expect("ids left");
+        assert!(
+            next > on_own.entity + 1,
+            "the entity's id was taken before its filter's Interest"
+        );
+        engine.undeclare_write_filter(on_own.filter);
+        engine.undeclare_write_filter(on_held.filter);
+        program.release(&*engine);
+        assert!(engine.keyexpr_declarations().is_empty());
+        assert_eq!(live_holds(&engine), 0, "no hold is live");
+    });
+}
+
+/// A request refused at its entity after its key was declared under the same take gives the key's
+/// hold back there: the declaration a caller holds besides stands, the one the step made alone
+/// goes. Here a session of one subscriber row refuses the second on a key the caller holds too.
+///
+/// # Control
+///
+/// A refusal that gives back no hold leaves the step's declaration (the second list); one that
+/// gives back a hold it did not take retracts the caller's (the first).
+#[test]
+fn a_refused_entity_gives_back_only_the_hold_its_key_step_took() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let limits = lowered(|l| l.select_max_subscriptions(Quota::at_most(1)));
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = open_under(&sim, limits);
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let first = engine
+            .declare_entity(subscriber_request(
+                "demo/one/**",
+                OwnPrefix::NonWild,
+                None,
+                &dropped,
+            ))
+            .expect("the one row")
+            .id;
+        let program = engine
+            .acquire_keyexpr("demo/two")
+            .expect("room for a declaration");
+        let refused = engine.declare_entity(subscriber_request(
+            "demo/two/**",
+            OwnPrefix::NonWild,
+            None,
+            &dropped,
+        ));
+        assert!(
+            matches!(refused, Err(DeclareRefusal::Entity(_))),
+            "the table refused the entity: {refused:?}"
+        );
+        let texts = |engine: &SimEngine| -> Vec<String> {
+            engine
+                .keyexpr_declarations()
+                .into_iter()
+                .map(|(_, text)| text)
+                .collect()
+        };
+        assert_eq!(
+            texts(&engine),
+            ["demo/one", "demo/two"],
+            "the caller's declaration stands"
+        );
+        program.release(&*engine);
+        assert_eq!(
+            texts(&engine),
+            ["demo/one"],
+            "the step's own hold went back with the refusal"
+        );
+        engine.undeclare_entity(first);
+        assert!(engine.keyexpr_declarations().is_empty());
+        assert_eq!(live_holds(&engine), 0, "no hold is live");
+        assert_eq!(dropped.load(Ordering::SeqCst), 2, "both sinks let go of");
+    });
 }

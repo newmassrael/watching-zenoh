@@ -25,7 +25,7 @@ use std::sync::Arc;
 use wz_runtime_core::Runtime;
 use wz_session_core::deferred_fire::{DeferredFireQueue, Origin};
 use wz_session_core::limits::SessionLimits;
-use wz_session_core::slot_observer::SlotObserver;
+use wz_session_core::slot_observer::{SessionEntityIds, SlotObserver};
 
 /// The lock the faces of one node share their application half behind
 /// ([`ApplicationLayerObserver::sharing`]): a [`crate::sync::PlainMutex`], whose debug build
@@ -68,6 +68,28 @@ impl<R: Runtime> SharedHalf<R> {
     /// (`Session::over_shared_half`).
     pub fn fires(&self) -> &DeferredFireQueue<R> {
         &self.fires
+    }
+
+    /// Open upstream's `demux{zid}` and `register_subscriber` / `register_queryable` spans for
+    /// every declaration the links of the node `zid` tell this half, where the build has them
+    /// (`tracing-spans`). Called once by the node that made the half: every face registers what
+    /// its link declares in the half, so the half's sinks open each declaration's spans once, and
+    /// a face over the half opens none of its own.
+    pub fn open_routing_spans(&self, zid: &[u8]) {
+        #[cfg(all(
+            feature = "tracing-spans",
+            any(feature = "declare-subscriber", feature = "declare-queryable")
+        ))]
+        {
+            let zid_hex = wz_session_core::zid_hex::zid_to_zenoh_hex(zid);
+            self.lock
+                .hold(&mut |half| crate::session_spans::open_on(half, &zid_hex));
+        }
+        #[cfg(not(all(
+            feature = "tracing-spans",
+            any(feature = "declare-subscriber", feature = "declare-queryable")
+        )))]
+        let _ = zid;
     }
 }
 
@@ -115,10 +137,13 @@ pub fn shared_half() -> SharedHalf {
     }
 }
 
-/// [`shared_half`], each of its tables held to `limits`: the half of a node whose creator resolved
-/// its limits, held to them once, where it is made, and not again by each face opened over it.
-pub fn shared_half_limited(limits: &SessionLimits) -> SharedHalf {
+/// [`shared_half`], each of its tables held to `limits` and numbering what it declares from
+/// `ids`: the half of a node whose creator resolved its limits, held to them once, where it is
+/// made, and not again by each face opened over it, and whose subscribers and queryables are
+/// declared under the ids the node numbers everything else by.
+pub fn shared_half_limited(limits: &SessionLimits, ids: SessionEntityIds) -> SharedHalf {
     let mut half = SlotObserver::new();
+    half.tables.number_from(ids);
     half.limit_to(limits);
     SharedHalf {
         lock: Arc::new(crate::sync::PlainMutex::new(half)),
@@ -162,7 +187,7 @@ mod tests {
         limits
             .select_max_subscriptions(Quota::at_most(1))
             .expect("one is inside the domain");
-        let half = shared_half_limited(&limits);
+        let half = shared_half_limited(&limits, SessionEntityIds::default());
         let mut face = ApplicationLayerObserver::sharing(half.lock(), &SessionLimits::defaults());
         face.with_app(|app| app.subscribers.register("demo/first", |_| {}))
             .expect("the half holds one subscription");
@@ -171,5 +196,27 @@ mod tests {
                 .is_err(),
             "the half refuses a second subscription"
         );
+    }
+
+    /// A half made with a node's count declares its subscribers and its queryables under the
+    /// node's ids, one after the other, and leaves the count past both: the node's links and its
+    /// half number from one space. Red on a `shared_half_limited` that leaves the half numbering
+    /// from a count of its own, or on a half whose two tables number apart.
+    #[cfg(feature = "query-queryable")]
+    #[test]
+    fn a_half_numbers_what_it_declares_from_the_count_it_was_made_with() {
+        let limits = SessionLimits::defaults();
+        let node = SessionEntityIds::default();
+        node.hand_out_from(Some(40));
+        let half = shared_half_limited(&limits, Arc::clone(&node));
+        let mut face = ApplicationLayerObserver::sharing(half.lock(), &limits);
+        let subscriber = face
+            .with_app(|app| app.subscribers.register("demo/s", |_| {}))
+            .expect("the half has room");
+        let queryable = face
+            .with_app(|app| app.queryables.register("demo/q", |_, _| {}))
+            .expect("the half has room");
+        assert_eq!((subscriber.entity_id(), queryable.entity_id()), (40, 41));
+        assert_eq!(node.next(), Some(42), "both ids came from the node's count");
     }
 }

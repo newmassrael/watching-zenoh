@@ -4,6 +4,10 @@
 //! `lane-reach`: every integration-test fixture with tests is run by some lane, either by name
 //! (`--test <stem>` in `run-ci.sh`) or by Layer E's `--ignored` sweep.
 //!
+//! The pre-push hook and `scripts/run-ci.sh` run this gate as `scripts/wz-verify.sh
+//! lane_reach_gate`, in place of its script. The script stays for the modules that import it
+//! (`test_discipline_gate`), until they are ported.
+//!
 //! The port of `scripts/lib/lane_reach_gate.py`, whose docstring states the two routes and why
 //! an unreadable input exits 2. It is run with `--check` or `--selftest` alone, as the script
 //! reads its argv.
@@ -22,18 +26,34 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
+use crate::pylib::layer_e_oracle_scope_gate;
 use crate::pylib::retarget_test_refs;
 use crate::pylib::test_sources;
 use crate::text::py_str;
 
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &["the location of the tree"],
+};
+
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
+
 const TESTS_REL: &str = "crates/wz-integration-tests/tests";
 const RUNCI_REL: &str = "scripts/run-ci.sh";
 
-/// The lane whose sweep runs a fixture without naming it, and the command the token list is
-/// scraped out of.
-const SWEEP_FN: &str = "layer_e_ap_demo_round_trip() {";
-const SWEEP_CMD: &str = "cargo test -p wz-integration-tests --quiet -- --ignored";
+/// The command line of Layer E's sweep, as the selftest's fixtures write it.
+const SWEEP_CMD: &str = "cargo test -p wz-integration-tests -- --ignored";
 
 static TEST_ATTR: LazyLock<Re> = LazyLock::new(|| Re::new(r"#\[(?:tokio::)?test\b", pyre::NONE));
 static IGNORE_ATTR: LazyLock<Re> = LazyLock::new(|| Re::new(r"#\[ignore\b", pyre::NONE));
@@ -47,31 +67,15 @@ static RUST_COMMENT: LazyLock<Re> = LazyLock::new(|| Re::new(r"^\s*(?://|/\*|\*)
 static BASH_COMMENT: LazyLock<Re> = LazyLock::new(|| Re::new(r"^\s*#", pyre::NONE));
 static NAMED_TEST: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"--test\s+([A-Za-z0-9_]+)", pyre::NONE));
-static SKIP_TOKEN: LazyLock<Re> =
-    LazyLock::new(|| Re::new(r"--skip\s+([A-Za-z0-9_]+)", pyre::NONE));
 
-/// Layer E's own `--skip` list, scraped from its own invocation; an error says why it cannot be
-/// read.
+/// Layer E's own `--skip` list, read by the one reader of it (`layer_e_oracle_scope_gate::tokens_in`),
+/// which Layer E's count of a family and the gate of what its sweep may select read too; an error
+/// says why it cannot be read.
 pub fn skip_tokens(runci: &str) -> Result<Vec<String>, String> {
-    let Some(at) = runci.find(&format!("\n{SWEEP_FN}")) else {
-        return Err(format!(
-            "{} was not found in run-ci.sh, so the token list Layer E sweeps with cannot be read",
-            SWEEP_FN.trim_end_matches(['(', ')', ' ', '{'])
-        ));
-    };
-    // `text[at:text.find("\n}", at)]`: a missing close drops the last character, as -1 does.
-    let end = match runci[at..].find("\n}") {
-        Some(e) => at + e,
-        None => runci.char_indices().last().map_or(0, |(i, _)| i).max(at),
-    };
-    let body = &runci[at..end];
-    if !body.contains(SWEEP_CMD) {
-        return Err(format!(
-            "Layer E no longer runs `{SWEEP_CMD}`, so what its sweep reaches is not what this gate \
-             grades against"
-        ));
-    }
-    let tokens: BTreeSet<String> = SKIP_TOKEN.findall(body).into_iter().collect();
+    let tokens: BTreeSet<String> = layer_e_oracle_scope_gate::tokens_in(runci)
+        .map_err(|why| format!("the token list Layer E sweeps with cannot be read: {why}"))?
+        .into_iter()
+        .collect();
     if tokens.is_empty() {
         return Err("Layer E's sweep names no --skip token".to_string());
     }
@@ -200,7 +204,8 @@ pub fn check(corpus: &Corpus, root: &str) -> Result<(Vec<String>, u8), String> {
         lines.push(format!("    Layer E's sweep skips {}", tokens.join(", ")));
         lines.push("    Fix: register the file in the lane that provisions its".to_string());
         lines.push(
-            "    binaries, with a count guard (`_runci_guarded_test <lane> <n>`),".to_string(),
+            "    binaries, through `_runci_guarded_test <lane>`, which lists what it runs,"
+                .to_string(),
         );
         lines.push("    so a dropped #[ignore] cannot select zero tests and pass.".to_string());
         return Ok((lines, 1));
@@ -361,8 +366,20 @@ fn report(got: Result<(Vec<String>, u8), String>) -> Report {
 }
 
 impl Gate for LaneReach {
-    fn python(&self) -> &'static str {
-        "scripts/lib/lane_reach_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/lane_reach_gate.py")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -395,6 +412,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "lane_reach_gate");
+    }
+
+    #[test]
     fn lane_reach_every_selftest_arm_behaves_as_claimed() {
         let (lines, rc) = selftest_lines().expect("the scratch trees read");
         assert_eq!(rc, 0, "{}", lines.join("\n"));
@@ -420,7 +443,7 @@ mod tests {
                  zenohd_answers_the_probe",
                 "    Layer E's sweep skips wz_peer, zenohd",
                 "    Fix: register the file in the lane that provisions its",
-                "    binaries, with a count guard (`_runci_guarded_test <lane> <n>`),",
+                "    binaries, through `_runci_guarded_test <lane>`, which lists what it runs,",
                 "    so a dropped #[ignore] cannot select zero tests and pass.",
             ]
         );
@@ -442,8 +465,11 @@ mod tests {
         assert_eq!(
             skip_tokens("nothing here\n"),
             Err(
-                "layer_e_ap_demo_round_trip was not found in run-ci.sh, so the token list Layer \
-                 E sweeps with cannot be read"
+                "the token list Layer E sweeps with cannot be read: expected exactly ONE `cargo \
+                 test -p wz-integration-tests -- --ignored` invocation carrying `--skip` tokens \
+                 in scripts/run-ci.sh, found 0. Zero means the lane was renamed or restructured \
+                 and this gate grades a sweep that no longer exists -- repoint it, do not delete \
+                 it. Several means the scope is split and picking one would be a guess."
                     .to_string()
             )
         );

@@ -154,7 +154,9 @@ pub(crate) type Handle = *mut c_void;
 /// by a const assertion, so a wrong pad count is a compile error rather than a
 /// struct that merely looks right.
 macro_rules! define_opaque {
-    ($Owned:ident, $Loaned:ident, $Moved:ident, $size:expr) => {
+    // `#[$doors]` gates the owned type's constructors where only some builds hold the doors that
+    // make one: the cooperative build holds a family's type before its doors (T3).
+    ($(#[$doors:meta])? $Owned:ident, $Loaned:ident, $Moved:ident, $size:expr) => {
         /// Owned value: our handle in slot 0, zero padding to the C size.
         #[repr(C)]
         pub struct $Owned {
@@ -183,6 +185,7 @@ macro_rules! define_opaque {
         // has to be BUILT, and the alternative is hand-writing the same two
         // functions per type with the pad arithmetic re-derived each time — the
         // shape a const assertion catches only after someone gets it wrong.
+        $(#[$doors])?
         impl $Owned {
             /// The gravestone value: a null handle and zeroed padding.
             #[inline]
@@ -255,8 +258,8 @@ macro_rules! define_opaque {
 // in ITS OWN module, so this re-export is what lets `crate::define_opaque!`
 // resolve elsewhere.
 // Gated on the ONE consumer: `events` is the only module outside this one that
-// expands it, and that module is absent on the no-unstable arms, where an
-// ungated re-export is an unused import and `-D warnings` is right to say so.
+// expands it, and that module is absent on the no-unstable arms, where an ungated re-export is an
+// unused import and `-D warnings` is right to say so.
 #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
 pub(crate) use define_opaque;
 
@@ -266,7 +269,8 @@ pub(crate) use define_opaque;
 /// straight at its own marshal (see [`z_loaned_sample_t`]). Emitting a loaned
 /// blob for them too would define a type nothing constructs.
 macro_rules! define_opaque_owned {
-    ($Owned:ident, $Moved:ident, $size:expr) => {
+    // `#[$doors]` as `define_opaque!`'s.
+    ($(#[$doors:meta])? $Owned:ident, $Moved:ident, $size:expr) => {
         /// Owned value: our handle in slot 0, zero padding to the C size.
         #[repr(C)]
         pub struct $Owned {
@@ -281,6 +285,7 @@ macro_rules! define_opaque_owned {
             pub(crate) _this: $Owned,
         }
 
+        $(#[$doors])?
         impl $Owned {
             /// The gravestone value: a null handle and zeroed padding.
             #[inline]
@@ -866,6 +871,7 @@ pub struct z_moved_closure_sample_t {
     pub(crate) _this: z_owned_closure_sample_t,
 }
 
+// The sample closure's constructors, for the channels and the doors that hand a sample to one.
 impl z_owned_closure_sample_t {
     /// Build one from its parts, with the channel drop already wired. See the
     /// query family's twin for why the channel macros need this.
@@ -1016,6 +1022,18 @@ impl z_loaned_keyexpr_t {
         Self {
             handle: std::ptr::null_mut(),
             _pad: [0u8; 32 - std::mem::size_of::<Handle>()],
+        }
+    }
+
+    /// A loaned keyexpr that ALIASES `text`, as a view's loan does ([`z_view_keyexpr_t::alias`]):
+    /// how a subscriber's sample lends the key the session holds for the length of its
+    /// callback. `text` must outlive every use of the value.
+    #[inline]
+    pub(crate) fn alias(text: &str) -> Self {
+        let view = z_view_keyexpr_t::alias(text);
+        Self {
+            handle: view.handle,
+            _pad: view._pad,
         }
     }
 
@@ -1206,7 +1224,7 @@ pub const WZ_CAPI_C_LAYOUT_NAMES_BASE: &[&str] = &[
 ];
 
 /// The `Z_FEATURE_UNSTABLE_API`-only half of the table — the `ze_advanced_*`
-/// plane [`crate::advanced`] declares. Empty on the no-unstable arm, where
+/// plane `crate::advanced` declares. Empty on the no-unstable arm, where
 /// upstream declares none of these types.
 #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
 pub const WZ_CAPI_C_LAYOUT_NAMES_UNSTABLE: &[&str] = &[
@@ -1355,180 +1373,27 @@ pub const WZ_CAPI_C_LAYOUT_NAMES_SHM: &[&str] = &[];
 /// The full name table for THIS build: base half, then unstable, then the capabilities built
 /// (scout, liveliness, query, queryable, advanced), then SHM.
 pub fn layout_names() -> Vec<&'static str> {
-    WZ_CAPI_C_LAYOUT_NAMES_BASE
+    each_layout_name().collect()
+}
+
+/// The name lists [`layout_names`] joins, in its order.
+pub(crate) const LAYOUT_NAME_LISTS: &[&[&str]] = &[
+    WZ_CAPI_C_LAYOUT_NAMES_BASE,
+    WZ_CAPI_C_LAYOUT_NAMES_UNSTABLE,
+    WZ_CAPI_C_LAYOUT_NAMES_SCOUT,
+    WZ_CAPI_C_LAYOUT_NAMES_LIVELINESS,
+    WZ_CAPI_C_LAYOUT_NAMES_LIVELINESS_GET,
+    WZ_CAPI_C_LAYOUT_NAMES_QUERY,
+    WZ_CAPI_C_LAYOUT_NAMES_QUERYABLE,
+    WZ_CAPI_C_LAYOUT_NAMES_ADVANCED,
+    WZ_CAPI_C_LAYOUT_NAMES_SHM,
+];
+
+/// The names of [`layout_names`], one by one and with nothing held.
+pub(crate) fn each_layout_name() -> impl Iterator<Item = &'static str> {
+    LAYOUT_NAME_LISTS
         .iter()
-        .chain(WZ_CAPI_C_LAYOUT_NAMES_UNSTABLE.iter())
-        .chain(WZ_CAPI_C_LAYOUT_NAMES_SCOUT.iter())
-        .chain(WZ_CAPI_C_LAYOUT_NAMES_LIVELINESS.iter())
-        .chain(WZ_CAPI_C_LAYOUT_NAMES_LIVELINESS_GET.iter())
-        .chain(WZ_CAPI_C_LAYOUT_NAMES_QUERY.iter())
-        .chain(WZ_CAPI_C_LAYOUT_NAMES_QUERYABLE.iter())
-        .chain(WZ_CAPI_C_LAYOUT_NAMES_ADVANCED.iter())
-        .chain(WZ_CAPI_C_LAYOUT_NAMES_SHM.iter())
-        .copied()
-        .collect()
-}
-
-/// This build's footprint table, in [`layout_names`] order.
-fn layout_values() -> Vec<usize> {
-    use std::mem::{align_of, size_of};
-    #[allow(unused_mut)]
-    let mut values: Vec<usize> = vec![
-        size_of::<z_owned_session_t>(),
-        size_of::<z_owned_bytes_t>(),
-        size_of::<z_view_keyexpr_t>(),
-        size_of::<z_owned_config_t>(),
-        align_of::<z_owned_session_t>(),
-        size_of::<z_owned_subscriber_t>(),
-        size_of::<z_owned_string_t>(),
-        size_of::<z_owned_closure_sample_t>(),
-        size_of::<z_owned_publisher_t>(),
-        size_of::<crate::publisher::z_publisher_options_t>(),
-        size_of::<crate::publisher::z_publisher_put_options_t>(),
-        size_of::<z_owned_encoding_t>(),
-        size_of::<crate::zid::z_owned_closure_zid_t>(),
-        size_of::<crate::matching::z_owned_closure_matching_status_t>(),
-        size_of::<crate::zid::z_id_t>(),
-        align_of::<crate::zid::z_id_t>(),
-        size_of::<crate::platform::z_clock_t>(),
-        size_of::<crate::matching::z_matching_status_t>(),
-        size_of::<z_owned_sample_t>(),
-        size_of::<z_owned_string_array_t>(),
-        size_of::<z_owned_bytes_writer_t>(),
-        size_of::<ze_owned_serializer_t>(),
-        size_of::<z_owned_ring_handler_sample_t>(),
-        size_of::<z_owned_mutex_t>(),
-        size_of::<z_owned_condvar_t>(),
-        align_of::<z_owned_condvar_t>(),
-        size_of::<z_loaned_condvar_t>(),
-        align_of::<z_loaned_condvar_t>(),
-        size_of::<z_owned_slice_t>(),
-        size_of::<crate::bytes::z_bytes_reader_t>(),
-        size_of::<crate::bytes::z_bytes_slice_iterator_t>(),
-        size_of::<crate::serde::ze_deserializer_t>(),
-        size_of::<crate::sub::z_subscriber_options_t>(),
-        size_of::<crate::put::z_put_options_t>(),
-        size_of::<crate::put::z_delete_options_t>(),
-        size_of::<crate::timestamp::z_timestamp_t>(),
-        align_of::<crate::timestamp::z_timestamp_t>(),
-        size_of::<z_owned_keyexpr_t>(),
-        size_of::<z_owned_fifo_handler_sample_t>(),
-        size_of::<z_owned_task_t>(),
-        size_of::<crate::task::z_task_attr_t>(),
-        size_of::<crate::publisher::z_publisher_delete_options_t>(),
-        size_of::<crate::log::zc_owned_closure_log_t>(),
-        size_of::<crate::matching::z_loaned_closure_matching_status_t>(),
-    ];
-    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-    values.extend_from_slice(&[
-        size_of::<crate::entity::z_entity_global_id_t>(),
-        align_of::<crate::entity::z_entity_global_id_t>(),
-    ]);
-    #[cfg(feature = "scout")]
-    values.extend_from_slice(&[
-        size_of::<crate::scout::z_scout_options_t>(),
-        size_of::<z_owned_hello_t>(),
-        size_of::<z_owned_closure_hello_t>(),
-    ]);
-    #[cfg(feature = "liveliness")]
-    values.extend_from_slice(&[
-        size_of::<crate::liveliness::z_liveliness_subscriber_options_t>(),
-        size_of::<z_owned_liveliness_token_t>(),
-    ]);
-    #[cfg(feature = "liveliness-get")]
-    values.push(size_of::<crate::liveliness::z_liveliness_get_options_t>());
-    #[cfg(feature = "query")]
-    values.extend_from_slice(&[
-        size_of::<crate::get::z_get_options_t>(),
-        size_of::<crate::querier::z_querier_options_t>(),
-        size_of::<crate::querier::z_querier_get_options_t>(),
-        size_of::<crate::get::z_query_consolidation_t>(),
-        size_of::<z_owned_querier_t>(),
-        size_of::<z_owned_reply_t>(),
-        size_of::<z_owned_reply_err_t>(),
-        size_of::<z_owned_fifo_handler_reply_t>(),
-        size_of::<z_owned_ring_handler_reply_t>(),
-        size_of::<z_owned_closure_reply_t>(),
-    ]);
-    #[cfg(feature = "queryable")]
-    values.extend_from_slice(&[
-        size_of::<crate::query::z_queryable_options_t>(),
-        size_of::<crate::query::z_query_reply_options_t>(),
-        size_of::<crate::query::z_query_reply_del_options_t>(),
-        size_of::<crate::query::z_query_reply_err_options_t>(),
-        size_of::<z_owned_queryable_t>(),
-        size_of::<z_owned_query_t>(),
-        size_of::<z_owned_fifo_handler_query_t>(),
-        size_of::<z_owned_ring_handler_query_t>(),
-        size_of::<z_owned_closure_query_t>(),
-    ]);
-    #[cfg(all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api")))]
-    values.extend_from_slice(&[
-        size_of::<crate::advanced::ze_miss_t>(),
-        size_of::<crate::advanced::ze_owned_closure_miss_t>(),
-        size_of::<crate::advanced::ze_owned_advanced_publisher_t>(),
-        size_of::<crate::advanced::ze_owned_advanced_subscriber_t>(),
-        size_of::<crate::advanced::ze_owned_sample_miss_listener_t>(),
-        size_of::<crate::advanced::ze_advanced_publisher_cache_options_t>(),
-        size_of::<crate::advanced::ze_advanced_publisher_sample_miss_detection_options_t>(),
-        size_of::<crate::advanced::ze_advanced_publisher_options_t>(),
-        size_of::<crate::advanced::ze_advanced_publisher_put_options_t>(),
-        size_of::<crate::advanced::ze_advanced_subscriber_history_options_t>(),
-        size_of::<crate::advanced::ze_advanced_subscriber_last_sample_miss_detection_options_t>(),
-        size_of::<crate::advanced::ze_advanced_subscriber_recovery_options_t>(),
-        size_of::<crate::advanced::ze_advanced_subscriber_options_t>(),
-    ]);
-    #[cfg(all(
-        feature = "zenoh-c-shared-memory",
-        not(feature = "zenoh-c-no-unstable-api")
-    ))]
-    values.extend_from_slice(&[
-        size_of::<crate::shm::z_owned_shm_t>(),
-        size_of::<crate::shm::z_owned_shm_mut_t>(),
-        size_of::<crate::shm::z_owned_shm_provider_t>(),
-        size_of::<crate::shm::z_owned_shared_shm_provider_t>(),
-        size_of::<crate::shm::z_alloc_alignment_t>(),
-        size_of::<crate::shm::z_buf_layout_alloc_result_t>(),
-        size_of::<crate::shm::z_buf_alloc_result_t>(),
-        size_of::<crate::shm::zc_context_t>(),
-        size_of::<crate::shm::zc_threadsafe_context_t>(),
-        size_of::<crate::shm::z_chunk_descriptor_t>(),
-        size_of::<crate::shm::z_allocated_chunk_t>(),
-        size_of::<crate::shm::zc_shm_provider_backend_callbacks_t>(),
-        size_of::<crate::shm::z_owned_ptr_in_segment_t>(),
-        size_of::<crate::shm::z_owned_chunk_alloc_result_t>(),
-    ]);
-    values
-}
-
-/// The NUL-terminated name of layout entry `index`, or NULL past the end.
-///
-/// R311y540. Exported so a gate written in another language reads the names out
-/// of the SAME artifact it reads the values from. The alternative is a second
-/// copy of `WZ_CAPI_C_LAYOUT_NAMES` in the tool, which is the drift hazard the
-/// array form of `wz_capi_c_layout` was introduced to remove — putting it back
-/// one language over would have undone that.
-///
-/// The strings are `'static` and NUL-terminated here rather than in the const
-/// table, so the table itself stays readable as plain Rust.
-///
-/// # Safety
-/// Takes no pointers; the returned pointer is `'static` and must not be freed.
-#[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_layout_name(index: usize) -> *const std::ffi::c_char {
-    use std::sync::OnceLock;
-    static NUL_TERMINATED: OnceLock<Vec<std::ffi::CString>> = OnceLock::new();
-    let table = NUL_TERMINATED.get_or_init(|| {
-        layout_names()
-            .into_iter()
-            // The names are ASCII literals in this file, so the only way this
-            // could fail is an embedded NUL nobody can write by accident.
-            .map(|name| std::ffi::CString::new(name).expect("a layout name has no interior NUL"))
-            .collect()
-    });
-    table
-        .get(index)
-        .map_or(std::ptr::null(), |name| name.as_ptr())
+        .flat_map(|list| list.iter().copied())
 }
 
 /// R2301 (open-debt item 634) — THE REVISION OF THIS LIBRARY'S OWN (wz) DOOR
@@ -1559,112 +1424,19 @@ pub extern "C" fn wz_capi_c_abi_version() -> i32 {
     WZ_CAPI_C_ABI_REVISION
 }
 
-/// The revision [`wz_capi_c_abi_version`] reports, and the value
-/// `wz_capi_c.h`'s `WZ_CAPI_C_ABI_REVISION` must equal.
-///
-/// R2301 starts it at 1: the wz door set of `wz-capi-c` had no revision at all
-/// before this round, so there is no earlier number to be compatible with. The
-/// pin that keeps it honest is `scripts/lib/capi_c_abi_pin.py`, which reads
-/// this number by CALLING the built library rather than by finding this
-/// literal — a gate that read this line would be pinning the text an author had
-/// just edited.
-///
-/// R2797 moves it to 2: [`wz_capi_c_config_disposition`] is a new door, and a
-/// new door under the old revision is a library whose version cannot answer
-/// the only question a new door raises.
-///
-/// ⚠ R2799 — AND IT STILL DOES NOT ANSWER "IS DOOR X HERE". A consumer read
-/// the header's pair check as a feature probe, which it is not: `== N` refuses
-/// a later library that still has the door, `>= N` survives a removal, and
-/// neither observes anything. A single door is tested by RESOLVING ITS SYMBOL;
-/// this number is what EXPLAINS an absence afterwards. The header block carries
-/// the full argument, because the caller who needs it is reading C.
-///
-/// R2932 moves it to 3: the group membership doors (`crate::group`).
-///
-/// It moves to 4 for the config verdict as rows
-/// (`crate::config_verdict_rows`), fifteen new symbols.
-///
-/// It moves to 5 for the sender of an end-to-end protected message
-/// (`crate::e2e_sender`), eight new symbols.
-///
-/// It moves to 6 for the size of a message (`crate::limits`), one new symbol,
-/// and for the code `z_put`, `z_delete` and the publisher's put and delete answer
-/// with when a message is larger than the session sends
-/// (`WZ_CAPI_C_E_VALUE_TOO_LARGE`, which was `Z_EINVAL` before).
-///
-/// It moves to 7 for what an open of a configuration would ask of the operating system
-/// (`wz_capi_c_config_device_requires`), one new symbol.
-///
-/// It moves to 8 for the four instruments of the observation plane
-/// (`crate::clock_source`, `crate::event_log`, `crate::supervision`, `crate::snapshot`),
-/// eighteen new symbols and the code `WZ_CAPI_C_E_FULL`. Each set is a feature that is off in a
-/// build made as the reference is, so a library without it exports none of its doors and the
-/// number says which header the library was built against, not which doors it has.
-///
-/// It moves to 9 for the conformance digest of the build (`crate::conformance`,
-/// `wz_capi_c_conformance_digest`, decision C15), one new symbol present in every build.
-///
-/// It moves to 10 for a node's lifecycle verbs from a client (`crate::lifecycle`): the key a verb
-/// is asked by (`wz_capi_c_lifecycle_key`) and the answer read back (`wz_capi_c_lifecycle_read`),
-/// two new symbols and the two structs they take, in a build with `lifecycle-doors` (off by
-/// default since the doors cost every build about 19 KB; zenoh-c has none).
-///
-/// It moves to 11 for the identity a client presents over TLS, made on the computer it runs on
-/// (`crate::identity`, `wz_capi_c_identity_make`), one new symbol and the struct it fills, in a
-/// build with `identity-make` (off by default, as the observation plane's features are) on unix.
-///
-/// It moves to 12 for the statements a call makes beyond the zenoh-c options
-/// (`crate::switch_doors`): seven `wz_capi_c_*_ext` doors, three `_default` functions and the three
-/// statement structs, ten new symbols, and the code `WZ_CAPI_C_E_POLICY_OFF`, in a build with
-/// `switch-doors` (off by default, as the features above are).
-///
-/// It moves to 13 for the two doors that state the links of a liveliness entity
-/// (`wz_capi_c_liveliness_declare_token_ext`, `wz_capi_c_liveliness_declare_subscriber_ext`), two
-/// new symbols taking the revision-12 `wz_capi_c_entity_ext_t`, in a build with `switch-doors`,
-/// which now names the liveliness capability as it names query and queryable.
-///
-/// It moves to 14 for the sender of a declared segment profile (`crate::segment_sender`): ten new
-/// symbols (seven `wz_capi_c_segment_sender_*`, `wz_capi_c_segment_put_options_default` and the two
-/// internal doors) and the structs they take, in a build with `segment-sender` (off by default).
-///
-/// It moves to 15 with no new symbol: [`wz_capi_c_config_disposition`] has a fourth answer,
-/// [`WZ_CAPI_C_CONFIG_NOT_IN_BUILD`], and [`wz_capi_c_config_honoured`] lists the keys THIS
-/// library honours, which leaves out the keys of a capability it was built without (the traffic
-/// policy's in a build without `interceptors`, for one).
-///
-/// It moves to 16 with no new symbol: the rule `wz_capi_c.h` states for the clock a program
-/// registers changed. `z_timestamp_new` gives a program the node clock's time (the registered
-/// clock where one is), whatever the clock's standing, and the `clock-quality-stamping` policy
-/// holds back only the data the node stamps; before it, `z_timestamp_new` read the system clock.
-/// Under that policy an advanced publisher, every sample of which carries a time, refuses its put
-/// (`Z_EGENERIC`) and its delete until the clock is reported synchronised, and sends nothing;
-/// before it, the sample went out stamped with the system clock.
-///
-/// It moves to 17 for a subscriber whose callback runs off the receive path (`crate::offload`):
-/// `wz_capi_c_declare_subscriber_offloaded`, `wz_capi_c_offload_options_default` and
-/// `wz_capi_c_subscriber_offload_stats`, three new symbols and the two structs they take, in a
-/// build with `rx-callback-offload` (off by default).
-///
-/// It moves to 18 for the door that states the links of a liveliness get
-/// (`wz_capi_c_liveliness_get_ext`), one new symbol taking the revision-12 `wz_capi_c_entity_ext_t`,
-/// in a build with `switch-doors` and `liveliness-get`.
-///
-/// It moves to 19 for a time base the program supplies (`crate::time_base`): eight new symbols
-/// (`wz_capi_c_time_base_new`, `_advanced`, `_loan`, `_move`, `_drop`, `wz_capi_c_config_time_base`
-/// and the two internal doors) and the structs they take, in a build with `time-base` (off by
-/// default).
-///
-/// It moves to 20 for what a config's access control decides for a list of messages
-/// (`crate::acl_verdict`, `wz_capi_c_config_acl_verdicts`), one new symbol answering refusals in
-/// the revision-4 verdict rows, in a build with `config-verdict` and `interceptors` (both on by
-/// default).
-///
-/// It moves to 21 with no new symbol: the reading a program's resource source writes
-/// (`wz_capi_c_resource_reading_t`) starts with `struct_size`, which the library sets before it
-/// calls the source and past which the source writes nothing, so a source built against 20 writes
-/// its readings where the library reads the size and the availability bits.
-pub const WZ_CAPI_C_ABI_REVISION: i32 = 21;
+// The revision `wz_capi_c_abi_version` reports and `wz_capi_c.h` states as
+// `WZ_CAPI_C_ABI_REVISION` (through `wz_capi_c_revision.h`), generated with that header from the
+// register of this library's ABI (`docs/abi/capi-c/register.toml`), whose `[[revision]]` rows
+// say what moved it each time. The landing of each change numbers it
+// (`docs/design/abi-revision-at-landing.md`), so no change writes a number here; a change declares
+// itself in a pending record of the family `capi-c`. `scripts/lib/capi_c_abi_pin.py` holds the
+// built library to the register by CALLING it, not by reading this line.
+//
+// It is no feature probe: `== N` refuses a later library that still has a door, `>= N` survives
+// a removal, and neither observes anything. A single door is tested by RESOLVING ITS SYMBOL; this
+// number explains an absence afterwards. The header's block carries the argument, because the
+// caller who needs it is reading C.
+include!("revision_generated.rs");
 
 // The same revision, carried as an ELF note for a tool that describes this library for a device it
 // cannot run on and so cannot call `wz_capi_c_abi_version` (`wz-abi-stamp`;
@@ -1679,671 +1451,51 @@ wz_abi_stamp::stamp!(
     ],
 );
 
-/// Report this build's footprints — the drop-in's half of the layout gate.
-///
-/// Writes at most `cap` entries through `out` (ignored when null) and returns
-/// the number this build actually has. A caller whose buffer is short gets a
-/// truncated prefix and a count that says so; it never gets its frame written
-/// past.
-///
-/// # Safety
-/// `out` must be null, or valid and writable for `cap` `usize`s.
-#[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_layout(out: *mut usize, cap: usize) -> usize {
-    let values = layout_values();
-    if !out.is_null() {
-        let n = cap.min(values.len());
-        // SAFETY: the caller's contract bounds `out` at `cap`, and `n <= cap`.
-        unsafe { std::ptr::copy_nonoverlapping(values.as_ptr(), out, n) };
-    }
-    values.len()
-}
-
-/// R2172 (open-debt item 548) — HOW MANY CONFIG KEYS WZ'S JSON5 READER HONOURS.
-///
-/// # ⚠ THIS IS THE EXACTLY-NAMED FINITE PART, NOT THE WHOLE ANSWER (R2797)
-///
-/// Walking this list to the end does NOT tell a caller which keys wz honours.
-/// `HONOURED_CONFIG_KEYS` is one of five organs
-/// [`wz_runtime_tokio::zenoh_config::honours_config_key`] ORs together, and the
-/// honoured set it describes is INFINITE — `plugins/storage_manager/storages/
-/// <any name the operator chose>/key_expr` is honoured, and no finite list
-/// holds every name. A consumer classifying an upstream document with this
-/// list alone gets `plugins` and nothing below it, which is the position a
-/// consumer of this door reported arriving in.
-///
-/// [`wz_capi_c_config_disposition`] is the door that answers; this one stays
-/// because a finite list is still the right shape for the flat surface and
-/// because the gates that COMPARE two builds' surfaces need a set, not a
-/// predicate. Ask this one what wz names; ask that one what wz does.
-///
-/// # ⚠ WHOSE SURFACE THIS IS, because two live in this crate and they differ
-///
-/// It is `HONOURED_CONFIG_KEYS` — what `ZenohNodeConfig::from_json5` applies
-/// when wz reads a stock zenoh config document. It is NOT the set
-/// [`crate::session::z_open`] reads off a `z_owned_config_t`: that path takes
-/// three (`connect/endpoints`, `listen/endpoints`, `mode`) through this crate's
-/// own JSON5 parser, and says so at its own call site. Measured this round
-/// rather than assumed, because reporting one of those two under the other's
-/// name would be a confident wrong answer — the shape this repository refuses
-/// harder than silence.
-///
-/// The door is here because this is where a GATE can reach it: the primary
-/// caller is a tool in another language, exactly as [`wz_capi_c_layout`]'s doc
-/// states for itself, not a C program branching on the result.
-///
-/// # The gap this closes
-///
-/// `wz_dissect_readable_surfaces` set the precedent: a build reports what it can
-/// READ, derived from its own dispatch, so a consumer asks the artifact instead
-/// of guessing. Configuration had no counterpart, and the route that left was
-/// parsing [`wz_runtime_tokio::zenoh_config`] — which fails in the direction
-/// this repository keeps paying for. A parser aimed at a module that MOVED does
-/// not go red; it matches nothing and reports an empty set. That is the
-/// consumer-side face of "a population of zero reports green".
-///
-/// # Why this door is here and not beside its precedent
-///
-/// Measured, and it is the opposite of where item 548's own prescription
-/// pointed. `wz-capi-dissect` does not depend on `wz-runtime-tokio`, and
-/// `analysis_surface_parity.py`'s `NO_REACH_PATH[2]` already DECLARES that
-/// neither analysis surface reads or writes configuration — *"they take capture
-/// bytes and hand back documents"* — so a config symbol there would contradict a
-/// live gate rather than merely widen a crate. This crate already takes
-/// configuration (`z_config_*`, seventeen doors), already depends on
-/// `wz-runtime-tokio`, and already carries wz-own doors of this exact shape:
-/// [`wz_capi_c_layout`] beside it, whose doc gives this door's argument word for
-/// word — the alternative is a second copy of the list in the tool, which is the
-/// drift hazard the exported form was introduced to remove.
-///
-/// # The surface of THIS build
-///
-/// The list is what this library honours, which is `HONOURED_CONFIG_KEYS` less the keys whose
-/// reader is a capability the library was built without
-/// ([`wz_runtime_tokio::zenoh_config::CAPABILITY_HONOURED_KEYS`]): the traffic policy's keys in
-/// a build without `interceptors`, `transport/link/tls` in one with neither a `tls/` nor a `quic/`
-/// link, `gateway/south` in one without `router-node`. Two libraries built with different
-/// capabilities answer different lists, and that difference is the one the door exists to
-/// report. For such a key
-/// [`wz_capi_c_config_disposition`] answers [`WZ_CAPI_C_CONFIG_NOT_IN_BUILD`].
-///
-/// # Safety
-/// None; takes no arguments and touches no memory.
-#[no_mangle]
-pub extern "C" fn wz_capi_c_config_honoured_count() -> usize {
-    wz_runtime_tokio::zenoh_config::honoured_config_keys_in_build().count()
-}
-
-/// R2172 (open-debt item 548) — the NUL-terminated name of honoured config key
-/// `index`, or NULL past the end.
-///
-/// Indexed straight into the build's part of `HONOURED_CONFIG_KEYS`
-/// ([`wz_runtime_tokio::zenoh_config::honoured_config_keys_in_build`]), which
-/// keeps that list as its SSOT and is what keeps this door from becoming its
-/// SECOND WRITER: a door that spelled
-/// its own list would answer this call happily and drift the moment a key was
-/// added. `the_config_surface_door_reports_the_constant_and_not_a_second_copy`
-/// is where that is held, and it compares against the constant as a VALUE rather
-/// than as text — a gate outside Rust cannot make that comparison without
-/// parsing the module, which is the copy this door removes.
-///
-/// NULL past the end so the end of the list is a fact a caller can FIND, not a
-/// length it has to trust — the walk [`wz_capi_c_layout_name`] already teaches.
-///
-/// The strings are NUL-terminated here rather than in the constant, so the
-/// constant itself stays readable as plain Rust and its other readers
-/// (`wz-ap-demo`'s coverage tests, `wz_reads_a_stock_zenohd_config`) are
-/// untouched by this door existing.
-///
-/// # Safety
-/// Takes no pointers; the returned pointer is `'static` and must not be freed.
-#[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_config_honoured(index: usize) -> *const std::ffi::c_char {
-    use std::sync::OnceLock;
-    static NUL_TERMINATED: OnceLock<Vec<std::ffi::CString>> = OnceLock::new();
-    let table = NUL_TERMINATED.get_or_init(|| {
-        wz_runtime_tokio::zenoh_config::honoured_config_keys_in_build()
-            // The keys are ASCII path literals, so the only way this could fail
-            // is an embedded NUL nobody can write by accident.
-            .map(|key| {
-                std::ffi::CString::new(key).expect("a honoured config key has no interior NUL")
-            })
-            .collect()
-    });
-    table
-        .get(index)
-        .map_or(std::ptr::null(), |key| key.as_ptr())
-}
-
-/// The four answers [`wz_capi_c_config_disposition`] writes through `out`.
-///
-/// The numbers are ABI: they are what a consumer in another language compares
-/// against, so adding one is a `WZ_CAPI_C_ABI_REVISION` event (the fourth,
-/// [`WZ_CAPI_C_CONFIG_NOT_IN_BUILD`], moved it to 15) and renumbering them is a
-/// breaking one.
-pub const WZ_CAPI_C_CONFIG_HONOURED: i32 = 0;
-/// See [`WZ_CAPI_C_CONFIG_HONOURED`]. This build does not act on the key AND
-/// SAYS SO ON PURPOSE.
-pub const WZ_CAPI_C_CONFIG_DECLARED_UNHONOURED: i32 = 1;
-/// See [`WZ_CAPI_C_CONFIG_HONOURED`]. This build has NO STATEMENT about the
-/// key — a misspelling, or surface upstream grew after this build was cut.
-pub const WZ_CAPI_C_CONFIG_UNKNOWN: i32 = 2;
-/// See [`WZ_CAPI_C_CONFIG_HONOURED`]. wz honours the key in a library built with the capability
-/// its reader belongs to, and THIS library was built without it: a configuration that states an
-/// instruction there does not open, and one that states upstream's default opens and applies
-/// nothing.
-pub const WZ_CAPI_C_CONFIG_NOT_IN_BUILD: i32 = 3;
-
-/// R2797 — WHAT THIS BUILD SAYS ABOUT ONE CONFIG KEY, ASKED BY NAME.
-///
-/// # Why a predicate and not a longer list
-///
-/// [`wz_capi_c_config_honoured`] enumerates, and an enumeration cannot answer
-/// this question — not because the list is short but because the honoured set
-/// is INFINITE. `plugins/storage_manager/storages/<name>/key_expr` is honoured
-/// for every `<name>` an operator writes, so a consumer walking that list to
-/// NULL sees `plugins` and has to guess at everything below it. The report that
-/// produced this round is that guess being refused, correctly, on the
-/// consumer's side.
-///
-/// So this door CALLS
-/// [`wz_runtime_tokio::zenoh_config::config_key_disposition`] rather than
-/// spelling anything. That is the same argument
-/// [`wz_capi_c_config_honoured`]'s doc makes for indexing the constant instead
-/// of copying it, carried one step further: the in-tree SSOT is already a
-/// predicate over five organs, and a door that mirrored one organ was always
-/// going to answer for a fifth of it.
-///
-/// # Why more than two answers
-///
-/// A bool would merge "wz has looked at this key and does not read it" with
-/// "nobody here has ever classified this", and those are opposite advice to the
-/// operator who wrote the key: the first is a supported deployment, the second
-/// is a typo. Merging them is the loss the consumer refused to take, which is
-/// why handing them a bool would only have moved it back across the door.
-///
-/// The fourth, [`WZ_CAPI_C_CONFIG_NOT_IN_BUILD`], keeps a key this library was
-/// built without the reader of apart from both: wz honours it, and a library
-/// built with the capability would act on it.
-///
-/// # The key's spelling
-///
-/// `path` is a NUL-terminated key path with `/` SEPARATORS —
-/// `transport/unicast/max_sessions`, not a dotted or JSON-pointer spelling.
-/// Nothing is normalised on the way in, deliberately: a separator this door
-/// silently accepted would make a misspelling look like a key, which is the one
-/// direction [`WZ_CAPI_C_CONFIG_UNKNOWN`] exists to keep visible.
-///
-/// Returns `Z_ENULL` for a null argument, `Z_EPARSE` for a path that is not
-/// UTF-8, and `Z_OK` otherwise. `*out` is set to
-/// [`WZ_CAPI_C_CONFIG_UNKNOWN`] before anything else, so a caller that ignores
-/// the return reads "no statement" rather than stack contents — the direction
-/// of that mistake worth having.
-///
-/// # Safety
-/// `path` must be null or a valid NUL-terminated string; `out` must be null or
-/// valid and writable.
-#[no_mangle]
-pub unsafe extern "C" fn wz_capi_c_config_disposition(
-    path: *const std::ffi::c_char,
-    out: *mut i32,
-) -> crate::result::ZResult {
-    use crate::result::{Z_ENULL, Z_EPARSE, Z_OK};
-    use wz_runtime_tokio::zenoh_config::ConfigKeyDisposition as D;
-
-    crate::ffi::guarded(|| {
-        if out.is_null() {
-            return Z_ENULL;
-        }
-        // SAFETY: checked non-null immediately above.
-        unsafe { *out = WZ_CAPI_C_CONFIG_UNKNOWN };
-        if path.is_null() {
-            return Z_ENULL;
-        }
-        // SAFETY: the caller's contract — a NUL-terminated string.
-        let Ok(path) = (unsafe { std::ffi::CStr::from_ptr(path) }).to_str() else {
-            return Z_EPARSE;
-        };
-        let answer = match session_key_answer(path) {
-            Some(answer) => answer,
-            None => match wz_runtime_tokio::zenoh_config::config_key_disposition(path) {
-                D::Honoured => WZ_CAPI_C_CONFIG_HONOURED,
-                D::DeclaredUnhonoured => WZ_CAPI_C_CONFIG_DECLARED_UNHONOURED,
-                D::Unknown => WZ_CAPI_C_CONFIG_UNKNOWN,
-                D::NotInBuild => WZ_CAPI_C_CONFIG_NOT_IN_BUILD,
-            },
-        };
-        // SAFETY: checked non-null above.
-        unsafe { *out = answer };
-        Z_OK
-    })
-}
-
-/// What [`wz_capi_c_config_disposition`] answers for a key only a session applies
-/// (`wz_runtime_tokio::zenoh_config::SESSION_HONOURED_KEYS`), which the reader's disposition
-/// cannot answer for this library: whether THIS library's session acts on it is a fact of its
-/// build ([`crate::session::SESSION_REACH`]). Acted on is honoured; a key this library has
-/// looked at and does not act on, though its build carries shared memory, is declared
-/// unhonoured; a shared-memory key in a library built without shared memory is not in the
-/// build, and a configuration that states it opens and applies nothing, as upstream's library
-/// built so does. `None` for any other key.
-fn session_key_answer(path: &str) -> Option<i32> {
-    use wz_capi_core::open_plan::{session_key_state, KeyState};
-    Some(
-        match session_key_state(path, crate::session::SESSION_REACH)? {
-            KeyState::Mapped => WZ_CAPI_C_CONFIG_HONOURED,
-            KeyState::Unmapped => WZ_CAPI_C_CONFIG_DECLARED_UNHONOURED,
-            KeyState::Inert => WZ_CAPI_C_CONFIG_NOT_IN_BUILD,
-        },
-    )
-}
-
-#[cfg(test)]
-mod config_disposition_tests {
-    use super::*;
-    use crate::result::{Z_ENULL, Z_EPARSE, Z_OK};
-
-    fn ask(path: &str) -> (crate::result::ZResult, i32) {
-        let c = std::ffi::CString::new(path).unwrap();
-        let mut out = i32::MIN;
-        // SAFETY: both pointers are valid for the call.
-        let rc = unsafe { wz_capi_c_config_disposition(c.as_ptr(), &mut out) };
-        (rc, out)
+// The tokio engine is leaving the workspace (docs/design/tokio-engine-exit.md, 3.8): a capability
+// of the cooperative engine's library is not carried into it, and the library's log handed to a
+// program is one. This ABI's tokio build is the one that would advertise it.
+#[cfg(all(test, feature = "engine-tokio"))]
+mod tokio_engine_capability_tests {
+    /// The `abis` line of the capability `id` declares in `deploy/wz-config.toml`.
+    fn abis_of(config: &str, id: &str) -> Option<String> {
+        let block = config.split("[[capability]]").find(|block| {
+            block
+                .lines()
+                .any(|line| line.trim() == format!("id = \"{id}\""))
+        })?;
+        block
+            .lines()
+            .find(|line| line.trim_start().starts_with("abis = "))
+            .map(str::to_owned)
     }
 
-    /// The door must agree with the predicate it calls, over a corpus that
-    /// reaches every organ — including the one no index of
-    /// `wz_capi_c_config_honoured` can reach.
+    /// The tokio engine's build of this ABI advertises no log sink: the capability is declared for
+    /// the core and the pico ABI alone, and this crate has no feature of its name. Turned red by
+    /// `"c"` added to the capability's ABIs, or a `log-sink` feature of this crate.
     #[test]
-    fn the_door_answers_for_a_plugins_leaf_no_index_of_the_enumeration_reaches() {
-        let leaf = "plugins/storage_manager/storages/demo/key_expr";
-        assert_eq!(ask(leaf), (Z_OK, WZ_CAPI_C_CONFIG_HONOURED));
-
-        // Red-first, kept: the enumeration door cannot produce this string at
-        // any index, which is why the predicate door exists.
-        let mut found = false;
-        for index in 0.. {
-            // SAFETY: the door is documented to return NULL past the end.
-            let p = unsafe { wz_capi_c_config_honoured(index) };
-            if p.is_null() {
-                break;
-            }
-            // SAFETY: a non-NULL return is a 'static NUL-terminated string.
-            if unsafe { std::ffi::CStr::from_ptr(p) }.to_str() == Ok(leaf) {
-                found = true;
-                break;
-            }
-        }
+    fn the_tokio_engine_build_advertises_no_log_sink() {
+        let config = include_str!("../../../deploy/wz-config.toml");
+        let abis = abis_of(config, "log-sink").expect("the capability is declared, with its ABIs");
+        assert_eq!(abis.trim(), r#"abis = ["core", "pico"]"#);
+        let link_cause = abis_of(config, "link-event-cause").expect("a capability of the pico ABI");
         assert!(
-            !found,
-            "the enumeration now carries {leaf}, so this witness proves nothing"
+            link_cause.contains("\"pico\""),
+            "the reading finds a declared line"
         );
-    }
 
-    /// A key only a session applies is answered for THIS library's session: the per-key
-    /// publication QoS is honoured in every build, the shared-memory subsystem where the library
-    /// has shared memory, and the copy's threshold and the list of messages it is made for where
-    /// it also has the session's provider, which copies a put, a query's value and a reply. A
-    /// shared-memory key in a library without shared memory is out of its build.
-    #[test]
-    fn a_session_key_is_answered_for_this_librarys_session() {
-        let shm = cfg!(feature = "zenoh-c-shared-memory");
-        let provider = cfg!(all(
-            feature = "zenoh-c-shared-memory",
-            not(feature = "zenoh-c-no-unstable-api")
-        ));
-        let not_acted_on = if shm {
-            WZ_CAPI_C_CONFIG_DECLARED_UNHONOURED
-        } else {
-            WZ_CAPI_C_CONFIG_NOT_IN_BUILD
-        };
-        assert_eq!(ask("qos/publication"), (Z_OK, WZ_CAPI_C_CONFIG_HONOURED));
-        assert_eq!(
-            ask("transport/shared_memory/mode"),
-            (
-                Z_OK,
-                if shm {
-                    WZ_CAPI_C_CONFIG_HONOURED
-                } else {
-                    WZ_CAPI_C_CONFIG_NOT_IN_BUILD
-                }
-            )
+        // Read by lines, so a checkout that ends them in CRLF reads the same table.
+        let mut lines = include_str!("../Cargo.toml").lines();
+        assert!(
+            lines.any(|line| line.trim_end() == "[features]"),
+            "the crate declares features"
         );
-        assert_eq!(
-            ask("transport/shared_memory/transport_optimization/message_size_threshold"),
-            (
-                Z_OK,
-                if provider {
-                    WZ_CAPI_C_CONFIG_HONOURED
-                } else {
-                    not_acted_on
-                }
-            )
-        );
-        assert_eq!(
-            ask("transport/shared_memory/transport_optimization/messages"),
-            (
-                Z_OK,
-                if provider {
-                    WZ_CAPI_C_CONFIG_HONOURED
-                } else {
-                    not_acted_on
-                }
-            )
-        );
-        // CONTROL: a key that is not a session's is answered by the reader, as before, in both
-        // of the reader's answers. The keys are taken from the reader's own lists, so a key
-        // moving from one list to the other moves the control with it.
-        use wz_runtime_tokio::zenoh_config::{
-            honoured_config_keys_in_build, SESSION_HONOURED_KEYS, UNHONOURED_UPSTREAM_CONFIG_KEYS,
-        };
-        match UNHONOURED_UPSTREAM_CONFIG_KEYS
+        let features: Vec<&str> = lines.take_while(|line| !line.starts_with('[')).collect();
+        assert!(features
             .iter()
-            .copied()
-            .find(|key| !SESSION_HONOURED_KEYS.contains(key))
-        {
-            Some(key) => assert_eq!(
-                ask(key),
-                (Z_OK, WZ_CAPI_C_CONFIG_DECLARED_UNHONOURED),
-                "{key}"
-            ),
-            // The day the last such key is honoured the list holds a session's keys at most,
-            // and the reader has no unhonoured answer left to give for any other.
-            None => assert!(
-                UNHONOURED_UPSTREAM_CONFIG_KEYS
-                    .iter()
-                    .all(|key| SESSION_HONOURED_KEYS.contains(key)),
-                "the reader declares no key unhonoured outside a session's"
-            ),
-        }
-        let honoured = honoured_config_keys_in_build()
-            .find(|key| !SESSION_HONOURED_KEYS.contains(key))
-            .expect("the reader honours a key that is not a session's in every build");
-        assert_eq!(
-            ask(honoured),
-            (Z_OK, WZ_CAPI_C_CONFIG_HONOURED),
-            "{honoured}"
-        );
-    }
-
-    #[test]
-    fn the_door_separates_a_declared_decision_from_a_typo() {
-        assert_eq!(
-            ask("plugins/storage_manager/storages/demo/replication"),
-            (Z_OK, WZ_CAPI_C_CONFIG_DECLARED_UNHONOURED)
-        );
-        assert_eq!(
-            ask("plugins/storage_manager/storages/demo/typo_field"),
-            (Z_OK, WZ_CAPI_C_CONFIG_UNKNOWN)
-        );
-        assert_eq!(ask("mode"), (Z_OK, WZ_CAPI_C_CONFIG_HONOURED));
-    }
-
-    /// The paths of the document's `zext` member that the open reads are keys this library
-    /// honours; a path below the member that the open refuses is not, a limit whose machines
-    /// still read the build's value among them.
-    #[test]
-    fn the_door_honours_the_paths_of_the_wz_member_the_open_reads() {
-        for path in [
-            "zext",
-            "zext/profile",
-            "zext/policies",
-            "zext/policies/key-set",
-            "zext/limits",
-            "zext/limits/MAX_SUBSCRIPTIONS",
-        ] {
-            assert_eq!(ask(path), (Z_OK, WZ_CAPI_C_CONFIG_HONOURED), "{path}");
-        }
-        for path in [
-            "zext/colour",
-            "zext/limits/max",
-            "zext/limits/MAX_TASKS",
-            "zext/policies/no-such-policy",
-        ] {
-            assert_eq!(ask(path), (Z_OK, WZ_CAPI_C_CONFIG_UNKNOWN), "{path}");
-        }
-        let limits = wz_session_core::limits::SESSION_LIMITS
-            .iter()
-            .map(|entry| (entry.id(), entry.read_from_snapshot()))
-            .chain(
-                wz_session_core::limits::RUNTIME_LIMITS
-                    .iter()
-                    .map(|entry| (entry.id(), entry.read_from_snapshot())),
-            );
-        for (limit, read) in limits {
-            let path = format!("zext/limits/{limit}");
-            let disposition = if read {
-                WZ_CAPI_C_CONFIG_HONOURED
-            } else {
-                WZ_CAPI_C_CONFIG_UNKNOWN
-            };
-            assert_eq!(ask(&path), (Z_OK, disposition), "{path}");
-        }
-    }
-
-    /// Every key the enumeration door reports must come back `Honoured` from
-    /// the predicate door. The two doors are one answer asked twice; a
-    /// disagreement means the finite half has drifted out of the chain.
-    #[test]
-    fn the_enumeration_is_a_subset_of_what_the_predicate_honours() {
-        let mut checked = 0usize;
-        for index in 0.. {
-            // SAFETY: the door is documented to return NULL past the end.
-            let p = unsafe { wz_capi_c_config_honoured(index) };
-            if p.is_null() {
-                break;
-            }
-            // SAFETY: a non-NULL return is a 'static NUL-terminated string.
-            let key = unsafe { std::ffi::CStr::from_ptr(p) }.to_str().unwrap();
-            assert_eq!(
-                ask(key),
-                (Z_OK, WZ_CAPI_C_CONFIG_HONOURED),
-                "{key} is enumerated as honoured and the predicate disagrees"
-            );
-            checked += 1;
-        }
-        assert!(checked > 50, "only {checked} keys carried the comparison");
-    }
-
-    /// A key whose reader is a capability is honoured and enumerated by a library built with the
-    /// capability, and by one built without it answered `NOT_IN_BUILD` and left out of the list.
-    #[test]
-    fn a_capability_key_is_answered_for_the_library_asked() {
-        let enumerated: Vec<String> = (0..)
-            .map(|index| {
-                // SAFETY: the door is documented to return NULL past the end.
-                unsafe { wz_capi_c_config_honoured(index) }
-            })
-            .take_while(|p| !p.is_null())
-            .map(|p| {
-                // SAFETY: a non-NULL return is a 'static NUL-terminated string.
-                unsafe { std::ffi::CStr::from_ptr(p) }
-                    .to_str()
-                    .expect("a config key is UTF-8")
-                    .to_owned()
-            })
-            .collect();
-        let table = wz_runtime_tokio::zenoh_config::CAPABILITY_HONOURED_KEYS;
+            .any(|line| line.starts_with("engine-tokio = ")));
         assert!(
-            !table.is_empty(),
-            "no capability key, so this proves nothing"
-        );
-        for (key, _, built) in table {
-            let listed = enumerated.iter().any(|name| name == key);
-            if *built {
-                assert_eq!(ask(key), (Z_OK, WZ_CAPI_C_CONFIG_HONOURED), "{key}");
-                assert!(listed, "{key} is honoured here and not enumerated");
-            } else {
-                assert_eq!(ask(key), (Z_OK, WZ_CAPI_C_CONFIG_NOT_IN_BUILD), "{key}");
-                assert!(!listed, "{key} is out of this library and enumerated");
-            }
-        }
-    }
-
-    #[test]
-    fn a_refused_argument_is_not_a_fourth_disposition() {
-        let mut out = i32::MIN;
-        // SAFETY: a null path with a valid `out` is the documented case.
-        let rc = unsafe { wz_capi_c_config_disposition(std::ptr::null(), &mut out) };
-        assert_eq!(rc, Z_ENULL);
-        assert_eq!(
-            out, WZ_CAPI_C_CONFIG_UNKNOWN,
-            "a caller ignoring the return must not read stack contents"
-        );
-
-        // SAFETY: a null `out` is the documented case; nothing is written.
-        let rc = unsafe { wz_capi_c_config_disposition(c"mode".as_ptr(), std::ptr::null_mut()) };
-        assert_eq!(rc, Z_ENULL);
-
-        // Not UTF-8, so not a key path any document could carry.
-        let bad = [0xffu8, 0x00];
-        // SAFETY: `bad` is NUL-terminated and `out` is valid.
-        let rc = unsafe {
-            wz_capi_c_config_disposition(bad.as_ptr().cast::<std::ffi::c_char>(), &mut out)
-        };
-        assert_eq!(rc, Z_EPARSE);
-        assert_eq!(out, WZ_CAPI_C_CONFIG_UNKNOWN);
-    }
-}
-
-#[cfg(test)]
-mod layout_tests {
-    use super::*;
-
-    /// The names and the values are two lists that must stay the same length.
-    ///
-    /// Until R311y543 `layout_values` was an array SIZED from the names, so a
-    /// forgotten value failed to compile. The two-half split (base + unstable)
-    /// gives up that coupling — a `Vec` has no length in its type — so the
-    /// length equality is asserted here instead, and it is the check that
-    /// catches an entry added to one half and forgotten in the other.
-    ///
-    /// The distinctness half catches the other mistake: a name added and a
-    /// value added in the WRONG position, which compiles and would silently
-    /// compare `z_owned_mutex_t` against a condvar. Duplicate names are what
-    /// that looks like.
-    #[test]
-    fn every_layout_entry_has_a_distinct_name() {
-        let names = layout_names();
-        let mut seen = std::collections::BTreeSet::new();
-        for name in &names {
-            assert!(seen.insert(*name), "duplicate layout entry name: {name}");
-        }
-        assert_eq!(
-            names.len(),
-            layout_values().len(),
-            "the name table and the value table disagree on length — an entry \
-             was added to one half and forgotten in the other"
-        );
-        assert_eq!(seen.len(), layout_values().len());
-    }
-
-    /// The names a C-side gate reads through `wz_capi_c_layout_name` must BE
-    /// the names this build has, at the same indices — the export is the only
-    /// thing standing between the arms gate and a second, drifting copy of the
-    /// table.
-    #[test]
-    fn the_exported_names_match_the_table_index_for_index() {
-        let names = layout_names();
-        for (i, expected) in names.iter().enumerate() {
-            // SAFETY: `i` is in range and the returned pointer is 'static.
-            let ptr = unsafe { wz_capi_c_layout_name(i) };
-            assert!(
-                !ptr.is_null(),
-                "entry {i} ({expected}) exported a NULL name"
-            );
-            // SAFETY: a 'static NUL-terminated ASCII literal from this file.
-            let got = unsafe { std::ffi::CStr::from_ptr(ptr) };
-            assert_eq!(got.to_str().expect("ASCII"), *expected);
-        }
-        // SAFETY: one past the end is the documented end-of-table signal.
-        assert!(unsafe { wz_capi_c_layout_name(names.len()) }.is_null());
-    }
-
-    /// A short buffer is TRUNCATED, not overrun, and the true count still comes
-    /// back. This is the property the struct form did not have.
-    #[test]
-    fn a_short_buffer_is_truncated_and_the_true_count_is_returned() {
-        let mut buf = [usize::MAX; 4];
-        // SAFETY: `buf` is a valid, writable 4-slot array and `cap` says so.
-        let total = unsafe { wz_capi_c_layout(buf.as_mut_ptr(), 3) };
-        assert_eq!(total, layout_names().len());
-        assert_eq!(buf[0], std::mem::size_of::<z_owned_session_t>());
-        assert_eq!(
-            buf[3],
-            usize::MAX,
-            "the fourth slot was outside `cap` and must not have been written"
-        );
-        // SAFETY: null is the documented "count only" call.
-        assert_eq!(unsafe { wz_capi_c_layout(std::ptr::null_mut(), 0) }, total);
-    }
-
-    /// R2172 (open-debt item 548) — THE CONFIG-SURFACE DOOR REPORTS THE
-    /// CONSTANT, and is not a second copy of it.
-    ///
-    /// # Why the comparison is against the constant as a VALUE
-    ///
-    /// The failure this rules out is the one `wz_dissect_readable_surfaces`'
-    /// own test names: asserting that the door "has some keys" passes just as
-    /// well against a door that spelled its own list, and such a door is
-    /// correct on the day it is written and wrong on the day a key is added.
-    /// So the door's output is held against `HONOURED_CONFIG_KEYS` itself,
-    /// element for element — which only a test INSIDE Rust can do. The gate
-    /// outside (`scripts/lib/capi_c_config_surface.py`) deliberately does not
-    /// try: reading the constant there would mean parsing the module, which is
-    /// the second copy this door exists to remove, one language over.
-    ///
-    /// # The anti-vacuity leg, which is not decoration
-    ///
-    /// A build whose constant were empty would satisfy every assertion above
-    /// vacuously — zero keys equal zero keys — while reporting a surface that
-    /// tells a consumer nothing. That is this workspace's standing "a
-    /// population of zero reports green", so the count is required to be
-    /// non-zero and every key to be non-empty.
-    #[test]
-    fn the_config_surface_door_reports_the_constant_and_not_a_second_copy() {
-        // The build's part of the constant: the constant itself less the keys of a capability this
-        // library was built without.
-        let in_build: Vec<&str> =
-            wz_runtime_tokio::zenoh_config::honoured_config_keys_in_build().collect();
-
-        let count = wz_capi_c_config_honoured_count();
-        assert_eq!(
-            count,
-            in_build.len(),
-            "the door's count and the constant it reports must be one fact"
-        );
-        assert!(
-            count > 0,
-            "a build reporting an empty config surface satisfies every \
-             'the key is there' assertion vacuously"
-        );
-
-        for (index, expected) in in_build.iter().enumerate() {
-            // SAFETY: `index` is below the reported count, and the returned
-            // pointer is `'static` and NUL-terminated by construction.
-            let got = unsafe {
-                let raw = wz_capi_c_config_honoured(index);
-                assert!(!raw.is_null(), "index {index} is NULL below the count");
-                std::ffi::CStr::from_ptr(raw)
-            };
-            assert_eq!(
-                got.to_str().expect("a config key is UTF-8"),
-                *expected,
-                "index {index} does not report the constant's key"
-            );
-            assert!(
-                !expected.is_empty(),
-                "an empty key would report a surface entry that names nothing"
-            );
-        }
-
-        // The end is FINDABLE, not merely promised by the count: a consumer
-        // walking to NULL is the shape `wz_capi_c_layout_name` teaches.
-        // SAFETY: reading one past the end is the documented terminator call.
-        assert!(
-            unsafe { wz_capi_c_config_honoured(count) }.is_null(),
-            "one past the end must be NULL so a walk can stop"
+            !features.iter().any(|line| line.starts_with("log-sink")),
+            "a log-sink feature of the zenoh-c ABI"
         );
     }
 }

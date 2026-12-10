@@ -15,8 +15,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use wz_capi_port::{SessionDrive, SessionEngine, WireKey};
-use wz_runtime_posix::{PosixClock, PosixEntropy};
+use wz_capi_port::{SessionDrive, WireKey};
+use wz_runtime_posix::host;
 use wz_session_core::app_link_table::{
     AppLinkKind, AppLinkTable, LinkHandle, ProgramEvent, ProgramOpen, ProgramSend,
 };
@@ -102,8 +102,8 @@ fn open_filling(holds: bool) -> Option<(EngineHold<Engine>, Arc<Filling>, Arc<Ap
             Arc::clone(&transport),
             &config.limits,
         )),
-        PosixClock,
-        PosixEntropy,
+        host::Clock,
+        host::Entropy,
         config,
         policy,
     )

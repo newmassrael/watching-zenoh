@@ -994,7 +994,48 @@ pub enum DialedLink {
     AppDatagram(crate::app_link::AppDatagram),
 }
 
+/// A peer's certificate name read for a link, as the error that refuses the link
+/// when it is longer than a link keeps.
+#[cfg(any(feature = "transport-link-tls", feature = "transport-link-quic"))]
+fn peer_name_held(
+    name: Result<
+        Option<wz_session_core::credential_identity::CommonName>,
+        wz_session_core::credential_identity::CommonNameRefused,
+    >,
+) -> io::Result<()> {
+    name.map(|_| ())
+        .map_err(|refused| io::Error::new(io::ErrorKind::InvalidData, refused.to_string()))
+}
+
 impl DialedLink {
+    /// The link, once the common name its peer's certificate states fits what a
+    /// link keeps (`wz_session_core::caps::LINK_COMMON_NAME_BYTES`). A longer one
+    /// is refused before the link is wired, as the cooperative engine's TLS and
+    /// QUIC links refuse it, so no link stands whose name a face's snapshot could
+    /// not hold. Every dialed and accepted link passes here
+    /// (`dial_locator`, `AcceptedLink::handshake`).
+    pub fn holding_its_peer_name(self) -> io::Result<Self> {
+        #[cfg(feature = "transport-link-tls")]
+        if let DialedLink::Tls(stream, _) = &self {
+            peer_name_held(crate::stream_link::peer_chain_common_name(
+                stream.get_ref().1.peer_certificates(),
+            ))?;
+        }
+        #[cfg(feature = "transport-link-quic")]
+        if let DialedLink::Quic(link) = &self {
+            peer_name_held(crate::quic_pipeline::peer_chain_common_name(
+                &link.connection,
+            ))?;
+        }
+        #[cfg(feature = "transport-link-quic-datagram")]
+        if let DialedLink::QuicDatagram(link) = &self {
+            peer_name_held(crate::quic_pipeline::peer_chain_common_name(
+                &link.connection,
+            ))?;
+        }
+        Ok(self)
+    }
+
     /// The transport name of the dialed link (`"tcp"` / `"udp"` / `"serial"` /
     /// `"tls"` / `"ws"`) — the variant→name SSOT, so a caller can log or assert
     /// WHICH transport it dialed without re-matching the feature-gated arms.
@@ -2186,7 +2227,7 @@ impl AcceptedLink {
     /// the accept loop's `select!` arm), so a slow ws/tls/quic handshake never stalls
     /// accepting the next peer.
     pub async fn handshake(self) -> io::Result<DialedLink> {
-        Ok(match self {
+        let dialed = match self {
             AcceptedLink::Tcp(stream) => DialedLink::Tcp(stream),
             #[cfg(feature = "transport-link-ws")]
             AcceptedLink::Ws(stream) => DialedLink::Ws(Box::new(accept_ws(stream).await?)),
@@ -2296,7 +2337,8 @@ impl AcceptedLink {
             AcceptedLink::App(stream) => DialedLink::App(stream),
             #[cfg(all(feature = "transport-link-app", feature = "transport-link-udp"))]
             AcceptedLink::AppDatagram(link) => DialedLink::AppDatagram(link),
-        })
+        };
+        dialed.holding_its_peer_name()
     }
 
     // ⛔ R2723 — `AcceptedLink::supports_mesh_multi_peer` IS GONE, and it went
@@ -2468,7 +2510,7 @@ pub fn dial_locator(
     locator: AnyLocator,
     cfg: &DialConfig,
 ) -> std::pin::Pin<Box<dyn core::future::Future<Output = io::Result<DialedLink>> + Send + '_>> {
-    Box::pin(dial_locator_on(locator, cfg))
+    Box::pin(async move { dial_locator_on(locator, cfg).await?.holding_its_peer_name() })
 }
 
 /// The body of [`dial_locator`].
@@ -5540,7 +5582,7 @@ fn install_shm_authenticator(
         // R3065 -- the segment lists the protocols the session's READER can resolve, which the
         // offer carries, so a session opened over a client storage is sent descriptors of its
         // clients' protocols and a session that never asked is sent POSIX alone, as before.
-        let auth = crate::shm_auth_segment::PosixShmAuthenticator::with_protocols(
+        let auth = wz_shm_host::shm_auth_segment::PosixShmAuthenticator::with_protocols(
             offer.shm_protocols.as_slice(),
         )
         .map_err(OpenError::ShmAuthSegment)?;
@@ -7473,7 +7515,12 @@ mod tests {
                 &wz_session_core::policy::SessionPolicy::defaults(),
                 &wz_session_core::limits::SessionLimits::BUILD,
             )
-            .shape(true, batch, batch);
+            .shape(
+                true,
+                batch,
+                batch,
+                wz_session_core::link::DEFAULT_KEEP_ALIVE_US,
+            );
             BoxedLinkDriver::shape_tx_queue(&**outbound, shape);
         };
         let endpoint = format!("tcp/127.0.0.1:{port}");

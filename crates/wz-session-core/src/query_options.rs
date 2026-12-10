@@ -190,6 +190,15 @@ pub struct QueryOptionsOf<'a> {
     /// link is not asked and the query is not widened ([`crate::peer_target`]). A zid by its type,
     /// as a publish's target is, so a query that names a node holds no heap for it.
     pub target_peer: Option<SessionZid>,
+    /// How a query addressed to [`Self::target_peer`] is asked when no link reaches that node:
+    /// [`crate::peer_target::NodeFallback::Nothing`] (the default) asks nobody. Read only with a
+    /// node named.
+    pub node_fallback: crate::peer_target::NodeFallback,
+    /// The caller's report of what became of each send of the query, link by link
+    /// ([`crate::link_report`]): `None` (the default, and upstream's behaviour) reports nothing.
+    /// Lent for the call: options kept past it ([`Self::into_owned`]) keep none.
+    #[cfg(feature = "link-report")]
+    pub link_report: Option<&'a dyn crate::link_report::LinkReport>,
     /// Reply target hint propagated to the peer. `None` (default)
     /// elides the wire byte → zenoh-pico decodes
     /// `Z_QUERY_TARGET_DEFAULT` = `BEST_MATCHING`. `Some(target)`
@@ -333,6 +342,9 @@ impl<'a> QueryOptionsOf<'a> {
             allowed_destination,
             links,
             target_peer,
+            node_fallback,
+            #[cfg(feature = "link-report")]
+                link_report: _,
             target,
             consolidation,
             payload,
@@ -357,6 +369,9 @@ impl<'a> QueryOptionsOf<'a> {
             allowed_destination,
             links,
             target_peer,
+            node_fallback,
+            #[cfg(feature = "link-report")]
+            link_report: None,
             target,
             consolidation,
             payload: payload.map(|payload| Cow::Owned(payload.into_owned())),
@@ -477,6 +492,33 @@ impl<'a> QueryOptionsOf<'a> {
     pub fn with_target_peer(mut self, zid: impl Into<SessionZid>) -> Self {
         self.target_peer = Some(zid.into());
         self
+    }
+
+    /// Ask the node [`Self::with_target_peer`] names as `fallback` says when no link reaches it.
+    pub fn with_node_fallback(mut self, fallback: crate::peer_target::NodeFallback) -> Self {
+        self.node_fallback = fallback;
+        self
+    }
+
+    /// Have the engine note in `report` what became of each send of the query, link by link.
+    #[cfg(feature = "link-report")]
+    pub fn with_link_report(mut self, report: &'a dyn crate::link_report::LinkReport) -> Self {
+        self.link_report = Some(report);
+        self
+    }
+
+    /// Whether the query states a report of its sends, link by link: never in a build without
+    /// `link-report`, whose options hold none. What an engine that cannot say what became of a
+    /// send link by link refuses by name.
+    pub fn states_link_report(&self) -> bool {
+        #[cfg(feature = "link-report")]
+        {
+            self.link_report.is_some()
+        }
+        #[cfg(not(feature = "link-report"))]
+        {
+            false
+        }
     }
 
     /// Set the whole packed Request QoS byte at once. The escape hatch for a
@@ -1160,6 +1202,7 @@ impl<'a> QueryOptionsOf<'a> {
             parameters: self.parameters.as_deref().unwrap_or(&[]),
             anyke: self.anyke,
             consolidation: self.wire_consolidation(),
+            dialect: crate::wire_dialect::WireDialect::Zenoh,
             target: self.effective_target(),
             timeout_ms: self.effective_timeout_ms(),
             qos: self.qos.unwrap_or(QosLevel::DEFAULT),
@@ -1223,9 +1266,119 @@ impl<'a> QueryOptionsOf<'a> {
     }
 }
 
+/// The session's own get as each of its own queryables is shown it, read where the options and the
+/// key lie: what a Query of the same options carries ([`crate::query_parts::QueryParts::carried`]),
+/// so a queryable of the session is shown what `QueryOptionsOf::loopback_query`'s body would
+/// show it, with no body built and none read back.
+#[cfg(all(feature = "query-get", feature = "storage-profile"))]
+pub struct OwnQuery<'a> {
+    keyexpr: &'a str,
+    carried: crate::query_parts::CarriedQuery<'a>,
+    /// The parameters in one piece: copied only where the flag follows stated ones.
+    parameters: Option<Cow<'a, [u8]>>,
+    rid: crate::wire_id::RequestId,
+    qos: QosLevel,
+    /// The stack of the loopback leg (`QueryOptionsOf::ts_stack`): the node's own queryables are
+    /// shown the query as it left the asker, and not the stack it leaves on a link with.
+    #[cfg(feature = "pubsub-ts-stack")]
+    ts_stack: Option<&'a crate::ts_stack::TsStack>,
+}
+
+#[cfg(all(feature = "query-get", feature = "storage-profile"))]
+impl<'o> QueryOptionsOf<'o> {
+    /// The get `rid` of these options on `keyexpr`, as the session's own queryables are shown it.
+    /// Refused as the wire refuses the Query, so a get no link could carry asks none of them.
+    pub fn own_query<'a>(
+        &'a self,
+        rid: crate::wire_id::RequestId,
+        keyexpr: &'a str,
+    ) -> Result<OwnQuery<'a>, sce_forge_runtime::codec::CodecError> {
+        let parts = self.query_parts();
+        let carried = parts.carried()?;
+        let parameters = carried.parameters.map(|(stated, flag)| {
+            if flag.is_empty() {
+                Cow::Borrowed(stated)
+            } else if stated.is_empty() {
+                Cow::Borrowed(flag)
+            } else {
+                Cow::Owned([stated, flag].concat())
+            }
+        });
+        Ok(OwnQuery {
+            keyexpr,
+            carried,
+            parameters,
+            rid,
+            qos: parts.qos,
+            #[cfg(feature = "pubsub-ts-stack")]
+            ts_stack: self.ts_stack.as_ref(),
+        })
+    }
+}
+
+#[cfg(all(feature = "query-get", feature = "storage-profile"))]
+impl OwnQuery<'_> {
+    /// The record each of the session's own queryables is handed.
+    pub fn record(&self) -> crate::query_sink::QueryRef<'_> {
+        let carried = &self.carried;
+        crate::query_sink::QueryRef {
+            parameters: self.parameters.as_deref(),
+            payload: carried.value.map(|(_, payload)| payload),
+            encoding: carried
+                .value
+                .map(|(encoding, _)| (encoding.packed_id, encoding.schema)),
+            attachment: carried.attachment,
+            source_info: carried.source_info,
+            is_local: true,
+            #[cfg(feature = "pubsub-ts-stack")]
+            ts_stack: self.ts_stack,
+            ..crate::query_sink::QueryRef::new(self.rid, self.keyexpr, self.qos)
+        }
+    }
+}
+
 #[cfg(all(test, feature = "query-get"))]
 mod tests {
     use super::*;
+
+    /// A report is the call's: options state one while they hold one, and every copy an engine
+    /// keeps past the call holds none, as the caller's report does not outlive the call. Turned red
+    /// by `into_owned` keeping the field, or by `states_link_report` reading anything else.
+    #[cfg(feature = "link-report")]
+    #[test]
+    fn a_link_report_is_stated_for_the_call_and_never_kept_past_it() {
+        use crate::link_report::{LinkOutcome, LinkReport};
+        use crate::link_restriction::LinkSlot;
+        #[derive(Debug)]
+        struct Nothing;
+        impl LinkReport for Nothing {
+            fn note(
+                &self,
+                _: Option<LinkSlot>,
+                _: Option<&SessionZid>,
+                _: LinkOutcome,
+            ) -> Option<usize> {
+                None
+            }
+            fn settle(&self, _: usize, _: LinkOutcome) {}
+        }
+        let report = Nothing;
+        assert!(
+            !QueryOptionsOf::get().states_link_report(),
+            "CONTROL: none stated"
+        );
+        let stated = QueryOptionsOf::get().with_link_report(&report);
+        assert!(stated.states_link_report());
+        assert!(!stated.to_owned_options().states_link_report());
+        assert!(!stated.into_owned().states_link_report());
+    }
+
+    /// A build without `link-report` holds no report, so its options state none.
+    #[cfg(not(feature = "link-report"))]
+    #[test]
+    fn a_build_without_link_report_states_no_report() {
+        assert!(!QueryOptionsOf::get().states_link_report());
+    }
 
     /// Options that say nothing tell a deadline by reply, and how a get tells it survives the copy
     /// an engine keeps past the call, whether the options were lent or owned. Turned red by
@@ -1571,5 +1724,27 @@ mod tests {
             pinned.wire_consolidation(),
             "the wire carries the wire reading"
         );
+    }
+
+    /// The session's own queryables are shown the stack the query has for its loopback leg, and
+    /// not the one it leaves on a link with; a query that is not instrumented shows them none.
+    #[cfg(all(feature = "pubsub-ts-stack", feature = "storage-profile"))]
+    #[test]
+    fn the_own_queryables_are_shown_the_stack_of_the_loopback_leg() {
+        use crate::ts_stack::{point, TsStack};
+        let local = TsStack::new(point::SEND);
+        let mut wire = TsStack::new(point::SEND | point::ROUTE);
+        assert!(wire.record(point::ROUTE, alloc::vec![1], false));
+        let opts = QueryOptions::get().with_ts_stack(Some(local.clone()), Some(wire.clone()));
+        let own = opts.own_query(7, "demo/a").expect("the options carry it");
+        assert_eq!(own.record().ts_stack, Some(&local));
+        assert_eq!(
+            opts.query_parts().ts_stack,
+            Some(&wire),
+            "CONTROL: the leg on a link leaves with the wire stack"
+        );
+        let plain = QueryOptions::get();
+        let own = plain.own_query(7, "demo/a").expect("the options carry it");
+        assert_eq!(own.record().ts_stack, None);
     }
 }

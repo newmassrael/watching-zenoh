@@ -31,6 +31,8 @@ use zenoh_result::ZResult;
 use zenoh_shm::api::client_storage::ShmClientStorage;
 
 use crate::api::session::Session;
+#[cfg(feature = "program-driver")]
+use crate::api::session::SessionDriver;
 #[cfg(feature = "unstable")]
 use crate::api::timestamp_stack::{GetTimestampCallback, TimestampContext};
 
@@ -149,11 +151,98 @@ where
             self.timestamp_callback,
             #[cfg(feature = "shared-memory")]
             self.shm_clients,
+            #[cfg(feature = "program-driver")]
+            crate::api::session::TurnedBy::Library,
         )
     }
 }
 
 impl<TryIntoConfig> IntoFuture for OpenBuilder<TryIntoConfig>
+where
+    TryIntoConfig: std::convert::TryInto<crate::config::Config> + Send + 'static,
+    <TryIntoConfig as std::convert::TryInto<crate::config::Config>>::Error: std::fmt::Debug,
+{
+    type Output = <Self as Resolvable>::To;
+    type IntoFuture = Ready<<Self as Resolvable>::To>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        std::future::ready(crate::api::cancellation::blocking(|| self.wait()))
+    }
+}
+
+#[cfg(feature = "program-driver")]
+impl<TryIntoConfig> OpenBuilder<TryIntoConfig>
+where
+    TryIntoConfig: std::convert::TryInto<crate::config::Config> + Send + 'static,
+    <TryIntoConfig as std::convert::TryInto<crate::config::Config>>::Error: std::fmt::Debug,
+{
+    /// Open the session for a driver of the program's: the open resolves to the session and its
+    /// [`SessionDriver`], which a task of the program's turns in place of the tasks of the
+    /// library's (`SessionDriver::drive`, or turns of its own).
+    ///
+    /// From the open's return the driver alone turns the session: while no turn is made nothing
+    /// is read, no callback is called and no keep-alive is sent, so the program starts its driver
+    /// as it takes the session. A callback is called inside a turn, and a wait that blocks inside
+    /// one is refused by name. A close of the session waits for the driver to end its run. A build
+    /// that runs the tokio engine refuses the open by name.
+    pub fn for_driver(self) -> DrivenOpenBuilder<TryIntoConfig> {
+        DrivenOpenBuilder(self)
+    }
+}
+
+/// A builder returned by [`OpenBuilder::for_driver`], which opens a zenoh [`Session`] for a driver
+/// of the program's and resolves to the session and its [`SessionDriver`].
+#[cfg(feature = "program-driver")]
+#[must_use = "Resolvables do nothing unless you resolve them using `.await` or `zenoh::Wait::wait`"]
+pub struct DrivenOpenBuilder<TryIntoConfig>(OpenBuilder<TryIntoConfig>)
+where
+    TryIntoConfig: std::convert::TryInto<crate::config::Config> + Send + 'static,
+    <TryIntoConfig as std::convert::TryInto<crate::config::Config>>::Error: std::fmt::Debug;
+
+#[cfg(feature = "program-driver")]
+impl<TryIntoConfig> fmt::Debug for DrivenOpenBuilder<TryIntoConfig>
+where
+    TryIntoConfig: std::convert::TryInto<crate::config::Config> + Send + 'static,
+    <TryIntoConfig as std::convert::TryInto<crate::config::Config>>::Error: std::fmt::Debug,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("DrivenOpenBuilder").field(&self.0).finish()
+    }
+}
+
+#[cfg(feature = "program-driver")]
+impl<TryIntoConfig> Resolvable for DrivenOpenBuilder<TryIntoConfig>
+where
+    TryIntoConfig: std::convert::TryInto<crate::config::Config> + Send + 'static,
+    <TryIntoConfig as std::convert::TryInto<crate::config::Config>>::Error: std::fmt::Debug,
+{
+    type To = ZResult<(Session, SessionDriver)>;
+}
+
+#[cfg(feature = "program-driver")]
+impl<TryIntoConfig> Wait for DrivenOpenBuilder<TryIntoConfig>
+where
+    TryIntoConfig: std::convert::TryInto<crate::config::Config> + Send + 'static,
+    <TryIntoConfig as std::convert::TryInto<crate::config::Config>>::Error: std::fmt::Debug,
+{
+    fn wait(self) -> <Self as Resolvable>::To {
+        let open = self.0;
+        let config: crate::config::Config = open
+            .config
+            .try_into()
+            .map_err(|e| zerror!("Invalid Zenoh configuration {:?}", &e))?;
+        Session::open_for_driver(
+            config,
+            #[cfg(feature = "unstable")]
+            open.timestamp_callback,
+            #[cfg(feature = "shared-memory")]
+            open.shm_clients,
+        )
+    }
+}
+
+#[cfg(feature = "program-driver")]
+impl<TryIntoConfig> IntoFuture for DrivenOpenBuilder<TryIntoConfig>
 where
     TryIntoConfig: std::convert::TryInto<crate::config::Config> + Send + 'static,
     <TryIntoConfig as std::convert::TryInto<crate::config::Config>>::Error: std::fmt::Debug,

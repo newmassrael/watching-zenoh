@@ -13,9 +13,18 @@
 //! - the samples of ONE peer arrive in the order it put them, whatever the other faces do;
 //! - closing the session while peers are still putting returns, and once it has returned no
 //!   callback is running and none starts: the stop is a barrier over every face, not over one.
+//!
+//! The tokio engine's per-face drive steps every face on its own. The cooperative engine's
+//! (`os-host`) partitions the faces among the threads of the process's pool
+//! (docs/design/tokio-engine-exit.md, section 6, decision 4), so the first claim is the
+//! partitioned one there: the callbacks of two peers run at the same time where the pool has two
+//! threads or more, the other faces of a thread whose callback waits being taken by another
+//! (docs/design/coop-fanin-cost.md, 4.4), and one after the other where it has one. The other two
+//! claims hold on every drive.
 
 #![cfg(feature = "peer")]
 
+use crate::opened::Opened;
 use std::ffi::{c_void, CString};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -23,8 +32,8 @@ use std::time::{Duration, Instant};
 
 use wz_capi_c::abi::{
     z_loaned_sample_t, z_moved_bytes_t, z_moved_closure_sample_t, z_moved_config_t,
-    z_moved_session_t, z_moved_string_t, z_owned_bytes_t, z_owned_closure_sample_t,
-    z_owned_config_t, z_owned_session_t, z_owned_string_t, z_owned_subscriber_t, z_view_keyexpr_t,
+    z_moved_string_t, z_owned_bytes_t, z_owned_closure_sample_t, z_owned_config_t,
+    z_owned_session_t, z_owned_string_t, z_owned_subscriber_t, z_view_keyexpr_t,
 };
 use wz_capi_c::bytes::{z_bytes_copy_from_str, z_bytes_to_string};
 use wz_capi_c::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
@@ -33,15 +42,29 @@ use wz_capi_c::publisher::Z_CONGESTION_CONTROL_BLOCK;
 use wz_capi_c::put::{z_put, z_put_options_default, z_put_options_t};
 use wz_capi_c::result::Z_OK;
 use wz_capi_c::sample::z_sample_payload;
-use wz_capi_c::session::{z_close, z_open, z_session_drop, z_session_loan, z_session_loan_mut};
+use wz_capi_c::session::{z_close, z_open, z_session_loan, z_session_loan_mut};
 use wz_capi_c::string::{z_string_data, z_string_drop, z_string_len, z_string_loan};
 use wz_capi_c::sub::{z_closure_sample, z_declare_subscriber};
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 
 /// How long a test waits for something that has to happen.
 const PATIENCE: Duration = Duration::from_secs(30);
 /// How long a callback waits for its partner in the rendezvous.
 const RENDEZVOUS: Duration = Duration::from_secs(10);
+
+/// How many threads of the build's drive step the peers' faces at once: every face its own on the
+/// tokio engine's per-face drive, the width of the process's pool on the cooperative engine's,
+/// as the program, `ZENOH_RUNTIME` or the CPUs make it.
+fn partitions() -> usize {
+    #[cfg(feature = "os-host")]
+    {
+        wz_capi_coop::read_team_width()
+    }
+    #[cfg(not(feature = "os-host"))]
+    {
+        usize::MAX
+    }
+}
 
 /// What the callbacks of one test share.
 #[derive(Default)]
@@ -124,7 +147,7 @@ unsafe extern "C" fn on_sample(sample: *const z_loaned_sample_t, ctx: *mut c_voi
     ctx.shared.in_callback.fetch_sub(1, Ordering::SeqCst);
 }
 
-unsafe fn open_with(entries: &[(&str, String)]) -> z_owned_session_t {
+unsafe fn open_with(entries: &[(&str, String)]) -> Opened {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     for (key, value) in entries {
@@ -142,7 +165,7 @@ unsafe fn open_with(entries: &[(&str, String)]) -> z_owned_session_t {
         std::ptr::null(),
     );
     assert_eq!(rc, Z_OK, "z_open");
-    session
+    Opened::new(session)
 }
 
 fn stated(listen: Option<u16>, connect: Option<u16>) -> Vec<(&'static str, String)> {
@@ -159,9 +182,9 @@ fn stated(listen: Option<u16>, connect: Option<u16>) -> Vec<(&'static str, Strin
     entries
 }
 
-unsafe fn close_session(mut session: z_owned_session_t) {
-    let _ = z_close(z_session_loan_mut(&mut session), std::ptr::null_mut());
-    z_session_drop((&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>());
+unsafe fn close_session(mut session: Opened) {
+    let _ = z_close(z_session_loan_mut(&mut *session), std::ptr::null_mut());
+    drop(session);
 }
 
 unsafe fn subscribe(session: &z_owned_session_t, key: &str, ctx: *mut Ctx) -> z_owned_subscriber_t {
@@ -221,8 +244,8 @@ fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
 /// One subscriber session with a subscriber per peer, and one session per peer dialling it. A
 /// peer is ready once a probe it put on its own key has arrived: the subscription has reached it.
 struct Rig {
-    listener: Option<z_owned_session_t>,
-    peers: Vec<z_owned_session_t>,
+    listener: Option<Opened>,
+    peers: Vec<Opened>,
     ctxs: Vec<*mut Ctx>,
     _subs: Vec<z_owned_subscriber_t>,
 }
@@ -304,14 +327,28 @@ fn callbacks_of_different_peers_run_at_the_same_time() {
         shared.go_done.load(Ordering::SeqCst) >= 2
     });
 
-    assert!(
-        shared.met[0].load(Ordering::SeqCst) && shared.met[1].load(Ordering::SeqCst),
-        "each peer's callback must see the other peer's start while it waits: \
-         met = [{}, {}]; a drive that serves the faces one after another holds the first callback \
-         for the whole {RENDEZVOUS:?} and never starts the second",
+    let met = [
         shared.met[0].load(Ordering::SeqCst),
         shared.met[1].load(Ordering::SeqCst),
-    );
+    ];
+    let partitions = partitions();
+    if partitions >= 2 {
+        assert_eq!(
+            met,
+            [true, true],
+            "each peer's callback must see the other peer's start while it waits, on a drive of \
+             {partitions} threads: a drive that serves the faces one after another holds the first \
+             callback for the whole {RENDEZVOUS:?} and never starts the second"
+        );
+    } else {
+        // One thread: the second callback starts once the first's wait ran out, and sees the
+        // first's start; the first never sees the second's.
+        assert_eq!(
+            met.iter().filter(|met| **met).count(),
+            1,
+            "on a drive of one thread the callbacks run one after the other: met = {met:?}"
+        );
+    }
     rig.finish();
 }
 
@@ -344,7 +381,7 @@ fn each_peer_keeps_the_order_it_put_in_while_the_others_are_busy() {
 }
 
 /// A raw pointer the flooding thread may hold. The sessions it names outlive the thread.
-struct Sessions(Vec<*const z_owned_session_t>);
+struct Sessions(Vec<*const Opened>);
 // SAFETY: a session handle is used through `&` by every door, as a C program shares one.
 unsafe impl Send for Sessions {}
 

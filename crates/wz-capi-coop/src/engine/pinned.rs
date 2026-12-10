@@ -15,55 +15,70 @@
 //! subscriber a callback declares is handed the next sample, not this one. The calls and the key
 //! lie in this frame; the tables keep nothing of a delivery under way.
 //!
-//! The key is not copied: it is the frame's, the face's peer's literal, or a buffer of the face's
-//! peer or of this frame. The peer and its buffer are written only by the dispatch of the face's
-//! records, which the read makes one at a time and which waits for this walk; a read from a
-//! callback reads nothing; and the face's tables are given back only when the face is taken out,
-//! which a session of its dial face alone never does, a close from a callback included. The frame
-//! is the pump's, which a close leaves to the read that steps it.
+//! The key is the frame's own literal, or written whole into a buffer of this frame: nothing the
+//! sample borrows lies in the face's peer, whose row any hold of the session may reach
+//! exclusively while the calls run (an answer to a peer's Interest from another thread, or from a
+//! callback that declares). The frame is the pump's, which a close leaves to the read that steps
+//! it.
 
 use super::*;
+use wz_capi_port::EngineCallbacks;
 
 #[cfg(feature = "liveliness")]
 use wz_session_core::bounded::PinRoom;
 #[cfg(feature = "liveliness")]
 use wz_session_core::declare::liveliness_subscriber::TokenNews;
 use wz_session_core::driver_loop::{InPlaceRecord, OwedToProjection};
+#[cfg(feature = "queryable")]
+use wz_session_core::query::pinned::PinnedQuery;
 use wz_session_core::row_callback::ListenerCall;
 use wz_session_core::sample::Sample;
-use wz_session_core::session_tables::{PinnedFanOut, PinnedSubscribers};
+use wz_session_core::session_tables::{PinReach, PinnedFanOut, PinnedSubscribers};
+use wz_session_core::wireexpr_resolve::KeyexprRow;
+#[cfg(wz_pushes_apart)]
+use wz_session_core::{
+    pubsub::{KeptNaming, NotKept},
+    row_callback::RowCallback,
+    session_tables::SubscriberCallback,
+};
 
 use super::registry::PeerRoom;
 
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> {
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    Session<L, C, Abi>
+{
     /// Hand the Push `record` of face `face`, lent where its frame lies, under `held`, the hold
     /// the read's dispatch took for it or a group's step is made under, to each subscriber its key
     /// reaches, one call at a time with the session let go of: the sample over the frame, or, for a
     /// Push the lent form does not represent, its owned projection. The hold is let go of before
     /// the first callback, as the subscribers' walk lets it go.
+    ///
+    /// Where `apart` is named, what this read of the peer's naming and of the face is kept there,
+    /// for the Pushes the face's link reads after it with nothing of the session held
+    /// ([`Self::hand_push_apart`]).
     // Out of line: the read's two hands of a Push send it through this one body.
     #[inline(never)]
     pub(super) fn hand_lent_push_held(
         &self,
-        mut held: LiveCore<'_, L, C>,
+        mut held: LiveCore<'_, L, C, Abi>,
         face: HeldFace,
         record: &InPlaceRecord<'_, '_>,
+        #[cfg(wz_pushes_apart)] mut apart: Option<&mut PushApart>,
     ) {
         let mut room = PeerRoom::default();
-        let owned: Option<Sample>;
+        let mut key = KeyexprRow::new_static();
         #[cfg(all(test, feature = "std"))]
-        let lookups = held.0.session.delivery.counts.lookups();
-        let mut hand = held.0.hand();
-        let push = hand.lend_push(face, record, &mut room);
-        #[cfg(test)]
-        let lent = matches!(push, Ok(Some(_)));
+        let lookups = held.0.delivery.counts.lookups();
+        let push = held.0.hand().lend_push(
+            face,
+            record,
+            &mut room,
+            &mut key,
+            #[cfg(wz_pushes_apart)]
+            apart.as_deref_mut().map(|apart| &mut apart.naming),
+        );
         let sample = match push {
             Ok(Some(sample)) => {
-                // SAFETY: what the sample borrows outlives the walk below, which holds it no
-                // longer than this call: the frame is lent by the pump the read holds through it,
-                // `room` stays in this frame, and the face's peer and its buffer are neither
-                // written nor let go of while it runs (see the module's docs).
-                let sample = unsafe { past_the_lock(sample, record) };
                 // The payload lies in the buffer the link lent it from: a subscriber that keeps it
                 // takes a share of that buffer.
                 #[cfg(not(wz_on_use))]
@@ -75,24 +90,118 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
             Ok(None) => None,
             Err(OwedToProjection) => {
-                owned = held.0.hand().project_push(face, record);
-                owned.as_ref().map(|projected| projected.record())
+                return self.hand_projected_push_held(
+                    held,
+                    face,
+                    record,
+                    #[cfg(all(test, feature = "std"))]
+                    lookups,
+                    #[cfg(wz_pushes_apart)]
+                    apart,
+                );
             }
         };
         #[cfg(all(test, feature = "std"))]
-        held.0.session.delivery.counts.counted_push(lookups);
+        held.0.delivery.counts.counted_push(lookups);
         let Some(sample) = sample else {
             return;
         };
+        self.hand_sample_held(
+            held,
+            face,
+            sample,
+            #[cfg(test)]
+            true,
+            #[cfg(wz_pushes_apart)]
+            apart,
+        );
+    }
+
+    /// Hand the Push `record` of face `face` that the lent form does not represent
+    /// ([`OwedToProjection`]) through its owned projection, under `held`, as
+    /// [`Self::hand_lent_push_held`] hands a lent one. The projection lies in this body's frame,
+    /// which a lent Push's hand never enters, so the read of every Push does not hold room for it.
+    #[inline(never)]
+    fn hand_projected_push_held(
+        &self,
+        mut held: LiveCore<'_, L, C, Abi>,
+        face: HeldFace,
+        record: &InPlaceRecord<'_, '_>,
+        #[cfg(all(test, feature = "std"))] lookups: u64,
+        #[cfg(wz_pushes_apart)] apart: Option<&mut PushApart>,
+    ) {
+        let owned: Option<Sample> = held.0.hand().project_push(face, record);
+        #[cfg(all(test, feature = "std"))]
+        held.0.delivery.counts.counted_push(lookups);
+        let Some(owned) = owned else {
+            return;
+        };
+        self.hand_sample_held(
+            held,
+            face,
+            owned.record(),
+            #[cfg(test)]
+            false,
+            #[cfg(wz_pushes_apart)]
+            apart,
+        );
+    }
+
+    /// Hand `sample`, a Push of face `face` read under `held`, to each subscriber its key reaches
+    /// ([`Self::pin_and_call`]), stamped where the node's clock stamps, and keep what `apart`
+    /// reads of the face: the one tail of a lent Push's hand and of its owned projection's, inlined
+    /// into each so neither adds a frame. `lent` says which, for the tests' counts.
+    #[inline(always)]
+    fn hand_sample_held(
+        &self,
+        held: LiveCore<'_, L, C, Abi>,
+        face: HeldFace,
+        sample: SampleRef<'_>,
+        #[cfg(test)] lent: bool,
+        #[cfg(wz_pushes_apart)] apart: Option<&mut PushApart>,
+    ) {
+        // A node whose clock stamps takes a received Put's time into its clock, or stamps a bare
+        // one, before any subscriber is handed it, as zenoh's node treats a Put it routes
+        // (`zenoh/src/net/routing/dispatcher/pubsub.rs` @ `macro_rules! treat_timestamp {`).
+        #[cfg(feature = "stamp-received")]
+        let stamped;
+        #[cfg(feature = "stamp-received")]
+        let sample = match self
+            .node_clock
+            .view()
+            .treat_received(sample.kind == SampleKind::Put, sample.timestamp_hint())
+        {
+            None => return,
+            Some(None) => sample,
+            Some(Some(stamp)) => {
+                stamped = stamp;
+                SampleRef {
+                    timestamp: Some((stamped.time, stamped.zid_prefix())),
+                    plain: false,
+                    ..sample
+                }
+            }
+        };
         #[cfg(feature = "link-peer")]
         let sample = SampleRef {
-            link_peer: link_peer_of(&held.0.session.faces, face),
+            link_peer: link_peer_of(&held.0.faces, face),
             ..sample
         };
-        let class = super::registry::peer_class(&held.0.session.faces, face);
-        let link = super::registry::peer_link(&held.0.session.faces, face);
+        let class = super::registry::peer_class(&held.0.faces, face);
+        let link = super::registry::peer_link(&held.0.faces, face);
+        #[cfg(wz_pushes_apart)]
+        if let Some(apart) = apart {
+            apart.face = Some(FaceKept {
+                class,
+                link,
+                #[cfg(feature = "link-peer")]
+                link_peer: sample.link_peer,
+                #[cfg(not(wz_on_use))]
+                rx_shares: held.0.engine.rx_shares,
+            });
+        }
         let mut fan = PinnedFanOut::new(sample.keyexpr, class).through(link);
-        let reached = self.pin_and_call(held, Handed::Sample(&sample), &mut fan, false);
+        let reached = self.pin_and_call(held, Walk::Sample(&sample, &mut fan), false);
         #[cfg(test)]
         if reached > 0 {
             self.takes.pinned_samples.fetch_add(1, Ordering::Relaxed);
@@ -104,18 +213,110 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let _ = reached;
     }
 
+    /// Hand the Push `record` of a link with nothing of the session held, read over what the
+    /// link's read keeps in `apart` of its peer's naming and of its face, which a Push it read
+    /// before with the session held kept ([`Self::hand_lent_push_held`]), to each subscriber its
+    /// key reaches among the rows the session's tables told (`published`): the sample the hand
+    /// with the session held makes, handed through the same calls in the same order
+    /// ([`Self::call_pinned`]). A list short of a row, and a key gate that asks something of the
+    /// message, leave the pin to the session's hold, which takes it up where the walk stands.
+    /// `false`, with nothing handed, for a Push `apart` keeps nothing to read by: the caller
+    /// hands it with the session held.
+    #[cfg(wz_pushes_apart)]
+    pub(super) fn hand_push_apart(
+        &self,
+        apart: &PushApart,
+        record: &InPlaceRecord<'_, '_>,
+    ) -> bool {
+        let Some(face) = apart.face else {
+            return false;
+        };
+        // A closed session hands the record nothing, as `Session::live` refuses it.
+        if self.closed.load(Ordering::Acquire) {
+            return true;
+        }
+        let mut source_info = None;
+        let sample = match apart.naming.lend(record, &mut source_info) {
+            Ok(Some(sample)) => sample,
+            // Nothing to hand anyone, as the hand with the session held finds.
+            Ok(None) => return true,
+            Err(NotKept) => return false,
+        };
+        #[cfg(not(wz_on_use))]
+        let sample = SampleRef {
+            payload_cell: super::payload_cell_in(face.rx_shares.as_ref(), sample.payload),
+            ..sample
+        };
+        // As the hand with the session held stamps it, before any subscriber is handed it.
+        #[cfg(feature = "stamp-received")]
+        let stamped;
+        #[cfg(feature = "stamp-received")]
+        let sample = match self
+            .node_clock
+            .view()
+            .treat_received(sample.kind == SampleKind::Put, sample.timestamp_hint())
+        {
+            None => return true,
+            Some(None) => sample,
+            Some(Some(stamp)) => {
+                stamped = stamp;
+                SampleRef {
+                    timestamp: Some((stamped.time, stamped.zid_prefix())),
+                    plain: false,
+                    ..sample
+                }
+            }
+        };
+        #[cfg(feature = "link-peer")]
+        let sample = SampleRef {
+            link_peer: face.link_peer,
+            ..sample
+        };
+        let mut fan = PinnedFanOut::new(sample.keyexpr, face.class).through(face.link);
+        let mut calls = PinnedSubscribers::<CoopRows<Abi>>::new();
+        let whole = {
+            let reading = self.published.read();
+            let gate_open = reading.gate_open();
+            reading.rows().is_some_and(|rows| {
+                fan.pin_published(
+                    gate_open,
+                    rows,
+                    &mut calls,
+                    <SubscriberCallback<CoopRows<Abi>> as RowCallback>::begin,
+                )
+                .unwrap_or(false)
+            })
+        };
+        let reached = self.call_pinned(&mut calls, whole, Walk::Sample(&sample, &mut fan), false);
+        #[cfg(test)]
+        {
+            self.takes.pushes_apart.fetch_add(1, Ordering::Relaxed);
+            if reached > 0 {
+                self.takes.pinned_samples.fetch_add(1, Ordering::Relaxed);
+                self.takes.pinned_lent.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        #[cfg(not(test))]
+        let _ = reached;
+        true
+    }
+
     /// A publish's leg to the session's own subscribers, when its destination admits them: each
     /// subscriber whose origin admits the session's own messages is handed it here, inside the put
     /// as zenoh-pico's does (`vendor/zenoh-pico/src/session/subscription.c` @
     /// `_z_trigger_subscriptions_impl`), one row at a time with the session let go of, so a put a
     /// callback makes on its own subscriber's key reaches it at once, at any depth. The number of
-    /// subscribers reached.
+    /// subscribers reached. A put whose payload lies in a buffer of shared memory (`shm`) is handed
+    /// as the range of the page a receiver of this session views, which a subscriber that keeps
+    /// it takes a share of, as a peer's descriptor is handed; a buffer that gives no view is
+    /// handed its bytes.
     #[cfg(feature = "local-subscriber")]
     pub(super) fn publish_to_subscribers(
         &self,
         keyexpr: &str,
         payload: &[u8],
         opts: &PublishOptions,
+        shm: super::InShm<'_>,
     ) -> Result<usize, FanoutError> {
         if !self.local_subscribers || !opts.allowed_destination.allows_local() {
             return Ok(0);
@@ -123,9 +324,68 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let Some(held) = self.live() else {
             return Ok(0);
         };
-        let sample = opts.loopback_sample(keyexpr, payload);
+        // The record lends the put's own key, payload and options: nothing is copied for a
+        // subscriber that does not keep the sample.
+        #[cfg(feature = "transport-shm")]
+        let shm = shm.filter(|_| opts.kind == wz_session_core::sample_kind::SampleKind::Put);
+        // A buffer whose put planned no reference for the session's own subscribers had none
+        // matching when the put was decided: one declared since is not handed it.
+        #[cfg(feature = "transport-shm")]
+        if shm.is_some_and(wz_session_core::extshm::ShmSendHandle::planned_out) {
+            return Ok(0);
+        }
+        #[cfg(feature = "transport-shm")]
+        let view = shm.and_then(wz_session_core::extshm::ShmSendHandle::receiver_view);
+        #[cfg(feature = "transport-shm")]
+        let sample = match &view {
+            Some(view) => opts.loopback_record_shared(keyexpr, view),
+            None => opts.loopback_record(keyexpr, payload),
+        };
+        #[cfg(not(feature = "transport-shm"))]
+        let sample = {
+            let _ = shm;
+            opts.loopback_record(keyexpr, payload)
+        };
         let mut fan = PinnedFanOut::local(keyexpr);
-        Ok(self.pin_and_call(held, Handed::Sample(&sample.record()), &mut fan, false))
+        Ok(self.pin_and_call(held, Walk::Sample(&sample, &mut fan), false))
+    }
+
+    /// [`Self::publish_to_subscribers`] of a put whose caller hands its buffer of shared memory over
+    /// once the links are done with it: the view the subscribers are handed is made before the
+    /// put's handle is given back, which is before any of them is called, so the view is the
+    /// buffer's one holder unless its owner kept another, as upstream hands the last of its own
+    /// subscribers the put's own payload (`zenoh/src/api/session.rs` @
+    /// `if let Some((cb, key_expr)) = last {`). A buffer that gives no view is handed its bytes.
+    #[cfg(all(feature = "local-subscriber", feature = "transport-shm"))]
+    pub(super) fn publish_handed_to_subscribers(
+        &self,
+        keyexpr: &str,
+        payload: wz_session_core::extshm::ShmSendHandle,
+        opts: &PublishOptions,
+    ) -> Result<usize, FanoutError> {
+        if !self.local_subscribers || !opts.allowed_destination.allows_local() {
+            return Ok(0);
+        }
+        let view = if opts.kind == wz_session_core::sample_kind::SampleKind::Put {
+            // A put that planned no reference for them had no subscriber of the session matching
+            // when it was decided (`Session::plan_shm_uses`): one declared since is not handed it.
+            if payload.planned_out() {
+                return Ok(0);
+            }
+            payload.receiver_view()
+        } else {
+            None
+        };
+        let Some(view) = view else {
+            return self.publish_to_subscribers(keyexpr, payload.bytes(), opts, None);
+        };
+        drop(payload);
+        let Some(held) = self.live() else {
+            return Ok(0);
+        };
+        let sample = opts.loopback_record_shared(keyexpr, &view);
+        let mut fan = PinnedFanOut::local(keyexpr);
+        Ok(self.pin_and_call(held, Walk::Sample(&sample, &mut fan), false))
     }
 
     /// Hand the tokens a lost link's peer declared to the liveliness subscribers, a token at a
@@ -135,22 +395,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(feature = "liveliness")]
     pub(super) fn hand_lost_tokens(&self) {
         let mut news = TokenNews::default();
-        while {
-            let mut guard = self.core.lock();
+        while let Some(leg) = {
+            let mut guard = self.lock();
             let core = &mut guard.0;
-            let taken = core.session.departed.take_lost_token(
-                &core.session.matching,
-                &mut core.session.faces,
-                &mut news,
-            );
+            let taken = core
+                .departed
+                .take_lost_token(&core.matching, &mut core.faces, &mut news);
             // Every token handed: the places departed faces kept for theirs go.
             #[cfg(feature = "listen")]
-            if !taken {
-                core.engine.let_go_retracted(&mut core.session);
+            if taken.is_none() {
+                core.let_go_retracted();
             }
             taken
         } {
-            self.hand_peer_token(&news, true);
+            self.hand_peer_token(&news, leg, true);
         }
     }
 
@@ -158,20 +416,45 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// pinned walk a sample takes ([`Self::pin_and_call`]): every row it reaches is pinned in one
     /// hold of the session's lock and handed the token after it, so a row a callback declares is
     /// handed the next token and not this one. A closed session pins no row, unless `past_close`:
-    /// the retractions of a link whose loss ended the session.
+    /// the retractions of a link whose loss ended the session. `leg` is the place of the face the
+    /// token came over, which each row is told it through (`PortLiveliness::hand_through`).
     #[cfg(feature = "liveliness")]
-    pub(super) fn hand_peer_token(&self, news: &TokenNews, past_close: bool) {
+    pub(super) fn hand_peer_token(&self, news: &TokenNews, leg: u64, past_close: bool) {
         let sample = news.sample();
         let mut fan =
             PinnedFanOut::token(sample.keyexpr, news.historical()).through(news.face_link());
         let Some(held) = self.pin_hold(past_close) else {
             return;
         };
-        self.pin_and_call(held, Handed::Token(sample), &mut fan, past_close);
+        self.pin_and_call(
+            held,
+            Walk::Token(sample, Some(&mut fan), Some(leg)),
+            past_close,
+        );
+    }
+
+    /// Hand the session's own token `sample` tells of, declared or retracted on this thread, to each
+    /// of its own liveliness subscribers it reaches, by the walk a peer's token takes
+    /// ([`Self::hand_peer_token`]), behind no link, so every subscriber's links admit it: zenoh's
+    /// session hears its own token back from its tables as it hears a peer's
+    /// (`zenoh/src/api/session.rs` @ `zenoh_protocol::network::DeclareBody::DeclareToken(m) => {`),
+    /// where zenoh-pico's tells its own subscribers nothing, so only a session whose ABI tells
+    /// them (`CoopConfig::liveliness_to_self`) tells them. A closed session tells nobody.
+    #[cfg(feature = "liveliness-to-self")]
+    pub(super) fn hand_own_token(&self, sample: LivelinessSample<'_>) {
+        let mut fan = PinnedFanOut::token(sample.keyexpr, false);
+        let Some(held) = self.live() else {
+            return;
+        };
+        self.pin_and_call(
+            held,
+            Walk::Token(sample, Some(&mut fan), Some(registry::OWN_TOKENS_LEG)),
+            false,
+        );
     }
 
     /// Hand the tokens the session already knows to the liveliness subscriber `handle` names, the
-    /// history its declaration is owed (`CoopEngine::hand_history`), one at a time by the one
+    /// history its declaration is owed (`Session::hand_history`), one at a time by the one
     /// hand-out every sample and token takes ([`Self::call_pinned`]): under the session's lock the
     /// next token's key is copied into a buffer of this frame and a call is begun on the row, the
     /// lock is let go of and the call made, and the next token is looked for from where the last
@@ -186,14 +469,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             );
         }
         let mut cursor = HistoryCursor::default();
-        let mut key = [0u8; caps::MAX_KEYEXPR_BYTES];
-        let mut calls = PinnedSubscribers::<CoopRows>::new();
+        // Written only as far as each key's bytes, and bounded by a room read as data: no copy of a
+        // key is compiled to the build's longest.
+        let mut key = wz_session_core::bounded::PlacedText::<{ caps::MAX_KEYEXPR_BYTES }>::new();
+        let mut calls = PinnedSubscribers::<CoopRows<Abi>>::new();
         loop {
             let next = {
                 let Some(core) = self.live() else {
                     break;
                 };
-                let tables = tables(&core.0.session.app);
+                let tables = tables(&core.0.app);
                 let Some(id) = tables
                     .liveliness_subscribers()
                     .get(handle)
@@ -201,65 +486,120 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 else {
                     break;
                 };
-                let Some((at, token_id, text)) = registry::next_history_token(
-                    &core.0.session.app,
-                    &core.0.session.faces,
+                // The session's own tokens follow its peers' where the ABI tells them to it.
+                #[cfg(feature = "liveliness-to-self")]
+                let next = registry::next_history_or_own_token(
+                    &core.0.app,
+                    &core.0.faces,
                     u64::from(id),
                     cursor,
-                ) else {
+                    core.0.engine.config.liveliness_to_self.is_some(),
+                );
+                #[cfg(not(feature = "liveliness-to-self"))]
+                let next =
+                    registry::next_history_token(&core.0.app, &core.0.faces, u64::from(id), cursor);
+                let Some((at, leg, token_id, text)) = next else {
                     break;
                 };
-                let bytes = text.as_bytes();
-                let Some(room) = key.get_mut(..bytes.len()) else {
+                key.clear();
+                if key.push_str(text).is_err() {
                     break;
-                };
-                room.copy_from_slice(bytes);
-                let Some(call) = tables.begin_liveliness_subscriber(handle) else {
+                }
+                let Some(call) =
+                    tables.begin_entity(wz_session_core::session_tables::DeclaredRow::of(handle))
+                else {
                     break;
                 };
                 // The room was emptied by the last hand-out, and holds a call at least.
-                if calls.put(ListenerCall::Tokens(call)).is_err() {
+                if calls.put(call).is_err() {
                     break;
                 }
-                (at, token_id, bytes.len())
+                (at, leg, token_id)
             };
-            let (at, token_id, len) = next;
+            let (at, leg, token_id) = next;
             cursor = at;
-            // The key was a `&str` the registry held, copied whole.
-            let Some(keyexpr) = key
-                .get(..len)
-                .and_then(|bytes| core::str::from_utf8(bytes).ok())
-            else {
-                break;
-            };
+            let keyexpr = key.as_str();
             let sample = wz_session_core::declare::liveliness_sample::LivelinessSample {
                 kind: LivelinessSampleKind::Put,
                 keyexpr,
                 token_id,
             };
-            self.call_pinned(&mut calls, true, Handed::Token(sample), None, false);
+            self.call_pinned(
+                &mut calls,
+                true,
+                Walk::Token(sample, None, Some(leg)),
+                false,
+            );
         }
     }
 
-    /// Pin under `held` every subscriber `fan` reaches, a call begun on each, let the lock go and
-    /// make the calls in the table's order with what `handed` names ([`Self::call_pinned`]): how
-    /// many subscribers were handed a sample.
-    fn pin_and_call(
+    /// Pin under `held` every subscriber `walk`'s fan reaches, a call begun on each, let the lock
+    /// go and make the calls in the table's order with what `walk` hands
+    /// ([`Self::call_pinned`]): how many subscribers were handed a sample.
+    // Out of line: every producer that pins under its own hold (a Push, a put of the session's
+    // own, a peer token, a verdict) goes through this one body.
+    #[inline(never)]
+    pub(super) fn pin_and_call(
         &self,
-        mut held: LiveCore<'_, L, C>,
-        handed: Handed<'_, '_>,
-        fan: &mut PinnedFanOut<'_>,
+        mut held: LiveCore<'_, L, C, Abi>,
+        mut walk: Walk<'_, '_>,
         past_close: bool,
     ) -> usize {
-        let mut calls = PinnedSubscribers::<CoopRows>::new();
-        let whole = tables_mut(&mut held.0.session.app).pin_subscribers(fan, &mut calls);
+        let mut calls = PinnedSubscribers::<CoopRows<Abi>>::new();
+        let whole = self.pin_walk(&mut held, &mut walk, &mut calls);
         drop(held);
-        self.call_pinned(&mut calls, whole, handed, Some(fan), past_close)
+        self.call_pinned(&mut calls, whole, walk, past_close)
     }
 
-    /// Make the calls one pin of the subscribers' one table began, `calls`, with no lock held, in
-    /// the table's order, handing each what `handed` names: a sample to a subscriber's, a token to
-    /// a liveliness subscriber's. How many subscribers were handed a sample. As zenoh-pico's
+    /// Pin under `held`, into `calls`, the rows `walk` reaches from where it stands: the
+    /// subscribers its fan reaches, or the queryables its query reaches, each with a hold taken on
+    /// the query's Final. Whether the walk reached the table's end; a walk of the rows it names
+    /// alone (a history's) pins none and has none left.
+    pub(super) fn pin_walk(
+        &self,
+        held: &mut LiveCore<'_, L, C, Abi>,
+        walk: &mut Walk<'_, '_>,
+        calls: &mut PinnedSubscribers<CoopRows<Abi>>,
+    ) -> bool {
+        // A query's queryables each take a hold on its Final as their call begins
+        // (`QueryPlane::admit_call`): a row the query is refused at, for want of a row for its
+        // Final, and one past the most calls its latch counts are passed.
+        #[cfg(feature = "queryable")]
+        let asked = match walk {
+            Walk::Query(query, from) => Some((from.generation, query.rid())),
+            _ => None,
+        };
+        let reach = match walk {
+            Walk::Sample(_, fan) => PinReach::Fan(fan),
+            #[cfg(feature = "liveliness")]
+            Walk::Token(_, Some(fan), _) => PinReach::Fan(fan),
+            #[cfg(feature = "liveliness")]
+            Walk::Token(_, None, _) => return true,
+            #[cfg(feature = "queryable")]
+            Walk::Query(query, _) => PinReach::Query(query),
+            Walk::Verdict(matching) => PinReach::Verdict {
+                now: matching,
+                taken: false,
+            },
+        };
+        // One pin for every record, so the one body begins every kind's call.
+        tables_mut(&mut held.0.app).pin(reach, calls, |callback| {
+            #[cfg(feature = "queryable")]
+            if let wz_session_core::row_callback::Listener::Queries(row) = callback {
+                let (generation, rid) = asked?;
+                return self
+                    .plane
+                    .admit_call(generation, rid, || super::query::QueryableCall::begin(row))
+                    .map(|call| ListenerCall::Queries(call.into_row_call()));
+            }
+            wz_session_core::row_callback::RowCallback::begin(callback)
+        })
+    }
+
+    /// Make the calls one pin of the one table of entities began, `calls`, with no lock held, in
+    /// the table's order, handing each what `walk` hands: a sample to a subscriber's, a token to
+    /// a liveliness subscriber's, a query to a queryable's. How many subscribers were handed a
+    /// sample. As zenoh-pico's
     /// delivery takes the subscriptions a key reaches under its lock and calls each of them after
     /// it (`vendor/zenoh-pico/src/session/subscription.c` @ `_z_subscription_get_infos` and
     /// `_z_trigger_subscriptions_impl`), a row a callback declares is handed the next record and
@@ -267,29 +607,38 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// let go of then with no lock held. A subscriber undeclared meanwhile is still handed the
     /// sample; a liveliness subscriber is not handed the token, as no call follows its
     /// undeclaration (`LivelinessCall::hand`). A callback that closes the session leaves the rows
-    /// after its own unhanded, unless `past_close`. `whole` says whether the pin reached the
-    /// table's end; a pin that did not is taken up again where it stopped, by `fan`, which a pin
-    /// of the rows it names alone (a history's) does not have.
+    /// after its own unhanded, unless `past_close`. A queryable is handed the query whether or
+    /// not the session closed meanwhile, as its call let go of the hold its pin took on the
+    /// query's Final (`run_queryable`), which hands an undeclared one nothing. `whole` says
+    /// whether the pin reached the table's end; a pin that did not is taken up again where it
+    /// stopped, by `walk` ([`Self::pin_walk`]).
     ///
-    /// The one hand-out of the engine's subscribers, whatever the source (a Push read where its
-    /// frame lies or under a group's hold, its owned projection, a put of the session's own, a
-    /// peer's token, a history's replay), as zenoh-pico's `_z_trigger_subscriptions_impl` is its
-    /// one: out of line, so each source's frame holds its own read and no copy of the calls.
+    /// The one hand-out of the engine's subscribers and queryables, whatever the source (a Push
+    /// read where its frame lies or under a group's hold, its owned projection, a put of the
+    /// session's own, a peer's token, a history's replay, a peer's query), as zenoh-pico's
+    /// `_z_trigger_subscriptions_impl` is its one: out of line, so each source's frame holds its
+    /// own read and no copy of the calls.
     #[inline(never)]
-    fn call_pinned(
+    pub(super) fn call_pinned(
         &self,
         // Borrowed where its pinner made it: the room is never moved, so no copy of the build's
         // length of calls is made on the way (R4800).
-        calls: &mut PinnedSubscribers<CoopRows>,
+        calls: &mut PinnedSubscribers<CoopRows<Abi>>,
         mut whole: bool,
-        handed: Handed<'_, '_>,
-        mut fan: Option<&mut PinnedFanOut<'_>>,
+        mut walk: Walk<'_, '_>,
         past_close: bool,
     ) -> usize {
         // Only a lost link's token retractions are handed past the session's end, so a build
         // without liveliness walks no row past it and keeps no such path.
         let past_close = cfg!(feature = "liveliness") && past_close;
         let mut reached: usize = 0;
+        // Judged once here, before the first call, so every subscriber the key reaches reads the
+        // one verdict and no frame is judged again as a second frame.
+        #[cfg(feature = "sample-verdict")]
+        let verdict = match (&walk, &self.sample_judge) {
+            (Walk::Sample(sample, _), Some(judge)) => judge.0.judge(sample),
+            _ => None,
+        };
         // A read a callback makes reads nothing, so no record is handed out inside another's call.
         self.deliveries.within(|_| {
             loop {
@@ -299,23 +648,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     let end = match call {
                         ListenerCall::Samples(call) => {
                             let call = SubscriberCall::new(call);
-                            if let (true, Handed::Sample(sample)) = (open, handed) {
+                            if let (true, &Walk::Sample(sample, _)) = (open, &walk) {
+                                #[cfg(feature = "sample-verdict")]
+                                let judged;
+                                #[cfg(feature = "sample-verdict")]
+                                let sample = match &verdict {
+                                    Some(verdict) => {
+                                        judged = SampleRef {
+                                            verdict: Some(verdict),
+                                            ..*sample
+                                        };
+                                        &judged
+                                    }
+                                    None => sample,
+                                };
                                 // A side row is walked through the column its route names, and a
                                 // row whose callbacks share a machine through that machine.
                                 #[cfg(feature = "advanced")]
                                 if let Some(route) = call.row().sink.column_route() {
                                     if !call.row().latch.retired() {
-                                        wz_capi_port::SessionEngine::walk_column(
+                                        wz_capi_port::SessionApi::walk_column(
                                             self,
                                             route.row,
                                             wz_capi_port::column::Entry::Side(route.side, sample),
                                         );
                                     }
                                 } else if call.row().column().is_some() {
-                                    self.walk_kept(
+                                    self.walk_turn(
                                         call.row(),
                                         wz_capi_port::column::Entry::Sample(sample),
-                                        Some(sample),
                                     );
                                 } else {
                                     call.hand_pinned(sample);
@@ -329,8 +690,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         #[cfg(feature = "liveliness")]
                         ListenerCall::Tokens(call) => {
                             let call = LivelinessCall::new(call);
-                            if let (true, Handed::Token(sample)) = (open, handed) {
-                                self.tell_token(&call, sample);
+                            if let (true, &Walk::Token(sample, _, leg)) = (open, &walk) {
+                                self.tell_token(&call, sample, leg);
                             }
                             call.end()
                         }
@@ -338,15 +699,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         ListenerCall::Tokens(call) => match call {},
                         // A token's row begins no call.
                         ListenerCall::Token(call) => match call {},
-                        // A fan reaches no queryable's row: a call of one is ended unmade.
+                        // Only a query's walk pins a queryable's row.
                         #[cfg(feature = "queryable")]
                         ListenerCall::Queries(call) => {
+                            let call = super::query::QueryableCall::of(call);
+                            if let Walk::Query(query, from) = &walk {
+                                let record = query.record();
+                                #[cfg(feature = "link-peer")]
+                                let record = QueryRef {
+                                    link_peer: from.link_peer,
+                                    ..record
+                                };
+                                self.run_queryable(&call, &record, from.generation);
+                                #[cfg(test)]
+                                self.takes.pinned_queries.fetch_add(1, Ordering::Relaxed);
+                            }
+                            call.end()
+                        }
+                        #[cfg(not(feature = "queryable"))]
+                        ListenerCall::Queries(call) => match call {},
+                        // Only a verdict's walk pins a matching listener's row.
+                        ListenerCall::Matching(call) => {
+                            if let Walk::Verdict(matching) = walk {
+                                call.tell(matching);
+                            }
                             // SAFETY: the call was begun on its row by the pin and is ended once,
                             // with no lock held.
                             unsafe { call.finish() }
                         }
-                        #[cfg(not(feature = "queryable"))]
-                        ListenerCall::Queries(call) => match call {},
                     };
                     // A row undeclared while this call ran is let go of as its last call ends.
                     self.entity_call_ended(end);
@@ -354,15 +734,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 if whole {
                     break;
                 }
-                let Some(fan) = fan.as_deref_mut() else {
-                    break;
-                };
                 // Room for a call on every row of a kind the table can hold, so only a table past
                 // its build's bound would leave rows to pin again.
                 let Some(mut held) = self.pin_hold(past_close) else {
                     break;
                 };
-                whole = tables_mut(&mut held.0.session.app).pin_subscribers(fan, calls);
+                whole = self.pin_walk(&mut held, &mut walk, calls);
             }
         });
         #[cfg(test)]
@@ -375,37 +752,91 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// The session's state for one pin of a walk: as [`Self::live`] hands it, `None` once the
     /// session is closed, or past the session's end when `past_close` (a build without liveliness
     /// hands nothing past it). One hold for every pin, so a walk pins its rows at one place.
-    fn pin_hold(&self, past_close: bool) -> Option<LiveCore<'_, L, C>> {
+    fn pin_hold(&self, past_close: bool) -> Option<LiveCore<'_, L, C, Abi>> {
         if !(cfg!(feature = "liveliness") && past_close) {
             return self.live();
         }
         Some(LiveCore {
-            core: core::mem::ManuallyDrop::new(self.core.lock()),
+            core: core::mem::ManuallyDrop::new(self.lock()),
+            #[cfg(wz_send_lock)]
+            send: None,
         })
     }
 }
 
-/// What one pinned walk hands each call it makes: a sample to a subscriber's, or a peer token's
-/// news to a liveliness subscriber's.
-#[derive(Clone, Copy)]
-enum Handed<'h, 's> {
-    /// A sample, for the subscribers.
-    Sample(&'h SampleRef<'s>),
-    /// A token's news, for the liveliness subscribers.
-    #[cfg(feature = "liveliness")]
-    Token(wz_session_core::declare::liveliness_sample::LivelinessSample<'h>),
+/// What the read of one link keeps for the Pushes it hands with nothing of the session held
+/// ([`Session::hand_push_apart`]): its peer's naming and the facts of its face a Push's walk
+/// reads, each written by a Push the read handed with the session held
+/// ([`Session::hand_lent_push_held`]) and forgotten at every record or event of the link that
+/// is no Push ([`Self::forget`]). Only the link's own records write its peer's naming, and the read
+/// that keeps this reads them in their order: a face that holds a link of another row beside its
+/// own, whose peer may name over either, keeps none (`DirectSink::one_link`).
+#[cfg(wz_pushes_apart)]
+pub(crate) struct PushApart {
+    naming: KeptNaming,
+    face: Option<FaceKept>,
 }
 
-/// `sample`, read under the session's lock, held past it for as long as the read lends `_frame`.
-///
-/// # Safety
-///
-/// Nothing the sample borrows is written or let go of while the result is held.
-unsafe fn past_the_lock<'r>(
-    sample: SampleRef<'_>,
-    _frame: &'r InPlaceRecord<'_, '_>,
-) -> SampleRef<'r> {
-    // SAFETY: the two types differ in their lifetime alone, so they are laid out alike; what the
-    // result borrows is the caller's to keep where it lies.
-    unsafe { core::mem::transmute::<SampleRef<'_>, SampleRef<'r>>(sample) }
+/// What a Push's walk reads of the face its link serves: the class its key gate asks with, the link
+/// the rows' sets of links admit, the node at the link's far end, and the pool of the links'
+/// receive buffers its payload lies in.
+#[cfg(wz_pushes_apart)]
+#[derive(Clone, Copy)]
+struct FaceKept {
+    class: Option<wz_session_core::key_gate::ClassId>,
+    link: wz_session_core::link_restriction::FaceLink,
+    #[cfg(feature = "link-peer")]
+    link_peer: Option<SessionZid>,
+    #[cfg(not(wz_on_use))]
+    rx_shares: Option<wz_session_core::byte_cells::CountedByteCells<crate::arena::LinkCellFlag>>,
+}
+
+#[cfg(wz_pushes_apart)]
+impl PushApart {
+    /// Nothing kept.
+    pub(crate) const fn new() -> Self {
+        Self {
+            naming: KeptNaming::new(),
+            face: None,
+        }
+    }
+
+    /// Forget what was kept: a record or event of the link that is no Push may change it.
+    pub(super) fn forget(&mut self) {
+        self.naming.forget();
+        self.face = None;
+    }
+}
+
+/// One pinned walk of the one table of entities: what it hands each call it makes, and what it
+/// pins the rows after a full room by (`Session::pin_walk`). The record and the walk are
+/// the caller's, borrowed for as long as the hand-out runs.
+pub(super) enum Walk<'w, 'r> {
+    /// A sample, for the subscribers `fan` reaches.
+    Sample(&'w SampleRef<'r>, &'w mut PinnedFanOut<'r>),
+    /// A token's news, for the liveliness subscribers a fan reaches, or, with none, for the rows
+    /// its pinner named alone (a history's), with the leg it came through where it came through
+    /// one (a face's place, or the session's own tokens'), which each row is told it through.
+    #[cfg(feature = "liveliness")]
+    Token(
+        wz_session_core::declare::liveliness_sample::LivelinessSample<'w>,
+        Option<&'w mut PinnedFanOut<'r>>,
+        Option<u64>,
+    ),
+    /// A peer's query, for the queryables it reaches.
+    #[cfg(feature = "queryable")]
+    Query(&'w mut PinnedQuery<'r>, QueryFrom),
+    /// The verdict a matching listener is owed, for the one listener each pin finds owed one: the
+    /// pin writes the verdict here as it begins the listener's call.
+    Verdict(bool),
+}
+
+/// What a query's walk reads of the face the query came over, read with the query: the
+/// generation it is answered under, and the node at the far end of that face's link.
+#[cfg(feature = "queryable")]
+#[derive(Clone, Copy)]
+pub(super) struct QueryFrom {
+    pub(super) generation: u64,
+    #[cfg(feature = "link-peer")]
+    pub(super) link_peer: Option<SessionZid>,
 }

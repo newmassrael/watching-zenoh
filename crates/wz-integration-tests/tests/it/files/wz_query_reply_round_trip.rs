@@ -49,18 +49,50 @@
 //! envelope → Frame → parse_frame_payload → NetworkMessage::Response
 //! / ResponseFinal → ReplyRegistry → callback).
 
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 
 use wz_integration_tests::common::{
-    emitted_query_rid, line_with, read_captured, wait_for_substring, wz_ap_demo_binary, ChildGuard,
-    PortReservation,
+    assert_demo_binary_newer_than_sources, emitted_query_rid, line_with, read_captured,
+    wait_for_substring, ChildGuard, DemoRun, PortReservation, COOP_RUN, TOKIO_RUN,
+};
+
+/// The engine both demos of a run stand on, and what its lines state of a query.
+struct Engine {
+    /// The demos' engine and the lines every leg reads.
+    run: DemoRun,
+    /// Whether the lines carry the id the query went under: the tokio session numbers its
+    /// queries, and the zenoh API gives a get no id, so its lines state the get by its key.
+    query_id: bool,
+}
+
+const TOKIO: Engine = Engine {
+    run: TOKIO_RUN,
+    query_id: true,
+};
+
+const COOP: Engine = Engine {
+    run: COOP_RUN,
+    query_id: false,
 };
 
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo bin); Layer E runs via --ignored"]
 fn wz_initiator_consumes_reply_chain_from_wz_queryable() {
-    let demo = wz_ap_demo_binary();
+    round_trip(&TOKIO);
+}
+
+/// The same chain with both demos on the cooperative engine: the reply the queryable was given
+/// reaches the get under the get's key, as a put, and the get ends.
+#[test]
+#[ignore = "binary-dep e2e (wz-ap-demo built with engine-coop); Layer E runs via --ignored"]
+fn wz_initiator_consumes_reply_chain_on_the_coop_engine() {
+    round_trip(&COOP);
+}
+
+fn round_trip(engine: &Engine) {
+    let demo = (engine.run.demo)();
+    assert_demo_binary_newer_than_sources(&demo);
     let port_res = PortReservation::pick();
     let port = port_res.port();
     let addr = format!("127.0.0.1:{port}");
@@ -77,7 +109,9 @@ fn wz_initiator_consumes_reply_chain_from_wz_queryable() {
 
     let mut acceptor_child = ChildGuard::wrap(
         "wz-ap-demo acceptor (--listen --queryable)",
-        Command::new(&demo)
+        engine
+            .run
+            .command(&demo)
             .arg("--listen")
             .arg(&addr)
             .arg("--queryable")
@@ -116,7 +150,9 @@ fn wz_initiator_consumes_reply_chain_from_wz_queryable() {
 
     let mut initiator_child = ChildGuard::wrap(
         "wz-ap-demo initiator (--connect --query --on-query-*-log)",
-        Command::new(&demo)
+        engine
+            .run
+            .command(&demo)
             .arg("--connect")
             .arg(&addr)
             .arg("--query")
@@ -132,7 +168,7 @@ fn wz_initiator_consumes_reply_chain_from_wz_queryable() {
 
     let dialed = wait_for_substring(
         &mut initiator_stderr_reader,
-        "connected to",
+        engine.run.dialled,
         Duration::from_secs(5),
     );
     let reply_recv = wait_for_substring(
@@ -158,10 +194,11 @@ fn wz_initiator_consumes_reply_chain_from_wz_queryable() {
 
     if let Err(c) = &dialed {
         panic!(
-            "wz-ap-demo --connect did not log 'connected to' within 5s — initiator \
+            "wz-ap-demo --connect did not log '{}' within 5s — initiator \
              TCP dial against {addr} failed.\n\
              --- captured initiator stderr ---\n{c}\n\
-             --- captured acceptor stderr ---\n{acceptor_captured}"
+             --- captured acceptor stderr ---\n{acceptor_captured}",
+            engine.run.dialled
         );
     }
 
@@ -195,19 +232,23 @@ fn wz_initiator_consumes_reply_chain_from_wz_queryable() {
     // <n> is the id the Query went out under, which `Session::query` takes
     // from the session's counter: read off the initiator's own
     // `QUERY EMITTED` line rather than assumed.
-    let rid = emitted_query_rid(&initiator_captured).unwrap_or_else(|| {
-        panic!(
-            "the initiator logged no whole 'QUERY EMITTED … rid=<n>' line\n\
-             --- initiator stderr ---\n{initiator_captured}"
-        )
+    let rid = engine.query_id.then(|| {
+        emitted_query_rid(&initiator_captured).unwrap_or_else(|| {
+            panic!(
+                "the initiator logged no whole 'QUERY EMITTED … rid=<n>' line\n\
+                 --- initiator stderr ---\n{initiator_captured}"
+            )
+        })
     });
-    let reply_line = line_with(&initiator_captured, "REPLY RECEIVED").unwrap_or_default();
-    assert!(
-        reply_line.contains(&format!("rid={rid} ")),
-        "the REPLY RECEIVED line lacks 'rid={rid}' — the inbound \
-         Response.request_id must echo the outbound Request.rid verbatim.\n\
-         --- initiator stderr ---\n{reply_text_captured}"
-    );
+    if let Some(rid) = rid {
+        let reply_line = line_with(&initiator_captured, "REPLY RECEIVED").unwrap_or_default();
+        assert!(
+            reply_line.contains(&format!("rid={rid} ")),
+            "the REPLY RECEIVED line lacks 'rid={rid}' — the inbound \
+             Response.request_id must echo the outbound Request.rid verbatim.\n\
+             --- initiator stderr ---\n{reply_text_captured}"
+        );
+    }
     assert!(
         reply_text_captured.contains(&format!("keyexpr='{query_keyexpr}'")),
         "REPLY RECEIVED line lacks keyexpr='{query_keyexpr}' — the queryable \
@@ -230,10 +271,16 @@ fn wz_initiator_consumes_reply_chain_from_wz_queryable() {
          --- initiator stderr ---\n{reply_text_captured}"
     );
 
+    // The get's end names what the get was bound to: the id it went under where the lines
+    // carry one, its key where they do not.
+    let finished = match rid {
+        Some(rid) => format!("FINAL RECEIVED rid={rid}\n"),
+        None => format!("FINAL RECEIVED keyexpr='{query_keyexpr}'\n"),
+    };
     assert!(
-        final_text_captured.contains(&format!("FINAL RECEIVED rid={rid}\n")),
-        "FINAL RECEIVED line lacks 'rid={rid}' — the on_final callback should \
-         receive the same rid the registry was bound to.\n\
+        final_text_captured.contains(&finished),
+        "the initiator lacks the line {finished:?} — the on_final callback should \
+         receive what the registry was bound to.\n\
          --- initiator stderr ---\n{final_text_captured}"
     );
 

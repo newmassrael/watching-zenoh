@@ -8,13 +8,16 @@
 use crate::digest::{hex, sha, Digester};
 use crate::error::Error;
 use indexmap::IndexMap;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 use wz_corpus::py::{self, dumps, Dump, J};
+use wz_corpus::pyre::{self, Re};
+use wz_corpus::shell::{function_closure, parse_shell};
 
 pub const STORE_DIR: &str = "wz-receipts";
 pub const CLONE_ID: &str = "clone-id";
@@ -239,6 +242,131 @@ pub fn split_id(lane_id: &str) -> (String, Option<String>) {
     crate::digest::split_id(lane_id)
 }
 
+/// The dispatch script, whose layers' guarded legs are read for their labels.
+pub const RUNCI: &str = "scripts/run-ci.sh";
+/// The test records (`scripts/lib/test_sets.py`): `<layer>.txt` and the pending files a run wrote.
+pub const TEST_SETS: &str = "deploy/test-sets";
+
+/// `_RECORD_PATH`: a record or a pending file, its layer in group 1 or 2.
+fn record_path_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    RE.get_or_init(|| {
+        Re::new(
+            r"^deploy/test-sets/([A-Za-z0-9]+)\.txt$|^deploy/test-sets/pending/([A-Za-z0-9]+)\.[0-9a-f]+\.txt$",
+            pyre::NONE,
+        )
+    })
+}
+
+/// `_RECORD_ROW`: a row of a record, its label (`label_key`) in group 1.
+fn record_row_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    RE.get_or_init(|| Re::new(r#"^"([^"]*?) :: [^"]*" = ""#, pyre::NONE))
+}
+
+/// `_LEG_LABEL`: a guarded leg where a command starts, and its label as written.
+fn leg_label_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    RE.get_or_init(|| {
+        Re::new(
+            r#"(?:^[ \t]*|[;&|(!][ \t]*|(?:^|[ \t])(?:then|do|else|if|--)[ \t]+)_runci_guarded_test[ \t]+("[^"\n]*"|'[^'\n]*'|[^\s;&|()<>"'`]+)"#,
+            pyre::M,
+        )
+    })
+}
+
+/// A label as a record's row writes it (`test_legs.escape`).
+pub fn label_key(label: &str) -> String {
+    let mut out = String::new();
+    for ch in label.chars() {
+        if matches!(ch, '%' | '"' | '\\') || (ch as u32) < 0x20 || ch as u32 == 0x7F {
+            out.push_str(&format!("%{:02X}", ch as u32));
+        } else {
+            out.push(ch);
+        }
+    }
+    out.trim_matches(' ').to_string()
+}
+
+/// `leg_labels`: the labels of the guarded legs each layer of a dispatch script reaches through
+/// the functions its own function names, as a record writes them. A label with an expansion is
+/// left out: its name is known only when it runs, and `test_legs.py --verdict` holds it then.
+pub fn leg_labels(text: &str) -> Result<BTreeMap<String, BTreeSet<String>>, Error> {
+    let funcs = parse_shell(text)
+        .map_err(|e| ledger(format!("{RUNCI} cannot be read for its legs: {}", e.0)))?
+        .funcs;
+    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for m in crate::runci_plan::dispatch_re().finditer(text) {
+        let labels = out.entry(m.g(1).to_string()).or_default();
+        for name in function_closure(&funcs, [m.g(2)]) {
+            for leg in leg_label_re().finditer(&funcs[&name]) {
+                let written = leg.g(1);
+                let label = if written.starts_with(['"', '\'']) {
+                    &written[1..written.len() - 1]
+                } else {
+                    written
+                };
+                if !label.is_empty() && !label.contains(['$', '`', '\\']) {
+                    labels.insert(label_key(label));
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// `unrecorded_at`: the labels of each layer's guarded legs that no row of its record or of a
+/// pending file holds at `rev`, by layer; a layer that has them all is left out. A record is
+/// written only from what a verification run printed, so a leg with no row was never run there:
+/// its lane is not verified, whatever receipt its digest holds.
+pub fn unrecorded_at(root: &Path, rev: &str) -> Result<BTreeMap<String, Vec<String>>, Error> {
+    let text = git(root, &["show", &format!("{rev}:{RUNCI}")], false)?;
+    if text.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let labels = leg_labels(&text)?;
+    let pattern = format!("{TEST_SETS}/*.txt");
+    let found = git(
+        root,
+        &[
+            "grep",
+            "--full-name",
+            "-I",
+            "-e",
+            "^\"",
+            rev,
+            "--",
+            &pattern,
+        ],
+        false,
+    )?;
+    let prefix = format!("{rev}:");
+    let mut recorded: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for line in found.lines() {
+        let line = line.strip_prefix(&prefix).unwrap_or(line);
+        let Some((path, row)) = line.split_once(':') else {
+            continue;
+        };
+        if let (Some(at), Some(got)) = (record_path_re().match_(path), record_row_re().match_(row))
+        {
+            let layer = at.get(1).or_else(|| at.get(2)).unwrap_or("");
+            recorded
+                .entry(layer.to_string())
+                .or_default()
+                .insert(got.g(1).to_string());
+        }
+    }
+    let none = BTreeSet::new();
+    Ok(labels
+        .into_iter()
+        .filter_map(|(layer, want)| {
+            let have = recorded.get(&layer).unwrap_or(&none);
+            let missing: Vec<String> = want.difference(have).cloned().collect();
+            (!missing.is_empty()).then_some((layer, missing))
+        })
+        .collect())
+}
+
 pub fn store_root(root: &Path) -> Result<PathBuf, Error> {
     Ok(common_dir(root)?.join(STORE_DIR))
 }
@@ -350,11 +478,22 @@ fn int_or_zero(value: Option<&J>) -> Result<i128, Error> {
 /// `receipts`: the sound receipts of one lane at one digest, oldest first. One whose bytes do not
 /// hash to its name, or that names another lane or digest, is reported and left out.
 pub fn receipts(root: &Path, lane_id: &str, digest: &str) -> Result<Vec<J>, Error> {
-    let here = digest_dir(root, lane_id, digest)?;
+    sound_receipts(&digest_dir(root, lane_id, digest)?, lane_id, digest, None)
+}
+
+/// The sound receipts of the directory `here` of one lane at one digest, oldest first. A sound
+/// record of another lane id of the lane `kin` (another part of a parted lane) is left out
+/// without a word: the parts share their lane's directory.
+fn sound_receipts(
+    here: &Path,
+    lane_id: &str,
+    digest: &str,
+    kin: Option<&str>,
+) -> Result<Vec<J>, Error> {
     if !here.is_dir() {
         return Ok(vec![]);
     }
-    let mut names: Vec<String> = std::fs::read_dir(&here)
+    let mut names: Vec<String> = std::fs::read_dir(here)
         .map_err(|e| uncaught("OSError", e))?
         .filter_map(|entry| entry.ok())
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
@@ -377,6 +516,18 @@ pub fn receipts(root: &Path, lane_id: &str, digest: &str) -> Result<Vec<J>, Erro
             }
             _ => false,
         };
+        let sibling = |r: &J| {
+            kin.is_some_and(|lane| {
+                sha(&data) == stem
+                    && r.get("digest") == Some(&J::s(digest))
+                    && r.get("lane_id")
+                        .and_then(J::as_str)
+                        .is_some_and(|other| split_id(other).0 == lane)
+            })
+        };
+        if !sound && record.as_ref().is_some_and(sibling) {
+            continue;
+        }
         let Some(record) = record.filter(|_| sound) else {
             eprintln!(
                 "gate-ledger: ignored receipt {}: its bytes, digest or lane are not its key",
@@ -400,8 +551,69 @@ fn verdict_of(record: &J) -> Option<&str> {
 pub fn latest_verdict(root: &Path, lane_id: &str, digest: &str) -> Result<Option<J>, Error> {
     Ok(receipts(root, lane_id, digest)?
         .into_iter()
-        .filter(|r| matches!(verdict_of(r), Some("pass" | "fail")))
-        .last())
+        .rfind(|r| matches!(verdict_of(r), Some("pass" | "fail"))))
+}
+
+/// `is_ancestor`: whether `commit` is `head` or one of its ancestors; false for a commit this
+/// clone lacks.
+pub fn is_ancestor(root: &Path, commit: &str, head: &str) -> Result<bool, Error> {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
+        .arg(root)
+        .args(["merge-base", "--is-ancestor", commit, head])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    for key in GIT_PINS {
+        cmd.env_remove(key);
+    }
+    let run = cmd.status().map_err(|e| uncaught("FileNotFoundError", e))?;
+    Ok(run.success())
+}
+
+/// `line_verdict`: the newest measured receipt of the lane, at any digest, judged on `head` or
+/// an ancestor of it: what this line of history last said of the lane (only-red).
+pub fn line_verdict(root: &Path, lane_id: &str, head: &str) -> Result<Option<J>, Error> {
+    let (lane, _) = split_id(lane_id);
+    let here = store_root(root)?.join(safe(&lane));
+    if !here.is_dir() {
+        return Ok(None);
+    }
+    let listed = |dir: &Path| -> Result<Vec<PathBuf>, Error> {
+        let mut out: Vec<PathBuf> = std::fs::read_dir(dir)
+            .map_err(|e| uncaught("OSError", e))?
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        out.sort();
+        Ok(out)
+    };
+    let mut found: Vec<(i128, String, J)> = Vec::new();
+    for prefix in listed(&here)? {
+        for directory in listed(&prefix)? {
+            let digest = directory
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            for rec in sound_receipts(&directory, lane_id, &digest, Some(&lane))? {
+                if matches!(verdict_of(&rec), Some("pass" | "fail"))
+                    && matches!(rec.get("commit"), Some(J::Str(_)))
+                {
+                    let ns = int_or_zero(rec.get("recorded_ns"))?;
+                    let ended = py::py_str(rec.get("ended"));
+                    found.push((ns, ended, rec));
+                }
+            }
+        }
+    }
+    found.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+    for (_, _, rec) in found.into_iter().rev() {
+        let commit = py::py_str(rec.get("commit"));
+        if is_ancestor(root, &commit, head)? {
+            return Ok(Some(rec));
+        }
+    }
+    Ok(None)
 }
 
 /// `verdicts_of`: the measured verdicts of one key's receipts, oldest first.
@@ -490,6 +702,11 @@ pub struct Row {
     pub quarantine: Option<J>,
     /// what the receipts at the digest say together (`standing`)
     pub stands: Option<&'static str>,
+    /// the labels of the lane's legs its layer's test record holds no row of (`unrecorded_at`)
+    pub unrecorded: Vec<String>,
+    /// of an only-red row with no verdict at its digest, what this line last said of the lane at
+    /// other inputs (`line_verdict`)
+    pub line: Option<J>,
 }
 
 impl Row {
@@ -503,6 +720,8 @@ impl Row {
             last,
             quarantine: None,
             stands: None,
+            unrecorded: Vec::new(),
+            line: None,
         }
     }
 }
@@ -766,6 +985,11 @@ pub fn make_plan_on(
         lane_table(provider, &base_sha, Some(&head_sha), false)?
     };
     let entries = quarantine_at(root, &head_sha, err)?;
+    let unrecorded = if mode == "changed" {
+        unrecorded_at(root, &head_sha)?
+    } else {
+        BTreeMap::new()
+    };
     let today = today.map_or_else(today_utc, str::to_string);
     let mut ids: Vec<&String> = lanes.keys().collect();
     ids.sort();
@@ -786,12 +1010,23 @@ pub fn make_plan_on(
             .collect();
         let stands = standing(&verdicts_of(&measured));
         let last = measured.last().cloned();
+        let mut moved_from: Option<J> = None;
         let state = if mode == "all" {
             "run"
         } else if mode == "only-red" {
             match stands {
                 Some("fail") => "run",
                 Some("flaky") => "flaky",
+                // No verdict at these inputs: red when this line judged the lane at other
+                // inputs, since a repair moves the digest of what it repairs (and a later commit
+                // that of a lane it passed). A lane this line never judged is the changed plan's.
+                None => {
+                    moved_from = line_verdict(root, lane_id, &head_sha)?;
+                    if moved_from.is_none() {
+                        continue;
+                    }
+                    "run"
+                }
                 _ => continue,
             }
         } else if base_lanes.contains_key(lane_id)
@@ -805,6 +1040,13 @@ pub fn make_plan_on(
         } else {
             "run"
         };
+        // No verification run has printed these legs' tests, so neither the base's admission nor
+        // a pass here verified them: the lane runs, and its run writes the record.
+        let unrun = match unrecorded.get(&split_id(lane_id).0) {
+            Some(labels) if matches!(state, "unchanged" | "inherited") => labels.clone(),
+            _ => Vec::new(),
+        };
+        let state = if unrun.is_empty() { state } else { "run" };
         let state = if matches!(state, "run" | "flaky") && !held {
             "postsubmit"
         } else {
@@ -827,6 +1069,10 @@ pub fn make_plan_on(
         let mut row = Row::new(lane, state, &digest, last);
         row.quarantine = entry;
         row.stands = stands;
+        row.line = moved_from;
+        if state == "run" {
+            row.unrecorded = unrun;
+        }
         rows.push(row);
     }
     let mut refused = false;
@@ -916,6 +1162,20 @@ pub fn describe(row: &Row) -> String {
         _ => {}
     }
     let why = match &row.last {
+        _ if !row.unrecorded.is_empty() => format!(
+            "no test record of its leg(s) {} ({TEST_SETS}); this run writes it",
+            row.unrecorded.join(", ")
+        ),
+        _ if row.line.is_some() => {
+            let line = row.line.as_ref().expect("a line verdict");
+            format!(
+                "no verdict at digest {}; this line judged it {} on {} at digest {}",
+                head_chars(&row.digest, 12),
+                field(line, "verdict"),
+                head_chars(&field(line, "commit"), 12),
+                head_chars(&field(line, "digest"), 12)
+            )
+        }
         None => format!("no verdict at digest {}", head_chars(&row.digest, 12)),
         Some(last) if verdict_of(last) == Some("pass") => {
             format!(

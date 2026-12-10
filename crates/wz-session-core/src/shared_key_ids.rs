@@ -66,7 +66,7 @@ use crate::keyexpr_canon::{validate_keyexpr, KeyexprRefusal};
 use crate::keyexpr_match::is_wild;
 use crate::limit_binding::Quota;
 use crate::limits::SessionLimits;
-use crate::policy::KeyWireForm;
+use crate::policy::{KeyWireForm, SessionPolicy};
 use crate::policy_document::{KeyIdsReason, Origin, Reason, Refusal, Refusals};
 use crate::wire_id::ExprId;
 
@@ -118,6 +118,9 @@ pub enum KeyIdsRefused {
         /// The locator named twice.
         locator: String,
     },
+    /// `liveliness-interest-keyexprs` is `omit` and the session, or a link of it, does not name
+    /// keys by the dictionary (`shared`).
+    KeyexprsOmittedUnshared,
 }
 
 impl fmt::Display for KeyIdsRefused {
@@ -150,6 +153,10 @@ impl fmt::Display for KeyIdsRefused {
             Self::DuplicateLink { locator } => write!(
                 f,
                 "the key-wire form of the link {locator:?} is stated twice"
+            ),
+            Self::KeyexprsOmittedUnshared => f.write_str(
+                "liveliness-interest-keyexprs is `omit` and a link of the session does not name \
+                 keys by the key-id dictionary (key-wire-form `shared`)",
             ),
         }
     }
@@ -643,6 +650,16 @@ impl LinkKeyForms {
         self.session
     }
 
+    /// Whether every link of the session names keys by the dictionary: the session's form and each
+    /// form stated apart are `shared`.
+    pub fn every_link_shared(&self) -> bool {
+        self.session == KeyWireForm::Shared
+            && self
+                .links
+                .iter()
+                .all(|(_, form)| *form == KeyWireForm::Shared)
+    }
+
     /// Whether any link of the session may name a key otherwise than upstream does: a form other
     /// than `declared`, for the session or for a link.
     pub fn departs_from_declared(&self) -> bool {
@@ -670,6 +687,22 @@ impl KeyIdsAtOpen {
     /// [`LinkKeyForms::new`] refuses.
     pub fn forms(&self, session: KeyWireForm) -> Result<LinkKeyForms, KeyIdsRefused> {
         LinkKeyForms::new(session, self.links.clone(), self.ids.as_deref())
+    }
+
+    /// The forms of the session's links under `policy`: refused as [`Self::forms`] refuses its
+    /// `key-wire-form`, and as [`KeyIdsRefused::KeyexprsOmittedUnshared`] when its
+    /// `liveliness-interest-keyexprs` is not admitted on those links
+    /// ([`crate::policy::LivelinessInterestKeyexprs::admitted`]). What every open of a session
+    /// with the dictionary asks.
+    pub fn forms_under(&self, policy: &SessionPolicy) -> Result<LinkKeyForms, KeyIdsRefused> {
+        let forms = self.forms(policy.key_wire_form())?;
+        if !policy
+            .liveliness_interest_keyexprs()
+            .admitted(forms.every_link_shared())
+        {
+            return Err(KeyIdsRefused::KeyexprsOmittedUnshared);
+        }
+        Ok(forms)
     }
 
     /// Whether a session opened under `limits` may be handed the dictionary: refused as
@@ -1197,6 +1230,9 @@ pub struct LinkKeys {
     /// gives way to the newest, so a peer cannot grow the table. The peer's queries, not this
     /// node's, so a limit of its own and not `MAX_PENDING_QUERIES`.
     noted_requests: usize,
+    /// The ids of this node's declarations the link was not sent
+    /// ([`Self::withholds_declaration`]), whose retractions it is not sent either.
+    withheld: Vec<ExprId>,
 }
 
 impl LinkKeys {
@@ -1210,6 +1246,45 @@ impl LinkKeys {
             form,
             requests: Vec::new(),
             noted_requests: noted_requests.max(1),
+            withheld: Vec::new(),
+        }
+    }
+
+    /// Whether this node's declaration of `key` as `id` is withheld from the link, to a peer
+    /// that `peer_is_router` says it announced itself as: under `shared`, to a peer that is no
+    /// router, a key the dictionary holds is named by the dictionary alone, which both ends hold,
+    /// so a declaration of it would name nothing the link sends. Kept when withheld, so its
+    /// retraction is withheld too ([`Self::withholds_retraction`]); an id declared again is judged
+    /// by that declaration, as a retraction the link never sent leaves the id behind. A key the
+    /// dictionary does not hold, another form and a router are declared as upstream declares.
+    pub fn withholds_declaration(&mut self, id: ExprId, key: &str, peer_is_router: bool) -> bool {
+        let by_dictionary = self.form == KeyWireForm::Shared
+            && !peer_is_router
+            && self
+                .ids
+                .as_deref()
+                .is_some_and(|ids| ids.id_of(key).is_some());
+        let held = self.withheld.iter().position(|withheld| *withheld == id);
+        match (by_dictionary, held) {
+            (true, None) => self.withheld.push(id),
+            (false, Some(at)) => {
+                self.withheld.swap_remove(at);
+            }
+            _ => {}
+        }
+        by_dictionary
+    }
+
+    /// Whether the retraction of this node's declaration `id` is withheld from the link: its
+    /// declaration was ([`Self::withholds_declaration`]). Forgotten as it is answered, so an id
+    /// a later declaration takes again is judged by that declaration.
+    pub fn withholds_retraction(&mut self, id: ExprId) -> bool {
+        match self.withheld.iter().position(|held| *held == id) {
+            Some(at) => {
+                self.withheld.swap_remove(at);
+                true
+            }
+            None => false,
         }
     }
 
@@ -1745,6 +1820,64 @@ mod tests {
         );
     }
 
+    /// `omit` opens only where every link names keys by the dictionary: refused for a session
+    /// at `declared`, and for one at `shared` with an endpoint stated another form; `ask` opens
+    /// wherever the forms do. Turned red by a `forms_under` that reads the session's form alone.
+    #[test]
+    fn omitting_the_key_expressions_opens_only_where_every_link_is_shared() {
+        use crate::policy::LivelinessInterestKeyexprs;
+        let ids = alloc::sync::Arc::new(dictionary());
+        let policy_of = |form: KeyWireForm, keyexprs: LivelinessInterestKeyexprs| {
+            let mut policy = SessionPolicy::defaults();
+            policy
+                .select_key_wire_form(form)
+                .expect("a host build allows every key-wire form");
+            policy
+                .select_liveliness_interest_keyexprs(keyexprs)
+                .expect("a host build allows every value");
+            policy
+        };
+        let at_open = |links: Vec<(String, KeyWireForm)>| KeyIdsAtOpen {
+            ids: Some(ids.clone()),
+            links,
+        };
+        let endpoint = || "tcp/192.0.2.7:7447".to_string();
+        let omit = LivelinessInterestKeyexprs::Omit;
+        assert_eq!(
+            at_open(vec![])
+                .forms_under(&policy_of(KeyWireForm::Declared, omit))
+                .err(),
+            Some(KeyIdsRefused::KeyexprsOmittedUnshared)
+        );
+        assert_eq!(
+            at_open(vec![(endpoint(), KeyWireForm::Declared)])
+                .forms_under(&policy_of(KeyWireForm::Shared, omit))
+                .err(),
+            Some(KeyIdsRefused::KeyexprsOmittedUnshared),
+            "one endpoint stated apart that is not shared refuses it"
+        );
+        let shared = at_open(vec![(endpoint(), KeyWireForm::Shared)])
+            .forms_under(&policy_of(KeyWireForm::Shared, omit))
+            .expect("every link shared admits omit");
+        assert!(shared.every_link_shared());
+        for form in [KeyWireForm::Declared, KeyWireForm::Literal] {
+            let forms = at_open(vec![(endpoint(), KeyWireForm::Shared)])
+                .forms_under(&policy_of(form, LivelinessInterestKeyexprs::Ask))
+                .expect("CONTROL: ask opens wherever the forms do");
+            assert!(!forms.every_link_shared());
+        }
+        assert_eq!(
+            KeyIdsAtOpen::default()
+                .forms_under(&policy_of(
+                    KeyWireForm::Shared,
+                    LivelinessInterestKeyexprs::Ask
+                ))
+                .err(),
+            Some(KeyIdsRefused::SharedWithoutDictionary),
+            "the forms are judged first"
+        );
+    }
+
     #[test]
     fn a_vle_takes_seven_bits_a_byte() {
         assert_eq!(vle_len(0), 1);
@@ -1959,6 +2092,53 @@ mod link_keys_tests {
         assert_eq!(literal.key_wire("lab/rig/alpha", false), KeyWire::Literal);
         let declared = LinkKeys::new(Some(dictionary()), KeyWireForm::Declared, NOTED);
         assert_eq!(declared.key_wire("lab/rig/alpha", false), KeyWire::Declared);
+    }
+
+    /// Under `shared`, to a peer that is no router, the declaration of a key the dictionary holds
+    /// is withheld, and so is its retraction, once; a key outside the dictionary, a router, and the
+    /// declared and literal forms are declared. Turned red by a key outside the dictionary
+    /// withheld, by a router or another form withheld, or by a retraction withheld that was
+    /// declared.
+    #[test]
+    fn only_a_dictionary_keys_declaration_on_a_shared_link_to_no_router_is_withheld() {
+        let mut shared = LinkKeys::new(Some(dictionary()), KeyWireForm::Shared, NOTED);
+        assert!(shared.withholds_declaration(3, "lab/rig/alpha", false));
+        assert!(
+            !shared.withholds_declaration(4, "lab/mark", false),
+            "a key outside the dictionary is declared"
+        );
+        assert!(
+            !shared.withholds_declaration(5, "lab/rig/alpha/x", false),
+            "a key the dictionary covers a prefix of is declared"
+        );
+        assert!(
+            !shared.withholds_declaration(6, "lab/rig", true),
+            "a router is declared every key"
+        );
+        assert!(
+            shared.withholds_retraction(3),
+            "the withheld one's retraction"
+        );
+        assert!(
+            !shared.withholds_retraction(3),
+            "answered once: the id is judged anew by its next declaration"
+        );
+        for declared in [4, 5, 6, 9] {
+            assert!(!shared.withholds_retraction(declared), "id {declared}");
+        }
+        for form in [KeyWireForm::Declared, KeyWireForm::Literal] {
+            let mut other = LinkKeys::new(Some(dictionary()), form, NOTED);
+            assert!(!other.withholds_declaration(3, "lab/rig/alpha", false));
+            assert!(!other.withholds_retraction(3));
+        }
+        let mut without = LinkKeys::new(None, KeyWireForm::Declared, NOTED);
+        assert!(!without.withholds_declaration(3, "lab/rig/alpha", false));
+
+        // An id whose retraction the link never sent, declared again for a key outside the
+        // dictionary, is retracted.
+        assert!(shared.withholds_declaration(7, "lab/rig", false));
+        assert!(!shared.withholds_declaration(7, "lab/mark", false));
+        assert!(!shared.withholds_retraction(7), "declared, so retracted");
     }
 
     #[test]

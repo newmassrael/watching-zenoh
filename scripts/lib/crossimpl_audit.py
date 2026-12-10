@@ -11,8 +11,6 @@ from __future__ import annotations
 
 import json
 import os
-
-import inventory_kinds
 import re
 import sys
 from pathlib import Path
@@ -20,6 +18,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import crossimpl_corpus as corpus  # noqa: E402
 import feature_closure as fc  # noqa: E402
+import inventory_kinds  # noqa: E402
+from runci_plan import HOSTED_WORKFLOWS  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -1199,7 +1199,30 @@ HOST_GATED_CI_TARGETS: dict[str, str] = {
 # zenoh-c->wz partial`; `wz_storage_host_plugins_loading_matches_zenohd.rs` (two: by-name loading
 # and the search dirs), `plugin-dynamic-loading zenohd->wz partial`. Measured by
 # `audit-crossimpl-proof.sh` (`measured 1106, declared 1101`).
-FOREIGN_ADJUDICATOR_LINKS = 1106
+# The tokio engine's exit -- 1106 -> 1105, FALLING by one: the abandon leg of
+# `wz_fragment_tx_zenohd_interop.rs` (`transport-fragmentation wz->zenohd`) set a fragment budget
+# only the tokio engine's host had, and retired with it (`docs/design/tokio-engine-exit.md` 1.4).
+# Counted from the diff, not yet measured.
+# 1105 -> 1109, RISING by four. The six `storage-backend-filesystem` links of
+# `wz_fs_backend_shares_a_directory_with_upstream.rs` (five) and
+# `wz_storage_filesystem_serves_pico_zget.rs` (one) are counted in 1105 and had fallen out of the
+# measure, the atom gone from the test crate's closure; they build the volume by its backend name
+# again, through the arm the feature compiles. The four new are the cooperative host's legs of
+# `apfull_storage_plane_pico_interop.rs`: `storage-backend-filesystem wz->pico` (two),
+# `storage-backend-memory-volume wz->pico partial` and `adminspace-config-hotreload wz->pico
+# partial`. Counted from the diff, not yet measured.
+# 1109 -> 1111, RISING by two: the batch leg of `wz_negotiated_axes_zenohd_interop.rs`, where a
+# zenohd stating the smaller batch is the one whose InitAck sets wz's send budget
+# (`codec-init-body zenohd->wz`) and reassembles the chain wz cut to it
+# (`transport-fragmentation wz->zenohd`): 1 test x 2 atoms = 2; its twin declares `none`.
+# Counted from the diff, not yet measured.
+# The tokio engine's exit -- 1111 -> 1104, FALLING by seven: the in-process legs that moved onto
+# the cooperative engine build without the tokio engine, whose features are the only code
+# `transport-link-udp` (four legs), `storage-backend`, `storage-mgr-complete-flag` and
+# `storage-mgr-multi-storage-host` gate, and Layer A4-5 refused those claims. They are retired;
+# the multicast and storage claims the cooperative engine compiles stay. Measured by
+# `audit-crossimpl-proof.sh` (`measured 1104, declared 1111`).
+FOREIGN_ADJUDICATOR_LINKS = 1104
 
 # ── Execution disclosure ────────────────────────────────────────────────────────
 #
@@ -1209,8 +1232,8 @@ FOREIGN_ADJUDICATOR_LINKS = 1106
 # authority than the hand estimate it replaces.
 #
 # Which lane carries which class is a small declared map; WHICH LANES HOSTED CI ACTUALLY
-# RUNS is derived from .github/workflows/ci.yml, so the disclosure cannot rot when the
-# workflow changes. (R311y264 wired E2/E6/E6b/E8/Z in, and the printed line moved with it
+# RUNS is derived from the hosted workflows (runci_plan.HOSTED_WORKFLOWS), so the
+# disclosure cannot rot when a workflow changes. (R311y264 wired E2/E6/E6b/E8/Z in, and the printed line moved with it
 # without an edit here -- which is the property to keep.) Layer M used to be the hole
 # named here: opt-in, so it ran on NO default path at all, not even the pre-push full run,
 # and the atoms whose only witnesses live there sat in the headline `proven` regardless.
@@ -1271,22 +1294,23 @@ def opt_in_lanes() -> set[str]:
 
 
 def hosted_ci_layers() -> set[str]:
-    """Which lanes hosted CI runs -- from the `run:` STEPS of ci.yml, not its prose.
+    """Which lanes hosted CI runs -- from the `run:` STEPS of the hosted workflows, not their prose.
 
     Regexing the whole file scrapes lane names out of comments (it was picking up a
     phantom lane `X` from a sentence about `--layer X`), and a comment like "Layer Z is
     deliberately NOT run here" would then invert the one honest disclosure this gate
     makes. Parse what executes, not what is written about.
     """
-    wf = REPO_ROOT / ".github" / "workflows" / "ci.yml"
-    if not wf.is_file():
-        return set()
     lanes: set[str] = set()
-    for line in wf.read_text().splitlines():
-        s = line.strip()
-        if not s.startswith("run:"):
+    for rel in HOSTED_WORKFLOWS:
+        wf = REPO_ROOT / rel
+        if not wf.is_file():
             continue
-        lanes.update(re.findall(r"--layer ([A-Za-z0-9]+)", s))
+        for line in wf.read_text().splitlines():
+            s = line.strip()
+            if not s.startswith("run:"):
+                continue
+            lanes.update(re.findall(r"--layer ([A-Za-z0-9]+)", s))
     return lanes
 
 

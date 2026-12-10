@@ -34,7 +34,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use wz_integration_tests::common::{
-    compile_pico_source, zenoh_pico_include_dirs, zenoh_pico_library_dir, ChildGuard, PicoHeaderArm,
+    compile_pico_program, compile_pico_source, zenoh_pico_include_dirs, zenoh_pico_library_dir,
+    ChildGuard, PicoHeaderArm,
 };
 
 /// The probe, one source for both libraries. `argv`: `pub|sub <mode> listen|connect <endpoint>
@@ -62,12 +63,18 @@ use wz_integration_tests::common::{
 /// `inflight <stream>` (`inflight <stream> us=<how long its current put has been in the call>`, 0
 /// between puts), `stop <stream>` (the run ends after the put it is in, answered `stopping`) and
 /// `join <stream> <timeout_ms>` (waits for that thread and answers `run <stream> sent= ok= err=
-/// codes=<code>:<count>,... p50_us= p90_us= p99_us= max_us= next= done=`, the waits of its puts).
+/// codes=<code>:<count>,... p50_us= p90_us= p99_us= max_us= next= done=`, the waits of its puts),
+/// and `retry <attempts> <delay_ms>` (the puts of `drop` and `drop64` state that bounded retry from
+/// then on, answered `retry attempts= delay_ms=`; `retry unsupported` from a build compiled without
+/// `ZEXT_FEATURE_PUBLISH_RETRY`, which the control's always is).
 /// Subscriber commands: `peer <ms>`, `report` (per stream its `stream` line, then a `dup` line
 /// of the samples received twice and a `lost` line of the numbers missing below the highest
 /// received, then `first_after_mark`), `mark` (the next sample received is timed, answered
 /// `mark us=<now>`). Both: `peers` (`peers n=<count>`, and in client mode `routers n=<count>`),
-/// `stamp` (`stamp us=<now>`, the clock every probe of the host reads), `quit`.
+/// `stamp` (`stamp us=<now>`, the clock every probe of the host reads), `watch` (a transport events
+/// listener counts the transports the session gains and loses from then on, answered `watch rc=0`),
+/// `transports` (`transports arrived=<count> left=<count>` since `watch`; both answer `unsupported`
+/// under a header without `Z_FEATURE_CONNECTIVITY`), `quit`.
 const PROBE_SRC: &str = r##"
 #define _GNU_SOURCE
 #include <errno.h>
@@ -81,6 +88,11 @@ const PROBE_SRC: &str = r##"
 #include <unistd.h>
 
 #include "zenoh-pico.h"
+/* A drop-in that carries publish-retry is measured by this source compiled with that capability's
+   macro and wz's extension header; the control and every other build never are. */
+#if defined(ZEXT_FEATURE_PUBLISH_RETRY) && ZEXT_FEATURE_PUBLISH_RETRY == 1
+#include "zext.h"
+#endif
 
 #if !defined(Z_FEATURE_UNSTABLE_API) || Z_FEATURE_ADVANCED_PUBLICATION != 1 || \
     Z_FEATURE_ADVANCED_SUBSCRIPTION != 1 || Z_FEATURE_MATCHING != 1 || Z_FEATURE_MULTI_THREAD != 1
@@ -373,6 +385,12 @@ static int pub_declared[STREAMS];
 static ze_owned_advanced_publisher_t rel_pub;
 static int rel_pub_declared = 0;
 static unsigned long long next_seq[STREAMS];
+#if defined(ZEXT_FEATURE_PUBLISH_RETRY) && ZEXT_FEATURE_PUBLISH_RETRY == 1
+/* The bounded retry the puts of the two drop streams state (`retry`), all zero for none. Set before
+   a run starts, so the run's thread reads it after its creation. */
+static uint32_t retry_attempts = 0;
+static uint32_t retry_delay_ms = 0;
+#endif
 
 static int declare_publishers(void) {
     for (int i = 0; i < STREAMS; i++) {
@@ -421,7 +439,33 @@ static z_result_t put_one(int stream, unsigned long long seq) {
     if (stream == REL_S) {
         return ze_advanced_publisher_put(ze_advanced_publisher_loan(&rel_pub), z_bytes_move(&payload), NULL);
     }
+#if defined(ZEXT_FEATURE_PUBLISH_RETRY) && ZEXT_FEATURE_PUBLISH_RETRY == 1
+    if (retry_attempts > 0 && (stream == DROP_S || stream == DROP64_S)) {
+        zext_publisher_put_options_t ext = {.struct_size = sizeof ext};
+        zext_publisher_put_options_default(&ext);
+        ext.retry.attempts = retry_attempts;
+        ext.retry.delay_ms = retry_delay_ms;
+        return zext_publisher_put(z_publisher_loan(&pubs[stream]), z_bytes_move(&payload), NULL, &ext);
+    }
+#endif
     return z_publisher_put(z_publisher_loan(&pubs[stream]), z_bytes_move(&payload), NULL);
+}
+
+/* `retry <attempts> <delay_ms>`: the drop streams' puts state that retry from now on. */
+static void set_retry(unsigned long long attempts, unsigned long long delay_ms) {
+#if defined(ZEXT_FEATURE_PUBLISH_RETRY) && ZEXT_FEATURE_PUBLISH_RETRY == 1
+    if (attempts == 0 || attempts > 255 || delay_ms == 0 || delay_ms > 65535) {
+        printf("error retry attempts=%llu delay_ms=%llu out of range\n", attempts, delay_ms);
+        return;
+    }
+    retry_attempts = (uint32_t)attempts;
+    retry_delay_ms = (uint32_t)delay_ms;
+    printf("retry attempts=%u delay_ms=%u\n", (unsigned)retry_attempts, (unsigned)retry_delay_ms);
+#else
+    (void)attempts;
+    (void)delay_ms;
+    printf("retry unsupported\n");
+#endif
 }
 
 static void count_peer(const z_id_t *id, void *context) {
@@ -818,6 +862,54 @@ static void run_join(int stream, unsigned long long timeout_ms) {
 
 static int is_client = 0;
 
+/* ---- the session's transports ---- */
+
+#if Z_FEATURE_CONNECTIVITY == 1
+/* The transports the session gained and lost since `watch`: for a member of a group, each member
+   it admitted and each it let go of. */
+static atomic_ullong transports_arrived;
+static atomic_ullong transports_left;
+static z_owned_transport_events_listener_t transport_watch;
+static int transport_watching = 0;
+
+static void on_transport_event(z_loaned_transport_event_t *event, void *context) {
+    (void)context;
+    if (z_transport_event_kind(event) == Z_SAMPLE_KIND_PUT) {
+        atomic_fetch_add(&transports_arrived, 1);
+    } else {
+        atomic_fetch_add(&transports_left, 1);
+    }
+}
+#endif
+
+static void watch(void) {
+#if Z_FEATURE_CONNECTIVITY == 1
+    if (!transport_watching) {
+        z_owned_closure_transport_event_t closure;
+        z_closure_transport_event(&closure, on_transport_event, NULL, NULL);
+        z_result_t rc =
+            z_declare_transport_events_listener(zs, &transport_watch, z_closure_transport_event_move(&closure), NULL);
+        if (rc != Z_OK) {
+            printf("watch rc=%d\n", (int)rc);
+            return;
+        }
+        transport_watching = 1;
+    }
+    printf("watch rc=0\n");
+#else
+    printf("watch unsupported\n");
+#endif
+}
+
+static void transports(void) {
+#if Z_FEATURE_CONNECTIVITY == 1
+    printf("transports arrived=%llu left=%llu\n", (unsigned long long)atomic_load(&transports_arrived),
+           (unsigned long long)atomic_load(&transports_left));
+#else
+    printf("transports unsupported\n");
+#endif
+}
+
 static void peers(void) {
     int count = 0;
     z_owned_closure_zid_t closure;
@@ -859,6 +951,12 @@ static void serve(int is_pub) {
             peers();
         } else if (strcmp(cmd, "stamp") == 0) {
             printf("stamp us=%llu\n", now_us());
+        } else if (strcmp(cmd, "watch") == 0) {
+            watch();
+        } else if (strcmp(cmd, "transports") == 0) {
+            transports();
+        } else if (is_pub && strcmp(cmd, "retry") == 0 && n >= 3) {
+            set_retry(first, a);
         } else if (is_pub && strcmp(cmd, "run") == 0 && n >= 4 && stream_of(word) >= 0) {
             run_start(stream_of(word), a, b);
         } else if (is_pub && strcmp(cmd, "join") == 0 && n >= 3 && stream_of(word) >= 0) {
@@ -963,6 +1061,11 @@ int main(int argc, char **argv) {
     if (rel_sub_declared) {
         ze_advanced_subscriber_drop(ze_advanced_subscriber_move(&rel_sub));
     }
+#if Z_FEATURE_CONNECTIVITY == 1
+    if (transport_watching) {
+        z_undeclare_transport_events_listener(z_transport_events_listener_move(&transport_watch));
+    }
+#endif
     z_close(z_session_loan_mut(&session), NULL);
     z_session_drop(z_session_move(&session));
     printf("bye\n");
@@ -983,30 +1086,40 @@ impl Probes {
     /// Compile the probe against the real zenoh-pico and against wz's drop-in, through the same
     /// header arm. A probe that does not build is a hard failure, never a skip.
     pub(super) fn build() -> Self {
-        Self::build_linking(|| PicoHeaderArm::MultiThreaded.wz_cdylib())
+        Self::build_linking(|| PicoHeaderArm::MultiThreaded.wz_cdylib(), false)
     }
 
     /// [`Probes::build`], with the drop-in linked from `cdylib` (a `libwz_capi_pico.so` built
-    /// for the reference header arm) instead of the one the header arm resolves.
-    pub(super) fn build_with(cdylib: &Path) -> Self {
+    /// for the reference header arm) instead of the one the header arm resolves. With
+    /// `publish_retry` that library carries `publish-retry`, and its probe is compiled with wz's
+    /// extension header and the capability's macro, so its drop streams can state a retry.
+    pub(super) fn build_with(cdylib: &Path, publish_retry: bool) -> Self {
         assert!(
             cdylib.is_file(),
             "{} is not a file: the drop-in to measure is not built",
             cdylib.display()
         );
-        Self::build_linking(|| cdylib.to_path_buf())
+        Self::build_linking(|| cdylib.to_path_buf(), publish_retry)
     }
 
     /// The control's build first, then the drop-in `cdylib` names.
-    fn build_linking(cdylib: impl FnOnce() -> PathBuf) -> Self {
+    fn build_linking(cdylib: impl FnOnce() -> PathBuf, publish_retry: bool) -> Self {
         let ControlProbe { _dir: dir, pico } = ControlProbe::build();
         let src = dir.path().join(PROBE_FILE);
         let arm = PicoHeaderArm::MultiThreaded;
         let cdylib = cdylib();
-        let wz = compile_pico_source(
+        let mut includes = arm.include_dirs().to_vec();
+        let mut defines = Vec::new();
+        if publish_retry {
+            includes.push(wz_codegen_build::data_dir("crates/wz-capi-core/include"));
+            defines.push("ZEXT_FEATURE_PUBLISH_RETRY=1");
+        }
+        let wz = compile_pico_program(
             &src,
+            &[],
+            &defines,
             dir.path(),
-            &arm.include_dirs(),
+            &includes,
             cdylib.parent().expect("the cdylib has a directory"),
             "wz_capi_pico",
         )

@@ -52,6 +52,7 @@
 
 use std::net::Ipv4Addr;
 use std::time::Duration;
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
 use wz_runtime_tokio::policy::MulticastLoopback;
 use wz_runtime_tokio::{LinkDriver, LinkEvent, McastSocketConfig, Reliability, TxFrame, UdpDriver};
@@ -95,6 +96,14 @@ fn host_iface() -> Option<&'static str> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "multicast loopback e2e; opt-in like Layer M, run by the Platform lane"]
 async fn a_datagram_sent_to_the_group_reaches_a_member_on_the_same_host() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_datagram_sent_to_the_group_reaches_a_member_on_the_same_host),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     // The `multicast-loopback` policy named `on`: the witness is that a member of the
     // group on the sender's own host hears it, which is the operating system's setting
     // on most hosts and is not on every one.
@@ -155,6 +164,14 @@ async fn a_datagram_sent_to_the_group_reaches_a_member_on_the_same_host() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "multicast loopback e2e; opt-in like Layer M, run by the Platform lane"]
 async fn a_sender_whose_loopback_is_off_is_not_heard_by_a_member_on_its_host() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_sender_whose_loopback_is_off_is_not_heard_by_a_member_on_its_host),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let member_cfg = McastSocketConfig {
         iface: host_iface(),
         loopback: MulticastLoopback::On,
@@ -238,6 +255,14 @@ async fn a_sender_whose_loopback_is_off_is_not_heard_by_a_member_on_its_host() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "multicast loopback e2e; opt-in like Layer M, run by the Platform lane"]
 async fn an_extra_join_makes_a_second_group_readable_on_one_socket() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(an_extra_join_makes_a_second_group_readable_on_one_socket),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let cfg = McastSocketConfig {
         iface: host_iface(),
         loopback: MulticastLoopback::On,

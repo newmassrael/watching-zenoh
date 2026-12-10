@@ -18,9 +18,9 @@
 //! ## Nothing here is new protocol — the mechanism is the SHARED core
 //!
 //! wz already owns advanced pub/sub
-//! ([`wz_runtime_tokio::advanced_publisher`] / [`wz_runtime_tokio::advanced_subscriber`],
-//! graded against zenoh-ext), and `wz-capi-core`'s face registry already fans a
-//! declaration out per face and replays it onto every future face. The sibling
+//! ([`wz_ext_pubsub::advanced_publisher`] / [`wz_ext_pubsub::advanced_subscriber`],
+//! graded against zenoh-ext), and either engine already fans a declaration out per face and
+//! replays it onto every future face. The sibling
 //! `wz-capi-pico` binds the same core through pico's spelling
 //! (`crates/wz-capi-pico/src/advanced.rs`). This module is the zenoh-c spelling
 //! of that same plane: different struct sizes, different symbol names, one
@@ -68,14 +68,15 @@ use std::ffi::c_void;
 use std::sync::Arc;
 use std::time::Duration;
 
-use wz_runtime_tokio::advanced_cache::{CacheConfig, RepliesConfig};
-use wz_runtime_tokio::advanced_publisher::{
+use wz_ext_pubsub::advanced_cache::{CacheConfig, RepliesConfig};
+use wz_ext_pubsub::advanced_publisher::{
     AdvancedPublisherOptions, MissDetectionConfig, Sequencing,
 };
-use wz_runtime_tokio::advanced_subscriber::{
+use wz_ext_pubsub::advanced_subscriber::{
     AdvancedSubscriberOptions, HistoryConfig, Miss, PeriodicJobs, RecoveryConfig,
     SubscriberDetection,
 };
+use wz_session_core::publish_options::PublishError;
 
 use crate::abi::{
     z_closure_drop_callback_t, z_loaned_keyexpr_t, z_loaned_session_t, z_moved_bytes_t,
@@ -87,14 +88,15 @@ use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
 use crate::keyexpr::keyexpr_str;
 use crate::publisher::{z_publisher_options_t, z_publisher_put_options_t};
 use crate::result::{ZResult, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_EUNAVAILABLE, Z_OK};
-use crate::session::{not_a_registry, session_handle, SessionHandle};
+use crate::session::{session_handle, EngineHold};
 use crate::sub::{state_handle, z_subscriber_options_t, CClosure, SubscriberHolder};
 use crate::zid::{z_id_t, Z_ID_SIZE};
 
-use wz_capi_core::faces::{SharedSession, WireKey};
-use wz_capi_core::listeners::ListenerSet;
-use wz_capi_port::{EntityOrder, LivelinessSink, Refusal, SessionEngine};
+#[cfg(feature = "engine-tokio")]
+use wz_capi_core::faces::SharedSession;
+use wz_capi_port::{EntityOrder, LivelinessSink, Refusal, WireKey};
 use wz_ext_pubsub::advanced_subscriber::{Delivery, EngineSubscriber, HostError};
+use wz_session_core::listener_set::ListenerSet;
 
 /// `true` when this build targets a zenoh-c compiled WITH
 /// `Z_FEATURE_SHARED_MEMORY`. The advanced PUBLISHER is one of the types that
@@ -520,6 +522,9 @@ impl ze_owned_advanced_publisher_t {
 /// `ze_undeclare_advanced_publisher` take the identical path.
 struct AdvPubState {
     host: AdvPubHost,
+    /// The identity of the session the publisher is declared on, which its samples and its token
+    /// name.
+    zid: [u8; 16],
     /// R311y568 — the keyexpr this publisher was declared under, so
     /// [`ze_advanced_publisher_keyexpr`] can answer.
     keyexpr: crate::keyexpr::DeclaredKeyexpr,
@@ -528,16 +533,13 @@ struct AdvPubState {
 /// The session an advanced publisher is declared on, with the publisher declared on it: the
 /// registry's session, or, in a build with `router-node`, a node.
 enum AdvPubHost {
-    Registry {
-        shared: Arc<SharedSession>,
-        publisher: crate::advanced_plane::RegistryPublisher,
-    },
-    #[cfg(feature = "router-node")]
+    Session(crate::advanced_plane::SessionPublisher),
+    #[cfg(wz_tokio_node)]
     Node(NodeAdvanced),
 }
 
 /// An advanced publisher on a node.
-#[cfg(feature = "router-node")]
+#[cfg(wz_tokio_node)]
 struct NodeAdvanced {
     node: Arc<wz_capi_core::drive::RouterState>,
     publisher: crate::advanced_plane::NodePublisher,
@@ -546,7 +548,7 @@ struct NodeAdvanced {
     interest: u64,
 }
 
-#[cfg(feature = "router-node")]
+#[cfg(wz_tokio_node)]
 impl Drop for NodeAdvanced {
     fn drop(&mut self) {
         self.node
@@ -556,29 +558,20 @@ impl Drop for NodeAdvanced {
 }
 
 impl AdvPubState {
-    /// The identity of the session the publisher is declared on.
-    fn zid(&self) -> [u8; 16] {
-        match &self.host {
-            AdvPubHost::Registry { shared, .. } => shared.zid(),
-            #[cfg(feature = "router-node")]
-            AdvPubHost::Node(node) => crate::zid::z_id_t::from_wire(node.node.zid()).id,
-        }
-    }
-
     /// The publisher's entity id.
     fn eid(&self) -> u32 {
         match &self.host {
-            AdvPubHost::Registry { publisher, .. } => publisher.eid(),
-            #[cfg(feature = "router-node")]
+            AdvPubHost::Session(publisher) => publisher.eid(),
+            #[cfg(wz_tokio_node)]
             AdvPubHost::Node(node) => node.publisher.eid(),
         }
     }
 
     /// Publish `bytes`; what the publisher answered.
-    fn put(&self, bytes: &[u8]) -> Result<usize, wz_runtime_tokio::session::PublishError> {
+    fn put(&self, bytes: &[u8]) -> Result<usize, PublishError> {
         match &self.host {
-            AdvPubHost::Registry { publisher, .. } => publisher.put(bytes),
-            #[cfg(feature = "router-node")]
+            AdvPubHost::Session(publisher) => publisher.put(bytes),
+            #[cfg(wz_tokio_node)]
             AdvPubHost::Node(node) => node.publisher.put(bytes),
         }
     }
@@ -591,11 +584,11 @@ impl AdvPubState {
     fn put_chunk(
         &self,
         chunk: &Arc<dyn wz_ext_pubsub::advanced_publisher::ShmChunk>,
-    ) -> Result<usize, wz_runtime_tokio::session::PublishError> {
+    ) -> Result<usize, PublishError> {
         let options = wz_ext_pubsub::advanced_publisher::AdvancedPutOptions::default();
         match &self.host {
-            AdvPubHost::Registry { publisher, .. } => publisher.put_shm_with(chunk, options),
-            #[cfg(feature = "router-node")]
+            AdvPubHost::Session(publisher) => publisher.put_shm_with(chunk, options),
+            #[cfg(wz_tokio_node)]
             AdvPubHost::Node(node) => node.publisher.put_shm_with(chunk, options),
         }
     }
@@ -603,8 +596,8 @@ impl AdvPubState {
     /// Publish a delete; whether the plane took it.
     fn delete(&self) -> bool {
         match &self.host {
-            AdvPubHost::Registry { publisher, .. } => publisher.delete().is_ok(),
-            #[cfg(feature = "router-node")]
+            AdvPubHost::Session(publisher) => publisher.delete().is_ok(),
+            #[cfg(wz_tokio_node)]
             AdvPubHost::Node(node) => node.publisher.delete().is_ok(),
         }
     }
@@ -630,33 +623,53 @@ unsafe fn adv_pub_state<'a>(
     Some(unsafe { &*(handle as *const AdvPubState) })
 }
 
-/// R311y568 — an advanced publisher's session and declared keyexpr, for
+/// R311y568 — what an advanced publisher's matching is read from, for
 /// [`crate::matching`]'s three advanced entry points.
 ///
 /// A getter rather than making [`AdvPubState`] visible: the matching plane needs
-/// exactly these two facts, and exposing the state would let it reach the
+/// exactly these facts, and exposing the state would let it reach the
 /// registry id, which is the field whose misuse would double-undeclare.
 ///
 /// # Safety
 /// As [`adv_pub_state`].
-pub(crate) unsafe fn adv_pub_host_and_keyexpr(
+pub(crate) unsafe fn adv_pub_match_host(
     this_: *const ze_loaned_advanced_publisher_t,
-) -> Option<(AdvMatchHost, String)> {
+) -> Option<AdvMatchHost> {
     // SAFETY: the caller's contract, delegated.
     let state = unsafe { adv_pub_state(this_) }?;
-    let host = match &state.host {
-        AdvPubHost::Registry { shared, .. } => AdvMatchHost::Registry(shared.clone()),
-        #[cfg(feature = "router-node")]
-        AdvPubHost::Node(node) => AdvMatchHost::Node(node.node.clone()),
-    };
-    Some((host, state.keyexpr.literal().to_owned()))
+    Some(match &state.host {
+        AdvPubHost::Session(publisher) => publisher.match_host(),
+        #[cfg(wz_tokio_node)]
+        AdvPubHost::Node(node) => AdvMatchHost::Node {
+            node: node.node.clone(),
+            keyexpr: state.keyexpr.literal().to_owned(),
+        },
+    })
 }
 
-/// What an advanced publisher's matching reads: the registry's sessions, or a node's tables.
+/// What an advanced publisher's matching reads: the registry's sessions, the cooperative engine's
+/// write filter, or a node's tables.
 pub(crate) enum AdvMatchHost {
-    Registry(Arc<SharedSession>),
-    #[cfg(feature = "router-node")]
-    Node(Arc<wz_capi_core::drive::RouterState>),
+    /// The registry, asked of the publisher's declared key.
+    #[cfg(feature = "engine-tokio")]
+    Registry {
+        shared: Arc<SharedSession>,
+        keyexpr: String,
+    },
+    /// The session's engine and the write filter of the plain publisher the advanced one sends
+    /// through, which counts its subscribers; `None` for a publisher that asks nobody.
+    #[cfg(feature = "os-host")]
+    Session {
+        engine: EngineHold,
+        keyexpr: String,
+        filter: Option<wz_capi_port::FilterId>,
+    },
+    /// A node's tables, asked of the publisher's declared key.
+    #[cfg(wz_tokio_node)]
+    Node {
+        node: Arc<wz_capi_core::drive::RouterState>,
+        keyexpr: String,
+    },
 }
 
 /// The wz options one C `ze_advanced_publisher_options_t` maps to.
@@ -743,6 +756,27 @@ unsafe fn advanced_publisher_options(
     out
 }
 
+/// What a declaration answers for a session or a key that is not there: the registry's answer
+/// on the tokio engine, which tells a node apart ([`crate::session::not_a_registry`]).
+///
+/// # Safety
+/// `session` must be null or a valid loaned session.
+#[cfg(feature = "engine-tokio")]
+unsafe fn not_there(session: *const z_loaned_session_t) -> ZResult {
+    // SAFETY: the caller's contract, delegated.
+    unsafe { crate::session::not_a_registry(session) }
+}
+
+/// What a declaration answers for a session or a key that is not there: `Z_ENULL`, as every
+/// door of the cooperative engine's session answers it.
+///
+/// # Safety
+/// None: `session` is not read.
+#[cfg(feature = "os-host")]
+unsafe fn not_there(_session: *const z_loaned_session_t) -> ZResult {
+    Z_ENULL
+}
+
 /// Declare an advanced publisher (zenoh-c `ze_declare_advanced_publisher`,
 /// `zenoh_commons.h:6011-6014`).
 ///
@@ -769,13 +803,13 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
         let (Some(held), Some(ke)) = (unsafe { session_handle(session) }, unsafe {
             keyexpr_str(key_expr)
         }) else {
-            return unsafe { not_a_registry(session) };
+            return unsafe { not_there(session) };
         };
         let ke = ke.to_owned();
         // The same outbound canon gate every declare in this crate hoists: the
         // per-face declare is best-effort, so a per-face reject would be
         // swallowed and the call would report success for a dead SSOT entry.
-        if wz_runtime_tokio::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
+        if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
             return Z_EINVAL;
         }
         // A heartbeat mode with a ZERO period is a publisher that would beacon in
@@ -795,13 +829,11 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
         // SAFETY: the caller's contract.
         let opts = unsafe { advanced_publisher_options(options) };
         let declared = ke.clone();
-        // A build without `router-node` holds the registry alone, and the match has the one arm.
-        #[cfg_attr(
-            not(feature = "router-node"),
-            allow(clippy::infallible_destructuring_match)
-        )]
+        // A build without `router-node` holds the session alone, and the match has the one arm.
+        #[cfg(feature = "engine-tokio")]
+        #[cfg_attr(not(wz_tokio_node), allow(clippy::infallible_destructuring_match))]
         let host = match held {
-            SessionHandle::Registry(state) => {
+            crate::session::SessionHandle::Registry(state) => {
                 // The publisher's source identity is the session's own zid, the one its peers
                 // see in the handshake.
                 let zid = state.shared.local_session().actions().params.zid;
@@ -810,21 +842,19 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
                 // `Z_EGENERIC` (MEASURED: `-128` for a cache with no miss detection on a node
                 // that holds no clock, on the real library). The gravestone written above is
                 // what the caller is left holding.
+                let plane = crate::advanced_plane::CPlane::new(&state.shared);
                 let Ok(declared) =
-                    crate::advanced_plane::RegistryPublisher::declare(&state.shared, ke, opts, zid)
+                    crate::advanced_plane::SessionPublisher::declare(plane, ke, opts, zid)
                 else {
                     return Z_EGENERIC;
                 };
-                AdvPubHost::Registry {
-                    shared: state.shared.clone(),
-                    publisher: declared,
-                }
+                AdvPubHost::Session(declared)
             }
             // A node hosts the publisher on its data plane, with its own clock: where its role
             // does not stamp, a cache with no miss detection is refused, as upstream's node
             // that holds no clock refuses it.
-            #[cfg(feature = "router-node")]
-            SessionHandle::Node(node) => {
+            #[cfg(wz_tokio_node)]
+            crate::session::SessionHandle::Node(node) => {
                 let key = ke.clone();
                 let Ok(declared) =
                     crate::advanced_plane::NodePublisher::declare(node, ke, opts, *node.zid())
@@ -843,8 +873,22 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
                 })
             }
         };
+        // The cooperative engine's session: the publisher's source identity is the zid its
+        // handshake carries, and a refusal is upstream's `Z_EGENERIC`, as above.
+        #[cfg(feature = "os-host")]
+        let host = {
+            let zid = wz_capi_port::SessionApi::session_zid(held.engine_ref());
+            let plane = crate::advanced_plane::CPlane::new(held.engine());
+            let Ok(declared) =
+                crate::advanced_plane::SessionPublisher::declare(plane, ke, opts, zid)
+            else {
+                return Z_EGENERIC;
+            };
+            AdvPubHost::Session(declared)
+        };
         let mut boxed = Box::new(AdvPubState {
             host,
+            zid: held.zid(),
             keyexpr: crate::keyexpr::DeclaredKeyexpr::new(declared),
         });
         // Bind AFTER boxing — the state is at its final address only here.
@@ -911,8 +955,7 @@ pub unsafe extern "C" fn ze_advanced_publisher_put(
 /// left) was never made, which the caller is told. A blocking sample whose link took nothing within
 /// its deadline on a session that was kept was dropped, and is answered as the ordinary publish
 /// answers it.
-fn advanced_put_code(sent: Result<usize, wz_runtime_tokio::session::PublishError>) -> ZResult {
-    use wz_runtime_tokio::session::PublishError;
+fn advanced_put_code(sent: Result<usize, PublishError>) -> ZResult {
     match sent {
         Err(
             PublishError::ClockUntrusted | PublishError::TimestampExhausted | PublishError::Expired,
@@ -941,7 +984,7 @@ pub unsafe extern "C" fn ze_internal_advanced_publisher_null(
 /// This advanced publisher's GLOBAL ENTITY ID (zenoh-c
 /// `ze_advanced_publisher_id`).
 ///
-/// Through the shared [`z_entity_global_id_t::for_entity`] constructor, like the
+/// Through the shared `z_entity_global_id_t::for_entity_of` constructor, like the
 /// four base-plane accessors.
 ///
 /// # Safety
@@ -956,7 +999,7 @@ pub unsafe extern "C" fn ze_advanced_publisher_id(
             // The identity the samples and the token name: the session's zid and the
             // publisher's entity id.
             Some(state) => z_entity_global_id_t {
-                zid: z_id_t { id: state.zid() },
+                zid: z_id_t { id: state.zid },
                 eid: state.eid(),
             },
             None => z_entity_global_id_t::empty(),
@@ -999,7 +1042,7 @@ pub unsafe extern "C" fn ze_advanced_publisher_keyexpr(
 /// OVERWRITES `put_options.timestamp` and `put_options.source_info` with its own
 /// sequencing values (`vendor/zenoh-pico/src/api/advanced_publisher.c:402-407`),
 /// which is the same reason
-/// [`AdvancedPublisher::delete`](wz_runtime_tokio::advanced_publisher::AdvancedPublisher::delete)
+/// [`PublisherBlock::delete`](wz_ext_pubsub::advanced_publisher::PublisherBlock::delete)
 /// takes no timestamp parameter. Honouring the caller's value here would let a C
 /// program stamp a Del out of order with the Puts its own subscribers use to
 /// detect misses.
@@ -1294,14 +1337,14 @@ struct AdvSubState {
     /// The engine the subscriber is declared on, the registry's or a node's, for what the
     /// subscriber's own host does not reach: the detection of publishers declares a liveliness
     /// subscriber beside it.
-    engine: Arc<dyn SessionEngine>,
+    engine: EngineHold,
     /// The identity of the session, which the liveliness subscriber the detection of publishers
     /// declares reports as its own ([`crate::sub::z_subscriber_id`]).
     zid: [u8; 16],
     /// The subscriber the session's engine hosts. Dropping it retracts everything it declared, in the
     /// order the runtime's own subscriber does, so an implicit `z_drop` and an explicit
     /// `ze_undeclare_advanced_subscriber` take the identical path.
-    subscriber: EngineSubscriber,
+    subscriber: EngineSubscriber<EngineHold>,
     /// The miss listeners the C side declares AFTER declaring this — see the
     /// module note on ordering.
     miss: MissSlot,
@@ -1533,10 +1576,10 @@ unsafe fn declare_subscriber_state(
     let (Some(held), Some(ke)) = (unsafe { session_handle(session) }, unsafe {
         keyexpr_str(key_expr)
     }) else {
-        return Err(unsafe { not_a_registry(session) });
+        return Err(unsafe { not_there(session) });
     };
     let ke = ke.to_owned();
-    if wz_runtime_tokio::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
+    if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
         return Err(Z_EINVAL);
     }
     let miss: MissSlot = Arc::new(ListenerSet::new());
@@ -1553,9 +1596,9 @@ unsafe fn declare_subscriber_state(
             &engine,
             ke.clone(),
             opts,
-            // A delivery reads as `&SampleRef<'_>`, lent or held, so the two planes share one
-            // marshal.
-            move |sample: Delivery<'_>| inner(&sample.view()),
+            // A delivery reads as `&SampleRef<'_>`, lent, held or walked, so the two planes share
+            // one marshal.
+            move |sample: Delivery<'_>| sample.with_view(&inner),
             move |m: Miss| fire_miss(&miss, &m),
         )
     }
@@ -2013,14 +2056,15 @@ pub unsafe extern "C" fn ze_advanced_subscriber_detect_publishers(
         // a node's own face is told the tokens of the others. A refusal is upstream's code for a
         // detection that could not subscribe (`Z_EGENERIC`), but for a session whose entity ids
         // are spent, which this ABI answers as it answers every declaration it cannot number.
-        let sink = LivelinessSink::shared(crate::liveliness::make_liveliness_callback(Arc::new(
+        // Told of the key, as the liveliness door's subscriber is.
+        let sink = LivelinessSink::per_key(crate::liveliness::make_liveliness_callback(Arc::new(
             cclosure,
         )));
         let row = match state.engine.declare_entity_on_wire(
             &ke,
             WireKey::literal(),
             None,
-            EntityOrder::LivelinessSubscriber { history, sink },
+            EntityOrder::liveliness_subscriber(history, sink),
         ) {
             Ok(declared) => declared.id,
             Err(Refusal::NoEntityId) => return Z_EUNAVAILABLE,
@@ -2028,7 +2072,7 @@ pub unsafe extern "C" fn ze_advanced_subscriber_detect_publishers(
         };
         let handle = state_handle(
             SubscriberHolder {
-                engine: Arc::clone(&state.engine),
+                engine: state.engine.clone(),
                 row,
                 zid: state.zid,
             },
@@ -2085,7 +2129,6 @@ mod tests {
     /// Turned red by an expiry answered `Z_OK` with the best-effort refusals.
     #[test]
     fn a_sample_refused_for_want_of_a_time_or_expired_is_an_error_of_the_put() {
-        use wz_runtime_tokio::session::PublishError;
         assert_eq!(advanced_put_code(Ok(3)), Z_OK);
         assert_eq!(advanced_put_code(Ok(0)), Z_OK);
         assert_eq!(
@@ -2110,8 +2153,10 @@ mod tests {
 
     /// A miss closure that does nothing — only its MEMBERSHIP in the set is
     /// graded below, never a call.
+    #[cfg(feature = "peer")]
     unsafe extern "C" fn ignore_miss(_miss: *const ze_miss_t, _ctx: *mut c_void) {}
 
+    #[cfg(feature = "peer")]
     fn moved_miss_closure() -> ze_moved_closure_miss_t {
         ze_moved_closure_miss_t {
             _this: ze_owned_closure_miss_t {
@@ -2131,25 +2176,23 @@ mod tests {
     ///
     /// Making `ListenerSet::insert` clear the map first (the one-slot shape
     /// this replaced) reds the count after the second owned listener.
+    // The test opens a peer that listens, which a build does with `peer`.
+    #[cfg(feature = "peer")]
     #[test]
     fn miss_listeners_join_the_set_and_leave_it_one_at_a_time() {
-        let shared = Arc::new(
-            SharedSession::new(
-                wz_runtime_tokio::runtime_impl::TokioTime::new(),
-                [0x11; 16].into(),
-                wz_session_core::policy::SessionPolicy::of_original(crate::session::STANDS_IN_FOR),
-            )
-            .expect("test host entropy"),
-        );
+        // SAFETY: a session this test opens, closed once the subscriber declared on it is gone.
+        let session = unsafe { crate::session::quiet_peer::open() };
+        // SAFETY: as above.
+        let engine = unsafe { crate::session::quiet_peer::engine_of(&session) };
         let subscriber = EngineSubscriber::declare(
-            &shared.as_engine(),
+            &engine,
             "demo/data",
             AdvancedSubscriberOptions::new(),
             |_| {},
         )
         .expect("a plain subscriber declares on a session with no face");
         let mut state = Box::new(AdvSubState {
-            engine: shared.as_engine(),
+            engine,
             zid: [0x11; 16],
             subscriber,
             miss: Arc::new(ListenerSet::new()),
@@ -2212,14 +2255,18 @@ mod tests {
             );
             let mut moved = ze_moved_advanced_subscriber_t { _this: owned };
             ze_undeclare_advanced_subscriber(&mut moved);
+            crate::session::quiet_peer::close(session);
         }
     }
 
     /// How many detections and drops the detection closure below saw.
+    #[cfg(feature = "peer")]
     static DETECTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    #[cfg(feature = "peer")]
     static DETECTION_DROPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
     /// A detection callback that counts the tokens it is told of.
+    #[cfg(feature = "peer")]
     unsafe extern "C" fn count_detection(
         _sample: *const crate::abi::z_loaned_sample_t,
         _context: *mut c_void,
@@ -2228,6 +2275,7 @@ mod tests {
     }
 
     /// A detection closure's drop that counts its runs.
+    #[cfg(feature = "peer")]
     unsafe extern "C" fn count_detection_drop(_context: *mut c_void) {
         DETECTION_DROPS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
@@ -2239,22 +2287,16 @@ mod tests {
     /// detection key is not heard, and the closure stands with the subscriber. Red when the
     /// detection declares anywhere but the state's engine, or its handle retracts by anything
     /// but the engine's row.
+    // The test opens a peer that listens, which a build does with `peer`;
+    // a session opened by the doors tells its own subscribers of its own tokens.
+    #[cfg(feature = "peer")]
     #[test]
     fn the_detection_of_publishers_subscribes_through_the_port() {
         use std::sync::atomic::Ordering;
-        let mut resources = wz_capi_core::faces::SessionResources::under(
-            wz_session_core::policy::SessionPolicy::of_original(crate::session::STANDS_IN_FOR),
-        );
-        resources.liveliness_to_self = true;
-        let shared = Arc::new(
-            SharedSession::new_with_resources(
-                wz_runtime_tokio::runtime_impl::TokioTime::new(),
-                [0x12; 16].into(),
-                resources,
-            )
-            .expect("test host entropy"),
-        );
-        let engine = shared.as_engine();
+        // SAFETY: a session this test opens, closed once the subscriber declared on it is gone.
+        let session = unsafe { crate::session::quiet_peer::open() };
+        // SAFETY: as above.
+        let engine = unsafe { crate::session::quiet_peer::engine_of(&session) };
         let subscriber = EngineSubscriber::declare(
             &engine,
             "demo/detect",
@@ -2263,7 +2305,7 @@ mod tests {
         )
         .expect("a plain subscriber declares on a session with no face");
         let mut state = Box::new(AdvSubState {
-            engine: Arc::clone(&engine),
+            engine: engine.clone(),
             zid: [0x12; 16],
             subscriber,
             miss: Arc::new(ListenerSet::new()),
@@ -2299,7 +2341,7 @@ mod tests {
 
         let token = |key: &str| {
             engine
-                .declare_entity_on_wire(key, WireKey::literal(), None, EntityOrder::Token)
+                .declare_entity_on_wire(key, WireKey::literal(), None, EntityOrder::token())
                 .expect("an open session with ids left declares");
         };
         token("demo/other/@adv/pub/p");
@@ -2330,10 +2372,12 @@ mod tests {
             1,
             "the closure was let go of by the time the undeclare returned"
         );
-        // SAFETY: the subscriber's handle is live, and reclaimed once.
+        // SAFETY: the subscriber's handle is live, and reclaimed once; the session after it.
         unsafe {
             let mut moved = ze_moved_advanced_subscriber_t { _this: owned };
             ze_undeclare_advanced_subscriber(&mut moved);
+            drop(engine);
+            crate::session::quiet_peer::close(session);
         }
     }
 
@@ -2427,11 +2471,11 @@ mod tests {
         assert_eq!(cache.max_samples, 4);
         assert_eq!(
             cache.replies_config.congestion_control,
-            wz_runtime_tokio::qos::CongestionControl::Block
+            wz_session_core::qos::CongestionControl::Block
         );
         assert_eq!(
             cache.replies_config.priority,
-            wz_runtime_tokio::qos::Priority::RealTime
+            wz_session_core::qos::Priority::RealTime
         );
         assert!(cache.replies_config.is_express);
     }

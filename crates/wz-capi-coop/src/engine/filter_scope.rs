@@ -49,8 +49,8 @@ impl<'k> FilterMatch<'k> {
     }
 
     /// What a filter on `plane` counts on `keyexpr`, whatever the session's scope: a querier's
-    /// get the caller asks under `link` (`SessionEngine::get_through_filter`), and the answer of
-    /// a filter link by link (`SessionEngine::write_filter_links`).
+    /// get the caller asks under `link` (`wz_capi_port::SessionApi::get_through_filter`), and the answer of
+    /// a filter link by link (`wz_capi_port::SessionApi::write_filter_links`).
     #[cfg(any(feature = "query", feature = "filter-links"))]
     pub(super) fn counting(plane: Plane, keyexpr: &'k str) -> Self {
         Self { plane, keyexpr }
@@ -91,6 +91,10 @@ pub(super) struct Reach<'k> {
     /// The identity of the one node the write or the get is addressed to, `None` for every node.
     #[cfg(any(feature = "publish-target", feature = "get-to-peer"))]
     node: Option<SessionZid>,
+    /// Whether a get addressed to `node` is asked of the groups that hold it where no link reaches
+    /// it (`NodeFallback::Groups`).
+    #[cfg(all(feature = "get-to-peer", feature = "group"))]
+    falls_back: bool,
 }
 
 impl<'k> Reach<'k> {
@@ -101,6 +105,8 @@ impl<'k> Reach<'k> {
             matching: None,
             #[cfg(any(feature = "publish-target", feature = "get-to-peer"))]
             node: None,
+            #[cfg(all(feature = "get-to-peer", feature = "group"))]
+            falls_back: false,
         }
     }
 
@@ -111,6 +117,8 @@ impl<'k> Reach<'k> {
             matching,
             #[cfg(any(feature = "publish-target", feature = "get-to-peer"))]
             node: None,
+            #[cfg(all(feature = "get-to-peer", feature = "group"))]
+            falls_back: false,
         }
     }
 
@@ -133,7 +141,7 @@ impl<'k> Reach<'k> {
     }
 
     /// This reach of a write of an entity whose write filter's row is addressed to `node`
-    /// (`SessionEngine::address_write_filter`): narrowed as [`Self::of_publish`] narrows a write
+    /// (`wz_capi_port::SessionApi::address_write_filter`): narrowed as [`Self::of_publish`] narrows a write
     /// addressed to it, unless the write names a node of its own, which it goes to instead. As it
     /// is for a row addressed to no node, and in a build that sends no addressed write, whose rows
     /// are addressed to none.
@@ -153,15 +161,19 @@ impl<'k> Reach<'k> {
     }
 
     /// This reach of a get asked with `opts`: narrowed to the face of the node they address, to
-    /// no group and to none of the session's own queryables, where they address one; as it is
-    /// otherwise, and in a build that asks no addressed get. A target is a zid by its type, so
-    /// none is read here as every node.
+    /// no group, unless they fall back to the groups that hold it (`Self::fallback_node`), and
+    /// to none of the session's own queryables, where they address one; as it is otherwise, and in
+    /// a build that asks no addressed get. A target is a zid by its type, so none is read here as
+    /// every node.
     #[cfg(feature = "query")]
     pub(super) fn of_query(self, opts: &QueryOptionsOf<'_>) -> Self {
         #[cfg(feature = "get-to-peer")]
         {
             Self {
                 node: opts.target_peer.or(self.node),
+                #[cfg(feature = "group")]
+                falls_back: opts.node_fallback
+                    == wz_session_core::peer_target::NodeFallback::Groups,
                 ..self
             }
         }
@@ -174,7 +186,7 @@ impl<'k> Reach<'k> {
 
     /// Whether this reach is addressed to one node: a write or a get that goes to that node's face
     /// alone. Never in a build that addresses neither.
-    #[cfg(any(feature = "group", feature = "query"))]
+    #[cfg(any(feature = "group", feature = "local-queryable"))]
     pub(super) fn addresses_a_node(self) -> bool {
         #[cfg(any(feature = "publish-target", feature = "get-to-peer"))]
         {
@@ -184,6 +196,22 @@ impl<'k> Reach<'k> {
         {
             let _ = self;
             false
+        }
+    }
+
+    /// The node a get addressed to it is asked of the groups holding it for, where no link reaches
+    /// it (`NodeFallback::Groups`); `None` for a reach that asks no group for one node, and in a
+    /// build that asks no addressed get.
+    #[cfg(feature = "group")]
+    pub(super) fn fallback_node(self) -> Option<SessionZid> {
+        #[cfg(feature = "get-to-peer")]
+        {
+            self.node.filter(|_| self.falls_back)
+        }
+        #[cfg(not(feature = "get-to-peer"))]
+        {
+            let _ = self;
+            None
         }
     }
 
@@ -234,8 +262,9 @@ impl<'k> Reach<'k> {
         self,
         groups: impl Iterator<Item = (usize, GroupDeclarations, Option<&'r FaceRow>)>,
     ) -> Option<GroupPlaces> {
-        // A write or a get addressed to one node goes to no group.
-        if self.addresses_a_node() {
+        // A write or a get addressed to one node goes to no group, unless the get falls back to
+        // the groups that hold the node, which the walk of its legs asks alone.
+        if self.addresses_a_node() && self.fallback_node().is_none() {
             return Some(GroupPlaces::none(0));
         }
         if self.matching.is_none() && link_sets::states_no_set(self.links) {
@@ -331,12 +360,14 @@ mod query_tests {
         let other = SessionZid::new(&[0xc7, 0xd2]).expect("a zid");
         let opts = QueryOptionsOf::default().with_target_peer([0xc7, 0xd1]);
         let addressed = Reach::every().of_query(&opts);
+        #[cfg(any(feature = "group", feature = "local-queryable"))]
         assert!(addressed.addresses_a_node());
         assert!(addressed.reaches_peer(|| Some(&node)));
         assert!(!addressed.reaches_peer(|| Some(&other)));
         assert!(!addressed.reaches_peer(|| None));
         let plain = QueryOptionsOf::default();
         let every = Reach::every().of_query(&plain);
+        #[cfg(any(feature = "group", feature = "local-queryable"))]
         assert!(!every.addresses_a_node(), "CONTROL");
         assert!(every.reaches_peer(|| unreachable!("no node is asked of a get to every node")));
         #[cfg(feature = "group")]

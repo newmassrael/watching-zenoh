@@ -27,7 +27,7 @@ use wz_capi_pico::{
     z_owned_session_t, z_session_drop, z_session_loan_mut, z_session_move, zp_config_insert,
     Z_CONFIG_LISTEN_KEY, Z_OK,
 };
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 use wz_session_core::caps::PICO_ACCEPT_TIMEOUT_MS;
 
 /// Whether the listener has closed `stream`: a closed link reads end-of-stream (or an error) at

@@ -1,120 +1,58 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! R311no — FOREIGN-INTEROP multicast pico -> wz dial-in: an external
-//! zenoh-pico `z_pub -m peer` multicast publisher announces itself with a
-//! JOIN beacon and emits framed Push datagrams over a real UDP multicast
-//! group; a watching-zenoh in-library multicast subscriber co-binds the
-//! same group port, admits the pico peer from its JOIN, and decodes the
-//! Push into a byte-exact subscriber callback.
+//! FOREIGN-INTEROP multicast JOIN + Push, pico -> wz: a zenoh-pico `z_pub -m peer` on a UDP
+//! multicast group announces itself with its JOIN beacon and puts on the group, and a
+//! watching-zenoh peer on the same group admits it from that JOIN and decodes the Push into a
+//! byte-exact sample of its subscriber.
 //!
-//! This is the REVERSE direction of `wz_publisher_to_pico_multicast_zsub`
-//! (R311nm, wz -> pico) and closes the bidirectional multicast interop
-//! proof: each implementation now both admits the other's JOIN and decodes
-//! the other's Push over a live multicast socket.
+//! The reverse of `wz_publisher_to_pico_multicast_zsub`: together each implementation admits
+//! the other's JOIN and decodes the other's Push over a live multicast socket. Both members bind
+//! the group's port on one host, which wz's group sockets share as pico's do (`SO_REUSEADDR` and
+//! `SO_REUSEPORT`, `vendor/zenoh-pico/src/link/transport/udp/udp_multicast_posix.c` @
+//! `SOL_SOCKET, SO_REUSEPORT`).
 //!
-//! ## Direction: pico -> wz (the dial-in R311nm carried forward)
+//! ## JOIN admission is observed directly
 //!
-//! Both peers bind the SAME multicast group port (`0.0.0.0:PORT`). R311nm
-//! could only run wz -> pico because wz's `UdpDriver::bind_multicast`
-//! did not set `SO_REUSEADDR` / `SO_REUSEPORT`, so a wz group receiver
-//! could not co-bind the host port already held by pico's group-joined
-//! peer (`pico -> wz` dead-locked on `EADDRINUSE`). R311no adds those
-//! reuse options to `bind_multicast` (via socket2), matching
-//! zenoh-pico's unconditional REUSEADDR+REUSEPORT on its multicast
-//! listener (`vendor/zenoh-pico/src/link/transport/udp/
-//! udp_multicast_posix.c:180 / :185`), so wz and pico co-bind and this
-//! direction runs.
+//! wz is the admitting side here, so its admission is read from wz itself: pico is the one
+//! multicast transport the wz peer lists (`Session::info().transports()`), a member it admitted
+//! only from a JOIN of its own batch and resolutions (`coop_group_to_pico`).
 //!
-//! ## JOIN admission is asserted DIRECTLY (not transitively)
+//! ## Why a periodic publisher
 //!
-//! Unlike R311nm — where pico's admission of wz's JOIN could only be
-//! proven transitively, by z_sub firing its Received callback — here wz is
-//! the in-process admitter, so `dispatcher.active_peers() == 1` is a
-//! DIRECT observation that wz parsed and admitted pico's JOIN. wz's
-//! `ingest_join` rejects a peer whose JOIN version / seq_num_res /
-//! batch_size does not match the wz params (multicast_dispatch.rs §3.2
-//! rejection rules), so the wz params below are pinned to pico's CONFIG
-//! constants for admission to succeed — the same pinning R311nm used in
-//! the other direction.
-//!
-//! ## Why a periodic publisher (z_pub, not z_put)
-//!
-//! pico re-emits its JOIN beacon every `Z_JOIN_INTERVAL`, and `z_pub`
-//! publishes every second for `-n` iterations. wz binds + joins the group
-//! BEFORE pico is spawned, so it witnesses pico's initial JOIN; even were a
-//! beacon missed, a later one re-admits and a later Put delivers, so the
-//! scenario never races a single admission window (the no-flaky
-//! discipline). A one-shot `z_put` has a single delivery that could
-//! precede admission — which is why this lane needs `z_pub`, added to
-//! `scripts/build-zenoh-pico-cli.sh` in this round.
-//!
-//! ## Environment dependence (`#[ignore]`, Layer M)
-//!
-//! Multicast routing is environment-dependent (a container without a
-//! multicast route drops the IGMP join), so this is opt-in like the
-//! wz<->wz `multicast_pubsub_loopback` lane and the R311nm wz->pico lane.
-//! pico's multicast peer needs an explicit `#iface=<dev>`; the test asks
-//! the kernel which interface it routes the group through, which is the
-//! interface wz's `INADDR_ANY` multicast join selects, so both peers meet
-//! on the same link.
+//! `z_pub` beacons and puts once a second for `-n` puts, and the wz member is on the group
+//! before pico starts: a put that came before wz admitted pico is followed by others, so the leg
+//! never races a single admission.
 
-use std::net::Ipv4Addr;
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
-use wz_integration_tests::common::{
-    group_route_iface, read_captured, zenoh_pico_cli_binary, ChildGuard, PICO_BATCH_MULTICAST_SIZE,
-    PICO_SN_RESOLUTION, ZENOH_MULTICAST_GROUP,
-};
-use wz_runtime_tokio::multicast_glue::{
-    drive_multicast_session, open_multicast_session, MulticastDriveConfig, MulticastLink,
-};
-use wz_runtime_tokio::runtime_impl::TokioTime;
-use wz_runtime_tokio::{McastSocketConfig, UdpDriver};
-use wz_session_core::multicast_dispatch::{MulticastConfig, MulticastDispatcher};
-use wz_session_core::multicast_params::MulticastParams;
-use wz_session_core::observer::ApplicationLayerObserver;
-use wz_session_core::WhatAmI;
+use zenoh::config::WhatAmI;
+use zenoh::Wait;
 
-// Distinct PORT from every other multicast lane (scouting 7446/7448,
-// pubsub-loopback 7449/7450, wz->pico 7457) so the `--ignored` lanes never
-// contend on the same bind; GROUP is the shared zenoh group SSOT (common).
-const GROUP: Ipv4Addr = ZENOH_MULTICAST_GROUP;
+use super::coop_group_to_pico::{group_locator, group_member, pico_member};
+use super::coop_peer_to_pico::DECLARED;
+
+/// A port of the zenoh group no other multicast leg uses.
 const PORT: u16 = 7458;
-// wz subscribes to the exact literal key pico's z_pub publishes (the
-// multicast subscriber registry matches by keyexpr).
+/// The literal key pico's `z_pub` puts on, which the wz subscriber declares.
 const KEY: &str = "demo/mc/dialin";
-// Distinctive value: pico's z_pub wraps it as `[%4d] <value>` (z_pub.c), so
-// the decoded Push payload is byte-exact iff this tail survives intact.
-const VALUE: &str = "WZ-MCAST-DIALIN-R311no";
+/// pico's `z_pub` sends it as `[%4d] <value>` (`z_pub.c`), so the decoded payload is
+/// byte-exact only if this tail survives intact.
+const VALUE: &str = "WZ-MCAST-DIALIN";
+/// The lease the wz member advertises, in milliseconds: zenoh's default.
+const LEASE_MS: u64 = 10_000;
+/// How long the wz subscriber is given to hear a put: several of pico's beacons and puts, so a
+/// missed first beacon never fails the leg. A guard against a hang, never a verdict.
+const STALL: Duration = Duration::from_secs(12);
 
-/// wz multicast self-advertisement params pinned to zenoh-pico's CONFIG
-/// constants so wz admits the pico peer from its JOIN beacon (symmetric
-/// with R311nm's pinning in the wz -> pico direction).
-fn wz_mc_params() -> MulticastParams {
-    MulticastParams {
-        whatami: WhatAmI::Peer,
-        zid: [0x77; 4].into(),
-        lease_ms: 5_000,
-        join_interval_ms: 50,
-        seq_num_res: PICO_SN_RESOLUTION,
-        req_id_res: PICO_SN_RESOLUTION,
-        batch_size: PICO_BATCH_MULTICAST_SIZE,
-        is_qos: false,
-        compression: false,
-        tx_queue: wz_session_core::session_init_params::TxQueueConf::of_snapshot(
-            &wz_runtime_tokio_test_support::fixture_policy(),
-            &wz_session_core::limits::SessionLimits::BUILD,
-        ),
-        link_rx: wz_session_core::session_init_params::LinkRxConf::default(),
-        join_rule: wz_session_core::multicast_params::GroupJoinRule::Pico,
-        max_sessions: None,
-        policy: wz_runtime_tokio_test_support::fixture_policy(),
-        limits: wz_session_core::limits::SessionLimits::BUILD,
-    }
+/// A sample the wz subscriber heard.
+#[derive(Clone)]
+struct Delivery {
+    key: String,
+    payload: Vec<u8>,
 }
 
 // wz-proves: transport-multicast pico->wz
@@ -124,128 +62,78 @@ fn wz_mc_params() -> MulticastParams {
 // wz-proves: codec-push pico->wz
 // wz-proves: pubsub-put pico->wz
 // wz-proves: keyexpr-literal pico->wz
-// wz-proves: transport-link-udp pico->wz
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test]
 #[ignore = "binary-dep multicast e2e (zenoh-pico CLI z_pub); Layer M runs via --ignored"]
-async fn wz_subscriber_admits_pico_multicast_push() {
-    let z_pub = zenoh_pico_cli_binary("z_pub");
-    let iface = group_route_iface(GROUP);
-    let locator = format!("udp/{GROUP}:{PORT}#iface={iface}");
-
-    // ── wz multicast subscriber (in-library) ─────────────────────────
-    // Bind + join the group FIRST so wz is listening when pico emits its
-    // initial JOIN. The REUSEADDR/REUSEPORT bind (R311no) is what lets wz
-    // co-bind the host group port that pico's peer also binds.
-    // The session is brought up here, which binds its link, rather than when
-    // the drive below is first polled.
-    let params = wz_mc_params();
-    let socket = McastSocketConfig::of_policy(&params.policy);
-    let mut link = MulticastLink::new(|| UdpDriver::bind_multicast(GROUP, PORT, socket));
-    let mut dispatcher = MulticastDispatcher::<8>::new(MulticastConfig::new(5_000));
-    open_multicast_session(&mut dispatcher, &mut link)
-        .await
-        .expect("bind wz multicast subscriber link (REUSE co-bind)");
-
-    let fired = Arc::new(AtomicUsize::new(0));
-    let captured: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
-    let mut observer = ApplicationLayerObserver::new();
+fn wz_subscriber_admits_pico_multicast_push() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(wz_subscriber_admits_pico_multicast_push),
+        &[wz_codegen_build::ZENOH_PICO_FIXTURE],
+    ) == NetworkRun::RanInChild
     {
-        let fired = fired.clone();
-        let captured = captured.clone();
-        observer
-            .subscribe(KEY, move |sample| {
-                assert_eq!(sample.keyexpr, KEY, "delivered keyexpr matches");
-                *captured.lock().expect("captured lock") = sample.payload.to_vec();
-                fired.fetch_add(1, Ordering::SeqCst);
+        return;
+    }
+    let locator = group_locator(PORT);
+    let wz = group_member(&locator, LEASE_MS);
+    let heard: Arc<Mutex<Vec<Delivery>>> = Arc::default();
+    let _subscriber = {
+        let heard = heard.clone();
+        wz.declare_subscriber(KEY)
+            .callback(move |sample| {
+                heard.lock().unwrap().push(Delivery {
+                    key: sample.key_expr().as_str().to_owned(),
+                    payload: sample.payload().to_bytes().into_owned(),
+                });
             })
-            .expect("no quota is stated on this table");
-    }
-
-    let producer = wz_runtime_tokio::multicast_glue::MulticastTxProducer::new();
-    let clock = TokioTime::new();
-    let drive = drive_multicast_session(
-        &mut dispatcher,
-        MulticastDriveConfig {
-            params: &params,
-            tick_ms: 10,
-            // production path: no iteration budget, select! bounds the run
-            max_iters: None,
-        },
-        &mut link,
-        &clock,
-        |event| observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered),
-        &producer,
-    );
-
-    // ── pico z_pub (multicast peer + publisher) ──────────────────────
-    // stdout+stderr → one tempfile; `stdbuf -oL` line-buffers so the
-    // captured log is live on the timeout-diagnostic path.
-    let z_pub_capture = tempfile::tempfile().expect("tempfile for z_pub capture");
-    let z_pub_out = z_pub_capture.try_clone().expect("dup z_pub stdout handle");
-    let z_pub_err = z_pub_capture.try_clone().expect("dup z_pub stderr handle");
-    let mut z_pub_reader = z_pub_capture;
-
-    let _z_pub_child = ChildGuard::wrap(
-        "z_pub multicast peer (zenoh-pico)",
-        Command::new("stdbuf")
-            .args(["-oL", "-eL"])
-            .arg(&z_pub)
-            .args([
-                "-k", KEY, "-v", VALUE, "-l", &locator, "-m", "peer", "-n", "30",
-            ])
-            .stdout(Stdio::from(z_pub_out))
-            .stderr(Stdio::from(z_pub_err))
-            .spawn()
-            .expect("spawn z_pub via stdbuf"),
-    );
-
-    // Scenario: wait for the subscriber to witness a decoded Push. pico
-    // publishes every second for 30 s; the 12 s budget spans several JOIN
-    // intervals + Puts, so a missed first beacon never fails the gate.
-    let fired_probe = fired.clone();
-    let scenario = async move {
-        for _ in 0..120 {
-            if fired_probe.load(Ordering::SeqCst) > 0 {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        let captured_pub = read_captured(&mut z_pub_reader);
-        panic!(
-            "wz subscriber did not decode a pico multicast Push within 12s on \
-             {locator} — co-bind/join or JOIN-admission failed?\n\
-             --- captured z_pub ---\n{captured_pub}"
-        );
+            .wait()
+            .expect("the wz member declares its subscriber")
     };
-
-    tokio::select! {
-        _ = drive => panic!("subscriber drive loop ended unexpectedly"),
-        _ = scenario => {}
-    }
-
-    // Borrows released by the completed select!; assert on the dispatcher.
-    let count = fired.load(Ordering::SeqCst);
-    assert!(count >= 1, "expected at least one delivery, got {count}");
-
-    let got = captured.lock().expect("captured lock").clone();
-    let got_str = String::from_utf8(got).expect("pico payload is a C string");
-    // pico's z_pub wraps the value as `[%4d] <value>` (z_pub.c). The idx is
-    // pico's internal loop counter (which Put arrives first after admission
-    // is non-deterministic), so reconstruct the exact template for the
-    // observed idx and assert the FULL payload is byte-exact.
-    let close = got_str
-        .find(']')
-        .unwrap_or_else(|| panic!("payload missing pico `[idx]` prefix: {got_str:?}"));
-    let idx_field = &got_str[1..close];
-    assert_eq!(
-        got_str,
-        format!("[{idx_field}] {VALUE}"),
-        "decoded multicast Push payload not byte-exact for pico's `[%4d] <value>` template"
+    let mut pico = pico_member(
+        "z_pub",
+        &locator,
+        &["-k", KEY, "-v", VALUE, "-n", "30"],
+        DECLARED,
     );
 
+    let until = Instant::now() + STALL;
+    let Delivery { key, payload } = loop {
+        if let Some(first) = heard.lock().unwrap().first().cloned() {
+            break first;
+        }
+        assert!(
+            Instant::now() < until,
+            "the wz subscriber decoded no pico multicast Push within {STALL:?} on {locator}: \
+             the group was not joined, or pico's JOIN was not admitted.\n\
+             --- captured z_pub ---\n{}",
+            pico.captured()
+        );
+        sleep(Duration::from_millis(100));
+    };
+    assert_eq!(key, KEY, "the delivered key is the one pico put on");
+    let payload = String::from_utf8(payload).expect("pico's payload is a C string");
+    // Which of pico's puts arrives first after the admission is not fixed, so the index is read
+    // from the payload and the whole template is asserted with it.
+    let index = payload
+        .strip_prefix('[')
+        .and_then(|rest| rest.split_once(']'))
+        .map(|(index, _)| index)
+        .unwrap_or_else(|| panic!("the payload has no `[index]` prefix: {payload:?}"));
     assert_eq!(
-        dispatcher.active_peers(),
-        1,
-        "wz admitted pico's JOIN (direct in-process observation, not transitive)"
+        payload,
+        format!("[{index}] {VALUE}"),
+        "the decoded Push is not byte-exact for pico's `[%4d] <value>` template"
+    );
+
+    let members: Vec<WhatAmI> = wz
+        .info()
+        .transports()
+        .wait()
+        .filter(|transport| transport.is_multicast())
+        .map(|transport| transport.whatami())
+        .collect();
+    assert_eq!(
+        members,
+        [WhatAmI::Peer],
+        "wz admitted pico's JOIN: pico is the one multicast transport of the wz member"
     );
 }

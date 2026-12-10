@@ -6,7 +6,9 @@
 //!
 //! The transport is an in-memory pipe (no socket), so every allocation a window counts is the
 //! library's or the test's own. The allocator counts every allocation made while a window is
-//! open, keeps the part the calling thread made apart, and can fail one of them on request. A
+//! open, keeps the part the calling thread made apart, follows the blocks the window made until
+//! they are let go of, and can fail one of them on request. It leaves out the process's main
+//! thread, the test harness's own (`on_the_harness_thread`). A
 //! test file includes this module and installs the allocator as its executable's own:
 //!
 //! ```text
@@ -78,12 +80,51 @@ thread_local! {
     /// `const` initialisation of a type with no destructor, so reading it inside the allocator
     /// does not itself allocate.
     static CALLING: Cell<bool> = const { Cell::new(false) };
+    /// Whether this thread is the process's main thread: 0 not read yet, 1 it is, 2 it is not.
+    /// A `const` initialisation with no destructor, as `CALLING`.
+    static PROCESS_MAIN: Cell<u8> = const { Cell::new(0) };
 }
 
-/// Count one allocation of `size` bytes; true when it is the one the window fails.
-fn fails_here(size: usize) -> bool {
-    if !WINDOW_OPEN.load(Ordering::SeqCst) {
-        return false;
+/// Whether the allocating thread is the process's main thread, which in a test executable is the
+/// test harness's: it starts each test on a thread of its own and, once one has run for a minute,
+/// prints that it has, an allocation on the harness's clock that lands in whatever window is open
+/// then and is no allocation of the library's. Read once a thread from the operating system, so
+/// no allocation is made to read it; where the main thread cannot be told so, none is left out.
+pub(crate) fn on_the_harness_thread() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        PROCESS_MAIN.with(|main| {
+            if main.get() == 0 {
+                // SAFETY: two system calls that read the thread's and the process's ids.
+                let is_main = unsafe {
+                    libc::syscall(libc::SYS_gettid) == libc::c_long::from(libc::getpid())
+                };
+                main.set(if is_main { 1 } else { 2 });
+            }
+            main.get() == 1
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+/// What the window makes of one allocation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Counted {
+    /// No window is open.
+    Outside,
+    /// Counted by the open window.
+    Inside,
+    /// Counted, and the one the window fails.
+    Fails,
+}
+
+/// Count one allocation of `size` bytes.
+fn count_one(size: usize) -> Counted {
+    if !WINDOW_OPEN.load(Ordering::SeqCst) || on_the_harness_thread() {
+        return Counted::Outside;
     }
     let n = WINDOW_SEEN.fetch_add(1, Ordering::SeqCst) + 1;
     WINDOW_BYTES.fetch_add(size as u64, Ordering::SeqCst);
@@ -93,9 +134,80 @@ fn fails_here(size: usize) -> bool {
     }
     if n == FAIL_AT.load(Ordering::SeqCst) {
         FIRED.store(true, Ordering::SeqCst);
-        return true;
+        return Counted::Fails;
+    }
+    Counted::Inside
+}
+
+// ---------------------------------------------------------------------------------------------
+// The blocks the window made that are still live, followed by address, so what a call leaves
+// behind is told from what the process makes once for its life outside the call (a runtime's
+// threads, a lock table grown to their number), which a count of every live block takes in too.
+
+/// Open addressing over the block's address: a slot is `EMPTY`, `GONE` (a block let go, kept so
+/// the probe of an address placed past it goes on) or a live block's address. Atomics only, so the
+/// allocator allocates nothing to follow a block.
+const BORN_BITS: u32 = 13;
+const BORN_SLOTS: usize = 1 << BORN_BITS;
+const EMPTY: usize = 0;
+const GONE: usize = 1;
+static BORN: [AtomicUsize; BORN_SLOTS] = [const { AtomicUsize::new(EMPTY) }; BORN_SLOTS];
+/// Blocks the window made that no slot was left for.
+static BORN_UNFOLLOWED: AtomicU64 = AtomicU64::new(0);
+
+/// The slot an address's probe starts at: the address without its alignment bits, spread over
+/// the slots (Fibonacci hashing).
+fn born_home(address: usize) -> usize {
+    ((address as u64 >> 4).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - BORN_BITS)) as usize
+}
+
+/// Follow `ptr`, a block the window made.
+fn born_keep(ptr: *mut u8) {
+    let address = ptr as usize;
+    let home = born_home(address);
+    for step in 0..BORN_SLOTS {
+        let slot = &BORN[(home + step) % BORN_SLOTS];
+        let mut seen = slot.load(Ordering::SeqCst);
+        while seen == EMPTY || seen == GONE {
+            match slot.compare_exchange(seen, address, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => return,
+                Err(now) => seen = now,
+            }
+        }
+    }
+    BORN_UNFOLLOWED.fetch_add(1, Ordering::SeqCst);
+}
+
+/// Stop following `ptr`: whether it was a block the window made.
+fn born_let_go(ptr: *mut u8) -> bool {
+    let address = ptr as usize;
+    let home = born_home(address);
+    for step in 0..BORN_SLOTS {
+        let slot = &BORN[(home + step) % BORN_SLOTS];
+        match slot.load(Ordering::SeqCst) {
+            EMPTY => return false,
+            seen if seen == address => {
+                return slot
+                    .compare_exchange(address, GONE, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
+            }
+            _ => {}
+        }
     }
     false
+}
+
+/// The blocks the last window made that are still live, wherever they were let go of since.
+pub(crate) fn window_blocks_live() -> u64 {
+    BORN.iter()
+        .filter(|slot| !matches!(slot.load(Ordering::SeqCst), EMPTY | GONE))
+        .count() as u64
+}
+
+/// The blocks the last window made that `window_blocks_live` could not follow: more than it has
+/// slots for.
+pub(crate) fn window_blocks_unfollowed() -> u64 {
+    BORN_UNFOLLOWED.load(Ordering::SeqCst)
 }
 
 /// The allocator a test file installs as its executable's own (`#[global_allocator]`).
@@ -105,38 +217,55 @@ pub(crate) struct Injecting;
 // fails, which returns null as an allocator out of memory does, and touches nothing.
 unsafe impl GlobalAlloc for Injecting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        if fails_here(layout.size()) {
+        let counted = count_one(layout.size());
+        if counted == Counted::Fails {
             return std::ptr::null_mut();
         }
         let ptr = unsafe { System.alloc(layout) };
         if !ptr.is_null() {
             LIVE_ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+            if counted == Counted::Inside {
+                born_keep(ptr);
+            }
         }
         ptr
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        if fails_here(layout.size()) {
+        let counted = count_one(layout.size());
+        if counted == Counted::Fails {
             return std::ptr::null_mut();
         }
         let ptr = unsafe { System.alloc_zeroed(layout) };
         if !ptr.is_null() {
             LIVE_ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+            if counted == Counted::Inside {
+                born_keep(ptr);
+            }
         }
         ptr
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // Before the system takes the block back: past that its address may be another
+        // thread's new block.
+        born_let_go(ptr);
         unsafe { System.dealloc(ptr, layout) };
         LIVE_ALLOCATIONS.fetch_sub(1, Ordering::Relaxed);
     }
 
-    // A failed reallocation leaves the block where it was, as the system's does.
+    // A failed reallocation leaves the block where it was, as the system's does. A block the
+    // window made stays one where it moves; one made before is not made by the move.
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        if fails_here(new_size) {
+        if count_one(new_size) == Counted::Fails {
             return std::ptr::null_mut();
         }
-        unsafe { System.realloc(ptr, layout, new_size) }
+        let born = born_let_go(ptr);
+        let moved = unsafe { System.realloc(ptr, layout, new_size) };
+        if born {
+            born_keep(if moved.is_null() { ptr } else { moved });
+        }
+        moved
     }
 }
 
@@ -146,7 +275,7 @@ pub(crate) fn mark_calling_thread() {
     CALLING.with(|calling| calling.set(true));
 }
 
-/// Open the window, failing its `fail_at`-th allocation (none for 0).
+/// Open the window, failing its `fail_at`-th allocation (none for 0), with no block followed yet.
 pub(crate) fn open_window(fail_at: u64) {
     FIRED.store(false, Ordering::SeqCst);
     WINDOW_SEEN.store(0, Ordering::SeqCst);
@@ -154,6 +283,10 @@ pub(crate) fn open_window(fail_at: u64) {
     WINDOW_CALLING_SEEN.store(0, Ordering::SeqCst);
     WINDOW_CALLING_BYTES.store(0, Ordering::SeqCst);
     FAIL_AT.store(fail_at, Ordering::SeqCst);
+    for slot in &BORN {
+        slot.store(EMPTY, Ordering::SeqCst);
+    }
+    BORN_UNFOLLOWED.store(0, Ordering::SeqCst);
     WINDOW_OPEN.store(true, Ordering::SeqCst);
 }
 
@@ -268,8 +401,67 @@ pub(crate) struct Pipe {
     muted: AtomicBool,
     /// The sends taken while muted, by each side.
     swallowed: [AtomicUsize; 2],
+    /// Whether the listening side's listen is refused, as a port another program holds refuses
+    /// it: what keeps a session's listen locator for it to listen on again behind its open.
+    refusing_listens: AtomicBool,
+    /// The listens refused while `refusing_listens`.
+    listens_refused: AtomicUsize,
+    /// The links the listening session let go that were accepted beside the pair
+    /// (`Pipe::accept_beside`): neither the listener nor its end of the pair.
+    beside_closed: AtomicUsize,
     /// The transports whose drop has run.
     drops: AtomicUsize,
+    /// What the listening side did with the link it accepted, and where its stream stands.
+    listening: Mutex<(ListeningAnswer, StreamReading)>,
+}
+
+/// What the listening side did with the link it accepted, read as the dialling end reads it: what
+/// a dial that failed is laid to the listening side by, when the failure is that side's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ListeningAnswer {
+    /// The dialling side handed the listening one bytes.
+    pub(crate) asked: bool,
+    /// The listening side handed the dialling one bytes.
+    pub(crate) answered: bool,
+    /// One of the batches it handed over opened with a Close.
+    pub(crate) closed: bool,
+    /// It let its end of the link go while the dialling end was still open.
+    pub(crate) let_go: bool,
+}
+
+/// Where the listening side's stream stands, read as the dialling end reads it: each batch behind
+/// its two-byte length (zext/transport.h), its first byte the header of its first message.
+#[derive(Default)]
+struct StreamReading {
+    prefix: [u8; 2],
+    prefix_read: usize,
+    batch_left: usize,
+    at_header: bool,
+}
+
+impl StreamReading {
+    /// Read `bytes` on; whether a batch among them opened with a Close.
+    fn read(&mut self, bytes: &[u8]) -> bool {
+        let mut closed = false;
+        for &byte in bytes {
+            if self.batch_left == 0 {
+                self.prefix[self.prefix_read] = byte;
+                self.prefix_read += 1;
+                if self.prefix_read == self.prefix.len() {
+                    self.batch_left = usize::from(u16::from_le_bytes(self.prefix));
+                    self.prefix_read = 0;
+                    self.at_header = self.batch_left != 0;
+                }
+                continue;
+            }
+            if self.at_header {
+                closed |= byte & 0x1f == wz_codecs::wire_const::T_MID_CLOSE;
+                self.at_header = false;
+            }
+            self.batch_left -= 1;
+        }
+        closed
+    }
 }
 
 impl Pipe {
@@ -315,6 +507,24 @@ impl Pipe {
         thread.join().expect("the pipe's thread ends");
     }
 
+    /// What the listening side has done with the link it accepted so far.
+    pub(crate) fn listening_answer(&self) -> ListeningAnswer {
+        self.listening.lock().unwrap().0
+    }
+
+    /// `side` handed the other side `bytes`.
+    fn handed(&self, side: Side, bytes: &[u8]) {
+        let mut listening = self.listening.lock().unwrap();
+        let (answer, reading) = &mut *listening;
+        match side {
+            Side::Dialling => answer.asked = true,
+            Side::Listening => {
+                answer.answered = true;
+                answer.closed |= reading.read(bytes);
+            }
+        }
+    }
+
     /// Run `f` with a loan of `side`'s transport, counted inside it until `f` returns: a null
     /// loan, which every call refuses by name, once it was dropped.
     fn through<R>(&self, side: Side, f: impl FnOnce(*const zext_loaned_transport_t) -> R) -> R {
@@ -337,6 +547,35 @@ impl Pipe {
             self.swallowed[0].load(Ordering::SeqCst),
             self.swallowed[1].load(Ordering::SeqCst),
         ]
+    }
+
+    /// Refuse the listening side's listen from now on when `refuse`, or take it again.
+    pub(crate) fn refuse_listens(&self, refuse: bool) {
+        self.refusing_listens.store(refuse, Ordering::SeqCst);
+    }
+
+    /// The listens refused so far.
+    pub(crate) fn listens_refused(&self) -> usize {
+        self.listens_refused.load(Ordering::SeqCst)
+    }
+
+    /// Hand the listening session a link accepted on its listener beside the pair, as a stack
+    /// hands it a connection whose peer never speaks; whether the session took it.
+    pub(crate) fn accept_beside(&self) -> bool {
+        let mut accepted: zext_link_t = 0;
+        self.through(Side::Listening, |transport| unsafe {
+            zext_transport_accepted(
+                transport,
+                self.listener.load(Ordering::SeqCst),
+                ACCEPTED_REMOTE.as_ptr(),
+                &mut accepted,
+            )
+        }) == Z_OK
+    }
+
+    /// The links accepted beside the pair that the listening session let go so far.
+    pub(crate) fn beside_closed(&self) -> usize {
+        self.beside_closed.load(Ordering::SeqCst)
     }
 
     /// Whether the two ends are paired: no side has closed its end since the last dial.
@@ -384,6 +623,12 @@ unsafe extern "C" fn on_open(
         return ZEXT_LINK_CLOSED;
     }
     match (ctx.side, kind) {
+        (Side::Listening, ZEXT_LINK_STREAM_LISTEN)
+            if pipe.refusing_listens.load(Ordering::SeqCst) =>
+        {
+            pipe.listens_refused.fetch_add(1, Ordering::SeqCst);
+            ZEXT_LINK_CLOSED
+        }
         (Side::Listening, ZEXT_LINK_STREAM_LISTEN) => {
             pipe.listener.store(link, Ordering::SeqCst);
             ZEXT_LINK_OK
@@ -460,6 +705,10 @@ unsafe extern "C" fn on_send(
             )
         });
         if rc == Z_OK {
+            pipe.handed(
+                side,
+                std::slice::from_raw_parts(data.wrapping_add(taken), part),
+            );
             taken += part;
             if taken == len {
                 break;
@@ -487,9 +736,18 @@ unsafe extern "C" fn on_close(context: *mut c_void, link: zext_link_t) {
     let ctx = ctx(context);
     let pipe = &ctx.pipe;
     if ctx.side == Side::Listening {
+        if pipe.listener.load(Ordering::SeqCst) != link
+            && pipe.ends[Side::Listening.index()].load(Ordering::SeqCst) != link
+        {
+            pipe.beside_closed.fetch_add(1, Ordering::SeqCst);
+        }
         let _ = pipe
             .listener
             .compare_exchange(link, 0, Ordering::SeqCst, Ordering::SeqCst);
+        // Still paired, so the dialling end had not let it go first.
+        if pipe.ends[Side::Listening.index()].load(Ordering::SeqCst) == link {
+            pipe.listening.lock().unwrap().0.let_go = true;
+        }
     }
     pipe.unpair(ctx.side, link);
 }
@@ -525,6 +783,8 @@ pub(crate) fn make_transport(pipe: &Arc<Pipe>, side: Side) -> *mut zext_owned_tr
         close: Some(on_close),
         drained: Some(on_drained),
         drop: Some(on_drop),
+        datagram_facts: 0,
+        reserved: 0,
     };
     pipe.transports.make(side.index(), &calls)
 }
@@ -863,11 +1123,26 @@ impl Pair {
 
     /// As `open`, each session's config handed `shape` before it opens.
     pub(crate) unsafe fn open_shaped(dial: bool, shape: Shape) -> Self {
+        Self::open_prepared(dial, shape, |_| {})
+    }
+
+    /// The listening session alone, its config handed `shape`, over a pipe that refuses its
+    /// listen (`Pipe::refuse_listens`) from before it opens.
+    pub(crate) unsafe fn open_refusing_listens(shape: Shape) -> Self {
+        Self::open_prepared(false, shape, |pipe| pipe.refuse_listens(true))
+    }
+
+    /// As `open_shaped`, the pipe handed `prepare` before either session opens.
+    unsafe fn open_prepared(dial: bool, shape: Shape, prepare: impl FnOnce(&Pipe)) -> Self {
         let (pipe, teller) = Pipe::start();
+        prepare(&pipe);
         let counts = Arc::new(Counts::default());
         let listening_transport = make_transport(&pipe, Side::Listening);
         let dialling_transport = make_transport(&pipe, Side::Dialling);
+        // A line before and after each call that may wait, so a run that stops names it.
+        eprintln!("pair: listener opening");
         let listener = open_over_shaped(Z_CONFIG_LISTEN_KEY, listening_transport, shape);
+        eprintln!("pair: listener opened");
         let mut closure = sample_closure(&counts);
         let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
         assert_eq!(
@@ -891,9 +1166,12 @@ impl Pair {
             dialler: None,
         };
         if dial {
+            eprintln!("pair: dialler opening");
             let dialler = open_over_shaped(Z_CONFIG_CONNECT_KEY, dialling_transport, shape);
+            eprintln!("pair: dialler opened");
             pair.dialler = Some(dialler);
             pair.converge();
+            eprintln!("pair: converged");
         }
         pair
     }
@@ -920,6 +1198,7 @@ impl Pair {
             let _ = put(self.dialler(), &mut bytes);
             std::thread::sleep(Duration::from_millis(10));
         }
+        eprintln!("pair: a put heard");
         loop {
             assert!(
                 Instant::now() < deadline,
@@ -974,16 +1253,35 @@ impl Pair {
 /// The group both members join, a UDP group on an interface, which the program carries.
 pub(crate) const GROUP: &CStr = c"udp/239.7.7.7:7447#iface=lan7";
 
+/// A second group, which a member joins by a group row of its config (`session-groups`) rather
+/// than by its listen key. Synthetic.
+pub(crate) const ROW_GROUP: &CStr = c"udp/239.7.7.8:7448#iface=lan7";
+
+/// The groups the program carries, by their place in it.
+const GROUPS: [&CStr; 2] = [GROUP, ROW_GROUP];
+
+/// The member that puts; the other one hears.
+const SENDER: usize = 0;
+
 /// Where each member's datagrams come from, as the other member hears them. Synthetic.
 const MEMBER_SOURCES: [&CStr; 2] = [c"udp/192.0.2.10:7447", c"udp/192.0.2.11:7447"];
 
-/// The group as the program carries it: each member's transport and its link to the group.
+/// The group as the program carries it: each member's transport and its link to each group.
 #[derive(Default)]
 pub(crate) struct Group {
     /// Each member's owned transport, by member.
     transports: ProgramTransports,
-    /// Each member's group link, 0 while it has none.
-    links: [AtomicU64; 2],
+    /// Each member's link to each group of `GROUPS`, 0 while it has none.
+    links: [[AtomicU64; 2]; 2],
+    /// The datagrams carried on each group of `GROUPS`.
+    carried: [AtomicUsize; 2],
+    /// Whether the sending member's socket has no room, so that each datagram it is offered is
+    /// refused as one that would block.
+    full: AtomicBool,
+    /// The datagrams the full socket refused.
+    refused: AtomicUsize,
+    /// Those of them that carried a put's payload (`PAYLOAD`).
+    refused_puts: AtomicUsize,
 }
 
 struct MemberCtx {
@@ -1002,14 +1300,28 @@ unsafe extern "C" fn group_open(
     locator: *const c_char,
 ) -> zext_link_result_t {
     let ctx = member_ctx(context);
-    if kind != ZEXT_LINK_GROUP || CStr::from_ptr(locator) != GROUP {
+    let locator = CStr::from_ptr(locator);
+    let Some(place) = GROUPS.iter().position(|group| *group == locator) else {
+        return ZEXT_LINK_CLOSED;
+    };
+    if kind != ZEXT_LINK_GROUP {
         return ZEXT_LINK_CLOSED;
     }
-    ctx.group.links[ctx.member].store(link, Ordering::SeqCst);
+    ctx.group.links[ctx.member][place].store(link, Ordering::SeqCst);
     ZEXT_LINK_OK
 }
 
-/// A member's datagram is handed to the other member as one from the sender's address. Best
+/// Whether a datagram carries a put's payload: a run of its bytes no frame of the session's own
+/// holds.
+fn carries_payload(datagram: &[u8]) -> bool {
+    const RUN: usize = 16;
+    datagram
+        .windows(RUN)
+        .any(|run| run.iter().all(|byte| *byte == PAYLOAD[0]))
+}
+
+/// A member's datagram is handed to the other member's link to the same group as one from the
+/// sender's address, unless the sender's socket is full, which refuses it as would-block. Best
 /// effort, as a datagram on a group is: one the other member cannot take now is lost.
 unsafe extern "C" fn group_send(
     context: *mut c_void,
@@ -1019,11 +1331,22 @@ unsafe extern "C" fn group_send(
     written: *mut usize,
 ) -> zext_link_result_t {
     let ctx = member_ctx(context);
-    if ctx.group.links[ctx.member].load(Ordering::SeqCst) != link {
+    let Some(place) = ctx.group.links[ctx.member]
+        .iter()
+        .position(|held| link != 0 && held.load(Ordering::SeqCst) == link)
+    else {
         return ZEXT_LINK_CLOSED;
+    };
+    if ctx.member == SENDER && ctx.group.full.load(Ordering::SeqCst) {
+        ctx.group.refused.fetch_add(1, Ordering::SeqCst);
+        if carries_payload(std::slice::from_raw_parts(data, len)) {
+            ctx.group.refused_puts.fetch_add(1, Ordering::SeqCst);
+        }
+        *written = 0;
+        return ZEXT_LINK_WOULD_BLOCK;
     }
     let other = 1 - ctx.member;
-    let peer = ctx.group.links[other].load(Ordering::SeqCst);
+    let peer = ctx.group.links[other][place].load(Ordering::SeqCst);
     if peer != 0 {
         let _ = ctx.group.transports.call(other, |transport| {
             zext_transport_received(
@@ -1035,14 +1358,16 @@ unsafe extern "C" fn group_send(
             )
         });
     }
+    ctx.group.carried[place].fetch_add(1, Ordering::SeqCst);
     *written = len;
     ZEXT_LINK_OK
 }
 
 unsafe extern "C" fn group_close(context: *mut c_void, link: zext_link_t) {
     let ctx = member_ctx(context);
-    let _ =
-        ctx.group.links[ctx.member].compare_exchange(link, 0, Ordering::SeqCst, Ordering::SeqCst);
+    for held in &ctx.group.links[ctx.member] {
+        let _ = held.compare_exchange(link, 0, Ordering::SeqCst, Ordering::SeqCst);
+    }
 }
 
 unsafe extern "C" fn group_drained(_context: *mut c_void, _link: zext_link_t) {}
@@ -1065,12 +1390,30 @@ fn make_member_transport(group: &Arc<Group>, member: usize) -> *mut zext_owned_t
         close: Some(group_close),
         drained: Some(group_drained),
         drop: Some(group_drop),
+        datagram_facts: 0,
+        reserved: 0,
     };
     group.transports.make(member, &calls)
 }
 
-/// A peer session joined to the group over `transport`.
-unsafe fn open_member(transport: *mut zext_owned_transport_t) -> z_owned_session_t {
+/// How a member joins: the group its listen key names, if any, and what its config is given
+/// besides.
+pub(crate) struct Joining {
+    pub(crate) listen: Option<&'static CStr>,
+    pub(crate) shape: Shape,
+}
+
+/// A member that joins `GROUP` by its listen key and is given nothing else.
+pub(crate) const BY_LISTEN_KEY: Joining = Joining {
+    listen: Some(GROUP),
+    shape: unshaped,
+};
+
+/// A peer session over `transport`, joined as `joining` says.
+unsafe fn open_member(
+    transport: *mut zext_owned_transport_t,
+    joining: &Joining,
+) -> z_owned_session_t {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     assert_eq!(
@@ -1081,18 +1424,21 @@ unsafe fn open_member(transport: *mut zext_owned_transport_t) -> z_owned_session
         ),
         Z_OK
     );
-    assert_eq!(
-        zp_config_insert(
-            z_config_loan_mut(&mut cfg),
-            Z_CONFIG_LISTEN_KEY,
-            GROUP.as_ptr()
-        ),
-        Z_OK
-    );
+    if let Some(listen) = joining.listen {
+        assert_eq!(
+            zp_config_insert(
+                z_config_loan_mut(&mut cfg),
+                Z_CONFIG_LISTEN_KEY,
+                listen.as_ptr()
+            ),
+            Z_OK
+        );
+    }
     assert_eq!(
         zext_config_set_transport(z_config_loan_mut(&mut cfg), zext_transport_loan(transport)),
         Z_OK
     );
+    (joining.shape)(&mut cfg);
     let mut session: z_owned_session_t = std::mem::zeroed();
     assert_eq!(
         z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
@@ -1112,19 +1458,25 @@ pub(crate) struct GroupPair {
 }
 
 impl GroupPair {
-    /// Both members joined and the receiver's subscriber declared, opened until a put of the
-    /// sender's is heard: the receiver has admitted the sender by its JOIN.
+    /// Both members joined to `GROUP` by their listen keys and the receiver's subscriber
+    /// declared, opened until a put of the sender's is heard: the receiver has admitted the sender
+    /// by its JOIN.
     pub(crate) unsafe fn open() -> Self {
+        Self::open_joining(&BY_LISTEN_KEY, &BY_LISTEN_KEY)
+    }
+
+    /// As `open`, the receiver joined as `receiving` says and the sender as `sending` says.
+    pub(crate) unsafe fn open_joining(receiving: &Joining, sending: &Joining) -> Self {
         let group = Arc::new(Group::default());
         let counts = Arc::new(Counts::default());
-        let receiver = open_member(make_member_transport(&group, 1));
+        let receiver = open_member(make_member_transport(&group, 1 - SENDER), receiving);
         let mut closure = sample_closure(&counts);
         let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
         assert_eq!(
             declare_subscriber(&receiver, DATA_KEY, &mut closure, &mut subscriber),
             Z_OK
         );
-        let sender = open_member(make_member_transport(&group, 0));
+        let sender = open_member(make_member_transport(&group, SENDER), sending);
         let pair = Self {
             group,
             counts,
@@ -1148,6 +1500,39 @@ impl GroupPair {
 
     pub(crate) fn sender(&self) -> &z_owned_session_t {
         self.sender.as_ref().expect("the sending member is joined")
+    }
+
+    /// The datagrams carried on `ROW_GROUP`.
+    pub(crate) fn carried_on_row(&self) -> usize {
+        self.group.carried[1].load(Ordering::SeqCst)
+    }
+
+    /// Fill the sender's socket: every datagram it is offered is refused as would-block.
+    pub(crate) fn fill_senders_socket(&self) {
+        self.group.full.store(true, Ordering::SeqCst);
+    }
+
+    /// The datagrams the sender's full socket refused, and those of them that carried a put's
+    /// payload.
+    pub(crate) fn refused(&self) -> (usize, usize) {
+        (
+            self.group.refused.load(Ordering::SeqCst),
+            self.group.refused_puts.load(Ordering::SeqCst),
+        )
+    }
+
+    /// Give the sender's socket room again and say so on each of its group links, as a program's
+    /// stack says a socket is writable.
+    pub(crate) unsafe fn free_senders_socket(&self) {
+        self.group.full.store(false, Ordering::SeqCst);
+        for held in &self.group.links[SENDER] {
+            let link = held.load(Ordering::SeqCst);
+            if link != 0 {
+                let _ = self.group.transports.call(SENDER, |transport| {
+                    zext_transport_event(transport, link, ZEXT_LINK_EVENT_WRITABLE)
+                });
+            }
+        }
     }
 }
 

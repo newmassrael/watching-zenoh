@@ -21,13 +21,18 @@ use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::e2e_frame::{build, logical_value, open, BuildError, Values, ADDRESS};
+use crate::e2e_crc::{Crc, CrcParams};
+use crate::e2e_frame::{
+    build, build_template, check_template, expect, logical_value, open, part_value, BuildError,
+    OpenError, Values, ADDRESS,
+};
+use crate::e2e_judge::CounterWidthError;
 use crate::e2e_profile::{CounterErrors, DocError, JudgeRules, Profile};
 use crate::e2e_receiver::{
     Keying, NewError, ReceiveError, Receiver, Status, Unslotted, FAILED_CRC, FAILED_IDENT,
     FAILED_LENGTH, FAILED_SHORT,
 };
-use crate::e2e_stream_sender::{Rollover, SendError, SenderOptions, StreamSender};
+use crate::e2e_stream_sender::{describe, Rollover, SendError, SenderOptions, StreamSender};
 
 /// The counter first on the wire and LAST in the feeding order, a one-byte
 /// counter, a 32-bit CRC inside the header, a split identifier XORed with a
@@ -940,6 +945,70 @@ fn a_receiver_is_refused_by_name_when_it_cannot_judge_what_it_is_asked() {
     );
 }
 
+/// A catalog judges a receiver it does not make (`Receiver::check`); turned red by a refusal
+/// `check` reads that `new` does not, or reads in another order, or one it leaves out.
+#[test]
+fn a_receiver_is_judged_without_being_made_as_its_maker_would_refuse_it() {
+    let no_sender = Profile::parse(&swap(
+        RIGHT,
+        r#""cell": {"field": "cell", "kind": "kind", "sender": "sender"}"#,
+        r#""cell": {"field": "cell", "kind": "kind"}"#,
+    ))
+    .expect("valid");
+    let senders = |slots, bound| Keying::Senders { slots, bound };
+    let indexed = |streams| Keying::Indexed { streams };
+    let cases: Vec<(Profile, Values, Keying, Option<u64>, usize)> = vec![
+        (left(), left_values(ADDR_A), indexed(1), None, 8),
+        (left(), left_values(ADDR_A), indexed(1), Some(12), 8),
+        (left(), left_values(ADDR_A), indexed(1), Some(13), 8),
+        (left(), left_values(ADDR_A), indexed(1), Some(0), 8),
+        (right(), right_values(ADDR_A), indexed(0), None, 8),
+        (right(), right_values(ADDR_A), senders(0, None), None, 8),
+        (right(), right_values(ADDR_A), senders(9, None), None, 8),
+        (right(), right_values(ADDR_A), senders(2, None), None, 8),
+        (
+            right(),
+            right_values(ADDR_A),
+            senders(2, Some(vec![5])),
+            None,
+            8,
+        ),
+        (
+            right(),
+            right_values(ADDR_A),
+            senders(2, Some(vec![5, 5])),
+            None,
+            8,
+        ),
+        (
+            right(),
+            right_values(ADDR_A),
+            senders(1, Some(vec![5, 6])),
+            None,
+            8,
+        ),
+        (
+            right(),
+            right_values(ADDR_A),
+            senders(1, Some(vec![1 << 24])),
+            None,
+            8,
+        ),
+        (no_sender, right_values(ADDR_A), senders(2, None), None, 8),
+        // Refused at the identifier before the keying: both are wrong here.
+        (right(), Values::new(), indexed(0), None, 8),
+        (left(), left_values(ADDR_A), indexed(0), Some(13), 8),
+    ];
+    let mut refused = 0;
+    for (profile, values, keying, gap, limit) in cases {
+        let judged = Receiver::check(&profile, &values, keying.clone(), gap, limit);
+        let made = Receiver::new(profile, &values, keying.clone(), gap, limit).map(|_| ());
+        assert_eq!(judged, made, "{keying:?} with max_gap {gap:?}");
+        refused += usize::from(judged.is_err());
+    }
+    assert_eq!(refused, 11, "four of the cases are made");
+}
+
 // ---------------------------------------------------------------- the sender
 
 /// Turned red by a count that is off by one at either end, a wrapping stream
@@ -1054,6 +1123,68 @@ fn the_sender_keeps_a_counter_per_stream_and_refuses_what_it_cannot_send() {
         StreamSender::new(p, right_values(ADDR_A), wide),
         Err(SendError::CounterDoesNotFit { .. })
     ));
+}
+
+/// A catalog judges a sender it does not make (`StreamSender::check`), through a check of the
+/// header that writes none (`check_template`); turned red by a refusal either reads that its
+/// maker does not, or reads in another order, or one it leaves out.
+#[test]
+fn a_sender_is_judged_without_being_made_as_its_maker_would_refuse_it() {
+    let p = right();
+    let options = |streams, first_counter| SenderOptions {
+        streams,
+        first_counter,
+        ..SenderOptions::default()
+    };
+    let cases: Vec<(Values, SenderOptions)> = vec![
+        (right_values(ADDR_A), SenderOptions::default()),
+        (
+            right_values(ADDR_A).whole("counter", 3),
+            SenderOptions::default(),
+        ),
+        (
+            Values::new().whole("ident", 1).address(ADDR_A),
+            SenderOptions::default(),
+        ),
+        (
+            right_values(ADDR_A).whole("nope", 1),
+            SenderOptions::default(),
+        ),
+        (
+            right_values(ADDR_A).whole("crc", 1),
+            SenderOptions::default(),
+        ),
+        (
+            right_values(ADDR_A).whole("ident", 1 << 16),
+            SenderOptions::default(),
+        ),
+        (
+            right_values(ADDR_A).parts("ident", &[("sys", 1)]),
+            SenderOptions::default(),
+        ),
+        (Values::new().whole("ident", 1), SenderOptions::default()),
+        (right_values(ADDR_A), options(0, 0)),
+        (right_values(ADDR_A), options(1, 1 << 32)),
+        // Refused at the streams before the counter or the header: all three are wrong here.
+        (Values::new().whole("counter", 3), options(0, 1 << 32)),
+    ];
+    let mut refused = 0;
+    for (values, options) in cases {
+        let header = values.clone().whole("counter", 0);
+        let judged = StreamSender::check(&p, values.clone(), &options);
+        let made = StreamSender::new(p.clone(), values, options).map(|_| ());
+        assert_eq!(judged, made, "{options:?}");
+        refused += usize::from(judged.is_err());
+        if options == SenderOptions::default()
+            && !matches!(judged, Err(SendError::CounterStated { .. }))
+        {
+            assert_eq!(
+                check_template(&p, &header),
+                build_template(&p, &header).map(|_| ())
+            );
+        }
+    }
+    assert_eq!(refused, 10, "one of the cases is made");
 }
 
 /// The rollover rule both senders ask (`sources/algorithms/counter_after.scxml`, generated) is
@@ -1374,4 +1505,877 @@ fn a_shared_profile_is_held_by_its_sender_and_receiver_not_copied() {
     assert!(core::ptr::eq(rx.profile(), &*shared));
     let owned = Receiver::new(right(), &right_values(ADDR_A), one(), None, 8).expect("made");
     assert!(!core::ptr::eq(owned.profile(), &*shared));
+}
+
+// ------------------------------------------------- the words of a refusal
+
+// A door hands a refusal to a C caller as text, so the words are part of what
+// the door promises: each is held byte for byte, with the place it names.
+
+/// Every row whose text differs from the one held, reported together.
+fn assert_texts(rows: &[(&str, String, &str)]) {
+    let wrong: Vec<String> = rows
+        .iter()
+        .filter(|(_, said, held)| said != held)
+        .map(|(what, said, held)| format!("{what}\n  said: {said}\n  held: {held}"))
+        .collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+fn shown(value: impl core::fmt::Display) -> String {
+    format!("{value}")
+}
+
+fn said<T, E: core::fmt::Display>(result: Result<T, E>) -> String {
+    match result {
+        Ok(_) => String::from("(accepted)"),
+        Err(e) => shown(e),
+    }
+}
+
+/// A plain field derived from the address, which neither synthetic layout has.
+const DERIVED_FIELD: &str = r#"{
+  "name": "syn-derived",
+  "fields": [
+    {"name": "crc", "bytes": 1},
+    {"name": "counter", "bytes": 1},
+    {"name": "length", "bytes": 1},
+    {"name": "tag", "bytes": 2, "derive": {"from": "address", "mask": "0xFF"}}
+  ],
+  "crc": {"field": "crc", "width": 8, "poly": "0x1D", "init": "0x00",
+          "refin": false, "refout": false, "xorout": "0x00",
+          "cover": ["counter", "length", "tag", "@payload"]},
+  "length": {"field": "length", "counts": "frame"},
+  "counter": {"field": "counter", "max_gap": 2, "timeout_ms": 100}
+}"#;
+
+#[test]
+fn a_profile_is_refused_in_these_words() {
+    let long_name = format!(r#""name": "{}""#, "n".repeat(65));
+    let length_field = r#"{"name": "length", "bytes": 2}"#;
+    let length_rule = r#""length": {"field": "length", "counts": "frame"}"#;
+    let result_part = r#"{"name": "result", "lsb": 27, "width": 3}"#;
+    let derive = r#""derive": {"from": "address", "mask": "0x00FF0FF0", "xor": "0xA5A0"}"#;
+    let cover = r#""cover": ["ident", "cell", "@payload", "length", "counter"]"#;
+    let judge = r#""judge": {"ident": "ident","#;
+    let cell =
+        r#""cell": {"field": "cell", "kind": "kind", "result": "result", "sender": "sender"}"#;
+    let rows: &[(&str, &str, &str)] = &[
+        // The document reader's own refusals.
+        (
+            length_rule,
+            r#""length": 5"#,
+            "/length: expected an object, found a number",
+        ),
+        (
+            cover,
+            r#""cover": "all""#,
+            "/crc/cover: expected an array, found a string",
+        ),
+        (
+            derive,
+            r#""derive": {"from": "address", "mask": "0xFF", "shift": 2}"#,
+            "/fields/4/split/2/derive/shift: unknown key `shift` (allowed here: from, mask, xor)",
+        ),
+        (
+            length_rule,
+            r#""length": {"field": "length", "field": "length", "counts": "frame"}"#,
+            "/length/field: the key `field` appears twice",
+        ),
+        (
+            length_rule,
+            r#""length": {"field": "length"}"#,
+            "/length: the key `counts` is required",
+        ),
+        (
+            length_field,
+            r#"{"name": "length", "bytes": 2.5}"#,
+            "/fields/3/bytes: `2.5` is not a plain unsigned decimal number: write hexadecimal as a \
+             string such as \"0x1f\"",
+        ),
+        (
+            length_field,
+            r#"{"name": "length", "bytes": true}"#,
+            "/fields/3/bytes: expected an unsigned integer (a number, or a string of decimal or \
+             0x hex digits), found a boolean",
+        ),
+        (
+            r#""length": true,"#,
+            r#""length": "yes","#,
+            "/judge/length: expected true or false, found a string",
+        ),
+        (
+            r#""counts": "frame""#,
+            r#""counts": 1"#,
+            "/length/counts: expected a string, found a number",
+        ),
+        (
+            length_field,
+            r#"{"name": "length", "bytes": "0x10000000000000000"}"#,
+            "/fields/3/bytes: `0x10000000000000000` does not fit in 64 bits",
+        ),
+        (
+            length_field,
+            r#"{"name": "length", "bytes": "0xZZ"}"#,
+            "/fields/3/bytes: `0xZZ` is not hexadecimal digits after `0x`",
+        ),
+        (
+            length_field,
+            r#"{"name": "length", "bytes": "-2"}"#,
+            "/fields/3/bytes: `-2` is not an unsigned integer: write decimal digits with no sign or \
+             leading zero, or `0x` and hex digits",
+        ),
+        // The profile's.
+        (
+            length_rule,
+            r#""length": {"field": "crc", "counts": "frame"}"#,
+            "the crc and length are the same field `crc`: each of them gives a field its own meaning",
+        ),
+        (
+            r#""name": "syn-left""#,
+            long_name.as_str(),
+            "/name: a name is at most 64 bytes, this one is 65",
+        ),
+        (
+            r#""name": "syn-left""#,
+            r#""name": "syn left""#,
+            "/name: `syn left` has the character ' ': a name is letters, digits, `_`, `-` and `.`",
+        ),
+        (
+            r#""name": "syn-left""#,
+            r#""name": "a\tb""#,
+            "/name: `a\tb` has the character '\\t': a name is letters, digits, `_`, `-` and `.`",
+        ),
+        (
+            r#""name": "syn-left""#,
+            r#""name": "it's""#,
+            "/name: `it's` has the character '\\'': a name is letters, digits, `_`, `-` and `.`",
+        ),
+        (
+            length_field,
+            r#"{"name": "crc", "bytes": 2}"#,
+            "/fields/3/name: two fields are called `crc`",
+        ),
+        (
+            length_field,
+            r#"{"name": "length", "bytes": 9}"#,
+            "/fields/3/bytes: a field is 1 to 8 bytes wide, this one is 9",
+        ),
+        (
+            r#""xor": "0x00C0FFEE""#,
+            r#""xor": "0x100000000""#,
+            "/fields/2/xor: the xor 0x100000000 does not fit the field's 32 bits",
+        ),
+        (
+            r#"{"name": "cell", "bytes": 4,"#,
+            r#"{"name": "cell", "bytes": 4, "derive": {"from": "address", "mask": "0xFF"},"#,
+            "/fields/4/derive: the field `cell` is split: a split field derives a value part by part, \
+             in the part's own `derive`",
+        ),
+        (
+            length_field,
+            r#"{"name": "length", "bytes": 2, "split": []}"#,
+            "/fields/3/split: a split has 1 to 64 parts, this one has 0",
+        ),
+        (
+            result_part,
+            r#"{"name": "kind", "lsb": 27, "width": 3}"#,
+            "/fields/4/split/1/name: two parts of one field are called `kind`",
+        ),
+        (
+            result_part,
+            r#"{"name": "result", "lsb": 30, "width": 3}"#,
+            "/fields/4/split/1: the part `result` (lsb 30, width 3) does not fit the field's 32 bits",
+        ),
+        (
+            result_part,
+            r#"{"name": "result", "lsb": 28, "width": 3}"#,
+            "/fields/4/split/1: the part `result` overlaps an earlier part of the same field",
+        ),
+        (
+            derive,
+            r#""derive": {"from": "clock", "mask": "0xFF"}"#,
+            "/fields/4/split/2/derive/from: `clock` is not a source a value is derived from \
+             (expected `address`)",
+        ),
+        (
+            derive,
+            r#""derive": {"from": "address", "mask": "0x08000000"}"#,
+            "/fields/4/split/2/derive/mask: the mask 0x8000000 does not fit the 27 bits it derives",
+        ),
+        (
+            derive,
+            r#""derive": {"from": "address", "mask": "0xFF", "xor": "0x08000000"}"#,
+            "/fields/4/split/2/derive/xor: the xor 0x8000000 does not fit the 27 bits it derives",
+        ),
+        (
+            r#"{"name": "crc", "bytes": 4}"#,
+            r#"{"name": "crc", "bytes": 4, "xor": "0x1"}"#,
+            "/crc/field: the crc field `crc` carries an xor or a split: a crc field is read as a \
+             plain integer",
+        ),
+        (
+            r#"{"name": "counter", "bytes": 1}"#,
+            r#"{"name": "counter", "bytes": 1, "derive": {"from": "address", "mask": "0xFF"}}"#,
+            "/counter/field: the counter field `counter` is derived from the address: a counter \
+             field is given its value by the mechanism",
+        ),
+        (
+            r#""width": 32"#,
+            r#""width": 24"#,
+            "/crc/width: a CRC width of 24 bits is not supported (the engine implements 8, 16, 32 \
+             and 64)",
+        ),
+        (
+            r#""poly": "0x1EDC6F41""#,
+            r#""poly": "0x11EDC6F41""#,
+            "/crc/poly: the CRC poly 0x11edc6f41 does not fit the 32-bit width",
+        ),
+        (
+            judge,
+            r#""judge": {"ident": "nothing","#,
+            "/judge/ident: no field is called `nothing`",
+        ),
+        (
+            r#"{"name": "crc", "bytes": 4}"#,
+            r#"{"name": "crc", "bytes": 2}"#,
+            "/crc/field: the crc field `crc` is 16 bits wide, narrower than the 32-bit CRC",
+        ),
+        (
+            cover,
+            r#""cover": ["ident", "crc"]"#,
+            "/crc/cover/1: the crc field `crc` is never covered: it holds the result",
+        ),
+        (
+            cover,
+            r#""cover": ["ident", "ident"]"#,
+            "/crc/cover/1: `ident` is covered twice",
+        ),
+        (
+            length_rule,
+            r#""length": {"field": "length", "counts": "frame_minus", "fields": ["crc", "crc"]}"#,
+            "/length/fields/1: `crc` is listed twice",
+        ),
+        (
+            r#""counts": "frame""#,
+            r#""counts": "body""#,
+            "/length/counts: `body` is not a length rule (expected `frame` or `frame_minus`)",
+        ),
+        (
+            judge,
+            r#""slot": {"message": ["counter"]}, "judge": {"ident": "ident","#,
+            "/slot/message/0: `counter` is the crc, length or counter field: it changes from frame \
+             to frame, so a slot keyed on it would never see a second frame",
+        ),
+        (
+            judge,
+            r#""slot": {"message": ["ident", "ident"]}, "judge": {"ident": "ident","#,
+            "/slot/message/1: `ident` is listed twice",
+        ),
+        (
+            r#""max_gap": 4,"#,
+            r#""max_gap": 256,"#,
+            "/counter/max_gap: max_gap is 1 to 255 for the 1-byte counter `counter`, this one is 256",
+        ),
+        (
+            r#""max_gap_ceiling": 12"#,
+            r#""max_gap_ceiling": 256"#,
+            "/counter/max_gap_ceiling: max_gap_ceiling is 1 to 255 for the 1-byte counter \
+             `counter`, this one is 256",
+        ),
+        (
+            r#""max_gap_ceiling": 12"#,
+            r#""max_gap_ceiling": 3"#,
+            "/counter/max_gap: max_gap 4 is above the profile's max_gap_ceiling 3",
+        ),
+        (
+            judge,
+            r#""judge": {"ident": "counter","#,
+            "/judge/ident: `counter` is the crc, length or counter field, each judged by a rule of \
+             its own: the identifier is another field",
+        ),
+        (
+            r#""counter_errors": "joined""#,
+            r#""counter_errors": "merged""#,
+            "/judge/counter_errors: `merged` is not a way to report counter errors (expected \
+             `apart` or `joined`)",
+        ),
+        (
+            r#""out_of_range": "keeps_baseline""#,
+            r#""out_of_range": "resets""#,
+            "/judge/out_of_range: `resets` is not what a step out of range does (expected \
+             `moves_baseline` or `keeps_baseline`)",
+        ),
+        (
+            cell,
+            r#""cell": {"field": "length", "sender": "sender"}"#,
+            "/cell/field: the cell field `length` is not split: a cell names parts of a split field",
+        ),
+        (
+            cell,
+            r#""cell": {"field": "cell", "sender": "origin"}"#,
+            "/cell/sender: the field `cell` has no part called `origin`",
+        ),
+        (
+            cell,
+            r#""cell": {"field": "cell", "kind": "kind", "result": "kind"}"#,
+            "/cell/result: the part `kind` is named twice in the cell",
+        ),
+        // The rules a profile may state beside these.
+        (
+            cover,
+            r#""cover": ["ident", "@lead"]"#,
+            "/crc/cover/1: `@lead` is the body before the header, and this profile's header starts \
+             the frame: frame.header_offset is 0",
+        ),
+        (
+            r#""max_gap_ceiling": 12"#,
+            r#""max_gap_ceiling": 12, "baseline": 256"#,
+            "/counter/baseline: baseline is 0 to 255 for the 1-byte counter `counter`, this one is \
+             256",
+        ),
+        (
+            r#""out_of_range": "keeps_baseline""#,
+            r#""out_of_range": "keeps_baseline", "expect": [{"field": "counter"}]"#,
+            "/judge/expect/0/field: `counter` is the crc, length or counter field, each judged by a \
+             rule of its own",
+        ),
+        (
+            r#""out_of_range": "keeps_baseline""#,
+            r#""out_of_range": "keeps_baseline", "expect": [{"field": "ident"}]"#,
+            "/judge/expect/0/field: `ident` is the identifier, which `ident` judges",
+        ),
+        (
+            r#""out_of_range": "keeps_baseline""#,
+            r#""out_of_range": "keeps_baseline", "expect": [{"field": "cell"}, {"field": "cell"}]"#,
+            "/judge/expect/1/field: the field `cell` is listed twice",
+        ),
+        (
+            r#""out_of_range": "keeps_baseline""#,
+            r#""out_of_range": "keeps_baseline", "expect": [{"field": "cell", "parts": ["zzz"]}]"#,
+            "/judge/expect/0/parts/0: the field `cell` has no part called `zzz`",
+        ),
+        (
+            r#""out_of_range": "keeps_baseline""#,
+            r#""out_of_range": "keeps_baseline", "expect": [{"field": "cell", "parts": ["kind", "kind"]}]"#,
+            "/judge/expect/0/parts/1: the part `kind` is listed twice",
+        ),
+        (
+            r#""name": "syn-left","#,
+            r#""name": "syn-left", "frame": {"header_offset": "0xFFFFFFFFFFFFFFFF"},"#,
+            "/frame/header_offset: the header offset 18446744073709551615 is too large",
+        ),
+        (
+            r#""name": "syn-left","#,
+            r#""name": "syn-left", "frame": {"min_bytes": 3},"#,
+            "/frame/min_bytes: min_bytes is at least the header's 15 bytes, this one is 3",
+        ),
+        (
+            r#""name": "syn-left","#,
+            r#""name": "syn-left", "frame": {"header_offset": 2, "max_bytes": 3},"#,
+            "/frame/max_bytes: max_bytes is at least the 17 bytes up to the header's end, this one \
+             is 3",
+        ),
+        (
+            r#""name": "syn-left","#,
+            r#""name": "syn-left", "frame": {"min_bytes": 40, "max_bytes": 20},"#,
+            "/frame/min_bytes: min_bytes 40 is above max_bytes 20: no frame would fit",
+        ),
+    ];
+    let mut texts: Vec<(&str, String, &str)> = rows
+        .iter()
+        .map(|&(from, to, held)| (to, said(Profile::parse(&swap(LEFT, from, to))), held))
+        .collect();
+    let counter = r#""counter": {"field": "counter", "max_gap": 2, "timeout_ms": 100}"#;
+    let parts_of_a_plain_field = swap(
+        DERIVED_FIELD,
+        counter,
+        r#""counter": {"field": "counter", "max_gap": 2, "timeout_ms": 100},
+           "judge": {"expect": [{"field": "tag", "parts": ["a"]}]}"#,
+    );
+    texts.push((
+        "parts of a field that is not split",
+        said(Profile::parse(&parts_of_a_plain_field)),
+        "/judge/expect/0/parts: the field `tag` is not split: leave `parts` out to judge it whole",
+    ));
+    let no_fields = r#"{"name": "p", "fields": [], "crc": {}, "length": {}, "counter": {}}"#;
+    texts.push((
+        no_fields,
+        said(Profile::parse(no_fields)),
+        "/fields: a profile has 1 to 32 fields, this one has 0",
+    ));
+    texts.push((
+        "a text that is not JSON",
+        shown(DocError::Syntax {
+            offset: 7,
+            expected: "a value",
+        }),
+        "not JSON at byte 7: expected a value",
+    ));
+    // The profile checks a CRC's width before the engine does, so the
+    // engine's own words for it are reached only through the engine.
+    texts.push((
+        "a CRC engine of 7 bits",
+        said(Crc::new(CrcParams {
+            width: 7,
+            poly: 0,
+            init: 0,
+            refin: false,
+            refout: false,
+            xorout: 0,
+        })),
+        "a CRC width of 7 bits is not supported (the engine implements 8, 16, 32 and 64)",
+    ));
+    assert_texts(&texts);
+}
+
+#[test]
+fn the_values_of_a_frame_are_refused_in_these_words() {
+    let profile = left();
+    let cell: &[(&str, u64)] = &[("kind", 1), ("result", 2)];
+    let with_ident = |ident: &[(&str, u64)]| {
+        Values::new()
+            .parts("ident", ident)
+            .parts("cell", cell)
+            .address(ADDR_A)
+            .whole("counter", 1)
+    };
+    let whole = || left_values(ADDR_A).whole("counter", 1);
+    let rows = [
+        (
+            "a name that is no field",
+            whole().whole("nope", 1),
+            "/nope: no field is called `nope`",
+        ),
+        (
+            "the CRC stated",
+            whole().whole("crc", 0),
+            "/crc: the crc field `crc` is computed: leave it out",
+        ),
+        (
+            "the length stated",
+            whole().whole("length", 0),
+            "/length: the length field `length` is computed: leave it out",
+        ),
+        (
+            "a field twice",
+            whole().whole("counter", 2),
+            "/counter: the field `counter` is supplied twice",
+        ),
+        (
+            "a derived part and no address",
+            Values::new()
+                .parts("ident", &[("sys", 1), ("mid", 2)])
+                .parts("cell", cell)
+                .whole("counter", 1),
+            "no `@address` is stated, and the part `sender` of `cell` is derived from it",
+        ),
+        (
+            "a field left out",
+            Values::new()
+                .parts("cell", cell)
+                .address(ADDR_A)
+                .whole("counter", 1),
+            "no value for the field `ident`",
+        ),
+        (
+            "a number for a split field",
+            Values::new()
+                .whole("ident", 5)
+                .parts("cell", cell)
+                .address(ADDR_A)
+                .whole("counter", 1),
+            "/ident: the field `ident` is split into parts: supply an object with sys, mid",
+        ),
+        (
+            "a value wider than its field",
+            left_values(ADDR_A).whole("counter", 256),
+            "/counter: 256 does not fit the 1-byte field `counter`",
+        ),
+        (
+            "parts for a plain field",
+            left_values(ADDR_A).parts("counter", &[("a", 1)]),
+            "/counter: the field `counter` is not split: supply a number",
+        ),
+        (
+            "a part the field has not",
+            with_ident(&[("sys", 1), ("mid", 2), ("zzz", 3)]),
+            "/ident/zzz: the field `ident` has no part called `zzz`",
+        ),
+        (
+            "a part twice",
+            with_ident(&[("sys", 1), ("sys", 2)]),
+            "/ident/sys: the part `sys` is supplied twice",
+        ),
+        (
+            "a derived part stated",
+            Values::new()
+                .parts("ident", &[("sys", 1), ("mid", 2)])
+                .parts("cell", &[("kind", 1), ("result", 2), ("sender", 5)])
+                .address(ADDR_A)
+                .whole("counter", 1),
+            "/cell/sender: the part `sender` of `cell` is derived from `@address`: leave it out",
+        ),
+        (
+            "a part left out",
+            with_ident(&[("sys", 1)]),
+            "/ident: no value for the part `mid` of `ident`",
+        ),
+        (
+            "a value wider than its part",
+            with_ident(&[("sys", 0x1000), ("mid", 2)]),
+            "/ident/sys: 4096 does not fit the 12-bit part `sys` of `ident`",
+        ),
+    ];
+    let mut texts: Vec<(&str, String, &str)> = rows
+        .iter()
+        .map(|(what, values, held)| (*what, said(build(&profile, values, b"x")), *held))
+        .collect();
+
+    // The header is 15 bytes, so this body makes the first length past two bytes.
+    texts.push((
+        "a body the length field cannot count",
+        said(build(&profile, &whole(), &vec![0u8; 65_521])),
+        "a body of 65521 bytes makes the length 65536, which does not fit the 2-byte length \
+         field `length` (largest 65535)",
+    ));
+    texts.push((
+        "a frame shorter than the header",
+        said(open(&profile, &[0u8; 3])),
+        "the frame is 3 bytes and the header alone is 15",
+    ));
+    texts.push((
+        "the value a computed field is expected to carry",
+        said(logical_value(&profile, profile.crc().field, &whole())),
+        "/crc: the field `crc` is computed: it has no value to expect",
+    ));
+
+    let derived = Profile::parse(DERIVED_FIELD).expect("the derived-field profile is valid");
+    texts.push((
+        "a derived field stated",
+        said(build(
+            &derived,
+            &Values::new().whole("counter", 1).whole("tag", 5).address(1),
+            b"x",
+        )),
+        "/tag: the field `tag` is derived from `@address`: leave it out",
+    ));
+    texts.push((
+        "a derived field and no address",
+        said(build(&derived, &Values::new().whole("counter", 1), b"x")),
+        "no `@address` is stated, and the field `tag` is derived from it",
+    ));
+
+    // The value one part is expected to carry, read without the rest of its field.
+    let (ident, cell_field) = (2, 4);
+    let part_rows = [
+        (
+            "a number for a split field",
+            (ident, 0, Values::new().whole("ident", 5)),
+            "/ident: the field `ident` is split into parts: supply an object",
+        ),
+        (
+            "a part the field has not",
+            (ident, 0, Values::new().parts("ident", &[("zzz", 1)])),
+            "/ident/zzz: the field `ident` has no part called `zzz`",
+        ),
+        (
+            "a part twice",
+            (
+                ident,
+                0,
+                Values::new().parts("ident", &[("sys", 1), ("sys", 2)]),
+            ),
+            "/ident/sys: the part `sys` is supplied twice",
+        ),
+        (
+            "a derived part stated",
+            (cell_field, 0, Values::new().parts("cell", &[("sender", 5)])),
+            "/cell/sender: the part `sender` of `cell` is derived from `@address`: leave it out",
+        ),
+        (
+            "a derived part and no address",
+            (cell_field, 2, Values::new()),
+            "no `@address` is stated, and the part `sender` of `cell` is derived from it",
+        ),
+        (
+            "the part left out",
+            (ident, 1, Values::new().parts("ident", &[("sys", 1)])),
+            "/ident: no value for the part `mid` of `ident`",
+        ),
+        (
+            "a value wider than the part",
+            (ident, 0, Values::new().parts("ident", &[("sys", 0x1000)])),
+            "/ident/sys: 4096 does not fit the 12-bit part `sys` of `ident`",
+        ),
+    ];
+    for (what, (field, part, values), held) in &part_rows {
+        texts.push((
+            *what,
+            said(part_value(&profile, *field, *part, values)),
+            *held,
+        ));
+    }
+    assert_texts(&texts);
+}
+
+#[test]
+fn an_expectation_is_refused_in_these_words() {
+    let profile = left();
+    let opened = open(&profile, &frame(&profile, &left_values(ADDR_A), 1, b"x")).expect("opens");
+    let rows = [
+        (
+            "a name that is no field",
+            Values::new().whole("nope", 1),
+            "/nope: no field is called `nope`",
+        ),
+        (
+            "the CRC stated",
+            Values::new().whole("crc", 1),
+            "/crc: the crc field `crc` is judged by `crc_ok`: leave it out",
+        ),
+        (
+            "the length stated",
+            Values::new().whole("length", 1),
+            "/length: the length field `length` is judged by `length_matches_frame`: leave it out",
+        ),
+        (
+            "a field twice",
+            Values::new().whole("counter", 1).whole("counter", 1),
+            "/counter: the field `counter` is stated twice",
+        ),
+        (
+            "a number for a split field",
+            Values::new().whole("ident", 5),
+            "/ident: the field `ident` is split into parts: state an object with some of sys, mid",
+        ),
+        (
+            "a value wider than its field",
+            Values::new().whole("counter", 256),
+            "/counter: 256 does not fit the 1-byte field `counter`",
+        ),
+        (
+            "parts for a plain field",
+            Values::new().parts("counter", &[("a", 1)]),
+            "/counter: the field `counter` is not split: state a number",
+        ),
+        (
+            "a part the field has not",
+            Values::new().parts("ident", &[("zzz", 1)]),
+            "/ident/zzz: the field `ident` has no part called `zzz`",
+        ),
+        (
+            "a part twice",
+            Values::new().parts("ident", &[("sys", 1), ("sys", 1)]),
+            "/ident/sys: the part `sys` is stated twice",
+        ),
+        (
+            "a value wider than its part",
+            Values::new().parts("ident", &[("sys", 0x1000)]),
+            "/ident/sys: 4096 does not fit the 12-bit part `sys` of `ident`",
+        ),
+    ];
+    let texts: Vec<(&str, String, &str)> = rows
+        .iter()
+        .map(|(what, expected, held)| (*what, said(expect(&profile, expected, &opened)), *held))
+        .collect();
+    assert_texts(&texts);
+}
+
+#[test]
+fn a_receiver_and_a_sender_refuse_in_these_words() {
+    let too_long = || BuildError::PayloadTooLong {
+        payload_bytes: 70_000,
+        length: 70_015,
+        field: String::from("length"),
+        field_bytes: 2,
+        max: 65_535,
+    };
+    let too_long_text = "a body of 70000 bytes makes the length 70015, which does not fit the \
+                         2-byte length field `length` (largest 65535)";
+    let stated = || SendError::CounterStated {
+        field: String::from("counter"),
+    };
+    let width = CounterWidthError {
+        counter: 256,
+        counter_bytes: 1,
+    };
+    let frame_size = |min_bytes, max_bytes| BuildError::FrameSize {
+        frame_bytes: 30,
+        min_bytes,
+        max_bytes,
+    };
+    let texts = [
+        (
+            "a counter wider than the judge's",
+            shown(width),
+            String::from("the counter 256 does not fit the judge's 1-byte counter"),
+        ),
+        (
+            "a receiver's expected values",
+            shown(NewError::Expected(BuildError::Values(DocError::invalid(
+                "/ident", "why",
+            )))),
+            String::from("expected: /ident: why"),
+        ),
+        (
+            "a receiver's gap",
+            shown(NewError::MaxGap {
+                given: 13,
+                limit: 12,
+            }),
+            String::from("max_gap is 1 to 12 under this profile, this one is 13"),
+        ),
+        (
+            "a receiver's slots",
+            shown(NewError::TooManySlots { slots: 9, limit: 8 }),
+            String::from("9 sender slots asked for, and the build allows at most 8"),
+        ),
+        (
+            "a receiver's stream",
+            shown(ReceiveError::NoSuchStream {
+                stream: 2,
+                streams: 1,
+            }),
+            String::from("stream 2 is not one of the receiver's 1 streams"),
+        ),
+        (
+            "a receiver's counter",
+            shown(ReceiveError::Counter(width)),
+            String::from("the counter 256 does not fit the judge's 1-byte counter"),
+        ),
+        (
+            "a sender's build",
+            shown(SendError::Build(too_long())),
+            String::from(too_long_text),
+        ),
+        (
+            "a sender's counter stated",
+            shown(stated()),
+            String::from(
+                "/counter: the sender keeps the counter field `counter`, so the values must not \
+                 state it",
+            ),
+        ),
+        (
+            "a sender's counter value",
+            shown(SendError::CounterDoesNotFit {
+                value: 300,
+                max: 255,
+            }),
+            String::from("the counter value 300 does not fit the counter field (largest 255)"),
+        ),
+        (
+            "a sender's stream",
+            shown(SendError::NoSuchStream {
+                stream: 2,
+                streams: 1,
+            }),
+            String::from("stream 2 is not one of the sender's 1 streams"),
+        ),
+        (
+            "a sender's buffer",
+            shown(SendError::Capacity { need: 20, have: 19 }),
+            String::from("the frame is 20 bytes and the buffer it is written into holds 19"),
+        ),
+        (
+            "a sender's last value",
+            shown(SendError::Spent {
+                stream: 0,
+                max: 255,
+            }),
+            String::from(
+                "stream 0 has sent its largest counter value, 255, and this sender does not wrap: \
+                 no frame is built",
+            ),
+        ),
+        (
+            "a sender's cell part the profile does not name",
+            shown(SendError::NoCellPart { part: "kind" }),
+            String::from(
+                "the profile's message cell names no kind part, so a frame cannot state one",
+            ),
+        ),
+        (
+            "a sender's cell part that is derived",
+            shown(SendError::CellPartDerived { part: "sender" }),
+            String::from(
+                "the sender part of the message cell is derived from the node's address, so a \
+                 frame cannot state it",
+            ),
+        ),
+        (
+            "a sender's cell value",
+            shown(SendError::CellValueDoesNotFit {
+                part: "kind",
+                value: 9,
+                max: 3,
+            }),
+            String::from("the kind value 9 does not fit its part of the message cell (largest 3)"),
+        ),
+        (
+            "a body shorter than what the header follows",
+            shown(BuildError::PayloadShorterThanOffset {
+                payload_bytes: 1,
+                header_offset: 2,
+            }),
+            String::from(
+                "a body of 1 bytes is shorter than the 2 bytes the profile places before the header",
+            ),
+        ),
+        (
+            "a frame outside both bounds",
+            shown(frame_size(Some(40), Some(50))),
+            String::from("a frame of 30 bytes is outside the profile's frame of 40 to 50 bytes"),
+        ),
+        (
+            "a frame under the least",
+            shown(frame_size(Some(40), None)),
+            String::from("a frame of 30 bytes is outside the profile's frame of at least 40 bytes"),
+        ),
+        (
+            "a frame over the most",
+            shown(frame_size(None, Some(20))),
+            String::from("a frame of 30 bytes is outside the profile's frame of at most 20 bytes"),
+        ),
+        (
+            "a frame outside bounds the profile does not state",
+            shown(frame_size(None, None)),
+            String::from("a frame of 30 bytes is outside the profile's frame"),
+        ),
+        (
+            "a frame that ends before its header does",
+            shown(OpenError::ShortOfHeaderEnd {
+                have: 5,
+                header_offset: 2,
+                need: 17,
+            }),
+            String::from(
+                "the frame is 5 bytes and its header, after 2 bytes of the body, ends at byte 17",
+            ),
+        ),
+        (
+            "a sender not made for its values",
+            describe(&SendError::Build(too_long())),
+            format!("values: {too_long_text}"),
+        ),
+        (
+            "a sender not made for a stated counter",
+            describe(&stated()),
+            String::from(
+                "values: /counter: the sender keeps the counter field `counter`, so the values \
+                 must not state it",
+            ),
+        ),
+        (
+            "a sender not made for no stream",
+            describe(&SendError::NoStreams),
+            String::from("a sender keeps at least one stream"),
+        ),
+    ];
+    let texts: Vec<(&str, String, &str)> = texts
+        .iter()
+        .map(|(what, said, held)| (*what, said.clone(), held.as_str()))
+        .collect();
+    assert_texts(&texts);
 }

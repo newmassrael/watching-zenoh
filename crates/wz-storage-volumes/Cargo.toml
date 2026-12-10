@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# wz-storage-volumes -- the volume a host of the storage manager resolves a name to.
+#
+# A backend's name and its parameters, or a volume a storage manager's document declares, resolve
+# here to one of this build's volumes: the in-memory one wz-storage carries, the filesystem volume
+# (wz-storage-filesystem) and a volume loaded from a library at run time (`dynamic_volume`). None
+# names a session, so the tokio engine's manager and the Rust API's (wz-storage-host) resolve the
+# same names to the same volumes. They need the standard library, which the no_std storage plane
+# does not carry, hence a crate of their own beside it.
+
+[package]
+name = "wz-storage-volumes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "The wz storage volume a backend's name or a declared volume resolves to, on either engine."
+
+[features]
+# The filesystem volume as the backend `fs`.
+storage-backend-filesystem = ["dep:wz-storage-filesystem"]
+# A volume loaded from a library at run time (`dynamic_volume`): `dlopen` and the volume ABI the
+# library is built against. Unix only, as the loader is.
+storage-mgr-dynamic-volume-loading = ["dep:libloading", "dep:wz-volume-abi"]
+# The volume a storage manager's document declares (`volume_build::build_declared_volume`), read
+# by wz-storage's reader of that document.
+adminspace-config-hotreload = ["wz-storage/adminspace-config-hotreload"]
+
+[dependencies]
+# The `Volume` and `StorageBackend` seam, the stored data and the storage's config.
+wz-storage = { path = "../wz-storage" }
+# The sample hints a loaded volume's rows carry and the JSON5 value of a declaration.
+wz-session-core = { path = "../wz-session-core" }
+# What a loaded volume reports of a row it could not take.
+log = "0.4"
+# The filesystem volume.
+wz-storage-filesystem = { path = "../wz-storage-filesystem", optional = true }
+# The host<->volume C ABI contract, linked here and, independently, by every volume library.
+wz-volume-abi = { path = "../wz-volume-abi", optional = true }
+
+[target.'cfg(unix)'.dependencies]
+# `dlopen` / `dlsym` for the volume loaded at run time.
+libloading = { version = "0.8", optional = true }
+
+[dev-dependencies]
+# The directories a loaded volume's tests hand it.
+tempfile = "3"
+# `built_fixture` reads the example cdylibs where the artifact root rule puts the workspace's
+# products, through the rule's one Rust reading.
+wz-codegen-build = { path = "../wz-codegen-build" }
+
+[lints]
+workspace = true

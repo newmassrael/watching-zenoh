@@ -4,6 +4,11 @@
 //! `z8-expectation`: the tables of what upstream's tests and example programs must still do
 //! against the patched graph, and the verdicts that hold a measurement to them.
 //!
+//! `scripts/run-ci.sh` runs this gate as `scripts/wz-verify.sh z8_expectation_gate`, in place of
+//! its script. The script stays for `--check` and `--check-examples`, which grade a report a lane
+//! wrote, and for the modules that import it (`scripts/host-bench/ap_matrix`, `z8_upstream_suite`),
+//! until they are ported.
+//!
 //! The port of `scripts/lib/z8_expectation_gate.py`, whose docstring states both tables and every
 //! verdict. `--selftest` (the parsers and the verdicts on text, and the committed tables) and
 //! `--names` print what the script prints.
@@ -30,8 +35,16 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Docstring, Gate, Origin, Reads, Report};
 use crate::text::py_str;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &["docs/z8-examples-expected.tsv", "docs/z8-expected.tsv"],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 /// The table of the test bridge, from the root.
 pub const EXPECTED: &str = "docs/z8-expected.tsv";
@@ -968,7 +981,7 @@ const CLI: Cli = Cli::new(&[
 .raw_description();
 
 /// The script's docstring, which its help prints as written.
-const DOC: &str = r##"R3934 (no register item) -- Z8 (docs/zenoh-api-on-the-engine.md, section 6): what upstream's tests,
+const DOC: Docstring = r##"R3934 (no register item) -- Z8 (docs/zenoh-api-on-the-engine.md, section 6): what upstream's tests,
 its ecosystem crate and its example programs must still do against the patched graph.
 
 `z8_upstream_suite.py` measures the graph in two bridges, and each writes a report that nobody would
@@ -1031,8 +1044,22 @@ pub struct Z8Expectation;
 pub const GATE: &dyn Gate = &Z8Expectation;
 
 impl Gate for Z8Expectation {
-    fn python(&self) -> &'static str {
-        "scripts/lib/z8_expectation_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/z8_expectation_gate.py")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    /// The rows and scenarios the Z8 lane runs, every one.
+    #[cfg(test)]
+    fn lane_forms(&self) -> &'static [&'static [&'static str]] {
+        &[&["--names", "--all"], &["--names", "--examples", "--all"]]
     }
 
     /// The static lane runs the selftest, which holds the committed tables; `--check REPORT`
@@ -1086,6 +1113,12 @@ mod tests {
         selftest_examples, selftest_tests, shlex_split, BAD_SCENARIOS, CLI,
     };
     use std::collections::BTreeMap;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "z8_expectation_gate");
+    }
 
     #[test]
     fn z8_expectation_gate_test_bridge_cases_hold() {

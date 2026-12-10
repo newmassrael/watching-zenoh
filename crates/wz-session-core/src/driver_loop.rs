@@ -629,8 +629,8 @@ pub const RX_LENT_ONLY: bool = cfg!(feature = "rx-lent-only");
 /// Frame) has no record to hand, so a test of a table that is handed frames needs one.
 // Its callers are the tests of the tables, each under the features of its own table: the limits'
 // (a queryable), the observer's (a Push it routes, a subscriber's interest, a liveliness get), and
-// the group reply sink's. The table tests of `pubsub` and `slot_observer` need a Push and a
-// `pubsub-put`, which the observer's clause holds.
+// the group reply sink's, and the faces' tokens over one shared half. The table tests of `pubsub`
+// and `slot_observer` need a Push and a `pubsub-put`, which the observer's clause holds.
 #[cfg(all(
     test,
     feature = "alloc",
@@ -657,6 +657,11 @@ pub const RX_LENT_ONLY: bool = cfg!(feature = "rx-lent-only");
             feature = "declare-final",
             feature = "storage-profile",
             any(feature = "liveliness-token", feature = "declare-subscriber")
+        ),
+        all(
+            feature = "shared-application-half",
+            feature = "liveliness-subscriber",
+            feature = "liveliness-token"
         )
     )
 ))]
@@ -697,6 +702,11 @@ pub(crate) fn deliver_frame(
             feature = "declare-final",
             feature = "storage-profile",
             any(feature = "liveliness-token", feature = "declare-subscriber")
+        ),
+        all(
+            feature = "shared-application-half",
+            feature = "liveliness-subscriber",
+            feature = "liveliness-token"
         )
     )
 ))]
@@ -790,6 +800,11 @@ mod lent_delivery {
                     feature = "declare-final",
                     feature = "storage-profile",
                     any(feature = "liveliness-token", feature = "declare-subscriber")
+                ),
+                all(
+                    feature = "shared-application-half",
+                    feature = "liveliness-subscriber",
+                    feature = "liveliness-token"
                 )
             )
         ),
@@ -1198,6 +1213,25 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         self
     }
 
+    /// `sample`, a sample lent of this record, its payload named as its range of the frame the
+    /// record lies in (`Self::frame`, `sink::SampleRef::in_frame`): unchanged for a
+    /// record that lies in no shared frame, and in a build that shares none, where it is the
+    /// sample as it was.
+    #[inline(always)]
+    pub fn place_in_frame<'s>(
+        &self,
+        sample: crate::sink::SampleRef<'s>,
+    ) -> crate::sink::SampleRef<'s>
+    where
+        'f: 's,
+    {
+        #[cfg(feature = "rx-shared-bytes")]
+        if let Some(frame) = self.frame {
+            return sample.in_frame(frame);
+        }
+        sample
+    }
+
     /// Whether the carrying frame rode the reliable channel.
     pub fn reliable(&self) -> bool {
         self.reliable
@@ -1409,6 +1443,14 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     #[cfg(feature = "codec-request")]
     pub fn request(&self) -> Option<&'a wz_codecs::request::RequestView<'f>> {
         self.request_read().map(|request| &request.view)
+    }
+
+    /// The bytes the Request occupies where its frame lies, as its reader read them: what a reader
+    /// that dispatches it later keeps, to lend it again
+    /// (`crate::network_message::lend_kept_request`). `None` when the record is of another kind.
+    #[cfg(feature = "codec-request")]
+    pub fn request_wire(&self) -> Option<&'f [u8]> {
+        self.request_read().map(|request| request.wire)
     }
 
     /// The Request as the reader read it: its view, and the extensions its dispatch reads, picked
@@ -1710,6 +1752,13 @@ pub trait EventSink {
     /// buffer until it drops. Defaults to dropping it, which gives the buffer back at once.
     fn end_rejoined(&mut self, _message: crate::byte_cells::KeptBytes) {}
 
+    /// Whether a walk of a face's read reads another unit of the link's input
+    /// (`face_read::FaceRead::walk`): a sink whose session closed reads none past the unit it was
+    /// handed. Asked only by a walk, between two units. Defaults to `true`.
+    fn reads_on(&self) -> bool {
+        true
+    }
+
     /// Walk the records of a payload lent where it lies (`walk`) into this sink, each handed
     /// before the next is decoded: how far the walk read, and whether it stopped before a record
     /// this sink took no further (`walk` allowing it). What every lent `Frame` and rejoined
@@ -1999,8 +2048,14 @@ pub(crate) fn report_lent_record<'f, S: EventSink + ?Sized>(
         ..
     } = place;
     if let Some(record) = lent_in_place(one, reliable, sn, priority) {
+        // The frame is set in place, as the QoS is below, for the reason given there: a build
+        // that reads no kind of record (a Push codec without `rx-push`) has none to make.
         #[cfg(feature = "rx-shared-bytes")]
-        let record = record.lying_in(frame);
+        let record = {
+            let mut record = record;
+            record.frame = frame;
+            record
+        };
         #[cfg(all(
             feature = "codec-frame",
             feature = "session-multicast",
@@ -2915,6 +2970,13 @@ pub(crate) fn walk_rejoined<F: EventSink + ?Sized>(
     if let ChainBytes::Kept(kept) = &chain {
         sink.lend_rejoined(kept);
     }
+    // A chain lent as shared storage is the frame its records lie in, so a keeper of what one
+    // carries takes a range of it rather than a copy.
+    #[cfg(feature = "rx-shared-bytes")]
+    let frame = match &chain {
+        ChainBytes::Lent(bytes) => Some(bytes),
+        _ => None,
+    };
     // A chain the session names no namespace for is admitted by `()`, which keeps every
     // record: the one ingress either walk below is handed.
     #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
@@ -2974,6 +3036,8 @@ pub(crate) fn walk_rejoined<F: EventSink + ?Sized>(
             feature = "storage-profile"
         ))]
         let walk = walk.with_aliases(aliases);
+        #[cfg(feature = "rx-shared-bytes")]
+        let walk = walk.with_frame(frame);
         sink.walk_lent(walk)
     };
     // A build without it stages a link's fragments alone, walked as a `Frame`'s records are.
@@ -2999,6 +3063,9 @@ pub(crate) fn walk_rejoined<F: EventSink + ?Sized>(
         rules,
         chain.as_slice(),
         crate::drive::RecordCarrier::rejoined(reliable, sn, priority),
+        #[cfg(feature = "rx-shared-bytes")]
+        frame,
+        #[cfg(not(feature = "rx-shared-bytes"))]
         crate::drive::UnitFrame::default(),
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
         count,
@@ -3265,8 +3332,13 @@ mod record_view_tests {
     ))]
     #[test]
     fn a_lent_declare_made_whole_is_the_declaration_its_frame_carried() {
-        let sent = crate::declare_build::build_declare_subscriber(7, 0, Some("a/b"))
-            .expect("a subscriber declaration");
+        let sent = crate::declare_build::build_declare_subscriber(
+            crate::policy::DeclareQosExt::Stamped,
+            7,
+            0,
+            Some("a/b"),
+        )
+        .expect("a subscriber declaration");
         let wire = sent.try_as_borrowed().expect("a view").encode_to_vec();
         let view = wz_codecs::declare::DeclareView::decode(
             &mut sce_forge_runtime::codec::SceCursor::new(&wire),
@@ -3378,11 +3450,16 @@ mod admission_tests {
     #[test]
     fn a_record_the_host_refuses_is_handed_nowhere() {
         use sce_forge_runtime::codec::SceCursor;
-        let wire = crate::declare_build::build_declare_subscriber(9, 0, Some("home/sub"))
-            .expect("build")
-            .try_as_borrowed()
-            .expect("a borrowed view")
-            .encode_to_vec();
+        let wire = crate::declare_build::build_declare_subscriber(
+            crate::policy::DeclareQosExt::Stamped,
+            9,
+            0,
+            Some("home/sub"),
+        )
+        .expect("build")
+        .try_as_borrowed()
+        .expect("a borrowed view")
+        .encode_to_vec();
         let declare = wz_codecs::declare::DeclareView::decode(&mut SceCursor::new(&wire))
             .expect("it decodes");
         for refuses in [false, true] {
@@ -3425,11 +3502,16 @@ mod admission_tests {
     #[test]
     fn a_record_admitted_with_a_qos_is_handed_carrying_it() {
         use sce_forge_runtime::codec::SceCursor;
-        let wire = crate::declare_build::build_declare_subscriber(9, 0, Some("home/sub"))
-            .expect("build")
-            .try_as_borrowed()
-            .expect("a borrowed view")
-            .encode_to_vec();
+        let wire = crate::declare_build::build_declare_subscriber(
+            crate::policy::DeclareQosExt::Stamped,
+            9,
+            0,
+            Some("home/sub"),
+        )
+        .expect("build")
+        .try_as_borrowed()
+        .expect("a borrowed view")
+        .encode_to_vec();
         let declare = wz_codecs::declare::DeclareView::decode(&mut SceCursor::new(&wire))
             .expect("it decodes");
         let gives = crate::sample::QosLevel::from_parts(
@@ -3558,6 +3640,82 @@ mod frame_extensions_tests {
             alloc::format!("{copy:?}"),
             alloc::format!("{:?}", [unit(0x01), unit(0x02)]),
             "read as the list of its entries"
+        );
+    }
+}
+
+/// A message rejoined in shared storage is the frame its records lie in.
+#[cfg(all(
+    test,
+    feature = "rx-shared-bytes",
+    feature = "reassembly",
+    feature = "session-unicast",
+    feature = "codec-frame",
+    feature = "codec-request"
+))]
+mod rejoined_frame_tests {
+    use super::{walk_rejoined, ChainFace, IterationEvent};
+    use crate::link::RxBytes;
+    use crate::reassembly_dispatch::ChainBytes;
+    use alloc::vec::Vec;
+
+    /// Two Requests, as one rejoined message's bytes.
+    fn two_requests() -> Vec<u8> {
+        let key = || crate::wire_key::WireKey::literal("demo/q").expect("a literal key");
+        let mut message = Vec::new();
+        for rid in [1, 2] {
+            let request = crate::request_build::build_request_query(rid, key()).expect("request");
+            message.extend(request.try_as_borrowed().expect("a view").encode_to_vec());
+        }
+        message
+    }
+
+    /// Of each record `walk_rejoined` lends out of `chain`, whether it lies in a frame whose
+    /// bytes start at `at`.
+    fn lying_at(chain: ChainBytes<'_>, at: *const u8) -> Vec<bool> {
+        let mut lying = Vec::new();
+        #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+        let mut count = |_: &crate::network_message::RecordClass<'_>| {};
+        let face = ChainFace::new(
+            crate::ext_admit::ChainRules::BUILD,
+            None,
+            true,
+            #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+            &mut count,
+        );
+        let mut sink = |event: IterationEvent<'_, '_>| {
+            if let IterationEvent::InPlace(record) = event {
+                lying.push(
+                    record
+                        .frame()
+                        .is_some_and(|frame| frame.as_slice().as_ptr() == at),
+                );
+            }
+        };
+        let failed = walk_rejoined(
+            chain,
+            (true, 0, crate::qos::Priority::DEFAULT),
+            face,
+            &mut sink,
+        );
+        assert!(failed.is_none(), "the message walks");
+        lying
+    }
+
+    /// Each record of a message rejoined in shared storage reaches the sink lying in that storage,
+    /// which a keeper of what it carries takes a range of. CONTROL: the same bytes rejoined
+    /// borrowed lend records in no frame. Turned red by `walk_rejoined` walking a lent chain with
+    /// no frame (`LentWalk::with_frame` not reached).
+    #[test]
+    fn each_record_of_a_lent_message_lies_in_it() {
+        let lent = RxBytes::lend(two_requests());
+        let at = lent.as_slice().as_ptr();
+        assert_eq!(lying_at(ChainBytes::Lent(lent), at), [true, true]);
+        let borrowed = two_requests();
+        assert_eq!(
+            lying_at(ChainBytes::Borrowed(&borrowed), borrowed.as_ptr()),
+            [false, false],
+            "CONTROL: a borrowed message is no frame"
         );
     }
 }

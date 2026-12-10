@@ -544,6 +544,7 @@ dependencies = [
  "serde_json",
  "toml",
  "wz-corpus",
+ "wz-plan",
 ]
 
 [[package]]

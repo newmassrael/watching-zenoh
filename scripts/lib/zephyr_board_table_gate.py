@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The gate is its port, run as scripts/wz-verify.sh zephyr_board_table_gate by
+# every caller of the gate. This file stays for the modules that import it
+# until they are ported: lib/admin_node_verdict.py.
 """R3082 (no register item) -- the Zephyr BOARD TABLE and what its grades may claim.
 
 The debt it answers for, open-debt item 867 (and 864, which makes a board an
@@ -238,6 +242,22 @@ def function_body(run_ci: str, name: str) -> str:
     """The text of shell function `name`, up to its closing brace at column 0."""
     m = re.search(rf"^{re.escape(name)}\(\)\s*\{{\n(.*?)^\}}", run_ci, re.M | re.S)
     return m.group(1) if m else ""
+
+
+def lane_text(run_ci: str, name: str) -> str:
+    """The text of shell function `name` and of every function of `run_ci` it calls, to a fixed
+    point: a lane that runs a step as a leg of its ledger hands the command to a helper
+    (`_runci_leg app.boot -- _qz_boot_sentinel ...`), which is where QEMU starts."""
+    defined = set(re.findall(r"^([A-Za-z_]\w*)\(\)\s*\{", run_ci, re.M))
+    seen, todo, parts = {name}, [name], []
+    while todo:
+        body = function_body(run_ci, todo.pop())
+        parts.append(body)
+        for word in re.findall(r"[A-Za-z_]\w*", body):
+            if word in defined and word not in seen:
+                seen.add(word)
+                todo.append(word)
+    return "\n".join(parts)
 
 
 def hosted_layers(ci_yml: str) -> set[str]:
@@ -640,7 +660,7 @@ def check(table: dict, root: Path = ROOT) -> list[str]:
                 else:
                     # The lane's own body, or a helper it hands the QEMU command
                     # to, must boot the machine the row names.
-                    body = function_body(run_ci, fn)
+                    body = lane_text(run_ci, fn)
                     if not re.search(rf"(?:-machine|-M)\s+{re.escape(machine)}\b", body):
                         out.append(
                             f"{label}: lane {lane} ({fn}) never starts QEMU with "
@@ -739,6 +759,22 @@ layer_qzb_matrix() {
 run_layer Qz layer_qz_boot || overall=1
 run_layer Qzb layer_qzb_matrix || overall=1
 """
+# The QEMU lane as a ledger runs it: the boot is a leg whose helper starts QEMU.
+_FIX_RUN_CI_HELPER = """\
+_qz_boot_leg() {
+    qemu-system-arm -cpu cortex-m3 -machine mps2-an385 -nographic
+}
+layer_qz_boot() {
+    _runci_leg app.boot -- _qz_boot_leg
+}
+layer_qzb_matrix() {
+    :
+}
+run_layer Qz layer_qz_boot || overall=1
+run_layer Qzb layer_qzb_matrix || overall=1
+"""
+# CONTROL: the same helper, which the lane never calls.
+_FIX_RUN_CI_UNCALLED = _FIX_RUN_CI_HELPER.replace("_runci_leg app.boot -- _qz_boot_leg", ":")
 _FIX_CI = "run: bash scripts/run-ci.sh --layer Qz\nrun: bash scripts/run-ci.sh --layer Qzb\n"
 _FIX_KCONFIG = (
     "choice WZ_NET_BACKEND\n"
@@ -842,6 +878,17 @@ def selftest() -> int:
     expect("a QEMU lane nobody registers", t, "not registered")
     t = _good_table(); t["rows"][0]["witness"]["qemu_machine"] = "virt"
     expect("a QEMU lane that boots another machine", t, "never starts QEMU")
+
+    def run_ci(text: str):
+        return lambda root: (root / "scripts/run-ci.sh").write_text(text)
+
+    expect("a QEMU lane whose leg's helper boots the machine is clean", _good_table(), None,
+           run_ci(_FIX_RUN_CI_HELPER))
+    t = _good_table(); t["rows"][0]["witness"]["qemu_machine"] = "virt"
+    expect("a QEMU lane whose leg's helper boots another machine", t, "never starts QEMU",
+           run_ci(_FIX_RUN_CI_HELPER))
+    expect("a helper that boots the machine and that the lane never calls", _good_table(),
+           "never starts QEMU", run_ci(_FIX_RUN_CI_UNCALLED))
     t = _good_table(); t["rows"][1]["network"] = "carrier-pigeon"
     expect("an unknown network", t, "is not one of")
 

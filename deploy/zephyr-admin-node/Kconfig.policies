@@ -6,7 +6,7 @@
 
 menu "wz policies"
 
-comment "Each policy is behaviour beyond upstream; the default of every one is upstream's."
+comment "Each policy is behaviour beyond upstream; the default of every one is zenoh-pico's own."
 comment "Only the policies this image's code reads are here."
 
 config WZ_POLICY_TX_NO_PROGRESS_DEADLINE
@@ -24,7 +24,7 @@ config WZ_POLICY_TX_NO_PROGRESS_DEADLINE
 
 config WZ_POLICY_TX_EXPIRY_KEEPS_SESSION
 	bool "tx-expiry-keeps-session"
-	default n
+	default y
 	help
 	  What happens when a blocking message finds no room within its deadline. Off,
 	  the session is closed as unresponsive and the send reports success. On, the

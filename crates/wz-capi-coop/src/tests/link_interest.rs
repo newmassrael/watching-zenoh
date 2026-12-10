@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 #[cfg(feature = "interest-answer")]
 use wz_capi_port::EntityRow;
-use wz_capi_port::{SessionEngine, SubscriberSink, WireKey};
+use wz_capi_port::{SubscriberSink, WireKey};
 use wz_session_core::interest_build::InterestKinds;
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::SessionPolicy;
@@ -30,6 +30,8 @@ use wz_session_core::WhatAmI;
 
 use super::sim::{each_seed, HandedSession, Sim, StandIn, SESSION_HOST};
 use super::{client_config, config_zid, Command};
+#[cfg(all(feature = "interest-answer", feature = "liveliness"))]
+use super::{sim::STAND_IN_AT, CatchAll};
 use crate::CoopConfig;
 
 /// Where the listener takes its peers.
@@ -94,14 +96,14 @@ fn a_client_dials_the_listener(
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     if sample.keyexpr == FILTER_KEY {
                         count.fetch_add(1, Ordering::SeqCst);
                     }
                 }),
-            },
+            ),
         )
         .expect("the listener declares its subscriber");
     declare(&listener);
@@ -188,14 +190,16 @@ fn a_listener_answers_the_interest_of_a_pico_clients_querier() {
                     "demo/listener/**",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::Queryable {
-                        complete: false,
-                        history: false,
-                        allowed_origin: Locality::Any,
-                        sink: QueryableSink::shared(
-                            |_query: &QueryRef<'_>, _row: wz_capi_port::QueryRow| {},
+                    wz_capi_port::EntityOrder::queryable(
+                        Locality::Any,
+                        false,
+                        false,
+                        QueryableSink::shared(
+                            |_query: &QueryRef<'_>,
+                             _row: wz_capi_port::QueryRow,
+                             _queryable: wz_capi_port::QblId| {},
                         ),
-                    },
+                    ),
                 )
                 .expect("the listener declares its queryable");
         });
@@ -250,14 +254,16 @@ fn a_coop_clients_queriers_match_a_coop_listeners_queryable_as_its_completeness_
                         "demo/listener/**",
                         WireKey::literal(),
                         None,
-                        wz_capi_port::EntityOrder::Queryable {
-                            complete: false,
-                            history: false,
-                            allowed_origin: Locality::Any,
-                            sink: QueryableSink::shared(
-                                |_query: &QueryRef<'_>, _row: wz_capi_port::QueryRow| {},
+                        wz_capi_port::EntityOrder::queryable(
+                            Locality::Any,
+                            false,
+                            false,
+                            QueryableSink::shared(
+                                |_query: &QueryRef<'_>,
+                                 _row: wz_capi_port::QueryRow,
+                                 _queryable: wz_capi_port::QblId| {},
                             ),
-                        },
+                        ),
                     )
                     .expect("the listener declares its queryable");
             });
@@ -285,7 +291,7 @@ fn a_coop_clients_queriers_match_a_coop_listeners_queryable_as_its_completeness_
                     CLIENT_KEY,
                     &WireKey::literal(),
                     ask(),
-                    false,
+                    Locality::Remote,
                     None,
                 )
                 .expect("a session with ids left declares")
@@ -376,10 +382,10 @@ fn subscribe(listener: &HandedSession, key: &str) -> EntityRow {
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-            },
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+            ),
         )
         .expect("the listener declares the subscriber")
         .id
@@ -640,4 +646,102 @@ fn an_interests_end_retires_what_the_face_keeps() {
             "a subscriber declared after its end is not told"
         );
     });
+}
+
+/// A token the session declares on `key`, named whole: its row.
+#[cfg(all(feature = "interest-answer", feature = "liveliness"))]
+fn hold_token(session: &HandedSession, key: &str) -> EntityRow {
+    session
+        .declare_entity_on_wire(
+            key,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::token(),
+        )
+        .expect("the session declares the token")
+        .id
+}
+
+/// The id the wire names the entity `row` by.
+#[cfg(all(feature = "interest-answer", feature = "liveliness"))]
+fn wire_id(session: &HandedSession, row: EntityRow) -> u64 {
+    u64::from(session.entity_id_of(row).expect("the row stands"))
+}
+
+/// A peer the session dialled asks it, as a liveliness get does, for the tokens alive on one key
+/// (CURRENT, tokens alone, not aggregated): the session answers with the token its key meets,
+/// stamped with the Interest's id, and the Interest's `DeclareFinal`, and what it declares and
+/// retracts after the answer reaches that peer as before it. The CONTROL is the two tokens told at
+/// the link's coming up, before the Interest. Turned red by an answer that leaves a dialled face's
+/// Interest unanswered or wedges the face's later sends, by a token the key does not meet, or by a
+/// retraction or a declaration after the answer that the peer is not told.
+#[cfg(all(feature = "interest-answer", feature = "liveliness"))]
+#[test]
+fn a_dialled_peers_token_interest_is_answered_and_later_changes_reach_it() {
+    const ASKED: u64 = 12;
+    const ALIVE: &str = "demo/liveliness/alive";
+    const READY: &str = "demo/liveliness/ready";
+    let tokens = of_tokens();
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let observer =
+            sim.tcp_stand_in_announcing(STAND_IN_AT, 0xc4, WhatAmI::Peer, CatchAll::None);
+        let owner = sim.open_handed_under(
+            SESSION_HOST,
+            CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa2),
+                endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+                initial_interest: true,
+                ..client_config()
+            },
+            answering(),
+        );
+        sim.turns_until("the owner to hold the observer's face", || {
+            owner.faces_up() == 1
+        });
+        let alive = hold_token(&owner, ALIVE);
+        let ready = hold_token(&owner, READY);
+        let (alive_id, ready_id) = (wire_id(&owner, alive), wire_id(&owner, ready));
+        let told = || observer.seen(|s| s.tokens_told.clone());
+        sim.turns_until("CONTROL: the observer is told both tokens", || {
+            let told = told();
+            told.iter().any(|&(_, id)| id == alive_id) && told.iter().any(|&(_, id)| id == ready_id)
+        });
+        observer.send(Command::Ask(ASKED, tokens, ALIVE));
+        sim.turns_until("the DeclareFinal of the token Interest", || {
+            observer.seen(|s| s.interest_finals.contains(&ASKED))
+        });
+        let answered: Vec<u64> = told()
+            .into_iter()
+            .filter(|&(interest, _)| interest == Some(ASKED))
+            .map(|(_, id)| id)
+            .collect();
+        assert_eq!(
+            answered,
+            [alive_id],
+            "the token the Interest's key meets answers it, stamped with its id"
+        );
+        owner.undeclare_entity(alive);
+        sim.turns_until("the retraction of the token after the answer", || {
+            observer.seen(|s| s.undeclared_tokens.contains(&alive_id))
+        });
+        let before = told().len();
+        let again = hold_token(&owner, ALIVE);
+        let again_id = wire_id(&owner, again);
+        sim.turns_until("the token declared again after the answer", || {
+            told()[before..].contains(&(None, again_id))
+        });
+    });
+}
+
+/// What a liveliness get asks: the tokens alive now on its key, each declared alone.
+#[cfg(all(feature = "interest-answer", feature = "liveliness"))]
+fn of_tokens() -> InterestAsk {
+    InterestAsk {
+        kinds: InterestKinds::TOKENS,
+        current: true,
+        future: false,
+        aggregate: false,
+    }
 }

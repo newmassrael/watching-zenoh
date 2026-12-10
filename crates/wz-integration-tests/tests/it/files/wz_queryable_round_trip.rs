@@ -45,18 +45,51 @@
 //! (R121j-5c-e2e-action), but the requester-side dispatch is the
 //! follow-up round.
 
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 
 use wz_integration_tests::common::{
-    emitted_query_rid, line_with, read_captured, wait_for_substring, wz_ap_demo_binary, ChildGuard,
-    PortReservation,
+    assert_demo_binary_newer_than_sources, emitted_query_rid, line_with, read_captured,
+    wait_for_substring, ChildGuard, DemoRun, PortReservation, COOP_RUN, TOKIO_RUN,
+};
+
+/// The engine both demos of a run stand on, and what its lines state of a query.
+struct Engine {
+    /// The demos' engine and the lines every leg reads.
+    run: DemoRun,
+    /// Whether the lines carry the id the query went under: the tokio session numbers its
+    /// queries, and the zenoh API gives a query no id (`zenoh/src/api/queryable.rs` @
+    /// `pub struct Query {`).
+    query_id: bool,
+}
+
+const TOKIO: Engine = Engine {
+    run: TOKIO_RUN,
+    query_id: true,
+};
+
+const COOP: Engine = Engine {
+    run: COOP_RUN,
+    query_id: false,
 };
 
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo bin); Layer E runs via --ignored"]
 fn wz_queryable_round_trip_against_wz_initiator() {
-    let demo = wz_ap_demo_binary();
+    round_trip(&TOKIO);
+}
+
+/// The same round trip with both demos on the cooperative engine: the query reaches the
+/// queryable under its key, and the queryable answers with the reply it was given.
+#[test]
+#[ignore = "binary-dep e2e (wz-ap-demo built with engine-coop); Layer E runs via --ignored"]
+fn wz_queryable_round_trip_on_the_coop_engine() {
+    round_trip(&COOP);
+}
+
+fn round_trip(engine: &Engine) {
+    let demo = (engine.run.demo)();
+    assert_demo_binary_newer_than_sources(&demo);
     let port_res = PortReservation::pick();
     let port = port_res.port();
     let addr = format!("127.0.0.1:{port}");
@@ -73,7 +106,9 @@ fn wz_queryable_round_trip_against_wz_initiator() {
 
     let mut acceptor_child = ChildGuard::wrap(
         "wz-ap-demo acceptor (--listen --queryable)",
-        Command::new(&demo)
+        engine
+            .run
+            .command(&demo)
             .arg("--listen")
             .arg(&addr)
             .arg("--queryable")
@@ -112,7 +147,9 @@ fn wz_queryable_round_trip_against_wz_initiator() {
 
     let mut initiator_child = ChildGuard::wrap(
         "wz-ap-demo initiator (--connect --query)",
-        Command::new(&demo)
+        engine
+            .run
+            .command(&demo)
             .arg("--connect")
             .arg(&addr)
             .arg("--query")
@@ -126,7 +163,7 @@ fn wz_queryable_round_trip_against_wz_initiator() {
 
     let dialed = wait_for_substring(
         &mut initiator_stderr_reader,
-        "connected to",
+        engine.run.dialled,
         Duration::from_secs(5),
     );
     let fire_substr = "QUERYABLE FIRED";
@@ -148,10 +185,11 @@ fn wz_queryable_round_trip_against_wz_initiator() {
 
     if let Err(c) = &dialed {
         panic!(
-            "wz-ap-demo --connect did not log 'connected to' within 5s — initiator \
+            "wz-ap-demo --connect did not log '{}' within 5s — initiator \
              TCP dial against {addr} failed.\n\
              --- captured initiator stderr ---\n{c}\n\
-             --- captured acceptor stderr ---\n{acceptor_captured}"
+             --- captured acceptor stderr ---\n{acceptor_captured}",
+            engine.run.dialled
         );
     }
 
@@ -178,19 +216,21 @@ fn wz_queryable_round_trip_against_wz_initiator() {
     );
     // The id is the one the initiator's `Session::query` took from its
     // session's counter, which its `QUERY EMITTED` line names.
-    let rid = emitted_query_rid(&initiator_captured).unwrap_or_else(|| {
-        panic!(
-            "the initiator logged no whole 'QUERY EMITTED … rid=<n>' line\n\
-             --- initiator stderr ---\n{initiator_captured}"
-        )
-    });
-    let fired_line = line_with(&fired_text, "QUERYABLE FIRED").unwrap_or_default();
-    assert!(
-        fired_line.contains(&format!(" rid={rid} ")),
-        "QUERYABLE FIRED line lacks 'rid={rid}' — the acceptor's responder must \
-         see the Request.rid the initiator sent.\n\
-         --- acceptor stderr ---\n{fired_text}"
-    );
+    if engine.query_id {
+        let rid = emitted_query_rid(&initiator_captured).unwrap_or_else(|| {
+            panic!(
+                "the initiator logged no whole 'QUERY EMITTED … rid=<n>' line\n\
+                 --- initiator stderr ---\n{initiator_captured}"
+            )
+        });
+        let fired_line = line_with(&fired_text, "QUERYABLE FIRED").unwrap_or_default();
+        assert!(
+            fired_line.contains(&format!(" rid={rid} ")),
+            "QUERYABLE FIRED line lacks 'rid={rid}' — the acceptor's responder must \
+             see the Request.rid the initiator sent.\n\
+             --- acceptor stderr ---\n{fired_text}"
+        );
+    }
     assert!(
         fired_text.contains(&format!("keyexpr='{query_keyexpr}'")),
         "QUERYABLE FIRED line lacks keyexpr='{query_keyexpr}' — wildcard pattern \

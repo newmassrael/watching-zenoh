@@ -27,6 +27,9 @@
 //!   zenoh z_get_shm --connect--> [ zenohd, shared memory ] <--connect-- [ wz queryable ]
 //! ```
 //!
+//! The wz end of each leg is a zenoh session of the cooperative engine, opened from a
+//! configuration that enables shared memory as an application opens one.
+//!
 //! The getter leg is direct, because a getter needs no declaration to send a
 //! query. The queryable leg has a ROUTER between the two, because a zenoh peer
 //! routes a query only to queryables it has learned of, and a peer-to-peer
@@ -36,43 +39,38 @@
 //! router's own shared-memory relay on the path.
 //!
 //! Each leg asserts what a node that follows upstream does: the payload arrives, and
-//! it arrives THROUGH shared memory, which the counting resolver shows. The getter
+//! it arrives THROUGH shared memory, which the payload handed to the application shows
+//! (`ZBytes::as_shm`). The getter
 //! leg asks past the end of the queryable's pool, which holds ten chunks and hands
 //! one to every reply, so it also shows that each chunk was given back: a getter
 //! that reads a reply and never releases it gets the first eight or nine answered
 //! and then finds the queryable parked in its allocator (MEASURED, before wz read a
 //! reply at all).
 //!
-//! Requires `ZENOHD_SHM=1 scripts/build-zenohd.sh`, which builds the examples
-//! beside the shared-memory `zenohd`. SKIPs where the oracle is absent: hosted CI
-//! does not provision a source build for it.
+//! Requires the `zenohd-shm` test fixture (scripts/lib/fixtures.toml), which installs the
+//! examples beside the shared-memory `zenohd`; each leg asks for it and fails without it.
 
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use tokio::net::TcpListener;
 use wz_integration_tests::common::{
     read_captured, wait_for_substring, zenoh_shm_example_binary, zenohd_shm_binary, ChildGuard,
     PortReservation, ZENOHD_LISTENER_LINE,
 };
-use wz_runtime_tokio::observer::ApplicationLayerObserver;
-use wz_runtime_tokio::runtime_impl::TokioTime;
-use wz_runtime_tokio::session::{QueryOptions, QueryableOptions, TokioSession};
-use wz_runtime_tokio::session_glue::{drive_session_until_terminal, IterationEvent, WhatAmI};
-use wz_runtime_tokio::session_open::{
-    accept_and_open_session_with_shm, connect_and_open_session, connect_and_open_session_with_shm,
-    DialConfig, DialedLink, DEFAULT_OPEN_TICK_MS,
+use wz_session_core::extshm::ShmDescriptor;
+use wz_shm_host::shm_buffer::{reference_state, ReferenceState};
+use zenoh::bytes::ZBytes;
+use zenoh::handlers::FifoChannelHandler;
+use zenoh::query::{Querier, Reply};
+use zenoh::shm::{
+    PosixShmClient, PosixShmProviderBackend, ProtocolID, SegmentID, ShmClient, ShmClientStorage,
+    ShmProvider, ShmProviderBuilder, ShmSegment, WithProtocolID,
 };
-use wz_runtime_tokio::shm_buffer::{reference_state, IssuedBuffer, ReferenceState};
-use wz_runtime_tokio::shm_reader::ShmReaderResolver;
-use wz_runtime_tokio_test_support::zenoh_interop_session_init_params;
-use wz_session_core::extshm::{ShmDescriptor, ShmResolver};
-use wz_session_core::locator::parse_any_locator;
-use wz_session_core::session_timeouts::SessionTimeouts;
-
-const ITER_CAP: usize = 4096;
+use zenoh::{Config, Session, Wait};
 
 /// What `z_queryable_shm` replies with by default, at the front of a 1024-byte
 /// shared-memory buffer whose remainder is zeros.
@@ -93,18 +91,15 @@ enum GetterValue {
     /// No value: the query this file has always sent.
     None,
     /// This text, in a buffer of the wz getter's own shared-memory provider, through
-    /// `Session::query_shm`.
+    /// `Session::get`.
     Shm(&'static str),
-    /// The same, through a declared querier's `get_shm`.
+    /// The same, through a declared querier's `get`.
     QuerierShm(&'static str),
-    /// The same, through a querier declared on a keyexpr MAPPING: the Query carries
-    /// the mapping's id and not the expression, which the queryable resolves through
-    /// the declaration it was sent first.
+    /// The same, through a querier declared on a key expression the session DECLARED:
+    /// the Query carries the declaration's id and not the expression, which the queryable
+    /// resolves through the declaration it was sent first.
     AliasedQuerierShm(&'static str),
 }
-
-/// The id the aliased leg declares its keyexpr under.
-const QUERY_MAPPING_ID: u16 = 7;
 
 /// The key `z_queryable_shm` declares its queryable on.
 const QUERYABLE_KEY: &str = "demo/example/zenoh-rs-queryable";
@@ -112,91 +107,147 @@ const QUERYABLE_KEY: &str = "demo/example/zenoh-rs-queryable";
 /// What the wz getter sends through shared memory in the leg that asks for it.
 const WZ_QUERY_VALUE: &str = "Query from wz through SHM";
 
-/// The state of the chunk behind each value the wz getter sent through shared
-/// memory, read from its own metadata slot once the reply to that query arrived.
-type ValueStates = Arc<StdMutex<Vec<Option<ReferenceState>>>>;
+/// The default client set's POSIX client, counting the data segments it attaches, so a leg reads
+/// whether the session mapped a peer's segment at all.
+#[derive(Debug)]
+struct CountingPosix {
+    attaches: Arc<AtomicUsize>,
+}
+
+impl WithProtocolID for CountingPosix {
+    fn id(&self) -> ProtocolID {
+        PosixShmClient.id()
+    }
+}
+
+impl ShmClient for CountingPosix {
+    fn attach(&self, segment: SegmentID) -> zenoh::Result<Arc<dyn ShmSegment>> {
+        self.attaches.fetch_add(1, Ordering::SeqCst);
+        PosixShmClient.attach(segment)
+    }
+}
+
+/// A storage of the default client set whose POSIX client counts into `attaches`.
+fn counting_clients(attaches: &Arc<AtomicUsize>) -> Arc<ShmClientStorage> {
+    Arc::new(
+        ShmClientStorage::builder()
+            .with_client(Arc::new(CountingPosix {
+                attaches: attaches.clone(),
+            }))
+            .build(),
+    )
+}
+
+/// A wz peer that looks for nobody, listening on `listen` and dialling `connect` (each an
+/// endpoint or nothing), whose links offer shared memory when `shm` says so.
+fn peer(listen: Option<&str>, connect: Option<&str>, shm: bool) -> Config {
+    let list = |endpoint: Option<&str>| endpoint.map(|e| format!("\"{e}\"")).unwrap_or_default();
+    Config::from_json5(&format!(
+        r#"{{ mode: "peer",
+              listen: {{ endpoints: [{}] }},
+              connect: {{ endpoints: [{}] }},
+              scouting: {{ multicast: {{ enabled: false }} }},
+              transport: {{ shared_memory: {{ enabled: {shm} }} }} }}"#,
+        list(listen),
+        list(connect),
+    ))
+    .expect("a configuration zenoh reads")
+}
+
+/// Whether `session` holds a transport that negotiated shared memory.
+fn negotiated(session: &Session) -> bool {
+    session.info().transports().wait().any(|t| t.is_shm())
+}
+
+/// Where a wz getter sends its queries from.
+enum Asker<'a> {
+    /// `Session::get` on the key.
+    Session(&'a Session),
+    /// A declared querier's `get`.
+    Querier(Querier<'a>),
+}
+
+impl Asker<'_> {
+    /// Send one query, carrying `value` when there is one.
+    fn ask(&self, value: Option<ZBytes>) -> FifoChannelHandler<Reply> {
+        match self {
+            Self::Session(session) => {
+                let get = session.get(QUERYABLE_KEY);
+                match value {
+                    Some(value) => get.payload(value).wait(),
+                    None => get.wait(),
+                }
+            }
+            Self::Querier(querier) => {
+                let get = querier.get();
+                match value {
+                    Some(value) => get.payload(value).wait(),
+                    None => get.wait(),
+                }
+            }
+        }
+        .unwrap_or_else(|e| panic!("the wz getter could not send its query: {e:?}"))
+    }
+}
+
+/// What one ask of the getter leg came back with.
+struct Answer {
+    /// The reply's payload.
+    payload: Vec<u8>,
+    /// Whether the reply was handed up as shared memory.
+    in_shm: bool,
+}
 
 /// Send one query for the queryable's key and wait up to `within` for its first
-/// reply, returning that reply's payload. `None` is no reply in time.
+/// reply. `None` is no reply in time.
 ///
-/// A value in shared memory is held until the reply arrives, and then the state of
-/// its chunk is read: the queryable has by then read the query and, when it let go of
-/// it, given back the reference the descriptor carried, which leaves the owner's own
-/// and no other. The read polls for that, because the queryable replies before it
-/// drops the query. The state is pushed to `states`.
-async fn ask(
-    session: &TokioSession,
+/// A value in shared memory is held by the getter until the reply arrives, and then the
+/// state of its chunk is read: the queryable has by then read the query and, when it let
+/// go of it, given back the reference the descriptor carried, which leaves the owner's own
+/// and no other. The read polls for that, because the queryable replies before it drops
+/// the query. The state is pushed to `states`.
+fn ask(
+    asker: &Asker<'_>,
+    provider: &ShmProvider<PosixShmProviderBackend>,
     value: GetterValue,
-    states: &ValueStates,
+    states: &mut Vec<Option<ReferenceState>>,
     within: Duration,
-) -> Option<Vec<u8>> {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let on_reply = move |reply: &wz_session_core::reply_sink::ReplyRef<'_>| {
-        let _ = tx.send(reply.payload.to_vec());
-    };
-    let key = QUERYABLE_KEY;
-    let mut buffer: Option<std::sync::Arc<IssuedBuffer>> = None;
-    let options = QueryOptions::default();
-    match value {
-        GetterValue::None => session.query(key, options, on_reply, |_| {}),
+) -> Option<Answer> {
+    let held = match value {
+        GetterValue::None => None,
         GetterValue::Shm(text)
         | GetterValue::QuerierShm(text)
         | GetterValue::AliasedQuerierShm(text) => {
-            let mut held = IssuedBuffer::alloc(text.len()).expect("alloc a value buffer");
-            held.write(text.as_bytes());
-            let held = std::sync::Arc::new(held);
-            let value_handle = held.send_handle();
-            let sent = match value {
-                GetterValue::QuerierShm(_) => {
-                    session
-                        .declare_querier(key, options)
-                        .get_shm(&value_handle, on_reply, |_| {})
-                }
-                GetterValue::AliasedQuerierShm(_) => session
-                    .declare_querier_aliased(QUERY_MAPPING_ID, None, options)
-                    .get_shm(&value_handle, on_reply, |_| {}),
-                _ => session.query_shm(key, options, &value_handle, on_reply, |_| {}),
-            };
-            buffer = Some(held);
-            sent
+            let mut buffer = provider
+                .alloc(text.len())
+                .wait()
+                .expect("alloc a value buffer");
+            buffer.copy_from_slice(text.as_bytes());
+            let payload = ZBytes::from(buffer);
+            let descriptor: ShmDescriptor =
+                payload.shm_descriptor().expect("a buffer names its chunk");
+            Some((payload, descriptor))
         }
-    }
-    .unwrap_or_else(|e| panic!("the wz getter could not send its query: {e:?}"));
-    let reply = tokio::time::timeout(within, rx.recv()).await.ok().flatten();
-    if let (Some(buffer), Some(_)) = (&buffer, &reply) {
-        let descriptor = buffer.descriptor();
-        let mut state = reference_state(&descriptor);
-        for _ in 0..40 {
-            if state == Some(ReferenceState::Held(1)) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            state = reference_state(&descriptor);
+    };
+    let replies = asker.ask(held.as_ref().map(|(payload, _)| payload.clone()));
+    let reply = replies.recv_timeout(within).ok().flatten()?;
+    let Ok(sample) = reply.result() else {
+        return None;
+    };
+    let answer = Answer {
+        payload: sample.payload().to_bytes().into_owned(),
+        in_shm: sample.payload().as_shm().is_some(),
+    };
+    if let Some((_owner, descriptor)) = &held {
+        let mut state = reference_state(descriptor);
+        let stall = Instant::now() + Duration::from_secs(2);
+        while state != Some(ReferenceState::Held(1)) && Instant::now() < stall {
+            std::thread::sleep(Duration::from_millis(50));
+            state = reference_state(descriptor);
         }
-        states.lock().expect("states").push(state);
+        states.push(state);
     }
-    reply
-}
-
-/// A resolver that counts what it was asked to resolve, so a leg can tell a payload
-/// that crossed as shared memory from one that merely arrived.
-struct CountingResolver {
-    inner: ShmReaderResolver,
-    resolved: Arc<AtomicUsize>,
-    refused: Arc<AtomicUsize>,
-}
-
-impl ShmResolver for CountingResolver {
-    fn resolve(&self, descriptor: &ShmDescriptor) -> Option<Vec<u8>> {
-        let bytes = self.inner.resolve(descriptor);
-        let counter = if bytes.is_some() {
-            &self.resolved
-        } else {
-            &self.refused
-        };
-        counter.fetch_add(1, Ordering::SeqCst);
-        bytes
-    }
+    Some(answer)
 }
 
 fn spawn_zenoh(
@@ -225,12 +276,10 @@ struct GetterRun {
     negotiated: bool,
     /// The payload of every reply the wz getter was handed.
     replies: Vec<Vec<u8>>,
-    /// Descriptors the resolver turned into bytes.
-    resolved: usize,
-    /// Descriptors the resolver refused.
-    refused: usize,
-    /// The last frames the wz drive loop polled, oldest first.
-    trace: Vec<String>,
+    /// How many of them were handed up as shared memory.
+    in_shm: usize,
+    /// How many data segments the wz session mapped.
+    data_segment_maps: usize,
     /// The chunk state behind each value sent through shared memory, once its reply
     /// arrived: see [`ask`]. Empty when the getter sent no value.
     value_states: Vec<Option<ReferenceState>>,
@@ -238,128 +287,88 @@ struct GetterRun {
     zenoh_log: String,
 }
 
-/// Run `z_queryable_shm` against a wz acceptor, and have wz ask it until a reply
+/// Run `z_queryable_shm` against a wz listener, and have wz ask it until a reply
 /// arrived and then twelve in all. The queryable answers with a shared-memory
 /// buffer, so a wz that cannot read one hands the getter nothing.
-async fn wz_getter_against_shm_queryable(value: GetterValue) -> Option<GetterRun> {
-    let Some(z_queryable) = zenoh_shm_example_binary("z_queryable_shm") else {
-        eprintln!(
-            "SKIP: no z_queryable_shm at target/zenohd-shm (run `ZENOHD_SHM=1 scripts/build-zenohd.sh`)"
-        );
-        return None;
-    };
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let port = listener.local_addr().expect("local addr").port();
+fn wz_getter_against_shm_queryable(value: GetterValue) -> Option<GetterRun> {
+    let z_queryable = zenoh_shm_example_binary("z_queryable_shm");
+    let maps = Arc::new(AtomicUsize::new(0));
+    let port = PortReservation::pick();
+    let endpoint = format!("tcp/127.0.0.1:{}", port.port());
+    drop(port);
+    let session = zenoh::open(peer(Some(&endpoint), None, true))
+        .with_shm_clients(counting_clients(&maps))
+        .wait()
+        .expect("the wz listener opens");
     let (_guard, mut zenoh_log) = spawn_zenoh(
         &z_queryable,
         "z_queryable_shm",
-        &[
-            "-m".into(),
-            "peer".into(),
-            "-e".into(),
-            format!("tcp/127.0.0.1:{port}"),
-        ],
+        &["-m".into(), "peer".into(), "-e".into(), endpoint],
     );
-
-    // A deadline, because a queryable that never dials (it died, or was built
-    // without the feature) must fail this leg rather than park the job.
-    let (stream, _) = tokio::time::timeout(Duration::from_secs(20), listener.accept())
-        .await
-        .unwrap_or_else(|_| {
-            panic!(
-                "z_queryable_shm never dialled the wz acceptor:\n{}",
-                read_captured(&mut zenoh_log)
-            )
-        })
-        .expect("accept");
-    let params = zenoh_interop_session_init_params(WhatAmI::Peer, vec![0x0d, 0x0a, 0x10, 0x02]);
-    let mut opened = accept_and_open_session_with_shm(
-        DialedLink::Tcp(stream),
-        params,
-        TokioTime::new(),
-        Some(ITER_CAP),
-        DEFAULT_OPEN_TICK_MS,
-    )
-    .await
-    .unwrap_or_else(|e| {
-        panic!(
-            "the wz acceptor did not reach Established: {e:?}\n{}",
+    // A queryable that never dials (it died, or was built without the feature) fails
+    // the leg here rather than leaving it to ask nobody.
+    let stall = Instant::now() + Duration::from_secs(20);
+    while session.info().peers_zid().wait().next().is_none() {
+        assert!(
+            Instant::now() < stall,
+            "z_queryable_shm never dialled the wz listener:\n{}",
             read_captured(&mut zenoh_log)
-        )
-    });
-    let negotiated = opened.actions.is_shm();
-
-    let session = TokioSession::new(
-        opened.actions.clone(),
-        Arc::new(wz_runtime_tokio::sync::PlainMutex::new(
-            ApplicationLayerObserver::new(),
-        )),
-        Arc::new(opened.clock),
-    );
-    let resolved = Arc::new(AtomicUsize::new(0));
-    let refused = Arc::new(AtomicUsize::new(0));
-    session.set_shm_resolver(Box::new(CountingResolver {
-        inner: ShmReaderResolver::global(),
-        resolved: resolved.clone(),
-        refused: refused.clone(),
-    }));
-
-    let timeouts = SessionTimeouts::spec_defaults();
-    // The last few frames the drive loop polled, kept so that a getter that is
-    // handed nothing can say what did arrive.
-    let trace: Arc<StdMutex<Vec<String>>> = Arc::default();
-    let tracing = trace.clone();
-    let drive = drive_session_until_terminal(
-        &mut opened.inbound,
-        &opened.actions,
-        &mut opened.engine,
-        None,
-        &opened.clock,
-        &timeouts,
-        |event| {
-            if let IterationEvent::Poll(outcome) = &event {
-                let mut line = format!("{outcome:?}");
-                line.truncate(500);
-                let mut last = tracing.lock().expect("trace");
-                last.push(line);
-                if last.len() > 6 {
-                    last.remove(0);
-                }
-            }
-            session.dispatch_iteration_event(event)
-        },
-    );
-
-    // The aliased leg's queries name their key by id, so the queryable is told the id
-    // first, on the same reliable stream and before any query that uses it.
-    if matches!(value, GetterValue::AliasedQuerierShm(_)) {
-        opened
-            .actions
-            .send_declare_keyexpr(QUERY_MAPPING_ID, QUERYABLE_KEY)
-            .expect("declare the keyexpr mapping the aliased querier names its key by");
+        );
+        std::thread::sleep(Duration::from_millis(10));
     }
+    let negotiated = negotiated(&session);
+    let provider = ShmProviderBuilder::default_backend(1usize << 16)
+        .wait()
+        .expect("a provider");
 
-    let replies: Arc<StdMutex<Vec<Vec<u8>>>> = Arc::default();
-    let states: ValueStates = Arc::default();
-    let scenario = async {
-        // The queryable is declared a moment after the session opens, and a get
-        // sent before the declaration is routed answers nothing, so ask again
-        // until the first reply arrives.
-        let mut first = None;
-        for _ in 0..80 {
-            if let Some(payload) = ask(&session, value, &states, Duration::from_millis(500)).await {
-                first = Some(payload);
-                break;
-            }
-            // A query the peer ends with no reply (no queryable is declared yet)
-            // closes its channel at once, so the pause is what spaces the asks out
-            // instead of letting all of them land before the queryable exists.
-            tokio::time::sleep(Duration::from_millis(250)).await;
+    let asker = match value {
+        GetterValue::None | GetterValue::Shm(_) => Asker::Session(&session),
+        GetterValue::QuerierShm(_) => Asker::Querier(
+            session
+                .declare_querier(QUERYABLE_KEY)
+                .wait()
+                .expect("declares the querier"),
+        ),
+        // The declaration goes to the queryable first, on the same reliable stream and
+        // before any query that names its id.
+        GetterValue::AliasedQuerierShm(_) => {
+            let declared = session
+                .declare_keyexpr(QUERYABLE_KEY)
+                .wait()
+                .expect("declares the key expression the querier names by id");
+            Asker::Querier(
+                session
+                    .declare_querier(declared)
+                    .wait()
+                    .expect("declares the querier"),
+            )
         }
-        let Some(first) = first else {
-            return;
-        };
-        replies.lock().expect("replies").push(first);
+    };
+
+    let mut replies = Vec::new();
+    let mut in_shm = 0;
+    let mut value_states = Vec::new();
+    // The queryable is declared a moment after the session opens, and a get sent before
+    // the declaration is routed answers nothing, so ask again until the first reply
+    // arrives. A query the peer ends with no reply closes its channel at once, so the
+    // pause is what spaces the asks out.
+    let mut first = None;
+    for _ in 0..80 {
+        first = ask(
+            &asker,
+            &provider,
+            value,
+            &mut value_states,
+            Duration::from_millis(500),
+        );
+        if first.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    if let Some(first) = first {
+        in_shm += usize::from(first.in_shm);
+        replies.push(first.payload);
         // Then ask past the end of the queryable's pool. Its provider holds ten
         // 1 KiB chunks and every reply takes one, which stays taken until the
         // RECEIVER gives it back, so a getter that reads a reply and never
@@ -368,30 +377,28 @@ async fn wz_getter_against_shm_queryable(value: GetterValue) -> Option<GetterRun
         // "Responding" lines and then silence, with zenoh warning that no final
         // reply came). Twelve in a row is the witness that wz gives each back.
         for _ in 0..POOL_TURNOVER {
-            match ask(&session, value, &states, Duration::from_secs(5)).await {
-                Some(payload) => replies.lock().expect("replies").push(payload),
+            match ask(
+                &asker,
+                &provider,
+                value,
+                &mut value_states,
+                Duration::from_secs(5),
+            ) {
+                Some(answer) => {
+                    in_shm += usize::from(answer.in_shm);
+                    replies.push(answer.payload);
+                }
                 None => break,
             }
         }
-    };
-    let mut drive_log = zenoh_log.try_clone().expect("dup");
-    tokio::select! {
-        _ = drive => panic!(
-            "the wz drive loop ended before the scenario did:\n{}",
-            read_captured(&mut drive_log)
-        ),
-        () = scenario => {},
     }
-
-    let replies = replies.lock().expect("replies").clone();
-    let trace = trace.lock().expect("trace").clone();
-    let value_states = states.lock().expect("states").clone();
+    drop(asker);
+    let _ = session.close().wait();
     Some(GetterRun {
         negotiated,
         replies,
-        resolved: resolved.load(Ordering::SeqCst),
-        refused: refused.load(Ordering::SeqCst),
-        trace,
+        in_shm,
+        data_segment_maps: maps.load(Ordering::SeqCst),
         value_states,
         zenoh_log: read_captured(&mut zenoh_log),
     })
@@ -411,38 +418,37 @@ async fn wz_getter_against_shm_queryable(value: GetterValue) -> Option<GetterRun
 /// reference each descriptor carries must be given back for the owner's chunk to be
 /// collectable, and the state of each chunk is read from its own metadata slot.
 // wz-proves: transport-shm wz->zenoh
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test]
 #[ignore = "binary-dep e2e (ZENOHD_SHM=1 build-zenohd.sh: z_queryable_shm); Layer Z runs via --ignored"]
-async fn zenohd_shm_queryable_reads_a_wz_getters_query_value_through_shared_memory() {
-    let Some(run) = wz_getter_against_shm_queryable(GetterValue::Shm(WZ_QUERY_VALUE)).await else {
+fn zenohd_shm_queryable_reads_a_wz_getters_query_value_through_shared_memory() {
+    let Some(run) = wz_getter_against_shm_queryable(GetterValue::Shm(WZ_QUERY_VALUE)) else {
         return;
     };
     assert_value_reached_the_queryable_through_shared_memory(&run);
 }
 
-/// The same leg through a declared querier's `get_shm`: a getter that holds its key
+/// The same leg through a declared querier's `get`: a getter that holds its key
 /// and options and asks again is the shape upstream's `Querier` has, and it reaches
 /// the wire through a call of its own.
 // wz-proves: transport-shm wz->zenoh
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test]
 #[ignore = "binary-dep e2e (ZENOHD_SHM=1 build-zenohd.sh: z_queryable_shm); Layer Z runs via --ignored"]
-async fn zenohd_shm_queryable_reads_a_wz_queriers_query_value_through_shared_memory() {
-    let Some(run) = wz_getter_against_shm_queryable(GetterValue::QuerierShm(WZ_QUERY_VALUE)).await
-    else {
+fn zenohd_shm_queryable_reads_a_wz_queriers_query_value_through_shared_memory() {
+    let Some(run) = wz_getter_against_shm_queryable(GetterValue::QuerierShm(WZ_QUERY_VALUE)) else {
         return;
     };
     assert_value_reached_the_queryable_through_shared_memory(&run);
 }
 
-/// The same leg through a querier declared on a keyexpr MAPPING, whose Query names the
+/// The same leg through a querier declared on a key expression the session
+/// DECLARED, whose Query names the
 /// key by id and not by expression. The value's marker and slice sit in the same chain
 /// as the id, and the queryable must resolve the id to answer a query it read.
 // wz-proves: transport-shm wz->zenoh
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test]
 #[ignore = "binary-dep e2e (ZENOHD_SHM=1 build-zenohd.sh: z_queryable_shm); Layer Z runs via --ignored"]
-async fn zenohd_shm_queryable_reads_an_aliased_wz_queriers_query_value_through_shared_memory() {
-    let Some(run) =
-        wz_getter_against_shm_queryable(GetterValue::AliasedQuerierShm(WZ_QUERY_VALUE)).await
+fn zenohd_shm_queryable_reads_an_aliased_wz_queriers_query_value_through_shared_memory() {
+    let Some(run) = wz_getter_against_shm_queryable(GetterValue::AliasedQuerierShm(WZ_QUERY_VALUE))
     else {
         return;
     };
@@ -462,10 +468,8 @@ fn assert_value_reached_the_queryable_through_shared_memory(run: &GetterRun) {
     assert_eq!(
         run.replies.len(),
         wanted,
-        "the queryable answered {} of {wanted} queries; the last frames wz polled:\n{}\n--- \
-         queryable ---\n{}",
+        "the queryable answered {} of {wanted} queries:\n{}",
         run.replies.len(),
-        run.trace.join("\n"),
         run.zenoh_log
     );
     let through_shm = format!("'{WZ_QUERY_VALUE}') [SHM]");
@@ -499,47 +503,60 @@ fn assert_value_reached_the_queryable_through_shared_memory(run: &GetterRun) {
 }
 
 /// A TCP relay between wz and the router that keeps every byte the router sends
-/// toward wz. A session that ends on a frame it cannot parse reports only a codec
-/// error, and the cause of this file's pin is in the bytes: see
+/// toward wz. A session that ends on a frame it cannot parse says only that its link
+/// ended, and the shape this file's query-value leg is for is in the bytes: see
 /// [`shm_value_extension_overruns_its_frame`].
-async fn tap(router_port: u16) -> (u16, Arc<StdMutex<Vec<u8>>>) {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("tap bind");
+///
+/// The relay runs on threads of its own: one that waits for wz to dial and then carries
+/// what the router sends, and one that carries what wz sends. Its wait for wz ends at a
+/// deadline, as wz dials the moment its session opens toward the router.
+fn tap(router_port: u16) -> (u16, Arc<StdMutex<Vec<u8>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("tap bind");
     let port = listener.local_addr().expect("tap addr").port();
     let seen: Arc<StdMutex<Vec<u8>>> = Arc::default();
     let keep = seen.clone();
-    tokio::spawn(async move {
-        // A deadline, because the one that dials this relay is the wz session the
-        // test opens next, and a test that fails before it dials must end the relay
-        // and not leave it parked on an accept with the test's own task.
-        let (wz, _) = tokio::time::timeout(Duration::from_secs(30), listener.accept())
-            .await
-            .unwrap_or_else(|_| panic!("the wz session never dialled the tap relay within 30s"))
-            .expect("tap accept");
-        let router = tokio::net::TcpStream::connect(("127.0.0.1", router_port))
-            .await
-            .expect("tap connect");
-        let (mut wz_r, mut wz_w) = wz.into_split();
-        let (mut rt_r, mut rt_w) = router.into_split();
-        let up = tokio::spawn(async move {
-            let mut buf = [0u8; 8192];
-            while let Ok(n) = wz_r.read(&mut buf).await {
-                if n == 0 || rt_w.write_all(&buf[..n]).await.is_err() {
-                    break;
+    std::thread::spawn(move || {
+        listener
+            .set_nonblocking(true)
+            .expect("tap non-blocking accept");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut wz = loop {
+            match listener.accept() {
+                Ok((wz, _)) => break wz,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "wz never dialled the tap: its session did not open toward the router \
+                         (refused, or failed before its link), and the test that made the tap \
+                         reports why"
+                    );
+                    std::thread::sleep(Duration::from_millis(10));
                 }
+                Err(_) => return,
             }
+        };
+        // An accepted stream may take the listener's non-blocking flag on some systems.
+        wz.set_nonblocking(false).expect("tap blocking stream");
+        let mut router = TcpStream::connect(("127.0.0.1", router_port)).expect("tap connect");
+        let (mut wz_up, mut router_up) = (
+            wz.try_clone().expect("dup the wz end"),
+            router.try_clone().expect("dup the router end"),
+        );
+        std::thread::spawn(move || {
+            let _ = std::io::copy(&mut wz_up, &mut router_up);
+            let _ = router_up.shutdown(std::net::Shutdown::Write);
         });
         let mut buf = [0u8; 8192];
-        while let Ok(n) = rt_r.read(&mut buf).await {
+        while let Ok(n) = router.read(&mut buf) {
             if n == 0 {
                 break;
             }
             keep.lock().expect("tap").extend_from_slice(&buf[..n]);
-            if wz_w.write_all(&buf[..n]).await.is_err() {
+            if wz.write_all(&buf[..n]).is_err() {
                 break;
             }
         }
-        up.abort();
+        let _ = wz.shutdown(std::net::Shutdown::Write);
     });
     (port, seen)
 }
@@ -595,10 +612,8 @@ fn shm_value_extension_overruns_its_frame(stream: &[u8]) -> bool {
 struct QueryableRun {
     /// Whether the wz session negotiated SHM with the router.
     negotiated: bool,
-    /// Why the wz drive loop ended, when it ended before the scenario did.
-    drive_ended: Option<String>,
-    /// The last frames the wz drive loop polled, oldest first.
-    trace: Vec<String>,
+    /// Whether the wz session had lost its link to the router by the end of the scenario.
+    link_lost: bool,
     /// Whether the last frame the router sent wz carried a shared-memory value
     /// extension whose declared length overruns the frame: see
     /// [`shm_value_extension_overruns_its_frame`].
@@ -607,10 +622,10 @@ struct QueryableRun {
     queries_seen: usize,
     /// The value of every query that carried one.
     values: Vec<Vec<u8>>,
-    /// Descriptors the resolver turned into bytes.
-    resolved: usize,
-    /// Descriptors the resolver refused.
-    refused: usize,
+    /// How many of those values were handed up as shared memory.
+    values_in_shm: usize,
+    /// How many data segments the wz session mapped.
+    data_segment_maps: usize,
     /// Everything the last getter printed.
     getter_log: String,
     /// Everything the router printed.
@@ -622,15 +637,8 @@ struct QueryableRun {
 /// opens, so the wz queryable is declared and given a moment to reach the router
 /// BEFORE the getter starts, and a getter that still saw no queryable is run again,
 /// up to four times, against the same router and the same wz session.
-async fn shm_get_to_wz_queryable(offer_shm: bool) -> Option<QueryableRun> {
-    let (Some(zenohd), Some(z_get)) = (zenohd_shm_binary(), zenoh_shm_example_binary("z_get_shm"))
-    else {
-        eprintln!(
-            "SKIP: no shared-memory zenohd or z_get_shm at target/zenohd-shm \
-             (run `ZENOHD_SHM=1 scripts/build-zenohd.sh`)"
-        );
-        return None;
-    };
+fn shm_get_to_wz_queryable(offer_shm: bool) -> Option<QueryableRun> {
+    let (zenohd, z_get) = (zenohd_shm_binary(), zenoh_shm_example_binary("z_get_shm"));
     let port = PortReservation::pick();
     let listen_port = port.port();
     let router_log = tempfile::tempfile().expect("capture");
@@ -656,145 +664,87 @@ async fn shm_get_to_wz_queryable(offer_shm: bool) -> Option<QueryableRun> {
     }
     drop(port);
 
-    let (tap_port, tapped) = tap(listen_port).await;
-    let locator = parse_any_locator(&format!("tcp/127.0.0.1:{tap_port}")).expect("locator");
-    let params = zenoh_interop_session_init_params(WhatAmI::Peer, vec![0x0b, 0x0a, 0x10, 0x03]);
-    let opened = if offer_shm {
-        connect_and_open_session_with_shm(
-            locator,
-            params,
-            &DialConfig::default(),
-            TokioTime::new(),
-            Some(ITER_CAP),
-            DEFAULT_OPEN_TICK_MS,
-        )
-        .await
-    } else {
-        connect_and_open_session(
-            locator,
-            params,
-            &DialConfig::default(),
-            TokioTime::new(),
-            Some(ITER_CAP),
-            DEFAULT_OPEN_TICK_MS,
-        )
-        .await
-    };
-    let mut opened = opened.unwrap_or_else(|e| {
+    let (tap_port, tapped) = tap(listen_port);
+    let maps = Arc::new(AtomicUsize::new(0));
+    let session = zenoh::open(peer(
+        None,
+        Some(&format!("tcp/127.0.0.1:{tap_port}")),
+        offer_shm,
+    ))
+    .with_shm_clients(counting_clients(&maps))
+    .wait()
+    .unwrap_or_else(|e| {
         panic!(
-            "the wz dialer did not reach Established (offering SHM: {offer_shm}): {e:?}\n{}",
+            "the wz dialer did not open (offering SHM: {offer_shm}): {e:?}\n{}",
             read_captured(&mut router_log_read)
         )
     });
-    let negotiated = opened.actions.is_shm();
+    let negotiated = negotiated(&session);
 
-    let session = TokioSession::new(
-        opened.actions.clone(),
-        Arc::new(wz_runtime_tokio::sync::PlainMutex::new(
-            ApplicationLayerObserver::new(),
-        )),
-        Arc::new(opened.clock),
-    );
-    let resolved = Arc::new(AtomicUsize::new(0));
-    let refused = Arc::new(AtomicUsize::new(0));
-    session.set_shm_resolver(Box::new(CountingResolver {
-        inner: ShmReaderResolver::global(),
-        resolved: resolved.clone(),
-        refused: refused.clone(),
-    }));
     let queries_seen = Arc::new(AtomicUsize::new(0));
+    let values_in_shm = Arc::new(AtomicUsize::new(0));
     let values: Arc<StdMutex<Vec<Vec<u8>>>> = Arc::default();
-    let (seen, sink) = (queries_seen.clone(), values.clone());
-    let _queryable = session
-        .declare_queryable(
-            "demo/example/**",
-            QueryableOptions::default(),
-            move |query, _reply| {
-                seen.fetch_add(1, Ordering::SeqCst);
-                if let Some(value) = query.payload {
-                    sink.lock().expect("values").push(value.to_vec());
+    let (seen, in_shm, sink) = (queries_seen.clone(), values_in_shm.clone(), values.clone());
+    let queryable = session
+        .declare_queryable("demo/example/**")
+        .callback(move |query| {
+            seen.fetch_add(1, Ordering::SeqCst);
+            if let Some(value) = query.payload() {
+                if value.as_shm().is_some() {
+                    in_shm.fetch_add(1, Ordering::SeqCst);
                 }
-            },
-        )
+                sink.lock()
+                    .expect("values")
+                    .push(value.to_bytes().into_owned());
+            }
+        })
+        .wait()
         .expect("declare the queryable");
 
-    let timeouts = SessionTimeouts::spec_defaults();
-    // The last few frames the drive loop polled, kept so that a session that ends
-    // under the scenario can say what it was doing when it did.
-    let trace: Arc<StdMutex<Vec<String>>> = Arc::default();
-    let tracing = trace.clone();
-    let drive = drive_session_until_terminal(
-        &mut opened.inbound,
-        &opened.actions,
-        &mut opened.engine,
-        None,
-        &opened.clock,
-        &timeouts,
-        |event| {
-            if let IterationEvent::Poll(outcome) = &event {
-                let mut line = format!("{outcome:?}");
-                line.truncate(400);
-                let mut last = tracing.lock().expect("trace");
-                last.push(line);
-                if last.len() > 12 {
-                    last.remove(0);
-                }
+    let mut getter_log = String::new();
+    for _attempt in 0..4 {
+        // Let the declaration reach the router before the getter asks.
+        std::thread::sleep(Duration::from_millis(500));
+        let (_getter, mut log) = spawn_zenoh(
+            &z_get,
+            "z_get_shm",
+            &[
+                "-m".into(),
+                "client".into(),
+                "-e".into(),
+                format!("tcp/127.0.0.1:{listen_port}"),
+            ],
+        );
+        for _ in 0..60 {
+            if queries_seen.load(Ordering::SeqCst) > 0 {
+                break;
             }
-            session.dispatch_iteration_event(event)
-        },
-    );
-    let getter_log: Arc<StdMutex<String>> = Arc::default();
-    let probe = queries_seen.clone();
-    let log_out = getter_log.clone();
-    let scenario = async {
-        for _attempt in 0..4 {
-            // Let the declaration reach the router before the getter asks.
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            let (_getter, mut log) = spawn_zenoh(
-                &z_get,
-                "z_get_shm",
-                &[
-                    "-m".into(),
-                    "client".into(),
-                    "-e".into(),
-                    format!("tcp/127.0.0.1:{listen_port}"),
-                ],
-            );
-            for _ in 0..60 {
-                if probe.load(Ordering::SeqCst) > 0 {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-            // Let the rest of the exchange settle: the value is read and
-            // acknowledged as the callback is reached, not after.
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            *log_out.lock().expect("log") = read_captured(&mut log);
-            if probe.load(Ordering::SeqCst) > 0 {
-                return;
-            }
+            std::thread::sleep(Duration::from_millis(100));
         }
-    };
-    // A session that ends under the scenario is a RESULT, not a harness fault: it is
-    // what the query-value pin below exists to record, and the run says why.
-    let drive_ended = tokio::select! {
-        outcome = drive => Some(format!("{outcome:?}")),
-        () = scenario => None,
-    };
-    let getter_log = getter_log.lock().expect("log").clone();
+        // Let the rest of the exchange settle: the value is read and acknowledged as
+        // the callback is reached, not after.
+        std::thread::sleep(Duration::from_millis(300));
+        getter_log = read_captured(&mut log);
+        if queries_seen.load(Ordering::SeqCst) > 0 {
+            break;
+        }
+    }
+    // A session that lost its link under the scenario is a RESULT, not a harness fault:
+    // it is what the query-value leg below exists to rule out, and the run says so.
+    let link_lost = session.info().transports().wait().next().is_none();
+    drop(queryable);
+    let _ = session.close().wait();
     let values = values.lock().expect("values").clone();
-    let trace = trace.lock().expect("trace").clone();
     let value_extension_overruns =
         shm_value_extension_overruns_its_frame(&tapped.lock().expect("tap"));
     Some(QueryableRun {
         negotiated,
-        drive_ended,
-        trace,
+        link_lost,
         value_extension_overruns,
         queries_seen: queries_seen.load(Ordering::SeqCst),
         values,
-        resolved: resolved.load(Ordering::SeqCst),
-        refused: refused.load(Ordering::SeqCst),
+        values_in_shm: values_in_shm.load(Ordering::SeqCst),
+        data_segment_maps: maps.load(Ordering::SeqCst),
         getter_log,
         router_log: read_captured(&mut router_log_read),
     })
@@ -802,14 +752,13 @@ async fn shm_get_to_wz_queryable(offer_shm: bool) -> Option<QueryableRun> {
 
 /// A node that follows upstream reads the shared-memory payload of a REPLY: the
 /// queryable answers with a buffer in its own provider, and the getter is handed
-/// the bytes and, through the counting resolver, shown to have read them out of
-/// shared memory. It is handed twelve of them in a row, which the queryable's
-/// ten-chunk pool can only supply if each was given back.
+/// the bytes as that shared memory. It is handed twelve of them in a row, which
+/// the queryable's ten-chunk pool can only supply if each was given back.
 // wz-proves: transport-shm zenoh->wz
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test]
 #[ignore = "binary-dep e2e (ZENOHD_SHM=1 build-zenohd.sh: z_queryable_shm); Layer Z runs via --ignored"]
-async fn zenohd_shm_queryable_reply_reaches_a_wz_getter_through_shared_memory() {
-    let Some(run) = wz_getter_against_shm_queryable(GetterValue::None).await else {
+fn zenohd_shm_queryable_reply_reaches_a_wz_getter_through_shared_memory() {
+    let Some(run) = wz_getter_against_shm_queryable(GetterValue::None) else {
         return;
     };
     assert!(
@@ -833,19 +782,19 @@ async fn zenohd_shm_queryable_reply_reaches_a_wz_getter_through_shared_memory() 
         run.replies.len(),
         wanted,
         "the wz getter was handed {} replies where the queryable's ten-chunk pool needs {wanted} \
-         in a row to prove each chunk was given back; resolver resolved {} and refused {}; the \
-         last frames wz polled:\n{}\n--- queryable ---\n{}",
+         in a row to prove each chunk was given back; {} came as shared memory and {} segment(s) \
+         were mapped:\n{}",
         run.replies.len(),
-        run.resolved,
-        run.refused,
-        run.trace.join("\n"),
+        run.in_shm,
+        run.data_segment_maps,
         run.zenoh_log
     );
     assert!(
-        run.resolved >= wanted,
-        "the replies arrived but the resolver was asked for only {} of them, so they did not \
-         all cross as shared memory:\n{}",
-        run.resolved,
+        run.in_shm >= wanted && run.data_segment_maps >= 1,
+        "the replies arrived but only {} of them as shared memory, with {} segment(s) mapped, so \
+         they did not all cross as shared memory:\n{}",
+        run.in_shm,
+        run.data_segment_maps,
         run.zenoh_log
     );
 }
@@ -853,13 +802,13 @@ async fn zenohd_shm_queryable_reply_reaches_a_wz_getter_through_shared_memory() 
 /// Control for the query-value leg -- the same getter, the same router and the same
 /// wz queryable, against a wz session that does NOT offer shared memory. The router
 /// then relays the value as plain bytes, so the query must arrive and carry the text
-/// without the resolver being asked anything. If this arm fails, the next leg's
+/// as bytes, with no segment mapped. If this arm fails, the next leg's
 /// failure is the topology or the harness and says nothing about shared memory.
 // wz-proves: none -- the raw control for the query-value leg: wz offers no shared memory, so a delivery proves the topology and not the layout
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test]
 #[ignore = "binary-dep e2e (ZENOHD_SHM=1 build-zenohd.sh: z_get_shm); Layer Z runs via --ignored"]
-async fn zenohd_get_value_reaches_a_wz_queryable_raw_when_shm_is_not_offered() {
-    let Some(run) = shm_get_to_wz_queryable(false).await else {
+fn zenohd_get_value_reaches_a_wz_queryable_raw_when_shm_is_not_offered() {
+    let Some(run) = shm_get_to_wz_queryable(false) else {
         return;
     };
     assert!(
@@ -870,9 +819,8 @@ async fn zenohd_get_value_reaches_a_wz_queryable_raw_when_shm_is_not_offered() {
     assert!(
         run.queries_seen > 0,
         "no query reached the wz queryable even raw, so the topology is wrong and the SHM \
-         pin means nothing; drive ended: {:?}; trace:\n{}\n--- getter ---\n{}\n--- router ---\n{}",
-        run.drive_ended,
-        run.trace.join("\n"),
+         leg means nothing; link lost: {}\n--- getter ---\n{}\n--- router ---\n{}",
+        run.link_lost,
         run.getter_log,
         run.router_log
     );
@@ -888,17 +836,16 @@ async fn zenohd_get_value_reaches_a_wz_queryable_raw_when_shm_is_not_offered() {
             .collect::<Vec<_>>()
     );
     assert_eq!(
-        run.resolved + run.refused,
-        0,
-        "no shared-memory descriptor should have reached the resolver in the raw control"
+        (run.values_in_shm, run.data_segment_maps),
+        (0, 0),
+        "a value of the raw control was handed up as shared memory, or a segment was mapped for it"
     );
 }
 
 /// A node that follows upstream reads the shared-memory VALUE of a QUERY: the
 /// getter puts its value in a buffer of its own provider, the router relays the
 /// query to wz with the value as a list of slices after the shared-memory marker,
-/// and the wz queryable is handed the bytes and, through the counting resolver,
-/// shown to have read them out of shared memory.
+/// and the wz queryable is handed the value as that shared memory.
 ///
 /// The extension that carries the value declares a length that is not the length
 /// it has (see [`shm_value_extension_overruns_its_frame`]), and this leg asserts
@@ -906,15 +853,14 @@ async fn zenohd_get_value_reaches_a_wz_queryable_raw_when_shm_is_not_offered() {
 /// it would pass without reading anything. R3045 made the query's chain read the
 /// value as upstream does, by its structure and not by the length in front of it.
 /// Until then the generated chain trusted the length, read past the frame and
-/// reported `NeedMoreBytes`, and the session ended: the drive loop's last polls
-/// were the router's OAM frame, then `ParseError(Codec(NeedMoreBytes))`, then
-/// `LinkLost(PeerClosed)`. The raw control above, the same getter and router and
+/// reported `NeedMoreBytes`, and the session ended: its last frames were the
+/// router's OAM frame, then `ParseError(Codec(NeedMoreBytes))`, then the link lost. The raw control above, the same getter and router and
 /// queryable with wz not offering shared memory, delivered the value throughout.
 // wz-proves: transport-shm zenoh->wz
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test]
 #[ignore = "binary-dep e2e (ZENOHD_SHM=1 build-zenohd.sh: z_get_shm); Layer Z runs via --ignored"]
-async fn zenohd_shm_get_value_reaches_a_wz_queryable_through_shared_memory() {
-    let Some(run) = shm_get_to_wz_queryable(true).await else {
+fn zenohd_shm_get_value_reaches_a_wz_queryable_through_shared_memory() {
+    let Some(run) = shm_get_to_wz_queryable(true) else {
         return;
     };
     assert!(
@@ -926,23 +872,17 @@ async fn zenohd_shm_get_value_reaches_a_wz_queryable_through_shared_memory() {
         run.value_extension_overruns,
         "the last frame the router sent wz no longer carries a shared-memory value extension \
          whose declared length overruns the frame, so this leg no longer exercises the shape \
-         it is for; drive ended: {:?}; trace:\n{}\n--- getter ---\n{}\n--- router ---\n{}",
-        run.drive_ended,
-        run.trace.join("\n"),
-        run.getter_log,
-        run.router_log
+         it is for; link lost: {}\n--- getter ---\n{}\n--- router ---\n{}",
+        run.link_lost, run.getter_log, run.router_log
     );
-    assert_eq!(
-        run.drive_ended, None,
-        "the wz session ended under the scenario; trace:\n{}\n--- getter ---\n{}\n--- router ---\n{}",
-        run.trace.join("\n"),
-        run.getter_log,
-        run.router_log
+    assert!(
+        !run.link_lost,
+        "the wz session lost its link under the scenario:\n--- getter ---\n{}\n--- router ---\n{}",
+        run.getter_log, run.router_log
     );
     assert!(
         run.queries_seen > 0,
-        "no query reached the wz queryable; trace:\n{}\n--- getter ---\n{}\n--- router ---\n{}",
-        run.trace.join("\n"),
+        "no query reached the wz queryable:\n--- getter ---\n{}\n--- router ---\n{}",
         run.getter_log,
         run.router_log
     );
@@ -958,14 +898,11 @@ async fn zenohd_shm_get_value_reaches_a_wz_queryable_through_shared_memory() {
             .collect::<Vec<_>>()
     );
     assert!(
-        run.resolved >= 1,
-        "the value arrived but the resolver was never asked for it, so it did not cross as \
-         shared memory:\n{}",
-        run.router_log
-    );
-    assert_eq!(
-        run.refused, 0,
-        "the resolver refused a descriptor the router sent:\n{}",
+        run.values_in_shm >= 1 && run.data_segment_maps >= 1,
+        "the value arrived but {} value(s) came as shared memory, with {} segment(s) mapped, so it \
+         did not cross as shared memory:\n{}",
+        run.values_in_shm,
+        run.data_segment_maps,
         run.router_log
     );
 }

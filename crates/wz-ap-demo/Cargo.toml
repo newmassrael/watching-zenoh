@@ -91,6 +91,10 @@ wz-workload = { path = "../wz-workload" }
 # a preset failed with several hundred unresolved paths instead of compiling.
 # Every footprint list already names it, so no measured build changes.
 wz = { path = "../wz", default-features = false, features = ["runtime-tokio"] }
+# The volume the storage host resolves a backend's name to (the filesystem volume, a volume loaded
+# at run time). It names no engine, so the host reaches it directly rather than through an
+# engine's crate. Optional, pulled by the features that host a volume.
+wz-storage-volumes = { path = "../wz-storage-volumes", optional = true }
 # gc-3 carry #2 — the LIVE application machine (sensor_monitor statechart +
 # temp/reset switchboard + generated value injector). Optional + pulled only by
 # the `switchboard` feature so the footprint measurement
@@ -162,6 +166,9 @@ wz-runtime-tokio-test-support = { path = "../wz-runtime-tokio-test-support", fea
 # `start_paused`; dev-only, so no `cargo build` of the demo carries it, and
 # it pulls no crate the lockfile does not already hold.
 tokio = { version = "1", features = ["test-util"] }
+# The network a group test enters for itself (`enter_network`): the scout role's test needs a
+# multicast route, which a network of its own gives it wherever it runs.
+wz-codegen-build = { path = "../wz-codegen-build" }
 
 [features]
 default = ["preset-ap-client"]
@@ -223,6 +230,10 @@ preset-ap-client = ["wz/preset-ap-client", "switchboard", "query-consolidation"]
 # closure of this manifest must cover every non-preset feature it declares. A new
 # demo key whose atom the preset carries can no longer sit here unreached, and a
 # key added ahead of its atom fails on the wz side of the same gate.
+#
+# A key the preset's binary could not reach from argv with it compiled in is held
+# back, and the gate's `DEMO_HELD_BACK` table is where it says so, by a category the
+# gate reads back from the manifests on every run. `engine-coop` is the one such key.
 preset-ap-full = [
     "wz/preset-ap-full",
     "switchboard",
@@ -382,6 +393,32 @@ zenoh-config = ["wz/zenoh-config"]
 # the wz facade's switchboard feature (ApplicationLayerObserver.switchboard +
 # dispatch_switchboard). Elidable for the footprint measurement.
 switchboard = ["dep:wz-ap-demo-app", "wz/switchboard"]
+# `--coop-engine`: the single-session run (`--connect` / `--listen`) on the zenoh API over the
+# cooperative engine (`coop_demo`), beside the tokio run; with `switchboard`, the application
+# machine rides the session's subscribers (`wz_ap_demo_app::session::attach`). The tokio run goes
+# when the lanes judge this one the same (docs/design/tokio-engine-exit.md, T9). A listening session
+# prints the locators its ports got (`info().locators()`, upstream's `unstable`), so a port the
+# document leaves to the host is named on its READY line. zenoh-ext's advanced entities are what
+# the `advanced_publish` and `advanced_subscribe` roles declare on that engine; a build without
+# `advanced` refuses both roles and calls none of the crate. `--storage-host` on that engine hosts
+# the storage manager as a plugin of its node (`coop_storage_host`, `wz/zenoh-storage-host`); with
+# `storage-backend-filesystem` its `--storage-host-dir` roots the filesystem volume.
+#
+# Held back from `preset-ap-full`: that preset's `wz/api-compat-rust` asks the zenoh crate for its
+# default engine, the tokio one, a build with both runs the tokio engine, and the run refuses the
+# flag there (`coop_demo::tokio_engine_refusal`), so the key would compile the cooperative engine
+# into the AP-full binary and leave it unreachable from argv.
+engine-coop = [
+    "wz/zenoh-engine-coop",
+    "wz/zenoh-ext-advanced",
+    "wz/zenoh-storage-host",
+    "wz/zenoh-unstable",
+    # The run's own tasks go on the zenoh crate's runtime pool, which its sessions run on.
+    "wz/zenoh-internal",
+    # `--on-remote-*-log`: what the peers declare and retract, which upstream's API does not tell.
+    "wz/zenoh-declaration-watch",
+    "wz-ap-demo-app?/session",
+]
 # R311pk/R311pp — opt-in WebSocket transport. Forwards the wz facade's
 # `locator-ws` scheme, which ALREADY pulls the `transport-link-ws`
 # backend (naming both was a redundant closure), so wz-ap-demo can dial
@@ -391,7 +428,8 @@ switchboard = ["dep:wz-ap-demo-app", "wz/switchboard"]
 # only run-ci Layer Z builds wz-ap-demo with it. Named `ws`, not
 # `connect-ws`: the WS transport is not Initiator-only (the library also
 # has `accept_ws`), so a connect-baked name would misdescribe it.
-ws = ["wz/locator-ws"]
+# The zenoh crate's `ws/` link too, for the reason `tls` names it.
+ws = ["wz/locator-ws", "wz/zenoh-transport-ws"]
 # R311y364 — opt-in `unixsock-stream/` (Unix domain socket) DIAL transport,
 # forwarding the wz facade's `locator-unixsock` (which pulls
 # `transport-link-unixsock`). The mirror of `ws`: NOT in `default`
@@ -400,7 +438,8 @@ ws = ["wz/locator-ws"]
 # the unixsock cross-impl legs can dial `--connect unixsock-stream/<path>`
 # against zenohd's `unixsock-stream/` listener (zenoh-pico has no unixsock link,
 # so pico dials TCP and zenohd routes between the two).
-unixsock = ["wz/locator-unixsock"]
+# The zenoh crate's `unixsock-stream/` link too, for the reason `tls` names it.
+unixsock = ["wz/locator-unixsock", "wz/zenoh-transport-unixsock-stream"]
 # R311y400 — opt-in `vsock/` (AF_VSOCK) transport, forwarding the wz facade's
 # `locator-vsock` (which pulls `transport-link-vsock`; the facade closure
 # `locator-vsock = ["transport-link-vsock"]` means eliding vsock needs BOTH dropped).
@@ -412,7 +451,8 @@ unixsock = ["wz/locator-unixsock"]
 # AF_VSOCK loopback is Linux + kernel-module-gated (vsock_loopback), so the leg
 # runs only on a vsock-capable host — unlike the ws/tls/unixsock/udp acceptor legs it
 # does NOT run on hosted CI (the runner has no vsock_loopback).
-vsock = ["wz/locator-vsock"]
+# The zenoh crate's `vsock/` link too, for the reason `tls` names it.
+vsock = ["wz/locator-vsock", "wz/zenoh-transport-vsock"]
 # R311y390 (CALLER fail-fast slice) — opt-in `unixpipe/` (Unix named-pipe)
 # ACCEPT transport, forwarding the wz facade's `transport-link-unixpipe`. Unlike
 # the dial-side `ws`/`unixsock`/`tls`/`quic` passthroughs above, its ONLY purpose
@@ -428,7 +468,8 @@ vsock = ["wz/locator-vsock"]
 # lane builds wz-ap-demo with it to run the fail-fast discriminator. Named to
 # mirror `wz/transport-link-unixpipe` (the accept-transport atom is not
 # dial-shaped, so no `locator-` rename).
-transport-link-unixpipe = ["wz/transport-link-unixpipe"]
+# The zenoh crate's `unixpipe/` link too, for the reason `tls` names it.
+transport-link-unixpipe = ["wz/transport-link-unixpipe", "wz/zenoh-transport-unixpipe"]
 # R2723 — opt-in `serial/` (host tty) ACCEPT transport, and added for EXACTLY the
 # reason the unixpipe line above records: without it the `serial/` scheme parses
 # but `bind_locator` returns a feature-gated `Unsupported` before the router's
@@ -438,7 +479,8 @@ transport-link-unixpipe = ["wz/transport-link-unixpipe"]
 # nothing can reach is the shape this workspace files against itself.
 # NOT in `default` (preset-ap-client is TCP-only), so the footprint baseline and
 # every other lane build are unchanged.
-transport-link-serial = ["wz/transport-link-serial"]
+# The zenoh crate's `serial/` link too, for the reason `tls` names it.
+transport-link-serial = ["wz/transport-link-serial", "wz/zenoh-transport-serial"]
 # R311y365 — opt-in `tls/` (TLS-over-TCP) DIAL transport, forwarding the wz
 # facade's `locator-tls` (which pulls `transport-link-tls`). The mirror of `ws`
 # / `unixsock`: NOT in `default` (preset-ap-client is TCP-only), so the
@@ -448,7 +490,9 @@ transport-link-serial = ["wz/transport-link-serial"]
 # builds a `TlsDialConfig` (root-CA + server-name `localhost`) via
 # `DialConfig::with_tls` — the cert-plumbing the tls cross-impl legs 12/13 dial
 # against zenohd's `tls/` listener with (zenoh-pico dials TCP; zenohd routes).
-tls = ["wz/locator-tls"]
+# The zenoh crate's `tls/` link too, for the run on the cooperative engine (`--coop-engine`), which
+# opens its links through that crate; a build without the crate takes nothing from it.
+tls = ["wz/locator-tls", "wz/zenoh-transport-tls"]
 # R311y366 — opt-in `quic/` (QUIC, TLS-1.3 + ALPN hq-29) DIAL transport,
 # forwarding the wz facade's `locator-quic` (which pulls `transport-link-quic`).
 # The mirror of `tls`: NOT in `default` (preset-ap-client is TCP-only), so the
@@ -458,7 +502,8 @@ tls = ["wz/locator-tls"]
 # builds a `QuicDialConfig` (root-CA + server-name `localhost`) via
 # `DialConfig::with_quic` — the cert-plumbing the quic cross-impl legs 14/15 dial
 # against zenohd's `quic/` listener with (zenoh-pico dials TCP; zenohd routes).
-quic = ["wz/locator-quic"]
+# The zenoh crate's `quic/` link too, for the reason `tls` names it.
+quic = ["wz/locator-quic", "wz/zenoh-transport-quic"]
 # R311y408 — opt-in `quic-datagram/` (QUIC unreliable-DATAGRAM, RFC9221) ACCEPTOR
 # transport, forwarding the wz facade's `transport-link-quic-datagram` (which
 # implies `transport-link-quic`). Composes `quic` for the shared --quic-cert/--quic-
@@ -731,8 +776,9 @@ session-extcompression = ["wz/session-extcompression"]
 # binary ever set it, so wz's one occupant of zenoh's establishment ext space had
 # never faced a foreign decoder. NOT in `default`; only the Layer Z leg builds it,
 # to dial `--connect <zenohd> --shm` and witness the negotiation resolving to OFF
-# with the session still Established.
-session-extshm = ["wz/session-extshm"]
+# with the session still Established. The zenoh crate's shared memory too, for the run on the
+# cooperative engine (`--coop-engine`), which opens through that crate, as `tls` names its link.
+session-extshm = ["wz/session-extshm", "wz/zenoh-shared-memory"]
 # R311y218 (transport-qos) — opt-in QoS transport on the `--peer` mesh mode: `--qos`
 # offers it, routed through `WzConfig.qos` into `FaceSources.qos` and staged by the
 # `_with_multilink` entrypoints. Pulls `routing-peer` (the run-mode that hosts the
@@ -817,7 +863,12 @@ adminspace-plugins-handlers = ["wz/adminspace-plugins-handlers"]
 # Session for RuntimeStorageManager); the mechanism is proven by the wz-runtime-tokio
 # composed integration test. This forward keeps the facade->demo chain complete.
 # R2822 — a hot reload arrives as a config write, so it needs the write surface.
-adminspace-config-hotreload = ["wz/adminspace-config-hotreload", "adminspace-write"]
+adminspace-config-hotreload = [
+    "wz/adminspace-config-hotreload",
+    "adminspace-write",
+    # The backend a `volume-add` names is resolved by the builder either engine's host uses.
+    "dep:wz-storage-volumes",
+]
 # R311y237 — opt-in: compile the storage_manager subsystem into the demo binary so
 # `compiled_plugins` reports it (state=Loaded) over the plugins admin legs. The wz
 # mirror of zenoh's canonical `zenoh-plugin-storage-manager`; forwards the facade
@@ -832,7 +883,7 @@ storage-backend = ["wz/storage-backend"]
 # The storage host rather than `--peer`, because that mode already owns the
 # plugins reply slice (`compiled_plugins_dyn`) and already has a foreign witness
 # reading it — so the atom's wire-visible difference (a real `.so` path where a
-# static subsystem carries `"__static__"`) lands in a transcript pico already
+# static subsystem carries `"__static_lib__"`) lands in a transcript pico already
 # decodes. NOT in `default`; the footprint baseline is unchanged.
 plugin-dynamic-loading = ["wz/plugin-dynamic-loading", "adminspace-config-hotreload"]
 # R311y497 (§5.24 storage-mgr-dynamic-volume-loading) — opt-in DYNAMIC storage
@@ -850,6 +901,7 @@ plugin-dynamic-loading = ["wz/plugin-dynamic-loading", "adminspace-config-hotrel
 # widening that lands with this key. NOT in `default`.
 storage-mgr-dynamic-volume-loading = [
     "wz/storage-mgr-dynamic-volume-loading",
+    "wz-storage-volumes/storage-mgr-dynamic-volume-loading",
     "adminspace-config-hotreload",
 ]
 # R311y450 (§5.18 time-hlc) — forwards the facade `time-hlc` so the demo binary
@@ -865,7 +917,11 @@ time-hlc = ["wz/time-hlc"]
 # FilesystemVolume and maps hosted storages onto it (durable across a host
 # restart). Composes the storage-host run-mode (`adminspace-config-hotreload`);
 # NOT in `default`. Layer C1bh builds + tests the demo with it.
-storage-backend-filesystem = ["wz/storage-backend-filesystem", "adminspace-config-hotreload"]
+storage-backend-filesystem = [
+    "wz/storage-backend-filesystem",
+    "wz-storage-volumes/storage-backend-filesystem",
+    "adminspace-config-hotreload",
+]
 # P4 §5.21 — the FOUNDATION feature (routing-accept precedent): forwards the facade
 # `routing-router-hat`, which pulls `routing-peer` transitively + compiles the
 # library `RouterForwarder`. It no longer gates a demo run-mode directly (the

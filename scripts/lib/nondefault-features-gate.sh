@@ -118,7 +118,7 @@ excluded="wz"
 
 # The reader of the feature sets a crate declares (`[package.metadata.wz-docs]`), by its path
 # before the directory changes.
-sets_reader="$(cd "$(dirname "$0")" && pwd)/doc_feature_sets.py"
+wz_verify="$(cd "$(dirname "$0")/.." && pwd)/wz-verify.sh"
 # A Zephyr image's set (`wz-capi-pico`'s `zephyr`) reads values `west build` passes from
 # Kconfig, a tick rate among them, and is clippied with the stand-ins the no-allocator census
 # builds those images with, as Layer C1bf clippies it: they set constants and decide no lint.
@@ -218,9 +218,9 @@ for pkg in "${members[@]}"; do
     fi
     if [[ "$with_sets" == *" $pkg "* && " $lib_only " != *" $pkg "* ]]; then
         checked=$((checked + 1))
-        if ! sets="$(python3 "$sets_reader" --clippy "$pkg")" || [[ -z "$sets" ]]; then
+        if ! sets="$(bash "$wz_verify" doc_feature_sets --clippy "$pkg")" || [[ -z "$sets" ]]; then
             echo "  nondefault-features FAIL: $pkg declares feature sets that" \
-                 "doc_feature_sets.py could not read (the line above says why)"
+                 "doc_feature_sets could not read (the line above says why)"
             fail=1
             continue
         fi

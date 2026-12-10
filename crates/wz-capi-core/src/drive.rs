@@ -30,6 +30,7 @@ use std::time::Duration;
 
 use tokio::sync::Notify;
 
+use wz_open_plan::configured_zid::ZID_LENGTH;
 use wz_runtime_tokio::accept_bounds::AcceptBounds;
 #[cfg(feature = "scout")]
 use wz_runtime_tokio::accept_loop::DialIntent;
@@ -39,6 +40,7 @@ use wz_runtime_tokio::accept_loop::{
     DialIntentSender, FaceExecutor, SpawnedDrive,
 };
 use wz_runtime_tokio::limits::SessionLimits;
+use wz_runtime_tokio::link_socket::LinkDefaults;
 use wz_runtime_tokio::node_clock::{NodeHlc, TimestampingEnabled};
 use wz_runtime_tokio::policy::{SessionPolicy, SnResolution};
 use wz_runtime_tokio::retry_period::RetryPolicy;
@@ -58,12 +60,10 @@ use wz_runtime_tokio::session_open::{
 #[cfg(feature = "peer")]
 use wz_runtime_tokio::startup_phase::{
     drive_bind_phase_on, drive_phase_on, endpoint_policy, retry_until_bound_on, PhaseArm,
+    PhasePolicy,
 };
-use wz_runtime_tokio::startup_phase::{
-    drive_connect_phase_on, endpoint_schedule, PhaseBudget, PhasePolicy,
-};
+use wz_runtime_tokio::startup_phase::{drive_connect_phase_on, endpoint_schedule, PhaseBudget};
 
-use crate::caller_span::CallerSpan;
 #[cfg(feature = "peer")]
 use crate::faces::{CApiForwarder, GossipSetup};
 use crate::faces::{OpenShmClients, SessionResources, SharedSession, DIAL_FACE_ID};
@@ -73,96 +73,11 @@ use crate::handoff::{handoff, Reporter};
 use crate::scouting_node::{ScoutLink, ScoutingPlan};
 #[cfg(feature = "peer")]
 use crate::scouting_responder::{bind_responder, Advertised, LateLocators, Responder};
+use wz_platform::caller_span::CallerSpan;
 
-/// How the dial half of an open treats an attempt that fails — zenoh's
-/// `connect/timeout_ms` and `connect/exit_on_failure` ([`PhasePolicy`]) with the
-/// `connect/retry` schedule that paces it ([`RetryPolicy`]), already resolved
-/// for the role the session dials as.
-///
-/// The two halves are the runtime's own types and the loop that runs
-/// them is [`drive_connect_phase_on`], the runtime's transcription of upstream's
-/// `connect_peers` fork (`zenoh/src/net/runtime/orchestrator.rs` @
-/// `async fn connect_peers_single_link(&self, peers: &[EndPoints]) -> ZResult<()> {`).
-/// Nothing here re-derives the arithmetic, so a C open cannot drift from the
-/// router's connect phase.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct DialPhase {
-    /// `connect/timeout_ms` + `connect/exit_on_failure`.
-    pub policy: PhasePolicy,
-    /// `connect/retry`.
-    pub schedule: RetryPolicy,
-    /// R2948 — the schedule the session RE-DIALS on after an established link
-    /// is lost, or `None` for a session that ends with its link. zenoh re-dials
-    /// a closed session's configured endpoints
-    /// (`zenoh/src/net/runtime/orchestrator.rs` @
-    /// `.peers_connector_retry(peers, runtime.whatami() == WhatAmI::Client)`),
-    /// and pico does too, by default (`Z_FEATURE_AUTO_RECONNECT`), on its own
-    /// constant delay; each ABI names its own.
-    pub redial: Option<RetryPolicy>,
-    /// R2950 — how long a PEER's open waits for the endpoints it connects in
-    /// the background before returning without them, or `None` for an open
-    /// that does not wait: `scouting/delay` under
-    /// `open/return_conditions/connect_scouted` (`zenoh/src/net/runtime/orchestrator.rs` @
-    /// `&& tokio::time::timeout(delay, self.state.start_conditions.notified())`).
-    pub start_window: Option<std::time::Duration>,
-    /// R3125 -- how long a ROUTER's open is held after its halves have started: `scouting/delay`,
-    /// slept in full whether or not the router scouts and whatever its connects did, as upstream's
-    /// `start_router` ends (`zenoh/src/net/runtime/orchestrator.rs` @
-    /// `tokio::time::sleep(delay).await;`). A peer's wait is [`Self::start_window`], which ends as
-    /// soon as its start conditions are met; a router has none and waits the delay out. Read only
-    /// for a session that dials as a router; zero for an ABI that has no router role.
-    pub router_hold: std::time::Duration,
-    /// `open/return_conditions/declares` (`zenoh/src/net/protocol/gossip.rs` @
-    /// `((!wait_declares) || whatami != WhatAmI::Peer)`): whether a PEER's open also waits, within
-    /// its start window, for the initial declarations of the peers it connected to, which each
-    /// ends with the `DeclareFinal` of the initial interest, and for the peers its gossip made it
-    /// dial. Upstream's default is true. With it clear the open is met when the node it dialled
-    /// is connected and has told it the topology, which is before the declarations of a remote
-    /// peer have arrived, so a subscriber declared right after the open is told of what was
-    /// already there.
-    pub wait_declares: bool,
-    /// `transport/unicast/open_timeout`: how long one open of an endpoint, its dial and its
-    /// handshake, may take ([`wz_runtime_tokio::session_open::open_within`]).
-    pub open_timeout: std::time::Duration,
-}
-
-impl DialPhase {
-    /// One attempt, and a failure fails the open: upstream's client column,
-    /// and what every open here did before the connect keys were read.
-    pub const ONCE: Self = Self {
-        policy: PhasePolicy::CONNECT_CLIENT_DEFAULT,
-        schedule: RetryPolicy::ZENOH_DEFAULT,
-        redial: None,
-        start_window: None,
-        router_hold: std::time::Duration::ZERO,
-        wait_declares: true,
-        open_timeout: wz_runtime_tokio::session_open::OPEN_TIMEOUT,
-    };
-}
-
-/// How the bind half of an open treats an endpoint that cannot be bound -- zenoh's
-/// `listen/timeout_ms` and `listen/exit_on_failure` ([`PhasePolicy`]) with the `listen/retry`
-/// schedule that paces it ([`RetryPolicy`]), already resolved for the role the session plays.
-///
-/// R3089 -- the bind twin of [`DialPhase`], and run by the runtime's own transcription of
-/// upstream's `bind_listeners`
-/// ([`drive_bind_phase`](wz_runtime_tokio::startup_phase::drive_bind_phase)), so a C open cannot drift from the node's.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ListenPhase {
-    /// `listen/timeout_ms` + `listen/exit_on_failure`.
-    pub policy: PhasePolicy,
-    /// `listen/retry`.
-    pub schedule: RetryPolicy,
-}
-
-impl ListenPhase {
-    /// What upstream ships for every role: one attempt per endpoint, and a failure fails the
-    /// open. What every open here did before the listen keys were read.
-    pub const SHIPPED: Self = Self {
-        policy: PhasePolicy::LISTEN_DEFAULT,
-        schedule: RetryPolicy::ZENOH_DEFAULT,
-    };
-}
+// How an open's two phases treat an endpoint that fails is the document's, read by the open plan
+// (`wz-open-plan`); the phases are run here and by the runtime.
+pub use wz_open_plan::startup_phase::{DialPhase, ListenPhase};
 
 /// Everything ONE dial attempt needs, owned, so a peer's per-endpoint faces
 /// can each hold it on their own task.
@@ -182,6 +97,9 @@ struct Dialer {
     /// FINDS (one no `dial_cfgs` entry was built for) is dialled the way a configured one is.
     #[cfg(feature = "scout")]
     tls: CapiTlsConfig,
+    /// The layer of each link kind, under a found locator's own keys as under a configured one's.
+    #[cfg(feature = "scout")]
+    layer: LinkDefaults,
     /// What the node presents to a peer it dials (`transport/auth/usrpwd/{user,password}`),
     /// installed on every session this dialer opens before its first wire byte.
     auth: Option<crate::node_auth::NodeAuth>,
@@ -253,7 +171,9 @@ impl Dialer {
         let expected = wz_session_core::credential_identity::zid_from_wire(expected)
             .ok_or(OpenError::LinkFailed)?;
         let dial_cfg = dial_over(
-            dial_config(&self.tls, locator).map_err(|_| OpenError::LinkFailed)?,
+            dial_config(&self.tls, locator)
+                .map_err(|_| OpenError::LinkFailed)?
+                .with_link_defaults(self.layer.clone()),
             &self.app,
         );
         self.open_with(locator, &dial_cfg, Some(expected))
@@ -263,8 +183,10 @@ impl Dialer {
 
     /// Dial `endpoint` and open a session over the link: a link that cannot be dialled is
     /// named as [`OpenError::of_endpoint`] names it, a link another node answers than the one
-    /// `expected` names is [`OpenError::LinkFailed`], and a handshake that does not complete is
-    /// [`OpenError::DriveFailed`]; a link the node refused in its handshake is [`DialFailure::Held`].
+    /// `expected` names is [`OpenError::LinkFailed`], a handshake the far end answered out of
+    /// step, lost or left unanswered is [`OpenError::HandshakeFailed`], and one that failed
+    /// otherwise is [`OpenError::DriveFailed`]; a link the node refused in its handshake is
+    /// [`DialFailure::Held`].
     async fn open_with(
         &self,
         endpoint: &str,
@@ -273,25 +195,31 @@ impl Dialer {
     ) -> Result<OpenedSession, DialFailure> {
         // The dial and the handshake are one open, bounded by `transport/unicast/open_timeout`
         // on the session's clock as `open_within_on` bounds the runtime's opens; one that runs
-        // out did not complete.
+        // out did not complete. Run out after the dial, it waited for an answer that did not
+        // come; run out in the dial, the link did not open.
+        let dialled = AtomicBool::new(false);
         match wz_runtime_tokio::runtime_impl::timeout_on(
             &self.clock,
             wz_runtime_tokio::runtime_impl::whole_ms(self.open_timeout),
-            self.open_unbounded(endpoint, dial_cfg, expected),
+            self.open_unbounded(endpoint, dial_cfg, expected, &dialled),
         )
         .await
         {
             Ok(opened) => opened,
-            Err(_) => Err(DialFailure::Failed(OpenError::DriveFailed)),
+            Err(_) if dialled.load(Ordering::Relaxed) => Err(DialFailure::Failed(
+                OpenError::HandshakeFailed(HandshakeFailure::TimedOut),
+            )),
+            Err(_) => Err(DialFailure::Failed(OpenError::LinkFailed)),
         }
     }
 
-    /// [`Self::open_with`] without its bound.
+    /// [`Self::open_with`] without its bound; `dialled` is set once the link is dialled.
     async fn open_unbounded(
         &self,
         endpoint: &str,
         dial_cfg: &DialConfig,
         expected: Option<[u8; wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES]>,
+        dialled: &AtomicBool,
     ) -> Result<OpenedSession, DialFailure> {
         // The endpoint's own QoS band rides the node's offer, as upstream's
         // opener reads it off the endpoint it dials.
@@ -299,6 +227,7 @@ impl Dialer {
         let dialed = dial_endpoint(endpoint, dial_cfg)
             .await
             .map_err(|e| OpenError::of_endpoint(endpoint, &e))?;
+        dialled.store(true, Ordering::Relaxed);
         // What the node presents is installed before any wire byte, so the InitSyn carries the
         // authentication offer. A node that states no credential installs nothing and dials as
         // it always did.
@@ -338,12 +267,25 @@ impl Dialer {
             SessionTimeouts::from_build().with_open_timeout(self.open_timeout),
         )
         .await
-        .map_err(|e| match e {
-            wz_runtime_tokio::session_open::OpenError::InitAckPeerMismatch => {
-                DialFailure::Failed(OpenError::LinkFailed)
+        .map_err(|e| {
+            use wz_runtime_tokio::session_open::OpenError as Handshake;
+            match e {
+                Handshake::InitAckPeerMismatch => DialFailure::Failed(OpenError::LinkFailed),
+                Handshake::LinkRefused => DialFailure::Held,
+                // An initiator's handshake that ends before Established, not on its own bound:
+                // the far end answered a step with another message, a Close among them, as a
+                // node does that refuses the link.
+                Handshake::Terminal => {
+                    DialFailure::Failed(OpenError::HandshakeFailed(HandshakeFailure::Unexpected))
+                }
+                Handshake::LinkLost(_) => {
+                    DialFailure::Failed(OpenError::HandshakeFailed(HandshakeFailure::LinkLost))
+                }
+                Handshake::HandshakeTimeout | Handshake::OpenTimeout(_) => {
+                    DialFailure::Failed(OpenError::HandshakeFailed(HandshakeFailure::TimedOut))
+                }
+                _ => DialFailure::Failed(OpenError::DriveFailed),
             }
-            wz_runtime_tokio::session_open::OpenError::LinkRefused => DialFailure::Held,
-            _ => DialFailure::Failed(OpenError::DriveFailed),
         })
     }
 }
@@ -391,11 +333,21 @@ pub enum OpenError {
     /// An endpoint names a scheme no link of this build serves: zenoh-pico's
     /// `_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN` (`ret = _Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN;`).
     SchemeUnknown,
+    /// A dialled link's handshake did not reach a session, for the reason carried. zenoh-pico's
+    /// open answers each reason with a code of its own, which the far end's behaviour decides and
+    /// not the caller's (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+    /// `static z_result_t _z_unicast_handshake_open(`).
+    HandshakeFailed(HandshakeFailure),
     /// The node was to have a clock and its clock was refused: `UHLC_MAX_DELTA_MS` states a bound
     /// the clock does not honour, carried here as the clock's own reason. Upstream's node does not
     /// start on such a value, and a node opened without the clock it was asked for would stamp
     /// nothing in silence.
     ClockRefused(wz_runtime_tokio::node_clock::MaxDeltaRefused),
+    /// Two groups of the session state one port, and its group links do not keep each datagram by
+    /// the address it was sent to (a host that tells none, or the program's transport), so no
+    /// datagram on that port could be told to be one group's
+    /// (`wz_capi_port::group::first_not_told_apart`): refused before any group is joined.
+    GroupsNotToldApart,
 }
 
 impl OpenError {
@@ -413,6 +365,24 @@ impl OpenError {
             Self::LinkFailed
         }
     }
+}
+
+/// Why a dialled link's handshake did not reach a session ([`OpenError::HandshakeFailed`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandshakeFailure {
+    /// The far end answered a step of the handshake with another message, a Close among them, as
+    /// a node does that refuses the link: zenoh-pico's `_Z_ERR_MESSAGE_UNEXPECTED`
+    /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+    /// `_Z_ERROR_RETURN(_Z_ERR_MESSAGE_UNEXPECTED);`).
+    Unexpected,
+    /// The link was lost before the far end answered: zenoh-pico's
+    /// `_Z_ERR_TRANSPORT_RX_FAILED` (`vendor/zenoh-pico/src/transport/common/rx.c` @
+    /// `return _Z_ERR_TRANSPORT_RX_FAILED;`).
+    LinkLost,
+    /// The far end did not answer within the open's bound: zenoh-pico's
+    /// `_Z_ERR_TRANSPORT_RX_DURATION_EXPIRED` (`vendor/zenoh-pico/src/transport/common/rx.c` @
+    /// `ret = _Z_ERR_TRANSPORT_RX_DURATION_EXPIRED;`).
+    TimedOut,
 }
 
 /// Where the drive role reports whether the session opened, and why not.
@@ -1168,13 +1138,17 @@ pub struct SessionState {
     /// (upstream's `Runtime::get_shm_provider`), and zenoh-pico has no shared
     /// memory at all. Set once, by the shim, right after the open; see
     /// [`Self::set_abi_extension`].
-    abi_extension: std::sync::OnceLock<Box<dyn std::any::Any + Send + Sync>>,
+    abi_extension: wz_platform::os::OnceLock<Box<dyn std::any::Any + Send + Sync>>,
     /// Whether the session's drive is being run: pico's background executor. See
     /// [`ReadGate`].
     read_gate: Arc<ReadGate>,
     /// What the session applies itself above its links, as its open was told
     /// ([`OpenStance::session_defaults`]).
     session_defaults: crate::session_defaults::SessionDefaults,
+    /// The time base the session's clock reads, held for as long as the session runs
+    /// ([`OpenStance::time_base`]).
+    #[cfg(feature = "time-base")]
+    _time_base: Option<wz_runtime_tokio::time_base::TimeBaseHold>,
 }
 
 impl SessionState {
@@ -1201,9 +1175,7 @@ impl SessionState {
     /// returns the value it was handed, so a shim cannot silently replace
     /// state a live handle already reads.
     pub fn set_abi_extension<E: std::any::Any + Send + Sync>(&self, ext: E) -> Result<(), E> {
-        self.abi_extension
-            .set(Box::new(ext))
-            .map_err(|boxed| *boxed.downcast::<E>().expect("the value just boxed"))
+        self.abi_extension.set_with(ext, |ext| Box::new(ext))
     }
 
     /// This ABI's per-session state, if the shim attached one of type `E`.
@@ -1283,10 +1255,6 @@ impl Drop for SessionState {
     }
 }
 
-/// pico's `Z_ZID_LENGTH` (`~/zenoh-pico/include/zenoh-pico/config.h.in:184`;
-/// `ZENOH_ID_SIZE` = 16, `protocol/core.h:59-62`).
-const ZID_LENGTH: usize = 16;
-
 /// A fresh session zid, mirroring pico's default.
 ///
 /// pico generates one per session: `_z_session_get_zid` takes the zid from
@@ -1345,7 +1313,7 @@ fn fresh_zid() -> Option<[u8; ZID_LENGTH]> {
 /// held by a test that has no peer to look at the INIT.
 fn session_zids(configured: Option<ConfiguredZid>) -> Option<([u8; ZID_LENGTH], SessionZid)> {
     match configured {
-        Some(configured) => Some((configured.padded(), configured.wire)),
+        Some(configured) => Some((configured.padded(), configured.into_wire())),
         None => minted_zids(fresh_zid()?),
     }
 }
@@ -1415,67 +1383,8 @@ fn minted_zids(minted: [u8; ZID_LENGTH]) -> Option<([u8; ZID_LENGTH], SessionZid
     Some((minted, wire))
 }
 
-/// The zid a config STATES for its session, checked and in the form zenoh puts
-/// on the wire.
-///
-/// A value of this type cannot be built from text zenoh refuses, so a caller that
-/// holds one has nothing left to validate and [`open_blocking`] has no invalid
-/// length to report. The reading of the text is `zid_hex::zenoh_hex_to_zid`
-/// and nothing here restates it: a lowercase hex `u128`, the id's little-endian
-/// bytes with the trailing zeros trimmed, no leading `0`, at most sixteen bytes.
-/// That rule was measured against the pinned zenohd and is the one the command
-/// line and the `--zid` parse already use, so a config's `id` and a flag's value
-/// name the same node.
-///
-/// # Two forms of one id
-///
-/// The WIRE form is what an INIT carries: one to sixteen bytes, trailing zeros
-/// trimmed, so `c11e47c11e49` is six bytes. The STATE form is what `z_info_zid`
-/// reports: sixteen bytes, the same id zero-padded. Both come from this one
-/// value, so the session cannot say one identity on the wire and another to its
-/// own caller, which is the property the random path gets from minting once.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConfiguredZid {
-    wire: SessionZid,
-}
-
-impl ConfiguredZid {
-    /// The id a config's text names, or `None` for text zenoh refuses.
-    pub fn from_zenoh_text(text: &str) -> Option<Self> {
-        let wire = wz_runtime_tokio::zid_hex::zenoh_hex_to_zid(text)?;
-        // `zenoh_hex_to_zid` answers one to sixteen bytes for every text it
-        // accepts, and the `SessionZid` is the one place that is relied on.
-        Some(Self {
-            wire: SessionZid::new(&wire).ok()?,
-        })
-    }
-
-    /// The id whose INIT form is `wire`: one to sixteen bytes, the last of them not zero (zenoh
-    /// writes an id up to its last non-zero byte, and refuses one of no bytes), or `None`.
-    ///
-    /// For an ABI whose config names the id in a form of its own: zenoh-pico's key is a UUID
-    /// (`wz-capi-pico`), where [`Self::from_zenoh_text`] reads zenoh's `u128` text.
-    pub fn from_wire(wire: &[u8]) -> Option<Self> {
-        if wire.last() == Some(&0) {
-            return None;
-        }
-        Some(Self {
-            wire: SessionZid::new(wire).ok()?,
-        })
-    }
-
-    /// The form an INIT carries.
-    pub fn wire(&self) -> &[u8] {
-        self.wire.as_slice()
-    }
-
-    /// The form `z_info_zid` reports: sixteen bytes, zero-padded.
-    fn padded(&self) -> [u8; ZID_LENGTH] {
-        let mut zid = [0u8; ZID_LENGTH];
-        zid[..self.wire.len()].copy_from_slice(&self.wire);
-        zid
-    }
-}
+// The identity a document states is read by the open plan (`wz-open-plan`).
+pub use wz_open_plan::configured_zid::ConfiguredZid;
 
 /// What a session's links are told about transmitting: the queue model the calling ABI stands
 /// for, and the batch size the session ADVERTISES in its InitSyn or InitAck.
@@ -1531,13 +1440,8 @@ pub struct LinkConf {
     pub key_gate: OutboundKeyGate,
 }
 
-/// The batch size a session advertises when its config states none: zenoh's own default
-/// (`transport/link/tx/batch_size`, 65535).
-pub const DEFAULT_BATCH_SIZE: u16 = 65535;
-
-/// The lease a session advertises when nothing states another: zenoh's own default
-/// (`transport/link/tx/lease`, 10000 ms), which is also zenoh-pico's `Z_TRANSPORT_LEASE`.
-pub const DEFAULT_LEASE_MS: u64 = 10_000;
+// The defaults a document plans from where it states none are the reader's (`wz-open-plan`).
+pub use wz_open_plan::node_defaults::{DEFAULT_BATCH_SIZE, DEFAULT_LEASE_MS};
 
 /// Fixed session-init parameters (mirrors the wz-ap-demo defaults), with a
 /// per-session [`fresh_zid`].
@@ -1655,13 +1559,13 @@ struct DialSetup {
 fn prepare_dial(
     ctx: &DriveContext,
     endpoints: &[String],
-    tls: &SessionTls,
+    links: &SessionLinks,
     phase: &DialPhase,
     whatami: WhatAmI,
 ) -> Option<DialSetup> {
     let mut dial_cfgs: Vec<(String, DialConfig)> = Vec::with_capacity(endpoints.len());
     for endpoint in endpoints {
-        match dial_config(tls.for_link(TlsRole::Dial, endpoint), endpoint) {
+        match links.dial_config(endpoint) {
             Ok(config) => dial_cfgs.push((endpoint.clone(), dial_over(config, &ctx.app))),
             Err(error) => {
                 log_open_failure("dial configuration of a connect endpoint", &error);
@@ -1690,7 +1594,9 @@ fn prepare_dial(
         offer: ctx.offer,
         clock: ctx.clock,
         #[cfg(feature = "scout")]
-        tls: tls.session.clone(),
+        tls: links.tls.session.clone(),
+        #[cfg(feature = "scout")]
+        layer: links.layer.clone(),
         auth: ctx.shared.node_auth().cloned(),
         #[cfg(feature = "routing-namespace")]
         namespace: ctx.shared.node_namespace().cloned(),
@@ -1729,12 +1635,12 @@ fn client_scouting(
 async fn drive_dial(
     endpoints: Vec<String>,
     whatami: WhatAmI,
-    tls: SessionTls,
+    links: SessionLinks,
     phase: DialPhase,
     ctx: DriveContext,
 ) {
     let Some(DialSetup { scheduled, dialer }) =
-        prepare_dial(&ctx, &endpoints, &tls, &phase, whatami)
+        prepare_dial(&ctx, &endpoints, &links, &phase, whatami)
     else {
         let _ = ctx.tx.send(Err(OpenError::DriveFailed));
         return;
@@ -1779,12 +1685,12 @@ async fn drive_dial(
     endpoints: Vec<String>,
     listen: Vec<String>,
     whatami: WhatAmI,
-    tls: SessionTls,
+    links: SessionLinks,
     phase: DialPhase,
     ctx: DriveContext,
 ) {
     let Some(DialSetup { scheduled, dialer }) =
-        prepare_dial(&ctx, &endpoints, &tls, &phase, whatami)
+        prepare_dial(&ctx, &endpoints, &links, &phase, whatami)
     else {
         let _ = ctx.tx.send(Err(OpenError::DriveFailed));
         return;
@@ -1822,7 +1728,7 @@ async fn drive_dial(
     let BoundListeners { legs: listen, late } = match bind_listeners(
         &listen,
         listen_phase,
-        &tls,
+        &links,
         &app,
         zid,
         link_conf,
@@ -2184,7 +2090,7 @@ async fn drive_client(
 struct PumpWake {
     link: wz_runtime_tokio::face_pump::LinkWaker,
     /// The face's thread, set by the thread as it starts.
-    thread: std::sync::OnceLock<std::thread::Thread>,
+    thread: wz_platform::os::OnceLock<std::thread::Thread>,
 }
 
 #[cfg(unix)]
@@ -2289,7 +2195,7 @@ async fn pump_face(
     };
     let wake = Arc::new(PumpWake {
         link: link.waker(),
-        thread: std::sync::OnceLock::new(),
+        thread: wz_platform::os::OnceLock::new(),
     });
     let ring = Waker::from(Arc::clone(&wake));
     let stop = Arc::new(AtomicBool::new(false));
@@ -3435,6 +3341,33 @@ fn dial_config(tls: &CapiTlsConfig, endpoint: &str) -> std::io::Result<DialConfi
     Ok(cfg)
 }
 
+/// What every link the session dials or binds is made of beside its endpoint: the certificate
+/// material of its `tls/` and `quic/` links, and the layer of each link kind its endpoint's own
+/// socket keys are laid over ([`OpenStance::link_defaults`]). One value, so no dial or bind can
+/// be built from the one and not the other.
+#[derive(Debug, Clone, Default)]
+struct SessionLinks {
+    tls: SessionTls,
+    layer: LinkDefaults,
+}
+
+impl SessionLinks {
+    /// What a dial of `endpoint` is made with: the material of its link ([`dial_config`]) over
+    /// the layer of its kind.
+    fn dial_config(&self, endpoint: &str) -> std::io::Result<DialConfig> {
+        dial_config(self.tls.for_link(TlsRole::Dial, endpoint), endpoint)
+            .map(|cfg| cfg.with_link_defaults(self.layer.clone()))
+    }
+
+    /// What a listener on `endpoint` is bound with: the material of its link
+    /// ([`listen_accept_config`]) over the layer of its kind.
+    #[cfg(feature = "peer")]
+    fn accept_config(&self, endpoint: &str) -> std::io::Result<AcceptConfig> {
+        listen_accept_config(self.tls.for_link(TlsRole::Listen, endpoint))
+            .map(|cfg| cfg.with_link_defaults(self.layer.clone()))
+    }
+}
+
 /// A bound `listen` endpoint, and the parameters its accept loop mints the
 /// sessions it accepts from: everything the `listen` role has decided before
 /// it announces anything to the caller.
@@ -3512,7 +3445,7 @@ struct BoundListeners {
 #[cfg(feature = "peer")]
 struct LateBinds {
     pending: Vec<PendingBind>,
-    tls: SessionTls,
+    links: SessionLinks,
     app: AppSlot,
     zid: SessionZid,
     link_conf: LinkConf,
@@ -3579,7 +3512,7 @@ impl LateBinds {
     ) -> Vec<tokio::task::JoinHandle<()>> {
         let LateBinds {
             pending,
-            tls,
+            links,
             app,
             zid,
             link_conf,
@@ -3593,14 +3526,14 @@ impl LateBinds {
         pending
             .into_iter()
             .map(|pending| {
-                let tls = tls.clone();
+                let links = links.clone();
                 let app = app.clone();
                 let (shared, gate) = (shared.clone(), gate.clone());
                 let (locators, bound_before) = (locators.clone(), bound_before.clone());
                 let mut closing = closing.clone();
                 tokio::task::spawn_local(CallerSpan::current().carry(async move {
                     let bound = retry_until_bound_on(&clock, pending.schedule, |_| {
-                        bind_one(&pending.endpoint, &tls, &app, zid, link_conf, whatami)
+                        bind_one(&pending.endpoint, &links, &app, zid, link_conf, whatami)
                     });
                     let listening = tokio::select! {
                         listening = bound => listening,
@@ -3636,7 +3569,7 @@ impl LateBinds {
     async fn hold(self, shared: Arc<SharedSession>) {
         let LateBinds {
             pending,
-            tls,
+            links,
             app,
             zid,
             link_conf,
@@ -3653,13 +3586,13 @@ impl LateBinds {
                 let held: Vec<_> = pending
                     .into_iter()
                     .map(|pending| {
-                        let tls = tls.clone();
+                        let links = links.clone();
                         let app = app.clone();
                         let locators = locators.clone();
                         let (shared, bound_before) = (shared.clone(), bound_before.clone());
                         tokio::task::spawn_local(CallerSpan::current().carry(async move {
                             let listening = retry_until_bound_on(&clock, pending.schedule, |_| {
-                                bind_one(&pending.endpoint, &tls, &app, zid, link_conf, whatami)
+                                bind_one(&pending.endpoint, &links, &app, zid, link_conf, whatami)
                             })
                             .await;
                             // A client that answers a Scout names its listener as it binds, and
@@ -3723,13 +3656,13 @@ fn refuse_a_refused_clock(node_hlc: &NodeHlc) -> Result<(), OpenError> {
 #[cfg(feature = "peer")]
 async fn bind_one(
     endpoint: &str,
-    tls: &SessionTls,
+    links: &SessionLinks,
     app: &AppSlot,
     zid: SessionZid,
     link_conf: LinkConf,
     whatami: WhatAmI,
 ) -> Result<Listening, OpenError> {
-    bind_listener(endpoint, tls, app, zid, link_conf, whatami).await
+    bind_listener(endpoint, links, app, zid, link_conf, whatami).await
 }
 
 /// Bind the endpoints a session's `listen` states, in the order the config states them, under the
@@ -3759,7 +3692,7 @@ async fn bind_one(
 async fn bind_listeners(
     endpoints: &[String],
     phase: ListenPhase,
-    tls: &SessionTls,
+    links: &SessionLinks,
     app: &AppSlot,
     zid: SessionZid,
     link_conf: LinkConf,
@@ -3774,7 +3707,7 @@ async fn bind_listeners(
         phase.policy,
         phase.schedule,
         endpoints,
-        |position, _| bind_one(&endpoints[position], tls, app, zid, link_conf, whatami),
+        |position, _| bind_one(&endpoints[position], links, app, zid, link_conf, whatami),
     )
     .await
     .map_err(|e| {
@@ -3804,7 +3737,7 @@ async fn bind_listeners(
         legs,
         late: LateBinds {
             pending,
-            tls: tls.clone(),
+            links: links.clone(),
             app: app.clone(),
             zid,
             link_conf,
@@ -3828,7 +3761,7 @@ async fn bind_listeners(
 #[cfg(feature = "peer")]
 async fn bind_listener(
     endpoint: &str,
-    tls: &SessionTls,
+    links: &SessionLinks,
     app: &AppSlot,
     zid: SessionZid,
     link_conf: LinkConf,
@@ -3844,11 +3777,10 @@ async fn bind_listener(
     // cert-absence reject). Each backend's slot is filled only when its feature
     // is compiled in; without it that scheme surfaces `Unsupported` at bind
     // regardless -- see `listen_accept_config`.
-    let accept_cfg =
-        listen_accept_config(tls.for_link(TlsRole::Listen, endpoint)).map_err(|e| {
-            log_open_failure("listen configuration", &e);
-            OpenError::DriveFailed
-        })?;
+    let accept_cfg = links.accept_config(endpoint).map_err(|e| {
+        log_open_failure("listen configuration", &e);
+        OpenError::DriveFailed
+    })?;
     let accept_cfg = accept_over(accept_cfg, app);
     let listener = bind_endpoint_with_config(endpoint, &accept_cfg)
         .await
@@ -4012,7 +3944,7 @@ async fn accept_faces(
 #[cfg(feature = "peer")]
 async fn drive_listen(
     endpoints: Vec<String>,
-    tls: SessionTls,
+    links: SessionLinks,
     whatami: WhatAmI,
     ctx: DriveContext,
 ) {
@@ -4039,7 +3971,7 @@ async fn drive_listen(
     let BoundListeners { legs, late } = match bind_listeners(
         &endpoints,
         listen_phase,
-        &tls,
+        &links,
         &app,
         zid,
         link_conf,
@@ -4201,6 +4133,8 @@ struct ResolvedGroup {
     is_shm: bool,
     /// [`GroupJoin::declarations`].
     declarations: GroupDeclarations,
+    /// [`GroupJoin::slot`].
+    slot: Option<wz_session_core::link_restriction::LinkSlot>,
     link: GroupLinkSpec,
     params: wz_runtime_tokio::multicast_glue::MulticastParams,
 }
@@ -4208,15 +4142,17 @@ struct ResolvedGroup {
 /// The link a group runs over, as its endpoint names it.
 #[cfg(feature = "multicast-transport")]
 enum GroupLinkSpec {
-    /// A UDP multicast group: its address, its port and the socket keys of its metadata.
+    /// A UDP multicast group: its address, its port and the socket keys of its metadata, held
+    /// apart because they are many times the size of the other kinds' handles.
     Udp {
         group: std::net::IpAddr,
         port: u16,
-        opts: wz_runtime_tokio::McastGroupOptions,
+        opts: Box<wz_runtime_tokio::McastGroupOptions>,
     },
-    /// Open-debt item 911 — raw Ethernet, as the `reth/` endpoint configures it.
+    /// Open-debt item 911 — raw Ethernet, as the `reth/` endpoint configures it; held apart
+    /// as the UDP keys are, the locator being many times the size of a program transport's handle.
     #[cfg(all(feature = "raweth-transport", target_os = "linux"))]
-    RawEth(wz_runtime_tokio::raweth_link::RethLocator),
+    RawEth(Box<wz_runtime_tokio::raweth_link::RethLocator>),
     /// A group the program's transport joins, named by its endpoint: the program's stack holds
     /// the socket, and the group's link is held to the session's queue bound.
     #[cfg(feature = "app-transport")]
@@ -4242,11 +4178,17 @@ impl ResolvedGroup {
         policy: &SessionPolicy,
         limits: &SessionLimits,
     ) -> Option<Self> {
-        let link = Self::link_of(&join.endpoint, policy)?;
+        let mut link = Self::link_of(&join.endpoint, policy)?;
+        // A group that states its own loopback takes it over the session's; the ABI admitted
+        // only a value the build's domain holds.
+        if let (GroupLinkSpec::Udp { opts, .. }, Some(loopback)) = (&mut link, join.loopback) {
+            opts.loopback = loopback;
+        }
         Some(Self {
             endpoint: join.endpoint.clone(),
             is_shm: join.is_shm,
             declarations: join.declarations,
+            slot: join.slot,
             link,
             // The port's conversion, which the cooperative engine's groups take too.
             params: join
@@ -4266,13 +4208,13 @@ impl ResolvedGroup {
             Ok(GroupLocator::Udp(group)) => Some(GroupLinkSpec::Udp {
                 group: group.group().ip(),
                 port: group.group().port(),
-                opts: wz_runtime_tokio::McastGroupOptions {
+                opts: Box::new(wz_runtime_tokio::McastGroupOptions {
                     keys: Some(group),
                     ..wz_runtime_tokio::McastGroupOptions::of_policy(policy)
-                },
+                }),
             }),
             #[cfg(all(feature = "raweth-transport", target_os = "linux"))]
-            Ok(GroupLocator::RawEth(reth)) => Some(GroupLinkSpec::RawEth(reth)),
+            Ok(GroupLocator::RawEth(reth)) => Some(GroupLinkSpec::RawEth(Box::new(reth))),
             Ok(_) => {
                 log_open_failure(
                     &format!("group {endpoint}"),
@@ -4312,6 +4254,29 @@ async fn serve_beside_groups(setup: GroupSetup, role: impl Future<Output = ()>) 
     } = setup;
     if joins.is_empty() {
         role.await;
+        return;
+    }
+    // A group link over the host's sockets keeps its own group's datagrams by their destination
+    // where the host tells it; the program's transport hands a link no destination.
+    #[cfg(feature = "app-transport")]
+    let over_app = app.is_some();
+    #[cfg(not(feature = "app-transport"))]
+    let over_app = false;
+    let tells_apart = !over_app && wz_runtime_tokio::UdpDriver::GROUP_LINKS_TELL_DESTINATION;
+    if let Some(shared) = wz_capi_port::group::first_not_told_apart(&joins, tells_apart) {
+        log_open_failure(
+            &format!(
+                "group {}",
+                joins
+                    .get(shared.row)
+                    .map_or("", |join| join.endpoint.as_str())
+            ),
+            &format_args!(
+                "the port {} of group {} is stated again",
+                shared.port, shared.with
+            ),
+        );
+        let _ = opened.send(Err(OpenError::GroupsNotToldApart));
         return;
     }
     let Some(groups) = joins
@@ -4354,6 +4319,7 @@ async fn serve_beside_groups(setup: GroupSetup, role: impl Future<Output = ()>) 
                             endpoint,
                             is_shm,
                             declarations,
+                            slot,
                             link,
                             params,
                         } = group;
@@ -4361,6 +4327,7 @@ async fn serve_beside_groups(setup: GroupSetup, role: impl Future<Output = ()>) 
                             endpoint: &endpoint,
                             is_shm,
                             declarations,
+                            slot,
                         };
                         match link {
                             GroupLinkSpec::Udp { group, port, opts } => {
@@ -4438,7 +4405,7 @@ async fn serve_beside_groups(setup: GroupSetup, role: impl Future<Output = ()>) 
                                     || {
                                         let reth = reth.clone();
                                         async move {
-                                            wz_runtime_tokio::raweth_group::RawEthGroupDriver::open_endpoint(reth)
+                                            wz_runtime_tokio::raweth_group::RawEthGroupDriver::open_endpoint(*reth)
                                         }
                                     },
                                     stop,
@@ -4481,6 +4448,8 @@ struct GroupLabel<'a> {
     endpoint: &'a str,
     is_shm: bool,
     declarations: GroupDeclarations,
+    /// [`GroupJoin::slot`].
+    slot: Option<wz_session_core::link_restriction::LinkSlot>,
 }
 
 /// One group face for its whole life: bind and join, register as face `id` of the
@@ -4560,6 +4529,7 @@ async fn serve_group<D, B, Fut>(
                         endpoint: label.endpoint,
                         is_shm: label.is_shm,
                         declarations: label.declarations,
+                        slot: label.slot,
                         #[cfg(feature = "resource-snapshot")]
                         messages: &messages,
                     },
@@ -4735,6 +4705,12 @@ pub struct OpenStance {
     /// API compile it from their configuration; zenoh-pico's reads no such keys and says the
     /// default, which applies nothing.
     pub session_defaults: crate::session_defaults::SessionDefaults,
+    /// The time base the program supplies (`time-base`): the session's clock reads and waits on
+    /// it in place of the system's, and the session holds it for as long as it runs. `None` times
+    /// the session by the system's clock. The calling ABI's, not the document's: a plan leaves it
+    /// `None`.
+    #[cfg(feature = "time-base")]
+    pub time_base: Option<wz_runtime_tokio::time_base::TimeBaseHold>,
     /// The snapshot of the policies the session runs under, resolved once by the open that
     /// created it (`open_plan::resolve_snapshot` for a plan, the ABI's own open otherwise). Every
     /// session, link and face the open makes is handed it; none reads the build.
@@ -4761,6 +4737,11 @@ pub struct OpenStance {
     /// locator the transport does not carry fails the open as a scheme this build does not know.
     #[cfg(feature = "app-transport")]
     pub app_transport: Option<Arc<wz_runtime_tokio::app_link::AppTransport>>,
+    /// The layer of each link kind the session dials and binds (`transport/link/tcp`,
+    /// `transport/link/tls`), under every endpoint's own keys of its kind, as upstream's manager
+    /// lays an endpoint's parameters over its kind's. Empty for a session whose endpoints alone
+    /// decide.
+    pub link_defaults: LinkDefaults,
 }
 
 /// The transport the program supplies, as the dial and listen roles carry it: the stance's
@@ -4820,21 +4801,6 @@ fn accept_over(cfg: AcceptConfig, _app: &AppSlot) -> AcceptConfig {
     cfg
 }
 
-/// Open-debt item 913 — whether `endpoint` names a multicast group in zenoh's sense: a `udp/`
-/// locator whose address is a multicast one (`io/zenoh-links/zenoh-link-udp/src/lib.rs` @
-/// `.any(|x| x.ip().is_multicast());`). zenoh's runtime opens a multicast transport for such
-/// an endpoint in `listen/endpoints` and refuses one in `connect/endpoints`.
-///
-/// An address this parser does not read as an IP is no group, where zenoh resolves a name
-/// first; a name that resolves to a group address is therefore listened on as a unicast
-/// endpoint, and its bind fails.
-pub fn names_a_group(endpoint: &str) -> bool {
-    use wz_runtime_tokio::locator::{parse_locator, Proto};
-
-    parse_locator(endpoint)
-        .is_ok_and(|parsed| parsed.proto == Proto::Udp && parsed.addr.ip().is_multicast())
-}
-
 /// Open-debt item 913 — the multicast groups a session joins, as the calling ABI states them:
 /// the port's (`wz_capi_port::group`), which the cooperative engine reads too, so the two
 /// engines judge a group by one set of rules. Named here as well, where the open's types are.
@@ -4847,11 +4813,11 @@ impl OpenStance {
     /// names more protocols than an auth segment has slots for.
     pub fn with_shm_clients(
         mut self,
-        storage: Arc<wz_runtime_tokio::shm_reader::ShmClientStorage>,
-    ) -> Result<Self, wz_runtime_tokio::shm_reader::TooManyShmProtocols> {
+        storage: Arc<wz_shm_host::shm_reader::ShmClientStorage>,
+    ) -> Result<Self, wz_shm_host::shm_reader::TooManyShmProtocols> {
         self.offer = self
             .offer
-            .with_shm_protocols(wz_runtime_tokio::shm_reader::advertised(&storage)?);
+            .with_shm_protocols(wz_shm_host::shm_reader::advertised(&storage)?);
         self.shm_clients = Some(crate::faces::ShmReader::Clients(storage));
         Ok(self)
     }
@@ -4989,6 +4955,8 @@ pub fn open_blocking(
         namespace,
         groups,
         session_defaults,
+        #[cfg(feature = "time-base")]
+        time_base,
         session_policy,
         session_limits,
         runtime_limits,
@@ -4996,8 +4964,13 @@ pub fn open_blocking(
         pending_gets,
         #[cfg(feature = "app-transport")]
         app_transport,
+        link_defaults,
         ..
     } = stance;
+    let links = SessionLinks {
+        tls,
+        layer: link_defaults,
+    };
     #[cfg(feature = "app-transport")]
     let app: AppSlot = app_transport.map(|transport| {
         wz_runtime_tokio::app_link::SessionTransport::new(transport, &session_limits)
@@ -5069,7 +5042,7 @@ pub fn open_blocking(
     // base when the defaults name one, held by the session's state for as long as it runs, and the
     // system's otherwise.
     #[cfg(feature = "time-base")]
-    let clock = match &session_defaults.time_base {
+    let clock = match &time_base {
         Some(time_base) => TokioTime::on_time_base(time_base.time()),
         None => TokioTime::new(),
     };
@@ -5119,7 +5092,7 @@ pub fn open_blocking(
     #[cfg(feature = "shared-key-ids")]
     let key_ids = match crate::faces::KeyIdPlan::new(
         &session_defaults.key_ids,
-        session_policy.key_wire_form(),
+        &session_policy,
         &session_limits,
         &connect,
         &listen,
@@ -5137,6 +5110,19 @@ pub fn open_blocking(
         log_open_failure(
             "key-wire form",
             &"a build without the shared-key-ids capability names keys as `declared` only",
+        );
+        return Err(OpenError::DriveFailed);
+    }
+    // Nor does it leave the key expressions out of a liveliness interest, which needs the shared
+    // form on every link.
+    #[cfg(not(feature = "shared-key-ids"))]
+    if !session_policy
+        .liveliness_interest_keyexprs()
+        .admitted(false)
+    {
+        log_open_failure(
+            "liveliness-interest-keyexprs",
+            &"`omit` needs the shared-key-ids capability and the `shared` key-wire form",
         );
         return Err(OpenError::DriveFailed);
     }
@@ -5284,9 +5270,9 @@ pub fn open_blocking(
                 rt.block_on(Pausable::new(drive_gate, async move {
                     let role = async move {
                         if !connect.is_empty() || scouts || gossips_with_a_listener {
-                            drive_dial(connect, listen, dial_whatami, tls, dial_phase, ctx).await;
+                            drive_dial(connect, listen, dial_whatami, links, dial_phase, ctx).await;
                         } else if !listen.is_empty() {
-                            drive_listen(listen, tls, dial_whatami, ctx).await;
+                            drive_listen(listen, links, dial_whatami, ctx).await;
                         } else {
                             // R3067 -- no endpoint: a session alone, as zenoh starts one.
                             // Whether a config MAY open without one is the calling ABI's
@@ -5307,7 +5293,7 @@ pub fn open_blocking(
             opener.in_scope(|| {
                 rt.block_on(Pausable::new(
                     drive_gate,
-                    drive_dial(connect, dial_whatami, tls, dial_phase, ctx),
+                    drive_dial(connect, dial_whatami, links, dial_phase, ctx),
                 ))
             });
             // `rt` is dropped here, after the drive loop has returned.
@@ -5324,9 +5310,11 @@ pub fn open_blocking(
                 shutdown,
                 stop,
                 driver: StdMutex::new(Some(handle)),
-                abi_extension: std::sync::OnceLock::new(),
+                abi_extension: wz_platform::os::OnceLock::new(),
                 read_gate,
                 session_defaults,
+                #[cfg(feature = "time-base")]
+                _time_base: time_base,
             })
         }
         // Open failed (bind / link / handshake error), and the drive role said why. Join the
@@ -5572,65 +5560,6 @@ mod tests {
         assert_eq!(rx_busy_poll_budget(Some("25")), Duration::from_micros(25));
         assert_eq!(rx_busy_poll_budget(Some(" 7 ")), Duration::from_micros(7));
         assert_eq!(rx_busy_poll_budget(Some("0")), Duration::ZERO);
-    }
-
-    /// A configured id is read the way zenoh reads it, in both forms it takes.
-    ///
-    /// The expected bytes come from the documented reading and from nothing in
-    /// this crate: the text is a `u128` in big-endian hex, the id's little-endian
-    /// bytes are what `z_id_t` holds, and the INIT carries them with the trailing
-    /// zeros trimmed. A parser that read the text per byte in written order
-    /// would give `c1 1e 47 c1 1e 49` for the first case and fail here.
-    ///
-    /// The refused list is the one `libzenohc.so` 1.10.0 refused when the same
-    /// text was inserted as the config's `id`, and the accepted list includes the
-    /// two that look wrong and are taken (an odd number of digits, a leading `+`).
-    #[test]
-    fn a_configured_id_is_read_as_zenoh_reads_it() {
-        let expected = |text: &str| -> ([u8; ZID_LENGTH], Vec<u8>) {
-            let bytes = u128::from_str_radix(text, 16).expect("hex").to_le_bytes();
-            let mut trimmed = bytes.to_vec();
-            while trimmed.last() == Some(&0) {
-                trimmed.pop();
-            }
-            (bytes, trimmed)
-        };
-        for text in [
-            "1",
-            "c11e47c11e49",
-            "abc",
-            "ffffffffffffffffffffffffffffffff",
-            "+1",
-        ] {
-            let configured = ConfiguredZid::from_zenoh_text(text)
-                .unwrap_or_else(|| panic!("zenoh accepts `{text}`"));
-            let (padded, wire) = expected(text);
-            assert_eq!(configured.padded(), padded, "state form of `{text}`");
-            assert_eq!(configured.wire(), wire.as_slice(), "wire form of `{text}`");
-        }
-        // The two forms of the id the probe configures.
-        let six = ConfiguredZid::from_zenoh_text("c11e47c11e49").expect("accepted");
-        assert_eq!(six.wire(), &[0x49, 0x1e, 0xc1, 0x47, 0x1e, 0xc1]);
-        assert_eq!(
-            &six.padded()[6..],
-            &[0u8; 10],
-            "zero padding is part of the state form"
-        );
-
-        for text in [
-            "",
-            "0",
-            "01",
-            "0a0b",
-            "ABC",
-            "zz",
-            "1ffffffffffffffffffffffffffffffff",
-        ] {
-            assert!(
-                ConfiguredZid::from_zenoh_text(text).is_none(),
-                "zenoh refuses `{text}`, so no configured id can be built from it"
-            );
-        }
     }
 
     /// An id built from its wire bytes is the same value as one read from text, and a wire form
@@ -5910,6 +5839,7 @@ mod tests {
                 offer: SessionOffer::universal(),
                 clock: TokioTime::new(),
                 tls: CapiTlsConfig::default(),
+                layer: LinkDefaults::default(),
                 app: NO_APP,
                 auth: None,
                 #[cfg(feature = "routing-namespace")]
@@ -5956,6 +5886,178 @@ mod tests {
             next.first().map(|h| h & 0x1f),
             Some(T_MID_OPEN),
             "the frame after the InitAck is the OpenSyn: {next:02x?}"
+        );
+    }
+
+    /// What the far end of [`a_client_dials_a_far_end_that`] does once it has read the dialler's
+    /// InitSyn.
+    #[derive(Clone, Copy)]
+    enum FarEnd {
+        /// Answers the handshake: an InitAck, and an OpenAck to the OpenSyn.
+        Opens,
+        /// Closes the link with `MAX_LINKS` where its InitAck should come, as a node that refuses
+        /// the link at the dialler's zid does.
+        Refuses,
+        /// Lets the link go and answers nothing.
+        HangsUp,
+        /// Holds the link and answers nothing.
+        IsSilent,
+    }
+
+    /// A client's dial of a far end that does `far`, opened as a client's connect opens each
+    /// endpoint (`Dialer::open`), within `open_timeout`.
+    fn a_client_dials_a_far_end_that(far: FarEnd, open_timeout: Duration) -> Result<(), OpenError> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpStream;
+        use wz_session_wire_fixtures::{craft_initack_wire_with_caps, craft_openack_wire};
+
+        async fn send(stream: &mut TcpStream, message: &[u8]) {
+            let mut wire = (message.len() as u16).to_le_bytes().to_vec();
+            wire.extend_from_slice(message);
+            stream.write_all(&wire).await.expect("write a message");
+        }
+        async fn take(stream: &mut TcpStream) {
+            let mut len = [0u8; 2];
+            stream.read_exact(&mut len).await.expect("read a prefix");
+            let mut body = vec![0u8; u16::from_le_bytes(len) as usize];
+            stream.read_exact(&mut body).await.expect("read a message");
+        }
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        rt.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind");
+            let endpoint = format!("tcp/{}", listener.local_addr().expect("local_addr"));
+            let far_end = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.expect("accept");
+                take(&mut stream).await;
+                match far {
+                    FarEnd::Opens => {
+                        // The dialler's resolutions (2 and 2) and batch, answered unchanged.
+                        let init_ack =
+                            craft_initack_wire_with_caps(&[0xC0, 0x01], 2 | (2 << 2), 1024);
+                        send(&mut stream, &init_ack).await;
+                        take(&mut stream).await;
+                        send(&mut stream, &craft_openack_wire(0)).await;
+                    }
+                    FarEnd::Refuses => {
+                        let close = [
+                            wz_codecs::wire_const::T_MID_CLOSE,
+                            wz_session_core::close_reason::CloseReason::MaxLinks as u8,
+                        ];
+                        send(&mut stream, &close).await;
+                    }
+                    FarEnd::HangsUp => return,
+                    FarEnd::IsSilent => {}
+                }
+                // Held until the dialler lets it go, so the dialler reads what was said and no
+                // loss of the link.
+                let mut rest = Vec::new();
+                let _ = stream.read_to_end(&mut rest).await;
+            });
+            let dial_cfg = dial_config(&CapiTlsConfig::default(), &endpoint).expect("dial config");
+            let dialer = Dialer {
+                dial_cfgs: vec![(endpoint.clone(), dial_cfg)],
+                open_timeout,
+                params: init_params(
+                    WhatAmI::Client,
+                    [0xC1; 4].into(),
+                    LinkConf {
+                        tx: LinkTx {
+                            queue: TxQueueConf::of_snapshot(
+                                &SessionPolicy::defaults(),
+                                &wz_session_core::limits::SessionLimits::BUILD,
+                            ),
+                            batch_size: 1024,
+                            lease_ms: DEFAULT_LEASE_MS,
+                            keep_alive: KeepAliveConf::default(),
+                            sn_resolution: SnResolution::default(),
+                        },
+                        rx: LinkRxConf::default(),
+                        accept: AcceptBounds::default(),
+                        policy: SessionPolicy::of_original(
+                            wz_session_core::policy::Original::ZenohC,
+                        ),
+                        limits: SessionLimits::BUILD,
+                        key_gate: OutboundKeyGate::Canon,
+                    },
+                )
+                .expect("entropy"),
+                offer: SessionOffer::universal(),
+                clock: TokioTime::new(),
+                #[cfg(feature = "scout")]
+                tls: CapiTlsConfig::default(),
+                #[cfg(feature = "scout")]
+                layer: LinkDefaults::default(),
+                #[cfg(feature = "scout")]
+                app: NO_APP,
+                auth: None,
+                #[cfg(feature = "routing-namespace")]
+                namespace: None,
+                admission: None,
+            };
+            let opened = dialer.open(&endpoint).await.map(drop);
+            far_end.abort();
+            opened
+        })
+    }
+
+    /// A dial the far end refuses with a Close where its InitAck should come is a handshake
+    /// answered out of step, the reason zenoh-pico's open gives it, and not a session that could
+    /// not be started; the same far end answering the handshake opens. Turned red by the
+    /// handshake's end folded into `DriveFailed` again (`Dialer::open_unbounded`'s
+    /// `Handshake::Terminal` arm).
+    #[test]
+    fn a_dial_the_far_end_refuses_is_a_handshake_answered_out_of_step() {
+        let bound = wz_runtime_tokio::session_open::OPEN_TIMEOUT;
+        assert_eq!(
+            a_client_dials_a_far_end_that(FarEnd::Opens, bound),
+            Ok(()),
+            "a far end that answers the handshake opens"
+        );
+        assert_eq!(
+            a_client_dials_a_far_end_that(FarEnd::Refuses, bound),
+            Err(OpenError::HandshakeFailed(HandshakeFailure::Unexpected))
+        );
+    }
+
+    /// A dial whose far end lets the link go before it answers is a handshake whose link was
+    /// lost. Turned red by `Dialer::open_unbounded`'s `Handshake::LinkLost` arm folded into
+    /// `DriveFailed` again.
+    #[test]
+    fn a_dial_whose_far_end_lets_the_link_go_is_a_lost_handshake() {
+        let bound = wz_runtime_tokio::session_open::OPEN_TIMEOUT;
+        assert_eq!(
+            a_client_dials_a_far_end_that(FarEnd::Opens, bound),
+            Ok(()),
+            "a far end that answers the handshake opens"
+        );
+        assert_eq!(
+            a_client_dials_a_far_end_that(FarEnd::HangsUp, bound),
+            Err(OpenError::HandshakeFailed(HandshakeFailure::LinkLost))
+        );
+    }
+
+    /// A dial whose far end holds the link and answers nothing is a handshake out of time once
+    /// the open's bound runs out, the dial itself having opened. Turned red by the bound's end
+    /// after the dial read as `DriveFailed` or as a link that did not open
+    /// (`Dialer::open_with`), or by the handshake's own bound folded into `DriveFailed`.
+    #[test]
+    fn a_dial_the_far_end_leaves_unanswered_is_a_handshake_out_of_time() {
+        let bound = Duration::from_millis(300);
+        assert_eq!(
+            a_client_dials_a_far_end_that(FarEnd::Opens, bound),
+            Ok(()),
+            "a far end that answers the handshake opens within the same bound"
+        );
+        assert_eq!(
+            a_client_dials_a_far_end_that(FarEnd::IsSilent, bound),
+            Err(OpenError::HandshakeFailed(HandshakeFailure::TimedOut))
         );
     }
 
@@ -6078,6 +6180,8 @@ mod tests {
                 #[cfg(feature = "scout")]
                 tls: CapiTlsConfig::default(),
                 #[cfg(feature = "scout")]
+                layer: LinkDefaults::default(),
+                #[cfg(feature = "scout")]
                 app: NO_APP,
                 auth: None,
                 #[cfg(feature = "routing-namespace")]
@@ -6181,6 +6285,8 @@ mod tests {
                 #[cfg(feature = "scout")]
                 tls: CapiTlsConfig::default(),
                 #[cfg(feature = "scout")]
+                layer: LinkDefaults::default(),
+                #[cfg(feature = "scout")]
                 app: NO_APP,
                 auth: None,
                 #[cfg(feature = "routing-namespace")]
@@ -6243,6 +6349,48 @@ mod tests {
         for endpoint in ["quic/127.0.0.1:7447", "quic-datagram/127.0.0.1:7447"] {
             assert!(dial_config(&tls, endpoint).unwrap().quic.is_some());
         }
+    }
+
+    /// Every dial and every listener the session makes is built over the layer of each link kind
+    /// its stance states, beside the certificate material of its link, and a session that states
+    /// none builds them over an empty one (the CONTROL). Turned red by a dial or a bind config
+    /// built from the material alone, which would leave a document's buffers read and unset.
+    #[test]
+    fn a_sessions_dials_and_listeners_carry_the_layer_of_each_link_kind() {
+        use wz_session_core::locator_grammar::StreamBuffers;
+
+        const TCP: &str = "tcp/127.0.0.1:7447";
+        let layer = LinkDefaults::of_stream_buffers(
+            StreamBuffers {
+                send: Some(8192),
+                receive: Some(4096),
+            },
+            StreamBuffers::NONE,
+        );
+        let links = SessionLinks {
+            tls: SessionTls::default(),
+            layer: layer.clone(),
+        };
+        assert_eq!(
+            links.dial_config(TCP).expect("a dial config").link_defaults,
+            layer
+        );
+        #[cfg(feature = "peer")]
+        assert_eq!(
+            links
+                .accept_config(TCP)
+                .expect("a listen config")
+                .link_defaults,
+            layer
+        );
+        assert_eq!(
+            SessionLinks::default()
+                .dial_config(TCP)
+                .expect("a dial config")
+                .link_defaults,
+            LinkDefaults::default(),
+            "CONTROL"
+        );
     }
 
     fn runtime() -> tokio::runtime::Runtime {
@@ -6768,6 +6916,8 @@ mod tests {
             gateway_south: wz_session_core::region_partition::SouthPartition::Auto,
             groups: Vec::new(),
             session_defaults: Default::default(),
+            #[cfg(feature = "time-base")]
+            time_base: None,
             session_policy: SessionPolicy::of_original(
                 wz_session_core::policy::Original::ZenohPico,
             ),
@@ -6779,6 +6929,7 @@ mod tests {
             pending_gets: crate::pending_gets::PendingGetBounds::UNBOUNDED,
             #[cfg(feature = "app-transport")]
             app_transport: None,
+            link_defaults: LinkDefaults::default(),
         }
     }
 
@@ -6834,6 +6985,279 @@ mod tests {
             )
             .expect("a peer with nothing to dial or bind opens alone");
             assert_eq!(state.shared.local_session().actions().params.key_gate, gate);
+            state.close();
+        }
+    }
+
+    /// Two groups of one session on one port.
+    #[cfg(all(feature = "peer", feature = "multicast-transport"))]
+    fn groups_on_one_port(first: &str, second: &str, port: u16) -> Vec<GroupJoin> {
+        use wz_capi_port::group::{GroupDeclarations, GroupProfile};
+        let join = |endpoint: String, index: usize| GroupJoin {
+            endpoint,
+            profile: GroupProfile {
+                lease_ms: 10_000,
+                join_interval_ms: 100,
+                max_sessions: None,
+                seq_num_res: wz_session_core::policy::SnResolution::Bits32,
+                req_id_res: 0x02,
+                batch_size: 2_048,
+                is_qos: false,
+                compression: false,
+                join_rule: wz_runtime_tokio::multicast_glue::GroupJoinRule::Pico,
+            },
+            is_shm: false,
+            declarations: GroupDeclarations::Entities,
+            slot: wz_session_core::link_restriction::LinkSlot::group(index),
+            loopback: None,
+        };
+        vec![
+            join(format!("udp/{first}:{port}#iface=127.0.0.1"), 0),
+            join(format!("udp/{second}:{port}#iface=127.0.0.1"), 1),
+        ]
+    }
+
+    /// Two groups on one port over the host's sockets are refused before any is joined exactly
+    /// where the host tells no destination; where it does, each link keeps its own group's
+    /// datagrams and the open goes on (whether the host then joins the groups is the host's).
+    /// Red when the drive refuses groups its links tell apart, or joins groups they cannot.
+    #[cfg(all(feature = "peer", feature = "multicast-transport"))]
+    #[test]
+    fn two_groups_on_one_port_are_refused_only_where_the_links_cannot_tell_them_apart() {
+        let port = std::net::UdpSocket::bind("0.0.0.0:0")
+            .and_then(|probe| probe.local_addr())
+            .expect("a free port")
+            .port();
+        let opened = open_blocking(
+            Vec::new(),
+            Vec::new(),
+            SessionTls::default(),
+            WhatAmI::Peer,
+            DialPhase::ONCE,
+            OpenStance {
+                groups: groups_on_one_port("239.255.77.21", "239.255.77.22", port),
+                ..peer_stance()
+            },
+        );
+        let refused = matches!(opened, Err(OpenError::GroupsNotToldApart));
+        assert_eq!(
+            refused,
+            !wz_runtime_tokio::UdpDriver::GROUP_LINKS_TELL_DESTINATION,
+            "{:?}",
+            opened.as_ref().err()
+        );
+        if let Ok(state) = opened {
+            state.close();
+        }
+    }
+
+    /// Over the program's transport, which hands a link no destination, two groups on one port are
+    /// refused before any is joined, whatever the host's sockets could tell: the program sees no
+    /// open of either. Red when the drive reads the host's answer for a transport it does not use.
+    #[cfg(all(
+        feature = "peer",
+        feature = "multicast-transport",
+        feature = "app-transport"
+    ))]
+    #[test]
+    fn two_groups_on_one_port_over_the_programs_transport_are_refused() {
+        use std::sync::{Arc, Mutex};
+        use wz_runtime_tokio::app_link::{host_transport, AppPort};
+        use wz_session_core::app_link_table::{AppLinkKind, LinkHandle, ProgramOpen, ProgramSend};
+
+        /// A program's stack that notes each open it is asked for and makes none.
+        struct Asked(Arc<Mutex<Vec<String>>>);
+        impl AppPort for Asked {
+            fn open(&self, _link: LinkHandle, _kind: AppLinkKind, locator: &str) -> ProgramOpen {
+                self.0.lock().unwrap().push(locator.into());
+                ProgramOpen::Refused
+            }
+            fn send(&self, _link: LinkHandle, _bytes: &[u8]) -> ProgramSend {
+                ProgramSend::Closed
+            }
+            fn close(&self, _link: LinkHandle) {}
+        }
+
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let opened = open_blocking(
+            Vec::new(),
+            Vec::new(),
+            SessionTls::default(),
+            WhatAmI::Peer,
+            DialPhase::ONCE,
+            OpenStance {
+                groups: groups_on_one_port("239.7.7.1", "239.7.7.2", 7451),
+                app_transport: Some(host_transport(Box::new(Asked(Arc::clone(&asked))))),
+                ..peer_stance()
+            },
+        );
+        assert!(
+            matches!(opened, Err(OpenError::GroupsNotToldApart)),
+            "{:?}",
+            opened.as_ref().err()
+        );
+        assert!(
+            asked.lock().unwrap().is_empty(),
+            "no group was opened: {:?}",
+            asked.lock().unwrap()
+        );
+    }
+
+    /// The tokio engine's form of one session in two groups, over the program's transport: each
+    /// group is a link of its own opened with its own locator; the session lists the member of
+    /// each, its put reaches both and each member's put reaches it; the members of one group never
+    /// see the other's traffic, the session forwarding nothing between its groups. A group whose
+    /// profile admits one member turns a second away. Red when a session joins only its first
+    /// group, dispatches one group's datagrams to another, or reads a group's cap off another.
+    #[cfg(all(
+        feature = "peer",
+        feature = "multicast-transport",
+        feature = "app-transport"
+    ))]
+    #[test]
+    fn two_groups_over_the_programs_stack() {
+        use std::sync::{Arc, Mutex};
+        use std::time::{Duration, Instant};
+        use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
+        use wz_capi_port::{SessionApi, SubscriberSink, WireKey};
+        use wz_session_core::locality::Locality;
+        use wz_session_core::publish_options::PublishOptions;
+        use wz_session_core::sink::SampleRef;
+
+        const FIRST: &str = "udp/239.7.7.1:7451#iface=lan7";
+        const SECOND: &str = "udp/239.7.7.2:7452#iface=lan7";
+        let join = |endpoint: &str, index: usize, cap: Option<usize>| GroupJoin {
+            endpoint: endpoint.to_owned(),
+            profile: GroupProfile {
+                lease_ms: 10_000,
+                join_interval_ms: 100,
+                max_sessions: cap,
+                seq_num_res: SnResolution::default(),
+                req_id_res: 0x02,
+                batch_size: 2_048,
+                is_qos: false,
+                compression: false,
+                join_rule: wz_runtime_tokio::multicast_glue::GroupJoinRule::Pico,
+            },
+            is_shm: false,
+            declarations: GroupDeclarations::Entities,
+            slot: wz_session_core::link_restriction::LinkSlot::group(index),
+            loopback: None,
+        };
+        let groups = Arc::new(wz_capi_port::test_groups::Groups::default());
+        let open = |member: u8, joins: Vec<GroupJoin>| {
+            open_blocking(
+                Vec::new(),
+                Vec::new(),
+                SessionTls::default(),
+                WhatAmI::Peer,
+                DialPhase::ONCE,
+                OpenStance {
+                    zid: ConfiguredZid::from_wire(&[member; 4]),
+                    groups: joins,
+                    app_transport: Some(groups.transport(member)),
+                    ..peer_stance()
+                },
+            )
+            .expect("the member joins its groups over the program's stack")
+        };
+        let eventually = |what: &str, done: &mut dyn FnMut() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !done() {
+                assert!(Instant::now() < deadline, "timed out waiting for {what}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let members = |state: &SessionState| {
+            let mut zids = state.shared.group_member_zids();
+            zids.sort();
+            zids
+        };
+        let zid = |member: u8| vec![member; 4];
+        let subscribe = |state: &SessionState| {
+            let heard = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+            let into = Arc::clone(&heard);
+            state
+                .shared
+                .declare_entity_on_wire(
+                    "demo/two/**",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                            into.lock().unwrap().push(sample.payload.to_vec());
+                        }),
+                    ),
+                )
+                .expect("a session with ids left declares");
+            heard
+        };
+        let put = |state: &SessionState, key: &str, payload: &[u8]| {
+            state
+                .shared
+                .publish_all(
+                    key,
+                    payload,
+                    &PublishOptions::put().with_locality(Locality::Remote),
+                )
+                .expect("a put the groups carry");
+        };
+        let holds = |heard: &Arc<Mutex<Vec<Vec<u8>>>>, payload: &[u8]| {
+            heard.lock().unwrap().iter().any(|p| p == payload)
+        };
+
+        // The first group admits one member of the session's in both; the second states no cap.
+        let both = open(1, vec![join(FIRST, 0, Some(1)), join(SECOND, 1, None)]);
+        assert_eq!(
+            groups.opened_by(1),
+            [FIRST.to_owned(), SECOND.to_owned()],
+            "one group link a group, each opened with its own locator"
+        );
+        let first = open(2, vec![join(FIRST, 0, None)]);
+        let second = open(3, vec![join(SECOND, 0, None)]);
+        eventually(
+            "each session to list the members of its groups",
+            &mut || {
+                members(&both) == [zid(2), zid(3)]
+                    && members(&first) == [zid(1)]
+                    && members(&second) == [zid(1)]
+            },
+        );
+        let at_both = subscribe(&both);
+        let at_first = subscribe(&first);
+        let at_second = subscribe(&second);
+        put(&both, "demo/two/both", b"from-both");
+        put(&first, "demo/two/first", b"from-first");
+        put(&second, "demo/two/second", b"from-second");
+        eventually("each put to reach the members of its group", &mut || {
+            holds(&at_first, b"from-both")
+                && holds(&at_second, b"from-both")
+                && holds(&at_both, b"from-first")
+                && holds(&at_both, b"from-second")
+        });
+        assert!(
+            !holds(&at_first, b"from-second"),
+            "the first heard the second group"
+        );
+        assert!(
+            !holds(&at_second, b"from-first"),
+            "the second heard the first group"
+        );
+
+        // A second member of the capped group is turned away; the other group's cap is its own.
+        let capped_out = open(4, vec![join(FIRST, 0, None)]);
+        let other = open(5, vec![join(SECOND, 0, None)]);
+        eventually("the newcomers to list the session in both", &mut || {
+            members(&capped_out).contains(&zid(1)) && members(&other).contains(&zid(1))
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(
+            members(&both),
+            [zid(2), zid(3), zid(5)],
+            "the capped group keeps its one member; the other admits both of its own"
+        );
+        for state in [&other, &capped_out, &second, &first, &both] {
             state.close();
         }
     }
@@ -7093,6 +7517,22 @@ mod tests {
         )
     }
 
+    /// `stance` with its `local-queryable` policy on, as zenoh's sessions run: a get the session
+    /// asks reaches its own queryables, which a pico-shaped stance's policy keeps off.
+    #[cfg(all(
+        feature = "peer",
+        feature = "query",
+        feature = "queryable",
+        feature = "local-queryable"
+    ))]
+    fn asking_itself(mut stance: OpenStance) -> OpenStance {
+        stance
+            .session_policy
+            .select_local_queryable(wz_session_core::policy::LocalQueryable::On)
+            .expect("a build of local-queryable holds on in its domain");
+        stance
+    }
+
     /// The close ends a get of the session's own that a query the program keeps on the session's
     /// own queryable holds open, and returns though the query is still kept and nobody releases
     /// it before the close returns: the get's end is handed out at the close, once, and the query's release after
@@ -7100,7 +7540,12 @@ mod tests {
     /// get, open before the close. Turned red by a close that joins the gets it did not end
     /// (`LiveGets::end_all` not called), which waits for the release for ever, or a release that
     /// hands the end out again.
-    #[cfg(all(feature = "peer", feature = "query", feature = "queryable"))]
+    #[cfg(all(
+        feature = "peer",
+        feature = "query",
+        feature = "queryable",
+        feature = "local-queryable"
+    ))]
     #[test]
     fn a_close_ends_a_get_a_kept_query_holds_open_and_returns() {
         use std::sync::atomic::AtomicUsize;
@@ -7117,30 +7562,37 @@ mod tests {
         }
 
         let state = Arc::new(
-            open_peer(Vec::new(), vec!["tcp/127.0.0.1:0".to_owned()])
-                .expect("a listening peer opens"),
+            open_blocking(
+                Vec::new(),
+                vec!["tcp/127.0.0.1:0".to_owned()],
+                SessionTls::default(),
+                WhatAmI::Peer,
+                DialPhase::ONCE,
+                asking_itself(peer_stance()),
+            )
+            .expect("a listening peer opens"),
         );
         let kept: Arc<Mutex<Option<wz_capi_port::QueryRow>>> = Arc::default();
         let (keeping, session) = (Arc::clone(&kept), Arc::downgrade(&state.shared));
-        let sink = wz_capi_port::QueryableSink::shared(move |_, row| {
+        let sink = wz_capi_port::QueryableSink::shared(move |_, row, _queryable| {
             let Some(session) = session.upgrade() else {
                 return;
             };
-            if let Ok(Some(row)) = wz_capi_port::SessionEngine::keep_query(&*session, row) {
+            if let Ok(Some(row)) = wz_capi_port::SessionApi::keep_query(&*session, row) {
                 *keeping.lock().unwrap() = Some(row);
             }
         });
-        wz_capi_port::SessionEngine::declare_entity_on_wire(
+        wz_capi_port::SessionApi::declare_entity_on_wire(
             &*state.shared,
             "demo/close/kept",
             wz_capi_port::WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Queryable {
-                history: false,
-                complete: true,
-                allowed_origin: wz_session_core::locality::Locality::Any,
+            wz_capi_port::EntityOrder::queryable(
+                wz_session_core::locality::Locality::Any,
+                true,
+                false,
                 sink,
-            },
+            ),
         )
         .expect("the session declares its queryable");
         let ends = Arc::new(AtomicUsize::new(0));
@@ -7150,7 +7602,7 @@ mod tests {
         });
         let mut opts = wz_session_core::query_options::QueryOptions::get();
         opts.allowed_destination = wz_session_core::locality::Locality::Any;
-        let asked = wz_capi_port::SessionEngine::get(
+        let asked = wz_capi_port::SessionApi::get(
             &*state.shared,
             wz_capi_port::GetAsk {
                 keyexpr: "demo/close/kept",
@@ -7191,7 +7643,7 @@ mod tests {
         );
         closing.join().expect("the close returns");
         let row = kept.lock().unwrap().take().expect("the kept query");
-        wz_capi_port::SessionEngine::release_query(&*state.shared, row);
+        wz_capi_port::SessionApi::release_query(&*state.shared, row);
         assert_eq!(ends.load(Ordering::SeqCst), 1, "once");
     }
 
@@ -7201,7 +7653,12 @@ mod tests {
     /// ended. The CONTROL is the first get, held open by the query the session's own queryable
     /// keeps. Turned red by a get past the bound that is asked (`PendingGets::admit` not read in
     /// `get_reaching`), or a place not given back at the get's end.
-    #[cfg(all(feature = "peer", feature = "query", feature = "queryable"))]
+    #[cfg(all(
+        feature = "peer",
+        feature = "query",
+        feature = "queryable",
+        feature = "local-queryable"
+    ))]
     #[test]
     fn a_get_past_the_pending_bound_is_refused_and_one_ended_gives_its_place_back() {
         use std::sync::atomic::AtomicUsize;
@@ -7226,7 +7683,7 @@ mod tests {
             });
             let mut opts = wz_session_core::query_options::QueryOptions::get();
             opts.allowed_destination = wz_session_core::locality::Locality::Any;
-            wz_capi_port::SessionEngine::get(
+            wz_capi_port::SessionApi::get(
                 &*state.shared,
                 wz_capi_port::GetAsk {
                     keyexpr: "demo/bound/kept",
@@ -7249,31 +7706,31 @@ mod tests {
                     queries: Some(1),
                     liveliness_gets: None,
                 },
-                ..peer_stance()
+                ..asking_itself(peer_stance())
             },
         )
         .expect("a listening peer opens");
         let kept: Arc<Mutex<Option<wz_capi_port::QueryRow>>> = Arc::default();
         let (keeping, session) = (Arc::clone(&kept), Arc::downgrade(&state.shared));
-        let sink = wz_capi_port::QueryableSink::shared(move |_, row| {
+        let sink = wz_capi_port::QueryableSink::shared(move |_, row, _queryable| {
             let Some(session) = session.upgrade() else {
                 return;
             };
-            if let Ok(Some(row)) = wz_capi_port::SessionEngine::keep_query(&*session, row) {
+            if let Ok(Some(row)) = wz_capi_port::SessionApi::keep_query(&*session, row) {
                 *keeping.lock().unwrap() = Some(row);
             }
         });
-        wz_capi_port::SessionEngine::declare_entity_on_wire(
+        wz_capi_port::SessionApi::declare_entity_on_wire(
             &*state.shared,
             "demo/bound/kept",
             wz_capi_port::WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Queryable {
-                history: false,
-                complete: true,
-                allowed_origin: wz_session_core::locality::Locality::Any,
+            wz_capi_port::EntityOrder::queryable(
+                wz_session_core::locality::Locality::Any,
+                true,
+                false,
                 sink,
-            },
+            ),
         )
         .expect("the session declares its queryable");
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -7302,7 +7759,7 @@ mod tests {
         );
 
         let row = kept.lock().unwrap().take().expect("the kept query");
-        wz_capi_port::SessionEngine::release_query(&*state.shared, row);
+        wz_capi_port::SessionApi::release_query(&*state.shared, row);
         while first.load(Ordering::SeqCst) == 0 {
             assert!(Instant::now() < deadline, "the release ends the first get");
             std::thread::sleep(Duration::from_millis(1));
@@ -7330,7 +7787,7 @@ mod tests {
         let ask = |state: &SessionState| {
             let mut opts = wz_session_core::query_options::QueryOptions::get();
             opts.allowed_destination = wz_session_core::locality::Locality::Remote;
-            wz_capi_port::SessionEngine::get(
+            wz_capi_port::SessionApi::get(
                 &*state.shared,
                 wz_capi_port::GetAsk {
                     keyexpr: "demo/unbound",
@@ -7436,7 +7893,7 @@ mod tests {
         let (state, opts) = (&state, &opts);
         std::thread::scope(|scope| {
             let asking = scope.spawn(move || {
-                wz_capi_port::SessionEngine::get(
+                wz_capi_port::SessionApi::get(
                     &*state.shared,
                     wz_capi_port::GetAsk {
                         keyexpr: "demo/close/g",
@@ -7708,6 +8165,8 @@ mod multicast_face_tests {
             },
             is_shm: false,
             declarations: GroupDeclarations::None,
+            slot: wz_session_core::link_restriction::LinkSlot::group(0),
+            loopback: None,
         };
         for value in [MulticastLoopback::On, MulticastLoopback::Off] {
             let mut policy = SessionPolicy::defaults();
@@ -7737,6 +8196,59 @@ mod multicast_face_tests {
             assert_eq!(opts.loopback, value);
             assert_eq!(opts.link_requires_iface, requires);
         }
+    }
+
+    /// A group that states its own loopback opens its sockets with it, whatever the session's
+    /// policy, and a group that states none takes the session's. Red when `ResolvedGroup::resolve`
+    /// drops `GroupJoin::loopback`.
+    #[test]
+    fn a_groups_own_loopback_is_taken_over_the_sessions() {
+        use wz_runtime_tokio::policy::MulticastLoopback;
+        let policy = SessionPolicy::defaults();
+        let join = |loopback| GroupJoin {
+            endpoint: ENDPOINT.to_owned(),
+            profile: GroupProfile {
+                lease_ms: 10_000,
+                join_interval_ms: 100,
+                max_sessions: None,
+                seq_num_res: wz_session_core::policy::SnResolution::Bits32,
+                req_id_res: 0x02,
+                batch_size: 2_048,
+                is_qos: false,
+                compression: false,
+                join_rule: wz_runtime_tokio::multicast_glue::GroupJoinRule::Zenoh,
+            },
+            is_shm: false,
+            declarations: GroupDeclarations::None,
+            slot: wz_session_core::link_restriction::LinkSlot::group(0),
+            loopback,
+        };
+        let loopback_of = |loopback| {
+            let group = ResolvedGroup::resolve(
+                &join(loopback),
+                wz_session_core::session_zid::SessionZid::from_array([0x0A]),
+                WhatAmI::Peer,
+                TxQueueConf::of_snapshot(&policy, &wz_session_core::limits::SessionLimits::BUILD),
+                LinkRxConf::default(),
+                &policy,
+                &wz_session_core::limits::SessionLimits::BUILD,
+            )
+            .expect("a udp multicast endpoint names a group");
+            match group.link {
+                GroupLinkSpec::Udp { opts, .. } => opts.loopback,
+                // The other variants exist only in builds with their transports.
+                #[allow(unreachable_patterns)]
+                _ => panic!("a udp/ endpoint is a UDP group"),
+            }
+        };
+        for stated in [
+            MulticastLoopback::OsDefault,
+            MulticastLoopback::On,
+            MulticastLoopback::Off,
+        ] {
+            assert_eq!(loopback_of(Some(stated)), stated, "{stated:?}");
+        }
+        assert_eq!(loopback_of(None), policy.multicast_loopback());
     }
 
     /// `TX_NO_PROGRESS_WINDOW_US` stated in the session's limits reaches its group: the group's
@@ -7774,6 +8286,8 @@ mod multicast_face_tests {
             },
             is_shm: false,
             declarations: GroupDeclarations::None,
+            slot: wz_session_core::link_restriction::LinkSlot::group(0),
+            loopback: None,
         };
         let group = ResolvedGroup::resolve(
             &join,
@@ -7881,6 +8395,7 @@ mod multicast_face_tests {
                     endpoint: ENDPOINT,
                     is_shm: false,
                     declarations,
+                    slot: wz_session_core::link_restriction::LinkSlot::group(0),
                 },
                 &params(&zid),
                 move || {
@@ -7911,11 +8426,13 @@ mod multicast_face_tests {
     fn answering_queryable(session: &Arc<SharedSession>) -> wz_capi_port::QueryableSink {
         let session = Arc::downgrade(session);
         wz_capi_port::QueryableSink::shared(
-            move |query: &QueryRef<'_>, row: wz_capi_port::QueryRow| {
+            move |query: &QueryRef<'_>,
+                  row: wz_capi_port::QueryRow,
+                  _queryable: wz_capi_port::QblId| {
                 let session = session
                     .upgrade()
                     .expect("the session outlives the calls of its queryables");
-                wz_capi_port::SessionEngine::answer_query(
+                wz_capi_port::SessionApi::answer_query(
                     &*session,
                     row,
                     query.keyexpr,
@@ -7999,17 +8516,17 @@ mod multicast_face_tests {
                 let b_task = join(&bus, 2, &b, GroupDeclarations::None, stop_rx, up_tx);
                 assert_eq!(up_rx.recv().await, Some(true), "the first face joined");
                 assert_eq!(up_rx.recv().await, Some(true), "the second face joined");
-                let _qbl = wz_capi_port::SessionEngine::declare_entity_on_wire(
+                let _qbl = wz_capi_port::SessionApi::declare_entity_on_wire(
                     &*b,
                     "demo/mc/q",
                     crate::faces::WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::Queryable {
-                        history: false,
-                        complete: true,
-                        allowed_origin: Locality::Any,
-                        sink: answering_queryable(&b),
-                    },
+                    wz_capi_port::EntityOrder::queryable(
+                        Locality::Any,
+                        true,
+                        false,
+                        answering_queryable(&b),
+                    ),
                 );
                 // Each admits the other from its beacon; a put before B admits A is dropped
                 // by B, as a frame from a member that never joined is.
@@ -8247,7 +8764,7 @@ mod multicast_face_tests {
                     .lock()
                     .expect("events")
                     .iter()
-                    .map(|(kind, s)| (*kind, s.zid, s.links[0].dst.clone()))
+                    .map(|(kind, s)| (*kind, s.zid, String::from(s.links[0].dst.as_str())))
                     .collect();
                 assert_eq!(
                     seen,

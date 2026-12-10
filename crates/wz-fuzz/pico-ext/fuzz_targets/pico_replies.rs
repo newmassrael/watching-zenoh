@@ -378,8 +378,10 @@ fn get_to_peer(far: &FarEnd, asked: &Asked, a: &mut Reader) {
         }
         _ => peer.id = [0; 16],
     }
-    let mut wz = zext_get_options_t::default();
-    wz.destination = &peer;
+    let wz = zext_get_options_t {
+        destination: &peer,
+        ..Default::default()
+    };
     let mut closure = closure(asked);
     // SAFETY: a live session; every pointer is live for the call; the closure is moved in.
     let rc = unsafe {

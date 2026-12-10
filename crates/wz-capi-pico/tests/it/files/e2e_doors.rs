@@ -20,8 +20,10 @@ use wz_app_frame::e2e_frame::{build, Values};
 use wz_app_frame::e2e_profile::Profile;
 use wz_capi_pico::e2e_receiver::*;
 use wz_capi_pico::e2e_sender::*;
+use wz_capi_pico::e2e_verdict::*;
 use wz_capi_pico::result::{
-    ZResult, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK,
+    ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
+    Z_ERR_OVERFLOW, Z_OK,
 };
 use wz_capi_pico::{
     z_internal_string_check, z_owned_string_t, z_string_data, z_string_drop, z_string_len,
@@ -123,7 +125,15 @@ unsafe fn receiver(
     expected: Option<&str>,
     options: &zext_e2e_receiver_options_t,
 ) -> Result<zext_owned_e2e_receiver_t, (ZResult, String)> {
-    let profile = CString::new(PROFILE).unwrap();
+    receiver_of(PROFILE, expected, options)
+}
+
+unsafe fn receiver_of(
+    profile: &str,
+    expected: Option<&str>,
+    options: &zext_e2e_receiver_options_t,
+) -> Result<zext_owned_e2e_receiver_t, (ZResult, String)> {
+    let profile = CString::new(profile).unwrap();
     let expected = expected.map(|e| CString::new(e).unwrap());
     let expected_ptr = expected.as_ref().map_or(std::ptr::null(), |e| e.as_ptr());
     let mut this: zext_owned_e2e_receiver_t = std::mem::zeroed();
@@ -159,6 +169,41 @@ unsafe fn protect(
     let rc = zext_e2e_sender_protect(
         zext_e2e_sender_loan(tx),
         stream,
+        payload.as_ptr(),
+        payload.len(),
+        out.as_mut_ptr(),
+        capacity,
+        &mut written,
+        &mut counter,
+        &mut refusal,
+    );
+    let text = take(&mut refusal);
+    if rc == Z_OK {
+        out.truncate(written);
+    } else {
+        assert_eq!(written, 0, "a refused frame writes no length");
+        out.clear();
+    }
+    (rc, out, counter, text)
+}
+
+/// Protect `payload` on `stream` with the message cell `cell` states, into a buffer of
+/// `capacity`: the code, the frame, its counter and the refusal.
+unsafe fn protect_cell(
+    tx: &zext_owned_e2e_sender_t,
+    stream: usize,
+    cell: *const zext_e2e_cell_t,
+    payload: &[u8],
+    capacity: usize,
+) -> (ZResult, Vec<u8>, u64, String) {
+    let mut out = vec![0u8; capacity];
+    let mut written = usize::MAX;
+    let mut counter = u64::MAX;
+    let mut refusal: z_owned_string_t = std::mem::zeroed();
+    let rc = zext_e2e_sender_protect_cell(
+        zext_e2e_sender_loan(tx),
+        stream,
+        cell,
         payload.as_ptr(),
         payload.len(),
         out.as_mut_ptr(),
@@ -303,6 +348,390 @@ fn a_round_trip_through_the_doors_is_the_reference_frame_judged_in_order() {
     }
 }
 
+/// The reference frame of the sender made from `values_text(address)` whose cell states `kind`.
+fn reference_of_kind(address: u64, kind: u64, counter: u64, payload: &[u8]) -> Vec<u8> {
+    let profile = Profile::parse(PROFILE).expect("valid");
+    let text = format!(
+        r#"{{"ident": {{"app": 801, "msg": 99}}, "cell": {{"kind": {kind}}}, "@address": {address}}}"#
+    );
+    let values = Values::parse(&text)
+        .expect("valid")
+        .whole("counter", counter);
+    build(&profile, &values, payload).expect("builds").bytes
+}
+
+/// One sender answers two peers on one counter: each answer states its own kind in the message
+/// cell and takes the stream's next value, a flag that is clear states nothing, and a part the
+/// frame cannot state is a code and a reason that consume nothing. Turned red by a door that does
+/// not hand the cell to the stream's counter, reads a value whose flag is clear, or writes a part
+/// the profile derives.
+#[test]
+fn frames_that_state_their_cell_share_the_streams_one_counter() {
+    let _program = crate::programs::admit();
+    unsafe {
+        let mut tx = sender(PROFILE, &values_text(ADDRESS_A), None).expect("made");
+        let kind = |value| zext_e2e_cell_t {
+            kind: value,
+            states_kind: true,
+            ..zext_e2e_cell_t::default()
+        };
+        let (rc, a, first, text) = protect_cell(&tx, 0, &kind(3), b"answer", 64);
+        assert_eq!(rc, Z_OK, "{text}");
+        let (rc, b, second, text) = protect_cell(&tx, 0, &kind(9), b"answer", 64);
+        assert_eq!(rc, Z_OK, "{text}");
+        assert_eq!((first, second), (0, 1), "one counter for both answers");
+        assert_eq!(a, reference_of_kind(ADDRESS_A, 3, 0, b"answer"));
+        assert_eq!(b, reference_of_kind(ADDRESS_A, 9, 1, b"answer"));
+        // A clear flag states nothing: the made kind, 5, whatever the value beside it.
+        let unstated = zext_e2e_cell_t {
+            kind: 15,
+            ..zext_e2e_cell_t::default()
+        };
+        let (rc, c, third, _) = protect_cell(&tx, 0, &unstated, b"answer", 64);
+        assert_eq!((rc, third), (Z_OK, 2));
+        assert_eq!(c, reference(ADDRESS_A, 2, b"answer"));
+
+        // The sender part is derived from the address, and the kind part is four bits wide.
+        let sender_part = zext_e2e_cell_t {
+            sender: 1,
+            states_sender: true,
+            ..zext_e2e_cell_t::default()
+        };
+        let (rc, _, _, text) = protect_cell(&tx, 0, &sender_part, b"x", 64);
+        assert_eq!(rc, Z_EINVAL);
+        assert!(text.contains("derived"), "{text}");
+        let (rc, _, _, text) = protect_cell(&tx, 0, &kind(16), b"x", 64);
+        assert_eq!(rc, Z_EINVAL);
+        assert!(text.contains("does not fit"), "{text}");
+        // A null cell, a cell short of its struct, and a reserved byte set.
+        assert_eq!(
+            protect_cell(&tx, 0, std::ptr::null(), b"x", 64).0,
+            Z_ERR_NULL
+        );
+        let mut short = kind(1);
+        short.struct_size -= 1;
+        assert_eq!(protect_cell(&tx, 0, &short, b"x", 64).0, Z_EINVAL);
+        let mut reserved = kind(1);
+        reserved.reserved[4] = 1;
+        assert_eq!(
+            protect_cell(&tx, 0, &reserved, b"x", 64).0,
+            ZEXT_ERR_UNSUPPORTED
+        );
+        let mut next = u64::MAX;
+        assert!(zext_e2e_sender_get_next(
+            zext_e2e_sender_loan(&tx),
+            0,
+            &mut next
+        ));
+        assert_eq!(next, 3, "no refusal consumed a value");
+        zext_e2e_sender_drop(zext_e2e_sender_move(&mut tx));
+    }
+}
+
+/// A part's `max` holds at both of the sender's doors: values above it are a sender refused with a
+/// reason, and a stated cell above it a code and a reason that consume nothing, though the part's
+/// bits would hold the value; a value at the max is the frame a profile without it builds. Turned
+/// red by a door that checks the part's bits alone.
+#[test]
+fn a_cell_value_above_its_part_s_max_is_refused_through_the_doors() {
+    let _program = crate::programs::admit();
+    unsafe {
+        let bounded = PROFILE.replacen(
+            r#"{"name": "kind", "lsb": 28, "width": 4}"#,
+            r#"{"name": "kind", "lsb": 28, "width": 4, "max": 9}"#,
+            1,
+        );
+        assert_ne!(bounded, PROFILE);
+        let over = format!(
+            r#"{{"ident": {{"app": 801, "msg": 99}}, "cell": {{"kind": 10}}, "@address": {ADDRESS_A}}}"#
+        );
+        let (rc, text) = sender(&bounded, &over, None).err().expect("refused");
+        assert_eq!(rc, Z_ERR_CONFIG_INVALID_VALUE);
+        assert!(text.starts_with("values"), "{text}");
+        assert!(text.contains("is above the max 9"), "{text}");
+
+        let mut tx = sender(&bounded, &values_text(ADDRESS_A), None).expect("made");
+        let kind = |value| zext_e2e_cell_t {
+            kind: value,
+            states_kind: true,
+            ..zext_e2e_cell_t::default()
+        };
+        let (rc, _, _, text) = protect_cell(&tx, 0, &kind(10), b"x", 64);
+        assert_eq!(rc, Z_EINVAL);
+        assert!(text.contains("(largest 9)"), "{text}");
+        let (rc, frame, counter, text) = protect_cell(&tx, 0, &kind(9), b"answer", 64);
+        assert_eq!(
+            (rc, counter),
+            (Z_OK, 0),
+            "{text}: the refusal consumed nothing"
+        );
+        assert_eq!(frame, reference_of_kind(ADDRESS_A, 9, 0, b"answer"));
+        zext_e2e_sender_drop(zext_e2e_sender_move(&mut tx));
+    }
+}
+
+/// A stream told the counter it starts from judges its first frame as a step from it, through
+/// the door and through the profile's `counter.baseline`, and a preset the receiver cannot apply
+/// is a code that changes nothing. Turned red by a door that does not reach the stream's judge,
+/// reaches another stream, or truncates a counter wider than the field.
+#[test]
+fn a_preset_counter_judges_its_stream_s_first_frame_as_a_step() {
+    let _program = crate::programs::admit();
+    unsafe {
+        let mut tx = sender(PROFILE, &values_text(ADDRESS_A), None).expect("made");
+        let mut rx = receiver(Some(&values_text(ADDRESS_A)), &indexed(3)).expect("made");
+        let rxl = zext_e2e_receiver_loan(&rx);
+        assert_eq!(zext_e2e_receiver_preset_counter(rxl, 0, 0xFFFF), Z_OK);
+        assert_eq!(zext_e2e_receiver_preset_counter(rxl, 1, 0xFFFF), Z_OK);
+        // Refused, and stream 0 still holds 0xFFFF: a truncated 0 would make counter 0 a repeat.
+        assert_eq!(zext_e2e_receiver_preset_counter(rxl, 0, 0x1_0000), Z_EINVAL);
+        assert_eq!(zext_e2e_receiver_preset_counter(rxl, 3, 0), Z_EINVAL);
+        assert_eq!(
+            zext_e2e_receiver_preset_counter(std::ptr::null(), 0, 0),
+            Z_ERR_NULL
+        );
+
+        let (rc, zero, counter, text) = protect(&tx, 0, b"p", 64);
+        assert_eq!((rc, counter), (Z_OK, 0), "{text}");
+        let (_, v) = judge(&rx, 0, &zero, 0);
+        assert_eq!((v.status, v.step), (ZEXT_E2E_OK, 1));
+        assert_ne!(v.has & ZEXT_E2E_HAS_STEP, 0);
+        // Five is six steps on from 0xFFFF, above the profile's gap of 2.
+        assert_eq!(
+            zext_e2e_sender_set_next(zext_e2e_sender_loan_mut(&mut tx), 0, 5),
+            Z_OK
+        );
+        let (_, five, _, _) = protect(&tx, 0, b"p", 64);
+        let (_, v) = judge(&rx, 1, &five, 0);
+        assert_eq!((v.status, v.step), (ZEXT_E2E_OUT_OF_RANGE, 6));
+        // Stream 2 was not preset.
+        assert_eq!(judge(&rx, 2, &five, 0).1.status, ZEXT_E2E_FIRST);
+
+        // The profile's baseline presets every stream of the receiver.
+        let stated = PROFILE.replacen(
+            r#""timeout_ms": 50}"#,
+            r#""timeout_ms": 50, "baseline": "0xFFFF"}"#,
+            1,
+        );
+        assert_ne!(stated, PROFILE);
+        let mut rx2 =
+            receiver_of(&stated, Some(&values_text(ADDRESS_A)), &indexed(2)).expect("made");
+        assert_eq!(judge(&rx2, 0, &zero, 0).1.status, ZEXT_E2E_OK);
+        assert_eq!(judge(&rx2, 1, &five, 0).1.status, ZEXT_E2E_OUT_OF_RANGE);
+
+        zext_e2e_sender_drop(zext_e2e_sender_move(&mut tx));
+        zext_e2e_receiver_drop(zext_e2e_receiver_move(&mut rx));
+        zext_e2e_receiver_drop(zext_e2e_receiver_move(&mut rx2));
+        assert_eq!(
+            zext_e2e_receiver_preset_counter(zext_e2e_receiver_loan(&rx), 0, 0),
+            Z_ERR_NULL,
+            "the gravestone"
+        );
+    }
+}
+
+/// A cycle with no frame is `ZEXT_E2E_NO_NEW_DATA` through its door, with the timeout at that
+/// instant, and moves nothing. Turned red by a door that answers an integrity status, writes a
+/// counter it does not have, or moves the stream's baseline.
+#[test]
+fn a_cycle_with_no_frame_is_no_new_data_through_its_door() {
+    let _program = crate::programs::admit();
+    unsafe {
+        let mut tx = sender(PROFILE, &values_text(ADDRESS_A), None).expect("made");
+        let mut rx = receiver(Some(&values_text(ADDRESS_A)), &indexed(1)).expect("made");
+        let no_data = |stream: usize, now: u64| {
+            let mut v = zext_e2e_verdict_t {
+                status: 0xEE,
+                ..zext_e2e_verdict_t::default()
+            };
+            let rc =
+                zext_e2e_receiver_judge_no_data(zext_e2e_receiver_loan(&rx), stream, now, &mut v);
+            (rc, v)
+        };
+        let (rc, v) = no_data(0, 0);
+        assert_eq!((rc, v.status, v.failed), (Z_OK, ZEXT_E2E_NO_NEW_DATA, 0));
+        assert_eq!(v.has, ZEXT_E2E_HAS_STREAM, "a stream and nothing else");
+        let (_, frame, _, _) = protect(&tx, 0, b"p", 64);
+        assert_eq!(judge(&rx, 0, &frame, 0).1.status, ZEXT_E2E_FIRST);
+        let (rc, v) = no_data(0, 51);
+        assert_eq!(
+            (rc, v.status, v.timeout),
+            (Z_OK, ZEXT_E2E_NO_NEW_DATA, true)
+        );
+        assert_eq!(v.has, ZEXT_E2E_HAS_STREAM | ZEXT_E2E_HAS_SILENCE);
+        assert_eq!((v.silence_ms, v.counter, v.payload_len), (51, 0, 0));
+        let (_, frame, _, _) = protect(&tx, 0, b"p", 64);
+        let (_, v) = judge(&rx, 0, &frame, 60);
+        assert_eq!(
+            (v.status, v.step),
+            (ZEXT_E2E_OK, 1),
+            "the baseline did not move"
+        );
+
+        let (rc, v) = no_data(1, 0);
+        assert_eq!(
+            (rc, v.status, v.has),
+            (Z_EINVAL, 0, 0),
+            "no such stream, out zeroed"
+        );
+        assert_eq!(
+            zext_e2e_receiver_judge_no_data(
+                zext_e2e_receiver_loan(&rx),
+                0,
+                0,
+                std::ptr::null_mut()
+            ),
+            Z_ERR_NULL
+        );
+        let mut v = zext_e2e_verdict_t::default();
+        assert_eq!(
+            zext_e2e_receiver_judge_no_data(std::ptr::null(), 0, 0, &mut v),
+            Z_ERR_NULL
+        );
+        zext_e2e_sender_drop(zext_e2e_sender_move(&mut tx));
+        zext_e2e_receiver_drop(zext_e2e_receiver_move(&mut rx));
+    }
+}
+
+/// A field part the profile lists to expect is judged against the expected values through the
+/// doors: a frame of another kind is an integrity failure with its own bit. Turned red by a
+/// listed part left unjudged, or by a mismatch reported under another bit.
+#[test]
+fn a_listed_part_of_another_value_fails_integrity_with_its_own_bit() {
+    let _program = crate::programs::admit();
+    unsafe {
+        let stated = PROFILE.replacen(
+            r#""judge": {"ident": "ident", "length": true}"#,
+            r#""judge": {"ident": "ident", "length": true, "expect": [{"field": "cell", "parts": ["kind"]}]}"#,
+            1,
+        );
+        assert_ne!(stated, PROFILE);
+        let mut tx = sender(&stated, &values_text(ADDRESS_A), None).expect("made");
+        let mut rx =
+            receiver_of(&stated, Some(&values_text(ADDRESS_A)), &indexed(1)).expect("made");
+        let (_, five, _, _) = protect(&tx, 0, b"p", 64);
+        let (_, v) = judge(&rx, 0, &five, 0);
+        assert_eq!((v.status, v.failed), (ZEXT_E2E_FIRST, 0));
+        let nine = zext_e2e_cell_t {
+            kind: 9,
+            states_kind: true,
+            ..zext_e2e_cell_t::default()
+        };
+        let (rc, other, _, text) = protect_cell(&tx, 0, &nine, b"p", 64);
+        assert_eq!(rc, Z_OK, "{text}");
+        let (_, v) = judge(&rx, 0, &other, 1);
+        assert_eq!(
+            (v.status, v.failed, v.kind),
+            (ZEXT_E2E_INTEGRITY, ZEXT_E2E_FAILED_FIELD, 9)
+        );
+        // An expected text that does not state the listed part makes no receiver.
+        let silent = r#"{"ident": {"app": 801, "msg": 99}}"#;
+        let (rc, text) = receiver_of(&stated, Some(silent), &indexed(1))
+            .err()
+            .expect("refused");
+        assert_eq!(rc, Z_ERR_CONFIG_INVALID_VALUE);
+        assert!(text.contains("kind"), "{text}");
+        zext_e2e_sender_drop(zext_e2e_sender_move(&mut tx));
+        zext_e2e_receiver_drop(zext_e2e_receiver_move(&mut rx));
+    }
+}
+
+/// A profile's frame size bounds hold at both doors: the sender refuses a frame outside them with
+/// a reason and consumes nothing, and the receiver fails one with its own bit. Turned red by a
+/// door that builds or passes a frame the bounds exclude.
+#[test]
+fn a_frame_outside_the_size_bounds_is_refused_and_failed_through_the_doors() {
+    let _program = crate::programs::admit();
+    unsafe {
+        // The header is 13 bytes: a payload of 2 or 3 bytes makes a frame of 15 or 16.
+        let stated = PROFILE.replacen(
+            r#""judge": {"ident": "ident", "length": true},"#,
+            r#""judge": {"ident": "ident", "length": true}, "frame": {"min_bytes": 15, "max_bytes": 16},"#,
+            1,
+        );
+        assert_ne!(stated, PROFILE);
+        let mut tx = sender(&stated, &values_text(ADDRESS_A), None).expect("made");
+        let mut free = sender(PROFILE, &values_text(ADDRESS_A), None).expect("made");
+        let mut rx =
+            receiver_of(&stated, Some(&values_text(ADDRESS_A)), &indexed(1)).expect("made");
+        let (rc, _, _, text) = protect(&tx, 0, b"p", 64);
+        assert_eq!(rc, Z_EINVAL);
+        assert!(text.contains("frame of 14 bytes"), "{text}");
+        let (rc, _, _, _) = protect(&tx, 0, b"pqrs", 64);
+        assert_eq!(rc, Z_EINVAL);
+        let (rc, inside, counter, text) = protect(&tx, 0, b"pq", 64);
+        assert_eq!((rc, counter), (Z_OK, 0), "{text}");
+        assert_eq!(judge(&rx, 0, &inside, 0).1.status, ZEXT_E2E_FIRST);
+
+        for payload in [&b"p"[..], &b"pqrs"[..]] {
+            let (_, outside, _, _) = protect(&free, 0, payload, 64);
+            let (_, v) = judge(&rx, 0, &outside, 1);
+            assert_eq!(
+                (v.status, v.failed),
+                (ZEXT_E2E_INTEGRITY, ZEXT_E2E_FAILED_SIZE)
+            );
+        }
+        zext_e2e_sender_drop(zext_e2e_sender_move(&mut tx));
+        zext_e2e_sender_drop(zext_e2e_sender_move(&mut free));
+        zext_e2e_receiver_drop(zext_e2e_receiver_move(&mut rx));
+    }
+}
+
+/// A profile that places the header after an offset holds at both doors: the frame carries the
+/// payload's first bytes before the header and the rest after it, as the reference build does, the
+/// verdict reports the rest, and a payload shorter than the offset is a code and a reason that
+/// consume nothing. Turned red by a door that writes the header at the frame's start, reports the
+/// payload at the header's end, or builds a frame of a payload too short to fill the offset.
+#[test]
+fn a_header_after_an_offset_holds_through_the_doors() {
+    let _program = crate::programs::admit();
+    unsafe {
+        let placed = PROFILE
+            .replacen(
+                r#""cover": ["length", "ident", "cell", "@payload", "counter"]},"#,
+                r#""cover": ["@lead", "length", "ident", "cell", "@payload", "counter"]},"#,
+                1,
+            )
+            .replacen(
+                r#""judge": {"ident": "ident", "length": true},"#,
+                r#""judge": {"ident": "ident", "length": true}, "frame": {"header_offset": 2},"#,
+                1,
+            );
+        assert_eq!(placed.matches("@lead").count(), 1);
+        assert!(placed.contains("header_offset"));
+        let mut tx = sender(&placed, &values_text(ADDRESS_A), None).expect("made");
+        let mut rx =
+            receiver_of(&placed, Some(&values_text(ADDRESS_A)), &indexed(1)).expect("made");
+        // The header is 13 bytes, after the payload's first 2.
+        let (rc, frame, counter, text) = protect(&tx, 0, b"pqrst", 64);
+        assert_eq!((rc, counter), (Z_OK, 0), "{text}");
+        let profile = Profile::parse(&placed).expect("valid");
+        let values = Values::parse(&values_text(ADDRESS_A))
+            .expect("valid")
+            .whole("counter", 0);
+        assert_eq!(
+            frame,
+            build(&profile, &values, b"pqrst").expect("builds").bytes
+        );
+        assert_eq!((&frame[..2], &frame[15..]), (&b"pq"[..], &b"rst"[..]));
+        let (rc, v) = judge(&rx, 0, &frame, 0);
+        assert_eq!((rc, v.status, v.failed), (Z_OK, ZEXT_E2E_FIRST, 0));
+        assert_eq!((v.payload_offset, v.payload_len), (15, 3));
+
+        let (rc, _, _, text) = protect(&tx, 0, b"p", 64);
+        assert_eq!(rc, Z_EINVAL);
+        assert!(text.contains("before the header"), "{text}");
+        let (rc, _, counter, text) = protect(&tx, 0, b"pq", 64);
+        assert_eq!(
+            (rc, counter),
+            (Z_OK, 1),
+            "the refusal consumed nothing: {text}"
+        );
+        zext_e2e_sender_drop(zext_e2e_sender_move(&mut tx));
+        zext_e2e_receiver_drop(zext_e2e_receiver_move(&mut rx));
+    }
+}
+
 #[test]
 fn a_refusal_is_a_code_and_a_reason_and_consumes_nothing() {
     let _program = crate::programs::admit();
@@ -311,16 +740,26 @@ fn a_refusal_is_a_code_and_a_reason_and_consumes_nothing() {
             r#"{"ident": {"app": 1, "msg": 2}, "cell": {"kind": 5}, "counter": 4, "@address": 1}"#;
         let (rc, text) = sender(PROFILE, stated, None).err().expect("refused");
         assert_eq!(rc, Z_ERR_CONFIG_INVALID_VALUE);
-        assert!(text.starts_with("values"), "{text}");
+        assert_eq!(
+            text,
+            "values: /counter: the sender keeps the counter field `counter`, so the values must \
+             not state it"
+        );
         let (rc, text) = sender("{", &values_text(ADDRESS_A), None)
             .err()
             .expect("refused");
         assert_eq!(rc, Z_ERR_CONFIG_INVALID_VALUE);
-        assert!(text.starts_with("profile"), "{text}");
+        assert_eq!(
+            text,
+            "profile: not JSON at byte 1: expected } closing an object"
+        );
         let no_address = r#"{"ident": {"app": 1, "msg": 2}, "cell": {"kind": 5}}"#;
         let (rc, text) = sender(PROFILE, no_address, None).err().expect("refused");
         assert_eq!(rc, Z_ERR_CONFIG_INVALID_VALUE);
-        assert!(text.contains("@address"), "{text}");
+        assert_eq!(
+            text,
+            "values: no `@address` is stated, and the part `sender` of `cell` is derived from it"
+        );
         let mut bad: zext_e2e_sender_options_t = std::mem::zeroed();
         bad.struct_size = core::mem::size_of::<zext_e2e_sender_options_t>();
         zext_e2e_sender_options_default(&mut bad);
@@ -347,7 +786,7 @@ fn a_refusal_is_a_code_and_a_reason_and_consumes_nothing() {
         // A stream the sender does not have.
         let (rc, _, _, text) = protect(&tx, 1, b"abc", 64);
         assert_eq!(rc, Z_EINVAL);
-        assert!(text.contains("stream 1"), "{text}");
+        assert_eq!(text, "stream 1 is not one of the sender's 1 streams");
         // A counter the two-byte field cannot hold.
         assert_eq!(
             zext_e2e_sender_set_next(zext_e2e_sender_loan_mut(&mut tx), 0, 0x1_0000),
@@ -361,7 +800,11 @@ fn a_refusal_is_a_code_and_a_reason_and_consumes_nothing() {
         assert_eq!(protect(&tx, 0, b"abc", 64).0, Z_OK);
         let (rc, _, _, text) = protect(&tx, 0, b"abc", 64);
         assert_eq!(rc, Z_EINVAL);
-        assert!(text.contains("largest counter value"), "{text}");
+        assert_eq!(
+            text,
+            "stream 0 has sent its largest counter value, 65535, and this sender does not wrap: \
+             no frame is built"
+        );
         assert!(!zext_e2e_sender_get_next(
             zext_e2e_sender_loan(&tx),
             0,
@@ -393,7 +836,10 @@ fn a_refusal_is_a_code_and_a_reason_and_consumes_nothing() {
             .err()
             .expect("refused");
         assert_eq!(rc, Z_ERR_CONFIG_INVALID_VALUE);
-        assert!(text.contains("max_gap"), "{text}");
+        assert_eq!(
+            text,
+            "max_gap is 1 to 65535 under this profile, this one is 65536"
+        );
         let (rc, _) = receiver(Some(&values_text(ADDRESS_A)), &indexed(0))
             .err()
             .expect("refused");
@@ -403,7 +849,7 @@ fn a_refusal_is_a_code_and_a_reason_and_consumes_nothing() {
             rc, Z_ERR_CONFIG_INVALID_VALUE,
             "the profile judges an identifier"
         );
-        assert!(text.starts_with("expected"), "{text}");
+        assert_eq!(text, "expected: no value for the field `ident`");
         let mut unknown = indexed(1);
         unknown.keying = 9;
         assert_eq!(receiver(None, &unknown).err().map(|e| e.0), Some(Z_EINVAL));
@@ -479,7 +925,14 @@ fn a_receiver_keyed_by_sender_keeps_a_slot_per_sender_and_counts_the_rest() {
             .err()
             .expect("refused");
         assert_eq!(rc, Z_ERR_CONFIG_INVALID_VALUE);
-        assert!(text.contains("sender slots"), "{text}");
+        assert_eq!(
+            text,
+            format!(
+                "{} sender slots asked for, and the build allows at most {}",
+                wz_session_core::caps::E2E_SENDER_SLOTS + 1,
+                wz_session_core::caps::E2E_SENDER_SLOTS
+            )
+        );
 
         zext_e2e_sender_drop(zext_e2e_sender_move(&mut a));
         zext_e2e_sender_drop(zext_e2e_sender_move(&mut b));

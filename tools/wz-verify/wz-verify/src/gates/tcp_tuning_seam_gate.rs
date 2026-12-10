@@ -4,11 +4,19 @@
 //! `tcp-tuning-seam`: a function that produces a TCP socket for a wz link reaches the per-link
 //! TCP tuning.
 //!
-//! The port of `scripts/lib/tcp_tuning_seam_gate.py`, whose docstring (the `--help` text, held
-//! here byte for byte as `DOC`) states the producer and consumer discriminator, the
-//! reachability walk rooted at `set_nodelay(` and the per-item opt-out.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! tcp_tuning_seam_gate`. It is the port of the script of the same name, whose output it gave byte
+//! for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A function that produces a TCP socket for a wz link reaches the per-link TCP tuning, as upstream
+//! sets `TCP_NODELAY` in each link family's shared constructor
+//! (`io/zenoh-links/zenoh-link-tcp/src/unicast.rs` @ `socket.set_nodelay(true)`). A producer, told
+//! from a consumer by the discriminator the gate holds, must reach the tuning through a walk rooted
+//! at `set_nodelay(`, or carry the per-item opt-out with its reason.
+//!
+//! # Differences from the script
 //!
 //! 1. The sources are the tracked files of the crate's `src`, where the script globs the disk:
 //!    an untracked file is not read. A `--root` other than the context's is read as a work tree
@@ -30,11 +38,28 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Docstring, Gate, Origin, Reads, Report};
 use crate::gates::solo_plane_page_lint::blank_noncode;
 
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &["the location of the tree", "the tree --root names"],
+};
+
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
+
 /// The script's docstring, its `--help` description.
-const DOC: &str = r#"R2355 (no register item) — a function that PRODUCES a TCP socket for a wz
+const DOC: Docstring = r#"R2355 (no register item) — a function that PRODUCES a TCP socket for a wz
 link must reach the per-link TCP tuning SSOT.
 
 Closes no register item: the defect was found while closing the
@@ -638,12 +663,17 @@ fn selftest() -> Report {
     report
 }
 
+/// A tree `--root` names other than the context's, read whole outside it.
+const OTHER_TREE: &str = "the tree --root names";
+
 /// The scan of the tree at `root`: the context's corpus when it is the context's root.
 fn check_at(cx: &Context, root: &Path) -> Report {
     let found = if root == cx.root() {
         cx.corpus().map_err(|e| e.to_string()).and_then(sources)
     } else {
-        Corpus::work_tree(root)
+        cx.tracer()
+            .outside(OTHER_TREE)
+            .work_tree(root)
             .map_err(|e| e.to_string())
             .and_then(|corpus| sources(&corpus))
     };
@@ -665,8 +695,20 @@ struct TcpTuningSeam;
 pub const GATE: &dyn Gate = &TcpTuningSeam;
 
 impl Gate for TcpTuningSeam {
-    fn python(&self) -> &'static str {
-        "scripts/lib/tcp_tuning_seam_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify tcp_tuning_seam_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -708,6 +750,12 @@ impl Gate for TcpTuningSeam {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "tcp_tuning_seam_gate");
+    }
 
     fn tree(files: &[(&str, &str)]) -> Vec<(String, String)> {
         files

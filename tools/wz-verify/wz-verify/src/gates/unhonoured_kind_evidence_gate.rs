@@ -5,10 +5,22 @@
 //! carries a verdict of why that naming is not proof wz honours it, and each verdict's anchor
 //! holds; each group of keys wz cannot act on names a thing absent from wz's code.
 //!
-//! The port of `scripts/lib/unhonoured_kind_evidence_gate.py`, whose docstring states the rule.
-//! `scripts/run-ci.sh` and the hook run it with no argument.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! unhonoured_kind_evidence_gate`. It is the port of the script of the same name, whose output it
+//! gave byte for byte; that script is deleted, and the rule is this file's. `scripts/run-ci.sh` and
+//! the hook run it with no argument.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! Every unhonoured upstream config key says which kind of unhonoured it is, and the kind is
+//! checked against the tree. The key lists, the ledger and the kind vocabulary are read from the
+//! Rust source with comments stripped; each row's declared kind has its own machine-checked anchor,
+//! and a kind this cannot dispatch is a failure. A file whose code names an `UNHONOURED_*` constant
+//! enumerates the keys rather than citing them, and is excluded from the citing sites. Every anchor
+//! that does not match is a failure, and so is an empty population at every step but the reader-gap
+//! list, whose emptiness is the state it exists to reach.
+//!
+//! # Differences from the script
 //!
 //! 1. The population is what the corpus lists (README, case 12): every `.rs` path git tracks
 //!    plus the untracked ones it does not ignore; Python reads `git ls-files '*.rs'`, tracked
@@ -33,10 +45,27 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, strip, Literals};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::text::{py_str, py_str_list};
 
-const SOURCE: &str = "crates/wz-runtime-tokio/src/zenoh_config.rs";
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
+
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
+
+const SOURCE: &str = crate::pylib::config_reader_source::ZENOH_CONFIG_RS;
 const WHOLE: &str = "UNHONOURED_UPSTREAM_CONFIG_KEYS";
 const BEYOND: &str = "UNHONOURED_BEYOND_WZ";
 const READER_GAP: &str = "UNHONOURED_READER_GAP";
@@ -47,7 +76,7 @@ const CLI: Cli = Cli::new(&[
     Arg::flag(&["--verbose"], "verbose"),
     Arg::flag(&["--selftest"], "selftest"),
 ])
-.description("R2150 (no register item) — a key's KIND of unhonoured can be wrong, and the\nfour checks guarding the split cannot ask whether it is right.\n\nThe citation reads `no register item` for the reason `config_key_fixture_gate.py`\ngives for its own: the item this closes — unregistered open-debt item 539 — lives\nin the agent-memory register, which has no store id for `gate_provenance_lint.py`\nto resolve. The item is named in prose throughout this header.\n\n## The defect\n\nR2148 split `UNHONOURED_UPSTREAM_CONFIG_KEYS` into two lists: the keys wz\ngenuinely cannot act on (`UNHONOURED_BEYOND_WZ`) and the keys wz ALREADY ACTS ON\nwhose spelling its reader was never taught (`UNHONOURED_READER_GAP`). The\ndifference is the whole of \"what is not supported\" — the first is a feature\nnobody built, which fails visibly; the second is a file an operator already has\nthat looks like it works and does nothing.\n\n`every_unhonoured_key_says_which_kind_of_unhonoured_it_is` makes that split\nTOTAL, DISJOINT, un-orphaned, and forces the two sizes to sum. Not one of those\nfour asks whether a row is in the RIGHT list. So a `BEYOND` row that becomes a\nreader gap — because wz grows the capability — reds nothing, ever.\n\nMeasured on the first run of this gate, with the two lists exactly as R2148 left\nthem: THREE of the seventy-five `BEYOND` rows were already reader gaps.\n\n  * `connect/timeout_ms` — implemented by `StaticConnectRetry::timeout_ms`,\n    which spells the key in its own doc and carries upstream's `-1` / `0` /\n    positive reading, while sitting under a group sentence saying wz's\n    session-open path implements no `connect/*` behaviour at all — next to\n    `connect/retry`, which wz HONOURS.\n  * `downsampling` and `low_pass_filter` — both are rules on wz's composable\n    `InterceptorChain`, under a group sentence saying wz would need \"an\n    interceptor chain configured from the same file\".\n\n## The rule item 539 pre-refuted\n\n\"wz's source names the key, therefore wz honours it\" is FALSE, and the item\nmeasured three counter-reasons before it was filed. This sweep found five in\ntotal, which is why the answer is not one predicate but a DECLARED KIND per row,\neach with its own machine-checked anchor. The kinds and their anchors live in\n`UNHONOURED_CITATION_KINDS` / `UNHONOURED_CITATION_LEDGER`; this file evaluates\nthem.\n\n## What it derives rather than declares\n\nNothing here carries a copy of anything.\n\n  * the three key lists and the ledger come from the Rust source, comments\n    stripped (`deepenable_audit.rust_const`, the reader repaired after a regex\n    counted quoted phrases inside an array's own rationales as entries);\n  * the KIND VOCABULARY comes from `UNHONOURED_CITATION_KINDS`, so a kind this\n    file cannot dispatch is a hard failure rather than a silently skipped row;\n  * the ENUMERATOR EXCLUSION is derived from the source too. A file that\n    enumerates the surface — the definition site, and the drop-in test that\n    imports the list — spells every key, which would make every key \"cited\" and\n    the whole population meaningless (R2148 hit exactly this and had to strike\n    the enumerator by hand). The rule is: a file whose CODE names any\n    `UNHONOURED_*` constant gets its keys FROM the list, so its occurrences are\n    enumeration, not citation. Comments are stripped before that test on\n    purpose — a doc comment that mentions the list by name is still a citing\n    site, and two of this round's own additions are exactly that shape.\n\nEvery anchor is a HARD FAIL when it does not match, and so is an empty\npopulation at any step but one. A gate that cannot find its subject must not\nreport on it. The one is the reader-gap list, whose emptiness is the state it\nexists to reach: a key leaves it only by its reader being built, and with it\nempty every unhonoured key is a beyond-wz claim the group half still grades.\n\n## What this cannot do, stated rather than hidden\n\nThe population is the keys wz NAMES, not the capabilities wz HAS. A capability\ngrown under a spelling of wz's own produces no citation and no row —\n`low_pass_filter` was such a case until this round, and it was found by reading\na group sentence, not by this sweep. That residue is open-debt item 540. What\nthe ledger buys is that a wrong kind now costs a symbol that must exist in wz's\ncode and a list the row must sit in, instead of a sentence.\n\nUsage:\n    python3 scripts/lib/unhonoured_kind_evidence_gate.py [--verbose]\n    python3 scripts/lib/unhonoured_kind_evidence_gate.py --selftest\n");
+.description("R2150 (no register item) — a key's KIND of unhonoured can be wrong, and the\nfour checks guarding the split cannot ask whether it is right.\n\nThe citation reads `no register item` for the reason `wz-verify config_key_fixture_gate`\ngives for its own: the item this closes — unregistered open-debt item 539 — lives\nin the agent-memory register, which has no store id for `gate_provenance_lint.py`\nto resolve. The item is named in prose throughout this header.\n\n## The defect\n\nR2148 split `UNHONOURED_UPSTREAM_CONFIG_KEYS` into two lists: the keys wz\ngenuinely cannot act on (`UNHONOURED_BEYOND_WZ`) and the keys wz ALREADY ACTS ON\nwhose spelling its reader was never taught (`UNHONOURED_READER_GAP`). The\ndifference is the whole of \"what is not supported\" — the first is a feature\nnobody built, which fails visibly; the second is a file an operator already has\nthat looks like it works and does nothing.\n\n`every_unhonoured_key_says_which_kind_of_unhonoured_it_is` makes that split\nTOTAL, DISJOINT, un-orphaned, and forces the two sizes to sum. Not one of those\nfour asks whether a row is in the RIGHT list. So a `BEYOND` row that becomes a\nreader gap — because wz grows the capability — reds nothing, ever.\n\nMeasured on the first run of this gate, with the two lists exactly as R2148 left\nthem: THREE of the seventy-five `BEYOND` rows were already reader gaps.\n\n  * `connect/timeout_ms` — implemented by `StaticConnectRetry::timeout_ms`,\n    which spells the key in its own doc and carries upstream's `-1` / `0` /\n    positive reading, while sitting under a group sentence saying wz's\n    session-open path implements no `connect/*` behaviour at all — next to\n    `connect/retry`, which wz HONOURS.\n  * `downsampling` and `low_pass_filter` — both are rules on wz's composable\n    `InterceptorChain`, under a group sentence saying wz would need \"an\n    interceptor chain configured from the same file\".\n\n## The rule item 539 pre-refuted\n\n\"wz's source names the key, therefore wz honours it\" is FALSE, and the item\nmeasured three counter-reasons before it was filed. This sweep found five in\ntotal, which is why the answer is not one predicate but a DECLARED KIND per row,\neach with its own machine-checked anchor. The kinds and their anchors live in\n`UNHONOURED_CITATION_KINDS` / `UNHONOURED_CITATION_LEDGER`; this file evaluates\nthem.\n\n## What it derives rather than declares\n\nNothing here carries a copy of anything.\n\n  * the three key lists and the ledger come from the Rust source, comments\n    stripped (`deepenable_audit.rust_const`, the reader repaired after a regex\n    counted quoted phrases inside an array's own rationales as entries);\n  * the KIND VOCABULARY comes from `UNHONOURED_CITATION_KINDS`, so a kind this\n    file cannot dispatch is a hard failure rather than a silently skipped row;\n  * the ENUMERATOR EXCLUSION is derived from the source too. A file that\n    enumerates the surface — the definition site, and the drop-in test that\n    imports the list — spells every key, which would make every key \"cited\" and\n    the whole population meaningless (R2148 hit exactly this and had to strike\n    the enumerator by hand). The rule is: a file whose CODE names any\n    `UNHONOURED_*` constant gets its keys FROM the list, so its occurrences are\n    enumeration, not citation. Comments are stripped before that test on\n    purpose — a doc comment that mentions the list by name is still a citing\n    site, and two of this round's own additions are exactly that shape.\n\nEvery anchor is a HARD FAIL when it does not match, and so is an empty\npopulation at any step but one. A gate that cannot find its subject must not\nreport on it. The one is the reader-gap list, whose emptiness is the state it\nexists to reach: a key leaves it only by its reader being built, and with it\nempty every unhonoured key is a beyond-wz claim the group half still grades.\n\n## What this cannot do, stated rather than hidden\n\nThe population is the keys wz NAMES, not the capabilities wz HAS. A capability\ngrown under a spelling of wz's own produces no citation and no row —\n`low_pass_filter` was such a case until this round, and it was found by reading\na group sentence, not by this sweep. That residue is open-debt item 540. What\nthe ledger buys is that a wrong kind now costs a symbol that must exist in wz's\ncode and a list the row must sit in, instead of a sentence.\n\nUsage:\n    bash scripts/wz-verify.sh unhonoured_kind_evidence_gate [--verbose]\n    bash scripts/wz-verify.sh unhonoured_kind_evidence_gate --selftest\n");
 
 static STR_LITERAL: LazyLock<Re> = LazyLock::new(|| Re::new(r#""([^"]+)""#, pyre::NONE));
 static LEDGER_ROW: LazyLock<Re> = LazyLock::new(|| {
@@ -234,7 +263,8 @@ fn citations_all(keys: &[String], files: &[&Src]) -> BTreeMap<String, Vec<Site>>
     }
     let mut sorted: Vec<&&Src> = files.iter().collect();
     sorted.sort_by(|a, b| a.path.cmp(&b.path));
-    let per_file: Vec<Vec<(usize, Site)>> = par(&sorted, |src| file_sites(src, &forms));
+    let per_file: Vec<Vec<(usize, Site)>> =
+        wz_corpus::jobs::par_map(&sorted, |src| file_sites(src, &forms));
     let mut out: BTreeMap<String, Vec<Site>> =
         keys.iter().map(|k| (k.clone(), Vec::new())).collect();
     for sites in per_file {
@@ -290,27 +320,6 @@ fn file_sites(src: &Src, forms: &[(String, String)]) -> Vec<(usize, Site)> {
         }
     }
     out
-}
-
-/// `f` over each item, spread over the cores, in the items' order.
-fn par<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    let workers = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .min(items.len().max(1));
-    if workers <= 1 {
-        return items.iter().map(&f).collect();
-    }
-    let chunk = items.len().div_ceil(workers);
-    std::thread::scope(|scope| {
-        let handles: Vec<_> = items
-            .chunks(chunk)
-            .map(|part| scope.spawn(|| part.iter().map(&f).collect::<Vec<R>>()))
-            .collect();
-        handles
-            .into_iter()
-            .flat_map(|h| h.join().expect("a worker does not panic"))
-            .collect()
-    })
 }
 
 /// The files that say nothing about what wz's engine honours, with the reason of each.
@@ -764,8 +773,20 @@ pub const GATE: &dyn Gate = &UnhonouredKindEvidence;
 pub struct UnhonouredKindEvidence;
 
 impl Gate for UnhonouredKindEvidence {
-    fn python(&self) -> &'static str {
-        "scripts/lib/unhonoured_kind_evidence_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify unhonoured_kind_evidence_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -1242,6 +1263,12 @@ fn selftest() -> Report {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "unhonoured_kind_evidence_gate");
+    }
 
     fn behaves(name: &str) {
         let arms = arms();

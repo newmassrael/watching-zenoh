@@ -23,7 +23,7 @@
  * The other end is a listener of the same process, opened as the default open runs it (its
  * read task, the system's clock), in the place another node would be.
  *
- * The step is the multi-threaded arm's door, and the cooperative engine's: a library on the
+ * The step is the multi-threaded arm's function, and the cooperative engine's: a library on the
  * tokio engine answers ZEXT_ERR_UNSUPPORTED, which fails the run. Built against the library
  * with the time-base capability, as the package profile host-peer-ext-admin has it.
  *

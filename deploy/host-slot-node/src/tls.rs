@@ -15,9 +15,9 @@
 
 use core::ffi::CStr;
 
+use wz_host_file as file;
 use wz_runtime_coop::ip_stack::IpStack;
 use wz_runtime_coop::ClockSource;
-use wz_runtime_posix::file;
 use wz_runtime_posix::net::PosixUdpSocket;
 use wz_runtime_posix::stream::{PosixTcpDial, PosixTcpListener};
 use wz_runtime_posix::PosixClock;
@@ -300,8 +300,8 @@ pub fn stack(
     rings: &'static (dyn ByteSource + Sync),
     identity: &'static Identity,
 ) -> Stack {
-    IpStack::new(local, rx, tx, PosixTcpDial)
-        .with_tls(TlsDial::new(PosixTcpDial, identity).with_rings(rings))
+    IpStack::new(local, rx, tx, PosixTcpDial::DEFAULT)
+        .with_tls(TlsDial::new(PosixTcpDial::DEFAULT, identity).with_rings(rings))
 }
 
 /// Milliseconds on the host's monotonic clock: what the listener's handshake deadline reads.
@@ -318,7 +318,7 @@ pub fn listener(
     rings: &'static (dyn ByteSource + Sync),
     identity: &'static Identity,
 ) -> Result<TlsListener<PosixTcpListener>, &'static str> {
-    TlsDial::new(PosixTcpDial, identity)
+    TlsDial::new(PosixTcpDial::DEFAULT, identity)
         .with_accept(AcceptBudget {
             clock: clock_ms,
             timeout_ms: ACCEPT_TIMEOUT_MS,

@@ -235,6 +235,12 @@ impl<C: ClockSource> GroupTransmit<C> {
         })
     }
 
+    /// End the group's keep-alive tick on `transport` ([`GroupTxCore::end_keep_alive_tick`]): a
+    /// KeepAlive sent where nothing of the group left in the tick.
+    pub fn end_keep_alive_tick<T: GroupTransport>(&self, transport: &mut T) {
+        self.lend(transport, |core| core.end_keep_alive_tick());
+    }
+
     /// Send `offer`, what a pull seam yields, on `transport` at once, as a reply is sent
     /// ([`GroupTxCore::admit_reply`]): admitted by the quota, or dropped and counted. A Put
     /// that does not encode is neither.
@@ -246,7 +252,9 @@ impl<C: ClockSource> GroupTransmit<C> {
     ))]
     pub fn send<T: GroupTransport>(&self, transport: &mut T, offer: &MulticastTxOffer<'_>) {
         self.lend(transport, |core| {
-            let _ = multicast_tx_offer_encoded(offer, |message| core.admit_reply(message));
+            let _ = multicast_tx_offer_encoded(offer, core.declare_form(), |message| {
+                core.admit_reply(message)
+            });
         });
     }
 
@@ -285,7 +293,7 @@ impl<C: ClockSource> GroupTransmit<C> {
     /// The counters the group's sends are counted into.
     #[cfg(feature = "transport-stats")]
     pub fn stats(&self) -> &TransportStats {
-        self.core.stats()
+        self.core.stats().counters()
     }
 }
 
@@ -412,6 +420,52 @@ mod tests {
             Some(wz_codecs::wire_const::T_MID_JOIN)
         );
         assert_eq!((transmit.lost(), transmit.dropped()), (0, 0));
+    }
+
+    /// A transmit state ends its keep-alive tick with a KeepAlive only where nothing of the group
+    /// left in it: its JOIN by the holder's own send and a frame the socket took each speak in
+    /// the tick, and a KeepAlive's own send is no speech in the next. The CONTROL is the tick the
+    /// beacon spoke in. Turned red by a JOIN sent by the holder's send that marks nothing
+    /// (`GroupTxCore::write_join`), a datagram the socket took that marks nothing
+    /// (`TxWire::offer`), or a tick that ends with a KeepAlive whatever left in it.
+    #[test]
+    fn a_transmit_state_keeps_alive_only_a_tick_nothing_left_in() {
+        let transmit = GroupTransmit::<Frozen>::new(&params(), None, &SessionLimits::BUILD)
+            .expect("the heap takes the batch");
+        let mut wire = Wire::default();
+        let keep_alive = [wz_codecs::wire_const::T_MID_KEEP_ALIVE];
+        let keep_alives = |wire: &Wire| {
+            wire.seen
+                .iter()
+                .filter(|datagram| datagram.as_slice() == keep_alive)
+                .count()
+        };
+        assert!(transmit.beacon(&mut wire));
+        transmit.end_keep_alive_tick(&mut wire);
+        assert_eq!(
+            keep_alives(&wire),
+            0,
+            "CONTROL: the beacon spoke in the tick"
+        );
+        transmit.end_keep_alive_tick(&mut wire);
+        assert_eq!(keep_alives(&wire), 1, "a quiet tick ends with a KeepAlive");
+        transmit.end_keep_alive_tick(&mut wire);
+        assert_eq!(
+            keep_alives(&wire),
+            2,
+            "the KeepAlive was no speech in the next"
+        );
+        let offer = multicast_tx_offer_put_literal("demo/lent", b"v").expect("a put");
+        transmit.send(&mut wire, &offer);
+        assert_eq!(
+            wire.seen.last().map(|datagram| mid(datagram)),
+            Some(wz_codecs::wire_const::T_MID_FRAME),
+            "CONTROL: the frame left"
+        );
+        transmit.end_keep_alive_tick(&mut wire);
+        assert_eq!(keep_alives(&wire), 2, "the frame spoke in the tick");
+        transmit.end_keep_alive_tick(&mut wire);
+        assert_eq!(keep_alives(&wire), 3);
     }
 }
 

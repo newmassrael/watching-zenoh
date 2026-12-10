@@ -4,11 +4,25 @@
 //! `oracle-provenance-gate`: every foreign-oracle root the test harness resolves is judged by
 //! a provenance mechanism, and every route to a stamped one reaches that judgement.
 //!
-//! The port of `scripts/lib/oracle_provenance_gate.py`, whose docstring states the two
-//! questions (provisioner coverage and consumer coverage), why only stamped roots are asked the
-//! second, and why a population of zero is a hard failure.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! oracle_provenance_gate`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's.
 //!
-//! Differences:
+//! # The rule
+//!
+//! Every foreign oracle root this tree resolves is judged by a provenance mechanism, and every
+//! route to one reaches that judgement. Provisioner coverage: each resolved `target/<root>` is
+//! covered either by the zenohd oracle pin gate, asked for the roots it covers rather than copied,
+//! or by a stamp the owning script writes, found by resolving the root literal to the shell
+//! variable it is assigned to and requiring a `vendored_oracle_stamp_root` call on it under
+//! `$WZ_ARTIFACTS/target/<root>`. Consumer coverage, for stamped roots: every
+//! `artifact("target/<root>...")` site of the resolver crate reaches the provenance assertion,
+//! directly or through a resolver that does, and a site that joins the checkout's `target` itself
+//! is counted and refused, since it reads a directory no provisioner writes once an artifact root
+//! is set. Lane-scoped roots and the routes not required because of them are printed. It judges
+//! routes and records, never freshness, which is the runtime's to answer.
+//!
+//! # Differences from the script
 //! 1. The roots `oracle_pin_gate.py` judges are read in process, from the same derivation
 //!    `--roots` prints (`super::oracle_pin_gate::population` over `scripts/build-zenohd.sh`),
 //!    where the script runs that gate. The script refuses when the pin gate's file is missing or
@@ -30,11 +44,33 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
 use super::oracle_pin_gate::population;
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::pylib::test_sources;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
+
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
 
 const RESOLVER_LIB: &str = "crates/wz-integration-tests/src/lib.rs";
 const RESOLVER_TESTS: &str = "crates/wz-integration-tests/tests";
+// The pico oracles' resolvers live in the build-helper crate, because the pico ABI crate's own
+// tests read them too and cannot share a build graph with the harness; the ABI crate's tests are
+// read for the same reason the harness's are.
+const SHARED_RESOLVERS: &str = "crates/wz-codegen-build/src/pico_oracle.rs";
+const PICO_ABI_TESTS: &str = "crates/wz-capi-pico/tests";
 const PIN_GATE: &str = "scripts/lib/oracle_pin_gate.py";
 const PIN_GATE_NAME: &str = "oracle_pin_gate.py";
 const STAMP_LIB: &str = "scripts/lib/vendored-oracle.sh";
@@ -171,8 +207,9 @@ struct Route {
 
 /// Every resolver-layer site that names a `target/<root>` oracle path.
 fn resolved_routes(corpus: &Corpus) -> Result<Vec<Route>, String> {
-    let mut sources = vec![RESOLVER_LIB.to_string()];
+    let mut sources = vec![RESOLVER_LIB.to_string(), SHARED_RESOLVERS.to_string()];
     sources.extend(test_sources::files(corpus, RESOLVER_TESTS));
+    sources.extend(test_sources::files(corpus, PICO_ABI_TESTS));
     let mut routes = Vec::new();
     for path in sources {
         let Some(text) = corpus.text(&path).map_err(|e| e.to_string())? else {
@@ -520,8 +557,20 @@ pub struct OracleProvenance;
 pub const GATE: &dyn Gate = &OracleProvenance;
 
 impl Gate for OracleProvenance {
-    fn python(&self) -> &'static str {
-        "scripts/lib/oracle_provenance_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify oracle_provenance_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
@@ -576,6 +625,12 @@ mod tests {
         build, no_pinned_root, pin_gate_roots, run, selftest_run, stamped_roots, Fixture, FIXTURE,
     };
     use wz_corpus::Corpus;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "oracle_provenance_gate");
+    }
 
     #[test]
     fn oracle_provenance_gate_refuses_every_defect_shape_and_passes_the_clean_ones() {

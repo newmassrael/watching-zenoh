@@ -12,17 +12,14 @@
 
 use wz::runtime_tokio::sample::SampleKind;
 
+use crate::sessions_driver::port::both_engines;
 use crate::sessions_driver::stream::{self, stream_keys};
-use crate::sessions_driver::{Ctx, KeyDef, KeyKind, Play, RoleDef};
+use crate::sessions_driver::{Ctx, DriverSession, KeyDef, KeyKind, RoleDef};
 
 pub(crate) static ROLE: RoleDef =
-    RoleDef::played("publish", stream_keys!(), play).checked(stream::check);
+    RoleDef::played_by("publish", stream_keys!(), both_engines!(run)).checked(stream::check);
 
-fn play(ctx: Ctx) -> Play {
-    Box::pin(run(ctx))
-}
-
-async fn run(ctx: Ctx) {
+async fn run<S: DriverSession>(ctx: Ctx<S>) {
     let key = ctx.text("key");
     stream::run(&ctx, &key, |bytes| ctx.emit(&key, SampleKind::Put, bytes)).await;
 }

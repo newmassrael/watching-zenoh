@@ -5,7 +5,7 @@
 """R2336 (no register item) - does the pinned upstream READ every key wz counts
 as upstream config surface?
 
-The citation reads "no register item" for the reason `denied_term_lane_gate.py`
+The citation reads "no register item" for the reason `denied_term_lane_gate`
 and `reason_citation_gate.py` do: the item this answers for -- unregistered
 item 15, the PARTIAL-atom track -- lives in the operator's register outside this
 repository, so there is no `debt-` id here for a citation to resolve. The atom

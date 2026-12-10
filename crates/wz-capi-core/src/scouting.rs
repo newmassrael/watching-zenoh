@@ -1,17 +1,16 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The scouting DRIVE both C ABIs' `z_scout` runs.
+//! The scouting DRIVE zenoh-pico's `z_scout` runs on this engine.
 //!
 //! ## Why it is here
 //!
-//! `z_scout` exists in zenoh-pico's ABI and in zenoh-c's, with different
-//! argument types and different config spellings — but the thing between those
-//! two shims is identical: bind the multicast group, drive the scouting FSM
-//! for the caller's budget, and report each peer as it answers. That middle is
-//! what lives here, expressed over
-//! [`ScoutedHello`], which is
-//! already an ABI-neutral type.
+//! zenoh-pico's `z_scout` binds the multicast group, drives the scouting FSM
+//! for the caller's budget, and reports each peer once the window has closed.
+//! That drive is what lives here, expressed over [`ScoutedHello`], which is
+//! already an ABI-neutral type. zenoh-c's `z_scout` is upstream's scout, which
+//! hands each Hello over as it arrives and scouts again at its own cadence, so
+//! it runs [`crate::scouting_node::scout_for`] and not this.
 //!
 //! Nothing here has a `z_` in its name, per this crate's contract; the ABI
 //! crates map a hello onto their own `z_owned_hello_t`.
@@ -32,8 +31,8 @@
 //!
 //! ## When and in what order the closure is called
 //!
-//! Both are upstream's, and both are easy to get wrong in wz's favour — see
-//! `deliver_in_upstream_order` (the session's, re-exported below). Upstream calls
+//! Both are zenoh-pico's, and both are easy to get wrong in wz's favour — see
+//! `deliver_in_upstream_order` (the session's, re-exported below). zenoh-pico calls
 //! the closure AFTER the window
 //! (`_z_scout_inner` returns a list; only then is it drained) and in REVERSE
 //! arrival order (the list is built by prepending). A per-Hello, arrival-order
@@ -51,7 +50,7 @@ pub use wz_session_core::scouting_host::{
     deliver_in_upstream_order, parse_multicast_locator, MULTICAST_LOCATOR_DEFAULT,
     SCOUTING_TIMEOUT_DEFAULT_MS, SCOUTING_WHAT_DEFAULT, SCOUT_TICK_MS,
 };
-// What a scout asks of its window is the port's, one value for both C ABIs and both engines.
+// What a scout asks of its window is the port's, one value for zenoh-pico's ABI on both engines.
 pub use wz_capi_port::ScoutAsk;
 
 /// One discovery cycle, for a caller that wants a FIRST-ANSWER lookup rather
@@ -61,10 +60,10 @@ pub const SCOUT_CYCLE_MS: u64 = 1000;
 
 /// Drive scouting for the ask's budget, then invoke `on_hello` once per peer that
 /// answered, in `deliver_in_upstream_order` — after the window, last responder
-/// first, which is what both ABIs' `z_scout` does.
+/// first, which is what zenoh-pico's `z_scout` does.
 ///
 /// Returns how many peers were delivered. A bind failure is 0 rather than an
-/// error: both ABIs' `z_scout` reports success and simply finds nothing, which
+/// error: zenoh-pico's `z_scout` reports success and simply finds nothing, which
 /// is also what a scout onto a group with no responders does.
 ///
 /// The ask's `zid` is the asker the Scout names, `None` for a Scout that names none. It

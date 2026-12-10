@@ -33,7 +33,7 @@ against 0.64 ms for P (section 5, S6).
 
 ## 2. Why the receive's instructions on Linux do not show it
 
-The Linux comparison W wins on the receive (Ir 0.757, `docs/win-budget/ir-receive.md`) counts the
+The Linux comparison W wins on the receive (Ir 0.757, `docs/size/win-budget/ir-receive.md`) counts the
 instructions the process executes in user mode under callgrind: the kernel's half of a system call is
 not among them, nor is a wait. The Windows figures are CPU time, kernel and user, and a Winsock call
 costs in both: the user-mode half (`ws2_32.dll`, its provider in `mswsock.dll`, `ntdll.dll`) and the
@@ -62,12 +62,12 @@ section 2), and the same two threads in each process.
 | wait for input | one `WSAPoll` over the session's links (`WindowsWaits::wait_ready`, `poll_on`, `crates/wz-runtime-posix/src/windows/mod.rs:604`) | tcp peer: `select` over the peers (`vendor/zenoh-pico/src/system/windows/network.c` @ `int result = select(0, &read_fds, NULL, NULL, &timeout);`); a group: none, its read is the wait |
 | stream read | one `recv` of a non-blocking socket, `WSAEWOULDBLOCK` nothing (`WindowsTcpSocket::try_read`, `crates/wz-runtime-posix/src/windows/stream.rs:395`) | `recv` of a blocking socket after `select` said it has input (`vendor/zenoh-pico/src/link/transport/tcp/tcp_windows.c` @ `int rb = recv(sock._sock._fd, (char *)ptr, (int)len, 0);`) |
 | a group's datagram read | the group's sockets are non-blocking (`bind_joined`, `bind_sender`, `crates/wz-runtime-posix/src/multicast.rs:632`, `:674`); a read that must not wait (`WindowsUdpSocket::try_recv`, `crates/wz-runtime-posix/src/windows/net.rs`) was `WSAPoll(0)` and `recvfrom` before S1, `recvfrom` alone after | one `recvfrom` on a blocking socket with `SO_RCVTIMEO`, its own datagrams read and passed over in the same call (`vendor/zenoh-pico/src/link/transport/udp/udp_multicast_windows.c` @ `rb = recvfrom(sock._sock._fd, (char *)ptr, (int)len, 0, (SOCKADDR *)&raddr, (int *)&replen);`) |
-| a group's read that waits in its receive | before S2 not on Windows: `MulticastSocket::make_receive_wait` was the provided `false` there (`crates/wz-runtime-posix/src/group.rs:73`), so the split receive did not `awaits_input` (`crates/wz-runtime-posix/src/multicast.rs:1019`), the lone group's read (`read_awaited`, `crates/wz-capi-coop/src/engine/group.rs:2291`) was not taken and the read waited in `WSAPoll`. A POSIX host makes it (`crates/wz-runtime-posix/src/net.rs:1107`) and reads a group with one call a datagram: `read_awaited` steps the datagram the wait kept alone and goes back to the receive, so no read that finds the queue empty follows it (D10 of `docs/win-budget/ir-multicast.md`, section 7.9). After S2 Windows reads the same way: `make_receive_wait` arms `SO_RCVTIMEO` and the first receive that waits turns the joined socket to blocking (section 6b) | the read is the wait |
+| a group's read that waits in its receive | before S2 not on Windows: `MulticastSocket::make_receive_wait` was the provided `false` there (`crates/wz-runtime-posix/src/group.rs:73`), so the split receive did not `awaits_input` (`crates/wz-runtime-posix/src/multicast.rs:1019`), the lone group's read (`read_awaited`, `crates/wz-capi-coop/src/engine/group.rs:2291`) was not taken and the read waited in `WSAPoll`. A POSIX host makes it (`crates/wz-runtime-posix/src/net.rs:1107`) and reads a group with one call a datagram: `read_awaited` steps the datagram the wait kept alone and goes back to the receive, so no read that finds the queue empty follows it (D10 of `docs/size/win-budget/ir-multicast.md`, section 7.9). After S2 Windows reads the same way: `make_receive_wait` arms `SO_RCVTIMEO` and the first receive that waits turns the joined socket to blocking (section 6b) | the read is the wait |
 | stream write | one `WSASend` of the non-blocking socket (`stream.rs:326`); on `WSAEWOULDBLOCK` a `WSAPoll` for room (`poll_writable`, `mod.rs:338`) and again | a blocking `send` (`tcp_windows.c` @ `int wb = send(sock._sock._fd, (const char *)ptr, (int)len, 0);`) |
 | datagram write | `sendto` of the non-blocking sender (`WindowsUdpSocket::send_to`); no room is `found_no_room` | a blocking `sendto` |
 | clock | `QueryPerformanceCounter`, `QueryPerformanceFrequency` and two 64-bit divisions a reading (`WindowsClock::now_us`, `mod.rs:66`, `windows_arith::ticks_to_us`; `monotonic_ns`, `crates/wz-host-sync/src/windows.rs:75`) | `QueryPerformanceCounter` a reading (`vendor/zenoh-pico/src/system/windows/system.c` @ `z_clock_t z_clock_now(void) {`); `QueryPerformanceFrequency` and a division in each elapsed |
 | lock | `RawLock`: one exchange when free; 100 spins, then `WaitOnAddress`, and `WakeByAddressSingle` only from a release that finds it contended (`crates/wz-host-sync/src/lib.rs:153`, `:161`) | `SRWLOCK` (`system.c` @ `AcquireSRWLockExclusive(m);`); a recursive mutex is a `CRITICAL_SECTION` |
-| allocation a message | none after the open; the global allocator is the process heap (`process_heap`, `crates/wz-capi-pico/src/os/no_std_host.rs:114`) | `malloc` and `free` of the C runtime, on the same process heap (`docs/win-budget/std-heap.md` section 1.1) |
+| allocation a message | none after the open; the global allocator is the process heap (`process_heap`, `crates/wz-capi-pico/src/os/no_std_host.rs:114`) | `malloc` and `free` of the C runtime, on the same process heap (`docs/size/win-budget/std-heap.md` section 1.1) |
 | threads | the caller and the read task (`CreateThread`, `crates/wz-host-sync/src/windows.rs:98`) | the caller and one executor thread (`system.c` @ `*task = CreateThread(NULL, 0, (LPTHREAD_START_ROUTINE)fun, arg, 0, NULL);`) |
 | wake of a waiting read | a loopback datagram socket (`SocketWake`, `net.rs`), made only for a session whose clock the program moves (`time-base`): none in the preset | the executor's condition variable |
 
@@ -125,13 +125,13 @@ Windows: M3 tells.
 
 The estimates price a Winsock call at 1.0 to 1.6 us (section 2) and are derived, not measured. Each
 step lands only when its rows fall (M0) and the Linux receive's Ir does not grow
-(`docs/win-budget/ir-receive.md`).
+(`docs/size/win-budget/ir-receive.md`).
 
 | step | what | where | expected | state |
 |---|---|---|---|---|
 | S1 | A socket made non-blocking is read with no poll before the read: `WSAEWOULDBLOCK` is nothing queued, as the stream seam already reads (`stream.rs:395`). A socket that blocks is still asked first, so a read that must not wait does not | `crates/wz-runtime-posix/src/windows/net.rs` (`try_recv`, `make_nonblocking`), Windows only | one call less for each datagram a group reads, its own included: the multicast subscriber -1.0 to -1.6 us of its +3.0 to +4.8, the publisher the same for its own datagram, pong -2 to -3 us a round trip; multicast `cpu_ns_per_msg` from 1.075 to 1.084 to about 1.06 to 1.07; no tcp row moves | on main |
 | S2 | A group's receive waits in its `recvfrom` on Windows too: `make_receive_wait` arms `SO_RCVTIMEO` at the socket's wait and marks the socket as one whose receive waits; `set_receive_timeout` arms the option on such a socket as well; `recv_waiting` of it turns the socket back to blocking at its first call (the mark S1 keeps is cleared then) and is the one `recvfrom` (`WSAETIMEDOUT` is already nothing, `receive`); a read that must not wait polls a socket that blocks first, as before S1. The turn waits for the first receive that waits, so a group read beside other links, which waits in `WSAPoll` and never in its receive, keeps S1's one call. Every socket is opened with `WSA_FLAG_OVERLAPPED` (`open_socket`), which the option needs on a `WSASocketW` socket | `windows/net.rs`, `windows/group.rs` (`MulticastSocket for WindowsUdpSocket`), Windows only | the lone group's read is taken (S2b): per datagram the wait's `WSAPoll` and the read that finds the queue empty go, the subscriber from 3 calls to 1, the publisher's own datagram the same, pong from 5 to 7 to 3; the subscriber's +3.0 to +4.8 us to about 0, the publisher's +9 to +12 us to about +4 to +7, pong to about P's; no tcp row moves | branch `win-s2` |
-| S2b | After a datagram a waiting receive took, the lone group's read goes back to that receive and makes no read that does not wait: the read that finds the queue empty goes | `read_awaited`, `crates/wz-capi-coop/src/engine/group.rs:2291`, every host: it steps the datagram the wait kept alone (a step of one, `NonZeroUsize::MIN`) and waits in the receive again | with S2, as there | on main (D10 of `docs/win-budget/ir-multicast.md`); no code: on Windows it is reached once S2 makes the receive half wait |
+| S2b | After a datagram a waiting receive took, the lone group's read goes back to that receive and makes no read that does not wait: the read that finds the queue empty goes | `read_awaited`, `crates/wz-capi-coop/src/engine/group.rs:2291`, every host: it steps the datagram the wait kept alone (a step of one, `NonZeroUsize::MIN`) and waits in the receive again | with S2, as there | on main (D10 of `docs/size/win-budget/ir-multicast.md`); no code: on Windows it is reached once S2 makes the receive half wait |
 | S2c | The receive's timeout armed again only when the time left of the read's deadline is shorter than the armed one by more than the host's timer can tell apart, in place of whenever its whole milliseconds change | `HostGroupReceive::await_member` (`crates/wz-runtime-posix/src/multicast.rs`), every host | about one `setsockopt` in five datagrams less at 5,000 a second (section 3.2) | design, after M1 counts it |
 | S3 | A short stream read means the stream is drained: the link answers nothing to the next read until a wait reports input, instead of a `recv` that answers `WSAEWOULDBLOCK`. The poll is level-triggered, so what came after the short read ends the next wait at once, and a peer's close is input too | `crates/wz-runtime-coop/src/stream_link.rs` (the receive's read of the part of a batch), every host | if M1 finds that read: -1 call a wake, tcp pong -1.0 to -1.6 us of +2.2 to +3.5, the tcp subscriber the same a wake | design, after M1 |
 | S4 | The clock: the frequency read once (it is fixed at boot), and a reading at 10 MHz one multiplication by a constant's reciprocal; one body for `WindowsClock` and `monotonic_ns` | `mod.rs`, `windows_arith.rs`, `crates/wz-host-sync/src/windows.rs` and `counter.rs`, Windows only | a call and two divisions less a reading, some 10 to 30 ns (an estimate); worth a row only at 20 or more readings a message (M1b) | design, after M1b |
@@ -168,7 +168,7 @@ gap; S2 carries the rest of the multicast rows (with S2b, already there), S3 the
   `#[cfg(windows)] pub mod windows;` (`crates/wz-runtime-posix/src/lib.rs:203`). No file a Linux
   build compiles changed: the bytes of every case of `scripts/lib/size_ledger_gate.py`
   (`pico-client-coop-nostd`, `pico-peer-coop`, `pico-api-coop-nostd`) and the receive's Ir
-  (W over P 0.757, `docs/win-budget/ir-receive.md`) are what they were. The shared code S2 lets
+  (W over P 0.757, `docs/size/win-budget/ir-receive.md`) are what they were. The shared code S2 lets
   Windows reach (`HostGroupTransport::split_receive`, `HostGroupReceive::await_member`,
   `read_awaited`) is unchanged.
 - **Why the turn to blocking waits for a receive that waits.** Winsock has no flag that keeps one
@@ -264,7 +264,7 @@ system call events: `xperf -on PROC_THREAD+LOADER+SYSCALL`, the cell, `xperf -d 
 (the Windows Performance Toolkit; `where xperf` says whether the host has it).
 
 **M1b, the clock readings a message.** On Linux, where the same engine reads `PosixClock::now_us`,
-which is out of line for this reason: the receive's callgrind run of `docs/win-budget/ir-receive.md`,
+which is out of line for this reason: the receive's callgrind run of `docs/size/win-budget/ir-receive.md`,
 its call count of `wz_runtime_posix::PosixClock::now_us` over the messages of the run.
 
 **M2, the threads.** `wpr -start CPU -filemode`, one tcp round-trip cell and one multicast throughput
@@ -372,7 +372,7 @@ wait of wz to take away; R1 is a reading; R4 is `base-rss.md`'s.
 
 ### 8.4 R2 needs a list of the Windows build's own names
 
-The order file of `docs/win-budget/rss.md` section 5.4 places a function of the Windows DLL when a
+The order file of `docs/size/win-budget/rss.md` section 5.4 places a function of the Windows DLL when a
 line of the committed list, made from a Linux trace, matches its name with the hashes left free.
 266 of the list's 739 lines are instances of a generic over a POSIX type of the host
 (`PosixUdpSocket`, `PosixClock`, `PosixTcpDial`, ...), among them the engine's read and the

@@ -117,9 +117,10 @@
 //! writes its names somewhere bounds how many it takes and refuses past that.
 
 use alloc::collections::{BTreeMap, BTreeSet};
-use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+
+use wz_session_core::sentence;
 
 use crate::proto_lex::{Pos, SyntaxError};
 use crate::proto_parse::{
@@ -173,7 +174,8 @@ pub fn text_of<'a>(name: &str, bytes: &'a [u8]) -> Result<&'a str, ProtoDiagnost
         Ok(text) => Ok(text),
         Err(e) => {
             let valid = e.valid_up_to();
-            let before = &bytes[..valid];
+            // `valid_up_to` is never past the end; counted over every byte, were it.
+            let before = bytes.get(..valid).unwrap_or(bytes);
             let line = before.iter().filter(|&&b| b == b'\n').count() + 1;
             let line_start = before
                 .iter()
@@ -288,10 +290,13 @@ impl<'f, 'a> Linker<'f, 'a> {
     /// everything it imports: the first problem found is the one returned.
     pub fn read(files: &'f [ProtoFile<'a>], root_file: usize) -> Result<Self, ProtoDiagnostic> {
         if root_file >= files.len() {
-            return Err(ProtoDiagnostic::argument(format!(
-                "the root file index {root_file} is outside the {} file(s) given",
-                files.len()
-            )));
+            return Err(ProtoDiagnostic::argument(sentence![
+                "the root file index ",
+                root_file,
+                " is outside the ",
+                files.len(),
+                " file(s) given"
+            ]));
         }
         let mut linker = Self::new(files)?;
         linker.load(root_file, &mut Vec::new())?;
@@ -323,11 +328,11 @@ impl<'f, 'a> Linker<'f, 'a> {
         let mut by_name = BTreeMap::new();
         for (i, f) in files.iter().enumerate() {
             if by_name.insert(f.name, i).is_some() {
-                return Err(ProtoDiagnostic::argument(format!(
-                    "two files are named `{}`: imports are resolved by name, so each name can \
-                     stand for one file",
-                    f.name
-                )));
+                return Err(ProtoDiagnostic::argument(sentence![
+                    "two files are named `",
+                    f.name,
+                    "`: imports are resolved by name, so each name can stand for one file"
+                ]));
             }
         }
 
@@ -394,22 +399,29 @@ impl<'a> Linker<'_, 'a> {
         for import in &ast.imports {
             let blame = |reason: String| ProtoDiagnostic::at(self.name_of(idx), import.pos, reason);
             let Some(&target) = self.by_name.get(import.path.as_str()) else {
-                return Err(blame(format!(
-                    "import \"{}\" is not among the files given: imports are matched by name \
-                     against that list",
-                    import.path
-                )));
+                return Err(blame(sentence![
+                    "import \"",
+                    import.path,
+                    "\" is not among the files given: imports are matched by name against that \
+                     list"
+                ]));
             };
             if deps.iter().any(|(d, _)| *d == target) {
-                return Err(blame(format!("import \"{}\" is listed twice", import.path)));
+                return Err(blame(sentence![
+                    "import \"",
+                    import.path,
+                    "\" is listed twice"
+                ]));
             }
             if self.state[target] == State::Loading {
                 return Err(self.cycle(target, chain));
             }
             if chain.len() >= MAX_IMPORT_DEPTH {
-                return Err(blame(format!(
-                    "imports are nested more than {MAX_IMPORT_DEPTH} files deep"
-                )));
+                return Err(blame(sentence![
+                    "imports are nested more than ",
+                    MAX_IMPORT_DEPTH,
+                    " files deep"
+                ]));
             }
             self.load(target, chain)?;
             deps.push((target, import.kind));
@@ -427,7 +439,8 @@ impl<'a> Linker<'_, 'a> {
     /// import that leads along it.
     fn cycle(&self, start: usize, chain: &[usize]) -> ProtoDiagnostic {
         let from = chain.iter().position(|&f| f == start).unwrap_or(0);
-        let mut names: Vec<&str> = chain[from..].iter().map(|&f| self.name_of(f)).collect();
+        let along = chain.get(from..).unwrap_or(chain);
+        let mut names: Vec<&str> = along.iter().map(|&f| self.name_of(f)).collect();
         names.push(self.name_of(start));
         let next = chain.get(from + 1).copied().unwrap_or(start);
         let wanted = self.name_of(next);
@@ -439,7 +452,7 @@ impl<'a> Linker<'_, 'a> {
         ProtoDiagnostic::at(
             self.name_of(start),
             site,
-            format!("file recursively imports itself: {}", names.join(" -> ")),
+            sentence!["file recursively imports itself: ", names.join(" -> ")],
         )
     }
 
@@ -457,19 +470,19 @@ impl<'a> Linker<'_, 'a> {
                 // Two files of one package, or a package and its parent.
                 return Ok(());
             }
-            let (scope, short) = match full.rfind('.') {
-                Some(p) => (&full[..p], &full[p + 1..]),
-                None => ("", full.as_str()),
-            };
+            let (scope, short) = full.rsplit_once('.').unwrap_or(("", full.as_str()));
             let mut reason = if prev.file != file {
-                format!(
-                    "\"{short}\" is already defined in file \"{}\"",
-                    self.name_of(prev.file)
-                )
+                sentence![
+                    "\"",
+                    short,
+                    "\" is already defined in file \"",
+                    self.name_of(prev.file),
+                    "\""
+                ]
             } else if scope.is_empty() {
-                format!("\"{short}\" is already defined")
+                sentence!["\"", short, "\" is already defined"]
             } else {
-                format!("\"{short}\" is already defined in \"{scope}\"")
+                sentence!["\"", short, "\" is already defined in \"", scope, "\""]
             };
             if kind == Kind::EnumValue || prev.kind == Kind::EnumValue {
                 reason.push_str(
@@ -614,21 +627,25 @@ impl<'a> Linker<'_, 'a> {
         if let Some(absolute) = name.strip_prefix('.') {
             return self.find(absolute).map(|s| (String::from(absolute), s));
         }
-        let first_len = name.find('.').unwrap_or(name.len());
-        let first = &name[..first_len];
-        let mut scope = String::from(relative_to);
+        let (first, after_dot) = match name.split_once('.') {
+            Some((first, after)) => (first, Some(after)),
+            None => (name, None),
+        };
+        let mut scope = relative_to;
         loop {
-            match scope.rfind('.') {
+            match scope.rsplit_once('.') {
                 None => return self.find(name).map(|s| (String::from(name), s)),
-                Some(p) => scope.truncate(p),
+                Some((outer, _)) => scope = outer,
             }
-            let candidate = join(&scope, first);
+            let candidate = join(scope, first);
             let Some(sym) = self.find(&candidate) else {
                 continue;
             };
-            if first_len < name.len() {
+            if let Some(after) = after_dot {
                 if sym.kind.is_aggregate() {
-                    let full = format!("{candidate}{}", &name[first_len..]);
+                    let mut full = candidate;
+                    full.push('.');
+                    full.push_str(after);
                     return self.find(&full).map(|s| (full, s));
                 }
             } else if want == Want::Any || sym.kind.is_type() {
@@ -651,14 +668,14 @@ impl<'a> Linker<'_, 'a> {
             return Err(ProtoDiagnostic::at(
                 here,
                 pos,
-                format!("\"{text}\" is not defined"),
+                sentence!["\"", text, "\" is not defined"],
             ));
         };
         if !sym.kind.is_type() {
             return Err(ProtoDiagnostic::at(
                 here,
                 pos,
-                format!("\"{text}\" is not a type"),
+                sentence!["\"", text, "\" is not a type"],
             ));
         }
         self.require_import(file, sym, text, pos)?;
@@ -682,11 +699,15 @@ impl<'a> Linker<'_, 'a> {
         Err(ProtoDiagnostic::at(
             here,
             pos,
-            format!(
-                "\"{text}\" seems to be defined in \"{}\", which is not imported by \
-                 \"{here}\"; to use it here, add the import",
-                self.name_of(sym.file)
-            ),
+            sentence![
+                "\"",
+                text,
+                "\" seems to be defined in \"",
+                self.name_of(sym.file),
+                "\", which is not imported by \"",
+                here,
+                "\"; to use it here, add the import"
+            ],
         ))
     }
 
@@ -712,14 +733,14 @@ impl<'a> Linker<'_, 'a> {
             return Err(ProtoDiagnostic::at(
                 here,
                 extendee.pos,
-                format!("\"{text}\" is not defined"),
+                sentence!["\"", text, "\" is not defined"],
             ));
         };
         let Kind::Message(message) = sym.kind else {
             return Err(ProtoDiagnostic::at(
                 here,
                 extendee.pos,
-                format!("\"{text}\" is not a message type"),
+                sentence!["\"", text, "\" is not a message type"],
             ));
         };
         self.require_import(file, sym, text, extendee.pos)?;
@@ -769,7 +790,7 @@ impl<'a> Linker<'_, 'a> {
     /// "unresolved".
     pub fn extension_named(&self, msg: usize, written: &str) -> Option<(String, &Extension)> {
         let inner = written.strip_prefix('(')?;
-        let inner = &inner[..inner.find(')')?];
+        let (inner, _) = inner.split_once(')')?;
         if let Some(absolute) = inner.strip_prefix('.') {
             return self
                 .extensions
@@ -782,8 +803,8 @@ impl<'a> Linker<'_, 'a> {
             if let Some(ext) = self.extensions.get(&candidate) {
                 return Some((candidate, ext));
             }
-            match scope.rfind('.') {
-                Some(cut) => scope = &scope[..cut],
+            match scope.rsplit_once('.') {
+                Some((outer, _)) => scope = outer,
                 None if scope.is_empty() => return None,
                 None => scope = "",
             }
@@ -818,9 +839,10 @@ impl<'a> Linker<'_, 'a> {
             let bad_number = if number == 0 {
                 Some(String::from("field numbers must be positive integers"))
             } else if number > MAX_FIELD_NUMBER {
-                Some(format!(
-                    "field numbers cannot be greater than {MAX_FIELD_NUMBER}"
-                ))
+                Some(sentence![
+                    "field numbers cannot be greater than ",
+                    MAX_FIELD_NUMBER
+                ])
             } else if (19_000..=19_999).contains(&number) {
                 Some(String::from(
                     "field numbers 19000 through 19999 are reserved for the protocol buffer \
@@ -839,23 +861,34 @@ impl<'a> Linker<'_, 'a> {
                 return Err(ProtoDiagnostic::at(
                     here,
                     f.number_pos,
-                    format!("field `{}` uses the reserved number {number}", f.name.name),
+                    sentence![
+                        "field `",
+                        f.name.name,
+                        "` uses the reserved number ",
+                        number
+                    ],
                 ));
             }
             if m.reserved_names.contains(&f.name.name) {
                 return Err(ProtoDiagnostic::at(
                     here,
                     f.name.pos,
-                    format!("the field name `{}` is reserved", f.name.name),
+                    sentence!["the field name `", f.name.name, "` is reserved"],
                 ));
             }
             if let Some(first) = seen.insert(number, f.name.name.as_str()) {
                 return Err(ProtoDiagnostic::at(
                     here,
                     f.number_pos,
-                    format!(
-                        "field number {number} is already used in \"{full}\" by field `{first}`"
-                    ),
+                    sentence![
+                        "field number ",
+                        number,
+                        " is already used in \"",
+                        full,
+                        "\" by field `",
+                        first,
+                        "`"
+                    ],
                 ));
             }
 
@@ -875,7 +908,7 @@ impl<'a> Linker<'_, 'a> {
                             return Err(ProtoDiagnostic::at(
                                 here,
                                 t.pos,
-                                format!("\"{}\" is not a type", t.text),
+                                sentence!["\"", t.text, "\" is not a type"],
                             ))
                         }
                     }
@@ -940,7 +973,7 @@ impl<'a> Linker<'_, 'a> {
                                     return Err(ProtoDiagnostic::at(
                                         here,
                                         t.pos,
-                                        format!("\"{}\" is not a type", t.text),
+                                        sentence!["\"", t.text, "\" is not a type"],
                                     ))
                                 }
                             }
@@ -984,8 +1017,10 @@ impl<'a> Linker<'_, 'a> {
             }) => Ok(idx),
             Some(Symbol { kind, .. }) => Err(ProtoDiagnostic::in_file(
                 here,
-                format!(
-                    "`{name}` is {}, not a message",
+                sentence![
+                    "`",
+                    name,
+                    "` is ",
                     match kind {
                         Kind::Enum(_) => "an enum",
                         Kind::Package => "a package",
@@ -993,15 +1028,18 @@ impl<'a> Linker<'_, 'a> {
                         Kind::Field | Kind::Oneof | Kind::EnumValue =>
                             "a member of a message or enum",
                         Kind::Message(_) => "a message",
-                    }
-                ),
+                    },
+                    ", not a message"
+                ],
             )),
             None => Err(ProtoDiagnostic::in_file(
                 here,
-                format!(
-                    "the message `{name}` is not defined in this file or in the files it imports \
-                     (the name is the full name, package included)"
-                ),
+                sentence![
+                    "the message `",
+                    name,
+                    "` is not defined in this file or in the files it imports (the name is the \
+                     full name, package included)"
+                ],
             )),
         }
     }
@@ -1051,21 +1089,27 @@ impl<'a> Linker<'_, 'a> {
             let reaches = if msg == root {
                 String::from("is the root message")
             } else {
-                format!("the root message `{root_name}` reaches")
+                sentence!["the root message `", root_name, "` reaches"]
             };
             let reason = match &blocker.kind {
-                BlockerKind::Group(group) => format!(
-                    "group fields are not supported: the group `{group}` is a field of `{}`, \
-                     which {reaches}; a group is written on the wire with the deprecated \
-                     start-group / end-group markers, which the payload reader does not decode",
-                    held.full_name
-                ),
-                BlockerKind::Extend => format!(
-                    "`extend` is not supported: it extends `{}`, which {reaches}; an \
-                     extension's fields are declared outside the message they extend, so this \
-                     reader could not attach their names to it",
-                    held.full_name
-                ),
+                BlockerKind::Group(group) => sentence![
+                    "group fields are not supported: the group `",
+                    group,
+                    "` is a field of `",
+                    held.full_name,
+                    "`, which ",
+                    reaches,
+                    "; a group is written on the wire with the deprecated start-group / \
+                     end-group markers, which the payload reader does not decode"
+                ],
+                BlockerKind::Extend => sentence![
+                    "`extend` is not supported: it extends `",
+                    held.full_name,
+                    "`, which ",
+                    reaches,
+                    "; an extension's fields are declared outside the message they extend, so \
+                     this reader could not attach their names to it"
+                ],
             };
             return Err(ProtoDiagnostic::at(
                 self.name_of(blocker.file),
@@ -1110,17 +1154,17 @@ impl<'a> Linker<'_, 'a> {
         stack.push(msg);
         for f in &self.msgs[msg].fields {
             let path = if prefix.is_empty() {
-                format!("{}", f.number)
+                sentence![f.number]
             } else {
-                format!("{prefix}.{}", f.number)
+                sentence![prefix, ".", f.number]
             };
             out.name(&path, &f.name)?;
             match f.target {
                 Target::Leaf => {}
                 Target::Message(inner) => self.descend(inner, &path, f.ty_pos, stack, out)?,
                 Target::Map(value) => {
-                    out.name(&format!("{path}.1"), "key")?;
-                    let value_path = format!("{path}.2");
+                    out.name(&sentence![path, ".1"], "key")?;
+                    let value_path = sentence![path, ".2"];
                     out.name(&value_path, "value")?;
                     if let Some(inner) = value {
                         self.descend(inner, &value_path, f.ty_pos, stack, out)?;
@@ -1145,7 +1189,9 @@ impl<'a> Linker<'_, 'a> {
         let holder = &self.msgs[stack.last().copied().unwrap_or(inner)];
         let here = self.name_of(holder.file);
         if let Some(from) = stack.iter().position(|&m| m == inner) {
-            let mut chain: Vec<&str> = stack[from..]
+            let mut chain: Vec<&str> = stack
+                .get(from..)
+                .unwrap_or(stack.as_slice())
                 .iter()
                 .map(|&m| self.msgs[m].full_name.as_str())
                 .collect();
@@ -1153,19 +1199,27 @@ impl<'a> Linker<'_, 'a> {
             return Err(ProtoDiagnostic::at(
                 here,
                 ty_pos,
-                format!(
-                    "the message `{}` contains itself ({}): its fields would need a declaration \
-                     at every depth, so a recursive message cannot be declared",
+                sentence![
+                    "the message `",
                     self.msgs[inner].full_name,
-                    chain.join(" -> ")
-                ),
+                    "` contains itself (",
+                    chain.join(" -> "),
+                    "): its fields would need a declaration at every depth, so a recursive \
+                     message cannot be declared"
+                ],
             ));
         }
         if stack.len() >= MAX_PATH_DEPTH {
             return Err(ProtoDiagnostic::at(
                 here,
                 ty_pos,
-                format!("messages are nested more than {MAX_PATH_DEPTH} levels deep at `{path}`"),
+                sentence![
+                    "messages are nested more than ",
+                    MAX_PATH_DEPTH,
+                    " levels deep at `",
+                    path,
+                    "`"
+                ],
             ));
         }
         self.expand(inner, path, stack, out)
@@ -1177,6 +1231,307 @@ fn join(scope: &str, name: &str) -> String {
     if scope.is_empty() {
         String::from(name)
     } else {
-        format!("{scope}.{name}")
+        sentence![scope, ".", name]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const P3: &str = "syntax = \"proto3\";\n";
+
+    fn files<'a>(texts: &[(&'a str, &'a str)]) -> Vec<ProtoFile<'a>> {
+        texts
+            .iter()
+            .map(|&(name, text)| ProtoFile {
+                name,
+                text: text.as_bytes(),
+            })
+            .collect()
+    }
+
+    /// The linker over `texts`, the first of which is the root file, or a panic that prints why.
+    fn linked<'f, 'a>(files: &'f [ProtoFile<'a>]) -> Linker<'f, 'a> {
+        match Linker::read(files, 0) {
+            Ok(linker) => linker,
+            Err(d) => panic!("{d}"),
+        }
+    }
+
+    /// The reason the files are refused for when they are read and linked.
+    fn refused(texts: &[(&str, &str)]) -> String {
+        match Linker::read(&files(texts), 0) {
+            Ok(_) => panic!("the schema must be refused"),
+            Err(d) => d.reason,
+        }
+    }
+
+    /// Every path and name the expansion hands its sink.
+    #[derive(Default)]
+    struct Names(Vec<(String, String)>);
+
+    impl NameSink for Names {
+        fn name(&mut self, path: &str, name: &str) -> Result<(), ProtoDiagnostic> {
+            self.0.push((String::from(path), String::from(name)));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn the_refusals_of_the_files_and_their_imports_are_worded_byte_for_byte() {
+        let one = files(&[("a.proto", P3)]);
+        match Linker::read(&one, 3) {
+            Ok(_) => panic!("a root outside the files must be refused"),
+            Err(d) => assert_eq!(
+                d.reason,
+                "the root file index 3 is outside the 1 file(s) given"
+            ),
+        }
+        assert_eq!(
+            refused(&[("a.proto", P3), ("a.proto", P3)]),
+            "two files are named `a.proto`: imports are resolved by name, so each name can stand \
+             for one file"
+        );
+        assert_eq!(
+            refused(&[("a.proto", "import \"b.proto\";")]),
+            "import \"b.proto\" is not among the files given: imports are matched by name against \
+             that list"
+        );
+        assert_eq!(
+            refused(&[
+                ("a.proto", "import \"b.proto\"; import \"b.proto\";"),
+                ("b.proto", P3),
+            ]),
+            "import \"b.proto\" is listed twice"
+        );
+        assert_eq!(
+            refused(&[
+                ("a.proto", "import \"b.proto\";"),
+                ("b.proto", "import \"a.proto\";"),
+            ]),
+            "file recursively imports itself: a.proto -> b.proto -> a.proto"
+        );
+    }
+
+    #[test]
+    fn the_refusals_of_the_names_are_worded_byte_for_byte() {
+        assert_eq!(
+            refused(&[("a.proto", "message M {} message M {}")]),
+            "\"M\" is already defined"
+        );
+        assert_eq!(
+            refused(&[("a.proto", "message M { message A {} message A {} }")]),
+            "\"A\" is already defined in \"M\""
+        );
+        assert_eq!(
+            refused(&[
+                ("a.proto", "import \"b.proto\"; message B {}"),
+                ("b.proto", "message B {}"),
+            ]),
+            "\"B\" is already defined in file \"b.proto\""
+        );
+        assert_eq!(
+            refused(&[("a.proto", "enum E { A = 0; } enum F { A = 0; }")]),
+            "\"A\" is already defined (enum values are siblings of their enum, not children of \
+             it, so a value name must be unique in the enclosing scope)"
+        );
+        assert_eq!(
+            refused(&[("a.proto", "syntax = \"proto3\"; message M { N n = 1; }")]),
+            "\"N\" is not defined"
+        );
+        assert_eq!(
+            refused(&[
+                (
+                    "a.proto",
+                    "syntax = \"proto3\"; import \"c.proto\"; message A { B b = 1; }"
+                ),
+                ("c.proto", "import \"b.proto\";"),
+                ("b.proto", "syntax = \"proto3\"; message B {}"),
+            ]),
+            "\"B\" seems to be defined in \"b.proto\", which is not imported by \"a.proto\"; to \
+             use it here, add the import"
+        );
+        assert_eq!(
+            refused(&[(
+                "a.proto",
+                "syntax = \"proto2\"; message M { extensions 1 to 9; } extend N { optional int32 \
+                 x = 1; }"
+            )]),
+            "\"N\" is not defined"
+        );
+        assert_eq!(
+            refused(&[(
+                "a.proto",
+                "syntax = \"proto2\"; enum E { Z = 0; } extend E { optional int32 x = 1; }"
+            )]),
+            "\"E\" is not a message type"
+        );
+        // A dotted name is looked for inside the message its first part names.
+        let ok = files(&[(
+            "a.proto",
+            "syntax = \"proto3\"; message M { message A {} } message N { M.A a = 1; }",
+        )]);
+        linked(&ok);
+    }
+
+    #[test]
+    fn the_refusals_of_the_fields_are_worded_byte_for_byte() {
+        let cases = [
+            (
+                "message M { int32 a = 1; int32 b = 1; }",
+                "field number 1 is already used in \"M\" by field `a`",
+            ),
+            (
+                "message M { reserved 2; int32 a = 2; }",
+                "field `a` uses the reserved number 2",
+            ),
+            (
+                "message M { reserved \"a\"; int32 a = 1; }",
+                "the field name `a` is reserved",
+            ),
+            (
+                "message M { int32 a = 536870912; }",
+                "field numbers cannot be greater than 536870911",
+            ),
+            (
+                "message M { map<float, int32> a = 1; }",
+                "`float` cannot be a map key: a key must be an integral type or `string`",
+            ),
+        ];
+        for (body, reason) in cases {
+            let text = String::from(P3) + body;
+            assert_eq!(refused(&[("a.proto", &text)]), reason, "{body}");
+        }
+    }
+
+    #[test]
+    fn the_refusals_of_the_root_are_worded_byte_for_byte() {
+        let schema = files(&[(
+            "a.proto",
+            "syntax = \"proto2\"; package p; enum E { Z = 0; }\n\
+             message Base { extensions 100 to 200; }\n\
+             extend Base { optional int32 x = 100; }\n\
+             message Holder { optional Base b = 1; }\n\
+             message Grouped { optional group G = 1 { optional int32 y = 2; } }",
+        )]);
+        let linker = linked(&schema);
+        let reason = |name: &str| match linker.root_message(name, 0) {
+            Ok(_) => panic!("{name} must not be a root message"),
+            Err(d) => d.reason,
+        };
+        assert_eq!(
+            reason("N"),
+            "the message `N` is not defined in this file or in the files it imports (the name is \
+             the full name, package included)"
+        );
+        assert_eq!(reason("p.E"), "`p.E` is an enum, not a message");
+        assert_eq!(reason("p"), "`p` is a package, not a message");
+
+        let blocked = |name: &str| {
+            let root = match linker.root_message(name, 0) {
+                Ok(root) => root,
+                Err(d) => panic!("{d}"),
+            };
+            match linker.refuse_what_the_root_reaches(root) {
+                Ok(()) => panic!("{name} reaches what the reader refuses"),
+                Err(d) => d.reason,
+            }
+        };
+        assert_eq!(
+            blocked("p.Holder"),
+            "`extend` is not supported: it extends `p.Base`, which the root message \
+             `p.Holder` reaches; an extension's fields are declared outside the message they \
+             extend, so this reader could not attach their names to it"
+        );
+        assert_eq!(
+            blocked("p.Base"),
+            "`extend` is not supported: it extends `p.Base`, which is the root message; an \
+             extension's fields are declared outside the message they extend, so this reader \
+             could not attach their names to it"
+        );
+        assert_eq!(
+            blocked("p.Grouped"),
+            "group fields are not supported: the group `G` is a field of `p.Grouped`, which is \
+             the root message; a group is written on the wire with the deprecated start-group / \
+             end-group markers, which the payload reader does not decode"
+        );
+    }
+
+    #[test]
+    fn the_paths_and_the_refusals_of_the_expansion_are_worded_byte_for_byte() {
+        let schema = files(&[(
+            "a.proto",
+            "syntax = \"proto3\"; message N { int32 v = 1; }\n\
+             message M { int32 a = 1; N n = 2; map<string, N> m = 3; }\n\
+             message R { R again = 4; }",
+        )]);
+        let linker = linked(&schema);
+        let root = |name: &str| match linker.root_message(name, 0) {
+            Ok(root) => root,
+            Err(d) => panic!("{d}"),
+        };
+        let mut names = Names::default();
+        if let Err(d) = linker.expand_names(root("M"), &mut names) {
+            panic!("{d}");
+        }
+        let expected = [
+            ("1", "a"),
+            ("2", "n"),
+            ("2.1", "v"),
+            ("3", "m"),
+            ("3.1", "key"),
+            ("3.2", "value"),
+            ("3.2.1", "v"),
+        ];
+        assert_eq!(
+            names.0,
+            expected.map(|(p, n)| (String::from(p), String::from(n)))
+        );
+        match linker.expand_names(root("R"), &mut Names::default()) {
+            Ok(()) => panic!("a message that holds itself must be refused"),
+            Err(d) => assert_eq!(
+                d.reason,
+                "the message `R` contains itself (R -> R): its fields would need a declaration \
+                 at every depth, so a recursive message cannot be declared"
+            ),
+        }
+    }
+    #[test]
+    fn dotted_and_extension_names_are_cut_no_panic() {
+        let nested = files(&[(
+            "a.proto",
+            "syntax = \"proto3\"; package p.q;\n\
+             message M { message A { message B {} } }\n\
+             message N { M.A.B b = 1; }",
+        )]);
+        linked(&nested);
+        assert_eq!(
+            refused(&[(
+                "a.proto",
+                "syntax = \"proto3\"; package p.q; message M {} message N { M.X b = 1; }"
+            )]),
+            "\"M.X\" is not defined"
+        );
+
+        let schema = files(&[(
+            "a.proto",
+            "syntax = \"proto2\"; package p;\n\
+             message Base { extensions 100 to 200; }\n\
+             extend Base { optional int32 ext = 100; }\n\
+             message M { message In {} }",
+        )]);
+        let linker = linked(&schema);
+        let inner = match linker.root_message("p.M.In", 0) {
+            Ok(inner) => inner,
+            Err(d) => panic!("{d}"),
+        };
+        let found = |written: &str| linker.extension_named(inner, written).map(|(name, _)| name);
+        assert_eq!(found("(ext)").as_deref(), Some("p.ext"));
+        assert_eq!(found("(.p.ext)").as_deref(), Some("p.ext"));
+        assert_eq!(found("(ext).field").as_deref(), Some("p.ext"));
+        assert_eq!(found("(ext"), None);
+        assert_eq!(found("(nope)"), None);
+        assert_eq!(found("ext"), None);
     }
 }

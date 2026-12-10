@@ -13,26 +13,34 @@
 //!
 //! The rows where the real library is the oracle are in
 //! `wz-integration-tests/tests/pico_listen_and_connect_twice_and_diff.rs`; this reads wz alone,
-//! through the exported `z_*` symbols as a C program would.
+//! through the exported `z_*` symbols as a C program would, between sessions of the simulated
+//! world (`crate::world`) over streams of the program's transport (`crate::streams`). Every
+//! wait is a count of turns, so the outcome is the same on every host.
 
-#![cfg(feature = "peer")]
+// The sessions are driven by the program on its own time over the program's transport.
+#![cfg(all(
+    feature = "peer",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
 
 use std::collections::BTreeSet;
-use std::ffi::{c_void, CStr, CString};
+use std::ffi::{c_void, CStr};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use wz_capi_pico::{
-    z_bytes_copy_from_str, z_bytes_move, z_close, z_closure_sample, z_closure_sample_move,
-    z_config_default, z_config_loan_mut, z_config_move, z_declare_subscriber,
-    z_keyexpr_as_view_string, z_loaned_sample_t, z_open, z_owned_config_t, z_owned_session_t,
-    z_owned_subscriber_t, z_put, z_sample_keyexpr, z_session_drop, z_session_loan,
-    z_session_loan_mut, z_session_move, z_string_data, z_string_len, z_subscriber_move,
-    z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t,
-    z_view_string_loan, z_view_string_t, zp_config_insert, Z_CONFIG_CONNECT_KEY,
+    z_bytes_copy_from_str, z_bytes_move, z_closure_sample, z_closure_sample_move, z_config_default,
+    z_declare_subscriber, z_keyexpr_as_view_string, z_loaned_sample_t, z_owned_config_t,
+    z_owned_subscriber_t, z_put, z_sample_keyexpr, z_session_loan, z_string_data, z_string_len,
+    z_subscriber_move, z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan,
+    z_view_keyexpr_t, z_view_string_loan, z_view_string_t, Z_CONFIG_CONNECT_KEY,
     Z_CONFIG_LISTEN_KEY, Z_EINVAL, Z_OK,
 };
-use wz_runtime_tokio_test_support::free_port;
+
+use crate::streams::Streams;
+use crate::world::{Node, World};
 
 struct SetCtx {
     seen: Arc<Mutex<BTreeSet<String>>>,
@@ -59,33 +67,21 @@ unsafe extern "C" fn on_drop_set(ctx: *mut c_void) {
     drop(Box::from_raw(ctx as *mut SetCtx));
 }
 
-/// A config with the given `(key, port)` endpoints, opened. `Ok` is the session, `Err` the code
-/// `z_open` returned.
-unsafe fn open_with(endpoints: &[(u8, u16)]) -> Result<z_owned_session_t, i8> {
+/// A config at its defaults.
+unsafe fn config() -> z_owned_config_t {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
-    for (key, port) in endpoints {
-        let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
-        assert_eq!(
-            zp_config_insert(z_config_loan_mut(&mut cfg), *key, endpoint.as_ptr()),
-            Z_OK
-        );
-    }
-    let mut session: z_owned_session_t = std::mem::zeroed();
-    match z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()) {
-        Z_OK => Ok(session),
-        rc => Err(rc),
-    }
+    cfg
 }
 
-unsafe fn put(session: &z_owned_session_t, keyexpr: &CStr, payload: &CStr) {
+unsafe fn put(session: &Node, keyexpr: &CStr, payload: &CStr) {
     let mut ke: z_view_keyexpr_t = std::mem::zeroed();
     assert_eq!(z_view_keyexpr_from_str(&mut ke, keyexpr.as_ptr()), Z_OK);
     let mut buf = std::mem::zeroed();
     assert_eq!(z_bytes_copy_from_str(&mut buf, payload.as_ptr()), Z_OK);
     assert_eq!(
         z_put(
-            z_session_loan(session),
+            z_session_loan(&**session),
             z_view_keyexpr_loan(&ke),
             z_bytes_move(&mut buf),
             std::ptr::null(),
@@ -94,47 +90,50 @@ unsafe fn put(session: &z_owned_session_t, keyexpr: &CStr, payload: &CStr) {
     );
 }
 
-unsafe fn close_session(session: &mut z_owned_session_t) {
-    z_close(z_session_loan_mut(session), std::ptr::null());
-    z_session_drop(z_session_move(session));
-}
-
-/// Put `key` from `from` until `seen` holds it, for at most five seconds.
+/// Put `key` from `from` every 20 ms of the program's time until `seen` holds it.
 unsafe fn put_until_seen(
-    from: &z_owned_session_t,
+    world: &World,
+    from: &Node,
     key: &CStr,
     seen: &Arc<Mutex<BTreeSet<String>>>,
-) -> bool {
+    what: &str,
+) {
     let wanted = key.to_str().unwrap();
-    for _ in 0..250 {
-        if seen.lock().unwrap().contains(wanted) {
-            return true;
-        }
-        put(from, key, c"payload");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    seen.lock().unwrap().contains(wanted)
+    world.every_until(
+        what,
+        20,
+        || put(from, key, c"payload"),
+        || seen.lock().unwrap().contains(wanted),
+    );
 }
 
 /// One session listens at one endpoint and dials another: it hears the peer it dialled, which is
 /// a listener of its own, and the peer that dialled it. A session that did only one of the two
-/// would leave one of the samples unheard.
+/// would leave one of the samples unheard, and the wait for it stalls.
 #[test]
 fn a_session_that_states_listen_and_connect_listens_and_dials() {
     let _program = crate::programs::admit();
-    let (port_listened, port_dialled) = (free_port(), free_port());
+    let world = World::new();
+    let streams = Streams::new();
+    let (listened, dialled_at) = (Streams::at(7448), Streams::at(7449));
     let seen = Arc::new(Mutex::new(BTreeSet::new()));
     // SAFETY: fresh configs and sessions, each closed before the function returns.
     unsafe {
-        let mut dialled = open_with(&[(Z_CONFIG_LISTEN_KEY, port_dialled)])
+        let dialled = streams
+            .open_with(&world, &mut config(), &[(Z_CONFIG_LISTEN_KEY, &dialled_at)])
             .expect("the listener this session dials opens");
-        let mut both = open_with(&[
-            (Z_CONFIG_LISTEN_KEY, port_listened),
-            (Z_CONFIG_CONNECT_KEY, port_dialled),
-        ])
-        .unwrap_or_else(|rc| {
-            panic!("a config with listen and connect fails the open with {rc} (Z_EINVAL is {Z_EINVAL})")
-        });
+        let both = streams
+            .open_with(
+                &world,
+                &mut config(),
+                &[
+                    (Z_CONFIG_LISTEN_KEY, &listened),
+                    (Z_CONFIG_CONNECT_KEY, &dialled_at),
+                ],
+            )
+            .unwrap_or_else(|rc| {
+                panic!("a config with listen and connect fails the open with {rc} (Z_EINVAL is {Z_EINVAL})")
+            });
 
         let ctx = Box::into_raw(Box::new(SetCtx { seen: seen.clone() })) as *mut c_void;
         let mut closure = std::mem::zeroed();
@@ -152,7 +151,7 @@ fn a_session_that_states_listen_and_connect_listens_and_dials() {
         let mut sub: z_owned_subscriber_t = std::mem::zeroed();
         assert_eq!(
             z_declare_subscriber(
-                z_session_loan(&both),
+                z_session_loan(&*both),
                 &mut sub,
                 z_view_keyexpr_loan(&ke),
                 z_closure_sample_move(&mut closure),
@@ -161,23 +160,28 @@ fn a_session_that_states_listen_and_connect_listens_and_dials() {
             Z_OK
         );
 
-        let mut dialling_in = open_with(&[(Z_CONFIG_CONNECT_KEY, port_listened)])
+        let dialling_in = streams
+            .open_with(&world, &mut config(), &[(Z_CONFIG_CONNECT_KEY, &listened)])
             .expect("a peer dials the listener of the session that states both");
 
-        let from_the_dialled = put_until_seen(&dialled, c"demo/from-the-dialled", &seen);
-        let from_the_dialling = put_until_seen(&dialling_in, c"demo/from-the-dialling", &seen);
+        put_until_seen(
+            &world,
+            &dialled,
+            c"demo/from-the-dialled",
+            &seen,
+            "a sample from the listener the session dialled: it does not dial",
+        );
+        put_until_seen(
+            &world,
+            &dialling_in,
+            c"demo/from-the-dialling",
+            &seen,
+            "a sample from the peer that dialled the session: it does not listen",
+        );
 
         z_undeclare_subscriber(z_subscriber_move(&mut sub));
-        close_session(&mut dialling_in);
-        close_session(&mut both);
-        close_session(&mut dialled);
-        assert!(
-            from_the_dialled,
-            "nothing reached the session from the listener it dialled: it does not dial"
-        );
-        assert!(
-            from_the_dialling,
-            "nothing reached the session from the peer that dialled it: it does not listen"
-        );
+        world.close(dialling_in);
+        world.close(both);
+        world.close(dialled);
     }
 }

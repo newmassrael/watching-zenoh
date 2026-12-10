@@ -35,6 +35,8 @@ portable-atomic = { version = "1", default-features = false, features = ["fallba
 
 # The stream port the witness is written against (`StreamSocket`, `StreamDial`, `StreamListen`).
 wz-runtime-coop = { path = "../../../crates/wz-runtime-coop", default-features = false, features = ["session-unicast", "alloc"] }
+# The refusal a stream's dial answers with (`transport_refusal::LinkOpenError`).
+wz-session-core = { path = "../../../crates/wz-session-core", default-features = false }
 # The monotonic tick the listener's handshake deadline reads.
 zephyr-sys = { path = "../../../crates/zephyr-sys" }
 # The secure channel, against the Mbed TLS the platform carries: the image's CMake compiles the

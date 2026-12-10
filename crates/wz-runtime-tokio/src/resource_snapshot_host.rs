@@ -139,7 +139,31 @@ pub struct SnapshotService {
     /// a node with its own log hands it in ([`Self::with_event_log`]), and `new` takes the
     /// process's.
     #[cfg(feature = "event-ring")]
-    events: &'static wz_node_time::event_log::EventLog,
+    events: Events,
+}
+
+/// The log whose loss a snapshot states.
+#[cfg(feature = "event-ring")]
+#[derive(Clone, Copy)]
+enum Events {
+    /// The process's, which its instruments hold while an ABI's first object has them open
+    /// (`wz_node_time::instruments`).
+    Process,
+    /// A log of the node's own.
+    Given(&'static wz_node_time::event_log::EventLog<'static>),
+}
+
+#[cfg(feature = "event-ring")]
+impl Events {
+    /// How many events the log refused, or `None` when there is no log: the process's
+    /// instruments are not open, or were released. `None` says the snapshot has no log to count,
+    /// which a count of `0`, a log that refused nothing, would hide.
+    fn dropped(self) -> Option<u32> {
+        match self {
+            Self::Process => wz_node_time::instruments::with_log(|log| log.dropped()).ok(),
+            Self::Given(log) => Some(log.dropped()),
+        }
+    }
 }
 
 impl SnapshotService {
@@ -150,7 +174,7 @@ impl SnapshotService {
             sampler: Mutex::new(BuildSampler::of_limits(limits, build_features())),
             origin: Instant::now(),
             #[cfg(feature = "event-ring")]
-            events: wz_node_time::event_log::global(),
+            events: Events::Process,
         })
     }
 
@@ -158,13 +182,13 @@ impl SnapshotService {
     /// period of `limits`.
     #[cfg(feature = "event-ring")]
     pub fn with_event_log(
-        events: &'static wz_node_time::event_log::EventLog,
+        events: &'static wz_node_time::event_log::EventLog<'static>,
         limits: &RuntimeLimits,
     ) -> Arc<Self> {
         Arc::new(Self {
             sampler: Mutex::new(BuildSampler::of_limits(limits, build_features())),
             origin: Instant::now(),
-            events,
+            events: Events::Given(events),
         })
     }
 
@@ -205,10 +229,11 @@ impl SnapshotService {
         }
         #[cfg_attr(not(feature = "event-ring"), allow(unused_mut))]
         let mut reading = source.read();
-        // The event ring's loss is the library's to state, not the platform's, as the C doors do.
+        // The event ring's loss is the library's to state, not the platform's, as the C doors do;
+        // with no log open the snapshot states none (`null`), not a loss of none.
         #[cfg(feature = "event-ring")]
         {
-            reading.events_dropped = Some(self.events.dropped());
+            reading.events_dropped = self.events.dropped();
         }
         let messages = messages();
         self.sampler
@@ -224,7 +249,7 @@ impl SnapshotService {
     pub fn latest_json(&self) -> Option<String> {
         let sampler = self.sampler.lock().unwrap_or_else(PoisonError::into_inner);
         let mut text = String::new();
-        sampler.latest()?.write_json(&mut text).ok()?;
+        sampler.latest()?.write_json(&mut text);
         Some(text)
     }
 
@@ -376,12 +401,18 @@ mod tests {
     #[cfg(feature = "event-ring")]
     #[test]
     fn the_snapshot_states_the_loss_of_the_event_log_the_service_is_handed() {
-        use wz_node_time::event_log::EventLog;
-        use wz_session_core::caps::EVENT_RING_SLOTS;
+        use wz_node_time::event_log::{EventLog, Slot};
         use wz_session_core::event_ring::FullPolicy;
 
-        let full: &'static EventLog = Box::leak(Box::new(EventLog::new(FullPolicy::DropNewest)));
-        for _ in 0..EVENT_RING_SLOTS + 3 {
+        const SLOTS: usize = 8;
+        let log = || -> &'static EventLog<'static> {
+            let slots = (0..SLOTS).map(|_| Slot::new()).collect::<Vec<_>>().leak();
+            Box::leak(Box::new(
+                EventLog::new(slots, FullPolicy::DropNewest).expect("slots are lent"),
+            ))
+        };
+        let full = log();
+        for _ in 0..SLOTS + 3 {
             full.emit_at(0, 1, 0, &[]);
         }
         assert_eq!(
@@ -389,7 +420,7 @@ mod tests {
             3,
             "the ring refused the three that did not fit"
         );
-        let quiet: &'static EventLog = Box::leak(Box::new(EventLog::new(FullPolicy::DropNewest)));
+        let quiet = log();
 
         let mut source = Fixed(ResourceReading::default());
         for (log, dropped) in [(full, 3), (quiet, 0)] {
@@ -401,6 +432,23 @@ mod tests {
                 "{json}"
             );
         }
+    }
+
+    /// A service of the process's log states no loss while the process's instruments are not open:
+    /// `null`, no log to count, and not `0`, a log that refused nothing. No ABI of this test
+    /// binary opens them. Turned red by a service that reads an absent log as one of no loss.
+    #[cfg(feature = "event-ring")]
+    #[test]
+    fn a_service_of_the_process_log_states_no_loss_while_no_log_is_open() {
+        assert_ne!(
+            wz_node_time::instruments::standing(),
+            wz_node_time::instruments::Standing::Open
+        );
+        let service = SnapshotService::new(&RuntimeLimits::BUILD);
+        let mut source = Fixed(ResourceReading::default());
+        assert!(service.poll(&mut source, NodeMessageReading::empty));
+        let json = service.latest_json().expect("a snapshot was taken");
+        assert!(json.contains("\"events_dropped\":null,"), "{json}");
     }
 
     #[test]

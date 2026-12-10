@@ -755,9 +755,22 @@ mod tests {
 /// something. The census reads every `.rs` file of `tests/` and of `src/` and
 /// refuses the call outside this module, so a new test cannot reopen the class
 /// by writing the habitual line.
+///
+/// What is a child is read from the syntax and not from the spelling of the call:
+/// zenoh's builders end in `.wait()` as well, and a reading of the text cannot tell
+/// `peer.declare_publisher(key).wait()` from `child.wait()`. A call is counted when its
+/// receiver is a process command or child: one `Command::new` makes, one a function or
+/// method of this crate returns (its declared return type names `Child` or `Command`),
+/// a struct field of such a type, or a binding one of these was put in.
 #[cfg(test)]
 mod census {
+    use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
+
+    use syn::parse::discouraged::Speculative;
+    use syn::parse::ParseStream;
+    use syn::visit::{self, Visit};
+    use syn::{Expr, FnArg, Pat, ReturnType, Type};
 
     fn rust_files(dir: &Path, found: &mut Vec<PathBuf>) {
         let Ok(entries) = std::fs::read_dir(dir) else {
@@ -779,57 +792,370 @@ mod census {
     /// the two (the longest is a comment block of a few lines).
     const KILL_WINDOW: usize = 8;
 
-    /// The calls on a child with no end in `source`: `.output()`, `.status()`,
-    /// `.wait_with_output()`, and a `.wait()` with no kill in the lines before it. Each as
-    /// (line number, what), with the comment part of a line left out so a sentence that
-    /// names a call is not one. A wait that follows a kill is not one: the child it waits
-    /// for has been told to go.
-    fn unbounded_child_calls(source: &str) -> Vec<(usize, &'static str)> {
-        let lines: Vec<&str> = source
-            .lines()
-            .map(|line| line.split("//").next().unwrap_or(""))
-            .collect();
-        let mut found = Vec::new();
-        for (index, code) in lines.iter().enumerate() {
-            for call in [".output()", ".status()", ".wait_with_output()"] {
-                if code.contains(call) {
-                    found.push((index + 1, call));
+    /// The calls that wait for a child for as long as it lives: the method's name, and the
+    /// call as a finding names it.
+    const WAITS: [(&str, &str); 4] = [
+        ("output", ".output()"),
+        ("status", ".status()"),
+        ("wait_with_output", ".wait_with_output()"),
+        ("wait", ".wait()"),
+    ];
+
+    /// Whether a type names a process command or child anywhere in it: `Child`,
+    /// `&mut Child`, `io::Result<Child>`, `(Child, File)`, `impl FnMut() -> Child`.
+    fn names_a_child(ty: &Type) -> bool {
+        struct Names(bool);
+        impl<'ast> Visit<'ast> for Names {
+            fn visit_path_segment(&mut self, segment: &'ast syn::PathSegment) {
+                if segment.ident == "Child" || segment.ident == "Command" {
+                    self.0 = true;
                 }
-            }
-            if code.contains(".wait()") {
-                let from = index.saturating_sub(KILL_WINDOW);
-                let killed = lines[from..=index]
-                    .iter()
-                    .any(|l| l.contains("kill") || l.contains("graceful_terminate"));
-                if !killed {
-                    found.push((index + 1, ".wait()"));
-                }
+                visit::visit_path_segment(self, segment);
             }
         }
-        found
+        let mut names = Names(false);
+        names.visit_type(ty);
+        names.0
     }
 
-    #[test]
-    fn no_test_runs_a_child_with_a_bare_output() {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    fn is_a_kill(name: &str) -> bool {
+        name.contains("kill") || name.contains("graceful_terminate")
+    }
+
+    /// The names, read across the crate, through which a test reaches a child it did not
+    /// make in front of it: the functions and methods whose return type names one, and the
+    /// struct fields that hold one.
+    #[derive(Default)]
+    struct Makers {
+        fns: BTreeSet<String>,
+        fields: BTreeSet<String>,
+    }
+
+    impl<'ast> Visit<'ast> for Makers {
+        fn visit_signature(&mut self, sig: &'ast syn::Signature) {
+            if matches!(&sig.output, ReturnType::Type(_, ty) if names_a_child(ty)) {
+                self.fns.insert(sig.ident.to_string());
+            }
+            visit::visit_signature(self, sig);
+        }
+
+        fn visit_field(&mut self, field: &'ast syn::Field) {
+            if let (Some(name), true) = (&field.ident, names_a_child(&field.ty)) {
+                self.fields.insert(name.to_string());
+            }
+            visit::visit_field(self, field);
+        }
+    }
+
+    /// The waits on a child and the kills of one file, read one function at a time.
+    struct Calls<'m> {
+        makers: &'m Makers,
+        /// The names bound so far in the function being read, each with whether it holds
+        /// a child; the last one of a name is the one in scope.
+        bound: Vec<(String, bool)>,
+        /// Each wait on a child, as (line, call).
+        waits: Vec<(usize, &'static str)>,
+        /// The line of each call whose name says it kills.
+        kills: Vec<usize>,
+    }
+
+    impl Calls<'_> {
+        fn holds(&self, name: &str) -> bool {
+            self.bound
+                .iter()
+                .rev()
+                .find(|(bound, _)| bound == name)
+                .is_some_and(|(_, child)| *child)
+        }
+
+        fn bind(&mut self, pat: &Pat, child: bool) {
+            match pat {
+                Pat::Ident(ident) => {
+                    self.bound.push((ident.ident.to_string(), child));
+                    if let Some((_, sub)) = &ident.subpat {
+                        self.bind(sub, child);
+                    }
+                }
+                Pat::Type(typed) => self.bind(&typed.pat, child || names_a_child(&typed.ty)),
+                Pat::Reference(reference) => self.bind(&reference.pat, child),
+                Pat::Paren(paren) => self.bind(&paren.pat, child),
+                Pat::Tuple(tuple) => tuple.elems.iter().for_each(|p| self.bind(p, child)),
+                Pat::TupleStruct(tuple) => tuple.elems.iter().for_each(|p| self.bind(p, child)),
+                Pat::Slice(slice) => slice.elems.iter().for_each(|p| self.bind(p, child)),
+                Pat::Or(or) => or.cases.iter().for_each(|p| self.bind(p, child)),
+                Pat::Struct(fields) => fields
+                    .fields
+                    .iter()
+                    .for_each(|field| self.bind(&field.pat, child)),
+                _ => {}
+            }
+        }
+
+        /// Whether `expr` is a process command or child.
+        fn is_child(&self, expr: &Expr) -> bool {
+            match expr {
+                Expr::Call(call) => match &*call.func {
+                    Expr::Path(path) => {
+                        let segments: Vec<String> = path
+                            .path
+                            .segments
+                            .iter()
+                            .map(|segment| segment.ident.to_string())
+                            .collect();
+                        match segments.as_slice() {
+                            [.., ty, new] if ty == "Command" && new == "new" => true,
+                            [one] => self.makers.fns.contains(one) || self.holds(one),
+                            [.., last] => self.makers.fns.contains(last),
+                            [] => false,
+                        }
+                    }
+                    _ => false,
+                },
+                Expr::MethodCall(call) => {
+                    let name = call.method.to_string();
+                    self.makers.fns.contains(&name)
+                        || (!WAITS.iter().any(|(wait, _)| *wait == name)
+                            && self.is_child(&call.receiver))
+                }
+                Expr::Field(field) => match &field.member {
+                    syn::Member::Named(name) => self.makers.fields.contains(&name.to_string()),
+                    syn::Member::Unnamed(_) => self.is_child(&field.base),
+                },
+                Expr::Path(path) => path
+                    .path
+                    .get_ident()
+                    .is_some_and(|ident| self.holds(&ident.to_string())),
+                Expr::Try(inner) => self.is_child(&inner.expr),
+                Expr::Paren(inner) => self.is_child(&inner.expr),
+                Expr::Group(inner) => self.is_child(&inner.expr),
+                Expr::Reference(inner) => self.is_child(&inner.expr),
+                Expr::Unary(inner) => self.is_child(&inner.expr),
+                Expr::Index(inner) => self.is_child(&inner.expr),
+                _ => false,
+            }
+        }
+
+        /// A macro's arguments are tokens to the parser; the ones that parse as expressions
+        /// are read as code, so `assert!(cmd.status()...)` is a call like any other.
+        fn walk(&mut self, exprs: &[Expr]) {
+            for expr in exprs {
+                self.visit_expr(expr);
+            }
+        }
+
+        fn in_a_function_of_its_own(&mut self, read: impl FnOnce(&mut Self)) {
+            let outer = std::mem::take(&mut self.bound);
+            read(self);
+            self.bound = outer;
+        }
+    }
+
+    /// The leading comma-separated expressions of a macro's arguments, as far as they parse.
+    fn expressions(input: ParseStream) -> syn::Result<Vec<Expr>> {
+        let mut exprs = Vec::new();
+        loop {
+            let fork = input.fork();
+            let Ok(expr) = fork.parse::<Expr>() else {
+                break;
+            };
+            input.advance_to(&fork);
+            exprs.push(expr);
+            if input.parse::<syn::Token![,]>().is_err() {
+                break;
+            }
+        }
+        input.parse::<proc_macro2::TokenStream>()?;
+        Ok(exprs)
+    }
+
+    impl<'ast> Visit<'ast> for Calls<'_> {
+        fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+            self.in_a_function_of_its_own(|calls| visit::visit_item_fn(calls, item));
+        }
+
+        fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
+            self.in_a_function_of_its_own(|calls| visit::visit_impl_item_fn(calls, item));
+        }
+
+        fn visit_trait_item_fn(&mut self, item: &'ast syn::TraitItemFn) {
+            self.in_a_function_of_its_own(|calls| visit::visit_trait_item_fn(calls, item));
+        }
+
+        fn visit_fn_arg(&mut self, arg: &'ast FnArg) {
+            if let FnArg::Typed(typed) = arg {
+                self.bind(&typed.pat, names_a_child(&typed.ty));
+            }
+            visit::visit_fn_arg(self, arg);
+        }
+
+        fn visit_expr_closure(&mut self, closure: &'ast syn::ExprClosure) {
+            for input in &closure.inputs {
+                self.bind(input, false);
+            }
+            visit::visit_expr_closure(self, closure);
+        }
+
+        fn visit_local(&mut self, local: &'ast syn::Local) {
+            let child = local
+                .init
+                .as_ref()
+                .is_some_and(|init| self.is_child(&init.expr));
+            if let Some(init) = &local.init {
+                visit::visit_local_init(self, init);
+            }
+            self.bind(&local.pat, child);
+        }
+
+        fn visit_expr_let(&mut self, binding: &'ast syn::ExprLet) {
+            let child = self.is_child(&binding.expr);
+            self.visit_expr(&binding.expr);
+            self.bind(&binding.pat, child);
+        }
+
+        fn visit_expr_for_loop(&mut self, each: &'ast syn::ExprForLoop) {
+            let child = self.is_child(&each.expr);
+            self.visit_expr(&each.expr);
+            self.bind(&each.pat, child);
+            self.visit_block(&each.body);
+        }
+
+        fn visit_expr_match(&mut self, choice: &'ast syn::ExprMatch) {
+            let child = self.is_child(&choice.expr);
+            self.visit_expr(&choice.expr);
+            for arm in &choice.arms {
+                self.bind(&arm.pat, child);
+                if let Some((_, guard)) = &arm.guard {
+                    self.visit_expr(guard);
+                }
+                self.visit_expr(&arm.body);
+            }
+        }
+
+        fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+            let name = call.method.to_string();
+            let at = call.method.span().start().line;
+            let wait = WAITS
+                .iter()
+                .find(|(wait, _)| *wait == name)
+                .filter(|_| self.is_child(&call.receiver));
+            if let Some(&(_, shown)) = wait {
+                self.waits.push((at, shown));
+            }
+            if is_a_kill(&name) {
+                self.kills.push(at);
+            }
+            visit::visit_expr_method_call(self, call);
+        }
+
+        fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+            let kill = match &*call.func {
+                Expr::Path(path) => path
+                    .path
+                    .segments
+                    .last()
+                    .filter(|segment| is_a_kill(&segment.ident.to_string()))
+                    .map(|segment| segment.ident.span().start().line),
+                _ => None,
+            };
+            if let Some(at) = kill {
+                self.kills.push(at);
+            }
+            visit::visit_expr_call(self, call);
+        }
+
+        fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+            if let Ok(exprs) = mac.parse_body_with(expressions) {
+                self.walk(&exprs);
+            }
+            visit::visit_macro(self, mac);
+        }
+    }
+
+    /// Every wait on a child in `file`, as (line, call), kill or no kill before it, and the
+    /// lines of the kills.
+    fn child_waits(file: &syn::File, makers: &Makers) -> (Vec<(usize, &'static str)>, Vec<usize>) {
+        let mut calls = Calls {
+            makers,
+            bound: Vec::new(),
+            waits: Vec::new(),
+            kills: Vec::new(),
+        };
+        calls.visit_file(file);
+        (calls.waits, calls.kills)
+    }
+
+    /// The calls on a child with no end in `file`: `.output()`, `.status()`,
+    /// `.wait_with_output()`, and a `.wait()` with no kill in the lines before it. Each
+    /// as (line number, what). A wait that follows a kill is not one: the child it waits
+    /// for has been told to go.
+    fn unbounded_child_calls(file: &syn::File, makers: &Makers) -> Vec<(usize, &'static str)> {
+        let (waits, kills) = child_waits(file, makers);
+        waits
+            .into_iter()
+            .filter(|(at, call)| {
+                *call != ".wait()"
+                    || !kills
+                        .iter()
+                        .any(|kill| (at.saturating_sub(KILL_WINDOW)..=*at).contains(kill))
+            })
+            .collect()
+    }
+
+    /// The census of one source standing alone, its makers read from itself.
+    fn census_of(source: &str) -> Vec<(usize, &'static str)> {
+        let file = syn::parse_file(source).expect("the source parses");
+        let mut makers = Makers::default();
+        makers.visit_file(&file);
+        unbounded_child_calls(&file, &makers)
+    }
+
+    /// Every `.rs` file of this crate's `tests/` and `src/`, parsed, and the makers read
+    /// across all of them. A file that does not parse fails here: the census cannot read it.
+    fn crate_sources() -> (PathBuf, Vec<(PathBuf, syn::File)>, Makers) {
+        let tests = wz_codegen_build::data_dir("crates/wz-integration-tests/tests");
+        let src = wz_codegen_build::data_dir("crates/wz-integration-tests/src");
+        let root = src.parent().expect("the crate's directory").to_path_buf();
         let mut files = Vec::new();
-        rust_files(&root.join("tests"), &mut files);
-        rust_files(&root.join("src"), &mut files);
+        rust_files(&tests, &mut files);
+        rust_files(&src, &mut files);
         assert!(
             files.len() > 50,
             "the census read {} file(s), which is not this crate's tests",
             files.len()
         );
+        let mut parsed = Vec::new();
+        let mut unparsed = Vec::new();
+        for path in files {
+            let source = std::fs::read_to_string(&path).expect("a source file reads");
+            match syn::parse_file(&source) {
+                Ok(file) => parsed.push((path, file)),
+                Err(error) => unparsed.push(format!("{}: {error}", path.display())),
+            }
+        }
+        assert!(
+            unparsed.is_empty(),
+            "the census reads a file by its syntax, and these do not parse:\n  {}",
+            unparsed.join("\n  ")
+        );
+        let mut makers = Makers::default();
+        for (_, file) in &parsed {
+            makers.visit_file(file);
+        }
+        (root, parsed, makers)
+    }
+
+    #[test]
+    fn no_test_runs_a_child_with_a_bare_output() {
+        let (root, parsed, makers) = crate_sources();
         let mut offenders = Vec::new();
-        for file in files {
-            if file.file_name().is_some_and(|name| name == "bounded.rs") {
+        for (path, file) in &parsed {
+            if path.file_name().is_some_and(|name| name == "bounded.rs") {
                 continue;
             }
-            let source = std::fs::read_to_string(&file).expect("a source file reads");
-            for (line, call) in unbounded_child_calls(&source) {
+            for (line, call) in unbounded_child_calls(file, &makers) {
                 offenders.push(format!(
                     "{}:{line}  {call}",
-                    file.strip_prefix(&root).unwrap_or(&file).display()
+                    path.strip_prefix(&root).unwrap_or(path).display()
                 ));
             }
         }
@@ -843,37 +1169,110 @@ mod census {
         );
     }
 
-    /// The census is a count of lines, so it is checked against lines it must count
-    /// and lines it must not.
+    /// A census that reads no child passes on an empty list, so it is held to the children
+    /// it must see: this crate waits on many after a kill, and those are counted before the
+    /// kill spares them.
+    #[test]
+    fn the_census_sees_the_waits_this_crate_makes_on_its_children() {
+        let (_, parsed, makers) = crate_sources();
+        let seen: usize = parsed
+            .iter()
+            .map(|(_, file)| child_waits(file, &makers).0.len())
+            .sum();
+        assert!(
+            seen >= 20,
+            "the census read {seen} wait(s) on a child in this crate, fewer than it makes"
+        );
+    }
+
+    /// The census counts calls, so it is checked against calls it must count and text it
+    /// must not: a comment and a string that name the call are not one.
     #[test]
     fn the_census_counts_the_call_and_not_a_sentence_about_it() {
-        let source = "let a = c.output();\n\
-                      let b = c\n    .output()\n    .expect(\"x\");\n\
-                      // a bare .output() in a comment\n\
-                      let d = c.output_bounded();\n";
-        assert_eq!(
-            unbounded_child_calls(source),
-            vec![(1, ".output()"), (3, ".output()")]
-        );
+        let source = "fn run(c: &mut std::process::Command) {\n\
+                      let a = c.output();\n\
+                      let b = c\n\
+                      .output()\n\
+                      .expect(\"x\");\n\
+                      // a bare c.output() in a comment\n\
+                      let s = \"c.output()\";\n\
+                      let d = c.output_bounded();\n\
+                      }\n";
+        assert_eq!(census_of(source), vec![(2, ".output()"), (4, ".output()")]);
     }
 
     /// The four forms, and the one exception: a wait with a kill before it is not a wait
     /// for a child that decides when to end.
     #[test]
     fn the_census_counts_each_wait_and_spares_the_one_after_a_kill() {
-        let source = "let s = cmd.status();\n\
+        let source = "fn run(cmd: &mut Command, child: &mut Child) {\n\
+                      let s = cmd.status();\n\
                       let o = child.wait_with_output();\n\
                       let w = child.wait();\n\
                       child.kill();\n\
                       let after = child.wait();\n\
                       let bounded = child.wait_bounded();\n\
-                      let s2 = cmd.status_bounded();\n";
+                      let s2 = cmd.status_bounded();\n\
+                      }\n";
         assert_eq!(
-            unbounded_child_calls(source),
-            vec![(1, ".status()"), (2, ".wait_with_output()"), (3, ".wait()")]
+            census_of(source),
+            vec![(2, ".status()"), (3, ".wait_with_output()"), (4, ".wait()")]
         );
         // A kill further back than the window stands for nothing.
-        let far = format!("child.kill();\n{}let w = child.wait();\n", "\n".repeat(9));
-        assert_eq!(unbounded_child_calls(&far), vec![(11, ".wait()")]);
+        let far = format!(
+            "fn run(child: &mut Child) {{\nchild.kill();\n{}let w = child.wait();\n}}\n",
+            "\n".repeat(9)
+        );
+        assert_eq!(census_of(&far), vec![(12, ".wait()")]);
+    }
+
+    /// The other half of what the census reads: zenoh's builders resolve with `.wait()`,
+    /// and none of them is a child, whatever the line before it.
+    #[test]
+    fn a_zenoh_builders_wait_is_not_a_child() {
+        let source = "fn run(config: zenoh::Config) {\n\
+                      let peer = zenoh::open(config).wait().expect(\"the peer opens\");\n\
+                      let publisher = peer.declare_publisher(\"k\").wait().expect(\"declared\");\n\
+                      publisher\n\
+                      .put(\"x\")\n\
+                      .encoding(Encoding::TEXT_PLAIN)\n\
+                      .wait()\n\
+                      .expect(\"sent\");\n\
+                      let replies = peer.get(\"k\").wait().expect(\"asked\");\n\
+                      assert!(peer.close().wait().is_ok());\n\
+                      }\n";
+        assert_eq!(census_of(source), Vec::<(usize, &str)>::new());
+    }
+
+    /// A child is counted however a test reaches it: made in front of it, returned by a
+    /// helper, held in a field, handed out by a method, or waited for inside a macro.
+    #[test]
+    fn a_bare_wait_on_a_child_is_counted_wherever_the_child_comes_from() {
+        let source = "use std::process::{Child, Command};\n\
+                      struct Guard { child: Child }\n\
+                      impl Guard {\n\
+                      fn child_mut(&mut self) -> &mut Child { &mut self.child }\n\
+                      fn reap(&mut self) { let _ = self.child.wait(); }\n\
+                      }\n\
+                      fn spawn_reader() -> std::process::Child { Command::new(\"r\").spawn().unwrap() }\n\
+                      fn run(guard: &mut Guard) {\n\
+                      let out = Command::new(\"z_sub\").arg(\"-k\").output();\n\
+                      let mut child = Command::new(\"z_get\").spawn().expect(\"spawns\");\n\
+                      let _ = child.wait();\n\
+                      let _ = spawn_reader().wait();\n\
+                      let _ = guard.child_mut().wait();\n\
+                      assert!(Command::new(\"z_put\").status().expect(\"runs\").success());\n\
+                      }\n";
+        assert_eq!(
+            census_of(source),
+            vec![
+                (5, ".wait()"),
+                (9, ".output()"),
+                (11, ".wait()"),
+                (12, ".wait()"),
+                (13, ".wait()"),
+                (14, ".status()"),
+            ]
+        );
     }
 }

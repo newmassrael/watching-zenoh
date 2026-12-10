@@ -9,4 +9,5 @@
 //! files that must be their own process (a global allocator, a `[[test]]` table) stay in `tests/`.
 //! See `scripts/lib/merge_tests.py`.
 
+mod drop_in;
 mod files;

@@ -14,6 +14,7 @@ use crate::limits::MaxPendingFinalsHeld;
 use crate::reply_acceptance::ReplyKeyExpr;
 use crate::reply_stage::RequestFinals;
 use crate::sample::QosLevel;
+use crate::wire_dialect::WireDialect;
 use crate::wire_id::RequestId;
 
 /// One query the session answers, from its Request's arrival until its Final leaves: held by the
@@ -52,6 +53,9 @@ enum Stage {
     /// The link had no room for the Final: the row waits for the engine to send it again
     /// ([`FinalHolds::take_unsent`]).
     Unsent,
+    /// The link had no room for the Final sent again by a walk of the unsent Finals: the row waits
+    /// for that walk's end ([`FinalHolds::unsent_walked`]), so the walk takes it once.
+    Again,
 }
 
 impl Stage {
@@ -72,6 +76,28 @@ pub struct UnsentFinal {
 }
 
 impl UnsentFinal {
+    /// The Final of the query `rid` of link `generation`, of `qos`, owed to place `at` of the
+    /// engine and held by no row: what an engine keeps of the Final it answers a refused Request
+    /// with, and the address of a reply it holds for its link's room.
+    pub fn of(generation: u64, rid: RequestId, at: usize, qos: QosLevel) -> Self {
+        Self {
+            generation: generation_key(generation),
+            rid,
+            at: u16::try_from(at).unwrap_or(u16::MAX),
+            qos,
+        }
+    }
+
+    /// Whether `other` ends or answers the same query: the same link, request id and place.
+    pub const fn same_query(&self, other: &Self) -> bool {
+        self.generation == other.generation && self.rid == other.rid && self.at == other.at
+    }
+
+    /// Whether `other` goes over the same link as this: the same place and link generation.
+    pub const fn same_link(&self, other: &Self) -> bool {
+        self.generation == other.generation && self.at == other.at
+    }
+
     /// The request id of the query the Final ends.
     pub const fn rid(&self) -> RequestId {
         self.rid
@@ -88,7 +114,7 @@ impl UnsentFinal {
     }
 
     /// Whether the query came on the link of `generation`, as far as a row tells it
-    /// ([`generation_key`]): a place that holds a link of another generation never asked it.
+    /// (`generation_key`): a place that holds a link of another generation never asked it.
     pub const fn is_of(&self, generation: u64) -> bool {
         self.generation == generation_key(generation)
     }
@@ -245,6 +271,10 @@ pub struct FinalHolds<P: Storage, K: KeptAnswers = NoKeeps> {
     /// Whether a Final that leaves keeps its row until its sender says the link took it, for the
     /// length of a call of [`Self::keeping_finals`].
     keeps: bool,
+    /// The dialect each Final the table owes is written in, which decides whether it carries its
+    /// query's QoS ([`WireDialect::final_qos`]): as the session's creator states it
+    /// ([`Self::write_finals_in`]), zenoh's until then.
+    dialect: WireDialect,
     /// The answers of the queries programs keep, where the engine lets them keep one.
     kept: K,
 }
@@ -257,8 +287,8 @@ impl<P: Storage, K: KeptAnswers> Default for FinalHolds<P, K> {
 
 // SAFETY: the rows are a sequence of a policy whose sequences are empty at all zero bytes
 // (`ZeroSeqs`); no refusal is a zero count; the quota is `Limited` (`ZeroEmpty`), a quota of
-// nothing until the session states it (`FinalHolds::limit_to`); no Final is kept leaving; no
-// answer is kept.
+// nothing until the session states it (`FinalHolds::limit_to`); no Final is kept leaving; the
+// dialect is zenoh's, the zero discriminant, until the session states it; no answer is kept.
 unsafe impl<P: crate::bounded::ZeroSeqs> crate::bounded::ZeroEmpty for FinalHolds<P> {}
 
 /// The rows the queries answered lie in, of the policy `P`.
@@ -298,33 +328,23 @@ impl FinalHolds<Static> {
             forgotten: 0,
             quota,
             keeps: false,
+            dialect: WireDialect::Zenoh,
             kept: NoKeeps,
         }
     }
 }
 
 impl<P: crate::bounded::LaidOut> FinalHolds<P> {
-    /// The line of a description that places this table's rows, the table at `at` and, in a
-    /// region, its [`FinalHoldRows`] at `rows`: a plan lends the queries a peer's session
-    /// answers (`RowCount::Finals`). A table is written as [`Default`] makes it before it is
-    /// placed or lent, and held to the session's quota after ([`Self::limit_to`]).
-    pub const fn place(at: usize, rows: usize) -> crate::bounded::SeqPlace {
+    /// The line of a description that lends this table, at `at`, its rows: a plan lends the queries
+    /// a peer's session answers (`RowCount::Finals`). A table is written as [`Default`] makes it
+    /// before it is placed or lent, and held to the session's quota after ([`Self::limit_to`]).
+    pub const fn place(at: usize) -> crate::bounded::SeqPlace {
         crate::bounded::SeqPlace::of_room::<FinalHold, { caps::MAX_PENDING_FINALS }>(
             at.wrapping_add(core::mem::offset_of!(Self, holds)),
-            rows.wrapping_add(core::mem::offset_of!(FinalHoldRows, rows)),
         )
         .counted(crate::bounded::RowCount::Finals)
     }
 }
-
-/// The rows of a [`FinalHolds`] of a policy a description places, which a region lays out beside
-/// the table ([`FinalHolds::place`]).
-pub struct FinalHoldRows {
-    rows: [core::mem::MaybeUninit<FinalHold>; caps::MAX_PENDING_FINALS],
-}
-
-// SAFETY: the rows are `MaybeUninit`, valid as any bytes, and hold no value until placed.
-unsafe impl crate::bounded::ZeroEmpty for FinalHoldRows {}
 
 impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
     /// [`FinalHolds::over`], the answers of the queries its engine's programs keep in `kept`.
@@ -335,6 +355,7 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
             forgotten: 0,
             quota: MaxPendingFinalsHeld::build_default(),
             keeps: false,
+            dialect: WireDialect::Zenoh,
             kept,
         }
     }
@@ -344,6 +365,12 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
     /// already held are kept, as a lowered soft limit keeps what it holds.
     pub fn limit_to(&mut self, quota: MaxPendingFinalsHeld) {
         self.quota = quota;
+    }
+
+    /// Owe each Final from here on in `dialect`, as the session's creator states it: zenoh-pico's
+    /// writes none with its query's QoS ([`WireDialect::final_qos`]).
+    pub fn write_finals_in(&mut self, dialect: WireDialect) {
+        self.dialect = dialect;
     }
 
     /// The most queries the table answers at once, as its creator stated it.
@@ -431,6 +458,7 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
     /// The query of `rid` on link `generation` owes its Final, of `qos`: it leaves when the last
     /// hold lets go. A query that holds no row owes nothing here.
     pub fn owe(&mut self, generation: u64, rid: RequestId, qos: QosLevel) {
+        let qos = self.dialect.final_qos(qos);
         if let Some(row) = self.row(generation, rid) {
             row.due = Some(qos);
         }
@@ -529,7 +557,7 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
         qos: QosLevel,
     ) -> Option<QosLevel> {
         if self.at(generation, rid).is_none() {
-            return Some(qos);
+            return Some(self.dialect.final_qos(qos));
         }
         self.owe(generation, rid, qos);
         self.end_arrival(generation, rid)
@@ -610,7 +638,7 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
     /// ([`Self::take_unsent`]). Whether a row was leaving: a query whose Final left no row
     /// behind is the sender's alone.
     pub fn final_left(&mut self, generation: u64, rid: RequestId, left: bool) -> bool {
-        self.left_keyed(generation_key(generation), rid, left)
+        self.left_keyed(generation_key(generation), rid, left, Stage::Unsent)
     }
 
     /// The next Final left unsent ([`Self::final_left`]), its row marked leaving again for the
@@ -628,19 +656,48 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
     }
 
     /// The Final `unsent` taken to be sent again ([`Self::take_unsent`]) was sent: as
-    /// [`Self::final_left`]. A Final whose place holds another session since is told as left,
-    /// nobody there having asked it.
+    /// [`Self::final_left`], but a Final its link again had no room for waits for the walk's end
+    /// ([`Self::unsent_walked`]), so the walk that took it does not take it again. A Final whose
+    /// place holds another session since is told as left, nobody there having asked it.
     pub fn unsent_left(&mut self, unsent: &UnsentFinal, left: bool) {
-        let _ = self.left_keyed(unsent.generation, unsent.rid, left);
+        let _ = self.left_keyed(unsent.generation, unsent.rid, left, Stage::Again);
+    }
+
+    /// A walk of the unsent Finals ended: each its links again had no room for waits for the next
+    /// walk ([`Self::take_unsent`]). Whether any was left so.
+    pub fn unsent_walked(&mut self) -> bool {
+        let mut left = false;
+        for hold in self.holds.iter_mut().filter(|h| h.stage == Stage::Again) {
+            hold.stage = Stage::Unsent;
+            left = true;
+        }
+        left
+    }
+
+    /// Whether the Final of a query that came by place `at` is leaving or was left unsent: what
+    /// the read of that place owes its link before it reads another record of it.
+    pub fn owes_at(&self, at: usize) -> bool {
+        self.holds
+            .iter()
+            .any(|h| !h.stage.is_live() && usize::from(h.at) == at)
+    }
+
+    /// The QoS the Final of a query of `qos` carries, in the dialect the table owes its Finals in
+    /// ([`Self::write_finals_in`]): what a Final no row holds is sent with.
+    pub fn final_qos(&self, qos: QosLevel) -> QosLevel {
+        self.dialect.final_qos(qos)
     }
 
     /// Whether a Final waits to be sent again ([`Self::take_unsent`]).
     pub fn has_unsent(&self) -> bool {
-        self.holds.iter().any(|h| h.stage == Stage::Unsent)
+        self.holds
+            .iter()
+            .any(|h| matches!(h.stage, Stage::Unsent | Stage::Again))
     }
 
-    /// [`Self::final_left`] of the row whose generation's key is `key`.
-    fn left_keyed(&mut self, key: u32, rid: RequestId, left: bool) -> bool {
+    /// [`Self::final_left`] of the row whose generation's key is `key`, a Final not taken
+    /// kept at `kept`.
+    fn left_keyed(&mut self, key: u32, rid: RequestId, left: bool, kept: Stage) -> bool {
         let Some(at) = self
             .holds
             .iter()
@@ -651,7 +708,7 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
         if left {
             let _ = self.holds.take(at);
         } else if let Some(row) = self.holds.get_mut(at) {
-            row.stage = Stage::Unsent;
+            row.stage = kept;
         }
         true
     }

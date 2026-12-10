@@ -15,8 +15,9 @@
 //!
 //! A family of doors whose options structs differ in layout but not in what one body reads of them
 //! reads them through a facts table instead: a `static` of the field offsets each struct holds
-//! (`field_at!`), read where they lie ([`field`]), so the family's one body reads every struct
-//! the same way and no door holds a reader of its own.
+//! (`field_at!`), read where they lie ([`field`]), so the family's one body reads every struct the
+//! same way and no door holds a reader of its own. What a default writes into one is its row's
+//! (`crate::option_defaults`).
 
 /// Give `$ty` a method per unstable-API field: the field itself with `unstable-api`,
 /// `$absent` without it.
@@ -43,9 +44,7 @@ macro_rules! unstable_option_fields {
 pub(crate) use unstable_option_fields;
 
 /// The offset of a field of an options struct, held to the field's type when it is compiled: a
-/// facts table names a field by it, and [`field`] reads the field as that type. The get doors'
-/// tables are its only readers, so a build without them has neither.
-#[cfg(feature = "query")]
+/// facts table names a field by it, and [`field`] reads the field as that type.
 macro_rules! field_at {
     ($options:ty, $($field:ident).+ : $t:ty) => {{
         const _: fn(&$options) -> $t = |options| options.$($field).+;
@@ -53,7 +52,6 @@ macro_rules! field_at {
     }};
 }
 
-#[cfg(feature = "query")]
 pub(crate) use field_at;
 
 /// The field at `offset` of the options `options` points at.
@@ -61,9 +59,25 @@ pub(crate) use field_at;
 /// # Safety
 /// `options` points at a live options struct whose field at `offset` is a `T`, as a facts
 /// table's [`field_at`] states it.
-#[cfg(feature = "query")]
 #[inline]
 pub(crate) unsafe fn field<T: Copy>(options: *const core::ffi::c_void, offset: usize) -> T {
     // SAFETY: the caller's: the offset is a field of type `T` in the struct `options` points at.
     unsafe { options.cast::<u8>().add(offset).cast::<T>().read() }
+}
+
+/// The bytes of a `T` zeroed where it lies and given its fields by `fill`. Its padding stays
+/// zero only if the struct is never moved: a struct of two scalars is moved as the pair, which
+/// leaves the bytes between them as they were, so the struct is built on the heap. In test
+/// builds alone.
+///
+/// # Safety
+/// A `T` of zero bytes is a valid one.
+#[cfg(test)]
+pub(crate) unsafe fn zeroed_with<T>(fill: impl FnOnce(&mut T)) -> std::vec::Vec<u8> {
+    let mut held = std::boxed::Box::<T>::new_zeroed();
+    // SAFETY: the caller's: the zeroed `T` is a valid one.
+    fill(unsafe { held.assume_init_mut() });
+    // SAFETY: every byte of `held` was zeroed, then written by `fill` alone.
+    unsafe { core::slice::from_raw_parts(held.as_ptr().cast::<u8>(), core::mem::size_of::<T>()) }
+        .to_vec()
 }

@@ -334,13 +334,21 @@ fn endpoint_string(lex: &mut Lexer<'_>) -> Result<EndpointText, Refusal> {
     Ok(text)
 }
 
+/// The entries a list of endpoints holds ([`ConnectEndpoints`]), read off its type.
+const CONNECT_ROWS: usize = list_rows(core::marker::PhantomData::<ConnectEndpoints>);
+
+/// The rows a heapless list holds, read off its type.
+const fn list_rows<T, const N: usize>(_: core::marker::PhantomData<heapless::Vec<T, N>>) -> usize {
+    N
+}
+
 fn push_entry(
     entry: ConnectEntry,
     count: &mut usize,
     out: Option<&mut ConnectEndpoints>,
 ) -> Result<(), Refusal> {
     *count += 1;
-    if *count > caps::MAX_STATIC_CONNECT {
+    if *count > CONNECT_ROWS {
         return Err(Refusal::TooMany);
     }
     if let Some(list) = out {

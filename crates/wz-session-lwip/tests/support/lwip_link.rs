@@ -33,9 +33,9 @@ mod on_the_slot {
     #[cfg(feature = "static-link-storage")]
     use wz_link_lwip::test_bind::session_rx as bind_session_rx;
     use wz_link_lwip::LwipLink;
-    use wz_runtime_coop::session_drive::LinkOpenError;
     use wz_session_core::byte_cells::ByteCells;
     use wz_session_core::link::{BoxedLinkDriver, LinkEnd};
+    use wz_session_core::transport_refusal::LinkOpenError;
     use wz_session_lwip::datagram::{lwip_ip_stack, LwipBody, LwipDatagram, LwipIpStack};
     use wz_session_lwip::LwipLinks;
 

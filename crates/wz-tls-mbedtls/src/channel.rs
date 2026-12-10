@@ -531,32 +531,9 @@ fn io_result(io: Io) -> c_int {
     }
 }
 
-/// Which end of the handshake a session is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Role {
-    /// The end that dialled.
-    Client,
-    /// The end that accepted.
-    Server,
-}
-
-/// A call that cannot finish until the transport moves.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Want {
-    /// The call needs bytes from the peer.
-    Read,
-    /// The call needs the transport to take bytes.
-    Write,
-}
-
-/// What a session call came to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Step<T> {
-    /// Done, with this result.
-    Done(T),
-    /// Call again once the transport can move.
-    Wait(Want),
-}
+// Which end a session is, and what a call came to: the stream over every channel names them
+// (`wz_runtime_coop::tls_stream`), so a session's calls answer in its terms.
+pub use wz_runtime_coop::tls_stream::{Role, Step, Want};
 
 /// A call's result: a count, a wait, or an error.
 fn step(rc: c_int) -> Result<Step<usize>, TlsError> {
@@ -723,6 +700,19 @@ impl<'id, T: Transport> Session<'id, T> {
         // SAFETY: a live session and a 16-byte buffer.
         check(unsafe { ffi::wz_tls_session_peer_zid(self.raw.as_ptr(), zid.as_mut_ptr()) })?;
         Ok(zid)
+    }
+
+    /// Lend `read` the DER of the end certificate the peer presented, which the session keeps for
+    /// its life; nothing for a peer that presented none.
+    pub fn lend_peer_end(&self, read: &mut dyn FnMut(&[u8])) {
+        let (mut der, mut len) = (ptr::null(), 0);
+        // SAFETY: a live session and two places for its answer.
+        let rc = unsafe { ffi::wz_tls_session_peer_end(self.raw.as_ptr(), &mut der, &mut len) };
+        if rc == 0 && !der.is_null() {
+            // SAFETY: the session keeps the certificate's `len` bytes at `der` while it lives,
+            // and it is borrowed for the read.
+            read(unsafe { core::slice::from_raw_parts(der, len) });
+        }
     }
 
     /// The negotiated cipher suite, once the handshake is done.

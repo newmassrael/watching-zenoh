@@ -17,7 +17,7 @@
 
 //! Intersection between key expressions: do two sets of keys have a key in common?
 //!
-//! The answer is watching-zenoh's one key expression matcher (`wz_session_core::keyexpr_match`):
+//! The answer is watching-zenoh's one key expression matcher (`wz_keyexpr_match`):
 //! [`keyexpr::intersects`] asks it about the two key texts, and [`ClassicIntersector`] about
 //! the bytes it is given.
 

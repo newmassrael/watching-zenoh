@@ -17,6 +17,50 @@
 //! The crate that owns the registries stays free of `tracing` (it builds without an allocator
 //! or a standard library); the runtime, which has both, is where the span is opened.
 
+/// The sink a node `zid_hex` hands its table of the subscribers a peer declares: each one
+/// registered there opens its spans.
+#[cfg(feature = "declare-subscriber")]
+pub(crate) fn subscriber_sink(zid_hex: &str) -> wz_session_core::decl_sink::BoxedDeclSink {
+    let zid_hex = zid_hex.to_owned();
+    wz_session_core::decl_sink::BoxedDeclSink::new(move |decl| {
+        registered(&zid_hex, false, decl.keyexpr())
+    })
+}
+
+/// The sink a node `zid_hex` hands its table of the queryables a peer declares
+/// ([`subscriber_sink`]).
+#[cfg(feature = "declare-queryable")]
+pub(crate) fn queryable_sink(zid_hex: &str) -> wz_session_core::decl_sink::BoxedDeclSink {
+    let zid_hex = zid_hex.to_owned();
+    wz_session_core::decl_sink::BoxedDeclSink::new(move |decl| {
+        registered(&zid_hex, true, decl.keyexpr())
+    })
+}
+
+/// Install on `half` the sinks that open the spans of what the links of a node `zid_hex` declare.
+/// A table whose observer list refuses one (`MAX_DECL_OBSERVERS`) leaves the half without that
+/// plane's spans, and says so.
+pub(crate) fn open_on(half: &mut wz_session_core::slot_observer::SlotObserver, zid_hex: &str) {
+    #[cfg(feature = "declare-subscriber")]
+    {
+        let installed = half
+            .remote_subscribers
+            .on_subscriber_declared_sink(subscriber_sink(zid_hex));
+        if let Err(refusal) = installed {
+            log::warn!("the subscriber routing spans are not opened: {refusal}");
+        }
+    }
+    #[cfg(feature = "declare-queryable")]
+    {
+        let installed = half
+            .remote_queryables
+            .on_queryable_declared_sink(queryable_sink(zid_hex));
+        if let Err(refusal) = installed {
+            log::warn!("the queryable routing spans are not opened: {refusal}");
+        }
+    }
+}
+
 /// The session of the node `zid_hex` registered a declaration of `keyexpr` that its link told
 /// it: a subscriber, or a queryable when `queryable`. The one event is upstream's `ret` of the
 /// instrumented function.

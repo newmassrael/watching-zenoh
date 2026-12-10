@@ -89,7 +89,6 @@
 
 use alloc::boxed::Box;
 use alloc::string::{String, ToString};
-use alloc::vec::Vec;
 use core::net::SocketAddr;
 use core::str::FromStr;
 
@@ -245,7 +244,7 @@ pub struct LocatorQosMetadata {
 
 /// zenoh `Metadata::PRIORITIES` metadata key
 /// (`commons/zenoh-protocol/src/core/endpoint.rs` @ `pub const PRIORITIES: &'static str = "prio";`).
-const LOCATOR_PRIORITIES_KEY: &str = "prio";
+pub(crate) const LOCATOR_PRIORITIES_KEY: &str = "prio";
 
 /// R2944 — the endpoint's QoS metadata, read off its `?`-metadata span:
 /// `None` when the span names neither key.
@@ -704,12 +703,6 @@ const LOCATOR_BIND_KEY: &str = "bind";
 /// R2590 — zenoh `DSCP` config key.
 const LOCATOR_DSCP_KEY: &str = "dscp";
 
-/// R2591 — zenoh `TCP_SO_SND_BUF` config key.
-const LOCATOR_SO_SNDBUF_KEY: &str = "so_sndbuf";
-
-/// R2591 — zenoh `TCP_SO_RCV_BUF` config key.
-const LOCATOR_SO_RCVBUF_KEY: &str = "so_rcvbuf";
-
 /// R2598 — zenoh `QUIC_INITIAL_MTU` config key
 /// (`io/zenoh-link-commons/src/quic/utils.rs` @ `pub const QUIC_INITIAL_MTU: &str = "initial_mtu";`).
 const LOCATOR_QUIC_INITIAL_MTU_KEY: &str = "initial_mtu";
@@ -801,7 +794,7 @@ const LOCATOR_EXIT_ON_FAILURE_KEY: &str = "exit_on_failure";
 
 /// zenoh `Metadata::RELIABILITY` metadata key
 /// (`zenoh-protocol/src/core/endpoint.rs:196`).
-const LOCATOR_RELIABILITY_KEY: &str = "rel";
+pub(crate) const LOCATOR_RELIABILITY_KEY: &str = "rel";
 
 /// The two values upstream's `Reliability::from_str` accepts: it parses a `u8`
 /// and compares it with the enum's discriminants, `BestEffort = 0` and
@@ -902,23 +895,13 @@ fn parse_socket_options(config: &str) -> Result<Option<Box<LinkSocketOptions>>, 
             )
         }
     };
-    // R2591 — upstream parses each with `size.parse()` into a `u32`
-    // (`io/zenoh-links/zenoh-link-tcp/src/utils.rs` @ `.map_err(|_| zerror!("Unknown TCP write buffer size argument: {}", size))?,`),
-    // so an empty or non-numeric value is refused, as `dscp` is above.
-    let buffer = |key: &'static str| match lookup_param(config, key) {
-        None => Ok(None),
-        Some(value) => {
-            value
-                .parse::<u32>()
-                .map(Some)
-                .map_err(|_| LocatorParseError::BadConfigValue {
-                    key,
-                    value: value.to_string(),
-                })
+    // The grammar's reading, which an engine with no heap reads the two keys with too.
+    let buffers = crate::locator_grammar::stream_buffers(config).map_err(|bad| {
+        LocatorParseError::BadConfigValue {
+            key: bad.key,
+            value: bad.value.to_string(),
         }
-    };
-    let so_sndbuf = buffer(LOCATOR_SO_SNDBUF_KEY)?;
-    let so_rcvbuf = buffer(LOCATOR_SO_RCVBUF_KEY)?;
+    })?;
     // R2598 — upstream parses each straight into its width and refuses only
     // what the parse refuses
     // (`io/zenoh-link-commons/src/quic/utils.rs` @ `initial_mtu = Some(v.parse::<u16>().map_err(|err| {`),
@@ -971,8 +954,8 @@ fn parse_socket_options(config: &str) -> Result<Option<Box<LinkSocketOptions>>, 
         iface,
         bind,
         dscp,
-        so_sndbuf,
-        so_rcvbuf,
+        so_sndbuf: buffers.send,
+        so_rcvbuf: buffers.receive,
         initial_mtu,
         mtu_discovery_interval_secs,
         segmentation_offload,
@@ -1295,24 +1278,43 @@ impl QuicStreams {
     /// (`io/zenoh-link-commons/src/quic/unicast.rs` @
     /// `fn compute_alpn_protocols(ms_conf: &MultiStreamConfig, mr_conf: &MixedRelConfig) -> Vec<Vec<u8>> {`).
     /// Never empty: each of the nine settings leaves at least one protocol.
-    pub fn offer(self) -> Vec<QuicAlpn> {
-        use QuicStreamChoice::{Auto, Disabled, Enabled};
-        let (ms, mr) = (self.multistream, self.mixed_rel);
-        let mut offer = Vec::new();
-        if ms != Disabled && mr != Disabled {
-            offer.push(QuicAlpn::MultiStreamMixedRel);
-        }
-        if matches!(ms, Enabled | Auto) && mr != Enabled {
-            offer.push(QuicAlpn::MultiStream);
-        }
-        if ms != Enabled && matches!(mr, Enabled | Auto) {
-            offer.push(QuicAlpn::MixedRel);
-        }
-        if ms != Enabled && mr != Enabled {
-            offer.push(QuicAlpn::SingleStream);
-            offer.push(QuicAlpn::Legacy);
+    pub fn offer(self) -> QuicOffer {
+        let mut offer = QuicOffer::new();
+        for protocol in QuicAlpn::ALL {
+            if self.offers(protocol) {
+                // Each protocol at most once, and the list holds every one.
+                let _ = offer.push(protocol);
+            }
         }
         offer
+    }
+
+    /// Whether these settings offer `protocol`: upstream's rule for it.
+    fn offers(self, protocol: QuicAlpn) -> bool {
+        use QuicStreamChoice::{Auto, Disabled, Enabled};
+        let (ms, mr) = (self.multistream, self.mixed_rel);
+        match protocol {
+            QuicAlpn::MultiStreamMixedRel => ms != Disabled && mr != Disabled,
+            QuicAlpn::MultiStream => matches!(ms, Enabled | Auto) && mr != Enabled,
+            QuicAlpn::MixedRel => ms != Enabled && matches!(mr, Enabled | Auto),
+            QuicAlpn::SingleStream | QuicAlpn::Legacy => ms != Enabled && mr != Enabled,
+        }
+    }
+}
+
+impl QuicStreams {
+    /// The two keys as the `?metadata` span `metadata` of a streamed QUIC link writes them, each
+    /// absent key at its default ([`Self::DEFAULT`]): `Err` names the first key, `multistream`
+    /// before `mixed_rel` as upstream parses them, whose value upstream refuses. The one reading of
+    /// the keys, for this module's parse and for an engine that reads an endpoint's text itself.
+    pub fn from_metadata(metadata: &str) -> Result<Self, &'static str> {
+        let read = |key: &'static str, default: &'static str| {
+            QuicStreamChoice::from_value(lookup_param(metadata, key).unwrap_or(default)).ok_or(key)
+        };
+        Ok(Self {
+            multistream: read(LOCATOR_MULTISTREAM_KEY, "auto")?,
+            mixed_rel: read(LOCATOR_MIXED_RELIABILITY_KEY, "0")?,
+        })
     }
 }
 
@@ -1321,6 +1323,59 @@ impl Default for QuicStreams {
         Self::DEFAULT
     }
 }
+
+/// How a QUIC link carries the session's frames: on the streams its keys choose, or on the
+/// connection's datagrams alone, one frame to each, as upstream's link of QUIC datagrams does
+/// (`io/zenoh-links/zenoh-link-quic_datagram/src/unicast.rs` @
+/// `.send_datagram(Bytes::copy_from_slice(buffer))?;`). A `quic/` locator whose `rel` reads `0`
+/// names the second, as upstream's `TryFrom<&Locator> for LinkKind` reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuicCarriage {
+    /// The streams the link's `multistream` and `mixed_rel` keys choose.
+    Streams(QuicStreams),
+    /// The datagrams of the connection alone: no stream is opened.
+    Datagrams,
+}
+
+impl QuicCarriage {
+    /// The protocols the link offers by ALPN, in order of preference: the streams' offer, or the
+    /// legacy protocol alone for datagrams, as upstream's link of datagrams offers it
+    /// (`io/zenoh-link-commons/src/quic/unicast.rs` @
+    /// `client_crypto.client_config.alpn_protocols = vec![PROTOCOL_LEGACY.into()];`).
+    pub fn offer(self) -> QuicOffer {
+        match self {
+            QuicCarriage::Streams(streams) => streams.offer(),
+            QuicCarriage::Datagrams => {
+                let mut offer = QuicOffer::new();
+                let _ = offer.push(QuicAlpn::Legacy);
+                offer
+            }
+        }
+    }
+
+    /// The streams of a streamed link; `None` for one of datagrams.
+    pub const fn streams(self) -> Option<QuicStreams> {
+        match self {
+            QuicCarriage::Streams(streams) => Some(streams),
+            QuicCarriage::Datagrams => None,
+        }
+    }
+
+    /// Whether the link carries its frames on the connection's datagrams alone.
+    pub const fn is_datagrams(self) -> bool {
+        matches!(self, QuicCarriage::Datagrams)
+    }
+}
+
+impl From<QuicStreams> for QuicCarriage {
+    fn from(streams: QuicStreams) -> Self {
+        QuicCarriage::Streams(streams)
+    }
+}
+
+/// The protocols a QUIC link offers by ALPN, in order of preference: each protocol at most
+/// once, so a list of every one holds any offer without growing.
+pub type QuicOffer = heapless::Vec<QuicAlpn, { QuicAlpn::ALL.len() }>;
 
 /// The application protocols a streamed QUIC link negotiates by ALPN
 /// (`io/zenoh-link-commons/src/quic/utils.rs` @ `pub const PROTOCOL_LEGACY: &[u8] = b"hq-29";`
@@ -1401,18 +1456,10 @@ fn parse_quic_streams(proto: Proto, metadata: &str) -> Result<QuicStreams, Locat
             return Ok(QuicStreams::DEFAULT)
         }
     }
-    let read = |key: &'static str, default: &'static str| {
-        let value = lookup_param(metadata, key).unwrap_or(default);
-        QuicStreamChoice::from_value(value).ok_or_else(|| LocatorParseError::BadMetadataValue {
-            key,
-            value: value.to_string(),
-        })
-    };
-    // `multistream` first, as upstream parses it first, so a span wrong in both
-    // names the same key upstream's error does.
-    Ok(QuicStreams {
-        multistream: read(LOCATOR_MULTISTREAM_KEY, "auto")?,
-        mixed_rel: read(LOCATOR_MIXED_RELIABILITY_KEY, "0")?,
+    // A key is refused only for a value written, since both defaults are values upstream takes.
+    QuicStreams::from_metadata(metadata).map_err(|key| LocatorParseError::BadMetadataValue {
+        key,
+        value: lookup_param(metadata, key).unwrap_or_default().to_string(),
     })
 }
 
@@ -1999,6 +2046,28 @@ pub enum AnyLocatorError {
     /// The vsock leaf ([`parse_vsock_locator`]) rejected a `vsock/...`
     /// string (R311xj).
     Vsock(VsockLocatorError),
+    /// The locator, before its `#` config, is longer than a link's snapshot
+    /// holds (`caps::MAX_LOCATOR_LEN`): a program that states one raises
+    /// `CONFIG_WZ_LIMIT_MAX_LOCATOR_LEN`, and one a peer advertises is not
+    /// dialled. Upstream holds a locator on the heap and has no such bound.
+    TooLong {
+        /// The bytes of the locator before its `#` config.
+        len: usize,
+    },
+}
+
+impl core::fmt::Display for AnyLocatorError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::TooLong { len } => write!(
+                f,
+                "a locator of {len} bytes is longer than MAX_LOCATOR_LEN ({}): raise \
+                 CONFIG_WZ_LIMIT_MAX_LOCATOR_LEN",
+                crate::caps::MAX_LOCATOR_LEN
+            ),
+            other => write!(f, "{other:?}"),
+        }
+    }
 }
 
 /// Parse any zenoh locator string into an [`AnyLocator`], dispatching on
@@ -2014,6 +2083,12 @@ pub enum AnyLocatorError {
 /// turns a discovered / configured locator into a dialable endpoint,
 /// regardless of transport.
 pub fn parse_any_locator(locator: &str) -> Result<AnyLocator, AnyLocatorError> {
+    // A link's snapshot holds its locator in place, so one it could not hold is refused here,
+    // where every configured or discovered locator is read, and no link is made of it.
+    let len = locator.split_once('#').map_or(locator, |(at, _)| at).len();
+    if len > crate::caps::MAX_LOCATOR_LEN {
+        return Err(AnyLocatorError::TooLong { len });
+    }
     if matches!(locator.split_once('/'), Some(("serial", _))) {
         return parse_serial_locator(locator)
             .map(AnyLocator::Serial)
@@ -2139,6 +2214,7 @@ fn classify_named_ip(locator: &str) -> Option<(Proto, String, u16, &str, &str)> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec::Vec;
 
     /// R311y474 — the serial RENDERER and PARSER must be exact inverses, for BOTH
     /// address forms of the grammar. This is the pin that keeps the two adjacent
@@ -2838,6 +2914,43 @@ mod tests {
                 ),
                 "{s} should be BadAddress, not Named"
             );
+        }
+    }
+
+    /// A locator longer than `MAX_LOCATOR_LEN` before its `#` config is refused
+    /// whatever its family, and the refusal names the limit to raise; one of
+    /// that length parses, and a config past it does not count (CONTROL).
+    /// Turned red by a bound read one byte off, a config counted, or a
+    /// refusal that does not name the limit.
+    #[test]
+    fn parse_any_refuses_a_locator_past_max_locator_len() {
+        let bound = crate::caps::MAX_LOCATOR_LEN;
+        let path = |len: usize| {
+            let mut text = String::from("unixsock-stream//");
+            while text.len() < len {
+                text.push('p');
+            }
+            text
+        };
+        assert!(
+            parse_any_locator(&path(bound)).is_ok(),
+            "CONTROL: at the bound"
+        );
+        let config = alloc::format!("{}#{}", path(bound), "c=".repeat(bound));
+        assert!(
+            parse_any_locator(&config).is_ok(),
+            "CONTROL: the config is not counted"
+        );
+        let mut host = String::from("tcp/");
+        while host.len() < bound - ":7447".len() + 1 {
+            host.push('h');
+        }
+        host.push_str(":7447");
+        for past in [path(bound + 1), host] {
+            let refused = parse_any_locator(&past);
+            assert_eq!(refused, Err(AnyLocatorError::TooLong { len: bound + 1 }));
+            let text = refused.err().map(|e| e.to_string()).unwrap_or_default();
+            assert!(text.contains("CONFIG_WZ_LIMIT_MAX_LOCATOR_LEN"), "{text}");
         }
     }
 
@@ -3678,6 +3791,39 @@ mod tests {
         }
     }
 
+    /// The keys read off a bare `?metadata` span are the parse's: absent keys
+    /// at their defaults, keys of no stream (`rel`, `prio`) passed over, and a
+    /// refused value named by its key, `multistream` first. Reds when a span
+    /// reader of its own drifts from the locator parse.
+    #[test]
+    fn the_stream_keys_read_off_a_metadata_span_as_the_parse_reads_them() {
+        use QuicStreamChoice::{Auto, Disabled, Enabled};
+        assert_eq!(QuicStreams::from_metadata(""), Ok(QuicStreams::DEFAULT));
+        assert_eq!(
+            QuicStreams::from_metadata("rel=1;prio=2-5;mixed_rel=1;multistream=0"),
+            Ok(QuicStreams {
+                multistream: Disabled,
+                mixed_rel: Enabled,
+            })
+        );
+        assert_eq!(
+            QuicStreams::from_metadata("mixed_rel=auto"),
+            Ok(QuicStreams {
+                multistream: Auto,
+                mixed_rel: Auto,
+            })
+        );
+        assert_eq!(
+            QuicStreams::from_metadata("mixed_rel=x;multistream=y"),
+            Err("multistream")
+        );
+        assert_eq!(QuicStreams::from_metadata("mixed_rel=2"), Err("mixed_rel"));
+        assert_eq!(
+            QuicStreams::from_metadata("multistream="),
+            Err("multistream")
+        );
+    }
+
     /// The datagram links do not read the stream keys, as upstream's datagram
     /// arm does not, so no value of them refuses one.
     #[test]
@@ -3740,6 +3886,30 @@ mod tests {
             );
         }
         assert_eq!(QuicStreams::default(), QuicStreams::DEFAULT);
+    }
+
+    /// A link of QUIC datagrams offers the legacy protocol alone, and a streamed link the offer
+    /// of its streams. Turned red by a carriage of datagrams that offers a streamed protocol, which
+    /// a streamed listener would take.
+    #[test]
+    fn a_link_of_quic_datagrams_offers_the_legacy_protocol_alone() {
+        let offered = |carriage: QuicCarriage| -> Vec<&[u8]> {
+            carriage.offer().into_iter().map(QuicAlpn::token).collect()
+        };
+        assert_eq!(
+            offered(QuicCarriage::Datagrams),
+            alloc::vec![b"hq-29".as_slice()]
+        );
+        assert_eq!(QuicCarriage::Datagrams.streams(), None);
+        assert!(QuicCarriage::Datagrams.is_datagrams());
+        let streamed = QuicCarriage::from(QuicStreams::DEFAULT);
+        assert_eq!(
+            offered(streamed),
+            alloc::vec![b"zenoh-ms".as_slice(), b"zenoh", b"hq-29"],
+            "CONTROL: the streams' offer"
+        );
+        assert_eq!(streamed.streams(), Some(QuicStreams::DEFAULT));
+        assert!(!streamed.is_datagrams());
     }
 
     /// `multistream=1` is served, so it is accepted on both streamed links.

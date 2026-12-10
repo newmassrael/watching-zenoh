@@ -57,8 +57,8 @@ impl ScoutAsk {
     /// extension only under its `scouting-ext-read-past` policy, and a Hello's chain by C33's rules
     /// only under its `ext-body-rules` policy, and on the family wildcard with no interface to ask
     /// on only under its `scout-wildcard-ask` policy, each of which zenoh-pico's scout leaves
-    /// off. Every ABI's scout and every engine's window takes the ask this makes, so the four read
-    /// one way.
+    /// off. zenoh-pico's scout takes the ask this makes on every engine, so its windows read one
+    /// way.
     pub fn under(
         (group, port): (IpAddr, u16),
         what: u8,

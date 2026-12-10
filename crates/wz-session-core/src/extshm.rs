@@ -176,7 +176,7 @@ pub fn peer_offered_shm(extensions: &[ExtEntryOwned]) -> bool {
 // session-extshm (R311y507, re-based on zenoh 1.10.0 by R2240) — zenoh's
 // ZBuf-on-Init AND ZBuf-on-Open CHALLENGE-RESPONSE. The wire half; the POSIX
 // auth segment behind it is `std` and lives in
-// `wz-runtime-tokio::shm_auth_segment`, reached through [`ShmAuthenticator`].
+// `wz-shm-host::shm_auth_segment`, reached through [`ShmAuthenticator`].
 // ---------------------------------------------------------------------------
 
 /// The encoded header both establishment `Shm` extensions carry — id `0x2` with
@@ -477,7 +477,7 @@ pub fn peer_shm_zbuf_body(extensions: &[ExtEntryOwned]) -> Option<&[u8]> {
 /// the two processes genuinely share memory, rather than merely both claiming
 /// to. Everything above this trait is wire format; everything behind it is
 /// `shm_open` + `mmap`, which is why it is injected from the AP runtime
-/// (`wz-runtime-tokio::shm_auth_segment`) exactly as [`ShmResolver`] is.
+/// (`wz-shm-host::shm_auth_segment`) exactly as [`ShmResolver`] is.
 #[cfg(feature = "session-extshm")]
 pub trait ShmAuthenticator {
     /// This node's own segment id — what goes on the wire so the peer can open
@@ -650,6 +650,27 @@ pub trait ShmSendBuffer: Send + Sync {
     /// because the frame did not build or the send refused. The reservation owns what it
     /// needs, so it may outlive the handle it was taken from.
     fn reserve_for_receiver(self: alloc::sync::Arc<Self>) -> alloc::boxed::Box<dyn ShmReservation>;
+
+    /// The put that sends this buffer will take at most `uses` references of it: one for each
+    /// remote receiver ([`Self::reserve_for_receiver`]) and one for the session's own
+    /// subscribers ([`Self::receiver_view`]). A buffer whose owner gave it up to the put takes
+    /// all but one of them now, before any frame is written, and hands its owner's reference to
+    /// the last, so a receiver that lets go early never leaves the buffer to its provider while
+    /// a later frame still names it, and the last receiver holds the buffer alone once the put
+    /// is done. Asked once, by the put's first take; a buffer its owner still holds, or a count
+    /// of none, plans nothing, and every reference is then taken as it is needed. The default
+    /// plans nothing.
+    fn plan_receivers(&self, uses: usize) {
+        let _ = uses;
+    }
+
+    /// Whether a plan was made ([`Self::plan_receivers`]) and every reference it took has been
+    /// handed: the put counted no use left, so a receiver that came after the plan is not handed
+    /// the buffer, as a subscriber declared after the put decided its reach is not. The default,
+    /// which plans nothing, never is.
+    fn planned_out(&self) -> bool {
+        false
+    }
 }
 
 /// The reference [`ShmSendBuffer::reserve_for_receiver`] took, and the descriptor naming it.
@@ -694,6 +715,16 @@ impl ShmSendHandle {
     /// [`ShmSendBuffer::reserve_for_receiver`].
     pub fn reserve_for_receiver(&self) -> alloc::boxed::Box<dyn ShmReservation> {
         self.0.clone().reserve_for_receiver()
+    }
+
+    /// Plan the references the put will take; see [`ShmSendBuffer::plan_receivers`].
+    pub fn plan_receivers(&self, uses: usize) {
+        self.0.plan_receivers(uses);
+    }
+
+    /// Whether the plan's references are all handed; see [`ShmSendBuffer::planned_out`].
+    pub fn planned_out(&self) -> bool {
+        self.0.planned_out()
     }
 }
 
@@ -924,10 +955,35 @@ pub(crate) mod send_test_support {
 /// Test doubles for the receive side, shared by every registry that un-swaps a
 /// payload so that what one asserts about acknowledgement is the same thing the
 /// others assert.
+///
+/// Gated by the union of its readers' gates and by nothing wider, as `send_test_support` is: under
+/// `-D warnings` a double nobody reads is an error. The readers are `pubsub::tests`,
+/// `reply::tests` and `query::shm_value_tests`, each with `pubsub-put`, and each reads both
+/// doubles every build of it has; a build of shared memory and puts without any of them reads none.
 #[cfg(all(
     test,
     feature = "pubsub-put",
-    any(feature = "codec-push", feature = "codec-response")
+    any(
+        all(
+            feature = "codec-push",
+            feature = "codec-declare",
+            feature = "codec-response-final",
+            feature = "pubsub-delete",
+            feature = "pubsub-attachment",
+            feature = "pubsub-timestamp"
+        ),
+        all(
+            feature = "alloc",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            any(feature = "pubsub-delete", feature = "query-reply")
+        ),
+        all(
+            feature = "query-queryable",
+            feature = "query-value",
+            feature = "codec-frame"
+        )
+    )
 ))]
 pub(crate) mod test_support {
     use super::{ShmDescriptor, ShmHandoff, ShmResolver};
@@ -1000,10 +1056,47 @@ pub(crate) mod test_support {
     /// A resolver that hands up a range of storage IT KEEPS, so a test reads
     /// whether what the application was delivered is that storage or a copy of it:
     /// the address of the bytes is the storage's own, and a copy has another.
-    #[cfg(feature = "rx-shared-bytes")]
+    ///
+    /// Read by the publication registry's tests and the queryable's, not the reply registry's, so
+    /// gated by those two readers' gates.
+    #[cfg(all(
+        feature = "rx-shared-bytes",
+        any(
+            all(
+                feature = "codec-push",
+                feature = "codec-declare",
+                feature = "codec-response-final",
+                feature = "pubsub-delete",
+                feature = "pubsub-attachment",
+                feature = "pubsub-timestamp"
+            ),
+            all(
+                feature = "query-queryable",
+                feature = "query-value",
+                feature = "codec-frame"
+            )
+        )
+    ))]
     pub(crate) struct LendsStorage(pub(crate) Arc<Vec<u8>>);
 
-    #[cfg(feature = "rx-shared-bytes")]
+    #[cfg(all(
+        feature = "rx-shared-bytes",
+        any(
+            all(
+                feature = "codec-push",
+                feature = "codec-declare",
+                feature = "codec-response-final",
+                feature = "pubsub-delete",
+                feature = "pubsub-attachment",
+                feature = "pubsub-timestamp"
+            ),
+            all(
+                feature = "query-queryable",
+                feature = "query-value",
+                feature = "codec-frame"
+            )
+        )
+    ))]
     impl ShmResolver for LendsStorage {
         fn resolve(&self, _descriptor: &ShmDescriptor) -> Option<Vec<u8>> {
             Some(self.0.to_vec())
@@ -1063,7 +1156,7 @@ pub struct ShmReceiveState {
     negotiated: bool,
     /// The AP-injected resolver that maps a descriptor's segment off `/dev/shm` (the
     /// no_std/std seam; the implementation is
-    /// `wz-runtime-tokio::shm_reader::ShmReaderResolver`, zenoh-shm's reader). `None` until bring-up
+    /// `wz-shm-host::shm_reader::ShmReaderResolver`, zenoh-shm's reader). `None` until bring-up
     /// installs it; a descriptor arriving with none installed drops. Shared, so one
     /// resolver serves every registry of a session.
     resolver: crate::bounded::ZeroOption<alloc::sync::Arc<dyn ShmResolver + Send + Sync>>,
@@ -1083,11 +1176,24 @@ pub struct ShmReceiveState {
     /// missing resolver is a readable counter and not a mystery of vanishing
     /// payloads.
     unresolved_drops: u64,
+    /// The shared-memory protocols the peer's reader resolves, as its segment lists them: what a
+    /// put asks of the face, under the take that decides it, for the legs it will send the
+    /// descriptor on ([`Self::admits`]). None while no list is known, which admits every one.
+    peer_protocols: crate::bounded::ZeroOption<alloc::sync::Arc<[u32]>>,
 }
 
-// SAFETY: nothing negotiated is `false`, a resolver and a handoff of none are `ZeroOption`s of
-// zero bytes, and no drop counted is a zero count.
+// SAFETY: nothing negotiated is `false`, a resolver, a handoff and a protocol list of none are
+// `ZeroOption`s of zero bytes, and no drop counted is a zero count.
 unsafe impl crate::bounded::ZeroEmpty for ShmReceiveState {}
+
+/// Whether a buffer of shared-memory `protocol` is sent to a peer as its descriptor: the session
+/// negotiated shared memory with it and its reader resolves the protocol, a reader whose list
+/// (`protocols`) is not known resolving every one. The one rule a link's leg chooses the descriptor
+/// by ([`crate::session_actions::SessionLinkActions::shm_admits`]) and a put counts the
+/// references its legs take by ([`ShmReceiveState::admits`]), so the two cannot part.
+pub fn admits_protocol(negotiated: bool, protocols: Option<&[u32]>, protocol: u32) -> bool {
+    negotiated && protocols.is_none_or(|list| list.contains(&protocol))
+}
 
 impl ShmReceiveState {
     /// A state of nothing negotiated, installed or counted, as `Default` makes it; `const`, so
@@ -1099,6 +1205,7 @@ impl ShmReceiveState {
             handoff: crate::bounded::ZeroOption::NONE,
             unnegotiated_drops: 0,
             unresolved_drops: 0,
+            peer_protocols: crate::bounded::ZeroOption::NONE,
         }
     }
 
@@ -1118,6 +1225,29 @@ impl ShmReceiveState {
     /// the counters of a peer the session has moved on from.
     pub fn set_handoff(&mut self, handoff: Option<alloc::sync::Arc<dyn ShmHandoff>>) {
         self.handoff.set(handoff);
+    }
+
+    /// Let go of the resolver and the handoff the session installed, and of the capability: a
+    /// face's tables released where they lie are not dropped, their place kept for the next
+    /// face's, so this is what gives the session's shared handles back with the face. The drop
+    /// counts stay, as they do across a peer.
+    pub fn let_go(&mut self) {
+        self.negotiated = false;
+        self.resolver.set(None);
+        self.handoff.set(None);
+        self.peer_protocols.set(None);
+    }
+
+    /// Restamp the protocols the peer's reader resolves, `None` while no list is known, beside
+    /// the capability ([`Self::set_negotiated`]).
+    pub fn set_peer_protocols(&mut self, protocols: Option<alloc::sync::Arc<[u32]>>) {
+        self.peer_protocols.set(protocols);
+    }
+
+    /// Whether a buffer of `protocol` goes to this peer as its descriptor, by the rule its link's
+    /// leg chooses it by ([`admits_protocol`]).
+    pub fn admits(&self, protocol: u32) -> bool {
+        admits_protocol(self.negotiated, self.peer_protocols.as_deref(), protocol)
     }
 
     /// Whether the un-swap will currently honour a descriptor.
@@ -1509,9 +1639,12 @@ impl ShmAuthDispatch {
     /// whose list is known and does not name the protocol cannot resolve the descriptor, so the
     /// buffer is sent as its bytes; a peer whose list is unknown is sent the descriptor as before.
     pub fn peer_supports_protocol(&self, protocol: u32) -> bool {
-        self.peer_protocols
-            .as_ref()
-            .is_none_or(|list| list.contains(&protocol))
+        admits_protocol(true, self.peer_protocols(), protocol)
+    }
+
+    /// The protocols the peer's segment lists, `None` while no list is known.
+    pub fn peer_protocols(&self) -> Option<&[u32]> {
+        self.peer_protocols.as_deref()
     }
 
     /// R3040 -- open the handoff for the counter block the peer named, once the
@@ -1822,6 +1955,71 @@ impl ShmAuthDispatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A peer is sent a buffer's descriptor exactly when the session negotiated shared memory with
+    /// it and its reader resolves the buffer's protocol, a reader whose list is not known
+    /// resolving every one; the stamp of a face reads the same, and a state let go of admits
+    /// none. Turned red by a rule that admits a protocol the list leaves out (a peer sent a
+    /// descriptor it drops), or one that ignores the capability (a put would count a face its leg
+    /// sends the bytes, and the last receiver would not hold the buffer alone).
+    #[test]
+    fn a_peer_admits_a_protocol_its_reader_resolves_on_a_negotiated_session() {
+        assert!(
+            admits_protocol(true, None, 7),
+            "a list not known admits every one"
+        );
+        assert!(admits_protocol(true, Some(&[0, 7]), 7));
+        assert!(
+            !admits_protocol(true, Some(&[0]), 7),
+            "a protocol the list leaves out"
+        );
+        assert!(!admits_protocol(false, None, 0), "nothing negotiated");
+
+        let mut state = ShmReceiveState::new();
+        assert!(!state.admits(0), "a state never stamped admits none");
+        state.set_negotiated(true);
+        assert!(state.admits(7), "CONTROL: negotiated with no list known");
+        state.set_peer_protocols(Some(alloc::sync::Arc::from([0u32].as_slice())));
+        assert!(state.admits(0));
+        assert!(!state.admits(7));
+        state.let_go();
+        assert!(!state.admits(0), "a state let go of admits none");
+        state.set_negotiated(true);
+        assert!(state.admits(7), "and its list went with it");
+    }
+
+    /// A state let go of holds nothing of the session's resolver or handoff and honours no
+    /// descriptor, its drop counts kept. The CONTROL is the state while they are installed, which
+    /// holds one of each. Turned red by a release that leaves either handle in place.
+    #[test]
+    fn a_state_let_go_of_holds_nothing_the_session_installed() {
+        struct Resolves;
+        impl ShmResolver for Resolves {
+            fn resolve(&self, _descriptor: &ShmDescriptor) -> Option<Vec<u8>> {
+                None
+            }
+        }
+        struct Hands;
+        impl ShmHandoff for Hands {
+            fn on_rx(&self, _band: usize) {}
+        }
+        let resolver: alloc::sync::Arc<dyn ShmResolver + Send + Sync> =
+            alloc::sync::Arc::new(Resolves);
+        let handoff: alloc::sync::Arc<dyn ShmHandoff> = alloc::sync::Arc::new(Hands);
+        let mut state = ShmReceiveState::new();
+        state.set_resolver(alloc::sync::Arc::clone(&resolver));
+        state.set_handoff(Some(alloc::sync::Arc::clone(&handoff)));
+        state.set_negotiated(true);
+        assert_eq!(alloc::sync::Arc::strong_count(&resolver), 2, "CONTROL");
+        assert_eq!(alloc::sync::Arc::strong_count(&handoff), 2, "CONTROL");
+
+        state.let_go();
+        assert_eq!(alloc::sync::Arc::strong_count(&resolver), 1);
+        assert_eq!(alloc::sync::Arc::strong_count(&handoff), 1);
+        assert!(!state.has_handoff());
+        assert!(!state.negotiated());
+        assert_eq!(state.unresolved_drops(), 0);
+    }
 
     /// The descriptor round-trips across VLE 1-byte / multi-byte field widths,
     /// including each field at the top of its width.

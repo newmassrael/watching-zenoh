@@ -36,6 +36,13 @@ use wz_runtime_coop::udp_link::{DatagramSocket, Received, SERVICE_WAIT_MS};
 
 // A unicast socket's calls as a group's member, and as a scouting window's.
 mod multicast;
+// The readiness sets a thread of a session's read team waits on the links it owns by
+// (`LinkWaits::ready_set`), on the hosts whose kernel registers a socket once.
+#[cfg(all(
+    feature = "alloc",
+    any(target_os = "linux", target_os = "android", target_os = "macos")
+))]
+mod ready;
 #[cfg(feature = "host-multicast")]
 mod scouting;
 
@@ -77,7 +84,7 @@ pub enum PosixNetError {
     Send(isize, c_int),
     /// `poll` failed with this `errno`.
     Poll(c_int),
-    /// `recvfrom` (or a stream's `recv`) failed with this `errno`.
+    /// `recvmsg` (or a stream's `recv`) failed with this `errno`.
     Recv(c_int),
     /// `connect` failed with this `errno`.
     Connect(c_int),
@@ -87,6 +94,9 @@ pub enum PosixNetError {
     PeerName(c_int),
     /// A stream's `sendmsg` failed with this `errno`.
     Write(c_int),
+    /// `setsockopt(SO_SNDBUF)` or `setsockopt(SO_RCVBUF)` of a buffer an endpoint states failed
+    /// with this `errno`.
+    Buffer(c_int),
 }
 
 impl PosixNetError {
@@ -109,20 +119,19 @@ impl PosixNetError {
             | Self::Connect(errno)
             | Self::NoDelay(errno)
             | Self::PeerName(errno)
-            | Self::Write(errno) => Some(errno),
+            | Self::Write(errno)
+            | Self::Buffer(errno) => Some(errno),
             Self::InterfaceFamily | Self::NoPortChosen => None,
         }
     }
 }
 
 wz_runtime_coop::with_heap_link_seams! {
-/// What a wait on a socket asks `poll` for: input, and room as well when `room`.
-fn wait_events(room: bool) -> libc::c_short {
-    if room {
-        libc::POLLIN | libc::POLLOUT
-    } else {
-        libc::POLLIN
-    }
+/// What a wait on a socket asks `poll` for: input where `input`, room where `room`.
+fn wait_events(input: bool, room: bool) -> libc::c_short {
+    let input = if input { libc::POLLIN } else { 0 };
+    let room = if room { libc::POLLOUT } else { 0 };
+    input | room
 }
 
 /// The waits of this platform's sockets ([`LinkWaits`]): one `poll` over the descriptors the
@@ -170,7 +179,7 @@ fn poll_on<'s>(
             (Some(fd), Some(entry)) => {
                 entry.write(libc::pollfd {
                     fd,
-                    events: wait_events(wait.room),
+                    events: wait_events(wait.input, wait.room),
                     revents: 0,
                 });
                 // Below the set's length, at most the bits of the word (asserted above).
@@ -261,6 +270,31 @@ impl LinkWaits for PosixWaits {
 
     fn wake(&self) -> Option<FdWake> {
         FdWake::open()
+    }
+
+    // The kernel's own set where it registers a socket once (`ready`); elsewhere none, and the
+    // session's reader keeps gathering its waits.
+    #[cfg(all(
+        feature = "alloc",
+        any(target_os = "linux", target_os = "android", target_os = "macos")
+    ))]
+    fn ready_set(
+        &self,
+    ) -> Option<alloc::boxed::Box<dyn wz_runtime_coop::session_drive::ReadySet>> {
+        ready::KernelSet::made().map(|set| {
+            alloc::boxed::Box::new(set)
+                as alloc::boxed::Box<dyn wz_runtime_coop::session_drive::ReadySet>
+        })
+    }
+
+    // The kernel's set is made wherever it registers a socket once; a make the kernel refuses
+    // (out of descriptors) answers no set then, and the link stays with the seat.
+    #[cfg(all(
+        feature = "alloc",
+        any(target_os = "linux", target_os = "android", target_os = "macos")
+    ))]
+    fn makes_ready_sets(&self) -> bool {
+        true
     }
 }
 
@@ -861,36 +895,45 @@ impl PosixUdpSocket {
         }
     }
 
-    /// One `recvfrom` with `flags`, into `buf`: the length and source, `Ok(None)` when the call
-    /// answered "nothing yet" (`EAGAIN`, which is what a receive timeout and `MSG_DONTWAIT` both
-    /// leave) or was interrupted by a signal, any other failure as an error. A datagram whose
-    /// source the kernel names in a family other than the socket's two is an error too: there
-    /// is no end to judge it by.
+    /// One `recvmsg` with `flags`, into `buf`: what it took, `Ok(None)` when the call answered
+    /// "nothing yet" (`EAGAIN`, which is what a receive timeout and `MSG_DONTWAIT` both leave)
+    /// or was interrupted by a signal, any other failure as an error. A datagram longer than `buf`
+    /// is the buffer's length, told cut by the `MSG_TRUNC` the kernel sets in the header's flags,
+    /// in the same call. A datagram whose source the kernel names in a family other than the
+    /// socket's two is an error too: there is no end to judge it by.
     // Out of line: both receives call it, and a copy inlined in each is larger than the call.
     #[inline(never)]
     fn receive(&self, buf: &mut [u8], flags: c_int) -> Result<Option<Received>, PosixNetError> {
         let mut src = RawAddr::empty();
-        // SAFETY: `buf` and `src` are live and writable for the lengths given.
-        let got = unsafe {
-            libc::recvfrom(
-                self.fd,
-                buf.as_mut_ptr().cast(),
-                buf.len(),
-                flags,
-                src.as_mut_ptr(),
-                src.size_mut(),
-            )
+        let mut iov = libc::iovec {
+            iov_base: buf.as_mut_ptr().cast(),
+            iov_len: buf.len(),
         };
+        // SAFETY: an all-zero `msghdr` is a valid value of it: no name, no data, no control.
+        let mut msg: libc::msghdr = unsafe { core::mem::zeroed() };
+        msg.msg_name = src.as_mut_ptr().cast();
+        msg.msg_namelen = *src.size_mut();
+        msg.msg_iov = &mut iov;
+        msg.msg_iovlen = 1;
+        // SAFETY: `buf` and `src`, the only buffers `msg` names, are live and writable for the
+        // lengths it gives.
+        let got = unsafe { libc::recvmsg(self.fd, &mut msg, flags) };
         if got < 0 {
             return match errno() {
                 libc::EAGAIN | libc::EINTR => Ok(None),
                 other => Err(PosixNetError::Recv(other)),
             };
         }
+        *src.size_mut() = msg.msg_namelen;
         let from = src
             .to_socket_addr()
             .ok_or(PosixNetError::Recv(libc::EAFNOSUPPORT))?;
-        Ok(Some((got as usize, from)))
+        let len = got as usize;
+        Ok(Some(if msg.msg_flags & libc::MSG_TRUNC != 0 {
+            Received::cut_to(len, from)
+        } else {
+            Received::whole(len, from)
+        }))
     }
 }
 
@@ -911,6 +954,10 @@ impl DatagramSocket for PosixUdpSocket {
 
     fn local(&self) -> SocketAddr {
         self.local
+    }
+
+    fn interfaces_of(&self, address: core::net::IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+        crate::interfaces::interface_names_of_address(address, each)
     }
 
     fn send_to(&self, to: SocketAddr, bytes: &[u8]) -> Result<(), PosixNetError> {
@@ -1016,12 +1063,43 @@ mod tests {
     use super::multicast::OwnSourceFilter;
     use super::*;
 
+    /// A socket bound to the loopback address is on the host's loopback NIC: the host's list
+    /// names it and the answer is that the stack could say. Turned red by a socket that leaves
+    /// the question to the provided answer (undetermined), or a walk that names no interface of an
+    /// address one holds.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_loopback_socket_is_on_the_loopback_nic() {
+        let socket = PosixUdpSocket::bind(LOOPBACK).expect("a socket");
+        let mut named = std::vec::Vec::new();
+        assert!(
+            socket.interfaces_of(socket.local().ip(), &mut |name: &str| {
+                named.push(std::string::String::from(name));
+            }),
+            "the host's list was read"
+        );
+        assert_eq!(named, ["lo"]);
+    }
+
     /// A POSIX datagram socket receives what is queued in the call that asks: its links post no
     /// receive into their buffers and keep them as they did. Turned red (no build) by the constant
     /// set on this platform's socket.
     #[test]
     fn a_posix_datagram_socket_names_no_completion() {
         const { assert!(!<PosixUdpSocket as DatagramSocket>::COMPLETES_INTO_BUFFER) };
+    }
+
+    wz_runtime_coop::with_heap_link_seams! {
+        /// The host's waits tell they make ready sets, and make the kernel's set with no session.
+        /// Turned red by a host that tells a set it cannot make, which would leave a session's
+        /// faces with no owner and its read task its seat alone, or one that makes a set it does
+        /// not tell, which leaves its read task a team of leaders.
+        #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+        #[test]
+        fn the_hosts_waits_make_the_ready_sets_they_tell() {
+            assert!(PosixWaits.makes_ready_sets(), "the host tells a set");
+            assert!(PosixWaits.ready_set().is_some(), "the kernel's set made");
+        }
     }
 
     /// The host's resolver answers `localhost` with its loopback addresses, each at the port the
@@ -1167,7 +1245,7 @@ mod tests {
         assert_ne!(b.local().port(), 0, "the locator must name a real port");
         a.send_to(b.local(), b"ping6").expect("a send");
         let mut buf = [0u8; 16];
-        let (len, src) = b
+        let Received { len, from: src, .. } = b
             .recv_waiting(&mut buf)
             .expect("no error")
             .expect("a datagram within the receive timeout");
@@ -1195,8 +1273,8 @@ mod tests {
     /// more of is `Exhausted`. Turned red by a refusal that names every failed bind one way.
     #[test]
     fn a_port_another_socket_holds_is_refused_as_in_use() {
-        use wz_runtime_coop::session_drive::LinkOpenError;
         use wz_runtime_coop::udp_link::bind_refused;
+        use wz_session_core::transport_refusal::LinkOpenError;
 
         let first = PosixUdpSocket::bind(LOOPBACK).expect("a socket");
         let taken = PosixUdpSocket::bind(first.local())
@@ -1364,7 +1442,7 @@ mod tests {
         let (a, b) = pair();
         a.send_to(b.local(), b"ping").expect("a send");
         let mut buf = [0u8; 16];
-        let (len, src) = b
+        let Received { len, from: src, .. } = b
             .recv_waiting(&mut buf)
             .expect("no error")
             .expect("a datagram within the receive timeout");
@@ -1397,7 +1475,7 @@ mod tests {
         // Let the loopback deliver it, then ask without waiting.
         b.wait_readable(100);
         let mut buf = [0u8; 16];
-        let (len, ..) = b
+        let Received { len, .. } = b
             .try_recv(&mut buf)
             .expect("no error")
             .expect("a queued datagram");
@@ -1414,7 +1492,7 @@ mod tests {
         a.send_to(b.local(), b"early").expect("a send");
         let started = std::time::Instant::now();
         let mut buf = [0u8; 16];
-        let (len, ..) = b
+        let Received { len, .. } = b
             .recv_waiting(&mut buf)
             .expect("no error")
             .expect("the datagram");
@@ -1557,7 +1635,7 @@ mod tests {
             member.send_to(to, b"member").expect("a send");
         }
         let mut buf = [0u8; 16];
-        let (len, from) = plain
+        let Received { len, from, .. } = plain
             .recv_waiting(&mut buf)
             .expect("no error")
             .expect("a datagram");
@@ -1566,7 +1644,7 @@ mod tests {
             (&b"own"[..], own.local()),
             "CONTROL: the own datagram comes first"
         );
-        let (len, from) = filtered
+        let Received { len, from, .. } = filtered
             .recv_waiting(&mut buf)
             .expect("no error")
             .expect("a datagram");
@@ -1582,18 +1660,52 @@ mod tests {
         );
     }
 
+    /// A datagram longer than the buffer is the buffer's length and told cut, in the one receive
+    /// that took it (`MSG_TRUNC` in the header's flags), and one that fits after it is whole, so a
+    /// link counts the first and reads none of it. Turned red by a receive that reads the cut from
+    /// anything but the kernel's flags, or that leaves it out.
     #[test]
-    fn a_datagram_longer_than_the_buffer_is_truncated_to_it() {
+    fn a_datagram_longer_than_the_buffer_is_told_cut_to_it() {
         let (a, b) = pair();
         a.send_to(b.local(), b"0123456789").expect("a send");
+        a.send_to(b.local(), b"0123").expect("a send");
         let mut buf = [0u8; 4];
-        let (len, ..) = b
-            .recv_waiting(&mut buf)
-            .expect("no error")
-            .expect("a datagram");
         assert_eq!(
-            len, 4,
-            "the stack truncates, which the session reads as a bad frame"
+            b.recv_waiting(&mut buf),
+            Ok(Some(Received::cut_to(4, a.local()))),
+            "the longer datagram, cut to the buffer"
+        );
+        assert_eq!(
+            b.try_recv(&mut buf),
+            Ok(Some(Received::whole(4, a.local()))),
+            "one exactly as long as the buffer is whole"
+        );
+    }
+
+    /// A datagram one byte past the zenoh preset's MTU, read into the buffer a link of that preset
+    /// receives into, is told cut, so the link refuses it, a handshake message as any other; one of
+    /// exactly the MTU is whole (the CONTROL). Linux alone: a macOS socket sends no datagram past
+    /// its `net.inet.udp.maxdgram` of 9,216 bytes. Turned red by a buffer other than the MTU, or
+    /// an MTU other than zenoh's.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_datagram_past_the_zenoh_mtu_is_told_cut_and_one_of_it_is_whole() {
+        let mtu = usize::from(wz_session_core::link::UDP_MAX_MTU);
+        let (a, b) = pair();
+        let mut buf = std::vec![0u8; wz_runtime_coop::udp_link::UDP_RX_CAPACITY];
+        a.send_to(b.local(), &std::vec![7u8; mtu + 1])
+            .expect("a datagram an IPv4 socket carries");
+        assert_eq!(
+            b.recv_waiting(&mut buf),
+            Ok(Some(Received::cut_to(mtu, a.local()))),
+            "past the MTU"
+        );
+        a.send_to(b.local(), &std::vec![8u8; mtu])
+            .expect("CONTROL: a datagram of the MTU");
+        assert_eq!(
+            b.recv_waiting(&mut buf),
+            Ok(Some(Received::whole(mtu, a.local()))),
+            "CONTROL: the MTU's own length"
         );
     }
 

@@ -4,6 +4,10 @@
 //! `archive-arm`: which build of zenoh-c upstream publishes is a derived fact with one home, and
 //! every sentence of the tree that states it is adjudicated against it.
 //!
+//! The pre-push hook and `scripts/run-ci.sh` run this gate as `scripts/wz-verify.sh
+//! zenoh_c_archive_arm`, in place of its script. The script stays for the modules that import it
+//! (`bump_sweep`, `zenoh_c_census_arm_reach`, `zenoh_c_oracle_arms`), until they are ported.
+//!
 //! The port of `scripts/lib/zenoh_c_archive_arm.py`, whose docstring states the rule, the
 //! population and why the fact is data bound to the pin. `--arm`, `--check`, `--derive` and
 //! `--selftest` print what the script prints, on the same streams, with the same exit codes.
@@ -31,10 +35,33 @@ use std::sync::LazyLock;
 use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
-use wz_corpus::Corpus;
+use wz_corpus::trace::{Outside, LOCATION};
+use wz_corpus::{Corpus, Read, Tracer};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::text::{py_str, py_str_list};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &["HOME", "WZ_ZENOH_C_PREFIX", "WZ_ZENOH_C_REF"],
+    outside: &[
+        "the location of the tree",
+        "the selftest's own checkout",
+        "the zenoh-c checkout --ref names",
+        "the zenoh-c oracle installed under --prefix",
+    ],
+};
+
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &["scripts/zenoh-c-oracle.pin"],
+    env: &[],
+    outside: &["the location of the tree", "the selftest's own checkout"],
+};
 
 /// The release the arm was derived at.
 pub const PIN: &str = "1.10.2";
@@ -53,51 +80,28 @@ const MANIFEST_FEATURES: [(&str, &str, bool); 2] = [
     ("zenoh-c-no-unstable-api", "UNSTABLE_API", false),
     ("zenoh-c-shared-memory", "SHARED_MEMORY", true),
 ];
-/// The manifest features that select no arm (the script's `CAPABILITY_FEATURES`, whose
-/// comments give each one's reason).
-const CAPABILITY_FEATURES: &[&str] = &[
-    "peer",
-    "scout",
-    "query",
-    "queryable",
-    "liveliness",
-    "liveliness-get",
-    "advanced",
-    "group",
-    "gossip",
-    "link-udp",
-    "timestamping",
-    "auth_pubkey",
-    "transport_multilink",
-    "transport_quic",
-    "transport_quic_datagram",
-    "transport_tls",
-    "transport_unixsock-stream",
-    "transport_ws",
-    "transport_serial",
-    "transport_unixpipe",
-    "transport_vsock",
-    "stats",
-    "e2e-sender",
-    "transport_compression",
-    "auth_usrpwd",
-    "interceptors",
-    "config-verdict",
-    "multicast-transport",
-    "router-node",
-    "clock-source",
-    "event-ring",
-    "supervision",
-    "resource-snapshot",
-    "identity-make",
-    "lifecycle-doors",
-    "switch-doors",
-    "segment-sender",
-    "rx-callback-offload",
-    "shared-key-ids",
-    "time-base",
-    "advanced-periodic-at-declare",
-];
+/// The script whose module-level `CAPABILITY_FEATURES` and `ENGINE_FEATURES` hold the manifest
+/// features that select no arm, each with its reason in a comment: one table, which this port
+/// and the script's importers read alike and `retired_script_gate` declares as the script's data.
+pub const SCRIPT: &str = "scripts/lib/zenoh_c_archive_arm.py";
+/// The script's tables of the features that select no arm.
+const UNARMED_TABLES: [&str; 2] = ["CAPABILITY_FEATURES", "ENGINE_FEATURES"];
+
+/// The manifest features the script's tables say select no arm.
+pub fn unarmed_features(label: &str, source: &str) -> Result<BTreeSet<String>, Raised> {
+    let tree = wz_corpus::pyparse::parse(source)
+        .map_err(|e| Raised::value(format!("{label} does not parse ({e})")))?;
+    let mut out = BTreeSet::new();
+    for name in UNARMED_TABLES {
+        let items = crate::gates::retired_script_gate::assigned(&tree, name)
+            .and_then(|value| crate::gates::retired_script_gate::string_items(&tree, value))
+            .ok_or_else(|| {
+                Raised::value(format!("{label}: {name} is no module-level set of strings"))
+            })?;
+        out.extend(items);
+    }
+    Ok(out)
+}
 pub const CAPI_C_MANIFEST: &str = "crates/wz-capi-c/Cargo.toml";
 pub const RUNCI: &str = "scripts/run-ci.sh";
 const ORACLE_FN: &str = "_runci_build_capi_c_for_oracle";
@@ -510,9 +514,9 @@ pub fn capi_c_test_feature_sets(text: &str) -> Vec<BTreeSet<String>> {
 }
 
 /// The version a zenoh-c source checkout says it is, from `version.txt`.
-pub fn checkout_version(dir: &Path) -> Result<String, Raised> {
+pub fn checkout_version(checkout: Outside<'_>, dir: &Path) -> Result<String, Raised> {
     let path = dir.join("version.txt");
-    let text = read_text(&path)?;
+    let text = read_text(checkout, &path)?;
     let text = py::strip(&text);
     if text.is_empty() {
         return Err(Raised::value(format!(
@@ -541,9 +545,9 @@ pub fn grade_checkout_version(seen: &str, dir: &str) -> Option<String> {
 
 /// A file read as `Path.read_text(encoding="utf-8")` reads it, an OS error worded as Python
 /// words it.
-fn read_text(path: &Path) -> Result<String, Raised> {
+fn read_text(reader: Outside<'_>, path: &Path) -> Result<String, Raised> {
     let shown = pathlib_str(&path.to_string_lossy());
-    let bytes = std::fs::read(path).map_err(|e| os_error(&e, &shown))?;
+    let bytes = reader.read(path).map_err(|e| os_error(&e, &shown))?;
     let text = String::from_utf8(bytes).map_err(|e| Raised {
         class: "UnicodeDecodeError",
         message: format!("'utf-8' codec can't decode the bytes of {shown}: {e}"),
@@ -597,11 +601,11 @@ fn pathlib_str(p: &str) -> String {
 }
 
 /// The arm upstream's own release workflow builds the package with.
-pub fn derive_from_upstream(dir: &Path) -> Result<String, Raised> {
+pub fn derive_from_upstream(checkout: Outside<'_>, dir: &Path) -> Result<String, Raised> {
     let shown = pathlib_str(&dir.to_string_lossy());
     let cmakelists = dir.join("CMakeLists.txt");
     let workflow = dir.join(".github").join("workflows").join("release.yml");
-    if !cmakelists.is_file() || !workflow.is_file() {
+    if !checkout.is_file(&cmakelists) || !checkout.is_file(&workflow) {
         return Err(Raised {
             class: "FileNotFoundError",
             message: format!("{shown} is not a zenoh-c source checkout"),
@@ -609,7 +613,7 @@ pub fn derive_from_upstream(dir: &Path) -> Result<String, Raised> {
     }
     let cmake_shown = format!("{shown}/CMakeLists.txt");
     let workflow_shown = format!("{shown}/.github/workflows/release.yml");
-    let cmake_text = read_text(&cmakelists)?;
+    let cmake_text = read_text(checkout, &cmakelists)?;
     let mut values = Axes {
         unstable: false,
         shm: false,
@@ -626,7 +630,7 @@ pub fn derive_from_upstream(dir: &Path) -> Result<String, Raised> {
         };
         values.set(axis, matches!(m.g(1), "TRUE" | "ON"));
     }
-    let workflow_text = read_text(&workflow)?;
+    let workflow_text = read_text(checkout, &workflow)?;
     let lines: Vec<&str> = py::splitlines(&workflow_text)
         .into_iter()
         .filter(|line| line.contains("cmake") && line.contains("CPACK_PACKAGE_NAME"))
@@ -657,13 +661,23 @@ pub fn derive_from_upstream(dir: &Path) -> Result<String, Raised> {
     Ok(arms.into_iter().next().unwrap_or_default())
 }
 
+/// The shared resolver of an installed oracle's arm.
+const RESOLVER: &str = "scripts/lib/zenoh-c-oracle-arm.sh";
+/// The zenoh-c checkout `--ref` names.
+const CHECKOUT: &str = "the zenoh-c checkout --ref names";
+/// The oracle installed under `--prefix`, as the resolver reads it.
+const INSTALL: &str = "the zenoh-c oracle installed under --prefix";
+/// The checkout the selftest writes in a directory of its own.
+const FIXTURES: &str = "the selftest's own checkout";
+
 /// The arm the installed oracle is, through the shared resolver.
-fn derive_from_install(root: &Path, prefix: &str) -> Result<String, Raised> {
-    let resolver = root
-        .join("scripts")
-        .join("lib")
-        .join("zenoh-c-oracle-arm.sh");
-    let done = std::process::Command::new("bash")
+fn derive_from_install(tracer: &Tracer, root: &Path, prefix: &str) -> Result<String, Raised> {
+    // bash reads the resolver from the work tree's copy of it.
+    tracer.record(Read::Path(RESOLVER.to_string()));
+    let resolver = root.join(RESOLVER);
+    let done = tracer
+        .outside(INSTALL)
+        .command("bash")
         .arg(&resolver)
         .arg(prefix)
         .stdin(std::process::Stdio::inherit())
@@ -797,6 +811,7 @@ fn sorted_list(set: &BTreeSet<String>) -> String {
 pub fn check_lattice(
     manifest: (&str, &str),
     runci: (&str, &str),
+    unarmed: &BTreeSet<String>,
     switches: &dyn Fn() -> Result<Vec<Switch>, Raised>,
 ) -> Result<(u8, Vec<String>, Vec<String>), Raised> {
     let mut rc = 0;
@@ -811,7 +826,7 @@ pub fn check_lattice(
     let classified: BTreeSet<&str> = MANIFEST_FEATURES.iter().map(|(f, _, _)| *f).collect();
     for extra in declared
         .iter()
-        .filter(|f| !classified.contains(*f) && !CAPABILITY_FEATURES.contains(f))
+        .filter(|f| !classified.contains(*f) && !unarmed.contains(**f))
     {
         fail.push(format!(
             "  archive-arm FAIL: {CAPI_C_MANIFEST} declares `{extra}`, which\n    \
@@ -938,7 +953,10 @@ pub fn check_lattice(
 
 /// `ROOT` as the script computes it: the root, absolute and resolved.
 fn root_of(cx: &Context) -> PathBuf {
-    std::fs::canonicalize(cx.root()).unwrap_or_else(|_| cx.root().to_path_buf())
+    cx.tracer()
+        .outside(LOCATION)
+        .canonicalize(cx.root())
+        .unwrap_or_else(|_| cx.root().to_path_buf())
 }
 
 /// The prose population: each file's path and its text, in `git ls-files` order, a file that
@@ -1050,9 +1068,12 @@ fn cmd_check(cx: &Context, report: &mut Report) -> Result<u8, Raised> {
 
     let runci_label = at(RUNCI);
     let runci_text = py::universal_newlines(tree_text(corpus, RUNCI, &runci_label)?);
+    let script_label = at(SCRIPT);
+    let unarmed = unarmed_features(&script_label, tree_text(corpus, SCRIPT, &script_label)?)?;
     let (lattice_rc, lattice_report, lattice_fail) = check_lattice(
         (&manifest_label, &manifest_text),
         (&runci_label, &runci_text),
+        &unarmed,
         &|| decl_switches(corpus),
     )?;
     for line in lattice_fail {
@@ -1092,7 +1113,8 @@ fn cmd_derive(cx: &Context, report: &mut Report, require: bool, dir: &str, prefi
     let mut rc = 0;
     let mut reached = 0;
     let dir_path = PathBuf::from(dir);
-    let upstream = match derive_from_upstream(&dir_path) {
+    let checkout = cx.tracer().outside(CHECKOUT);
+    let upstream = match derive_from_upstream(checkout, &dir_path) {
         Ok(arm) => Some(arm),
         Err(exc) => {
             if require {
@@ -1113,7 +1135,7 @@ fn cmd_derive(cx: &Context, report: &mut Report, require: bool, dir: &str, prefi
     };
     if let Some(upstream) = upstream {
         reached += 1;
-        match checkout_version(&dir_path) {
+        match checkout_version(checkout, &dir_path) {
             Err(exc) => {
                 report.err(format!(
                     "  archive-arm FAIL: {dir} is a zenoh-c checkout whose version\n    \
@@ -1146,7 +1168,7 @@ fn cmd_derive(cx: &Context, report: &mut Report, require: bool, dir: &str, prefi
             rc = 1;
         }
     }
-    let installed = match derive_from_install(&root_of(cx), prefix) {
+    let installed = match derive_from_install(cx.tracer(), &root_of(cx), prefix) {
         Ok(arm) => Some(arm),
         Err(exc) => {
             if require {
@@ -1361,8 +1383,9 @@ fn vocabulary_cases() -> Cases {
 }
 
 /// The checkout's version: the reader over real files, the decision over the pin.
-fn checkout_cases() -> Cases {
+fn checkout_cases(tracer: &Tracer) -> Cases {
     let mut cases = Cases::new();
+    let fixture = tracer.outside(FIXTURES);
     let tmp = match wz_corpus::scratch::TempDir::new("zenoh-c-archive-arm") {
         Ok(tmp) => tmp,
         Err(e) => {
@@ -1376,7 +1399,7 @@ fn checkout_cases() -> Cases {
     case(
         &mut cases,
         "a checkout states its version",
-        made.is_ok() && checkout_version(&ck).as_deref() == Ok(PIN),
+        made.is_ok() && checkout_version(fixture, &ck).as_deref() == Ok(PIN),
     );
     let shown = ck.to_string_lossy().to_string();
     case(
@@ -1401,7 +1424,7 @@ fn checkout_cases() -> Cases {
         &mut cases,
         "an empty version.txt raises",
         matches!(
-            checkout_version(&ck),
+            checkout_version(fixture, &ck),
             Err(Raised {
                 class: "ValueError",
                 ..
@@ -1413,7 +1436,7 @@ fn checkout_cases() -> Cases {
         &mut cases,
         "an absent version.txt raises",
         matches!(
-            checkout_version(&ck),
+            checkout_version(fixture, &ck),
             Err(Raised {
                 class: "FileNotFoundError" | "PermissionError" | "OSError",
                 ..
@@ -1455,10 +1478,18 @@ fn good_decl() -> Vec<Switch> {
     ]
 }
 
+/// The fixture's features that select no arm: the two engines, as the script's `ENGINE_FEATURES`.
+fn fixture_unarmed() -> BTreeSet<String> {
+    ["engine-tokio", "os-host"].map(str::to_string).into()
+}
+
 fn lattice(manifest: &str, runci: &str, decl: Vec<Switch>) -> (u8, String) {
-    match check_lattice(("lat.toml", manifest), ("lat.sh", runci), &|| {
-        Ok(decl.clone())
-    }) {
+    match check_lattice(
+        ("lat.toml", manifest),
+        ("lat.sh", runci),
+        &fixture_unarmed(),
+        &|| Ok(decl.clone()),
+    ) {
         Ok((code, _, failures)) => (code, failures.join("\n")),
         Err(raised) => (2, raised.line()),
     }
@@ -1499,6 +1530,21 @@ fn lattice_cases() -> Cases {
         &mut cases,
         "an unclassified feature is refused",
         rc == 1 && why.contains("does not classify"),
+    );
+    // Red if an engine is left out of the classification: an engine selects no arm, so a
+    // manifest that declares both engines, the default naming one, passes.
+    let (rc, _) = lattice(
+        &GOOD_MANIFEST.replace(
+            "\n[dependencies]",
+            "engine-tokio = []\nos-host = []\n\n[dependencies]",
+        ),
+        GOOD_RUNCI,
+        good_decl(),
+    );
+    case(
+        &mut cases,
+        "the two engine features are classified, neither an arm",
+        rc == 0,
     );
     let (rc, why) = lattice(GOOD_MANIFEST, &GOOD_RUNCI.replace(SHM_LEG, ""), good_decl());
     case(
@@ -1642,7 +1688,7 @@ fn cmd_selftest(cx: &Context, report: &mut Report) -> Result<u8, Raised> {
     cases.extend(prose_cases());
     cases.extend(manifest_cases());
     cases.extend(vocabulary_cases());
-    cases.extend(checkout_cases());
+    cases.extend(checkout_cases(cx.tracer()));
     cases.extend(lattice_cases());
     cases.extend(pin_cases());
     let corpus = cx.corpus().map_err(|e| Raised {
@@ -1701,14 +1747,15 @@ fn died(mut report: Report, raised: &Raised) -> Report {
 }
 
 /// `args.<x> or os.environ.get(<var>) or (Path.home() / <leaf>)`, as `str(Path(...))`.
-fn located(given: Option<&str>, var: &str, leaf: &str) -> String {
+fn located(tracer: &Tracer, given: Option<&str>, var: &str, leaf: &str) -> String {
     if let Some(given) = given.filter(|g| !g.is_empty()) {
         return pathlib_str(given);
     }
-    if let Some(set) = std::env::var_os(var).filter(|v| !v.is_empty()) {
+    if let Some(set) = tracer.var_os(var).filter(|v| !v.is_empty()) {
         return pathlib_str(&set.to_string_lossy());
     }
-    let home = std::env::var_os("HOME")
+    let home = tracer
+        .var_os("HOME")
         .map(|h| h.to_string_lossy().to_string())
         .unwrap_or_default();
     if home.is_empty() {
@@ -1725,8 +1772,26 @@ pub struct ZenohCArchiveArm;
 pub const GATE: &dyn Gate = &ZenohCArchiveArm;
 
 impl Gate for ZenohCArchiveArm {
-    fn python(&self) -> &'static str {
-        "scripts/lib/zenoh_c_archive_arm.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/zenoh_c_archive_arm.py")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
+    }
+
+    /// The archive arm the zenoh-c oracle lane derives and requires.
+    #[cfg(test)]
+    fn lane_forms(&self) -> &'static [&'static [&'static str]] {
+        &[&["--derive", "--require"]]
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -1789,8 +1854,9 @@ impl Gate for ZenohCArchiveArm {
             }
         }
         if derive {
-            let dir = located(args.value("ref"), "WZ_ZENOH_C_REF", "zenoh-c-ref");
-            let prefix = located(args.value("prefix"), "WZ_ZENOH_C_PREFIX", ".local");
+            let tracer = cx.tracer();
+            let dir = located(tracer, args.value("ref"), "WZ_ZENOH_C_REF", "zenoh-c-ref");
+            let prefix = located(tracer, args.value("prefix"), "WZ_ZENOH_C_PREFIX", ".local");
             rc |= cmd_derive(cx, &mut report, args.flag("require"), &dir, &prefix);
         }
         report.code = rc;
@@ -1805,6 +1871,12 @@ impl Gate for ZenohCArchiveArm {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "zenoh_c_archive_arm");
+    }
 
     fn all_pass(cases: Cases) {
         let failed: Vec<&str> = cases
@@ -1832,7 +1904,7 @@ mod tests {
 
     #[test]
     fn a_checkout_states_its_version_and_one_off_the_pin_reds() {
-        all_pass(checkout_cases());
+        all_pass(checkout_cases(&Tracer::default()));
     }
 
     #[test]
@@ -1886,16 +1958,26 @@ mod tests {
 
     #[test]
     fn the_lattice_reports_its_population() {
-        let (rc, report, failures) =
-            check_lattice(("m", GOOD_MANIFEST), ("r", GOOD_RUNCI), &|| Ok(good_decl())).unwrap();
+        let (rc, report, failures) = check_lattice(
+            ("m", GOOD_MANIFEST),
+            ("r", GOOD_RUNCI),
+            &fixture_unarmed(),
+            &|| Ok(good_decl()),
+        )
+        .unwrap();
         assert_eq!((rc, failures.len()), (0, 0));
         assert_eq!(
             report,
             ["  archive-arm: 4 arm(s) from 2 axis(es), all additively reachable from the default \
               []; divergence ['zenoh-c-shared-memory'] run by 1 of 2 wz-capi-c test leg(s)"]
         );
-        let raised = check_lattice(("m", "[package]\n"), ("r", GOOD_RUNCI), &|| Ok(good_decl()))
-            .unwrap_err();
+        let raised = check_lattice(
+            ("m", "[package]\n"),
+            ("r", GOOD_RUNCI),
+            &fixture_unarmed(),
+            &|| Ok(good_decl()),
+        )
+        .unwrap_err();
         assert_eq!(raised.line(), "ValueError: m: no [features] table");
     }
 

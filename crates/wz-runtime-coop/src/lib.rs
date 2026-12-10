@@ -158,6 +158,20 @@ pub mod session_runtime;
 #[cfg(feature = "session-unicast")]
 pub mod session_drive;
 
+// The user-password authentication a session's links run in their handshake, built for each link
+// by its side. Documented in its own `//!`. The heap profile's, as the transport that holds it is:
+// under `session-slot` the crate links no `alloc`.
+#[cfg(all(
+    any(feature = "auth-usrpwd", feature = "auth-pubkey"),
+    not(feature = "session-slot")
+))]
+pub mod auth;
+
+// The links a session may hold to one peer, and the multilink extension each link's handshake
+// runs when that is more than one. Documented in its own `//!`. The heap profile's, as `auth`.
+#[cfg(all(feature = "transport-multilink", not(feature = "session-slot")))]
+pub mod peer_links;
+
 // An endpoint's text read into the locator a link opens towards, for every engine over this
 // runtime that dials or listens. Documented in its own `//!`.
 #[cfg(feature = "session-unicast")]
@@ -178,6 +192,32 @@ pub mod ws_link;
 // the stack that opens it beside another's ([`unixpipe_link::UnixpipeLinks`]).
 #[cfg(all(feature = "unixpipe", not(feature = "session-slot")))]
 pub mod unixpipe_link;
+
+// The session's links over a connected socket of a family other than IP's, under the stream
+// link's framing, and the stack that opens a family's beside another's
+// ([`sock_stream_link::SockStreamLinks`]).
+#[cfg(all(
+    any(feature = "unixsock-stream", feature = "vsock"),
+    not(feature = "session-slot")
+))]
+pub mod sock_stream_link;
+
+// The session's link over a Unix-domain stream socket on this host: the sockets a platform
+// connects and listens on ([`unixsock_link::UnixsockOpen`]), as a family of the links above
+// ([`unixsock_link::UnixsockLinks`]).
+#[cfg(all(feature = "unixsock-stream", not(feature = "session-slot")))]
+pub mod unixsock_link;
+
+// The session's link over a vsock socket: the sockets a platform connects and listens on
+// ([`vsock_link::VsockOpen`]), as a family of the links above ([`vsock_link::VsockLinks`]).
+#[cfg(all(feature = "vsock", not(feature = "session-slot")))]
+pub mod vsock_link;
+
+// The session's link over a QUIC connection: the connections a host makes
+// ([`quic_link::QuicOpen`]) under the stream link's framing, each frame written where its priority
+// goes, and the stack that opens it beside another's ([`quic_link::QuicLinks`]).
+#[cfg(all(feature = "quic", not(feature = "session-slot")))]
+pub mod quic_link;
 
 // The multicast groups over raw Ethernet on this engine: the device a platform opens on an
 // interface ([`raweth_group::RawEthOpen`], [`raweth_group::RawEthDevice`]) under the session
@@ -208,6 +248,23 @@ macro_rules! with_heap_link_seams {
 #[macro_export]
 macro_rules! with_heap_link_seams {
     ($($tokens:tt)*) => {};
+}
+
+/// The items given, compiled exactly where `with_heap_link_seams!` compiles none: the other form
+/// of an item a platform crate keeps in both, such as the type a socket holds for the heap
+/// profile's waits and its form that holds nothing, for the same reason that macro is this crate's.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+#[macro_export]
+macro_rules! without_heap_link_seams {
+    ($($tokens:tt)*) => {};
+}
+
+/// See the heap-profile form of this macro: the items given, on a build with no heap profile's link
+/// seams.
+#[cfg(not(all(feature = "alloc", not(feature = "session-slot"))))]
+#[macro_export]
+macro_rules! without_heap_link_seams {
+    ($($tokens:tt)*) => { $($tokens)* };
 }
 
 // The session's link over UDP datagrams, written once for every stack that has BSD-style sockets
@@ -251,6 +308,12 @@ pub mod link_cells;
 // (`stream_link::StreamSocket`), and the batch framing and the driver are here.
 #[cfg(feature = "session-unicast")]
 pub mod stream_link;
+
+// A secure channel as a stream over that link's stream, whatever library seals its records: the
+// library supplies one session and its ciphertext (`tls_stream::SealedChannel`), and the dial,
+// the listener and the moves between the session and the stream below are here.
+#[cfg(feature = "session-unicast")]
+pub mod tls_stream;
 
 // The session's link over one platform socket, whatever its protocol: a datagram socket's flow or
 // a stream's, the one type a session names for a unicast link.

@@ -383,6 +383,13 @@ impl<W: WordCell> RowGate<W> {
         self.word.load(Ordering::Acquire) & STATE == LIVE
     }
 
+    /// The gate's generation: it moves at each placement and at each retire, so two reads that
+    /// answer the same generation found the same link live, or no link, both times. What a holder
+    /// of no handle keeps to tell, later, whether the link it saw is the one the gate holds.
+    pub fn generation(&self) -> u64 {
+        self.word.load(Ordering::Acquire) / STEP
+    }
+
     /// Hold `link` at a new generation and answer its handle. A link the gate still held live is
     /// retired by the placement: every handle on it resolves to nothing from here on.
     ///
@@ -968,6 +975,36 @@ mod tests {
         fn name(&self) -> u32 {
             self.name
         }
+    }
+
+    /// A gate's generation moves at each placement and at each retire, and nowhere else: a read
+    /// between two of them answers what the first answered, and a link placed again is at another
+    /// generation than the one before it. The CONTROL is the gate read twice with nothing placed or
+    /// retired between. Turned red by a generation read off the state's bits, which the second
+    /// placement sets as the first did.
+    #[test]
+    fn a_gates_generation_moves_at_each_placement_and_retire() {
+        let drops = Cell::new(0);
+        let link = counted(1, &drops);
+        let gate: RowGate<Cell<u64>> = RowGate::empty();
+        let empty = gate.generation();
+        assert_eq!(gate.generation(), empty, "CONTROL: nothing moved it");
+        // SAFETY: the gate and the link lie where they lie for the whole test.
+        let _place = unsafe { gate.place(NonNull::from(&link)) };
+        let live = gate.generation();
+        assert_ne!(live, empty, "a placement moves it");
+        assert!(gate.retire());
+        let retired = gate.generation();
+        assert_ne!(retired, live, "a retire moves it");
+        assert!(!gate.retire());
+        assert_eq!(
+            gate.generation(),
+            retired,
+            "a retire of no live link moves nothing"
+        );
+        // SAFETY: as above.
+        let _again = unsafe { gate.place(NonNull::from(&link)) };
+        assert_ne!(gate.generation(), live, "the next link's is another");
     }
 
     /// A gate's handle resolves to the link while the gate holds its generation, and to nothing

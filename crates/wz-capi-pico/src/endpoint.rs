@@ -6,7 +6,6 @@
 //! session of the cooperative engine dials or listens on, and the text pico reports a group's
 //! link by, each put into its sink ([`PieceSink`]).
 
-#[cfg(not(feature = "engine-tokio"))]
 use wz_session_core::endpoint::{read_endpoint, Scheme};
 use wz_session_core::text_out::PieceOut;
 
@@ -14,7 +13,6 @@ use wz_session_core::text_out::PieceOut;
 pub(crate) enum PieceSink<'s, 't> {
     /// Into the locator text a session is handed, which takes no piece once one did not fit:
     /// `fits` is whether every piece so far did.
-    #[cfg(not(feature = "engine-tokio"))]
     Kept {
         kept: &'s mut wz_session_core::locator_directory::LocatorText,
         fits: bool,
@@ -27,7 +25,7 @@ pub(crate) enum PieceSink<'s, 't> {
     #[allow(dead_code)]
     Never(core::convert::Infallible, core::marker::PhantomData<&'t ()>),
     /// Into nothing, its bytes counted.
-    #[cfg(all(test, not(feature = "engine-tokio")))]
+    #[cfg(test)]
     Counted(usize),
 }
 
@@ -37,13 +35,12 @@ impl PieceOut for PieceSink<'_, '_> {
     #[inline(never)]
     fn put(&mut self, piece: &str) {
         match self {
-            #[cfg(not(feature = "engine-tokio"))]
             Self::Kept { kept, fits } => *fits = *fits && keep_piece(kept, piece),
             #[cfg(feature = "connectivity")]
             Self::Lent(out) => wz_session_core::text_out::TextOut::push_str(*out, piece),
             #[cfg(not(feature = "connectivity"))]
             Self::Never(never, _) => match *never {},
-            #[cfg(all(test, not(feature = "engine-tokio")))]
+            #[cfg(test)]
             Self::Counted(len) => *len = len.saturating_add(piece.len()),
         }
     }
@@ -59,7 +56,9 @@ impl PieceOut for PieceSink<'_, '_> {
 /// (`vendor/zenoh-pico/src/protocol/config.c` @ `ret = _Z_ERR_SYSTEM_OUT_OF_MEMORY;`). Judged
 /// before anything is opened, by the reading the engine's text is made by ([`kept_text`]), into a
 /// locator text of the stack that is let go of here.
-#[cfg(not(feature = "engine-tokio"))]
+// Out of line: an open judges each endpoint it was handed through it, and each judgement
+// inlined carried the reading of the scheme and the locator text of its own.
+#[inline(never)]
 pub(crate) fn checked_endpoint(endpoint: &str) -> Result<(), crate::result::ZResult> {
     let scheme = read_endpoint(endpoint).scheme;
     // A text with no scheme is the engine's to refuse, as an endpoint it cannot read.
@@ -79,28 +78,28 @@ pub(crate) fn checked_endpoint(endpoint: &str) -> Result<(), crate::result::ZRes
 /// last arm is `ret = _Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN;`). The cooperative engine dials and
 /// listens on `tcp/` in every build, as pico's TCP link is in every build of it; `udp/` with
 /// pico's unicast UDP link (`link-udp`, `Z_FEATURE_LINK_UDP_UNICAST`), `tls/` with its secure
-/// channel (`tls-mbedtls`), `serial/` with the host's ttys (`transport-link-serial`),
+/// channel (`link-tls`, which Mbed TLS or rustls provides), `serial/` with the host's ttys
+/// (`transport-link-serial`),
 /// `unixpipe/`, which pico has no link for, with the host's named FIFOs
-/// (`transport-link-unixpipe`, on Linux and Android; inert on a host with none), and `ws/` with WebSocket links over the host's TCP
-/// (`transport-link-ws`). A group is no unicast endpoint and is not judged here.
-#[cfg(not(feature = "engine-tokio"))]
+/// (`transport-link-unixpipe`, on Linux, Android and macOS; inert on a host with none), `ws/` with WebSocket links over the host's TCP
+/// (`transport-link-ws`), and `quic/`, which pico has no link for either, with the host's QUIC
+/// connections (`transport-link-quic`). A group is no unicast endpoint and is not judged here.
 fn link_built(scheme: Scheme) -> bool {
     match scheme {
         Scheme::Tcp => true,
         Scheme::Udp => cfg!(feature = "link-udp"),
-        Scheme::Tls => cfg!(feature = "tls-mbedtls"),
+        Scheme::Tls => cfg!(feature = "link-tls"),
         Scheme::Serial => cfg!(feature = "transport-link-serial"),
         Scheme::Ws => cfg!(feature = "transport-link-ws"),
-        Scheme::Unixpipe => cfg!(all(
-            feature = "transport-link-unixpipe",
-            any(target_os = "linux", target_os = "android")
-        )),
-        Scheme::Unnamed
-        | Scheme::Other
-        | Scheme::Quic
-        | Scheme::UnixsockStream
-        | Scheme::Vsock
-        | Scheme::Reth => false,
+        Scheme::Quic => cfg!(feature = "transport-link-quic"),
+        Scheme::Unixpipe => cfg!(all(feature = "transport-link-unixpipe", unix)),
+        Scheme::Unnamed | Scheme::Other | Scheme::UnixsockStream | Scheme::Vsock | Scheme::Reth => {
+            false
+        }
+        // wz's own name of the link of QUIC datagrams, a tag where another crate of the build
+        // carries that link (`wz_core_quic_datagram`), which no switch of this library carries.
+        #[cfg(wz_core_quic_datagram)]
+        Scheme::QuicDatagram => false,
     }
 }
 
@@ -117,7 +116,6 @@ fn link_built(scheme: Scheme) -> bool {
 /// hands the engine, which reads each endpoint by it as it writes the endpoint's row
 /// (`wz_capi_coop::open_source::EndpointReading`), and the one `zext_config_get_device_requires`
 /// reads an endpoint by.
-#[cfg(not(feature = "engine-tokio"))]
 pub(crate) fn engine_text<'t>(
     endpoint: &'t str,
     kept: &'t mut wz_session_core::locator_directory::LocatorText,
@@ -130,7 +128,6 @@ pub(crate) fn engine_text<'t>(
 /// a kept text past `kept`'s room being one past `MAX_LOCATOR_LEN`. The one reading of an
 /// endpoint the check before the open and the text the engine is handed both make: out of line and
 /// generic over nothing, so they cannot read an endpoint differently and the code is one copy.
-#[cfg(not(feature = "engine-tokio"))]
 #[inline(never)]
 fn kept_text<'a>(
     endpoint: &'a str,
@@ -139,7 +136,7 @@ fn kept_text<'a>(
     let view = read_endpoint(endpoint);
     // A `tls/` link's config is its TLS material, read with the session's into the session's
     // (`crate::tls_config`), so the engine is handed the locator alone.
-    #[cfg(feature = "tls-mbedtls")]
+    #[cfg(feature = "link-tls")]
     if view.scheme == Scheme::Tls {
         let read = crate::tls_config::LocatorTls::read(endpoint);
         if read.is_malformed() {
@@ -182,13 +179,12 @@ fn kept_text<'a>(
 /// `piece` appended to `kept` with one copy; `false`, and `kept` as it was, when it has no room
 /// for it. Out of line: the text is written a piece at a time, and each piece of each pair would
 /// carry the copy of its own.
-#[cfg(not(feature = "engine-tokio"))]
 #[inline(never)]
 fn keep_piece(kept: &mut wz_session_core::locator_directory::LocatorText, piece: &str) -> bool {
     wz_session_core::bounded::push_text(kept, piece).is_ok()
 }
 
-#[cfg(all(test, not(feature = "engine-tokio")))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::prelude::*;
@@ -311,7 +307,7 @@ mod tests {
     /// material the open reads apart, and refused as pico refuses it when a pair before the first
     /// unknown key has no `=`. Turned red by a `tls/` endpoint handed over as written, which the
     /// engine refuses for its config.
-    #[cfg(feature = "tls-mbedtls")]
+    #[cfg(feature = "link-tls")]
     #[test]
     fn a_tls_endpoint_is_handed_over_as_its_locator() {
         for (written, expected) in [
@@ -408,7 +404,7 @@ mod tests {
         assert_eq!(checked_endpoint(malformed), Err(Z_ERR_CONFIG_INVALID_VALUE));
         assert_eq!(engine_string(malformed), malformed);
         let tls = "tls/127.0.0.1:9000#root_ca_certificate=x";
-        let (tls_checked, tls_handed) = if cfg!(feature = "tls-mbedtls") {
+        let (tls_checked, tls_handed) = if cfg!(feature = "link-tls") {
             (Ok(()), "tls/127.0.0.1:9000")
         } else {
             (Err(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN), tls)
@@ -423,7 +419,7 @@ mod tests {
     /// build opens, or by a built one refused.
     #[test]
     fn a_scheme_without_a_link_in_this_build_is_unknown() {
-        for unknown in ["quic/127.0.0.1:7447", "reth/eth0", "tlsx/127.0.0.1:7447"] {
+        for unknown in ["vsock/2:7447", "reth/eth0", "tlsx/127.0.0.1:7447"] {
             assert_eq!(
                 checked_endpoint(unknown),
                 Err(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
@@ -435,18 +431,16 @@ mod tests {
         }
         for (endpoint, built) in [
             ("udp/127.0.0.1:7447", cfg!(feature = "link-udp")),
-            ("tls/127.0.0.1:7447", cfg!(feature = "tls-mbedtls")),
+            ("tls/127.0.0.1:7447", cfg!(feature = "link-tls")),
             (
                 "serial//dev/ttyS0#baudrate=9600",
                 cfg!(feature = "transport-link-serial"),
             ),
             ("ws/127.0.0.1:7447", cfg!(feature = "transport-link-ws")),
+            ("quic/127.0.0.1:7447", cfg!(feature = "transport-link-quic")),
             (
                 "unixpipe//tmp/wz-pipe#file_mask=384",
-                cfg!(all(
-                    feature = "transport-link-unixpipe",
-                    any(target_os = "linux", target_os = "android")
-                )),
+                cfg!(all(feature = "transport-link-unixpipe", unix)),
             ),
         ] {
             let expected = if built {

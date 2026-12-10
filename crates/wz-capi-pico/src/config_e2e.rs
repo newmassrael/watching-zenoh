@@ -1,0 +1,798 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! `zext/e2e` of a config's document: the deployment's message catalog and the node the program
+//! runs as (`docs/design/pico-config-e2e.md`), and what a session opened from the config makes of
+//! it. For each protected message the node publishes, a frame writer on one stream and the room
+//! its frames are written in; for each it subscribes to, a judge; and in a build with
+//! `e2e-supervision`, one reception supervisor over the streams the catalog supervises.
+//!
+//! The session's engine asks the table once for each sample it hands out
+//! (`wz_session_core::sink::SampleJudge::judge`), so every subscriber reads one verdict, which
+//! `zext_sample_get_e2e_verdict` writes; the session's puts and its publishers' ask it for the
+//! frame they put (`SampleJudge::protect`). The table is the session's, so it is the core
+//! library's in either form of it.
+//!
+//! Every frame writer, judge, room and supervisor row is made at the open; a put and a reception
+//! after it allocate nothing.
+
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicUsize, Ordering};
+
+use wz_app_frame::e2e_receiver::{Receiver, Verdict};
+use wz_app_frame::e2e_stream_sender::{Rollover, SenderOptions, StreamSender};
+use wz_app_frame::message_catalog::{limits_lent, Catalog, LentRows, Message};
+use wz_host_sync::Mutex;
+use wz_session_core::frame_verdict::ProtectRefused;
+use wz_session_core::sample::SampleKind;
+use wz_session_core::sink::{SampleJudge, SampleRef};
+
+use crate::result::{
+    ZResult, ZEXT_ERR_NOT_FOUND, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE,
+    Z_ERR_NULL, Z_OK,
+};
+
+/// The most sender slots a judge keeps: what the process's runtime lends one under the build's
+/// `E2E_SENDER_SLOTS`, and none in a build without `e2e-sender-demux`, whose judge keeps one
+/// stream.
+fn slot_limit() -> usize {
+    if cfg!(feature = "e2e-sender-demux") {
+        wz_session_core::process_limits::snapshot::take().e2e_sender_slots
+    } else {
+        0
+    }
+}
+
+/// What `zext/e2e` states, read when the document is applied: the catalog, judged against the
+/// rows the process's runtime lends as `zext_message_catalog_new` judges one, and the node,
+/// one the catalog names. A config keeps it and its clones share it.
+pub(crate) struct E2eStatement {
+    catalog: Catalog,
+    node: usize,
+}
+
+impl E2eStatement {
+    /// The statement of `node` and the catalog's text `catalog`, or `None` for a catalog the
+    /// catalog's reader refuses or a node it does not name, the member's path and the reason
+    /// logged.
+    pub(crate) fn read(node: &str, catalog: &str) -> Option<Self> {
+        let rows = wz_session_core::process_limits::snapshot::take();
+        let catalog = match Catalog::parse(catalog, limits_lent(LentRows::of(&rows))) {
+            Ok(catalog) => catalog,
+            Err(why) => {
+                wz_session_core::diag_error!("zext/e2e/catalog: {}", why);
+                return None;
+            }
+        };
+        let Some(node_index) = catalog.node_index(node) else {
+            wz_session_core::diag_error!("zext/e2e/node: the catalog names no node {:?}", node);
+            return None;
+        };
+        Some(Self {
+            catalog,
+            node: node_index,
+        })
+    }
+
+    /// Whether a session can be opened under the statement: its table made once and dropped, so
+    /// a document applied is one every open of its config makes a table of. `Err` with what
+    /// [`SessionE2e::make`] answers.
+    pub(crate) fn judged(&self) -> Result<(), ZResult> {
+        SessionE2e::make(self).map(drop)
+    }
+}
+
+/// Why this form of the library does not run the protection of `message`, which the node
+/// publishes or subscribes to (`subscribes`): the member of the message's entry that asks for
+/// what it does not take, and the reason. `max_bytes` is the `frame.max_bytes` its profile
+/// states.
+fn not_taken(
+    message: &Message,
+    subscribes: bool,
+    max_bytes: Option<usize>,
+) -> Option<(&'static str, &'static str)> {
+    if !message.instance_key.is_empty() {
+        return Some((
+            "/instance_key",
+            "a put states no instance, so a message of instances is not protected by the session",
+        ));
+    }
+    if message.segment_profile.is_some() {
+        return Some((
+            "/segment_profile",
+            "a message sent in segments is not protected by the session",
+        ));
+    }
+    if subscribes && !message.senders.is_empty() && !cfg!(feature = "e2e-sender-demux") {
+        return Some((
+            "/senders",
+            "a judge whose slots are bound to senders needs e2e-sender-demux",
+        ));
+    }
+    if max_bytes.is_none() {
+        return Some((
+            "/protection/profile",
+            "the profile states no frame.max_bytes, which sizes the room its frames are written in",
+        ));
+    }
+    None
+}
+
+/// A refusal of the table: the message, the member and the reason logged, and the code.
+fn refused(code: ZResult, message: usize, member: &str, why: &dyn core::fmt::Display) -> ZResult {
+    wz_session_core::diag_error!("zext/e2e/catalog/messages/{}{}: {}", message, member, why);
+    code
+}
+
+/// The frame writer of a message the node publishes, and the room its frames are written in.
+struct Sending {
+    sender: StreamSender,
+    room: Box<[u8]>,
+}
+
+/// A message the node publishes.
+struct SendRow {
+    key: Box<str>,
+    sending: Mutex<Sending>,
+    /// The thread that holds `sending`, 0 for none: a put on the message from inside the delivery
+    /// of one on the same thread would wait for itself.
+    holder: AtomicUsize,
+}
+
+/// The mark that the calling thread holds a send row, taken off when the row is let go of.
+struct Holding<'a>(&'a AtomicUsize);
+
+impl Drop for Holding<'_> {
+    fn drop(&mut self) {
+        self.0.store(0, Ordering::Relaxed);
+    }
+}
+
+impl SendRow {
+    /// `payload` protected on the row's stream and handed to `send`, with the row held until
+    /// `send` returns.
+    fn protect(&self, payload: &[u8], send: &mut dyn FnMut(&[u8])) -> Result<(), ProtectRefused> {
+        let thread = wz_host_sync::current_thread();
+        // Only the thread that holds the row writes its own number here, so a thread reads its
+        // own number only while it holds the row.
+        if self.holder.load(Ordering::Relaxed) == thread {
+            return Err(ProtectRefused::Reentered);
+        }
+        let mut sending = self.sending.lock();
+        self.holder.store(thread, Ordering::Relaxed);
+        let _holding = Holding(&self.holder);
+        let Sending { sender, room } = &mut *sending;
+        let written = sender
+            .protect_into(0, payload, room)
+            .map_err(|_| ProtectRefused::Frame)?;
+        send(room.get(..written.len).unwrap_or_default());
+        Ok(())
+    }
+}
+
+/// A message the node subscribes to.
+struct ReceiveRow {
+    key: Box<str>,
+    receiver: Mutex<Receiver>,
+    /// The supervisor's number of each of the judge's streams, in their order; none for a
+    /// message the catalog does not supervise.
+    #[cfg(feature = "e2e-supervision")]
+    streams: Box<[u32]>,
+}
+
+/// The row of `key` among `rows`, which are sorted by key.
+fn row_of<'a, R>(rows: &'a [R], key: &str, key_of: impl Fn(&R) -> &str) -> Option<&'a R> {
+    rows.binary_search_by(|row| key_of(row).cmp(key))
+        .ok()
+        .and_then(|at| rows.get(at))
+}
+
+/// Whether a verdict marks its stream received: an intact frame that is new on its stream.
+#[cfg(feature = "e2e-supervision")]
+fn received(verdict: &Verdict) -> bool {
+    use wz_app_frame::e2e_receiver::Status;
+    verdict.failed == 0
+        && matches!(
+            verdict.status,
+            Status::Ok | Status::First | Status::OutOfRange
+        )
+}
+
+/// What a session runs of `zext/e2e`: made at its open, from the config's statement.
+pub(crate) struct SessionE2e {
+    sends: Box<[SendRow]>,
+    receives: Box<[ReceiveRow]>,
+    /// The instant the judges' milliseconds count from.
+    opened: wz_host_sync::Instant,
+    #[cfg(feature = "e2e-supervision")]
+    supervision: Option<Supervision>,
+}
+
+impl SessionE2e {
+    /// The table of `statement`'s node. `ZEXT_ERR_UNSUPPORTED` for a protected message of the
+    /// node this form does not take ([`not_taken`]); `Z_ERR_CONFIG_INVALID_VALUE` for a frame
+    /// writer, a judge or a supervisor that is refused. Each refusal logs the message's path and
+    /// the reason.
+    pub(crate) fn make(statement: &E2eStatement) -> Result<Self, ZResult> {
+        let (catalog, node) = (&statement.catalog, statement.node);
+        let mut sends = Vec::new();
+        let mut receives = Vec::new();
+        #[cfg(feature = "e2e-supervision")]
+        let mut supervised = Vec::new();
+        #[cfg(feature = "e2e-supervision")]
+        let mut value_cell = 0usize;
+        for (index, message) in catalog.messages().iter().enumerate() {
+            let Some(protection) = message.protection.as_ref() else {
+                continue;
+            };
+            let publishes = message.publishers.contains(&node);
+            let subscribes = message.subscribers.contains(&node);
+            if !publishes && !subscribes {
+                continue;
+            }
+            let max_bytes = catalog
+                .e2e_profile(protection.profile)
+                .map_err(|why| refused(Z_ERR_CONFIG_INVALID_VALUE, index, "/protection", &why))?
+                .frame()
+                .max_bytes;
+            if let Some((member, why)) = not_taken(message, subscribes, max_bytes) {
+                return Err(refused(ZEXT_ERR_UNSUPPORTED, index, member, &why));
+            }
+            let max_bytes = max_bytes.unwrap_or_default();
+            let invalid =
+                |why: &dyn core::fmt::Display| refused(Z_ERR_CONFIG_INVALID_VALUE, index, "", why);
+            if publishes {
+                // A session runs for as long as the program does: its streams count on past the
+                // largest value, which the judges read as a step of one.
+                let options = SenderOptions {
+                    rollover: Rollover::Wrap,
+                    ..SenderOptions::default()
+                };
+                let sender = catalog
+                    .sender(index, node, options)
+                    .map_err(|why| invalid(&why))?;
+                sends.push(SendRow {
+                    key: message.key_expr.as_str().into(),
+                    sending: Mutex::new(Sending {
+                        sender,
+                        room: alloc::vec![0u8; max_bytes].into_boxed_slice(),
+                    }),
+                    holder: AtomicUsize::new(0),
+                });
+            }
+            if subscribes {
+                let receiver = catalog
+                    .receiver(index, node, slot_limit())
+                    .map_err(|why| invalid(&why))?;
+                #[cfg(feature = "e2e-supervision")]
+                {
+                    let rows = match catalog.supervision_rows(index, node) {
+                        Ok(rows) => rows,
+                        Err(wz_app_frame::message_catalog::HandleError::NotSupervised) => {
+                            Vec::new()
+                        }
+                        Err(why) => return Err(invalid(&why)),
+                    };
+                    if !rows.is_empty() {
+                        value_cell = value_cell.max(max_bytes);
+                    }
+                    supervised.push(rows);
+                }
+                receives.push(ReceiveRow {
+                    key: message.key_expr.as_str().into(),
+                    receiver: Mutex::new(receiver),
+                    #[cfg(feature = "e2e-supervision")]
+                    streams: Box::default(),
+                });
+            }
+        }
+        #[cfg(feature = "e2e-supervision")]
+        let supervision = match Supervision::over(
+            catalog.supervision_start_delay_ms(),
+            &supervised,
+            value_cell,
+        ) {
+            Ok(Some((supervision, numbers))) => {
+                for (row, numbers) in receives.iter_mut().zip(numbers) {
+                    row.streams = numbers;
+                }
+                Some(supervision)
+            }
+            Ok(None) => None,
+            Err(code) => {
+                wz_session_core::diag_error!(
+                    "zext/e2e/catalog: the supervisor of its streams is refused ({})",
+                    code
+                );
+                return Err(Z_ERR_CONFIG_INVALID_VALUE);
+            }
+        };
+        sends.sort_unstable_by(|a, b| Ord::cmp(&*a.key, &*b.key));
+        receives.sort_unstable_by(|a, b| Ord::cmp(&*a.key, &*b.key));
+        Ok(Self {
+            sends: sends.into_boxed_slice(),
+            receives: receives.into_boxed_slice(),
+            opened: wz_host_sync::Instant::now(),
+            #[cfg(feature = "e2e-supervision")]
+            supervision,
+        })
+    }
+
+    /// The milliseconds since the open, which the judges read silences in.
+    fn now_ms(&self) -> u64 {
+        u64::try_from(self.opened.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// The session's supervisor, for a node the catalog supervises a stream of.
+    #[cfg(feature = "e2e-supervision")]
+    pub(crate) fn supervisor(
+        &self,
+    ) -> Option<*mut crate::stream_supervision::zext_loaned_stream_supervisor_t> {
+        self.supervision.as_ref().map(Supervision::loan)
+    }
+
+    /// Mark the stream of `row` that `verdict` judged `frame` in as received, with the frame as
+    /// its last value.
+    #[cfg(feature = "e2e-supervision")]
+    fn mark_received(&self, row: &ReceiveRow, verdict: &Verdict, frame: &[u8]) {
+        let (Some(supervision), Some(stream)) = (self.supervision.as_ref(), verdict.stream) else {
+            return;
+        };
+        let Some(&number) = row.streams.get(stream) else {
+            return;
+        };
+        if !received(verdict) {
+            return;
+        }
+        // A frame longer than the supervisor's value cell is still a reception, which the door
+        // records before it answers `Z_ERR_OVERFLOW`.
+        // SAFETY: the supervisor lives as long as the table, and `frame` is readable for its
+        // length.
+        let _ = unsafe {
+            crate::stream_supervision::zext_stream_supervisor_received(
+                supervision.loan(),
+                number,
+                frame.as_ptr(),
+                frame.len(),
+            )
+        };
+    }
+}
+
+impl SampleJudge for SessionE2e {
+    fn judge(&self, sample: &SampleRef<'_>) -> Option<Verdict> {
+        // A delete carries no frame.
+        if sample.kind != SampleKind::Put {
+            return None;
+        }
+        let row = row_of(&self.receives, sample.keyexpr, |row| &*row.key)?;
+        let now = self.now_ms();
+        // A frame whose counter does not fit the judge is of no stream of the message.
+        let verdict = row.receiver.lock().receive(0, sample.payload, now).ok()?;
+        #[cfg(feature = "e2e-supervision")]
+        self.mark_received(row, &verdict, sample.payload);
+        Some(verdict)
+    }
+
+    fn protect(
+        &self,
+        keyexpr: &str,
+        payload: &[u8],
+        send: &mut dyn FnMut(&[u8]),
+    ) -> Result<(), ProtectRefused> {
+        match row_of(&self.sends, keyexpr, |row| &*row.key) {
+            Some(row) => row.protect(payload, send),
+            None => {
+                send(payload);
+                Ok(())
+            }
+        }
+    }
+}
+
+/// The session's reception supervisor and the storage it was lent, which it owns until it is
+/// dropped, before them.
+#[cfg(feature = "e2e-supervision")]
+struct Supervision {
+    supervisor: crate::stream_supervision::zext_owned_stream_supervisor_t,
+    _slots: Box<[core::mem::MaybeUninit<crate::stream_supervision::zext_stream_slot_t>]>,
+    _values: Box<[u8]>,
+}
+
+// SAFETY: the supervisor is reached through its doors alone, each of which runs under its lock,
+// from any thread.
+#[cfg(feature = "e2e-supervision")]
+unsafe impl Send for Supervision {}
+// SAFETY: as for `Send`.
+#[cfg(feature = "e2e-supervision")]
+unsafe impl Sync for Supervision {}
+
+/// The numbers of each message's streams, a list for each message in the order of its rows.
+#[cfg(feature = "e2e-supervision")]
+type MessageStreams = Vec<Box<[u32]>>;
+
+#[cfg(feature = "e2e-supervision")]
+impl Supervision {
+    /// A supervisor over `rows`, each the rows of one message, started `start_delay_ms` after its
+    /// first poll and keeping last values of `value_cell` bytes where the build keeps them, with
+    /// the numbers of each message's streams in the same order; `None` for no row. `Err` with a
+    /// code of the supervisor's doors.
+    fn over(
+        start_delay_ms: u32,
+        rows: &[Vec<wz_app_frame::message_catalog::StreamRow>],
+        value_cell: usize,
+    ) -> Result<Option<(Self, MessageStreams)>, ZResult> {
+        use crate::stream_supervision::{
+            zext_owned_stream_supervisor_t, zext_stream_slot_t, zext_stream_supervisor_add,
+            zext_stream_supervisor_new,
+        };
+        let count = rows.iter().map(Vec::len).sum::<usize>();
+        if count == 0 {
+            return Ok(None);
+        }
+        let mut slots = Box::<[zext_stream_slot_t]>::new_uninit_slice(count);
+        let mut values = if crate::stream_supervision::keeps_values() {
+            alloc::vec![0u8; count.checked_mul(value_cell).ok_or(Z_EINVAL)?].into_boxed_slice()
+        } else {
+            Box::default()
+        };
+        let mut supervisor = zext_owned_stream_supervisor_t {
+            handle: core::ptr::null_mut(),
+        };
+        // SAFETY: `slots` holds `count` rows and `values` `count` cells of `value_cell` bytes
+        // where the build keeps values, both lent to the supervisor, which the returned value
+        // drops before them; no time base, so the host's clock.
+        let code = unsafe {
+            zext_stream_supervisor_new(
+                &mut supervisor,
+                slots.as_mut_ptr().cast::<zext_stream_slot_t>(),
+                count,
+                values.as_mut_ptr(),
+                value_cell,
+                start_delay_ms,
+                core::ptr::null(),
+            )
+        };
+        if code != Z_OK {
+            return Err(code);
+        }
+        let held = Self {
+            supervisor,
+            _slots: slots,
+            _values: values,
+        };
+        let mut numbers = Vec::with_capacity(rows.len());
+        for streams in rows {
+            let mut these = Vec::with_capacity(streams.len());
+            for row in streams {
+                let mut stream = 0u32;
+                // SAFETY: the supervisor `held` holds, and a number of this frame.
+                let code = unsafe {
+                    zext_stream_supervisor_add(
+                        held.loan(),
+                        row.period_ms,
+                        row.factor,
+                        row.sender,
+                        row.awaited,
+                        &mut stream,
+                    )
+                };
+                if code != Z_OK {
+                    return Err(code);
+                }
+                these.push(stream);
+            }
+            numbers.push(these.into_boxed_slice());
+        }
+        Ok(Some((held, numbers)))
+    }
+
+    /// The supervisor, loaned: a pointer cast, as its doors' loans are. Its doors that change it
+    /// write behind its handle, under its lock, and never the handle itself.
+    fn loan(&self) -> *mut crate::stream_supervision::zext_loaned_stream_supervisor_t {
+        core::ptr::addr_of!(self.supervisor)
+            .cast_mut()
+            .cast::<crate::stream_supervision::zext_loaned_stream_supervisor_t>()
+    }
+}
+
+#[cfg(feature = "e2e-supervision")]
+impl Drop for Supervision {
+    fn drop(&mut self) {
+        use crate::stream_supervision::{zext_stream_supervisor_drop, zext_stream_supervisor_move};
+        // SAFETY: the supervisor this value made, dropped once, before the storage it was lent.
+        unsafe { zext_stream_supervisor_drop(zext_stream_supervisor_move(&mut self.supervisor)) };
+    }
+}
+
+/// A put of `payload` on `keyexpr` through the session's judge `judge`: `put` is handed the frame
+/// that protects it, or the payload on a key the judge does not protect, and its code answered.
+/// `Z_EINVAL` for a frame the judge refused and `ZEXT_ERR_UNSUPPORTED` for a put made inside the
+/// delivery of one on the same message, nothing put.
+pub(crate) fn put_protected(
+    judge: &wz_capi_coop::SessionSampleJudge,
+    keyexpr: &str,
+    payload: &[u8],
+    put: impl FnOnce(&[u8]) -> ZResult,
+) -> ZResult {
+    let mut put = Some(put);
+    let mut code = Z_OK;
+    let protected = judge.0.protect(keyexpr, payload, &mut |frame| {
+        if let Some(put) = put.take() {
+            code = put(frame);
+        }
+    });
+    match protected {
+        Ok(()) => code,
+        Err(ProtectRefused::Frame) => Z_EINVAL,
+        Err(ProtectRefused::Reentered) => ZEXT_ERR_UNSUPPORTED,
+    }
+}
+
+/// The verdict the session's judge gave `sample`, written to `out`: `Z_OK`;
+/// `ZEXT_ERR_NOT_FOUND` for a sample of a key no protected message of the node names, a delete,
+/// a frame of no stream of its message, a sample of a session whose config states no `zext/e2e`
+/// and a sample kept past its callback, `out` zeroed; `Z_EINVAL` for a `struct_size` of `out`
+/// short of the struct, nothing written; `Z_ERR_NULL` for a null `sample` or `out`.
+///
+/// # Safety
+/// `sample` is null or a loaned sample of this library; `out` is null or a struct of
+/// `struct_size` writable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn zext_sample_get_e2e_verdict(
+    sample: *const crate::pubsub::z_loaned_sample_t,
+    out: *mut crate::e2e_verdict::zext_e2e_verdict_t,
+) -> ZResult {
+    use crate::e2e_verdict::{to_c, zext_e2e_verdict_t};
+    crate::ffi::guarded(|| {
+        let out = match crate::sized::Out::of(out) {
+            Ok(out) => out,
+            Err(code) => return code,
+        };
+        out.put(&zext_e2e_verdict_t::default());
+        let Some(marshal) = crate::pubsub::sample_marshal(sample) else {
+            return Z_ERR_NULL;
+        };
+        match marshal.verdict() {
+            Some(verdict) => {
+                out.put(&to_c(verdict));
+                Z_OK
+            }
+            None => ZEXT_ERR_NOT_FOUND,
+        }
+    })
+}
+
+/// The reception supervisor of the session `session` was opened with, which supervises the
+/// streams the catalog of its config's `zext/e2e` supervises for the node: the program sets its
+/// loss callback, its condition and the senders present, and polls it, with the supervisor's own
+/// doors, as it would one it made. The session keeps it until it is dropped. NULL for a null
+/// session and one whose node receives no supervised stream.
+///
+/// # Safety
+/// `session` is null or a loaned session of this library.
+#[cfg(feature = "e2e-supervision")]
+#[no_mangle]
+pub unsafe extern "C" fn zext_session_get_stream_supervisor(
+    session: *const crate::session::z_loaned_session_t,
+) -> *mut crate::stream_supervision::zext_loaned_stream_supervisor_t {
+    crate::ffi::guard_val(|| {
+        crate::session::session_handle(session)
+            .and_then(|handle| handle.ext.e2e.as_deref())
+            .and_then(SessionE2e::supervisor)
+            .unwrap_or(core::ptr::null_mut())
+    })
+}
+
+/// A synthetic catalog of two nodes and three messages, each published by `src` and received by
+/// `dst`: two protected under a profile of a three-byte header whose frames hold at most 16
+/// bytes, the first supervised, and one not protected. Every name and value is made up.
+#[cfg(test)]
+pub(crate) const SYNTHETIC_CATALOG: &str = r#"{
+  nodes: [{name: 'src'}, {name: 'dst'}],
+  e2e_profiles: {
+    ev: {name: 'ev',
+         fields: [{name: 'crc', bytes: 1}, {name: 'counter', bytes: 1},
+                  {name: 'length', bytes: 1}],
+         crc: {field: 'crc', width: 8, poly: '0x2F', init: '0xFF', refin: false, refout: false,
+               xorout: '0x00', cover: ['counter', 'length', '@payload']},
+         length: {field: 'length', counts: 'frame'},
+         counter: {field: 'counter', max_gap: 2, timeout_ms: 50},
+         frame: {max_bytes: 16}},
+  },
+  messages: [
+    {key_expr: 'demo/e2e/a', id: 1, publishers: ['src'], subscribers: ['dst'], period_ms: 10,
+     protection: {profile: 'ev', values: {}}, supervision: {factor: 3}},
+    {key_expr: 'demo/e2e/b', id: 2, publishers: ['src'], subscribers: ['dst'],
+     protection: {profile: 'ev', values: {}}},
+    {key_expr: 'demo/plain', id: 3, publishers: ['src'], subscribers: ['dst']},
+  ],
+}"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+    use wz_app_frame::e2e_receiver::Status;
+    use wz_session_core::reliability::Reliability;
+
+    fn statement(node: &str) -> E2eStatement {
+        E2eStatement::read(node, SYNTHETIC_CATALOG).expect("the catalog and the node are read")
+    }
+
+    fn table(node: &str) -> SessionE2e {
+        SessionE2e::make(&statement(node)).expect("the table is made")
+    }
+
+    /// What the table hands a put of `payload` on `key` to send, or its refusal.
+    fn put(table: &SessionE2e, key: &str, payload: &[u8]) -> Result<Vec<u8>, ProtectRefused> {
+        let mut sent = Vec::new();
+        table
+            .protect(key, payload, &mut |frame| sent.extend_from_slice(frame))
+            .map(|()| sent)
+    }
+
+    fn received<'a>(key: &'a str, frame: &'a [u8]) -> SampleRef<'a> {
+        SampleRef::new(key, frame, SampleKind::Put, Reliability::Reliable)
+    }
+
+    /// A put of the publishing node on a protected key is the frame that protects it, which the
+    /// receiving node's table judges, the first frame as the baseline and the next as the next of
+    /// its stream; a key the catalog does not protect is put and handed out as it is, with no
+    /// verdict, and so is a delete. Turned red by a put that sends the payload bare
+    /// (`SessionE2e::protect`), a judge of the wrong message (`row_of`) or one that judges a
+    /// delete.
+    #[test]
+    fn a_put_on_a_protected_key_is_the_frame_the_receiving_node_judges() {
+        let (src, dst) = (table("src"), table("dst"));
+        let first = put(&src, "demo/e2e/a", b"v").expect("protected");
+        assert_eq!(first.len(), 4, "the header and the payload");
+        let verdict = dst.judge(&received("demo/e2e/a", &first)).expect("judged");
+        assert_eq!(
+            (
+                verdict.status,
+                verdict.counter,
+                verdict.payload_offset,
+                verdict.payload_bytes
+            ),
+            (Status::First, Some(0), 3, 1)
+        );
+        let next = put(&src, "demo/e2e/a", b"w").expect("protected");
+        let verdict = dst.judge(&received("demo/e2e/a", &next)).expect("judged");
+        assert_eq!((verdict.status, verdict.counter), (Status::Ok, Some(1)));
+        let other = put(&src, "demo/e2e/b", b"x").expect("protected");
+        assert_eq!(
+            dst.judge(&received("demo/e2e/b", &other)).map(|v| v.status),
+            Some(Status::First),
+            "each message has a stream of its own"
+        );
+
+        assert_eq!(put(&src, "demo/plain", b"p"), Ok(vec![b'p']));
+        assert_eq!(dst.judge(&received("demo/plain", b"p")), None);
+        let delete = SampleRef::new("demo/e2e/a", b"", SampleKind::Del, Reliability::Reliable);
+        assert_eq!(dst.judge(&delete), None, "a delete carries no frame");
+        assert_eq!(
+            src.judge(&received("demo/e2e/a", &first)),
+            None,
+            "a node that only publishes the message judges none of it"
+        );
+    }
+
+    /// A payload whose frame the profile's `frame.max_bytes` does not admit is refused, nothing
+    /// is sent and no counter value is taken: the next put carries the first. Turned red by a
+    /// refusal that sends, or a room sized past the profile's bound.
+    #[test]
+    fn a_payload_past_the_frame_bound_is_refused_and_takes_no_counter() {
+        let (src, dst) = (table("src"), table("dst"));
+        let mut sent = false;
+        assert_eq!(
+            src.protect("demo/e2e/a", &[0u8; 14], &mut |_| sent = true),
+            Err(ProtectRefused::Frame)
+        );
+        assert!(!sent, "nothing is sent");
+        let frame = put(&src, "demo/e2e/a", &[0u8; 13]).expect("16 bytes is the bound");
+        assert_eq!(frame.len(), 16);
+        assert_eq!(
+            dst.judge(&received("demo/e2e/a", &frame))
+                .and_then(|v| v.counter),
+            Some(0)
+        );
+    }
+
+    /// A put on a message made from inside the sending of one on the same message, on the same
+    /// thread, is refused rather than wait for itself; one on another message is sent, and the
+    /// message is put again once the first send returned. Turned red by a row whose holder is not
+    /// marked, which deadlocks here, or not cleared, which refuses the last put.
+    #[test]
+    fn a_put_inside_the_sending_of_one_on_the_same_message_is_refused() {
+        let src = table("src");
+        let mut inner = None;
+        let mut other = None;
+        src.protect("demo/e2e/a", b"v", &mut |_| {
+            inner = Some(src.protect("demo/e2e/a", b"w", &mut |_| {}));
+            other = Some(put(&src, "demo/e2e/b", b"x").map(|_| ()));
+        })
+        .expect("protected");
+        assert_eq!(inner, Some(Err(ProtectRefused::Reentered)));
+        assert_eq!(other, Some(Ok(())));
+        assert!(put(&src, "demo/e2e/a", b"y").is_ok());
+    }
+
+    /// Each shape of a protected message this form does not take is named by the member that
+    /// asks for it, and one that asks for none is taken. Turned red by a shape `not_taken` lets
+    /// through.
+    #[test]
+    fn the_shapes_this_form_does_not_take_are_named() {
+        let catalog = statement("src").catalog;
+        let protected = catalog.messages()[0].clone();
+        assert_eq!(not_taken(&protected, true, Some(16)), None);
+        assert_eq!(
+            not_taken(&protected, true, None).map(|(member, _)| member),
+            Some("/protection/profile")
+        );
+
+        let keyed = Catalog::parse(
+            "{nodes: [{name: 'a'}], messages: [{key_expr: 'k/one', id: 1, publishers: ['a'], \
+             subscribers: [], instance_key: [{field: 'zone', values: [1, 2]}]}]}",
+            limits_lent(LentRows {
+                messages: 4,
+                ..LentRows::of(&wz_session_core::process_limits::ProcessRows::BUILD)
+            }),
+        )
+        .expect("a catalog of an instance key");
+        let mut instances = protected.clone();
+        instances.instance_key = keyed.messages()[0].instance_key.clone();
+        assert_eq!(
+            not_taken(&instances, false, Some(16)).map(|(member, _)| member),
+            Some("/instance_key")
+        );
+
+        let mut segmented = protected.clone();
+        segmented.segment_profile = Some(0);
+        assert_eq!(
+            not_taken(&segmented, false, Some(16)).map(|(member, _)| member),
+            Some("/segment_profile")
+        );
+
+        let mut bound = protected.clone();
+        bound.senders = vec![wz_app_frame::message_catalog::Sender { node: 0, id: 1 }];
+        assert_eq!(
+            not_taken(&bound, false, Some(16)),
+            None,
+            "a node that only publishes keeps no slot"
+        );
+        #[cfg(not(feature = "e2e-sender-demux"))]
+        assert_eq!(
+            not_taken(&bound, true, Some(16)).map(|(member, _)| member),
+            Some("/senders")
+        );
+        #[cfg(feature = "e2e-sender-demux")]
+        assert_eq!(not_taken(&bound, true, Some(16)), None);
+    }
+
+    /// A node the catalog does not name, and a catalog its reader refuses, are no statement.
+    #[test]
+    fn a_node_not_named_and_a_refused_catalog_are_not_read() {
+        assert!(E2eStatement::read("nowhere", SYNTHETIC_CATALOG).is_none());
+        assert!(E2eStatement::read("src", "{nodes: 1}").is_none());
+        assert!(statement("dst").judged().is_ok());
+    }
+
+    /// The receiving node's table holds one supervisor, with a stream for the supervised message
+    /// alone; a node that receives no supervised stream holds none. Turned red by a supervisor
+    /// made for a message the catalog does not supervise, or numbers given to the wrong row.
+    #[cfg(feature = "e2e-supervision")]
+    #[test]
+    fn the_receiving_node_supervises_the_streams_the_catalog_supervises() {
+        let (src, dst) = (table("src"), table("dst"));
+        assert!(src.supervisor().is_none());
+        assert!(dst.supervisor().is_some());
+        let streams = |key: &str| {
+            row_of(&dst.receives, key, |row| &*row.key)
+                .map(|row| row.streams.len())
+                .expect("a row")
+        };
+        assert_eq!((streams("demo/e2e/a"), streams("demo/e2e/b")), (1, 0));
+    }
+}

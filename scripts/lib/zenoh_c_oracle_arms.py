@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The gate is its port, run as scripts/wz-verify.sh zenoh_c_oracle_arms by
+# every caller of the gate. This file stays for the modules that import it
+# until they are ported: lib/zenoh_c_census_arm_reach.py.
 
 """R2281 (no register item) — TWO ORACLES AT THE SAME ARM MEASURE ONE THING TWICE.
 
@@ -76,7 +80,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-sys.path.insert(0, str(REPO_ROOT / "scripts" / "lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import zenoh_c_archive_arm as _archive  # noqa: E402
 
 ARMS = _archive.ARMS
@@ -228,7 +232,7 @@ def check(files: dict[str, str], published: str) -> tuple[bool, list[str]]:
 # first one already is (the whole of item 617), and a consumer pointed at a
 # prefix nothing provisions (which is how an arm becomes a guess).
 
-_INSTALLER_ARCHIVE = 'PREFIX="${WZ_ZENOH_C_PREFIX:-$HOME/.local}"\n'
+_INSTALLER_ARCHIVE = 'PREFIX="${WZ_ZENOH_C_PREFIX:-$WZ_ARTIFACTS/target/zenoh-c}"\n'
 _INSTALLER_SHM = (
     'PREFIX="${WZ_ZENOH_C_SHM_PREFIX:-$ROOT/target/zenoh-c-shm}"\n'
     'exec bash "$ROOT/scripts/install-zenoh-c-arm.sh" unstable-shm "$PREFIX"\n')
@@ -240,23 +244,23 @@ _CASES = [
     ("two prefixes, the SAME arm", False, {
         "scripts/install-zenoh-c.sh": _INSTALLER_ARCHIVE,
         "scripts/install-zenoh-c-shm.sh": _INSTALLER_SHM,
-        "scripts/run-ci.sh": 'a="${WZ_ZENOH_C_PREFIX:-$HOME/.local}"\n'
+        "scripts/run-ci.sh": 'a="${WZ_ZENOH_C_PREFIX:-$WZ_ARTIFACTS/target/zenoh-c}"\n'
                              'b="${WZ_ZENOH_C_SHM_PREFIX:-$repo_root/target/zenoh-c-shm}"\n',
     }),
     ("two prefixes, DIFFERENT arms", True, {
         "scripts/install-zenoh-c.sh": _INSTALLER_ARCHIVE,
         "scripts/install-zenoh-c-unstable.sh": _INSTALLER_UNSTABLE,
-        "scripts/run-ci.sh": 'a="${WZ_ZENOH_C_PREFIX:-$HOME/.local}"\n'
+        "scripts/run-ci.sh": 'a="${WZ_ZENOH_C_PREFIX:-$WZ_ARTIFACTS/target/zenoh-c}"\n'
                              'b="${WZ_ZENOH_C_UNSTABLE_PREFIX:-$repo_root/target/zenoh-c-unstable}"\n',
     }),
     ("a consumer prefix nothing provisions", False, {
         "scripts/install-zenoh-c.sh": _INSTALLER_ARCHIVE,
-        "scripts/run-ci.sh": 'a="${WZ_ZENOH_C_PREFIX:-$HOME/.local}"\n'
+        "scripts/run-ci.sh": 'a="${WZ_ZENOH_C_PREFIX:-$WZ_ARTIFACTS/target/zenoh-c}"\n'
                              'b="${WZ_ZENOH_C_ODD_PREFIX:-$repo_root/target/zenoh-c-mystery}"\n',
     }),
     ("the parametric rule provisions it", True, {
         "scripts/install-zenoh-c.sh": _INSTALLER_ARCHIVE,
-        "scripts/run-ci.sh": 'a="${WZ_ZENOH_C_PREFIX:-$HOME/.local}"\n'
+        "scripts/run-ci.sh": 'a="${WZ_ZENOH_C_PREFIX:-$WZ_ARTIFACTS/target/zenoh-c}"\n'
                              'b="${WZ_ZENOH_C_NS_PREFIX:-$repo_root/target/zenoh-c-nounstable}"\n',
     }),
     ("no consumer at all", False, {
@@ -266,7 +270,7 @@ _CASES = [
     ("an installer nothing reads", False, {
         "scripts/install-zenoh-c.sh": _INSTALLER_ARCHIVE,
         "scripts/install-zenoh-c-shm.sh": _INSTALLER_SHM,
-        "scripts/run-ci.sh": 'a="${WZ_ZENOH_C_PREFIX:-$HOME/.local}"\n',
+        "scripts/run-ci.sh": 'a="${WZ_ZENOH_C_PREFIX:-$WZ_ARTIFACTS/target/zenoh-c}"\n',
     }),
 ]
 

@@ -3,10 +3,28 @@
 
 //! `artifact-root-lint`: a product path is named through the artifact root, never past it.
 //!
-//! The port of `scripts/lib/artifact_root_lint.py`, whose docstring states the rule, what is
-//! graded in each language and the exemptions. `scripts/run-ci.sh` runs it with no argument.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! artifact_root_lint`. It is the port of the script of the same name, whose output it gave byte
+//! for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A product path is named through the artifact root, so that with `WZ_ARTIFACT_ROOT` set nothing
+//! is written into the checkout and nothing is read from a directory nobody wrote. Tracked shell,
+//! Python and Rust files are read with comment lines left out: a shell product path rooted at the
+//! checkout through a variable or written as a relative product word, a Python join rooted at the
+//! checkout or a `Path("target/...")` literal, and a Rust `.join`/`.push` of a target directory off
+//! the artifact helpers are each a finding unless the line is listed with its reason.
+//!
+//! A build root outside the checkout is named by the tree it builds, never by the checkout's
+//! path: one path holds many trees (every bx slot of a repository runs at the same path, and a
+//! worktree changes branch in place), and cargo judges a path dependency fresh by times, so a root
+//! keyed by the path keeps a build another tree made there. A shell line that pipes a checkout
+//! path (`$repo_root`, `$(pwd)`, `--show-toplevel`) into a digest, and a Python `hashlib` call over
+//! one (`ROOT`, `checkout`, `Path.cwd()`), are each a finding of the same kind;
+//! `scripts/lib/tree_root.py` names a root by the tree.
+//!
+//! # Differences from the script
 //!
 //! 1. The population is what the corpus lists under `scripts/` and `crates/` (README, case 12);
 //!    Python reads `git ls-files -- scripts crates`, tracked only.
@@ -18,8 +36,25 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::text::{py_str, py_str_list};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
+
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
 
 /// (file, line substring or none for the whole file, reason). Each must still excuse a finding.
 type Exemption = (&'static str, Option<&'static str>, &'static str);
@@ -35,11 +70,6 @@ const EXEMPT: &[Exemption] = &[
         "crates/wz-codegen-build/tests/provenance.rs",
         None,
         "builds a fake SCE workspace in a temporary directory, whose target/ is the fixture",
-    ),
-    (
-        "scripts/lib/artifact_root_lint.py",
-        None,
-        "this lint's own documentation and selftest fixtures spell what it catches",
     ),
     (
         "scripts/run-ci.sh",
@@ -82,6 +112,18 @@ static PY_JOIN_RE: LazyLock<Re> = LazyLock::new(|| {
 });
 static PY_PATH_RE: LazyLock<Re> =
     LazyLock::new(|| Re::new(r#"Path\(\s*["'](?:\./)?(?:crates/)?target\b"#, pyre::NONE));
+static SH_PATH_KEY_RE: LazyLock<Re> = LazyLock::new(|| {
+    Re::new(
+        r#"(?:\$\{?(?:ROOT|root|repo_root|REPO_ROOT|repo|PWD|tree|checkout)\}?["']?|\bpwd(?:\s+-[LP])?|--show-toplevel)\s*\)?["']?\s*\|\s*(?:sha(?:1|224|256|384|512)sum|md5sum|b2sum|cksum)\b"#,
+        pyre::NONE,
+    )
+});
+static PY_PATH_KEY_RE: LazyLock<Re> = LazyLock::new(|| {
+    Re::new(
+        r"\bhashlib\.\w+\(\s*(?:(?:str|bytes|os\.fsencode)\(\s*)?(?:(?:ROOT|REPO|REPO_ROOT|CRATES|WORKSPACE|repo_root|checkout|root|repo|tree)\b|Path\.cwd\(\)|os\.getcwd\(\))",
+        pyre::NONE,
+    )
+});
 static RS_RE: LazyLock<Re> = LazyLock::new(|| {
     Re::new(
         r#"\.(?:join|push)\(\s*"(?:\.\./)*(?:crates/)?target(?:/|")"#,
@@ -139,6 +181,22 @@ fn findings_in(rel: &str, text: &str) -> Vec<String> {
     found
 }
 
+/// Every line of one file that keys a build root by the checkout's path.
+fn path_keys_in(rel: &str, text: &str) -> Vec<String> {
+    let re: &Re = if rel.ends_with(".sh") {
+        &SH_PATH_KEY_RE
+    } else if rel.ends_with(".py") {
+        &PY_PATH_KEY_RE
+    } else {
+        return Vec::new();
+    };
+    code_lines(text, "#")
+        .into_iter()
+        .filter(|(_, line)| re.search(line).is_some())
+        .map(|(n, line)| format!("{rel}:{n}: {}", py::strip(line)))
+        .collect()
+}
+
 /// The files the lint reads, in the corpus's order.
 fn population(corpus: &Corpus) -> Vec<String> {
     corpus
@@ -175,6 +233,7 @@ fn run(
         return 1;
     }
     let mut violations = Vec::new();
+    let mut keyed = Vec::new();
     let mut used = std::collections::BTreeSet::new();
     for rel in files {
         let Some(text) = read(rel) else {
@@ -188,6 +247,14 @@ fn run(
                 None => violations.push(finding),
             }
         }
+        for finding in path_keys_in(rel, &text) {
+            match excuse(exempt, rel, &finding) {
+                Some(i) => {
+                    used.insert(i);
+                }
+                None => keyed.push(finding),
+            }
+        }
     }
     let stale: Vec<String> = exempt
         .iter()
@@ -198,8 +265,8 @@ fn run(
             Some(part) => format!("{file} ({})", py_str(part)),
         })
         .collect();
-    if !violations.is_empty() || !stale.is_empty() {
-        for v in &violations {
+    if !violations.is_empty() || !keyed.is_empty() || !stale.is_empty() {
+        for v in violations.iter().chain(&keyed) {
             report.out(format!("  artifact-root-lint: {v}"));
         }
         if !violations.is_empty() {
@@ -211,6 +278,14 @@ fn run(
                 violations.len()
             ));
         }
+        if !keyed.is_empty() {
+            report.out(format!(
+                "artifact-root-lint: FAIL -- {} build root(s) keyed by the checkout's path. One \
+                 path holds many trees and cargo judges freshness by times, so such a root keeps \
+                 another tree's build; name it by the tree it builds (scripts/lib/tree_root.py)",
+                keyed.len()
+            ));
+        }
         for rel in stale {
             report.out(format!(
                 "artifact-root-lint: FAIL -- the exemption of {rel} excuses nothing; remove it"
@@ -219,8 +294,8 @@ fn run(
         return 1;
     }
     report.out(format!(
-        "  artifact-root-lint: {} file(s) read, 0 product path past the artifact root, {} \
-         exemption(s) each still excusing a use",
+        "  artifact-root-lint: {} file(s) read, 0 product path past the artifact root, 0 build \
+         root keyed by the checkout's path, {} exemption(s) each still excusing a use",
         files.len(),
         exempt.len()
     ));
@@ -290,6 +365,38 @@ const GOOD: [(&str, &str); 7] = [
     ("h.rs", "// let p = project_root().join(\"target/zenohd\");\n"),
 ];
 
+const KEYED_BAD: [(&str, &str); 5] = [
+    (
+        "k.sh",
+        "key=\"$(printf '%s' \"$repo_root\" | sha256sum | cut -c1-12)\"\n",
+    ),
+    ("l.sh", "key=\"$(echo \"$(pwd -P)\" | md5sum)\"\n"),
+    ("m.sh", "key=$(git rev-parse --show-toplevel | sha1sum)\n"),
+    (
+        "n.py",
+        "key = hashlib.sha256(str(ROOT).encode()).hexdigest()[:12]\n",
+    ),
+    (
+        "o.py",
+        "key = hashlib.md5(os.fsencode(checkout)).hexdigest()\n",
+    ),
+];
+
+const KEYED_GOOD: [(&str, &str); 3] = [
+    (
+        "k.sh",
+        "root=\"$(python3 scripts/lib/tree_root.py --claim --base \"$base\" --tree \"$repo_root\")\"\nsum=\"$(sha256sum \"$tree/file\")\"\n",
+    ),
+    (
+        "l.sh",
+        "# key=\"$(printf '%s' \"$repo_root\" | sha256sum)\"\nfind . -print0 | xargs -0 sha256sum | sha256sum\n",
+    ),
+    (
+        "n.py",
+        "digest = hashlib.sha256(lock).hexdigest()\nh = hashlib.sha256(root_bytes)\n",
+    ),
+];
+
 fn selftest() -> Report {
     let mut report = Report::default();
     let mut failures = 0;
@@ -315,7 +422,27 @@ fn selftest() -> Report {
             format!("{rel} {} was caught", py_str_list(&found)),
         );
     }
-    let tree = [("ok.sh", GOOD[0].1), ("bad.sh", BAD[0].1)];
+    for (rel, text) in KEYED_BAD {
+        let caught = !path_keys_in(rel, text).is_empty();
+        expect(
+            &mut report,
+            caught,
+            format!("{rel} {} was not caught", py_str(py::strip(text))),
+        );
+    }
+    for (rel, text) in KEYED_GOOD {
+        let found = path_keys_in(rel, text);
+        expect(
+            &mut report,
+            found.is_empty(),
+            format!("{rel} {} was caught", py_str_list(&found)),
+        );
+    }
+    let tree = [
+        ("ok.sh", GOOD[0].1),
+        ("bad.sh", BAD[0].1),
+        ("keyed.sh", KEYED_BAD[0].1),
+    ];
     let read = |rel: &str| {
         tree.iter()
             .find(|(name, _)| *name == rel)
@@ -323,8 +450,9 @@ fn selftest() -> Report {
     };
     let ok = vec!["ok.sh".to_string()];
     let both = vec!["ok.sh".to_string(), "bad.sh".to_string()];
+    let keyed = vec!["ok.sh".to_string(), "keyed.sh".to_string()];
     // (population, floor, exemptions, exit code wanted, what a wrong code means)
-    let runs: [(&[String], usize, Exemptions, u8, &str); 6] = [
+    let runs: [(&[String], usize, Exemptions, u8, &str); 8] = [
         (&ok, 2, Vec::new(), 1, "a population under the floor passed"),
         (
             &ok,
@@ -357,6 +485,18 @@ fn selftest() -> Report {
             1,
             "a line exemption excused all",
         ),
+        (&keyed, 1, Vec::new(), 1, "a root keyed by the path passed"),
+        (
+            &keyed,
+            1,
+            vec![(
+                "keyed.sh",
+                Some("$repo_root"),
+                "a line-scoped test exemption",
+            )],
+            0,
+            "a line exemption did not excuse a root keyed by the path",
+        ),
     ];
     for (files, floor, exempt, want, what) in runs {
         let code = run(files, read, floor, &exempt, &mut report);
@@ -377,8 +517,20 @@ pub const GATE: &dyn Gate = &ArtifactRootLint;
 pub struct ArtifactRootLint;
 
 impl Gate for ArtifactRootLint {
-    fn python(&self) -> &'static str {
-        "scripts/lib/artifact_root_lint.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify artifact_root_lint")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -399,7 +551,7 @@ impl Gate for ArtifactRootLint {
             [] => check(cx),
             _ => {
                 let mut report = Report::default();
-                report.err("usage: artifact_root_lint.py [--selftest]");
+                report.err("usage: wz-verify artifact_root_lint [--selftest]");
                 report.code = 2;
                 report
             }
@@ -410,6 +562,12 @@ impl Gate for ArtifactRootLint {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "artifact_root_lint");
+    }
 
     #[test]
     fn artifact_root_lint_selftest_prints_what_each_run_prints() {
@@ -440,10 +598,40 @@ mod tests {
     }
 
     #[test]
+    fn artifact_root_lint_refuses_a_root_keyed_by_the_checkout_path() {
+        for (rel, text) in KEYED_BAD {
+            assert!(!path_keys_in(rel, text).is_empty(), "{rel}");
+            assert_eq!(findings_in(rel, text), Vec::<String>::new(), "{rel}");
+        }
+        for (rel, text) in KEYED_GOOD {
+            assert_eq!(path_keys_in(rel, text), Vec::<String>::new(), "{rel}");
+        }
+        let files = vec!["keyed.sh".to_string()];
+        let mut report = Report::default();
+        let code = run(
+            &files,
+            |_| Some(KEYED_BAD[0].1.to_string()),
+            1,
+            &[],
+            &mut report,
+        );
+        assert_eq!(code, 1, "{}", report.stdout);
+        assert!(report
+            .stdout
+            .contains("artifact-root-lint: FAIL -- 1 build root(s) keyed by the checkout's path."));
+        assert!(report
+            .stdout
+            .contains("  artifact-root-lint: keyed.sh:1: key="));
+    }
+
+    #[test]
     fn artifact_root_lint_takes_no_argument_but_the_selftest() {
         let cx = Context::new(std::path::PathBuf::from("/nonexistent"));
         let report = ArtifactRootLint.main(&cx, &["--check".to_string()]);
         assert_eq!(report.code, 2);
-        assert_eq!(report.stderr, "usage: artifact_root_lint.py [--selftest]\n");
+        assert_eq!(
+            report.stderr,
+            "usage: wz-verify artifact_root_lint [--selftest]\n"
+        );
     }
 }

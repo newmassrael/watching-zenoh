@@ -31,6 +31,8 @@ tools/wz-verify/
     xml.rs              xml.etree.ElementTree over expat: the tree, or ParseError's text
     strip.rs            comments (and literal bodies) blanked, by ra_ap_rustc_lexer
     syntax.rs           items, structs, test-only spans, module declarations, by syn
+    tables.rs           top-level const and static items, the strings they hold, and the names
+                        and calls of the code that reads them, by syn
     cfg.rs              cfg predicates, derived Default, #[path]
     modules.rs          the files only a test build compiles (module resolution)
     lines.rs            byte offset -> line
@@ -72,7 +74,8 @@ exposing `pub const GATE: &dyn Gate`; `build.rs` declares every such file and li
 ```
 wz-verify [--root DIR] <module> [ARGS...]   one gate, as the script runs
 wz-verify [--root DIR] run <module>...      several gates (with Gate::check_args) over one corpus
-wz-verify list                              every gate and its script
+wz-verify [--root DIR] trace <module> [ARGS...]  one gate, then what its run read
+wz-verify list                              every gate, its script and what it declares it reads
 bash scripts/wz-verify.sh <module> [ARGS...]  a wired gate, as hooks and lanes run it (builds first)
 ```
 
@@ -94,13 +97,10 @@ stderr and the exit code byte for byte, prints the first differing line of each 
 with its `check_args` (the scripts run side by side, the gates over one corpus). By hand:
 
 ```
-for g in policy_read_gate limit_read_gate; do
-  python3 scripts/lib/$g.py --check >py.out 2>py.err; echo $? >py.rc
-  tools/wz-verify/target/release/wz-verify $g --check >rs.out 2>rs.err; echo $? >rs.rc
-  cmp py.out rs.out && cmp py.err rs.err && cmp py.rc rs.rc
-done
-python3 scripts/lib/limit_read_gate.py --list >py.list
-tools/wz-verify/target/release/wz-verify limit_read_gate --list >rs.list; cmp py.list rs.list
+g=zenoh_c_archive_arm
+python3 scripts/lib/$g.py --check >py.out 2>py.err; echo $? >py.rc
+tools/wz-verify/target/release/wz-verify $g --check >rs.out 2>rs.err; echo $? >rs.rc
+cmp py.out rs.out && cmp py.err rs.err && cmp py.rc rs.rc
 ```
 
 `--selftest` prints the same line when it passes. Each selftest fixture case is also a cargo
@@ -174,8 +174,8 @@ list: every gate script `scripts/run-ci.sh` and `.githooks/pre-push` run, with w
    attributes each difference to one of the cases listed.
 3. A later, separate change wires the port by the procedure of PORTING.md ("Wiring a ported
    gate"): every call goes through `scripts/wz-verify.sh`, and the script keeps only what its
-   importers use, or is deleted. `upstream_citation_anchor_gate` and `store_reason_citation_gate`
-   are wired; `policy_read_gate` and `limit_read_gate` are not yet.
+   importers use, or is deleted. `upstream_citation_anchor_gate`, `store_reason_citation_gate`,
+   `policy_read_gate` and `limit_read_gate` are wired.
 4. Each further gate moves the same way, one module and one parity diff at a time, onto the same
    corpus.
 

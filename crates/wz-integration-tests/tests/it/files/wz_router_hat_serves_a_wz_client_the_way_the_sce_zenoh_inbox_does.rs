@@ -37,9 +37,8 @@
 //!   hub's liveliness subscriber prints the token as ended.
 //!
 //! A fourth test does the same four things with no demo process as the client: it opens the
-//! sessions with the library calls the demo's own sessions mode makes (`dial_endpoint`,
-//! `initiate_and_open_session`, `TokioSession`, `drive_session_until_terminal`) and puts with
-//! `Block`, which no `--sessions` role can ask for. That is what an adapter linked into an app
+//! sessions as an application opens them, as zenoh sessions of the cooperative engine, and puts
+//! with `Block`, which no `--sessions` role can ask for. That is what an adapter linked into an app
 //! would be doing, and it reads the congestion control the router forwarded off the received
 //! sample, so a put that dropped the option would fail it.
 //!
@@ -52,9 +51,15 @@
 //! so that this client does what that one does is a test and not a claim. Each runs on a router
 //! of its own, because the kit's machines carry fixed names.
 //!
-//! The resync one is what holds `WzClient::on_session_end`: the router is killed and started
-//! again on the same port, the machines that reconnect are told their session ended, and one that
-//! left during the gap is never believed to be up.
+//! The resync one is what holds `WzClient::on_session_end` through the kit: the router is killed
+//! and started again on the same port, the machines that reconnect are told their session ended,
+//! and one that left during the gap is never believed to be up. One more holds the notice alone: a
+//! client whose router is killed is told, and its session is closed rather than left to dial the
+//! router again behind the binding.
+//!
+//! Every `WzClient` here is a session of the zenoh crate on the cooperative engine, and the last
+//! test holds that the build resolved it so (`zenoh::FEATURES`): a build that turned the tokio
+//! engine on as well would run that one.
 //!
 //! Two more hold what a client of that binding relies on without asking for it: a subscriber
 //! that stopped reading does not stop the router serving the clients that have nothing to do
@@ -95,19 +100,8 @@ use sce_rust_mesh::conformance::{self, Disruptable, Harness};
 use sce_rust_mesh::inbox::{ClientError, ZenohClient};
 use wz_integration_tests::common::{artifact, assert_demo_binary_newer_than_sources, ChildGuard};
 use wz_mesh_client::WzClient;
-use wz_runtime_tokio::observer::ApplicationLayerObserver;
-use wz_runtime_tokio::runtime_impl::TokioTime;
-use wz_runtime_tokio::session::{
-    LivelinessOptions, LivelinessSubscriberOptions, PublishOptions, SubscribeOptions, TokioSession,
-};
-use wz_runtime_tokio::session_glue::{drive_session_until_terminal, WhatAmI};
-use wz_runtime_tokio::session_open::{
-    dial_endpoint, initiate_and_open_session, DialConfig, DEFAULT_OPEN_TICK_MS,
-};
-use wz_runtime_tokio_test_support::zenoh_interop_session_init_params;
-use wz_session_core::qos::CongestionControl;
-use wz_session_core::session_timeouts::SessionTimeouts;
-use wz_session_core::sink::SampleRef;
+use zenoh::qos::CongestionControl;
+use zenoh::{Config, Session, Wait};
 
 /// How long to wait for something that must happen.
 const WITHIN: Duration = Duration::from_secs(30);
@@ -396,89 +390,79 @@ fn wz_router_hat_replays_a_token_that_was_there_first_only_to_a_subscriber_that_
         bob.lines.all()
     );
 
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("a runtime");
-    let local = tokio::task::LocalSet::new();
-    let with = local.block_on(&runtime, async {
-        // The router holds bob's token once a session of its own is told of it, by the replay or
-        // by the push of a token that came after the session asked: either is the router's.
-        let (witness, witness_drive) = open_as_a_library(port, 0x30).await;
-        let held: Seen = Seen::default();
-        let held_seen = Arc::clone(&held);
-        let _bob_held = witness
-            .declare_liveliness_subscriber(
-                "sce-mesh/1/up/bob",
-                LivelinessSubscriberOptions::default().with_history(true),
-                move |sample| {
-                    held_seen
-                        .lock()
-                        .expect("the seen lock")
-                        .push(format!("presence {} {:?}", sample.keyexpr, sample.kind));
-                },
-            )
-            .expect("the witness's subscriber is declared");
-        assert!(
-            seen_within(&held, "presence sce-mesh/1/up/bob Put", WITHIN).await,
-            "the router never told a subscriber of bob's token: {:#?}",
-            held.lock().expect("the seen lock")
-        );
+    // The router holds bob's token once a session of its own is told of it, by the replay or by
+    // the push of a token that came after the session asked: either is the router's.
+    let witness = open_as_a_library(port);
+    let held: Seen = Seen::default();
+    let held_seen = Arc::clone(&held);
+    let _bob_held = witness
+        .liveliness()
+        .declare_subscriber("sce-mesh/1/up/bob")
+        .history(true)
+        .callback(move |sample| {
+            held_seen.lock().expect("the seen lock").push(format!(
+                "presence {} {:?}",
+                sample.key_expr(),
+                sample.kind()
+            ));
+        })
+        .wait()
+        .expect("the witness's subscriber is declared");
+    assert!(
+        seen_within(&held, "presence sce-mesh/1/up/bob Put", WITHIN),
+        "the router never told a subscriber of bob's token: {:#?}",
+        held.lock().expect("the seen lock")
+    );
 
-        let with = start_machine(
-            &demo,
-            &dir,
-            "with",
-            0x5000,
-            port,
-            SEES_EVERYONE_WITH_HISTORY,
-        );
+    let with = start_machine(
+        &demo,
+        &dir,
+        "with",
+        0x5000,
+        port,
+        SEES_EVERYONE_WITH_HISTORY,
+    );
 
-        // The control, the half that makes the other mean something: a router that told every
-        // subscriber about every token would pass it too. Its fence is a second subscriber on the
-        // same session, with history, on a key no token holds: the two interests leave on one
-        // link in order and the router reads them in that order, so the end of the second's
-        // history (the router's final for it) comes after anything it sent the first.
-        let (without, without_drive) = open_as_a_library(port, 0x40).await;
-        let without_seen: Seen = Seen::default();
-        let told = Arc::clone(&without_seen);
-        let _no_history = without
-            .declare_liveliness_subscriber(
-                "sce-mesh/1/up/*",
-                LivelinessSubscriberOptions::default(),
-                move |sample| {
-                    told.lock()
-                        .expect("the seen lock")
-                        .push(format!("presence {} {:?}", sample.keyexpr, sample.kind));
-                },
-            )
-            .expect("the subscriber without history is declared");
-        let fence = without
-            .declare_liveliness_subscriber(
-                "sce-mesh/1/fence/*",
-                LivelinessSubscriberOptions::default().with_history(true),
-                |_sample| {},
-            )
-            .expect("the fence subscriber is declared");
-        let deadline = Instant::now() + WITHIN;
-        while !fence.history_complete() {
-            assert!(
-                Instant::now() < deadline,
-                "STALL: the router never ended the history of the fence subscriber"
-            );
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        assert!(
-            !seen_has(&without_seen, "presence sce-mesh/1/up/bob Put"),
-            "the subscriber that did not ask for history was shown a token that was there before \
-             it: {:#?}",
-            without_seen.lock().expect("the seen lock")
-        );
-
-        without_drive.abort();
-        witness_drive.abort();
-        with
-    });
+    // The control, the half that makes the other mean something: a router that told every
+    // subscriber about every token would pass it too. Its fence is a liveliness query of the same
+    // session on a key no token holds, asked after the subscriber is declared: the interest and the
+    // query leave on one link in order and the router reads them in that order, so the end of the
+    // query (the router's final for it) comes after anything it sent the subscriber.
+    let without = open_as_a_library(port);
+    let without_seen: Seen = Seen::default();
+    let told = Arc::clone(&without_seen);
+    let _no_history = without
+        .liveliness()
+        .declare_subscriber("sce-mesh/1/up/*")
+        .callback(move |sample| {
+            told.lock().expect("the seen lock").push(format!(
+                "presence {} {:?}",
+                sample.key_expr(),
+                sample.kind()
+            ));
+        })
+        .wait()
+        .expect("the subscriber without history is declared");
+    let fence = without
+        .liveliness()
+        .get("sce-mesh/1/fence/*")
+        .wait()
+        .expect("the fence query is sent");
+    let deadline = Instant::now() + WITHIN;
+    // The channel closes once the router has ended the query.
+    while let Ok(Some(_)) = fence.recv_deadline(deadline) {}
+    assert!(
+        Instant::now() < deadline,
+        "STALL: the router never ended the fence query"
+    );
+    assert!(
+        !seen_has(&without_seen, "presence sce-mesh/1/up/bob Put"),
+        "the subscriber that did not ask for history was shown a token that was there before \
+         it: {:#?}",
+        without_seen.lock().expect("the seen lock")
+    );
+    let _ = without.close().wait();
+    let _ = witness.close().wait();
 
     assert!(
         with.lines
@@ -545,48 +529,27 @@ fn seen_has(seen: &Seen, needle: &str) -> bool {
         .any(|line| line.contains(needle))
 }
 
-async fn seen_within(seen: &Seen, needle: &str, within: Duration) -> bool {
+fn seen_within(seen: &Seen, needle: &str, within: Duration) -> bool {
     let deadline = Instant::now() + within;
     while Instant::now() < deadline {
         if seen_has(seen, needle) {
             return true;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        thread::sleep(Duration::from_millis(50));
     }
     false
 }
 
-/// A client session opened with the calls the demo's sessions mode makes, and driven on this
-/// `LocalSet` until the returned handle is aborted. Aborting drops the connection, which is how a
-/// machine that goes away looks to the router.
-async fn open_as_a_library(port: u16, zid_byte: u8) -> (TokioSession, tokio::task::JoinHandle<()>) {
-    let link = dial_endpoint(&format!("tcp/127.0.0.1:{port}"), &DialConfig::default())
-        .await
-        .expect("the router is dialled");
-    let params = zenoh_interop_session_init_params(WhatAmI::Client, vec![0x5c, 0xe0, zid_byte]);
-    let mut opened =
-        initiate_and_open_session(link, params, TokioTime::new(), None, DEFAULT_OPEN_TICK_MS)
-            .await
-            .expect("the session opens");
-    let observer = Arc::new(wz_runtime_tokio::sync::PlainMutex::new(
-        ApplicationLayerObserver::new(),
-    ));
-    let session = TokioSession::new(opened.actions.clone(), observer, Arc::new(opened.clock));
-    let driven = session.clone();
-    let drive = tokio::task::spawn_local(async move {
-        let timeouts = SessionTimeouts::spec_defaults();
-        let _ = drive_session_until_terminal(
-            &mut opened.inbound,
-            &opened.actions,
-            &mut opened.engine,
-            None,
-            &opened.clock,
-            &timeouts,
-            |event| driven.dispatch_iteration_event(event),
-        )
-        .await;
-    });
-    (session, drive)
+/// A client session of the router at `port`, opened as an application opens one: a zenoh session
+/// of the cooperative engine.
+fn open_as_a_library(port: u16) -> Session {
+    let config = Config::from_json5(&format!(
+        r#"{{ mode: "client",
+              connect: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},
+              scouting: {{ multicast: {{ enabled: false }} }} }}"#
+    ))
+    .expect("a configuration zenoh reads");
+    zenoh::open(config).wait().expect("the session opens")
 }
 
 #[test]
@@ -596,114 +559,105 @@ fn wz_router_hat_serves_a_wz_session_driven_as_a_library_the_way_the_binding_doe
     assert_demo_binary_newer_than_sources(&demo);
     let (_router, port) = start_router(&demo);
 
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("a runtime");
-    let local = tokio::task::LocalSet::new();
-    local.block_on(&runtime, async move {
-        // The hub declares itself the way the binding does: its inbox first, then its presence, then
-        // the subscriber that learns of the others, with history.
-        let (hub, _hub_drive) = open_as_a_library(port, 1).await;
-        let hub_seen: Seen = Seen::default();
-        let inbox_seen = Arc::clone(&hub_seen);
-        let _inbox = hub
-            .declare_subscriber(
-                "sce-mesh/1/to/hub/*",
-                SubscribeOptions::default(),
-                move |sample: &SampleRef<'_>| {
-                    let congestion = sample
-                        .qos
-                        .map(|qos| format!("{:?}", qos.congestion()))
-                        .unwrap_or_else(|| "none".to_string());
-                    inbox_seen.lock().expect("the seen lock").push(format!(
-                        "inbox {} bytes={} congestion={congestion}",
-                        sample.keyexpr,
-                        sample.payload.len()
-                    ));
-                },
-            )
-            .expect("the inbox is declared");
-        let _hub_token = hub
-            .declare_token("sce-mesh/1/up/hub", LivelinessOptions::default())
-            .expect("the hub's presence is declared");
-        let presence_seen = Arc::clone(&hub_seen);
-        let _presence = hub
-            .declare_liveliness_subscriber(
-                "sce-mesh/1/up/*",
-                LivelinessSubscriberOptions::default().with_history(true),
-                move |sample| {
-                    presence_seen
-                        .lock()
-                        .expect("the seen lock")
-                        .push(format!("presence {} {:?}", sample.keyexpr, sample.kind));
-                },
-            )
-            .expect("the presence subscriber is declared");
+    // The hub declares itself the way the binding does: its inbox first, then its presence, then
+    // the subscriber that learns of the others, with history.
+    let hub = open_as_a_library(port);
+    let hub_seen: Seen = Seen::default();
+    let inbox_seen = Arc::clone(&hub_seen);
+    let _inbox = hub
+        .declare_subscriber("sce-mesh/1/to/hub/*")
+        .callback(move |sample| {
+            inbox_seen.lock().expect("the seen lock").push(format!(
+                "inbox {} bytes={} congestion={:?}",
+                sample.key_expr(),
+                sample.payload().len(),
+                sample.congestion_control()
+            ));
+        })
+        .wait()
+        .expect("the inbox is declared");
+    let _hub_token = hub
+        .liveliness()
+        .declare_token("sce-mesh/1/up/hub")
+        .wait()
+        .expect("the hub's presence is declared");
+    let presence_seen = Arc::clone(&hub_seen);
+    let _presence = hub
+        .liveliness()
+        .declare_subscriber("sce-mesh/1/up/*")
+        .history(true)
+        .callback(move |sample| {
+            presence_seen.lock().expect("the seen lock").push(format!(
+                "presence {} {:?}",
+                sample.key_expr(),
+                sample.kind()
+            ));
+        })
+        .wait()
+        .expect("the presence subscriber is declared");
 
-        // alice comes up after the hub, declares herself, and waits until the hub's presence is
-        // there before she puts, as the binding's readiness edge makes a machine do.
-        let (alice, alice_drive) = open_as_a_library(port, 2).await;
-        let alice_seen: Seen = Seen::default();
-        let alice_presence = Arc::clone(&alice_seen);
-        let _alice_token = alice
-            .declare_token("sce-mesh/1/up/alice", LivelinessOptions::default())
-            .expect("alice's presence is declared");
-        let _alice_learns = alice
-            .declare_liveliness_subscriber(
-                "sce-mesh/1/up/*",
-                LivelinessSubscriberOptions::default().with_history(true),
-                move |sample| {
-                    alice_presence
-                        .lock()
-                        .expect("the seen lock")
-                        .push(format!("presence {} {:?}", sample.keyexpr, sample.kind));
-                },
-            )
-            .expect("alice's presence subscriber is declared");
+    // alice comes up after the hub, declares herself, and waits until the hub's presence is
+    // there before she puts, as the binding's readiness edge makes a machine do.
+    let alice = open_as_a_library(port);
+    let alice_seen: Seen = Seen::default();
+    let alice_presence = Arc::clone(&alice_seen);
+    let alice_token = alice
+        .liveliness()
+        .declare_token("sce-mesh/1/up/alice")
+        .wait()
+        .expect("alice's presence is declared");
+    let alice_learns = alice
+        .liveliness()
+        .declare_subscriber("sce-mesh/1/up/*")
+        .history(true)
+        .callback(move |sample| {
+            alice_presence.lock().expect("the seen lock").push(format!(
+                "presence {} {:?}",
+                sample.key_expr(),
+                sample.kind()
+            ));
+        })
+        .wait()
+        .expect("alice's presence subscriber is declared");
 
-        assert!(
-            seen_within(&alice_seen, "presence sce-mesh/1/up/hub Put", WITHIN).await,
-            "alice learned the hub is up, by history: {:#?}",
-            alice_seen.lock().expect("the seen lock")
-        );
-        assert!(
-            seen_within(&hub_seen, "presence sce-mesh/1/up/alice Put", WITHIN).await,
-            "the hub learned alice is up: {:#?}",
-            hub_seen.lock().expect("the seen lock")
-        );
+    assert!(
+        seen_within(&alice_seen, "presence sce-mesh/1/up/hub Put", WITHIN),
+        "alice learned the hub is up, by history: {:#?}",
+        alice_seen.lock().expect("the seen lock")
+    );
+    assert!(
+        seen_within(&hub_seen, "presence sce-mesh/1/up/alice Put", WITHIN),
+        "the hub learned alice is up: {:#?}",
+        hub_seen.lock().expect("the seen lock")
+    );
 
-        // The put the binding makes: Block, so a router's congestion is waited out and the core is
-        // not left waiting for an envelope the network dropped (SCE_MESH section 20.2).
-        alice
-            .publish(
-                "sce-mesh/1/to/hub/alice",
-                b"note-1",
-                PublishOptions::put().with_congestion_control(CongestionControl::Block),
-            )
-            .expect("the put is sent");
-        assert!(
-            seen_within(
-                &hub_seen,
-                "inbox sce-mesh/1/to/hub/alice bytes=6 congestion=Block",
-                WITHIN
-            )
-            .await,
-            "the hub received the put with the congestion control it was sent with: {:#?}",
-            hub_seen.lock().expect("the seen lock")
-        );
+    // The put the binding makes: Block, so a router's congestion is waited out and the core is
+    // not left waiting for an envelope the network dropped (SCE_MESH section 20.2).
+    alice
+        .put("sce-mesh/1/to/hub/alice", "note-1")
+        .congestion_control(CongestionControl::Block)
+        .wait()
+        .expect("the put is sent");
+    assert!(
+        seen_within(
+            &hub_seen,
+            "inbox sce-mesh/1/to/hub/alice bytes=6 congestion=Block",
+            WITHIN
+        ),
+        "the hub received the put with the congestion control it was sent with: {:#?}",
+        hub_seen.lock().expect("the seen lock")
+    );
 
-        // alice's connection drops, and the hub is told her presence ended.
-        alice_drive.abort();
-        drop(_alice_learns);
-        drop(_alice_token);
-        drop(alice);
-        assert!(
-            seen_within(&hub_seen, "presence sce-mesh/1/up/alice Delete", WITHIN).await,
-            "the hub was told alice's presence ended: {:#?}",
-            hub_seen.lock().expect("the seen lock")
-        );
-    });
+    // alice's session ends, and the hub is told her presence ended.
+    drop(alice_learns);
+    drop(alice_token);
+    let _ = alice.close().wait();
+    assert!(
+        seen_within(&hub_seen, "presence sce-mesh/1/up/alice Delete", WITHIN),
+        "the hub was told alice's presence ended: {:#?}",
+        hub_seen.lock().expect("the seen lock")
+    );
+    let _ = hub.close().wait();
 }
 
 /// The kit's harness for the wz client: each machine opens a session of its own to the router at
@@ -818,13 +772,54 @@ fn wz_router_hat_reports_a_wz_client_that_went_away_as_lost() {
 
 /// A machine whose router is lost comes back and learns who is still there. The kit kills the
 /// router and starts it again on the same address, and the machines that reconnect through
-/// `open_reconnecting` are told by the wz client, with no thread looking for it, that their session
-/// ended. Without that notice the binding keeps believing in the peers that left during the gap.
+/// `open_reconnecting` are told by the wz client, from its transport closing and not by looking,
+/// that their session ended. Without that notice the binding keeps believing in the peers that left during the gap.
 #[test]
 #[ignore = "opt-in: needs wz-ap-demo built with preset-ap-client, router-hat-router and routing-token-tables"]
 fn wz_router_hat_brings_a_wz_client_machine_back_and_resyncs_after_its_router_is_lost() {
     conformance::a_machine_that_loses_its_session_comes_back_and_resyncs(
         &RestartingWzHarness::start(),
+    );
+}
+
+/// A client whose router is lost is told its session ended, and the session is closed when it is
+/// told. A client session dials its endpoints again after its link closes, upstream's and wz's
+/// alike, so a client that only waited for its session to end would never hear it: the router's
+/// address answers nothing until it is started again, and the session would be made again behind
+/// the binding with nothing declared on it. The CONTROL is the silence and the put while the router
+/// is up. Turned red by a client that does not watch its transports, or that tells the end and
+/// leaves its session to dial again (the put after it is then not refused as terminal).
+#[test]
+#[ignore = "opt-in: needs wz-ap-demo built with preset-ap-client, router-hat-router and routing-token-tables"]
+fn wz_router_hat_that_is_lost_ends_a_wz_client_session_and_tells_it() {
+    let (mut router, port) = a_router();
+    let mut client = WzClient::connect(&[&format!("tcp/127.0.0.1:{port}")])
+        .expect("the wz client connects to the router");
+    let (told, notices) = std::sync::mpsc::channel();
+    client
+        .on_session_end(move |words| {
+            let _ = told.send(words);
+        })
+        .expect("the end of the session is watched");
+    client
+        .put("sce-mesh/1/to/hub/alice", b"up")
+        .expect("CONTROL: a put while the router is up");
+    assert!(
+        notices.recv_timeout(Duration::from_millis(500)).is_err(),
+        "CONTROL: an end was told while the router is up"
+    );
+
+    router.kill();
+    let words = notices
+        .recv_timeout(WITHIN)
+        .expect("the client was told its session ended after its router was killed");
+    eprintln!("the client was told: {words}");
+    let refused = client
+        .put("sce-mesh/1/to/hub/alice", b"gone")
+        .expect_err("a put after the session ended");
+    assert!(
+        !refused.retryable,
+        "a put on the ended session is refused for good, not left to a session dialling again: {refused:?}"
     );
 }
 
@@ -844,72 +839,51 @@ fn wz_router_hat_catches_a_wz_client_device_up_from_a_hub_that_stayed_up() {
 #[ignore = "opt-in: needs wz-ap-demo built with preset-ap-client, router-hat-router and routing-token-tables"]
 fn wz_router_hat_forwards_a_wz_client_put_with_block_congestion_control() {
     let (_router, port) = a_router();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("a runtime");
-    let local = tokio::task::LocalSet::new();
-    local.block_on(&runtime, async move {
-        let (receiver, _drive) = open_as_a_library(port, 9).await;
-        let seen: Seen = Seen::default();
-        let sink = Arc::clone(&seen);
-        let _inbox = receiver
-            .declare_subscriber(
-                "sce-mesh/1/to/hub/*",
-                SubscribeOptions::default(),
-                move |sample: &SampleRef<'_>| {
-                    let congestion = sample
-                        .qos
-                        .map(|qos| format!("{:?}", qos.congestion()))
-                        .unwrap_or_else(|| "none".to_string());
-                    sink.lock()
-                        .expect("the seen lock")
-                        .push(format!("inbox {} congestion={congestion}", sample.keyexpr));
-                },
-            )
-            .expect("the inbox is declared");
-
-        // The client blocks its caller, so it lives on a blocking thread and this runtime keeps
-        // driving the receiver. The route has to reach the router before a put can be delivered,
-        // so the put is repeated until one arrives; every one carries the same options.
-        let mut client = tokio::task::spawn_blocking(move || {
-            WzClient::connect(&[&format!("tcp/127.0.0.1:{port}")])
-                .expect("the wz client connects to the router")
+    let receiver = open_as_a_library(port);
+    let seen: Seen = Seen::default();
+    let sink = Arc::clone(&seen);
+    let _inbox = receiver
+        .declare_subscriber("sce-mesh/1/to/hub/*")
+        .callback(move |sample| {
+            sink.lock().expect("the seen lock").push(format!(
+                "inbox {} congestion={:?}",
+                sample.key_expr(),
+                sample.congestion_control()
+            ));
         })
-        .await
-        .expect("the connect task ends");
-        let deadline = Instant::now() + WITHIN;
-        let mut arrived = false;
-        while Instant::now() < deadline && !arrived {
-            let (back, put) = tokio::task::spawn_blocking(move || {
-                let put = client.put("sce-mesh/1/to/hub/alice", b"note-1");
-                (client, put)
-            })
-            .await
-            .expect("the put task ends");
-            client = back;
-            put.expect("the put is accepted");
-            arrived = seen_within(
-                &seen,
-                "inbox sce-mesh/1/to/hub/alice congestion=Block",
-                Duration::from_millis(500),
-            )
-            .await;
-        }
-        assert!(
-            arrived,
-            "the put left with Block congestion control: {:#?}",
-            seen.lock().expect("the seen lock")
+        .wait()
+        .expect("the inbox is declared");
+
+    // The route has to reach the router before a put can be delivered, so the put is repeated
+    // until one arrives; every one carries the same options.
+    let mut client = WzClient::connect(&[&format!("tcp/127.0.0.1:{port}")])
+        .expect("the wz client connects to the router");
+    let deadline = Instant::now() + WITHIN;
+    let mut arrived = false;
+    while Instant::now() < deadline && !arrived {
+        client
+            .put("sce-mesh/1/to/hub/alice", b"note-1")
+            .expect("the put is accepted");
+        arrived = seen_within(
+            &seen,
+            "inbox sce-mesh/1/to/hub/alice congestion=Block",
+            Duration::from_millis(500),
         );
-        drop(client);
-    });
+    }
+    assert!(
+        arrived,
+        "the put left with Block congestion control: {:#?}",
+        seen.lock().expect("the seen lock")
+    );
+    drop(client);
+    let _ = receiver.close().wait();
 }
 
 /// What a put does when the peer has stopped taking what it is sent. The binding puts with `Block`,
 /// which waits for room instead of dropping, and a wz session waits at most `wait_before_close`
 /// (5 seconds by upstream's default) before it gives the peer up as unresponsive and closes the
-/// session. `WzClient` runs the session and its callers' puts on one thread, so three things are
-/// held here, each of which a client could get wrong:
+/// session. `WzClient` puts on its caller's thread, so three things are held here, each of which a
+/// client could get wrong:
 ///
 /// - the wait ENDS, and is not reported as success: the put that waited its whole room answers
 ///   with a retryable error that says there was no room (a wz publish answers `Ok` there, as
@@ -919,7 +893,7 @@ fn wz_router_hat_forwards_a_wz_client_put_with_block_congestion_control() {
 ///   one put waits the full time, whatever the callers send next;
 /// - dropping the client returns.
 ///
-/// The writer that drains the queue lives on wz's own transmit runtime and not on the session's
+/// The writer that drains the queue lives on wz's own transmit runtime and not on the caller's
 /// thread, which is what makes the wait a wait and not a deadlock.
 ///
 /// A router that is frozen after the client has connected is the peer. The payloads are large
@@ -1060,58 +1034,42 @@ fn live_pair_beside_a_stopped_subscriber(congestion: CongestionControl) -> Stall
     let live = {
         let arrivals = Arc::clone(&arrivals);
         thread::spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("a runtime");
-            let local = tokio::task::LocalSet::new();
-            local.block_on(&runtime, async move {
-                let (l, _d1) = open_as_a_library(port, 0x11).await;
-                let _sub = l
-                    .declare_subscriber(
-                        "stall/live",
-                        SubscribeOptions::default(),
-                        move |_s: &SampleRef<'_>| {
-                            arrivals.lock().expect("arrivals").push(Instant::now())
-                        },
-                    )
-                    .expect("the live subscriber is declared");
-                let (b, _d2) = open_as_a_library(port, 0x12).await;
-                tokio::time::sleep(Duration::from_millis(500)).await;
-                for _ in 0..LIVE_MESSAGES {
-                    let _ = b.publish("stall/live", b"x", PublishOptions::put());
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-            });
+            let l = open_as_a_library(port);
+            let _sub = l
+                .declare_subscriber("stall/live")
+                .callback(move |_| arrivals.lock().expect("arrivals").push(Instant::now()))
+                .wait()
+                .expect("the live subscriber is declared");
+            let b = open_as_a_library(port);
+            thread::sleep(Duration::from_millis(500));
+            for _ in 0..LIVE_MESSAGES {
+                let _ = b.put("stall/live", "x").wait();
+                thread::sleep(Duration::from_millis(10));
+            }
+            let _ = b.close().wait();
+            let _ = l.close().wait();
         })
     };
     let flood = thread::spawn(move || {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("a runtime");
-        let local = tokio::task::LocalSet::new();
-        local.block_on(&runtime, async move {
-            let (a, _d) = open_as_a_library(port, 0x13).await;
-            tokio::time::sleep(Duration::from_millis(3500)).await;
-            let payload = vec![0xA5u8; 64 * 1024];
-            let started = Instant::now();
-            // A publisher that is refused or closed has nothing more to do, and the live pair
-            // is read for as long as it runs.
-            while started.elapsed() < Duration::from_secs(10) {
-                let put = a.publish(
-                    "stall/stuck",
-                    &payload,
-                    PublishOptions::put().with_congestion_control(congestion),
-                );
-                if put.is_err() {
-                    break;
-                }
-                // 64 KiB a millisecond fills the stopped subscriber's socket buffers within a
-                // fraction of a second, and leaves the cores to the router.
-                tokio::time::sleep(Duration::from_millis(1)).await;
+        let a = open_as_a_library(port);
+        thread::sleep(Duration::from_millis(3500));
+        let payload = vec![0xA5u8; 64 * 1024];
+        let started = Instant::now();
+        // A publisher that is refused or closed has nothing more to do, and the live pair is
+        // read for as long as it runs.
+        while started.elapsed() < Duration::from_secs(10) {
+            let put = a
+                .put("stall/stuck", payload.clone())
+                .congestion_control(congestion)
+                .wait();
+            if put.is_err() {
+                break;
             }
-        })
+            // 64 KiB a millisecond fills the stopped subscriber's socket buffers within a
+            // fraction of a second, and leaves the cores to the router.
+            thread::sleep(Duration::from_millis(1));
+        }
+        let _ = a.close().wait();
     });
     thread::sleep(Duration::from_secs(3));
     stuck.freeze();
@@ -1187,4 +1145,23 @@ fn wz_router_hat_serves_a_live_pair_beside_a_subscriber_that_stopped_reading_dro
         reading.longest_gap
     );
     assert_eq!(reading.received, reading.sent);
+}
+
+/// Every `WzClient` this file runs is a session of the zenoh crate on the cooperative engine. The crate runs the tokio engine where a build turns both on (its `build.rs`), and only
+/// the features the build resolved tell which one it is, so a dependency that turned the tokio
+/// engine on again would leave every test above green on the engine this lane is not about. Turned
+/// red by any crate of this build naming `engine-tokio` on its `zenoh` dependency.
+#[test]
+#[ignore = "opt-in: Layer E7m runs this file, and this names the engine its clients ran on"]
+fn wz_router_hat_serves_wz_clients_that_run_on_the_cooperative_engine() {
+    let on = |feature: &str| {
+        zenoh::FEATURES
+            .split_whitespace()
+            .any(|word| word == feature)
+    };
+    assert!(
+        on("zenoh/engine-coop") && !on("zenoh/engine-tokio"),
+        "the WzClients of this file run on the cooperative engine alone; zenoh::FEATURES ={}",
+        zenoh::FEATURES
+    );
 }

@@ -33,15 +33,15 @@ use wz_runtime_coop::ip_link::{owned_link, OwnedLink};
 use wz_runtime_coop::link_cells::{CellRc, OneTask};
 use wz_runtime_coop::link_storage::TxRegion;
 use wz_runtime_coop::session_drive::{
-    LinkOpenError, LinkProto, Locator, OpenedLink, SessionDatagramLink, SessionLinks,
+    LinkProto, Locator, OpenedLink, SessionDatagramLink, SessionLinks,
 };
 use wz_session_core::datagram_peer::{ForeignCounts, PeerBinding};
 use wz_session_core::link::{
-    BoxedLinkDriver, LinkDropCause, LinkEnds, LinkSendOutcome, TxSlot, TxSlotGrant,
-    DEFAULT_LINK_MTU,
+    BoxedLinkDriver, LinkDropCause, LinkEnds, LinkSendOutcome, TxLent, TxSlot, DEFAULT_LINK_MTU,
 };
 use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
+use wz_session_core::transport_refusal::LinkOpenError;
 
 /// One datagram waiting at an end: who sent it and what it carries.
 struct Waiting {
@@ -55,8 +55,8 @@ const FIRST_EPHEMERAL_PORT: u16 = 49152;
 /// The datagrams waiting at each bound end, by the address and port it is bound on.
 type Queues = BTreeMap<SocketAddr, VecDeque<Waiting>>;
 
-/// How many outbound slots an end lends: a batching session holds one open while it encodes the
-/// next message that does not join it into another.
+/// How many frames of the longest an end's ring holds at once: a batching session holds one open
+/// while it encodes the next message that does not join it into another.
 const TX_SLOTS: usize = 2;
 
 /// A network of in-memory ends. Shared by `Rc`: every end holds the network it
@@ -162,9 +162,9 @@ pub struct MemoryEnd {
     net: Rc<MemoryNetwork>,
     local: SocketAddr,
     binding: PeerBinding<SocketAddr>,
-    /// The end's outbound storage, allocated with it: each slot is the whole frame the end
+    /// The end's outbound ring, allocated with it: each frame is held to the whole frame the end
     /// advertises it carries (`link_mtu`), so no frame the session may build is refused for want
-    /// of room.
+    /// of room once the frames before it have left.
     tx: TxRegion,
 }
 
@@ -207,13 +207,10 @@ impl BoxedLinkDriver for MemoryEnd {
         LinkSendOutcome::Sent
     }
 
-    fn tx_slot_acquire(&self, _want: usize, _priority: Priority) -> Option<TxSlotGrant> {
-        // A datagram carries no framing of the link's own, so the frame starts at the slot's front.
-        self.tx.acquire(0)
-    }
-
-    fn tx_slot_storage(&self, slot: TxSlot) -> (*mut u8, usize) {
-        self.tx.storage(slot)
+    fn tx_lend(&self, want: usize, _priority: Priority) -> Option<TxLent> {
+        // A datagram carries no framing of the link's own, so the frame starts at the record's
+        // front.
+        self.tx.lend(want, 0)
     }
 
     fn tx_slot_send(
@@ -224,14 +221,16 @@ impl BoxedLinkDriver for MemoryEnd {
         reliability: Reliability,
         _priority: Priority,
     ) -> LinkSendOutcome {
-        match self.tx.take(slot, start, len) {
-            Some(frame) => self.send_blocking(frame, reliability),
-            None => LinkSendOutcome::Dropped(LinkDropCause::Oversize),
-        }
+        // A datagram leaves whole and at once, out of its turn, as a socket takes it.
+        self.tx
+            .send_now(slot, start, len, |frame| {
+                self.send_blocking(frame, reliability)
+            })
+            .unwrap_or(LinkSendOutcome::Dropped(LinkDropCause::Oversize))
     }
 
     fn tx_slot_abort(&self, slot: TxSlot) {
-        self.tx.release(slot);
+        self.tx.abort(slot);
     }
 
     fn open_blocking(&self) {}
@@ -421,9 +420,9 @@ mod tests {
         std::assert!(matches!(ephemeral, Some(LinkOpenError::Exhausted)));
     }
 
-    /// An end lends its slots for a frame to be encoded into: a lent frame reaches the peer as the
-    /// bytes the session wrote, a slot given back is lent again, and with every slot out the end
-    /// lends none, which a lend-only session counts as a refusal.
+    /// An end lends its ring for a frame to be encoded into: a lent frame reaches the peer as the
+    /// bytes the session wrote, a frame is held to the MTU, room given back is lent again, and with
+    /// the ring full the end lends none, which a lend-only session counts as a refusal.
     #[test]
     fn a_frame_written_into_a_lent_slot_reaches_the_peer_and_the_slots_are_bounded() {
         let net = MemoryNetwork::new();
@@ -434,18 +433,21 @@ mod tests {
             .open_initiator(Locator::udp(SocketAddr::from((HOST_A, 7447))))
             .expect("open");
 
-        let grant = dialling
+        let given = dialling
             .sink()
-            .tx_slot_acquire(SYN.len(), Priority::Data)
-            .expect("an end lends a slot");
-        std::assert_eq!(grant.headroom, 0, "a datagram has no framing of its own");
-        let (base, len) = dialling.sink().tx_slot_storage(grant.slot);
-        std::assert_eq!(len, DEFAULT_LINK_MTU);
-        // SAFETY: the slot was granted to this test alone and is `len` bytes long, past `SYN`.
-        unsafe { core::ptr::copy_nonoverlapping(SYN.as_ptr(), base, SYN.len()) };
+            .tx_lend(SYN.len(), Priority::Data)
+            .expect("an end lends a record");
+        std::assert_eq!(
+            given.grant.headroom,
+            0,
+            "a datagram has no framing of its own"
+        );
+        std::assert_eq!(given.len, SYN.len(), "a record is as long as asked");
+        // SAFETY: the record was lent to this test alone and is `given.len` bytes long, `SYN`'s.
+        unsafe { core::ptr::copy_nonoverlapping(SYN.as_ptr(), given.base, SYN.len()) };
         std::assert!(matches!(
             dialling.sink().tx_slot_send(
-                grant.slot,
+                given.grant.slot,
                 0,
                 SYN.len(),
                 Reliability::Reliable,
@@ -455,21 +457,30 @@ mod tests {
         ));
         std::assert_eq!(lent(accepting.pump()), Some(SYN.to_vec()));
 
-        let first = dialling.sink().tx_slot_acquire(1, Priority::Data);
-        let second = dialling.sink().tx_slot_acquire(1, Priority::Data);
-        std::assert!(first.is_some() && second.is_some(), "two slots are lent");
-        std::assert!(
-            dialling.sink().tx_slot_acquire(1, Priority::Data).is_none(),
-            "with every slot out none is lent"
+        let first = dialling
+            .sink()
+            .tx_lend(DEFAULT_LINK_MTU + 1, Priority::Data);
+        let second = dialling.sink().tx_lend(DEFAULT_LINK_MTU, Priority::Data);
+        std::assert_eq!(
+            first.as_ref().map(|lent| lent.len),
+            Some(DEFAULT_LINK_MTU),
+            "a frame is held to the MTU"
         );
-        dialling.sink().tx_slot_abort(first.expect("lent").slot);
+        std::assert!(second.is_some(), "the ring holds two frames of the longest");
         std::assert!(
-            dialling.sink().tx_slot_acquire(1, Priority::Data).is_some(),
-            "a slot given back is lent again"
+            dialling.sink().tx_lend(1, Priority::Data).is_none(),
+            "with the ring full none is lent"
+        );
+        dialling
+            .sink()
+            .tx_slot_abort(first.expect("lent").grant.slot);
+        std::assert!(
+            dialling.sink().tx_lend(1, Priority::Data).is_some(),
+            "room given back is lent again"
         );
         std::assert!(matches!(
             dialling.sink().tx_slot_send(
-                second.expect("lent").slot,
+                second.expect("lent").grant.slot,
                 DEFAULT_LINK_MTU,
                 1,
                 Reliability::Reliable,
@@ -517,7 +528,8 @@ mod tests {
             accepting.sink().foreign(),
             ForeignCounts {
                 strays: 2,
-                refused: 1
+                refused: 1,
+                cut: 0
             }
         );
     }

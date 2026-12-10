@@ -1,20 +1,20 @@
 /* SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
  * SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
  *
- * R311y586 (A7) — the C ABI over wz's dissection surface.
+ * The C ABI over wz's dissection surface.
  *
  * MEMORY RULE, and it is the whole contract: every char* this library
  * returns is owned by this library. Release it with wz_dissect_string_free.
  * Nothing else crosses the boundary allocated, no callbacks run, and no
  * handle outlives the call that made it.
  *
- * R2102 (ABI 11) REVISED THAT LAST CLAUSE, and this paragraph is the
+ * ABI revision 11 REVISED THAT LAST CLAUSE, and this paragraph is the
  * revision rather than a note beside it. It used to be true without
  * exception; there is now exactly ONE exception and it is named:
  *
  *   - every char* is still owned by this library and still released with
  *     wz_dissect_string_free;
- *   - NO CALLBACKS RUN. Unchanged, and the live door below is built to keep
+ *   - NO CALLBACKS RUN. Unchanged, and the live function below is built to keep
  *     it: records are written into a buffer YOU own and sized
  *     (wz_dissect_live_drain), never handed to a function pointer of yours
  *     that this library would call. A callback is a piece of your control
@@ -25,34 +25,34 @@
  *     wz_dissect_live_close. It is not thread-safe. Use one handle from one
  *     thread at a time, and open a handle per tap rather than sharing one.
  *
- * R2205 (ABI 14) DID NOT REVISE IT AGAIN, and that is stated here rather than
- * left to be inferred, because wz_dissect_live_message_bytes is the first door
+ * ABI revision 14 DID NOT REVISE IT AGAIN, and that is stated here rather than
+ * left to be inferred, because wz_dissect_live_message_bytes is the first function
  * in this file handing back something that is neither a char* nor a
  * fixed-layout record -- so it is the one a reader would expect to have moved
  * the rule. BYTES ARE NOT A STRING: wz_dissect_string_free is not their shape,
- * and a door that allocated them would have added a second thing to give back.
+ * and a function that allocated them would have added a second thing to give back.
  * It hands them into a buffer YOU own and sized instead, exactly as
  * wz_dissect_live_drain hands records, so the three clauses above stand word
  * for word. Nothing new crosses this boundary allocated.
  *
  * ABI 54 NAMES A SECOND KIND OF POINTER, and this paragraph is that revision.
  * wz_dissect_lifecycle_read fills a fixed-layout struct in memory YOU own, as
- * the record doors do, and three of its members are `const char *`: a node's
+ * the record functions do, and three of its members are `const char *`: a node's
  * verdict word, a refusal's sentence, a control error word. Each points at a
  * STATIC WORD of this library, spelled once in its read-only data: valid for
  * as long as the library is loaded, never freed, never written. Nothing is
  * allocated for it and nothing is retained between calls, so the first clause
- * stands for every char* a door RETURNS; this is a pointer a record CARRIES.
+ * stands for every char* a function RETURNS; this is a pointer a record CARRIES.
  * The lifetime that refused a borrowed view into a handle (valid "until the
  * next push", which nothing on your side can check) is not this one: a static
  * word lives exactly as long as the functions you call to get it.
  *
  * WHY IT COULD NOT STAY: a live tap is a dissection kept alive between
- * packets. A door that could not keep one would re-read the whole link on
+ * packets. A function that could not keep one would re-read the whole link on
  * every call, which is not a tap, it is a file read repeated. Widening the
  * sentence quietly was never available -- the clause is load-bearing, and
  * the callback half of it is the ground a previously proposed
- * callback-registration door was refused on. So the rule is restated here,
+ * callback-registration function was refused on. So the rule is restated here,
  * and wz_dissect_abi_version moves for the memory rule exactly as it moves
  * for a symbol.
  *
@@ -76,15 +76,15 @@
  *
  *     {"document":{"name":"census","revision":<N>}, ...}
  *
- * so a consumer reads it before parsing the body. R2180 struck a literal `1`
+ * so a consumer reads it before parsing the body. A later revision struck a literal `1`
  * from that line: the census had been at revision 4 for two rounds and this
  * example still showed the number it shipped with, which is the same defect
- * open-debt item 554 is about one paragraph long. ASK the document; the number
+ * every copied number has. ASK the document; the number
  * here would only ever be a copy. (The envelope carries one more key for a
- * document that declares planes -- see R2180 below.) The names are "census",
+ * document that declares planes -- see the paragraph on planes below.) The names are "census",
  * "fields", "summary", "readable_surfaces", "selector_diagnose", "selector_bind",
- * "declarations_diagnose", "keyexpr_diagnose", "keyexpr_relate", "declarations_match", "declarations_from_proto", "proto_message", "proto_message_list", "e2e_wrap", "e2e_open", "proto_encode", "transport_build", "transport_layout", "session_table", "selection", "retention" and "health" — one per door group, because a consumer calls the
- * door it wants and a single library-wide number would tell a reader of the
+ * "declarations_diagnose", "keyexpr_diagnose", "keyexpr_relate", "declarations_match", "declarations_from_proto", "proto_message", "proto_message_list", "e2e_wrap", "e2e_open", "proto_encode", "transport_build", "transport_layout", "session_table", "selection", "retention" and "health" — one per function group, because a consumer calls the
+ * function it wants and a single library-wide number would tell a reader of the
  * census that a document it never calls had moved.
  *
  * WHY IT EXISTS: reading by name is safe against ADDED keys and is not safe
@@ -95,12 +95,12 @@
  * revision's notice: read the revision, and refuse — or re-check — a value you
  * were not written against.
  *
- * R2175 — AND IT MOVES FOR A WIDENED VALUE VOCABULARY, which is a second break
+ * AND IT MOVES FOR A WIDENED VALUE VOCABULARY, which is a second break
  * the two rules above left with no number. Some keys carry a string drawn from
  * a CLOSED SET this library owns, and a consumer switches on it. When that set
  * gains a word, no key is renamed and none is removed, so every rule above is
  * satisfied while the switch falls through to its own default — on a record the
- * library described perfectly well. Measured: R2170 added `not_on_the_wire` as
+ * library described perfectly well. Measured: one revision added `not_on_the_wire` as
  * an eighth `payload_decode.state`, REPLACING what had been reported as
  * `no_payload` for SHM records, and nothing moved.
  *
@@ -164,7 +164,7 @@
  * @values fields offset_space
  * @values fields direction
  *
- * Round 2447 -- AND WHICH LINK A FLOW WAS READ OFF, at census revision 8 and
+ * AND WHICH LINK A FLOW WAS READ OFF, at census revision 8 and
  * field-document revision 7 (the SPELLING rule below moved again at census 9 /
  * fields 8; see the second warning). Every flow object in both documents
  * carries
@@ -246,7 +246,7 @@
  * @values census family
  * @values fields family
  *
- * R2182 -- AND THE FIELD TREE'S OWN DISCRIMINANT, at field-document revision 3:
+ * AND THE FIELD TREE'S OWN DISCRIMINANT, at field-document revision 3:
  *
  *     `kind`          what a walked field holds, and therefore WHICH KEY comes
  *                     with it. `bits`, `flag`, `uint`, `bytes`, `zid`, `text`
@@ -308,7 +308,7 @@
  * Where the capture keeps no bytes of the Frame, a path that could stand in it
  * is undecided, never `no`.
  *
- * R2223 -- AND THE MESSAGE NAMES, at field-document revision 5. The third
+ * AND THE MESSAGE NAMES, at field-document revision 5. The third
  * near-namesake above used to end this paragraph as an exception -- "the
  * message kind on a record row travels under `name` and is not a member of
  * either family" -- and that sentence was the item. It is now a family of its
@@ -343,7 +343,7 @@
  *                    `Scout` and `Hello` are the SCOUTING space's, each on a
  *                    datagram row of its own (revision 10, below).
  *
- * R2440 -- AND THE KEY THAT MESSAGE TRAVELLED UNDER, at field-document
+ * AND THE KEY THAT MESSAGE TRAVELLED UNDER, at field-document
  * revision 6.
  *
  *     `keyexpr`      the RESOLVED key expression, or `null`.
@@ -375,7 +375,7 @@
  * ⚠ Those three were one silence until revision 9, and the key below is what
  * separates them. Do not tell them apart by inspection.
  *
- * R2458 -- AND WHY, at field-document revision 9.
+ * AND WHY, at field-document revision 9.
  *
  *     `keyexpr_cause` `"no_declaration"`, `"no_session"`, or `null`.
  *
@@ -532,7 +532,7 @@
  *
  * A final's list is the only place a reply message that will never complete is
  * named: no later piece of that query will end it. Its integers take the same
- * door as a `segment` block's.
+ * function as a `segment` block's.
  *
  * @values fields place
  * @values fields unjoined
@@ -954,8 +954,9 @@
  * are zero because the file never had them), a pcapng's `if_tsresol` is applied
  * exactly, and wz_dissect_live_push takes nanoseconds and keeps them. Every
  * figure that was in milliseconds is that divided by one million, rounded down,
- * so the two readings of one instant never differ: a `time` or `elapsed` term
- * and every `*_ms` key are milliseconds and keep their values; `ts_ns`,
+ * so the two readings of one instant never differ: an `elapsed` term and every
+ * `*_ms` key are milliseconds and keep their values (a `time` term compares at
+ * the clock of the row's packet, see THE CAPTURE'S OWN RESOLUTION below); `ts_ns`,
  * `last_seen_ts_ns` and `oldest_ts_ns` are nanoseconds and now carry the digits
  * they used to drop (they ended in six zeros). `halves[].last_seen_ts_ns` is the
  * instant of the LATEST record the direction produced, so a record captured out
@@ -1060,7 +1061,7 @@
  *
  * @values fields message
  *
- * R2706 -- AND WHAT THE SESSION MADE OF THE FRAME, at field-document
+ * AND WHAT THE SESSION MADE OF THE FRAME, at field-document
  * revision 12.
  *
  * Every row now carries `above_transport`, whose `carried_state` is the
@@ -1218,7 +1219,7 @@
  *   - The array is always present, and is empty when no message named its
  *     sender. Every other key reads as it did at revision 19: `links`,
  *     `nodes[].flows` and the evidence counts do not change. The node plane is
- *     not narrowed by a selector, so every census door and the live handle
+ *     not narrowed by a selector, so every census function and the live handle
  *     carry the same array.
  *
  * @values census sender_end
@@ -1267,7 +1268,7 @@
  * and `silence_ms` of an `e2e` block and the `value` of each entry of its
  * `slot.identity` (keys that exist from field document 34 and take the rule
  * from their first appearance: the block's `header` fields are the cells the
- * stateless doors' fields are, and a CRC or a counter of eight bytes can pass
+ * stateless functions' fields are, and a CRC or a counter of eight bytes can pass
  * the line); to the `previous_counter`, `counter_step`, `max_gap` and
  * `timeout_ms` of an `e2e` block (keys that exist from field document 35 and
  * take the rule from their first appearance: a counter of eight bytes can pass
@@ -1452,7 +1453,8 @@
  * @values fields reason
  * @values fields displaced
  *
- *   "first_byte":{"packet":N,"payload_offset":N,"frame_offset":N|null}
+ *   "first_byte":{"packet":N,"payload_offset":N,"frame_offset":N|null,
+ *                 "section":N|null,"interface_id":N|null}
  *   "l2":{"src":"aa:bb:cc:dd:ee:ff","dst":"..","frame_offset":0,"length":14}|null
  *
  *     The capture packet holding the row's first byte, where that byte sits
@@ -1464,6 +1466,17 @@
  *     coordinate names the ws frame header, and the message sits past it,
  *     masked. `l2` is the Ethernet II header of that packet, `null` on any
  *     other link.
+ *
+ *     Since field-document revision 99 (row_facts 40) `first_byte` names the
+ *     capture interface THAT PACKET was read off: `section`, the pcapng
+ *     section counted from 0, and `interface_id`, its id within that section,
+ *     the `section` and `id` of one of the document's `capture_interfaces`.
+ *     A classic pcap's packets are section 0, id 0. Each row names its own
+ *     packet's, so a flow captured on two interfaces (two taps of one link)
+ *     names, row by row, the one each came in on, where `network.interface_ids`
+ *     names the flow's. Both are `null` where the library keeps no interface
+ *     for the packet: the serial line, and a packet a bounded live handle let
+ *     go of before the row was written.
  *
  *     Since field-document revision 21 `l2` also PLACES the header: its
  *     `frame_offset` (where it begins in the captured frame, the start) and
@@ -1798,7 +1811,7 @@
  *
  * @values fields ending
  *
- * R2629 -- AND A SCOUTING DATAGRAM IS A ROW, at field-document revision 10.
+ * AND A SCOUTING DATAGRAM IS A ROW, at field-document revision 10.
  *
  * A datagram flow's `messages` now also holds its SCOUT and HELLO datagrams.
  * Until this revision they were not rendered at all: a discovery capture
@@ -1818,7 +1831,7 @@
  * after them, each row with its own `packet`. Merge on `packet` when you need
  * one timeline.
  *
- * R2180 — AND A DOCUMENT SAYS WHICH OF ITS TOP-LEVEL KEYS ARE PLANES, which is
+ * AND A DOCUMENT SAYS WHICH OF ITS TOP-LEVEL KEYS ARE PLANES, which is
  * a third question neither number above can answer. A PLANE is an independent
  * fold over the capture that this build may be unable to feed at all; when it
  * cannot, the key is emitted as
@@ -1846,7 +1859,7 @@
  *
  * A key in that list is a plane: `null` means this build cannot feed it. A key
  * NOT in it is not a plane and is NEVER null. In the document rather than
- * behind a second door on purpose — what this door hands you is an owned
+ * behind a second function on purpose — what this function hands you is an owned
  * string you may store, forward or compare against one you took earlier, and a
  * plane list fetched separately could be paired with a document from another
  * build with nothing able to notice. Here the list and the revision travel
@@ -1859,7 +1872,7 @@
  * — so a document with no `planes` key can never hand you an ambiguous one.
  * `every_top_level_null_is_a_declared_plane` holds that over all six.
  *
- * R2181 widened this sentence and the arm behind it in the same change. It read
+ * A later revision widened this sentence and the arm behind it in the same change. It read
  * "may emit a top-level `null`", which is the narrower of the two shapes, so
  * the contract promised more than the gate checked.
  *
@@ -1873,7 +1886,7 @@
  * so a plane added later cannot arrive unmarked and a marker cannot outlive the
  * plane it names.
  *
- * R2184 — AND WHICH KEYS ARRIVE BESIDE A VALUE, which is the third axis and the
+ * AND WHICH KEYS ARRIVE BESIDE A VALUE, which is the third axis and the
  * one the two above are each blind to.
  *
  * The key set is a UNION over the whole document, so it cannot say "sometimes
@@ -1886,7 +1899,7 @@
  *
  * Every family in `value_families` now carries a `carries` axis:
  *
- *     {"name":"fields","revision":97,"key":"kind","values":[...],
+ *     {"name":"fields","revision":99,"key":"kind","values":[...],
  *      "carries":[{"word":"bits",
  *                  "shapes":[["end","name","selector_path","start","value"]]},
  *                 {"word":"opaque",
@@ -1985,7 +1998,7 @@
  * over rendered documents, and a row emitter that started choosing keys by a
  * word fails there rather than reaching you.
  *
- * R2119 — THE FIRST RENAME TO USE THAT NOTICE, so the paragraph above is now
+ * THE FIRST RENAME TO USE THAT NOTICE, so the paragraph above is now
  * a description of something that happened rather than a promise. At census
  * REVISION 2 the node rows carried two keys for one value:
  *
@@ -1996,7 +2009,7 @@
  * revision before. `first_anchor` is the name, and it is the one the
  * throughput rows already used.
  *
- * R2123 — AND REVISION 3 DROPPED IT, which is the whole dance run once end to
+ * AND REVISION 3 DROPPED IT, which is the whole dance run once end to
  * end: announced where a consumer could see it, then removed a revision later.
  * A program written against revision 1 or 2 that reads `first_packet` gets
  * nothing from revision 3, which is what the notice was for. Read
@@ -2008,7 +2021,7 @@
  * pair covers only part of it; the intervals say which parts there are and
  * how much of the row each holds.
  *
- * R2456 — REVISION 10 GIVES THE NODE ROWS THE SAME PAIR, and this one is worth
+ * REVISION 10 GIVES THE NODE ROWS THE SAME PAIR, and this one is worth
  * a paragraph because of what it lets you ask:
  *
  *     "offset_space":"packet","first_anchor":4,"last_anchor":9,
@@ -2038,7 +2051,7 @@
  * anchors from revision 9 or earlier and compared them across a discovery-only
  * node was comparing coordinates it could not have known were mislabelled.
  *
- * R2457 — REVISION 11: A KEYEXPR ID SPACE IS KEYED BY SESSION, AND AN
+ * REVISION 11: A KEYEXPR ID SPACE IS KEYED BY SESSION, AND AN
  * UNRESOLVED REFERENCE SAYS WHY.
  *
  * A zenoh session may hold more than one link (`transport/unicast/max_links`).
@@ -2113,23 +2126,23 @@
  * seen closed, on such flows: their other end may be on another link of the
  * session. A part of `gaps.orphan_responses` and of `unclosed`.
  *
- * wz_dissect_transport_message is the one door with no such revision, and
+ * wz_dissect_transport_message is the one function with no such revision, and
  * deliberately: its document is a FIELD TREE whose keys are the walkers' own
  * names, generated per protocol element, so there is no fixed key set for a
  * revision to be about. wz_dissect_transport_message_in returns the same tree
  * and has none for the same reason.
  *
- * The live door emits no document at all, so it is outside this scheme
+ * The live function emits no document at all, so it is outside this scheme
  * rather than an omission from it. A field read by OFFSET cannot be read by
  * name and cannot tolerate an unknown one, so ONCE A LAYOUT HAS SHIPPED, a
- * layout change is a new struct and a new door, never a quiet
+ * layout change is a new struct and a new function, never a quiet
  * reinterpretation of the old one. That rule stands.
  *
- * R2108 (ABI 12) USED AN EXCEPTION TO IT, ONCE, AND THIS PARAGRAPH IS THE
+ * ABI revision 12 USED AN EXCEPTION TO IT, ONCE, AND THIS PARAGRAPH IS THE
  * RECORD OF WHY — because an exception nobody wrote down is read by the next
  * person as a precedent, and this one is not.
  *
- * The struct was called wz_dissect_record_v1 for one day. R2108 renamed it to
+ * The struct was called wz_dissect_record_v1 for one day. ABI revision 12 renamed it to
  * wz_dissect_record and widened it in place rather than adding a _v2 beside
  * it. The conditions that permitted that, all measured on 2026-08-25 rather
  * than assumed:
@@ -2144,7 +2157,7 @@
  *
  * NONE OF THAT WILL BE TRUE OF THE NEXT LAYOUT CHANGE. If any of those three
  * has stopped holding when you read this, the rule above applies unmodified:
- * add a new struct and a new door.
+ * add a new struct and a new function.
  *
  * WHAT ACTUALLY CARRIES COMPATIBILITY IS THE NUMBER, not a suffix on a name.
  * wz_dissect_abi_version() is the instrument: a consumer pinned to 11 meets 12
@@ -2153,7 +2166,7 @@
  * are two things that can disagree — which is why the suffix is gone rather
  * than incremented.
  *
- * R2173 — THREE KINDS OF NOT-KNOWING, AND THEY ARE DIFFERENT ANSWERS.
+ * THREE KINDS OF NOT-KNOWING, AND THEY ARE DIFFERENT ANSWERS.
  *
  * The KIND family below has said for a while that WZ_DISSECT_KIND_UNDECODABLE
  * (this reader failed) and WZ_DISSECT_KIND_UNKNOWN (a MID this build does not
@@ -2203,13 +2216,13 @@
 extern "C" {
 #endif
 
-/* Success. One value, and there is no second one to come: a door either did
+/* Success. One value, and there is no second one to come: a function either did
  * what it was asked or returns one of the negative codes below.
  *
  * @unknown OK not-an-enumeration */
 #define WZ_DISSECT_OK 0
 
-/* R2173 — THE ERROR CODES, and what a code you do not recognise means.
+/* THE ERROR CODES, and what a code you do not recognise means.
  *
  * They are contiguous downward from -1 for the same reason the KIND numbers
  * are contiguous upward: a code added later takes the next one, so a consumer
@@ -2223,29 +2236,29 @@ extern "C" {
 #define WZ_DISSECT_ERR_INVALID_ARG (-1)
 #define WZ_DISSECT_ERR_BAD_CAPTURE (-2)
 #define WZ_DISSECT_ERR_DECODE (-3)
-/* R311y854 -- the selector did not compile. Its own code and not
+/* The selector did not compile. Its own code and not
  * INVALID_ARG, because the two are answered by different people: an invalid
  * argument is the caller's bug, a selector is text an operator typed. */
 #define WZ_DISSECT_ERR_SELECTOR (-4)
-/* R311y856 -- a payload declaration did not install. Its own code for the
+/* A payload declaration did not install. Its own code for the
  * reason SELECTOR is not INVALID_ARG: a selector and a format declaration
  * are two different texts a person writes, and a UI that could not tell
  * which box to send them back to would be answering neither. Call
  * wz_dissect_declarations_diagnose to learn which line and why. */
 #define WZ_DISSECT_ERR_DECLARATION (-5)
-/* R2205 -- the message's bytes are GONE from this reader. A retention ceiling
+/* The message's bytes are GONE from this reader. A retention ceiling
  * trimmed them, the list was evicted, or the record names a message this
  * handle no longer holds. POSITIONAL: a NEWER message of the same list still
  * answers, so grey this one out and carry on. */
 #define WZ_DISSECT_ERR_BYTES_RETIRED (-6)
-/* R2205 -- this message's list NEVER hands back bytes, and the difference from
+/* This message's list NEVER hands back bytes, and the difference from
  * the code above is the one a caller acts on: retry versus never. Two lists
  * are in it, each for a stated reason -- one anchors to a PACKET index, so you
  * are already holding the bytes (`anchor` is your own push ordinal and
  * `unit_offset` the place inside it), and one was recovered from an encrypted
  * transport, walked while the plaintext was alive and never retained. */
 #define WZ_DISSECT_ERR_NO_BYTE_SOURCE (-7)
-/* R2373 -- a container handed to wz_dissect_live_follow came back SHORTER than
+/* A container handed to wz_dissect_live_follow came back SHORTER than
  * what the handle has already read from it. Its own code and not BAD_CAPTURE,
  * because the bytes are not the problem: a container only a writer appends to
  * cannot shrink, so this says you handed over a DIFFERENT buffer -- a reopened
@@ -2272,22 +2285,22 @@ extern "C" {
  * No string is handed back and the handle is whole. Its own code, because nothing
  * is wrong with the arguments or the capture: the caller asked for the call to end,
  * and this is the answer to that. What the stopped call had folded or written is not
- * kept, so the next call of the same door begins that work again. */
+ * kept, so the next call of the same function begins that work again. */
 #define WZ_DISSECT_ERR_CANCELLED (-11)
 
-/* R311y887 -- LIMIT PRESETS, for the doors that take one as an argument.
+/* LIMIT PRESETS, for the functions that take one as an argument.
  *
  * An int and not a struct: a struct across this boundary would freeze wz's
  * DissectionLimits layout into the ABI, so the next axis it bounds would be a
  * break rather than an edit. An int grows by gaining VALUES, and a consumer
  * that does not know a new one simply never passes it.
  *
- * NONE is zero so a zero-initialised argument reads a file the way every door
+ * NONE is zero so a zero-initialised argument reads a file the way every function
  * here read one before presets existed. An UNKNOWN value is
  * WZ_DISSECT_ERR_INVALID_ARG and never a quiet fall back to unbounded -- a
  * caller that believes it asked for a ceiling must not be given none.
  *
- * R2173 — so this family's not-knowing runs the OTHER WAY from every other one
+ * So this family's not-knowing runs the OTHER WAY from every other one
  * here. You PASS these; the library does not report them. A preset this build
  * does not know is refused with WZ_DISSECT_ERR_INVALID_ARG, and a preset YOU
  * do not know is simply one you never pass. There is nothing for a `default`
@@ -2297,9 +2310,9 @@ extern "C" {
 #define WZ_DISSECT_LIMITS_NONE 0
 #define WZ_DISSECT_LIMITS_LIVE_TAP 1
 
-/* R2775 (open debt 804) -- THE REVISION AS A MACRO, beside the function that
- * reports it. wz_capi_c.h has carried this pair since R2301; this header did
- * not, so a consumer of these doors had one shape available and it was the
+/* THE REVISION AS A MACRO, beside the function that
+ * reports it. wz_capi_c.h has carried this pair for longer; this header did
+ * not, so a consumer of these functions had one shape available and it was the
  * wrong one.
  *
  * HOW TO USE THE PAIR. The macro is what you COMPILED against; the function is
@@ -2323,7 +2336,7 @@ extern "C" {
  * calls the function, and refuses when the two disagree.
  *
  * @unknown ABI not-an-enumeration */
-#define WZ_DISSECT_ABI_REVISION 70
+#define WZ_DISSECT_ABI_REVISION 71
 
 /* Symbol/memory-contract revision. Not a JSON-shape revision. This is the
  * revision the LOADED library reports; the block above says why it exists
@@ -2337,7 +2350,7 @@ void wz_dissect_string_free(char *s);
  * reported in: pass the message's offset within a capture for capture
  * offsets, or 0 for message-relative ones.
  *
- * This door reads a message with NO session. A bare network message of a
+ * This function reads a message with NO session. A bare network message of a
  * session that negotiated LowLatency -- every data message after its
  * handshake -- is therefore a MID the transport space does not name, and reads
  * as `Unknown`; hand such a message, with its flow's `context`, to
@@ -2357,7 +2370,7 @@ int wz_dissect_transport_message(const unsigned char *bytes, size_t len,
  * and the payload are then one blob. Init, Open, KeepAlive and Close read
  * without a session, and so do the Frame and Fragment messages of a session
  * that did not negotiate LowLatency. The session's field document reads the
- * same bytes in full, because it knows the context. This door takes the context
+ * same bytes in full, because it knows the context. This function takes the context
  * and gives the same answer.
  *
  * `context_json` is the `context` object of one flow of the field document
@@ -2369,7 +2382,7 @@ int wz_dissect_transport_message(const unsigned char *bytes, size_t len,
  * WHAT IT READS FROM THE CONTEXT. Two keys: `negotiated` (a boolean) and
  * `lowlatency` (a boolean or null). Both must be present and of that type.
  * Every other key is ignored whatever its value or type, so a context that has
- * grown a key, or retyped one this door does not use, still opens.
+ * grown a key, or retyped one this function does not use, still opens.
  *
  *   negotiated true, lowlatency true
  *       A message whose first byte is a NETWORK MID (the low five bits are
@@ -2380,13 +2393,13 @@ int wz_dissect_transport_message(const unsigned char *bytes, size_t len,
  *       MID alone decides: the transport and network MID spaces do not overlap.
  *
  *   lowlatency false or null, or negotiated false
- *       UNKNOWN to this door, and the reading is wz_dissect_transport_message's,
+ *       UNKNOWN to this function, and the reading is wz_dissect_transport_message's,
  *       byte for byte. A capability nobody agreed is not assumed, so a `true`
  *       beside `negotiated: false` -- what a half-seen handshake would fold to
  *       -- is not an agreement.
  *
  * WHAT THE OTHER KEYS DO TO A MESSAGE: NOTHING. `compression` wraps a whole
- * BATCH (a batch header byte, then lz4 when its bit 0 is set), and this door is
+ * BATCH (a batch header byte, then lz4 when its bit 0 is set), and this function is
  * handed one message that is already out of its batch: it opens no batch, and a
  * batch header is not part of a message. `qos`, `patch`, `sn_mask`,
  * `batch_size`, `version` and `phase` judge a message (a priority is
@@ -2404,7 +2417,7 @@ int wz_dissect_transport_message(const unsigned char *bytes, size_t len,
  * WHERE IT PARTS FROM THE DOCUMENT. A first byte in NEITHER MID space, or a
  * transport MID that no lowlatency link carries after its handshake (Frame,
  * Fragment, Join, Oam), is read as a transport message here, as the
- * context-free door reads it. The document knows the message came after its
+ * context-free function reads it. The document knows the message came after its
  * direction's Open and declines such a row; a single message carries no Open to
  * be after.
  *
@@ -2522,31 +2535,31 @@ int wz_dissect_transport_message_in(const char *context_json,
  * the bytes and everything after a block that breaks them is not counted. All
  * zeros and `[]` for a classic pcap, which has no options.
  *
- * SUBSUMED BY wz_dissect_pcap_summary_keyed -- that door takes the limits
+ * SUBSUMED BY wz_dissect_pcap_summary_keyed -- that function takes the limits
  * preset and a key log as ARGUMENTS, and with WZ_DISSECT_LIMITS_NONE and no key
  * log it writes this document byte for byte. Kept and still linkable. */
 int wz_dissect_pcap_summary(const unsigned char *bytes, size_t len, char **out);
 
-/* R311y748 (ABI 2) — the same summary, read under BOUNDED memory.
+/* ABI revision 2 — the same summary, read under BOUNDED memory.
  *
  * wz_dissect_pcap_summary states no caps, so nothing in its
  * health.dropped_by_limits group can ever be non-zero however large the
  * capture is. This one reads under wz's live-tap preset, which is the
  * configuration whose caps bite, so a caller whose memory is finite has a
- * door — and what the bound cost is reported through that same group rather
+ * function — and what the bound cost is reported through that same group rather
  * than discarded quietly.
  *
  * A NAMED PRESET and not a limits struct: this ABI hands back a
  * self-describing document instead of a struct tree precisely so that the
  * next axis wz bounds is a preset edit rather than an ABI break.
  *
- * Round 2042 -- and the group carries a `caps` object naming the CEILING each
+ * And the group carries a `caps` object naming the CEILING each
  * loss was measured against: frames_per_flow, stream_bytes_per_direction,
  * skipped_packets, max_flows_per_table, max_scout_askers. `null` on an axis
  * with no ceiling, never a number and never omitted, so an unbounded run and
  * a bounded one no longer render identically. Before this a `0` said nothing
  * about whether a cap existed to bite, which is the whole distinction this
- * bounded door was added to make. Reading a loss beside its ceiling is also
+ * bounded function was added to make. Reading a loss beside its ceiling is also
  * how you tell which cap is NEAREST without waiting for one to bite.
  *
  * (ABI 64) -- and `caps` names `chain_bytes`, after
@@ -2566,7 +2579,7 @@ int wz_dissect_pcap_summary(const unsigned char *bytes, size_t len, char **out);
  * session_table 17, selection 9, retention 6, health 7, selection_since 7 and
  * row_facts 26 carry it.
  *
- * R2630 -- and the group counts `scouting`: the SCOUT and HELLO datagrams a
+ * And the group counts `scouting`: the SCOUT and HELLO datagrams a
  * `frames_per_flow` ceiling evicted from a flow's scouting list. It shares
  * that ceiling with `frames` and is counted apart from it, so a discovery
  * flow the bound trimmed no longer reads as a flow that lost nothing. It
@@ -2583,7 +2596,7 @@ int wz_dissect_pcap_summary(const unsigned char *bytes, size_t len, char **out);
  * selection_since revision 3 and session_table revision 2 -- every document
  * that embeds this group.
  *
- * SUBSUMED BY wz_dissect_pcap_summary_keyed -- the preset this door
+ * SUBSUMED BY wz_dissect_pcap_summary_keyed -- the preset this function
  * hard-codes is an argument there; with WZ_DISSECT_LIMITS_LIVE_TAP and no key
  * log it writes this document byte for byte. Kept and still linkable. */
 int wz_dissect_pcap_summary_bounded(const unsigned char *bytes, size_t len,
@@ -2616,21 +2629,21 @@ int wz_dissect_pcap_summary_keyed(const unsigned char *bytes, size_t len,
                                   int limits, const unsigned char *keylog,
                                   size_t keylog_len, char **out);
 
-/* R311y851 (ABI 3) — the ANALYSIS planes, which this ABI could not
+/* ABI revision 3 — the ANALYSIS planes, which this ABI could not
  * reach at all: the keyexpr plane (which keys carry the traffic, with
  * subtree rollups and the declarations still unresolved), the node plane
  * (the capture keyed by zid, and the links where both ends named
  * themselves), the query plane (requests matched to their replies, with the
  * first-reply delay and the ones never answered), and the payload plane
- * (what the samples carry, judged against their own declaration). R311y869
+ * (what the samples carry, judged against their own declaration). A later revision
  * added the INTEREST plane (who declared what, and what their declarations
- * cover) and did not reach this paragraph, which is why R2180 struck the
+ * cover) and did not reach this paragraph, which is why a later revision struck the
  * cardinal that stood here: ask the document, whose envelope carries the
  * plane list under `planes`.
  *
  * They were never missing from the library — wz-capture is this library's
  * own dependency, so every one was compiled in and had no symbol. What was
- * missing is the door, and a capability a consumer cannot call is one it
+ * missing is the function, and a capability a consumer cannot call is one it
  * does not have.
  *
  * The summary above answers the TRANSPORT question and does not carry any
@@ -2642,15 +2655,15 @@ int wz_dissect_pcap_summary_keyed(const unsigned char *bytes, size_t len,
  * be fed is absent rather than empty, and `{"rows":[]}` would tell you this
  * capture had no queries in it.
  *
- * SUBSUMED BY wz_dissect_pcap_census_where_limited -- that door takes the
+ * SUBSUMED BY wz_dissect_pcap_census_where_limited -- that function takes the
  * selector and the limit preset as ARGUMENTS, so it answers this question and
  * two more. This symbol is kept, not withdrawn: a published symbol is one a
  * consumer already links. New code should reach for the current shape.
- * (R2116, open-debt item 466 -- checked against the library's own `doors`
- * axis, so this line cannot go stale unnoticed.) */
+ * (Checked against the library's own list of its functions and their
+ * successors, so this line cannot go stale unnoticed.) */
 int wz_dissect_pcap_census(const unsigned char *bytes, size_t len, char **out);
 
-/* R311y885 (ABI 7) — the same planes, read under BOUNDED memory.
+/* ABI revision 7 — the same planes, read under BOUNDED memory.
  *
  * The pairing wz_dissect_pcap_summary_bounded made for the transport
  * document, made here for the analysis one, and this is the half a live tap
@@ -2665,21 +2678,21 @@ int wz_dissect_pcap_census(const unsigned char *bytes, size_t len, char **out);
  * The census document carries dropped_by_limits as of this revision -- the
  * same group the summary reports, from the same emitter -- so a plane made
  * short by an evicted flow says so instead of reading as a quiet network.
- * That key is present through BOTH census doors; behind this one it can be
+ * That key is present through BOTH census functions; behind this one it can be
  * non-zero.
  *
  * wz_dissect_pcap_census_where stays unbounded. Bounding a narrowed census
  * is a separate decision and is not improvised here.
  *
- * SUBSUMED BY wz_dissect_pcap_census_where_limited -- the preset this door
+ * SUBSUMED BY wz_dissect_pcap_census_where_limited -- the preset this function
  * hard-codes is an argument there, which is what stopped a `_bounded` twin
- * being added per document. Kept and still linkable. (R2116, item 466.) */
+ * being added per document. Kept and still linkable. */
 int wz_dissect_pcap_census_bounded(const unsigned char *bytes, size_t len,
                                    char **out);
 
 /* THE SELECTOR LANGUAGE -- its fields, and how a `zid` value is read.
  *
- * Every door that takes a selector takes this language, and
+ * Every function that takes a selector takes this language, and
  * wz_dissect_selector_diagnose says where a text goes wrong. A term is
  * `field op value`; terms join with and / or / not and parentheses. These are
  * the FIXED fields, written once, in the order wz_dissect_selector_fields lists
@@ -2702,7 +2715,7 @@ int wz_dissect_pcap_census_bounded(const unsigned char *bytes, size_t len,
  *   completion   ms or 1.5s                                  == != < <= > >=
  *   closed       yes or no (y or n)                          == !=
  *   value        the payload's bytes: "text" or 0x and bytes contains == !=
- *   node         the sender's name, bound before the doors   == !=
+ *   node         the sender's name, bound before the functions   == !=
  *   msg          a message name the row rode in              == !=
  *   src          the sending end's address                   == !=
  *   dst          the receiving end's address                 == !=
@@ -2744,10 +2757,10 @@ int wz_dissect_pcap_census_bounded(const unsigned char *bytes, size_t len,
  * `e2e == none`, decided, and carries no part: `e2e.crc == ok` is `no` over it
  * and `e2e.crc != ok` is `yes`. A frame's verdict depends on the frames of its
  * slot before it, so the payload plane judges every sample it walks, in capture
- * order, under the declarations the door was handed. Over a door that takes
+ * order, under the declarations the function was handed. Over a function that takes
  * none (wz_dissect_live_selection, wz_dissect_live_selection_since, the census
- * doors) every `e2e` term over a published sample or a reply carrying a put is
- * UNDECIDED, and so it is over a sample whose key did not resolve; a door that
+ * functions) every `e2e` term over a published sample or a reply carrying a put is
+ * UNDECIDED, and so it is over a sample whose key did not resolve; a function that
  * takes declarations (the field documents, and since ABI 58
  * wz_dissect_live_selection_declaring and
  * wz_dissect_live_selection_since_declaring) decides them.
@@ -2791,14 +2804,14 @@ int wz_dissect_pcap_census_bounded(const unsigned char *bytes, size_t len,
  * either; where no ceiling has taken a row, a row's number is its index in the
  * selection document's `rows`. A row's number moves when a flow written before
  * it gains a row; a live handle's `seq` is the number that never moves. Every
- * door that takes a selector reads a `row` term against the capture as it is
- * when the door is called, once and before any row is judged: the field
+ * function that takes a selector reads a `row` term against the capture as it is
+ * when the function is called, once and before any row is judged: the field
  * documents, wz_dissect_live_selection and its siblings,
  * wz_dissect_live_selected_packets, and (census revision 29, values-document
- * revision 4) the census doors and the values doors, which write no rows of
+ * revision 4) the census functions and the values functions, which write no rows of
  * their own and judge each record by the place of the row that carried it. A
- * door that keeps a memory between calls (wz_dissect_live_selection_since,
- * wz_dissect_live_census, the values doors) begins it again when the rows a
+ * function that keeps a memory between calls (wz_dissect_live_selection_since,
+ * wz_dissect_live_census, the values functions) begins it again when the rows a
  * `row` term picks have changed, which a selector like `row > 5` does at
  * every call that brought a row, so such a selector costs a whole walk a call.
  * A row of a list no document writes (a recovered QUIC stream, a serial line)
@@ -2808,17 +2821,17 @@ int wz_dissect_pcap_census_bounded(const unsigned char *bytes, size_t len,
  * milliseconds since the Unix epoch, and also:
  *
  *     - an ISO 8601 date and clock time, `2026-11-23T12:04:00`, with `T` (or
- *       `t`, or a space inside quotes) between them, the seconds and up to three
+ *       `t`, or a space inside quotes) between them, the seconds and up to nine
  *       digits of a fraction optional, and an offset optional: `Z`, `+09:00`,
  *       `+0900` or `+09`. A date alone is its midnight.
- *     - a clock time alone, `12:04`, `12:04:00` or `12:04:00.250` (the hour in
- *       one digit or two), with an offset optional. Its day is THE CAPTURE'S: the
+ *     - a clock time alone, `12:04`, `12:04:00`, `12:04:00.250` or
+ *       `12:04:00.000250` (the hour in one digit or two), with an offset optional. Its day is THE CAPTURE'S: the
  *       day a clock at the offset reads the capture's first instant in, so
  *       `time > 12:04` over a capture that began at 12:04:30 is every row after
  *       12:04 of that day. One day and not the nearest: a time past a midnight
  *       the capture crossed is written with its date. It is UNDECIDED wherever
  *       `elapsed` is.
- *     - A LITERAL WITH NO OFFSET IS READ IN UTC, by every door. The zone a list
+ *     - A LITERAL WITH NO OFFSET IS READ IN UTC, by every function. The zone a list
  *       shows times in is the reader's and not the capture's: to have such
  *       literals read in yours, pass the selector through
  *       wz_dissect_selector_bind_in_zone, which writes your offset onto each,
@@ -2833,9 +2846,27 @@ int wz_dissect_pcap_census_bounded(const unsigned char *bytes, size_t len,
  *       time is read on the capture's day at the offset in force on that day,
  *       and is UNDECIDED on a day that skips or repeats it.
  *
- * More than three digits of a fraction name an instant the field cannot
- * compare, and are refused, as are a date before 1970 and a day the month does
- * not have; a value that opens with a digit and is no integer, no date and no
+ * (selector_diagnose revision 15, selector_fields revision 11) THE CAPTURE'S
+ * OWN RESOLUTION. A literal names the UNIT of its last digit, not a point: a
+ * time written to the millisecond or coarser (and an integer, and a date
+ * alone) names a millisecond, `.000250` a microsecond, `.000000250` a
+ * nanosecond. A row's packet was stamped with a tick of its interface's clock
+ * (pcapng `if_tsresol`; a classic pcap's magic, microseconds or nanoseconds;
+ * nanoseconds for wz_dissect_live_push), and happened somewhere in that tick.
+ * The comparison is exact, in integers: `time == L` is `yes` when the whole
+ * tick lies in L's unit and `no` when none of it does; `time < L` asks whether
+ * the tick ends by L's start, `time <= L` by L's end, `time > L` whether it
+ * starts at or after L's end, `time >= L` at or after L's start; `!=` is the
+ * negation of `==`. So two packets of a microsecond clock inside one
+ * millisecond are told apart by a literal to the microsecond, and both are
+ * `time == 12:04:00`, the millisecond that literal names. Against a clock COARSER than the literal a row is
+ * UNDECIDED where its tick straddles a bound the comparison reads, and decided
+ * elsewhere: on a millisecond clock `time < 12:04:00.000250` is undecided for
+ * the packet stamped 12:04:00.000. A row whose packet the library keeps no
+ * clock for (the serial line) is compared at the nanosecond it was timed at.
+ * A tenth digit of a fraction names an instant finer than the nanosecond the
+ * library keeps, and is refused, as are a date before 1970 and a day the month
+ * does not have; a value that opens with a digit and is no integer, no date and no
  * clock time is refused at the value as one `time` does not admit. `elapsed`,
  * `delay`, `first_reply` and `completion` take a number and a unit besides an
  * integer of milliseconds: `250ms`, `1.5s`, `2min`, `1h`, `2000us`,
@@ -2854,24 +2885,22 @@ int wz_dissect_pcap_census_bounded(const unsigned char *bytes, size_t len,
  * end is neither), and `!=` and `not` are undecided with it, as for `zid`.
  *
  * (selector_diagnose revision 14, selector_fields revision 10) THE CAPTURE
- * INTERFACES. `iface == eth0` is `yes` on a row when ANY interface the row's
- * direction of its flow was read off is named eth0, by the name the capture's
- * interface descriptions give it (the field document's `capture_interfaces`
- * names the ids the flow's `network.interface_ids` lists); `iface.all ==
- * eth0` asks whether EVERY one is. `!=` is the negation of each, as for
- * `addr`: `iface != eth0` is `no` on every row with eth0 among its
- * interfaces. `iface in {eth0, eth1}` is any of the names, and `iface.all`
- * takes no list. A name is compared byte for byte; quote one that is not a
- * word. An interface the capture cannot name leaves a row UNDECIDED where it
- * could change the answer, and `!=` and `not` with it: a description that
- * states no name, an id two sections of the file name differently (a flow
- * keeps the id and not the section), a direction read off more interfaces
- * than a flow keeps (four, `interface_ids_more`), a classic pcap or a
- * file with no descriptions, and a serial line. An interface that is named decides where
- * it can: `iface == eth0` is `yes` on a row read off eth0 and off an
- * unnamed interface. The names are read against the capture as it is when the
- * door is called, and a door that keeps a memory between calls begins it again
- * when a direction gains an interface or a section names an id again.
+ * INTERFACES. `iface == eth0` is `yes` on a row when the interface the
+ * row's packet was read off (the one its `first_byte` names by `section` and
+ * `interface_id`) is named eth0, by the name the capture's interface
+ * descriptions give it (the field document's `capture_interfaces`). Since
+ * selector_diagnose revision 15 it is the PACKET'S interface and not the
+ * flow's: a flow captured on two interfaces answers row by row. `iface.all`
+ * reads the same one interface, so `iface.all == eth0` is `iface == eth0`.
+ * `!=` is the negation of `==`. `iface in {eth0, eth1}` is any of the
+ * names, and `iface.all` takes no list. A name is compared byte for byte;
+ * quote one that is not a word. Ids restart in each pcapng section, so an id
+ * is read with its section. An interface the capture cannot name leaves a row
+ * UNDECIDED, and `!=` and `not` with it: a description that states no name,
+ * one described twice with two names, a classic pcap or a file with no
+ * descriptions, and a serial line. The names are read against the capture as
+ * it is when the function is called; a packet's interface is described before
+ * the packet, so a function that keeps a memory between calls goes on.
  *
  * `value` compares the application payload of a Put, a Reply or an Err as the
  * publisher put it: after the transport has decompressed and reassembled the
@@ -2899,8 +2928,8 @@ int wz_dissect_pcap_census_bounded(const unsigned char *bytes, size_t len,
  * `node` names a node the way the application's own list does
  * (node == "front camera"). A record carries no node name, only the zid its
  * sender announced, so the name is resolved to a `zid` term by
- * wz_dissect_selector_bind BEFORE any door is asked, and a selector that still
- * holds a `node` term is refused by every other door as a selector that does not
+ * wz_dissect_selector_bind BEFORE any function is asked, and a selector that still
+ * holds a `node` term is refused by every other function as a selector that does not
  * compile (the diagnosis puts `at` on the term and says the name is unbound).
  *
  * (ABI 44) ANY OTHER WORD IS A PATH into the record's DISSECTION, the tree the
@@ -3018,9 +3047,9 @@ int wz_dissect_pcap_census_bounded(const unsigned char *bytes, size_t len,
  * The field document (wz_dissect_pcap_fields_where_limited and
  * wz_dissect_live_fields_where) reads each row `unjudged` under an ambiguous
  * prefix as well and does not carry the key: ask the selection or the census
- * door which prefix was ambiguous. */
+ * function which prefix was ambiguous. */
 
-/* R311y854 (ABI 4) — the same census, NARROWED by a selector in wz's own
+/* ABI revision 4 — the same census, NARROWED by a selector in wz's own
  * filter language: `field op value` terms (key == robot/pose, kind == query,
  * bytes > 100, delay >= 10, ...) joined with and / or / not and parentheses.
  * The key term takes zenoh's own keyexpr wildcards; they are not spelled out
@@ -3043,15 +3072,15 @@ int wz_dissect_pcap_census_bounded(const unsigned char *bytes, size_t len,
  * string. For the position, call wz_dissect_selector_diagnose.
  *
  * SUBSUMED BY wz_dissect_pcap_census_where_limited -- same selector, plus the
- * ceiling this door cannot take. A narrowed census over a link that does not
- * end is the case this one leaves unserved. (R2116, item 466.) */
+ * ceiling this function cannot take. A narrowed census over a link that does not
+ * end is the case this one leaves unserved. */
 int wz_dissect_pcap_census_where(const unsigned char *bytes, size_t len,
                                  const char *selector, char **out);
 
-/* R311y887 (ABI 8) -- the census with BOTH axes as arguments, and the shape
- * every read door that needs a ceiling takes from here on.
+/* ABI revision 8 -- the census with BOTH axes as arguments, and the shape
+ * every read function that needs a ceiling takes from here on.
  *
- * Boundedness is orthogonal to everything else a read door varies, so a
+ * Boundedness is orthogonal to everything else a read function varies, so a
  * `_bounded` twin per document multiplies: the summary got one, the census got
  * one, and a narrowed census under a ceiling would have been the fourth name
  * for the fourth combination. The preset is a parameter instead, so the fifth
@@ -3085,13 +3114,13 @@ int wz_dissect_pcap_census_where_limited(const unsigned char *bytes, size_t len,
  * that is encrypted. They are decided here, once, and a consumer maps cells.
  *
  * `limits` is WZ_DISSECT_LIMITS_NONE or WZ_DISSECT_LIMITS_LIVE_TAP, as for
- * wz_dissect_pcap_census_where_limited, and for the reason that door gives it is
+ * wz_dissect_pcap_census_where_limited, and for the reason that function gives it is
  * an argument and not a `_bounded` twin. An unknown value is
  * WZ_DISSECT_ERR_INVALID_ARG. There is NO selector: a selector narrows the
  * messages a plane is folded from, and a table whose totals moved with one would
  * state a count of what was selected as if it were what happened.
  *
- * This door reads a capture container. A handle that is being fed packets
+ * This function reads a capture container. A handle that is being fed packets
  * answers the same question through wz_dissect_live_session_table, with the
  * same document; its limits are the handle's, chosen at open.
  *
@@ -3575,9 +3604,14 @@ int wz_dissect_pcap_census_where_limited(const unsigned char *bytes, size_t len,
  *                                              "end_packet":12,"end_ns":T}],
  *                                    "count":1},
  *                     "window_full":0,"dup_acks":0,"last_ack_ns":T,
- *                     "retransmits":{"timeout":0,"fast":0,"spurious":0,
+ *                     "retransmits":{"timeout":0,"fast":1,"spurious":0,
+ *                                    "probe":0,
  *                                    "events":[{"retransmit":"fast",
- *                                               "packet":15,"at_ns":T}]},
+ *                                               "packet":15,"at_ns":T,
+ *                                               "since_sent_ns":2000000,
+ *                                               "dsack":false}],
+ *                                    "dsacked":{"timeout":0,"fast":0,
+ *                                               "spurious":0,"probe":0}},
  *                     "ack_gap_ns":{"samples":1,"median":40000000,
  *                                   "max":40000000},"more":0,
  *                     "folded_copies":0,"copies_given_up":0,
@@ -3611,11 +3645,12 @@ int wz_dissect_pcap_census_where_limited(const unsigned char *bytes, size_t len,
  * `null` while it stayed 0) and their `count`. `dup_acks` the segments with no
  * data and no SYN, FIN or RST that repeated the previous acknowledgement and
  * window while the peer had data outstanding. `last_ack_ns` the last
- * acknowledgement. `retransmits` by kind, as Wireshark's TCP analysis draws
- * them: `spurious` when the peer had already acknowledged the data, `fast`
- * when the peer sent two or more duplicate acknowledgements of its start, the
- * last within 20 ms, `timeout` otherwise; a keep-alive is none of them. Its
- * `events` list each with its `packet` and `at_ns`. `ack_gap_ns` the gap from
+ * acknowledgement. `retransmits` by kind: `spurious` when the peer had
+ * already acknowledged the data, `fast` when the peer sent two or more
+ * duplicate acknowledgements of its start, the last within 20 ms, as
+ * Wireshark's TCP analysis draws it, `timeout` otherwise; a keep-alive is
+ * none of them (field-document revision 98 times each resend and adds
+ * `probe`, below). Its `events` list each with its `packet` and `at_ns`. `ack_gap_ns` the gap from
  * a small segment (shorter than the receiver's stated MSS, 536 without its
  * SYN) to the acknowledgement covering it, over `samples`: Nagle's algorithm
  * meeting a delayed acknowledgement shows as gaps near 40 or 200 ms. `more`
@@ -3665,6 +3700,27 @@ int wz_dissect_pcap_census_where_limited(const unsigned char *bytes, size_t len,
  * later is counted as a transmission, so `folded_copies` may be short by as
  * many and the retransmissions and retried SYNs long. Always 0 on a capture
  * of one interface.
+ *
+ * (field-document revision 98, row_facts 39) A retransmission is timed from
+ * the first transmission of the data it resends, and one sooner than 200 ms
+ * (Linux's smallest retransmission timeout) is no timer's expiry: a timer
+ * runs out at least one timeout after the oldest unacknowledged data was
+ * first sent (RFC 6298, section 5), and that is the data it resends. Such a
+ * resend is `fast` when the peer had sent any duplicate acknowledgement of
+ * its start, and otherwise the word `probe`, which `retransmit` and
+ * `retransmits` gain: what a tail loss probe (RFC 8985, section 7) resends.
+ * Both counted as `timeout` before. Each event also carries
+ * `since_sent_ns`, from that first transmission (`null` when the direction
+ * no longer remembers it, past its last 64 unacknowledged segments, or a
+ * clock is missing), so a reader that holds the sender to a lower floor
+ * (FreeBSD's default is 30 ms) reads a timeout from there; and `dsack`,
+ * `true` once a later D-SACK from the peer (RFC 2883: a first SACK block
+ * that begins below the acknowledgement or lies inside the second block)
+ * reported the resent bytes received twice, so the resend was not needed. A
+ * D-SACK marks the most recent of the direction's last 16 retransmissions
+ * that holds its block and that none marked before. `retransmits` carries,
+ * after `events`, `dsacked`: the retransmissions so marked, by kind, those
+ * past the list included.
  *
  * @values fields answer
  * @values fields retransmit
@@ -3815,7 +3871,7 @@ int wz_dissect_pcap_census_where_limited(const unsigned char *bytes, size_t len,
  * something else) or `mixed` (the row's flows differ). The detection is the
  * report's (`wz-analyze --summary`'s `encrypted` group), not a second one.
  *
- * (ABI 57) THE DECRYPTION PASS. Every door of this library that dissects a
+ * (ABI 57) THE DECRYPTION PASS. Every function of this library that dissects a
  * capture runs it before it walks what it read, with the keys the capture
  * carries in its pcapng Decryption Secrets Blocks; wz_dissect_pcap_summary_keyed
  * and wz_dissect_pcap_session_table_keyed add an NSS key log a caller hands in,
@@ -3830,10 +3886,10 @@ int wz_dissect_pcap_census_where_limited(const unsigned char *bytes, size_t len,
  *   QUIC      A flow is opened from the capture's own packets: the Initial
  *             space needs no key, the later spaces need the connection's
  *             secrets, and the row says `decrypted_quic` when a stream or a
- *             datagram was recovered. A document door reads the packets from
+ *             datagram was recovered. A document function reads the packets from
  *             the capture it is handed; a live handle opens each as it takes
  *             it in (push, follow and replay alike) and frames what it
- *             recovered in the same call, so a handle and a document door
+ *             recovered in the same call, so a handle and a document function
  *             read one capture to the same rows. What a handle keeps for a
  *             key that has not arrived is at wz_dissect_live_add_keylog.
  *
@@ -3842,7 +3898,7 @@ int wz_dissect_pcap_census_where_limited(const unsigned char *bytes, size_t len,
  * row's unstated cells (`initiator`, `acceptor`, `phase`, `frames`) give:
  *
  *   `no_matching_key`  key material reached the pass -- a key log handed to a
- *                      keyed door or to wz_dissect_live_add_keylog, or the
+ *                      keyed function or to wz_dissect_live_add_keylog, or the
  *                      capture's own Decryption Secrets Blocks -- and none of
  *                      it named this TLS flow's connection (its ClientHello
  *                      random). Fetch the key log of THIS connection.
@@ -3915,9 +3971,9 @@ int wz_dissect_pcap_census_where_limited(const unsigned char *bytes, size_t len,
  *
  * `key_source` is `capture` (every secret of the connection came from the
  * capture's own Decryption Secrets Blocks), `key_log` (every one came from a
- * key log handed in: a keyed door, or wz_dissect_live_add_keylog) or `both`. A
+ * key log handed in: a keyed function, or wz_dissect_live_add_keylog) or `both`. A
  * secret given twice for one connection and label is the later one's, with its
- * route; a document door reads the capture's blocks first and the key log
+ * route; a document function reads the capture's blocks first and the key log
  * after them. It is read when the pass takes the connection's secrets, so a
  * handle that opened a flow keeps the answer it gave then.
  *
@@ -3958,8 +4014,8 @@ int wz_dissect_pcap_census_where_limited(const unsigned char *bytes, size_t len,
  *      a packet past its Initial space: `key_for_one_direction`;
  *   8. otherwise: `not_yet_known`.
  *
- * A live handle and a document door write the same two cells for the same
- * packets once the handle has ended (wz_dissect_live_end, or a replay door,
+ * A live handle and a document function write the same two cells for the same
+ * packets once the handle has ended (wz_dissect_live_end, or a replay function,
  * which ends what it reads): rule 3 of QUIC is the one place a handle still
  * being fed says less than the file does, and it says `not_yet_known` there.
  *
@@ -3982,9 +4038,9 @@ int wz_dissect_pcap_census_where_limited(const unsigned char *bytes, size_t len,
  *   `scouting_only`    only discovery messages were decoded from the flow.
  *
  * A CONTAINER THAT DOES NOT READ is a refusal and not an error code, because it
- * is a diagnosis of the bytes the caller holds (the census doors return
- * WZ_DISSECT_ERR_BAD_CAPTURE and no string for the same bytes; this door follows
- * the refusal-as-a-value convention of the diagnosing doors):
+ * is a diagnosis of the bytes the caller holds (the census functions return
+ * WZ_DISSECT_ERR_BAD_CAPTURE and no string for the same bytes; this function follows
+ * the refusal-as-a-value convention of the diagnosing functions):
  *
  *     {"document":{...},"ok":false,"refusal":"truncated","message":"..."}
  *
@@ -3992,7 +4048,7 @@ int wz_dissect_pcap_census_where_limited(const unsigned char *bytes, size_t len,
  * container ends inside a header or a record) or `damaged` (its own lengths do
  * not hold together). A caller bug -- a null `bytes` or `out`, or an unknown
  * `limits` -- is WZ_DISSECT_ERR_INVALID_ARG and no string. Memory is as for every
- * door: the document is a `char*` released by wz_dissect_string_free, nothing is
+ * function: the document is a `char*` released by wz_dissect_string_free, nothing is
  * retained between calls and no callback runs.
  *
  * @values session_table cell
@@ -4030,7 +4086,7 @@ int wz_dissect_pcap_census_where_limited(const unsigned char *bytes, size_t len,
  * @carries session_table why passenger
  * @carries session_table zenoh passenger
  *
- * SUBSUMED BY wz_dissect_pcap_session_table_keyed -- that door takes a key log
+ * SUBSUMED BY wz_dissect_pcap_session_table_keyed -- that function takes a key log
  * beside everything this one takes, and with none it writes this document
  * byte for byte. Kept and still linkable.
  *
@@ -4054,11 +4110,11 @@ int wz_dissect_pcap_session_table(const unsigned char *bytes, size_t len,
  * `keylog` is the BYTES of an NSS key log, the text an SSLKEYLOGFILE holds,
  * `keylog_len` long: read the file the user picked and hand its contents over.
  * NULL with a `keylog_len` of 0 is no key log, and the document is the older
- * door's byte for byte; NULL with any other length is
+ * function's byte for byte; NULL with any other length is
  * WZ_DISSECT_ERR_INVALID_ARG. Keys the capture carries in its Decryption
  * Secrets Blocks are used too, and the two are merged. Everything else --
  * `limits`, the refusals, the errors and the memory rule -- is the older
- * door's.
+ * function's.
  *
  * THE KEYS GO NOWHERE: they are parsed in this call and dropped with it, and
  * no document, refusal or error code carries a byte of them.
@@ -4069,7 +4125,7 @@ int wz_dissect_pcap_session_table_keyed(const unsigned char *bytes, size_t len,
                                         int limits, const unsigned char *keylog,
                                         size_t keylog_len, char **out);
 
-/* R311y854 (ABI 4) — compile a selector and say what is wrong with it,
+/* ABI revision 4 — compile a selector and say what is wrong with it,
  * without a capture.
  *
  * Returns WZ_DISSECT_OK for any readable text and writes a JSON verdict:
@@ -4091,7 +4147,7 @@ int wz_dissect_pcap_session_table_keyed(const unsigned char *bytes, size_t len,
  * From verdict revision 4 that list also holds `value` and `node`, the escapes
  * of a quoted value are read, and a `node` term reads {"ok":false} with `at`
  * on the term's first byte: only a selector a name table has resolved
- * (wz_dissect_selector_bind) is one the doors take. The `tokens` classes did
+ * (wz_dissect_selector_bind) is one the functions take. The `tokens` classes did
  * not move: `contains` is a `word`, an operator only where one stands.
  *
  * From verdict revision 13 a `time` value may carry a zone rule in brackets
@@ -4186,9 +4242,9 @@ int wz_dissect_selector_diagnose(const char *selector, char **out);
  *     {"document":{"name":"selector_bind","revision":2},"ok":true,
  *      "selector":"kind == put and zid == ff0e..."}
  *
- * `selector` is the text to hand every other door. Each `node` term is replaced
+ * `selector` is the text to hand every other function. Each `node` term is replaced
  * by the `zid` term its name stands for (`==` and `!=` are kept) and every other
- * byte of your text is exactly as you wrote it. Every other door refuses a
+ * byte of your text is exactly as you wrote it. Every other function refuses a
  * selector that still holds a `node` term as one that does not compile
  * (WZ_DISSECT_ERR_SELECTOR; wz_dissect_selector_diagnose puts `at` on the term),
  * so a name that was never resolved is never read as a miss.
@@ -4238,12 +4294,12 @@ int wz_dissect_selector_bind(const char *selector, const char *names_json,
 /* (ABI 60) -- wz_dissect_selector_bind, AND THE ZONE YOUR LIST SHOWS TIMES IN.
  *
  * A `time` literal that carries no offset (`time > 12:04`,
- * `time >= 2026-11-23T09:00`) is read in UTC by every door (THE SELECTOR
+ * `time >= 2026-11-23T09:00`) is read in UTC by every function (THE SELECTOR
  * LANGUAGE), because the zone a reader's clock shows is not a fact a capture
  * carries. A list that shows times in another zone hands its offset here, and
  * the selector it gets back carries the offset in its text: each such literal
  * gains it right after its last character (inside the quotes of a quoted one),
- * as `+09:00`, `-05:30` or `+00:00`. No door takes a zone, and the text means
+ * as `+09:00`, `-05:30` or `+00:00`. No function takes a zone, and the text means
  * the same instant wherever it is read again.
  *
  * `utc_offset_minutes` is the offset east of UTC in minutes: 540 for +09:00,
@@ -4297,7 +4353,7 @@ int wz_dissect_selector_bind_in_zone(const char *selector,
  * `time > 2026-07-15T12:00` becomes `...12:00+02:00` under the rule above. A
  * clock time has no day until a capture gives it one, so it gains the rule in
  * brackets, quoted: `time > 12:04` becomes
- * `time > "12:04[CET-1CEST,M3.5.0,M10.5.0/3]"`, which every door reads on the
+ * `time > "12:04[CET-1CEST,M3.5.0,M10.5.0/3]"`, which every function reads on the
  * capture's day at the offset in force there (THE SELECTOR LANGUAGE). A rule
  * that never changes its clock writes its one offset instead, as
  * wz_dissect_selector_bind_in_zone does. A literal that carries an offset or
@@ -4329,7 +4385,7 @@ int wz_dissect_selector_bind_in_tz(const char *selector, const char *names_json,
  * yours: which tail of the path to write, how a value of each kind is spelled
  * (the quotes and their escapes, bytes as hex, a zid in zenoh's spelling, a
  * flag as `yes`), and how the sentence joins a selector already typed. A
- * consumer that does it holds a second copy of the grammar. Hand this door the
+ * consumer that does it holds a second copy of the grammar. Hand this function the
  * node and the verb instead:
  *
  *   `node`      ONE field object of a field document, as you read it (field
@@ -4352,7 +4408,7 @@ int wz_dissect_selector_bind_in_tz(const char *selector, const char *names_json,
  *      "term":"Frame.sn == 9",
  *      "selector":"(kind == put or kind == del) and Frame.sn == 9"}
  *
- * `term` is the node's sentence alone; `selector` is the text to hand the doors:
+ * `term` is the node's sentence alone; `selector` is the text to hand the functions:
  * `term` for FILTER (and for ADD with nothing typed), `<typed> and <term>` for
  * ADD, `<typed> and not <term>` for EXCLUDE (`not <term>` with nothing typed).
  * A typed selector whose top level is an `or` is put in brackets.
@@ -4410,7 +4466,7 @@ int wz_dissect_selector_term(const char *node, int verb, const char *selector,
  * this BUILD's, not a capture's), returns WZ_DISSECT_OK and a string you free
  * with wz_dissect_string_free:
  *
- *     {"document":{"name":"selector_fields","revision":10},
+ *     {"document":{"name":"selector_fields","revision":11},
  *      "matches":true,
  *      "fields":[{"name":"key","operators":["==","!=","in","contains","matches"]},
  *                {"name":"dir","operators":["==","!=","in"],"words":["a","b"]},
@@ -4463,7 +4519,7 @@ int wz_dissect_selector_term(const char *node, int verb, const char *selector,
  * @carries selector_fields kind discriminant */
 int wz_dissect_selector_fields(char **out);
 
-/* R311y855 (ABI 5) — THE FIELD LAYER: every message in the capture,
+/* ABI revision 5 — THE FIELD LAYER: every message in the capture,
  * dissected into the byte ranges it was decoded from.
  *
  * The summary above tells you to "walk the flows, then expand the messages
@@ -4493,26 +4549,26 @@ int wz_dissect_selector_fields(char **out);
  * ended. `capture_reread` reports whether the datagram half could read the
  * file a second time, which it must do to reach a datagram message's bytes.
  *
- * SUBSUMED BY wz_dissect_pcap_fields_where_limited -- R2766 moved this line,
- * because a door has ONE current shape and the field family's moved on. That
- * door takes the DISSECTION ceiling this one has no way to state (the bound
+ * SUBSUMED BY wz_dissect_pcap_fields_where_limited -- ABI revision 17 moved this line,
+ * because a function has ONE current shape and the field family's moved on. That
+ * function takes the DISSECTION ceiling this one has no way to state (the bound
  * here trims the listing after the whole walk is already built) AND a
  * selector, so it answers this question and two more. Kept and still
- * linkable. (R2116, item 466.)
+ * linkable.
  *
  * @bound max_messages_shown_per_flow trims-output -- the whole walk is paid
  * for and only the DOCUMENT is shortened; each flow's `shown` and `omitted`
- * report the trim. (R2120, item 467: the old spelling promised a ceiling
+ * report the trim. (The old spelling promised a ceiling
  * this argument has never enforced.) */
 int wz_dissect_pcap_fields(const unsigned char *bytes, size_t len,
                            size_t max_messages_shown_per_flow, char **out);
 
-/* R311y856 (ABI 6) — THE FIELD LAYER WITH THE APPLICATION PAYLOADS DECODED,
+/* ABI revision 6 — THE FIELD LAYER WITH THE APPLICATION PAYLOADS DECODED,
  * under a mapping you declare.
  *
- * The command line has decoded payloads since R311y699 and this ABI could
+ * The command line decoded payloads first, and this ABI could
  * not: the decoders lived in that binary, which this library must not depend
- * on. They moved beside the map; this is the door.
+ * on. They moved beside the map; this is the function.
  *
  * declarations: one per line, NUL-terminated, in the spelling the command
  * line's two flags already write --
@@ -4522,7 +4578,7 @@ int wz_dissect_pcap_fields(const unsigned char *bytes, size_t len,
  *     demo/temp:1=temperature    a field name: protobuf's wire format
  *                                carries none, so a deployment that has a
  *                                schema declares it
- *     #profile=c:u16be,f:u8      R2114 -- a format DEFINITION: a record this
+ *     #profile=c:u16be,f:u8      a format DEFINITION: a record this
  *                                library does not ship, described so a rule
  *                                can name it like any other format
  *     #demo-a={...}              field-document revision 34 -- an end-to-end
@@ -4734,11 +4790,11 @@ int wz_dissect_pcap_fields(const unsigned char *bytes, size_t len,
  * that covers a key decides, so a `json` rule ahead of it keeps that key out
  * of the block. The body after the header is also walked as protobuf, so
  * `payload_decode` shows its fields (spans in payload coordinates). A profile
- * is registered ONCE per call, with the declarations text every door below
+ * is registered ONCE per call, with the declarations text every function below
  * takes, and its judgement state lives for that call: pass the same text to
  * every call of a live handle.
  *
- * THE DEFINITION IS WHY THIS DOOR TAKES TEXT AND NOT A FUNCTION POINTER.
+ * THE DEFINITION IS WHY THIS FUNCTION TAKES TEXT AND NOT A FUNCTION POINTER.
  * A deployment with its own profile table used to have to build this
  * workspace to see its own payloads; the obvious remedy -- register a decoder
  * callback -- would have voided the memory rule at the top of this header,
@@ -4787,7 +4843,7 @@ int wz_dissect_pcap_fields(const unsigned char *bytes, size_t len,
  * began after the declarations went past. A decoded field's start/end are in
  * the MESSAGE's coordinate space, like every other span on the row.
  *
- * R2170 (open-debt item 546) -- `not_on_the_wire` is the eighth state, and it
+ * `not_on_the_wire` is the eighth state, and it
  * exists because the seventh was giving a FALSE answer in its place. A record
  * whose payload slot holds an SHM descriptor refers to data shared out of
  * band, so this capture never held it; that used to be reported as
@@ -4813,14 +4869,14 @@ int wz_dissect_pcap_fields(const unsigned char *bytes, size_t len,
  *
  * @values fields state
  *
- * R311y873 -- `encoding_mismatch` is the sample's OWN declared encoding
+ * `encoding_mismatch` is the sample's OWN declared encoding
  * disagreeing with the rule, and it carries `declared` rather than `why`.
  * Told apart from `refused` because the two send you to opposite places:
  * that one says the bytes are not this format, this one says the bytes are
  * exactly what their publisher said and the MAPPING is wrong. Folding the
  * two would send an operator to a wire with nothing to answer for.
  *
- * Round 2025 (item 285) -- `encoding_mismatch` additionally carries
+ * `encoding_mismatch` additionally carries
  * `declaration_checked`, a boolean, and it is the difference between a
  * finding and a default. `true` means the bytes were inspected and they bear
  * the publisher's label out, so the mapping really is the thing that is
@@ -4832,7 +4888,7 @@ int wz_dissect_pcap_fields(const unsigned char *bytes, size_t len,
  * nothing checked the label it is being withheld on. An ADDED key, so a
  * consumer that does not read it is unaffected.
  *
- * R311y874 -- a `decoded` block additionally carries `despite_encoding`: the
+ * A `decoded` block additionally carries `despite_encoding`: the
  * name the publisher declared when the rule was applied OVER that
  * declaration, and `null` on an ordinary decode. It is non-null exactly
  * where the publisher's own bytes refute its own label -- your rule was
@@ -4925,7 +4981,7 @@ int wz_dissect_pcap_fields(const unsigned char *bytes, size_t len,
  * and its members depth 1. Where a field repeats, every occurrence reports the
  * same `path` and the same `parent`; the spans tell them apart.
  *
- * R311y875 -- the document additionally carries `payload_mapping`, a
+ * The document additionally carries `payload_mapping`, a
  * top-level array summarising what your rules MET. Both findings above are
  * per message, and a capture where one mapping is wrong for every sample on a
  * topic reports it once per row -- in the listing you bound because it is
@@ -4948,7 +5004,7 @@ int wz_dissect_pcap_fields(const unsigned char *bytes, size_t len,
  * WALKED, so a bound you passed bounds it too; each flow's `omitted` is what
  * makes that legible. The SET is complete for what was walked.
  *
- * Round 2031 -- and `payload_refusals` beside it, the THIRD finding: a rule
+ * And `payload_refusals` beside it, the THIRD finding: a rule
  * that was actually applied and whose decoder then REFUSED the bytes. Neither
  * side is caught out by the other there, so it is not a misbinding and does
  * not appear in the array above; until this round it existed only per message,
@@ -4973,11 +5029,11 @@ int wz_dissect_pcap_fields(const unsigned char *bytes, size_t len,
  * walk: `payload_mapping_counts_exact` covers BOTH tallies, because being a
  * floor is a property of the walk rather than of either finding.
  *
- * SUBSUMED BY wz_dissect_pcap_fields_where_limited -- R2766 moved this line
+ * SUBSUMED BY wz_dissect_pcap_fields_where_limited -- ABI revision 17 moved this line
  * for the reason the one above it moved: the family has one current shape.
- * That door takes the same declarations text, the dissection ceiling, and a
+ * That function takes the same declarations text, the dissection ceiling, and a
  * selector, so it is this call with the things it cannot say. Kept and still
- * linkable. (R2116, item 466; R2766, open debt 788.)
+ * linkable.
  *
  * @bound max_messages_shown_per_flow trims-output -- as above: the walk is
  * paid for in full and `shown`/`omitted` report what the document left
@@ -4986,7 +5042,7 @@ int wz_dissect_pcap_fields_with_payloads(const unsigned char *bytes, size_t len,
                                          size_t max_messages_shown_per_flow,
                                          const char *declarations, char **out);
 
-/* R311y917 (ABI 10) — THE FIELD LAYER UNDER A CEILING, with both of its
+/* ABI revision 10 — THE FIELD LAYER UNDER A CEILING, with both of its
  * other axes as arguments.
  *
  * The summary has had a bounded form since ABI 2 and the census since ABI 7.
@@ -4996,7 +5052,7 @@ int wz_dissect_pcap_fields_with_payloads(const unsigned char *bytes, size_t len,
  * dissection has been built, so asking for ten messages still costs you the
  * whole file.
  *
- * ONE door and not two more twins, on the shape
+ * ONE function and not two more twins, on the shape
  * wz_dissect_pcap_census_where_limited settled: an EMPTY declarations text
  * declares nothing, so ("", NONE) is wz_dissect_pcap_fields and
  * (text, NONE) is wz_dissect_pcap_fields_with_payloads. Both of those stay
@@ -5012,7 +5068,7 @@ int wz_dissect_pcap_fields_with_payloads(const unsigned char *bytes, size_t len,
  * a capture that ended. Present with every counter zero when no ceiling was
  * asked for, so "no caps" and "caps that did not bite" are distinguishable.
  *
- * THE TWO BOUNDS ON THIS DOOR ARE NOT THE SAME KIND, which is the whole
+ * THE TWO BOUNDS ON THIS FUNCTION ARE NOT THE SAME KIND, which is the whole
  * reason it takes both:
  *
  * @bound max_messages_shown_per_flow trims-output -- the DOCUMENT is
@@ -5020,23 +5076,23 @@ int wz_dissect_pcap_fields_with_payloads(const unsigned char *bytes, size_t len,
  * @bound limits work-ceiling -- the WALK is bounded; dropped_by_limits
  * reports it.
  *
- * SUBSUMED BY wz_dissect_pcap_fields_where_limited -- that door takes a
+ * SUBSUMED BY wz_dissect_pcap_fields_where_limited -- that function takes a
  * SELECTOR beside everything this one takes, so it answers this question and
  * one more: which of the rows a reader asked for actually matched. This
  * symbol is kept, not withdrawn: a published symbol is one a consumer
  * already links. New code should reach for the current shape.
- * (R2766, open debt 788 -- checked against the library's own `doors` axis,
+ * (Checked against the library's own list of its functions and their successors,
  * so this line cannot go stale unnoticed.) */
 int wz_dissect_pcap_fields_limited(const unsigned char *bytes, size_t len,
                                    size_t max_messages_shown_per_flow,
                                    const char *declarations, int limits,
                                    char **out);
 
-/* R2766 (ABI 17) — THE FIELD DOCUMENT OVER THE MESSAGES A SELECTOR PICKS,
+/* ABI revision 17 — THE FIELD DOCUMENT OVER THE MESSAGES A SELECTOR PICKS,
  * with each row saying which way it went.
  *
- * The join of the two doors above it. The census doors took a selector and
- * answered with COUNTS; the field doors emitted rows and took none. A
+ * The join of the two functions above it. The census functions took a selector and
+ * answered with COUNTS; the field functions emitted rows and took none. A
  * consumer wanting "show me the messages this selector matches" had one
  * option left, which was to take every row back and apply the selector again
  * on its own side — a second implementation of this library's selector
@@ -5158,7 +5214,7 @@ int wz_dissect_pcap_fields_limited(const unsigned char *bytes, size_t len,
  * Frame each name their own request. `request_kind` is the request's kind in the
  * selector's words (put, del, query, reply, err; in practice query),
  * `request_seq` is the `seq` of the row that carried the request (null when the
- * caller numbers no rows, a capture door, or that row is no longer held) and
+ * caller numbers no rows, a capture function, or that row is no longer held) and
  * `request_record` is the request's place among that row's batched records.
  * The orphan is the census's: the capture began mid-query, or the list was trimmed
  * past the request. It is the exchange plane's own pairing, so `closes` and the
@@ -5168,9 +5224,9 @@ int wz_dissect_pcap_fields_limited(const unsigned char *bytes, size_t len,
  * same way since field-document revision 52 (it read `null` before): the chain's
  * records belong to the fragment row that completed it, so a request that arrived
  * in a chain is named by that row's `seq`, and `request_record` is its place in
- * that row's `above_transport.carried`. In the whole-document door a held final's `closes`
+ * that row's `above_transport.carried`. In the whole-document function a held final's `closes`
  * can change between two documents only if its request stops being held (a front
- * trim), and the since door does NOT report that as `revised`: it keeps the
+ * trim), and the since function does NOT report that as `revised`: it keeps the
  * pairing across the trim and the row it wrote keeps naming the request (see AFTER
  * A FRONT TRIM at wz_dissect_live_fields_since).
  *
@@ -5205,7 +5261,7 @@ int wz_dissect_pcap_fields_limited(const unsigned char *bytes, size_t len,
  * Those are different counts and the rows keep them apart: an exchange the
  * capture never saw close has its Request row and no close row.
  *
- * AN EMPTY SELECTOR IS THE IDENTITY, as it is for every census door: it
+ * AN EMPTY SELECTOR IS THE IDENTITY, as it is for every census function: it
  * selects everything and asks nothing, so the document that comes back is the
  * one wz_dissect_pcap_fields_limited returns for the same cap, declarations
  * and limits, byte for byte, and no row carries a "selected" key -- a verdict
@@ -5213,7 +5269,7 @@ int wz_dissect_pcap_fields_limited(const unsigned char *bytes, size_t len,
  * answer, and it is not the same as "unjudged". Whitespace is the same
  * selector as nothing. (An empty selector once wrote "yes" and
  * "unjudged" on every row, against this paragraph. A test now holds every
- * door this header marks SUBSUMED to the same bytes as its successor.)
+ * function this header marks SUBSUMED to the same bytes as its successor.)
  *
  * @values fields request_kind
  *
@@ -5226,7 +5282,7 @@ int wz_dissect_pcap_fields_limited(const unsigned char *bytes, size_t len,
  * The key and its four words are declared from field-document
  * revision 13. Until then they were written and declared nowhere, so a
  * consumer switching on them had no revision to pin -- a closed vocabulary
- * this header had not marked, which R2175's contract forbids.
+ * this header had not marked, which the value-vocabulary rule above forbids.
  *
  * The verdict is per ROW and not per record: a row may carry several
  * records, and a reassembled record's span exists only inside this library,
@@ -5235,16 +5291,16 @@ int wz_dissect_pcap_fields_limited(const unsigned char *bytes, size_t len,
  * `selector` is the same language wz_dissect_pcap_census_where_limited
  * takes, and it is refused the same way -- WZ_DISSECT_ERR_SELECTOR, with
  * wz_dissect_selector_diagnose available to say where. `declarations` and
- * `limits` behave exactly as they do for the door above.
+ * `limits` behave exactly as they do for the function above.
  *
  * @bound max_messages_shown_per_flow trims-output -- the DOCUMENT is
  * shortened and the walk is not: every message is still dissected and still
  * judged by the selector, so the verdict counts a reader could derive from
- * the rows shown are a floor. Ask the census door for the totals.
+ * the rows shown are a floor. Ask the census function for the totals.
  *
  * @bound limits work-ceiling -- the WALK is bounded, and what it cost is in
  * dropped_by_limits. ⚠ A ceiling that bit under a selector is the case this
- * door most needs a reader to notice: rows the walk never reached are absent
+ * function most needs a reader to notice: rows the walk never reached are absent
  * rather than unmatched, and "three matched" is not "three matched of what
  * you were shown". */
 int wz_dissect_pcap_fields_where_limited(const unsigned char *bytes, size_t len,
@@ -5253,7 +5309,7 @@ int wz_dissect_pcap_fields_where_limited(const unsigned char *bytes, size_t len,
                                          const char *declarations, int limits,
                                          char **out);
 
-/* R311y856 (ABI 6) — compile a declaration text and say what is wrong with
+/* ABI revision 6 — compile a declaration text and say what is wrong with
  * it, WITHOUT a capture.
  *
  * Always returns WZ_DISSECT_OK for readable text and writes a verdict:
@@ -5395,7 +5451,7 @@ int wz_dissect_declarations_diagnose(const char *declarations, char **out);
  * field-name separator.
  *
  * A refusal is a successful DIAGNOSIS, so the memory rule is the one every
- * document door keeps: OK means a string you own, an error means none. Text
+ * document function keeps: OK means a string you own, an error means none. Text
  * that is not valid UTF-8 is WZ_DISSECT_ERR_INVALID_ARG.
  *
  * @values keyexpr_diagnose reason
@@ -5433,7 +5489,7 @@ int wz_dissect_keyexpr_diagnose(const char *keyexpr, char **out);
  * computed over canonical keys, which is what the matcher assumes.
  *
  * A refusal is a successful DIAGNOSIS, so the memory rule is the one every
- * document door keeps: OK means a string you own, an error means none. A text
+ * document function keeps: OK means a string you own, an error means none. A text
  * that is not valid UTF-8 or a null pointer is WZ_DISSECT_ERR_INVALID_ARG.
  *
  * @values keyexpr_relate reason
@@ -5525,7 +5581,7 @@ int wz_dissect_lifecycle_read(const uint8_t *bytes, size_t len,
 
 /* One file of the schema wz_dissect_declarations_from_proto reads. 24 bytes on
  * a 64-bit target, 8-aligned, and like wz_dissect_record it is raw memory a
- * consumer fills by OFFSET, so a change to it is a new struct and a new door,
+ * consumer fills by OFFSET, so a change to it is a new struct and a new function,
  * never a new meaning for this one. `the_proto_file_layout_is_pinned` in the
  * Rust crate and an offsetof block in tests/c_abi_consumer.c hold the layout. */
 typedef struct wz_dissect_proto_file {
@@ -5541,7 +5597,7 @@ typedef struct wz_dissect_proto_file {
 
 /* (ABI 25) -- A .proto SCHEMA TURNED INTO DECLARATIONS: the field names a
  * protobuf payload's wire format does not carry, as the declaration text the
- * doors above already take.
+ * functions above already take.
  *
  * WHY IT IS HERE AND NOT IN YOUR PROGRAM. The wire format carries field
  * numbers and no names, so a payload read under a protobuf rule shows 3.2 where
@@ -5554,18 +5610,18 @@ typedef struct wz_dissect_proto_file {
  *
  * At document revision 2 the text carries the schema: one #@ line per file the
  * root file reaches, in the order you listed them, and a rule that names the
- * root message, so a door that takes the text READS each payload by its types
+ * root message, so a function that takes the text READS each payload by its types
  * (the field document's `typed`, `type` and `typed_value`). The name lines
  * name what the schema names already, and keep naming the fields of a rule you
- * rewrite to a bare `protobuf`. Two texts this door wrote for two keys of one
+ * rewrite to a bare `protobuf`. Two texts this function wrote for two keys of one
  * schema concatenate into one valid text.
  *
  * A person who owns the .proto file should not type those lines, and a program
  * that lets them choose the file must not read .proto itself: that is a second
  * reader of a language inside the process that links this one, and two readers
  * of one language disagree exactly where it is unusual -- a map, a oneof, an
- * import. This is the one reader. What comes back is the dialect the doors above
- * install and wz_dissect_declarations_diagnose validates, and this door runs its
+ * import. This is the one reader. What comes back is the dialect the functions above
+ * install and wz_dissect_declarations_diagnose validates, and this function runs its
  * own output through that installer before returning it, so the two cannot
  * disagree about what a valid declaration is.
  *
@@ -5611,7 +5667,7 @@ typedef struct wz_dissect_proto_file {
  * `key` and `value` are the names protoc gives the entry message's fields.
  *
  * Declarations match IN THE ORDER WRITTEN and the first match wins, so text you
- * append after this door's output cannot override it; put what must win ahead.
+ * append after this function's output cannot override it; put what must win ahead.
  *
  * WHAT IS READ: proto2 and proto3 (a file with no syntax statement is proto2,
  * as protoc reads it); package; import and import public; message, nested up
@@ -5670,7 +5726,7 @@ typedef struct wz_dissect_proto_file {
  *
  * BOUNDS, all of them refusals and none of them silent truncations: messages
  * written inside one another 31 deep (protoc 3.21's limit: it compiles 31 and
- * refuses 32; older protoc accepts more, and the door refuses past 31 whichever
+ * refuses 32; older protoc accepts more, and the function refuses past 31 whichever
  * one you have), imports 64 files deep, a field path 64 messages deep, and a
  * result of 16384 lines. The last is not decoration: a
  * schema with no cycle can still expand exponentially, because a message that
@@ -5759,7 +5815,7 @@ int wz_dissect_declarations_from_proto(const char *key_pattern,
  * `message` and, for a refused key, `pattern`, `chunk`, `offset`, `reason`).
  *
  * A refusal is a successful DIAGNOSIS, so the memory rule is the one every
- * document door keeps: OK means a string you own, an error means none. A text
+ * document function keeps: OK means a string you own, an error means none. A text
  * that is not valid UTF-8 or a null pointer is WZ_DISSECT_ERR_INVALID_ARG.
  *
  * @values declarations_match reason
@@ -5808,7 +5864,7 @@ int wz_dissect_declarations_match(const char *declarations, const char *keyexpr,
  * `messages` is the root message first, then every message it reaches, each ONCE;
  * a field of type `message` names its message by full name in `message_type`,
  * which is the `full_name` of one of the entries. A recursive message is
- * described, where the declaration door refuses it: nothing is expanded into
+ * described, where the declaration function refuses it: nothing is expanded into
  * paths. Every key of a field row is present, and one that does not apply is
  * null.
  *
@@ -5934,7 +5990,7 @@ int wz_dissect_declarations_match(const char *declarations, const char *keyexpr,
  *
  * Exactly one of the two keys is null. Only the options written in the .proto
  * are read; nanopb's separate .options file is not. The encoder,
- * wz_dissect_proto_encode and the body of the e2e wrap door alike, refuses a
+ * wz_dissect_proto_encode and the body of the e2e wrap function alike, refuses a
  * value outside the same range, naming the option when it is the option that
  * refuses, and refuses every value of a field whose int_size cannot be read.
  *
@@ -5978,7 +6034,7 @@ int wz_dissect_proto_describe(const char *root_message,
  * that lets a person choose a message has to show the names first. Reading the
  * .proto text for them is a second reader of the language inside the program
  * that links this library; this lists them from the one reader the other .proto
- * doors use.
+ * functions use.
  *
  * Takes what wz_dissect_proto_describe takes, less the root: `files` and
  * `file_count` (every file of the schema, each a name and its bytes; nothing here
@@ -6031,13 +6087,13 @@ int wz_dissect_proto_messages(const wz_dissect_proto_file *files,
  * WHY IT IS HERE AND NOT IN YOUR PROGRAM. A program that lets a person fill in
  * the fields of a message and then sends it needs the bytes. If it builds them
  * itself it holds a second WRITER of the wire format beside the one reader the
- * door above feeds, and two writers disagree exactly where the format is
+ * function above feeds, and two writers disagree exactly where the format is
  * unusual: a sint32 is zigzagged and an int32 is not, a negative int32 is ten
  * bytes, a proto3 field at its default is absent, a packed field is one
  * length-delimited run, a map's entries have a fixed order. This is the one
  * writer.
  *
- * THE SCHEMA is the list of files the door above takes -- the same
+ * THE SCHEMA is the list of files the function above takes -- the same
  * wz_dissect_proto_file structure, the same reader, the same rules: an import is
  * matched BY NAME against the list, only the root file and what it imports are
  * read, nothing opens a path, no callback runs, and the well-known types are
@@ -6045,7 +6101,7 @@ int wz_dissect_proto_messages(const wz_dissect_proto_file *files,
  * name including the package (pkg.Outer, or Outer when there is none). What is
  * refused there for being wrong -- syntax errors, a type that is not defined,
  * a number used twice -- is refused here with the same diagnostic. What that
- * door refuses for not being DECLARABLE is not refused here: a recursive
+ * function refuses for not being DECLARABLE is not refused here: a recursive
  * message is fine, because the values are finite, and a group or an extend
  * block in the schema matters only if the values name it (see WHAT IS REFUSED).
  *
@@ -6103,7 +6159,7 @@ int wz_dissect_proto_messages(const wz_dissect_proto_file *files,
  *     empty string or bytes, the enum value numbered zero, or a float or double
  *     whose bits are all zero (so -0.0 IS written). protoc 3.21.12 writes it
  *     too; protoc 3.12.4 compares the value with zero and omits it, and this
- *     door does not follow it, so the sign survives. A field
+ *     function does not follow it, so the sign survives. A field
  *     with presence is written whenever the JSON gives it: a message field, a
  *     member of a oneof, an `optional` or `required` field, and every singular
  *     field of proto2. Two members of one oneof are refused, and so is a
@@ -6140,18 +6196,18 @@ int wz_dissect_proto_messages(const wz_dissect_proto_file *files,
  *
  * WHERE IT DIFFERS FROM libprotobuf's OWN JSON PARSER, measured against
  * JsonToBinaryString of libprotobuf 3.21.12: where both accept a text they
- * agree on the message, and where they differ this door says no and that parser
+ * agree on the message, and where they differ this function says no and that parser
  * makes something up. A bool given as a string ("true", and also "True" and
  * "yes"), a scalar for a repeated field (it wraps one), a null array element
  * (it drops it) and a null map value (it writes the default) are refused here;
  * so are a field or a map key given twice (it writes both), a float string
  * that is not JSON number grammar (".5", "1.", "+1.5", "0x10": it reads them as
  * strtod does) and an integer for a closed proto2 enum that none of its values
- * has. The other way round, this door admits JSON5 (comments, single quotes,
+ * has. The other way round, this function admits JSON5 (comments, single quotes,
  * unquoted keys), which that parser refuses.
  *
  * THE FIRST PROBLEM is the only one reported, in this order: an argument (the
- * root file index, a duplicate file name), the schema (in the order the door
+ * root file index, a duplicate file name), the schema (in the order the function
  * above gives), the root message, whether the values are JSON, then the values
  * from the top down in the order they are written.
  *
@@ -6177,7 +6233,7 @@ int wz_dissect_proto_messages(const wz_dissect_proto_file *files,
  * `line` and `column` together for a place in a file, `file` alone for the file
  * as a whole (the root message is not defined in it), none of the three for an
  * argument -- the keys, and the counting from 1 and in bytes, are the ones the
- * door above documents. The values are not JSON: `values_offset`, the byte
+ * function above documents. The values are not JSON: `values_offset`, the byte
  * reading stopped at. The values are JSON and do not fit: `values_path`, an RFC
  * 6901 JSON pointer to the place ("" is the whole text; a "/" or "~" in a key is
  * escaped), with `field`, the full name of the schema field the value was for,
@@ -6190,11 +6246,11 @@ int wz_dissect_proto_messages(const wz_dissect_proto_file *files,
  * is a successful DIAGNOSIS, for the reason wz_dissect_declarations_diagnose
  * gives: OK means a string, an error means none.
  *
- * This door builds the BODY of a message and nothing around it: a protection
+ * This function builds the BODY of a message and nothing around it: a protection
  * header and its CRC are wz_dissect_e2e_wrap's, which takes the body as the
- * bytes this door returns or, in place of bytes, as the same schema and values
+ * bytes this function returns or, in place of bytes, as the same schema and values
  * in its own description (the `@body` member, below), and builds them with
- * this door's writer.
+ * this function's writer.
  *
  * Returns WZ_DISSECT_ERR_INVALID_ARG, and no string, for a null pointer, a
  * file_count of zero, a root_file outside the list, a name or buffer pointer
@@ -6221,12 +6277,12 @@ int wz_dissect_proto_encode(const char *root_message,
  * arithmetic, holds two readers of one format, and two readers disagree exactly
  * where a format is unusual: which fields the CRC covers, in which order and
  * byte order, and whether a mask is applied before the bits are cut out of a
- * field or after. These two doors are the one writer and the one reader.
+ * field or after. These two functions are the one writer and the one reader.
  *
  * WZ OWNS THE MECHANISM, YOU OWN THE CONSTANTS. Nothing about any one protocol
  * is built in. A PROFILE is a JSON text you pass on every call: the header's
  * fields in wire order, the masks and bit ranges, the CRC's six parameters and
- * the order it is fed, and how the length is counted. The doors keep no state
+ * the order it is fed, and how the length is counted. The functions keep no state
  * between calls, so the profile is chosen per call and two profiles can be in
  * use at once. The only constants this library carries are published CRC
  * definitions, in its tests.
@@ -6265,7 +6321,7 @@ int wz_dissect_proto_encode(const char *root_message,
  *     `"fields":[...]` (header plus body less the widths of the listed fields).
  *     Which of the two a sender used is not on the wire.
  *   - `counter` names the field a receiver judges, the largest forward step it
- *     accepts and the silence it tolerates. The doors below do not judge; see
+ *     accepts and the silence it tolerates. The functions below do not judge; see
  *     WHAT THIS DOES NOT DO.
  *   - The CRC, length and counter fields carry no `xor` and no `split`, and are
  *     three different fields.
@@ -6296,7 +6352,7 @@ int wz_dissect_proto_encode(const char *root_message,
  * `payload`, the values text may carry the body as what it is made from: a
  * `@body` member holding a `.proto` schema, a message and its field values.
  * The library's protobuf writer (wz_dissect_proto_encode's) builds the bytes
- * and this door puts the header in front of them, computing the CRC and the
+ * and this function puts the header in front of them, computing the CRC and the
  * length over them, so a caller that sends protobuf in a protected frame holds
  * ONE writer for both halves and not one of its own beside this library's.
  *
@@ -6313,7 +6369,7 @@ int wz_dissect_proto_encode(const char *root_message,
  * after `@` as the body schema (`demo/pose=demo-a@pkg.Pose`) -- and `values`
  * is the field values in protobuf's JSON mapping, read exactly as
  * wz_dissect_proto_encode reads them. There is NO new symbol for this: `@body`
- * is a key of the text the door already takes, no header field can be called
+ * is a key of the text the function already takes, no header field can be called
  * that (a name is letters, digits, `_`, `-` and `.`), and a values text
  * without it reads as it always did. Pass `payload` NULL with `payload_len` 0
  * alongside it; giving bytes too is a refusal, because there is no rule for
@@ -6389,8 +6445,8 @@ int wz_dissect_proto_encode(const char *root_message,
  * uses: you pass the profile. To have the BODY read by its .proto schema in the
  * same call, use wz_dissect_e2e_open_body, below.
  *
- * THE FAILURE MODES are the ones every document door here keeps. A text this
- * library was handed and refused is a successful DIAGNOSIS: both doors return
+ * THE FAILURE MODES are the ones every document function here keeps. A text this
+ * library was handed and refused is a successful DIAGNOSIS: both functions return
  * WZ_DISSECT_OK and write
  *
  *     {"document":{...},"ok":false,"profile_path":"/crc/field",
@@ -6430,12 +6486,12 @@ int wz_dissect_e2e_open(const char *profile_json, const unsigned char *frame,
  * unusual. This is the one typed reader: the schema is read by the reader the
  * writer uses, from the same file list, under the same rules.
  *
- * It is its own symbol and not a key of wz_dissect_e2e_open's input: that door
+ * It is its own symbol and not a key of wz_dissect_e2e_open's input: that function
  * takes a profile and a frame, the profile is one description per PROTOCOL,
  * and the schema is one per MESSAGE.
  *
  * THE BODY DESCRIPTION. `body_json` names the schema the body is an instance
- * of, with the keys the wrap door's `@body` member uses for it, and only those:
+ * of, with the keys the wrap function's `@body` member uses for it, and only those:
  *
  *     {"files":[{"name":"pose.proto","text":"syntax = \"proto3\"; ..."}],
  *      "root_file":0,"message":"demo.Pose"}
@@ -6448,7 +6504,7 @@ int wz_dissect_e2e_open(const char *profile_json, const unsigned char *frame,
  * levels, like a profile.
  *
  * THE VERDICT is an e2e_open document (revision 3 since the header could be
- * compared with expected values, which adds nothing to this door's reading): every key
+ * compared with expected values, which adds nothing to this function's reading): every key
  * wz_dissect_e2e_open writes, `body_message` after `profile`, and `body` last.
  *
  *     {"document":{"name":"e2e_open","revision":3},"ok":true,"profile":"demo",
@@ -6591,7 +6647,7 @@ int wz_dissect_e2e_open_body(const char *profile_json, const char *body_json,
  * nothing: ok, with `checked` 0.
  *
  * A text this library was handed and refused is a successful DIAGNOSIS, as for
- * every document door here: `ok` false with `expected_path` (an RFC 6901 pointer)
+ * every document function here: `ok` false with `expected_path` (an RFC 6901 pointer)
  * or `expected_offset` (a byte offset, when the text is not JSON) naming the
  * place, and `profile_path` or `profile_offset` for the profile. The first
  * problem found is the one reported, in this order: the profile, the expected
@@ -6614,13 +6670,13 @@ int wz_dissect_e2e_open_expecting(const char *profile_json,
  * nothing built one. A program that has to SEND a message it chose every field
  * of (a conformance tool aimed at its own nodes, checking how a peer handles
  * input that is well formed and unusual) either keeps a second, unpinned
- * understanding of the layout or takes bytes captured elsewhere. This door
+ * understanding of the layout or takes bytes captured elsewhere. This function
  * writes the message through the generated codecs the session and the
  * dissector use, so the layout is read from one place, and it says where each
  * field of what it wrote is, so a caller that wants to change one field never
  * copies an offset or a width by hand. It is the writing half of
  * wz_dissect_transport_message: every unit it builds reads back through that
- * door, to the fields it was given.
+ * function, to the fields it was given.
  *
  * WHAT IT IS NOT. It builds a message from explicit fields and puts it in a
  * buffer. It has no destination, opens no socket, scans nothing and sends
@@ -6630,7 +6686,7 @@ int wz_dissect_e2e_open_expecting(const char *profile_json,
  * writes it, or refused by name if it does not fit.
  *
  * THE DESCRIPTION is a JSON text (read by the library's one JSON reader, as the
- * protected-frame doors above do, so what JSON5 admits is admitted and every key
+ * protected-frame functions above do, so what JSON5 admits is admitted and every key
  * and value is then checked strictly: an unknown key, a key written twice and a
  * value of the wrong type are refused). `message` names the message, and the
  * rest are its fields, none of which has a default you do not know about:
@@ -6649,7 +6705,7 @@ int wz_dissect_e2e_open_expecting(const char *profile_json,
  *     keep_alive  (none)
  *     close       reason, session
  *
- * Join and Oam are not built by this door; asking for them is a refusal that
+ * Join and Oam are not built by this function; asking for them is a refusal that
  * says so. `version` and `reason` are one byte. `whatami` is router, peer or
  * client, or the two bits (0 to 3; 3 is the value upstream calls reserved, and
  * is writable). `zid` is 1 to 16 bytes as hex, in WIRE order (the document the
@@ -6671,13 +6727,13 @@ int wz_dissect_e2e_open_expecting(const char *profile_json,
  * {"id":N,"mandatory":false,"unit":true} | {"id":N,"z64":V} | {"id":N,"zbuf":HEX}:
  * the id is 0 to 15, exactly one body is named, and the encoding bits of the
  * entry's header and the chain bit follow from the body and the entry's place.
- * The door writes an extension of any id with any body, because what a peer does
+ * The function writes an extension of any id with any body, because what a peer does
  * with an extension it did not negotiate is a thing to try; it does not know
  * which are valid for which message. At most 8 extensions (the bound the
  * reader follows, so that the layout of the bytes can be read back).
  *
- * WHAT YOU SET AND WHAT THE DOOR DERIVES. You set every field the wire lets a
- * sender choose. The door derives only what the wire derives from them: the
+ * WHAT YOU SET AND WHAT THE FUNCTION DERIVES. You set every field the wire lets a
+ * sender choose. The function derives only what the wire derives from them: the
  * header flags that say a part is present or which variant this is (S from
  * resolution/batch_size, A from init_ack/open_ack, Z from the extension chain
  * or the QoS and marker extensions, R and M from `reliable` and `more`, T from
@@ -6689,7 +6745,7 @@ int wz_dissect_e2e_open_expecting(const char *profile_json,
  * ("s" for a lease that is not a whole number of seconds is refused).
  *
  * SEQUENCE NUMBERS AND THE NEGOTIATED RESOLUTION. You always supply sequence
- * numbers (`sn`, `initial_sn`): the door keeps no ring and derives none. You MAY
+ * numbers (`sn`, `initial_sn`): the function keeps no ring and derives none. You MAY
  * name the ring they live on, as `sn_resolution` (the same four words), and then
  * a sequence number outside it is refused with the largest value the ring
  * holds, and the report names that value and the widest the VLE can become. The
@@ -6709,7 +6765,7 @@ int wz_dissect_e2e_open_expecting(const char *profile_json,
  * field whose width depends on a resolution; an INIT's own `resolution` is two
  * fields of that message (the bits of `sn_res`) and bounds nothing in it, and
  * the request id the other resolution sizes lives in network messages, which
- * this door carries as opaque `payload` bytes. Upstream reads a sequence
+ * this function carries as opaque `payload` bytes. Upstream reads a sequence
  * number as a 32-bit integer and truncates what is wider
  * (`commons/zenoh-codec/src/core/zint.rs` @ `uint_impl!(u32);`), so a value
  * past 2^32 - 1 is written as given and read back differently by that peer.
@@ -6754,7 +6810,7 @@ int wz_dissect_e2e_open_expecting(const char *profile_json,
  *     `lz4_flex::block::decompress_into(payload, into.as_mut())`), and the Patch
  *     extension (id 7) is a level.
  * A link may carry a checksum of its own (TCP and UDP do, and a normal socket
- * send cannot forge it); that is the link's, outside every unit this door
+ * send cannot forge it); that is the link's, outside every unit this function
  * builds. A consumer that was going to build an integrity case for the
  * transport messages can drop it.
  *
@@ -6901,7 +6957,7 @@ int wz_dissect_e2e_open_expecting(const char *profile_json,
  * @carries transport_build kind passenger
  * @carries transport_build relative_to passenger
  *
- * A REFUSED DESCRIPTION is a successful DIAGNOSIS: the door returns
+ * A REFUSED DESCRIPTION is a successful DIAGNOSIS: the function returns
  * WZ_DISSECT_OK and writes
  *
  *     {"document":{...},"ok":false,"description_path":"/sn",
@@ -6934,10 +6990,10 @@ int wz_dissect_transport_build(const char *description_json, int framing,
  * what a length counts, and that is exactly what a program that MUTATES a
  * captured frame has to know before it changes one. The report existed, and
  * only for bytes wz_dissect_transport_build had just made. A program without a
- * door for existing bytes rebuilt the frame from dissected values, which puts a
+ * function for existing bytes rebuilt the frame from dissected values, which puts a
  * second decoder and a second encoder of the format in its tree, or kept its own
- * table of what each field means. This door answers for the bytes as they
- * stand, by the function and the renderer the build door answers by: ONE row
+ * table of what each field means. This function answers for the bytes as they
+ * stand, by the function and the renderer the build function answers by: ONE row
  * shape, ONE set of closed vocabularies, ONE integer rule, so what you read for
  * a built unit you read for a captured one, and a unit you build and feed back
  * here reports the same rows byte for byte.
@@ -6985,7 +7041,7 @@ int wz_dissect_transport_build(const char *description_json, int framing,
  * same revision rule -- a word added to one of them moves the document revision
  * of BOTH documents in the round it is added. The library holds this document's
  * words to the build document's and the two only a protected frame's rows
- * carry, `checksum` and `big_endian` (revision 2), which the build door, building
+ * carry, `checksum` and `big_endian` (revision 2), which the build function, building
  * transport messages, never writes. An integer cell past 2^53 is a string, as
  * there.
  *
@@ -6995,11 +7051,11 @@ int wz_dissect_transport_build(const char *description_json, int framing,
  * the offset for a bit-field. A value in `min`..`max` keeps the field's width. A
  * length, a flag that says a part is present and the message id change what the
  * REST of the message means when you replace them; the report says which they are
- * by `kind` and name. Feed the mutated unit back to this door: a unit that still
+ * by `kind` and name. Feed the mutated unit back to this function: a unit that still
  * reads reports its new rows, and one that no longer reads is a refusal that says
  * why, which is the answer a mutation tool wants.
  *
- * A REFUSAL IS A VALUE. For bytes the report cannot be given for, the door
+ * A REFUSAL IS A VALUE. For bytes the report cannot be given for, the function
  * returns WZ_DISSECT_OK and writes
  *
  *     {"document":{"name":"transport_layout","revision":2},"ok":false,
@@ -7039,7 +7095,7 @@ int wz_dissect_transport_build(const char *description_json, int framing,
  *     with wrong bounds.
  *
  * A network message carried by a Frame is the `payload` row, as for the build
- * door: the carried bytes are yours, and wz_dissect_transport_message reads them.
+ * function: the carried bytes are yours, and wz_dissect_transport_message reads them.
  * A sequence number above the ring you named is REPORTED: `value` above
  * `ring_max` is a fact about the session and not about the bytes, and you compare
  * the two.
@@ -7074,9 +7130,9 @@ int wz_dissect_transport_layout(const unsigned char *bytes, size_t len,
  * frame's header -- its CRC, its length, its counter -- lies inside that row,
  * at a place that moves with the key, the extensions and the encoding of each
  * message, so a fixed bit position cannot name it, and computing the place is
- * a second reader of the network message and of the profile. This door
+ * a second reader of the network message and of the profile. This function
  * reports those fields as rows of the same report, read by the walker and the
- * profile reader every other door uses.
+ * profile reader every other function uses.
  *
  * ARGUMENTS. `bytes`, `len`, `framing` and `sn_resolution` are
  * wz_dissect_transport_layout's, refused the same way. `profile_json` is a
@@ -7085,7 +7141,7 @@ int wz_dissect_transport_layout(const unsigned char *bytes, size_t len,
  * wz_dissect_transport_layout for no profile). A profile that does not read is
  * a REFUSAL document naming its place, `profile_path` (an RFC 6901 pointer) or
  * `profile_offset` (a byte, when the text is not JSON), in the words the
- * protected-frame doors refuse it in; the unit is not read then.
+ * protected-frame functions refuse it in; the unit is not read then.
  *
  * THE DOCUMENT is transport_layout's, revision 2: every row
  * wz_dissect_transport_layout writes for the same unit, in the same order, and
@@ -7136,7 +7192,7 @@ int wz_dissect_transport_layout_e2e(const unsigned char *bytes, size_t len,
                                     int framing, const char *sn_resolution,
                                     const char *profile_json, char **out);
 
-/* R311y913 (ABI 9) — what this build can READ, without a capture.
+/* ABI revision 9 — what this build can READ, without a capture.
  *
  * Writes {"link_types":"0 NULL, 1 ETHERNET, …",
  *         "ext_bodies":{"zbuf":"Auth/pubkey, …","z64":"Declare/node_id, …"},
@@ -7151,22 +7207,30 @@ int wz_dissect_transport_layout_e2e(const unsigned char *bytes, size_t len,
  * NOT a closed set a consumer may switch on: it says what THIS build has, and
  * a later build may list more. An addition; nothing retires.
  *
- * R2114 -- the third key is why the document moved to revision 2. A consumer
- * writing a format DEFINITION (see the declarations door above) needs the
+ * Revision 6 -- `functions` lists every pcap function this ABI exports, in
+ * declaration order, each as {"name":…,"subsumed_by":…}:
+ * `subsumed_by` names the function that answers the same question with more
+ * arguments, and is null for a function that is the current shape. A program
+ * choosing which function to call reads it here or beside the declaration. The
+ * list's earlier key carries the same rows at this revision and is retiring: the
+ * next revision drops it, so read `functions`.
+ *
+ * The third key is why the document moved to revision 2. A consumer
+ * writing a format DEFINITION (see the declarations function above) needs the
  * type spellings before it has a capture to try them on, and a list copied
  * into its own notes ages the moment this table grows. Read the revision off
  * the envelope rather than assuming the key is there.
  *
- * R2175 -- the document is at REVISION 3, and the fourth key is `value_families`:
+ * The document is at REVISION 3, and the fourth key is `value_families`:
  *
- *     "value_families":[{"name":"fields","revision":97,"key":"state",
+ *     "value_families":[{"name":"fields","revision":99,"key":"state",
  *                        "values":["decoded","encoding_mismatch",…]}, …]
  *
  * every key in every document whose VALUE this build draws from a closed set,
  * with that set. `name` and `revision` say which document and which revision of
  * it the words belong to. It is the same argument as the key above, one axis
  * over: a consumer that switches on `payload_decode.state` has that vocabulary
- * copied into its own switch, and R2170 widened it under a key that did not
+ * copied into its own switch, and a revision widened it under a key that did not
  * move. Compare what you were written against with what this reports and you
  * can SAY there is a word you do not know, instead of meeting it as a
  * fallthrough. See "EVERY DOCUMENT SAYS ITS OWN REVISION" at the top.
@@ -7185,9 +7249,9 @@ int wz_dissect_transport_layout_e2e(const unsigned char *bytes, size_t len,
  * `--help` gives. */
 int wz_dissect_readable_surfaces(char **out);
 
-/* ── R2102 (ABI 11) — THE LIVE DOOR ──────────────────────────────────────
+/* ── ABI revision 11 — THE LIVE FUNCTION ─────────────────────────────────────
  *
- * Every door above takes a whole capture and hands back a document. That is
+ * Every function above takes a whole capture and hands back a document. That is
  * right for a FILE, which ends, and wrong for a LINK, which does not: a
  * consumer watching a running system could either re-hand the same growing
  * buffer in and pay a full re-dissection per call, or cut the stream into
@@ -7239,7 +7303,7 @@ typedef struct wz_dissect_live wz_dissect_live;
  * kind added later gets the next one and a consumer's switch falls through
  * to its own default rather than onto a neighbour's case.
  *
- * R2173 — AND WHAT THAT DEFAULT MEANS, which this block used to stop short of.
+ * AND WHAT THAT DEFAULT MEANS, which this block used to stop short of.
  * A kind number this header does not list is the THIRD not-knowing named at
  * the top of this file: the library is NEWER than your header. It is NOT
  * UNKNOWN. UNKNOWN is a fact about the WIRE that wz measured and is reporting;
@@ -7277,7 +7341,7 @@ typedef struct wz_dissect_live wz_dissect_live;
  * cleartext datagrams AND messages recovered from inside QUIC), and they
  * are different lists rather than one interleaved one.
  *
- * R2173 — an origin this header does not list means the library is NEWER than
+ * An origin this header does not list means the library is NEWER than
  * your header; wz assigns this field from a match over its own list types and
  * has no "I could not tell" to report, so unlike KIND there is no sentinel
  * value here and none is missing. Group such a record under whatever your UI
@@ -7307,7 +7371,7 @@ typedef struct wz_dissect_live wz_dissect_live;
  * numbers either way and cannot be told apart by looking, which is why the
  * record says. A PACKET index must not be added to anything.
  *
- * R2173 — an anchor space this header does not list means the library is NEWER
+ * An anchor space this header does not list means the library is NEWER
  * than your header. This is the family where guessing costs the most: the
  * whole point of the field is that the two spaces cannot be told apart by
  * looking, so a consumer that treated an unknown space as either of the two it
@@ -7321,7 +7385,7 @@ typedef struct wz_dissect_live wz_dissect_live;
 
 /* wz_dissect_record.flags — zero for an ordinary message.
  *
- * R2173 — and this family answers not-knowing DIFFERENTLY from the enumerated
+ * This family answers not-knowing DIFFERENTLY from the enumerated
  * ones, which is why it gets its own policy rather than a reserved member. A
  * flags word is a SET, not one value: a bit this header does not name is a
  * remark the library is making that your build has no use for, and IGNORING IT
@@ -7354,7 +7418,7 @@ typedef struct wz_dissect_live wz_dissect_live;
  *
  * The `_v1` is the compatibility statement. A field read by OFFSET cannot
  * tolerate an unknown one, so a layout change is a new struct and a new
- * door, never a new meaning for this one. */
+ * function, never a new meaning for this one. */
 typedef struct wz_dissect_record {
     /* When this message was CAPTURED, in nanoseconds: the instant of the packet
      * that carried its first byte (the byte its field row's `first_byte`
@@ -7428,7 +7492,7 @@ typedef struct wz_dissect_record {
 /* Open a live dissection. `limits` is WZ_DISSECT_LIMITS_LIVE_TAP for a link,
  * or WZ_DISSECT_LIMITS_NONE for a bounded replay you want nothing discarded
  * from. An unknown value is WZ_DISSECT_ERR_INVALID_ARG and never a quiet
- * fall back to unbounded: on a door whose input does not end, a caller that
+ * fall back to unbounded: on a function whose input does not end, a caller that
  * believes it asked for a ceiling must not be given none.
  *
  * On WZ_DISSECT_OK, `*out` is a handle to be released exactly once with
@@ -7496,8 +7560,8 @@ int wz_dissect_live_open_bounded(uint64_t frames_per_flow, uint64_t frames_total
  * WHY A STRUCT WHEN THE PRESET IS AN INT. The preset is a closed enumeration
  * so that this library's limits do not cross the boundary. The axes only you
  * can choose had to cross anyway -- how many rows your list holds, which link
- * type your capture tool wrote a serial line on -- and a door per combination
- * of them is what this replaces: wz_dissect_live_open is this door with only
+ * type your capture tool wrote a serial line on -- and a function per combination
+ * of them is what this replaces: wz_dissect_live_open is this function with only
  * `limits` set, and wz_dissect_live_open_bounded is it with the live-tap
  * preset and the two frame ceilings. The struct is SIZED: a later revision
  * appends a field for a later axis you choose, and a caller compiled before
@@ -7519,7 +7583,7 @@ int wz_dissect_live_open_bounded(uint64_t frames_per_flow, uint64_t frames_total
  * A CAPTURE FILE is read through the handle, with wz_dissect_live_follow or
  * wz_dissect_live_follow_lent over the whole file, wz_dissect_live_followed to
  * tell a cut file from a whole one, and wz_dissect_live_end once it is read.
- * That is the walk wz_dissect_pcap_replay makes -- the replay door IS a
+ * That is the walk wz_dissect_pcap_replay makes -- the replay function IS a
  * follow and an end -- so every document a replayed handle answers, this one
  * answers for the same bytes, with the options applied. There is no replay
  * twin per option.
@@ -7758,8 +7822,8 @@ int wz_dissect_live_push(wz_dissect_live *h, unsigned int link_type,
  * A capture FILE read through wz_dissect_pcap_replay or
  * wz_dissect_pcap_replay_lent is a handle like any other: hand it the key log
  * here, and its records, its field documents, its row facts and its session
- * table read the TLS flows the keys open. That is the door for a file's rows;
- * the keyed document doors are wz_dissect_pcap_summary_keyed and
+ * table read the TLS flows the keys open. That is the function for a file's rows;
+ * the keyed document functions are wz_dissect_pcap_summary_keyed and
  * wz_dissect_pcap_session_table_keyed.
  *
  * WHAT IT DOES TO WHAT THE HANDLE ALREADY READ. The handle keeps each TLS
@@ -7798,7 +7862,7 @@ int wz_dissect_live_push(wz_dissect_live *h, unsigned int link_type,
  *
  * THE KEYS GO NOWHERE. The bytes are parsed in this call and dropped; the
  * handle keeps only the secrets they name, writes none of them into a document
- * or a record, and returns none through any door. wz_dissect_live_memory does
+ * or a record, and returns none through any function. wz_dissect_live_memory does
  * not count them. The words a row's `encrypted` cell says are listed at
  * wz_dissect_pcap_session_table.
  *
@@ -7814,7 +7878,7 @@ int wz_dissect_live_push(wz_dissect_live *h, unsigned int link_type,
 int wz_dissect_live_add_keylog(wz_dissect_live *h, const unsigned char *keylog,
                                size_t len, size_t *connections);
 
-/* ── R2373 (ABI 15) — A CONTAINER THAT IS STILL BEING WRITTEN ────────────
+/* ── ABI revision 15 — A CONTAINER THAT IS STILL BEING WRITTEN ───────────
  *
  * Feed a GROWING capture container into an existing handle.
  *
@@ -7858,7 +7922,7 @@ int wz_dissect_live_add_keylog(wz_dissect_live *h, const unsigned char *keylog,
  * SECOND problem.
  *
  * A PREFIX ENDING MID-BLOCK IS LEGAL. It consumes nothing extra, and the next
- * call with more bytes decodes that block. A door that worked only on
+ * call with more bytes decodes that block. A function that worked only on
  * block-aligned prefixes would hand the alignment rule back to you, which is
  * format knowledge outside this library again.
  *
@@ -7868,10 +7932,10 @@ int wz_dissect_live_add_keylog(wz_dissect_live *h, const unsigned char *keylog,
  * the same bytes.
  *
  * EITHER FORMAT, chosen by the container's magic once, exactly as the replay
- * door chooses it.
+ * function chooses it.
  *
  * CLASSIC PCAP FILES JOINED END TO END -- a capture tool's rotated files
- * concatenated -- are ONE container, to this door and to every door that takes
+ * concatenated -- are ONE container, to this function and to every function that takes
  * one. Where a record header would be read, a classic file header opens the
  * next file: one of the four magics, version 2.4 in that magic's byte order,
  * and a zero `thiszone` and `sigfigs`. Read as a record header those bytes are
@@ -7934,7 +7998,7 @@ int wz_dissect_live_followed(const wz_dissect_live *h, size_t *out);
  * A capture helper that rotates its output writes one capture as a sequence of
  * files, each a whole container with its own Section Header and Interface
  * Descriptions, and switches files at a block boundary, so no packet spans two.
- * Opening a new handle per file would begin the dissection again. This door
+ * Opening a new handle per file would begin the dissection again. This function
  * keeps it:
  *
  *     wz_dissect_live *h;
@@ -7969,7 +8033,7 @@ int wz_dissect_live_followed(const wz_dissect_live *h, size_t *out);
  *
  * WHAT THE FIELD DOCUMENTS READ AGAIN. The field documents of a moved handle
  * (wz_dissect_live_fields_where, _fields_since, _fields_since_window,
- * _row_facts_since) take the container the handle follows NOW, the one this door
+ * _row_facts_since) take the container the handle follows NOW, the one this function
  * was last handed, and read its packets again by the numbers they took, so a row
  * of that container carries `first_byte.frame_offset` and `l2` and a datagram
  * row is walked, under `"capture_reread":true`, as on the first container. A
@@ -7987,15 +8051,15 @@ int wz_dissect_live_followed(const wz_dissect_live *h, size_t *out);
  * capture's containers -- a container's first byte stands after the bytes the
  * containers before it were read to -- so the one word every kept record had
  * already says which container a message is in, and no record grew. Every
- * answer is the one the copying doors give over the same bytes.
+ * answer is the one the copying functions give over the same bytes.
  *
  * WHEN A CONTAINER MAY BE RELEASED. Number the containers as the handle does:
- * the first it read is 0, and each move this door or
+ * the first it read is 0, and each move this function or
  * wz_dissect_live_follow_next_lent makes adds one.
  *
  *   - A container the handle COPIED (wz_dissect_live_open,
  *     wz_dissect_live_open_with, wz_dissect_pcap_replay, wz_dissect_live_follow,
- *     this door) is held by nothing after the call that read it, and may be
+ *     this function) is held by nothing after the call that read it, and may be
  *     released as soon as that call returns.
  *   - A container the handle was LENT (wz_dissect_pcap_replay_lent,
  *     wz_dissect_live_follow_lent, wz_dissect_live_follow_next_lent) is read
@@ -8014,12 +8078,12 @@ int wz_dissect_live_followed(const wz_dissect_live *h, size_t *out);
  * A SEQUENCE OF CLOSED FILES is read the same way, as one capture: follow the
  * first, follow_next each one after it, then wz_dissect_live_end once the last
  * has been read. Do not open the first with wz_dissect_pcap_replay when more
- * follow: that door ends the handle at the end of its file, which spends the
+ * follow: that function ends the handle at the end of its file, which spends the
  * patience a reassembly gap was waiting on before the next file could fill it.
  *
  * The bytes the previous container held past its last whole block are not
- * read; call wz_dissect_live_followed before this door to learn whether there
- * were any. A handle that has read nothing yet is not moved, and this door is
+ * read; call wz_dissect_live_followed before this function to learn whether there
+ * were any. A handle that has read nothing yet is not moved, and this function is
  * then wz_dissect_live_follow.
  *
  * WZ_DISSECT_ERR_INVALID_ARG for a NULL argument. WZ_DISSECT_ERR_BAD_CAPTURE
@@ -8031,9 +8095,9 @@ int wz_dissect_live_follow_next(wz_dissect_live *h, const unsigned char *bytes,
 
 /* (ABI 66) -- wz_dissect_live_follow_next over a next container you LEND the
  * handle, as wz_dissect_live_follow_lent lends one. The handle moves on as that
- * door moves it and is lent `bytes` as the container it follows; later calls of
+ * function moves it and is lent `bytes` as the container it follows; later calls of
  * wz_dissect_live_follow_lent with more of it go on reading it. What you
- * promise is what the lending doors ask (see "A CAPTURE THE CALLER LENDS THE
+ * promise is what the lending functions ask (see "A CAPTURE THE CALLER LENDS THE
  * HANDLE"), and the paragraph "WHEN A CONTAINER MAY BE RELEASED" above says
  * when it ends. Return codes as for wz_dissect_live_follow_next. */
 int wz_dissect_live_follow_next_lent(wz_dissect_live *h,
@@ -8073,7 +8137,7 @@ int wz_dissect_live_oldest_container(const wz_dissect_live *h, uint64_t *oldest,
  * A capture helper that rotates its output keeps a ring of files and deletes
  * the oldest when it opens a new one. A handle that follows the capture keeps
  * what the ceilings let it keep, and some of that came in the deleted files.
- * This door says they are gone:
+ * This function says they are gone:
  *
  *     uint64_t first, oldest, current, released;
  *     wz_dissect_live_follow_next(h, piece, piece_len, &first);
@@ -8105,10 +8169,10 @@ int wz_dissect_live_oldest_container(const wz_dissect_live *h, uint64_t *oldest,
  * census of what it already folded, the packet numbers and the decryption
  * keys.
  *
- * A FRONT TRIM AND NOT A LOSS. To every other door this is what a frame
+ * A FRONT TRIM AND NOT A LOSS. To every other function this is what a frame
  * ceiling's trim is: wz_dissect_live_drain hands out no record of a message
  * that went, wz_dissect_live_fields_since keeps its history as it does AFTER
- * A FRONT TRIM (see that door), and the whole-document doors render what is
+ * A FRONT TRIM (see that function), and the whole-document functions render what is
  * held. It is not a loss by this reader: wz_dissect_live_lost and
  * `dropped_by_limits` do not move -- what a ceiling took before the call is
  * still counted there. The retention document (wz_dissect_live_retention)
@@ -8179,23 +8243,60 @@ int wz_dissect_live_drain(wz_dissect_live *h, wz_dissect_record *out,
  * inside the flow cap.
  *
  * Read it when you RENDER, not once per drain, which is why it is its own
- * door rather than another out-parameter. Non-zero is the one thing that
+ * function rather than another out-parameter. Non-zero is the one thing that
  * separates "the link went quiet" from "this reader could not keep up", and
  * a bounded read that could not say so would be reporting a floor as a
  * total. `0` for a null handle. */
 uint64_t wz_dissect_live_lost(const wz_dissect_live *h);
 
-/* ── R2205 (ABI 14) — THE BYTES UNDER THE DESCRIPTION ────────────────────
+/* (ABI 71) -- THE SETTLED INSTANT: before it, the handle hands out no further
+ * record.
+ *
+ *     uint64_t settled;
+ *     do {
+ *         wz_dissect_live_drain(h, buf, 256, &n);
+ *         keep(buf, n);
+ *     } while (n == 256);
+ *     wz_dissect_live_settled_ns(h, &settled);
+ *     // every record you hold with ts_ns < settled can take its place in
+ *     // time order now: no record drained later sorts before it.
+ *
+ * `*settled_ns` is an instant on the clock of a record's `ts_ns`: the
+ * instant of the packet that carried the first byte of the earliest message
+ * still being assembled -- a message split across packets, a segment held
+ * ahead of a hole, a record or a WebSocket message still arriving -- or, when
+ * no message is in progress, the latest instant you pushed. Where the framing
+ * unit a message travels in began in an earlier packet than the message (its
+ * length prefix arrived before it), it is that earlier packet's instant: the
+ * bound is never late, and early by at most the packets between the two.
+ * WZ_DISSECT_NO_TIMESTAMP until a packet carried an instant.
+ *
+ * Read it after a drain that returned fewer records than its buffer holds:
+ * every record with an earlier `ts_ns` has been handed out by then. It holds
+ * for packets pushed in the order of their instants, each with one. Outside
+ * that it can be passed: a packet pushed with WZ_DISSECT_NO_TIMESTAMP is
+ * stamped by its flow's clock, an earlier packet pushed late by its own
+ * instant, and a record opened by a key handed in later
+ * (wz_dissect_live_add_keylog) by the packet that carried it.
+ *
+ * WHAT IT COSTS. A pass over the flows the handle holds and, in each, over
+ * the packets of the bytes not yet read into a message. Once per drain.
+ *
+ * WZ_DISSECT_ERR_INVALID_ARG for a null argument, and `*settled_ns` is not
+ * written. */
+int wz_dissect_live_settled_ns(const wz_dissect_live *h, uint64_t *settled_ns);
+
+/* ── ABI revision 14 — THE BYTES UNDER THE DESCRIPTION ───────────────────
  *
  * Every other output of this library DESCRIBES what was decoded: a document
  * naming the fields, or a record saying that a message arrived, when, on which
  * flow. A consumer rendering the message ITSELF -- a hex view with the field
  * the reader picked lit up inside it -- needs the bytes under that
- * description, and until this door existed no symbol here handed any back.
+ * description, and until this function existed no symbol here handed any back.
  * Measured before it was written: of the entry points this file declares, ZERO
  * took an `unsigned char *` out parameter or returned one.
  *
- * HALF OF THAT GAP WAS NEVER OURS, and this door says which half by name. A
+ * HALF OF THAT GAP WAS NEVER OURS, and this function says which half by name. A
  * record whose `anchor_space` is WZ_DISSECT_ANCHOR_PACKET names a packet YOU
  * pushed, and `unit_offset` says where inside it the message stands -- so
  * those bytes are already in your hands, and asking for them here is
@@ -8204,11 +8305,11 @@ uint64_t wz_dissect_live_lost(const wz_dissect_live *h);
  * an offset into a stream THIS READER reassembled out of many packets, and a
  * consumer has no such stream to index.
  *
- * WHY IT TAKES THE RECORD AND NOT A SPAN. The obvious door is
+ * WHY IT TAKES THE RECORD AND NOT A SPAN. The obvious function is
  * `(list_id, direction, start, end)`, and it cannot be written: finding a
  * message inside its framing unit needs the width of the length prefix, and no
  * coordinate this ABI publishes carries it -- `anchor` names the PREFIX, not
- * the body behind it. A span door would therefore hand every consumer the job
+ * the body behind it. A span function would therefore hand every consumer the job
  * of re-deriving this library's framing rule out of numbers that cannot
  * express it, which is the second decoder this whole ABI exists to avoid.
  * Passing the record back costs you nothing -- it is the value you just
@@ -8240,9 +8341,9 @@ uint64_t wz_dissect_live_lost(const wz_dissect_live *h);
  *         free(buf);                   // YOURS. Nothing here to give back.
  *     }
  *
- * READ THE MEMORY RULE AT THE TOP OF THIS FILE. This door adds nothing to it:
+ * READ THE MEMORY RULE AT THE TOP OF THIS FILE. This function adds nothing to it:
  * the bytes go into a buffer you own, so there is no new thing to release and
- * no callback. The R2205 paragraph there says so in the rule's own words.
+ * no callback. The ABI revision 14 paragraph there says so in the rule's own words.
  *
  * The record must be one THIS handle drained. A record from another handle
  * names coordinates in another handle's spaces and is answered
@@ -8250,7 +8351,7 @@ uint64_t wz_dissect_live_lost(const wz_dissect_live *h);
  *
  * A MESSAGE READ OUT OF AN LZ4 BATCH. On a session that negotiated
  * compression the batch is lz4 on the wire and its messages exist only once
- * this reader has opened it. For such a message this door answers the
+ * this reader has opened it. For such a message this function answers the
  * MESSAGE's own bytes, exactly -- not the rest of a unit, which was never on
  * the wire in that form -- and they are still what the field walker was handed.
  * Its field row's `first_byte` is `null`, because no packet byte holds it.
@@ -8268,7 +8369,7 @@ int wz_dissect_live_message_bytes(const wz_dissect_live *h,
  * A field row whose above_transport.carried_state is `reassembled` carries
  * above_transport.fields and above_transport.carried, and their start/end
  * index the buffer the chain was JOINED in -- which never crossed the wire in
- * one piece, and which no other door hands out. This one does, so those spans
+ * one piece, and which no other function hands out. This one does, so those spans
  * can be drawn on the bytes they describe.
  *
  * WHICH ROW: the record, the same wz_dissect_record wz_dissect_live_drain
@@ -8280,13 +8381,13 @@ int wz_dissect_live_message_bytes(const wz_dissect_live *h,
  * that row by its `chain.outcome` of `reassembled` and pass its record.
  *
  * NOT wz_dissect_live_message_bytes WITH A FLAG. Both take the same record and
- * answer DIFFERENT bytes of it: that door the bytes the row's own `fields` were
+ * answer DIFFERENT bytes of it: that function the bytes the row's own `fields` were
  * walked from -- for a completing Fragment, the fragment as it crossed the
  * wire, or NO_BYTE_SOURCE on a datagram link, where that is the packet you
- * pushed -- and this one the buffer under `above_transport`. Two doors keep one
+ * pushed -- and this one the buffer under `above_transport`. Two functions keep one
  * record from meaning two ranges depending on an argument.
  *
- * OWNERSHIP, and it is the rule of the door above, unchanged. The buffer is
+ * OWNERSHIP, and it is the rule of the function above, unchanged. The buffer is
  * COPIED into memory you own and sized; `needed` always receives its full
  * length, and below it NOTHING is written -- size and call again. A borrowed
  * view into the handle was weighed and refused: the handle trims and evicts as
@@ -8325,8 +8426,8 @@ int wz_dissect_live_reassembled_bytes(const wz_dissect_live *h,
  *
  * A field row's `first_byte` names `packet` -- the captured packet holding the
  * row's first byte -- and `frame_offset`, where that byte sits in the CAPTURED
- * FRAME with its link header. This door hands out that frame, so the offset
- * can be drawn on the bytes it indexes. No other door did:
+ * FRAME with its link header. This function hands out that frame, so the offset
+ * can be drawn on the bytes it indexes. No other function did:
  * wz_dissect_live_message_bytes answers the message's own bytes and
  * wz_dissect_live_reassembled_bytes the buffer a fragment chain was joined in,
  * and neither is the frame the capture stored.
@@ -8335,7 +8436,7 @@ int wz_dissect_live_reassembled_bytes(const wz_dissect_live *h,
  * same prefix you feed wz_dissect_live_follow, or a longer one. Not a handle:
  * this library keeps no captured frame. A handle holds the decapsulated
  * payloads its messages were read from and trims them under its ceilings, so a
- * door keyed by one would have to start retaining every packet, or answer
+ * function keyed by one would have to start retaining every packet, or answer
  * BYTES_RETIRED for the old ones, which for a large capture is most of them.
  * You hold the container; this reads what you already have.
  *
@@ -8406,12 +8507,12 @@ typedef struct wz_dissect_raw_packet {
  * WHAT IT IS FOR. A writer that puts records of a link type it defined (a
  * private LINKTYPE_USER0..15 interface, 147..162) into a pcapng beside captured
  * traffic reads them back here: in container order, each with the number every
- * other door uses for it, its instant, its interface and the block's epb_flags
+ * other function uses for it, its instant, its interface and the block's epb_flags
  * word, whose low two bits are the direction the writer recorded. A dissection
  * skips such packets and names the interface under health.skips
  * .link_type_interfaces; this hands them out as stored. Reading the blocks
  * yourself would be a second reader of the container, free to number the
- * packets differently from every door here.
+ * packets differently from every function here.
  *
  * NOT A COPY. The bytes of a record are bytes[offset .. offset + len] of the
  * container you passed, so they live as long as it does.
@@ -8563,7 +8664,7 @@ typedef struct wz_dissect_local_option {
     uint32_t len;          /* bytes of the value; the padding to four is not
                             * counted */
     uint32_t index;        /* the option's place in its block's list, 0 first;
-                            * options this door does not return take a place */
+                            * options this function does not return take a place */
     uint16_t code;         /* the option code, 0x8000 and above */
     uint8_t big_endian;    /* 1 when the section the packet is in is big-endian,
                             * 0 when little-endian: the order its byte-order
@@ -8648,9 +8749,9 @@ int wz_dissect_pcap_local_options_of_link_type(
     wz_dissect_local_option *out, size_t cap, size_t *needed,
     size_t *malformed, int *partial);
 
-/* ── R2453 (ABI 16) — THE ANALYSIS PLANES OVER A LIVE HANDLE ─────────────
+/* ── ABI revision 16 — THE ANALYSIS PLANES OVER A LIVE HANDLE ────────────
  *
- * The census doors above take a capture CONTAINER, and until this revision not
+ * The census functions above take a capture CONTAINER, and until this revision not
  * one of them took a wz_dissect_live *. So the five planes -- exchanges,
  * interests, keyexprs, nodes, payloads -- were reachable only by handing a
  * whole file in, and a consumer watching a RUNNING link could learn that a
@@ -8661,14 +8762,14 @@ int wz_dissect_pcap_local_options_of_link_type(
  * an open handle. This is the aggregate coming back out, and the pair is what
  * removes the two workarounds a consumer is otherwise left with. Both are
  * refusals this header already makes elsewhere. Re-feeding a growing prefix to
- * a container door means a NEW dissection each window, so wz_dissect_live_lost
+ * a container function means a NEW dissection each window, so wz_dissect_live_lost
  * returns to zero and the census's own cumulative counts -- records,
  * declarations, total_payload_bytes, the gap group, dropped_by_limits -- can no
  * longer be told from a restart. Aggregating the drained records by hand means
  * a second counter of facts this library already counts, which does not fail:
  * it diverges.
  *
- * ONE door here answers what FOUR answer over a container. That family varies
+ * ONE function here answers what FOUR answer over a container. That family varies
  * two axes -- selector and limit preset -- and names all four combinations.
  * Over a handle the LIMIT axis is not an argument: it was chosen at
  * wz_dissect_live_open and is a property of the handle, so taking it again
@@ -8689,16 +8790,16 @@ int wz_dissect_pcap_local_options_of_link_type(
  * as this handle's field documents and end-to-end judge read them: a record
  * whose declaration a ceiling took keeps its key, where a census of what is
  * held would call it unresolved for a reason that is the ceiling's and not the
- * traffic's. The document is the one a container door writes over a capture
+ * traffic's. The document is the one a container function writes over a capture
  * that kept every one of those messages; until a list is trimmed it is the
- * container door's for the same packets. Its "observed" object says what it
+ * container function's for the same packets. Its "observed" object says what it
  * covers:
  *
  *     "observed":{"messages":M,"trimmed":T,"unobserved":U,
  *                 "interval":{"offset_space":"packet","first":P,"last":Q}}
  *
  * M is the transport messages folded since the planes began, T how many of
- * those the lists no longer hold (0 for every container door, and for a
+ * those the lists no longer hold (0 for every container function, and for a
  * handle until it is trimmed), U the messages the lists produced since the
  * planes began that a ceiling took before any call folded them, and the
  * interval where the first and the last
@@ -8710,7 +8811,7 @@ int wz_dissect_pcap_local_options_of_link_type(
  *
  * U ABOVE 0 IS A HOLE. The census counts what it folded, and a message that
  * arrived and was trimmed between two calls was never folded: the planes say
- * nothing of it, and M + U is what arrived. It is 0 for every container door,
+ * nothing of it, and M + U is what arrived. It is 0 for every container function,
  * and for a caller that calls at least once per turnover of the fullest list
  * (wz_dissect_live_retention's held.fullest_window.messages against the
  * frames_per_flow ceiling says how close that is). A caller that reads U > 0
@@ -8739,7 +8840,7 @@ int wz_dissect_pcap_local_options_of_link_type(
  * A HANDSHAKE IS FOLDED ACROSS, NOT AGAIN. An INIT or a JOIN that names a node
  * costs what it costs as a message, so a capture whose sessions open one after
  * another pays for each opening what arrived with it. The census the container
- * doors write for the same bytes settles three things by the handshake, and the
+ * functions write for the same bytes settles three things by the handshake, and the
  * handle settles each without folding again:
  *
  *   - the bytes a direction carried before its handshake are credited to the
@@ -8772,9 +8873,9 @@ int wz_dissect_pcap_local_options_of_link_type(
  * passes over the exchanges open to count them, without judging them again.
  *
  * None of this changes a document: each is the cost of the answer the
- * container doors give for the same bytes.
+ * container functions give for the same bytes.
  *
- * The document is the one the census doors emit, so a consumer keeps one
+ * The document is the one the census functions emit, so a consumer keeps one
  * reader and one schema across both halves. A selector that does not compile
  * returns WZ_DISSECT_ERR_SELECTOR and no string; for the position, call
  * wz_dissect_selector_diagnose. */
@@ -8787,19 +8888,19 @@ int wz_dissect_live_census(const wz_dissect_live *h, const char *selector,
  * The document wz_dissect_pcap_session_table writes, over the handle's own
  * dissection, so a consumer watching a link that is still being read keeps one
  * reader and one schema across both halves. Its cells, its reasons and its
- * `excluded` list are described at that door and are the same here, and for the
- * same packets at the same instants the two doors write the same bytes.
+ * `excluded` list are described at that function and are the same here, and for the
+ * same packets at the same instants the two functions write the same bytes.
  *
- * One door and no `limits` argument, for the reason wz_dissect_live_census
+ * One function and no `limits` argument, for the reason wz_dissect_live_census
  * gives: the ceiling was chosen at wz_dissect_live_open and is a property of the
  * handle, and taking it again would be the same fact in two places. There is no
- * selector either, for the reason the container door gives. The document
+ * selector either, for the reason the container function gives. The document
  * carries dropped_by_limits.
  *
  * WHAT THE CLOCK IS. `first_seen_ts_ns` and `last_seen_ts_ns` are the `ts_ns` the
  * caller passed to wz_dissect_live_push for the session's packets (a handle fed
  * a container by wz_dissect_pcap_replay or wz_dissect_live_follow has the
- * container's own, as the container door states). Nothing here reads this host's
+ * container's own, as the container function states). Nothing here reads this host's
  * clock. A packet pushed with WZ_DISSECT_NO_TIMESTAMP contributes no instant,
  * and a session none of whose packets had one is `no_clock`.
  *
@@ -8823,7 +8924,7 @@ int wz_dissect_live_session_table(const wz_dissect_live *h, char **out);
  *
  * wz_dissect_live_session_table writes every row at every call; a consumer
  * that redraws a table of many sessions once a second reads them all to find
- * the few that changed. This door writes only those:
+ * the few that changed. This function writes only those:
  *
  *     {"document":{"name":"session_table","revision":18},"ok":true,
  *      "window":{"after_seq":C,"through_seq":T,"whole":false},
@@ -8853,11 +8954,11 @@ int wz_dissect_live_session_table(const wz_dissect_live *h, char **out);
  * wz_dissect_live_session_table's, in its order), a cursor this handle never
  * handed back, and a cursor so old that a row which left after it is no
  * longer remembered. Then `gone` is empty. `excluded`,
- * `dropped_by_limits` and `evicted_stream_anomalies` are the full door's,
+ * `dropped_by_limits` and `evicted_stream_anomalies` are the full function's,
  * always.
  *
  * WHAT IT COSTS. The table is built and each row written as for the full
- * door; each row's text is digested and compared with the digest held for
+ * function; each row's text is digested and compared with the digest held for
  * it, and only the rows that moved go into the document. The handle keeps one digest per row
  * and one entry per row that left until a cursor passes it.
  *
@@ -8869,21 +8970,21 @@ int wz_dissect_live_session_table(const wz_dissect_live *h, char **out);
 int wz_dissect_live_session_table_since(wz_dissect_live *h, uint64_t after_seq,
                                         char **out);
 
-/* R2453 (ABI 16) — THE FEED ENDED: spend the patience a capture's last packet
+/* ABI revision 16 — THE FEED ENDED: spend the patience a capture's last packet
  * spends.
  *
- * A file ends, so every door taking (bytes, len) gives up on a reassembly gap
+ * A file ends, so every function taking (bytes, len) gives up on a reassembly gap
  * that never filled, and the bytes BEHIND that gap decode as a discontinuity.
  * A tap does not end, so a handle never reaches that moment on its own.
  *
  * MEASURED on a capture whose last act is an unfilled gap: the census of the
  * same bytes reports 32 walked records before this call and 94 after it.
- * Without this, a consumer replaying a finite capture through the live doors
- * reads a SHORT document and cannot reach the answer the container doors give
+ * Without this, a consumer replaying a finite capture through the live functions
+ * reads a SHORT document and cannot reach the answer the container functions give
  * for those very bytes -- which is the property this pair is judged by.
  *
  * It does NOT close the handle and feeding may continue: wz_dissect_pcap_replay
- * has ended its feed since R2373 and still hands back a followable handle.
+ * has ended its feed since ABI revision 15 and still hands back a followable handle.
  * "Ended" means the patience is spent, not that the handle is done. What that
  * costs is a gap a late retransmission would have filled being already a
  * discontinuity -- the same trade a file's end makes, made when you say so.
@@ -8896,7 +8997,7 @@ void wz_dissect_live_end(wz_dissect_live *h);
 /* (ABI 18) -- THE FIELD DOCUMENT OVER A LIVE HANDLE, each row
  * carrying the record coordinates of that handle.
  *
- * R2453 gave the census a live door so its planes and the drained records
+ * ABI revision 16 gave the census a live function so its planes and the drained records
  * describe ONE dissection. The field document had none: rows came from
  * wz_dissect_pcap_fields_where_limited, a second dissection of the same file,
  * and a consumer joined them to records by direction and anchor order -- which
@@ -8955,11 +9056,11 @@ int wz_dissect_live_fields_where(wz_dissect_live *h,
  *
  * wz_dissect_live_fields_where renders every row the handle holds, every time,
  * at about 2.3 KB a row. A list that refreshed once per feed step therefore
- * received and parsed each row again at every step. This door writes the rows
+ * received and parsed each row again at every step. This function writes the rows
  * whose `seq` is greater than `after_seq`; the cost of an answer follows what is
  * new.
  *
- * THE CURSOR. Since field-document revision 19 every row a live door writes
+ * THE CURSOR. Since field-document revision 19 every row a live function writes
  * carries `"seq":N`: the handle's count of rows it has issued, in the order it
  * first issued them. It is unique and increasing, and a ceiling trimming a list
  * or a flow being replaced does not change it -- which the position of a row in
@@ -8986,9 +9087,9 @@ int wz_dissect_live_fields_where(wz_dissect_live *h,
  *
  * WHAT IT DOES NOT TAKE. No `selector` and no `max_messages_shown_per_flow`. A
  * selector's verdict is a walk over the whole capture and would put back the
- * cost this door removes -- wz_dissect_live_selection is the door for narrowing.
+ * cost this function removes -- wz_dissect_live_selection is the function for narrowing.
  * A cap counts rows from the front of a list, which a cursor turns into a
- * different question. `bytes`/`len` and `declarations` are that door's, refused
+ * different question. `bytes`/`len` and `declarations` are that function's, refused
  * the same way.
  *
  * WHAT ELSE DIFFERS. Every flow object is written, with `messages` empty when
@@ -8999,8 +9100,8 @@ int wz_dissect_live_fields_where(wz_dissect_live *h,
  * which is what that flag means.
  *
  * A ROW THAT WAS WRITTEN DOES NOT CHANGE, EXCEPT THESE CELLS. Rows here are the
- * whole-document door's rows, written by the same function, so a row is byte for
- * byte the row that door writes at the same handle state. Between STATES, a row
+ * whole-document function's rows, written by the same function, so a row is byte for
+ * byte the row that function writes at the same handle state. Between STATES, a row
  * still held can read differently in exactly these cells, and in no others; a
  * path is the row's keys joined by a slash, "[]" is any element of an array, and
  * a cell named as a whole subtree means every cell beneath it:
@@ -9029,14 +9130,14 @@ int wz_dissect_live_fields_where(wz_dissect_live *h,
  * counted from the first message the list EVER held (the list keeps the chain
  * fold of the messages a ceiling discards), so a front trim renumbers nothing and
  * an identity you were given names the same chain in every later document, from
- * either door, whether or not the chain's first fragment is still held. A
+ * either function, whether or not the chain's first fragment is still held. A
  * continuation of a chain whose first fragment the list never held (the capture
  * began mid-chain) has no identity (`null`) and a fresh one for its closing row,
  * as before.
  *
- * AFTER A FRONT TRIM THIS DOOR IS THE HANDLE'S HISTORY, AND THE WHOLE-DOCUMENT
- * DOOR IS WHAT THE HANDLE HOLDS. A ceiling that takes the front of a list does not
- * make this door begin again: the state a row is written from (the keyexpr table,
+ * AFTER A FRONT TRIM THIS FUNCTION IS THE HANDLE'S HISTORY, AND THE WHOLE-DOCUMENT
+ * FUNCTION IS WHAT THE HANDLE HOLDS. A ceiling that takes the front of a list does not
+ * make this function begin again: the state a row is written from (the keyexpr table,
  * the exchange pairing, the chain identities) is kept across the trim, so a call
  * costs the messages that arrived. wz_dissect_live_fields_where renders the lists
  * as they stand, so after a trim the two read differently in these cells, and only
@@ -9055,16 +9156,16 @@ int wz_dissect_live_fields_where(wz_dissect_live *h,
  *     /above_transport/carried[]/closes and    the same, for a final or a
  *     /above_transport/carried[]/answers       response that arrived in fragments
  *
- * and /carried[]/e2e, whose counters this door keeps across a trim like the rest
+ * and /carried[]/e2e, whose counters this function keeps across a trim like the rest
  * (see WHAT A CALL COSTS): a slot's verdict depends on the frames of its slot
- * before it, this door judges the frames that arrived against the counters its
- * last walk left, and the whole-document door counts the frames it holds, so
+ * before it, this function judges the frames that arrived against the counters its
+ * last walk left, and the whole-document function counts the frames it holds, so
  * after a trim a rule that binds a key to an end-to-end profile can make the two
  * read differently there too.
  * The exchange pairing is dropped and begun again over what is held when its
  * tables outgrow the lists (past four entries per held message), once per that
  * many new messages; a final written in that call, and a row compared after it,
- * read as the whole-document door reads them. Nothing else in a row differs.
+ * read as the whole-document function reads them. Nothing else in a row differs.
  *
  * Since field-document revision 22 the list also names
  * /above_transport/carried[]/payload_decode, its whole subtree, which starts
@@ -9111,7 +9212,7 @@ int wz_dissect_live_fields_where(wz_dissect_live *h,
  * capture origin) cannot have moved a row held, because a row is a function of
  * its own frame and of the capture's PREFIX up to it, and the list is empty
  * without a comparison. Any other state compares every row once, which costs a
- * walk of the whole capture. A FRONT TRIM IS NOT SUCH A STATE for this door (see
+ * walk of the whole capture. A FRONT TRIM IS NOT SUCH A STATE for this function (see
  * AFTER A FRONT TRIM above): a trim reports no revision, and the digests of rows
  * the handle has stopped holding are given up.
  *
@@ -9155,7 +9256,7 @@ int wz_dissect_live_fields_where(wz_dissect_live *h,
  * TAKE IT AT THE STATE THE DRAIN WAS TAKEN AT. wz_dissect_live_end releases what
  * a reassembly gap was holding, so a document taken before it and records
  * drained after it disagree by exactly those messages -- the join fails because
- * they are two states, not because a row changed. Call this door and
+ * they are two states, not because a row changed. Call this function and
  * wz_dissect_live_drain on the same side of it.
  *
  * `h` is not const, for the reason wz_dissect_live_fields_where gives: ids and
@@ -9211,7 +9312,7 @@ int wz_dissect_live_fields_since(wz_dissect_live *h,
  * walks that list again from its first message at the next call.
  *
  * WZ_DISSECT_ERR_INVALID_ARG and WZ_DISSECT_ERR_DECLARATION as for
- * wz_dissect_live_fields_since. `h` is not const, for that door's reason. */
+ * wz_dissect_live_fields_since. `h` is not const, for that function's reason. */
 int wz_dissect_live_fields_since_window(wz_dissect_live *h,
                                         const unsigned char *bytes, size_t len,
                                         const char *declarations,
@@ -9224,7 +9325,7 @@ int wz_dissect_live_fields_since_window(wz_dissect_live *h,
  * WHAT IT IS FOR. A consumer that plots one field over time read every row of
  * the field document and kept one number of it. Measured over ten thousand
  * pushes of one schema, a row was 5,094 bytes a push and the two values kept 75;
- * of a 168 ms call, 109 ms went to writing rows with no payload in them. This door
+ * of a 168 ms call, 109 ms went to writing rows with no payload in them. This function
  * writes the values and nothing else.
  *
  *     char *doc = NULL; uint64_t cursor = 0;
@@ -9232,7 +9333,7 @@ int wz_dissect_live_fields_since_window(wz_dissect_live *h,
  *                                        cursor, &doc);
  *     ... read window.through_seq into cursor, then wz_dissect_string_free(doc)
  *
- * WHAT IT TAKES. `declarations` is the text every door that reads payloads
+ * WHAT IT TAKES. `declarations` is the text every function that reads payloads
  * takes, schema files and rules included: a record is written when a rule
  * covers its key. `selector` picks the records; empty is every one. `paths` is
  * the payload field paths to keep, one per line, as a decoded field's `path`
@@ -9362,7 +9463,7 @@ int wz_dissect_live_field_values_since(wz_dissect_live *h,
  *
  * WHAT IT IS FOR. The first call over a capture that was already large (a file
  * replayed into a handle, or a tap a consumer joins late) writes every record
- * the selector picks in one document. This door writes them a window at a time.
+ * the selector picks in one document. This function writes them a window at a time.
  *
  * THE WINDOW is wz_dissect_live_fields_since_window's: the numbers
  * `after_seq + 1` through `after_seq + max_rows`, never past the highest number
@@ -9389,7 +9490,7 @@ int wz_dissect_live_field_values_since(wz_dissect_live *h,
  * the selector does not pick or no rule covers has a number and no record, so a
  * window may hold more records than `max_rows`, or none.
  *
- * WHAT IT DOES NOT BOUND. The selector's walk is the values door's fold in
+ * WHAT IT DOES NOT BOUND. The selector's walk is the values function's fold in
  * capture order, and the numbers follow the handle's lists and not capture
  * order, so no prefix of that walk ends at a number: the walk takes every
  * message that arrived, as wz_dissect_live_field_values_since's does, and the
@@ -9421,7 +9522,7 @@ int wz_dissect_live_field_values_since_window(wz_dissect_live *h,
  * SAYS about its message -- `carried`, `payload_decode`, `above_transport`, `sn`,
  * `chain`, `first_byte`, `l2` and the coordinates -- and none of its tree, which it
  * asks for when one message is picked. Measured on a capture of 64-byte pushes,
- * the trees were 74% of a row's bytes and 70% of the call. This door writes the
+ * the trees were 74% of a row's bytes and 70% of the call. This function writes the
  * rows without them.
  *
  *     size_t needed = 0;
@@ -9450,15 +9551,15 @@ int wz_dissect_live_field_values_since_window(wz_dissect_live *h,
  * document's length. When `cap` is at least that, `out` holds it and the call is
  * over. When it is less, NOTHING is written and the handle keeps the document
  * until wz_dissect_live_row_facts_take copies it out, or the next call of this
- * door replaces it. Calling this door again with a bigger buffer is NOT the same:
+ * function replaces it. Calling this function again with a bigger buffer is NOT the same:
  * a call moves the handle's memory of what it has written, so a second one answers
  * a second question. Nothing crosses allocated.
  *
  * ITS OWN MEMORY. A row without its trees is another text, so the handle keeps a
- * memory for this door beside wz_dissect_live_fields_since's: stepping with this
- * door and asking wz_dissect_live_fields_since_window for one picked row leaves
+ * memory for this function beside wz_dissect_live_fields_since's: stepping with this
+ * function and asking wz_dissect_live_fields_since_window for one picked row leaves
  * each walk where it was. `after_seq`, `max_rows`, `window`, `revised` and
- * `dropped_by_limits` are the field document's, as for that door.
+ * `dropped_by_limits` are the field document's, as for that function.
  *
  * @bound max_rows work-ceiling -- as for wz_dissect_live_fields_since_window: the
  * walk and the document stop at the end of a window of sequence numbers, and the
@@ -9622,8 +9723,8 @@ int wz_dissect_live_row_facts_take(wz_dissect_live *h, unsigned char *out,
  * WZ_DISSECT_ROW_FACTS_CHANGED_HEADS, WITHOUT THE FLOW HEADS YOU ALREADY HOLD.
  *
  * With `flags` 0 it is wz_dissect_live_row_facts_since, byte for byte: that
- * door is this one's body called with none. The buffer, the take, the memory,
- * the window and every error are that door's.
+ * function is this one's body called with none. The buffer, the take, the memory,
+ * the window and every error are that function's.
  *
  * WHAT IT IS FOR. A since-document writes every flow that has a row in its
  * window, and each flow object opens with its HEAD: every member but
@@ -9633,7 +9734,7 @@ int wz_dissect_live_row_facts_take(wz_dissect_live *h, unsigned char *out,
  * and almost none of them changed since the consumer was last handed them.
  *
  * THE SHORT FLOW. With WZ_DISSECT_ROW_FACTS_CHANGED_HEADS, a flow whose head
- * reads exactly as the head this door last handed you for the same
+ * reads exactly as the head this function last handed you for the same
  * `list_id` is written as
  *
  *     {"list_id":N,"head_unchanged":true,"messages":[...],<the counts>}
@@ -9711,7 +9812,7 @@ int wz_dissect_live_row_facts_take(wz_dissect_live *h, unsigned char *out,
  * above in an optimised build, per row over 20,000 rows asked 2,000 at a
  * time, over five passes on a shared machine with the two forms taking turns
  * to be asked first: the document 1,124 bytes without the bit and 358 with
- * it; the door's time 5.4 to 7.3 us without and 4.6 to 6.2 us with, lower in
+ * it; the function's time 5.4 to 7.3 us without and 4.6 to 6.2 us with, lower in
  * every pass; a plain decode of the document into owned values in Rust 4.2
  * to 5.5 us without and 1.9 to 2.5 us with. A document of a few rows of
  * unlike messages carries its table each time and can be the longer.
@@ -9756,7 +9857,7 @@ int wz_dissect_live_row_facts_since_flagged(
  *
  * AFTER A STOP the call returns WZ_DISSECT_ERR_CANCELLED and no string, and the
  * handle is whole. What the stopped call had folded or written is not kept: the
- * memory it was advancing is dropped and the next call of the same door begins that
+ * memory it was advancing is dropped and the next call of the same function begins that
  * work again, which costs what a first call costs and is never a wrong answer.
  *
  * THREADS. The callback is called on the thread that made the call, between steps
@@ -9775,8 +9876,8 @@ int wz_dissect_live_set_progress(wz_dissect_live *h,
  * document that renders every row's whole tree, carried state and session
  * verdicts. A consumer narrowing a message list needs, per row, only the four
  * coordinates that join the row to a record and the word the selector said.
- * Measured by that consumer on a capture of 25,360 rows: 171 ms for the door,
- * 58 MB of document and 1.5 s to read it, on every chip toggle. This door
+ * Measured by that consumer on a capture of 25,360 rows: 171 ms for the function,
+ * 58 MB of document and 1.5 s to read it, on every chip toggle. This function
  * writes those five values per row and the ceilings that made the list short:
  *
  *     {"document":{"name":"selection","revision":R},
@@ -9802,7 +9903,7 @@ int wz_dissect_live_set_progress(wz_dissect_live *h,
  * differences, and both are that document's limitation and not this one's:
  *
  *   - The field document renders a datagram row only when it can re-read the
- *     packet from the capture container and the second read agrees. This door
+ *     packet from the capture container and the second read agrees. This function
  *     needs no packet -- the verdict is decided by the record plane, not by a
  *     re-walk of the bytes -- so it has a row for every frame the dissection
  *     framed and takes no container. A handle fed by wz_dissect_live_push,
@@ -9811,11 +9912,11 @@ int wz_dissect_live_set_progress(wz_dissect_live *h,
  *   - Neither renders a recovered QUIC stream or a serial line: those lists
  *     have no row in the field document, and this document is its rows.
  *
- * AN EMPTY SELECTOR IS THE IDENTITY, as it is for every other door here: it
+ * AN EMPTY SELECTOR IS THE IDENTITY, as it is for every other function here: it
  * asks nothing, so each row carries its coordinates and no "selected" key. The
- * one thing this door could have done differently -- read an empty selector as
+ * one thing this function could have done differently -- read an empty selector as
  * "everything matches" and answered "yes" throughout -- would have made it the
- * only door where no selector and the selector that matches all differ.
+ * only function where no selector and the selector that matches all differ.
  * Whitespace is the same selector as nothing. A row of a list you did not
  * number carries no coordinate keys, and never an invented one.
  *
@@ -9823,7 +9924,7 @@ int wz_dissect_live_set_progress(wz_dissect_live *h,
  * is refused the same way -- WZ_DISSECT_ERR_SELECTOR, with
  * wz_dissect_selector_diagnose available to say where. There is no `declarations`
  * argument, so an `e2e` term over a sample is `undecided` here;
- * wz_dissect_live_selection_declaring is this door with one. There is no
+ * wz_dissect_live_selection_declaring is this function with one. There is no
  * `max_messages_shown_per_flow`, which trims trees this document does not
  * render. The limit preset is the handle's, chosen at open; a row the walk
  * never reached is ABSENT rather than unmatched, and dropped_by_limits says so.
@@ -9853,7 +9954,7 @@ int wz_dissect_live_selection(wz_dissect_live *h, const char *selector,
  * WHAT A NARROWED LIST THAT GROWS WAS PAYING FOR. wz_dissect_live_selection
  * writes a word for every row of the handle, so a consumer keeping a narrowed
  * list current as rows arrive received and parsed every row again at every step,
- * and the list it held was only as fresh as its last full read. This door writes
+ * and the list it held was only as fresh as its last full read. This function writes
  * the rows numbered above `after_seq` and the rows whose word moved, so the
  * DOCUMENT follows what is new.
  *
@@ -9963,7 +10064,7 @@ int wz_dissect_live_selection(wz_dissect_live *h, const char *selector,
  * to ask that selector again from 0. The key is always written. It says nothing
  * about the CENSUS memories, which are a separate set of the same size.
  *
- * AN EMPTY SELECTOR IS THE IDENTITY, as for every door here: rows carry their
+ * AN EMPTY SELECTOR IS THE IDENTITY, as for every function here: rows carry their
  * coordinates and no "selected", nothing is revised, and nothing is remembered.
  * UNDER A `zid` PREFIX THAT IS AMBIGUOUS in what the handle holds, every row reads
  * `unjudged` and the document carries `ambiguous_zid_prefixes` as the selection
@@ -9974,9 +10075,9 @@ int wz_dissect_live_selection(wz_dissect_live *h, const char *selector,
  * same way: WZ_DISSECT_ERR_SELECTOR, with wz_dissect_selector_diagnose available
  * to say where. There is no `declarations` argument, so an `e2e` term over a
  * sample is `undecided` here; wz_dissect_live_selection_since_declaring is this
- * door with one.
+ * function with one.
  *
- * `h` is not const, for that door's reason and because the handle keeps the words
+ * `h` is not const, for that function's reason and because the handle keeps the words
  * it said. Call it and wz_dissect_live_drain on the same side of
  * wz_dissect_live_end, as for wz_dissect_live_fields_since.
  *
@@ -9995,8 +10096,8 @@ int wz_dissect_live_selection_since(wz_dissect_live *h, const char *selector,
  * frame, and the judge reads a frame by the profile rule its key falls to.
  * wz_dissect_live_selection takes no declarations, so it has no rule to ask and
  * every `e2e` term over a published sample (or a reply carrying a put) is
- * `undecided` there. This door reads each sample by `declarations`, the text the
- * field doors take, as the field document reads it: the profile rules decide the
+ * `undecided` there. This function reads each sample by `declarations`, the text the
+ * field functions take, as the field document reads it: the profile rules decide the
  * `e2e` terms, a key no rule covers is `none`, and a key id a declaration fixes
  * resolves the references the wire did not answer. Everything else is
  * wz_dissect_live_selection's: the same `selection` document, revision and rows.
@@ -10064,7 +10165,7 @@ typedef struct wz_dissect_selected_packets {
  * A datagram row's anchor is a packet, but a stream row's is a byte offset, and
  * the one packet any document names for it is the packet of its first byte. A
  * message spanning segments, a WebSocket message in several frames and a unit
- * inside TLS records are carried by packets nothing else names. This door
+ * inside TLS records are carried by packets nothing else names. This function
  * writes them: every packet that carried a byte of a picked row's framing unit,
  * ascending, each once. The numbers are the handle's packet coordinates (for
  * wz_dissect_pcap_replay, the file's packet indices), the ones
@@ -10129,7 +10230,7 @@ int wz_dissect_live_selected_packets(wz_dissect_live *h, const char *selector,
 /* (ABI 40) -- HOW MANY SELECTORS THE HANDLE KEEPS A MEMORY FOR AT ONCE, for
  * wz_dissect_live_census and wz_dissect_live_selection_since.
  *
- * WHAT IT IS FOR. Both doors continue where their last call stopped, and that
+ * WHAT IT IS FOR. Both functions continue where their last call stopped, and that
  * memory is for ONE selector, because a fold is a fact about the selector it
  * judged under. A caller that alternates between two selectors found the memory
  * empty on every call and paid for the whole walk each time. With `n` memories
@@ -10142,7 +10243,7 @@ int wz_dissect_live_selected_packets(wz_dissect_live *h, const char *selector,
  *     wz_dissect_live_census(h, "kind == query", &b);   // begins b, keeps a
  *     wz_dissect_live_census(h, "key == demo/a", &a);   // continues a
  *
- * THE DEFAULT IS ONE, which is what a handle did before this door existed. The
+ * THE DEFAULT IS ONE, which is what a handle did before this function existed. The
  * documents are byte for byte the same at any `n`: a memory decides how much of
  * the walk is done again, not what it says.
  *
@@ -10170,7 +10271,7 @@ int wz_dissect_live_set_selector_memories(wz_dissect_live *h, size_t n,
  * this reader MAY keep, and every counter beside it says how much it has
  * already discarded. Nothing said what it holds NOW, so a viewer captioning
  * "the last N messages; older ones are gone" had to count the rows of a
- * document it had rendered for another purpose. This door writes that:
+ * document it had rendered for another purpose. This function writes that:
  *
  *     {"document":{"name":"retention","revision":R},
  *      "held":{"frames":F,"scouting":S,"serial_frames":L,"skipped":K,
@@ -10354,7 +10455,7 @@ int wz_dissect_live_memory(const wz_dissect_live *h, char **out);
  * verify, fragment chains that never finished -- and what this reader's own
  * ceilings and reach cost it. A summary needs the whole capture in one buffer,
  * which a running tap never has, so a consumer watching a link had every one of
- * those counters inside the handle and no door to read them. This door writes:
+ * those counters inside the handle and no function to read them. This function writes:
  *
  *     {"document":{"name":"health","revision":R},
  *      "health":{...},
@@ -10400,7 +10501,7 @@ int wz_dissect_live_memory(const wz_dissect_live *h, char **out);
  * is exactly its own folded pseudo-header sum -- what a host's own transmit path
  * shows before its network card finishes the checksum. A live tap on the host's
  * own interface sees those in nearly every segment it sends, which is why this
- * door moved with the summary. The rule, what `partial` does and does not
+ * function moved with the summary. The rule, what `partial` does and does not
  * claim, and the rule for `uncorroborated_layers` are the summary's (see
  * wz_dissect_pcap_summary, revision 6) and are the same here: one emitter
  * writes both.
@@ -10431,24 +10532,24 @@ int wz_dissect_live_health(const wz_dissect_live *h, char **out);
  * commonest source of a double free at an FFI seam. */
 void wz_dissect_live_close(wz_dissect_live *h);
 
-/* ── R2171 (ABI 13) — THE DOOR BETWEEN THE TWO HALVES ────────────────────
+/* ── ABI revision 13 — THE FUNCTION BETWEEN THE TWO HALVES ───────────────────
  *
  * Read a whole capture FILE and hand back a LIVE HANDLE, so the records above
  * can be taken from a capture that has already been written down.
  *
  * Until this existed the header had two halves and nothing joining them. The
- * pcap doors take a whole file and return a JSON document; the live family
+ * pcap functions take a whole file and return a JSON document; the live family
  * takes packets one at a time and fills wz_dissect_record. A FROZEN capture --
  * the one input a regression test can hold still, and what an operator hands
- * over when something went wrong -- could reach the document doors and could
- * not reach the record door at all. A consumer wanting both had to open the
+ * over when something went wrong -- could reach the document functions and could
+ * not reach the record function at all. A consumer wanting both had to open the
  * container itself and drive wz_dissect_live_push per packet, which puts a
  * SECOND reader of the pcap format in the system; the two then disagree, and
  * the one that disagrees silently is the one outside this library.
  *
  * The paragraph on WZ_DISSECT_LIMITS_NONE at wz_dissect_live_open already
  * described the caller this is for -- "a bounded replay you want nothing
- * discarded from". That sentence had no door to name. This is it.
+ * discarded from". That sentence had no function to name. This is it.
  *
  *     wz_dissect_live *h;
  *     if (wz_dissect_pcap_replay(bytes, len, WZ_DISSECT_LIMITS_NONE, &h)) {...}
@@ -10458,10 +10559,10 @@ void wz_dissect_live_close(wz_dissect_live *h);
  *     wz_dissect_live_close(h);
  *
  * EITHER FORMAT, chosen by the file's magic, through the same reader every
- * document door here uses -- so a pcapng's per-interface link types, its
+ * document function here uses -- so a pcapng's per-interface link types, its
  * Decryption Secrets Blocks and its Interface Statistics all reach the
  * dissection exactly as they do for wz_dissect_pcap_summary. That is the whole
- * reason this is a door rather than advice to loop over the packets yourself.
+ * reason this is a function rather than advice to loop over the packets yourself.
  * Classic pcap files joined end to end are one capture, each file's packets
  * read under its own header (see "CLASSIC PCAP FILES JOINED END TO END" at
  * wz_dissect_live_follow).
@@ -10491,9 +10592,9 @@ int wz_dissect_pcap_replay(const unsigned char *bytes, size_t len, int limits,
  * reassembles, because it cannot know the caller keeps the file: the bytes
  * then sit in the process twice, once in your buffer and once in the handle.
  * If you keep the container anyway -- to read a packet's bytes out of it, which
- * the field documents point you at -- say so through these doors, and the
+ * the field documents point you at -- say so through these functions, and the
  * handle remembers where each payload is in your container instead of copying
- * it. Every answer is the one the copying doors give over the same bytes; what
+ * it. Every answer is the one the copying functions give over the same bytes; what
  * differs is what the handle holds.
  *
  *     wz_dissect_live *h;
@@ -10509,7 +10610,7 @@ int wz_dissect_pcap_replay(const unsigned char *bytes, size_t len, int limits,
  * answers an `oldest` above this container's number, or until
  * wz_dissect_live_release_containers was handed a number above it. The handle keeps the pointer and reads
  * through it during ANY later call on it, so it is a promise about the life of
- * the handle, not of this call -- which is why these are doors of their own and
+ * the handle, not of this call -- which is why these are functions of their own and
  * not a flag on the copying ones.
  *
  * A GROWING CONTAINER. wz_dissect_live_follow_lent continues a handle as
@@ -10530,18 +10631,18 @@ int wz_dissect_pcap_replay_lent(const unsigned char *bytes, size_t len,
  * for wz_dissect_live_follow; see the paragraph above for what is promised. On
  * a handle wz_dissect_live_follow_next moved on to a later container, the
  * container lent is the one followed now, and the ones lent before stay lent
- * (see "LENDING EVERY CONTAINER OF THE CAPTURE" at that door). */
+ * (see "LENDING EVERY CONTAINER OF THE CAPTURE" at that function). */
 int wz_dissect_live_follow_lent(wz_dissect_live *h, const unsigned char *bytes,
                                 size_t len);
 
-/* R2108 -- the record's layout, AS THE BUILT LIBRARY SEES IT.
+/* The record's layout, AS THE BUILT LIBRARY SEES IT.
  *
  * Fills `out` with, in order: size, align, then the offset of every field of
  * wz_dissect_record in declaration order. Returns how many values that is. A
  * null `out`, or a `cap` below the count, writes nothing and returns the
  * count, so a caller sizes first and reads second.
  *
- * THIS IS NOT A DOOR FOR CONSUMERS. A program that includes this header
+ * THIS IS NOT A FUNCTION FOR CONSUMERS. A program that includes this header
  * already has the layout from the compiler; asking the library for it would be
  * asking the same question twice and believing the second answer. It exists so
  * a GATE outside both languages can read the layout out of the artifact and

@@ -26,13 +26,13 @@ use wz_runtime_coop::ip_link::OwnedLink;
 use wz_runtime_coop::link_cells::OneTask;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use wz_runtime_coop::owned_session::OwnedLinkParts;
-use wz_runtime_coop::session_drive::LinkOpenError;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use wz_runtime_coop::session_drive::SessionDatagramLink;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use wz_runtime_coop::sync::Shared;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use wz_session_core::link::BoxedLinkDriver;
+use wz_session_core::transport_refusal::LinkOpenError;
 
 /// The handle a [`LwipLinks`] holds the lwIP stack by, unless it is given another:
 /// an `Rc` of the link, or under `session-slot` a reference to a `static` one

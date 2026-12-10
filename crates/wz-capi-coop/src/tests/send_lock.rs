@@ -1,0 +1,499 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The send-lock form (`wz_send_lock`): a read task steps the faces under the face's locks and every
+//! face shares one send place, so each send made under the session's lock takes the session's send
+//! lock before it, as zenoh-pico's sends take their transport's transmit lock, and the session's
+//! lock is a lock of its own beside it.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
+use wz_session_core::locality::Locality;
+use wz_session_core::sink::SampleRef;
+
+use super::{open, until, CatchAll, Router};
+
+/// A subscriber whose callback does nothing.
+fn quiet() -> wz_capi_port::EntityOrder {
+    wz_capi_port::EntityOrder::subscriber(
+        Locality::Any,
+        SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+    )
+}
+
+/// A declaration made on another thread while the test's thread holds the session's send lock
+/// waits for it, and the session's own lock is free meanwhile: the holder takes it and lets it go.
+/// Once the send lock is let go the declaration is made and the router sees it, the CONTROL that
+/// the waiting thread was the declaration's. Turned red by an operation that does not take the
+/// send lock before the session's (`Session::live_to_send`), whose declaration is made while the
+/// lock is held; a send lock that is the session's lock hangs it, the holder's take never made.
+#[test]
+fn an_operation_waits_for_the_send_lock_and_the_session_lock_stays_free() {
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    engine
+        .declare_entity_on_wire("demo/first", WireKey::literal(), None, quiet())
+        .expect("the session declares the first subscriber");
+    until(&engine, "the router to see the first subscriber", || {
+        router.seen(|s| s.declares >= 1)
+    });
+    SessionDrive::start_read_task(&*engine).expect("a read task");
+    let session = &*engine;
+    let declared = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let declaring = session.holding_the_send_lock(|| {
+            let declaring = scope.spawn(|| {
+                let made = session
+                    .declare_entity_on_wire("demo/second", WireKey::literal(), None, quiet())
+                    .is_ok();
+                declared.store(true, Ordering::SeqCst);
+                made
+            });
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(
+                !declared.load(Ordering::SeqCst),
+                "the declaration waits for the send lock"
+            );
+            // The session's lock is taken under the send lock: a send lock that were the
+            // session's lock would never let this return.
+            let _ = session.services();
+            declaring
+        });
+        assert!(
+            declaring.join().expect("the declaring thread ends"),
+            "the declaration is made once the send lock is let go"
+        );
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !router.seen(|s| s.declares >= 2) {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for CONTROL: the router to see the second subscriber"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    SessionDrive::close(&*engine);
+}
+
+/// How long a scenario of the send-lock form may run before the test calls it stalled: a guard
+/// against a send lock taken again on its own thread or never let go, never a verdict of speed.
+#[cfg(any(feature = "listen", all(feature = "group", feature = "app-transport")))]
+const STALL: Duration = Duration::from_secs(30);
+
+/// Run `scenario` on a thread of its own and wait for it at most [`STALL`]: a scenario that a
+/// send lock held for ever stops fails the test by name rather than hanging it. A panic in the
+/// scenario is the test's.
+#[cfg(any(feature = "listen", all(feature = "group", feature = "app-transport")))]
+fn within(what: &str, scenario: impl FnOnce() + Send + 'static) {
+    use std::sync::mpsc::RecvTimeoutError;
+
+    let (done, ended) = std::sync::mpsc::channel();
+    let runner = std::thread::spawn(move || {
+        scenario();
+        let _ = done.send(());
+    });
+    match ended.recv_timeout(STALL) {
+        Ok(()) => runner.join().expect("the scenario ends"),
+        Err(RecvTimeoutError::Disconnected) => {
+            if let Err(panic) = runner.join() {
+                std::panic::resume_unwind(panic);
+            }
+        }
+        Err(RecvTimeoutError::Timeout) => panic!("STALL: {what} did not end within {STALL:?}"),
+    }
+}
+
+/// Wait until `done`, which the sessions' read tasks bring about, for at most ten seconds.
+#[cfg(any(feature = "listen", all(feature = "group", feature = "app-transport")))]
+fn eventually(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Wait for `count`, which the sessions' read tasks raise, to reach `want`, for at most ten
+/// seconds. One that falls short names how far it came and how long before the deadline it last
+/// moved, so a wait whose count stopped early (a send stalled in the session) is told apart from
+/// one still rising when the deadline came (a slow host).
+#[cfg(feature = "listen")]
+fn arrives(what: &str, want: usize, mut count: impl FnMut() -> usize) {
+    let start = Instant::now();
+    let (mut last, mut moved) = (count(), start);
+    while last < want {
+        let now = Instant::now();
+        assert!(
+            now < start + Duration::from_secs(10),
+            "timed out waiting for {what}: {last} of {want}, none more in the last {} ms",
+            now.duration_since(moved).as_millis()
+        );
+        std::thread::sleep(Duration::from_millis(1));
+        let seen = count();
+        if seen != last {
+            (last, moved) = (seen, Instant::now());
+        }
+    }
+    assert_eq!(last, want, "{what}: no more than were sent");
+}
+
+/// A listener's read and its program's puts in the send-lock form, over loopback.
+#[cfg(feature = "listen")]
+mod listener {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::sink::SampleRef;
+    use wz_session_core::WhatAmI;
+
+    use super::super::{client_config, config_zid, open_with, Engine};
+    use super::{eventually, within};
+    use crate::CoopConfig;
+
+    /// How many samples `engine`'s subscriber on `key` heard.
+    pub(super) fn counting(engine: &Engine, key: &str) -> Arc<AtomicUsize> {
+        let heard = Arc::new(AtomicUsize::new(0));
+        let into = heard.clone();
+        engine
+            .declare_entity_on_wire(
+                key,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        into.fetch_add(1, Ordering::SeqCst);
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        heard
+    }
+
+    /// One put on `key` to the links' peers alone, whatever its outcome.
+    fn put(engine: &Engine, key: &str) {
+        let _ = engine.publish_on_wire_all(
+            key,
+            &WireKey::literal(),
+            b"v",
+            &PublishOptions::put().with_locality(Locality::Remote),
+        );
+    }
+
+    /// A listener whose program puts without pause takes a peer that dials it, sends that peer its
+    /// declarations and the puts, and hears the peer's: the read's take of the link
+    /// (`take_link`), its look at the face and the replay that look carries out each take the
+    /// send lock, beside the program's sends that take it before the session's lock. The CONTROL
+    /// is each side hearing the other. Turned red, by name within the stall, by a path that takes
+    /// the send lock again on the thread that holds it (`look` keeping it across `carry_look`),
+    /// or by a hold of it never let go.
+    #[test]
+    fn a_listener_takes_and_answers_a_peer_while_its_program_puts() {
+        within("a listener taking a peer while its program puts", || {
+            let listener = open_with(CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xb1),
+                listen: vec!["tcp/127.0.0.1:0".to_owned()],
+                ..client_config()
+            });
+            let endpoint = listener.listening().pop().expect("one port is bound");
+            let heard_by_listener = counting(&listener, "demo/up/**");
+            SessionDrive::start_read_task(&*listener).expect("the listener's read task");
+            let stop = AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    while !stop.load(Ordering::SeqCst) {
+                        put(&listener, "demo/down/a");
+                        std::thread::yield_now();
+                    }
+                });
+                let client = open_with(CoopConfig {
+                    endpoints: vec![endpoint],
+                    zid: config_zid(0xb2),
+                    ..client_config()
+                });
+                let heard_by_client = counting(&client, "demo/down/**");
+                SessionDrive::start_read_task(&*client).expect("the client's read task");
+                eventually("the listener's puts to reach the client", || {
+                    heard_by_client.load(Ordering::SeqCst) > 0
+                });
+                eventually("CONTROL: the client's put to reach the listener", || {
+                    put(&client, "demo/up/a");
+                    heard_by_listener.load(Ordering::SeqCst) > 0
+                });
+                stop.store(true, Ordering::SeqCst);
+                SessionDrive::close(&*client);
+            });
+            SessionDrive::close(&*listener);
+        });
+    }
+}
+
+/// Group members' reads and their programs' puts in the send-lock form, over an in-memory group.
+#[cfg(all(feature = "group", feature = "app-transport"))]
+mod group {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::sink::SampleRef;
+
+    use super::super::group_stack::{member_config, open_member, Engine, Network, GROUP};
+    use super::{eventually, within};
+
+    /// How many samples `engine`'s subscriber on `key` heard.
+    fn counting(engine: &Engine, key: &str) -> Arc<AtomicUsize> {
+        let heard = Arc::new(AtomicUsize::new(0));
+        let into = heard.clone();
+        engine
+            .declare_entity_on_wire(
+                key,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        into.fetch_add(1, Ordering::SeqCst);
+                    }),
+                ),
+            )
+            .expect("the member declares the subscriber");
+        heard
+    }
+
+    /// One put on `key` to the group alone, whatever its outcome.
+    fn put(engine: &Engine, key: &str) {
+        let _ = engine.publish_on_wire_all(
+            key,
+            &WireKey::literal(),
+            b"v",
+            &PublishOptions::put().with_locality(Locality::Remote),
+        );
+    }
+
+    /// A member whose program puts without pause learns a member that joins after it, answers its
+    /// JOIN and is heard by it, and hears it: the group's read (`group_look`), its answer to a
+    /// member (`answer_member`) and every send on the group's row (`Session::group_row_place`)
+    /// take the send lock beside the program's sends. The CONTROL is each member hearing the
+    /// other. Turned red, by name within the stall, by a path that takes the send lock again on
+    /// the thread that holds it, or by a hold of it never let go.
+    #[test]
+    fn a_member_answers_a_joining_member_while_its_program_puts() {
+        within("a member answering a join while its program puts", || {
+            let network = Arc::new(Network::default());
+            let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
+            let heard_by_first = counting(&first, "demo/two/**");
+            SessionDrive::start_read_task(&*first).expect("the first's read task");
+            let stop = AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    while !stop.load(Ordering::SeqCst) {
+                        put(&first, "demo/one/a");
+                        std::thread::yield_now();
+                    }
+                });
+                let second =
+                    open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
+                let heard_by_second = counting(&second, "demo/one/**");
+                SessionDrive::start_read_task(&*second).expect("the second's read task");
+                eventually("the first's puts to reach the second", || {
+                    heard_by_second.load(Ordering::SeqCst) > 0
+                });
+                eventually("CONTROL: the second's put to reach the first", || {
+                    put(&second, "demo/two/a");
+                    heard_by_first.load(Ordering::SeqCst) > 0
+                });
+                stop.store(true, Ordering::SeqCst);
+                SessionDrive::close(&*second);
+            });
+            SessionDrive::close(&*first);
+        });
+    }
+}
+
+/// A publisher's bare puts sent as the take of its plan prepared them, with the send lock alone held
+/// (`Session::put_prepared`), beside what else takes that lock on other threads.
+#[cfg(feature = "listen")]
+mod prepared {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    use wz_capi_port::{BareWrite, FilteredPut, FilteredWrite, SessionDrive, WireKey};
+    use wz_session_core::publish_options::{PlainPutParams, PublishOptions};
+    use wz_session_core::qos::CongestionControl;
+
+    use wz_session_core::WhatAmI;
+
+    use super::super::plain_put::{another_way, prepared, way_with};
+    use super::super::{client_config, config_zid, open, open_with, CatchAll, Engine, Router};
+    use super::listener::counting;
+    use super::{arrives, eventually, quiet, within};
+    use crate::{CoopConfig, EngineHold};
+
+    /// How many bare puts each thread makes.
+    const PUTS: usize = 300;
+
+    /// A plain way that waits for room, so no put of a test is dropped for it.
+    fn blocking() -> PlainPutParams {
+        PublishOptions::put()
+            .with_congestion_control(CongestionControl::Block)
+            .plain_put_params()
+            .expect("a plain put")
+    }
+
+    /// A bare write that rides as `params` say.
+    fn bare(params: &PlainPutParams) -> FilteredWrite<'static> {
+        FilteredWrite::Bare(BareWrite::of_plain(params))
+    }
+
+    /// A peer that listens on TCP loopback and counts what its subscriber on `demo/**` hears, and
+    /// a client session that dials it: a stream link takes every byte the session hands it and
+    /// loses none, so a put that never arrives was lost in the session. A datagram link loses
+    /// what its receiver's socket has no room for (`tests::udp_loss`), which no count of the
+    /// session's could tell from a put the session lost.
+    fn over_tcp() -> (EngineHold<Engine>, Arc<AtomicUsize>, EngineHold<Engine>) {
+        let listener = open_with(CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(0xc1),
+            listen: vec!["tcp/127.0.0.1:0".to_owned()],
+            ..client_config()
+        });
+        let endpoint = listener.listening().pop().expect("one port is bound");
+        let heard = counting(&listener, "demo/**");
+        SessionDrive::start_read_task(&*listener).expect("the listener's read task");
+        let engine = open_with(CoopConfig {
+            endpoints: vec![endpoint],
+            zid: config_zid(0xc2),
+            ..client_config()
+        });
+        (listener, heard, engine)
+    }
+
+    /// The bare puts of two publishers, each publisher's on a thread of its own, all reach the
+    /// peer, and some of them as their take prepared them: a prepared put and a take beside it
+    /// hold the send lock in turn. Turned red, by name within the stall, by a prepared put that
+    /// sends with no hold of the send lock while another send holds it (a push lost or a link's
+    /// frame broken), by one that keeps the lock, or by none sent as prepared.
+    #[test]
+    fn the_bare_puts_of_two_publishers_on_two_threads_each_reach_the_peer() {
+        within("two publishers putting on two threads", || {
+            let (listener, heard, engine) = over_tcp();
+            let params = blocking();
+            let (_first_hold, first) = another_way(&engine, "demo/a", params);
+            let (_second_hold, second) = another_way(&engine, "demo/b", params);
+            SessionDrive::start_read_task(&*engine).expect("a read task");
+            let (before, ready) = (heard.load(Ordering::SeqCst), prepared(&engine));
+            std::thread::scope(|scope| {
+                for filter in [first, second] {
+                    let engine = &engine;
+                    scope.spawn(move || {
+                        for _ in 0..PUTS {
+                            assert_eq!(
+                                engine.publish_filtered(filter, b"v", bare(&params)),
+                                FilteredPut::Sent(Ok(0))
+                            );
+                        }
+                    });
+                }
+            });
+            arrives("every put to reach the peer", before + 2 * PUTS, || {
+                heard.load(Ordering::SeqCst)
+            });
+            assert!(
+                prepared(&engine) > ready,
+                "puts beside another publisher's are sent as prepared"
+            );
+            SessionDrive::close(&*engine);
+            SessionDrive::close(&*listener);
+        });
+    }
+
+    /// A publisher's bare puts, while another thread declares and undeclares a subscriber on
+    /// another key, all reach the peer: each of those holds moves the session's subscribers a
+    /// plan stands on and forgets what was prepared, under the send lock, so a put is sent as
+    /// prepared before such a hold or by a take after it. The CONTROL is the other thread having
+    /// declared while the puts were made. Turned red, by name within the stall, by a prepared put
+    /// read while such a hold writes its slot and sent from words of two takes (a push lost or
+    /// malformed).
+    #[test]
+    fn the_bare_puts_beside_declarations_that_move_their_plan_each_reach_the_peer() {
+        within("puts beside declarations that move their plan", || {
+            let (listener, heard, engine) = over_tcp();
+            let params = blocking();
+            let (_hold, filter) = another_way(&engine, "demo/x", params);
+            SessionDrive::start_read_task(&*engine).expect("a read task");
+            let before = heard.load(Ordering::SeqCst);
+            let (stop, declared) = (AtomicBool::new(false), AtomicUsize::new(0));
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    while !stop.load(Ordering::SeqCst) {
+                        let id = engine
+                            .declare_entity_on_wire("other/y", WireKey::literal(), None, quiet())
+                            .expect("the session declares the subscriber")
+                            .id;
+                        engine.undeclare_entity(id);
+                        declared.fetch_add(1, Ordering::SeqCst);
+                    }
+                });
+                eventually("CONTROL: the other thread to declare", || {
+                    declared.load(Ordering::SeqCst) > 0
+                });
+                for _ in 0..PUTS {
+                    assert_eq!(
+                        engine.publish_filtered(filter, b"v", bare(&params)),
+                        FilteredPut::Sent(Ok(0))
+                    );
+                }
+                stop.store(true, Ordering::SeqCst);
+            });
+            arrives("every put to reach the peer", before + PUTS, || {
+                heard.load(Ordering::SeqCst)
+            });
+            SessionDrive::close(&*engine);
+            SessionDrive::close(&*listener);
+        });
+    }
+
+    /// A close made while a publisher's bare puts are sent as prepared ends, and so does the
+    /// thread that puts: a put after it is sent nowhere, answered as on a closed session. Turned
+    /// red, by name within the stall, by a prepared put that holds the send lock across the close
+    /// or sends on a link the close ended, or by a put of a closed session that reports a send.
+    #[test]
+    fn a_close_beside_bare_puts_sent_as_prepared_ends_them() {
+        within("a close beside prepared puts", || {
+            let router = Router::start(CatchAll::None);
+            let engine = open(&router);
+            let params = blocking();
+            let (_hold, filter) = way_with(&engine, &router, "demo/x", params);
+            SessionDrive::start_read_task(&*engine).expect("a read task");
+            let ready = prepared(&engine);
+            let closed = AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    while !closed.load(Ordering::SeqCst) {
+                        let _ = engine.publish_filtered(filter, b"v", bare(&params));
+                    }
+                });
+                eventually("puts to be sent as prepared", || prepared(&engine) > ready);
+                SessionDrive::close(&*engine);
+                closed.store(true, Ordering::SeqCst);
+            });
+            let after = prepared(&engine);
+            assert!(
+                !matches!(
+                    engine.publish_filtered(filter, b"v", bare(&params)),
+                    FilteredPut::Sent(Ok(sent)) if sent > 0
+                ),
+                "a put of a closed session reaches no one"
+            );
+            assert_eq!(prepared(&engine), after, "and is not sent as prepared");
+        });
+    }
+}

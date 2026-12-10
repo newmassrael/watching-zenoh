@@ -200,6 +200,9 @@ use crate::LinkDriver;
 #[derive(Clone)]
 pub struct TokioReplyBacking {
     producer: MulticastTxProducer,
+    /// How many replies could not be built for their own bytes, shared by every clone
+    /// ([`Self::unwritable_replies`]).
+    unwritable: std::sync::Arc<std::sync::atomic::AtomicU32>,
     /// The group's §5.16 egress verdict, asked of each answer before it is pushed
     /// ([`Self::gated`]). `None` for a backing no session's policy can govern.
     #[cfg(feature = "access-acl-multicast")]
@@ -222,6 +225,7 @@ impl TokioReplyBacking {
     pub fn new(producer: MulticastTxProducer) -> Self {
         Self {
             producer,
+            unwritable: std::sync::Arc::default(),
             #[cfg(feature = "access-acl-multicast")]
             gate: None,
         }
@@ -242,6 +246,7 @@ impl TokioReplyBacking {
     pub(crate) fn gated(producer: MulticastTxProducer, gate: GroupReplyGate) -> Self {
         Self {
             producer,
+            unwritable: std::sync::Arc::default(),
             gate: Some(gate),
         }
     }
@@ -285,6 +290,12 @@ impl TokioReplyBacking {
 }
 
 impl TokioReplyBacking {
+    /// How many replies this backing and its clones could not build for their own bytes, each
+    /// answered by the Err in its place where that Err could be.
+    pub fn unwritable_replies(&self) -> u32 {
+        self.unwritable.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Push `send` through the producer, once the gate admits it.
     fn send(&self, send: OwnedSend) {
         #[cfg(feature = "access-acl-multicast")]
@@ -301,12 +312,25 @@ impl wz_session_core::multicast_reply_sink::MulticastReplyEnqueue for TokioReply
     }
 
     // The producer carries owned messages: a reply lent for the call is pushed as its owned
-    // message, and one the wire cannot carry is not pushed.
+    // message, and one the wire cannot carry is not pushed, and is the sink's to answer.
     #[inline(always)]
-    fn enqueue_reply(&self, reply: wz_session_core::multicast_reply_sink::MulticastReply<'_>) {
-        if let Some(send) = reply.owned() {
-            self.send(send);
+    fn enqueue_reply(
+        &self,
+        reply: wz_session_core::multicast_reply_sink::MulticastReply<'_>,
+    ) -> wz_session_core::multicast_reply_sink::Enqueued {
+        use wz_session_core::multicast_reply_sink::Enqueued;
+        match reply.owned() {
+            Some(send) => {
+                self.send(send);
+                Enqueued::Taken
+            }
+            None => Enqueued::Unwritable,
         }
+    }
+
+    fn count_unwritable_reply(&self) {
+        self.unwritable
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -1525,8 +1549,13 @@ where
                 // is dropped rather than turned into a different outcome.
                 // R2929 — queued on the Control lane; the transmission side
                 // is finished before the outcome is reported, so the Close is
-                // written first.
-                tx.enqueue_control(|_| wz_session_core::handshake_encode::encode_multicast_close());
+                // written first. A compressing group's Close leaves in a batch,
+                // as its JOIN does: its members drop a datagram without one.
+                tx.enqueue_control(|_| {
+                    params.unframed_datagram(
+                        wz_session_core::handshake_encode::encode_multicast_close(),
+                    )
+                });
                 // Drive the transition rather than just returning: its
                 // `release_multicast_link` clears the peer table and closes the
                 // link on the way out, exactly as the link-loss arm above does.
@@ -1627,7 +1656,14 @@ where
 /// router that forwards over a multicast group holds a `McastMux` egress face
 /// whose outbound is the group. Here the caller hands the returned
 /// [`MulticastTxProducer`] to
-/// [`attach_mcast_group`](crate::router_forward::RouterForwarder::attach_mcast_group);
+#[cfg_attr(
+    feature = "router-multicast-faces",
+    doc = " [`attach_mcast_group`](crate::router_forward::RouterForwarder::attach_mcast_group);"
+)]
+#[cfg_attr(
+    not(feature = "router-multicast-faces"),
+    doc = " `attach_mcast_group`;"
+)]
 /// a routed `Push` is then pushed onto the group's pipeline on the forwarder's
 /// own thread (R2937), minting the group channel SN (the `multicast_tx` SSOT).
 /// The loop runs on a SEPARATE `tokio::spawn` task — only the producer, which is
@@ -2694,7 +2730,14 @@ where
 /// What the fields carry:
 ///
 /// - `outbound` — the group's producer, what the caller hands to
-///   [`attach_mcast_group`](crate::router_forward::RouterForwarder::attach_mcast_group);
+#[cfg_attr(
+    feature = "router-multicast-faces",
+    doc = "   [`attach_mcast_group`](crate::router_forward::RouterForwarder::attach_mcast_group);"
+)]
+#[cfg_attr(
+    not(feature = "router-multicast-faces"),
+    doc = "   `attach_mcast_group`;"
+)]
 ///   a routed `Push` is pushed onto the group's pipeline through it, minting the
 ///   group SN (the `multicast_tx` SSOT, R2937).
 /// - `ingress` — each admitted `Push` and `Request` a member sent (R2734 says why
@@ -5130,6 +5173,200 @@ mod tests {
         );
     }
 
+    /// A member of a compressing group reads another's departure from its Close, before any lease
+    /// runs out, as a member of a plain group does (CONTROL): the stop arm's Close leaves in a
+    /// batch, as the group's JOIN does. Turned red by a Close a compressing group sends bare,
+    /// which its members drop.
+    #[cfg(feature = "transport-compression")]
+    #[tokio::test]
+    async fn a_compressing_groups_member_reads_a_departure_from_its_close() {
+        for compression in [false, true] {
+            let leaving = MulticastParams {
+                compression,
+                ..params(&[0xAA, 0xBB, 0xCC, 0xDD])
+            };
+            let (mut link, sent) = FakeDriver::with([]).into_link();
+            let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+            let (tx, mut rx) = tokio::sync::watch::channel(false);
+            tx.send(true).expect("receiver alive");
+            let outcome = drive_multicast_session_with_shutdown(
+                &mut dispatcher,
+                MulticastDriveConfig {
+                    params: &leaving,
+                    tick_ms: 5,
+                    max_iters: Some(5),
+                },
+                &mut link,
+                &TokioTime::new(),
+                |_| {},
+                &MulticastTxProducer::new(),
+                &mut rx,
+            )
+            .await;
+            assert_eq!(outcome, MulticastOutcome::Stopped);
+
+            let member = MulticastParams {
+                compression,
+                ..params(&[0x01, 0x02, 0x03, 0x04])
+            };
+            let mut reader = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+            assert!(reader.create().open());
+            assert!(!reader.notify_link_ready().release());
+            let sent = sent.sent();
+            let Some((close, beacons)) = sent.split_last() else {
+                panic!("compression {compression}: the stop sent nothing");
+            };
+            for beacon in beacons {
+                dispatch_multicast_inbound_under_test(&mut reader, &member, beacon, src(2), 0);
+            }
+            assert_eq!(
+                reader.active_peers(),
+                1,
+                "compression {compression}: the member is admitted from its JOIN"
+            );
+            assert_eq!(
+                dispatch_multicast_inbound_under_test(&mut reader, &member, close, src(2), 0),
+                wz_session_core::multicast_rx::MulticastRxNext::Close,
+                "compression {compression}: the departure is read as a Close, at once"
+            );
+        }
+    }
+
+    /// A compressing group's put leaves as the batch the session core's other form of a group
+    /// writes and reads, the one that sends by a send place and reads a datagram its transport
+    /// keeps, as the cooperative engine runs one: the frame a plain group's link is handed
+    /// (CONTROL), wrapped as `compress_batch` wraps it, which is what a send place offers for it
+    /// (`SendPlace::offer_batch`); and what the group wrote, its JOIN and that batch, read by
+    /// `dispatch_multicast_inbound_kept` admits the member and hands the put. The CONTROL of the
+    /// read is that walk as a plain group's member, which is handed nothing. Turned red by a link
+    /// that wraps a frame otherwise, or a kept walk that reads a compressing group's datagram as
+    /// it lies.
+    #[cfg(all(
+        feature = "codec-push",
+        feature = "transport-compression",
+        feature = "reassembly"
+    ))]
+    #[tokio::test]
+    async fn a_compressing_groups_put_is_the_batch_the_kept_walk_reads() {
+        use wz_session_core::compression::{compress_batch, BATCH_HEADER_COMPRESSION};
+        use wz_session_core::driver_loop::IterationEvent;
+        use wz_session_core::judged::{DataArm, JudgedFacts, JudgedKey, JudgedKind};
+        use wz_session_core::multicast_dispatch::TableRef;
+        use wz_session_core::multicast_rx::{
+            dispatch_multicast_inbound_kept, GroupDatagram, GroupWalk,
+        };
+        use wz_session_core::reassembly_dispatch::{ReassemblyConfig, ReassemblyDispatcher};
+
+        const KEY: &str = "demo/crossed/out";
+
+        /// Every datagram a group of `compression` writes for one put of `payload`, its JOIN
+        /// written before the put is pushed, so the JOIN states the put's own number.
+        async fn written(compression: bool, payload: &[u8]) -> Vec<Vec<u8>> {
+            let mut params = MulticastParams {
+                compression,
+                ..params(&[0xAA, 0xBB, 0xCC, 0xDD])
+            };
+            params.join_interval_ms = 60_000;
+            let group = GatedGroup::start(false, params).await;
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while group.log.sent().is_empty() {
+                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                }
+            })
+            .await
+            .expect("the beacon's first JOIN is written");
+            group
+                .push(vec![multicast_put_literal(KEY, payload).expect("put")])
+                .await;
+            let (sent, dropped, written) = group.finish().await;
+            assert_eq!((sent, dropped), (1, 0), "an idle group takes the put");
+            written
+        }
+
+        /// The puts the kept walk is handed out of `written`, as a member of a group of
+        /// `compression`, and whether it admitted the member that wrote them.
+        fn read_by_the_kept_walk(
+            written: &[Vec<u8>],
+            compression: bool,
+        ) -> (bool, Vec<(String, usize)>) {
+            let member = MulticastParams {
+                compression,
+                ..params(&[0x01, 0x02, 0x03, 0x04])
+            };
+            let mut reader = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+            assert!(reader.create().open());
+            assert!(!reader.notify_link_ready().release());
+            let mut reasm: ReassemblyDispatcher<4, 4096> =
+                ReassemblyDispatcher::new(ReassemblyConfig::new(2, 5_000));
+            let (mut admitted, mut puts) = (false, Vec::new());
+            for datagram in written {
+                let stopped = dispatch_multicast_inbound_kept(
+                    &mut TableRef::of(&mut reader),
+                    &mut reasm,
+                    &member,
+                    GroupDatagram {
+                        bytes: datagram.as_slice(),
+                        src: src(2),
+                        now_ms: 0,
+                    },
+                    GroupWalk {
+                        resume: None,
+                        may_stop: false,
+                    },
+                    &mut |event: IterationEvent<'_, '_>| {
+                        if let IterationEvent::InPlace(record) = event {
+                            let facts = JudgedFacts::of_record(&record);
+                            if let (
+                                JudgedKind::Push(DataArm::Put),
+                                Some(JudgedKey::Wire {
+                                    suffix: Some(key), ..
+                                }),
+                            ) = (facts.kind(), facts.key())
+                            {
+                                puts.push((key.to_owned(), facts.payload_len()));
+                            }
+                        }
+                    },
+                    &(),
+                );
+                assert!(
+                    stopped.is_none(),
+                    "a walk that may not stop reads to the end"
+                );
+                // Asked after each datagram: the Close the group wrote as it stopped is among them.
+                admitted |= reader.active_peers() == 1;
+            }
+            (admitted, puts)
+        }
+
+        let payload = b"from the link, ".repeat(32);
+        let plain = written(false, &payload).await;
+        let compressing = written(true, &payload).await;
+        let frame = plain
+            .iter()
+            .find(|datagram| datagram[0] & 0x1f == wire_const::T_MID_FRAME)
+            .expect("CONTROL: a plain group's link is handed the put's frame");
+        let batch = compress_batch(frame);
+        assert_ne!(
+            batch[0] & BATCH_HEADER_COMPRESSION,
+            0,
+            "CONTROL: lz4 shortens this frame"
+        );
+        assert!(
+            compressing.contains(&batch),
+            "the compressing group's link wrote that frame as its batch: {compressing:02x?}"
+        );
+
+        let (admitted, puts) = read_by_the_kept_walk(&compressing, true);
+        assert!(admitted, "the kept walk admits the member from its JOIN");
+        assert_eq!(puts, [(KEY.to_owned(), payload.len())]);
+        let (_, puts) = read_by_the_kept_walk(&compressing, false);
+        assert!(
+            puts.is_empty(),
+            "CONTROL: read as a plain group's, they hold no put: {puts:?}"
+        );
+    }
+
     /// The bare classify, whichever RX SSOT this build compiles. The
     /// reassembly-aware wrapper takes a caller-owned Router this test has no
     /// use for (no fragments are involved), so the non-reassembly entry point
@@ -5688,7 +5925,11 @@ mod tests {
         // pushes each drained reply onto the pipeline the loop attached, and
         // the transmit task writes it to the group (the A1c TX seam, R2937).
         let producer = MulticastTxProducer::new();
-        let sink = MulticastReplySink::new(TokioReplyBacking::new(producer.clone()));
+        let sink = MulticastReplySink::new(
+            TokioReplyBacking::new(producer.clone()),
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            wz_session_core::policy::ReplyErrKey::default(),
+        );
 
         let outcome = drive_multicast_session(
             &mut dispatcher,
@@ -5799,7 +6040,11 @@ mod tests {
         });
 
         let producer = MulticastTxProducer::new();
-        let sink = MulticastReplySink::new(TokioReplyBacking::new(producer.clone()));
+        let sink = MulticastReplySink::new(
+            TokioReplyBacking::new(producer.clone()),
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            wz_session_core::policy::ReplyErrKey::default(),
+        );
 
         let outcome = drive_multicast_session(
             &mut dispatcher,
@@ -5911,7 +6156,11 @@ mod tests {
         // writes the declare interest-response onto the attached
         // pipeline, one `Declare` per frame (the A1c TX seam, R2937).
         let producer = MulticastTxProducer::new();
-        let sink = MulticastReplySink::new(TokioReplyBacking::new(producer.clone()));
+        let sink = MulticastReplySink::new(
+            TokioReplyBacking::new(producer.clone()),
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            wz_session_core::policy::ReplyErrKey::default(),
+        );
 
         let outcome = drive_multicast_session(
             &mut dispatcher,
@@ -6843,15 +7092,24 @@ mod tests {
         }))
     }
 
-    /// A multicast session over a tapped pipeline, and the tap that sees what it sends.
+    /// A multicast session over a tapped pipeline, governing its group (its `govern-multicast`
+    /// policy on) when `governed`, and the tap that sees what it sends.
     #[cfg(all(feature = "access-acl-multicast", feature = "codec-push"))]
-    fn tapped_group_session() -> (
+    fn tapped_group_session(
+        governed: bool,
+    ) -> (
         crate::session::TokioMulticastSession,
         crate::multicast_pipeline::MulticastTxTap,
     ) {
         use crate::observer::ApplicationLayerObserver;
         use std::sync::Arc;
-        let group = params(&[0xAA, 0xBB, 0xCC, 0xDD]);
+        let mut group = params(&[0xAA, 0xBB, 0xCC, 0xDD]);
+        if governed {
+            group
+                .policy
+                .select_govern_multicast(wz_session_core::policy::GovernMulticast::On)
+                .expect("a build carrying access-acl-multicast admits it on");
+        }
         let (producer, tap) = crate::multicast_pipeline::MulticastTxTap::attach(&group);
         let session = crate::session::TokioMulticastSession::new_multicast(
             Arc::new(crate::sync::PlainMutex::new(ApplicationLayerObserver::new())),
@@ -6867,7 +7125,10 @@ mod tests {
     fn udp_group_link() -> wz_session_core::link::LinkSubject {
         wz_session_core::link::LinkSubject {
             kind: Some(wz_session_core::link::LinkKind::Udp),
-            interfaces: Some(vec!["eth0".to_owned()]),
+            interfaces: wz_session_core::link::InterfaceNames::one(
+                wz_session_core::link::InterfaceBounds::BUILD,
+                "eth0",
+            ),
             cert_common_name: None,
             cert_credential_zid: None,
         }
@@ -6886,8 +7147,8 @@ mod tests {
         tap.try_next().is_some()
     }
 
-    /// DEFAULT = upstream: a policy installed on a group session governs nothing unless the host
-    /// asked, and the session is as unencumbered as one with no policy (the plain-put lane stays
+    /// DEFAULT = upstream: a policy installed on a group session governs nothing unless its
+    /// `govern-multicast` policy is on, and the session is as unencumbered as one with no policy (the plain-put lane stays
     /// open, which a held policy would close).
     #[cfg(all(feature = "access-acl-multicast", feature = "codec-push"))]
     #[test]
@@ -6895,7 +7156,7 @@ mod tests {
         use crate::interceptor::InterceptorSink;
         use wz_access_control::AclFlow;
 
-        let (session, mut tap) = tapped_group_session();
+        let (session, mut tap) = tapped_group_session(false);
         session.set_interceptors(group_deny_admin(AclFlow::Egress, Vec::new(), Vec::new()));
 
         assert!(
@@ -6916,10 +7177,8 @@ mod tests {
         use crate::interceptor::InterceptorSink;
         use wz_access_control::AclFlow;
 
-        let (session, mut tap) = tapped_group_session();
-        session.set_interceptors(
-            group_deny_admin(AclFlow::Egress, Vec::new(), Vec::new()).with_govern_multicast(true),
-        );
+        let (session, mut tap) = tapped_group_session(true);
+        session.set_interceptors(group_deny_admin(AclFlow::Egress, Vec::new(), Vec::new()));
 
         assert!(
             !group_sent(&session, &mut tap, "admin/secret"),
@@ -6952,14 +7211,15 @@ mod tests {
             (None, InterceptorLink::Tcp, false),
         ];
         for (link, rule_protocol, expected_sent) in table {
-            let (session, mut tap) = tapped_group_session();
+            let (session, mut tap) = tapped_group_session(true);
             if let Some(link) = link.clone() {
                 assert!(session.set_group_link_subject(link));
             }
-            session.set_interceptors(
-                group_deny_admin(AclFlow::Egress, vec![rule_protocol], Vec::new())
-                    .with_govern_multicast(true),
-            );
+            session.set_interceptors(group_deny_admin(
+                AclFlow::Egress,
+                vec![rule_protocol],
+                Vec::new(),
+            ));
             assert_eq!(
                 group_sent(&session, &mut tap, "admin/secret"),
                 expected_sent,
@@ -6975,15 +7235,12 @@ mod tests {
         use crate::interceptor::InterceptorSink;
         use wz_access_control::{AclFlow, AclUsername};
 
-        let (session, mut tap) = tapped_group_session();
-        session.set_interceptors(
-            group_deny_admin(
-                AclFlow::Egress,
-                Vec::new(),
-                vec![AclUsername::new("alice").expect("a name")],
-            )
-            .with_govern_multicast(true),
-        );
+        let (session, mut tap) = tapped_group_session(true);
+        session.set_interceptors(group_deny_admin(
+            AclFlow::Egress,
+            Vec::new(),
+            vec![AclUsername::new("alice").expect("a name")],
+        ));
         assert!(
             group_sent(&session, &mut tap, "admin/secret"),
             "no member authenticated as alice, so her rule does not apply to the group"
@@ -7001,7 +7258,7 @@ mod tests {
         let notice =
             group_policy_notice(true, true, false).expect("a group left outside its policy");
         assert!(
-            notice.contains("govern_multicast"),
+            notice.contains("govern-multicast"),
             "the notice must name the way to change it: {notice}"
         );
         assert_eq!(
@@ -7025,7 +7282,7 @@ mod tests {
     #[cfg(all(feature = "access-acl-multicast", feature = "codec-push"))]
     #[test]
     fn a_group_link_is_set_once() {
-        let (session, _tap) = tapped_group_session();
+        let (session, _tap) = tapped_group_session(false);
         assert!(session.set_group_link_subject(udp_group_link()));
         assert!(
             !session.set_group_link_subject(wz_session_core::link::LinkSubject::UNKNOWN),
@@ -7041,7 +7298,10 @@ mod tests {
         feature = "codec-push",
         feature = "pubsub-put"
     ))]
-    async fn group_ingress_delivered(config: crate::interceptor::InterceptorConfig) -> Vec<String> {
+    async fn group_ingress_delivered(
+        governed: bool,
+        config: crate::interceptor::InterceptorConfig,
+    ) -> Vec<String> {
         use crate::interceptor::InterceptorSink;
         use std::sync::{Arc, Mutex};
         use wz_session_core::frame_encode::encode_frame_with_push;
@@ -7067,7 +7327,7 @@ mod tests {
             (frames[1].clone(), src(2)),
         ]);
 
-        let (session, _tap) = tapped_group_session();
+        let (session, _tap) = tapped_group_session(governed);
         let delivered = Arc::new(Mutex::new(Vec::<String>::new()));
         {
             let delivered = delivered.clone();
@@ -7117,7 +7377,8 @@ mod tests {
     async fn a_governed_group_drops_a_denied_inbound_key() {
         use wz_access_control::AclFlow;
         let delivered = group_ingress_delivered(
-            group_deny_admin(AclFlow::Ingress, Vec::new(), Vec::new()).with_govern_multicast(true),
+            true,
+            group_deny_admin(AclFlow::Ingress, Vec::new(), Vec::new()),
         )
         .await;
         assert_eq!(delivered, ["demo/mc"]);
@@ -7133,9 +7394,11 @@ mod tests {
     #[tokio::test]
     async fn an_ungoverned_group_delivers_what_a_policy_would_deny() {
         use wz_access_control::AclFlow;
-        let delivered =
-            group_ingress_delivered(group_deny_admin(AclFlow::Ingress, Vec::new(), Vec::new()))
-                .await;
+        let delivered = group_ingress_delivered(
+            false,
+            group_deny_admin(AclFlow::Ingress, Vec::new(), Vec::new()),
+        )
+        .await;
         assert_eq!(delivered, ["admin/secret", "demo/mc"]);
     }
 }

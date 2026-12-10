@@ -185,6 +185,12 @@ int wz_tls_session_handshake(struct wz_tls_session *s);
 /** The zid of the key the peer's certificate carries, once the handshake is done. */
 int wz_tls_session_peer_zid(const struct wz_tls_session *s, uint8_t zid[WZ_TLS_ZID_BYTES]);
 
+/**
+ * The DER of the end certificate the peer presented, which the session keeps for its life: its
+ * bytes at `*der`, `*len` of them, or WZ_TLS_E_NO_PEER_CERT for a peer that presented none.
+ */
+int wz_tls_session_peer_end(const struct wz_tls_session *s, const unsigned char **der, size_t *len);
+
 /** The negotiated cipher suite's name, or NULL before the handshake is done. */
 const char *wz_tls_session_suite(const struct wz_tls_session *s);
 
@@ -230,6 +236,45 @@ int wz_tls_identity_es256_point(const struct wz_tls_identity *id, uint8_t point[
  * one with a volatile copy of its key, made for the call and destroyed before it returns. */
 int wz_tls_identity_es256_sign(const struct wz_tls_identity *id, const uint8_t *message, size_t len,
 			       uint8_t signature[64]);
+
+#if defined(WZ_TLS_QUIC)
+/* QUIC's packet protection (RFC 9001, 5) with TLS_AES_128_GCM_SHA256, over PSA Crypto: what a
+ * connection of fixed memory asks of its crypto library. Each call returns 0, or a negative error
+ * (not started, a key slot or arena memory short, a length the call does not carry); the opening
+ * returns 1 for a payload its tag verifies and 0 for one it does not. A key is named by the PSA
+ * key id it was imported under and held until wz_tls_quic_key_destroy. */
+
+/** HKDF-Extract with SHA-256 (RFC 5869, 2.2) into the 32 bytes of `secret`. */
+int wz_tls_quic_extract(const uint8_t *salt, size_t salt_len, const uint8_t *input,
+			size_t input_len, uint8_t secret[32]);
+
+/** HKDF-Expand with SHA-256 (RFC 5869, 2.3) of the 32-byte `secret` into `out_len` bytes, at
+ * most 255 hashes. */
+int wz_tls_quic_expand(const uint8_t secret[32], const uint8_t *info, size_t info_len, uint8_t *out,
+		       size_t out_len);
+
+/** Imports a 16-byte AES-128-GCM key that seals and opens; its id in `id`. */
+int wz_tls_quic_packet_key(const uint8_t key[16], uint32_t *id);
+
+/** Imports a 16-byte AES-128 key that makes header masks; its id in `id`. */
+int wz_tls_quic_header_key(const uint8_t key[16], uint32_t *id);
+
+/** Gives the key `id` back to the key store. */
+void wz_tls_quic_key_destroy(uint32_t id);
+
+/** Seals in place: `payload` is the plaintext with the tag's 16 bytes behind it, and holds the
+ * ciphertext and its tag afterwards; `header` is authenticated with it. */
+int wz_tls_quic_seal(uint32_t id, const uint8_t nonce[12], const uint8_t *header, size_t header_len,
+		     uint8_t *payload, size_t payload_len);
+
+/** Opens in place: `payload` is the ciphertext with its tag, 16 bytes or more, and holds the
+ * plaintext in all but its last 16 bytes when the tag verifies (1). */
+int wz_tls_quic_open(uint32_t id, const uint8_t nonce[12], const uint8_t *header, size_t header_len,
+		     uint8_t *payload, size_t payload_len);
+
+/** The 5 bytes of a header mask: the first bytes of `sample` encrypted as one AES block. */
+int wz_tls_quic_header_mask(uint32_t id, const uint8_t sample[16], uint8_t mask[5]);
+#endif
 
 #ifdef __cplusplus
 }

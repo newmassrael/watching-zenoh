@@ -189,7 +189,6 @@ struct Alias {
 
 /// A block of at least `bytes` bytes aligned to 16 from the pools of payload blocks,
 /// and the bytes it has; `None` when the area has no free block that large.
-#[cfg(wz_process_pools)]
 fn take_block(bytes: usize) -> Option<(NonNull<u8>, usize)> {
     crate::process_pool::take_block(bytes)
 }
@@ -198,7 +197,6 @@ fn take_block(bytes: usize) -> Option<(NonNull<u8>, usize)> {
 ///
 /// # Safety
 /// `at` and `bytes` are a block [`take_block`] handed out, given back once.
-#[cfg(wz_process_pools)]
 unsafe fn give_back_block(at: NonNull<u8>, bytes: usize) {
     // A pool's block is found by its address; its bytes are the heap's to know.
     let _ = bytes;
@@ -206,32 +204,12 @@ unsafe fn give_back_block(at: NonNull<u8>, bytes: usize) {
     debug_assert!(given, "a payload block goes back to the pool it lies in");
 }
 
-/// A block of `bytes` bytes aligned to 16 from the heap: a library without the process pools keeps
-/// its payloads where its engine keeps its sessions.
-#[cfg(not(wz_process_pools))]
-fn take_block(bytes: usize) -> Option<(NonNull<u8>, usize)> {
-    let layout =
-        core::alloc::Layout::from_size_align(bytes, core::mem::align_of::<BlockHead>()).ok()?;
-    crate::object::take(layout).map(|at| (at, bytes))
-}
-
-/// Give back a block [`take_block`] handed out.
-///
-/// # Safety
-/// `at` and `bytes` are a block [`take_block`] handed out, given back once.
-#[cfg(not(wz_process_pools))]
-unsafe fn give_back_block(at: NonNull<u8>, bytes: usize) {
-    crate::object::give(
-        at,
-        core::alloc::Layout::from_size_align_unchecked(bytes, core::mem::align_of::<BlockHead>()),
-    );
-}
-
 /// Lend `use_area` an area of `len` bytes, zeroed, in a block of the payload pools, given back when
 /// it returns: room for a text whose length is known only once it has been counted
-/// (`wz_session_core::text_out::SliceText`), which no frame of the caller's stack is sized for.
-/// `NoRoom` when there is no block that large.
-#[cfg(feature = "admin-space")]
+/// (`wz_session_core::text_out::SliceText`), or for a sample laid whole for a callback that reads
+/// each part in one slice, which no frame of the caller's stack is sized for. `NoRoom` when there
+/// is no block that large.
+#[cfg(any(feature = "admin-space", feature = "advanced"))]
 pub(crate) fn lend_area<R>(len: usize, use_area: impl FnOnce(&mut [u8]) -> R) -> Result<R, NoRoom> {
     Block::lend_room(len, use_area).ok_or(NoRoom)
 }
@@ -252,7 +230,9 @@ unsafe impl Sync for Block {}
 
 impl Block {
     /// A block with room for `room` bytes of its own after its head, this its one holder; `None`
-    /// when there is no such block.
+    /// when there is no such block. Never inlined: every block a door makes is taken here, and
+    /// the pools' lock and walk inlined at each door is several times the call.
+    #[inline(never)]
     fn with_room(room: usize) -> Option<Self> {
         let (at, bytes) = take_block(HEAD.checked_add(room)?)?;
         let head = at.cast::<BlockHead>();
@@ -277,20 +257,34 @@ impl Block {
 
     /// One block holding each of `parts` copied one after another, the start of each written to
     /// the entry of `starts` at its index: the one copy a value kept past its callback makes of
-    /// what was lent to it, which then reads its parts there. `None` when there is no room for
-    /// all of them.
-    pub(crate) fn kept_parts(parts: &[&[u8]], starts: &mut [*const u8]) -> Option<Self> {
-        let block = Self::copy_of_parts(parts)?;
+    /// what was lent to it, each part one slice or walked across its lender's memory, which then
+    /// reads its parts there. `None` when there is no room for all of them.
+    // Out of line where a reply may be lent walked, which only a cache of the session's own lends:
+    // a kept sample, a kept query and such a reply copy their parts through this one body.
+    #[cfg_attr(feature = "advanced", inline(never))]
+    pub(crate) fn kept_parts(
+        parts: &[wz_session_core::byte_run::RunRef<'_>],
+        starts: &mut [*const u8],
+    ) -> Option<Self> {
+        let room = parts
+            .iter()
+            .try_fold(0usize, |sum, part| sum.checked_add(part.len()))?;
+        let block = Self::with_room(room)?;
         let mut at = 0usize;
         for (part, start) in parts.iter().zip(starts.iter_mut()) {
-            *start = block.contents().wrapping_add(at).cast_const();
-            at = at.saturating_add(part.len());
+            let (place, len) = (block.contents().wrapping_add(at), part.len());
+            *start = place.cast_const();
+            // SAFETY: a new block, of one holder, with room for every part after the ones before,
+            // and nothing else reads or writes its room meanwhile.
+            part.copy_into(unsafe { core::slice::from_raw_parts_mut(place, len) });
+            at = at.saturating_add(len);
         }
         Some(block)
     }
 
     /// One block holding each of `parts` copied one after another; `None` when there is no room
     /// for all of them.
+    #[cfg(feature = "segment-sender")]
     fn copy_of_parts(parts: &[&[u8]]) -> Option<Self> {
         let room = parts
             .iter()
@@ -307,7 +301,7 @@ impl Block {
 
     /// Lend `use_area` the first `len` bytes of a new block, zeroed, the block given back when it
     /// returns.
-    #[cfg(feature = "admin-space")]
+    #[cfg(any(feature = "admin-space", feature = "advanced"))]
     fn lend_room<R>(len: usize, use_area: impl FnOnce(&mut [u8]) -> R) -> Option<R> {
         let block = Self::with_room(len)?;
         // SAFETY: a new block, of one holder, with room for `len` bytes of its own, which are
@@ -1394,10 +1388,6 @@ unsafe fn store_slice(dst: *mut z_owned_slice_t, made: Result<ByteBuf, NoRoom>) 
     }
 }
 /// Build an empty payload (pico `z_bytes_empty`).
-///
-/// Distinct from a NULL one: a program that builds an empty payload and attaches
-/// it gets a present-but-zero-length attachment, which `z_sample_attachment`
-/// reports as non-NULL. See that accessor for why the two must not collapse.
 #[no_mangle]
 pub unsafe extern "C" fn z_bytes_empty(bytes: *mut z_owned_bytes_t) {
     if bytes.is_null() {
@@ -2589,7 +2579,10 @@ mod block_tests {
     #[test]
     fn a_part_of_a_block_is_copied_before_it_is_written_or_kept() {
         let like = ByteBuf::copy_of(b"cd").expect("room");
-        let parts: [&[u8]; 2] = [b"ab", b"cd"];
+        let parts = [
+            wz_session_core::byte_run::RunRef::of(b"ab"),
+            wz_session_core::byte_run::RunRef::of(b"cd"),
+        ];
         let mut starts = [core::ptr::null::<u8>(); 2];
         let block = Block::kept_parts(&parts, &mut starts).expect("room");
         // SAFETY: `kept_parts` wrote "cd" at `starts[1]` of `block`.
@@ -3244,7 +3237,6 @@ mod block_tests {
 
     /// With the process pools, a payload's bytes lie in their pools of payload blocks, not on the
     /// heap.
-    #[cfg(wz_process_pools)]
     #[test]
     fn a_payloads_bytes_lie_in_the_process_pools() {
         let payload = ByteBuf::copy_of(b"pooled bytes").expect("room in the pools");

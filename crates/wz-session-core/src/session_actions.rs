@@ -64,110 +64,8 @@ fn take_interest_id(counter: &AtomicU64) -> Option<crate::wire_id::InterestId> {
     ))
 }
 
-/// The ids a node numbers its entities and its interests by, from one counter every link of the
-/// node takes them from ([`SessionLinkActions::share_node_ids`]): no two links of the node hand
-/// out one id, and a row of the application half the node's faces share is named alike on every
-/// link. zenoh's runtime issues entity and interest ids from one space
-/// (`zenoh/src/net/runtime/mod.rs` @ `next_id: AtomicU32::new(1), // 0 is reserved for routing core`):
-/// from 1, and here refused once every `u32` has been handed out rather than wrapped onto an id a
-/// live declaration holds.
 #[cfg(feature = "shared-application-half")]
-#[derive(Debug)]
-pub struct NodeIds {
-    next: AtomicU64,
-}
-
-#[cfg(feature = "shared-application-half")]
-impl NodeIds {
-    /// Ids from 1.
-    pub const fn new() -> Self {
-        Self {
-            next: AtomicU64::new(1),
-        }
-    }
-
-    /// The next id, now handed out; `None` once every one has been.
-    pub fn take(&self) -> Option<crate::wire_id::EntityId> {
-        take_u32_id(&self.next)
-    }
-
-    /// The next id as an Interest's, now handed out: `None` once the node's ids have reached the
-    /// snapshots' ([`crate::wire_id::SNAPSHOT_INTERESTS`]), which no Interest but a snapshot's takes;
-    /// the node's entities go on numbering past it.
-    pub fn take_interest(&self) -> Option<crate::wire_id::InterestId> {
-        take_interest_id(&self.next)
-    }
-
-    /// The id the next [`Self::take`] hands out, `None` once every one has been handed out.
-    pub fn next(&self) -> Option<crate::wire_id::EntityId> {
-        u32::try_from(self.next.load(Ordering::Relaxed)).ok()
-    }
-
-    /// Hand out ids from `next` on, or none with `None`: for a test that reaches the end of the
-    /// space. No id is 0, so ids from 0 are ids from 1.
-    pub fn hand_out_from(&self, next: Option<crate::wire_id::EntityId>) {
-        let at = match next {
-            Some(next) => u64::from(next.max(1)),
-            None => u64::from(u32::MAX).saturating_add(1),
-        };
-        self.next.store(at, Ordering::Relaxed);
-    }
-}
-
-#[cfg(feature = "shared-application-half")]
-impl Default for NodeIds {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-#[cfg(all(test, feature = "shared-application-half"))]
-mod node_ids_tests {
-    use super::*;
-
-    /// Red on a `NodeIds::new` that starts anywhere but 1 (0 is the routing core's).
-    #[test]
-    fn a_node_hands_out_its_ids_from_one() {
-        let ids = NodeIds::new();
-        assert_eq!(ids.next(), Some(1));
-        assert_eq!(ids.take(), Some(1));
-        assert_eq!(ids.take(), Some(2));
-        assert_eq!(ids.next(), Some(3));
-    }
-
-    /// Red on a `hand_out_from` whose `None` arm leaves an id to take, or whose `Some(0)`
-    /// hands out 0.
-    #[test]
-    fn a_node_hands_out_its_last_id_and_then_nothing() {
-        let ids = NodeIds::new();
-        ids.hand_out_from(Some(u32::MAX));
-        assert_eq!(ids.take(), Some(u32::MAX));
-        assert_eq!(ids.take(), None);
-        assert_eq!(ids.next(), None, "a spent space stays spent");
-        ids.hand_out_from(None);
-        assert_eq!(ids.take(), None);
-        ids.hand_out_from(Some(0));
-        assert_eq!(ids.take(), Some(1), "ids from 0 are ids from 1");
-    }
-
-    /// A node hands out no Interest an id of the snapshots' range, while its entities go on
-    /// numbering into it. Red on a `take_interest` that takes as `take` does.
-    #[test]
-    fn a_node_hands_out_no_interest_a_snapshots_id() {
-        let ids = NodeIds::new();
-        let first = crate::wire_id::SNAPSHOT_INTERESTS;
-        ids.hand_out_from(Some(first - 1));
-        assert_eq!(ids.take_interest(), Some(first - 1));
-        assert_eq!(
-            ids.take_interest(),
-            None,
-            "the snapshots' first id is refused"
-        );
-        assert_eq!(ids.next(), Some(first), "and the counter did not move");
-        assert_eq!(ids.take(), Some(first), "an entity takes it");
-        assert_eq!(ids.take_interest(), None);
-    }
-}
+use crate::entity_ids::NodeIds;
 
 #[cfg(test)]
 mod take_u32_id_tests {
@@ -229,21 +127,10 @@ mod take_u32_id_tests {
 // R311y215 — Priority threads through the Frame SN mint / conduit select and
 // the ext_qos wire. A cheap Copy value type from the unconditional `qos`
 // module, so it is always in scope even when `transport-qos` does not compile
-// (the `FrameTxConduits` non-qos variant ignores it — no cfg-skew on the
+// (a non-qos build's one conduit ignores it — no cfg-skew on the
 // mint/dispatch signatures).
 use crate::qos::Priority;
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 // `size_hint` is named by its path at each send: its senders' gates differ from this union.
 use crate::transport_tx::{Conduit, SizeHint};
 
@@ -312,12 +199,12 @@ use crate::declaration_sync::DeclarationSync;
 use crate::keyexpr_prefix::OwnedNonWildKeyExpr;
 #[cfg(feature = "routing-namespace")]
 use crate::namespace::NamespaceIngress;
-#[cfg(feature = "session-reconnect")]
-use crate::reconnect::DeclarationCache;
 #[cfg(feature = "alloc")]
 use crate::reconnect::{CachedDeclaration, ReplayDeclarationsError, ReplayTurn};
 #[cfg(feature = "session-reconnect")]
-use crate::replay_cursor::{Insertion, Removal};
+use crate::reconnect::{DeclarationCache, Retraction};
+#[cfg(feature = "session-reconnect")]
+use crate::replay_cursor::Insertion;
 use crate::response_sink::{DeclareReplySink, LivelinessGetPrune, ResponseSink};
 // R311y739 — this bundle answers for the session's own declarations (`own_keyexprs`), so it IS
 // the `M=0` id space an inbound resolver consults.
@@ -397,7 +284,7 @@ use crate::declare::local_token::build_token_reply;
 // R2386 — the SAME claim survived in this file's TWELVE OTHER `any(..)` gates,
 // which R311y350 did not sweep: the send plumbing (`send_wire`, `emit_on_link`,
 // `select_link`, `session_send_available`, `dispatch_network_message_at`,
-// `emit_frame_or_fragments`, `FrameEmit`, the fragment-credit taker and the two
+// the frame-or-chain writer, `FrameEmit`, the fragment-credit taker and the two
 // outbound `Declare` match arms) each listed `declare-final` as a feature that
 // ORIGINATES an outbound message. None of them did after 138f842 — the deletion
 // left the feature naming a send seam it can no longer reach, which is the same
@@ -423,7 +310,8 @@ use crate::declare_build::*;
     feature = "declare-interest",
     any(
         not(all(feature = "alloc", feature = "tx-lend-only")),
-        feature = "session-reconnect"
+        feature = "session-reconnect",
+        feature = "routing-namespace"
     )
 ))]
 use crate::interest_build::*;
@@ -755,13 +643,8 @@ const fn holds_answer(role: ExtChainRole) -> bool {
 /// is a `Fn`, which reads its message without taking it.
 #[cfg(all(
     feature = "tx-lend-only",
-    any(
-        all(
-            any(feature = "codec-init-body", feature = "codec-open-body"),
-            any(feature = "session-unicast-open", feature = "session-unicast-accept")
-        ),
-        feature = "codec-close",
-    )
+    any(feature = "codec-init-body", feature = "codec-open-body"),
+    any(feature = "session-unicast-open", feature = "session-unicast-accept")
 ))]
 #[derive(Clone, Copy)]
 enum ControlBody<
@@ -807,9 +690,6 @@ enum ControlBody<
         bound: Option<crate::extbound::Bound>,
         role: ExtChainRole,
     },
-    /// A Close of `reason`.
-    #[cfg(all(feature = "tx-lend-only", feature = "codec-close"))]
-    Close { reason: u8 },
     /// The establishment answer held for a replay, the very bytes that went out.
     // Sent by `resend_held_answer` alone, so under its condition and the lend-only send.
     #[cfg(all(
@@ -853,36 +733,14 @@ pub use crate::session_init_params::{
 /// batch advertisements are `u16`) and the settled bit (`SETTLED`) in bit 24. The three are stored and
 /// loaded as one word, so a reader never sees a budget of one establishment with the ring or
 /// the settled bit of another.
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 #[derive(Debug)]
 pub struct TxLimits {
     reliable: AtomicU32,
     best_effort: AtomicU32,
 }
 
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 impl TxLimits {
     /// The bit of a word that says the word was settled.
     const SETTLED: u32 = 1 << 24;
@@ -1063,8 +921,7 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     facts: R::OwnLock<SessionFacts>,
     /// The largest message this profile can REASSEMBLE, in bytes — the TX
     /// twin of the RX reassembly slot `CAP`. A fragment chain longer than
-    /// this is refused at
-    /// `emit_frame_or_fragments`
+    /// this is refused by the conduit's send place
     /// with [`SendWireError::ExceedsReassemblyCap`] instead of being emitted
     /// into a receiver that will drop it mid-stage.
     ///
@@ -1099,6 +956,16 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// sender that answers no error of its own (a reply's) leaves its owner this to learn it by.
     #[cfg(feature = "alloc")]
     room_refused: R::Flag,
+    /// The sender a send of the caller's own under [`RoomAsk::Tries`] or [`RoomAsk::Spent`] names
+    /// ([`SessionLinkActions::set_chain_sender`]), zero for none: written and read as `room_once`
+    /// is.
+    #[cfg(feature = "alloc")]
+    chain_sender: R::Word,
+    /// Whether a message that may be dropped is dropped where its link has no room, as zenoh's
+    /// queue drops it, or sent as one that may not be ([`SessionLinkActions::set_drops_for_room`]):
+    /// written and read as `room_once` is.
+    #[cfg(feature = "alloc")]
+    drops_for_room: R::Flag,
     /// The last answer this session sent in its establishment (the acceptor's InitAck, the
     /// initiator's OpenSyn), as the bytes that went out, for `handshake-stray-message =
     /// ignore-and-replay` to send again when the peer repeats the step it answers. The bytes and
@@ -1155,8 +1022,13 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// Default EMPTY, which emits nothing at all: a deploy opts in by installing
     /// an authenticator ([`SessionLinkActions::install_shm_auth`]), exactly as
     /// zenoh's `auth_shm` is `None` unless the manager was configured with SHM.
+    ///
+    /// A lock of its own ([`crate::link::OwnLocked`]): the handshake advances it from the read's
+    /// step, and a send of a buffer asks it the peer's protocols from whichever holder sends, the
+    /// face's send place or the session's lock, which share no lock where several threads drive
+    /// the faces.
     #[cfg(feature = "session-extshm")]
-    pub shm_auth: R::Mutex<crate::extshm::ShmAuthDispatch>,
+    pub shm_auth: R::OwnLock<crate::extshm::ShmAuthDispatch>,
     /// Whether the peer's `DeclareFinal` of the initial interest has arrived on
     /// this session: the one fact the RX SN gate needs from the declaration
     /// plane, which sits after the gate and cannot be asked from it. Read by the
@@ -1169,6 +1041,17 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// departure tells a program of why its link went. Cleared by
     /// [`SessionLinkActions::reset_for_reopen`].
     end_cause: AtomicU64,
+    /// How many replies handed to this session it could not write
+    /// ([`SessionLinkActions::unwritable_replies`]). Kept across a reopen: the replies it counts
+    /// were the queryables', not the link's.
+    #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
+    unwritable_replies: AtomicU32,
+    /// Whether the session's transport was closed whole rather than lost with its link
+    /// ([`SessionLinkActions::note_closed_whole`]): which of upstream's two ends a face's
+    /// departure is. Cleared by [`SessionLinkActions::reset_for_reopen`]. Only a build whose
+    /// ABI tells the two ends apart (`transport-closed-whole`) keeps it.
+    #[cfg(feature = "transport-closed-whole")]
+    closed_whole: core::sync::atomic::AtomicBool,
     /// When the peer's last declaration arrived on this session, for the no-progress watch of its
     /// initial declarations (`DECLARATION_SYNC_RX_NO_PROGRESS_MS`): `0` while it has sent none,
     /// and `u64::MAX` while no engine has noted the session's inbound events
@@ -1220,6 +1103,15 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
         )
     ))]
     egress_reply_gate_set: core::sync::atomic::AtomicBool,
+    /// The egress gate of everything this link sends, the link's owner's
+    /// ([`Self::set_egress_gate`]): asked of each message the owner originates and, beside
+    /// [`Self::egress_reply_gate`], of each reply and each answer to a peer's Interest.
+    #[cfg(wz_egress_gate)]
+    egress_gate: R::Mutex<Option<EgressGate<R, T>>>,
+    /// Whether [`Self::egress_gate`] holds a gate: a send reads this and asks nothing when it is
+    /// clear.
+    #[cfg(wz_egress_gate)]
+    egress_gate_set: core::sync::atomic::AtomicBool,
     /// A4 (session-reconnect) — declaration cache. Mirrors zenoh-pico's
     /// `_z_session_t._declaration_cache` slot
     /// (`include/zenoh-pico/net/session.h` under
@@ -1679,7 +1571,7 @@ pub struct SessionFacts {
     /// (`SessionLinkActions::negotiate_compression_against_peer`, zenoh
     /// `is_compression &= other_ext.is_some()`). When true post-establishment,
     /// every outbound batch is lz4-wrapped at `TransportTx::emit_on_link` and every
-    /// inbound batch is un-wrapped at [`crate::drive::dispatch_datagram`]
+    /// inbound batch is un-wrapped at `drive::dispatch_datagram`
     /// (the wz mirror of zenoh's per-batch compression).
     #[cfg(feature = "transport-compression")]
     pub is_compression: bool,
@@ -1702,6 +1594,12 @@ pub struct SessionFacts {
     /// outweigh the read parallelism it buys.
     #[cfg(feature = "alloc")]
     own_keyexprs: crate::declared_keyexprs::LinkKeyexprs,
+    /// The key expressions this link declared while an egress gate judged it
+    /// (`SessionLinkActions::set_egress_gate`), by the id it sent each under: what the gate reads a
+    /// key named by one of those ids as. Kept here whoever keeps the session's own table, which a
+    /// session of several links holds where no gate can read it; empty on a link with no gate.
+    #[cfg(wz_egress_gate)]
+    egress_keys: crate::declared_keyexprs::DeclaredKeyexprs<crate::bounded::Heap>,
     /// What this link knows of the key ids every node of the deployment shares
     /// (`shared-key-ids`), installed by the engine that opened the link
     /// ([`SessionLinkActions::install_link_keys`]): the dictionary, the link's key-wire form and the key form of
@@ -1757,6 +1655,22 @@ pub struct SessionFacts {
     /// completes (or on a non-multilink session).
     #[cfg(feature = "transport-multilink")]
     pub multilink_pubkey: Option<alloc::vec::Vec<u8>>,
+}
+
+/// What the handshake told the session of its peer, read in one hold of the facts' lock
+/// ([`SessionLinkActions::peer_facts`]): the reader of several of them, as the face a link brings
+/// up is, takes the lock once where each fact's own door would take it once for each.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PeerFacts {
+    /// As [`SessionLinkActions::peer_session_zid`].
+    pub zid: Option<SessionZid>,
+    /// As [`SessionLinkActions::peer_whatami_wire`].
+    pub whatami: Option<u8>,
+    /// As [`SessionLinkActions::peer_remote_bound`].
+    pub remote_bound: Option<crate::extbound::Bound>,
+    /// The capabilities the peer's INIT carried, which
+    /// [`SessionLinkActions::negotiated_batch_mtu`] reads.
+    pub init_caps: Option<PeerInitCaps>,
 }
 
 /// One door per fact the session keeps under its lock ([`SessionFacts`]): the fact, lent to `f` for
@@ -1875,7 +1789,7 @@ pub struct LinkStamps {
     /// interval and ends at its judge (`crate::drive::check_keepalive_deadline`), which sends a
     /// KeepAlive only if the line did not speak in it, as zenoh-pico's keep-alive task does with
     /// its `_transmitted` flag (`src/transport/unicast/lease.c`), and starts the next tick at
-    /// its own time. What a frame sets is the link's `spoke` bit, not this stamp, so a frame
+    /// its own time. What a frame sets is the link's transmitted mark, not this stamp, so a frame
     /// takes neither the clock nor this stamp. Storage form and clock epoch match
     /// `last_inbound_at` (u64 ms).
     pub keepalive_tick_at: Option<u64>,
@@ -1928,18 +1842,7 @@ pub struct LinkState<R: SessionRuntime> {
     /// of the link held; the link's own elsewhere.
     due_ms: LinkDue<R::Word>,
     /// The send limits this link was established with.
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    ))]
+    #[cfg(wz_data_send)]
     tx_limits: TxLimits,
     /// Whether this link's keepalive worker runs: set by the FSM's
     /// `start_keepalive_worker` on `Established` entry and cleared by
@@ -2014,7 +1917,7 @@ pub struct LinkState<R: SessionRuntime> {
     /// R3123 (session-extshm) -- this link's handoff as a RECEIVER: the means of acknowledging the
     /// shared-memory slices its peer sends, opened from the counters the peer named in the Open
     /// message of THIS link. The other half of what
-    /// [`crate::transport_tx::LinkTx::shm_tx`] is, and for the same reason: the peer of a joined
+    /// `transport_tx::LinkTx::shm_tx` is, and for the same reason: the peer of a joined
     /// link names counters of its own, and a slice that arrives on the joined link is owed to that
     /// peer, not to the peer of the session's first link.
     #[cfg(feature = "session-extshm")]
@@ -2035,7 +1938,8 @@ pub struct LinkState<R: SessionRuntime> {
 /// R311y217 (transport-multilink + transport-qos) — the inclusive QoS-priority
 /// band a physical link carries, so `TxRoute::select_link` can pin one
 /// `(priority, reliability)` conduit to one link (the wz mirror of zenoh's
-/// per-link `PriorityRange`, `commons/zenoh-protocol/src/core/mod.rs:315`).
+/// per-link `PriorityRange`, `commons/zenoh-protocol/src/core/mod.rs` @
+/// `pub struct PriorityRange(RangeInclusive<Priority>);`).
 /// Inclusive on both ends over the wire-order [`Priority`]
 /// scale (0 = Control = highest ... 7 = Background = lowest); a link with band
 /// `[start..=end]` covers priority `p` iff `start <= p <= end`. [`Self::width`]
@@ -2109,7 +2013,8 @@ impl LinkPriorityRange {
     }
 
     /// `true` iff `self` is a SUPERSET of `other` — zenoh
-    /// `PriorityRange::includes` (`commons/zenoh-protocol/src/core/mod.rs:331`,
+    /// `PriorityRange::includes` (`commons/zenoh-protocol/src/core/mod.rs` @
+    /// `pub fn includes(&self, other: &PriorityRange) -> bool {`,
     /// `self.start() <= other.start() && other.end() <= self.end()`). This is the
     /// containment the `QoSLink` negotiation applies in BOTH directions: the
     /// acceptor requires its own band to include the initiator's
@@ -2470,9 +2375,7 @@ impl<R: SessionRuntime> LinkState<R> {
     /// nothing the link sent before (the handshake) is speech in it.
     #[cfg(feature = "transport-keepalive")]
     pub(crate) fn arm_keepalive(&self) {
-        self.tx
-            .spoke
-            .store(false, core::sync::atomic::Ordering::Relaxed);
+        self.tx.transmitted.clear();
         self.set_keepalive_armed(true);
     }
 
@@ -2497,20 +2400,14 @@ impl<R: SessionRuntime> LinkState<R> {
     /// and reddened Layer C1ba's standalone clippy leg. The two move together.
     #[cfg(all(
         feature = "transport-multilink",
+        feature = "session-unicast",
         any(
-            feature = "codec-init-body",
-            feature = "codec-open-body",
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-interest",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "liveliness-token",
-            feature = "transport-batching",
+            all(
+                not(feature = "tx-lend-only"),
+                any(feature = "codec-init-body", feature = "codec-open-body"),
+                any(feature = "session-unicast-open", feature = "session-unicast-accept")
+            ),
+            wz_data_send
         )
     ))]
     pub(crate) fn reliability(&self) -> Option<crate::reliability::Reliability> {
@@ -2610,22 +2507,7 @@ pub struct SessionLinkActions<R: SessionRuntime, T: TimeSource> {
     /// atomics the build takes: the `no_std` feature selects those atomics and nothing else, and
     /// Cargo turns it on in a host build that also links `wz-runtime-coop` (which forwards it),
     /// so a deferral gated on its absence would leave such a build sending under its owner's lock.
-    #[cfg(all(
-        feature = "alloc",
-        not(feature = "tx-lend-only"),
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ))]
+    #[cfg(all(feature = "alloc", not(feature = "tx-lend-only"), wz_data_send))]
     deferred_sends: crate::send_deferral::DeferredSends<R, send_deferral::DeferredSend>,
 }
 
@@ -2643,21 +2525,7 @@ pub struct SessionLinkActions<R: SessionRuntime, T: TimeSource> {
 /// A build with no dispatch arm sends no network message, so nothing there
 /// builds or reads one, and a lend-only build (`tx-lend-only`) schedules none.
 #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
-#[cfg_attr(
-    not(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    )),
-    allow(dead_code)
-)]
+#[cfg_attr(not(wz_data_send), allow(dead_code))]
 pub struct BlockFirstJob {
     /// The band the caller dispatched at, before the non-QoS clamp; the
     /// background push dispatches at it again.
@@ -2670,18 +2538,7 @@ pub struct BlockFirstJob {
     /// its slot is keyed by.
     qos: crate::sample::QosLevel,
     /// What the counters take of the message once it is pushed.
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    ))]
+    #[cfg(wz_data_send)]
     count: crate::transport_tx::TxCount,
     body: alloc::vec::Vec<u8>,
 }
@@ -2689,18 +2546,7 @@ pub struct BlockFirstJob {
 /// R2952 — which pass through [`SessionLinkActions::dispatch_network_message_at`]
 /// a message is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 enum DispatchStage {
     /// The caller's own send: observed, and scheduled if it is block-first.
     Fresh,
@@ -2743,6 +2589,17 @@ enum DispatchStage {
     /// congestion drop.
     #[cfg(all(feature = "alloc", feature = "codec-push"))]
     ReservedChain,
+}
+
+/// How a send enters the chokepoint (`SessionLinkActions::dispatch_network_message_in`): its
+/// stage, and whether it may still be deferred (`SessionLinkActions::dispatch_deferrable`). Only a
+/// `Fresh` send may be, and not the one a deferral let through, nor one that continues a send
+/// which passed already. The two travel as one value, as small as the stage.
+#[derive(Debug, Clone, Copy)]
+#[cfg(wz_data_send)]
+struct DispatchPass {
+    stage: DispatchStage,
+    deferrable: bool,
 }
 
 // Every declaration this session writes from its parts is one value of the one writer a group
@@ -2808,18 +2665,7 @@ pub enum UnsentShared {
 /// fail: the message left, or (only on `DispatchStage::Probe`) its conduit had no room for it, or
 /// it is a chain of fragments, and nothing was sent, counted or closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 enum Dispatched {
     /// The message was handed to the link, or dropped by a rule that is not congestion.
     Sent,
@@ -2827,7 +2673,8 @@ enum Dispatched {
     #[cfg(feature = "alloc")]
     NoRoom,
     /// A probe met a message that is a chain of fragments the lane cannot hold, and sent
-    /// nothing: a sender that may not wait cannot send one (`UnicastPush::Chain`).
+    /// nothing: a sender that may not wait cannot send one
+    /// (`crate::transport_tx::Pushed::ChainPutDown`).
     #[cfg(all(feature = "transport-fragmentation", feature = "alloc"))]
     Chain,
 }
@@ -2895,7 +2742,9 @@ impl Probed {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoomAsk {
     /// Wait for room up to the message's wait (`wait_before_drop`, or `wait_before_close` for a
-    /// message that may not be dropped), and settle its congestion once the wait is spent.
+    /// message that may not be dropped), and settle its congestion once the wait is spent. A
+    /// session whose links cannot wait (`SessionRuntime::LINKS_WAIT_FOR_ROOM`) asks as
+    /// [`Self::Tries`] instead: no wait was made, so none is spent.
     Waits,
     /// Ask once, with no wait, as [`SessionLinkActions::try_send_network_message_qos`] asks: a
     /// message that finds no room is refused as [`SendWireError::NoRoom`], with nothing sent,
@@ -2909,6 +2758,20 @@ pub enum RoomAsk {
     /// held and spent the message's wait: a message that finds none is its congestion past its
     /// wait, a drop or a blocking message's expiry, as under [`Self::Waits`].
     Spent,
+}
+
+/// A reply written for a later send ([`SessionLinkActions::write_reply_parts`]): how many bytes it
+/// is, the QoS of its query and the class its link's statistics count it under, which the send
+/// reads as the first send would have ([`SessionLinkActions::send_written_reply`]).
+#[cfg(all(feature = "codec-response", feature = "storage-profile"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WrittenReply {
+    /// The bytes of the network message written.
+    pub len: usize,
+    /// The QoS of the query the reply answers.
+    pub qos: crate::sample::QosLevel,
+    /// What the link's statistics count it as.
+    pub class: crate::stats::NetworkStatsClass,
 }
 
 /// What a Push is written from ([`SessionLinkActions::send_push_qos`]): its kind, its payload,
@@ -3013,19 +2876,66 @@ pub enum WireRoom {
 /// calls from the dispatch down the image. The bound gate (`scripts/lib/stack_bound_gate.py`)
 /// follows a call through a register now, by the rule that claims its site, so the profile pays
 /// for one copy of the dispatch and not three (`stack_call_contracts.json`, `tx-encoder`).
+#[cfg(wz_data_send)]
+#[inline(always)]
+/// `msg` with `qos` in place of its own QoS: a publication's or a query's, the two kinds a QoS
+/// overwrite sets one of; any other message as it came.
+#[cfg(wz_egress_qos)]
+fn with_qos(
+    mut msg: crate::network_message::NetworkMessage,
+    qos: crate::sample::QosLevel,
+) -> Result<crate::network_message::NetworkMessage, SendWireError> {
+    match &mut msg {
+        crate::network_message::NetworkMessage::Push(push) => {
+            crate::declare_ext_qos::set_push_qos(push, qos).map_err(SendWireError::Codec)?;
+        }
+        #[cfg(feature = "codec-request")]
+        crate::network_message::NetworkMessage::Request(request) => {
+            crate::declare_ext_qos::set_request_qos(request, qos).map_err(SendWireError::Codec)?;
+        }
+        _ => {}
+    }
+    Ok(msg)
+}
+
+/// What a send of `msg` the link's egress gate refused answers: a request's sender waits for its
+/// Final, which never comes, so it is told ([`SendWireError::EgressRefused`]); any other message
+/// is consumed as one the link sent.
+#[cfg(wz_egress_gate)]
+#[cfg(feature = "alloc")]
+fn refused(msg: &crate::network_message::NetworkMessage) -> Result<(), SendWireError> {
+    #[cfg(feature = "codec-request")]
+    if matches!(msg, crate::network_message::NetworkMessage::Request(_)) {
+        return Err(SendWireError::EgressRefused);
+    }
+    #[cfg(not(feature = "codec-request"))]
+    let _ = msg;
+    Ok(())
+}
+
+// Compiled where a send writes a closure as its body: the union of its callers' gates.
 #[cfg(any(
     feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
     feature = "codec-response-final",
     feature = "declare-keyexpr",
     feature = "declare-subscriber",
     feature = "declare-queryable",
     feature = "declare-token",
-    feature = "declare-interest",
     feature = "liveliness-token",
+    all(
+        feature = "storage-profile",
+        any(feature = "codec-request", feature = "codec-response")
+    ),
+    all(
+        feature = "alloc",
+        not(feature = "tx-lend-only"),
+        any(
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "declare-interest"
+        )
+    ),
 ))]
-#[inline(always)]
 fn as_encoder<P>(encode_body: &P) -> &dyn crate::tx_buf::WireWrite
 where
     P: Fn(&mut crate::tx_buf::TxSink<'_>) -> Result<(), sce_forge_runtime::codec::CodecError>,
@@ -3035,24 +2945,59 @@ where
 
 /// The kind of an entity the session declares on a link, as data: the one send of every
 /// entity's declaration and retraction reads it ([`SessionLinkActions::send_declare_entity`],
-/// [`SessionLinkActions::send_undeclare_entity`]), so an engine that tells a declaration from a
-/// row of its tables names the kind and writes no send per kind.
+/// [`SessionLinkActions::send_undeclare_entity`]).
 #[cfg(any(
     feature = "declare-subscriber",
     feature = "declare-queryable",
     feature = "declare-token"
 ))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DeclaredKind {
-    /// A subscriber.
-    #[cfg(feature = "declare-subscriber")]
-    Subscriber,
-    /// A queryable.
-    #[cfg(feature = "declare-queryable")]
-    Queryable,
-    /// A liveliness token.
-    #[cfg(feature = "declare-token")]
-    Token,
+pub use crate::declare_form::DeclaredKind;
+
+#[cfg(all(
+    wz_egress_gate,
+    any(
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token"
+    )
+))]
+impl DeclaredKind {
+    /// The arm an egress gate reads a declaration of this kind, or its retraction, as: a link's
+    /// and a governed group's alike.
+    pub fn judged_arm(self) -> crate::judged::DeclareArm {
+        match self {
+            #[cfg(feature = "declare-subscriber")]
+            Self::Subscriber => crate::judged::DeclareArm::Subscriber,
+            #[cfg(feature = "declare-queryable")]
+            Self::Queryable => crate::judged::DeclareArm::Queryable,
+            #[cfg(feature = "declare-token")]
+            Self::Token => crate::judged::DeclareArm::Token,
+        }
+    }
+}
+
+/// The key a message this link sends names by `id` and `suffix`, as an egress gate reads it: an
+/// id other than 0 is one of this link's own declarations (or of the shared dictionary), which
+/// the gate reads as the literal it names.
+#[cfg(all(
+    wz_egress_gate,
+    any(
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "codec-request",
+        feature = "declare-interest"
+    )
+))]
+fn sent_key(
+    id: crate::wire_id::ExprId,
+    suffix: Option<&str>,
+) -> Option<crate::judged::JudgedKey<'_>> {
+    (id != 0 || suffix.is_some()).then_some(crate::judged::JudgedKey::Wire {
+        id,
+        suffix,
+        senders: true,
+    })
 }
 
 #[cfg(any(
@@ -3153,20 +3098,53 @@ where
 pub type ReplyEgressGate =
     alloc::boxed::Box<dyn Fn(&crate::judged::JudgedFacts<'_>) -> bool + Send + Sync>;
 
+/// The egress gate of everything one link sends ([`SessionLinkActions::set_egress_gate`]):
+/// what it answers of the message whose facts it is handed, which the link it is handed sends,
+/// asked as the send says. The link is handed so the gate reads what it governs by (the link's
+/// peer and its subject) as they stand when the message leaves, a gate being installed before the
+/// link's handshake names its peer. A `Box` for the reason a [`ReplyEgressGate`] is one.
+#[cfg(wz_egress_gate)]
+pub type EgressGate<R, T> = alloc::boxed::Box<
+    dyn Fn(&crate::judged::JudgedFacts<'_>, &SessionLinkActions<R, T>, EgressAsk) -> EgressVerdict
+        + Send
+        + Sync,
+>;
+
+/// What a link's egress gate answers of one message ([`EgressGate`]).
+#[cfg(wz_egress_gate)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EgressVerdict {
+    /// The message is sent nowhere, and the send answers as one that was.
+    Refuse,
+    /// The message is sent as it is.
+    Admit,
+    /// The message is sent with this QoS in place of its own, on the band and with the express
+    /// flag it names, as upstream's QoS overwrite rewrites a message before its face schedules it
+    /// (`zenoh/src/net/primitives/mux.rs` @ `if self.interceptor.load().intercept(&mut msg, &mut ctx) {`).
+    #[cfg(wz_egress_qos)]
+    AdmitWith(crate::sample::QosLevel),
+}
+
+/// What a send asks of a link's egress gate (`EgressGate`), which its caller names where it
+/// sends a message it offered the link before: upstream asks a message's interceptors once,
+/// before the message is scheduled, and a rule that keeps what it admitted (a rate limit) answers
+/// a second ask of the same message as a second message, so a message offered again is not asked
+/// whether it leaves. Present in every build with a heap, so the sends that take it keep one
+/// signature; a build with no gate reads nothing of it.
+#[cfg(feature = "alloc")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EgressAsk {
+    /// Whether the message leaves, and with what QoS: the first offer of a message to the link.
+    Admission,
+    /// The QoS alone of a message an earlier ask admitted, which a send that offers it again
+    /// after the link had no room for it asks: no rule that keeps anything is asked, and the gate
+    /// refuses nothing.
+    Qos,
+}
+
 // R2928 — the outcome and the deadline moved to `crate::tx_deadline`, which
 // the multicast transmission pipeline shares.
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 use crate::tx_deadline::PushDeadline;
 use crate::tx_deadline::TxExpiry;
 
@@ -3292,70 +3270,9 @@ impl<R: SessionRuntime, T: TimeSource> OwnMappingSpace for SessionLinkActions<R,
 }
 
 impl<R: SessionRuntime, T: TimeSource> ResponseSink for SessionLinkActions<R, T> {
-    // A reply is written as the codec's borrowed `Response` from the parts it was described
-    // by and encoded into the lent slot: no `QueryReply`, no `ResponseOwned`. Routed as
-    // `dispatch_response` routes a response: on the band and with the express bit of the
-    // reply's own `ext_qos`, reliable, and an express reply drains the open batch. This
-    // surface has no error channel, so a transport-down reject drops the emit as the dead
-    // link would.
-    //
-    // The same writer serves both storage policies, and a reply the wire cannot carry is
-    // skipped under either: the owned path refuses the same replies (a reply that names no
-    // key), and the heap drain skips one whose bounded field overflows. A reply to a query
-    // that named its key by an id of the link's dictionary (`shared-key-ids`) names it as
-    // the query did. The OWNED record is built only where something reads it: the session's
-    // egress policy asks a verdict of it, or a routing namespace decorates its key. Those go the
-    // way every owned reply goes, through [`Self::send_response`]. The transport's statistics
-    // classify the reply off its parts, as they classify the owned record of the same parts.
-    // Out of line: each reply a queryable writes where it is made sends through
-    // this one body rather than a copy of the writer and the dispatch apiece.
     #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
-    #[inline(never)]
     fn send_reply_parts(&self, parts: crate::reply_stage::ReplyParts<'_>) {
-        #[cfg(feature = "alloc")]
-        if !self.reply_can_be_written_from_parts() {
-            if let Ok(response) = crate::query::QueryReply::from_parts(&parts).into_response() {
-                self.send_response(response);
-            }
-            return;
-        }
-        let Ok(writer) = crate::lent_response::ResponseWriter::new(parts) else {
-            return;
-        };
-        #[cfg(feature = "shared-key-ids")]
-        let writer = writer.naming(self.with_facts(|facts| {
-            let keys = &mut facts.link_keys;
-            keys.reply_key(parts.rid, parts.keyexpr)
-        }));
-        let qos = parts.qos;
-        #[cfg(feature = "transport-stats")]
-        let class = self.stats_keys_of(
-            crate::network_message::reply_parts_stats_class(&parts),
-            || Some(parts.keyexpr),
-        );
-        #[cfg(not(feature = "transport-stats"))]
-        let class = crate::stats::NetworkStatsClass::unread();
-        // The reply's own size: a Response has no size constant (its payload's bound is a u32
-        // length), and the link lends a slot of this size. A reply the writer refuses is refused
-        // by the encode below too.
-        let size = crate::transport_tx::size_hint(|| writer.encoded_len().unwrap_or(0));
-        let _ = self
-            .dispatch_network_message_at(
-                DispatchStage::Fresh,
-                crate::transport_tx::OutboundMessage::reply(
-                    qos,
-                    true,
-                    size,
-                    class,
-                    as_encoder(&|sink| writer.encode_tx(sink)),
-                )
-                .on(self.reply_conduit(qos.priority(), true)),
-            )
-            .map(|_| ());
-        #[cfg(feature = "transport-batching")]
-        if qos.is_express() {
-            self.flush_express(qos.priority());
-        }
+        let _ = self.send_reply_or_err(parts);
     }
     #[cfg(feature = "codec-response-final")]
     fn send_response_final(
@@ -3382,44 +3299,19 @@ impl<R: SessionRuntime, T: TimeSource> ResponseSink for SessionLinkActions<R, T>
     // out directly rather than into a window that is closing.
     //
     // Gated as the window's reader `TxConduits::is_active` is, which this calls.
-    #[cfg(all(
-        feature = "transport-batching",
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ))]
+    #[cfg(all(feature = "transport-batching", wz_data_send))]
     fn begin_burst(&self) -> bool {
-        if self.tx.conduits.is_active() {
+        // A window the session's senders pace has no writer to drain it at the burst's end, so
+        // the burst holds a window of its own unless the caller's is open.
+        let paced_alone = self.tx.conduits.paced() && !self.tx.conduits.caller_window_open();
+        if self.tx.conduits.is_active() && !paced_alone {
             return false;
         }
         self.tx.conduits.set_active(true);
         true
     }
 
-    #[cfg(all(
-        feature = "transport-batching",
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ))]
+    #[cfg(all(feature = "transport-batching", wz_data_send))]
     fn end_burst(&self, opened: bool) {
         if opened {
             self.tx
@@ -3428,6 +3320,127 @@ impl<R: SessionRuntime, T: TimeSource> ResponseSink for SessionLinkActions<R, T>
                     self.flush_open_batch()
                 });
         }
+    }
+}
+
+/// A reply whose own bytes the session could not write: past what the codec or the wire carries,
+/// or refused by the writer of its parts.
+#[cfg(all(feature = "codec-response", feature = "storage-profile"))]
+struct UnwritableReply;
+
+#[cfg(all(feature = "codec-response", feature = "storage-profile"))]
+impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
+    /// How many replies handed to this session it could not write, each counted once: their own
+    /// bytes are past what the codec or the wire carries. Each is answered by an Err in its place
+    /// where the build writes one (`query-reply-err`) and that Err can be written.
+    pub fn unwritable_replies(&self) -> u32 {
+        self.unwritable_replies.load(Ordering::Relaxed)
+    }
+
+    /// Send the reply of `parts` as [`ResponseSink::send_reply_parts`] does: the parts that went to
+    /// the link, the reply's own or, where its own bytes cannot be written, the Err in its place
+    /// ([`crate::reply_stage::ReplyParts::err_in_place`]); `None` where neither could be written.
+    /// The reply is counted ([`Self::unwritable_replies`]) once, whether an Err stands in its place
+    /// or not. A caller that holds a reply its link had no room for holds what this answers.
+    pub fn send_reply_or_err<'p>(
+        &self,
+        parts: crate::reply_stage::ReplyParts<'p>,
+    ) -> Option<crate::reply_stage::ReplyParts<'p>> {
+        if self.dispatch_reply_parts(parts).is_ok() {
+            return Some(parts);
+        }
+        self.note_unwritable_reply(parts.rid);
+        let err = parts.err_in_place()?;
+        self.dispatch_reply_parts(err).ok().map(|()| err)
+    }
+
+    /// One reply the session could not write, of the request `rid`: counted, and told.
+    fn note_unwritable_reply(&self, rid: crate::wire_id::RequestId) {
+        self.unwritable_replies.fetch_add(1, Ordering::Relaxed);
+        crate::diag_warn!("a reply to request {} could not be written", rid);
+    }
+
+    // A reply is written as the codec's borrowed `Response` from the parts it was described
+    // by and encoded into the lent slot: no `QueryReply`, no `ResponseOwned`. Routed as
+    // `dispatch_response` routes a response: on the band and with the express bit of the
+    // reply's own `ext_qos`, reliable, and an express reply drains the open batch. This
+    // surface has no error channel, so a transport-down reject drops the emit as the dead
+    // link would.
+    //
+    // The same writer serves both storage policies, and a reply the wire cannot carry is
+    // refused under either: the owned path refuses the same replies (a reply that names no
+    // key), and the heap drain skips one whose bounded field overflows. A reply to a query
+    // that named its key by an id of the link's dictionary (`shared-key-ids`) names it as
+    // the query did. The OWNED record is built only where something reads it: the session's
+    // egress policy asks a verdict of it, or a routing namespace decorates its key. Those go the
+    // way every owned reply goes, through [`Self::send_response`]. The transport's statistics
+    // classify the reply off its parts, as they classify the owned record of the same parts.
+    // Out of line: each reply a queryable writes where it is made sends through
+    // this one body rather than a copy of the writer and the dispatch apiece. `Err` for a reply
+    // whose own bytes cannot be written, which [`ResponseSink::send_reply_parts`] answers.
+    #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
+    #[inline(never)]
+    fn dispatch_reply_parts(
+        &self,
+        parts: crate::reply_stage::ReplyParts<'_>,
+    ) -> Result<(), UnwritableReply> {
+        // A buffer of shared memory goes as its descriptor where the face can read it; the lent
+        // writer below writes a reply's bytes.
+        #[cfg(all(feature = "transport-shm", feature = "codec-response"))]
+        if self.send_reply_as_descriptor(&parts) {
+            return Ok(());
+        }
+        // The parts as the wire carries them: an Err under `reply-err-key` = `empty` names no key.
+        let wire = parts.with_err_key(self.params.policy.reply_err_key());
+        #[cfg(feature = "alloc")]
+        if !self.reply_can_be_written_from_parts() {
+            let response = crate::query::QueryReply::from_parts(&wire)
+                .into_response()
+                .map_err(|_| UnwritableReply)?;
+            self.send_response(response);
+            return Ok(());
+        }
+        let Ok(writer) = crate::lent_response::ResponseWriter::new(wire) else {
+            return Err(UnwritableReply);
+        };
+        #[cfg(feature = "shared-key-ids")]
+        let writer = writer.naming(self.with_facts(|facts| {
+            let keys = &mut facts.link_keys;
+            keys.reply_key(parts.rid, parts.keyexpr)
+        }));
+        let qos = parts.qos;
+        #[cfg(feature = "transport-stats")]
+        let class = self.stats_keys_of(
+            crate::network_message::reply_parts_stats_class(&parts),
+            || Some(parts.keyexpr),
+        );
+        #[cfg(not(feature = "transport-stats"))]
+        let class = crate::stats::NetworkStatsClass::unread();
+        // The reply's own size: a Response has no size constant (its payload's bound is a u32
+        // length), and the link lends a slot of this size. A reply the writer refuses is refused
+        // by the encode below too.
+        let size = crate::transport_tx::size_hint(|| writer.encoded_len().unwrap_or(0));
+        let sent = self.dispatch_network_message_at(
+            DispatchStage::Fresh,
+            crate::transport_tx::OutboundMessage::reply(
+                qos,
+                true,
+                size,
+                class,
+                as_encoder(&|sink| writer.encode_tx(sink)),
+            )
+            .on(self.reply_conduit(qos.priority(), true)),
+        );
+        #[cfg(feature = "transport-batching")]
+        if qos.is_express() {
+            self.flush_express(qos.priority());
+        }
+        // A refusal of the reply's own bytes is the reply's; any other is the link's, which drops
+        // it as a dead link would.
+        if matches!(sent, Err(SendWireError::Codec(_))) {
+            return Err(UnwritableReply);
+        }
+        Ok(())
     }
 }
 
@@ -3459,7 +3472,12 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
     // borrowed reply the heap form converts to its owned mirror (`build_token_reply`), on the
     // control band with the default QoS a reply with no `ext_qos` reads as.
     #[cfg(all(feature = "liveliness-token", not(feature = "alloc")))]
-    fn send_declare_token_reply(&self, token_id: u64, keyexpr: &str, interest_id: u64) {
+    fn send_declare_token_reply(
+        &self,
+        token_id: u64,
+        keyexpr: &str,
+        interest_id: u64,
+    ) -> crate::response_sink::ReplySent {
         // A keyexpr past the session's `MAX_KEYEXPR_BYTES` is not answered, as the subscriber
         // reply skips one. A build that fixes the bound compares nothing here: the token
         // table's rows refused such a key when it was registered.
@@ -3469,13 +3487,13 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
             .max_keyexpr_bytes_held()
             .admits(keyexpr.len())
         {
-            return;
+            return Ok(());
         }
-        let _ = self.dispatch_declare_lent(&LentDeclaration::TokenReply {
+        self.dispatch_declare_lent(&LentDeclaration::TokenReply {
             token_id,
             keyexpr,
             interest_id,
-        });
+        })
     }
     // A lend-only session writes the reply from its parts, as the session with no allocator
     // does, and builds the owned one only for what reads it (`send_declare_from_parts`).
@@ -3484,14 +3502,19 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
         feature = "alloc",
         feature = "tx-lend-only"
     ))]
-    fn send_declare_token_reply(&self, token_id: u64, keyexpr: &str, interest_id: u64) {
+    fn send_declare_token_reply(
+        &self,
+        token_id: u64,
+        keyexpr: &str,
+        interest_id: u64,
+    ) -> crate::response_sink::ReplySent {
         if !self
             .params
             .limits
             .max_keyexpr_bytes_held()
             .admits(keyexpr.len())
         {
-            return;
+            return Ok(());
         }
         self.send_declare_from_parts(
             || {
@@ -3502,20 +3525,25 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
                     .ok()
             },
             || {
-                let _ = self.dispatch_declare_lent(&LentDeclaration::TokenReply {
+                self.dispatch_declare_lent(&LentDeclaration::TokenReply {
                     token_id,
                     keyexpr,
                     interest_id,
-                });
+                })
             },
-        );
+        )
     }
     #[cfg(all(
         feature = "liveliness-token",
         feature = "alloc",
         not(feature = "tx-lend-only")
     ))]
-    fn send_declare_token_reply(&self, token_id: u64, keyexpr: &str, interest_id: u64) {
+    fn send_declare_token_reply(
+        &self,
+        token_id: u64,
+        keyexpr: &str,
+        interest_id: u64,
+    ) -> crate::response_sink::ReplySent {
         // A keyexpr past the session's `MAX_KEYEXPR_BYTES` or the protocol's bound is not
         // answered, as the subscriber reply below skips one: the chain's `DeclFinal` still
         // terminates the interest. A build that fixes the bound compares nothing here.
@@ -3525,68 +3553,86 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
             .max_keyexpr_bytes_held()
             .admits(keyexpr.len())
         {
-            return;
+            return Ok(());
         }
-        if let Ok(declare) = build_token_reply(token_id, keyexpr, interest_id).and_then(|reply| {
+        match build_token_reply(token_id, keyexpr, interest_id).and_then(|reply| {
             reply.try_into_owned_in::<crate::transport_profile::TransportStorage>()
         }) {
-            self.send_declare(declare);
+            Ok(declare) => self.send_declare(declare),
+            // An answer that cannot be built is consumed unsent, as one past the bound is.
+            Err(_) => Ok(()),
         }
     }
     #[cfg(all(
         any(feature = "liveliness-token", feature = "declare-subscriber"),
         not(feature = "alloc")
     ))]
-    fn send_declare_final_reply(&self, interest_id: u64) {
-        let _ = self.dispatch_declare_lent(&LentDeclaration::FinalReply { interest_id });
+    fn send_declare_final_reply(&self, interest_id: u64) -> crate::response_sink::ReplySent {
+        self.dispatch_declare_lent(&LentDeclaration::FinalReply { interest_id })
     }
     #[cfg(all(
         any(feature = "liveliness-token", feature = "declare-subscriber"),
         feature = "alloc",
         feature = "tx-lend-only"
     ))]
-    fn send_declare_final_reply(&self, interest_id: u64) {
+    fn send_declare_final_reply(&self, interest_id: u64) -> crate::response_sink::ReplySent {
         self.send_declare_from_parts(
-            || Some(crate::declare_build::build_declare_final_reply(interest_id)),
             || {
-                let _ = self.dispatch_declare_lent(&LentDeclaration::FinalReply { interest_id });
+                Some(crate::declare_build::build_declare_final_reply(
+                    self.declare_form(),
+                    interest_id,
+                ))
             },
-        );
+            || self.dispatch_declare_lent(&LentDeclaration::FinalReply { interest_id }),
+        )
     }
     #[cfg(all(
         any(feature = "liveliness-token", feature = "declare-subscriber"),
         feature = "alloc",
         not(feature = "tx-lend-only")
     ))]
-    fn send_declare_final_reply(&self, interest_id: u64) {
+    fn send_declare_final_reply(&self, interest_id: u64) -> crate::response_sink::ReplySent {
         // R311y530 — built through the UNGATED `declare_build` twin rather than
         // `local_token::build_final_reply`, so this arm compiles in a
         // `declare-subscriber`-without-`liveliness-token` build (the
         // `local_token` module is gated on the latter). Same bytes: both stamp
         // the I-flag + interest_id onto a bodyless `DeclFinal`.
-        self.send_declare(crate::declare_build::build_declare_final_reply(interest_id));
+        self.send_declare(crate::declare_build::build_declare_final_reply(
+            self.declare_form(),
+            interest_id,
+        ))
     }
     // With no allocator the reply is written from the caller's own text through the
     // borrowed writer of `lent_control`; a keyexpr longer than the session's
     // `MAX_KEYEXPR_BYTES` is skipped, as the heap form skips one. Nothing here is sized by
     // the bound, so the value is compared even where the build fixes it.
     #[cfg(all(feature = "declare-subscriber", not(feature = "alloc")))]
-    fn send_declare_subscriber_reply(&self, subscriber_id: u64, keyexpr: &str, interest_id: u64) {
+    fn send_declare_subscriber_reply(
+        &self,
+        subscriber_id: u64,
+        keyexpr: &str,
+        interest_id: u64,
+    ) -> crate::response_sink::ReplySent {
         if !self.params.limits.max_keyexpr_bytes().admits(keyexpr.len()) {
-            return;
+            return Ok(());
         }
-        let _ = self.dispatch_declare_lent(&LentDeclaration::SubscriberReply {
+        self.dispatch_declare_lent(&LentDeclaration::SubscriberReply {
             interest_id,
             subscriber_id,
             keyexpr,
-        });
+        })
     }
     #[cfg(all(
         feature = "declare-subscriber",
         feature = "alloc",
         feature = "tx-lend-only"
     ))]
-    fn send_declare_subscriber_reply(&self, subscriber_id: u64, keyexpr: &str, interest_id: u64) {
+    fn send_declare_subscriber_reply(
+        &self,
+        subscriber_id: u64,
+        keyexpr: &str,
+        interest_id: u64,
+    ) -> crate::response_sink::ReplySent {
         // The heap form's bound, below.
         if !self
             .params
@@ -3594,11 +3640,12 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
             .max_keyexpr_bytes_held()
             .admits(keyexpr.len())
         {
-            return;
+            return Ok(());
         }
         self.send_declare_from_parts(
             || {
                 crate::declare_build::build_declare_subscriber_reply_with_id(
+                    self.declare_form(),
                     interest_id,
                     subscriber_id,
                     keyexpr,
@@ -3606,20 +3653,25 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
                 .ok()
             },
             || {
-                let _ = self.dispatch_declare_lent(&LentDeclaration::SubscriberReply {
+                self.dispatch_declare_lent(&LentDeclaration::SubscriberReply {
                     interest_id,
                     subscriber_id,
                     keyexpr,
-                });
+                })
             },
-        );
+        )
     }
     #[cfg(all(
         feature = "declare-subscriber",
         feature = "alloc",
         not(feature = "tx-lend-only")
     ))]
-    fn send_declare_subscriber_reply(&self, subscriber_id: u64, keyexpr: &str, interest_id: u64) {
+    fn send_declare_subscriber_reply(
+        &self,
+        subscriber_id: u64,
+        keyexpr: &str,
+        interest_id: u64,
+    ) -> crate::response_sink::ReplySent {
         // A reply keyexpr past the session's `MAX_KEYEXPR_BYTES`, or longer than the
         // bounded codec field, is not answered; the chain's `DeclFinal` still terminates
         // the peer's CURRENT interest, so a skipped reply degrades to "no matching
@@ -3632,24 +3684,30 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
             .max_keyexpr_bytes_held()
             .admits(keyexpr.len())
         {
-            return;
+            return Ok(());
         }
-        if let Ok(declare) = crate::declare_build::build_declare_subscriber_reply_with_id(
+        match crate::declare_build::build_declare_subscriber_reply_with_id(
+            self.declare_form(),
             interest_id,
             subscriber_id,
             keyexpr,
         ) {
-            self.send_declare(declare);
+            Ok(declare) => self.send_declare(declare),
+            // An answer that cannot be built is consumed unsent, as one past the bound is.
+            Err(_) => Ok(()),
         }
     }
     #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
-    fn send_undeclare_subscriber_reply(&self, subscriber_id: u64) {
+    fn send_undeclare_subscriber_reply(
+        &self,
+        subscriber_id: u64,
+    ) -> crate::response_sink::ReplySent {
         // The inherent emit a routed subscriber's own teardown uses, reached
         // with the AGGREGATE decl id instead of a subscription id. One
         // emitter, so the retraction of an aggregate declaration is
         // byte-identical to any other id-only `UndeclSubscriber` — and, since
         // R2292 put both ids in one space, unambiguous on the peer.
-        Self::send_undeclare_subscriber(self, subscriber_id);
+        Self::send_undeclare_subscriber(self, subscriber_id)
     }
     // The queryable twin of the subscriber reply above: a QUERIER's interest is
     // answered with the queryables this session holds, each stamped with the
@@ -3673,7 +3731,7 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
         keyexpr: &str,
         complete: bool,
         interest_id: u64,
-    ) {
+    ) -> crate::response_sink::ReplySent {
         let info = crate::queryable_info::QueryableInfo {
             complete,
             distance: 0,
@@ -3681,6 +3739,7 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
         self.send_declare_from_parts(
             || {
                 crate::declare_build::build_declare_queryable_reply_with_id(
+                    self.declare_form(),
                     interest_id,
                     queryable_id,
                     keyexpr,
@@ -3689,14 +3748,14 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
                 .ok()
             },
             || {
-                let _ = self.dispatch_declare_lent(&LentDeclaration::QueryableReply {
+                self.dispatch_declare_lent(&LentDeclaration::QueryableReply {
                     interest_id,
                     queryable_id,
                     keyexpr,
                     complete,
-                });
+                })
             },
-        );
+        )
     }
     #[cfg(all(
         feature = "alloc",
@@ -3710,18 +3769,21 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
         keyexpr: &str,
         complete: bool,
         interest_id: u64,
-    ) {
+    ) -> crate::response_sink::ReplySent {
         let info = crate::queryable_info::QueryableInfo {
             complete,
             distance: 0,
         };
-        if let Ok(declare) = crate::declare_build::build_declare_queryable_reply_with_id(
+        match crate::declare_build::build_declare_queryable_reply_with_id(
+            self.declare_form(),
             interest_id,
             queryable_id,
             keyexpr,
             info,
         ) {
-            self.send_declare(declare);
+            Ok(declare) => self.send_declare(declare),
+            // An answer that cannot be built is consumed unsent, as one past the bound is.
+            Err(_) => Ok(()),
         }
     }
 }
@@ -3993,22 +4055,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // R2952 — installed by the runtime's `wrap_actions` when it has one.
             #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
             block_first_handoff: R::new_mutex(None),
-            #[cfg(all(
-                feature = "alloc",
-                not(feature = "tx-lend-only"),
-                any(
-                    feature = "codec-push",
-                    feature = "codec-request",
-                    feature = "codec-response",
-                    feature = "codec-response-final",
-                    feature = "declare-keyexpr",
-                    feature = "declare-subscriber",
-                    feature = "declare-queryable",
-                    feature = "declare-token",
-                    feature = "declare-interest",
-                    feature = "liveliness-token",
-                )
-            ))]
+            #[cfg(all(feature = "alloc", not(feature = "tx-lend-only"), wz_data_send))]
             deferred_sends: crate::send_deferral::DeferredSends::new(),
         })
     }
@@ -4041,22 +4088,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // R2952 — installed by the runtime's `wrap_actions` when it has one.
             #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
             core::ptr::addr_of_mut!((*at).block_first_handoff).write(R::new_mutex(None));
-            #[cfg(all(
-                feature = "alloc",
-                not(feature = "tx-lend-only"),
-                any(
-                    feature = "codec-push",
-                    feature = "codec-request",
-                    feature = "codec-response",
-                    feature = "codec-response-final",
-                    feature = "declare-keyexpr",
-                    feature = "declare-subscriber",
-                    feature = "declare-queryable",
-                    feature = "declare-token",
-                    feature = "declare-interest",
-                    feature = "liveliness-token",
-                )
-            ))]
+            #[cfg(all(feature = "alloc", not(feature = "tx-lend-only"), wz_data_send))]
             core::ptr::addr_of_mut!((*at).deferred_sends)
                 .write(crate::send_deferral::DeferredSends::new());
         }
@@ -4084,18 +4116,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 tx: crate::transport_tx::LinkTx::over_place(place),
                 stamps: StampWords::new(),
                 due_ms: due,
-                #[cfg(any(
-                    feature = "codec-push",
-                    feature = "codec-request",
-                    feature = "codec-response",
-                    feature = "codec-response-final",
-                    feature = "declare-keyexpr",
-                    feature = "declare-subscriber",
-                    feature = "declare-queryable",
-                    feature = "declare-token",
-                    feature = "declare-interest",
-                    feature = "liveliness-token",
-                ))]
+                #[cfg(wz_data_send)]
                 tx_limits: TxLimits::new(),
                 #[cfg(feature = "transport-keepalive")]
                 keepalive_armed: core::sync::atomic::AtomicBool::new(false),
@@ -4225,6 +4246,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     is_shm: false,
                     #[cfg(feature = "alloc")]
                     own_keyexprs: crate::declared_keyexprs::LinkKeyexprs::new(),
+                    #[cfg(wz_egress_gate)]
+                    egress_keys: crate::declared_keyexprs::DeclaredKeyexprs::default(),
                     #[cfg(feature = "shared-key-ids")]
                     // Upstream's form until the engine that opened the link says otherwise.
                     link_keys: crate::shared_key_ids::LinkKeys::new(
@@ -4254,6 +4277,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 room_spent: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
                 #[cfg(feature = "alloc")]
                 room_refused: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
+                #[cfg(feature = "alloc")]
+                chain_sender: <R::Word as crate::runtime_cell::WordCell>::new(0),
+                #[cfg(feature = "alloc")]
+                drops_for_room: <R::Flag as crate::runtime_cell::FlagCell>::new(true),
                 #[cfg(wz_held_answer)]
                 held_answer: core::array::from_fn(|_| R::new_mutex(HeldAnswer::default())),
                 clock: clock,
@@ -4263,9 +4290,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 auth: R::new_mutex(AuthDispatch::default()),
                 // session-extshm — no authenticator until the AP installs one.
                 #[cfg(feature = "session-extshm")]
-                shm_auth: R::new_mutex(crate::extshm::ShmAuthDispatch::empty()),
+                shm_auth: R::own_lock(crate::extshm::ShmAuthDispatch::empty()),
                 peer_declarations_final: core::sync::atomic::AtomicBool::new(false),
                 end_cause: AtomicU64::new(0),
+                #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
+                unwritable_replies: AtomicU32::new(0),
+                #[cfg(feature = "transport-closed-whole")]
+                closed_whole: core::sync::atomic::AtomicBool::new(false),
                 #[cfg(feature = "declaration-sync-watch")]
                 peer_declaration_progress_ms: AtomicU64::new(u64::MAX),
                 #[cfg(feature = "alloc")]
@@ -4289,6 +4320,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     )
                 ))]
                 egress_reply_gate_set: core::sync::atomic::AtomicBool::new(false),
+                #[cfg(wz_egress_gate)]
+                egress_gate: R::new_mutex(None::<EgressGate<R, T>>),
+                #[cfg(wz_egress_gate)]
+                egress_gate_set: core::sync::atomic::AtomicBool::new(false),
                 #[cfg(feature = "session-reconnect")]
                 declaration_cache: R::new_mutex(DeclarationCache::new()),
                 #[cfg(feature = "session-reconnect")]
@@ -4416,22 +4451,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             link,
             #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
             block_first_handoff: R::new_mutex(None),
-            #[cfg(all(
-                feature = "alloc",
-                not(feature = "tx-lend-only"),
-                any(
-                    feature = "codec-push",
-                    feature = "codec-request",
-                    feature = "codec-response",
-                    feature = "codec-response-final",
-                    feature = "declare-keyexpr",
-                    feature = "declare-subscriber",
-                    feature = "declare-queryable",
-                    feature = "declare-token",
-                    feature = "declare-interest",
-                    feature = "liveliness-token",
-                )
-            ))]
+            #[cfg(all(feature = "alloc", not(feature = "tx-lend-only"), wz_data_send))]
             deferred_sends: crate::send_deferral::DeferredSends::new(),
         })
     }
@@ -4474,21 +4494,7 @@ impl Receipt for TurnTime {
 impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Whether `stage` is a send whose wait was spent with nothing held
     /// (`DispatchStage::Spent`); none is in a build without the heap, which has no probe stage.
-    #[cfg(all(
-        feature = "transport-stats",
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ))]
+    #[cfg(all(feature = "transport-stats", wz_data_send))]
     const fn spent_stage(stage: DispatchStage) -> bool {
         #[cfg(feature = "alloc")]
         {
@@ -4503,7 +4509,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Let the frames this session's link is handed from now on take the slot it keeps for the
     /// frames its peer waits on, or stop letting them, and answer whether they were let before
-    /// ([`BoxedLinkDriver::tx_reserve`](crate::link::BoxedLinkDriver::tx_reserve)): what the
+    /// ([`BoxedLinkDriver::tx_reserve`]): what the
     /// session's owner sets around such a frame (a query's `Final`), under the hold it makes
     /// every send of the session under, and restores after it. A session with no link keeps
     /// nothing and answers `false`.
@@ -4573,6 +4579,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn link_placed(&self) {
         self.link.tx.place_facts();
         self.link.tx.ask_placed();
+        #[cfg(feature = "link-loss-count")]
+        self.link.tx.begin_life();
     }
 
     /// Carry out what this link's machine asked of the link in the step just ended, its open and
@@ -4584,6 +4592,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[inline(never)]
     pub fn carry_link_intents(&self) {
         for intent in self.link.intents.take().in_order() {
+            // The batches the send places keep for the link are offered to it once more before it
+            // closes, behind what it owes and ahead of its Close, as upstream's transmit task,
+            // cancelled, drains its pipeline and writes every batch left
+            // (`io/zenoh-transport/src/unicast/universal/link.rs` @
+            // `// Drain the transmission pipeline and write remaining bytes on the wire`). The link
+            // takes what
+            // its stream takes without waiting, as it writes what it owes.
+            #[cfg(wz_link_keeps)]
+            if matches!(intent, crate::link_intent::LinkIntent::Close) {
+                self.route().offer_kept();
+            }
             // A link retired under the session is neither opened nor closed through it.
             let Some(link) = self.link.tx.hold() else {
                 continue;
@@ -4696,6 +4715,24 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         (at == 0).then(|| self.link.tx.lost_frames())
     }
 
+    /// The messages the session accepted for its link `at` that did not reach the wire in that
+    /// link's current life ([`crate::transport_tx::LinkTx::messages_lost_this_life`]), the links
+    /// taken in the order [`Self::visit_link_ends`] walks them; `None` past the last.
+    #[cfg(feature = "link-loss-count")]
+    pub fn link_messages_lost_at(&self, at: usize) -> Option<u64> {
+        #[cfg(feature = "transport-multilink")]
+        {
+            let links = self
+                .links
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !links.is_empty() {
+                return links.get(at).map(|link| link.tx.messages_lost_this_life());
+            }
+        }
+        (at == 0).then(|| self.link.tx.messages_lost_this_life())
+    }
+
     /// `resource-snapshot` — what this session's receive path has counted: the
     /// messages and the spacing of the ones that made an interval. Cumulative, so
     /// a reader takes a window by subtracting two readings.
@@ -4806,19 +4843,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `stats/filters` keys its class matched ([`Self::stats_keys_of`]).
     #[cfg(all(
         feature = "transport-stats",
-        any(
-            all(feature = "alloc", feature = "codec-frame"),
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
+        any(all(feature = "alloc", feature = "codec-frame"), wz_data_send)
     ))]
     pub(crate) fn observe_payload(
         &self,
@@ -4896,19 +4921,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// (`commons/zenoh-stats/src/link.rs` @ `pub fn inc_network_message(&self, direction: StatsDirection, msg: impl NetworkMessageExt) {`).
     #[cfg(all(
         feature = "transport-stats",
-        any(
-            all(feature = "alloc", feature = "codec-frame"),
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
+        any(all(feature = "alloc", feature = "codec-frame"), wz_data_send)
     ))]
     pub(crate) fn count_network_message(
         &self,
@@ -4931,21 +4944,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// (`commons/zenoh-stats/src/transport.rs` @ `pub fn tx_observe_no_link(&self, msg: NetworkMessageRef) {`).
     /// Its size is the payload size, and `0` for a control message, which is
     /// upstream's `payload_size().unwrap_or_default()`.
-    #[cfg(all(
-        feature = "transport-stats",
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ))]
+    #[cfg(all(feature = "transport-stats", wz_data_send))]
     fn drop_for_no_link(&self, priority: Priority, class: &crate::stats::NetworkStatsClass) {
         let Some(kind) = class.kind else {
             return;
@@ -4968,21 +4967,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// message was routed to
     /// (`commons/zenoh-stats/src/link.rs` @ `pub fn tx_observe_congestion(&self, msg: impl NetworkMessageExt) {`),
     /// for a droppable message and a blocking one alike.
-    #[cfg(all(
-        feature = "transport-stats",
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ))]
+    #[cfg(all(feature = "transport-stats", wz_data_send))]
     fn drop_for_congestion(
         &self,
         link: &crate::transport_tx::LinkTx<R>,
@@ -5017,25 +5002,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     fn abort_lent_batches(&self) {
         for idx in 0..crate::transport_tx::TX_CONDUITS {
             let priority = crate::transport_tx::TxConduits::<R>::conduit_priority(idx);
+            // A build that sends no network message opens no batch.
+            #[cfg(wz_data_send)]
             self.tx.conduits.with_conduit(priority, |batch| {
-                let Some(open) = batch.stage.lent.take() else {
-                    return;
-                };
-                batch.stage.count = 0;
-                self.route().with_batch_holder(idx, open.slot(), |found| {
-                    // A slot no link records went back with the link that lent it.
-                    if let Some(link) = found {
-                        let _ = link
-                            .batch_slots
-                            .get(idx)
-                            .and_then(crate::transport_tx::LentRecord::take);
-                        // A link retired under the session took its slots with it.
-                        if let Some(driver) = link.hold() {
-                            open.abort(&*driver);
-                        }
-                    }
-                });
+                batch.count = 0;
+                // A slot no link records went back with the link that lent it, and a link retired
+                // under the session took its slots with it.
+                let route = self.route();
+                batch
+                    .place
+                    .discard(&crate::transport_tx::LinkWire::new(&route));
             });
+            #[cfg(not(wz_data_send))]
+            let _ = priority;
         }
     }
 
@@ -5047,53 +5026,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     fn move_lent_batches_off(&self, link: &crate::transport_tx::LinkTx<R>) {
         for idx in 0..crate::transport_tx::TX_CONDUITS {
             let priority = crate::transport_tx::TxConduits::<R>::conduit_priority(idx);
+            // A build that sends no network message opens no batch.
+            #[cfg(wz_data_send)]
             self.tx.conduits.with_conduit(priority, |batch| {
-                let open = match batch.stage.lent.take() {
-                    Some(open)
-                        if link
-                            .batch_slots
-                            .get(idx)
-                            .is_some_and(|record| record.holds(open.slot())) =>
-                    {
-                        open
-                    }
-                    // No frame is open in a lent slot, or it is in another link's.
-                    other => {
-                        batch.stage.lent = other;
-                        return;
-                    }
-                };
-                let _ = link
-                    .batch_slots
-                    .get(idx)
-                    .and_then(crate::transport_tx::LentRecord::take);
-                let Some(driver) = link.hold() else {
-                    // The link was retired with its slots, the frame in this one among them.
-                    batch.stage.count = 0;
-                    batch.lend.lost = batch.lend.lost.wrapping_add(1);
-                    return;
-                };
-                // SAFETY: `link` recorded the slot for this conduit until the line above, and
-                // every send or abort of a conduit's lent slot clears the record first, under the
-                // conduit's lock, which is held here.
-                let slot = unsafe { crate::tx_lease::TxLease::pick_up(&*driver, open) };
-                // The frame is copied to the heap stage, and the lease's drop gives the slot back.
-                #[cfg(not(feature = "tx-lend-only"))]
-                {
-                    batch.stage.buf = slot.as_slice().to_vec();
-                    batch.lend.moved_to_heap = batch.lend.moved_to_heap.wrapping_add(1);
-                }
-                // Fixed-memory step S4 -- there is no heap stage to move the
-                // frame to: the frame is given up (the lease's drop gives its
-                // slot back), counted lost and as a refusal.
-                #[cfg(feature = "tx-lend-only")]
-                {
-                    drop(slot);
-                    batch.stage.count = 0;
-                    batch.lend.lost = batch.lend.lost.wrapping_add(1);
-                    let _ = self.tx.refuse(crate::link::LinkDropCause::NoTxSlot);
+                let len = batch.place.batch_len();
+                if !batch.place.lend_mut().move_off(link, len, &self.tx) {
+                    batch.count = 0;
+                    batch.place.lose_batch();
                 }
             });
+            #[cfg(not(wz_data_send))]
+            let _ = (priority, link);
         }
     }
 
@@ -5104,9 +5047,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// one conduit.
     #[cfg(feature = "transport-batching")]
     pub fn batch_staged_messages(&self, priority: Priority) -> usize {
-        self.tx
-            .conduits
-            .with_conduit(priority, |batch| batch.stage.count)
+        // A build that sends no network message opens no frame.
+        #[cfg(wz_data_send)]
+        {
+            self.tx.conduits.with_conduit(priority, |batch| batch.count)
+        }
+        #[cfg(not(wz_data_send))]
+        {
+            let _ = priority;
+            0
+        }
     }
 
     /// ARCHITECTURE section 9.1 -- where this session's batch frames were
@@ -5132,6 +5082,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.tx.conduits.frame_lend_counts()
     }
 
+    /// One message the session answered as sent that no frame carried, counted lost on the link
+    /// its conduit routes to ([`crate::transport_tx::LinkTx::messages_lost_this_life`]).
+    #[cfg(all(feature = "link-loss-count", wz_data_send))]
+    fn count_lost_message(&self, reliability: crate::reliability::Reliability, route: Priority) {
+        self.route()
+            .with_conduit_link(reliability, route, |link| link.count_lost_messages(1));
+    }
+
     /// R2952 — a congestion drop, counted: upstream's `tx_n_dropped` is the
     /// congestion reason's dropped-payload observations
     /// (`commons/zenoh-stats/src/stats.rs` @ `(Tx, ReasonLabel::Congestion) => {`),
@@ -5140,21 +5098,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// congestion refusals — a message its link had no room for, and a
     /// block-first message whose slot stayed taken — as upstream makes them
     /// one (`stats.tx_observe_congestion(msg)` on both paths).
-    #[cfg(all(
-        feature = "transport-stats",
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ))]
+    #[cfg(all(feature = "transport-stats", wz_data_send))]
     fn count_congestion_drop(
         &self,
         reliability: crate::reliability::Reliability,
@@ -5195,22 +5139,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// it waits `wait_before_drop` (`.wait_timeout(self.manager.config.wait_before_drop)`).
     /// The core decides which link and how long; the link driver does the
     /// waiting, because the sans-IO core has no primitive that blocks.
-    #[cfg(all(
-        feature = "alloc",
-        not(feature = "tx-lend-only"),
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ))]
+    #[cfg(all(feature = "alloc", not(feature = "tx-lend-only"), wz_data_send))]
     fn schedule_block_first(
         &self,
         priority: Priority,
@@ -5244,6 +5173,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if !granted {
             #[cfg(feature = "transport-stats")]
             self.count_congestion_drop(wire_reliability, route, count.class());
+            #[cfg(feature = "link-loss-count")]
+            self.count_lost_message(wire_reliability, route);
             return Ok(true);
         }
         let mut body = Vec::with_capacity(worst_case_payload);
@@ -5286,22 +5217,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// then give its slot back — upstream's `spawn_blocking` body
     /// (`io/zenoh-transport/src/unicast/universal/tx.rs` @ `let _ = block_first_notifier.notify();`).
     /// Called by the runtime's hand-off, off the thread that sent it.
-    #[cfg(all(
-        feature = "alloc",
-        not(feature = "tx-lend-only"),
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ))]
+    #[cfg(all(feature = "alloc", not(feature = "tx-lend-only"), wz_data_send))]
     pub fn run_block_first_job(&self, job: BlockFirstJob) {
         let BlockFirstJob {
             priority,
@@ -5340,22 +5256,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// runtime installs its hand-off on every build without mirroring this
     /// crate's feature union. Such a build sends no network message, so no job
     /// is ever scheduled and there is nothing to run.
-    #[cfg(all(
-        feature = "alloc",
-        not(feature = "tx-lend-only"),
-        not(any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        ))
-    ))]
+    #[cfg(all(feature = "alloc", not(feature = "tx-lend-only"), not(wz_data_send)))]
     pub fn run_block_first_job(&self, job: BlockFirstJob) {
         drop(job);
     }
@@ -5376,31 +5277,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// sends to this session under a lock of its own, before it sends anything under that lock.
     #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
     pub fn install_send_deferral(&self, deferral: alloc::boxed::Box<dyn SendDeferral>) {
-        #[cfg(any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        ))]
+        #[cfg(wz_data_send)]
         self.deferred_sends.install(deferral);
-        #[cfg(not(any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )))]
+        #[cfg(not(wz_data_send))]
         drop(deferral);
     }
 
@@ -5414,18 +5293,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// the deferral exists to keep free of that wait, which a debug build refuses.
     #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
     pub fn flush_deferred_sends(&self) {
-        #[cfg(any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        ))]
+        #[cfg(wz_data_send)]
         self.deferred_sends
             .flush(|deferred| self.send_deferred(deferred));
     }
@@ -5438,22 +5306,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// waits for no room. A thread that does not defer sends at once when nothing is queued,
     /// and otherwise sends what is queued first and then its own message, as the one sender of
     /// the session's ordered sends: a message decided after one still queued leaves after it.
-    #[cfg(all(
-        feature = "alloc",
-        not(feature = "tx-lend-only"),
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ))]
+    #[cfg(all(feature = "alloc", not(feature = "tx-lend-only"), wz_data_send))]
     #[inline(never)]
     fn dispatch_deferrable(
         &self,
@@ -5481,8 +5334,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         sends.after_queued(
             |deferred| self.send_deferred(deferred),
             || {
-                self.dispatch_network_message_in::<true>(
-                    DispatchStage::Fresh,
+                self.dispatch_network_message_in(
+                    DispatchPass {
+                        stage: DispatchStage::Fresh,
+                        deferrable: false,
+                    },
                     conduit,
                     qos,
                     worst_case_payload,
@@ -5510,22 +5366,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// (`wz-capi-core`'s `SharedSession::declare_subscriber`). The one error known without
     /// waiting, the body's own refusal, is still answered to the caller, which encodes the body
     /// before it is queued.
-    #[cfg(all(
-        feature = "alloc",
-        not(feature = "tx-lend-only"),
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ))]
+    #[cfg(all(feature = "alloc", not(feature = "tx-lend-only"), wz_data_send))]
     fn send_deferred(&self, deferred: send_deferral::DeferredSend) {
         let send_deferral::DeferredSend {
             conduit,
@@ -5533,8 +5374,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             count,
             body,
         } = deferred;
-        let _ = self.dispatch_network_message_in::<true>(
-            DispatchStage::Fresh,
+        let _ = self.dispatch_network_message_in(
+            DispatchPass {
+                stage: DispatchStage::Fresh,
+                deferrable: false,
+            },
             conduit,
             qos,
             body.len(),
@@ -5555,18 +5399,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             any(feature = "session-unicast-open", feature = "session-unicast-accept")
         ),
         feature = "codec-close",
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-interest",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "liveliness-token",
+        wz_data_send,
         feature = "transport-batching",
-        feature = "transport-keepalive",
+        feature = "transport-keepalive"
     ))]
     #[inline]
     fn route(&self) -> crate::transport_tx::TxRoute<'_, R> {
@@ -5592,20 +5427,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// [`LinkDropCause::NoTxSlot`](crate::link::LinkDropCause::NoTxSlot),
     /// counted ([`Self::tx_refusals`]). Every control message is reliable.
     ///
-    /// The link is this binding's own, as `send_wire_this_link`'s is and
+    /// The link is this binding's own, as `TxRoute::send_unframed`'s is and
     /// `send_wire`'s is for a session that does not aggregate links, which the
     /// lend-only profile is (`transport-multilink` is not covered by it). The
-    /// lend is the one a lean frame takes (`TxRoute::send_lent_on`),
-    /// asked for `want` bytes.
+    /// lend is `TxRoute::send_lent_on`'s, asked for `want` bytes.
     #[cfg(all(
         feature = "tx-lend-only",
-        any(
-            all(
-                any(feature = "codec-init-body", feature = "codec-open-body"),
-                any(feature = "session-unicast-open", feature = "session-unicast-accept")
-            ),
-            feature = "codec-close",
-        )
+        any(feature = "codec-init-body", feature = "codec-open-body"),
+        any(feature = "session-unicast-open", feature = "session-unicast-accept")
     ))]
     // Out of line: every lend-only control send reaches it, and each send that inlined it carried
     // the writer and the refusal again.
@@ -5637,13 +5466,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// The acceptor's InitAck and the initiator's OpenSyn are held, as written, for a replay.
     #[cfg(all(
         feature = "tx-lend-only",
-        any(
-            all(
-                any(feature = "codec-init-body", feature = "codec-open-body"),
-                any(feature = "session-unicast-open", feature = "session-unicast-accept")
-            ),
-            feature = "codec-close",
-        )
+        any(feature = "codec-init-body", feature = "codec-open-body"),
+        any(feature = "session-unicast-open", feature = "session-unicast-accept")
     ))]
     fn write_control(
         &self,
@@ -5740,12 +5564,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 #[cfg(wz_held_answer)]
                 self.hold_if_answer(role, buf, start);
             }
-            #[cfg(all(feature = "tx-lend-only", feature = "codec-close"))]
-            ControlBody::Close { reason } => crate::handshake_encode::encode_close_into(
-                buf,
-                reason,
-                self.close_scope_is_session(),
-            )?,
             #[cfg(all(
                 feature = "tx-lend-only",
                 wz_held_answer,
@@ -5896,16 +5714,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         )
     }
 
-    /// Fixed-memory step S4 — the lend-only Close: the header (the S flag derived
-    /// from the link set, [`Self::close_scope_is_session`]) and the reason byte
-    /// written into a lent slot. It queues at `Priority::Background`, behind the
-    /// data already handed to the link, as the heap form does.
-    #[cfg(all(feature = "tx-lend-only", feature = "codec-close"))]
-    fn send_close_lent(&self, reason: u8) -> Result<(), crate::link::LinkDropCause> {
-        const WANT: usize = 1 + wz_codecs::close::Close::MAX_ENCODED_BYTES;
-        self.send_control_lent(Priority::Background, WANT, ControlBody::Close { reason })
-    }
-
     /// The one write of a Close of `reason` on this link, counted as the close it is: the
     /// application's ([`Self::send_close_with_reason`]) and the session machine's
     /// (`send_close_frame_with_reason`) alike, as zenoh-pico has one (`_z_unicast_send_close`).
@@ -5914,24 +5722,50 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// announces a whole-session close only when no other link survives it
     /// ([`Self::close_scope_is_session`]). R311y205 (transport-multilink) — it rides the link
     /// being torn down, not the reliability-routed one. R2919 — and it queues BEHIND the data
-    /// already handed to the writer. A lend-only session writes its two bytes into a lent slot,
-    /// or refuses and counts it (the link is going down either way).
+    /// already handed to the writer, as the link's last write
+    /// ([`BoxedLinkDriver::tx_last`](crate::link::BoxedLinkDriver::tx_last)).
     #[cfg(feature = "codec-close")]
     fn write_close_on_this_link(&self, reason: u8) {
         self.note_action(|t| {
             t.send_close_frame_with_reason = t.send_close_frame_with_reason.saturating_add(1)
         });
+        // Handed to the link as its last write: behind what the link holds and what the send places
+        // keep for it, as upstream's Close waits behind every batch staged before it. The batches
+        // still open leave first, those of conduits no sender holds: the session machine's close
+        // is not drained before by its caller, and a sender holding a conduit may wait for room.
+        #[cfg(feature = "transport-batching")]
+        self.route().drain_conduits(&|_| true, false);
+        self.hand_close(reason, crate::transport_tx::Unframed::Close);
+    }
+
+    /// Hand this link the Close of `reason` as `message` says, its S flag derived
+    /// ([`Self::close_scope_is_session`]). A lend-only build encodes its two bytes on the stack,
+    /// and the link copies them in behind what it holds: the session lends nothing for them.
+    #[cfg(feature = "codec-close")]
+    // Out of line: the session machine's close and a link taken down at once both reach it, and
+    // each inlined the encode and the hand-over whole.
+    #[inline(never)]
+    fn hand_close(&self, reason: u8, message: crate::transport_tx::Unframed) {
         #[cfg(not(feature = "tx-lend-only"))]
         {
             let bytes = encode_close(reason, self.close_scope_is_session());
-            self.route().send_wire_this_link(
-                &bytes,
-                crate::reliability::Reliability::Reliable,
-                Priority::Background,
-            );
+            self.route().send_unframed(&bytes, message);
         }
         #[cfg(feature = "tx-lend-only")]
-        let _ = self.send_close_lent(reason);
+        {
+            let mut wire = [0u8; 1 + wz_codecs::close::Close::MAX_ENCODED_BYTES];
+            let mut buf = crate::tx_buf::SliceTxBuf::new(&mut wire);
+            if crate::handshake_encode::encode_close_into(
+                &mut buf,
+                reason,
+                self.close_scope_is_session(),
+            )
+            .is_ok()
+            {
+                self.route()
+                    .send_unframed(crate::tx_buf::TxBuf::as_slice(&buf), message);
+            }
+        }
     }
 
     /// R121d — derive the SessionInitParams the Accepting side
@@ -6091,18 +5925,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// reopen until the link is established again, when the data-send gate refuses every data
     /// send too. A send reads them behind that gate, and reads `None` as its refusal: the gate
     /// can close between the two reads.
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    ))]
+    #[cfg(wz_data_send)]
     pub fn negotiated_tx_limits(&self) -> Option<(usize, crate::sn::Sn)> {
         self.negotiated_tx_limits_for(crate::reliability::Reliability::Reliable)
     }
@@ -6112,18 +5935,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// class's link bound, less [`Self::batch_envelope_bytes_for`] of it), the ring the
     /// session's. The two budgets differ only on a link that carries
     /// best-effort frames apart from reliable ones ([`BoxedLinkDriver::link_mtu_for`]).
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    ))]
+    #[cfg(wz_data_send)]
     pub fn negotiated_tx_limits_for(
         &self,
         class: crate::reliability::Reliability,
@@ -6135,18 +5947,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Settle this link's send limits ([`TxLimits`]) from what the handshake negotiated, once
     /// the link is established: the envelope reads the lowlatency outcome of an established
     /// link, and the compression outcome, both final by then.
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    ))]
+    #[cfg(wz_data_send)]
     fn settle_tx_limits(&self) {
         let peer = self.fact_inbound_peer_init_caps(|slot| *slot);
         let ring = PeerInitCaps::negotiated_seq_num_res(self.params.seq_num_res.wire_code(), peer);
@@ -6162,11 +5963,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // The queue shape a sender that may not wait reads before it begins a fragment chain,
         // the one the established link's queue takes.
         #[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
-        self.tx.shape_lanes(self.params.tx_queue.shape(
-            self.negotiated_qos(),
-            self.negotiated_batch_mtu(),
-            self.params.effective_batch_size() as usize,
-        ));
+        self.tx.shape_lanes(self.tx_queue_shape());
     }
 
     /// Enter the established state on this bundle's link: what the session machine's
@@ -6186,18 +5983,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             .tx
             .settle_compression(self.negotiated_batch_compression());
         // After the stamp: the envelope of an established lowlatency link is its own.
-        #[cfg(any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        ))]
+        #[cfg(wz_data_send)]
         self.settle_tx_limits();
         #[cfg(wz_held_answer)]
         self.release_handshake_answer();
@@ -6211,12 +5997,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // bounded by is counted in the session's CONFIGURED batch size
         // (`TxQueueShape::queue_unit_bytes` says why).
         if let Some(link) = self.link.tx.hold() {
-            link.shape_tx_queue(self.params.tx_queue.shape(
-                self.negotiated_qos(),
-                self.negotiated_batch_mtu(),
-                self.params.effective_batch_size() as usize,
-            ));
+            link.shape_tx_queue(self.tx_queue_shape());
+            link.set_lease(self.adopted_lease_ms());
         }
+    }
+
+    /// The shape this session's link takes at Established: the configured queue at what the
+    /// handshake negotiated, its close waiting the session's keep-alive interval.
+    pub fn tx_queue_shape(&self) -> crate::link::TxQueueShape {
+        self.params.tx_queue.shape(
+            self.negotiated_qos(),
+            self.negotiated_batch_mtu(),
+            self.params.effective_batch_size() as usize,
+            self.keepalive_interval_ms().saturating_mul(1_000),
+        )
     }
 
     /// Let data through a link no handshake runs over, with no peer at its far end: the
@@ -6226,18 +6020,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// ([`Self::is_established`] stays `false`): what waits on a peer's answer is still refused
     /// on it.
     pub fn open_without_handshake(&self) {
-        #[cfg(any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        ))]
+        #[cfg(wz_data_send)]
         self.settle_tx_limits();
         self.link.tx.transport_available.open();
     }
@@ -6334,6 +6117,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.fact_remote_peer_zid(|slot| *slot)
     }
 
+    /// What the handshake told of the peer, every fact of it in one hold of the facts' lock.
+    // Out of line: the hold and the copy of every fact are one body for each reader of them,
+    // where inlined at each they cost more than the holds they replace.
+    #[inline(never)]
+    pub fn peer_facts(&self) -> PeerFacts {
+        self.with_facts(|facts| PeerFacts {
+            zid: facts.handshake.remote_peer_zid,
+            whatami: facts.handshake.peer_whatami,
+            remote_bound: facts.handshake.peer_remote_bound,
+            init_caps: facts.handshake.inbound_peer_init_caps,
+        })
+    }
+
     /// The remote peer's zid in its sixteen-byte form, when the key of this session's link
     /// PROVED it ([`Self::peer_identity_verified`]), and `None` for a zid the peer only claims
     /// (decision D12: the commander of a lifecycle verb asked in band is this and nothing
@@ -6406,6 +6202,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.batch_mtu_for(peer, crate::reliability::Reliability::Reliable)
     }
 
+    /// [`Self::negotiated_batch_mtu`] of the peer's facts `peer`, read already.
+    pub fn batch_mtu_of(&self, peer: &PeerFacts) -> usize {
+        self.batch_mtu_for(peer.init_caps, crate::reliability::Reliability::Reliable)
+    }
+
     /// [`Self::negotiated_batch_mtu`] over a peer's caps already read, for the frames of one
     /// reliability class (the link's bound is the class's,
     /// [`BoxedLinkDriver::link_mtu_for`]): the one formula.
@@ -6476,7 +6277,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Name how each send of the caller's own on this session asks its link for room from now on,
     /// and answer the way named before. A session asks as [`RoomAsk::Waits`] until its owner names
-    /// another. A send that names its own way ([`Self::try_send_network_message_qos`],
+    /// another, where its links wait for room; one whose links cannot asks as [`RoomAsk::Tries`]
+    /// for [`RoomAsk::Waits`] (`SessionRuntime::LINKS_WAIT_FOR_ROOM`). A send that names its own way ([`Self::try_send_network_message_qos`],
     /// `probe_push_qos`, `spent_push_qos`) asks as it names.
     ///
     /// The way is the session's and not the calling thread's: an owner that names another than
@@ -6511,12 +6313,90 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         refused
     }
 
+    /// Tell the owner a message of its own was left unsent for want of room, as a send refused under
+    /// [`RoomAsk::Tries`] tells it ([`Self::take_room_refused`]): what a sender says of a message
+    /// it does not send behind others its link had no room for, so the owner waits for room and
+    /// comes back with it.
+    #[cfg(feature = "alloc")]
+    pub fn note_room_refused(&self) {
+        crate::runtime_cell::FlagCell::store(&self.room_refused, true, Ordering::Relaxed);
+    }
+
+    /// Name the sender that makes each send of the caller's own on this session from now on, and
+    /// answer the one named before; zero names none, as a session starts. A sender that asks its
+    /// link for room once ([`RoomAsk::Tries`], or a probe of its own, `probe_push_qos`), and once
+    /// it found none lets the send place go to wait for room and sends the same message again
+    /// under the same name, has a blocking message's chain whose fragment past its first found no
+    /// room kept for it on the place and gone on with when it comes back, the chain waiting for
+    /// room within the message's one deadline with nothing held
+    /// (`crate::tx_deadline::PushDeadline::of_sender`). Its name tells it from every other sender
+    /// of the session while the chain is kept; the chain goes on only with the message it was cut
+    /// from, byte for byte, and one the sender comes back with otherwise has it cut and is sent as
+    /// a chain of its own. It comes back to the place before it ends
+    /// (`RoomAsk::Spent`). The session's reader, which does not come back, names none. Named
+    /// under the lock the way is named under ([`Self::set_room_ask`]).
+    #[cfg(feature = "alloc")]
+    pub fn set_chain_sender(&self, sender: u64) -> u64 {
+        let before = crate::runtime_cell::WordCell::load(&self.chain_sender, Ordering::Relaxed);
+        crate::runtime_cell::WordCell::store(&self.chain_sender, sender, Ordering::Relaxed);
+        before
+    }
+
+    /// Have a message of this session that may be dropped be dropped where its link has no room,
+    /// as zenoh's queue drops it (`true`, as a session starts), or sent as one that may not be
+    /// (`false`): refused for want of room where its sender asks once ([`RoomAsk::Tries`]), and
+    /// its chain kept for its sender ([`Self::set_chain_sender`]) rather than cut. A session that
+    /// answers its caller every send it did not make, as zenoh-pico's put does, drops none. The
+    /// one set before is answered.
+    #[cfg(feature = "alloc")]
+    pub fn set_drops_for_room(&self, drops: bool) -> bool {
+        let before = crate::runtime_cell::FlagCell::load(&self.drops_for_room, Ordering::Relaxed);
+        crate::runtime_cell::FlagCell::store(&self.drops_for_room, drops, Ordering::Relaxed);
+        before
+    }
+
+    /// Whether a send place of this session keeps a chain for `sender`
+    /// ([`Self::set_chain_sender`]): its sender's message is then the next written there, and
+    /// every other sender is refused room behind it until the sender comes back. Zero, the name of
+    /// no sender, is kept none.
+    #[cfg(feature = "alloc")]
+    pub fn keeps_chain_for(&self, sender: u64) -> bool {
+        if sender == 0 {
+            return false;
+        }
+        self.tx.conduits.keeps_chain_for(sender)
+    }
+
+    /// How many fragments left of the chain a send place of this session keeps for `sender`
+    /// ([`Self::keeps_chain_for`]), `None` where none is kept for it: what a droppable message's
+    /// wait for room is extended by, as upstream extends it for each fragment that went out
+    /// ([`crate::tx_deadline::PushDeadline::drop_wait_us`]).
+    #[cfg(feature = "alloc")]
+    pub fn kept_chain_sent(&self, sender: u64) -> Option<usize> {
+        if sender == 0 {
+            return None;
+        }
+        self.tx.conduits.kept_chain_sent(sender)
+    }
+
+    /// The sender named for the caller's own sends ([`Self::set_chain_sender`]). Read only by
+    /// the network dispatch, so compiled where it is.
+    #[cfg(all(feature = "alloc", wz_data_send))]
+    fn chain_sender(&self) -> u64 {
+        crate::runtime_cell::WordCell::load(&self.chain_sender, Ordering::Relaxed)
+    }
+
     /// How a send of the caller's own on this session asks its link for room
-    /// ([`Self::set_room_ask`]).
+    /// ([`Self::set_room_ask`]). Where the owner named no way, a link that waits is asked to
+    /// wait, and one that cannot ([`SessionRuntime::LINKS_WAIT_FOR_ROOM`]) is asked once.
     #[cfg(feature = "alloc")]
     pub fn room_ask(&self) -> RoomAsk {
         if !crate::runtime_cell::FlagCell::load(&self.room_once, Ordering::Relaxed) {
-            RoomAsk::Waits
+            if R::LINKS_WAIT_FOR_ROOM {
+                RoomAsk::Waits
+            } else {
+                RoomAsk::Tries
+            }
         } else if crate::runtime_cell::FlagCell::load(&self.room_spent, Ordering::Relaxed) {
             RoomAsk::Spent
         } else {
@@ -6746,7 +6626,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(feature = "codec-open-body")]
     fn reseed_tx_sn(&self, initial_sn: Option<crate::sn::Sn>) -> Option<crate::sn::Sn> {
         if let Some(initial_sn) = initial_sn {
-            self.tx.frame_sn.reset(crate::sn::to_wire(initial_sn));
+            self.tx.start_at(crate::sn::to_wire(initial_sn));
         }
         initial_sn
     }
@@ -7270,7 +7150,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// R3b — run `f` against the auth dispatch under its mutex. The recv-stage
-    /// driver ([`crate::drive::dispatch_datagram`]) calls this to feed a
+    /// driver (`drive::dispatch_datagram`) calls this to feed a
     /// parsed handshake frame's ext chain into the matching demux stage; the
     /// mutex detail stays here while the per-event stage routing stays at the
     /// drive seam (beside the existing per-event admission match).
@@ -7297,6 +7177,25 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(feature = "session-extauth")]
     pub fn peer_auth_id(&self) -> Option<crate::auth_dispatch::AuthIdentity> {
         self.fact_peer_auth_id(|slot| slot.clone())
+    }
+
+    /// The name this session's peer authenticated as, for an ACL `usernames` subject: the one
+    /// reading of it every interceptor context and every router face goes through, so they
+    /// cannot drift. The bytes-to-name decision is
+    /// `AuthIdentity::acl_username`'s.
+    /// Without `session-extauth` no handshake can carry a name, and the answer is `None`. A name
+    /// is held on the heap, so a build without `alloc` has no such reading.
+    #[cfg(feature = "alloc")]
+    pub fn peer_acl_username(&self) -> Option<String> {
+        #[cfg(feature = "session-extauth")]
+        {
+            self.peer_auth_id()
+                .and_then(|id| id.acl_username().map(String::from))
+        }
+        #[cfg(not(feature = "session-extauth"))]
+        {
+            None
+        }
     }
 
     /// Whether the zid this session's peer CLAIMED is the zid the key it PROVED
@@ -7395,7 +7294,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     // drops it and a once-per-bundle draw would leave a second handshake none.
 
     /// Run `f` against the installed multilink dispatch (the recv-stage driver at
-    /// [`crate::drive::dispatch_datagram`] feeds a parsed handshake frame's ext
+    /// `drive::dispatch_datagram` feeds a parsed handshake frame's ext
     /// chain into the matching 0x4 demux stage, beside the auth demux).
     /// `None` when no dispatch is installed (max_links=1) — the peer's 0x4 ext, if
     /// any, is then ignored (this node did not negotiate multilink).
@@ -7472,6 +7371,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(feature = "transport-multilink")]
     pub fn multilink_pubkey(&self) -> Option<Vec<u8>> {
         self.fact_multilink_pubkey(|slot| slot.clone())
+    }
+
+    /// Whether this link ran the multilink extension with its peer: the peer's key is latched
+    /// ([`Self::multilink_pubkey`]), read without copying it.
+    #[cfg(feature = "transport-multilink")]
+    pub fn multilink_negotiated(&self) -> bool {
+        self.fact_multilink_pubkey(|slot| slot.is_some())
     }
 
     /// R2943 — write this link's DECLARED reliability class, the egress twin of
@@ -7649,21 +7555,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// hot path ([`Self::dispatch_network_message_at`]) — gated on the SAME codec
     /// union as its sole caller so a minimal subset build (no data-send codec)
     /// does not carry it as dead code under `-D warnings`.
-    #[cfg(all(
-        feature = "transport-multilink",
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ))]
+    #[cfg(all(feature = "transport-multilink", wz_data_send))]
     fn session_send_available(&self) -> bool {
         if self.link_count() > 0 {
             return self.live_link_count() > 0;
@@ -7673,21 +7565,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Non-multilink builds have no aggregation set — the send gate is always this
     /// binding's own link F2 gate. Same codec-union gate as the multilink variant.
-    #[cfg(all(
-        not(feature = "transport-multilink"),
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ))]
+    #[cfg(all(not(feature = "transport-multilink"), wz_data_send))]
     #[inline]
     fn session_send_available(&self) -> bool {
         self.link.tx.transport_available.is_open()
@@ -7735,11 +7613,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(all(feature = "transport-multilink", feature = "codec-close"))]
     pub fn send_link_close(&self, reason: u8) {
         let bytes = crate::handshake_encode::encode_close(reason, /*session=*/ false);
-        self.route().send_wire_this_link(
-            &bytes,
-            crate::reliability::Reliability::Reliable,
-            Priority::Background,
-        );
+        self.route()
+            .send_unframed(&bytes, crate::transport_tx::Unframed::Close);
     }
 
     /// R311y839 — the SCOPE a teardown on THIS link should announce: `true` for a
@@ -7783,7 +7658,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// the action beside it: wz told the peer to delete the whole transport and
     /// then went on sending over the links it still held. zenoh's receiver acts on
     /// the difference (`delete()` vs `del_link(link)`,
-    /// `io/zenoh-transport/src/unicast/universal/rx.rs:60-73`).
+    /// `io/zenoh-transport/src/unicast/universal/rx.rs` @
+    /// `let _ = c_transport.del_link(c_link).await;`).
     ///
     /// The count is read BEFORE `release_link` runs, so this link is still in the
     /// set: `>= 2` means others survive it. `link_count()` is `0` for a session
@@ -7805,6 +7681,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// an outcome, and there the answer is unanimous.
     #[cfg(feature = "codec-close")]
     fn close_scope_is_session(&self) -> bool {
+        // zenoh's transport writes every Close link-scoped, its user's close of an established
+        // session too (`io/zenoh-transport/src/unicast/universal/transport.rs` @
+        // `async fn close(&self, reason: u8) -> ZResult<()> {`): its peer deletes the link, and
+        // with the last one the transport, telling the link's going.
+        if cfg!(feature = "close-scope-link") {
+            return false;
+        }
         // R2389 — PHASE first. A Close is sent on `Closing`'s entry, after the machine has left
         // `Established`, so the question is whether this transport reached a session at all
         // ([`EstablishPhase`]): the whole of establishment — and the re-dial window of a
@@ -7860,7 +7743,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// into the local capability: zenoh
     /// `state.is_lowlatency &= other_ext.is_some()`
     /// (`establishment/ext/lowlatency.rs:78`). Called from the establishment
-    /// demux ([`crate::drive::dispatch_datagram`]) on every inbound Init
+    /// demux (`drive::dispatch_datagram`) on every inbound Init
     /// frame, so the result is `local_offer && peer_offer`. The acceptor's merge
     /// lands on InitSyn arrival BEFORE it emits its InitAck (so the reflect is
     /// "still true after the AND"); the initiator's lands on InitAck arrival,
@@ -7900,11 +7783,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         *slot = Some(crate::extpatch::negotiate_patch(local, peer_patch));
     }
 
-    /// What an admitted Init takes of the peer's region identity and patch level, under one hold
-    /// of the facts: [`Self::admit_read_peer_region`] and then
-    /// [`Self::negotiate_patch_against_peer`]. A region that does not read refuses the Init
-    /// (`false`) before the patch is taken, so a refused Init merges neither; a session that does
-    /// not read the regions ([`Self::reads_handshake_regions`]) takes none and refuses none.
+    /// The Init `init` the session's step admitted, recorded with what its extension chain
+    /// answered, under one hold of the facts: its own facts (`Self::record_init`, as
+    /// [`Self::admit_init`] records them), the peer's region identity
+    /// ([`Self::admit_read_peer_region`]) and the patch level capped at the peer's `peer_patch`
+    /// ([`Self::negotiate_patch_against_peer`]). A region that does not read refuses the Init
+    /// (`false`) before anything of it is recorded, so a refused Init writes no fact, no region and
+    /// no patch; a session that does not read the regions ([`Self::reads_handshake_regions`])
+    /// takes none and refuses none.
+    ///
+    /// One hold where the Init's facts and its extensions took one each: what a reader of the facts
+    /// finds is the session before the Init or after the whole of it, never its facts without its
+    /// patch, and nothing it reads between the two holds was read by the admission, which judged
+    /// the region off the chain before either.
     // Called from the admission of a frame walk alone (`drive::decide_admitted`) and by the
     // bundle's tests, in the builds those compile in.
     #[cfg(all(
@@ -7918,8 +7809,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             all(test, feature = "alloc", not(feature = "session-slot"))
         )
     ))]
-    pub(crate) fn admit_init_region_and_patch(
+    pub(crate) fn admit_init_with(
         &self,
+        init: &crate::inbound::InitFacts<'_>,
         region: Result<Option<crate::extregion::RegionName>, crate::extregion::RegionNameError>,
         peer_patch: u8,
     ) -> bool {
@@ -7932,6 +7824,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             None
         };
         self.with_facts(|f| {
+            self.record_init(f, init);
             f.handshake.peer_region = region;
             Self::lower_patch_to(&mut f.handshake.negotiated_patch, peer_patch);
         });
@@ -8013,13 +7906,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// The one reading of that rule over a link, so every engine that ends a new face's replay
     /// with the Final decides it alike.
     pub fn meets_remote_as_peer_hat(&self) -> Option<bool> {
-        let remote = self
-            .peer_whatami_wire()
-            .and_then(crate::WhatAmI::from_wire)?;
+        self.meets_as_peer_hat(&self.peer_facts())
+    }
+
+    /// [`Self::meets_remote_as_peer_hat`] of the peer's facts `peer`, read already.
+    pub fn meets_as_peer_hat(&self, peer: &PeerFacts) -> Option<bool> {
+        let remote = peer.whatami.and_then(crate::WhatAmI::from_wire)?;
         Some(crate::extbound::sends_initial_interest_final(
             self.params.whatami,
             remote,
-            self.peer_remote_bound(),
+            peer.remote_bound,
         ))
     }
 
@@ -8089,8 +7985,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // lend: the interfaces are read where they lie, with no copy of the names.
             Some(whatami) => self.with_link_subject(|subject| {
                 let interfaces: Vec<&str> = subject
-                    .and_then(|subject| subject.interfaces.as_deref())
-                    .map(|names| names.iter().map(String::as_str).collect())
+                    .and_then(|subject| subject.interfaces.as_ref())
+                    .map(|names| names.iter().collect())
                     .unwrap_or_default();
                 let facts = crate::region_partition::RemoteFacts {
                     zid: zid.as_deref().unwrap_or(&[]),
@@ -8242,7 +8138,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Ok(min(PatchType::CURRENT, state.patch))
     /// ```
     ///
-    /// (`io/zenoh-transport/src/unicast/establishment/ext/patch.rs:180-186`,
+    /// (`io/zenoh-transport/src/unicast/establishment/ext/patch.rs` @
+    /// `Ok(min(PatchType::CURRENT, state.patch))`,
     /// over the level `recv_init_syn` stored unexamined at :167-175, starting
     /// from `PatchType::NONE` when the InitSyn carried no entry), and
     ///
@@ -8328,6 +8225,40 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
+    /// Announce the protocol patch level `level` on this session's InitSyn in place of the level
+    /// it holds there, as upstream's encoder writes it: no entry at
+    /// [`crate::extpatch::NO_PATCH`] (`commons/zenoh-codec/src/transport/init.rs` @
+    /// `if *ext_patch != ext::PatchType::NONE {`). Called before the handshake sends anything;
+    /// [`Self::advertised_patch`] reads it back, so the InitAck is judged against it.
+    ///
+    /// `false` where the build holds no InitSyn chain, whose InitSyn is written with
+    /// [`crate::extpatch::CURRENT_PATCH`] whatever is asked: then only that level is announced.
+    pub fn announce_patch(&self, level: u8) -> bool {
+        #[cfg(wz_ext_chains)]
+        {
+            let entry = (level != crate::extpatch::NO_PATCH)
+                .then(|| crate::extpatch::encode_patch_ext_at(level));
+            R::with_mutex_mut(&self.init_syn_ext, |chain| {
+                #[cfg(not(feature = "session-fixed-storage"))]
+                {
+                    chain.retain(|staged| {
+                        crate::ext_header::ext_id(staged.header)
+                            != crate::ext_header::establishment_ext_id::PATCH
+                    });
+                    chain.extend(entry);
+                    crate::ext_chain::sort_into_canonical_order(chain);
+                }
+                #[cfg(feature = "session-fixed-storage")]
+                crate::ext_chain::stage(chain, crate::ext_chain::StagedExt::Patch, entry);
+            });
+            true
+        }
+        #[cfg(not(wz_ext_chains))]
+        {
+            level == crate::extpatch::CURRENT_PATCH
+        }
+    }
+
     /// R311y817 — initiator-side InitAck PATCH admission: the ext-chain twin
     /// of `init_ack_caps_acceptable`, which validates the body's size
     /// parameters and structurally cannot see this one.
@@ -8376,7 +8307,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// transport-lowlatency — the negotiated lowlatency capability for this
     /// session. Read by the lean tx seam (`Self::dispatch_network_message_at`)
-    /// and the lean rx seam ([`crate::drive::dispatch_datagram`]); true only
+    /// and the lean rx seam (`drive::dispatch_datagram`); true only
     /// when BOTH peers offered the ext.
     #[cfg(feature = "transport-lowlatency")]
     pub fn is_lowlatency(&self) -> bool {
@@ -8414,7 +8345,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// offer into the local capability: zenoh treats "either side NoQoS" as
     /// NoQoS (`establishment/ext/qos.rs` `recv_init_*` `else { NoQoS }`), which
     /// `&=` reproduces. Called from the establishment demux
-    /// ([`crate::drive::dispatch_datagram`]) on every inbound Init frame, so
+    /// (`drive::dispatch_datagram`) on every inbound Init frame, so
     /// the result is `local_offer && peer_offer`. The acceptor's merge lands on
     /// InitSyn arrival BEFORE its InitAck reflect; the initiator's lands on
     /// InitAck arrival, finalizing the capability (QoS is negotiated at the Init
@@ -8631,7 +8562,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// convention. `set_qos_offer` and `Self::set_lowlatency_offer` each
     /// refuse when the other is already staged, so the both-on input resolves to
     /// "first-staged wins" — ORDER-DEPENDENT, where zenoh's check
-    /// (`io/zenoh-transport/src/unicast/manager.rs:264-265`,
+    /// (`io/zenoh-transport/src/unicast/manager.rs` @
+    /// `bail!("'qos' and 'lowlatency' options are incompatible");`,
     /// `'qos' and 'lowlatency' options are incompatible`) is symmetric and
     /// total. Taking the exclusive choice as ONE
     /// [`TransportMode`](crate::transport_mode::TransportMode) removes the
@@ -8779,23 +8711,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// reconnect declaration replay ([`Self::replay_one`]). The cache and the
     /// local `own_keyexprs` keep the BARE keyexpr — transparent namespace
     /// (bare to the app + local loopback, namespaced on the wire, the zenoh
-    /// model). No-op when no namespace is installed.
+    /// model). No-op when no namespace is installed. The declarations and
+    /// retractions of the session's own entities are dispatched directly too
+    /// (`Self::send_owned_declaration`, `Self::retract_queryable`).
     #[cfg(all(
         feature = "routing-namespace",
         any(
             feature = "declare-keyexpr",
-            all(
-                feature = "session-reconnect",
-                any(
-                    feature = "declare-subscriber",
-                    feature = "declare-queryable",
-                    feature = "declare-token"
-                )
-            ),
-            all(
-                feature = "alloc",
-                any(feature = "liveliness-token", feature = "declare-subscriber")
-            )
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "liveliness-token"
         )
     ))]
     fn namespace_egress_declare(
@@ -8811,15 +8737,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// §5.21 routing-namespace — the interest counterpart of
-    /// [`Self::namespace_egress_declare`]. Only the reconnect replay
-    /// ([`Self::replay_one`]) dispatches interests directly past the egress arm
-    /// (the live liveliness interests route through the decorated send seam), so
-    /// this is reconnect-gated.
-    #[cfg(all(
-        feature = "routing-namespace",
-        feature = "session-reconnect",
-        feature = "declare-interest"
-    ))]
+    /// [`Self::namespace_egress_declare`]: the interests the session originates
+    /// through its own sends (`Self::send_interest_kinds` and the liveliness
+    /// interests) and the reconnect replay ([`Self::replay_one`]) are dispatched
+    /// directly, past the egress arm.
+    #[cfg(all(feature = "routing-namespace", feature = "declare-interest"))]
     fn namespace_egress_interest(
         &self,
         mut i: crate::transport_profile::owned::InterestOwned,
@@ -8927,7 +8849,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// transport-compression — the negotiated compression capability for this
     /// session. Read by the lz4 tx wrap (`TransportTx::emit_on_link`) and the rx un-wrap
-    /// ([`crate::drive::dispatch_datagram`]); true only when BOTH peers offered
+    /// (`drive::dispatch_datagram`); true only when BOTH peers offered
     /// the ext. The getter lives under `transport-compression` (the wrap reads
     /// it) while the setters live under `session-extcompression` (the handshake
     /// sets it) -- a bare `transport-compression` build has the inert wrap but no
@@ -8939,7 +8861,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// transport-compression (R311y434) — whether the lz4 batch wrap is ACTIVE on this
     /// session's link right now: the one answer BOTH the TX wrap (`TransportTx::emit_on_link`, which
-    /// reads the link it writes on) and the RX un-wrap ([`crate::drive::dispatch_datagram`])
+    /// reads the link it writes on) and the RX un-wrap (`drive::dispatch_datagram`)
     /// read, so the two cannot drift apart and leave one side wrapping what the other does not
     /// un-wrap. The link keeps it, settled at its establishment from
     /// `negotiated_batch_compression` and withdrawn by a reopen, so before the link is
@@ -9004,18 +8926,73 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// every protocol, which is what this was before the list was read.
     #[cfg(feature = "transport-shm")]
     pub fn shm_admits(&self, protocol: u32) -> bool {
+        // The rule answers no for a session that did not negotiate whatever the list says, so
+        // such a session's list is not locked to read.
         if !self.is_shm() {
             return false;
         }
         #[cfg(feature = "session-extshm")]
         {
-            R::with_mutex_mut(&self.shm_auth, |d| d.peer_supports_protocol(protocol))
+            R::with_own_lock(&self.shm_auth, |d| {
+                crate::extshm::admits_protocol(true, d.peer_protocols(), protocol)
+            })
         }
         #[cfg(not(feature = "session-extshm"))]
         {
-            let _ = protocol;
-            true
+            crate::extshm::admits_protocol(true, None, protocol)
         }
+    }
+
+    /// The protocols the peer's reader resolves, as its segment lists them, `None` while no list
+    /// is known: what a face's tables are stamped with beside the capability, so a put counts the
+    /// legs [`Self::shm_admits`] sends the descriptor on by the same rule.
+    #[cfg(feature = "transport-shm")]
+    pub fn shm_peer_protocols(&self) -> Option<alloc::sync::Arc<[u32]>> {
+        #[cfg(feature = "session-extshm")]
+        {
+            R::with_own_lock(&self.shm_auth, |d| {
+                d.peer_protocols().map(alloc::sync::Arc::from)
+            })
+        }
+        #[cfg(not(feature = "session-extshm"))]
+        {
+            None
+        }
+    }
+
+    /// Send the reply `parts` describes as the descriptor of the buffer of shared memory its
+    /// payload is, when it is one whose protocol the face admits, and say whether it was one: the
+    /// caller writes any other as its bytes. The reference taken for the receiver is committed
+    /// once the link took the frame, and given back by the reservation's drop when the policy
+    /// denies the reply or the link refuses it.
+    #[cfg(all(feature = "transport-shm", feature = "codec-response"))]
+    fn send_reply_as_descriptor(&self, parts: &crate::reply_stage::ReplyParts<'_>) -> bool {
+        let crate::reply_stage::PartsKind::Reply {
+            body: crate::reply_stage::PartsBody::Shared(handle),
+            ..
+        } = &parts.kind
+        else {
+            return false;
+        };
+        if !self.shm_admits(handle.protocol()) {
+            return false;
+        }
+        let Ok((response, reservation)) = crate::query::QueryReply::from_parts(parts)
+            .into_response_shm(|protocol| self.shm_admits(protocol))
+        else {
+            return true;
+        };
+        // Asked before the send, which reports a denied reply as taken: the reservation is
+        // dropped with a reply the policy denies.
+        let Some(response) = self.reply_egress_verdict(response) else {
+            return true;
+        };
+        #[cfg(feature = "shared-key-ids")]
+        let response = self.mirror_reply_key(response);
+        if let (Ok(()), Some(reservation)) = (self.send_response_admitted(response), reservation) {
+            reservation.commit();
+        }
+        true
     }
 
     /// transport-shm -- acknowledge one shared-memory slice this peer sent, of priority `band`,
@@ -9151,7 +9128,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// session-extcompression — AND the peer's InitSyn / InitAck compression offer
     /// into the local capability: zenoh `is_compression &= other_ext.is_some()`
     /// (`establishment/ext/compression.rs:79/165`). Called from the establishment
-    /// demux ([`crate::drive::dispatch_datagram`]) on every inbound Init frame,
+    /// demux (`drive::dispatch_datagram`) on every inbound Init frame,
     /// so the result is `local_offer && peer_offer`, finalized at the Init
     /// exchange (zenoh's Open stages are NOP).
     #[cfg(feature = "session-extcompression")]
@@ -9220,7 +9197,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         authenticator: alloc::boxed::Box<dyn crate::extshm::ShmAuthenticator + Send + Sync>,
     ) {
-        R::with_mutex_mut(&self.shm_auth, |d| {
+        R::with_own_lock(&self.shm_auth, |d| {
             *d = crate::extshm::ShmAuthDispatch::install(authenticator)
         });
     }
@@ -9230,13 +9207,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// deploy without one keeps the pre-R311y507 wire.
     #[cfg(feature = "session-extshm")]
     pub fn shm_auth_installed(&self) -> bool {
-        R::with_mutex_mut(&self.shm_auth, |d| d.is_installed())
+        R::with_own_lock(&self.shm_auth, |d| d.is_installed())
     }
 
     /// Step 1 (INITIATOR) — the `init::ext::Shm` for our InitSyn: our segment id.
     #[cfg(feature = "session-extshm")]
     pub fn shm_send_init_syn(&self) -> Option<ExtEntryOwned> {
-        R::with_mutex_mut(&self.shm_auth, |d| d.send_init_syn())
+        R::with_own_lock(&self.shm_auth, |d| d.send_init_syn())
     }
 
     /// Step 2a (ACCEPTOR) — map the initiator's segment and remember its
@@ -9244,7 +9221,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// 1.10.x ignores it.
     #[cfg(feature = "session-extshm")]
     pub fn shm_recv_init_syn(&self, extensions: &[ExtEntryOwned]) {
-        R::with_mutex_mut(&self.shm_auth, |d| d.recv_init_syn(extensions));
+        R::with_own_lock(&self.shm_auth, |d| d.recv_init_syn(extensions));
         // R3123 -- a new establishment is a new peer: this link lets go of the handoff it opened
         // from the last one, so nothing is written to counters that are no longer in play.
         self.withdraw_shm_rx();
@@ -9260,7 +9237,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Step 2b (ACCEPTOR) — echo the initiator's challenge plus our segment id.
     #[cfg(feature = "session-extshm")]
     pub fn shm_send_init_ack(&self) -> Option<ExtEntryOwned> {
-        R::with_mutex_mut(&self.shm_auth, |d| d.send_init_ack())
+        R::with_own_lock(&self.shm_auth, |d| d.send_init_ack())
     }
 
     /// Step 3a (INITIATOR) — validate the echo against our own challenge, then
@@ -9273,7 +9250,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // complete, and clearing on that would tear the SHM capability off every
         // deploy still using the UNIT offer/reflect. Measured — it broke the
         // pre-R311y507 wz<->wz SHM e2e, which is what the guard is here for.
-        let (installed, proved) = R::with_mutex_mut(&self.shm_auth, |d| {
+        let (installed, proved) = R::with_own_lock(&self.shm_auth, |d| {
             (d.is_installed(), d.recv_init_ack(extensions))
         });
         // R3123 -- the same withdrawal as the acceptor's InitSyn: a new establishment.
@@ -9288,7 +9265,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(feature = "session-extshm")]
     pub fn shm_send_open_syn(&self) -> Option<ExtEntryOwned> {
         let reliable = self.link.is_reliable_by_protocol();
-        let declaration = R::with_mutex_mut(&self.shm_auth, |d| d.send_open_syn(reliable))?;
+        let declaration = R::with_own_lock(&self.shm_auth, |d| d.send_open_syn(reliable))?;
         Some(self.keep_declared_handoff(declaration))
     }
 
@@ -9301,7 +9278,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         declaration: crate::extshm::ShmOpenDeclaration,
     ) -> ExtEntryOwned {
         let crate::extshm::ShmOpenDeclaration { ext, tx } = declaration;
-        let previous = R::with_mutex_mut(&self.link.tx.shm_tx, |slot| core::mem::replace(slot, tx));
+        let previous = self.link.tx.replace_shm_handoff(tx);
         // Dropped after the lock is released: a handoff that drops gives its counters back and
         // lets go of every chunk it kept.
         drop(previous);
@@ -9321,7 +9298,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         extensions: &[ExtEntryOwned],
     ) -> Result<(), crate::extshm::ShmAuthError> {
-        let (installed, received) = R::with_mutex_mut(&self.shm_auth, |d| {
+        let (installed, received) = R::with_own_lock(&self.shm_auth, |d| {
             (d.is_installed(), d.recv_open_syn(extensions))
         });
         // R3123 -- the handoff opened from the counters the peer named is kept by THIS link.
@@ -9339,7 +9316,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let negotiated = self.is_shm();
         let reliable = self.link.is_reliable_by_protocol();
         let declaration =
-            R::with_mutex_mut(&self.shm_auth, |d| d.send_open_ack(negotiated, reliable))?;
+            R::with_own_lock(&self.shm_auth, |d| d.send_open_ack(negotiated, reliable))?;
         Some(self.keep_declared_handoff(declaration))
     }
 
@@ -9354,7 +9331,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         extensions: &[ExtEntryOwned],
     ) -> Result<(), crate::extshm::ShmAuthError> {
-        let (installed, received) = R::with_mutex_mut(&self.shm_auth, |d| {
+        let (installed, received) = R::with_own_lock(&self.shm_auth, |d| {
             (d.is_installed(), d.recv_open_ack(extensions))
         });
         // R3123 -- kept by THIS link, as the acceptor's is.
@@ -9594,6 +9571,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 &copy[..],
                 crate::reliability::Reliability::Reliable,
                 HANDSHAKE_LANE,
+                crate::transport_tx::Handover::Queued,
             );
             true
         }
@@ -9769,98 +9747,63 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// What an Init the session's step admitted carries, recorded: the peer's zid, role and sizing
-    /// caps, and an InitAck's cookie. Called by the admission of a handshake message
-    /// (`drive::decide_admitted`) once the machine's step is the one that takes this Init and the
-    /// accepting side's admission let it in, so an Init the step drops, a repeat under
+    /// caps, and an InitAck's cookie. The admission of a handshake message
+    /// (`drive::decide_admitted`) records it, once the machine's step is the one that takes this
+    /// Init and the accepting side's admission let it in, with what the Init's extensions answer
+    /// (`Self::admit_init_with`), so an Init the step drops, a repeat under
     /// `handshake-stray-message = ignore` among them, overwrites nothing the step recorded; the
     /// Open's facts are taken the same way (`Self::admit_open_syn`, `Self::admit_open_ack`). A host
-    /// or a test that stands a session at that step without its machine records an Init through
-    /// this as the admission would. Neither inlined nor kept apart by hand: a build whose one read
-    /// admits Inits takes it into that read, and one with several keeps one record for them.
+    /// or a test that stands a session at that step without its machine records an Init's own
+    /// facts through this.
     #[cfg(feature = "codec-init-body")]
     pub fn admit_init(&self, facts: &crate::inbound::ControlFacts<'_>) {
-        match facts {
-            #[cfg(feature = "codec-init-body")]
-            crate::inbound::ControlFacts::Init(
-                init @ crate::inbound::InitFacts { is_ack: true, .. },
-            ) => {
-                // R311qh — capture the acceptor's zid from the InitAck into the
-                // routing identity slot (NOT `inbound_peer_zid`: R86 scopes that
-                // slot to the Accepting-side cookie-HMAC capture, and
-                // `r86_handle_inbound_init_ack_does_not_overwrite_peer_zid`
-                // forbids InitAck touching it — cross-role confusion). The INIT
-                // body is wire-identical on InitSyn and InitAck (both carry
-                // `body.zid`), so this mirrors the `is_ack: false` capture below
-                // into `remote_peer_zid`, giving the routing layer the remote
-                // peer's identity for BOTH handshake directions.
-                // The zid the read made (`InitFacts::zid`): both reads refuse an INIT whose
-                // zid is no zid, and a frame built by hand that names none records none.
-                let zid = init.zid;
-                // R311kb — capture the InitAck's sizing caps too: the
-                // initiator adopts the acceptor's (already-capped) final
-                // values, mirroring zenoh-pico's client arm
-                // (unicast/transport.c `_z_unicast_transport_create` reads
-                // `param._seq_num_res` from the InitAck). Feeds
-                // [`Self::negotiated_sn_mask`] so both roles resolve the
-                // same SN ring; the packed `sn_res` byte is wire-identical
-                // on InitSyn and InitAck, so the decoder is shared.
-                let caps = PeerInitCaps::from_init_body(
-                    init.s.map(|s| s.sn_res),
-                    init.s.map(|s| s.batch_size),
-                );
-                self.with_facts(|f| {
-                    f.handshake.remote_peer_zid = zid;
-                    // R311td — capture the peer's WhatAmI role (raw 2-bit wire form)
-                    // alongside its zid. Both Init arms capture it (a face may be
-                    // opened from either side); the routing boundary maps wire -> the
-                    // graph's API-form role. The gossip-policy prerequisite ("F1").
-                    f.handshake.peer_whatami = Some(init.whatami);
-                    if let Some(cookie) = init.cookie {
-                        crate::session_init_params::store_session_bytes(
-                            &mut f.handshake.inbound_cookie,
-                            cookie,
-                        );
-                    }
-                    self.write_peer_init_caps(&mut f.handshake.inbound_peer_init_caps, Some(caps));
-                });
-            }
-            // A peer's InitSyn is recorded only by a build with the accepting role. Without it
-            // it is no event (`inbound::control_event`) and what this arm takes is the
-            // acceptor's: the zid the cookie binds and the caps its InitAck answers.
-            #[cfg(all(feature = "codec-init-body", feature = "session-unicast-accept"))]
-            crate::inbound::ControlFacts::Init(
-                init @ crate::inbound::InitFacts { is_ack: false, .. },
-            ) => {
-                // R86 — Accepting-side InitSyn arrival: capture the
-                // peer's claimed zid so the next send_init_ack_with_cookie
-                // can HMAC-bind the outbound cookie to it per RFC §5.M.
-                // As the InitAck arm's: the zid the read made.
-                let zid = init.zid;
-                // R121d — capture the peer's announced sizing caps
-                // so `init_ack_params` can enforce the wire-spec
-                // `InitAck.size <= InitSyn.size` rule on the
-                // outbound InitAck (zenoh-pico
-                // unicast/transport.c:123-140 rejection condition).
-                let caps = PeerInitCaps::from_init_body(
-                    init.s.map(|s| s.sn_res),
-                    init.s.map(|s| s.batch_size),
-                );
-                self.with_facts(|f| {
-                    f.handshake.inbound_peer_zid = zid;
-                    // R311qh — also capture it into the role-agnostic routing
-                    // identity slot (the Initiating side captures the same from the
-                    // InitAck above), so a held face exposes its remote peer's zid
-                    // regardless of which side opened it.
-                    f.handshake.remote_peer_zid = zid;
-                    // R311td — capture the peer's WhatAmI role (raw 2-bit wire form)
-                    // alongside its zid; see the InitAck arm above for why both
-                    // directions capture it (the gossip-policy "F1" prerequisite).
-                    f.handshake.peer_whatami = Some(init.whatami);
-                    self.write_peer_init_caps(&mut f.handshake.inbound_peer_init_caps, Some(caps));
-                });
-            }
-            _ => {}
+        if let crate::inbound::ControlFacts::Init(init) = facts {
+            self.with_facts(|f| self.record_init(f, init));
         }
+    }
+
+    /// The facts of the admitted Init `init` written into the session's facts `f`, which the
+    /// caller holds. A peer's InitSyn is recorded only by a build with the accepting role: without
+    /// it it is no event (`inbound::control_event`) and what it carries is the acceptor's, the
+    /// zid the cookie binds and the caps its InitAck answers.
+    #[cfg(feature = "codec-init-body")]
+    fn record_init(&self, f: &mut SessionFacts, init: &crate::inbound::InitFacts<'_>) {
+        if !init.is_ack && !cfg!(feature = "session-unicast-accept") {
+            return;
+        }
+        // The zid the read made (`InitFacts::zid`): both reads refuse an INIT whose zid is no
+        // zid, and a frame built by hand that names none records none. R311qh — it is the
+        // role-agnostic routing identity on either side, so a held face exposes its remote
+        // peer's zid whichever side opened it; R86 — on the accepting side it is also the zid the
+        // next InitAck's cookie is HMAC-bound to (RFC §5.M), a slot an InitAck never touches
+        // (`r86_handle_inbound_init_ack_does_not_overwrite_peer_zid`: cross-role confusion).
+        let zid = init.zid;
+        #[cfg(feature = "session-unicast-accept")]
+        if !init.is_ack {
+            f.handshake.inbound_peer_zid = zid;
+        }
+        f.handshake.remote_peer_zid = zid;
+        // R311td — the peer's WhatAmI role (raw 2-bit wire form) alongside its zid, off either
+        // Init (a face may be opened from either side); the routing boundary maps wire -> the
+        // graph's API-form role. The gossip-policy prerequisite ("F1").
+        f.handshake.peer_whatami = Some(init.whatami);
+        // An InitAck's cookie, echoed on the OpenSyn.
+        if let Some(cookie) = init.cookie.filter(|_| init.is_ack) {
+            crate::session_init_params::store_session_bytes(
+                &mut f.handshake.inbound_cookie,
+                cookie,
+            );
+        }
+        // The peer's sizing caps, wire-identical on InitSyn and InitAck. R311kb — the initiator
+        // adopts the acceptor's (already-capped) final values off the InitAck, as zenoh-pico's
+        // client arm does (unicast/transport.c `_z_unicast_transport_create` reads
+        // `param._seq_num_res` from the InitAck), so both roles resolve the same SN ring
+        // ([`Self::negotiated_sn_mask`]); R121d — the acceptor holds the InitSyn's, so
+        // `init_ack_params` enforces the wire-spec `InitAck.size <= InitSyn.size` rule on its
+        // InitAck (zenoh-pico unicast/transport.c:123-140 rejection condition).
+        let caps =
+            PeerInitCaps::from_init_body(init.s.map(|s| s.sn_res), init.s.map(|s| s.batch_size));
+        self.write_peer_init_caps(&mut f.handshake.inbound_peer_init_caps, Some(caps));
     }
 
     /// The RX-activity stamp at a reading of the session's clock taken here ([`ReadClock`]).
@@ -9869,6 +9812,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[inline(never)]
     pub(crate) fn stamp_rx_activity(&self) {
         self.link.note_received_at(self.clock.now_monotonic_ms());
+        self.paced_heard();
     }
 
     /// The RX-activity stamp at `now_ms`, a reading of this session's clock its caller already
@@ -9878,6 +9822,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[inline]
     pub(crate) fn stamp_rx_activity_at(&self, now_ms: u64) {
         self.link.note_received_at(now_ms);
+        self.paced_heard();
+    }
+
+    /// The link received a transport message, which a sender pacing its window reads as a turn
+    /// of a conversation (`Self::pace_link_window`). Nothing in a build with no such window.
+    #[inline]
+    fn paced_heard(&self) {
+        #[cfg(all(feature = "paced-window", target_has_atomic = "ptr"))]
+        self.tx.conduits.paced_heard();
     }
 
     /// R2678 (`session-close-ingress`) — ask this session to close.
@@ -10112,7 +10065,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         wz_frame_admission
     ))]
     pub(crate) fn link_admitted(&self, remote_zid: Option<&SessionZid>) -> bool {
+        // A link that ran the multilink extension asks as one of the session's links: the
+        // extension's stages ran before this question at both ends (`drive::decide_admitted`).
+        #[cfg(feature = "transport-multilink")]
+        let joining = self.multilink_negotiated();
         R::with_mutex_mut(&self.link.link_lease, |slot| match slot {
+            #[cfg(feature = "transport-multilink")]
+            Some(lease) if joining => lease.reserve_joining(remote_zid),
             Some(lease) => lease.reserve(remote_zid),
             None => true,
         })
@@ -10245,26 +10204,24 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// urgent write, and the machine is asked to take the session down when its drive loop runs.
     fn close_and_take_down(&self, reason: CloseReason) {
         self.stop_keepalives();
-        #[cfg(all(
-            feature = "codec-close",
-            feature = "transport-keepalive",
-            not(feature = "tx-lend-only")
-        ))]
+        // Every profile tells the peer, the lend-only one included: the Close is the link's last
+        // write, which the session lends nothing for. Upstream's close pushes a Close on every link of the
+        // transport (`io/zenoh-transport/src/unicast/universal/transport.rs` @
+        // `async fn close(&self, reason: u8) -> ZResult<()> {`); a transport it takes down as
+        // unresponsive gets none
+        // (`io/zenoh-transport/src/unicast/universal/tx.rs` @
+        // `// Do not enqueue a Close frame on an unresponsive pipeline:`), as its push could wait
+        // for a batch without end, which this one never does.
+        #[cfg(all(feature = "codec-close", feature = "transport-keepalive"))]
         {
             #[cfg(feature = "transport-batching")]
             self.flush_open_batch();
             self.note_action(|t| {
                 t.send_close_frame_with_reason = t.send_close_frame_with_reason.saturating_add(1)
             });
-            let bytes = encode_close(reason as u8, self.close_scope_is_session());
-            self.route()
-                .send_wire_urgent_this_link(&bytes, crate::reliability::Reliability::Reliable);
+            self.hand_close(reason as u8, crate::transport_tx::Unframed::CloseAtOnce);
         }
-        #[cfg(not(all(
-            feature = "codec-close",
-            feature = "transport-keepalive",
-            not(feature = "tx-lend-only")
-        )))]
+        #[cfg(not(all(feature = "codec-close", feature = "transport-keepalive")))]
         let _ = reason;
         self.request_congestion_close();
     }
@@ -10447,6 +10404,32 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             .unwrap_or(crate::link::LinkCause::UNSTATED)
     }
 
+    /// The session's transport is closed whole: by this side, by the peer's Close of the
+    /// session, or by a sender that found no room. Upstream closes such a transport without
+    /// deleting its links (`io/zenoh-transport/src/unicast/universal/transport.rs` @
+    /// `pub(super) async fn delete(&self) -> ZResult<()> {`),
+    /// where a link that is lost is deleted before the transport its loss ends (`:185-219`).
+    /// A build that does not tell the two ends apart (`transport-closed-whole` off) keeps
+    /// nothing.
+    pub fn note_closed_whole(&self) {
+        #[cfg(feature = "transport-closed-whole")]
+        self.closed_whole.store(true, Ordering::Release);
+    }
+
+    /// Whether the session's transport was closed whole ([`Self::note_closed_whole`]) rather
+    /// than lost with its link; `false` while it stands, and always in a build that does not
+    /// tell the two ends apart, where every departure is a lost link's.
+    pub fn closed_whole(&self) -> bool {
+        #[cfg(feature = "transport-closed-whole")]
+        {
+            self.closed_whole.load(Ordering::Acquire)
+        }
+        #[cfg(not(feature = "transport-closed-whole"))]
+        {
+            false
+        }
+    }
+
     /// Whether the peer's initial declarations have all arrived on this session
     /// ([`Self::note_peer_declarations_final`]). `false` before, and again after
     /// a reopen.
@@ -10467,22 +10450,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// (both channels are seeded by `new_session_actions`; a conforming
     /// `initial_sn` is already on the ring, so the announced
     /// OpenSyn/OpenAck origin and the first wire SN agree); subsequent
-    /// calls return successive ring positions. Masking the returned
-    /// value of a raw monotonic `fetch_add` IS the ring walk:
-    /// consecutive counter values project to ring-consecutive masked
-    /// values, across both the mask seam and the `u64` wrap.
-    ///
-    /// Atomic `SeqCst` is the textbook default for cross-task
-    /// monotonicity. The hot path is one outbound Frame per
-    /// application-layer batch — the atomic cost is in the noise
-    /// vs. the codec encode + TCP write below it.
+    /// calls return successive ring positions. Masking a raw monotonic
+    /// count IS the ring walk: consecutive counts project to
+    /// ring-consecutive masked values, across both the mask seam and the
+    /// `u64` wrap. Minted under the conduit's lock, as a send mints.
     pub fn next_outbound_frame_sn(
         &self,
         priority: Priority,
         reliable: bool,
         sn_mask: crate::sn::Sn,
     ) -> crate::sn::Sn {
-        self.tx.frame_sn.mint(priority, reliable, sn_mask)
+        self.tx.mint(priority, reliable, sn_mask)
     }
 
     /// R311y215 (transport-qos) / R3122 -- the EFFECTIVE priority a message is routed on: the
@@ -10490,18 +10468,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// one conduit and writes no ext_qos). Without `transport-qos` the priority passes straight
     /// through. One definition for the dispatch below, which picks the link on it, and for the
     /// sender's handoff, which must pick the SAME link to open its transaction on.
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    ))]
+    #[cfg(wz_data_send)]
     fn conduit_priority(&self, priority: Priority) -> Priority {
         #[cfg(feature = "transport-qos")]
         {
@@ -10517,23 +10484,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
-    /// [`Self::dispatch_network_message_in`] for a send at `stage`. Inlined, so a caller that
-    /// names its stage, as every caller does, links only the body for that stage: a send of its
-    /// own (`Fresh`) is the body with every other stage's question answered when it is
-    /// compiled, and a build none of whose senders probes, reserves or schedules carries no code
-    /// for those stages.
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    ))]
+    /// [`Self::dispatch_network_message_in`] for a send at `stage`, a send of the caller's own
+    /// (`Fresh`) the one that may be deferred. Every stage is sent by the one body, handed
+    /// whether the send may be deferred as a value: a body for each answer differed in nothing
+    /// else, and a build that sends at every stage carried both.
+    #[cfg(wz_data_send)]
     #[inline(always)]
     fn dispatch_network_message_at(
         &self,
@@ -10564,25 +10519,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 );
             }
         }
-        if stage == DispatchStage::Fresh {
-            self.dispatch_network_message_in::<false>(
+        self.dispatch_network_message_in(
+            DispatchPass {
                 stage,
-                conduit,
-                qos,
-                worst_case_payload,
-                count,
-                encode_body,
-            )
-        } else {
-            self.dispatch_network_message_in::<true>(
-                stage,
-                conduit,
-                qos,
-                worst_case_payload,
-                count,
-                encode_body,
-            )
-        }
+                deferrable: stage == DispatchStage::Fresh,
+            },
+            conduit,
+            qos,
+            worst_case_payload,
+            count,
+            encode_body,
+        )
     }
 
     /// [`Self::dispatch_network_message_at`] for a send of the caller's own on a session whose
@@ -10591,18 +10538,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `Dispatched::NoRoom` is answered as the refusal [`SendWireError::NoRoom`] here, where the
     /// message is still unsent.
     #[cfg(feature = "alloc")]
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    ))]
+    #[cfg(wz_data_send)]
     #[inline(never)]
     fn dispatch_asked(
         &self,
@@ -10618,8 +10554,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         } else {
             DispatchStage::Spent
         };
-        match self.dispatch_network_message_in::<true>(
-            stage,
+        match self.dispatch_network_message_in(
+            DispatchPass {
+                stage,
+                deferrable: false,
+            },
             conduit,
             qos,
             worst_case_payload,
@@ -10631,8 +10570,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 Err(SendWireError::NoRoom)
             }
             #[cfg(feature = "transport-fragmentation")]
-            Ok(Dispatched::Chain) => self.dispatch_network_message_in::<false>(
-                DispatchStage::Fresh,
+            Ok(Dispatched::Chain) => self.dispatch_network_message_in(
+                DispatchPass {
+                    stage: DispatchStage::Fresh,
+                    deferrable: true,
+                },
                 conduit,
                 qos,
                 worst_case_payload,
@@ -10678,27 +10620,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// message's background push re-enters here as `Scheduled`
     /// (`Self::run_block_first_job`), which is neither observed again nor
     /// scheduled again; a lend-only build schedules none.
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    ))]
+    #[cfg(wz_data_send)]
     #[inline(never)]
     // The encoder is handed over by reference through [`as_encoder`], as a trait object: a
     // closure of its own for each kind of message sent made a copy of this body (some 7 KB on a
     // host build, eight copies; 1.3 KB on the slot profile, three), differing in nothing but the
     // call that writes the message. The stack bound follows the call through the pointer by the
     // rule of `stack_call_contracts.json` that claims its site.
-    fn dispatch_network_message_in<const STAGED: bool>(
+    fn dispatch_network_message_in(
         &self,
-        stage: DispatchStage,
+        pass: DispatchPass,
         conduit: Conduit,
         // R2923 — the message's congestion control, off its own ext_qos:
         // `Drop` may be dropped when its conduit's link is congested, `Block`
@@ -10712,22 +10643,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         _count: crate::transport_tx::TxCount,
         encode_body: &dyn crate::tx_buf::WireWrite,
     ) -> Result<Dispatched, SendWireError> {
+        let DispatchPass { stage, deferrable } = pass;
         // A send of its caller's own on a session whose owner defers some of its sends: deferred,
         // or held behind what was, by [`Self::dispatch_deferrable`]. Every other stage continues a
         // send that passed here already (a block-first job, a send under room its sender
         // reserved) or is a probe, which waits for nothing.
         #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
-        if !STAGED && self.deferred_sends.engaged() {
+        if deferrable && self.deferred_sends.engaged() {
             return self.dispatch_deferrable(conduit, qos, worst_case_payload, _count, encode_body);
         }
+        #[cfg(not(all(feature = "alloc", not(feature = "tx-lend-only"))))]
+        let _ = deferrable;
         // Nothing of a lend-only build reads it: every frame asks for the batch budget.
         #[cfg(feature = "tx-lend-only")]
         let SizeHint = worst_case_payload;
         let Conduit {
             priority, reliable, ..
         } = conduit;
-        // A send of its caller's own: every other stage's question is answered here.
-        let stage = if STAGED { stage } else { DispatchStage::Fresh };
         // R2371 (`transport-stats`) — the NETWORK-message counters. Charged in
         // this function and not at `emit_on_link` because one wire write
         // carries a whole batch of these: the wire seam counts transport
@@ -10770,13 +10702,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let covered = stage == DispatchStage::ReservedChain;
         #[cfg(not(all(feature = "alloc", feature = "codec-push")))]
         let covered = false;
-        // R2923 — zenoh's `is_droppable`, read as a group's send reads it.
+        // R2923 — zenoh's `is_droppable`, read as a group's send reads it, where the session drops
+        // for room (`Self::set_drops_for_room`).
         let droppable = crate::transport_tx::Outbound {
             conduit,
             qos,
             size: worst_case_payload,
         }
         .droppable();
+        #[cfg(feature = "alloc")]
+        let droppable = droppable
+            && crate::runtime_cell::FlagCell::load(&self.drops_for_room, Ordering::Relaxed);
         // R311y215 (transport-qos) — the EFFECTIVE Frame priority: the caller's
         // message priority when this session negotiated QoS, else forced to
         // DEFAULT (a non-QoS session has one PRIORITY conduit and writes no
@@ -10802,20 +10738,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 _count.class(),
             );
         }
-        // R311y215 — the ext_qos this Frame/Fragment carries: `Some` ONLY for a
-        // non-DEFAULT priority (zenoh writes `ext_qos` iff `!= DEFAULT`, so a
-        // DEFAULT frame stays byte-identical to a pre-QoS frame). Computed once
-        // and threaded into every framing path (batch open / immediate /
-        // fragment) below. Without `transport-qos` there are no per-priority
-        // conduits and no ext — always `None`.
-        #[cfg(feature = "transport-qos")]
-        let ext_qos: Option<Priority> = if priority != Priority::DEFAULT {
-            Some(priority)
-        } else {
-            None
-        };
-        #[cfg(not(feature = "transport-qos"))]
-        let ext_qos: Option<Priority> = None;
         // F2 — transport-availability gate (pico
         // `_Z_ERR_TRANSPORT_NOT_AVAILABLE` parity): before the link is first
         // established, and inside the RECONNECTING window (link released / reset
@@ -10890,72 +10812,37 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // transport-lowlatency — the lean send path (zenoh
         // `TransportBodyLowLatencyRef::Network(b) => write the bare
         // NetworkMessage`, codec/transport/mod.rs:47): when this session
-        // negotiated lowlatency, emit the network message's OWN bytes with NO
+        // negotiated lowlatency, the network message's OWN bytes go with NO
         // Frame(sn) wrapper, NO fragmentation, and NO batching — `encode_body`
         // is already the bare NetworkMessage encoder (the same closure the Frame
-        // path wraps). This precedes the MTU / SN / batch-lock machinery below,
-        // which lowlatency deletes by design (zenoh's lowlatency transport tracks
-        // no SN and never fragments — defrag and the half-window gate do not
-        // exist on this path). The gate above lets a data send through only once the
-        // link is established, by when the capability is final (negotiated at the
-        // Init exchange), so reading `is_lowlatency()` here needs no guard of its own.
+        // path wraps). The conduit's send place writes them as a batch of their own
+        // (`SendPlace::push_lean`), which waits for room within the message's deadline
+        // and is kept where the link cannot begin it yet, as a frame's batch is: a lean
+        // message is not lost behind a frame the link is still writing. Upstream's lean
+        // link writes each message under its own lock and waits for the write
+        // (`io/zenoh-transport/src/unicast/lowlatency/link.rs` @
+        // `pub(crate) async fn send_with_link(`). The gate above lets a data send through
+        // only once the link is established, by when the capability is final (negotiated
+        // at the Init exchange), so reading `is_lowlatency()` here needs no guard of its own.
         #[cfg(feature = "transport-lowlatency")]
-        if self.is_lowlatency() {
-            // ARCHITECTURE section 9.1 — the bare message straight into a slot the
-            // link lends, when it lends one; the heap encode below is the answer
-            // for every link that does not, and for a message the slot cannot
-            // hold. Nothing is sent when `fill` says no.
-            #[cfg(feature = "transport-tx-lend")]
-            {
-                #[cfg(not(feature = "tx-lend-only"))]
-                let want = worst_case_payload;
-                // A lend-only build asks for the whole batch budget, as each of its frames does.
-                #[cfg(feature = "tx-lend-only")]
-                let want = mtu;
-                let write = crate::transport_tx::lent_write(|slot| {
-                    let mut sink = crate::tx_buf::TxSink::new(slot);
-                    encode_body.write_body(&mut sink)
-                });
-                let lent = self
-                    .route()
-                    .send_lent(wire_reliability, priority, want, &write);
-                if lent == crate::transport_tx::Lend::Sent {
-                    count_pushed();
-                    return Ok(Dispatched::Sent);
-                }
-                // Fixed-memory step S4 — no slot, or one the message does not
-                // fit, is a refusal under `tx-lend-only`: there is no heap
-                // encode to answer it with.
-                #[cfg(feature = "tx-lend-only")]
-                return Err(SendWireError::LinkRefused(
-                    self.tx.refuse(crate::link::LinkDropCause::NoTxSlot),
-                ));
-            }
-            #[cfg(not(feature = "tx-lend-only"))]
-            {
-                let mut wire = Vec::with_capacity(worst_case_payload);
-                {
-                    // The vector refuses no write, but the body can refuse its message.
-                    let mut sink = crate::tx_buf::TxSink::new(&mut wire);
-                    encode_body.write_body(&mut sink)?;
-                }
-                // No congestion decision on this path: upstream's lowlatency
-                // transport writes to the link under its own lock and has no
-                // pipeline to be full.
-                count_pushed();
-                self.route().send_wire(&wire, wire_reliability, priority);
-                return Ok(Dispatched::Sent);
-            }
-        }
+        let lean = self.is_lowlatency();
         // R2952 (open-debt item 835) — a `BlockFirst` message leaves the
         // synchronous path here, once it has a link (upstream schedules it
-        // after link selection, and its lowlatency transport, returned above,
-        // has no block-first at all): see [`Self::schedule_block_first`].
+        // after link selection, and its lowlatency transport has no block-first
+        // at all): see [`Self::schedule_block_first`].
         // Scheduled or dropped, it is a sent message to the caller, as
         // upstream's `schedule` reports it. A lend-only session sends it as a blocking one.
         #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
+        let block_first = qos.congestion() == crate::qos::CongestionControl::BlockFirst;
+        #[cfg(all(
+            feature = "alloc",
+            not(feature = "tx-lend-only"),
+            feature = "transport-lowlatency"
+        ))]
+        let block_first = block_first && !lean;
+        #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
         if stage == DispatchStage::Fresh
-            && qos.congestion() == crate::qos::CongestionControl::BlockFirst
+            && block_first
             && self.schedule_block_first(
                 message_priority,
                 Conduit::new(priority, reliable),
@@ -11046,6 +10933,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         } else {
             PushDeadline::new(droppable, &self.params.tx_queue)
         };
+        // Named in one place for every way of asking: only a probe keeps a chain by the name and
+        // only a spent send cuts another's by it, and a send that waits goes on with its own.
         #[cfg(feature = "alloc")]
         let deadline = if probing {
             PushDeadline::probe(droppable, &self.params.tx_queue)
@@ -11053,8 +10942,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             PushDeadline::spent(droppable, &self.params.tx_queue)
         } else {
             deadline
-        };
-        // Room is asked where a frame opens (`TxRoute::write_n_msg`), and, with a heap and the
+        }
+        .of_sender(self.chain_sender());
+        // Room is asked where a frame opens (`TxRoute::write`), and, with a heap and the
         // held-conduit wait (`tx-held-wait`), while a droppable message waits for its conduit's
         // lock (`TxRoute::push`).
         // A control-plane message (a declaration, an OAM) is a BARRIER between the data staged
@@ -11154,16 +11044,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         };
         #[cfg(not(feature = "alloc"))]
         let take = crate::transport_tx::ConduitTake::Wait;
+        use crate::transport_tx::Pushed;
+        use crate::tx_deadline::PushOutcome;
         let pushed = self.route().push(
             take,
             crate::transport_tx::PushOn {
                 priority,
                 held,
                 reserved,
+                #[cfg(feature = "transport-lowlatency")]
+                lean,
             },
             crate::transport_tx::FrameEmit {
-                ext_qos,
-                sn: 0,
                 reliable,
                 mtu,
                 sn_mask,
@@ -11175,15 +11067,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             encode_body,
         );
         #[cfg(feature = "alloc")]
-        let held_dropped = matches!(pushed, crate::transport_tx::Pushed::NotTaken);
-        let push = match pushed {
-            crate::transport_tx::Pushed::Written(push) => push,
-            #[cfg(feature = "alloc")]
-            crate::transport_tx::Pushed::NotTaken if probing => return Ok(Dispatched::NoRoom),
-            crate::transport_tx::Pushed::NotTaken => {
-                Ok(crate::transport_tx::UnicastPush::Congested)
-            }
-        };
+        let held_dropped = matches!(pushed, Pushed::NotTaken);
+        #[cfg(feature = "alloc")]
+        if probing && held_dropped {
+            return Ok(Dispatched::NoRoom);
+        }
         // The window is the link's (`set_auto_batching`): a frame may now be open in
         // a conduit, and the link's writer flushes it when it has nothing else to
         // write. Told here, once the conduit's lock is released, because the writer's
@@ -11197,7 +11085,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // mark raised over an empty conduit, which costs the next sender an empty drain.
             #[cfg(feature = "transport-qos")]
             if priority == Priority::Control
-                && matches!(push, Ok(crate::transport_tx::UnicastPush::Pushed))
+                && matches!(pushed, Pushed::Written(Ok(PushOutcome::Pushed)))
             {
                 self.tx.conduits.leave_control_open();
             }
@@ -11217,12 +11105,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // sender that read the window open let go of its conduit before the stop's
             // drain, which waits for each conduit's lock.
             if !self.tx.conduits.caller_window_open() {
-                if let Some(link) = self.link.tx.hold() {
-                    link.tx_staged();
-                }
+                self.tell_staged(held);
             }
         }
-        match push {
+        match pushed {
             // R2923 — upstream's `handle_push_result`
             // (`io/zenoh-transport/src/unicast/universal/tx.rs` @ `if !pushed && !msg.is_droppable() {`):
             // a message that found no room is a congestion drop; a blocking one
@@ -11235,7 +11121,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // A probe is not that decision: it asked once and without waiting, so it did not
             // give up on a deadline. Nothing is counted and nothing is closed, and the message
             // is the caller's to send again when the link has room.
-            Ok(crate::transport_tx::UnicastPush::Congested) => {
+            // A lane held by another sender is a congestion drop, as no room is.
+            Pushed::NotTaken | Pushed::Written(Ok(PushOutcome::Congested | PushOutcome::Held)) => {
                 #[cfg(feature = "alloc")]
                 if probing {
                     return Ok(Dispatched::NoRoom);
@@ -11249,20 +11136,40 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 if !droppable && self.settle_blocking_expiry() == TxExpiry::Kept {
                     return Err(SendWireError::Expired);
                 }
+                // Answered as sent and on no wire: lost on the link it was for. A sender told of
+                // its drop above holds no message the session accepted.
+                #[cfg(feature = "link-loss-count")]
+                self.count_lost_message(wire_reliability, priority);
                 Ok(Dispatched::Sent)
             }
-            // A probe met a chain of fragments and sent nothing (see `UnicastPush::Chain`): not
-            // counted as a message sent and not a congestion drop, the message is the caller's.
+            // A blocking chain cut once some of it left, past the message's wait, is its expiry. A
+            // probe's never is: it waited for nothing, and its cut chain is `Congested` above.
+            Pushed::Written(Ok(PushOutcome::ChainExpired)) => {
+                #[cfg(feature = "transport-stats")]
+                self.count_congestion_drop(wire_reliability, priority, _count.class());
+                if self.settle_blocking_expiry() == TxExpiry::Kept {
+                    return Err(SendWireError::Expired);
+                }
+                #[cfg(feature = "link-loss-count")]
+                self.count_lost_message(wire_reliability, priority);
+                Ok(Dispatched::Sent)
+            }
+            // A probe met a chain of fragments and sent nothing (see `Pushed::ChainPutDown`):
+            // not counted as a message sent and not a congestion drop, the message is the caller's.
             #[cfg(all(feature = "transport-fragmentation", feature = "alloc"))]
-            Ok(crate::transport_tx::UnicastPush::Chain) => Ok(Dispatched::Chain),
+            Pushed::ChainPutDown => Ok(Dispatched::Chain),
             // Fixed-memory step S4 — a send the link lent no slot for was never
             // pushed: it is not an `n_msgs` message, as a congestion drop is not,
             // and the refusal was counted where it was raised (`TransportTx::refuse`).
             #[cfg(feature = "tx-lend-only")]
-            Err(refused @ SendWireError::LinkRefused(_)) => Err(refused),
-            // A typed refusal past the room check (the reassembly cap) keeps
-            // the count it had before R2923: only a congestion drop leaves it.
-            pushed => {
+            Pushed::Written(Err(refused @ SendWireError::LinkRefused(_))) => Err(refused),
+            // A typed refusal past the room check (the reassembly cap, or the message's body)
+            // keeps the count it had before R2923: only a congestion drop leaves it.
+            Pushed::Written(Ok(PushOutcome::Refused(refused))) => {
+                count_pushed();
+                Err(SendWireError::Codec(refused))
+            }
+            Pushed::Written(pushed) => {
                 count_pushed();
                 pushed.map(|_| Dispatched::Sent)
             }
@@ -11281,7 +11188,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// R311y835 — the walk is ASCENDING BY PRIORITY, and that ordering is the
     /// whole of wz's temporal priority. zenoh's transmission pipeline pulls
     /// `for prio in 0..NUM_PRIO` and returns the first conduit holding bytes
-    /// (`io/zenoh-transport/src/common/pipeline.rs`), so a RealTime batch
+    /// (`io/zenoh-transport/src/common/pipeline.rs` @
+    /// `for (prio, s_out) in self.stage_out.iter_mut().enumerate() {`), so a RealTime batch
     /// staged after a Background one still leaves the link first. Before this
     /// round wz held ONE frame and flushed it on every priority change, which
     /// made the wire order the ARRIVAL order: the ext_qos band was carried
@@ -11455,7 +11363,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             self.tx
                 .conduits
                 .close_and_drain(crate::transport_tx::WINDOW_REPLIES, || {
-                    if !self.tx.conduits.caller_window_open() && !self.tx.conduits.is_auto() {
+                    // A window the session's senders pace has no writer to pull what the hold
+                    // left, and the hold's end is the end of the replies' burst.
+                    if !self.tx.conduits.caller_window_open()
+                        && (!self.tx.conduits.is_auto() || self.tx.conduits.paced())
+                    {
                         self.flush_open_batch();
                     }
                 });
@@ -11503,6 +11415,86 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let _ = on;
     }
 
+    /// Open the link's window for good with this session's own senders as its writer, for a link
+    /// with no writer to pull what the session stages (`BoxedLinkDriver::set_idle_flush` answers
+    /// `false`): every network message joins its conduit's open frame, and the sender writes what
+    /// the window holds when the link was not written within
+    /// [`SENDER_QUIET_FLOOR_US`](crate::link::SENDER_QUIET_FLOOR_US) before it and the link
+    /// received something since, or the batching time limit has passed since. Otherwise it
+    /// leaves it there and, where nothing was owed before, calls `wake`, for the thread it wakes to
+    /// write it by [`Self::flush_paced`] within the batching time limit. A lone message and the
+    /// turn of a conversation so leave at once, and a burst or a one-way stream in few frames, as
+    /// upstream's pipeline batches what its producers stage while its writer is busy (`io/zenoh-transport/src/common/pipeline.rs` @
+    /// `if let Ok(mut g) = self.current.try_lock() {`).
+    ///
+    /// The first wake given is kept for the session's life, as a sender reads it under no lock.
+    /// [`Self::end_paced_window`] closes the window.
+    #[cfg(all(feature = "paced-window", target_has_atomic = "ptr"))]
+    pub fn pace_link_window(&self, wake: alloc::sync::Arc<dyn Fn() + Send + Sync>) {
+        self.tx.conduits.pace(wake);
+    }
+
+    /// Close the window [`Self::pace_link_window`] opened and write what it holds: each message
+    /// is written as it is sent from then on. Nothing where the window is not paced.
+    #[cfg(all(feature = "paced-window", target_has_atomic = "ptr"))]
+    pub fn end_paced_window(&self) {
+        if self.tx.conduits.paced() {
+            self.tx.conduits.end_pace(|| self.flush_open_batch());
+        }
+    }
+
+    /// Write what the senders of the paced window ([`Self::pace_link_window`]) left in it: the
+    /// turn of the thread its wake woke. Whether anything was owed. A conduit a sender holds now
+    /// is left as it is and owed again, which wakes the thread once more.
+    #[cfg(all(feature = "paced-window", target_has_atomic = "ptr"))]
+    pub fn flush_paced(&self) -> bool {
+        if !self.tx.conduits.paced_owed() {
+            return false;
+        }
+        self.tx
+            .conduits
+            .paced_written(self.clock.now_monotonic_us());
+        if !self.try_flush_open_batch() {
+            self.tx.conduits.owe_paced();
+        }
+        true
+    }
+
+    /// Tell whoever writes the link's window that a send left a frame in it: the link's writer,
+    /// woken to pull it, or, where the session's senders pace the window, this sender's own pace.
+    /// `held`: the message is a reply the face holds for its `Final`, which the hold's end writes.
+    #[cfg(all(feature = "transport-batching", wz_data_send))]
+    fn tell_staged(&self, held: bool) {
+        #[cfg(all(feature = "paced-window", target_has_atomic = "ptr"))]
+        if self.tx.conduits.paced() {
+            self.pace_staged(held);
+            return;
+        }
+        #[cfg(not(all(feature = "paced-window", target_has_atomic = "ptr")))]
+        let _ = held;
+        if let Some(link) = self.link.tx.hold() {
+            link.tx_staged();
+        }
+    }
+
+    /// The pace of a sender that left a frame in the window the session's senders write
+    /// ([`Self::pace_link_window`]): write what the window holds when the link is quiet and heard
+    /// something since its last write, or quiet for the batching time limit, else owe it to the
+    /// thread the window's wake wakes. A conduit another sender holds is that
+    /// sender's to come back to, so what it leaves is owed.
+    #[cfg(all(feature = "paced-window", target_has_atomic = "ptr", wz_data_send))]
+    fn pace_staged(&self, held: bool) {
+        let now_us = self.clock.now_monotonic_us();
+        let limit_us = self.params.tx_queue.batching_time_limit_us;
+        if !held && self.tx.conduits.paced_may_write(now_us, limit_us) {
+            self.tx.conduits.paced_written(now_us);
+            if self.try_flush_open_batch() {
+                return;
+            }
+        }
+        self.tx.conduits.owe_paced();
+    }
+
     /// Send every conduit's open batch frame now when only the link's window is open: the flush
     /// the link's writer runs when it has nothing to write (`BoxedLinkDriver::set_idle_flush`).
     /// [`Self::batch_flush`] without the typed answer a caller of `zp_batch_flush` is owed.
@@ -11526,6 +11518,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         crate::link::IdleFlush::Drained
     }
 
+    /// Offer each batch a conduit keeps because its link had no room to begin it, under that
+    /// conduit's lock taken only if free: what the drive does once its link may have written
+    /// the frame that stood in the way (`TxRoute::offer_kept`). Nothing where no link answered
+    /// so since, and nothing in a build whose links' places keep no batch.
+    pub fn offer_kept(&self) {
+        #[cfg(wz_link_keeps)]
+        self.route().offer_kept();
+    }
+
     /// R311jq — typed chokepoint entries: each hands its per-type body
     /// encoder (`crate::frame_encode::*_body`, the single home of the
     /// encode projection) to [`Self::dispatch_network_message_at`], which
@@ -11544,6 +11545,42 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             self.dispatch_network_message_at(DispatchStage::Fresh, message)
         })
         .map(|_| ())
+    }
+
+    /// [`Self::dispatch_push`] for the sends that build the Push they name themselves
+    /// ([`Self::send_push_literal`] and its kin), then the drain of an `express` one
+    /// ([`Self::flush_if_express`]): a Push the link's egress gate refuses is not sent, and
+    /// answers as one that was, as [`Self::send_network_message_qos`] answers it; one it gives a
+    /// QoS of its own is sent on that QoS's band and drained as its express flag says.
+    #[cfg(feature = "codec-push")]
+    #[cfg(feature = "alloc")]
+    fn dispatch_own_push(
+        &self,
+        priority: Priority,
+        push: crate::wire::PushOwned,
+        reliable: bool,
+        express: bool,
+    ) -> Result<(), SendWireError> {
+        #[cfg(wz_egress_qos)]
+        let (mut push, mut priority, mut express) = (push, priority, express);
+        #[cfg(wz_egress_gate)]
+        if self.judges_egress() {
+            let facts = crate::judged::JudgedFacts::of_push(&push, reliable);
+            match self.egress_verdict(&facts, EgressAsk::Admission) {
+                EgressVerdict::Refuse => return Ok(()),
+                EgressVerdict::Admit => {}
+                #[cfg(wz_egress_qos)]
+                EgressVerdict::AdmitWith(qos) => {
+                    crate::declare_ext_qos::set_push_qos(&mut push, qos)
+                        .map_err(SendWireError::Codec)?;
+                    priority = qos.priority();
+                    express = qos.is_express();
+                }
+            }
+        }
+        self.dispatch_push(priority, push, reliable)?;
+        self.flush_if_express(priority, express);
+        Ok(())
     }
 
     /// [`Self::dispatch_push`] at a given stage, borrowing the message: a probe that finds no
@@ -11673,7 +11710,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ///
     /// B5b-2 inhabits the Push arm (the publish data plane): `dispatch_push`
     /// mints the SN, frames, and batch-absorbs; then `express` drains the open
-    /// batch window (the `Self::flush_batch_if_express` parity, lifted here
+    /// batch window (the `Self::flush_if_express` parity, lifted here
     /// so a publish that routes through the seam stays transport-agnostic — it
     /// no longer reaches into the unicast action bundle for the flush). R311mu
     /// (B5b-2b-2) added the Request arm (the z_get initiator path; a Query
@@ -11739,6 +11776,62 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ))]
     #[cfg(feature = "alloc")]
     pub fn send_network_message_qos(
+        &self,
+        msg: crate::network_message::NetworkMessage,
+        reliable: bool,
+        express: bool,
+        priority: Priority,
+    ) -> Result<(), SendWireError> {
+        self.send_network_message_asked(msg, reliable, express, priority, EgressAsk::Admission)
+    }
+
+    /// [`Self::send_network_message_qos`] of a message the link's egress gate is asked of as
+    /// `ask` says: [`EgressAsk::Qos`] for one a send that did not wait offered the link before
+    /// ([`Self::try_send_network_message_asked`]), which found no room for it or found it a chain.
+    #[cfg(any(
+        feature = "codec-push",
+        feature = "codec-request",
+        feature = "codec-declare",
+        feature = "declare-interest",
+        feature = "codec-linkstate",
+        feature = "codec-response",
+        feature = "codec-response-final"
+    ))]
+    #[cfg(feature = "alloc")]
+    pub fn send_network_message_asked(
+        &self,
+        msg: crate::network_message::NetworkMessage,
+        reliable: bool,
+        express: bool,
+        priority: Priority,
+        ask: EgressAsk,
+    ) -> Result<(), SendWireError> {
+        // A message the link's egress gate refuses is consumed, as one the link sent; one it
+        // gives a QoS of its own leaves with it.
+        #[cfg(wz_egress_gate)]
+        let Some((msg, express, priority)) =
+            self.egress_judged_message(msg, reliable, express, priority, ask)?
+        else {
+            return Ok(());
+        };
+        #[cfg(not(wz_egress_gate))]
+        let _ = ask;
+        self.send_judged_message(msg, reliable, express, priority)
+    }
+
+    /// [`Self::send_network_message_asked`] of a message its link's egress gate was asked of
+    /// already, as it left the gate: nothing asks it again.
+    #[cfg(any(
+        feature = "codec-push",
+        feature = "codec-request",
+        feature = "codec-declare",
+        feature = "declare-interest",
+        feature = "codec-linkstate",
+        feature = "codec-response",
+        feature = "codec-response-final"
+    ))]
+    #[cfg(feature = "alloc")]
+    fn send_judged_message(
         &self,
         msg: crate::network_message::NetworkMessage,
         reliable: bool,
@@ -11816,6 +11909,53 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         express: bool,
         priority: Priority,
     ) -> Result<(), Unsent> {
+        self.try_send_network_message_asked(msg, reliable, express, priority, EgressAsk::Admission)
+    }
+
+    /// [`Self::try_send_network_message_qos`] of a message the link's egress gate is asked of as
+    /// `ask` says: [`EgressAsk::Qos`] for one the caller offered the link before, which had no
+    /// room for it then.
+    #[cfg(any(
+        feature = "codec-push",
+        feature = "codec-request",
+        feature = "codec-declare",
+        feature = "declare-interest",
+        feature = "codec-linkstate",
+        feature = "codec-response",
+        feature = "codec-response-final"
+    ))]
+    #[cfg(feature = "alloc")]
+    pub fn try_send_network_message_asked(
+        &self,
+        msg: &crate::network_message::NetworkMessage,
+        reliable: bool,
+        express: bool,
+        priority: Priority,
+        ask: EgressAsk,
+    ) -> Result<(), Unsent> {
+        // A message with no room is the caller's again, offered again as `ask` says. One the gate
+        // gives a QoS of its own leaves as a copy with it.
+        #[cfg(not(wz_egress_gate))]
+        let _ = ask;
+        #[cfg(wz_egress_qos)]
+        let rewritten;
+        #[cfg(wz_egress_qos)]
+        let (mut msg, mut express, mut priority) = (msg, express, priority);
+        #[cfg(wz_egress_gate)]
+        if self.judges_egress() {
+            let facts = crate::judged::JudgedFacts::of_message(msg, reliable);
+            match self.egress_verdict(&facts, ask) {
+                EgressVerdict::Refuse => return refused(msg).map_err(Unsent::Failed),
+                EgressVerdict::Admit => {}
+                #[cfg(wz_egress_qos)]
+                EgressVerdict::AdmitWith(qos) => {
+                    rewritten = with_qos(msg.clone(), qos).map_err(Unsent::Failed)?;
+                    msg = &rewritten;
+                    express = qos.is_express();
+                    priority = qos.priority();
+                }
+            }
+        }
         #[cfg(feature = "codec-push")]
         if let crate::network_message::NetworkMessage::Push(push) = msg {
             // The handoff transaction is opened before the message is built and given back
@@ -11955,8 +12095,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         // Every kind the waiting send has an arm for is probed above, under the same gate, so
         // what reaches here that send refuses too; it is asked all the same, so the two cannot
-        // drift apart.
-        self.send_network_message_qos(msg.clone(), reliable, express, priority)
+        // drift apart. The egress gate was asked above, so it is not asked again.
+        self.send_judged_message(msg.clone(), reliable, express, priority)
             .map_err(Unsent::Failed)
     }
 
@@ -12258,6 +12398,35 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             }))
     }
 
+    /// `msg` as the link's egress gate leaves it, asked as `ask` says, with the express flag and
+    /// the band it then leaves with, for a sender that asks the link for room before it sends
+    /// (`Self::try_reserve_wire_frames`): the send under that room asks the gate nothing
+    /// ([`Self::send_network_message_reserved_chain`]), so the room is asked for the message as
+    /// the gate leaves it and on the band the gate names. `None` where the gate refuses it, or the
+    /// refusal its sender is told; the message as it came where the build has no gate or the link
+    /// none installed.
+    #[cfg(feature = "codec-push")]
+    #[cfg(feature = "alloc")]
+    pub fn egress_judged_for_room(
+        &self,
+        msg: crate::network_message::NetworkMessage,
+        reliable: bool,
+        express: bool,
+        priority: Priority,
+        ask: EgressAsk,
+    ) -> Result<Option<(crate::network_message::NetworkMessage, bool, Priority)>, SendWireError>
+    {
+        #[cfg(wz_egress_gate)]
+        {
+            self.egress_judged_message(msg, reliable, express, priority, ask)
+        }
+        #[cfg(not(wz_egress_gate))]
+        {
+            let _ = (reliable, ask);
+            Ok(Some((msg, express, priority)))
+        }
+    }
+
     /// [`Self::send_network_message_reserved`] for a sender whose `room` covers every frame the
     /// message leaves in ([`Self::try_reserve_wire_frames`] of [`Self::wire_frames_of`]): the
     /// fragments after the first ask for no room either, so the chain never waits for room its
@@ -12397,7 +12566,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let handoff = self.route().with_conduit_link(
             crate::reliability::Reliability::from_reliable_bool(reliable),
             self.conduit_priority(route),
-            |link| R::with_mutex_mut(&link.shm_tx, |slot| slot.clone()),
+            |link| link.shm_handoff(),
         )?;
         let mut transaction = handoff.begin(crate::put_payload::priority_band(extensions));
         for descriptor in descriptors {
@@ -12459,7 +12628,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         match msg {
             // Push data-plane arm (B5b-2): mint SN + frame + batch-absorb,
             // then `express` drains the open batch window (the
-            // flush_batch_if_express parity).
+            // flush_if_express parity).
             #[cfg(feature = "codec-push")]
             crate::network_message::NetworkMessage::Push(push) => {
                 self.dispatch_push(priority, *push, reliable)?;
@@ -12640,7 +12809,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         declare: &crate::transport_profile::owned::DeclareOwned,
         reliable: bool,
     ) -> Result<Dispatched, SendWireError> {
-        crate::owned_send::declare(declare, reliable, |message| {
+        crate::owned_send::declare(declare, self.declare_form(), reliable, |message| {
             self.dispatch_network_message_at(stage, message)
         })
     }
@@ -12672,13 +12841,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         )
     ))]
     fn dispatch_declare_lent(&self, what: &LentDeclaration<'_>) -> Result<(), SendWireError> {
+        let written = what.written_as(self.declare_form());
         self.dispatch_network_message_at(
             DispatchStage::Fresh,
             crate::transport_tx::OutboundMessage::declaration(
-                what.qos(),
+                written.qos(),
                 true,
-                crate::transport_tx::size_hint(|| what.encoded_len()),
-                as_encoder(&|sink| crate::tx_buf::WireWrite::write_wire(what, sink)),
+                crate::transport_tx::size_hint(|| written.encoded_len()),
+                as_encoder(&|sink| crate::tx_buf::WireWrite::write_wire(&written, sink)),
             ),
         )
         .map(|_| ())
@@ -12720,6 +12890,39 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         crate::owned_send::oam(oam, reliable, |message| {
             self.dispatch_network_message_at(stage, message)
         })
+    }
+
+    /// Send the link-state OAM that carries `list`, the bytes of an encoded `LinkStateList`,
+    /// written from its parts into the frame ([`crate::linkstate_oam::LinkstateOamOf`]): the
+    /// message and the frame [`Self::send_network_message`] writes of the OAM
+    /// [`crate::linkstate_oam::build_linkstate_oam_owned`] builds of that list, with no message
+    /// built and nothing taken from the heap for one. The link's egress gate is asked of it as it
+    /// is of that send, and a list the gate refuses is consumed as one the link sent.
+    #[cfg(all(feature = "codec-linkstate", feature = "codec-push"))]
+    #[cfg(feature = "alloc")]
+    pub fn send_linkstate_list(&self, list: &[u8], reliable: bool) -> Result<(), SendWireError> {
+        let oam = crate::linkstate_oam::LinkstateOamOf::new(list).map_err(SendWireError::Codec)?;
+        #[cfg(wz_egress_gate)]
+        if self.judges_egress()
+            && !self.egress_gate_admits(&crate::judged::JudgedFacts::of_sent(
+                crate::judged::JudgedKind::Oam,
+                None,
+                reliable,
+            ))
+        {
+            return Ok(());
+        }
+        let encode = |sink: &mut crate::tx_buf::TxSink<'_>| oam.encode(sink);
+        self.dispatch_network_message_at(
+            DispatchStage::Fresh,
+            crate::transport_tx::OutboundMessage::oam(
+                oam.qos(),
+                reliable,
+                crate::transport_tx::size_hint(|| oam.encoded_len()),
+                as_encoder(&encode),
+            ),
+        )
+        .map(|_| ())
     }
 
     /// See [`Self::dispatch_push`].
@@ -12922,23 +13125,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// express-flagged message is encoded into the open batch like any
     /// other, then the whole frame is flushed immediately (`tx.c`
     /// `_z_transport_tx_get_express_status` arm calls
-    /// `_z_transport_tx_flush_buffer` right after the encode). The
-    /// `send_push_*_with_meta_*` senders call this after their dispatch;
-    /// the express bit is only derivable where QoS metadata exists, which
-    /// today is the Push metadata path. `priority` is the band the sender
+    /// `_z_transport_tx_flush_buffer` right after the encode).
+    /// [`Self::dispatch_own_push`] calls this after its dispatch, with the
+    /// flag of the QoS the Push left with. `priority` is the band the sender
     /// dispatched on; the drain is `Self::flush_express`'s.
     #[cfg(all(feature = "alloc", feature = "codec-push"))]
-    fn flush_batch_if_express(&self, priority: Priority, meta: &PushMetadata) {
+    fn flush_if_express(&self, priority: Priority, express: bool) {
         #[cfg(feature = "transport-batching")]
-        if meta
-            .qos
-            .as_ref()
-            .is_some_and(crate::sample::QosLevel::is_express)
-        {
+        if express {
             self.flush_express(priority);
         }
         #[cfg(not(feature = "transport-batching"))]
-        let _ = (priority, meta);
+        let _ = (priority, express);
     }
 
     /// R239 — outbound `Request.request_id` generator. Returns the
@@ -13252,22 +13450,133 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         qos: Option<crate::sample::QosLevel>,
         send: SendAs,
     ) -> Option<Result<(), SendWireError>> {
+        #[cfg(wz_egress_gate)]
+        let meta = crate::metadata::PushMetadata {
+            qos,
+            ..Default::default()
+        };
+        #[cfg(wz_egress_gate)]
+        let mut overwritten = None;
+        #[cfg(wz_egress_gate)]
+        let Some((parts, send)) = self.egress_judged_push(
+            key,
+            PushParts {
+                kind: crate::sample::SampleKind::Put,
+                value,
+                meta: &meta,
+                head: None,
+            },
+            send,
+            EgressAsk::Admission,
+            &mut overwritten,
+        ) else {
+            return Some(Ok(()));
+        };
+        #[cfg(wz_egress_gate)]
+        let qos = parts.meta.qos;
         self.send_push_at(DispatchStage::Fresh, key, value, qos, PushForm::Plain, send)
             .map(|sent| sent.map(|_| ()))
+    }
+
+    /// `parts` and `send` as the link's egress gate leaves the publication they hold on `key`,
+    /// asked as `ask` says: as they came where it admits it; with the QoS it gives in place of
+    /// the publisher's, the metadata that carries it written into `overwritten`, and that QoS's
+    /// express flag and band; none where it refuses it.
+    #[cfg(all(wz_egress_gate, feature = "codec-push", feature = "alloc"))]
+    fn egress_judged_push<'p>(
+        &self,
+        key: crate::named_key::NamedKey<'_>,
+        parts: PushParts<'p>,
+        send: SendAs,
+        ask: EgressAsk,
+        #[cfg_attr(not(wz_egress_qos), allow(unused_variables))] overwritten: &'p mut Option<
+            crate::metadata::PushMetadata<'p>,
+        >,
+    ) -> Option<(PushParts<'p>, SendAs)> {
+        match self.push_verdict(key, &parts, send, ask) {
+            EgressVerdict::Refuse => None,
+            EgressVerdict::Admit => Some((parts, send)),
+            #[cfg(wz_egress_qos)]
+            EgressVerdict::AdmitWith(qos) => {
+                let meta = overwritten.insert(crate::metadata::PushMetadata {
+                    qos: Some(qos),
+                    ..parts.meta.clone()
+                });
+                Some((
+                    PushParts { meta, ..parts },
+                    SendAs {
+                        express: qos.is_express(),
+                        priority: qos.priority(),
+                        ..send
+                    },
+                ))
+            }
+        }
+    }
+
+    /// What the link's egress gate answers of the publication `parts` hold on `key`, sent as
+    /// `send` says, asked as `ask` says: asked whole by each send that offers it to the link but
+    /// the one that follows its probe (`Self::spent_push_qos`), which asks its QoS alone, and
+    /// never of one this link's sends leave to the owned message (a key the link rewrites), which
+    /// the owned send asks. A link with no gate admits it.
+    #[cfg(all(wz_egress_gate, feature = "codec-push", feature = "alloc"))]
+    fn push_verdict(
+        &self,
+        key: crate::named_key::NamedKey<'_>,
+        parts: &PushParts<'_>,
+        send: SendAs,
+        ask: EgressAsk,
+    ) -> EgressVerdict {
+        if !self.judges_egress() || self.rewrites_originated_keys() {
+            return EgressVerdict::Admit;
+        }
+        let arm = match parts.kind {
+            crate::sample::SampleKind::Put => crate::judged::DataArm::Put,
+            crate::sample::SampleKind::Del => crate::judged::DataArm::Delete,
+        };
+        let literal = crate::judged::JudgedKey::Wire {
+            id: 0,
+            suffix: Some(key.text()),
+            senders: false,
+        };
+        let facts = crate::judged::JudgedFacts::of_sent(
+            crate::judged::JudgedKind::Push(arm),
+            Some(literal),
+            send.reliable,
+        )
+        .carrying(
+            push_qos(parts.meta.qos),
+            parts.value.len(),
+            parts.meta.attachment.unwrap_or_default(),
+        );
+        self.egress_verdict(&facts, ask)
     }
 
     /// The caller's own send of the Put or the Del `parts` hold, on `key`, in the one form its
     /// parts are written in ([`PushParts::takes_head`] says when that is its publisher's head),
     /// as `Self::send_push_at` says; the congestion control waits for room as the session's
     /// queue profile says. `None`, with nothing sent, where the owned message is what goes out
-    /// ([`crate::lent_push::LENT_PUBLICATION_MAY_DECLINE`]), which the caller then sends.
+    /// ([`crate::lent_push::LENT_PUBLICATION_MAY_DECLINE`]), which the caller then sends. The
+    /// link's egress gate is asked as `ask` says: [`EgressAsk::Qos`] for a message a probe of it
+    /// already offered the link ([`Self::probe_push_qos`]).
     #[cfg(all(feature = "codec-push", feature = "alloc"))]
     pub fn send_push_qos(
         &self,
         key: crate::named_key::NamedKey<'_>,
         parts: PushParts<'_>,
         send: SendAs,
+        ask: EgressAsk,
     ) -> Option<Result<(), SendWireError>> {
+        #[cfg(wz_egress_gate)]
+        parts.form(key)?;
+        #[cfg(wz_egress_gate)]
+        let mut overwritten = None;
+        #[cfg(wz_egress_gate)]
+        let Some((parts, send)) = self.egress_judged_push(key, parts, send, ask, &mut overwritten) else {
+            return Some(Ok(()));
+        };
+        #[cfg(not(wz_egress_gate))]
+        let _ = ask;
         let form = parts.form(key)?;
         self.send_push_at(
             DispatchStage::Fresh,
@@ -13291,6 +13600,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         parts: PushParts<'_>,
         send: SendAs,
     ) -> Option<Result<Probed, SendWireError>> {
+        #[cfg(wz_egress_gate)]
+        parts.form(key)?;
+        #[cfg(wz_egress_gate)]
+        let mut overwritten = None;
+        #[cfg(wz_egress_gate)]
+        let Some((parts, send)) =
+            self.egress_judged_push(key, parts, send, EgressAsk::Admission, &mut overwritten)
+        else {
+            return Some(Ok(Probed::Sent));
+        };
         let form = parts.form(key)?;
         let probed = self.send_push_at(
             DispatchStage::Probe,
@@ -13333,6 +13652,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         parts: PushParts<'_>,
         send: SendAs,
     ) -> Option<Result<Probed, SendWireError>> {
+        #[cfg(wz_egress_gate)]
+        parts.form(key)?;
+        #[cfg(wz_egress_gate)]
+        let mut overwritten = None;
+        #[cfg(wz_egress_gate)]
+        let Some((parts, send)) =
+            self.egress_judged_push(key, parts, send, EgressAsk::Admission, &mut overwritten)
+        else {
+            return Some(Ok(Probed::Sent));
+        };
         let form = parts.form(key)?;
         self.send_push_at(
             DispatchStage::Probe,
@@ -13357,6 +13686,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         parts: PushParts<'_>,
         send: SendAs,
     ) -> Option<Result<(), SendWireError>> {
+        // The gate is asked the QoS alone: the probe that offered it first asked whether it leaves
+        // (`Self::probe_push_qos`), and a rule that keeps what it admitted would refuse it here.
+        #[cfg(wz_egress_qos)]
+        parts.form(key)?;
+        #[cfg(wz_egress_qos)]
+        let mut overwritten = None;
+        #[cfg(wz_egress_qos)]
+        let Some((parts, send)) =
+            self.egress_judged_push(key, parts, send, EgressAsk::Qos, &mut overwritten)
+        else {
+            return Some(Ok(()));
+        };
         let form = parts.form(key)?;
         self.send_push_at(
             DispatchStage::Spent,
@@ -13375,14 +13716,26 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// counted as dropped and nothing closed, where [`Self::try_send_push_qos`] waits for a stack
     /// as the caller's own send does. What a publish that states an admission retry offers each
     /// link on each pass (`crate::admission_retry::RetryPasses`): a frame it would otherwise wait
-    /// for and drop is offered again on the next pass.
+    /// for and drop is offered again on the next pass, asking the link's egress gate as `ask`
+    /// says: [`EgressAsk::Admission`] on the first pass, [`EgressAsk::Qos`] on each after it.
     #[cfg(all(feature = "codec-push", feature = "alloc"))]
     pub fn offer_push_qos(
         &self,
         key: crate::named_key::NamedKey<'_>,
         parts: PushParts<'_>,
         send: SendAs,
+        ask: EgressAsk,
     ) -> Option<Result<Probed, SendWireError>> {
+        #[cfg(wz_egress_gate)]
+        parts.form(key)?;
+        #[cfg(wz_egress_gate)]
+        let mut overwritten = None;
+        #[cfg(wz_egress_gate)]
+        let Some((parts, send)) = self.egress_judged_push(key, parts, send, ask, &mut overwritten) else {
+            return Some(Ok(Probed::Sent));
+        };
+        #[cfg(not(wz_egress_gate))]
+        let _ = ask;
         let form = parts.form(key)?;
         self.send_push_at(
             DispatchStage::Probe,
@@ -13422,6 +13775,35 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // (`transport-stats`) count it as the owned message of the same parts.
         #[cfg(all(feature = "codec-push", feature = "tx-lend-only"))]
         {
+            // A Put the link's egress gate refuses is not sent, and answers as one that was.
+            #[cfg(wz_egress_gate)]
+            if self.judges_egress() {
+                let facts = crate::judged::JudgedFacts::of_sent(
+                    crate::judged::JudgedKind::Push(crate::judged::DataArm::Put),
+                    Some(crate::judged::JudgedKey::Wire {
+                        id: 0,
+                        suffix: Some(keyexpr_suffix),
+                        senders: false,
+                    }),
+                    reliable,
+                )
+                .carrying(crate::sample::QosLevel::DEFAULT, value.len(), &[]);
+                match self.egress_verdict(&facts, EgressAsk::Admission) {
+                    EgressVerdict::Refuse => return Ok(()),
+                    EgressVerdict::Admit => {}
+                    // The borrowed Put carries no QoS, so one the gate gives goes as the owned
+                    // Put, written with it.
+                    #[cfg(wz_egress_qos)]
+                    EgressVerdict::AdmitWith(qos) => {
+                        let mut push = build_push_literal(keyexpr_suffix, value)?;
+                        crate::declare_ext_qos::set_push_qos(&mut push, qos)
+                            .map_err(SendWireError::Codec)?;
+                        self.dispatch_push(qos.priority(), push, reliable)?;
+                        self.flush_if_express(qos.priority(), qos.is_express());
+                        return Ok(());
+                    }
+                }
+            }
             #[cfg(feature = "transport-stats")]
             let class = self.stats_keys_of(
                 crate::network_message::named_put_stats_class(keyexpr_suffix, value.len()),
@@ -13453,7 +13835,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(all(feature = "codec-push", not(feature = "tx-lend-only")))]
         {
             let push = build_push_literal(keyexpr_suffix, value)?;
-            self.dispatch_push(priority, push, reliable)?;
+            self.dispatch_own_push(priority, push, reliable, false)?;
             Ok(())
         }
         #[cfg(not(feature = "codec-push"))]
@@ -13514,6 +13896,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 let keys = &mut facts.own_keyexprs;
                 keys.sent_declaration(mapping_id, suffix)
             });
+            // Kept for the link's egress gate too, which reads a key named by this id as the
+            // literal it was declared for, whoever keeps the session's table.
+            #[cfg(wz_egress_gate)]
+            if self.judges_egress() {
+                self.with_facts(|facts| {
+                    let _ = facts.egress_keys.record(mapping_id, suffix);
+                });
+            }
             Ok(())
         }
         #[cfg(not(feature = "declare-keyexpr"))]
@@ -13557,6 +13947,44 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
+    /// Whether the declaration of `key` as `mapping_id` is kept off this link's wire
+    /// ([`crate::shared_key_ids::LinkKeys::withholds_declaration`]), the peer's role read in the
+    /// hold that reads the link's keys, as [`Self::key_wire_on_link`] reads it. Only the frame is
+    /// withheld: the session records the declaration as it records any, so the key still resolves
+    /// by its id here and a replay to another peer judges it again.
+    #[cfg(feature = "declare-keyexpr")]
+    fn withholds_declaration(&self, mapping_id: crate::wire_id::ExprId, key: &str) -> bool {
+        #[cfg(feature = "shared-key-ids")]
+        {
+            self.with_facts(|facts| {
+                let to_router = facts.handshake.peer_whatami == Some(0);
+                facts
+                    .link_keys
+                    .withholds_declaration(mapping_id, key, to_router)
+            })
+        }
+        #[cfg(not(feature = "shared-key-ids"))]
+        {
+            let _ = (mapping_id, key);
+            false
+        }
+    }
+
+    /// Whether the retraction of `mapping_id` is kept off this link's wire: its declaration was
+    /// ([`Self::withholds_declaration`]).
+    #[cfg(all(feature = "declare-keyexpr", feature = "declare-undeclare"))]
+    fn withholds_retraction(&self, mapping_id: crate::wire_id::ExprId) -> bool {
+        #[cfg(feature = "shared-key-ids")]
+        {
+            self.with_facts(|facts| facts.link_keys.withholds_retraction(mapping_id))
+        }
+        #[cfg(not(feature = "shared-key-ids"))]
+        {
+            let _ = mapping_id;
+            false
+        }
+    }
+
     /// The frame of a keyexpr declaration, gated and dispatched — the part
     /// [`Self::send_declare_keyexpr`] and [`Self::resend_declare_keyexpr`]
     /// share, so a declaration the second sends is byte for byte what the first
@@ -13581,6 +14009,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // sends it.
         #[cfg(feature = "outbound-key-canon")]
         self.params.key_gate.judge(suffix)?;
+        // After the key gate, so a key it refuses is refused whatever the link's form.
+        if self.withholds_declaration(declared.get(), suffix) {
+            return Ok(());
+        }
         // A lend-only session writes it from its parts, unless a namespace is to decorate the key
         // (below), which is done to the owned declaration.
         #[cfg(feature = "tx-lend-only")]
@@ -13592,7 +14024,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 })
                 .map_err(SendDeclareError::from);
         }
-        let declare = build_declare_kexpr(declared.get(), suffix)?;
+        let declare = build_declare_kexpr(self.declare_form(), declared.get(), suffix)?;
         // §5.21 routing-namespace — bake the namespace into the wire alias
         // DEFINITION (this is a direct `dispatch_declare`, below the egress
         // arm). The peer registers `id -> <ns>/<suffix>`, so a later aliased
@@ -13633,7 +14065,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(all(feature = "codec-push", feature = "alloc"))]
         {
             let push = build_push_aliased(mapping_id, suffix, value)?;
-            self.dispatch_push(Priority::DEFAULT, push, reliable)?;
+            self.dispatch_own_push(Priority::DEFAULT, push, reliable, false)?;
             Ok(())
         }
         #[cfg(not(all(feature = "codec-push", feature = "alloc")))]
@@ -13680,7 +14112,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(all(feature = "codec-push", feature = "alloc"))]
         {
             let push = build_push_del_literal(keyexpr_suffix)?;
-            self.dispatch_push(Priority::DEFAULT, push, reliable)?;
+            self.dispatch_own_push(Priority::DEFAULT, push, reliable, false)?;
             Ok(())
         }
         #[cfg(not(feature = "codec-push"))]
@@ -13707,7 +14139,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(all(feature = "codec-push", feature = "alloc"))]
         {
             let push = build_push_del_aliased(mapping_id, suffix)?;
-            self.dispatch_push(Priority::DEFAULT, push, reliable)?;
+            self.dispatch_own_push(Priority::DEFAULT, push, reliable, false)?;
             Ok(())
         }
         #[cfg(not(all(feature = "codec-push", feature = "alloc")))]
@@ -13735,8 +14167,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(feature = "codec-push")]
         {
             let push = build_push_literal_with_meta(keyexpr_suffix, value, meta)?;
-            self.dispatch_push(Priority::DEFAULT, push, reliable)?;
-            self.flush_batch_if_express(Priority::DEFAULT, meta);
+            self.dispatch_own_push(Priority::DEFAULT, push, reliable, meta.is_express())?;
             Ok(())
         }
         #[cfg(not(feature = "codec-push"))]
@@ -13759,8 +14190,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(feature = "codec-push")]
         {
             let push = build_push_aliased_with_meta(mapping_id, suffix, value, meta)?;
-            self.dispatch_push(Priority::DEFAULT, push, reliable)?;
-            self.flush_batch_if_express(Priority::DEFAULT, meta);
+            self.dispatch_own_push(Priority::DEFAULT, push, reliable, meta.is_express())?;
             Ok(())
         }
         #[cfg(not(feature = "codec-push"))]
@@ -13785,8 +14215,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(feature = "codec-push")]
         {
             let push = build_push_del_literal_with_meta(keyexpr_suffix, meta)?;
-            self.dispatch_push(Priority::DEFAULT, push, reliable)?;
-            self.flush_batch_if_express(Priority::DEFAULT, meta);
+            self.dispatch_own_push(Priority::DEFAULT, push, reliable, meta.is_express())?;
             Ok(())
         }
         #[cfg(not(feature = "codec-push"))]
@@ -13809,8 +14238,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(feature = "codec-push")]
         {
             let push = build_push_del_aliased_with_meta(mapping_id, suffix, meta)?;
-            self.dispatch_push(Priority::DEFAULT, push, reliable)?;
-            self.flush_batch_if_express(Priority::DEFAULT, meta);
+            self.dispatch_own_push(Priority::DEFAULT, push, reliable, meta.is_express())?;
             Ok(())
         }
         #[cfg(not(feature = "codec-push"))]
@@ -13841,6 +14269,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let _ = complete;
         #[cfg(any(not(feature = "alloc"), feature = "tx-lend-only"))]
         {
+            // A namespace decorates the key, which is done to the owned declaration.
+            #[cfg(feature = "routing-namespace")]
+            if self.rewrites_originated_keys() {
+                return self.send_owned_declaration(kind, id, key, complete);
+            }
+            // A declaration the link's egress gate refuses is consumed, and kept for no replay.
+            #[cfg(wz_egress_gate)]
+            if self.declaration_refused(kind, key) {
+                return Ok(());
+            }
             key.check_outbound(self.params.key_gate)?;
             let (mapping_id, suffix) = (key.wire().id(), key.wire().suffix());
             let what = match kind {
@@ -13893,13 +14331,63 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
         {
-            match kind {
-                #[cfg(feature = "declare-subscriber")]
-                DeclaredKind::Subscriber => self.send_declare_subscriber(id, key),
-                #[cfg(feature = "declare-queryable")]
-                DeclaredKind::Queryable => self.send_declare_queryable(id, key, complete),
-                #[cfg(feature = "declare-token")]
-                DeclaredKind::Token => self.send_declare_token(id, key),
+            self.send_owned_declaration(kind, id, key, complete)
+        }
+    }
+
+    /// Declare the entity `id` of `kind` on `key` by its owned declaration, recorded for the
+    /// reconnect replay and sent: the heap form's one send of every entity's declaration, and a
+    /// lend-only session's where a namespace decorates the key. The cache keeps the key as the
+    /// session holds it; the declaration on the wire is decorated
+    /// ([`Self::namespace_egress_declare`]), as upstream's `Namespace` decorates every
+    /// declaration its face sends
+    /// (`zenoh/src/net/routing/namespace.rs` @
+    /// `fn send_declare(&self, msg: &mut zenoh_protocol::network::Declare) {`).
+    #[cfg(all(
+        feature = "alloc",
+        any(not(feature = "tx-lend-only"), feature = "routing-namespace"),
+        any(
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token"
+        )
+    ))]
+    fn send_owned_declaration(
+        &self,
+        kind: DeclaredKind,
+        id: crate::wire_id::EntityId,
+        key: crate::named_key::NamedKey<'_>,
+        complete: bool,
+    ) -> Result<(), SendDeclareError> {
+        #[cfg(not(feature = "declare-queryable"))]
+        let _ = complete;
+        // A declaration the link's egress gate refuses is consumed, and kept for no replay.
+        #[cfg(wz_egress_gate)]
+        if self.declaration_refused(kind, key) {
+            return Ok(());
+        }
+        let (mapping_id, suffix) = (key.wire().id(), key.wire().suffix());
+        let send = |declare: crate::transport_profile::owned::DeclareOwned| -> Result<(), SendDeclareError> {
+            #[cfg(feature = "routing-namespace")]
+            let declare = self.namespace_egress_declare(declare)?;
+            self.dispatch_declare(declare, /*reliable=*/ true)
+                .map_err(SendDeclareError::from)
+        };
+        match kind {
+            #[cfg(feature = "declare-subscriber")]
+            DeclaredKind::Subscriber => {
+                let declare = self.prepare_declare_subscriber(id, key)?;
+                self.declare_subscriber_recorded(id, mapping_id, suffix, || send(declare))
+            }
+            #[cfg(feature = "declare-queryable")]
+            DeclaredKind::Queryable => {
+                let declare = self.prepare_declare_queryable(id, key, complete)?;
+                self.declare_queryable_recorded(id, mapping_id, suffix, complete, || send(declare))
+            }
+            #[cfg(feature = "declare-token")]
+            DeclaredKind::Token => {
+                let declare = self.prepare_declare_token(id, key)?;
+                self.declare_token_recorded(id, mapping_id, suffix, || send(declare))
             }
         }
     }
@@ -13908,8 +14396,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// declaration's id and the rest of the key) when its declaration asked to: the one send of
     /// every entity's retraction. The reconnect replay's entry is dropped with it, and a
     /// retraction of an entry a paced replay had not told is not sent. A lend-only session writes
-    /// it from its parts; any other sends its kind's owned retraction. No error channel: a
-    /// transport-down refusal drops it as the dead link would.
+    /// it from its parts; any other sends its kind's owned retraction. What its send came to: `Ok`
+    /// for one consumed with nothing to send (its gate refused it, a paced replay never told its
+    /// declaration), and the link's refusal otherwise, `SendWireError::NoRoom` for a link with no
+    /// room for it now, which its caller sends again once the link has room.
     #[cfg(any(
         feature = "declare-subscriber",
         feature = "declare-queryable",
@@ -13920,10 +14410,46 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         kind: DeclaredKind,
         id: u64,
         names: Option<(crate::wire_id::ExprId, &str)>,
-    ) {
+    ) -> Result<(), SendWireError> {
+        // Judged by the key it names, before anything of it is sent or forgotten. A retraction
+        // that names none is not asked: upstream's egress judges a retraction by its declaration's
+        // key, which this link does not keep, and the declaration was judged by that key on its
+        // way out, so the peer holds none the retraction could take back that the gate refused.
+        #[cfg(wz_egress_gate)]
+        if let (true, Some((mapping_id, suffix))) = (self.judges_egress(), names) {
+            let facts = crate::judged::JudgedFacts::of_sent(
+                crate::judged::JudgedKind::Declare {
+                    arm: kind.judged_arm(),
+                    undeclare: true,
+                },
+                sent_key(mapping_id, Some(suffix).filter(|rest| !rest.is_empty())),
+                true,
+            );
+            if !self.egress_gate_admits(&facts) {
+                return Ok(());
+            }
+        }
         #[cfg(all(feature = "tx-lend-only", feature = "declare-undeclare"))]
         {
-            let emit = || {
+            let emit = || -> Result<(), SendWireError> {
+                // The key a queryable's retraction names is decorated by a namespace, which is
+                // done to the owned retraction (`namespace::apply_egress_declare`); the
+                // retractions of the other kinds go undecorated, as upstream's do.
+                #[cfg(all(feature = "routing-namespace", feature = "declare-queryable"))]
+                if let (DeclaredKind::Queryable, Some((mapping_id, suffix)), true) =
+                    (kind, names, self.rewrites_originated_keys())
+                {
+                    // A key that cannot be named goes by the id alone, as the heap form's does.
+                    let declare = build_undeclare_queryable_on_wire(
+                        self.declare_form(),
+                        id,
+                        mapping_id,
+                        suffix,
+                    )
+                    .and_then(|declare| self.namespace_egress_declare(declare))
+                    .unwrap_or_else(|_| build_undeclare_queryable(self.declare_form(), id));
+                    return self.dispatch_declare(declare, /*reliable=*/ true);
+                }
                 let mut body = crate::lent_control::NamedKeyexpr::empty();
                 let key = self.named_key_body(&mut body, names);
                 let what = match kind {
@@ -13934,16 +14460,22 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     #[cfg(feature = "declare-token")]
                     DeclaredKind::Token => LentDeclaration::UndeclareToken { id, key },
                 };
-                let _ = self.dispatch_declare_lent(&what);
+                self.dispatch_declare_lent(&what)
             };
-            let _ = match kind {
+            // A retraction a paced replay never told the declaration of is not sent.
+            match kind {
                 #[cfg(feature = "declare-subscriber")]
-                DeclaredKind::Subscriber => self.retract_subscriber_recorded(id, emit),
+                DeclaredKind::Subscriber => {
+                    self.retract_subscriber_recorded(id, names.is_some(), emit)
+                }
                 #[cfg(feature = "declare-queryable")]
-                DeclaredKind::Queryable => self.retract_queryable_recorded(id, emit),
+                DeclaredKind::Queryable => {
+                    self.retract_queryable_recorded(id, names.is_some(), emit)
+                }
                 #[cfg(feature = "declare-token")]
-                DeclaredKind::Token => self.retract_token_recorded(id, emit),
-            };
+                DeclaredKind::Token => self.retract_token_recorded(id, names.is_some(), emit),
+            }
+            .unwrap_or(Ok(()))
         }
         #[cfg(not(all(feature = "tx-lend-only", feature = "declare-undeclare")))]
         {
@@ -14014,24 +14546,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             not(feature = "tx-lend-only")
         ))]
         {
-            let (keyexpr_mapping_id, keyexpr_suffix) = (key.wire().id(), key.wire().suffix());
-            // R311ou — build half (R300 pico-safety gate + envelope) is the
-            // shared `prepare_declare_subscriber` SSOT, also called by the
-            // seam-routed `Session::declare_subscriber`; this wrapper keeps the
-            // dispatch + reconnect-cache half (byte-stable-wire test callers +
-            // any direct low-level caller).
-            let declare = self.prepare_declare_subscriber(subscriber_id, key)?;
-            // A4 — record for post-reconnect replay (pico `_z_cache_declaration` on
-            // `_Z_RES_OK`) and send, as one step.
-            self.declare_subscriber_recorded(
-                subscriber_id,
-                keyexpr_mapping_id,
-                keyexpr_suffix,
-                || {
-                    self.dispatch_declare(declare, /*reliable=*/ true)
-                        .map_err(SendDeclareError::from)
-                },
-            )
+            // The build half is the shared `prepare_declare_subscriber`, which the seam-routed
+            // `Session::declare_subscriber` calls too; the owned send records the declaration
+            // for the reconnect replay (pico `_z_cache_declaration` on `_Z_RES_OK`) and sends it.
+            self.send_owned_declaration(DeclaredKind::Subscriber, subscriber_id, key, false)
         }
         #[cfg(not(feature = "declare-subscriber"))]
         {
@@ -14083,27 +14601,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             not(feature = "tx-lend-only")
         ))]
         {
-            let (keyexpr_mapping_id, keyexpr_suffix) = (key.wire().id(), key.wire().suffix());
-            // R311ow — build half (R300 pico-safety gate + envelope) is the
-            // shared `prepare_declare_queryable` SSOT, also called by the
-            // seam-routed `Session::declare_queryable`; this wrapper keeps the
-            // dispatch + reconnect-cache half (byte-stable-wire test callers +
-            // any direct low-level caller). Mirror of the declare-subscriber
-            // split landed in R311ou.
-            let declare = self.prepare_declare_queryable(queryable_id, key, complete)?;
-            // A4 — record for post-reconnect replay (pico `_z_cache_declaration` on
-            // `_Z_RES_OK`), carrying `complete` so a complete queryable survives the replay,
-            // and send, as one step.
-            self.declare_queryable_recorded(
-                queryable_id,
-                keyexpr_mapping_id,
-                keyexpr_suffix,
-                complete,
-                || {
-                    self.dispatch_declare(declare, /*reliable=*/ true)
-                        .map_err(SendDeclareError::from)
-                },
-            )
+            // See `send_declare_subscriber`: the record carries `complete`, so a complete
+            // queryable survives the replay.
+            self.send_owned_declaration(DeclaredKind::Queryable, queryable_id, key, complete)
         }
         #[cfg(not(feature = "declare-queryable"))]
         {
@@ -14159,14 +14659,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             not(feature = "tx-lend-only")
         ))]
         {
-            let (keyexpr_mapping_id, keyexpr_suffix) = (key.wire().id(), key.wire().suffix());
-            let declare = self.prepare_declare_token(token_id, key)?;
-            // A4 — record for post-reconnect replay (pico `_z_cache_declaration` on
-            // `_Z_RES_OK`) and send, as one step.
-            self.declare_token_recorded(token_id, keyexpr_mapping_id, keyexpr_suffix, || {
-                self.dispatch_declare(declare, /*reliable=*/ true)
-                    .map_err(SendDeclareError::from)
-            })
+            self.send_owned_declaration(DeclaredKind::Token, token_id, key, false)
         }
         #[cfg(not(feature = "declare-token"))]
         {
@@ -14200,6 +14693,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // path).
         key.check_outbound(self.params.key_gate)?;
         Ok(build_declare_token(
+            self.declare_form(),
             u64::from(token_id),
             key.wire().id(),
             key.wire().suffix(),
@@ -14228,6 +14722,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ) -> Result<crate::transport_profile::owned::DeclareOwned, SendDeclareError> {
         key.check_outbound(self.params.key_gate)?;
         Ok(build_declare_subscriber(
+            self.declare_form(),
             u64::from(subscriber_id),
             key.wire().id(),
             key.wire().suffix(),
@@ -14241,7 +14736,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// and not on `declare-keyexpr`, which implies it: the callers are, and the method itself is
     /// the same whichever declaration feature built it.
     #[cfg(feature = "alloc")]
-    pub fn declare_keyexpr_recorded<E>(
+    pub fn declare_keyexpr_recorded<E: From<SendWireError>>(
         &self,
         mapping_id: crate::wire_id::ExprId,
         suffix: &str,
@@ -14273,7 +14768,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Signature-stable: without `session-reconnect` (no cache storage exists) this is `emit()`
     /// per R311g1.
     #[cfg(all(feature = "declare-token", feature = "alloc"))]
-    pub fn declare_token_recorded<E>(
+    pub fn declare_token_recorded<E: From<SendWireError>>(
         &self,
         token_id: crate::wire_id::EntityId,
         keyexpr_mapping_id: crate::wire_id::ExprId,
@@ -14303,7 +14798,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `Self::declare_token_recorded`. Shared by the `send_declare_subscriber` wrapper and the
     /// seam-routed declare so the cache shape is authored once. Signature-stable: without
     /// `session-reconnect` this is `emit()`.
-    pub fn declare_subscriber_recorded<E>(
+    pub fn declare_subscriber_recorded<E: From<SendWireError>>(
         &self,
         subscriber_id: crate::wire_id::EntityId,
         keyexpr_mapping_id: crate::wire_id::ExprId,
@@ -14351,6 +14846,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ) -> Result<crate::transport_profile::owned::DeclareOwned, SendDeclareError> {
         key.check_outbound(self.params.key_gate)?;
         let mut declare = build_declare_queryable(
+            self.declare_form(),
             u64::from(queryable_id),
             key.wire().id(),
             key.wire().suffix(),
@@ -14370,7 +14866,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// [`Self::declare_subscriber_recorded`]. Shared by the `send_declare_queryable` wrapper and
     /// the seam-routed declare so the cache shape is authored once. Signature-stable: without
     /// `session-reconnect` this is `emit()`.
-    pub fn declare_queryable_recorded<E>(
+    pub fn declare_queryable_recorded<E: From<SendWireError>>(
         &self,
         queryable_id: crate::wire_id::EntityId,
         keyexpr_mapping_id: crate::wire_id::ExprId,
@@ -14439,7 +14935,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         any(feature = "liveliness-token", feature = "declare-subscriber"),
         feature = "alloc"
     ))]
-    pub fn send_declare(&self, declare: DeclareOwned) {
+    pub fn send_declare(&self, declare: DeclareOwned) -> Result<(), SendWireError> {
         // §5.16 egress — the answer to an interest is a `Declare`, and upstream's egress
         // interceptor is asked of every message a face sends, an Interest's answer included.
         // Left unasked here, a subscriber, queryable or token whose own declaration the policy
@@ -14449,12 +14945,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // governs, still ends the peer's Interest. A build with no egress gate
         // (`reply-egress-gate`) asks nothing.
         #[cfg(feature = "reply-egress-gate")]
-        if self
-            .egress_reply_gate_set
-            .load(core::sync::atomic::Ordering::Acquire)
+        if self.replies_judged()
             && !self.reply_gate_admits(&crate::judged::JudgedFacts::of_declare(&declare, true))
         {
-            return;
+            return Ok(());
         }
         // §5.21 routing-namespace — the answer to an interest is a `Declare` like any other
         // the node makes, and upstream's decorator gives it the prefix whatever the interest id
@@ -14464,11 +14958,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // peer that holds another namespace rebinds the id to the bare key.
         #[cfg(feature = "routing-namespace")]
         let Ok(declare) = self.namespace_egress_declare(declare) else {
-            return;
+            return Ok(());
         };
-        // F2 — this surface has no error channel; a transport-down
-        // reject drops the emit exactly as the dead link would.
-        let _ = self.dispatch_declare(declare, /*reliable=*/ true);
+        self.dispatch_declare(declare, /*reliable=*/ true)
     }
 
     /// The answer to a peer's interest in a lend-only session: `lent` writes it from its parts
@@ -14485,27 +14977,21 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     fn send_declare_from_parts(
         &self,
         owned: impl FnOnce() -> Option<crate::transport_profile::owned::DeclareOwned>,
-        lent: impl FnOnce(),
-    ) {
+        lent: impl FnOnce() -> Result<(), SendWireError>,
+    ) -> Result<(), SendWireError> {
         if self.rewrites_originated_keys() {
-            if let Some(declare) = owned() {
-                self.send_declare(declare);
-            }
-            return;
+            return owned().map_or(Ok(()), |declare| self.send_declare(declare));
         }
         #[cfg(feature = "reply-egress-gate")]
-        if self
-            .egress_reply_gate_set
-            .load(core::sync::atomic::Ordering::Acquire)
-        {
+        if self.replies_judged() {
             let Some(declare) = owned() else {
-                return;
+                return Ok(());
             };
             if !self.reply_gate_admits(&crate::judged::JudgedFacts::of_declare(&declare, true)) {
-                return;
+                return Ok(());
             }
         }
-        lent();
+        lent()
     }
 
     /// R121i-c — encode + dispatch a `Declare(UndeclKexpr)` on the
@@ -14523,11 +15009,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ///
     /// R311p — signature-stability per `feedback_signature_stability`
     /// MEMORY anchor (same sweep as R311o send_undeclare_token). Body
-    /// cfg-gated on `all(declare-keyexpr, declare-undeclare)`; silent
-    /// no-op when either feature is off (() return — no error channel,
-    /// the own-keyexpr table prune is also gated so a feature-off
-    /// build never populated the table to begin with).
-    pub fn send_undeclare_kexpr(&self, mapping_id: crate::wire_id::ExprId) {
+    /// cfg-gated on `all(declare-keyexpr, declare-undeclare)`; `Ok` with
+    /// nothing sent when either feature is off (the own-keyexpr table prune
+    /// is also gated so a feature-off build never populated the table to
+    /// begin with). Otherwise the link's refusal is answered,
+    /// `SendWireError::NoRoom` for a link with no room for it now.
+    pub fn send_undeclare_kexpr(
+        &self,
+        mapping_id: crate::wire_id::ExprId,
+    ) -> Result<(), SendWireError> {
         #[cfg(all(feature = "declare-keyexpr", feature = "declare-undeclare"))]
         {
             // The id is an `ExprId`, as zenoh's `UndeclareKeyExpr { id }` and
@@ -14535,16 +15025,30 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // A4 — drop the matching replay entry (pico `_z_prune_declaration` undeclare-filter
             // on `_id`) and send the retraction, as one step: a retraction of an entry a paced
             // replay has not reached sends nothing, the peer never having heard of it.
-            // F2 — this surface has no error channel; a transport-down reject drops the emit
-            // exactly as the dead link would. A lend-only session writes it from its parts.
-            let _ = self.retract_keyexpr_recorded(mapping_id, || {
-                #[cfg(feature = "tx-lend-only")]
-                let _ =
-                    self.dispatch_declare_lent(&LentDeclaration::UndeclareKeyexpr { mapping_id });
-                #[cfg(not(feature = "tx-lend-only"))]
-                let _ = self
-                    .dispatch_declare(build_undeclare_kexpr(mapping_id), /*reliable=*/ true);
-            });
+            // A lend-only session writes it from its parts. The id is the session's to forget
+            // whatever the send came to: a retraction the link had no room for is owed and sent
+            // by the session once the link has room (`Self::send_owed_retractions`).
+            let sent = self
+                .retract_keyexpr_recorded(mapping_id, || {
+                    // A declaration the link was never sent is not retracted on it.
+                    if self.withholds_retraction(mapping_id) {
+                        return Ok(());
+                    }
+                    #[cfg(feature = "tx-lend-only")]
+                    {
+                        self.dispatch_declare_lent(&LentDeclaration::UndeclareKeyexpr {
+                            mapping_id,
+                        })
+                    }
+                    #[cfg(not(feature = "tx-lend-only"))]
+                    {
+                        self.dispatch_declare(
+                            build_undeclare_kexpr(self.declare_form(), mapping_id),
+                            /*reliable=*/ true,
+                        )
+                    }
+                })
+                .unwrap_or(Ok(()));
             // A later resolution of this id answers `None`, so the caller knows the alias is
             // stale; forgetting an id not held changes nothing (zenoh-pico's
             // `_z_unregister_resource` on the undeclaration's emit path).
@@ -14552,9 +15056,21 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 let keys = &mut facts.own_keyexprs;
                 keys.sent_retraction(mapping_id)
             });
+            // Forgotten by the gate after the retraction is sent, as by the link: a message sent
+            // before it was judged by the literal the id named.
+            #[cfg(wz_egress_gate)]
+            if self.judges_egress() {
+                self.with_facts(|facts| {
+                    let _ = facts.egress_keys.forget(mapping_id);
+                });
+            }
+            sent
         }
         #[cfg(not(all(feature = "declare-keyexpr", feature = "declare-undeclare")))]
-        let _ = mapping_id;
+        {
+            let _ = mapping_id;
+            Ok(())
+        }
     }
 
     /// R234 — look up the literal keyexpr a previously-emitted
@@ -14746,6 +15262,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         });
     }
 
+    /// What this link knows of the key ids every node shares, as it was last installed
+    /// ([`Self::install_link_keys`]): what a router that holds the link as a face reads the
+    /// peer's ids by, since the router resolves what the peer sends itself.
+    #[cfg(feature = "shared-key-ids")]
+    pub fn link_keys(&self) -> crate::shared_key_ids::LinkKeys {
+        self.with_facts(|facts| facts.link_keys.clone())
+    }
+
     /// How this link names `keyexpr` to its peer, by its key-wire form: as the caller would
     /// without the key ids ([`KeyWire::Declared`](crate::shared_key_ids::KeyWire::Declared)), as
     /// the literal, or by an id of the dictionary. A peer that announced itself a router is told
@@ -14753,13 +15277,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ///
     /// Out of line: every send that names a key on a link asks it, so a build with the key ids
     /// holds the choice once rather than at each send path.
+    ///
+    /// The peer's role is read in the hold that reads the link's keys, as one fact of the row
+    /// among the others: it is written once, by the admission of the Init that names it, before
+    /// any send names a key on the link, so reading it apart, in a hold of its own just before,
+    /// read the same value at the cost of one more hold for every send.
     #[cfg(feature = "shared-key-ids")]
     #[inline(never)]
     pub fn key_wire_on_link<'k>(&self, keyexpr: &'k str) -> crate::shared_key_ids::KeyWire<'k> {
-        let to_router = self.peer_whatami_wire() == Some(0);
         self.with_facts(|facts| {
-            let keys = &mut facts.link_keys;
-            keys.key_wire(keyexpr, to_router)
+            let to_router = facts.handshake.peer_whatami == Some(0);
+            facts.link_keys.key_wire(keyexpr, to_router)
         })
     }
 
@@ -14767,18 +15295,25 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// reply on its key mirrors it (`try_send_response`): a Request the receive lends
     /// (`IterationEvent::InPlace`), read where its frame lies.
     ///
-    /// Out of line, as `mirror_reply_key` is: each read that hands a Request on calls it.
+    /// Out of line, as `mirror_reply_key` is: each read that hands a Request on calls it. The
+    /// peer's role is read in the hold that keeps the query, as `Self::key_wire_on_link` reads
+    /// it, and an event that lends no Request takes no hold.
     #[cfg(all(feature = "shared-key-ids", feature = "codec-request"))]
     #[inline(never)]
     pub fn note_requests(&self, event: &crate::driver_loop::IterationEvent<'_, '_>) {
-        let from_router = self.peer_whatami_wire() == Some(0);
         if let crate::driver_loop::IterationEvent::InPlace(record) = event {
             if let Some(request) = record.request() {
                 let (id, suffix, sender_mapping) =
                     crate::wireexpr_resolve::id_suffix_and_space_viewed(&request.keyexpr.body);
                 self.with_facts(|facts| {
-                    let keys = &mut facts.link_keys;
-                    keys.note_request(request.rid, id, suffix, sender_mapping, from_router)
+                    let from_router = facts.handshake.peer_whatami == Some(0);
+                    facts.link_keys.note_request(
+                        request.rid,
+                        id,
+                        suffix,
+                        sender_mapping,
+                        from_router,
+                    )
                 });
             }
         }
@@ -14844,18 +15379,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// [`SendWireError::TransportUnavailable`] before anything is written, so an owner that keeps
     /// what it sends for the link's next session reads it to tell a link that ended under it from
     /// one that refused the send.
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    ))]
+    #[cfg(wz_data_send)]
     pub fn sends_open(&self) -> bool {
         !self.congestion_close_ordered() && self.session_send_available()
     }
@@ -14979,11 +15503,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `all(declare-subscriber, declare-undeclare)`; silent no-op when
     /// either feature is off. Couples with a future-round Subscriber
     /// Drop type-ungating that calls this unconditionally.
-    pub fn send_undeclare_subscriber(&self, subscriber_id: u64) {
+    pub fn send_undeclare_subscriber(&self, subscriber_id: u64) -> Result<(), SendWireError> {
         #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
-        self.retract_subscriber(subscriber_id, None);
+        {
+            self.retract_subscriber(subscriber_id, None)
+        }
         #[cfg(not(all(feature = "declare-subscriber", feature = "declare-undeclare")))]
-        let _ = subscriber_id;
+        {
+            let _ = subscriber_id;
+            Ok(())
+        }
     }
 
     /// [`Self::send_undeclare_subscriber`], with the retraction naming the key
@@ -14995,11 +15524,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         subscriber_id: u64,
         mapping_id: crate::wire_id::ExprId,
         suffix: &str,
-    ) {
+    ) -> Result<(), SendWireError> {
         #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
-        self.retract_subscriber(subscriber_id, Some((mapping_id, suffix)));
+        {
+            self.retract_subscriber(subscriber_id, Some((mapping_id, suffix)))
+        }
         #[cfg(not(all(feature = "declare-subscriber", feature = "declare-undeclare")))]
-        let _ = (subscriber_id, mapping_id, suffix);
+        {
+            let _ = (subscriber_id, mapping_id, suffix);
+            Ok(())
+        }
     }
 
     /// The emit and the replay-cache prune every subscriber retraction shape
@@ -15008,27 +15542,38 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// protocol's bound cannot be named, so its retraction carries the id alone, which the
     /// peer retracts by as well; the replay cache is pruned either way.
     #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
-    fn retract_subscriber(&self, subscriber_id: u64, key: Option<(crate::wire_id::ExprId, &str)>) {
+    fn retract_subscriber(
+        &self,
+        subscriber_id: u64,
+        key: Option<(crate::wire_id::ExprId, &str)>,
+    ) -> Result<(), SendWireError> {
         // A lend-only session retracts every entity in one body.
         #[cfg(feature = "tx-lend-only")]
-        self.send_undeclare_entity(DeclaredKind::Subscriber, subscriber_id, key);
+        {
+            self.send_undeclare_entity(DeclaredKind::Subscriber, subscriber_id, key)
+        }
         // A4 — drop the matching replay entry (pico `_z_prune_declaration` undeclare-filter on
         // `_id`) and send the retraction, as one step: one for an entry a paced replay had not
         // reached is not sent, the peer never having heard of it.
-        // F2 — this surface has no error channel; a transport-down
-        // reject drops the emit exactly as the dead link would.
         #[cfg(not(feature = "tx-lend-only"))]
         {
-            let _ = self.retract_subscriber_recorded(subscriber_id, || {
+            self.retract_subscriber_recorded(subscriber_id, key.is_some(), || {
                 let declare = match key {
-                    Some((mapping_id, suffix)) => {
-                        build_undeclare_subscriber_on_wire(subscriber_id, mapping_id, suffix)
-                            .unwrap_or_else(|_| build_undeclare_subscriber(subscriber_id))
-                    }
-                    None => build_undeclare_subscriber(subscriber_id),
+                    Some((mapping_id, suffix)) => build_undeclare_subscriber_on_wire(
+                        self.declare_form(),
+                        subscriber_id,
+                        mapping_id,
+                        suffix,
+                    )
+                    .unwrap_or_else(|_| {
+                        build_undeclare_subscriber(self.declare_form(), subscriber_id)
+                    }),
+                    None => build_undeclare_subscriber(self.declare_form(), subscriber_id),
                 };
-                let _ = self.dispatch_declare(declare, /*reliable=*/ true);
-            });
+                self.dispatch_declare(declare, /*reliable=*/ true)
+            })
+            // A retraction a paced replay never told the declaration of is not sent.
+            .unwrap_or(Ok(()))
         }
     }
 
@@ -15070,11 +15615,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `all(declare-queryable, declare-undeclare)`; silent no-op when
     /// either feature is off. Couples with a future-round Queryable
     /// Drop type-ungating that calls this unconditionally.
-    pub fn send_undeclare_queryable(&self, queryable_id: u64) {
+    pub fn send_undeclare_queryable(&self, queryable_id: u64) -> Result<(), SendWireError> {
         #[cfg(all(feature = "declare-queryable", feature = "declare-undeclare"))]
-        self.retract_queryable(queryable_id, None);
+        {
+            self.retract_queryable(queryable_id, None)
+        }
         #[cfg(not(all(feature = "declare-queryable", feature = "declare-undeclare")))]
-        let _ = queryable_id;
+        {
+            let _ = queryable_id;
+            Ok(())
+        }
     }
 
     /// [`Self::send_undeclare_queryable`], with the retraction naming the key
@@ -15085,36 +15635,58 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         queryable_id: u64,
         mapping_id: crate::wire_id::ExprId,
         suffix: &str,
-    ) {
+    ) -> Result<(), SendWireError> {
         #[cfg(all(feature = "declare-queryable", feature = "declare-undeclare"))]
-        self.retract_queryable(queryable_id, Some((mapping_id, suffix)));
+        {
+            self.retract_queryable(queryable_id, Some((mapping_id, suffix)))
+        }
         #[cfg(not(all(feature = "declare-queryable", feature = "declare-undeclare")))]
-        let _ = (queryable_id, mapping_id, suffix);
+        {
+            let _ = (queryable_id, mapping_id, suffix);
+            Ok(())
+        }
     }
 
     /// The emit and the replay-cache prune every queryable retraction shape
     /// shares — see [`Self::retract_subscriber`].
     #[cfg(all(feature = "declare-queryable", feature = "declare-undeclare"))]
-    fn retract_queryable(&self, queryable_id: u64, key: Option<(crate::wire_id::ExprId, &str)>) {
+    fn retract_queryable(
+        &self,
+        queryable_id: u64,
+        key: Option<(crate::wire_id::ExprId, &str)>,
+    ) -> Result<(), SendWireError> {
         // A lend-only session retracts every entity in one body.
         #[cfg(feature = "tx-lend-only")]
-        self.send_undeclare_entity(DeclaredKind::Queryable, queryable_id, key);
+        {
+            self.send_undeclare_entity(DeclaredKind::Queryable, queryable_id, key)
+        }
         // A4 — drop the matching replay entry and send the retraction, as one step: see
         // [`Self::retract_subscriber`], whose key rule this follows.
-        // F2 — this surface has no error channel; a transport-down
-        // reject drops the emit exactly as the dead link would.
         #[cfg(not(feature = "tx-lend-only"))]
         {
-            let _ = self.retract_queryable_recorded(queryable_id, || {
+            self.retract_queryable_recorded(queryable_id, key.is_some(), || {
                 let declare = match key {
-                    Some((mapping_id, suffix)) => {
-                        build_undeclare_queryable_on_wire(queryable_id, mapping_id, suffix)
-                            .unwrap_or_else(|_| build_undeclare_queryable(queryable_id))
-                    }
-                    None => build_undeclare_queryable(queryable_id),
+                    Some((mapping_id, suffix)) => build_undeclare_queryable_on_wire(
+                        self.declare_form(),
+                        queryable_id,
+                        mapping_id,
+                        suffix,
+                    )
+                    .unwrap_or_else(|_| {
+                        build_undeclare_queryable(self.declare_form(), queryable_id)
+                    }),
+                    None => build_undeclare_queryable(self.declare_form(), queryable_id),
                 };
-                let _ = self.dispatch_declare(declare, /*reliable=*/ true);
-            });
+                // The key a queryable's retraction names is decorated, as upstream's
+                // `Namespace` decorates it (`namespace::apply_egress_declare`).
+                #[cfg(feature = "routing-namespace")]
+                let Ok(declare) = self.namespace_egress_declare(declare) else {
+                    return Ok(());
+                };
+                self.dispatch_declare(declare, /*reliable=*/ true)
+            })
+            // A retraction a paced replay never told the declaration of is not sent.
+            .unwrap_or(Ok(()))
         }
     }
 
@@ -15128,11 +15700,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// either feature is off. Enables `crate::session::LivelinessToken`
     /// `Drop` to call this unconditionally without a matching cfg-gate
     /// at the call site (R311o type-ungating cascade prerequisite).
-    pub fn send_undeclare_token(&self, token_id: u64) {
+    pub fn send_undeclare_token(&self, token_id: u64) -> Result<(), SendWireError> {
         #[cfg(all(feature = "declare-token", feature = "declare-undeclare"))]
-        self.retract_token(token_id, None);
+        {
+            self.retract_token(token_id, None)
+        }
         #[cfg(not(all(feature = "declare-token", feature = "declare-undeclare")))]
-        let _ = token_id;
+        {
+            let _ = token_id;
+            Ok(())
+        }
     }
 
     /// [`Self::send_undeclare_token`], with the retraction naming the key the
@@ -15145,38 +15722,52 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         token_id: u64,
         mapping_id: crate::wire_id::ExprId,
         suffix: &str,
-    ) {
+    ) -> Result<(), SendWireError> {
         #[cfg(all(feature = "declare-token", feature = "declare-undeclare"))]
-        self.retract_token(token_id, Some((mapping_id, suffix)));
+        {
+            self.retract_token(token_id, Some((mapping_id, suffix)))
+        }
         #[cfg(not(all(feature = "declare-token", feature = "declare-undeclare")))]
-        let _ = (token_id, mapping_id, suffix);
+        {
+            let _ = (token_id, mapping_id, suffix);
+            Ok(())
+        }
     }
 
     /// The emit and the replay-cache prune every token retraction shape shares
     /// — see [`Self::retract_subscriber`].
     #[cfg(all(feature = "declare-token", feature = "declare-undeclare"))]
-    fn retract_token(&self, token_id: u64, key: Option<(crate::wire_id::ExprId, &str)>) {
+    fn retract_token(
+        &self,
+        token_id: u64,
+        key: Option<(crate::wire_id::ExprId, &str)>,
+    ) -> Result<(), SendWireError> {
         // A lend-only session retracts every entity in one body.
         #[cfg(feature = "tx-lend-only")]
-        self.send_undeclare_entity(DeclaredKind::Token, token_id, key);
+        {
+            self.send_undeclare_entity(DeclaredKind::Token, token_id, key)
+        }
         // A4 — drop the matching replay entry (first-match, pico `_z_prune_declaration` filter
         // semantics) and send the retraction, as one step: see [`Self::retract_subscriber`]. The
         // seam-routed teardown of a `LivelinessToken` goes through
         // [`Self::retract_token_recorded`] too, so the rule is authored once.
-        // F2 — this surface has no error channel; a transport-down
-        // reject drops the emit exactly as the dead link would.
         #[cfg(not(feature = "tx-lend-only"))]
         {
-            let _ = self.retract_token_recorded(token_id, || {
+            self.retract_token_recorded(token_id, key.is_some(), || {
                 let declare = match key {
-                    Some((mapping_id, suffix)) => {
-                        build_undeclare_token_on_wire(token_id, mapping_id, suffix)
-                            .unwrap_or_else(|_| build_undeclare_token(token_id))
-                    }
-                    None => build_undeclare_token(token_id),
+                    Some((mapping_id, suffix)) => build_undeclare_token_on_wire(
+                        self.declare_form(),
+                        token_id,
+                        mapping_id,
+                        suffix,
+                    )
+                    .unwrap_or_else(|_| build_undeclare_token(self.declare_form(), token_id)),
+                    None => build_undeclare_token(self.declare_form(), token_id),
                 };
-                let _ = self.dispatch_declare(declare, /*reliable=*/ true);
-            });
+                self.dispatch_declare(declare, /*reliable=*/ true)
+            })
+            // A retraction a paced replay never told the declaration of is not sent.
+            .unwrap_or(Ok(()))
         }
     }
 
@@ -15267,6 +15858,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         keyexpr_mapping_id: crate::wire_id::ExprId,
         keyexpr_suffix: Option<&str>,
     ) -> Result<(), SendWireError> {
+        #[cfg(all(wz_egress_gate, feature = "declare-interest"))]
+        if self.interest_refused(history, true, true, keyexpr_mapping_id, keyexpr_suffix) {
+            return Ok(());
+        }
         // A lend-only session writes it from its parts: the token interest with the declare
         // `ext_qos` the owned builder stamps.
         #[cfg(all(
@@ -15275,15 +15870,26 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             feature = "tx-lend-only"
         ))]
         {
-            let interest = crate::lent_control::interest_propagated(crate::lent_control::interest(
-                interest_id,
-                InterestKinds::TOKENS,
-                history,
-                /*future=*/ true,
-                /*aggregate=*/ false,
-                keyexpr_mapping_id,
-                keyexpr_suffix,
-            )?);
+            // A namespace decorates the key, which is done to the owned interest.
+            #[cfg(feature = "routing-namespace")]
+            if self.rewrites_originated_keys() {
+                return self.send_owned_liveliness_subscriber_interest(
+                    interest_id,
+                    history,
+                    keyexpr_mapping_id,
+                    keyexpr_suffix,
+                );
+            }
+            let interest =
+                crate::lent_control::interest_propagated(crate::lent_control::interest_exact(
+                    interest_id,
+                    crate::interest_build::liveliness_interest_kinds(
+                        self.params.policy.liveliness_interest_keyexprs(),
+                    ),
+                    history,
+                    /*future=*/ true,
+                    Some((keyexpr_mapping_id, keyexpr_suffix)),
+                )?);
             self.declare_subscriber_interest_recorded(
                 interest_id,
                 history,
@@ -15297,20 +15903,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             not(all(feature = "alloc", feature = "tx-lend-only"))
         ))]
         {
-            let interest = build_interest_liveliness_subscriber(
+            self.send_owned_liveliness_subscriber_interest(
                 interest_id,
                 history,
                 keyexpr_mapping_id,
                 keyexpr_suffix,
-            )?;
-            // A4 — record for post-reconnect replay (pico caches the liveliness Interest via
-            // `_z_send_declare`, `net/liveliness.c:209`) and send, as one step.
-            self.declare_subscriber_interest_recorded(
-                interest_id,
-                history,
-                keyexpr_mapping_id,
-                keyexpr_suffix,
-                || self.dispatch_interest(interest, /*reliable=*/ true),
             )
         }
         #[cfg(not(feature = "declare-interest"))]
@@ -15320,6 +15917,56 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
+    /// The liveliness subscriber's interest by its owned message: the heap form's send, and a
+    /// lend-only session's where a namespace decorates the key. Recorded for the reconnect replay
+    /// (pico caches the liveliness Interest via `_z_send_declare`, `net/liveliness.c:209`) with
+    /// the key as the session holds it, and sent decorated
+    /// ([`Self::dispatch_originated_interest`]).
+    #[cfg(all(
+        feature = "declare-interest",
+        any(not(feature = "tx-lend-only"), feature = "routing-namespace")
+    ))]
+    fn send_owned_liveliness_subscriber_interest(
+        &self,
+        interest_id: u64,
+        history: bool,
+        keyexpr_mapping_id: crate::wire_id::ExprId,
+        keyexpr_suffix: Option<&str>,
+    ) -> Result<(), SendWireError> {
+        let interest = crate::interest_build::build_interest_liveliness_subscriber_asking(
+            interest_id,
+            history,
+            self.params.policy.liveliness_interest_keyexprs(),
+            keyexpr_mapping_id,
+            keyexpr_suffix,
+        )?;
+        self.declare_subscriber_interest_recorded(
+            interest_id,
+            history,
+            keyexpr_mapping_id,
+            keyexpr_suffix,
+            || self.dispatch_originated_interest(interest),
+        )
+    }
+
+    /// Send `interest`, one this session originates, under the session's routing namespace
+    /// ([`Self::namespace_egress_interest`]): an interest is dispatched below the egress arm, so
+    /// it is decorated here, as upstream's `Namespace` decorates every interest its face sends
+    /// (`zenoh/src/net/routing/namespace.rs` @
+    /// `fn send_interest(&self, msg: &mut zenoh_protocol::network::Interest) {`).
+    #[cfg(all(
+        feature = "declare-interest",
+        any(not(feature = "tx-lend-only"), feature = "routing-namespace")
+    ))]
+    fn dispatch_originated_interest(
+        &self,
+        interest: crate::transport_profile::owned::InterestOwned,
+    ) -> Result<(), SendWireError> {
+        #[cfg(feature = "routing-namespace")]
+        let interest = self.namespace_egress_interest(interest)?;
+        self.dispatch_interest(interest, /*reliable=*/ true)
+    }
+
     /// R311mw/R311mx — record a liveliness subscriber Interest for reconnect replay and send it, as
     /// one step (`record_and_send`). The session-level counterpart to the
     /// `Session::declare_liveliness_subscriber` seam emit — shared by the
@@ -15327,7 +15974,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// authored once. Signature-stable: without `session-reconnect` this is `emit()` per R311g1,
     /// mirroring `Self::declare_token_recorded`.
     #[cfg(feature = "declare-interest")]
-    pub fn declare_subscriber_interest_recorded<E>(
+    pub fn declare_subscriber_interest_recorded<E: From<SendWireError>>(
         &self,
         interest_id: u64,
         history: bool,
@@ -15379,6 +16026,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         keyexpr_mapping_id: crate::wire_id::ExprId,
         keyexpr_suffix: Option<&str>,
     ) -> Result<(), SendWireError> {
+        // Its asker waits for the peer's answer, which a refused Interest never gets.
+        #[cfg(all(wz_egress_gate, feature = "declare-interest"))]
+        if self.interest_refused(true, false, true, keyexpr_mapping_id, keyexpr_suffix) {
+            return Err(SendWireError::EgressRefused);
+        }
         // A lend-only session writes it from its parts: CURRENT alone, no `ext_qos`.
         #[cfg(all(
             feature = "declare-interest",
@@ -15386,14 +16038,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             feature = "tx-lend-only"
         ))]
         {
-            let interest = crate::lent_control::interest(
+            // A namespace decorates the key, which is done to the owned interest.
+            #[cfg(feature = "routing-namespace")]
+            if self.rewrites_originated_keys() {
+                return self.send_owned_liveliness_get_interest(
+                    interest_id,
+                    keyexpr_mapping_id,
+                    keyexpr_suffix,
+                );
+            }
+            let interest = crate::lent_control::interest_exact(
                 interest_id,
-                InterestKinds::TOKENS,
+                crate::interest_build::liveliness_interest_kinds(
+                    self.params.policy.liveliness_interest_keyexprs(),
+                ),
                 /*current=*/ true,
                 /*future=*/ false,
-                /*aggregate=*/ false,
-                keyexpr_mapping_id,
-                keyexpr_suffix,
+                Some((keyexpr_mapping_id, keyexpr_suffix)),
             )?;
             self.declare_get_interest_recorded(
                 interest_id,
@@ -15407,24 +16068,39 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             not(all(feature = "alloc", feature = "tx-lend-only"))
         ))]
         {
-            let interest =
-                build_interest_liveliness_get(interest_id, keyexpr_mapping_id, keyexpr_suffix)?;
-            // A4 — record for post-reconnect replay (pico caches the one-shot CURRENT Interest
-            // via `_z_send_declare`, `net/liveliness.c:355`; never pruned there either — the
-            // post-reconnect replay is a harmless re-snapshot whose replies find no pending
-            // query) and send, as one step.
-            self.declare_get_interest_recorded(
-                interest_id,
-                keyexpr_mapping_id,
-                keyexpr_suffix,
-                || self.dispatch_interest(interest, /*reliable=*/ true),
-            )
+            self.send_owned_liveliness_get_interest(interest_id, keyexpr_mapping_id, keyexpr_suffix)
         }
         #[cfg(not(feature = "declare-interest"))]
         {
             let _ = (interest_id, keyexpr_mapping_id, keyexpr_suffix);
             Err(SendWireError::FeatureDisabled)
         }
+    }
+
+    /// The one-shot liveliness interest by its owned message: the heap form's send, and a
+    /// lend-only session's where a namespace decorates the key. Recorded for the reconnect replay
+    /// (pico caches the one-shot CURRENT Interest via `_z_send_declare`, `net/liveliness.c:355`,
+    /// and never prunes it: the replay is a harmless re-snapshot whose replies find no pending
+    /// query) and sent decorated ([`Self::dispatch_originated_interest`]).
+    #[cfg(all(
+        feature = "declare-interest",
+        any(not(feature = "tx-lend-only"), feature = "routing-namespace")
+    ))]
+    fn send_owned_liveliness_get_interest(
+        &self,
+        interest_id: u64,
+        keyexpr_mapping_id: crate::wire_id::ExprId,
+        keyexpr_suffix: Option<&str>,
+    ) -> Result<(), SendWireError> {
+        let interest = crate::interest_build::build_interest_liveliness_get_asking(
+            interest_id,
+            self.params.policy.liveliness_interest_keyexprs(),
+            keyexpr_mapping_id,
+            keyexpr_suffix,
+        )?;
+        self.declare_get_interest_recorded(interest_id, keyexpr_mapping_id, keyexpr_suffix, || {
+            self.dispatch_originated_interest(interest)
+        })
     }
 
     /// R311mw/R311mx — record a one-shot CURRENT liveliness get Interest for reconnect replay and
@@ -15435,7 +16111,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// [`Self::prune_liveliness_get_interest`] (registry-fed at get termination), NOT an
     /// undeclare-emit prune.
     #[cfg(feature = "declare-interest")]
-    pub fn declare_get_interest_recorded<E>(
+    pub fn declare_get_interest_recorded<E: From<SendWireError>>(
         &self,
         interest_id: u64,
         keyexpr_mapping_id: crate::wire_id::ExprId,
@@ -15616,11 +16292,31 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             future,
             aggregate,
         } = ask;
+        #[cfg(all(wz_egress_gate, feature = "declare-interest"))]
+        if self.interest_refused(
+            current,
+            future,
+            kinds.bits() & crate::interest_build::InterestKinds::TOKENS.bits() != 0,
+            keyexpr_mapping_id,
+            keyexpr_suffix,
+        ) {
+            return Ok(());
+        }
         // A lend-only session writes it from its parts. An interest with neither CURRENT nor
         // FUTURE is the Final form, which carries no keyexpr: the owned builder refuses it, and
         // so does this.
         #[cfg(all(feature = "declare-interest", feature = "tx-lend-only"))]
         {
+            // A namespace decorates the key, which is done to the owned interest.
+            #[cfg(feature = "routing-namespace")]
+            if self.rewrites_originated_keys() {
+                return self.send_owned_kinds_interest(
+                    interest_id,
+                    ask,
+                    keyexpr_mapping_id,
+                    keyexpr_suffix,
+                );
+            }
             let interest = crate::lent_control::interest(
                 interest_id,
                 kinds,
@@ -15640,23 +16336,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         #[cfg(all(feature = "declare-interest", not(feature = "tx-lend-only")))]
         {
-            let interest = build_interest_kinds_with_aggregate(
-                interest_id,
-                kinds,
-                current,
-                future,
-                aggregate,
-                keyexpr_mapping_id,
-                keyexpr_suffix,
-            )?;
-            // A4 — record for post-reconnect replay and send, as one step.
-            self.declare_matching_interest_recorded(
-                interest_id,
-                ask,
-                keyexpr_mapping_id,
-                keyexpr_suffix,
-                || self.dispatch_interest(interest, /*reliable=*/ true),
-            )
+            let _ = (kinds, current, future, aggregate);
+            self.send_owned_kinds_interest(interest_id, ask, keyexpr_mapping_id, keyexpr_suffix)
         }
         #[cfg(not(feature = "declare-interest"))]
         {
@@ -15682,8 +16363,41 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// PER FACE, so without this replay the peer stops feeding the registry
     /// while every matching listener stays registered — the silent half-dead
     /// state.
+    /// The subscriber or queryable interest `ask` by its owned message: the heap form's send, and
+    /// a lend-only session's where a namespace decorates the key. Recorded for the reconnect
+    /// replay with the key as the session holds it, and sent decorated
+    /// ([`Self::dispatch_originated_interest`]).
+    #[cfg(all(
+        feature = "declare-interest",
+        any(not(feature = "tx-lend-only"), feature = "routing-namespace")
+    ))]
+    fn send_owned_kinds_interest(
+        &self,
+        interest_id: u64,
+        ask: InterestAsk,
+        keyexpr_mapping_id: crate::wire_id::ExprId,
+        keyexpr_suffix: Option<&str>,
+    ) -> Result<(), SendWireError> {
+        let interest = build_interest_kinds_with_aggregate(
+            interest_id,
+            ask.kinds,
+            ask.current,
+            ask.future,
+            ask.aggregate,
+            keyexpr_mapping_id,
+            keyexpr_suffix,
+        )?;
+        self.declare_matching_interest_recorded(
+            interest_id,
+            ask,
+            keyexpr_mapping_id,
+            keyexpr_suffix,
+            || self.dispatch_originated_interest(interest),
+        )
+    }
+
     #[cfg(all(feature = "declare-interest", feature = "alloc"))]
-    pub fn declare_matching_interest_recorded<E>(
+    pub fn declare_matching_interest_recorded<E: From<SendWireError>>(
         &self,
         interest_id: u64,
         ask: InterestAsk,
@@ -15748,8 +16462,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// replays and risk leaving a stale interest on the peer side.
     ///
     /// R311g1 — signature-stability: body cfg, signature stable.
-    /// Silent no-op when `declare-interest` off.
-    pub fn send_interest_final(&self, interest_id: u64) {
+    /// `Ok` with nothing sent when `declare-interest` is off, and for the
+    /// Final of an interest a paced replay never told; the link's refusal
+    /// otherwise, `SendWireError::NoRoom` for a link with no room for it now.
+    pub fn send_interest_final(&self, interest_id: u64) -> Result<(), SendWireError> {
         // A lend-only session writes it from its parts.
         #[cfg(all(
             feature = "declare-interest",
@@ -15758,9 +16474,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         ))]
         {
             let interest = crate::lent_control::interest_final(interest_id);
-            let _ = self.retract_interest_recorded(interest_id, || {
-                let _ = self.dispatch_interest_lent(&interest, crate::sample::QosLevel::DEFAULT);
-            });
+            self.retract_interest_recorded(interest_id, || {
+                self.dispatch_interest_lent(&interest, crate::sample::QosLevel::DEFAULT)
+            })
+            .unwrap_or(Ok(()))
         }
         #[cfg(all(
             feature = "declare-interest",
@@ -15774,14 +16491,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // paced replay had not yet reached is not sent, the peer never having heard of it.
             // The seam-routed teardown of a `LivelinessSubscriber` goes through
             // [`Self::retract_interest_recorded`] too, so the rule is authored once.
-            // F2 — this surface has no error channel; a transport-down
-            // reject drops the emit exactly as the dead link would.
-            let _ = self.retract_interest_recorded(interest_id, || {
-                let _ = self.dispatch_interest(interest, /*reliable=*/ true);
-            });
+            self.retract_interest_recorded(interest_id, || {
+                self.dispatch_interest(interest, /*reliable=*/ true)
+            })
+            .unwrap_or(Ok(()))
         }
         #[cfg(not(feature = "declare-interest"))]
-        let _ = interest_id;
+        {
+            let _ = interest_id;
+            Ok(())
+        }
     }
 
     /// Send a `Request(Query)` that asks nothing beyond its key, `(keyexpr_mapping_id,
@@ -15833,6 +16552,30 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         parts: crate::query_parts::GetParts<'_>,
     ) -> Result<(), SendWireError> {
+        // A query the link's egress gate refuses is not sent, and its asker is told so, since no
+        // reply nor Final of it will come. One the gate gives a QoS of its own is written with
+        // it, and routed by it.
+        #[cfg(wz_egress_qos)]
+        let mut parts = parts;
+        #[cfg(wz_egress_gate)]
+        if self.judges_egress() {
+            let facts = crate::judged::JudgedFacts::of_sent(
+                crate::judged::JudgedKind::Request(crate::judged::RequestArm::Query),
+                sent_key(parts.key.id(), parts.key.suffix()),
+                true,
+            )
+            .carrying(
+                parts.query.qos,
+                parts.query.value.map_or(0, |(_, value)| value.len()),
+                parts.query.attachment,
+            );
+            match self.egress_verdict(&facts, EgressAsk::Admission) {
+                EgressVerdict::Refuse => return Err(SendWireError::EgressRefused),
+                EgressVerdict::Admit => {}
+                #[cfg(wz_egress_qos)]
+                EgressVerdict::AdmitWith(qos) => parts.query.qos = qos,
+            }
+        }
         if self.rewrites_originated_keys() {
             return self.send_owned_get(parts);
         }
@@ -15871,7 +16614,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     fn send_owned_get(&self, parts: crate::query_parts::GetParts<'_>) -> Result<(), SendWireError> {
         #[cfg(feature = "alloc")]
         {
-            self.dispatch_request(parts.owned_request()?, /*reliable=*/ true)
+            let request = parts.owned_request()?;
+            // A request is dispatched below the egress arm, so the namespace decorates it here,
+            // as upstream's `Namespace` decorates every query its face sends
+            // (`zenoh/src/net/routing/namespace.rs` @ `fn send_request(&self, msg: &mut Request) {`).
+            #[cfg(feature = "routing-namespace")]
+            let request = {
+                let mut request = request;
+                self.fact_namespace_egress(|slot| match slot.as_ref() {
+                    Some(ns) => crate::namespace::apply_egress_request(ns, &mut request),
+                    None => Ok(()),
+                })?;
+                request
+            };
+            self.dispatch_request(request, /*reliable=*/ true)
         }
         #[cfg(not(feature = "alloc"))]
         {
@@ -15956,16 +16712,24 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let len = crate::transport_tx::size_hint(|| {
                 crate::lent_control::response_final_len(request_id, qos)
             });
+            // Sent in the class the queue sends every Final in (`TxQueueConf::finals_block`),
+            // which the wire does not carry: a Final dropped for room leaves its requester's get
+            // waiting out its timeout.
+            let sent = if self.params.tx_queue.finals_block {
+                qos.with_congestion(crate::qos::CongestionControl::Block)
+            } else {
+                qos
+            };
             let _ = self
                 .dispatch_network_message_at(
                     DispatchStage::Fresh,
                     crate::transport_tx::OutboundMessage::response_final(
-                        qos,
+                        sent,
                         true,
                         len,
                         as_encoder(&encode),
                     )
-                    .on(self.reply_conduit(qos.priority(), true)),
+                    .on(self.reply_conduit(sent.priority(), true)),
                 )
                 .map(|_| ());
         }
@@ -15977,6 +16741,106 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let keys = &mut facts.link_keys;
             keys.forget_request(request_id)
         });
+    }
+
+    /// The reply of `parts` written into `out` as the network message
+    /// [`ResponseSink::send_reply_parts`] hands the link, its key named as that send names it, for
+    /// a sender that holds a reply its link had no room for and sends it once the link has
+    /// ([`Self::send_written_reply`]): what was written, `None` where it does not fit `out` or the
+    /// session writes its replies as owned messages (it judges or rewrites them). A reply whose own
+    /// bytes cannot be written is counted ([`Self::unwritable_replies`]), and the Err in its place
+    /// is written instead where one can be (`ReplyParts::err_in_place`). Nothing is dispatched,
+    /// and nothing is counted as sent.
+    ///
+    /// [`ResponseSink::send_reply_parts`]: crate::response_sink::ResponseSink::send_reply_parts
+    #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
+    pub fn write_reply_parts(
+        &self,
+        parts: crate::reply_stage::ReplyParts<'_>,
+        out: &mut [u8],
+    ) -> Option<WrittenReply> {
+        #[cfg(feature = "alloc")]
+        if !self.reply_can_be_written_from_parts() {
+            return None;
+        }
+        match self.write_reply_into(parts, out) {
+            Ok(written) => written,
+            Err(UnwritableReply) => {
+                self.note_unwritable_reply(parts.rid);
+                let err = parts.err_in_place()?;
+                self.write_reply_into(err, out).ok().flatten()
+            }
+        }
+    }
+
+    /// The reply of `parts` written into `out` as [`Self::write_reply_parts`] writes it: `None`
+    /// where it does not fit `out`, and `Err` where its own bytes cannot be written, whatever the room.
+    #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
+    fn write_reply_into(
+        &self,
+        parts: crate::reply_stage::ReplyParts<'_>,
+        out: &mut [u8],
+    ) -> Result<Option<WrittenReply>, UnwritableReply> {
+        let wire = parts.with_err_key(self.params.policy.reply_err_key());
+        let writer =
+            crate::lent_response::ResponseWriter::new(wire).map_err(|_| UnwritableReply)?;
+        #[cfg(feature = "shared-key-ids")]
+        let writer = writer.naming(self.with_facts(|facts| {
+            let keys = &mut facts.link_keys;
+            keys.reply_key(parts.rid, parts.keyexpr)
+        }));
+        // A length the writer counts is of bytes it can write: past that, only `out`'s room refuses.
+        writer.encoded_len().map_err(|_| UnwritableReply)?;
+        #[cfg(feature = "transport-stats")]
+        let class = self.stats_keys_of(
+            crate::network_message::reply_parts_stats_class(&parts),
+            || Some(parts.keyexpr),
+        );
+        #[cfg(not(feature = "transport-stats"))]
+        let class = crate::stats::NetworkStatsClass::unread();
+        let mut buf = crate::tx_buf::SliceTxBuf::new(out);
+        if writer
+            .encode_tx(&mut crate::tx_buf::TxSink::over(&mut buf))
+            .is_err()
+        {
+            return Ok(None);
+        }
+        Ok(Some(WrittenReply {
+            len: crate::tx_buf::TxBuf::len(&buf),
+            qos: parts.qos,
+            class,
+        }))
+    }
+
+    /// Send `bytes`, a reply [`Self::write_reply_parts`] wrote as `written` says, as
+    /// [`ResponseSink::send_reply_parts`] sends one: on the band of its query's QoS, under the way
+    /// the caller asks for room (`Self::set_room_ask`).
+    ///
+    /// [`ResponseSink::send_reply_parts`]: crate::response_sink::ResponseSink::send_reply_parts
+    #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
+    pub fn send_written_reply(&self, written: &WrittenReply, bytes: &[u8]) {
+        let qos = written.qos;
+        let size = crate::transport_tx::size_hint(|| bytes.len());
+        let write = |sink: &mut crate::tx_buf::TxSink<'_>| {
+            sce_forge_runtime::codec::SceSink::write_bytes(sink, bytes)
+        };
+        let _ = self
+            .dispatch_network_message_at(
+                DispatchStage::Fresh,
+                crate::transport_tx::OutboundMessage::reply(
+                    qos,
+                    true,
+                    size,
+                    written.class,
+                    as_encoder(&write),
+                )
+                .on(self.reply_conduit(qos.priority(), true)),
+            )
+            .map(|_| ());
+        #[cfg(feature = "transport-batching")]
+        if qos.is_express() {
+            self.flush_express(qos.priority());
+        }
     }
 
     /// R121j-5c-e2e — encode + dispatch an already-constructed
@@ -16053,10 +16917,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn reply_egress_verdict(&self, response: ResponseOwned) -> Option<ResponseOwned> {
         #[cfg(feature = "reply-egress-gate")]
         {
-            if !self
-                .egress_reply_gate_set
-                .load(core::sync::atomic::Ordering::Acquire)
-            {
+            if !self.replies_judged() {
                 return Some(response);
             }
             if !self.reply_gate_admits(&crate::judged::JudgedFacts::of_response(&response, true)) {
@@ -16081,10 +16942,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(all(feature = "codec-response", feature = "alloc"))]
     fn reply_can_be_written_from_parts(&self) -> bool {
         #[cfg(feature = "reply-egress-gate")]
-        if self
-            .egress_reply_gate_set
-            .load(core::sync::atomic::Ordering::Acquire)
-        {
+        if self.replies_judged() {
             return false;
         }
         !self.rewrites_originated_keys()
@@ -16105,6 +16963,22 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
+    /// Apply this session's routing namespace to `msg`, a message it originates, before an
+    /// engine hands it to the owned send (`Self::send_network_message_qos`), which sits below
+    /// the egress arm and decorates nothing, since what a node relays was decorated where it was
+    /// made: the message as given where the session has none
+    /// (`crate::namespace::apply_egress`).
+    #[cfg(feature = "routing-namespace")]
+    pub fn namespace_egress(
+        &self,
+        msg: &mut crate::network_message::NetworkMessage,
+    ) -> Result<(), sce_forge_runtime::codec::CodecError> {
+        self.fact_namespace_egress(|slot| match slot.as_ref() {
+            Some(ns) => crate::namespace::apply_egress(ns, msg),
+            None => Ok(()),
+        })
+    }
+
     /// Whether the installed [`ReplyEgressGate`] admits `message`: `true` with none installed.
     /// A caller that builds an owned record only to ask reads `egress_reply_gate_set` first, so
     /// a session with no policy builds nothing.
@@ -16122,7 +16996,192 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     fn reply_gate_admits(&self, reply: &crate::judged::JudgedFacts<'_>) -> bool {
         R::with_mutex_mut(&self.egress_reply_gate, |slot| {
             slot.as_ref().is_none_or(|gate| gate(reply))
+        }) && (!self.judges_egress() || self.egress_gate_admits(reply))
+    }
+
+    /// Whether a reply or an answer to an Interest is asked of a gate: of the gate of replies
+    /// ([`Self::set_egress_reply_gate`]) or of the link's own ([`Self::set_egress_gate`]).
+    #[cfg(wz_egress_gate)]
+    fn replies_judged(&self) -> bool {
+        self.egress_reply_gate_set
+            .load(core::sync::atomic::Ordering::Acquire)
+            || self.judges_egress()
+    }
+
+    /// Whether this link's own egress gate is installed ([`Self::set_egress_gate`]).
+    #[cfg(wz_egress_gate)]
+    fn judges_egress(&self) -> bool {
+        self.egress_gate_set
+            .load(core::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Whether the installed [`EgressGate`] admits the message of `facts`, asked whole
+    /// ([`EgressAsk::Admission`]): `true` with none installed. For a message no gate gives a
+    /// QoS of its own (a declaration, an Interest, a reply).
+    #[cfg(wz_egress_gate)]
+    fn egress_gate_admits(&self, facts: &crate::judged::JudgedFacts<'_>) -> bool {
+        self.egress_verdict(facts, EgressAsk::Admission) != EgressVerdict::Refuse
+    }
+
+    /// What the installed [`EgressGate`] answers of the message of `facts`, asked as `ask`
+    /// says: [`EgressVerdict::Admit`] with none installed. A key named by an id this link
+    /// declared while the gate judged it, or by an id of the shared dictionary, is handed as the
+    /// literal the id names; one no such id names is handed as it is sent, which an access policy
+    /// denies as a key it cannot resolve, as upstream's egress denies one its face's mappings do
+    /// not hold.
+    ///
+    /// The link's facts are read and let go of before the gate's slot is taken, and the gate
+    /// reads the link's peer and subject, never its slot, so it cannot meet itself here.
+    #[cfg(wz_egress_gate)]
+    fn egress_verdict(
+        &self,
+        facts: &crate::judged::JudgedFacts<'_>,
+        ask: EgressAsk,
+    ) -> EgressVerdict {
+        // A message admitted before is not asked again where no gate gives a QoS.
+        #[cfg(not(wz_egress_qos))]
+        if ask == EgressAsk::Qos {
+            return EgressVerdict::Admit;
+        }
+        let literal = match facts.key() {
+            None | Some(crate::judged::JudgedKey::Wire { id: 0, .. }) => None,
+            Some(key) => self.with_facts(|held| {
+                let none =
+                    crate::declared_keyexprs::DeclaredKeyexprs::<crate::bounded::Heap>::default();
+                let spaces =
+                    crate::wireexpr_resolve::MappingSpaces::as_sent(&held.egress_keys, &none);
+                #[cfg(feature = "shared-key-ids")]
+                let spaces = match held.link_keys.ids() {
+                    Some(ids) => spaces.with_shared(ids),
+                    None => spaces,
+                };
+                key.resolve_in(spaces)
+            }),
+        };
+        let named = literal
+            .as_deref()
+            .map(|literal| facts.with_literal_key(literal));
+        let facts = named.as_ref().unwrap_or(facts);
+        R::with_mutex_mut(&self.egress_gate, |slot| {
+            slot.as_ref()
+                .map_or(EgressVerdict::Admit, |gate| gate(facts, self, ask))
         })
+    }
+
+    /// `msg` as the link's egress gate leaves it, asked as `ask` says, with the express flag and the band
+    /// it then leaves with: as it came where the gate admits it, with the QoS the gate gives it in
+    /// place of its own and that QoS's flag and band, and none where the gate refuses it, or the
+    /// refusal its sender is told ([`refused`]).
+    #[cfg(wz_egress_gate)]
+    #[cfg(feature = "alloc")]
+    fn egress_judged_message(
+        &self,
+        msg: crate::network_message::NetworkMessage,
+        reliable: bool,
+        express: bool,
+        priority: Priority,
+        ask: EgressAsk,
+    ) -> Result<Option<(crate::network_message::NetworkMessage, bool, Priority)>, SendWireError>
+    {
+        if !self.judges_egress() {
+            return Ok(Some((msg, express, priority)));
+        }
+        let facts = crate::judged::JudgedFacts::of_message(&msg, reliable);
+        match self.egress_verdict(&facts, ask) {
+            EgressVerdict::Refuse => refused(&msg).map(|()| None),
+            EgressVerdict::Admit => Ok(Some((msg, express, priority))),
+            #[cfg(wz_egress_qos)]
+            EgressVerdict::AdmitWith(qos) => Ok(Some((
+                with_qos(msg, qos)?,
+                qos.is_express(),
+                qos.priority(),
+            ))),
+        }
+    }
+
+    /// Whether the link's egress gate refuses the declaration of an entity of `kind` on `key`:
+    /// asked by the one body each form writes a declaration in, whichever send reached it. A
+    /// link with no gate refuses nothing.
+    #[cfg(all(
+        wz_egress_gate,
+        any(
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token"
+        )
+    ))]
+    fn declaration_refused(&self, kind: DeclaredKind, key: crate::named_key::NamedKey<'_>) -> bool {
+        if !self.judges_egress() {
+            return false;
+        }
+        let facts = crate::judged::JudgedFacts::of_sent(
+            crate::judged::JudgedKind::Declare {
+                arm: kind.judged_arm(),
+                undeclare: false,
+            },
+            Some(crate::judged::JudgedKey::Wire {
+                id: 0,
+                suffix: Some(key.text()),
+                senders: false,
+            }),
+            true,
+        );
+        !self.egress_gate_admits(&facts)
+    }
+
+    /// Whether the link's egress gate refuses an Interest of the mode `current` and `future`
+    /// say, asking for tokens when `tokens`, on the key `id` and `suffix` name: an Interest
+    /// with neither mode is the Final, which carries no key and asks for nothing, as
+    /// [`crate::judged::JudgedFacts::of_message`] reads one. A link with no gate refuses nothing.
+    #[cfg(all(wz_egress_gate, feature = "declare-interest"))]
+    fn interest_refused(
+        &self,
+        current: bool,
+        future: bool,
+        tokens: bool,
+        id: crate::wire_id::ExprId,
+        suffix: Option<&str>,
+    ) -> bool {
+        if !self.judges_egress() {
+            return false;
+        }
+        let ends = !current && !future;
+        let facts = crate::judged::JudgedFacts::of_sent(
+            crate::judged::JudgedKind::Interest {
+                current,
+                future,
+                tokens: tokens && !ends,
+            },
+            if ends { None } else { sent_key(id, suffix) },
+            true,
+        );
+        !self.egress_gate_admits(&facts)
+    }
+
+    /// Install (or, with `None`, remove) the egress gate of everything this link sends: each
+    /// message its owner originates (a publication, a declaration and its retraction, a query,
+    /// an Interest), and each reply and each answer to a peer's Interest beside the gate of
+    /// replies, asked before it leaves, as upstream asks the egress interceptors of the face a
+    /// message leaves through
+    /// (`zenoh/src/net/primitives/mux.rs` @
+    /// `pub(crate) fn new(handler: TransportUnicast, interceptor: InterceptorsChain) -> Mux {`). A message
+    /// the gate refuses is consumed: nothing is sent and the send answers as one that was, but a
+    /// request or a liveliness get's Interest, whose sender waits for an answer that will not come
+    /// ([`SendWireError::EgressRefused`]).
+    ///
+    /// Installed before the link carries anything: the key expressions the link declares from
+    /// then on are kept for the gate (`SessionFacts::egress_keys`), so a key one names that was
+    /// declared before is one the gate cannot read, and is refused. A link with no gate asks
+    /// nothing and keeps nothing; removing it forgets what was kept.
+    #[cfg(wz_egress_gate)]
+    pub fn set_egress_gate(&self, gate: Option<EgressGate<R, T>>) {
+        let set = gate.is_some();
+        R::with_mutex_mut(&self.egress_gate, |slot| *slot = gate);
+        if !set {
+            self.with_facts(|facts| facts.egress_keys = Default::default());
+        }
+        self.egress_gate_set
+            .store(set, core::sync::atomic::Ordering::Release);
     }
 
     /// Install (or, with `None`, remove) the egress admission of this bundle's replies. Called by
@@ -16229,6 +17288,34 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let _ = reason;
     }
 
+    /// Tell this link's peer, from outside the session machine, that the link ends: its Close of
+    /// `reason` goes behind everything staged ([`Self::send_close_with_reason`]), and no data
+    /// frame opens on the link after it (its send gate closes, as the machine's `release_link`
+    /// closes it). The link writes it as it writes what it owes; whoever ends the link drains it
+    /// ([`Self::end_link`] for this link alone). A link whose gate is closed already was told,
+    /// by this or by the machine's own close, or was lost: it is told nothing again.
+    pub fn tell_link_end(&self, reason: CloseReason) {
+        if !self.link.tx.transport_available.is_open() {
+            return;
+        }
+        self.send_close_with_reason(reason);
+        self.link.tx.transport_available.close();
+    }
+
+    /// End this link from outside the session machine as the machine's own close ends it: the
+    /// peer is told ([`Self::tell_link_end`]), and the link then writes what it holds and ends its
+    /// stream behind it ([`BoxedLinkDriver::close_blocking`], carried as the machine's close
+    /// intent is, [`Self::carry_link_intents`]). Upstream's link drains its pipeline onto the wire
+    /// before it goes (`io/zenoh-transport/src/unicast/universal/link.rs` @
+    /// `// Drain the transmission pipeline and write remaining bytes on the wire`).
+    pub fn end_link(&self, reason: CloseReason) {
+        self.tell_link_end(reason);
+        self.link
+            .intents
+            .record(crate::link_intent::LinkIntent::Close);
+        self.carry_link_intents();
+    }
+
     /// R311kx — emit one KeepAlive transport message (the bare MID 0x04
     /// header, zenoh-pico `_zp_unicast_send_keep_alive` /
     /// `_z_t_msg_make_keep_alive`). The wire primitive behind the
@@ -16250,13 +17337,53 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// exists across feature states; minus `transport-keepalive` the
     /// body silently no-ops (the FSM cannot enter the keepalive cadence
     /// there, per the `start_keepalive_worker` gate).
-    pub fn send_keep_alive(&self) {
+    pub fn send_keep_alive(&self) -> Result<(), SendWireError> {
         #[cfg(feature = "transport-keepalive")]
         {
             #[cfg(feature = "transport-batching")]
             self.flush_open_batch();
-            self.send_keep_alive_apart(crate::reliability::Reliability::Reliable);
+            self.send_keep_alive_apart(crate::reliability::Reliability::Reliable)
         }
+        #[cfg(not(feature = "transport-keepalive"))]
+        {
+            Ok(())
+        }
+    }
+
+    /// Whether a KeepAlive whose tick ended while the link had no room for it is still owed
+    /// ([`Self::send_owed_keep_alive`]).
+    #[cfg(feature = "transport-keepalive")]
+    pub fn owes_keep_alive(&self) -> bool {
+        crate::runtime_cell::FlagCell::load(&self.link.tx.keep_alive_owed, Ordering::Relaxed)
+    }
+
+    /// The KeepAlive a tick owes since its link had no room for it, at the link's next turn:
+    /// none where the line spoke since, the frames that filled the link answering it as the batch
+    /// upstream's tx task writes resets its keep-alive tracker
+    /// (`io/zenoh-transport/src/unicast/universal/link.rs` @ `keep_alive_tracker.reset();`),
+    /// and sent otherwise, upstream's KeepAlive being awaited on its link until it is written,
+    /// never dropped (same file, @ `let n = link.send(&message, Some(Priority::Control)).await?;`).
+    /// Whether it was sent now; one the link has still no room for stays owed.
+    #[cfg(feature = "transport-keepalive")]
+    pub fn send_owed_keep_alive(&self) -> bool {
+        if !self.owes_keep_alive() {
+            return false;
+        }
+        let line = &self.link.tx.transmitted;
+        let sent = if line.spoke() {
+            None
+        } else {
+            let sent = self.send_keep_alive();
+            // The KeepAlive's own hand-over is no speech in the tick, as where a tick ends.
+            line.clear();
+            Some(sent)
+        };
+        crate::runtime_cell::FlagCell::store(
+            &self.link.tx.keep_alive_owed,
+            sent == Some(Err(SendWireError::NoRoom)),
+            Ordering::Relaxed,
+        );
+        sent == Some(Ok(()))
     }
 
     /// [`Self::send_keep_alive`] for the carriage that frames of `class` leave by, on a link
@@ -16271,7 +17398,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// after the open batches are drained, as zenoh-pico's one transport-message send drains
     /// them (`_z_transport_tx_send_t_msg_inner`).
     #[cfg(feature = "transport-keepalive")]
-    pub(crate) fn send_keep_alive_apart(&self, class: crate::reliability::Reliability) {
+    pub(crate) fn send_keep_alive_apart(
+        &self,
+        class: crate::reliability::Reliability,
+    ) -> Result<(), SendWireError> {
         self.note_action(|t| t.send_keep_alive = t.send_keep_alive.saturating_add(1));
         let bytes = crate::handshake_encode::encode_keep_alive();
         // R311y205 (transport-multilink) — a keepalive is PER-LINK: it must ride the physical
@@ -16281,7 +17411,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // keepalive. And not queued behind the data in a lane either: the keepalive is the one
         // frame whose lateness costs the peer its lease, so it takes the link's urgent path
         // ([`BoxedLinkDriver::send_urgent`]).
-        self.route().send_wire_urgent_this_link(&bytes, class);
+        if self
+            .route()
+            .send_unframed(&bytes, crate::transport_tx::Unframed::KeepAlive(class))
+        {
+            Ok(())
+        } else if self.link.tx.transport_available.is_open() {
+            // A link that is up refuses a KeepAlive only for want of room.
+            Err(SendWireError::NoRoom)
+        } else {
+            Err(SendWireError::TransportUnavailable)
+        }
     }
 
     /// A4 — record one declaration for replay and send it, as ONE step: `entry` goes at the end of
@@ -16302,7 +17442,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// and its siblings) that builds the entry, so a call site cannot record one kind and send
     /// another, and whose signature does not change with the features of the build.
     #[cfg(feature = "session-reconnect")]
-    fn record_and_send<E>(
+    fn record_and_send<E: From<SendWireError>>(
         &self,
         entry: CachedDeclaration,
         emit: impl FnOnce() -> Result<(), E>,
@@ -16311,7 +17451,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         match R::with_mutex_mut(&self.declaration_cache, |cache| cache.record(entry)) {
             Insertion::Owed => Ok(()),
             Insertion::EmitNow => {
-                let sent = emit();
+                // The retractions owed go first, so a key declared again after its retraction is
+                // told after it; one its link has still no room for leaves no room for this one.
+                let sent = self
+                    .send_owed_retractions()
+                    .map_err(E::from)
+                    .and_then(|()| emit());
                 if sent.is_err() {
                     let _ = R::with_mutex_mut(&self.declaration_cache, |cache| {
                         cache.retract(|held| *held == probe)
@@ -16359,7 +17504,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// A4 — remove the first cache entry `pred` matches and send its retraction, as ONE step:
     /// `emit` runs only if the cache says the peer holds the entry. A retraction of an entry a paced
     /// replay has not yet reached sends nothing, and returns `None`, because the peer never learned
-    /// of it; otherwise it returns what `emit` did.
+    /// of it; otherwise it returns what the send came to.
+    ///
+    /// The entry is kept, owed, until a send of its retraction is taken: one its link has no room
+    /// for (`SendWireError::NoRoom`) is answered as refused and stays owed, and the session sends
+    /// it once its link has room ([`Self::send_owed_retractions`]), so a retraction is never lost
+    /// for want of room. Retractions reach the peer in the order their entries went: one made
+    /// while another is owed goes behind it, and so does one asked again while it is owed.
     ///
     /// First-match (not retain-all) mirrors pico's `_z_network_message_slist_drop_first_filter` in
     /// `_z_prune_declaration`: one undeclare retracts one declare, so re-declared ids keep their
@@ -16368,33 +17519,214 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Private for the reason [`Self::record_and_send`] is: the per-kind methods
     /// ([`Self::retract_subscriber_recorded`] and its siblings) name the entry.
     #[cfg(feature = "session-reconnect")]
-    fn retract_and_send<Out>(
+    fn retract_and_send(
         &self,
         pred: impl Fn(&CachedDeclaration) -> bool,
-        emit: impl FnOnce() -> Out,
-    ) -> Option<Out> {
-        match R::with_mutex_mut(&self.declaration_cache, |cache| cache.retract(pred)) {
-            Removal::Retract => Some(emit()),
-            Removal::Silent => None,
+        names_key: bool,
+        emit: impl FnOnce() -> Result<(), SendWireError>,
+    ) -> Option<Result<(), SendWireError>> {
+        match R::with_mutex_mut(&self.declaration_cache, |cache| {
+            cache.retract_owing(pred, names_key)
+        }) {
+            Retraction::Silent => None,
+            Retraction::Unrecorded => Some(emit()),
+            Retraction::Send(entry) => {
+                let sent = emit();
+                R::with_mutex_mut(&self.declaration_cache, |cache| {
+                    cache.retraction_sent(&entry, sent == Err(SendWireError::NoRoom))
+                });
+                // What was owed behind it goes after it.
+                Some(sent.and_then(|()| self.send_owed_retractions()))
+            }
+            Retraction::Behind => Some(self.send_owed_retractions()),
+        }
+    }
+
+    /// Send the retractions the session owes its peer, in the order their entries went, each
+    /// rebuilt from its entry as the replay rebuilds a declaration: those a send of the caller's
+    /// own found no room for ([`Self::retract_subscriber_recorded`] and its siblings). One the
+    /// link has still no room for stays owed, and so do those after it, and the answer is
+    /// `SendWireError::NoRoom`; one refused otherwise (the link gone, whose next peer holds
+    /// nothing) is owed no more. A retraction another send has on its way is that send's, and the
+    /// answer is `Ok`. Run by the session's turn, where a KeepAlive owed is, and before each
+    /// declaration and retraction the session sends.
+    ///
+    /// Signature-stable: `Ok` with nothing sent without `session-reconnect`, where no
+    /// declaration is kept.
+    #[cfg(feature = "alloc")]
+    pub fn send_owed_retractions(&self) -> Result<(), SendWireError> {
+        #[cfg(feature = "session-reconnect")]
+        {
+            while let Some((entry, names_key)) =
+                R::with_mutex_mut(&self.declaration_cache, |cache| cache.next_owed())
+            {
+                let sent = self.send_retraction_of(&entry, names_key);
+                let refused_for_room = sent == Err(SendWireError::NoRoom);
+                R::with_mutex_mut(&self.declaration_cache, |cache| {
+                    cache.retraction_sent(&entry, refused_for_room)
+                });
+                if refused_for_room {
+                    return sent;
+                }
+            }
+            Ok(())
+        }
+        #[cfg(not(feature = "session-reconnect"))]
+        {
+            Ok(())
+        }
+    }
+
+    /// The retraction of `entry`, built from it as [`Self::replay_one_entry`] builds its
+    /// declaration, naming the entry's key as well as its id where `names_key`, and sent. A kind
+    /// the build does not retract sends nothing: no retraction of it is ever owed.
+    #[cfg(feature = "session-reconnect")]
+    fn send_retraction_of(
+        &self,
+        entry: &CachedDeclaration,
+        names_key: bool,
+    ) -> Result<(), SendWireError> {
+        match entry {
+            CachedDeclaration::Keyexpr { mapping_id, .. } => {
+                #[cfg(all(feature = "declare-keyexpr", feature = "declare-undeclare"))]
+                {
+                    let _ = names_key;
+                    self.dispatch_declare(
+                        build_undeclare_kexpr(self.declare_form(), *mapping_id),
+                        /*reliable=*/ true,
+                    )
+                }
+                #[cfg(not(all(feature = "declare-keyexpr", feature = "declare-undeclare")))]
+                {
+                    let _ = (mapping_id, names_key);
+                    Ok(())
+                }
+            }
+            CachedDeclaration::Subscriber {
+                subscriber_id,
+                mapping_id,
+                suffix,
+            } => {
+                #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
+                {
+                    let form = self.declare_form();
+                    let declare = if names_key {
+                        build_undeclare_subscriber_on_wire(
+                            form,
+                            *subscriber_id,
+                            *mapping_id,
+                            suffix.as_deref().unwrap_or_default(),
+                        )
+                        .unwrap_or_else(|_| build_undeclare_subscriber(form, *subscriber_id))
+                    } else {
+                        build_undeclare_subscriber(form, *subscriber_id)
+                    };
+                    self.dispatch_declare(declare, /*reliable=*/ true)
+                }
+                #[cfg(not(all(feature = "declare-subscriber", feature = "declare-undeclare")))]
+                {
+                    let _ = (subscriber_id, mapping_id, suffix, names_key);
+                    Ok(())
+                }
+            }
+            CachedDeclaration::Queryable {
+                queryable_id,
+                mapping_id,
+                suffix,
+                ..
+            } => {
+                #[cfg(all(feature = "declare-queryable", feature = "declare-undeclare"))]
+                {
+                    let form = self.declare_form();
+                    let declare = if names_key {
+                        build_undeclare_queryable_on_wire(
+                            form,
+                            *queryable_id,
+                            *mapping_id,
+                            suffix.as_deref().unwrap_or_default(),
+                        )
+                        .unwrap_or_else(|_| build_undeclare_queryable(form, *queryable_id))
+                    } else {
+                        build_undeclare_queryable(form, *queryable_id)
+                    };
+                    // Decorated as the live retraction of a queryable is.
+                    #[cfg(feature = "routing-namespace")]
+                    let Ok(declare) = self.namespace_egress_declare(declare) else {
+                        return Ok(());
+                    };
+                    self.dispatch_declare(declare, /*reliable=*/ true)
+                }
+                #[cfg(not(all(feature = "declare-queryable", feature = "declare-undeclare")))]
+                {
+                    let _ = (queryable_id, mapping_id, suffix, names_key);
+                    Ok(())
+                }
+            }
+            CachedDeclaration::Token {
+                token_id,
+                mapping_id,
+                suffix,
+            } => {
+                #[cfg(all(feature = "declare-token", feature = "declare-undeclare"))]
+                {
+                    let form = self.declare_form();
+                    let declare = if names_key {
+                        build_undeclare_token_on_wire(
+                            form,
+                            *token_id,
+                            *mapping_id,
+                            suffix.as_deref().unwrap_or_default(),
+                        )
+                        .unwrap_or_else(|_| build_undeclare_token(form, *token_id))
+                    } else {
+                        build_undeclare_token(form, *token_id)
+                    };
+                    self.dispatch_declare(declare, /*reliable=*/ true)
+                }
+                #[cfg(not(all(feature = "declare-token", feature = "declare-undeclare")))]
+                {
+                    let _ = (token_id, mapping_id, suffix, names_key);
+                    Ok(())
+                }
+            }
+            CachedDeclaration::LivelinessSubscriberInterest { interest_id, .. }
+            | CachedDeclaration::LivelinessGetInterest { interest_id, .. }
+            | CachedDeclaration::MatchingInterest { interest_id, .. } => {
+                let _ = names_key;
+                #[cfg(feature = "declare-interest")]
+                {
+                    self.dispatch_interest(
+                        build_interest_final(*interest_id),
+                        /*reliable=*/ true,
+                    )
+                }
+                #[cfg(not(feature = "declare-interest"))]
+                {
+                    let _ = interest_id;
+                    Ok(())
+                }
+            }
         }
     }
 
     /// A4 — remove the key expression `mapping_id` from the replay cache and send its retraction, as
     /// one step (`retract_and_send`): `emit` runs unless a paced replay had not yet reached
     /// the entry, in which case the peer never learned of it and the answer is `None`. Otherwise
-    /// it is `Some` of what `emit` returned. Signature-stable: without `session-reconnect` there is
-    /// no cache and this is `Some(emit())`.
-    pub fn retract_keyexpr_recorded<Out>(
+    /// it is `Some` of what the send came to, and a retraction refused for want of room is owed and
+    /// sent by the session once its link has room ([`Self::send_owed_retractions`]).
+    /// Signature-stable: without `session-reconnect` there is no cache and this is `Some(emit())`.
+    pub fn retract_keyexpr_recorded(
         &self,
         mapping_id: crate::wire_id::ExprId,
-        emit: impl FnOnce() -> Out,
-    ) -> Option<Out> {
+        emit: impl FnOnce() -> Result<(), SendWireError>,
+    ) -> Option<Result<(), SendWireError>> {
         #[cfg(feature = "session-reconnect")]
         {
             self.retract_and_send(
                 |entry| {
                     matches!(entry, CachedDeclaration::Keyexpr { mapping_id: m, .. } if *m == mapping_id)
                 },
+                false,
                 emit,
             )
         }
@@ -16405,85 +17737,96 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
-    /// [`Self::retract_keyexpr_recorded`] for the subscriber `subscriber_id`.
-    pub fn retract_subscriber_recorded<Out>(
+    /// [`Self::retract_keyexpr_recorded`] for the subscriber `subscriber_id`, whose retraction
+    /// names its key as well as its id where `names_key`, as a send of it owed does too.
+    pub fn retract_subscriber_recorded(
         &self,
         subscriber_id: u64,
-        emit: impl FnOnce() -> Out,
-    ) -> Option<Out> {
+        names_key: bool,
+        emit: impl FnOnce() -> Result<(), SendWireError>,
+    ) -> Option<Result<(), SendWireError>> {
         #[cfg(feature = "session-reconnect")]
         {
             self.retract_and_send(
                 |entry| {
                     matches!(entry, CachedDeclaration::Subscriber { subscriber_id: s, .. } if *s == subscriber_id)
                 },
+                names_key,
                 emit,
             )
         }
         #[cfg(not(feature = "session-reconnect"))]
         {
-            let _ = subscriber_id;
+            let _ = (subscriber_id, names_key);
             Some(emit())
         }
     }
 
-    /// [`Self::retract_keyexpr_recorded`] for the queryable `queryable_id`.
-    pub fn retract_queryable_recorded<Out>(
+    /// [`Self::retract_subscriber_recorded`] for the queryable `queryable_id`.
+    pub fn retract_queryable_recorded(
         &self,
         queryable_id: u64,
-        emit: impl FnOnce() -> Out,
-    ) -> Option<Out> {
+        names_key: bool,
+        emit: impl FnOnce() -> Result<(), SendWireError>,
+    ) -> Option<Result<(), SendWireError>> {
         #[cfg(feature = "session-reconnect")]
         {
             self.retract_and_send(
                 |entry| {
                     matches!(entry, CachedDeclaration::Queryable { queryable_id: q, .. } if *q == queryable_id)
                 },
+                names_key,
                 emit,
             )
         }
         #[cfg(not(feature = "session-reconnect"))]
         {
-            let _ = queryable_id;
+            let _ = (queryable_id, names_key);
             Some(emit())
         }
     }
 
-    /// [`Self::retract_keyexpr_recorded`] for the liveliness token `token_id`.
-    pub fn retract_token_recorded<Out>(
+    /// [`Self::retract_subscriber_recorded`] for the liveliness token `token_id`.
+    pub fn retract_token_recorded(
         &self,
         token_id: u64,
-        emit: impl FnOnce() -> Out,
-    ) -> Option<Out> {
+        names_key: bool,
+        emit: impl FnOnce() -> Result<(), SendWireError>,
+    ) -> Option<Result<(), SendWireError>> {
         #[cfg(feature = "session-reconnect")]
         {
             self.retract_and_send(
                 |entry| {
                     matches!(entry, CachedDeclaration::Token { token_id: t, .. } if *t == token_id)
                 },
+                names_key,
                 emit,
             )
         }
         #[cfg(not(feature = "session-reconnect"))]
         {
-            let _ = token_id;
+            let _ = (token_id, names_key);
             Some(emit())
         }
     }
 
     /// [`Self::retract_keyexpr_recorded`] for the interest `interest_id`, whichever plane recorded
     /// it: pico's interest prune filter matches any cached interest by id.
-    pub fn retract_interest_recorded<Out>(
+    pub fn retract_interest_recorded(
         &self,
         interest_id: u64,
-        emit: impl FnOnce() -> Out,
-    ) -> Option<Out> {
+        emit: impl FnOnce() -> Result<(), SendWireError>,
+    ) -> Option<Result<(), SendWireError>> {
         #[cfg(feature = "session-reconnect")]
         {
             // The interest is withdrawn, so no answer is owed to it whichever the cache says
             // about telling the peer.
             R::with_mutex_mut(&self.declaration_sync, |sync| sync.forget(interest_id));
-            self.retract_and_send(|entry| entry.interest_id() == Some(interest_id), emit)
+            self.retract_and_send(
+                |entry| entry.interest_id() == Some(interest_id),
+                false,
+                emit,
+            )
         }
         #[cfg(not(feature = "session-reconnect"))]
         {
@@ -16604,18 +17947,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             self.link.tx.transport_available.close();
             // The send limits were settled from the capabilities cleared below: withdrawn with
             // them, behind the closed gate, until the next establishment settles them anew.
-            #[cfg(any(
-                feature = "codec-push",
-                feature = "codec-request",
-                feature = "codec-response",
-                feature = "codec-response-final",
-                feature = "declare-keyexpr",
-                feature = "declare-subscriber",
-                feature = "declare-queryable",
-                feature = "declare-token",
-                feature = "declare-interest",
-                feature = "liveliness-token",
-            ))]
+            #[cfg(wz_data_send)]
             self.link.tx_limits.unsettle();
             // The next peer has been asked for nothing: the answers owed by the last are not
             // owed to it, and the replay asks again, noting each interest as it does.
@@ -16713,6 +18045,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // Why the closed transport's link ended is the closed transport's: the replacement's
             // next end is told anew.
             self.end_cause.store(0, Ordering::Release);
+            #[cfg(feature = "transport-closed-whole")]
+            self.closed_whole.store(false, Ordering::Release);
             #[cfg(feature = "declaration-sync-watch")]
             self.peer_declaration_progress_ms
                 .store(u64::MAX, core::sync::atomic::Ordering::Release);
@@ -17114,8 +18448,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         match entry {
             CachedDeclaration::Keyexpr { mapping_id, suffix } => {
                 #[cfg(feature = "declare-keyexpr")]
-                {
-                    let declare = build_declare_kexpr(mapping_id, &suffix)
+                if !self.withholds_declaration(mapping_id, &suffix) {
+                    let declare = build_declare_kexpr(self.declare_form(), mapping_id, &suffix)
                         .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
                     #[cfg(feature = "routing-namespace")]
                     let declare = self
@@ -17134,9 +18468,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             } => {
                 #[cfg(feature = "declare-subscriber")]
                 {
-                    let declare =
-                        build_declare_subscriber(subscriber_id, mapping_id, suffix.as_deref())
-                            .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
+                    let declare = build_declare_subscriber(
+                        self.declare_form(),
+                        subscriber_id,
+                        mapping_id,
+                        suffix.as_deref(),
+                    )
+                    .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
                     #[cfg(feature = "routing-namespace")]
                     let declare = self
                         .namespace_egress_declare(declare)
@@ -17155,9 +18493,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             } => {
                 #[cfg(feature = "declare-queryable")]
                 {
-                    let mut declare =
-                        build_declare_queryable(queryable_id, mapping_id, suffix.as_deref())
-                            .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
+                    let mut declare = build_declare_queryable(
+                        self.declare_form(),
+                        queryable_id,
+                        mapping_id,
+                        suffix.as_deref(),
+                    )
+                    .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
                     // Re-stamp the completeness so a complete queryable replays
                     // complete, not silently incomplete (R311up).
                     set_declare_queryable_info(
@@ -17182,8 +18524,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             } => {
                 #[cfg(feature = "declare-token")]
                 {
-                    let declare = build_declare_token(token_id, mapping_id, suffix.as_deref())
-                        .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
+                    let declare = build_declare_token(
+                        self.declare_form(),
+                        token_id,
+                        mapping_id,
+                        suffix.as_deref(),
+                    )
+                    .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
                     #[cfg(feature = "routing-namespace")]
                     let declare = self
                         .namespace_egress_declare(declare)
@@ -17202,13 +18549,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             } => {
                 #[cfg(feature = "declare-interest")]
                 {
-                    let interest = build_interest_liveliness_subscriber(
-                        interest_id,
-                        history,
-                        mapping_id,
-                        suffix.as_deref(),
-                    )
-                    .map_err(|e| ReplayDeclarationsError::Interest(e.into()))?;
+                    let interest =
+                        crate::interest_build::build_interest_liveliness_subscriber_asking(
+                            interest_id,
+                            history,
+                            self.params.policy.liveliness_interest_keyexprs(),
+                            mapping_id,
+                            suffix.as_deref(),
+                        )
+                        .map_err(|e| ReplayDeclarationsError::Interest(e.into()))?;
                     #[cfg(feature = "routing-namespace")]
                     let interest = self
                         .namespace_egress_interest(interest)
@@ -17226,9 +18575,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             } => {
                 #[cfg(feature = "declare-interest")]
                 {
-                    let interest =
-                        build_interest_liveliness_get(interest_id, mapping_id, suffix.as_deref())
-                            .map_err(|e| ReplayDeclarationsError::Interest(e.into()))?;
+                    let interest = crate::interest_build::build_interest_liveliness_get_asking(
+                        interest_id,
+                        self.params.policy.liveliness_interest_keyexprs(),
+                        mapping_id,
+                        suffix.as_deref(),
+                    )
+                    .map_err(|e| ReplayDeclarationsError::Interest(e.into()))?;
                     #[cfg(feature = "routing-namespace")]
                     let interest = self
                         .namespace_egress_interest(interest)
@@ -17598,6 +18951,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
                         &bytes,
                         crate::reliability::Reliability::Reliable,
                         HANDSHAKE_LANE,
+                        crate::transport_tx::Handover::Queued,
                     );
                 }
             }
@@ -17658,6 +19012,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
                         &bytes,
                         crate::reliability::Reliability::Reliable,
                         HANDSHAKE_LANE,
+                        crate::transport_tx::Handover::Queued,
                     );
                     a.hold_handshake_answer(&bytes);
                 }
@@ -17863,6 +19218,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
                         bytes,
                         crate::reliability::Reliability::Reliable,
                         HANDSHAKE_LANE,
+                        crate::transport_tx::Handover::Queued,
                     );
                     a.hold_handshake_answer(bytes);
                 }
@@ -17940,6 +19296,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
                             bytes,
                             crate::reliability::Reliability::Reliable,
                             HANDSHAKE_LANE,
+                            crate::transport_tx::Handover::Queued,
                         );
                         a.hold_handshake_answer(bytes);
                     }
@@ -18009,6 +19366,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
                         &bytes,
                         crate::reliability::Reliability::Reliable,
                         HANDSHAKE_LANE,
+                        crate::transport_tx::Handover::Queued,
                     );
                 }
             }
@@ -18165,6 +19523,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         true
     }
 
+    /// The form this session writes its Declares in and reads a peer's by, from the snapshot it was
+    /// handed (`declare-qos-ext`): whether a Declare carries the `ext_qos` of a declaration.
+    pub fn declare_form(&self) -> crate::policy::DeclareQosExt {
+        self.params.policy.declare_qos_ext()
+    }
+
     /// Whether this session answers an InitSyn with its configured cookie and holds what it
     /// negotiated itself (`handshake-cookie = fixed`), from the snapshot it was handed. Always,
     /// whatever the snapshot states, in a build without the stateless acceptor (`accept-cookie`,
@@ -18312,14 +19676,21 @@ mod lent_declaration_tests {
             .expect("the declaration is written");
         let mut got_bytes = [0u8; 64];
         let mut got = SliceTxBuf::new(&mut got_bytes);
+        let form = crate::policy::DeclareQosExt::Stamped;
         reply
+            .written_as(form)
             .write_wire(&mut TxSink::new(&mut got))
             .expect("the reply is written");
         assert_eq!(got.as_slice(), want.as_slice());
-        assert_eq!(reply.encoded_len(), want.as_slice().len());
-        assert_eq!(reply.qos(), crate::sample::QosLevel::DEFAULT);
+        assert_eq!(reply.encoded_len(form), want.as_slice().len());
         assert_eq!(
-            LentDeclaration::FinalReply { interest_id: 7 }.qos(),
+            reply.written_as(form).qos(),
+            crate::sample::QosLevel::DEFAULT
+        );
+        assert_eq!(
+            LentDeclaration::FinalReply { interest_id: 7 }
+                .written_as(form)
+                .qos(),
             crate::declare_ext_qos::QOS_DECLARE
         );
     }

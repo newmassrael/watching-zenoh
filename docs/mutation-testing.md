@@ -30,8 +30,8 @@ The lane is opt-in, as Layer S is: a scope takes hours, so a full `bash scripts/
 unless it is asked for. On a build machine the tool is `[tools.cargo-mutants]` of `bx.toml`, built
 by the same installer; a machine without it is not given a unit of the lane.
 
-**Hosted, it runs nightly** (`.github/workflows/mutation.yml`, 04:41 UTC, and by hand from the
-Actions tab), one job a scope, never on a push. The scopes are read from the table by the
+**Hosted, it runs nightly** (`.github/workflows/mutation.yml`, dispatched by `night-dispatch.yml`
+once `main` has moved, one night of any workflow at a time, and by hand from the Actions tab), one job a scope, never on a push. The scopes are read from the table by the
 workflow's first job, so a new scope runs the next night with no edit of the workflow. What a push
 pays for is the table itself: Layer C0 runs the gate's `--selftest` and `--declared` (every scope
 well formed, its files present, disjoint and hand-written, every row consistent with its counts).

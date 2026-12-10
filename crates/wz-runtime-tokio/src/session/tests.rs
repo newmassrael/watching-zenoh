@@ -930,7 +930,7 @@ fn a_session_resolves_an_shm_put_without_a_hand_installed_resolver() {
         got_cb.lock().unwrap().push(s.payload.to_vec());
     });
 
-    let mut payload = crate::shm_buffer::IssuedBuffer::alloc(7).expect("alloc");
+    let mut payload = wz_shm_host::shm_buffer::IssuedBuffer::alloc(7).expect("alloc");
     payload.write(b"off-shm");
     let push = wz_session_core::push_build::build_push_shm_literal(
         "demo/shm",
@@ -985,8 +985,14 @@ fn publish_shm_aliased_puts_the_descriptor_on_the_wire_under_the_declared_id() {
     let (session, driver) = build_session();
     session.actions().set_shm_offer(true);
     assert!(session.actions().is_shm(), "the fixture negotiated SHM");
+    // The link holds the declaration, so the key is named by it.
+    session
+        .actions()
+        .send_declare_keyexpr(7, "home/temp")
+        .expect("declare");
+    let declared = driver.frame_count();
 
-    let mut payload = crate::shm_buffer::IssuedBuffer::alloc(11).expect("alloc");
+    let mut payload = wz_shm_host::shm_buffer::IssuedBuffer::alloc(11).expect("alloc");
     payload.write(b"zero-copy!!");
     let opts = || PublishOptions::put().with_locality(Locality::Remote);
     let meta_opts = opts();
@@ -996,8 +1002,8 @@ fn publish_shm_aliased_puts_the_descriptor_on_the_wire_under_the_declared_id() {
         .publish_shm_aliased(7, Some("/kitchen"), "home/temp/kitchen", &payload, opts())
         .expect("publish");
 
-    assert_eq!(driver.frame_count(), 1, "one Push on the wire");
-    let frame = driver.frame_bytes(0);
+    assert_eq!(driver.frame_count(), declared + 1, "one Push on the wire");
+    let frame = driver.frame_bytes(declared);
     let carries = |push: &wz_session_core::wire::PushOwned| {
         let bytes = encoded(push);
         frame.windows(bytes.len()).any(|w| w == bytes)
@@ -1036,6 +1042,63 @@ fn publish_shm_aliased_puts_the_descriptor_on_the_wire_under_the_declared_id() {
     );
 }
 
+/// The control of the test above: an id the link was never told names the key by its whole text,
+/// the descriptor still in place of the bytes, as zenoh names a put on a face by the best
+/// declaration that face holds (`zenoh/src/net/routing/dispatcher/resource.rs` @
+/// `.unwrap_or_else(|| [&self.expr, suffix].concat().into())`). Turned red by a descriptor
+/// built from the caller's id without asking the link (`Session::publish_shm_aliased`).
+#[cfg(all(
+    feature = "session-extshm",
+    feature = "codec-push",
+    feature = "pubsub-put",
+    target_os = "linux"
+))]
+#[test]
+fn publish_shm_aliased_names_the_key_whole_where_the_link_lacks_the_declaration() {
+    let (session, driver) = build_session();
+    session.actions().set_shm_offer(true);
+    assert!(session.actions().is_shm(), "the fixture negotiated SHM");
+
+    let mut payload = wz_shm_host::shm_buffer::IssuedBuffer::alloc(11).expect("alloc");
+    payload.write(b"zero-copy!!");
+    let opts = || PublishOptions::put().with_locality(Locality::Remote);
+    let meta_opts = opts();
+    let meta = meta_opts.push_metadata();
+    let before = driver.frame_count();
+
+    session
+        .publish_shm_aliased(7, Some("/kitchen"), "home/temp/kitchen", &payload, opts())
+        .expect("publish");
+
+    assert_eq!(driver.frame_count(), before + 1, "one Push on the wire");
+    let frame = driver.frame_bytes(before);
+    let carries = |push: &wz_session_core::wire::PushOwned| {
+        let bytes = encoded(push);
+        frame.windows(bytes.len()).any(|w| w == bytes)
+    };
+    let literal = wz_session_core::push_build::build_push_shm_literal(
+        "home/temp/kitchen",
+        &payload.descriptor(),
+        &meta,
+    )
+    .expect("build");
+    assert!(
+        carries(&literal),
+        "the frame carries the descriptor under the whole key"
+    );
+    let aliased = wz_session_core::push_build::build_push_shm_aliased(
+        7,
+        Some("/kitchen"),
+        &payload.descriptor(),
+        &meta,
+    )
+    .expect("build");
+    assert!(
+        !carries(&aliased),
+        "and not under an id the link was never told"
+    );
+}
+
 /// The declared id is resolved from the outbound table: an id no declaration registered
 /// sends nothing, and the id a declaration registered sends the descriptor and loops the
 /// bytes back to a same-session subscriber on the RESOLVED key.
@@ -1061,7 +1124,7 @@ fn publish_shm_aliased_auto_resolves_the_declared_id_for_the_wire_and_the_loopba
             .unwrap()
             .push((s.keyexpr.to_string(), s.payload.to_vec()));
     });
-    let mut payload = crate::shm_buffer::IssuedBuffer::alloc(4).expect("alloc");
+    let mut payload = wz_shm_host::shm_buffer::IssuedBuffer::alloc(4).expect("alloc");
     payload.write(b"loop");
 
     // The subscriber's own declaration is a frame, so the count is read from here.
@@ -1128,7 +1191,7 @@ fn publish_shm_hands_a_same_session_subscriber_the_chunk_and_only_when_it_listen
             .is_some_and(|bytes| bytes.is_shared_memory());
         seen_cb.lock().unwrap().push((is_chunk, s.payload.to_vec()));
     });
-    let mut payload = crate::shm_buffer::IssuedBuffer::alloc(5).expect("alloc");
+    let mut payload = wz_shm_host::shm_buffer::IssuedBuffer::alloc(5).expect("alloc");
     payload.write(b"local");
 
     let delivered = session
@@ -1187,7 +1250,7 @@ fn a_chunk_handed_to_the_local_leg_is_the_subscribers_sole_holder_only_when_noth
         sole_cb.lock().unwrap().push(unique);
     });
     let make = || {
-        let mut payload = crate::shm_buffer::IssuedBuffer::alloc(5).expect("alloc");
+        let mut payload = wz_shm_host::shm_buffer::IssuedBuffer::alloc(5).expect("alloc");
         payload.write(b"local");
         payload
     };
@@ -1213,6 +1276,51 @@ fn a_chunk_handed_to_the_local_leg_is_the_subscribers_sole_holder_only_when_noth
         vec![true, false, false],
         "sole holder after a hand-over; not while the put keeps its reference; not while \
          another `Arc` of the chunk is alive"
+    );
+    drop(other);
+}
+
+/// The same answer for a put that gives up the engine-neutral handle a port publish carries: the
+/// handle is let go before the callback runs, so the subscriber holds the chunk alone, unless a
+/// second handle of it is still alive. Turned red by a local leg that keeps the handle past the
+/// callbacks (`ShmHand::into_view` borrowing it) or that clones it in.
+#[cfg(all(
+    feature = "session-extshm",
+    feature = "codec-push",
+    feature = "pubsub-put",
+    feature = "pubsub-allow-loop",
+    target_os = "linux"
+))]
+#[test]
+fn a_handle_handed_to_the_local_leg_is_let_go_before_the_subscriber_runs() {
+    let (session, _driver) = build_session();
+    let sole: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let sole_cb = sole.clone();
+    let _sub = session.declare_subscriber("home/temp", SubscribeOptions::default(), move |s| {
+        let unique = s
+            .payload_shared
+            .and_then(|bytes| bytes.shm_chunk().map(|view| view.is_unique()))
+            .unwrap_or(false);
+        sole_cb.lock().unwrap().push(unique);
+    });
+    let make = || {
+        let mut payload = wz_shm_host::shm_buffer::IssuedBuffer::alloc(6).expect("alloc");
+        payload.write(b"handle");
+        wz_shm_host::shm_buffer::IssuedBuffer::into_send_handle(std::sync::Arc::new(payload))
+    };
+
+    let handed = session.deliver_shm_local_handle("home/temp", make(), PublishOptions::put());
+    assert_eq!(handed, 1, "the subscriber was delivered to");
+    let other = make();
+    let also = session.deliver_shm_local_handle("home/temp", other.clone(), PublishOptions::put());
+    assert_eq!(also, 1, "the subscriber was delivered to again");
+    let nobody = session.deliver_shm_local_handle("home/other", make(), PublishOptions::put());
+    assert_eq!(nobody, 0, "a key nobody here listens to fires nothing");
+
+    assert_eq!(
+        *sole.lock().unwrap(),
+        vec![true, false],
+        "sole holder after a hand-over; not while another handle of the chunk is alive"
     );
     drop(other);
 }
@@ -1250,7 +1358,7 @@ fn query_shm_hands_a_same_session_queryable_the_chunk_and_only_when_it_listens()
             },
         )
         .expect("query-queryable is ON in this test build");
-    let mut payload = crate::shm_buffer::IssuedBuffer::alloc(5).expect("alloc");
+    let mut payload = wz_shm_host::shm_buffer::IssuedBuffer::alloc(5).expect("alloc");
     payload.write(b"local");
     let payload = Arc::new(payload);
     let local = || QueryOptions::get().with_allowed_destination(Locality::SessionLocal);
@@ -1315,7 +1423,7 @@ fn publish_shm_aliased_without_negotiated_shm_sends_the_bytes_under_the_declared
         .actions()
         .send_declare_keyexpr(7, "home/temp")
         .expect("hardcoded canonical literal keyexpr");
-    let mut payload = crate::shm_buffer::IssuedBuffer::alloc(5).expect("alloc");
+    let mut payload = wz_shm_host::shm_buffer::IssuedBuffer::alloc(5).expect("alloc");
     payload.write(b"bytes");
     let opts = PublishOptions::put().with_locality(Locality::Remote);
     let meta = opts.push_metadata();
@@ -1433,7 +1541,7 @@ fn a_session_acknowledges_the_shm_slices_it_receives_through_the_counters_its_pe
     // One shared-memory Put, sent as production sends it: a reference taken for the
     // receiver, and the descriptor built from that reference.
     let dispatch_one = |text: &[u8]| {
-        let mut payload = crate::shm_buffer::IssuedBuffer::alloc(text.len()).expect("alloc");
+        let mut payload = wz_shm_host::shm_buffer::IssuedBuffer::alloc(text.len()).expect("alloc");
         payload.write(text);
         let wire = payload.wire_reference();
         let push = wz_session_core::push_build::build_push_shm_literal(
@@ -1916,7 +2024,7 @@ fn an_undeclared_alias_stops_resolving_without_a_second_install() {
     });
     assert_eq!(fired.load(Ordering::SeqCst), 1, "resolves while declared");
 
-    session.actions().send_undeclare_kexpr(7);
+    let _ = session.actions().send_undeclare_kexpr(7);
     crate::session_glue::deliver_frame_for_test(&outcome, |event| {
         session.dispatch_iteration_event(event)
     });
@@ -3076,7 +3184,7 @@ fn publish_aliased_auto_returns_unknown_mapping_after_undeclare() {
         .expect("first publish succeeds after declare");
 
     // Retract the mapping.
-    session.actions().send_undeclare_kexpr(7);
+    let _ = session.actions().send_undeclare_kexpr(7);
 
     // Second publish fails typed.
     let err = session
@@ -4403,9 +4511,12 @@ fn declare_adminspace_answers_root_get_with_local_data_json() {
             QueryOptions::get().with_allowed_destination(Locality::SessionLocal),
             move |reply| {
                 *p.lock().unwrap() = Some(reply.payload.to_vec());
-                *e.lock().unwrap() = reply
-                    .encoding
-                    .map(|(id, s)| (id, s.map(|s| String::from_utf8_lossy(s).into_owned())));
+                *e.lock().unwrap() = reply.encoding.map(|(id, s)| {
+                    (
+                        id,
+                        s.map(|s| String::from_utf8_lossy(&s.as_cow()).into_owned()),
+                    )
+                });
             },
             |_| {},
         )
@@ -4994,9 +5105,12 @@ fn declare_adminspace_config_get_returns_typed_config_json() {
             QueryOptions::get().with_allowed_destination(Locality::SessionLocal),
             move |reply| {
                 *p.lock().unwrap() = Some(reply.payload.to_vec());
-                *e.lock().unwrap() = reply
-                    .encoding
-                    .map(|(id, s)| (id, s.map(|s| String::from_utf8_lossy(s).into_owned())));
+                *e.lock().unwrap() = reply.encoding.map(|(id, s)| {
+                    (
+                        id,
+                        s.map(|s| String::from_utf8_lossy(&s.as_cow()).into_owned()),
+                    )
+                });
             },
             |_| {},
         )
@@ -5046,9 +5160,12 @@ fn declare_adminspace_metrics_get_returns_openmetrics_text() {
             QueryOptions::get().with_allowed_destination(Locality::SessionLocal),
             move |reply| {
                 *p.lock().unwrap() = Some(reply.payload.to_vec());
-                *e.lock().unwrap() = reply
-                    .encoding
-                    .map(|(id, s)| (id, s.map(|s| String::from_utf8_lossy(s).into_owned())));
+                *e.lock().unwrap() = reply.encoding.map(|(id, s)| {
+                    (
+                        id,
+                        s.map(|s| String::from_utf8_lossy(&s.as_cow()).into_owned()),
+                    )
+                });
             },
             |_| {},
         )
@@ -5245,9 +5362,12 @@ fn declare_adminspace_surface_document_arrives_over_the_query_path() {
             QueryOptions::get().with_allowed_destination(Locality::SessionLocal),
             move |reply| {
                 *b.lock().unwrap() = Some(reply.payload.to_vec());
-                *e.lock().unwrap() = reply
-                    .encoding
-                    .map(|(id, s)| (id, s.map(|s| String::from_utf8_lossy(s).into_owned())));
+                *e.lock().unwrap() = reply.encoding.map(|(id, s)| {
+                    (
+                        id,
+                        s.map(|s| String::from_utf8_lossy(&s.as_cow()).into_owned()),
+                    )
+                });
             },
             |_| {},
         )
@@ -7180,7 +7300,7 @@ fn querier_get_matching_status_true_after_peer_decl_with_matching_keyexpr() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_queryables.dispatch_declare(
-                face_half.remote_queryables.reborrow(),
+                face_half.remote.queryables_mut(),
                 &make_decl_queryable(42, "home/temp"),
                 &HashMap::new(),
             )
@@ -7204,7 +7324,7 @@ fn querier_get_matching_status_true_when_peer_pattern_covers_querier_literal() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_queryables.dispatch_declare(
-                face_half.remote_queryables.reborrow(),
+                face_half.remote.queryables_mut(),
                 &make_decl_queryable(43, "home/**"),
                 &HashMap::new(),
             )
@@ -7228,7 +7348,7 @@ fn querier_get_matching_status_true_when_querier_pattern_covers_peer_literal() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_queryables.dispatch_declare(
-                face_half.remote_queryables.reborrow(),
+                face_half.remote.queryables_mut(),
                 &make_decl_queryable(44, "home/door"),
                 &HashMap::new(),
             )
@@ -7252,7 +7372,7 @@ fn querier_get_matching_status_false_after_peer_undeclare() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_queryables.dispatch_declare(
-                face_half.remote_queryables.reborrow(),
+                face_half.remote.queryables_mut(),
                 &make_decl_queryable(45, "home/temp"),
                 &HashMap::new(),
             )
@@ -7268,7 +7388,7 @@ fn querier_get_matching_status_false_after_peer_undeclare() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_queryables.dispatch_declare(
-                face_half.remote_queryables.reborrow(),
+                face_half.remote.queryables_mut(),
                 &make_undecl_queryable(45),
                 &HashMap::new(),
             )
@@ -7292,7 +7412,7 @@ fn querier_get_matching_status_false_with_non_matching_peer_keyexpr() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_queryables.dispatch_declare(
-                face_half.remote_queryables.reborrow(),
+                face_half.remote.queryables_mut(),
                 &make_decl_queryable(46, "other/foo"),
                 &HashMap::new(),
             )
@@ -7313,26 +7433,26 @@ fn querier_get_matching_status_true_when_any_of_many_peer_decls_matches() {
     let mut obs = session.observer().lock().unwrap();
     obs.with_parts(|app_half, mut face_half| {
         app_half.remote_queryables.dispatch_declare(
-            face_half.remote_queryables.reborrow(),
+            face_half.remote.queryables_mut(),
             &make_decl_queryable(50, "other/foo"),
             &HashMap::new(),
         )
     });
     obs.with_parts(|app_half, mut face_half| {
         app_half.remote_queryables.dispatch_declare(
-            face_half.remote_queryables.reborrow(),
+            face_half.remote.queryables_mut(),
             &make_decl_queryable(51, "home/temp"),
             &HashMap::new(),
         )
     });
     obs.with_parts(|app_half, mut face_half| {
         app_half.remote_queryables.dispatch_declare(
-            face_half.remote_queryables.reborrow(),
+            face_half.remote.queryables_mut(),
             &make_decl_queryable(52, "a/b/c"),
             &HashMap::new(),
         )
     });
-    assert_eq!(obs.face_ref().remote_queryables.declared_count(), 3);
+    assert_eq!(obs.face_ref().remote.queryables().declared_count(), 3);
     drop(obs);
     assert_eq!(
         querier.get_matching_status(),
@@ -7362,7 +7482,7 @@ fn querier_clone_shares_matching_status_view() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_queryables.dispatch_declare(
-                face_half.remote_queryables.reborrow(),
+                face_half.remote.queryables_mut(),
                 &make_decl_queryable(60, "home/temp"),
                 &HashMap::new(),
             )
@@ -8408,7 +8528,7 @@ fn querier_aliased_get_matching_status_true_when_peer_decl_matches_base_literal(
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_queryables.dispatch_declare(
-                face_half.remote_queryables.reborrow(),
+                face_half.remote.queryables_mut(),
                 &make_decl_queryable(70, "home/temp"),
                 &HashMap::new(),
             )
@@ -8444,7 +8564,7 @@ fn querier_aliased_get_matching_status_threads_inline_suffix_into_consult() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_queryables.dispatch_declare(
-                face_half.remote_queryables.reborrow(),
+                face_half.remote.queryables_mut(),
                 &make_decl_queryable(71, "home/**"),
                 &HashMap::new(),
             )
@@ -8467,7 +8587,7 @@ fn querier_aliased_get_matching_status_threads_inline_suffix_into_consult() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_queryables.dispatch_declare(
-                face_half.remote_queryables.reborrow(),
+                face_half.remote.queryables_mut(),
                 &make_undecl_queryable(71),
                 &HashMap::new(),
             )
@@ -8478,7 +8598,7 @@ fn querier_aliased_get_matching_status_threads_inline_suffix_into_consult() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_queryables.dispatch_declare(
-                face_half.remote_queryables.reborrow(),
+                face_half.remote.queryables_mut(),
                 &make_decl_queryable(72, "home/door/**"),
                 &HashMap::new(),
             )
@@ -8511,7 +8631,7 @@ fn querier_aliased_get_matching_status_false_after_undeclared_mapping_drop() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_queryables.dispatch_declare(
-                face_half.remote_queryables.reborrow(),
+                face_half.remote.queryables_mut(),
                 &make_decl_queryable(73, "home/temp"),
                 &HashMap::new(),
             )
@@ -8523,7 +8643,7 @@ fn querier_aliased_get_matching_status_false_after_undeclared_mapping_drop() {
     // Local-side retracts the keyexpr mapping — subsequent
     // get_matching_status surfaces UnknownMapping just like
     // QuerierAliased::get does.
-    session.actions().send_undeclare_kexpr(7);
+    let _ = session.actions().send_undeclare_kexpr(7);
     assert_eq!(
         qa.get_matching_status(),
         Err(QueryAliasError::UnknownMapping(7)),
@@ -9114,7 +9234,10 @@ fn peer_ends_initial_declarations(session: &TokioSession) {
     use wz_session_core::extbound::INITIAL_INTEREST_ID;
     use wz_session_core::network_message::NetworkMessage;
     let messages = [NetworkMessage::Declare(Box::new(
-        build_declare_final_reply(INITIAL_INTEREST_ID),
+        build_declare_final_reply(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            INITIAL_INTEREST_ID,
+        ),
     ))];
     session
         .observer()
@@ -9122,7 +9245,7 @@ fn peer_ends_initial_declarations(session: &TokioSession) {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_subscribers.dispatch_messages(
-                face_half.remote_subscribers.reborrow(),
+                face_half.remote.subscribers_mut(),
                 &messages,
                 &HashMap::new(),
             )
@@ -9138,7 +9261,7 @@ fn peer_declares(session: &TokioSession, id: u64, key: &str) {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_subscribers.dispatch_declare(
-                face_half.remote_subscribers.reborrow(),
+                face_half.remote.subscribers_mut(),
                 &make_decl_subscriber(id, key),
                 &HashMap::new(),
             )
@@ -9206,7 +9329,7 @@ fn a_subscription_declared_after_the_final_is_written_to_from_then_on() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_subscribers.dispatch_declare(
-                face_half.remote_subscribers.reborrow(),
+                face_half.remote.subscribers_mut(),
                 &make_undecl_subscriber(7),
                 &hashbrown::HashMap::new(),
             )
@@ -9254,9 +9377,7 @@ fn a_lost_link_returns_the_peer_to_being_written_to_until_it_ends_again() {
         .with_parts(|app_half, mut face_half| {
             app_half
                 .remote_subscribers
-                .flush_declarations_on_link_loss(face_half.remote_subscribers.reborrow(), &|_| {
-                    false
-                })
+                .flush_declarations_on_link_loss(face_half.remote.subscribers_mut(), &|_| false)
         });
     assert!(
         !session.peer_wants_no_put_on("home/temp"),
@@ -9289,7 +9410,7 @@ fn publisher_get_matching_status_true_after_peer_decl_with_matching_keyexpr() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_subscribers.dispatch_declare(
-                face_half.remote_subscribers.reborrow(),
+                face_half.remote.subscribers_mut(),
                 &make_decl_subscriber(42, "home/temp"),
                 &HashMap::new(),
             )
@@ -9313,7 +9434,7 @@ fn publisher_get_matching_status_true_when_peer_pattern_covers_publisher_literal
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_subscribers.dispatch_declare(
-                face_half.remote_subscribers.reborrow(),
+                face_half.remote.subscribers_mut(),
                 &make_decl_subscriber(43, "home/**"),
                 &HashMap::new(),
             )
@@ -9538,7 +9659,7 @@ fn publisher_get_matching_status_false_after_peer_undeclare() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_subscribers.dispatch_declare(
-                face_half.remote_subscribers.reborrow(),
+                face_half.remote.subscribers_mut(),
                 &make_decl_subscriber(45, "home/temp"),
                 &HashMap::new(),
             )
@@ -9553,7 +9674,7 @@ fn publisher_get_matching_status_false_after_peer_undeclare() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_subscribers.dispatch_declare(
-                face_half.remote_subscribers.reborrow(),
+                face_half.remote.subscribers_mut(),
                 &make_undecl_subscriber(45),
                 &HashMap::new(),
             )
@@ -9577,7 +9698,7 @@ fn publisher_get_matching_status_false_with_non_matching_peer_keyexpr() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_subscribers.dispatch_declare(
-                face_half.remote_subscribers.reborrow(),
+                face_half.remote.subscribers_mut(),
                 &make_decl_subscriber(46, "other/foo"),
                 &HashMap::new(),
             )
@@ -9701,7 +9822,7 @@ fn querier_get_matching_status_ignores_a_peer_when_destination_is_session_local(
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_queryables.dispatch_declare(
-                face_half.remote_queryables.reborrow(),
+                face_half.remote.queryables_mut(),
                 &make_decl_queryable(90, "home/temp"),
                 &HashMap::new(),
             )
@@ -9830,7 +9951,7 @@ fn publisher_aliased_get_matching_status_threads_inline_suffix_into_consult() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_subscribers.dispatch_declare(
-                face_half.remote_subscribers.reborrow(),
+                face_half.remote.subscribers_mut(),
                 &make_decl_subscriber(71, "home/**"),
                 &HashMap::new(),
             )
@@ -9863,7 +9984,7 @@ fn publisher_aliased_get_matching_status_false_after_undeclared_mapping_drop() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_subscribers.dispatch_declare(
-                face_half.remote_subscribers.reborrow(),
+                face_half.remote.subscribers_mut(),
                 &make_decl_subscriber(73, "home/temp"),
                 &HashMap::new(),
             )
@@ -9872,7 +9993,7 @@ fn publisher_aliased_get_matching_status_false_after_undeclared_mapping_drop() {
         pa.get_matching_status(),
         Ok(MatchingStatus { matching: true })
     );
-    session.actions().send_undeclare_kexpr(7);
+    let _ = session.actions().send_undeclare_kexpr(7);
     assert_eq!(
         pa.get_matching_status(),
         Err(PublishAliasError::UnknownMapping(7)),
@@ -10085,11 +10206,16 @@ fn a_token_row_outlives_what_its_link_was_told_of_it() {
         .announce_token_row(&row, 0, None)
         .expect("the test link takes the declaration");
     assert_eq!(driver.frame_count(), 1, "one declaration for the row");
-    let declared = build_declare_token(7, /*mapping_id=*/ 0, Some("liveliness/row"))
-        .unwrap()
-        .try_as_borrowed()
-        .expect("test: <=N exts by construction")
-        .encode_to_vec();
+    let declared = build_declare_token(
+        wz_session_core::policy::DeclareQosExt::Stamped,
+        7,
+        /*mapping_id=*/ 0,
+        Some("liveliness/row"),
+    )
+    .unwrap()
+    .try_as_borrowed()
+    .expect("test: <=N exts by construction")
+    .encode_to_vec();
     assert!(
         driver
             .frame_bytes(0)
@@ -10099,7 +10225,7 @@ fn a_token_row_outlives_what_its_link_was_told_of_it() {
     );
     drop(told);
     assert_eq!(driver.frame_count(), 2, "the announcement's drop retracts");
-    let retracted = build_undeclare_token(7)
+    let retracted = build_undeclare_token(wz_session_core::policy::DeclareQosExt::Stamped, 7)
         .try_as_borrowed()
         .expect("test: <=N exts by construction")
         .encode_to_vec();
@@ -10237,7 +10363,7 @@ fn the_links_of_one_node_take_their_ids_from_one_space() {
     let (a, _a_driver) = build_session();
     let (b, _b_driver) = build_session();
     let (alone, _alone_driver) = build_session();
-    let ids = Arc::new(wz_session_core::session_actions::NodeIds::new());
+    let ids = Arc::new(wz_session_core::entity_ids::NodeIds::new());
     a.actions().share_node_ids(ids.clone());
     b.actions().share_node_ids(ids.clone());
     assert_eq!(a.actions().alloc_next_token_id(), Some(1));
@@ -10292,6 +10418,58 @@ fn the_faces_over_one_half_drain_its_one_queue() {
     assert_eq!(second.drain_deferred_fires(), 1);
     assert_eq!(ran.load(Ordering::SeqCst), 1);
     assert!(!first.has_pending_fires(), "the one queue was drained");
+}
+
+/// The faces of a node over one shared half open no routing spans of their own and the node opens
+/// the half's once: the half holds no more observers of what a peer declares after two faces are
+/// opened over it, and one more after `SharedHalf::open_routing_spans`, while a session over its
+/// own half opens its own. Red on a `Session::new` that opens a face's spans on the half it
+/// shares, where each face adds one, and on a half whose `open_routing_spans` installs none.
+#[cfg(all(feature = "tracing-spans", feature = "declare-subscriber"))]
+#[test]
+fn the_faces_over_one_half_open_its_routing_spans_once() {
+    let half = crate::observer::shared_half();
+    let limits = wz_session_core::limits::SessionLimits::defaults();
+    let held = |half: &crate::observer::SharedHalf| {
+        let mut observers = 0;
+        half.lock()
+            .hold(&mut |app| observers = app.remote_subscribers.on_decl_len());
+        observers
+    };
+    let face = |half: &crate::observer::SharedHalf| {
+        let (actions, driver) = recording_actions();
+        let observer = Arc::new(crate::sync::PlainMutex::new(
+            ApplicationLayerObserver::sharing(half.lock(), &limits),
+        ));
+        let session =
+            TokioSession::new(actions, observer, Arc::new(TokioTime::new())).over_shared_half(half);
+        (session, driver)
+    };
+    let before = held(&half);
+    let (_first, _first_driver) = face(&half);
+    let (_second, _second_driver) = face(&half);
+    assert_eq!(
+        held(&half),
+        before,
+        "a face over the half opens none of its own"
+    );
+    half.open_routing_spans(&[0x11, 0xaa, 0x91, 0x10]);
+    assert_eq!(held(&half), before + 1, "the node opens the half's once");
+
+    let (actions, _alone_driver) = recording_actions();
+    let observer = Arc::new(crate::sync::PlainMutex::new(
+        ApplicationLayerObserver::with_limits(&limits),
+    ));
+    let own = |observer: &crate::sync::PlainMutex<ApplicationLayerObserver>| {
+        observer.with(|observer| observer.with_app(|app| app.remote_subscribers.on_decl_len()))
+    };
+    let alone_before = own(&observer);
+    let _alone = TokioSession::new(actions, Arc::clone(&observer), Arc::new(TokioTime::new()));
+    assert_eq!(
+        own(&observer),
+        alone_before + 1,
+        "a session over its own half opens its own"
+    );
 }
 
 /// A registration through one face of a node over a shared half runs, before it returns, the fire
@@ -10537,16 +10715,14 @@ fn a_shared_row_answers_a_query_on_the_link_it_came_over() {
     let arrived = Arc::new(AtomicUsize::new(0));
     let seen = Arc::clone(&arrived);
     let _row = registrar
-        .register_queryable_row(
-            "home/**",
-            QueryableOptions::default(),
+        .register_queryable_row("home/**", QueryableOptions::default(), |_| {
             move |_query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
                 if TokioQueryHolder::arrived().is_some() {
                     seen.fetch_add(1, Ordering::SeqCst);
                 }
                 let _ = out.send(AnswerParts::put(b"22.5"));
-            },
-        )
+            }
+        })
         .expect("query-queryable on in this lane");
     let registrar_base = registrar_driver.frame_count();
     let carrier_base = carrier_driver.frame_count();
@@ -10831,11 +11007,16 @@ fn subscribers_under_one_aggregate_put_one_declaration_on_the_wire() {
         1,
         "the first subscriber declares the aggregate"
     );
-    let wanted = build_declare_subscriber(first.id().as_u64(), 0, Some("home/**"))
-        .unwrap()
-        .try_as_borrowed()
-        .expect("test: <=N exts by construction")
-        .encode_to_vec();
+    let wanted = build_declare_subscriber(
+        wz_session_core::policy::DeclareQosExt::Stamped,
+        first.id().as_u64(),
+        0,
+        Some("home/**"),
+    )
+    .unwrap()
+    .try_as_borrowed()
+    .expect("test: <=N exts by construction")
+    .encode_to_vec();
     assert!(
         driver
             .frame_bytes(0)
@@ -10874,11 +11055,16 @@ fn subscribers_under_one_aggregate_put_one_declaration_on_the_wire() {
         2,
         "a key no aggregate includes is declared itself"
     );
-    let wanted = build_declare_subscriber(outside.id().as_u64(), 0, Some("garden/soil"))
-        .unwrap()
-        .try_as_borrowed()
-        .expect("test: <=N exts by construction")
-        .encode_to_vec();
+    let wanted = build_declare_subscriber(
+        wz_session_core::policy::DeclareQosExt::Stamped,
+        outside.id().as_u64(),
+        0,
+        Some("garden/soil"),
+    )
+    .unwrap()
+    .try_as_borrowed()
+    .expect("test: <=N exts by construction")
+    .encode_to_vec();
     assert!(driver
         .frame_bytes(1)
         .windows(wanted.len())
@@ -10899,10 +11085,11 @@ fn subscribers_under_one_aggregate_put_one_declaration_on_the_wire() {
         3,
         "the last subscriber under it retracts it"
     );
-    let wanted = build_undeclare_subscriber(first_id)
-        .try_as_borrowed()
-        .expect("test: <=N exts by construction")
-        .encode_to_vec();
+    let wanted =
+        build_undeclare_subscriber(wz_session_core::policy::DeclareQosExt::Stamped, first_id)
+            .try_as_borrowed()
+            .expect("test: <=N exts by construction")
+            .encode_to_vec();
     assert!(
         driver
             .frame_bytes(2)
@@ -11932,9 +12119,15 @@ fn a_token_retraction_names_its_key_only_when_the_declaring_abi_asks() {
         assert_eq!(driver.frame_count(), before + 1, "one retraction frame");
         let frame = driver.frame_bytes(before);
         let declare = if names_the_key {
-            build_undeclare_token_on_wire(id, 7, "").expect("alloc carrier")
+            build_undeclare_token_on_wire(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                id,
+                7,
+                "",
+            )
+            .expect("alloc carrier")
         } else {
-            build_undeclare_token(id)
+            build_undeclare_token(wz_session_core::policy::DeclareQosExt::Stamped, id)
         };
         let expected = declare
             .try_as_borrowed()
@@ -11990,9 +12183,14 @@ fn a_subscriber_retraction_names_its_key_only_when_the_declaring_abi_asks() {
         assert_eq!(driver.frame_count(), before + 1, "one retraction frame");
         let frame = driver.frame_bytes(before);
         let declare = match &named {
-            Some(key) => build_undeclare_subscriber_on_wire(id, key.mapping_id, &key.suffix)
-                .expect("alloc carrier"),
-            None => build_undeclare_subscriber(id),
+            Some(key) => build_undeclare_subscriber_on_wire(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                id,
+                key.mapping_id,
+                &key.suffix,
+            )
+            .expect("alloc carrier"),
+            None => build_undeclare_subscriber(wz_session_core::policy::DeclareQosExt::Stamped, id),
         };
         let expected = declare
             .try_as_borrowed()
@@ -12043,9 +12241,14 @@ fn a_queryable_retraction_names_its_key_only_when_the_declaring_abi_asks() {
         assert_eq!(driver.frame_count(), before + 1, "one retraction frame");
         let frame = driver.frame_bytes(before);
         let declare = match &named {
-            Some(key) => build_undeclare_queryable_on_wire(id, key.mapping_id, &key.suffix)
-                .expect("alloc carrier"),
-            None => build_undeclare_queryable(id),
+            Some(key) => build_undeclare_queryable_on_wire(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                id,
+                key.mapping_id,
+                &key.suffix,
+            )
+            .expect("alloc carrier"),
+            None => build_undeclare_queryable(wz_session_core::policy::DeclareQosExt::Stamped, id),
         };
         let expected = declare
             .try_as_borrowed()
@@ -12105,7 +12308,7 @@ fn declare_subscriber_aliased_survives_mapping_retract_after_declare() {
         .expect("declared mapping resolves");
 
     // Retract the mapping.
-    session.actions().send_undeclare_kexpr(7);
+    let _ = session.actions().send_undeclare_kexpr(7);
 
     // Publish on the literal — subscriber still fires (already
     // registered against the resolved literal).
@@ -12458,7 +12661,7 @@ fn a_queryable_row_outlives_what_its_link_was_told_of_it() {
             .read_app(|app_half| app_half.queryables.len())
     };
     let row = session
-        .register_queryable_row("home/temp", QueryableOptions::default(), |_q, _r| {})
+        .register_queryable_row("home/temp", QueryableOptions::default(), |_| |_q, _r| {})
         .expect("the table has room for one queryable");
     assert_eq!(driver.frame_count(), 0, "a row alone tells no link");
     assert_eq!(registered(&session), 1);
@@ -12907,11 +13110,16 @@ fn declare_token_wire_frame_contains_decl_token_bytes() {
         .expect("hardcoded canonical literal keyexpr");
 
     // The session's first token id is 1 (0 is a router's).
-    let expected = build_declare_token(1, /*mapping_id=*/ 0, Some("liveliness/devA"))
-        .unwrap()
-        .try_as_borrowed()
-        .expect("test: <=N exts by construction")
-        .encode_to_vec();
+    let expected = build_declare_token(
+        wz_session_core::policy::DeclareQosExt::Stamped,
+        1,
+        /*mapping_id=*/ 0,
+        Some("liveliness/devA"),
+    )
+    .unwrap()
+    .try_as_borrowed()
+    .expect("test: <=N exts by construction")
+    .encode_to_vec();
     let frame = driver.frame_bytes(0);
     assert!(
         frame.windows(expected.len()).any(|w| w == expected),
@@ -12972,7 +13180,7 @@ fn liveliness_token_drop_wire_frame_contains_undecl_token_bytes() {
             .expect("hardcoded canonical literal keyexpr");
         // Token id 1 was just allocated; drop will retract it.
     }
-    let expected = build_undeclare_token(1)
+    let expected = build_undeclare_token(wz_session_core::policy::DeclareQosExt::Stamped, 1)
         .try_as_borrowed()
         .expect("test: <=N exts by construction")
         .encode_to_vec();
@@ -13285,6 +13493,7 @@ fn declare_token_aliased_wire_frame_uses_alias_form() {
         "aliased declare emits exactly one Declare(DeclToken) frame",
     );
     let expected = build_declare_token(
+        wz_session_core::policy::DeclareQosExt::Stamped,
         /*token_id=*/ 1,
         /*mapping_id=*/ 7,
         Some("/sensor"),
@@ -14071,7 +14280,7 @@ fn declare_liveliness_subscriber_aliased_survives_mapping_retract_after_declare(
     let interest_id = sub.interest_id();
 
     // Retract the mapping.
-    session.actions().send_undeclare_kexpr(7);
+    let _ = session.actions().send_undeclare_kexpr(7);
 
     // Slot still keyed against the resolved literal.
     assert_eq!(
@@ -14249,7 +14458,7 @@ fn stage_remote_subscriber(
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_subscribers.dispatch_declare(
-                face_half.remote_subscribers.reborrow(),
+                face_half.remote.subscribers_mut(),
                 body,
                 &hashbrown::HashMap::new(),
             )
@@ -14498,7 +14707,7 @@ fn publisher_matching_listener_fires_on_transitions_only() {
             .unwrap()
             .with_parts(|app_half, mut face_half| {
                 app_half.remote_subscribers.dispatch_declare(
-                    face_half.remote_subscribers.reborrow(),
+                    face_half.remote.subscribers_mut(),
                     body,
                     &HashMap::new(),
                 )
@@ -14571,7 +14780,7 @@ fn publisher_matching_listener_delivers_true_at_registration_when_already_matchi
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_subscribers.dispatch_declare(
-                face_half.remote_subscribers.reborrow(),
+                face_half.remote.subscribers_mut(),
                 &make_decl_subscriber(7, "home/temp"),
                 &HashMap::new(),
             )
@@ -14607,7 +14816,7 @@ fn publisher_matching_listener_delivers_true_at_registration_when_already_matchi
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_subscribers.dispatch_declare(
-                face_half.remote_subscribers.reborrow(),
+                face_half.remote.subscribers_mut(),
                 &make_undecl_subscriber(7),
                 &HashMap::new(),
             )
@@ -14632,7 +14841,7 @@ fn querier_matching_listener_delivers_true_at_registration_when_already_matching
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_queryables.dispatch_declare(
-                face_half.remote_queryables.reborrow(),
+                face_half.remote.queryables_mut(),
                 &make_decl_queryable(9, "home/**"),
                 &HashMap::new(),
             )
@@ -14680,7 +14889,7 @@ fn querier_matching_listener_fires_on_remote_queryable_transitions() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_queryables.dispatch_declare(
-                face_half.remote_queryables.reborrow(),
+                face_half.remote.queryables_mut(),
                 &make_decl_queryable(7, "home/temp"),
                 &HashMap::new(),
             )
@@ -14694,7 +14903,7 @@ fn querier_matching_listener_fires_on_remote_queryable_transitions() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_queryables.dispatch_declare(
-                face_half.remote_queryables.reborrow(),
+                face_half.remote.queryables_mut(),
                 &make_undecl_queryable(7),
                 &HashMap::new(),
             )
@@ -14945,7 +15154,7 @@ fn a_session_local_publishers_watch_agrees_with_its_poll_about_a_peer() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_subscribers.dispatch_declare(
-                face_half.remote_subscribers.reborrow(),
+                face_half.remote.subscribers_mut(),
                 &make_decl_subscriber(97, "home/temp"),
                 &HashMap::new(),
             )
@@ -14988,7 +15197,7 @@ fn an_any_locality_publishers_watch_still_fires_on_the_same_peer() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_subscribers.dispatch_declare(
-                face_half.remote_subscribers.reborrow(),
+                face_half.remote.subscribers_mut(),
                 &make_decl_subscriber(98, "home/temp"),
                 &HashMap::new(),
             )
@@ -15541,7 +15750,7 @@ fn matching_listener_callback_may_reenter_session_apis() {
             .unwrap()
             .with_parts(|app_half, mut face_half| {
                 app_half.remote_subscribers.dispatch_declare(
-                    face_half.remote_subscribers.reborrow(),
+                    face_half.remote.subscribers_mut(),
                     body,
                     &HashMap::new(),
                 )
@@ -15638,7 +15847,7 @@ fn remote_subscriber_listener_delivers_decl_and_undecl_events() {
             .unwrap()
             .with_parts(|app_half, mut face_half| {
                 app_half.remote_subscribers.dispatch_declare(
-                    face_half.remote_subscribers.reborrow(),
+                    face_half.remote.subscribers_mut(),
                     body,
                     &HashMap::new(),
                 )
@@ -15702,7 +15911,7 @@ fn remote_queryable_listener_delivers_decl_and_undecl_events() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_queryables.dispatch_declare(
-                face_half.remote_queryables.reborrow(),
+                face_half.remote.queryables_mut(),
                 &make_decl_queryable(7, "home/temp"),
                 &HashMap::new(),
             )
@@ -15713,7 +15922,7 @@ fn remote_queryable_listener_delivers_decl_and_undecl_events() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_queryables.dispatch_declare(
-                face_half.remote_queryables.reborrow(),
+                face_half.remote.queryables_mut(),
                 &make_undecl_queryable(7),
                 &HashMap::new(),
             )
@@ -15758,7 +15967,7 @@ fn remote_queryable_listener_from_held_tells_what_the_peer_holds_first() {
             .unwrap()
             .with_parts(|app_half, mut face_half| {
                 app_half.remote_queryables.dispatch_declare(
-                    face_half.remote_queryables.reborrow(),
+                    face_half.remote.queryables_mut(),
                     body,
                     &HashMap::new(),
                 )
@@ -15821,7 +16030,7 @@ fn remote_subscriber_listener_from_held_tells_what_the_peer_holds_first() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.remote_subscribers.dispatch_declare(
-                face_half.remote_subscribers.reborrow(),
+                face_half.remote.subscribers_mut(),
                 &make_decl_subscriber(8, "home/sub"),
                 &HashMap::new(),
             )
@@ -15959,7 +16168,8 @@ fn decl_listener_callback_may_reenter_session_apis() {
                 .lock()
                 .unwrap()
                 .face_ref()
-                .remote_subscribers
+                .remote
+                .subscribers()
                 .declared_count();
             assert_eq!(declared, 1, "in-callback registry consult sees the decl");
             outer_log_cb.lock().unwrap().push(event);
@@ -15988,7 +16198,7 @@ fn decl_listener_callback_may_reenter_session_apis() {
             .unwrap()
             .with_parts(|app_half, mut face_half| {
                 app_half.remote_subscribers.dispatch_declare(
-                    face_half.remote_subscribers.reborrow(),
+                    face_half.remote.subscribers_mut(),
                     body,
                     &HashMap::new(),
                 )
@@ -16229,32 +16439,39 @@ fn a_governed_group_asks_its_egress_policy_of_an_interest_answer() {
     use wz_session_core::network_message::{parse_frame_payload, NetworkMessage};
 
     const INTEREST: u64 = 7;
-    let (session, mut tap) = tapped_qos_group_session();
+    let mut policy = wz_session_core::policy::SessionPolicy::of_original(
+        wz_session_core::policy::Original::Zenoh,
+    );
+    policy
+        .select_govern_multicast(wz_session_core::policy::GovernMulticast::On)
+        .expect("a build carrying access-acl-multicast admits it on");
+    let (session, mut tap) = tapped_qos_group_session_under(policy);
     assert!(
         session.set_group_link_subject(wz_session_core::link::LinkSubject {
             kind: Some(wz_session_core::link::LinkKind::Udp),
-            interfaces: Some(vec!["eth0".to_owned()]),
+            interfaces: wz_session_core::link::InterfaceNames::one(
+                wz_session_core::link::InterfaceBounds::BUILD,
+                "eth0",
+            ),
             cert_common_name: None,
             cert_credential_zid: None,
         })
     );
     session.set_interceptors(
-        InterceptorConfig::default()
-            .with_acl(AclPolicy::new(AclConfig {
-                default_permission: Permission::Allow,
-                rules: vec![AclRule {
-                    subject: SubjectSelector::Any,
-                    key_exprs: vec!["denied/**".to_owned()],
-                    messages: vec![AclMessage::DeclareSubscriber],
-                    flow: AclFlow::Egress,
-                    permission: Permission::Deny,
-                    link_protocols: Vec::new(),
-                    interfaces: Vec::new(),
-                    usernames: Vec::new(),
-                    cert_common_names: Vec::new(),
-                }],
-            }))
-            .with_govern_multicast(true),
+        InterceptorConfig::default().with_acl(AclPolicy::new(AclConfig {
+            default_permission: Permission::Allow,
+            rules: vec![AclRule {
+                subject: SubjectSelector::Any,
+                key_exprs: vec!["denied/**".to_owned()],
+                messages: vec![AclMessage::DeclareSubscriber],
+                flow: AclFlow::Egress,
+                permission: Permission::Deny,
+                link_protocols: Vec::new(),
+                interfaces: Vec::new(),
+                usernames: Vec::new(),
+                cert_common_names: Vec::new(),
+            }],
+        })),
     );
     let _denied = session.declare_subscriber("denied/x", SubscribeOptions::default(), |_| {});
     let _free = session.declare_subscriber("allowed/x", SubscribeOptions::default(), |_| {});
@@ -16726,7 +16943,8 @@ fn dispatch_iteration_event_fans_and_drains_in_one_call() {
             .lock()
             .unwrap()
             .face_ref()
-            .remote_subscribers
+            .remote
+            .subscribers()
             .declared_count(),
         1,
         "registry membership updated by the same call"
@@ -16763,7 +16981,7 @@ fn dispatch_iteration_event_with_runs_hook_under_lock_then_drains() {
             // The hook observes post-dispatch registry state under the
             // SAME lock; the deferred listener has NOT fired yet (the
             // drain runs only after this scope ends).
-            hook_saw_membership = obs.face_ref().remote_subscribers.declared_count();
+            hook_saw_membership = obs.face_ref().remote.subscribers().declared_count();
             assert!(
                 log.lock().unwrap().is_empty(),
                 "deferred fire still staged while the hook holds the lock"
@@ -16832,7 +17050,7 @@ fn liveliness_sample_callback_runs_deferred_and_may_reenter_session() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.liveliness_subscribers.dispatch_declare(
-                face_half.tokens.reborrow(),
+                face_half.remote.tokens_mut(),
                 &make_decl_token(9, "liveliness/x"),
                 &HashMap::new(),
             )
@@ -16909,7 +17127,7 @@ fn a_background_liveliness_subscriber_keeps_delivering_after_its_handle_is_gone(
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.liveliness_subscribers.dispatch_declare(
-                face_half.tokens.reborrow(),
+                face_half.remote.tokens_mut(),
                 &make_decl_token(11, "liveliness/bg"),
                 &HashMap::new(),
             )
@@ -16954,7 +17172,7 @@ fn a_channel_liveliness_subscriber_delivers_an_owned_sample_to_its_receiver() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.liveliness_subscribers.dispatch_declare(
-                face_half.tokens.reborrow(),
+                face_half.remote.tokens_mut(),
                 &make_decl_token(21, "liveliness/chan"),
                 &HashMap::new(),
             )
@@ -17045,7 +17263,7 @@ fn a_later_history_subscriber_is_replayed_a_token_the_session_already_knows() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.liveliness_subscribers.dispatch_declare(
-                face_half.tokens.reborrow(),
+                face_half.remote.tokens_mut(),
                 &make_decl_token(9, "liveliness/x"),
                 &HashMap::new(),
             )
@@ -17117,7 +17335,7 @@ fn liveliness_sample_staged_before_undeclare_is_suppressed() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.liveliness_subscribers.dispatch_declare(
-                face_half.tokens.reborrow(),
+                face_half.remote.tokens_mut(),
                 &make_decl_token(3, "liveliness/x"),
                 &HashMap::new(),
             )
@@ -17160,7 +17378,7 @@ fn liveliness_sample_reentrant_same_cell_fire_is_backlogged_not_lost() {
                         session_cb.observer().lock().unwrap().with_parts(
                             |app_half, mut face_half| {
                                 app_half.liveliness_subscribers.dispatch_declare(
-                                    face_half.tokens.reborrow(),
+                                    face_half.remote.tokens_mut(),
                                     &make_decl_token(2, "liveliness/y"),
                                     &HashMap::new(),
                                 )
@@ -17183,7 +17401,7 @@ fn liveliness_sample_reentrant_same_cell_fire_is_backlogged_not_lost() {
         .unwrap()
         .with_parts(|app_half, mut face_half| {
             app_half.liveliness_subscribers.dispatch_declare(
-                face_half.tokens.reborrow(),
+                face_half.remote.tokens_mut(),
                 &make_decl_token(1, "liveliness/x"),
                 &HashMap::new(),
             )
@@ -19621,7 +19839,7 @@ fn told_by_a_named_peer(peer: &[u8]) -> Vec<DeclEvent> {
             .unwrap()
             .with_parts(|app_half, mut face_half| {
                 app_half.remote_subscribers.dispatch_declare(
-                    face_half.remote_subscribers.reborrow(),
+                    face_half.remote.subscribers_mut(),
                     body,
                     &hashbrown::HashMap::new(),
                 )
@@ -20624,6 +20842,95 @@ fn a_query_tells_its_deadline_as_its_options_say() {
         assert_eq!(session.sweep_expired_queries_at(due), 1, "{told:?}");
         assert_eq!(*replies.lock().unwrap(), deadline_replies(told), "{told:?}");
         assert_eq!(finals.load(Ordering::SeqCst), 1, "{told:?}: one final");
+    }
+}
+
+/// A get that asks for the latest reply of each key hands what it held when its deadline ends it
+/// as the session's `held-replies-at-deadline` policy says: `deliver` hands the held reply ahead
+/// of the timeout, `discard` lets it go unread. The reply held is the session's own queryable's,
+/// and the deadline is the wire leg's, whose final never comes. Red on a query sink built over
+/// the build's value. Which values the build's domain holds is the generated domain's, made of
+/// the words the build states, so a value outside it must be refused, the snapshot keeping what it
+/// held, and the session is judged on that; a value inside must be selected and held. The default
+/// build holds `deliver` alone; the leg that allows `discard` runs both.
+#[cfg(all(
+    feature = "query-get",
+    feature = "query-timeout",
+    feature = "query-queryable",
+    feature = "query-consolidation"
+))]
+#[test]
+fn a_latest_query_hands_what_it_held_at_its_deadline_as_the_sessions_policy_says() {
+    use wz_session_core::policy::HeldRepliesAtDeadline;
+    use wz_session_core::policy_binding::PolicyValue;
+    use wz_session_core::reply_sink::{DeadlineTold, ReplyRef};
+    for value in [
+        HeldRepliesAtDeadline::Deliver,
+        HeldRepliesAtDeadline::Discard,
+    ] {
+        let in_domain = <HeldRepliesAtDeadline as PolicyValue>::DOMAIN.contains(value);
+        let mut params = fixture_session_init_params();
+        let before = params.policy.held_replies_at_deadline();
+        let selected = params.policy.select_held_replies_at_deadline(value);
+        let held = params.policy.held_replies_at_deadline();
+        if in_domain {
+            assert!(selected.is_ok(), "{value:?} is in the build's domain");
+            assert_eq!(held, value, "the snapshot holds what was selected");
+        } else {
+            assert!(selected.is_err(), "{value:?} is outside the build's domain");
+            assert_eq!(
+                held, before,
+                "a refused value leaves the snapshot as it was"
+            );
+        }
+        let told = match held {
+            HeldRepliesAtDeadline::Deliver => vec![
+                (ReplyKind::Put, b"22.5".to_vec()),
+                (ReplyKind::Err, b"Timeout".to_vec()),
+            ],
+            HeldRepliesAtDeadline::Discard => vec![(ReplyKind::Err, b"Timeout".to_vec())],
+        };
+        let (actions, _driver) = recording_actions_with_params(params);
+        let observer = Arc::new(crate::sync::PlainMutex::new(ApplicationLayerObserver::new()));
+        let session = TokioSession::new(actions, observer, Arc::new(TokioTime::new()));
+        session.observer().lock().unwrap().with_app(|app_half| {
+            app_half
+                .queryables
+                .register("home/temp", |_q, responder| {
+                    let _ = responder.send(AnswerParts::put(b"22.5"));
+                })
+                .expect("no quota is stated on this table")
+        });
+        let (replies, finals): DeadlineSeen = (
+            Arc::new(std::sync::Mutex::new(Vec::new())),
+            Arc::new(AtomicUsize::new(0)),
+        );
+        let seen = Arc::clone(&replies);
+        let ended = Arc::clone(&finals);
+        session
+            .query(
+                "home/temp",
+                QueryOptions::get()
+                    .with_consolidation(ConsolidationMode::Latest)
+                    .with_timeout_ms(60_000)
+                    .with_deadline_told(DeadlineTold::Reply),
+                move |reply: &ReplyRef<'_>| {
+                    let reply = (reply.kind, reply.payload.to_vec());
+                    seen.lock().unwrap().push(reply);
+                },
+                move |_| {
+                    ended.fetch_add(1, Ordering::SeqCst);
+                },
+            )
+            .expect("query-get feature is ON in this test build");
+        session.drain_deferred_fires();
+        assert!(replies.lock().unwrap().is_empty(), "{value:?}: held");
+        let due = session
+            .next_reply_deadline_ms()
+            .expect("the query waits on its wire leg's deadline");
+        assert_eq!(session.sweep_expired_queries_at(due), 1, "{value:?}");
+        assert_eq!(*replies.lock().unwrap(), told, "{value:?}");
+        assert_eq!(finals.load(Ordering::SeqCst), 1, "{value:?}: one final");
     }
 }
 

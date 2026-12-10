@@ -40,51 +40,26 @@ pub enum ConsolidationMode {
 }
 
 impl ConsolidationMode {
-    /// Wire byte value, in ZENOH'S numbering:
-    /// `Auto => 0, None => 1, Monotonic => 2, Latest => 3`
-    /// (`commons/zenoh-codec/src/zenoh/query.rs:38-44`). `Auto` has no variant
-    /// here (see [`Self::resolve_auto`]), so this method returns 1..=3 and slot
-    /// 0 is reachable only by ELIDING the field, which is what an unset Q_C
-    /// flag means to both upstreams' decoders.
+    /// Wire byte value, in ZENOH'S numbering, `None => 1, Monotonic => 2, Latest => 3`: zenoh's
+    /// column of the one table both numberings are read from
+    /// ([`crate::wire_dialect::WireDialect::consolidation_byte`]). `Auto` has no variant here
+    /// (see [`Self::resolve_auto`]), so slot 0 is reachable only by ELIDING the field, which is
+    /// what an unset Q_C flag means to both upstreams' decoders.
+    ///
+    /// The two upstreams number the field apart: zenoh writes `Auto` 0 and the modes 1 to 3
+    /// (`commons/zenoh-codec/src/zenoh/query.rs` @ `ConsolidationMode::Latest => 3,`), and
+    /// zenoh-pico writes its API enum as it is, `NONE` 0 to `LATEST` 2
+    /// (`vendor/zenoh-pico/src/protocol/codec/message.c` @
+    /// `_Z_RETURN_IF_ERR(_z_uint8_encode(wbf, msg->_consolidation));`). A session writes the
+    /// column of the dialect its ABI states: the Rust and zenoh-c presets zenoh's, the pico
+    /// preset pico's, so each is byte-equal to its original (`docs/upstream-parity.md`
+    /// section 7).
     ///
     /// The field itself is a z64 (`commons/zenoh-codec/src/zenoh/query.rs` @
-    /// `let v: u64 = match x {`), and the codecs carry it as a `u64`; every
-    /// value this returns is below 0x80, so its z64 is this one byte.
-    ///
-    /// R311y837 — THIS MOVED, AND IT MOVED ONTO MEASURED GROUND. R311y836 named
-    /// the divergence and left the mapping on pico's numbering; the byte was
-    /// then witnessed on both planes by execution, one real foreign encoder per
-    /// leg, in
-    /// `wz-integration-tests/tests/query_consolidation_wire_byte_divergence.rs`:
-    ///
-    /// * a stock `zenohd` 1.5.0, asked through its REST plugin for a get that
-    ///   names no mode (which that plugin resolves to `Latest`), wrote **3**;
-    /// * a stock zenoh-pico `z_get`, whose AUTO resolves client-side to LATEST,
-    ///   wrote **2**.
-    ///
-    /// So the two references genuinely disagree, and the disagreement is pico's
-    /// one-off: pico encodes its API enum raw (`_z_uint8_encode(wbf,
-    /// msg->_consolidation)`, `vendor/zenoh-pico/src/protocol/codec/message.c:412`,
-    /// over `constants.h:184-188` NONE=0/MONOTONIC=1/LATEST=2) and its `AUTO =
-    /// -1` sentinel is never written, so every mode lands one slot low. wz
-    /// follows ZENOH because zenoh-protocol is the wire's normative definition
-    /// and a zenohd is the router a deployment actually has — a wz `Latest` on
-    /// pico's numbering was read as `Monotonic` by every zenohd it ever met.
-    ///
-    /// WHAT THIS COSTS, STATED RATHER THAN HIDDEN: wz is now deliberately NOT
-    /// byte-equal to zenoh-pico on this one field. That is a divergence from an
-    /// implementation wz also replaces, taken knowingly, and it is the better
-    /// half of the trade only because the field is requester-side and no
-    /// decoder on either plane acts on it (which is also why pico's bug has
-    /// survived). A wz that matched pico here would be wrong against the
-    /// reference router; a wz that matches zenoh is wrong only against pico's
-    /// own defect.
+    /// `let v: u64 = match x {`), and the codecs carry it as a `u64`; every value this returns is
+    /// below 0x80, so its z64 is this one byte.
     pub const fn wire_byte(self) -> u8 {
-        match self {
-            Self::None => 1u8,
-            Self::Monotonic => 2u8,
-            Self::Latest => 3u8,
-        }
+        crate::wire_dialect::WireDialect::Zenoh.consolidation_byte(self)
     }
 
     /// The inverse of [`wire_byte`](Self::wire_byte), mirroring zenoh's decoder
@@ -98,12 +73,7 @@ impl ConsolidationMode {
     /// that rejected a byte the reference implementation accepts would drop
     /// sessions the reference keeps.
     pub const fn from_wire_byte(byte: u64) -> Option<Self> {
-        match byte {
-            1 => Some(Self::None),
-            2 => Some(Self::Monotonic),
-            3 => Some(Self::Latest),
-            _ => Option::None,
-        }
+        crate::wire_dialect::WireDialect::Zenoh.consolidation_of(byte)
     }
 
     /// The mode a consolidation byte NAMES, as a word: zenoh's
@@ -129,10 +99,11 @@ impl ConsolidationMode {
     /// @ `let v: u64 = self.read(&mut *reader)?;`), so `0x80` is a value of two
     /// bytes with no word, not a byte `0x80` followed by another field.
     ///
-    /// The numbering is zenoh's, for the reason [`wire_byte`](Self::wire_byte)
-    /// gives. A stock zenoh-pico sender encodes its API enum raw, one slot
-    /// low, so its bytes read here as the mode a zenoh receiver applies to
-    /// them, which is not always the mode its caller asked for.
+    /// The numbering is zenoh's: the dissector reads a byte without knowing
+    /// which preset wrote it. A stock zenoh-pico sender, and a pico-preset one,
+    /// write pico's column ([`wire_byte`](Self::wire_byte)), one slot low, so
+    /// their bytes read here as the mode a zenoh receiver applies to them,
+    /// which is not always the mode their caller asked for.
     pub const fn wire_word(byte: u64) -> Option<&'static str> {
         match byte {
             0 => Some("Auto"),

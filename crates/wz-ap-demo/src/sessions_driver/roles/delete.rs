@@ -5,13 +5,15 @@
 
 use wz::runtime_tokio::sample::SampleKind;
 
-use crate::sessions_driver::{Ctx, KeyDef, KeyKind, Play, RoleDef};
+use crate::sessions_driver::port::both_engines;
+use crate::sessions_driver::{Ctx, DriverSession, KeyDef, KeyKind, RoleDef};
 
-pub(crate) static ROLE: RoleDef =
-    RoleDef::played("delete", &[KeyDef::required("key", KeyKind::Keyexpr)], play);
+pub(crate) static ROLE: RoleDef = RoleDef::played_by(
+    "delete",
+    &[KeyDef::required("key", KeyKind::Keyexpr)],
+    both_engines!(run),
+);
 
-fn play(ctx: Ctx) -> Play {
-    Box::pin(async move {
-        ctx.emit(&ctx.text("key"), SampleKind::Del, &[]);
-    })
+async fn run<S: DriverSession>(ctx: Ctx<S>) {
+    ctx.emit(&ctx.text("key"), SampleKind::Del, &[]);
 }

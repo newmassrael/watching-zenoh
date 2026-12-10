@@ -56,9 +56,6 @@
 /// The one cancellation token both C ABIs hand out: the port's (`wz_capi_port::cancellation`),
 /// where every engine that issues a get registers with it. Re-exported under its old path.
 pub use wz_capi_port::cancellation;
-// The span of the code that opens or closes a session, carried across the engine's threads and
-// onto its tasks; the facade crate carries it across its own close with it.
-pub mod caller_span;
 pub mod codec;
 mod deliveries;
 pub mod drive;
@@ -72,7 +69,7 @@ mod live_gets;
 pub mod pending_gets;
 // A periodic job and the column that owns it, held together.
 pub mod held_job;
-// This engine as the port's `SessionEngine` (wz-capi-port): the face registry's own operations,
+// This engine as the port's `SessionApi` (wz-capi-port): the face registry's own operations,
 // reached by an ABI that names no engine.
 mod engine_port;
 pub use engine_port::CoreDrive;
@@ -87,10 +84,6 @@ pub mod node_policy;
 // What a zenoh config document means for an open: needs the runtime's zenoh config reader.
 #[cfg(feature = "open-plan")]
 pub mod open_plan;
-// What an open of that plan asks of the operating system (docs/target-build-contract.md T9). Asked
-// by a door that judges a configuration without opening it, so it is that capability's.
-#[cfg(all(feature = "open-plan", feature = "config-verdict"))]
-pub mod open_facilities;
 #[cfg(feature = "scout")]
 pub mod scouting;
 #[cfg(feature = "scout")]

@@ -5,13 +5,25 @@
 //! test that carries a payload over the heap-free capacity, and the Rust mirror of that capacity
 //! agrees with the codec deployment.
 //!
-//! The port of `scripts/lib/attachment_capacity_witness_gate.py`, whose docstring says why the
-//! capacity is advisory under `alloc`, why each carrier needs its own witness, and where the
-//! capacity is written. The scanner that finds a `#[test]` body is the script's own (comments and
-//! string literals blanked, char literals not), kept as it is so that a body ends where the
-//! script's ends.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! attachment_capacity_witness_gate`. It is the port of the script of the same name, whose output
+//! it gave byte for byte; that script is deleted, and the rule is this file's. The scanner that
+//! finds a `#[test]` body is the script's (comments and string literals blanked, char literals
+//! not), kept as it was so that a body ends where it ended there.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! The attachment's inline capacity (the codec deployment's `codecs.ext_zbuf.capacity.value` in
+//! `deploy/codec_node.yaml`) is advisory under `alloc`, and that is a claim about behaviour: every
+//! attachment carrier must have a test that carries a payload over it. The carriers are derived
+//! from the `pub const ATTACHMENT_EXT_ID_*` declarations of the attachment module, since each body
+//! declares the extension at its own id and is emitted by its own builder; a witness is attributed
+//! to a carrier by naming its constant or asserting its `ENC_ZBUF | id` header literal. The Rust
+//! mirror of the capacity must equal the deployment's number, so a raised capacity cannot leave
+//! every witness passing while witnessing nothing. Every anchor is a failure when absent, and an
+//! empty carrier set is a failure.
+//!
+//! # Differences from the script
 //!
 //! 1. The Rust sources are the corpus's `.rs` files under `crates/`, in its sorted order; the
 //!    script walks the directory with `rglob`, untracked files included, in the file system's
@@ -30,8 +42,16 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::text::py_str_list;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &["crates", "deploy/codec_node.yaml"],
+    env: &[],
+    outside: &[],
+};
 
 const NODE_DEPLOYMENT: &str = "deploy/codec_node.yaml";
 const NODE_CODEC: &str = "ext_zbuf";
@@ -679,8 +699,16 @@ pub struct AttachmentCapacityWitnessGate;
 pub const GATE: &dyn Gate = &AttachmentCapacityWitnessGate;
 
 impl Gate for AttachmentCapacityWitnessGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/attachment_capacity_witness_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify attachment_capacity_witness_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -715,6 +743,12 @@ impl Gate for AttachmentCapacityWitnessGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "attachment_capacity_witness_gate");
+    }
 
     fn graded_text(files: BTreeMap<String, String>) -> (Result<Vec<String>, GateError>, String) {
         let mut report = Report::default();

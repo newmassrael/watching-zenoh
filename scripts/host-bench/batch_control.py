@@ -12,7 +12,7 @@ of its own, the same way for both:
 
     batch_control.py reference --out DIR --engine ENGINE [--sizes 512,2048,8192]
         zenoh-pico built as the same build as wz-capi-pico for zenoh-pico's preset with `config-document` on
-        ENGINE (tokio or coop, what `wz_config.py --bench-engine` resolved, `wz_config.preset_features`), once
+        ENGINE (coop, what `wz_config.py --bench-engine` resolved, `wz_config.preset_features`), once
         per size with
         BATCH_UNICAST_SIZE set to it (`capability_cost_gate.pico_reference_tree`, its switches from
         `wz_config.pico_reference`): each library copied to DIR/lib-P<size>, its headers to
@@ -468,7 +468,7 @@ def main(argv: list[str]) -> int:
     if len(argv) >= 2 and argv[1] == "reference":
         parser = argparse.ArgumentParser(prog="batch_control.py reference")
         parser.add_argument("--out", required=True)
-        parser.add_argument("--engine", required=True, choices=("tokio", "coop"))
+        parser.add_argument("--engine", required=True, choices=("coop",))
         parser.add_argument("--sizes", default=",".join(map(str, DEFAULT_SIZES)))
         args = parser.parse_args(argv[2:])
         try:

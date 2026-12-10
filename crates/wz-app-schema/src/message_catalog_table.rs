@@ -25,7 +25,7 @@
 pub struct Limits {
     /// How many messages one catalog declares (`MESSAGE_CATALOG_ENTRIES`).
     pub messages: usize,
-    /// The deepest replay a message may keep (`REPLAY_DEPTH_MAX`).
+    /// The deepest replay a message may keep (`CATALOG_REPLAY_DEPTH_MAX`).
     pub replay_depth_max: usize,
     /// How many senders one message may bind receiver slots to (`E2E_SENDER_SLOTS`).
     pub sender_slots: usize,

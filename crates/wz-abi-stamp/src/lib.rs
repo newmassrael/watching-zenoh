@@ -377,8 +377,8 @@ macro_rules! facts {
 /// engine reads to refuse a library of the other, which is built under the same file name.
 pub const ENGINE_FACT: &str = "engine";
 
-/// The tokio engine's word in [`ENGINE_FACT`], as `WZ_PICO_ENGINE` and
-/// `scripts/lib/wz_config.py` (`PICO_ENGINES`) name it.
+/// The tokio engine's word in [`ENGINE_FACT`], as `scripts/lib/wz_config.py`
+/// (`statement_engine`) names the engine of the ABIs other than pico's.
 pub const ENGINE_TOKIO: &str = "tokio";
 
 /// The cooperative engine's word in [`ENGINE_FACT`], named as [`ENGINE_TOKIO`] is.

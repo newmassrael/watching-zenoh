@@ -47,8 +47,7 @@
 use std::fs::File;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -56,23 +55,17 @@ use wz_command_seal::{
     open_reply, seal, zid_of_point, Echo, Es256Signer, Object, Request, RingEs256, RingSigner,
     SealError, Verb, Zid, ECHO_LEN, MAX_SEALED_LEN,
 };
+use wz_host_test_support::key_named_identity;
 use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, graceful_terminate, read_captured, wait_for_substring,
     wait_for_tcp_accept, wz_ap_demo_binary, ChildGuard, PortReservation,
 };
-use wz_runtime_tokio::observer::ApplicationLayerObserver;
-use wz_runtime_tokio::runtime_impl::TokioTime;
-use wz_runtime_tokio::session::{QueryOptions, TokioSession};
-use wz_runtime_tokio::session_glue::{drive_session_until_terminal, WhatAmI};
-use wz_runtime_tokio::session_open::{connect_and_open_session, DialConfig, DEFAULT_OPEN_TICK_MS};
-use wz_runtime_tokio_test_support::{key_named_identity, zenoh_interop_session_init_params};
 use wz_session_core::credential_identity::zid_from_spki_der;
-use wz_session_core::locator::parse_any_locator;
-use wz_session_core::session_timeouts::SessionTimeouts;
+use zenoh::{Config, Wait};
 
 use super::wz_declared_commander_zenohd_interop::{
-    config_id, dialling_router, package, repo_root, Node, Party, BUDGET, CLOSE_ZID, DECLARATION,
-    LISTENER, LISTENING, STATUS_REFUSED, STATUS_ZID, VERIFIED,
+    config_id, dialling_router, package, Node, Party, BUDGET, CLOSE_ZID, DECLARATION, LISTENER,
+    LISTENING, STATUS_REFUSED, STATUS_ZID, VERIFIED,
 };
 
 /// The peer every command names. Neither node holds it, so a permitted `status` reads no link and
@@ -86,8 +79,6 @@ pub(super) const REPLAY: &str =
     "the counter of the sealed command is not above its commander's last";
 /// How long the commander waits for the replies to one query.
 const QUERY_WAIT: Duration = Duration::from_secs(10);
-/// How many inbound polls the commander's open may take.
-const OPEN_ITERATIONS: usize = 4096;
 
 /// A zid as a lifecycle key spells it.
 fn zid_text(zid: &Zid) -> String {
@@ -190,10 +181,6 @@ fn echo_in(reply: &str) -> Option<Echo> {
     Some(echo)
 }
 
-/// The zid each session of the commander claims: one per session, so the router never holds two
-/// sessions that claim one zid.
-static CLIENT_SESSIONS: AtomicU8 = AtomicU8::new(0);
-
 /// The way to a node through the router: the port the router takes clients on, the node's zid and
 /// role as its lifecycle keys spell them, and whether it seals its replies to sealed commands
 /// (decision D21; both profiles do).
@@ -211,13 +198,13 @@ impl Way {
     }
 
     /// Every reply to `verb`, asked by a wz client of the router carrying `attachment`.
-    async fn replies(&self, verb: &str, attachment: Option<&[u8]>) -> Vec<Vec<u8>> {
-        ask_through(self.port, &self.key(verb), attachment).await
+    fn replies(&self, verb: &str, attachment: Option<&[u8]>) -> Vec<Vec<u8>> {
+        ask_through(self.port, &self.key(verb), attachment)
     }
 
     /// The one reply to `verb` carrying `attachment`, or a panic that says what came instead.
-    pub(super) async fn ask(&self, verb: &str, attachment: Option<&[u8]>) -> Vec<u8> {
-        let replies = self.replies(verb, attachment).await;
+    pub(super) fn ask(&self, verb: &str, attachment: Option<&[u8]>) -> Vec<u8> {
+        let replies = self.replies(verb, attachment);
         match replies.as_slice() {
             [one] => one.clone(),
             _ => panic!("{verb}: expected one reply, got {replies:?}"),
@@ -227,14 +214,14 @@ impl Way {
     /// `commander`'s sealed `object` of `verb`, sealed under `counter`, asked: the reply as the
     /// commander reads it. A node that seals its replies answers a command whose signature
     /// verified with a sealed reply, which the commander takes only as the answer to this counter.
-    pub(super) async fn command(
+    pub(super) fn command(
         &self,
         commander: &Commander,
         verb: &str,
         object: &[u8],
         counter: u64,
     ) -> String {
-        let reply = self.ask(verb, Some(object)).await;
+        let reply = self.ask(verb, Some(object));
         if !self.sealed_replies {
             return plain(&reply);
         }
@@ -251,38 +238,36 @@ impl Way {
 
     /// Ask the router's own `status` until the node's queryable is routed to: the reply, which is
     /// the router's, since the query carries no sealed command.
-    async fn routed(&self) -> String {
+    fn routed(&self) -> String {
         let deadline = Instant::now() + BUDGET;
         loop {
-            if let [one] = self.replies("status", None).await.as_slice() {
+            if let [one] = self.replies("status", None).as_slice() {
                 return plain(one);
             }
             assert!(
                 Instant::now() < deadline,
                 "the router routed no lifecycle query to the node within {BUDGET:?}"
             );
-            tokio::time::sleep(Duration::from_millis(250)).await;
+            std::thread::sleep(Duration::from_millis(250));
         }
     }
 
     /// `commander`'s `verb` under `counter` with no echo, which a node that holds no counter for it
     /// refuses with the echo of its start, and then under `counter + 1` carrying that echo: the
     /// reply to the repeat, the bytes it was, and the echo.
-    pub(super) async fn after_the_echo(
+    pub(super) fn after_the_echo(
         &self,
         commander: &Commander,
         verb: Verb,
         counter: u64,
     ) -> (String, Vec<u8>, Echo) {
         let word = verb.word();
-        let first = self
-            .command(
-                commander,
-                word,
-                &commander.seal(verb, &self.node, counter, None),
-                counter,
-            )
-            .await;
+        let first = self.command(
+            commander,
+            word,
+            &commander.seal(verb, &self.node, counter, None),
+            counter,
+        );
         assert!(
             first.contains(ECHO_REQUIRED),
             "a commander the node holds no counter for was not asked for the echo: {first}"
@@ -290,7 +275,7 @@ impl Way {
         let echo =
             echo_in(&first).unwrap_or_else(|| panic!("the challenge carries no echo: {first}"));
         let repeat = commander.seal(verb, &self.node, counter + 1, Some(echo));
-        let reply = self.command(commander, word, &repeat, counter + 1).await;
+        let reply = self.command(commander, word, &repeat, counter + 1);
         (reply, repeat, echo)
     }
 
@@ -298,7 +283,7 @@ impl Way {
     /// keeps no counter for such a key (decision D19), so it asks no echo and its monitor refuses
     /// the command, and the same object sent again is refused the same way, since a refusal takes
     /// no counter. The two replies, the first and the second.
-    pub(super) async fn refused_twice(
+    pub(super) fn refused_twice(
         &self,
         commander: &Commander,
         verb: Verb,
@@ -306,79 +291,45 @@ impl Way {
     ) -> (String, String) {
         let word = verb.word();
         let object = commander.seal(verb, &self.node, counter, None);
-        let first = self.command(commander, word, &object, counter).await;
+        let first = self.command(commander, word, &object, counter);
         assert!(
             !first.contains(ECHO_REQUIRED) && echo_in(&first).is_none(),
             "a key no grant names was asked for the echo, as if the node kept a counter for it: \
              {first}"
         );
-        let again = self.command(commander, word, &object, counter).await;
+        let again = self.command(commander, word, &object, counter);
         (first, again)
     }
 }
 
 /// Ask `key` of the router listening on `port` from a wz client session opened for the one query,
-/// carrying `attachment`, and hand back the payload of every reply.
-async fn ask_through(port: u16, key: &str, attachment: Option<&[u8]>) -> Vec<Vec<u8>> {
-    let locator = parse_any_locator(&format!("tcp/127.0.0.1:{port}")).expect("a locator");
-    let nth = CLIENT_SESSIONS.fetch_add(1, Ordering::SeqCst);
-    let params = zenoh_interop_session_init_params(WhatAmI::Client, [0x5e, 0xa1, 0xed, nth | 0x80]);
-    let mut opened = connect_and_open_session(
-        locator,
-        params,
-        &DialConfig::default(),
-        TokioTime::new(),
-        Some(OPEN_ITERATIONS),
-        DEFAULT_OPEN_TICK_MS,
-    )
-    .await
-    .unwrap_or_else(|e| panic!("the commander's session with zenohd did not open: {e:?}"));
-    let session = TokioSession::new(
-        opened.actions.clone(),
-        Arc::new(wz_runtime_tokio::sync::PlainMutex::new(
-            ApplicationLayerObserver::new(),
-        )),
-        Arc::new(opened.clock),
-    );
-    let timeouts = SessionTimeouts::spec_defaults();
-    let drive = drive_session_until_terminal(
-        &mut opened.inbound,
-        &opened.actions,
-        &mut opened.engine,
-        None,
-        &opened.clock,
-        &timeouts,
-        |event| session.dispatch_iteration_event(event),
-    );
-    let (replied, mut replies) = tokio::sync::mpsc::unbounded_channel();
-    let (ended, mut finals) = tokio::sync::mpsc::unbounded_channel();
-    let mut options = QueryOptions::get();
-    if let Some(bytes) = attachment {
-        options = options.with_attachment(bytes.to_vec());
-    }
-    let asked = async {
-        session
-            .query(
-                key,
-                options,
-                move |reply: &wz_session_core::reply_sink::ReplyRef<'_>| {
-                    let _ = replied.send(reply.payload.to_vec());
-                },
-                move |_| {
-                    let _ = ended.send(());
-                },
-            )
-            .unwrap_or_else(|e| panic!("the commander could not send its query: {e:?}"));
-        let _ = tokio::time::timeout(QUERY_WAIT, finals.recv()).await;
-    };
-    tokio::select! {
-        outcome = drive => panic!("the commander's session ended before its query did: {outcome:?}"),
-        () = asked => {}
-    }
+/// carrying `attachment`, and hand back the payload of every reply, an error's among them.
+fn ask_through(port: u16, key: &str, attachment: Option<&[u8]>) -> Vec<Vec<u8>> {
+    let config = Config::from_json5(&format!(
+        r#"{{ mode: "client",
+              connect: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},
+              scouting: {{ multicast: {{ enabled: false }} }} }}"#
+    ))
+    .expect("a configuration zenoh reads");
+    // Each session draws a zid of its own, so the router never holds two sessions that claim one.
+    let session = zenoh::open(config)
+        .wait()
+        .unwrap_or_else(|e| panic!("the commander's session with zenohd did not open: {e:?}"));
+    let replies = session
+        .get(key)
+        .attachment(attachment.map(<[u8]>::to_vec))
+        .timeout(QUERY_WAIT)
+        .wait()
+        .unwrap_or_else(|e| panic!("the commander could not send its query: {e:?}"));
+    let deadline = Instant::now() + QUERY_WAIT;
     let mut out = Vec::new();
-    while let Ok(reply) = replies.try_recv() {
-        out.push(reply);
+    while let Ok(Some(reply)) = replies.recv_deadline(deadline) {
+        out.push(match reply.result() {
+            Ok(sample) => sample.payload().to_bytes().into_owned(),
+            Err(error) => error.payload().to_bytes().into_owned(),
+        });
     }
+    let _ = session.close().wait();
     out
 }
 
@@ -432,7 +383,8 @@ fn sealed_node() -> &'static Sealed {
             .expect("make the key its owner's alone");
         let (commander, stranger) = (Commander::new(), Commander::new());
         let text =
-            std::fs::read_to_string(repo_root().join(DECLARATION)).expect("read the declaration");
+            std::fs::read_to_string(wz_codegen_build::data("deploy/nodes/slot-commander.toml"))
+                .expect("read the declaration");
         assert_eq!(
             text.matches(STATUS_ZID).count(),
             1,
@@ -568,41 +520,35 @@ fn has_decision(text: &str, words: &[(&str, String)]) -> bool {
 }
 
 // wz-proves: none -- a sealed command is decision D17 on the fixed-memory profile's in-band verbs, which no catalog atom names
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test]
 #[ignore = "binary-dep e2e (the node is built from deploy/nodes/slot-commander.toml with keys made here, + zenohd); runs via --ignored"]
-async fn zenohd_lane_fixed_a_listed_commanders_sealed_status_and_close_are_permitted_through_an_unlisted_router(
+fn zenohd_lane_fixed_a_listed_commanders_sealed_status_and_close_are_permitted_through_an_unlisted_router(
 ) {
     let built = sealed_node();
     let router = Party::new();
     let mut run = FixedRun::start(&router);
 
     // CONTROL: the router's own query is the router's, and no grant names it.
-    let own = run.way.routed().await;
+    let own = run.way.routed();
     assert!(
         own.contains(STATUS_REFUSED),
         "the router's own status was not refused: {own}\n{}",
         run.logs()
     );
 
-    let (status, _, _) = run
-        .way
-        .after_the_echo(&built.commander, Verb::Status, 1)
-        .await;
+    let (status, _, _) = run.way.after_the_echo(&built.commander, Verb::Status, 1);
     assert!(
         status.starts_with("{\"verdict\":\"status\""),
         "the listed commander's sealed status was not answered: {status}\n{}",
         run.logs()
     );
     // The node holds the commander's counter now, so its next command needs no echo.
-    let close = run
-        .way
-        .command(
-            &built.commander,
-            "close",
-            &built.commander.seal(Verb::Close, &run.way.node, 3, None),
-            3,
-        )
-        .await;
+    let close = run.way.command(
+        &built.commander,
+        "close",
+        &built.commander.seal(Verb::Close, &run.way.node, 3, None),
+        3,
+    );
     assert_eq!(
         close, "{\"verdict\":\"not_found\"}",
         "the listed commander's sealed close was not decided (the node holds no such peer)"
@@ -628,33 +574,27 @@ async fn zenohd_lane_fixed_a_listed_commanders_sealed_status_and_close_are_permi
 }
 
 // wz-proves: none -- the same node and decision as the leg above: the replay window of a sealed command on the fixed-memory profile
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test]
 #[ignore = "binary-dep e2e (the node is built from deploy/nodes/slot-commander.toml with keys made here, + zenohd); runs via --ignored"]
-async fn zenohd_lane_fixed_a_sealed_command_sent_again_is_refused_as_a_replay() {
+fn zenohd_lane_fixed_a_sealed_command_sent_again_is_refused_as_a_replay() {
     let built = sealed_node();
     let mut run = FixedRun::start(&Party::new());
-    run.way.routed().await;
+    run.way.routed();
 
-    let (status, repeat, _) = run
-        .way
-        .after_the_echo(&built.commander, Verb::Status, 1)
-        .await;
+    let (status, repeat, _) = run.way.after_the_echo(&built.commander, Verb::Status, 1);
     assert!(
         status.starts_with("{\"verdict\":\"status\""),
         "the listed commander's sealed status was not answered: {status}\n{}",
         run.logs()
     );
-    let again = run
-        .way
-        .command(&built.commander, "status", &repeat, 2)
-        .await;
+    let again = run.way.command(&built.commander, "status", &repeat, 2);
     assert!(
         again.contains(REPLAY) && again.contains("\"last\":2"),
         "the same sealed object sent again was not refused as a replay of counter 2: {again}\n{}",
         run.logs()
     );
     // The replay's `"last"` is sealed to the request that drew it (decision D21).
-    let reply = run.way.ask("status", Some(&repeat)).await;
+    let reply = run.way.ask("status", Some(&repeat));
     assert_eq!(
         built.commander.open(&run.way.node, 1, &reply).err(),
         Some(SealError::BadSignature),
@@ -663,20 +603,17 @@ async fn zenohd_lane_fixed_a_sealed_command_sent_again_is_refused_as_a_replay() 
 }
 
 // wz-proves: none -- the same node and decision as the legs above: a sealed command whose key no list names
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test]
 #[ignore = "binary-dep e2e (the node is built from deploy/nodes/slot-commander.toml with keys made here, + zenohd); runs via --ignored"]
-async fn zenohd_lane_fixed_a_sealed_command_of_an_unlisted_key_is_refused_by_the_lists() {
+fn zenohd_lane_fixed_a_sealed_command_of_an_unlisted_key_is_refused_by_the_lists() {
     let built = sealed_node();
     let mut run = FixedRun::start(&Party::new());
-    run.way.routed().await;
+    run.way.routed();
 
     // The object verifies, and the node keeps no counter for its key, so it asks no echo: the
     // lists refuse it, and the refusal takes no counter, so the same object again is refused by
     // the lists again and not as a replay.
-    let (refused, again) = run
-        .way
-        .refused_twice(&built.stranger, Verb::Status, 1)
-        .await;
+    let (refused, again) = run.way.refused_twice(&built.stranger, Verb::Status, 1);
     assert!(
         refused.contains(STATUS_REFUSED),
         "a sealed status of a key no list names was not refused by the lists: {refused}\n{}",
@@ -700,17 +637,14 @@ async fn zenohd_lane_fixed_a_sealed_command_of_an_unlisted_key_is_refused_by_the
 }
 
 // wz-proves: none -- the echo a fixed-memory node draws when it starts (decision D17): a restart of the declared node
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test]
 #[ignore = "binary-dep e2e (the node is built from deploy/nodes/slot-commander.toml with keys made here, + zenohd); runs via --ignored"]
-async fn zenohd_lane_fixed_after_a_restart_a_sealed_command_is_taken_only_with_the_new_echo() {
+fn zenohd_lane_fixed_after_a_restart_a_sealed_command_is_taken_only_with_the_new_echo() {
     let built = sealed_node();
     let router = Party::new();
     let mut run = FixedRun::start(&router);
-    run.way.routed().await;
-    let (status, _, before) = run
-        .way
-        .after_the_echo(&built.commander, Verb::Status, 1)
-        .await;
+    run.way.routed();
+    let (status, _, before) = run.way.after_the_echo(&built.commander, Verb::Status, 1);
     assert!(
         status.starts_with("{\"verdict\":\"status\""),
         "the listed commander's sealed status was not answered: {status}\n{}",
@@ -721,11 +655,10 @@ async fn zenohd_lane_fixed_after_a_restart_a_sealed_command_is_taken_only_with_t
     drop(run);
 
     let mut run = FixedRun::start(&router);
-    run.way.routed().await;
+    run.way.routed();
     let first = run
         .way
-        .command(&built.commander, "status", &sealed_before, 3)
-        .await;
+        .command(&built.commander, "status", &sealed_before, 3);
     let after = echo_in(&first).unwrap_or_else(|| {
         panic!(
             "a command sealed before the restart was not refused for the echo: {first}\n{}",
@@ -736,33 +669,27 @@ async fn zenohd_lane_fixed_after_a_restart_a_sealed_command_is_taken_only_with_t
         after, before,
         "the node drew the echo of its last start again"
     );
-    let stale = run
-        .way
-        .command(
-            &built.commander,
-            "status",
-            &built
-                .commander
-                .seal(Verb::Status, &run.way.node, 4, Some(before)),
-            4,
-        )
-        .await;
+    let stale = run.way.command(
+        &built.commander,
+        "status",
+        &built
+            .commander
+            .seal(Verb::Status, &run.way.node, 4, Some(before)),
+        4,
+    );
     assert_eq!(
         echo_in(&stale),
         Some(after),
         "a command carrying the echo of the last start was not refused with this start's: {stale}"
     );
-    let repeat = run
-        .way
-        .command(
-            &built.commander,
-            "status",
-            &built
-                .commander
-                .seal(Verb::Status, &run.way.node, 5, Some(after)),
-            5,
-        )
-        .await;
+    let repeat = run.way.command(
+        &built.commander,
+        "status",
+        &built
+            .commander
+            .seal(Verb::Status, &run.way.node, 5, Some(after)),
+        5,
+    );
     assert!(
         repeat.starts_with("{\"verdict\":\"status\""),
         "the repeat carrying this start's echo was not answered: {repeat}\n{}",
@@ -841,8 +768,9 @@ impl HeapRun {
                 .arg("--session-lifecycle")
                 .arg("--node-declaration")
                 .arg(&declared)
-                // The decision record of a heap node is its log, a permit as a debug note.
-                .env("RUST_LOG", "info,wz_session_core::lifecycle_monitor=debug")
+                // The decision record of a heap node is its log, a permit as a debug note of the
+                // session's target.
+                .env("RUST_LOG", "info,session=debug")
                 .stdout(Stdio::null())
                 .stderr(Stdio::from(log.try_clone().expect("dup capture")))
                 .spawn()
@@ -911,34 +839,31 @@ impl Drop for HeapRun {
 }
 
 // wz-proves: none -- a sealed command on the heap profile's hosted lifecycle queries (decision D17), carried by zenohd, which no catalog atom names
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test]
 #[ignore = "binary-dep e2e (wz-ap-demo --features routing-peer,session-close-ingress,tls, + zenohd); runs via --ignored"]
-async fn zenohd_lane_heap_a_listed_commanders_sealed_status_and_close_are_permitted_through_an_unlisted_router(
+fn zenohd_lane_heap_a_listed_commanders_sealed_status_and_close_are_permitted_through_an_unlisted_router(
 ) {
     let (commander, router) = (Commander::new(), Party::new());
     let mut run = HeapRun::start(&commander, &router);
-    let own = run.way.routed().await;
+    let own = run.way.routed();
     assert!(
         own.contains(STATUS_REFUSED),
         "the router's own status was not refused: {own}\n{}",
         run.logs()
     );
 
-    let (status, _, _) = run.way.after_the_echo(&commander, Verb::Status, 1).await;
+    let (status, _, _) = run.way.after_the_echo(&commander, Verb::Status, 1);
     assert!(
         status.starts_with("{\"verdict\":\"status\""),
         "the listed commander's sealed status was not answered: {status}\n{}",
         run.logs()
     );
-    let close = run
-        .way
-        .command(
-            &commander,
-            "close",
-            &commander.seal(Verb::Close, &run.way.node, 3, None),
-            3,
-        )
-        .await;
+    let close = run.way.command(
+        &commander,
+        "close",
+        &commander.seal(Verb::Close, &run.way.node, 3, None),
+        3,
+    );
     assert!(
         close.contains("\"verdict\":\"not_found\""),
         "the listed commander's sealed close was not decided (the node holds no such peer): \
@@ -961,20 +886,20 @@ async fn zenohd_lane_heap_a_listed_commanders_sealed_status_and_close_are_permit
 }
 
 // wz-proves: none -- the replay window of a sealed command on the heap profile, which no catalog atom names
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test]
 #[ignore = "binary-dep e2e (wz-ap-demo --features routing-peer,session-close-ingress,tls, + zenohd); runs via --ignored"]
-async fn zenohd_lane_heap_a_sealed_command_sent_again_is_refused_as_a_replay() {
+fn zenohd_lane_heap_a_sealed_command_sent_again_is_refused_as_a_replay() {
     let commander = Commander::new();
     let mut run = HeapRun::start(&commander, &Party::new());
-    run.way.routed().await;
+    run.way.routed();
 
-    let (status, repeat, _) = run.way.after_the_echo(&commander, Verb::Status, 1).await;
+    let (status, repeat, _) = run.way.after_the_echo(&commander, Verb::Status, 1);
     assert!(
         status.starts_with("{\"verdict\":\"status\""),
         "the listed commander's sealed status was not answered: {status}\n{}",
         run.logs()
     );
-    let again = run.way.command(&commander, "status", &repeat, 2).await;
+    let again = run.way.command(&commander, "status", &repeat, 2);
     assert!(
         again.contains(REPLAY) && again.contains("\"last\":2"),
         "the same sealed object sent again was not refused as a replay of counter 2: {again}\n{}",
@@ -983,7 +908,7 @@ async fn zenohd_lane_heap_a_sealed_command_sent_again_is_refused_as_a_replay() {
     // The replay's `"last"` is sealed to the request that drew it: the same reply read as the
     // answer to another counter of this commander does not open, so a carrier cannot hand it to a
     // later command of the commander to move its counter (decision D21).
-    let reply = run.way.ask("status", Some(&repeat)).await;
+    let reply = run.way.ask("status", Some(&repeat));
     assert_eq!(
         commander.open(&run.way.node, 1, &reply).err(),
         Some(SealError::BadSignature),
@@ -992,14 +917,14 @@ async fn zenohd_lane_heap_a_sealed_command_sent_again_is_refused_as_a_replay() {
 }
 
 // wz-proves: none -- a sealed command of a key no grant names on the heap profile, which no catalog atom names
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test]
 #[ignore = "binary-dep e2e (wz-ap-demo --features routing-peer,session-close-ingress,tls, + zenohd); runs via --ignored"]
-async fn zenohd_lane_heap_a_sealed_command_of_an_unlisted_key_is_refused_by_the_grants() {
+fn zenohd_lane_heap_a_sealed_command_of_an_unlisted_key_is_refused_by_the_grants() {
     let (commander, stranger) = (Commander::new(), Commander::new());
     let mut run = HeapRun::start(&commander, &Party::new());
-    run.way.routed().await;
+    run.way.routed();
 
-    let (refused, again) = run.way.refused_twice(&stranger, Verb::Status, 1).await;
+    let (refused, again) = run.way.refused_twice(&stranger, Verb::Status, 1);
     assert!(
         refused.contains(STATUS_REFUSED),
         "a sealed status of a key no grant names was not refused: {refused}\n{}",

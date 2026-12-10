@@ -4,7 +4,7 @@
 //! # wz-capi-pico-ext
 //!
 //! The doors of the additional features of the pico C ABI (`zext_e2e_*`,
-//! `zext_stream_supervisor_*`, `zext_instance_keyer_*`, `zext_replay_*`,
+//! `zext_instance_keyer_*`, `zext_replay_*`,
 //! `zext_message_catalog_*`, `zext_message_payload_*`, `zext_transfer_receiver_*`,
 //! `zext_transfer_sender_*` and `zext_additional_interface`) as a library of their own, which runs over the core library
 //! (`wz-capi-pico` built with `--cfg wz_additional_apart`) and reaches it through C only.
@@ -22,7 +22,15 @@
 //! are opaque, each library frees what it allocated, no object of a language runtime crosses, and
 //! the interface's version is asked, at load time by the function named by its major version and at
 //! run time by `zext_additional_interface`.
+//!
+//! The library is without `std` in every build that does not unwind, which is every profile it
+//! ships with, as the core's library is (`wz-capi-pico-lib`): so it imports what the core imports
+//! of the system and no more, and the reading that holds the core to no heap after the open can
+//! stand in front of its allocator too. Under a profile that unwinds (the workspace's own build
+//! and lint of this crate) it links `std`, whose allocator, panic handler and personality routine
+//! stand in for the macro's, since a stable toolchain builds no unwinding library without it.
 
+#![cfg_attr(panic = "abort", no_std)]
 // pico's and wz's C type names are snake_case; the doors keep them verbatim, as the core does.
 #![allow(non_camel_case_types)]
 // Every export has the pico C ABI's one safety contract, as the core's crate root states.
@@ -31,6 +39,13 @@
 // The doors name the heap's types where they live (`alloc`), which a library built without `std`
 // has as one built with it does.
 extern crate alloc;
+
+// What a library without `std` takes from its last crate, which is this one: its own global
+// allocator over the host's heap and its own panic handler, apart from the core's. A block is
+// released by the library that took it and no panic crosses the boundary, so neither is shared.
+// `std`'s runtime is linked where the library unwinds, and two panic handlers are refused.
+#[cfg(panic = "abort")]
+wz_cdylib_runtime::c_library_runtime!();
 
 // The core's result codes: its file, constants only, so both libraries answer the same numbers.
 #[path = "../../wz-capi-pico/src/result.rs"]
@@ -42,21 +57,33 @@ pub mod result;
 #[path = "../../wz-capi-pico/src/ffi/boundary.rs"]
 mod ffi;
 
+// What the doors' machines read of the core through the extension interface: the runtime's rows
+// and the program's time base as a clock, compiled here as the core compiles it. Which of them a
+// build uses is its doors' choice, as the panic guard's.
+#[cfg(any(
+    feature = "message-catalog",
+    feature = "replay-cache",
+    feature = "transfer-receiver",
+    feature = "e2e-sender-demux",
+    feature = "instance-key"
+))]
+#[allow(dead_code)]
+#[path = "../../wz-capi-pico/src/door_reads.rs"]
+mod door_reads;
+
 // The macro each block of imports from the core is written in, naming the core library the build
 // names (`build.rs`).
 include!(concat!(env!("OUT_DIR"), "/core_imports.rs"));
 
 pub mod core_view;
-#[cfg(any(
-    feature = "e2e-supervision",
-    feature = "replay-cache",
-    feature = "transfer-receiver"
-))]
+#[cfg(any(feature = "replay-cache", feature = "transfer-receiver"))]
 pub use core_view::closures;
 #[cfg(feature = "event-ring")]
 pub use core_view::event_log;
 #[cfg(any(feature = "replay-cache", feature = "transfer-sender"))]
 pub use core_view::pubsub;
+#[cfg(all(feature = "e2e-supervision", feature = "message-catalog"))]
+pub use core_view::stream_supervision;
 #[cfg(feature = "time-base")]
 pub use core_view::time_base;
 pub use core_view::{abi, bytes, ext_interface, keyexpr, session};
@@ -85,9 +112,13 @@ mod e2e;
 #[cfg(feature = "e2e-receiver")]
 #[path = "../../wz-capi-pico/src/e2e_receiver.rs"]
 pub mod e2e_receiver;
+// A judge's verdict as C reads it, with its writer, compiled here as the core compiles it.
 #[cfg(feature = "e2e-sender")]
 #[path = "../../wz-capi-pico/src/e2e_sender.rs"]
 pub mod e2e_sender;
+#[cfg(feature = "e2e-receiver")]
+#[path = "../../wz-capi-pico/src/e2e_verdict.rs"]
+pub mod e2e_verdict;
 #[cfg(feature = "instance-key")]
 #[path = "../../wz-capi-pico/src/instance_key.rs"]
 pub mod instance_key;
@@ -136,9 +167,19 @@ mod sized_in;
 ))]
 #[path = "../../wz-capi-pico/src/sized_options.rs"]
 mod sized_options;
-#[cfg(feature = "e2e-supervision")]
-#[path = "../../wz-capi-pico/src/stream_supervision.rs"]
-pub mod stream_supervision;
+// The one writer of an options struct's defaults and the rows the doors hand it, compiled here as
+// the core compiles them. Which of them a build uses is its doors' choice, so one it does not use
+// is not a defect.
+#[allow(dead_code, unused_imports, unused_macros)]
+#[cfg(any(
+    feature = "e2e-sender",
+    feature = "e2e-receiver",
+    feature = "instance-key",
+    feature = "message-payload",
+    feature = "replay-cache"
+))]
+#[path = "../../wz-capi-pico/src/option_defaults.rs"]
+mod option_defaults;
 #[cfg(feature = "transfer-receiver")]
 #[path = "../../wz-capi-pico/src/transfer_receiver.rs"]
 pub mod transfer_receiver;

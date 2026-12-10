@@ -47,6 +47,13 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
+# The tree's `target/mbedtls` is a product of the `zenoh-pico` test fixture
+# (scripts/lib/fixtures.toml), which runs this script inside its recipe. Asked for it by any other
+# caller, the store provides it; only a prefix the caller names itself is installed here.
+if [[ -z "${WZ_FIXTURE_RECIPE:-}" && -z "${WZ_MBEDTLS_PREFIX:-}" ]]; then
+    exec python3 "$ROOT/scripts/lib/fixtures.py" ensure zenoh-pico
+fi
+
 # The pin. Moving it means moving BOTH constants together — the checksum is
 # what makes the version a fact rather than a request.
 MBEDTLS_VERSION="${MBEDTLS_VERSION:-3.6.4}"

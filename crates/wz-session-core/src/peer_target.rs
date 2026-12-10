@@ -21,6 +21,14 @@
 //! out too, since neither is the one node's link. This module holds only the value's rules; the
 //! engine that holds the links applies them where it fans a query out.
 //!
+//! # A node no link reaches
+//!
+//! A query may name a fallback ([`NodeFallback`]): asked on no link because none reaches the
+//! node, it is asked of each multicast group whose members include that node, and the session
+//! takes the replies and the Final of that member alone, so the other members' answers never reach
+//! the caller. A link that reaches the node is asked instead, and no group then. With no fallback
+//! (the default) a node with no link is asked nothing, as above.
+//!
 //! # The default is no target
 //!
 //! `None` is upstream's query, and it is the only one a session without the policy has. A call
@@ -38,6 +46,18 @@
 
 /// The longest node identity, in bytes. A session identity is 1 to 16 bytes on the wire.
 pub const MAX_PEER_ID_BYTES: usize = 16;
+
+/// How a query addressed to one node is asked when no link reaches that node. Read only with a
+/// node named.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NodeFallback {
+    /// Asked of nobody: the query ends with no reply, never widened.
+    #[default]
+    Nothing,
+    /// Asked of each multicast group whose member table holds the node, taking that member's
+    /// replies and Final alone.
+    Groups,
+}
 
 /// Why a target could not be used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

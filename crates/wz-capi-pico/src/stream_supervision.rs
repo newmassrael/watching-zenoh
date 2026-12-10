@@ -26,7 +26,7 @@
 //!
 //! Milliseconds in 32 bits that wrap, derived from the program's time base given at creation,
 //! which the supervisor holds while it lives, or the library's monotonic clock from the creation
-//! when it gives none (`crate::additional::Clock`).
+//! when it gives none (`crate::door_reads::Clock`).
 //!
 //! # The poll
 //!
@@ -56,13 +56,13 @@ use wz_session_core::stream_supervisor::{
     UnknownSender,
 };
 
-use crate::additional::{Clock, TimeBaseLoan};
 use crate::closures::{
     zext_closure_stream_loss_call, zext_closure_stream_loss_drop, zext_closure_stream_loss_loan,
     zext_closure_stream_loss_move, zext_internal_closure_stream_loss_check,
     zext_internal_closure_stream_loss_null, zext_moved_closure_stream_loss_t,
     zext_owned_closure_stream_loss_t,
 };
+use crate::door_reads::{Clock, TimeBaseLoan};
 use crate::ffi::{guard_val, guarded};
 #[cfg(feature = "multi-thread")]
 use crate::result::Z_ERR_GENERIC;
@@ -120,13 +120,6 @@ const _: () = {
     assert!(offset_of!(zext_stream_loss_t, value_len) == 3 * W + 8);
     assert!(size_of::<zext_stream_loss_t>() == 4 * W + 8);
 };
-
-// The size and alignment the core states for the doors' library, whose view holds a loss as
-// storage of that size: a loss of another layout fails here, in either library's build.
-const _: () = assert!(
-    core::mem::size_of::<zext_stream_loss_t>() == crate::closures::STREAM_LOSS_BYTES
-        && core::mem::align_of::<zext_stream_loss_t>() == crate::closures::STREAM_LOSS_ALIGN
-);
 
 impl zext_stream_loss_t {
     fn of(loss: &Loss<'_>) -> Self {
@@ -292,6 +285,13 @@ fn resolve_policy() -> SessionPolicy {
     SessionPolicy::defaults()
 }
 
+/// Whether a supervisor this build makes keeps each stream's last payload (`last-value`), so that
+/// its maker lends it an area of values.
+#[cfg(feature = "config-e2e")]
+pub(crate) fn keeps_values() -> bool {
+    matches!(resolve_policy().e2e_supervision_notify(), Notify::LastValue)
+}
+
 /// Poll the supervisor at its clock's time and tell the callback each loss. Returns how many.
 fn poll_state(state: &Mutex<State>) -> usize {
     let mut state = locked(state);
@@ -375,7 +375,7 @@ pub unsafe extern "C" fn zext_stream_supervisor_new(
             Ok(clock) => clock,
             Err(code) => return code,
         };
-        let streams = match crate::additional::runtime_facts() {
+        let streams = match crate::door_reads::runtime_facts() {
             Ok(facts) => facts.e2e_supervised_streams,
             Err(code) => return code,
         };

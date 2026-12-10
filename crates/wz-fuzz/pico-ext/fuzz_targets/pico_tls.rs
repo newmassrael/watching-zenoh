@@ -6,7 +6,7 @@
 //! listener, and the bytes of a server a session dialled over `tls/`, each from the far end of a
 //! loopback socket, as a C program's peer would send them. Each input opens the session it reaches
 //! and closes it before it ends, the listener among them: a session keeps its state in the
-//! system's pages (`wz-capi-pico`'s `os::pages`), which the leak checker does not read, so a
+//! system's pages (`wz-capi-coop`'s `arena::HostPages`), which the leak checker does not read, so a
 //! session left open past an input would have every block of the allocator it still holds read as
 //! lost.
 //!
@@ -163,6 +163,8 @@ fn client(bytes: &[u8]) {
         dialled_synced: usize::MAX,
         accepted_synced: usize::MAX,
         lost_frames: u64::MAX,
+        messages_lost_this_life: u64::MAX,
+        links_lost: u64::MAX,
     };
     // SAFETY: the listening session is live until it is dropped below; `links` is writable.
     let rc = unsafe { zext_session_get_links(z_session_loan(&session), &mut links) };

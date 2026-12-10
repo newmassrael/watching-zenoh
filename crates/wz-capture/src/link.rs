@@ -1093,14 +1093,15 @@ pub struct Segment<'a> {
     /// read off another interface from a retransmission
     /// ([`crate::tcp::SegmentCopies`]).
     pub ip: IpFacts,
-    /// The rest of its TCP header: acknowledgement, window, SYN options.
-    /// Reported, never acted on.
+    /// The rest of its TCP header: acknowledgement, window, SYN options and a
+    /// D-SACK block. Reported, never acted on.
     pub tcp: TcpHeader,
 }
 
 /// The TCP header fields a reassembler does not need and an analysis of the
-/// connection does (`crate::tcp_facts`): the acknowledgement, the window and
-/// the two SYN options the window and the segment size are read under.
+/// connection does (`crate::tcp_facts`): the acknowledgement, the window, the
+/// two SYN options the window and the segment size are read under, and the
+/// block of a SACK option that reports data received twice.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TcpHeader {
     /// The acknowledgement number, when the ACK flag is set.
@@ -1111,23 +1112,36 @@ pub struct TcpHeader {
     pub window_scale: Option<u8>,
     /// The Maximum Segment Size option (RFC 9293), on a SYN that carried one.
     pub mss: Option<u16>,
+    /// The first block of a SACK option (RFC 2018), its left and right edges,
+    /// when it is a D-SACK (RFC 2883, section 4): it begins below the
+    /// acknowledgement number, or lies inside the second block. `None` for a
+    /// segment without the ACK flag or the option, and for a SACK that reports
+    /// nothing received twice.
+    pub dsack: Option<(u32, u32)>,
+}
+
+/// `a` before `b` in sequence space.
+fn seq_before(a: u32, b: u32) -> bool {
+    (a.wrapping_sub(b) as i32) < 0
 }
 
 impl TcpHeader {
     /// The fields of the TCP header at the front of `bytes`, whose options run
-    /// to `data_off`. The two options are read on a SYN only, which is the
-    /// only segment that may carry them; a malformed option list ends the scan
-    /// with what it read.
+    /// to `data_off`. The two SYN options are read on a SYN only, which is the
+    /// only segment that may carry them, and a SACK option on a segment that
+    /// acknowledges; a malformed option list ends the scan with what it read.
     fn read(bytes: &[u8], data_off: usize) -> Self {
         let flags = bytes[13];
+        let syn = flags & 0x02 != 0;
         let mut header = TcpHeader {
             ack: (flags & 0x10 != 0)
                 .then(|| u32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]])),
             window: u16::from_be_bytes([bytes[14], bytes[15]]),
             window_scale: None,
             mss: None,
+            dsack: None,
         };
-        if flags & 0x02 == 0 {
+        if !syn && header.ack.is_none() {
             return header;
         }
         let options = &bytes[20..data_off];
@@ -1145,11 +1159,16 @@ impl TcpHeader {
                         break;
                     }
                     match (kind, len) {
-                        (2, 4) => {
+                        (2, 4) if syn => {
                             header.mss =
                                 Some(u16::from_be_bytes([options[at + 2], options[at + 3]]));
                         }
-                        (3, 3) => header.window_scale = Some(options[at + 2]),
+                        (3, 3) if syn => header.window_scale = Some(options[at + 2]),
+                        (5, _) if (len - 2) % 8 == 0 => {
+                            header.dsack = header
+                                .ack
+                                .and_then(|ack| dsack_of(&options[at + 2..at + len], ack));
+                        }
                         _ => {}
                     }
                     at += len;
@@ -1158,6 +1177,28 @@ impl TcpHeader {
         }
         header
     }
+}
+
+/// The first SACK block of `blocks` (each a left and a right edge, four bytes
+/// each) when it reports data received twice under the acknowledgement number
+/// `ack` (RFC 2883, section 4): it begins below `ack`, or lies inside the
+/// second block. An empty block (its right edge not after its left) is none.
+fn dsack_of(blocks: &[u8], ack: u32) -> Option<(u32, u32)> {
+    let block = |i: usize| {
+        let edge = |at: usize| {
+            blocks
+                .get(at..at + 4)
+                .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+        };
+        edge(8 * i).zip(edge(8 * i + 4))
+    };
+    let (left, right) = block(0)?;
+    if !seq_before(left, right) {
+        return None;
+    }
+    let inside_second =
+        block(1).is_some_and(|(l2, r2)| !seq_before(left, l2) && !seq_before(r2, right));
+    (seq_before(left, ack) || inside_second).then_some((left, right))
 }
 
 /// Why a captured packet yielded no TCP segment.
@@ -1623,9 +1664,10 @@ pub struct IpFacts {
     /// The outermost 802.1Q tag's VLAN id on an Ethernet frame, `None` for an
     /// untagged frame or another link.
     pub vlan: Option<u16>,
-    /// The capture interface the packet was read off (a pcapng interface id;
-    /// 0 for a classic pcap), set by the dissection.
-    pub interface: Option<u32>,
+    /// The capture interface the packet was read off (a pcapng section and
+    /// interface id; id 0 of its section for a classic pcap) and the
+    /// resolution of its clock, set by the dissection.
+    pub interface: Option<crate::ip_facts::PacketInterface>,
     /// The datagram was reassembled from IP fragments.
     pub reassembled: bool,
 }
@@ -3929,6 +3971,60 @@ mod tests {
             let seg = tcp(lt, 0, &framed).unwrap_or_else(|e| panic!("link {lt}: {e:?}"));
             assert_eq!(seg, reference, "link type {lt} decapsulates identically");
         }
+    }
+
+    /// The header `TcpHeader::read` takes from `flags`, `ack` and `options`.
+    fn header_with(flags: u8, ack: u32, options: &[u8]) -> TcpHeader {
+        let mut bytes = alloc::vec![0u8; 20];
+        bytes[8..12].copy_from_slice(&ack.to_be_bytes());
+        bytes[13] = flags;
+        bytes.extend_from_slice(options);
+        TcpHeader::read(&bytes, bytes.len())
+    }
+
+    /// A SACK option of `blocks`, after two NOPs.
+    fn sack(blocks: &[(u32, u32)]) -> Vec<u8> {
+        let mut option = alloc::vec![1, 1, 5, (2 + 8 * blocks.len()) as u8];
+        for (left, right) in blocks {
+            option.extend_from_slice(&left.to_be_bytes());
+            option.extend_from_slice(&right.to_be_bytes());
+        }
+        option
+    }
+
+    /// The first SACK block is kept when it reports data received twice
+    /// (RFC 2883): below the acknowledgement, or inside the second block, and
+    /// across the wrap of sequence space. Not otherwise, not without the ACK
+    /// flag, and not from an option whose length holds no whole block.
+    #[test]
+    fn a_sack_block_is_kept_only_when_it_reports_data_received_twice() {
+        const ACK: u8 = 0x10;
+        let dsack = |flags: u8, ack: u32, options: &[u8]| header_with(flags, ack, options).dsack;
+        assert_eq!(dsack(ACK, 1000, &sack(&[(500, 600)])), Some((500, 600)));
+        assert_eq!(
+            dsack(ACK, 1000, &sack(&[(1500, 1600), (1400, 1700)])),
+            Some((1500, 1600))
+        );
+        assert_eq!(
+            dsack(ACK, 10, &sack(&[(0xFFFF_FF00, 0xFFFF_FFF0)])),
+            Some((0xFFFF_FF00, 0xFFFF_FFF0))
+        );
+        assert_eq!(dsack(ACK, 1000, &sack(&[(1500, 1600)])), None);
+        assert_eq!(dsack(ACK, 1000, &sack(&[(1500, 1600), (1700, 1800)])), None);
+        assert_eq!(dsack(ACK, 1000, &sack(&[(600, 600)])), None, "empty");
+        assert_eq!(dsack(0, 1000, &sack(&[(500, 600)])), None, "no ACK flag");
+        let mut ragged = sack(&[(500, 600)]);
+        ragged[3] = 9;
+        ragged.push(0);
+        assert_eq!(dsack(ACK, 1000, &ragged), None, "no whole block");
+    }
+
+    /// The two SYN options are read on a SYN only, whatever else carries them.
+    #[test]
+    fn the_syn_options_are_read_on_a_syn_only() {
+        let mss = [2, 4, 0x05, 0xB4];
+        assert_eq!(header_with(0x02, 0, &mss).mss, Some(1460));
+        assert_eq!(header_with(0x10, 0, &mss).mss, None);
     }
 
     /// TCP options are skipped by the data offset, not assumed away. A SYN

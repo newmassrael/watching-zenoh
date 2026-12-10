@@ -537,7 +537,7 @@ fn received_from_the_driver(demo_stderr: &mut File) -> usize {
 fn run_arm(driver: &Path, arm: &str, mode: &str) -> String {
     let demo = wz_ap_demo_binary();
     assert_demo_binary_newer_than_sources(&demo);
-    let port = wz_runtime_tokio_test_support::free_port();
+    let port = wz_host_test_support::free_port();
     let mut capture = tempfile::tempfile().expect("the driver capture");
     let mut first_stderr = tempfile::tempfile().expect("the first demo's stderr");
 

@@ -53,14 +53,61 @@ use std::time::Duration;
 
 use wz_integration_tests::bounded::BoundedOutput as _;
 use wz_integration_tests::common::{
-    graceful_terminate, read_captured, spawn_listen_acceptor, wait_for_substring,
-    wz_ap_demo_binary, ChildGuard, PortReservation,
+    assert_demo_binary_newer_than_sources, graceful_terminate, read_captured,
+    spawn_listen_acceptor, wait_for_substring, wz_ap_demo_binary, ChildGuard, DemoRun,
+    PortReservation, COOP_RUN, TOKIO_RUN,
+};
+
+/// The engine the demos of a run stand on, and the words a reconnecting initiator states its
+/// life in.
+struct Engine {
+    /// The demos' engine and the lines every leg reads.
+    run: DemoRun,
+    /// The reconnecting initiator's line once its session is open.
+    supervised: &'static str,
+    /// The reconnecting initiator's line when SIGTERM ends its session.
+    shut_down: &'static str,
+    /// The reconnecting initiator's line stating that it reopened once, where it states it.
+    reopened_once: Option<&'static str>,
+}
+
+/// The tokio run, whose reconnect supervisor opens apart from the one-shot open and counts
+/// its reopens.
+const TOKIO: Engine = Engine {
+    run: TOKIO_RUN,
+    supervised: "reconnect-supervised session Established",
+    shut_down: "reconnect session cancelled by graceful-shutdown signal",
+    reopened_once: Some("reconnects=1"),
+};
+
+/// The run on the zenoh API over the cooperative engine, whose engine dials its endpoints again
+/// when the session loses its node, as upstream's client does. It states a loss when its watch
+/// of the session sees it, so a reopen made between two looks is stated by no line: the
+/// respawned acceptor's subscriber is the witness of the reopen.
+const COOP: Engine = Engine {
+    run: COOP_RUN,
+    supervised: "OPENED SESSION",
+    shut_down: "shutdown signal; closing the session",
+    reopened_once: None,
 };
 
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo bin); Layer E runs via --ignored"]
 fn wz_initiator_round_trip_against_wz_acceptor() {
-    let demo = wz_ap_demo_binary();
+    round_trip(&TOKIO);
+}
+
+/// The same round trip with both demos on the cooperative engine: the initiator's put reaches
+/// the acceptor's subscriber under its key.
+#[test]
+#[ignore = "binary-dep e2e (wz-ap-demo built with engine-coop); Layer E runs via --ignored"]
+fn wz_initiator_round_trip_on_the_coop_engine() {
+    round_trip(&COOP);
+}
+
+fn round_trip(engine: &Engine) {
+    let demo = (engine.run.demo)();
+    assert_demo_binary_newer_than_sources(&demo);
     let port_res = PortReservation::pick();
     let port = port_res.port();
     let addr = format!("127.0.0.1:{port}");
@@ -70,6 +117,7 @@ fn wz_initiator_round_trip_against_wz_acceptor() {
 
     // ── wz acceptor (R121d listener + subscriber) ─────────────
     let (mut acceptor_guard, mut acceptor_stderr_reader) = spawn_listen_acceptor(
+        &engine.run,
         &demo,
         &addr,
         sub_pattern,
@@ -107,7 +155,9 @@ fn wz_initiator_round_trip_against_wz_acceptor() {
 
     let mut initiator_guard = ChildGuard::wrap(
         "wz-ap-demo initiator (--connect)",
-        Command::new(&demo)
+        engine
+            .run
+            .command(&demo)
             .arg("--connect")
             .arg(&addr)
             .arg("--publish")
@@ -123,7 +173,7 @@ fn wz_initiator_round_trip_against_wz_acceptor() {
 
     let dialed = wait_for_substring(
         &mut initiator_stderr_reader,
-        "connected to",
+        engine.run.dialled,
         Duration::from_secs(5),
     );
     let fire_substr = "SUBSCRIBER FIRED";
@@ -145,10 +195,11 @@ fn wz_initiator_round_trip_against_wz_acceptor() {
 
     if let Err(c) = &dialed {
         panic!(
-            "wz-ap-demo --connect did not log 'connected to' within 5s — initiator \
+            "wz-ap-demo --connect did not log '{}' within 5s — initiator \
              TCP dial against {addr} failed.\n\
              --- captured initiator stderr ---\n{c}\n\
-             --- captured acceptor stderr ---\n{acceptor_captured}"
+             --- captured acceptor stderr ---\n{acceptor_captured}",
+            engine.run.dialled
         );
     }
 
@@ -202,7 +253,20 @@ fn wz_initiator_round_trip_against_wz_acceptor() {
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo bin); Layer E runs via --ignored"]
 fn wz_reconnect_initiator_round_trip_against_wz_acceptor() {
-    let demo = wz_ap_demo_binary();
+    reconnect_round_trip(&TOKIO);
+}
+
+/// The same reconnecting initiator on the cooperative engine: it opens, its put reaches the
+/// acceptor, and SIGTERM closes its session.
+#[test]
+#[ignore = "binary-dep e2e (wz-ap-demo built with engine-coop); Layer E runs via --ignored"]
+fn wz_reconnect_initiator_round_trip_on_the_coop_engine() {
+    reconnect_round_trip(&COOP);
+}
+
+fn reconnect_round_trip(engine: &Engine) {
+    let demo = (engine.run.demo)();
+    assert_demo_binary_newer_than_sources(&demo);
     let port_res = PortReservation::pick();
     let port = port_res.port();
     let addr = format!("127.0.0.1:{port}");
@@ -212,6 +276,7 @@ fn wz_reconnect_initiator_round_trip_against_wz_acceptor() {
 
     // ── wz acceptor (listener + subscriber) ───────────────────
     let (mut acceptor_guard, mut acceptor_stderr_reader) = spawn_listen_acceptor(
+        &engine.run,
         &demo,
         &addr,
         sub_pattern,
@@ -243,7 +308,9 @@ fn wz_reconnect_initiator_round_trip_against_wz_acceptor() {
 
     let mut initiator_guard = ChildGuard::wrap(
         "wz-ap-demo initiator (--connect --reconnect)",
-        Command::new(&demo)
+        engine
+            .run
+            .command(&demo)
             .arg("--connect")
             .arg(&addr)
             .arg("--reconnect")
@@ -263,7 +330,7 @@ fn wz_reconnect_initiator_round_trip_against_wz_acceptor() {
     // this line).
     let supervised = wait_for_substring(
         &mut initiator_stderr_reader,
-        "reconnect-supervised session Established",
+        engine.supervised,
         Duration::from_secs(5),
     );
     let fire_substr = "SUBSCRIBER FIRED";
@@ -290,11 +357,11 @@ fn wz_reconnect_initiator_round_trip_against_wz_acceptor() {
 
     if let Err(c) = &supervised {
         panic!(
-            "wz-ap-demo --connect --reconnect did not log 'reconnect-supervised \
-             session Established' within 5s — the reconnect lifecycle did not route \
-             through open_session_with_reconnect.\n\
+            "wz-ap-demo --connect --reconnect did not log '{}' within 5s — the \
+             reconnect lifecycle did not open its session.\n\
              --- captured initiator stderr ---\n{c}\n\
-             --- captured acceptor stderr ---\n{acceptor_captured}"
+             --- captured acceptor stderr ---\n{acceptor_captured}",
+            engine.supervised
         );
     }
 
@@ -319,10 +386,11 @@ fn wz_reconnect_initiator_round_trip_against_wz_acceptor() {
     // of into_teardown; a SIGKILL teardown (the prior shape) would never emit
     // this line.
     assert!(
-        initiator_captured.contains("reconnect session cancelled by graceful-shutdown signal"),
-        "wz-ap-demo --reconnect did not log the graceful-shutdown teardown line under SIGTERM — \
-         the shutdown-cancel + into_teardown path was not exercised.\n\
-         --- initiator stderr ---\n{initiator_captured}"
+        initiator_captured.contains(engine.shut_down),
+        "wz-ap-demo --reconnect did not log the graceful-shutdown teardown line '{}' under \
+         SIGTERM — the shutdown path was not exercised.\n\
+         --- initiator stderr ---\n{initiator_captured}",
+        engine.shut_down
     );
 }
 
@@ -334,8 +402,21 @@ fn wz_reconnect_initiator_round_trip_against_wz_acceptor() {
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo bin); Layer E runs via --ignored"]
 fn wz_reconnect_with_listen_is_rejected() {
-    let demo = wz_ap_demo_binary();
-    let out = Command::new(&demo)
+    reconnect_with_listen_is_rejected(&TOKIO_RUN);
+}
+
+/// The cooperative run is held to the same arguments: `--reconnect` beside `--listen` is refused
+/// before anything opens.
+#[test]
+#[ignore = "binary-dep e2e (wz-ap-demo built with engine-coop); Layer E runs via --ignored"]
+fn wz_reconnect_with_listen_is_rejected_on_the_coop_engine() {
+    reconnect_with_listen_is_rejected(&COOP_RUN);
+}
+
+fn reconnect_with_listen_is_rejected(run: &DemoRun) {
+    let demo = (run.demo)();
+    let out = run
+        .command(&demo)
         .arg("--listen")
         .arg("127.0.0.1:0")
         .arg("--reconnect")
@@ -365,6 +446,10 @@ fn wz_reconnect_with_listen_is_rejected() {
 /// BEFORE any dial — no sockets, no tty, deterministic. Pins the binary's wiring
 /// of the typed `NotReconnectable` boundary (unit-tested in the library; this is
 /// its end-to-end surfacing through the demo).
+///
+/// No cooperative form: which links a reconnecting session may hold is the tokio supervisor's own
+/// rule, which goes with it; the cooperative engine dials any endpoint again, as upstream's client
+/// does.
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo bin); Layer E runs via --ignored"]
 fn wz_reconnect_serial_connect_is_not_reconnectable() {
@@ -429,7 +514,20 @@ fn wz_reconnect_serial_connect_is_not_reconnectable() {
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo bin); Layer E runs via --ignored"]
 fn wz_reconnect_initiator_resumes_against_respawned_acceptor() {
-    let demo = wz_ap_demo_binary();
+    resumes_against_respawned_acceptor(&TOKIO);
+}
+
+/// The same sever on the cooperative engine: the initiator's engine dials the respawned acceptor
+/// and its puts reach that acceptor's subscriber.
+#[test]
+#[ignore = "binary-dep e2e (wz-ap-demo built with engine-coop); Layer E runs via --ignored"]
+fn wz_reconnect_initiator_resumes_against_respawned_acceptor_on_the_coop_engine() {
+    resumes_against_respawned_acceptor(&COOP);
+}
+
+fn resumes_against_respawned_acceptor(engine: &Engine) {
+    let demo = (engine.run.demo)();
+    assert_demo_binary_newer_than_sources(&demo);
     let port_res = PortReservation::pick();
     let port = port_res.port();
     let addr = format!("127.0.0.1:{port}");
@@ -438,6 +536,7 @@ fn wz_reconnect_initiator_resumes_against_respawned_acceptor() {
 
     // ── A1: first acceptor (subscriber on the publish keyexpr) ──
     let (mut a1_guard, mut a1_reader) = spawn_listen_acceptor(
+        &engine.run,
         &demo,
         &addr,
         publish_key,
@@ -458,7 +557,9 @@ fn wz_reconnect_initiator_resumes_against_respawned_acceptor() {
     let mut initiator_reader = initiator_stderr;
     let mut initiator_guard = ChildGuard::wrap(
         "wz-ap-demo initiator (--connect --reconnect --publish)",
-        Command::new(&demo)
+        engine
+            .run
+            .command(&demo)
             .arg("--connect")
             .arg(&addr)
             .arg("--reconnect")
@@ -477,7 +578,7 @@ fn wz_reconnect_initiator_resumes_against_respawned_acceptor() {
     // "connected to" via establish_link, which the reconnect path skips).
     let supervised = wait_for_substring(
         &mut initiator_reader,
-        "reconnect-supervised session Established",
+        engine.supervised,
         Duration::from_secs(5),
     );
     // A1 fires on the initiator's first Put → initial data plane proved.
@@ -491,6 +592,7 @@ fn wz_reconnect_initiator_resumes_against_respawned_acceptor() {
     // ── RESPAWN A2 on the SAME port. port_res is STILL held so no other
     //    in-process test grabs the freed port during the A1->A2 gap.
     let (mut a2_guard, mut a2_reader) = spawn_listen_acceptor(
+        &engine.run,
         &demo,
         &addr,
         publish_key,
@@ -522,9 +624,9 @@ fn wz_reconnect_initiator_resumes_against_respawned_acceptor() {
 
     if let Err(c) = &supervised {
         panic!(
-            "initiator did not log 'reconnect-supervised session Established' within 5s — the \
-             reconnect lifecycle did not route through reconnect_endpoint.\n\
-             --- initiator stderr ---\n{c}\n--- A1 stderr ---\n{a1_captured}"
+            "initiator did not log '{}' within 5s — the reconnect lifecycle did not open its \
+             session.\n--- initiator stderr ---\n{c}\n--- A1 stderr ---\n{a1_captured}",
+            engine.supervised
         );
     }
     let a1_text = match a1_fired {
@@ -561,9 +663,12 @@ fn wz_reconnect_initiator_resumes_against_respawned_acceptor() {
 
     // Initiator-side witness: exactly one successful reopen (failed dial retries
     // do not increment the counter, so '1' is exact for a single sever).
-    assert!(
-        initiator_captured.contains("reconnects=1"),
-        "initiator graceful-teardown line lacks 'reconnects=1' — the supervisor did not record \
-         exactly one successful reopen across the sever.\n--- initiator stderr ---\n{initiator_captured}"
-    );
+    if let Some(reopened_once) = engine.reopened_once {
+        assert!(
+            initiator_captured.contains(reopened_once),
+            "initiator graceful-teardown line lacks '{reopened_once}' — the supervisor did not \
+             record exactly one successful reopen across the sever.\n\
+             --- initiator stderr ---\n{initiator_captured}"
+        );
+    }
 }

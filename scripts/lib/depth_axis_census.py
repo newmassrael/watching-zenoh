@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The gate is its port, run as scripts/wz-verify.sh depth_axis_census by every
+# caller of the gate. This file stays for the modules that import it until they
+# are ported: lib/completeness_gate.py, lib/reason_review_pin_gate.py.
 
 """R2218 (no register item) — WHAT THE 86 PARTIAL GRADES ACTUALLY SAY, as three
 numbers a command produces rather than a sentence somebody wrote once.
@@ -598,7 +602,7 @@ CITATION = re.compile(
 # which is what the census prints here. Both were item-675 re-gradings that
 # moved the RATCHET budget in their own commit and left these pins behind --
 # the same shape the two blocks above record, and for the same structural
-# reason: `grading_pin_ratchet.py` runs in the pre-push hook while this census
+# reason: `grading_pin_ratchet` runs in the pre-push hook while this census
 # runs only in Layer C0, so a round that pays one instrument cannot see the
 # other object. Layer C0 has therefore been RED for the four rounds behind
 # those two commits, dying HERE before the citation gates that sit after it --
@@ -842,10 +846,10 @@ CITATION = re.compile(
 # pins move.
 # WHY IT WAS LATE, recorded because the cause is structural and not an oversight
 # anyone could have avoided by being careful: Layer C0 is fail-fast, and at
-# R2572 it died at 14s on a python-floor lint (`facade_forward_gate.py` imported
+# R2572 it died at 14s on a python-floor lint (`facade_forward_gate` imported
 # `tomllib`), so this census never ran and the hosted job reported the OTHER
 # defect. No local gate ran it either — R2576 measured it at 1.08s and put it in
-# `.githooks/pre-push`, beside `grading_pin_ratchet.py`, which is the sibling
+# `.githooks/pre-push`, beside `grading_pin_ratchet`, which is the sibling
 # pin gate that was already there. A pin the closing commit cannot see is a pin
 # that moves a round late by construction.
 #
@@ -3076,7 +3080,7 @@ def reach_partition(reasons: dict[str, str]) -> dict[str, list[str]]:
     looking for test references. `audit-catalog-status.sh` already trusts it
     for COMPLETE; this asks it the question nobody asked of PARTIAL.
     """
-    graph = atom_test_graph.graph()
+    graph = atom_test_graph.graph(atom_test_graph.catalog(str(ROOT / STORE)))
     out: dict[str, list[str]] = {"reached": [], "unreached": [], "no_symbol": []}
     for atom in sorted(reasons):
         owned, referenced = graph.get(atom, (set(), set()))

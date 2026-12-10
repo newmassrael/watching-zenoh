@@ -109,12 +109,15 @@ typedef uint8_t zext_replay_live_t;
  * from its own monotonic clock when it gives none; the deadlines are judged
  * by zext_replay_subscriber_poll.
  *
- * THREADS. Each door runs under the object's lock. A subscriber's closure
+ * THREADS. Each function runs under the object's lock. A subscriber's closure
  * runs inside that lock, one sample at a time in the order the judge saw them,
  * on the thread the session hands the sample to or the one that polls, so it
- * must not call a door of its own subscriber. Keep the session (and a
+ * must not call a function of its own subscriber. Keep the session (and a
  * publisher's publisher) until the object is dropped. */
 
+/* The shape of a publisher's cache, read under SIZED STRUCTS (zext.h): how
+ * long a kept frame may be, how many frames are kept per instance and for how
+ * many instances. */
 typedef struct zext_replay_shape_t {
   size_t struct_size; /* sizeof this struct, set by the program */
   size_t frame_max;   /* the longest frame kept, at least 1 */
@@ -122,6 +125,8 @@ typedef struct zext_replay_shape_t {
   uint32_t instances; /* at least 1 */
 } zext_replay_shape_t;
 
+/* What a publisher's cache did, written by
+ * zext_replay_publisher_get_counts. */
 typedef struct zext_replay_publisher_counts_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -195,8 +200,8 @@ zext_replay_publisher_record(const zext_loaned_replay_publisher_t *this_,
 
 /* Record a frame and put it, or hold it while an answer is served under
  * replay-serve-holds-sends; dispatch (may be NULL) says which. Under
- * segmented the frame goes out as the pieces of the serve door's profile, so
- * such a cache puts nothing before it serves. Z_OK when put or held; the
+ * segmented the frame goes out as the pieces of the serve function's profile,
+ * so such a cache puts nothing before it serves. Z_OK when put or held; the
  * put's code when it failed (the frame is recorded); Z_EINVAL for no such
  * instance, a frame past frame_max, an unknown kind, or a segmented cache that
  * does not serve yet (nothing recorded); ZEXT_ERR_NULL. */
@@ -269,6 +274,9 @@ typedef struct zext_replay_sample_t {
   uint32_t reserved_tail; /* zero */
 } zext_replay_sample_t;
 
+/* The options of a subscriber, read by zext_replay_subscriber_new under
+ * SIZED STRUCTS (zext.h); the program takes the defaults from
+ * zext_replay_subscriber_options_default and states the rest. */
 typedef struct zext_replay_subscriber_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
   zext_replay_publisher_slot_t *slots; /* at least one row */
@@ -289,6 +297,8 @@ typedef struct zext_replay_subscriber_options_t {
                                   BORROWED); not read otherwise */
 } zext_replay_subscriber_options_t;
 
+/* What a subscriber did with the replies and samples it was handed, written
+ * by zext_replay_subscriber_get_counts. */
 typedef struct zext_replay_subscriber_counts_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -303,11 +313,12 @@ typedef struct zext_replay_subscriber_counts_t {
   uint64_t abandoned;
   uint64_t frames_given_up; /* segmented: a piece never came */
   uint64_t unjoined_pieces; /* segmented: not a piece, bad CRC, no place */
-  uint64_t declarations_lost; /* since revision 6: declarations of the
-                                 publishers' queryables the watch lost
-                                 (ZEXT_DECLARATION_LOST); not zero, the rounds
-                                 may miss a publisher or wait on one that
-                                 went */
+  uint64_t declarations_lost; /* since revision
+                                 @abi-revision(replay-declarations-lost):
+                                 declarations of the publishers' queryables
+                                 the watch lost (ZEXT_DECLARATION_LOST); not
+                                 zero, the rounds may miss a publisher or wait
+                                 on one that went */
 } zext_replay_subscriber_counts_t;
 
 typedef struct zext_owned_replay_subscriber_t {
@@ -331,7 +342,7 @@ zext_replay_subscriber_options_default(zext_replay_subscriber_options_t *this_);
  * receiver and the closure are taken on every path: on a refusal both are
  * dropped before this returns. Z_OK; ZEXT_ERR_NULL (also for a NULL closure,
  * one of no call, or a dropped time base); ZEXT_ERR_UNSUPPORTED for a time
- * base in a build without the time base's doors; ZEXT_ERR_SESSION_CLOSED;
+ * base in a build without the time base's functions; ZEXT_ERR_SESSION_CLOSED;
  * Z_EINVAL (-75) for an option out of range;
  * Z_EINVAL for a suffixed key that is no key expression; under
  * replay-reply-shape segmented, ZEXT_ERR_NULL for no segment_profile and
@@ -373,7 +384,7 @@ ZEXT_API bool ZEXT_CALL zext_internal_replay_subscriber_check(
     const zext_owned_replay_subscriber_t *this_);
 #endif /* ZEXT_FEATURE_REPLAY_CACHE */
 
-/* ================================================ pointer types of the doors (rule D1) */
+/* ================================================ pointer types of the functions */
 
 typedef z_result_t (ZEXT_CALL *zext_pfn_replay_publisher_storage_size_t)(
     const zext_replay_shape_t *shape, size_t *out);

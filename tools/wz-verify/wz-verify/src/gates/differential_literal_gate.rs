@@ -4,11 +4,19 @@
 //! `differential-literal`: a differential test does not grade a side against an integer literal
 //! while the other side stands in the same function.
 //!
-//! The port of `scripts/lib/differential_literal_gate.py`, whose docstring states the defect,
-//! how both sides are derived and what the gate does not claim. `scripts/run-ci.sh` runs it with
-//! `--check`.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! differential_literal_gate`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A differential test must not grade a side against an integer literal while the other side's
+//! answer is standing in the same function. In a test that runs a foreign implementation and wz's
+//! side by side, an assertion that compares one side's count to a literal is a finding, because the
+//! literal reaches past an answer the test could compute and goes stale when the sentence that
+//! justified it does; a site that must pin a value is listed with its reason.
+//!
+//! # Differences from the script
 //!
 //! 1. The population is the corpus's `.rs` files under `crates/wz-integration-tests/tests/`
 //!    (README, case 12), ordered component by component as Python sorts its `rglob`; Python
@@ -22,7 +30,24 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
+
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
 
 /// Where differential tests live.
 const TEST_DIR: &str = "crates/wz-integration-tests/tests";
@@ -301,8 +326,20 @@ fn check_tree(cx: &Context) -> Report {
 }
 
 impl Gate for DifferentialLiteral {
-    fn python(&self) -> &'static str {
-        "scripts/lib/differential_literal_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify differential_literal_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -342,6 +379,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "differential_literal_gate");
+    }
+
+    #[test]
     fn differential_literal_judges_each_case_as_the_script_does() {
         for (name, body, want_pop, want_off) in cases() {
             let (pop, offenders) = scan(&one_file(&body)).expect("a tree");
@@ -378,7 +421,7 @@ mod tests {
         assert_eq!(report.code, 2);
         assert!(report
             .stdout
-            .starts_with("usage: differential_literal_gate.py [-h]"));
+            .starts_with("usage: wz-verify differential_literal_gate [-h]"));
         assert!(report
             .stdout
             .ends_with("  --selftest  drive the verdicts\n"));

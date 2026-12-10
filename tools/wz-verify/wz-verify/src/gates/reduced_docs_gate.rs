@@ -4,6 +4,10 @@
 //! `reduced-docs`: every crate's docs build in its reduced configurations, or spend exactly the
 //! ledger.
 //!
+//! `scripts/run-ci.sh` and CI run this gate as `scripts/wz-verify.sh reduced_docs_gate`, in place
+//! of its script. The script stays for `measure`, `weights` and `ledger --write`, which build or
+//! write, and for the modules that import it (`reduced_points_gate`), until they are ported.
+//!
 //! The port of `scripts/lib/reduced_docs_gate.py`, whose docstring states what is measured, what
 //! a finding and a refusal are, why the ledger is read in both directions and how the shards are
 //! dealt. Its pure modes are ported: `settle` and `ledger` over the shard files `measure` wrote,
@@ -43,10 +47,24 @@ use serde_json::{json, Map, Value};
 use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::py::{self as wzpy, split_ws, splitlines, strip, J};
 use wz_corpus::pyre::{self, Re};
+use wz_corpus::trace::Outside;
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+#[cfg(test)]
+use crate::gate::{lane_file, LaneRun};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::text::{py_list, py_str, py_tuple};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &["scripts/lib/reduced_docs_ledger.txt"],
+    env: &[],
+    outside: &[
+        "the location of the tree",
+        "the shard files the command line names",
+    ],
+};
 
 const PROG: &str = "reduced_docs_gate.py";
 
@@ -401,10 +419,12 @@ fn at_least_a_second(rate: f64) -> f64 {
 
 /// The shard of each configuration, given the crate of each in the workspace's fixed order.
 ///
-/// A crate's configurations go to one shard together, or, for a crate heavier than a shard's
-/// share, to a few shards in contiguous runs; the pieces are dealt heaviest first to the least
-/// loaded shard, ties by crate name and then by shard number. A crate with no rate weighs the
-/// median rate, and no crate weighs under a second per configuration.
+/// The crates are laid end to end, heaviest first (ties by name), each its configurations in
+/// their order, and the line is cut into `shards` equal lengths: a configuration goes to the
+/// shard its middle falls in. A crate's configurations stay together but where a cut falls
+/// through them, and no shard carries more than its share and one configuration. A crate with no
+/// rate weighs the median rate, and no crate weighs under a second per configuration. The
+/// arithmetic is in whole milliseconds, as the script's is.
 pub fn deal<S: AsRef<str>>(
     crates: &[S],
     shards: i64,
@@ -413,6 +433,8 @@ pub fn deal<S: AsRef<str>>(
     if shards < 1 {
         return Err("a deal needs at least one shard".to_string());
     }
+    let shards =
+        u128::try_from(shards).map_err(|_| "a deal needs at least one shard".to_string())?;
     let mut known: Vec<f64> = rates.values().copied().collect();
     known.sort_by(f64::total_cmp);
     let median = known.get(known.len() / 2).copied().unwrap_or(1.0);
@@ -424,54 +446,30 @@ pub fn deal<S: AsRef<str>>(
             None => members.push((krate, vec![index])),
         }
     }
-    let rate: Vec<f64> = members
+    // `int(rate * 1000 + 0.5)`: a positive float truncated is its floor.
+    let rate: Vec<u128> = members
         .iter()
-        .map(|(krate, _)| at_least_a_second(rates.get(*krate).copied().unwrap_or(median)))
+        .map(|(krate, _)| {
+            let seconds = at_least_a_second(rates.get(*krate).copied().unwrap_or(median));
+            (seconds * 1000.0 + 0.5) as u128
+        })
         .collect();
-    let whole = members
-        .iter()
-        .zip(&rate)
-        .fold(0.0, |sum, ((_, indices), rate)| {
-            sum + indices.len() as f64 * rate
-        });
-    let share = if whole != 0.0 {
-        whole / shards as f64
-    } else {
-        1.0
-    };
-    // `int()` of a float truncates toward zero.
-    let per_mille = |value: f64| (value * 1000.0) as i128;
-    let mut pieces: Vec<(f64, &str, usize, Vec<usize>)> = Vec::new();
-    for ((krate, indices), rate) in members.iter().zip(&rate) {
-        let len = indices.len();
-        let weight = len as f64 * rate;
-        let over = per_mille(share).max(1);
-        let ceiling = -((-per_mille(weight)).div_euclid(over));
-        let cut = ceiling.min(len as i128).min(i128::from(shards)).max(1) as usize;
-        for part in 0..cut {
-            let run = indices[part * len / cut..(part + 1) * len / cut].to_vec();
-            pieces.push((run.len() as f64 * rate, krate, part, run));
-        }
-    }
-    pieces.sort_by(|a, b| {
-        (-a.0)
-            .partial_cmp(&-b.0)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| a.1.cmp(b.1))
-            .then(a.2.cmp(&b.2))
+    let weight = |at: usize| members[at].1.len() as u128 * rate[at];
+    let whole: u128 = (0..members.len()).map(weight).sum();
+    let mut order: Vec<usize> = (0..members.len()).collect();
+    order.sort_by(|a, b| {
+        weight(*b)
+            .cmp(&weight(*a))
+            .then_with(|| members[*a].0.cmp(members[*b].0))
     });
-    let mut loads = vec![0.0f64; usize::try_from(shards).unwrap_or(usize::MAX)];
     let mut owner = vec![0usize; crates.len()];
-    for (weight, _, _, run) in &pieces {
-        let mut target = 0;
-        for (shard, load) in loads.iter().enumerate().skip(1) {
-            if *load < loads[target] {
-                target = shard;
-            }
-        }
-        loads[target] += weight;
-        for index in run {
-            owner[*index] = target;
+    let mut laid: u128 = 0;
+    for at in order {
+        for index in &members[at].1 {
+            // The middle `laid + rate / 2` over the share `whole / shards`, kept whole by doubling.
+            let shard = ((2 * laid + rate[at]) * shards / (2 * whole)).min(shards - 1);
+            owner[*index] = usize::try_from(shard).unwrap_or(usize::MAX);
+            laid += rate[at];
         }
     }
     Ok(owner)
@@ -567,9 +565,12 @@ fn decode_error(bytes: &[u8], error: &std::str::Utf8Error) -> String {
     }
 }
 
+/// The shard files the command line names, read from the disk.
+const SHARDS: &str = "the shard files the command line names";
+
 /// One shard file as JSON.
-fn read_shard(path: &str) -> Result<Value, String> {
-    let bytes = std::fs::read(path).map_err(|e| os_error(&e, path))?;
+fn read_shard(shards: Outside<'_>, path: &str) -> Result<Value, String> {
+    let bytes = shards.read(path).map_err(|e| os_error(&e, path))?;
     let text = std::str::from_utf8(&bytes).map_err(|e| decode_error(&bytes, &e))?;
     serde_json::from_str(text).map_err(|e| e.to_string())
 }
@@ -601,8 +602,11 @@ fn py_int_set(items: &BTreeSet<i64>) -> String {
 }
 
 /// The union of one complete partition's shard files: `(measured, total, configurations)`.
-pub fn load_partition(paths: &[String]) -> Result<(Measured, i64, i64), String> {
-    partition(paths, read_shard)
+pub fn load_partition(
+    shards: Outside<'_>,
+    paths: &[String],
+) -> Result<(Measured, i64, i64), String> {
+    partition(paths, |path| read_shard(shards, path))
 }
 
 fn partition(
@@ -694,8 +698,12 @@ fn corpus_ledger(cx: &Context) -> Result<BTreeMap<Key, u64>, String> {
     }
 }
 
-fn settle(paths: &[String], ledger: impl FnOnce() -> Result<BTreeMap<Key, u64>, String>) -> Report {
-    let read = load_partition(paths).and_then(|(measured, total, count)| {
+fn settle(
+    shards: Outside<'_>,
+    paths: &[String],
+    ledger: impl FnOnce() -> Result<BTreeMap<Key, u64>, String>,
+) -> Report {
+    let read = load_partition(shards, paths).and_then(|(measured, total, count)| {
         ledger().map(|ledger| (measured, total, count, ledger))
     });
     let (measured, total, count, ledger) = match read {
@@ -724,8 +732,8 @@ fn settle(paths: &[String], ledger: impl FnOnce() -> Result<BTreeMap<Key, u64>, 
 }
 
 /// `ledger` without `--write`: the ledger the files measured, on stdout.
-fn print_ledger(paths: &[String]) -> Report {
-    match load_partition(paths) {
+fn print_ledger(shards: Outside<'_>, paths: &[String]) -> Report {
+    match load_partition(shards, paths) {
         Ok((measured, _, _)) => Report {
             stdout: format_ledger(&measured.counts()),
             ..Report::default()
@@ -745,19 +753,35 @@ fn not_ported(what: &str) -> Report {
     report
 }
 
-const COMMANDS: [&str; 4] = ["measure", "settle", "weights", "ledger"];
+/// The script's subcommands, in the order its parser adds them; a test holds them to the script.
+const COMMANDS: [&str; 5] = ["measure", "parts", "settle", "weights", "ledger"];
 
-const TOP_USAGE: &str = "usage: reduced_docs_gate.py [-h] {measure,settle,weights,ledger} ...\n";
+/// The subcommands as argparse lists them in a usage line, `{a,b}`.
+fn braced_commands() -> String {
+    format!("{{{}}}", COMMANDS.join(","))
+}
 
-const TOP_HELP: &str = "\npositional arguments:\n  {measure,settle,weights,ledger}\n\noptions:\n  \
-     -h, --help            show this help message and exit\n";
+/// The top parser's usage line.
+fn top_usage() -> String {
+    format!("usage: {PROG} [-h] {} ...\n", braced_commands())
+}
+
+/// The top parser's help after its usage line.
+fn top_help() -> String {
+    format!(
+        "\npositional arguments:\n  {}\n\noptions:\n  -h, --help            show this help message and exit\n",
+        braced_commands()
+    )
+}
 
 static MEASURE: Cli = Cli::new(&[
     Arg::value(&["--out"], "out").required(),
     Arg::value(&["--shard"], "shard").int().default("0"),
     Arg::value(&["--shards"], "shards").int().default("1"),
     Arg::value(&["--only"], "only"),
+    Arg::value(&["--without"], "without"),
 ]);
+static PARTS: Cli = Cli::new(&[Arg::flag(&["--members"], "members")]);
 static SETTLE: Cli = Cli::new(&[Arg::many(&[], "files")]);
 static WEIGHTS_CLI: Cli = Cli::new(&[Arg::many(&[], "logs")]);
 static LEDGER_CLI: Cli = Cli::new(&[Arg::flag(&["--write"], "write"), Arg::many(&[], "files")]);
@@ -765,7 +789,7 @@ static LEDGER_CLI: Cli = Cli::new(&[Arg::flag(&["--write"], "write"), Arg::many(
 /// The top parser's `error`.
 fn top_error(message: &str) -> Report {
     Report {
-        stderr: format!("{TOP_USAGE}{PROG}: error: {message}\n"),
+        stderr: format!("{}{PROG}: error: {message}\n", top_usage()),
         code: 2,
         ..Report::default()
     }
@@ -808,7 +832,7 @@ fn run(cx: &Context, argv: &[String]) -> Report {
         if let Some(explicit) = help_option(arg) {
             return match explicit {
                 None => Report {
-                    stdout: format!("{TOP_USAGE}{TOP_HELP}"),
+                    stdout: format!("{}{}", top_usage(), top_help()),
                     ..Report::default()
                 },
                 Some(explicit) => top_error(&format!(
@@ -825,6 +849,7 @@ fn run(cx: &Context, argv: &[String]) -> Report {
     };
     let cli = match command.as_str() {
         "measure" => &MEASURE,
+        "parts" => &PARTS,
         "settle" => &SETTLE,
         "weights" => &WEIGHTS_CLI,
         "ledger" => &LEDGER_CLI,
@@ -848,12 +873,13 @@ fn run(cx: &Context, argv: &[String]) -> Report {
     let files = || args.values("files").unwrap_or_default();
     match command.as_str() {
         "measure" => not_ported("`measure` runs `cargo doc` over every reduced configuration"),
+        "parts" => not_ported("`parts` lists the lane's parts for the planner"),
         "weights" => not_ported(&format!("`weights` rewrites {WEIGHTS}")),
         "ledger" if args.flag("write") => {
             not_ported(&format!("`ledger --write` rewrites {LEDGER}"))
         }
-        "ledger" => print_ledger(files()),
-        _ => settle(files(), || corpus_ledger(cx)),
+        "ledger" => print_ledger(cx.tracer().outside(SHARDS), files()),
+        _ => settle(cx.tracer().outside(SHARDS), files(), || corpus_ledger(cx)),
     }
 }
 
@@ -1008,13 +1034,13 @@ fn case_deal() -> Result<(), String> {
         |crates: &[String], shards: i64, rates: &BTreeMap<String, f64>| deal(crates, shards, rates);
     let one = rates(&[("a", 1.0), ("b", 1.0), ("c", 1.0)]);
     let got = dealt(&repeat(&[("a", 4), ("b", 4), ("c", 2)]), 2, &one)?;
-    ensure(got == [0, 0, 0, 0, 1, 1, 1, 1, 0, 0], || format!("{got:?}"))?;
+    ensure(got == [0, 0, 0, 0, 0, 1, 1, 1, 1, 1], || format!("{got:?}"))?;
     let got = dealt(
         &repeat(&[("h", 6), ("l", 2)]),
         2,
         &rates(&[("h", 1.0), ("l", 1.0)]),
     )?;
-    ensure(got == [0, 0, 0, 1, 1, 1, 0, 0], || format!("{got:?}"))?;
+    ensure(got == [0, 0, 0, 0, 1, 1, 1, 1], || format!("{got:?}"))?;
     let got = dealt(&repeat(&[("x", 1), ("y", 1)]), 2, &BTreeMap::new())?;
     ensure(got == [0, 1], || format!("{got:?}"))?;
     let got = dealt(
@@ -1023,8 +1049,9 @@ fn case_deal() -> Result<(), String> {
         &rates(&[("z", 0.0), ("w", 0.0)]),
     )?;
     ensure(got == [1, 1, 1, 1, 0, 0, 0, 0], || format!("{got:?}"))?;
+    // One configuration's middle is the middle of the line.
     let got = dealt(&repeat(&[("a", 1)]), 3, &rates(&[("a", 5.0)]))?;
-    ensure(got == [0], || format!("{got:?}"))?;
+    ensure(got == [1], || format!("{got:?}"))?;
     let mixed = repeat(&[("p", 30), ("q", 7), ("r", 2), ("s", 11)]);
     let weights = rates(&[("p", 9.0), ("q", 2.0), ("r", 40.0), ("s", 3.0)]);
     let owner = dealt(&mixed, 4, &weights)?;
@@ -1032,6 +1059,27 @@ fn case_deal() -> Result<(), String> {
         owner == dealt(&mixed, 4, &weights)? && owner.iter().all(|shard| *shard < 4),
         || format!("{owner:?}"),
     )?;
+    // `p` heaviest, cut twice; `r` across the last cut; `s` and `q` whole on the last shard.
+    let expected: Vec<usize> = repeat(&[
+        ("0", 11),
+        ("1", 11),
+        ("2", 8),
+        ("3", 7),
+        ("2", 1),
+        ("3", 12),
+    ])
+    .iter()
+    .map(|shard| shard.parse().unwrap_or(usize::MAX))
+    .collect();
+    ensure(owner == expected, || format!("{owner:?}"))?;
+    let mut loads = [0.0f64; 4];
+    for (krate, shard) in mixed.iter().zip(&owner) {
+        loads[*shard] += weights[krate];
+    }
+    let share = mixed.iter().map(|krate| weights[krate]).sum::<f64>() / 4.0;
+    ensure(loads.iter().all(|load| *load <= share + 40.0), || {
+        format!("{loads:?}")
+    })?;
     for krate in ["p", "q", "r", "s"] {
         let runs: Vec<usize> = mixed
             .iter()
@@ -1142,8 +1190,16 @@ pub struct ReducedDocs;
 pub const GATE: &dyn Gate = &ReducedDocs;
 
 impl Gate for ReducedDocs {
-    fn python(&self) -> &'static str {
-        "scripts/lib/reduced_docs_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/reduced_docs_gate.py")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -1173,6 +1229,22 @@ impl Gate for ReducedDocs {
         }
         run(cx, argv)
     }
+
+    /// The settlement Layer C1bzr and the nightly run over the shard files the measurement wrote.
+    #[cfg(test)]
+    fn lane_runs(&self, scratch: &std::path::Path) -> Vec<LaneRun> {
+        let none = Measured::default().to_json();
+        let shards: Vec<String> = (0..2)
+            .map(|shard| {
+                lane_file(
+                    scratch,
+                    &format!("shard-{shard}.json"),
+                    &shard_text(shard, "d", &none),
+                )
+            })
+            .collect();
+        vec![LaneRun::of(&["settle", &shards[0], &shards[1]])]
+    }
 }
 
 #[cfg(test)]
@@ -1180,6 +1252,13 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
     use wz_corpus::scratch::TempDir;
+    use wz_corpus::Tracer;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "reduced_docs_gate");
+    }
 
     fn argv(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
@@ -1222,7 +1301,7 @@ mod tests {
     }
 
     #[test]
-    fn reduced_docs_gate_deals_whole_crates() {
+    fn reduced_docs_gate_deals_by_cutting_the_laid_line() {
         assert_eq!(case_deal(), Ok(()));
     }
 
@@ -1286,6 +1365,8 @@ mod tests {
 
     #[test]
     fn reduced_docs_gate_settles_against_the_ledger() {
+        let tracer = Tracer::default();
+        let shards = tracer.outside(SHARDS);
         let dir = TempDir::new("wz-verify-reduced-docs-").expect("a scratch directory");
         let measured = fixture_measured();
         let mut paths = Vec::new();
@@ -1300,24 +1381,24 @@ mod tests {
             paths.push(path.display().to_string());
         }
         let counts = measured.counts();
-        let exact = settle(&paths, || read_ledger(&format_ledger(&counts)));
+        let exact = settle(shards, &paths, || read_ledger(&format_ledger(&counts)));
         assert_eq!(exact.code, 0, "{}", exact.stderr);
         assert_eq!(
             exact.stdout,
             "  C1bzr: 2 reduced configuration(s) over 2 shard(s) document with exactly the \
              ledger's 3 finding(s) at 4 place(s)\n"
         );
-        let low = settle(&paths, || Ok(BTreeMap::new()));
+        let low = settle(shards, &paths, || Ok(BTreeMap::new()));
         assert_eq!(low.code, 1);
         assert!(low.stdout.contains(
             "  C1bzr FAIL: 2 where the ledger carries 0: wz-x wz-x/src/a.rs [28:7, 6:76] error: \
              unresolved link to `A`: no item named `A` in scope\n      in all-without-a, \
              all-without-b\n"
         ));
-        let printed = print_ledger(&paths);
+        let printed = print_ledger(shards, &paths);
         assert_eq!((printed.code, printed.stdout), (0, format_ledger(&counts)));
         let gone = dir.path.join("gone.json").display().to_string();
-        let missing = settle(std::slice::from_ref(&gone), || Ok(BTreeMap::new()));
+        let missing = settle(shards, std::slice::from_ref(&gone), || Ok(BTreeMap::new()));
         assert_eq!(
             (missing.code, missing.stderr),
             (
@@ -1330,7 +1411,7 @@ mod tests {
         );
         let binary = dir.path.join("binary.json");
         std::fs::write(&binary, b"{\xff}").expect("a shard file");
-        let undecodable = print_ledger(&[binary.display().to_string()]);
+        let undecodable = print_ledger(shards, &[binary.display().to_string()]);
         assert_eq!(
             undecodable.stderr,
             "reduced-docs: 'utf-8' codec can't decode byte 0xff in position 1: invalid start \
@@ -1347,23 +1428,47 @@ mod tests {
         );
     }
 
+    /// Red if a subcommand of the script is not one of the port's, or the order differs (argparse
+    /// lists them in the order the parser adds them).
+    #[test]
+    fn reduced_docs_gate_commands_are_the_scripts_subcommands() {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test reads the script this repository keeps, in no run of a gate"
+        )]
+        let source = std::fs::read_to_string(
+            crate::gate::this_repository().join("scripts/lib/reduced_docs_gate.py"),
+        )
+        .expect("the script");
+        let added = regex::Regex::new(r#"commands\.add_parser\("([a-z-]+)"\)"#).expect("a pattern");
+        let scripts: Vec<&str> = added
+            .captures_iter(&source)
+            .map(|m| m.get(1).expect("a name").as_str())
+            .collect();
+        assert_eq!(scripts, COMMANDS);
+    }
+
     #[test]
     fn reduced_docs_gate_reads_the_top_level_as_argparse() {
         let cx = nowhere();
         let none = ReducedDocs.main(&cx, &[]);
         assert_eq!(
-            (none.code, none.stderr.as_str()),
+            (none.code, none.stderr),
             (
                 2,
-                "usage: reduced_docs_gate.py [-h] {measure,settle,weights,ledger} ...\n\
-                 reduced_docs_gate.py: error: the following arguments are required: command\n"
+                format!(
+                    "usage: reduced_docs_gate.py [-h] {} ...\n\
+                     reduced_docs_gate.py: error: the following arguments are required: command\n",
+                    braced_commands()
+                )
             )
         );
         let unknown = ReducedDocs.main(&cx, &argv(&["check"]));
-        assert!(unknown.stderr.ends_with(
-            "error: argument command: invalid choice: 'check' (choose from 'measure', \
-             'settle', 'weights', 'ledger')\n"
-        ));
+        let choices: Vec<String> = COMMANDS.iter().map(|c| format!("'{c}'")).collect();
+        assert!(unknown.stderr.ends_with(&format!(
+            "error: argument command: invalid choice: 'check' (choose from {})\n",
+            choices.join(", ")
+        )));
         let help = ReducedDocs.main(&cx, &argv(&["--he"]));
         assert_eq!(help.code, 0);
         assert!(help
@@ -1393,6 +1498,11 @@ mod tests {
         let cx = nowhere();
         for (args, what) in [
             (&["measure", "--out", "x"][..], "`measure` runs `cargo doc`"),
+            (&["parts"][..], "`parts` lists the lane's parts"),
+            (
+                &["parts", "--members"][..],
+                "`parts` lists the lane's parts",
+            ),
             (&["weights", "log"][..], "`weights` rewrites"),
             (&["ledger", "--write", "f"][..], "`ledger --write` rewrites"),
         ] {

@@ -4,6 +4,10 @@
 //! `sce-feature-model`: the feature model a crate's state machines are gated by is generated
 //! from the crate's own cargo features, and the committed model is the one the manifest gives.
 //!
+//! The pre-push hook and `scripts/run-ci.sh` run this gate's check as `scripts/wz-verify.sh
+//! sce_feature_model`, in place of its script. The script stays for `--write`, which writes the
+//! models, and for its selftest.
+//!
 //! The port of `scripts/lib/sce_feature_model.py`, whose docstring states what the model is and
 //! what it leaves out (`default`, a name SCE cannot spell, an implication naming another crate).
 //! `--check`, `--selftest` and `--emit CRATE` (each the whole argv, as the script compares
@@ -36,8 +40,19 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{xml, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::text::{py_str, py_str_list};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: true,
+    paths: &[
+        "crates/wz-session-core/Cargo.toml",
+        "sources/features/wz-session-core.scxml",
+    ],
+    env: &[],
+    outside: &[],
+};
 
 /// The crates whose generated state machines are gated, and where each one's model lives.
 const MODELS: [(&str, &str); 1] = [("wz-session-core", "sources/features/wz-session-core.scxml")];
@@ -404,8 +419,16 @@ fn unreadable(e: &wz_corpus::Error) -> Report {
 }
 
 impl Gate for SceFeatureModel {
-    fn python(&self) -> &'static str {
-        "scripts/lib/sce_feature_model.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/sce_feature_model.py")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -466,6 +489,12 @@ impl Gate for SceFeatureModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "sce_feature_model");
+    }
 
     fn arm(name: &str) {
         let corpus = Corpus::in_memory([("crates/wz-session-core/Cargo.toml", "")]);

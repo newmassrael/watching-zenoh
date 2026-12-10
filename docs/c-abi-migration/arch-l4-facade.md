@@ -19,9 +19,9 @@ to move is an **estimate**, given with the bodies it is read from.
 
 | reading | source | what is read |
 |---|---|---|
-| the explain reports of the three cases | `scripts/lib/size_ledger_gate.py --explain`, its JSON (`size-ledger/explain-<case>.json`), the latest verification run of each case: tree `7866d585a4`, the integration branch that carries main `a36726c93c` and the peer capabilities W1, W2 and W6 of `peer-proportion.md`; ledger date 2026-11-27, zenoh-pico `6a881c21dad1`, cc 13.3.0 | areas, owners, source files and bodies of `pico-client-coop-nostd` (below: client), `pico-peer-coop` (peer) and `pico-api-coop-nostd` (api) |
+| the explain reports of the three cases | `scripts/lib/size_ledger_gate.py --explain`, its JSON (`size-ledger/explain-<case>.json`), the latest verification run of each case: tree `7866d585a4`, the integration branch that carries main `a36726c93c` and the peer capabilities W1, W2 and W6 of `docs/size/steps/peer-proportion.md`; ledger date 2026-11-27, zenoh-pico `6a881c21dad1`, cc 13.3.0 | areas, owners, source files and bodies of `pico-client-coop-nostd` (below: client), `pico-peer-coop` (peer) and `pico-api-coop-nostd` (api) |
 | main's reading of the same cases | the same gate on `a36726c93c` | the area rows, to see which figures the integration branch moves |
-| the per-feature steps | `--per-feature` of `pico-peer-coop` and `pico-api-coop-nostd`, 2026-11-27, as `feat-query.md` and `peer-proportion.md` read them | what each feature adds to each area, on both sides |
+| the per-feature steps | `--per-feature` of `pico-peer-coop` and `pico-api-coop-nostd`, 2026-11-27, as `feat-query.md` and `docs/size/steps/peer-proportion.md` read them | what each feature adds to each area, on both sides |
 | the code | `origin/main` at `df994d7913` | the types, the call paths and the tests named |
 
 "Body view" below is a body's bytes in every area (the L3 code inlined into it counted with it);
@@ -171,7 +171,7 @@ expressions do too: work, not a copy.
 A put's options are read into three forms where zenoh-pico's are two, a get's into six. They are
 values on the call's stack, each read once, so they cost bytes (each form written whole, which is
 why `put_options` is out of line), not a second holder of a fact, and the put keeps its form
-(`docs/win-budget/size.md` 3.2.1 keeps the put out of any request). The one second holder is A5,
+(`docs/size/win-budget/size.md` 3.2.1 keeps the put out of any request). The one second holder is A5,
 which `arch-engine-own.md` E4 removes ("`PlainWay.params` is the only copy and the door's publisher
 state keeps the filter id"); F6 below makes the door's fold the one reader of a declaration's C
 options.
@@ -302,7 +302,7 @@ registered under its session's lock: `z_declare_subscriber`
 `_z_subscription_rc_t sp_s = _z_register_subscription(_Z_RC_IN_VAL(zn), _Z_SUBSCRIBER_KIND_SUBSCRIBER, &s);`).
 
 The put keeps its shape: one body, its options folded once where they lie, no request (the put and
-the receive stay out of the request, `docs/win-budget/size.md` 3.2.1). What changes is how its key
+the receive stay out of the request, `docs/size/win-budget/size.md` 3.2.1). What changes is how its key
 is named (F10): L3's `KeyexprRef` and the rest's length, where the port's `WireKey` is made for each
 put (`wire_key_of`).
 
@@ -328,7 +328,7 @@ L3   pin_subscribers; for each row, on its latch:
 - A copy is made only where the program keeps the object (`z_sample_clone`, `z_query_clone`,
   `z_reply_clone`), into the process's or the session's pools.
 
-Decision D3 of `docs/win-budget/ir-receive.md` ("the loaned sample handed to a subscriber callback
+Decision D3 of `docs/size/win-budget/ir-receive.md` ("the loaned sample handed to a subscriber callback
 is the session's `SampleRef` behind the opaque C type") and the C layout's prefix are one form here:
 `SampleMarshal` stays the opaque type's one form, built where the callback is called and read off
 the `SampleRef` by its fields; L3 keeps no copy and the door keeps nothing past the call.
@@ -407,7 +407,7 @@ P5. F11 removes (c) with phase P5, and the tokio legs with it.
 | D8: H7, H8 | a get's legs rows of its pending get; a held query a row of the queries' plane | F6 for the get and the querier, F8 |
 | D9, D10 | | none |
 
-Beside those: T-DECL's declaration (S1 of `docs/win-budget/size.md`, the engine body F6's request
+Beside those: T-DECL's declaration (S1 of `docs/size/win-budget/size.md`, the engine body F6's request
 lands on) before F6; `feat-query.md` Q7 (the reply writer's one method, the family F8 changes)
 before F8; `arch-engine-own.md` E4 (A5) beside F6; phase P5 of `docs/c-abi-engine-and-memory.md`
 before F11. F2 and F3 wait on nothing, F9 only on D5 or lands with it.
@@ -418,8 +418,8 @@ Each step lands on its own; compiles alone in every feature set its crates'
 `package.metadata.wz-docs` names, the tokio leg included until phase P5; changes nothing a program
 can see; and is read on the three cases' areas and on the bodies its row names, and reverted when
 they do not move as its row expects. "Receive Ir" is the count of instructions a message of
-`docs/win-budget/ir-receive.md` (about 3,073 in the lane notes' reading, 3,078 in
-`docs/win-budget/size.md` section 8), which no step raises. Bytes are the case's total, an estimate;
+`docs/size/win-budget/ir-receive.md` (about 3,073 in the lane notes' reading, 3,078 in
+`docs/size/win-budget/size.md` section 8), which no step raises. Bytes are the case's total, an estimate;
 a minus is a fall.
 
 | step | holds once | change | files | lands | turns red if it is wrong | client | peer | api | receive Ir |
@@ -429,7 +429,7 @@ a minus is a fall.
 | F3 | A1, A2 | `PicoSession` is lent from the handle (the drive's engine and `&PicoSessionExt`) and not stored in it; the advanced plane, which keeps one on a task, keeps an owned copy where it keeps it | `write_filter.rs`, `session.rs`, `session_ext.rs`, the declaring doors, `advanced_plane.rs` | landed (section 4.3) | `write_filter::tests::a_door_borrows_the_view_its_session_was_opened_with` (rewritten: the view is the handle's own fields), `session::session_place_tests::the_engine_held_for_a_call_is_the_one_its_entities_keep` | -40 to -100 (the second count's clone at the open and its drop at the close) | -40 to -100 | -150 to -350 (`PicoSessionHandle::new` 994 and `PicoSession`'s drop glue 162, with the clock's and the time's clones) | 0 |
 | F4 | the holds of a declaring call (2.2) | the record adopts the door's hold: the door's `KeyHold` is handed on (`WireKey::with_own` names the declaration by its `KeyexprRef`, row and all), and the engine's record takes it by value, with no search by id, no second hold and no release on the way that succeeds; a refusal hands the hold back with the sink | `wz-capi-pico` (`keyexpr.rs`, `pubsub.rs`, `write_filter.rs`, `query.rs`, `liveliness.rs`), `wz-capi-port/src/lib.rs`, `wz-capi-coop/src/engine.rs` (the declaring methods), `wz-session-core/src/session_tables.rs` (`KeyForm`), `wz-capi-core/src/engine_port.rs` | after `arch-l3-rows.md` D3 and T-DECL's change of `Declaring`, which write `session_tables.rs` | `keyexpr::arena_key_tests::an_entity_key_keeps_no_text_and_holds_only_while_the_door_does` (rewritten: the hold is handed on, not given back), `keyexpr::tests::a_declaration_lives_as_long_as_its_last_holder`, `pubsub::tests::a_subscribers_lent_key_is_the_sessions_record_and_a_copy_holds_its_declaration`; a new test: a declaration takes the session twice, not three times (`Takes::core`), and leaves its key's count at one | -150 to -300 (`EntityKey`'s drop 88 and its release; the search in `declare_subscriber_on_wire` and `declare_write_filter`; `release_keyexpr` 115) | -150 to -300 | -400 to -800 (seven declaring kinds) | 0; a declaration two takes of the lock, not three |
 | F5 | A4 | an entity is named across the boundary by its row's handle (principle P10): the port's `Declared` answers L3's handle, an associated type of the port's trait that the tokio engine sets to its id until phase P5; the door's object keeps it, and an undeclaration names the row (`SessionTables::undeclare_subscriber(handle)` is there already); the entity id is read off the row where the wire or `z_subscriber_id` names it | `wz-capi-port` (`lib.rs`, `engine.rs`), `wz-capi-pico` (`pubsub.rs`, `write_filter.rs`, `query.rs`, `liveliness.rs`, `matching.rs`), `wz-capi-coop/src/engine.rs` (the undeclarations), `wz-capi-core/src/engine_port.rs` | one step with `arch-l3-rows.md` D4: that lane's tests, this lane's files | D4's tests (an undeclaration by a handle of an earlier generation removes nothing; one of a liveliness subscriber reaches its own table); `pubsub::tests::both_subscriber_doors_take_the_closure_and_refuse_alike` | -150 to -300 (the walk of two tables by id in `undeclare_subscriber`, 1,721; D4's estimate) | -150 to -300 | -400 to -900 (subscribers, liveliness subscribers, queryables, tokens, write filters) | 0 |
-| F6 | the declaration's composition (`docs/win-budget/size.md` 3.2.1) | one declaring request: each declaring door reads its C arguments into one `DeclareRequest` (the kind, the key the gate admitted, the caller's declaration, the options' fold, the closure's parts, the place, the door its refusal is answered at) and makes one call, in which L3 declares the key, mints the id, writes the row with its callback and announces it under one take | the declaring doors, `refusal.rs`, the engine's declaring methods | on T-DECL's engine body (S1), after F4 and F5 | one take a declaration (`Takes::core`); `entity_tables`'s order of refusal (room, key, id); the doors' refusal tests (the subscriber's above, the queryable's and the token's twins); the Layer C1co legs at their exact counts | net -900 to -1,200 (doors -1,600, sessions +700; size.md 3.2.1) | as client | net -1,500 to -3,000 (twelve declaring bodies of 9,087 B in the doors against zenoh-pico's of about 220 each) | 0; a declaration one take of the lock |
+| F6 | the declaration's composition (`docs/size/win-budget/size.md` 3.2.1) | one declaring request: each declaring door reads its C arguments into one `DeclareRequest` (the kind, the key the gate admitted, the caller's declaration, the options' fold, the closure's parts, the place, the door its refusal is answered at) and makes one call, in which L3 declares the key, mints the id, writes the row with its callback and announces it under one take | the declaring doors, `refusal.rs`, the engine's declaring methods | on T-DECL's engine body (S1), after F4 and F5 | one take a declaration (`Takes::core`); `entity_tables`'s order of refusal (room, key, id); the doors' refusal tests (the subscriber's above, the queryable's and the token's twins); the Layer C1co legs at their exact counts | net -900 to -1,200 (doors -1,600, sessions +700; size.md 3.2.1) | as client | net -1,500 to -3,000 (twelve declaring bodies of 9,087 B in the doors against zenoh-pico's of about 220 each) | 0; a declaration one take of the lock |
 | F7 | a sample's second indirect call (2.4) | the row's callback is the façade's type: the cooperative engine is generic over the ABI's set of callback types (section 3.4), whose pico set holds the C closure's parts and calls its marshal as a function item; the port's sinks are the set of the tokio engine and of the Rust ABIs | `wz-capi-coop/src/engine.rs` (`SubscriberRow`, the queryable's and the liveliness subscriber's records, `MatchingCall`), `wz-capi-port/src/lib.rs` (the sinks as one set), `wz-capi-pico` (`session.rs`'s `Engine`, `pubsub.rs`, `query.rs`, `liveliness.rs`, `matching.rs`, `get.rs`) | after `arch-l3-rows.md` D5 and D6 | `pubsub::tests::a_subscriber_rows_callback_calls_the_c_closure_it_holds_and_drops_it_once` and its queryable, liveliness and listener twins, `pubsub::tests::a_marshal_told_to_hide_the_timestamp_hands_none`, `wz-capi-coop`'s `closure_drops`; a size assertion: a callback record one pointer smaller | 0 to -300; one pointer less a callback row in the region | 0 to -300 | -300 to -800 (five sink kinds) | lower: one indirect call fewer a delivery (an estimate: 2 to 8 instructions a message for one subscriber) |
 | F8 | a query's and a reply's views (2.4) | L3 hands a query and a reply each as one plain view of its parts, as `SampleRef` is a sample's, which each source (a lent, a held, an inbound reply; the advanced plane's recovered and cached samples into `SampleRef`) projects into; the doors' marshals read its fields, as `SampleMarshal` reads `SampleRef`'s; the view traits stay where the tokio engine and the Rust ABIs call them | `wz-session-core` (`query_sink.rs`, `reply_sink.rs`, the reply's sources), `wz-capi-coop/src/engine/queries.rs`, `replies.rs`, `wz-capi-pico` (`query.rs`, `get.rs`), `wz-ext-pubsub`'s two sample views | after F7 and `feat-query.md` Q7 | `query::tests::bind_points_the_cached_views_at_this_marshals_own_fields`, `get::tests::a_reply_reads_its_payload_in_place_and_a_kept_one_copies_it`, `get::tests::a_reply_timestamp_is_read_from_its_parts`; the zenoh-pico API tests of the query plane on the release library | 0 (no query) | 0 | -1,500 to -3,000 (the 157 view bodies' 3,932 B, less one projection for each source) | 0 for a sample; a query's and a reply's delivery lower (no call for each part read) |
 | F9 | `WireKey`'s forms | the forms only another ABI makes (`Suffix::Owned`, `Suffix::Lent`, `Keeps::Anchor` over `lodge::Kept`) behind a capability of the port that the ABIs which make them name, as S-SINK did for the sinks | `wz-capi-port` (`lib.rs`, `lodge.rs`, `Cargo.toml`), the manifests that name it (`wz-zenoh`, `wz-capi-core`, `wz-runtime-tokio`, `wz-capi-pico`'s `advanced`), the public-surface census row | after `arch-l3-rows.md` D5, or with it | `keyexpr::arena_key_tests::a_wire_key_holds_no_declaration`, `keyexpr::tests::a_wire_key_names_the_rest_of_its_key_and_takes_no_memory`; a size assertion of `WireKey` in a build without the capability; the C1h matrix compiling the port without it | -150 to -250 (`names_in` with one arm, the rows' drops with one form, `lodge` 65) | -150 to -250 | 0 to -100 (`advanced` keeps the anchors) | 0 or lower |
@@ -524,7 +524,7 @@ and the time's clones and `PicoSession`'s drop glue). Receive Ir 0.
 
 F4 to F10 each wait on a step of another lane that has not landed on `99c88e8372`:
 `arch-l3-rows.md` section 1 records D1 and D3 (the subscriber's) alone. F4 waits on T-DECL's
-change of `Declaring` (`docs/win-budget/size.md` S1, designed); F5 is one step with D4; F6 waits
+change of `Declaring` (`docs/size/win-budget/size.md` S1, designed); F5 is one step with D4; F6 waits
 on F4, F5 and T-DECL's engine body; F7 on D5 and D6; F8 on F7 and `feat-query.md` Q7; F9 on D5,
 whose seam it shares; F10 on all of them and on D7 with step 6d; F11 on phase P5. The lane stops
 after F3 until one of those lands.
@@ -535,7 +535,7 @@ D4, D5 and D6 of `arch-l3-rows.md` have landed (its sections 6.4 and 6.5). D4 is
 holding-once: the port's `EntityRow` names an entity by its row, the doors keep it and read the
 entity id off it; it departs from F5 in making the row a value of the port rather than an
 associated type of the trait (its section 6.4 says why), and F5 has no step left of its own. F4 and
-F6 are carried by the T-DECL lane (`docs/win-budget/size.md` sections 11 to 13, on its branch). What
+F6 are carried by the T-DECL lane (`docs/size/win-budget/size.md` sections 11 to 13, on its branch). What
 F2 left (the advanced plane's publisher, token and cache queryable kept a count each) went with
 `df9a094a73`, which has the plane retract what it declared. F7 and F9 wait on no step of step 4
 now; F9 is section 4.6, F7 section 4.7. F8 still waits on F7 and `feat-query.md` Q7, F10 on
@@ -637,7 +637,7 @@ leg of Layer C1pc on `PortEngine`.
 
 Expected, unmeasured: F7a client and peer 0 to -300 (the marshal's out-of-line body and its
 pointer's store, one pointer less in each subscriber row of the region); receive Ir -2 to -8 a
-message for each subscriber (a load and an indirect call; `docs/win-budget/ir-receive.md` stage 7
+message for each subscriber (a load and an indirect call; `docs/size/win-budget/ir-receive.md` stage 7
 budgets two indirect calls, so this is under its target). F7b the api case -300 to -800.
 
 F7 is built as D3-3 of `docs/design/d3-one-call-path.md`: the set `AbiCallbacks` is L3's
@@ -653,32 +653,32 @@ their handling in each of four layers (the session core's tables, the cooperativ
 registry, the port, the doors' copies) where zenoh-pico keeps them once, so that a feature adds its
 code once a layer; the remedy is one owner for each fact, not a diet for each feature. The
 per-feature steps read that against bytes: they say how much of a feature's excess lies in those
-layers, and so how much steps 4 and 5 can take. The rows below are `peer-proportion.md`'s and
+layers, and so how much steps 4 and 5 can take. The rows below are `docs/size/steps/peer-proportion.md`'s and
 `feat-query.md`'s (same ledger, same zenoh-pico); the column for steps 4 and 5 is this lane's
 estimate, made from the bodies each row names.
 
 ### 5.2 `peer`
 
 The `peer` step proper (the scout step's 33,472 apart) is 90,861 B against zenoh-pico's 3,792, 24.0
-times (`peer-proportion.md` sections 1 and 2, on its tree):
+times (`docs/size/steps/peer-proportion.md` sections 1 and 2, on its tree):
 
 | group | B | layer | what takes it | steps 4 and 5 (estimate) |
 |---|---:|---|---|---:|
-| G1 faces: the read, the turn, the supervisor, the task table | 19,889 | the engine (`engine::direct` 8,248) and L0 (`runtime_coop::faces` 6,077, the executor) | step 6 (6b, 6c), `peer-proportion.md` F1 (landed), F5, W6 | 0 |
-| G2 the open's plan and the faces' pools | 20,406 | the engine's arena and registry, the session core's pools | the storage axis (on-use, `heap-native.md` N3c), `peer-proportion.md` F3; the registry's share is `arch-l3-rows.md` D7 | -300 to -800 (D7) |
+| G1 faces: the read, the turn, the supervisor, the task table | 19,889 | the engine (`engine::direct` 8,248) and L0 (`runtime_coop::faces` 6,077, the executor) | step 6 (6b, 6c), `docs/size/steps/peer-proportion.md` F1 (landed), F5, W6 | 0 |
+| G2 the open's plan and the faces' pools | 20,406 | the engine's arena and registry, the session core's pools | the storage axis (on-use, `docs/size/steps/heap-native.md` N3c), `docs/size/steps/peer-proportion.md` F3; the registry's share is `arch-l3-rows.md` D7 | -300 to -800 (D7) |
 | G3 the accepting cookie | 6,181 | L2 | W1, a switch | 0 |
 | G4 the admission of crossing links | 1,478 | the engine | W2 | 0 |
-| G5 the accepting handshake and its machine | 8,998 | L2 | `peer-proportion.md` F4; counting (zenoh-pico's client build compiles its acceptor) | 0 |
+| G5 the accepting handshake and its machine | 8,998 | L2 | `docs/size/steps/peer-proportion.md` F4; counting (zenoh-pico's client build compiles its acceptor) | 0 |
 | G6 the listener and the links | 9,747 | L0, the doors' open (`capi_pico::session` 950) | lane T-LINK | 0 |
 | G7 the codec runtime | 6,081 | L1 | W1's share, SCE | 0 |
 | G8 what a new face is told | 4,114 | L3 (`session_tables`, `key_arena`, `wireexpr_resolve`) and the engine's replay 797 | the replay is L3's (D7, step 6d) | -200 to -500 |
 | G9 the receive of each face | 2,158 | L2 | work | 0 |
-| G10 the engine, other | 5,352 | the engine (`next_peer` 773, `fan_out_in` 545, the callers of the held operations) | W6, `peer-proportion.md` F2; `next_peer`'s cursor over the port (`peers.rs` 100) is this lane's | -200 to -500 (F10's reading of L3's face rows) |
+| G10 the engine, other | 5,352 | the engine (`next_peer` 773, `fan_out_in` 545, the callers of the held operations) | W6, `docs/size/steps/peer-proportion.md` F2; `next_peer`'s cursor over the port (`peers.rs` 100) is this lane's | -200 to -500 (F10's reading of L3's face rows) |
 | G11 language | 6,465 | | falls with the bodies it is inlined in | 0 |
 
 Steps 4 and 5 take about 700 to 1,800 B of the 90,861, 1 to 2 %: the four layers' copies are not
 where `peer`'s cost is. It is in each face being a session of its own, the acceptor and the open's
-plan, which are L2, L0 and the storage axis (step 6, the switches, `peer-proportion.md`'s form
+plan, which are L2, L0 and the storage axis (step 6, the switches, `docs/size/steps/peer-proportion.md`'s form
 steps; its section 6 reaches about 56,800 B, 15 times, and names what is left). On the integration
 branch read in section 1, where W1, W2 and W6 became capabilities of the pico preset (the peer case
 reads 23,943 B under main's), the peer case less the client case is 100,215 B against 8,642; with
@@ -716,7 +716,7 @@ The `queryable` step is +61,827 B against +9,787, 6.3 times; by body +52,324 ove
 | R-a the Response's encoder | +15,069 | L1, L2: three writers of one reply, each in a counting and a writing copy | 0 | Q3, Q4 |
 | R-b the reply doors | +12,723 | L4 (`QueryMarshal::reply` 2,444, the doors), L3 (`ReplyOut`'s nineteen methods 5,631, the reply stage) | -800 to -1,500 (F8: the marshal reads one view's fields) | Q7 (one reply method, -3,000 to -4,500, `feat-query.md`'s) |
 | R-c the queryable doors and the query object | +5,064 | L4 (`declare_queryable_in` 2,299, `queryable_sink_at` 1,255) | -1,300 to -2,400 (F6, F7) | the kept query (`clone_query_marshal` 1,742) |
-| R-d the queryables' tables and their declarations | +8,476 | L3 and the engine (the session tables 2,951, the slot observer 1,775, the held operations 3,210, the group's announce 3,307) | -1,000 to -2,000 (step 4: one holder of a queryable's record) | the held operations (W6, `peer-proportion.md` F2), the group's path (L2) |
+| R-d the queryables' tables and their declarations | +8,476 | L3 and the engine (the session tables 2,951, the slot observer 1,775, the held operations 3,210, the group's announce 3,307) | -1,000 to -2,000 (step 4: one holder of a queryable's record) | the held operations (W6, `docs/size/steps/peer-proportion.md` F2), the group's path (L2) |
 | R-e a peer's query handed to the queryables, and its Final | +12,107 | L3 and the engine: the walk generic over the kind of face | -300 to -600 (F8: the lent query one plain view) | `feat-query.md` Q1, Q2, O2 |
 | R-f the rest | -1,115 | | | |
 
@@ -728,7 +728,7 @@ which are the codec's and the reply writer's forms.
 
 | feature | the step today, wz against zenoh-pico | steps 4 and 5 take (estimate) | after them | where the rest is |
 |---|---|---:|---|---|
-| `peer` | 90,861 against 3,792 (24.0) | 700 to 1,800 | about 89,600 (23.6) | each face a session of its own, the acceptor, the open's plan: step 6, the switches W1, W2, W6, the storage axis (`peer-proportion.md` section 6: about 56,800, 15.0) |
+| `peer` | 90,861 against 3,792 (24.0) | 700 to 1,800 | about 89,600 (23.6) | each face a session of its own, the acceptor, the open's plan: step 6, the switches W1, W2, W6, the storage axis (`docs/size/steps/peer-proportion.md` section 6: about 56,800, 15.0) |
 | `query` | 85,690 against 8,704 (9.8) | 10,000 to 18,500 | about 71,700 (8.2) | the codecs (Q-d to Q-g, 25,966 over zenoh-pico's), O1, the wide gates (Q6), the face form (step 6) |
 | `queryable` | 61,827 against 9,787 (6.3) | 3,400 to 6,500 | about 56,800 (5.8) | the Response's writers (R-a, 15,069), the reply methods (Q7), the walk over the kinds of face (Q1, Q2) |
 
@@ -760,7 +760,7 @@ tables find it at that row (`SessionTables::own_at`) and keep the handed hold as
 hold go unreturned once the entity stands (`EntityKey::recorded`) and gives it back on a refusal.
 No search by id, no second hold, no release. The write filter is not in it (its record keeps its
 `WireKey`; S-FILTER's one row). What it does in each case, its tests and its expected reading are
-`docs/win-budget/size.md` section 11, the one record of the step.
+`docs/size/win-budget/size.md` section 11, the one record of the step.
 
 ## 8. F6, landed on the T-DECL lane for the entities a session records with their own key
 
@@ -768,7 +768,7 @@ The subscriber's, the liveliness subscriber's, the token's and the queryable's d
 arguments into one `DeclareRequest` and make one call, `SessionEngine::declare_entity`, whose one
 body in the port does the key step, the kind's declaration and the hold's hand-over for both
 engines; the non-wild prefix is the port's rule. What the step does in each case, its tests and its
-expected reading are `docs/win-budget/size.md` section 12. The publisher's and the querier's doors
+expected reading are `docs/size/win-budget/size.md` section 12. The publisher's and the querier's doors
 make one request too, `SessionEngine::declare_filtered`, which carries pico's rule of the filter's
 Interest as data, takes the entity's id between the key step and the filter, and has the filter's
 row take over the key step's hold; the zenoh-c doors keep the kinds' methods, their semantics

@@ -758,9 +758,13 @@ impl GroupKeyexprs {
     }
 
     /// Send every owed answer through `producer`, with the lock let go: a push may wait for room.
-    fn answer(&self, producer: &crate::multicast_pipeline::MulticastTxProducer) {
+    fn answer(
+        &self,
+        form: wz_session_core::policy::DeclareQosExt,
+        producer: &crate::multicast_pipeline::MulticastTxProducer,
+    ) {
         let mut answers = Vec::new();
-        self.state().take_answers(|item| answers.push(item));
+        self.state().take_answers(form, |item| answers.push(item));
         for item in answers {
             let _ = producer.push(item);
         }
@@ -921,7 +925,7 @@ pub enum GroupRoom {
 
 /// R3069 -- how a chunk publish holds the payload it hands to its LOCAL leg: borrowed from a
 /// caller that goes on holding it, or handed over by one that gave it up. See
-/// [`Session::deliver_shm_local_owned`] for why the second exists.
+/// [`Session::deliver_shm_local_handle`] for why the second exists.
 ///
 /// Gated on `pubsub-allow-loop` as well as `transport-shm`, because that is where it is READ:
 /// a session without the loopback has no local leg, so a value of this type there would be
@@ -929,24 +933,24 @@ pub enum GroupRoom {
 /// first push). A type that exists only where it is read cannot be left unread.
 #[cfg(all(feature = "transport-shm", feature = "pubsub-allow-loop"))]
 enum ShmHand<'a> {
-    Borrowed(&'a dyn crate::shm_buffer::ShmPublishable),
-    Handed(std::sync::Arc<crate::shm_buffer::IssuedBuffer>),
+    Borrowed(&'a dyn wz_shm_host::shm_buffer::ShmPublishable),
+    Handed(wz_session_core::extshm::ShmSendHandle),
 }
 
 #[cfg(all(feature = "transport-shm", feature = "pubsub-allow-loop"))]
 impl ShmHand<'_> {
     /// The payload, whichever way it is held.
-    fn payload(&self) -> &dyn crate::shm_buffer::ShmPublishable {
+    fn payload(&self) -> &dyn wz_shm_host::shm_buffer::ShmPublishable {
         match self {
             ShmHand::Borrowed(payload) => *payload,
-            ShmHand::Handed(payload) => &**payload,
+            ShmHand::Handed(payload) => payload,
         }
     }
 
     /// The view a local subscriber is handed, built before a handed payload's reference is
-    /// given back. `self` is consumed, so a handed `Arc` is released when this returns, which
+    /// given back. `self` is consumed, so a handed handle is released when this returns, which
     /// is BEFORE the callbacks run: the view is then the chunk's sole holder, unless another
-    /// `Arc` of it is alive, which keeps the owner alive and is a holder.
+    /// handle of it is alive, which keeps the owner alive and is a holder.
     fn into_view(self) -> Option<wz_session_core::link::RxBytes> {
         match self {
             ShmHand::Borrowed(payload) => payload.receiver_view(),
@@ -1927,7 +1931,7 @@ fn acl_judges_group<R: SessionRuntime>(
     link: &wz_session_core::link::LinkSubject,
     facts: &crate::interceptor::JudgedFacts<'_>,
 ) -> bool {
-    let ctx = crate::interceptor::GroupContext::of_facts(link, facts);
+    let ctx = crate::interceptor::GroupContext::of_facts(link, facts, &crate::interceptor_now);
     R::with_mutex_mut(chain_slot, |chain| chain.admit(&ctx, facts).is_admitted())
 }
 
@@ -1952,7 +1956,7 @@ impl<R: SessionRuntime, T: TimeSource> crate::interceptor::InterceptorContext
     }
 
     fn username(&self) -> Option<String> {
-        crate::peer_identity::peer_acl_username(self.actions)
+        self.actions.peer_acl_username()
     }
 
     // Already resolved, under a lock this context no longer holds. The facts are
@@ -1962,6 +1966,12 @@ impl<R: SessionRuntime, T: TimeSource> crate::interceptor::InterceptorContext
     // the field is not a cache and this context is not reused.
     fn full_keyexpr(&self, _facts: &crate::interceptor::JudgedFacts<'_>) -> Option<String> {
         self.keyexpr.clone()
+    }
+
+    // The process's interceptor clock, not the session's `TimeSource`: the group
+    // context of the same chain reads that one, and a rate compares the two.
+    fn now(&self) -> core::time::Duration {
+        crate::interceptor_now()
     }
 }
 
@@ -1997,7 +2007,7 @@ where
         // which is how an operator comes to believe a group is covered by an ACL it is outside,
         // so this says it, once per install, and names the way to change it.
         #[cfg(feature = "access-acl-multicast")]
-        let govern_multicast = config.govern_multicast;
+        let govern_multicast = self.policy.govern_multicast();
         #[cfg(not(feature = "access-acl-multicast"))]
         let govern_multicast = false;
         if let Some(notice) = crate::interceptor::group_policy_notice(
@@ -2007,12 +2017,13 @@ where
         ) {
             log::warn!("{notice}");
         }
-        // A GROUP session is governed only when the host asked for it. Upstream installs no
-        // interceptor on a multicast transport, so a config written for the node's unicast
-        // sessions must leave a group's traffic alone unless it says otherwise; an inert config
-        // here keeps both chains empty, which is the fast path and the flag staying false.
+        // A GROUP session is governed only where its `govern-multicast` policy is on. Upstream
+        // installs no interceptor on a multicast transport, so a config written for the node's
+        // unicast sessions must leave a group's traffic alone unless the policy says otherwise; an
+        // inert config here keeps both chains empty, which is the fast path and the flag staying
+        // false.
         #[cfg(feature = "access-acl-multicast")]
-        let config = if Tp::acl_group_link(&self.transport).is_some() && !config.govern_multicast {
+        let config = if Tp::acl_group_link(&self.transport).is_some() && !govern_multicast {
             crate::interceptor::InterceptorConfig::default()
         } else {
             config
@@ -2660,7 +2671,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
     #[cfg(all(feature = "transport-shm", feature = "codec-push"))]
     fn send_shm_descriptor<B, E>(
         &self,
-        payload: &dyn crate::shm_buffer::ShmPublishable,
+        payload: &dyn wz_shm_host::shm_buffer::ShmPublishable,
         opts: &PublishOptions,
         build: B,
     ) -> Result<(), PublishError>
@@ -3514,6 +3525,8 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
     /// Open upstream's `demux{zid}` and `register_subscriber` / `register_queryable` spans for
     /// every declaration the link of this session tells it, through the sinks the registries
     /// already fan a declaration to ([`crate::session_spans`]). `zid_hex` is the node's own.
+    /// For a session over its own half alone: a half the faces of a node share is given its spans
+    /// once, by the node ([`crate::observer::SharedHalf::open_routing_spans`]).
     ///
     /// The spans are a view of the session, not part of it: an observer list that refuses the
     /// sink (`MAX_DECL_OBSERVERS`, as the observer's creator stated it) leaves the session open
@@ -3525,14 +3538,10 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
     fn open_routing_spans(&self, zid_hex: &str) {
         #[cfg(feature = "declare-subscriber")]
         {
-            let zid_hex = zid_hex.to_owned();
             let installed = R::with_mutex_mut(&self.observer, |observer| {
                 observer.with_app(|app| {
-                    app.remote_subscribers.on_subscriber_declared_sink(
-                        wz_session_core::decl_sink::BoxedDeclSink::new(move |decl| {
-                            crate::session_spans::registered(&zid_hex, false, decl.keyexpr())
-                        }),
-                    )
+                    app.remote_subscribers
+                        .on_subscriber_declared_sink(crate::session_spans::subscriber_sink(zid_hex))
                 })
             });
             if let Err(refusal) = installed {
@@ -3541,14 +3550,10 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         }
         #[cfg(feature = "declare-queryable")]
         {
-            let zid_hex = zid_hex.to_owned();
             let installed = R::with_mutex_mut(&self.observer, |observer| {
                 observer.with_app(|app| {
-                    app.remote_queryables.on_queryable_declared_sink(
-                        wz_session_core::decl_sink::BoxedDeclSink::new(move |decl| {
-                            crate::session_spans::registered(&zid_hex, true, decl.keyexpr())
-                        }),
-                    )
+                    app.remote_queryables
+                        .on_queryable_declared_sink(crate::session_spans::queryable_sink(zid_hex))
                 })
             });
             if let Err(refusal) = installed {
@@ -3558,7 +3563,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
     }
 
     /// transport-shm — install the AP SHM resolver onto the subscriber registry
-    /// (`crate::shm_reader::ShmReaderResolver`, zenoh-shm's reader). Call once at bring-up so an inbound
+    /// (`wz_shm_host::shm_reader::ShmReaderResolver`, zenoh-shm's reader). Call once at bring-up so an inbound
     /// SHM Put's descriptor can be resolved off /dev/shm; absent the resolver an
     /// SHM Put drops. The registry forwarder (the `set_own_zid` sibling).
     #[cfg(feature = "transport-shm")]
@@ -3678,7 +3683,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
                 observer.with_parts(|app, face| {
                     let subscribers = &*app.subscribers;
                     app.remote_subscribers
-                        .reevaluate_matching(face.remote_subscribers.shared(), &|c| {
+                        .reevaluate_matching(face.remote.subscribers(), &|c| {
                             c.matches_local(subscribers)
                         });
                 });
@@ -3787,6 +3792,8 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
             let declaration_order = declaration_order.clone();
             let keyexprs = keyexprs.clone();
             let producer = tx.downgrade();
+            let declare_form = policy.declare_qos_ext();
+            let err_key = policy.reply_err_key();
             #[cfg(feature = "access-acl-multicast")]
             let reply_gate = reply_gate.clone();
             tx.set_after_join(Arc::new(move || {
@@ -3795,13 +3802,17 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
                 };
                 // The keyexprs a member asks for are not judged: no §5.16 rule governs a keyexpr
                 // declaration, which names a key and grants nothing.
-                keyexprs.answer(&producer);
+                keyexprs.answer(declare_form, &producer);
                 #[cfg(feature = "access-acl-multicast")]
                 let backing =
                     crate::multicast_glue::TokioReplyBacking::gated(producer, reply_gate.clone());
                 #[cfg(not(feature = "access-acl-multicast"))]
                 let backing = crate::multicast_glue::TokioReplyBacking::new(producer);
-                let sink = wz_session_core::multicast_reply_sink::MulticastReplySink::new(backing);
+                let sink = wz_session_core::multicast_reply_sink::MulticastReplySink::new(
+                    backing,
+                    declare_form,
+                    err_key,
+                );
                 // Written by the dispatch that read the member's Interest, sent with the observer let
                 // go: a push onto the group waits for room on its lane
                 // ([`SessionInner::declaration_order`]).
@@ -3815,6 +3826,18 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
             transport: transport::MulticastPayload {
                 #[cfg(feature = "codec-push")]
                 tx,
+                #[cfg(all(
+                    feature = "query-queryable",
+                    feature = "codec-push",
+                    feature = "codec-response-final"
+                ))]
+                declare_form: policy.declare_qos_ext(),
+                #[cfg(all(
+                    feature = "query-queryable",
+                    feature = "codec-push",
+                    feature = "codec-response-final"
+                ))]
+                reply_err_key: policy.reply_err_key(),
                 #[cfg(feature = "access-acl-multicast")]
                 link: group_link,
                 #[cfg(all(
@@ -3965,7 +3988,12 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
         key: GroupKey<'_>,
     ) -> Result<(), wz_session_core::send_wire_error::SendWireError> {
         // The session core's builder, which the cooperative engine's groups announce by too.
-        let declare = wz_session_core::declare_build::build_group_announcement(what, id, key)?;
+        let declare = wz_session_core::declare_build::build_group_announcement(
+            self.policy().declare_qos_ext(),
+            what,
+            id,
+            key,
+        )?;
         self.send_declare_to_group(declare)
     }
 
@@ -3981,7 +4009,12 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
         key: GroupKey<'_>,
     ) -> Result<(), wz_session_core::send_wire_error::SendWireError> {
         // The session core's builder, which the cooperative engine's groups retract by too.
-        let declare = wz_session_core::declare_build::build_group_retraction(what, id, key)?;
+        let declare = wz_session_core::declare_build::build_group_retraction(
+            self.policy().declare_qos_ext(),
+            what,
+            id,
+            key,
+        )?;
         self.send_declare_to_group(declare)
     }
 
@@ -3997,9 +4030,12 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
         mapping_id: core::num::NonZeroU16,
         keyexpr: &str,
     ) -> Result<(), wz_session_core::send_wire_error::SendWireError> {
-        let declare =
-            wz_session_core::declare_build::build_declare_kexpr(mapping_id.get(), keyexpr)
-                .map_err(wz_session_core::send_wire_error::SendWireError::Codec)?;
+        let declare = wz_session_core::declare_build::build_declare_kexpr(
+            self.policy().declare_qos_ext(),
+            mapping_id.get(),
+            keyexpr,
+        )
+        .map_err(wz_session_core::send_wire_error::SendWireError::Codec)?;
         // Held for the members that ask for the session's keyexprs ([`GroupKeyexprs`]).
         #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
         self.transport.keyexprs.declared(mapping_id.get(), keyexpr);
@@ -4016,6 +4052,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
         #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
         self.transport.keyexprs.retracted(mapping_id);
         self.send_declare_to_group(wz_session_core::declare_build::build_undeclare_kexpr(
+            self.policy().declare_qos_ext(),
             mapping_id,
         ))
     }
@@ -4187,7 +4224,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
         &self,
         keyexpr: &str,
         key: Option<GroupKey<'_>>,
-        payload: &dyn crate::shm_buffer::ShmPublishable,
+        payload: &dyn wz_shm_host::shm_buffer::ShmPublishable,
         mut opts: PublishOptions,
     ) -> Result<(), PublishError> {
         self.resolve_publish_timestamp(&mut opts);
@@ -4664,7 +4701,16 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             feature = "tracing-spans",
             any(feature = "declare-subscriber", feature = "declare-queryable")
         ))]
-        session.open_routing_spans(&wz_session_core::zid_hex::zid_to_zenoh_hex(&zid));
+        {
+            // A face over the half the faces of a node share opens none: each face would open them
+            // again for every declaration the one half registers.
+            let shares = R::with_mutex_mut(&session.observer, |observer| {
+                observer.shares_application_half()
+            });
+            if !shares {
+                session.open_routing_spans(&wz_session_core::zid_hex::zid_to_zenoh_hex(&zid));
+            }
+        }
         // Wire-arrived self-echo Pushes are dedup'd from session creation onward. The install
         // cannot be refused: a `SessionZid` is in the range `set_own_zid` checks.
         let _ = session.set_own_zid(zid.to_vec());
@@ -4692,7 +4738,9 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         // (R311y516), so installing the reader for every session admits
         // nothing that negotiation did not.
         #[cfg(feature = "transport-shm")]
-        session.set_shm_resolver(Box::new(crate::shm_reader::ShmReaderResolver::global()));
+        session.set_shm_resolver(Box::new(
+            wz_shm_host::shm_reader::ShmReaderResolver::global(),
+        ));
         session
     }
 
@@ -4814,7 +4862,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             if !self.meets_remote_as_peer_hat() {
                 return false;
             }
-            self.actions().send_declare_final_reply(INITIAL_INTEREST_ID);
+            let _ = self.actions().send_declare_final_reply(INITIAL_INTEREST_ID);
             true
         }
         #[cfg(not(any(feature = "liveliness-token", feature = "declare-subscriber")))]
@@ -4868,7 +4916,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             let memo = &self.put_route;
             let epoch = memo.epoch(|| {
                 R::with_mutex_mut(&self.observer, |obs| {
-                    obs.face_ref().remote_subscribers.epoch()
+                    obs.face_ref().remote.subscribers().epoch()
                 })
             });
             // Read BEFORE the answer is worked out: a declaration that lands in between moves the
@@ -4922,11 +4970,13 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         }
         R::with_mutex_mut(&self.observer, |obs| {
             obs.face_ref()
-                .remote_subscribers
+                .remote
+                .subscribers()
                 .initial_declarations_final()
                 && !obs
                     .face_ref()
-                    .remote_subscribers
+                    .remote
+                    .subscribers()
                     .has_matching_at(keyexpr, Locality::Remote)
         })
     }
@@ -4988,7 +5038,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     pub fn publish_shm(
         &self,
         keyexpr: &str,
-        payload: &dyn crate::shm_buffer::ShmPublishable,
+        payload: &dyn wz_shm_host::shm_buffer::ShmPublishable,
         mut opts: PublishOptions,
     ) -> Result<usize, PublishError> {
         // R311y818 — the third publish body, and the same `resolve_put` head.
@@ -5018,7 +5068,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     fn publish_shm_legs<B, E, I>(
         &self,
         loopback_keyexpr: &str,
-        payload: &dyn crate::shm_buffer::ShmPublishable,
+        payload: &dyn wz_shm_host::shm_buffer::ShmPublishable,
         opts: PublishOptions,
         build: B,
         inline: I,
@@ -5060,7 +5110,8 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     }
 
     /// transport-shm -- [`Self::publish_shm`] on a DECLARED keyexpr: the wire names the key
-    /// by `mapping_id` (and `inline_suffix` after the declared prefix), and the loopback leg
+    /// by `mapping_id` (and `inline_suffix` after the declared prefix) while the link holds the
+    /// declaration and by its whole text, `loopback_keyexpr`, otherwise, and the loopback leg
     /// fires on `loopback_keyexpr`, as [`Self::publish_aliased`] does for bytes.
     ///
     /// A payload that lives in shared memory and a key that was declared are independent
@@ -5074,7 +5125,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         mapping_id: wz_session_core::wire_id::ExprId,
         inline_suffix: Option<&str>,
         loopback_keyexpr: &str,
-        payload: &dyn crate::shm_buffer::ShmPublishable,
+        payload: &dyn wz_shm_host::shm_buffer::ShmPublishable,
         mut opts: PublishOptions,
     ) -> Result<usize, PublishError> {
         // The same `resolve_put` head as the two bodies around it; idempotent, so the
@@ -5085,12 +5136,27 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             payload,
             opts,
             |descriptor, meta| {
-                wz_session_core::push_build::build_push_shm_aliased(
-                    mapping_id,
-                    inline_suffix,
-                    descriptor,
-                    meta,
-                )
+                // Named as the bytes are, by what the link holds.
+                let wire = self.named_on_link(
+                    loopback_keyexpr,
+                    GroupKey {
+                        mapping_id,
+                        suffix: inline_suffix,
+                    },
+                );
+                match wire.mapping_id {
+                    0 => wz_session_core::push_build::build_push_shm_literal(
+                        loopback_keyexpr,
+                        descriptor,
+                        meta,
+                    ),
+                    mapping_id => wz_session_core::push_build::build_push_shm_aliased(
+                        mapping_id,
+                        wire.suffix,
+                        descriptor,
+                        meta,
+                    ),
+                }
             },
             |remote| {
                 self.publish_aliased(
@@ -5112,7 +5178,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         &self,
         mapping_id: wz_session_core::wire_id::ExprId,
         inline_suffix: Option<&str>,
-        payload: &dyn crate::shm_buffer::ShmPublishable,
+        payload: &dyn wz_shm_host::shm_buffer::ShmPublishable,
         opts: PublishOptions,
     ) -> Result<usize, PublishAliasError> {
         let mut loopback_keyexpr = self
@@ -5125,10 +5191,33 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         Ok(self.publish_shm_aliased(mapping_id, inline_suffix, &loopback_keyexpr, payload, opts)?)
     }
 
+    /// transport-shm -- whether a subscriber of this session hears a publish on `keyexpr` made
+    /// with `opts`: the question the local leg of an SHM publish asks before it builds a view of
+    /// the chunk. A caller that gives its chunk up asks it before the remote legs, so that a
+    /// publish nobody here hears lets the chunk go as soon as those legs are done, and waits on
+    /// this session's observer only while nothing of the publish is on the wire yet.
+    #[cfg(feature = "transport-shm")]
+    pub fn shm_loopback_heard(&self, keyexpr: &str, opts: &PublishOptions) -> bool {
+        #[cfg(feature = "pubsub-allow-loop")]
+        {
+            opts.allowed_destination.allows_local()
+                && self.policy.local_subscriber()
+                && R::with_mutex_mut(&self.observer, |o| {
+                    o.read_app(|app| app.subscribers.has_local_matching(keyexpr))
+                })
+        }
+        // No loopback in this build: nothing in this session can hear the publish.
+        #[cfg(not(feature = "pubsub-allow-loop"))]
+        {
+            let _ = (keyexpr, opts);
+            false
+        }
+    }
+
     /// transport-shm -- the LOCAL leg of an SHM publish: any subscriber of this session that
     /// the options' locality reaches is handed the CHUNK, the page it lies on and not a copy
     /// of its bytes, with a reference of its own that goes back when it lets go
-    /// ([`IssuedBuffer::receiver_view`](crate::shm_buffer::IssuedBuffer::receiver_view)).
+    /// ([`IssuedBuffer::receiver_view`](wz_shm_host::shm_buffer::IssuedBuffer::receiver_view)).
     /// Upstream hands a local subscriber the buffer (MEASURED against the real library), and
     /// the view is built only when a subscriber matches, so a publish nobody here listens to
     /// maps nothing. Returns the number of subscriber callbacks that fired.
@@ -5139,13 +5228,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         payload: ShmHand<'_>,
         opts: &PublishOptions,
     ) -> usize {
-        if !opts.allowed_destination.allows_local() || !self.policy.local_subscriber() {
-            return 0;
-        }
-        let listened_to = R::with_mutex_mut(&self.observer, |o| {
-            o.read_app(|app| app.subscribers.has_local_matching(keyexpr))
-        });
-        if !listened_to {
+        if !self.shm_loopback_heard(keyexpr, opts) {
             return 0;
         }
         let mut sample = build_loopback_sample(keyexpr, payload.payload().bytes(), opts);
@@ -5168,24 +5251,43 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         delivered
     }
 
+    /// transport-shm -- [`Self::deliver_shm_local_handle`] for a buffer this crate's provider
+    /// issued: `payload` becomes the handle without a second reference, so when it is the
+    /// chunk's only `Arc` the subscriber's view is still its sole holder.
+    #[cfg(feature = "transport-shm")]
+    pub fn deliver_shm_local_owned(
+        &self,
+        keyexpr: &str,
+        payload: std::sync::Arc<wz_shm_host::shm_buffer::IssuedBuffer>,
+        opts: PublishOptions,
+    ) -> usize {
+        self.deliver_shm_local_handle(
+            keyexpr,
+            wz_shm_host::shm_buffer::IssuedBuffer::into_send_handle(payload),
+            opts,
+        )
+    }
+
     /// transport-shm -- the LOCAL leg of an SHM publish alone, for a caller that GIVES UP the
     /// payload: a subscriber of this session is handed the chunk, and when `payload` is the
-    /// chunk's only `Arc` the subscriber's view is its SOLE holder, so a callback that asks
+    /// chunk's only handle the subscriber's view is its SOLE holder, so a callback that asks
     /// whether it may write the buffer again is told yes.
     ///
     /// R3069 -- the real library moves a put's buffer into the sample, and with the
     /// callback now running inside the put (`LocalDeliveryDrain::Caller`) the difference is
     /// visible: a borrowed owner leaves two holders and the buffer reads `SHM (IMMUT)` where
-    /// the real library's reads `SHM (MUT)`. The remote legs of the same publish are the
-    /// caller's, made first with the borrowing form, so a descriptor in flight is still a
-    /// holder when there is one. The caller's `Arc` is released after the view is built and
-    /// before the callbacks run; where another `Arc` of the chunk is alive the owner stays
-    /// alive with it, which is the answer that other holder is owed.
+    /// the real library's reads `SHM (MUT)` (`zenoh/src/api/session.rs` @
+    /// `callbacks.call(`, whose first argument consumes the message for the last callback).
+    /// The remote legs of the same publish are the caller's, made first with the borrowing
+    /// form, so a descriptor in flight is still a holder when there is one. The caller's handle
+    /// is released after the view is built and before the callbacks run; where another handle
+    /// of the chunk is alive the owner stays alive with it, which is the answer that other
+    /// holder is owed.
     #[cfg(feature = "transport-shm")]
-    pub fn deliver_shm_local_owned(
+    pub fn deliver_shm_local_handle(
         &self,
         keyexpr: &str,
-        payload: std::sync::Arc<crate::shm_buffer::IssuedBuffer>,
+        payload: wz_session_core::extshm::ShmSendHandle,
         opts: PublishOptions,
     ) -> usize {
         #[cfg(feature = "pubsub-allow-loop")]
@@ -5201,28 +5303,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             let _ = (keyexpr, payload, opts);
             0
         }
-    }
-
-    /// transport-shm -- [`Self::deliver_shm_local_owned`] on a DECLARED keyexpr: the loopback
-    /// literal is resolved from the outbound mapping table, as
-    /// [`Self::publish_shm_aliased_auto`] does. An id no prior declaration registered fires
-    /// nothing.
-    #[cfg(feature = "transport-shm")]
-    pub fn deliver_shm_local_aliased_owned(
-        &self,
-        mapping_id: wz_session_core::wire_id::ExprId,
-        inline_suffix: Option<&str>,
-        payload: std::sync::Arc<crate::shm_buffer::IssuedBuffer>,
-        opts: PublishOptions,
-    ) -> Result<usize, PublishAliasError> {
-        let mut loopback_keyexpr = self
-            .actions()
-            .resolve_outbound_mapping(mapping_id)
-            .ok_or(PublishAliasError::UnknownMapping(mapping_id))?;
-        if let Some(suffix) = inline_suffix {
-            loopback_keyexpr.push_str(suffix);
-        }
-        Ok(self.deliver_shm_local_owned(&loopback_keyexpr, payload, opts))
     }
 
     // R311mn (B2) — `observer` / `drain_deferred_fires` are
@@ -5438,7 +5518,8 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             #[cfg(feature = "declarations-synced-event")]
             let was_final = obs
                 .face_ref()
-                .remote_subscribers
+                .remote
+                .subscribers()
                 .initial_declarations_final();
             // Each query takes its row of the session's Finals as it arrives, and the job that lets
             // go of the dispatch's hold is staged behind its handler jobs, in the dispatch's hold of
@@ -5464,7 +5545,8 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             if !was_final
                 && obs
                     .face_ref()
-                    .remote_subscribers
+                    .remote
+                    .subscribers()
                     .initial_declarations_final()
             {
                 obs.with_app(|app| app.declarations_final.fire());
@@ -5503,7 +5585,8 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     pub fn peer_declarations_final(&self) -> bool {
         R::with_mutex_mut(&self.observer, |obs| {
             obs.face_ref()
-                .remote_subscribers
+                .remote
+                .subscribers()
                 .initial_declarations_final()
         })
     }
@@ -5745,22 +5828,15 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                 false
             };
             if !sent_plain {
-                let push = match opts.kind {
-                    SampleKind::Put => wz_session_core::push_build::build_push_aliased_with_meta(
+                // Named as the plain lane names it, by what the link holds.
+                let wire = self.named_on_link(
+                    loopback_keyexpr,
+                    GroupKey {
                         mapping_id,
-                        inline_suffix,
-                        payload,
-                        &meta,
-                    ),
-                    SampleKind::Del => {
-                        wz_session_core::push_build::build_push_del_aliased_with_meta(
-                            mapping_id,
-                            inline_suffix,
-                            &meta,
-                        )
-                    }
-                }
-                .map_err(SendWireError::Codec)?;
+                        suffix: inline_suffix,
+                    },
+                );
+                let push = build_publish_push(opts.kind, loopback_keyexpr, wire, payload, &meta)?;
                 // R311y-item3 — route through the QoS send seam with the band
                 // derived from the SINGLE `opts.qos` source, so an aliased publish
                 // rides the matching per-priority conduit exactly like the literal
@@ -5881,8 +5957,9 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         self.probe_wire(keyexpr, GroupKey::literal(keyexpr), payload, opts)
     }
 
-    /// [`Self::publish_probe`] on a key the far side holds a declaration for: `mapping_id` and
-    /// the rest of the key, `inline_suffix`, as [`Self::publish_aliased`] names it.
+    /// [`Self::publish_probe`] on a key named by the declaration `mapping_id` and the rest of the
+    /// key, `inline_suffix`, whose whole text is `keyexpr`, as [`Self::publish_aliased`] names it:
+    /// by the declaration while the link holds it, whole otherwise.
     ///
     /// # Panics
     ///
@@ -5893,6 +5970,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         &self,
         mapping_id: wz_session_core::wire_id::ExprId,
         inline_suffix: Option<&str>,
+        keyexpr: &str,
         payload: &[u8],
         opts: PublishOptions,
     ) -> Result<WireProbe, PublishError> {
@@ -5901,7 +5979,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             "publish_aliased_probe requires a non-zero mapping id; use publish_probe for a literal",
         );
         self.probe_wire(
-            "",
+            keyexpr,
             GroupKey {
                 mapping_id,
                 suffix: inline_suffix,
@@ -5929,7 +6007,17 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         {
             return Err(PublishAliasError::UnknownMapping(mapping_id));
         }
-        Ok(self.publish_aliased_probe(mapping_id, inline_suffix, payload, opts)?)
+        // The link holds the declaration, so the key goes as the caller names it and its text
+        // is not asked for.
+        Ok(self.probe_wire(
+            "",
+            GroupKey {
+                mapping_id,
+                suffix: inline_suffix,
+            },
+            payload,
+            opts,
+        )?)
     }
 
     /// The one body of the probing publishes: build the Push as the waiting publish does, put it
@@ -5969,6 +6057,23 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         }
     }
 
+    /// `wire`, a key whose whole text is `keyexpr`, as this session's link names it: by the
+    /// declaration while the link holds it (its own record of the session's declarations, or the
+    /// dictionary of shared key ids) and it begins the key, and whole otherwise, as zenoh names a
+    /// put on each face by the best declaration that face holds
+    /// (`zenoh/src/net/routing/dispatcher/resource.rs` @
+    /// `.unwrap_or_else(|| [&self.expr, suffix].concat().into())`). A caller with no text
+    /// (`keyexpr` empty) found the link holds the declaration, and `wire` is sent as it is.
+    #[cfg(any(feature = "codec-push", feature = "transport-shm"))]
+    fn named_on_link<'k>(&self, keyexpr: &'k str, wire: GroupKey<'k>) -> GroupKey<'k> {
+        if wire.mapping_id == 0 {
+            return wire;
+        }
+        self.actions()
+            .named_by(keyexpr, wire.mapping_id)
+            .map_or(wire, |named| named.wire().into())
+    }
+
     /// The part of a publish's wire leg that comes before the link: the Push the options and the
     /// key name, put through the egress policy and the routing namespace. `None` when nothing is
     /// owed to the link, because the publish may not go remote or the policy consumed the message,
@@ -5992,6 +6097,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         let meta = opts.push_metadata();
         let express = meta.is_express();
         let priority = opts.priority_band();
+        let wire = self.named_on_link(keyexpr, wire);
         let push = build_publish_push(opts.kind, keyexpr, wire, payload, &meta)?;
         let Some((msg, express, priority)) = self.egress_stage(
             NetworkMessage::Push(Box::new(push)),
@@ -6063,7 +6169,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         self.reserve_staged(keyexpr, GroupKey::literal(keyexpr), payload, opts)
     }
 
-    /// [`Self::reserve_wire_chain`] on a key the far side holds a declaration for, named as
+    /// [`Self::reserve_wire_chain`] on a key named by a declaration, as
     /// [`Self::publish_aliased_reserved`] names it.
     ///
     /// # Panics
@@ -6074,6 +6180,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         &self,
         mapping_id: wz_session_core::wire_id::ExprId,
         inline_suffix: Option<&str>,
+        keyexpr: &str,
         payload: &[u8],
         opts: &PublishOptions,
     ) -> Result<WireRoom, PublishError> {
@@ -6082,7 +6189,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             "reserve_wire_chain_aliased requires a non-zero mapping id; use reserve_wire_chain for a literal",
         );
         self.reserve_staged(
-            "",
+            keyexpr,
             GroupKey {
                 mapping_id,
                 suffix: inline_suffix,
@@ -6090,6 +6197,36 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             payload,
             opts,
         )
+    }
+
+    /// [`Self::reserve_wire_chain_aliased`] on an id this session's outbound table must hold, as
+    /// [`Self::publish_aliased_auto`] requires: an id it does not know is
+    /// [`PublishAliasError::UnknownMapping`] and nothing is reserved.
+    #[cfg(all(feature = "transport-unicast", feature = "codec-push"))]
+    pub fn reserve_wire_chain_aliased_auto(
+        &self,
+        mapping_id: wz_session_core::wire_id::ExprId,
+        inline_suffix: Option<&str>,
+        payload: &[u8],
+        opts: &PublishOptions,
+    ) -> Result<WireRoom, PublishAliasError> {
+        if self
+            .actions()
+            .resolve_outbound_mapping(mapping_id)
+            .is_none()
+        {
+            return Err(PublishAliasError::UnknownMapping(mapping_id));
+        }
+        // The link holds the declaration: see `Self::publish_aliased_auto_probe`.
+        Ok(self.reserve_staged(
+            "",
+            GroupKey {
+                mapping_id,
+                suffix: inline_suffix,
+            },
+            payload,
+            opts,
+        )?)
     }
 
     /// The one body of the two chain reservations.
@@ -6156,8 +6293,9 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         )
     }
 
-    /// [`Self::publish_reserved`] on a key the far side holds a declaration for: `mapping_id` and
-    /// the rest of the key, `inline_suffix`, as [`Self::publish_aliased`] names it.
+    /// [`Self::publish_reserved`] on a key named by the declaration `mapping_id` and the rest of
+    /// the key, `inline_suffix`, whose whole text is `keyexpr`, as [`Self::publish_aliased`]
+    /// names it: by the declaration while the link holds it, whole otherwise.
     ///
     /// # Panics
     ///
@@ -6167,6 +6305,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         &self,
         mapping_id: wz_session_core::wire_id::ExprId,
         inline_suffix: Option<&str>,
+        keyexpr: &str,
         payload: &[u8],
         opts: PublishOptions,
         reservation: WireReservation,
@@ -6176,7 +6315,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             "publish_aliased_reserved requires a non-zero mapping id; use publish_reserved for a literal",
         );
         self.reserved_wire(
-            "",
+            keyexpr,
             GroupKey {
                 mapping_id,
                 suffix: inline_suffix,
@@ -6207,7 +6346,17 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         {
             return Err(PublishAliasError::UnknownMapping(mapping_id));
         }
-        Ok(self.publish_aliased_reserved(mapping_id, inline_suffix, payload, opts, reservation)?)
+        // The link holds the declaration: see `Self::publish_aliased_auto_probe`.
+        Ok(self.reserved_wire(
+            "",
+            GroupKey {
+                mapping_id,
+                suffix: inline_suffix,
+            },
+            payload,
+            opts,
+            reservation,
+        )?)
     }
 
     /// The one body of the reserved publishes: build the Push as the waiting and the probing
@@ -6658,6 +6807,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
             let sink = wz_session_core::reply_sink::ConsolidatingSink::new(
                 opts.resolved_consolidation(),
                 self.deferred_reply_sink(on_reply, on_final, opts.deadline_told()),
+                self.policy.held_replies_at_deadline(),
             );
             // `pubsub-ts-stack`: a reply of an instrumented query is completed as it reaches the
             // registry, ahead of what the consolidation does with it, so a `Latest` query records
@@ -7055,7 +7205,8 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         {
             R::with_mutex_mut(&self.observer, |obs| {
                 obs.face_ref()
-                    .remote_subscribers
+                    .remote
+                    .subscribers()
                     .has_matching_at(keyexpr, locality)
             })
         }
@@ -7091,7 +7242,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         #[cfg(feature = "declare-queryable")]
         {
             R::with_mutex_mut(&self.observer, |obs| {
-                obs.face_ref().remote_queryables.has_matching_at(
+                obs.face_ref().remote.queryables().has_matching_at(
                     keyexpr,
                     locality,
                     complete_required,
@@ -7125,8 +7276,8 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         {
             Some(R::with_mutex_mut(&self.observer, |obs| {
                 (
-                    obs.face_ref().remote_subscribers.epoch(),
-                    obs.face_ref().remote_queryables.epoch(),
+                    obs.face_ref().remote.subscribers().epoch(),
+                    obs.face_ref().remote.queryables().epoch(),
                 )
             }))
         }
@@ -7610,7 +7761,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         let interest_id = *interest_id;
         table.remove(&key);
         drop(table);
-        self.actions().send_interest_final(interest_id);
+        let _ = self.actions().send_interest_final(interest_id);
     }
 
     /// R244 — aliased-keyexpr counterpart of [`Self::declare_publisher`].
@@ -7822,13 +7973,14 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     /// reaches, re-judging the matching listeners its coming changes; nothing is announced. The
     /// one refusal is the queryable table's.
     #[cfg(feature = "query-queryable")]
-    fn register_queryable_local(
+    fn register_queryable_local<H>(
         &self,
         keyexpr: &str,
         options: &QueryableOptions,
-        callback: impl FnMut(&QueryRef<'_>, &mut dyn ReplyOut) + Send + 'static,
+        make: impl FnOnce(QueryableId) -> H,
     ) -> Result<(QueryableId, queryable::QueryHandlerCell<R>), RegisterError>
     where
+        H: FnMut(&QueryRef<'_>, &mut dyn ReplyOut) + Send + 'static,
         SessionLinkActions<R, T>: Send + Sync + 'static,
     {
         // R311nf — this method lives on `impl Session<R, T, Unicast>`, so
@@ -7836,13 +7988,13 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         // infallible bundle borrow (a multicast session has no
         // SessionLinkActions for the wire-reply leg, and no
         // `declare_queryable` — a compile error, not a runtime reject).
-        // Thread the resolved bundle into the sink builder.
-        let (cell, sink) =
-            self.deferred_query_sink(options.stamp_timestamp_by(&self.policy), callback);
+        // Thread the resolved bundle into the sink builder, which the registry runs with the id
+        // it declares the queryable under, so the handler is made knowing it.
+        let stamps = options.stamp_timestamp_by(&self.policy);
         // R311df — observer access via R::with_mutex_mut closure form.
-        let id = R::with_mutex_mut(
+        R::with_mutex_mut(
             &self.observer,
-            |observer| -> Result<QueryableId, RegisterError> {
+            |observer| -> Result<(QueryableId, queryable::QueryHandlerCell<R>), RegisterError> {
                 // Full-fidelity registration through the `register_sink` SSOT:
                 // the runtime is the one caller that knows the declared
                 // completeness, so it threads `options.complete` into the LOCAL
@@ -7854,13 +8006,16 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                 // complete queryable must take this path.
                 // A registration the registry refuses changes nothing and is
                 // announced to no one.
-                let id = observer.with_app(|app| {
-                    app.queryables.register_sink_linked(
+                let registered = observer.with_app(|app| {
+                    app.queryables.register_numbered(
                         keyexpr,
                         options.allowed_origin,
                         options.links(),
                         options.complete,
-                        crate::query_sink::BoxedQuerySink::new(sink),
+                        |id| {
+                            let (cell, sink) = self.deferred_query_sink(stamps, make(id));
+                            (crate::query_sink::BoxedQuerySink::new(sink), cell)
+                        },
                     )
                 })?;
                 // R311y797 — a LOCAL declaration can flip a querier's
@@ -7877,35 +8032,37 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                     observer.with_parts(|app, face| {
                         let queryables = &*app.queryables;
                         app.remote_queryables
-                            .reevaluate_matching(face.remote_queryables.shared(), &|c| {
+                            .reevaluate_matching(face.remote.queryables(), &|c| {
                                 c.matches_local(queryables)
                             });
                     });
                 }
-                Ok(id)
+                Ok(registered)
             },
-        )?;
-        Ok((id, cell))
+        )
     }
 
     /// The row of a queryable, registered in the application half this session reaches and told
     /// to no link: [`Self::announce_queryable_row`] tells a link of it, on this session or on
-    /// any other session over the same half. Refused by the queryable table's refusal, or as
+    /// any other session over the same half. Its callback is made by `make` with the id the row
+    /// is declared under, the id the row is announced and retracted by, so a callback that names
+    /// its queryable names it by that one id. Refused by the queryable table's refusal, or as
     /// `FeatureDisabled` on a build without `query-queryable`.
-    pub fn register_queryable_row(
+    pub fn register_queryable_row<H>(
         &self,
         keyexpr: impl Into<String>,
         options: QueryableOptions,
-        callback: impl FnMut(&QueryRef<'_>, &mut dyn ReplyOut) + Send + 'static,
+        make: impl FnOnce(QueryableId) -> H,
     ) -> Result<QueryableRow<R>, QueryableAliasError>
     where
+        H: FnMut(&QueryRef<'_>, &mut dyn ReplyOut) + Send + 'static,
         SessionLinkActions<R, T>: Send + Sync + 'static,
     {
         #[cfg(feature = "query-queryable")]
         {
             let keyexpr = keyexpr.into();
             let (id, cell) = self
-                .register_queryable_local(&keyexpr, &options, callback)
+                .register_queryable_local(&keyexpr, &options, make)
                 .map_err(QueryableAliasError::Refused)?;
             Ok(QueryableRow::new(
                 self.observer.clone(),
@@ -7917,7 +8074,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         }
         #[cfg(not(feature = "query-queryable"))]
         {
-            let _ = (keyexpr, options, callback);
+            let _ = (keyexpr, options, make);
             Err(QueryableAliasError::FeatureDisabled)
         }
     }
@@ -7977,7 +8134,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         {
             let keyexpr_string = literal;
             let (id, cell) = self
-                .register_queryable_local(&keyexpr_string, &options, callback)
+                .register_queryable_local(&keyexpr_string, &options, |_| callback)
                 .map_err(QueryableAliasError::Refused)?;
             // R311ow — announce the queryable to the router iff the locality
             // allows remote (pico `_z_register_queryable`, primitives.c:348),
@@ -8284,7 +8441,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         // subsystem set this binary carries; `Loaded` state). Empty vec without
         // the feature so the answerer's `plugins` param is signature-stable.
         #[cfg(feature = "adminspace-plugins-handlers")]
-        let plugins = crate::compiled_plugins(&version);
+        let plugins = crate::compiled_plugins();
         #[cfg(not(feature = "adminspace-plugins-handlers"))]
         let plugins: Vec<wz_admin::adminspace::AdminPlugin> = Vec::new();
         // ⚠ GATED, not underscore-prefixed: this handle exists only for the build
@@ -8485,6 +8642,8 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                         whatami,
                         linkstate: &linkstate,
                         successors: &[],
+                        // A session routes through no router tables.
+                        limits: &[],
                         read,
                     },
                 );
@@ -8668,13 +8827,16 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             // Id-only unless the declaring ABI asked for the key too — see
             // `QueryableOptions::with_retraction_naming`.
             let names = options.retraction_key().cloned();
-            Ok(Some(Box::new(move || match &names {
-                Some(key) => actions_for_drop.send_undeclare_queryable_naming(
-                    wire_id,
-                    key.mapping_id,
-                    &key.suffix,
-                ),
-                None => actions_for_drop.send_undeclare_queryable(wire_id),
+            Ok(Some(Box::new(move || {
+                // A drop has no caller to answer: a refusal is the link's, as a down link's is.
+                let _ = match &names {
+                    Some(key) => actions_for_drop.send_undeclare_queryable_naming(
+                        wire_id,
+                        key.mapping_id,
+                        &key.suffix,
+                    ),
+                    None => actions_for_drop.send_undeclare_queryable(wire_id),
+                };
             })))
         }
         #[cfg(not(feature = "declare-queryable"))]
@@ -9253,13 +9415,16 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             // Id-only unless the declaring ABI asked for the key too — see
             // `SubscribeOptions::with_retraction_naming`.
             let names = options.retraction_key().cloned();
-            Ok(Some(Box::new(move || match &names {
-                Some(key) => actions_for_drop.send_undeclare_subscriber_naming(
-                    wire_id,
-                    key.mapping_id,
-                    &key.suffix,
-                ),
-                None => actions_for_drop.send_undeclare_subscriber(wire_id),
+            Ok(Some(Box::new(move || {
+                // A drop has no caller to answer: a refusal is the link's, as a down link's is.
+                let _ = match &names {
+                    Some(key) => actions_for_drop.send_undeclare_subscriber_naming(
+                        wire_id,
+                        key.mapping_id,
+                        &key.suffix,
+                    ),
+                    None => actions_for_drop.send_undeclare_subscriber(wire_id),
+                };
             })))
         }
         #[cfg(not(feature = "declare-subscriber"))]
@@ -9803,7 +9968,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             R::with_mutex_mut(&self.observer, |observer| {
                 observer.with_parts(|app, face| {
                     app.liveliness_subscribers.register(
-                        face.tokens.shared(),
+                        face.remote.tokens(),
                         interest_id,
                         &keyexpr_string,
                         history,
@@ -10007,7 +10172,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             R::with_mutex_mut(&self.observer, |observer| {
                 observer.with_parts(|app, face| {
                     app.liveliness_subscribers.register(
-                        face.tokens.shared(),
+                        face.remote.tokens(),
                         interest_id,
                         &resolved,
                         history,
@@ -10459,7 +10624,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     /// against the same ceiling there. Naming it at all is what makes
     /// `WZ_RUNTIME` able to pace a running node -- an unnamed production spawn
     /// lands on whichever runtime is ambient, which is the defect
-    /// `subsystem_spawn_gate.py` exists to stop coming back.
+    /// the gate `subsystem_spawn_gate` exists to stop coming back.
     #[cfg(feature = "liveliness-get")]
     pub fn spawn_liveliness_get_reaper(&self, timeout_ms: u64) -> tokio::task::JoinHandle<()>
     where

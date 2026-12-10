@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The gate is its port, run as scripts/wz-verify.sh lane_decline_read, which
+# every caller of --audit uses. This file stays for --read and its selftest, a
+# driver's work the port refuses.
 """R2274 (N57, N42) -- a lane that exits 0 having run NOTHING must not print
 the same verdict as one that worked.
 
@@ -86,6 +90,19 @@ measurement: the N42 reading does not fire spuriously on real output, including
 the `cargo test --workspace` runs whose per-target summaries are individually
 `0 passed`. It is the SUM over the lane that decides.
 
+## A lane that ran nothing is no pass, armed or not
+
+Until 2026-12-09 an unarmed run (`WZ_DECLINED_EXPECT` unset, which every run a
+person types is) ended on 0 with a footnote when a lane declined: `run-ci.sh
+--layer E` on a machine with no zenoh-pico CLI printed `Layer E pass (0s)` and
+exited 0 having run nothing. Now such a run ends on `NOWORK_EXIT`, which is
+neither the 0 of a pass nor the 1 of code that ran and failed, and the lane is
+neither checkpointed for `--resume` nor printed as the layer that verified
+its test rows. A decline the machine is expected to make (hardware or a
+privilege it lacks) is declared by naming the lane in `WZ_DECLINED_EXPECT`;
+the units `verify-once.sh` runs arm it empty, so no receipt there is a pass
+for a lane that ran nothing.
+
 ## Why the reading is a SLICE of the run's own log, and not a capture
 
 `run-ci.sh` already self-tees all output to `RUNCI_LOG_FILE`, so the evidence is
@@ -142,9 +159,21 @@ import tempfile
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_legs  # noqa: E402  (a sibling: the block run_layer prints of the tests a lane ran)
+
 # `run_layer`'s own lines: `[2026-09-02T08:18:17+0900] INFO  ...`. Only the
 # runner prints these, so removing them leaves exactly the lane's own output.
 FRAMING = re.compile(r"^\[\d{4}-\d{2}-\d{2}T[\d:+\-]+\]\s+(?:INFO|ERROR|WARN)\b")
+# The block `run_layer` prints after a lane returns and before its verdict: the rows of the tests
+# the lane's legs ran and the line that closes them (`test_legs.py --close`). The runner prints it
+# for every lane that passes, one that ran no test included, so it is no evidence of the lane's.
+TEST_SETS_BLOCK = re.compile(rf"^(?:{re.escape(test_legs.RAN)}|{re.escape(test_legs.CLOSED)}): ")
+
+#: The status `run-ci.sh` ends on when no lane failed and a lane ran nothing
+#: that no `WZ_DECLINED_EXPECT` named: neither a pass nor a failure of code that
+#: ran. pytest gives a run that collected no test the same number.
+NOWORK_EXIT = 5
 
 # The decline vocabulary. One token, because that is what run-ci.sh actually
 # writes -- and `--audit` is what keeps this sentence true rather than a
@@ -173,10 +202,11 @@ class ReadError(RuntimeError):
 
 
 def lane_lines(slice_text: str) -> list[str]:
-    """The lane's own lines: framing removed, blank lines dropped."""
+    """The lane's own lines: the runner's framing and test-sets block removed, blank lines
+    dropped."""
     out = []
     for line in slice_text.splitlines():
-        if FRAMING.match(line):
+        if FRAMING.match(line) or TEST_SETS_BLOCK.match(line):
             continue
         if not line.strip():
             continue
@@ -290,6 +320,64 @@ def helper_bodies(runci: str) -> dict[str, list[str]]:
     return found
 
 
+# A decline printed by `_runci_skip` names its class first (run-ci.sh says what each one means).
+# What the tree can make has no class, so it cannot be written as a decline: it is a test fixture
+# the lane asks for. The classes are held here AND read off the helper's own `case` line, so the
+# gate and the helper cannot come to disagree about them.
+DECLINE_CLASSES = ("environment", "not-asked", "legs")
+SKIP_HELPER = re.compile(r"^_runci_skip\(\)\s*\{\s*$")
+SKIP_CALL = re.compile(r"(?<![\w-])_runci_skip(?!\(\))(?:[ \t]+(\S+))?")
+CLASS_CASE = re.compile(r"^\s*([a-z][a-z-]*(?:\s*\|\s*[a-z][a-z-]*)*)\)\s*;;\s*$")
+
+
+def skip_classes(runci: str) -> tuple[str, ...] | None:
+    """The class words `_runci_skip` accepts, read off its body's `case` line; None when it has none."""
+    lines = runci.split("\n")
+    for i, line in enumerate(lines):
+        if not SKIP_HELPER.match(line):
+            continue
+        for body in lines[i + 1 :]:
+            if re.match(r"^\}\s*$", body):
+                break
+            if m := CLASS_CASE.match(body):
+                return tuple(w.strip() for w in m.group(1).split("|"))
+        return None
+    return None
+
+
+def skip_calls(runci: str) -> list[tuple[int, str]]:
+    """`(line, the word after _runci_skip)` for every call outside a comment."""
+    calls = []
+    for n, line in enumerate(runci.split("\n"), 1):
+        if line.lstrip().startswith("#") or SKIP_HELPER.match(line):
+            continue
+        calls.extend((n, m.group(1) or "") for m in SKIP_CALL.finditer(line))
+    return calls
+
+
+def class_findings(runci: str) -> list[str]:
+    """Every decline carries one of the classes, and the helper accepts exactly those."""
+    accepted = skip_classes(runci)
+    if accepted is None:
+        return [
+            "`_runci_skip` states no classes (no `case` line of class words in its body), "
+            "so a decline would carry none"
+        ]
+    bad = []
+    if sorted(accepted) != sorted(DECLINE_CLASSES):
+        bad.append(
+            f"`_runci_skip` accepts {sorted(accepted)}, and the decline classes are "
+            f"{sorted(DECLINE_CLASSES)}"
+        )
+    for n, word in skip_calls(runci):
+        if word not in DECLINE_CLASSES:
+            bad.append(
+                f"line {n}: a decline without a class ({word or 'nothing'} where environment, "
+                "not-asked or legs goes); what the tree can make is a fixture, not a decline"
+            )
+    return bad
+
+
 def audit(runci_text: str) -> list[str]:
     """Findings; empty means the vocabulary still matches what run-ci.sh says."""
     bad: list[str] = []
@@ -298,7 +386,7 @@ def audit(runci_text: str) -> list[str]:
         return [
             "no `_*_unavailable` helper found in run-ci.sh -- the decline "
             "vocabulary has lost its subject, which is not a pass"
-        ]
+        ] + class_findings(runci_text)
     for name, body in sorted(fam.items()):
         # The REQUIRE arm is the part guarded by `if [[ -n "${WZ_*_REQUIRE" ]]`;
         # everything after its `fi` is the decline arm. Derived from the body's
@@ -325,7 +413,7 @@ def audit(runci_text: str) -> list[str]:
         for msg in require_arm:
             if DECLINE.search(msg):
                 bad.append(f"{name}: its REQUIRE (FAIL) line reads as a DECLINE: {msg!r}")
-    return bad
+    return bad + class_findings(runci_text)
 
 
 # ── selftest ────────────────────────────────────────────────────────────────
@@ -339,6 +427,8 @@ FIXTURE_REASON = {
     "tests_ran": "a real test run is WORKED even with 0-test targets among it",
     "silent": "a lane that printed nothing left no evidence either",
     "framing_only": "the runner's own lines are not the lane's evidence",
+    "declined_with_test_sets": "the runner's block of a lane's test rows is not the lane's work",
+    "test_sets_only": "a lane with nothing but the runner's test-sets block printed nothing",
 }
 
 CASES = [
@@ -360,6 +450,12 @@ CASES = [
     ),
     ("silent", "\n   \n", "SILENT"),
     ("framing_only", "[2026-09-02T08:18:17+0900] INFO  Layer X pass (0s)\n", "SILENT"),
+    (
+        "declined_with_test_sets",
+        "  Qz SKIP (Zephyr venv absent: /nope)\n" + test_legs.ran_lines("Qz", {}),
+        "DECLINED",
+    ),
+    ("test_sets_only", test_legs.ran_lines("X", {"X a": {"p|src/lib.rs|m::t"}}), "SILENT"),
 ]
 
 
@@ -442,40 +538,57 @@ def _selftest_slice() -> list[str]:
     return bad
 
 
+# Each mutation of the real run-ci.sh and a finding it must raise.
+AUDIT_MUTATIONS = [
+    (
+        "renamed decline token",
+        lambda t: t.replace('echo "  Qz SKIP ($1)"', 'echo "  Qz SKIPPED ($1)"', 1),
+        "decline line is not in the decline vocabulary",
+    ),
+    (
+        "FAIL line drifts into the vocabulary",
+        lambda t: t.replace(
+            'echo "  Qz FAIL — required (WZ_QZ_REQUIRE set) but $1" >&2',
+            'echo "  Qz FAIL — SKIP required (WZ_QZ_REQUIRE set) but $1" >&2',
+            1,
+        ),
+        "reads as a DECLINE",
+    ),
+    (
+        "decline arm prints nothing",
+        lambda t: t.replace('echo "  Qz SKIP ($1)"', ": # nothing", 1),
+        "prints nothing",
+    ),
+    (
+        "family removed",
+        lambda t: re.sub(r"^_[a-z0-9_]*unavailable\(\)", "_gone()", t, flags=re.M),
+        "lost its subject",
+    ),
+    (
+        "a decline without a class",
+        lambda t: t.replace('_runci_skip environment "', '_runci_skip "', 1),
+        "a decline without a class (\"",
+    ),
+    (
+        "a decline of the tree's own making",
+        lambda t: t.replace('_runci_skip environment "', '_runci_skip unprovisioned "', 1),
+        "a decline without a class (unprovisioned",
+    ),
+    (
+        "the helper drops a class",
+        lambda t: t.replace("environment | not-asked | legs) ;;", "environment | not-asked) ;;", 1),
+        "`_runci_skip` accepts",
+    ),
+]
+
+
 def _selftest_audit(root: Path) -> list[str]:
     bad = []
     runci = (root / "scripts" / "run-ci.sh").read_text()
     live = audit(runci)
     if live:
         bad.append(f"audit is RED on the real run-ci.sh: {live}")
-    # Four mutations, each RED, plus the empty-population arm.
-    muts = [
-        (
-            "renamed decline token",
-            lambda t: t.replace('echo "  Qz SKIP ($1)"', 'echo "  Qz SKIPPED ($1)"', 1),
-            "decline line is not in the decline vocabulary",
-        ),
-        (
-            "FAIL line drifts into the vocabulary",
-            lambda t: t.replace(
-                'echo "  Qz FAIL — required (WZ_QZ_REQUIRE set) but $1" >&2',
-                'echo "  Qz FAIL — SKIP required (WZ_QZ_REQUIRE set) but $1" >&2',
-                1,
-            ),
-            "reads as a DECLINE",
-        ),
-        (
-            "decline arm prints nothing",
-            lambda t: t.replace('echo "  Qz SKIP ($1)"', ": # nothing", 1),
-            "prints nothing",
-        ),
-        (
-            "family removed",
-            lambda t: re.sub(r"^_[a-z0-9_]*unavailable\(\)", "_gone()", t, flags=re.M),
-            "lost its subject",
-        ),
-    ]
-    for label, mutate, needle in muts:
+    for label, mutate, needle in AUDIT_MUTATIONS:
         text = mutate(runci)
         if text == runci:
             bad.append(f"mutation {label!r} changed nothing -- it is not a probe")
@@ -486,22 +599,21 @@ def _selftest_audit(root: Path) -> list[str]:
     return bad
 
 
-def _selftest_witness(root: Path) -> list[str]:
-    """The end-to-end arm: run-ci.sh itself, with an oracle pointed away.
+def _run_declining_qz(root: Path, runci: Path, expect: str | None) -> subprocess.CompletedProcess | None:
+    """`run-ci.sh --layer Qz` with its Zephyr venv pointed away, so the lane declines.
 
-    This is the only arm that proves the READING is wired rather than merely
-    written. A missing `run-ci.sh` is reported as a finding, never as a pass.
+    `expect` is the value of `WZ_DECLINED_EXPECT`, or None to leave it unset.
+    None when the run did not end in time.
     """
-    runci = root / "scripts" / "run-ci.sh"
-    if not runci.is_file():
-        return [f"{runci} absent -- the end-to-end arm could not run"]
     env = dict(os.environ)
     env["WZ_ZEPHYR_VENV"] = "/nonexistent-venv-for-the-selftest"
     env.pop("WZ_QZ_REQUIRE", None)
     env.pop("WZ_DECLINED_EXPECT", None)
+    if expect is not None:
+        env["WZ_DECLINED_EXPECT"] = expect
     env["RUNCI_LOG_DIR"] = tempfile.mkdtemp(prefix="lane-decline-selftest-")
     try:
-        proc = subprocess.run(
+        return subprocess.run(
             ["bash", str(runci), "--layer", "Qz"],
             cwd=root,
             env=env,
@@ -510,27 +622,67 @@ def _selftest_witness(root: Path) -> list[str]:
             timeout=300,
         )
     except subprocess.TimeoutExpired:  # pragma: no cover
-        return ["the end-to-end arm timed out"]
+        return None
     finally:
         shutil.rmtree(env["RUNCI_LOG_DIR"], ignore_errors=True)
-    out = proc.stdout + proc.stderr
+
+
+def _selftest_witness(root: Path) -> list[str]:
+    """The end-to-end arm: run-ci.sh itself, with an oracle pointed away.
+
+    This is the only arm that proves the READING is wired rather than merely
+    written. A missing `run-ci.sh` is reported as a finding, never as a pass.
+
+    A lane that ran nothing is not a pass in any run: unarmed, the run ends on
+    its own status (`NOWORK_EXIT`) rather than 0, and armed with an
+    expectation that does not name the lane it fails. Only a caller that
+    names the lane in `WZ_DECLINED_EXPECT`, declaring the decline the expected
+    state of the machine, gets a 0.
+    """
+    runci = root / "scripts" / "run-ci.sh"
+    if not runci.is_file():
+        return [f"{runci} absent -- the end-to-end arm could not run"]
     bad = []
+    unarmed = _run_declining_qz(root, runci, None)
+    if unarmed is None:
+        return ["the end-to-end arm timed out"]
+    out = unarmed.stdout + unarmed.stderr
     if "ran nothing" not in out:
         bad.append(
             "run-ci.sh --layer Qz with its oracle removed did not report that "
             "the lane ran nothing -- the reading is not wired into run_layer"
         )
-    if re.search(r"all required layers pass\s*$", out, re.M):
+    if re.search(r"all required layers pass", out):
         bad.append(
-            "the run still ended on an unqualified `all required layers pass` "
-            "while a lane had run nothing"
+            "the run still ended on `all required layers pass` while a lane "
+            "had run nothing"
         )
-    if proc.returncode != 0:
+    if unarmed.returncode != NOWORK_EXIT:
         bad.append(
-            "a DECLINE failed the run outright. It must not: a decline is a "
-            "lane saying it did not run, which a caller may legitimately "
-            "expect, and `WZ_DECLINED_EXPECT` is where that is asserted"
+            f"an unarmed run whose one lane declined exited {unarmed.returncode}, "
+            f"not {NOWORK_EXIT}: a lane that ran nothing must not read as a pass, "
+            "nor as a failure of the code it did not run"
         )
+    named = _run_declining_qz(root, runci, "Qz")
+    if named is None:
+        bad.append("the end-to-end arm timed out with the decline declared")
+    elif named.returncode != 0:
+        bad.append(
+            f"a run whose caller declared the decline (WZ_DECLINED_EXPECT=Qz) "
+            f"exited {named.returncode}, not 0"
+        )
+    none_expected = _run_declining_qz(root, runci, "")
+    if none_expected is None:
+        bad.append("the end-to-end arm timed out with no decline expected")
+    elif none_expected.returncode != 1:
+        bad.append(
+            f"a run that expected no decline (WZ_DECLINED_EXPECT=) exited "
+            f"{none_expected.returncode} on one, not 1"
+        )
+    env = dict(os.environ)
+    env["WZ_ZEPHYR_VENV"] = "/nonexistent-venv-for-the-selftest"
+    env.pop("WZ_QZ_REQUIRE", None)
+    env.pop("WZ_DECLINED_EXPECT", None)
     bad += _selftest_silent_lane_reds(root, runci, env)
     return bad
 
@@ -609,7 +761,7 @@ def selftest(root: Path) -> int:
         "  lane decline read: selftest OK "
         f"({len(CASES)} classification fixture(s) over {len(CLASSES)} classes, "
         f"{len(FINDINGS)} of them findings, slice + collision + refusal, "
-        "4 audit mutations, run-ci.sh --layer Qz driven with its oracle "
+        f"{len(AUDIT_MUTATIONS)} audit mutations, run-ci.sh --layer Qz driven with its oracle "
         "removed, and a run-ci.sh mutated to make that lane print NOTHING, "
         "which must go red)"
     )
@@ -639,7 +791,9 @@ def main() -> int:
                 print(f"    - {f}", file=sys.stderr)
             return 1
         n = len(helper_bodies(runci))
-        print(f"  lane decline vocabulary: OK ({n} decline helper(s), pinned both ways)")
+        k = len(skip_calls(runci))
+        print(f"  lane decline vocabulary: OK ({n} decline helper(s), {k} classed decline(s), "
+              "pinned both ways)")
         return 0
 
     if not args.log or not args.lane:

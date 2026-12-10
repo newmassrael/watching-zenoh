@@ -74,6 +74,36 @@ What is not a step here: the per-policy forms of the peers' id tables (`FixedIdM
 code to the client that links none; and the entity tables' merge into one store with the kind as data
 is entity-machine's E3. Both are named in `docs/design/u1-one-session-core.md` section 6.
 
+Not a step either: erasing the cooperative engine's link type at the link boundary, so that its job
+bodies are made once. A build of the C API links one engine type: read on 2026-12-06, every engine
+symbol of the cooperative client build carries the same link type, and the bodies of functions made
+more than once come to some 3 KB over one copy each, none of them the engine's. Erasing the type
+saves no body and adds an indirect call to every call on a link. What is left of the tables' typed
+copies is a lent table's columns read where it is lent (`SpanCols::place`). Taken out of line alone
+it hands back three words, which a call costs as much as the inline reading (it was read larger), so
+it falls only where the lend and the operation become one call, as `SlotMap::get_in` and
+`get_mut_in` are; the walks keep theirs, being hot.
+
+### 3.1 State of the steps
+
+Read on main at `9d23f37f95` (2026-12-07), by the bodies each row names. A step is done when the bodies
+its row names are on main, partly when some are, open when none are.
+
+| step | state | commit | what is on main | left, and whose it is |
+|---|---|---|---|---|
+| T1 | done | `ff749cdd76` | the row's four bodies, each out of line over the rows' stride (`bounded.rs` @ `unsafe fn take_row_erased`, `remove_erased`, `retain_erased`, `drop_tail_erased`) | nothing |
+| T2 | partly | `3225fee07c` (the walk out) | the walk out of a pooled id table is T4's raw walk (`id_map.rs` @ `fn into_entries` of `LentIdsRef` is `self.rows.iter()`). The find and the release are as the base had them: the find is the pool's one body (`row_pool.rs` @ `unsafe fn find_id`) and the release one out-of-line body for each value type (`id_map.rs` @ `unsafe fn release` of `PooledIdMap`, from `50e3c768a9`) | the lend and the read lend, which no commit since the base moved: each is the directory's read (`row_pool.rs` @ `fn lent_raw_space`, one body already) and the typed `PooledIdMap::lend`, in line at each owner. T2's own; it waits on nothing |
+| T3 | partly | `2e10da956f`, `f4739414de`, `73157a09aa`, `8fa81e2867`, `0e2ced74c0` | a lent table's find, its find to change and its walk are one call each, the columns read inside it (`slot_map.rs` @ `fn find` of `SpanCols`, `pub fn get_in`, `get_mut_in`, `iter_in`, `next_from_in`); a slot is added to every span table by one body. The typed removal and discard were wrappers of the raw body in the base (`slot_map.rs` @ `pub fn remove(&mut self, handle: RawHandle)`) | the columns read where an insert, a removal or an entry is lent (`slot_map.rs` @ `fn place(&self, lend: SetHandle)`), which falls only where the lend and the operation become one call (the last paragraph of this section). T3's own; it waits on nothing |
+| T4 | done | `3225fee07c` | the walk's start and step are one body each with the kind's shape a value (`row_pool.rs` @ `struct RawWalk`, `fn over`, `fn next(&mut self, shape: &RowShape)`); the typed `Rows` and `RowsMut` keep the kind's read of the row | nothing |
+
+Totals: 2 done, 2 partly, 0 open, 0 withdrawn. What can start now: the rest of T2 and of T3.
+
+What no step has yet is its reading. Section 3 reads a step on the gate's rows of its families, and
+the twin's rows in `deploy/inline_copies.json` (case `pico-api-coop-nostd`) still hold the figures of
+section 1 to the byte (`bounded::push` 75 copies and 2,498 B, `row_pool::next` 27 and 2,209): the
+case was not read again after T1 or T4 landed, so neither step's fall is recorded there. The reading
+is the main session's, on a twin image built at a SHA that holds both.
+
 ## 4. What this note does not claim
 
 The per-copy figures are the gate's reading divided by its copies; a step's estimate is that figure less

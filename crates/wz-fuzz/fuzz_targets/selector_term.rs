@@ -93,7 +93,7 @@ impl Doors for CDoors<'_> {
 fuzz_target!(|data: &[u8]| {
     let mut r = Reader::new(data);
     // The door's preset and the library's, the same limits on both levels.
-    let (limits, preset) = if r.u8() % 2 == 0 {
+    let (limits, preset) = if r.u8().is_multiple_of(2) {
         (WZ_DISSECT_LIMITS_NONE, DissectionLimits::default())
     } else {
         (WZ_DISSECT_LIMITS_LIVE_TAP, DissectionLimits::for_live_tap())

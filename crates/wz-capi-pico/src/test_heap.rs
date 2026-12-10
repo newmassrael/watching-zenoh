@@ -18,25 +18,10 @@ std::thread_local! {
     static REFUSING: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Every allocation of the calling thread while `run` runs, counted: read by the tests of a
-/// session's doors, through the connectivity tests on the tokio engine, by the kept query's tests
-/// on the cooperative one with threads, and by the time base's tests of the sleep the opens of a
-/// cooperative session over the program's transport wait on, each built with the module it reads.
-#[cfg(any(
-    all(feature = "engine-tokio", feature = "connectivity"),
-    all(
-        feature = "os-host",
-        feature = "queryable",
-        feature = "peer",
-        feature = "query",
-        feature = "multi-thread"
-    ),
-    all(
-        not(feature = "engine-tokio"),
-        feature = "time-base",
-        feature = "app-transport"
-    )
-))]
+/// Every allocation of the calling thread while `run` runs, counted: read by the kept query's
+/// tests and by the time base's tests of the sleep the opens of a cooperative session over the
+/// program's transport wait on, each over the program's transport and its time base.
+#[cfg(all(feature = "time-base", feature = "app-transport"))]
 pub(crate) fn allocations(run: impl FnOnce()) -> usize {
     COUNTING.with(|count| count.set(Some(0)));
     run();
@@ -54,7 +39,6 @@ pub(crate) fn refused<R>(run: impl FnOnce() -> R) -> R {
 
 /// `run`'s answer, what the calling thread allocates while it runs neither refused nor counted:
 /// the test binary's own reading of how it is run, which is no allocation of a door under test.
-#[cfg(wz_process_pools)]
 pub(crate) fn uncounted<R>(run: impl FnOnce() -> R) -> R {
     let was_refusing = REFUSING.with(|refusing| refusing.replace(false));
     let was_counting = COUNTING.with(Cell::take);

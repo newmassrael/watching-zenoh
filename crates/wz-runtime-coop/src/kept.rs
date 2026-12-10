@@ -100,6 +100,10 @@ impl Kept {
 
 /// The count of a held value's holders and the memory it is placed in: what every held value
 /// starts with whatever its type, so what is done to it is one body for every type.
+///
+/// The drop of the value is not a word of the head: its count is a [`Kept`] that holders which
+/// keep only a pointer give back by itself, so its last run (`Kept::last`) is one small body for
+/// each held type, and a word more here would be a word more in every value an arena places.
 #[repr(C)]
 struct Head {
     kept: Kept,

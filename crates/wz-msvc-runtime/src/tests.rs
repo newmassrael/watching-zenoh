@@ -455,6 +455,126 @@ fn the_frame_cookie_is_read_where_the_handler_data_puts_it() {
     }
 }
 
+/// `count` pairs of a fixed sequence of bit patterns, different for each `seed`: every sign,
+/// exponent and significand, with the second operand's exponent near the first's half the time,
+/// where the division takes few steps and the remainder is often a subnormal or zero.
+fn operand_bits(count: usize, seed: u64, width: u32, fraction: u32) -> Vec<(u64, u64)> {
+    let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut next = move || {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        s
+    };
+    let mask = if width == 64 {
+        u64::MAX
+    } else {
+        (1u64 << width) - 1
+    };
+    let exponent = (mask >> 1) & !((1u64 << fraction) - 1);
+    (0..count)
+        .map(|i| {
+            let a = next() & mask;
+            let mut b = next() & mask;
+            if i % 2 == 0 {
+                let lowered = (a & exponent).saturating_sub((next() % 6) << fraction);
+                b = (b & !exponent) | lowered;
+            }
+            (a, b)
+        })
+        .collect()
+}
+
+/// The values every remainder is tried at, of both signs: zeros, the smallest and largest
+/// subnormals, the smallest normal, small integers, a third, the largest finite, the infinities and
+/// a NaN.
+macro_rules! specials {
+    ($float:ty) => {{
+        let mut out = vec![
+            0.0,
+            <$float>::from_bits(1),
+            <$float>::from_bits(3),
+            <$float>::MIN_POSITIVE - <$float>::from_bits(1),
+            <$float>::MIN_POSITIVE,
+            0.5,
+            1.0,
+            1.5,
+            2.0,
+            3.0,
+            7.0,
+            1.0 / 3.0,
+            10.0,
+            1e10,
+            <$float>::MAX,
+            <$float>::INFINITY,
+            <$float>::NAN,
+        ];
+        let negated: Vec<$float> = out.iter().map(|v| -v).collect();
+        out.extend(negated);
+        out
+    }};
+}
+
+/// `fmod` answers what the standard library's remainder of two `f64`s answers (the host's C
+/// runtime's `fmod`), bit for bit, a NaN where it answers one: at every pair of special values and
+/// at a million pairs of patterns.
+#[test]
+fn fmod_is_the_exact_remainder_of_the_host() {
+    let specials = specials!(f64);
+    let mut pairs: Vec<(f64, f64)> = Vec::new();
+    for &x in &specials {
+        for &y in &specials {
+            pairs.push((x, y));
+        }
+    }
+    pairs.extend(
+        operand_bits(1_000_000, 1, 64, 52)
+            .into_iter()
+            .map(|(a, b)| (f64::from_bits(a), f64::from_bits(b))),
+    );
+    for (x, y) in pairs {
+        let (got, want) = (crate::math::fmod(x, y), x % y);
+        if want.is_nan() {
+            assert!(got.is_nan(), "fmod({x:e}, {y:e}) = {got:e}, not a NaN");
+        } else {
+            assert_eq!(
+                got.to_bits(),
+                want.to_bits(),
+                "fmod({x:e}, {y:e}) = {got:e}, not {want:e}"
+            );
+        }
+    }
+}
+
+/// `fmodf` answers what the standard library's remainder of two `f32`s answers, as `fmod` does.
+#[test]
+fn fmodf_is_the_exact_remainder_of_the_host() {
+    let specials = specials!(f32);
+    let mut pairs: Vec<(f32, f32)> = Vec::new();
+    for &x in &specials {
+        for &y in &specials {
+            pairs.push((x, y));
+        }
+    }
+    pairs.extend(
+        operand_bits(1_000_000, 2, 32, 23)
+            .into_iter()
+            .map(|(a, b)| (f32::from_bits(a as u32), f32::from_bits(b as u32))),
+    );
+    for (x, y) in pairs {
+        let (got, want) = (crate::math::fmodf(x, y), x % y);
+        if want.is_nan() {
+            assert!(got.is_nan(), "fmodf({x:e}, {y:e}) = {got:e}, not a NaN");
+        } else {
+            assert_eq!(
+                got.to_bits(),
+                want.to_bits(),
+                "fmodf({x:e}, {y:e}) = {got:e}, not {want:e}"
+            );
+        }
+    }
+}
+
 #[cfg(all(windows, target_env = "msvc"))]
 mod labels {
     use core::ffi::c_void;
@@ -471,6 +591,8 @@ mod labels {
         fn label_memcmp(a: *const u8, b: *const u8, n: usize) -> i32;
         #[link_name = "wzrt_strlen"]
         fn label_strlen(s: *const u8) -> usize;
+        #[link_name = "wzrt_fmod"]
+        fn label_fmod(x: f64, y: f64) -> f64;
         #[link_name = "wzrt___CxxFrameHandler3"]
         fn label_frame_handler(
             r: *mut c_void,
@@ -665,6 +787,25 @@ mod labels {
     extern "fastcall" {
         #[link_name = "wzrt___security_check_cookie"]
         fn label_check_cookie(cookie: usize);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    extern "C" {
+        #[link_name = "wzrt_fmodf"]
+        fn label_fmodf(x: f32, y: f32) -> f32;
+    }
+
+    /// The floating remainder's C names reach their functions with their operands and answer
+    /// theirs, on x86 through the x87 register a `cdecl` call returns a `double` in.
+    #[test]
+    fn the_remainder_labels_reach_their_functions() {
+        // SAFETY: the labels jump to the remainder functions, which take two numbers.
+        unsafe {
+            assert_eq!(label_fmod(7.5, 2.0).to_bits(), 1.5f64.to_bits());
+            assert_eq!(label_fmod(-7.5, 2.0).to_bits(), (-1.5f64).to_bits());
+            #[cfg(target_arch = "x86_64")]
+            assert_eq!(label_fmodf(7.5, -2.0).to_bits(), 1.5f32.to_bits());
+        }
     }
 
     /// The string searches' C names reach their functions.

@@ -3,12 +3,19 @@
 
 //! `self-report`: a comment block that declares work undone names the tracker that owns it.
 //!
-//! The port of `scripts/lib/self_report_lint.py`, whose docstring states the two vocabulary
-//! tiers, the conjunction a finding is and the baseline. The script reads no argument at all (it
-//! runs the check whatever it is given, `--selftest` included), so the port's every mode is the
-//! check.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! self_report_lint`. It is the port of the script of the same name, whose output it gave byte for
+//! byte; that script is deleted, and the rule is this file's. It reads no argument: whatever it is
+//! given, `--selftest` included, it runs the check.
 //!
-//! Differences:
+//! # The rule
+//!
+//! A comment block that declares work undone names the tracker that owns it. The vocabulary is
+//! measured over the crate sources and tests and comes in two tiers, and a block that matches it
+//! with no tracker named is a finding, held to a baseline that only falls, so ordinary design prose
+//! does not trip it.
+//!
+//! # Differences from the script
 //! 1. The population is the corpus's files matching `crates/*/src/**/*.rs` and
 //!    `crates/*/tests/**/*.rs` (tracked, and untracked but not ignored), where the script globs
 //!    the disk under its working directory: an ignored file there (a generated source) is read by
@@ -23,8 +30,16 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::pylib::test_sources;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &["crates"],
+    env: &[],
+    outside: &[],
+};
 
 /// A phrase and how it matches: `token` case-sensitively on a word boundary, `prose` as a
 /// case-insensitive substring.
@@ -291,8 +306,16 @@ pub struct SelfReport;
 pub const GATE: &dyn Gate = &SelfReport;
 
 impl Gate for SelfReport {
-    fn python(&self) -> &'static str {
-        "scripts/lib/self_report_lint.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify self_report_lint")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -334,6 +357,12 @@ impl Gate for SelfReport {
 mod tests {
     use super::{blocks, judge, sources, walk};
     use wz_corpus::Corpus;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "self_report_lint");
+    }
 
     fn files(list: &[(&str, &'static str)]) -> Vec<(String, &'static str)> {
         list.iter().map(|(p, t)| (p.to_string(), *t)).collect()

@@ -42,6 +42,8 @@ wz-plugin-abi = { path = "../wz-plugin-abi" }
 # claim above — which is about what a plugin must LINK — still holds exactly.
 [build-dependencies]
 wz-cdylib-build = { path = "../wz-cdylib-build" }
+# The long version the plugin states, asked of git as upstream's plugins ask it.
+wz-codegen-build = { path = "../wz-codegen-build" }
 
 [lints]
 workspace = true

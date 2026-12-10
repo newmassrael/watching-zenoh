@@ -35,8 +35,10 @@ and the same body for a group's member in `src/transport/multicast/rx.c` @
   with a state of three values (`_Z_DBUF_STATE_NULL`, `INIT`, `OVERFLOW`);
 - the SN gate first: a fragment whose SN does not follow the channel's clears that buffer and is
   dropped; a `Frame` the gate drops clears it too (`_z_unicast_handle_frame`);
-- a fragment whose SN is not the next one after the last clears a buffer that holds bytes, and is
-  dropped (`// Check consecutive SN`);
+- a fragment whose SN is not the next one after the channel's last clears a buffer that holds
+  bytes, and is dropped (`// Check consecutive SN`); the channel's last is the last `Frame` or
+  `Fragment` its gate admitted (`_sn_rx_reliable`, which `_z_unicast_handle_frame` stores too), so
+  a message cut short is ended by the next message's first fragment whatever frames came between;
 - with the fragment markers negotiated, the start marker resets the buffer, a fragment with no
   start on an empty buffer is dropped, and the drop marker resets it;
 - the buffer is allocated at the first fragment, `Z_FRAG_MAX_SIZE` long; an allocation that fails
@@ -87,8 +89,9 @@ is named.
   receive and nothing is asked whether it is lent.
 - It is the `UnitStage` of the unit's one dispatch (`drive.rs`), as the Router is: its
   `frame_dropped` clears the channel's buffer where the gate drops a `Frame`; for a fragment, whether
-  its SN is the next one is read before the head's gates (`admit_head_in_place`) move the channel's
-  baseline, as zenoh-pico reads `consecutive` before it stores the SN; then pico's checks in pico's
+  its SN is the next one is the verdict of the head's gates (`admit_head_in_place`), judged against
+  the channel's baseline before they move it, a `Frame`'s SN included, as zenoh-pico reads
+  `consecutive` before it stores the SN (`FaceFragment::follows`); then pico's checks in pico's
   order (consecutive, markers, the first fragment's buffer, overflow,
   the last fragment); the last fragment's message walked by the session sink's one walk where the
   buffer holds it, then the buffer given back.
@@ -141,7 +144,8 @@ New tests of the off form, each red on the line named:
 | test | red when |
 |---|---|
 | `a_message_in_fragments_is_rejoined_in_its_faces_buffer_and_walked_once` | the last fragment's records are walked twice, or not where the buffer holds them |
-| `a_fragment_that_is_not_the_next_drops_the_partial_message` | the consecutive check is skipped |
+| `a_fragment_that_is_not_the_next_drops_the_partial_message` | the gate's verdict is not read |
+| `a_cut_chain_leaves_its_peer_the_next_chain_whole` (session-core's bundle tests) | a fragment is judged against the last fragment read rather than the channel's last `Frame` or `Fragment` |
 | `a_message_past_the_bound_is_dropped_at_its_last_fragment_and_the_link_stays` | an overflow ends the link, or the message is handed |
 | `the_start_marker_resets_the_buffer_and_the_drop_marker_drops_it` | the markers are read with none negotiated, or not read with them |
 | `a_frame_the_gate_drops_clears_its_channels_buffer` | the gate's drop leaves the partial message |

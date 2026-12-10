@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+//
+//! The object pools of a build whose config cannot state the values a program holds apart from any
+//! session (no `config-limits`): the limits key is held unread, so an open asks the build's held
+//! values, and pools a program reserved below them refuse it as out of memory.
+//!
+//! A process of its own, as the pools are the process's. `object_pool_doors` holds the same
+//! reservation where the key is read and an open that states the reserved counts is admitted.
+
+#![cfg(all(
+    feature = "object-pool",
+    feature = "peer",
+    not(feature = "config-limits")
+))]
+
+use std::ffi::CString;
+
+use wz_capi_pico::config_limits::ZEXT_CONFIG_LIMITS_KEY;
+use wz_capi_pico::object_pool::{
+    zext_object_pool_class_t, zext_object_pool_counts_t, zext_object_pool_get_class,
+    zext_object_pool_release, zext_object_pool_reserve, ZEXT_OBJECT_POOL_CLASSES,
+};
+use wz_capi_pico::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
+use wz_capi_pico::{
+    z_config_default, z_config_loan_mut, z_config_move, z_internal_session_check, z_open,
+    z_owned_config_t, z_owned_session_t, zp_config_insert, Z_CONFIG_LISTEN_KEY, Z_OK,
+};
+use wz_host_test_support::free_port;
+
+/// Every pool as `zext_object_pool_get_class` reports it.
+fn classes() -> Vec<zext_object_pool_class_t> {
+    (0..ZEXT_OBJECT_POOL_CLASSES)
+        .map(|class| {
+            let mut out = zext_object_pool_class_t::default();
+            // SAFETY: `out` is a live struct.
+            assert_eq!(unsafe { zext_object_pool_get_class(class, &mut out) }, Z_OK);
+            out
+        })
+        .collect()
+}
+
+fn slots() -> usize {
+    classes().iter().map(|class| class.slots).sum()
+}
+
+fn in_use() -> usize {
+    classes().iter().map(|class| class.in_use).sum()
+}
+
+fn refused() -> usize {
+    classes().iter().map(|class| class.refused).sum()
+}
+
+/// An open over pools reserved with four small payload blocks, whose config states through the
+/// limits key the held values the reservation holds, is refused before it dials as out of memory:
+/// the key is unread, so the open asks the build's held values, which are more. The refusal is
+/// counted, the config is consumed, nothing is taken, and the pools are given up after. Turned red
+/// by a build without the key that reads it after all, by an open that asks less than the build's
+/// held values when its config states none, or by a refusal that takes a slot or goes uncounted.
+#[test]
+fn an_open_that_cannot_state_its_held_values_is_refused_below_the_builds() {
+    let counts = zext_object_pool_counts_t {
+        sessions: 1,
+        publishers: 1,
+        subscribers: 1,
+        queryables: 1,
+        liveliness_tokens: 1,
+        liveliness_subscribers: 1,
+        bytes: 2,
+        configs: 1,
+        small_payload_blocks: 4,
+        queriers: 1,
+        keyexprs: 1,
+        ..Default::default()
+    };
+    assert!(
+        wz_session_core::caps::HELD_SMALL_PAYLOAD_BLOCKS > counts.small_payload_blocks,
+        "CONTROL: the build holds more small payload blocks than the program reserves"
+    );
+    // SAFETY: every owned value below is made and dropped through the library's own doors, once.
+    unsafe {
+        assert_eq!(zext_object_pool_reserve(&counts), Z_OK);
+        assert!(slots() > 0, "the program's pools are reserved");
+        let endpoint = CString::new(format!("tcp/127.0.0.1:{}", free_port())).expect("a locator");
+        let mut cfg: z_owned_config_t = std::mem::zeroed();
+        assert_eq!(z_config_default(&mut cfg), Z_OK);
+        assert_eq!(
+            zp_config_insert(
+                z_config_loan_mut(&mut cfg),
+                Z_CONFIG_LISTEN_KEY,
+                endpoint.as_ptr()
+            ),
+            Z_OK
+        );
+        let stated = CString::new(format!(
+            "HELD_SMALL_PAYLOAD_BLOCKS={}",
+            counts.small_payload_blocks
+        ))
+        .expect("a statement");
+        assert_eq!(
+            zp_config_insert(
+                z_config_loan_mut(&mut cfg),
+                ZEXT_CONFIG_LIMITS_KEY,
+                stated.as_ptr()
+            ),
+            Z_OK,
+            "the key is held, as zenoh-pico's config holds a key it does not know"
+        );
+        assert_eq!(refused(), 0);
+        let mut session: z_owned_session_t = std::mem::zeroed();
+        assert_eq!(
+            z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
+            Z_ERR_SYSTEM_OUT_OF_MEMORY
+        );
+        assert!(!z_internal_session_check(&session));
+        assert_eq!((in_use(), refused()), (0, 1), "counted, and nothing taken");
+        assert_eq!(zext_object_pool_release(), Z_OK);
+        assert_eq!(slots(), 0);
+    }
+}

@@ -34,7 +34,7 @@ the structure itself costs the other 200 KB.
 
 P1. **One fact, one owner.** Every piece of session state (a declaration, a subscription, a
 pending query, a key, a link's sequence numbers) lives in exactly one table, in exactly one layer.
-Other layers name it by a handle; none keeps a copy.
+Other layers name it by a handle; none keeps a copy. `fact_owner_gate` holds where each is kept.
 
 P2. **Sans-I/O cores, drivers outside.** The protocol is a pure state machine over bytes and time
 (`process(input, now) -> effects`); it performs no I/O, takes no lock, spawns nothing. Drivers
@@ -752,7 +752,7 @@ from.
 
 Status: design, 2026-11-26. Nothing here is built. Every expected number is to be read by the main
 session on the subprofile of 8.13 and on the window harness of
-[ir-receive](win-budget/ir-receive.md). For the read of a face this section replaces the first
+[ir-receive](size/win-budget/ir-receive.md). For the read of a face this section replaces the first
 bullet of that document's section 3.2 (a read task per face, blocked in its own `recv`); that
 document is brought in line in its own commit.
 
@@ -764,7 +764,7 @@ records alone are already under zenoh-pico's whole message; every other part is 
 
 | part (8.13) | a message | paid because | row (8.14.6) | left after |
 |---|---:|---|---|---:|
-| the records (`take_input`): decode, dispatch, hand out, callback | 2,512 | the work | none here: [ir-receive](win-budget/ir-receive.md) stages 3 to 7 | 2,512 |
+| the records (`take_input`): decode, dispatch, hand out, callback | 2,512 | the work | none here: [ir-receive](size/win-budget/ir-receive.md) stages 3 to 7 | 2,512 |
 | the receive outside the records (`recv_with`, the framing's front) | 268 | once a receive | none here: ir-receive stage 2 | 268 |
 | the step outside the receive | 461 | the pump's deadlines gathered again after every step (`step_pump`, `crates/wz-capi-coop/src/engine/direct.rs:2255-2257`, into `keepalive_deadlines`, which reads a clock of its own, `crates/wz-session-core/src/drive.rs:4182`), the facts told whether they moved or not (`direct.rs:868-893`), the lend | Q3 | about 150 |
 | the looks at the faces' lives | 1,110 | every read takes the session's lock and looks at the face's life (`life_turn`, `direct.rs:2083-2197`) though the link is up and nothing of the life moves | Q2 | about 0: once a deadline |
@@ -803,7 +803,7 @@ set on an accepted socket too: `vendor/zenoh-pico/src/link/transport/tcp/tcp_pos
 
 #### 8.14.3 The structure: the multicast lane's D10, for a face
 
-The multicast lane (`mcast-perf`, its `docs/win-budget/ir-multicast.md` sections 7.6 to 7.9) took a
+The multicast lane (`mcast-perf`, its `docs/size/win-budget/ir-multicast.md` sections 7.6 to 7.9) took a
 group's receive from 5,548 to 3,096 a message (0.877 of zenoh-pico) with two rows. D7b
 (`88710f3c2`): the read waits with the session's lock let go. D10 (`ba5926333`): once its turn is
 taken, the read reads its group to the read's deadline in that one read, each datagram waited for
@@ -987,7 +987,7 @@ not the driving's.
 Status: decision of the owner, 2026-11-25 (win every LOSS metric against zenoh-pico in the
 shipped form and in the std form, cost ignored). This section is the summary and the index; each
 budget is worked out, stage by stage and row by row, in its own document under
-`docs/win-budget/`. A number here is copied from those documents; where they disagree, the
+`docs/size/win-budget/`. A number here is copied from those documents; where they disagree, the
 document of the budget holds.
 
 ### 9.1 Where wz stands
@@ -999,24 +999,24 @@ per-operation rows are `scripts/pico-compare.sh opprofile` on main `cf6ca0963`, 
 The receivers' lines of that run (the subscriber's, the queryable peer's) were biased on the pico
 arm: a zenoh-pico peer with no peer wakes every 100 ms and spins its last 1 to 2 ms before each
 wake-up, and the number of those wake-ups differs between the two runs of a slope with the host's
-speed ([ir-receive](win-budget/ir-receive.md) 1). The harness of `f5f8ce646` counts the connected
+speed ([ir-receive](size/win-budget/ir-receive.md) 1). The harness of `f5f8ce646` counts the connected
 window alone, net of an idle run of it; its reading on the same main (2026-11-26) is the second
 figure of each row and the verdict.
 
 | metric | wz | zenoh-pico | target | budget |
 |---|---:|---:|---|---|
-| instructions per received message (8 B payload, callgrind) | 6,097; 4,843.0 on main `cf6ca0963` (biased run); window 4,855.9, net 4,836.7 | 2,941; 2,840.6 (biased); window 4,049.2, net 4,042.4 | design 2,000; gate 4,042 (1.20 now; the biased 1.70 withdrawn) | [ir-receive](win-budget/ir-receive.md) |
-| instructions per put, 8 B | 2,195 | 2,376 | at most zenoh-pico's: met (0.92, the window too); design 460 | [ir-send-query](win-budget/ir-send-query.md) 4.1, 9 |
-| instructions per get, the querier | 19,146 | 11,910 | at most zenoh-pico's (1.61; 1.63 on the window; 1.49 on the branch `decl-row`) | [ir-send-query](win-budget/ir-send-query.md) 4.2 |
-| instructions per get, the queryable peer | 13,221; window 12,883.3 | 2,859 (biased); window 10,167.8 | design 1,880; gate 10,168 (1.27 now) | [ir-send-query](win-budget/ir-send-query.md) 1, 4.2b |
-| instructions per declare and retract: subscriber, publisher, queryable | 15,384; 9,577; 15,027 | 14,121; 11,280; 13,638 | at most zenoh-pico's: 1.09, 0.85, 1.10 on the window; 0.88, 0.67, 0.89 on `decl-row` | [ir-send-query](win-budget/ir-send-query.md) 4.3 |
-| instructions per open and close | 142,795 | 173,336 | at most zenoh-pico's: met (0.82; 0.69 on the window); 1.37 with a heap-lane arena from a reused `calloc` chunk, which rss-zero takes back | [ir-send-query](win-budget/ir-send-query.md) 4.4, [heap](win-budget/heap.md) 7 |
-| heap peak, subscriber program (massif, with the 4,096 B stdio buffer both pay) | 373.1 KB | about 17 KB | at most about 17 KB: wz's own at most 12.9 KB | [heap](win-budget/heap.md) |
-| heap peak, publisher program | 262.8 KB | about 15 KB | at most about 15 KB: wz's own at most 10.9 KB | [heap](win-budget/heap.md) |
-| RSS | 5,774 KiB; std form 1.42 of zenoh-pico's by `perf` (2026-11-26) | 4,888 KiB | at most 4,888 KiB | [heap](win-budget/heap.md) 7, [std-heap](win-budget/std-heap.md) |
-| text, size ledger (`pico-client-coop-nostd`, by DWARF line) | 235,152; areas 218,547 on the sh2 reading (2026-11-26, the C-level root crate, landing); t-ext sessions -982, codec -253; SCE ADR 0137 codec +5,728 | 170,500 | at most 170,500 | [text](win-budget/text.md) 1, P9, 8.1 |
-| text, parity preset (std) | 864,298 | 505,302 | at most 505,302 | [text](win-budget/text.md) 6, [std-heap](win-budget/std-heap.md) |
-| instructions per received message, std form | 6,522 (biased run); window: measure, harness f5f8ce646; CPU per message 1.32 of zenoh-pico's by `perf` | 2,941 (biased); 4,042 on the window | at most 4,042 | [std-heap](win-budget/std-heap.md) |
+| instructions per received message (8 B payload, callgrind) | 6,097; 4,843.0 on main `cf6ca0963` (biased run); window 4,855.9, net 4,836.7 | 2,941; 2,840.6 (biased); window 4,049.2, net 4,042.4 | design 2,000; gate 4,042 (1.20 now; the biased 1.70 withdrawn) | [ir-receive](size/win-budget/ir-receive.md) |
+| instructions per put, 8 B | 2,195 | 2,376 | at most zenoh-pico's: met (0.92, the window too); design 460 | [ir-send-query](size/win-budget/ir-send-query.md) 4.1, 9 |
+| instructions per get, the querier | 19,146 | 11,910 | at most zenoh-pico's (1.61; 1.63 on the window; 1.49 on the branch `decl-row`) | [ir-send-query](size/win-budget/ir-send-query.md) 4.2 |
+| instructions per get, the queryable peer | 13,221; window 12,883.3 | 2,859 (biased); window 10,167.8 | design 1,880; gate 10,168 (1.27 now) | [ir-send-query](size/win-budget/ir-send-query.md) 1, 4.2b |
+| instructions per declare and retract: subscriber, publisher, queryable | 15,384; 9,577; 15,027 | 14,121; 11,280; 13,638 | at most zenoh-pico's: 1.09, 0.85, 1.10 on the window; 0.88, 0.67, 0.89 on `decl-row` | [ir-send-query](size/win-budget/ir-send-query.md) 4.3 |
+| instructions per open and close | 142,795 | 173,336 | at most zenoh-pico's: met (0.82; 0.69 on the window); 1.37 with a heap-lane arena from a reused `calloc` chunk, which rss-zero takes back | [ir-send-query](size/win-budget/ir-send-query.md) 4.4, [heap](size/win-budget/heap.md) 7 |
+| heap peak, subscriber program (massif, with the 4,096 B stdio buffer both pay) | 373.1 KB | about 17 KB | at most about 17 KB: wz's own at most 12.9 KB | [heap](size/win-budget/heap.md) |
+| heap peak, publisher program | 262.8 KB | about 15 KB | at most about 15 KB: wz's own at most 10.9 KB | [heap](size/win-budget/heap.md) |
+| RSS | 5,774 KiB; std form 1.42 of zenoh-pico's by `perf` (2026-11-26) | 4,888 KiB | at most 4,888 KiB | [heap](size/win-budget/heap.md) 7, [std-heap](size/win-budget/std-heap.md) |
+| text, size ledger (`pico-client-coop-nostd`, by DWARF line) | 235,152; areas 218,547 on the sh2 reading (2026-11-26, the C-level root crate, landing); t-ext sessions -982, codec -253; SCE ADR 0137 codec +5,728 | 170,500 | at most 170,500 | [text](size/win-budget/text.md) 1, P9, 8.1 |
+| text, parity preset (std) | 864,298 | 505,302 | at most 505,302 | [text](size/win-budget/text.md) 6, [std-heap](size/win-budget/std-heap.md) |
+| instructions per received message, std form | 6,522 (biased run); window: measure, harness f5f8ce646; CPU per message 1.32 of zenoh-pico's by `perf` | 2,941 (biased); 4,042 on the window | at most 4,042 | [std-heap](size/win-budget/std-heap.md) |
 
 What closes each gap:
 
@@ -1031,7 +1031,7 @@ What closes each gap:
   (0.88, 0.89). The queryable peer reads 1.27 on the window harness (the biased 4.62 withdrawn);
   its excess is the executor's pass and the round (2,106 of 13,221) and the reply key's canon check
   (1,218), which section 8 and the query lane Q-SERVE remove. The querier's 1.63 (1.49 on
-  `decl-row`) is not read by stage yet ([ir-send-query](win-budget/ir-send-query.md) 4.2 and its
+  `decl-row`) is not read by stage yet ([ir-send-query](size/win-budget/ir-send-query.md) 4.2 and its
   cells).
 - **Heap.** Every row is reserved at the open at its limit's capacity today. Under the ruling of
   9.4 it is reserved at the quota the open's configuration states, with small defaults; the
@@ -1046,20 +1046,20 @@ What closes each gap:
   excess; codec (0.99), key expressions (0.71) and language support (0.41) already win and are
   held. The sh2 reading (2026-11-26) moves the shipped root to a C-level crate, whose Rust-level
   symbols fat LTO may then make internal: about -15.6 KB with no code changed, the ratio 1.28
-  ([text](win-budget/text.md) P9). A crate's size level does not survive fat LTO (M1, read
+  ([text](size/win-budget/text.md) P9). A crate's size level does not survive fat LTO (M1, read
   2026-11-26): cold code is made small as one non-generic body, not by a crate at
-  `opt-level = "s"` ([text](win-budget/text.md) P5). The std form's excess is the unwinder, the symbolizer and the
+  `opt-level = "s"` ([text](size/win-budget/text.md) P5). The std form's excess is the unwinder, the symbolizer and the
   rest of `std` (about 0.6 MB), which the std budget removes by giving the C libraries no std form.
 
 ### 9.2 The budgets
 
 | document | what it fixes |
 |---|---|
-| [ir-receive](win-budget/ir-receive.md) | one received message in nine stages (socket and wait, stream framing, batch and frame header, record decode, key resolution, subscriber look-up, hand-out and callback marshal, timers, the executor and round of section 8): each stage's cost in both, its target and the structure that meets it; the SCE generator change it needs |
-| [ir-send-query](win-budget/ir-send-query.md) | the same frame for a put, a get and its replies, a declare and its retraction, an open and its close |
-| [heap](win-budget/heap.md) | the configuration's count keys, each row of the session arena and of the process pools (bytes, sizing formula, target formula, target bytes), resident memory, the refusals |
-| [text](win-budget/text.md) | each area of the size ledger by symbol and owner, its target and the structure that shrinks it; where size and instructions meet |
-| [std-heap](win-budget/std-heap.md) | the std form of the pico preset, the zenoh-c preset and the Rust API against the same four metrics |
+| [ir-receive](size/win-budget/ir-receive.md) | one received message in nine stages (socket and wait, stream framing, batch and frame header, record decode, key resolution, subscriber look-up, hand-out and callback marshal, timers, the executor and round of section 8): each stage's cost in both, its target and the structure that meets it; the SCE generator change it needs |
+| [ir-send-query](size/win-budget/ir-send-query.md) | the same frame for a put, a get and its replies, a declare and its retraction, an open and its close |
+| [heap](size/win-budget/heap.md) | the configuration's count keys, each row of the session arena and of the process pools (bytes, sizing formula, target formula, target bytes), resident memory, the refusals |
+| [text](size/win-budget/text.md) | each area of the size ledger by symbol and owner, its target and the structure that shrinks it; where size and instructions meet |
+| [std-heap](size/win-budget/std-heap.md) | the std form of the pico preset, the zenoh-c preset and the Rust API against the same four metrics |
 
 ### 9.3 Order and lanes
 
@@ -1116,21 +1116,23 @@ metric for another states both readings (text O2).
 - A configuration that states no quota gets a small default, written in the preset's contract,
   not the capacity.
 - No heap after the open holds: the quota is reserved once at the open, and a declaration past
-  it is refused with the error code zenoh-pico gives when its allocation fails.
+  it is refused with the error code zenoh-pico gives when its allocation fails. On a host the
+  reservation is fresh pages of the system: its address space and bounds are taken at the open,
+  and only the pages the session writes become resident, as it writes them.
 - The process pools (one per process, `process_limits.rs`) take their quotas from the first
   open's configuration or from a configuration given to the process's initialisation.
 - Smaller rows and nothing reserved twice go on apart from this: they lower each quota's bytes.
 
 **Decided** (2026-11-26 under the owner's delegation, by the main session):
 
-- **No crate is a size boundary** ([text](win-budget/text.md) O1, P5). In `capi-nostd` a crate's
+- **No crate is a size boundary** ([text](size/win-budget/text.md) O1, P5). In `capi-nostd` a crate's
   `opt-level` does not survive fat LTO (M1: -1,899 / +1,875, and the `&dyn` adapter of the move
   +880). Cold code is one non-generic body at the root's level, out of line, with no adapter made
   for it; the rows that leaned on a size level (text S3, S10, R2, D7, X3) are designed on that
   form. The `capi-nostd` profile rows of `wz-app-schema`, `wz-auth` and `wz-tls-pem` are its
   residue (text M1b).
 - **A get's ResponseFinal waits in its face's `TxBatch` and the batch is flushed once when the
-  read stage ends** ([ir-send-query](win-budget/ir-send-query.md) D6). No send window is open while
+  read stage ends** ([ir-send-query](size/win-budget/ir-send-query.md) D6). No send window is open while
   a callback runs, and one `send` carries the Response, its final and whatever else the stage
   wrote to that face. The lane t-tx implements it.
 

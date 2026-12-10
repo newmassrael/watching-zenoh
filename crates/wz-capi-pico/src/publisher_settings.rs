@@ -401,26 +401,32 @@ mod tests {
     }
 }
 
-#[cfg(all(test, feature = "peer", feature = "config-limits"))]
+#[cfg(all(
+    test,
+    feature = "peer",
+    feature = "config-limits",
+    feature = "app-transport",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "connectivity",
+    feature = "time-base"
+))]
 mod sessions {
     use core::ffi::{c_int, c_void};
-    use std::ffi::CString;
-    use std::sync::Mutex;
-    use std::time::{Duration, Instant};
+    use std::sync::{Arc, Mutex};
 
     use super::*;
     use crate::abi::{z_loaned_keyexpr_t, z_owned_bytes_t};
     use crate::encoding::{z_encoding_from_str, z_encoding_move, z_owned_encoding_t};
     use crate::publication::{ZEXT_QOS_EXPRESS, ZEXT_QOS_PRIORITY};
+    use crate::sim_world::{Node, World};
     use crate::{
-        z_bytes_copy_from_str, z_bytes_move, z_close, z_closure_sample, z_closure_sample_move,
-        z_config_default, z_config_loan_mut, z_config_move, z_declare_publisher,
-        z_declare_subscriber, z_loaned_sample_t, z_open, z_owned_closure_sample_t,
-        z_owned_config_t, z_owned_publisher_t, z_owned_session_t, z_owned_subscriber_t,
-        z_publisher_drop, z_publisher_loan, z_publisher_move, z_publisher_options_default,
-        z_publisher_options_t, z_publisher_put, z_sample_keyexpr, z_sample_priority,
-        z_session_drop, z_session_loan, z_session_loan_mut, z_session_move, z_subscriber_drop,
-        z_subscriber_move, zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
+        z_bytes_copy_from_str, z_bytes_move, z_closure_sample, z_closure_sample_move,
+        z_declare_publisher, z_declare_subscriber, z_loaned_sample_t, z_owned_closure_sample_t,
+        z_owned_publisher_t, z_owned_subscriber_t, z_publisher_drop, z_publisher_loan,
+        z_publisher_move, z_publisher_options_default, z_publisher_options_t, z_publisher_put,
+        z_sample_keyexpr, z_sample_priority, z_session_loan, z_subscriber_drop, z_subscriber_move,
+        Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
     };
 
     /// The key and priority of each sample a subscriber heard.
@@ -433,35 +439,15 @@ mod sessions {
             .push((key.to_owned(), z_sample_priority(sample)));
     }
 
-    /// A session opened from a config that names `locator` under `key`, with room for a
-    /// subscriber and two publishers.
-    unsafe fn open(key: u8, locator: &str) -> z_owned_session_t {
-        let locator = CString::new(locator).expect("a locator");
-        let mut config: z_owned_config_t = core::mem::zeroed();
-        assert_eq!(z_config_default(&mut config), Z_OK);
-        assert_eq!(
-            zp_config_insert(z_config_loan_mut(&mut config), key, locator.as_ptr()),
-            Z_OK
-        );
-        assert_eq!(
-            zp_config_insert(
-                z_config_loan_mut(&mut config),
-                crate::config_limits::ZEXT_CONFIG_LIMITS_KEY,
-                c"MAX_SUBSCRIPTIONS=4,MAX_PUBLISHERS=2,MAX_DECLARED_KEYEXPRS=8".as_ptr(),
-            ),
-            Z_OK
-        );
-        let mut session: z_owned_session_t = core::mem::zeroed();
-        assert_eq!(
-            z_open(&mut session, z_config_move(&mut config), core::ptr::null()),
-            Z_OK
-        );
-        session
-    }
-
-    unsafe fn close(mut session: z_owned_session_t) {
-        z_close(z_session_loan_mut(&mut session), core::ptr::null());
-        z_session_drop(z_session_move(&mut session));
+    /// A session of `world`, listening when `key` is `Z_CONFIG_LISTEN_KEY` and dialling the
+    /// listener otherwise, with room for a subscriber and two publishers.
+    fn open(world: &Arc<World>, key: u8) -> Node {
+        world.limit_next_open("MAX_SUBSCRIPTIONS=4,MAX_PUBLISHERS=2,MAX_DECLARED_KEYEXPRS=8");
+        if key == Z_CONFIG_LISTEN_KEY {
+            world.listening()
+        } else {
+            world.dialling()
+        }
     }
 
     fn key(text: &'static str) -> z_loaned_keyexpr_t {
@@ -481,21 +467,17 @@ mod sessions {
         );
     }
 
-    /// Wait until `done`, putting through `publisher` before each look, for at most ten seconds.
+    /// Turn `world` until `done`, putting through `publisher` before each look.
     unsafe fn until_heard(
+        world: &World,
         what: &str,
         publisher: &z_owned_publisher_t,
         mut done: impl FnMut() -> bool,
     ) {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
+        world.turns_until(what, || {
             put(publisher);
-            if done() {
-                return;
-            }
-            assert!(Instant::now() < deadline, "timed out waiting for {what}");
-            std::thread::sleep(Duration::from_millis(20));
-        }
+            done()
+        });
     }
 
     unsafe fn read(publisher: &z_owned_publisher_t) -> zext_publisher_settings_t {
@@ -536,10 +518,7 @@ mod sessions {
     /// stores nothing.
     #[test]
     fn a_publisher_is_heard_with_the_settings_it_was_changed_to() {
-        let locator = format!(
-            "tcp/127.0.0.1:{}",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let world = World::new();
         let heard = Mutex::new(Vec::<(String, c_int)>::new());
         let ctx = core::ptr::from_ref(&heard).cast_mut().cast::<c_void>();
         let heard_with = |priority: c_int| {
@@ -552,14 +531,14 @@ mod sessions {
         // SAFETY: every pointer is to a live value of this frame; each owned block starts null
         // and is let go before the frame ends.
         unsafe {
-            let listener = open(Z_CONFIG_LISTEN_KEY, &locator);
+            let listener = open(&world, Z_CONFIG_LISTEN_KEY);
             let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
             assert_eq!(z_closure_sample(&mut closure, Some(hear), None, ctx), Z_OK);
             let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
             let all = key("demo/pubset/**");
             assert_eq!(
                 z_declare_subscriber(
-                    z_session_loan(&listener),
+                    z_session_loan(&*listener),
                     &mut subscriber,
                     &all,
                     z_closure_sample_move(&mut closure),
@@ -567,8 +546,8 @@ mod sessions {
                 ),
                 Z_OK
             );
-            let dialler = open(Z_CONFIG_CONNECT_KEY, &locator);
-            let zs = z_session_loan(&dialler);
+            let dialler = open(&world, Z_CONFIG_CONNECT_KEY);
+            let zs = z_session_loan(&*dialler);
 
             let mut options: z_publisher_options_t = core::mem::zeroed();
             z_publisher_options_default(&mut options);
@@ -586,7 +565,9 @@ mod sessions {
                 declared.struct_size,
                 core::mem::size_of::<zext_publisher_settings_t>()
             );
-            until_heard("the declared priority", &publisher, || heard_with(3));
+            until_heard(&world, "the declared priority", &publisher, || {
+                heard_with(3)
+            });
 
             let mut change = zext_publisher_settings_t {
                 struct_size: core::mem::size_of::<zext_publisher_settings_t>(),
@@ -605,7 +586,7 @@ mod sessions {
                 },
                 "the priority alone changed"
             );
-            until_heard("the changed priority", &publisher, || heard_with(6));
+            until_heard(&world, "the changed priority", &publisher, || heard_with(6));
 
             // Refused, nothing changes.
             change.priority = 0;
@@ -707,9 +688,96 @@ mod sessions {
 
             z_publisher_drop(z_publisher_move(&mut with_encoding));
             z_publisher_drop(z_publisher_move(&mut publisher));
-            close(dialler);
             z_subscriber_drop(z_subscriber_move(&mut subscriber));
-            close(listener);
+            world.end([dialler, listener]);
+        }
+    }
+
+    /// Read from outside both sessions, at the program's transport under them, with the world's
+    /// time standing still so no keep-alive is due: a live change of a publisher's priority sends
+    /// nothing either way, while the same change made by undeclaring the publisher and declaring it
+    /// again sends what the two cost. A put after the live change is the control that the
+    /// transport counts what is sent, and is heard with the new priority. Turned red by a change of
+    /// settings that tells the peer anything.
+    #[test]
+    fn a_live_settings_change_sends_nothing_where_declaring_again_does() {
+        let world = World::new();
+        let heard = Mutex::new(Vec::<(String, c_int)>::new());
+        let ctx = core::ptr::from_ref(&heard).cast_mut().cast::<c_void>();
+        let heard_with = |priority: c_int| {
+            heard
+                .lock()
+                .expect("the list")
+                .iter()
+                .any(|(key, heard)| key == "demo/pubwire/a" && *heard == priority)
+        };
+        // SAFETY: every pointer is to a live value of this frame; each owned block starts null
+        // and is let go before the frame ends.
+        unsafe {
+            let listener = open(&world, Z_CONFIG_LISTEN_KEY);
+            let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
+            assert_eq!(z_closure_sample(&mut closure, Some(hear), None, ctx), Z_OK);
+            let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
+            let all = key("demo/pubwire/**");
+            assert_eq!(
+                z_declare_subscriber(
+                    z_session_loan(&*listener),
+                    &mut subscriber,
+                    &all,
+                    z_closure_sample_move(&mut closure),
+                    core::ptr::null(),
+                ),
+                Z_OK
+            );
+            let dialler = open(&world, Z_CONFIG_CONNECT_KEY);
+            let zs = z_session_loan(&*dialler);
+            let mut options: z_publisher_options_t = core::mem::zeroed();
+            z_publisher_options_default(&mut options);
+            options.priority = 3;
+            let at = key("demo/pubwire/a");
+            let mut publisher: z_owned_publisher_t = core::mem::zeroed();
+            assert_eq!(z_declare_publisher(zs, &mut publisher, &at, &options), Z_OK);
+            until_heard(&world, "the declared priority", &publisher, || {
+                heard_with(3)
+            });
+            // The bytes the transport carried since the last look, once the world rests.
+            let settle = || {
+                world.turns_to_rest();
+                world.take_carried()
+            };
+
+            let _ = settle();
+            let change = zext_publisher_settings_t {
+                struct_size: core::mem::size_of::<zext_publisher_settings_t>(),
+                stated: ZEXT_QOS_PRIORITY,
+                priority: 6,
+                ..zext_publisher_settings_t::default()
+            };
+            assert_eq!(
+                zext_publisher_set_settings(z_publisher_loan(&publisher), &change),
+                Z_OK
+            );
+            let live = settle();
+
+            put(&publisher);
+            let control = settle();
+
+            z_publisher_drop(z_publisher_move(&mut publisher));
+            options.priority = 6;
+            assert_eq!(z_declare_publisher(zs, &mut publisher, &at, &options), Z_OK);
+            let again = settle();
+
+            assert_eq!(live, 0, "a live change of settings is silent on the link");
+            assert_ne!(control, 0, "the transport counts what is sent");
+            assert_ne!(
+                again, 0,
+                "declaring again tells the link the publisher's undeclaration and declaration"
+            );
+            until_heard(&world, "the changed priority", &publisher, || heard_with(6));
+
+            z_publisher_drop(z_publisher_move(&mut publisher));
+            z_subscriber_drop(z_subscriber_move(&mut subscriber));
+            world.end([dialler, listener]);
         }
     }
 }

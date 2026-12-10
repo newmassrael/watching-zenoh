@@ -25,6 +25,16 @@ Linux and in the slots of the DLL's import address table on Windows, so on Windo
 DLL allocates inside a call the library makes of it (Winsock's own bookkeeping) is the system's and
 is not counted, where on Linux the C library's own allocations are.
 
+A link made after the open asks which interfaces its local address sits on. On Linux with the
+`interface-list-no-heap` capability that is read from the kernel's routing socket into a buffer of
+the walk's own, and on Windows from the system's table of unicast addresses, which the system
+allocates and is given back. Without the capability on Linux, and on macOS and the BSDs either way,
+it is `getifaddrs`' list, which the C library takes from its own heap: the no-heap contract's open
+cell, declared as zenoh-pico's own (its link reads the same list the same way). The release
+profiles and the every-capability profiles turn the capability on, so Layer C1nh holds a Linux link
+made after the open to no heap; the zenoh-pico preset and its twin leave it off, and the open cell
+on macOS and the BSDs is measured by no lane.
+
 Read on the tree of this note (base `c72460b306`): **2,595 site lines in 186 files.** By crate:
 `wz-session-core` 1,520 in 90 files, `wz-capi-pico` 443 in 47, `wz-capi-coop` 323 in 15,
 `wz-runtime-coop` 162 in 15, `wz-capi-port` 79 in 13, `wz-session-mcu` 68 in 6. Left out as
@@ -271,7 +281,9 @@ Each link's receive buffer (`vec![0u8; rx_capacity]`), its transmit storage (`He
 frames built on the heap (`frame_encode.rs`), the received frame copied out (`RxFrame::new(batch.to_vec())`
 in `stream_link.rs`), the program-supplied transport's queues (`app_link.rs`), the TLS channel.
 
-- Bound: `PICO_UNICAST_BATCH_BYTES` (the batch), `PICO_TX_QUEUE_SIZE` (batches per priority),
+- Bound: `PICO_UNICAST_BATCH_BYTES` (the batch; each buffer and slot is the larger of it and the
+  room of the widest handshake message, `LINK_HANDSHAKE_BYTES` in `crates/wz-capi-coop/src/arena.rs`,
+  as the handshake is sent before any batch is negotiated), `PICO_TX_QUEUE_SIZE` (batches per priority),
   `APP_LINK_QUEUE_BYTES`, `DATAGRAM_FRAGMENT_BURST`; the TLS channel keeps its own arena
   (`wz-tls-mbedtls`), sized by its build.
 - Form: the link's buffers are slices of the face's part of the arena, handed to `IpDriver` as
@@ -429,7 +441,8 @@ The planes of the unstable API and scouting, each its own unit (section 6, U15):
   (`zext_runtime_limits_apply_document`, stated before the first such machine is made), lent under the
   build's values (`ProcessRows`, `wz-session-core` `process_limits.rs`); a stream past them is
   refused at its door with `_Z_ERR_SYSTEM_OUT_OF_MEMORY`.
-- **Catalogs**: `MESSAGE_CATALOG_ENTRIES` (the process's runtime, as above), `INSTANCE_KEY_FIELDS`,
+- **Catalogs**: `MESSAGE_CATALOG_ENTRIES` and `CATALOG_REPLAY_DEPTH_MAX` (the process's runtime, as
+  above), `INSTANCE_KEY_FIELDS`,
   `INSTANCES_PER_MESSAGE`; a schema text read into the process block pool; past them, refused at
   the door.
 - **Scouting**: NEW MAX_SCOUT_HELLOS per window and each Hello's locators at most
@@ -443,16 +456,13 @@ The planes of the unstable API and scouting, each its own unit (section 6, U15):
   `SCOUT_HELLO_LOCATORS` of `MAX_LOCATOR_LEN` bytes, in a text of its own (`HelloRow`), decoded
   into the row in place (`HelloRow::decode_into`); a Hello past the table is counted
   (`hellos_refused`), and the rows are lent to the callback (`deliver_rows_in_upstream_order`).
-  The table is never on a stack: the window holds a pointer to it
-  (`ScoutingActions::over_table`), and the pico C ABI keeps the one table in the library's static
-  memory, held by one window at a time. A window that finds it held by another thread's window
-  waits on a condition variable the holder signals when it lets go, at most its own budget
-  (`Condvar::wait_timeout_ms` of `wz-capi-port`), and runs on what is left; a budget spent
-  waiting is a window nobody answered (`Z_OK` with no Hello, or the open's
-  `_Z_ERR_SCOUT_NO_RESULTS`), so no scout fails because another thread scouts. A scout asked on
-  the holding thread, from inside a scout's callback, is refused at once with
-  `ZEXT_ERR_SCOUT_REENTERED`. The holder's mutex and condition variable are the kernel's, made
-  by the first scout of the process (U11's kernel objects). The Rust
+  The window holds a pointer to the table (`ScoutingActions::over_table`), and the pico C ABI
+  lays the table and the window's read buffer in storage lent for the scout's call alone
+  (`window::storage` in `crates/wz-capi-pico/src/scout.rs`): `z_scout`'s own frame, or memory
+  the program lends `zext_scout_in`. The library keeps no table of its own, so no image carries a
+  scout's memory past a scout, and two scouts, on two threads or one asked from inside another's
+  callback, run over two storages and wait for nothing (`docs/design/zext-close-scout-channel-loss.md`,
+  2). The Rust
   preset's window (`ScoutingActions::new`, the tokio engine) keeps zenoh's collection on the
   heap, with no bound. A cooperative window allocates nothing: its state (`ScoutingActions`)
   lies in the place it is built in beside its machine, which reaches it by pointer and not

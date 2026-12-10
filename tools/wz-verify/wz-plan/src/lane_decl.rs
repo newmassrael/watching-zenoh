@@ -3,15 +3,34 @@
 //! The lane declaration `scripts/lib/lanes.toml` (`lane_decl.py`) and the one-line TOML reader
 //! it is read with (`wz_config.read_decl_toml`).
 
+use crate::row_table;
 use std::sync::OnceLock;
 use wz_corpus::glob_regex;
 use wz_corpus::py::{self, J};
 use wz_corpus::pyre::{self, Re};
 
 pub const DECL_PATH: &str = "scripts/lib/lanes.toml";
-pub const SCHEMA: &str = "wz-lanes/3";
+/// Every schema word of the declaration, oldest first, and the keys each one added.
+const ADDED: [(&str, &[&str]); 5] = [
+    (
+        "wz-lanes/1",
+        &[
+            "id", "fn", "class", "reason", "nondet", "decl", "packages", "legs",
+        ],
+    ),
+    ("wz-lanes/2", &["tier"]),
+    ("wz-lanes/3", &["sample", "sample_reason"]),
+    ("wz-lanes/4", &["cadence"]),
+    ("wz-lanes/5", &["cadence_reason"]),
+];
+pub const SCHEMA: &str = ADDED[ADDED.len() - 1].0;
 pub const CLASSES: [&str; 3] = ["D", "E", "S"];
 pub const TIERS: [&str; 2] = ["presubmit", "postsubmit"];
+/// Which hosted run judges a lane on main: the push run, the change run asked at each commit, or
+/// the night alone.
+pub const CADENCES: [&str; 3] = ["push", "change", "nightly"];
+/// The cadences of `wz-lanes/4`, before the change runs.
+const CADENCES_4: [&str; 2] = ["push", "nightly"];
 pub const NONDET: [&str; 5] = [
     "wall-clock",
     "host-buffers",
@@ -23,19 +42,22 @@ pub const NONDET: [&str; 5] = [
 pub const DEFAULT_SAMPLE: (i64, i64) = (5, 5);
 /// The most runs one sample may ask: the stress sample of a quarantine release (RFC 0001 8.3).
 pub const MAX_SAMPLE_RUNS: i64 = 60;
-const KEYS: [&str; 11] = [
-    "id",
-    "fn",
-    "class",
-    "reason",
-    "nondet",
-    "decl",
-    "packages",
-    "legs",
-    "tier",
-    "sample",
-    "sample_reason",
-];
+
+/// `lane_decl._rules`: the keys, the cadences and whether a nightly lane must say why, of the
+/// schema word `schema`; the newest word's for a word this reader does not know.
+fn rules(schema: Option<&str>) -> (Vec<&'static str>, &'static [&'static str], bool) {
+    let at = ADDED
+        .iter()
+        .position(|(word, _)| Some(*word) == schema)
+        .unwrap_or(ADDED.len() - 1);
+    let keys = ADDED[..=at]
+        .iter()
+        .flat_map(|(_, k)| k.iter().copied())
+        .collect();
+    let newest = at == ADDED.len() - 1;
+    let cadences: &'static [&'static str] = if newest { &CADENCES } else { &CADENCES_4 };
+    (keys, cadences, newest)
+}
 
 /// One `[[lane]]` entry that reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,6 +75,10 @@ pub struct LaneDecl {
     /// (runs, passes) as the entry declares it; None when it declares none.
     pub sample: Option<(i64, i64)>,
     pub sample_reason: String,
+    /// "push" when the entry declares none.
+    pub cadence: String,
+    /// Why no change run can judge a nightly lane; "" for any other.
+    pub cadence_reason: String,
 }
 
 /// `lane_decl.sample_rule`: the sample an S lane is judged by, what it declares or
@@ -126,6 +152,63 @@ fn is_dict(v: &J) -> bool {
     matches!(v, J::Dict(_))
 }
 
+/// `wz_config._string_array_lines`: the strings of the array whose `[` opens on line `opened`
+/// (1-based), `first` being what follows the `[` there, and the line of the `]` that closes it:
+/// strings parted by commas, as many to a line as the lines hold, the last comma there or not.
+fn string_array_lines(
+    lines: &[&str],
+    opened: usize,
+    first: &str,
+) -> Result<(Vec<String>, usize), String> {
+    static ITEM: OnceLock<Re> = OnceLock::new();
+    let item_re = ITEM.get_or_init(|| Re::new(r#"\s*("(?:[^"\\\n]|\\.)*")\s*(,?)"#, pyre::NONE));
+    let mut items = vec![];
+    let mut parted = true;
+    for number in opened..=lines.len() {
+        let text = py::strip(if number == opened {
+            first
+        } else {
+            lines[number - 1]
+        });
+        let mut at = 0;
+        while at < text.len() {
+            if text[at..].starts_with(']') {
+                let after = py::strip(&text[at + 1..]);
+                if !after.is_empty() {
+                    return Err(format!(
+                        "line {number}: something follows the `]` that closes an array: {}",
+                        py::py_repr_str(after)
+                    ));
+                }
+                return Ok((items, number));
+            }
+            let Some(m) = item_re.match_(&text[at..]) else {
+                return Err(format!(
+                    "line {number}: an element of an array that runs over lines is a string: {}",
+                    py::py_repr_str(&text[at..])
+                ));
+            };
+            if !parted {
+                return Err(format!(
+                    "line {number}: no comma parts this element from the one before it"
+                ));
+            }
+            let item: String = serde_json::from_str(m.g(1)).map_err(|_| {
+                format!("line {number}: an element of an array that runs over lines is a string")
+            })?;
+            items.push(item);
+            parted = m.g(2) == ",";
+            at += m.end();
+            while let Some(c) = text[at..].chars().next().filter(|c| c.is_whitespace()) {
+                at += c.len_utf8();
+            }
+        }
+    }
+    Err(format!(
+        "line {opened}: an array that runs over lines is never closed"
+    ))
+}
+
 /// `wz_config.read_decl_toml`: the shapes it reads, refused by line number otherwise.
 pub fn read_decl_toml(text: &str) -> Result<J, String> {
     static RES: OnceLock<[Re; 6]> = OnceLock::new();
@@ -147,6 +230,7 @@ pub fn read_decl_toml(text: &str) -> Result<J, String> {
     });
     let [header_re, sub_re, key_re, pair_re, oneline_re, inline_re] = res;
     let kv_re = Re::new(r"\s*([A-Za-z0-9_-]+)\s*=\s*(-?[0-9]+)\s*", pyre::NONE);
+    let literal_re = Re::new(r"'[^'\n]*'", pyre::NONE);
     let mut root = J::Dict(vec![]);
     let mut table: Vec<Step> = vec![];
     let lines = py::splitlines(text);
@@ -258,6 +342,8 @@ pub fn read_decl_toml(text: &str) -> Result<J, String> {
             return Err(format!(
                 "line {number}: a ''' string opens a line of its own"
             ));
+        } else if literal_re.fullmatch(rest).is_some() {
+            J::Str(rest[1..rest.len() - 1].to_string())
         } else if rest.starts_with('{') {
             let bad = || {
                 format!("line {number}: an inline table is bare keys to integers, each once, on one line")
@@ -283,9 +369,21 @@ pub fn read_decl_toml(text: &str) -> Result<J, String> {
             }
             inline
         } else {
-            let parsed: serde_json::Value = serde_json::from_str(rest).map_err(|_| {
-                format!("line {number}: value is not a one-line string, integer, boolean or string array")
-            })?;
+            let parsed: serde_json::Value = match serde_json::from_str(rest) {
+                Ok(parsed) => parsed,
+                Err(_) if rest.starts_with('[') => {
+                    let (items, closed) = string_array_lines(&lines, number, &rest[1..])?;
+                    number = closed;
+                    serde_json::Value::Array(
+                        items.into_iter().map(serde_json::Value::String).collect(),
+                    )
+                }
+                Err(_) => {
+                    return Err(format!(
+                        "line {number}: value is not a one-line string, integer, boolean or array"
+                    ))
+                }
+            };
             let value = J::from_serde(&parsed);
             let ok = match &parsed {
                 serde_json::Value::Bool(_) | serde_json::Value::String(_) => true,
@@ -351,9 +449,11 @@ pub fn parse(text: &str) -> (Vec<LaneDecl>, Vec<String>) {
         }
     };
     let mut findings = vec![];
-    if doc.get("schema").and_then(J::as_str) != Some(SCHEMA) {
+    let schema = doc.get("schema").and_then(J::as_str);
+    if schema != Some(SCHEMA) {
         findings.push(format!("FIELD {DECL_PATH}: schema is not {SCHEMA}"));
     }
+    let (keys, cadences, reasoned) = rules(schema);
     let raw = match doc.get("lane") {
         Some(J::List(items)) if !items.is_empty() => items.clone(),
         _ => {
@@ -373,7 +473,7 @@ pub fn parse(text: &str) -> (Vec<LaneDecl>, Vec<String>) {
         let id = get("id").and_then(J::as_str).map(str::to_string);
         let lane = id.clone().unwrap_or_else(|| format!("#{n}"));
         let mut bad = false;
-        if fields.iter().any(|(k, _)| !KEYS.contains(&k.as_str())) {
+        if fields.iter().any(|(k, _)| !keys.contains(&k.as_str())) {
             bad = true;
         }
         if !id.as_deref().is_some_and(|i| id_re.match_(i).is_some()) {
@@ -468,6 +568,28 @@ pub fn parse(text: &str) -> (Vec<LaneDecl>, Vec<String>) {
         if cls_word == "S" && tier == "presubmit" {
             bad = true;
         }
+        let cadence = match get("cadence") {
+            None => "push".to_string(),
+            Some(J::Str(s)) if cadences.contains(&s.as_str()) => s.clone(),
+            Some(_) => {
+                bad = true;
+                "push".to_string()
+            }
+        };
+        let cadence_reason = match get("cadence_reason") {
+            None => String::new(),
+            Some(J::Str(s)) => s.clone(),
+            Some(_) => {
+                bad = true;
+                String::new()
+            }
+        };
+        if reasoned && cadence == "nightly" && py::strip(&cadence_reason).is_empty() {
+            bad = true;
+        }
+        if cadence != "nightly" && !cadence_reason.is_empty() {
+            bad = true;
+        }
         let sample_reason = match get("sample_reason") {
             None => String::new(),
             Some(J::Str(s)) => s.clone(),
@@ -524,13 +646,15 @@ pub fn parse(text: &str) -> (Vec<LaneDecl>, Vec<String>) {
             tier,
             sample,
             sample_reason,
+            cadence,
+            cadence_reason,
         });
     }
     (out, findings)
 }
 
-/// `lane_decl.canonical`: the entry as a lane's key holds it. The tier is left out: it says when
-/// a lane runs, not what it judges. So is the sample: an S lane's receipts are never reused.
+/// `lane_decl.canonical`: the entry as a lane's key holds it. The tier and the cadence are left
+/// out: they say when a lane runs, not what it judges. So is the sample: an S lane's receipts are never reused.
 pub fn canonical(entry: &LaneDecl) -> J {
     J::Dict(vec![
         ("id".into(), J::s(&entry.id)),
@@ -544,26 +668,28 @@ pub fn canonical(entry: &LaneDecl) -> J {
     ])
 }
 
-/// `lane_decl.leg_packages`: the package of every row of a `LEGS=( ... )` table.
+/// `lane_decl.leg_packages`: the package of every leg of a table of legs, in key order, as
+/// [`row_table::legs`] reads it; of a shell `LEGS=( ... )` table, the table of a tree from
+/// before the row tables, in its order. Why where the text is neither, or a shell row has fewer
+/// than three fields.
 pub fn leg_packages(text: &str) -> Result<Vec<String>, String> {
-    static RES: OnceLock<[Re; 2]> = OnceLock::new();
-    let [table_re, join_re] = RES.get_or_init(|| {
-        [
-            Re::new(r"(?m)^LEGS=\($(.*?)^\)$", pyre::S),
-            Re::new(r"\\\n", pyre::NONE),
-        ]
-    });
-    let Some(m) = table_re.search(text) else {
-        return Err("no `LEGS=( ... )` table".into());
+    static SHELL: OnceLock<Re> = OnceLock::new();
+    let shell = SHELL.get_or_init(|| Re::new(r"^LEGS=\($(.*?)^\)$", pyre::MS));
+    let Some(m) = shell.search(text) else {
+        return Ok(row_table::legs(&row_table::parse(text)?)?
+            .into_iter()
+            .map(|leg| leg.package)
+            .collect());
     };
+    let rows = m.g(1).replace("\\\n", "");
     let mut out = vec![];
-    for line in py::splitlines(&join_re.sub_str(m.g(1), "")) {
+    for line in py::splitlines(&rows) {
         let row = py::strip(line);
         if !row.starts_with('"') {
             continue;
         }
-        let last = row.rfind('"').expect("a quote");
-        let inner = if last >= 1 { &row[1..last] } else { "" };
+        let end = row.rfind('"').unwrap_or(0);
+        let inner = if end >= 1 { &row[1..end] } else { "" };
         let fields: Vec<&str> = inner.split('|').collect();
         if fields.len() < 3 || fields[0].is_empty() {
             return Err(format!("a LEGS row of fewer than three fields: {row}"));
@@ -578,12 +704,12 @@ mod tests {
     use super::*;
 
     const GOOD: &str = concat!(
-        "schema = \"wz-lanes/3\"\n\n",
+        "schema = \"wz-lanes/5\"\n\n",
         "[[lane]]\nid = \"C1\"\nfn = \"layer_c1_x\"\nclass = \"D\"\ntier = \"presubmit\"\npackages = [\"crates:*\"]\n\n",
         "[[lane]]\nid = \"E\"\nfn = \"layer_e_y\"\nclass = \"E\"\nreason = \"zenohd of the machine\"\n",
         "decl = [\"deploy/**\"]\nlegs = \"scripts/lib/t.sh\"\n\n",
         "[[lane]]\nid = \"M\"\nfn = \"layer_m_z\"\nclass = \"S\"\ntier = \"postsubmit\"\nreason = \"multicast\"\nnondet = [\"interfaces\"]\n",
-        "sample = { runs = 5, passes = 5 }\n",
+        "sample = { runs = 5, passes = 5 }\ncadence = \"nightly\"\ncadence_reason = \"one run is 5 h (run 1)\"\n",
     );
 
     fn ids(text: &str) -> Vec<String> {
@@ -634,7 +760,26 @@ mod tests {
                 "FIELD",
             ),
             (GOOD.replace("id = \"E\"", "id = \"C1\""), "DUPLICATE"),
-            (GOOD.replace("\"wz-lanes/3\"", "\"wz-lanes/2\""), "FIELD"),
+            (GOOD.replace("\"wz-lanes/5\"", "\"wz-lanes/4\""), "FIELD"),
+            (
+                GOOD.replace("cadence_reason = \"one run is 5 h (run 1)\"\n", ""),
+                "FIELD",
+            ),
+            (
+                GOOD.replace("cadence = \"nightly\"", "cadence = \"change\""),
+                "FIELD",
+            ),
+            (
+                GOOD.replace(
+                    "cadence_reason = \"one run is 5 h (run 1)\"",
+                    "cadence_reason = 5",
+                ),
+                "FIELD",
+            ),
+            (
+                GOOD.replace("cadence = \"nightly\"", "cadence = \"weekly\""),
+                "FIELD",
+            ),
             (
                 GOOD.replace("tier = \"presubmit\"", "tier = \"nightly\""),
                 "FIELD",
@@ -705,14 +850,106 @@ mod tests {
         assert_eq!(sample_rule(&entries[1]), None);
         // Red if `canonical` puts the sample in the key.
         assert_eq!(canonical(&entries[2]), canonical(&widened[2]));
+        // Red if the declared cadence is dropped, or an absent one is read as anything but push.
+        let cadences: Vec<&str> = entries.iter().map(|e| e.cadence.as_str()).collect();
+        assert_eq!(cadences, vec!["push", "push", "nightly"]);
+        // Red if `canonical` puts the cadence in the key.
+        let mut daily = entries[2].clone();
+        daily.cadence = "push".to_string();
+        assert_eq!(canonical(&entries[2]), canonical(&daily));
+        // Red if a lane that gates a landing is refused the change runs: the fleet judges it at
+        // the landing whatever the hosted cadence.
+        let (gating, found) = parse(&GOOD.replace(
+            "tier = \"presubmit\"",
+            "tier = \"presubmit\"\ncadence = \"change\"",
+        ));
+        assert!(found.is_empty(), "{found:?}");
+        assert_eq!(
+            (gating[0].tier.as_str(), gating[0].cadence.as_str()),
+            ("presubmit", "change")
+        );
+        // Red if a nightly lane's reason is dropped, or put in the key.
+        assert!(entries[2].cadence_reason.starts_with("one run is"));
+        let mut unexplained = entries[2].clone();
+        unexplained.cadence_reason = String::new();
+        assert_eq!(canonical(&entries[2]), canonical(&unexplained));
         assert_eq!(
             ids(&GOOD.replace("class = \"D\"", "class = \"X\"")),
             vec!["E", "M"]
         );
-        let legs = "x\nLEGS=(\n    # a comment\n    \"wz-a|hook|f1,\\\n        f2|filt\"\n    \"wz-b|lane||\"\n)\n";
+        let legs = "# legs\n\n\"wz-a:filt:1\" = \"wz-a|hook|filt|\"\n\"wz-a:filt:1 f1\" = \"\"\n\"wz-a:filt:1 f2\" = \"\"\n\"wz-b:f:0\" = \"wz-b|lane|f|\"\n";
+        // Red if the legs are read in another form than the row table's, or out of key order.
         assert_eq!(leg_packages(legs).unwrap(), vec!["wz-a", "wz-b"]);
-        assert!(leg_packages("LEGS=(\n    \"wz-a|hook\"\n)\n").is_err());
+        assert!(leg_packages("# h\n\n\"wz-a:*:0\" = \"wz-a|hook\"\n").is_err());
         assert!(leg_packages("no table\n").is_err());
+    }
+
+    /// A tree keeps the declaration it was written in; each entry is read by the rules of the
+    /// schema word the file states. Red if an older word is read by the newest rules, which
+    /// leave out every nightly lane of a wz-lanes/4 tree for want of a reason.
+    #[test]
+    fn lane_decl_reads_an_older_word_by_its_own_rules() {
+        let old4 = GOOD
+            .replace("\"wz-lanes/5\"", "\"wz-lanes/4\"")
+            .replace("cadence_reason = \"one run is 5 h (run 1)\"\n", "");
+        let (past, found) = parse(&old4);
+        assert_eq!(
+            found,
+            vec!["FIELD scripts/lib/lanes.toml: schema is not wz-lanes/5"]
+        );
+        assert_eq!(ids(&old4), vec!["C1", "E", "M"]);
+        assert_eq!(past[2].cadence, "nightly");
+        let (entries, _) = parse(GOOD);
+        let keys = |e: &[LaneDecl]| e.iter().map(canonical).collect::<Vec<_>>();
+        assert_eq!(keys(&past), keys(&entries));
+        for broken in [
+            old4.replace("cadence = \"nightly\"", "cadence = \"change\""),
+            old4.replace(
+                "cadence = \"nightly\"",
+                "cadence = \"nightly\"\ncadence_reason = \"r\"",
+            ),
+            old4.replace("\"wz-lanes/4\"", "\"wz-lanes/3\""),
+            old4.replace("\"wz-lanes/4\"", "\"wz-lanes/2\"")
+                .replace("cadence = \"nightly\"\n", ""),
+            old4.replace("\"wz-lanes/4\"", "\"wz-lanes/1\"")
+                .replace("cadence = \"nightly\"\n", "")
+                .replace("sample = { runs = 5, passes = 5 }\n", ""),
+        ] {
+            let (got, found) = parse(&broken);
+            assert!(!got.iter().any(|e| e.id == "M"), "{broken}");
+            assert!(
+                found.contains(&"FIELD scripts/lib/lanes.toml: lane M".to_string()),
+                "{found:?}"
+            );
+        }
+        let first = concat!(
+            "schema = \"wz-lanes/1\"\n\n[[lane]]\nid = \"C1\"\nfn = \"layer_c1_x\"\nclass = \"D\"\npackages = [\"crates:*\"]\n\n",
+            "[[lane]]\nid = \"M\"\nfn = \"layer_m_z\"\nclass = \"S\"\nreason = \"multicast\"\nnondet = [\"interfaces\"]\n",
+        );
+        let (got, found) = parse(first);
+        let read: Vec<(&str, &str, &str)> = got
+            .iter()
+            .map(|e| (e.id.as_str(), e.tier.as_str(), e.cadence.as_str()))
+            .collect();
+        assert_eq!(read, vec![("C1", "", "push"), ("M", "", "push")]);
+        assert_eq!(found.len(), 1);
+        // A word this reader does not know is read by the newest rules, and refused.
+        let (got, found) = parse(&GOOD.replace("\"wz-lanes/5\"", "\"wz-lanes/9\""));
+        assert_eq!(got.len(), 3);
+        assert_eq!(
+            found,
+            vec!["FIELD scripts/lib/lanes.toml: schema is not wz-lanes/5"]
+        );
+    }
+
+    /// The legs a tree from before the row tables names are a shell `LEGS=( ... )` table. Red
+    /// if that table is no longer read, which leaves its lane without its legs' packages.
+    #[test]
+    fn lane_decl_reads_a_shell_legs_table() {
+        let shell = "x\nLEGS=(\n    # a comment\n    \"wz-a|hook|f1,\\\n        f2|filt\"\n    \"wz-b|lane||\"\n)\n";
+        assert_eq!(leg_packages(shell).unwrap(), vec!["wz-a", "wz-b"]);
+        assert!(leg_packages("LEGS=(\n    \"wz-a|hook\"\n)\n").is_err());
+        assert!(leg_packages("LEGS=(\n    \"\n)\n").is_err());
     }
 
     #[test]
@@ -736,5 +973,28 @@ mod tests {
                 .and_then(|w| w.get("b"))
                 == Some(&J::Int(-2))
         );
+    }
+
+    /// The shapes bx.toml writes that the floor's reader reads: a one-line literal string (a
+    /// tool's `version_pattern`) and an array of strings that runs over lines. Turned red by a
+    /// reader that refuses either, which keys every lane by every tool table.
+    #[test]
+    fn lane_decl_toml_reader_reads_a_literal_string_and_an_array_over_lines() {
+        let doc = read_decl_toml(
+            "[tools.a]\nversion_pattern = '^A=\"([0-9.]+)\"'\npaths = [\n    \"x\", \"y\",\n    \"z\"\n]\nn = 1\n",
+        )
+        .unwrap();
+        let a = doc.get("tools").and_then(|t| t.get("a")).unwrap();
+        assert_eq!(a.get("version_pattern"), Some(&J::s("^A=\"([0-9.]+)\"")));
+        assert_eq!(a.get("paths"), Some(&J::strs(["x", "y", "z"])));
+        assert_eq!(
+            a.get("n"),
+            Some(&J::Int(1)),
+            "the line after the array is read"
+        );
+        assert!(read_decl_toml("p = [\"x\" \"y\"]\n").is_err());
+        assert!(read_decl_toml("p = [\n\"x\",\n").is_err());
+        assert!(read_decl_toml("p = [\n\"x\"\n] y\n").is_err());
+        assert!(read_decl_toml("p = 'it''s'\n").is_err());
     }
 }

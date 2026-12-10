@@ -1,0 +1,62 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The release DLL of a Windows package against zenoh-pico built as the same build on this runner,
+# held to the width's row of the ceiling (deploy/pico_host_ceiling.json, docs/upstream-parity.md
+# D9), which only refuses growth: the release DLL carries wz's own doors and has no win target (D9
+# rule 10). The Platform workflow's `package-windows` runs it on wz's own package of each width,
+# `package-windows-single-thread` on the single-threaded library of each, by that arm's rows,
+# and `package-windows-pinned-library` on the package a pinning repository builds under its own
+# library name, so a package of another name is graded by this step and by the row wz's is: the
+# plan and the judge read the library from the package's manifest, and the case from its build.
+#
+# The plan derives the reference from the package's own manifest; the reference is built from an
+# archive of the pinned submodule, as a Windows host given the same plan by hand builds it, and
+# linked by the pinned Rust toolchain's lld-link, the linker the release DLL is linked with; the
+# judge reads both DLLs and grades the ratio. A finding, an unfilled row or a ratio over its ratchet
+# fails the step. The caller checks the repository out with its submodules and has run
+# `pico-windows-package` first, whose toolchain this step's rustc is. The reading is left in
+# `$RUNNER_TEMP/pico-size-<arch>/reading`, where the caller's `--size-features` step reads it.
+name: pico release DLL size ceiling on Windows
+description: Hold a Windows package's release DLL to its width's row of the ceiling against zenoh-pico built as the same build
+inputs:
+  arch:
+    description: The width of Windows (`x64` or `x86`) of the package, as `pico_windows_package.py --arch` takes it
+    required: true
+  directory:
+    description: The directory `pico-windows-package` left the package in (its `directory` output), holding the one zip of the width
+    required: true
+runs:
+  using: composite
+  steps:
+    # The plan and the judge read the package's build with the pinned Kconfig interpreter.
+    - name: The pinned Kconfig interpreter
+      uses: ./.github/actions/kconfig-interpreter
+
+    - name: the release DLL against zenoh-pico built as the same build, held to its ceiling row
+      shell: bash
+      env:
+        WZ_PACKAGE_ARCH: ${{ inputs.arch }}
+        WZ_PACKAGE_OUT: ${{ inputs.directory }}
+      run: |
+        out="$(cygpath -u "$WZ_PACKAGE_OUT")"
+        set -- "$out"/*-windows-"$WZ_PACKAGE_ARCH"-*.zip
+        if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
+          echo "pico-size-ceiling on Windows $WZ_PACKAGE_ARCH: the build left no single zip in $out: FAIL" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit 1
+        fi
+        zip="$(cygpath -w "$1")"
+        work="$(cygpath -u "$RUNNER_TEMP")/pico-size-$WZ_PACKAGE_ARCH"
+        rm -rf "$work"
+        mkdir -p "$work"
+        python scripts/lib/pico_windows_package.py --size-plan "$zip" "$(cygpath -w "$work/plan.json")"
+        git -C vendor/zenoh-pico archive --format=zip --prefix=zenoh-pico/ -o "$(cygpath -w "$work/zenoh-pico.zip")" HEAD
+        sysroot="$(cygpath -u "$(rustc --print sysroot)")"
+        host="$(rustc -vV | sed -n 's/^host: //p')"
+        linker="$sysroot/lib/rustlib/$host/bin/gcc-ld/lld-link.exe"
+        if [ ! -f "$linker" ]; then
+          echo "pico-size-ceiling on Windows $WZ_PACKAGE_ARCH: the Rust toolchain ships no $linker: FAIL" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit 1
+        fi
+        powershell -NoProfile -ExecutionPolicy Bypass -File scripts/host-bench/windows/size_ceiling.ps1 -Plan "$(cygpath -w "$work/plan.json")" -PicoSource "$(cygpath -w "$work/zenoh-pico.zip")" -Linker "$(cygpath -w "$linker")" -Work "$(cygpath -w "$work/build")" -Out "$(cygpath -w "$work/reading")"
+        python scripts/lib/pico_windows_package.py --size-judge "$zip" "$(cygpath -w "$work/reading")"

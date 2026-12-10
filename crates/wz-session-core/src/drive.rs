@@ -152,6 +152,18 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
             return outcome;
         }
     }
+    // An Init that passed the judgement with no step awaiting it (outside the establishment: one
+    // that reaches an established session under `handshake-stray-message = fail`) is no
+    // negotiation. It is handed to the machine as before, which takes it in no step, and nothing
+    // below reads it: none of its facts is recorded and none of its extensions merged (the patch
+    // level, the region, lowlatency, QoS, compression, shared memory, authentication, multilink),
+    // so a session past its establishment keeps what it negotiated. Every Init that goes on is the
+    // one its step awaits (`handshake_stray::judge` passes another only where none is awaited).
+    #[cfg(feature = "codec-init-body")]
+    if matches!(facts, crate::inbound::ControlFacts::Init(_)) && awaited.is_none() {
+        *to_engine = Some(event);
+        return DriverLoopOutcome::AdvancedFsm;
+    }
     // The peer's chain is read once for every reader below: its patch level and its region
     // identity off an Init as one walk answers them (some for every Init; a chain read where it
     // lies answers what the walk of its read found), and, for the readers of a slice of owned
@@ -349,15 +361,42 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
         }
     }
     // The Init the step takes, admitted, is recorded here and nowhere else: the peer's zid, role
-    // and sizing caps the checks and the effects below read. An Init outside the step the machine
-    // is in (a repeat under `handshake-stray-message = ignore`, one that reaches a session past
-    // its establishment) records nothing, as the machine takes nothing from it.
+    // and sizing caps the checks and the effects below read, with its region and its patch level.
+    // An Init outside the step the machine is in returned above, so this is the step's own.
+    //
+    // R311y578 — take the `min(local, peer)` protocol PATCH
+    // level off every admitted Init frame (zenoh-pico
+    // `transport.c:237-241` runs the same cap on both sides).
+    // wz has emitted its own patch ext since R121f1 and never
+    // read the peer's; the negotiated level is the sole gate
+    // on the Fragment chain-boundary markers, so a session
+    // that never took it can only ever leave them off.
+    // R2539 — admit the peer's `0x8` REGION-NAME identity off
+    // every admitted Init, and REFUSE a present-but-malformed
+    // one. Upstream validates on receipt in both roles
+    // (`io/zenoh-transport/src/unicast/establishment/ext/region_name.rs`
+    // @ `fn recv_init_syn`,
+    // @ `fn recv_init_ack`, each `ext.map(ext_to_name)
+    // .transpose()?`), so an empty, over-long or non-UTF-8 value
+    // propagates an error out of the FSM rather than reading as
+    // "no region". It is an EXTENSION failure, so it leaves
+    // through `establishment.ext_rejected` (GENERIC) like the
+    // patch above rather than `framing.error` (INVALID).
+    //
+    // Placed before the patch `min()` for the same reason that
+    // one sits after its own reject: a refused Init must not have
+    // its other extensions merged into the session first.
+    //
+    // The region is judged before anything of the Init is recorded, and what is recorded is
+    // recorded in one hold of the facts (`SessionLinkActions::admit_init_with`).
     #[cfg(feature = "codec-init-body")]
-    if matches!(facts, crate::inbound::ControlFacts::Init(_))
-        && awaited.is_some()
-        && facts.handshake_message() == awaited
+    if let (crate::inbound::ControlFacts::Init(init), Some(region), Some(patch)) =
+        (facts, peer_region, peer_patch)
     {
-        actions.admit_init(facts);
+        if !actions.admit_init_with(init, region, patch) {
+            *to_engine = Some(E::EstablishmentExtRejected);
+            return DriverLoopOutcome::InitRegionRejected;
+        }
     }
     // R2772 — REBUILD the acceptor's negotiated state from the
     // cookie the peer just echoed. This is the half that makes the
@@ -449,35 +488,6 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     }) = facts
     {
         actions.admit_open_syn(*lease, *initial_sn);
-    }
-    // R311y578 — take the `min(local, peer)` protocol PATCH
-    // level off every admitted Init frame (zenoh-pico
-    // `transport.c:237-241` runs the same cap on both sides).
-    // wz has emitted its own patch ext since R121f1 and never
-    // read the peer's; the negotiated level is the sole gate
-    // on the Fragment chain-boundary markers, so a session
-    // that never took it can only ever leave them off.
-    // R2539 — admit the peer's `0x8` REGION-NAME identity off
-    // every admitted Init, and REFUSE a present-but-malformed
-    // one. Upstream validates on receipt in both roles
-    // (`io/zenoh-transport/src/unicast/establishment/ext/region_name.rs`
-    // @ `fn recv_init_syn`,
-    // @ `fn recv_init_ack`, each `ext.map(ext_to_name)
-    // .transpose()?`), so an empty, over-long or non-UTF-8 value
-    // propagates an error out of the FSM rather than reading as
-    // "no region". It is an EXTENSION failure, so it leaves
-    // through `establishment.ext_rejected` (GENERIC) like the
-    // patch above rather than `framing.error` (INVALID).
-    //
-    // Placed before the patch `min()` for the same reason that
-    // one sits after its own reject: a refused Init must not have
-    // its other extensions merged into the session first.
-    #[cfg(feature = "codec-init-body")]
-    if let (Some(region), Some(patch)) = (peer_region, peer_patch) {
-        if !actions.admit_init_region_and_patch(region, patch) {
-            *to_engine = Some(E::EstablishmentExtRejected);
-            return DriverLoopOutcome::InitRegionRejected;
-        }
     }
     // transport-lowlatency — AND the peer's lowlatency offer into
     // the session capability on every admitted Init frame (zenoh
@@ -689,10 +699,16 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
         }
     }
     // The node's say on the link, asked while it is still being established
-    // ([`crate::link_admission::LinkAdmission`]). Upstream decides a second link to a
-    // held node here and not after the handshake: the acceptor before its OpenAck is
-    // sent, the initiator before its OpenSyn and again before it takes the OpenAck
-    // (`io/zenoh-transport/src/unicast/manager.rs` @ `init_transport_unicast`). A link
+    // ([`crate::link_admission::LinkAdmission`]). The acceptor is asked before its OpenAck
+    // is sent, as upstream asks it (`io/zenoh-transport/src/unicast/establishment/accept.rs`
+    // @ `Do not send the OpenAck right now since we might still incur in MAX_LINKS error`).
+    // The initiator is asked before its OpenSyn and again before it takes the OpenAck,
+    // which upstream does not ask: it sends the OpenSyn on every InitAck from the node it
+    // expected (`io/zenoh-transport/src/unicast/establishment/open.rs` @
+    // `fsm.send_open_syn((&mut link_unicast, &mut state, osyn_in))`) and keeps two links
+    // that crossed in one transport. The initiator's questions are this node's extension
+    // for one face per zid: they keep a link either end admitted from being closed by the
+    // other, which the trait's documentation measures. A link
     // refused here has said nothing the application could see, whichever end
     // declared first, which is the whole of the difference from closing the
     // loser after both ends have admitted it. After the checks that name the peer,
@@ -806,6 +822,18 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
         *to_engine = Some(event);
         return DriverLoopOutcome::LinkRefused;
     }
+    // A Close at session scope on an established session closes its transport whole, which
+    // the face's departure tells apart from a link that is lost, as upstream does
+    // (`io/zenoh-transport/src/unicast/universal/rx.rs` @
+    // `fn handle_close(&self, link: &Link, _reason: u8, session: bool) -> ZResult<()> {`).
+    #[cfg(all(feature = "codec-close", feature = "transport-closed-whole"))]
+    if matches!(
+        facts,
+        crate::inbound::ControlFacts::Close { session: true, .. }
+    ) && actions.is_established()
+    {
+        actions.note_closed_whole();
+    }
     // A Close at session scope on an established session deletes the whole transport:
     // this link takes it as a peer Close, and the links beside it are told through the
     // session (see `SessionLinkActions::peer_deleted_transport`).
@@ -903,7 +931,9 @@ fn awaited_in(
 
 /// The two gates a decoded `Frame` passes before its payload is read, in the
 /// order the copying path has always run them: `Some` is the outcome of a frame
-/// that did not pass.
+/// that did not pass. Of one that passes, `follows` is set to whether the SN gate found it the
+/// next on its channel, one past the last `Frame` or `Fragment` it admitted there or the first
+/// it saw, rather than past a gap: zenoh-pico's `consecutive`, which a fragment is read under.
 ///
 /// - R311y215 / R2927 — a non-DEFAULT priority on a session that negotiated no
 ///   QoS is link-fatal (see [`crate::link::LostCause::UnknownPriority`]).
@@ -918,6 +948,7 @@ fn awaited_in(
 fn refuse_frame<R: SessionRuntime, T: TimeSource>(
     actions: &SessionLinkActions<R, T>,
     to_engine: &mut Option<crate::session_fsm_unicast::SessionFsmUnicastEvent>,
+    follows: &mut bool,
     head: crate::peer_rx::RxHead,
 ) -> Option<DriverLoopOutcome> {
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
@@ -927,15 +958,16 @@ fn refuse_frame<R: SessionRuntime, T: TimeSource>(
             crate::link::LostCause::UnknownPriority,
         ));
     }
-    refuse_by_sn(actions, to_engine, head)
+    refuse_by_sn(actions, to_engine, follows, head)
 }
 
 /// What [`admit_head_in_place`] made of the head of a `Frame` or a `Fragment`.
 #[cfg(feature = "codec-frame")]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HeadAdmission {
-    /// The head passed both gates of [`refuse_frame`]: its payload is read.
-    Admitted,
+    /// The head passed both gates of [`refuse_frame`]: its payload is read. `follows` is whether
+    /// the SN gate found it the next on its channel.
+    Admitted { follows: bool },
     /// The SN gate dropped it: what follows its payload in the batch is read on.
     Dropped,
     /// Its link ended: nothing more of the unit is read.
@@ -974,8 +1006,9 @@ fn admit_head_in_place<
     note_rx_transport_message(actions);
     actions.stamp_rx_activity_at(received_ms);
     let mut to_engine = None;
-    let Some(refused) = refuse_frame(actions, &mut to_engine, head) else {
-        return HeadAdmission::Admitted;
+    let mut follows = false;
+    let Some(refused) = refuse_frame(actions, &mut to_engine, &mut follows, head) else {
+        return HeadAdmission::Admitted { follows };
     };
     if let Some(event) = to_engine {
         step_session(engine, event);
@@ -991,7 +1024,8 @@ fn admit_head_in_place<
 /// The per-(priority, reliable) conduit SN gate of a `Frame` or `Fragment`: `Some` is the outcome
 /// of a frame that did not pass.
 ///
-/// A stale, duplicate or reordered frame is [`DriverLoopOutcome::RxSnRejected`]. A frame that
+/// `follows` is set to whether the gate found the head the next on its channel. A stale,
+/// duplicate or reordered frame is [`DriverLoopOutcome::RxSnRejected`]. A frame that
 /// jumped forward on the RELIABLE channel passes, as upstream's does, unless the
 /// `reliable-gap-reconnect` policy reacts to it ([`crate::sn::reacts_to_gap`]): then the frames
 /// the jump skipped are lost for good on a channel that promises them, so the link ends as lost
@@ -1001,6 +1035,7 @@ fn admit_head_in_place<
 fn refuse_by_sn<R: SessionRuntime, T: TimeSource>(
     actions: &SessionLinkActions<R, T>,
     to_engine: &mut Option<crate::session_fsm_unicast::SessionFsmUnicastEvent>,
+    follows: &mut bool,
     head: crate::peer_rx::RxHead,
 ) -> Option<DriverLoopOutcome> {
     use crate::policy::ReliableGapReconnect as Mode;
@@ -1011,7 +1046,9 @@ fn refuse_by_sn<R: SessionRuntime, T: TimeSource>(
     let mode = actions.params.policy.reliable_gap_reconnect();
     // One judgement of the gate whatever the mode: a gap passes unless the mode reacts to it on
     // the reliable channel.
-    match actions.admit_rx_head(head) {
+    let verdict = actions.admit_rx_head(head);
+    *follows = verdict == RxAdmit::Accept;
+    match verdict {
         RxAdmit::Accept => None,
         RxAdmit::Stale => Some(DriverLoopOutcome::RxSnRejected {
             priority: head.priority,
@@ -1105,6 +1142,11 @@ pub enum Refused {
 #[cfg(feature = "codec-frame")]
 pub struct DatagramReader {
     resume: DatagramResume,
+    /// The batch a datagram of a session that compresses its batches inflated to, kept while
+    /// its dispatch stopped part-way: the link keeps the datagram, and the step lent it again
+    /// reads on in this batch, where `resume` notes, rather than inflating it again.
+    #[cfg(all(feature = "alloc", feature = "transport-compression"))]
+    inflated: Option<alloc::vec::Vec<u8>>,
 }
 
 #[cfg(feature = "codec-frame")]
@@ -1113,6 +1155,8 @@ impl DatagramReader {
     pub fn new() -> Self {
         Self {
             resume: DatagramResume::default(),
+            #[cfg(all(feature = "alloc", feature = "transport-compression"))]
+            inflated: None,
         }
     }
 
@@ -1323,27 +1367,33 @@ pub fn dispatch_datagram_in<
     let kept = false;
     account_datagram(unit, kept, reader, actions);
     #[cfg(all(feature = "alloc", feature = "transport-compression"))]
-    let inflated = match inflate_datagram(unit, actions, engine, on_event) {
+    let inflated = match batch_of(unit, kept, reader, actions, engine, on_event) {
         Ok(inflated) => inflated,
         Err(path) => return path,
     };
     // An inflated batch lies in a buffer of its own, no range of the frame.
     #[cfg(all(feature = "alloc", feature = "transport-compression"))]
-    let (unit, kept, frame) = match &inflated {
-        Some(batch) => (batch.as_slice(), false, UnitFrame::default()),
-        None => (unit, kept, frame),
+    let (unit, frame) = match &inflated {
+        Some(batch) => (batch.as_slice(), UnitFrame::default()),
+        None => (unit, frame),
     };
-    let DatagramReader { resume } = reader;
-    let path = dispatch_units(unit, resume, kept, on_event, |unit, from, on_event| {
-        let step = UnitStep {
-            resume: from,
-            may_stop: kept,
-            received_ms: now_ms,
-        };
-        dispatch_unit(unit, frame, step, actions, engine, &mut NoRouter, on_event)
-    });
+    let path = dispatch_units(
+        unit,
+        &mut reader.resume,
+        kept,
+        on_event,
+        |unit, from, on_event| {
+            let step = UnitStep {
+                resume: from,
+                may_stop: kept,
+                received_ms: now_ms,
+            };
+            dispatch_unit(unit, frame, step, actions, engine, &mut NoRouter, on_event)
+        },
+    );
     #[cfg(all(feature = "alloc", feature = "transport-compression"))]
-    if inflated.is_some() {
+    if let Some(batch) = inflated {
+        keep_batch(reader, batch);
         return DatagramPath::Inflated;
     }
     path
@@ -1361,6 +1411,42 @@ fn account_datagram<R: SessionRuntime, T: TimeSource>(
 ) {
     if !(kept && reader.resumes()) {
         account_bytes_in_place(datagram, actions);
+    }
+}
+
+/// The batch `unit` carries for a session that compresses its batches: the one `reader` kept from
+/// a dispatch of the same datagram that stopped part-way, where the link keeps it (`kept`), or
+/// else `unit` inflated ([`inflate_datagram`]). A batch kept from a datagram read to its end, or
+/// lent by a link that keeps none, is let go of.
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "alloc",
+    feature = "transport-compression"
+))]
+fn batch_of<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSink + ?Sized>(
+    unit: &[u8],
+    kept: bool,
+    reader: &mut DatagramReader,
+    actions: &SessionLinkActions<R, T>,
+    engine: &mut SessionEngine<R, T>,
+    on_event: &mut F,
+) -> Result<Option<alloc::vec::Vec<u8>>, DatagramPath> {
+    match reader.inflated.take() {
+        Some(batch) if kept && reader.resumes() => Ok(Some(batch)),
+        _ => inflate_datagram(unit, actions, engine, on_event),
+    }
+}
+
+/// Keep `batch`, the inflated batch a dispatch just read, with `reader` where the dispatch stopped
+/// part-way, for the step its link lends the datagram again; let go of it where it read to its end.
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "alloc",
+    feature = "transport-compression"
+))]
+fn keep_batch(reader: &mut DatagramReader, batch: alloc::vec::Vec<u8>) {
+    if reader.resumes() {
+        reader.inflated = Some(batch);
     }
 }
 
@@ -1501,7 +1587,7 @@ fn dispatch_unit<
     match read_unit(unit, actions) {
         Unit::Frame(head, payload_at) => {
             let (priority, reliable) = (head.priority(), head.reliable);
-            let (admitted, used, stopped) = frame_in_place(
+            let (dropped, used, stopped) = frame_in_place(
                 unit,
                 frame,
                 head,
@@ -1510,7 +1596,7 @@ fn dispatch_unit<
                 engine,
                 on_event,
             );
-            if admitted == HeadAdmission::Dropped {
+            if dropped {
                 stage.frame_dropped(actions, priority, reliable);
             }
             (DatagramPath::InPlace, used, stopped)
@@ -1629,7 +1715,10 @@ fn fragment_without_router<
         },
         received_ms,
     };
-    if admit_head_in_place(actions, engine, gates, on_event) == HeadAdmission::Admitted {
+    if matches!(
+        admit_head_in_place(actions, engine, gates, on_event),
+        HeadAdmission::Admitted { .. }
+    ) {
         on_event.event(crate::driver_loop::IterationEvent::Poll(
             &DriverLoopOutcome::SideEffectOnly,
         ));
@@ -1786,26 +1875,32 @@ fn dispatch_datagram_staged_in<
     // A compressed batch is inflated first and its units read where the inflated batch lies, as
     // [`dispatch_datagram`] reads them.
     #[cfg(all(feature = "alloc", feature = "transport-compression"))]
-    let inflated = match inflate_datagram(unit, actions, engine, on_event) {
+    let inflated = match batch_of(unit, kept, reader, actions, engine, on_event) {
         Ok(inflated) => inflated,
         Err(path) => return path,
     };
     #[cfg(all(feature = "alloc", feature = "transport-compression"))]
-    let (unit, kept, frame) = match &inflated {
-        Some(batch) => (batch.as_slice(), false, UnitFrame::default()),
-        None => (unit, kept, frame),
+    let (unit, frame) = match &inflated {
+        Some(batch) => (batch.as_slice(), UnitFrame::default()),
+        None => (unit, frame),
     };
-    let DatagramReader { resume } = reader;
-    let path = dispatch_units(unit, resume, kept, on_event, |unit, from, on_event| {
-        let step = UnitStep {
-            resume: from,
-            may_stop: kept,
-            received_ms: now_ms,
-        };
-        dispatch_unit(unit, frame, step, actions, engine, &mut *stage, on_event)
-    });
+    let path = dispatch_units(
+        unit,
+        &mut reader.resume,
+        kept,
+        on_event,
+        |unit, from, on_event| {
+            let step = UnitStep {
+                resume: from,
+                may_stop: kept,
+                received_ms: now_ms,
+            };
+            dispatch_unit(unit, frame, step, actions, engine, &mut *stage, on_event)
+        },
+    );
     #[cfg(all(feature = "alloc", feature = "transport-compression"))]
-    if inflated.is_some() {
+    if let Some(batch) = inflated {
+        keep_batch(reader, batch);
         return DatagramPath::Inflated;
     }
     path
@@ -1887,9 +1982,11 @@ where
 /// The admissible `Fragment` at the front of a unit, read into its face's buffer for its
 /// reliability from where it lies ([`dispatch_datagram_rejoining_in`]), in zenoh-pico's order: the
 /// channel's gates first, a fragment they drop clearing the channel's buffer; then the buffer's own
-/// checks (`FaceRejoin::fragment`), and the message a last fragment completes walked where the
-/// buffer holds it. A first fragment that finds no buffer free closes the session, as zenoh-pico
-/// drops a peer whose buffer it cannot allocate, rather than reading on past a lost message.
+/// checks (`FaceRejoin::fragment`), the first of which reads the SN gate's verdict of whether the
+/// fragment is the next on its channel, a `Frame` before it counted as zenoh-pico counts one; and
+/// the message a last fragment completes walked where the buffer holds it. A first fragment that
+/// finds no buffer free closes the session, as zenoh-pico drops a peer whose buffer it cannot
+/// allocate, rather than reading on past a lost message.
 // Cold and out of line, as `fragment_in_place` is: a datagram's unit is a Frame on the traffic's
 // path.
 #[cfg(feature = "reassembly")]
@@ -1933,28 +2030,27 @@ where
         },
         received_ms: step.received_ms,
     };
-    match admit_head_in_place(actions, engine, gates, on_event) {
-        HeadAdmission::Admitted => {}
+    let follows = match admit_head_in_place(actions, engine, gates, on_event) {
+        HeadAdmission::Admitted { follows } => follows,
         HeadAdmission::Dropped => {
             rejoin.clear_channel(reliable, priority);
             return (DatagramPath::FragmentInPlace, unit.len(), false);
         }
         HeadAdmission::Ended => return (DatagramPath::FragmentInPlace, unit.len(), false),
-    }
+    };
     on_event.fragment(crate::driver_loop::InPlaceFragment::of_head(
         unit, payload_at, &head,
     ));
     // What the handshake settled, read off the receive state the admitted Open wrote it in: the
-    // markers rule and the SN ring; and the session's configured message bound.
+    // markers rule; and the session's configured message bound.
     let fragment = FaceFragment {
         reliable,
-        sn,
+        follows,
         more,
         priority,
         markers: actions.rx_fragment_markers().then_some(markers),
         payload: unit.get(payload_at..).unwrap_or_default(),
     };
-    let ring = crate::sn::to_wire(actions.rx_ring());
     let max_bytes = actions.params.link_rx.max_message_size;
     // A rejoined message's records count nothing: its fragments were counted as they came.
     #[cfg(all(feature = "transport-stats", feature = "alloc"))]
@@ -1973,7 +2069,7 @@ where
     #[cfg(feature = "routing-namespace")]
     let face = face.with_admission(&mut admit);
     let mut dropped_by_decode = None;
-    let rejoined = rejoin.fragment(fragment, ring, max_bytes, |chain| {
+    let rejoined = rejoin.fragment(fragment, max_bytes, |chain| {
         dropped_by_decode = crate::driver_loop::walk_rejoined(
             chain,
             (reliable, sn, priority),
@@ -2299,8 +2395,8 @@ fn pass_over_records<F: crate::driver_loop::EventSink + ?Sized>(
         .map_or(payload.len(), |(read, _)| read)
 }
 
-/// The admissible `Frame` at the front of a unit, read where it lies: what the gates made of its
-/// head ([`admit_head_in_place`]), how far into the unit the read went, and whether it stopped
+/// The admissible `Frame` at the front of a unit, read where it lies: whether the SN gate dropped
+/// its head ([`admit_head_in_place`]), how far into the unit the read went, and whether it stopped
 /// before a record of the `Frame` because the host had no room for it (`may_stop`, a link that
 /// keeps its datagram). `read` names where the next record starts in a `Frame` an earlier step
 /// stopped in (its head was admitted then, and its records are read on from there) and when the
@@ -2314,7 +2410,7 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
     actions: &SessionLinkActions<R, T>,
     engine: &mut SessionEngine<R, T>,
     on_event: &mut F,
-) -> (HeadAdmission, usize, bool) {
+) -> (bool, usize, bool) {
     use crate::driver_loop::IterationEvent;
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
     let FrameRead {
@@ -2332,9 +2428,7 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
         ..
     } = head;
     // A resumed frame's head was admitted by the step that stopped in it.
-    let admitted = if resumed {
-        HeadAdmission::Admitted
-    } else {
+    if !resumed {
         let gates = HeadGates {
             head: crate::peer_rx::RxHead {
                 priority,
@@ -2343,24 +2437,24 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
             },
             received_ms,
         };
-        admit_head_in_place(actions, engine, gates, on_event)
-    };
-    match admitted {
-        HeadAdmission::Admitted => {}
-        // A frame the SN gate refused is dropped with its records, and the batch goes on behind
-        // them: a frame of the other reliability may follow it in the same batch. Upstream drains
-        // the refused frame's reader and reads on (`commons/zenoh-codec/src/transport/frame.rs` @
-        // `impl<R: BacktrackableReader> Drop for FrameReader<'_, R> {`).
-        HeadAdmission::Dropped => {
-            let end = records_at.saturating_add(pass_over_records(
-                actions.chain_rules(),
-                unit.get(records_at..).unwrap_or_default(),
-                on_event,
-            ));
-            return (admitted, end, false);
+        match admit_head_in_place(actions, engine, gates, on_event) {
+            HeadAdmission::Admitted { .. } => {}
+            // A frame the SN gate refused is dropped with its records, and the batch goes on
+            // behind them: a frame of the other reliability may follow it in the same batch.
+            // Upstream drains the refused frame's reader and reads on
+            // (`commons/zenoh-codec/src/transport/frame.rs` @
+            // `impl<R: BacktrackableReader> Drop for FrameReader<'_, R> {`).
+            HeadAdmission::Dropped => {
+                let end = records_at.saturating_add(pass_over_records(
+                    actions.chain_rules(),
+                    unit.get(records_at..).unwrap_or_default(),
+                    on_event,
+                ));
+                return (true, end, false);
+            }
+            // A refusal that ends the link reads nothing more.
+            HeadAdmission::Ended => return (false, unit.len(), false),
         }
-        // A refusal that ends the link reads nothing more.
-        HeadAdmission::Ended => return (admitted, unit.len(), false),
     }
     let carrier = RecordCarrier {
         reliable,
@@ -2390,13 +2484,13 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
         // The walk ends at a transport message of the same batch (a second Frame header, a
         // KeepAlive): the unit goes on from there. Or it stopped before a record, which the next
         // step reads from.
-        Ok((read, stopped)) => (admitted, records_at.saturating_add(read), stopped),
+        Ok((read, stopped)) => (false, records_at.saturating_add(read), stopped),
         Err(parse_err) => {
             step_session(engine, E::FramingError);
             on_event.event(IterationEvent::Poll(&DriverLoopOutcome::ParseError(
                 parse_err,
             )));
-            (admitted, unit.len(), false)
+            (false, unit.len(), false)
         }
     }
 }
@@ -2629,7 +2723,7 @@ where
         received_ms: now_ms,
     };
     match admit_head_in_place(actions, engine, gates, on_event) {
-        HeadAdmission::Admitted => {}
+        HeadAdmission::Admitted { .. } => {}
         HeadAdmission::Dropped => {
             abort_rejected_channel(reasm, actions, priority, reliable);
             return (DatagramPath::FragmentInPlace, unit.len(), false);
@@ -2874,6 +2968,7 @@ pub fn check_requested_close<R: SessionRuntime, T: TimeSource>(
 ) -> bool {
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
     if actions.take_requested_close() {
+        actions.note_closed_whole();
         step_session(engine, E::SessionClose);
         true
     } else {
@@ -2908,6 +3003,7 @@ pub fn check_out_of_band<R: SessionRuntime, T: TimeSource>(
     // before and which, as zenoh 1.10.2 deletes the transport, sends no Close frame.
     if actions.take_congestion_close() {
         use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
+        actions.note_closed_whole();
         step_session(engine, E::TxCongestionExhaust);
         return true;
     }
@@ -2916,6 +3012,7 @@ pub fn check_out_of_band<R: SessionRuntime, T: TimeSource>(
     #[cfg(feature = "transport-multilink")]
     if actions.take_transport_deleted() {
         use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
+        actions.note_closed_whole();
         step_session(engine, E::PeerClose);
         return true;
     }
@@ -3501,10 +3598,20 @@ pub fn check_keepalive_deadline<R: SessionRuntime, T: TimeSource>(
 ) -> crate::lease::KeepAliveCheckOutcome {
     // `None`: the worker is not running, never started or stopped by the
     // machine's exit from Established.
-    keepalive_deadlines(actions)
+    let outcome = keepalive_deadlines(actions)
         .map_or(crate::lease::KeepAliveCheckOutcome::Inactive, |deadlines| {
             judge_keepalive(actions, now_ms, deadlines)
-        })
+        });
+    // A retraction owed since its link had no room is tried at each turn as well
+    // (`SessionLinkActions::send_owed_retractions`); one still without room stays owed.
+    #[cfg(feature = "session-reconnect")]
+    let _ = actions.send_owed_retractions();
+    // A KeepAlive owed since its link had no room is tried at each turn, not woken for.
+    if actions.send_owed_keep_alive() {
+        crate::lease::KeepAliveCheckOutcome::Emitted
+    } else {
+        outcome
+    }
 }
 
 /// Judge the keepalive of `actions`' link at `now_ms` by the deadlines a reader of its stamps
@@ -3526,22 +3633,29 @@ pub(crate) fn judge_keepalive<R: SessionRuntime, T: TimeSource>(
     // compare-and-swap of its stamp, so the tokio pacer beside the loop cannot answer it twice.
     let tick_ended = due(deadlines.link) && actions.link.end_keepalive_tick(deadlines.tick, now_ms);
     if tick_ended {
-        let spoke = &actions.link.tx.spoke;
-        // zenoh-pico's order (`src/transport/unicast/lease.c`): a keepalive only for a tick
-        // the line was silent in, and the flag cleared after it, so the keepalive's own mark
-        // does not count as speech in the next tick.
-        if !spoke.swap(false, core::sync::atomic::Ordering::Relaxed) {
-            actions.send_keep_alive();
-            spoke.store(false, core::sync::atomic::Ordering::Relaxed);
-            emitted = true;
-        }
+        let mut refused = None;
+        let silent = actions
+            .link
+            .tx
+            .transmitted
+            .end_tick(|| refused = actions.send_keep_alive().err());
+        // A KeepAlive its link had no room for stays owed to the link's next turn
+        // (`SessionLinkActions::send_owed_keep_alive`); a tick that ends spoken or with one
+        // sent owes none.
+        crate::runtime_cell::FlagCell::store(
+            &actions.link.tx.keep_alive_owed,
+            silent && refused == Some(crate::send_wire_error::SendWireError::NoRoom),
+            core::sync::atomic::Ordering::Relaxed,
+        );
+        emitted = silent && refused.is_none();
     }
     // Each line by its own clock: the companion's keepalive goes when its own
     // deadline passes, whether or not the link's did.
     #[cfg(feature = "link-wire-reports")]
     if due(deadlines.companion) {
-        actions.send_keep_alive_apart(crate::reliability::Reliability::BestEffort);
-        emitted = true;
+        emitted |= actions
+            .send_keep_alive_apart(crate::reliability::Reliability::BestEffort)
+            .is_ok();
     }
     if emitted {
         K::Emitted
@@ -4030,10 +4144,13 @@ mod walk_admission_tests {
             (cfg!(feature = "rx-response"), wire!(done)),
             (
                 cfg!(feature = "rx-control"),
-                wire!(
-                    crate::declare_build::build_declare_subscriber(9, 0, Some("home/sub"))
-                        .expect("declare")
-                ),
+                wire!(crate::declare_build::build_declare_subscriber(
+                    crate::policy::DeclareQosExt::Stamped,
+                    9,
+                    0,
+                    Some("home/sub")
+                )
+                .expect("declare")),
             ),
             (
                 cfg!(feature = "rx-control"),

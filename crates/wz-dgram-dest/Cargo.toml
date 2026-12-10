@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# wz-dgram-dest -- where a datagram was sent, as the host tells it with each one, and which of a
+# group link's datagrams it keeps by that. Both engines' group links read their datagrams through
+# it (the cooperative engine's host sockets, the tokio engine's), so a link keeps the same datagrams
+# whichever engine runs it, and a datagram another group sent to the same port is dropped alike.
+# No `std`; `alloc` for the addresses a link keeps.
+
+[package]
+name = "wz-dgram-dest"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Where a datagram was sent, as the host tells it with each one, and which of a group link's datagrams it keeps by that."
+publish = false
+
+[lib]
+name = "wz_dgram_dest"
+path = "src/lib.rs"
+
+# The POSIX hosts' `recvmsg` and its control messages.
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", default-features = false }
+
+# Winsock's `WSARecvMsg` (an extension function, `System_IO` for its overlapped argument) and its
+# control messages. Already in this workspace's graph at this version.
+[target.'cfg(windows)'.dependencies.windows-sys]
+version = "0.61"
+features = ["Win32_Networking_WinSock", "Win32_System_IO"]
+
+[lints]
+workspace = true

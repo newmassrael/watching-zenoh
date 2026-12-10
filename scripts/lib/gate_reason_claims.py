@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The gate is its port, run as scripts/wz-verify.sh gate_reason_claims by every
+# caller of the gate. This file stays for the modules that import it until they
+# are ported: lib/upstream_release_distance.py.
 """R2213 (no register item) — WHAT A GATE WRITES IN BACKTICKS INSIDE ITS OWN
 TABLES MUST EXIST, ACROSS EVERY GATE AND NOT JUST THE ONE THAT CHECKS ITSELF.
 
@@ -147,6 +151,7 @@ import pathlib
 import re
 import subprocess
 import sys
+from collections.abc import Callable
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
@@ -757,6 +762,118 @@ def sibling_keys(tree: ast.Module) -> frozenset[str]:
     return frozenset(keys)
 
 
+# Reads a string constant `name` of the sibling module `module` under scripts/lib, or None.
+Sibling = Callable[[str, str], "str | None"]
+
+
+def no_sibling(_module: str, _name: str) -> str | None:
+    return None
+
+
+def module_strings(tree: ast.Module) -> dict[str, str]:
+    """The names this module binds, at its top level, to one string literal."""
+    out: dict[str, str] = {}
+    for node in tree.body:
+        if (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+            and isinstance(node.value, ast.Constant)
+            and isinstance(node.value.value, str)
+        ):
+            out[node.targets[0].id] = node.value.value
+    return out
+
+
+def module_imports(tree: ast.Module) -> dict[str, tuple[str, str | None]]:
+    """Name -> (module, name) for each top-level import of a one-segment module.
+
+    `import m [as a]` binds `a` to (m, None), whose attributes are m's names;
+    `from m import n [as a]` binds `a` to (m, n). That is the shape a sibling
+    under scripts/lib is imported in; a dotted or relative import names no
+    sibling.
+    """
+    out: dict[str, tuple[str, str | None]] = {}
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if "." not in alias.name:
+                    out[alias.asname or alias.name] = (alias.name, None)
+        elif (
+            isinstance(node, ast.ImportFrom)
+            and node.level == 0
+            and node.module
+            and "." not in node.module
+        ):
+            for alias in node.names:
+                if alias.name != "*":
+                    out[alias.asname or alias.name] = (node.module, alias.name)
+    return out
+
+
+def _dotted(node: ast.AST) -> str:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return f"{_dotted(node.value)}.{node.attr}"
+    return "value"
+
+
+def string_texts(tree: ast.Module, value: ast.AST, sibling: Sibling = no_sibling) -> list[str]:
+    """The texts of the string literals under `value`, an f-string read WHOLE.
+
+    Adjacent literals with one f-string among them are ONE `JoinedStr`, so
+    reading its constant parts one by one splits a backticked citation at the
+    formatted value and pairs each half's backtick with the wrong one: the
+    sentence between two citations becomes a token. Read whole, a formatted
+    value that names a string constant of this module or of a sibling it
+    imports stands as that string, so the citation it builds is checked like
+    a written one. Any other value (a call, a conversion, a format spec) stands
+    as `<unread NAME>`, which no arm resolves: a citation the gate cannot
+    read is refused, never passed.
+    """
+    own = module_strings(tree)
+    imports = module_imports(tree)
+
+    def read(node: ast.AST) -> str | None:
+        if isinstance(node, ast.Name):
+            if node.id in own:
+                return own[node.id]
+            bound = imports.get(node.id)
+            if bound is not None and bound[1] is not None:
+                return sibling(bound[0], bound[1])
+        elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            bound = imports.get(node.value.id)
+            if bound is not None and bound[1] is None:
+                return sibling(bound[0], node.attr)
+        return None
+
+    def formatted(part: ast.AST) -> str:
+        if isinstance(part, ast.Constant) and isinstance(part.value, str):
+            return part.value
+        if isinstance(part, ast.FormattedValue) and part.conversion == -1 and part.format_spec is None:
+            text = read(part.value)
+            if text is not None:
+                return text
+        inner = part.value if isinstance(part, ast.FormattedValue) else part
+        return f"<unread {_dotted(inner)}>"
+
+    walked = list(ast.walk(value))
+    parts = {id(p) for n in walked if isinstance(n, ast.JoinedStr) for p in n.values}
+    specs = {
+        id(n.format_spec)
+        for n in walked
+        if isinstance(n, ast.FormattedValue) and n.format_spec is not None
+    }
+    texts: list[str] = []
+    for sub in walked:
+        if isinstance(sub, ast.JoinedStr) and id(sub) not in specs:
+            texts.append("".join(formatted(p) for p in sub.values))
+        elif isinstance(sub, ast.Constant) and isinstance(sub.value, str) and id(sub) not in parts:
+            texts.append(sub.value)
+    return texts
+
+
 def claimed_tokens(text: str) -> list[str]:
     """The backticked tokens of `text` that are this gate's to resolve.
 
@@ -773,7 +890,9 @@ def claimed_tokens(text: str) -> list[str]:
     ]
 
 
-def classify(tree: ast.Module) -> dict[str, tuple[str, list[str]]]:
+def classify(
+    tree: ast.Module, sibling: Sibling = no_sibling
+) -> dict[str, tuple[str, list[str]]]:
     """Table name -> (class, backticked tokens), for the tables that carry any."""
     assigns: dict[str, ast.Assign] = {}
     for node in tree.body:
@@ -787,9 +906,8 @@ def classify(tree: ast.Module) -> dict[str, tuple[str, list[str]]]:
     for name, node in assigns.items():
         tokens = [
             token
-            for sub in ast.walk(node.value)
-            if isinstance(sub, ast.Constant) and isinstance(sub.value, str)
-            for token in claimed_tokens(sub.value)
+            for text in string_texts(tree, node.value, sibling)
+            for token in claimed_tokens(text)
         ]
         if not tokens:
             continue
@@ -813,6 +931,18 @@ def survey(
     unresolved: dict[str, list[str]] = {}
     declared: list[str] = []
     tables = 0
+    tracked_paths = frozenset(paths)
+
+    def sibling(module: str, name: str) -> str | None:
+        path = f"{GATES}/{module}.py"
+        if path not in tracked_paths:
+            return None
+        try:
+            tree = ast.parse((ROOT / path).read_text(errors="replace"))
+        except (OSError, SyntaxError):
+            return None
+        return module_strings(tree).get(name)
+
     for path in paths:
         if not path.startswith(f"{GATES}/") or not path.endswith(".py"):
             continue
@@ -821,7 +951,7 @@ def survey(
         except (OSError, SyntaxError):
             continue
         siblings = sibling_keys(tree)
-        for _name, (kind, tokens) in classify(tree).items():
+        for _name, (kind, tokens) in classify(tree, sibling).items():
             tables += 1
             counts[kind] += len(tokens)
             if kind != "REASON":
@@ -1028,6 +1158,34 @@ def selftest() -> int:
     if classify(ast.parse(anchored)).get("TABLE") != ("REASON", ["something"]):
         return fail("the halves of an anchored upstream citation were read as tokens of this gate")
 
+    # An f-string among adjacent literals is ONE string: read part by part, the
+    # citation it formats splits at the value and the sentence after it is
+    # paired into a token. Read whole, a module constant stands as its text.
+    formatted = (
+        "PATH = 'crates/x.rs'\n"
+        "TABLE = {'k': 'reads ' f'`{PATH}` -- and then ' 'cites `after`'}\n"
+        "def main():\n    return TABLE\n"
+    )
+    got_tokens = classify(ast.parse(formatted)).get("TABLE")
+    if got_tokens != ("REASON", ["crates/x.rs", "after"]):
+        return fail(f"an f-string citation of a module constant was read as {got_tokens!r}")
+
+    # The constant of a SIBLING the module imports, in both import shapes.
+    def sib(module: str, name: str) -> str | None:
+        return "crates/y.rs" if (module, name) == ("sib", "P") else None
+
+    for imported in ("import sib\nV = f'`{sib.P}`'\n", "from sib import P\nV = f'`{P}`'\n"):
+        got_tokens = classify(ast.parse(imported + "def main():\n    return V\n"), sib).get("V")
+        if got_tokens != ("REASON", ["crates/y.rs"]):
+            return fail(f"a sibling's constant in an f-string was read as {got_tokens!r}")
+
+    # A value the gate cannot read stands as a placeholder, never as nothing:
+    # the citation is still counted, and still has to resolve.
+    unread = "T = {'k': f'`{make()}` and `{sib.P!r}`'}\ndef main():\n    return T\n"
+    got_tokens = classify(ast.parse(unread)).get("T")
+    if got_tokens != ("REASON", ["<unread value>", "<unread sib.P>"]):
+        return fail(f"an unread f-string value was read as {got_tokens!r}")
+
     # `.split` is a str method too, and `re.sub(P, '', SUBJECT)` passes its
     # subject as argument TWO. Neither makes a table a pattern.
     not_a_pattern = (
@@ -1051,6 +1209,8 @@ def selftest() -> int:
         return fail("a sibling row key did not resolve as one")
     if corpus.resolve("deploy/*.nosuchext", frozenset()) is not None:
         return fail("a glob matching nothing resolved")
+    if corpus.resolve("<unread sib.P>", frozenset()) is not None:
+        return fail("the placeholder of an unread f-string value resolved")
 
     # R2214 — the inventory-glob arm, both directions and its SHAPE.
     if corpus.resolve("platform-*", frozenset()) != "inventory ids":
@@ -1146,7 +1306,7 @@ def selftest() -> int:
     if not corpus.upstreams or "zenoh" not in corpus.upstreams:
         return fail(f"the tree's own upstream set is wrong: {sorted(corpus.upstreams)}")
 
-    print("gate-reason-claims: selftest OK (30 derivations driven)")
+    print("gate-reason-claims: selftest OK (34 derivations driven)")
     return 0
 
 

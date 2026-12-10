@@ -64,6 +64,15 @@ impl StandingCell {
         changed
     }
 
+    /// Forget every report: the standing of a clock no reference has been reported for, as a new
+    /// cell's. For an owner whose clocks are gone and new ones come, of which nothing was said.
+    #[cfg(feature = "clock-source")]
+    pub fn reset(&self) {
+        let mut standing = self.locked();
+        *standing = ClockStanding::new();
+        self.trusted.store(standing.is_trusted(), Ordering::Release);
+    }
+
     /// The standing now.
     pub fn state(&self) -> ClockQualityState {
         self.locked().state()

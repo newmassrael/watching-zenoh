@@ -91,6 +91,9 @@ pub struct ForeignCounts {
     pub strays: u32,
     /// [`DatagramVerdict::Refused`]s.
     pub refused: u32,
+    /// Datagrams longer than the link's receive buffer, which the socket cut to it and the link
+    /// read none of ([`PeerBinding::count_cut`]).
+    pub cut: u32,
 }
 
 /// The remote end of one unicast datagram link, `A` being how its stack names an address and a
@@ -113,6 +116,7 @@ impl<A: Copy + Eq> PeerBinding<A> {
             foreign: Cell::new(ForeignCounts {
                 strays: 0,
                 refused: 0,
+                cut: 0,
             }),
         }
     }
@@ -124,6 +128,7 @@ impl<A: Copy + Eq> PeerBinding<A> {
             foreign: Cell::new(ForeignCounts {
                 strays: 0,
                 refused: 0,
+                cut: 0,
             }),
         }
     }
@@ -161,6 +166,17 @@ impl<A: Copy + Eq> PeerBinding<A> {
         }
         self.foreign.set(foreign);
         verdict
+    }
+
+    /// Count a datagram the socket cut to the link's receive buffer, which the link discards
+    /// unread and unjudged: its bytes are not all of it, so neither its source's binding nor
+    /// anything the session reads may rest on them. Upstream's listener reads into a buffer of the
+    /// link's largest datagram (`io/zenoh-links/zenoh-link-udp/src/unicast.rs` @
+    /// `let mut buff = zenoh_buffers::vec::uninit(UDP_MAX_MTU as usize);`), so it reads none cut.
+    pub fn count_cut(&self) {
+        let mut foreign = self.foreign.get();
+        foreign.cut = foreign.cut.saturating_add(1);
+        self.foreign.set(foreign);
     }
 
     /// What the link has discarded so far.
@@ -215,7 +231,8 @@ mod tests {
             binding.foreign(),
             ForeignCounts {
                 strays: 2,
-                refused: 1
+                refused: 1,
+                cut: 0
             }
         );
     }
@@ -240,7 +257,29 @@ mod tests {
             binding.foreign(),
             ForeignCounts {
                 strays: 3,
-                refused: 1
+                refused: 1,
+                cut: 0
+            }
+        );
+    }
+
+    /// A cut datagram is counted as cut and binds nothing: an accepting link stays unbound, a
+    /// bound one keeps its peer, and neither stray nor refusal is counted for it. Turned red by a
+    /// count of cut that lands in another field or moves the peer.
+    #[test]
+    fn a_cut_datagram_is_counted_as_cut_and_moves_nothing() {
+        let binding = PeerBinding::accepting();
+        binding.count_cut();
+        assert_eq!(binding.peer(), None);
+        assert_eq!(binding.admit(PEER, &SYN), DatagramVerdict::Bound);
+        binding.count_cut();
+        assert_eq!(binding.peer(), Some(PEER));
+        assert_eq!(
+            binding.foreign(),
+            ForeignCounts {
+                strays: 0,
+                refused: 0,
+                cut: 2
             }
         );
     }

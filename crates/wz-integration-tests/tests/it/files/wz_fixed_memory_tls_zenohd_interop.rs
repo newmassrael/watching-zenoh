@@ -39,10 +39,10 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use wz_host_test_support::{free_port, key_named_identity, KeyNamedIdentity};
 use wz_integration_tests::common::{
     graceful_terminate, read_captured, wait_for_substring, zenohd_binary, ChildGuard,
 };
-use wz_runtime_tokio_test_support::{free_port, key_named_identity, KeyNamedIdentity};
 use wz_session_core::credential_identity::zid_from_spki_der;
 
 /// What the image prints once its session is up, with the verdict on the router.

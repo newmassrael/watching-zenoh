@@ -21,19 +21,19 @@
 //! A hosted node serves the same record as JSON at `zext/@/<zid>/snapshot` on its own; these doors
 //! are for a program that wants the bytes, or that wants a node with no admin space to have them.
 //!
-//! What the sampler does is [`wz_capi_port::observation::snapshot`]'s, which the pico ABI's
+//! What the sampler does is [`wz_node_time::observation::snapshot`]'s, which the pico ABI's
 //! `zext_snapshot_*` doors act on too; this file is this ABI's names and result codes for it,
 //! and the session whose received messages the snapshot counts.
 
 use std::ffi::c_void;
 
-use wz_capi_port::observation::snapshot;
-use wz_capi_port::observation::Refusal;
+use wz_node_time::observation::snapshot;
+use wz_node_time::observation::Refusal;
 
 use crate::abi::z_loaned_session_t;
 use crate::ffi::guarded;
 use crate::result::{ZResult, WZ_CAPI_C_E_FULL, Z_EGENERIC, Z_ENULL, Z_OK};
-use crate::session::{session_handle, SessionHandle};
+use crate::session::session_handle;
 
 /// What a source writes: the readings it has, and which of them it has.
 ///
@@ -94,28 +94,22 @@ pub unsafe extern "C" fn wz_capi_c_snapshot_poll(session: *const z_loaned_sessio
         let Some(handle) = (unsafe { session_handle(session) }) else {
             return Z_ENULL;
         };
-        // What the receive paths of the faces have counted: the registry's faces, or the faces a
-        // node holds and the ones that have gone, of which the router's tables keep a ledger.
-        ZResult::from(snapshot::poll(|| {
-            Some(match handle {
-                SessionHandle::Registry(state) => state.shared.message_reading(),
-                #[cfg(feature = "router-node")]
-                SessionHandle::Node(node) => node.forwarder().messages_view().reading(),
-            })
-        }))
+        // What the receive paths of the session's faces have counted, as its engine reads them.
+        ZResult::from(snapshot::poll(|| handle.message_reading()))
     })
 }
 
-/// How many bytes `wz_capi_c_snapshot_read` writes: the size of the snapshot of this build, which
-/// grows with `SNAPSHOT_HISTOGRAM_BUCKETS`.
+/// The most bytes `wz_capi_c_snapshot_read` writes: the size of a snapshot of the build's
+/// `SNAPSHOT_HISTOGRAM_BUCKETS`, which a record of fewer buckets stays under.
 #[no_mangle]
 pub extern "C" fn wz_capi_c_snapshot_size() -> usize {
     snapshot::size()
 }
 
 /// Copy the latest snapshot into `out`, which has room for `capacity` bytes, and write its length
-/// to `length`. The record is little-endian and starts with its own layout version and size, so a
-/// reader of an older build can tell a newer one.
+/// to `length`, the size its header states. The record is little-endian and starts with its own
+/// layout version, size and bucket count, so a reader of an older build can tell a newer one, and
+/// reads the count from there.
 /// `Z_EGENERIC` before the first snapshot, `WZ_CAPI_C_E_FULL` when `capacity` is less than
 /// `wz_capi_c_snapshot_size`, `Z_ENULL` for a null `out` or `length`.
 ///

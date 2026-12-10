@@ -45,12 +45,12 @@ use std::process::Command;
 
 use wz_integration_tests::bounded::BoundedOutput as _;
 use wz_integration_tests::common::wz_zenoh_oracle_binary;
-use wz_runtime_tokio::filesystem_storage::FilesystemVolume;
 use wz_session_core::json5::Json5Value;
 use wz_session_core::sample::{EncodingHint, TimestampHint};
 use wz_storage::storage_backend::{StorageBackend, StoredData};
 use wz_storage::storage_config::StorageConfig;
 use wz_storage::storage_volume::Volume;
+use wz_storage_volumes::volume_build::build_volume;
 
 /// The storage's `dir` under the volume root, the same on both sides.
 const DIR: &str = "shared";
@@ -89,9 +89,19 @@ fn wz_storage(root: &Path) -> Box<dyn StorageBackend + Send> {
     let mut cfg = StorageConfig::new("shared", "**", "fs");
     cfg.volume_cfg
         .push((String::from("dir"), Json5Value::String(String::from(DIR))));
-    FilesystemVolume::new(root)
+    fs_volume(root)
         .create_storage(&mut cfg)
         .expect("wz opens the directory")
+}
+
+/// The volume a document's `backend: "fs"` resolves to, rooted at `root`: the filesystem volume,
+/// built by the backend's name as a storage host builds it.
+fn fs_volume(root: &Path) -> Box<dyn Volume> {
+    let root = root
+        .to_str()
+        .expect("the temporary root is UTF-8")
+        .to_owned();
+    build_volume("fs", &[(String::from("root"), root)]).expect("the fs backend builds its volume")
 }
 
 /// A value in the oracle's line format.

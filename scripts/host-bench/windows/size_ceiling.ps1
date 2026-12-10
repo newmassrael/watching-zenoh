@@ -15,8 +15,19 @@ derived from the package's features, the other CMake arguments of the same build
 configuration; nothing here restates them. -PicoSource is the pinned vendor/zenoh-pico, a directory
 or an archive of it (git archive --prefix=zenoh-pico/), copied or unpacked into -Work before it is
 configured, since pico's configure writes into its source tree. The generator is the CMake
-generator of the newest Visual Studio vswhere names, the one whose compiler vcvarsall.bat sets up,
-configured on that installation; -Generator names another, and then CMake picks its installation.
+generator of the Visual Studio installation the plan's toolset chooses (below), the one whose
+compiler vcvarsall.bat sets up, configured on that installation; -Generator names another, and then
+CMake picks its installation.
+
+The plan also names the MSVC toolset, the version its cl states and the CMake version every build the
+size lane grades is made with (pico_windows_package.py MSVC_TOOLSET, MSVC_COMPILER and CMAKE_VERSION).
+The installation built with is the one whose default toolset is that one, in full, whatever else the host has installed at other defaults for other
+work (on a host with Visual Studio 2022 for that, Build Tools 2026 beside it); vcvarsall.bat of that
+installation sets up the toolset (-vcvars_ver), and the CMake used must state that version. A host
+with no such installation, or another CMake, is refused before anything is built, and a cl that states
+another version than the plan's compiler before the reading is written. A host given a
+plan by hand installs that CMake first on PATH with
+python -m pip install --require-hashes --no-deps -r scripts/requirements-cmake-windows.txt.
 
 -Linker is the lld-link.exe of the Rust toolchain the package was built with (the pin of
 rust-toolchain.toml; under its sysroot, lib\rustlib\<host>\bin\gcc-ld\lld-link.exe). The release DLL
@@ -75,7 +86,7 @@ Remove-TypeData System.Array -ErrorAction SilentlyContinue
 $Utf8 = New-Object System.Text.UTF8Encoding $false
 $CRLF = [string][char]13 + [string][char]10
 $Q = '"'
-$PlanSchema = 'wz-pico-size-windows-plan/1'
+$PlanSchema = 'wz-pico-size-windows-plan/3'
 $ReadingSchema = 'wz-pico-size-windows-reading/2'
 
 function Fail([string]$why) {
@@ -133,16 +144,32 @@ function Find-VsWhere {
     return $vswhere
 }
 
-function Find-VsRoot([string]$vswhere) {
-    $found = & $vswhere -latest -products '*' -property installationPath | Select-Object -First 1
-    if (-not $found) { Fail 'vswhere names no Visual Studio installation' }
-    return "$found".Trim()
+# The installation whose default MSVC toolset is the plan's, the newest of them where more than one is:
+# a host keeps other installations for other work at their own defaults, so the pinned one is chosen by
+# its default and not as vswhere's newest, as pico_windows_package.py chooses it (pinned_instance). The
+# C a crate's build script compiles for the libraries the judge reads beside this reading is held to
+# that installation there, so its default is the plan's toolset, as the reference's own compiler is.
+function Find-VsInstance([string]$vswhere, [string]$toolset) {
+    $listed = ConvertFrom-Json -InputObject ((& $vswhere -all -products '*' -format json -utf8) -join "`n")
+    $held = @()
+    $stated = @()
+    foreach ($one in $listed) {
+        $path = "$($one.installationPath)".Trim()
+        $default = (Read-Text (Join-Path $path 'VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt')).Trim()
+        $stated += "$path ($($one.installationVersion)): '$default'"
+        if ($default -eq $toolset) { $held += $one }
+    }
+    if ($held.Count -eq 0) {
+        Fail ("no Visual Studio installation states MSVC $toolset, the plan's toolset, as its default (" +
+              ($stated -join '; ') + '): install one whose default it is beside the others')
+    }
+    return @($held | Sort-Object -Descending { [version]"$($_.installationVersion)" })[0]
 }
 
-# The generator of the installation vcvarsall.bat is taken from, as this CMake names it: a runner image
-# moves to the next Visual Studio and keeps no other, so a generator named here once outlives it.
-function Find-Generator([string]$vswhere, [string]$cmakeExe) {
-    $version = & $vswhere -latest -products '*' -property installationVersion | Select-Object -First 1
+# The generator of the installation vcvarsall.bat is taken from (of version $version), as this CMake names
+# it: a runner image moves to the next Visual Studio and keeps no other, so a generator named here once
+# outlives it.
+function Find-Generator([string]$version, [string]$cmakeExe) {
     if ("$version".Trim() -notmatch '^([0-9]+)\.') { Fail "vswhere names no version of the Visual Studio installation ('$version')" }
     $major = $Matches[1]
     $named = @(& $cmakeExe --help | ForEach-Object {
@@ -169,7 +196,7 @@ function Find-CMake {
 function Invoke-InVs([string]$name, [string]$arch, [string[]]$lines, [string]$log) {
     $bat = Join-Path $script:WorkDir "$name.bat"
     $text = '@echo off' + $CRLF + 'set VSCMD_SKIP_SENDTELEMETRY=1' + $CRLF +
-            'call ' + $Q + $script:VcVars + $Q + ' ' + $arch + ' > ' + $Q + $log + '.vcvars' + $Q + ' 2>&1' + $CRLF +
+            'call ' + $Q + $script:VcVars + $Q + ' ' + $arch + ' -vcvars_ver=' + $script:Toolset + ' > ' + $Q + $log + '.vcvars' + $Q + ' 2>&1' + $CRLF +
             'where cl >> ' + $Q + $log + $Q + ' 2>&1' + $CRLF + 'if errorlevel 1 exit /b 1' + $CRLF
     foreach ($line in $lines) {
         $text += $line + ' >> ' + $Q + $log + $Q + ' 2>&1' + $CRLF + 'if errorlevel 1 exit /b 1' + $CRLF
@@ -213,14 +240,26 @@ if (-not $config) { Fail 'the plan names no build configuration' }
 if ($null -eq $planDoc.reference_switches -or $null -eq $planDoc.reference_cmake) {
     Fail 'the plan names no switches or CMake arguments of the reference'
 }
+$script:Toolset = "$($planDoc.msvc_toolset)"
+$compilerPin = "$($planDoc.msvc_compiler)"
+$cmakePin = "$($planDoc.cmake_version)"
+if ($script:Toolset -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { Fail "the plan names no MSVC toolset ('$script:Toolset')" }
+if ($compilerPin -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { Fail "the plan names no MSVC compiler ('$compilerPin')" }
+if ($cmakePin -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { Fail "the plan names no CMake version ('$cmakePin')" }
 
 if (-not (Test-Path -LiteralPath $Work)) { [void](New-Item -ItemType Directory -Path $Work) }
 $script:WorkDir = (Resolve-Path -LiteralPath $Work).Path
 $vswhere = Find-VsWhere
-$vsRoot = Find-VsRoot $vswhere
+$vsInstance = Find-VsInstance $vswhere $script:Toolset
+$vsRoot = "$($vsInstance.installationPath)".Trim()
 $script:VcVars = Join-Path $vsRoot 'VC\Auxiliary\Build\vcvarsall.bat'
 if (-not (Test-Path -LiteralPath $script:VcVars)) { Fail "no vcvarsall.bat at $script:VcVars" }
 $cmakeExe = Find-CMake
+$cmakeSaid = "$(@(& $cmakeExe --version) | Select-Object -First 1)".Trim()
+if ($cmakeSaid -ne "cmake version $cmakePin") {
+    Fail ("$cmakeExe says '$cmakeSaid', not 'cmake version $cmakePin', the plan's: put that CMake first on PATH " +
+          '(python -m pip install --require-hashes --no-deps -r scripts/requirements-cmake-windows.txt) or name it with -CMake')
+}
 $linkerPath = (Resolve-Path -LiteralPath $Linker).Path
 # MSBuild links with the tool these name in place of its own link.exe, for every project CMake writes.
 $linkGlobals = '-DCMAKE_VS_GLOBALS=LinkToolExe=' + (Split-Path -Leaf $linkerPath) + ';LinkToolPath=' +
@@ -230,7 +269,7 @@ if ($Generator) {
     $generatorName = $Generator
     $instance = @()
 } else {
-    $generatorName = Find-Generator $vswhere $cmakeExe
+    $generatorName = Find-Generator "$($vsInstance.installationVersion)" $cmakeExe
     $instance = @('-DCMAKE_GENERATOR_INSTANCE=' + $vsRoot.Replace('\', '/'))
 }
 
@@ -287,6 +326,13 @@ $maker = @($said | Where-Object { $_ -match '^cmake version' } | Select-Object -
 $linkerSaid = @($said | Where-Object { $_ -match '^LLD [0-9]' } | Select-Object -First 1)
 if ($linkerSaid.Count -ne 1) { Fail-WithLog "$Linker did not state its version as LLD does" $versionLog }
 if ($compiler.Count -ne 1 -or $maker.Count -ne 1) { Fail-WithLog 'the toolchain did not state its versions' $versionLog }
+# A row is compared by the compiler's version, which the toolset's name does not give, so a reading of
+# another one is not made.
+$banner = "$($compiler[0])".Trim()
+if ($banner -notmatch ('^Microsoft \(R\) C/C\+\+ Optimizing Compiler Version ' + [regex]::Escape($compilerPin) + ' for ')) {
+    Fail ("the toolset $script:Toolset states '$banner', not the plan's compiler $compilerPin: " +
+          'install the toolset whose cl states it, or move the pin and read the rows again')
+}
 
 # -- the reading ---------------------------------------------------------------------------------------
 

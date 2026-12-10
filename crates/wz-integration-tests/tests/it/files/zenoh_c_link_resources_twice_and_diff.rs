@@ -93,21 +93,6 @@ use wz_integration_tests::common::{
     zenoh_c_shared_library, PortReservation,
 };
 
-/// The oracle, or `None` with a LOUD note naming what to do about it.
-fn oracle_or_note() -> Option<PathBuf> {
-    match zenoh_c_oracle() {
-        Some((include, _libdir, _examples)) => Some(include),
-        None => {
-            eprintln!(
-                "skip: the zenoh-c ORACLE is absent. This leg needs zenoh-c's headers \
-                 and libzenohc.so (default prefix ~/.local, override WZ_ZENOH_C_PREFIX). \
-                 Layer C1cc with WZ_C1CC_REQUIRE=1 fails instead of skipping."
-            );
-            None
-        }
-    }
-}
-
 /// How many samples a burst carries, out of the observed session or into it.
 const BURST: usize = 4_000;
 
@@ -516,7 +501,7 @@ fn build_both_arms(include: &Path) -> Arms {
         panic!("the link resources probe does NOT link against wz's cdylib.\n{diag}")
     });
 
-    let reference = zenoh_c_shared_library().expect("the oracle resolved above");
+    let reference = zenoh_c_shared_library();
     let ref_libdir = reference
         .parent()
         .expect("libzenohc.so has a parent")
@@ -842,9 +827,7 @@ fn mode_pairs(arm: &Arm) -> Vec<ModePair> {
 #[ignore = "opens sessions and reads a zenoh-c oracle; run by run-ci Layer C1cc \
             (which builds the matching ABI arm this needs)"]
 fn an_init_queue_allocates_its_batches_at_the_open_and_a_lazy_one_on_traffic_on_wz_and_libzenohc() {
-    let Some(include) = oracle_or_note() else {
-        return;
-    };
+    let (include, _, _) = zenoh_c_oracle();
     assert_zenoh_c_arm_pairing(&include);
     let arms = build_both_arms(&include);
 
@@ -1032,9 +1015,7 @@ fn buffer_pairs(arm: &Arm, family: ReceiveFamily) -> Vec<BufferPair> {
 #[ignore = "opens sessions and reads a zenoh-c oracle; run by run-ci Layer C1cc \
             (which builds the matching ABI arm this needs)"]
 fn a_larger_rx_buffer_size_keeps_more_receive_buffers_on_wz_and_libzenohc() {
-    let Some(include) = oracle_or_note() else {
-        return;
-    };
+    let (include, _, _) = zenoh_c_oracle();
     assert_zenoh_c_arm_pairing(&include);
     let arms = build_both_arms(&include);
 

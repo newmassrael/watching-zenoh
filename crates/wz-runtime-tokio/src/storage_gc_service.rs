@@ -39,23 +39,20 @@
 //!   monotonic instant (whose epoch is unspecified). zenoh splits them the same
 //!   way (`config.period` timer vs `SystemTime::now()` cutoff).
 //!
-//! ## Mutex-poison policy
+//! ## A panic under the lock
 //!
-//! A poisoned state mutex makes this sweep a no-op for the tick and retries on
-//! the next one (`let Ok(mut guard) = state.lock() else { continue }`),
-//! matching the loop's
-//! best-effort philosophy — a missed sweep only defers memory reclamation, and
-//! `retain` is safe from any consistent state. This DIFFERS deliberately from
-//! `DigestPublisher`'s `.expect("… poisoned")`: a dropped digest is a
-//! correctness signal a peer must not miss, whereas a deferred GC is benign.
+//! The storage's lock is recovered when a holder panicked
+//! ([`wz_storage::storage_service::Lock`]): every closure the storage and its
+//! drivers run under it leaves the state consistent before it can panic, so a
+//! sweep after one runs over that state rather than skipping the tick.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use wz_runtime_core::TimeSource;
 use wz_session_core::link::SessionRuntime;
 use wz_storage::storage_backend::StorageBackend;
 use wz_storage::storage_config::GarbageCollectionConfig;
-use wz_storage::storage_state::StorageState;
+use wz_storage::storage_service::SharedState;
 
 use crate::session::{Session, Unicast};
 use crate::session_glue::SessionLinkActions;
@@ -91,7 +88,7 @@ impl GarbageCollector {
     /// — dropping it aborts the sweep task.
     pub fn spawn<R, T, B>(
         session: &Session<R, T, Unicast>,
-        state: Arc<Mutex<StorageState<B>>>,
+        state: SharedState<B>,
         gc: GarbageCollectionConfig,
         storage_name: &str,
     ) -> Self
@@ -141,8 +138,7 @@ impl GarbageCollector {
                 let Some(state) = storage.upgrade() else {
                     return;
                 };
-                // CUTOFF: wall-clock NTP64 now (the entries' stamp basis). A
-                // poisoned mutex defers this sweep to the next tick.
+                // CUTOFF: wall-clock NTP64 now (the entries' stamp basis).
                 //
                 // R311y503 — the sweep's POSITIVE EDGE is logged, and it is the
                 // only thing outside this process that can tell a wired collector
@@ -152,16 +148,11 @@ impl GarbageCollector {
                 // sweep and a line is emitted only when entries were actually
                 // REMOVED -- never per tick, which would fire on an idle storage
                 // and witness the timer rather than the collection.
-                //
-                // The guard is a LOCAL declared after `state`, so it is dropped
-                // first; a guard held as an `if let` scrutinee's temporary would
-                // outlive the upgraded `state` it borrows.
-                let Ok(mut guard) = state.lock() else {
-                    continue;
-                };
-                let (puts_before, dels_before) = guard.wildcard_registry_lens();
-                guard.collect_garbage(wall_clock_ntp64(), lifespan);
-                let (puts_after, dels_after) = guard.wildcard_registry_lens();
+                let ((puts_before, dels_before), (puts_after, dels_after)) = state.with(|st| {
+                    let before = st.wildcard_registry_lens();
+                    st.collect_garbage(wall_clock_ntp64(), lifespan);
+                    (before, st.wildcard_registry_lens())
+                });
                 let swept = (puts_before - puts_after) + (dels_before - dels_after);
                 if swept > 0 {
                     log::info!(
@@ -198,19 +189,20 @@ mod tests {
 
     // A wildcard-delete registered on the shared state at a fixed past NTP64
     // instant (10 s after the epoch — decades stale versus wall-clock now).
-    fn register_stale_wildcard(state: &Arc<Mutex<StorageState<MemoryStorage>>>) {
-        let mut g = state.lock().unwrap();
-        g.apply_sample(
-            &Sample::new_del("demo/**")
-                .with_timestamp(TimestampHint::new(10u64 << 32, &[0x01]).unwrap())
-                .record(),
-            || unreachable!(),
-        );
-        assert_eq!(
-            g.wildcard_registry_lens(),
-            (0, 1),
-            "one wildcard-delete registered"
-        );
+    fn register_stale_wildcard(state: &SharedState<MemoryStorage>) {
+        state.with(|g| {
+            g.apply_sample(
+                &Sample::new_del("demo/**")
+                    .with_timestamp(TimestampHint::new(10u64 << 32, &[0x01]).unwrap())
+                    .record(),
+                || unreachable!(),
+            );
+            assert_eq!(
+                g.wildcard_registry_lens(),
+                (0, 1),
+                "one wildcard-delete registered"
+            );
+        });
     }
 
     #[tokio::test]
@@ -236,7 +228,7 @@ mod tests {
         // Wait a few periods for at least one sweep.
         for _ in 0..50 {
             tokio::time::sleep(Duration::from_millis(5)).await;
-            if state.lock().unwrap().wildcard_registry_lens() == (0, 0) {
+            if state.with(|st| st.wildcard_registry_lens()) == (0, 0) {
                 return; // swept
             }
         }
@@ -258,8 +250,7 @@ mod tests {
         .expect("storage declares");
         let state = storage.shared_state();
         // Register a wildcard-delete stamped at the CURRENT wall clock (fresh).
-        {
-            let mut g = state.lock().unwrap();
+        state.with(|g| {
             g.apply_sample(
                 &Sample::new_del("demo/**")
                     .with_timestamp(TimestampHint::new(wall_clock_ntp64(), &[0x01]).unwrap())
@@ -267,7 +258,7 @@ mod tests {
                 || unreachable!(),
             );
             assert_eq!(g.wildcard_registry_lens(), (0, 1));
-        }
+        });
         let gc = GarbageCollectionConfig {
             period: Duration::from_millis(10),
             lifespan: Duration::from_secs(3600), // 1 hour: the entry is in-window
@@ -276,7 +267,7 @@ mod tests {
         // Let several sweeps run; the fresh entry must survive them all.
         tokio::time::sleep(Duration::from_millis(60)).await;
         assert_eq!(
-            state.lock().unwrap().wildcard_registry_lens(),
+            state.with(|st| st.wildcard_registry_lens()),
             (0, 1),
             "a within-lifespan entry is retained (the driver threads gc.lifespan)"
         );

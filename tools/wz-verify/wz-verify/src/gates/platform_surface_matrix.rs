@@ -4,6 +4,11 @@
 //! `platform-surface-matrix`: which hosts a surface runs on is upstream's answer, and wz has to
 //! give the same one, built and run.
 //!
+//! The pre-push hook and `scripts/run-ci.sh` run this gate (`--check`) as `scripts/wz-verify.sh
+//! platform_surface_matrix`, in place of its script's pure modes. `--run` drives a leg's tests on a
+//! host, so it, the script's selftest that covers it and the platform workflow's calls stay with
+//! the script.
+//!
 //! The port of `scripts/lib/platform_surface_matrix.py`, whose docstring states the five arms.
 //! `--check`, `--selftest`, `--legs HOST` and `--promoted HOST` print what the script prints: the
 //! script's own Rust masker, its cfg evaluator, its module walk and every arm are ported whole,
@@ -33,16 +38,35 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
-use std::path::Path;
 use std::sync::{Arc, LazyLock};
 
 use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::pyre::{self, Caps, Re};
+use wz_corpus::trace::LOCATION;
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Docstring, Gate, Origin, Reads, Report};
 use crate::gates::upstream_citation_anchor_gate::pinned;
 use crate::text::{py_str, py_str_list};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: true,
+    paths: &[
+        ".github/workflows/platform.yml",
+        "crates",
+        "scripts/lib/upstream_feature_census.py",
+    ],
+    env: &[
+        "CARGO_HOME",
+        "HOME",
+        "WZ_ARTIFACT_ROOT",
+        "WZ_ORACLE_STORE",
+        "XDG_CACHE_HOME",
+        "ZENOHD_SRC",
+    ],
+    outside: &["the location of the tree", "the pinned upstream checkout"],
+};
 
 /// The hosts graded, in the order every set of them is printed.
 pub const HOSTS: [&str; 3] = ["linux", "macos", "windows"];
@@ -218,21 +242,21 @@ pub const INTEROP_GAPS: [Omission<'static>; 3] = [
         ("Serial", "macos"),
         (
             ROUTER_OMITS,
-            "`transport_serial` is not in zenoh's default features",
+            r#"the serial link (`io/zenoh-link/src/lib.rs` @ `#[cfg(feature = "transport_serial")]`) is not a default feature of the zenoh crate"#,
         ),
     ),
     (
         ("Serial", "windows"),
         (
             ROUTER_OMITS,
-            "`transport_serial` is not in zenoh's default features",
+            r#"the serial link (`io/zenoh-link/src/lib.rs` @ `#[cfg(feature = "transport_serial")]`) is not a default feature of the zenoh crate"#,
         ),
     ),
     (
         ("Unixpipe", "macos"),
         (
             ROUTER_OMITS,
-            "`transport_unixpipe` is not in zenoh's default features",
+            r#"the named-pipe link (`io/zenoh-link/src/lib.rs` @ `#[cfg(feature = "transport_unixpipe")]`) is not a default feature of the zenoh crate"#,
         ),
     ),
 ];
@@ -2491,7 +2515,10 @@ pub fn check<'c>(
     out: &mut Vec<String>,
 ) -> Result<Checked<'c>, String> {
     let given = cx.root().to_string_lossy().into_owned();
-    let root = std::fs::canonicalize(cx.root())
+    let root = cx
+        .tracer()
+        .outside(LOCATION)
+        .canonicalize(cx.root())
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|_| given.clone());
     let tree = match read_tree(corpus, &root) {
@@ -2515,7 +2542,7 @@ pub fn check<'c>(
     let pin = pinned(cx)?;
     let upstream_tree = match &pin {
         Some(pin) => {
-            let checkout = Corpus::external(Path::new(pin.shown())).map_err(|e| e.to_string())?;
+            let checkout = pin.tree()?;
             let linked = !checkout.under("io/zenoh-links").is_empty();
             linked.then_some((pin.shown().to_string(), checkout))
         }
@@ -2733,7 +2760,8 @@ pub fn check<'c>(
 // ─── the command line ────────────────────────────────────────────────────────
 
 /// The script's docstring, the description its `-h` prints as written.
-const DESCRIPTION: &str = "R2973 (no register item) — WHICH HOSTS A SURFACE RUNS ON IS UPSTREAM'S
+const DESCRIPTION: Docstring =
+    "R2973 (no register item) — WHICH HOSTS A SURFACE RUNS ON IS UPSTREAM'S
 ANSWER, AND WZ HAS TO GIVE THE SAME ONE, BUILD AND RUN.
 
 ## Why the citation says no item while the file answers for two
@@ -2917,8 +2945,16 @@ fn grade(cx: &Context, require: bool) -> Report {
 }
 
 impl Gate for PlatformSurfaceMatrix {
-    fn python(&self) -> &'static str {
-        "scripts/lib/platform_surface_matrix.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/platform_surface_matrix.py")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn cli(&self) -> Cli {
@@ -2978,7 +3014,9 @@ impl Gate for PlatformSurfaceMatrix {
             let mut report = Report::default();
             report.err(format!(
                 "{prog}: error: --run is served by {}",
-                self.python()
+                match self.origin() {
+                    Origin::Script(script) | Origin::Retired(script) => script,
+                }
             ));
             report.code = 2;
             return report;
@@ -4359,6 +4397,12 @@ pub fn selftest_failures() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "platform_surface_matrix");
+    }
 
     fn none(run: fn(&mut Vec<String>)) {
         let mut failures = Vec::new();

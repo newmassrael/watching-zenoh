@@ -3,12 +3,18 @@
 
 //! `solo-plane-page lint`: every report plane of the capture crate appears alone on some page.
 //!
-//! The port of `scripts/lib/solo_plane_page_lint.py`, whose docstring states the defect (a test
-//! with two sufficient causes gates neither), why a static scan, and why the plane set is read
-//! from `CaptureReport`'s own `with_*` builders. Its output is that script's, byte for byte, on a
-//! tree where the two readers agree.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! solo_plane_page_lint`. It is the port of the script of the same name, whose output it gave byte
+//! for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! Every report plane of the capture crate appears alone on some page: a test with two sufficient
+//! causes gates neither, so each plane must be attached by itself to at least one report page in a
+//! test. The plane set is read from `CaptureReport`'s own `with_*` builders, never listed, so a new
+//! plane is in scope the moment it is declared; a plane with no solo page is a finding.
+//!
+//! # Differences from the script
 //!
 //! 1. The files scanned are the corpus's `crates/wz-capture/**.rs`: the tracked ones and the
 //!    untracked ones git does not ignore, where the Python walks the directory.
@@ -23,7 +29,15 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
 
 const CRATE: &str = "crates/wz-capture";
 const REPORT: &str = "crates/wz-capture/src/report.rs";
@@ -256,8 +270,16 @@ pub struct SoloPlanePage;
 pub const GATE: &dyn Gate = &SoloPlanePage;
 
 impl Gate for SoloPlanePage {
-    fn python(&self) -> &'static str {
-        "scripts/lib/solo_plane_page_lint.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify solo_plane_page_lint")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -283,6 +305,12 @@ impl Gate for SoloPlanePage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "solo_plane_page_lint");
+    }
 
     const REPORT_RS: &str = "impl CaptureReport {\n    pub fn with_alpha(self) -> Self { self }\n    pub fn with_beta(self) -> Self { self }\n}\n";
 

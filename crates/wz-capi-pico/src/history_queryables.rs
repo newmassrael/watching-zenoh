@@ -10,13 +10,9 @@
 //! every cache's does where none is kept; an application's queryable never takes one. The share
 //! is every kept row at the open; the door states it after the open, within the kept rows.
 
-#[cfg(feature = "engine-tokio")]
-use crate::result::ZEXT_ERR_UNSUPPORTED;
 use crate::result::{ZResult, Z_ERR_NULL};
-#[cfg(not(feature = "engine-tokio"))]
 use crate::result::{Z_EINVAL, Z_ERR_SESSION_CLOSED, Z_OK};
 use crate::session::{session_handle, z_loaned_session_t};
-#[cfg(not(feature = "engine-tokio"))]
 use wz_capi_coop::HistoryShareRefused;
 
 /// State how many of the rows `session`'s open kept for history caches the caches take from now
@@ -37,12 +33,6 @@ pub unsafe extern "C" fn zext_session_set_history_queryables(
         let Some(handle) = session_handle(session) else {
             return Z_ERR_NULL;
         };
-        #[cfg(feature = "engine-tokio")]
-        {
-            let _ = (handle, share);
-            ZEXT_ERR_UNSUPPORTED
-        }
-        #[cfg(not(feature = "engine-tokio"))]
         match handle.drive.share_history_queryables(share) {
             Ok(()) => Z_OK,
             Err(HistoryShareRefused::PastKept { .. }) => Z_EINVAL,

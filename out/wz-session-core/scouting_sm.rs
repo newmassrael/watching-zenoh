@@ -374,6 +374,7 @@ impl<A: ScoutingActions + 'static> ScoutingInject for ::sce_rust_runtime::Engine
     }
 }
 
+
 // ── W3C SCXML G.7: <sce:action> host-dispatch trait ──
 /// W3C SCXML G.7: host operations dispatched by `<sce:action>`.
 /// The host supplies the side effects while the statechart keeps each
@@ -384,6 +385,12 @@ pub trait ScoutingActions {
     fn emit_scout_timeout(&mut self);
     fn record_hello_and_emit(&mut self);
     fn scout_emit(&mut self);
+    /// Tell `tell` each act this host was asked since it was last asked
+    /// this, oldest first, by the act's name with its arguments in the saved
+    /// form, the object of them, or none for an act of no argument: the calls
+    /// a run trace says a step made (docs/adr/0156, D17). A host that keeps
+    /// no record of its acts tells none.
+    fn told_calls(&mut self, _tell: &mut dyn FnMut(&'static str, Option<&str>)) {}
 }
 
 // ======================================================================

@@ -71,13 +71,14 @@
 //! drops are apart, [`DEFAULT_REPORT_INTERVAL_MS`] when it is not stated and
 //! every drop when it is 0.
 
-use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 
 use wz_app_schema::json_doc::describe;
 use wz_session_core::json5::Json5Value;
+use wz_session_core::text_out::{show, PieceOut, Pieces, StrDebug};
+use wz_session_core::{put_pieces, sentence};
 
 use crate::e2e_profile::{optional, read_json, DocError, Pointer};
 use crate::e2e_receiver::{ReceiveError, Receiver, Status, Verdict};
@@ -109,12 +110,18 @@ pub enum KeyValue {
     Text(String),
 }
 
+impl Pieces for KeyValue {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        match self {
+            Self::Integer(v) => v.put_to(out),
+            Self::Text(s) => StrDebug(s).put_to(out),
+        }
+    }
+}
+
 impl fmt::Display for KeyValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Integer(v) => write!(f, "{v}"),
-            Self::Text(s) => write!(f, "{s:?}"),
-        }
+        show(self, f)
     }
 }
 
@@ -197,13 +204,23 @@ pub enum Refusal {
     },
 }
 
+impl Pieces for Refusal {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        match self {
+            Self::Undecodable => out.put("the payload is not a message of the schema"),
+            Self::Absent { field } => {
+                put_pieces!(out, "key field ", field, " is not in the payload")
+            }
+            Self::NotListed { field } => {
+                put_pieces!(out, "the value of key field ", field, " is not listed")
+            }
+        }
+    }
+}
+
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Undecodable => f.write_str("the payload is not a message of the schema"),
-            Self::Absent { field } => write!(f, "key field {field} is not in the payload"),
-            Self::NotListed { field } => write!(f, "the value of key field {field} is not listed"),
-        }
+        show(self, f)
     }
 }
 
@@ -257,22 +274,41 @@ pub enum NewError {
     },
 }
 
-impl fmt::Display for NewError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Pieces for NewError {
+    fn put_to(&self, out: &mut dyn PieceOut) {
         match self {
-            Self::Schema(d) => write!(f, "schema: {d}"),
-            Self::Description(e) => write!(f, "description: {e}"),
-            Self::TooManyFields { fields, limit } => write!(
-                f,
-                "{fields} key fields are named, and the build allows at most {limit}"
+            Self::Schema(d) => put_pieces!(out, "schema: ", d),
+            Self::Description(e) => put_pieces!(out, "description: ", e),
+            Self::TooManyFields { fields, limit } => put_pieces!(
+                out,
+                fields,
+                " key fields are named, and the build allows at most ",
+                limit
             ),
-            Self::TooManyInstances { limit } => write!(
-                f,
-                "the lists make more than the {limit} instances the build allows"
+            Self::TooManyInstances { limit } => put_pieces!(
+                out,
+                "the lists make more than the ",
+                limit,
+                " instances the build allows"
             ),
         }
     }
 }
+
+impl fmt::Display for NewError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        show(self, f)
+    }
+}
+
+/// The bytes a keyer keeps for each of its key fields, the field's numbers and listed values
+/// beside it. A report of memory counts it for each field `INSTANCE_KEY_FIELDS` lends a keyer.
+pub const KEY_FIELD_BYTES: usize = core::mem::size_of::<KeyField>();
+
+/// The bytes [`LastValues`] keeps for each instance, the length of its last value; the value itself
+/// is in the caller's storage. A report of memory counts it for each instance
+/// `INSTANCES_PER_MESSAGE` lends a keyer.
+pub const INSTANCE_BYTES: usize = core::mem::size_of::<Option<usize>>();
 
 /// The instance index of one message's samples, read from fields of the
 /// payload.
@@ -528,8 +564,10 @@ pub(crate) mod generated {
     ));
 }
 
-/// What `drop_report_due` answers when the drops held stay held.
-#[cfg(test)]
+/// What `drop_report_due` answers when the drops held stay held. The keyer acts on the other two
+/// answers alone; the oracle that names this one is in the keyer's tests, which read their schemas
+/// from `.proto` text.
+#[cfg(all(test, feature = "proto-text"))]
 pub(crate) const REPORT_HOLD: u8 = 0;
 /// What it answers when the drops held are reported now.
 pub(crate) const REPORT_NOW: u8 = 1;
@@ -566,19 +604,24 @@ fn integer_of(text: &str) -> Option<i128> {
 fn integer(value: &Json5Value, path: &Pointer<'_>) -> Result<i128, NewError> {
     let refused = |reason: String| NewError::Description(path.refuse(reason));
     match value {
-        Json5Value::Number(text) => integer_of(text)
-            .ok_or_else(|| refused(format!("`{text}` is not an integer of at most 64 bits"))),
-        other => Err(refused(format!(
-            "expected a number, found {}",
+        Json5Value::Number(text) => integer_of(text).ok_or_else(|| {
+            refused(sentence![
+                "`",
+                text,
+                "` is not an integer of at most 64 bits"
+            ])
+        }),
+        other => Err(refused(sentence![
+            "expected a number, found ",
             describe(other)
-        ))),
+        ])),
     }
 }
 
 fn interval(value: &Json5Value, path: &Pointer<'_>) -> Result<u64, NewError> {
     let n = integer(value, path)?;
     u64::try_from(n).map_err(|_| {
-        NewError::Description(path.refuse(format!("{n} is not a number of milliseconds")))
+        NewError::Description(path.refuse(sentence![n, " is not a number of milliseconds"]))
     })
 }
 
@@ -632,9 +675,11 @@ fn key_field(
         let item_path = values_path.index(i);
         for value in values_of_item(item, &item_path, kind, limits)? {
             if values.contains(&value) {
-                return Err(NewError::Description(
-                    item_path.refuse(format!("the value {value} is listed twice")),
-                ));
+                return Err(NewError::Description(item_path.refuse(sentence![
+                    "the value ",
+                    value,
+                    " is listed twice"
+                ])));
             }
             if values.len() == limits.instances {
                 return Err(NewError::TooManyInstances {
@@ -663,10 +708,10 @@ fn values_of_item(
     let refused = |reason: String| NewError::Description(path.refuse(reason));
     match (kind, item) {
         (Kind::Text, Json5Value::String(s)) => Ok(alloc::vec![KeyValue::Text(s.clone())]),
-        (Kind::Text, other) => Err(refused(format!(
-            "a string field's value is a string, found {}",
+        (Kind::Text, other) => Err(refused(sentence![
+            "a string field's value is a string, found ",
             describe(other)
-        ))),
+        ])),
         (Kind::Integer { min, max }, Json5Value::Number(_)) => {
             let v = integer(item, path)?;
             in_bounds(v, min, max, path)?;
@@ -693,9 +738,12 @@ fn values_of_item(
             in_bounds(low, min, max, &low_path)?;
             in_bounds(high, min, max, &high_path)?;
             if low > high {
-                return Err(NewError::Description(range_path.refuse(format!(
-                    "the range starts at {low}, above where it ends, {high}"
-                ))));
+                return Err(NewError::Description(range_path.refuse(sentence![
+                    "the range starts at ",
+                    low,
+                    ", above where it ends, ",
+                    high
+                ])));
             }
             // Refused before it is written out, so a wide range costs nothing.
             if high - low >= limits.instances as i128 {
@@ -705,18 +753,22 @@ fn values_of_item(
             }
             Ok((low..=high).map(KeyValue::Integer).collect())
         }
-        (Kind::Integer { .. }, other) => Err(refused(format!(
-            "an integer field's value is a number or {{\"range\": [low, high]}}, found {}",
+        (Kind::Integer { .. }, other) => Err(refused(sentence![
+            "an integer field's value is a number or {\"range\": [low, high]}, found ",
             describe(other)
-        ))),
+        ])),
     }
 }
 
 fn in_bounds(v: i128, min: i128, max: i128, path: &Pointer<'_>) -> Result<(), NewError> {
     if !(min..=max).contains(&v) {
-        return Err(NewError::Description(path.refuse(format!(
-            "{v} does not fit the field, whose values are {min} to {max}"
-        ))));
+        return Err(NewError::Description(path.refuse(sentence![
+            v,
+            " does not fit the field, whose values are ",
+            min,
+            " to ",
+            max
+        ])));
     }
     Ok(())
 }
@@ -732,28 +784,39 @@ fn resolve(
     let refused = |reason: String| NewError::Description(at_path.refuse(reason));
     let names: Vec<&str> = path.split('.').collect();
     if names.iter().any(|n| n.is_empty()) {
-        return Err(refused(format!(
-            "`{path}` is not a field path: names joined by single dots"
-        )));
+        return Err(refused(sentence![
+            "`",
+            path,
+            "` is not a field path: names joined by single dots"
+        ]));
     }
     if names.len() > MAX_DECODE_DEPTH {
-        return Err(refused(format!(
-            "`{path}` goes more than {MAX_DECODE_DEPTH} messages deep, past what a payload is read to"
-        )));
+        return Err(refused(sentence![
+            "`",
+            path,
+            "` goes more than ",
+            MAX_DECODE_DEPTH,
+            " messages deep, past what a payload is read to"
+        ]));
     }
     let mut holder: &Msg = schema.linked(message);
     let mut numbers = Vec::with_capacity(names.len());
     for (depth, name) in names.iter().enumerate() {
         let Some(field) = holder.fields.iter().find(|f| f.name == *name) else {
-            return Err(refused(format!(
-                "the message `{}` has no field `{name}`",
-                holder.full_name
-            )));
+            return Err(refused(sentence![
+                "the message `",
+                holder.full_name,
+                "` has no field `",
+                name,
+                "`"
+            ]));
         };
         if field.label == Label::Repeated {
-            return Err(refused(format!(
-                "`{name}` is repeated: a key field holds one value"
-            )));
+            return Err(refused(sentence![
+                "`",
+                name,
+                "` is repeated: a key field holds one value"
+            ]));
         }
         numbers.push(field.number);
         let last = depth + 1 == names.len();
@@ -763,9 +826,11 @@ fn resolve(
                 _ => None,
             };
             let Some(inner) = inner else {
-                return Err(refused(format!(
-                    "`{name}` is not a message field, so no field is inside it"
-                )));
+                return Err(refused(sentence![
+                    "`",
+                    name,
+                    "` is not a message field, so no field is inside it"
+                ]));
             };
             holder = inner;
             continue;
@@ -779,17 +844,22 @@ fn resolve(
             FieldKind::Scalar(scalar) => match integer_bounds(scalar) {
                 Some((min, max)) => Kind::Integer { min, max },
                 None => {
-                    return Err(refused(format!(
-                        "`{name}` is a {}: a key field is an integer, an enumeration or a string",
-                        scalar.keyword()
-                    )))
+                    return Err(refused(sentence![
+                        "`",
+                        name,
+                        "` is a ",
+                        scalar.keyword(),
+                        ": a key field is an integer, an enumeration or a string"
+                    ]))
                 }
             },
             _ => {
-                return Err(refused(format!(
-                    "`{name}` is a message, a map or a group: a key field is an integer, an \
+                return Err(refused(sentence![
+                    "`",
+                    name,
+                    "` is a message, a map or a group: a key field is an integer, an \
                      enumeration or a string"
-                )))
+                ]))
             }
         };
         let presence = field.label != Label::Implicit
@@ -798,7 +868,7 @@ fn resolve(
         return Ok((numbers, kind, presence));
     }
     // `split` yields at least one name, and the loop returns at the last.
-    Err(refused(format!("`{path}` names no field")))
+    Err(refused(sentence!["`", path, "` names no field"]))
 }
 
 /// Why the last values were not given their storage.
@@ -810,16 +880,24 @@ pub struct StorageTooSmall {
     pub given: usize,
 }
 
+impl Pieces for StorageTooSmall {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        match self.needed {
+            Some(needed) => put_pieces!(
+                out,
+                "the storage is ",
+                self.given,
+                " bytes and the last values need ",
+                needed
+            ),
+            None => out.put("the last values need more bytes than an address can count"),
+        }
+    }
+}
+
 impl fmt::Display for StorageTooSmall {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.needed {
-            Some(needed) => write!(
-                f,
-                "the storage is {} bytes and the last values need {needed}",
-                self.given
-            ),
-            None => f.write_str("the last values need more bytes than an address can count"),
-        }
+        show(self, f)
     }
 }
 
@@ -842,21 +920,35 @@ pub enum RecordError {
     },
 }
 
-impl fmt::Display for RecordError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Pieces for RecordError {
+    fn put_to(&self, out: &mut dyn PieceOut) {
         match self {
             Self::NoSuchInstance {
                 instance,
                 instances,
-            } => write!(
-                f,
-                "instance {instance} is not one of the {instances} the storage holds"
+            } => put_pieces!(
+                out,
+                "instance ",
+                instance,
+                " is not one of the ",
+                instances,
+                " the storage holds"
             ),
-            Self::TooLong { len, capacity } => write!(
-                f,
-                "a value of {len} bytes does not fit the {capacity} each instance has"
+            Self::TooLong { len, capacity } => put_pieces!(
+                out,
+                "a value of ",
+                len,
+                " bytes does not fit the ",
+                capacity,
+                " each instance has"
             ),
         }
+    }
+}
+
+impl fmt::Display for RecordError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        show(self, f)
     }
 }
 
@@ -993,23 +1085,36 @@ pub enum JudgeError {
     Receive(ReceiveError),
 }
 
-impl fmt::Display for JudgeError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Pieces for JudgeError {
+    fn put_to(&self, out: &mut dyn PieceOut) {
         match self {
-            Self::SenderKeyed => f.write_str(
+            Self::SenderKeyed => out.put(
                 "the receiver keeps its streams per sender, and instance keys and sender slots \
                  are exclusive on one message",
             ),
-            Self::TooFewStreams { streams, instances } => write!(
-                f,
-                "the receiver keeps {streams} streams and the keyer has {instances} instances"
+            Self::TooFewStreams { streams, instances } => put_pieces!(
+                out,
+                "the receiver keeps ",
+                streams,
+                " streams and the keyer has ",
+                instances,
+                " instances"
             ),
-            Self::TooFewLastValues { kept, instances } => write!(
-                f,
-                "the last values hold {kept} instances and the keyer has {instances}"
+            Self::TooFewLastValues { kept, instances } => put_pieces!(
+                out,
+                "the last values hold ",
+                kept,
+                " instances and the keyer has ",
+                instances
             ),
-            Self::Receive(e) => write!(f, "{e}"),
+            Self::Receive(e) => e.put_to(out),
         }
+    }
+}
+
+impl fmt::Display for JudgeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        show(self, f)
     }
 }
 
@@ -1046,10 +1151,10 @@ pub fn judge<S: AsRef<[u8]> + AsMut<[u8]>>(
             });
         }
     }
-    let Some(payload) = frame.get(receiver.profile().header_bytes()..) else {
+    let Some(payload) = crate::e2e_frame::body(receiver.profile(), frame) else {
         return Ok(Judged::Dropped(keyer.refuse(Refusal::Undecodable, now_ms)));
     };
-    let instance = match keyer.index(payload, now_ms) {
+    let instance = match keyer.index(&payload, now_ms) {
         Ok(instance) => instance,
         Err(dropped) => return Ok(Judged::Dropped(dropped)),
     };
@@ -1059,7 +1164,7 @@ pub fn judge<S: AsRef<[u8]> + AsMut<[u8]>>(
     let last = match last {
         None => LastOutcome::NotKept,
         Some(_) if verdict.status == Status::Integrity => LastOutcome::NotIntact,
-        Some(store) => match store.record(instance, payload) {
+        Some(store) => match store.record(instance, &payload) {
             Ok(()) => LastOutcome::Recorded,
             Err(RecordError::TooLong { len, capacity }) => LastOutcome::TooLong { len, capacity },
             Err(RecordError::NoSuchInstance { .. }) => LastOutcome::NotKept,
@@ -1101,15 +1206,25 @@ pub enum ProtectError {
     Send(SendError),
 }
 
+impl Pieces for ProtectError {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        match self {
+            Self::TooFewStreams { streams, instances } => put_pieces!(
+                out,
+                "the sender keeps ",
+                streams,
+                " streams and the keyer has ",
+                instances,
+                " instances"
+            ),
+            Self::Send(e) => e.put_to(out),
+        }
+    }
+}
+
 impl fmt::Display for ProtectError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::TooFewStreams { streams, instances } => write!(
-                f,
-                "the sender keeps {streams} streams and the keyer has {instances} instances"
-            ),
-            Self::Send(e) => write!(f, "{e}"),
-        }
+        show(self, f)
     }
 }
 

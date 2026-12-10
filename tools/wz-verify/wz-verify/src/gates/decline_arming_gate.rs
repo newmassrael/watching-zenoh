@@ -4,12 +4,21 @@
 //! `decline-arming`: every hosted caller of `run-ci.sh` arms the decline assertion, and every
 //! local one does not.
 //!
-//! The port of `scripts/lib/decline_arming_gate.py`, whose docstring states the three
-//! populations (hosted workflow steps, hook lines, other executable callers) and the consumer
-//! arm. The gate reads a [`Files`] view: the corpus's files for the real tree, built files for
-//! the selftest's fixtures and for its mirror of this repository's callers.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! decline_arming_gate`. It is the port of the script of the same name, whose output it gave byte
+//! for byte; that script is deleted, and the rule is this file's. The gate reads a [`Files`] view:
+//! the corpus's files for the real tree, built files for the selftest's fixtures and for its mirror
+//! of this repository's callers.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! Every hosted caller of `run-ci.sh` arms the decline assertion (`WZ_DECLINED_EXPECT`), and every
+//! local one does not. The callers are derived: every workflow `run:` step whose script executes
+//! `run-ci.sh` must set it, and the hook's lines and the other executable callers must not, since a
+//! local machine provisions no oracles and the set would be a false claim there. The gate judges
+//! whether a caller armed the assertion, not the value, which the run asserts both ways itself.
+//!
+//! # Differences from the script
 //!
 //! 1. The executable population is the corpus's files (tracked, and untracked ones git does
 //!    not ignore) where the script lists `git ls-files`; a file is executable when git lists it
@@ -27,8 +36,16 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::yaml::{safe_load, Y};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::text::{py_str, py_str_list};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &["the location of the tree", "the tree --root names"],
+};
 
 const VAR: &str = "WZ_DECLINED_EXPECT";
 const RUNCI: &str = "run-ci.sh";
@@ -287,12 +304,6 @@ fn check(tree: &Files) -> Result<(Vec<String>, Vec<String>), String> {
         }
     }
     let local = local_callers(tree)?;
-    if local.is_empty() {
-        bad.push(format!(
-            "no hook line runs {RUNCI} -- the local side of this gate has lost its subject, \
-             which is not a pass"
-        ));
-    }
     for (f, n, text, armed) in &local {
         if *armed {
             bad.push(format!(
@@ -347,6 +358,7 @@ struct Fixture {
     with_step: bool,
     stray: Option<&'static str>,
     md_executable: bool,
+    hook_calls: bool,
 }
 
 const FIXTURE: Fixture = Fixture {
@@ -358,6 +370,7 @@ const FIXTURE: Fixture = Fixture {
     with_step: true,
     stray: None,
     md_executable: false,
+    hook_calls: true,
 };
 
 fn fixture(kw: Fixture) -> Files {
@@ -388,9 +401,14 @@ fn fixture(kw: Fixture) -> Files {
     if kw.hook_armed {
         call = format!("{VAR}= {call}");
     }
+    let body_of_hook = if kw.hook_calls {
+        format!("if ! {call}; then\n  exit 1\nfi\n")
+    } else {
+        "exit 0\n".to_string()
+    };
     let hook = format!(
-        "#!/usr/bin/env bash\n# a comment naming scripts/run-ci.sh must not count as a call\nif \
-         ! {call}; then\n  exit 1\nfi\n"
+        "#!/usr/bin/env bash\n# a comment naming scripts/run-ci.sh must not count as a call\n\
+         {body_of_hook}"
     );
     let runci = if kw.consumer {
         format!("#!/usr/bin/env bash\nif [[ -n \"${{{VAR}+set}}\" ]]; then :; fi\n")
@@ -530,36 +548,36 @@ fn selftest_live(tree: &Files) -> Vec<String> {
         set_text(&mut copy, &ci, &before);
     }
 
-    // M2: arm a local caller, at the line `local_callers` itself reports.
+    // M2: arm a local caller, at the line `local_callers` itself reports, or, the hooks running
+    // no lane since the owner decision of 2026-12-05, add the armed call a change could bring back.
+    let hook = format!("{HOOK_DIR}/pre-push");
     let sites: Vec<Caller> = local_callers(&copy)
         .unwrap_or_default()
         .into_iter()
         .filter(|row| row.0.ends_with("pre-push"))
         .collect();
-    match sites.first() {
-        None => {
-            bad.push("M2 has no subject -- no local call site in .githooks/pre-push".to_string())
-        }
-        Some((path, n, _, _)) => {
-            let before = text_of(&copy, path);
+    let before = text_of(&copy, &hook);
+    let after = match sites.first() {
+        Some((_, n, _, _)) => {
             let mut lines: Vec<String> = before.split('\n').map(str::to_string).collect();
             let call = Re::new(r"(bash\s+\S*run-ci\.sh)", pyre::NONE);
             lines[n - 1] = sub_first(&call, &lines[n - 1], |whole| format!("{VAR}= {whole}"));
-            let after = lines.join("\n");
-            if after == before {
-                bad.push("M2 changed nothing -- it is not a probe".to_string());
-            } else {
-                set_text(&mut copy, path, &after);
-                let found = findings_or_error(&copy);
-                if !found.iter().any(|f| f.contains("LOCAL caller arms")) {
-                    bad.push(format!(
-                        "M2: arming a hook did not go RED (findings={})",
-                        py_str_list(&found)
-                    ));
-                }
-                set_text(&mut copy, path, &before);
-            }
+            lines.join("\n")
         }
+        None => format!("{before}{VAR}= bash scripts/{RUNCI} --layer X\n"),
+    };
+    if after == before {
+        bad.push("M2 changed nothing -- it is not a probe".to_string());
+    } else {
+        set_text(&mut copy, &hook, &after);
+        let found = findings_or_error(&copy);
+        if !found.iter().any(|f| f.contains("LOCAL caller arms")) {
+            bad.push(format!(
+                "M2: arming a hook did not go RED (findings={})",
+                py_str_list(&found)
+            ));
+        }
+        set_text(&mut copy, &hook, &before);
     }
 
     // M3: the consumer.
@@ -617,6 +635,11 @@ fn cases() -> Vec<(&'static str, Fixture, Option<&'static str>)> {
             "no hosted call site -> RED",
             with(|k| k.with_step = false),
             Some("lost its subject"),
+        ),
+        (
+            "a hook that runs no lane is clean: it arms nothing",
+            with(|k| k.hook_calls = false),
+            None,
         ),
         (
             "a caller outside both dirs that never names it -> RED",
@@ -689,9 +712,9 @@ fn selftest_over(tree: Result<Files, String>) -> Report {
     }
     report.out(format!(
         "  decline arming: selftest OK ({} fixture(s) -- three arming scopes, all three RED \
-         directions, the missing consumer, an empty population, a comment that is not a call, \
-         and a Markdown file that becomes one when it is made executable -- plus 3 mutation(s) \
-         of this repository's own workflows and hooks)",
+         directions, the missing consumer, an empty hosted population, a hook with no call \
+         site, a comment that is not a call, and a Markdown file that becomes one when it is made \
+         executable -- plus 3 mutation(s) of this repository's own workflows and hooks)",
         cases().len()
     ));
     report
@@ -720,6 +743,9 @@ fn check_over(tree: Result<Files, String>) -> Report {
     report
 }
 
+/// A tree `--root` names other than the context's, read whole outside it.
+const OTHER_TREE: &str = "the tree --root names";
+
 /// The tree at `root`: the process's corpus when it is the context's root, else a corpus of
 /// that work tree.
 fn files_at(cx: &Context, root: &Path) -> Result<Files, String> {
@@ -727,7 +753,11 @@ fn files_at(cx: &Context, root: &Path) -> Result<Files, String> {
         let corpus = cx.corpus().map_err(|e| e.to_string())?;
         return Ok(Files::of_corpus(corpus, root));
     }
-    let corpus = Corpus::work_tree(root).map_err(|e| e.to_string())?;
+    let corpus = cx
+        .tracer()
+        .outside(OTHER_TREE)
+        .work_tree(root)
+        .map_err(|e| e.to_string())?;
     Ok(Files::of_corpus(&corpus, root))
 }
 
@@ -743,8 +773,16 @@ const CLI: Cli = Cli::new(&[
 }]);
 
 impl Gate for DeclineArming {
-    fn python(&self) -> &'static str {
-        "scripts/lib/decline_arming_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify decline_arming_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -790,6 +828,12 @@ mod tests {
     };
     use crate::gate::{Context, Gate};
     use std::path::PathBuf;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "decline_arming_gate");
+    }
 
     fn case(label: &str) {
         let (_, kw, needle) = cases().into_iter().find(|c| c.0 == label).unwrap();
@@ -842,6 +886,11 @@ mod tests {
     }
 
     #[test]
+    fn decline_arming_gate_accepts_a_hook_that_runs_no_lane() {
+        case("a hook that runs no lane is clean: it arms nothing");
+    }
+
+    #[test]
     fn decline_arming_gate_refuses_a_silent_stray_caller_and_accepts_an_aware_one() {
         case("a caller outside both dirs that never names it -> RED");
         case("the same caller, having removed it deliberately");
@@ -890,6 +939,36 @@ mod tests {
         assert_eq!(
             report.stdout,
             "  decline arming: OK (1 hosted call site(s) in 1 workflow(s) armed, 1 local call \
+             site(s) deliberately not, 0 other executable caller(s) naming WZ_DECLINED_EXPECT, \
+             consumer present)\n"
+        );
+    }
+
+    /// The tree as it is since the hooks run no lane: M2 adds the armed call, and it goes red.
+    #[test]
+    fn decline_arming_gate_live_mutations_go_red_on_a_tree_whose_hooks_run_no_lane() {
+        let tree = Files {
+            root: PathBuf::from("/repo"),
+            files: vec![
+                Node::new(
+                    ".github/workflows/ci.yml",
+                    false,
+                    "on: push\nenv:\n  WZ_DECLINED_EXPECT: \"\"\njobs:\n  a:\n    steps:\n      \
+                     - run: bash scripts/run-ci.sh --layer A\n",
+                ),
+                Node::new(".githooks/pre-push", true, "#!/bin/sh\nexit 0\n"),
+                Node::new(
+                    "scripts/run-ci.sh",
+                    true,
+                    "#!/bin/bash\n: \"${WZ_DECLINED_EXPECT-}\"\n",
+                ),
+            ],
+        };
+        assert_eq!(selftest_live(&tree), Vec::<String>::new());
+        let report = check_over(Ok(tree));
+        assert_eq!(
+            report.stdout,
+            "  decline arming: OK (1 hosted call site(s) in 1 workflow(s) armed, 0 local call \
              site(s) deliberately not, 0 other executable caller(s) naming WZ_DECLINED_EXPECT, \
              consumer present)\n"
         );

@@ -8,7 +8,7 @@
 //!
 //! Same registry story as [`crate::sub`]: a zenoh-c session is "one session,
 //! many peers" while a wz unicast `Session` is one peer, so the declaration
-//! lands in [`wz_capi_core`]'s SSOT and is replayed onto each face
+//! lands in the session engine's table and is replayed onto each face
 //! as it comes up. Declare-before-peer therefore works here too.
 //!
 //! ## A query may ESCAPE its dispatch, and that is what makes this plane hard
@@ -23,23 +23,22 @@
 //!   listening, so an early one silently truncates the replies.
 //!
 //! The engine's keep of the query carries both (R2953): it is taken by the row the engine handed
-//! the callback ([`SessionEngine::keep_query`]), answered on the query's own route — the wire for
+//! the callback ([`wz_capi_port::SessionApi::keep_query`]), answered on the query's own route — the wire for
 //! a query a peer asked, this session's own pending GET for one it asked of itself — by the row
-//! of the keep ([`SessionEngine::answer_query`]), and released by
-//! [`SessionEngine::release_query`], whose last release sends the Final. The keep is taken inside the escape, i.e. inside the callback,
+//! of the keep ([`wz_capi_port::SessionApi::answer_query`]), and released by
+//! [`wz_capi_port::SessionApi::release_query`], whose last release sends the Final. The keep is taken inside the escape, i.e. inside the callback,
 //! which runs in the handler job the dispatch's terminator job runs after; that is what makes it
 //! visible to the job it must suppress. Each escape is its own keep: a callback that pushes the
 //! same query into two channels keeps it open until both copies are dropped.
 //!
 //! The queryable is declared through the port as every preset declares one
-//! ([`SessionEngine::declare_entity_on_link_set`]): the registry's engine or a node's, the C
+//! ([`wz_capi_port::SessionApi::declare_entity_on_link_set`]): the registry's engine or a node's, the C
 //! closure held in the row as the port's [`QueryableSink`].
 
 use std::cell::UnsafeCell;
 use std::ffi::{c_int, c_void};
-use std::sync::{Arc, Weak};
 
-use wz_runtime_tokio::query_sink::{QueryRef, ReplyMeta, ReplyOut};
+use wz_session_core::query_sink::{QueryRef, ReplyMeta, ReplyOut};
 
 use crate::abi::{
     z_closure_drop_callback_t, z_closure_query_callback_t, z_loaned_bytes_t, z_loaned_keyexpr_t,
@@ -55,8 +54,20 @@ use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EUNAVAILABLE, Z_OK};
 use crate::session::{session_handle, SessionHandle};
 use crate::string::view_string_over;
 
-use wz_capi_core::faces::WireKey;
-use wz_capi_port::{EntityOrder, EntityRow, QueryRow, QueryableSink, Refusal, SessionEngine};
+// The cooperative engine is its own type and answers the port's calls by the trait; the tokio
+// engine is reached as the trait's object, whose calls need no import.
+#[cfg(feature = "os-host")]
+use wz_capi_port::SessionApi;
+use wz_capi_port::WireKey;
+use wz_capi_port::{EngineHolder, EntityOrder, EntityRow, QueryRow, QueryableSink, Refusal};
+
+use crate::session::EngineHold;
+
+/// What reaches a queryable's session without keeping it open: a query kept past its callback,
+/// and a queryable's row, answer through it while the session stands. It is cloned through
+/// `Clone`, the one bound the port gives it: a plain copy in a build whose engine type is `Copy`
+/// (the cooperative engine with no link that holds a resource), a weak reference in another.
+type EngineReach = <EngineHold as EngineHolder>::Handle;
 use wz_session_core::link_restriction::LinkRestriction;
 
 /// The Rust-side wrapper a queryable's per-face callbacks share.
@@ -113,7 +124,7 @@ fn reply_buffer(
     match payload {
         Outbound::Chunk(chunk) => Some(chunk.send_handle()),
         Outbound::Bytes(_) => promotion?.promote(
-            wz_capi_core::session_defaults::PromotedMessage::Reply,
+            wz_open_plan::session_defaults::PromotedMessage::Reply,
             payload,
         ),
     }
@@ -140,14 +151,14 @@ enum PendingReply {
         /// (`AnswerParts::keyed_encoded` / `keyed_attached` both take it); this
         /// crate was passing `None` into it, which is why a queryable that set
         /// an encoding was answering with `zenoh/bytes` on the wire.
-        encoding: Option<wz_runtime_tokio::sample::EncodingHint>,
+        encoding: Option<wz_session_core::sample::EncodingHint>,
         attachment: Option<Vec<u8>>,
         /// R311y563 — the reply's timestamp (the inner body T-flag).
-        timestamp: Option<wz_runtime_tokio::sample::TimestampHint>,
+        timestamp: Option<wz_session_core::sample::TimestampHint>,
         /// R311y563 — the reply's `(zid, eid, sn)` (the body ext 0x01). Owned,
         /// because a reply is flushed after the callback returns and the
         /// caller's `z_moved_source_info_t` is consumed at CALL time.
-        source_info: Option<wz_runtime_tokio::sample::SourceInfo>,
+        source_info: Option<wz_session_core::sample::SourceInfo>,
         /// R2947 — `z_query_reply_options_t::is_express`, `None` when the
         /// caller passed no options (the reply then inherits the query's QoS
         /// whole, R2594). See [`flush_one`] for how it is applied.
@@ -163,8 +174,8 @@ enum PendingReply {
     Del {
         keyexpr: String,
         attachment: Option<Vec<u8>>,
-        timestamp: Option<wz_runtime_tokio::sample::TimestampHint>,
-        source_info: Option<wz_runtime_tokio::sample::SourceInfo>,
+        timestamp: Option<wz_session_core::sample::TimestampHint>,
+        source_info: Option<wz_session_core::sample::SourceInfo>,
         /// R2947 — `z_query_reply_del_options_t::is_express`, as on the Put arm.
         express: Option<bool>,
     },
@@ -181,22 +192,22 @@ enum PendingReply {
     /// `z_query_reply_err_options_t` declares exactly that one field.
     Err {
         payload: Vec<u8>,
-        encoding: Option<wz_runtime_tokio::sample::EncodingHint>,
+        encoding: Option<wz_session_core::sample::EncodingHint>,
     },
 }
 
-/// A query kept past its callback: the engine's keep of it ([`SessionEngine::keep_query`]), on
+/// A query kept past its callback: the engine's keep of it ([`wz_capi_port::SessionApi::keep_query`]), on
 /// the session it came in on, held weakly so a copy kept past its session keeps none of the
 /// session's memory. Released once, at its drop, which is what lets the query's `ResponseFinal`
 /// go out once every keep is let go of.
 struct KeptQuery {
-    engine: Weak<dyn SessionEngine>,
+    engine: EngineReach,
     row: QueryRow,
 }
 
 impl KeptQuery {
     /// Answer the query, whose key is `key`, now, on its own route, by the row of the keep
-    /// ([`SessionEngine::answer_query`]); a session gone answers nothing.
+    /// ([`wz_capi_port::SessionApi::answer_query`]); a session gone answers nothing.
     fn reply(&self, key: &str, answer: &mut dyn FnMut(&mut dyn ReplyOut)) {
         if let Some(engine) = self.engine.upgrade() {
             // The keep holds its row until the drop, so the engine finds the query.
@@ -223,7 +234,7 @@ impl Drop for KeptQuery {
 fn emit_kept(
     kept: &KeptQuery,
     key: &str,
-    query_qos: wz_runtime_tokio::sample::QosLevel,
+    query_qos: wz_session_core::sample::QosLevel,
     reply: PendingReply,
     promotion: Option<&ReplyPromotion>,
 ) {
@@ -245,7 +256,7 @@ fn emit_kept(
 #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
 unsafe fn reply_source_info(
     options: *mut z_query_reply_options_t,
-) -> Option<wz_runtime_tokio::sample::SourceInfo> {
+) -> Option<wz_session_core::sample::SourceInfo> {
     // SAFETY: the caller's contract.
     unsafe { crate::source_info::borrowed_source_info((*options).source_info) }
 }
@@ -257,7 +268,7 @@ unsafe fn reply_source_info(
 #[cfg(feature = "zenoh-c-no-unstable-api")]
 unsafe fn reply_source_info(
     _options: *mut z_query_reply_options_t,
-) -> Option<wz_runtime_tokio::sample::SourceInfo> {
+) -> Option<wz_session_core::sample::SourceInfo> {
     None
 }
 
@@ -277,7 +288,7 @@ unsafe fn reply_source_info(
 fn flush_one(
     out: &mut &mut dyn ReplyOut,
     reply: PendingReply,
-    query_qos: wz_runtime_tokio::sample::QosLevel,
+    query_qos: wz_session_core::sample::QosLevel,
     promotion: Option<&ReplyPromotion>,
 ) {
     // A build without the session's provider holds no promotion.
@@ -289,7 +300,7 @@ fn flush_one(
     let express_over = |express: Option<bool>| express.map(|e| query_qos.with_express(e));
     match reply {
         // R311y563 — ONE seam carries all four arms now
-        // ([`wz_runtime_tokio::query_sink::ReplyMeta`], added the same round for
+        // ([`wz_session_core::query_sink::ReplyMeta`], added the same round for
         // the pico ABI's identical problem). The previous shape had to CHOOSE
         // between `AnswerParts::keyed_attached` (attachment, no timestamp) and
         // `AnswerParts::keyed_encoded` (neither), because no arm carried an attachment
@@ -319,7 +330,7 @@ fn flush_one(
                 .with_encoding(
                     encoding
                         .as_ref()
-                        .map(wz_runtime_tokio::sample::EncodingHint::view),
+                        .map(wz_session_core::sample::EncodingHint::view),
                 )
                 .with_timestamp(timestamp.as_ref())
                 .with_source_info(source_info.as_ref())
@@ -331,7 +342,7 @@ fn flush_one(
             ))]
             let meta = meta.with_shared(shared.as_ref());
             admitted_at_the_abi(
-                out.send(wz_runtime_tokio::query_sink::AnswerParts::keyed_meta(
+                out.send(wz_session_core::query_sink::AnswerParts::keyed_meta(
                     &keyexpr,
                     payload.bytes(),
                     meta,
@@ -348,7 +359,7 @@ fn flush_one(
             source_info,
             express,
         } => admitted_at_the_abi(
-            out.send(wz_runtime_tokio::query_sink::AnswerParts::keyed_del_meta(
+            out.send(wz_session_core::query_sink::AnswerParts::keyed_del_meta(
                 &keyexpr,
                 ReplyMeta::new()
                     .with_timestamp(timestamp.as_ref())
@@ -374,7 +385,7 @@ fn flush_one(
                 Some(hint) => (Some(hint.packed_id >> 1), hint.schema.as_deref()),
                 None => (None, None),
             };
-            let _ = out.send_err(wz_runtime_tokio::query_sink::ErrParts::new(
+            let _ = out.send_err(wz_session_core::query_sink::ErrParts::new(
                 id, schema, &payload,
             ));
         }
@@ -390,7 +401,7 @@ fn flush_one(
 /// reading ([`parameters_has_anyke`] delegates to it), so a refusal here means
 /// the two gates disagree. That is a wz defect with no C caller left to tell,
 /// so a debug build stops on it rather than dropping the reply unseen.
-fn admitted_at_the_abi(staged: Result<(), wz_runtime_tokio::query_sink::ReplyError>) {
+fn admitted_at_the_abi(staged: Result<(), wz_session_core::query_sink::ReplyError>) {
     debug_assert_eq!(
         staged,
         Ok(()),
@@ -447,7 +458,7 @@ pub(crate) struct QueryMarshal {
     /// Stored as the wz type and VIEWED through `source_info_c`, the contract
     /// [`crate::sample::SampleMarshal`] states for its twin: the accessor hands
     /// out a pointer whose lifetime is this marshal's.
-    source_info: Option<wz_runtime_tokio::sample::SourceInfo>,
+    source_info: Option<wz_session_core::sample::SourceInfo>,
     /// The C view [`z_query_source_info`] returns a pointer to. A VALUE since
     /// zenoh-c 1.10.0 retired the owned/loaned split.
     #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
@@ -465,7 +476,7 @@ pub(crate) struct QueryMarshal {
     /// R2594 — the query's QoS, which a DEFERRED reply inherits. Carried only
     /// so the escaped responder can seed its replies from it, as the
     /// in-dispatch responder does.
-    qos: wz_runtime_tokio::sample::QosLevel,
+    qos: wz_session_core::sample::QosLevel,
     /// R2953 — whether the session asked this query of itself: the half of
     /// the query's route the rid alone does not name ([`KeptQuery`]).
     is_local: bool,
@@ -476,7 +487,7 @@ pub(crate) struct QueryMarshal {
     row: Option<QueryRow>,
     /// The session the queryable was declared on, held weakly: what an escape keeps the query on.
     /// `None` on one built outside a dispatch.
-    engine: Option<Weak<dyn SessionEngine>>,
+    engine: Option<EngineReach>,
     /// Present only on an ESCAPED marshal: the query kept past its dispatch.
     deferred: Option<KeptQuery>,
     /// What the queryable copies a large reply into its session's provider by, on a marshal the
@@ -575,7 +586,7 @@ impl QueryMarshal {
     /// Bind the row the engine handed the call, and the session the query is kept on, so this
     /// marshal can answer and be escaped. Called only by the dispatch; a marshal without them is
     /// un-escapable by construction.
-    fn with_call(mut self, row: QueryRow, engine: Weak<dyn SessionEngine>) -> Self {
+    fn with_call(mut self, row: QueryRow, engine: EngineReach) -> Self {
         self.row = Some(row);
         self.engine = Some(engine);
         self
@@ -689,34 +700,36 @@ unsafe fn query_marshal<'a>(query: *const z_loaned_query_t) -> Option<&'a QueryM
 /// query's Final. One callback serves every face.
 fn queryable_sink(
     closure: CQueryClosure,
-    engine: Weak<dyn SessionEngine>,
+    engine: EngineReach,
     promotion: Option<ReplyPromotion>,
 ) -> QueryableSink {
-    QueryableSink::shared(move |view: &QueryRef<'_>, row: QueryRow| {
-        let Some(call) = closure.callback() else {
-            return;
-        };
-        let mut marshal = QueryMarshal::new(view)
-            .with_call(row, engine.clone())
-            .with_promotion(promotion.clone());
-        // Bind AFTER the move out of `new` — final address only here.
-        marshal.bind();
-        let query_ptr = marshal.as_loaned();
-        let ctx = closure.context();
-        // SAFETY: `call` is the C callback and `marshal` outlives it. A panic
-        // unwinding OUT of the C callback across this `extern "C"` boundary is
-        // UB and would tear down the drive thread, so it is caught here.
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-            call(query_ptr, ctx);
-        }));
-        if marshal.replies.get_mut().is_empty() {
-            return;
-        }
-        // A session gone answers nothing, as a kept query's does.
-        if let Some(session) = engine.upgrade() {
-            let _ = session.answer_query(row, view.keyexpr, &mut |out| marshal.flush(out));
-        }
-    })
+    QueryableSink::shared(
+        move |view: &QueryRef<'_>, row: QueryRow, _queryable: wz_capi_port::QblId| {
+            let Some(call) = closure.callback() else {
+                return;
+            };
+            let mut marshal = QueryMarshal::new(view)
+                .with_call(row, Clone::clone(&engine))
+                .with_promotion(promotion.clone());
+            // Bind AFTER the move out of `new` — final address only here.
+            marshal.bind();
+            let query_ptr = marshal.as_loaned();
+            let ctx = closure.context();
+            // SAFETY: `call` is the C callback and `marshal` outlives it. A panic
+            // unwinding OUT of the C callback across this `extern "C"` boundary is
+            // UB and would tear down the drive thread, so it is caught here.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+                call(query_ptr, ctx);
+            }));
+            if marshal.replies.get_mut().is_empty() {
+                return;
+            }
+            // A session gone answers nothing, as a kept query's does.
+            if let Some(session) = engine.upgrade() {
+                let _ = session.answer_query(row, view.keyexpr, &mut |out| marshal.flush(out));
+            }
+        },
+    )
 }
 
 /// Escape a borrowed query onto the heap, bound to a deferred responder — what
@@ -753,14 +766,14 @@ pub(crate) unsafe fn escape_query(src: *const z_loaned_query_t) -> Handle {
 /// engine refused or found no query for.
 fn escaped(
     marshal: &QueryMarshal,
-    engine: &Weak<dyn SessionEngine>,
+    engine: &EngineReach,
     kept: Result<Option<QueryRow>, Refusal>,
 ) -> Handle {
     let Ok(Some(row)) = kept else {
         return std::ptr::null_mut();
     };
     let held = KeptQuery {
-        engine: engine.clone(),
+        engine: Clone::clone(engine),
         row,
     };
     let mut boxed = Box::new(marshal.deep_copy_deferred(held));
@@ -878,11 +891,11 @@ pub unsafe extern "C" fn z_queryable_options_default(this_: *mut z_queryable_opt
 /// `options` must be null or a valid queryable-options struct.
 pub(crate) unsafe fn queryable_declare_params(
     options: *const z_queryable_options_t,
-) -> (bool, wz_runtime_tokio::locality::Locality) {
+) -> (bool, wz_session_core::locality::Locality) {
     if options.is_null() {
         // `z_queryable_options_default` writes `complete = false` and
         // `allowed_origin = ZC_LOCALITY_ANY`.
-        return (false, wz_runtime_tokio::locality::Locality::Any);
+        return (false, wz_session_core::locality::Locality::Any);
     }
     // SAFETY: the caller's contract.
     let o = unsafe { &*options };
@@ -893,7 +906,7 @@ pub(crate) unsafe fn queryable_declare_params(
 /// Dropping it retracts the declaration on every live face.
 struct QueryableState {
     /// The engine the queryable is declared on: the registry's or a node's.
-    engine: Arc<dyn SessionEngine>,
+    engine: EngineHold,
     /// Its row there.
     row: EntityRow,
     /// The identity of the session, which `z_queryable_id` answers.
@@ -981,7 +994,7 @@ pub(crate) unsafe fn declare_queryable_on(
         let ke = ke.to_owned();
         // The same outbound gate the subscriber path applies, hoisted so the
         // verdict is uniform whether or not a peer is connected yet.
-        if wz_runtime_tokio::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
+        if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
             return Z_EINVAL;
         }
         // SAFETY: the caller's contract for the options struct.
@@ -993,18 +1006,17 @@ pub(crate) unsafe fn declare_queryable_on(
         // every entity id, are this ABI's code for a declaration it cannot make; a closed session
         // is refused as zenoh-c refuses one (`Z_EGENERIC`).
         let engine = held.engine();
-        let sink = queryable_sink(cclosure, Arc::downgrade(&engine), reply_promotion(held));
+        let sink = queryable_sink(
+            cclosure,
+            EngineHolder::downgrade(&engine),
+            reply_promotion(held),
+        );
         let declared = match engine.declare_entity_on_link_set(
             &ke,
             WireKey::literal(),
             links,
             None,
-            EntityOrder::Queryable {
-                history: false,
-                complete,
-                allowed_origin,
-                sink,
-            },
+            EntityOrder::queryable(allowed_origin, complete, false, sink),
         ) {
             Ok(declared) => declared.id,
             Err(Refusal::Closed) => return crate::result::Z_EGENERIC,
@@ -1702,7 +1714,7 @@ pub unsafe extern "C" fn z_query_reply_err(
 #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
 unsafe fn reply_del_source_info(
     options: *mut z_query_reply_del_options_t,
-) -> Option<wz_runtime_tokio::sample::SourceInfo> {
+) -> Option<wz_session_core::sample::SourceInfo> {
     // SAFETY: the caller's contract.
     unsafe { crate::source_info::borrowed_source_info((*options).source_info) }
 }
@@ -1714,7 +1726,7 @@ unsafe fn reply_del_source_info(
 #[cfg(feature = "zenoh-c-no-unstable-api")]
 unsafe fn reply_del_source_info(
     _options: *mut z_query_reply_del_options_t,
-) -> Option<wz_runtime_tokio::sample::SourceInfo> {
+) -> Option<wz_session_core::sample::SourceInfo> {
     None
 }
 
@@ -1928,9 +1940,15 @@ mod tests {
 
     /// The session of a test's escape, which none of them opens: a keep released through it
     /// finds no session and does nothing.
-    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-    fn detached_engine() -> Weak<dyn SessionEngine> {
-        Weak::<wz_capi_core::faces::SharedSession>::new()
+    #[cfg(all(feature = "engine-tokio", not(feature = "zenoh-c-no-unstable-api")))]
+    fn detached_engine() -> EngineReach {
+        std::sync::Weak::<wz_capi_core::faces::SharedSession>::new()
+    }
+
+    /// See the tokio engine's spelling: a reach of no engine of the cooperative one.
+    #[cfg(all(feature = "os-host", not(feature = "zenoh-c-no-unstable-api")))]
+    fn detached_engine() -> EngineReach {
+        wz_capi_coop::EngineHandle::vacant()
     }
 
     /// A keep of no session, for a test that reads only what an escaped copy carries.
@@ -2004,14 +2022,14 @@ mod tests {
     /// carried, which is the one value `flush_one`'s `is_express` fold feeds.
     #[derive(Default)]
     struct QosTap {
-        seen: Vec<Option<wz_runtime_tokio::sample::QosLevel>>,
+        seen: Vec<Option<wz_session_core::sample::QosLevel>>,
     }
 
     impl ReplyOut for QosTap {
         fn send(
             &mut self,
-            parts: wz_runtime_tokio::query_sink::AnswerParts<'_>,
-        ) -> Result<(), wz_runtime_tokio::query_sink::ReplyError> {
+            parts: wz_session_core::query_sink::AnswerParts<'_>,
+        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
             // The ABI's answers are keyed; a QoS is what each was sent at.
             if parts.key.is_some() {
                 self.seen.push(parts.qos);
@@ -2020,8 +2038,8 @@ mod tests {
         }
         fn send_err(
             &mut self,
-            _parts: wz_runtime_tokio::query_sink::ErrParts<'_>,
-        ) -> Result<(), wz_runtime_tokio::query_sink::ReplyError> {
+            _parts: wz_session_core::query_sink::ErrParts<'_>,
+        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
             Ok(())
         }
         fn with_responder(&mut self, _zid: &[u8], _eid: u32) {}
@@ -2036,8 +2054,8 @@ mod tests {
     /// whole (`None`), which is what R2594 made every reply do. Both arms.
     #[test]
     fn a_reply_is_express_overrides_only_the_express_bit_it_inherits() {
-        use wz_runtime_tokio::qos::{CongestionControl, Priority};
-        use wz_runtime_tokio::sample::QosLevel;
+        use wz_session_core::qos::{CongestionControl, Priority};
+        use wz_session_core::sample::QosLevel;
         let query_qos = QosLevel::from_parts(Priority::RealTime, CongestionControl::Block, false);
         let put = |express| PendingReply::Put {
             keyexpr: "a/b".to_owned(),
@@ -2108,12 +2126,12 @@ mod tests {
     impl ReplyOut for SharedTap {
         fn send(
             &mut self,
-            parts: wz_runtime_tokio::query_sink::AnswerParts<'_>,
-        ) -> Result<(), wz_runtime_tokio::query_sink::ReplyError> {
+            parts: wz_session_core::query_sink::AnswerParts<'_>,
+        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
             // What was sent as a buffer of shared memory: its bytes, or `None` for a copied Put.
             if parts.key.is_some() && parts.body.bytes().is_some() {
                 self.seen.push(match parts.body {
-                    wz_runtime_tokio::query_sink::PartsBody::Shared(shared) => {
+                    wz_session_core::query_sink::PartsBody::Shared(shared) => {
                         Some(shared.bytes().to_vec())
                     }
                     _ => None,
@@ -2123,8 +2141,8 @@ mod tests {
         }
         fn send_err(
             &mut self,
-            _parts: wz_runtime_tokio::query_sink::ErrParts<'_>,
-        ) -> Result<(), wz_runtime_tokio::query_sink::ReplyError> {
+            _parts: wz_session_core::query_sink::ErrParts<'_>,
+        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
             Ok(())
         }
         fn with_responder(&mut self, _zid: &[u8], _eid: u32) {}
@@ -2160,7 +2178,7 @@ mod tests {
     ))]
     #[test]
     fn a_large_reply_is_copied_into_the_sessions_provider_as_the_configuration_says() {
-        use wz_capi_core::session_defaults::{PromotedMessages, ShmPromotion};
+        use wz_open_plan::session_defaults::{PromotedMessages, ShmPromotion};
         let replies = crate::shm::Promotion::ready_for_test(ShmPromotion {
             threshold: 64,
             messages: PromotedMessages::ALL,
@@ -2173,7 +2191,7 @@ mod tests {
                 reply: false,
             },
         });
-        let qos = wz_runtime_tokio::sample::QosLevel::default();
+        let qos = wz_session_core::sample::QosLevel::default();
         let mut tap = SharedTap::default();
         {
             let mut out: &mut dyn ReplyOut = &mut tap;
@@ -2199,7 +2217,7 @@ mod tests {
     ))]
     #[test]
     fn a_queryables_marshal_copies_its_large_replies_and_its_escaped_copy_keeps_the_promotion() {
-        use wz_capi_core::session_defaults::{PromotedMessages, ShmPromotion};
+        use wz_open_plan::session_defaults::{PromotedMessages, ShmPromotion};
         let promotion = crate::shm::Promotion::ready_for_test(ShmPromotion {
             threshold: 64,
             messages: PromotedMessages::ALL,
@@ -2223,7 +2241,7 @@ mod tests {
     /// them, which is why the seam exists.
     #[test]
     fn queryable_options_carry_both_complete_and_allowed_origin() {
-        use wz_runtime_tokio::locality::Locality;
+        use wz_session_core::locality::Locality;
         // A NULL pointer is upstream's defaults, not an error.
         // SAFETY: null is the documented "use defaults" input.
         let (complete, origin) = unsafe { queryable_declare_params(std::ptr::null()) };
@@ -2311,10 +2329,10 @@ mod tests {
     /// Gated with the three tests below: the accessor they grade does not exist
     /// on the no-unstable arms, so neither can a fixture built to reach it.
     #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-    fn sourced(source_info: Option<&wz_runtime_tokio::sample::SourceInfo>) -> QueryRef<'_> {
+    fn sourced(source_info: Option<&wz_session_core::sample::SourceInfo>) -> QueryRef<'_> {
         QueryRef {
             source_info,
-            ..QueryRef::new(11, "demo/**", wz_runtime_tokio::sample::QosLevel::DEFAULT)
+            ..QueryRef::new(11, "demo/**", wz_session_core::sample::QosLevel::DEFAULT)
         }
     }
 
@@ -2327,7 +2345,7 @@ mod tests {
     #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
     #[test]
     fn a_querys_source_info_reaches_the_c_accessor() {
-        let source = wz_runtime_tokio::sample::SourceInfo::new(&[9u8; 16], 5, 77);
+        let source = wz_session_core::sample::SourceInfo::new(&[9u8; 16], 5, 77);
         let view = sourced(Some(&source));
         let mut marshal = QueryMarshal::new(&view);
         marshal.bind();
@@ -2366,7 +2384,7 @@ mod tests {
     #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
     #[test]
     fn a_querys_encoding_read_as_parts_reaches_the_c_accessor() {
-        let text_plain = wz_capi_core::encoding_ids::lookup_id("text/plain")
+        let text_plain = wz_codecs::encoding_ids::lookup_id("text/plain")
             .map(|id| (id as u32) << 1)
             .expect("text/plain is in the table");
         let view = QueryRef {
@@ -2389,7 +2407,7 @@ mod tests {
     #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
     #[test]
     fn an_escaped_query_keeps_its_source_info() {
-        let source = wz_runtime_tokio::sample::SourceInfo::new(&[4u8; 16], 1, 2);
+        let source = wz_session_core::sample::SourceInfo::new(&[4u8; 16], 1, 2);
         let view = sourced(Some(&source));
         let borrowed = QueryMarshal::new(&view);
         let mut escaped = borrowed.deep_copy_deferred(detached_keep());

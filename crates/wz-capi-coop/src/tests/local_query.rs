@@ -17,7 +17,7 @@ use wz_capi_port::cancellation::{CancellationToken, TokenRef};
 use wz_capi_port::lodge::Strong;
 use wz_capi_port::{
     EntityRow, FilterPlane, MatchingSink, QueryRow, QueryableSink, Refusal, ReplyCallback,
-    SessionDrive, SessionEngine, WireKey,
+    SessionApi, SessionDrive, WireKey,
 };
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::limit_binding::Quota;
@@ -55,16 +55,16 @@ fn declare(
             keyexpr,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Queryable {
-                history: false,
-                complete: false,
-                allowed_origin: origin,
-                sink: QueryableSink::shared(move |query, row| {
+            wz_capi_port::EntityOrder::queryable(
+                origin,
+                false,
+                false,
+                QueryableSink::shared(move |query, row, _queryable| {
                     if let Some(engine) = session.upgrade() {
                         answer(&engine, query, row);
                     }
                 }),
-            },
+            ),
         )
         .expect("the engine has queryables in this build")
         .id
@@ -206,7 +206,7 @@ fn with_the_policy_off_a_filter_and_a_listener_count_none_of_the_sessions_own_qu
                 suffix: Some("demo/lq/x"),
                 aggregate: false,
             }),
-            true,
+            Locality::Any,
             None,
         )
         .expect("a session with ids left declares")
@@ -476,8 +476,10 @@ fn a_kept_local_query_holds_its_get_open_until_it_is_dropped() {
 
 /// A matching listener and a write filter on the queryables' plane that count the session's own
 /// queryables match once one is declared and no more once it is retracted, with no peer declaring
-/// any; the ones that do not count them match nothing, and a queryable that admits only a peer's
-/// query is no match for the session's own get.
+/// any; the ones that do not count them match nothing. A queryable that admits only a peer's query
+/// opens no filter, which counts where the session's own get goes, and matches the listener, which
+/// counts the session's own whatever their origin, as zenoh's matching status does
+/// (`zenoh/src/api/session.rs` @ `fn matching_status_local(`).
 #[test]
 fn a_filter_and_a_listener_count_the_sessions_own_queryables_when_asked() {
     let router = Router::start(CatchAll::None);
@@ -511,7 +513,11 @@ fn a_filter_and_a_listener_count_the_sessions_own_queryables_when_asked() {
                     suffix: Some("demo/lq/x"),
                     aggregate: false,
                 }),
-                count_local,
+                if count_local {
+                    Locality::Any
+                } else {
+                    Locality::Remote
+                },
                 None,
             )
             .expect("a session with ids left declares")
@@ -548,9 +554,19 @@ fn a_filter_and_a_listener_count_the_sessions_own_queryables_when_asked() {
     assert!(engine.write_filter_active(counting_filter));
     assert!(blind.lock().unwrap().is_empty());
 
-    answering(&engine, "demo/lq/**", Locality::Remote, b"v");
-    assert_eq!(*counting.lock().unwrap(), [true, false]);
-    assert!(engine.write_filter_active(counting_filter));
+    let remote_only = answering(&engine, "demo/lq/**", Locality::Remote, b"v");
+    assert!(
+        engine.write_filter_active(counting_filter),
+        "a queryable of the peers' queries alone answers none of the session's own"
+    );
+    assert_eq!(
+        *counting.lock().unwrap(),
+        [true, false, true],
+        "the listener counts the session's own queryable whatever its origin"
+    );
+    assert!(blind.lock().unwrap().is_empty());
+    engine.undeclare_entity(remote_only);
+    assert_eq!(*counting.lock().unwrap(), [true, false, true, false]);
 }
 
 /// A get a queryable of the session makes from inside its own callback, on a key that queryable
@@ -644,7 +660,7 @@ fn a_get_made_inside_a_queryables_own_callback_reaches_it_there_at_once() {
 /// asked, nothing is sent to the peer and its callback is dropped in the call, and the row given
 /// back holds the next. A get so refused is told it was refused, not cancelled.
 /// The CONTROL is the first get, whose query a queryable keeps in the one row. Turned red by the
-/// row of a get refused for want of a Final's row told its cancel (`CoopEngine::ask_legs`).
+/// row of a get refused for want of a Final's row told its cancel (`Session::ask_legs`).
 #[test]
 fn a_get_of_its_own_with_no_row_for_its_final_is_refused_whole() {
     let limits = super::entity_tables::lowered(|l| l.select_max_pending_finals(Quota::at_most(1)));
@@ -773,9 +789,7 @@ fn a_queryable_of_the_session_reads_what_its_own_get_carries() {
 /// A queryable that undeclares itself from inside its call on the session's own get does not wait
 /// for itself: the undeclaration returns inside the call, and the row is let go of once the call
 /// has returned, before the get does. A get after it is answered by none; the CONTROL is the first
-/// get, which the queryable answered. A build that keeps the round lets the row go by one walk of
-/// the session's tables, and the get after it walks none; one that does not lets it go in the walk
-/// that ended its call, and counts no walk.
+/// get, which the queryable answered.
 #[test]
 fn a_queryable_that_undeclares_itself_inside_an_own_get_is_let_go_of_before_the_get_returns() {
     struct Dropped(Arc<AtomicUsize>);
@@ -897,9 +911,9 @@ fn an_undeclare_inside_a_queryable_callback_of_the_session_returns_at_once() {
             "demo/inside/sub",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_: &SampleRef<'_>| {
                     let _held = &guard;
                     let _ = entered.lock().unwrap().send(());
                     let _ = released
@@ -907,7 +921,7 @@ fn an_undeclare_inside_a_queryable_callback_of_the_session_returns_at_once() {
                         .unwrap()
                         .recv_timeout(Duration::from_secs(5));
                 }),
-            },
+            ),
         )
         .expect("declared")
         .id;
@@ -968,23 +982,105 @@ fn an_undeclare_inside_a_queryable_callback_of_the_session_returns_at_once() {
     );
 }
 
+/// A session closed while its own get, made on another thread, runs a call of its queryable
+/// returns only once that call returned and the queryable's callback was let go of, as an
+/// undeclaration of the queryable waits for it: the close waits for every kind's calls, not a
+/// subscriber's alone. CONTROL: the call is under way when the close begins. Turned red by a close
+/// that names each row it lets go of by the subscribers' table, whose lookup of a queryable's row
+/// finds none and so joins none of its calls.
+#[cfg(feature = "threads")]
+#[test]
+fn a_close_waits_for_a_queryables_call_its_own_get_makes_on_another_thread() {
+    use std::sync::atomic::AtomicBool;
+
+    /// Sets its flag when dropped: what the queryable's callback holds.
+    struct Dropped(Arc<AtomicBool>);
+
+    impl Drop for Dropped {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    let router = Router::start(CatchAll::None);
+    let engine = open_delivering(&router);
+    settle(&router, &engine, Command::Silence);
+    let started = Arc::new(AtomicUsize::new(0));
+    let finished = Arc::new(AtomicUsize::new(0));
+    let dropped = Arc::new(AtomicBool::new(false));
+    {
+        let (started, finished) = (started.clone(), finished.clone());
+        let guard = Dropped(dropped.clone());
+        declare(
+            &engine,
+            "demo/closing/qbl",
+            Locality::Any,
+            move |_, _, _| {
+                let _held = &guard;
+                started.fetch_add(1, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(300));
+                finished.fetch_add(1, Ordering::SeqCst);
+            },
+        );
+    }
+    let asking = {
+        let engine = engine.clone();
+        std::thread::spawn(move || {
+            let (issued, _leg) = ask(
+                &engine,
+                "demo/closing/qbl",
+                &get_for(Locality::SessionLocal),
+                None,
+            );
+            issued
+        })
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while started.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(
+        started.load(Ordering::SeqCst),
+        1,
+        "CONTROL: the get's call of the queryable is under way"
+    );
+    SessionDrive::close(&*engine);
+    assert_eq!(
+        finished.load(Ordering::SeqCst),
+        1,
+        "the close returned under the queryable's call"
+    );
+    assert!(
+        dropped.load(Ordering::SeqCst),
+        "the close returned with the queryable's callback let go of"
+    );
+    let _issued = asking.join().expect("the get returns");
+}
+
 /// A token cancelled while its get is issued (here by the session's own queryable, as the get's
 /// query is handed to it inside the call, with no wait, as a cancel from inside a call of the get
-/// must) is ended by the issue itself: the engine is attached to the get's fan only once the issue
-/// is over, and finding it cancelled then, it ends the get, so the get's callback is let go of
-/// before the call returns and the router's Final is not waited for.
-/// Turned red by an issue that does not end what a cancel it was not attached for tagged
-/// (`CoopEngine::attach_after_issue`), which leaves the get to its deadline.
+/// must) ends the get at once, through the engine its link names from the get's first hold: the
+/// get's callback is let go of before the call returns, the router's Final is not waited for, and
+/// the reply the queryable makes after its cancel reaches nothing.
+/// Turned red by a cancel that ends nothing while the get is being issued (`Session::cancel_get`
+/// not reached through the link in the get's row), which leaves the get to its deadline, or by a
+/// get that takes a reply after its cancel.
 #[test]
-fn a_token_cancelled_inside_its_issue_is_ended_by_the_issue() {
+fn a_token_cancelled_inside_its_issue_is_ended_at_once() {
     let router = Router::start(CatchAll::None);
     let engine = open_delivering(&router);
     settle(&router, &engine, Command::Silence);
     let token: Strong<CancellationToken> = CancellationToken::new().expect("a token place is free");
     let cancels = token.clone();
-    let _ = declare(&engine, "demo/lq/**", Locality::Any, move |_, _, _| {
-        cancels.cancel_without_waiting()
-    });
+    let _ = declare(
+        &engine,
+        "demo/lq/**",
+        Locality::Any,
+        move |engine, query, row| {
+            cancels.cancel_without_waiting();
+            let _ = reply_own(engine, query, row, b"after");
+        },
+    );
 
     let (issued, leg) = ask(
         &engine,
@@ -1001,8 +1097,95 @@ fn a_token_cancelled_inside_its_issue_is_ended_by_the_issue() {
         token.is_cancelled(),
         "CONTROL: the queryable cancelled the token"
     );
+    let leg = leg.lock().unwrap();
     assert!(
-        leg.lock().unwrap().ended,
-        "the issue ended the get it found cancelled, the peer's Final not waited for"
+        leg.ended,
+        "the cancel ended the get, the peer's Final not waited for"
+    );
+    assert!(
+        leg.replies.is_empty(),
+        "nothing after the cancel: {:?}",
+        leg.replies
+    );
+}
+
+/// A get whose value is a buffer of shared memory hands the session's own queryable the buffer as
+/// its value: a queryable that keeps the value holds a share of it, which goes back with the
+/// queryable's drop, as the session's own subscriber is handed a put's buffer. The CONTROL is the
+/// buffer's bytes asked with as bytes, which the queryable keeps a copy of, the owner then holding
+/// the buffer alone. Turned red by a local leg that hands the buffer's bytes (the owner holds it
+/// alone while the queryable keeps them), or one whose share outlives the queryable's drop.
+#[cfg(feature = "transport-shm")]
+#[test]
+fn a_get_whose_value_is_a_buffer_hands_the_sessions_own_queryable_the_buffer() {
+    use wz_session_core::link::RxBytes;
+    use wz_shm_host::shm_buffer::IssuedBuffer;
+
+    let router = Router::start(CatchAll::Held);
+    let engine = open_delivering(&router);
+    type Kept = Vec<(Option<Vec<u8>>, Option<RxBytes>)>;
+    let kept: Arc<Mutex<Kept>> = Arc::default();
+    let into = kept.clone();
+    declare(
+        &engine,
+        "demo/shm/**",
+        Locality::SessionLocal,
+        move |_, query, _| {
+            into.lock().unwrap().push((
+                query.payload.map(<[u8]>::to_vec),
+                query.payload_shared.cloned(),
+            ));
+        },
+    );
+    let mut issued = IssuedBuffer::alloc(3).expect("the host gives a buffer");
+    issued.write(b"own");
+    let issued = Arc::new(issued);
+    let mut opts = QueryOptions::get();
+    opts.allowed_destination = Locality::SessionLocal;
+    opts.timeout_ms = 60_000;
+    let heard = |kept: &Mutex<Kept>| -> Vec<Option<Vec<u8>>> {
+        kept.lock()
+            .unwrap()
+            .iter()
+            .map(|(value, _)| value.clone())
+            .collect()
+    };
+    let quiet = || ReplyCallback::shared(|_: &ReplyRef<'_>| {});
+
+    engine
+        .get_shm_on_wire(
+            "demo/shm/a",
+            &WireKey::literal(),
+            &opts,
+            issued.send_handle(),
+            None,
+            quiet(),
+        )
+        .expect("the get is issued");
+    assert_eq!(heard(&kept), [Some(b"own".to_vec())]);
+    assert!(
+        !issued.is_unique(),
+        "the queryable that keeps the value holds a share of the buffer"
+    );
+    kept.lock().unwrap().clear();
+    assert!(issued.is_unique(), "the share goes back with its drop");
+
+    let mut bytes: wz_session_core::query_options::QueryOptionsOf<'_> = opts.clone();
+    bytes.set_payload_lent(issued.bytes());
+    engine
+        .get(
+            wz_capi_port::GetAsk {
+                keyexpr: "demo/shm/a",
+                wire: &WireKey::literal(),
+                of: wz_capi_port::GetOf::Query(&bytes),
+            },
+            None,
+            quiet(),
+        )
+        .expect("the get is issued");
+    assert_eq!(heard(&kept), [Some(b"own".to_vec())]);
+    assert!(
+        issued.is_unique(),
+        "CONTROL: the bytes asked with as bytes are kept as a copy"
     );
 }

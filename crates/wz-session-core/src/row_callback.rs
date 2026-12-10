@@ -181,10 +181,6 @@ impl<W: Word> Counter<W> {
             .is_ok_and(|before| before & CALLS == 0)
     }
 
-    fn drained(&self) -> bool {
-        self.0.load() == RETIRED
-    }
-
     fn retired(&self) -> bool {
         self.0.load() & RETIRED != 0
     }
@@ -263,12 +259,6 @@ impl CallLatch {
         self.0.retire()
     }
 
-    /// Whether the row is retired and no call of it runs.
-    #[inline]
-    pub fn drained(&self) -> bool {
-        self.0.drained()
-    }
-
     /// Whether the row is retired, calls of it still running or not: a call begun before the
     /// retirement that has not reached its row yet reads it here, so the latch stays the one
     /// record of whether the row is live.
@@ -319,12 +309,6 @@ impl LocalLatch {
         self.0.retire()
     }
 
-    /// As [`CallLatch::drained`].
-    #[inline]
-    pub fn drained(&self) -> bool {
-        self.0.drained()
-    }
-
     /// As [`CallLatch::retired`].
     #[inline]
     pub fn retired(&self) -> bool {
@@ -354,11 +338,11 @@ pub trait RowLatch: Default {
     /// Retire the row: `true` when no call runs, so it may be let go of now.
     fn retire(&self) -> bool;
 
-    /// Whether the row is retired and no call of it runs.
-    fn drained(&self) -> bool;
-
     /// Whether the row is retired, calls of it still running or not.
     fn retired(&self) -> bool;
+
+    /// Whether a call of the row runs.
+    fn running(&self) -> bool;
 }
 
 impl RowLatch for CallLatch {
@@ -391,13 +375,13 @@ impl RowLatch for CallLatch {
     }
 
     #[inline]
-    fn drained(&self) -> bool {
-        CallLatch::drained(self)
+    fn retired(&self) -> bool {
+        CallLatch::retired(self)
     }
 
     #[inline]
-    fn retired(&self) -> bool {
-        CallLatch::retired(self)
+    fn running(&self) -> bool {
+        CallLatch::running(self)
     }
 }
 
@@ -430,13 +414,13 @@ impl RowLatch for LocalLatch {
     }
 
     #[inline]
-    fn drained(&self) -> bool {
-        LocalLatch::drained(self)
+    fn retired(&self) -> bool {
+        LocalLatch::retired(self)
     }
 
     #[inline]
-    fn retired(&self) -> bool {
-        LocalLatch::retired(self)
+    fn running(&self) -> bool {
+        self.0.running()
     }
 }
 
@@ -494,14 +478,6 @@ pub trait RowCallback {
     /// of now.
     fn retire(&self) -> bool;
 
-    /// Whether the row, retired, has no call left running, with the tables held: the mark a walk
-    /// of a table's retired rows reads to find the ones whose last call ended, so whoever ends a
-    /// call keeps no list of them (`SessionTables::release_drained_subscriber`). Asked only of a
-    /// row its table keeps retired; a callback no call of which outlives the tables' hold is never
-    /// kept so, and answers `true`. A row an undeclaration joined ([`Self::join`]) is that
-    /// undeclaration's to let go of, and answers `false`.
-    fn drained(&self) -> bool;
-
     /// Say, with the tables held and before the row is retired, that its undeclaration waits for
     /// the calls of it that run, from a thread none of them runs on: the latch it waits on until
     /// no call runs ([`CallLatch::join`]), after which the row is its to let go of. `None` for a
@@ -510,6 +486,18 @@ pub trait RowCallback {
     fn join(&self) -> Option<&CallLatch> {
         None
     }
+
+    /// Whether a call of the row runs now, read with the tables held: what a kind whose calls are
+    /// never to overlap reads before it begins one (a matching listener's, told each status in
+    /// turn). `false` for a callback no call of which outlives the tables' hold.
+    fn running(&self) -> bool {
+        false
+    }
+
+    /// Told, once and before the row is written, the id the tables number its entity by: kept by a
+    /// callback that names its entity in what it does (a queryable's replies name it), so the one
+    /// numbering of the entity is the one its calls read. Nothing, for the rest.
+    fn numbered(&mut self, _id: crate::wire_id::EntityId) {}
 }
 
 /// What a C closure's `drop` is.
@@ -537,9 +525,6 @@ macro_rules! called_while_held {
                 true
             }
 
-            fn drained(&self) -> bool {
-                true
-            }
         }
     )*};
 }
@@ -568,15 +553,12 @@ impl RowCallback for core::convert::Infallible {
     fn retire(&self) -> bool {
         match *self {}
     }
-
-    fn drained(&self) -> bool {
-        match *self {}
-    }
 }
 
 /// The callback of a row of the session's one table of entities, its kind the variant: a
 /// subscriber's, handed samples; a liveliness subscriber's, handed a peer's tokens; the session's
-/// own liveliness token, which calls nothing; or a queryable's, asked queries. zenoh-pico keeps
+/// own liveliness token, which calls nothing; a queryable's, asked queries; or a matching
+/// listener's, told whether its write filter matches. zenoh-pico keeps
 /// both subscriber kinds as one subscription row told apart by its kind
 /// (`vendor/zenoh-pico/src/session/subscription.c` @
 /// `_z_subscription_rc_t _z_register_subscription(_z_session_t *zn, _z_subscriber_kind_t kind`),
@@ -584,7 +566,13 @@ impl RowCallback for core::convert::Infallible {
 /// type [`core::convert::Infallible`]: the variant takes no room and every arm that reads it is
 /// left out of the build.
 #[derive(Debug)]
-pub enum Listener<S, L, T = core::convert::Infallible, Q = core::convert::Infallible> {
+pub enum Listener<
+    S,
+    L,
+    T = core::convert::Infallible,
+    Q = core::convert::Infallible,
+    M = core::convert::Infallible,
+> {
     /// A subscriber's.
     Samples(S),
     /// A liveliness subscriber's.
@@ -593,6 +581,72 @@ pub enum Listener<S, L, T = core::convert::Infallible, Q = core::convert::Infall
     Token(T),
     /// A queryable's.
     Queries(Q),
+    /// A matching listener's.
+    Matching(M),
+    /// The declaration the subscribers an aggregate includes stand on: told as a subscriber on
+    /// the aggregate, it calls nothing and hears nothing.
+    #[cfg(feature = "declaration-aggregation")]
+    Aggregate,
+}
+
+/// The callback a declaration of an entity hands its row, its kind the variant: the kinds of
+/// [`Listener`] an entity is declared as. A kind a build declares none of names its type
+/// [`core::convert::Infallible`], so its variant cannot be made and every arm that reads it is
+/// left out of the build.
+#[derive(Debug)]
+pub enum EntityCallback<S, L, T, Q> {
+    /// A subscriber's.
+    Samples(S),
+    /// A liveliness subscriber's.
+    Tokens(L),
+    /// What stands for the session's own liveliness token, which calls nothing.
+    Token(T),
+    /// A queryable's.
+    Queries(Q),
+}
+
+impl<S, L, T, Q> EntityCallback<S, L, T, Q> {
+    /// The callback as a row of the one table of entities keeps it, a token's made by `token`:
+    /// a token `token` refuses is handed back as it was.
+    pub fn into_listener<T2, M>(
+        self,
+        token: impl FnOnce(T) -> Result<T2, T>,
+    ) -> Result<Listener<S, L, T2, Q, M>, Self> {
+        Ok(match self {
+            Self::Samples(callback) => Listener::Samples(callback),
+            Self::Tokens(callback) => Listener::Tokens(callback),
+            Self::Token(stands) => Listener::Token(token(stands).map_err(Self::Token)?),
+            Self::Queries(callback) => Listener::Queries(callback),
+        })
+    }
+
+    /// The callback made into another by its kind's maker, handed `with`: what a declaration's
+    /// engine makes of the callback the door handed, as the row keeps it. A maker that refuses
+    /// hands back `with` and the callback, and the whole is handed back as it was.
+    #[allow(clippy::type_complexity)]
+    pub fn try_make<W, S2, L2, T2, Q2>(
+        self,
+        with: W,
+        samples: impl FnOnce(W, S) -> Result<S2, (W, S)>,
+        tokens: impl FnOnce(W, L) -> Result<L2, (W, L)>,
+        token: impl FnOnce(W, T) -> Result<T2, (W, T)>,
+        queries: impl FnOnce(W, Q) -> Result<Q2, (W, Q)>,
+    ) -> Result<EntityCallback<S2, L2, T2, Q2>, (W, Self)> {
+        match self {
+            Self::Samples(callback) => samples(with, callback)
+                .map(EntityCallback::Samples)
+                .map_err(|(with, callback)| (with, Self::Samples(callback))),
+            Self::Tokens(callback) => tokens(with, callback)
+                .map(EntityCallback::Tokens)
+                .map_err(|(with, callback)| (with, Self::Tokens(callback))),
+            Self::Token(stands) => token(with, stands)
+                .map(EntityCallback::Token)
+                .map_err(|(with, stands)| (with, Self::Token(stands))),
+            Self::Queries(callback) => queries(with, callback)
+                .map(EntityCallback::Queries)
+                .map_err(|(with, callback)| (with, Self::Queries(callback))),
+        }
+    }
 }
 
 /// Which kind of entity a row of the session's one table of entities is ([`Listener::kind`]).
@@ -606,9 +660,14 @@ pub enum ListenerKind {
     Token,
     /// A queryable.
     Queries,
+    /// A matching listener.
+    Matching,
+    /// The declaration an aggregate's subscribers stand on ([`Listener::Aggregate`]).
+    #[cfg(feature = "declaration-aggregation")]
+    Aggregate,
 }
 
-impl<S, L, T, Q> Listener<S, L, T, Q> {
+impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
     /// The row's kind.
     pub fn kind(&self) -> ListenerKind {
         match self {
@@ -616,6 +675,9 @@ impl<S, L, T, Q> Listener<S, L, T, Q> {
             Self::Tokens(_) => ListenerKind::Tokens,
             Self::Token(_) => ListenerKind::Token,
             Self::Queries(_) => ListenerKind::Queries,
+            Self::Matching(_) => ListenerKind::Matching,
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => ListenerKind::Aggregate,
         }
     }
 
@@ -623,7 +685,9 @@ impl<S, L, T, Q> Listener<S, L, T, Q> {
     pub fn samples(&self) -> Option<&S> {
         match self {
             Self::Samples(callback) => Some(callback),
-            Self::Tokens(_) | Self::Token(_) | Self::Queries(_) => None,
+            Self::Tokens(_) | Self::Token(_) | Self::Queries(_) | Self::Matching(_) => None,
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => None,
         }
     }
 
@@ -631,7 +695,9 @@ impl<S, L, T, Q> Listener<S, L, T, Q> {
     pub fn tokens(&self) -> Option<&L> {
         match self {
             Self::Tokens(callback) => Some(callback),
-            Self::Samples(_) | Self::Token(_) | Self::Queries(_) => None,
+            Self::Samples(_) | Self::Token(_) | Self::Queries(_) | Self::Matching(_) => None,
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => None,
         }
     }
 
@@ -639,7 +705,9 @@ impl<S, L, T, Q> Listener<S, L, T, Q> {
     pub fn queries(&self) -> Option<&Q> {
         match self {
             Self::Queries(callback) => Some(callback),
-            Self::Samples(_) | Self::Tokens(_) | Self::Token(_) => None,
+            Self::Samples(_) | Self::Tokens(_) | Self::Token(_) | Self::Matching(_) => None,
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => None,
         }
     }
 
@@ -647,7 +715,9 @@ impl<S, L, T, Q> Listener<S, L, T, Q> {
     pub fn samples_mut(&mut self) -> Option<&mut S> {
         match self {
             Self::Samples(callback) => Some(callback),
-            Self::Tokens(_) | Self::Token(_) | Self::Queries(_) => None,
+            Self::Tokens(_) | Self::Token(_) | Self::Queries(_) | Self::Matching(_) => None,
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => None,
         }
     }
 
@@ -655,7 +725,9 @@ impl<S, L, T, Q> Listener<S, L, T, Q> {
     pub fn tokens_mut(&mut self) -> Option<&mut L> {
         match self {
             Self::Tokens(callback) => Some(callback),
-            Self::Samples(_) | Self::Token(_) | Self::Queries(_) => None,
+            Self::Samples(_) | Self::Token(_) | Self::Queries(_) | Self::Matching(_) => None,
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => None,
         }
     }
 
@@ -663,7 +735,9 @@ impl<S, L, T, Q> Listener<S, L, T, Q> {
     pub fn queries_mut(&mut self) -> Option<&mut Q> {
         match self {
             Self::Queries(callback) => Some(callback),
-            Self::Samples(_) | Self::Tokens(_) | Self::Token(_) => None,
+            Self::Samples(_) | Self::Tokens(_) | Self::Token(_) | Self::Matching(_) => None,
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => None,
         }
     }
 
@@ -671,7 +745,9 @@ impl<S, L, T, Q> Listener<S, L, T, Q> {
     pub fn into_samples(self) -> Option<S> {
         match self {
             Self::Samples(callback) => Some(callback),
-            Self::Tokens(_) | Self::Token(_) | Self::Queries(_) => None,
+            Self::Tokens(_) | Self::Token(_) | Self::Queries(_) | Self::Matching(_) => None,
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => None,
         }
     }
 
@@ -680,7 +756,9 @@ impl<S, L, T, Q> Listener<S, L, T, Q> {
     pub fn into_tokens(self) -> Option<L> {
         match self {
             Self::Tokens(callback) => Some(callback),
-            Self::Samples(_) | Self::Token(_) | Self::Queries(_) => None,
+            Self::Samples(_) | Self::Token(_) | Self::Queries(_) | Self::Matching(_) => None,
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => None,
         }
     }
 
@@ -688,13 +766,41 @@ impl<S, L, T, Q> Listener<S, L, T, Q> {
     pub fn into_queries(self) -> Option<Q> {
         match self {
             Self::Queries(callback) => Some(callback),
-            Self::Samples(_) | Self::Tokens(_) | Self::Token(_) => None,
+            Self::Samples(_) | Self::Tokens(_) | Self::Token(_) | Self::Matching(_) => None,
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => None,
+        }
+    }
+
+    /// The matching listener's callback; `None` for a row of another kind.
+    pub fn matching(&self) -> Option<&M> {
+        match self {
+            Self::Matching(callback) => Some(callback),
+            Self::Samples(_) | Self::Tokens(_) | Self::Token(_) | Self::Queries(_) => None,
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => None,
+        }
+    }
+
+    /// The matching listener's callback, the row let go of; `None` for a row of another kind.
+    pub fn into_matching(self) -> Option<M> {
+        match self {
+            Self::Matching(callback) => Some(callback),
+            Self::Samples(_) | Self::Tokens(_) | Self::Token(_) | Self::Queries(_) => None,
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => None,
         }
     }
 }
 
 /// A call begun on a row of the one table of entities ([`Listener`]), of the row's kind.
-pub enum ListenerCall<S, L, T = core::convert::Infallible, Q = core::convert::Infallible> {
+pub enum ListenerCall<
+    S,
+    L,
+    T = core::convert::Infallible,
+    Q = core::convert::Infallible,
+    M = core::convert::Infallible,
+> {
     /// A call of a subscriber's callback.
     Samples(S),
     /// A call of a liveliness subscriber's callback.
@@ -703,17 +809,20 @@ pub enum ListenerCall<S, L, T = core::convert::Infallible, Q = core::convert::In
     Token(T),
     /// A call of a queryable's callback.
     Queries(Q),
+    /// A call of a matching listener's callback.
+    Matching(M),
 }
 
-impl<S: RowCallback, L: RowCallback, T: RowCallback, Q: RowCallback> RowCallback
-    for Listener<S, L, T, Q>
+impl<S: RowCallback, L: RowCallback, T: RowCallback, Q: RowCallback, M: RowCallback> RowCallback
+    for Listener<S, L, T, Q, M>
 {
-    type Call = ListenerCall<S::Call, L::Call, T::Call, Q::Call>;
+    type Call = ListenerCall<S::Call, L::Call, T::Call, Q::Call, M::Call>;
 
     const READS_ROW_IN_PLACE: bool = S::READS_ROW_IN_PLACE
         || L::READS_ROW_IN_PLACE
         || T::READS_ROW_IN_PLACE
-        || Q::READS_ROW_IN_PLACE;
+        || Q::READS_ROW_IN_PLACE
+        || M::READS_ROW_IN_PLACE;
 
     fn begin(&self) -> Option<Self::Call> {
         match self {
@@ -721,6 +830,9 @@ impl<S: RowCallback, L: RowCallback, T: RowCallback, Q: RowCallback> RowCallback
             Self::Tokens(callback) => callback.begin().map(ListenerCall::Tokens),
             Self::Token(callback) => callback.begin().map(ListenerCall::Token),
             Self::Queries(callback) => callback.begin().map(ListenerCall::Queries),
+            Self::Matching(callback) => callback.begin().map(ListenerCall::Matching),
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => None,
         }
     }
 
@@ -734,6 +846,8 @@ impl<S: RowCallback, L: RowCallback, T: RowCallback, Q: RowCallback> RowCallback
             ListenerCall::Token(call) => unsafe { T::end(call) },
             // SAFETY: as above.
             ListenerCall::Queries(call) => unsafe { Q::end(call) },
+            // SAFETY: as above.
+            ListenerCall::Matching(call) => unsafe { M::end(call) },
         }
     }
 
@@ -743,15 +857,10 @@ impl<S: RowCallback, L: RowCallback, T: RowCallback, Q: RowCallback> RowCallback
             Self::Tokens(callback) => callback.retire(),
             Self::Token(callback) => callback.retire(),
             Self::Queries(callback) => callback.retire(),
-        }
-    }
-
-    fn drained(&self) -> bool {
-        match self {
-            Self::Samples(callback) => callback.drained(),
-            Self::Tokens(callback) => callback.drained(),
-            Self::Token(callback) => callback.drained(),
-            Self::Queries(callback) => callback.drained(),
+            Self::Matching(callback) => callback.retire(),
+            // No call runs on it: its retirer lets it go.
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => true,
         }
     }
 
@@ -761,6 +870,63 @@ impl<S: RowCallback, L: RowCallback, T: RowCallback, Q: RowCallback> RowCallback
             Self::Tokens(callback) => callback.join(),
             Self::Token(callback) => callback.join(),
             Self::Queries(callback) => callback.join(),
+            Self::Matching(callback) => callback.join(),
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => None,
+        }
+    }
+
+    fn running(&self) -> bool {
+        match self {
+            Self::Samples(callback) => callback.running(),
+            Self::Tokens(callback) => callback.running(),
+            Self::Token(callback) => callback.running(),
+            Self::Queries(callback) => callback.running(),
+            Self::Matching(callback) => callback.running(),
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => false,
+        }
+    }
+
+    fn numbered(&mut self, id: crate::wire_id::EntityId) {
+        match self {
+            Self::Samples(callback) => callback.numbered(id),
+            Self::Tokens(callback) => callback.numbered(id),
+            Self::Token(callback) => callback.numbered(id),
+            Self::Queries(callback) => callback.numbered(id),
+            Self::Matching(callback) => callback.numbered(id),
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => {}
+        }
+    }
+}
+
+impl<S: RowCallback, L: RowCallback, T: RowCallback, Q: RowCallback, M: RowCallback>
+    Listener<S, L, T, Q, M>
+{
+    /// Begin a call of the row as a row of `kind`: `None` for a row of another kind and for one
+    /// no call begins on. A caller whose kind is known where it is compiled, a word of the one
+    /// table of entities naming its table, carries that kind's begin alone, where
+    /// [`RowCallback::begin`] carries every kind's.
+    #[inline]
+    pub fn begin_of(&self, kind: ListenerKind) -> Option<<Self as RowCallback>::Call> {
+        match (kind, self) {
+            (ListenerKind::Samples, Self::Samples(callback)) => {
+                callback.begin().map(ListenerCall::Samples)
+            }
+            (ListenerKind::Tokens, Self::Tokens(callback)) => {
+                callback.begin().map(ListenerCall::Tokens)
+            }
+            (ListenerKind::Token, Self::Token(callback)) => {
+                callback.begin().map(ListenerCall::Token)
+            }
+            (ListenerKind::Queries, Self::Queries(callback)) => {
+                callback.begin().map(ListenerCall::Queries)
+            }
+            (ListenerKind::Matching, Self::Matching(callback)) => {
+                callback.begin().map(ListenerCall::Matching)
+            }
+            _ => None,
         }
     }
 }
@@ -839,8 +1005,8 @@ impl<Call: Copy> RowCallback for CClosure<Call> {
         self.latch.retire()
     }
 
-    fn drained(&self) -> bool {
-        self.latch.drained()
+    fn running(&self) -> bool {
+        self.latch.running()
     }
 }
 
@@ -936,8 +1102,8 @@ impl<F> RowCallback for ArcCallback<F> {
         self.0.latch.retire()
     }
 
-    fn drained(&self) -> bool {
-        self.0.latch.drained()
+    fn running(&self) -> bool {
+        self.0.latch.running()
     }
 }
 
@@ -976,10 +1142,6 @@ mod tests {
         fn retire(&self) -> bool {
             self.latch.retire()
         }
-
-        fn drained(&self) -> bool {
-            self.latch.drained()
-        }
     }
 
     /// A row of either kind of the one table of subscribers begins, ends and retires each call on
@@ -1010,17 +1172,53 @@ mod tests {
             "a liveliness subscriber's call is of its kind"
         );
         assert!(!tokens.retire(), "its call runs: not the retirer's");
-        assert!(!tokens.drained());
         assert!(tokens.begin().is_none(), "a retired row begins no call");
         assert!(
             ended(&tokens, call),
             "the last call of a retired row lets it go"
         );
-        assert!(tokens.drained());
         assert!(
             samples.retire(),
             "no call ran on the subscriber's row: its retirer lets it go"
         );
+    }
+
+    /// A row begun as its own kind begins a call of that kind, and begun as any other kind begins
+    /// none, its latch left as it was. The CONTROL is each row begun as its own kind. Turned red by
+    /// a begin that reads the row's variant and not the kind it is asked as, or that counts a call
+    /// on a row it begins none of.
+    #[test]
+    fn a_row_begun_as_another_kind_begins_no_call() {
+        let kinds = [
+            ListenerKind::Samples,
+            ListenerKind::Tokens,
+            ListenerKind::Token,
+            ListenerKind::Queries,
+        ];
+        let rows = [
+            Listener::<Tagged, Tagged, Tagged, Tagged>::Samples(Tagged::default()),
+            Listener::Tokens(Tagged::default()),
+            Listener::Token(Tagged::default()),
+            Listener::Queries(Tagged::default()),
+        ];
+        for row in &rows {
+            for kind in kinds {
+                if kind == row.kind() {
+                    continue;
+                }
+                assert!(row.begin_of(kind).is_none(), "{:?} as {kind:?}", row.kind());
+            }
+            let call = row
+                .begin_of(row.kind())
+                .expect("CONTROL: a live row begun as its own kind");
+            assert_eq!(
+                core::mem::discriminant(&call),
+                core::mem::discriminant(&row.begin().expect("a second call begins")),
+                "the call is of the row's kind"
+            );
+            assert!(!row.retire(), "its calls run");
+            assert!(!ended(row, call));
+        }
     }
 
     /// A queryable's row of the one table of entities begins and retires its calls on its own
@@ -1091,18 +1289,17 @@ mod tests {
         let idle = Counter::<W>::default();
         assert!(!idle.retired(), "a new row is live");
         assert!(idle.retire(), "no call runs: the retirer lets it go");
-        assert!(idle.retired());
-        assert!(idle.drained());
+        assert!(idle.retired() && !idle.running());
         assert!(!idle.begin(), "a retired row begins no call");
 
         let busy = Counter::<W>::default();
         assert!(busy.begin() && busy.begin());
         assert!(!busy.retire(), "two calls run: not the retirer's");
         assert!(busy.retired(), "retired while its calls still run");
-        assert!(!busy.drained());
+        assert!(busy.running());
         assert!(!busy.end(), "one call still runs");
         assert!(busy.end(), "the last call of a retired row lets it go");
-        assert!(busy.drained());
+        assert!(!busy.running());
 
         let live = Counter::<W>::default();
         assert!(live.begin());
@@ -1126,20 +1323,20 @@ mod tests {
     fn a_forms_latch_lets_a_retired_row_go_at_its_last_call<F: ThreadForm>() {
         let idle = F::Latch::default();
         assert!(idle.retire(), "no call runs: the retirer lets it go");
-        assert!(idle.drained());
+        assert!(idle.retired() && !idle.running());
         assert!(!idle.begin(), "a retired row begins no call");
 
         let busy = F::Latch::default();
         assert!(busy.begin() && busy.begin(), "a call inside a call");
         assert!(!busy.retire(), "two calls run: not the retirer's");
-        assert!(busy.retired() && !busy.drained());
+        assert!(busy.retired() && busy.running());
         assert!(
             !busy.begin(),
             "retired: no call begins inside the ones that run"
         );
         assert!(!busy.end(), "the inner call ends, the outer one runs");
         assert!(busy.end(), "the outer call ends last and lets the row go");
-        assert!(busy.drained());
+        assert!(!busy.running());
 
         let live = F::Latch::default();
         assert!(live.begin());
@@ -1151,7 +1348,7 @@ mod tests {
     /// that ends last: that call reads [`Finish::Joined`], the row is no walk's to take, and the
     /// joiner reads no call running once it ended. Over the atomic word and the held one. The
     /// CONTROL is a row retired unjoined, whose last call lets it go itself. Turned red by an end
-    /// that reads the joined bit as a call, or a joined row a walk of the drained rows takes.
+    /// that reads the joined bit as a call.
     fn a_joined_rows_last_call_leaves_it_to_its_joiner<W: Word + Default>() {
         let joined = Counter::<W>::default();
         assert!(joined.begin() && joined.begin());
@@ -1168,10 +1365,6 @@ mod tests {
             "the last call leaves the row to the joiner"
         );
         assert!(!joined.running(), "the joiner reads no call running");
-        assert!(
-            !joined.drained(),
-            "a joined row is its joiner's, never a walk's"
-        );
 
         let unjoined = Counter::<W>::default();
         assert!(unjoined.begin());
@@ -1181,7 +1374,7 @@ mod tests {
             Finish::Last,
             "CONTROL: unjoined, the last call lets the row go"
         );
-        assert!(unjoined.drained());
+        assert!(!unjoined.running());
 
         let live = Counter::<W>::default();
         assert!(live.begin());
@@ -1262,12 +1455,9 @@ mod tests {
         assert_eq!((call.call, call.context), (3, context));
         assert!(!closure.retire(), "a call runs");
         assert!(closure.begin().is_none());
-        assert!(!closure.drained(), "retired, its call still runs");
+        assert!(closure.running(), "retired, its call still runs");
         assert!(ended(&closure, call));
-        assert!(
-            closure.drained(),
-            "its last call ended: the mark a walk reads"
-        );
+        assert!(!closure.running(), "its last call ended");
         assert_eq!(
             DROPS.load(Ordering::SeqCst),
             0,
@@ -1286,9 +1476,9 @@ mod tests {
         let moved = row;
         assert_eq!((call.callback())(1), 2);
         assert!(!moved.retire());
-        assert!(!moved.drained());
+        assert!(moved.running());
         assert!(ended(&moved, call));
-        assert!(moved.drained());
+        assert!(!moved.running());
     }
 
     /// A weak handle begins a call while the row stands, none once it is retired, and none once
@@ -1325,8 +1515,8 @@ mod tests {
         assert!(!holder.retire(), "a call begun on the row's handle runs");
         assert!(call.retired(), "the running call reads the retirement");
         assert!(row.begin().is_none(), "retired through either handle");
-        assert!(!row.drained());
+        assert!(row.running());
         assert!(ended(&row, call));
-        assert!(holder.drained(), "the call ended on one is ended on both");
+        assert!(!holder.running(), "the call ended on one is ended on both");
     }
 }

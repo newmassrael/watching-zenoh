@@ -249,14 +249,6 @@ zext_closure_family! {
     tests: supervision_tests,
 }
 
-/// The bytes of a loss a stream supervisor tells, as its door builds it: the doors' library holds
-/// a loss as storage of this size, and the door holds its struct to it in every build.
-#[cfg(feature = "e2e-supervision")]
-pub const STREAM_LOSS_BYTES: usize = 4 * core::mem::size_of::<usize>() + 8;
-/// The alignment of a loss a stream supervisor tells, held as [`STREAM_LOSS_BYTES`] is.
-#[cfg(feature = "e2e-supervision")]
-pub const STREAM_LOSS_ALIGN: usize = core::mem::align_of::<usize>();
-
 #[cfg(feature = "e2e-supervision")]
 zext_closure_family! {
     event: zext_stream_loss_t,

@@ -4,12 +4,20 @@
 //! `narrow-vle`: every narrow VLE read in wz-owned Rust is adjudicated against the upstream codec
 //! that decides whether it refuses or truncates.
 //!
-//! The port of `scripts/lib/narrow_vle_read_census.py`, whose docstring states the class, why it
-//! is a census of the set and not a count, and what it does not decide. [`ADJUDICATED`] holds the
-//! script's keys and verdicts; the reason of each row is the script's, and the script is where a
-//! row is reasoned about.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! narrow_vle_read_census`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's. Each row of [`ADJUDICATED`]
+//! carries, beside its verdict, the reason the upstream codec decides it so: a row is reasoned
+//! about there.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! Every narrow VLE read in wz-owned Rust (a zint field whose value type is narrower than `u64`) is
+//! adjudicated against the upstream codec that decides whether it refuses a value that does not fit
+//! or truncates it. The census is of the set, not a count: each read is keyed and must carry its
+//! verdict in `ADJUDICATED`, and a read with no row, or a row with no read, is a finding.
+//!
+//! # Differences from the script
 //!
 //! 1. The population is the corpus's files under `crates/` and `out/` that git's pathspec
 //!    `<tree>/**/*.rs` selects. The corpus also holds an untracked file git does not ignore, which
@@ -23,79 +31,202 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Literals};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
+
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
 
 /// The trees whose Rust wz owns the reader choice in.
 pub const TREES: [&str; 2] = ["crates", "out"];
 
-/// The script's file name, which a finding tells the reader to edit.
-const SCRIPT: &str = "narrow_vle_read_census.py";
+/// The file a finding tells the reader to edit.
+const SCRIPT: &str = "tools/wz-verify/wz-verify/src/gates/narrow_vle_read_census.rs";
 
-/// Site key (`<path>::<enclosing fn>::<field>`) -> what upstream does there.
-pub const ADJUDICATED: &[(&str, &str)] = &[
-    ("crates/wz-session-core/src/dissect.rs::vle_u16::", "REFUSE"),
+/// Site key (`<path>::<enclosing fn>::<field>`) -> what upstream does there, and why.
+pub const ADJUDICATED: &[(&str, &str, &str)] = &[
+    (
+        "crates/wz-session-core/src/dissect.rs::vle_u16::",
+        "REFUSE",
+        "the PRIMITIVE, not a field: `SpanCursor::vle_u16` is the refusing reader itself, called for a key expression's scope (`walk_wireexpr` below), the field upstream reads bounded (`commons/zenoh-codec/src/core/wire_expr.rs` @ `let zodec = Zenoh080Bounded::<ExprId>::new();`).",
+    ),
+    // A key expression's scope and a request's id. Upstream reads both bounded
+    // (`commons/zenoh-codec/src/core/wire_expr.rs` @
+    // `let zodec = Zenoh080Bounded::<ExprId>::new();`, and
+    // `commons/zenoh-codec/src/network/request.rs` @
+    // `let id: RequestId = bodec.read(&mut *reader)?;` with the response and
+    // response-final readers alike), so a value past `ExprId` / `RequestId` is
+    // `DidntRead` there, and the narrow reads below are the faithful ones.
     (
         "crates/wz-session-core/src/dissect.rs::walk_wireexpr::id",
         "REFUSE",
+        "a key expression's scope, `Zenoh080Bounded::<ExprId>` upstream: a varint past u16 is `DidntRead` there, so the walk halts where upstream stops reading the batch.",
     ),
     (
         "crates/wz-session-core/src/dissect.rs::walk_request::rid",
         "REFUSE",
+        "a Request's id, `Zenoh080Bounded::<RequestId>` upstream (u32).",
     ),
     (
         "crates/wz-session-core/src/dissect.rs::walk_response::request_id",
         "REFUSE",
+        "a Response's request id, `Zenoh080Bounded::<RequestId>` upstream.",
     ),
     (
         "crates/wz-session-core/src/dissect.rs::walk_response_final::request_id",
         "REFUSE",
+        "a ResponseFinal's request id, `Zenoh080Bounded::<RequestId>` upstream.",
     ),
     (
         "crates/wz-session-core/src/dissect.rs::head_keyexpr::rid",
         "REFUSE",
+        "the same request id `walk_request` / `walk_response` read, skipped to reach the key expression; refused at the same width.",
     ),
-    ("out/wz-codecs/wireexpr_local.rs::read_into::", "REFUSE"),
-    ("out/wz-codecs/wireexpr_nonlocal.rs::read_into::", "REFUSE"),
-    ("out/wz-codecs/request.rs::read_into::", "REFUSE"),
-    ("out/wz-codecs/request.rs::read_with::", "REFUSE"),
-    ("out/wz-codecs/response.rs::read_into::", "REFUSE"),
-    ("out/wz-codecs/response.rs::read_with::", "REFUSE"),
-    ("out/wz-codecs/response_final.rs::read_into::", "REFUSE"),
-    ("out/wz-codecs/response_final.rs::read_with::", "REFUSE"),
-    ("crates/wz-session-core/src/dissect.rs::vle_u32::", "REFUSE"),
+    (
+        "out/wz-codecs/wireexpr_local.rs::read_into::",
+        "REFUSE",
+        "the generated sibling of `walk_wireexpr`'s `id`: the scope is `Zenoh080Bounded::<ExprId>` upstream.",
+    ),
+    (
+        "out/wz-codecs/wireexpr_nonlocal.rs::read_into::",
+        "REFUSE",
+        "as `wireexpr_local.rs`: the other mapping arm of the same scope.",
+    ),
+    (
+        "out/wz-codecs/request.rs::read_into::",
+        "REFUSE",
+        "the generated sibling of `walk_request`'s `rid`: `Zenoh080Bounded::<RequestId>` upstream.",
+    ),
+    (
+        "out/wz-codecs/request.rs::read_with::",
+        "REFUSE",
+        "the same field as `read_into` above, read where a chain hook drives the decode.",
+    ),
+    (
+        "out/wz-codecs/response.rs::read_into::",
+        "REFUSE",
+        "the generated sibling of `walk_response`'s `request_id`.",
+    ),
+    (
+        "out/wz-codecs/response.rs::read_with::",
+        "REFUSE",
+        "the same field as `read_into` above, read where a chain hook drives the decode.",
+    ),
+    (
+        "out/wz-codecs/response_final.rs::read_into::",
+        "REFUSE",
+        "the generated sibling of `walk_response_final`'s `request_id`.",
+    ),
+    (
+        "out/wz-codecs/response_final.rs::read_with::",
+        "REFUSE",
+        "the same field as `read_into` above, read where a chain hook drives the decode.",
+    ),
+    (
+        "crates/wz-session-core/src/dissect.rs::vle_u32::",
+        "REFUSE",
+        "the PRIMITIVE, as above -- `SpanCursor::vle_u32`.",
+    ),
     (
         "crates/wz-session-core/src/dissect.rs::walk_encoding::packed_id",
         "REFUSE",
+        "`Encoding.id` is written AND read through `Zenoh080Bounded::<u32>` (zenoh-codec/src/core/encoding.rs:47 and :64-65), so upstream itself answers `DidntRead` on a value past u32. The narrow read is right here, and this row is the CONTROL that keeps the gate from reading as \"every narrow read is a bug\".",
     ),
-    ("out/wz-codecs/encoding.rs::read_into::", "REFUSE"),
+    // The generated rows below read in `decode_into`. Since the SCE pin 07cb8c5020
+    // (the one-pass lent decode, R4249) a codec reads the frame once there, into
+    // whatever the profile stores, and `store_into` reads nothing of its own; the
+    // `store_into` rows the two-pass decode needed left with it (R4253). Since the codec tree
+    // was regenerated with cold entry points the read is in `read_into`, and in `read_with`
+    // where a chain hook drives it; `decode_into` reads nothing of its own.
+    (
+        "out/wz-codecs/encoding.rs::read_into::",
+        "REFUSE",
+        "the generated sibling of `walk_encoding` above, and correct for the same reason: upstream's `Encoding` codec is `Zenoh080Bounded::<u32>` on both sides.",
+    ),
+    // The sliced Put payload (item 852 follow-on, R3009). Read at the pinned
+    // upstream: `Zenoh080Sliced::<u32>` holds a `Zenoh080Bounded::<u32>` and
+    // reads BOTH the slice count (`let num: usize = self.codec.read(..)`) and
+    // each kind (`let kind: u8 = self.codec.read(..)`) through it
+    // (`commons/zenoh-codec/src/core/zbuf.rs` @
+    // `impl<R> RCodec<ZBuf, &mut R> for Zenoh080Sliced<$bound>`), and
+    // `Zenoh080Bounded<u32>` answers `DidntRead` on a varint past u32
+    // (`commons/zenoh-codec/src/core/zint.rs` @
+    // `macro_rules! zint_impl_codec {`). The kind is then narrowed to its low byte by the
+    // `as` in that macro, which the host does with `put_payload::slice_kind`;
+    // the REFUSAL, which is what this census asks about, is at 32 bits.
     (
         "crates/wz-session-core/src/dissect.rs::walk_msg_put::slice_count",
         "REFUSE",
+        "the slice count, read at `Zenoh080Bounded::<u32>` upstream (`commons/zenoh-codec/src/core/zbuf.rs` @ `let num: usize = self.codec.read(&mut *reader)?;`): a varint past u32 is `DidntRead` there too.",
     ),
     (
         "crates/wz-session-core/src/dissect.rs::walk_zbuf_slice::kind",
         "REFUSE",
+        "a slice's kind, read at `Zenoh080Bounded::<u32>` upstream (`commons/zenoh-codec/src/core/zbuf.rs` @ `let kind: u8 = self.codec.read(&mut *reader)?;`): a varint past u32 is refused there, and only then is the value cut to a byte.",
     ),
-    ("out/wz-codecs/msg_put.rs::read_into::", "REFUSE"),
-    ("out/wz-codecs/msg_put.rs::read_with::", "REFUSE"),
-    ("out/wz-codecs/zbuf_slice.rs::read_into::", "REFUSE"),
+    (
+        "out/wz-codecs/msg_put.rs::read_into::",
+        "REFUSE",
+        "the generated sibling of `walk_msg_put`'s `slice_count`, correct for the same reason: the count is `Zenoh080Bounded::<u32>` upstream.",
+    ),
+    (
+        "out/wz-codecs/msg_put.rs::read_with::",
+        "REFUSE",
+        "the same field as `read_into` above, read where a chain hook drives the decode.",
+    ),
+    (
+        "out/wz-codecs/zbuf_slice.rs::read_into::",
+        "REFUSE",
+        "the generated sibling of `walk_zbuf_slice`'s `kind`, correct for the same reason: the kind is `Zenoh080Bounded::<u32>` upstream.",
+    ),
+    // The sliced Query value (R3045). The value of a Query that follows the
+    // shared-memory marker is read by the same `Zenoh080Sliced::<u32>` the Put's
+    // payload is (`commons/zenoh-codec/src/zenoh/mod.rs` @
+    // `let codec = Zenoh080Sliced::<u32>::new(true);`), so its slice count is the
+    // same `Zenoh080Bounded::<u32>` read as the Put's, above.
     (
         "crates/wz-session-core/src/dissect.rs::walk_query_sliced_value::slice_count",
         "REFUSE",
+        "the dissector's walk of the same slice count (R3046), read at `Zenoh080Bounded::<u32>` upstream as `walk_msg_put`'s is: a varint past u32 is `DidntRead` there too.",
     ),
-    ("out/wz-codecs/query_value_zbuf.rs::read_into::", "REFUSE"),
-    ("out/wz-codecs/query_value_zbuf.rs::read_with::", "REFUSE"),
+    (
+        "out/wz-codecs/query_value_zbuf.rs::read_into::",
+        "REFUSE",
+        "the Query value's slice count, the sibling of `msg_put.rs`'s above: `ValueType`'s reader hands its payload to `Zenoh080Sliced::<u32>`, whose count is `Zenoh080Bounded::<u32>`, so a varint past u32 is `DidntRead` upstream too.",
+    ),
+    (
+        "out/wz-codecs/query_value_zbuf.rs::read::",
+        "REFUSE",
+        "the same field as `read_into` above, in the one body every read of the view runs: `read_with` hands its hook's read to it (SCE ADR 0195).",
+    ),
+    // The extension admission's readers (`ext_admit.rs`): each reads a field of a
+    // declared extension's body to judge that the body holds it, as upstream's codec reads it.
     (
         "crates/wz-session-core/src/ext_admit.rs::read_wire_expr::",
         "REFUSE",
+        "an undeclaration's scope, `Zenoh080Bounded::<ExprId>` upstream, as `walk_wireexpr`'s (`commons/zenoh-codec/src/core/wire_expr.rs` @ `let scope: ExprId = zodec.read(&mut *reader)?;`).",
     ),
     (
         "crates/wz-session-core/src/ext_admit.rs::read_encoding::",
         "REFUSE",
+        "a Query value's encoding id, `Zenoh080Bounded::<u32>` upstream on both sides, as `walk_encoding`'s `packed_id` above.",
     ),
 ];
 
-/// Readers kept on purpose with nothing calling them: key -> why. Empty in the script.
+/// Readers kept on purpose with nothing calling them: key -> why.
 pub const KEPT_WITHOUT_CALLER: &[(&str, &str)] = &[];
 
 /// A cursor reader's declaration, where a width enters this tree.
@@ -319,7 +450,10 @@ fn run(cx: &Context) -> Report {
         Ok(found) => found,
         Err(message) => return Report::refused(message),
     };
-    let adjudicated: BTreeMap<&str, &str> = ADJUDICATED.iter().copied().collect();
+    let adjudicated: BTreeMap<&str, &str> = ADJUDICATED
+        .iter()
+        .map(|&(key, verdict, _)| (key, verdict))
+        .collect();
     let mut report = Report::default();
     let mut failed = false;
     for (key, at) in &found {
@@ -332,7 +466,7 @@ fn run(cx: &Context) -> Report {
              upstream refuses or truncates there.\n    Read the field's upstream codec: \
              `Zenoh080Bounded<uN>` means the narrow read is right, plain `Zenoh080` means it \
              truncates and a narrow read stops a batch walk on a message the network delivers. \
-             Then add `{key}` to ADJUDICATED in {SCRIPT}."
+             Then add `{key}` to ADJUDICATED in {SCRIPT}, with the reason."
         ));
     }
     for key in adjudicated.keys() {
@@ -389,7 +523,7 @@ fn run(cx: &Context) -> Report {
     }
     let mismatches = ADJUDICATED
         .iter()
-        .filter(|(_, verdict)| *verdict == "MISMATCH")
+        .filter(|(_, verdict, _)| *verdict == "MISMATCH")
         .count();
     report.out(format!(
         "  narrow-vle: {} narrow zint read(s), every one adjudicated against its upstream codec \
@@ -511,8 +645,20 @@ pub struct NarrowVleReadCensus;
 pub const GATE: &dyn Gate = &NarrowVleReadCensus;
 
 impl Gate for NarrowVleReadCensus {
-    fn python(&self) -> &'static str {
-        "scripts/lib/narrow_vle_read_census.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify narrow_vle_read_census")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     /// The script takes no argument for its census.
@@ -558,6 +704,12 @@ mod tests {
         narrow_widths, ADJUDICATED, CASES, DECLS,
     };
     use std::collections::BTreeSet;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "narrow_vle_read_census");
+    }
 
     fn keys(src: &str) -> BTreeSet<String> {
         let widths = narrow_widths(&format!("{DECLS}{src}"));
@@ -671,8 +823,14 @@ mod tests {
 
     #[test]
     fn narrow_vle_read_census_adjudicates_each_site_once() {
-        let keys: BTreeSet<&str> = ADJUDICATED.iter().map(|(k, _)| *k).collect();
+        let keys: BTreeSet<&str> = ADJUDICATED.iter().map(|(k, _, _)| *k).collect();
         assert_eq!(keys.len(), ADJUDICATED.len());
         assert_eq!(ADJUDICATED.len(), 27);
+        let unreasoned: Vec<&str> = ADJUDICATED
+            .iter()
+            .filter(|(_, _, why)| why.trim().is_empty())
+            .map(|(k, _, _)| *k)
+            .collect();
+        assert!(unreasoned.is_empty(), "rows with no reason: {unreasoned:?}");
     }
 }

@@ -13,8 +13,8 @@
 //!
 //! Both peers are the exported C ABI (an acceptor that subscribes, a dialer
 //! that publishes), so this is the drop-in program's own view. Each size is
-//! republished until the acceptor's closure reports it, bounded, so a
-//! propagation delay retries and a genuine loss fails fast.
+//! put once, after the subscription has crossed the link, and its arrival is
+//! waited for in turns of the simulated world, so a genuine loss fails fast.
 //!
 //! The acceptor is this crate, so it rejoins what pico rejoins: no message past
 //! pico's `FRAG_MAX_SIZE` as the build states it
@@ -31,25 +31,37 @@
 //! The 200-byte case rides a single batch and passed before the fix; it stays in
 //! the table as the calibration that the harness itself delivers, so a red on the
 //! fragmented size is the fragmentation gap and not a broken fixture.
+//!
+//! The sessions are sessions of the simulated world (`crate::world`) over streams of the
+//! program's transport (`crate::streams`): every wait is a count of turns, so the outcome is the
+//! same on every host.
 
-#![cfg(feature = "peer")]
+// The sessions are driven by the program on its own time over the program's transport.
+#![cfg(all(
+    feature = "peer",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
 
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use wz_capi_pico::{
-    z_bytes_copy_from_buf, z_bytes_to_slice, z_close, z_closure_sample, z_config_default,
-    z_config_loan_mut, z_config_move, z_declare_subscriber, z_loaned_bytes_t, z_loaned_sample_t,
-    z_open, z_owned_config_t, z_owned_session_t, z_owned_slice_t, z_owned_subscriber_t, z_put,
-    z_sample_payload, z_session_drop, z_session_loan, z_session_loan_mut, z_session_move,
-    z_slice_data, z_slice_drop, z_slice_len, z_slice_loan, z_slice_move, z_undeclare_subscriber,
-    z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, zp_config_insert,
-    Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK,
+    z_bytes_copy_from_buf, z_bytes_to_slice, z_closure_sample, z_config_default,
+    z_declare_subscriber, z_loaned_bytes_t, z_loaned_sample_t, z_owned_config_t, z_owned_session_t,
+    z_owned_slice_t, z_owned_subscriber_t, z_put, z_sample_payload, z_session_loan, z_slice_data,
+    z_slice_drop, z_slice_len, z_slice_loan, z_slice_move, z_undeclare_subscriber,
+    z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, Z_OK,
 };
+
+use crate::streams::Streams;
+use crate::world::{Node, World};
+
+/// World time past a declaration by which the other session holds it: a few turns.
+const DECLARED_MS: u64 = 100;
 
 /// The largest message the acceptor rejoins from fragments, in bytes.
 const CEILING: usize = wz_session_core::caps::PICO_FRAG_MAX_BYTES;
@@ -113,7 +125,55 @@ unsafe extern "C" fn on_drop(ctx: *mut c_void) {
     drop(Box::from_raw(ctx as *const Ctx as *mut Ctx));
 }
 
-use wz_runtime_tokio_test_support::free_port;
+/// A config at its defaults.
+unsafe fn config() -> z_owned_config_t {
+    let mut cfg: z_owned_config_t = std::mem::zeroed();
+    assert_eq!(z_config_default(&mut cfg), Z_OK);
+    cfg
+}
+
+/// An acceptor of `world` subscribed on `frag/**` into `delivered`, and a dialer whose link
+/// is up and past which the subscription has crossed.
+unsafe fn pair(
+    world: &World,
+    streams: &Arc<Streams>,
+    delivered: &Delivered,
+) -> (Node, Node, z_owned_subscriber_t) {
+    let acceptor = streams.open_listening(world, &mut config());
+    let ctx = Box::into_raw(Box::new(Ctx {
+        delivered: delivered.clone(),
+    })) as *mut c_void;
+    let mut closure = std::mem::zeroed();
+    assert_eq!(
+        z_closure_sample(&mut closure, Some(on_sample), Some(on_drop), ctx),
+        Z_OK
+    );
+    let mut ke: z_view_keyexpr_t = std::mem::zeroed();
+    assert_eq!(z_view_keyexpr_from_str(&mut ke, c"frag/**".as_ptr()), Z_OK);
+    let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
+    assert_eq!(
+        z_declare_subscriber(
+            z_session_loan(&*acceptor),
+            &mut subscriber,
+            z_view_keyexpr_loan(&ke),
+            wz_capi_pico::z_closure_sample_move(&mut closure),
+            std::ptr::null(),
+        ),
+        Z_OK,
+        "acceptor z_declare_subscriber failed"
+    );
+    let dialer = streams.open_dialling(world, &mut config());
+    world.until("the dialer's link to come up", || {
+        world.faces_up(&dialer) > 0
+    });
+    world.for_ms(DECLARED_MS);
+    (acceptor, dialer, subscriber)
+}
+
+/// Whether `delivered` holds a sample of `size` bytes.
+fn holds(delivered: &Delivered, size: usize) -> bool {
+    delivered.lock().unwrap().contains_key(&size)
+}
 
 /// One `z_put` of `payload` on `key`, asserting it returns `Z_OK`.
 unsafe fn put(session: &z_owned_session_t, key: &std::ffi::CStr, payload: &[u8]) {
@@ -180,196 +240,61 @@ unsafe fn put_lent(
 #[test]
 fn a_fragmented_put_is_rejoined_up_to_the_ceiling_and_dropped_past_it() {
     let _program = crate::programs::admit();
-    let port = free_port();
-    let listen = std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
-    let connect = std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
-
+    let world = World::new();
+    let streams = Streams::new();
     let delivered: Delivered = Arc::new(Mutex::new(HashMap::new()));
-    let delivered_acc = delivered.clone();
-
-    // The acceptor's subscriber is declared and live; the dialer may start
-    // publishing before that propagates, which the per-size retry absorbs.
-    let sub_ready = Arc::new(AtomicBool::new(false));
-    let sub_ready_acc = sub_ready.clone();
-    let done = Arc::new(AtomicBool::new(false));
-    let done_acc = done.clone();
-
-    let (started_tx, started_rx) = mpsc::channel::<()>();
-    let acceptor = std::thread::spawn(move || unsafe {
-        let mut cfg: z_owned_config_t = std::mem::zeroed();
-        assert_eq!(z_config_default(&mut cfg), Z_OK);
-        assert_eq!(
-            zp_config_insert(
-                z_config_loan_mut(&mut cfg),
-                Z_CONFIG_LISTEN_KEY,
-                listen.as_ptr()
-            ),
-            Z_OK
-        );
-        let _ = started_tx.send(());
-        let mut session: z_owned_session_t = std::mem::zeroed();
-        assert_eq!(
-            z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
-            Z_OK,
-            "acceptor z_open failed"
-        );
-
-        let ctx = Box::into_raw(Box::new(Ctx {
-            delivered: delivered_acc,
-        })) as *mut c_void;
-        let mut closure = std::mem::zeroed();
-        assert_eq!(
-            z_closure_sample(&mut closure, Some(on_sample), Some(on_drop), ctx),
-            Z_OK
-        );
-        let mut ke: z_view_keyexpr_t = std::mem::zeroed();
-        assert_eq!(z_view_keyexpr_from_str(&mut ke, c"frag/**".as_ptr()), Z_OK);
-        let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
-        assert_eq!(
-            z_declare_subscriber(
-                z_session_loan(&session),
-                &mut subscriber,
-                z_view_keyexpr_loan(&ke),
-                wz_capi_pico::z_closure_sample_move(&mut closure),
-                std::ptr::null(),
-            ),
-            Z_OK,
-            "acceptor z_declare_subscriber failed"
-        );
-        sub_ready_acc.store(true, Ordering::SeqCst);
-
-        // Hold the session open until the publisher has finished every size.
-        for _ in 0..3000 {
-            if done_acc.load(Ordering::SeqCst) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-
-        z_undeclare_subscriber(wz_capi_pico::z_subscriber_move(&mut subscriber));
-        z_close(z_session_loan_mut(&mut session), std::ptr::null());
-        z_session_drop(z_session_move(&mut session));
-    });
-
-    started_rx.recv().unwrap();
-
-    let mut session: z_owned_session_t = unsafe { std::mem::zeroed() };
-    let mut opened = false;
-    for _ in 0..250 {
-        unsafe {
-            let mut cfg: z_owned_config_t = std::mem::zeroed();
-            assert_eq!(z_config_default(&mut cfg), Z_OK);
-            assert_eq!(
-                zp_config_insert(
-                    z_config_loan_mut(&mut cfg),
-                    Z_CONFIG_CONNECT_KEY,
-                    connect.as_ptr()
-                ),
-                Z_OK
-            );
-            if z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()) == Z_OK {
-                opened = true;
-                break;
-            }
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert!(opened, "dialer z_open never succeeded");
-
-    for _ in 0..500 {
-        if sub_ready.load(Ordering::SeqCst) {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert!(
-        sub_ready.load(Ordering::SeqCst),
-        "acceptor never declared its subscriber"
-    );
-
-    // Publish each size, republishing until the acceptor's closure reports a
-    // sample of exactly that length. Every `z_put` return code is asserted:
-    // the defect's signature is Z_OK *with* no delivery, so a silent drop must
-    // fail on the delivery assertion below, never on the return code.
-    let mut missing: Vec<usize> = Vec::new();
-    for &size in SIZES {
-        let expected = payload_of(size);
-        let ke_str = std::ffi::CString::new(format!("frag/{size}")).unwrap();
-        let mut got = false;
-        for _ in 0..150 {
-            if delivered.lock().unwrap().contains_key(&size) {
-                got = true;
-                break;
-            }
-            unsafe { put(&session, &ke_str, &expected) };
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        if !got {
-            missing.push(size);
-        }
-    }
-
-    // Past the ceiling: published, accepted by `z_put` (asserted in `put_lent`), and
-    // dropped by the acceptor. The put after it rides the same reliable conduit,
-    // so once it has arrived the acceptor has read every fragment of the dropped
-    // chain before it, and the absence below is a verdict and not an impatience.
-    unsafe { put_lent(&session, c"frag/past", lent_letters(PAST)) };
-    let after = payload_of(AFTER);
-    let mut recovered = false;
-    for _ in 0..150 {
-        if delivered.lock().unwrap().contains_key(&AFTER) {
-            recovered = true;
-            break;
-        }
-        unsafe { put(&session, c"frag/after", &after) };
-        std::thread::sleep(Duration::from_millis(20));
-    }
-
-    done.store(true, Ordering::SeqCst);
-
-    // Report every missing size at once: the calibration sizes and the
-    // fragmenting sizes fail differently, and seeing both halves in one line
-    // is what distinguishes a broken fixture from the fragmentation gap.
-    assert!(
-        missing.is_empty(),
-        "z_put returned Z_OK but the subscriber never received these sizes: \
-         {missing:?} (delivered: {:?})",
-        {
-            let mut k: Vec<usize> = delivered.lock().unwrap().keys().copied().collect();
-            k.sort_unstable();
-            k
-        }
-    );
-
-    // Content, not just arrival: a reassembled chain must equal what was put.
-    for &size in SIZES {
-        let expected = payload_of(size);
-        let map = delivered.lock().unwrap();
-        let actual = map.get(&size).expect("checked non-empty above");
-        assert_eq!(actual.len(), size, "delivered length mismatch for {size}");
-        assert!(
-            actual == &expected,
-            "delivered payload differs from the published bytes at size {size} \
-             (reassembly reordered or corrupted the chain)"
-        );
-    }
-    assert!(
-        recovered,
-        "the session stopped delivering after a chain past the {CEILING}-byte \
-         ceiling: pico drops that chain and goes on"
-    );
-    assert!(
-        !delivered.lock().unwrap().contains_key(&PAST),
-        "a {PAST}-byte message was rejoined past the {CEILING}-byte ceiling \
-         this build states for pico's FRAG_MAX_SIZE, which pico drops"
-    );
 
     unsafe {
-        z_close(z_session_loan_mut(&mut session), std::ptr::null());
-        z_session_drop(z_session_move(&mut session));
-    }
+        let (acceptor, dialer, mut subscriber) = pair(&world, &streams, &delivered);
 
-    acceptor.join().expect("acceptor thread panicked");
+        // Each size once, its arrival waited for in turns. Every `z_put` return code is asserted:
+        // the defect's signature is Z_OK *with* no delivery, so a silent drop fails on the
+        // delivery, never on the return code.
+        for &size in SIZES {
+            let ke_str = std::ffi::CString::new(format!("frag/{size}")).unwrap();
+            put(&dialer, &ke_str, &payload_of(size));
+            world.until(
+                &format!("the subscriber to receive the {size}-byte put"),
+                || holds(&delivered, size),
+            );
+        }
+
+        // Past the ceiling: published, accepted by `z_put` (asserted in `put_lent`), and
+        // dropped by the acceptor. The put after it rides the same reliable conduit, so once it
+        // has arrived the acceptor has read every fragment of the dropped chain before it, and
+        // the absence below is a verdict and not an impatience.
+        put_lent(&dialer, c"frag/past", lent_letters(PAST));
+        put(&dialer, c"frag/after", &payload_of(AFTER));
+        world.until(
+            &format!(
+                "the session to deliver after a chain past the {CEILING}-byte ceiling: \
+                 pico drops that chain and goes on"
+            ),
+            || holds(&delivered, AFTER),
+        );
+
+        // Content, not just arrival: a reassembled chain must equal what was put.
+        for &size in SIZES {
+            let expected = payload_of(size);
+            let map = delivered.lock().unwrap();
+            let actual = map.get(&size).expect("received above");
+            assert_eq!(actual.len(), size, "delivered length mismatch for {size}");
+            assert!(
+                actual == &expected,
+                "delivered payload differs from the published bytes at size {size} \
+                 (reassembly reordered or corrupted the chain)"
+            );
+        }
+        assert!(
+            !holds(&delivered, PAST),
+            "a {PAST}-byte message was rejoined past the {CEILING}-byte ceiling \
+             this build states for pico's FRAG_MAX_SIZE, which pico drops"
+        );
+
+        z_undeclare_subscriber(wz_capi_pico::z_subscriber_move(&mut subscriber));
+        world.close(dialer);
+        world.close(acceptor);
+    }
 }
 
 /// A put past every ceiling is sent as zenoh-pico sends it, and the receiver's
@@ -387,115 +312,19 @@ fn a_fragmented_put_is_rejoined_up_to_the_ceiling_and_dropped_past_it() {
 #[test]
 fn a_put_past_every_ceiling_is_sent_as_pico_sends_it_and_dropped_by_the_receiver() {
     let _program = crate::programs::admit();
-    let port = free_port();
-    let listen = std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
-    let connect = std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
-
+    let world = World::new();
+    let streams = Streams::new();
     let delivered: Delivered = Arc::new(Mutex::new(HashMap::new()));
-    let delivered_acc = delivered.clone();
-    let sub_ready = Arc::new(AtomicBool::new(false));
-    let sub_ready_acc = sub_ready.clone();
-    let done = Arc::new(AtomicBool::new(false));
-    let done_acc = done.clone();
 
-    let (started_tx, started_rx) = mpsc::channel::<()>();
-    let acceptor = std::thread::spawn(move || unsafe {
-        let mut cfg: z_owned_config_t = std::mem::zeroed();
-        assert_eq!(z_config_default(&mut cfg), Z_OK);
-        assert_eq!(
-            zp_config_insert(
-                z_config_loan_mut(&mut cfg),
-                Z_CONFIG_LISTEN_KEY,
-                listen.as_ptr()
-            ),
-            Z_OK
-        );
-        let _ = started_tx.send(());
-        let mut session: z_owned_session_t = std::mem::zeroed();
-        assert_eq!(
-            z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
-            Z_OK
-        );
+    unsafe {
+        let (acceptor, dialer, mut subscriber) = pair(&world, &streams, &delivered);
 
-        let ctx = Box::into_raw(Box::new(Ctx {
-            delivered: delivered_acc,
-        })) as *mut c_void;
-        let mut closure = std::mem::zeroed();
-        assert_eq!(
-            z_closure_sample(&mut closure, Some(on_sample), Some(on_drop), ctx),
-            Z_OK
-        );
-        let mut ke: z_view_keyexpr_t = std::mem::zeroed();
-        assert_eq!(z_view_keyexpr_from_str(&mut ke, c"frag/**".as_ptr()), Z_OK);
-        let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
-        assert_eq!(
-            z_declare_subscriber(
-                z_session_loan(&session),
-                &mut subscriber,
-                z_view_keyexpr_loan(&ke),
-                wz_capi_pico::z_closure_sample_move(&mut closure),
-                std::ptr::null(),
-            ),
-            Z_OK
-        );
-        sub_ready_acc.store(true, Ordering::SeqCst);
-
-        for _ in 0..3000 {
-            if done_acc.load(Ordering::SeqCst) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-
-        z_undeclare_subscriber(wz_capi_pico::z_subscriber_move(&mut subscriber));
-        z_close(z_session_loan_mut(&mut session), std::ptr::null());
-        z_session_drop(z_session_move(&mut session));
-    });
-
-    started_rx.recv().unwrap();
-
-    let mut session: z_owned_session_t = unsafe { std::mem::zeroed() };
-    let mut opened = false;
-    for _ in 0..250 {
-        unsafe {
-            let mut cfg: z_owned_config_t = std::mem::zeroed();
-            assert_eq!(z_config_default(&mut cfg), Z_OK);
-            assert_eq!(
-                zp_config_insert(
-                    z_config_loan_mut(&mut cfg),
-                    Z_CONFIG_CONNECT_KEY,
-                    connect.as_ptr()
-                ),
-                Z_OK
-            );
-            if z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()) == Z_OK {
-                opened = true;
-                break;
-            }
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert!(opened, "dialer z_open never succeeded");
-
-    for _ in 0..500 {
-        if sub_ready.load(Ordering::SeqCst) {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert!(
-        sub_ready.load(Ordering::SeqCst),
-        "subscriber never declared"
-    );
-
-    // Twice this door's receiving ceiling (pico's FRAG_MAX_SIZE): a chain only the receiver's
-    // drop can answer for. Its bytes are lent, not copied: the release form keeps a copied payload
-    // in a block of its process pools, the largest of which holds the largest message a session
-    // delivers and so no payload past the ceiling. The size of the put is not what this test asks
-    // about, the sender's answer past the ceiling is.
-    const TOO_BIG: usize = 2 * CEILING;
-    let lent = lent_letters(TOO_BIG);
-    let rc = unsafe {
+        // Twice this door's receiving ceiling (pico's FRAG_MAX_SIZE): a chain only the
+        // receiver's drop can answer for. Its bytes are lent, not copied: the release form keeps
+        // a copied payload in a block of its process pools, the largest of which holds the
+        // largest message a session delivers and so no payload past the ceiling. The size of the
+        // put is not what this test asks about, the sender's answer past the ceiling is.
+        const TOO_BIG: usize = 2 * CEILING;
         let mut ke: z_view_keyexpr_t = std::mem::zeroed();
         assert_eq!(
             z_view_keyexpr_from_str(&mut ke, c"frag/toobig".as_ptr()),
@@ -503,81 +332,38 @@ fn a_put_past_every_ceiling_is_sent_as_pico_sends_it_and_dropped_by_the_receiver
         );
         let mut bytes = std::mem::zeroed();
         assert_eq!(
-            wz_capi_pico::z_bytes_from_static_str(&mut bytes, lent.as_ptr()),
+            wz_capi_pico::z_bytes_from_static_str(&mut bytes, lent_letters(TOO_BIG).as_ptr()),
             Z_OK
         );
-        z_put(
-            z_session_loan(&session),
-            z_view_keyexpr_loan(&ke),
-            wz_capi_pico::z_bytes_move(&mut bytes),
-            std::ptr::null(),
-        )
-    };
+        // The sender is zenoh-pico's on either engine: it fragments the chain and answers Z_OK;
+        // the drop is the receiver's ceiling, held by the test above.
+        assert_eq!(
+            z_put(
+                z_session_loan(&*dialer),
+                z_view_keyexpr_loan(&ke),
+                wz_capi_pico::z_bytes_move(&mut bytes),
+                std::ptr::null(),
+            ),
+            Z_OK,
+            "a put past every ceiling is sent as zenoh-pico sends it, and z_put answers Z_OK"
+        );
 
-    // Give a delivery every chance to land before concluding it did not.
-    for _ in 0..100 {
-        if delivered.lock().unwrap().contains_key(&TOO_BIG) {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
+        // A dropped chain must not cost the session: the receiver discards the chain's fragments
+        // and the reliable conduit goes on, so an ordinary put after the dropped chain arrives,
+        // and once it has, every fragment of the chain before it has been read.
+        put(&dialer, c"frag/after", &payload_of(AFTER));
+        world.until(
+            "the session to deliver after a refused oversize put: the 1-SN gap the refusal \
+             leaves in the conduit ring is NOT tolerated",
+            || holds(&delivered, AFTER),
+        );
+        assert!(
+            !holds(&delivered, TOO_BIG),
+            "a {TOO_BIG}-byte chain was rejoined past this door's {CEILING}-byte receiving ceiling"
+        );
+
+        z_undeclare_subscriber(wz_capi_pico::z_subscriber_move(&mut subscriber));
+        world.close(dialer);
+        world.close(acceptor);
     }
-    let arrived = delivered.lock().unwrap().contains_key(&TOO_BIG);
-
-    // A dropped chain must not cost the session: the receiver discards the
-    // chain's fragments and the reliable conduit goes on, so THIS put, an
-    // ordinary one after the dropped chain, arrives.
-    let after_payload = payload_of(AFTER);
-    let mut recovered = false;
-    for _ in 0..150 {
-        if delivered.lock().unwrap().contains_key(&AFTER) {
-            recovered = true;
-            break;
-        }
-        unsafe {
-            let mut ke: z_view_keyexpr_t = std::mem::zeroed();
-            assert_eq!(
-                z_view_keyexpr_from_str(&mut ke, c"frag/after".as_ptr()),
-                Z_OK
-            );
-            let mut bytes = std::mem::zeroed();
-            assert_eq!(
-                z_bytes_copy_from_buf(&mut bytes, after_payload.as_ptr(), after_payload.len()),
-                Z_OK
-            );
-            assert_eq!(
-                z_put(
-                    z_session_loan(&session),
-                    z_view_keyexpr_loan(&ke),
-                    wz_capi_pico::z_bytes_move(&mut bytes),
-                    std::ptr::null(),
-                ),
-                Z_OK,
-                "an ordinary put after a dropped chain was itself rejected"
-            );
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-
-    done.store(true, Ordering::SeqCst);
-    unsafe {
-        z_close(z_session_loan_mut(&mut session), std::ptr::null());
-        z_session_drop(z_session_move(&mut session));
-    }
-    acceptor.join().expect("acceptor thread panicked");
-
-    // The sender is zenoh-pico's on either engine: it fragments the chain and
-    // answers Z_OK; the drop is the receiver's ceiling, held by the test above.
-    assert_eq!(
-        rc, Z_OK,
-        "a put past every ceiling is sent as zenoh-pico sends it, and z_put answers Z_OK"
-    );
-    assert!(
-        !arrived,
-        "a {TOO_BIG}-byte chain was rejoined past this door's {CEILING}-byte receiving ceiling"
-    );
-    assert!(
-        recovered,
-        "the session stopped delivering after a refused oversize put — the \
-         1-SN gap the refusal leaves in the conduit ring is NOT tolerated"
-    );
 }

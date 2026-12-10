@@ -19,14 +19,16 @@
 
 use std::path::{Path, PathBuf};
 
-use wz_corpus::py;
+use wz_corpus::{py, Tracer};
 
 /// The variable the rule reads.
 pub const ENV: &str = "WZ_ARTIFACT_ROOT";
 
-/// The value of [`ENV`] in this process's environment; none when unset.
-pub fn env_value() -> Option<String> {
-    std::env::var_os(ENV).map(|value| value.to_string_lossy().into_owned())
+/// The value of [`ENV`] in this process's environment, read through `tracer`; none when unset.
+pub fn env_value(tracer: &Tracer) -> Option<String> {
+    tracer
+        .var_os(ENV)
+        .map(|value| value.to_string_lossy().into_owned())
 }
 
 /// The directory products are under: the root when `value` is set and not empty, else the
@@ -59,12 +61,17 @@ pub fn artifact(rel: &str, value: Option<&str>, checkout: &Path) -> Result<PathB
     Ok(PathBuf::from(pure_join(&root.to_string_lossy(), &rel)))
 }
 
-/// The product location of the path `path` (made absolute against the working directory);
-/// one outside the checkout is unchanged.
-pub fn artifact_dir(path: &str, value: Option<&str>, checkout: &Path) -> Result<PathBuf, String> {
-    let path = py::normpath(&absolute(path)?);
+/// The product location of the path `path` (made absolute against the working directory, read
+/// through `tracer`); one outside the checkout is unchanged.
+pub fn artifact_dir(
+    tracer: &Tracer,
+    path: &str,
+    value: Option<&str>,
+    checkout: &Path,
+) -> Result<PathBuf, String> {
+    let path = py::normpath(&absolute(tracer, path)?);
     let given = checkout.to_string_lossy();
-    for base in [pure_path(&given), py::normpath(&absolute(&given)?)] {
+    for base in [pure_path(&given), py::normpath(&absolute(tracer, &given)?)] {
         if let Some(rel) = relative_to(&path, &base) {
             return artifact(&rel, value, checkout);
         }
@@ -74,11 +81,13 @@ pub fn artifact_dir(path: &str, value: Option<&str>, checkout: &Path) -> Result<
 
 /// `os.path.abspath` without the normalisation: `path` joined to the working directory when
 /// it is relative.
-fn absolute(path: &str) -> Result<String, String> {
+fn absolute(tracer: &Tracer, path: &str) -> Result<String, String> {
     if path.starts_with('/') {
         return Ok(path.to_string());
     }
-    let cwd = std::env::current_dir().map_err(|e| format!("the working directory: {e}"))?;
+    let cwd = tracer
+        .current_dir()
+        .map_err(|e| format!("the working directory: {e}"))?;
     Ok(py::join(&cwd.to_string_lossy(), path))
 }
 
@@ -135,8 +144,13 @@ fn relative_to(path: &str, base: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{artifact, artifact_dir, artifact_root, pure_join, pure_path, ENV};
+    use super::{artifact, artifact_root, pure_join, pure_path, ENV};
     use std::path::{Path, PathBuf};
+    use wz_corpus::Tracer;
+
+    fn artifact_dir(path: &str, value: Option<&str>, checkout: &Path) -> Result<PathBuf, String> {
+        super::artifact_dir(&Tracer::default(), path, value, checkout)
+    }
 
     const TREE: &str = "/tmp/artifact-root-selftest/tree";
     const ROOT: &str = "/tmp/artifact-root-selftest/out";

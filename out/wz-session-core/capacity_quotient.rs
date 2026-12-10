@@ -18,6 +18,7 @@ pub const SCE_DOCUMENT_DIGEST: u64 = 0x905c5b3ff70a702e;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
+#[inline]
 pub fn capacity_quotient(numerator: u64, denominator: u64) -> u64 {
     if denominator != 0 {
         return sce_forge_runtime::algorithm::proven::div::<u64>(numerator, denominator);

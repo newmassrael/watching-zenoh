@@ -10,37 +10,45 @@
 //! reaches none of its queryables, where a get of a key no dictionary covers, over the same link
 //! after it, is answered. The ids and keys are synthetic.
 //!
-//! The file names no engine: the build's engine runs it, the cooperative one in the default
-//! build and the tokio one in a build that names `engine-tokio`, so one contract is held to both.
+//! The file names no threading arm: the legs the non-default table names for it run it.
+//!
+//! The sessions are sessions of the simulated world (`crate::world`) over streams of the
+//! program's transport (`crate::streams`): every wait is a count of turns, so the outcome is the
+//! same on every host.
+
+// The sessions are driven by the program on its own time over the program's transport.
 #![cfg(all(
     feature = "shared-key-ids",
     feature = "peer",
     feature = "query",
-    feature = "queryable"
+    feature = "queryable",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
 ))]
 
 use std::collections::BTreeSet;
-use std::ffi::{c_void, CStr, CString};
+use std::ffi::{c_void, CStr};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use wz_capi_pico::key_ids::{zext_config_set_key_ids, zext_config_set_key_wire_form};
 use wz_capi_pico::{
-    z_bytes_copy_from_str, z_bytes_move, z_bytes_to_slice, z_close, z_closure_query,
-    z_closure_query_move, z_closure_reply, z_closure_reply_move, z_closure_sample,
-    z_closure_sample_move, z_config_default, z_config_loan_mut, z_config_move, z_declare_queryable,
-    z_declare_subscriber, z_get, z_get_options_default, z_get_options_t, z_keyexpr_as_view_string,
-    z_loaned_keyexpr_t, z_loaned_query_t, z_loaned_reply_t, z_loaned_sample_t, z_open,
-    z_owned_closure_reply_t, z_owned_config_t, z_owned_queryable_t, z_owned_session_t,
-    z_owned_slice_t, z_owned_subscriber_t, z_put, z_query_keyexpr, z_query_reply, z_queryable_move,
-    z_reply_is_ok, z_reply_ok, z_sample_keyexpr, z_sample_payload, z_session_drop, z_session_loan,
-    z_session_loan_mut, z_session_move, z_slice_data, z_slice_drop, z_slice_len, z_slice_loan,
-    z_slice_move, z_string_data, z_string_len, z_subscriber_move, z_undeclare_queryable,
-    z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t,
-    z_view_string_loan, z_view_string_t, zp_config_insert, Z_CONFIG_CONNECT_KEY,
-    Z_CONFIG_LISTEN_KEY, Z_OK,
+    z_bytes_copy_from_str, z_bytes_move, z_bytes_to_slice, z_closure_query, z_closure_query_move,
+    z_closure_reply, z_closure_reply_move, z_closure_sample, z_closure_sample_move,
+    z_config_default, z_config_loan_mut, z_declare_queryable, z_declare_subscriber, z_get,
+    z_get_options_default, z_get_options_t, z_keyexpr_as_view_string, z_loaned_keyexpr_t,
+    z_loaned_query_t, z_loaned_reply_t, z_loaned_sample_t, z_owned_closure_reply_t,
+    z_owned_config_t, z_owned_queryable_t, z_owned_session_t, z_owned_slice_t,
+    z_owned_subscriber_t, z_put, z_query_keyexpr, z_query_reply, z_queryable_move, z_reply_is_ok,
+    z_reply_ok, z_sample_keyexpr, z_sample_payload, z_session_loan, z_slice_data, z_slice_drop,
+    z_slice_len, z_slice_loan, z_slice_move, z_string_data, z_string_len, z_subscriber_move,
+    z_undeclare_queryable, z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan,
+    z_view_keyexpr_t, z_view_string_loan, z_view_string_t, Z_OK,
 };
-use wz_runtime_tokio_test_support::free_port;
+
+use crate::streams::Streams;
+use crate::world::World;
 
 /// A dictionary of key ids: entry `i` is the id `ids[i]` and the key `keys[i]`.
 struct Dictionary {
@@ -61,21 +69,11 @@ const WIDER: Dictionary = Dictionary {
     keys: &[c"lab/rig", c"lab/rig/alpha", c"lab/q", c"lab/far"],
 };
 
-/// Open a session whose config states `endpoint` under `key`, `dictionary` when there is one,
-/// and `form` for that endpoint.
-unsafe fn open_with(
-    key: u8,
-    endpoint: &str,
-    dictionary: Option<&Dictionary>,
-    form: &CStr,
-) -> z_owned_session_t {
-    let text = CString::new(endpoint).expect("an endpoint holds no NUL");
+/// A config that states `dictionary` when there is one, and `form` for the endpoint of the
+/// streams ([`Streams::LOCATOR`]), which the session listens on or dials.
+unsafe fn config(dictionary: Option<&Dictionary>, form: &CStr) -> z_owned_config_t {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
-    assert_eq!(
-        zp_config_insert(z_config_loan_mut(&mut cfg), key, text.as_ptr()),
-        Z_OK
-    );
     if let Some(dictionary) = dictionary {
         let keys: Vec<*const std::ffi::c_char> =
             dictionary.keys.iter().map(|key| key.as_ptr()).collect();
@@ -90,20 +88,14 @@ unsafe fn open_with(
         );
     }
     assert_eq!(
-        zext_config_set_key_wire_form(z_config_loan_mut(&mut cfg), text.as_ptr(), form.as_ptr()),
+        zext_config_set_key_wire_form(
+            z_config_loan_mut(&mut cfg),
+            Streams::LOCATOR.as_ptr(),
+            form.as_ptr()
+        ),
         Z_OK
     );
-    let mut session: z_owned_session_t = std::mem::zeroed();
-    assert_eq!(
-        z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
-        Z_OK
-    );
-    session
-}
-
-unsafe fn close_session(session: &mut z_owned_session_t) {
-    z_close(z_session_loan_mut(session), std::ptr::null());
-    z_session_drop(z_session_move(session));
+    cfg
 }
 
 /// The text of a loaned key expression, or `None` for one the doors do not read.
@@ -177,21 +169,25 @@ unsafe fn put(session: &z_owned_session_t, key: &CStr) {
     );
 }
 
-/// Put each of `keys` from `from`, in order, until `heard` holds `until`: what it holds then.
+/// Put each of `keys` from `from`, in order, every 20 ms of the program's time until `heard`
+/// holds `until`: what it holds then.
 unsafe fn put_until(
+    world: &World,
     from: &z_owned_session_t,
     keys: &[&CStr],
     heard: &Heard,
     until: &str,
 ) -> BTreeSet<String> {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !heard.lock().unwrap().contains(until) {
-        assert!(Instant::now() < deadline, "{until} was never heard");
-        for key in keys {
-            put(from, key);
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    world.every_until(
+        &format!("{until} is heard"),
+        20,
+        || {
+            for key in keys {
+                put(from, key);
+            }
+        },
+        || heard.lock().unwrap().contains(until),
+    );
     heard.lock().unwrap().clone()
 }
 
@@ -199,7 +195,8 @@ unsafe fn put_until(
 /// entries, and a key it does not cover, from a dialler that holds the dictionary and states the
 /// endpoint `shared`, when the listener holds it (`listener_holds`) or not.
 fn heard_by_a_listener(listener_holds: bool) -> BTreeSet<String> {
-    let endpoint = format!("tcp/127.0.0.1:{}", free_port());
+    let world = World::new();
+    let streams = Streams::new();
     // SAFETY: fresh configs, sessions and a subscriber, all released before the function returns.
     unsafe {
         let listener_form = if listener_holds {
@@ -207,19 +204,21 @@ fn heard_by_a_listener(listener_holds: bool) -> BTreeSet<String> {
         } else {
             c"declared"
         };
-        let mut listener = open_with(
-            Z_CONFIG_LISTEN_KEY,
-            &endpoint,
-            listener_holds.then_some(&SHARED),
-            listener_form,
+        let listener = streams.open_listening(
+            &world,
+            &mut config(listener_holds.then_some(&SHARED), listener_form),
         );
         let (mut sub, heard) = hear(&listener);
-        let mut dialler = open_with(Z_CONFIG_CONNECT_KEY, &endpoint, Some(&SHARED), c"shared");
+        let dialler = streams.open_dialling(&world, &mut config(Some(&SHARED), c"shared"));
+        // A put from a session with no link up is refused.
+        world.until("the dialler's link to come up", || {
+            world.faces_up(&dialler) > 0
+        });
         let keys = [c"lab/rig/alpha", c"lab/rig/gamma", c"lab/mark"];
-        let heard = put_until(&dialler, &keys, &heard, "lab/mark");
+        let heard = put_until(&world, &dialler, &keys, &heard, "lab/mark");
         z_undeclare_subscriber(z_subscriber_move(&mut sub));
-        close_session(&mut dialler);
-        close_session(&mut listener);
+        world.close(dialler);
+        world.close(listener);
         heard
     }
 }
@@ -334,9 +333,9 @@ unsafe extern "C" fn on_reply_drop(ctx: *mut c_void) {
     asked.lock().unwrap().done = true;
 }
 
-/// Get `key` from `from`, held to `timeout_ms`, and wait for the get to end: each reply's
-/// payload, `err` for an error reply.
-unsafe fn ask(from: &z_owned_session_t, key: &CStr, timeout_ms: u64) -> Vec<String> {
+/// Get `key` from `from`, held to `timeout_ms` of the program's time, and turn `world` until
+/// the get ends: each reply's payload, `err` for an error reply.
+unsafe fn ask(world: &World, from: &z_owned_session_t, key: &CStr, timeout_ms: u64) -> Vec<String> {
     let asked = Arc::new(Mutex::new(Asked::default()));
     let mut reply: z_owned_closure_reply_t = std::mem::zeroed();
     assert_eq!(
@@ -363,17 +362,15 @@ unsafe fn ask(from: &z_owned_session_t, key: &CStr, timeout_ms: u64) -> Vec<Stri
         ),
         Z_OK
     );
-    let deadline = Instant::now() + Duration::from_millis(timeout_ms) + Duration::from_secs(10);
-    while !asked.lock().unwrap().done {
-        assert!(Instant::now() < deadline, "the get of {key:?} never ended");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    world.until(&format!("the get of {key:?} ends"), || {
+        asked.lock().unwrap().done
+    });
     let mut held = asked.lock().unwrap();
     std::mem::take(&mut held.replies)
 }
 
-/// How long a get waits for its replies: past the time a loopback reply takes, and short enough
-/// that a get nobody answers ends within the test.
+/// How long a get waits for its replies, of the program's time: past the turns a reply takes,
+/// and short enough that a get nobody answers ends within a wait of the world.
 const GET_TIMEOUT_MS: u64 = 2_000;
 
 /// A listener holding [`SHARED`] with a queryable on `pattern`, and a dialler holding
@@ -384,26 +381,26 @@ fn asked_of_a_listener(
     pattern: &CStr,
     keys: &[&CStr],
 ) -> (Vec<Vec<String>>, Vec<String>) {
-    let endpoint = format!("tcp/127.0.0.1:{}", free_port());
+    let world = World::new();
+    let streams = Streams::new();
     // SAFETY: fresh configs, sessions and a queryable, all released before the function returns.
     unsafe {
-        let mut listener = open_with(Z_CONFIG_LISTEN_KEY, &endpoint, Some(&SHARED), c"shared");
+        let listener = streams.open_listening(&world, &mut config(Some(&SHARED), c"shared"));
         let (mut queryable, queried) = answer(&listener, pattern);
-        let mut dialler = open_with(
-            Z_CONFIG_CONNECT_KEY,
-            &endpoint,
-            Some(dialler_holds),
-            c"shared",
-        );
+        let dialler = streams.open_dialling(&world, &mut config(Some(dialler_holds), c"shared"));
+        // A get from a session with no link up is refused.
+        world.until("the dialler's link to come up", || {
+            world.faces_up(&dialler) > 0
+        });
         // The listener's queryable reaches the dialler before it asks.
-        std::thread::sleep(Duration::from_millis(300));
+        world.for_ms(300);
         let answered = keys
             .iter()
-            .map(|key| ask(&dialler, key, GET_TIMEOUT_MS))
+            .map(|key| ask(&world, &dialler, key, GET_TIMEOUT_MS))
             .collect();
         z_undeclare_queryable(z_queryable_move(&mut queryable));
-        close_session(&mut dialler);
-        close_session(&mut listener);
+        world.close(dialler);
+        world.close(listener);
         let queried = queried.lock().unwrap().clone();
         (answered, queried)
     }

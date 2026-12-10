@@ -73,42 +73,29 @@
 //!
 //! ## Non-flaky by construction ([[feedback-no-flaky-ever]])
 //!
-//! Seeding is synchronous and completes before the drive future is first polled;
-//! pico's `z_get` is a one-shot burst-and-exit querier whose query is buffered in the
-//! socket and processed by `drive_session_until_terminal` after the queryable is
-//! already declared. Both legs key their readiness on pico's own TERMINATOR line
+//! The storage is declared and seeded on the wz peer before pico is started, so
+//! pico's one-shot `z_get` finds the queryable already declared. Both legs key their readiness on pico's own TERMINATOR line
 //! (`Received query final notification`), which it prints whether or not any value
 //! came back — so the absent-value leg has a positive edge to wait for rather than a
 //! sleep, and neither leg can pass by reading a partially-written capture.
 //!
 //! Requires the zenoh-pico CLI (`scripts/build-zenoh-pico-cli.sh` ->
-//! `target/zenoh-pico-cli/z_get`) and a `wz-runtime-tokio` dev-dep build carrying
+//! `target/zenoh-pico-cli/z_get`) and a `wz-storage` dev-dep build carrying
 //! `storage-history` (pinned in this crate's Cargo.toml). `#[ignore]` binary-dep e2e;
 //! run-ci Layer E runs it via the `--ignored` sweep — neither fn name matches any of
 //! that lane's `--skip` substrings (`wz_storage_host` is a different token), and it
 //! needs no zenohd, being a wz+pico in-process leg.
 
-use std::process::{Command, Stdio};
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use tokio::net::TcpListener;
-
-use wz_integration_tests::common::{read_captured, zenoh_pico_cli_binary, ChildGuard};
-use wz_runtime_tokio::observer::ApplicationLayerObserver;
-use wz_runtime_tokio::runtime_impl::TokioTime;
-use wz_runtime_tokio::session::TokioSession;
-use wz_runtime_tokio::session_glue::drive_session_until_terminal;
-use wz_runtime_tokio::session_open::{accept_and_open_session, DialedLink, DEFAULT_OPEN_TICK_MS};
-use wz_runtime_tokio::storage_service::StorageService;
-use wz_runtime_tokio_test_support::fixture_session_init_params;
 use wz_session_core::sample::TimestampHint;
-use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_storage::storage_backend::{MemoryStorage, StorageBackend, StorageInsertionResult};
 use wz_storage::storage_config::StorageConfig;
 use wz_storage::storage_history::HistoryStorage;
+use wz_storage_host::{session_zid, HostedStorage, SessionHost};
 
-const ITER_CAP: usize = 4096;
+use super::coop_peer_to_pico::{listening_peer, pico_client, QUERYING};
+
 /// The keyexpr the wz storage captures + answers on.
 const STORAGE_KEYEXPR: &str = "demo/**";
 /// The ONE key every mutation targets, and the key pico `z_get`s.
@@ -124,6 +111,9 @@ const V_OLDER: &str = "history-version-bravo";
 /// pico `z_get`'s terminator, printed whether or not any reply arrived
 /// (`examples/unix/c11/z_get.c`). The readiness edge for both legs.
 const PICO_QUERY_FINAL: &str = "Received query final notification";
+/// How long a wait for pico may run before the test names it stalled: a guard
+/// against a hang, never a verdict.
+const STALL: Duration = Duration::from_secs(15);
 
 /// What one leg observed: the storage's own verdict on the replayed older put, and
 /// pico's complete captured stdout.
@@ -138,89 +128,15 @@ struct LegOutcome {
 ///
 /// Generic over the backend so the two legs share ONE body: the only difference
 /// between them is the value passed here, which is what isolates `history()`.
-async fn pico_zget_after_delete_then_older_put<B>(backend: B) -> LegOutcome
+fn pico_zget_after_delete_then_older_put<B>(backend: B) -> LegOutcome
 where
     B: StorageBackend + Send + 'static,
 {
-    let z_get = zenoh_pico_cli_binary("z_get");
-
-    // wz acceptor binds first so pico's client dial lands in the listen backlog.
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind wz acceptor");
-    let addr = listener.local_addr().expect("local_addr");
-    let endpoint = format!("tcp/{addr}");
-
-    // Accept + handshake WITH RETRY (pico one-shot open transient -> retry), the
-    // same shape as the sibling z_get witnesses.
-    const OPEN_ATTEMPTS: usize = 6;
-    let established = {
-        let mut acc = None;
-        for attempt in 1..=OPEN_ATTEMPTS {
-            let z_get_stdout = tempfile::tempfile().expect("tempfile for z_get stdout");
-            let z_get_stdout_writer = z_get_stdout.try_clone().expect("dup z_get stdout");
-            let z_get_stdout_reader = z_get_stdout;
-            let mut z_get_child = ChildGuard::wrap(
-                "z_get client (zenoh-pico)",
-                Command::new("stdbuf")
-                    .args(["-oL", "-eL"])
-                    .arg(&z_get)
-                    .args(["-k", QUERY_KEY, "-e", &endpoint, "-m", "client"])
-                    .stdout(Stdio::from(z_get_stdout_writer))
-                    .stderr(Stdio::inherit())
-                    .spawn()
-                    .expect("spawn z_get via stdbuf"),
-            );
-            let accepted = tokio::time::timeout(Duration::from_secs(8), listener.accept()).await;
-            let stream = match accepted {
-                Ok(Ok((stream, _peer))) => stream,
-                _ => {
-                    let _ = z_get_child.child_mut().kill();
-                    let _ = z_get_child.child_mut().wait();
-                    eprintln!(
-                        "attempt {attempt}/{OPEN_ATTEMPTS}: pico did not connect within 8s; retrying"
-                    );
-                    continue;
-                }
-            };
-            let params = fixture_session_init_params();
-            match accept_and_open_session(
-                DialedLink::Tcp(stream),
-                params,
-                TokioTime::new(),
-                Some(ITER_CAP),
-                DEFAULT_OPEN_TICK_MS,
-            )
-            .await
-            {
-                Ok(opened) => {
-                    acc = Some((opened, z_get_child, z_get_stdout_reader));
-                    break;
-                }
-                Err(e) => {
-                    let _ = z_get_child.child_mut().kill();
-                    let _ = z_get_child.child_mut().wait();
-                    eprintln!(
-                        "attempt {attempt}/{OPEN_ATTEMPTS}: wz<->pico handshake failed ({e:?}); retrying"
-                    );
-                    continue;
-                }
-            }
-        }
-        acc.expect(
-            "wz acceptor reached Established against a pico z_get client within OPEN_ATTEMPTS",
-        )
-    };
-    let (mut opened, mut z_get_child, mut z_get_stdout_reader) = established;
-
-    let observer = Arc::new(wz_runtime_tokio::sync::PlainMutex::new(
-        ApplicationLayerObserver::new(),
-    ));
-    let session = TokioSession::new(opened.actions.clone(), observer, Arc::new(opened.clock));
-    let storage = StorageService::declare_with_backend(
-        &session,
+    let (peer, endpoint) = listening_peer();
+    let storage = HostedStorage::<B>::declare_with_backend(
+        &SessionHost::new(&peer),
         &StorageConfig::new("demo", STORAGE_KEYEXPR, "hist"),
-        [0x01].into(),
+        session_zid(&peer),
         backend,
     )
     .expect("declare the wz storage on demo/**");
@@ -235,14 +151,14 @@ where
     let seed_put = |time: u64, value: &str| {
         storage
             .shared_state()
-            .lock()
-            .expect("seed lock")
-            .process_put(
-                Some(QUERY_KEY),
-                value.as_bytes().to_vec(),
-                None,
-                TimestampHint::new(time, &[0x02]).unwrap(),
-            )
+            .with(|st| {
+                st.process_put(
+                    Some(QUERY_KEY),
+                    value.as_bytes().to_vec(),
+                    None,
+                    TimestampHint::new(time, &[0x02]).unwrap(),
+                )
+            })
             // The seam is fallible since R311y831; this fixture's backend is
             // in-memory, so an Err here is a harness fault, not a verdict.
             .expect("the in-memory backend commits")
@@ -256,9 +172,7 @@ where
     );
     let deleted = storage
         .shared_state()
-        .lock()
-        .expect("seed lock")
-        .process_delete(Some(QUERY_KEY), TimestampHint::new(4, &[0x02]).unwrap())
+        .with(|st| st.process_delete(Some(QUERY_KEY), TimestampHint::new(4, &[0x02]).unwrap()))
         .expect("the in-memory backend commits");
     assert!(
         matches!(deleted, StorageInsertionResult::Deleted),
@@ -270,78 +184,21 @@ where
     // legs must keep it away from the querier.
     let replayed_older = seed_put(2, V_OLDER);
 
-    let timeouts = SessionTimeouts::spec_defaults();
-    let session_for_dispatch = session.clone();
-    let drive = drive_session_until_terminal(
-        &mut opened.inbound,
-        &opened.actions,
-        &mut opened.engine,
-        None,
-        &opened.clock,
-        &timeouts,
-        move |event| session_for_dispatch.dispatch_iteration_event(event),
-    );
-
     // Wait for pico's TERMINATOR, not for a value: it is printed on both legs, so the
     // absent-value leg has a real happens-after edge instead of a sleep, and whatever
-    // replies exist have already been printed by the time it appears.
-    let scenario = async {
-        let deadline = Instant::now() + Duration::from_secs(15);
-        loop {
-            let captured = read_captured(&mut z_get_stdout_reader);
-            if captured.contains(PICO_QUERY_FINAL) {
-                return Ok(captured);
-            }
-            if Instant::now() >= deadline {
-                return Err(format!(
-                    "pico z_get never printed its query terminator {PICO_QUERY_FINAL:?} \
-                     within 15s, so neither leg's reply set is readable.\n\
-                     --- captured stdout ---\n{captured}"
-                ));
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    };
-
-    // The drive finishing is NOT a failure: pico is a one-shot querier, so the
-    // session ending is the ORDINARY consequence of it exiting -- and on a leg whose
-    // answer is empty (the Latest twin, whose key is deleted) pico exits almost
-    // immediately, which made an earlier version of this harness race its own poll
-    // loop and fail with the terminator already in the capture. So neither branch
-    // decides the outcome; pico's TERMINATOR in the final capture does.
-    let scenario_result = tokio::select! {
-        _ = drive => None,
-        r = scenario => Some(r),
-    };
-
-    // Read the capture AFTER the select!, once the borrow is released. It persists
-    // past pico's exit, so it is complete by construction here.
-    let final_capture = read_captured(&mut z_get_stdout_reader);
-    let _ = z_get_child.child_mut().kill();
-    let _ = z_get_child.child_mut().wait();
-
-    let pico_stdout = match scenario_result {
-        Some(Ok(captured)) => captured,
-        // Either the poll loop timed out, or the session ended before it observed
-        // the terminator. Both are judged the same way, against the final capture.
-        Some(Err(msg)) => {
-            assert!(
-                final_capture.contains(PICO_QUERY_FINAL),
-                "wz->pico storage history interop FAILED.\n{msg}"
-            );
-            final_capture
-        }
-        None => {
-            assert!(
-                final_capture.contains(PICO_QUERY_FINAL),
-                "the wz session ended before pico completed its query, and pico never \
-                 printed {PICO_QUERY_FINAL:?} -- so its reply set is not readable and \
-                 an absence assertion below would be vacuous.\n\
-                 --- captured pico z_get stdout ---\n{final_capture}"
-            );
-            final_capture
-        }
-    };
+    // replies exist have already been printed by the time it appears. The capture
+    // persists past pico's exit, so it is complete once the terminator is in it.
+    let mut z_get = pico_client("z_get", QUERY_KEY, &endpoint, QUERYING);
+    let pico_stdout = z_get
+        .printed(STALL, "to print its query terminator", |captured| {
+            captured.contains(PICO_QUERY_FINAL)
+        })
+        .unwrap_or_else(|msg| {
+            panic!(
+                "wz->pico storage history interop FAILED: neither leg's reply set is \
+                 readable without the terminator.\n{msg}"
+            )
+        });
     LegOutcome {
         replayed_older,
         pico_stdout,
@@ -358,10 +215,10 @@ where
 /// half was false: the delete had cleared the version list, so the replay was the
 /// key's only version and pico was served a deleted value.
 // wz-proves: storage-history wz->pico
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test]
 #[ignore = "binary-dep e2e (zenoh-pico CLI z_get); Layer E runs via --ignored"]
-async fn wz_history_storage_accepts_a_post_delete_older_put_but_serves_pico_nothing() {
-    let leg = pico_zget_after_delete_then_older_put(HistoryStorage::new()).await;
+fn wz_history_storage_accepts_a_post_delete_older_put_but_serves_pico_nothing() {
+    let leg = pico_zget_after_delete_then_older_put(HistoryStorage::new());
 
     assert!(
         !matches!(leg.replayed_older, StorageInsertionResult::Outdated),
@@ -407,10 +264,10 @@ async fn wz_history_storage_accepts_a_post_delete_older_put_but_serves_pico_noth
 /// while leg 1 stays green. Without it, leg 1 alone would pass on a storage that
 /// had no gate at all.
 // wz-proves: storage-history wz->pico
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test]
 #[ignore = "binary-dep e2e (zenoh-pico CLI z_get); Layer E runs via --ignored"]
-async fn wz_latest_storage_rejects_the_same_older_put_and_serves_a_pico_zget_nothing() {
-    let leg = pico_zget_after_delete_then_older_put(MemoryStorage::new()).await;
+fn wz_latest_storage_rejects_the_same_older_put_and_serves_a_pico_zget_nothing() {
+    let leg = pico_zget_after_delete_then_older_put(MemoryStorage::new());
 
     assert!(
         matches!(leg.replayed_older, StorageInsertionResult::Outdated),

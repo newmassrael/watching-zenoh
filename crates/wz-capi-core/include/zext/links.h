@@ -9,10 +9,11 @@
  * Part of zext.h, whose opening comment states the rules every declaration
  * here follows; a program includes zext.h after zenoh-pico.h.
  *
- * Every type and constant here is declared in every build; a door is declared
- * where the library has its capability, named on its Requires line. A type
- * that names one of zenoh-pico's connectivity types, which zenoh-pico declares
- * only under its own Z_FEATURE_CONNECTIVITY, stands under that switch alone.
+ * Every type and constant here is declared in every build; a function is
+ * declared where the library has its capability, named on its Requires line. A
+ * type that names one of zenoh-pico's connectivity types, which zenoh-pico
+ * declares only under its own Z_FEATURE_CONNECTIVITY, stands under that switch
+ * alone.
  */
 
 #ifndef INCLUDE_ZEXT_LINKS_H
@@ -48,6 +49,16 @@ typedef uint8_t zext_link_carrier_t;
 #define ZEXT_LINK_CARRIER_PROGRAM ((zext_link_carrier_t)2) /* the program's
                                                               transport */
 
+/* The loopback of a group's sockets (zext_group_options_t). */
+typedef uint8_t zext_group_loopback_t;
+#define ZEXT_GROUP_LOOPBACK_SESSION ((zext_group_loopback_t)0)    /* the
+                                       session's: its multicast-loopback */
+#define ZEXT_GROUP_LOOPBACK_OS_DEFAULT ((zext_group_loopback_t)1) /* the
+                                                         system's default */
+#define ZEXT_GROUP_LOOPBACK_ON ((zext_group_loopback_t)2)  /* what the session
+                                     sends to the group comes back to it */
+#define ZEXT_GROUP_LOOPBACK_OFF ((zext_group_loopback_t)3) /* it does not */
+
 /* Which end opened a link (zext_link_facts_t). */
 typedef uint8_t zext_link_role_t;
 #define ZEXT_LINK_ROLE_UNSTATED ((zext_link_role_t)0) /* the engine cannot say */
@@ -63,6 +74,10 @@ typedef uint8_t zext_link_role_t;
 /* lost_frames of a link whose count the session could not read: a group's
  * member, whose frames the group's link sends. */
 #define ZEXT_LINK_LOST_FRAMES_UNREAD UINT64_MAX
+/* messages_lost_this_life of a link whose count the session could not read. */
+#define ZEXT_LINK_LOST_MESSAGES_UNREAD UINT64_MAX
+/* links_lost of a session whose count the engine does not keep. */
+#define ZEXT_LINKS_LOST_UNREAD UINT64_MAX
 
 /* ================================================ the links an entity may use
  *
@@ -72,8 +87,9 @@ typedef uint8_t zext_link_role_t;
  * port takes share it), and the multicast group in row k of the list of
  * groups the session joins is slot 32 + k. A link no slot names (a port past
  * row 30, a group past row 31) is used by an entity that states no set only.
- * The 64 slots are fixed: a set of more links is a new type with doors of its
- * own, as a stream's slot rows are, and this one keeps its size and meaning. */
+ * The 64 slots are fixed: a set of more links is a new type with functions of
+ * its own, as a stream's slot rows are, and this one keeps its size and
+ * meaning. */
 typedef struct zext_link_set_t {
   uint64_t slots;
 } zext_link_set_t;
@@ -89,10 +105,10 @@ ZEXT_API z_result_t ZEXT_CALL zext_link_set_from_slots(zext_link_set_t *out,
                                                        size_t count);
 #endif
 
-/* A set is stated as the links member of the options of the door that takes
- * one (rule N1): zext_get, zext_put, zext_declare_publisher and the
- * declaring doors of zext/routing.h, each the upstream call limited to the
- * links of the set. A set of no slot, the member's zero, states none, and the
+/* A set is stated as the links member of the options of the function that
+ * takes one: zext_get, zext_put, zext_declare_publisher and the declaring
+ * functions of zext/routing.h, each the upstream call limited to the links
+ * of the set. A set of no slot, the member's zero, states none, and the
  * call is its upstream twin's. The session's entity-link-restriction policy,
  * as its open resolved it, decides whether a set is allowed: ZEXT_ERR_NULL
  * for a NULL session; ZEXT_ERR_POLICY_OFF while entity-link-restriction is
@@ -149,10 +165,10 @@ zext_querier_get_matching_links(const z_loaned_querier_t *querier,
 /* ================================================ the set an entity was declared on
  *
  * The set of links an entity was declared on: restricted is false for one its
- * door was handed no set (or its upstream twin declared), which reaches every
- * link, and links then names no slot. A publisher's set is the one every put
- * and delete of it that states none of its own is sent on, a querier's the one
- * every get of it is asked on. Sized: the whole struct is its base. */
+ * function was handed no set (or its upstream twin declared), which reaches
+ * every link, and links then names no slot. A publisher's set is the one every
+ * put and delete of it that states none of its own is sent on, a querier's the
+ * one every get of it is asked on. Sized: the whole struct is its base. */
 typedef struct zext_entity_links_t {
   size_t struct_size;
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -163,7 +179,7 @@ typedef struct zext_entity_links_t {
   zext_link_set_t links;
 } zext_entity_links_t;
 
-/* One door per kind; a liveliness subscriber is read by the subscriber's.
+/* One function per kind; a liveliness subscriber is read by the subscriber's.
  * Z_OK; ZEXT_ERR_NULL for a NULL entity or out; Z_EINVAL for a struct_size short
  * of the struct; ZEXT_ERR_SESSION_CLOSED once the entity's session is closed;
  * ZEXT_ERR_UNSUPPORTED for an engine that keeps no set. A refusal writes
@@ -208,8 +224,8 @@ zext_keyexpr_get_link_set(const z_loaned_keyexpr_t *keyexpr,
 /* ================================================ a config's table of sets
  *
  * A table of a config that gives an entity its set when the call that
- * declares it states none (its upstream call, or a door whose options state
- * no set): the set of the FIRST row whose key expression includes the
+ * declares it states none (its upstream call, or a function whose options
+ * state no set): the set of the FIRST row whose key expression includes the
  * entity's key; no such row leaves it with none. A publisher, a subscriber, a
  * queryable, a querier, a liveliness token and a liveliness subscriber; a put,
  * a get and a key expression declaration state their own sets.
@@ -229,7 +245,7 @@ zext_keyexpr_get_link_set(const z_loaned_keyexpr_t *keyexpr,
  * { key, links } whose links are the slots of the set as whole numbers:
  * { key: "lab/rig", links: [0, 2] }. A row this call would refuse, a slot past
  * 63 or named twice refuse the document. The config owns the rows it reads;
- * rows this call lends replace them, as a door's statement replaces the
+ * rows this call lends replace them, as a function's statement replaces the
  * document's, and z_open refuses the document's rows under the policy off as
  * it refuses lent ones.
  * Requires: entity-link-table. Stable. */
@@ -241,6 +257,8 @@ typedef struct zext_entity_links_row_t {
   zext_link_set_t links;
 } zext_entity_links_row_t;
 
+/* Lend config the table of count rows at rows, as stated above: a count of 0
+ * takes the table back, a second call replaces the first. */
 #if defined(ZEXT_FEATURE_ENTITY_LINK_TABLE) && ZEXT_FEATURE_ENTITY_LINK_TABLE == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_config_set_entity_links(z_loaned_config_t *config,
@@ -267,7 +285,16 @@ zext_config_set_entity_links(z_loaned_config_t *config,
  * number: the origin its OpenSyn or OpenAck announces, projected onto the
  * negotiated ring as zenoh projects the one it derives (initial_sn & ring),
  * and where every conduit of a group starts. carrier names the stack the link
- * rides. */
+ * rides.
+ *
+ * Since revision @abi-revision(bzg2-1209), the pace of the link, each 0 for the
+ * session's: batch_size is the batch the link's InitSyn or InitAck, or the
+ * group's Join, offers, at most the session's (a group's: its own);
+ * lease_ms the lease its OpenSyn or OpenAck, or the Join, advertises;
+ * keep_alive the keepalives a link sends in one lease. join_interval_ms is
+ * how often the session beacons on a group, and max_members how many members
+ * it holds there, at most the group's own cap: a group's alone. A program
+ * built before them hands a struct that ends at initial_sn. */
 typedef struct zext_link_settings_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -278,6 +305,13 @@ typedef struct zext_link_settings_t {
   bool initial_sn_stated; /* true: initial_sn is the link's first number */
   uint8_t reserved[5];    /* zero */
   uint64_t initial_sn;
+  uint16_t batch_size;      /* 0: the session's */
+  uint8_t reserved_pace[2]; /* zero */
+  uint32_t keep_alive;      /* 0: the session's; a link's alone */
+  uint64_t lease_ms;        /* 0: the session's */
+  uint64_t join_interval_ms; /* 0: the group's; a group's alone */
+  uint32_t max_members;     /* 0: the group's; a group's alone */
+  uint32_t reserved_group;  /* zero */
 } zext_link_settings_t;
 
 /* Fill in the default statement, no further than its struct_size: the
@@ -304,17 +338,92 @@ zext_link_settings_default(zext_link_settings_t *settings);
  *
  * z_open then refuses, before anything is bound or dialled, with
  * ZEXT_ERR_CONFIG_INVALID_VALUE a statement whose endpoint the config neither
- * dials nor listens on, an origin past the ring of the session's width when
- * the statement leaves the width to the session, and the program's transport
- * stated for a link of a config handed none; a link a statement moves to the
- * system's sockets or to the program's transport is judged as the same
- * locator over that stack is. ZEXT_ERR_UNSUPPORTED from z_open on the tokio
+ * dials nor listens on, an origin past the ring of the session's width (a
+ * group's: its own) when the statement leaves the width to it, a batch past
+ * the session's (a group's: its own), a member cap past the group's, a
+ * keep_alive stated for a group or a join_interval_ms or max_members for a
+ * link, and the program's transport stated for a link of a config handed
+ * none; a link a statement moves to the system's sockets or to the program's
+ * transport is judged as the same locator over that stack is. ZEXT_ERR_UNSUPPORTED from z_open on the tokio
  * engine for any statement. The cooperative engine opens a session whose
  * links ride both stacks over both, each link on the stack it states.
  * Requires: link-settings. Experimental. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_config_set_link_settings(z_loaned_config_t *config, const char *locator,
                               const zext_link_settings_t *settings);
+#endif
+
+/* ================================================ several groups
+ *
+ * One session in several multicast groups. Each group is a row of the config
+ * beside the group the listen key names: a call of zext_config_group, a row
+ * of the zext/groups member of the config document (zext_config_apply_document;
+ * each row an object of endpoint, the locator, and of id, loopback ("session",
+ * "os-default", "on", "off"), members and batch_bytes, as zext_config_group's
+ * arguments), or a group entry of the document's listen/endpoints list. A
+ * session joins, in this order, the group the listen key names, the rows of
+ * zext/groups (a zext_config_group row with one's id in its place), the other
+ * group entries of listen/endpoints, then the other zext_config_group rows;
+ * the k-th of them takes the link slot 32 + k. The rows change nothing of
+ * what the keys open: a session
+ * that dials or listens joins its rows beside those links, and does not
+ * forward between its groups.
+ *
+ * What a row states of its group. The struct is sized by the program,
+ * struct_size first, and zero is every member's default: the session's
+ * loopback, every member MAX_GROUP_MEMBERS admits, and the session's multicast
+ * batch (PICO_MULTICAST_BATCH_BYTES). members is 1 to MAX_GROUP_MEMBERS: a
+ * Join past it is turned away. batch_bytes is 64 to the session's multicast
+ * batch: the batch the group's Join advertises and its sends fill. */
+typedef struct zext_group_options_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
+  zext_group_loopback_t loopback;
+  uint8_t reserved; /* zero */
+  uint16_t members;
+  uint16_t batch_bytes;
+  uint8_t reserved_tail[2]; /* zero */
+} zext_group_options_t;
+
+/* Fill in the default options, no further than their struct_size: the
+ * session's loopback, member cap and batch.
+ * Requires: session-groups. Experimental. */
+#if defined(ZEXT_FEATURE_SESSION_GROUPS) && ZEXT_FEATURE_SESSION_GROUPS == 1
+ZEXT_API void ZEXT_CALL zext_group_options_default(zext_group_options_t *options);
+
+/* Join the group locator names, beside what the config's keys open: one row
+ * of the config, named id (NULL for an unnamed row; 1 to 31 bytes of ASCII
+ * letters, digits, '_' and '-', the first a letter), with what options states
+ * of its group (NULL for nothing stated). A row whose id another row the
+ * function added has replaces that row in place, its slot kept.
+ *
+ * Z_OK; ZEXT_ERR_NULL for a NULL config or locator; Z_EINVAL for a
+ * struct_size under the struct, text that is not UTF-8, a locator that names
+ * no group (one past MAX_GROUP_ENDPOINT_LEN among them), an id outside the
+ * name rule, a loopback code no constant names, a member cap of 0 or past
+ * MAX_GROUP_MEMBERS, a batch under 64 and a reserved byte set;
+ * ZEXT_ERR_UNSUPPORTED for a longer struct_size with a byte set past this
+ * library's; ZEXT_ERR_CONFIG_FAILED_INSERT when the config holds 32 rows and
+ * id replaces none, or the heap has no room for the row. A refused call leaves
+ * the config as it was.
+ *
+ * z_open then refuses, before anything is bound or dialled, with
+ * ZEXT_ERR_CONFIG_INVALID_VALUE more groups, the listen key's among them, than
+ * the session's MAX_SESSION_GROUPS admits (zext/limits states it, up to the
+ * build's), a group joined twice and a batch past the session's multicast
+ * batch; with ZEXT_ERR_GROUP_DESTINATION_UNKNOWN two groups on one port, or
+ * one group on two interfaces, whose links cannot tell their datagrams apart
+ * (in a library without the group-shared-port capability, or over a
+ * program's transport whose table does not state the datagram fact,
+ * transport.h SEVERAL GROUPS); with ZEXT_ERR_UNSUPPORTED a loopback stated
+ * for a group that rides the program's transport, whose sockets are the
+ * program's.
+ * Requires: session-groups. Experimental. */
+ZEXT_API z_result_t ZEXT_CALL
+zext_config_group(z_loaned_config_t *config, const char *id,
+                  const char *locator, const zext_group_options_t *options);
 #endif
 
 /* ================================================ the node at the far end of a link
@@ -412,7 +521,7 @@ ZEXT_API z_result_t ZEXT_CALL
 zext_link_event_get_cause(const zext_loaned_link_event_with_cause_t *event,
                           zext_link_cause_t *out);
 
-/* pico's event of event, read with pico's doors (z_link_event_kind,
+/* pico's event of event, read with pico's functions (z_link_event_kind,
  * z_link_event_link), valid as long as event is; NULL for a NULL event. */
 ZEXT_API const z_loaned_link_event_t *ZEXT_CALL
 zext_link_event_get_event(const zext_loaned_link_event_with_cause_t *event);
@@ -426,9 +535,9 @@ ZEXT_API z_result_t ZEXT_CALL zext_link_event_with_cause_clone(
     zext_owned_link_event_with_cause_t *dst,
     const zext_loaned_link_event_with_cause_t *src);
 
-/* The forms of the handle (rule L2). The drop releases what an owned event
- * holds and leaves it null; NULL, and a null event, are left alone. Not for
- * the event a closure is lent, which the library releases. */
+/* The forms of the handle. The drop releases what an owned event holds and
+ * leaves it null; NULL, and a null event, are left alone. Not for the event a
+ * closure is lent, which the library releases. */
 ZEXT_API const zext_loaned_link_event_with_cause_t *ZEXT_CALL
 zext_link_event_with_cause_loan(const zext_owned_link_event_with_cause_t *this_);
 ZEXT_API zext_moved_link_event_with_cause_t *ZEXT_CALL
@@ -453,7 +562,14 @@ ZEXT_API bool ZEXT_CALL zext_internal_link_event_with_cause_check(
  * program, struct_size first. */
 
 /* Sized by the program: a program compiled before lost_frames sized it to
- * end at reserved, and the door writes no further than its struct_size. */
+ * end at reserved, one compiled before messages_lost_this_life to end at
+ * lost_frames, and the function writes no further than its struct_size.
+ * messages_lost_this_life counts the network messages the session accepted
+ * for the link and did not put on the wire in the link's current life, for
+ * any cause on its own side: every message of a frame the link did not write
+ * or of a batch given up, one dropped for want of room, one sent in fragments
+ * once. A link that comes back is a new link and starts at 0; a group's member
+ * reports its group's link. */
 typedef struct zext_link_facts_t {
   size_t struct_size;
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -463,6 +579,8 @@ typedef struct zext_link_facts_t {
   bool declarations_synced; /* true once both ends told each other */
   uint8_t reserved[6];      /* zero */
   uint64_t lost_frames; /* frames handed to the link that it did not write */
+  uint64_t messages_lost_this_life; /* see above; ZEXT_LINK_LOST_MESSAGES_UNREAD
+                                       for a count the session does not keep */
 } zext_link_facts_t;
 
 /* Sized as zext_link_facts_t is: the base ends at accepted_synced. */
@@ -476,6 +594,13 @@ typedef struct zext_session_links_t {
   size_t dialled_synced;  /* of dialled, those whose declarations are synced */
   size_t accepted_synced; /* of accepted, those whose declarations are synced */
   uint64_t lost_frames;   /* summed over the counted links, saturating */
+  uint64_t messages_lost_this_life; /* summed over the counted links and the
+                                       links of the groups joined, each group
+                                       once, saturating */
+  uint64_t links_lost; /* the unicast links that came up and went since the
+                          session opened, each departure counted, listener or
+                          none; the session's scope, reset by no link's life;
+                          saturating; ZEXT_LINKS_LOST_UNREAD where not kept */
 } zext_session_links_t;
 
 #if defined(Z_FEATURE_CONNECTIVITY) && Z_FEATURE_CONNECTIVITY == 1 && \
@@ -506,7 +631,7 @@ zext_session_get_links(const z_loaned_session_t *session,
                        zext_session_links_t *out);
 #endif
 
-/* ================================================ pointer types of the doors (rule D1) */
+/* ================================================ pointer types of the functions */
 
 typedef z_result_t (ZEXT_CALL *zext_pfn_link_set_from_slots_t)(
     zext_link_set_t *out, const uint8_t *slots, size_t count);
@@ -534,6 +659,11 @@ typedef void (ZEXT_CALL *zext_pfn_link_settings_default_t)(
 typedef z_result_t (ZEXT_CALL *zext_pfn_config_set_link_settings_t)(
     z_loaned_config_t *config, const char *locator,
     const zext_link_settings_t *settings);
+typedef void (ZEXT_CALL *zext_pfn_group_options_default_t)(
+    zext_group_options_t *options);
+typedef z_result_t (ZEXT_CALL *zext_pfn_config_group_t)(
+    z_loaned_config_t *config, const char *id, const char *locator,
+    const zext_group_options_t *options);
 typedef z_result_t (ZEXT_CALL *zext_pfn_sample_get_link_peer_t)(
     const z_loaned_sample_t *sample, z_id_t *out);
 typedef z_result_t (ZEXT_CALL *zext_pfn_query_get_link_peer_t)(
@@ -560,7 +690,7 @@ typedef bool (ZEXT_CALL *zext_pfn_internal_link_event_with_cause_check_t)(
 typedef z_result_t (ZEXT_CALL *zext_pfn_session_get_links_t)(
     const z_loaned_session_t *session, zext_session_links_t *out);
 
-/* The doors that name zenoh-pico's connectivity types. */
+/* The functions that name zenoh-pico's connectivity types. */
 #if defined(Z_FEATURE_CONNECTIVITY) && Z_FEATURE_CONNECTIVITY == 1
 typedef z_result_t (ZEXT_CALL *zext_pfn_declare_link_events_listener_t)(
     const z_loaned_session_t *session, z_owned_link_events_listener_t *listener,

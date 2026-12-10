@@ -80,8 +80,8 @@ feature-sets = [
     # one form of the task pool it holds: without it the runtime has none, which src/lib.rs
     # refuses, and what a build without the heap compiles is the slot profile's.
     { name = "heap", except = ["session-slot"], keeps = ["alloc"] },
-    # The slot profile, with every other feature beside it: the build `--all-features` makes.
-    { name = "slot", except = [] },
+    # The slot profile, with every other feature beside it.
+    { name = "slot" },
 ]
 
 # R311av — `alloc` feature gates the CoopRuntime + CoopTime + executor
@@ -137,6 +137,12 @@ alloc = [
 # that holds no such session (an engine whose faces' rows hold their links) carries none of it,
 # so its runtime's state and its drop have no table.
 held-sessions = ["alloc", "session-unicast"]
+# Reads a socket posts into its link's buffer that complete there after the call, as a socket on
+# a completion port does (`StreamSocket::COMPLETES_INTO_BUFFER`,
+# `DatagramSocket::COMPLETES_INTO_BUFFER`): what a stack whose sockets say so names. A build
+# without it carries none of a posted read's table entries or paths, and refuses such a socket
+# where its table is made.
+posted-reads = []
 # R311ih — static scouting mode on the MCU profile. The MCU session
 # runtime reaches the runtime-agnostic core (wz-session-core) the same way
 # the AP runtime (wz-runtime-tokio) does: facade -> runtime -> core. This
@@ -270,6 +276,60 @@ ws = ["session-unicast", "wz-session-core/transport-link-ws"]
 # endpoint is a scheme the build does not carry.
 unixpipe = ["alloc", "session-unicast"]
 
+# Links over a Unix-domain stream socket on this host (`unixsock-stream/` locators): the locator
+# of one, its path read and written as zenoh's grammar reads it. The link over the socket is the
+# heap profile's, so this takes `alloc` and the unicast session, as `unixpipe` does. Without it a
+# `unixsock-stream/` endpoint is a scheme the build does not carry.
+unixsock-stream = ["alloc", "session-unicast"]
+
+# Links over a vsock socket (`vsock/` locators): the locator of one, its context and port read as
+# zenoh's grammar reads them and written as numbers. The link over the socket is the heap
+# profile's, as `unixsock-stream`'s is. Without it a `vsock/` endpoint is a scheme the build does
+# not carry.
+vsock = ["alloc", "session-unicast"]
+
+# Streams of a secure channel (TLS's, QUIC's), which hold work and input of their own: a stream
+# link its owner waits on asks its stream for input the stream holds where no wait on its socket
+# finds it (`stream_link::StreamSocket::holds_unread`, records it opened and its session has not
+# read), and a stream listener tells whether a handshake of its own is under way, which its port
+# is asked for at every step (`stream_link::StreamListen::asked_when_ready`), and wakes its
+# owner for work of its own (`StreamListen::wake_on_progress`). A crate that makes such a stream
+# turns it on; a build that links none asks none of it, and its listeners and links carry no part
+# of the questions.
+secure-stream = []
+
+# The close of a link when the certificate chain its peer presented expires
+# (`transport/link/tls/close_link_on_expiration`): a stream of a secure channel that was told to
+# close at that date says how long is left (`stream_link::StreamSocket::expiry_left_ms`), and the
+# session of the link over it counts that into its next deadline and ends the link there
+# (`session_drive::LinkSession`). A build without it keeps no date, asks no stream for one, and
+# its secure streams hold no clock to read one against. The heap profile's: a session of fixed
+# memory (`session-slot`) carries no part of it.
+link-expiry = ["session-unicast", "secure-stream"]
+
+# The two buffers of a stream socket (`so_sndbuf`, `so_rcvbuf`) a `tcp/` or `tls/` endpoint's
+# `#config` states, as upstream's tcp and tls links read them: the reader takes the part where it
+# names those keys alone, and a dial or a listener that sizes no socket refuses an endpoint that
+# states one (`stream_link::refuse_stated_buffers`), so no stack opens a link and leaves a key
+# unapplied. Without it the reader refuses the part as every `#config` of an IP endpoint.
+stream-socket-buffers = ["session-unicast"]
+
+# QUIC links (`quic/` locators): the locator of one, read at the socket address a TCP link is
+# reached at with the `multistream` and `mixed_rel` keys the session core reads, and written under
+# its own scheme. The connection is a host's (std): a QUIC stack over this engine's sockets is the
+# host's to give, so this takes `alloc` and the unicast session and links on no image. Without it a
+# `quic/` endpoint is a scheme the build does not carry. A connection that agreed on the datagram
+# companion carries its best-effort frames apart, which the peer leases on its own, so the session
+# keeps that carriage alive by its last word (`wz-session-core`'s `link-wire-reports`).
+quic = ["alloc", "session-unicast", "secure-stream", "wz-session-core/link-wire-reports"]
+
+# The link of a QUIC connection's datagrams alone (`quic/...?rel=0`, and wz's own
+# `quic-datagram/`): the connection opens no stream and every frame of either class leaves whole on
+# a datagram of its own, as upstream's link of QUIC datagrams writes them. The link is `quic`'s,
+# over the same connections. Without it those texts are refused as a link the build does not
+# carry, as upstream refuses `rel=0` without `transport_quic_datagram`.
+quic-datagram = ["quic", "wz-session-core/link-quic-datagram"]
+
 # Multicast groups over raw Ethernet (`reth/` endpoints, `raweth_group`): the joiner that opens
 # the device a host gives for the interface a `reth/` group names, and hands every other group to
 # the joiner it wraps. What a frame is and where it goes is the session core's raweth link
@@ -293,10 +353,11 @@ pool-monitor = ["wz-session-core?/pool-monitor"]
 # goes. Without it no link counts and the faces keep nothing.
 resource-snapshot = ["dep:wz-session-core", "wz-session-core/resource-snapshot"]
 
-# What a program reads of a link's frames lost (`wz-session-core`'s `link-loss-count`): a face's
-# session says how many frames its link did not write (`faces::FaceSession::lost_frames`), and a
-# handle on the place of a link's parts reads it through the count it keeps, with no lend of the
-# place (`faces::FaceAt::counted_by`). Without it no face says, and a handle keeps no count for it.
+# What a program reads of what a link lost (`wz-session-core`'s `link-loss-count`): a face's
+# session says the frames and messages its link did not carry
+# (`faces::FaceSession::link_loss`), and a handle on the place of a link's parts reads them through
+# the count it keeps, with no lend of the place (`faces::FaceAt::counted_by`). Without it no face
+# says, and a handle keeps no count for it.
 link-loss-count = []
 
 # A session that reassembles stages its fragments into the slots of a
@@ -305,6 +366,12 @@ link-loss-count = []
 # completed message read in that slot, in place of chains grown on the heap. A
 # selector for the fixed-memory MCU profile, off by default.
 reassembly-slots = ["session-unicast"]
+# `growing-chains`: the session's reassembly chains bounded by its `transport/link/rx/max_message_size`
+# alone and staged in the allocator's buffers, each grown as its chain is written
+# (`reassembly_rx::SESSION_CHAIN_CAP`, `HeapChains::try_growing`), with no deadline on a chain:
+# upstream's defragmentation, the zenoh-c preset's. A build without it, the zenoh-pico preset's
+# and every image without a heap, bounds a chain by the build's `PICO_FRAG_MAX_BYTES`.
+growing-chains = ["alloc", "reassembly", "wz-session-core/growing-chains"]
 
 # Stage 5 — the session handshake codec + role gates on the MCU profile.
 # These are the MCU mirror of wz-runtime-tokio's same-named forwarders: the
@@ -351,12 +418,81 @@ accept-cookie = ["dep:wz-session-core", "wz-session-core/accept-cookie"]
 session-unicast-open = ["dep:wz-session-core", "wz-session-core/session-unicast-open"]
 transport-keepalive = ["dep:wz-session-core", "wz-session-core/transport-keepalive"]
 transport-batching = ["dep:wz-session-core", "wz-session-core/transport-batching"]
+# The link's window that the session's own senders write (`wz-session-core`'s `paced-window`),
+# for an engine that gives its links no writer of their own.
+paced-window = ["transport-batching", "wz-session-core/paced-window"]
 # transport-qos (R311y215) — forwards the per-priority SN conduit gate to the
 # no_std session core (proves the `[..; Priority::NUM]` conduit arrays
 # cross-compile no-alloc on the MCU targets; the array shape is compile-time).
 transport-qos = ["dep:wz-session-core", "wz-session-core/transport-qos"]
+# The QoS band and class a link's endpoint states (zenoh's endpoint metadata `prio=` and `rel=`,
+# read into the `QoSLink` extension): the readers of an IP endpoint's text take them, a link
+# dialled to or taken on such an endpoint offers them in its handshake
+# (`TransportState::offer_of`), and the band its handshake settles routes the session's sends
+# among its links. Off, a text that states them is refused, as one no link here honours.
+session-extqos = ["alloc", "session-unicast", "transport-qos", "wz-session-core/session-extqos"]
+# The lean transport (zenoh's `transport/unicast/lowlatency`): once a link's session establishes
+# it, the link frames each batch it writes and reads on a stream behind a length of four bytes
+# (`SessionDatagramLink::lean_framing`); the session core's feature of the same name sends and
+# reads the lean units.
+transport-lowlatency = ["dep:wz-session-core", "wz-session-core/transport-lowlatency"]
+# The batch compression (zenoh's `transport/unicast/compression/enabled`): each link the session
+# dials or takes offers it in its handshake (`TransportState::offer`), and once both ends offered it
+# the session core wraps each batch it writes behind a header of one byte and inflates each it reads.
+transport-compression = ["dep:wz-session-core", "wz-session-core/session-extcompression"]
+# The user-password authentication (zenoh's `transport/auth/usrpwd`): each link the session takes
+# asks its peer for a user of the session's dictionary, and each it dials presents the session's
+# user and password (`auth::UsrPwdAuth`, `TransportState::usrpwd`), by `wz-auth`'s method over
+# the session core's `session-extauth`. Both build each link's methods on the heap (`alloc`).
+auth-usrpwd = ["alloc", "session-unicast", "wz-session-core/session-extauth", "dep:wz-auth"]
+# The public-key authentication (zenoh's `transport/auth/pubkey`): each link the session dials
+# presents the session's RSA identity and each it takes asks its peer's, mutually, and admits the
+# peer keys the session's set holds (`auth::PubKeyAuth`, `TransportState::pubkey`), by `wz-auth`'s
+# method, whose `rsa` needs a host with `std`.
+auth-pubkey = [
+    "alloc",
+    "session-unicast",
+    "wz-session-core/session-extauth",
+    "dep:wz-auth",
+    "wz-auth/pubkey",
+]
+# The levels each link's InitSyn announces in place of the session's own
+# (`TransportState::handshake_offer`, `wz_session_core::handshake_axes::HandshakeOffer`): the
+# request-id resolution of every link's Init body and the patch level of the InitSyn of each link
+# the session dials. A door of a test that measures a negotiation against a foreign peer, named by
+# `wz-capi-coop`'s feature of the same name and no final build.
+handshake-offer = ["session-unicast"]
+# How the node a session is keeps its south apart (`TransportState::south`): each link the session
+# dials or takes is told the partition before its handshake, and announces on its Open the bound
+# the partition gives its peer, as upstream's transport manager does through the bound callback it
+# builds from `gateway/south`. Off, every link announces none, as zenoh-pico's never does. Named
+# by `wz-capi-coop`'s feature of the same name, which a router node turns on.
+south-bound = ["alloc", "session-unicast", "wz-session-core/south-subregions"]
+# The multilink extension (zenoh's `transport/unicast/max_links` above one): each link the session
+# dials or takes presents the session's ephemeral RSA key and learns its peer's
+# (`peer_links::PeerLinks`, `TransportState::peer_links`), by the session core's extension over
+# `wz-auth`'s public-key method, whose `rsa` needs a host with `std`.
+transport-multilink = [
+    "alloc",
+    "session-unicast",
+    "wz-session-core/transport-multilink",
+    "dep:wz-auth",
+    "wz-auth/pubkey",
+]
+# The shared memory of the session's links (zenoh's `transport/shared_memory`): each link the
+# session dials or takes offers it in its handshake and runs its challenge over the session's one
+# auth segment (`TransportState::shm`, `wz-shm-host`'s authenticator), by the session core's
+# extension. The segment is the operating system's, so the feature needs a host with `std`.
+transport-shm = [
+    "alloc",
+    "session-unicast",
+    "wz-session-core/transport-shm",
+    "wz-session-core/session-extshm",
+    "dep:wz-shm-host",
+    "wz-shm-host/session-extshm",
+]
 # R311jf — keyexpr matching composition toggles, forwarded to the
-# runtime-agnostic core gate (keyexpr_match.rs). The MCU facade routes
+# runtime-agnostic core gate (the matcher, wz-keyexpr-match). The MCU facade routes
 # the same atomic feature here; a literal-only preset (preset-mcu-
 # minimal omits the wildcards) strips the corresponding branch on the
 # bare-metal profile too.
@@ -402,6 +538,13 @@ app-link = ["session-unicast", "alloc", "wz-session-core/app-link"]
 # session core's feature of the same name is the lease each link carries and the dispatch's
 # questions of it, which a build without it does not compile.
 listen = ["session-unicast-accept"]
+# `listen-in-background`: a port the open could not listen on is kept apart from the ports that
+# listen, with no listener of its own, and listened on again at the pace its refusals left, as
+# zenoh binds a listener that need not hold its open back on a task of its own
+# (`zenoh/src/net/runtime/orchestrator.rs` @ `self.spawn_add_listener(endpoint, retry_config).await`).
+# The engine's feature of the same name keeps such a port; without it the open retries a port in
+# the call, as zenoh-pico's open does.
+listen-in-background = ["listen"]
 link-admission = ["listen", "dep:wz-session-core", "wz-session-core/link-admission"]
 group = []
 shared-key-ids = ["dep:wz-session-core", "wz-session-core/shared-key-ids"]
@@ -409,6 +552,21 @@ link-settings = ["dep:wz-session-core", "wz-session-core/link-settings"]
 queryable = []
 query = []
 connectivity = ["wz-session-core?/face-departures"]
+# Each link keeps the subject it was made with: the NICs its stack says its own end sits on
+# (`StreamSocket::interfaces_of`, `DatagramSocket::interfaces_of`), or the answer its family
+# states for a link with no address, which a rule narrowed by `interfaces` and a link's facts
+# read. Without it a link reports its kind alone, on NICs nobody read, which such a rule reads as
+# matching; nothing of it is in the build. The names are held as the storage profile holds a
+# bounded list (`wz_session_core::link::InterfaceNames`), a fixed table in the slot profile, to the
+# bounds the runtime lends (`LINK_INTERFACES`, `LINK_INTERFACE_NAME_BYTES`).
+link-interfaces = []
+# A link over a secure channel names its peer by the common name of the end certificate the peer
+# presented (`StreamSocket::peer_common_name`), kept in the link's subject beside its NICs, which
+# a rule narrowed by `cert_common_names` and a link's auth identifier read; a stream whose peer's
+# end certificate does not read as one is refused at its handshake's end, as upstream's links
+# refuse it. It takes effect with `secure-stream` and `alloc`, where the name is held. Without it
+# no link reads a certificate, and none of it is in the build.
+peer-cert-names = ["link-interfaces"]
 
 # A host with `std`'s thread-locals, which a debug build keeps its marks of the locks each thread
 # holds in (`sync::RankHeld`): the order a session's locks are taken in, and the lockset check of
@@ -475,9 +633,19 @@ wz-heap = { path = "../wz-heap", optional = true }
 # registries bound to CoopRuntime), more capabilities flow across this
 # same edge.
 wz-session-core = { path = "../wz-session-core", default-features = false, optional = true }
+# The methods of the session's authentication (`auth-usrpwd`, `auth-pubkey`): usrpwd's no_std with
+# alloc as this runtime is, pubkey's over `std`.
+wz-auth = { path = "../wz-auth", optional = true }
+# The session's auth segment of the shared memory (`transport-shm`): a host's, with `std`.
+wz-shm-host = { path = "../wz-shm-host", optional = true }
 # The lock of a face's place (`sync::FacePlace`: a flag of one thread, or the host's lock), with
 # `session-unicast`.
 wz-host-sync = { path = "../wz-host-sync", optional = true }
+# The generational slot index the generated buffer pools re-export (`reassembly_pool_mcu`): SCE
+# ADR 0195 moved `SlotIndex` out of each emitted pool into the SCE portable runtime, and a
+# generated unit names it through the forge runtime alone (`sce_forge_runtime::portable`), so
+# every crate that includes a pool depends on that runtime. No allocator and no default features.
+sce-forge-runtime = { path = "../../vendor/sce/backends/rust/forge-runtime", default-features = false }
 
 # The profile's lock on a host (`sync::Mutex`): the host's, over its own calls, which a POSIX or
 # Windows target has whatever the features; an image's is its critical section.

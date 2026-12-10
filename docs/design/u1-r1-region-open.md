@@ -2,8 +2,9 @@
 
 Status: design, 2026-11-30, on K1c (`bd34abe598`, on K1b `6538d56277`). Step R1 of the one session
 core (`u1-one-session-core.md` sections 3.6 and 5.2, estimate -10,000 to -14,000 B on the twin).
-Nothing here was built, run or measured; every fact is a reading of the tree at that commit, cited
-as file @ item. Parts 1 and 2 are coded once the integration shows K1b and K1c compiling.
+The design of sections 1 to 4 was read at that commit with nothing built, every fact cited as file @
+item. What was built and measured since is recorded where it was read ("Part 1 as built", 5.1); the
+state of every part on main is section 3.1.
 
 ## 1. Readings
 
@@ -19,7 +20,7 @@ as file @ item. Parts 1 and 2 are coded once the integration shows K1b and K1c c
 | the peers' pools are lent from the arena at the open | `engine/registry.rs` @ `PeerPools::lent(arena, keys, rows.peers.pools)` in `init_at`; `wz-session-core/src/peer_tables.rs` @ `SHARES_ROWS` |
 | the read slots' rows are laid out in the arena whatever the policy, but only for a session that takes faces | `arena.rs` @ `const fn lay_direct_faces` (`cfg(all(not(wz_round), not(wz_on_use)))`, `TAKES_FACES`) |
 | a region's plan is laid out once for a shape; the ABI's region is a dial-only shape | `arena.rs` @ `pub struct ShapeRegion`, `const fn dial_only`, `const fn listening` |
-| the region and the arena are one reservation; a zeroed memory leaves unwritten pages unresident | `arena.rs` @ `fn reserve_after`, `fn reserves_zeroed`; `wz-capi-pico/src/os/pages.rs` @ `HostPages` |
+| the region and the arena are one reservation; a zeroed memory leaves unwritten pages unresident | `arena.rs` @ `fn reserve_after`, `fn reserves_zeroed`; `arena.rs` @ `struct HostPages` |
 | the code that assumes a region session has no face but its dial role's | 43 sites of `not(any(wz_lent, wz_on_use))` (engine.rs 15, registry.rs 10, arena.rs 8, replay.rs 6, lib.rs 2, tests 2); 250-odd `wz_lent` sites in `wz-capi-coop` |
 
 ## 2. The target
@@ -30,7 +31,11 @@ place of the face table, and the owed tokens' rows; the arena after the head kee
 sizes from the config (links, buffers, pools, read slots). A place's set is written when a face
 first takes the place, as the lent spans are today, so the head's pages of the places no face took
 stay unwritten on a zeroed memory. `runtime-plan` stays lent until the open's plan is one
-`const fn` (`RegionPlan::of`, design 3.6); deleting the lent form is R1b, after part 6.
+`const fn` (`RegionPlan::of`, design 3.6); deleting the lent form is R1b, after part 6. (No
+`RegionPlan::of` came to be. On main `RegionPlan` is the type of the plan a region keeps, `arena.rs`
+@ `pub(crate) type RegionPlan`, and the `const fn` is `ArenaRegion`'s, `arena.rs` @
+`pub const fn of(shape: PlanShape, limits: SessionLimits)`. `runtime-plan` took the region without
+it: 3.1, part 6.)
 
 ## 3. The six parts
 
@@ -116,6 +121,35 @@ zeroes the row's peer, writes the set over zero and places that row's descriptio
 - **Tests.** The region, listen and group test sets run in the region form (`tests/region.rs`,
   `tests/listen.rs`, `tests/group.rs`, the registry's tests now `cfg(test)` for every form).
 
+### 3.1 State of the parts
+
+Read on main at `9d23f37f95` (2026-12-07), by the names each part changes or deletes. A part is done
+when what it changes is on main, withdrawn when it was closed without being built. Paths are under
+`crates/wz-capi-coop/src` unless they name a crate.
+
+| part | state | commit | what is on main | left |
+|---|---|---|---|---|
+| 1 | done | `ffd6992222` | the region's source and one `make_set` for every form (`engine/registry/sets.rs` @ `pub(super) fn region(keys: KeySpace, limits: SessionLimits)`, `engine/registry.rs` @ `pub(super) fn make_set`, no `cfg`); the tests `a_set_made_at_its_place_keeps_its_peers_declarations_in_the_regions_rows` and `the_next_face_at_a_place_finds_its_set_empty` (`engine/registry/placed.rs`). The description part 1 shortened is gone since: `342fd02239` opens the region with no description walked, so `write_parts`, `REGISTRY_REGION_LINES`, `place_region`, `row_places` and the test `the_regions_description_names_no_set` are not in the tree | nothing |
+| 2 | withdrawn | none | unsound in the head (5.1), and then without a subject: `c6ba0ebf05` keeps a departed face's place and set until its tokens are retracted, and deleted `OwedTokens`, the owed tokens' rows and `engine/registry/owed.rs` | nothing |
+| 3 | done, in the fallback's form | `ac51facda9` | a region whose faces come and go lends the peers' pools from the arena after the head (`engine.rs` @ `wz_session_core::peer_tables::lend_peer_pools(arena.arena_mut(), keys, plan.peers().pools)`, under `cfg(wz_face_spans)`); `PeerPools::lent` is that function now. The test the part names runs in every build that takes faces (`engine/registry.rs` @ `fn every_face_keeps_what_its_peer_declares_and_gives_back_its_rows_as_it_goes`) | nothing |
+| 4 | done | `ac51facda9`, `b3d107eaf3` | where faces come the region holds a set and a room's place for each (`engine/registry.rs` @ `pub(in crate::engine) const FACE_SETS: usize = crate::arena::MAX_FACE_SETS;`, `engine/state_places.rs` @ `room_places: [MaybeUninit<Option<RoomPlace>>; FACE_SETS]`), and the read slots' rows are the arena's (`arena.rs` @ `pub(crate) const fn lay_direct_faces`, which stays for that). `LentApart` and `SessionLent` went with `b3d107eaf3`; `RowPlaces::over` went with `5fe7384434` (the `RowPlaces` on main is another type, `engine/reach.rs` @ `struct RowPlaces`). Test: `engine/state_places.rs` @ `fn the_rooms_places_take_the_regions_sets_at_most` | nothing |
+| 5 | done | `ac51facda9`, `abac547319` | a listening and a group shape each have a region (`arena.rs` @ `pub const fn listening`, `pub struct ShapeRegion`, `fn admitted<E: EndpointList>` of `RegionSet`), and the pico ABI's presets state them (`crates/wz-capi-pico/src/session.rs` @ `Some(listener_shape(limits, true, policy))`, `Some(group_shape(limits, policy))`). The lent plan the part's first test compared with is gone (R1b); what holds a region's plan now is the walk of the same config (`tests/arena.rs` @ `fn the_walk_of_a_config_lays_out_the_region_of_its_shape`), with `fn a_listeners_shape_is_the_shape_of_its_config`, `fn a_group_members_shape_is_the_shape_of_its_config` and the refusal `fn a_config_past_its_faces_or_handshakes_is_refused_by_name` | nothing |
+| 6 | done | `ac51facda9` (`listen`, `group`), `b0dbc76e2f` (`runtime-plan`) | two policies, the region and on-use (`crates/wz-capi-coop/build.rs` @ `fn table_policy()`); `runtime-plan` is the region with its arena laid out after the head from the config, not a policy | nothing |
+| R1b | done | `65ac5d1322`, `3108c67864` | no `wz_lent`, `LentHold`, `SessionLent`, `PartsAt` or `Registry::init_at` in the tree | nothing; see below for the names its lists gave it that stand |
+
+Totals: 6 done, 0 partly, 0 open, 1 withdrawn. Nothing of R1 is left to start.
+
+Four names that section 4 and "R1b, recomputed" (5.1) list as R1b's to delete are on main, each as
+what the fallback keeps, not as the lent form:
+
+- `lend_session` (`engine.rs` @ `fn lend_session<L, C, Abi>(`) is the open's one body in every form.
+  Since `b3d107eaf3` it writes each part at the engine's place; the name outlived the form.
+- `SetSource::reserved` (`engine/registry/sets.rs` @ `pub(super) fn reserved(`) is the source of a
+  region whose faces come and go: a place's span, lent at the place's first face.
+- `TableLender` (`crates/wz-session-core/src/bounded.rs` @ `pub struct TableLender`) lends those spans
+  and the groups' members' rows (`engine.rs` @ `let mut lend = TableLender::new(arena.arena_mut());`).
+- `lay_direct_faces` lays out the read slots' rows of a session that takes faces (part 4).
+
 ## 4. Order
 
 1, then 2 (its line form), 3, 4, 5, then 6 with 2's region rows; each its own commit, each built on
@@ -123,7 +157,8 @@ the integration branch before the next. After the measurement of 5.1 the flip ke
 in arena spans (the fallback), so parts 2 and 3 are the lent form's owed rows and pools kept, not
 written again for the head. R1b (lent form deleted: `lend_session`, `LentHold`,
 `SessionLent`, `Registry::init_at`, the lent `SetSource`, `TableLender` uses of the open) waits
-for `RegionPlan::of` to take `runtime-plan`.
+for `RegionPlan::of` to take `runtime-plan`. As landed it waited on no such function, and three of
+those names stand (3.1).
 
 ## 5. The measurement R1 needs before it is kept
 
@@ -141,12 +176,12 @@ holds a set and its rows for every place of the face table.
   construction and is reported, not gated).
 - **Gate.** Over `HostPages`: the region's resident bytes after the open are at most the lent
   form's plus one page, and after `k` faces at most the lent form's after `k` plus one page; the
-  perf matrix's VmHWM cells (`docs/win-budget/rss.md` section 1) do not rise. If the gate fails,
+  perf matrix's VmHWM cells (`docs/size/win-budget/rss.md` section 1) do not rise. If the gate fails,
   the sets' rows stay in arena spans after the head (the lent spans) while the sets' headers move
   to the head, and the measurement is read again.
 - **Where.** A host probe of `wz-capi-pico` beside `perf_probe.c`'s `print_usage`, or a `std`
   test that reads its own smaps; run by the main session on the integration branch (this lane
-  runs nothing). The figures go in `docs/win-budget/rss.md`.
+  runs nothing). The figures go in `docs/size/win-budget/rss.md`.
 
 ### 5.1 The measurement, read, and the fallback taken
 
@@ -293,7 +328,8 @@ the flip already took it.
 
 ## 6. What this note does not claim
 
-- No figure here was built or measured; the estimate is the design's.
+- That sections 1 to 4 were built or measured when written: their estimate is the design's. The
+  figures of 5.1 are the main session's measurements, at the SHAs named there.
 - That part 5 is one commit: the group shape may need its own.
 - That the 43 region-only sites are all the flip touches: the count is of one `cfg` spelling.
 

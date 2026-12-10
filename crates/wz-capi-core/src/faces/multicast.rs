@@ -77,6 +77,7 @@ use super::{
 use crate::drive::GroupDeclarations;
 use wz_runtime_tokio::session::{GroupDeclaration, GroupKey, InterestKinds, RetractionKey};
 use wz_session_core::face::GroupMemberLink;
+use wz_session_core::link_restriction::{LinkRestriction, LinkSlot};
 use wz_session_core::wire_id::EntityId;
 
 /// One member of a group as the transport both upstreams report it as: the session core's
@@ -126,6 +127,8 @@ pub(super) struct McastFaceEntry {
     pub(super) is_shm: bool,
     /// What the session tells the group of the declarations made while it is up.
     pub(super) declarations: GroupDeclarations,
+    /// The link slot a set of links names the group by (`GroupJoin::slot`).
+    pub(super) slot: Option<LinkSlot>,
     /// The members announced as connected so far, each as it was announced, so a
     /// departure is announced as the arrival was even when the join that held it is gone.
     pub(super) announced: Vec<(MulticastMember, FaceSnapshot)>,
@@ -155,6 +158,8 @@ pub struct McastFaceParts<'a> {
     pub is_shm: bool,
     /// What the session tells the group of its declarations (`GroupJoin::declarations`).
     pub declarations: GroupDeclarations,
+    /// The link slot a set of links names the group by (`GroupJoin::slot`).
+    pub slot: Option<LinkSlot>,
     /// `resource-snapshot` — the meter of the transport messages the group delivers, which the
     /// face's task feeds and the registry reads for the node's snapshot and retires when the
     /// face leaves.
@@ -179,6 +184,9 @@ pub(super) struct McastLeg {
     /// it goes as its descriptor, one send for every member.
     #[cfg(feature = "transport-shm")]
     pub(super) shm: bool,
+    /// The link slot a set of links names the group by: a publish, a get or a declaration limited
+    /// to some links reaches the group only when its set names it.
+    pub(super) slot: Option<LinkSlot>,
 }
 
 impl Inner {
@@ -196,6 +204,7 @@ impl Inner {
                     declarations: face.declarations,
                     #[cfg(feature = "transport-shm")]
                     shm: face.is_shm,
+                    slot: face.slot,
                 })
                 .collect(),
         );
@@ -366,7 +375,7 @@ fn answer_on(
     let queryable = match session.declare_queryable(
         entry.keyexpr.clone(),
         queryable_options(entry.complete, entry.allowed_origin),
-        (entry.sink)(&TokioQueryHolder::Group(session.clone())),
+        (entry.sink)(&TokioQueryHolder::Group(session.clone()), entry.id),
     ) {
         Ok(queryable) => queryable,
         Err(refusal) => {
@@ -496,6 +505,7 @@ impl SharedSession {
             endpoint,
             is_shm,
             declarations,
+            slot,
             #[cfg(feature = "resource-snapshot")]
             messages,
         } = parts;
@@ -507,12 +517,12 @@ impl SharedSession {
         // The replay announces nothing: zenoh tells a group that comes up of no subscriber the
         // session already holds (`zenoh/src/net/routing/gateway.rs` @
         // `tables.data.hats[region].mcast_groups.push(face);`, and no declaration beside it).
-        // A multicast group is a link no slot names, so an entity limited to some links
-        // (policy `entity-link-restriction`) is not put on one.
+        // An entity limited to some links (policy `entity-link-restriction`) is put on the group
+        // only when its set names the group's slot.
         let subs = guard
             .subs
             .iter()
-            .filter(|entry| !entry.links.is_restricted())
+            .filter(|entry| entry.links.allows(slot))
             .filter_map(|entry| {
                 subscribe_on(session, entry, GroupDeclarations::None).map(|sub| (entry.id, sub))
             })
@@ -521,7 +531,7 @@ impl SharedSession {
         let qbls = guard
             .qbls
             .iter()
-            .filter(|entry| !entry.links.is_restricted())
+            .filter(|entry| entry.links.allows(slot))
             .filter_map(|entry| {
                 answer_on(session, entry, GroupDeclarations::None).map(|qbl| (entry.id, qbl))
             })
@@ -533,7 +543,7 @@ impl SharedSession {
         let live_subs = guard
             .live_subs
             .iter()
-            .filter(|entry| !entry.links.is_restricted())
+            .filter(|entry| entry.links.allows(slot))
             .filter_map(|entry| {
                 listen_on(
                     session,
@@ -581,6 +591,7 @@ impl SharedSession {
                 endpoint: endpoint.to_owned(),
                 is_shm,
                 declarations,
+                slot,
                 announced: Vec::new(),
                 filters: BTreeMap::new(),
                 #[cfg(feature = "resource-snapshot")]
@@ -748,19 +759,27 @@ impl SharedSession {
         drop(removed);
     }
 
-    /// Declare the C subscription `entry` on every group face.
+    /// Declare the C subscription `entry` on every group face its links allow.
     pub(super) fn subscribe_on_groups(guard: &mut Inner, entry: &SubEntry) {
-        for face in guard.mcast_faces.values_mut() {
+        for face in guard
+            .mcast_faces
+            .values_mut()
+            .filter(|face| entry.links.allows(face.slot))
+        {
             if let Some(sub) = subscribe_on(&face.session, entry, face.declarations) {
                 face.subs.insert(entry.id, sub);
             }
         }
     }
 
-    /// Declare the C queryable `entry` on every group face.
+    /// Declare the C queryable `entry` on every group face its links allow.
     #[cfg(feature = "queryable")]
     pub(super) fn answer_on_groups(guard: &mut Inner, entry: &QblEntry) {
-        for face in guard.mcast_faces.values_mut() {
+        for face in guard
+            .mcast_faces
+            .values_mut()
+            .filter(|face| entry.links.allows(face.slot))
+        {
             if let Some(qbl) = answer_on(&face.session, entry, face.declarations) {
                 face.qbls.insert(entry.id, qbl);
             }
@@ -804,9 +823,14 @@ impl SharedSession {
         history: bool,
         wire: &WireKey,
         sink: &LivelinessSink,
+        links: LinkRestriction,
     ) -> Vec<TokioMulticastSession> {
         let mut staged = Vec::new();
-        for face in guard.mcast_faces.values_mut() {
+        for face in guard
+            .mcast_faces
+            .values_mut()
+            .filter(|face| links.allows(face.slot))
+        {
             let Some(sub) = listen_on(
                 &face.session,
                 id,
@@ -871,13 +895,14 @@ impl SharedSession {
     /// Tell every group of liveliness token `id` on `keyexpr`, named to the peers as `wire`, as
     /// each group's declarations say. A group carries no copy of a token: the token is the
     /// declaration, which the group's members read, and the session's own plane holds the
-    /// local one.
+    /// local one. A token limited to some links is told to the groups its set names alone.
     #[cfg(feature = "liveliness")]
     pub(super) fn announce_token_on_groups(
         guard: &Inner,
         id: TokenId,
         keyexpr: &str,
         wire: &WireKey,
+        links: LinkRestriction,
     ) {
         let entity = Told {
             what: GroupDeclaration::Token,
@@ -887,7 +912,11 @@ impl SharedSession {
             retraction: None,
             allowed_origin: wz_runtime_tokio::locality::Locality::Any,
         };
-        for face in guard.mcast_faces.values() {
+        for face in guard
+            .mcast_faces
+            .values()
+            .filter(|face| links.allows(face.slot))
+        {
             announce_on(&face.session, face.declarations, &entity);
         }
     }
@@ -907,14 +936,15 @@ impl SharedSession {
         })
     }
 
-    /// Retract liveliness token `id` from every group told of it, naming the key it was
-    /// announced on.
+    /// Retract liveliness token `id` from every group told of it (those its `links` name),
+    /// naming the key it was announced on.
     #[cfg(feature = "liveliness")]
     pub(super) fn retract_token_on_groups(
         guard: &Inner,
         id: TokenId,
         keyexpr: &str,
         wire: &WireKey,
+        links: LinkRestriction,
     ) {
         let entity = Told {
             what: GroupDeclaration::Token,
@@ -924,7 +954,11 @@ impl SharedSession {
             retraction: None,
             allowed_origin: wz_runtime_tokio::locality::Locality::Any,
         };
-        for face in guard.mcast_faces.values() {
+        for face in guard
+            .mcast_faces
+            .values()
+            .filter(|face| links.allows(face.slot))
+        {
             retract_on(&face.session, face.declarations, &entity);
         }
     }

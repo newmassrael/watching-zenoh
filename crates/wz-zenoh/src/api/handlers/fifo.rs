@@ -26,7 +26,10 @@ use std::{
 
 use zenoh_result::ZResult;
 
-use crate::api::handlers::{callback::Callback, IntoHandler, API_DATA_RECEPTION_CHANNEL_SIZE};
+use crate::api::handlers::{
+    callback::{refuse_a_wait_in_a_callback, Callback},
+    IntoHandler, API_DATA_RECEPTION_CHANNEL_SIZE,
+};
 
 /// A handler implementing FIFO semantics.
 ///
@@ -89,6 +92,7 @@ impl<T> FifoChannelHandler<T> {
     /// Wait for an incoming value from the channel associated with this receiver, returning an
     /// error if all senders have been dropped.
     pub fn recv(&self) -> ZResult<T> {
+        refuse_a_wait_in_a_callback("a blocking receive")?;
         self.0.recv().map_err(Into::into)
     }
 
@@ -97,6 +101,7 @@ impl<T> FifoChannelHandler<T> {
     ///
     /// If the deadline has expired, this will return [`None`].
     pub fn recv_deadline(&self, deadline: Instant) -> ZResult<Option<T>> {
+        refuse_a_wait_in_a_callback("a blocking receive")?;
         match self.0.recv_deadline(deadline) {
             Ok(value) => Ok(Some(value)),
             Err(flume::RecvTimeoutError::Timeout) => Ok(None),
@@ -109,6 +114,7 @@ impl<T> FifoChannelHandler<T> {
     ///
     /// If the timeout has expired, this will return [`None`].
     pub fn recv_timeout(&self, duration: Duration) -> ZResult<Option<T>> {
+        refuse_a_wait_in_a_callback("a blocking receive")?;
         match self.0.recv_timeout(duration) {
             Ok(value) => Ok(Some(value)),
             Err(flume::RecvTimeoutError::Timeout) => Ok(None),
@@ -118,6 +124,11 @@ impl<T> FifoChannelHandler<T> {
 
     /// Create a blocking iterator over the values received on the channel that finishes iteration
     /// when all senders have been dropped.
+    ///
+    /// # Panics
+    ///
+    /// Each step of it panics inside a callback of the cooperative engine, which runs on the
+    /// thread the step would wait for; [`Self::try_iter`] does not wait.
     pub fn iter(&self) -> Iter<'_, T> {
         Iter(self.0.iter())
     }
@@ -206,7 +217,17 @@ impl<T> Iterator for Iter<'_, T> {
     type Item = T;
 
     fn next(&mut self) -> Option<Self::Item> {
+        refuse_a_blocking_step();
         self.0.next()
+    }
+}
+
+/// A blocking step of an iteration, refused where a receive is: an iterator cannot return the
+/// error, and ending the iteration would tell the program the channel ended, so it panics with
+/// the reason, as a wait that would never return is a fault of the program and not of the data.
+fn refuse_a_blocking_step() {
+    if let Err(refused) = refuse_a_wait_in_a_callback("a blocking iteration") {
+        panic!("{refused}");
     }
 }
 
@@ -248,6 +269,7 @@ impl<T> Iterator for IntoIter<T> {
     type Item = T;
 
     fn next(&mut self) -> Option<Self::Item> {
+        refuse_a_blocking_step();
         self.0.next()
     }
 }

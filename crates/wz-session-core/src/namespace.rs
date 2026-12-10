@@ -1509,8 +1509,11 @@ mod tests {
         use crate::declare_ext_keyexpr::read_ext_keyexpr;
         use crate::transport_profile::owned::DeclareOwnedVariant as DV;
         let n = ns("myns");
-        let mut d = crate::declare_build::build_undeclare_queryable_with_keyexpr("demo/q")
-            .expect("build the sourced retraction");
+        let mut d = crate::declare_build::build_undeclare_queryable_with_keyexpr(
+            crate::policy::DeclareQosExt::Stamped,
+            "demo/q",
+        )
+        .expect("build the sourced retraction");
         apply_egress_declare(&n, &mut d).expect("egress");
         let DV::CodecZenohUndeclQueryable(m) = &d.body else {
             panic!("the builder produced the wrong variant");
@@ -1538,8 +1541,11 @@ mod tests {
         use crate::transport_profile::owned::DeclareOwnedVariant as DV;
         let n = ns("myns");
 
-        let mut sub = crate::declare_build::build_undeclare_subscriber_with_keyexpr("demo/s")
-            .expect("build the sourced subscriber retraction");
+        let mut sub = crate::declare_build::build_undeclare_subscriber_with_keyexpr(
+            crate::policy::DeclareQosExt::Stamped,
+            "demo/s",
+        )
+        .expect("build the sourced subscriber retraction");
         apply_egress_declare(&n, &mut sub).expect("egress");
         let DV::CodecZenohUndeclSubscriber(m) = &sub.body else {
             panic!("the builder produced the wrong variant");
@@ -1549,8 +1555,11 @@ mod tests {
             Some("demo/s")
         );
 
-        let mut token = crate::declare_build::build_undeclare_token_with_keyexpr("demo/t")
-            .expect("build the sourced token retraction");
+        let mut token = crate::declare_build::build_undeclare_token_with_keyexpr(
+            crate::policy::DeclareQosExt::Stamped,
+            "demo/t",
+        )
+        .expect("build the sourced token retraction");
         apply_egress_declare(&n, &mut token).expect("egress");
         let DV::CodecZenohUndeclToken(m) = &token.body else {
             panic!("the builder produced the wrong variant");

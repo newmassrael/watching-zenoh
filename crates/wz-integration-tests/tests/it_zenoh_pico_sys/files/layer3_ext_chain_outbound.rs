@@ -1,35 +1,33 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! Layer 3 wire-interop — R68b ext-chain encode integration.
+//! Layer 3 wire-interop — the Init a zenoh session of the cooperative engine sends, its
+//! extension chain among it, against zenoh-pico's encoder in this process.
 //!
-//! Validates `SessionLinkActions::encode_init_with_role` (the
-//! ext-chain-aware outbound encoder) against zenoh-pico's
-//! `_z_init_encode` + `_z_msg_ext_encode` chain. Bypasses the
-//! `dispatch_script` Lua-singleton path so two `#[test]`s in this
-//! binary can each construct their own `SessionLinkActions`
-//! without racing on the process-global `INSTALLED` OnceLock.
+//! A cooperative peer and the test meet over a loopback TCP link the test frames by hand: the test
+//! writes an Init zenoh-pico encoded and reads what the session answers, or reads the Init a
+//! session that dials the test sends. Each Init read off the wire is decoded by wz's inbound parser
+//! for its fields and its chain, and encoded again by zenoh-pico (`_z_init_encode`,
+//! `_z_msg_ext_encode`): the two encodings agree byte for byte, or the session's encoder and
+//! zenoh-pico's disagree on the message, since a decode that misread a field would give zenoh-pico
+//! another message to encode.
 //!
 //! Wire shape exercised:
 //!   `[header_byte, ...init_body, ...ext_chain]`
 //!
-//! where `header_byte = T_MID_INIT | FLAG_T_INIT_S | FLAG_T_INIT_A
-//! | FLAG_T_Z` for the populated chain, and `... | FLAG_T_Z` is
-//! dropped (zero) for the empty-chain case.
+//! where `header_byte = T_MID_INIT | FLAG_T_INIT_S | FLAG_T_INIT_A | FLAG_T_Z` for an InitAck with
+//! a chain, `FLAG_T_Z` dropped (zero) for one without, and `FLAG_T_INIT_A` dropped for an
+//! InitSyn.
 
-use std::sync::Arc;
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::thread;
+use std::time::Duration;
 
-use wz_codecs::ext_entry::{ExtEntry, ExtEntryOwned, ExtEntryVariant};
-use wz_codecs::ext_unit::ExtUnit;
-use wz_codecs::ext_zbuf::ExtZbuf;
-use wz_codecs::ext_zint::ExtZint;
+use wz_codecs::ext_entry::ExtEntryOwnedVariant;
 use wz_codecs::wire_const::PROTOCOL_VERSION;
-use wz_runtime_tokio::runtime_impl::TokioTime;
-use wz_runtime_tokio::session_glue::{
-    new_session_actions, BoxedLinkDriver, ExtChainRole, LinkSendOutcome,
-};
-use wz_runtime_tokio::Reliability;
-use wz_runtime_tokio_test_support::fixture_session_init_params;
+use wz_session_core::inbound::{parse_inbound, InboundFrame};
+use zenoh::{Config, Session, Wait};
 use zenoh_pico_sys::{
     _z_delete_context_t, _z_id_t, _z_init_encode, _z_msg_ext_encode, _z_msg_ext_make_unit,
     _z_msg_ext_make_zbuf, _z_msg_ext_make_zint, _z_slice_t, _z_t_msg_init_t, _z_wbuf_clear,
@@ -42,83 +40,136 @@ const FLAG_T_INIT_A: u8 = 0x20;
 const FLAG_T_Z: u8 = 0x80;
 const M_FLAG: u8 = 0x10;
 
-// Fixture inputs — match fixture_session_init_params(). The version is
-// not one of them: wz always encodes `PROTOCOL_VERSION`.
-const FIXTURE_WHATAMI_API: u8 = 0x02; // Peer
-const FIXTURE_ZID: [u8; 4] = [0x01, 0x01, 0x01, 0x01];
-const FIXTURE_SEQ_NUM_RES: u8 = 0;
-const FIXTURE_REQ_ID_RES: u8 = 0;
-// R311kk — a REAL advertised value: wz's internal `0` means "unset"
-// and never reaches the wire any more (`effective_batch_size`
-// normalizes it to 65535 at encode, R311kj), so a 0 input would make
-// the two encoders disagree by design. The byte-parity property is
-// "same logical advertisement -> same bytes"; the 0-normalization
-// itself is pinned by wz-runtime-tokio's init_advertisement_tests.
-const FIXTURE_BATCH_SIZE: u16 = 1024;
-const FIXTURE_COOKIE: &[u8] = &[];
+/// The session's zid, as its configuration names it.
+const COOP_ZID: &str = "a1b2c3d4";
 
-// Oracle ext-chain values — same as layer3_ext_envelope.rs.
-const ENTRY0_ID_UNIT: u8 = 0x00;
-const ENTRY1_ID_ZINT: u8 = 0x01;
-const ENTRY2_ID_ZBUF: u8 = 0x02;
-const ENTRY1_ZINT_VAL: u64 = 42;
-const ENTRY2_ZBUF_VAL: [u8; 2] = [0xAB, 0xCD];
+/// The Init the test's end offers: a client's, with zenoh's own resolutions (`U32`) and a batch
+/// of its own.
+const PICO_ZID: [u8; 4] = [0xA0, 0xA1, 0xA2, 0xA3];
+const WHATAMI_CLIENT_API: u8 = 0x04;
+const RESOLUTION_U32: u8 = 2;
+const PICO_BATCH_SIZE: u16 = 2048;
 
-/// Inert link driver — `SessionLinkActions::new` requires one but
-/// the encode-only path in this test never reaches `send_blocking`.
-struct NoopDriver;
-impl BoxedLinkDriver for NoopDriver {
-    fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
-        LinkSendOutcome::Sent
-    }
-    fn open_blocking(&self) {}
-    fn close_blocking(&self) {}
+/// The patch extension (`_Z_MSG_EXT_ID_INIT_PATCH = 0x07`, a zint), at zenoh-pico's current
+/// patch (`_Z_CURRENT_PATCH = 1`): its header on the wire is `0x27`.
+const EXT_ID_PATCH: u8 = 0x07;
+const CURRENT_PATCH: u64 = 1;
+const PATCH_EXT_HEADER: u8 = 0x27;
+
+/// How long a read of the session's answer waits.
+const WITHIN: Duration = Duration::from_secs(10);
+
+/// A zenoh session of the cooperative engine: a peer listening on a loopback TCP port the stack
+/// picks, with a zid of four bytes none of which is zero, so zenoh-pico's encoder, which reads a
+/// zid's length off its last byte that is not zero, writes it as long as the session did. Returns
+/// the session and its port.
+fn coop_listener() -> (Session, u16) {
+    let config = format!(
+        r#"{{ id: "{COOP_ZID}", mode: "peer",
+              listen: {{ endpoints: ["tcp/127.0.0.1:0"] }},
+              scouting: {{ multicast: {{ enabled: false }}, gossip: {{ enabled: false }} }} }}"#
+    );
+    let session = zenoh::open(Config::from_json5(&config).expect("a configuration zenoh reads"))
+        .wait()
+        .expect("the cooperative peer opens");
+    let port = session
+        .info()
+        .locators()
+        .wait()
+        .iter()
+        .find_map(|locator| locator.to_string().rsplit(':').next()?.parse().ok())
+        .expect("the peer lists the port it listens on");
+    (session, port)
+}
+
+/// Open a zenoh session of the cooperative engine, a peer that dials `port` on loopback, on a
+/// thread of its own: a peer's open waits for the handshake of its connect endpoint, which the
+/// test answers. The thread hands back the session, which the caller closes.
+fn coop_dialler(port: u16) -> thread::JoinHandle<Session> {
+    let config = format!(
+        r#"{{ id: "{COOP_ZID}", mode: "peer",
+              connect: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},
+              scouting: {{ multicast: {{ enabled: false }}, gossip: {{ enabled: false }} }} }}"#
+    );
+    let config = Config::from_json5(&config).expect("a configuration zenoh reads");
+    thread::spawn(move || {
+        zenoh::open(config)
+            .wait()
+            .expect("the cooperative peer opens")
+    })
+}
+
+/// Write `message` to `stream` as the one message of a batch, framed as a TCP link frames each
+/// batch: its length, two bytes little-endian, before it.
+fn send_batch(stream: &mut TcpStream, message: &[u8]) {
+    let len = u16::try_from(message.len()).expect("a batch's length fits its prefix");
+    stream
+        .write_all(&len.to_le_bytes())
+        .expect("the prefix is written");
+    stream.write_all(message).expect("the batch is written");
+}
+
+/// The next batch `stream` carries, read as a TCP link frames it.
+fn read_batch(stream: &mut TcpStream) -> Vec<u8> {
+    stream
+        .set_read_timeout(Some(WITHIN))
+        .expect("a read timeout is set");
+    let mut len = [0u8; 2];
+    stream.read_exact(&mut len).expect("a batch's length");
+    let mut batch = vec![0u8; usize::from(u16::from_le_bytes(len))];
+    stream.read_exact(&mut batch).expect("the batch");
+    batch
 }
 
 fn pack_zid(payload: &[u8]) -> [u8; 16] {
+    assert!(payload.len() <= 16);
     let mut id = [0u8; 16];
     id[..payload.len()].copy_from_slice(payload);
     id
 }
 
 fn make_slice(payload: &[u8]) -> _z_slice_t {
-    if payload.is_empty() {
-        _z_slice_t {
-            len: 0,
-            start: std::ptr::null(),
-            _delete_context: _z_delete_context_t {
-                deleter: None,
-                context: std::ptr::null_mut(),
-            },
-        }
-    } else {
-        _z_slice_t {
-            len: payload.len(),
-            start: payload.as_ptr(),
-            _delete_context: _z_delete_context_t {
-                deleter: None,
-                context: std::ptr::null_mut(),
-            },
-        }
+    _z_slice_t {
+        len: payload.len(),
+        start: if payload.is_empty() {
+            std::ptr::null()
+        } else {
+            payload.as_ptr()
+        },
+        _delete_context: _z_delete_context_t {
+            deleter: None,
+            context: std::ptr::null_mut(),
+        },
     }
 }
 
-fn pico_init_body(parent_flags: u8) -> Vec<u8> {
+/// What an Init says, in the terms zenoh-pico's encoder takes it in.
+struct InitFields<'a> {
+    whatami_api: u8,
+    zid: &'a [u8],
+    seq_num_res: u8,
+    req_id_res: u8,
+    batch_size: u16,
+    cookie: &'a [u8],
+}
+
+/// zenoh-pico's encoding of an Init's body under the parent flags `flags` (`S`, `A`).
+fn pico_init_body(flags: u8, fields: &InitFields<'_>) -> Vec<u8> {
     unsafe {
-        let mut wbf = _z_wbuf_make(128, false);
+        let mut wbf = _z_wbuf_make(256, false);
         let msg = _z_t_msg_init_t {
             _zid: _z_id_t {
-                id: pack_zid(&FIXTURE_ZID),
+                id: pack_zid(fields.zid),
             },
-            _cookie: make_slice(FIXTURE_COOKIE),
-            _batch_size: FIXTURE_BATCH_SIZE,
-            _whatami: FIXTURE_WHATAMI_API as u32,
-            _req_id_res: FIXTURE_REQ_ID_RES,
-            _seq_num_res: FIXTURE_SEQ_NUM_RES,
+            _cookie: make_slice(fields.cookie),
+            _batch_size: fields.batch_size,
+            _whatami: u32::from(fields.whatami_api),
+            _req_id_res: fields.req_id_res,
+            _seq_num_res: fields.seq_num_res,
             _version: PROTOCOL_VERSION,
             _patch: 0,
         };
-        assert_eq!(_z_init_encode(&mut wbf, parent_flags, &msg), 0);
+        assert_eq!(_z_init_encode(&mut wbf, flags, &msg), 0);
         let mut zbf = _z_wbuf_to_zbuf(&wbf);
         let body = std::slice::from_raw_parts(zbf._ios._buf, zbf._ios._w_pos).to_vec();
         _z_zbuf_clear(&mut zbf);
@@ -127,23 +178,25 @@ fn pico_init_body(parent_flags: u8) -> Vec<u8> {
     }
 }
 
-fn pico_oracle_ext_chain() -> Vec<u8> {
+/// zenoh-pico's encoding of an extension chain, each entry made by its own maker and marked
+/// mandatory as `entries` says.
+fn pico_ext_chain(entries: &[PicoExt<'_>]) -> Vec<u8> {
     unsafe {
-        let mut wbf = _z_wbuf_make(32, false);
-
-        let unit_ext = _z_msg_ext_make_unit(ENTRY0_ID_UNIT);
-        let mut zint_ext = _z_msg_ext_make_zint(ENTRY1_ID_ZINT, ENTRY1_ZINT_VAL as usize);
-        zint_ext._header |= M_FLAG;
-        let mut zbuf_body: _z_slice_t = std::mem::zeroed();
-        zbuf_body.start = ENTRY2_ZBUF_VAL.as_ptr();
-        zbuf_body.len = ENTRY2_ZBUF_VAL.len();
-        let mut zbuf_ext = _z_msg_ext_make_zbuf(ENTRY2_ID_ZBUF, zbuf_body);
-        zbuf_ext._header |= M_FLAG;
-
-        assert_eq!(_z_msg_ext_encode(&mut wbf, &unit_ext, true), 0);
-        assert_eq!(_z_msg_ext_encode(&mut wbf, &zint_ext, true), 0);
-        assert_eq!(_z_msg_ext_encode(&mut wbf, &zbuf_ext, false), 0);
-
+        let mut wbf = _z_wbuf_make(256, false);
+        for (at, entry) in entries.iter().enumerate() {
+            let mut ext = match entry.body {
+                PicoExtBody::Unit => _z_msg_ext_make_unit(entry.id),
+                PicoExtBody::Zint(value) => {
+                    _z_msg_ext_make_zint(entry.id, usize::try_from(value).expect("a zint fits"))
+                }
+                PicoExtBody::Zbuf(bytes) => _z_msg_ext_make_zbuf(entry.id, make_slice(bytes)),
+            };
+            if entry.mandatory {
+                ext._header |= M_FLAG;
+            }
+            let has_next = at + 1 < entries.len();
+            assert_eq!(_z_msg_ext_encode(&mut wbf, &ext, has_next), 0);
+        }
         let mut zbf = _z_wbuf_to_zbuf(&wbf);
         let chain = std::slice::from_raw_parts(zbf._ios._buf, zbf._ios._w_pos).to_vec();
         _z_zbuf_clear(&mut zbf);
@@ -152,189 +205,245 @@ fn pico_oracle_ext_chain() -> Vec<u8> {
     }
 }
 
-/// Build the wz-side oracle chain — 3 ExtEntry records with the
-/// non-Z bits author-set (`ext_id`, `M`, `enc`). The encoder owns
-/// the Z bit per chain position.
-fn wz_oracle_chain() -> Vec<ExtEntryOwned> {
-    let mut unit = ExtEntry::default();
-    unit.set_ext_id(ENTRY0_ID_UNIT);
-    unit.set_enc(0);
-    unit.body = ExtEntryVariant::CodecZenohExtUnit(ExtUnit::default());
+/// One extension as zenoh-pico's makers take it.
+struct PicoExt<'a> {
+    id: u8,
+    mandatory: bool,
+    body: PicoExtBody<'a>,
+}
 
-    let mut zint = ExtEntry::default();
-    zint.set_ext_id(ENTRY1_ID_ZINT);
-    zint.set_m(true);
-    zint.set_enc(1);
-    zint.body = ExtEntryVariant::CodecZenohExtZint(ExtZint {
-        value: ENTRY1_ZINT_VAL,
-    });
+enum PicoExtBody<'a> {
+    Unit,
+    Zint(u64),
+    Zbuf(&'a [u8]),
+}
 
-    let mut zbuf = ExtEntry::default();
-    zbuf.set_ext_id(ENTRY2_ID_ZBUF);
-    zbuf.set_m(true);
-    zbuf.set_enc(2);
-    zbuf.body = ExtEntryVariant::CodecZenohExtZbuf(ExtZbuf {
-        value_len: ENTRY2_ZBUF_VAL.len() as u64,
-        value: wz_codecs::Bytes::try_from(&ENTRY2_ZBUF_VAL as &[u8]).unwrap(),
-    });
+/// A whole Init message as zenoh-pico encodes it: the header byte, the body, and the chain when
+/// there is one, which sets `Z`.
+fn pico_init(flags: u8, fields: &InitFields<'_>, chain: &[PicoExt<'_>]) -> Vec<u8> {
+    let z = if chain.is_empty() { 0 } else { FLAG_T_Z };
+    let mut wire = vec![flags | z | T_MID_INIT];
+    wire.extend_from_slice(&pico_init_body(flags, fields));
+    wire.extend_from_slice(&pico_ext_chain(chain));
+    wire
+}
 
-    // `set_ext_chain` now takes the lifetime-free owned ext chain, so
-    // deep-copy the borrowed builder views at the boundary.
-    vec![unit, zint, zbuf]
-        .into_iter()
-        .map(|e| e.try_into_owned().unwrap())
-        .collect()
+/// The InitSyn the test's end sends, with `chain`.
+fn pico_init_syn(chain: &[PicoExt<'_>]) -> Vec<u8> {
+    pico_init(
+        FLAG_T_INIT_S,
+        &InitFields {
+            whatami_api: WHATAMI_CLIENT_API,
+            zid: &PICO_ZID,
+            seq_num_res: RESOLUTION_U32,
+            req_id_res: RESOLUTION_U32,
+            batch_size: PICO_BATCH_SIZE,
+            cookie: &[],
+        },
+        chain,
+    )
+}
+
+/// The patch extension zenoh-pico offers.
+fn patch_offer() -> PicoExt<'static> {
+    PicoExt {
+        id: EXT_ID_PATCH,
+        mandatory: false,
+        body: PicoExtBody::Zint(CURRENT_PATCH),
+    }
+}
+
+/// What a cooperative peer answers `init_syn` with: the InitAck it writes to the link.
+fn init_ack_to(init_syn: &[u8]) -> Vec<u8> {
+    let (session, port) = coop_listener();
+    let mut stream =
+        TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("the test's end dials the peer");
+    send_batch(&mut stream, init_syn);
+    let ack = read_batch(&mut stream);
+    drop(stream);
+    session.close().wait().expect("the peer closes");
+    ack
+}
+
+/// The InitSyn a cooperative peer sends when it dials.
+fn init_syn_of_a_dialler() -> Vec<u8> {
+    let listener =
+        TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("the test's end listens on loopback");
+    let port = listener.local_addr().expect("its port").port();
+    let opening = coop_dialler(port);
+    let (mut stream, _) = listener.accept().expect("the peer dials the test's end");
+    let syn = read_batch(&mut stream);
+    // The link ends with the InitSyn unanswered, which ends the peer's open.
+    drop(stream);
+    let session = opening.join().expect("the peer's open returns");
+    session.close().wait().expect("the peer closes");
+    syn
+}
+
+/// An Init read off the wire: decoded by wz's inbound parser, and that decode encoded again by
+/// zenoh-pico. Returns the decode's extension headers and zenoh-pico's encoding.
+struct Reencoded {
+    is_ack: bool,
+    /// Each extension's header byte as the decode read it (`id | enc << 5 | M`, `Z` left out)
+    /// and its zint value where it has one.
+    exts: Vec<(u8, Option<u64>)>,
+    pico: Vec<u8>,
+}
+
+fn reencoded_by_pico(wire: &[u8]) -> Reencoded {
+    let InboundFrame::Init {
+        is_ack,
+        has_ext,
+        body,
+        extensions,
+    } = parse_inbound(wire).expect("wz parses the session's Init")
+    else {
+        panic!("the session's first message is an Init")
+    };
+    assert_eq!(
+        has_ext,
+        !extensions.is_empty(),
+        "Z says whether a chain follows"
+    );
+    let s = body
+        .s
+        .expect("the session's Init states its resolutions and batch");
+    let flags = FLAG_T_INIT_S | if is_ack { FLAG_T_INIT_A } else { 0 };
+    let cookie = body
+        .cookie
+        .as_option()
+        .map(|c| c.as_bytes().into_inner().as_slice())
+        .unwrap_or_default();
+    let fields = InitFields {
+        whatami_api: 1 << (body.cbyte & 0x03),
+        zid: body.zid.as_slice(),
+        seq_num_res: s.sn_res & 0x03,
+        req_id_res: (s.sn_res >> 2) & 0x03,
+        batch_size: s.batch_size,
+        cookie,
+    };
+    let chain: Vec<PicoExt<'_>> = extensions
+        .iter()
+        .map(|entry| PicoExt {
+            id: entry.ext_id(),
+            mandatory: entry.m(),
+            body: match &entry.body {
+                ExtEntryOwnedVariant::CodecZenohExtUnit(_) => PicoExtBody::Unit,
+                ExtEntryOwnedVariant::CodecZenohExtZint(zint) => PicoExtBody::Zint(zint.value),
+                ExtEntryOwnedVariant::CodecZenohExtZbuf(zbuf) => {
+                    PicoExtBody::Zbuf(zbuf.value.as_slice())
+                }
+                ExtEntryOwnedVariant::Default { .. } => {
+                    panic!("an extension of an encoding zenoh does not define")
+                }
+            },
+        })
+        .collect();
+    let exts = extensions
+        .iter()
+        .map(|entry| {
+            let value = match &entry.body {
+                ExtEntryOwnedVariant::CodecZenohExtZint(zint) => Some(zint.value),
+                _ => None,
+            };
+            let header = entry.ext_id() | (entry.enc() << 5) | if entry.m() { M_FLAG } else { 0 };
+            (header, value)
+        })
+        .collect();
+    Reencoded {
+        is_ack,
+        exts,
+        pico: pico_init(flags, &fields, &chain),
+    }
 }
 
 // wz-proves: codec-init-body codec-parity partial
 #[test]
 fn encode_init_with_ext_chain_byte_equiv_to_pico() {
-    let parent_flags_no_z = FLAG_T_INIT_S | FLAG_T_INIT_A;
-    let mut expected = Vec::new();
-    expected.push((parent_flags_no_z | FLAG_T_Z) | T_MID_INIT);
-    expected.extend_from_slice(&pico_init_body(parent_flags_no_z));
-    expected.extend_from_slice(&pico_oracle_ext_chain());
-
-    let driver: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(NoopDriver);
-    // R311kk — feed wz the SAME advertisement the pico oracle encodes.
-    let mut params = fixture_session_init_params();
-    params.batch_size = FIXTURE_BATCH_SIZE;
-    let actions = new_session_actions(driver, params, TokioTime::new()).expect("the heap has room");
-    actions.set_ext_chain(ExtChainRole::InitAck, wz_oracle_chain());
-
-    let actual = actions
-        .encode_init_with_role(
-            /*is_ack=*/ true,
-            /*cookie_override=*/ None,
-            ExtChainRole::InitAck,
-        )
-        .unwrap();
+    let ack = init_ack_to(&pico_init_syn(&[patch_offer()]));
+    let again = reencoded_by_pico(&ack);
+    assert!(again.is_ack, "the answer is an InitAck");
+    assert_ne!(
+        ack[0] & FLAG_T_Z,
+        0,
+        "the InitAck to a patch offer carries a chain"
+    );
+    assert!(
+        again
+            .exts
+            .contains(&(PATCH_EXT_HEADER, Some(CURRENT_PATCH))),
+        "the chain answers the patch offered: {:02x?}",
+        again.exts
+    );
     assert_eq!(
-        actual, expected,
-        "wz InitAck encode with ext chain must byte-match pico reference"
+        ack, again.pico,
+        "the cooperative session's InitAck with its chain must byte-match zenoh-pico's encoding"
     );
 }
 
 // wz-proves: codec-init-body codec-parity partial
 #[test]
 fn encode_init_with_explicit_empty_chain_omits_z_flag_and_trailing_bytes() {
-    let parent_flags = FLAG_T_INIT_S | FLAG_T_INIT_A;
-    let mut expected = Vec::new();
-    expected.push(parent_flags | T_MID_INIT);
-    expected.extend_from_slice(&pico_init_body(parent_flags));
-
-    let driver: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(NoopDriver);
-    // R311kk — feed wz the SAME advertisement the pico oracle encodes.
-    let mut params = fixture_session_init_params();
-    params.batch_size = FIXTURE_BATCH_SIZE;
-    let actions = new_session_actions(driver, params, TokioTime::new()).expect("the heap has room");
-    // R121f1 — `SessionLinkActions::new` now seeds the Init ext chains
-    // with the wire-spec-mandatory patch entry; this test re-asserts
-    // the encoder's "empty chain → no Z flag + no trailing bytes"
-    // contract by explicitly clearing the slot first.
-    actions.set_ext_chain(ExtChainRole::InitAck, Vec::new());
-
-    let actual = actions
-        .encode_init_with_role(
-            /*is_ack=*/ true,
-            /*cookie_override=*/ None,
-            ExtChainRole::InitAck,
-        )
-        .unwrap();
+    // An InitSyn that offers no patch leaves the patch at zenoh-pico's `_Z_NO_PATCH`
+    // (`if (iam._patch > tmsg._patch) iam._patch = tmsg._patch`), which no extension announces.
+    let ack = init_ack_to(&pico_init_syn(&[]));
+    let again = reencoded_by_pico(&ack);
+    assert!(again.is_ack, "the answer is an InitAck");
     assert_eq!(
-        actual, expected,
-        "explicitly-empty chain wire must omit Z flag + trailing bytes"
+        again.exts,
+        [],
+        "the InitAck to an Init that offered nothing carries no extension"
     );
-    assert_eq!(actual[0] & FLAG_T_Z, 0, "Z flag must be clear");
+    assert_eq!(ack[0] & FLAG_T_Z, 0, "Z flag must be clear");
+    assert_eq!(
+        ack, again.pico,
+        "a chainless InitAck must omit Z and every trailing byte, as zenoh-pico's does"
+    );
 }
 
-// wz-proves: none -- no foreign encoder called; asserts wz-side Z-flag bits only
+// wz-proves: none -- zenoh-pico encodes the offer only; asserts the session's own Init bits
 #[test]
 fn ext_chain_role_isolation() {
-    // Setting InitSyn chain must not bleed into InitAck encode.
-    // R121f1 — clear both default Init ext chains first so the
-    // post-set state isolates exactly one role's override.
-    let driver: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(NoopDriver);
-    let actions = new_session_actions(driver, fixture_session_init_params(), TokioTime::new())
-        .expect("the heap has room");
-    actions.set_ext_chain(ExtChainRole::InitSyn, Vec::new());
-    actions.set_ext_chain(ExtChainRole::InitAck, Vec::new());
-    actions.set_ext_chain(ExtChainRole::InitSyn, wz_oracle_chain());
-
-    let init_ack_wire = actions
-        .encode_init_with_role(
-            /*is_ack=*/ true,
-            /*cookie_override=*/ None,
-            ExtChainRole::InitAck,
-        )
-        .unwrap();
+    // What the session offers when it dials does not bleed into what it answers when dialled.
+    let syn = init_syn_of_a_dialler();
     assert_eq!(
-        init_ack_wire[0] & FLAG_T_Z,
+        syn[0] & FLAG_T_INIT_A,
         0,
-        "InitAck unaffected by InitSyn chain"
+        "a dialler's first message is an InitSyn"
     );
-
-    let init_syn_wire = actions
-        .encode_init_with_role(
-            /*is_ack=*/ false,
-            /*cookie_override=*/ None,
-            ExtChainRole::InitSyn,
-        )
-        .unwrap();
     assert_ne!(
-        init_syn_wire[0] & FLAG_T_Z,
+        syn[0] & FLAG_T_Z,
         0,
-        "InitSyn role chain populates Z"
+        "the InitSyn carries the session's chain"
+    );
+    let ack = init_ack_to(&pico_init_syn(&[]));
+    assert_eq!(
+        ack[0] & FLAG_T_Z,
+        0,
+        "InitAck unaffected by the chain the session's InitSyn carries"
     );
 }
 
-/// R121f1 — `SessionLinkActions::new(, TokioTime::new())` seeds the Init ext chains
-/// with the wire-spec-mandatory patch extension entry
-/// (`_Z_MSG_EXT_ID_INIT_PATCH = 0x07 | _Z_MSG_EXT_ENC_ZINT = 0x27`,
-/// `body = VLE(_Z_CURRENT_PATCH = 1) = 0x01`). Without this seed,
-/// zenoh-pico's accept-side size negotiation caps `iam._patch` to
-/// `_Z_NO_PATCH = 0`, the InitAck header carries a stale `Z=1`
-/// flag with no trailing ext bytes, and the wz initiator's parser
-/// reports `NeedMoreBytes` (closure of the R121f foreign-interop
-/// carry; see `default_init_patch_ext_entry` in session_glue for
-/// the wire-spec citation).
-// wz-proves: none -- no foreign encoder called; asserts wz bytes vs a literal
+/// A cooperative session announces zenoh-pico's current patch on the Init it opens a link with,
+/// and on the InitAck it answers an offer of the patch with: the extension's header `0x27`
+/// (`_Z_MSG_EXT_ID_INIT_PATCH = 0x07 | _Z_MSG_EXT_ENC_ZINT = 0x20`) and `VLE(1) = 0x01`.
+/// Without it zenoh-pico's accept side caps `iam._patch` to `_Z_NO_PATCH = 0`.
+// wz-proves: none -- zenoh-pico encodes the offer only; asserts the session's bytes vs a literal
 #[test]
 fn default_session_actions_seed_init_chains_with_patch_extension() {
-    let driver: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(NoopDriver);
-    let actions = new_session_actions(driver, fixture_session_init_params(), TokioTime::new())
-        .expect("the heap has room");
-
-    let init_syn = actions
-        .encode_init_with_role(
-            /*is_ack=*/ false,
-            /*cookie_override=*/ None,
-            ExtChainRole::InitSyn,
-        )
-        .unwrap();
-    let init_ack = actions
-        .encode_init_with_role(
-            /*is_ack=*/ true,
-            /*cookie_override=*/ None,
-            ExtChainRole::InitAck,
-        )
-        .unwrap();
-
-    assert_ne!(init_syn[0] & FLAG_T_Z, 0, "default InitSyn wire must set Z");
-    assert_ne!(init_ack[0] & FLAG_T_Z, 0, "default InitAck wire must set Z");
-
-    // Last two bytes of each Init frame = [patch_ext_header,
-    // VLE(_Z_CURRENT_PATCH)] = [0x27, 0x01]. `encode_ext_chain`
-    // clears the Z bit on the single-entry chain's last entry, so
-    // the header byte is 0x27 unmodified.
-    assert_eq!(
-        &init_syn[init_syn.len() - 2..],
-        &[0x27u8, 0x01u8],
-        "default InitSyn must terminate with the patch-ext entry",
-    );
-    assert_eq!(
-        &init_ack[init_ack.len() - 2..],
-        &[0x27u8, 0x01u8],
-        "default InitAck must terminate with the patch-ext entry",
-    );
+    let syn = init_syn_of_a_dialler();
+    let ack = init_ack_to(&pico_init_syn(&[patch_offer()]));
+    for (role, wire) in [("InitSyn", &syn), ("InitAck", &ack)] {
+        assert_ne!(wire[0] & FLAG_T_Z, 0, "the {role} sets Z");
+        assert!(
+            reencoded_by_pico(wire)
+                .exts
+                .contains(&(PATCH_EXT_HEADER, Some(CURRENT_PATCH))),
+            "the {role} carries the patch extension"
+        );
+        assert!(
+            wire.windows(2).any(|pair| pair == [PATCH_EXT_HEADER, 0x01]),
+            "the {role} writes the patch extension as zenoh-pico does: {wire:02x?}"
+        );
+    }
 }

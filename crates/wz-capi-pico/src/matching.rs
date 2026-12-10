@@ -33,21 +33,16 @@
 //! it on the entity's `WriteFilter` (`write_filter.rs`), which
 //! retracts it with the entity. pico's `*_declare_background_*` forms return no
 //! handle: their listener lives as long as its entity. The one-shot form hands
-//! the id back inside a `z_owned_matching_listener_t`, and
-//! `z_undeclare_matching_listener` retracts it sooner.
+//! its row back inside a `z_owned_matching_listener_t`, an entity's handle
+//! (`crate::entity_handle`), and `z_undeclare_matching_listener` retracts it
+//! sooner, through the one release of every entity.
 
 use core::ffi::c_void;
 
-use wz_capi_port::MatchingSink;
-
 use crate::ffi::{catch, guarded, InCallback};
-// A build of one engine calls the engine through its own type, so the port's trait is in scope.
-#[cfg(not(feature = "engine-tokio"))]
-use crate::prelude::*;
 use crate::pubsub::{publisher_filter, z_closure_drop_callback_t, z_loaned_publisher_t};
 use crate::refusal::{refusal_code, Door};
 use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
-use crate::session::EngineHold;
 use crate::write_filter::FilterOn;
 
 /// pico `z_matching_status_t` — `{ bool matching }`, 1 B measured, field at
@@ -99,39 +94,6 @@ impl z_owned_closure_matching_status_t {
     }
 }
 
-/// What a matching listener's owned block holds: a count of its session's engine, first, so the
-/// block's first word is never null while the listener stands and a block of zero bits is null,
-/// and the listener's id there. The engine's row of the listener holds the C closure
-/// ([`MatchingSink::c`]) and lets it go, and the entity's write filter retires the row with
-/// itself, so the door keeps nothing of the listener beside its block.
-#[repr(C)]
-pub(crate) struct MatchingHandle {
-    engine: EngineHold,
-    // The id as two halves, so the handle fits the block on 32-bit targets too.
-    id: crate::entity_handle::BlockWord,
-}
-
-const _: () = assert!(
-    core::mem::size_of::<MatchingHandle>() <= core::mem::size_of::<z_owned_matching_listener_t>(),
-    "a listener's block holds its handle"
-);
-
-/// The release of a listener's block, for its undeclaration and its drop alike: the listener
-/// undeclared, which returns once its closure's `drop(context)` has run (unless this is inside a
-/// callback, where it runs as the call returns), and the block's count of the engine given back.
-/// A listener its filter retired already is retired by nothing more. Answers `Z_OK` on every
-/// path, a closed session's too, as zenoh-pico's does
-/// (`vendor/zenoh-pico/src/net/matching.c` @ `_z_write_filter_ctx_remove_callback`).
-///
-/// # Safety
-/// `block` is a listener's owned block holding a live handle, let go of once, here.
-unsafe fn release_matching_handle(block: *mut u8) -> ZResult {
-    // SAFETY: the caller's: the block holds a live handle, read out once and not used after.
-    let handle = unsafe { block.cast::<MatchingHandle>().read() };
-    handle.engine.undeclare_matching_listener(handle.id.get());
-    Z_OK
-}
-
 /// A C matching status callback as the port holds it ([`wz_capi_port::CCall`]).
 fn erase_matching_call(
     call: unsafe extern "C" fn(*const z_matching_status_t, *mut c_void),
@@ -154,7 +116,11 @@ fn erase_matching_call(
 /// # Safety
 /// `call` is a C matching callback [`erase_matching_call`] erased, and `context` its context,
 /// alive until its drop runs, which comes after the last call.
-unsafe fn marshal_matching(call: wz_capi_port::CCall, context: *mut c_void, matching: bool) {
+pub(crate) unsafe fn marshal_matching(
+    call: wz_capi_port::CCall,
+    context: *mut c_void,
+    matching: bool,
+) {
     // SAFETY: the caller's: `call` was erased from this type, and is called only as it.
     let call = unsafe {
         core::mem::transmute::<
@@ -171,19 +137,32 @@ unsafe fn marshal_matching(call: wz_capi_port::CCall, context: *mut c_void, matc
 
 /// The engine's callback of the C closure `closure`, taken from the program: the row holds it, calls
 /// it through [`marshal_matching`] and runs its `drop(context)` once, after its last call.
-fn matching_sink(closure: z_owned_closure_matching_status_t) -> MatchingSink {
+fn matching_sink(closure: z_owned_closure_matching_status_t) -> crate::session::Matching {
     // SAFETY: a C matching closure may be called from any thread, and the engine never calls one
-    // listener's from two at once; its drop runs once, after the last call, as the port's row
+    // listener's from two at once; its drop runs once, after the last call, as the engine's row
     // lets it go.
     unsafe {
-        MatchingSink::c(
-            marshal_matching,
+        held_matching(
             closure.call.map(erase_matching_call),
             closure.context,
             closure.drop,
-            None,
         )
     }
+}
+
+/// A C matching closure's parts as the cooperative engine's row holds them: this ABI's own
+/// matching callback.
+///
+/// # Safety
+/// [`crate::callbacks::PicoMatching::c`]'s.
+#[inline(always)]
+unsafe fn held_matching(
+    call: Option<wz_capi_port::CCall>,
+    context: *mut c_void,
+    drop: Option<wz_capi_port::CDrop>,
+) -> crate::session::Matching {
+    // SAFETY: the caller's.
+    unsafe { crate::callbacks::PicoMatching::c(call, context, drop, None) }
 }
 
 /// Owned matching listener (pico `z_owned_matching_listener_t`, 24 B measured).
@@ -258,10 +237,13 @@ pub unsafe extern "C" fn z_closure_matching_status_drop(
 
 // --- matching-listener ownership family ------------------------------------
 
-crate::abi::impl_type_facts!(
-    z_owned_matching_listener_t,
-    block release_matching_handle
-);
+// A listener's block holds an entity's handle, its session's engine and its row, let go of by the
+// one release of every entity, whose answer is pico's for a listener, as its row's tag tells it
+// (`crate::entity_handle::undeclare_code`): `Z_OK` on every path, a closed session's and a
+// listener its filter retired already too. The engine's row of the listener holds the C closure
+// and lets it go, and the entity's write filter retires the row with itself, so the door keeps
+// nothing of the listener beside its block.
+crate::abi::impl_type_facts!(z_owned_matching_listener_t, entity);
 
 /// Null an owned matching listener (pico `z_internal_matching_listener_null`).
 #[no_mangle]
@@ -345,16 +327,7 @@ pub unsafe extern "C" fn z_publisher_get_matching_status(
     publisher: *const z_loaned_publisher_t,
     matching_status: *mut z_matching_status_t,
 ) -> ZResult {
-    guarded(|| {
-        if matching_status.is_null() {
-            return Z_ERR_NULL;
-        }
-        let Some(filter) = publisher_filter(publisher) else {
-            return Z_ERR_NULL;
-        };
-        (*matching_status).matching = filter.matches();
-        Z_OK
-    })
+    guarded(|| status_on_filter(publisher_filter(publisher), matching_status))
 }
 
 /// Declare a matching listener, handing back a handle (pico
@@ -390,6 +363,33 @@ crate::abi::retire_doors! {
     /// A gravestone is answered `Z_OK`, as pico's undeclare answers every listener.
     z_undeclare_matching_listener(z_moved_matching_listener_t => z_owned_matching_listener_t)
         -> ZResult, vacant Z_OK;
+}
+
+/// The one body of every matching status door, a publisher's, an advanced publisher's and a
+/// querier's: whether what the entity's write filter counts has a match ([`FilterOn::matches`]),
+/// written into `matching_status`.
+///
+/// `filter` is the entity's, with the engine its owner reaches, `None` when the entity's handle
+/// was not a live one. Refused with `Z_ERR_NULL` and nothing written: a null `matching_status`,
+/// and no entity.
+///
+/// # Safety
+/// `matching_status` must be null or valid and writable.
+// Out of line: each status door would inline the refusals and the read.
+#[inline(never)]
+pub(crate) unsafe fn status_on_filter(
+    filter: Option<FilterOn<'_>>,
+    matching_status: *mut z_matching_status_t,
+) -> ZResult {
+    if matching_status.is_null() {
+        return Z_ERR_NULL;
+    }
+    let Some(filter) = filter else {
+        return Z_ERR_NULL;
+    };
+    // SAFETY: the caller's: a valid, writable status.
+    unsafe { (*matching_status).matching = filter.matches() };
+    Z_OK
 }
 
 /// The one body of every matching listener declare — a publisher's, an advanced
@@ -440,19 +440,17 @@ pub(crate) unsafe fn declare_on_filter(
     let Some(FilterOn { filter, engine }) = filter else {
         return Z_ERR_NULL;
     };
-    let id = match filter.declare_matching_listener(engine, sink) {
-        Ok(id) => id,
+    let row = match filter.declare_matching_listener(engine, sink) {
+        Ok(row) => row,
         // The refusal let go of the callback, and so of the closure.
         Err(refused) => return refusal_code(refused, Door::MatchingListener),
     };
     if let Some(slot) = slot {
-        // SAFETY: the caller's: a writable block, which holds a handle (`MatchingHandle`'s size
-        // is held to it above).
+        // SAFETY: the caller's: a writable block, which holds an entity's handle (its facts hold
+        // its size to it).
         unsafe {
-            slot.cast::<MatchingHandle>().write(MatchingHandle {
-                engine: EngineHold::clone(engine),
-                id: crate::entity_handle::BlockWord::new(id),
-            });
+            slot.cast::<crate::entity_handle::EntityHandle>()
+                .write(crate::entity_handle::EntityHandle::keyless(engine, row));
         }
     }
     // No handle will undeclare a background listener: its filter retires it with the entity.
@@ -462,6 +460,37 @@ pub(crate) unsafe fn declare_on_filter(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A status asked of no entity, or into no status, is refused with `Z_ERR_NULL` and nothing is
+    /// written, through the one body and through the publisher's and the querier's doors that
+    /// call it. Turned red by a body that writes a status for no entity or through a null
+    /// pointer, or a door that answers a null loan with another code or writes for it.
+    #[test]
+    fn a_status_asked_of_no_filter_or_into_nothing_is_refused() {
+        let mut status = z_matching_status_t { matching: true };
+        // SAFETY: a live status of this frame, and none.
+        unsafe {
+            assert_eq!(status_on_filter(None, &mut status), Z_ERR_NULL);
+            assert_eq!(status_on_filter(None, core::ptr::null_mut()), Z_ERR_NULL);
+        }
+        assert!(status.matching, "no entity writes no status");
+        // SAFETY: null loans, which name no entity, and a live status.
+        unsafe {
+            assert_eq!(
+                z_publisher_get_matching_status(core::ptr::null(), &mut status),
+                Z_ERR_NULL
+            );
+        }
+        #[cfg(feature = "query")]
+        {
+            // SAFETY: as above.
+            let code = unsafe {
+                crate::querier::z_querier_get_matching_status(core::ptr::null(), &mut status)
+            };
+            assert_eq!(code, Z_ERR_NULL);
+        }
+        assert!(status.matching, "a null loan writes no status");
+    }
 
     /// The ABI sizes a C program stack-allocates through pico's own header,
     /// measured against the vendored headers and pinned here so padding drift
@@ -604,25 +633,25 @@ mod tests {
             call: Some(cb),
             drop: Some(dropper),
         });
-        sink.call(true);
-        sink.call(true);
+        wz_session_core::callbacks::MatchingCallback::tell(&sink, true);
+        wz_session_core::callbacks::MatchingCallback::tell(&sink, true);
         assert_eq!(SEEN.load(Ordering::SeqCst), 2);
         assert_eq!(DROPS.load(Ordering::SeqCst), 0);
         drop(sink);
         assert_eq!(DROPS.load(Ordering::SeqCst), 1, "the C drop ran once");
     }
 
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[cfg(feature = "peer")]
     static LISTENER_DROPS: core::sync::atomic::AtomicUsize =
         core::sync::atomic::AtomicUsize::new(0);
 
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[cfg(feature = "peer")]
     unsafe extern "C" fn count_listener_drop(_context: *mut c_void) {
         LISTENER_DROPS.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
     }
 
     /// A matching closure that calls nothing and counts its drop.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[cfg(feature = "peer")]
     fn counted_closure() -> z_owned_closure_matching_status_t {
         z_owned_closure_matching_status_t {
             context: core::ptr::null_mut(),
@@ -631,13 +660,16 @@ mod tests {
         }
     }
 
-    /// A listener's block holds its handle: its session's engine, one count of it, and its id;
-    /// its undeclaration lets the closure go once and the count back, leaving the block null. A
-    /// background listener holds no block, and goes with its publisher. The CONTROL is the
-    /// session's count of its engine before the declarations. Turned red by a handle that keeps
-    /// no count or one too many, an undeclaration that leaves the closure held, or a publisher
-    /// whose undeclaration leaves its background listener standing.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    /// A listener's block holds an entity's handle: its session's engine, one count of it, and its
+    /// row; its undeclaration lets the closure go once and the count back, leaving the block null.
+    /// A background listener holds no block, and goes with its publisher, as does a listener whose
+    /// block is kept: that block's undeclaration after answers `Z_OK`, pico's answer for a
+    /// listener, where the engine found nothing. The CONTROL is the session's count of its engine
+    /// before the declarations. Turned red by a handle that keeps no count or one too many, an
+    /// undeclaration that leaves the closure held, a publisher whose undeclaration leaves a
+    /// listener standing, or a listener's row that answers what the engine found
+    /// (`crate::entity_handle::undeclare_code` reading no listener's tag).
+    #[cfg(feature = "peer")]
     #[test]
     fn a_listeners_handle_holds_its_engine_and_its_filter_retires_the_rest() {
         use crate::abi::z_loaned_keyexpr_t;
@@ -647,7 +679,7 @@ mod tests {
         };
         use crate::session::{
             engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
-            z_session_move,
+            z_session_move, EngineHold,
         };
         use core::sync::atomic::Ordering;
 
@@ -715,15 +747,37 @@ mod tests {
                 "a background listener holds no count"
             );
             assert_eq!(LISTENER_DROPS.load(Ordering::SeqCst), drops + 1);
+            let mut closure = counted_closure();
+            let mut kept = z_owned_matching_listener_t::null_value();
+            assert_eq!(
+                z_publisher_declare_matching_listener(
+                    z_publisher_loan(&publisher),
+                    &mut kept,
+                    z_closure_matching_status_move(&mut closure),
+                ),
+                Z_OK
+            );
             assert_eq!(
                 z_undeclare_publisher(z_publisher_move(&mut publisher)),
                 Z_OK
             );
             assert_eq!(
                 LISTENER_DROPS.load(Ordering::SeqCst),
-                drops + 2,
-                "the publisher's filter retired its background listener"
+                drops + 3,
+                "the publisher's filter retired its listeners, the background one and the kept one"
             );
+            assert_eq!(
+                EngineHold::holders(&engine),
+                before + 1,
+                "the kept listener's block still holds its count"
+            );
+            assert_eq!(
+                z_undeclare_matching_listener(z_matching_listener_move(&mut kept)),
+                Z_OK,
+                "a listener its filter retired is undeclared with pico's answer, not the engine's"
+            );
+            assert_eq!(LISTENER_DROPS.load(Ordering::SeqCst), drops + 3);
+            assert!(kept.handle.is_null(), "the block is null");
         }
         assert_eq!(EngineHold::holders(&engine), before);
         drop(engine);

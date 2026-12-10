@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! What a session says of each of its links beside its row (`SessionEngine::face_link_facts_at`):
+//! What a session says of each of its links beside its row (`wz_capi_port::SessionApi::face_link_facts_at`):
 //! the end that opened it, as its establishment said, and whether both ends told each other their
 //! declarations. The two ends are the engine itself over a stream of the simulated world
 //! (`tests::sim`), a listener and a session that dials it, each handed to the world, under each
@@ -10,7 +10,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
-use wz_capi_port::{LinkFacts, LinkRole, SessionEngine};
+use wz_capi_port::{LinkFacts, LinkRole};
 use wz_session_core::WhatAmI;
 
 use super::sim::{each_seed, HandedSession, IpEngine, Sim, SESSION_HOST};
@@ -61,7 +61,7 @@ fn synced(side: &IpEngine) -> bool {
 /// the row the connectivity walk reads at the same cursor, and both read synced once each told the
 /// other what it held: a peer and a client end their declarations with no Final. Turned red by a
 /// role read from the face's place rather than the establishment, or by a sync that waits for a
-/// Final the client is never sent.
+/// Final the client is never sent, or by a link whose messages lost are not read.
 #[test]
 fn each_end_of_a_link_says_which_side_opened_it() {
     each_seed(|seed| {
@@ -86,10 +86,46 @@ fn each_end_of_a_link_says_which_side_opened_it() {
             listener.face_link_at(0).map(|(row, _)| row),
             "seed {seed:#x}: the facts ride beside the row the walk reads"
         );
+        assert_eq!(
+            [&listener, &client].map(|side| facts(side).and_then(|f| f.messages_lost_this_life)),
+            [Some(0), Some(0)],
+            "seed {seed:#x}: each link's messages lost counted, none lost"
+        );
         assert!(
             listener.face_link_facts_at(1).is_none(),
             "seed {seed:#x}: one link"
         );
+    });
+}
+
+/// The listener counts each link that came up and went, once a client's link goes and again when
+/// another comes and goes, with no watcher of its faces set. The CONTROL is the count with the
+/// first link up, which no link's going moved yet. Turned red by a count kept only where a watcher
+/// is told, or one a link's life resets.
+#[test]
+fn links_lost_count_each_link_that_came_up_and_went() {
+    use wz_capi_port::{SessionApi, SessionDrive};
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let listener = listening(&sim, |_| {});
+        let lost = || SessionApi::session_link_counts(&*listener).links_lost;
+        for (life, id) in [(1, 0xc1), (2, 0xc3)] {
+            let client = dialling(&sim, id, |_| {});
+            sim.turns_until("the client's link to come up", || {
+                synced(&listener) && synced(&client)
+            });
+            assert_eq!(
+                lost(),
+                Some(life - 1),
+                "CONTROL, seed {seed:#x}: the link up counts no loss"
+            );
+            SessionDrive::close(&*client);
+            sim.turns_until("the listener to lose the link", || {
+                facts(&listener).is_none()
+            });
+            assert_eq!(lost(), Some(life), "seed {seed:#x}: life {life}");
+        }
     });
 }
 

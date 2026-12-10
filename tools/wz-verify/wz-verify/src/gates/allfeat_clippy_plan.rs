@@ -4,14 +4,24 @@
 //! `allfeat-clippy-plan`: the configurations every workspace member is clippied in (Layer
 //! C1bf), and which shard runs each.
 //!
-//! The port of `scripts/lib/allfeat_clippy_plan.py`, whose docstring ([`USAGE_DOC`], printed
-//! whole on a usage error) states the population, the targets and the partition. The sets and
-//! their arguments are [`crate::gates::doc_feature_sets::clippy_arguments`]'s, as the script
-//! imports them.
-//! The script reads its argv by hand, and so does this port: `plan [--shard I --shards N]`,
-//! `--check` and `--selftest`.
+//! The gate Layer C1bf of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! allfeat_clippy_plan`. It is the port of the script of the same name, whose output it gave byte
+//! for byte; that script is deleted, and the rule is this file's. The sets and their arguments are
+//! [`crate::gates::doc_feature_sets::clippy_arguments`]'s. It reads its argv by hand: `plan
+//! [--shard I --shards N]`, `--check` and `--selftest`.
 //!
-//! Differences:
+//! # The rule
+//!
+//! Every member of the `crates` workspace is clippied (Layer C1bf) in each of its largest
+//! configurations: one build with every feature on, or, for a crate that refuses some combination
+//! of its features by `compile_error!`, each set its manifest declares under
+//! `[package.metadata.wz-docs]`, read through `doc_feature_sets`. Every configuration is clippied
+//! with every target unless its set declares `clippy-targets`. The configurations are partitioned
+//! into shards by their measured cost (`scripts/lib/allfeat_clippy_costs.txt`); `plan` prints a
+//! shard's commands, and `--check` refuses a manifest whose sets leave a feature out, a selector it
+//! does not know, or a cost row with no configuration.
+//!
+//! # Differences from the script
 //! 1. A failing selftest check prints its own line on stderr and exits 1, where the script dies
 //!    with an `AssertionError` traceback (exit 1); a passing selftest prints the same line.
 //! 2. A `cargo metadata` whose output is no JSON, and a cost table that cannot be read, are
@@ -22,9 +32,17 @@
 use wz_corpus::py::{self, J};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Docstring, Gate, Origin, Reads, Report};
 use crate::gates::doc_feature_sets::{
     clippy_arguments, ALL_FEATURES, ALL_TARGETS, METADATA_KEY, NO_DEFAULT_FEATURES,
+};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: true,
+    paths: &["scripts/lib/allfeat_clippy_costs.txt"],
+    env: &[],
+    outside: &[],
 };
 
 /// The cost table, read from the tree.
@@ -33,7 +51,7 @@ pub const COSTS: &str = "scripts/lib/allfeat_clippy_costs.txt";
 pub const UNMEASURED_SECONDS: i64 = 60;
 
 /// The script's docstring, printed on a usage error.
-pub const USAGE_DOC: &str = r#"R4491 (no register item) -- Layer C1bf: the configurations every workspace member is clippied
+pub const USAGE_DOC: Docstring = r#"R4491 (no register item) -- Layer C1bf: the configurations every workspace member is clippied
 in, and which shard runs each.
 
 THE POPULATION. Every member of the `crates` workspace, in each of its LARGEST configurations:
@@ -71,12 +89,12 @@ workspace no longer has is refused: a weight nobody can spend moves the partitio
 nothing.
 
 Usage:
-    allfeat_clippy_plan.py plan [--shard I --shards N]   one `<crate> <label> <cargo argument>...`
-                                                         line per configuration of shard I, the
-                                                         target arguments first
-    allfeat_clippy_plan.py --check                       the whole plan's refusals, one line
-                                                         when there are none (pre-push gate 2z)
-    allfeat_clippy_plan.py --selftest
+    wz-verify allfeat_clippy_plan plan [--shard I --shards N]
+        one `<crate> <label> <cargo argument>...` line per configuration of shard I, the target
+        arguments first
+    wz-verify allfeat_clippy_plan --check
+        the whole plan's refusals, one line when there are none (Layer C0)
+    wz-verify allfeat_clippy_plan --selftest
 Exit: 0 printed; 1 usage or the workspace could not be read; 2 a manifest's sets or the cost
 table are wrong.
 "#;
@@ -577,8 +595,22 @@ impl AllfeatClippyPlan {
 }
 
 impl Gate for AllfeatClippyPlan {
-    fn python(&self) -> &'static str {
-        "scripts/lib/allfeat_clippy_plan.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify allfeat_clippy_plan")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    /// The plan the all-features clippy lane deals, whole and as one shard.
+    #[cfg(test)]
+    fn lane_forms(&self) -> &'static [&'static [&'static str]] {
+        &[&["plan"], &["plan", "--shard", "1", "--shards", "2"]]
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -648,6 +680,12 @@ impl Gate for AllfeatClippyPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "allfeat_clippy_plan");
+    }
 
     #[test]
     fn allfeat_clippy_plan_selftest_checks_pass() {

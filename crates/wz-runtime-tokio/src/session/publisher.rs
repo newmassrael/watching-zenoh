@@ -262,7 +262,8 @@ impl<R: SessionRuntime, T: TimeSource> Publisher<R, T> {
         let matching = R::with_mutex_mut(&self.session.observer, |obs| {
             let locality = self.options.allowed_destination;
             obs.face_ref()
-                .remote_subscribers
+                .remote
+                .subscribers()
                 .has_matching_at(&self.keyexpr, locality)
                 || (locality.allows_local()
                     && self.session.policy().local_subscriber()
@@ -507,7 +508,7 @@ impl<R: SessionRuntime, T: TimeSource> Publisher<R, T> {
             obs.with_parts(|app, face| {
                 app.admits_matching_listener().then(|| {
                     app.remote_subscribers.declare_matching_listener_seeded(
-                        face.remote_subscribers.shared(),
+                        face.remote.subscribers(),
                         criterion,
                         local,
                         sink,
@@ -687,7 +688,8 @@ impl<R: SessionRuntime, T: TimeSource> PublisherAliased<R, T> {
             (locality.allows_remote()
                 && obs
                     .face_ref()
-                    .remote_subscribers
+                    .remote
+                    .subscribers()
                     .has_matching(&_effective_keyexpr))
                 || (locality.allows_local()
                     && self.session.policy().local_subscriber()

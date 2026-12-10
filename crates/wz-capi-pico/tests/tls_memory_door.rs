@@ -6,8 +6,9 @@
 //! through the exported `z_*` and `zext_tls_memory_*` symbols as a C program would reach them.
 //!
 //! The library starts once for the process, so the whole story is one test in a process of its
-//! own: memory placed, replaced and given back before the start; the start, on the memory placed
-//! last; a place and a release after it refused.
+//! own: memory placed, a place over it and a release of none refused, memory given back and
+//! placed again before the start; the start, on the memory placed; a place and a release after it
+//! refused.
 //!
 //! RED reproduction: with the start taking the heap's block whatever was placed, the placed
 //! memory keeps its fill and the assertion on its first bytes fails.
@@ -23,7 +24,7 @@ use wz_capi_pico::{
     Z_CONFIG_LISTEN_KEY, Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY,
     Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY, Z_OK,
 };
-use wz_runtime_tokio_test_support::{free_port, localhost_cert_key_pem};
+use wz_host_test_support::{free_port, localhost_cert_key_pem};
 
 /// Room for the library's start and one listener's identity.
 const PLACED: usize = 1 << 20;
@@ -68,13 +69,13 @@ unsafe fn holds(memory: *const u8, fill: u8) -> bool {
 }
 
 #[test]
-fn the_library_starts_on_the_memory_placed_last_and_keeps_it() {
+fn the_library_starts_on_the_placed_memory_and_keeps_it() {
     // SAFETY: each placed block is leaked, so it outlives the library that may keep it, and the
     // test reads it only through raw pointers, as the program that placed it would.
     unsafe {
-        let replaced: &'static mut [u8] = vec![0x5Au8; PLACED].leak();
+        let refused: &'static mut [u8] = vec![0x5Au8; PLACED].leak();
         let kept: &'static mut [u8] = vec![0xA5u8; PLACED].leak();
-        let (replaced, kept) = (replaced.as_mut_ptr(), kept.as_mut_ptr());
+        let (refused, kept) = (refused.as_mut_ptr(), kept.as_mut_ptr());
 
         // Refused before anything is taken.
         assert_eq!(
@@ -83,11 +84,16 @@ fn the_library_starts_on_the_memory_placed_last_and_keeps_it() {
         );
         assert_eq!(zext_tls_memory_place(kept.cast(), 0), Z_EINVAL);
 
-        // Before the start: given back with nothing placed, placed, replaced, given back, placed.
-        assert_eq!(zext_tls_memory_release(), Z_OK, "nothing placed");
-        assert_eq!(zext_tls_memory_place(replaced.cast(), PLACED), Z_OK);
+        // Before the start: a place and its release are a pair.
+        assert_eq!(zext_tls_memory_release(), Z_EINVAL, "nothing placed");
         assert_eq!(zext_tls_memory_place(kept.cast(), PLACED), Z_OK);
+        assert_eq!(
+            zext_tls_memory_place(refused.cast(), PLACED),
+            Z_EINVAL,
+            "a place over placed memory"
+        );
         assert_eq!(zext_tls_memory_release(), Z_OK);
+        assert_eq!(zext_tls_memory_release(), Z_EINVAL, "given back once");
         assert_eq!(zext_tls_memory_place(kept.cast(), PLACED), Z_OK);
         assert!(holds(kept, 0xA5), "CONTROL: placed memory is untouched");
 
@@ -98,10 +104,13 @@ fn the_library_starts_on_the_memory_placed_last_and_keeps_it() {
             !holds(kept, 0xA5),
             "the library started on the placed memory"
         );
-        assert!(holds(replaced, 0x5A), "and not on the memory it replaced");
+        assert!(
+            holds(refused, 0x5A),
+            "and not on the memory a place was refused"
+        );
 
         // After the start: the memory is the library's.
-        assert_eq!(zext_tls_memory_place(replaced.cast(), PLACED), Z_EINVAL);
+        assert_eq!(zext_tls_memory_place(refused.cast(), PLACED), Z_EINVAL);
         assert_eq!(zext_tls_memory_release(), Z_EINVAL);
 
         z_close(z_session_loan_mut(&mut listener), std::ptr::null());

@@ -35,9 +35,10 @@
 //!
 //! ## Where the values come from
 //!
-//! Every field is READ off an established face, through
-//! [`SharedSession::face_snapshots`](wz_capi_core::faces::SharedSession::face_snapshots).
-//! Nothing here is invented:
+//! Every field is READ off an established face, through the port's
+//! [`wz_capi_port::SessionApi::face_snapshots`], which each engine answers from the faces it
+//! keeps, and every listener is the port's watch of them
+//! ([`wz_capi_port::SessionApi::watch_faces`]). Nothing here is invented:
 //!
 //! - `src` / `dst` come from `SessionLinkActions::link_endpoints_all`, the
 //!   feature-free form of the walk the adminspace renderer already used — one
@@ -49,31 +50,34 @@
 //!   upstream also produces, so a C program sees no shape upstream does not.
 //! - `is_streamed` / `reliability` are derived from the link's KIND, which is
 //!   where the property lives; see
-//!   [`LinkKind::is_streamed`](wz_runtime_tokio::session_glue::LinkKind::is_streamed).
+//!   [`LinkKind::is_streamed`](wz_session_core::link::LinkKind::is_streamed).
 //!   R2794 — not from the protocol a rule sees: the datagram link is `quic` to a
 //!   rule and still unstreamed, and this line used to name the rule enum.
 //! - `mtu` is the negotiated batch budget, the same value the fragmenter sizes
 //!   against.
 //!
-//! ## What is honestly UNKNOWN, and says so
+//! ## What a transport and a switch decide
 //!
-//! One accessor reports absence rather than a plausible number, and upstream's
-//! own signature is what makes that expressible: `z_link_priorities` returns
-//! `bool`. wz binds a priority band to a link only under `transport-multilink` +
-//! `transport-qos`, and reads it back through no public accessor at all; with no
-//! band installed there is no range to report, and `false` is the measured answer.
+//! The priorities and the reliability are the transport's to state: on one that negotiated QoS,
+//! the band and the class its handshake settled, every priority and what the link's kind delivers
+//! where it settled none; on one that did not, neither, which `z_link_priorities` and
+//! `z_link_reliability` answer with `false` (`zenoh/src/api/info.rs` @
+//! `let priorities = if is_qos {`).
 //!
-//! `z_link_group` writes the group of a group member's link and an empty string for
-//! a unicast link, which has no group (open-debt item 913).
+//! `z_link_group` writes the group of a group member's link and the null string for a unicast
+//! link, which has none (open-debt item 913); `z_link_auth_identifier` the common name of the
+//! certificate a `tls/` or `quic/` link's peer presented and the null string for every other
+//! link, as zenoh-c writes an absent text.
 //!
-//! `z_link_auth_identifier` is empty for another reason: it
-//! is empty because wz's auth extension records no per-link identity string, not
-//! because the link lacks one.
+//! The name and the band are kept in a link's value only with `link-accessors`, on in zenoh-c's
+//! preset as zenoh-c answers both. Without it the build reads no certificate and keeps neither, and
+//! the two accessors answer as for a link that has none.
 
 use std::ffi::c_void;
 use std::sync::Arc;
 
-use wz_capi_core::faces::{FaceEventKind, FaceEventSink, FaceSnapshot, LinkSnapshot};
+use wz_capi_port::Refusal;
+use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot, LinkSnapshot};
 
 use crate::abi::{
     z_closure_drop_callback_t, z_loaned_session_t, z_moved_string_t, z_owned_string_array_t,
@@ -81,8 +85,8 @@ use crate::abi::{
 };
 use crate::ffi::{guard_val, guarded};
 use crate::publisher::{z_reliability_t, Z_RELIABILITY_BEST_EFFORT, Z_RELIABILITY_RELIABLE};
-use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_OK};
-use crate::session::{not_a_registry, session_handle, FaceSource};
+use crate::result::{ZResult, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_EUNAVAILABLE, Z_OK};
+use crate::session::{session_handle, EngineHold, ZENOH_UDP_MTU};
 use crate::zid::z_id_t;
 
 // ---------------------------------------------------------------------------
@@ -286,44 +290,59 @@ fn whatami_c_from_wire(wire: u8) -> u8 {
 /// handed to, and a link whose accessors reached into a face would answer
 /// differently — or crash — once that face went down. A link value is a reading,
 /// and a reading does not change.
+#[derive(Clone)]
 struct LinkState {
-    src: String,
-    dst: String,
+    src: wz_session_core::face::LinkLocator,
+    dst: wz_session_core::face::LinkLocator,
     /// The group locator of a group member's link, `None` on a unicast one.
-    group: Option<String>,
-    interfaces: Vec<String>,
+    group: Option<wz_session_core::face::GroupText>,
+    interfaces: wz_session_core::link::InterfaceNames,
     mtu: u16,
     is_streamed: bool,
     reliability: Option<z_reliability_t>,
     zid: [u8; 16],
+    /// The common name of the end certificate a `tls/` or `quic/` link's peer presented
+    /// ([`LinkSnapshot::auth_identifier`]).
+    #[cfg(feature = "link-accessors")]
+    auth_identifier: Option<wz_session_core::credential_identity::CommonName>,
+    /// The priorities the link serves, as upstream's link reports them
+    /// ([`LinkSnapshot::reported_priorities`]).
+    #[cfg(feature = "link-accessors")]
+    priorities: Option<(u8, u8)>,
 }
 
-/// The MTU zenoh's UDP multicast link reports, by target
-/// (`io/zenoh-links/zenoh-link-udp/src/lib.rs` @ `const UDP_MAX_MTU: BatchSize = u16::MAX - 8 - 40;`
-/// and the `UDP_MTU_LIMIT` beside it).
-#[cfg(any(target_os = "linux", target_os = "windows"))]
-const ZENOH_UDP_MTU: u16 = u16::MAX - 8 - 40;
-#[cfg(target_os = "macos")]
-const ZENOH_UDP_MTU: u16 = 9_216;
-#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-const ZENOH_UDP_MTU: u16 = 8_192;
-
 impl LinkState {
-    fn from_snapshot(link: &LinkSnapshot, zid: [u8; 16]) -> Self {
+    /// The link `link` of the transport `face`, as zenoh's link reads one: what a transport that
+    /// negotiated QoS states of its priorities and its reliability is the transport's to say
+    /// (`zenoh/src/api/info.rs` @ `pub(crate) fn new(zid: ZenohId, link: &zenoh_link_commons::Link, is_qos: bool) -> Self {`).
+    fn from_snapshot(link: &LinkSnapshot, face: &FaceSnapshot) -> Self {
+        let zid = face.zid;
+        let reliability = link.reported_reliable(face.is_qos).map(|reliable| {
+            if reliable {
+                Z_RELIABILITY_RELIABLE
+            } else {
+                Z_RELIABILITY_BEST_EFFORT
+            }
+        });
         if let Some(group) = &link.group {
             // Open-debt item 913 — a group member's link, as zenoh builds one from its
             // multicast link: this node's locator to the member's, over the group, with the
-            // link's MTU, no interfaces, no priorities and no reliability
-            // (`io/zenoh-link-commons/src/lib.rs` @ `pub fn new_multicast(link: &LinkMulticast) -> Self {`).
+            // link's MTU, no interfaces, no auth identifier, and the priorities and reliability its
+            // transport states (`io/zenoh-link-commons/src/lib.rs` @
+            // `pub fn new_multicast(link: &LinkMulticast) -> Self {`).
             return Self {
                 src: link.src.clone(),
                 dst: link.dst.clone(),
                 group: Some(group.locator.clone()),
-                interfaces: Vec::new(),
+                interfaces: wz_session_core::link::InterfaceNames::NONE,
                 mtu: ZENOH_UDP_MTU,
                 is_streamed: false,
-                reliability: None,
+                reliability,
                 zid,
+                #[cfg(feature = "link-accessors")]
+                auth_identifier: None,
+                #[cfg(feature = "link-accessors")]
+                priorities: link.reported_priorities(face.is_qos),
             };
         }
         Self {
@@ -333,7 +352,10 @@ impl LinkState {
             // The three-state answer flattens HERE and nowhere else: upstream's
             // array has no "undetermined", so an undetermined lookup reports the
             // same empty array upstream reports for one.
-            interfaces: link.interfaces.clone().unwrap_or_default(),
+            interfaces: link
+                .interfaces
+                .clone()
+                .unwrap_or(wz_session_core::link::InterfaceNames::NONE),
             mtu: link.mtu,
             // A driver that cannot name its protocol cannot be called streamed;
             // upstream's `z_link_is_streamed` has no third answer, and `false`
@@ -341,14 +363,12 @@ impl LinkState {
             // R2794 — read off the link's KIND. The rule protocol cannot answer
             // this: the datagram link is `quic` to a rule and still unstreamed.
             is_streamed: link.kind.map(|k| k.is_streamed()).unwrap_or(false),
-            reliability: link.kind.map(|k| {
-                if k.is_reliable() {
-                    Z_RELIABILITY_RELIABLE
-                } else {
-                    Z_RELIABILITY_BEST_EFFORT
-                }
-            }),
+            reliability,
             zid,
+            #[cfg(feature = "link-accessors")]
+            auth_identifier: link.auth_identifier().and(link.cert_common_name.clone()),
+            #[cfg(feature = "link-accessors")]
+            priorities: link.reported_priorities(face.is_qos),
         }
     }
 }
@@ -388,6 +408,24 @@ unsafe fn write_string(str_out: *mut z_owned_string_t, text: &str) {
     }
     // SAFETY: the caller's contract.
     unsafe { *str_out = crate::string::owned_string_from(text.as_bytes()) };
+}
+
+/// Write `text` into `str_out`, or the null string where there is none, as zenoh-c writes an
+/// optional text of a link (`src/info.rs` @ `.unwrap_or(CStringOwned::gravestone()),`).
+///
+/// # Safety
+/// `str_out` must be null or valid and writable.
+#[inline]
+unsafe fn write_optional_string(str_out: *mut z_owned_string_t, text: Option<&str>) {
+    if str_out.is_null() {
+        return;
+    }
+    let value = match text {
+        Some(text) => crate::string::owned_string_from(text.as_bytes()),
+        None => crate::string::null_string(),
+    };
+    // SAFETY: the caller's contract.
+    unsafe { *str_out = value };
 }
 
 // ---------------------------------------------------------------------------
@@ -506,11 +544,12 @@ define_event_closure!(
 ///
 /// # Safety
 /// The premise is the one every C closure on this ABI rests on and it is stated
-/// rather than assumed: the C application thread NEVER invokes these. They run
-/// only from `face_up` / `face_down`, which are the drive role's own calls, so
-/// there is no concurrent invocation for the C side to have to synchronise.
+/// rather than assumed: the C application thread NEVER invokes these directly.
+/// They run only where the engine tells its faces, and each call goes through
+/// the closure's own lock, so there is no concurrent invocation for the C side
+/// to have to synchronise, whichever thread the engine tells them from.
 struct EventClosure<T> {
-    closure: std::sync::Mutex<T>,
+    closure: wz_host_sync::Mutex<T>,
     held: HeldTransitions,
 }
 
@@ -518,7 +557,7 @@ impl<T> EventClosure<T> {
     /// `closure`, holding what its watch is told until [`Self::finish_history`] when `history`.
     fn new(closure: T, history: bool) -> Self {
         Self {
-            closure: std::sync::Mutex::new(closure),
+            closure: wz_host_sync::Mutex::new(closure),
             held: HeldTransitions::new(history),
         }
     }
@@ -552,12 +591,12 @@ impl<T> EventClosure<T> {
 /// than once per closure type. Measured on one machine, capic-client: the hold written inside
 /// `EventClosure<T>` cost 4,608 bytes of text, and 3,320 once moved here.
 struct HeldTransitions(
-    std::sync::Mutex<Option<std::collections::VecDeque<(FaceEventKind, FaceSnapshot)>>>,
+    wz_host_sync::Mutex<Option<std::collections::VecDeque<(FaceEventKind, FaceSnapshot)>>>,
 );
 
 impl HeldTransitions {
     fn new(history: bool) -> Self {
-        Self(std::sync::Mutex::new(
+        Self(wz_host_sync::Mutex::new(
             history.then(std::collections::VecDeque::new),
         ))
     }
@@ -565,7 +604,7 @@ impl HeldTransitions {
     /// Hold the transition if the history is still being reported; `false` when it goes
     /// straight through.
     fn hold(&self, kind: FaceEventKind, snapshot: &FaceSnapshot) -> bool {
-        let mut held = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let mut held = self.0.lock();
         match held.as_mut() {
             Some(queue) => {
                 queue.push_back((kind, snapshot.clone()));
@@ -578,7 +617,7 @@ impl HeldTransitions {
     /// The next held transition. The hold ends only when it is found empty under its lock, so
     /// no transition overtakes one still held; from then on nothing is held.
     fn release_next(&self) -> Option<(FaceEventKind, FaceSnapshot)> {
-        let mut held = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let mut held = self.0.lock();
         let next = held.as_mut()?.pop_front();
         if next.is_none() {
             *held = None;
@@ -596,21 +635,31 @@ unsafe impl<T> Sync for EventClosure<T> {}
 // Listener state
 // ---------------------------------------------------------------------------
 
-/// What a listener handle points at: the registry it is registered with and the
+/// What a listener handle points at: the session's engine it watches and the
 /// id that undeclares it.
 ///
-/// The `Arc<SharedSession>` is held so `z_undeclare_*` works after the C program
+/// A count of the engine is held so `z_undeclare_*` works after the C program
 /// has dropped its session handle — upstream's listeners are independently
 /// owned, and a listener that could not undeclare itself once its session
 /// variable went out of scope would leak the C closure's context forever.
 struct ListenerState {
-    source: FaceSource,
+    engine: EngineHold,
     watcher: u64,
 }
 
 impl Drop for ListenerState {
     fn drop(&mut self) {
-        self.source.unwatch(self.watcher);
+        wz_capi_port::SessionApi::unwatch_faces(&*self.engine, self.watcher);
+    }
+}
+
+/// What a declare answers when the engine refused its watch: the error zenoh-c
+/// declares on a closed session with, and `Z_EUNAVAILABLE` for an engine that has
+/// no room for another watcher, as the other declares of this ABI answer.
+fn watch_refused(refusal: Refusal) -> ZResult {
+    match refusal {
+        Refusal::Closed => Z_EGENERIC,
+        _ => Z_EUNAVAILABLE,
     }
 }
 
@@ -705,18 +754,8 @@ pub unsafe extern "C" fn z_link_clone(this_: *mut z_owned_link_t, link: *const z
         unsafe { *this_ = z_owned_link_t::null_value() };
         // SAFETY: the caller's contract, delegated.
         if let Some(state) = unsafe { link_state(link) } {
-            let copy = LinkState {
-                src: state.src.clone(),
-                dst: state.dst.clone(),
-                group: state.group.clone(),
-                interfaces: state.interfaces.clone(),
-                mtu: state.mtu,
-                is_streamed: state.is_streamed,
-                reliability: state.reliability,
-                zid: state.zid,
-            };
             // SAFETY: the caller's contract.
-            unsafe { *this_ = owned_link(copy) };
+            unsafe { *this_ = owned_link(state.clone()) };
         }
     });
 }
@@ -801,8 +840,8 @@ pub unsafe extern "C" fn z_link_dst(link: *const z_loaned_link_t, str_out: *mut 
 }
 
 /// Write this link's multicast GROUP (zenoh-c `z_link_group`): the group locator of a group
-/// member's link (open-debt item 913), and the empty string for a unicast link, which has
-/// none.
+/// member's link (open-debt item 913), and the null string for a unicast link, which has none,
+/// as zenoh-c writes it (`src/info.rs` @ `link.group()`).
 ///
 /// # Safety
 /// `link` must be null or live; `str_out` must be null or writable.
@@ -813,18 +852,19 @@ pub unsafe extern "C" fn z_link_group(
 ) {
     guard_val((), || {
         // SAFETY: the caller's contract, delegated.
-        let text = unsafe { link_state(link) }
-            .and_then(|s| s.group.as_deref())
-            .unwrap_or("");
+        let group = unsafe { link_state(link) }.and_then(|s| s.group.as_deref());
         // SAFETY: the caller's contract.
-        unsafe { write_string(str_out, text) };
+        unsafe { write_optional_string(str_out, group) };
     });
 }
 
-/// Write this link's AUTH IDENTIFIER (zenoh-c `z_link_auth_identifier`).
-///
-/// Always empty: wz's auth extension authenticates the handshake but records no
-/// per-link identity string to report back.
+/// Write this link's AUTH IDENTIFIER (zenoh-c `z_link_auth_identifier`): with `link-accessors`,
+/// the common name of the end certificate a `tls/` or `quic/` link's peer presented, as zenoh
+/// names it (`zenoh/src/api/info.rs` @
+/// `LinkAuthId::Tls(Some(s)) | LinkAuthId::Quic(Some(s)) => Some(s.clone()),`). The null string,
+/// as zenoh-c writes a link of none (`src/info.rs` @ `link.auth_identifier()`), for every other
+/// link, for a peer that presented none or a certificate whose subject names none, and for every
+/// link of a build without the switch, which keeps no name.
 ///
 /// # Safety
 /// `link` must be null or live; `str_out` must be null or writable.
@@ -834,9 +874,16 @@ pub unsafe extern "C" fn z_link_auth_identifier(
     str_out: *mut z_owned_string_t,
 ) {
     guard_val((), || {
-        let _ = link;
+        #[cfg(feature = "link-accessors")]
+        // SAFETY: the caller's contract, delegated.
+        let name = unsafe { link_state(link) }.and_then(|s| s.auth_identifier.as_deref());
+        #[cfg(not(feature = "link-accessors"))]
+        let name = {
+            let _ = link;
+            None
+        };
         // SAFETY: the caller's contract.
-        unsafe { write_string(str_out, "") };
+        unsafe { write_optional_string(str_out, name) };
     });
 }
 
@@ -854,8 +901,8 @@ pub unsafe extern "C" fn z_link_interfaces(
             return;
         }
         // SAFETY: the caller's contract, delegated.
-        let names = unsafe { link_state(link) }
-            .map(|s| s.interfaces.clone())
+        let names: Vec<String> = unsafe { link_state(link) }
+            .map(|s| s.interfaces.iter().map(String::from).collect())
             .unwrap_or_default();
         // SAFETY: the caller's contract.
         unsafe { *interfaces_out = crate::string_array::owned_string_array_from(&names) };
@@ -888,7 +935,11 @@ pub unsafe extern "C" fn z_link_mtu(link: *const z_loaned_link_t) -> u16 {
     })
 }
 
-/// This link's reliability, when it has one (zenoh-c `z_link_reliability`).
+/// This link's reliability (zenoh-c `z_link_reliability`), as zenoh-c answers it (`src/info.rs` @
+/// `if let Some(reliability) = link.reliability() {`): on a transport that negotiated QoS, the
+/// class its handshake settled, else what the link's kind delivers, written with `true`; `false`,
+/// nothing written, on a transport that negotiated none (`zenoh/src/api/info.rs` @
+/// `let reliability = if is_qos {`).
 ///
 /// # Safety
 /// `link` must be null or live; `reliability_out` must be null or writable.
@@ -913,11 +964,12 @@ pub unsafe extern "C" fn z_link_reliability(
     })
 }
 
-/// This link's priority band, when one is bound (zenoh-c `z_link_priorities`).
-///
-/// Reports absence: wz binds a band only under multilink + QoS and reads it back
-/// through no public accessor, so there is no range to report. See this module's
-/// header for why that is written as `false` rather than as `0..7`.
+/// This link's priority range (zenoh-c `z_link_priorities`). With `link-accessors`, as zenoh-c
+/// answers it (`src/info.rs` @ `if let Some((min, max)) = link.priorities() {`): on a transport
+/// that negotiated QoS, the band its handshake settled, or every priority from `Control` (0) to
+/// `Background` (7) where it settled none, written to `min_out` and `max_out` with `true`;
+/// `false`, nothing written, on a transport that negotiated none. Without the switch, and for a
+/// null link or a null out, `false` and nothing written.
 ///
 /// # Safety
 /// `link` must be null or live; both outputs must be null or writable.
@@ -928,6 +980,19 @@ pub unsafe extern "C" fn z_link_priorities(
     max_out: *mut u8,
 ) -> bool {
     guard_val(false, || {
+        #[cfg(feature = "link-accessors")]
+        if !min_out.is_null() && !max_out.is_null() {
+            // SAFETY: the caller's contract, delegated.
+            if let Some((min, max)) = unsafe { link_state(link) }.and_then(|s| s.priorities) {
+                // SAFETY: the caller's contract.
+                unsafe {
+                    *min_out = min;
+                    *max_out = max;
+                }
+                return true;
+            }
+        }
+        #[cfg(not(feature = "link-accessors"))]
         let _ = (link, min_out, max_out);
         false
     })
@@ -1912,17 +1977,21 @@ fn deliver_link_event(
     kind: FaceEventKind,
     snapshot: &FaceSnapshot,
 ) {
-    let Ok(held) = closure.closure.lock() else {
+    // A transport closed whole tells no link of its going: upstream's `delete` calls the peer
+    // handler's `closed` alone (`io/zenoh-transport/src/unicast/universal/transport.rs` @
+    // `pub(super) async fn delete(&self) -> ZResult<()> {`),
+    // where a transport lost with its last link tells that link first (`:185-221`).
+    if kind == FaceEventKind::Down && snapshot.closed_whole {
         return;
-    };
+    }
+    let held = closure.closure.lock();
     let Some(call) = held.call else {
         return;
     };
     for link in &snapshot.links {
         let state = LinkEventState {
             loaned: z_loaned_link_t::from_handle(Box::into_raw(Box::new(LinkState::from_snapshot(
-                link,
-                snapshot.zid,
+                link, snapshot,
             ))) as Handle),
             kind: kind_of(kind),
         };
@@ -1947,9 +2016,7 @@ fn deliver_transport_event(
     kind: FaceEventKind,
     snapshot: &FaceSnapshot,
 ) {
-    let Ok(held) = closure.closure.lock() else {
-        return;
-    };
+    let held = closure.closure.lock();
     let Some(call) = held.call else {
         return;
     };
@@ -1968,12 +2035,14 @@ fn deliver_transport_event(
     };
 }
 
-/// The sample kind a face transition reports as.
+/// The sample kind a face transition reports as: an arrival, of a face or of a link that joined
+/// one, a put, a departure a delete.
 #[inline]
 fn kind_of(kind: FaceEventKind) -> z_sample_kind_t {
-    match kind {
-        FaceEventKind::Up => Z_SAMPLE_KIND_PUT,
-        FaceEventKind::Down => Z_SAMPLE_KIND_DELETE,
+    if kind.is_arrival() {
+        Z_SAMPLE_KIND_PUT
+    } else {
+        Z_SAMPLE_KIND_DELETE
     }
 }
 
@@ -2060,7 +2129,7 @@ unsafe fn declare_link_listener(
     let Some(held) = (unsafe { session_handle(session) }) else {
         let mut held = taken;
         held.run_drop();
-        return Err(unsafe { not_a_registry(session) });
+        return Err(Z_ENULL);
     };
     let (history, filter) = if options.is_null() {
         (false, None)
@@ -2074,7 +2143,7 @@ unsafe fn declare_link_listener(
         })
     };
     let closure = Arc::new(EventClosure::new(taken, history));
-    let source = held.face_source();
+    let engine = held.engine();
     let sink = closure.clone();
     // A group member's arrival and departure are TRANSPORT events alone: zenoh's multicast
     // handler announces the member's transport and hands it a peer handler whose link hooks
@@ -2087,22 +2156,26 @@ unsafe fn declare_link_listener(
     // `for link in self.runtime().get_links(transport.as_ref()) {`): a link that comes up between
     // the two is reported, where reading first lost it. What the watch is told meanwhile is held
     // and reported after the history, in order, so a link's going never precedes its report.
-    let watcher = source.watch(FaceEventSink::of_arc(Arc::new(
-        move |kind: FaceEventKind, snapshot: &FaceSnapshot| {
-            if !snapshot.is_multicast && passes(filter, snapshot) {
-                sink.deliver_or_hold(kind, snapshot, deliver_link_event);
-            }
-        },
-    )));
+    let watcher = wz_capi_port::SessionApi::watch_faces(
+        &*engine,
+        FaceEventSink::of_arc(Arc::new(
+            move |kind: FaceEventKind, snapshot: &FaceSnapshot| {
+                if !snapshot.is_multicast && passes(filter, snapshot) {
+                    sink.deliver_or_hold(kind, snapshot, deliver_link_event);
+                }
+            },
+        )),
+    )
+    .map_err(watch_refused)?;
     if history {
-        for snapshot in source.connected() {
+        for snapshot in wz_capi_port::SessionApi::face_snapshots(&*engine) {
             if passes(filter, &snapshot) {
                 deliver_link_event(&closure, FaceEventKind::Up, &snapshot);
             }
         }
         closure.finish_history(deliver_link_event);
     }
-    Ok(Box::into_raw(Box::new(ListenerState { source, watcher })) as Handle)
+    Ok(Box::into_raw(Box::new(ListenerState { engine, watcher })) as Handle)
 }
 
 /// Declare a link-events listener (zenoh-c `z_declare_link_events_listener`).
@@ -2183,34 +2256,44 @@ unsafe fn declare_transport_listener(
     let Some(held) = (unsafe { session_handle(session) }) else {
         let mut held = taken;
         held.run_drop();
-        return Err(unsafe { not_a_registry(session) });
+        return Err(Z_ENULL);
     };
     // SAFETY: the caller's contract.
     let history = !options.is_null() && unsafe { (*options).history };
     let closure = Arc::new(EventClosure::new(taken, history));
-    let source = held.face_source();
+    let engine = held.engine();
     let sink = closure.clone();
     // Installed BEFORE the transports are read, as upstream installs a listener and then reports
     // its history (`zenoh/src/api/session.rs` @
     // `for transport in self.runtime().get_transports() {`): a transport that comes up between the
     // two is reported, where reading first lost it, and one that went there was reported up and
     // never down. What the watch is told meanwhile is held and reported after the history.
-    let watcher = source.watch(FaceEventSink::of_arc(Arc::new(
-        move |kind: FaceEventKind, snapshot: &FaceSnapshot| {
-            if snapshot.is_multicast {
-                sink.deliver_or_hold(kind, &as_announced(snapshot), deliver_transport_event);
-            } else {
-                sink.deliver_or_hold(kind, snapshot, deliver_transport_event);
-            }
-        },
-    )));
+    let watcher = wz_capi_port::SessionApi::watch_faces(
+        &*engine,
+        FaceEventSink::of_arc(Arc::new(
+            move |kind: FaceEventKind, snapshot: &FaceSnapshot| {
+                // A link that joined a transport that stands, or left one, changes no transport:
+                // upstream's transport events listener is told no link
+                // (`zenoh/src/api/connectivity.rs` @ `fn new_link(&self, link: zenoh_link::Link) {`).
+                if !kind.of_face() {
+                    return;
+                }
+                if snapshot.is_multicast {
+                    sink.deliver_or_hold(kind, &as_announced(snapshot), deliver_transport_event);
+                } else {
+                    sink.deliver_or_hold(kind, snapshot, deliver_transport_event);
+                }
+            },
+        )),
+    )
+    .map_err(watch_refused)?;
     if history {
-        for snapshot in source.connected() {
+        for snapshot in wz_capi_port::SessionApi::face_snapshots(&*engine) {
             deliver_transport_event(&closure, FaceEventKind::Up, &snapshot);
         }
         closure.finish_history(deliver_transport_event);
     }
-    Ok(Box::into_raw(Box::new(ListenerState { source, watcher })) as Handle)
+    Ok(Box::into_raw(Box::new(ListenerState { engine, watcher })) as Handle)
 }
 
 /// A group member as zenoh ANNOUNCES it, which is not as zenoh lists it: the announced
@@ -2524,13 +2607,12 @@ pub unsafe extern "C" fn z_info_links(
         let rc = match unsafe { session_handle(session) } {
             Some(handle) => {
                 if let Some(call) = held.call {
-                    for snapshot in handle.face_source().connected() {
+                    for snapshot in wz_capi_port::SessionApi::face_snapshots(handle.engine_ref()) {
                         if !passes(filter, &snapshot) {
                             continue;
                         }
                         for link in &snapshot.links {
-                            let mut owned =
-                                owned_link(LinkState::from_snapshot(link, snapshot.zid));
+                            let mut owned = owned_link(LinkState::from_snapshot(link, &snapshot));
                             // SAFETY: a live owned link this frame built.
                             unsafe {
                                 call((&mut owned as *mut z_owned_link_t).cast(), held.context)
@@ -2543,7 +2625,7 @@ pub unsafe extern "C" fn z_info_links(
                 }
                 Z_OK
             }
-            None => unsafe { not_a_registry(session) },
+            None => Z_ENULL,
         };
         held.run_drop();
         rc
@@ -2568,7 +2650,7 @@ pub unsafe extern "C" fn z_info_transports(
         let rc = match unsafe { session_handle(session) } {
             Some(handle) => {
                 if let Some(call) = held.call {
-                    for snapshot in handle.face_source().connected() {
+                    for snapshot in wz_capi_port::SessionApi::face_snapshots(handle.engine_ref()) {
                         let mut owned = z_owned_transport_t::from_snapshot(&snapshot);
                         // SAFETY: a live owned transport this frame built.
                         unsafe {
@@ -2581,7 +2663,7 @@ pub unsafe extern "C" fn z_info_transports(
                 }
                 Z_OK
             }
-            None => unsafe { not_a_registry(session) },
+            None => Z_ENULL,
         };
         held.run_drop();
         rc
@@ -2598,6 +2680,50 @@ const _: () = {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A unicast transport to the peer `zid`, QoS negotiated on it where `is_qos`, listing no link.
+    fn transport(zid: u8, is_qos: bool) -> FaceSnapshot {
+        FaceSnapshot {
+            zid: [zid; 16],
+            whatami: 1,
+            is_qos,
+            is_multicast: false,
+            is_shm: false,
+            links: wz_session_core::face::FaceLinks::new(),
+            closed_whole: false,
+        }
+    }
+
+    /// The text an owned string holds, `None` for the null string; the string is dropped.
+    fn text_of(mut out: z_owned_string_t) -> Option<String> {
+        let text = (!out.ptr.is_null()).then(|| {
+            // SAFETY: a live owned string of this crate holds `len` bytes at `ptr`.
+            let bytes = unsafe { std::slice::from_raw_parts(out.ptr.cast::<u8>(), out.len) };
+            String::from_utf8(bytes.to_vec()).expect("a text of UTF-8")
+        });
+        let mut moved = z_moved_string_t {
+            _this: std::mem::replace(&mut out, crate::string::null_string()),
+        };
+        // SAFETY: the string is this test's, dropped once.
+        unsafe { crate::string::z_string_drop(&mut moved) };
+        text
+    }
+
+    /// What the string accessor `read` writes of `link`.
+    fn read_text(
+        link: *const z_loaned_link_t,
+        read: unsafe extern "C" fn(*const z_loaned_link_t, *mut z_owned_string_t),
+    ) -> Option<String> {
+        let stale = crate::string::owned_string_from(b"stale");
+        // SAFETY: a bitwise copy the accessor writes over without reading, so the stale text,
+        // which shows that it wrote, is still `stale`'s alone to drop.
+        let mut out = unsafe { std::ptr::read(&stale) };
+        // SAFETY: the out is a local the accessor writes.
+        unsafe { read(link, &mut out) };
+        assert_ne!(out.ptr, stale.ptr, "the accessor writes its out");
+        assert_eq!(text_of(stale).as_deref(), Some("stale"));
+        text_of(out)
+    }
 
     /// A transport built through upstream's own constructor reads back through
     /// every accessor, INCLUDING the two booleans a session never sets.
@@ -2687,20 +2813,23 @@ mod tests {
     /// other dangling.
     #[test]
     fn a_link_answers_its_accessors_and_survives_its_original() {
-        use wz_capi_core::faces::LinkSnapshot;
+        use wz_session_core::face::LinkSnapshot;
         let snapshot = LinkSnapshot {
             cause: wz_session_core::link::LinkCause::UNSTATED,
-            src: "tcp/127.0.0.1:7447".to_owned(),
-            dst: "tcp/127.0.0.1:35000".to_owned(),
-            kind: Some(wz_runtime_tokio::session_glue::LinkKind::Udp),
-            interfaces: Some(vec!["lo".to_owned()]),
+            src: "tcp/127.0.0.1:7447".try_into().expect("a locator"),
+            dst: "tcp/127.0.0.1:35000".try_into().expect("a locator"),
+            kind: Some(wz_session_core::link::LinkKind::Udp),
+            interfaces: wz_session_core::link::InterfaceNames::one(
+                wz_session_core::link::InterfaceBounds::BUILD,
+                "lo",
+            ),
             mtu: 65535,
             group: None,
             cert_common_name: None,
             priorities: None,
             reliable: None,
         };
-        let owned = owned_link(LinkState::from_snapshot(&snapshot, [9u8; 16]));
+        let owned = owned_link(LinkState::from_snapshot(&snapshot, &transport(9, true)));
         assert!(unsafe { z_internal_link_check(&owned) });
 
         let mut clone = z_owned_link_t::null_value();
@@ -2722,10 +2851,18 @@ mod tests {
         let mut reliability = 0;
         assert!(unsafe { z_link_reliability(loaned, &mut reliability) });
         assert_eq!(reliability, Z_RELIABILITY_BEST_EFFORT);
-        // And the honest absence, which upstream's `bool` return is what makes
-        // expressible.
-        let (mut min, mut max) = (0u8, 0u8);
-        assert!(!unsafe { z_link_priorities(loaned, &mut min, &mut max) });
+        // Its transport negotiated QoS and settled no band: every priority with the switch,
+        // which reads them, and none without it.
+        let (mut min, mut max) = (9u8, 9u8);
+        assert_eq!(
+            unsafe { z_link_priorities(loaned, &mut min, &mut max) },
+            cfg!(feature = "link-accessors")
+        );
+        if cfg!(feature = "link-accessors") {
+            assert_eq!((min, max), (0, 7));
+        } else {
+            assert_eq!((min, max), (9, 9), "nothing written");
+        }
 
         let mut moved = z_moved_link_t { _this: clone };
         unsafe { z_link_drop(&mut moved) };
@@ -2742,23 +2879,25 @@ mod tests {
     /// asserts; dropping the multicast half of the filter reds the last assert.
     #[test]
     fn a_group_members_link_reads_as_zenohs_multicast_link() {
-        use wz_capi_core::faces::{GroupLink, LinkSnapshot};
+        use wz_session_core::face::{GroupLink, LinkSnapshot};
         let snapshot = LinkSnapshot {
             cause: wz_session_core::link::LinkCause::UNSTATED,
-            src: "udp/127.0.0.1:40000".to_owned(),
-            dst: "udp/127.0.0.1:40001".to_owned(),
-            kind: Some(wz_runtime_tokio::session_glue::LinkKind::Udp),
+            src: "udp/127.0.0.1:40000".try_into().expect("a locator"),
+            dst: "udp/127.0.0.1:40001".try_into().expect("a locator"),
+            kind: Some(wz_session_core::link::LinkKind::Udp),
             interfaces: None,
             mtu: 0,
             group: Some(GroupLink {
-                locator: "udp/224.0.0.224:7447".to_owned(),
-                endpoint: "udp/224.0.0.224:7447#iface=lo".to_owned(),
+                locator: "udp/224.0.0.224:7447".try_into().expect("a locator"),
+                endpoint: "udp/224.0.0.224:7447#iface=lo"
+                    .try_into()
+                    .expect("a locator"),
             }),
             cert_common_name: None,
             priorities: None,
             reliable: None,
         };
-        let state = LinkState::from_snapshot(&snapshot, [5u8; 16]);
+        let state = LinkState::from_snapshot(&snapshot, &transport(5, false));
         assert_eq!(state.group.as_deref(), Some("udp/224.0.0.224:7447"));
         assert_eq!(state.src, "udp/127.0.0.1:40000");
         assert_eq!(state.dst, "udp/127.0.0.1:40001");
@@ -2773,7 +2912,8 @@ mod tests {
             is_qos: false,
             is_multicast: true,
             is_shm: false,
-            links: vec![snapshot],
+            links: wz_session_core::face::FaceLinks::one(snapshot),
+            closed_whole: false,
         };
         assert!(passes(None, &member));
         assert!(passes(Some(([5u8; 16], true)), &member));
@@ -2797,8 +2937,8 @@ mod tests {
     /// protocol instead of the kind.
     #[test]
     fn the_datagram_link_reports_its_own_axes_to_c_not_its_rule_protocol() {
-        use wz_capi_core::faces::LinkSnapshot;
-        use wz_runtime_tokio::session_glue::LinkKind;
+        use wz_session_core::face::LinkSnapshot;
+        use wz_session_core::link::LinkKind;
         for (kind, streamed, want) in [
             (LinkKind::QuicDatagram, false, Z_RELIABILITY_BEST_EFFORT),
             (LinkKind::Quic, true, Z_RELIABILITY_RELIABLE),
@@ -2810,8 +2950,8 @@ mod tests {
         ] {
             let snapshot = LinkSnapshot {
                 cause: wz_session_core::link::LinkCause::UNSTATED,
-                src: "quic/127.0.0.1:7447".to_owned(),
-                dst: "quic/127.0.0.1:35000".to_owned(),
+                src: "quic/127.0.0.1:7447".try_into().expect("a locator"),
+                dst: "quic/127.0.0.1:35000".try_into().expect("a locator"),
                 kind: Some(kind),
                 interfaces: None,
                 mtu: 1200,
@@ -2820,7 +2960,7 @@ mod tests {
                 priorities: None,
                 reliable: None,
             };
-            let owned = owned_link(LinkState::from_snapshot(&snapshot, [3u8; 16]));
+            let owned = owned_link(LinkState::from_snapshot(&snapshot, &transport(3, true)));
             let loaned = unsafe { z_link_loan(&owned) };
             assert_eq!(
                 unsafe { z_link_is_streamed(loaned) },
@@ -2835,15 +2975,187 @@ mod tests {
         }
     }
 
+    /// A snapshot of a link of `kind` whose peer presented a certificate named `router.example`,
+    /// whose handshake settled the band `6-7`.
+    fn link_of(kind: wz_session_core::link::LinkKind) -> LinkSnapshot {
+        LinkSnapshot {
+            cause: wz_session_core::link::LinkCause::UNSTATED,
+            src: "tls/127.0.0.1:7447".try_into().expect("a locator"),
+            dst: "tls/127.0.0.1:35000".try_into().expect("a locator"),
+            kind: Some(kind),
+            interfaces: None,
+            mtu: 1024,
+            group: None,
+            cert_common_name: wz_session_core::credential_identity::held_common_name(
+                "router.example",
+            )
+            .ok(),
+            priorities: Some((6, 7)),
+            reliable: None,
+        }
+    }
+
+    /// A unicast link writes the null string for its group, which it has none of, and for its auth
+    /// identifier where it has none, as zenoh-c writes both
+    /// (`src/info.rs` @ `.unwrap_or(CStringOwned::gravestone()),`), so `z_internal_string_check`
+    /// reads them absent; a member's link writes its group. Turned red by the empty string written
+    /// for an absent text, which checks as present.
+    #[test]
+    fn an_absent_group_or_auth_identifier_is_the_null_string() {
+        use wz_session_core::face::GroupLink;
+        use wz_session_core::link::LinkKind;
+        let tcp = owned_link(LinkState::from_snapshot(
+            &link_of(LinkKind::Tcp),
+            &transport(2, false),
+        ));
+        let loaned = unsafe { z_link_loan(&tcp) };
+        assert_eq!(
+            read_text(loaned, z_link_group),
+            None,
+            "a unicast link's group"
+        );
+        assert_eq!(
+            read_text(loaned, z_link_auth_identifier),
+            None,
+            "a tcp link has no auth identifier, whatever name its subject holds"
+        );
+        assert_eq!(
+            read_text(loaned, z_link_src).as_deref(),
+            Some("tls/127.0.0.1:7447"),
+            "CONTROL: the reader reads a text that is there"
+        );
+        assert_eq!(read_text(core::ptr::null(), z_link_group), None);
+        let mut moved = z_moved_link_t { _this: tcp };
+        unsafe { z_link_drop(&mut moved) };
+
+        let mut member = link_of(LinkKind::Udp);
+        member.group = Some(GroupLink {
+            locator: "udp/224.0.0.224:7447".try_into().expect("a locator"),
+            endpoint: "udp/224.0.0.224:7447#iface=lo"
+                .try_into()
+                .expect("a locator"),
+        });
+        let member = owned_link(LinkState::from_snapshot(&member, &transport(2, false)));
+        assert_eq!(
+            read_text(unsafe { z_link_loan(&member) }, z_link_group).as_deref(),
+            Some("udp/224.0.0.224:7447")
+        );
+        let mut moved = z_moved_link_t { _this: member };
+        unsafe { z_link_drop(&mut moved) };
+    }
+
+    /// A link of a transport that negotiated no QoS states no reliability, as zenoh-c answers
+    /// (`zenoh/src/api/info.rs` @ `let reliability = if is_qos {`): `false`, nothing written,
+    /// whatever its kind delivers. The CONTROL: the same link of a transport of QoS states what its
+    /// kind delivers, and the class its handshake settled over it. Turned red by a reliability read
+    /// off the kind alone.
+    #[test]
+    fn a_link_of_a_transport_without_qos_states_no_reliability() {
+        use wz_session_core::link::LinkKind;
+        for (kind, want) in [
+            (LinkKind::Tcp, Z_RELIABILITY_RELIABLE),
+            (LinkKind::Udp, Z_RELIABILITY_BEST_EFFORT),
+        ] {
+            let mut link = link_of(kind);
+            for (is_qos, answer) in [(false, None), (true, Some(want))] {
+                let owned = owned_link(LinkState::from_snapshot(&link, &transport(6, is_qos)));
+                let mut reliability = 99;
+                let stated = unsafe { z_link_reliability(z_link_loan(&owned), &mut reliability) };
+                assert_eq!(
+                    stated.then_some(reliability),
+                    answer,
+                    "{kind:?}, QoS {is_qos}"
+                );
+                if !stated {
+                    assert_eq!(reliability, 99, "{kind:?}: nothing written");
+                }
+                let mut moved = z_moved_link_t { _this: owned };
+                unsafe { z_link_drop(&mut moved) };
+            }
+            link.reliable = Some(want == Z_RELIABILITY_BEST_EFFORT);
+            let owned = owned_link(LinkState::from_snapshot(&link, &transport(6, true)));
+            let mut reliability = 99;
+            assert!(unsafe { z_link_reliability(z_link_loan(&owned), &mut reliability) });
+            assert_ne!(
+                reliability, want,
+                "{kind:?}: the settled class over its kind's"
+            );
+            let mut moved = z_moved_link_t { _this: owned };
+            unsafe { z_link_drop(&mut moved) };
+        }
+    }
+
+    /// With `link-accessors` a `tls/` or `quic/` link names the common name of its peer's
+    /// certificate and a link of a transport of QoS the band its handshake settled, as zenoh-c
+    /// answers both (`src/info.rs` @ `link.auth_identifier()`, `link.priorities()`); a link of a
+    /// transport of no QoS states no band, and a clone keeps both. Turned red by a name or a band
+    /// not kept in the link's value, or a band stated without QoS.
+    #[cfg(feature = "link-accessors")]
+    #[test]
+    fn a_secure_link_names_its_peer_and_a_qos_link_its_band() {
+        use wz_session_core::link::LinkKind;
+        for kind in [LinkKind::Tls, LinkKind::Quic, LinkKind::QuicDatagram] {
+            let owned = owned_link(LinkState::from_snapshot(
+                &link_of(kind),
+                &transport(4, true),
+            ));
+            let mut clone = z_owned_link_t::null_value();
+            unsafe { z_link_clone(&mut clone, z_link_loan(&owned)) };
+            let mut moved = z_moved_link_t { _this: owned };
+            unsafe { z_link_drop(&mut moved) };
+            let loaned = unsafe { z_link_loan(&clone) };
+            assert_eq!(
+                read_text(loaned, z_link_auth_identifier).as_deref(),
+                Some("router.example"),
+                "{kind:?}"
+            );
+            let (mut min, mut max) = (9, 9);
+            assert!(unsafe { z_link_priorities(loaned, &mut min, &mut max) });
+            assert_eq!((min, max), (6, 7), "{kind:?}");
+            assert!(!unsafe { z_link_priorities(loaned, core::ptr::null_mut(), &mut max) });
+            let mut moved = z_moved_link_t { _this: clone };
+            unsafe { z_link_drop(&mut moved) };
+        }
+        let owned = owned_link(LinkState::from_snapshot(
+            &link_of(LinkKind::Tls),
+            &transport(4, false),
+        ));
+        let (mut min, mut max) = (9, 9);
+        assert!(!unsafe { z_link_priorities(z_link_loan(&owned), &mut min, &mut max) });
+        assert_eq!((min, max), (9, 9), "nothing written");
+        let mut moved = z_moved_link_t { _this: owned };
+        unsafe { z_link_drop(&mut moved) };
+    }
+
+    /// Without `link-accessors` no link names its peer or states a band, as the build keeps
+    /// neither: the null string and `false`, nothing written, for a `tls/` link of a transport of
+    /// QoS whose snapshot holds both. Turned red by an answer the switch does not carry.
+    #[cfg(not(feature = "link-accessors"))]
+    #[test]
+    fn a_build_without_the_link_accessors_names_no_peer_and_no_band() {
+        use wz_session_core::link::LinkKind;
+        let owned = owned_link(LinkState::from_snapshot(
+            &link_of(LinkKind::Tls),
+            &transport(4, true),
+        ));
+        let loaned = unsafe { z_link_loan(&owned) };
+        assert_eq!(read_text(loaned, z_link_auth_identifier), None);
+        let (mut min, mut max) = (9, 9);
+        assert!(!unsafe { z_link_priorities(loaned, &mut min, &mut max) });
+        assert_eq!((min, max), (9, 9), "nothing written");
+        let mut moved = z_moved_link_t { _this: owned };
+        unsafe { z_link_drop(&mut moved) };
+    }
+
     /// A link event lends the link it is about, and freeing the event frees that
     /// link with it.
     #[test]
     fn a_link_event_lends_its_link() {
-        use wz_capi_core::faces::LinkSnapshot;
+        use wz_session_core::face::LinkSnapshot;
         let snapshot = LinkSnapshot {
             cause: wz_session_core::link::LinkCause::UNSTATED,
-            src: "tcp/a".to_owned(),
-            dst: "tcp/b".to_owned(),
+            src: "tcp/a".try_into().expect("a locator"),
+            dst: "tcp/b".try_into().expect("a locator"),
             kind: None,
             interfaces: None,
             mtu: 1024,
@@ -2854,7 +3166,8 @@ mod tests {
         };
         let state = LinkEventState {
             loaned: z_loaned_link_t::from_handle(Box::into_raw(Box::new(LinkState::from_snapshot(
-                &snapshot, [1u8; 16],
+                &snapshot,
+                &transport(1, false),
             ))) as Handle),
             kind: Z_SAMPLE_KIND_DELETE,
         };
@@ -3005,7 +3318,8 @@ mod tests {
                 is_qos: false,
                 is_multicast: false,
                 is_shm: false,
-                links: Vec::new(),
+                links: wz_session_core::face::FaceLinks::new(),
+                closed_whole: false,
             }
         }
         fn closure() -> z_owned_closure_transport_event_t {
@@ -3039,5 +3353,61 @@ mod tests {
         let control = EventClosure::new(closure(), false);
         control.deliver_or_hold(FaceEventKind::Up, &face(7), deliver_transport_event);
         assert_eq!(*SEEN.lock().unwrap(), [(7, up)]);
+    }
+
+    /// A transport lost with its last link tells the link's going, and one closed whole tells no
+    /// link of it, as upstream's transport does; a face's coming tells its link either way.
+    /// Turned red by a link listener told the links of every face that goes.
+    #[test]
+    fn a_transport_closed_whole_tells_no_link_of_its_going() {
+        use wz_session_core::face::LinkSnapshot;
+        static TOLD: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C" fn record(_: *mut z_loaned_link_event_t, _: *mut c_void) {
+            TOLD.fetch_add(1, Ordering::SeqCst);
+        }
+        let link = LinkSnapshot {
+            cause: wz_session_core::link::LinkCause::UNSTATED,
+            src: "tcp/127.0.0.1:7447".try_into().expect("a locator"),
+            dst: "tcp/127.0.0.1:35000".try_into().expect("a locator"),
+            kind: Some(wz_session_core::link::LinkKind::Tcp),
+            interfaces: None,
+            mtu: 65535,
+            group: None,
+            cert_common_name: None,
+            priorities: None,
+            reliable: None,
+        };
+        let mut face = FaceSnapshot {
+            zid: [3; 16],
+            whatami: 1,
+            is_qos: false,
+            is_multicast: false,
+            is_shm: false,
+            links: wz_session_core::face::FaceLinks::one(link),
+            closed_whole: false,
+        };
+        let listener = EventClosure::new(
+            z_owned_closure_link_event_t {
+                context: std::ptr::null_mut(),
+                call: Some(record),
+                drop: None,
+            },
+            false,
+        );
+        deliver_link_event(&listener, FaceEventKind::Down, &face);
+        assert_eq!(TOLD.load(Ordering::SeqCst), 1, "a lost link is told");
+        face.closed_whole = true;
+        deliver_link_event(&listener, FaceEventKind::Down, &face);
+        assert_eq!(
+            TOLD.load(Ordering::SeqCst),
+            1,
+            "a transport closed whole tells no link"
+        );
+        deliver_link_event(&listener, FaceEventKind::Up, &face);
+        assert_eq!(
+            TOLD.load(Ordering::SeqCst),
+            2,
+            "a coming face tells its link"
+        );
     }
 }

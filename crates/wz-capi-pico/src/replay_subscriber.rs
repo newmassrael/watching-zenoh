@@ -40,7 +40,7 @@
 //!
 //! Milliseconds in 32 bits that wrap, derived from the program's time base given in the options,
 //! which the subscriber holds while it lives, or the library's monotonic clock from the creation
-//! when it gives none (`crate::additional::Clock`). The deadlines are judged by
+//! when it gives none (`crate::door_reads::Clock`). The deadlines are judged by
 //! `zext_replay_subscriber_poll`, which the program calls on its own cadence; the judge is
 //! handed the same reading as the time a sample arrived.
 //!
@@ -71,7 +71,6 @@ use wz_session_core::replay_subscriber::{
 use wz_session_core::session_zid::ZID_MAX;
 
 use crate::abi::{z_loaned_bytes_t, z_loaned_keyexpr_t, z_view_keyexpr_t};
-use crate::additional::{Clock, TimeBaseLoan};
 use crate::closures::{
     zext_closure_replay_sample_call, zext_closure_replay_sample_drop,
     zext_closure_replay_sample_loan, zext_closure_replay_sample_move,
@@ -86,11 +85,13 @@ use crate::decl_watch::{
     zext_undeclare_declaration_listener, ZEXT_DECLARATION_DECLARED, ZEXT_DECLARATION_LOST,
     ZEXT_DECLARATION_UNDECLARED, ZEXT_ENTITY_QUERYABLE,
 };
+use crate::door_reads::{Clock, TimeBaseLoan};
 use crate::e2e::{
     bytes_arg, holds_keys_to_the_gate, keyexpr_text, locked, refused_by_the_key_gate,
     session_facts, utf8_arg, Mutex, ReplayPolicies,
 };
-use crate::e2e_receiver::{take_receiver, to_c, zext_e2e_verdict_t, zext_moved_e2e_receiver_t};
+use crate::e2e_receiver::{take_receiver, zext_moved_e2e_receiver_t};
+use crate::e2e_verdict::{to_c, zext_e2e_verdict_t};
 use crate::ext_interface::{zext_interface_bytes_view, zext_interface_run_in_callback};
 use crate::ffi::{catch, guard_val, guarded};
 use crate::get::{
@@ -100,6 +101,7 @@ use crate::get::{
 };
 use crate::get_end::{zext_get, zext_get_options_default, zext_get_options_t};
 use crate::keyexpr::{z_view_keyexpr_from_substr, z_view_keyexpr_loan};
+use crate::option_defaults::{preset, write_defaults, Defaults};
 use crate::pubsub::{
     z_closure_sample, z_closure_sample_move, z_declare_subscriber, z_loaned_sample_t,
     z_owned_closure_sample_t, z_owned_subscriber_t, z_sample_payload, z_subscriber_move,
@@ -303,8 +305,8 @@ pub struct zext_replay_subscriber_counts_t {
     pub unjoined_pieces: u64,
     /// Declarations of the publishers' queryables the session's watch lost
     /// (`ZEXT_DECLARATION_LOST`): when not zero, the rounds may miss a publisher that appeared, or
-    /// wait on one that went, until the subscriber is made again. Since revision 6, so a struct of
-    /// an older program ends before it.
+    /// wait on one that went, until the subscriber is made again. Since revision
+    /// @abi-revision(replay-declarations-lost), so a struct of an older program ends before it.
     pub declarations_lost: u64,
 }
 
@@ -923,17 +925,24 @@ unsafe fn handle_of<'a>(this_: *const zext_loaned_replay_subscriber_t) -> Option
     Some(&*handle.cast::<Handle>())
 }
 
+/// The defaults [`zext_replay_subscriber_options_default`] writes.
+static SUBSCRIBER_DEFAULTS: Defaults =
+    Defaults::sized::<zext_replay_subscriber_options_t>(crate::option_defaults::image!(&[
+        preset!(zext_replay_subscriber_options_t, depth: usize = 1),
+    ]));
+
 /// Fill in the default subscriber options: no storage, a depth of 1, the querier's bound, stream
 /// 0, the library's clock, and no deadlines (the program states them).
 ///
 /// # Safety
 /// `this_` is null or holds `struct_size` writable bytes, which the defaults go no further than
-/// (`crate::sized_options::write_default`).
+/// (`crate::option_defaults::write_defaults`).
 #[no_mangle]
 pub unsafe extern "C" fn zext_replay_subscriber_options_default(
     this_: *mut zext_replay_subscriber_options_t,
 ) {
-    crate::sized_options::write_default(this_, &zext_replay_subscriber_options_t::default());
+    // SAFETY: the caller's.
+    unsafe { write_defaults(this_.cast(), &SUBSCRIBER_DEFAULTS) };
 }
 
 /// A replay subscriber of `keyexpr` on `session`: it subscribes to the key, watches for the
@@ -1133,9 +1142,7 @@ pub unsafe extern "C" fn zext_replay_subscriber_new(
             drop(callback);
             return declared;
         }
-        let mut watch = zext_owned_declaration_listener_t {
-            _handle: core::ptr::null_mut(),
-        };
+        let mut watch: zext_owned_declaration_listener_t = core::mem::zeroed();
         let mut declaration_closure: zext_owned_closure_declaration_event_t = core::mem::zeroed();
         // The closure door refuses only a null closure.
         zext_closure_declaration_event(
@@ -1346,6 +1353,7 @@ mod tests {
     #[test]
     fn the_options_are_read_and_defaulted_no_further_than_their_size() {
         crate::sized_options::the_default_writes_no_further_than_its_size(
+            &SUBSCRIBER_DEFAULTS,
             &zext_replay_subscriber_options_t::default(),
             |a, b| {
                 (

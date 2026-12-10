@@ -17,11 +17,20 @@ number a deployment tool receives is the one in the file, so the file is what is
 
 ## What is pinned
 
-`EXPECTED` is the declared half, and it is deliberately written HERE and not derived: a pin that
+`EXPECTED` is the declared half, and it is deliberately not derived from the artifact: a pin that
 followed the artifact could not fail. A family's revision moves when an author edits the constant
 and this table in one commit, which is the whole mechanism (`capi_abi_pin.py` and
 `capi_c_abi_pin.py` argue the same for their symbol sets). It pins three things for the default
 build: the family's revision, the exact set of layout keys, and each key's value.
+
+The pico C library's revision is declared in one place already, the register of its ABI
+(`docs/abi/capi-pico/register.toml`), which only a landing moves (`abi_register.py`,
+`docs/design/abi-revision-at-landing.md`); the constant its stamp carries is generated from it. A
+second copy written here could only fall behind it, as it did (9 here while the register stood at
+19). So that family's pinned revision is read from the register: still a number the artifact did
+not supply, so a library built from another tree, or a stamp that stopped carrying the constant,
+fails as before. The capi-c library's revision is its register's too (`docs/abi/capi-c/register.toml`),
+read here through `capi_c_abi_pin.EXPECTED_REVISION`.
 
 ## What must agree
 
@@ -42,6 +51,7 @@ had started passing everything cannot be mistaken for artifacts that are in orde
 
 from __future__ import annotations
 
+import ast
 import ctypes
 import pathlib
 import shutil
@@ -50,36 +60,74 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import abi_register  # noqa: E402  the registers of the C ABIs' numbers
 import capi_c_abi_pin  # noqa: E402
 import elf_facts  # noqa: E402
 
+
+def register_revision() -> int:
+    """The pico C ABI's revision as its register states it: the last revision row's, with the
+    checkout's pending records numbered when `abi_register.py generate` has numbered them."""
+    return abi_register.stated_register(abi_register.ROOT, "capi-pico")["revisions"][-1]["revision"]
+
+
 # The pinned stamp of each family's DEFAULT build. Edit with the family's revision constant, in the
-# same commit:
-#   capi-pico        crates/wz-capi-pico/src/revision.rs      WZ_CAPI_PICO_ABI_REVISION
-#   capi-c           crates/wz-capi-c/src/abi.rs              WZ_CAPI_C_ABI_REVISION
+# same commit, but for capi-pico and capi-c, whose revisions a landing writes into their registers:
+#   capi-pico        docs/abi/capi-pico/register.toml         (read by register_revision)
+#   capi-c           docs/abi/capi-c/register.toml            (read by capi_c_abi_pin)
 #   ap-demo-surface  crates/wz-ap-demo/src/surface.rs         SURFACE_REVISION
 #   declared-node    deploy/host-slot-node/src/bin/declared_node.rs   SURFACE_REVISION
 EXPECTED = {
     "capi-pico": {
-        "revision": 9,
+        "revision": register_revision(),
         "layout": {
             "multi_thread": True,
-            "unstable_api": True,
+            # The default build is zenoh-pico's own, whose config.h leaves Z_FEATURE_UNSTABLE_API
+            # off (deploy/wz-config.toml, the pico ABI's default of each capability).
+            "unstable_api": False,
             "local_subscriber": False,
             "local_queryable": False,
             "admin_space": False,
         },
     },
     "capi-c": {
-        # Read from capi_c_abi_pin.EXPECTED_REVISION, the pin of the header and the export list. The
-        # revision was written by hand in both files and a round moved only one of them (hosted run
-        # 43360452070, C1st: 14 in the artifact, 13 here); one pin cannot fall behind itself.
+        # Read from capi_c_abi_pin.EXPECTED_REVISION, the pin of the header and the export list,
+        # which reads the register of the library's ABI; a second copy here fell behind it once (14
+        # in the artifact, 13 here), and one pin cannot fall behind itself.
         "revision": capi_c_abi_pin.EXPECTED_REVISION,
         "layout": {"unstable_api": True, "shared_memory": False},
     },
     "ap-demo-surface": {"revision": 1, "layout": {}},
     "declared-node": {"revision": 1, "layout": {}},
 }
+
+
+def pinned_layouts(text: str) -> dict[str, dict]:
+    """The layout `EXPECTED` pins for each family, read from the text of this file at any revision:
+    `capi_abi_baseline_gate.py` judges a change of the pico ABI's default build by it against the
+    stamp the last written baselines record, so the pin is kept here alone and read the same way
+    at any revision. A family whose
+    layout is not written as a literal, and a text with no `EXPECTED`, pins none."""
+    try:
+        body = ast.parse(text).body
+    except SyntaxError:
+        return {}
+    for node in body:
+        if not (isinstance(node, ast.Assign) and isinstance(node.value, ast.Dict)
+                and any(isinstance(t, ast.Name) and t.id == "EXPECTED" for t in node.targets)):
+            continue
+        out = {}
+        for family, pin in zip(node.value.keys, node.value.values):
+            if not (isinstance(family, ast.Constant) and isinstance(pin, ast.Dict)):
+                continue
+            for key, value in zip(pin.keys, pin.values):
+                if isinstance(key, ast.Constant) and key.value == "layout":
+                    try:
+                        out[family.value] = ast.literal_eval(value)
+                    except ValueError:
+                        pass
+        return out
+    return {}
 
 # The profiles each family is built under. `capi-nostd` is the one profile that builds the pico C
 # library without `std` (it does not unwind).
@@ -344,6 +392,14 @@ def selftest() -> int:
     expect("a door is named for a family that is not pinned", set(DOORS) <= set(EXPECTED))
     expect("a pinned revision is not a non-negative integer",
            all(isinstance(v["revision"], int) and v["revision"] >= 0 for v in EXPECTED.values()))
+    expect("the layouts read off this file's text are not the pin",
+           pinned_layouts(pathlib.Path(__file__).read_text(encoding="utf-8"))
+           == {family: pin["layout"] for family, pin in EXPECTED.items()})
+    expect("a text with no EXPECTED, or one that is no Python, pins a layout",
+           pinned_layouts("LAYOUT = {}\n") == {} and pinned_layouts("EXPECTED = {\n") == {})
+    expect("a layout that is no literal is read as a pin",
+           pinned_layouts('EXPECTED = {"a": {"layout": f()}, "b": {"layout": {"k": True}}}\n')
+           == {"b": {"k": True}})
 
     print("abi-stamp-gate: selftest OK")
     return 0

@@ -4,15 +4,23 @@
 //! `census-arm-gate`: a census arm of `DroppedFrameCensus::absorb` is gated like its
 //! `InboundFrame` variant, less what the `passive_messages` module gate already supplies.
 //!
-//! The port of `scripts/lib/census_arm_gate_lint.py`, whose docstring states the coupling, why
-//! it is three places and not two, and why a static scan and not a build. Its output is that
-//! script's, byte for byte.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh census_arm_gate_lint`.
+//! It is the port of the script of the same name, whose output it gave byte for byte; that script
+//! is deleted, and the rule is this file's.
+//!
+//! # The rule
+//!
+//! A census arm of `DroppedFrameCensus::absorb` (`passive_messages.rs`) is gated like its
+//! `InboundFrame` variant (`inbound.rs`), less the features the `passive_messages` module gate
+//! already supplies: an arm needs its own `#[cfg]` exactly when its variant's feature is one the
+//! module gate does not supply. The invariant is a statement about the gates themselves, so it is
+//! read from them rather than found by a build that happens to turn the feature off.
 //!
 //! The script reads no argument and has no `--selftest`: whatever its argv, it runs the check.
 //! So this gate's `main` runs the check for any argv, and its `selftest` is the check too; the
 //! rules are driven over fixtures by the cargo tests below.
 //!
-//! Deliberate differences:
+//! # Differences from the script
 //!
 //! 1. A file that is not UTF-8 is read with its invalid bytes replaced, where the script ends
 //!    with a traceback; a corpus that cannot be read ends with
@@ -24,8 +32,20 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::text::py_str;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[
+        "crates/wz-session-core/src/inbound.rs",
+        "crates/wz-session-core/src/lib.rs",
+        "crates/wz-session-core/src/passive_messages.rs",
+    ],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 const INBOUND: &str = "crates/wz-session-core/src/inbound.rs";
 const CENSUS: &str = "crates/wz-session-core/src/passive_messages.rs";
@@ -202,8 +222,16 @@ pub struct CensusArmGateLint;
 pub const GATE: &dyn Gate = &CensusArmGateLint;
 
 impl Gate for CensusArmGateLint {
-    fn python(&self) -> &'static str {
-        "scripts/lib/census_arm_gate_lint.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify census_arm_gate_lint")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -228,6 +256,12 @@ impl Gate for CensusArmGateLint {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "census_arm_gate_lint");
+    }
 
     const LIB_TEXT: &str = "#[cfg(all(feature = \"alloc\", feature = \"codec-frame\"))]\n\
                             pub mod passive_messages;\n";

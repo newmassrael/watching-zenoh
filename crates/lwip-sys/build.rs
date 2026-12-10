@@ -310,6 +310,8 @@ fn main() {
         .allowlist_function("tcp_close")
         .allowlist_function("tcp_abort")
         .allowlist_function("wz_lwip_tcp_sndbuf")
+        .allowlist_function("wz_lwip_tcp_write_room")
+        .allowlist_function("wz_lwip_tcp_tmr_interval")
         .allowlist_function("wz_lwip_tcp_window")
         .allowlist_function("wz_lwip_tcp_local_port")
         .allowlist_function("wz_lwip_tcp_remote_ip")
@@ -371,6 +373,9 @@ fn main() {
         .allowlist_function("wz_ethif_remove_all")
         // R2841 — a link's routed source address and bound port (`shim.c`).
         .allowlist_function("wz_lwip_route_src")
+        // The names of the netifs that hold an address, and the room a name takes (`shim.c`).
+        .allowlist_function("wz_lwip_netif_name_of")
+        .allowlist_var("NETIF_NAMESIZE")
         .allowlist_function("wz_lwip_udp_local_port")
         // ARCHITECTURE section 9.1 -- a pbuf over one transmit pool slot.
         .allowlist_function("wz_lwip_tx_slot_capacity")

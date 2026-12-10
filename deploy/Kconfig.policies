@@ -6,7 +6,7 @@
 
 menu "wz policies"
 
-comment "Each policy is behaviour beyond upstream; the default of every one is upstream's."
+comment "Each policy is behaviour beyond upstream; the default of every one is zenoh-pico's own."
 
 config WZ_POLICY_RUN_TIME_SELECTION
 	def_bool WZ_CAP_CONFIG_POLICY
@@ -94,7 +94,7 @@ config WZ_POLICY_TX_NO_PROGRESS_DEADLINE_ALLOWS_ON
 
 config WZ_POLICY_TX_EXPIRY_KEEPS_SESSION
 	bool "tx-expiry-keeps-session"
-	default n
+	default y
 	help
 	  What happens when a blocking message finds no room within its deadline. Off,
 	  the session is closed as unresponsive and the send reports success. On, the
@@ -197,7 +197,9 @@ config WZ_POLICY_MULTICAST_LINK_REQUIRES_IFACE
 	  exists, and so is a link whose iface key this build cannot honour, so a node
 	  never joins a group or sends to it on an interface nobody named. The refusal
 	  is an invalid-input error from the link's open. Scouting is not a link and is
-	  not refused. Only the tokio engine reads this policy.
+	  not refused. The tokio engine reads this policy, and so does the cooperative
+	  engine for a group it joins on the host's sockets; a group an image joins on its
+	  own stack does not read it.
 	  Upstream: Opens a multicast link whose locator names no interface on the first
 	  interface that can carry multicast, or on the kernel's choice when the host
 	  has none, so the link may sit on an interface nobody chose.
@@ -1305,7 +1307,7 @@ config WZ_POLICY_HANDSHAKE_STRAY_MESSAGE_ALLOWS_IGNORE_AND_REPLAY
 
 choice WZ_POLICY_HANDSHAKE_COOKIE
 	prompt "handshake-cookie"
-	default WZ_POLICY_HANDSHAKE_COOKIE_STATELESS
+	default WZ_POLICY_HANDSHAKE_COOKIE_FIXED
 	help
 	  What cookie a node puts in the InitAck of a link it accepts, and what it takes
 	  back. `stateless` is upstream's: the cookie carries what the acceptor
@@ -1514,6 +1516,88 @@ config WZ_POLICY_WRITE_FILTER_SCOPE_ALLOWS_OFF
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+config WZ_POLICY_QUERIER_MATCHING_INCLUDES
+	bool "querier-matching-includes"
+	default n
+	help
+	  Which queryables of a peer a matching status read by key, or a matching
+	  listener declared on a key, counts for a querier. Off, as zenoh-pico, a
+	  queryable whose key meets the querier's counts, and for a querier that asks for
+	  complete queryables only a complete one whose key includes the querier's. On,
+	  as zenoh's and zenoh-c's sessions, only a queryable whose key includes the
+	  querier's counts, complete or not, so a narrower queryable that answers part of
+	  the key does not. Where a get is sent is the same under either value, and so is
+	  the status a querier reads off its own write filter. The cooperative engine
+	  reads the policy; on the tokio engine each ABI's own functions fix the rule,
+	  zenoh-pico's the first and zenoh's and zenoh-c's the second.
+	  Upstream: zenoh-pico counts a peer's queryable toward a querier's matching
+	  status when the peer declared it in answer to the querier's Interest on its
+	  key, which a queryable whose key meets the querier's is, a complete one only
+	  where the querier asks for complete ones
+	  (`vendor/zenoh-pico/src/net/filtering.c` @ `(!ctx->is_complete ||`).
+
+config WZ_POLICY_QUERIER_MATCHING_INCLUDES_ALLOWS_OFF
+	bool "querier-matching-includes allows off" if WZ_POLICY_QUERIER_MATCHING_INCLUDES
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_QUERIER_MATCHING_INCLUDES_ALLOWS_ON
+	bool "querier-matching-includes allows on" if !WZ_POLICY_QUERIER_MATCHING_INCLUDES
+	default y
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+choice WZ_POLICY_AGGREGATE_FILTER_MATCH
+	prompt "aggregate-filter-match"
+	default WZ_POLICY_AGGREGATE_FILTER_MATCH_EQUALS
+	help
+	  Which of its peers' declarations open a write filter that asked them for an
+	  aggregated answer, as the publisher and the querier of a zenoh-pico client ask.
+	  `intersects`: every declaration whose key meets the filter's, as a filter that
+	  asks no aggregated answer counts them, so a peer that declares a wider key and
+	  answers no Interest opens it; an answer a router aggregated for another filter
+	  of the session whose key meets this one's opens it too. `equals`, as
+	  zenoh-pico reads a router's answer: of a peer that answers the session's
+	  Interests, only a declaration on the filter's own key, which is the key a
+	  router's aggregated answer names; a peer that answers no Interest aggregates
+	  nothing, so each declaration it pushes opens the filter where its key meets
+	  the filter's, where zenoh-pico's filter stays closed and holds every write
+	  back. A filter that asks no aggregated answer is counted the same under
+	  either value.
+	  Upstream: zenoh asks its peers for no aggregated answer: a publisher's and a
+	  querier's Interest are never aggregate (`zenoh/src/api/session.rs` @
+	  `options: InterestOptions::KEYEXPRS + InterestOptions::SUBSCRIBERS,`), so a
+	  declaration counts for an entity wherever its key meets the entity's.
+
+config WZ_POLICY_AGGREGATE_FILTER_MATCH_INTERSECTS
+	bool "intersects"
+
+config WZ_POLICY_AGGREGATE_FILTER_MATCH_EQUALS
+	bool "equals"
+
+endchoice
+
+config WZ_POLICY_AGGREGATE_FILTER_MATCH_ALLOWS_INTERSECTS
+	bool "aggregate-filter-match allows intersects" if !WZ_POLICY_AGGREGATE_FILTER_MATCH_INTERSECTS
+	default y
+	help
+	  Whether `intersects` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_AGGREGATE_FILTER_MATCH_ALLOWS_EQUALS
+	bool "aggregate-filter-match allows equals" if !WZ_POLICY_AGGREGATE_FILTER_MATCH_EQUALS
+	default y
+	help
+	  Whether `equals` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 config WZ_POLICY_MULTICAST_DECLARATIONS
 	bool "multicast-declarations"
 	default y if !WZ_POLICY_RUN_TIME_SELECTION
@@ -1551,6 +1635,7 @@ config WZ_POLICY_MULTICAST_DECLARATIONS_ALLOWS_ON
 
 config WZ_POLICY_LOCAL_SUBSCRIBER
 	bool "local-subscriber"
+	default y if WZ_CAP_LOCALITY_OPTIONS_SUB
 	default y if !WZ_POLICY_RUN_TIME_SELECTION
 	depends on WZ_CAP_LOCAL_SUBSCRIBER
 	help
@@ -1560,7 +1645,9 @@ config WZ_POLICY_LOCAL_SUBSCRIBER
 	  also reach the session's own subscribers whose origin admits them, inside the
 	  call and on the caller's thread, and the write filter and matching status count
 	  those subscribers, as zenoh's and zenoh-c's sessions do. A build without the
-	  local-subscriber capability has only off.
+	  local-subscriber capability has only off. A build with locality-options-sub
+	  states zenoh-pico's local subscriber switch in its header, so its sessions open
+	  with it on, as zenoh-pico's built with that switch.
 	  Upstream: zenoh-pico's default build delivers a session's own put and delete
 	  to no subscriber of that session
 	  (`vendor/zenoh-pico/cmake/feature_config.cmake` @
@@ -1585,6 +1672,7 @@ config WZ_POLICY_LOCAL_SUBSCRIBER_ALLOWS_ON
 
 config WZ_POLICY_LOCAL_QUERYABLE
 	bool "local-queryable"
+	default y if WZ_CAP_LOCALITY_OPTIONS_QUERY
 	default y if !WZ_POLICY_RUN_TIME_SELECTION
 	depends on WZ_CAP_LOCAL_QUERYABLE
 	help
@@ -1594,7 +1682,9 @@ config WZ_POLICY_LOCAL_QUERYABLE
 	  get is also answered by the session's own queryables whose origin admits it,
 	  inside the call and on the caller's thread, and the write filter and matching
 	  status count those queryables, as zenoh's and zenoh-c's sessions do. A build
-	  without the local-queryable capability has only off.
+	  without the local-queryable capability has only off. A build with
+	  locality-options-query states zenoh-pico's local queryable switch in its
+	  header, so its sessions open with it on, as zenoh-pico's built with that switch.
 	  Upstream: zenoh-pico's default build asks a session's own get of no queryable
 	  of that session (`vendor/zenoh-pico/cmake/feature_config.cmake` @
 	  `set(Z_FEATURE_LOCAL_QUERYABLE 0`).
@@ -1882,14 +1972,13 @@ config WZ_POLICY_TX_FRAGMENT_CREDIT
 	default y if !WZ_POLICY_RUN_TIME_SELECTION
 	depends on WZ_CAP_TX_FRAGMENT_CREDIT
 	help
-	  Whether a session holds a budget of fragments and tells a peer that a chain was
-	  cut. Off, as zenoh-pico, a chain is never cut for want of credit, and one its
-	  link cuts ends where it was cut. On, a chain draws on the session's fragment
-	  budget, and a chain cut once some of it left is ended by a stop fragment the
-	  peer reads. A build without the tx-fragment-credit capability has only off.
-	  Upstream: zenoh-pico's chain of fragments draws on no budget and ends at the
-	  fragment whose write failed, with no fragment that tells the peer the chain
-	  was cut.
+	  Whether a session holds a budget of fragments. Off, as zenoh-pico, a chain is
+	  never cut for want of credit. On, a chain draws on the session's fragment
+	  budget, and one the budget cuts once some of it left is ended by a stop
+	  fragment the peer reads, as every chain its link cuts is in a build with the
+	  tx-fragment-credit capability, whatever this policy says. A build without the
+	  capability has only off.
+	  Upstream: zenoh-pico's chain of fragments draws on no budget.
 
 config WZ_POLICY_TX_FRAGMENT_CREDIT_ALLOWS_OFF
 	bool "tx-fragment-credit allows off" if WZ_POLICY_TX_FRAGMENT_CREDIT
@@ -1949,8 +2038,7 @@ config WZ_POLICY_DIAL_IN_FLIGHT
 	  open or the redial for as long. On, the connect is begun without waiting and
 	  asked at each later step, and a connect refused once under way passes to the
 	  next address its host resolved to. A build without the dial-in-flight
-	  capability has only off. A library on the tokio engine has only on: its dials
-	  connect on tasks of their own.
+	  capability has only off.
 	  Upstream: zenoh-pico's open connects and waits in one call, walking the
 	  resolver's addresses there.
 
@@ -1982,9 +2070,7 @@ config WZ_POLICY_DIAL_ADDRESS_READER
 	  no address in is refused as a host it answers none for. On, an address is read
 	  by wz's own reader, held to zenoh's grammar of a socket address, and the
 	  resolver is handed names alone, a name being a text whose last label opens with
-	  a letter. A build without the dial-address-reader capability has only off. A
-	  library on the tokio engine has only on: its dials read the address an endpoint
-	  writes with the engine's own reader of locators.
+	  a letter. A build without the dial-address-reader capability has only off.
 	  Upstream: zenoh-pico hands every endpoint's host to getaddrinfo, an address as
 	  well as a name, so an address is read by the C library's grammar.
 
@@ -2076,6 +2162,142 @@ config WZ_POLICY_INTEREST_ANSWER_ALLOWS_ON
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+config WZ_POLICY_LOOKUP_AFTER_LOSS
+	bool "lookup-after-loss"
+	default y
+	help
+	  What a client that states no endpoint and found its node by scouting does once
+	  it loses that node. Off, as upstream, it stays open without a node and looks
+	  for none. On, it scouts again as its open did and opens a link to the first
+	  node that answers, which may be another node than the one it lost; a locator
+	  it reached before is not dialled again for its own sake, so a node that moved
+	  is found where it answers now. The open's own lookup is the same either way.
+	  Only the cooperative engine looks again, as the first dial of the walk its
+	  session starts again after the loss, over sockets its arena holds.
+	  Upstream: A client that found its node by scouting does not look for one again
+	  once it loses it: a lost session is dialled again only at the endpoints the
+	  config connects to (`zenoh/src/net/runtime/orchestrator.rs` @
+	  `pub(super) fn closed_session(session: &RuntimeSession) {`), so a client that
+	  states none stays without a node.
+
+config WZ_POLICY_LOOKUP_AFTER_LOSS_ALLOWS_OFF
+	bool "lookup-after-loss allows off" if WZ_POLICY_LOOKUP_AFTER_LOSS
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_LOOKUP_AFTER_LOSS_ALLOWS_ON
+	bool "lookup-after-loss allows on" if !WZ_POLICY_LOOKUP_AFTER_LOSS
+	default y
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_LISTEN_IN_BACKGROUND
+	bool "listen-in-background"
+	default y if !WZ_POLICY_RUN_TIME_SELECTION
+	depends on WZ_CAP_LISTEN_IN_BACKGROUND
+	help
+	  Whether the open waits for a listen locator it does not require. Off, as
+	  zenoh-pico's open, the locator is retried in the call for as long as its retry
+	  lasts, and an open left with nothing to listen on, dial or join fails. On, it is
+	  tried once and the open goes on: one the network refuses is listened on again
+	  behind the open at the pace of its retry, and a locator it could not listen on
+	  fails no open, as zenoh's and zenoh-c's opens add such a listener on a task of
+	  their own; a peer or a router left with nothing to open starts alone, as theirs
+	  do. A locator the open requires is waited for either way. A build without
+	  the listen-in-background capability has only off.
+	  Upstream: zenoh-pico's open retries a listen locator in the call and fails
+	  when it is left with nothing to open (`vendor/zenoh-pico/src/net/session.c` @
+	  `_Z_ERROR("Failed to establish primary transport via listen or connect locators");`).
+
+config WZ_POLICY_LISTEN_IN_BACKGROUND_ALLOWS_OFF
+	bool "listen-in-background allows off" if WZ_POLICY_LISTEN_IN_BACKGROUND
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_LISTEN_IN_BACKGROUND_ALLOWS_ON
+	bool "listen-in-background allows on" if !WZ_POLICY_LISTEN_IN_BACKGROUND
+	default y
+	depends on WZ_CAP_LISTEN_IN_BACKGROUND
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_ACCEPT_PENDING_CLOSE
+	bool "accept-pending-close"
+	default y if !WZ_POLICY_RUN_TIME_SELECTION
+	depends on WZ_CAP_ACCEPT_PENDING_CLOSE
+	help
+	  What becomes of a connection that arrives while as many handshakes are under way
+	  as accept_pending admits. Off, as zenoh-pico's accept task, it waits on its port,
+	  neither taken nor closed, until a handshake ends. On, it is taken and closed at
+	  once, as zenoh's and zenoh-c's sessions close it. A build without the
+	  accept-pending-close capability has only off.
+	  Upstream: zenoh-pico's accept task takes no connection while it runs the
+	  handshake of the one it took
+	  (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
+	  `ret = _z_unicast_handshake_listen(&param, ztu->_common._link,`).
+
+config WZ_POLICY_ACCEPT_PENDING_CLOSE_ALLOWS_OFF
+	bool "accept-pending-close allows off" if WZ_POLICY_ACCEPT_PENDING_CLOSE
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_ACCEPT_PENDING_CLOSE_ALLOWS_ON
+	bool "accept-pending-close allows on" if !WZ_POLICY_ACCEPT_PENDING_CLOSE
+	default y
+	depends on WZ_CAP_ACCEPT_PENDING_CLOSE
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_CONCURRENT_READS
+	bool "concurrent-reads"
+	default y if !WZ_POLICY_RUN_TIME_SELECTION
+	depends on WZ_CAP_CONCURRENT_READS
+	help
+	  Whether reads of the session from several threads lead and follow each other. Off,
+	  as zenoh-pico runs one read task a session, the session has one reader: the read
+	  task, its threads all, for its whole run, or one read of the program's at a time;
+	  a read of the program's beside it reads nothing and answers at once, and the read
+	  task begins its run once a read of the program's under way has returned. On, each
+	  read waits for the reader's seat, leads a pass, claims the faces with input and
+	  reads them while the next read leads, so faces are read in parallel, each by one
+	  thread at a time. A build without the concurrent-reads capability has only off.
+	  Upstream: zenoh-pico runs one read task a session and reads its transport's
+	  buffer under no lock (`vendor/zenoh-pico/src/transport/unicast/read.c` @
+	  `z_result_t _zp_unicast_read(`), so a program's read beside the task is the
+	  program's to order.
+
+config WZ_POLICY_CONCURRENT_READS_ALLOWS_OFF
+	bool "concurrent-reads allows off" if WZ_POLICY_CONCURRENT_READS
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_CONCURRENT_READS_ALLOWS_ON
+	bool "concurrent-reads allows on" if !WZ_POLICY_CONCURRENT_READS
+	default y
+	depends on WZ_CAP_CONCURRENT_READS
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 config WZ_POLICY_QUERY_REPLIES_WITH_FINAL
 	bool "query-replies-with-final"
 	default y if !WZ_POLICY_RUN_TIME_SELECTION
@@ -2085,8 +2307,7 @@ config WZ_POLICY_QUERY_REPLIES_WITH_FINAL
 	  Off, as zenoh-pico, each reply leaves as its callback makes it and the Final
 	  after the callbacks, possibly in a later frame. On, the replies wait in the
 	  face's open frame and leave with the Final in one send. A build without the
-	  query-replies-with-final capability has only off. A library on the tokio engine
-	  has only off: it holds no reply for the Final.
+	  query-replies-with-final capability has only off.
 	  Upstream: zenoh-pico sends each reply as its queryable's callback makes it and
 	  the Final after the callbacks, each a send of its own.
 
@@ -2102,6 +2323,43 @@ config WZ_POLICY_QUERY_REPLIES_WITH_FINAL_ALLOWS_ON
 	bool "query-replies-with-final allows on" if !WZ_POLICY_QUERY_REPLIES_WITH_FINAL
 	default y
 	depends on WZ_CAP_QUERY_REPLIES_WITH_FINAL
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_REASSEMBLY_ROUTER
+	bool "reassembly-router"
+	default y if !WZ_POLICY_RUN_TIME_SELECTION
+	depends on WZ_CAP_REASSEMBLY_ROUTER
+	help
+	  Where a session's links rejoin their fragmented messages. Off, as zenoh-pico,
+	  each link rejoins its messages in one buffer for each reliability, claimed of
+	  the session's chain buffers at a message's first fragment, with no quota and no
+	  deadline, and a first fragment that finds none free closes the session; a
+	  group's members rejoin theirs in buffers of their own in the group's row. On,
+	  each face's reassembly Router rejoins them: the session's chain buffers shared
+	  by its faces, a quota of chains a face, a deadline a chain, and a reliable first
+	  fragment that finds no buffer free left unread on its link until one is given
+	  back. A build without the reassembly-router capability has only off.
+	  Upstream: zenoh-pico rejoins a peer's fragmented messages in one buffer for
+	  each reliability, allocated at a message's first fragment, with no quota, no
+	  deadline and no wait for a buffer, and drops the peer whose buffer it cannot
+	  allocate (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+	  `static z_result_t _z_unicast_handle_fragment_inner(`).
+
+config WZ_POLICY_REASSEMBLY_ROUTER_ALLOWS_OFF
+	bool "reassembly-router allows off" if WZ_POLICY_REASSEMBLY_ROUTER
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_REASSEMBLY_ROUTER_ALLOWS_ON
+	bool "reassembly-router allows on" if !WZ_POLICY_REASSEMBLY_ROUTER
+	default y
+	depends on WZ_CAP_REASSEMBLY_ROUTER
 	help
 	  Whether `on` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
@@ -2139,6 +2397,43 @@ config WZ_POLICY_MULTICAST_SEND_HOLD_ALLOWS_ON
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+config WZ_POLICY_GOVERN_MULTICAST
+	bool "govern-multicast"
+	default y if !WZ_POLICY_RUN_TIME_SELECTION
+	depends on WZ_CAP_ACCESS_ACL_MULTICAST
+	help
+	  Whether the session's traffic policy holds its multicast groups too. Off, as
+	  upstream, a group's records are handed unjudged and what the session sends to a
+	  group asks no rule. On, the access control, the rate and size limits and the
+	  QoS overwrite judge a group's traffic in both directions, with the link the
+	  group runs over as its subject: its protocol, and the interface its iface key
+	  names. A rule scoped by a zid, a user or a certificate never matches a group,
+	  whose members are not authenticated. A node refuses to open with it on and a
+	  group until its router holds group faces. A build without the
+	  access-acl-multicast capability has only off.
+	  Upstream: Installs no access control, downsampling, low-pass or QoS overwrite
+	  on a multicast group, in either direction
+	  (`zenoh/src/net/routing/interceptor/access_control.rs` @
+	  `fn new_transport_multicast`), so a policy written for a node's unicast
+	  sessions leaves its groups alone.
+
+config WZ_POLICY_GOVERN_MULTICAST_ALLOWS_OFF
+	bool "govern-multicast allows off" if WZ_POLICY_GOVERN_MULTICAST
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_GOVERN_MULTICAST_ALLOWS_ON
+	bool "govern-multicast allows on" if !WZ_POLICY_GOVERN_MULTICAST
+	default y
+	depends on WZ_CAP_ACCESS_ACL_MULTICAST
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 config WZ_POLICY_LINK_ADMISSION
 	bool "link-admission"
 	default y if !WZ_POLICY_RUN_TIME_SELECTION
@@ -2146,9 +2441,11 @@ config WZ_POLICY_LINK_ADMISSION
 	help
 	  How many links a session keeps to one remote node. Off, as zenoh-pico's peer,
 	  every link that ends its handshake is a face of its own, so two nodes that dial
-	  each other hold two faces. On, each link is asked about in its handshake, and a
-	  second link to a node the session holds is refused with MAX_LINKS, one link
-	  being kept at both ends as the link-tie-order policy decides. A build without
+	  each other hold two faces. On, as zenoh's and zenoh-c's sessions hold one
+	  transport to a node, each link is asked about in its handshake, and a second
+	  link to a node the session holds is refused with MAX_LINKS: of two links that
+	  went the same way the first up is kept, and of two nodes that dialled each other
+	  the link the link-tie-order policy names is kept at both ends. A build without
 	  the link-admission capability has only off.
 	  Upstream: Each link zenoh-pico's peer accepts or dials is a peer of its own
 	  (`vendor/zenoh-pico/src/transport/peer.c` @
@@ -2271,6 +2568,392 @@ config WZ_POLICY_OUTBOUND_KEY_CANON_ALLOWS_ON
 	depends on WZ_CAP_OUTBOUND_KEY_CANON
 	help
 	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_TLS_MATERIAL_AT_LINK
+	bool "tls-material-at-link"
+	default y if !WZ_POLICY_RUN_TIME_SELECTION
+	depends on WZ_CAP_TLS_MATERIAL_AT_LINK
+	help
+	  When the certificate files of the tls/ and quic/ links are read. Off, the open
+	  reads every file the config names, and a file it cannot read fails the open,
+	  whichever link would have used it. On, as zenoh, a file is read where its link
+	  is made: a listener's files fail the open where the listener is required to be
+	  added, in zenoh's words, and a dial's files fail that dial alone, so a peer
+	  whose roots cannot be read opens and its tls/ dials are refused. A file that is
+	  read and holds what no channel can be made of fails the open either way. A
+	  build without the tls-material-at-link capability has only off.
+	  Upstream: zenoh reads a TLS link's files as it makes the link: a listener's as
+	  it is added, failing the open where the listener must be added
+	  (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @
+	  `let tls_server_config = TlsServerConfig::new(&epconf)`), a dial's as it
+	  dials, failing that dial alone (`io/zenoh-links/zenoh-link-tls/src/unicast.rs`
+	  @ `let client_config = TlsClientConfig::new(&epconf)`).
+
+config WZ_POLICY_TLS_MATERIAL_AT_LINK_ALLOWS_OFF
+	bool "tls-material-at-link allows off" if WZ_POLICY_TLS_MATERIAL_AT_LINK
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_TLS_MATERIAL_AT_LINK_ALLOWS_ON
+	bool "tls-material-at-link allows on" if !WZ_POLICY_TLS_MATERIAL_AT_LINK
+	default y
+	depends on WZ_CAP_TLS_MATERIAL_AT_LINK
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED
+	bool "tls-empty-roots-refused"
+	default y if !WZ_POLICY_RUN_TIME_SELECTION
+	depends on WZ_CAP_TLS_EMPTY_ROOTS_REFUSED
+	help
+	  Whether a dial refuses roots that hold no certificate: a root_ca_certificate
+	  file, or its base64 form, with no PEM certificate in it. Off, as zenoh, such a
+	  dial verifies the server against the public authorities alone, as one whose
+	  config names no roots does. On, as zenoh-pico, each such dial is refused: roots
+	  named and none got are taken for a mistake. A listener under mutual TLS refuses
+	  such roots either way, as it has nothing to verify a client by. A build
+	  without the tls-empty-roots-refused capability has only off.
+	  Upstream: zenoh's dial verifies a server against the public authorities and
+	  the certificates its roots hold, so roots that hold none leave it the public
+	  authorities alone (`io/zenoh-links/zenoh-link-tls/src/utils.rs` @
+	  `roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),`).
+
+config WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED_ALLOWS_OFF
+	bool "tls-empty-roots-refused allows off" if WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED_ALLOWS_ON
+	bool "tls-empty-roots-refused allows on" if !WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED
+	default y
+	depends on WZ_CAP_TLS_EMPTY_ROOTS_REFUSED
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+choice WZ_POLICY_DECLARE_QOS_EXT
+	prompt "declare-qos-ext"
+	default WZ_POLICY_DECLARE_QOS_EXT_IMPLIED
+	help
+	  How a session's Declares state their QoS. `stamped` is upstream's: every
+	  Declare the session writes carries the QoS extension of a declaration, control
+	  priority and blocking, and a Declare that arrives without one is read at the
+	  default QoS. `implied`, as zenoh-pico, writes no QoS extension on a Declare,
+	  so its bytes are zenoh-pico's, and a Declare that arrives without one is read as
+	  a declaration's QoS, as zenoh-pico sends its own. Either way the session sends
+	  its own Declares at control priority and blocking.
+	  Upstream: Makes each Declare with the QoS of a declaration, control priority
+	  and blocking, which its codec writes as the QoS extension because it is not
+	  the default (`commons/zenoh-codec/src/network/declare.rs` @
+	  `if ext_qos != &declare::ext::QoSType::DEFAULT {`).
+
+config WZ_POLICY_DECLARE_QOS_EXT_STAMPED
+	bool "stamped"
+
+config WZ_POLICY_DECLARE_QOS_EXT_IMPLIED
+	bool "implied"
+
+endchoice
+
+config WZ_POLICY_DECLARE_QOS_EXT_ALLOWS_STAMPED
+	bool "declare-qos-ext allows stamped" if !WZ_POLICY_DECLARE_QOS_EXT_STAMPED
+	default y
+	help
+	  Whether `stamped` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_DECLARE_QOS_EXT_ALLOWS_IMPLIED
+	bool "declare-qos-ext allows implied" if !WZ_POLICY_DECLARE_QOS_EXT_IMPLIED
+	default y
+	help
+	  Whether `implied` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+choice WZ_POLICY_HELD_REPLIES_AT_DEADLINE
+	prompt "held-replies-at-deadline"
+	default WZ_POLICY_HELD_REPLIES_AT_DEADLINE_DISCARD
+	help
+	  What a get that asked for the latest reply of each key hands its program when
+	  its deadline passes before its last final arrived. `deliver` hands the replies
+	  it held back, then the timeout, as zenoh does. `discard` lets go of them unread
+	  and hands the timeout alone, as zenoh-pico does, so a program hears a held reply
+	  only when every final came. A get ended by its last final hands what it held
+	  under either value, and a get of any other consolidation holds nothing back.
+	  The library is built with one value, which no session or document chooses.
+	  Upstream: Hands a get asked for the latest reply of each key the replies it
+	  held back when its deadline passes before its last final, then the timeout
+	  reply (`zenoh/src/api/session.rs` @
+	  `Timeout on query {}! Send error and close.`).
+
+config WZ_POLICY_HELD_REPLIES_AT_DEADLINE_DELIVER
+	bool "deliver"
+
+config WZ_POLICY_HELD_REPLIES_AT_DEADLINE_DISCARD
+	bool "discard"
+
+endchoice
+
+config WZ_POLICY_HELD_REPLIES_AT_DEADLINE_ALLOWS_DELIVER
+	bool "held-replies-at-deadline allows deliver" if !WZ_POLICY_HELD_REPLIES_AT_DEADLINE_DELIVER
+	default y if WZ_POLICY_HELD_REPLIES_AT_DEADLINE_DELIVER
+	help
+	  Whether `deliver` is allowed beside the chosen value. Nothing after the build
+	  selects this policy, so only the chosen value is allowed unless this is set here.
+
+config WZ_POLICY_HELD_REPLIES_AT_DEADLINE_ALLOWS_DISCARD
+	bool "held-replies-at-deadline allows discard" if !WZ_POLICY_HELD_REPLIES_AT_DEADLINE_DISCARD
+	default y if WZ_POLICY_HELD_REPLIES_AT_DEADLINE_DISCARD
+	help
+	  Whether `discard` is allowed beside the chosen value. Nothing after the build
+	  selects this policy, so only the chosen value is allowed unless this is set here.
+
+choice WZ_POLICY_REDECLARED_KEY_ANNOUNCE
+	prompt "redeclared-key-announce"
+	default WZ_POLICY_REDECLARED_KEY_ANNOUNCE_AGAIN
+	help
+	  What a session sends when its program declares a key the session declared
+	  already, for another publisher, subscriber, queryable or token, or for a part
+	  of an advanced publisher or subscriber. `once` is upstream's: the key's
+	  declaration gains one more holder and nothing is sent. `again`, as zenoh-pico
+	  does, sends the key's declaration once more under the id it already has, so a
+	  peer reads the bytes zenoh-pico's session sends. Either way the key keeps one
+	  id and one declaration in the session.
+	  Upstream: Counts one more holder of a key expression the session declared
+	  already and sends no declaration of it again (`zenoh/src/api/session.rs` @
+	  `Some((expr_id, res)) if force || res.declared => {`).
+
+config WZ_POLICY_REDECLARED_KEY_ANNOUNCE_ONCE
+	bool "once"
+
+config WZ_POLICY_REDECLARED_KEY_ANNOUNCE_AGAIN
+	bool "again"
+
+endchoice
+
+config WZ_POLICY_REDECLARED_KEY_ANNOUNCE_ALLOWS_ONCE
+	bool "redeclared-key-announce allows once" if !WZ_POLICY_REDECLARED_KEY_ANNOUNCE_ONCE
+	default y
+	help
+	  Whether `once` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_REDECLARED_KEY_ANNOUNCE_ALLOWS_AGAIN
+	bool "redeclared-key-announce allows again" if !WZ_POLICY_REDECLARED_KEY_ANNOUNCE_AGAIN
+	default y
+	help
+	  Whether `again` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+choice WZ_POLICY_REPLY_ERR_KEY
+	prompt "reply-err-key"
+	default WZ_POLICY_REPLY_ERR_KEY_EMPTY
+	help
+	  Which key the Response that carries an Err names. `query-key` is zenoh's: the
+	  key of the query it answers. `empty`, as zenoh-pico does, names no key: id 0
+	  and no text. Neither original reads the key of an Err it receives, which goes
+	  to its query by the request id, so `empty` saves the key's bytes on every
+	  Err and changes nothing a querier reads.
+	  Upstream: Writes the query's key into the Response that carries an Err
+	  (`zenoh/src/api/builders/reply.rs` @
+	  `suffix: std::borrow::Cow::Owned(self.query.key_expr().as_str().to_owned()),`).
+
+config WZ_POLICY_REPLY_ERR_KEY_QUERY_KEY
+	bool "query-key"
+
+config WZ_POLICY_REPLY_ERR_KEY_EMPTY
+	bool "empty"
+
+endchoice
+
+config WZ_POLICY_REPLY_ERR_KEY_ALLOWS_QUERY_KEY
+	bool "reply-err-key allows query-key" if !WZ_POLICY_REPLY_ERR_KEY_QUERY_KEY
+	default y
+	help
+	  Whether `query-key` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_REPLY_ERR_KEY_ALLOWS_EMPTY
+	bool "reply-err-key allows empty" if !WZ_POLICY_REPLY_ERR_KEY_EMPTY
+	default y
+	help
+	  Whether `empty` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+choice WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS
+	prompt "liveliness-interest-keyexprs"
+	default WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS_ASK
+	help
+	  What the Interest of a liveliness subscriber and of a liveliness get asks the
+	  peer for besides its tokens. `ask` is upstream's, and zenoh-pico's: the
+	  peer's key expression declarations too, so the peer may declare an id for a
+	  key before it names a token by it. `omit` asks for the tokens alone, for a
+	  deployment whose nodes name keys by the key-id dictionary they all hold, where
+	  the peer needs no declaration to shorten a key. A session opened with `omit`
+	  is refused unless its `key-wire-form` and the value stated for each of its
+	  endpoints are all `shared`, and a build without the shared-key-ids capability
+	  and a router node refuse `omit` always.
+	  Upstream: Asks the peer for its key expression declarations with its tokens in
+	  the Interest of a liveliness subscriber and of a liveliness get
+	  (`zenoh/src/api/session.rs` @
+	  `options: InterestOptions::KEYEXPRS + InterestOptions::TOKENS,`).
+
+config WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS_ASK
+	bool "ask"
+
+config WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS_OMIT
+	bool "omit"
+
+endchoice
+
+config WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS_ALLOWS_ASK
+	bool "liveliness-interest-keyexprs allows ask" if !WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS_ASK
+	default y
+	help
+	  Whether `ask` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS_ALLOWS_OMIT
+	bool "liveliness-interest-keyexprs allows omit" if !WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS_OMIT
+	default y
+	help
+	  Whether `omit` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+choice WZ_POLICY_DECLARED_KEY_ANNOUNCE
+	prompt "declared-key-announce"
+	default WZ_POLICY_DECLARED_KEY_ANNOUNCE_AT_DECLARE
+	help
+	  When a key the program declares goes on the wire. `at-declare` is upstream's
+	  and zenoh-pico's: the declaration is sent as the program declares the key.
+	  `at-first-entity` keeps it in the session until a publisher, subscriber,
+	  queryable, querier, token or liveliness subscriber is declared on it, and sends
+	  it then, before that entity; a put, a delete or a get on a key no entity named
+	  yet sends the key whole. A key no entity ever named is never on the wire, and
+	  its undeclaration sends nothing. What the session receives is read the same
+	  under either value.
+	  Upstream: Sends a key expression's declaration as the program declares it
+	  (`zenoh/src/api/session.rs` @
+	  `body: DeclareBody::DeclareKeyExpr(DeclareKeyExpr {`).
+
+config WZ_POLICY_DECLARED_KEY_ANNOUNCE_AT_DECLARE
+	bool "at-declare"
+
+config WZ_POLICY_DECLARED_KEY_ANNOUNCE_AT_FIRST_ENTITY
+	bool "at-first-entity"
+
+endchoice
+
+config WZ_POLICY_DECLARED_KEY_ANNOUNCE_ALLOWS_AT_DECLARE
+	bool "declared-key-announce allows at-declare" if !WZ_POLICY_DECLARED_KEY_ANNOUNCE_AT_DECLARE
+	default y
+	help
+	  Whether `at-declare` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_DECLARED_KEY_ANNOUNCE_ALLOWS_AT_FIRST_ENTITY
+	bool "declared-key-announce allows at-first-entity" if !WZ_POLICY_DECLARED_KEY_ANNOUNCE_AT_FIRST_ENTITY
+	default y
+	help
+	  Whether `at-first-entity` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+choice WZ_POLICY_DECLARED_KEY_RETIRE
+	prompt "declared-key-retire"
+	default WZ_POLICY_DECLARED_KEY_RETIRE_AT_UNDECLARE
+	help
+	  What a session sends when the last holder of a key it declared on the wire lets
+	  go of it. `at-undeclare` is upstream's and zenoh-pico's: the key's
+	  undeclaration is sent then. `at-close` sends nothing: the key stays declared to
+	  every peer, under its id, until the session closes, and a later declaration of
+	  the same key takes it back under that id with nothing sent. Such a key keeps its
+	  row; when the table is full, one of them is undeclared on the wire to make
+	  room. A key that never went on the wire sends nothing under either value.
+	  Upstream: Sends a key expression's undeclaration when its last holder lets go
+	  of it (`zenoh/src/api/session.rs` @
+	  `body: DeclareBody::UndeclareKeyExpr(UndeclareKeyExpr { id: expr_id }),`).
+
+config WZ_POLICY_DECLARED_KEY_RETIRE_AT_UNDECLARE
+	bool "at-undeclare"
+
+config WZ_POLICY_DECLARED_KEY_RETIRE_AT_CLOSE
+	bool "at-close"
+
+endchoice
+
+config WZ_POLICY_DECLARED_KEY_RETIRE_ALLOWS_AT_UNDECLARE
+	bool "declared-key-retire allows at-undeclare" if !WZ_POLICY_DECLARED_KEY_RETIRE_AT_UNDECLARE
+	default y
+	help
+	  Whether `at-undeclare` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_DECLARED_KEY_RETIRE_ALLOWS_AT_CLOSE
+	bool "declared-key-retire allows at-close" if !WZ_POLICY_DECLARED_KEY_RETIRE_AT_CLOSE
+	default y
+	help
+	  Whether `at-close` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+choice WZ_POLICY_LINK_REFUSAL
+	prompt "link-refusal"
+	default WZ_POLICY_LINK_REFUSAL_FIN
+	help
+	  What a listening session tells a peer whose connection it has no room for:
+	  it holds as many links as max_faces admits, or no place or memory for another.
+	  `close-with-reason` is upstream's: the session reads what the peer sent, writes
+	  a Close of the link with the reason MAX_LINKS, which the peer's handshake reads
+	  in place of its answer, and closes the connection. `fin`, as zenoh-pico's
+	  accept task does, closes the connection unread, and the peer reads the end of
+	  the stream. A connection that arrives while as many handshakes are under way as
+	  accept_pending admits is not refused here (accept-pending-close).
+	  Upstream: Closes a link past the count it holds with a Close that says why
+	  (`io/zenoh-transport/src/unicast/universal/transport.rs` @
+	  `return Err((e.into(), l, asl, close::reason::MAX_LINKS));`).
+
+config WZ_POLICY_LINK_REFUSAL_CLOSE_WITH_REASON
+	bool "close-with-reason"
+
+config WZ_POLICY_LINK_REFUSAL_FIN
+	bool "fin"
+
+endchoice
+
+config WZ_POLICY_LINK_REFUSAL_ALLOWS_CLOSE_WITH_REASON
+	bool "link-refusal allows close-with-reason" if !WZ_POLICY_LINK_REFUSAL_CLOSE_WITH_REASON
+	default y
+	help
+	  Whether `close-with-reason` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_LINK_REFUSAL_ALLOWS_FIN
+	bool "link-refusal allows fin" if !WZ_POLICY_LINK_REFUSAL_FIN
+	default y
+	help
+	  Whether `fin` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 

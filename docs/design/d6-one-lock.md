@@ -82,7 +82,7 @@ need. D6 keeps that word and deletes what has grown around it:
 | atomic cells of those values | `crates/wz-session-core/src/runtime_cell.rs` (`FlagCell`, `WordCell`, `CountCell` for atomics), `portable_atomic` | read-modify-writes on values a lock already keeps to one thread |
 | a second lock type for one thread | `crates/wz-capi-coop/src/form/one_thread_lock.rs` @ `pub(crate) struct OneThreadLock<T> {` | a flag beside `wz-host-sync`'s own one-thread form of `RawLock` (`one-thread`, edge-parity Y3) |
 | a lock of the reader's seat | U1's `ReaderSeat` (orw-s3-1130): a `Mutex<bool>`, a `Condvar` and a bound | a lock that guards one bit the session's lock could hold |
-| side tables of the session with locks of their own | `engine.rs` @ `handed: Mutex<HandedTable>,`, `reader: Mutex<Option<ReadTask>>,`, `cache: Mutex<CacheRing>,`, `handed: Mutex<u64>,` with `back: os::Condvar,`, `rooms: Mutex<RoomTable>,`; `crates/wz-capi-port/src/held_tick.rs` @ `state: Mutex<HeldState>,`; `crates/wz-capi-port/src/ext_listeners.rs` @ `book: Mutex<Book>,`; `crates/wz-capi-port/src/face_rows.rs` @ `face: Mutex<Option<FaceSnapshot>>,`; `crates/wz-capi-port/src/face_record.rs` @ `state: Mutex<Record>,` | a take and a release each, and a condition each where a call waits |
+| side tables of the session with locks of their own | `engine.rs` @ `handed: Mutex<HandedTable>,`, `reader: Mutex<Option<ReadTask>>,`, `cache: Mutex<SessionCacheTable>,`, `handed: Mutex<u64>,` with `back: os::Condvar,`, `rooms: Mutex<RoomTable>,`; `crates/wz-session-core/src/held_tick.rs` @ `state: Mutex<HeldState<J>>,`; `crates/wz-session-core/src/ext_listeners.rs` @ `book: Mutex<Book>,`; `crates/wz-capi-coop/src/engine/told.rs` @ `gathering: Mutex<RowGathering>,`; `crates/wz-capi-port/src/face_record.rs` @ `state: Mutex<Record>,` | a take and a release each, and a condition each where a call waits |
 
 By owner, the system job's lock rows [measured]:
 
@@ -161,7 +161,8 @@ lock gains a second word, `taken`, the count of handed words taken while a threa
 The uncontended take and release are the same instructions as today's. The one typed shell is
 `wz_host_sync::in_place::Mutex<T, R: RawMutex = HostLock>`; `Condvar` waits over `HostLock`.
 
-- `Flag` behaves as `OneThreadLock` does today: a take is a load and a store in line, a take on the
+- `Flag` behaves as `OneThreadLock` does today: a take is a load and a store in one out-of-line
+  body (a call at each site, as a host lock's take is), a take on the
   thread that holds it fails a debug build at once (and in a release build waits on itself, as a
   host lock's does), a debug build takes it with an exchange so a second thread that enters beside
   the first fails, and a release build calls nothing.
@@ -432,12 +433,14 @@ outside them. The read's step writes controls (a keep-alive, a handshake's answe
 | `block_first_handoff` | `schedule_block_first` (`install_block_first_handoff` has no caller in the build) | a send | the face's send place |
 | `fragment_credit` | `take_fragment_credit` in a chain (the host's budget calls have no caller in the build) | a send | the face's send place |
 | `deferred_sends` (`deferral`, `queue`, `order`) | taken only once a deferral is installed (`engaged`, an atomic), which no build of `wz-capi-coop` does | none | none taken |
-| `shm_auth`, `shm_rx`, `shm_tx` | the shm extension | none: no build of `wz-capi-coop` has `shm` | none taken |
+| `shm_auth` (`session_actions.rs` @ `pub shm_auth:`), `shm_tx` (`transport_tx.rs` @ `pub(crate) shm_tx:`) | the handshake's `shm_*` steps; `shm_admits` and `shm_tx_over` of a send of a buffer of shared memory (a put's or a get's leg, a reply) | the read's step, a leg alone, an operation (`transport-shm`) | a lock of its own |
+| `shm_rx` | the handshake's `shm_*` steps, `acknowledge_shm_slice` | the read's step | the read slot |
 | `LinkBook` (`link_admission.rs` @ `book:`) | the node's admission | every face's handshake | not a session's value: `LinkRegistry<CoopRuntime<C>>`, the `Shared` kind's lock |
 | `deferred_fire`'s `jobs`, `batches`, `state` | the tokio runtime's fire queue | none in `wz-capi-coop` | none taken |
 
 A value whose takers hold no lock in common keeps a lock of its own, listed in `OwnLocked`: the
-conduit, `SessionFacts`, the queue shape and `TransportMetrics`. Each other value's takers share
+conduit, `SessionFacts`, the queue shape, `TransportMetrics`, and the shared-memory handoff and
+authenticator of a build with `transport-shm`. Each other value's takers share
 the lock in its last column. Where a build gains a taker (a host that installs a block-first
 hand-off, a deferral or a fragment budget, a `wz-capi-coop` with `shm` or
 `transport-multilink`), its row is read again before the build lands. a7 makes the last column
@@ -548,7 +551,7 @@ Accepted when (read before the code):
 
 | axis | holds when |
 |---|---|
-| no round | `rg 'wz_round' crates` finds nothing; `crates/wz-capi-coop/src/round.rs` and `admission_gate.rs` are gone |
+| no round | `rg 'wz_round' crates` finds nothing; `crates/wz-capi-coop/src/round.rs` and `admission_gate.rs` are gone; `crates/wz-session-core/src/round.rs` keeps the query plane's calls (`RoundCalls`, `PlaneCalls`), the declaration watch's event and `RowReleases` alone, and `rg -w 'RoundCall|SampleCall|TokenCall|ReplyCall' crates`, `rg release_drained crates` and `rg 'fn drained\(&self\) -> bool' crates` find nothing: `rg -w 'struct Round' crates/wz-session-core/src`, `rg 'struct RoundRows' crates/wz-session-core/src` and `rg 'unsafe fn arrive' crates/wz-session-core/src/query_plane.rs` find nothing |
 | forms | `cargo check` of `wz-capi-coop` in each form: the defaults; `threads`; `threads` with `WZ_COOP_VALUE_LOCKS=off`; `threads,listen,group` with `WZ_COOP_VALUE_LOCKS=off`; and `wz-capi-pico` with the Zephyr image's features, `multi-thread` on and off, on `thumbv7em-none-eabi` |
 | one lock | `each_form_lends_a_links_values_under_its_own_lock_kind` restated: the threads form with `WZ_COOP_VALUE_LOCKS=off` is `Confined<UnderCoreLock>`, its place the flag, its `LinkCount` one task's (red, at build, when the one-lock form names the face locks); `a_links_step_in_the_one_lock_form_waits_for_the_session`: with the session's lock held by the test, the read task takes no unit of the link's input that arrived (`Takes::pump_reads` unchanged), and takes it once the lock is let go of (red when the step is made without the session's lock); `a_callback_in_the_one_lock_form_finds_the_session_free`: a subscriber's callback, called on the read task, puts on its own session and the put is sent (red when the callback is called with the lock held: the put never returns) |
 | behaviour | every suite of `wz-capi-coop` in the defaults, `threads` and the one-lock form, with the legs above; in the one-lock form under the lockset check of a debug build with `std`, with no value found with no lock in common |

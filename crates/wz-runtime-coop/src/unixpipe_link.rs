@@ -34,18 +34,17 @@ use core::marker::PhantomData;
 use wz_session_core::group_locator::GroupLocator;
 
 use crate::erased_socket::HoldsSocket;
-use crate::ip_link::PlacesStream;
-use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
-use crate::link_storage::BufferSource;
+use crate::ip_link::{PlacesStream, WrappedShape};
+use crate::link_cells::{CellRc, CountKind, OneTask};
 use crate::session_drive::{
-    LinkListener, LinkOpenError, ListenerBeside, Locator, OpenedLink, PendingDial, SessionLinks,
-    UnixpipeLocator, WaitOn,
+    LinkListener, ListenerBeside, Locator, OpenedLink, PendingDial, SessionLinks, UnixpipeLocator,
+    WaitOn,
 };
-use crate::stream_link::{
-    link_over_in, stream_ends_fit, StreamEnds, StreamFlow, StreamSocket, STREAM_RX_CAPACITY,
-};
+use crate::stream_link::{StreamEnds, StreamFlow, StreamSocket};
+use wz_session_core::transport_refusal::LinkOpenError;
 
-/// The mode a link's FIFOs are created with when its locator names none: owner only.
+/// The mode a link's FIFOs are created with when neither its locator nor the links'
+/// configuration ([`UnixpipeLinks::with_file_mask`]) names one: owner only.
 ///
 /// Upstream's default is `0o777` (`io/zenoh-links/zenoh-link-unixpipe/src/unix/mod.rs` @
 /// `pub const FILE_ACCESS_MASK_DEFAULT: u32 = 0o777;`), which lets any account of the host
@@ -282,64 +281,6 @@ impl Reading {
 /// `P` that stack states for every socket of its links ([`crate::erased_socket`]).
 pub type PipeDriver<P, N> = StreamFlow<P, <N as CountKind>::Flag>;
 
-/// What every unixpipe link of a [`UnixpipeLinks`] is given besides its FIFOs: the session's
-/// tables and cells when it lent them, the slots its frames are encoded into, and whether its
-/// owner waits.
-struct PipeShape<N: CountKind> {
-    lent: N::Buffers,
-    cells: N::Cells,
-    owner_waits: bool,
-    tx_slots: usize,
-    tx_capacity: usize,
-}
-
-// Not derived: a derive would ask `N: Clone` and `N: Default` of a kind of count.
-impl<N: CountKind> Clone for PipeShape<N> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<N: CountKind> Copy for PipeShape<N> {}
-
-impl<N: CountKind> Default for PipeShape<N> {
-    fn default() -> Self {
-        Self {
-            lent: Default::default(),
-            cells: Default::default(),
-            owner_waits: false,
-            tx_slots: 0,
-            tx_capacity: 0,
-        }
-    }
-}
-
-impl<N: CountKind> PipeShape<N> {
-    /// The stream link over `pipe`, its handshake made: buffers claimed as every link's of the
-    /// stack are, refused when the rows of the build do not name both its FIFOs, made in a cell
-    /// when the stack was lent some.
-    /// The link is placed by the stack `T` as one of its own.
-    fn link<F, T>(&self, pipe: PipeStream<F>) -> Result<OpenedLink<T::Pump, N>, LinkOpenError>
-    where
-        F: Fifo + 'static,
-        N::Flag: HoldsSocket<PipeStream<F>>,
-        T: PlacesStream<N>,
-    {
-        let (rx, tx) = self
-            .lent
-            .buffers(STREAM_RX_CAPACITY, self.tx_slots, self.tx_capacity)?;
-        let fits = stream_ends_fit(&pipe);
-        let placed = T::place(&self.cells, fits, |place| {
-            let link = link_over_in(place, pipe, rx, tx);
-            if self.owner_waits {
-                link.wait_by_owner();
-            }
-            link
-        })?;
-        Ok(T::opened(placed))
-    }
-}
-
 /// Where a dial stands.
 enum DialStep<F> {
     /// The invitation is written once the request FIFO has room.
@@ -356,7 +297,7 @@ enum DialStep<F> {
 /// unixpipe links wrap.
 pub struct UnixpipeDial<O: FifoOpen, T, N: CountKind = OneTask> {
     opener: O,
-    shape: PipeShape<N>,
+    shape: WrappedShape<N>,
     base: UnixpipeLocator,
     suffix: u32,
     request: Option<O::Fifo>,
@@ -375,9 +316,14 @@ where
     /// (`io/zenoh-links/zenoh-link-unixpipe/src/unix/unicast.rs` @ `async fn connect_to(endpoint: EndPoint)`).
     /// No listener is [`LinkOpenError::Refused`]; no free pair in [`DEDICATE_TRIES`] draws is
     /// [`LinkOpenError::Exhausted`].
-    fn begin(opener: O, shape: PipeShape<N>, at: UnixpipeLocator) -> Result<Self, LinkOpenError> {
+    fn begin(
+        opener: O,
+        shape: WrappedShape<N>,
+        at: UnixpipeLocator,
+        kind_mask: u32,
+    ) -> Result<Self, LinkOpenError> {
         let base = at.path.as_str();
-        let mode = at.file_mask.unwrap_or(UNIXPIPE_DEFAULT_FILE_MASK);
+        let mode = at.file_mask.unwrap_or(kind_mask);
         let request = opener.request(&request_path(base))?;
         let (suffix, downlink) = dedicate(&opener, base, mode)?;
         Ok(Self {
@@ -426,7 +372,7 @@ where
                             read_node: downlink_path(base, self.suffix),
                             write_node: uplink_path(base, self.suffix),
                         };
-                        return Some(self.shape.link::<O::Fifo, T>(pipe));
+                        return Some(self.shape.link::<_, T>(pipe));
                     }
                     Ok(false) => (DialStep::Answering(uplink), false),
                     Err(refused) => return Some(Err(refused)),
@@ -511,7 +457,8 @@ struct Answering<F> {
 pub struct UnixpipeListener<O: FifoOpen, T, N: CountKind> {
     opener: O,
     at: UnixpipeLocator,
-    shape: PipeShape<N>,
+    mode: u32,
+    shape: WrappedShape<N>,
     request: O::Fifo,
     invitation: RefCell<Reading>,
     answering: RefCell<Option<Answering<O::Fifo>>>,
@@ -528,8 +475,10 @@ where
     /// a FIFO cannot be had, and the invitation is dropped.
     fn answer(&self, suffix: u32) -> Option<Answering<O::Fifo>> {
         let base = self.at.path.as_str();
-        let mode = self.at.file_mask.unwrap_or(UNIXPIPE_DEFAULT_FILE_MASK);
-        let uplink = self.opener.reader(&uplink_path(base, suffix), mode).ok()?;
+        let uplink = self
+            .opener
+            .reader(&uplink_path(base, suffix), self.mode)
+            .ok()?;
         let downlink = self.opener.writer(&downlink_path(base, suffix)).ok()?;
         match send_invitation(&downlink, suffix) {
             Ok(true) => Some(Answering {
@@ -571,7 +520,7 @@ where
                     read_node: uplink_path(base, suffix),
                     write_node: downlink_path(base, suffix),
                 };
-                self.shape.link::<O::Fifo, T>(pipe).map(Some)
+                self.shape.link::<_, T>(pipe).map(Some)
             }
             Ok(Read::Partial)
                 if self.opener.now_us().saturating_sub(answering.since_us)
@@ -624,6 +573,20 @@ where
             None => self.request.input_wait(),
         }
     }
+
+    // With no invitation being answered, the port's work is the next invitation on the request
+    // FIFO, which the wait above finds; an answer under way is stepped by each accept, at every
+    // step, so its deadline is read on time.
+    fn asked_when_ready(&self) -> bool {
+        self.answering
+            .try_borrow()
+            .is_ok_and(|answering| answering.is_none())
+    }
+
+    // An accept begins answering the invitation it read.
+    fn accept_may_start_work(&self) -> bool {
+        true
+    }
 }
 
 /// A dial of [`UnixpipeLinks`]: the stack's, or a unixpipe one.
@@ -651,6 +614,13 @@ where
             Self::Unixpipe(dial) => dial.poll(),
         }
     }
+
+    fn answered_between_steps(&self) -> bool {
+        match self {
+            Self::Links(dial) => dial.answered_between_steps(),
+            Self::Unixpipe(dial) => dial.answered_between_steps(),
+        }
+    }
 }
 
 /// A link made at once is the stack's: a unixpipe link is made by its handshake.
@@ -674,7 +644,8 @@ where
 pub struct UnixpipeLinks<S, O, N: CountKind = OneTask> {
     links: S,
     opener: O,
-    shape: PipeShape<N>,
+    shape: WrappedShape<N>,
+    file_mask: u32,
 }
 
 impl<S, O: FifoOpen> UnixpipeLinks<S, O> {
@@ -683,7 +654,8 @@ impl<S, O: FifoOpen> UnixpipeLinks<S, O> {
         Self {
             links,
             opener,
-            shape: PipeShape::default(),
+            shape: WrappedShape::default(),
+            file_mask: UNIXPIPE_DEFAULT_FILE_MASK,
         }
     }
 }
@@ -693,21 +665,27 @@ impl<S, O: FifoOpen, N: CountKind> UnixpipeLinks<S, O, N> {
     /// the stack's links counted so: asked before a session is opened over them, which is when it
     /// lends them its cells.
     pub fn counted_by<M: CountKind, T>(self, links: T) -> UnixpipeLinks<T, O, M> {
-        debug_assert!(
-            self.shape.cells.table().is_none() && self.shape.lent.tables().is_none(),
-            "cells and buffers are lent after the links are made"
-        );
         UnixpipeLinks {
             links,
             opener: self.opener,
-            shape: PipeShape {
-                lent: Default::default(),
-                cells: Default::default(),
-                owner_waits: self.shape.owner_waits,
-                tx_slots: self.shape.tx_slots,
-                tx_capacity: self.shape.tx_capacity,
-            },
+            shape: self.shape.counted_by(),
+            file_mask: self.file_mask,
         }
+    }
+
+    /// Unixpipe links whose FIFOs are made with `mask` where a locator names no `file_mask`: the
+    /// mode a configuration states for every link of the kind, which upstream renders into the
+    /// configuration of each unixpipe endpoint
+    /// (`io/zenoh-links/zenoh-link-unixpipe/src/unix/mod.rs` @ `properties.push((config::FILE_ACCESS_MASK, &file_access_mask_));`)
+    /// and merges under the endpoint's own
+    /// (`io/zenoh-link/src/lib.rs` @ `insert_config(LinkKind::Tcp, self.tcp_inspector.inspect_config(config));`).
+    /// `None` keeps [`UNIXPIPE_DEFAULT_FILE_MASK`].
+    #[must_use]
+    pub fn with_file_mask(mut self, mask: Option<u32>) -> Self {
+        if let Some(mask) = mask {
+            self.file_mask = mask;
+        }
+        self
     }
 
     /// Unixpipe links whose owner waits for their input, as the stack's links that are told so.
@@ -776,7 +754,10 @@ where
     // and does not ask again is held until the listener confirms, as a waiting open is.
     fn open_initiator(&self, to: Locator) -> Result<OpenedLink<S::Pump, N>, LinkOpenError> {
         match to.as_unixpipe() {
-            Some(at) => UnixpipeDial::<O, S, N>::begin(self.opener.clone(), self.shape, at)?.wait(),
+            Some(at) => {
+                UnixpipeDial::<O, S, N>::begin(self.opener.clone(), self.shape, at, self.file_mask)?
+                    .wait()
+            }
             None => self.links.open_initiator(to),
         }
     }
@@ -805,6 +786,13 @@ where
         self.links.dial_in_flight(in_flight);
     }
 
+    // The stack's own links and the IP links it wraps are held alike.
+    #[cfg(feature = "link-interfaces")]
+    fn hold_interfaces_to(&mut self, bounds: wz_session_core::link::InterfaceBounds) {
+        self.shape.interfaces = bounds;
+        self.links.hold_interfaces_to(bounds);
+    }
+
     // A dial the wrapped stack plans reads its endpoint as that stack was told.
     #[cfg(feature = "dial-address-reader")]
     fn read_dial_addresses(&mut self, reads: bool) {
@@ -825,6 +813,11 @@ where
         self.links.lend_groups(groups);
     }
 
+    #[cfg(feature = "quic")]
+    fn wake_on_progress(&mut self, waker: &core::task::Waker) {
+        self.links.wake_on_progress(waker);
+    }
+
     fn begin_initiator(&self, to: Locator) -> Result<Self::Dial, LinkOpenError> {
         self.begin_initiator_for(to, crate::stream_link::DialPeer::NONE)
     }
@@ -837,8 +830,10 @@ where
         peer: crate::stream_link::DialPeer<'_>,
     ) -> Result<Self::Dial, LinkOpenError> {
         match to.as_unixpipe() {
-            Some(at) => UnixpipeDial::<O, S, N>::begin(self.opener.clone(), self.shape, at)
-                .map(UnixpipeLinksDial::Unixpipe),
+            Some(at) => {
+                UnixpipeDial::<O, S, N>::begin(self.opener.clone(), self.shape, at, self.file_mask)
+                    .map(UnixpipeLinksDial::Unixpipe)
+            }
             None => self
                 .links
                 .begin_initiator_for(to, peer)
@@ -846,15 +841,31 @@ where
         }
     }
 
+    // The stack beside is handed the text its stream may be sized by; a FIFO's states none.
+    #[cfg(feature = "stream-socket-buffers")]
+    fn open_listener_for(
+        &self,
+        at: Locator,
+        endpoint: &str,
+    ) -> Result<Self::Listener, LinkOpenError> {
+        if at.as_unixpipe().is_some() {
+            return self.open_listener(at);
+        }
+        self.links
+            .open_listener_for(at, endpoint)
+            .map(ListenerBeside::Stack)
+    }
+
     fn open_listener(&self, at: Locator) -> Result<Self::Listener, LinkOpenError> {
         let Some(at) = at.as_unixpipe() else {
             return self.links.open_listener(at).map(ListenerBeside::Stack);
         };
-        let mode = at.file_mask.unwrap_or(UNIXPIPE_DEFAULT_FILE_MASK);
+        let mode = at.file_mask.unwrap_or(self.file_mask);
         let request = self.opener.listen(&request_path(at.path.as_str()), mode)?;
         Ok(ListenerBeside::Own(UnixpipeListener {
             opener: self.opener.clone(),
             at,
+            mode,
             shape: self.shape,
             request,
             invitation: RefCell::new(Reading::default()),
@@ -863,8 +874,17 @@ where
         }))
     }
 
-    fn open_group(&self, endpoint: &str, group: &GroupLocator) -> Result<S::Group, LinkOpenError> {
-        self.links.open_group(endpoint, group)
+    fn open_group(
+        &self,
+        endpoint: &str,
+        group: &GroupLocator,
+        options: crate::group_transport::GroupOptions,
+    ) -> Result<S::Group, LinkOpenError> {
+        self.links.open_group(endpoint, group, options)
+    }
+
+    fn tells_groups_apart(&self) -> bool {
+        self.links.tells_groups_apart()
     }
 }
 
@@ -1095,7 +1115,10 @@ mod tests {
         }
     }
 
-    crate::ip_link::places_behind_tables!(NoLinks, PipeStream<TestFifo>);
+    crate::ip_link::places_behind_tables!(
+        NoLinks,
+        crate::erased_socket::OneStream<PipeStream<TestFifo>>
+    );
 
     fn pipe(path: &str) -> Locator {
         Locator::Unixpipe(UnixpipeLocator {
@@ -1117,18 +1140,29 @@ mod tests {
 
     /// A dial and a listener on one path make a link over the dial's pair: the dial invites on
     /// the request FIFO, the listener confirms on the downlink, the dial on the uplink, and each
-    /// end then writes the FIFO the other reads. Turned red by a handshake that writes either
-    /// confirmation to the wrong FIFO, or ends named the wrong way round.
+    /// end then writes the FIFO the other reads. The listener is asked once a wait finds an
+    /// invitation, and at every step while it answers one. Turned red by a handshake that writes
+    /// either confirmation to the wrong FIFO, or ends named the wrong way round, or by a listener
+    /// asked when ready while it answers or at every step while it does not
+    /// (`UnixpipeListener::asked_when_ready`).
     #[test]
     fn a_dial_and_a_listener_make_a_link_over_the_dials_pair() {
         let open = TestOpen::default();
         let links = links(&open);
         let listener = links.open_listener(pipe("/tmp/p")).expect("a listener");
         assert_eq!(listener.local(), pipe("/tmp/p"));
+        assert!(
+            listener.asked_when_ready(),
+            "asked once an invitation is found"
+        );
         let mut dial = links.begin_initiator(pipe("/tmp/p")).expect("a dial");
         assert!(dial.poll().is_none(), "the listener has not confirmed");
         let accepted = listener.accept().expect("a sound listener");
         assert!(accepted.is_none(), "the dial has not confirmed");
+        assert!(
+            !listener.asked_when_ready(),
+            "an answer under way is stepped at every step"
+        );
         let dialled = match dial.poll() {
             Some(Ok(link)) => link,
             _ => panic!("the listener's confirmation makes the dial's link"),
@@ -1137,6 +1171,10 @@ mod tests {
             .accept()
             .expect("a sound listener")
             .expect("the dial's confirmation makes the listener's link");
+        assert!(
+            listener.asked_when_ready(),
+            "idle again once the link is out"
+        );
         assert_eq!(dst(&dialled).as_deref(), Some("unixpipe//tmp/p_uplink7"));
         assert_eq!(dst(&accepted).as_deref(), Some("unixpipe//tmp/p_downlink7"));
         assert_eq!(
@@ -1211,14 +1249,20 @@ mod tests {
     }
 
     /// Every FIFO of a link, the listener's request FIFO and both of a dial's pair, is made owner
-    /// only when the locator states no mode, and with the mode a locator states. Turned red by a
-    /// default wider than the owner's (upstream's `0o777`), or by a mode the listener or the dial
-    /// does not hand down.
+    /// only when neither the locator nor the links' configuration states a mode (the CONTROL),
+    /// with the configuration's mode where the locator states none, and with the locator's mode
+    /// over it. Turned red by a default wider than the owner's (upstream's `0o777`), by a mode the
+    /// listener or the dial does not hand down, or by the configuration's laid over the locator's.
     #[test]
     fn a_link_makes_its_fifos_owner_only_unless_its_locator_states_a_mode() {
-        for (file_mask, mode) in [(None, 0o600), (Some(0o666), 0o666)] {
+        for (kind_mask, file_mask, mode) in [
+            (None, None, 0o600),
+            (None, Some(0o666), 0o666),
+            (Some(0o640), None, 0o640),
+            (Some(0o640), Some(0o666), 0o666),
+        ] {
             let open = TestOpen::default();
-            let links = links(&open);
+            let links = links(&open).with_file_mask(kind_mask);
             let at = Locator::Unixpipe(UnixpipeLocator {
                 path: UnixpipePath::new("/tmp/p").expect("a path a row holds"),
                 file_mask,
@@ -1228,7 +1272,11 @@ mod tests {
             assert!(dial.poll().is_none(), "the listener has not confirmed");
             assert!(listener.accept().expect("a sound listener").is_none());
             for node in ["/tmp/p_uplink", "/tmp/p_downlink7", "/tmp/p_uplink7"] {
-                assert_eq!(open.0.modes.borrow().get(node), Some(&mode), "{node}");
+                assert_eq!(
+                    open.0.modes.borrow().get(node),
+                    Some(&mode),
+                    "{node} of {kind_mask:?} and {file_mask:?}"
+                );
             }
         }
     }

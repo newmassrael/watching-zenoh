@@ -33,8 +33,7 @@ use common::{Authority, End};
 use wz_capi_coop::tls::{HostTls, HOST_ARENA};
 use wz_platform::tls_material::CapiTlsConfig;
 use wz_runtime_coop::stream_link::{StreamDial, StreamListen, StreamSocket};
-use wz_runtime_posix::stream::PosixTcpDial;
-use wz_runtime_posix::PosixClock;
+use wz_runtime_posix::host;
 use wz_tls_mbedtls::channel::arena_peak;
 
 const LOOPBACK: [u8; 4] = [127, 0, 0, 1];
@@ -52,7 +51,7 @@ const STALL: Duration = Duration::from_secs(60);
 /// keys in this process, so 24 of them are 192 keys), and well within the arena.
 const HELD: usize = 24;
 
-type Provider = HostTls<PosixTcpDial, PosixClock>;
+type Provider = HostTls<host::TcpDial, host::Clock>;
 
 fn bytes(pem: std::ffi::CString) -> Vec<u8> {
     pem.as_bytes().to_vec()
@@ -91,7 +90,7 @@ fn read_exactly<S: StreamSocket>(stream: &S, len: usize) -> Vec<u8> {
 }
 
 fn provider(config: &CapiTlsConfig) -> Provider {
-    Provider::from_config(PosixTcpDial, config, ACCEPT_MS, &PosixClock)
+    Provider::from_config(host::TcpDial::DEFAULT, config, ACCEPT_MS, &host::Clock)
         .unwrap_or_else(|e| panic!("the config makes a provider: {e}"))
 }
 
@@ -121,7 +120,7 @@ fn a_host_holds_more_sessions_than_the_librarys_default_key_store_could() {
                 stream.write_all(b"ping").expect("the stream takes bytes");
                 let answered = read_exactly(&stream, 4);
                 all_live.wait();
-                Ok::<_, wz_runtime_coop::session_drive::LinkOpenError>(answered)
+                Ok::<_, wz_session_core::transport_refusal::LinkOpenError>(answered)
             })
         })
         .collect();

@@ -127,7 +127,8 @@ window counts is the library's.
 
 A run ends one of three ways: the call returned, and it prints its code, whether the failing
 allocation was reached, and, once both sessions are closed, whether every closure the library was
-handed was dropped, both transports were let go and how many allocations the process still holds;
+handed was dropped, both transports were let go and how many of the blocks made while the call ran
+are still live (the allocator follows each by its address until it is let go of);
 the process ended in Rust's allocation-failure handler (its abort is caught in the run and ends the
 process at once, so thousands of runs leave no core dump); or anything else, a signal, a failed
 assertion, no verdict or no end within a minute. A run is started with the tokio runtime's
@@ -139,14 +140,30 @@ traffic counts are runs of their own for the same reason.
 
 | Build | The sweep is held to | The traffic is held to |
 |---|---|---|
-| any | no run ends in any third way; no panic; a call that returned after its failure answered `Z_OK` or a named allocation error (`Z_ERR_SYSTEM_OUT_OF_MEMORY`), and left every closure dropped, both transports let go and no more allocations held than the run with no failure; a run that never reached its point returned `Z_OK` | no panic; every closure dropped and both transports let go |
-| a heap build (both engines today) | the run with no failure counts at least one allocation, so the counter is known to see them; a run that ends in the handler is counted and printed | at least one allocation is counted; the count is printed |
+| any | no run ends in any third way; no panic; the run with no failure leaves no block made in the call live once closed, and a call that returned after its failure answered `Z_OK` or a named allocation error (`Z_ERR_SYSTEM_OUT_OF_MEMORY`), and left every closure dropped, both transports let go and no block made in the call live; a run that never reached its point returned `Z_OK`; `z_put` on a session already open allocates nothing, and opening its sessions allocates, so the counter is known to see the heap | no panic; every closure dropped and both transports let go |
+| a heap build (both engines today) | the run with no failure of `z_open` and of every other call that allocates counts at least one allocation, so the counter is known to see them; a run that ends in the handler is counted and printed | at least one allocation is counted; the count is printed |
 | a build that takes a session's memory at `z_open` | no run ends in the handler | no allocation at all |
 
 Which row a build is held to is the constant `MEMORY_TAKEN_AT_OPEN` at the top of the file, which a
-fixed-memory build sets from its feature. A heap build's answer to every point it reaches is the
-handler, since Rust's allocator API aborts on a failure the caller does not take as a result; the
-sweep shows where those points are and how many, call by call and engine by engine.
+fixed-memory build sets from its feature; which calls allocate after the open is
+`Call::allocates_after_open`, the tokio engine's declarations and gets alone. A heap build's answer
+to every point it reaches is the handler, since Rust's allocator API aborts on a failure the caller
+does not take as a result; the sweep shows where those points are and how many, call by call and
+engine by engine.
+
+What a call left behind is read by address, not as the count of every block the process holds:
+that count also takes in what the process makes once for its life outside the call (the runtime's
+threads, a lock table grown to their number, a keepalive's timer task that ends at its next wake),
+and it moves by a few from run to run on its own, so a run that held one more than the run with no
+failure was no reading of a leak. A run waits up to ten seconds, one lease, for its call's blocks to
+be let go of. One that still leaves some is run twice more and held to the fewest: a block a
+failure leaves is left at every run of its point, while a runtime worker's buffer grown to a new
+high (its list of deferred wakes, kept for the thread's life) is grown in one run and not the next.
+The run of `z_open` opens and closes a whole pair first, so what the process makes at its first dial
+is made before the window. Two tests narrow the reading: one holds the allocator to it (a block
+made in a window and kept is counted, one let go of or made before is not, and one moved by a
+reallocation is counted where it moved), and one runs the tokio engine's declarations at three
+points inside their own tables four times each beside the runs with no failure.
 
 ## What it detects
 

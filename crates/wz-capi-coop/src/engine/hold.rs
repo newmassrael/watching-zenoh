@@ -12,6 +12,7 @@
 use core::ops::Deref;
 #[cfg(feature = "threads")]
 use core::ptr::NonNull;
+use wz_capi_port::EngineCallbacks;
 
 #[cfg(any(feature = "engine-rows", test))]
 use wz_capi_port::EngineHolder;
@@ -19,7 +20,7 @@ use wz_runtime_coop::kept::Shared;
 
 #[cfg(any(feature = "engine-rows", test))]
 use super::ReachEngine;
-use super::{ClockSource, CoopEngine, CoopLinks};
+use super::{ClockSource, CoopLinks, Session};
 
 /// A holder of a session's engine: cloning takes a count of the engine, dropping gives it back,
 /// and the last holder drops the engine where it lies and gives the session's arena back.
@@ -47,7 +48,7 @@ impl<E> EngineHold<E> {
     }
 }
 
-impl<E: wz_capi_port::SessionEngine> EngineHold<E> {
+impl<E: wz_capi_port::SessionApi> EngineHold<E> {
     /// Where the engine lies, fixed while it stands: what a record that lies where no holder does
     /// names the session by, read back by [`Self::hold_at`].
     pub fn address(this: &Self) -> core::ptr::NonNull<E> {
@@ -63,7 +64,7 @@ impl<E: wz_capi_port::SessionEngine> EngineHold<E> {
     pub unsafe fn hold_at(engine: core::ptr::NonNull<E>) -> Option<Self> {
         // SAFETY: the caller's: the engine is the value of a `Shared` whose place stands.
         let held = unsafe { Shared::retain_live(engine) }.map(Self)?;
-        (!wz_capi_port::SessionEngine::is_closed(&*held.0)).then_some(held)
+        (!wz_capi_port::SessionApi::is_closed(&*held.0)).then_some(held)
     }
 }
 
@@ -88,9 +89,11 @@ impl<E> AsRef<E> for EngineHold<E> {
 }
 
 #[cfg(any(feature = "engine-rows", test))]
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineHold<CoopEngine<L, C>> {
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    EngineHold<Session<L, C, Abi>>
+{
     /// A reach of the engine that keeps nothing of it standing.
-    pub fn downgrade(this: &Self) -> EngineHandle<CoopEngine<L, C>> {
+    pub fn downgrade(this: &Self) -> EngineHandle<Session<L, C, Abi>> {
         EngineHandle::reaching(this.reach)
     }
 }
@@ -124,12 +127,31 @@ impl<E> EngineHandle<E> {
     pub(super) const fn reaching(reach: ReachEngine<E>) -> Self {
         Self { reach }
     }
+
+    /// The two words the handle is: what a value that may keep no count of the engine keeps of
+    /// it (a pico link's), handed back to [`Self::at_row`].
+    #[cfg(feature = "link-accessors")]
+    pub const fn at(&self) -> wz_capi_port::cancellation::EngineAt {
+        self.reach.at()
+    }
+
+    /// The handle [`Self::at`] answered `at` of, which reaches its engine while that handle would.
+    ///
+    /// # Safety
+    /// `at` is what [`Self::at`] answered of a handle of an engine of type `E` in this process,
+    /// or names row zero, as a vacant handle does.
+    #[cfg(feature = "link-accessors")]
+    pub const unsafe fn at_row(at: wz_capi_port::cancellation::EngineAt) -> Self {
+        Self::reaching(ReachEngine::named(at))
+    }
 }
 
 #[cfg(any(feature = "engine-rows", test))]
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineHandle<CoopEngine<L, C>> {
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    EngineHandle<Session<L, C, Abi>>
+{
     /// A holder of the engine, while its session is open and one of its holders is left.
-    pub fn upgrade(&self) -> Option<EngineHold<CoopEngine<L, C>>> {
+    pub fn upgrade(&self) -> Option<EngineHold<Session<L, C, Abi>>> {
         self.reach.reach().map(EngineHold)
     }
 
@@ -141,16 +163,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineHandle<Coop
     }
 
     /// Whether this is a handle of `engine`, open or closed.
-    pub fn is_of(&self, engine: &CoopEngine<L, C>) -> bool {
+    pub fn is_of(&self, engine: &Session<L, C, Abi>) -> bool {
         self.reach == engine.reach
     }
 }
 
 #[cfg(any(feature = "engine-rows", test))]
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineHolder
-    for EngineHold<CoopEngine<L, C>>
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> EngineHolder
+    for EngineHold<Session<L, C, Abi>>
 {
-    type Handle = EngineHandle<CoopEngine<L, C>>;
+    type Handle = EngineHandle<Session<L, C, Abi>>;
 
     fn downgrade(this: &Self) -> Self::Handle {
         Self::downgrade(this)
@@ -169,17 +191,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineHolder
         Self::ptr_eq(this, other)
     }
 
-    fn address(this: &Self) -> core::ptr::NonNull<CoopEngine<L, C>> {
+    fn address(this: &Self) -> core::ptr::NonNull<Session<L, C, Abi>> {
         Self::address(this)
     }
 
-    unsafe fn hold_at(engine: core::ptr::NonNull<CoopEngine<L, C>>) -> Option<Self> {
+    unsafe fn hold_at(engine: core::ptr::NonNull<Session<L, C, Abi>>) -> Option<Self> {
         // SAFETY: the caller's, which is the inherent body's.
         unsafe { Self::hold_at(engine) }
     }
 }
 
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> {
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    Session<L, C, Abi>
+{
     /// A holder of this engine, taken while one of its holders is left.
     #[cfg(feature = "threads")]
     pub(super) fn hold(&self) -> Option<EngineHold<Self>> {

@@ -3,46 +3,39 @@
 
 //! `get`: ask `key` once and print each reply, waiting at most `timeout_ms`.
 
-use wz::runtime_tokio::session::QueryOptions;
-
-use crate::sessions_driver::{Ctx, KeyDef, KeyKind, Play, RoleDef};
+use crate::sessions_driver::port::both_engines;
+use crate::sessions_driver::{Ctx, DriverSession, KeyDef, KeyKind, RoleDef};
 
 /// How long a `get` waits for its replies when the document names no timeout.
 pub(crate) const DEFAULT_TIMEOUT_MS: u64 = 3_000;
 
-pub(crate) static ROLE: RoleDef = RoleDef::played(
+pub(crate) static ROLE: RoleDef = RoleDef::played_by(
     "get",
     &[
         KeyDef::required("key", KeyKind::Keyexpr),
         KeyDef::defaulted("timeout_ms", KeyKind::Millis, DEFAULT_TIMEOUT_MS),
     ],
-    play,
+    both_engines!(run),
 );
 
-fn play(ctx: Ctx) -> Play {
-    Box::pin(run(ctx))
-}
-
-async fn run(ctx: Ctx) {
+async fn run<S: DriverSession>(ctx: Ctx<S>) {
     let key = ctx.text("key");
     let (replies, finals) = (ctx.say.clone(), ctx.say.clone());
-    let timeout =
-        u32::try_from(ctx.int("timeout_ms").unwrap_or(DEFAULT_TIMEOUT_MS)).unwrap_or(u32::MAX);
-    let asked = ctx.session.query(
+    let asked = ctx.session.ask(
         &key,
-        QueryOptions::default().with_timeout_ms(timeout),
+        ctx.int("timeout_ms").unwrap_or(DEFAULT_TIMEOUT_MS),
         move |reply| {
             replies.line(&format!(
                 "reply key={} kind={:?} bytes={}",
-                reply.keyexpr,
+                reply.key,
                 reply.kind,
                 reply.payload.len()
             ));
         },
-        move |_rid| finals.line("final"),
+        move || finals.line("final"),
     );
     match asked {
-        Ok(_) => {
+        Ok(_held) => {
             ctx.say.line(&format!("asked key={key}"));
             ctx.hold().await;
         }

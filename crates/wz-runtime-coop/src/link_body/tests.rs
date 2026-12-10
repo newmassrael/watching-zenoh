@@ -56,6 +56,8 @@ struct Wire {
     fails: Cell<bool>,
     /// The stream was shut down.
     shut: Cell<bool>,
+    /// What the stream says is left until it closes at its peer's expiry.
+    expiry_left_ms: Cell<Option<u64>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,9 +74,9 @@ impl Datagrams {
         let Some((bytes, from)) = self.0.datagrams.borrow_mut().pop_front() else {
             return Ok(None);
         };
-        let n = bytes.len().min(buf.len());
-        buf[..n].copy_from_slice(&bytes[..n]);
-        Ok(Some((n, from)))
+        let got = Received::copied(bytes.len(), buf.len(), from);
+        buf[..got.len].copy_from_slice(&bytes[..got.len]);
+        Ok(Some(got))
     }
 }
 
@@ -167,6 +169,10 @@ impl StreamSocket for Stream {
 
     fn input_wait(&self) -> Option<WaitOn> {
         Some(WaitOn::Socket(HANDLE))
+    }
+
+    fn expiry_left_ms(&self) -> Option<u64> {
+        self.0.expiry_left_ms.get()
     }
 }
 
@@ -335,6 +341,113 @@ fn a_stream_link_written_where_it_lies_answers_as_its_flow() {
     unsafe { place.assume_init_drop() };
 }
 
+/// The flows of a body that holds datagram links alone.
+struct DatagramsAlone;
+
+impl Flows for DatagramsAlone {
+    const DATAGRAM: bool = true;
+    const STREAM: bool = false;
+}
+
+/// The flows of a body that holds stream links alone.
+struct StreamsAlone;
+
+impl Flows for StreamsAlone {
+    const DATAGRAM: bool = false;
+    const STREAM: bool = true;
+}
+
+/// A body of flows `K`.
+type BodyOf<K> = super::LinkBody<Tested, Cell<bool>, NoLink, K>;
+
+/// The stream flow over `wire`, made in `place`.
+fn stream_flow_in<'a>(
+    place: &'a mut MaybeUninit<StreamFlow<Tested>>,
+    wire: &Rc<Wire>,
+) -> &'a mut StreamFlow<Tested> {
+    StreamFlow::over_in(
+        place,
+        Stream(Rc::clone(wire)),
+        RxRegion::own(vec![0u8; 64]),
+        TxRegion::heap(2, 32),
+    )
+}
+
+/// The datagram flow over `wire` to `PEER`, made in `place`.
+fn datagram_flow_in<'a>(
+    place: &'a mut MaybeUninit<DatagramFlow<Tested>>,
+    wire: &Rc<Wire>,
+) -> &'a mut DatagramFlow<Tested> {
+    DatagramFlow::with_peer_in(
+        place,
+        Datagrams(Rc::clone(wire)),
+        Some(PEER),
+        RxRegion::own(vec![0u8; 64]),
+        TxRegion::heap(2, 32),
+    )
+}
+
+/// A body that holds no stream link makes none, in place or by value, and its maker is not run,
+/// while its datagram link is made and answers as any body's (CONTROL). Turned red by
+/// `try_stream_in` or `Held::stream` reading another fact than `K::STREAM`, or by a
+/// refused `try_stream_in` that runs `make`.
+#[test]
+fn a_body_that_holds_no_stream_link_makes_none() {
+    let wire = Rc::new(Wire::default());
+    let mut place = MaybeUninit::<BodyOf<DatagramsAlone>>::uninit();
+    let made = BodyOf::<DatagramsAlone>::try_stream_in(&mut place, |_| {
+        unreachable!("the maker of a refused link is not run")
+    });
+    assert!(made.is_none(), "no stream link");
+    let flow = StreamFlow::<Tested>::over(
+        Stream(Rc::clone(&wire)),
+        RxRegion::own(vec![0u8; 64]),
+        TxRegion::heap(2, 32),
+    );
+    assert!(Held::<_, DatagramsAlone>::stream(flow).is_none());
+
+    let link =
+        BodyOf::<DatagramsAlone>::try_datagram_in(&mut place, |flow| datagram_flow_in(flow, &wire))
+            .expect("CONTROL: its datagram link is made");
+    assert_eq!(
+        link.send_blocking(b"abc", Reliability::BestEffort),
+        LinkSendOutcome::Sent,
+        "CONTROL: and sends"
+    );
+    assert_eq!(*wire.sent.borrow(), [(PEER, b"abc".to_vec())]);
+    // SAFETY: `try_datagram_in` wrote the link whole in `place`, dropped once, here.
+    unsafe { place.assume_init_drop() };
+}
+
+/// [`a_body_that_holds_no_stream_link_makes_none`] of the datagram flow. Turned red by
+/// `try_datagram_in` or `Held::datagram` reading another fact than `K::DATAGRAM`.
+#[test]
+fn a_body_that_holds_no_datagram_link_makes_none() {
+    let wire = Rc::new(Wire::default());
+    let mut place = MaybeUninit::<BodyOf<StreamsAlone>>::uninit();
+    let made = BodyOf::<StreamsAlone>::try_datagram_in(&mut place, |_| {
+        unreachable!("the maker of a refused link is not run")
+    });
+    assert!(made.is_none(), "no datagram link");
+    let flow = DatagramFlow::<Tested>::initiator_in(
+        Datagrams(Rc::clone(&wire)),
+        PEER,
+        RxRegion::own(vec![0u8; 64]),
+        TxRegion::heap(2, 32),
+    );
+    assert!(Held::<_, StreamsAlone>::datagram(flow).is_none());
+
+    let link =
+        BodyOf::<StreamsAlone>::try_stream_in(&mut place, |flow| stream_flow_in(flow, &wire))
+            .expect("CONTROL: its stream link is made");
+    assert!(
+        link.batch_length_prefixed(),
+        "CONTROL: and answers as a stream"
+    );
+    // SAFETY: `try_stream_in` wrote the link whole in `place`, dropped once, here.
+    unsafe { place.assume_init_drop() };
+}
+
 /// A flow made by value is the link of its kind: the datagram flow the datagram variant, the
 /// stream flow the stream variant. Turned red by a `From` that puts a flow under the other tag.
 #[test]
@@ -393,4 +506,50 @@ fn a_link_its_owner_waits_for_names_its_sockets_wait() {
         by_value.input_wait(),
         Some(WaitOn::Socket(HANDLE))
     ));
+}
+
+/// A stream link answers what its stream says is left until it closes at its peer's expiry,
+/// through the socket table it holds the stream by and through a shared handle on the link, and
+/// a datagram link, whose socket is no secure channel's, answers none. CONTROL: the same stream
+/// link while its stream closes at no date. Turned red by a link, a flow, a socket table or a
+/// handle that leaves the question at the provided `None`.
+#[cfg(feature = "link-expiry")]
+#[test]
+fn a_stream_link_answers_what_its_stream_has_left_until_its_peers_expiry() {
+    let wire = Rc::new(Wire::default());
+    let mut datagram = MaybeUninit::<LinkBody>::uninit();
+    let mut stream = MaybeUninit::<LinkBody>::uninit();
+    let over_datagrams = datagram_in(&mut datagram, &wire);
+    let over_stream = stream_in(&mut stream, &wire);
+    assert_eq!(
+        over_stream.expiry_left_ms(),
+        None,
+        "CONTROL: a stream that closes at no date"
+    );
+    wire.expiry_left_ms.set(Some(1_500));
+    assert_eq!(over_stream.expiry_left_ms(), Some(1_500));
+    assert_eq!(
+        over_datagrams.expiry_left_ms(),
+        None,
+        "a datagram link has no date"
+    );
+    // SAFETY: each place was written whole above, and each is dropped once, here.
+    unsafe {
+        datagram.assume_init_drop();
+        stream.assume_init_drop();
+    }
+    let shared: Rc<LinkBody> = Rc::new(LinkBody::from(StreamFlow::over(
+        Stream(Rc::clone(&wire)),
+        RxRegion::own(vec![0u8; 64]),
+        TxRegion::heap(2, 32),
+    )));
+    assert_eq!(
+        <Rc<LinkBody> as SessionDatagramLink>::expiry_left_ms(&shared),
+        Some(1_500)
+    );
+    wire.expiry_left_ms.set(Some(0));
+    assert_eq!(
+        <Rc<LinkBody> as SessionDatagramLink>::expiry_left_ms(&shared),
+        Some(0)
+    );
 }

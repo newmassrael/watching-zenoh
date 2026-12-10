@@ -159,11 +159,24 @@ PROBES: dict[str, dict[str, list[tuple[str, str, frozenset[str]]]]] = {
             ),
         ],
     },
-    # R2194 — nothing hand-written here: every probe for this package is read
-    # off its crate root by `derived_probes`. The empty entry is not an
-    # omission, it is what the table-agreement check requires a package on the
-    # axis to have, and an empty one says "derived, none typed".
-    "wz-runtime-tokio": {},
+    # R2194 — every other probe for this package is read off its crate root by
+    # `derived_probes` and `submodule_probes`.
+    #
+    # `access-acl` is typed because its one module-level site is a re-export of
+    # several names in braces across lines (`routing_policy`'s `pub use
+    # wz_access_control::{..}`), a shape neither derivation reads; its other site
+    # is a method. Its module-level sites in this package were the interceptor's
+    # until the interceptors moved to the router core, whose own row covers them.
+    # `routing-router-hat` rides along because `routing_policy` exists only with it.
+    "wz-runtime-tokio": {
+        "access-acl": [
+            (
+                "an import of `routing_policy::AclPolicy`",
+                "#[allow(unused_imports)]\nuse wz_runtime_tokio::routing_policy::AclPolicy;\n",
+                frozenset({"routing-router-hat"}),
+            ),
+        ],
+    },
     # R2207 — derived too, and for the same reason: an empty entry is what the
     # table-agreement check requires of a package on the axis, and it says
     # "every probe here is read off the crate root", not "nobody wrote one".
@@ -241,6 +254,9 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "fields only, which the census re-derives every run"
         )
         for f in (
+            # `event-ring` gates the process rows' `event_ring_slots` fields (`process_limits`)
+            # and the bodies that read and carve them; the event log itself is `wz-node-time`'s.
+            "event-ring",
             # Server-layer split, step 7: the three admin features that headed this list
             # left with the admin space; the wz-admin row says the same of them.
             # R2454 — `codec-fragment` LEFT this list, for the same reason
@@ -253,6 +269,12 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # public site is COMPOUND -- which the census re-derives, so the
             # marker cannot rot into a permission slip.
             "codec-keep-alive",
+            # `e2e-sender-demux` and `instance-key` hold the process's rows of a receiving judge's
+            # slots and of a keyer's fields and instances: fields of `ProcessRows` and
+            # `ProcessStatement`, whose readers (`ProcessRows::e2e_sender_slots` and its two
+            # siblings) are in every build.
+            "e2e-sender-demux",
+            "instance-key",
             # `link-dial-walk` gates the link machine's Dialing, Handshaking and Held states and
             # their transitions (`sources/session/unicast_link.scxml`): variants and match arms
             # of the generated module, none an item with a path of its own.
@@ -261,6 +283,9 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # an expired link go (`sources/session/session_fsm_unicast.scxml`): a transition and its
             # action in the generated module, none an item with a path of its own.
             "lease-expiry-close",
+            # `limits-zenoh` chooses the default a limit is compiled with (`caps_generated.rs`
+            # `zenoh_or`, a `cfg!` in a const fn): an expression, no item with a path of its own.
+            "limits-zenoh",
             # R2386 — `declare-final` LEFT this list. The claim was true when it
             # was written and the round that made it false is the one that
             # removed it: the feature now gates `declare_build::
@@ -359,8 +384,32 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # Both sites are compound, so it was DEFERRED below as
             # `compound-cfg` beside `transport-tx-lend`, not probed; a method
             # under the bare feature since makes it `impl-method` (its own row).
+            # `ext-listeners-reentrant` gates the private call count and leaving mark of an
+            # extension's listener rows, and the `wait` parameter of `ExtListeners::retract` and
+            # `retract_owner`, which exist in every build; in public it appears only as `cfg!` in
+            # the constant `ext_listeners::BUILT_REENTRANT`, which exists in every build too.
+            "ext-listeners-reentrant",
+            # `link-peer` gates the `link_peer` field of the sample, query and reply records
+            # (`SampleRef`, `QueryRef`, `ReplyRef`) and of a held reply's row: struct fields and
+            # their initialisers, never an item with a path of its own.
+            "link-peer",
+            # `transport-closed-whole` (0e1a934192, which added the feature and no row here) gates
+            # the private `closed_whole` field of `SessionLinkActions` and the statements that set,
+            # read and clear it (`session_actions.rs`), and a statement of the driver loop under
+            # `all(codec-close, ..)` (`drive.rs`); the public `note_closed_whole` and
+            # `closed_whole` exist in every build and answer `false` without it.
+            "transport-closed-whole",
         )
     } | {
+        # `link-quic-datagram` (6cf6fa88d2, which added the feature and no row here) gates the
+        # variant `endpoint::Scheme::QuicDatagram` of an enum every build has, that variant's
+        # element of `Scheme::NAMED` and its match arms (`endpoint.rs`); the row count beside it
+        # is a `cfg!`. A variant is no item with a path of its own, and one that goes is an E0599.
+        "link-quic-datagram": (
+            "no `#[cfg]` in this package attaches this feature to a publicly visible item; it "
+            "gates one variant of the public `Scheme`, its element and its match arms, which "
+            "the census re-derives every run"
+        ),
         # Decision D2 of docs/session-lifecycle-intent.md. A marker the secure-channel
         # links turn on; its one `#[cfg]` is the `compile_error!` in `lib.rs` that
         # refuses the lifecycle verbs without it, and
@@ -381,14 +430,16 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "swaps the private reader and writer of an address's text behind public paths that "
             "exist in every build, which the census re-derives every run"
         ),
-        # A build of the pico ABI on the tokio engine (`wz-capi-pico`'s `engine-tokio` forwards
-        # it): the generated domain and default of each policy that engine runs one way read it as
-        # `cfg!(feature = ..)`, a boolean that holds the policy at that value. The public paths a
-        # document is selected through exist in every build.
-        "fixed-by-engine-tokio": (
-            "no `#[cfg]` in this package attaches this feature to a publicly visible item; it "
-            "appears only as `cfg!(feature = ..)` in the generated domain and default of the "
-            "policies the tokio engine runs one way, which the census re-derives every run"
+        # The QoS a link's egress gate may give what it admits. Its condition is stated once in
+        # the build script, as the build cfg `wz_egress_qos` beside `wz_egress_gate` (`build.rs`),
+        # so no `#[cfg]` in the package names the feature: what that cfg gates is the private
+        # `with_qos`, the variant `EgressVerdict::AdmitWith` of a type every gated build has, and
+        # the statements of the sends that write a message with the QoS it names.
+        "egress-qos-overwrite": (
+            "no `#[cfg]` in this package names this feature; its condition is the build cfg "
+            "`wz_egress_qos` (`build.rs`), which gates a private function, one variant of "
+            "`EgressVerdict` and statements of the sends that apply it, which the census "
+            "re-derives every run"
         ),
     } | {
         # The carriers of a capability a policy turns on (`carries-<capability>`): each is read
@@ -425,7 +476,24 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "carries-handshake-regions",
             "carries-ext-body-rules",
             "carries-outbound-key-canon",
+            "carries-listen-in-background",
+            "carries-accept-pending-close",
+            "carries-tls-material-at-link",
+            "carries-tls-empty-roots-refused",
+            "carries-concurrent-reads",
+            "carries-reassembly-router",
+            "carries-access-acl-multicast",
         )
+    } | {
+        # The build's original (`original-zenoh-pico`, `original-zenoh-c`, `original-zenoh`): read
+        # only as `cfg!(feature = ..)`, by `policy::Original`'s selection and the generated
+        # domains' `of_original` values, so the build's defaults follow the upstream it presets.
+        f: (
+            "no `#[cfg]` in this package attaches this feature to a publicly visible item; it "
+            "appears only as `cfg!(feature = ..)` where the policies read the build's original, "
+            "which the census re-derives every run"
+        )
+        for f in ("original-zenoh-pico", "original-zenoh-c", "original-zenoh")
     },
     "wz-runtime-tokio": {
         f: (
@@ -444,6 +512,10 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # which imports these tables.
             "adminspace-metrics",
             "adminspace-read",
+            # `metrics-gzip` is forwarded to `wz-admin` (its metrics leg gzipped as upstream's is,
+            # 1dbec26e3a) and gates nothing in this package: the codec and the leg's encoding are
+            # `wz-admin`'s, under its feature of the same name.
+            "metrics-gzip",
             # `clock-source` is forwarded to `wz-node-time` (`time-hlc` and the clock registry)
             # and gates nothing in this package: the registry is `wz-node-time`'s, which this
             # package re-exports module by module at the paths it has always had.
@@ -525,8 +597,15 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # `routing-peer`, since the `routing_forward` module it gated was
             # retired with the `RouteTable` engine.
             "routing-routes",
+            # `storage-backend-filesystem` is a forward: the filesystem volume is
+            # `wz-storage-filesystem`'s, and this package gates only its tests on it.
+            "storage-backend-filesystem",
             "storage-history",
             "storage-mgr-complete-flag",
+            # `storage-mgr-dynamic-volume-loading` is a forward: the loaded volume is
+            # `wz-storage-volumes`' (`dynamic_volume`), which the volume a document
+            # declares resolves to, and this package gates nothing public on it.
+            "storage-mgr-dynamic-volume-loading",
             "storage-mgr-strip-prefix",
             "storage-mgr-wildcard-updates",
             "switchboard",
@@ -541,6 +620,34 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "tracing-spans",
             "transport-compression",
             "transport-link-tls-keylog",
+            # `routing-interceptor-hotreload` is forwarded to `wz-router-core` (and brings
+            # `routing-peer`) and gates nothing in this package: the interceptor cache it turns on
+            # is the router core's. ea2f0de167 took it off this package's `impl-method` row when
+            # the router moved there and put it in no table.
+            "routing-interceptor-hotreload",
+        )
+    } | {
+        # The entry points b6d457a15e gave `RouterForwarder` when it compiled the router in
+        # this crate (`router_forward/forwarder.rs`, `entry_points!`) are written as `fn`
+        # lines inside the macro call, each under its feature, and the macro makes them `pub`:
+        # `attach_mcast_group`, `host_token` and the token readers, `set_max_reassembly_bytes`,
+        # `linkstate_regions_text` and `routers_net_view`. No `#[cfg]` the census reads
+        # attaches these features to an item written `pub`, and a method that goes is an
+        # E0599, not the E0432/E0433 this axis adjudicates, so there is no path to probe. The
+        # rest of their sites are trait-impl methods (`face_forwarder.rs`,
+        # `router_engine.rs`), statements, tests and compound cfgs on crate-private items.
+        # `adminspace-router-linkstate` LEAVES this list again: it gates
+        # `router_forward::RouterTableLimits`, the view of the router tables' limits a host
+        # holds, a `pub struct` under a simple cfg, so the probe derived off the module tree is
+        # its decision. The other three left `DEFERRED` with ea2f0de167.
+        f: (
+            "no `#[cfg]` in this package attaches this feature to an item written `pub`; "
+            "the public methods it gates are `RouterForwarder`'s entry points, written as "
+            "`fn` in the `entry_points!` call, which the census re-derives every run"
+        )
+        for f in (
+            "router-multicast-faces",
+            "transport-fragmentation",
         )
     },
     # The features that gate a crate-root module are probed off the root; this one
@@ -647,7 +754,6 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # `lifecycle_query` re-export, the two session directories and the
                 # forwarders' `lifecycle_directory`): it was deferred only because
                 # its one public site was compound, and a probe can now name it.
-                "storage-mgr-dynamic-volume-loading",
                 "time-hlc",
                 # R3397 -- `timestamp-wall-clock` gates the SAME `pub mod timestamp_source`
                 # as `time-hlc` above, whose cfg is an `any(..)` over four features.
@@ -708,7 +814,9 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # dead-code the diagnostic's own probe build found — gave it two
                 # MODULE-LEVEL sites under a simple cfg, which is the shape
                 # `derived_probes` reads off the crate root. So it is probed, not
-                # deferred, and nothing is typed here for it.
+                # deferred, and nothing is typed here for it. That held until the view
+                # type left this crate for the router core; it is in this package's
+                # `NO_PUBLIC_PATH` now.
                 #
                 # R2855 — `transport-stats` LEFT this list by the R2686 route a
                 # third time. R2848 added `pub struct MulticastTransportStats`
@@ -738,17 +846,18 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # `pub struct RouterMessagesView` gave it module-level sites under a simple cfg,
                 # which the axis probes; it had been here for the one method `OpenedSession::
                 # message_reading`, which is still a method and is now one of its sites.
-                "router-multicast-faces",
-                "routing-interceptor-hotreload",
+                # `router-multicast-faces`, `routing-interceptor-hotreload`,
+                # `routing-token-tables` and `transport-fragmentation` LEFT this list when the
+                # router moved to `wz-router-core` (ea2f0de167). The three that gate the entry
+                # points b6d457a15e brought back are in this package's `NO_PUBLIC_PATH`, with
+                # `adminspace-router-linkstate`: see the note there.
+                # `routing-token-tables` gates one method of this package written `pub`,
+                # `RouterDeclarations::tokens`, the token leg of the router's declarations view,
+                # which reads the core's token tables; its entry points are `RouterForwarder`'s.
                 "routing-token-tables",
                 # `shared-key-ids` gates one method of this package, `Session::install_link_keys`,
                 # which hands a face session the dictionary and its link's key-wire form.
                 "shared-key-ids",
-                # `transport-fragmentation` JOINED from this package's `NO_PUBLIC_PATH`, and the
-                # round that made that claim false is the one that typed this: it gates one
-                # method, `RouterForwarder::set_max_reassembly_bytes`, the node's own bound on
-                # the publication it originates (the fan-in lane's refused put, Round 4617).
-                "transport-fragmentation",
             )
         },
         # The THIRD reason, and the axis found it by building the probe and
@@ -855,6 +964,16 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # declare-undeclare)`, with `declare-subscriber` where the registry wraps it.
                 # Under its bare name it gates fields and private code alone.
                 "declare-undeclare",
+                # `heap-tables-refused` is a selector a final build names: the one public item
+                # it gates, `slot_map::HeapRowsRefused` (the growable policy's rows' column in a
+                # build that refuses that policy's tables), is behind
+                # `all(alloc, heap-tables-refused)`, and it appears otherwise only as `cfg!` in
+                # the constant `slot_map::HEAP_TABLES_REFUSED`, which exists in every build.
+                "heap-tables-refused",
+                # `paced-window` gates the window a session's own senders write: its public sites
+                # are the methods `pace_link_window`, `end_paced_window` and `flush_paced` of
+                # `SessionLinkActions`, each behind `all(paced-window, target_has_atomic = "ptr")`.
+                "paced-window",
                 #
                 # `pubsub-delete` and `pubsub-put` were moved here from
                 # `NO_PUBLIC_PATH` (see the note there): the
@@ -913,6 +1032,12 @@ DEFERRED: dict[str, dict[str, str]] = {
                 "adjudicates"
             )
             for f in (
+                # `addressed-gets` narrows a pending get to one node's replies and Final. What it
+                # gates in public is METHODS of `SessionTables` under a simple cfg
+                # (`admit_answers_only_of`, `answer_leg_from`) and one under an `all(..)`
+                # with `storage-profile` (`admit_reply_from`); the rest is the row's private
+                # `answerer` field.
+                "addressed-gets",
                 # `action-trace` keeps the session machine's action counters. Their type
                 # (`action_trace::ActionTrace`) is in every build; what the feature gates in
                 # public is the reader `SessionLinkActions::trace_snapshot`, a METHOD under a
@@ -922,6 +1047,16 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # host's holdover bound passing, a METHOD under a simple cfg; the rest of what
                 # it changes in this package is a match arm and the body of a method.
                 "clock-source",
+                # `declaration-aggregation` keeps the row an aggregate's subscribers stand on and
+                # the filter its publishers share. What it gates in public under a simple cfg is
+                # METHODS (`EntityAsk::untold`, `SubscriberRow::untold`,
+                # `SessionTables::declare_aggregate_filter`) and variants of enums every build has
+                # (`DeclaredTable::Aggregates`, `ListenerKind::Aggregate`, `EntityAsk::Aggregate`).
+                "declaration-aggregation",
+                # `growing-chains` gates `HeapByteCells::try_growing`, a table whose buffers
+                # start empty and grow as they are written, a METHOD under a simple cfg; the
+                # rest is the table's private `grows` field and the claim's room.
+                "growing-chains",
                 "declare-interest",
                 # `link-loss-count` counts the frames a session handed a link that the link did
                 # not write. What it gates in public is METHODS under a simple cfg: the link's
@@ -989,10 +1124,28 @@ DEFERRED: dict[str, dict[str, str]] = {
             "@defer impl-method -- every public item it gates under a simple cfg is a METHOD, "
             "with no `module::name` path to import"
         ),
+        # `serialize-quota` holds a serializer to the quota its process's runtime states. What it
+        # gates in public under a simple cfg is METHODS (`serde_format::Quota::new`,
+        # `Quota::held_to`), the variant `QuotaExceeded::Past` and the rows' fields
+        # (`ProcessRows::serialize_quota_bytes`): every path stays, as `Quota` and its error are
+        # in every build.
+        "serialize-quota": (
+            "@defer impl-method -- every public item it gates under a simple cfg is a METHOD, "
+            "a variant or a field, with no `module::name` path to import"
+        ),
         "initial-sn-compact": (
             "@defer cfg-not-twin -- the only path it gates has a `cfg(not(...))` "
             "twin, so the feature swaps an implementation rather than removing "
             "a path; there is no resolution error for rustc to annotate"
+        ),
+        # `row-said-at` names, in each row of a face's link, where the engine that made it keeps
+        # what the link said (`face::SaidAt`). The type and its `NONE` are declared twice, under
+        # the feature (a place and a generation) and under `not` (no field), so turning it off
+        # swaps the type's fields and leaves every path in place.
+        "row-said-at": (
+            "@defer cfg-not-twin -- the only path it gates has a `cfg(not(...))` twin, so the "
+            "feature swaps the type's fields rather than removing a path; there is no "
+            "resolution error for rustc to annotate"
         ),
         # Its simple-cfg public items with no twin (`SIGNING_KEY_MAX`, the fixed `SessionBytes`)
         # went to `session-fixed-storage`, which it turns on. What it gates under a simple cfg
@@ -1005,6 +1158,15 @@ DEFERRED: dict[str, dict[str, str]] = {
             "@defer cfg-not-twin -- every public path it gates under a simple cfg has a "
             "`cfg(not(...))` twin, so the feature swaps a storage form rather than removing a "
             "path, and the module that does disappear (`session_slot`) is behind an `all(..)`"
+        ),
+        # `retry-schedule` grows a link's retry waits by a rule its owner states. Its public
+        # type `link_life::PaceRule` and that type's `PICO` are declared twice, the rule's
+        # fields under the feature and an empty rule under `not`, and what has no twin is the
+        # METHOD `PaceRule::of`, so no path disappears for an import to probe.
+        "retry-schedule": (
+            "@defer cfg-not-twin -- its public type `PaceRule` and its `PICO` have a "
+            "`cfg(not(...))` twin, so the feature swaps the rule's shape rather than removing a "
+            "path, and the one item with no twin (`PaceRule::of`) is a METHOD"
         ),
     },
     # Moved here from the core's list with `StorageState::collect_garbage`, the method

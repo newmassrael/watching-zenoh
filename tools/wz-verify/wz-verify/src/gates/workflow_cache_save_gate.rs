@@ -5,18 +5,30 @@
 //! ordinary step, every step that reaches the build configuration reader has the pinned Kconfig
 //! interpreter prepared before it, and a run in flight on main is never cancelled.
 //!
-//! The port of `scripts/lib/workflow_cache_save_gate.py`, whose docstring states the four rules.
-//! It is run with no argument (`run-ci.sh` does) or with `--selftest` alone, as the script reads
-//! its argv.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! workflow_cache_save_gate`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's. It is run with no argument
+//! or with `--selftest` alone.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! Every cache saves as an ordinary step, every step that reaches the build configuration reader
+//! has the pinned Kconfig interpreter prepared before it, and a run in flight on main is never
+//! cancelled. No step uses the combined `actions/cache`; every `actions/cache/restore` has, in the
+//! same job, an `actions/cache/save` whose key references the restore or repeats its key, read per
+//! matrix cell, unless the job is a declared reader of the key's actions-cache class (`readers` in
+//! `.github/cache-classes.json`), whose owners save it; a step that reaches the configuration
+//! reader runs after the interpreter's preparing step; and a workflow's concurrency never cancels
+//! a run on main.
+//!
+//! # Differences from the script
 //!
 //! 1. The workflows and actions are the corpus's `.github/workflows/*.yml` and
 //!    `.github/actions/**/action.yml`, and the scripts rule 3 derives its callers from are the
 //!    corpus's files under `scripts/`, not a glob of the disk: a file git ignores is not read.
 //! 2. A value of a type the script does not expect where it would raise (a workflow that is not
 //!    a mapping, a step or a `strategy` that is not one) is read as absent, where the script dies.
-//! 3. Any other argument prints `usage: scripts/lib/workflow_cache_save_gate.py [--selftest]`,
+//! 3. Any other argument prints `usage: wz-verify workflow_cache_save_gate [--selftest]`,
 //!    the script's `sys.argv[0]` as `run-ci.sh` runs it, whatever path it was run by.
 //! 4. A python script under `scripts/` that the parser refuses is read as not reaching the
 //!    reader, as the script reads a `SyntaxError`; the script dies on the `ValueError` a null
@@ -35,7 +47,42 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::yaml::{self, Y};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
+
+/// The cache classes' registry, whose actions-cache `readers` restore a key they do not save.
+const REGISTRY: &str = ".github/cache-classes.json";
+
+/// The jobs the registry declares readers of an actions-cache class (`<file>:<job>`), each with
+/// the prefixes of the classes it reads.
+pub type Readers = BTreeMap<String, Vec<String>>;
+
+/// The readers `registry` declares; none for a registry with no such class.
+pub fn declared_readers(registry: &Y) -> Readers {
+    let mut out = Readers::new();
+    for cls in items(get(registry, "classes")) {
+        if !is_str(get(cls, "kind"), "actions-cache") {
+            continue;
+        }
+        let prefixes: Vec<String> = items(get(cls, "prefixes"))
+            .into_iter()
+            .map(Y::py_str)
+            .collect();
+        for reader in items(get(cls, "readers")) {
+            out.entry(reader.py_str())
+                .or_default()
+                .extend(prefixes.iter().cloned());
+        }
+    }
+    out
+}
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
 
 const KCONFIG_ACTION: &str = "./.github/actions/kconfig-interpreter";
 const KCONFIG_ACTION_FILE: &str = ".github/actions/kconfig-interpreter/action.yml";
@@ -182,6 +229,49 @@ fn matrices_by_job(doc: &Y) -> BTreeMap<String, Axes> {
     out
 }
 
+/// Each job's matrix axes whose values the run computes (an expression), so no list of them is
+/// in the file.
+fn dealt_axes_by_job(doc: &Y) -> BTreeMap<String, BTreeSet<String>> {
+    let mut out = BTreeMap::new();
+    let Some(Y::Map(jobs)) = doc.get("jobs") else {
+        return out;
+    };
+    for (name, job) in jobs {
+        if let Y::Map(rows) = get(get(job, "strategy"), "matrix") {
+            let dealt = rows
+                .iter()
+                .filter(|(_, values)| matches!(values, Y::Str(s) if s.contains("${{")))
+                .map(|(axis, _)| axis.py_str())
+                .collect();
+            out.insert(name.py_str(), dealt);
+        }
+    }
+    out
+}
+
+/// The keys a written key stands for when it names an axis the run deals: each such reference
+/// read as any one non-empty value, the rest of the text as it is. None when it names no dealt
+/// axis.
+fn shape(written_key: &str, dealt: &BTreeSet<String>) -> Option<Re> {
+    let refs = MATRIX_REF.finditer(written_key);
+    if !refs.iter().any(|m| dealt.contains(m.g(1))) {
+        return None;
+    }
+    let mut pattern = String::new();
+    let mut at = 0;
+    for m in &refs {
+        pattern.push_str(&pyre::escape(&written_key[at..m.start()]));
+        if dealt.contains(m.g(1)) {
+            pattern.push_str(r"\S+");
+        } else {
+            pattern.push_str(&pyre::escape(m.whole()));
+        }
+        at = m.end();
+    }
+    pattern.push_str(&pyre::escape(&written_key[at..]));
+    Some(Re::new(&pattern, pyre::NONE))
+}
+
 /// The keys a save step writes across the job's matrix cells: its key text, and that text with
 /// every `${{ matrix.<axis> }}` replaced by each value of the axis.
 fn written_keys(save_key: &str, axes: &Axes) -> BTreeSet<String> {
@@ -212,11 +302,13 @@ fn written_keys(save_key: &str, axes: &Axes) -> BTreeSet<String> {
 }
 
 /// Rules 1 and 2: `(failures, cache steps seen)`.
-pub fn check(docs: &Docs) -> (Vec<String>, usize) {
+pub fn check(docs: &Docs, readers: &Readers) -> (Vec<String>, usize) {
     let mut failures = Vec::new();
     let mut seen = 0;
     for (path, doc) in docs {
+        let base = path.rsplit('/').next().unwrap_or(path);
         let matrices = matrices_by_job(doc);
+        let dealt = dealt_axes_by_job(doc);
         for (job, steps) in steps_by_job(doc) {
             let mut restores = Vec::new();
             let mut saves = Vec::new();
@@ -251,6 +343,9 @@ pub fn check(docs: &Docs) -> (Vec<String>, usize) {
                 .iter()
                 .flat_map(|sk| written_keys(sk, axes))
                 .collect();
+            let none_dealt = BTreeSet::new();
+            let job_dealt = dealt.get(&job).unwrap_or(&none_dealt);
+            let shapes: Vec<Re> = written.iter().filter_map(|w| shape(w, job_dealt)).collect();
             for step in restores {
                 let rid = get(step, "id");
                 let key = or_empty(get(get(step, "with"), "key"));
@@ -258,8 +353,13 @@ pub fn check(docs: &Docs) -> (Vec<String>, usize) {
                 let paired = save_keys
                     .iter()
                     .any(|sk| rid.truthy() && sk.contains(&reference))
-                    || (!key.is_empty() && written.contains(&key));
-                if !paired {
+                    || (!key.is_empty()
+                        && (written.contains(&key)
+                            || shapes.iter().any(|s| s.fullmatch(&key).is_some())));
+                let read_only = readers
+                    .get(&format!("{base}:{job}"))
+                    .is_some_and(|prefixes| prefixes.iter().any(|p| key.starts_with(p.as_str())));
+                if !paired && !read_only {
                     let shown =
                         first_truthy(&[get(step, "name"), rid]).unwrap_or_else(|| rid.py_str());
                     failures.push(format!(
@@ -670,6 +770,11 @@ pub fn pushes_main(doc: &Y) -> bool {
     push.get("tags").is_none() && push.get("tags-ignore").is_none()
 }
 
+/// The one `cancel-in-progress` other than `false` rule 4 takes: false on every push and dispatch,
+/// so a run of main is never cut, and true on a pull request, whose run judges a head its next
+/// push replaces (docs/design/commit-verdicts.md, 1).
+pub const CANCEL_PULL_REQUESTS: &str = "${{ github.event_name == 'pull_request' }}";
+
 /// Rule 4: `(failures, workflows a push to main starts)`.
 pub fn concurrency_check(docs: &Docs) -> (Vec<String>, usize) {
     let mut failures = Vec::new();
@@ -691,10 +796,10 @@ pub fn concurrency_check(docs: &Docs) -> (Vec<String>, usize) {
             ));
         } else {
             let cancel = get(group, "cancel-in-progress");
-            if !matches!(cancel, Y::Bool(false)) {
+            if !matches!(cancel, Y::Bool(false)) && !is_str(cancel, CANCEL_PULL_REQUESTS) {
                 failures.push(format!(
-                    "{path}: `cancel-in-progress` is {}, not false: a landing would cancel the \
-                     run in flight and main would keep no graded commit",
+                    "{path}: `cancel-in-progress` is {}, not false nor {CANCEL_PULL_REQUESTS}: a \
+                     landing would cancel the run in flight and main would keep no graded commit",
                     repr(cancel)
                 ));
             }
@@ -780,8 +885,16 @@ pub fn run_check(corpus: &Corpus) -> Report {
         Ok(docs) => docs,
         Err(e) => return Report::refused(e),
     };
+    let readers = match corpus.text(REGISTRY) {
+        Ok(Some(text)) => match super::workflow_cache_budget_gate::json_loads(text) {
+            Ok(registry) => declared_readers(&registry),
+            Err(e) => return Report::refused(format!("{REGISTRY}: {e}")),
+        },
+        Ok(None) => Readers::new(),
+        Err(e) => return Report::refused(e.to_string()),
+    };
     let mut report = Report::default();
-    let (failures, seen) = check(&docs);
+    let (failures, seen) = check(&docs, &readers);
     report.out(format!(
         "workflow-cache-save: {seen} cache step(s) across {} workflow/action file(s)",
         docs.len()
@@ -850,8 +963,16 @@ pub struct WorkflowCacheSave;
 pub const GATE: &dyn Gate = &WorkflowCacheSave;
 
 impl Gate for WorkflowCacheSave {
-    fn python(&self) -> &'static str {
-        "scripts/lib/workflow_cache_save_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify workflow_cache_save_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -892,7 +1013,7 @@ impl Gate for WorkflowCacheSave {
         }
         if !argv.is_empty() {
             let mut report = Report::default();
-            report.err(format!("usage: {} [--selftest]", self.python()));
+            report.err(format!("usage: {} [--selftest]", prog(self)));
             report.code = 2;
             return report;
         }
@@ -934,6 +1055,14 @@ fn matrix_wf(targets: &[&str], reads: &str) -> String {
     format!(
         "{{jobs: {{j: {{strategy: {{matrix: {{target: [{}]}}}}, steps: [{OWN}, {}, {SAVE_CELL}]}}}}}}",
         targets.join(", "),
+        other(reads)
+    )
+}
+
+/// The job of `matrix_wf` with its axis dealt by the run, as the fuzz targets of a night are.
+fn matrix_dealt_wf(reads: &str) -> String {
+    format!(
+        "{{jobs: {{j: {{strategy: {{matrix: {{target: '${{{{ fromJSON(needs.t.outputs.targets) }}}}'}}}}, steps: [{OWN}, {}, {SAVE_CELL}]}}}}}}",
         other(reads)
     )
 }
@@ -1005,6 +1134,21 @@ fn cache_cases() -> Vec<Case> {
         (
             "a restore of a cell the matrix does not run does not pair",
             a(matrix_wf(&["live", "term"], "c-pcap-1")),
+            Some("never warms"),
+        ),
+        (
+            "a restore of another cell's cache pairs by a save whose axis the run deals",
+            a(matrix_dealt_wf("c-pcap-1")),
+            None,
+        ),
+        (
+            "a dealt axis pairs only a key of the save's shape",
+            a(matrix_dealt_wf("d-pcap-1")),
+            Some("never warms"),
+        ),
+        (
+            "a dealt axis stands for one value, not for the text around it",
+            a(matrix_dealt_wf("c-pcap-2")),
             Some("never warms"),
         ),
         (
@@ -1286,6 +1430,22 @@ fn concurrency_cases() -> Vec<Case> {
             ),
             Some("not false"),
         ),
+        (
+            "cancelling a pull request's run alone",
+            w(
+                MAIN_PUSH,
+                Some("{group: '${{ github.workflow }}-${{ github.ref }}', cancel-in-progress: \"${{ github.event_name == 'pull_request' }}\"}"),
+            ),
+            None,
+        ),
+        (
+            "cancelling on a push too",
+            w(
+                MAIN_PUSH,
+                Some("{group: '${{ github.workflow }}-${{ github.ref }}', cancel-in-progress: \"${{ github.event_name != 'pull_request' }}\"}"),
+            ),
+            Some("not false"),
+        ),
         ("no concurrency group", w(MAIN_PUSH, None), Some("no concurrency group")),
         (
             "a group not keyed by ref",
@@ -1413,17 +1573,59 @@ fn selftest_live(lines: &mut Vec<String>, corpus: &Corpus) -> Result<(usize, usi
 
 /// The selftest's lines and how many arms misbehaved; the arms over the tree's own workflows
 /// run when `live` is given. An error is what the script dies on.
+/// The arms of a declared reader: (arms, the arms that did not behave as claimed).
+fn selftest_readers(lines: &mut Vec<String>) -> (usize, usize) {
+    let registry = super::workflow_cache_budget_gate::json_loads(
+        r#"{"classes": [{"id": "k", "kind": "actions-cache", "prefixes": ["k-"], "readers": ["a.yml:j"]},
+                        {"id": "o", "kind": "rust-cache", "prefixes": ["k-"], "readers": ["b.yml:j"]}]}"#,
+    )
+    .expect("the fixture registry reads");
+    let readers = declared_readers(&registry);
+    let restore = |file: &str| docs_of(&[(file, wf(&[RESTORE]))]);
+    let mut bad = 0;
+    // Red if a declared reader's restore is held to a save its job does not make.
+    let (failures, _) = check(&restore("a.yml"), &readers);
+    bad += judge(
+        lines,
+        "a declared reader's restore needs no save in its job",
+        &failures,
+        None,
+    );
+    // Red if a job the registry does not name, or names only for a rust-cache class, skips the save.
+    let (failures, _) = check(&restore("b.yml"), &readers);
+    bad += judge(
+        lines,
+        "a restore of a job no actions-cache class declares a reader",
+        &failures,
+        Some("never warms"),
+    );
+    let other_key = docs_of(&[("a.yml", wf(&[&other("z-1")]))]);
+    let (failures, _) = check(&other_key, &readers);
+    bad += judge(
+        lines,
+        "a declared reader's restore of another class's key",
+        &failures,
+        Some("never warms"),
+    );
+    (3, bad)
+}
+
 pub fn selftest_lines(live: Option<&Corpus>) -> Result<(Vec<String>, usize), String> {
     let mut lines = Vec::new();
     let mut bad = 0;
     let cases = cache_cases();
     for (label, docs, want) in &cases {
-        let (failures, _) = check(docs);
+        let (failures, _) = check(docs, &Readers::new());
         let ok = holds(&failures, *want);
         lines.push(arm_line(ok, label, *want));
         bad += usize::from(!ok);
     }
-    let (_, seen) = check(&docs_of(&[("a.yml", wf(&["{run: 'true'}"]))]));
+    let (arms0, more0) = selftest_readers(&mut lines);
+    bad += more0;
+    let (_, seen) = check(
+        &docs_of(&[("a.yml", wf(&["{run: 'true'}"]))]),
+        &Readers::new(),
+    );
     if seen != 0 {
         lines.push("  BAD  a workflow with no cache step counted one".to_string());
         bad += 1;
@@ -1436,7 +1638,7 @@ pub fn selftest_lines(live: Option<&Corpus>) -> Result<(Vec<String>, usize), Str
         Some(corpus) => selftest_live(&mut lines, corpus)?,
         None => (0, 0),
     };
-    let total = cases.len() + 1 + arms + arms2 + arms3;
+    let total = cases.len() + arms0 + 1 + arms + arms2 + arms3;
     bad += more + more2 + more3;
     lines.push(format!(
         "  {}/{total} arm(s) behaved as claimed",
@@ -1450,12 +1652,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "workflow_cache_save_gate");
+    }
+
+    #[test]
     fn workflow_cache_save_fixture_arms_behave_as_claimed() {
         let (lines, bad) = selftest_lines(None).expect("the fixtures read");
         assert_eq!(bad, 0, "{}", lines.join("\n"));
         assert_eq!(
             lines.last().map(String::as_str),
-            Some("  45/45 arm(s) behaved as claimed")
+            Some("  53/53 arm(s) behaved as claimed")
         );
         assert_eq!(lines[0], "  ok   combined cache: expected COMBINED");
         assert_eq!(lines[4], "  ok   save by reference pairs: expected clean");
@@ -1469,6 +1677,17 @@ mod tests {
         assert_eq!(got, [key, "c-a-1", "c-b-1"]);
         let other_axis = Axes::from([("os".to_string(), vec!["x".to_string()])]);
         assert_eq!(written_keys(key, &other_axis).len(), 1);
+    }
+
+    #[test]
+    fn workflow_cache_save_reads_a_dealt_axis_as_one_value() {
+        let dealt = BTreeSet::from(["target".to_string()]);
+        let key = "c-${{ matrix.target }}-${{ matrix.os }}-1";
+        let got = shape(key, &dealt).expect("the key names a dealt axis");
+        assert!(got.fullmatch("c-pcap-${{ matrix.os }}-1").is_some());
+        assert!(got.fullmatch("c-pcap-linux-1").is_none());
+        assert!(got.fullmatch("c--${{ matrix.os }}-1").is_none());
+        assert!(shape(key, &BTreeSet::new()).is_none());
     }
 
     #[test]
@@ -1539,7 +1758,7 @@ mod tests {
             (refused.code, refused.stderr.as_str()),
             (
                 2,
-                "usage: scripts/lib/workflow_cache_save_gate.py [--selftest]\n"
+                "usage: wz-verify workflow_cache_save_gate [--selftest]\n"
             )
         );
     }

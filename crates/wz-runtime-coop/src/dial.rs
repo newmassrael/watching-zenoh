@@ -27,9 +27,10 @@ use core::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 
 use crate::link_cells::CountKind;
 use crate::locator_text::{dial_reader, DialReader, DialTarget, NamedHost, NamedLink};
-use crate::session_drive::{LinkOpenError, LinkProto, Locator, SessionLinks};
+use crate::session_drive::{LinkProto, Locator, SessionLinks};
 use crate::stream_link::DialPeer;
-use crate::transport::Refusal;
+use wz_session_core::transport_refusal::LinkOpenError;
+use wz_session_core::transport_refusal::Refusal;
 
 /// How many of the addresses a host name resolves to a dial of it tries, one at a time, in the
 /// order the resolver answered them (RFC 6724's, as `getaddrinfo` sorts them). Fixed, so a face
@@ -173,6 +174,10 @@ impl DialCursor {
 }
 
 /// What a dial asks of the stack next ([`dial_step`]).
+// A path's text is held in place up to MAX_LOCATOR_LEN, with a heap or without one, so the
+// variants that name a path are as large as the bound; a value of this type is a step's, on the
+// stack, never a table's row, and boxing the large ones would take the heap a fixed build has not.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DialAsk<'a> {
     /// Begin a link at this locator: the address the endpoint names, or the next of its host's.
@@ -285,9 +290,10 @@ mod tests {
     use core::net::SocketAddr;
 
     use super::{dial_step, DialAsk, DialCursor, LinkPlan, HOST_ADDRESSES};
-    use crate::locator_text::DialRefused;
-    use crate::session_drive::{LinkOpenError, LinkProto, Locator};
-    use crate::transport::Refusal;
+    use crate::session_drive::{LinkProto, Locator};
+    use wz_session_core::transport_refusal::DialRefused;
+    use wz_session_core::transport_refusal::LinkOpenError;
+    use wz_session_core::transport_refusal::Refusal;
 
     const HOST: &str = "tcp/router.example:7447";
 

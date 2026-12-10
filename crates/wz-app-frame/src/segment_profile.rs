@@ -443,6 +443,59 @@ mod tests {
         }
     }
 
+    /// The refusals of a profile's bounds, byte order and fixed value, in their words at their
+    /// place. Turned red by a word or a number of one changed.
+    #[test]
+    fn a_profiles_bounds_orders_and_fixed_values_are_refused_in_these_words() {
+        let profile = |first: &str, total_max: u64| {
+            alloc::format!(
+                concat!(
+                    r#"{{"name":"t","segments":{{"fields":["#,
+                    r#"{{"name":"mark","bytes":1,"equals":"0x5A"}},{}"#,
+                    r#"{{"name":"number","bytes":1}},"#,
+                    r#"{{"name":"size","bytes":2}},"#,
+                    r#"{{"name":"at","bytes":2}}],"#,
+                    r#""transfer":"number","total":"size","offset":"at","#,
+                    r#""total_max":{}}}}}"#
+                ),
+                first,
+                total_max
+            )
+        };
+        let cases: [(String, &str, &str); 4] = [
+            (
+                profile("", 0),
+                "/segments/total_max",
+                "`total_max` is 1 to 67108864 bytes, this one is 0",
+            ),
+            (
+                profile(r#"{"name":"tag","bytes":1,"order":"middle"},"#, 4096),
+                "/segments/fields/1/order",
+                "`middle` is not a byte order: write \"big\" or \"little\"",
+            ),
+            (
+                profile(r#"{"name":"tag","bytes":1,"equals":"0x1FF"},"#, 4096),
+                "/segments/fields/1/equals",
+                "0x1ff does not fit the field's 1 bytes",
+            ),
+            (
+                String::from(concat!(
+                    r#"{"name":"t","segments":{"fields":[],"#,
+                    r#""transfer":"number","total":"size","offset":"at","total_max":4096}}"#
+                )),
+                "/segments/fields",
+                "a segment profile has 1 to 32 fields, this one has 0",
+            ),
+        ];
+        for (text, path, reason) in cases {
+            assert_eq!(
+                refused(&text),
+                (String::from(path), String::from(reason)),
+                "{text}"
+            );
+        }
+    }
+
     /// Turned red by an index placed as a byte offset, or an index whose
     /// scaling overflows placed anywhere.
     #[test]

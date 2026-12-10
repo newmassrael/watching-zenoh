@@ -2,9 +2,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! One request for the declaration of an entity on its own key: [`DeclareRequest`], which a
-//! declaring door reads its arguments into and [`SessionEngine::declare_entity`] carries out, and
+//! declaring door reads its arguments into and [`crate::SessionApi::declare_entity`] carries out, and
 //! [`FilteredRequest`] for an entity that writes through a write filter (a publisher, a querier),
-//! which [`SessionEngine::declare_filtered`] carries out with the same key step.
+//! which [`crate::SessionApi::declare_filtered`] carries out with the same key step.
 //!
 //! A door states what its ABI's reference library states of an entity: its kind, its key, how
 //! much of the key the entity's own declaration covers, the declaration the caller holds when its
@@ -13,21 +13,20 @@
 //! which takes over the hold the key's declaration took. So no door declares a key, hands a hold
 //! or gives one back, and no hold of the declaration is taken twice.
 
+use wz_session_core::callbacks::AbiCallbacks;
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
 use wz_session_core::key_gate::{EntityKind, CLOSED_BUILT};
+use wz_session_core::limit_binding::Quota;
 use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::locality::Locality;
-use wz_session_core::session_tables::KeyexprRef;
+use wz_session_core::row_callback::{EntityCallback, ListenerKind};
+use wz_session_core::session_tables::{KeyexprRef, ListenerAsk};
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::wire_id::EntityId;
 
-#[cfg(feature = "liveliness")]
-use crate::LivelinessSink;
-#[cfg(feature = "queryable")]
-use crate::QueryableSink;
 use crate::{
-    Declared, EntityRow, FilterId, FilterPlane, KeyHold, KeyView, Refusal, SessionEngine,
-    SubscriberSink, WireKey,
+    Declared, EngineCallbacks, EntityRow, FilterId, FilterPlane, KeyHold, KeyView, PortCallbacks,
+    Refusal, SessionApi, WireKey,
 };
 
 /// How much of an entity's key the entity's own declaration covers.
@@ -84,36 +83,181 @@ pub struct HeldDeclaration {
     pub prefix_len: usize,
 }
 
-/// The kind of entity a declaration makes, as data every engine reads the row it keeps by, with
-/// the facts only that kind states: what a door states of the entity past its key
-/// ([`DeclareRequest::order`]) and what an engine records ([`SessionEngine::declare_entity_on_wire`]).
+/// The callbacks an order of an engine's callback set holds, a kind's only where the port states
+/// that kind (`queryable`, `liveliness`): elsewhere the kind's type is
+/// [`core::convert::Infallible`], so an order of it cannot be made and every arm that reads it is
+/// left out of the build.
+pub trait OrderCallbacks {
+    /// A queryable's.
+    type Queryable;
+    /// A liveliness subscriber's.
+    type Liveliness;
+    /// What stands for a liveliness token, which calls nothing.
+    type Token;
+}
+
+impl<A: EngineCallbacks> OrderCallbacks for A {
+    #[cfg(feature = "queryable")]
+    type Queryable = <A as AbiCallbacks>::Queryable;
+    #[cfg(not(feature = "queryable"))]
+    type Queryable = core::convert::Infallible;
+    #[cfg(feature = "liveliness")]
+    type Liveliness = <A as AbiCallbacks>::Liveliness;
+    #[cfg(not(feature = "liveliness"))]
+    type Liveliness = core::convert::Infallible;
+    #[cfg(feature = "liveliness")]
+    type Token = ();
+    #[cfg(not(feature = "liveliness"))]
+    type Token = core::convert::Infallible;
+}
+
+/// The callback an order hands the entity's row, of the callback set `A`.
+pub type OrderCallback<A> = EntityCallback<
+    <A as AbiCallbacks>::Sample,
+    <A as OrderCallbacks>::Liveliness,
+    <A as OrderCallbacks>::Token,
+    <A as OrderCallbacks>::Queryable,
+>;
+
+/// The entity a declaration makes, as the row the engine keeps of it: its kind and the facts only
+/// that kind states (what a door states of the entity past its key, [`DeclareRequest::order`]),
+/// and its callback, which goes with its row, or with the refusal. The door that declares the
+/// entity knows its kind and makes the order of it (`Self::subscriber` and its kin), so an
+/// engine reads the kind as data ([`Self::ask`]) and moves the order into its row whole
+/// ([`Self::into_ask`]); an engine that keeps a body per kind takes it apart by kind
+/// ([`Self::into_kind`]).
 ///
-/// A kind beside the subscriber is a variant only in a build with its capability (`queryable`,
-/// `liveliness`), so an order no engine of the build serves cannot be made. A crate that matches
-/// an order keeps an arm for the kinds it does not serve, which another crate of the same build may
-/// have turned on.
+/// A kind beside the subscriber is made only in a build with its capability (`queryable`,
+/// `liveliness`), so an order no engine of the build serves cannot be made. An engine refuses a
+/// kind it does not serve, which another crate of the same build may have turned on.
+///
+/// Its callbacks are of the callback set `A` of the engine the order is handed to
+/// ([`SessionApi::Callbacks`]): the port's own unless the engine names another.
+pub struct EntityOrder<A: EngineCallbacks = PortCallbacks>(ListenerAsk<OrderCallback<A>>);
+
+impl<A: EngineCallbacks> EntityOrder<A> {
+    /// A subscriber receiving the publications `allowed_origin` admits, handing them to `sink`.
+    pub const fn subscriber(allowed_origin: Locality, sink: A::Sample) -> Self {
+        Self(ListenerAsk::subscriber(allowed_origin, sink))
+    }
+
+    /// A queryable answering the queries `allowed_origin` admits, handing them to `sink`: whether
+    /// its declaration says it answers `complete`ly, and whether it answers for a history cache
+    /// (an advanced publisher's cache, a replay publisher's), which an engine that keeps rows for
+    /// caches (`MAX_HISTORY_QUERYABLES`) counts there and one that keeps none counts as any
+    /// queryable.
+    #[cfg(feature = "queryable")]
+    pub const fn queryable(
+        allowed_origin: Locality,
+        complete: bool,
+        history: bool,
+        sink: A::Queryable,
+    ) -> Self {
+        Self(ListenerAsk::queryable(
+            allowed_origin,
+            complete,
+            history,
+            sink,
+        ))
+    }
+
+    /// The order of a queryable, marked a history cache's; an order of another kind as it was.
+    #[cfg(feature = "queryable")]
+    pub fn history_cache(self) -> Self {
+        Self(self.0.history_cache())
+    }
+
+    /// A liveliness token.
+    #[cfg(feature = "liveliness")]
+    pub const fn token() -> Self {
+        Self(ListenerAsk::token(()))
+    }
+
+    /// A liveliness subscriber handing the tokens' changes to `sink`, the tokens already alive
+    /// first with `history`.
+    #[cfg(feature = "liveliness")]
+    pub const fn liveliness_subscriber(history: bool, sink: A::Liveliness) -> Self {
+        Self(ListenerAsk::liveliness_subscriber(history, sink))
+    }
+
+    /// The order as the row reads it: its kind and its facts.
+    pub const fn ask(&self) -> &ListenerAsk<OrderCallback<A>> {
+        &self.0
+    }
+
+    /// The order as the row keeps it, its callback to be made into the row's.
+    pub fn into_ask(self) -> ListenerAsk<OrderCallback<A>> {
+        self.0
+    }
+
+    /// The kind the session's key gate admits the entity's key in: `None` for a liveliness
+    /// subscriber, whose key is an Interest's pattern and no data key, as the gate's note says of a
+    /// query's selector.
+    pub fn gated_kind(&self) -> Option<EntityKind> {
+        match self.0.kind() {
+            ListenerKind::Samples => Some(EntityKind::Subscriber),
+            ListenerKind::Queries => Some(EntityKind::Queryable),
+            ListenerKind::Token => Some(EntityKind::LivelinessToken),
+            _ => None,
+        }
+    }
+
+    /// The order taken apart by its kind, for an engine that keeps a body per kind.
+    pub fn into_kind(self) -> OrderKind<A> {
+        let ask = self.0;
+        let allowed_origin = ask.origin();
+        #[cfg(feature = "queryable")]
+        let complete = ask.complete();
+        #[cfg(any(feature = "queryable", feature = "liveliness"))]
+        let history = ask.history();
+        match ask.into_callback() {
+            EntityCallback::Samples(sink) => OrderKind::Subscriber {
+                allowed_origin,
+                sink,
+            },
+            #[cfg(feature = "queryable")]
+            EntityCallback::Queries(sink) => OrderKind::Queryable {
+                complete,
+                history,
+                allowed_origin,
+                sink,
+            },
+            #[cfg(not(feature = "queryable"))]
+            EntityCallback::Queries(never) => match never {},
+            #[cfg(feature = "liveliness")]
+            EntityCallback::Token(()) => OrderKind::Token,
+            #[cfg(feature = "liveliness")]
+            EntityCallback::Tokens(sink) => OrderKind::LivelinessSubscriber { history, sink },
+            #[cfg(not(feature = "liveliness"))]
+            EntityCallback::Token(never) | EntityCallback::Tokens(never) => match never {},
+        }
+    }
+}
+
+/// An order taken apart by its kind ([`EntityOrder::into_kind`]): each kind with the facts only
+/// it states. A kind beside the subscriber is a variant only in a build with its capability
+/// (`queryable`, `liveliness`). A crate that matches it keeps an arm for the kinds it does not
+/// serve, which another crate of the same build may have turned on.
 #[non_exhaustive]
-pub enum EntityOrder {
+pub enum OrderKind<A: EngineCallbacks = PortCallbacks> {
     /// A subscriber.
     Subscriber {
         /// Whose publications it receives.
         allowed_origin: Locality,
         /// Its callback, let go of with its row, or with the refusal.
-        sink: SubscriberSink,
+        sink: A::Sample,
     },
     /// A queryable.
     #[cfg(feature = "queryable")]
     Queryable {
         /// Whether its declaration says it answers completely.
         complete: bool,
-        /// Whether it answers for a history cache (an advanced publisher's cache, a replay
-        /// publisher's), which an engine that keeps rows for caches (`MAX_HISTORY_QUERYABLES`)
-        /// counts there and one that keeps none counts as any queryable.
+        /// Whether it answers for a history cache ([`EntityOrder::queryable`]).
         history: bool,
         /// Whose queries it answers.
         allowed_origin: Locality,
         /// Its callback, let go of with its row, or with the refusal.
-        sink: QueryableSink,
+        sink: A::Queryable,
     },
     /// A liveliness token.
     #[cfg(feature = "liveliness")]
@@ -124,51 +268,34 @@ pub enum EntityOrder {
         /// Whether the tokens already alive are delivered first.
         history: bool,
         /// Its callback, let go of with its row, or with the refusal.
-        sink: LivelinessSink,
+        sink: A::Liveliness,
     },
 }
 
 // The witness that a build with neither capability states a subscriber alone: the binding below is
 // irrefutable only while that holds, so such a build that could state another kind fails here.
 #[cfg(not(any(feature = "queryable", feature = "liveliness")))]
-impl EntityOrder {
+impl<A: EngineCallbacks> EntityOrder<A> {
     /// The subscriber the order states: whose publications it receives, and its callback.
-    pub fn into_subscriber(self) -> (Locality, SubscriberSink) {
-        let Self::Subscriber {
+    pub fn into_subscriber(self) -> (Locality, A::Sample) {
+        let OrderKind::Subscriber {
             allowed_origin,
             sink,
-        } = self;
+        } = self.into_kind();
         (allowed_origin, sink)
-    }
-}
-
-impl EntityOrder {
-    /// The kind the session's key gate admits the entity's key in: `None` for a liveliness
-    /// subscriber, whose key is an Interest's pattern and no data key, as the gate's note says of a
-    /// query's selector.
-    fn gated_kind(&self) -> Option<EntityKind> {
-        match self {
-            Self::Subscriber { .. } => Some(EntityKind::Subscriber),
-            #[cfg(feature = "queryable")]
-            Self::Queryable { .. } => Some(EntityKind::Queryable),
-            #[cfg(feature = "liveliness")]
-            Self::Token => Some(EntityKind::LivelinessToken),
-            #[cfg(feature = "liveliness")]
-            Self::LivelinessSubscriber { .. } => None,
-        }
     }
 }
 
 /// The kind of the entity that writes through a write filter counting `plane`, as the session's
 /// key gate admits its key: a publisher, or a querier.
-fn writer_kind(plane: FilterPlane) -> EntityKind {
+pub fn writer_kind(plane: FilterPlane) -> EntityKind {
     match plane {
         FilterPlane::Subscribers => EntityKind::Publisher,
         FilterPlane::Queryables { .. } => EntityKind::Querier,
     }
 }
 
-/// The session's key gate asked (`ask`, the engine's [`SessionEngine::admit_declared`]) of a local
+/// The session's key gate asked (`ask`, the engine's [`crate::SessionApi::admit_declared`]) of a local
 /// declaration of `kind`, before anything of it is declared or told: the entity refused for a key
 /// the gate does not admit in that role. Asked only where `closed_built` (the closed key set is
 /// compiled in, [`CLOSED_BUILT`]), whose gate may refuse; elsewhere a gate admits every key and the
@@ -184,8 +311,9 @@ fn admitted(
     }
 }
 
-/// What a declaring door asks of the engine for one entity ([`SessionEngine::declare_entity`]).
-pub struct DeclareRequest<'a> {
+/// What a declaring door asks of the engine for one entity ([`crate::SessionApi::declare_entity`]),
+/// its callback of the engine's callback set `A`.
+pub struct DeclareRequest<'a, A: EngineCallbacks = PortCallbacks> {
     /// The entity's key, read where the caller keeps it for the call.
     pub keyexpr: &'a str,
     /// How much of the key the entity's own declaration covers.
@@ -201,14 +329,14 @@ pub struct DeclareRequest<'a> {
     pub retracts_naming_key: bool,
     /// The links the entity may use (policy `entity-link-restriction`), which the door admitted by
     /// the session's policy: `Any` for a door that states none. A set the engine cannot honour
-    /// refuses the declaration ([`SessionEngine::declare_entity_on_link_set`]).
+    /// refuses the declaration ([`crate::SessionApi::declare_entity_on_link_set`]).
     pub links: LinkRestriction,
     /// The kind of entity, and what it alone states; its callback goes with its row, or with the
     /// refusal.
-    pub order: EntityOrder,
+    pub order: EntityOrder<A>,
 }
 
-/// Why [`SessionEngine::declare_entity`] declared nothing, by the step that refused: an ABI
+/// Why [`crate::SessionApi::declare_entity`] declared nothing, by the step that refused: an ABI
 /// answers a refused declaration of the key at the key's own door, and a refused entity at the
 /// entity's. Either way nothing is held and nothing stays declared, and the callback the request
 /// carried has been let go of.
@@ -220,7 +348,7 @@ pub enum DeclareRefusal {
     /// The entity itself, its key's declaration given back.
     Entity(Refusal),
     /// The entity's own id, which an entity numbered apart from its row takes between its key
-    /// and its write filter ([`SessionEngine::declare_filtered`]): the session has handed out
+    /// and its write filter ([`crate::SessionApi::declare_filtered`]): the session has handed out
     /// every one. Its key's declaration given back.
     Id,
 }
@@ -241,7 +369,7 @@ impl InterestRule {
     /// The Interest asked on `keyexpr` named as `wire` names it, or `None` for none (zenoh-pico's
     /// `_z_add_interest` and the flags `_z_write_filter_create` gives it). `router_peer` is read
     /// only where the rule asks it.
-    fn ask<'k>(
+    pub fn ask<'k>(
         self,
         router_peer: impl FnOnce() -> bool,
         keyexpr: &'k str,
@@ -261,10 +389,10 @@ impl InterestRule {
     }
 }
 
-/// The write filter [`SessionEngine::declare_write_filter_on_link_set`] declares, as
-/// [`SessionEngine::declare_write_filter`]'s arguments name it: what it counts, its key, the
-/// declaration the key is named by, its Interest, whether the session's own entities count, and
-/// the schema its record keeps.
+/// The write filter [`crate::SessionApi::declare_write_filter_on_link_set`] declares, as
+/// [`crate::SessionApi::declare_write_filter`]'s arguments name it: what it counts, its key, the
+/// declaration the key is named by, its Interest, whose declarations count, and the schema its
+/// record keeps.
 #[derive(Clone, Copy)]
 pub struct FilterOrder<'a> {
     /// What the filter counts.
@@ -275,14 +403,15 @@ pub struct FilterOrder<'a> {
     pub wire: &'a WireKey,
     /// The Interest the filter asks, `None` for one it does not ask.
     pub ask: Option<InterestAsk<'a>>,
-    /// Whether the session's own entities count too.
-    pub count_local: bool,
+    /// Where the filter's entity sends, which says whose declarations count
+    /// ([`crate::SessionApi::declare_write_filter`]).
+    pub destination: Locality,
     /// The schema of the encoding the entity is declared with.
     pub schema: Option<&'a [u8]>,
 }
 
 /// What a door declaring an entity that writes through a write filter asks of the engine
-/// ([`SessionEngine::declare_filtered`]): zenoh-pico's `_z_declare_publisher` and
+/// ([`crate::SessionApi::declare_filtered`]): zenoh-pico's `_z_declare_publisher` and
 /// `_z_declare_querier`, whose entity's own declaration covers the whole key.
 pub struct FilteredRequest<'a> {
     /// The entity's key, read where the caller keeps it for the call.
@@ -293,23 +422,24 @@ pub struct FilteredRequest<'a> {
     pub plane: FilterPlane,
     /// When the filter asks the peers.
     pub interest: InterestRule,
-    /// Whether the session's own entities count too.
-    pub count_local: bool,
+    /// Where the entity sends, which says whose declarations its filter counts
+    /// ([`crate::SessionApi::declare_write_filter`]).
+    pub destination: Locality,
     /// The schema of the encoding the entity is declared with, which the filter's record keeps
-    /// ([`SessionEngine::filter_schema`]); `None` for none.
+    /// ([`crate::SessionApi::filter_schema`]); `None` for none.
     pub schema: Option<&'a [u8]>,
     /// The links every write of the entity is limited to (policy `entity-link-restriction`),
     /// which the door admitted by the session's policy and the filter's record keeps from its
-    /// declaration ([`SessionEngine::declare_write_filter_on_link_set`]): `Any` for a door that
+    /// declaration ([`crate::SessionApi::declare_write_filter_on_link_set`]): `Any` for a door that
     /// states none.
     pub links: LinkRestriction,
     /// The one node every write of the entity is addressed to (policy `targeted-publication`),
     /// which the door admitted by the session's policy and the filter's record keeps
-    /// ([`SessionEngine::address_write_filter`]): `None` for every node.
+    /// ([`crate::SessionApi::address_write_filter`]): `None` for every node.
     pub node: Option<SessionZid>,
 }
 
-/// What [`SessionEngine::declare_filtered`] answers: the filter the entity writes through, the
+/// What [`crate::SessionApi::declare_filtered`] answers: the filter the entity writes through, the
 /// entity's own id, and its key as the filter's record keeps it and as the wire names it.
 ///
 /// The filter and the id are two facts, as zenoh-pico's entity keeps its `_filter` and its `_id`:
@@ -329,78 +459,113 @@ pub struct DeclaredFiltered {
     pub wire: WireKey,
 }
 
-/// The declaration of an entity's own key, as the request's key step left it.
-struct OwnDeclaration<'k> {
+/// A declaration's key step as its request states it, before anything is declared: how much of
+/// the key the entity's own declaration covers, and the declaration that covers it already, when
+/// one does. Every engine's key step reads it, whether the engine declares the key under a take of
+/// its own ([`crate::SessionApi::acquire_keyexpr_on`]) or with the entity, under one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OwnKeyStep<'k> {
+    /// The part of the key the entity's own declaration covers.
+    pub prefix: &'k str,
+    /// The key past it.
+    pub rest: &'k str,
+    /// The declaration that covers `prefix` already: the id `0` for an empty prefix, which
+    /// declares nothing, and the caller's when it covers exactly `prefix`. `None` when `prefix`
+    /// is to be declared.
+    pub named: Option<KeyexprRef>,
+}
+
+impl<'k> OwnKeyStep<'k> {
+    /// The key step of `keyexpr` up to `own`, the caller holding `held`. Refused for a key longer
+    /// than `longest`, a row of the session ([`crate::SessionApi::longest_key`]), before anything is
+    /// declared, so that no declaration is sent for an entity the session cannot keep.
+    pub fn of(
+        longest: Quota,
+        keyexpr: &'k str,
+        own: OwnPrefix,
+        held: Option<HeldDeclaration>,
+    ) -> Result<Self, Refusal> {
+        if !longest.admits(keyexpr.len()) {
+            return Err(Refusal::KeyTooLong);
+        }
+        let (prefix, rest) = own.split(keyexpr);
+        // zenoh-pico's `_z_keyexpr_declare_prefix`: an empty prefix declares nothing. Its
+        // `_z_declared_keyexpr_is_fully_optimized` and `_is_non_wild_prefix_optimized` arms: the
+        // caller's key is the declaration already.
+        let named = if prefix.is_empty() {
+            Some(KeyexprRef::by_id(0))
+        } else {
+            held.filter(|held| held.prefix_len == prefix.len())
+                .map(|held| held.declaration)
+        };
+        Ok(Self {
+            prefix,
+            rest,
+            named,
+        })
+    }
+
+    /// The entity's own declaration: the one that names the prefix already, or the one `declare`
+    /// makes of it, holding it once, which hold the entity's row takes over.
+    #[inline(always)]
+    pub fn resolve<E>(
+        self,
+        declare: impl FnOnce(&'k str) -> Result<KeyexprRef, E>,
+    ) -> Result<OwnDeclaration<'k>, E> {
+        let (declaration, handed) = match self.named {
+            Some(declaration) => (declaration, false),
+            None => (declare(self.prefix)?, true),
+        };
+        Ok(OwnDeclaration {
+            declaration,
+            rest: self.rest,
+            handed,
+        })
+    }
+}
+
+/// The declaration of an entity's own key, as the request's key step left it
+/// ([`OwnKeyStep::resolve`]).
+pub struct OwnDeclaration<'k> {
     /// The declaration, the id `0` for none.
     declaration: KeyexprRef,
     /// The key past what the declaration covers, cut once by the key step so that naming it on
     /// the wire and in the retraction reads no boundary of the text again.
     rest: &'k str,
-    /// The hold the key step took, which the entity's row takes over; `None` where the caller's
-    /// key holds the declaration for the call or nothing is declared.
-    taken: Option<KeyHold>,
+    /// Whether the key step took a hold of the declaration, which the entity's row takes over;
+    /// not where the caller's key holds it for the call or nothing is declared.
+    handed: bool,
 }
 
-impl<'k> OwnDeclaration<'k> {
-    /// The declaration of `keyexpr` up to `own` on `engine`: none for an empty prefix, the
-    /// caller's `held` one when it covers exactly that prefix, or one held here on `links`, the
-    /// links the entity is told to, so the key's id reaches no peer the entity does not. Refused, holding
-    /// nothing, for a key longer than a row of the session holds
-    /// ([`SessionEngine::longest_key`]), which is checked before anything is declared so that no
-    /// declaration is sent for an entity the session cannot keep.
-    // Out of line: the key step of both declarations (`declare`, `declare_filtered`) is this
-    // one body, which each would otherwise carry a copy of.
-    #[inline(never)]
-    fn take<E: SessionEngine + ?Sized>(
-        engine: &E,
-        keyexpr: &'k str,
-        own: OwnPrefix,
-        held: Option<HeldDeclaration>,
-        links: LinkRestriction,
-    ) -> Result<Self, Refusal> {
-        if !engine.longest_key().admits(keyexpr.len()) {
-            return Err(Refusal::KeyTooLong);
-        }
-        let (prefix, rest) = own.split(keyexpr);
-        let named = |declaration| Self {
-            declaration,
-            rest,
-            taken: None,
-        };
-        // zenoh-pico's `_z_keyexpr_declare_prefix`: an empty prefix declares nothing.
-        if prefix.is_empty() {
-            return Ok(named(KeyexprRef::by_id(0)));
-        }
-        // zenoh-pico's `_z_declared_keyexpr_is_fully_optimized` and
-        // `_is_non_wild_prefix_optimized` arms: the caller's key is the declaration already.
-        if let Some(held) = held.filter(|held| held.prefix_len == prefix.len()) {
-            return Ok(named(held.declaration));
-        }
-        let hold = engine.acquire_keyexpr_on(prefix, links)?;
-        Ok(Self {
-            declaration: KeyexprRef {
-                id: hold.mapping_id(),
-                row: hold.row(),
-            },
-            rest,
-            taken: Some(hold),
-        })
+impl OwnDeclaration<'_> {
+    /// The declaration, the id `0` for none.
+    pub fn declaration(&self) -> KeyexprRef {
+        self.declaration
+    }
+
+    /// Whether the key step took the hold the entity's row takes over.
+    pub fn handed(&self) -> bool {
+        self.handed
     }
 
     /// `wire`, stating this declaration as the entity's own at its row: handing the entity's row
     /// the hold the key step took, or naming the caller's, of which the row takes a hold of its
     /// own.
-    fn owning_in(&self, wire: WireKey) -> WireKey {
-        match &self.taken {
-            Some(hold) => wire.handing_own(hold),
-            None => wire.with_own(self.declaration),
-        }
+    pub fn owning_in(&self, mut wire: WireKey) -> WireKey {
+        self.own_in(&mut wire);
+        wire
+    }
+
+    /// State this declaration as the entity's own in `wire`, where it lies, as
+    /// [`Self::owning_in`] does.
+    pub fn own_in(&self, wire: &mut WireKey) {
+        wire.own_in_place(self.declaration, self.handed);
     }
 
     /// zenoh-pico's `_z_declared_keyexpr_alias_to_wire` of the entity's own key: the
     /// declaration's id and the rest of the key, named by its length, or the literal when
     /// nothing covers it.
-    fn wire(&self) -> WireKey {
+    pub fn wire(&self) -> WireKey {
         if self.declaration.id == 0 {
             return WireKey::literal();
         }
@@ -409,7 +574,7 @@ impl<'k> OwnDeclaration<'k> {
 
     /// The entity's own key as its retraction names it: the declaration and the rest of the
     /// key, or the literal when nothing covers it.
-    fn retraction(&self) -> RetractionKey {
+    pub fn retraction(&self) -> RetractionKey {
         if self.declaration.id == 0 {
             return RetractionKey::literal();
         }
@@ -419,7 +584,7 @@ impl<'k> OwnDeclaration<'k> {
     /// The entity's key as the engine is handed it: announced on `announced_on`, or on this
     /// declaration when that is `None`, stating this declaration as the entity's own
     /// ([`Self::owning_in`]), and its retraction naming its own key when `retracts_naming_key`.
-    fn naming(
+    pub fn naming(
         &self,
         announced_on: Option<WireKey>,
         retracts_naming_key: bool,
@@ -427,26 +592,55 @@ impl<'k> OwnDeclaration<'k> {
         let wire = self.owning_in(announced_on.unwrap_or_else(|| self.wire()));
         (wire, retracts_naming_key.then(|| self.retraction()))
     }
+}
 
-    /// The entity declared or refused: a row that stands took over the hold the key step took,
-    /// which leaves its holders unreturned; a refusal gives it back.
-    // Out of line for the reason `take` is: both declarations end with it.
-    #[inline(never)]
-    fn settle<E: SessionEngine + ?Sized>(self, engine: &E, recorded: bool) {
-        match self.taken {
-            Some(hold) if recorded => hold.handed_over(engine),
-            Some(hold) => hold.release(engine),
-            None => {}
-        }
+/// The key step of a declaration on an engine that declares the key under a take of its own: the
+/// declaration of `keyexpr` up to `own` on `engine`, none for an empty prefix, the caller's
+/// `held` one when it covers exactly that prefix, or one held here on `links`, the links the
+/// entity is told to, so the key's id reaches no peer the entity does not; with the hold it took.
+// Out of line: the key step of both declarations (`declare`, `declare_filtered`) is this
+// one body, which each would otherwise carry a copy of.
+#[inline(never)]
+fn take<'k, E: SessionApi + ?Sized>(
+    engine: &E,
+    keyexpr: &'k str,
+    own: OwnPrefix,
+    held: Option<HeldDeclaration>,
+    links: LinkRestriction,
+) -> Result<(OwnDeclaration<'k>, Option<KeyHold>), Refusal> {
+    let mut taken = None;
+    let own = OwnKeyStep::of(engine.longest_key(), keyexpr, own, held)?.resolve(
+        |prefix| -> Result<KeyexprRef, Refusal> {
+            let hold = engine.acquire_keyexpr_on(prefix, links)?;
+            let declaration = KeyexprRef {
+                id: hold.mapping_id(),
+                row: hold.row(),
+            };
+            taken = Some(hold);
+            Ok(declaration)
+        },
+    )?;
+    Ok((own, taken))
+}
+
+/// The entity declared or refused: a row that stands took over the hold the key step took,
+/// which leaves its holders unreturned; a refusal gives it back.
+// Out of line for the reason `take` is: both declarations end with it.
+#[inline(never)]
+fn settle<E: SessionApi + ?Sized>(engine: &E, taken: Option<KeyHold>, recorded: bool) {
+    match taken {
+        Some(hold) if recorded => hold.handed_over(engine),
+        Some(hold) => hold.release(engine),
+        None => {}
     }
 }
 
-/// [`SessionEngine::declare_entity`]'s body, one for every kind. An entity limited to a set of
-/// links is declared by [`SessionEngine::declare_entity_on_link_set`], and every other one by
-/// [`SessionEngine::declare_entity_on_wire`].
-pub(crate) fn declare<E: SessionEngine + ?Sized>(
+/// [`crate::SessionApi::declare_entity`]'s body, one for every kind. An entity limited to a set of
+/// links is declared by [`crate::SessionApi::declare_entity_on_link_set`], and every other one by
+/// [`crate::SessionApi::declare_entity_on_wire`].
+pub(crate) fn declare<E: SessionApi + ?Sized>(
     engine: &E,
-    request: DeclareRequest<'_>,
+    request: DeclareRequest<'_, E::Callbacks>,
 ) -> Result<Declared<EntityRow>, DeclareRefusal> {
     let DeclareRequest {
         keyexpr,
@@ -460,8 +654,7 @@ pub(crate) fn declare<E: SessionEngine + ?Sized>(
     admitted(CLOSED_BUILT, order.gated_kind(), |kind| {
         engine.admit_declared(keyexpr, kind)
     })?;
-    let own =
-        OwnDeclaration::take(engine, keyexpr, own, held, links).map_err(DeclareRefusal::Key)?;
+    let (own, taken) = take(engine, keyexpr, own, held, links).map_err(DeclareRefusal::Key)?;
     // No match on the kind here: the engine's one declaration reads it.
     let (wire, retraction) = own.naming(announced_on, retracts_naming_key);
     let declared = if links.is_restricted() {
@@ -469,13 +662,13 @@ pub(crate) fn declare<E: SessionEngine + ?Sized>(
     } else {
         engine.declare_entity_on_wire(keyexpr, wire, retraction, order)
     };
-    own.settle(engine, declared.is_ok());
+    settle(engine, taken, declared.is_ok());
     declared.map_err(DeclareRefusal::Entity)
 }
 
-/// [`SessionEngine::declare_filtered`]'s body: the key step of [`declare`] for the whole key,
+/// [`crate::SessionApi::declare_filtered`]'s body: the key step of [`declare`] for the whole key,
 /// the entity's id, then its write filter, whose record takes over the key step's hold.
-pub(crate) fn declare_filtered<E: SessionEngine + ?Sized>(
+pub(crate) fn declare_filtered<E: SessionApi + ?Sized>(
     engine: &E,
     request: FilteredRequest<'_>,
 ) -> Result<DeclaredFiltered, DeclareRefusal> {
@@ -484,7 +677,7 @@ pub(crate) fn declare_filtered<E: SessionEngine + ?Sized>(
         held,
         plane,
         interest,
-        count_local,
+        destination,
         schema,
         links,
         node,
@@ -496,7 +689,7 @@ pub(crate) fn declare_filtered<E: SessionEngine + ?Sized>(
     // links the Interest is asked of: the entity's set where the engine asks only those, every
     // link where it asks every link and keeps the set after the declaration.
     let on_set = links.is_restricted() && engine.asks_write_filters_on_link_set();
-    let own = OwnDeclaration::take(
+    let (own, taken) = take(
         engine,
         keyexpr,
         OwnPrefix::Whole,
@@ -515,7 +708,7 @@ pub(crate) fn declare_filtered<E: SessionEngine + ?Sized>(
                 keyexpr,
                 wire: &owning,
                 ask: interest.ask(|| engine.has_router_peer(), keyexpr, &owning),
-                count_local,
+                destination,
                 schema,
             };
             let declared = if on_set {
@@ -526,7 +719,7 @@ pub(crate) fn declare_filtered<E: SessionEngine + ?Sized>(
                     keyexpr,
                     &owning,
                     filter.ask,
-                    count_local,
+                    destination,
                     schema,
                 )
             };
@@ -541,7 +734,7 @@ pub(crate) fn declare_filtered<E: SessionEngine + ?Sized>(
         }
         None => Err(DeclareRefusal::Id),
     };
-    own.settle(engine, declared.is_ok());
+    settle(engine, taken, declared.is_ok());
     let declared = declared?;
     // A set the engine keeps after the declaration and cannot honour refuses the entity, its
     // filter, which took over the key's hold, undeclared: nothing is left declared.
@@ -616,14 +809,14 @@ mod tests {
         let own = OwnDeclaration {
             declaration: KeyexprRef::by_id(5),
             rest,
-            taken: None,
+            handed: false,
         };
         assert_eq!(own.retraction().names(key), (5, "/**"));
         assert_eq!(own.wire().names_in(key), (5, Some("/**")));
         let whole = OwnDeclaration {
             declaration: KeyexprRef::by_id(0),
             rest: key,
-            taken: None,
+            handed: false,
         };
         assert_eq!(whole.retraction().names(key), (0, key));
         assert!(whole.wire().is_literal());
@@ -639,7 +832,7 @@ mod tests {
         let own = OwnDeclaration {
             declaration: KeyexprRef::by_id(5),
             rest: "/**",
-            taken: None,
+            handed: false,
         };
         let (wire, retraction) = own.naming(None, true);
         assert_eq!(
@@ -679,10 +872,7 @@ mod tests {
         }
         // SAFETY: `ignore` reads nothing and `count_drop` only counts, from any thread.
         let sink = unsafe { SubscriberSink::raw(ignore, core::ptr::null_mut(), Some(count_drop)) };
-        let order = EntityOrder::Subscriber {
-            allowed_origin: Locality::Remote,
-            sink,
-        };
+        let order: EntityOrder = EntityOrder::subscriber(Locality::Remote, sink);
         let (origin, sink) = order.into_subscriber();
         assert_eq!(origin, Locality::Remote);
         assert_eq!(
@@ -692,6 +882,57 @@ mod tests {
         );
         drop(sink);
         assert_eq!(DROPPED.load(Ordering::SeqCst), 1, "and let go of once");
+    }
+
+    /// An order states its kind as the session's key gate reads it, and is taken apart by that kind
+    /// with its facts and its callback, which is let go of once. Turned red by an order that states
+    /// another kind, or loses its origin or its callback on the way.
+    #[test]
+    fn an_order_states_its_kind_and_is_taken_apart_by_it() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        use wz_session_core::locality::Locality;
+        use wz_session_core::row_callback::ListenerKind;
+        use wz_session_core::sink::SampleRef;
+
+        use super::{EntityOrder, OrderKind};
+        use crate::SubscriberSink;
+
+        static DROPPED: AtomicUsize = AtomicUsize::new(0);
+        unsafe fn ignore(_context: *mut core::ffi::c_void, _sample: &SampleRef<'_>) {}
+        unsafe fn count_drop(_context: *mut core::ffi::c_void) {
+            DROPPED.fetch_add(1, Ordering::SeqCst);
+        }
+        // SAFETY: `ignore` reads nothing and `count_drop` only counts, from any thread.
+        let sink = unsafe { SubscriberSink::raw(ignore, core::ptr::null_mut(), Some(count_drop)) };
+        let order: EntityOrder = EntityOrder::subscriber(Locality::Remote, sink);
+        assert!(matches!(order.gated_kind(), Some(EntityKind::Subscriber)));
+        assert_eq!(order.ask().kind(), ListenerKind::Samples);
+        match order.into_kind() {
+            OrderKind::Subscriber {
+                allowed_origin,
+                sink,
+            } => {
+                assert_eq!(allowed_origin, Locality::Remote);
+                assert_eq!(
+                    DROPPED.load(Ordering::SeqCst),
+                    0,
+                    "the callback is handed on"
+                );
+                drop(sink);
+            }
+            #[allow(unreachable_patterns)]
+            _ => panic!("a subscriber's order taken apart as another kind"),
+        }
+        assert_eq!(DROPPED.load(Ordering::SeqCst), 1, "and let go of once");
+        #[cfg(feature = "liveliness")]
+        {
+            let token: EntityOrder = EntityOrder::token();
+            assert!(matches!(
+                token.gated_kind(),
+                Some(EntityKind::LivelinessToken)
+            ));
+            assert!(matches!(token.into_kind(), OrderKind::Token));
+        }
     }
 
     /// zenoh-pico's `_z_keyexpr_non_wild_prefix_len`, case by case: up to the `/` before the
@@ -781,8 +1022,96 @@ mod tests {
     #[test]
     fn a_tokens_key_is_admitted_in_the_tokens_role() {
         assert_eq!(
-            super::EntityOrder::Token.gated_kind(),
+            <super::EntityOrder>::token().gated_kind(),
             Some(EntityKind::LivelinessToken)
         );
+    }
+
+    /// The key step reads the request alone: a key past the session's bound is refused before
+    /// anything else; an empty prefix is named by the id `0`; the caller's declaration names the
+    /// prefix it covers exactly, and no other. Turned red by a bound read after the split, an empty
+    /// prefix left to be declared, or a caller's declaration taken for a prefix it does not cover.
+    #[test]
+    fn the_key_step_names_what_declares_the_prefix_already() {
+        use super::{HeldDeclaration, OwnKeyStep};
+        use wz_session_core::limit_binding::Quota;
+
+        let bound = Quota::at_most(12);
+        assert_eq!(
+            OwnKeyStep::of(bound, "demo/kd/sub/**", OwnPrefix::NonWild, None),
+            Err(Refusal::KeyTooLong)
+        );
+        let step = OwnKeyStep::of(bound, "demo/a/**", OwnPrefix::NonWild, None);
+        assert_eq!(
+            step,
+            Ok(OwnKeyStep {
+                prefix: "demo/a",
+                rest: "/**",
+                named: None,
+            })
+        );
+        let wild = OwnKeyStep::of(bound, "**/x", OwnPrefix::NonWild, None).map(|s| s.named);
+        assert_eq!(wild, Ok(Some(KeyexprRef::by_id(0))), "nothing to declare");
+        let held = HeldDeclaration {
+            declaration: KeyexprRef::by_id(7),
+            prefix_len: "demo/a".len(),
+        };
+        let covered = OwnKeyStep::of(bound, "demo/a/**", OwnPrefix::NonWild, Some(held));
+        assert_eq!(covered.map(|s| s.named), Ok(Some(KeyexprRef::by_id(7))));
+        let whole = OwnKeyStep::of(bound, "demo/a/**", OwnPrefix::Whole, Some(held));
+        assert_eq!(
+            whole.map(|s| s.named),
+            Ok(None),
+            "it covers less than the key"
+        );
+    }
+
+    /// A step whose prefix is named already declares nothing and hands no hold; one that declares
+    /// hands the entity's row the hold of what it declared, and a refused declaration refuses the
+    /// step. Turned red by a named step that declares, a declared one that hands nothing, or a
+    /// refusal dropped.
+    #[test]
+    fn a_key_step_declares_only_what_is_not_named_and_hands_its_hold() {
+        use super::OwnKeyStep;
+
+        let named = OwnKeyStep {
+            prefix: "demo/a",
+            rest: "/**",
+            named: Some(KeyexprRef::by_id(7)),
+        };
+        let own = named
+            .resolve(|_| -> Result<KeyexprRef, Refusal> { panic!("nothing is declared") })
+            .expect("named already");
+        assert_eq!(own.declaration(), KeyexprRef::by_id(7));
+        assert!(!own.handed());
+        let (wire, _) = own.naming(None, false);
+        assert!(!wire.hands_own(), "the row takes a hold of its own");
+
+        let row = core::num::NonZeroU32::new(3)
+            .and_then(wz_session_core::session_tables::KeyexprHandle::from_bits);
+        assert!(row.is_some(), "a row of index 3");
+        let declared = KeyexprRef { id: 9, row };
+        let mut asked = None;
+        let own = OwnKeyStep {
+            named: None,
+            ..named
+        }
+        .resolve(|prefix| -> Result<KeyexprRef, Refusal> {
+            asked = Some(prefix);
+            Ok(declared)
+        })
+        .expect("declared");
+        assert_eq!(asked, Some("demo/a"), "the prefix alone is declared");
+        assert!(own.handed());
+        let (wire, _) = own.naming(None, false);
+        assert_eq!(wire.own_declared(), declared);
+        assert!(wire.hands_own(), "the row takes the step's hold");
+
+        let refused = OwnKeyStep {
+            named: None,
+            ..named
+        }
+        .resolve(|_| Err(Refusal::TableFull));
+        assert!(matches!(refused, Err(Refusal::TableFull)));
     }
 }

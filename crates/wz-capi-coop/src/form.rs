@@ -38,7 +38,8 @@ pub(crate) type Latch = wz_session_core::row_callback::CallLatch;
 #[cfg(not(feature = "threads"))]
 pub(crate) type Latch = wz_session_core::row_callback::LocalLatch;
 
-// The latch named above is the one the form names, so a row and the round agree on the form.
+// The latch named above is the one the form names, so a row and the session core's calls agree on
+// the form.
 const _: fn(Latch) -> <CoopForm as ThreadForm>::Latch = |latch| latch;
 
 /// The lock of a form: what keeps a value of the engine to one thread at a time, held through a
@@ -58,8 +59,8 @@ pub(crate) trait LockForm: ThreadForm {
     /// `place` is valid for writes of a [`Self::Lock`] and aligned for it, and what it held is
     /// overwritten without being dropped. The lock is not moved from `place` until it is dropped
     /// there (`drop_in_place`).
-    // Its callers are the faces of the read that steps each face itself (`engine::direct`, a
-    // build without the round) and the form's own tests; every other lock is made in two steps.
+    // Its callers are the faces of the read that steps each face itself (`engine::direct`) and
+    // the form's own tests; every other lock is made in two steps.
     #[inline]
     unsafe fn init_at<T>(
         place: NonNull<Self::Lock<T>>,
@@ -213,8 +214,8 @@ pub(crate) fn rank_tried(rank: HoldRank) -> RankHeld {
 /// A hold of a [`StateLock`] at its rank in the order a session's locks are taken in
 /// ([`HoldRank`]), marked on the thread from its take to its drop, so a wait made under it on a
 /// lock of an earlier rank fails a debug build at once.
-// Its callers are the faces of the read that steps each face itself (`engine::direct`, a build
-// without the round) and the form's own tests.
+// Its callers are the faces of the read that steps each face itself (`engine::direct`) and the
+// form's own tests.
 pub(crate) struct RankedGuard<'a, T: 'a> {
     guard: StateGuard<'a, T>,
     /// Dropped after the guard, once the lock is let go of.
@@ -304,23 +305,32 @@ impl<T> Drop for PlacedLock<T> {
 }
 
 /// The owner of the values the session's runtime lends its links' sessions: the session's lock
-/// (`CoreLock`), under which alone they are reached, so they take no lock of their own
+/// (`Session::lock`), under which alone they are reached, so they take no lock of their own
 /// ([`SessionLock`]).
 pub(crate) enum UnderCoreLock {}
 
 // SAFETY: the values a runtime of `Confined<UnderCoreLock>` lends are the state of the session's
-// links (their actions, link states and kernels), all owned by the `Core` inside a `Confined` and
+// links (their actions, link states and kernels), all owned by the engine's state inside a `Confined` and
 // reached by one thread at a time on the ground the engine's `Send` of `Confined` states: every
-// path to them holds the session's `CoreLock` (the read steps each link under it, in one thread
+// path to them holds the session's lock (`Session::lock`) (the read steps each link under it, in one thread
 // and in the one-lock form, `wz_one_lock`, and lets it go only while a record is handed out, with
 // no link's value reached), the engine's drop reaches them with the lock's value owned
-// (`CoreLock::dropping`), and no handle of them is handed out of the lock. The session's runtime
-// is reached under the lock the same way (the runtime's `single-context`, which a host build
-// selects): it and its local set are the `Core`'s.
+// (`Session::dropping`), and no handle of them is handed out of the lock. Their words alone are
+// read with the lock not held, by a read that works out its wait (a link's due, the bound over the
+// links' dues): where a read task runs beside the program's calls they are the target's atomic word
+// (`HeldUnderOneLock`), written under the lock and loaded from any thread, and without one the
+// read is the program's one thread. The session's runtime is reached under the lock the same way (the runtime's `single-context`, which a host build
+// selects): it and its local set are the engine's state's.
 unsafe impl ConfinedOwner for UnderCoreLock {
     // Every place of such a runtime is reached under the session's lock too, so its lock is the
     // flag of one holder at a time.
     type PlaceLock = Flag;
+    // Where a read task waits beside the program's calls, it reads the links' dues and the
+    // session's own with nothing held: those words are the target's atomic word, every other
+    // value a cell under the lock. Without it one thread makes every read.
+    #[cfg(feature = "threads")]
+    type Holders = wz_runtime_coop::sync::HeldUnderOneLock;
+    #[cfg(not(feature = "threads"))]
     type Holders = wz_runtime_coop::sync::HeldByOneTask;
 }
 

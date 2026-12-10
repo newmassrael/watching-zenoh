@@ -83,14 +83,46 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use wz_integration_tests::common::{
-    emitted_query_rid, read_captured, wait_for_substring, wz_ap_demo_binary,
-    wz_e2e_silent_peer_binary, PortReservation,
+    assert_demo_binary_newer_than_sources, emitted_query_rid, read_captured, wait_for_substring,
+    wz_e2e_silent_peer_binary, DemoRun, PortReservation, COOP_RUN, TOKIO_RUN,
+};
+
+/// The engine the initiator stands on, and how its line of a get's end names the get.
+struct Engine {
+    /// The initiator's engine.
+    run: DemoRun,
+    /// Whether the lines carry the id the query went under: the tokio session numbers its
+    /// queries, and the zenoh API gives a get no id, so its lines state the get by its key.
+    query_id: bool,
+}
+
+const TOKIO: Engine = Engine {
+    run: TOKIO_RUN,
+    query_id: true,
+};
+
+const COOP: Engine = Engine {
+    run: COOP_RUN,
+    query_id: false,
 };
 
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo + wz-e2e-silent-peer); Layer E runs via --ignored"]
 fn wz_ap_demo_query_timeout_fires_final_callback() {
-    let demo = wz_ap_demo_binary();
+    times_out(&TOKIO);
+}
+
+/// The same get on the cooperative engine: a peer that never answers ends it at its timeout,
+/// within the same bounds.
+#[test]
+#[ignore = "binary-dep e2e (wz-ap-demo built with engine-coop + wz-e2e-silent-peer); Layer E runs via --ignored"]
+fn wz_ap_demo_query_timeout_fires_final_callback_on_the_coop_engine() {
+    times_out(&COOP);
+}
+
+fn times_out(engine: &Engine) {
+    let demo = (engine.run.demo)();
+    assert_demo_binary_newer_than_sources(&demo);
     let silent_peer = wz_e2e_silent_peer_binary();
     let port_res = PortReservation::pick();
     let port = port_res.port();
@@ -147,7 +179,9 @@ fn wz_ap_demo_query_timeout_fires_final_callback() {
     let mut initiator_stderr_reader = initiator_stderr_capture;
 
     let initiator_start = Instant::now();
-    let mut initiator = Command::new(&demo)
+    let mut initiator = engine
+        .run
+        .command(&demo)
         .arg("--connect")
         .arg(&connect_addr)
         .arg("--query")
@@ -164,9 +198,14 @@ fn wz_ap_demo_query_timeout_fires_final_callback() {
     // Wait up to 2 s for the FINAL line. Budget breakdown:
     // spawn ~50 ms + TCP+handshake ~100 ms + 500 ms timeout +
     // driver-loop-tick ~50-200 ms + 50 ms poll quantisation.
+    let final_marker = if engine.query_id {
+        "FINAL RECEIVED rid=".to_owned()
+    } else {
+        format!("FINAL RECEIVED keyexpr='{key}'")
+    };
     let final_result = wait_for_substring(
         &mut initiator_stderr_reader,
-        "FINAL RECEIVED rid=",
+        &final_marker,
         Duration::from_secs(2),
     );
     let final_elapsed = initiator_start.elapsed();
@@ -193,17 +232,19 @@ fn wz_ap_demo_query_timeout_fires_final_callback() {
         );
     }
     // The final is the emitted Query's, not some other id's.
-    let rid = emitted_query_rid(&initiator_captured).unwrap_or_else(|| {
-        panic!(
-            "the initiator logged no whole 'QUERY EMITTED … rid=<n>' line\n\
+    if engine.query_id {
+        let rid = emitted_query_rid(&initiator_captured).unwrap_or_else(|| {
+            panic!(
+                "the initiator logged no whole 'QUERY EMITTED … rid=<n>' line\n\
+                 --- initiator stderr ---\n{initiator_captured}"
+            )
+        });
+        assert!(
+            initiator_captured.contains(&format!("FINAL RECEIVED rid={rid}\n")),
+            "the FINAL line is not the emitted Query's rid={rid}\n\
              --- initiator stderr ---\n{initiator_captured}"
-        )
-    });
-    assert!(
-        initiator_captured.contains(&format!("FINAL RECEIVED rid={rid}\n")),
-        "the FINAL line is not the emitted Query's rid={rid}\n\
-         --- initiator stderr ---\n{initiator_captured}"
-    );
+        );
+    }
 
     // Wall-time bounds — see file header for the rationale behind
     // the 400 ms / 2000 ms boundaries.

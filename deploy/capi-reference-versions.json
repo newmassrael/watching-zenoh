@@ -1,0 +1,6 @@
+{
+  "about": "The digest (SHA-256 of the file) of the schema of every version of the reference export, deploy/capi-reference.schema.json, recorded when the version is made and never changed: scripts/lib/capi_manual.py --check refuses a schema that differs from the digest recorded for its version, so a schema that changes takes the next version.",
+  "versions": {
+    "1": "3c520eb1eaf5bb8a9ed50a30e26f5b363c229a0d9c9e4d95a3b379da9deace72"
+  }
+}

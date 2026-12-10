@@ -648,6 +648,12 @@ mod tests {
         std::assert!(!wire_has(b"multi_link_group"), "nor the status leg");
     }
 
+    /// The batch the rig's session announces.
+    const RIG_BATCH: u16 = 1024;
+    /// What a reply adds to the document it carries, at most: the frame and response headers, the
+    /// key and the encoding.
+    const REPLY_HEADROOM: usize = 128;
+
     /// The rig the two tests below share: a node with one session and one dialled endpoint, its
     /// admin queryable registered, a peer on the other end of an in-memory link.
     fn rig(
@@ -676,7 +682,7 @@ mod tests {
                 zid: [0xa1, 0xb2].into(),
                 seq_num_res: wz_session_core::policy::SnResolution::Bits32,
                 req_id_res: 2,
-                batch_size: 1024,
+                batch_size: RIG_BATCH,
                 lease_ms: 10_000,
                 keep_alive: wz_session_core::session_init_params::KeepAliveConf::PICO,
                 initial_sn: 0,
@@ -777,7 +783,10 @@ mod tests {
 
     /// The `status/connect` document is written on the stack when it fits and into a `String`
     /// when it does not, and the two are the same document: a node dialling enough endpoints that
-    /// the document passes the stack buffer still answers it whole, the last endpoint included.
+    /// the document passes the stack buffer still answers it whole, byte for byte. The larger
+    /// document is kept inside the rig's batch, because what is held here is the document and
+    /// not the transport: a build without transport fragmentation refuses a message past the
+    /// batch, as zenoh-pico built without fragmentation does.
     #[test]
     fn a_status_document_larger_than_the_stack_buffer_is_answered_whole() {
         static STATUS: NodeStatus = NodeStatus::new(true);
@@ -790,7 +799,12 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        let mut document_of = |rid: wz_session_core::wire_id::RequestId| {
+        let document = |endpoints: &[EndpointStatus]| {
+            let mut text = String::new();
+            connect_status_json(&WritesOff, endpoints, &mut text);
+            text
+        };
+        let mut wire_of = |rid: wz_session_core::wire_id::RequestId| {
             crate::lend_frame(&get("@/b2a1/peer/status/connect", rid), |event| {
                 on_event(event);
             });
@@ -798,18 +812,32 @@ mod tests {
             while peer.recv_with(&mut |bytes| seen.extend_from_slice(bytes)) {}
             seen
         };
-        // A few endpoints: inside the stack buffer.
-        STATUS.set_endpoints(rows(3));
-        let small = document_of(1);
-        std::assert!(small.windows(17).any(|w| w == b"udp/10.0.0.3:7447"));
-        // Past it: 512 bytes hold the document of about five endpoints, so thirty overflow.
-        STATUS.set_endpoints(rows(30));
-        let large = document_of(2);
+        let holds =
+            |wire: &[u8], text: &str| wire.windows(text.len()).any(|w| w == text.as_bytes());
+        let few = rows(3);
+        let small = document(&few);
         std::assert!(
-            large.windows(18).any(|w| w == b"udp/10.0.0.30:7447"),
-            "the last of thirty endpoints is in the document the stack buffer could not hold"
+            small.len() <= STATUS_DOC_STACK,
+            "three endpoints fit the stack"
         );
-        std::assert!(large.len() > 512, "the document passed the stack buffer");
+        STATUS.set_endpoints(few);
+        std::assert!(holds(&wire_of(1), &small), "the stack's document, whole");
+        // About 65 bytes and 70 for each endpoint: ten pass the stack and fit one batch.
+        let many = rows(10);
+        let large = document(&many);
+        std::assert!(
+            large.len() > STATUS_DOC_STACK,
+            "ten endpoints pass the stack"
+        );
+        std::assert!(
+            large.len() + REPLY_HEADROOM < usize::from(RIG_BATCH),
+            "the reply carrying the document fits the rig's batch"
+        );
+        STATUS.set_endpoints(many);
+        std::assert!(
+            holds(&wire_of(2), &large),
+            "the document the stack could not hold, whole, its last endpoint included"
+        );
     }
 
     /// The admin GET the node answers most, repeated, for a profiler to run under: `valgrind

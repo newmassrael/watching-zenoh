@@ -33,6 +33,11 @@ use wz_session_core::group_locator::sent_by_own;
 #[cfg(unix)]
 use crate::net::{PosixNetError, PosixUdpSocket};
 
+/// One datagram a group's socket read, with what the host told of its arrival
+/// (`wz_dgram_dest`, the one reading both engines' group links take).
+#[cfg(feature = "group-destinations")]
+pub(crate) use wz_dgram_dest::Arrival;
+
 /// A host's datagram socket that can be a member of a multicast group: what [`GroupSockets`]
 /// asks of it beyond the link's own seam. Each host answers with its own calls; the rules of the
 /// two sockets and of the join are [`GroupSockets`]'s, written once. A member is opened by its
@@ -66,6 +71,39 @@ pub trait MulticastSocket: DatagramSocket<Net = ()> {
     #[cfg(feature = "host-multicast")]
     fn make_nonblocking(&self) -> Result<(), Self::Error>;
 
+    /// Whether this host's sockets tell, with each datagram, the address it was sent to
+    /// ([`Self::receive_destination`]): what lets several group links share a port, each keeping
+    /// its own group's datagrams. A host that does not is one where they may not.
+    #[cfg(feature = "group-destinations")]
+    const GIVES_DESTINATION: bool = false;
+
+    /// Ask the host to tell, with every datagram this socket reads from now on, the address it was
+    /// sent to and the interface it arrived on, and, where the host can, to hand the socket only
+    /// the datagrams of the groups it joined. Asked before the socket joins any group, so none of
+    /// a group's datagrams is read without it. The provided form asks nothing.
+    #[cfg(feature = "group-destinations")]
+    fn receive_destination(&self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    /// [`DatagramSocket::try_recv`], with what the host told of the datagram's arrival. The
+    /// provided form tells nothing.
+    #[cfg(feature = "group-destinations")]
+    fn try_recv_to(&self, buf: &mut [u8]) -> Result<Option<Arrival>, Self::Error> {
+        Ok(self
+            .try_recv(buf)?
+            .map(|got| Arrival::untold(got.len, got.from, got.cut)))
+    }
+
+    /// [`DatagramSocket::recv_waiting`], with what the host told of the datagram's arrival. The
+    /// provided form tells nothing.
+    #[cfg(feature = "group-destinations")]
+    fn recv_waiting_to(&self, buf: &mut [u8]) -> Result<Option<Arrival>, Self::Error> {
+        Ok(self
+            .recv_waiting(buf)?
+            .map(|got| Arrival::untold(got.len, got.from, got.cut)))
+    }
+
     /// Make a receive that passes no flag of its own wait, for at most the socket's receive
     /// timeout, where [`Self::make_nonblocking`] made it return at once; a receive that asks not
     /// to wait still does not. `true` when the socket took it. The provided form takes none, and
@@ -74,12 +112,6 @@ pub trait MulticastSocket: DatagramSocket<Net = ()> {
     fn make_receive_wait(&self) -> bool {
         false
     }
-
-    /// Name the socket to a wait over several links again after a receive of it waited
-    /// ([`Self::make_receive_wait`]), where that receive had to take it out of such a wait. The
-    /// provided form has nothing to put back: a descriptor is waited on as it is.
-    #[cfg(feature = "host-multicast")]
-    fn rest_input_wait(&self) {}
 
     /// Whether this host's other members of a group observe what the socket sends, in the option
     /// of its family (`IP_MULTICAST_LOOP`, `IPV6_MULTICAST_LOOP`). Every POSIX build has it, the
@@ -133,7 +165,11 @@ pub struct GroupSockets<S: MulticastSocket, const RX: usize> {
     /// The group and its port, where every datagram is sent.
     group: SocketAddr,
     rx: [u8; RX],
-    rx_error: Option<S::Error>,
+    /// The failure that ended the link, of the receiver or of the sender: the one carrier state
+    /// both halves of the value answer by.
+    failure: Option<S::Error>,
+    /// How many datagrams the receiver cut to `rx`, which the group reads none of.
+    cut: u32,
 }
 
 /// The wildcard address of `group`'s family on `port`: what a group's receiver and sender bind,
@@ -199,7 +235,8 @@ impl<S: MulticastSocket, const RX: usize> GroupSockets<S, RX> {
             egress: Some(egress),
             group,
             rx: [0; RX],
-            rx_error: None,
+            failure: None,
+            cut: 0,
         })
     }
 
@@ -213,10 +250,17 @@ impl<S: MulticastSocket, const RX: usize> GroupSockets<S, RX> {
         self.egress.as_ref().map(|socket| socket.local().port())
     }
 
-    /// The most recent receive failure, if the receiver has failed: the seam the loop reads
-    /// returns a datagram or nothing, and a failed socket must not read as a quiet group.
-    pub fn rx_error(&self) -> Option<S::Error> {
-        self.rx_error
+    /// The failure that ended the link, if one has: a receive that failed, or a send the socket
+    /// refused for good. The seam the loop reads returns a datagram or nothing, and a failed socket
+    /// must not read as a quiet group.
+    pub fn failure(&self) -> Option<S::Error> {
+        self.failure
+    }
+
+    /// How many datagrams were longer than the receive array, which the socket cut to it and the
+    /// group read none of.
+    pub fn cut(&self) -> u32 {
+        self.cut
     }
 }
 
@@ -233,7 +277,8 @@ impl<S: MulticastSocket, const RX: usize> GroupSockets<S, RX> {
             ingress: Some(ingress),
             egress: Some(egress),
             rx: [0; RX],
-            rx_error: None,
+            failure: None,
+            cut: 0,
         })
     }
 }
@@ -253,7 +298,8 @@ impl<S: MulticastSocket, const RX: usize> GroupSockets<S, RX> {
             egress: Some(link.write),
             group: link.group,
             rx: [0; RX],
-            rx_error: None,
+            failure: None,
+            cut: 0,
         }
     }
 }
@@ -289,6 +335,37 @@ impl MulticastSocket for PosixUdpSocket {
     #[cfg(feature = "host-multicast")]
     fn make_nonblocking(&self) -> Result<(), PosixNetError> {
         PosixUdpSocket::make_nonblocking(self)
+    }
+
+    #[cfg(all(
+        feature = "group-destinations",
+        any(target_os = "linux", target_os = "android", target_os = "macos")
+    ))]
+    const GIVES_DESTINATION: bool = true;
+
+    #[cfg(all(
+        feature = "group-destinations",
+        any(target_os = "linux", target_os = "android", target_os = "macos")
+    ))]
+    fn receive_destination(&self) -> Result<(), PosixNetError> {
+        PosixUdpSocket::receive_destination(self)
+    }
+
+    #[cfg(all(
+        feature = "group-destinations",
+        any(target_os = "linux", target_os = "android", target_os = "macos")
+    ))]
+    fn try_recv_to(&self, buf: &mut [u8]) -> Result<Option<Arrival>, PosixNetError> {
+        self.receive_to(buf, false)
+    }
+
+    // A receive that passes no flag waits for the socket's receive timeout, as `recv_waiting`'s.
+    #[cfg(all(
+        feature = "group-destinations",
+        any(target_os = "linux", target_os = "android", target_os = "macos")
+    ))]
+    fn recv_waiting_to(&self, buf: &mut [u8]) -> Result<Option<Arrival>, PosixNetError> {
+        self.receive_to(buf, true)
     }
 
     // A receive that asks not to wait passes `MSG_DONTWAIT`, which holds whatever the socket's
@@ -372,18 +449,25 @@ impl<S: MulticastSocket, const RX: usize> GroupTransport for GroupSockets<S, RX>
         }
     }
 
-    /// A host has no carrier to read here; what ends a group is its receiver failing, which is
-    /// what the system reports of an interface that went away (`ENETDOWN`, `ENODEV` on a POSIX
-    /// kernel).
+    /// A host has no carrier to read here; what ends a group is one of its sockets failing. An
+    /// interface that went away leaves the receiver silent on a POSIX kernel, and the sender's
+    /// next send is refused (`ENODEV`, `ENETUNREACH`): that send ends the link, as upstream's
+    /// link ends at a failed write as at a failed read (`io/zenoh-transport/src/multicast/link.rs`
+    /// @ `tracing::debug!("TX task failed: {}", e);`).
     fn carrier_up(&self) -> bool {
-        self.rx_error.is_none()
+        self.failure.is_none()
     }
 
     fn send_to_group(&mut self, datagram: &[u8]) {
         // Best-effort, as the trait says: multicast UDP has no acknowledgement and the next
-        // cadence retries.
+        // cadence retries. A refusal that loses the datagram alone is that; any other is a socket
+        // that sends no more, read by the one table of refused datagram sends.
         if let Some(socket) = &self.egress {
-            let _ = socket.send_to(self.group, datagram);
+            if let Err(e) = socket.send_to(self.group, datagram) {
+                if S::lost_datagram(&e).is_none() {
+                    self.failure = Some(e);
+                }
+            }
         }
     }
 
@@ -396,18 +480,32 @@ impl<S: MulticastSocket, const RX: usize> GroupTransport for GroupSockets<S, RX>
         let own = self.egress.as_ref().map(DatagramSocket::local);
         loop {
             match socket.try_recv(&mut self.rx) {
-                Ok(Some((_, from))) if own.is_some_and(|own| sent_by_own(own, from)) => {}
-                Ok(Some((len, from))) => {
-                    f(&self.rx[..len], from);
+                Ok(Some(got)) if got.cut => self.cut = self.cut.saturating_add(1),
+                Ok(Some(got)) if own.is_some_and(|own| sent_by_own(own, got.from)) => {}
+                Ok(Some(got)) => {
+                    f(&self.rx[..got.len], got.from);
                     return true;
                 }
                 Ok(None) => return false,
                 Err(e) => {
-                    self.rx_error = Some(e);
+                    self.failure = Some(e);
                     return false;
                 }
             }
         }
+    }
+
+    // The sender, while the group holds it.
+    fn source_addr(&self) -> Option<SocketAddr> {
+        self.egress.as_ref().map(DatagramSocket::local)
+    }
+
+    // The host's sockets share one walk of its NICs, which the sender asks while the group holds
+    // it; a group that let its link go cannot say.
+    fn interfaces_of(&self, address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+        self.egress
+            .as_ref()
+            .is_some_and(|socket| socket.interfaces_of(address, each))
     }
 }
 
@@ -416,6 +514,7 @@ mod tests {
     use super::*;
     use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
+    use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
     const GROUP: [u8; 4] = [239, 255, 77, 3];
 
     /// An IPv6 group of site-local scope, unassigned: one no test host uses for anything else.
@@ -611,7 +710,8 @@ mod tests {
             egress: Some(egress),
             group,
             rx: [0; 64],
-            rx_error: None,
+            failure: None,
+            cut: 0,
         };
         transport.send_to_group(b"own");
         member.send_to(group, b"member").expect("sent");
@@ -627,6 +727,126 @@ mod tests {
             "the member's datagram, past the one its own sender sent"
         );
         assert!(!transport.recv_with(&mut |_, _| panic!("its own datagram was dropped")));
+    }
+
+    /// A member's datagram longer than the receive array is cut by the socket, counted as cut and
+    /// lent to nobody; the receive reads on to the next member's datagram in the same call. The
+    /// CONTROL is that next datagram, lent whole with its source. Turned red by a receive that
+    /// lends the head of a cut datagram, or that counts it as anything else.
+    #[test]
+    fn a_group_reads_none_of_a_datagram_longer_than_its_array() {
+        let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        let ingress = PosixUdpSocket::bind(loopback).expect("a receiver");
+        let egress = PosixUdpSocket::bind(loopback).expect("a sender");
+        let member = PosixUdpSocket::bind(loopback).expect("a member's socket");
+        let group = ingress.local();
+        let mut transport = GroupSockets::<PosixUdpSocket, 8> {
+            ingress: Some(ingress),
+            egress: Some(egress),
+            group,
+            rx: [0; 8],
+            failure: None,
+            cut: 0,
+        };
+        member.send_to(group, b"longer than eight").expect("sent");
+        member.send_to(group, b"member").expect("sent");
+        let mut seen = None;
+        for _ in 0..100_000 {
+            if transport.recv_with(&mut |bytes, src| seen = Some((bytes.to_vec(), src))) {
+                break;
+            }
+        }
+        assert_eq!(
+            seen,
+            Some((b"member".to_vec(), member.local())),
+            "CONTROL: the next datagram, past the cut one"
+        );
+        assert_eq!(transport.cut(), 1, "the cut one is counted as cut");
+        assert!(
+            transport.failure().is_none(),
+            "a cut datagram is no failure"
+        );
+    }
+
+    /// A send the sender refuses for good ends the link: the carrier reads down, and the failure
+    /// is the send's. A datagram refused as longer than the socket sends is lost alone (the
+    /// CONTROL), and the carrier stays up. The refusal for good is a send to the broadcast address
+    /// from a socket that did not ask to broadcast (`EACCES`), which stands in for a send out of
+    /// an interface that went away. Turned red by a `send_to_group` that drops its send's error,
+    /// or one that ends the link at a refusal the table reads as the datagram's loss alone.
+    #[test]
+    fn a_send_the_sender_refuses_for_good_ends_the_group() {
+        let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        let ingress = PosixUdpSocket::bind(loopback).expect("a receiver");
+        let egress = PosixUdpSocket::bind(loopback).expect("a sender");
+        let group = ingress.local();
+        let mut transport = GroupSockets::<PosixUdpSocket, 64> {
+            ingress: Some(ingress),
+            egress: Some(egress),
+            group,
+            rx: [0; 64],
+            failure: None,
+            cut: 0,
+        };
+        transport.send_to_group(&std::vec![0u8; 65_508]);
+        assert!(
+            transport.carrier_up() && transport.failure().is_none(),
+            "CONTROL: a datagram too long is lost alone"
+        );
+        transport.group = SocketAddr::from((Ipv4Addr::BROADCAST, group.port()));
+        transport.send_to_group(b"refused");
+        assert!(
+            !transport.carrier_up(),
+            "a send refused for good ends the link"
+        );
+        assert!(
+            matches!(transport.failure(), Some(PosixNetError::Send(_, code)) if code == libc::EACCES),
+            "{:?}",
+            transport.failure()
+        );
+    }
+
+    /// The NICs `ask` names, each as named, or `None` where it could not say.
+    fn named(
+        ask: impl FnOnce(&mut dyn FnMut(&str)) -> bool,
+    ) -> Option<std::vec::Vec<std::string::String>> {
+        let mut names = std::vec::Vec::new();
+        let answered = ask(&mut |name: &str| names.push(std::string::String::from(name)));
+        answered.then_some(names)
+    }
+
+    /// A group names the NICs that hold an address as the host's sockets name them, while it holds
+    /// its sender, and cannot say once it let its link go. The CONTROL is a socket of the host's
+    /// asked the same, which names the loopback's NIC. Turned red by a transport that leaves the
+    /// call to the provided answer.
+    #[test]
+    fn a_group_of_two_sockets_names_the_nics_of_an_address_as_the_hosts_sockets_do() {
+        let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        let ingress = PosixUdpSocket::bind(loopback).expect("a receiver");
+        let egress = PosixUdpSocket::bind(loopback).expect("a sender");
+        let control = PosixUdpSocket::bind(loopback).expect("a socket of the host's");
+        let group = ingress.local();
+        let mut transport = GroupSockets::<PosixUdpSocket, 64> {
+            ingress: Some(ingress),
+            egress: Some(egress),
+            group,
+            rx: [0; 64],
+            failure: None,
+            cut: 0,
+        };
+        let address = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let host = named(|each| control.interfaces_of(address, each));
+        assert!(
+            host.as_ref().is_some_and(|names| !names.is_empty()),
+            "the host names the loopback's NIC: {host:?}"
+        );
+        assert_eq!(named(|each| transport.interfaces_of(address, each)), host);
+        transport.close();
+        assert_eq!(
+            named(|each| transport.interfaces_of(address, each)),
+            None,
+            "a group that let its link go"
+        );
     }
 
     #[test]
@@ -646,6 +866,14 @@ mod tests {
     #[test]
     #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
     fn a_datagram_one_member_sends_reaches_another_with_the_senders_own_port() {
+        if enter_network(
+            "multicast-loopback",
+            &libtest_name!(a_datagram_one_member_sends_reaches_another_with_the_senders_own_port),
+            &[],
+        ) == NetworkRun::RanInChild
+        {
+            return;
+        }
         // Both members bind the same port (the second only because both are shared) and the group
         // has a loopback: a member hears its own and every other's.
         let probe = PosixUdpSocket::bind_shared(any_v4(0)).expect("a port");

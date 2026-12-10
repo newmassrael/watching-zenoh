@@ -39,11 +39,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use wz_host_test_support::{key_named_identity, KeyNamedIdentity};
 use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, read_captured, wait_for_substring, wz_ap_demo_binary,
     ChildGuard, PortReservation,
 };
-use wz_runtime_tokio_test_support::{key_named_identity, KeyNamedIdentity};
 use wz_session_core::credential_identity::zid_from_spki_der;
 
 const A_ZID: &str = "aa11aa11aa11aa11";

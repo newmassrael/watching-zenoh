@@ -9,14 +9,16 @@
 //! are claimed from the image's byte tables, as a `tcp/` link's are, and the opening handshake
 //! runs in them.
 //!
-//! A dial waits out its handshake, as a `tls/` dial of the same stack does, held to
-//! ten seconds on the stack's clock. An acceptor answers as many requests at once as its table
-//! has rows, each row reserved when the connection is taken; while every row holds one, the
-//! listener is not asked for the next connection, which stays queued on the port as upstream's
-//! does when its one handshake runs (`io/zenoh-links/zenoh-link-ws/src/unicast.rs` @
+//! A dial connects and writes its opening request, and the link it makes reads the server's answer
+//! on the session's turns, before any frame (`WsFraming::client_awaiting`): nothing the session
+//! hands the link is written until the answer upgraded the connection, an answer that refuses the
+//! upgrade ends the link, and one that never comes is the session's handshake timing out, as the
+//! heap profile's dial is bounded by the open's deadline. An acceptor answers as many requests at
+//! once as its table has rows, each row reserved when the connection is taken; while every row
+//! holds one, the listener is not asked for the next connection, which stays queued on the port as
+//! upstream's does when its one handshake runs (`io/zenoh-links/zenoh-link-ws/src/unicast.rs` @
 //! `let stream = match accept_async(`).
 
-use core::ffi::c_int;
 use core::marker::PhantomData;
 use core::mem::MaybeUninit;
 use core::net::SocketAddr;
@@ -24,16 +26,17 @@ use core::net::SocketAddr;
 use wz_session_core::byte_cells::{ByteBuf, ByteSource};
 use wz_session_core::session_slot::SlotDriver;
 
-use super::handshake::{answer_request, client_keys, read_answer, send_request, OPEN_WAIT_US};
+use super::handshake::{answer_request, client_keys, send_request, OPEN_WAIT_US};
 use super::{WsFraming, WsSource};
-use crate::ip_stack::{named, opens_ipv6, IpDriverOf, IpStack, SlotSockets};
-use crate::link_body::LinkBody;
+use crate::ip_stack::{named, opens_ipv6, IpDriverOf, IpStack, SlotBody};
+use crate::link_body::{Held, LinkBody};
 use crate::link_storage::{RxRegion, TxRegion};
-use crate::session_drive::{Accept, Bind, DriverPump, LinkOpenError, Locator, SlotStack};
+use crate::session_drive::{Accept, Bind, DriverPump, Locator, SlotStack};
 use crate::stream_link::{
     DialPeer, StreamDial, StreamFlow, StreamFraming, StreamListen, StreamSocket,
 };
-use crate::udp_link::{DatagramSocket, SERVICE_WAIT_MS};
+use crate::udp_link::DatagramSocket;
+use wz_session_core::transport_refusal::LinkOpenError;
 
 /// An [`IpStack`] whose `ws/` links run over the plain streams of its own dial, timed and keyed by
 /// `source`: made by [`IpStack::with_ws`]. Every other locator is the stack's own.
@@ -81,13 +84,13 @@ where
     }
 
     /// The link of a dial to `to`, written into `out`, the place the driver is kept: `out` is
-    /// written exactly when `Ok` is answered. A `ws/` locator connects, writes the opening request
-    /// and waits for the server's answer; any other is the stack's (`IpStack::bind_initiator_in`).
-    /// A protocol the stack's dial does not carry, or an IPv6 end it cannot reach, is
-    /// [`LinkOpenError::Unsupported`] before any buffer is claimed; a table with no buffer free is
-    /// [`LinkOpenError::Exhausted`]; a server that does not take the connection, refuses the
-    /// upgrade or has not answered within ten seconds is [`LinkOpenError::Refused`]. Whatever
-    /// was claimed before a refusal goes back with it.
+    /// written exactly when `Ok` is answered. A `ws/` locator connects and writes the opening
+    /// request, and the link reads the server's answer on the session's turns; any other is the
+    /// stack's (`IpStack::bind_initiator_in`). A protocol the stack's dial does not carry, or an
+    /// IPv6 end it cannot reach, is [`LinkOpenError::Unsupported`] before any buffer is claimed; a
+    /// table with no buffer free is [`LinkOpenError::Exhausted`]; a server that does not take the
+    /// connection or the request is [`LinkOpenError::Refused`]. Whatever was claimed before a
+    /// refusal goes back with it.
     pub fn bind_initiator_in(
         &self,
         to: Locator,
@@ -121,28 +124,19 @@ where
             return Err(LinkOpenError::Unsupported);
         }
         let (key, keys) = client_keys(&self.source)?;
-        let (mut rx, tx) = self.ip.claim()?;
+        let (rx, tx) = self.ip.claim()?;
         let stream = named(self.ip.dial.dial(at)?)?;
         send_request(&stream, at, &key)?;
-        let deadline = self.source.now_us().saturating_add(OPEN_WAIT_US);
-        let mut filled = 0usize;
-        let held = loop {
-            if let Some(read) = read_answer(&stream, rx.bytes(), &mut filled, &key) {
-                break read?;
-            }
-            let now = self.source.now_us();
-            if now >= deadline {
-                return Err(LinkOpenError::Refused);
-            }
-            stream.wait_readable(wait_ms(deadline.saturating_sub(now)));
-        };
-        out.write(LinkBody::Stream(StreamFlow::framed(
+        let flow = StreamFlow::framed(
             stream,
             rx,
-            held,
+            0,
             tx,
-            StreamFraming::Ws(WsFraming::client(keys)),
-        )));
+            StreamFraming::Ws(WsFraming::client_awaiting(keys, key)),
+        );
+        out.write(LinkBody::Stream(
+            Held::stream(flow).ok_or(LinkOpenError::Unsupported)?,
+        ));
         Ok(())
     }
 
@@ -163,15 +157,6 @@ where
             stack: PhantomData,
         }
     }
-}
-
-/// How long a wait of a dial's handshake for the server's answer lasts, in milliseconds, with
-/// `remaining_us` left before its deadline: at most a service turn's, so the clock is read again.
-fn wait_ms(remaining_us: u64) -> c_int {
-    let ms = remaining_us
-        .div_ceil(1_000)
-        .min(u64::try_from(SERVICE_WAIT_MS).unwrap_or(u64::MAX));
-    c_int::try_from(ms).unwrap_or(c_int::MAX)
 }
 
 impl<U, D, L, W> Bind<IpDriverOf<U, D, L>> for WsStack<U, D, L, W>
@@ -244,7 +229,7 @@ struct Handshake<P> {
 /// each a connection whose opening request is still to be answered. Made by
 /// [`WsStack::acceptor`]; it yields the same [`LinkBody`] a `ws/` dial does, the server's end of
 /// the link, in the same place: the stream it accepts is the stack's plain stream and `L` its
-/// secure channel ([`SlotSockets`]).
+/// secure channel ([`SlotSockets`](crate::ip_stack::SlotSockets)).
 pub struct WsAcceptor<A: StreamListen, U, L, W, const H: usize> {
     listener: A,
     rx: &'static dyn ByteSource,
@@ -305,8 +290,7 @@ where
     }
 }
 
-impl<A, U, L, W, const H: usize> Accept<LinkBody<SlotSockets<U, A::Stream, L>>>
-    for WsAcceptor<A, U, L, W, H>
+impl<A, U, L, W, const H: usize> Accept<SlotBody<U, A::Stream, L>> for WsAcceptor<A, U, L, W, H>
 where
     A: StreamListen,
     A::Stream: 'static,
@@ -317,7 +301,7 @@ where
     /// The server's end of the first link whose request is answered, `Ok(None)` while none is. A
     /// handshake that failed or ran past ten seconds is let go, its connection closed and its
     /// buffers back in the tables, and its row free for the next connection.
-    fn accept(&mut self) -> Result<Option<LinkBody<SlotSockets<U, A::Stream, L>>>, LinkOpenError> {
+    fn accept(&mut self) -> Result<Option<SlotBody<U, A::Stream, L>>, LinkOpenError> {
         self.take_next()?;
         let now = self.source.now_us();
         for row in &mut self.rows {
@@ -336,13 +320,15 @@ where
                     let Some(Handshake { stream, rx, tx, .. }) = row.take() else {
                         continue;
                     };
-                    return Ok(Some(LinkBody::Stream(StreamFlow::framed(
+                    let flow = StreamFlow::framed(
                         stream,
                         RxRegion::table(rx),
                         held,
                         TxRegion::whole(tx),
                         StreamFraming::Ws(WsFraming::server()),
-                    ))));
+                    );
+                    let held = Held::stream(flow).ok_or(LinkOpenError::Unsupported)?;
+                    return Ok(Some(LinkBody::Stream(held)));
                 }
             }
         }

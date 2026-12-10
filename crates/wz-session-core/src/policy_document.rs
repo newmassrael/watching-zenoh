@@ -3020,12 +3020,22 @@ mod tests {
         }
     }
 
-    /// The `standard` profile states every policy once, each at a value the policy has.
+    /// The rows of `POLICIES` a document or a profile may state, in their order: every one but
+    /// those the build alone decides (`Binding::Build`), which `select_at` refuses by name.
+    fn stated_by_documents() -> impl Iterator<Item = &'static PolicyEntry> {
+        POLICIES
+            .iter()
+            .filter(|entry| entry.binding() != Binding::Build)
+    }
+
+    /// The `standard` profile states every policy a document may state once, each at a value the
+    /// policy has, and none the build alone decides. Turned red by a profile that leaves a
+    /// document's policy out, or states one only the build decides.
     #[test]
     fn the_standard_profile_states_every_policy_once() {
         let standard = Profile::find("standard").expect("declared");
-        assert_eq!(standard.statements.len(), POLICY_COUNT);
-        for (statement, entry) in standard.statements.iter().zip(POLICIES.iter()) {
+        assert_eq!(standard.statements.len(), stated_by_documents().count());
+        for (statement, entry) in standard.statements.iter().zip(stated_by_documents()) {
             assert_eq!(statement.policy, entry.id());
             assert!(entry.values().contains(statement.value), "{statement:?}");
         }
@@ -3090,19 +3100,19 @@ mod tests {
         ("write-filter-scope", "off"),
     ];
 
-    /// `fixed-keys` states every policy once, as `standard` does, and differs from it in the
-    /// seven values of its class and in no other: a value moved in the declaration, or a policy
-    /// added to one profile and not the other, turns this red.
+    /// `fixed-keys` states every policy a document may state once, as `standard` does, and
+    /// differs from it in the seven values of its class and in no other: a value moved in the
+    /// declaration, or a policy added to one profile and not the other, turns this red.
     #[test]
     fn the_fixed_keys_profile_is_standard_but_for_its_seven_values() {
         let standard = Profile::find("standard").expect("declared");
         let fixed = Profile::find("fixed-keys").expect("declared");
-        assert_eq!(fixed.statements.len(), POLICY_COUNT);
+        assert_eq!(fixed.statements.len(), stated_by_documents().count());
         let rows = fixed
             .statements
             .iter()
             .zip(standard.statements.iter())
-            .zip(POLICIES.iter());
+            .zip(stated_by_documents());
         for ((statement, base), entry) in rows {
             assert_eq!(statement.policy, entry.id());
             assert_eq!(base.policy, entry.id());
@@ -3188,12 +3198,20 @@ mod tests {
         }
     }
 
-    /// The first limit of `table` whose machines still read the build's value.
-    fn unread<S: LimitIds>(table: &'static [LimitEntry<S>]) -> &'static LimitEntry<S> {
+    /// The first limit of `table` whose machines still read the build's value, where the build
+    /// has one. Which limits are read is the build's (each one's `read_by`), and a build whose
+    /// machines read every limit of the scope has none: the tests that state such a limit state it
+    /// where one remains, and hold the selection of every limit where none does.
+    fn unread<S: LimitIds>(table: &'static [LimitEntry<S>]) -> Option<&'static str> {
         table
             .iter()
             .find(|entry| !entry.read_from_snapshot())
-            .expect("a limit whose machines read the build's value")
+            .map(LimitEntry::id)
+    }
+
+    /// A limit of either scope whose machines still read the build's value, a session's first.
+    fn any_unread() -> Option<&'static str> {
+        unread(&SESSION_LIMITS).or_else(|| unread(&RUNTIME_LIMITS))
     }
 
     /// The open's limits, and nothing else.
@@ -3262,35 +3280,64 @@ mod tests {
 
     /// The open's statement of a limit whose machines still read the build's value is refused by
     /// name, whatever the value and before the scope is asked, and the open selects nothing; a
-    /// limit they read from the snapshot is selected and recorded as the open's.
+    /// limit they read from the snapshot is selected and recorded as the open's. Every limit of a
+    /// session is stated at the build's value and judged by its own entry, so a build whose
+    /// machines read them all still holds the selection. Turned red by a statement selected that
+    /// no machine reads, or refused as unread where the machines read it.
     #[test]
     fn a_limit_no_machine_reads_is_refused_to_the_open_and_a_read_one_is_selected() {
-        let session = unread(&SESSION_LIMITS).id();
-        let runtime = unread(&RUNTIME_LIMITS).id();
-        let stated = [
-            LimitStatement::new(session, LimitValue::Unbounded),
-            LimitStatement::new(runtime, LimitValue::Integer(1)),
-        ];
-        let refusals = resolve_under(SessionPolicy::defaults(), limits_alone(&stated)).unwrap_err();
-        let found: Vec<_> = refusals
-            .iter()
-            .map(|refusal| (refusal.layer, refusal.reason))
+        let session = unread(&SESSION_LIMITS);
+        let runtime = unread(&RUNTIME_LIMITS);
+        let stated: Vec<_> = session
+            .map(|limit| LimitStatement::new(limit, LimitValue::Unbounded))
+            .into_iter()
+            .chain(runtime.map(|limit| LimitStatement::new(limit, LimitValue::Integer(1))))
             .collect();
-        assert_eq!(
-            found,
-            [
-                (Origin::Api, Reason::LimitNotRead { limit: session }),
-                (Origin::Api, Reason::LimitNotRead { limit: runtime }),
-            ]
-        );
-        assert_eq!(
-            format!("{}", refusals.iter().next().expect("two refusals")),
-            format!(
-                "the open's overrides states the limit `{session}`, and the machines of this \
-                 build do not read `{session}` from a statement yet; they run with the build's \
-                 value"
-            )
-        );
+        if let Some(first) = session.or(runtime) {
+            let refusals =
+                resolve_under(SessionPolicy::defaults(), limits_alone(&stated)).unwrap_err();
+            let found: Vec<_> = refusals
+                .iter()
+                .map(|refusal| (refusal.layer, refusal.reason))
+                .collect();
+            let expected: Vec<_> = session
+                .into_iter()
+                .chain(runtime)
+                .map(|limit| (Origin::Api, Reason::LimitNotRead { limit }))
+                .collect();
+            assert_eq!(found, expected);
+            assert_eq!(
+                format!("{}", refusals.iter().next().expect("a refusal")),
+                format!(
+                    "the open's overrides states the limit `{first}`, and the machines of this \
+                     build do not read `{first}` from a statement yet; they run with the \
+                     build's value"
+                )
+            );
+        }
+        let defaults = SessionLimits::defaults();
+        for entry in SESSION_LIMITS.iter() {
+            let limit = entry.id();
+            let build = entry.value_in(&defaults);
+            // A bound stated as `0` is refused whatever the build's value.
+            if entry.kind() == LimitKind::Bound && build == LimitValue::Integer(0) {
+                continue;
+            }
+            let stated = [LimitStatement::new(limit, build)];
+            match resolve_under(SessionPolicy::defaults(), limits_alone(&stated)) {
+                Ok(resolved) => {
+                    assert!(entry.read_from_snapshot(), "{limit} is selected unread");
+                    let origin = resolved.limits.provenance.origin(limit);
+                    assert_eq!(origin, Some(Origin::Api), "{limit}");
+                    assert_eq!(resolved.limits.session, defaults, "{limit}");
+                }
+                Err(refusals) => {
+                    let refusal = only(&refusals);
+                    assert!(!entry.read_from_snapshot(), "{limit}: {refusal}");
+                    assert_eq!(refusal.reason, Reason::LimitNotRead { limit }, "{limit}");
+                }
+            }
+        }
         assert!(SESSION_LIMITS
             .iter()
             .any(|entry| entry.id() == "MAX_SUBSCRIPTIONS" && entry.read_from_snapshot()));
@@ -3302,7 +3349,9 @@ mod tests {
             .expect("the build's own value of a limit the machines read");
         let origin = |limit| resolved.limits.provenance.origin(limit);
         assert_eq!(origin("MAX_SUBSCRIPTIONS"), Some(Origin::Api));
-        assert_eq!(origin(session), Some(Origin::BuildDefault));
+        if let Some(session) = session {
+            assert_eq!(origin(session), Some(Origin::BuildDefault));
+        }
         assert_eq!(resolved.limits.session, SessionLimits::defaults());
     }
 
@@ -3352,40 +3401,46 @@ mod tests {
     /// snapshot.
     #[test]
     fn each_limit_refusal_names_the_limit_and_why() {
-        let session = unread(&SESSION_LIMITS).id();
-        let runtime = unread(&RUNTIME_LIMITS).id();
+        let session = unread(&SESSION_LIMITS);
+        let runtime = unread(&RUNTIME_LIMITS);
         let build = subscriptions().as_value();
-        let stated = [
+        let stated: Vec<_> = [
             LimitStatement::new("NO_SUCH_LIMIT", LimitValue::Integer(4)),
             LimitStatement::new("MAX_TASKS", LimitValue::Integer(4)),
-            LimitStatement::new(session, LimitValue::Integer(4)),
+        ]
+        .into_iter()
+        .chain(session.map(|limit| LimitStatement::new(limit, LimitValue::Integer(4))))
+        .chain([
             LimitStatement::new("QUERIER_MAX_PENDING_QUERIES", LimitValue::Integer(0)),
             LimitStatement::new("MAX_SUBSCRIPTIONS", build),
             LimitStatement::new("MAX_SUBSCRIPTIONS", build),
-            LimitStatement::new(runtime, LimitValue::Integer(500)),
-        ];
+        ])
+        .chain(runtime.map(|limit| LimitStatement::new(limit, LimitValue::Integer(500))))
+        .collect();
         let refusals = resolve_under(SessionPolicy::defaults(), limits_alone(&stated)).unwrap_err();
         assert!(refusals.iter().all(|refusal| refusal.layer == Origin::Api));
         let reasons: Vec<_> = refusals.iter().map(|refusal| refusal.reason).collect();
-        assert_eq!(
-            reasons,
-            [
-                Reason::UnknownLimit {
-                    limit: "NO_SUCH_LIMIT"
-                },
-                Reason::LimitBuildOnly { limit: "MAX_TASKS" },
-                Reason::LimitNotRead { limit: session },
-                Reason::LimitOutsideDomain {
-                    limit: "QUERIER_MAX_PENDING_QUERIES",
-                    value: LimitValue::Integer(0),
-                    why: Outside::Below { least: 1 },
-                },
-                Reason::LimitStatedTwice {
-                    limit: "MAX_SUBSCRIPTIONS"
-                },
-                Reason::LimitNotRead { limit: runtime },
-            ]
-        );
+        let expected: Vec<_> = [
+            Reason::UnknownLimit {
+                limit: "NO_SUCH_LIMIT",
+            },
+            Reason::LimitBuildOnly { limit: "MAX_TASKS" },
+        ]
+        .into_iter()
+        .chain(session.map(|limit| Reason::LimitNotRead { limit }))
+        .chain([
+            Reason::LimitOutsideDomain {
+                limit: "QUERIER_MAX_PENDING_QUERIES",
+                value: LimitValue::Integer(0),
+                why: Outside::Below { least: 1 },
+            },
+            Reason::LimitStatedTwice {
+                limit: "MAX_SUBSCRIPTIONS",
+            },
+        ])
+        .chain(runtime.map(|limit| Reason::LimitNotRead { limit }))
+        .collect();
+        assert_eq!(reasons, expected);
         let text: Vec<_> = refusals
             .iter()
             .map(|refusal| format!("{refusal}"))
@@ -3396,29 +3451,31 @@ mod tests {
                  do not read `{limit}` from a statement yet; they run with the build's value"
             )
         };
-        assert_eq!(
-            text,
-            [
-                String::from(
-                    "the open's overrides states the limit `NO_SUCH_LIMIT`, and the build has no \
-                     limit `NO_SUCH_LIMIT`"
-                ),
-                String::from(
-                    "the open's overrides states the limit `MAX_TASKS`, and only the build \
-                     decides `MAX_TASKS`: it sizes storage by it"
-                ),
-                not_read(session),
-                String::from(
-                    "the open's overrides states the limit `QUERIER_MAX_PENDING_QUERIES` = `0`, \
-                     and the limit `QUERIER_MAX_PENDING_QUERIES` is at least 1; `0` is less"
-                ),
-                String::from(
-                    "the open's overrides states the limit `MAX_SUBSCRIPTIONS` again; a layer \
-                     states a limit once"
-                ),
-                not_read(runtime),
-            ]
-        );
+        let said: Vec<_> = [
+            String::from(
+                "the open's overrides states the limit `NO_SUCH_LIMIT`, and the build has no \
+                 limit `NO_SUCH_LIMIT`",
+            ),
+            String::from(
+                "the open's overrides states the limit `MAX_TASKS`, and only the build decides \
+                 `MAX_TASKS`: it sizes storage by it",
+            ),
+        ]
+        .into_iter()
+        .chain(session.map(not_read))
+        .chain([
+            String::from(
+                "the open's overrides states the limit `QUERIER_MAX_PENDING_QUERIES` = `0`, \
+                 and the limit `QUERIER_MAX_PENDING_QUERIES` is at least 1; `0` is less",
+            ),
+            String::from(
+                "the open's overrides states the limit `MAX_SUBSCRIPTIONS` again; a layer states \
+                 a limit once",
+            ),
+        ])
+        .chain(runtime.map(not_read))
+        .collect();
+        assert_eq!(text, said);
     }
 
     /// A value the build's domain leaves out is refused with the domain's reason: outside the
@@ -3675,10 +3732,11 @@ mod tests {
             LimitValue::Integer(other_subscriptions()),
         )];
         let no_such_limit = [LimitStatement::new("NO_SUCH_LIMIT", LimitValue::Integer(1))];
-        let not_read = [LimitStatement::new(
-            unread(&SESSION_LIMITS).id(),
-            LimitValue::Integer(1),
-        )];
+        // Empty in a build whose machines read every limit: the case is then no statement.
+        let not_read: Vec<_> = any_unread()
+            .map(|limit| LimitStatement::new(limit, LimitValue::Integer(1)))
+            .into_iter()
+            .collect();
         let tasks = [LimitStatement::new("MAX_TASKS", LimitValue::Integer(4))];
         let cases = [
             Overrides::default(),
@@ -4498,21 +4556,24 @@ mod tests {
         /// selected and recorded as the document's.
         #[test]
         fn a_limit_no_machine_reads_is_refused_to_the_document_and_a_read_one_is_selected() {
-            let limit = unread(&SESSION_LIMITS).id();
-            let tree = parse(&format!(
-                r#"{{ zext: {{ limits: {{ {limit}: 1, QUERIER_MAX_PENDING_QUERIES: "unbounded" }} }} }}"#
-            ))
-            .unwrap();
-            let refusal = only(&resolve_document(SessionPolicy::defaults(), &tree).unwrap_err());
-            assert_eq!(refusal.layer, Origin::Document);
-            assert_eq!(refusal.reason, Reason::LimitNotRead { limit });
-            assert_eq!(
-                format!("{refusal}"),
-                format!(
-                    "the document states the limit `{limit}`, and the machines of this build do \
-                     not read `{limit}` from a statement yet; they run with the build's value"
-                )
-            );
+            if let Some(limit) = any_unread() {
+                let tree = parse(&format!(
+                    r#"{{ zext: {{ limits: {{ {limit}: 1, QUERIER_MAX_PENDING_QUERIES: "unbounded" }} }} }}"#
+                ))
+                .unwrap();
+                let refusal =
+                    only(&resolve_document(SessionPolicy::defaults(), &tree).unwrap_err());
+                assert_eq!(refusal.layer, Origin::Document);
+                assert_eq!(refusal.reason, Reason::LimitNotRead { limit });
+                assert_eq!(
+                    format!("{refusal}"),
+                    format!(
+                        "the document states the limit `{limit}`, and the machines of this build \
+                         do not read `{limit}` from a statement yet; they run with the build's \
+                         value"
+                    )
+                );
+            }
             let tree =
                 parse(r#"{ zext: { limits: { QUERIER_MAX_PENDING_QUERIES: "unbounded" } } }"#)
                     .unwrap();
@@ -4527,7 +4588,9 @@ mod tests {
                 origin("QUERIER_MAX_PENDING_QUERIES"),
                 Some(Origin::Document)
             );
-            assert_eq!(origin(limit), Some(Origin::BuildDefault));
+            if let Some(limit) = unread(&SESSION_LIMITS) {
+                assert_eq!(origin(limit), Some(Origin::BuildDefault));
+            }
         }
 
         /// A build without the capability refuses `zext/key-ids` by name, whatever it holds, and
@@ -4775,10 +4838,11 @@ mod tests {
                 LimitValue::Integer(other_subscriptions()),
             )];
             let no_such_limit = [LimitStatement::new("NO_SUCH_LIMIT", LimitValue::Integer(1))];
-            let not_read = [LimitStatement::new(
-                unread(&SESSION_LIMITS).id(),
-                LimitValue::Integer(1),
-            )];
+            // Empty in a build whose machines read every limit: the case is then no statement.
+            let not_read: Vec<_> = any_unread()
+                .map(|limit| LimitStatement::new(limit, LimitValue::Integer(1)))
+                .into_iter()
+                .collect();
             let cases = [
                 limits_alone(&limit),
                 limits_alone(&no_such_limit),
@@ -4850,8 +4914,17 @@ mod tests {
             };
             let refusals =
                 resolve_document_under(SessionPolicy::defaults(), &tree, overrides).unwrap_err();
-            let refusal = only(&refusals);
-            assert_eq!(refusal.layer, Origin::Api);
+            // The document's own profile is judged too: a value it states that the build's domain
+            // leaves out (a policy its engine runs one way) is refused in the document's layers,
+            // beside the open's one refusal.
+            let document = resolve_document(SessionPolicy::defaults(), &tree)
+                .err()
+                .map_or(0, |alone| alone.found());
+            assert_eq!(refusals.found(), document + 1, "{refusals}");
+            let refusal = *refusals
+                .iter()
+                .find(|refusal| refusal.layer == Origin::Api)
+                .expect("the open's refusal");
             assert_eq!(
                 refusal.reason,
                 Reason::UnknownProfile {

@@ -197,8 +197,9 @@ fn a_refused_document_names_every_key_and_starts_nothing() {
     );
 }
 
-/// `--sessions` takes nothing beside it, so no existing flag changes meaning
-/// under it; and a document that cannot be read is refused by its path.
+/// `--sessions` takes nothing beside it but the engine's flag, which the refusal names, so no
+/// existing flag changes meaning under it; and a document that cannot be read is refused by its
+/// path.
 #[test]
 fn the_flag_stands_alone_and_an_unreadable_file_is_refused() {
     let dir = Dir::new("alone");
@@ -211,7 +212,8 @@ fn the_flag_stands_alone_and_an_unreadable_file_is_refused() {
     let (status, transcript) = node.finish(DEADLINE);
     assert_eq!(status.code(), Some(2), "{transcript}");
     assert!(
-        transcript.contains("takes no other argument (also given: --key demo/**)"),
+        transcript
+            .contains("takes no other argument but --coop-engine (also given: --key demo/**)"),
         "{transcript}"
     );
 

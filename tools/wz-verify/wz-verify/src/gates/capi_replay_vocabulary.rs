@@ -3,15 +3,27 @@
 
 //! `capi-replay-vocabulary`: the replay ABI names what `wz-replay` says.
 //!
-//! The port of `scripts/lib/capi_replay_vocabulary.py`, whose docstring states the defect, the
-//! two derived populations (every plan-half enum variant, and the two constant sets) and the
-//! macro twin of a constant a function answers. Its output is that script's, byte for byte.
+//! The gate Layer C1cj of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! capi_replay_vocabulary`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's.
+//!
+//! # The rule
+//!
+//! The replay ABI names what `wz-replay` says. The compiler holds Rust to the ABI; nothing but this
+//! holds the ABI to its header. Every variant of every `pub enum` in `wz-replay`'s plan half
+//! (`src/lib.rs` and every `pub mod` it declares without the `live` feature) must be `#define`d in
+//! `wz_replay.h` under the prefix its `WZ-ABI-MIRRORS: <Enum> -> <PREFIX>` line names, with no
+//! exemption. The `pub const WZ_REPLAY_*` of `wz-capi-replay` and the header's `#define
+//! WZ_REPLAY_*` must be equal sets, except that a constant a function of the header answers (its
+//! lowercased name is an exported function) is not defined under its own name and must have its
+//! `_REVISION` macro twin, the one define allowed without a constant. Every shape read is refused
+//! by name when it does not match, and an empty population is a failure.
 //!
 //! The script reads no argument and has no `--selftest`: whatever its argv, it runs the check.
 //! So this gate's `main` runs the check for any argv, and its `selftest` is the check too; the
 //! rules are driven over fixtures by the cargo tests below.
 //!
-//! Deliberate differences:
+//! # Differences from the script
 //!
 //! 1. A source the script reads that is missing or not UTF-8 ends it with a traceback; here it
 //!    ends with `capi-replay-vocabulary: FAIL -- <path>: <why>` on stdout, exit 1. A module
@@ -25,7 +37,20 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[
+        "crates/wz-capi-replay/include/wz_replay.h",
+        "crates/wz-capi-replay/src/lib.rs",
+        "crates/wz-replay/src",
+        "crates/wz-workload/src",
+    ],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 const UPSTREAM: &str = "crates/wz-replay/src";
 const ABI: &str = "crates/wz-capi-replay/src/lib.rs";
@@ -201,7 +226,8 @@ fn problems(corpus: &Corpus, root: &str) -> Result<(Vec<String>, String), String
                 "wz-replay's plan half declares `pub enum {name}` and {HEADER_NAME} carries no \
                  `WZ-ABI-MIRRORS: {name} -> ...` line. Every plan-half enum is mirrored by this \
                  ABI; if this one genuinely must not be, that is a decision to write down in \
-                 capi_replay_vocabulary.py rather than a line to leave out."
+                 tools/wz-verify/wz-verify/src/gates/capi_replay_vocabulary.rs rather than a line \
+                 to leave out."
             ));
             continue;
         };
@@ -321,8 +347,16 @@ pub struct CapiReplayVocabulary;
 pub const GATE: &dyn Gate = &CapiReplayVocabulary;
 
 impl Gate for CapiReplayVocabulary {
-    fn python(&self) -> &'static str {
-        "scripts/lib/capi_replay_vocabulary.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify capi_replay_vocabulary")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -347,6 +381,12 @@ impl Gate for CapiReplayVocabulary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "capi_replay_vocabulary");
+    }
 
     const LIB: &str = "//! Plan.\npub mod plan;\n\n#[cfg(feature = \"live\")]\npub mod live;\n\
                        pub use wz_workload::pacing::{Timing, Pacing};\n";

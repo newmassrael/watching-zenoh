@@ -142,6 +142,12 @@ impl<T, const N: usize> OnceRows<T, N> {
         self.rows.iter_mut().filter_map(OnceRow::get_mut)
     }
 
+    /// Every row in order with the table held alone, each its value once it was made: a walk of
+    /// the rows the table counted when it was made, not of its bound.
+    pub fn rows_mut(&mut self) -> impl Iterator<Item = Option<&mut T>> {
+        self.rows.iter_mut().map(OnceRow::get_mut)
+    }
+
     /// Row `row` with the table held alone: its value once it was made, `Some(None)` before;
     /// `None` past the rows.
     pub fn row_mut(&mut self, row: usize) -> Option<Option<&mut T>> {

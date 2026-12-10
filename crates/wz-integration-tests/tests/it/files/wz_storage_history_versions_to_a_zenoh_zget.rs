@@ -61,39 +61,30 @@
 //!
 //! ## Non-flaky by construction ([[feedback-no-flaky-ever]])
 //!
-//! Seeding is synchronous and completes before the drive future is first polled;
-//! `z_get` is a one-shot burst-and-exit querier whose query is buffered in the
-//! socket and processed after the queryable is already declared. Each leg keys its
+//! The storage is declared and seeded on the wz peer before `z_get` is started,
+//! so its one query finds the queryable and every version already there. Each leg keys its
 //! readiness on the CHILD PROCESS EXITING rather than on a line appearing, so the
 //! capture is complete by construction — and the count assertions are read from
 //! that final capture, never from a partially-written one.
 //!
 //! Requires the zenoh core example binaries (`scripts/build-zenohd.sh` ->
-//! `target/zenohd/zenoh_z_get`) and a `wz-runtime-tokio` dev-dep build carrying
+//! `target/zenohd/zenoh_z_get`) and a `wz-storage` dev-dep build carrying
 //! `storage-history`. `#[ignore]` binary-dep e2e; run-ci Layer E runs it via the
 //! `--ignored` sweep — it needs no zenohd, being a wz + zenoh-client leg.
 
 use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use tokio::net::TcpListener;
-
 use wz_integration_tests::common::{read_captured, zenoh_core_example_binary, ChildGuard};
-use wz_runtime_tokio::observer::ApplicationLayerObserver;
-use wz_runtime_tokio::runtime_impl::TokioTime;
-use wz_runtime_tokio::session::TokioSession;
-use wz_runtime_tokio::session_glue::drive_session_until_terminal;
-use wz_runtime_tokio::session_open::{accept_and_open_session, DialedLink, DEFAULT_OPEN_TICK_MS};
-use wz_runtime_tokio::storage_service::StorageService;
-use wz_runtime_tokio_test_support::fixture_session_init_params;
 use wz_session_core::sample::TimestampHint;
-use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_storage::storage_backend::{MemoryStorage, StorageBackend, StorageInsertionResult};
 use wz_storage::storage_config::StorageConfig;
 use wz_storage::storage_history::HistoryStorage;
+use wz_storage_host::{session_zid, HostedStorage, SessionHost};
 
-const ITER_CAP: usize = 4096;
+use super::coop_peer_to_pico::listening_peer;
+
 /// The keyexpr the wz storage captures + answers on.
 const STORAGE_KEYEXPR: &str = "demo/**";
 /// The ONE key every version is stored under, and the key `z_get` queries.
@@ -139,7 +130,7 @@ impl LegOutcome {
 ///
 /// Generic over the backend so legs 1 and 2 share ONE body; `time_param` is the
 /// only other variable, which is what isolates leg 3.
-async fn zenoh_zget_over_three_versions<B>(backend: B, time_param: bool) -> LegOutcome
+fn zenoh_zget_over_three_versions<B>(backend: B, time_param: bool) -> LegOutcome
 where
     B: StorageBackend + Send + 'static,
 {
@@ -150,95 +141,11 @@ where
         QUERY_KEY.to_string()
     };
 
-    // wz acceptor binds first so the zenoh client's dial lands in the listen backlog.
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind wz acceptor");
-    let addr = listener.local_addr().expect("local_addr");
-    let endpoint = format!("tcp/{addr}");
-
-    // Accept + handshake WITH RETRY, the same shape as the sibling pico witness: a
-    // one-shot client's open is transient, and a retry is cheaper than a flake.
-    const OPEN_ATTEMPTS: usize = 6;
-    let established = {
-        let mut acc = None;
-        for attempt in 1..=OPEN_ATTEMPTS {
-            let stdout = tempfile::tempfile().expect("tempfile for z_get stdout");
-            let stdout_writer = stdout.try_clone().expect("dup z_get stdout");
-            let stdout_reader = stdout;
-            let mut child = ChildGuard::wrap(
-                "z_get client (zenoh)",
-                Command::new("stdbuf")
-                    .args(["-oL", "-eL"])
-                    .arg(&z_get)
-                    .args([
-                        "-s",
-                        &selector,
-                        "-o",
-                        GET_TIMEOUT_MS,
-                        "-m",
-                        "client",
-                        "-e",
-                        &endpoint,
-                        "--no-multicast-scouting",
-                    ])
-                    .stdout(Stdio::from(
-                        stdout_writer.try_clone().expect("dup stdout handle"),
-                    ))
-                    .stderr(Stdio::from(stdout_writer))
-                    .spawn()
-                    .expect("spawn z_get via stdbuf"),
-            );
-            let accepted = tokio::time::timeout(Duration::from_secs(8), listener.accept()).await;
-            let stream = match accepted {
-                Ok(Ok((stream, _peer))) => stream,
-                _ => {
-                    let _ = child.child_mut().kill();
-                    let _ = child.child_mut().wait();
-                    eprintln!(
-                        "attempt {attempt}/{OPEN_ATTEMPTS}: zenoh z_get did not connect \
-                         within 8s; retrying"
-                    );
-                    continue;
-                }
-            };
-            let params = fixture_session_init_params();
-            match accept_and_open_session(
-                DialedLink::Tcp(stream),
-                params,
-                TokioTime::new(),
-                Some(ITER_CAP),
-                DEFAULT_OPEN_TICK_MS,
-            )
-            .await
-            {
-                Ok(opened) => {
-                    acc = Some((opened, child, stdout_reader));
-                    break;
-                }
-                Err(e) => {
-                    let _ = child.child_mut().kill();
-                    let _ = child.child_mut().wait();
-                    eprintln!(
-                        "attempt {attempt}/{OPEN_ATTEMPTS}: wz<->zenoh handshake failed \
-                         ({e:?}); retrying"
-                    );
-                    continue;
-                }
-            }
-        }
-        acc.expect("wz acceptor reached Established against a zenoh z_get client")
-    };
-    let (mut opened, mut child, mut stdout_reader) = established;
-
-    let observer = Arc::new(wz_runtime_tokio::sync::PlainMutex::new(
-        ApplicationLayerObserver::new(),
-    ));
-    let session = TokioSession::new(opened.actions.clone(), observer, Arc::new(opened.clock));
-    let storage = StorageService::declare_with_backend(
-        &session,
+    let (peer, endpoint) = listening_peer();
+    let storage = HostedStorage::<B>::declare_with_backend(
+        &SessionHost::new(&peer),
         &StorageConfig::new("demo", STORAGE_KEYEXPR, "hist"),
-        [0x01].into(),
+        session_zid(&peer),
         backend,
     )
     .expect("declare the wz storage on demo/**");
@@ -249,14 +156,14 @@ where
     for (time, value) in [V1, V2, V3] {
         let verdict = storage
             .shared_state()
-            .lock()
-            .expect("seed lock")
-            .process_put(
-                Some(QUERY_KEY),
-                value.as_bytes().to_vec(),
-                None,
-                TimestampHint::new(time, &[0x02]).unwrap(),
-            )
+            .with(|st| {
+                st.process_put(
+                    Some(QUERY_KEY),
+                    value.as_bytes().to_vec(),
+                    None,
+                    TimestampHint::new(time, &[0x02]).unwrap(),
+                )
+            })
             .expect("the in-memory backend commits");
         assert!(
             !matches!(verdict, StorageInsertionResult::Outdated),
@@ -267,63 +174,70 @@ where
     }
     let stored_versions = storage
         .shared_state()
-        .lock()
-        .expect("count lock")
-        .matching_versions(QUERY_KEY)
+        .with(|st| st.matching_versions(QUERY_KEY))
         .first()
         .map_or(0, |(_key, versions)| versions.len());
 
-    let timeouts = SessionTimeouts::spec_defaults();
-    let session_for_dispatch = session.clone();
-    let drive = drive_session_until_terminal(
-        &mut opened.inbound,
-        &opened.actions,
-        &mut opened.engine,
-        None,
-        &opened.clock,
-        &timeouts,
-        move |event| session_for_dispatch.dispatch_iteration_event(event),
+    // The querier is started once the storage holds every version, so its one query
+    // finds them all.
+    let stdout = tempfile::tempfile().expect("tempfile for z_get stdout");
+    let stdout_writer = stdout.try_clone().expect("dup z_get stdout");
+    let mut stdout_reader = stdout;
+    let mut child = ChildGuard::wrap(
+        "z_get client (zenoh)",
+        Command::new("stdbuf")
+            .args(["-oL", "-eL"])
+            .arg(&z_get)
+            .args([
+                "-s",
+                &selector,
+                "-o",
+                GET_TIMEOUT_MS,
+                "-m",
+                "client",
+                "-e",
+                &endpoint,
+                "--no-multicast-scouting",
+            ])
+            .stdout(Stdio::from(
+                stdout_writer.try_clone().expect("dup stdout handle"),
+            ))
+            .stderr(Stdio::from(stdout_writer))
+            .spawn()
+            .expect("spawn z_get via stdbuf"),
     );
 
     // Readiness is the CHILD EXITING, not a line appearing: `z_get` is one-shot, so
     // its exit is the happens-after edge that makes the capture complete. A count
     // read while it is still printing would be a lower bound, and every leg here
     // asserts an exact number.
-    let scenario = async {
-        let deadline = Instant::now() + Duration::from_secs(25);
-        loop {
-            match child.child_mut().try_wait().expect("try_wait on z_get") {
-                Some(_) => return Ok(()),
-                None if Instant::now() >= deadline => {
-                    return Err(format!(
-                        "zenoh z_get did not exit within 25s, so its reply set is not \
-                         readable.\n--- captured so far ---\n{}",
-                        read_captured(&mut stdout_reader)
-                    ));
-                }
-                None => tokio::time::sleep(Duration::from_millis(100)).await,
-            }
+    let deadline = Instant::now() + Duration::from_secs(25);
+    let exited = loop {
+        if child
+            .child_mut()
+            .try_wait()
+            .expect("try_wait on z_get")
+            .is_some()
+        {
+            break true;
         }
-    };
-
-    // The drive finishing is NOT a failure: the querier is one-shot, so the session
-    // ending is the ordinary consequence of it exiting. Neither branch decides the
-    // outcome; the final capture does.
-    let scenario_result = tokio::select! {
-        _ = drive => None,
-        r = scenario => Some(r),
+        if Instant::now() >= deadline {
+            break false;
+        }
+        sleep(Duration::from_millis(100));
     };
 
     let zenoh_stdout = read_captured(&mut stdout_reader);
     let _ = child.child_mut().kill();
     let _ = child.child_mut().wait();
 
-    if let Some(Err(msg)) = scenario_result {
+    if !exited {
         // The child may still have printed a complete reply set before stalling on
         // exit; judge that capture rather than the stall.
         assert!(
             zenoh_stdout.contains(GET_RECEIVED) || zenoh_stdout.contains("Sending Query"),
-            "wz->zenoh storage history interop FAILED.\n{msg}"
+            "wz->zenoh storage history interop FAILED: zenoh z_get did not exit within \
+             25s, so its reply set is not readable.\n--- captured so far ---\n{zenoh_stdout}"
         );
     }
     LegOutcome {
@@ -339,10 +253,10 @@ where
 /// boundary: three replies, built and encoded by wz, decoded and surfaced by a
 /// foreign client.
 // wz-proves: storage-history wz->zenoh
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test]
 #[ignore = "binary-dep e2e (zenoh core example z_get); Layer Z runs via --ignored"]
-async fn wz_history_storage_replies_every_version_to_a_none_consolidating_zenoh_zget() {
-    let leg = zenoh_zget_over_three_versions(HistoryStorage::new(), true).await;
+fn wz_history_storage_replies_every_version_to_a_none_consolidating_zenoh_zget() {
+    let leg = zenoh_zget_over_three_versions(HistoryStorage::new(), true);
 
     assert_eq!(
         leg.stored_versions, 3,
@@ -376,10 +290,10 @@ async fn wz_history_storage_replies_every_version_to_a_none_consolidating_zenoh_
 /// Only `history()` differs from leg 1, which is what makes leg 1 a statement about
 /// the capability rather than about the harness or the selector.
 // wz-proves: storage-history wz->zenoh
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test]
 #[ignore = "binary-dep e2e (zenoh core example z_get); Layer Z runs via --ignored"]
-async fn wz_latest_storage_replies_one_version_to_the_same_zenoh_zget() {
-    let leg = zenoh_zget_over_three_versions(MemoryStorage::new(), true).await;
+fn wz_latest_storage_replies_one_version_to_the_same_zenoh_zget() {
+    let leg = zenoh_zget_over_three_versions(MemoryStorage::new(), true);
 
     assert_eq!(
         leg.stored_versions, 1,
@@ -411,10 +325,10 @@ async fn wz_latest_storage_replies_one_version_to_the_same_zenoh_zget() {
 /// same thing pico's `z_get` does unconditionally, which is precisely why the pico
 /// sibling can no longer see this capability.
 // wz-proves: storage-history wz->zenoh
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test]
 #[ignore = "binary-dep e2e (zenoh core example z_get); Layer Z runs via --ignored"]
-async fn a_consolidating_zenoh_zget_collapses_the_same_three_versions_to_one() {
-    let leg = zenoh_zget_over_three_versions(HistoryStorage::new(), false).await;
+fn a_consolidating_zenoh_zget_collapses_the_same_three_versions_to_one() {
+    let leg = zenoh_zget_over_three_versions(HistoryStorage::new(), false);
 
     assert_eq!(
         leg.stored_versions, 3,

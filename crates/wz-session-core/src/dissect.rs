@@ -1036,7 +1036,7 @@ fn walk_ext_entry_head(
 ///
 /// | `auth` (Init / Open) | `crate::auth_dispatch::AuthDispatch::mux`, via [`walk_auth_body`] |
 /// | `usrpwd` (Auth) | `wz-auth`'s usrpwd `encode_open_syn` |
-/// | `pubkey` (Auth) | `wz-runtime-tokio`'s `extauth_pubkey` `encode_init_syn` / `..._ack` / `..._open_syn` |
+/// | `pubkey` (Auth) | `wz-auth`'s `pubkey` method `encode_init_syn` / `..._ack` / `..._open_syn` |
 /// | `multi_link` (Init) | the same, `.transmute()`d onto `0x4` by `crate::extmultilink` |
 /// | `multi_link_syn` (Open) | the `Open` half of that transmute |
 ///
@@ -1803,7 +1803,7 @@ fn walk_auth_usrpwd_body(c: &mut SpanCursor<'_>) -> Result<Vec<Field>, CodecErro
 ///
 /// # The layouts, and why the count separates them exactly
 ///
-/// `wz-runtime-tokio`'s `extauth_pubkey` writes a public key as
+/// `wz-auth`'s `pubkey` method writes a public key as
 /// [`crate::vle::write_zbuf`] of `n.to_bytes_le()` then of `e.to_bytes_le()`
 /// (zenoh's `ZPublicKey` `WCodec`), and a ciphertext as one more:
 ///
@@ -10850,7 +10850,7 @@ mod tests {
     /// The pubkey / multilink body's COUNT is which stage of the mutual
     /// challenge-response this is, and the three counts are three namings.
     ///
-    /// `wz-runtime-tokio`'s `extauth_pubkey` writes `{n, e}` at InitSyn,
+    /// `wz-auth`'s `pubkey` method writes `{n, e}` at InitSyn,
     /// `{n, e, challenge}` at InitAck and `{challenge}` at OpenSyn, all through
     /// the same [`crate::vle::write_zbuf`] this test builds with.
     #[test]

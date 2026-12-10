@@ -313,6 +313,44 @@ fn the_body_walk_reads_what_follows_the_header_in_payload_coordinates() {
     assert_eq!(rule.format.name(), "slot-a");
 }
 
+/// A profile that places its header after an offset splits the body around it, and the walk reads
+/// the two pieces as the one message they are, each field placed where its bytes lie in the frame.
+/// Turned red by a walk that reads only the bytes after the header or reports body offsets.
+#[test]
+fn the_body_walk_joins_the_bytes_before_a_header_placed_after_an_offset() {
+    let line = profile_line("slot-b", 2).replacen(
+        r#""cover": ["length", "ident", "@payload", "counter"]}"#,
+        r#""cover": ["@lead", "length", "ident", "@payload", "counter"]}, "frame": {"header_offset": 2}"#,
+        1,
+    );
+    let map = map_of(&format!("#slot-b={line}\ndemo/b=slot-b\n"));
+    let rule = map.e2e_for_keyexpr("demo/b").expect("a profile key");
+    let profile = Profile::parse(&line).expect("reads");
+    assert_eq!((profile.header_offset(), profile.header_bytes()), (2, 10));
+    // Field 1 as the varint 150, which the header cuts after two bytes, then field 2 as 5.
+    let frame = build(
+        &profile,
+        &Values::new().whole("counter", 1).whole("ident", 9),
+        &[0x08, 0x96, 0x01, 0x10, 0x05],
+    )
+    .expect("builds")
+    .bytes;
+    let fields = rule.format.decode(&frame).expect("a body");
+    let read: alloc::vec::Vec<_> = fields
+        .iter()
+        .map(|f| (f.path.as_str(), f.value.as_str(), f.start, f.end))
+        .collect();
+    assert_eq!(
+        read,
+        [("1", "varint 150", 0, 13), ("2", "varint 5", 13, 15)]
+    );
+    // A frame that ends inside its header has no body.
+    assert_eq!(
+        rule.format.decode(&frame[..11]),
+        Err(PayloadFormatError::Truncated(11))
+    );
+}
+
 #[cfg(feature = "filter-wildcards")]
 #[test]
 fn the_declaration_verdict_calls_a_profile_a_format_definition() {

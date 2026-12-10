@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The gates binary of tools/wz-verify, taken from the build a run of main saved at the same sources
+# when there is one. Every job that runs a gate through scripts/wz-verify.sh built it first, cold:
+# 137 to 183 s at the first gate of each of the three jobs that run one on hosted runs 48246257841
+# and 48259349564 (Layers C0, C1 and C2). From here on the job's calls run the build kept in the
+# store this sets (WZ_VERIFY_STORE, "The store" in scripts/wz-verify.sh), keyed by the sources,
+# the toolchain file, the cargo configuration and the flags cargo reads; the cache key adds the
+# runner's image, whose C library the binary links. The caller installs the pinned toolchain first.
+name: tools/wz-verify binary
+description: Build the gates binary of tools/wz-verify, or take the one a run of main saved at the same sources
+inputs:
+  save:
+    description: "`false` on a candidate's run (`sha`), which is dispatched on main to judge another commit and saves nothing. The save is also held to main's own runs here, as every save states it (workflow_cache_budget_gate). The caller passes `!inputs.sha`, its own input; an action reads only its own (scripts/lib/night_dispatch.py --check holds that)"
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Where this tree's wz-verify is kept
+      id: entry
+      shell: bash
+      env:
+        WZ_VERIFY_SAVE: ${{ inputs.save }}
+      run: |
+        [[ "$WZ_VERIFY_SAVE" == true || "$WZ_VERIFY_SAVE" == false ]] || { echo "::error::\`save\` is true or false, not '$WZ_VERIFY_SAVE'"; exit 1; }
+        [[ -n "${ImageOS:-}" ]] || { echo "::error::the runner names no image (ImageOS), which the key holds"; exit 1; }
+        echo "image=$ImageOS" >> "$GITHUB_OUTPUT"
+        export WZ_VERIFY_STORE="$HOME/.cache/wz-verify-store"
+        echo "WZ_VERIFY_STORE=$WZ_VERIFY_STORE" >> "$GITHUB_ENV"
+        bash scripts/wz-verify.sh --entry "$GITHUB_OUTPUT"
+
+    # A checkout whose tools/wz-verify has changes of its own is keyed by them; no run of main saved
+    # that key, so it builds.
+    - name: Restore the build a run of main made at these sources
+      id: restore
+      if: steps.entry.outputs.name != ''
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ steps.entry.outputs.path }}
+        key: wz-verify-${{ steps.entry.outputs.image }}-${{ runner.arch }}-${{ steps.entry.outputs.name }}
+
+    - name: Build wz-verify (a restored build is taken as it is)
+      shell: bash
+      run: bash scripts/wz-verify.sh --build
+
+    - name: Save the build for the next run (a miss, on a run that saves)
+      if: github.ref == 'refs/heads/main' && inputs.save == 'true' && steps.entry.outputs.name != '' && steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ steps.entry.outputs.path }}
+        key: ${{ steps.restore.outputs.cache-primary-key }}

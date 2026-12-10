@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The gate is its port, run as scripts/wz-verify.sh upstream_feature_census by
+# every caller of the gate. This file stays for --upstream, which reads a
+# machine's provisioned upstream, a driver's work the port refuses, and for the
+# modules that import it until they are ported: host-bench/ap_matrix.py,
+# lib/family_notice_gate.py, lib/rust_api_surface.py,
+# lib/upstream_citation_anchor_gate.py, lib/z8_upstream_suite.py.
 
 """R2162 (no register item) — the upstream `zenoh` crate's CAPABILITY FEATURES
 as a denominator, and the wz cargo feature that answers each one as the
@@ -117,7 +124,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import oracle_store  # noqa: E402
 import upstream_release_distance as urd  # noqa: E402
@@ -161,7 +168,9 @@ UPSTREAM_VERSION = "1.10.2"
 PINNED_NON_CAPABILITY: dict[str, str] = {
     "internal": (
         "widens the VISIBILITY of zenoh-internal items to other zenoh crates "
-        "(`zenoh-keyexpr/internal` et al). It gates no capability an operator "
+        "(zenoh-keyexpr's, "
+        '`commons/zenoh-keyexpr/src/key_expr/borrowed.rs` @ `#[cfg(feature = "internal")]`'
+        ", et al). It gates no capability an operator "
         "can deploy -- a node built with and without it speaks the same wire"
     ),
     "internal_config": (
@@ -170,9 +179,13 @@ PINNED_NON_CAPABILITY: dict[str, str] = {
     ),
     "test": (
         "R2230: ARRIVED in 1.10.0. It exposes zenoh-transport's own test "
-        "scaffolding -- `pub mod test_helpers`, `TransportManagerBuilder::"
-        "build_test`, and the `#[cfg(all(test, feature = \"test\"))]` auth unit "
-        "tests. Same class as `internal`: a visibility toggle over items "
+        "scaffolding -- its helpers module "
+        "(`io/zenoh-transport/src/unicast/mod.rs` @ `pub mod test_helpers;`), "
+        "the transport manager builder's test constructor "
+        "(`io/zenoh-transport/src/manager.rs` @ `pub fn build_test(self, handler: Arc<dyn TransportEventHandler>)`), "
+        "and the auth unit tests "
+        '(`io/zenoh-transport/src/unicast/establishment/ext/auth/pubkey.rs` @ `#[cfg(all(test, feature = "test"))]`). '
+        "Same class as `internal`: a visibility toggle over items "
         "upstream wrote for its own suite, gating no capability an operator can "
         "deploy, and a node built with and without it speaks the same wire"
     ),
@@ -245,20 +258,24 @@ ANSWERS: tuple[tuple[str, str | None, str], ...] = (
     (
         "tracing-instrument",
         "tracing-instrument",
-        "the facade's forwarding feature, to `zenoh-runtime`'s, `zenoh-task`'s "
-        "and the engine's (`wz-capi-core`, `wz-runtime-tokio`): the caller's "
+        "the facade's forwarding feature, to zenoh-runtime's "
+        '(`commons/zenoh-runtime/src/lib.rs` @ `#[cfg(feature = "tracing-instrument")]`), '
+        "zenoh-task's "
+        '(`commons/zenoh-task/src/lib.rs` @ `#[cfg(feature = "tracing-instrument")]`), '
+        "the platform's (`wz_platform`) and the tokio runtime's: the caller's "
         "tracing span rides onto the runtime a future is spawned on, for every "
         "spawn of the family's pool, of a `TaskController` or "
-        "`TerminatableTask`, and of the engine, whose drive takes the span "
+        "`TerminatableTask`, and of either engine, which takes the span "
         "current at `open` (or at a scout, or at a close) onto the threads and "
-        "local tasks it does that work on (`caller_span::CallerSpan`) and whose "
-        "runtime spawns carry it on (`runtime_pool::in_caller_span`), as "
-        "upstream's `open` spawns its transport tasks and runs its close in the "
-        "caller's context. An instrumentation axis, not a protocol capability: "
-        "each of those crates' tests runs a spawn with the feature on and off, "
-        "and the facade's opens a session inside a span and closes it inside "
-        "another, and finds its faces' spans and its close under them exactly "
-        "when the feature is on",
+        "local tasks it does that work on through the one carrier both cross "
+        "with (`caller_span::CallerSpan`), the tokio engine's runtime spawns "
+        "carrying it on (`runtime_pool::in_caller_span`), as upstream's "
+        "`open` spawns its transport tasks and runs its close in the caller's "
+        "context. An instrumentation axis, not a protocol capability: each of "
+        "those crates' tests runs a spawn with the feature on and off, and the "
+        "facade's open a session inside a span and close it inside another, and "
+        "find its callbacks (on either engine), its faces' spans (on the tokio "
+        "engine) and its close under them exactly when the feature is on",
     ),
     (
         "unstable",
@@ -278,11 +295,16 @@ ANSWERS: tuple[tuple[str, str | None, str], ...] = (
         "stream, unixpipe or vsock link picks the ring body when the feature "
         "is on (`StreamReadDriver::choose_ring`), and so does a dialed, "
         "connected UDP link (`UdpReadDriver`), as upstream's "
-        "`rx_task_uring` dispatch picks it for a link whose `get_fd` answers "
+        "dispatch "
+        "(`io/zenoh-transport/src/unicast/universal/link.rs` @ `async fn rx_task_uring(`) "
+        "picks it for a link whose descriptor answers "
+        "(`io/zenoh-transport/src/unicast/universal/link.rs` @ `link.link.get_fd()?`) "
         "(`link_ring_fd.rs` holds the table row by row). The reactor cuts a "
         "stream link's completions by its length prefixes and hands a "
-        "datagram link's up one datagram per frame, upstream's "
-        "`setup_fragmented_read` and `setup_read`; an unconnected UDP socket "
+        "datagram link's up one datagram per frame, upstream's two ring reads ("
+        "`io/zenoh-transport/src/unicast/universal/link.rs` @ `r.setup_fragmented_read(link.link.get_fd()?, ring_cb)` and "
+        "`io/zenoh-transport/src/unicast/universal/link.rs` @ `r.setup_read(link.link.get_fd()?, ring_cb)`"
+        "); an unconnected UDP socket "
         "stays off the ring on both sides. ARRIVED in 1.10.0 and was judged "
         "UNANSWERED at R2230 on the belief that wz had no io_uring path and "
         "that `uring.rs` shared only a name with it; both were wrong, and the "
@@ -783,9 +805,6 @@ def zenoh_defaults_arm(default_features: set[str], decl: dict | None = None) -> 
     switch judges zenoh's. A capability no zenoh feature reaches is judged in the declaration
     alone, as it is for zenoh-c.
     """
-    lib = str(ROOT / "scripts" / "lib")
-    if lib not in sys.path:
-        sys.path.insert(0, lib)
     import upstream_switch_map as switch_map  # noqa: PLC0415 - the rows' reader, loaded here
     import wz_config  # noqa: PLC0415
 

@@ -38,7 +38,7 @@
 //! could be wrong. That is the second thing the collapse bought, after the four
 //! symbols.
 
-use wz_runtime_tokio::sample::SourceInfo;
+use wz_session_core::sample::SourceInfo;
 
 use crate::entity::z_entity_global_id_t;
 use crate::ffi::guard_val;

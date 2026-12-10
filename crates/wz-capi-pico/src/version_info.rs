@@ -24,9 +24,9 @@ pub type zext_layout_t = u32;
 pub const ZEXT_LAYOUT_MULTI_THREAD: zext_layout_t = 1 << 0;
 /// `unstable-api`: zenoh-pico's `Z_FEATURE_UNSTABLE_API`.
 pub const ZEXT_LAYOUT_UNSTABLE_API: zext_layout_t = 1 << 1;
-/// `local-subscriber`: zenoh-pico's `Z_FEATURE_LOCAL_SUBSCRIBER`.
+/// `locality-options-sub`: zenoh-pico's `Z_FEATURE_LOCAL_SUBSCRIBER`.
 pub const ZEXT_LAYOUT_LOCAL_SUBSCRIBER: zext_layout_t = 1 << 2;
-/// `local-queryable`: zenoh-pico's `Z_FEATURE_LOCAL_QUERYABLE`.
+/// `locality-options-query`: zenoh-pico's `Z_FEATURE_LOCAL_QUERYABLE`.
 pub const ZEXT_LAYOUT_LOCAL_QUERYABLE: zext_layout_t = 1 << 3;
 /// `admin-space`: zenoh-pico's `Z_FEATURE_ADMIN_SPACE`.
 pub const ZEXT_LAYOUT_ADMIN_SPACE: zext_layout_t = 1 << 4;
@@ -84,11 +84,7 @@ pub const LAYOUT: zext_layout_t = bit_if(LAYOUT_SWITCHES[0].1, ZEXT_LAYOUT_MULTI
     | bit_if(cfg!(target_pointer_width = "64"), ZEXT_LAYOUT_POINTER_64);
 
 /// The engine of this build.
-pub const ENGINE: zext_engine_t = if cfg!(feature = "engine-tokio") {
-    ZEXT_ENGINE_TOKIO
-} else {
-    ZEXT_ENGINE_COOPERATIVE
-};
+pub const ENGINE: zext_engine_t = ZEXT_ENGINE_COOPERATIVE;
 
 /// Write which library this is into `out`, whose `struct_size` the program has set: the ABI
 /// major, the revision, the layout bits and the engine. In every build.
@@ -121,6 +117,11 @@ pub unsafe extern "C" fn zext_version_info(out: *mut zext_version_info_t) -> ZRe
 #[cfg(test)]
 pub(crate) const VERSION_H: &str = include_str!("../../wz-capi-core/include/zext/version.h");
 
+/// The text of `zext/revision.h`, which `zext/version.h` includes: the numbers, generated from the
+/// register of the ABI as this crate's are.
+#[cfg(test)]
+pub(crate) const REVISION_H: &str = include_str!("../../wz-capi-core/include/zext/revision.h");
+
 /// The value text of `#define NAME value` in `header`, the first such line.
 #[cfg(test)]
 pub(crate) fn defined<'a>(header: &'a str, name: &str) -> Option<&'a str> {
@@ -149,10 +150,10 @@ pub(crate) fn typed_value(text: &str) -> u32 {
     }
 }
 
-/// Each `ZEXT_CAP_*` of `zext/version.h`: its name after the prefix and its id.
+/// Each `ZEXT_CAP_*` of `zext/revision.h`: its name after the prefix and its id.
 #[cfg(test)]
 pub(crate) fn header_capabilities() -> Vec<(String, zext_capability_t)> {
-    VERSION_H
+    REVISION_H
         .lines()
         .filter_map(|line| {
             let rest = line.strip_prefix("#define ZEXT_CAP_")?;
@@ -176,13 +177,28 @@ mod tests {
     #[test]
     fn the_header_states_this_crates_revision_and_major() {
         assert_eq!(
-            defined(VERSION_H, "ZEXT_ABI_REVISION"),
+            defined(REVISION_H, "ZEXT_ABI_REVISION"),
             Some(WZ_CAPI_PICO_ABI_REVISION.to_string().as_str())
         );
         assert_eq!(
-            defined(VERSION_H, "ZEXT_ABI_MAJOR"),
+            defined(REVISION_H, "ZEXT_ABI_MAJOR"),
             Some(WZ_CAPI_PICO_ABI_MAJOR.to_string().as_str())
         );
+    }
+
+    /// The numbers are stated once, in the generated header, which `zext/version.h` includes.
+    /// Turned red by a number written into `zext/version.h` again, or by its include dropped.
+    #[test]
+    fn the_numbers_are_stated_once_in_the_generated_header() {
+        assert!(VERSION_H
+            .lines()
+            .any(|line| line == "#include \"revision.h\""));
+        for name in ["ZEXT_ABI_MAJOR", "ZEXT_ABI_REVISION"] {
+            assert_eq!(defined(VERSION_H, name), None, "{name}");
+            assert!(defined(REVISION_H, name).is_some(), "{name}");
+        }
+        assert!(!VERSION_H.contains("#define ZEXT_CAP_"));
+        assert!(REVISION_H.contains("#define ZEXT_CAP_"));
     }
 
     /// Each layout bit of the header is the stamp's switch at that index, the pointer the bit after
@@ -284,11 +300,11 @@ mod tests {
             (ZEXT_LAYOUT_UNSTABLE_API, cfg!(feature = "unstable-api")),
             (
                 ZEXT_LAYOUT_LOCAL_SUBSCRIBER,
-                cfg!(feature = "local-subscriber"),
+                cfg!(feature = "locality-options-sub"),
             ),
             (
                 ZEXT_LAYOUT_LOCAL_QUERYABLE,
-                cfg!(feature = "local-queryable"),
+                cfg!(feature = "locality-options-query"),
             ),
             (ZEXT_LAYOUT_ADMIN_SPACE, cfg!(feature = "admin-space")),
             (ZEXT_LAYOUT_POINTER_64, size_of::<usize>() == 8),
@@ -297,7 +313,7 @@ mod tests {
             assert_eq!(LAYOUT & bit != 0, on, "bit {bit:#x}");
         }
         assert_eq!(LAYOUT & !0x3f, 0, "no bit beyond the six");
-        assert_eq!(ENGINE == ZEXT_ENGINE_TOKIO, cfg!(feature = "engine-tokio"));
+        assert_eq!(ENGINE, ZEXT_ENGINE_COOPERATIVE);
     }
 
     /// A program newer than this library hands a longer struct: this build's fields are written,

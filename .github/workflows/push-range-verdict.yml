@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# Push range verdict -- when a push run of CI on main ends, its verdict is set on every commit of the
+# range it judged, as a commit status.
+#
+# CI's push runs on main share one group that never cancels a run in flight: one runs, one waits, and
+# a landing replaces the waiting one, which ends `cancelled` with no job. The run that runs next judges
+# every commit since the run before it that ran (docs/design/hosted-verdict-flow.md, 2.6), so a
+# replaced commit's verdict is that run's. Without a mark on the commit it reads as having none. This
+# sets the run's verdict on each commit of its range (`scripts/lib/hosted_ranges.py --publish`), the
+# head's as its own and every other's naming the run and the head that judged it in its place, so the
+# inheritance is in the record a reader of one commit reads.
+#
+# WHEN IT RUNS. When a push run of CI on main ends, an event GitHub does not drop, whatever its
+# conclusion. A run that ended `cancelled` is read, not passed over: one replaced while it waited
+# ran no job and judged nothing (hosted_ranges.py says so and sets no status), but one cancelled
+# after its jobs ran (a job's timeout, a manual cancel) judged its range, and a filter on the
+# conclusion alone lost that range's verdict (docs/design/commit-verdicts.md, 1).
+#
+# WHAT IT HOLDS. The job's token is `statuses: write` (the scope that sets a commit status),
+# `actions: read` (the run list the range is derived from) and `contents: read` (the checkout); the
+# workflow-level token is empty. It is never triggered by `push` or `pull_request`: a `workflow_run`
+# run executes the default branch's tree.
+#
+# NO CONCURRENCY GROUP. Each run publishes one run's range, and two never touch one commit's status
+# from different runs; a group would replace a waiting publish with the next and lose its range.
+name: Push range verdict
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  publish:
+    name: set the run's verdict on each commit of its range
+    if: github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    permissions:
+      statuses: write
+      actions: read
+      contents: read
+    steps:
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
+      - name: Checkout the range reader and main's first parents
+        # Commits and the one script: the range is counted from the history, nothing is built.
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: tree:0
+          sparse-checkout: |
+            scripts/lib/hosted_ranges.py
+          sparse-checkout-cone-mode: false
+
+      - name: Set the verdict on each commit of the range
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        shell: bash
+        run: |
+          rc=0
+          python3 scripts/lib/hosted_ranges.py --repo "$GITHUB_REPOSITORY" --publish "$RUN_ID" --apply \
+            > "$RUNNER_TEMP/range.txt" || rc=$?
+          cat "$RUNNER_TEMP/range.txt" >> "$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP/range.txt"
+          exit "$rc"

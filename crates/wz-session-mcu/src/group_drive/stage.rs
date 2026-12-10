@@ -20,19 +20,19 @@ use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use wz_runtime_coop::group_transport::{GroupSend, GroupTransport};
-use wz_session_core::group_send::{conduit_of, GroupMessage, GroupWire};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::link::SessionRuntime;
 use wz_session_core::multicast_params::MulticastParams;
-use wz_session_core::multicast_reply_sink::MulticastReplyEnqueue;
+use wz_session_core::multicast_reply_sink::{Enqueued, MulticastReplyEnqueue};
 use wz_session_core::owned_send::{with_send, OwnedSend};
+use wz_session_core::send_place::{conduit_of, PlaceMessage, PlaceWire};
 use wz_session_core::transport_tx::OutboundMessage;
 use wz_session_core::tx_deadline::PushOutcome;
 
 use super::driver::{try_batch, GroupBatch};
-use super::{GroupDriver, GroupPort, GroupTxCore, GroupTxPace};
+use super::{GroupDriver, GroupPort, GroupTxCore, GroupTxPace, ReplyOffer};
 
-impl<R: SessionRuntime, D: GroupWire> GroupTxCore<R, D> {
+impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
     /// Send `message`, a message of the session lent for the call (its body written by its
     /// encoder where the frame is built), within the message's own wait for room: pushed, it is
     /// counted as one network message of its count's class; congested, or dropped at once behind
@@ -51,24 +51,24 @@ impl<R: SessionRuntime, D: GroupWire> GroupTxCore<R, D> {
         // codec, which a group with no reassembly bound does not meet, is lost with the message.
         let outcome = self
             .with_place(|place, wire| {
-                place.push(wire, GroupMessage::of(&message.outbound), message.body)
+                place.push(
+                    wire,
+                    PlaceMessage::of(&message.outbound),
+                    message.body,
+                    &self.params.tx_queue,
+                )
             })
             .unwrap_or(Ok(PushOutcome::Held))
             .unwrap_or(PushOutcome::Pushed);
         match outcome {
             PushOutcome::Pushed => self.count_sent(conduit, &message.count),
-            PushOutcome::Congested | PushOutcome::Held => self.count_drop(conduit),
+            // A group closes nothing on a blocking message's expiry: its cut chain is a drop.
+            PushOutcome::Congested | PushOutcome::ChainExpired | PushOutcome::Held => {
+                self.count_drop(conduit)
+            }
             PushOutcome::Refused(_) => {}
         }
         outcome
-    }
-
-    /// Offer `datagram`, a transport message no frame carries (the group's JOIN, its Close), to the
-    /// socket now, behind what the batch holds, without waiting on it and keeping nothing of it:
-    /// whether the socket took it. Not while another sender is inside the send place.
-    pub fn send_unframed(&self, datagram: &[u8]) -> bool {
-        self.with_place(|place, wire| place.send_unframed(wire, datagram))
-            .unwrap_or(false)
     }
 }
 
@@ -132,17 +132,35 @@ impl<T: GroupTransport + 'static, P: GroupTxPace + 'static> ReadyDriver<T, P> {
 }
 
 // A group's replies are sent through its transmit state at once (`GroupTxCore::admit_reply`).
-impl<R: SessionRuntime, D: GroupWire> MulticastReplyEnqueue for GroupTxCore<R, D> {
+impl<R: SessionRuntime, D: PlaceWire> MulticastReplyEnqueue for GroupTxCore<R, D> {
     // Framed as a link frames its owned sends (`owned_send::with_send`).
     fn enqueue(&self, send: OwnedSend) {
-        let _ = with_send(&send, |message| self.admit_reply(&message));
+        let _ = with_send(&send, self.declare_form(), |message| {
+            self.admit_reply(&message)
+        });
     }
 
     // Written from where the reply lies into the frame by the writer of its kind, as a link's
-    // writer writes it: no owned record of it is built, and no copy of it is made on the heap.
+    // writer writes it: no owned record of it is built, and no copy of it is made on the heap. A
+    // reply refused for want of room is counted as dropped; one its writer refuses is the sink's
+    // to answer.
     #[inline(always)]
-    fn enqueue_reply(&self, reply: wz_session_core::multicast_reply_sink::MulticastReply<'_>) {
-        let _ = reply.encoded(|message| self.admit_reply(message));
+    fn enqueue_reply(
+        &self,
+        reply: wz_session_core::multicast_reply_sink::MulticastReply<'_>,
+    ) -> Enqueued {
+        match reply.encoded(|message| self.offer_reply(message)) {
+            Some(ReplyOffer::Taken | ReplyOffer::Denied) => Enqueued::Taken,
+            Some(ReplyOffer::Refused) => {
+                self.counts().count_reply_drop();
+                Enqueued::Taken
+            }
+            Some(ReplyOffer::Unwritten) | None => Enqueued::Unwritable,
+        }
+    }
+
+    fn count_unwritable_reply(&self) {
+        self.counts().count_unwritable_reply();
     }
 }
 
@@ -355,6 +373,18 @@ impl<T: GroupTransport> GroupTransport for GroupLink<T> {
     fn frame_budget(&self) -> Option<u16> {
         self.cell().transport.borrow().frame_budget()
     }
+
+    fn group_addr(&self) -> Option<SocketAddr> {
+        self.cell().transport.borrow().group_addr()
+    }
+
+    fn source_addr(&self) -> Option<SocketAddr> {
+        self.cell().transport.borrow().source_addr()
+    }
+
+    fn interfaces_of(&self, address: core::net::IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+        self.cell().transport.borrow().interfaces_of(address, each)
+    }
 }
 
 #[cfg(test)]
@@ -381,7 +411,7 @@ mod tests {
     use wz_session_core::wire_const::T_MID_JOIN;
     use wz_session_core::WhatAmI;
 
-    use wz_session_core::group_send::GroupWire;
+    use wz_session_core::send_place::PlaceWire;
 
     use super::{
         GroupDriver, GroupLink, GroupLinkCell, GroupSender, GroupTxCore, GroupTxPace, ReadyDriver,
@@ -475,6 +505,49 @@ mod tests {
 
         fn frame_budget(&self) -> Option<u16> {
             self.0.borrow().budget
+        }
+    }
+
+    /// A transport that reaches its group at the address it holds, where it holds one, and does
+    /// nothing else.
+    struct Addressed(Option<SocketAddr>);
+
+    impl GroupTransport for Addressed {
+        fn open(&mut self) -> bool {
+            true
+        }
+
+        fn close(&mut self) {}
+
+        fn service(&self) {}
+
+        fn carrier_up(&self) -> bool {
+            true
+        }
+
+        fn send_to_group(&mut self, _datagram: &[u8]) {}
+
+        fn recv_with(&mut self, _f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
+            false
+        }
+
+        fn group_addr(&self) -> Option<SocketAddr> {
+            self.0
+        }
+    }
+
+    /// A group's address is its transport's own answer through the handle its session and its
+    /// face share, and none through it from a transport that states none. Turned red by a handle
+    /// that leaves the call to the provided answer (`GroupLink`).
+    #[test]
+    fn a_groups_address_is_its_transports_through_the_shared_handle() {
+        let at = SocketAddr::from(([224, 0, 0, 1], 40_000));
+        for stated in [Some(at), None] {
+            let cell = GroupLinkCell::new(Addressed(stated));
+            // SAFETY: the cell lies on this frame, which outlives the handle, and is reached
+            // through shared references alone.
+            let link = unsafe { GroupLink::at(core::ptr::NonNull::from(&cell)) };
+            assert_eq!(link.group_addr(), stated);
         }
     }
 
@@ -581,7 +654,7 @@ mod tests {
 
     /// Send a put of `payload` on the group's test key, written from its parts, as the group's
     /// publish sends one.
-    fn push_put<D: GroupWire>(stage: &GroupTxCore<Rt, D>, payload: &str) -> PushOutcome {
+    fn push_put<D: PlaceWire>(stage: &GroupTxCore<Rt, D>, payload: &str) -> PushOutcome {
         wz_session_core::multicast_tx::multicast_tx_publication(
             wz_session_core::declare_form::GroupKey::literal("demo/stage"),
             wz_session_core::sample::SampleKind::Put,
@@ -612,7 +685,7 @@ mod tests {
     }
 
     /// The next reliable number the JOIN encoded from what `stage` advertises reads.
-    fn advertised<D: GroupWire>(stage: &GroupTxCore<Rt, D>) -> u64 {
+    fn advertised<D: PlaceWire>(stage: &GroupTxCore<Rt, D>) -> u64 {
         let params = params();
         let mut on = MulticastTxConduits::new(sn::mask_from_res(params.seq_num_res));
         stage.advertised(&mut on);
@@ -662,6 +735,36 @@ mod tests {
             .collect();
         assert_eq!(joins, [0], "the number the message behind it took");
         assert_eq!(advertised(stage), 1, "CONTROL: the message took 0");
+    }
+
+    /// A step's own sends leave through the stage in their order: the JOIN, then the tick's end,
+    /// which reads the JOIN as speech in the tick and sends no KeepAlive, and a quiet tick's end
+    /// sends one; a step that owes neither sends nothing. The CONTROL is the quiet tick's
+    /// KeepAlive. Turned red by a tick ended before the JOIN (`GroupTxCore::own_sends`), which
+    /// sends a KeepAlive ahead of it.
+    #[test]
+    fn a_steps_own_sends_leave_the_join_first_and_a_quiet_tick_alone_keeps_alive() {
+        let wire = wire(8);
+        let stage_placed = joined(&wire, &SessionLimits::defaults());
+        let stage = &stage_placed.core;
+        stage.own_sends(true, true);
+        assert_eq!(
+            taken(&wire),
+            ["join"],
+            "the JOIN spoke in the tick it ended"
+        );
+        stage.own_sends(false, true);
+        assert_eq!(
+            taken(&wire),
+            ["join", "other"],
+            "CONTROL: a quiet tick ends with a KeepAlive"
+        );
+        assert_eq!(
+            wire.borrow().seen.last().map(Vec::as_slice),
+            Some(&[wz_session_core::wire_const::T_MID_KEEP_ALIVE][..])
+        );
+        stage.own_sends(false, false);
+        assert_eq!(taken(&wire).len(), 2, "nothing owed, nothing sent");
     }
 
     /// A JOIN the full socket has no room for, or that a link the session no longer holds open
@@ -743,6 +846,117 @@ mod tests {
         assert!(!closing.announced());
     }
 
+    /// A reply offered while the socket has no room is refused, written nowhere and counted
+    /// nowhere, so its holder may owe it and offer it again; the same reply offered once there is
+    /// room is taken, behind the stage's first JOIN. Turned red by an offer that counts its refusal
+    /// as a drop (`GroupTxCore::offer_reply`), or one that answers taken for a reply not written.
+    #[test]
+    fn a_refused_offer_of_a_reply_is_counted_nowhere_and_taken_once_there_is_room() {
+        use crate::group_drive::ReplyOffer;
+        use wz_session_core::owned_send::with_send;
+
+        let wire = wire(0);
+        let stage_placed = joined(&wire, &SessionLimits::defaults());
+        let stage = &stage_placed.core;
+        let first = put("first");
+        let offer = || {
+            with_send(&first, stage.declare_form(), |message| {
+                stage.offer_reply(&message)
+            })
+        };
+        assert_eq!(offer(), Some(ReplyOffer::Refused));
+        assert!(wire.borrow().seen.is_empty(), "nothing written");
+        assert_eq!(stage.dropped(), 0, "a refused offer is no drop");
+        stage.enqueue(put("second"));
+        assert_eq!(
+            stage.dropped(),
+            1,
+            "CONTROL: an admitted reply refused is one"
+        );
+        wire.borrow_mut().room = 8;
+        assert_eq!(offer(), Some(ReplyOffer::Taken));
+        assert_eq!(taken(&wire), ["join", "first"]);
+        assert_eq!(stage.dropped(), 1, "the reply taken at its second offer");
+    }
+
+    /// A query's reply whose own bytes its codec refuses (a schema past its `u8` length) leaves the
+    /// socket as the Err in its place, the datagram the Err of the same envelope leaves as, and the
+    /// stage counts it once as a reply not written, not as one dropped for want of room.
+    ///
+    /// Turned red by a stage that answers such a reply as taken, which leaves nothing in its place,
+    /// or that counts it as dropped.
+    #[cfg(feature = "client-core")]
+    #[test]
+    fn a_reply_its_codec_refuses_leaves_as_the_err_in_its_place() {
+        use wz_session_core::byte_run::RunRef;
+        use wz_session_core::multicast_reply_sink::{Enqueued, MulticastReply, MulticastReplySink};
+        use wz_session_core::reply_stage::{
+            EncodingParts, PartsBody, PartsKind, ReplyEncoding, ReplyParts,
+        };
+        use wz_session_core::response_sink::ResponseSink as _;
+        use wz_session_core::sample::QosLevel;
+
+        /// The stage, lent to the sink for the test.
+        struct Lent<'s, D: PlaceWire>(&'s GroupTxCore<Rt, D>);
+
+        impl<D: PlaceWire> MulticastReplyEnqueue for Lent<'_, D> {
+            fn enqueue(&self, send: OwnedSend) {
+                self.0.enqueue(send);
+            }
+
+            fn enqueue_reply(&self, reply: MulticastReply<'_>) -> Enqueued {
+                self.0.enqueue_reply(reply)
+            }
+
+            fn count_unwritable_reply(&self) {
+                self.0.count_unwritable_reply();
+            }
+        }
+
+        let schema = [b's'; 300];
+        let refused = ReplyParts::new(
+            5,
+            "demo/stage",
+            Some((&[1, 2, 3, 4], 5)),
+            QosLevel::DEFAULT,
+            PartsKind::Reply {
+                body: PartsBody::Put(RunRef::of(b"answer")),
+                encoding: Some(ReplyEncoding::of(EncodingParts {
+                    packed_id: (5 << 1) | 1,
+                    schema: Some(&schema),
+                })),
+                timestamp: None,
+                attachment: None,
+                source_info: None,
+            },
+        );
+        let answered = |parts: ReplyParts<'_>| {
+            let wire = wire(8);
+            let placed = joined(&wire, &SessionLimits::defaults());
+            let stage = &placed.core;
+            MulticastReplySink::new(Lent(stage), stage.declare_form(), stage.reply_err_key())
+                .send_reply_parts(parts);
+            let seen = wire.borrow().seen.clone();
+            (seen, stage.counts().unwritable_replies(), stage.dropped())
+        };
+        let (sent, unwritable, dropped) = answered(refused);
+        let err = refused
+            .err_in_place()
+            .expect("an Err stands in a reply's place");
+        let (control, control_unwritable, _) = answered(err);
+        assert_eq!(control.len(), 2, "CONTROL: the JOIN, then the Err");
+        assert_eq!(
+            control_unwritable, 0,
+            "CONTROL: an Err written is not counted"
+        );
+        assert_eq!(sent, control, "the refused reply's place holds its Err");
+        assert_eq!(
+            (unwritable, dropped),
+            (1, 0),
+            "counted once, as not written"
+        );
+    }
+
     /// A JOIN the stage's holder beaconed is the stage's first JOIN, so the stage sends none of
     /// its own ahead of what follows; a beacon that did not leave is none. Turned red by a beacon
     /// that does not count as the stage's JOIN (a second JOIN would lead the message), or one that
@@ -775,11 +989,12 @@ mod tests {
         use wz_session_core::owned_send::OwnedSend;
 
         let reply = DeclarationReply::Final { interest_id: 3 };
-        let owned = reply.owned().expect("a final has its owned Declare");
         let lent_wire = wire(8);
         let lent_placed = joined(&lent_wire, &SessionLimits::defaults());
         let lent = &lent_placed.core;
-        lent.enqueue_reply(MulticastReply::Declaration(reply));
+        let form = lent.declare_form();
+        let owned = reply.owned(form).expect("a final has its owned Declare");
+        lent.enqueue_reply(MulticastReply::Declaration(reply, form));
         let owned_wire = wire(8);
         let by_owned_placed = joined(&owned_wire, &SessionLimits::defaults());
         let by_owned = &by_owned_placed.core;
@@ -979,8 +1194,9 @@ mod tests {
     #[test]
     fn a_groups_counts_keep_the_width_of_what_they_count() {
         let counts = crate::group_drive::GroupTxCounts::<Rt>::default();
+        let kept = Priority::NUM + 3 + usize::from(cfg!(feature = "link-loss-count"));
         assert!(
-            core::mem::size_of_val(&counts) <= (Priority::NUM + 3) * core::mem::size_of::<u32>(),
+            core::mem::size_of_val(&counts) <= kept * core::mem::size_of::<u32>(),
             "a u32 for each count and the flags"
         );
         counts.count_drop(Priority::DEFAULT);
@@ -1008,6 +1224,41 @@ mod tests {
         assert_eq!(stage.lost(), 1);
     }
 
+    /// Each message the group accepted and did not put on the wire is lost once: the message of a
+    /// datagram the stack failed, and one dropped before a frame took it, while the datagrams the
+    /// stack failed are counted apart. The CONTROL is the put the socket took, which loses none.
+    /// Turned red by a datagram whose messages the send place does not tell
+    /// (`TxWire::lost_messages`), or a sum that leaves out the drops
+    /// (`GroupTxCounts::messages_lost_this_life`).
+    #[cfg(feature = "link-loss-count")]
+    #[test]
+    fn lost_messages_of_a_group_are_each_message_its_link_did_not_carry() {
+        let wire = wire(8);
+        let stage_placed = joined(&wire, &SessionLimits::defaults());
+        let stage = &stage_placed.core;
+        assert_eq!(push_put(stage, "first"), PushOutcome::Pushed);
+        assert_eq!(
+            stage.counts().messages_lost_this_life(),
+            0,
+            "CONTROL: the socket took it"
+        );
+        wire.borrow_mut().fail = true;
+        assert_eq!(push_put(stage, "second"), PushOutcome::Pushed);
+        assert_eq!(
+            (stage.lost(), stage.counts().messages_lost_this_life()),
+            (1, 1),
+            "one datagram failed, holding one message"
+        );
+        wire.borrow_mut().fail = false;
+        stage.counts().count_drop(Priority::DEFAULT);
+        assert_eq!(push_put(stage, "third"), PushOutcome::Pushed);
+        assert_eq!(
+            stage.counts().messages_lost_this_life(),
+            2,
+            "the dropped message too, and nothing for the one taken"
+        );
+    }
+
     /// A transport whose session ended carries nothing sent on it from then, though the half that
     /// sends is not let go of yet: a put after the end leaves nothing on the socket, nor a JOIN
     /// ahead of it, and the link answers that it is not open. The CONTROL is the put before the
@@ -1026,5 +1277,64 @@ mod tests {
         assert!(!link.is_open(), "the ended session's link carries nothing");
         let _ = push_put(stage, "second");
         assert_eq!(taken(&wire), ["join", "first"], "nothing after the end");
+    }
+    /// A group's counts reach its partitions of a node's registry only from the moment the
+    /// registry asks for them, beside the session's counters, which count everything; a member
+    /// that left is handed out once, with its link closed. The CONTROL is the read before the ask,
+    /// which finds no partitions. Turned red by partitions that count before the ask, a departure
+    /// kept for every read, or a count that skips the session's counters.
+    #[cfg(feature = "transport-stats")]
+    #[test]
+    fn a_groups_counts_reach_its_partitions_only_once_a_registry_asks() {
+        use wz_session_core::multicast_peer_arrived::MulticastPeerArrived;
+        use wz_session_core::multicast_peer_lost::{
+            MulticastPeerId, MulticastPeerLost, MulticastPeerLostReason,
+        };
+        use wz_session_core::multicast_stats::{
+            GroupPartitions, GroupStats, MulticastStatsRecorder,
+        };
+        use wz_session_core::stats_registry::MulticastMetrics;
+
+        const SOURCE: &str = "udp/192.0.2.1:7447";
+        const GROUP: &str = "udp/239.7.7.7:7447";
+        let stats = GroupStats::<Rt>::default();
+        stats.datagram_sent(40, 2);
+        assert!(
+            stats.partitions().is_none(),
+            "CONTROL: a group no registry asked for keeps none"
+        );
+        stats.count_into(GroupPartitions::new(SOURCE, GROUP));
+        stats.datagram_sent(30, 1);
+        stats.peer_arrived(&MulticastPeerArrived {
+            peer: MulticastPeerId::from_wire(&[0xaa]),
+            whatami: WhatAmI::Peer,
+            locator: core::net::SocketAddr::from(([192, 0, 2, 9], 7447)),
+        });
+        let mut expected = MulticastMetrics::new(SOURCE, GROUP);
+        expected.sent(30, 1);
+        expected.peer_joined(&[0xaa], WhatAmI::Peer);
+        let (metrics, departed) = stats
+            .partitions()
+            .expect("the partitions a registry asked for");
+        assert_eq!(metrics, expected, "what was counted after the ask, alone");
+        assert!(departed.is_empty());
+        assert_eq!(
+            stats.report().tx.bytes,
+            70,
+            "the session's counters count both"
+        );
+
+        stats.peer_lost(&MulticastPeerLost {
+            peer: MulticastPeerId::from_wire(&[0xaa]),
+            reason: MulticastPeerLostReason::Closed,
+        });
+        let left = expected.peer_left(&[0xaa]).expect("the member joined");
+        let (metrics, departed) = stats.partitions().expect("still kept");
+        assert_eq!(metrics, expected);
+        assert_eq!(departed, [(alloc::vec![0xaa], left)]);
+        assert!(
+            stats.partitions().expect("still kept").1.is_empty(),
+            "a departure is handed out once"
+        );
     }
 }

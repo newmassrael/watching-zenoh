@@ -13,20 +13,21 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use wz_capi_port::{
-    EntityRow, FilterId, FilterPlane, MatchingSink, Refusal, SessionDrive, SessionEngine,
+    EntityRow, FilterId, FilterPlane, MatchingSink, Refusal, SessionApi, SessionDrive,
     SubscriberSink, WireKey,
 };
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::limit_binding::{OutsideLimitDomain, Quota};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::locality::Locality;
+use wz_session_core::session_tables::EntityKind;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 use super::client_config;
 use super::sim::{each_seed, Sim, SimEngine};
 use super::CatchAll;
-use crate::arena::{ArenaPlan, EntityKind};
+use crate::arena::ArenaPlan;
 use crate::CoopConfig;
 use crate::EngineHold;
 
@@ -80,10 +81,7 @@ fn declare_subscriber(
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: subscriber_sink(dropped),
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, subscriber_sink(dropped)),
         )
         .map(|declared| declared.id)
 }
@@ -111,20 +109,19 @@ fn declare_queryable_as(
     use wz_session_core::query_sink::QueryRef;
 
     let guard = Dropped(dropped.clone());
-    let sink = QueryableSink::shared(move |_query: &QueryRef<'_>, _row: wz_capi_port::QueryRow| {
-        let _held = &guard;
-    });
+    let sink = QueryableSink::shared(
+        move |_query: &QueryRef<'_>,
+              _row: wz_capi_port::QueryRow,
+              _queryable: wz_capi_port::QblId| {
+            let _held = &guard;
+        },
+    );
     engine
         .declare_entity_on_wire(
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Queryable {
-                history: cache,
-                complete: false,
-                allowed_origin: Locality::Remote,
-                sink,
-            },
+            wz_capi_port::EntityOrder::queryable(Locality::Remote, false, cache, sink),
         )
         .map(|declared| declared.id)
 }
@@ -149,10 +146,7 @@ fn declare_liveliness_subscriber(
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::LivelinessSubscriber {
-                history: false,
-                sink,
-            },
+            wz_capi_port::EntityOrder::liveliness_subscriber(false, sink),
         )
         .map(|declared| declared.id)
 }
@@ -169,7 +163,7 @@ fn filter(engine: &SimEngine, plane: FilterPlane, key: &str) -> Result<FilterId,
                 suffix: Some(key),
                 aggregate: false,
             }),
-            false,
+            Locality::Remote,
             None,
         )
         .map(|declared| declared.id)
@@ -198,10 +192,7 @@ fn a_declaration_on_a_closed_session_is_refused_as_closed() {
                 "demo/c/s2",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink
-                }
+                wz_capi_port::EntityOrder::subscriber(Locality::Any, sink,)
             ),
             Err(Refusal::Closed)
         );
@@ -218,7 +209,7 @@ fn a_declaration_on_a_closed_session_is_refused_as_closed() {
                     "demo/c/t",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::Token
+                    wz_capi_port::EntityOrder::token()
                 )
                 .map(|declared| declared.id),
             Err(Refusal::Closed)
@@ -351,6 +342,27 @@ fn the_plan_lends_each_declaration_table_its_limit() {
     );
     assert_eq!(count("matching listeners"), None);
     assert_eq!(count("interests"), None);
+}
+
+/// A matching listener is a row of the one table of entities that widens none of its rows: the
+/// callback a row holds is as wide as it is with no listener among its kinds, so the listeners
+/// cost the table their own rows and nothing on every other. Turned red by a listener's row (its
+/// sink, its filter and its verdict) wider than the widest of the other kinds'.
+#[test]
+fn a_listener_widens_no_row_of_the_one_table() {
+    use wz_session_core::row_callback::Listener;
+    use wz_session_core::session_tables::{Presence, RowCallbacks, SubscriberCallback};
+    type Rows = crate::engine::CoopRows<wz_capi_port::PortCallbacks>;
+    type Without = Listener<
+        <Rows as RowCallbacks>::Subscriber,
+        <Rows as RowCallbacks>::LivelinessSubscriber,
+        <<Rows as RowCallbacks>::LivelinessPresence as Presence>::Uncalled,
+        <Rows as RowCallbacks>::Queryable,
+    >;
+    assert_eq!(
+        core::mem::size_of::<SubscriberCallback<Rows>>(),
+        core::mem::size_of::<Without>()
+    );
 }
 
 /// The subscribers' table at its limit refuses one more: no id, its callback let go of with the
@@ -539,7 +551,7 @@ fn a_filter_that_finds_no_id_left_gives_its_row_back() {
                     "demo/quiet/1",
                     &WireKey::literal(),
                     None,
-                    false,
+                    Locality::Remote,
                     None,
                 )
                 .map(|declared| declared.id)
@@ -858,8 +870,8 @@ fn a_queryable_past_its_table_is_refused_and_sends_nothing() {
 /// which keeps none unless the image states some, so a build that keeps none checks that a cache
 /// takes the common row as before. Turned red by the arena lending no kept row
 /// (`entity_rows` leaving `history_queryables` out of `ArenaPlan::tables`), by the engine
-/// declaring a cache's queryable as an application's (`RowOrder::Queryable` dropping
-/// `history`), or by a share taken past the kept rows.
+/// declaring a cache's queryable as an application's (`Session::declare_row` dropping the
+/// order's `history`), or by a share taken past the kept rows.
 #[cfg(feature = "queryable")]
 #[test]
 fn a_history_cache_takes_a_kept_row_and_then_the_common_one() {
@@ -924,7 +936,7 @@ fn a_token_past_its_table_is_refused_and_sends_nothing() {
                 "demo/t/1",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Token,
+                wz_capi_port::EntityOrder::token(),
             )
             .map(|declared| declared.id)
             .expect("a row is free");
@@ -939,7 +951,7 @@ fn a_token_past_its_table_is_refused_and_sends_nothing() {
                     "demo/t/2",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::Token
+                    wz_capi_port::EntityOrder::token()
                 )
                 .map(|declared| declared.id),
             Err(Refusal::TableFull)
@@ -955,7 +967,7 @@ fn a_token_past_its_table_is_refused_and_sends_nothing() {
                     "demo/t/2",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::Token
+                    wz_capi_port::EntityOrder::token()
                 )
                 .map(|declared| declared.id)
                 .is_ok(),
@@ -1026,7 +1038,7 @@ fn a_liveliness_subscribers_row_is_a_slot_of_the_one_table() {
     });
 }
 
-/// One undeclaration retracts every kind (`SessionEngine::undeclare_entity`), the kind read off
+/// One undeclaration retracts every kind (`wz_capi_port::SessionApi::undeclare_entity`), the kind read off
 /// the row: a token's row takes the token alone, a liveliness subscriber's its own sink alone and
 /// a subscriber's its own, each leaving the others standing; a row retracted already lets nothing
 /// go. Turned red by an undeclaration that leaves a kind out (a token, here) or that reads one
@@ -1048,7 +1060,7 @@ fn one_undeclaration_takes_the_entity_of_any_kind_its_row_names() {
                 "demo/k/t",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Token,
+                wz_capi_port::EntityOrder::token(),
             )
             .expect("a row is free")
             .id;
@@ -1100,21 +1112,19 @@ fn a_queryable_in_a_build_without_queryables_is_refused_as_not_built() {
         let engine = open_under(&sim, SessionLimits::defaults());
         let dropped = Arc::new(AtomicUsize::new(0));
         let guard = Dropped(dropped.clone());
-        let sink =
-            QueryableSink::shared(move |_query: &QueryRef<'_>, _row: wz_capi_port::QueryRow| {
+        let sink = QueryableSink::shared(
+            move |_query: &QueryRef<'_>,
+                  _row: wz_capi_port::QueryRow,
+                  _queryable: wz_capi_port::QblId| {
                 let _held = &guard;
-            });
+            },
+        );
         let refused = engine
             .declare_entity_on_wire(
                 "demo/nq",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Queryable {
-                    history: false,
-                    complete: false,
-                    allowed_origin: Locality::Remote,
-                    sink,
-                },
+                wz_capi_port::EntityOrder::queryable(Locality::Remote, false, false, sink),
             )
             .map(|declared| declared.id);
         assert_eq!(refused, Err(Refusal::NotBuilt));
@@ -1370,7 +1380,7 @@ fn a_key_expression_no_link_could_carry_is_not_declared() {
 /// (`declaration-refusal-excludes`) the refusing link leaves the view and is ended, while the
 /// client's, whose refused declaration went back whole, stays in it. The CONTROL is the first
 /// declaration, made in both. Turned red by a client's refused declaration kept and reported made
-/// (its take-back not reached, under the lock or after a plan's write: `CoopEngine::planned_whole`),
+/// (its take-back not reached, under the lock or after a plan's write: `Session::planned_whole`),
 /// by a row not given back (the third refused as
 /// `TableFull`), by a peer's declaration failed for one link's refusal (`fails_whole`), by an
 /// excluding build that keeps the refusing link (`exclude_refusing`), or by a client's refusal
@@ -1452,10 +1462,10 @@ fn refused_by_the_link(seed: u64, whatami: WhatAmI) {
 /// (`Refusal::ExceedsCapacity`) and the key's block goes back; in the peer's the key is held.
 /// Either way each replay counts as many declarations as the session holds, so a row taken back
 /// moved every replay it was counted in; the session is paced, so a refusal keeps its replay. The CONTROL is the first key, held in both. Turned red by
-/// a refusal at a plan's write the hold is not told of (`CoopEngine::planned_whole`,
+/// a refusal at a plan's write the hold is not told of (`Session::planned_whole`,
 /// `Legs::fails_whole_at_write`), by a client's refused key kept, by a peer's key failed for one
 /// link's refusal, or by a key taken back with its place left in a replay's count
-/// (`Core::take_back_keyexpr`).
+/// (`Declarations::take_back_keyexpr`).
 #[test]
 fn a_key_a_link_refuses_fails_a_clients_hold_and_stands_in_a_peers() {
     each_seed(|seed| {
@@ -1657,7 +1667,7 @@ fn each_filter_and_each_keys_listener_asks_an_interest_of_its_own() {
         sim.reads_until(&engine, "the key's listener's own Interest", || {
             router.seen(|s| s.interests) == asked + 2
         });
-        engine.undeclare_matching_listener(on_filter);
+        engine.undeclare_entity(on_filter);
         sim.rest(&engine);
         assert_eq!(
             router.seen(|s| s.interests),
@@ -1681,9 +1691,12 @@ fn each_filter_and_each_keys_listener_asks_an_interest_of_its_own() {
 
 /// A write filter's undeclaration retires the matching listeners declared on it, their callbacks let
 /// go of by the time it returns, as zenoh-pico's filter takes its callbacks with it, and a
-/// listener's own undeclaration after that lets go of nothing more. The CONTROL is a listener of
-/// another filter, which stands. Turned red by a filter that leaves its listeners standing, or
-/// one that takes another filter's.
+/// listener's own undeclaration after that lets go of nothing more. A listener is undeclared by
+/// its row through the one undeclaration of every entity, which answers what it found. The
+/// CONTROL is a listener of another filter, which stands. Turned red by a filter that leaves its
+/// listeners standing, one that takes another filter's, an undeclaration of a listener's row
+/// that retracts nothing or answers it found what it did not, or a listener's row named otherwise
+/// than under a listener's tag, as a declaration's would be.
 #[test]
 fn a_write_filters_undeclaration_retires_its_listeners() {
     each_seed(|seed| {
@@ -1711,6 +1724,16 @@ fn a_write_filters_undeclaration_retires_its_listeners() {
                 }),
             )
             .expect("a row is free");
+        assert!(
+            on_first.as_matching().is_some() && on_other.as_matching().is_some(),
+            "a listener's row is named under a listener's tag"
+        );
+        assert_ne!(on_first, on_other, "each listener its own row");
+        assert_eq!(
+            engine.undeclare_entity(wz_capi_port::EntityRow::of_matching(0)),
+            wz_capi_port::Retraction::Unknown,
+            "a listener's tag over a word no handle writes names no row"
+        );
         engine.undeclare_write_filter(first);
         assert!(
             first_alive.upgrade().is_none(),
@@ -1720,10 +1743,23 @@ fn a_write_filters_undeclaration_retires_its_listeners() {
             other_alive.upgrade().is_some(),
             "CONTROL: another filter's listener stands"
         );
-        engine.undeclare_matching_listener(on_first);
+        assert_eq!(
+            engine.undeclare_entity(on_first),
+            wz_capi_port::Retraction::Unknown,
+            "a listener its filter retired is found no more"
+        );
         assert!(other_alive.upgrade().is_some(), "and nothing more went");
-        engine.undeclare_matching_listener(on_other);
+        assert_eq!(
+            engine.undeclare_entity(on_other),
+            wz_capi_port::Retraction::Retracted,
+            "a standing listener is retracted by its row, as an entity is"
+        );
         assert!(other_alive.upgrade().is_none());
+        assert_eq!(
+            engine.undeclare_entity(on_other),
+            wz_capi_port::Retraction::Unknown,
+            "and once"
+        );
         engine.undeclare_write_filter(other);
     });
 }
@@ -1745,7 +1781,7 @@ fn a_filter_that_asks_nothing_holds_its_place_and_is_told_nothing() {
                 "demo/quiet",
                 &WireKey::literal(),
                 None,
-                false,
+                Locality::Remote,
                 None,
             )
             .expect("a row is free")
@@ -1757,7 +1793,11 @@ fn a_filter_that_asks_nothing_holds_its_place_and_is_told_nothing() {
         });
         sim.rest(&engine);
         let asked = router.seen(|s| s.interests);
-        assert_eq!(SessionEngine::redeclare(&*engine), Ok(1), "the dial link");
+        assert_eq!(
+            wz_capi_port::SessionApi::redeclare(&*engine),
+            Ok(1),
+            "the dial link"
+        );
         sim.reads_until(&engine, "the asking filter's Interest told again", || {
             router.seen(|s| s.interests) == asked + 1
         });
@@ -1778,6 +1818,47 @@ fn a_filter_that_asks_nothing_holds_its_place_and_is_told_nothing() {
         sim.reads_until(&engine, "the asking filter's Final", || {
             router.seen(|s| s.interests) == asked + 2
         });
+    });
+}
+
+/// A write filter of an entity that sends to its own session alone is taken only by a build whose
+/// filter rows keep that it counts no peer (`WRITE_FILTERS_KEEP_PEERS`); any other refuses it
+/// with `Refusal::NotBuilt`, keeping no row, since there it would count the peers. The CONTROL is
+/// the same filter for the peers, which every build takes. Turned red by a build that takes the
+/// filter where its row would count the peers (`declare_filter_on`).
+#[test]
+fn a_filter_for_the_sessions_own_alone_is_refused_where_no_row_keeps_it() {
+    use wz_session_core::session_tables::WRITE_FILTERS_KEEP_PEERS;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = open_under(&sim, SessionLimits::defaults());
+        let rows = || engine.read_tables(|tables| tables.write_filters().iter().count());
+        let declare = |destination: Locality| {
+            engine
+                .declare_write_filter(
+                    FilterPlane::Subscribers,
+                    "demo/own/alone",
+                    &WireKey::literal(),
+                    None,
+                    destination,
+                    None,
+                )
+                .map(|declared| declared.id)
+        };
+        let for_peers = declare(Locality::Remote).expect("CONTROL: every build takes it");
+        assert_eq!(rows(), 1);
+        let own = declare(Locality::SessionLocal);
+        if WRITE_FILTERS_KEEP_PEERS {
+            let own = own.expect("a build whose rows keep the column takes it");
+            assert_eq!(rows(), 2);
+            engine.undeclare_write_filter(own);
+        } else {
+            assert_eq!(own, Err(Refusal::NotBuilt));
+            assert_eq!(rows(), 1, "no row is kept");
+        }
+        engine.undeclare_write_filter(for_peers);
     });
 }
 
@@ -1865,7 +1946,7 @@ fn a_filters_row_keeps_its_entitys_schema_and_words() {
                     key,
                     &WireKey::literal(),
                     None,
-                    false,
+                    Locality::Remote,
                     schema,
                 )
                 .expect("a session with ids left declares")
@@ -1910,9 +1991,9 @@ fn a_filters_row_keeps_its_entitys_schema_and_words() {
 }
 
 /// The words the ABI keeps beside an entity lie in the session's row of it
-/// (`SessionEngine::entity_key_loan`): zero when the entity is declared, written and read back at
+/// (`wz_capi_port::SessionApi::entity_key_loan`): zero when the entity is declared, written and read back at
 /// one address while it stands, and none once it is undeclared or its session closed; its key
-/// (`SessionEngine::entity_key`) is read off the same row, and absent once it went. The CONTROL
+/// (`wz_capi_port::SessionApi::entity_key`) is read off the same row, and absent once it went. The CONTROL
 /// is the entity's id, read off the same row. Turned red by an engine that answers words from a
 /// place other than the row, or answers them past the entity.
 #[test]
@@ -1924,10 +2005,10 @@ fn an_entitys_key_loan_lies_in_its_row_while_it_stands() {
                 "demo/loan/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(|_sample: &SampleRef<'_>| {}),
-                },
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(|_sample: &SampleRef<'_>| {}),
+                ),
             )
             .expect("the session declares the subscriber")
             .id

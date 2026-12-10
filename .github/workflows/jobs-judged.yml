@@ -1,0 +1,83 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# Jobs judged -- when a run of CI, Nightly, Mutation or Platform on main ends, each job its plan
+# meant to run that judged nothing is named, and the commit the run judged gets a status that says
+# so (docs/design/hosted-verdict-flow.md, 2.9; scripts/lib/lane_verdicts.py --unjudged).
+#
+# WHY. A skipped job is no red: a run whose plan job failed skipped every job, and a run whose
+# producer of an artifact failed skipped its consumer, and each read as fewer reds rather than as
+# lanes no run judged. The jobs' guards now keep a job running whatever another job's outcome
+# (lane_verdicts.py --check, `check_runs`); this reads each run for what still went unjudged: a job
+# the plan named that was skipped or not listed, and a job that failed after a job whose artifacts
+# it reads did not pass. Which jobs were meant is read from the run's own workflow file and its
+# `lane-plan` artifact (the plan a planner that did not plan keeps too), evaluating each job's
+# `if` as GitHub does; a run that kept no plan names a job meant on only some of its event's runs
+# as not known.
+#
+# WHEN IT RUNS. When a run of those workflows ends on main, from this repository and by a push or a
+# dispatch, whatever its conclusion. A run replaced while it waited ran no job and meant to run
+# nothing (lane_verdicts.py --unjudged says so and sets no status); a run cancelled after its jobs
+# ran (a job's timeout, a manual cancel) is read as any run, since its jobs that did not end judged
+# nothing (docs/design/commit-verdicts.md, 1).
+#
+# WHAT IT HOLDS. `actions: read` (the run, its jobs and its plan), `contents: read` (the checkout and
+# the run's workflow file at its head) and `statuses: write` (the status `jobs judged (<workflow>)`
+# on the commit the run judged); the workflow-level token is empty.
+#
+# NO CONCURRENCY GROUP. Each run reads one run; a group would replace a waiting reading with the
+# next and lose its run.
+name: Jobs judged
+
+on:
+  workflow_run:
+    workflows: [CI, Nightly, Mutation, Platform]
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  settle:
+    name: name the jobs the run meant to run that judged nothing
+    if: >-
+      github.event.workflow_run.head_repository.full_name == github.repository
+      && contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event.workflow_run.event)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      statuses: write
+    steps:
+      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
+      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
+      - name: Checkout the reader
+        # main's own: it reads the run's workflow file at the run's head through the API.
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            scripts/lib/lane_verdicts.py
+          sparse-checkout-cone-mode: false
+
+      - name: Name the jobs the run meant to run that judged nothing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        shell: bash
+        run: |
+          rc=0
+          python3 scripts/lib/lane_verdicts.py --unjudged --run "$RUN_ID" --attempt "$RUN_ATTEMPT" \
+            --repo "$GITHUB_REPOSITORY" --apply > "$RUNNER_TEMP/unjudged.txt" || rc=$?
+          cat "$RUNNER_TEMP/unjudged.txt" >> "$GITHUB_STEP_SUMMARY"
+          while IFS= read -r line; do
+            case "$line" in
+              unjudged*|"no verdict"*) echo "::error title=unjudged job::$line" ;;
+            esac
+          done < "$RUNNER_TEMP/unjudged.txt"
+          cat "$RUNNER_TEMP/unjudged.txt"
+          exit "$rc"

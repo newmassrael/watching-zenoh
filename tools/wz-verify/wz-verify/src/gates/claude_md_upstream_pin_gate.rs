@@ -4,11 +4,21 @@
 //! `claude-md-upstream-pin`: `CLAUDE.md` and the Rust constants that hand the pin out state the
 //! upstream version `UPSTREAM_VERSION` holds.
 //!
-//! The port of `scripts/lib/claude_md_upstream_pin_gate.py`, whose docstring states the seven
-//! rules. The constant is read from the census module's Python syntax (`wz_corpus::pyparse`),
-//! never by a pattern over its text.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! claude_md_upstream_pin_gate`. It is the port of the script of the same name, whose output it
+//! gave byte for byte; that script is deleted, and the rule is this file's. The constant is read
+//! from the census module's Python syntax (`wz_corpus::pyparse`), never by a pattern over its text.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! The upstream version `CLAUDE.md` states is the pin the tree enforces. The `## External
+//! references` section must hold at least one bullet that names `UPSTREAM_VERSION`; every such
+//! bullet states at least one version-shaped token, and every such token equals the constant in
+//! `upstream_feature_census.py`. A section or a bullet that is missing, or a bullet that names the
+//! constant and states no number, is a finding: a population of zero is a measurement that did not
+//! happen.
+//!
+//! # Differences from the script
 //!
 //! 1. A census module that does not parse is refused with the parser's reason in the
 //!    parentheses, not CPython's `SyntaxError` text.
@@ -22,8 +32,20 @@ use wz_corpus::ast::{C, K};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, pyparse, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::text::py_str;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[
+        "CLAUDE.md",
+        "crates/wz-open-plan/src/zenoh_config.rs",
+        "scripts/lib/upstream_feature_census.py",
+    ],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 const CLAUDE_MD: &str = "CLAUDE.md";
 const CENSUS: &str = "scripts/lib/upstream_feature_census.py";
@@ -32,7 +54,7 @@ const SECTION_HEADING: &str = "## External references";
 
 /// The Rust constants that state the pin as data a door hands out: (file, name).
 const RUST_PINS: &[(&str, &str)] = &[(
-    "crates/wz-runtime-tokio/src/zenoh_config.rs",
+    crate::pylib::config_reader_source::ZENOH_CONFIG_RS,
     "ZENOH_LAYOUT_VERSION",
 )];
 
@@ -521,8 +543,16 @@ fn selftest_over(census: Result<String, String>) -> Report {
 }
 
 impl Gate for ClaudeMdUpstreamPin {
-    fn python(&self) -> &'static str {
-        "scripts/lib/claude_md_upstream_pin_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify claude_md_upstream_pin_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -549,7 +579,7 @@ impl Gate for ClaudeMdUpstreamPin {
             [mode] if mode == "--selftest" => self.selftest(cx),
             _ => {
                 let mut report = Report::refused(
-                    "usage: claude_md_upstream_pin_gate.py --check | --selftest (a mode is \
+                    "usage: wz-verify claude_md_upstream_pin_gate --check | --selftest (a mode is \
                      required; there is no default)",
                 );
                 report.code = 2;
@@ -568,6 +598,12 @@ mod tests {
     use crate::gate::{Context, Gate};
     use std::path::{Path, PathBuf};
     use wz_corpus::Corpus;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "claude_md_upstream_pin_gate");
+    }
 
     #[test]
     fn claude_md_upstream_pin_gate_grades_every_document_row() {
@@ -624,7 +660,7 @@ mod tests {
                 (CENSUS, "UPSTREAM_VERSION: str = \"1.10.2\"\n".to_string()),
                 ("CLAUDE.md", claude.to_string()),
                 (
-                    "crates/wz-runtime-tokio/src/zenoh_config.rs",
+                    crate::pylib::config_reader_source::ZENOH_CONFIG_RS,
                     rust.to_string(),
                 ),
             ])
@@ -664,6 +700,6 @@ mod tests {
         assert_eq!(report.code, 2);
         assert!(report
             .stderr
-            .starts_with("usage: claude_md_upstream_pin_gate.py --check"));
+            .starts_with("usage: wz-verify claude_md_upstream_pin_gate --check"));
     }
 }

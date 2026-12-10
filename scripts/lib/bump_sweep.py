@@ -94,7 +94,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import test_sources  # noqa: E402
 import upstream_release_distance as urd  # noqa: E402
@@ -115,6 +115,10 @@ def census_source() -> pathlib.Path:
 # The modes a gate is asked for, when its own argparse declares them. Not a
 # per-gate table: the file says which it has and this reads that.
 MODES = ("--selftest", "--check")
+
+# A script whose gate is a port of `tools/wz-verify` is graded through the port, the gate every
+# lane runs: its own code is a second judgement nothing else keeps current.
+PORTED = "tools/wz-verify/retired-scripts.tsv"
 
 ARG_RE = re.compile(r'add_argument\(\s*"(--[a-z-]+)"')
 
@@ -179,14 +183,25 @@ def gate_modes(path: pathlib.Path) -> list[str]:
     return [m for m in MODES if m in declared]
 
 
-def members(files: list[str]) -> list[Member]:
+def ported(register: str | None = None) -> set[str]:
+    """The scripts the register of `retired_script_gate` names, each judged by its port."""
+    text = (register if register is not None
+            else (ROOT / PORTED).read_text(encoding="utf-8"))
+    rows = [line.split("\t") for line in text.splitlines()
+            if line.strip() and not line.startswith("#")]
+    return {row[0] for row in rows[1:]}
+
+
+def members(files: list[str], kept: set[str] | None = None) -> list[Member]:
     """The graded population, derived from the surface.
 
     A surface file becomes a member when it is an executable gate under
     `scripts/lib/`; the static probes are added unconditionally because their
     subject is a file the surface may not name (a census row can go stale
     without the file carrying the CURRENT pin — that is exactly the defect).
+    A gate in `kept` (default: `ported()`) runs as its port, in the same modes.
     """
+    kept = ported() if kept is None else kept
     out: list[Member] = []
     for rel in files:
         if not (rel.startswith("scripts/lib/") and rel.endswith(".py")):
@@ -194,6 +209,12 @@ def members(files: list[str]) -> list[Member]:
         if pathlib.Path(rel).name == pathlib.Path(__file__).name:
             continue  # this file, which the sweep must not sweep into itself
         for mode in gate_modes(ROOT / rel):
+            if rel in kept:
+                port = pathlib.Path(rel).stem
+                out.append(Member(name=f"wz-verify {port} {mode}", kind="gate",
+                                  argv=("bash", str(ROOT / "scripts" / "wz-verify.sh"),
+                                        port, mode)))
+                continue
             out.append(Member(name=f"{rel} {mode}", kind="gate",
                               argv=(sys.executable, str(ROOT / rel), mode)))
     out.append(Member(name="census BASELINES version column", kind="probe"))
@@ -370,6 +391,18 @@ def selftest() -> int:
          not any("bump_sweep" in m.name for m in pop))
     case("a probe is in the population",
          any(m.kind == "probe" for m in pop))
+    # Red if a script a port judges is graded by its own code, which no lane keeps current.
+    arm = "scripts/lib/zenoh_c_archive_arm.py"
+    as_port = members([arm], kept=ported(f"script\tdata\tdigest\n{arm}\t-\t0\n"))
+    case("a script the register names runs as its port",
+         bool(as_port) and all(m.argv[:2] == ("bash", str(ROOT / "scripts" / "wz-verify.sh"))
+                               and m.argv[2] == "zenoh_c_archive_arm" for m in as_port
+                               if m.kind == "gate"))
+    as_script = members([arm], kept=set())
+    case("a script the register does not name runs as itself",
+         any(m.argv[:2] == (sys.executable, str(ROOT / arm)) for m in as_script))
+    case("the register names the scripts this tree keeps for their ports",
+         "scripts/lib/zenoh_c_archive_arm.py" in ported())
 
     # An EMPTY population must FAIL rather than report clear. Driven through
     # `run` itself, because that is where the guard lives.

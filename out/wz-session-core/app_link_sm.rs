@@ -347,6 +347,12 @@ pub trait AppLinkActions {
     const REALIZATION: ::sce_rust_runtime::ActionRealization;
     fn close_program(&mut self);
     fn wake_waiters(&mut self);
+    /// Tell `tell` each act this host was asked since it was last asked
+    /// this, oldest first, by the act's name with its arguments in the saved
+    /// form, the object of them, or none for an act of no argument: the calls
+    /// a run trace says a step made (docs/adr/0156, D17). A host that keeps
+    /// no record of its acts tells none.
+    fn told_calls(&mut self, _tell: &mut dyn FnMut(&'static str, Option<&str>)) {}
 }
 
 // ======================================================================

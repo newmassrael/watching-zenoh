@@ -9,11 +9,11 @@
 
 choice WZ_ROLE
 	prompt "What the node is in a zenoh network"
-	default WZ_ROLE_PEER
+	default WZ_ROLE_CLIENT
 	help
-	  Upstream's `mode`. The default is the peer, which the zenoh and zenoh-c originals are built
-	  as; the original of zenoh-pico is a client, and what each original's own default is comes
-	  with the originals' defconfigs.
+	  Upstream's `mode`. The default is the client, zenoh-pico's own, as every default of the
+	  Kconfig is the pico ABI's; the zenoh and zenoh-c originals are built as a peer, which their
+	  defconfigs state.
 
 config WZ_ROLE_CLIENT
 	bool "Client: dials a router, accepts no session"
@@ -39,34 +39,9 @@ config WZ_ROLE_ROUTER
 
 endchoice
 
-choice WZ_ENGINE
-	prompt "The engine a pico ABI build runs its sessions on"
-	default WZ_ENGINE_COOP
-	help
-	  The cooperative engine is the one sans-I/O engine the C ABI presets run on, and the base of the
-	  pico ABI names it; it runs every capability but those of the tokio engine's own drive (its drive
-	  thread, its busy read) and the planes not yet ported to it. The tokio engine runs those until
-	  it leaves the C library (phase P5).
-
-config WZ_ENGINE_TOKIO
-	bool "The tokio engine: each session on a runtime of its own"
-	help
-	  `engine-tokio` with the two switches of its drive (`serial-drive-own-thread`, `rx-busy-poll`),
-	  named in the place of the base's `os-host`; the library links `std`.
-
-config WZ_ENGINE_COOP
-	bool "The cooperative engine: each session stepped by the program or its read task"
-	help
-	  `os-host`: a session is stepped by the program's own calls (zp_read, zp_spin_once) in
-	  zenoh-pico's single-threaded arm, and by the read task the program starts in its multi-threaded
-	  arm, as zenoh-pico's are. It is the base's engine; a configuration that also turns on a
-	  capability only the tokio engine runs is refused when it is resolved, by the capability's name.
-
-endchoice
-
 choice WZ_TABLE_MEMORY
 	prompt "When a session of the cooperative engine takes the memory of its tables"
-	default WZ_TABLE_MEMORY_AT_OPEN
+	default WZ_TABLE_MEMORY_ON_USE
 	help
 	  At the open, from the session's limits, and nothing after (docs/upstream-parity.md, D12), or at
 	  each table's first row, as the originals allocate. Either way a table holds the build's bound

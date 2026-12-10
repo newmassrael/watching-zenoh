@@ -103,8 +103,85 @@ fn take_column(rows: &mut Option<NonNull<u8>>, size: usize, align: usize, count:
     rows.is_some()
 }
 
+/// The most values a column of the build's `n` holds: `n`, at most what a `u32` counts.
+const fn bound_of(n: usize) -> u32 {
+    if n > u32::MAX as usize {
+        u32::MAX
+    } else {
+        n as u32
+    }
+}
+
+/// Room for one value after the last of the column at `column`, whatever its row type and bound:
+/// its rows taken now where none were, all of its count at once, as its first push takes them.
+/// `false`, nothing taken, past its count or where the allocator refuses. What a body compiled once
+/// for every row type asks of each of two columns it grows as one, before it puts a row in either.
+///
+/// # Safety
+/// `column` points at a live [`FirstUse`] of some `T` and `N`, reached by nothing else during the call, whose
+/// `N` is `n` and whose `T` is `size` bytes, not zero, aligned to `align`.
+pub(crate) unsafe fn room_for_one_erased(
+    column: NonNull<u8>,
+    n: usize,
+    size: usize,
+    align: usize,
+) -> bool {
+    let column = column.cast::<FirstUse<u8, 0>>().as_ptr();
+    // SAFETY: the caller's contract. `FirstUse` is `repr(C)` of fields of no row type, so they lie
+    // at the same offsets whatever its row type and bound, and the rows' field is the same type in
+    // every one; they are reached through the raw pointer, so no column of another type is named.
+    let (len, lowered, rows) = unsafe { ((*column).len, (*column).lowered, &mut (*column).rows) };
+    // `lowered` never passes the bound.
+    let count = bound_of(n).wrapping_sub(lowered);
+    if len >= count {
+        return false;
+    }
+    rows.is_some() || take_column(rows, size, align, count as usize)
+}
+
+/// Write one value after the last of the column at `column` by `write`, and count it: the column's
+/// first row and the values it holds after. One body for every row type, as
+/// [`room_for_one_erased`] is.
+///
+/// # Safety
+/// As [`room_for_one_erased`]'s, with room made for the value by it, and no value put in the
+/// column since; `write` writes a whole `T` at the place it is handed and does not unwind.
+pub(crate) unsafe fn push_one_erased(
+    column: NonNull<u8>,
+    size: usize,
+    write: unsafe fn(NonNull<u8>),
+) -> (NonNull<u8>, usize) {
+    let column = column.cast::<FirstUse<u8, 0>>().as_ptr();
+    // SAFETY: the caller's contract, the fields reached as in `room_for_one_erased`. Room was made,
+    // so the rows are taken and the row at `len` is under the count, the column's and free; rows of
+    // some bytes are taken as one block, so the place lies in it.
+    unsafe {
+        let len = (*column).len;
+        let first = (*column).rows.unwrap_unchecked();
+        write(first.add((len as usize).wrapping_mul(size)));
+        (*column).len = len.wrapping_add(1);
+        (first, len.wrapping_add(1) as usize)
+    }
+}
+
+/// The rows of the column at `column`, `None` before its first value took them, and the values it
+/// holds, whatever its row type and bound: what a body compiled once for every row type reads a
+/// table's columns by, as [`room_for_one_erased`] grows them.
+///
+/// # Safety
+/// `column` points at a live [`FirstUse`] of some `T` and `N`, which nothing changes during the
+/// call.
+pub(crate) unsafe fn first_erased(column: NonNull<u8>) -> (Option<NonNull<u8>>, usize) {
+    let column = column.cast::<FirstUse<u8, 0>>().as_ptr();
+    // SAFETY: the caller's contract, the fields reached as in `room_for_one_erased`.
+    unsafe { ((*column).rows, (*column).len as usize) }
+}
+
 /// The sequence of the on-use policy: at most `count` values, at most `N`, in rows taken from the
 /// allocator at the first value, all at once (see the module).
+// `repr(C)`: its fields are of no row type, so they lie at the same offsets for every `T` and `N`,
+// and one body grows a column of any of them by its rows' size (`room_for_one_erased`).
+#[repr(C)]
 pub struct FirstUse<T, const N: usize> {
     /// The rows, once the first value took them (`take_column`, which knows no row type): `None`
     /// before, and a dangling mark for rows of no bytes, which take none.
@@ -130,11 +207,7 @@ unsafe impl<T: Sync, const N: usize> Sync for FirstUse<T, N> {}
 
 impl<T, const N: usize> FirstUse<T, N> {
     /// The most values a column holds: the build's `N`, at most what a `u32` counts.
-    const BOUND: u32 = if N > u32::MAX as usize {
-        u32::MAX
-    } else {
-        N as u32
-    };
+    const BOUND: u32 = bound_of(N);
 
     /// A column of at most `rows` values, held to the build's `N`, that has taken no memory; one
     /// of `N` rows is all zero bytes.
@@ -364,6 +437,10 @@ impl<T, const N: usize> SeqBacking<T> for FirstUse<T, N> {
     #[inline(always)]
     fn empty() -> Self {
         Self::counted(N)
+    }
+
+    fn as_first_use(&mut self) -> Option<NonNull<u8>> {
+        Some(NonNull::from(self).cast())
     }
 
     fn as_slice(&self) -> &[T] {
@@ -1027,7 +1104,7 @@ pub struct HeapKey(HeapBytes);
 impl HeapKey {
     /// The key's text.
     pub fn as_str(&self) -> &str {
-        // SAFETY: a key's bytes are those of the `str` it was made from (`KeyBacking::of_text`).
+        // SAFETY: a key's bytes are those of the `str` it was made from (`BudgetKeys::key`).
         unsafe { core::str::from_utf8_unchecked(self.0.as_bytes()) }
     }
 
@@ -1051,10 +1128,6 @@ impl KeyBacking for HeapKey {
 
     fn as_str(&self) -> &str {
         HeapKey::as_str(self)
-    }
-
-    unsafe fn of_text(bytes: HeapBytes) -> Self {
-        Self(bytes)
     }
 }
 
@@ -1162,6 +1235,20 @@ impl KeyMaker<HeapKey> for BudgetKeys {
             return Err(KeyUnkept::NoRoom);
         };
         HeapBytes::make(budget, bytes)
+    }
+
+    fn key(&self, text: &str) -> Result<HeapKey, KeyUnkept> {
+        self.bytes(text.as_bytes()).map(HeapKey)
+    }
+
+    type Found<'t> = &'t str;
+
+    fn lookup<'t>(&self, text: &'t str) -> &'t str {
+        text
+    }
+
+    fn key_found(&self, found: &str) -> Result<HeapKey, KeyUnkept> {
+        self.key(found)
     }
 }
 
@@ -1475,6 +1562,43 @@ mod tests {
             "values of no bytes lie at a place aligned for them"
         );
         assert_eq!(empty.into_iter().count(), 2);
+    }
+
+    /// The one body that grows a column of any row type and bound makes room by taking all of its
+    /// count's rows at its first value, writes each value at its row's stride and counts it, and
+    /// refuses a value past the count, leaving the column as it was. Turned red by a count read
+    /// from another bound than the column's, or a value written at another stride.
+    #[test]
+    fn one_body_grows_a_column_of_any_row_type_and_bound() {
+        /// Write a `u64` of 7 at `at`.
+        ///
+        /// # Safety
+        /// `at` is valid for writes of a `u64` and aligned for it.
+        unsafe fn write_seven(at: NonNull<u8>) {
+            // SAFETY: the caller's contract.
+            unsafe { at.cast::<u64>().as_ptr().write(7) };
+        }
+        let mut column = FirstUse::<u64, 8>::counted(2);
+        let at = NonNull::from(&mut column).cast::<u8>();
+        let (size, align) = (core::mem::size_of::<u64>(), core::mem::align_of::<u64>());
+        for held in 1..=2 {
+            // SAFETY: `at` is the live column of `u64`s of the bound 8 above, reached by nothing
+            // else while it is grown; room is made before each push.
+            let (first, len) = unsafe {
+                assert!(
+                    room_for_one_erased(at, 8, size, align),
+                    "room under the count"
+                );
+                push_one_erased(at, size, write_seven)
+            };
+            assert_eq!(len, held);
+            assert_eq!(first.as_ptr() as usize % align, 0, "aligned for the rows");
+        }
+        // SAFETY: as above.
+        let past = unsafe { room_for_one_erased(at, 8, size, align) };
+        assert!(!past, "no room past the count");
+        assert_eq!(column.as_slice(), &[7, 7]);
+        assert_eq!(column.count(), 2);
     }
 
     /// A key reads back whole and is counted as the block the key arena would give it, until it is

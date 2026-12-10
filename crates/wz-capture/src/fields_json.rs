@@ -3223,6 +3223,7 @@ fn push_stream_flow<W: DocOut>(
                 .map(|(packet, payload_offset)| FirstByte {
                     packet,
                     payload_offset,
+                    read_off: read_off_of(flow.ingest.ip_facts(), frame.direction, packet),
                 }),
             reread,
             w,
@@ -3514,9 +3515,10 @@ fn push_datagram_flow<W: DocOut>(
         push_session_row(&session_row, w);
         push_first_byte(
             // A decompressed message has no byte in the packet to point at.
-            frame.decompressed.is_none().then_some(FirstByte {
+            frame.decompressed.is_none().then(|| FirstByte {
                 packet: index,
                 payload_offset: frame.unit_offset,
+                read_off: read_off_of(flow.ingest.ip_facts(), frame.direction, index),
             }),
             reread,
             w,
@@ -3634,6 +3636,7 @@ fn push_datagram_flow<W: DocOut>(
             Some(FirstByte {
                 packet: index,
                 payload_offset: 0,
+                read_off: read_off_of(flow.ingest.ip_facts(), datagram.direction, index),
             }),
             reread,
             rows,
@@ -6038,6 +6041,14 @@ fn push_hole_integer<W: DocOut>(value: Option<u64>, out: &mut W) {
 ///   included, or `null` where `link::transport_payload_at` cannot place the
 ///   payload in one packet's bytes. A reader highlighting the byte in a packet
 ///   view reads this and parses no header.
+/// * `section` and `interface_id` (revision 99) — the capture interface that
+///   packet was read off, as the capture numbers it: the section, counted from
+///   0, and the id within it, which are the `section` and `id` of one of the
+///   document's `capture_interfaces`. Each packet's own, so a row of a flow
+///   read off two interfaces names the one its first byte came in on, and the
+///   one a selector's `iface` term reads. `null` where the dissection keeps
+///   no interface for the packet (the serial line, a packet a release let go
+///   of).
 ///
 /// `l2` is the packet's Ethernet II header: its source and destination and
 /// where the header sits inside the captured frame (`frame_offset` and
@@ -6048,6 +6059,17 @@ fn push_hole_integer<W: DocOut>(value: Option<u64>, out: &mut W) {
 struct FirstByte {
     packet: usize,
     payload_offset: usize,
+    read_off: Option<crate::ip_facts::PacketInterface>,
+}
+
+/// The interface the packet `packet` of the flow `facts` are of was read off,
+/// travelling `direction`.
+fn read_off_of(
+    facts: &crate::ip_facts::FlowFacts,
+    direction: Direction,
+    packet: usize,
+) -> Option<crate::ip_facts::PacketInterface> {
+    facts.read_off()[crate::agg::dir_index(direction)].at(packet as u64)
 }
 
 fn push_first_byte<W: DocOut>(at: Option<FirstByte>, reread: Option<&Reread>, out: &mut W) {
@@ -6070,6 +6092,10 @@ fn push_first_byte<W: DocOut>(at: Option<FirstByte>, reread: Option<&Reread>, ou
                     .and_then(|p| crate::link::transport_payload_at(p.link_type, p.index, p.data))
                     .map(|base| (base + a.payload_offset) as u64),
             );
+            out.key("section");
+            out.opt_uint(a.read_off.map(|i| u64::from(i.section)));
+            out.key("interface_id");
+            out.opt_uint(a.read_off.map(|i| u64::from(i.id)));
             out.close_map();
         }
     }
@@ -6542,7 +6568,13 @@ fn write_network<W: DocOut>(facts: &crate::ip_facts::FlowFacts, out: &mut W) {
 ///                                            "end_ns":...}],"count":1},
 ///                   "window_full":0,"dup_acks":0,"last_ack_ns":...,
 ///                   "retransmits":{"timeout":0,"fast":0,"spurious":0,
-///                                  "events":[]},
+///                                  "probe":1,
+///                                  "events":[{"retransmit":"probe",
+///                                             "packet":15,"at_ns":...,
+///                                             "since_sent_ns":8000000,
+///                                             "dsack":true}],
+///                                  "dsacked":{"timeout":0,"fast":0,
+///                                             "spurious":0,"probe":1}},
 ///                   "ack_gap_ns":{"samples":0,"median":null,"max":null},
 ///                   "more":0,"folded_copies":0,"copies_given_up":0,
 ///                   "send_bursts":{"bursts":[{"packet":5,"at_ns":...,
@@ -6566,7 +6598,7 @@ fn write_network<W: DocOut>(facts: &crate::ip_facts::FlowFacts, out: &mut W) {
 /// read under, `null` when a SYN was not seen, and `window_full` `null` then
 /// too; `mss` its SYN's; the zero-window spans (`end_packet` and `end_ns` `null`
 /// while the window stayed 0) and their `count`; `dup_acks`; `last_ack_ns`;
-/// retransmissions by kind with their events; the small-segment
+/// retransmissions by kind with their events (see below); the small-segment
 /// acknowledgement gap's `median` and `max` over `samples`; `more`, the events
 /// and spans past the lists' bound of 64. Instants are capture nanoseconds,
 /// `null` for a packet with no clock.
@@ -6590,6 +6622,22 @@ fn write_network<W: DocOut>(facts: &crate::ip_facts::FlowFacts, out: &mut W) {
 /// retransmissions and SYNs it had and not one per interface. A segment read
 /// again off the same interface is a retransmission. Counted for the
 /// connection, as the other members are.
+///
+/// `retransmits` counts the direction's retransmissions by kind
+/// ([`crate::tcp_facts::Retransmit`]): `spurious` when the peer had already
+/// acknowledged the data; `fast` when the peer sent two or more duplicate
+/// acknowledgements of its start, the last within 20 ms, or any duplicate
+/// acknowledgement of its start when the resend came sooner than 200 ms
+/// ([`crate::tcp_facts::RTO_MIN_NS`]) after the data's first transmission;
+/// `probe` (revision 98) when it came that soon and the peer had sent no
+/// duplicate acknowledgement of its start, which no retransmission timer
+/// explains and a tail loss probe does; `timeout` otherwise. Each event
+/// names its kind (`retransmit`), its `packet` and `at_ns`, and since
+/// revision 98 `since_sent_ns`, from the first transmission of the data it
+/// resent (`null` when that is no longer remembered or a clock is missing),
+/// and `dsack`, `true` once a later D-SACK from the peer (RFC 2883)
+/// reported its bytes received twice. `dsacked` (revision 98) counts those
+/// reported by kind, the events past the list's bound included.
 ///
 /// `copies_given_up` (revision 93) counts the segments the direction gave up
 /// remembering, to stay within its last 64 distinct ones, while a copy of them
@@ -6686,13 +6734,7 @@ fn write_tcp<W: DocOut>(facts: Option<&crate::tcp_facts::TcpFacts>, out: &mut W)
         out.open_map();
         for kind in crate::tcp_facts::Retransmit::all() {
             out.key(kind.name());
-            out.uint(
-                h.retransmits[match kind {
-                    crate::tcp_facts::Retransmit::Timeout => 0,
-                    crate::tcp_facts::Retransmit::Fast => 1,
-                    crate::tcp_facts::Retransmit::Spurious => 2,
-                }],
-            );
+            out.uint(h.retransmits[kind.index()]);
         }
         out.key("events");
         out.open_array();
@@ -6705,9 +6747,21 @@ fn write_tcp<W: DocOut>(facts: Option<&crate::tcp_facts::TcpFacts>, out: &mut W)
             out.uint(e.at.packet as u64);
             out.key("at_ns");
             instant(e.at.at_ns, out);
+            // Revision 98.
+            out.key("since_sent_ns");
+            opt_ns(e.since_sent_ns, out);
+            out.key("dsack");
+            out.bool(e.dsack);
             out.close_map();
         }
         out.close_array();
+        out.key("dsacked");
+        out.open_map();
+        for kind in crate::tcp_facts::Retransmit::all() {
+            out.key(kind.name());
+            out.uint(h.dsacked[kind.index()]);
+        }
+        out.close_map();
         out.close_map();
         out.key("ack_gap_ns");
         out.open_map();
@@ -11569,6 +11623,7 @@ pub(crate) mod tests {
                 Some(FirstByte {
                     packet: 0,
                     payload_offset: 0,
+                    read_off: None,
                 }),
                 None,
                 out,

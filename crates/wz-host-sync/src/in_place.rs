@@ -3,17 +3,16 @@
 
 //! The lock, the condition variable and the reader-writer lock in their own bytes: a word or two
 //! of their owner's, each waited on where it lies, so making, taking, waiting on and notifying
-//! one takes no memory, and a value that is one may move while no thread holds it. A build without
-//! `std` holds these, and so does a build with `std` on a host whose `std` lock is a pthread
-//! object, which `std` boxes the first time it is taken (the crate root's names).
+//! one takes no memory, and a value that is one may move while no thread holds it. Every build
+//! holds these, with `std` or without (the crate root's names).
 //!
 //! A target with no host (an image's) has [`Mutex`] and its guards alone, over a raw lock of its
 //! build's ([`crate::RawMutex`]); the condition variable and the reader-writer lock wait on the
 //! host's words.
 //!
-//! A holder that panics lets the lock go when its guard drops. In a build with `std` the lock then
-//! reads as poisoned ([`Mutex::is_poisoned`]) and is still handed out, as `std`'s is by a caller
-//! that recovers it; without `std` a panic aborts and never lets a lock go.
+//! A holder that panics lets the lock go when its guard drops, and the lock is handed out again as
+//! the holder left it: no lock is poisoned (the crate root says why). A build that aborts on a
+//! panic never lets a lock go that way.
 
 use core::cell::UnsafeCell;
 use core::fmt;
@@ -21,11 +20,9 @@ use core::marker::PhantomData;
 use core::mem::{ManuallyDrop, MaybeUninit};
 use core::ops::{Deref, DerefMut};
 use core::ptr::{addr_of_mut, NonNull};
-#[cfg(feature = "std")]
-use core::sync::atomic::AtomicBool;
 #[cfg(any(unix, windows))]
 use core::sync::atomic::AtomicU32;
-#[cfg(any(unix, windows, feature = "std"))]
+#[cfg(any(unix, windows))]
 use core::sync::atomic::Ordering;
 #[cfg(any(unix, windows))]
 use core::time::Duration;
@@ -35,12 +32,13 @@ use crate::{monotonic_ns, sys, RawCondvar};
 use crate::{ConstRawMutex, HostLock, RawMutex};
 
 /// A value behind a raw lock (`R`, the build's [`HostLock`] unless named), reached through a
-/// guard: the shape of `std::sync::Mutex`, whose poisoning it keeps as a flag beside a value it
-/// still hands out.
+/// guard: the shape of `std::sync::Mutex`, without its poisoning.
+// The raw lock lies first, at the mutex's own address whatever the value is, so a take and a guard's
+// release hand the raw lock the mutex's address as it is. The compiler's own layout puts it after a
+// value of a larger alignment, at an offset of each value type's own that every release would add.
+#[repr(C)]
 pub struct Mutex<T, R: RawMutex = HostLock> {
     raw: R,
-    #[cfg(feature = "std")]
-    poisoned: AtomicBool,
     value: UnsafeCell<T>,
 }
 
@@ -64,8 +62,6 @@ impl<T, R: RawMutex> Mutex<T, R> {
     pub const fn const_new(raw: R, value: T) -> Self {
         Self {
             raw,
-            #[cfg(feature = "std")]
-            poisoned: AtomicBool::new(false),
             value: UnsafeCell::new(value),
         }
     }
@@ -107,14 +103,12 @@ impl<T, R: RawMutex> Mutex<T, R> {
         // and every place lies inside `at` (`UnsafeCell<T>` has the layout of `T`), so none is null.
         unsafe {
             R::init_at(NonNull::new_unchecked(addr_of_mut!((*at).raw)));
-            #[cfg(feature = "std")]
-            addr_of_mut!((*at).poisoned).write(AtomicBool::new(false));
             NonNull::new_unchecked(addr_of_mut!((*at).value).cast::<T>())
         }
     }
 
-    /// Wait until the lock is the calling thread's: the raw lock's take. `RawLock`'s is a call of
-    /// its one body, so a typed lock carries no copy of the take or the wait.
+    /// Wait until the lock is the calling thread's: the raw lock's take, in line, which is a call of
+    /// the raw lock's one body ([`RawMutex::lock`]), so no body of this is made for each value type.
     #[inline]
     pub fn lock(&self) -> MutexGuard<'_, T, R> {
         self.raw.lock();
@@ -163,22 +157,7 @@ impl<T, R: RawMutex> Mutex<T, R> {
         );
         MutexGuard {
             mutex: self,
-            #[cfg(feature = "std")]
-            panicking: held.panicking,
             _value: PhantomData,
-        }
-    }
-
-    /// Whether a holder panicked while it held the lock. Always false without `std`, where a
-    /// panic aborts.
-    pub fn is_poisoned(&self) -> bool {
-        #[cfg(feature = "std")]
-        {
-            self.poisoned.load(Ordering::Relaxed)
-        }
-        #[cfg(not(feature = "std"))]
-        {
-            false
         }
     }
 
@@ -221,10 +200,6 @@ impl<T, R: RawMutex> fmt::Debug for Mutex<T, R> {
 /// only when the value is (`&mut T` is `Sync` exactly when `T` is), as `std`'s guard is.
 pub struct MutexGuard<'a, T, R: RawMutex = HostLock> {
     mutex: &'a Mutex<T, R>,
-    /// Whether the thread was already panicking when it took the lock: a guard dropped by the
-    /// unwind of a panic that began after poisons the lock, as `std`'s does.
-    #[cfg(feature = "std")]
-    panicking: bool,
     _value: PhantomData<&'a mut T>,
 }
 
@@ -234,8 +209,6 @@ impl<'a, T, R: RawMutex> MutexGuard<'a, T, R> {
     fn taken(mutex: &'a Mutex<T, R>) -> Self {
         Self {
             mutex,
-            #[cfg(feature = "std")]
-            panicking: std::thread::panicking(),
             _value: PhantomData,
         }
     }
@@ -266,12 +239,6 @@ impl<T, R: RawMutex> Drop for MutexGuard<'_, T, R> {
     /// Let the lock go: the raw lock's release (`RawLock`'s is a call of its one body).
     #[inline]
     fn drop(&mut self) {
-        #[cfg(feature = "std")]
-        {
-            if !self.panicking && std::thread::panicking() {
-                self.mutex.poisoned.store(true, Ordering::Relaxed);
-            }
-        }
         // SAFETY: this guard holds the lock it lets go.
         unsafe { self.mutex.raw.unlock() }
     }
@@ -458,6 +425,7 @@ impl RawRwLock {
     /// Wait until no writer holds the word or waits for it, and count a reader.
     #[inline]
     fn read(&self) {
+        crate::preempt();
         let state = self.state.load(Ordering::Relaxed);
         if !Self::reader_may_enter(state)
             || self
@@ -501,6 +469,7 @@ impl RawRwLock {
     /// Wait until no thread holds the word, and hold it as its writer.
     #[inline]
     fn write(&self) {
+        crate::preempt();
         let state = self.state.load(Ordering::Relaxed);
         if state & (WRITER | READERS) != 0
             || self
@@ -560,6 +529,7 @@ impl RawRwLock {
         if state & READERS == 1 && state & WAITING != 0 {
             sys::wake_all(&self.state);
         }
+        crate::preempt();
     }
 
     /// Let the writer's hold go. Every mark goes with it, and every thread asleep on the word is
@@ -569,6 +539,7 @@ impl RawRwLock {
         if self.state.swap(0, Ordering::Release) & WAITING != 0 {
             sys::wake_all(&self.state);
         }
+        crate::preempt();
     }
 }
 
@@ -647,6 +618,28 @@ mod tests {
     #[cfg(not(feature = "one-thread"))]
     use std::time::Instant;
 
+    /// The raw lock lies at the mutex's own address over a value of every alignment and size, over
+    /// the host's lock and over the flag, so a take and a release hand it the mutex's address with
+    /// nothing added. Turned red by a mutex laid out by the compiler, which puts a value of a larger
+    /// alignment than its raw lock's before it.
+    #[test]
+    fn the_raw_lock_lies_at_the_mutex_s_own_address() {
+        assert_eq!(core::mem::offset_of!(Mutex<u8>, raw), 0);
+        assert_eq!(core::mem::offset_of!(Mutex<u64>, raw), 0);
+        assert_eq!(core::mem::offset_of!(Mutex<[u64; 4]>, raw), 0);
+        assert_eq!(core::mem::offset_of!(Mutex<u128>, raw), 0);
+        assert_eq!(core::mem::offset_of!(Mutex<u64, crate::Flag>, raw), 0);
+        assert_eq!(core::mem::offset_of!(Mutex<u128, crate::Flag>, raw), 0);
+        let mutex = Mutex::new(5_u64);
+        // SAFETY: the raw lock is only compared by address, never taken or let go here.
+        let raw: *const HostLock = unsafe { mutex.raw() };
+        assert!(
+            core::ptr::eq(raw.cast::<u8>(), (&mutex as *const Mutex<u64>).cast::<u8>()),
+            "the raw lock's address is the mutex's"
+        );
+        assert_eq!(*mutex.lock(), 5, "the value lies beside it");
+    }
+
     /// A take through `with_called` holds the lock for the closure alone: inside it the lock is
     /// held (a try is refused), after it the lock is free, and the closure's value is handed back.
     #[test]
@@ -693,10 +686,6 @@ mod tests {
             Some(2),
             "the lock is free once the guard drops, with what was written through it"
         );
-        assert!(
-            !mutex.is_poisoned(),
-            "a take that did not panic leaves the lock unpoisoned"
-        );
     }
 
     /// A guard taken through `lock_called` holds the lock until it drops: a try is refused while it
@@ -732,11 +721,12 @@ mod tests {
         );
     }
 
-    /// A closure that panics under `with_called` lets the lock go and poisons it, as a guard does.
-    #[cfg(feature = "std")]
+    /// A closure that panics under `with_called` lets the lock go, as a guard does, and the lock is
+    /// taken again with what the closure wrote. Turned red by a called take that keeps the lock on
+    /// an unwind.
     #[cfg(not(feature = "one-thread"))]
     #[test]
-    fn a_called_take_whose_closure_panics_lets_the_lock_go_poisoned() {
+    fn a_called_take_whose_closure_panics_lets_the_lock_go() {
         let mutex = Arc::new(Mutex::new(1_u32));
         let holder = {
             let mutex = Arc::clone(&mutex);
@@ -751,7 +741,6 @@ mod tests {
             })
         };
         assert!(holder.join().is_err(), "the closure panicked");
-        assert!(mutex.is_poisoned());
         assert_eq!(*mutex.try_lock().expect("the lock is free"), 3);
     }
 
@@ -781,7 +770,6 @@ mod tests {
         assert!(mutex.try_lock().is_none(), "a held mutex is not given");
         drop(guard);
         assert_eq!(mutex.try_lock().map(|value| *value), Some(7));
-        assert!(!mutex.is_poisoned(), "made in place, not poisoned");
         // SAFETY: `init_at` wrote the whole mutex into `place`, and it is dropped once.
         unsafe { place.assume_init_drop() };
     }
@@ -821,7 +809,6 @@ mod tests {
         assert!(mutex.try_lock().is_none(), "a held mutex is not given");
         drop(guard);
         assert_eq!(mutex.try_lock().map(|value| *value), Some(9));
-        assert!(!mutex.is_poisoned(), "made in two steps, not poisoned");
         // SAFETY: the whole mutex lies in `place`, and it is dropped once.
         unsafe { place.assume_init_drop() };
     }
@@ -1012,12 +999,12 @@ mod tests {
         );
     }
 
-    /// A lock whose holder panicked reads as poisoned and still hands out the value as the holder
-    /// left it; a lock taken by a thread that was already unwinding is not poisoned by it.
-    #[cfg(feature = "std")]
+    /// A lock whose holder panicked is let go by the unwind and handed out again as the holder left
+    /// it, and a lock taken and let go during an unwind is free after it. Turned red by a guard whose
+    /// drop keeps the lock on an unwind (the try is refused).
     #[cfg(not(feature = "one-thread"))]
     #[test]
-    fn a_holder_that_panics_poisons_the_in_place_lock() {
+    fn a_holder_that_panics_lets_the_in_place_lock_go() {
         let mutex = Arc::new(Mutex::new(1_u32));
         let holder = {
             let mutex = Arc::clone(&mutex);
@@ -1028,8 +1015,11 @@ mod tests {
             })
         };
         assert!(holder.join().is_err(), "the holder panicked");
-        assert!(mutex.is_poisoned());
-        assert_eq!(*mutex.lock(), 2, "the value as the holder left it");
+        assert_eq!(
+            mutex.try_lock().map(|value| *value),
+            Some(2),
+            "the value as the holder left it"
+        );
 
         /// Takes and lets go of the lock while the thread unwinds.
         struct TakesOnUnwind(Arc<Mutex<u32>>);
@@ -1047,10 +1037,10 @@ mod tests {
             })
         };
         assert!(unwinding.join().is_err(), "the thread panicked");
-        assert_eq!(*calm.lock(), 1, "the lock was taken during the unwind");
-        assert!(
-            !calm.is_poisoned(),
-            "a guard taken while unwinding poisons nothing"
+        assert_eq!(
+            calm.try_lock().map(|value| *value),
+            Some(1),
+            "the lock was taken during the unwind and let go"
         );
     }
 }

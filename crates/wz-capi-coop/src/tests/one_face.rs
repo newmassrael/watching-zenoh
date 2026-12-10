@@ -14,7 +14,7 @@
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{Refusal, SessionEngine, SubscriberSink, WireKey};
+use wz_capi_port::{Refusal, SubscriberSink, WireKey};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
 use wz_session_core::locality::Locality;
@@ -65,12 +65,12 @@ fn hearing(session: &IpEngine) -> Arc<Mutex<Vec<Vec<u8>>>> {
             "demo/one/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock().unwrap().push(sample.payload.to_vec());
                 }),
-            },
+            ),
         )
         .expect("the session declares the subscriber");
     heard
@@ -100,15 +100,20 @@ fn puts_and_is_heard(
 fn counting_faces(session: &IpEngine) -> Option<Arc<Mutex<(usize, usize)>>> {
     let counts = Arc::new(Mutex::new((0usize, 0usize)));
     let into = counts.clone();
-    let watched = session.watch_faces(FaceEventSink::of_arc(Arc::new(
-        move |kind: FaceEventKind, _: &FaceSnapshot| {
+    let watched = wz_capi_port::SessionApi::watch_faces(
+        session,
+        FaceEventSink::of_arc(Arc::new(move |kind: FaceEventKind, _: &FaceSnapshot| {
             let mut counts = into.lock().unwrap();
-            match kind {
-                FaceEventKind::Up => counts.0 += 1,
-                FaceEventKind::Down => counts.1 += 1,
+            // A link that joined a face, or left it, is no face that came or went.
+            if kind.of_face() {
+                if kind.is_arrival() {
+                    counts.0 += 1;
+                } else {
+                    counts.1 += 1;
+                }
             }
-        },
-    )));
+        })),
+    );
     if cfg!(feature = "connectivity") {
         watched.expect("an open session watches its faces");
         Some(counts)
@@ -283,6 +288,56 @@ fn the_dial_role_stands_by_for_a_held_node_and_dials_again_when_it_is_lost() {
             &heard,
             b"after-the-return",
             "the returned node to hear it",
+        );
+    });
+}
+
+/// A node that comes back listening and dialling the node whose dial role redials it opens,
+/// though that redial lands on its port during its open and the link it made is the one kept:
+/// the zid of the node that comes back is the higher, so the link the other node dialled is kept
+/// at both ends, and the returning node's own dial role stands by for a node another face holds.
+/// Its open returns at that, as at a link up. The redial is due as the open begins, so the world's
+/// turns within the open make it. Turned red by an open that reads its dial role standing by as no
+/// reason to return (`LinkPhase::Held` left out of `Session::look`'s `settled`): the open reads
+/// on, and the world it waits on never moves.
+#[test]
+fn a_node_that_comes_back_opens_while_the_node_it_dials_redials_it() {
+    let policy = admitting();
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        // The port the returning node listens on is fixed, so the other node's redial reaches it.
+        let back_at = format!("tcp/{}", SocketAddr::new(host(3), 7447));
+        let (gone, _) = listening_on(&sim, host(3), policy, |config| {
+            config.zid = config_zid(0x55);
+            config.listen = vec![back_at.clone()];
+        });
+        let (stays, stays_at) = listening_on(&sim, host(4), policy, |config| {
+            config.zid = config_zid(0x99);
+            config.endpoints = vec![back_at.clone()];
+            config.redial_ms = Some(50);
+        });
+        sim.turns_until("the first link", || {
+            gone.faces_up() == 1 && stays.faces_up() == 1
+        });
+
+        drop(gone);
+        sim.turns_until("the staying node to lose its face", || {
+            stays.faces_up() == 0
+        });
+        sim.advance_ms(100);
+        let (back, _) = listening_on(&sim, host(3), policy, |config| {
+            config.zid = config_zid(0xc1);
+            config.listen = vec![back_at.clone()];
+            config.endpoints = vec![stays_at.clone()];
+        });
+        settle_on_one_face(&sim, &stays, &back);
+        let heard = hearing(&stays);
+        puts_and_is_heard(
+            &sim,
+            &back,
+            &heard,
+            b"from-the-return",
+            "the staying node to hear the returned one",
         );
     });
 }

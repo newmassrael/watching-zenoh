@@ -8,9 +8,33 @@ whether the session survives and how long a re-dial takes. The table it
 produces is the evidence a deployment chooses its values from. Until the table
 lands, the register carries `debt-congestion-reliability-policies-unmeasured`.
 
-The subject is the release form of the pico C library: the cooperative engine
-(`WZ_PICO_ENGINE=coop`, built by `wz_config.py --build-cargo-args coop`) at the
-reference header arm. There are two controls. The first is every policy at its
+The subject is the pico C library on the cooperative engine, built in the form
+the drop-in legs link: zenoh-pico's reference header arm
+(`pico_build_coop_reference` of `scripts/run-ci.sh`). Its features are those
+`wz_config.py --features pico --engine coop` reads from the reference
+`config.h`, with rustls for the host's secure channel; its policy values start
+from those `wz_config.py --env pico` reads from the same header, and the row's
+own follow them. The probe and the control are compiled against that header, so
+the library has to carry what it states.
+
+Why not the crate's default build. Until 2026-12-07 the default build was the
+reference arm's, and the measurement built it. Commit `abb93b3823` ("Make a
+pico build that names nothing zenoh-pico's own") took `advanced`,
+`unstable-api` and `connectivity` out of the default, among others. The probe
+calls the advanced publisher and subscriber, so from that commit on it no longer
+linked against the row libraries, and no row could be measured until the build
+moved to the reference form.
+
+Why not a whole release profile (`host-peer-ext-admin`). It turns on
+`admin-space`, a layout switch: its `z_open_options_t` carries
+`auto_start_admin_space`, which the reference header does not declare
+(`scripts/build-zenoh-pico-cli.sh` builds the reference arm without
+`Z_FEATURE_ADMIN_SPACE`). A probe compiled against the reference header and
+linked to that library would be a program of one arm on a library of another.
+The one release switch the policies need, `publish-retry`, adds doors and no
+layout, so row R6 adds it to the reference form alone.
+
+There are two controls. The first is every policy at its
 default, which is the `upstream` profile and zenoh-pico's behaviour. The second
 is the real zenoh-pico 1.10.2 under the same harness. A policy's effect is the
 difference from the first control. The second control checks that the harness
@@ -23,8 +47,8 @@ measures a library and not itself.
 | `tx-no-progress-deadline` | off, on | a blocking put on a link that takes nothing for `TX_NO_PROGRESS_WINDOW_US` (1 s) | decided in `wz-session-core/src/tx_deadline.rs`; S1 and S2 show the release library honours it (Results) |
 | `tx-expiry-keeps-session` | off, on | a blocking put that finds no room before its deadline (`wait_before_close`, 5 s, or the window above) | the same module; S2 shows it honoured, with a departure (Results) |
 | `held-publish-drop` | held-faces, every-face | a droppable put while a blocking send on another face holds the session | the cooperative engine only (`wz-capi-coop/src/arena.rs`) |
-| `reliable-gap-reconnect` | off, always | a forward jump of the reliable channel's sequence number | the gate is in the shared drive (`wz-session-core/src/drive.rs` `refuse_by_sn`). S3 and S5 show no effect on the release library: TCP never jumps, and the group path does not read it (Results) |
-| `publisher-admission-retry` | off | a put no link has room for | not reachable: the cooperative engine refuses a publish that states a retry, and the pico ABI has no door to state one. Registered as `debt-coop-reads-no-retry-or-gap-reconnect` |
+| `reliable-gap-reconnect` | off, always | a forward jump of the reliable channel's sequence number | the gate is in the shared drive (`wz-session-core/src/drive.rs` `refuse_by_sn`). The 2026-12-01 Results show no effect: TCP never jumps, and the group path did not read it then. The group path reads it since `docs/design/publish-retry-and-group-gap.md` (a gap lets the member go and the group admits it again), which the S5 member columns measure |
+| `publisher-admission-retry` | off, on (R6) | a put no link has room for | the pico ABI states a bounded retry through `zext_publisher_put` (`zext_retry_t`, with `publish-retry`), and the cooperative engine honours it (`docs/design/publish-retry-and-group-gap.md`). The 2026-12-01 Results predate both. R6 measures wz alone: zenoh-pico has no door to state a retry. Registered as `debt-coop-reads-no-retry-or-gap-reconnect` |
 
 `multi-route-atomic-tx` also acts on a full link, but only for a put that asks
 for it through a door the pico ABI does not have. It is left out for the same
@@ -57,6 +81,7 @@ put's sequence number.
 - The wait of every `block` put: p50, p90, p99 and the maximum.
 - Whether the session survived: the publisher's peer count after the fault, and whether a put failed with a transport error.
 - S3: the time from the cut to the first sample delivered after it, and from the cut to the publisher's peer count returning to 1.
+- S5: the transports the subscriber's session lost and gained from before the impairment to the end of the run ("member lost", "member rejoined"), counted by a transport events listener: the publisher's member let go of and admitted again. Both libraries are read by the same code.
 
 Each (row, scenario, mode) runs at least three times (`WZ_LINK_POLICY_REPEATS`,
 3 when unset). The table gives the median and the range of the runs.
@@ -71,22 +96,23 @@ Each (row, scenario, mode) runs at least three times (`WZ_LINK_POLICY_REPEATS`,
 | R3 | both of R1 and R2 |
 | R4 | `held-publish-drop=every-face` |
 | R5 | `reliable-gap-reconnect=always` |
+| R6 | `publisher-admission-retry=on`, built with `publish-retry`; the `drop` and `drop64` puts state a retry of 10 attempts 1 ms apart. wz alone: zenoh-pico cannot state a retry |
 | P | the real zenoh-pico 1.10.2 (no policy applies) |
 
-A row is one build of the library, with its values given to the build as
-`WZ_POLICY_<NAME>=<value>`. This is how a Kconfig preset states them
+A row is one build of the library in the reference form, with its values given
+to the build as `WZ_POLICY_<NAME>=<value>` after the reference header's. This is how a Kconfig preset states them
 (`wz_config.py --resolve-env`). Each build has a target directory of its own.
 
 ## How it runs
 
 - `crates/wz-integration-tests/tests/it/files/pico_link_policy_effects.rs`: an ignored measurement. It takes the library to measure from `WZ_LINK_POLICY_CDYLIB` and its row name from `WZ_LINK_POLICY_ROW`, runs every scenario in both modes, and writes one JSON line per run to `WZ_LINK_POLICY_OUT`. It holds no verdict beyond the control: a P run that does not complete means the harness cannot carry the measurement.
 - The probe and the relays move out of `pico_link_qos_on_wz_capi.rs` into a module both files use. The probe program gains the per-put wait record and the seen-bitmap, and its existing commands keep their output.
-- `scripts/measure-link-policies.sh` builds each row's library, runs the measurement once per row, and prints the table with `scripts/lib/link_policy_table.py`. It runs as one `bx` command, on a host `bx` chooses at that moment.
+- `scripts/measure-link-policies.sh` builds each row's library, runs the measurement once per row, and prints the table with `scripts/wz-verify.sh link_policy_table`. It runs as one `bx` command, on a host `bx` chooses at that moment. Its build words repeat those of run-ci.sh's `pico_coop_reference_features`, `pico_lib_args` and `pico_build_coop_reference`: run-ci.sh runs its lanes when read and cannot be sourced, so the two copies stay in step by hand until those functions move to a library both read.
 - The table lands in this note with the command that reproduced it, the host and the commit. Its ledger round closes `debt-congestion-reliability-policies-unmeasured`.
 
 ## Results
 
-Measured on the release form of the pico C library (the cooperative engine's default build) at commit `b1377b6227`, three runs of each row, scenario and mode, against the real zenoh-pico 1.10.2 (row P) under the same harness. Reproduce with:
+Measured on the pico C library on the cooperative engine, in the crate's default build, which was the reference form until commit `abb93b3823` (2026-12-07), at commit `b1377b6227`, three runs of each row, scenario and mode, against the real zenoh-pico 1.10.2 (row P) under the same harness. Reproduce with:
 
 ```
 bx --label lp-measure -- bash -c 'bash scripts/build-zenoh-pico-cli.sh && bash scripts/measure-link-policies.sh --repeats 3'

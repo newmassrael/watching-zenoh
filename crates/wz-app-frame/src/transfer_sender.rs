@@ -25,7 +25,8 @@
 //! The protection's frame for a segment is checked once, when the sender is
 //! made: the length field must hold the length of the largest segment's frame.
 
-use core::fmt;
+use wz_session_core::put_pieces;
+use wz_session_core::text_out::{show, PieceOut, Pieces};
 
 use crate::e2e_stream_sender::{SendError, StreamSender};
 use crate::segment_sender::{Refusal, SegmentSender, Split, SplitError};
@@ -58,28 +59,43 @@ pub enum MakeRefused {
     },
 }
 
-impl fmt::Display for MakeRefused {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Pieces for MakeRefused {
+    fn put_to(&self, out: &mut dyn PieceOut) {
         match self {
-            Self::NoSegment => f.write_str("a segment of 0 bytes carries nothing"),
-            Self::NoSuchStream { stream, streams } => write!(
-                f,
-                "the protection keeps {streams} stream(s), and stream {stream} is not one"
+            Self::NoSegment => out.put("a segment of 0 bytes carries nothing"),
+            Self::NoSuchStream { stream, streams } => put_pieces!(
+                out,
+                "the protection keeps ",
+                streams,
+                " stream(s), and stream ",
+                stream,
+                " is not one"
             ),
             Self::SegmentDisagrees {
                 segment_bytes,
                 profile,
-            } => write!(
-                f,
-                "segments of {segment_bytes} bytes, and the segment profile's offsets count \
-                 segments of {profile}"
+            } => put_pieces!(
+                out,
+                "segments of ",
+                segment_bytes,
+                " bytes, and the segment profile's offsets count segments of ",
+                profile
             ),
-            Self::FrameTooLong { length, max } => write!(
-                f,
-                "the largest segment's frame takes a length of {length}, past the {max} the \
-                 protection's length field holds"
+            Self::FrameTooLong { length, max } => put_pieces!(
+                out,
+                "the largest segment's frame takes a length of ",
+                length,
+                ", past the ",
+                max,
+                " the protection's length field holds"
             ),
         }
+    }
+}
+
+impl core::fmt::Display for MakeRefused {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        show(self, f)
     }
 }
 
@@ -105,20 +121,33 @@ pub enum SendRefused {
     },
 }
 
-impl fmt::Display for SendRefused {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Pieces for SendRefused {
+    fn put_to(&self, out: &mut dyn PieceOut) {
         match self {
-            Self::Segment(why) => write!(f, "segment {why}"),
-            Self::CountersShort { need, left } => write!(
-                f,
-                "the message takes {need} segment(s), and the protection's stream may protect \
-                 {left} more frame(s)"
+            Self::Segment(why) => put_pieces!(out, "segment ", why),
+            Self::CountersShort { need, left } => put_pieces!(
+                out,
+                "the message takes ",
+                need,
+                " segment(s), and the protection's stream may protect ",
+                left,
+                " more frame(s)"
             ),
-            Self::AreaShort { need, have } => write!(
-                f,
-                "the area is {have} bytes, short of the {need} a segment and its frame take"
+            Self::AreaShort { need, have } => put_pieces!(
+                out,
+                "the area is ",
+                have,
+                " bytes, short of the ",
+                need,
+                " a segment and its frame take"
             ),
         }
+    }
+}
+
+impl core::fmt::Display for SendRefused {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        show(self, f)
     }
 }
 
@@ -602,5 +631,57 @@ mod tests {
         );
         let text = alloc::format!("{}", MakeRefused::FrameTooLong { length: 9, max: 8 });
         assert!(text.contains("of 9") && text.contains("the 8"), "{text}");
+    }
+
+    /// What a refusal says, in its words and numbers. Turned red by a word or a number of one
+    /// changed.
+    #[test]
+    fn a_refusal_is_said_in_these_words() {
+        let made: [(MakeRefused, &str); 4] = [
+            (
+                MakeRefused::NoSegment,
+                "a segment of 0 bytes carries nothing",
+            ),
+            (
+                MakeRefused::NoSuchStream {
+                    stream: 1,
+                    streams: 1,
+                },
+                "the protection keeps 1 stream(s), and stream 1 is not one",
+            ),
+            (
+                MakeRefused::SegmentDisagrees {
+                    segment_bytes: 8,
+                    profile: 4,
+                },
+                "segments of 8 bytes, and the segment profile's offsets count segments of 4",
+            ),
+            (
+                MakeRefused::FrameTooLong { length: 9, max: 8 },
+                "the largest segment's frame takes a length of 9, past the 8 the protection's \
+                 length field holds",
+            ),
+        ];
+        for (refusal, words) in made {
+            assert_eq!(alloc::format!("{refusal}"), words);
+        }
+        let sent: [(SendRefused, &str); 3] = [
+            (
+                SendRefused::Segment(Refusal::ZeroChunk),
+                "segment the chunk size is zero",
+            ),
+            (
+                SendRefused::CountersShort { need: 4, left: 3 },
+                "the message takes 4 segment(s), and the protection's stream may protect 3 more \
+                 frame(s)",
+            ),
+            (
+                SendRefused::AreaShort { need: 9, have: 3 },
+                "the area is 3 bytes, short of the 9 a segment and its frame take",
+            ),
+        ];
+        for (refusal, words) in sent {
+            assert_eq!(alloc::format!("{refusal}"), words);
+        }
     }
 }

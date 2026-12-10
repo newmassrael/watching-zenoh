@@ -4,11 +4,19 @@
 //! `root-relative-exclusion`: a walk's exclusion is tested on a path relative to the walked root,
 //! never on the absolute one.
 //!
-//! The port of `scripts/lib/root_relative_exclusion_lint.py`, whose docstring states the defect,
-//! the population (every `<str> in <expr>.parts` test in a tracked python file) and the floor. Its
-//! output is that script's, byte for byte, on a tree where the two readers agree.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! root_relative_exclusion_lint`. It is the port of the script of the same name, whose output it
+//! gave byte for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A walk's exclusion is tested on a path relative to the walked root, never on the absolute one:
+//! an ancestor of the root named like an excluded directory (`target`) otherwise matches every file
+//! and the walk yields nothing. The population is every `<str> in <expr>.parts` test in a tracked
+//! Python file; one made on an absolute path is a finding, and a population under its floor is a
+//! failure.
+//!
+//! # Differences from the script
 //!
 //! 1. The population is the corpus's `.py` files: the tracked ones and the untracked ones git
 //!    does not ignore, where the Python asks `git ls-files '*.py'` (tracked only).
@@ -24,11 +32,34 @@ use std::collections::{BTreeMap, BTreeSet};
 use wz_corpus::ast::{BinOpKind, CmpOp, Id, Tree, C, K};
 use wz_corpus::{py, pyparse, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::text::py_str;
 
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
+
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
+
 /// A minimum: a population under it has stopped being graded.
-const POPULATION_FLOOR: usize = 8;
+///
+/// It was 8 while 26 tests stood in the Python gates. The gates ported to `tools/wz-verify` took
+/// theirs with them. A port walks the corpus, whose paths are relative to its root by construction
+/// ([`Corpus::files`]), or descends a directory testing each entry's own name (`stack_bound_gate`),
+/// which never sees an ancestor of the root; so the class this lint grades is not written there.
+/// 6 tests remain in the scripts that stay, and the floor sits under them.
+const POPULATION_FLOOR: usize = 4;
 
 /// One test: (line, source, whether its path is relative).
 type Test = (u32, String, bool);
@@ -452,8 +483,20 @@ impl RootRelativeExclusion {
 }
 
 impl Gate for RootRelativeExclusion {
-    fn python(&self) -> &'static str {
-        "scripts/lib/root_relative_exclusion_lint.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify root_relative_exclusion_lint")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -505,6 +548,12 @@ impl Gate for RootRelativeExclusion {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "root_relative_exclusion_lint");
+    }
 
     #[test]
     fn root_relative_exclusion_lint_every_selftest_case_holds() {

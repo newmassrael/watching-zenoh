@@ -8,28 +8,52 @@
 
 use std::path::Path;
 
+use crate::{dll_file_name, ProductVersion};
+
 /// Which build of a C library a DLL is: its library target name, the major of its ABI and the
-/// revision of its contract within that major (`docs/design/zext-conventions.md`, V1, V4, V5).
+/// revision of its contract within that major (`docs/design/zext-conventions.md`, V1, V4, V5),
+/// and the product version its package gives it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LibraryVersion<'a> {
-    /// The library target name, the DLL's file name without the major and `.dll`.
+    /// The library target name, the DLL's file name without its version's tag and `.dll`.
     pub library: &'a str,
-    /// The ABI major, which the shipped file name carries (`<library>-<major>.dll`).
+    /// The ABI major.
     pub major: u32,
     /// The contract revision within the major.
     pub revision: u32,
+    /// The product version the package that ships the library names and versions its DLL by:
+    /// `None` names and versions it by the ABI ([`LibraryVersion::version`]).
+    pub product: Option<ProductVersion>,
+    /// The copyright line the library's maker gives it, stated as the resource's `LegalCopyright`:
+    /// `None` states none, as the core names no holder of its own.
+    pub copyright: Option<&'a str>,
 }
 
 impl LibraryVersion<'_> {
-    /// The file name the library ships under (V5).
-    pub fn file_name(&self) -> String {
-        format!("{}-{}.dll", self.library, self.major)
+    /// The version the DLL is named and versioned by: the product's, or, where the package gives
+    /// none, `<ABI major>.<revision>.0`, whose name carries the ABI major alone (V5) since the
+    /// ABI major is never 0.
+    pub fn version(&self) -> ProductVersion {
+        self.product.unwrap_or(ProductVersion {
+            major: self.major,
+            minor: self.revision,
+            patch: 0,
+        })
     }
 
-    /// The version as the resource's fixed part states it: `major.revision.0.0`, as two words.
+    /// The file name the library ships under ([`dll_file_name`] of [`LibraryVersion::version`]).
+    pub fn file_name(&self) -> String {
+        dll_file_name(self.library, &self.version())
+    }
+
+    /// The version as the resource's fixed part states it: `major.minor.patch.0`, as two words.
     fn words(&self) -> (u32, u32) {
-        let high = (self.major.min(0xFFFF) << 16) | self.revision.min(0xFFFF);
-        (high, 0)
+        let version = self.version();
+        let part = |value: u32| value.min(0xFFFF);
+        (
+            (part(version.major) << 16) | part(version.minor),
+            part(version.patch) << 16,
+        )
     }
 }
 
@@ -106,7 +130,10 @@ const LANGUAGE: u16 = 0x0409;
 const CODE_PAGE: u16 = 0x04B0;
 
 /// The `VS_VERSIONINFO` tree of a library: the fixed part (a DLL, of 32-bit Windows or later, its
-/// file and product version `major.revision`) and the strings a reader of the file shows.
+/// file and product version [`LibraryVersion::version`]) and the strings a reader of the file
+/// shows, the file name it ships under and that name without `.dll` as its internal name, the ABI
+/// major and revision in its description, and its `LegalCopyright` only where the library's maker
+/// gives one.
 pub fn version_info(version: &LibraryVersion<'_>) -> Vec<u8> {
     let (high, low) = version.words();
     let mut fixed = Vec::with_capacity(52);
@@ -127,22 +154,24 @@ pub fn version_info(version: &LibraryVersion<'_>) -> Vec<u8> {
     ] {
         fixed.extend_from_slice(&u32::to_le_bytes(word));
     }
-    let text = format!("{}.{}", version.major, version.revision);
+    let text = version.version().to_string();
     let file_name = version.file_name();
+    let internal_name = file_name.strip_suffix(".dll").unwrap_or(&file_name);
     let description = format!(
         "{} C library, ABI major {} revision {}",
         version.library, version.major, version.revision
     );
     let strings: Vec<Vec<u8>> = [
-        ("FileDescription", description.as_str()),
-        ("FileVersion", text.as_str()),
-        ("InternalName", version.library),
-        ("OriginalFilename", file_name.as_str()),
-        ("ProductName", version.library),
-        ("ProductVersion", text.as_str()),
+        ("FileDescription", Some(description.as_str())),
+        ("FileVersion", Some(text.as_str())),
+        ("InternalName", Some(internal_name)),
+        ("LegalCopyright", version.copyright),
+        ("OriginalFilename", Some(file_name.as_str())),
+        ("ProductName", Some(version.library)),
+        ("ProductVersion", Some(text.as_str())),
     ]
     .iter()
-    .map(|(key, value)| block(key, Value::Text(value), &[]))
+    .filter_map(|(key, value)| Some(block(key, Value::Text((*value)?), &[])))
     .collect();
     let table = block(
         &format!("{LANGUAGE:04X}{CODE_PAGE:04X}"),
@@ -230,7 +259,38 @@ mod tests {
         library: "wz_capi_pico",
         major: 1,
         revision: 10,
+        product: None,
+        copyright: None,
     };
+
+    /// A library as a package names it, with its maker's copyright.
+    const MADE: LibraryVersion<'static> = LibraryVersion {
+        library: "made_pico",
+        major: 1,
+        revision: 10,
+        product: None,
+        copyright: Some("Copyright (c) 2026 a maker"),
+    };
+
+    /// A library its package names and versions by the product's version, before its 1.0.
+    const SHIPPED: LibraryVersion<'static> = LibraryVersion {
+        library: "made_pico",
+        major: 1,
+        revision: 10,
+        product: Some(ProductVersion {
+            major: 0,
+            minor: 2,
+            patch: 3,
+        }),
+        copyright: None,
+    };
+
+    fn string(version: &LibraryVersion<'_>, name: &str) -> Option<String> {
+        strings(version)
+            .into_iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value)
+    }
 
     fn word(bytes: &[u8], at: usize) -> u16 {
         u16::from_le_bytes([bytes[at], bytes[at + 1]])
@@ -273,6 +333,75 @@ mod tests {
         }
         assert_eq!(at, length, "the children end where the block's length says");
         (String::from_utf16(&key).unwrap(), kind, value, children)
+    }
+
+    /// The strings of the resource's one table, each key with its text.
+    fn strings(version: &LibraryVersion<'_>) -> Vec<(String, String)> {
+        let (_, _, _, children) = read_block(&version_info(version));
+        let (_, _, _, tables) = read_block(&children[0]);
+        let (_, _, _, strings) = read_block(&tables[0]);
+        strings
+            .iter()
+            .map(|string| {
+                let (key, kind, value, _) = read_block(string);
+                assert_eq!(kind, 1, "a string is text");
+                (key, text(&value))
+            })
+            .collect()
+    }
+
+    /// Whether `bytes` holds `text` as little-endian UTF-16.
+    fn holds_utf16(bytes: &[u8], text: &str) -> bool {
+        let wide: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        bytes
+            .windows(wide.len())
+            .any(|window| window == wide.as_slice())
+    }
+
+    /// A library its maker gives a copyright states it as its `LegalCopyright`, in UTF-16 in the
+    /// resource file the link reads, beside the other strings; one given none has no such key at
+    /// all, not an empty one. The CONTROL is the file name both state. Turned red by a copyright
+    /// left out of the table, one stated under another key, or a key written for none.
+    #[test]
+    fn the_makers_copyright_is_stated_and_none_states_no_key() {
+        let made = strings(&MADE);
+        let get = |name: &str| {
+            made.iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.as_str())
+        };
+        assert_eq!(get("OriginalFilename"), Some("made_pico-1.dll"), "CONTROL");
+        assert_eq!(get("LegalCopyright"), Some("Copyright (c) 2026 a maker"));
+        assert!(holds_utf16(
+            &version_resource(&MADE),
+            "Copyright (c) 2026 a maker"
+        ));
+        let plain = strings(&PICO);
+        assert!(
+            plain.iter().any(|(key, _)| key == "OriginalFilename"),
+            "CONTROL"
+        );
+        assert!(plain.iter().all(|(key, _)| key != "LegalCopyright"));
+        assert!(!holds_utf16(&version_resource(&PICO), "LegalCopyright"));
+        assert_eq!(
+            plain.len() + 1,
+            made.len(),
+            "the copyright is the one string more"
+        );
+    }
+
+    /// A library a package names holds no name of the core in its resource: every string is the
+    /// package's library name, its version, its maker's copyright or the resource's own words.
+    /// Turned red by a string that states the core, its crates or its repository by name.
+    #[test]
+    fn a_named_librarys_resource_names_nothing_of_the_core() {
+        let resource = version_resource(&MADE);
+        for word in ["wz", "WZ", "Wz", "zenoh", "watching"] {
+            assert!(!holds_utf16(&resource, word), "the resource holds {word:?}");
+        }
+        for (key, value) in strings(&MADE) {
+            assert!(!value.to_lowercase().contains("wz"), "{key}: {value}");
+        }
     }
 
     fn text(value: &[u8]) -> String {
@@ -336,14 +465,72 @@ mod tests {
                 .map(|(_, value)| value.as_str())
         };
         assert_eq!(get("OriginalFilename"), Some("wz_capi_pico-1.dll"));
-        assert_eq!(get("FileVersion"), Some("1.10"));
-        assert_eq!(get("ProductVersion"), Some("1.10"));
-        assert_eq!(get("InternalName"), Some("wz_capi_pico"));
+        assert_eq!(get("FileVersion"), Some("1.10.0"));
+        assert_eq!(get("ProductVersion"), Some("1.10.0"));
+        assert_eq!(get("InternalName"), Some("wz_capi_pico-1"));
         let (key, _, _, vars) = read_block(&children[1]);
         assert_eq!(key, "VarFileInfo");
         let (key, kind, value, _) = read_block(&vars[0]);
         assert_eq!((key.as_str(), kind), ("Translation", 0));
         assert_eq!(value, [0x09, 0x04, 0xB0, 0x04]);
+    }
+
+    /// A library named by its product version states that version as its file and product
+    /// version, in the fixed part and the strings, and the file it ships under, while its
+    /// description keeps the ABI major and revision it is of. Turned red by a resource that states
+    /// the ABI's version or name for a library the package names by its product's, or one whose
+    /// description loses the ABI.
+    #[test]
+    fn a_product_versioned_library_states_the_product_version_and_its_file() {
+        assert_eq!(SHIPPED.file_name(), "made_pico-0_2.dll");
+        assert_eq!(
+            string(&SHIPPED, "OriginalFilename").as_deref(),
+            Some("made_pico-0_2.dll")
+        );
+        assert_eq!(
+            string(&SHIPPED, "InternalName").as_deref(),
+            Some("made_pico-0_2")
+        );
+        assert_eq!(string(&SHIPPED, "FileVersion").as_deref(), Some("0.2.3"));
+        assert_eq!(string(&SHIPPED, "ProductVersion").as_deref(), Some("0.2.3"));
+        assert_eq!(
+            string(&SHIPPED, "FileDescription").as_deref(),
+            Some("made_pico C library, ABI major 1 revision 10")
+        );
+        let (_, _, fixed, _) = read_block(&version_info(&SHIPPED));
+        for at in [8, 16] {
+            assert_eq!(dword(&fixed, at), 2, "0.2 in the version's high word");
+            assert_eq!(dword(&fixed, at + 4), 3 << 16, "3.0 in its low word");
+        }
+        let one = LibraryVersion {
+            product: ProductVersion::parse("1.2.3"),
+            ..SHIPPED
+        };
+        assert_eq!(
+            string(&one, "OriginalFilename").as_deref(),
+            Some("made_pico-1.dll")
+        );
+        assert_eq!(string(&one, "ProductVersion").as_deref(), Some("1.2.3"));
+    }
+
+    /// The default, a library its package gives no product version, is named and versioned by the
+    /// ABI through the same rule. Turned red by a default that names the file otherwise than the
+    /// rule does for `<major>.<revision>.0`.
+    #[test]
+    fn the_default_is_the_abis_version_through_the_same_rule() {
+        assert_eq!(
+            PICO.version(),
+            ProductVersion {
+                major: 1,
+                minor: 10,
+                patch: 0
+            }
+        );
+        assert_eq!(
+            PICO.file_name(),
+            crate::dll_file_name("wz_capi_pico", &PICO.version())
+        );
+        assert_eq!(PICO.file_name(), "wz_capi_pico-1.dll");
     }
 
     #[test]

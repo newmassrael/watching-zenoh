@@ -4,13 +4,22 @@
 //! `denied-term-lane`: a CI lane may not claim of itself a term the test it runs has denied of
 //! itself.
 //!
-//! The port of `scripts/lib/denied_term_lane_gate.py`, whose docstring states the defect and the
-//! derived populations. A denial is a quoted `not "<term>"` in the doc of a `#[test]` function
-//! under `crates/`; a lane is a `layer_<name>()` of `scripts/run-ci.sh` with the comment above
-//! it; a pair is a lane whose `cargo test` runs that test; a finding is a pair whose lane comment
-//! spells the denied term. Four populations are floors.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! denied_term_lane_gate`. It is the port of the script of the same name, whose output it gave byte
+//! for byte; that script is deleted, and the rule is this file's.
 //!
-//! Differences:
+//! # The rule
+//!
+//! A CI lane may not claim of itself a term the test it runs denies of itself. A denial is a test's
+//! doc saying `not "<term>"` about itself, on a `#[test]` or `#[tokio::test]` function; a lane's
+//! claim is the `#` comment block above its `layer_<name>()`, and its tests are read from the
+//! `cargo test` invocations in its body. A pair exists when the lane's `-p` package is the test's,
+//! the target kind agrees (`--lib` for `src/`, `--test <name>` for `tests/`) and the lane's filter,
+//! if any, is a substring of the test's module path or name; a lane comment that spells a denied
+//! term of a test it runs is a finding. Features are not modelled, which over-reaches rather than
+//! under-reaches. The denials, the lanes, the invocations and the pairs are each a failure at zero.
+//!
+//! # Differences from the script
 //! 1. The sources are the corpus's `.rs` files under `crates/` in byte order of their paths, as
 //!    `git ls-files crates` lists them; a corpus that holds untracked files reads them too, and
 //!    a path with whitespace is one path here where the script splits it.
@@ -26,7 +35,24 @@ use wz_corpus::py::{is_space, universal_newlines};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
+
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
 
 static DENY: LazyLock<Re> = LazyLock::new(|| Re::new(r#"not\s+"([^"]{3,60})""#, pyre::NONE));
 static DOC: LazyLock<Re> = LazyLock::new(|| Re::new(r"\s*///", pyre::NONE));
@@ -535,8 +561,20 @@ pub struct DeniedTermLaneGate;
 pub const GATE: &dyn Gate = &DeniedTermLaneGate;
 
 impl Gate for DeniedTermLaneGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/denied_term_lane_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify denied_term_lane_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -566,6 +604,12 @@ impl Gate for DeniedTermLaneGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "denied_term_lane_gate");
+    }
 
     #[test]
     fn denied_term_lane_gate_selftest_passes() {

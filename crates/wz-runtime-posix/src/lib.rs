@@ -76,10 +76,10 @@ extern crate std;
 ))]
 extern crate alloc;
 
+// The process's standard output and standard error, over either host's own call.
+pub mod console;
 #[cfg(unix)]
 pub mod control;
-#[cfg(unix)]
-pub mod file;
 #[cfg(unix)]
 pub mod glue;
 // Which refused datagram send loses that datagram alone, over either host's error codes.
@@ -103,7 +103,9 @@ wz_runtime_coop::with_heap_link_seams! {
     /// (`vendor/zenoh-pico/src/system/windows/network.c` @ `fd_set read_fds;`). A wait over more
     /// is the bounded look the runtime gives a wait it cannot name to the system
     /// (`LinkWaits::wait`): it ends within a millisecond, and the step after it
-    /// reads every link.
+    /// reads every link. A POSIX host's alone: a Windows wait is a dequeue of the session's
+    /// completion port, which names no set.
+    #[cfg(unix)]
     pub(crate) const WAIT_SET_SOCKETS: usize = 64;
 
     /// Move the entries of `on` that `ready` answers for to its front, and answer how many they
@@ -193,20 +195,37 @@ pub mod net;
 pub mod raweth;
 // A host name as the host's resolver is handed it, for `net` and `windows`.
 mod resolve;
-// The host's ttys as the lines of the cooperative engine's serial links, on Linux and Android
-// (documented from inside, so its links resolve in the module).
+// The host's ttys as the lines of the cooperative engine's serial links, on Linux, Android and
+// macOS (documented from inside, so its links resolve in the module); Windows' COM ports are
+// `windows::serial`.
 #[cfg(feature = "serial")]
 pub mod serial;
 #[cfg(feature = "session-slot")]
 pub mod slot;
 #[cfg(unix)]
 pub mod stream;
-// The host's named FIFOs as the ends of the cooperative engine's unixpipe links, on Linux and
-// Android. The heap profile's, as the engine's unixpipe links are: a slot build has none.
+// The host's named FIFOs as the ends of the cooperative engine's unixpipe links, on Linux,
+// Android and macOS. The heap profile's, as the engine's unixpipe links are: a slot build has none.
 #[cfg(all(feature = "unixpipe", not(feature = "session-slot")))]
 pub mod unixpipe;
+// The host's Unix-domain stream sockets as the ends of the cooperative engine's unixsock-stream
+// links. The heap profile's, as the engine's unixsock-stream links are: a slot build has none.
+#[cfg(all(feature = "unixsock-stream", not(feature = "session-slot")))]
+pub mod unixsock;
+// The host's connected sockets of every family other than IP's, which the cooperative engine's
+// links of those families hold.
+#[cfg(all(
+    any(feature = "unixsock-stream", feature = "vsock"),
+    not(feature = "session-slot")
+))]
+pub mod sock_stream;
+// The host's vsock sockets as the ends of the cooperative engine's vsock links, on Linux.
+#[cfg(all(feature = "vsock", not(feature = "session-slot")))]
+pub mod vsock;
 #[cfg(windows)]
 pub mod windows;
+// The seams above by one name on either host, for code written once over the host.
+pub mod host;
 // The host's TCP connections, clock and entropy as what the cooperative engine's WebSocket links
 // open with.
 #[cfg(all(unix, feature = "ws"))]
@@ -218,7 +237,10 @@ mod windows_arith;
 #[cfg(unix)]
 use wz_runtime_coop::ClockSource;
 
-/// Monotonic [`ClockSource`] over `clock_gettime(CLOCK_MONOTONIC)`.
+/// Monotonic [`ClockSource`] over `clock_gettime(CLOCK_MONOTONIC)`, read through the host's one
+/// monotonic clock (`wz_host_sync::monotonic_ns`): the clock the process's locks and threads time
+/// their waits on, so a deadline the session reads here is the one its waits end on, and a model
+/// checker's run moves both together.
 ///
 /// Zero-sized and `Copy`: the clock is the kernel's. The monotonic contract holds by the
 /// kernel's: `CLOCK_MONOTONIC` never steps back. It is not the wall clock (see [`PosixEpoch`]),
@@ -233,19 +255,7 @@ impl ClockSource for PosixClock {
     // reads the clock on both sides of its poll, would otherwise carry two copies of it.
     #[inline(never)]
     fn now_us(&self) -> u64 {
-        let mut ts = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        // SAFETY: `ts` is a live `timespec` the call writes; the clock id is a constant the
-        // kernel defines.
-        let rc = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
-        // `CLOCK_MONOTONIC` cannot fail with a valid pointer; a refusal reads as time stood still
-        // rather than as a jump, which the monotonic contract allows.
-        if rc != 0 {
-            return 0;
-        }
-        (ts.tv_sec as u64) * 1_000_000 + (ts.tv_nsec as u64) / 1_000
+        wz_host_sync::monotonic_ns() / 1_000
     }
 }
 

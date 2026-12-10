@@ -25,8 +25,8 @@
 //! ## The legs
 //!
 //! ```text
-//!   zenoh z_pub_shm --connect--> [ wz acceptor, ShmReaderResolver ]   (leg 1, control)
-//!   [ wz dialer, publish_shm ] --connect--> zenoh z_sub_shm --listen (leg 2, 3)
+//!   zenoh z_pub_shm --connect--> [ wz listener, a counting client ]   (leg 1, control)
+//!   [ wz dialer, a put of a buffer ] --connect--> zenoh z_sub_shm --listen (leg 2, 3)
 //! ```
 //!
 //! Leg 1 reads what zenoh wrote: upstream's provider allocates in a POOL, names a
@@ -39,7 +39,7 @@
 //! Legs 2 and 3 are wz's writer read by zenoh's reader, which validates the
 //! header before it maps anything (`commons/zenoh-shm/src/reader.rs` @
 //! `pub fn read_shmbuf(`). Leg 3 is the lifecycle arm: the publisher lets go of
-//! its payload the moment `publish_shm` returns, which is what every real
+//! its payload the moment its put returns, which is what every real
 //! publisher does, and the receiver reads some time later. Until R3038 that arm
 //! FAILED (open-debt item 823 (6): wz's provider unlinked the segment when its
 //! owner dropped) and was a PIN of the defect; the provider now holds a chunk by
@@ -53,51 +53,34 @@
 //!
 //! ## The wz node is the ordinary one
 //!
-//! Both sides of the wz process are a [`TokioSession`] made by its ordinary
-//! constructor, opened by the library entry points a host calls, and driven by
-//! `dispatch_iteration_event`. Nothing is installed by hand except a COUNTING
-//! resolver in leg 1, whose job is to show that a sample went through shared
-//! memory rather than merely arrived. The session params are the zenoh interop
-//! profile, not the wz-to-wz fixture: a strict zenoh refuses the fixture's
-//! version and batch size at InitSyn.
+//! Both sides of the wz process are a zenoh session of the cooperative engine, opened by
+//! `zenoh::open` from a configuration that enables shared memory, as an application opens one.
+//! Nothing is installed by hand but a COUNTING client in the storage the receiving session reads
+//! through, which shows how many data segments it mapped, and the chunk each payload names is read
+//! back through `ZBytes::shm_descriptor` (`internal`), by which the legs read the chunk's header
+//! in the provider's metadata.
 //!
-//! Requires `ZENOHD_SHM=1 scripts/build-zenohd.sh`. SKIPs where the oracle is
-//! absent, like the establishment test: hosted CI does not provision a source
-//! build for it.
+//! The oracle is the `zenohd-shm` test fixture (scripts/lib/fixtures.toml), which each leg asks
+//! for; a leg that cannot have it fails.
 
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
-use tokio::net::TcpListener;
 use wz_integration_tests::bounded::BoundedStatus as _;
 use wz_integration_tests::common::{
     read_captured, wait_for_substring, zenoh_shm_example_binary, ChildGuard, PortReservation,
 };
-use wz_runtime_tokio::observer::ApplicationLayerObserver;
-use wz_runtime_tokio::runtime_impl::TokioTime;
-use wz_runtime_tokio::session::{PublishOptions, SubscribeOptions, TokioSession};
-use wz_runtime_tokio::session_glue::{drive_session_until_terminal, WhatAmI};
-use wz_runtime_tokio::session_open::{
-    accept_and_open_session, accept_and_open_session_with_shm, connect_and_open_session_with_shm,
-    DialConfig, DialedLink, DEFAULT_OPEN_TICK_MS,
+use wz_session_core::extshm::ShmDescriptor;
+use wz_shm_host::shm_auth_segment::tx_handoff_holds;
+use wz_shm_host::shm_buffer::{chunk_position, is_invalidated, reference_state, ReferenceState};
+use zenoh::bytes::ZBytes;
+use zenoh::shm::{
+    PosixShmClient, PosixShmProviderBackendBinaryHeap, ProtocolID, SegmentID, ShmClient,
+    ShmClientStorage, ShmProviderBuilder, ShmSegment, WithProtocolID, ZShm,
 };
-use wz_runtime_tokio::shm_auth_segment::tx_handoff_holds;
-use wz_runtime_tokio::shm_buffer::{
-    chunk_position, is_invalidated, posix_pool, reference_state, IssuedBuffer, ReferenceState,
-};
-use wz_runtime_tokio::shm_reader::{
-    PosixShmClient, ProtocolID, SegmentID, ShmBufInner, ShmClient, ShmClientStorage,
-    ShmReaderResolver, ShmSegment, WithProtocolID, ZResult,
-};
-use wz_runtime_tokio_test_support::zenoh_interop_session_init_params;
-use wz_session_core::extshm::{ShmDescriptor, ShmResolver};
-use wz_session_core::link::RxBytes;
-use wz_session_core::locator::parse_any_locator;
-use wz_session_core::session_timeouts::SessionTimeouts;
-
-const ITER_CAP: usize = 4096;
+use zenoh::{Config, Session, Wait};
 
 /// How long a wait for zenoh, or for a header, may run before the test names it
 /// stalled: a guard against a hang, never a verdict.
@@ -113,7 +96,7 @@ const POLL: Duration = Duration::from_millis(10);
 const VALIDATOR_WINDOW: Duration = Duration::from_millis(100);
 
 /// Read `done` until it holds or the stall guard runs out, and say whether it held.
-async fn wait_until(mut done: impl FnMut() -> bool) -> bool {
+fn wait_until(mut done: impl FnMut() -> bool) -> bool {
     let stall = Instant::now() + STALL;
     loop {
         if done() {
@@ -122,7 +105,7 @@ async fn wait_until(mut done: impl FnMut() -> bool) -> bool {
         if Instant::now() >= stall {
             return false;
         }
-        tokio::time::sleep(POLL).await;
+        std::thread::sleep(POLL);
     }
 }
 
@@ -138,64 +121,11 @@ const ZENOH_PAYLOAD: &str = "Pub from Rust SHM!";
 /// (`examples/examples/z_sub_shm.rs` @ `Ok(_shm_mut) => "SHM (MUT)",`). A buffer
 /// a zenoh publisher is still holding is shared and reads `IMMUT`; a buffer
 /// whose only holder is the receiver reads `MUT`, and wz's payload is the second
-/// kind. Asking for `IMMUT` here was a guess made before any wz payload could
-/// be observed, and it measured the publisher's bookkeeping. The discriminator
-/// is `SHM` against `RAW`.
+/// kind. The discriminator is `SHM` against `RAW`.
 const ZENOH_SAW_SHM: &str = "[SHM (";
 
-/// A resolver that counts what the registry asked it to resolve, so a leg can
-/// tell a payload that crossed as SHM from one that merely arrived.
-struct CountingResolver {
-    inner: ShmReaderResolver,
-    resolved: Arc<AtomicUsize>,
-    refused: Arc<AtomicUsize>,
-    /// Every descriptor the registry asked about, so a leg can read the OTHER
-    /// side's bookkeeping for each chunk afterwards.
-    seen: Arc<StdMutex<Vec<ShmDescriptor>>>,
-    /// The data segment each descriptor's chunk lies in, read off zenoh's own header BEFORE the
-    /// chunk is resolved, while the slot is certainly still the descriptor's.
-    segments: Arc<StdMutex<std::collections::BTreeSet<u32>>>,
-}
-
-impl CountingResolver {
-    /// Note the data segment a descriptor's chunk lies in.
-    fn note_segment(&self, descriptor: &ShmDescriptor) {
-        if let Some((segment, _chunk)) = chunk_position(descriptor) {
-            self.segments.lock().expect("segments").insert(segment);
-        }
-    }
-
-    /// Note one descriptor and whether it resolved.
-    fn count<T>(&self, descriptor: &ShmDescriptor, resolved: &Option<T>) {
-        self.seen.lock().expect("seen").push(*descriptor);
-        let counter = if resolved.is_some() {
-            &self.resolved
-        } else {
-            &self.refused
-        };
-        counter.fetch_add(1, Ordering::SeqCst);
-    }
-}
-
-impl ShmResolver for CountingResolver {
-    fn resolve(&self, descriptor: &ShmDescriptor) -> Option<Vec<u8>> {
-        self.note_segment(descriptor);
-        let bytes = self.inner.resolve(descriptor);
-        self.count(descriptor, &bytes);
-        bytes
-    }
-
-    /// The path the session reads a payload through: the production resolver's own,
-    /// which hands the bytes up where they lie on the page, so the references this
-    /// leg reads back off zenoh's headers are given back by the drop of the
-    /// delivered sample and not by a copy having been made (R3050).
-    fn resolve_shared(&self, descriptor: &ShmDescriptor) -> Option<RxBytes> {
-        self.note_segment(descriptor);
-        let bytes = self.inner.resolve_shared(descriptor);
-        self.count(descriptor, &bytes);
-        bytes
-    }
-}
+/// The key both upstream programs publish and subscribe under.
+const EXAMPLE_KEYS: &str = "demo/example/**";
 
 /// The default client set's POSIX client, counting the data segments it attaches, so a leg reads
 /// how many mappings the reader made for the chunks it was handed.
@@ -211,113 +141,10 @@ impl WithProtocolID for CountingPosix {
 }
 
 impl ShmClient for CountingPosix {
-    fn attach(&self, segment: SegmentID) -> ZResult<Arc<dyn ShmSegment>> {
+    fn attach(&self, segment: SegmentID) -> zenoh::Result<Arc<dyn ShmSegment>> {
         self.attaches.fetch_add(1, Ordering::SeqCst);
         PosixShmClient.attach(segment)
     }
-}
-
-/// How the resolver of a zenoh-to-wz run treats the descriptors it is shown.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum RunMode {
-    /// Resolve every descriptor: link it, read it and let go.
-    Resolving,
-    /// HOLD the first chunk (link it and keep the hold) and link-and-release every
-    /// other one at once, so that zenoh's OWN watchdog validator can be watched
-    /// deciding between a chunk wz still holds and chunks wz has let go of.
-    WatchdogProbe,
-    /// The production path end to end (R3050): the resolver is the production one,
-    /// the payloads are delivered as the pages they lie on, and the application
-    /// KEEPS the first sample it is handed and lets go of the rest by returning
-    /// from its callback. What is kept is then a sample and not a hold built by the
-    /// test, so the chunk's survival is what holding a sample does.
-    RetainedSample,
-}
-
-/// The resolver of [`RunMode::WatchdogProbe`]: the first descriptor is linked and
-/// the hold kept; every other one is linked and let go at once, which confirms it
-/// a single time and gives its reference back, and is refused.
-struct HoldingResolver {
-    reader: ShmReaderResolver,
-    held: Arc<StdMutex<Option<Arc<ShmBufInner>>>>,
-    seen: Arc<StdMutex<Vec<ShmDescriptor>>>,
-}
-
-impl ShmResolver for HoldingResolver {
-    fn resolve(&self, descriptor: &ShmDescriptor) -> Option<Vec<u8>> {
-        let mut seen = self.seen.lock().expect("seen");
-        seen.push(*descriptor);
-        let first = seen.len() == 1;
-        drop(seen);
-        let buffer = self.reader.read(descriptor)?;
-        if !first {
-            // Dropped here: confirmed once, released, and nothing confirms it again.
-            return None;
-        }
-        let bytes = AsRef::<[u8]>::as_ref(&*buffer).to_vec();
-        *self.held.lock().expect("held") = Some(buffer);
-        Some(bytes)
-    }
-}
-
-/// What zenoh's own validator did with the chunks of a [`RunMode::WatchdogProbe`]
-/// run, read off the headers in zenoh's metadata segment.
-struct WatchdogOutcome {
-    /// Whether the chunk wz held stayed un-invalidated for the whole hold.
-    held_stayed_valid: bool,
-    /// How many chunks wz linked and let go of at once.
-    released: usize,
-    /// Of those, the ones zenoh's validator had NOT invalidated by the end of the
-    /// wait, each with what its header says: whether it is invalidated and what its
-    /// reference count is. A chunk nobody holds and nobody confirms is invalidated
-    /// within a window or two.
-    released_still_valid: Vec<(ShmDescriptor, Option<bool>, Option<ReferenceState>)>,
-}
-
-/// THE WATCHDOG, read off ZENOH'S validator. wz linked the first chunk and holds
-/// it; every other one it linked and let go of at once. zenoh's validator clears
-/// each chunk's bit every 100 ms and invalidates one that nobody confirmed in the
-/// window, so if wz confirms the bit zenoh's validator reads, the held chunk stays
-/// valid for as long as it is held (six windows here) and the released ones, which
-/// nobody confirms any more, do not. A wz that confirmed a DIFFERENT bit would see
-/// its held chunk invalidated.
-///
-/// It runs inside the scenario, so wz keeps driving its session, and so keeps
-/// acknowledging what zenoh sends, while zenoh's validator is watched.
-///
-/// `None` when fewer than two descriptors were seen, so there is no control.
-async fn probe_watchdog(seen: &StdMutex<Vec<ShmDescriptor>>) -> Option<WatchdogOutcome> {
-    let descriptors = seen.lock().expect("seen").clone();
-    if descriptors.len() < 2 {
-        return None;
-    }
-    let held_descriptor = descriptors[0];
-    // The hold spans six windows of the validator, which is the subject: a chunk wz
-    // holds but does not confirm in zenoh's bit is invalidated within one or two.
-    let held_until = Instant::now() + 6 * VALIDATOR_WINDOW;
-    let mut held_stayed_valid = true;
-    while Instant::now() < held_until {
-        if is_invalidated(&held_descriptor) != Some(false) {
-            held_stayed_valid = false;
-            break;
-        }
-        tokio::time::sleep(POLL).await;
-    }
-    let released = descriptors[1..].to_vec();
-    let mut still_valid = released.clone();
-    wait_until(|| {
-        still_valid.retain(|d| is_invalidated(d) != Some(true));
-        still_valid.is_empty()
-    })
-    .await;
-    Some(WatchdogOutcome {
-        held_stayed_valid,
-        released: released.len(),
-        released_still_valid: still_valid
-            .iter()
-            .map(|d| (*d, is_invalidated(d), reference_state(d)))
-            .collect(),
-    })
 }
 
 /// Start an upstream SHM example with the flags every leg shares, its output
@@ -343,16 +170,129 @@ fn spawn_zenoh(
     (ChildGuard::wrap(name.to_string(), child), log)
 }
 
+/// A wz peer that looks for nobody, listening on `listen` and dialling `connect` (each an
+/// endpoint or nothing), whose links offer shared memory when `shm` says so.
+fn peer(listen: Option<&str>, connect: Option<&str>, shm: bool) -> Config {
+    let list = |endpoint: Option<&str>| endpoint.map(|e| format!("\"{e}\"")).unwrap_or_default();
+    Config::from_json5(&format!(
+        r#"{{ mode: "peer",
+              listen: {{ endpoints: [{}] }},
+              connect: {{ endpoints: [{}] }},
+              scouting: {{ multicast: {{ enabled: false }} }},
+              transport: {{ shared_memory: {{ enabled: {shm} }} }} }}"#,
+        list(listen),
+        list(connect),
+    ))
+    .expect("a configuration zenoh reads")
+}
+
+/// Whether `session` holds a transport that negotiated shared memory.
+fn negotiated(session: &Session) -> bool {
+    session.info().transports().wait().any(|t| t.is_shm())
+}
+
+/// Put `payload` on `key` once `session` knows a subscriber of it: a put the session holds
+/// no subscriber for is sent nowhere, and a put made again would be another chunk.
+fn put_once_matched(session: &Session, key: &str, payload: ZBytes) {
+    let publisher = session
+        .declare_publisher(key.to_owned())
+        .wait()
+        .expect("declares the publisher");
+    let matched = wait_until(|| {
+        publisher
+            .matching_status()
+            .wait()
+            .is_ok_and(|status| status.matching())
+    });
+    assert!(
+        matched,
+        "the subscriber of {key} never reached the wz session"
+    );
+    publisher.put(payload).wait().expect("puts");
+}
+
+/// What the wz subscriber keeps of the samples it is handed, beyond their bytes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RunMode {
+    /// Keep nothing: every sample is let go of when its callback returns.
+    Resolving,
+    /// Take a buffer of the FIRST chunk off its sample and hold it (a reference of the
+    /// test's own, sharing the chunk's confirmation), and let go of every sample, so that
+    /// zenoh's OWN watchdog validator can be watched deciding between a chunk wz still holds
+    /// and chunks wz has let go of.
+    HeldBuffer,
+    /// The application KEEPS the first sample's payload it is handed and lets go of the rest
+    /// by returning from its callback. What is kept is then the payload as it was delivered,
+    /// and not a buffer the test took, so the chunk's survival is what keeping a sample does.
+    RetainedSample,
+}
+
+/// What zenoh's own validator did with the chunks of a [`RunMode::HeldBuffer`] or a
+/// [`RunMode::RetainedSample`] run, read off the headers in zenoh's metadata segment.
+struct WatchdogOutcome {
+    /// Whether the chunk wz held stayed un-invalidated for the whole hold.
+    held_stayed_valid: bool,
+    /// How many chunks wz let go of.
+    released: usize,
+    /// Of those, the ones zenoh's validator had NOT invalidated by the end of the
+    /// wait, each with what its header says: whether it is invalidated and what its
+    /// reference count is. A chunk nobody holds and nobody confirms is invalidated
+    /// within a window or two.
+    released_still_valid: Vec<(ShmDescriptor, Option<bool>, Option<ReferenceState>)>,
+}
+
+/// THE WATCHDOG, read off ZENOH'S validator. wz holds the first chunk and let go of every
+/// other. zenoh's validator clears each chunk's bit every 100 ms and invalidates one that
+/// nobody confirmed in the window, so if wz confirms the bit zenoh's validator reads, the
+/// held chunk stays valid for as long as it is held (six windows here) and the released
+/// ones, which nobody confirms any more, do not. A wz that confirmed a DIFFERENT bit would
+/// see its held chunk invalidated.
+///
+/// It runs while the session is open, so wz keeps acknowledging what zenoh sends while
+/// zenoh's validator is watched.
+///
+/// `None` when fewer than two descriptors were seen, so there is no control.
+fn probe_watchdog(seen: &StdMutex<Vec<ShmDescriptor>>) -> Option<WatchdogOutcome> {
+    let descriptors = seen.lock().expect("seen").clone();
+    if descriptors.len() < 2 {
+        return None;
+    }
+    let held_descriptor = descriptors[0];
+    // The hold spans six windows of the validator, which is the subject: a chunk wz
+    // holds but does not confirm in zenoh's bit is invalidated within one or two.
+    let held_until = Instant::now() + 6 * VALIDATOR_WINDOW;
+    let mut held_stayed_valid = true;
+    while Instant::now() < held_until {
+        if is_invalidated(&held_descriptor) != Some(false) {
+            held_stayed_valid = false;
+            break;
+        }
+        std::thread::sleep(POLL);
+    }
+    let released = descriptors[1..].to_vec();
+    let mut still_valid = released.clone();
+    wait_until(|| {
+        still_valid.retain(|d| is_invalidated(d) != Some(true));
+        still_valid.is_empty()
+    });
+    Some(WatchdogOutcome {
+        held_stayed_valid,
+        released: released.len(),
+        released_still_valid: still_valid
+            .iter()
+            .map(|d| (*d, is_invalidated(d), reference_state(d)))
+            .collect(),
+    })
+}
+
 /// What one run of a zenoh publisher against a wz subscriber saw.
 struct ZenohToWz {
     /// Whether the wz session negotiated SHM with the publisher.
     negotiated: bool,
     /// The payload of every sample the wz subscriber was handed.
     received: Vec<Vec<u8>>,
-    /// Descriptors the resolver turned into bytes.
-    resolved: usize,
-    /// Descriptors the resolver refused.
-    refused: usize,
+    /// How many of them were handed up as shared memory, each naming its chunk.
+    in_shm: usize,
     /// Of the chunks zenoh's provider handed over, how many were still holding
     /// the reference zenoh took for wz once the wz side had read them, after a
     /// wait for the publisher's own release to land. A wz that never gives a
@@ -368,7 +308,7 @@ struct ZenohToWz {
     /// chunk confirmed and not invalidated), where a chunk its receiver
     /// acknowledged is invalidated within about 200 ms. Read off zenoh's own header.
     uninvalidated: Vec<(ShmDescriptor, Option<bool>)>,
-    /// What zenoh's validator did, in [`RunMode::WatchdogProbe`] and
+    /// What zenoh's validator did, in [`RunMode::HeldBuffer`] and
     /// [`RunMode::RetainedSample`] only.
     watchdog: Option<WatchdogOutcome>,
     /// In [`RunMode::RetainedSample`] only: whether the reference zenoh took for the
@@ -377,181 +317,103 @@ struct ZenohToWz {
     kept_given_back: Option<bool>,
     /// How many data segments the wz side mapped while the run lasted.
     data_segment_maps: usize,
-    /// How many distinct data segments the chunks the resolver was handed lie in, read off
+    /// How many distinct data segments the chunks wz was handed lie in, read off
     /// zenoh's own headers.
     segments_served: usize,
     /// Everything the publisher printed.
     zenoh_log: String,
 }
 
-/// Run `z_pub_shm` against a wz acceptor with a subscriber declared, until three
-/// samples arrived or the budget ran out. `offer_shm` says whether the wz side
-/// offers shared memory at establishment; when it does not, zenoh must send the
-/// payload raw, which is this helper's own control.
-async fn zenoh_publishes_to_wz(offer_shm: bool) -> Option<ZenohToWz> {
-    zenoh_publishes_to_wz_in(offer_shm, RunMode::Resolving).await
-}
-
-/// [`zenoh_publishes_to_wz`] with the resolver's behaviour chosen: see [`RunMode`].
-async fn zenoh_publishes_to_wz_in(offer_shm: bool, mode: RunMode) -> Option<ZenohToWz> {
-    let Some(z_pub) = zenoh_shm_example_binary("z_pub_shm") else {
-        eprintln!(
-            "SKIP: no z_pub_shm at target/zenohd-shm (run `ZENOHD_SHM=1 scripts/build-zenohd.sh`)"
-        );
-        return None;
-    };
-    // The reader of the run, over a storage of its own whose POSIX client counts what it attaches.
+/// Run `z_pub_shm` against a wz listener with a subscriber declared, until three samples
+/// arrived or the budget ran out, the subscriber keeping what `mode` says. `offer_shm` says
+/// whether the wz side offers shared memory at establishment; when it does not, zenoh must
+/// send the payload raw, which is this helper's own control.
+fn zenoh_publishes_to_wz_in(offer_shm: bool, mode: RunMode) -> Option<ZenohToWz> {
+    let z_pub = zenoh_shm_example_binary("z_pub_shm");
+    // The session's reader, over a storage of its own whose POSIX client counts what it attaches.
     let maps = Arc::new(AtomicUsize::new(0));
-    let reader = ShmReaderResolver::new(Arc::new(
+    let clients = Arc::new(
         ShmClientStorage::builder()
             .with_client(Arc::new(CountingPosix {
                 attaches: maps.clone(),
             }))
             .build(),
-    ));
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let port = listener.local_addr().expect("local addr").port();
+    );
+    let port = PortReservation::pick();
+    let endpoint = format!("tcp/127.0.0.1:{}", port.port());
+    drop(port);
+    let session = zenoh::open(peer(Some(&endpoint), None, offer_shm))
+        .with_shm_clients(clients)
+        .wait()
+        .expect("the wz listener opens");
+
+    let received: Arc<StdMutex<Vec<Vec<u8>>>> = Arc::default();
+    let in_shm = Arc::new(AtomicUsize::new(0));
+    let seen: Arc<StdMutex<Vec<ShmDescriptor>>> = Arc::default();
+    let segments: Arc<StdMutex<std::collections::BTreeSet<u32>>> = Arc::default();
+    // The first chunk's buffer the test holds in `RunMode::HeldBuffer`, and the first payload
+    // the application keeps in `RunMode::RetainedSample`.
+    let held: Arc<StdMutex<Option<ZShm>>> = Arc::default();
+    let kept: Arc<StdMutex<Option<ZBytes>>> = Arc::default();
+    let subscriber = {
+        let (received, in_shm, seen, segments, held, kept) = (
+            received.clone(),
+            in_shm.clone(),
+            seen.clone(),
+            segments.clone(),
+            held.clone(),
+            kept.clone(),
+        );
+        // The routed declaration: a zenoh publisher sends nothing to a peer that has not
+        // told it there is a subscriber.
+        session
+            .declare_subscriber(EXAMPLE_KEYS)
+            .callback(move |sample| {
+                let payload = sample.payload();
+                if let Some(descriptor) = payload.shm_descriptor() {
+                    in_shm.fetch_add(1, Ordering::SeqCst);
+                    // Where the chunk lies, read off zenoh's own header while the sample holds
+                    // the slot as the descriptor's.
+                    if let Some((segment, _chunk)) = chunk_position(&descriptor) {
+                        segments.lock().expect("segments").insert(segment);
+                    }
+                    let mut seen = seen.lock().expect("seen");
+                    let first = seen.is_empty();
+                    seen.push(descriptor);
+                    if first && mode == RunMode::HeldBuffer {
+                        *held.lock().expect("held") = payload.as_shm().map(ToOwned::to_owned);
+                    }
+                }
+                if mode == RunMode::RetainedSample {
+                    let mut kept = kept.lock().expect("kept");
+                    if kept.is_none() {
+                        *kept = Some(payload.clone());
+                    }
+                }
+                received
+                    .lock()
+                    .expect("received")
+                    .push(payload.to_bytes().into_owned());
+            })
+            .wait()
+            .expect("declares the subscriber")
+    };
     let (_guard, mut zenoh_log) = spawn_zenoh(
         &z_pub,
         "z_pub_shm",
-        &[
-            "-m".into(),
-            "peer".into(),
-            "-e".into(),
-            format!("tcp/127.0.0.1:{port}"),
-        ],
+        &["-m".into(), "peer".into(), "-e".into(), endpoint],
     );
 
-    // A deadline, because a z_pub_shm that never dials (it died, or was built
-    // without the feature) must fail this leg rather than park the job.
-    let (stream, _) = tokio::time::timeout(Duration::from_secs(20), listener.accept())
-        .await
-        .unwrap_or_else(|_| {
-            panic!(
-                "z_pub_shm never dialled the wz acceptor:\n{}",
-                read_captured(&mut zenoh_log)
-            )
-        })
-        .expect("accept");
-    let params = zenoh_interop_session_init_params(WhatAmI::Peer, vec![0x0d, 0x0a, 0x10, 0x02]);
-    let opened = if offer_shm {
-        accept_and_open_session_with_shm(
-            DialedLink::Tcp(stream),
-            params,
-            TokioTime::new(),
-            Some(ITER_CAP),
-            DEFAULT_OPEN_TICK_MS,
-        )
-        .await
-    } else {
-        accept_and_open_session(
-            DialedLink::Tcp(stream),
-            params,
-            TokioTime::new(),
-            Some(ITER_CAP),
-            DEFAULT_OPEN_TICK_MS,
-        )
-        .await
-    };
-    let mut opened = opened.unwrap_or_else(|e| {
-        panic!(
-            "the wz acceptor did not reach Established (offering SHM: {offer_shm}): {e:?}\n{}",
-            read_captured(&mut zenoh_log)
-        )
-    });
-    let negotiated = opened.actions.is_shm();
-
-    let session = TokioSession::new(
-        opened.actions.clone(),
-        Arc::new(wz_runtime_tokio::sync::PlainMutex::new(
-            ApplicationLayerObserver::new(),
-        )),
-        Arc::new(opened.clock),
-    );
-    let resolved = Arc::new(AtomicUsize::new(0));
-    let refused = Arc::new(AtomicUsize::new(0));
-    let seen: Arc<StdMutex<Vec<ShmDescriptor>>> = Arc::default();
-    let held: Arc<StdMutex<Option<Arc<ShmBufInner>>>> = Arc::default();
-    let segments: Arc<StdMutex<std::collections::BTreeSet<u32>>> = Arc::default();
-    match mode {
-        RunMode::Resolving | RunMode::RetainedSample => {
-            session.set_shm_resolver(Box::new(CountingResolver {
-                inner: reader.clone(),
-                resolved: resolved.clone(),
-                refused: refused.clone(),
-                seen: seen.clone(),
-                segments: segments.clone(),
-            }))
-        }
-        RunMode::WatchdogProbe => session.set_shm_resolver(Box::new(HoldingResolver {
-            reader: reader.clone(),
-            held: held.clone(),
-            seen: seen.clone(),
-        })),
-    }
-    let received: Arc<StdMutex<Vec<Vec<u8>>>> = Arc::default();
-    let sink = received.clone();
-    // The sample the application keeps in `RunMode::RetainedSample`: the shareable
-    // payload of the FIRST one, which is a second reference to the page it lies on.
-    let kept: Arc<StdMutex<Option<RxBytes>>> = Arc::default();
-    let keeper = kept.clone();
-    // The routed declaration: a zenoh publisher sends nothing to a peer that has
-    // not told it there is a subscriber.
-    let _subscriber = session.declare_subscriber(
-        "demo/example/**",
-        SubscribeOptions::default(),
-        move |sample| {
-            if mode == RunMode::RetainedSample {
-                let mut kept = keeper.lock().expect("kept");
-                if kept.is_none() {
-                    *kept = sample.payload_shared_owned();
-                }
-            }
-            sink.lock().expect("received").push(sample.payload.to_vec());
-        },
-    );
-
-    let timeouts = SessionTimeouts::spec_defaults();
-    let drive = drive_session_until_terminal(
-        &mut opened.inbound,
-        &opened.actions,
-        &mut opened.engine,
-        None,
-        &opened.clock,
-        &timeouts,
-        |event| session.dispatch_iteration_event(event),
-    );
-
-    let probe = received.clone();
-    let probe_seen = seen.clone();
-    let scenario = async move {
-        // Resolving: three samples DELIVERED. Probing: three descriptors SEEN,
-        // since all but the first are refused and so deliver nothing.
-        let enough = wait_until(|| match mode {
-            RunMode::Resolving | RunMode::RetainedSample => {
-                probe.lock().expect("received").len() >= 3
-            }
-            RunMode::WatchdogProbe => probe_seen.lock().expect("seen").len() >= 3,
-        })
-        .await;
-        if !enough {
-            return None;
-        }
-        match mode {
-            RunMode::WatchdogProbe | RunMode::RetainedSample => probe_watchdog(&probe_seen).await,
-            RunMode::Resolving => None,
-        }
-    };
-    let mut drive_log = zenoh_log.try_clone().expect("dup");
-    let watchdog = tokio::select! {
-        _ = drive => panic!(
-            "the wz drive loop ended before the scenario did:\n{}",
-            read_captured(&mut drive_log)
-        ),
-        outcome = scenario => outcome,
+    // Three samples DELIVERED, which a z_pub_shm that never dials (it died, or was built
+    // without the feature) does not give: the wait ends and the run is read as it is.
+    let enough = wait_until(|| received.lock().expect("received").len() >= 3);
+    let negotiated = negotiated(&session);
+    let watchdog = match mode {
+        RunMode::HeldBuffer | RunMode::RetainedSample if enough => probe_watchdog(&seen),
+        _ => None,
     };
 
-    let received = received.lock().expect("received").clone();
+    let received_now = received.lock().expect("received").clone();
     // Read the publisher's own headers while its process still lives. A chunk is
     // given back when its count reads zero or its slot has been reclaimed (the
     // publisher's provider collects when it allocates). The publisher's OWN
@@ -566,9 +428,8 @@ async fn zenoh_publishes_to_wz_in(offer_shm: bool, mode: RunMode) -> Option<Zeno
     };
     let mut unreleased: Vec<(ShmDescriptor, Option<ReferenceState>)> = Vec::new();
     let mut uninvalidated: Vec<(ShmDescriptor, Option<bool>)> = Vec::new();
-    // Only the resolving mode releases and acknowledges what it is shown with the
-    // hold dropped: the probe holds the first chunk on purpose, and reads zenoh's
-    // validator inside the scenario instead.
+    // Only the mode that keeps nothing is read for releases here: the other two hold the
+    // first chunk on purpose, and read zenoh's validator above instead.
     if mode == RunMode::Resolving {
         wait_until(|| {
             unreleased = descriptors
@@ -585,28 +446,29 @@ async fn zenoh_publishes_to_wz_in(offer_shm: bool, mode: RunMode) -> Option<Zeno
                 .filter(|(_, state)| *state == Some(false))
                 .collect();
             unreleased.is_empty() && uninvalidated.is_empty()
-        })
-        .await;
+        });
     }
-    // The hold ends here, which gives back the reference zenoh took for it.
-    drop(held);
-    // The kept sample ends here, and with it the last range of the page it lies on:
-    // the reference zenoh took for wz must then come back, read off zenoh's own
-    // header. It was NOT given back while the sample lived (the probe above read the
-    // chunk valid for that whole time), so this is the drop doing it.
+    // The hold ends here, which gives back the reference the test's buffer took.
+    drop(held.lock().expect("held").take());
+    // The kept payload ends here, and with it the last holder of the chunk it lies in:
+    // the reference zenoh took for wz must then come back, read off zenoh's own header.
+    // It was NOT given back while the payload lived (the probe above read the chunk valid
+    // for that whole time), so this is the drop doing it.
     let mut kept_given_back = None;
     if mode == RunMode::RetainedSample {
         drop(kept.lock().expect("kept").take());
         let first = descriptors.first().copied();
-        let back = wait_until(|| first.is_some_and(|d| given_back(&reference_state(&d)))).await;
-        kept_given_back = Some(back);
+        kept_given_back = Some(wait_until(|| {
+            first.is_some_and(|d| given_back(&reference_state(&d)))
+        }));
     }
+    drop(subscriber);
+    let _ = session.close().wait();
     let segments_served = segments.lock().expect("segments").len();
     Some(ZenohToWz {
         negotiated,
-        received,
-        resolved: resolved.load(Ordering::SeqCst),
-        refused: refused.load(Ordering::SeqCst),
+        received: received_now,
+        in_shm: in_shm.load(Ordering::SeqCst),
         unreleased,
         uninvalidated,
         watchdog,
@@ -618,19 +480,19 @@ async fn zenoh_publishes_to_wz_in(offer_shm: bool, mode: RunMode) -> Option<Zeno
 }
 
 /// Control for leg 1 -- the same publisher and the same subscriber against a wz
-/// acceptor that does not offer shared memory. zenoh sends the payload RAW, so
-/// the samples must arrive without the resolver being asked anything. If this
+/// listener that does not offer shared memory. zenoh sends the payload RAW, so
+/// the samples must arrive with no chunk named and no segment mapped. If this
 /// arm fails, leg 1's failure is the harness and says nothing about SHM.
 // wz-proves: none -- the raw control for leg 1: wz offers no shared memory, so a delivery proves the topology and not the layout
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test]
 #[ignore = "binary-dep e2e (ZENOHD_SHM=1 build-zenohd.sh: z_pub_shm); Layer Z runs via --ignored"]
-async fn zenohd_publisher_reaches_a_wz_subscriber_raw_when_shm_is_not_offered() {
-    let Some(run) = zenoh_publishes_to_wz(false).await else {
+fn zenohd_publisher_reaches_a_wz_subscriber_raw_when_shm_is_not_offered() {
+    let Some(run) = zenoh_publishes_to_wz_in(false, RunMode::Resolving) else {
         return;
     };
     assert!(
         !run.negotiated,
-        "a wz acceptor that offered nothing negotiated SHM"
+        "a wz listener that offered nothing negotiated SHM"
     );
     assert!(
         run.received.len() >= 3,
@@ -647,20 +509,20 @@ async fn zenohd_publisher_reaches_a_wz_subscriber_raw_when_shm_is_not_offered() 
         );
     }
     assert_eq!(
-        run.resolved + run.refused,
-        0,
-        "the resolver was asked about a payload that arrived raw"
+        (run.in_shm, run.data_segment_maps),
+        (0, 0),
+        "a payload that arrived raw was handed up as shared memory, or a segment was mapped for it"
     );
 }
 
-/// Leg 1 -- a zenoh SHM publisher dials a wz acceptor that offers shared memory;
-/// every sample must reach the wz subscriber byte-exact AND by way of the
-/// resolver.
+/// Leg 1 -- a zenoh SHM publisher dials a wz listener that offers shared memory;
+/// every sample must reach the wz subscriber byte-exact AND as the chunk zenoh's
+/// provider wrote.
 // wz-proves: transport-shm zenoh->wz
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test]
 #[ignore = "binary-dep e2e (ZENOHD_SHM=1 build-zenohd.sh: z_pub_shm); Layer Z runs via --ignored"]
-async fn zenohd_shm_publisher_payload_reaches_a_wz_subscriber_through_shared_memory() {
-    let Some(run) = zenoh_publishes_to_wz(true).await else {
+fn zenohd_shm_publisher_payload_reaches_a_wz_subscriber_through_shared_memory() {
+    let Some(run) = zenoh_publishes_to_wz_in(true, RunMode::Resolving) else {
         return;
     };
     assert!(
@@ -671,10 +533,9 @@ async fn zenohd_shm_publisher_payload_reaches_a_wz_subscriber_through_shared_mem
     );
     assert!(
         run.received.len() >= 3,
-        "{} sample(s) arrived from z_pub_shm, fewer than three ({} resolved, {} refused):\n{}",
+        "{} sample(s) arrived from z_pub_shm, fewer than three ({} in shared memory):\n{}",
         run.received.len(),
-        run.resolved,
-        run.refused,
+        run.in_shm,
         run.zenoh_log
     );
     for payload in &run.received {
@@ -684,10 +545,12 @@ async fn zenohd_shm_publisher_payload_reaches_a_wz_subscriber_through_shared_mem
             "a sample is not the bytes z_pub_shm wrote: {text:?}"
         );
     }
-    assert_eq!(
-        run.refused, 0,
-        "the resolver refused descriptors zenoh's provider wrote:\n{}",
-        run.zenoh_log
+    assert!(
+        run.in_shm >= run.received.len(),
+        "{} samples arrived but only {} were handed up as shared memory, so some arrived RAW and \
+         did not exercise shared memory",
+        run.received.len(),
+        run.in_shm
     );
     // THE MAPPING, read off zenoh's own headers for how many segments its chunks lie in. A reader
     // mounts a data segment once and serves every chunk of it from that mapping, as upstream's does
@@ -697,16 +560,9 @@ async fn zenohd_shm_publisher_payload_reaches_a_wz_subscriber_through_shared_mem
         run.segments_served >= 1 && run.data_segment_maps <= run.segments_served,
         "{} data segment mapping(s) for {} sample(s) lying in {} segment(s) of zenoh's:\n{}",
         run.data_segment_maps,
-        run.resolved,
+        run.in_shm,
         run.segments_served,
         run.zenoh_log
-    );
-    assert!(
-        run.resolved >= run.received.len(),
-        "{} samples arrived but only {} went through the resolver, so some arrived RAW and did not \
-         exercise shared memory",
-        run.received.len(),
-        run.resolved
     );
     // THE LIFECYCLE, read off the OTHER side's bookkeeping: zenoh's sender took
     // one reference per serialization for its receiver and its provider reclaims
@@ -729,10 +585,8 @@ async fn zenohd_shm_publisher_payload_reaches_a_wz_subscriber_through_shared_mem
     // `pub fn on_rx(&self, priority: Priority) {`). A wz that reads every chunk and
     // releases its reference but never lowers the counter passes the check above and
     // leaves every chunk confirmed, and never invalidated, for as long as the
-    // publisher runs: MEASURED before the handoff was built, the counter read 3
-    // after three puts and still 3 seconds later. A chunk wz acknowledged is
-    // invalidated by zenoh's validator within about 200 ms, as it is between two
-    // zenoh programs.
+    // publisher runs. A chunk wz acknowledged is invalidated by zenoh's validator
+    // within about 200 ms, as it is between two zenoh programs.
     assert!(
         run.uninvalidated.is_empty(),
         "{} chunk(s) zenoh's provider handed over were still confirmed and not invalidated after wz \
@@ -751,8 +605,8 @@ async fn zenohd_shm_publisher_payload_reaches_a_wz_subscriber_through_shared_mem
 /// (`commons/zenoh-shm/src/watchdog/validator.rs` @
 /// `WatchdogValidator::new(Duration::from_millis(100));`).
 ///
-/// wz links the FIRST chunk it is sent and holds it for six windows, and links
-/// every other one and lets go of it at once. Both facts are read off zenoh's own
+/// wz takes a buffer of its own of the FIRST chunk it is sent and holds it for six
+/// windows, and lets go of every other chunk with its sample. Both facts are read off zenoh's own
 /// header, in a segment zenoh made: the held chunk must stay valid for the whole
 /// hold, which is only true if the bit wz confirms is the bit zenoh's validator
 /// clears, and every chunk wz released must be invalidated, which is the CONTROL:
@@ -770,10 +624,10 @@ async fn zenohd_shm_publisher_payload_reaches_a_wz_subscriber_through_shared_mem
 /// invalidated within 400 ms of it being thawed). With the acknowledgement built
 /// the control works, and this is the leg.
 // wz-proves: transport-shm zenoh->wz
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test]
 #[ignore = "binary-dep e2e (ZENOHD_SHM=1 build-zenohd.sh: z_pub_shm); Layer Z runs via --ignored"]
-async fn zenohd_shm_publisher_chunk_wz_holds_stays_valid_while_one_wz_released_is_invalidated() {
-    let Some(run) = zenoh_publishes_to_wz_in(true, RunMode::WatchdogProbe).await else {
+fn zenohd_shm_publisher_chunk_wz_holds_stays_valid_while_one_wz_released_is_invalidated() {
+    let Some(run) = zenoh_publishes_to_wz_in(true, RunMode::HeldBuffer) else {
         return;
     };
     assert!(
@@ -810,8 +664,7 @@ async fn zenohd_shm_publisher_chunk_wz_holds_stays_valid_while_one_wz_released_i
 
 /// Leg 6 -- THE SAMPLE IS THE PAGE, against zenoh's own validator and headers. The
 /// application keeps the first sample it is handed and lets go of the others by
-/// returning from its callback, with the production resolver and nothing built by
-/// the test: a delivered payload is a range of the mapped chunk, so what holds the
+/// returning from its callback, with nothing built by the test: a delivered payload is a range of the mapped chunk, so what holds the
 /// chunk is the sample.
 ///
 /// Three things are read off zenoh's own headers, in a segment zenoh made. While
@@ -822,14 +675,14 @@ async fn zenohd_shm_publisher_chunk_wz_holds_stays_valid_while_one_wz_released_i
 /// is acting. And once the kept sample is dropped the reference zenoh took for it
 /// comes back, which is the reference given back at the last drop and not before.
 ///
-/// The twin of the leg above, which holds a chunk by linking it by hand: that one
+/// The twin of the leg above, which holds a chunk by a buffer the test takes: that one
 /// proves the confirmation, and this one proves the delivered sample is what
 /// carries it.
 // wz-proves: transport-shm zenoh->wz
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test]
 #[ignore = "binary-dep e2e (ZENOHD_SHM=1 build-zenohd.sh: z_pub_shm); Layer Z runs via --ignored"]
-async fn zenohd_shm_publisher_chunk_of_a_sample_wz_keeps_stays_valid_until_the_sample_drops() {
-    let Some(run) = zenoh_publishes_to_wz_in(true, RunMode::RetainedSample).await else {
+fn zenohd_shm_publisher_chunk_of_a_sample_wz_keeps_stays_valid_until_the_sample_drops() {
+    let Some(run) = zenoh_publishes_to_wz_in(true, RunMode::RetainedSample) else {
         return;
     };
     assert!(
@@ -871,12 +724,12 @@ async fn zenohd_shm_publisher_chunk_of_a_sample_wz_keeps_stays_valid_until_the_s
     );
 }
 
-/// What a wz publisher does with its payload after `publish_shm` returns.
+/// What a wz publisher does with its payload after its put returns.
 #[derive(Clone, Copy, Debug)]
 enum Owner {
-    /// Keeps it alive for the whole leg, the lifecycle the API documents today.
+    /// Keeps it alive for the whole leg.
     HoldsIt,
-    /// Lets go the moment `publish_shm` returns, as a real publisher does.
+    /// Lets go the moment its put returns, as a real publisher does.
     LetsGoAtOnce,
 }
 
@@ -886,31 +739,25 @@ struct WzToZenoh {
     printed: String,
     /// Whether the chunk came home to wz's provider: the owner let go, zenoh's
     /// receiver let go of the reference wz's descriptor carried, the count read
-    /// zero and the next allocation collected it. Read off wz's own header, but the
+    /// zero and a collection of the provider took it. Read off wz's own header, but the
     /// DECREMENT it depends on was made by zenoh's `Drop for ShmBufInner` in a
     /// process wz does not control, which is what makes it a foreign witness of the
     /// reference count rather than wz reading its own writes.
     chunk_came_home: bool,
 }
 
-/// A scenario run against a wz session that has dialled a listening `z_sub_shm`: it is
-/// handed the session, a handle on the subscriber's capture and the subscriber's process
-/// id, and returns whatever it measured.
-type ZSubScenario<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>>;
-
 /// Start upstream's `z_sub_shm` listening, dial it from a wz session with SHM offered,
 /// run `scenario` against that session, and return what the subscriber printed beside
-/// what the scenario measured.
+/// what the scenario measured. The scenario is handed the session, a handle on the
+/// subscriber's capture and the subscriber's process id.
 ///
-/// The dial, the SHM-negotiation assertion and the drive loop are the harness every
-/// wz-to-zenoh leg shares; what a leg sends and what it reads off the far side's
-/// bookkeeping is its scenario.
-async fn against_z_sub_shm<T, F>(scenario: F) -> (String, T)
-where
-    F: for<'a> FnOnce(&'a TokioSession, std::fs::File, u32) -> ZSubScenario<'a, T>,
-{
-    let z_sub = zenoh_shm_example_binary("z_sub_shm").expect("checked by the caller");
+/// The dial and the SHM-negotiation assertion are the harness every wz-to-zenoh leg
+/// shares; what a leg sends and what it reads off the far side's bookkeeping is its
+/// scenario.
+fn against_z_sub_shm<T>(scenario: impl FnOnce(&Session, std::fs::File, u32) -> T) -> (String, T) {
+    let z_sub = zenoh_shm_example_binary("z_sub_shm");
     let port = PortReservation::pick();
+    let endpoint = format!("tcp/127.0.0.1:{}", port.port());
     let (mut guard, mut zenoh_log) = spawn_zenoh(
         &z_sub,
         "z_sub_shm",
@@ -918,9 +765,9 @@ where
             "-m".into(),
             "peer".into(),
             "-l".into(),
-            format!("tcp/127.0.0.1:{}", port.port()),
+            endpoint.clone(),
             "-k".into(),
-            "demo/example/**".into(),
+            EXAMPLE_KEYS.into(),
         ],
     );
     wait_for_substring(
@@ -929,103 +776,67 @@ where
         Duration::from_secs(20),
     )
     .unwrap_or_else(|e| panic!("z_sub_shm never became ready: {e}"));
-    let listen_port = port.port();
     drop(port);
 
-    let locator = parse_any_locator(&format!("tcp/127.0.0.1:{listen_port}")).expect("locator");
-    let mut opened = connect_and_open_session_with_shm(
-        locator,
-        zenoh_interop_session_init_params(WhatAmI::Peer, vec![0x0b, 0x0a, 0x10, 0x01]),
-        &DialConfig::default(),
-        TokioTime::new(),
-        Some(ITER_CAP),
-        DEFAULT_OPEN_TICK_MS,
-    )
-    .await
-    .unwrap_or_else(|e| {
-        panic!(
-            "the wz dialer did not reach Established with SHM offered: {e:?}\n{}",
-            read_captured(&mut zenoh_log)
-        )
-    });
+    let session = zenoh::open(peer(None, Some(&endpoint), true))
+        .wait()
+        .unwrap_or_else(|e| {
+            panic!(
+                "the wz dialer did not open with SHM offered: {e:?}\n{}",
+                read_captured(&mut zenoh_log)
+            )
+        });
     assert!(
-        opened.actions.is_shm(),
-        "the session did not negotiate SHM, so publish_shm would send the bytes inline and \
-         this leg would measure nothing about shared memory:\n{}",
+        wait_until(|| negotiated(&session)),
+        "the session did not negotiate SHM, so a buffer would be sent as bytes and this leg \
+         would measure nothing about shared memory:\n{}",
         read_captured(&mut zenoh_log)
     );
-
-    let session = TokioSession::new(
-        opened.actions.clone(),
-        Arc::new(wz_runtime_tokio::sync::PlainMutex::new(
-            ApplicationLayerObserver::new(),
-        )),
-        Arc::new(opened.clock),
-    );
-    let timeouts = SessionTimeouts::spec_defaults();
-    let drive = drive_session_until_terminal(
-        &mut opened.inbound,
-        &opened.actions,
-        &mut opened.engine,
-        None,
-        &opened.clock,
-        &timeouts,
-        |event| session.dispatch_iteration_event(event),
-    );
-
     let probe_log = zenoh_log.try_clone().expect("dup");
-    let mut drive_log = zenoh_log.try_clone().expect("dup");
     let subscriber_pid = guard.child_mut().id();
-    let scenario = scenario(&session, probe_log, subscriber_pid);
-    let measured = tokio::select! {
-        outcome = drive => panic!(
-            "the wz drive loop ended before the scenario did ({outcome:?}):\n{}",
-            read_captured(&mut drive_log)
-        ),
-        measured = scenario => measured,
-    };
+    let measured = scenario(&session, probe_log, subscriber_pid);
+    let _ = session.close().wait();
     (read_captured(&mut zenoh_log), measured)
 }
 
-/// Dial `z_sub_shm` with SHM offered, publish one payload through `publish_shm`
-/// and return what the zenoh subscriber printed and whether the chunk came home.
-async fn wz_publishes_to_zenoh_subscriber(owner: Owner, key: &str, text: &str) -> WzToZenoh {
-    let key = key.to_string();
-    let bytes = text.as_bytes().to_vec();
+/// `text` in a buffer of `provider`'s, and the chunk it names.
+fn in_shm<B>(provider: &zenoh::shm::ShmProvider<B>, text: &[u8]) -> (ZBytes, ShmDescriptor)
+where
+    B: zenoh::shm::ShmProviderBackend,
+{
+    let mut buffer = provider.alloc(text.len()).wait().expect("alloc a payload");
+    buffer.copy_from_slice(text);
+    let payload = ZBytes::from(buffer);
+    let descriptor = payload.shm_descriptor().expect("a buffer names its chunk");
+    (payload, descriptor)
+}
+
+/// Dial `z_sub_shm` with SHM offered, put one payload in a buffer of shared memory and
+/// return what the zenoh subscriber printed and whether the chunk came home.
+fn wz_publishes_to_zenoh_subscriber(owner: Owner, key: &str, text: &str) -> WzToZenoh {
     let (printed, chunk_came_home) = against_z_sub_shm(|session, probe_log, _subscriber| {
-        Box::pin(async move {
-            // `z_sub_shm` declared its subscriber before the dial, and a publish has no
-            // write filter to wait for, so the payload goes once the session is open.
-            let mut payload = IssuedBuffer::alloc(bytes.len()).expect("alloc a payload");
-            payload.write(&bytes);
-            let descriptor = payload.descriptor();
-            session
-                .publish_shm(&key, &payload, PublishOptions::put())
-                .expect("publish_shm");
-            // The arm that lets go drops it HERE, before the subscriber has had any
-            // time to read; a binding left in scope would keep it until the block ends.
-            let held = match owner {
-                Owner::HoldsIt => Some(payload),
-                Owner::LetsGoAtOnce => {
-                    drop(payload);
-                    None
-                }
-            };
-            let mut probe_log = probe_log;
-            wait_until(|| read_captured(&mut probe_log).contains("Received")).await;
-            drop(held);
-            // zenoh's subscriber drops the sample after printing it, which gives back
-            // the reference this descriptor carried. Every holder gone, the chunk is
-            // collected by the next allocation, so allocate (and let go) until it is
-            // or the wait ends.
-            wait_until(|| {
-                let _collect = IssuedBuffer::alloc(1);
-                reference_state(&descriptor) == Some(ReferenceState::Reclaimed)
-            })
-            .await
+        let provider = ShmProviderBuilder::default_backend(1usize << 16)
+            .wait()
+            .expect("a provider");
+        let (payload, descriptor) = in_shm(&provider, text.as_bytes());
+        // The arm that lets go hands the put its one holder, so the payload is gone the moment
+        // the put returns, before the subscriber has had any time to read.
+        let held = match owner {
+            Owner::HoldsIt => Some(payload.clone()),
+            Owner::LetsGoAtOnce => None,
+        };
+        put_once_matched(session, key, payload);
+        let mut probe_log = probe_log;
+        wait_until(|| read_captured(&mut probe_log).contains("Received"));
+        drop(held);
+        // zenoh's subscriber drops the sample after printing it, which gives back the
+        // reference this descriptor carried. Every holder gone, a collection of the provider
+        // takes the chunk, so collect until it has or the wait ends.
+        wait_until(|| {
+            provider.garbage_collect();
+            reference_state(&descriptor) == Some(ReferenceState::Reclaimed)
         })
-    })
-    .await;
+    });
     WzToZenoh {
         printed,
         chunk_came_home,
@@ -1035,17 +846,11 @@ async fn wz_publishes_to_zenoh_subscriber(owner: Owner, key: &str, text: &str) -
 /// Leg 2 -- wz publishes a payload it keeps alive; zenoh's reader must map it and
 /// `z_sub_shm` must say it arrived through shared memory.
 // wz-proves: transport-shm wz->zenoh
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test]
 #[ignore = "binary-dep e2e (ZENOHD_SHM=1 build-zenohd.sh: z_sub_shm); Layer Z runs via --ignored"]
-async fn wz_shm_payload_held_by_its_owner_reaches_a_zenohd_shm_subscriber() {
-    if zenoh_shm_example_binary("z_sub_shm").is_none() {
-        eprintln!(
-            "SKIP: no z_sub_shm at target/zenohd-shm (run `ZENOHD_SHM=1 scripts/build-zenohd.sh`)"
-        );
-        return;
-    }
+fn wz_shm_payload_held_by_its_owner_reaches_a_zenohd_shm_subscriber() {
     let text = "held-payload-from-wz";
-    let run = wz_publishes_to_zenoh_subscriber(Owner::HoldsIt, "demo/example/wz-held", text).await;
+    let run = wz_publishes_to_zenoh_subscriber(Owner::HoldsIt, "demo/example/wz-held", text);
     assert!(
         run.printed.contains(&format!(
             "('demo/example/wz-held': '{text}') {ZENOH_SAW_SHM}"
@@ -1062,7 +867,7 @@ async fn wz_shm_payload_held_by_its_owner_reaches_a_zenohd_shm_subscriber() {
 }
 
 /// Leg 3 -- the same, for a publisher that lets go at once, which is what a real
-/// publisher does: the payload is dropped the moment `publish_shm` returns, and
+/// publisher does: the payload is dropped the moment its put returns, and
 /// zenoh's reader gets to it afterwards.
 ///
 /// THE LIFECYCLE ARM, AND IT WAS A PIN UNTIL R3038. Until then wz's provider
@@ -1082,19 +887,12 @@ async fn wz_shm_payload_held_by_its_owner_reaches_a_zenohd_shm_subscriber() {
 /// descriptor carried is back and the chunk is collected. That decrement is made
 /// by zenoh's `Drop for ShmBufInner` in a process wz does not control.
 // wz-proves: transport-shm wz->zenoh
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test]
 #[ignore = "binary-dep e2e (ZENOHD_SHM=1 build-zenohd.sh: z_sub_shm); Layer Z runs via --ignored"]
-async fn wz_shm_payload_its_owner_let_go_of_at_once_is_still_readable_by_a_zenohd_shm_subscriber() {
-    if zenoh_shm_example_binary("z_sub_shm").is_none() {
-        eprintln!(
-            "SKIP: no z_sub_shm at target/zenohd-shm (run `ZENOHD_SHM=1 scripts/build-zenohd.sh`)"
-        );
-        return;
-    }
+fn wz_shm_payload_its_owner_let_go_of_at_once_is_still_readable_by_a_zenohd_shm_subscriber() {
     let text = "released-payload-from-wz";
     let run =
-        wz_publishes_to_zenoh_subscriber(Owner::LetsGoAtOnce, "demo/example/wz-released", text)
-            .await;
+        wz_publishes_to_zenoh_subscriber(Owner::LetsGoAtOnce, "demo/example/wz-released", text);
     assert!(
         !run.printed.contains("Error receiving SHM buffer"),
         "zenoh's reader refused a buffer its wz owner had let go of, which is the lifecycle defect \
@@ -1142,50 +940,52 @@ fn signal(pid: u32, name: &str) {
 /// here of upstream's own subscriber, with wz's header read beside it for whether wz's own
 /// validator invalidated the chunk during the freeze.
 // wz-proves: transport-shm wz->zenoh
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test]
 #[ignore = "binary-dep e2e (ZENOHD_SHM=1 build-zenohd.sh: z_sub_shm); Layer Z runs via --ignored"]
-async fn wz_shm_payload_sent_to_a_zenohd_subscriber_that_reads_late_is_still_delivered_as_shared_memory(
-) {
-    if zenoh_shm_example_binary("z_sub_shm").is_none() {
-        eprintln!(
-            "SKIP: no z_sub_shm at target/zenohd-shm (run `ZENOHD_SHM=1 scripts/build-zenohd.sh`)"
-        );
-        return;
-    }
+fn wz_shm_payload_sent_to_a_zenohd_subscriber_that_reads_late_is_still_delivered_as_shared_memory()
+{
     let key = "demo/example/wz-late";
     let text = "payload-for-a-reader-that-is-late";
-    let bytes = text.as_bytes().to_vec();
     let (printed, (invalidated_while_frozen, released_after_acknowledgement)) =
         against_z_sub_shm(|session, probe_log, subscriber| {
-            Box::pin(async move {
-                let confirmed_before = tx_handoff_holds();
-                signal(subscriber, "STOP");
-                let mut payload = IssuedBuffer::alloc(bytes.len()).expect("alloc a payload");
-                payload.write(&bytes);
-                let descriptor = payload.descriptor();
-                session
-                    .publish_shm(key, &payload, PublishOptions::put())
-                    .expect("publish_shm");
-                drop(payload);
-                // The freeze is the subject: ten windows of the validator, for which the
-                // reader cannot confirm anything.
-                tokio::time::sleep(10 * VALIDATOR_WINDOW).await;
-                let invalidated = is_invalidated(&descriptor);
-                signal(subscriber, "CONT");
-                let mut probe_log = probe_log;
-                wait_until(|| read_captured(&mut probe_log).contains("Received")).await;
-                // THE OTHER HALF. What wz kept confirmed for the late reader has to be let go of
-                // once the reader has acknowledged: a confirmation that outlived its
-                // acknowledgement would hold the chunk valid for as long as the session lives,
-                // and would go on confirming the slot after the chunk was collected and the slot
-                // given to another. zenoh's receiver lowered the counter when it mapped the chunk,
-                // so the number of chunks wz keeps confirmed comes back
-                // to what it was before the send.
-                let released = wait_until(|| tx_handoff_holds() <= confirmed_before).await;
-                (invalidated, released)
-            })
-        })
-        .await;
+            let provider = ShmProviderBuilder::default_backend(1usize << 16)
+                .wait()
+                .expect("a provider");
+            let confirmed_before = tx_handoff_holds();
+            // The subscriber is matched before it is stopped: a stopped process reads no
+            // declaration either.
+            let publisher = session
+                .declare_publisher(key)
+                .wait()
+                .expect("declares the publisher");
+            assert!(
+                wait_until(|| publisher
+                    .matching_status()
+                    .wait()
+                    .is_ok_and(|status| status.matching())),
+                "the subscriber of {key} never reached the wz session"
+            );
+            signal(subscriber, "STOP");
+            let (payload, descriptor) = in_shm(&provider, text.as_bytes());
+            // The put takes the one holder of the payload: the owner has let go once it returns.
+            publisher.put(payload).wait().expect("puts");
+            // The freeze is the subject: ten windows of the validator, for which the
+            // reader cannot confirm anything.
+            std::thread::sleep(10 * VALIDATOR_WINDOW);
+            let invalidated = is_invalidated(&descriptor);
+            signal(subscriber, "CONT");
+            let mut probe_log = probe_log;
+            wait_until(|| read_captured(&mut probe_log).contains("Received"));
+            // THE OTHER HALF. What wz kept confirmed for the late reader has to be let go of
+            // once the reader has acknowledged: a confirmation that outlived its
+            // acknowledgement would hold the chunk valid for as long as the session lives,
+            // and would go on confirming the slot after the chunk was collected and the slot
+            // given to another. zenoh's receiver lowered the counter when it mapped the chunk,
+            // so the number of chunks wz keeps confirmed comes back
+            // to what it was before the send.
+            let released = wait_until(|| tx_handoff_holds() <= confirmed_before);
+            (invalidated, released)
+        });
     assert!(
         printed.contains(&format!("('{key}': '{text}') {ZENOH_SAW_SHM}")),
         "the subscriber, thawed after a second, was not handed the chunk as shared memory \
@@ -1205,20 +1005,13 @@ async fn wz_shm_payload_sent_to_a_zenohd_subscriber_that_reads_late_is_still_del
 /// for something upstream does not do. It does: every put is delivered as shared memory and the
 /// subscriber never reports a buffer it found invalidated.
 // wz-proves: none -- the control of the late reader leg: upstream's own publisher and subscriber, so the delivery the leg asks of wz is shown to be what a sender that keeps its handoff counters gives
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test]
 #[ignore = "binary-dep e2e (ZENOHD_SHM=1 build-zenohd.sh: z_pub_shm + z_sub_shm); Layer Z runs via --ignored"]
-async fn zenohd_shm_payload_sent_to_a_subscriber_that_reads_late_is_still_delivered_as_shared_memory(
-) {
-    let (Some(z_pub), Some(z_sub)) = (
+fn zenohd_shm_payload_sent_to_a_subscriber_that_reads_late_is_still_delivered_as_shared_memory() {
+    let (z_pub, z_sub) = (
         zenoh_shm_example_binary("z_pub_shm"),
         zenoh_shm_example_binary("z_sub_shm"),
-    ) else {
-        eprintln!(
-            "SKIP: no z_pub_shm or z_sub_shm at target/zenohd-shm \
-             (run `ZENOHD_SHM=1 scripts/build-zenohd.sh`)"
-        );
-        return;
-    };
+    );
     let port = PortReservation::pick();
     let listen_port = port.port();
     let (mut subscriber, mut sub_log) = spawn_zenoh(
@@ -1259,7 +1052,7 @@ async fn zenohd_shm_payload_sent_to_a_subscriber_that_reads_late_is_still_delive
     signal(pid, "STOP");
     // The freeze is the subject, fifteen windows of the validator; `z_pub_shm` puts
     // once a second, so it puts while the subscriber cannot read.
-    tokio::time::sleep(15 * VALIDATOR_WINDOW).await;
+    std::thread::sleep(15 * VALIDATOR_WINDOW);
     let during = read_captured(&mut pub_log).matches("Put SHM Data").count();
     signal(pid, "CONT");
     // The thawed subscriber is read once it has printed a sample for every put made
@@ -1269,8 +1062,7 @@ async fn zenohd_shm_payload_sent_to_a_subscriber_that_reads_late_is_still_delive
             .matches("Received PUT (")
             .count()
             >= during
-    })
-    .await;
+    });
 
     let sub_text = read_captured(&mut sub_log);
     let received = sub_text.matches("Received PUT (").count();
@@ -1322,7 +1114,7 @@ struct PoolRun {
 ///
 /// Legs 2 and 3 publish one payload, which is a pool of one chunk at offset 0, so a wz
 /// that named the wrong offset for the SECOND chunk of a segment would pass both. Here a
-/// provider owns a 4096-byte pool, which its allocator fills with two 1024-byte chunks,
+/// provider owns a pool of one page, which its allocator fills with two chunks of half a page,
 /// and publishes both: zenoh's reader follows each header to the segment and the offset in
 /// it, and `z_sub_shm` must print each chunk's own text as a shared-memory buffer. A wz that
 /// named the same offset for both would make `z_sub_shm` print the first chunk's text for the
@@ -1335,16 +1127,12 @@ struct PoolRun {
 /// A collection then takes both home, and the pool serves two chunks again, which is the
 /// reuse a pool exists for.
 // wz-proves: transport-shm wz->zenoh
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test]
 #[ignore = "binary-dep e2e (ZENOHD_SHM=1 build-zenohd.sh: z_sub_shm); Layer Z runs via --ignored"]
-async fn wz_shm_pool_chunks_at_two_offsets_reach_a_zenohd_shm_subscriber_and_the_pool_is_reused() {
-    if zenoh_shm_example_binary("z_sub_shm").is_none() {
-        eprintln!(
-            "SKIP: no z_sub_shm at target/zenohd-shm (run `ZENOHD_SHM=1 scripts/build-zenohd.sh`)"
-        );
-        return;
-    }
-    const CHUNK: usize = 1024;
+fn wz_shm_pool_chunks_at_two_offsets_reach_a_zenohd_shm_subscriber_and_the_pool_is_reused() {
+    // Half of the page the pool's one segment is: the largest-fit backend keeps no
+    // bookkeeping in the segment, so two chunks fill it and a third finds no room.
+    const CHUNK: usize = 2048;
     // Two texts of a chunk each, different in every sixteenth byte, so a reader that took
     // the wrong offset cannot print the right text.
     let texts = [
@@ -1352,70 +1140,53 @@ async fn wz_shm_pool_chunks_at_two_offsets_reach_a_zenohd_shm_subscriber_and_the
         "pool-chunk-0002!".repeat(CHUNK / 16),
     ];
     assert!(texts.iter().all(|text| text.len() == CHUNK));
-    // Eight-byte alignment, as the power of two.
-    let eight = 3;
-    let sent_texts = texts.clone();
     let (printed, run) = against_z_sub_shm(|session, probe_log, _subscriber| {
-        Box::pin(async move {
-            let provider = posix_pool(4096, eight).expect("a pool");
-            let mut descriptors = Vec::new();
-            for (i, text) in sent_texts.iter().enumerate() {
-                let mut payload =
-                    IssuedBuffer::alloc_from(&provider, CHUNK, eight).expect("a chunk of the pool");
-                payload.write(text.as_bytes());
-                descriptors.push(payload.descriptor());
-                session
-                    .publish_shm(
-                        &format!("demo/example/wz-pool-{i}"),
-                        &payload,
-                        PublishOptions::put(),
-                    )
-                    .expect("publish_shm");
-                // The owner lets go at once, as a real publisher does.
-                drop(payload);
-            }
-            let positions: Vec<(u32, u32)> = descriptors
+        let backend = PosixShmProviderBackendBinaryHeap::builder(2 * CHUNK)
+            .wait()
+            .expect("a pool");
+        let provider = ShmProviderBuilder::backend(backend).wait();
+        let mut descriptors = Vec::new();
+        for (i, text) in texts.iter().enumerate() {
+            let (payload, descriptor) = in_shm(&provider, text.as_bytes());
+            descriptors.push(descriptor);
+            // The put takes the one holder: the owner lets go at once, as a real publisher does.
+            put_once_matched(session, &format!("demo/example/wz-pool-{i}"), payload);
+        }
+        let positions: Vec<(u32, u32)> = descriptors
+            .iter()
+            .map(|d| chunk_position(d).expect("a header for a live chunk"))
+            .collect();
+        let mut probe_log = probe_log;
+        wait_until(|| read_captured(&mut probe_log).matches("wz-pool-").count() >= 2);
+        // zenoh's subscriber drops each sample after printing it, which gives back
+        // the reference its descriptor carried: wait until wz's own headers read both
+        // at zero, which is nothing collected yet.
+        let zenoh_released_both = wait_until(|| {
+            descriptors
                 .iter()
-                .map(|d| chunk_position(d).expect("a header for a live chunk"))
-                .collect();
-            let mut probe_log = probe_log;
-            wait_until(|| read_captured(&mut probe_log).matches("wz-pool-").count() >= 2).await;
-            // zenoh's subscriber drops each sample after printing it, which gives back
-            // the reference its descriptor carried: wait until wz's own headers read both
-            // at zero, which is nothing collected yet.
-            let zenoh_released_both = wait_until(|| {
-                descriptors
-                    .iter()
-                    .all(|d| reference_state(d) == Some(ReferenceState::Held(0)))
-            })
-            .await;
-            // Released and not collected: the pool must still be full.
-            let full_after_release_before_collect =
-                IssuedBuffer::alloc_from(&provider, CHUNK, eight).is_err();
-            // Collect until both chunks are home.
-            let mut largest_collected = 0;
-            let descriptors_stale = wait_until(|| {
-                largest_collected = largest_collected.max(provider.garbage_collect());
-                descriptors
-                    .iter()
-                    .all(|d| reference_state(d) == Some(ReferenceState::Reclaimed))
-            })
-            .await;
-            let again: Vec<_> = (0..2)
-                .map(|_| IssuedBuffer::alloc_from(&provider, CHUNK, eight))
-                .collect();
-            let pool_reusable = again.iter().all(Result::is_ok);
-            PoolRun {
-                positions,
-                full_after_release_before_collect,
-                zenoh_released_both,
-                largest_collected,
-                pool_reusable,
-                descriptors_stale,
-            }
-        })
-    })
-    .await;
+                .all(|d| reference_state(d) == Some(ReferenceState::Held(0)))
+        });
+        // Released and not collected: the pool must still be full.
+        let full_after_release_before_collect = provider.alloc(CHUNK).wait().is_err();
+        // Collect until both chunks are home.
+        let mut largest_collected = 0;
+        let descriptors_stale = wait_until(|| {
+            largest_collected = largest_collected.max(provider.garbage_collect());
+            descriptors
+                .iter()
+                .all(|d| reference_state(d) == Some(ReferenceState::Reclaimed))
+        });
+        let again: Vec<_> = (0..2).map(|_| provider.alloc(CHUNK).wait()).collect();
+        let pool_reusable = again.iter().all(Result::is_ok);
+        PoolRun {
+            positions,
+            full_after_release_before_collect,
+            zenoh_released_both,
+            largest_collected,
+            pool_reusable,
+            descriptors_stale,
+        }
+    });
 
     for (i, text) in texts.iter().enumerate() {
         assert!(

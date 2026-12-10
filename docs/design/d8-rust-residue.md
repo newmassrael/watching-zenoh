@@ -79,7 +79,7 @@ Where the api's 5,114 bytes sit, by owner (250 owner lines in all, 20 bytes each
 | `wz-session-core/src/bounded.rs` | 421 | a bounded table's row by slot, inlined into every table's caller (`admit_to`, `FacesMark`, `Onward`) |
 | `wz-session-core/src/get_legs.rs` | 409 | a get's leg chain walked by `self.legs.get(at as usize)` per hop |
 | `wz-session-core/src/reassembly_dispatch.rs` | 365 | the reassembly slots by index |
-| `wz-capi-port/src/ext_listeners.rs` | 274 | `row_at`: a row in the inline part or in a block, by index |
+| `wz-session-core/src/ext_listeners.rs` | 274 | `row_at`: a row in the inline part or in a block, by index |
 | `wz-session-core/src/reply_stage.rs` | 224 | the staged replies by row |
 | `wz-session-core/src/face_table.rs`, `face.rs` | 388 | a face by its id, the link texts |
 | `wz-ext-pubsub/src/advanced_subscriber/state/sources.rs` | 189 | `slot_of` finds a slot, then `rows.get_mut(slot)` looks it up again |

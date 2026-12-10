@@ -1,60 +1,50 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
-//! R3 acceptance gate for the §5.27 api-compat-pico QUERYABLE (responder) half.
+//! The QUERYABLE (responder) half of the pico ABI, answered over the wire.
 //!
 //! Drives the exported `z_declare_queryable` / `z_query_reply` C ABI against a
-//! **wz-native querier** over loopback TCP: the C session listens and declares
-//! the queryable, a plain `wz_runtime_tokio::Session` dials it and issues a real
-//! wire `Request(Query)`, and the test asserts the reply the C callback produced
-//! comes back to that querier.
+//! second session that asks with `z_get`: the listener declares the queryable, the
+//! dialer issues a wire `Request(Query)`, and the test asserts the reply the
+//! queryable's callback produced comes back to the dialer's reply closure
+//! (`Request(Query)` -> C handler -> `Response(Reply)`).
 //!
-//! Why a native querier rather than a second C session: this round builds the
-//! responder half, so a C-to-C test would have no `z_get` to ask with. Reaching
-//! for the native side is not a workaround — it is the stronger proof. It
-//! exercises the actual wire (`Request(Query)` → C handler → `Response(Reply)`)
-//! and pins the C queryable against wz's own querier rather than against another
-//! copy of this crate's marshalling, so a bug symmetric across the C ABI cannot
-//! hide. The C-to-C `z_get` path is the sibling round's gate.
+//! The sessions are sessions of the simulated world (`crate::world`) over streams of the
+//! program's transport (`crate::streams`): every wait is a count of turns, so the outcome is the
+//! same on every host.
 
+// The sessions are driven by the program on its own time over the program's transport.
 #![cfg(all(
-    feature = "engine-tokio",
     feature = "peer",
     feature = "query",
-    feature = "queryable"
+    feature = "queryable",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
 ))]
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use wz_capi_pico::{
-    z_bytes_copy_from_str, z_bytes_move, z_close, z_closure_query, z_closure_query_move,
-    z_config_default, z_config_loan_mut, z_config_move, z_declare_queryable, z_loaned_query_t,
-    z_open, z_owned_closure_query_t, z_owned_config_t, z_owned_queryable_t, z_owned_session_t,
+    z_bytes_copy_from_str, z_bytes_move, z_closure_query, z_closure_query_move, z_closure_reply,
+    z_closure_reply_move, z_config_default, z_declare_queryable, z_get, z_loaned_query_t,
+    z_loaned_reply_t, z_owned_closure_query_t, z_owned_config_t, z_owned_queryable_t,
     z_query_keyexpr, z_query_reply, z_queryable_move, z_queryable_options_default,
-    z_queryable_options_t, z_session_drop, z_session_loan, z_session_loan_mut, z_session_move,
-    z_undeclare_queryable, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t,
-    zp_config_insert, Z_CONFIG_LISTEN_KEY, Z_OK,
+    z_queryable_options_t, z_reply_is_ok, z_reply_ok, z_sample_payload, z_session_loan,
+    z_undeclare_queryable, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, Z_OK,
 };
 
-use wz_capi_core::runtime::observer::ApplicationLayerObserver;
-use wz_capi_core::runtime::reply_sink::ReplyRef;
-use wz_capi_core::runtime::runtime_impl::TokioTime;
-use wz_capi_core::runtime::session::{QueryOptions, TokioSession};
-use wz_capi_core::runtime::session_glue::{
-    drive_session_until_terminal, IterationEvent, SessionInitParams, SessionTimeouts, SigningKey,
-    WhatAmI,
-};
-use wz_capi_core::runtime::session_open::{
-    dial_endpoint, initiate_and_open_session, DialConfig, OpenedSessionParts, DEFAULT_OPEN_TICK_MS,
-};
-use wz_capi_core::runtime::sync::PlainMutex as WzMutex;
+use crate::streams::Streams;
+use crate::world::World;
 
 const KEYEXPR: &str = "demo/q";
 const ANSWER: &str = "answer-from-c-queryable";
+
+/// World time past a declaration by which the other session holds it: a few turns.
+const DECLARED_MS: u64 = 100;
 
 /// Queryable options as a C program fills them: defaulted, then `complete` set.
 /// The default writes the fields only some builds have (`allowed_origin`).
@@ -71,7 +61,7 @@ struct QCtx {
 }
 
 /// The C queryable callback: read the query's keyexpr the pico way and reply.
-/// Runs on the C session's drive thread.
+/// Runs in the listener's step.
 unsafe extern "C" fn on_query(query: *const z_loaned_query_t, ctx: *mut c_void) {
     let ctx = &*(ctx as *const QCtx);
 
@@ -97,171 +87,107 @@ unsafe extern "C" fn on_query_drop(ctx: *mut c_void) {
     drop(Box::from_raw(ctx as *const QCtx as *mut QCtx));
 }
 
-use wz_runtime_tokio_test_support::free_port;
+/// A config at its defaults.
+unsafe fn config() -> z_owned_config_t {
+    let mut cfg: z_owned_config_t = std::mem::zeroed();
+    assert_eq!(z_config_default(&mut cfg), Z_OK);
+    cfg
+}
 
-fn init_params(whatami: WhatAmI) -> SessionInitParams {
-    let mut zid = [0u8; 16];
-    getrandom::getrandom(&mut zid).expect("OS entropy");
-    SessionInitParams {
-        whatami,
-        zid: zid.into(),
-        seq_num_res: wz_session_core::policy::SnResolution::Bits32,
-        req_id_res: 2,
-        batch_size: 65535,
-        lease_ms: 10_000,
-        keep_alive: wz_capi_core::runtime::session_glue::KeepAliveConf::default(),
-        initial_sn: 0,
-        cookie: Vec::new(),
-        tx_queue: wz_capi_core::runtime::session_glue::TxQueueConf::of_snapshot(
-            &wz_session_core::policy::SessionPolicy::defaults(),
-            &wz_session_core::limits::SessionLimits::BUILD,
-        ),
-        link_rx: wz_capi_core::runtime::session_glue::LinkRxConf::default(),
-        policy: wz_session_core::policy::SessionPolicy::defaults(),
-        limits: wz_session_core::limits::SessionLimits::BUILD,
-        cookie_signing_key: SigningKey::new(vec![0xAB; 32]).expect("32-byte key").into(),
-        region: None,
-        key_gate: wz_session_core::session_init_params::OutboundKeyGate::Canon,
+/// The replies a get of the dialer was answered with, each payload as text.
+type Replies = Arc<Mutex<Vec<String>>>;
+
+/// What the dialer's get was told: its replies, and whether it has ended.
+struct Asked {
+    replies: Replies,
+    ended: AtomicBool,
+}
+
+/// The dialer's reply callback: keep each OK reply's payload.
+unsafe extern "C" fn on_reply(reply: *mut z_loaned_reply_t, ctx: *mut c_void) {
+    let got = &(*(ctx as *const Asked)).replies;
+    if !z_reply_is_ok(reply) {
+        return;
+    }
+    let payload = z_sample_payload(z_reply_ok(reply));
+    let mut slice: wz_capi_pico::z_owned_slice_t = std::mem::zeroed();
+    if wz_capi_pico::z_bytes_to_slice(payload, &mut slice) == Z_OK {
+        let loaned = wz_capi_pico::z_slice_loan(&slice);
+        let data = wz_capi_pico::z_slice_data(loaned);
+        let len = wz_capi_pico::z_slice_len(loaned);
+        if !data.is_null() {
+            let text = String::from_utf8_lossy(std::slice::from_raw_parts(data, len));
+            got.lock().unwrap().push(text.into_owned());
+        }
+        wz_capi_pico::z_slice_drop(wz_capi_pico::z_slice_move(&mut slice));
     }
 }
 
-/// A wz-native dialing session that issues one query and reports the replies it
-/// received. Mirrors `session.rs`'s `drive_dial` — the same open → drive →
-/// dispatch bridge, but staying on the Rust side so the C queryable is pinned
-/// against wz's own querier.
-fn native_querier(endpoint: String, replies_tx: mpsc::Sender<Vec<String>>) {
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .expect("runtime");
-    rt.block_on(async move {
-        let clock = TokioTime::new();
-        let dialed = dial_endpoint(&endpoint, &DialConfig::default())
-            .await
-            .expect("dial the C listener");
-        let opened = initiate_and_open_session(
-            dialed,
-            init_params(WhatAmI::Client),
-            clock,
-            None,
-            DEFAULT_OPEN_TICK_MS,
-        )
-        .await
-        .expect("handshake with the C listener");
-        // R2455 — dismantling an `OpenedSession` goes through `into_parts`.
-        let OpenedSessionParts {
-            mut engine,
-            actions,
-            inbound,
-            writer_handle,
-            ..
-        } = opened.into_parts();
+/// The end of the dialer's get: the reply closure's drop.
+unsafe extern "C" fn on_reply_end(ctx: *mut c_void) {
+    (*(ctx as *const Asked)).ended.store(true, Ordering::SeqCst);
+}
 
-        let observer = Arc::new(WzMutex::new(ApplicationLayerObserver::new()));
-        let session = TokioSession::new(actions.clone(), observer, Arc::new(clock));
-
-        let got: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-        let got_cb = got.clone();
-
-        let mut driver = inbound;
-        let timeouts = SessionTimeouts::spec_defaults();
-        let dispatch_session = session.clone();
-        let mut dispatch =
-            |event: IterationEvent<'_, '_>| dispatch_session.dispatch_iteration_event(event);
-
-        // Query UNTIL a reply arrives, bounded — the convergence pattern the
-        // sibling `pubsub_roundtrip.rs` uses and documents ("the acceptor
-        // republishes until the subscriber's declaration has propagated").
-        //
-        // This is NOT a retry-pass papering over flakiness: the wait is for the
-        // C side's queryable DECLARATION to reach this peer, and a get is
-        // idempotent, so re-asking is how a querier converges on a declaration
-        // it cannot observe directly. A single query after a fixed sleep would
-        // instead be a bet on scheduler latency — it would answer Final with
-        // zero replies if the declare had not landed, and this repo's rule is
-        // that no test may be flaky by construction. The bound makes a genuine
-        // failure fail fast rather than hang.
-        let query_session = session.clone();
-        let got_poll = got.clone();
-        let issued = tokio::spawn(async move {
-            for _ in 0..50 {
-                if !got_poll.lock().unwrap().is_empty() {
-                    return;
-                }
-                let got_cb = got_cb.clone();
-                let _ = query_session.query(
-                    KEYEXPR,
-                    QueryOptions::default().with_timeout_ms(3_000),
-                    move |reply: &ReplyRef<'_>| {
-                        got_cb
-                            .lock()
-                            .unwrap()
-                            .push(String::from_utf8_lossy(reply.payload).into_owned());
-                    },
-                    |_rid| {},
-                );
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
+/// The dialer: a session of `world` that dials the listener and, once the queryable's
+/// declaration has crossed its link, asks `KEYEXPR` once; the replies the get was answered
+/// with by its end.
+fn dialing_querier(world: &World, streams: &Arc<Streams>) -> Vec<String> {
+    let asked = Asked {
+        replies: Arc::new(Mutex::new(Vec::new())),
+        ended: AtomicBool::new(false),
+    };
+    // SAFETY: each call is handed what the C API asks of it; the reply context outlives the
+    // get, which has ended before it is read.
+    unsafe {
+        let session = streams.open_dialling(world, &mut config());
+        world.until("the dialer's link to come up", || {
+            world.faces_up(&session) > 0
         });
-
-        // Pump the link until the reply has arrived (bounded, so a genuine
-        // failure fails fast rather than hanging).
-        let pump = async {
-            drive_session_until_terminal(
-                &mut driver,
-                &actions,
-                &mut engine,
-                None,
-                &clock,
-                &timeouts,
-                &mut dispatch,
-            )
-            .await
-        };
-        // The convergence task returns as soon as a reply has landed (the pump
-        // is what lands it), so racing it makes the test finish on success
-        // rather than always burning the timeout. The sleep is the fail-fast
-        // bound for the case where no reply ever arrives.
-        tokio::select! {
-            _ = pump => {}
-            _ = issued => {}
-            _ = tokio::time::sleep(Duration::from_secs(10)) => {}
-        }
-        let _ = replies_tx.send(got.lock().unwrap().clone());
-        drop(writer_handle);
-    });
+        // A get asked before the queryable's declaration has arrived ends with nothing.
+        world.for_ms(DECLARED_MS);
+        let ke_str = std::ffi::CString::new(KEYEXPR).unwrap();
+        let mut ke: z_view_keyexpr_t = std::mem::zeroed();
+        assert_eq!(z_view_keyexpr_from_str(&mut ke, ke_str.as_ptr()), Z_OK);
+        let mut closure = std::mem::zeroed();
+        assert_eq!(
+            z_closure_reply(
+                &mut closure,
+                Some(on_reply),
+                Some(on_reply_end),
+                &asked as *const Asked as *mut c_void
+            ),
+            Z_OK
+        );
+        assert_eq!(
+            z_get(
+                z_session_loan(&*session),
+                z_view_keyexpr_loan(&ke),
+                std::ptr::null(),
+                z_closure_reply_move(&mut closure),
+                std::ptr::null_mut(),
+            ),
+            Z_OK
+        );
+        world.until("the get to end", || asked.ended.load(Ordering::SeqCst));
+        world.close(session);
+    }
+    let replies = asked.replies.lock().unwrap().clone();
+    replies
 }
 
 #[test]
-fn c_queryable_answers_a_native_wz_querier_over_loopback_tcp() {
+fn c_queryable_answers_a_dialing_querier() {
     let _program = crate::programs::admit();
-    let port = free_port();
-    let listen = std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
-    let endpoint = format!("tcp/127.0.0.1:{port}");
+    let world = World::new();
+    let streams = Streams::new();
 
     let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let seen_c = seen.clone();
 
     unsafe {
         // --- the C session: listen + declare the queryable -------------------
-        let mut cfg: z_owned_config_t = std::mem::zeroed();
-        assert_eq!(z_config_default(&mut cfg), Z_OK);
-        assert_eq!(
-            zp_config_insert(
-                z_config_loan_mut(&mut cfg),
-                Z_CONFIG_LISTEN_KEY,
-                listen.as_ptr()
-            ),
-            Z_OK
-        );
-        let mut zs: z_owned_session_t = std::mem::zeroed();
-        // `z_open(listen)` binds and returns with zero peers (R2), so the
-        // endpoint is live before the querier dials — no bind race.
-        assert_eq!(
-            z_open(&mut zs, z_config_move(&mut cfg), std::ptr::null()),
-            Z_OK
-        );
+        // A listener's open returns with zero peers, so it listens before the querier dials.
+        let mut zs = streams.open_listening(&world, &mut config());
 
         let ctx = Box::into_raw(Box::new(QCtx { seen: seen_c })) as *mut c_void;
         let mut closure: z_owned_closure_query_t = std::mem::zeroed();
@@ -276,11 +202,11 @@ fn c_queryable_answers_a_native_wz_querier_over_loopback_tcp() {
 
         let mut qbl: z_owned_queryable_t = std::mem::zeroed();
         let opts = queryable_options(true);
-        // Declared BEFORE any peer connects — the SSOT replays it onto the
-        // face as it comes up (pico's declare-before-peer).
+        // Declared BEFORE any peer connects: the session tells it to each face
+        // as it comes up (pico's declare-before-peer).
         assert_eq!(
             z_declare_queryable(
-                z_session_loan(&zs),
+                z_session_loan(&*zs),
                 &mut qbl,
                 z_view_keyexpr_loan(&ke),
                 z_closure_query_move(&mut closure),
@@ -289,36 +215,25 @@ fn c_queryable_answers_a_native_wz_querier_over_loopback_tcp() {
             Z_OK
         );
 
-        // --- the wz-native querier ------------------------------------------
-        let (tx, rx) = mpsc::channel();
-        let querier = std::thread::spawn(move || native_querier(endpoint, tx));
+        // --- the dialing querier --------------------------------------------
+        let replies = dialing_querier(&world, &streams);
 
-        let replies = rx
-            .recv_timeout(Duration::from_secs(15))
-            .expect("the native querier must report back");
-        let _ = querier.join();
-
-        // Convergence may land more than one query before the first reply is
-        // observed, so the gate is "every reply is the C queryable's answer",
-        // not an exact count — counting would re-introduce the timing bet the
-        // convergence loop exists to remove.
-        assert!(
-            !replies.is_empty(),
-            "the wz querier must receive the C queryable's reply"
+        // One get to one queryable: one reply, the one the C queryable emitted.
+        assert_eq!(
+            replies,
+            [ANSWER],
+            "the dialer receives the C queryable's reply"
         );
-        assert!(
-            replies.iter().all(|reply| reply == ANSWER),
-            "every reply must be the one the C queryable emitted, got {replies:?}"
-        );
-        assert!(
-            !seen.lock().unwrap().is_empty(),
-            "the C query callback must have fired"
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [ANSWER],
+            "the C query callback fired once"
         );
 
         // --- teardown --------------------------------------------------------
         assert_eq!(z_undeclare_queryable(z_queryable_move(&mut qbl)), Z_OK);
-        assert_eq!(z_close(z_session_loan_mut(&mut zs), std::ptr::null()), Z_OK);
-        z_session_drop(z_session_move(&mut zs));
+        assert_eq!(world.close_keeping(&mut zs), Z_OK);
+        World::release(zs);
     }
 }
 
@@ -341,30 +256,16 @@ unsafe extern "C" fn counting_on_drop(ctx: *mut c_void) {
 /// holds the LAST reference, so the drop runs from `undeclare_queryable`'s
 /// entry removal rather than from a face's queryable teardown. Getting that
 /// wrong leaks the context (drop never runs) or double-frees it (drop runs per
-/// face AND per entry). No networking needed beyond the bind.
+/// face AND per entry). No peer is needed beyond the listener.
 #[test]
 fn c_query_closure_drop_runs_exactly_once() {
     let _program = crate::programs::admit();
-    let port = free_port();
-    let listen = std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+    let world = World::new();
+    let streams = Streams::new();
     let drops = Arc::new(AtomicUsize::new(0));
 
     unsafe {
-        let mut cfg: z_owned_config_t = std::mem::zeroed();
-        assert_eq!(z_config_default(&mut cfg), Z_OK);
-        assert_eq!(
-            zp_config_insert(
-                z_config_loan_mut(&mut cfg),
-                Z_CONFIG_LISTEN_KEY,
-                listen.as_ptr()
-            ),
-            Z_OK
-        );
-        let mut zs: z_owned_session_t = std::mem::zeroed();
-        assert_eq!(
-            z_open(&mut zs, z_config_move(&mut cfg), std::ptr::null()),
-            Z_OK
-        );
+        let mut zs = streams.open_listening(&world, &mut config());
 
         let ctx = Box::into_raw(Box::new(DropCtx {
             drops: drops.clone(),
@@ -388,7 +289,7 @@ fn c_query_closure_drop_runs_exactly_once() {
         let opts = queryable_options(false);
         assert_eq!(
             z_declare_queryable(
-                z_session_loan(&zs),
+                z_session_loan(&*zs),
                 &mut qbl,
                 z_view_keyexpr_loan(&ke),
                 z_closure_query_move(&mut closure),
@@ -422,8 +323,8 @@ fn c_query_closure_drop_runs_exactly_once() {
             "a second undeclare must not re-run the C drop"
         );
 
-        assert_eq!(z_close(z_session_loan_mut(&mut zs), std::ptr::null()), Z_OK);
-        z_session_drop(z_session_move(&mut zs));
+        assert_eq!(world.close_keeping(&mut zs), Z_OK);
+        World::release(zs);
         assert_eq!(
             drops.load(Ordering::SeqCst),
             1,

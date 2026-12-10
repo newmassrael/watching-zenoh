@@ -1258,6 +1258,36 @@ R6(l) ==
 
 RefInv == \A l \in Links : R1(l) /\ R2(l) /\ R3(l) /\ R4(l) /\ R5(l) /\ R6(l)
 
+\* IndInv and RefInv with every count bounded, for Apalache, whose solver needs a finite set where
+\* TypeOK says Nat; TypeOKBounded implies TypeOK. The judge checks it inductive at the constants of
+\* each AppTransport_inductive*.cfg (models.json, "inductive").
+TypeOKBounded ==
+    /\ m \in [Links -> Machine]
+    /\ released \in [Links -> BOOLEAN] /\ freed \in [Links -> BOOLEAN]
+    /\ closeDue \in [Links -> BOOLEAN] /\ drainDue \in [Links -> BOOLEAN]
+    /\ sending \in [Links -> BOOLEAN] /\ writables \in [Links -> 0..(WrapAt - 1)]
+    /\ sinceBegin \in [Links -> BOOLEAN]
+    /\ calls \in [Links -> 0..2]
+    /\ openOut \in [Links -> BOOLEAN] /\ closeOut \in [Links -> BOOLEAN]
+    /\ drainOut \in [Links -> BOOLEAN] /\ tcalls \in [Links -> 0..2]
+    /\ openCalled \in [Links -> BOOLEAN] /\ closeCalls \in [Links -> 0..2]
+    /\ openAns \in [Links -> {"none", "up", "pending", "refused"}]
+    /\ hostPh \in {"idle", "close", "drained"} /\ hostL \in Links \cup {NoLink}
+    /\ wanted \in [Links -> 0..MaxOut] /\ off \in [Links -> 0..MaxOut]
+    /\ offEnd \in [Links -> 0..MaxOut]
+    /\ tk \in [Writers -> Ticket]
+    /\ taken \in [Links -> 0..MaxOut] /\ blocks \in [Links -> 0..MaxBlocks]
+    /\ owesWritable \in [Links -> BOOLEAN] /\ spurious \in [Links -> 0..MaxSpurious]
+    /\ pendingOpen \in [Links -> BOOLEAN]
+    /\ blockedAns \in [Links -> BOOLEAN] /\ writableSince \in [Links -> BOOLEAN]
+    /\ fatal \in [Links -> BOOLEAN]
+    /\ handed \in [Links -> 0..MaxIn] /\ read \in [Links -> 0..MaxIn]
+    /\ refusedFull \in [Links -> BOOLEAN] /\ waitsDrained \in [Links -> BOOLEAN]
+    /\ given \in [Links -> 0..MaxIn]
+    /\ waiting \in [Links -> BOOLEAN] /\ lent \in [Links -> BOOLEAN]
+
+IndInvBounded == TypeOKBounded /\ IndRest /\ RefInv
+
 (***************************************************************************)
 (* The promise                                                             *)
 (***************************************************************************)
@@ -1300,4 +1330,41 @@ S == INSTANCE AppTransportService WITH
         refusedFull <- refusedFull, drainOwed <- AbsDrainOwed, pending <- waiting
 
 Refines == S!Spec
+
+(***************************************************************************)
+(* Mutants. Each is a step that a configuration which must fail puts in    *)
+(* place of one of this module's (TLC's "<-"), declared there "against"    *)
+(* it; no step here reads one.                                             *)
+(***************************************************************************)
+\* For HostTakeClose: next_due hands a close out and leaves it due, so it is handed out again.
+HostTakeCloseKeepsDue(l) ==
+    /\ hostPh = "idle" /\ closeDue[l] /\ MayCall(l)
+    /\ hostPh' = "close" /\ hostL' = l
+    /\ tcalls' = [tcalls EXCEPT ![l] = @ + 1]
+    /\ freed' = [freed EXCEPT ![l] = @ \/ Done(l, m[l], released[l], closeDue[l], drainDue[l],
+                                                 "close", l, tcalls[l] + 1)]
+    /\ UNCHANGED <<m, released, closeDue, drainDue, sending, writables, sinceBegin>>
+    /\ UNCHANGED <<calls, openOut, closeOut, drainOut, openCalled, closeCalls, openAns>>
+    /\ UNCHANGED <<wanted, off, offEnd, tk, taken, blocks, owesWritable, spurious, pendingOpen,
+                      blockedAns, writableSince, fatal, handed, read, refusedFull, waitsDrained,
+                      given>>
+    /\ UNCHANGED <<waiting, lent>>
+
+\* For Writable: the counter of writables wraps one past its modulus.
+WritableOverWrap(l) ==
+    /\ Held(l) /\ m[l] # "Closed"
+    /\ owesWritable[l] \/ spurious[l] < MaxSpurious
+    /\ owesWritable' = [owesWritable EXCEPT ![l] = FALSE]
+    /\ spurious' = IF owesWritable[l] THEN spurious ELSE [spurious EXCEPT ![l] = @ + 1]
+    /\ writables' = [writables EXCEPT ![l] = (@ + 1) % (WrapAt + 1)]
+    /\ sinceBegin' = [sinceBegin EXCEPT ![l] = TRUE]
+    /\ writableSince' = [writableSince EXCEPT ![l] = TRUE]
+    /\ m' = IF m[l] = "Blocked" THEN [m EXCEPT ![l] = "Open"] ELSE m
+    /\ UNCHANGED <<released, freed, closeDue, drainDue, sending>>
+    /\ UNCHANGED <<taken, blocks, pendingOpen, blockedAns, fatal>>
+    /\ UNCHANGED <<calls, openOut, closeOut, drainOut, tcalls, openCalled, closeCalls, openAns,
+                      hostPh, hostL, wanted, off, offEnd, tk, handed, read, refusedFull,
+                      waitsDrained, given>>
+    /\ UNCHANGED <<waiting, lent>>
+
 ====

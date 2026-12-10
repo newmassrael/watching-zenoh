@@ -1,0 +1,10 @@
+# The release of the Arm GNU Toolchain and the SHA-256 of each of its archives, as SCE's installer
+# pins them (vendor/sce/scripts/install_arm_gnu_toolchain.sh), copied for [tools.arm-gnu-toolchain]
+# of bx.toml, which reads a version from a file of this repository alone, and sourced by
+# scripts/install-arm-gnu-toolchain.sh, which installs from it. Layer C0 holds each
+# value to the installer's (scripts/lib/sce_pin_copies.py --check); move both with the SCE pin.
+ARM_GNU_TOOLCHAIN_REV="13.2.rel1"
+ARM_GNU_TOOLCHAIN_SHA256=(
+    "arm-gnu-toolchain-13.2.rel1-x86_64-arm-none-eabi.tar.xz 6cd1bbc1d9ae57312bcd169ae283153a9572bd6a8e4eeae2fedfbc33b115fdbb"
+    "arm-gnu-toolchain-13.2.rel1-aarch64-arm-none-eabi.tar.xz 8fd8b4a0a8d44ab2e195ccfbeef42223dfb3ede29d80f14dcf2183c34b8d199a"
+)

@@ -12,6 +12,8 @@
 //!   (`os::ThreadSet`), marked without thread-local storage.
 //! - [`tls_material`]: the TLS material an open carries, resolved to PEM bytes, which both engines
 //!   build their channels from.
+//! - [`caller_span`]: the tracing span of the code that opens or closes a session, carried across
+//!   the threads and onto the tasks an engine does that work on (`tracing-instrument`).
 //!
 //! It names no session and no engine: the session core, the engine port, the engines and the C
 //! ABIs are built on it, and it is built on none of them.
@@ -36,6 +38,7 @@
 
 extern crate alloc;
 
+pub mod caller_span;
 pub mod os;
 pub mod sync;
 pub mod tls_material;

@@ -29,7 +29,7 @@ and a link. What is still a second form, read on the lane tip `b64939998d` and o
 | the open | `place_link_session` in the row's slot | `join_group`/`group_joining`/`GroupFace::made`, the arena's second table (`lay_group_rows`) | `engine.rs` @ `fn join_group(`; `arena.rs` @ `fn lay_group_rows(` |
 | a frame's gate | `admit_head_in_place` over the link's `PeerRx` | `ingest_frame_by_src_qos` / `ingest_fragment_by_src_qos` over the member's `PeerRx` | `crates/wz-session-core/src/drive.rs`, `multicast_dispatch.rs` |
 
-The Windows multicast lane read the cost of the third and fourth rows (`docs/win-budget/ir-multicast.md`
+The Windows multicast lane read the cost of the third and fourth rows (`docs/size/win-budget/ir-multicast.md`
 7.12 on `win-mc-1129`): a put sends to each group with the session held, so the host's looped-back
 datagram woke the read thread while the publisher still held the lock; its R1 to R3 took the read's
 take of the session off an own datagram, and left the send under the lock, because the group's whole
@@ -87,7 +87,7 @@ that each join reaches by a handle counting nothing (`PaceRef`), no `Rc`. Each p
 |---|---|---|---|
 | a publish's group leg | every group under the deciding take of the session (`put_on_groups`) | the row's leg as a face's: `Held::Alone` on the group row, the session let go of first (`put_leg`'s path); `put_on_groups`, `publish_to_groups` and `GROUPS_LEG` go | send place alone |
 | an operation (announce, retract, a filter's Interest, an ask) | the group's leg under the session's lock | the operation's hold of every face's place (`FacesMark`, `Held::Every`) takes the group row's too, before the session's lock; a send to a row the hold does not keep is a try (`send_through`) | send places, then the session |
-| a reply the step answers a member with (a query's reply, an Interest's declarations, a keyexpr ask's answer) | the stage, at once, under the session's lock | written into the row's reply queue (read half, the `MAX_MULTICAST_REPLIES` quota it has today) under the session's lock; the step, with the session let go of and no hand-out running, waits for the row's place and writes the queue out, at each frame's end (the drain MC5d moved there) and before its read slot is let go of. A reply is never dropped because its group's place is contended; one past the quota is dropped and counted, as today | read slot, then send place (waited for) |
+| a reply the step answers a member with (a query's reply, an Interest's declarations, a keyexpr ask's answer) | the stage, at once, under the session's lock | offered at once under the session's lock, never queued (G7): an Interest's answer the socket refuses stops there, with no Final, and is owed whole in the row's cells (one owed ask a row), written again whole by the walk after the turn, Final last; a second Interest that comes while one is owed, with the owed one still refused, is answered with nothing and counted as a dropped reply; a query's Final stays in its query's row, as a link's does, and the walk after the turn sends it under the row's place, which it waits for | read slot, then send place (waited for), then the session |
 | the JOIN beacon, `offer_held`, the keep-alive | the step under the session's lock | the read at the row's due, the session not taken: the place waited for, the JOIN written, the place let go of | read slot, then send place |
 | the batch window | `batch_groups` under the session's lock | `batch_all`'s walk of every face's place reaches the group row; `batch_groups` goes | send place alone |
 | the stats readers (`group_congestion_drops`, the transport counters) | under the session's lock | the counters are words of the session's lock kind (an atomic where each value has a lock), read with no place | none |
@@ -157,7 +157,11 @@ held by the `RowKind` column being absent without `group`.
 | **G4** | one wait and one read (MC7, B3), on the read's one seat (U4's one reader, which deletes `KeptWaits`, `quiet_pass`, `pass_on_kept`): the row's turn one body over the kind; the rejoin the row's life, its time the group row's due, which a read's wait reads as every face's | `group_turn`, `step_group`, `turn_rows`' group branch, `poll_groups` outside the work form, `upkeep_group`'s second entry, `Core::dues`' group arm, `read_awaited`'s own lend | G1, U4's one reader | -2,500 to -5,000 (P4 12,287 at 11-28, less the win-mc and base reads that took the group's own walk) | `a_quiet_read_reads_a_face_and_a_group_in_one_run` (`tests/host_group.rs`) by the one turn; `a_lost_group_is_joined_again_at_its_rows_due` (`tests/group.rs`, committed ignored and red until G4: the row's due holds the join again's time) |
 | **G5** | the open in place (MC8, B5), and the row's pump column one sum (5.3): a join is the row's open, the link the stack's typed group (U3), the parts placed in the send place, the step in the read slot, the first JOIN sent; a rejoin replaces them in place | `group_joining`, `GroupJoining`, `GroupParts`, `GroupSeat`, `seat_group`, the read column's `group: Option<GroupPump>` beside the link's pump, `GroupPlace::build`, the table of groups' columns of what every face has (the session's place, the send parts; the replies are G7's); the open's adapters of 5.2 (`GroupSessionSeed`, `FaceCells`, `GroupLabel`, `GroupEnd`, `GroupTurn`) | G2, G4 | -7,500 to -14,500 (P1 24,822 and P8 9,191 at 11-28 against 5,970, less U3 G1 and G2's 1,739; and the open's share of 5.2's adapters) | a join places the row's parts where they lie and its JOIN leaves before any frame (red if a frame precedes it); a rejoin drops the old driver before its transport (the lane tip's `place` test, moved); the region plan lays the table of groups with the join and the member table alone |
 | **G6** | one frame admit over `PeerRx` (TR3's group side, B2's rest): a link's and a member's frame and fragment gated by one body | `ingest_frame_by_src_qos`'s and `ingest_fragment_by_src_qos`'s gates beside `admit_head_in_place` | none (session core) | -800 to -1,500 (TR3's estimate) | the same SN sequences give a link's and a member's `PeerRx` the same verdicts (table-driven; red if either arm judges a stale, a gap or a wrap otherwise) |
-| **G7** | a group's replies take the link's writer and its wait rule (5.2, R1): a reply the step answers is written by the face's writer under the row's send place, and one the place cannot take now waits as a link's write waits | `MulticastReplySink`, `MulticastReply`, `MulticastReplyEnqueue`, `ReplyTable`, `ReplySlots`, `RowReplies`, `owe_final`, `drain_group_replies` (what G3 leaves of them), and the out-of-line reply encoder kept as interim (`RowReplies::enqueue_reply`) | G2, G4 (the lock order: the row's send place before the session's lock, which G2 makes the place and G4 the one turn) | -4,500 to -6,000 (about 6,400 B of the bodies named, main's reading of 12-01) | a reply the step answers while another thread holds the row's place leaves through the face's writer once that thread lets go (red if it is kept in a table of the group's own, or written with the session held); a reply the place cannot take waits as a link's write waits and is counted as one (red if the group drops or queues it by a rule of its own) |
+| **G7** (landed as one commit on `g7-1205`) | a group's replies take the link's rule: nothing is queued. A member's Interest answer the socket refuses is owed whole in the row's cells (`RowCells::owe_answer`, one owed ask a row, its key in a `KeyexprBuf`) and written again whole by the walk after the turn (`GroupNotes::answer_owed`), Final last; a second Interest while the owed one is still refused is answered with nothing and counted as a dropped reply. A group's query Final stays in its query's row (`RecordActions::keeps_finals`) and the walk sends it through `GroupTx::offer_final`. The read waits for a place a publisher holds on a full socket, the link's rule too | `ReplyTable`, `ReplySlots`, `QueuedReply`, `RowReplies`' queue, `drain_group_replies`, `GroupFace::replies_queued`, the arena's group reply span (`ArenaPlan::lay_group_replies`, `ArenaLimit::MaxMulticastReplies`) | G2, G4 | `GroupRow` 26,344 B before and after (threads form; the owed ask offsets the reply handle); the span of 8 x (56 + batch) B a group is gone | `owed::an_answer_the_socket_refuses_part_of_is_owed_and_written_whole_with_one_final` (red if the answer goes on past a refusal), `owed::an_interest_that_comes_while_an_answer_is_owed_is_dropped_and_counted` (red if the second is answered), `owed::a_final_the_socket_refuses_stays_in_its_row_and_leaves_on_a_later_walk` (red if a group's Final is sent at once), `the_arena_lays_no_span_of_queued_replies_for_the_groups` |
+
+Open after G7: the coop engine no longer reads the session's `MAX_MULTICAST_REPLIES`; the lwIP
+session (`wz-session-lwip`'s `multicast_drive`) still queues replies by it. Whether lwIP keeps
+its queue or takes the owed rule is open, owned by the coordinating session.
 
 Order: G0, G1, then G2 and G4 (independent, both on G1), G3 on G2, G5 on G2 and G4, G7 on G2 and G4. G6 touches only
 the session core and may land at any point. Sum of the ranges: -19,300 to -37,000 on the twin from
@@ -386,6 +390,71 @@ Kept, and why:
   transport row, the lease rule one state above) gives the group row its own instance of the one
   transport chart, and U5c compiles it; until that pin the rejoin's time is the row's due (above),
   and the group row's life stays written idle and read by no one.
+
+### 5.6 G5 read against the lane tip `a544fb32af`, measured, and its acceptance
+
+Read 2026-12-03 after G4. Every name G5's row deletes is still in the tree: `group_joining`,
+`GroupJoining`, `GroupParts`, `GroupSeat`, `JoinSeat`, `seat_group`, `GroupSessionSeed`,
+`GroupPlace::build`, the read column's `group: Option<GroupPump>` beside the link's pump,
+`FaceCells`, `GroupLabel`, `GroupEnd`, `GroupTurn`. Part of 5.3's split is in: `GroupPump` is a row
+part (`GroupRowPart`: the runtime, the clock, the row's due word, the session's place, the row of
+the table of groups) and a join part (`GroupJoinPart`: the reads and the records of one join).
+
+Sizes, read by a check-time probe of the closed host links (`PosixLinks::Closed`, `std`, x86_64,
+`group,app-transport,listen`) on `a544fb32af`:
+
+| type | bytes |
+|---|---:|
+| `GroupSlot` (one group's row of the table of groups) | 13,224 |
+| of it: the member table (`MemberPlace`) | 9,592 |
+| of it: `GroupRow` (transport, transmit state, cells) | 1,544 |
+| of it: the join (`GroupFace`) | 1,104 |
+| of it: the session's place (`GroupPlace`) | 912 |
+| `GroupPump` (the read column's group handles) | 96 |
+| `DirectPump` (a link's pump, the read column) | 288 |
+| `LinkRx` (a face row's read column) | 824 |
+| `DirectFace` (one face row) | 3,360 |
+
+What that changes in G5's row: the session's place by value in the face row's pump column would grow
+every face row by 624 B (912 against the link pump's 288), paid by each of `max_faces` rows for a
+group only the group's row holds. G5 keeps the session's place in the group's row of the table of
+groups, which only a group has, and makes the column the one sum of the link's pump and the group's
+handles (`GroupPump`, 96 B), so every face row sheds the `Option<GroupPump>` it carries beside the
+link's pump. The same reading keeps the send part a handle
+(`a_group_rows_send_part_is_a_handle_on_its_transmit_state`, `direct.rs`). The rest of the row
+stands.
+
+G5's steps, each one commit that deletes the old path and keeps every test:
+
+- **G5a, the open in place and the one column, in two commits.** A join is given its row by the
+  holder of the group row's read slot and send place, where it lies: at the open by the open,
+  which takes each group row's slot before the session's lock, and at a join again by the row's
+  look (`group_look`), which holds both. The join's handles are written in the row's pump column,
+  whose variant the row's kind selects (`RowKind::Group` from the open on), and the column builds
+  the join's session in the session's place once the stack said whether it joined
+  (`GroupPump::seat`), as building it opens the link: a join the stack has not answered sends
+  nothing. Its send part is placed in the row's send place then; no join leaves anything owed to
+  the row. The first commit gives the join its row and deletes `JoinSeat`, `GroupSeat`,
+  `GroupFace::seat` and `take_seat` and the `LinkRx` seat; the second sums the column and
+  deletes `LinkRx::group` (`a_rows_read_column_holds_a_link_or_a_group_in_one_place`, red if the
+  column holds the group's handles beside the link's pump). Tests:
+  `a_join_is_built_in_its_row_and_owes_the_row_nothing` (the open's join leaves the row's column
+  written and the group's JOIN the first datagram it sends; red if a frame precedes the JOIN, or the
+  row is built by a later turn), `a_groups_row_replaces_a_join_in_place_and_closes_a_refused_joins_transport`
+  (`place_tests`, the old driver dropped before its transport; kept), and every group suite in both
+  forms.
+- **G5b, the join's parts made where they lie.** `group_joining`, `GroupJoining`, `GroupParts` and
+  `GroupSessionSeed` go: the join reads the config's group and places the transport, the transmit
+  state, the cells and the session in their places in one body. `GroupPlace::build` becomes that
+  body's write of the session. Test: the open's and a join again's parts are read in place by the
+  first step (red if a join builds a value it moves into a place).
+- **G5c, the open's adapters.** `FaceCells`, `GroupLabel`, `GroupEnd` and `GroupTurn` fold into the
+  group's row and its join: what a member's row is labelled with is read off the config's group by
+  its row; the end the read leaves is the session's place's state. Test: `connectivity`'s member
+  rows name the group's endpoint as before (red if a member row names none).
+
+The work form (`wz_round`), whose join is a task, keeps its own join through G5; what G5 deletes is
+the direct form's.
 
 ## 6. What main measures at each tip
 

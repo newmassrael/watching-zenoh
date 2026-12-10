@@ -14,8 +14,12 @@ use std::ffi::{c_char, c_int, c_void, CStr};
 
 use crate::abi::{z_loaned_bytes_t, z_moved_bytes_t, z_owned_bytes_t, z_owned_string_t, Handle};
 use crate::ffi::guarded;
+#[cfg(feature = "serialize-quota")]
+use crate::result::Z_EIO;
 use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EPARSE, Z_OK};
 use crate::string::owned_string_from;
+use wz_session_core::bounded::heap_copy;
+use wz_session_core::serde_format::{Quota, QuotaExceeded, Sink};
 
 /// The owned payload behind a bytes handle.
 ///
@@ -38,8 +42,8 @@ pub(crate) struct BytesState {
     /// The bytes of an owned payload, made shareable the first time something clones it
     /// ([`Self::share`]) and kept, so the second clone and every later one is a reference
     /// count. A payload is immutable once built, which is what makes the cache a copy that can
-    /// never go stale; [`Self::reset`], the one thing that replaces a payload, drops it.
-    share: std::sync::OnceLock<std::sync::Arc<Vec<u8>>>,
+    /// never go stale; `Self::reset`, the one thing that replaces a payload, drops it.
+    share: wz_host_sync::OnceLock<std::sync::Arc<Vec<u8>>>,
     /// The `z_loaned_shm_t` this payload answers `z_bytes_as_loaned_shm` with, made the
     /// first time it is asked and kept for as long as the payload lives, because
     /// the loan is a pointer the caller holds (R3052). `None` inside is a payload
@@ -48,7 +52,7 @@ pub(crate) struct BytesState {
         feature = "zenoh-c-shared-memory",
         not(feature = "zenoh-c-no-unstable-api")
     ))]
-    pub(crate) shm_loan: std::sync::OnceLock<Option<crate::shm::ReceivedShm>>,
+    pub(crate) shm_loan: wz_host_sync::OnceLock<Option<crate::shm::ReceivedShm>>,
 }
 
 /// The bytes of a payload: a buffer of its own, or the bytes a session delivered
@@ -60,15 +64,19 @@ pub(crate) struct BytesState {
 /// reference to that storage and not a copy of it, and a payload that is a chunk of
 /// shared memory can SAY so ([`Payload::shared_memory`]), which a copy cannot.
 /// Every read goes through [`core::ops::Deref`] to `[u8]`, whichever it is.
-#[derive(Clone)]
 pub(crate) enum Payload {
     Owned(Vec<u8>),
+    /// Bytes the session lends a subscriber's callback where it holds them, read in place for
+    /// the length of the call and let go before it returns ([`LentBytes`]). A holder that keeps
+    /// the payload past the call copies it then ([`Payload::kept`]).
+    Lent(LentBytes),
     /// Bytes shared by reference count: what [`BytesState::share`] hands a clone, so that
     /// cloning a payload (which `z_bytes_clone` is for, and a put consumes) is a reference
     /// and not a copy, as upstream's `ZBytes` clone is. Immutable, like every payload once
     /// built; the last holder frees it.
     Counted(std::sync::Arc<Vec<u8>>),
-    Shared(wz_runtime_tokio::RxBytes),
+    /// What a session received, which only the doors on the tokio engine hand out yet.
+    Shared(wz_session_core::link::RxBytes),
     /// A buffer the CALLER owns, left where they put it: the payload `z_bytes_from_buf` and
     /// `z_bytes_from_str` build. The caller's deleter runs when the last holder lets go of
     /// it, not when the payload is made, which is what zenoh-c does and what a program that
@@ -82,7 +90,7 @@ pub(crate) enum Payload {
         feature = "zenoh-c-shared-memory",
         not(feature = "zenoh-c-no-unstable-api")
     ))]
-    Issued(std::sync::Arc<wz_runtime_tokio::shm_buffer::IssuedBuffer>),
+    Issued(std::sync::Arc<wz_shm_host::shm_buffer::IssuedBuffer>),
 }
 
 /// A buffer a C program handed over with its deleter (`z_bytes_from_buf`, `z_bytes_from_str`).
@@ -135,6 +143,58 @@ impl ExternalBuf {
     }
 }
 
+/// Bytes lent for the length of one callback: their address and their length, which the lender
+/// keeps readable until the call returns and the marshal that holds this lets it go
+/// (`crate::sample::MarshalCache`). Not `Clone`: a copy of the pointer would outlive the call.
+pub(crate) struct LentBytes {
+    at: *const u8,
+    len: usize,
+}
+
+// SAFETY: the bytes are only read, and only inside the call they are lent for, on the thread the
+// call runs on or under the lock the marshal is kept behind.
+unsafe impl Send for LentBytes {}
+// SAFETY: as above: read-only bytes, read only while they are lent.
+unsafe impl Sync for LentBytes {}
+
+impl LentBytes {
+    /// `bytes`, lent.
+    ///
+    /// # Safety
+    /// `bytes` must stay readable for as long as this value, or a payload holding it, is read:
+    /// the lender lets the holder go before the borrow ends.
+    pub(crate) unsafe fn of(bytes: &[u8]) -> Self {
+        Self {
+            at: bytes.as_ptr(),
+            len: bytes.len(),
+        }
+    }
+
+    /// The lent bytes.
+    pub(crate) fn as_slice(&self) -> &[u8] {
+        // SAFETY: `of`'s contract: the bytes are readable while this value is.
+        unsafe { std::slice::from_raw_parts(self.at, self.len) }
+    }
+}
+
+/// A lent payload is copied, never its pointer: the copy may outlive the call.
+impl Clone for Payload {
+    fn clone(&self) -> Self {
+        match self {
+            Payload::Owned(bytes) => Payload::Owned(bytes.clone()),
+            Payload::Lent(bytes) => Payload::Owned(bytes.as_slice().to_vec()),
+            Payload::Counted(bytes) => Payload::Counted(bytes.clone()),
+            Payload::Shared(bytes) => Payload::Shared(bytes.clone()),
+            Payload::External(buf) => Payload::External(buf.clone()),
+            #[cfg(all(
+                feature = "zenoh-c-shared-memory",
+                not(feature = "zenoh-c-no-unstable-api")
+            ))]
+            Payload::Issued(chunk) => Payload::Issued(chunk.clone()),
+        }
+    }
+}
+
 impl Drop for ExternalBuf {
     fn drop(&mut self) {
         if let Some(free) = self.deleter {
@@ -153,6 +213,7 @@ impl core::ops::Deref for Payload {
     fn deref(&self) -> &[u8] {
         match self {
             Payload::Owned(bytes) => bytes,
+            Payload::Lent(bytes) => bytes.as_slice(),
             Payload::Counted(bytes) => bytes,
             Payload::Shared(bytes) => bytes.as_slice(),
             Payload::External(buf) => buf.as_slice(),
@@ -172,6 +233,17 @@ impl From<Vec<u8>> for Payload {
 }
 
 impl Payload {
+    /// This payload for a holder that keeps it past the call it was handed to: bytes of its
+    /// own, or lent, copied with their room asked of the heap, and `None` when the heap has
+    /// none; a payload shared by reference, referenced again.
+    pub(crate) fn kept(&self) -> Option<Payload> {
+        match self {
+            Payload::Owned(bytes) => heap_copy(bytes).map(Payload::Owned),
+            Payload::Lent(bytes) => heap_copy(bytes.as_slice()).map(Payload::Owned),
+            other => Some(other.clone()),
+        }
+    }
+
     /// The bytes as an owned `Vec`: moved out when owned, copied when shared.
     pub(crate) fn into_vec(self) -> Vec<u8> {
         match self {
@@ -181,6 +253,7 @@ impl Payload {
                 std::sync::Arc::try_unwrap(bytes).unwrap_or_else(|shared| (*shared).clone())
             }
             Payload::Shared(bytes) => bytes.into_vec(),
+            Payload::Lent(bytes) => bytes.as_slice().to_vec(),
             // Copied out; the buffer's deleter runs when this value (the last holder) drops.
             Payload::External(buf) => buf.as_slice().to_vec(),
             #[cfg(all(
@@ -226,7 +299,7 @@ impl Bounds {
     }
 
     /// Make the boundaries the one slice that ends at `end`, as [`Self::clear`] then
-    /// [`Self::push`] leave them, in one step: the payload of nearly every message, whose
+    /// `Self::push` leave them, in one step: the payload of nearly every message, whose
     /// bounds were already one slice's, is a store of one number.
     #[inline]
     fn set_single(&mut self, end: usize) {
@@ -297,7 +370,7 @@ impl BytesState {
     fn install(&mut self, payload: Payload) {
         self.payload = payload;
         if self.share.get().is_some() {
-            self.share = std::sync::OnceLock::new();
+            self.share = wz_host_sync::OnceLock::new();
         }
         // The loan of shared memory made for the previous payload is not this one's.
         #[cfg(all(
@@ -306,7 +379,7 @@ impl BytesState {
         ))]
         {
             if self.shm_loan.get().is_some() {
-                self.shm_loan = std::sync::OnceLock::new();
+                self.shm_loan = wz_host_sync::OnceLock::new();
             }
         }
     }
@@ -320,7 +393,7 @@ impl BytesState {
         self.payload = Payload::Owned(Vec::new());
         self.bounds.clear();
         if self.share.get().is_some() {
-            self.share = std::sync::OnceLock::new();
+            self.share = wz_host_sync::OnceLock::new();
         }
         #[cfg(all(
             feature = "zenoh-c-shared-memory",
@@ -328,7 +401,7 @@ impl BytesState {
         ))]
         {
             if self.shm_loan.get().is_some() {
-                self.shm_loan = std::sync::OnceLock::new();
+                self.shm_loan = wz_host_sync::OnceLock::new();
             }
         }
     }
@@ -383,12 +456,12 @@ impl BytesState {
         Self {
             payload,
             bounds,
-            share: std::sync::OnceLock::new(),
+            share: wz_host_sync::OnceLock::new(),
             #[cfg(all(
                 feature = "zenoh-c-shared-memory",
                 not(feature = "zenoh-c-no-unstable-api")
             ))]
-            shm_loan: std::sync::OnceLock::new(),
+            shm_loan: wz_host_sync::OnceLock::new(),
         }
     }
 
@@ -398,6 +471,7 @@ impl BytesState {
     /// the page it lies in, as upstream's `z_bytes_slice_iterator` walks the slices of a
     /// `ZBytes`; reading the payload as one run is what joins them.
     pub(crate) fn slice(&self, index: usize) -> Option<&[u8]> {
+        // Only a received payload arrives as slices kept apart.
         if let Payload::Shared(bytes) = &self.payload {
             if bytes.slice_count() > 1 {
                 return bytes.slices().nth(index);
@@ -495,13 +569,13 @@ impl BytesState {
     fn recycle(mut state: Box<Self>) -> Payload {
         let payload = core::mem::replace(&mut state.payload, Payload::Owned(Vec::new()));
         state.bounds = Bounds::Empty;
-        state.share = std::sync::OnceLock::new();
+        state.share = wz_host_sync::OnceLock::new();
         #[cfg(all(
             feature = "zenoh-c-shared-memory",
             not(feature = "zenoh-c-no-unstable-api")
         ))]
         {
-            state.shm_loan = std::sync::OnceLock::new();
+            state.shm_loan = wz_host_sync::OnceLock::new();
         }
         let _ = SPARE_STATE.try_with(move |slot| drop(slot.replace(Some(state))));
         payload
@@ -544,20 +618,13 @@ pub(crate) enum Outbound {
         feature = "zenoh-c-shared-memory",
         not(feature = "zenoh-c-no-unstable-api")
     ))]
-    Chunk(std::sync::Arc<wz_runtime_tokio::shm_buffer::IssuedBuffer>),
+    Chunk(std::sync::Arc<wz_shm_host::shm_buffer::IssuedBuffer>),
 }
 
 impl Outbound {
     /// The bytes this payload holds, whichever way it is held: what a path that cannot
     /// carry a descriptor sends, and what the descriptor stands in for on one that can.
-    #[cfg(any(
-        test,
-        feature = "queryable",
-        all(
-            feature = "zenoh-c-shared-memory",
-            not(feature = "zenoh-c-no-unstable-api")
-        )
-    ))]
+    #[cfg(any(test, feature = "queryable"))]
     pub(crate) fn bytes(&self) -> &[u8] {
         match self {
             Outbound::Bytes(bytes) => bytes,
@@ -646,42 +713,65 @@ pub(crate) unsafe fn take_query_value(
     }
 }
 
+/// How the wire names a key: by the declaration `mapping` where the key was declared, literally
+/// otherwise.
+pub(crate) fn wire_key(mapping: Option<wz_session_core::wire_id::ExprId>) -> wz_capi_port::WireKey {
+    mapping.map_or_else(
+        wz_capi_port::WireKey::literal,
+        wz_capi_port::WireKey::aliased_whole,
+    )
+}
+
 /// Publish `payload` on `keyexpr` over every face: under the declared id when the key was
 /// declared (`mapping`), literally otherwise, and as the chunk's descriptor where the
 /// payload is a chunk and a face negotiated shared memory.
 ///
-/// The one place the two put entry points decide how a payload goes out, so a declared key
-/// and a payload in shared memory are both honoured wherever they meet.
+/// The one place the put entry points decide how a payload goes out, so a declared key
+/// and a payload in shared memory are both honoured wherever they meet. The port carries it.
 ///
 /// R3069 -- the payload is CONSUMED, because the put is: `z_put` takes its payload by move
-/// and a chunk is handed on to the local leg, whose subscriber's callback runs inside this
-/// call and must find the buffer's one holder in the sample and not a second beside the put's
-/// own.
+/// and a chunk becomes the handle the port hands on to the local leg without a second reference,
+/// so a subscriber's callback, which runs inside this call, finds the buffer's one holder in the
+/// sample and not a second beside the put's own.
 pub(crate) fn publish_outbound(
-    shared: &wz_capi_core::faces::SharedSession,
+    engine: &crate::session::Engine,
     keyexpr: &str,
     mapping: Option<wz_session_core::wire_id::ExprId>,
     payload: Outbound,
-    opts: &wz_runtime_tokio::session::PublishOptions,
-) -> Result<usize, wz_capi_core::faces::FanoutError> {
-    match (payload, mapping) {
-        (Outbound::Bytes(bytes), Some(mapping)) => {
-            shared.publish_declared_all(keyexpr, mapping, &bytes, opts)
-        }
-        (Outbound::Bytes(bytes), None) => shared.publish_all(keyexpr, &bytes, opts),
-        #[cfg(all(
-            feature = "zenoh-c-shared-memory",
-            not(feature = "zenoh-c-no-unstable-api")
-        ))]
-        (Outbound::Chunk(chunk), Some(mapping)) => {
-            shared.publish_shm_aliased_all(mapping, None, chunk, opts)
+    opts: &wz_session_core::publish_options::PublishOptions,
+) -> Result<usize, wz_capi_port::FanoutError> {
+    // The cooperative engine's session is stamped here, the tokio engine's session stamps its own.
+    #[cfg(feature = "os-host")]
+    let opts = &*crate::session::own_publication(engine, opts);
+    match payload {
+        Outbound::Bytes(bytes) => {
+            engine.publish_on_wire_all(keyexpr, &wire_key(mapping), &bytes, opts)
         }
         #[cfg(all(
             feature = "zenoh-c-shared-memory",
             not(feature = "zenoh-c-no-unstable-api")
         ))]
-        (Outbound::Chunk(chunk), None) => shared.publish_shm_all(keyexpr, chunk, opts),
+        Outbound::Chunk(chunk) => wz_capi_port::SessionApi::publish_shm_on_wire_all(
+            engine,
+            keyexpr,
+            &wire_key(mapping),
+            wz_shm_host::shm_buffer::IssuedBuffer::into_send_handle(chunk),
+            opts,
+        ),
     }
+}
+
+/// Publish a Del on `keyexpr` over every face through the port, under the declared id when the
+/// key was declared (`mapping`), as a put is ([`publish_outbound`]).
+pub(crate) fn delete_outbound(
+    engine: &crate::session::Engine,
+    keyexpr: &str,
+    mapping: Option<wz_session_core::wire_id::ExprId>,
+    opts: &wz_session_core::publish_options::PublishOptions,
+) -> Result<usize, wz_capi_port::FanoutError> {
+    #[cfg(feature = "os-host")]
+    let opts = &*crate::session::own_publication(engine, opts);
+    engine.publish_on_wire_all(keyexpr, &wire_key(mapping), &[], opts)
 }
 
 /// Build a payload from a NUL-terminated string (zenoh-c
@@ -802,9 +892,13 @@ pub unsafe extern "C" fn z_bytes_clone(dst: *mut z_owned_bytes_t, this_: *const 
         // An owned payload is cloned by reference (upstream's `ZBytes` clone is one): the
         // bytes are copied once, into the share the source keeps, and every clone after
         // that is a count. A payload held another way is copied as one slice, as before.
+        // A heap with no room for the copy leaves the gravestone.
         let state = match source.share() {
             Some(shared) => BytesState::of(shared),
-            None => BytesState::whole(source.payload.to_vec()),
+            None => match heap_copy(&source.payload) {
+                Some(copy) => BytesState::whole(copy),
+                None => return Z_EINVAL,
+            },
         };
         let handle = state.into_handle();
         unsafe { *dst = z_owned_bytes_t::from_handle(handle) };
@@ -1549,24 +1643,55 @@ impl WriterState {
     }
 
     /// The finished payload: any still-open run becomes a final slice.
-    fn finish(mut self) -> BytesState {
+    pub(crate) fn finish(mut self) -> BytesState {
         self.seal();
         BytesState::from_parts(Payload::Owned(self.buf), self.sealed)
     }
 }
 
-/// Read the [`WriterState`] behind a loaned writer / serializer.
+/// The buffer as storage of the format's rules: it grows, so it takes every write.
+impl Sink for WriterState {
+    type Refusal = core::convert::Infallible;
+
+    fn put(&mut self, bytes: &[u8]) -> Result<(), Self::Refusal> {
+        self.buf.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    fn reserve(&mut self, n: usize) {
+        self.buf.reserve(n);
+    }
+}
+
+/// What a writer's handle holds: its buffer under the quota it was made with. A serializer is
+/// made under the process's quota of serialized bytes (`SERIALIZE_QUOTA_BYTES`), which every
+/// write through it is held to, the writer's doors among them, and a plain writer under none.
+pub(crate) type HeldWriter = Quota<WriterState>;
+
+/// The code a write the writer refused answers: zenoh-c's writer answers a write it could not make
+/// with `Z_EIO` (zenoh-c 1.10.2 `src/zbytes.rs`, `z_bytes_writer_write_all`:
+/// `Err(_) => Z_EIO,`), and a write past the quota is one it cannot make. The buffer refuses
+/// nothing, so a build whose serializers keep no quota has no refusal to answer.
+pub(crate) fn refusal_code(refused: QuotaExceeded<core::convert::Infallible>) -> ZResult {
+    match refused {
+        #[cfg(feature = "serialize-quota")]
+        QuotaExceeded::Past { .. } => Z_EIO,
+        QuotaExceeded::Inner(never) => match never {},
+    }
+}
+
+/// Read the [`HeldWriter`] behind a loaned writer / serializer.
 ///
 /// # Safety
-/// `handle` must be null or a live `Box::into_raw::<WriterState>` pointer.
-pub(crate) unsafe fn writer_state<'a>(handle: Handle) -> Option<&'a mut WriterState> {
+/// `handle` must be null or a live `Box::into_raw::<HeldWriter>` pointer.
+pub(crate) unsafe fn writer_state<'a>(handle: Handle) -> Option<&'a mut HeldWriter> {
     if handle.is_null() {
         return None;
     }
     // SAFETY: the caller's contract. The C closure contract makes a writer
     // single-owner: it is reached only through the one `z_owned_bytes_writer_t`
     // the caller stack-allocated.
-    Some(unsafe { &mut *(handle as *mut WriterState) })
+    Some(unsafe { &mut *(handle as *mut HeldWriter) })
 }
 
 /// Construct an empty writer (zenoh-c `z_bytes_writer_empty`).
@@ -1581,7 +1706,7 @@ pub unsafe extern "C" fn z_bytes_writer_empty(
         if this_.is_null() {
             return Z_ENULL;
         }
-        let handle = Box::into_raw(Box::new(WriterState::new_empty())) as Handle;
+        let handle = Box::into_raw(Box::new(Quota::unbounded(WriterState::new_empty()))) as Handle;
         // SAFETY: the caller's contract.
         unsafe { *this_ = crate::abi::z_owned_bytes_writer_t::from_handle(handle) };
         Z_OK
@@ -1642,10 +1767,10 @@ pub unsafe extern "C" fn z_bytes_writer_write_all(
             return Z_ENULL;
         }
         // SAFETY: the caller's contract — `len` readable bytes at `src`.
-        state
-            .buf
-            .extend_from_slice(unsafe { std::slice::from_raw_parts(src, len) });
-        Z_OK
+        match state.put(unsafe { std::slice::from_raw_parts(src, len) }) {
+            Ok(()) => Z_OK,
+            Err(past) => refusal_code(past),
+        }
     })
 }
 
@@ -1681,22 +1806,28 @@ pub unsafe extern "C" fn z_bytes_writer_append(
         let Some(incoming) = taken else {
             return Z_ENULL;
         };
-        state.seal();
-        let base = state.buf.len();
-        state.buf.extend_from_slice(&incoming.payload);
-        // The appended payload's OWN slice arrangement is preserved, so
-        // appending a three-slice payload adds three slices rather than one.
-        for end in incoming.bounds.as_slice() {
-            state.sealed.push(base + end);
+        let appended = state.take_with(incoming.payload.len(), |state| {
+            state.seal();
+            let base = state.buf.len();
+            state.buf.extend_from_slice(&incoming.payload);
+            // The appended payload's OWN slice arrangement is preserved, so
+            // appending a three-slice payload adds three slices rather than one.
+            for end in incoming.bounds.as_slice() {
+                state.sealed.push(base + end);
+            }
+            Ok(())
+        });
+        match appended {
+            Ok(()) => Z_OK,
+            Err(past) => refusal_code(past),
         }
-        Z_OK
     })
 }
 
 /// Take the whole [`BytesState`] out of a MOVED bytes, leaving a gravestone.
 ///
 /// The slice-aware sibling of [`take_payload`], which discards the boundaries
-/// because its callers ([`z_put`](crate::put)) want one contiguous run.
+/// because its callers (`z_put`) want one contiguous run.
 ///
 /// # Safety
 /// `moved` must be null or a valid moved bytes.
@@ -1739,20 +1870,20 @@ pub unsafe extern "C" fn z_bytes_writer_finish(
         if bytes.is_null() {
             return Z_ENULL;
         }
-        let handle = Box::into_raw(Box::new(state.finish())) as Handle;
+        let handle = Box::into_raw(Box::new(state.into_inner().finish())) as Handle;
         // SAFETY: the caller's contract.
         unsafe { *bytes = z_owned_bytes_t::from_handle(handle) };
         Z_OK
     });
 }
 
-/// Reclaim the [`WriterState`] behind a moved writer, nulling the slot.
+/// Reclaim the [`HeldWriter`] behind a moved writer, nulling the slot.
 ///
 /// # Safety
 /// `moved` must be null or a valid moved writer.
 pub(crate) unsafe fn take_writer(
     moved: *mut crate::abi::z_moved_bytes_writer_t,
-) -> Option<WriterState> {
+) -> Option<HeldWriter> {
     if moved.is_null() {
         return None;
     }
@@ -1761,8 +1892,8 @@ pub(crate) unsafe fn take_writer(
     if handle.is_null() {
         return None;
     }
-    // SAFETY: a live `Box<WriterState>` this crate leaked.
-    let state = unsafe { Box::from_raw(handle as *mut WriterState) };
+    // SAFETY: a live `Box<HeldWriter>` this crate leaked.
+    let state = unsafe { Box::from_raw(handle as *mut HeldWriter) };
     unsafe { (*moved)._this = crate::abi::z_owned_bytes_writer_t::null_value() };
     Some(*state)
 }
@@ -1808,12 +1939,14 @@ pub unsafe extern "C" fn z_internal_bytes_writer_null(
 
 /// R3124 -- a payload that arrived as several slices kept apart is several slices to the C
 /// iterator, each the page it lies in, as upstream's `z_bytes_slice_iterator` walks a `ZBytes`
-/// built from a `ZBuf`.
-#[cfg(test)]
+/// built from a `ZBuf`. Only the tokio engine reads into storage a payload shares
+/// (`wz-session-core`'s `rx-shared-bytes`, which its runtime turns on); the cooperative engine
+/// hands a payload up owned, so it keeps no slices apart to iterate.
+#[cfg(all(test, feature = "engine-tokio"))]
 mod received_slices_tests {
     use super::*;
     use std::sync::Arc;
-    use wz_runtime_tokio::{RxBytes, RxStorage};
+    use wz_session_core::link::{RxBytes, RxStorage};
 
     struct Page(Vec<u8>);
 
@@ -2194,5 +2327,104 @@ mod spare_state_tests {
                 "the last one emptied is the one kept"
             );
         }
+    }
+}
+
+/// A put of a chunk of shared memory goes through the port whatever names its key, and the chunk
+/// is the handle the port sends, not a second holder beside it. Over the tokio engine's session;
+/// the cooperative engine's own put of a buffer is its crate's (`tests::local`).
+#[cfg(all(
+    test,
+    feature = "engine-tokio",
+    feature = "zenoh-c-shared-memory",
+    not(feature = "zenoh-c-no-unstable-api"),
+    target_os = "linux"
+))]
+mod outbound_chunk_tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+    use wz_capi_core::faces::SharedSession;
+    use wz_capi_port::{EntityOrder, SubscriberSink, WireKey};
+    use wz_runtime_tokio::runtime_impl::TokioTime;
+    use wz_session_core::link_restriction::LinkRestriction;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::policy::SessionPolicy;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::sink::SampleRef;
+    use wz_shm_host::shm_buffer::IssuedBuffer;
+
+    /// The key every put of the test is on.
+    const KEY: &str = "wz/outbound/chunk";
+
+    /// A chunk of its own segment, written.
+    fn chunk() -> Arc<IssuedBuffer> {
+        let mut chunk = IssuedBuffer::alloc(5).expect("a POSIX segment");
+        chunk.write(b"chunk");
+        Arc::new(chunk)
+    }
+
+    /// A put of a chunk the program gave up, on the key as it is and on a declaration of it,
+    /// hands the session's own subscriber the chunk as its one holder; a put of a chunk the
+    /// program still holds elsewhere does not. Turned red by a put that sends a clone of the
+    /// chunk's `Arc` (`IssuedBuffer::send_handle`) and keeps the original until the port returns,
+    /// where the callback runs inside the put, as zenoh-c's does.
+    #[test]
+    fn a_put_of_a_chunk_hands_the_sessions_subscriber_its_one_holder() {
+        let shared = Arc::new(
+            SharedSession::new(
+                TokioTime::new(),
+                [0x5b; 16].into(),
+                SessionPolicy::of_original(crate::session::STANDS_IN_FOR),
+            )
+            .expect("test host entropy"),
+        );
+        let alone: Arc<Mutex<Vec<bool>>> = Arc::default();
+        let log = Arc::clone(&alone);
+        shared
+            .as_engine()
+            .declare_entity_on_link_set(
+                KEY,
+                WireKey::literal(),
+                LinkRestriction::Any,
+                None,
+                EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        let unique = sample
+                            .payload_shared
+                            .and_then(|bytes| bytes.shm_chunk().map(|view| view.is_unique()))
+                            .unwrap_or(false);
+                        log.lock().expect("test mutex").push(unique);
+                    }),
+                ),
+            )
+            .expect("an open session with ids left declares");
+        let declared = shared
+            .declare_keyexpr(KEY.to_owned())
+            .expect("an id is free");
+        let put = |mapping, payload| {
+            publish_outbound(
+                shared.engine_ref(),
+                KEY,
+                mapping,
+                Outbound::Chunk(payload),
+                &PublishOptions::put(),
+            )
+            .expect("the put is taken");
+            // Run whatever the put staged; a session that runs the fire inside the put has none.
+            shared.drain_local_plane();
+        };
+
+        put(None, chunk());
+        put(Some(declared), chunk());
+        let kept = chunk();
+        put(None, Arc::clone(&kept));
+
+        assert_eq!(
+            *alone.lock().expect("test mutex"),
+            vec![true, true, false],
+            "one holder on the key and on its declaration; not while the program holds another"
+        );
+        drop(kept);
     }
 }

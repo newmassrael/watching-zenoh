@@ -2,22 +2,22 @@
  * SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
  * SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
  *
- * zext/errors.h -- the result codes the doors answer, by name.
+ * zext/errors.h -- the result codes the functions answer, by name.
  *
- * A door answers a z_result_t: Z_OK (0), a positive code where its text says
- * so (zenoh-pico's Z_CHANNEL_DISCONNECTED, Z_CHANNEL_NODATA), or a negative
- * one. Every code a door can answer has a public name (rule E1):
+ * A function answers a z_result_t: Z_OK (0), a positive code where its text
+ * says so (zenoh-pico's Z_CHANNEL_DISCONNECTED, Z_CHANNEL_NODATA), or a
+ * negative one. Every code a function can answer has a public name:
  * zenoh-pico's own (Z_OK, Z_EINVAL,
- * Z_ETIMEDOUT, Z_ERR_CANCELLED, ...) or one of this table. The text of a door
- * names codes only by those names.
+ * Z_ETIMEDOUT, Z_ERR_CANCELLED, ...) or one of this table. The text of a
+ * function names codes only by those names.
  *
- * An argument a door cannot use is Z_EINVAL (-75), zenoh-pico's code for it,
- * whatever the door (rule E2): a value out of its range, text it cannot read,
+ * An argument a function cannot use is Z_EINVAL (-75), zenoh-pico's code for
+ * it, whatever the function: a value out of its range, text it cannot read,
  * an identifier that names nothing the library gave or declares, an object in
  * a state the call cannot take.
  *
- * The table is one and holds under every build (rule E3): a code a door of
- * one build answers is named in every build, since a door that forwards to
+ * The table is one and holds under every build: a code a function of one
+ * build answers is named in every build, since a function that forwards to
  * another answers what that one does.
  *
  * Part of zext.h, whose opening comment states the rules every declaration
@@ -31,14 +31,24 @@
 
 /* The codes of zenoh-pico (zenoh-pico/utils/result.h) that this library
  * answers and that zenoh-pico names only as reserved enumerators (_Z_ERR_*),
- * each with zenoh-pico's value. A door that forwards to an upstream call
+ * each with zenoh-pico's value. A function that forwards to an upstream call
  * answers what that call answers, so every such code the library answers has
  * its name here. Z_OK, Z_CHANNEL_DISCONNECTED, Z_CHANNEL_NODATA, Z_EINVAL,
  * Z_ETIMEDOUT and Z_ERR_CANCELLED are zenoh-pico's public names and are used
- * as they are. */
+ * as they are. Since revision
+ * @abi-revision(pico-open-codes), a z_open on ZEXT_ENGINE_TOKIO
+ * answers a dialled handshake that did not complete as zenoh-pico's open
+ * does: ZEXT_ERR_MESSAGE_UNEXPECTED when the far end answered out of step (a
+ * Close where its answer should come, as a node answers that refuses the
+ * link), ZEXT_ERR_TRANSPORT_RX_FAILED when the link was lost first and
+ * ZEXT_ERR_TRANSPORT_RX_DURATION_EXPIRED when no answer came within the
+ * open's bound. */
 #define ZEXT_ERR_GENERIC (-128)                   /* _Z_ERR_GENERIC */
 #define ZEXT_ERR_NULL (-127)                      /* _Z_ERR_NULL */
 #define ZEXT_ERR_FAILED_TO_SPAWN_TASK (-121)      /* _Z_ERR_FAILED_TO_SPAWN_TASK */
+#define ZEXT_ERR_TRANSPORT_RX_DURATION_EXPIRED (-120)
+                                      /* _Z_ERR_TRANSPORT_RX_DURATION_EXPIRED */
+#define ZEXT_ERR_MESSAGE_UNEXPECTED (-117)        /* _Z_ERR_MESSAGE_UNEXPECTED */
 #define ZEXT_ERR_ENTITY_UNKNOWN (-110)            /* _Z_ERR_ENTITY_UNKNOWN */
 #define ZEXT_ERR_KEYEXPR_NOT_MATCH (-108)         /* _Z_ERR_KEYEXPR_NOT_MATCH */
 #define ZEXT_ERR_TRANSPORT_OPEN_PARTIAL_CONNECTIVITY (-104)
@@ -46,6 +56,7 @@
 #define ZEXT_ERR_TRANSPORT_NOT_AVAILABLE (-103)   /* _Z_ERR_TRANSPORT_NOT_AVAILABLE */
 #define ZEXT_ERR_TRANSPORT_OPEN_FAILED (-102)     /* _Z_ERR_TRANSPORT_OPEN_FAILED */
 #define ZEXT_ERR_TRANSPORT_TX_FAILED (-100)       /* _Z_ERR_TRANSPORT_TX_FAILED */
+#define ZEXT_ERR_TRANSPORT_RX_FAILED (-99)        /* _Z_ERR_TRANSPORT_RX_FAILED */
 #define ZEXT_ERR_CONFIG_FAILED_INSERT (-95)       /* _Z_ERR_CONFIG_FAILED_INSERT */
 #define ZEXT_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN (-92)
                                       /* _Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN */
@@ -69,20 +80,21 @@
  * -128 to -65 (the _z_res_t of zenoh-pico/utils/result.h), and -8 to -1 are
  * its key expression canon statuses (zp_keyexpr_canon_status_t of
  * zenoh-pico/api/constants.h), which z_keyexpr_is_canon and the canonizing
- * doors answer as a z_result_t. Each domain holds a band of eight; a new code
- * takes the next free value of its domain's band, and a new domain the next
- * free band:
+ * functions answer as a z_result_t. Each domain holds a band of eight; a new
+ * code takes the next free value of its domain's band, and a new domain the
+ * next free band:
  *
  *     -1 to  -8   zenoh-pico's key expression canon statuses; never a code here
- *     -9 to -16   what any door answers
+ *     -9 to -16   what any function answers
  *    -17 to -24   a session's open, scout, drive and step (session.h, config.h)
  *    -25 to -32   the program's transport (transport.h)
  *    -33 to -40   a closed key set (routing.h)
  *    -41 to -48   a catalog message's payload (payload.h)
- *    -49 to -64   not given out yet
+ *    -49 to -56   the library's log (node.h)
+ *    -57 to -64   the process's instruments (node.h)
  */
 
-/* ---- -9 to -16: what any door answers ---------------------------------- */
+/* ---- -9 to -16: what any function answers ------------------------------ */
 
 #define ZEXT_ERR_POLICY_OFF (-9)   /* the build's policy does not allow what
                                       the call states; nothing was sent */
@@ -97,10 +109,10 @@
 
 /* ---- -17 to -24: a session's open, scout, drive and step ---------------- */
 
-#define ZEXT_ERR_SCOUT_REENTERED (-17)  /* z_scout, or a z_open that scouts,
-                                           asked from inside a scout's
-                                           callback on the cooperative engine:
-                                           refused at once, nothing was sent */
+#define ZEXT_ERR_SCOUT_REENTERED (-17)  /* answered by no function: each scout's
+                                           window lies in storage lent for its
+                                           call; kept so a program naming it
+                                           builds */
 #define ZEXT_ERR_READ_TASK_RUNS (-18)   /* zext_session_step: the session's
                                            read task runs and steps it:
                                            nothing was read */
@@ -113,6 +125,11 @@
                                            config states no
                                            zext/owned-address, no listener and
                                            no zid; nothing was dialled */
+#define ZEXT_ERR_CLOSE_PENDING (-23)    /* zext_close with
+                                           ZEXT_CLOSE_PENDING_REFUSE: a get
+                                           still waits for its end or a query
+                                           for its Final; the session was not
+                                           closed */
 
 /* ---- -25 to -32: the program's transport -------------------------------- */
 
@@ -132,6 +149,13 @@
                                         taken, hand it in again after
                                         drained */
 
+/* What z_open returns for groups over the program's transport that the
+ * session's receive could not tell apart: two groups on one port, or one group
+ * on two interfaces, where the transport's table does not state the datagram
+ * fact (transport.h, ZEXT_DATAGRAM_FACT_*) that tells them apart. Refused at
+ * the later group's join, before it is joined. */
+#define ZEXT_ERR_GROUP_DESTINATION_UNKNOWN (-31)
+
 /* ---- -33 to -40: a closed key set --------------------------------------- */
 
 /* A declaration refused by a closed key set (key-set = closed): the key is
@@ -142,7 +166,7 @@
 
 /* ---- -41 to -48: a catalog message's payload ---------------------------- */
 
-/* The doors of a catalog message's payload (payload.h). */
+/* The functions of a catalog message's payload (payload.h). */
 #define ZEXT_ERR_PAYLOAD_PATH (-41)   /* the path names no field the payload
                                          addresses */
 #define ZEXT_ERR_PAYLOAD_TYPE (-42)   /* a value of another type than the
@@ -155,5 +179,23 @@
                                          required field of an encoding */
 #define ZEXT_ERR_PAYLOAD_WIRE (-45)   /* the bytes are not a message of the
                                          schema; the payload is as it was */
+
+/* ---- -49 to -56: the library's log -------------------------------------- */
+
+/* The functions of the library's log (node.h). */
+#define ZEXT_ERR_LOG_REENTERED (-49) /* called from inside the program's sink,
+                                        its write or its drop: nothing
+                                        changed */
+
+/* ---- -57 to -64: the process's instruments ------------------------------ */
+
+/* The functions of the event log and of the clock registry (node.h), which the
+ * process's first object opens over the block it reserves, and
+ * zext_object_pool_release lets go with it. */
+#define ZEXT_ERR_PROCESS_NOT_OPEN (-57) /* no first object has opened them:
+                                           nothing was written or read */
+#define ZEXT_ERR_PROCESS_RELEASED (-58) /* the block was given back and no first
+                                           object has opened them since:
+                                           nothing was written or read */
 
 #endif /* INCLUDE_ZEXT_ERRORS_H */

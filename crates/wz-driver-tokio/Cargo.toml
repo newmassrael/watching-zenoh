@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# wz-driver-tokio -- the cooperative engine's read made by tasks of a tokio runtime, the driver form C
+# of docs/design/tokio-engine-exit.md (sections 2.3 and 2.5), for a program that runs tokio and wants
+# no read thread of the library's.
+#
+# It holds no rule of the protocol and wakes nothing of the API's: it calls a session's turn
+# (`wz_capi_port::DrivenSession`), waits on the handles the turn names with the reactor's readiness
+# (`AsyncFd`) or until the turn's bound, and calls the next; and it calls the keep-alives' turn on
+# the time each names. What a turn reads completes the API's futures by the wakers the session core
+# holds. It names the port alone, no engine, so it is the driver of any engine that hands out turns.
+#
+# Unix only, as `AsyncFd` is: on another host the crate is empty, and a session there is read by a
+# read task (form B).
+
+[package]
+name = "wz-driver-tokio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "The cooperative engine's read made by tasks of a tokio runtime: a session's turns, waited on with the reactor's readiness."
+publish = false
+
+[lib]
+name = "wz_driver_tokio"
+path = "src/lib.rs"
+
+# The reactor's readiness of a descriptor (`net`, `AsyncFd`), the bound of a wait (`time`) and the
+# yield between turns that wait for nothing (`rt`): what a task needs of the runtime it runs on,
+# not a runtime of its own.
+[dependencies]
+# 1.54 for `AsyncFd::register_with_interest`, the registration whose contract states the
+# descriptor's lifetime, which the session's turn holds to.
+tokio = { version = "1.54.1", default-features = false, features = ["net", "rt", "time"] }
+wz-capi-port = { path = "../wz-capi-port" }
+
+[lints]
+workspace = true

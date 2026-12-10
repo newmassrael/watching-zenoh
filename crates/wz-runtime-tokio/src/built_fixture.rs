@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The one door a unit test goes through to ask for a fixture that is a BUILD
-//! ARTIFACT of another workspace member -- the example plugin and volume
-//! cdylibs the dynamic-loading hosts are tested against.
+//! The door a unit test of this crate goes through to ask for a fixture that is a BUILD
+//! ARTIFACT of another workspace member -- the example plugin cdylib the dynamic
+//! plugin host is tested against. The volume host's tests carry their own copy in
+//! `wz-storage-volumes`, the crate that holds that host.
 //!
 //! # Why this exists (open-debt item 776)
 //!
@@ -18,7 +19,7 @@
 //! A skip cannot simply be a failure. `cargo test --workspace` and a developer's
 //! first run both have trees where the library is not built, and nothing there
 //! owes it. What can be said is WHO owes it: the lane that builds the library and
-//! then runs these tests (Layer C1bp, Layer C1bv). So the owner of the fixture
+//! then runs these tests (Layer C1bp). So the owner of the fixture
 //! turns the skip into a failure for the length of its own run, by setting
 //! `WZ_EXAMPLE_CDYLIB_REQUIRE` -- the same `WZ_*_REQUIRE` convention every other
 //! oracle-dependent lane in this repository uses.

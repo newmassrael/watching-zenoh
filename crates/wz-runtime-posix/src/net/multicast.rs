@@ -14,6 +14,11 @@ use wz_runtime_coop::group_transport::GroupInterface;
 use super::{call_at, name_of, set_option, PosixNetError, PosixUdpSocket};
 #[cfg(feature = "host-multicast")]
 use super::{poll_writable, set_nonblocking};
+#[cfg(all(
+    feature = "group-destinations",
+    any(target_os = "linux", target_os = "android", target_os = "macos")
+))]
+use crate::group::Arrival;
 
 /// The option that joins an IPv6 group: RFC 3493's `IPV6_JOIN_GROUP`, which Linux and Android
 /// spell `IPV6_ADD_MEMBERSHIP` (the same number), and which zenoh-pico's POSIX link sets
@@ -331,5 +336,33 @@ impl PosixUdpSocket {
     #[cfg(feature = "host-multicast")]
     pub(crate) fn wait_writable(&self, timeout_us: u64) -> bool {
         poll_writable(self.fd, timeout_us)
+    }
+}
+
+#[cfg(all(
+    feature = "group-destinations",
+    any(target_os = "linux", target_os = "android", target_os = "macos")
+))]
+impl PosixUdpSocket {
+    /// Ask the kernel for each datagram's destination and arrival interface, and on Linux and
+    /// Android to hand the socket only the datagrams of the groups it joined itself
+    /// (`wz_dgram_dest::ask_destination`).
+    pub(crate) fn receive_destination(&self) -> Result<(), PosixNetError> {
+        wz_dgram_dest::ask_destination(self.fd, self.local.is_ipv6())
+            .map(|_| ())
+            .map_err(PosixNetError::MulticastOption)
+    }
+
+    /// Take one datagram into `buf` with its source and what the kernel's control messages say of
+    /// where it was sent; `wait` as [`DatagramSocket::recv_waiting`] waits, else as
+    /// [`DatagramSocket::try_recv`] does not.
+    pub(crate) fn receive_to(
+        &self,
+        buf: &mut [u8],
+        wait: bool,
+    ) -> Result<Option<Arrival>, PosixNetError> {
+        wz_dgram_dest::Receiver::default()
+            .recv(self.fd, buf, wait)
+            .map_err(PosixNetError::Recv)
     }
 }

@@ -92,13 +92,26 @@ fn split_seconds(count: c_ulong, unit: Unit) -> (c_ulong, c_ulong) {
 /// as a `struct timespec` it may read. `libc` keeps `CLOCK_MONOTONIC` correct per
 /// platform: it is 1 on Linux and 6 on macOS.
 pub fn clock_now() -> Clock {
-    let mut now = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    // SAFETY: `now` is a live local the call writes.
-    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
-    now
+    // Under the model checker a run's time is the run's own, which moves only when every thread of
+    // it waits, so a deadline read here and a timed wait of the run's agree on one clock.
+    #[cfg(feature = "model")]
+    {
+        let ns = wz_host_sync::monotonic_ns();
+        libc::timespec {
+            tv_sec: (ns / 1_000_000_000) as libc::time_t,
+            tv_nsec: (ns % 1_000_000_000) as libc::c_long,
+        }
+    }
+    #[cfg(not(feature = "model"))]
+    {
+        let mut now = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `now` is a live local the call writes.
+        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
+        now
+    }
 }
 
 /// Elapsed time in `unit` between two readings.
@@ -332,8 +345,33 @@ pub unsafe fn random_fill(buf: *mut c_void, len: usize) {
     feature = "tls-mbedtls"
 ))]
 pub(crate) fn read_file(path: &str) -> Option<alloc::vec::Vec<u8>> {
+    read_bounded(path, usize::MAX).ok()
+}
+
+/// The whole file at the path a config is read from, at most `most` bytes: its bytes go to
+/// `fopen` as they are, which is how a POSIX host names a file whatever its characters.
+#[cfg(feature = "config-document")]
+pub(crate) fn read_config_file(
+    path: &str,
+    most: usize,
+) -> Result<alloc::vec::Vec<u8>, super::ReadRefused> {
+    read_bounded(path, most)
+}
+
+/// The bytes of the file at `path`, read with `fopen` and `fread` to its end and at most `most`:
+/// the read stops one byte past `most`, so a file larger than the bound is refused after no more
+/// than that. A path that holds a NUL, which no C string carries, a failed open and a failed read
+/// are `Unreadable`.
+#[cfg(any(
+    feature = "transport-link-tls",
+    feature = "transport-link-quic",
+    feature = "tls-mbedtls",
+    feature = "config-document"
+))]
+fn read_bounded(path: &str, most: usize) -> Result<alloc::vec::Vec<u8>, super::ReadRefused> {
+    use super::ReadRefused;
     if path.as_bytes().contains(&0) {
-        return None;
+        return Err(ReadRefused::Unreadable);
     }
     let mut name = alloc::vec::Vec::with_capacity(path.len().saturating_add(1));
     name.extend_from_slice(path.as_bytes());
@@ -341,22 +379,34 @@ pub(crate) fn read_file(path: &str) -> Option<alloc::vec::Vec<u8>> {
     // SAFETY: `name` and the mode are NUL-terminated and live across the call.
     let file = unsafe { libc::fopen(name.as_ptr().cast(), c"rb".as_ptr()) };
     if file.is_null() {
-        return None;
+        return Err(ReadRefused::Unreadable);
     }
     let mut bytes = alloc::vec::Vec::new();
     let mut chunk = [0u8; 4096];
     let whole = loop {
-        // SAFETY: `chunk` is writable for its length and `file` is open.
-        let got = unsafe { libc::fread(chunk.as_mut_ptr().cast(), 1, chunk.len(), file) };
+        let room = most
+            .saturating_add(1)
+            .saturating_sub(bytes.len())
+            .min(chunk.len());
+        // SAFETY: `chunk` is writable for `room` bytes and more, and `file` is open.
+        let got = unsafe { libc::fread(chunk.as_mut_ptr().cast(), 1, room, file) };
         bytes.extend_from_slice(chunk.get(..got).unwrap_or(&chunk));
-        if got < chunk.len() {
+        if bytes.len() > most {
+            break Err(ReadRefused::PastBound);
+        }
+        if got < room {
             // SAFETY: `file` is open.
-            break unsafe { libc::ferror(file) } == 0;
+            let failed = unsafe { libc::ferror(file) } != 0;
+            break if failed {
+                Err(ReadRefused::Unreadable)
+            } else {
+                Ok(())
+            };
         }
     };
     // SAFETY: `file` is open, and closed once.
     unsafe { libc::fclose(file) };
-    whole.then_some(bytes)
+    whole.map(|()| bytes)
 }
 
 /// The host primitives of pico's multi-threaded arm: mutex, condvar and task. pico
@@ -371,7 +421,7 @@ mod threads {
     use super::clock_now;
     use super::Clock;
     use crate::result::{ZResult, Z_OK};
-    use crate::sync::{Z_ERR_SYSTEM_GENERIC, Z_ETIMEDOUT};
+    use crate::result::{Z_ERR_SYSTEM_GENERIC, Z_ETIMEDOUT};
 
     /// pico `_z_mutex_t`: `pthread_mutex_t`. 40 B on x86_64 Linux, measured; 24 B on 32-bit x86
     /// glibc; 64 B on macOS.

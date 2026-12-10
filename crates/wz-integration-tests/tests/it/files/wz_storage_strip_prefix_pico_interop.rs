@@ -3,7 +3,7 @@
 
 //! R311y358 (pico cross-impl leg) §5.24 storage — the `storage-mgr-strip-prefix`
 //! CAPTURE-side witness: a real zenoh-pico `z_put home/kitchen/temp` crosses a
-//! live unicast TCP link into an in-process wz `StorageService` configured with
+//! live unicast TCP link into an in-process wz storage configured with
 //! `strip_prefix = Some("home/kitchen")`, and the sample is stored under the
 //! STRIPPED key `temp` — NOT verbatim.
 //!
@@ -44,37 +44,25 @@
 //!
 //! ## Non-flaky by construction ([[feedback-no-flaky-ever]])
 //!
-//! The strip is pure logic applied synchronously on capture — no timing. pico
-//! `z_put` is one-shot (open, declare, put, undeclare, close), so the wz drive
-//! legitimately reaches a terminal state after processing the whole chain;
-//! reading the storage state after the drive terminates is race-free (TCP
-//! in-order: the Push is processed before the peer-close). The 10s budget is a
-//! backstop, not a race.
+//! The strip is pure logic applied synchronously on capture — no timing.
+//! The test waits on the storage's own state until the pico Put has landed, and
+//! reads the verdict after that wait; the Put lands once, so nothing changes
+//! after it. The stall bound is a backstop, not a race.
 //!
 //! Requires the zenoh-pico CLI (`scripts/build-zenoh-pico-cli.sh` ->
 //! `target/zenoh-pico-cli/z_put`). `#[ignore]` binary-dep e2e; run-ci Layer E
 //! runs it via the `--ignored` sweep (the file name is caught by none of the
 //! lane's `--skip` substrings, and it needs no zenohd — a wz+pico in-process leg).
 
-use std::process::{Command, Stdio};
-use std::sync::Arc;
-use std::time::Duration;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
 
-use tokio::net::TcpListener;
-
-use wz_integration_tests::common::{zenoh_pico_cli_binary, ChildGuard};
-use wz_runtime_tokio::observer::ApplicationLayerObserver;
-use wz_runtime_tokio::runtime_impl::TokioTime;
-use wz_runtime_tokio::session::TokioSession;
-use wz_runtime_tokio::session_glue::drive_session_until_terminal;
-use wz_runtime_tokio::session_open::{accept_and_open_session, DialedLink, DEFAULT_OPEN_TICK_MS};
-use wz_runtime_tokio::storage_service::StorageService;
-use wz_runtime_tokio_test_support::fixture_session_init_params;
-use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_storage::storage_config::StorageConfig;
+use wz_storage_host::{session_zid, HostedStorage, SessionHost};
 
-const ITER_CAP: usize = 4096;
-/// The mount keyexpr the wz `StorageService` captures on. The pico put's
+use super::coop_peer_to_pico::{listening_peer, pico_client_with};
+
+/// The mount keyexpr the wz storage captures on. The pico put's
 /// `home/kitchen/temp` intersects it, so the capture subscriber delivers it.
 const STORAGE_KEYEXPR: &str = "home/kitchen/**";
 /// The configured mount prefix stripped on store.
@@ -85,101 +73,43 @@ const PUT_KEY: &str = "home/kitchen/temp";
 const STRIPPED_KEY: &str = "temp";
 /// The pico PUT payload (`z_put -v` sends it verbatim).
 const PUT_VALUE: &str = "strip-me-from-pico";
+/// The line `z_put.c` prints once its session opened and it puts.
+const PUTTING: &str = "Putting Data";
+/// How long a wait for the pico put may run before the test names it stalled: a
+/// guard against a hang, never a verdict.
+const STALL: Duration = Duration::from_secs(15);
 
 /// A real zenoh-pico `z_put -k home/kitchen/temp -v <V> -m client` PUT is
 /// captured by an in-process wz `StorageService` whose `strip_prefix` is
 /// `home/kitchen`, and stored under the STRIPPED key `temp` (not verbatim) — the
 /// §5.24 capture-side cross-impl witness of `storage-mgr-strip-prefix`.
 // wz-proves: storage-mgr-strip-prefix pico->wz partial
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test]
 #[ignore = "binary-dep e2e (zenoh-pico CLI z_put); Layer E runs via --ignored"]
-async fn wz_storage_strips_the_mount_prefix_from_a_pico_put() {
-    let z_put = zenoh_pico_cli_binary("z_put");
-
-    // wz acceptor binds first so pico's client dial lands in the listen backlog.
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind wz acceptor");
-    let addr = listener.local_addr().expect("local_addr");
-
-    // Foreign initiator: zenoh-pico z_put in client mode on the FULL mount key.
-    let mut z_put_child = ChildGuard::wrap(
-        "z_put (zenoh-pico strip-prefix initiator)",
-        Command::new(&z_put)
-            .args([
-                "-k",
-                PUT_KEY,
-                "-v",
-                PUT_VALUE,
-                "-e",
-                &format!("tcp/{addr}"),
-                "-m",
-                "client",
-            ])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn zenoh-pico z_put"),
-    );
-
-    // wz acceptor handshake — the same accept path wz-ap-demo uses.
-    let (stream, _peer) = tokio::time::timeout(Duration::from_secs(8), listener.accept())
-        .await
-        .expect(
-            "zenoh-pico never dialled. It exits without connecting when its argv is \
-             wrong or its build lacks the feature under test, and a bare accept waits \
-             for that forever -- which does not fail the test, it cancels the job",
-        )
-        .expect("accept pico client");
-    let params = fixture_session_init_params();
-    let mut opened = accept_and_open_session(
-        DialedLink::Tcp(stream),
-        params,
-        TokioTime::new(),
-        Some(ITER_CAP),
-        DEFAULT_OPEN_TICK_MS,
-    )
-    .await
-    .expect("wz acceptor reaches Established against the pico z_put client");
-
-    // Declare a storage on home/kitchen/** whose strip_prefix is home/kitchen.
+fn wz_storage_strips_the_mount_prefix_from_a_pico_put() {
+    let (peer, endpoint) = listening_peer();
+    // A storage on home/kitchen/** whose strip_prefix is home/kitchen, declared before pico puts.
     let mut config = StorageConfig::new("kitchen-store", STORAGE_KEYEXPR, "mem");
     config.strip_prefix = Some(STRIP_PREFIX.to_string());
-    let observer = Arc::new(wz_runtime_tokio::sync::PlainMutex::new(
-        ApplicationLayerObserver::new(),
-    ));
-    let session = TokioSession::new(opened.actions.clone(), observer, Arc::new(opened.clock));
-    let storage = StorageService::declare(&session, &config, [0x01].into())
+    let storage = HostedStorage::declare(&SessionHost::new(&peer), &config, session_zid(&peer))
         .expect("declare the wz strip-prefix storage on home/kitchen/**");
 
-    let timeouts = SessionTimeouts::spec_defaults();
-    let session_drive = session.clone();
-    let drive = drive_session_until_terminal(
-        &mut opened.inbound,
-        &opened.actions,
-        &mut opened.engine,
-        // Continuous drive so the post-handshake Declare + Push are processed
-        // before the pico's one-shot close terminates the loop.
-        None,
-        &opened.clock,
-        &timeouts,
-        move |event| session_drive.dispatch_iteration_event(event),
-    );
+    // Foreign initiator: zenoh-pico z_put in client mode on the FULL mount key.
+    let _z_put = pico_client_with("z_put", PUT_KEY, &endpoint, &["-v", PUT_VALUE], PUTTING);
 
-    // pico's z_put is one-shot, so the drive reaches terminal after the whole
-    // chain; reading the storage state after the terminal is race-free.
-    tokio::select! {
-        _ = drive => {}
-        _ = tokio::time::sleep(Duration::from_secs(10)) => {
-            panic!(
-                "wz drive did not terminate within 10s — the pico z_put never closed \
-                 the session (handshake or Push regression?)"
-            )
-        }
+    // Either key is where a captured sample lands, stripped or not; the verdict below reads which.
+    let until = Instant::now() + STALL;
+    while storage.with_state(|st| {
+        st.get_newest(Some(STRIPPED_KEY)).unwrap().is_none()
+            && st.get_newest(Some(PUT_KEY)).unwrap().is_none()
+    }) {
+        assert!(
+            Instant::now() < until,
+            "the pico put `{PUT_KEY}` never reached the storage within {STALL:?} (the Push \
+             did not cross the wire to the storage subscriber)"
+        );
+        sleep(Duration::from_millis(10));
     }
-
-    let _ = z_put_child.child_mut().kill();
-    let _ = z_put_child.child_mut().wait();
 
     storage.with_state(|st| {
         // Assert #1: the sample was captured AND stored under the STRIPPED key.

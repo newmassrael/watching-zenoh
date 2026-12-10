@@ -103,6 +103,7 @@ use alloc::vec::Vec;
 // no-alloc control plane (queryable table + per-row keyexpr pattern).
 use crate::bounded::{BoundedString, BoundedVec, KeyMaker, KeyUnkept, Profile, SeqsGrow, Storage};
 use crate::caps;
+use crate::entity_ids::{EntityIdSource, OwnEntityIds};
 use crate::link_restriction::{FaceLink, RowLinks};
 use crate::pubsub::HeardFrom;
 use crate::query_mode::QueryTarget;
@@ -882,7 +883,7 @@ pub(crate) fn answer_queryable_interest<R: QueryableRows, S: DeclareReplySink + 
                 None => (queryable.id, queryable.complete),
             });
         } else {
-            sink.send_declare_queryable_reply(
+            let _ = sink.send_declare_queryable_reply(
                 queryable.id,
                 queryable.pattern,
                 queryable.complete,
@@ -893,10 +894,11 @@ pub(crate) fn answer_queryable_interest<R: QueryableRows, S: DeclareReplySink + 
         false
     });
     if let Some((queryable_id, complete)) = merged {
-        sink.send_declare_queryable_reply(queryable_id, interest_key, complete, interest_id);
+        let _ =
+            sink.send_declare_queryable_reply(queryable_id, interest_key, complete, interest_id);
         declared = declared.saturating_add(1);
     }
-    sink.send_declare_final_reply(interest_id);
+    let _ = sink.send_declare_final_reply(interest_id);
     declared
 }
 
@@ -959,7 +961,7 @@ pub trait LocalQueryables {
         Self: Sized;
 }
 
-impl<C, P: Storage> LocalQueryables for QueryableRegistry<C, P> {
+impl<C, P: Storage, I> LocalQueryables for QueryableRegistry<C, P, I> {
     type Sink = C;
     type RowId = QueryableId;
 
@@ -1010,8 +1012,6 @@ impl<C, P: Storage> LocalQueryables for QueryableRegistry<C, P> {
 
 /// A table lent exclusively is asked as the table: what a set of tables that hands its own
 /// queryables out as a reference (`QueryTables::queries_mut`) lends.
-///
-/// [`QueryTables::queries_mut`]: crate::slot_observer::QueryTables::queries_mut
 impl<L: LocalQueryables> LocalQueryables for &mut L {
     type Sink = L::Sink;
     type RowId = L::RowId;
@@ -1246,11 +1246,11 @@ impl QueryReply {
                 },
                 encoding: encoding.map(|e| EncodingHint {
                     packed_id: e.packed_id,
-                    schema: e.schema.map(<[u8]>::to_vec),
+                    schema: e.schema.map(|schema| schema.to_vec()),
                 }),
                 timestamp: timestamp.and_then(|ts| TimestampHint::new(ts.time, ts.zid)),
                 responder,
-                attachment: attachment.map(<[u8]>::to_vec),
+                attachment: attachment.map(|attachment| attachment.to_vec()),
                 source_info: source_info.cloned(),
                 qos: parts.qos,
                 #[cfg(feature = "pubsub-ts-stack")]
@@ -1453,11 +1453,14 @@ impl QueryReply {
                 #[cfg(feature = "pubsub-ts-stack")]
                 ts_stack,
             } => {
-                // As for a reply: an empty text names no key, and is refused by the key's bound.
-                let key = crate::wire_key::WireKey::literal(&keyexpr_literal)
-                    .ok_or(CodecError::LengthOutOfRange)?;
-                let mut builder =
-                    crate::response_build::ResponseErrBuilder::new(rid, key, &payload);
+                // An empty text is an Err that names no key (`ReplyParts::with_err_key`).
+                let mut builder = if keyexpr_literal.is_empty() {
+                    crate::response_build::ResponseErrBuilder::keyless(rid, &payload)
+                } else {
+                    let key = crate::wire_key::WireKey::literal(&keyexpr_literal)
+                        .ok_or(CodecError::LengthOutOfRange)?;
+                    crate::response_build::ResponseErrBuilder::new(rid, key, &payload)
+                };
                 if let Some((id, schema)) = encoding {
                     builder = builder.encoding(id, schema.as_deref());
                 }
@@ -2085,7 +2088,7 @@ impl<X, Id> QueryDelivered<X, Id> for core::convert::Infallible {
 /// plane (un-gated). The owned-reply wire-dispatch methods
 /// (`dispatch_request` / `local_query` / `dispatch_messages`) live in a
 /// separate `all(codec-request, alloc)` impl block below.
-pub struct QueryableRegistry<C, P: Storage = Profile> {
+pub struct QueryableRegistry<C, P: Storage = Profile, I = OwnEntityIds> {
     queryables: BoundedVec<Queryable<C, P>, { caps::MAX_QUERYABLES }, P>,
     /// The most queryables the registry admits (`MAX_QUERYABLES`): what the creator of the
     /// registry resolved ([`Self::limit_to`]), the build's value until it does. A growable table
@@ -2101,20 +2104,29 @@ pub struct QueryableRegistry<C, P: Storage = Profile> {
     /// the lent policy ([`Self::lent`]). A pattern with no room there is refused as a full table
     /// refuses the queryable ([`RegisterError::TableFull`]).
     keys: P::Keys,
-    /// The declaration id the next queryable takes, from 1. A `u64` only so
-    /// that it can stand one past `u32::MAX`, which is how the registry knows
-    /// every id has been handed out.
-    next_id: u64,
+    /// Where a queryable takes the id it is declared under ([`EntityIdSource`]): the registry's
+    /// own count, from 1, or a count it shares with the other tables of its session or its node,
+    /// so that none of them declares under an id another holds.
+    ids: I,
 }
 
-impl<C, P: Storage> Default for QueryableRegistry<C, P> {
+impl<C, P: Storage, I: Default> Default for QueryableRegistry<C, P, I> {
     fn default() -> Self {
+        Self::numbered_by(I::default())
+    }
+}
+
+impl<C, P: Storage, I> QueryableRegistry<C, P, I> {
+    /// New empty registry that declares its queryables under the ids `ids` hands out
+    /// ([`EntityIdSource`]): a count the registry shares with the other tables of its session or
+    /// its node, so that none of them declares under an id another holds.
+    pub fn numbered_by(ids: I) -> Self {
         Self {
             queryables: BoundedVec::default(),
             quota: Default::default(),
             key_quota: Default::default(),
             keys: Default::default(),
-            next_id: 1,
+            ids,
         }
     }
 }
@@ -2324,7 +2336,7 @@ impl QueryPeer {
                     Ok(Some(key)) => Some(key),
                     Ok(None) => return,
                     Err(crate::wireexpr_resolve::KeyexprPastBound) => {
-                        answers.send_declare_final_reply(interest.interest_id);
+                        let _ = answers.send_declare_final_reply(interest.interest_id);
                         return;
                     }
                 }
@@ -2411,6 +2423,13 @@ impl QueryPeer {
         self.shm.set_handoff(handoff);
     }
 
+    /// transport-shm -- let go of the resolver and the handoff the session installed, with the
+    /// face whose tables are released where they lie (`ShmReceiveState::let_go`).
+    #[cfg(feature = "transport-shm")]
+    pub fn let_go_shm(&mut self) {
+        self.shm.let_go();
+    }
+
     /// transport-shm -- queries dropped because a slice of their value did not
     /// resolve.
     #[cfg(feature = "transport-shm")]
@@ -2426,7 +2445,7 @@ impl QueryPeer {
     }
 }
 
-impl<C, P: Storage> QueryableRegistry<C, P> {
+impl<C, P: Storage, I> QueryableRegistry<C, P, I> {
     /// The bytes one queryable takes in the table's storage: its pattern's text with it where the
     /// storage policy keeps the text in the row, and its sink as the table holds it.
     pub const ROW_BYTES: usize = core::mem::size_of::<Queryable<C, P>>();
@@ -2450,6 +2469,8 @@ impl<C, P: Storage> QueryableRegistry<C, P> {
 // path lends ([`IterationEvent::InPlace`]).
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
 mod in_place;
+#[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+pub use in_place::request_final;
 
 // A peer's query handed to the queryables it reaches one at a time, each with no lock held.
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
@@ -2475,7 +2496,20 @@ impl<C> QueryableRegistry<C, Profile> {
     }
 }
 
-impl<C, P: Storage> QueryableRegistry<C, P> {
+impl<C, P: Storage, I: EntityIdSource> QueryableRegistry<C, P, I> {
+    /// Number every queryable from here on from `ids`: what a holder whose tables share one
+    /// count gives each of them. A registry numbered from a count it took none of its earlier ids
+    /// from may declare under an id it declared under already, so the holder gives the registry
+    /// its count before the registry declares anything.
+    pub fn number_from(&mut self, ids: I) {
+        debug_assert_eq!(
+            self.queryables.len(),
+            0,
+            "a registry is given its count before it declares anything"
+        );
+        self.ids = ids;
+    }
+
     /// R311gb-3b — register an explicit [`QuerySink`] for a keyexpr
     /// pattern. The seam-native registration entry point: works on
     /// every profile (`C = BoxedQuerySink` heap closure on AP, a
@@ -2486,7 +2520,7 @@ impl<C, P: Storage> QueryableRegistry<C, P> {
     /// in a `BoxedQuerySink`.
     ///
     /// Pattern syntax matches zenoh chunk wildcards (same as
-    /// [`crate::pubsub::SubscriberRegistry::register_sink`]): `/`-
+    /// [`crate::pubsub::SubscriberTable::register_sink`]): `/`-
     /// separated chunks where each chunk is a literal, `*` (single
     /// chunk), `**` (zero or more chunks), or contains the `$*` intra-
     /// chunk substring wildcard (R220). The returned [`QueryableId`] is
@@ -2557,6 +2591,30 @@ impl<C, P: Storage> QueryableRegistry<C, P> {
     where
         P: SeqsGrow,
     {
+        self.register_numbered(keyexpr_pattern, allowed_origin, links, complete, |_| {
+            (sink, ())
+        })
+        .map(|(id, ())| id)
+    }
+
+    /// [`Self::register_sink_linked`] of a sink made once the queryable's id is known: `make` is
+    /// handed the id the registry declares the queryable under before its row is written, and
+    /// makes the row's sink and what its caller keeps of it, handed back with the id. A sink that
+    /// names its queryable in what it does (its replies name it) so names it by the one id its
+    /// declaration carries. It refuses as `register_sink` does; a registration refused before its
+    /// id is taken makes nothing, and one the table has no room for drops what it made and gives
+    /// its id back.
+    pub fn register_numbered<T>(
+        &mut self,
+        keyexpr_pattern: &str,
+        allowed_origin: crate::locality::Locality,
+        links: RowLinks,
+        complete: bool,
+        make: impl FnOnce(QueryableId) -> (C, T),
+    ) -> Result<(QueryableId, T), RegisterError>
+    where
+        P: SeqsGrow,
+    {
         // R221/R311gb — canonicalize into the bounded pattern buffer. A
         // grammar-invalid pattern falls back to the raw form (non-
         // breaking; the matcher still operates). An over-capacity
@@ -2597,24 +2655,25 @@ impl<C, P: Storage> QueryableRegistry<C, P> {
             KeyUnkept::TooLong => RegisterError::KeyexprTooLong,
             KeyUnkept::NoRoom => RegisterError::TableFull,
         })?;
-        let id = QueryableId(u32::try_from(self.next_id).map_err(|_| RegisterError::IdsExhausted)?);
+        let id = QueryableId(self.ids.take().ok_or(RegisterError::IdsExhausted)?);
         let pattern_facts = crate::keyexpr_match::KeyFacts::of(&pattern);
-        // Push first; only consume the id counter on success so a
-        // rejected (table-full) registration leaves no id gap.
-        self.queryables
-            .push(Queryable {
-                id,
-                pattern: key,
-                pattern_facts,
-                allowed_origin,
-                links,
-                complete,
-                sink,
-            })
-            .map_err(|_| RegisterError::TableFull)?;
-        // Taken only after the id above fitted, so the counter stops one past `u32::MAX`.
-        self.next_id = self.next_id.saturating_add(1);
-        Ok(id)
+        let (sink, kept) = make(id);
+        // A row the table has no room for gives its id back, so a refused registration spends
+        // none.
+        let stored = self.queryables.push(Queryable {
+            id,
+            pattern: key,
+            pattern_facts,
+            allowed_origin,
+            links,
+            complete,
+            sink,
+        });
+        if stored.is_err() {
+            self.ids.give_back(id.0);
+            return Err(RegisterError::TableFull);
+        }
+        Ok((id, kept))
     }
 
     /// Remove a previously-registered queryable. Returns `true` if
@@ -2679,7 +2738,7 @@ impl<C, P: Storage> QueryableRegistry<C, P> {
 
 // The borrowed fire takes its output as a trait object, so it is the table's one entry that asks
 // its sinks to be `QuerySink`s; the wire dispatch asks a `ResponderSink`.
-impl<C: QuerySink, P: Storage> QueryableRegistry<C, P> {
+impl<C: QuerySink, P: Storage, I> QueryableRegistry<C, P, I> {
     /// R311gb (Track 2) — no-heap fire entry: match `query`'s keyexpr
     /// against every queryable and hand each matching sink the record
     /// and the caller-supplied [`ReplyOut`], applying the
@@ -2891,7 +2950,7 @@ impl DispatchOutcome {
 // accumulator). The control plane above (table + register + matching +
 // `dispatch_borrowed`) stays un-gated.
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
-impl<C: ResponderSink, P: Storage> QueryableRegistry<C, P> {
+impl<C: ResponderSink, P: Storage, I> QueryableRegistry<C, P, I> {
     /// R238 — in-process query loopback mirror of
     /// `crate::pubsub::SubscriberTable::local_publish`. Fans the
     /// `(rid, keyexpr, query)` triple into every matching queryable
@@ -3055,6 +3114,38 @@ where
         envelope,
         keyexpr,
         projection,
+        replies,
+    )
+}
+
+/// `ask_local_queryables` for the session's own query read where its parts lie, as the record
+/// each matched row is handed (`query`, which `QueryOptionsOf::own_query` reads off the
+/// options): no Query is built for it and none read back. The record is the
+/// session's own, whatever it says of its origin. How many rows were asked.
+#[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+pub fn ask_local_queryables_lent<L: LocalQueryables, X>(
+    queryables: &mut L,
+    cx: &mut X,
+    target: Option<QueryTarget>,
+    reply_keys: crate::reply_acceptance::ReplyKeyDialect,
+    query: &crate::query_sink::QueryRef<'_>,
+    replies: &mut dyn StagesReplies,
+) -> usize
+where
+    L::Sink: QueryDelivered<X, L::RowId>,
+{
+    let query = crate::query_sink::QueryRef {
+        is_local: true,
+        requester: None,
+        ..*query
+    };
+    fire_record(
+        queryables,
+        cx,
+        HeardFrom::Session,
+        target,
+        reply_keys,
+        &query,
         replies,
     )
 }
@@ -3640,13 +3731,6 @@ where
     };
     #[cfg(not(feature = "alloc"))]
     let (payload, encoding) = (None, None);
-    // R311y834 — resolved ONCE per inbound query beside the other
-    // projections, because it is a property of the query rather than of any
-    // matched queryable.
-    let accept_mode = ReplyKeyExpr::from_parameter_bytes_in(reply_keys, parameters_view);
-    // The query's key is read once for every queryable it is matched against, and so is the
-    // record every matched queryable is handed.
-    let keyexpr_facts = crate::keyexpr_match::KeyFacts::of(keyexpr);
     let query = crate::query_sink::QueryRef {
         parameters: parameters_view,
         payload,
@@ -3667,10 +3751,39 @@ where
         ts_stack,
         ..crate::query_sink::QueryRef::new(rid, keyexpr, qos)
     };
+    fire_record(queryables, cx, heard, target, reply_keys, &query, replies)
+}
+
+/// The fan-out of a query already read into the record each matched queryable is handed
+/// (`query`): the one body every origin's query is fired through, whether its record was
+/// projected out of a Query ([`fire_query`]) or read off the session's own options
+/// ([`ask_local_queryables_lent`]).
+#[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+fn fire_record<L: LocalQueryables, X>(
+    queryables: &mut L,
+    cx: &mut X,
+    heard: HeardFrom,
+    target: Option<QueryTarget>,
+    reply_keys: crate::reply_acceptance::ReplyKeyDialect,
+    query: &crate::query_sink::QueryRef<'_>,
+    replies: &mut dyn StagesReplies,
+) -> usize
+where
+    L::Sink: QueryDelivered<X, L::RowId>,
+{
+    let crate::query_sink::QueryRef {
+        rid, keyexpr, qos, ..
+    } = *query;
+    // R311y834 — resolved ONCE per inbound query beside the other
+    // projections, because it is a property of the query rather than of any
+    // matched queryable.
+    let accept_mode = ReplyKeyExpr::from_parameter_bytes_in(reply_keys, query.parameters);
+    // The query's key is read once for every queryable it is matched against.
+    let keyexpr_facts = crate::keyexpr_match::KeyFacts::of(keyexpr);
     queryables.fire_matching_queryables(keyexpr, keyexpr_facts, heard, target, |id, row| {
         // R311y834 — the acceptance mode comes from the QUERY's own
         // selector parameters, the same token the requester's gate
-        // reads (R311y833). `parameters_view` is already the
+        // reads (R311y833). `query.parameters` is already the
         // `query-selector-parameters`-gated projection, so a build that
         // cannot see parameters reads `MatchingQuery` — the guarantee,
         // never the opt-out — which is the safe direction.
@@ -3680,7 +3793,7 @@ where
         // type is called without a vtable (`ResponderSink`). The borrow of `replies` lives in
         // `responder` and ends when it drops at the end of this block, so the loop can borrow it
         // again for the next match.
-        L::Sink::ask(cx, id, row, &query, &mut responder)
+        L::Sink::ask(cx, id, row, query, &mut responder)
     })
 }
 
@@ -3707,7 +3820,12 @@ impl QueryableRegistry<BoxedQuerySink> {
     pub fn new() -> Self {
         Self::with_sink_backing()
     }
+}
 
+/// The closure-taking registrations of a registry of heap-boxed closures, whatever count it
+/// numbers its queryables from.
+#[cfg(feature = "alloc")]
+impl<I: EntityIdSource> QueryableRegistry<BoxedQuerySink, Profile, I> {
     /// Register a queryable closure for a keyexpr pattern. The closure
     /// receives the query's record (`&QueryRef`: resolved keyexpr,
     /// parameters, attachment, rid, ...) and `&mut dyn ReplyOut` (the
@@ -6699,6 +6817,153 @@ mod tests {
         );
     }
 
+    /// What a queryable of the session is shown of a query, each slot owned.
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "query-get",
+        feature = "query-source-info",
+        feature = "query-value",
+        feature = "alloc"
+    ))]
+    #[derive(Debug, PartialEq)]
+    struct Shown {
+        rid: crate::wire_id::RequestId,
+        keyexpr: alloc::string::String,
+        parameters: Option<Vec<u8>>,
+        payload: Option<Vec<u8>>,
+        encoding: Option<(u32, Option<Vec<u8>>)>,
+        attachment: Option<Vec<u8>>,
+        source: Option<(Vec<u8>, u32, u32)>,
+        qos: QosLevel,
+        is_local: bool,
+        requester: Option<[u8; 16]>,
+    }
+
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "query-get",
+        feature = "query-source-info",
+        feature = "query-value",
+        feature = "alloc"
+    ))]
+    impl Shown {
+        fn of(view: &QueryRef<'_>) -> Self {
+            Self {
+                rid: view.rid,
+                keyexpr: view.keyexpr.to_string(),
+                parameters: view.parameters.map(<[u8]>::to_vec),
+                payload: view.payload.map(<[u8]>::to_vec),
+                encoding: view
+                    .encoding
+                    .map(|(packed_id, schema)| (packed_id, schema.map(<[u8]>::to_vec))),
+                attachment: view.attachment.map(<[u8]>::to_vec),
+                source: view
+                    .source_info
+                    .map(|info| (info.zid_prefix().to_vec(), info.eid, info.sn)),
+                qos: view.qos,
+                is_local: view.is_local,
+                requester: view.requester,
+            }
+        }
+    }
+
+    /// The session's own get read off its options (`QueryOptionsOf::own_query`) shows each of
+    /// its queryables what the loopback body the wire builder makes of the same options shows it,
+    /// slot for slot, and is refused where that body is: each slot alone, each empty slot, the
+    /// flag after parameters and alone, a value of an encoding alone, a value of no bytes under the
+    /// zero encoding, and all of them at once. Turned red by a slot `OwnQuery::record` reads off
+    /// the options other than as `QueryParts::carried` reads it, or by `carried` refusing other
+    /// than the builder.
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "query-get",
+        feature = "query-source-info",
+        feature = "query-value",
+        feature = "alloc"
+    ))]
+    #[test]
+    fn the_own_query_read_off_the_options_shows_what_its_loopback_body_shows() {
+        use crate::query_options::QueryOptions;
+        use crate::reply_acceptance::ReplyKeyDialect;
+        use crate::sample::{EncodingHint, SourceInfo};
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let mut reg = QueryableRegistry::new();
+        reg.register("demo/**", move |view, _out| {
+            log.lock().unwrap().push(Shown::of(view));
+        })
+        .expect("no quota is stated on this table");
+        let json = || EncodingHint {
+            packed_id: 0x0B,
+            schema: Some(b"json".to_vec()),
+        };
+        let source = || SourceInfo::new(&[7; 4], 9, 11);
+        let carried = [
+            QueryOptions::get(),
+            QueryOptions::get().with_parameters(b"a=1".to_vec()),
+            QueryOptions::get().with_parameters(Vec::new()),
+            QueryOptions::get().with_parameters_lent_anyke(b"a=1", true),
+            QueryOptions::get().with_parameters_lent_anyke(b"", true),
+            QueryOptions::get().with_payload(b"v".to_vec()),
+            QueryOptions::get().with_encoding(json()),
+            QueryOptions::get()
+                .with_payload(Vec::new())
+                .with_encoding(EncodingHint::default()),
+            QueryOptions::get().with_attachment(b"att".to_vec()),
+            QueryOptions::get().with_attachment(Vec::new()),
+            QueryOptions::get().with_source_info(source()),
+            QueryOptions::get()
+                .with_parameters_lent_anyke(b"a=1", true)
+                .with_payload(b"v".to_vec())
+                .with_encoding(json())
+                .with_attachment(b"att".to_vec())
+                .with_source_info(source()),
+        ];
+        for (at, opts) in carried.iter().enumerate() {
+            let body = opts.loopback_query().expect("the builder carries it");
+            let own = opts.own_query(7, "demo/a").expect("the options carry it");
+            let mut replies = KeptReplies::new();
+            reg.local_query_with_value(
+                QueryEnvelope {
+                    rid: 7,
+                    target: opts.effective_target(),
+                    qos: QosLevel::DEFAULT,
+                    reply_keys: ReplyKeyDialect::Zenoh,
+                },
+                "demo/a",
+                &body,
+                None,
+                &mut replies,
+            );
+            let asked = ask_local_queryables_lent(
+                &mut reg,
+                &mut (),
+                opts.effective_target(),
+                ReplyKeyDialect::Zenoh,
+                &own.record(),
+                &mut replies,
+            );
+            assert_eq!(asked, 1, "case {at}");
+            let mut seen = seen.lock().unwrap();
+            let lent = seen.pop().expect("the lent record was shown");
+            let owned = seen.pop().expect("the body was shown");
+            assert_eq!(lent, owned, "case {at}");
+            assert!(lent.is_local, "case {at}");
+        }
+        let long_schema = EncodingHint {
+            packed_id: 1,
+            schema: Some(alloc::vec![b's'; 256]),
+        };
+        let refused = [
+            QueryOptions::get().with_source_info(SourceInfo::default()),
+            QueryOptions::get().with_encoding(long_schema),
+        ];
+        for (at, opts) in refused.iter().enumerate() {
+            assert!(opts.loopback_query().is_err(), "case {at}");
+            assert!(opts.own_query(7, "demo/a").is_err(), "case {at}");
+        }
+    }
+
     #[test]
     fn a_reply_staged_outside_the_query_is_refused() {
         let outcomes = Arc::new(Mutex::new(Vec::new()));
@@ -7227,12 +7492,36 @@ mod tests {
         struct Unread;
         impl crate::response_sink::DeclareReplySink for Unread {
             #[cfg(feature = "liveliness-token")]
-            fn send_declare_token_reply(&self, _token_id: u64, _keyexpr: &str, _interest_id: u64) {}
-            fn send_declare_final_reply(&self, _interest_id: u64) {}
+            fn send_declare_token_reply(
+                &self,
+                _token_id: u64,
+                _keyexpr: &str,
+                _interest_id: u64,
+            ) -> crate::response_sink::ReplySent {
+                Ok(())
+            }
+            fn send_declare_final_reply(
+                &self,
+                _interest_id: u64,
+            ) -> crate::response_sink::ReplySent {
+                Ok(())
+            }
             #[cfg(feature = "declare-subscriber")]
-            fn send_declare_subscriber_reply(&self, _id: u64, _keyexpr: &str, _interest_id: u64) {}
+            fn send_declare_subscriber_reply(
+                &self,
+                _id: u64,
+                _keyexpr: &str,
+                _interest_id: u64,
+            ) -> crate::response_sink::ReplySent {
+                Ok(())
+            }
             #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
-            fn send_undeclare_subscriber_reply(&self, _subscriber_id: u64) {}
+            fn send_undeclare_subscriber_reply(
+                &self,
+                _subscriber_id: u64,
+            ) -> crate::response_sink::ReplySent {
+                Ok(())
+            }
         }
         let near = FaceLink::of(LinkSlot::new(1));
         let far = FaceLink::of(LinkSlot::new(2));
@@ -9198,7 +9487,7 @@ mod entity_id_space_tests {
     #[test]
     fn the_last_u32_id_is_handed_out_and_the_next_queryable_is_refused() {
         let mut reg = QueryableRegistry::new();
-        reg.next_id = u64::from(u32::MAX);
+        reg.ids = OwnEntityIds::from_next(Some(u32::MAX));
 
         let last = reg
             .register_sink("home/a", Locality::Any, false, sink())
@@ -9218,5 +9507,40 @@ mod entity_id_space_tests {
             reg.register_sink("home/c", Locality::Any, false, sink()),
             Err(RegisterError::IdsExhausted)
         );
+    }
+
+    /// A queryable's sink is made with the id the registry declares it under, and what its maker
+    /// keeps comes back with that id; a registry with no id left makes nothing. Red on a
+    /// `register_numbered` that hands the maker another id than the one it returns, or that makes
+    /// the sink before it has an id.
+    #[test]
+    fn a_queryables_sink_is_made_with_the_id_it_is_declared_under() {
+        let mut reg = QueryableRegistry::new();
+        reg.register_sink("home/a", Locality::Any, false, sink())
+            .expect("registers");
+        let (id, handed) = reg
+            .register_numbered("home/b", Locality::Any, RowLinks::ANY, false, |id| {
+                (sink(), id)
+            })
+            .expect("registers");
+        assert_eq!(
+            handed, id,
+            "the maker is handed the id the queryable is declared under"
+        );
+        assert_eq!(id.entity_id(), 2);
+
+        let mut spent = QueryableRegistry::new();
+        spent.ids = OwnEntityIds::from_next(None);
+        let mut made = false;
+        assert_eq!(
+            spent
+                .register_numbered("home/c", Locality::Any, RowLinks::ANY, false, |_| {
+                    made = true;
+                    (sink(), ())
+                })
+                .map(|(id, ())| id),
+            Err(RegisterError::IdsExhausted)
+        );
+        assert!(!made, "a refused registration makes no sink");
     }
 }

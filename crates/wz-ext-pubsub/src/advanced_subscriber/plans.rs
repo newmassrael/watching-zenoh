@@ -21,7 +21,10 @@ use super::HashSet;
 #[cfg(feature = "advanced-recovery")]
 use crate::prelude::*;
 #[cfg(feature = "advanced-recovery")]
-use crate::sync::{lock_past_poison, CalledGuard, Mutex};
+use crate::sync::Mutex;
+use wz_host_sync::CalledGuard;
+#[cfg(feature = "advanced-recovery")]
+use wz_session_core::byte_run::RunRef;
 #[cfg(feature = "advanced-recovery")]
 use wz_session_core::reliability::Reliability;
 #[cfg(feature = "advanced-recovery")]
@@ -90,27 +93,57 @@ pub fn recovery_query_timeout_ms(query_timeout: Duration) -> u32 {
 /// (`vendor/zenoh-pico/src/protocol/codec/message.c:263,269-276`).
 #[cfg(feature = "advanced-recovery")]
 pub fn recovered_sample_from_reply(reply: &ReplyRef<'_>) -> Option<Sample> {
-    recovered_record(reply).map(|record| Sample::from_record(&record))
+    // Each byte string is read whole, borrowed where it lies in one slice and copied together
+    // when its answerer lent it walked: the sample copies it into its own either way.
+    let (payload, attachment) = (
+        reply.payload.as_cow(),
+        reply.attachment.map(|run| run.as_cow()),
+    );
+    let schema = reply
+        .encoding
+        .and_then(|(_, schema)| schema)
+        .map(|run| run.as_cow());
+    let whole = ReplyRef {
+        payload: RunRef::of(&payload),
+        attachment: attachment.as_deref().map(RunRef::of),
+        encoding: reply
+            .encoding
+            .map(|(packed_id, _)| (packed_id, schema.as_deref().map(RunRef::of))),
+        ..*reply
+    };
+    recovered_record(&whole).map(|record| Sample::from_record(&record))
 }
 
 /// A recovery or history reply read as the sample it recovers, where the reply lies: what
 /// [`recovered_sample_from_reply`] copies out, lent for the length of the reply's call, so a
 /// recovered sample the subscriber hands on at once takes no memory of its own. `None` for an
-/// error reply, which recovers nothing. A Del reply reads as a Del sample with no payload; a reply
-/// carries no QoS, and its reliability is the default.
+/// error reply, which recovers nothing, and for a reply whose payload, attachment or schema lies
+/// walked across its holder's memory, which a sample cannot lend in one slice (a cache of this
+/// session answers in chunks): a host copies such a reply whole where it can hold it. A Del reply
+/// reads as a Del sample with no payload; a reply carries no QoS, and its reliability is the
+/// default.
 #[cfg(feature = "advanced-recovery")]
 pub fn recovered_record<'a>(reply: &ReplyRef<'a>) -> Option<SampleRef<'a>> {
     let (kind, payload, payload_shared) = match reply.kind {
         ReplyKind::Err => return None,
         ReplyKind::Del => (SampleKind::Del, &[][..], None),
-        ReplyKind::Put => (SampleKind::Put, reply.payload, reply.payload_shared),
+        ReplyKind::Put => (SampleKind::Put, reply.payload.flat()?, reply.payload_shared),
+    };
+    let attachment = match reply.attachment {
+        Some(run) => Some(run.flat()?),
+        None => None,
+    };
+    let encoding = match reply.encoding {
+        Some((packed_id, Some(schema))) => Some((packed_id, Some(schema.flat()?))),
+        Some((packed_id, None)) => Some((packed_id, None)),
+        None => None,
     };
     Some(SampleRef {
-        attachment: reply.attachment,
+        attachment,
         attachment_shared: reply.attachment_shared,
         timestamp: reply.timestamp.map(|stamp| (stamp.time, stamp.zid)),
         source_info: reply.source_info,
-        encoding: reply.encoding,
+        encoding,
         payload_shared,
         ..SampleRef::new(reply.keyexpr, payload, kind, Reliability::default())
     })
@@ -176,6 +209,9 @@ type Digits = wz_session_core::text_out::FixedText<U64_DIGITS>;
 
 /// `n` in decimal.
 #[cfg(feature = "advanced-recovery")]
+// Out of line: every number a get's parameters and an age's fraction write goes through this one
+// body.
+#[inline(never)]
 fn digits(n: u64) -> Digits {
     use wz_session_core::text_out::TextOut as _;
     let mut text = Digits::new();
@@ -326,6 +362,9 @@ impl GetParameters {
     /// Write one parameter, the text of `pieces` in order, after the separator when one precedes
     /// it. A parameter that does not fit is left out whole, so what is written stays a list of
     /// whole parameters; the bound above leaves none out.
+    // Out of line: the flag a get opens with and each parameter a walk writes go through this one
+    // body.
+    #[inline(never)]
     fn push(&mut self, pieces: &[&str]) {
         let start = self.len;
         let mut separator_bytes = [0u8; 4];
@@ -411,14 +450,10 @@ impl PendingGets {
         }
     }
 
-    /// Lock, recovering from poisoning rather than propagating it.
-    ///
-    /// A panic in a reply callback poisons this mutex, and the guard below runs
-    /// in `Drop` — where a second panic would abort the process. The data behind
-    /// it is two sets of request ids with no cross-field invariant a panic can leave
-    /// half-applied, so the poisoned guard is exactly as usable as a healthy one.
+    /// Lock. A panic in a reply callback lets the lock go as it was left, which is a whole value:
+    /// two sets of request ids with no cross-field invariant a panic can leave half applied.
     fn lock(&self) -> CalledGuard<'_, Option<InFlight>> {
-        lock_past_poison(&self.inner)
+        self.inner.lock_called()
     }
 
     /// Record a GET that has just been issued. `false` means the subscriber was
@@ -581,7 +616,11 @@ pub fn parse_heartbeat_source(
 // does not link (`AdvancedContract::linked`) and the cost gate reads by name.
 #[inline(never)]
 fn parse_pico_adv_key(keyexpr: &str) -> Option<AdvPublisherSource> {
-    let mut chunks = keyexpr.rsplit('/');
+    // Cut by bytes from the end: a char's reverse split links its searcher and `memrchr` for this
+    // key alone.
+    const CHUNK_SEPARATOR: wz_session_core::ascii_split::AsciiSep<1> =
+        wz_session_core::ascii_split::AsciiSep::of_char('/');
+    let mut chunks = wz_session_core::ascii_split::rsplit(keyexpr, CHUNK_SEPARATOR);
     let _meta = chunks.next()?;
     let discriminator = chunks.next()?;
     let zid = chunks.next()?;

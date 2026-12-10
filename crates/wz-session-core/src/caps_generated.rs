@@ -10,6 +10,26 @@
 
 use super::limit;
 
+/// The default of a limit in a zenoh preset's build (`zenoh_build`, `zenoh_preset`):
+/// `zenoh` in a session core built with `limits-zenoh`, else the declared `own`.
+const fn zenoh_or(zenoh: usize, own: usize) -> usize {
+    if cfg!(feature = "limits-zenoh") {
+        zenoh
+    } else {
+        own
+    }
+}
+
+/// The default of a limit in a build for a target with no operating system (`no_os`): `no_os`
+/// on such a target, a microcontroller's image however it is built, else the declared `own`.
+const fn no_os_or(no_os: usize, own: usize) -> usize {
+    if cfg!(target_os = "none") {
+        no_os
+    } else {
+        own
+    }
+}
+
 pub(super) const MAX_KEYEXPR_BYTES: usize = limit(option_env!("WZ_LIMIT_MAX_KEYEXPR_BYTES"), 256);
 pub(super) const KEY_ARENA_BYTES: usize = limit(option_env!("WZ_LIMIT_KEY_ARENA_BYTES"), 11984);
 pub(super) const MAX_SUBSCRIPTIONS: usize = limit(option_env!("WZ_LIMIT_MAX_SUBSCRIPTIONS"), 100);
@@ -50,6 +70,10 @@ pub(super) const MAX_DECLARED_KEYEXPRS: usize =
 pub(super) const HELD_SESSIONS: usize = limit(option_env!("WZ_LIMIT_HELD_SESSIONS"), 4);
 pub(super) const CALLBACK_THREADS: usize = limit(option_env!("WZ_LIMIT_CALLBACK_THREADS"), 8);
 pub(super) const ENGINE_ROWS: usize = limit(option_env!("WZ_LIMIT_ENGINE_ROWS"), 256);
+// A zenoh preset's build (`limits-zenoh`, the zenoh-c ABI's `os-host`) takes its
+// `zenoh_preset` value: upstream has no such bound.
+pub(super) const HOST_THREADS: usize =
+    limit(option_env!("WZ_LIMIT_HOST_THREADS"), zenoh_or(1024, 64));
 pub(super) const HELD_SAMPLES: usize = limit(option_env!("WZ_LIMIT_HELD_SAMPLES"), 18);
 pub(super) const HELD_REPLIES: usize = limit(option_env!("WZ_LIMIT_HELD_REPLIES"), 18);
 pub(super) const HELD_QUERIES: usize = limit(option_env!("WZ_LIMIT_HELD_QUERIES"), 18);
@@ -66,6 +90,7 @@ pub(super) const HELD_MEDIUM_PAYLOAD_BLOCKS: usize =
 pub(super) const HELD_LARGE_PAYLOAD_BLOCKS: usize =
     limit(option_env!("WZ_LIMIT_HELD_LARGE_PAYLOAD_BLOCKS"), 20);
 pub(super) const HELD_ENCODINGS: usize = limit(option_env!("WZ_LIMIT_HELD_ENCODINGS"), 16);
+pub(super) const HELD_WRITERS: usize = limit(option_env!("WZ_LIMIT_HELD_WRITERS"), 16);
 pub(super) const MAX_ENCODING_SCHEMA_BYTES: usize =
     limit(option_env!("WZ_LIMIT_MAX_ENCODING_SCHEMA_BYTES"), 255);
 pub(super) const CONFIG_ENTRIES: usize = limit(option_env!("WZ_LIMIT_CONFIG_ENTRIES"), 32);
@@ -114,22 +139,38 @@ pub(super) const ADVANCED_SUBSCRIBER_PENDING_BYTES: usize = limit(
     option_env!("WZ_LIMIT_ADVANCED_SUBSCRIBER_PENDING_BYTES"),
     1712,
 );
-pub(super) const MAX_LOCATOR_LEN: usize = limit(option_env!("WZ_LIMIT_MAX_LOCATOR_LEN"), 64);
+pub(super) const MAX_LOCATOR_LEN: usize =
+    limit(option_env!("WZ_LIMIT_MAX_LOCATOR_LEN"), no_os_or(64, 270));
 pub(super) const MAX_GROUP_ENDPOINT_LEN: usize =
     limit(option_env!("WZ_LIMIT_MAX_GROUP_ENDPOINT_LEN"), 96);
 pub(super) const MAX_RAWETH_ENDPOINT_LEN: usize =
     limit(option_env!("WZ_LIMIT_MAX_RAWETH_ENDPOINT_LEN"), 160);
 pub(super) const MAX_GROUP_MEMBERS: usize = limit(option_env!("WZ_LIMIT_MAX_GROUP_MEMBERS"), 32);
+pub(super) const MAX_SESSION_GROUPS: usize = limit(option_env!("WZ_LIMIT_MAX_SESSION_GROUPS"), 4);
 pub(super) const MAX_MEMBER_KEYEXPRS: usize =
     limit(option_env!("WZ_LIMIT_MAX_MEMBER_KEYEXPRS"), 16);
+pub(super) const MAX_GOSSIP_NODES: usize = limit(option_env!("WZ_LIMIT_MAX_GOSSIP_NODES"), 16);
+pub(super) const MAX_GOSSIP_LOCATORS: usize = limit(option_env!("WZ_LIMIT_MAX_GOSSIP_LOCATORS"), 4);
 pub(super) const MAX_SCOUT_INTERFACES: usize =
     limit(option_env!("WZ_LIMIT_MAX_SCOUT_INTERFACES"), 10);
 pub(super) const MAX_STATIC_CONNECT: usize = limit(option_env!("WZ_LIMIT_MAX_STATIC_CONNECT"), 8);
+pub(super) const LINK_INTERFACES: usize = limit(option_env!("WZ_LIMIT_LINK_INTERFACES"), 4);
+pub(super) const LINK_INTERFACE_NAME_BYTES: usize =
+    limit(option_env!("WZ_LIMIT_LINK_INTERFACE_NAME_BYTES"), 40);
+pub(super) const LINK_COMMON_NAME_BYTES: usize =
+    limit(option_env!("WZ_LIMIT_LINK_COMMON_NAME_BYTES"), 256);
+pub(super) const MAX_FACE_LINKS: usize = limit(option_env!("WZ_LIMIT_MAX_FACE_LINKS"), 8);
 pub(super) const MAX_PEER_NODES: usize = limit(option_env!("WZ_LIMIT_MAX_PEER_NODES"), 0);
 pub(super) const MAX_FACES: usize = limit(option_env!("WZ_LIMIT_MAX_FACES"), 1000);
 pub(super) const MAX_ACCEPT_PENDING: usize = limit(option_env!("WZ_LIMIT_MAX_ACCEPT_PENDING"), 100);
+pub(super) const ROUTER_MAX_SUBSCRIBERS: usize =
+    limit(option_env!("WZ_LIMIT_ROUTER_MAX_SUBSCRIBERS"), 64);
+pub(super) const ROUTER_MAX_QUERYABLES: usize =
+    limit(option_env!("WZ_LIMIT_ROUTER_MAX_QUERYABLES"), 64);
+pub(super) const ROUTER_MAX_TOKENS: usize = limit(option_env!("WZ_LIMIT_ROUTER_MAX_TOKENS"), 64);
+pub(super) const ROUTER_MAX_INTERESTS: usize =
+    limit(option_env!("WZ_LIMIT_ROUTER_MAX_INTERESTS"), 64);
 pub(super) const RX_POOL_BUFFERS: usize = limit(option_env!("WZ_LIMIT_RX_POOL_BUFFERS"), 4);
-pub(super) const TX_POOL_SLOTS: usize = limit(option_env!("WZ_LIMIT_TX_POOL_SLOTS"), 4);
 pub(super) const REASSEMBLY_CHAINS: usize = limit(option_env!("WZ_LIMIT_REASSEMBLY_CHAINS"), 3);
 pub(super) const SESSION_MAX_PEER_KEYEXPR_ALIASES: usize = limit(
     option_env!("WZ_LIMIT_SESSION_MAX_PEER_KEYEXPR_ALIASES"),
@@ -183,16 +224,58 @@ const _: () = assert!(
     APP_LINK_QUEUE_BYTES >= PICO_MULTICAST_BATCH_BYTES.saturating_add(2),
     "APP_LINK_QUEUE_BYTES is stated under PICO_MULTICAST_BATCH_BYTES plus 2, the least it holds"
 );
+pub(super) const SERIALIZE_QUOTA_BYTES: usize =
+    limit(option_env!("WZ_LIMIT_SERIALIZE_QUOTA_BYTES"), 0);
+// Read by serialize-quota alone: a build without it states no value but the default.
+#[cfg(not(feature = "serialize-quota"))]
+const _: () = assert!(
+    SERIALIZE_QUOTA_BYTES == 0,
+    "SERIALIZE_QUOTA_BYTES is stated for a build without serialize-quota, which reads it nowhere"
+);
 pub(super) const EVENT_RING_SLOTS: usize = limit(option_env!("WZ_LIMIT_EVENT_RING_SLOTS"), 64);
+// Read by event-ring alone: a build without it states no value but the default.
+#[cfg(not(feature = "event-ring"))]
+const _: () = assert!(
+    EVENT_RING_SLOTS == 64,
+    "EVENT_RING_SLOTS is stated for a build without event-ring, which reads it nowhere"
+);
 pub(super) const EVENT_RECORD_ARGS: usize = limit(option_env!("WZ_LIMIT_EVENT_RECORD_ARGS"), 4);
+pub(super) const LOG_RECORDS_HELD: usize = limit(option_env!("WZ_LIMIT_LOG_RECORDS_HELD"), 32);
+pub(super) const LOG_MESSAGE_BYTES: usize = limit(option_env!("WZ_LIMIT_LOG_MESSAGE_BYTES"), 256);
 pub(super) const CLOCK_SOURCES: usize = limit(option_env!("WZ_LIMIT_CLOCK_SOURCES"), 1);
+// Read by clock-source alone: a build without it states no value but the default.
+#[cfg(not(feature = "clock-source"))]
+const _: () = assert!(
+    CLOCK_SOURCES == 1,
+    "CLOCK_SOURCES is stated for a build without clock-source, which reads it nowhere"
+);
 pub(super) const E2E_SENDER_SLOTS: usize = limit(option_env!("WZ_LIMIT_E2E_SENDER_SLOTS"), 8);
+// Read by e2e-sender-demux alone: a build without it states no value but the default.
+#[cfg(not(feature = "e2e-sender-demux"))]
+const _: () = assert!(
+    E2E_SENDER_SLOTS == 8,
+    "E2E_SENDER_SLOTS is stated for a build without e2e-sender-demux, which reads it nowhere"
+);
 pub(super) const REPLAY_DEPTH_MAX: usize = limit(option_env!("WZ_LIMIT_REPLAY_DEPTH_MAX"), 32);
 pub(super) const MESSAGE_CATALOG_ENTRIES: usize =
     limit(option_env!("WZ_LIMIT_MESSAGE_CATALOG_ENTRIES"), 64);
+pub(super) const CATALOG_REPLAY_DEPTH_MAX: usize =
+    limit(option_env!("WZ_LIMIT_CATALOG_REPLAY_DEPTH_MAX"), 32);
 pub(super) const INSTANCE_KEY_FIELDS: usize = limit(option_env!("WZ_LIMIT_INSTANCE_KEY_FIELDS"), 2);
+// Read by instance-key alone: a build without it states no value but the default.
+#[cfg(not(feature = "instance-key"))]
+const _: () = assert!(
+    INSTANCE_KEY_FIELDS == 2,
+    "INSTANCE_KEY_FIELDS is stated for a build without instance-key, which reads it nowhere"
+);
 pub(super) const INSTANCES_PER_MESSAGE: usize =
     limit(option_env!("WZ_LIMIT_INSTANCES_PER_MESSAGE"), 32);
+// Read by instance-key alone: a build without it states no value but the default.
+#[cfg(not(feature = "instance-key"))]
+const _: () = assert!(
+    INSTANCES_PER_MESSAGE == 32,
+    "INSTANCES_PER_MESSAGE is stated for a build without instance-key, which reads it nowhere"
+);
 pub(super) const CLOCK_MAX_FORWARD_STEP_MS: usize =
     limit(option_env!("WZ_LIMIT_CLOCK_MAX_FORWARD_STEP_MS"), 500);
 pub(super) const DECLARATION_SYNC_BURST_MESSAGES: usize =
@@ -217,8 +300,13 @@ pub(super) const DECLARATION_SYNC_TX_NO_PROGRESS_MS: usize = limit(
 );
 pub(super) const HANDED_LEG_BYTES: usize = limit(option_env!("WZ_LIMIT_HANDED_LEG_BYTES"), 4096);
 pub(super) const UDP_PORT_SLOTS: usize = limit(option_env!("WZ_LIMIT_UDP_PORT_SLOTS"), 64);
-pub(super) const PICO_UNICAST_BATCH_BYTES: usize =
-    limit(option_env!("WZ_LIMIT_PICO_UNICAST_BATCH_BYTES"), 2048);
+// A session core built with `limits-zenoh` (the zenoh-c ABI's `os-host`) takes zenoh's own
+// `transport/link/tx/batch_size`. Cargo unifies the core's features over one graph: a graph that
+// holds the pico ABI beside the zenoh-c ABI's `os-host` builds the pico ABI at that value too.
+pub(super) const PICO_UNICAST_BATCH_BYTES: usize = limit(
+    option_env!("WZ_LIMIT_PICO_UNICAST_BATCH_BYTES"),
+    zenoh_or(65535, 2048),
+);
 pub(super) const PICO_MULTICAST_BATCH_BYTES: usize =
     limit(option_env!("WZ_LIMIT_PICO_MULTICAST_BATCH_BYTES"), 2048);
 pub(super) const PICO_LEASE_MS: usize = limit(option_env!("WZ_LIMIT_PICO_LEASE_MS"), 10000);
@@ -232,3 +320,9 @@ pub(super) const PICO_ACCEPT_TIMEOUT_MS: usize =
     limit(option_env!("WZ_LIMIT_PICO_ACCEPT_TIMEOUT_MS"), 1000);
 pub(super) const PICO_KEEPALIVES_PER_LEASE: usize =
     limit(option_env!("WZ_LIMIT_PICO_KEEPALIVES_PER_LEASE"), 3);
+pub(super) const QUIC_SENT_ROWS: usize = limit(option_env!("WZ_LIMIT_QUIC_SENT_ROWS"), 16);
+pub(super) const QUIC_RANGE_ROWS: usize = limit(option_env!("WZ_LIMIT_QUIC_RANGE_ROWS"), 4);
+pub(super) const QUIC_SEND_RING_BYTES: usize =
+    limit(option_env!("WZ_LIMIT_QUIC_SEND_RING_BYTES"), 2920);
+pub(super) const QUIC_RECEIVE_RING_BYTES: usize =
+    limit(option_env!("WZ_LIMIT_QUIC_RECEIVE_RING_BYTES"), 3072);

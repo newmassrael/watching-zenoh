@@ -148,6 +148,29 @@ pub const Z_ERR_TRANSPORT_OPEN_FAILED: ZResult = -102;
 /// `_Z_INFO("Dropping zenoh message because of congestion control");`).
 pub const Z_ERR_TRANSPORT_TX_FAILED: ZResult = -100;
 
+/// A `z_open` whose dialled link the far end answered out of step: a message other than the next
+/// of the handshake where its answer should come, a Close among them, as a node answers that
+/// refuses the link. Matches pico `_Z_ERR_MESSAGE_UNEXPECTED`
+/// (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @ `_Z_ERR_MESSAGE_UNEXPECTED = -117,`),
+/// which its open answers then (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+/// `_Z_ERROR_RETURN(_Z_ERR_MESSAGE_UNEXPECTED);`).
+pub const Z_ERR_MESSAGE_UNEXPECTED: ZResult = -117;
+
+/// A `z_open` whose dialled link was lost before the far end answered its handshake. Matches
+/// pico `_Z_ERR_TRANSPORT_RX_FAILED`
+/// (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @ `_Z_ERR_TRANSPORT_RX_FAILED = -99,`),
+/// which its open answers for a read of the handshake that found the link gone
+/// (`vendor/zenoh-pico/src/transport/common/rx.c` @ `return _Z_ERR_TRANSPORT_RX_FAILED;`).
+pub const Z_ERR_TRANSPORT_RX_FAILED: ZResult = -99;
+
+/// A `z_open` whose dialled link the far end held and did not answer within the open's bound.
+/// Matches pico `_Z_ERR_TRANSPORT_RX_DURATION_EXPIRED`
+/// (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @
+/// `_Z_ERR_TRANSPORT_RX_DURATION_EXPIRED = -120,`), which its open answers for a read of the
+/// handshake past its deadline (`vendor/zenoh-pico/src/transport/common/rx.c` @
+/// `ret = _Z_ERR_TRANSPORT_RX_DURATION_EXPIRED;`).
+pub const Z_ERR_TRANSPORT_RX_DURATION_EXPIRED: ZResult = -120;
+
 /// An allocation failed. Matches pico `_Z_ERR_SYSTEM_OUT_OF_MEMORY`
 /// (`utils/result.h`).
 pub const Z_ERR_SYSTEM_OUT_OF_MEMORY: ZResult = -78;
@@ -178,6 +201,19 @@ pub const Z_ERR_FAILED_TO_SPAWN_TASK: ZResult = -121;
 /// (`vendor/zenoh-pico/src/net/primitives.c` @
 /// `z_result_t _z_undeclare_subscriber(_z_subscriber_t *sub) {`).
 pub const Z_ERR_ENTITY_UNKNOWN: ZResult = -110;
+
+/// The system refused. Matches pico `_Z_ERR_SYSTEM_GENERIC` (`utils/result.h:84`), what
+/// `_Z_CHECK_SYS_ERR` returns for any non-zero `pthread_*` result, and what a config file the
+/// system would not read answers. Reproduced exactly rather than collapsed onto
+/// [`Z_ERR_GENERIC`]: a caller distinguishing "the system refused" from "zenoh refused" reads this
+/// code, and pico's own value is the only one that answers correctly. A code of every build, as
+/// the calls that answer it are not all of the multi-threaded arm.
+pub const Z_ERR_SYSTEM_GENERIC: ZResult = -80;
+
+/// A wait reached its deadline. Matches pico `Z_ETIMEDOUT` (`utils/result.h:96`): the one
+/// non-generic outcome `z_condvar_wait_until` reports, and the reason it exists as a distinct
+/// export from `z_condvar_wait`.
+pub const Z_ETIMEDOUT: ZResult = -71;
 
 // The library's own codes. They lie in -64 to -9: zenoh-pico's result codes run from -128 to -65
 // (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @ `_Z_ERR_NOT_READY = -65,`), and -8 to
@@ -210,10 +246,9 @@ pub const ZEXT_ERR_NOT_FOUND: ZResult = -11;
 
 // -17 to -24: a session's open, its scout, its drive and its step.
 
-/// A scout (`z_scout`, or the lookup of a `z_open` whose config names no locator) was asked on a
-/// thread whose own scouting window is still delivering: from inside a scout's callback. The
-/// cooperative engine has one table of Hellos, which that window holds until its callbacks return,
-/// so the scout is refused at once rather than wait on itself.
+/// Answered by no door: each scout's window lies in storage lent for its call, so a scout asked
+/// from inside a scout's callback runs a window of its own. Kept, as a code once given, so a program
+/// that names it still builds.
 pub const ZEXT_ERR_SCOUT_REENTERED: ZResult = -17;
 
 /// A step of a session the program runs on its own cycle (`zext_session_step`) was asked while
@@ -239,6 +274,10 @@ pub const ZEXT_ERR_STEP_REENTERED: ZResult = -21;
 /// Nothing was dialled or bound.
 pub const ZEXT_ERR_NO_OWNED_ADDRESS: ZResult = -22;
 
+/// `zext_close` under `ZEXT_CLOSE_PENDING_REFUSE` found the session still owing its program a
+/// get's end or a query's Final: the session was not closed and stays open.
+pub const ZEXT_ERR_CLOSE_PENDING: ZResult = -23;
+
 // -25 to -32: the program's own transport.
 
 /// A call of the program's into its transport (`zext_transport_*`) named a link the transport
@@ -261,6 +300,13 @@ pub const ZEXT_ERR_LINK_KIND: ZResult = -28;
 /// bound (`APP_LINK_QUEUE_BYTES`) of bytes the session has not read: nothing was taken. The
 /// program hands the same bytes in again after its `drained` call for the link.
 pub const ZEXT_ERR_LINK_FULL: ZResult = -29;
+
+/// `z_open` was to join two groups on one port, or one group on two interfaces, over the
+/// program's own transport, whose table does not say it hands each group datagram's destination
+/// (`ZEXT_DATAGRAM_FACT_DESTINATION`) or, for the interfaces, the interface it arrived on
+/// (`ZEXT_DATAGRAM_FACT_INTERFACE`): the session could not tell the groups' datagrams apart.
+/// Refused at the later group's join, before it is joined.
+pub const ZEXT_ERR_GROUP_DESTINATION_UNKNOWN: ZResult = -31;
 
 // -33 to -40: declarations a closed key set refuses.
 
@@ -295,28 +341,47 @@ pub const ZEXT_ERR_PAYLOAD_ABSENT: ZResult = -44;
 /// was.
 pub const ZEXT_ERR_PAYLOAD_WIRE: ZResult = -45;
 
-// -49 to -64: not given out yet; the next domain takes -49 to -56.
+// -49 to -56: the library's log handed to the program.
+
+/// A door of the library's log (`zext_log_set_callback`, `zext_log_set_level`) was called from
+/// inside the program's sink, its `write` or its `drop`: nothing changed. The sink and the level
+/// are changed between two deliveries only, so a record is never handed to a sink being replaced.
+pub const ZEXT_ERR_LOG_REENTERED: ZResult = -49;
+
+// -57 to -64: the process's instruments.
+
+/// A door of the event log (`zext_event_*`) or of the clock registry (`zext_clock_*`) was called
+/// before the process's instruments were opened: the program has made no first object
+/// (`z_config_default`), which reserves the process's block and opens them. Nothing was written
+/// or read.
+pub const ZEXT_ERR_PROCESS_NOT_OPEN: ZResult = -57;
+
+/// A door of the event log or of the clock registry was called after `zext_object_pool_release`
+/// gave the process's block back, and with it the instruments, and before a next first object
+/// opened them again. Nothing was written or read.
+pub const ZEXT_ERR_PROCESS_RELEASED: ZResult = -58;
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
-    use std::path::{Path, PathBuf};
 
-    fn crate_dir() -> &'static Path {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-    }
+    use std::path::{Path, PathBuf};
 
     fn read(path: &Path) -> String {
         std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
     }
 
     fn zext_include() -> PathBuf {
-        crate_dir().join("../wz-capi-core/include")
+        wz_codegen_build::data_dir("crates/wz-capi-core/include")
     }
 
     fn pico_include() -> PathBuf {
-        crate_dir().join("../../vendor/zenoh-pico/include/zenoh-pico")
+        wz_codegen_build::data_dir("vendor/zenoh-pico/include/zenoh-pico")
+    }
+
+    fn crate_sources() -> PathBuf {
+        wz_codegen_build::data_dir("crates/wz-capi-pico/src")
     }
 
     /// The identifier tokens of `text`, each with its byte offset.
@@ -451,7 +516,7 @@ mod tests {
     /// Every code the library's sources define, `const NAME: ZResult = <integer>;`, with the file.
     fn crate_codes() -> Vec<(String, String, i32)> {
         let mut files = Vec::new();
-        rust_files(&crate_dir().join("src"), &mut files);
+        rust_files(&crate_sources(), &mut files);
         let mut out = Vec::new();
         for path in files {
             let source = read(&path);
@@ -536,7 +601,7 @@ mod tests {
     #[test]
     fn no_door_answers_a_bare_number() {
         let mut files = Vec::new();
-        rust_files(&crate_dir().join("src"), &mut files);
+        rust_files(&crate_sources(), &mut files);
         let mut bare = Vec::new();
         for path in files {
             let source = read(&path);
@@ -624,13 +689,15 @@ mod tests {
             ZEXT_ERR_POLICY_OFF,
             ZEXT_ERR_NOT_FOUND,
             ZEXT_ERR_KEY_ROLE_UNDECLARED,
+            ZEXT_ERR_PROCESS_NOT_OPEN,
+            ZEXT_ERR_PROCESS_RELEASED,
         ] {
             assert!((-64..=-9).contains(&own), "{own}");
         }
     }
 
-    /// E1: every code a door's text names is defined: in `zext/errors.h`, or by zenoh-pico's
-    /// public header; a family named by its prefix (`ZEXT_ERR_LINK_*`) has a member. zenoh-pico's
+    /// E1: every code a door's text or the package's usage notes name is defined: in
+    /// `zext/errors.h`, or by zenoh-pico's public header; a family named by its prefix (`ZEXT_ERR_LINK_*`) has a member. zenoh-pico's
     /// reserved spelling (`_Z_ERR_*`) is `zext/errors.h`'s alone, which says what each alias
     /// stands for. Turned red by a header that names a code the table does not define.
     #[test]
@@ -640,7 +707,7 @@ mod tests {
         let public = public_codes(&pico, &errors);
         let mut texts = std::vec![
             zext_include().join("zext.h"),
-            crate_dir().join("package/README.md"),
+            wz_codegen_build::data("crates/wz-capi-pico/package/README.md"),
         ];
         for entry in std::fs::read_dir(zext_include().join("zext")).unwrap() {
             texts.push(entry.unwrap().path());

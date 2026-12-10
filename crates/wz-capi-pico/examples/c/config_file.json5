@@ -1,0 +1,18 @@
+// A configuration a pico program hands its config in one call, zext_config_apply_file, read by
+// examples/c/config_file.c. The members other than zext are zenoh's own, so the same file opens a
+// zenoh-c program; the zext member is the library's own: the profile and the policies the session
+// opens under.
+{
+  mode: "peer",
+  listen: {
+    // config_file.c listens on a port of its own: a zp_config_insert after the file replaces it.
+    endpoints: ["tcp/127.0.0.1:7447"],
+  },
+  scouting: {
+    multicast: { enabled: false },
+  },
+  zext: {
+    version: 1,
+    profile: "standard",
+  },
+}

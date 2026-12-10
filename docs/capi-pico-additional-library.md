@@ -4,11 +4,14 @@ The pico C ABI library (`wz-capi-pico`) carries zenoh-pico's API over a wz engin
 Among those doors, the doors of the additional features are a layer over the rest, the core:
 
 - end-to-end protection (`e2e.rs`, `e2e_sender.rs`, `e2e_receiver.rs`),
-- reception supervision per stream (`stream_supervision.rs`),
 - instance keys (`instance_key.rs`, `proto_file.rs`),
 - the replay cache (`replay_publisher.rs`, `replay_subscriber.rs`),
 - the message catalog and its payloads (`message_catalog.rs`, `message_payload.rs`),
 - the interface version the doors were built against (`additional.rs`).
+
+Reception supervision per stream (`stream_supervision.rs`) is the core's in both forms: a session
+runs the supervisor its config states (`config-e2e`), so its doors are the core's exports, and the
+message catalog's door adds its rows through `zext_stream_supervisor_add`, a C door of the core.
 
 This document says how that layer is held apart from the core, how the same sources build as one
 library or as two, what crosses between the two, and how the two forms are held to one behaviour.
@@ -57,6 +60,9 @@ again, by path, with the same cfgs, and gives them what they name:
 - `crate::result`: the core's `result.rs`, constants only;
 - `crate::ffi`: the core's `ffi/boundary.rs`, the panic guard and the thread-crossing pointer,
   which hold no state and which each library compiles for itself;
+- `crate::door_reads` and `crate::e2e_verdict`: the runtime's rows and the program's time base
+  held as a clock, each read through the extension interface, and a judge's verdict as C reads it
+  with its writer, which hold no state either and which each library compiles for itself;
 - every other `crate::<module>`: a module of `src/core_view.rs`, the core's C ABI as the doors
   name it, declared as a C program declares it from the headers and imported from the core library.
 
@@ -67,11 +73,12 @@ DLL (`raw-dylib`); elsewhere `WZ_CAPI_PICO_CORE_DIR` names the directory of the 
 library is linked to, which it then records as a library it needs.
 
 `scripts/pico-additional-forms.sh` builds both forms on Linux; `scripts/lib/pico_windows_package.py
---stdlib std --form split` makes the Windows package of the second form, both DLLs with their import
-libraries and symbols. The second form is built with Rust's standard library only, since this crate
-has no form without it, so no release carries it: a release ships the core alone, built without
-`std` (owner, 2026-11-23, `docs/c-abi-engine-and-memory.md` E7), and the Platform lane builds the
-split package to compare against.
+--form split` makes the Windows package of the second form, both DLLs with their import libraries
+and symbols. Both libraries of the second form are built as the one library is, without `std`, by
+the `capi-nostd` profile and its configuration (the section "The additional library without
+`std`" below). No release carries the second form: a release ships the one library (owner,
+2026-11-23, `docs/c-abi-engine-and-memory.md` E7), and the Platform lane builds the split package
+and holds it to the imports and the no-heap reading the one library is held to.
 
 ## What crosses between the two
 
@@ -96,7 +103,8 @@ state, allocator and runtime.
    by either library.
 3. **No object of a language runtime crosses.** No `FILE`, no heap block of one C runtime for the
    other to free, no Rust value: a door and the core exchange C scalars, pointers to `#[repr(C)]`
-   storage and C function pointers. Each library links its own Rust standard library and allocator.
+   storage and C function pointers. Each library defines its own allocator and panic handler, and
+   links no `std` in a build that ships.
 4. **The interface's version is asked.** `zext_interface_version` answers the core's major and
    minor version. The doors call `zext_interface_major_1`, a function named by the major
    version, so the system's loader does not load the doors' library over a core of another major
@@ -119,9 +127,161 @@ state, allocator and runtime.
   recording relay between its two sessions, and compares the network messages each side sent. The
   scenario's zenoh ids are fixed, so the ids and the sequence numbers derived from them are the same
   in every run; the messages are compared as a multiset per side and channel, since which of two
-  threads of a session sends first is the scheduler's in either form. Layer Epico builds both forms
-  (`scripts/pico-additional-forms.sh`) and runs the test with `WZ_PICO_FORMS_REQUIRE=1`, so a form
-  missing there is a failure; any other run that finds no forms says so and passes.
+  threads of a session sends first is the scheduler's in either form. Both forms are the
+  `pico-forms` test fixture (`scripts/pico-additional-forms.sh`): the test asks for it wherever
+  it runs, Layer Epico or by name, and a form that cannot be built is a failure.
 - **A program sees one library.** The Windows package's test compiles every example and the check
   program against each form's package and runs them; the check program asks
   `zext_additional_interface` of the pair it links.
+
+## The additional library without `std`
+
+`zext_pico` is built without `std`, as the core is, so the split form is held to the same no-heap
+contract (`docs/upstream-parity.md`, D12) and the same imports as the one library, and no reading
+is narrowed to the core (decided 2026-12-07).
+
+### Why
+
+Built with `std`, the library was refused by the package's no-heap reading
+(`scripts/lib/pico_windows_package.py` `no_heap_reading`), which holds every library of a package
+to imports its counter can stand in front of, on both widths: `zext_pico.dll imports
+GetProcAddress of kernel32.dll`. The import table and the symbols of a split package of that
+build (x64, release, the package of 2026-12-02) say where it came from:
+
+- all ten calls of `GetProcAddress` and the one of `LoadLibraryA` lay in `std`'s backtrace
+  printer (`std::backtrace_rs::dbghelp::Dbghelp::ensure_open` and `::symbol`, reached from
+  `std::sys::backtrace`'s print), which the default panic hook links: it loads `dbghelp.dll` by
+  name and finds each of its functions at run time;
+- beside them the library imported Visual Studio's C runtime for `std`'s startup
+  (`VCRUNTIME140.dll`, `api-ms-win-crt-runtime-l1-1-0.dll`), which the check of a library's
+  imports (`library_findings`) refuses.
+
+No door called either. Both left with `std`.
+
+### What `std` gave the doors: nothing they name
+
+The files the crate root compiles (the doors, `result.rs`, `ffi/boundary.rs`, `sized*.rs`,
+`option_defaults.rs`, `core_view.rs`) name no `std` path outside their tests: the doors are
+written over `alloc`, `wz-host-sync` and the stateless libraries, as the core is. The crates of
+the library's graph have no `std` feature on either. So `wz-capi-pico-ext` has no `std` feature,
+and its crate root states what `wz-capi-pico-lib`'s does:
+
+```rust
+#![cfg_attr(panic = "abort", no_std)]
+#[cfg(panic = "abort")]
+wz_cdylib_runtime::c_library_runtime!();
+```
+
+Under a profile that unwinds (the workspace's own check, lint and test builds) the crate links
+`std`, whose allocator and panic handler stand in, for the reason the core's library does: a stable
+toolchain builds no unwinding artifact without it. Every build that ships or is measured does not
+unwind (`capi-nostd`, the one build a package ships).
+
+### The runtime a library without `std` defines: one crate, `wz-cdylib-runtime`
+
+What a Rust library without `std` must define in its last crate is a crate of its own, beside
+`wz-msvc-runtime`, which is the same kind of floor. The additional library could not take it from
+the core's crate: it reaches the core through C only, and a dependency on the ABI crate would link
+a second core into it.
+
+| In `wz-cdylib-runtime` | In `wz-capi-pico` |
+|---|---|
+| the global allocator's type over the host's heap (`CHeap` over `malloc` on a POSIX host, `ProcessHeap` over `HeapAlloc` on Windows) | the heap a program is handed (`z_malloc`, `z_realloc`, `z_free`: `os/unix.rs`, `os/windows.rs`) |
+| `abort` and the panic's report (`panicked`, `PanicReport`, the write to standard error and to a debugger) | every other part of the host layer (clocks, locks, tasks, sockets) |
+| the naming of the C library for a POSIX link (`#[link(name = "c")]`, `pthread`) | |
+| the loading of `wz-msvc-runtime` on an MSVC target in a build that does not unwind | |
+| `c_library_runtime!` (the allocator static, the panic handler, the personality routine and the local `_Unwind_Resume` of a POSIX host) | a macro of the same name that forwards to it, and is empty with no `os-host` or with `host-std` |
+| the tests of the heap and of the report | |
+
+The crate depends on `core`, `libc` on a POSIX host, `windows-sys` on Windows and
+`wz-msvc-runtime` on an MSVC target, and on no crate of the stack. Its features are
+`panic-report-formatted` (the report with its message; the core's feature of that name turns it
+on) and `host-std` (a host build that links `std`: the C runtime is `std`'s, so
+`wz-msvc-runtime` is not loaded beside it; the core's `host-std` turns it on). `wz-capi-pico`
+depends on `wz-cdylib-runtime` under its feature `os-host` and keeps the path its last crates name:
+`abi::c_library_runtime!()` in `wz-capi-pico-lib` and in a pinning repository's own library crate
+names the core's macro, and neither names this crate. `wz-capi-pico-ext` depends on `wz-cdylib-runtime`
+directly.
+
+The one library's exports, C ABI and behaviour are those of the same code compiled from this
+crate; the records that name the code's Rust path name `wz_cdylib_runtime::...`
+(`crates/wz-capi-pico/link/run-text.ld`, `deploy/inline_copies.json`, `deploy/size_ledger.json`,
+the Platform workflow's heap step, the leg of the formatted report's tests in
+`scripts/lib/nondefault_test_legs.toml`, the logic census).
+
+### The link of the additional library
+
+`wz-capi-pico-ext/build.rs` has what the core's library has for an MSVC target linked by the
+toolchain's own linker (`wz_cdylib_build::emit_pico_ext_library` calls
+`emit_link_without_sdk`): the import libraries of the system libraries a crate of its graph names
+by `#[link]` (`getrandom` 0.2 is in this graph too, so the same two,
+`PICO_NAMED_SYSTEM_LIBRARIES`) and `/NODEFAULTLIB`. The DLL's entry, the memory functions, the
+stack probe and the frame handler are `wz-msvc-runtime`'s, linked into each DLL as labels neither
+exports. The library builds where no Visual Studio is installed, as the core does.
+`/NODEFAULTLIB` suits a library without `std` alone (`emit_link_without_sdk`), so a build with
+that linker does not unwind; the package's two builds both abort.
+
+On Linux `scripts/pico-additional-forms.sh` builds the doors' library with the profile, the
+configuration and the flags it builds the core with.
+
+### Allocator and panic between the two libraries
+
+The hourglass is unchanged; what each side of it holds is stated without `std`.
+
+- **Allocator.** Each library's last crate expands the macro, so each has its own
+  `#[global_allocator]` static, of one type, over the host's one heap (the process heap on
+  Windows, the C library's on a POSIX host). Rule 2 above stays the contract and is not relaxed
+  because the heap is shared: a block is released by the library that took it, with the layout it
+  was taken with, since a block past the heap's own alignment keeps the address the heap gave in
+  the word before it and only its taker knows the layout. On Windows the additional library
+  imports `GetProcessHeap`, `HeapAlloc`, `HeapReAlloc` and `HeapFree` and no other allocator,
+  each a slot the no-heap program counts.
+- **Panic.** Each library defines its own panic handler, as a Rust library without `std` must,
+  and exports none. No panic crosses the boundary in either direction: both libraries abort where
+  the panic is raised (`crate::ffi` is a plain call in both). A door's panic writes the report of
+  the additional library's handler (the place, to standard error and on Windows to a debugger) and
+  ends the process with the same fast-fail the core ends it with. The latch that keeps one report
+  whole is each library's own, so two libraries that panic at once may each write a line before the
+  first abort ends the process.
+- **POSIX names.** Each shared object defines `rust_eh_personality`, which a `cdylib` exports as
+  any `#[no_mangle]` item (`capability_cost_gate.py` allows it in the core), and a local
+  `_Unwind_Resume`. Whichever definition the loader binds, it aborts, and nothing unwinds to
+  reach it.
+- **MSVC names.** Each DLL carries its own copy of `wz-msvc-runtime`: its own entry, its own
+  security cookie. None is an export, so neither library sees the other's.
+
+### Which reading counts the additional library after the open
+
+On a POSIX host the no-heap program (`crates/wz-capi-pico/tests/c/pico_no_heap_after_open.c`)
+defines `malloc` and its kin itself, which every shared object of the process binds to, so there
+the count is the process's and the form does not enter. On Windows the count stands in the import
+slots of DLLs, so which DLLs is stated here, in two halves that are held and a third that is not:
+
+1. **What may be imported.** `zext_pico.dll` without `std` imports the process heap's four
+   calls and no way to find a function by name, so the check of every library's imports
+   (`allocator_import_findings`, and `library_findings`, which allows the additional library its
+   package's core beside the system: `package_imports`) passes for it by the rule the core passes
+   by, and is asked of both.
+2. **What is counted.** The program redirects the slots of every DLL of the library it imports
+   from, not of one: each DLL its own import table names for `z_open` or for a `zext_` function
+   (`stand_in_front`), held to the same lists (an uncounted allocator, a resolver by name, an
+   import by ordinal or delayed). It asks `zext_additional_interface` where the build's header
+   declares it, before the open (`ask_additional`), which is its import from the library that
+   holds the doors, so the additional library of the split form is loaded and its slots are
+   redirected when the window opens. The package's test reads the program's own imports and fails
+   a package one of whose libraries the program names nothing of (`unnamed_libraries`), so a
+   library is never outside the count in silence. The count is one for the process: a family's row
+   reads the allocations of both libraries as one number, the number the one library is held to,
+   so the split form takes no row of its own.
+3. **Not held: a door's own round.** No family runs a door after the open in either form (an
+   end-to-end sender's protect, a receiver's judge), so what a door allocates in a round is read
+   by no row, in the one library as in the split one. That is a family to add to the ratchet, one
+   row for both forms, and until it is added D12 is read for the families the program runs and not
+   for the doors.
+
+### What else holds the two forms
+
+- `pico-additional-forms.sh` and the wire comparison of the two forms compare what they compared:
+  the exports of each form against the headers, and the messages on the wire.
+- `layer_direction_gate.py`: the doors name no crate of the runtime; the crate root alone names
+  it.

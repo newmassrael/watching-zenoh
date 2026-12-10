@@ -1,0 +1,1542 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+"""R<landing> (no register item) -- a test leg is judged by the names its harness lists, and a
+layer's tests may only go away by a row that says why.
+
+## The defect
+
+A leg of `scripts/run-ci.sh` asserted a number its author wrote: `_runci_guarded_test C1ay 395
+cargo test ...` passed when libtest printed `395 passed`. A test added under the filter turned
+the leg red until someone counted again (2026-12-08: twenty in C1ay, six in C1cb, one in C1i in
+one repair), and four gates (`count_guard_lint`, `guarded_count_gate`,
+`guarded_count_lattice_gate`, `guarded_count_shell`) existed only to find a stale number before
+its lane did. The number was never the fact a leg needs: a leg needs every test its command
+selects to run and pass, at least one of them, and none to vanish without a reason.
+
+## The verdict of a leg, and what a layer ran
+
+Both run inside a lane and are `scripts/lib/test_legs.py`'s, which names none of the records, so
+that no lane's digest moves when they do: a leg passes when the names its command ran are the
+names its listing gives, all passed and at least one; a layer, when it ends, prints the rows its
+legs ran. A name is `<package>|<target>|<test path>`, a row `<label> :: <name>`.
+
+## The record of a layer, judged outside the lane (`close`, `--pend`, `--file-pending`)
+
+`deploy/test-sets/<layer>.txt` is a row table (`scripts/lib/row_table.py`) of the names each leg
+of the layer has run, a row `"<label> :: <name>"`. No lane reads it: a lane's digest keys its
+verdict by what it reads, and a record that moves with every landing would make each lane run
+again for nothing. When a layer ends, `close` prints the rows its legs ran (`test-sets ran:`) and
+a line that closes the block with their count and digest (`test-sets closed:`), an empty block
+for a layer with no guarded leg, and judges nothing. The judgement is `--pend`'s, over the log of a verification run
+(`scripts/verify-once.sh`): every name the record holds under a label that ran this time must be
+among the names some leg of the layer ran now, so a test moved from one leg to another has not
+gone. A name that has gone is red unless `deploy/test-sets/removed.toml` holds the row
+`"<layer> :: <name>" = "<why>"`; a name listed again while its row stands is red too. A label
+that did not run this time (a leg its host declined) is not judged. The names ran that the
+record lacks are no failure. `--pend` writes the grown rows to `deploy/test-sets/pending/` and
+the gone ones to `pending/gone/`, in place of an earlier run's rows of the labels it ran (the
+rows of a label it did not run, another part of the layer, stay), and the verification run
+commits them.
+
+## A unit whose tests cannot be read is refused (`--unjudged`)
+
+The log is bx's report of a set (`[<state>] <name>` a unit, its output under it). bx keeps the
+start and the end of a long output and of its middle only the lines that say a verdict, so a
+block can lose rows. A unit whose block lost a line or never closed, or whose output bx cut and
+kept no closing line, is named by `--unjudged`, and `scripts/verify-once.sh` writes its pass as
+no verdict (`gate_ledger.py record --unjudged`): a pass is not run again, and nothing would
+compare the tests it ran with the record. The blocks of every other unit are judged, those of a
+layer's parts together. The landing
+queue's `test-sets` action (`--file-pending`), a function of the candidate's tree alone, refuses
+a gone row with no removed row, and makes each record its rows and the grown ones less the
+names removed.toml lets the layer drop: a union and a difference, so two landings whose pending
+files overlap file the same record in either order.
+
+## The count guards are refused (`--check`)
+
+`--check` refuses what the record replaces: a `_runci_guarded_test` given a count before its
+command, a libtest summary matched for a number of passed tests in a script or workflow, a
+count of a listing held equal to a written number, and the four retired gates. It refuses a label
+two legs of one function share, or one a loop runs on every turn: a layer reads its legs back by
+label and judges only the labels that ran, so a leg declined under a label another leg ran would
+read as tests gone (a label with an expansion is held when it runs, by `test_legs.py --verdict`).
+It also reads the record tables and `removed.toml`. It builds and runs
+nothing.
+
+## A hosted run's tests (`--harvest`)
+
+Hosted CI runs every lane on each push to main and each layer prints its block there as it does in
+the fleet, so a record is gathered from that run rather than from running the lanes again:
+`--harvest RUN` reads the logs of the run's jobs (`gh api`), takes the rows of each layer that
+passed, judges and pends them as `--pend` does, and commits the pending files, each with a line
+and the commit naming the run, its workflow and its commit. The unit is the layer, not the job: a
+job that failed holds the layers before its red, passed. A layer is taken when its block is whole
+and closed (the rule `--unjudged` reads a unit by) and its log holds the line `run_layer` prints
+after the last reading that can refuse the pass (`PASSED`). A run is read only when it is a
+completed push or schedule run of main (a dispatched run may have checked out a candidate) whose
+commit is an ancestor of `--base`.
+
+## Timings
+
+A lane that times its pieces prints `test-sets timed: <layer> <tier> <key> <stamp> <seconds>`
+(the tier is the class of machine, `[a-z0-9][a-z0-9.-]*`; a key holds no space; the stamp is
+ISO 8601 UTC to the second). `--pend` writes them beside the grown names (`pending/times/`),
+keyed `<tier>/<key>`, `--file-pending` folds them into `deploy/test-sets/times/<layer>.txt`,
+and `--timed <layer> --tier <tier>` prints the record and its pending files folded,
+`<key> <seconds rounded up>` a line, for a planner that weighs the keys: a key read on the tier
+at its reading, any other scaled from the tier sharing the most keys with it, by the median
+ratio over those keys (`--same-tier`: the tier's own readings alone, for a count of shards). The fold keeps every key and, of two values, the
+larger, which is the later reading: as with the names, order and repetition do not change it.
+
+Usage:
+    test_sets.py --pend --log FILE [--log FILE...] --pending DIR
+    test_sets.py --file-pending DIR
+    test_sets.py --harvest RUN [--base REF] [--pending DIR]
+    test_sets.py --timed LAYER --tier TIER [--same-tier]
+    test_sets.py --bootstrap LAYER [--plan]
+    test_sets.py --check [--tree :]
+    test_sets.py --selftest
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import pathlib
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import NamedTuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import row_table  # noqa: E402
+from test_legs import (CLOSED, RAN, SEP, binaries, binary_key, escape, leg_argv,  # noqa: E402
+                       listed, package_of, ran_lines, row_key, rows_digest)
+import runci_sandbox  # noqa: E402
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+RUNCI = "scripts/run-ci.sh"
+_DISPATCH = re.compile(r"^run_layer ([A-Za-z0-9]+) ([A-Za-z_][A-Za-z0-9_]*) \|\| overall=1$", re.M)
+_SHELL_STOP = {"||", "&&", "|", ";", "&"}
+# A library the dispatch script sources by its path from the root.
+_SOURCED = re.compile(r"^source (scripts/lib/[A-Za-z0-9_.-]+\.sh)$", re.M)
+RECORD_DIR = ROOT / "deploy" / "test-sets"
+PENDING_DIR = RECORD_DIR / "pending"
+RECORD_HEADER = ("# The names the legs of one layer of scripts/run-ci.sh have run, a row each:",
+                 "# \"<leg label> :: <package>|<target>|<test path>\" (scripts/lib/test_sets.py).",
+                 "# Filed by the landing queue's test-sets action; a name leaves only by a row of",
+                 "# removed.toml.")
+REMOVED_HEADER = ("# A test a layer's record names and its legs no longer list: a row",
+                  "# \"<layer> :: <package>|<target>|<test path>\" = \"<why it went>\"",
+                  "# (scripts/lib/test_sets.py, close).")
+GONE_DIR = "gone"
+TIMED = "test-sets timed"
+# What a leg of a layer took, the latest reading a key: a row "<key>" = "<stamp> <seconds>", the
+# stamp ISO 8601 UTC to the second, so the larger value of two is the later reading.
+TIMES_DIR = RECORD_DIR / "times"
+TIMES_HEADER = ("# How long each keyed piece of one layer of scripts/run-ci.sh took, the latest reading:",
+                "# \"<key>\" = \"<YYYY-MM-DDTHH:MM:SSZ> <seconds>\" (scripts/lib/test_sets.py).",
+                "# Filed by the landing queue's test-sets action; read by test_sets.py --timed.")
+_STAMP = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+_SECONDS = re.compile(r"^\d+(?:\.\d+)?$")
+# The class of machine a timing was read on: `hosted-<image>` for a hosted runner, `host-<name>`
+# for a machine of the fleet. A row's key is `<tier>/<key>`.
+_TIER = re.compile(r"^[a-z0-9][a-z0-9.-]*$")
+# The modules of the gates the record retires; a script of one of these names under scripts/lib
+# is refused.
+RETIRED = ("count_guard_lint", "guarded_count_gate", "guarded_count_lattice_gate", "guarded_count_shell")
+# The texts a count guard is written in.
+GUARDED_FILES = ("scripts/*.sh", "scripts/lib/*.sh", "scripts/lib/*.py", ".github/workflows/*.yml",
+                 ".githooks/*")
+
+# A count before the command of a guarded test: digits, '+', or a plain variable (an array's
+# expansion is a command).
+_COUNT_ARG = re.compile(r"""^["']?(?:\+|[0-9]+|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?)["']?$""")
+# The shell helper that summed libtest's `passed` counts, retired with the count guards; its name
+# is assembled so this file does not hold it.
+_SUMMARY_READER_NAME = "_runci_" + "passed_count"
+_SUMMARY_READER = re.compile(rf"\b{_SUMMARY_READER_NAME}\b")
+_GUARD_CALL = re.compile(r"""_runci_guarded_test\s+("[^"]*"|'[^']*'|\S+)\s+(\S+)""")
+# A libtest summary matched for a number of passed tests. In python only a regex's escaped dot is
+# a match: an unescaped one is a fixture of libtest's output, which parsers of it test against.
+_PASSED_COUNT = re.compile(r"ok\\{0,2}\.\s*(?:\[1-9\]\[0-9\]\*|[0-9]+|\$\{?\w+\}?)\s+passed")
+_PASSED_COUNT_PY = re.compile(r"ok\\{1,2}\.\s*(?:\[1-9\]\[0-9\]\*|[0-9]+|\$\{?\w+\}?|\{\w+\})\s+passed")
+# A count of libtest's listing (`grep -c ': test'`) held equal to a positive number written by hand.
+# A count of none says the build has no such test, which no listing of names can say.
+_LISTED_COUNT = re.compile(r"""grep\s+-c\s+["']?:\s*test\$?["']?\s*\)\s*["']?\s*(?:==?|-eq)\s*["']?0*[1-9]""")
+
+# The scripts whose guarded legs run inside a layer of `run-ci.sh` or a library it sources.
+LABEL_FILES = ("scripts/*.sh", "scripts/lib/*.sh")
+_FUNCTION = re.compile(r"^\s*(?:function\s+)?([A-Za-z_][A-Za-z0-9_-]*)\s*\(\)\s*\{?\s*$")
+_HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+_LOOP_WORD = re.compile(r"(?:^|[\s;&|(])(do|done)(?=$|[\s;&|)])")
+_QUOTED = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"|`[^`]*`")
+
+
+# ---------------------------------------------------------------------------
+# the two commands of a leg
+# ---------------------------------------------------------------------------
+
+
+def record_rows(text: str | None) -> set[str]:
+    if text is None:
+        return set()
+    return {row.key for row in row_table.parse(text).rows}
+
+
+def render_record(keys: set[str], header: tuple[str, ...] = RECORD_HEADER) -> str:
+    return row_table.render(row_table.Table(header, tuple(row_table.Row(k, "") for k in sorted(keys))))
+
+
+def judge_layer(layer: str, ran: set[str], record: set[str],
+                removed: set[str]) -> tuple[list[str], set[str], set[str]]:
+    """(findings, grown rows, gone rows) of the rows a layer ran against its record and the names
+    removed.toml lets it drop. Only a label that ran is judged: a leg a layer skipped says nothing
+    of its tests. A recorded name no leg lists now is gone, red without its removed row; a name
+    listed again while its removed row stands is red too, since the fold would drop it."""
+    labels = {row.partition(SEP)[0] for row in ran}
+    now = {row.partition(SEP)[2] for row in ran}
+    findings: list[str] = []
+    gone = set()
+    for key in sorted(record):
+        label, _, name = key.partition(SEP)
+        if label not in labels or name in now:
+            continue
+        gone.add(key)
+        if name not in removed:
+            findings.append(f"{layer}: {name} (leg {label}) is in deploy/test-sets/{layer}.txt and no "
+                            f"leg of the layer lists it now; a row \"{layer}{SEP}{name}\" = \"<why>\" "
+                            "in deploy/test-sets/removed.toml says why it went")
+    for name in sorted(now & removed):
+        findings.append(f"{layer}: {name} is listed again; delete its row from "
+                        "deploy/test-sets/removed.toml")
+    grown = {row for row in ran - record if row.partition(SEP)[2] not in removed}
+    return findings, grown, gone
+
+
+
+
+#: A unit's line in a bx set's report (bx-fleet `unit_head`): `[<state>] <name>` or
+#: `[<state> <code>] <name>`, then where it ran. The lines under it are indented four blanks.
+_UNIT_HEAD = re.compile(r"^\[(?:pass|fail|not-measured|skipped)(?: -?\d+)?\] (\S+)")
+#: What bx writes in a unit's output where it left out its middle (bx-agent `read_capped`), and
+#: under the output that lacks it (bx-fleet `where_whole`).
+_LEFT_OUT = re.compile(r"^\[\.\.\. \d+ byte\(s\) of output left out|^\[the middle of the output was left out")
+
+
+def unit_outputs(text: str) -> dict[str | None, tuple[list[str], bool]]:
+    """The output each unit of a bx set's report printed (its lines `    | `; what a run whose
+    status bx did not take printed, `    ! | `, is not the unit's), the last report of a unit
+    standing, and whether bx left out part of it. A text with no unit line is the output of no unit."""
+    units: dict[str | None, tuple[list[str], bool]] = {}
+    name: str | None = None
+    lines: list[str] = []
+    cut = False
+    for line in text.splitlines():
+        head = _UNIT_HEAD.match(line)
+        if head is not None or (name is not None and not line.startswith("    ")):
+            if name is not None:
+                units[name] = (lines, cut)
+            name, lines, cut = (head.group(1) if head else None), [], False
+            continue
+        if name is not None and line.startswith("    |"):
+            body = line[6:]
+            cut = cut or bool(_LEFT_OUT.match(body))
+            lines.append(body)
+    if name is not None:
+        units[name] = (lines, cut)
+    if not units:
+        lines = text.splitlines()
+        units[None] = (lines, any(_LEFT_OUT.match(line.lstrip()) for line in lines))
+    return units
+
+
+def _blocks(lines: list[str]) -> tuple[dict[str, set[str]], set[str], bool]:
+    """The rows of each layer's whole block in one unit's output (`ran_lines`), the layers whose
+    block lost a line or never closed, and whether any block closed."""
+    blocks: dict[str, set[str]] = {}
+    open_: dict[str, set[str]] = {}
+    partial: set[str] = set()
+    closed_any = False
+    ran, closed = f"{RAN}: ", f"{CLOSED}: "
+    for line in lines:
+        at = line.find(ran)
+        if at >= 0:
+            layer, _, key = line[at + len(ran):].rstrip().partition(" ")
+            if layer and SEP in key:
+                open_.setdefault(layer, set()).add(key)
+            continue
+        at = line.find(closed)
+        if at < 0:
+            continue
+        closed_any = True
+        layer, count, digest = (line[at + len(closed):].split() + ["", "", ""])[:3]
+        rows = open_.pop(layer, set())
+        if count == str(len(rows)) and digest == rows_digest(rows):
+            blocks.setdefault(layer, set()).update(rows)
+        else:
+            partial.add(layer)
+    return blocks, partial | set(open_), closed_any
+
+
+def judge_report(text: str) -> tuple[dict[str, set[str]], dict[str | None, str]]:
+    """The rows each layer ran, over every unit whose output holds them whole, and why each other
+    unit's tests cannot be judged: a block that lost a line or never closed, or an output bx cut
+    that kept no closing line (every layer that passes closes its block, `test_legs.py --close`).
+    Such a unit's pass is no verdict (`gate_ledger.py record --unjudged`): it runs again."""
+    blocks: dict[str, set[str]] = {}
+    unjudged: dict[str | None, str] = {}
+    for unit, (lines, cut) in unit_outputs(text).items():
+        got, partial, closed_any = _blocks(lines)
+        if partial:
+            unjudged[unit] = (f"its output lacks part of the tests {', '.join(sorted(partial))} ran "
+                              f"({'bx left out its middle' if cut else 'a block lost a line'})")
+            continue
+        if cut and not closed_any:
+            unjudged[unit] = "bx left out the middle of its output and kept no layer's closing line"
+            continue
+        for layer, rows in got.items():
+            blocks.setdefault(layer, set()).update(rows)
+    return blocks, unjudged
+
+
+def pending_name(layer: str, rows: set[str]) -> str:
+    return f"{layer}.{rows_digest(rows)}.txt"
+def write_pending(directory: pathlib.Path, grown: dict[str, set[str]],
+                  note: str = "") -> list[pathlib.Path]:
+    """One pending file a layer, named by its rows, so two runs that grew alike write one file;
+    `note`, a comment line, says where the rows came from."""
+    written = []
+    for layer, rows in sorted(grown.items()):
+        if not rows:
+            continue
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / pending_name(layer, rows)
+        path.write_text(render_record(rows, RECORD_HEADER + ((note,) if note else ())), encoding="utf-8")
+        written.append(path)
+    return written
+
+
+
+
+def write_gone(directory: pathlib.Path, gone: dict[str, set[str]], note: str = "") -> list[pathlib.Path]:
+    """The gone rows of each layer, under `directory/gone/`, as `write_pending` writes grown ones."""
+    return write_pending(directory / GONE_DIR, gone, note)
+
+
+def removed_names(table: dict[str, str], layer: str) -> set[str]:
+    """The names removed.toml's rows let `layer` drop."""
+    return {key.partition(SEP)[2] for key in table if key.partition(SEP)[0] == escape(layer)}
+
+
+def pend_logs(texts: list[str], records: pathlib.Path,
+              pending: pathlib.Path) -> tuple[list[str], list[pathlib.Path]]:
+    """Judge the rows each layer the logs printed against its record, and write what the landing
+    files (`pend_blocks`). (findings, files written)."""
+    blocks: dict[str, set[str]] = {}
+    times: dict[str, dict[str, str]] = {}
+    for text in texts:
+        got, _ = judge_report(text)
+        for layer, rows in got.items():
+            blocks.setdefault(layer, set()).update(rows)
+        for layer, table in times_from_log(text).items():
+            times[layer] = fold_times(times.get(layer, {}), table)
+    return pend_blocks(blocks, times, records, pending)
+
+
+def pend_blocks(blocks: dict[str, set[str]], times: dict[str, dict[str, str]], records: pathlib.Path,
+                pending: pathlib.Path, note: str = "") -> tuple[list[str], list[pathlib.Path]]:
+    """Judge the rows each layer ran against its record, and write what the landing files: the
+    grown rows and the gone ones, with the rows an earlier run's pending files hold of the labels
+    this one did not run, and the timings; `note` heads each file. (findings, files written)."""
+    findings: list[str] = []
+    removed_path = records / "removed.toml"
+    removed = row_table.parse(removed_path.read_text(encoding="utf-8")).values() \
+        if removed_path.is_file() else {}
+    grown: dict[str, set[str]] = {}
+    gone: dict[str, set[str]] = {}
+    for layer, rows in sorted(blocks.items()):
+        target = records / f"{layer}.txt"
+        record = record_rows(target.read_text(encoding="utf-8")) if target.is_file() else set()
+        said, grown[layer], gone[layer] = judge_layer(layer, rows, record, removed_names(removed, layer))
+        findings += said
+        # This run judged the labels it ran: their rows in an earlier run's pending files are
+        # replaced, and the rows of a label it did not run (another part of the layer) are kept.
+        ran_labels = {row.partition(SEP)[0] for row in rows}
+        for directory, now in ((pending, grown[layer]), (pending / GONE_DIR, gone[layer])):
+            for old in directory.glob(f"{layer}.*.txt"):
+                now.update(row for row in record_rows(old.read_text(encoding="utf-8"))
+                           if row.partition(SEP)[0] not in ran_labels)
+                old.unlink()
+    written = write_pending(pending, grown, note) + write_gone(pending, gone, note)
+    return findings, written + write_times_pending(pending / "times", times, note)
+
+
+# ---------------------------------------------------------------------------
+# --harvest: the tests a hosted run on main printed
+# ---------------------------------------------------------------------------
+
+#: What `run_layer` of scripts/run-ci.sh prints when a layer passed, after the last reading that
+#: can refuse the pass (`Layer <X> pass` comes before it): `test-sets passed: <layer>`.
+PASSED = "test-sets passed"
+
+
+def layer_passes(text: str) -> tuple[dict[str, set[str]], dict[str, str]]:
+    """The rows of each layer a log shows passed, and why each other layer that printed rows is
+    not taken. A layer is taken when its block is whole and closed (the rule `--unjudged` reads a
+    unit by) and the log holds its `PASSED` line; a failed layer of the same run is not taken."""
+    lines = text.splitlines()
+    blocks, partial, _ = _blocks(lines)
+    marker = f"{PASSED}: "
+    passed = {line[line.find(marker) + len(marker):].strip() for line in lines if marker in line}
+    taken = {layer: rows for layer, rows in blocks.items() if layer in passed and layer not in partial}
+    refused = {layer: "its block lost a line or never closed" for layer in partial}
+    refused.update({layer: "no line says it passed after its last reading"
+                    for layer in blocks if layer not in passed and layer not in partial})
+    return taken, refused
+
+
+#: The events of a hosted run whose jobs ran the commit the run names. A dispatched run may check
+#: out a candidate its inputs name (`night_dispatch`), which the run's record does not say.
+HARVESTED_EVENTS = ("push", "schedule")
+
+
+class Harvest(NamedTuple):
+    """What a hosted run's logs give the records."""
+
+    blocks: dict[str, set[str]]           # the rows of each layer some job shows passed
+    times: dict[str, dict[str, str]]      # the timings those layers printed
+    said: list[str]                       # each layer or job left out, and why
+    refused: str | None                   # why the whole run is not read; None when it is
+
+
+def hosted_blocks(run: dict, jobs: list[dict], logs: dict[int, str], on_main: bool) -> Harvest:
+    """The rows and timings of the layers a hosted run's jobs show passed (`layer_passes`), the
+    unit of a verdict being the layer and not its job: a job that failed holds the layers before
+    its red, passed. Only a completed push or schedule run of main is read, and only when its
+    commit is an ancestor of the target."""
+    sha = str(run.get("head_sha") or "")
+    if run.get("status") != "completed":
+        return Harvest({}, {}, [], f"run {run.get('id')} has not completed")
+    if run.get("head_branch") != "main" or run.get("event") not in HARVESTED_EVENTS:
+        return Harvest({}, {}, [], (f"run {run.get('id')} is a {run.get('event')} run of "
+                                    f"{run.get('head_branch')}: only a {' or '.join(HARVESTED_EVENTS)} "
+                                    "run of main ran the commit it names"))
+    if not on_main:
+        return Harvest({}, {}, [], f"its commit {sha} is not an ancestor of the target")
+    blocks: dict[str, set[str]] = {}
+    times: dict[str, dict[str, str]] = {}
+    said: list[str] = []
+    for job in sorted(jobs, key=lambda j: j["id"]):
+        text = logs.get(job["id"])
+        if text is None:
+            continue
+        taken, refused = layer_passes(text)
+        for layer, rows in taken.items():
+            blocks.setdefault(layer, set()).update(rows)
+        for layer, table in times_from_log(text).items():
+            if layer in taken:
+                times[layer] = fold_times(times.get(layer, {}), table)
+        said += [f"job {job.get('name')}: layer {layer} not read, {why}" for layer, why in sorted(refused.items())]
+    return Harvest(blocks, times, said, None)
+
+
+def _gh(*args: str) -> str:
+    return subprocess.run(["gh", "api", *args], check=True, stdout=subprocess.PIPE,
+                          text=True, errors="replace").stdout
+
+
+def harvest(run_id: str, base: str, pending: pathlib.Path) -> int:
+    """Pend the tests a hosted run printed and commit the pending files, naming the run and its
+    commit; the landing files them (`--file-pending`)."""
+    def git(*args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["git", *args], cwd=ROOT, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True)
+
+    if git("status", "--porcelain", "--", str(pending)).stdout.strip():
+        print(f"test-sets: {pending} has changes of its own; commit or drop them first", file=sys.stderr)
+        return 2
+    try:
+        run = json.loads(_gh(f"repos/{{owner}}/{{repo}}/actions/runs/{run_id}"))
+        jobs = [json.loads(line) for line in _gh(
+            "--paginate", f"repos/{{owner}}/{{repo}}/actions/runs/{run_id}/jobs?per_page=100",
+            "--jq", ".jobs[] | {id, name, status, conclusion}").splitlines() if line.strip()]
+        sha = str(run.get("head_sha") or "")
+        ancestry = git("merge-base", "--is-ancestor", sha, base).returncode if sha else 2
+        if ancestry not in (0, 1):
+            print(f"test-sets: {sha or 'no commit'} is not in this clone; fetch {base} first", file=sys.stderr)
+            return 2
+        # A skipped job ran nothing; any other completed one may hold layers that passed.
+        logs = {job["id"]: _gh(f"repos/{{owner}}/{{repo}}/actions/jobs/{job['id']}/logs")
+                for job in jobs if job.get("status") == "completed" and job.get("conclusion") != "skipped"}
+    except (subprocess.CalledProcessError, json.JSONDecodeError, KeyError) as err:
+        print(f"test-sets: the run could not be read from the hosted API: {err}", file=sys.stderr)
+        return 2
+    got = hosted_blocks(run, jobs, logs, ancestry == 0)
+    if got.refused is not None:
+        print(f"test-sets: FAIL run {run_id} is not read: {got.refused}", file=sys.stderr)
+        return 1
+    workflow = pathlib.PurePath(str(run.get("path") or "?")).name
+    note = f"# Pended from hosted run {run_id} ({workflow}, {run.get('event')}) at {sha}."
+    findings, written = pend_blocks(got.blocks, got.times, RECORD_DIR, pending, note)
+    for line in got.said:
+        print(f"test-sets: {line}")
+    for path in written:
+        print(f"test-sets: pending {path}")
+    for line in findings:
+        print(f"test-sets: FAIL {line}")
+    if git("status", "--porcelain", "--", str(pending)).stdout.strip():
+        message = (f"chore(ci): Pend the tests hosted run {run_id} printed\n\n"
+                   f"- run {run_id} of {workflow} ({run.get('event')}) on main\n"
+                   f"- at {sha}, an ancestor of {base}\n"
+                   f"- {len(got.blocks)} passed layer(s) read, {len(got.said)} left out\n")
+        added = git("add", "--", str(pending))
+        done = added if added.returncode else subprocess.run(
+            ["git", "commit", "-q", "-F", "-", "--", str(pending)], cwd=ROOT, input=message, text=True)
+        if done.returncode:
+            print(f"test-sets: the pending files could not be committed (exit {done.returncode})",
+                  file=sys.stderr)
+            return 2
+        print(f"test-sets: committed the pending files of run {run_id}; the landing files them")
+    return 1 if findings else 0
+def time_value(value: str) -> bool:
+    """Whether `value` is a timing row's value, `<stamp> <seconds>`."""
+    stamp, _, seconds = value.partition(" ")
+    return bool(_STAMP.match(stamp) and _SECONDS.match(seconds))
+
+
+def timed_lines(layer: str, tier: str, rows: dict[str, str]) -> str:
+    return "".join(f"{TIMED}: {layer} {tier} {key} {value}\n" for key, value in sorted(rows.items()))
+
+def times_from_log(text: str) -> dict[str, dict[str, str]]:
+    """The timing rows of each layer a run's log printed (`timed_lines`), keyed `<tier>/<key>`,
+    folded."""
+    out: dict[str, dict[str, str]] = {}
+    prefix = f"{TIMED}: "
+    for line in text.splitlines():
+        at = line.find(prefix)
+        if at < 0:
+            continue
+        layer, _, rest = line[at + len(prefix):].rstrip().partition(" ")
+        tier, _, rest = rest.partition(" ")
+        words = rest.rsplit(" ", 2)
+        if not layer or not _TIER.match(tier) or len(words) != 3 or not words[0] or " " in words[0]:
+            continue
+        value = f"{words[1]} {words[2]}"
+        if time_value(value):
+            out[layer] = fold_times(out.get(layer, {}), {f"{tier}/{words[0]}": value})
+    return out
+
+def fold_times(*tables: dict[str, str]) -> dict[str, str]:
+    """The keys of every table, each with its largest value: the latest reading. A union and a
+    maximum, so the order and the number of tables folded give the same answer."""
+    out: dict[str, str] = {}
+    for table in tables:
+        for key, value in table.items():
+            if key not in out or value > out[key]:
+                out[key] = value
+    return out
+
+
+def times_rows(text: str | None) -> dict[str, str]:
+    return {} if text is None else row_table.parse(text).values()
+
+
+def render_times(rows: dict[str, str], note: str = "") -> str:
+    return row_table.render(row_table.Table(TIMES_HEADER + ((note,) if note else ()),
+                                            tuple(row_table.Row(k, rows[k]) for k in sorted(rows))))
+
+
+def write_times_pending(directory: pathlib.Path, timed: dict[str, dict[str, str]],
+                        note: str = "") -> list[pathlib.Path]:
+    """One pending file a layer under `directory`, named by its rows (`write_pending`)."""
+    written = []
+    for layer, rows in sorted(timed.items()):
+        if not rows:
+            continue
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / pending_name(layer, {f"{k}={v}" for k, v in rows.items()})
+        path.write_text(render_times(rows, note), encoding="utf-8")
+        written.append(path)
+    return written
+
+
+def timed(records: pathlib.Path, layer: str) -> dict[str, dict[str, float]]:
+    """The seconds of each key of a layer by the tier it was read on: its times record and pending
+    files, folded."""
+    texts = [records / "times" / f"{layer}.txt",
+             *sorted((records / "pending" / "times").glob(f"{layer}.*.txt"))]
+    rows = fold_times(*(times_rows(p.read_text(encoding="utf-8")) for p in texts if p.is_file()))
+    out: dict[str, dict[str, float]] = {}
+    for row_key, value in rows.items():
+        tier, _, key = row_key.partition("/")
+        out.setdefault(tier, {})[key] = float(value.partition(" ")[2])
+    return out
+
+
+def ratios(by_tier: dict[str, dict[str, float]], tier: str) -> dict[str, tuple[float, int]]:
+    """For each other tier that shares a key with `tier`: how many seconds on `tier` one second
+    there is, the median over the shared keys, and how many keys it shares. A tier that shares
+    none has no ratio, and nothing of it is used."""
+    mine = by_tier.get(tier, {})
+    out = {}
+    for other, theirs in by_tier.items():
+        if other == tier:
+            continue
+        shared = sorted(mine[k] / theirs[k] for k in mine.keys() & theirs.keys() if theirs[k] > 0)
+        if shared:
+            mid = len(shared) // 2
+            median = shared[mid] if len(shared) % 2 else (shared[mid - 1] + shared[mid]) / 2
+            out[other] = (median, len(shared))
+    return out
+
+
+def weights(records: pathlib.Path, layer: str, tier: str, same_tier: bool = False,
+            by_tier: dict[str, dict[str, float]] | None = None) -> dict[str, float]:
+    """The seconds of each key of a layer on `tier`: its own reading there, and, unless
+    `same_tier`, a key `tier` has not read scaled from the tier that shares the most keys with
+    `tier` (by name when two share as many) among those that read it (`ratios`)."""
+    by_tier = timed(records, layer) if by_tier is None else by_tier
+    out = dict(by_tier.get(tier, {}))
+    if same_tier:
+        return out
+    scale = ratios(by_tier, tier)
+    order = sorted(scale, key=lambda o: (-scale[o][1], o))
+    for other in order:
+        for key, seconds in by_tier[other].items():
+            out.setdefault(key, seconds * scale[other][0])
+    return out
+
+def timed_report(records: pathlib.Path, layer: str, tier: str,
+                 same_tier: bool = False) -> tuple[str, str]:
+    """`--timed`: a line a key, `<key> <whole seconds, rounded up>`, in key order (`weights`),
+    and a line for each ratio it scaled by, for stderr."""
+    by_tier = timed(records, layer)
+    rows = weights(records, layer, tier, same_tier, by_tier)
+    said = "" if same_tier else "".join(
+        f"test-sets: {layer}: {other} scaled to {tier} by {r:.3f} over {n} shared key(s)\n"
+        for other, (r, n) in sorted(ratios(by_tier, tier).items()))
+    return "".join(f"{key} {math.ceil(seconds)}\n" for key, seconds in sorted(rows.items())), said
+
+def file_pending(pending: pathlib.Path, records: pathlib.Path) -> tuple[list[str], list[str]]:
+    """File every pending file into its layer's record and delete it: (what it filed, findings).
+    A layer's record becomes its rows and the grown ones less the names removed.toml lets it drop,
+    a union and a difference, so the order the files are filed in, and how many landings they
+    came in, give the same record. A gone row whose name has no removed row is a finding, and then
+    nothing is filed."""
+    removed_path = records / "removed.toml"
+    removed = row_table.parse(removed_path.read_text(encoding="utf-8")).values() \
+        if removed_path.is_file() else {}
+    grown_files = sorted(pending.glob("*.txt")) if pending.is_dir() else []
+    gone_files = sorted((pending / GONE_DIR).glob("*.txt")) if (pending / GONE_DIR).is_dir() else []
+    findings = []
+    for path in gone_files:
+        layer = path.name.rsplit(".", 2)[0]
+        let_go = removed_names(removed, layer)
+        for key in sorted(record_rows(path.read_text(encoding="utf-8"))):
+            name = key.partition(SEP)[2]
+            if name not in let_go:
+                findings.append(f"{layer}: {name} went (pending/{GONE_DIR}/{path.name}) and "
+                                f"deploy/test-sets/removed.toml has no row \"{layer}{SEP}{name}\"")
+    if findings:
+        return [], findings
+    said = []
+    grown: dict[str, set[str]] = {}
+    for path in grown_files:
+        grown.setdefault(path.name.rsplit(".", 2)[0], set()).update(
+            record_rows(path.read_text(encoding="utf-8")))
+    layers = set(grown) | {p.name.rsplit(".", 2)[0] for p in gone_files}
+    for layer in sorted(layers):
+        target = records / f"{layer}.txt"
+        old = record_rows(target.read_text(encoding="utf-8")) if target.is_file() else set()
+        let_go = removed_names(removed, layer)
+        new = {row for row in old | grown.get(layer, set()) if row.partition(SEP)[2] not in let_go}
+        records.mkdir(parents=True, exist_ok=True)
+        target.write_text(render_record(new), encoding="utf-8")
+        said.append(f"{layer}: {len(new - old)} name(s) filed, {len(old - new)} let go")
+    for path in grown_files + gone_files:
+        path.unlink()
+    times = pending / "times"
+    for path in sorted(times.glob("*.txt")) if times.is_dir() else []:
+        layer = path.name.rsplit(".", 2)[0]
+        target = records / "times" / f"{layer}.txt"
+        old_times = times_rows(target.read_text(encoding="utf-8")) if target.is_file() else {}
+        folded = fold_times(old_times, times_rows(path.read_text(encoding="utf-8")))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(render_times(folded), encoding="utf-8")
+        path.unlink()
+        said.append(f"{layer}: {sum(old_times.get(k) != v for k, v in folded.items())} timing(s) "
+                    f"filed from times/{path.name}")
+    return said, findings
+def recorded(records: pathlib.Path, layer: str) -> set[str]:
+    """The names a layer's record and its pending files hold, less the names removed.toml lets go:
+    what the tree says the layer's legs run, read without running them."""
+    texts = [records / f"{layer}.txt", *sorted((records / "pending").glob(f"{layer}.*.txt"))]
+    names = {key.partition(SEP)[2] for path in texts if path.is_file()
+             for key in record_rows(path.read_text(encoding="utf-8"))}
+    removed = records / "removed.toml"
+    gone = set()
+    if removed.is_file():
+        gone = {row.key.partition(SEP)[2]
+                for row in row_table.parse(removed.read_text(encoding="utf-8")).rows
+                if row.key.partition(SEP)[0] == escape(layer)}
+    return names - gone
+
+
+# ---------------------------------------------------------------------------
+# --bootstrap: a layer's record from its legs' listings, the layer not run
+# ---------------------------------------------------------------------------
+
+def static_words(text: str, lineno: int) -> list[str]:
+    """The words of the guarded call that starts at line `lineno` of `text` as written, its
+    quotes kept, from `_runci_guarded_test` to the end of its command."""
+    lines = text.split("\n")
+    logical = ""
+    n = lineno - 1
+    while n < len(lines):
+        line = lines[n].rstrip()
+        if line.endswith("\\"):
+            logical += line[:-1] + " "
+            n += 1
+            continue
+        logical += line
+        break
+    try:
+        words = shlex.split(logical, posix=False, comments=True)
+    except ValueError:
+        return []
+    if "_runci_guarded_test" not in words:
+        return []
+    words = words[words.index("_runci_guarded_test") + 1:]
+    for i, word in enumerate(words):
+        if word in _SHELL_STOP:
+            return words[:i]
+    return words
+
+
+def bootstrap_legs(text: str, calls, lister) -> tuple[dict[str, set[str]], list[str]]:
+    """The names each label's command lists, and what could not be listed. `calls` are the
+    sandbox's (`runci_sandbox.Call`); a call whose words the shell did not assemble faithfully is
+    skipped by name. `lister(argv)` returns (exit status, output) of a listing run in crates/."""
+    legs: dict[str, set[str]] = {}
+    said: list[str] = []
+    seen: set[tuple[str, ...]] = set()
+    for call in calls:
+        if call.kind != "helper" or tuple(call.args) in seen or len(call.args) < 2:
+            continue
+        seen.add(tuple(call.args))
+        label, command = call.args[0], call.args[1:]
+        ok, why = runci_sandbox.match_call(static_words(text, call.line), call.args)
+        if not ok:
+            said.append(f"{RUNCI}:{call.line}: {label}: not listed, {why}; its first run records it")
+            continue
+        rc, output = lister(leg_argv(command, True))
+        if rc != 0:
+            said.append(f"{RUNCI}:{call.line}: {label}: the listing exited {rc}")
+            continue
+        single = None if any(pathlib.PurePath(w).name in ("cargo", "cargo.exe") for w in command) \
+            else binary_key(command)
+        package = package_of(command)
+        names = {f"{package or key.split('|', 1)[0]}|{key.split('|', 1)[1]}|{name}"
+                 for key, lines in binaries(output, single).items() for name in listed(lines)}
+        if not names:
+            said.append(f"{RUNCI}:{call.line}: {label}: the listing names no test")
+            continue
+        legs.setdefault(label, set()).update(names)
+    return legs, said
+
+
+def lane_function(text: str, layer: str) -> str | None:
+    return next((m.group(2) for m in _DISPATCH.finditer(text) if m.group(1) == layer), None)
+
+
+def list_in_crates(argv: list[str]) -> tuple[int, str]:
+    run = subprocess.run(argv, cwd=ROOT / "crates", stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         text=True, errors="replace", check=False)
+    return run.returncode, run.stdout
+
+
+def bootstrap(layer: str, plan: bool = False) -> int:
+    text = (ROOT / RUNCI).read_text(encoding="utf-8")
+    fn = lane_function(text, layer)
+    if fn is None:
+        print(f"test-sets: {RUNCI} dispatches no layer {layer}", file=sys.stderr)
+        return 2
+    libraries = [ROOT / m.group(1) for m in _SOURCED.finditer(text) if (ROOT / m.group(1)).is_file()]
+    calls = runci_sandbox.record_lane(text, runci_sandbox.functions(text), fn, libraries=libraries,
+                                      repo_root=ROOT)
+    if calls is None:
+        print(f"test-sets: the sandbox could not run {fn}", file=sys.stderr)
+        return 1
+    if plan:
+        def lister(argv: list[str]) -> tuple[int, str]:
+            print("test-sets: would list: (cd crates && " + shlex.join(argv) + ")")
+            return 1, ""
+        bootstrap_legs(text, calls, lister)
+        return 0
+    legs, said = bootstrap_legs(text, calls, list_in_crates)
+    for line in said:
+        print(f"test-sets: {line}")
+    rows = {row_key(label, name) for label, names in legs.items() for name in names}
+    rows -= record_rows((RECORD_DIR / f"{layer}.txt").read_text(encoding="utf-8")) \
+        if (RECORD_DIR / f"{layer}.txt").is_file() else set()
+    for path in write_pending(PENDING_DIR, {layer: rows}):
+        print(f"test-sets: pending {path.relative_to(ROOT)} ({len(rows)} name(s))")
+    print(f"test-sets: {layer}: {len(legs)} leg label(s) listed, {len(said)} left to the first run")
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# --check
+# ---------------------------------------------------------------------------
+
+def _code(line: str) -> str:
+    """A shell or python line without its comment (a `#` at a word's start)."""
+    m = re.search(r"(?:^|\s)#", line)
+    return line if m is None else line[:m.start()]
+
+
+def code_lines(text: str) -> list[tuple[int, str]]:
+    """The lines of `text` without their comments, a line a backslash continues joined to the next
+    and numbered by its first, so a command written over lines is read as one."""
+    out: list[tuple[int, str]] = []
+    start, held = 0, ""
+    for n, line in enumerate(text.splitlines(), 1):
+        code = _code(line)
+        if not held:
+            start = n
+        if code.rstrip().endswith("\\"):
+            held += code.rstrip()[:-1] + " "
+            continue
+        out.append((start, held + code))
+        held = ""
+    if held:
+        out.append((start, held))
+    return out
+
+
+def guard_findings(path: str, text: str) -> list[str]:
+    passed_count = _PASSED_COUNT_PY if path.endswith(".py") else _PASSED_COUNT
+    out = []
+    for n, code in code_lines(text):
+        for m in _GUARD_CALL.finditer(code):
+            if _COUNT_ARG.match(m.group(2)):
+                out.append(f"{path}:{n}: _runci_guarded_test is given a count ({m.group(2)}); the "
+                           "leg is judged by the names its harness lists (scripts/lib/test_sets.py)")
+    for n, line in enumerate(text.splitlines(), 1):
+        code = _code(line)
+        if not path.endswith(".py") and _LISTED_COUNT.search(code):
+            out.append(f"{path}:{n}: a listing's tests are counted against a number; run the command "
+                       "through _runci_guarded_test, which holds it to the names it lists")
+        if passed_count.search(code):
+            out.append(f"{path}:{n}: a libtest summary is matched for a number of passed tests; run "
+                       "the command through _runci_guarded_test, which judges the names it lists")
+        if _SUMMARY_READER.search(code):
+            out.append(f"{path}:{n}: {_SUMMARY_READER_NAME} read a count out of libtest's summary "
+                       "and is retired; run the command through _runci_guarded_test")
+    return out
+
+
+def guarded_calls(text: str) -> list[tuple[int, str, bool, str]]:
+    """(line, function, inside a loop, label as written) of each `_runci_guarded_test` call of a
+    shell text, its quotes kept; the function is "" outside one. Here-documents are skipped, and a
+    loop is a `do` not yet closed by its `done`."""
+    lines = text.split("\n")
+    out: list[tuple[int, str, bool, str]] = []
+    function, depth, heredoc, logical, start = "", 0, None, "", 0
+    for n, line in enumerate(lines, 1):
+        if heredoc is not None:
+            if line.strip() == heredoc:
+                heredoc = None
+            continue
+        if not logical:
+            start = n
+        if line.rstrip().endswith("\\"):
+            logical += line.rstrip()[:-1] + " "
+            continue
+        logical += line
+        quoted = [m.span() for m in _QUOTED.finditer(logical)]
+        code = _code(_QUOTED.sub("''", logical))
+        here = next((m for m in _HEREDOC.finditer(logical.replace("<<<", "   "))
+                     if not any(a <= m.start() < b for a, b in quoted)), None)
+        logical = ""
+        m = _FUNCTION.match(code)
+        if m:
+            function, depth = m.group(1), 0
+        elif code.startswith("}"):
+            function, depth = "", 0
+        if "_runci_guarded_test" in code and not re.search(r"_runci_guarded_test\s*\(\)", code):
+            words = static_words(text, start)
+            if words:
+                out.append((start, function, depth > 0, words[0]))
+        for word in _LOOP_WORD.findall(code):
+            depth = depth + 1 if word == "do" else max(depth - 1, 0)
+        if here:
+            heredoc = here.group(2)
+    return out
+
+
+def label_findings(path: str, text: str) -> list[str]:
+    """A label names one leg of a layer: a layer's legs are read back by label
+    (`test_legs.read_legs`) and its record judges only the labels that ran, so a leg declined
+    under a label another leg ran would read as tests gone. A label with no shell expansion is
+    refused when another call of the same function writes it too, or when a loop runs its call;
+    one with an expansion is told apart by its value, which `test_legs.py --verdict` holds."""
+    out = []
+    seen: dict[tuple[str, str], int] = {}
+    for n, function, looped, label in guarded_calls(text):
+        if "$" in label:
+            continue
+        if looped:
+            out.append(f"{path}:{n}: every turn of a loop runs the leg {label}; put the loop's "
+                       "variable in its label, which names one leg of a layer")
+        first = seen.setdefault((function, label), n)
+        if first != n:
+            out.append(f"{path}:{n}: the label {label} names the leg at line {first} too; a label "
+                       "names one leg of a layer, so name each by what tells it apart")
+    return out
+
+
+def _table_findings(rel: str, text: str, removed: bool) -> list[str]:
+    try:
+        table = row_table.parse(text)
+    except ValueError as err:
+        return [f"{rel}: {err}"]
+    out = []
+    for row in table.rows:
+        if removed and (SEP not in row.key or not row.value.strip()):
+            out.append(f"{rel}: the row {row.key!r} names no layer and test, or no reason")
+        elif not removed and (SEP not in row.key or row.value):
+            out.append(f"{rel}: the row {row.key!r} is not \"<label> :: <name>\" = \"\"")
+    return out
+
+
+def _times_findings(rel: str, text: str) -> list[str]:
+    try:
+        table = row_table.parse(text)
+    except ValueError as err:
+        return [f"{rel}: {err}"]
+
+    def keyed(key: str) -> bool:
+        tier, slash, rest = key.partition("/")
+        return bool(slash and _TIER.match(tier) and rest and " " not in rest)
+
+    return [f"{rel}: the row {row.key!r} is not \"<tier>/<key>\" = \"<YYYY-MM-DDTHH:MM:SSZ> <seconds>\""
+            for row in table.rows if not keyed(row.key) or not time_value(row.value)]
+
+
+RECORD_FILES = ("deploy/test-sets/*.txt", "deploy/test-sets/pending/*.txt",
+                "deploy/test-sets/pending/gone/*.txt", "deploy/test-sets/times/*.txt",
+                "deploy/test-sets/pending/times/*.txt", "deploy/test-sets/removed.toml")
+
+
+def _glob(pattern: str) -> re.Pattern[str]:
+    """A path pattern whose `*` matches within one directory, as a regex of the whole path."""
+    return re.compile(re.escape(pattern).replace(r"\*", "[^/]*") + r"\Z")
+
+
+_CHECKED = tuple(_glob(p) for p in GUARDED_FILES + RECORD_FILES)
+
+
+def worktree_texts(root: pathlib.Path) -> dict[str, str]:
+    """The checked files of the checkout at `root`, by their path from it."""
+    records = root / "deploy" / "test-sets"
+    paths = [p for pattern in GUARDED_FILES for p in root.glob(pattern)]
+    for directory in (records, records / "pending", records / "pending" / GONE_DIR, records / "times",
+                      records / "pending" / "times"):
+        paths += directory.glob("*.txt")
+    paths.append(records / "removed.toml")
+    return {p.relative_to(root).as_posix(): p.read_text(encoding="utf-8", errors="replace")
+            for p in paths if p.is_file()}
+
+def index_texts(root: pathlib.Path) -> dict[str, str]:
+    """The checked files as the index of the repository at `root` holds them: what a commit
+    carries, read in one `git cat-file --batch`. In a hook the inherited GIT_INDEX_FILE names the
+    index being committed (`git commit -- <paths>` builds one of its own)."""
+    listed = subprocess.run(["git", "ls-files", "-z", "--cached"], cwd=root, check=True,
+                            stdout=subprocess.PIPE).stdout.decode("utf-8", "replace").split("\0")
+    wanted = checked_paths(listed)
+    blob = subprocess.run(["git", "cat-file", "--batch"], cwd=root, check=True,
+                          input="".join(f":{p}\n" for p in wanted).encode(),
+                          stdout=subprocess.PIPE).stdout
+    return batch_texts(wanted, blob)
+
+
+def checked_paths(listed: list[str]) -> list[str]:
+    """The paths of a listing that are checked files, in its order."""
+    return [p for p in listed if p and any(rx.match(p) for rx in _CHECKED)]
+
+
+def batch_texts(wanted: list[str], blob: bytes) -> dict[str, str]:
+    """The texts `git cat-file --batch` printed for `wanted`, one entry each in their order, by
+    path: a header `<object> <type> <size>` and that many bytes, or a `<name> missing` line, which
+    has no text."""
+    out, at = {}, 0
+    for path in wanted:
+        end = blob.index(b"\n", at)
+        head = blob[at:end].split()
+        at = end + 1
+        if len(head) != 3:
+            continue
+        size = int(head[2])
+        out[path] = blob[at:at + size].decode("utf-8", "replace")
+        at += size + 1
+    return out
+
+
+def check(root: pathlib.Path = ROOT, texts: dict[str, str] | None = None) -> list[str]:
+    """The findings over the checked files: `texts` (path -> text) when given, else the checkout's."""
+    files = worktree_texts(root) if texts is None else texts
+    findings = []
+    me = f"scripts/lib/{pathlib.Path(__file__).name}"
+    guarded = tuple(_glob(p) for p in GUARDED_FILES)
+    labelled = tuple(_glob(p) for p in LABEL_FILES)
+    for rel in sorted(files):
+        if rel != me and any(rx.match(rel) for rx in guarded):
+            findings += guard_findings(rel, files[rel])
+        if any(rx.match(rel) for rx in labelled):
+            findings += label_findings(rel, files[rel])
+    for name in RETIRED:
+        if f"scripts/lib/{name}.py" in files:
+            findings.append(f"scripts/lib/{name}.py: a count gate the record retired is back")
+    for rel in sorted(files):
+        if any(_glob(p).match(rel) for p in ("deploy/test-sets/*.txt", "deploy/test-sets/pending/*.txt",
+                                             "deploy/test-sets/pending/gone/*.txt")):
+            findings += _table_findings(rel, files[rel], False)
+    for rel in sorted(files):
+        if rel.startswith(("deploy/test-sets/times/", "deploy/test-sets/pending/times/")):
+            findings += _times_findings(rel, files[rel])
+    if "deploy/test-sets/removed.toml" in files:
+        findings += _table_findings("deploy/test-sets/removed.toml",
+                                    files["deploy/test-sets/removed.toml"], True)
+    return findings
+
+
+# ---------------------------------------------------------------------------
+# self test
+# ---------------------------------------------------------------------------
+
+
+def selftest() -> int:
+    ok = bad = 0
+
+    def expect(name: str, cond: bool, detail: object = "") -> None:
+        nonlocal ok, bad
+        if cond:
+            ok += 1
+        else:
+            bad += 1
+            print(f"  test-sets selftest FAIL: {name} {detail}", file=sys.stderr)
+
+
+    runci = ('layer_x() {\n'
+             '    wz_test_args p one\n'
+             '    _runci_guarded_test "X $kind" \\\n'
+             '        cargo test -p p "${WZ_TEST_ARGS[@]}" -- --ignored || return 1\n'
+             '    _runci_guarded_test X2 cargo test -p p --lib "$(f)" || return 1\n'
+             '}\n')
+    expect("a call's words are read as written, from its label to its command's end",
+           static_words(runci, 3) == ['"X $kind"', "cargo", "test", "-p", "p",
+                                      '"${WZ_TEST_ARGS[@]}"', "--", "--ignored"],
+           static_words(runci, 3))
+    expect("an array's expansion stands for any number of words, a variable for one or more",
+           runci_sandbox.match_call(static_words(runci, 3),
+                                    ["X a", "cargo", "test", "-p", "p", "--test", "it", "files::one::",
+                                     "--", "--ignored"])[0]
+           and runci_sandbox.match_call(static_words(runci, 3),
+                                        ["X a", "cargo", "test", "-p", "p", "--", "--ignored"])[0]
+           and not runci_sandbox.match_call(static_words(runci, 3),
+                                            ["X ", "cargo", "test", "-p", "p", "--", "--ignored"])[0])
+
+    class Call:
+        def __init__(self, line, args):
+            self.kind, self.line, self.args = "helper", line, args
+
+    asked: list[list[str]] = []
+
+    def lister(argv: list[str]) -> tuple[int, str]:
+        asked.append(argv)
+        return 0, ("     Running tests/it/main.rs (target/debug/deps/it-0123456789abcdef)\n"
+                   "files::one::a: test\nfiles::one::b: test\n")
+
+    one = ["X a", "cargo", "test", "-p", "p", "--test", "it", "files::one::", "--", "--ignored"]
+    legs_, said = bootstrap_legs(runci, [Call(3, one), Call(3, one), Call(5, ["X2", "cargo", "test",
+                                                                               "-p", "p", "--lib", ""])],
+                                 lister)
+    expect("a layer's legs are listed without running them, each command once",
+           legs_ == {"X a": {"p|tests/it/main.rs|files::one::a", "p|tests/it/main.rs|files::one::b"}}
+           and asked == [leg_argv(one[1:], True)], (legs_, asked))
+    expect("a call the shell did not assemble faithfully is left to the first run, by name",
+           len(said) == 1 and ":5: X2:" in said[0] and "command substitution" in said[0], said)
+    with tempfile.TemporaryDirectory() as scratch:
+        records = pathlib.Path(scratch)
+        (records / "C1x.txt").write_text(render_record({row_key("l", "p|t|a"), row_key("l", "p|t|b")}))
+        write_pending(records / "pending", {"C1x": {row_key("m", "p|t|c")}, "C1y": {row_key("m", "p|t|d")}})
+        (records / "removed.toml").write_text(row_table.render(row_table.Table(
+            REMOVED_HEADER, (row_table.Row(f"C1x{SEP}p|t|b", "merged into a"),
+                             row_table.Row(f"C1y{SEP}p|t|a", "another layer's")))))
+        expect("a layer's recorded names are its record and pending files less its removed rows",
+               recorded(records, "C1x") == {"p|t|a", "p|t|c"}, recorded(records, "C1x"))
+
+    def rows(legs: dict[str, set[str]]) -> set[str]:
+        return {row_key(label, name) for label, names in legs.items() for name in names}
+
+    legs = {"C1x one": {"p|src/lib.rs|a", "p|src/lib.rs|b"}, "C1x two": {"p|tests/t.rs|c"}}
+    record = rows(legs)
+    findings, grown, gone = judge_layer("C1x", rows(legs), record, set())
+    expect("a layer that ran its record passes and grows nothing",
+           (findings, grown, gone) == ([], set(), set()), (findings, grown, gone))
+    moved = {"C1x one": {"p|src/lib.rs|a"}, "C1x two": {"p|tests/t.rs|c", "p|src/lib.rs|b"}}
+    findings, grown, gone = judge_layer("C1x", rows(moved), record, set())
+    expect("a test moved to another leg has not gone, and the move is recorded",
+           findings == [] and grown == {row_key("C1x two", "p|src/lib.rs|b")} and gone == set(),
+           (findings, grown, gone))
+    went = {"C1x one": {"p|src/lib.rs|a", "p|src/lib.rs|d"}, "C1x two": {"p|tests/t.rs|c"}}
+    findings, grown, gone = judge_layer("C1x", rows(went), record, set())
+    expect("a test gone without a row is red, and a new one is grown, not red",
+           len(findings) == 1 and "p|src/lib.rs|b" in findings[0]
+           and grown == {row_key("C1x one", "p|src/lib.rs|d")}
+           and gone == {row_key("C1x one", "p|src/lib.rs|b")}, (findings, grown, gone))
+    findings, _, gone = judge_layer("C1x", rows(went), record, {"p|src/lib.rs|b"})
+    expect("a removed row lets the test go, and the row still goes to the landing",
+           findings == [] and gone == {row_key("C1x one", "p|src/lib.rs|b")}, (findings, gone))
+    findings, grown, _ = judge_layer("C1x", rows(legs), record - {row_key("C1x one", "p|src/lib.rs|b")},
+                                     {"p|src/lib.rs|b"})
+    expect("a removed test listed again is red, and is not grown",
+           len(findings) == 1 and "listed again" in findings[0] and grown == set(), (findings, grown))
+    findings, _, gone = judge_layer("C1x", rows({"C1x one": {"p|src/lib.rs|a", "p|src/lib.rs|b"}}),
+                                    record, set())
+    expect("a label that did not run is not judged", (findings, gone) == ([], set()), (findings, gone))
+    expect("a name with a quote or a backslash is a key a row table takes",
+           record_rows(render_record({row_key("l", 'p|doc|src/a.rs - "x\\y" (line 1)')}))
+           == {"l :: p|doc|src/a.rs - %22x%5Cy%22 (line 1)"})
+
+    block = ran_lines("C1x", legs)
+    y_block = ran_lines("C1y", {"m": {"p|t|b"}})
+
+    def unit(state: str, name: str, out: str, *, pressure: str = "") -> str:
+        said = f"[{state}] {name} on h, 1.0s\n"
+        said += "".join(f"    ! | {line}\n" for line in pressure.splitlines())
+        return said + "".join(f"    | {line}\n" for line in out.splitlines())
+
+    left_out = "[... 9 byte(s) of output left out; none of their lines says a verdict ...]\n"
+    lines = block.splitlines()
+    report = ("bx: a line of bx's own\n" + unit("pass", "C1x", "noise\n" + block)
+              + unit("pass", "C1y:a", y_block) + unit("pass", "C1y:b", ran_lines("C1y", {"n": {"p|t|c"}}))
+              + "ci: 3 unit(s): 3 pass, 0 fail\n")
+    expect("the rows each layer ran are read from a set's report, over every unit of the layer",
+           judge_report(report) == ({"C1x": rows(legs),
+                                     "C1y": {row_key("m", "p|t|b"), row_key("n", "p|t|c")}}, {}),
+           judge_report(report))
+    expect("a raw log is one output of no unit",
+           judge_report("noise\n" + block) == ({"C1x": rows(legs)}, {}), judge_report(block))
+    lost = "\n".join(lines[:1] + [left_out.rstrip()] + lines[2:]) + "\n"
+    blocks, unjudged = judge_report(unit("pass", "C1x", lost) + unit("pass", "C1y:a", y_block))
+    expect("a unit whose block lost a line is not judged and is named, the others are",
+           blocks == {"C1y": {row_key("m", "p|t|b")}} and list(unjudged) == ["C1x"]
+           and "C1x" in unjudged["C1x"] and "bx left out" in unjudged["C1x"], (blocks, unjudged))
+    blocks, unjudged = judge_report(unit("pass", "C1x", "start\n" + left_out + "Layer C1x pass\n"))
+    expect("a unit bx cut that kept no closing line is not judged",
+           blocks == {} and list(unjudged) == ["C1x"], (blocks, unjudged))
+    blocks, unjudged = judge_report(unit("pass", "C1x", "start\n" + left_out + ran_lines("C1x", {})))
+    expect("a unit bx cut whose closing line is whole is judged",
+           (blocks, unjudged) == ({"C1x": set()}, {}), (blocks, unjudged))
+    blocks, unjudged = judge_report(unit("pass", "C1x", block, pressure=lost))
+    expect("a run whose status bx did not take is not the unit's output",
+           (blocks, unjudged) == ({"C1x": rows(legs)}, {}), (blocks, unjudged))
+    blocks, unjudged = judge_report(unit("pass", "C1x", lost) + unit("pass", "C1x", block))
+    expect("the last report of a unit stands for it",
+           (blocks, unjudged) == ({"C1x": rows(legs)}, {}), (blocks, unjudged))
+    with tempfile.TemporaryDirectory() as scratch:
+        base = pathlib.Path(scratch)
+        records, pending = base / "records", base / "pending"
+        records.mkdir()
+        (records / "C1x.txt").write_text(render_record(record), encoding="utf-8")
+        write_pending(pending, {"C1x": {row_key("C1x one", "p|t|stale"), row_key("C1x other", "p|t|z")}})
+        findings, written = pend_logs([ran_lines("C1x", went)], records, pending)
+        names = sorted(p.relative_to(pending).as_posix() for p in pending.rglob("*.txt"))
+        expect("--pend judges a layer's rows, and writes its grown and gone rows in place of an "
+               "earlier run's rows of the labels it ran, keeping those of a label it did not run",
+               len(findings) == 1 and "p|src/lib.rs|b" in findings[0]
+               and len(names) == 2 and names[0].startswith("C1x.") and names[1].startswith("gone/C1x.")
+               and record_rows((pending / names[0]).read_text())
+               == {row_key("C1x one", "p|src/lib.rs|d"), row_key("C1x other", "p|t|z")}
+               and record_rows((pending / names[1]).read_text()) == {row_key("C1x one", "p|src/lib.rs|b")}
+               and sorted(p.relative_to(pending).as_posix() for p in written) == names, (findings, names))
+        said, findings = file_pending(pending, records)
+        expect("the landing refuses a gone row with no removed row, and files nothing",
+               said == [] and len(findings) == 1 and "p|src/lib.rs|b" in findings[0]
+               and record_rows((records / "C1x.txt").read_text()) == record
+               and len(list(pending.rglob("*.txt"))) == 2, (said, findings))
+        (records / "removed.toml").write_text(row_table.render(row_table.Table(
+            REMOVED_HEADER, (row_table.Row(f"C1x{SEP}p|src/lib.rs|b", "merged into a"),))))
+        said, findings = file_pending(pending, records)
+        expect("with its removed row the landing files the grown row and lets the gone one go",
+               findings == [] and record_rows((records / "C1x.txt").read_text())
+               == (record | {row_key("C1x one", "p|src/lib.rs|d"), row_key("C1x other", "p|t|z")})
+               - {row_key("C1x one", "p|src/lib.rs|b")}
+               and not list(pending.rglob("*.txt")), (said, findings))
+
+    with tempfile.TemporaryDirectory() as scratch:
+        base = pathlib.Path(scratch)
+        start = {row_key("l", "p|t|a")}
+        one = {"C1x": {row_key("l", "p|t|b"), row_key("l", "p|t|c")}}
+        two = {"C1x": {row_key("l", "p|t|c"), row_key("m", "p|t|d")}, "C1y": {row_key("n", "p|t|e")}}
+        results = []
+        for n, order in enumerate(((one, two), (two, one), None)):
+            records = base / f"r{n}"
+            records.mkdir()
+            (records / "C1x.txt").write_text(render_record(start), encoding="utf-8")
+            left: list[pathlib.Path] = []
+            if order is None:
+                pend = base / f"p{n}"
+                write_pending(pend, one)
+                write_pending(pend, two)
+                file_pending(pend, records)
+                left += pend.glob("*.txt")
+            else:
+                for m, rows in enumerate(order):
+                    pend = base / f"p{n}-{m}"
+                    write_pending(pend, rows)
+                    file_pending(pend, records)
+                    left += pend.glob("*.txt")
+            results.append(({p.name: p.read_text(encoding="utf-8") for p in sorted(records.glob("*.txt"))},
+                            left))
+        expect("two landings' overlapping pending files file the same record in either order, "
+               "or in one landing", results[0] == results[1] == results[2]
+               and not any(r[1] for r in results), results)
+        expect("the filed record is the union",
+               record_rows(results[0][0]["C1x.txt"]) == start | one["C1x"] | two["C1x"]
+               and record_rows(results[0][0]["C1y.txt"]) == two["C1y"], results[0][0])
+        same = base / "same"
+        expect("two runs that grew alike write one pending file",
+               len({p.name for p in write_pending(same, one) + write_pending(same, one)}) == 1)
+
+    log = ("x test-sets timed: C1cn hosted-ubuntu22 wz-a:population 2026-12-08T10:00:00Z 41.5\n"
+           f"{TIMED}: C1cn hosted-ubuntu22 leg-b 2026-12-08T09:00:00Z 7\n"
+           f"{TIMED}: C1cn hosted-ubuntu22 leg-b 2026-12-08T11:00:00Z 9\n"
+           f"{TIMED}: C1cn host-a leg-b 2026-12-08T11:00:00Z 3\n"
+           f"{TIMED}: C1cn Host/A leg-b 2026-12-08T11:00:00Z 3\n"
+           f"{TIMED}: C1cn hosted-ubuntu22 leg-c yesterday 3\n"
+           f"{TIMED}: C1cn leg-d 2026-12-08T11:00:00Z 3\n")
+    expect("timed lines are read from a log by tier, the latest reading a key, a malformed one "
+           "dropped", times_from_log(log) == {"C1cn": {
+               "hosted-ubuntu22/wz-a:population": "2026-12-08T10:00:00Z 41.5",
+               "hosted-ubuntu22/leg-b": "2026-12-08T11:00:00Z 9",
+               "host-a/leg-b": "2026-12-08T11:00:00Z 3"}}, times_from_log(log))
+    expect("a timed line printed is a timed line read",
+           times_from_log(timed_lines("C1cn", "host-a", {"k": "2026-12-08T10:00:00Z 2"}))
+           == {"C1cn": {"host-a/k": "2026-12-08T10:00:00Z 2"}})
+    with tempfile.TemporaryDirectory() as scratch:
+        base = pathlib.Path(scratch)
+        early = {"C1cn": {"h/k": "2026-12-08T09:00:00Z 5", "h/j": "2026-12-08T09:00:00Z 2"}}
+        late = {"C1cn": {"h/k": "2026-12-08T10:00:00Z 3", "h/m": "2026-12-08T10:00:00Z 1.2"}}
+        filed = []
+        for n, order in enumerate(((early, late), (late, early), None)):
+            records = base / f"t{n}"
+            if order is None:
+                pend = base / f"tp{n}"
+                write_times_pending(pend / "times", early)
+                write_times_pending(pend / "times", late)
+                file_pending(pend, records)
+            else:
+                for m, rows in enumerate(order):
+                    pend = base / f"tp{n}-{m}"
+                    write_times_pending(pend / "times", rows)
+                    file_pending(pend, records)
+            filed.append((records / "times" / "C1cn.txt").read_text(encoding="utf-8"))
+        expect("timings filed in either order, or in one landing, keep the latest reading a key",
+               filed[0] == filed[1] == filed[2]
+               and times_rows(filed[0]) == {"h/j": "2026-12-08T09:00:00Z 2",
+                                            "h/k": "2026-12-08T10:00:00Z 3",
+                                            "h/m": "2026-12-08T10:00:00Z 1.2"}, filed)
+        write_times_pending(base / "t0" / "pending" / "times",
+                            {"C1cn": {"h/j": "2026-12-08T12:00:00Z 8"}})
+        expect("a layer's timings are its record and its pending files folded, rounded up when told",
+               timed_report(base / "t0", "C1cn", "h") == ("j 8\nk 3\nm 2\n", ""),
+               timed_report(base / "t0", "C1cn", "h"))
+        stamp = "2026-12-08T10:00:00Z"
+        tiers = {"C1cn": {"t/a": f"{stamp} 10", "t/b": f"{stamp} 20", "t/c": f"{stamp} 90",
+                          "o/a": f"{stamp} 5", "o/b": f"{stamp} 10", "o/c": f"{stamp} 10",
+                          "o/x": f"{stamp} 4", "p/a": f"{stamp} 1", "p/x": f"{stamp} 100",
+                          "p/y": f"{stamp} 3", "q/z": f"{stamp} 7"}}
+        write_times_pending(base / "t3" / "pending" / "times", tiers)
+        rows, said = timed_report(base / "t3", "C1cn", "t")
+        expect("a key the tier has not read is scaled from the tier sharing the most keys with it, by "
+               "the median ratio; a tier sharing none is not used",
+               rows == "a 10\nb 20\nc 90\nx 8\ny 30\n"
+               and said == ("test-sets: C1cn: o scaled to t by 2.000 over 3 shared key(s)\n"
+                            "test-sets: C1cn: p scaled to t by 10.000 over 1 shared key(s)\n"),
+               (rows, said))
+        expect("--same-tier weighs the tier's own readings alone",
+               timed_report(base / "t3", "C1cn", "t", True) == ("a 10\nb 20\nc 90\n", ""),
+               timed_report(base / "t3", "C1cn", "t", True))
+
+    count = "_runci_guarded_test"
+    shell = (f'    {count} "C1ay x" 395 \\\n'
+             "        cargo test -p a\n"
+             f"    {count} C1b + cargo test -p a\n"
+             f'    {count} C1c "$expect" cargo test -p a\n'
+             f'    {count} C1d "$' + '{wrap[@]}" cargo test -p a\n'
+             f"    {count} C1e cargo test -p a -- x\n"
+             f"    {count} C1f env A=1 cargo test -p a\n"
+             f"    # the old {count} C1g 3 cargo test, in prose\n"
+             "    grep -qE '^test result: ok\\. 2 passed' <<<\"$out\"\n"
+             "    grep -q '^test result: ok. 1 passed' log\n"
+             f"    n=\"$({_SUMMARY_READER_NAME} <<<\"$out\")\"\n"
+             "    && test \"$(cargo test -p a -- --list 2>/dev/null | grep -c ': test')\" = \"5\" \\\n"
+             "    && test \"$(cargo test -p a -- --list | grep -c ': test')\" -eq 1 \\\n"
+             "    && test \"$(cargo test -p a -- --list 2>/dev/null | grep -c ': test')\" = \"0\")\n")
+    found = guard_findings("x.sh", shell)
+    expect("a count before the command, a matched number of passed tests and a listing counted "
+           "against a positive number are refused; a listing held to none is not",
+           [f.split(":")[1] for f in found] == ["1", "3", "4", "9", "10", "11", "12", "13"], found)
+    continued = (f'    {count} "C1cc $leg" \\\n'
+                 "        55 cargo test -p a\n"
+                 f'    {count} "C1cc b" \\\n'
+                 '        "$n" \\\n'
+                 "        cargo test -p a\n"
+                 f'    {count} "C1cc c" \\\n'
+                 "        cargo test -p a -- 55\n")
+    found = guard_findings("x.sh", continued)
+    expect("a count on a line the label's line continues is refused, at the call's first line",
+           [f.split(":")[1] for f in found] == ["1", "3"] and "(55)" in found[0]
+           and '("$n")' in found[1], found)
+    labels = ("layer_a() {\n"
+              f'    {count} "C1a one" cargo test -p a\n'
+              f'    {count} "C1a one" cargo test -p b\n'
+              f'    {count} "C1a $kind" cargo test -p a\n'
+              f'    {count} "C1a $kind" cargo test -p b\n'
+              "    for f in x y; do\n"
+              f'        {count} "C1a $f" cargo test -p a -- "$f"\n'
+              f"        {count} C1a \\\n"
+              '            cargo test -p a -- "$f"\n'
+              "    done\n"
+              "    python3 - <<'PY'\n"
+              f"{count} C1a cargo test -p a\n"
+              "PY\n"
+              f'    echo "done; {count} C1a"\n'
+              f'    [ "$rc" -eq 0 ] && {{ {count} "C1a two" cargo test -p a || rc=1; }}\n'
+              "}\n"
+              "layer_b() {\n"
+              f'    {count} "C1a one" cargo test -p a\n'
+              "}\n")
+    found = label_findings("x.sh", labels)
+    expect("a label written twice in one function and a constant label a loop runs are refused; a "
+           "label with an expansion, a here-document, a string and another function are not",
+           [f.split(":")[1] for f in found] == ["3", "8"]
+           and "names the leg at line 2 too" in found[0] and "every turn of a loop" in found[1],
+           found)
+    ticks = ("layer_c() {\n"
+             "    (cd crates \\\n"
+             "        && cargo clippy -p a \\\n"
+             "        `# the arms do not offer it` \\\n"
+             "        && cargo clippy -p b) || return 1\n"
+             f"    {count} C1c cargo test -p a\n"
+             "}\n")
+    expect("a word of a backquoted comment opens no loop",
+           guarded_calls(ticks) == [(6, "layer_c", False, "C1c")], guarded_calls(ticks))
+    expect("the calls are read with their function and loop, a continued call at its first line",
+           [(n, fn, looped, label) for n, fn, looped, label in guarded_calls(labels)]
+           == [(2, "layer_a", False, '"C1a one"'), (3, "layer_a", False, '"C1a one"'),
+               (4, "layer_a", False, '"C1a $kind"'), (5, "layer_a", False, '"C1a $kind"'),
+               (7, "layer_a", True, '"C1a $f"'), (8, "layer_a", True, "C1a"),
+               (15, "layer_a", False, '"C1a two"'), (18, "layer_b", False, '"C1a one"')],
+           guarded_calls(labels))
+    fixture = ('    OUT = "test result: ok. 2 passed; 0 failed"\n'
+               "    PAT = r'^test result: ok\\. 2 passed'\n"
+               "    PAT = f'^test result: ok\\\\. {n} passed'\n")
+    found = guard_findings("x.py", fixture)
+    expect("in python a regex is refused and a fixture of libtest's output is not",
+           [f.split(":")[1] for f in found] == ["2", "3"], found)
+    with tempfile.TemporaryDirectory() as scratch:
+        root = pathlib.Path(scratch)
+        (root / "scripts" / "lib").mkdir(parents=True)
+        (root / "scripts" / "run-ci.sh").write_text(f"{count} C1e cargo test -p a -- x\n")
+        expect("a tree with no count guard passes", check(root) == [], check(root))
+        twice = f"{count} C1e cargo test -p a -- x\n{count} C1e cargo test -p a -- y\n"
+        expect("--check reads the labels of a dispatch script and its libraries, not a workflow's",
+               check(root, {"scripts/run-ci.sh": twice, "scripts/lib/l.sh": twice,
+                            ".github/workflows/w.yml": twice})
+               == [f"scripts/lib/l.sh:2: the label C1e names the leg at line 1 too; a label names one "
+                   "leg of a layer, so name each by what tells it apart",
+                   f"scripts/run-ci.sh:2: the label C1e names the leg at line 1 too; a label names one "
+                   "leg of a layer, so name each by what tells it apart"],
+               check(root, {"scripts/run-ci.sh": twice}))
+        (root / "scripts" / "lib" / f"{RETIRED[1]}.py").write_text("")
+        (root / "deploy" / "test-sets").mkdir(parents=True)
+        (root / "deploy" / "test-sets" / "removed.toml").write_text(
+            row_table.render(row_table.Table(REMOVED_HEADER, (row_table.Row(f"C1x{SEP}p|t|a", ""),))))
+        found = check(root)
+        expect("a retired gate back and a removed row without a reason are refused",
+               len(found) == 2 and RETIRED[1] in found[0] and "no reason" in found[1], found)
+        (root / "deploy" / "test-sets" / "times").mkdir()
+        (root / "deploy" / "test-sets" / "times" / "C1cn.txt").write_text(
+            render_times({"h/k": "2026-12-08T10:00:00Z 3", "h/a key": "2026-12-08T10:00:00Z 1",
+                          "h/m": "yesterday 4", "n": "2026-12-08T10:00:00Z 2"}))
+        found = [f for f in check(root) if f.startswith("deploy/test-sets/times/")]
+        expect("the files a commit carries are checked as the checkout's are",
+               check(root, worktree_texts(root)) == check(root)
+               and check(root, {"scripts/x.sh": "    grep -q 'test result: ok. 3 passed' log\n",
+                                "docs/y.sh": "    grep -q 'test result: ok. 3 passed' log\n"})
+               == ["scripts/x.sh:1: a libtest summary is matched for a number of passed tests; run "
+                   "the command through _runci_guarded_test, which judges the names it lists"],
+               check(root, worktree_texts(root)))
+        listed = ["", "scripts/run-ci.sh", "README.md", "scripts/lib/x/y.sh", "deploy/test-sets/C1a.txt",
+                  ".githooks/pre-push"]
+        expect("the checked paths of an index listing are its checked files, in its order",
+               checked_paths(listed) == ["scripts/run-ci.sh", "deploy/test-sets/C1a.txt", ".githooks/pre-push"],
+               checked_paths(listed))
+        first, second = "é\nwide\n".encode(), b"two\n"
+        batch = (b"1a blob " + str(len(first)).encode() + b"\n" + first + b"\n"
+                 + b":gone.sh missing\n"
+                 + b"2b blob " + str(len(second)).encode() + b"\n" + second + b"\n")
+        staged = batch_texts(["a.sh", "gone.sh", "b.sh"], batch)
+        expect("a batch's texts are read by their sizes in bytes, and a missing path has none",
+               staged == {"a.sh": "é\nwide\n", "b.sh": "two\n"}, staged)
+        expect("a timing row whose key has no tier or holds a space, or whose value is not a stamp "
+               "and seconds, is refused",
+               len(found) == 3 and "'h/a key'" in found[0] and "'h/m'" in found[1]
+               and "'n'" in found[2], found)
+
+    stamp = "2026-12-09T07:00:00.1234567Z "
+
+    def hosted(*parts: str) -> str:
+        return "".join(stamp + line + "\n" for part in parts for line in part.splitlines())
+
+    passed_h = ran_lines("C1h", {"h one": {"p|src/lib.rs|a"}}) + f"{PASSED}: C1h\n"
+    refused_r = ran_lines("C1r", {"r one": {"p|src/lib.rs|r"}})
+    cut_c = "".join(ran_lines("C1c", {"c one": {"p|src/lib.rs|a", "p|src/lib.rs|b"}}).splitlines(True)[1:]) \
+        + f"{PASSED}: C1c\n"
+    run = {"id": 7, "status": "completed", "head_branch": "main", "event": "push", "head_sha": "ab"}
+    jobs = [{"id": 2, "name": "two", "conclusion": "failure"}, {"id": 1, "name": "one", "conclusion": "success"}]
+    got = hosted_blocks(run, jobs, {1: hosted(cut_c), 2: hosted(passed_h, refused_r)}, True)
+    expect("a layer that passed in a failed job is taken, its lines' stamps and all; a layer its last "
+           "reading refused and one whose block lost a line are not",
+           got.refused is None and got.blocks == {"C1h": {row_key("h one", "p|src/lib.rs|a")}}
+           and len(got.said) == 2 and "layer C1c not read" in got.said[0]
+           and "layer C1r not read, no line says it passed" in got.said[1], got)
+    refusals = [hosted_blocks(dict(run, event="workflow_dispatch"), jobs, {}, True).refused,
+                hosted_blocks(dict(run, head_branch="other"), jobs, {}, True).refused,
+                hosted_blocks(dict(run, status="in_progress"), jobs, {}, True).refused,
+                hosted_blocks(run, jobs, {}, False).refused]
+    expect("a dispatched run, a run of another branch, an unfinished run and a commit main does not "
+           "hold are refused whole",
+           all(refusals) and "workflow_dispatch" in str(refusals[0]) and "other" in str(refusals[1])
+           and "not completed" in str(refusals[2]) and "not an ancestor" in str(refusals[3]), refusals)
+    with tempfile.TemporaryDirectory() as scratch:
+        base = pathlib.Path(scratch)
+        _, written = pend_blocks(got.blocks, got.times, base / "records", base / "pending",
+                                 "# Pended from hosted run 7.")
+        expect("a pending file says the run its rows came from",
+               len(written) == 1 and "# Pended from hosted run 7." in written[0].read_text()
+               and record_rows(written[0].read_text()) == {row_key("h one", "p|src/lib.rs|a")},
+               [p.read_text() for p in written])
+    runci_text = (ROOT / RUNCI).read_text(encoding="utf-8")
+    expect("run_layer prints the line a harvest takes a layer's rows beside, after its last reading",
+           re.search(r'_runci_read_lane "\$name" \|\| return 1\n(?:.*\n){1,6}?\s*echo "' + PASSED
+                     + r': \$name"', runci_text) is not None)
+
+    print(f"  test-sets selftest: {ok}/{ok + bad} arm(s) pass")
+    return 1 if bad else 0
+
+
+# ---------------------------------------------------------------------------
+# main
+# ---------------------------------------------------------------------------
+
+
+def main(argv: list[str]) -> int:
+    p = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
+    mode = p.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--selftest", action="store_true")
+    mode.add_argument("--check", action="store_true")
+    mode.add_argument("--pend", action="store_true")
+    mode.add_argument("--unjudged", action="store_true",
+                      help="print '<unit>\\t<why>' for each unit of the --log reports whose tests "
+                           "cannot be judged, for `gate_ledger.py record --unjudged`")
+    mode.add_argument("--file-pending", type=pathlib.Path, metavar="DIR")
+    mode.add_argument("--timed", metavar="LAYER",
+                      help="print each timed key of LAYER and its seconds on --tier, rounded up")
+    mode.add_argument("--harvest", metavar="RUN",
+                      help="pend the tests hosted run RUN of main printed, and commit the pending files")
+    p.add_argument("--base", default="origin/main",
+                   help="with --harvest: the target the run's commit must be an ancestor of")
+    mode.add_argument("--bootstrap", metavar="LAYER",
+                      help="write a pending record of LAYER from its legs' listings, the layer not run")
+    p.add_argument("--plan", action="store_true",
+                   help="with --bootstrap: print each leg's listing command and list nothing")
+    p.add_argument("--tier", help="with --timed: the class of machine the seconds are of")
+    p.add_argument("--same-tier", action="store_true",
+                   help="with --timed: only the keys read on --tier, none scaled from another")
+    p.add_argument("--tree", choices=[":"],
+                   help="with --check: read the files the index holds (what a commit carries)")
+    p.add_argument("--log", type=pathlib.Path, action="append", default=[])
+    p.add_argument("--pending", type=pathlib.Path)
+    args = p.parse_args(argv)
+    if args.selftest:
+        return selftest()
+    if args.pend:
+        if not args.log or args.pending is None:
+            print("test-sets: --pend takes --log FILE (one or more) and --pending DIR", file=sys.stderr)
+            return 2
+        findings, written = pend_logs([log.read_text(encoding="utf-8", errors="replace")
+                                  for log in args.log], RECORD_DIR, args.pending)
+        for path in written:
+            print(f"test-sets: pending {path}")
+        for line in findings:
+            print(f"test-sets: FAIL {line}")
+        return 1 if findings else 0
+    if args.unjudged:
+        if not args.log:
+            print("test-sets: --unjudged takes --log FILE (one or more)", file=sys.stderr)
+            return 2
+        refused = 0
+        for log in args.log:
+            for unit, why in sorted(judge_report(log.read_text(encoding="utf-8", errors="replace"))[1].items(),
+                                    key=lambda item: str(item[0])):
+                if unit is None:
+                    print(f"test-sets: FAIL {log} names no unit, and {why}", file=sys.stderr)
+                    refused = 1
+                else:
+                    print(f"{unit}\t{why}")
+        return refused
+    if args.timed:
+        if not args.tier or not _TIER.match(args.tier):
+            print("test-sets: --timed takes --tier TIER ([a-z0-9][a-z0-9.-]*)", file=sys.stderr)
+            return 2
+        rows, said = timed_report(RECORD_DIR, args.timed, args.tier, args.same_tier)
+        sys.stderr.write(said)
+        sys.stdout.write(rows)
+        return 0
+    if args.harvest:
+        return harvest(args.harvest, args.base, args.pending or PENDING_DIR)
+    if args.bootstrap:
+        return bootstrap(args.bootstrap, plan=args.plan)
+    if args.file_pending is not None:
+        said, findings = file_pending(args.file_pending, RECORD_DIR)
+        for line in said:
+            print(f"test-sets: {line}")
+        for line in findings:
+            print(f"test-sets: FAIL {line}")
+        return 1 if findings else 0
+    if args.check:
+        findings = check(ROOT, index_texts(ROOT) if args.tree == ":" else None)
+        for line in findings:
+            print(f"test-sets: FAIL {line}")
+        if findings:
+            return 1
+        print("test-sets: PASS -- no count guard, a label to each leg, and the records are in their form")
+        return 0
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -15,7 +15,9 @@
 
 extern crate alloc;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "pubkey"))]
 extern crate std;
 
+#[cfg(feature = "pubkey")]
+pub mod pubkey;
 pub mod usrpwd;

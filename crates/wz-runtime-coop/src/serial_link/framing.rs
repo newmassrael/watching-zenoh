@@ -14,7 +14,9 @@ use wz_session_core::serial_link::{
     decode_frame_in, stuff_frame, DestuffBuffer, StuffBuffer, SERIAL_EOP, SERIAL_MTU,
 };
 
-use crate::session_drive::{SerialLine, SerialLocator};
+use wz_session_core::locator_grammar::SerialAddress;
+
+use crate::session_drive::SerialLocator;
 use crate::stream_link::Front;
 
 /// The header of a frame that carries a batch: no flag set. The receiver reads no header on the
@@ -148,17 +150,29 @@ impl SerialFraming {
     /// A device's path names both ends, as upstream names a dialled serial link's; a pin pair has
     /// no name a locator row holds.
     pub(crate) fn link_ends(&self) -> Option<LinkEnds<'_>> {
-        match &self.at.line {
-            SerialLine::Device(path) => Some(LinkEnds::named(
-                LinkKind::Serial,
-                path.as_str(),
-                path.as_str(),
-            )),
-            SerialLine::Pins { .. } => None,
+        match self.at.address() {
+            SerialAddress::Device(path) => Some(LinkEnds::named(LinkKind::Serial, path, path)),
+            SerialAddress::Pins { .. } => None,
         }
     }
 
-    #[cfg(feature = "alloc")]
+    /// The NICs a link over the line states it sits on, as upstream's serial link names them
+    /// (`io/zenoh-links/zenoh-link-serial/src/unicast.rs`
+    /// @ `match z_serial::get_available_port_names()`): its device's name, none for pins.
+    /// Held to the build's bounds, which a stack lowers to the runtime's
+    /// (`StreamFlow::hold_interfaces_to`); `None` for a device name past them.
+    #[cfg(feature = "link-interfaces")]
+    pub(crate) fn interfaces(&self) -> Option<wz_session_core::link::InterfaceNames> {
+        wz_session_core::link::LinkSubject::serial_device_names(
+            wz_session_core::link::InterfaceBounds::BUILD,
+            match self.at.address() {
+                SerialAddress::Device(path) => Some(path),
+                SerialAddress::Pins { .. } => None,
+            },
+        )
+    }
+
+    #[cfg(any(feature = "alloc", feature = "link-interfaces"))]
     pub(crate) fn subject() -> &'static wz_session_core::link::LinkSubject {
         use wz_session_core::link::LinkSubject;
         static SERIAL: LinkSubject = LinkSubject {
@@ -172,7 +186,31 @@ impl SerialFraming {
         payload_bound(slot_len)
     }
 
+    /// The most bytes the frame of a batch of `batch` bytes takes where it is sealed
+    /// ([`Self::seal`]): the batch with its header, length and CRC, the COBS code bytes over
+    /// them, and the EOP, as [`payload_bound`] counts them.
+    pub(crate) const fn frame_room(batch: usize) -> usize {
+        let raw = batch.saturating_add(7);
+        raw.saturating_add(raw / 254).saturating_add(2)
+    }
+
     pub(crate) const fn rx_capacity(rx_len: usize) -> usize {
         payload_bound(rx_len)
+    }
+
+    /// The least slot and receive buffer whose frame carries a batch of `batch` bytes, or of the
+    /// serial MTU for a longer batch, which no frame carries: the least length [`payload_bound`]
+    /// holds it in, whose code bytes grow with the length.
+    pub(crate) const fn room_for(batch: usize) -> usize {
+        let batch = if batch < SERIAL_MTU {
+            batch
+        } else {
+            SERIAL_MTU
+        };
+        let mut room = batch.saturating_add(9);
+        while payload_bound(room) < batch {
+            room = room.saturating_add(1);
+        }
+        room
     }
 }

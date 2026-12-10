@@ -4,7 +4,7 @@
 //! `store-reason-citations`: the upstream claims in the atomic store's live atom reasons are
 //! held to the pin the way the tree's own claims are.
 //!
-//! The gate the pre-push extended sweep and Layer Z of `scripts/run-ci.sh` run, as
+//! The gate Layer Z of `scripts/run-ci.sh` runs, as
 //! `scripts/wz-verify.sh store_reason_citation_gate`. It is the port of the script of the same
 //! name, whose output it gave byte for byte; that script is deleted, and the rule and the budgets
 //! are this file's. The reasons are classified by the upstream citation
@@ -35,13 +35,41 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::Value;
-use wz_corpus::py;
+use wz_corpus::{py, Tracer};
 
-use crate::gate::{standard_main, Context, Gate, Report};
+use crate::gate::{standard_main, Context, Gate, Origin, Reads, Report};
 use crate::gates::upstream_citation_anchor_gate::{
     own_directory_names, pinned, residue_ratchet_report, rootless_candidate_teachers,
     rootless_locations, rootless_residue_by_segment, scan, segment_occurrences_by_file,
-    tracked_files, ByFile, Cited, Counts, Finding, Pin, ROOTLESS_SEGMENTS,
+    tracked_files, ByFile, Cited, Counts, Finding, Pin, FIXTURES, ROOTLESS_SEGMENTS,
+};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[
+        "CARGO_HOME",
+        "HOME",
+        "WZ_ARTIFACT_ROOT",
+        "WZ_ORACLE_STORE",
+        "XDG_CACHE_HOME",
+        "ZENOHD_SRC",
+    ],
+    outside: &[
+        "the location of the tree",
+        "the pinned upstream checkout",
+        "the selftest's own checkouts",
+    ],
+};
+
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &["the selftest's own checkouts"],
 };
 
 /// The store, relative to the root.
@@ -400,7 +428,7 @@ pub fn check(cx: &Context) -> Report {
         Ok(None) => return unmeasured(reasons.len()),
         Err(message) => return Report::refused(message),
     };
-    let own_dirs = match tracked_files(cx.root()) {
+    let own_dirs = match tracked_files(cx) {
         Ok(files) => own_directory_names(&files),
         Err(message) => return Report::refused(message),
     };
@@ -422,20 +450,28 @@ pub struct StoreReasonCitation;
 pub const GATE: &dyn Gate = &StoreReasonCitation;
 
 impl Gate for StoreReasonCitation {
-    fn python(&self) -> &'static str {
-        "scripts/lib/store_reason_citation_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify store_reason_citation_gate")
     }
 
     fn wired(&self) -> bool {
         true
     }
 
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
+    }
+
     fn check(&self, cx: &Context) -> Report {
         check(cx)
     }
 
-    fn selftest(&self, _cx: &Context) -> Report {
-        selftest()
+    fn selftest(&self, cx: &Context) -> Report {
+        selftest(cx.tracer())
     }
 
     /// The script runs the check when it is given no mode at all, which is how the pre-push hook
@@ -492,7 +528,7 @@ struct Fx {
 }
 
 impl Fx {
-    fn new() -> Result<Fx, String> {
+    fn new(tracer: &Tracer) -> Result<Fx, String> {
         let dir =
             wz_corpus::scratch::TempDir::new("wz-store-selftest-").map_err(|e| e.to_string())?;
         let src = dir.path.join("ref").join("io").join(CRATE).join("src");
@@ -502,7 +538,7 @@ impl Fx {
             .map_err(|e| e.to_string())?;
         std::fs::write(seg.join("rl_present.rs"), "fn rl_here() {}\n".repeat(20))
             .map_err(|e| e.to_string())?;
-        let pin = Pin::at(&dir.path.join("ref").to_string_lossy());
+        let pin = Pin::at(&dir.path.join("ref").to_string_lossy(), tracer, FIXTURES);
         Ok(Fx {
             _dir: dir,
             pin,
@@ -1065,9 +1101,9 @@ fn table_rows(run: &mut Run) {
 }
 
 /// `selftest`: the classifier rows over a fake pin, then the verdict rows.
-pub fn selftest() -> Report {
+pub fn selftest(tracer: &Tracer) -> Report {
     let mut run = Run::default();
-    match Fx::new() {
+    match Fx::new(tracer) {
         Ok(fx) => {
             classifier_rows(&mut run, &fx);
             provenance_rows(&mut run, &fx);
@@ -1119,13 +1155,13 @@ mod tests {
 
     #[test]
     fn classifier_puts_each_reason_in_the_anchor_gates_bucket() {
-        let fx = Fx::new().expect("the fixtures");
+        let fx = Fx::new(&Tracer::default()).expect("the fixtures");
         holds(rows(|run| classifier_rows(run, &fx)));
     }
 
     #[test]
     fn residue_names_the_atom_that_taught_it_and_the_atom_that_holds_it() {
-        let fx = Fx::new().expect("the fixtures");
+        let fx = Fx::new(&Tracer::default()).expect("the fixtures");
         holds(rows(|run| provenance_rows(run, &fx)));
     }
 
@@ -1158,7 +1194,7 @@ mod tests {
 
     #[test]
     fn selftest_passes_and_ends_as_the_script_does() {
-        let report = selftest();
+        let report = selftest(&Tracer::default());
         assert_eq!(report.code, 0, "{}", report.stdout);
         assert!(report
             .stdout
@@ -1246,7 +1282,7 @@ mod tests {
 
     #[test]
     fn two_atoms_that_write_one_file_are_both_read_with_the_later_text() {
-        let fx = Fx::new().expect("the fixtures");
+        let fx = Fx::new(&Tracer::default()).expect("the fixtures");
         let bare = format!("The upstream file {} carries it.", fx.n.lives);
         let reasons = BTreeMap::from([
             ("x/y".to_string(), bare),
@@ -1264,8 +1300,8 @@ mod tests {
         assert!(!checked.stderr.contains("usage:"), "{}", checked.stderr);
         let refused = GATE.main(&cx, &["--bogus".to_string()]);
         assert_eq!(refused.code, 2);
-        assert!(refused
-            .stderr
-            .ends_with("store_reason_citation_gate.py: error: unrecognized arguments: --bogus\n"));
+        assert!(refused.stderr.ends_with(
+            "wz-verify store_reason_citation_gate: error: unrecognized arguments: --bogus\n"
+        ));
     }
 }

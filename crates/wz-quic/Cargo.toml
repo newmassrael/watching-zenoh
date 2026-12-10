@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# wz-quic -- a QUIC connection of fixed memory (docs/design/slot-quic.md): the protocol of RFC 9000,
+# 9001 and 9002 and the TLS 1.3 handshake it carries, with no `std`, no allocator and no I/O. It
+# holds no cipher: every primitive is asked of the image's crypto library through one trait
+# (`crypto::Crypto`), which `wz-tls-mbedtls` fills over PSA and this crate's tests fill over ring.
+
+[package]
+name = "wz-quic"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "A QUIC connection of fixed memory: the protocol and its TLS 1.3 handshake over a crypto library's primitives, no std, no allocator, no I/O."
+publish = false
+
+[lib]
+name = "wz_quic"
+path = "src/lib.rs"
+
+[features]
+# The vectors of RFC 9001 appendix A as a check of whatever fills the trait (`conformance`): what
+# the tests of a crate that fills it over a crypto library hold that library to
+# (`wz-tls-mbedtls`'s, over PSA). Only a dev-dependency turns it on.
+conformance = []
+
+[dev-dependencies]
+# The primitives under the tests' implementation of the trait. Already in this workspace's graph
+# at this version.
+ring = "0.17"
+# Another end's packet protection: it seals what this crate must open and opens what this crate
+# sealed.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+# The capture reader's opener of QUIC packets, a third implementation of the same protection, with
+# a derivation from any traffic secret.
+wz-tls-record = { path = "../wz-tls-record" }
+
+[lints]
+workspace = true

@@ -103,14 +103,9 @@ pub fn encode_join(params: &MulticastParams, tx_sn: &MulticastTxConduits) -> Vec
     // The encoder refuses only what its sink refuses, and a `VecSink` grows.
     let Ok(()) = encode_join_into(params, tx_sn, &mut VecSink::new(&mut dgram));
     // A group that compresses (`transport/multicast/compression/enabled`) carries its beacon as
-    // every other datagram, a batch with the `BatchHeader` in front: upstream's link writes the
-    // JOIN through the same batch as any transport message. The sink forms below write the bare
-    // JOIN; a build with no allocator does not compress.
-    #[cfg(feature = "transport-compression")]
-    if params.compression {
-        return crate::compression::compress_batch(&dgram);
-    }
-    dgram
+    // every other datagram, a batch with the `BatchHeader` in front. The sink forms below write
+    // the bare JOIN; a build with no allocator does not compress.
+    params.unframed_datagram(dgram)
 }
 
 /// `encode_join` into a sink the caller holds: the same datagram, byte for
@@ -328,7 +323,7 @@ const NO_ENTRY: ExtEntryParts<'static> = ExtEntryParts {
 /// R2417 — the Patch entry, `[0x27][VLE(level)]`, is byte-identical to pico's
 /// `_z_uint8_encode(_Z_MSG_EXT_ID_JOIN_PATCH)` + `_z_zint64_encode(_patch)` and to
 /// zenoh's `zextz64!(0x7, false)` Z64 body. It is the TX half of the negotiation
-/// `decode_join_patch` reads back: the level says "my fragment chains carry
+/// `join_patch` reads back: the level says "my fragment chains carry
 /// `0x2 First` / `0x3 Drop`", which is why [`encode_join_into`] presents it on the
 /// feature that makes those markers reach the wire rather than on the one that
 /// reads them.
@@ -358,9 +353,21 @@ fn join_chain<'e>(
     (chain, entries)
 }
 
-/// R2417 — the announcer's protocol PATCH level from a JOIN's extension chain,
-/// or [`crate::extpatch::NO_PATCH`] when the beacon carries none (no `Z` header
-/// flag, an unparseable chain, or a chain with no `0x7` entry).
+/// R2417 — the announcer's protocol PATCH level from the beacon `bytes`, read as the
+/// receive reads it ([`join_patch`] of the view [`crate::join_decode::read_join`]
+/// makes), or [`crate::extpatch::NO_PATCH`] when it does not read: the tests' reader
+/// of a datagram they hold whole.
+#[cfg(all(test, feature = "reassembly"))]
+pub fn decode_join_patch(bytes: &[u8]) -> u8 {
+    crate::join_decode::read_join(bytes)
+        .map_or(crate::extpatch::NO_PATCH, |(join, _)| join_patch(&join))
+}
+
+/// R2417 — the announcer's protocol PATCH level from a JOIN read already
+/// ([`crate::join_decode::read_join`]), or [`crate::extpatch::NO_PATCH`] when the
+/// beacon carries none (no `Z` header flag, an unparseable chain, or a chain with no
+/// `0x7` entry). The receive arm reads the beacon once and takes its body, its QoS
+/// SNs and its patch level off that one view.
 ///
 /// ## Why this walks the whole chain rather than peeking one ext
 ///
@@ -379,15 +386,6 @@ fn join_chain<'e>(
 /// announces its last entry's, as upstream's decoder reads it
 /// (`commons/zenoh-codec/src/transport/join.rs` @ `ext_patch = p;`). The Init and
 /// Join halves of one wire fact are read by one rule each way.
-#[cfg(feature = "reassembly")]
-pub fn decode_join_patch(bytes: &[u8]) -> u8 {
-    crate::join_decode::read_join(bytes)
-        .map_or(crate::extpatch::NO_PATCH, |(join, _)| join_patch(&join))
-}
-
-/// [`decode_join_patch`] of a JOIN read already ([`crate::join_decode::read_join`]): the receive
-/// arm reads the beacon once and takes its body, its QoS SNs and its patch level off that one
-/// view.
 #[cfg(feature = "reassembly")]
 pub fn join_patch(join: &wz_codecs::transport_join::TransportJoinView<'_>) -> u8 {
     crate::extpatch::peer_patch_in(crate::ext_view::walked(join.extensions.as_option()))
@@ -1560,5 +1558,66 @@ mod tests {
             }
         }
         assert_eq!(compared, 3 * 2 * 2 * 2);
+    }
+
+    /// A JOIN that carries the patch level is read to the same member by every reader of it: the
+    /// participant's (`read_join`, and the body and level off its view), the datagram's
+    /// projections, and the observer's owned decode (`parse_inbound_consuming`), whose level is
+    /// read off its owned chain; with the level the chain's only entry, behind the QoS SNs, and
+    /// behind an entry of another id. Turned red by a reader whose body, chain or length differs
+    /// from another's, as a decode with no chain hook or a patch reader that peeks one place did.
+    #[test]
+    #[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
+    fn a_join_with_a_patch_is_read_to_the_same_member_by_every_reader() {
+        let zid = [0x01u8, 0x02, 0x03, 0x04];
+        let mut beacons = Vec::new();
+        for is_qos in [false, true] {
+            let dgram = join0(&MulticastParams {
+                is_qos,
+                ..params(&zid)
+            });
+            let silent = join_without_chain(&dgram);
+            let mut behind = silent.clone();
+            behind[0] |= wire_const::FLAG_T_Z;
+            behind.push(0x0f | crate::ext_header::EXT_FLAG_Z);
+            behind.extend_from_slice(&dgram[silent.len()..]);
+            beacons.push(dgram);
+            beacons.push(behind);
+        }
+        for beacon in &beacons {
+            let (view, len) =
+                crate::join_decode::read_join(beacon).expect("the participant reads it");
+            assert_eq!(len, beacon.len());
+            let (join, member) = crate::join_decode::named_body(&view).expect("it names a member");
+            assert_eq!(member.as_slice(), &zid[..]);
+            let patch = join_patch(&view);
+            assert_eq!(patch, crate::extpatch::CURRENT_PATCH);
+            assert_eq!(decode_join_patch(beacon), patch);
+            let (named, by_datagram) = decode_join_named(beacon).expect("the datagram names it");
+            assert!(by_datagram == member);
+            assert_eq!(named.lease, join.lease);
+            let entries = crate::ext_view::walked(view.extensions.as_option()).count();
+            match crate::inbound::parse_inbound_consuming(beacon).expect("the observer reads it") {
+                (
+                    crate::inbound::InboundFrame::Join {
+                        has_ext,
+                        body,
+                        extensions,
+                    },
+                    used,
+                ) => {
+                    assert_eq!(used, beacon.len());
+                    assert!(has_ext);
+                    assert_eq!(body.zid.as_ref(), &zid[..]);
+                    assert_eq!(body.lease, join.lease);
+                    assert_eq!(body.next_sn_reliable, join.next_sn_reliable);
+                    assert_eq!(body.next_sn_best_effort, join.next_sn_best_effort);
+                    assert_eq!(extensions.len(), entries);
+                    assert_eq!(crate::extpatch::peer_patch(&extensions), patch);
+                }
+                (other, _) => panic!("not a Join: {other:?}"),
+            }
+        }
+        assert_eq!(beacons.len(), 4);
     }
 }

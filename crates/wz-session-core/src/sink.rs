@@ -119,6 +119,31 @@ pub struct SampleRef<'a> {
     /// plain Put still varies in ([`Self::plain_facts`]). `false` is always right.
     #[cfg(feature = "alloc")]
     pub plain: bool,
+    /// The verdict the session's judge gave the sample ([`SampleJudge`]), the one every subscriber
+    /// it is handed to reads; `None` for a sample no judge judged.
+    #[cfg(feature = "sample-verdict")]
+    pub verdict: Option<&'a crate::frame_verdict::Verdict>,
+}
+
+/// A session's judge of the samples it receives: asked once for each sample before the sample is
+/// handed to any subscriber, so every subscriber its key reaches, a wildcard's and a literal's
+/// alike, reads the one verdict, and a frame is never judged twice as two frames.
+#[cfg(feature = "sample-verdict")]
+pub trait SampleJudge: Send + Sync {
+    /// The verdict on `sample`, or `None` for a sample the judge does not judge.
+    fn judge(&self, sample: &SampleRef<'_>) -> Option<crate::frame_verdict::Verdict>;
+
+    /// Hand `send` what the session puts for `payload` on `keyexpr`: the frame that protects
+    /// it, on a key the judge protects, or `payload` as it is on any other. `send` is called
+    /// once, unless the judge refuses the put, when nothing is handed to it. The frame lives for
+    /// the call alone, and the judge's next frame on the key waits for `send` to return, so the
+    /// frames go out in the order of their counters.
+    fn protect(
+        &self,
+        keyexpr: &str,
+        payload: &[u8],
+        send: &mut dyn FnMut(&[u8]),
+    ) -> Result<(), crate::frame_verdict::ProtectRefused>;
 }
 
 /// The range of a received frame a payload is, as [`SampleRef::frame`] names it.
@@ -190,6 +215,8 @@ impl<'a> SampleRef<'a> {
             key_unchanged: false,
             #[cfg(feature = "alloc")]
             plain: false,
+            #[cfg(feature = "sample-verdict")]
+            verdict: None,
         }
     }
 
@@ -228,6 +255,37 @@ impl<'a> SampleRef<'a> {
                 .frame
                 .subslice(frame.range.0 as usize..frame.range.1 as usize),
             (None, None) => None,
+        }
+    }
+
+    /// This sample, its payload named as the range of `frame` it lies in ([`Self::frame`]), so a
+    /// keeper takes a reference to that range ([`Self::payload_shared_owned`]) rather than copy
+    /// the bytes. Unchanged for a sample that already names where its payload lies, an empty
+    /// payload, and a payload that does not lie in `frame`.
+    #[cfg(feature = "rx-shared-bytes")]
+    pub fn in_frame(self, frame: &'a crate::link::RxBytes) -> Self {
+        if self.payload_shared.is_some() || self.frame.is_some() || self.payload.is_empty() {
+            return self;
+        }
+        let bytes = frame.as_slice();
+        let start = (self.payload.as_ptr() as usize).checked_sub(bytes.as_ptr() as usize);
+        let end = start.and_then(|start| start.checked_add(self.payload.len()));
+        let range = match (start, end) {
+            (Some(start), Some(end)) if end <= bytes.len() => {
+                (u32::try_from(start).ok(), u32::try_from(end).ok())
+            }
+            _ => (None, None),
+        };
+        let (Some(start), Some(end)) = range else {
+            return self;
+        };
+        Self {
+            frame: Some(FrameRange {
+                frame,
+                range: (start, end),
+                single_run: frame.single_run_len().is_some(),
+            }),
+            ..self
         }
     }
 
@@ -665,6 +723,14 @@ mod tests {
         (true, true, false) => 184,
         (true, false, true) => 192,
         (true, true, true) => 208,
+    } + VERDICT_BYTES;
+
+    /// The pointer to the verdict a judged record carries, in the one form that keeps it.
+    #[cfg(target_pointer_width = "64")]
+    const VERDICT_BYTES: usize = if cfg!(feature = "sample-verdict") {
+        8
+    } else {
+        0
     };
 
     /// A sample record is plain data no larger than its form's measured size: a copy of it is a
@@ -683,6 +749,16 @@ mod tests {
                 "a sample record owns nothing to drop"
             );
         }
+    }
+
+    /// A record made from its parts carries no verdict: only a session's judge gives one. Turned
+    /// red by a constructor that states a verdict.
+    #[cfg(feature = "sample-verdict")]
+    #[test]
+    fn a_record_made_from_its_parts_carries_no_verdict() {
+        let bare = SampleRef::new("k", b"", SampleKind::Put, Reliability::Reliable);
+        assert!(bare.verdict.is_none());
+        assert!(bare.without_timestamp().verdict.is_none());
     }
 
     /// The owned hints a keeper holds are made from the record's parts, and a record with no parts
@@ -768,6 +844,35 @@ mod tests {
         let parts = SampleRef::new("k", b"p", SampleKind::Put, Reliability::Reliable);
         assert!(parts.payload_shared.is_none() && parts.attachment_shared.is_none());
         assert!(parts.payload_shared_owned().is_none());
+    }
+
+    /// A sample whose payload lies in a shared frame is named as its range of it, and the payload a
+    /// keeper takes is a second reference to that range, not a copy. CONTROL: a payload that lies
+    /// outside the frame, and an empty one, are named as no range, and a keeper copies them.
+    /// Turned red by `SampleRef::in_frame` naming no range, the wrong one, or one of bytes
+    /// outside the frame.
+    #[cfg(feature = "rx-shared-bytes")]
+    #[test]
+    fn a_payload_of_a_shared_frame_is_named_as_its_range_of_it() {
+        let frame = crate::link::RxBytes::lend(b"..HELLO..".to_vec());
+        let payload = frame.as_slice().get(2..7).expect("the payload's range");
+        let sample = SampleRef::new("k", payload, SampleKind::Put, Reliability::Reliable);
+        let placed = sample.in_frame(&frame);
+        let range = placed.frame.map(|named| named.range);
+        assert_eq!(range, Some((2, 7)), "named as its range of the frame");
+        let kept = placed
+            .payload_shared_owned()
+            .expect("a reference to the range");
+        assert_eq!(kept.as_slice(), b"HELLO");
+        assert_eq!(kept.as_slice().as_ptr(), payload.as_ptr(), "not a copy");
+
+        let elsewhere = SampleRef::new("k", b"HELLO", SampleKind::Put, Reliability::Reliable);
+        assert!(
+            elsewhere.in_frame(&frame).frame.is_none(),
+            "CONTROL: bytes outside the frame are no range of it"
+        );
+        let empty = SampleRef::new("k", &[], SampleKind::Put, Reliability::Reliable);
+        assert!(empty.in_frame(&frame).payload_shared_owned().is_none());
     }
 
     // A no-heap-style concrete sink: the shape an MCU consumer `enum`

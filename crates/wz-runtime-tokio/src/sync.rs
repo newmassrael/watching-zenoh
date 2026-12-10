@@ -33,6 +33,11 @@
 //!    surface sees the §5.P-driven sync primitives grouped together
 //!    rather than scattered as crate-root re-exports.
 
+use core::mem::MaybeUninit;
+use core::ptr::NonNull;
+
+use wz_session_core::plane_lock::{made_value, LockFamily, RwLockFamily};
+
 /// Per-runtime mutual-exclusion lock alias (R311w option (a)).
 ///
 /// Tokio profile binds to `std::sync::Mutex<T>` — synchronous, poison-
@@ -752,12 +757,201 @@ impl<T> core::fmt::Debug for PlainRwLock<T> {
     }
 }
 
+/// This engine's locks as a family of the session core's ([`LockFamily`], [`RwLockFamily`]), for
+/// the state a core crate keeps under the engine's locks: [`PlainMutex`] and [`PlainRwLock`], so
+/// what the router core keeps is locked as this engine locks its own, readers sharing a
+/// [`PlainRwLock`] as they do here. A lock made through it is classed by where its maker was
+/// called, as one made directly is.
+#[derive(Clone, Copy, Debug)]
+pub enum PlainLocks {}
+
+impl LockFamily for PlainLocks {
+    type Lock<T> = PlainMutex<T>;
+
+    #[cfg_attr(debug_assertions, track_caller)]
+    unsafe fn init_at<T>(
+        place: NonNull<PlainMutex<T>>,
+        make: impl FnOnce(&mut MaybeUninit<T>) -> &mut T,
+    ) {
+        // SAFETY: `place` is valid for writes of the lock (the caller's contract), and the lock may
+        // be made beside its place and moved into it, since it does not point at itself.
+        unsafe { place.as_ptr().write(PlainMutex::new(made_value(make))) }
+    }
+
+    #[cfg_attr(debug_assertions, track_caller)]
+    fn with<T, R>(lock: &PlainMutex<T>, f: impl FnOnce(&mut T) -> R) -> R {
+        lock.with(f)
+    }
+}
+
+impl RwLockFamily for PlainLocks {
+    type RwLock<T> = PlainRwLock<T>;
+
+    #[cfg_attr(debug_assertions, track_caller)]
+    unsafe fn init_rw_at<T>(
+        place: NonNull<PlainRwLock<T>>,
+        make: impl FnOnce(&mut MaybeUninit<T>) -> &mut T,
+    ) {
+        // SAFETY: as for `init_at`.
+        unsafe { place.as_ptr().write(PlainRwLock::new(made_value(make))) }
+    }
+
+    #[cfg_attr(debug_assertions, track_caller)]
+    fn read<T, R>(lock: &PlainRwLock<T>, f: impl FnOnce(&T) -> R) -> R {
+        f(&lock.read())
+    }
+
+    #[cfg_attr(debug_assertions, track_caller)]
+    fn write<T, R>(lock: &PlainRwLock<T>, f: impl FnOnce(&mut T) -> R) -> R {
+        f(&mut lock.write())
+    }
+}
+
+#[cfg(feature = "routing-peer")]
+impl wz_router_core::router_locks::RouterLocks for PlainLocks {
+    type Guard<'a, T: 'a> = PlainGuard<'a, T>;
+    type ReadGuard<'a, T: 'a> = PlainReadGuard<'a, T>;
+    type WriteGuard<'a, T: 'a> = PlainWriteGuard<'a, T>;
+    type Contention = LockContention;
+
+    #[cfg_attr(debug_assertions, track_caller)]
+    fn mutex<T>(value: T) -> PlainMutex<T> {
+        PlainMutex::new(value)
+    }
+
+    #[cfg_attr(debug_assertions, track_caller)]
+    fn rw_lock<T>(value: T) -> PlainRwLock<T> {
+        PlainRwLock::new(value)
+    }
+
+    #[cfg_attr(debug_assertions, track_caller)]
+    fn guard<'a, T: 'a>(lock: &'a PlainMutex<T>) -> PlainGuard<'a, T> {
+        lock.guard()
+    }
+
+    #[cfg_attr(debug_assertions, track_caller)]
+    fn try_with<T, R>(lock: &PlainMutex<T>, f: impl FnOnce(&mut T) -> R) -> Option<R> {
+        lock.try_with(f)
+    }
+
+    fn is_held<T>(lock: &PlainMutex<T>) -> bool {
+        lock.is_held()
+    }
+
+    #[cfg_attr(debug_assertions, track_caller)]
+    fn read_guard<'a, T: 'a>(lock: &'a PlainRwLock<T>) -> PlainReadGuard<'a, T> {
+        lock.read()
+    }
+
+    #[cfg_attr(debug_assertions, track_caller)]
+    fn write_guard<'a, T: 'a>(lock: &'a PlainRwLock<T>) -> PlainWriteGuard<'a, T> {
+        lock.write()
+    }
+
+    #[cfg_attr(debug_assertions, track_caller)]
+    fn read_behind_a_writer_waiting<'a, T: 'a>(
+        lock: &'a PlainRwLock<T>,
+        longer_than: std::time::Duration,
+    ) -> PlainReadGuard<'a, T> {
+        lock.read_behind_a_writer_waiting(longer_than)
+    }
+
+    fn contention<T>(lock: &PlainRwLock<T>) -> LockContention {
+        lock.contention()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     use std::time::{Duration, Instant};
+
+    /// A reader-writer lock of the family, made in place as a core crate makes one.
+    fn family_rw_lock(value: u64) -> PlainRwLock<u64> {
+        let mut place = MaybeUninit::<PlainRwLock<u64>>::uninit();
+        // SAFETY: the place is valid for writes of the lock, and nothing was in it.
+        unsafe {
+            PlainLocks::init_rw_at(
+                NonNull::from(&mut place).cast::<PlainRwLock<u64>>(),
+                |slot| slot.write(value),
+            );
+            place.assume_init()
+        }
+    }
+
+    /// A read through the family shares the lock: while one thread holds it to read, another
+    /// thread reads it too. Turned red by a family whose read takes the lock alone, which this
+    /// waits ten seconds for and then fails rather than hangs.
+    #[test]
+    fn a_read_through_the_family_shares_the_lock_with_another_thread_s_read() {
+        let lock = family_rw_lock(5);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            PlainLocks::read(&lock, |held| {
+                assert_eq!(*held, 5);
+                let lock = &lock;
+                scope.spawn(move || PlainLocks::read(lock, |value| tx.send(*value).unwrap()));
+                assert_eq!(
+                    rx.recv_timeout(Duration::from_secs(10)),
+                    Ok(5),
+                    "a second reader got in while the first held the lock"
+                );
+            });
+        });
+    }
+
+    /// The router's family over this engine's locks: a held mutex is not taken again by a take
+    /// that does not wait and reads as held, two read guards hold the lock at once, a write guard's
+    /// change is what the reads after it see, and a report of the lock is the lock's own. Turned
+    /// red by a method of the family that answers for another lock or another kind of hold.
+    #[cfg(feature = "routing-peer")]
+    #[test]
+    fn the_router_family_holds_guards_and_answers_for_the_engine_s_own_locks() {
+        use wz_router_core::router_locks::RouterLocks;
+        let mutex = <PlainLocks as RouterLocks>::mutex(1u64);
+        {
+            let mut held = PlainLocks::guard(&mutex);
+            *held += 1;
+            assert!(PlainLocks::is_held(&mutex));
+            assert_eq!(PlainLocks::try_with(&mutex, |value| *value), None);
+        }
+        assert!(!PlainLocks::is_held(&mutex));
+        assert_eq!(PlainLocks::try_with(&mutex, |value| *value), Some(2));
+        let lock = <PlainLocks as RouterLocks>::rw_lock(5u64);
+        {
+            let first = PlainLocks::read_guard(&lock);
+            let second = PlainLocks::read_guard(&lock);
+            assert_eq!((*first, *second), (5, 5), "two reads hold the lock at once");
+            assert_eq!(PlainLocks::contention(&lock).held, LockHeld::Shared);
+        }
+        *PlainLocks::write_guard(&lock) += 1;
+        let read = PlainLocks::read_behind_a_writer_waiting(&lock, Duration::from_secs(1));
+        assert_eq!(*read, 6);
+        drop(read);
+        assert_eq!(PlainLocks::contention(&lock), lock.contention());
+    }
+
+    /// A write through the family is what every read after it sees, and the family's mutex hands
+    /// its value to one holder at a time with what the last one left.
+    #[test]
+    fn the_family_s_writes_are_read_after_them() {
+        let lock = family_rw_lock(1);
+        PlainLocks::write(&lock, |value| *value += 6);
+        assert_eq!(PlainLocks::read(&lock, |value| *value), 7);
+        let mut place = MaybeUninit::<PlainMutex<u64>>::uninit();
+        // SAFETY: as in `family_rw_lock`.
+        let mutex = unsafe {
+            PlainLocks::init_at(
+                NonNull::from(&mut place).cast::<PlainMutex<u64>>(),
+                |slot| slot.write(2),
+            );
+            place.assume_init()
+        };
+        PlainLocks::with(&mutex, |value| *value *= 3);
+        assert_eq!(PlainLocks::with(&mutex, |value| *value), 6);
+    }
 
     /// Readers on eight threads, each holding the lock for a millisecond and taking it again at
     /// once, never leave it unread together, so with the recursive read alone a writer waits for as

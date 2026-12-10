@@ -35,7 +35,7 @@ use std::ffi::c_void;
 use crate::abi::z_loaned_session_t;
 use crate::ffi::{guard_val, guarded};
 use crate::result::{ZResult, Z_ENULL, Z_OK};
-use crate::session::{not_a_registry, session_handle};
+use crate::session::session_handle;
 use crate::zid::{z_id_t, Z_ID_SIZE};
 
 /// zenoh-c `z_timestamp_t` (`zenoh_opaque.h:257-259`) — 24 bytes at ALIGNMENT 8.
@@ -83,13 +83,13 @@ impl z_timestamp_t {
     /// wire-length prefix and a 16-byte right-padded value would put four extra
     /// zero bytes on the wire for a 12-byte zid. Trimming is the same rule
     /// [`z_id_t::from_wire`](crate::zid::z_id_t) reads in the other direction.
-    pub(crate) fn to_hint(self) -> wz_runtime_tokio::sample::TimestampHint {
+    pub(crate) fn to_hint(self) -> wz_session_core::sample::TimestampHint {
         let end = self
             ._id
             .iter()
             .rposition(|b| *b != 0)
             .map_or(0, |last| last + 1);
-        wz_runtime_tokio::sample::TimestampHint::new(self._time, &self._id[..end])
+        wz_session_core::sample::TimestampHint::new(self._time, &self._id[..end])
             .expect("a z_id_t is sixteen bytes")
     }
 }
@@ -104,7 +104,7 @@ impl z_timestamp_t {
 /// `ptr` must be null or point at a valid `z_timestamp_t`.
 pub(crate) unsafe fn timestamp_hint(
     ptr: *const c_void,
-) -> Option<wz_runtime_tokio::sample::TimestampHint> {
+) -> Option<wz_session_core::sample::TimestampHint> {
     if ptr.is_null() {
         return None;
     }
@@ -144,30 +144,30 @@ pub unsafe extern "C" fn z_timestamp_new(
         // The clock and the zid exist on a node as well as on the registry, so the handle is
         // read, not the registry's state.
         let Some(handle) = (unsafe { session_handle(session) }) else {
-            return unsafe { not_a_registry(session) };
+            return Z_ENULL;
         };
-        let stamped = session_timestamp(&handle.node_hlc(), handle.zid());
+        let stamped = session_timestamp(handle.node_timestamp(), handle.zid());
         // SAFETY: checked non-null above.
         unsafe { *this_ = stamped };
         Z_OK
     })
 }
 
-/// What [`z_timestamp_new`] gives a session whose node clock is `hlc` and whose id is `zid`: the
-/// clock's next time, or, for a node that holds no clock (its role does not timestamp) or whose
+/// What [`z_timestamp_new`] gives a session whose node clock read `reading` and whose id is `zid`:
+/// the clock's next time, or, for a node that holds no clock (its role does not timestamp) or whose
 /// source cannot say what time it is, the system time, upstream's `None` arm of
 /// `Session::new_timestamp`.
 ///
-/// The system time is read through [`wall_clock_ntp64`](wz_runtime_tokio::timestamp_source::wall_clock_ntp64),
+/// The system time is read through [`wall_clock_ntp64`](wz_node_time::timestamp_source::wall_clock_ntp64),
 /// the NTP64 recipe the storage stack stamps with, so its seconds half is the Unix epoch's and not
 /// a session uptime, which the real library was measured to print (`ntp_secs == time(NULL)`).
 fn session_timestamp(
-    hlc: &wz_runtime_tokio::node_clock::NodeHlc,
+    reading: Option<wz_session_core::sample::TimestampHint>,
     zid: [u8; Z_ID_SIZE],
 ) -> z_timestamp_t {
-    let time = match hlc.clock_stamp() {
+    let time = match reading {
         Some(stamp) => stamp.time,
-        None => wz_runtime_tokio::timestamp_source::wall_clock_ntp64(),
+        None => wz_node_time::timestamp_source::wall_clock_ntp64(),
     };
     z_timestamp_t {
         _time: time,
@@ -227,7 +227,7 @@ mod tests {
             // shorten a value that is genuinely `width` long.
             let zid: Vec<u8> = (1..=width as u8).collect();
             let hint =
-                wz_runtime_tokio::sample::TimestampHint::new(0x0000_1234_8000_0000, &zid).unwrap();
+                wz_session_core::sample::TimestampHint::new(0x0000_1234_8000_0000, &zid).unwrap();
             let back = z_timestamp_t::from_parts(hint.time, &hint.zid).to_hint();
             assert_eq!(back, hint, "round trip failed at zid width {width}");
         }
@@ -256,7 +256,7 @@ mod tests {
     /// would make the test a rate measurement of the machine it runs on.
     #[test]
     fn the_minted_ntp64_seconds_half_is_the_unix_epoch_not_an_uptime() {
-        let word = wz_runtime_tokio::timestamp_source::wall_clock_ntp64();
+        let word = wz_node_time::timestamp_source::wall_clock_ntp64();
         let secs = word >> 32;
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -278,9 +278,9 @@ mod tests {
     #[cfg(feature = "timestamping")]
     #[test]
     fn a_trusted_only_node_gives_a_program_the_time_of_the_clock_it_stamps_data_with() {
-        use wz_runtime_tokio::node_clock::{NodeHlc, TimestampingEnabled};
-        use wz_runtime_tokio::session_glue::WhatAmI;
-        use wz_runtime_tokio::timestamp_source::SystemEpoch;
+        use wz_node_time::node_clock::{NodeHlc, TimestampingEnabled};
+        use wz_node_time::timestamp_source::SystemEpoch;
+        use wz_session_core::WhatAmI;
 
         let zid = [0x5a; Z_ID_SIZE];
         let hlc = NodeHlc::for_node_over_source_by(
@@ -288,19 +288,19 @@ mod tests {
             WhatAmI::Router,
             TimestampingEnabled::all(true),
             SystemEpoch,
-            &wz_runtime_tokio::policy::SessionPolicy::defaults(),
-            &wz_runtime_tokio::limits::RuntimeLimits::BUILD,
+            &wz_session_core::policy::SessionPolicy::defaults(),
+            &wz_session_core::limits::RuntimeLimits::BUILD,
         )
         .with_trusted_only_stamping(true);
         assert!(
             hlc.stamp().is_none(),
             "no reference reported: no data is stamped"
         );
-        let first = session_timestamp(&hlc, zid);
+        let first = session_timestamp(hlc.clock_stamp(), zid);
         assert_eq!(first._id, zid);
         assert!(hlc.report_sync_acquired());
         let stamped = hlc.stamp().expect("a trusted clock stamps data").time;
-        let second = session_timestamp(&hlc, zid);
+        let second = session_timestamp(hlc.clock_stamp(), zid);
         assert!(
             first._time < stamped && stamped < second._time,
             "one clock: {} {stamped} {}",
@@ -314,7 +314,10 @@ mod tests {
     #[test]
     fn a_node_that_holds_no_clock_gives_the_system_time() {
         let zid = [0x5b; Z_ID_SIZE];
-        let given = session_timestamp(&wz_runtime_tokio::node_clock::NodeHlc::disabled(), zid);
+        let given = session_timestamp(
+            wz_node_time::node_clock::NodeHlc::disabled().clock_stamp(),
+            zid,
+        );
         assert_eq!(given._id, zid);
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

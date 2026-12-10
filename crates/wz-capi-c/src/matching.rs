@@ -9,7 +9,7 @@
 //! print "no more matching subscribers" the moment ONE peer went away while
 //! another was still subscribed — the opposite of the truth. The aggregation (an
 //! OR across faces, delivered once when the session-level verdict FLIPS) lives in
-//! [`declare_matching_listener`](wz_capi_core::faces::SharedSession::declare_matching_listener)
+//! `wz_capi_core::faces::SharedSession::declare_matching_listener`
 //! and is shared with the zenoh-pico ABI. This module is the zenoh-c spelling.
 //!
 //! ## BOTH forms are exported since R311y564
@@ -30,11 +30,11 @@
 use std::ffi::c_void;
 use std::sync::Arc;
 
-use wz_capi_core::faces::{MatchId, SharedSession};
+use wz_capi_port::MatchId;
 
 use crate::abi::{z_closure_drop_callback_t, z_loaned_publisher_t};
 use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
-use crate::result::{ZResult, Z_ENULL, Z_OK};
+use crate::result::{ZResult, Z_EGENERIC, Z_ENULL, Z_OK};
 
 /// zenoh-c `z_matching_status_t` (`zenoh_commons.h:511-516`) — one `bool`.
 ///
@@ -206,72 +206,132 @@ pub(crate) struct MatchingHold {
     _target: MatchTarget,
 }
 
-/// What a matching listener is declared on, and so what retracts it.
-enum MatchTarget {
-    /// The registry of faces: the listener is a [`MatchId`] of its SSOT.
-    Registry {
-        shared: Arc<SharedSession>,
-        id: MatchId,
-    },
-    /// A node: the watch is held by the node's own face, which the listener holds counted so that
-    /// the watch can be ended after the session handle has been let go of.
-    #[cfg(feature = "router-node")]
-    Node {
-        node: Arc<wz_capi_core::drive::RouterState>,
-        id: u64,
-    },
+/// What a matching listener is declared on, and so what retracts it: the listener's id on the
+/// engine of its session, the registry's or a node's, held counted so that the listener can be
+/// ended after the session handle has been let go of.
+struct MatchTarget {
+    engine: crate::session::EngineHold,
+    id: MatchRow,
+}
+
+/// What names a matching listener on its engine: its id, for one declared on a key, or its row,
+/// for one declared on an entity's write filter, which the engine retracts as an entity's.
+enum MatchRow {
+    Key(MatchId),
+    #[cfg(feature = "os-host")]
+    Filter(wz_capi_port::EntityRow),
 }
 
 impl Drop for MatchTarget {
     fn drop(&mut self) {
-        match self {
-            Self::Registry { shared, id } => shared.undeclare_matching_listener(*id),
-            #[cfg(feature = "router-node")]
-            Self::Node { node, id } => node.unwatch_matching(*id),
+        match self.id {
+            MatchRow::Key(id) => self.engine.undeclare_matching_listener(id),
+            #[cfg(feature = "os-host")]
+            MatchRow::Filter(row) => {
+                // A listener's retraction lets go of nothing a holder waits on.
+                let _ = self.engine.undeclare_entity(row);
+            }
         }
     }
 }
 
-impl MatchingHold {
-    /// Record a live listener so it is retired with its publisher.
-    pub(crate) fn new(shared: Arc<SharedSession>, id: MatchId) -> Self {
-        Self {
-            _target: MatchTarget::Registry { shared, id },
+/// What an entity's matching is asked of: the engine of its session, what the entity counts, on
+/// which key, and whose declarations, which is where the entity sends or asks.
+pub(crate) struct MatchSubject<'a> {
+    pub(crate) engine: crate::session::EngineHold,
+    pub(crate) plane: wz_capi_port::FilterPlane,
+    pub(crate) key: &'a str,
+    pub(crate) locality: wz_session_core::locality::Locality,
+    /// The write filter the entity asks the peers by, which counts what it matches on the
+    /// cooperative engine as zenoh-pico's listener is a callback of its entity's filter; `None`
+    /// for one that asks nobody, which the engine is asked of by its key.
+    #[cfg(feature = "os-host")]
+    pub(crate) filter: Option<wz_capi_port::FilterId>,
+}
+
+impl MatchSubject<'_> {
+    /// A listener told whether anything the subject counts matches, now and each time that
+    /// changes, counting by where the entity sends or asks as zenoh's listener does
+    /// (`zenoh/src/api/session.rs` @ `fn declare_matches_listener_inner`).
+    fn listen(
+        self,
+        sink: Arc<dyn Fn(bool) + Send + Sync>,
+    ) -> Result<MatchTarget, wz_capi_port::Refusal> {
+        #[cfg(feature = "os-host")]
+        if let Some(filter) = self.answering_filter() {
+            let row = self
+                .engine
+                .declare_filter_matching_listener(filter, shared_sink(sink))?;
+            return Ok(MatchTarget {
+                engine: self.engine,
+                id: MatchRow::Filter(row),
+            });
         }
+        let id = self.engine.declare_matching_listener_in(
+            self.plane,
+            self.key,
+            shared_sink(sink),
+            self.locality,
+        )?;
+        Ok(MatchTarget {
+            engine: self.engine,
+            id: MatchRow::Key(id),
+        })
     }
 
-    /// Record a watch of a node so it is retired with its publisher or querier.
-    #[cfg(feature = "router-node")]
-    pub(crate) fn node(node: Arc<wz_capi_core::drive::RouterState>, id: u64) -> Self {
-        Self {
-            _target: MatchTarget::Node { node, id },
+    /// The write filter that answers the subject's matching as zenoh's status reads it: the
+    /// entity's own for one that sends to the peers alone, whose status is what they declare
+    /// (`zenoh/src/api/session.rs` @ `fn matching_status_remote(`), as its filter counts. One
+    /// that sends to its own session too is matched by that session's entities whatever their
+    /// origin (same file, `fn matching_status_local(`), which a filter, counting what a write
+    /// delivers, leaves out where it hears the peers alone: the engine is asked by key and
+    /// locality instead. So is a querier's where the session counts a peer's queryable only when
+    /// it includes the querier's key (`querier-matching-includes`), since a filter counts every
+    /// queryable whose key meets it.
+    #[cfg(feature = "os-host")]
+    fn answering_filter(&self) -> Option<wz_capi_port::FilterId> {
+        let counts_as_filter = match self.plane {
+            wz_capi_port::FilterPlane::Subscribers => true,
+            wz_capi_port::FilterPlane::Queryables { .. } => {
+                !self.engine.counts_querier_matches_by_inclusion()
+            }
+        };
+        self.filter
+            .filter(|_| counts_as_filter && !self.locality.allows_local())
+    }
+
+    /// Whether anything the subject counts matches now, read fresh.
+    fn status(&self) -> bool {
+        // The filter is active while nothing it counts is declared, and holds the writes back
+        // (zenoh-pico's `_z_write_filter_active`).
+        #[cfg(feature = "os-host")]
+        if let Some(filter) = self.answering_filter() {
+            return !self.engine.write_filter_active(filter);
         }
+        self.engine
+            .matching_status(self.plane, self.key, self.locality)
+            .unwrap_or(false)
+    }
+}
+
+impl MatchingHold {
+    /// A listener of `subject`, held so that it is retired with its entity.
+    pub(crate) fn listen(
+        subject: MatchSubject<'_>,
+        sink: Arc<dyn Fn(bool) + Send + Sync>,
+    ) -> Result<Self, wz_capi_port::Refusal> {
+        Ok(Self {
+            _target: subject.listen(sink)?,
+        })
     }
 }
 
 /// The ids the interests of a node's publishers and queriers are held under on its data plane:
 /// one counter for the process, since an id only has to differ from the others of its node.
-#[cfg(feature = "router-node")]
+#[cfg(wz_tokio_node)]
 pub(crate) fn next_interest_id() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-}
-
-/// Watch whether anything of `plane` matches `key` as the session of `node`, and tell `sink` now
-/// and each time that changes. The id answered ends the watch.
-#[cfg(feature = "router-node")]
-fn watch_on_node(
-    node: &wz_capi_core::drive::RouterState,
-    plane: wz_runtime_tokio::router_forward::MatchPlane,
-    key: &str,
-    sink: Arc<dyn Fn(bool) + Send + Sync>,
-) -> u64 {
-    node.watch_matching(
-        plane,
-        key,
-        wz_runtime_tokio::locality::Locality::Any,
-        Box::new(move |matching| sink(matching)),
-    )
 }
 
 /// Construct a matching-status closure from its parts (zenoh-c
@@ -360,25 +420,10 @@ pub unsafe extern "C" fn z_publisher_declare_background_matching_listener(
             return Z_ENULL;
         };
         let sink = matching_sink(Arc::new(cclosure));
-        match held {
-            crate::publisher::PublisherHandle::Registry(state) => {
-                let id = state
-                    .shared
-                    .declare_matching_listener(state.keyexpr.keyexpr.clone(), registry_sink(sink));
-                state.attach_matching(MatchingHold::new(state.shared.clone(), id));
-            }
-            // A node's own face is told whether anything of the subscribers matches the key.
-            #[cfg(feature = "router-node")]
-            crate::publisher::PublisherHandle::Node(node) => {
-                let id = watch_on_node(
-                    node.node(),
-                    wz_runtime_tokio::router_forward::MatchPlane::Subscribers,
-                    node.key(),
-                    sink,
-                );
-                node.attach_matching(MatchingHold::node(Arc::clone(node.node()), id));
-            }
-        }
+        let Ok(hold) = MatchingHold::listen(held.match_subject(), sink) else {
+            return Z_EGENERIC;
+        };
+        held.attach_matching(hold);
         Z_OK
     })
 }
@@ -457,11 +502,9 @@ fn matching_sink(closure: Arc<CMatchClosure>) -> Arc<dyn Fn(bool) + Send + Sync>
     })
 }
 
-/// The verdict callback as a session's registry takes it: shared, as every face's watch calls it.
-pub(crate) fn registry_sink(
-    sink: Arc<dyn Fn(bool) + Send + Sync>,
-) -> wz_capi_core::faces::MatchingSink {
-    wz_capi_core::faces::MatchingSink::Shared(sink)
+/// The verdict callback as the port takes it: shared, as every face's watch of a registry calls it.
+fn shared_sink(sink: Arc<dyn Fn(bool) + Send + Sync>) -> wz_capi_port::MatchingSink {
+    wz_capi_port::MatchingSink::Shared(sink)
 }
 
 /// Install a declared listener into the caller's owned slot.
@@ -505,24 +548,8 @@ pub unsafe extern "C" fn z_publisher_declare_matching_listener(
         let Some(held) = (unsafe { crate::publisher::publisher_handle(publisher) }) else {
             return Z_ENULL;
         };
-        let target = match held {
-            crate::publisher::PublisherHandle::Registry(state) => MatchTarget::Registry {
-                shared: state.shared.clone(),
-                id: state.shared.declare_matching_listener(
-                    state.keyexpr.keyexpr.clone(),
-                    registry_sink(matching_sink(closure)),
-                ),
-            },
-            #[cfg(feature = "router-node")]
-            crate::publisher::PublisherHandle::Node(node) => MatchTarget::Node {
-                node: Arc::clone(node.node()),
-                id: watch_on_node(
-                    node.node(),
-                    wz_runtime_tokio::router_forward::MatchPlane::Subscribers,
-                    node.key(),
-                    matching_sink(closure),
-                ),
-            },
+        let Ok(target) = held.match_subject().listen(matching_sink(closure)) else {
+            return Z_EGENERIC;
         };
         // SAFETY: the slot was gravestoned above.
         unsafe { install_listener(matching_listener, target) };
@@ -569,27 +596,52 @@ pub unsafe extern "C" fn ze_advanced_publisher_declare_matching_listener(
         // SAFETY: as above.
         let closure = unsafe { adopt_matching_closure(callback) };
         // SAFETY: as above.
-        let Some((host, keyexpr)) =
-            (unsafe { crate::advanced::adv_pub_host_and_keyexpr(publisher) })
-        else {
+        let Some(host) = (unsafe { crate::advanced::adv_pub_match_host(publisher) }) else {
             return Z_ENULL;
         };
         let target = match host {
-            crate::advanced::AdvMatchHost::Registry(shared) => {
-                let id = shared
-                    .declare_matching_listener(keyexpr, registry_sink(matching_sink(closure)));
-                MatchTarget::Registry { shared, id }
+            #[cfg(feature = "engine-tokio")]
+            crate::advanced::AdvMatchHost::Registry { shared, keyexpr } => {
+                let id =
+                    shared.declare_matching_listener(keyexpr, shared_sink(matching_sink(closure)));
+                MatchTarget {
+                    engine: shared.as_engine(),
+                    id: MatchRow::Key(id),
+                }
+            }
+            // The cooperative engine's session is asked as the plain publisher the advanced one
+            // sends through is.
+            #[cfg(feature = "os-host")]
+            crate::advanced::AdvMatchHost::Session {
+                engine,
+                keyexpr,
+                filter,
+            } => {
+                let subject = MatchSubject {
+                    engine,
+                    plane: wz_capi_port::FilterPlane::Subscribers,
+                    key: &keyexpr,
+                    locality: wz_session_core::locality::Locality::Any,
+                    filter,
+                };
+                let Ok(target) = subject.listen(matching_sink(closure)) else {
+                    return Z_EGENERIC;
+                };
+                target
             }
             // A node's own face is told whether anything of the subscribers matches the key.
-            #[cfg(feature = "router-node")]
-            crate::advanced::AdvMatchHost::Node(node) => {
-                let id = watch_on_node(
-                    &node,
-                    wz_runtime_tokio::router_forward::MatchPlane::Subscribers,
-                    &keyexpr,
-                    matching_sink(closure),
-                );
-                MatchTarget::Node { node, id }
+            #[cfg(wz_tokio_node)]
+            crate::advanced::AdvMatchHost::Node { node, keyexpr } => {
+                let subject = MatchSubject {
+                    engine: node.as_engine(),
+                    plane: wz_capi_port::FilterPlane::Subscribers,
+                    key: &keyexpr,
+                    locality: wz_session_core::locality::Locality::Any,
+                };
+                let Ok(target) = subject.listen(matching_sink(closure)) else {
+                    return Z_EGENERIC;
+                };
+                target
             }
         };
         // SAFETY: the slot was gravestoned above.
@@ -641,17 +693,32 @@ pub unsafe extern "C" fn ze_advanced_publisher_get_matching_status(
         // SAFETY: the caller's contract.
         unsafe { (*matching_status).matching = false };
         // SAFETY: as above.
-        let Some((host, keyexpr)) = (unsafe { crate::advanced::adv_pub_host_and_keyexpr(this_) })
-        else {
+        let Some(host) = (unsafe { crate::advanced::adv_pub_match_host(this_) }) else {
             return Z_ENULL;
         };
         let matching = match host {
-            crate::advanced::AdvMatchHost::Registry(shared) => shared.has_matching(&keyexpr),
-            #[cfg(feature = "router-node")]
-            crate::advanced::AdvMatchHost::Node(node) => node.matching_status(
+            #[cfg(feature = "engine-tokio")]
+            crate::advanced::AdvMatchHost::Registry { shared, keyexpr } => {
+                shared.has_matching(&keyexpr)
+            }
+            #[cfg(feature = "os-host")]
+            crate::advanced::AdvMatchHost::Session {
+                engine,
+                keyexpr,
+                filter,
+            } => MatchSubject {
+                engine,
+                plane: wz_capi_port::FilterPlane::Subscribers,
+                key: &keyexpr,
+                locality: wz_session_core::locality::Locality::Any,
+                filter,
+            }
+            .status(),
+            #[cfg(wz_tokio_node)]
+            crate::advanced::AdvMatchHost::Node { node, keyexpr } => node.matching_status(
                 wz_runtime_tokio::router_forward::MatchPlane::Subscribers,
                 &keyexpr,
-                wz_runtime_tokio::locality::Locality::Any,
+                wz_session_core::locality::Locality::Any,
             ),
         };
         // SAFETY: as above.
@@ -689,25 +756,8 @@ pub unsafe extern "C" fn z_querier_declare_matching_listener(
         let Some(held) = (unsafe { crate::querier::querier_handle(querier) }) else {
             return Z_ENULL;
         };
-        let target = match held {
-            crate::querier::QuerierHandle::Registry(state) => MatchTarget::Registry {
-                shared: state.shared.clone(),
-                id: state.shared.declare_querier_matching_listener(
-                    state.keyexpr.literal().to_owned(),
-                    registry_sink(matching_sink(closure)),
-                    state.matching_needs_complete(),
-                ),
-            },
-            #[cfg(feature = "router-node")]
-            crate::querier::QuerierHandle::Node(node) => MatchTarget::Node {
-                node: Arc::clone(node.node()),
-                id: watch_on_node(
-                    node.node(),
-                    node.plane(),
-                    node.key(),
-                    matching_sink(closure),
-                ),
-            },
+        let Ok(target) = held.match_subject().listen(matching_sink(closure)) else {
+            return Z_EGENERIC;
         };
         // SAFETY: the slot was gravestoned above.
         unsafe { install_listener(matching_listener, target) };
@@ -740,17 +790,10 @@ pub unsafe extern "C" fn z_publisher_get_matching_status(
         let Some(held) = (unsafe { crate::publisher::publisher_handle(this_) }) else {
             return Z_ENULL;
         };
-        let matching = match held {
-            crate::publisher::PublisherHandle::Registry(state) => {
-                state.shared.has_matching(&state.keyexpr.keyexpr)
-            }
-            #[cfg(feature = "router-node")]
-            crate::publisher::PublisherHandle::Node(node) => node.node().matching_status(
-                wz_runtime_tokio::router_forward::MatchPlane::Subscribers,
-                node.key(),
-                wz_runtime_tokio::locality::Locality::Any,
-            ),
-        };
+        // Counted where the publisher sends, as zenoh's publisher asks its session
+        // (`zenoh/src/api/publisher.rs` @ `fn matching_status`): a publisher to the peers alone
+        // is not matched by a subscriber of its own session.
+        let matching = held.match_subject().status();
         // SAFETY: as above.
         unsafe { (*matching_status).matching = matching };
         Z_OK
@@ -778,17 +821,9 @@ pub unsafe extern "C" fn z_querier_get_matching_status(
         let Some(held) = (unsafe { crate::querier::querier_handle(this_) }) else {
             return Z_ENULL;
         };
-        let matching = match held {
-            crate::querier::QuerierHandle::Registry(state) => state
-                .shared
-                .has_matching_queryable(state.keyexpr.literal(), state.matching_needs_complete()),
-            #[cfg(feature = "router-node")]
-            crate::querier::QuerierHandle::Node(node) => node.node().matching_status(
-                node.plane(),
-                node.key(),
-                wz_runtime_tokio::locality::Locality::Any,
-            ),
-        };
+        // Counted where the querier asks, as zenoh's querier asks its session
+        // (`zenoh/src/api/querier.rs` @ `fn matching_status`).
+        let matching = held.match_subject().status();
         // SAFETY: as above.
         unsafe { (*matching_status).matching = matching };
         Z_OK

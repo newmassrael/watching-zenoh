@@ -98,10 +98,10 @@ static int judged_count(void) {
     return n;
 }
 
-/* The refusal a door wrote, printed and dropped; nothing for the null state. */
-static void show_refusal(const char *door, z_owned_string_t *refusal) {
+/* The refusal a function wrote, printed and dropped; nothing for the null state. */
+static void show_refusal(const char *function, z_owned_string_t *refusal) {
     if (!z_internal_string_check(refusal)) return;
-    printf("%s: %s refused: %.*s\n", EXAMPLE_NAME, door, (int)z_string_len(z_string_loan(refusal)),
+    printf("%s: %s refused: %.*s\n", EXAMPLE_NAME, function, (int)z_string_len(z_string_loan(refusal)),
            z_string_data(z_string_loan(refusal)));
     z_string_drop(z_string_move(refusal));
 }

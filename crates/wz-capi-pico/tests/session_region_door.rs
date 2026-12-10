@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-#![cfg(all(feature = "object-pool-region", not(feature = "engine-tokio")))]
+#![cfg(feature = "object-pool-region")]
 
 //! A session's arena over a region of the program's memory (`zext_config_set_session_region`),
 //! reached through the exported `z_*` and `zext_*` symbols as a C program would reach them.
@@ -24,7 +24,7 @@ use wz_capi_pico::{
     z_owned_session_t, z_session_drop, z_session_loan_mut, z_session_move, zp_config_insert,
     Z_CONFIG_LISTEN_KEY, Z_OK,
 };
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 
 /// A block of a region, aligned as a region's base is.
 #[derive(Clone, Copy)]

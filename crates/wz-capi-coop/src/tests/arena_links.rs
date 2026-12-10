@@ -9,7 +9,7 @@
 //! none the arena lends, so over them these tests would hold nothing. Each test runs in the
 //! simulated world (`tests::sim`) under each seed of its list, the router the world's stand-in.
 
-use wz_capi_port::{SessionEngine, WireKey};
+use wz_capi_port::WireKey;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::transport_tx::{BatchLendCounts, FrameLendCounts};
@@ -52,7 +52,7 @@ fn a_link_reads_into_the_buffer_its_sessions_arena_lent() {
         let socket =
             SimUdpSocket::bind(SocketAddr::new(SESSION_HOST, 0)).expect("a socket of the link");
         let at = socket.local();
-        let link: LinkBody<SimUdpSocket, _> =
+        let link: LinkBody<wz_runtime_coop::erased_socket::OneDatagram<SimUdpSocket>, _> =
             DatagramFlow::initiator_in(socket, peer.local(), rx, tx).into();
         peer.send_to(at, b"a batch").expect("sent to the link");
         let mut read = None;

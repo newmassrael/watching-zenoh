@@ -92,7 +92,7 @@ impl<I> BufferedStage<I> {
     /// Stage one item. Called from the subscriber callback, ON the drive loop,
     /// so it never waits — the waiting is [`BufferedDrain::drain`]'s job.
     ///
-    /// Poison is absorbed rather than unwrapped, as `dynamic_volume`'s registry
+    /// Poison is absorbed rather than unwrapped, as `wz_storage_volumes::dynamic_volume`'s registry
     /// lock does: a panic elsewhere must not turn sample delivery into a
     /// data-plane panic.
     /// ⚠ It also carries the one diagnostic this seam needs. A staging backlog

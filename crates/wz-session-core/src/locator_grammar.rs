@@ -24,6 +24,25 @@ pub(crate) const LOCATOR_CONFIG_SEPARATOR: u8 = b'#';
 const PAIR_SEPARATOR: u8 = b';';
 const KEY_SEPARATOR: u8 = b'=';
 
+/// Where `part`, a view of `whole`, lies in it: the byte offsets a value read from `whole` keeps
+/// in place of a copy of `part`, so the text it was read from stays its one copy. `None` for a
+/// view of another text, or one past what a `u16` counts.
+pub(crate) fn span_in(whole: &str, part: &str) -> Option<(u16, u16)> {
+    let start = (part.as_ptr() as usize).checked_sub(whole.as_ptr() as usize)?;
+    let end = start.checked_add(part.len())?;
+    if end > whole.len() {
+        return None;
+    }
+    Some((u16::try_from(start).ok()?, u16::try_from(end).ok()?))
+}
+
+/// The text `span` ([`span_in`]) names in `whole`: empty for a span that names none of it.
+pub(crate) fn span_text(whole: &str, (start, end): (u16, u16)) -> &str {
+    whole
+        .get(usize::from(start)..usize::from(end))
+        .unwrap_or_default()
+}
+
 /// `text` before and after its first `byte`, an ASCII byte, which neither half keeps; `None`
 /// when it holds none. The one cut of every reader of a locator's text: the halves are taken
 /// without asking again whether the cut lies between two characters, since an ASCII byte is a
@@ -506,6 +525,82 @@ pub fn write_unixpipe_path_with_config<W: TextOut + ?Sized>(
     }
 }
 
+/// zenoh's two buffer keys of a stream socket, which its tcp and tls links read from an endpoint's
+/// config and from their kind's configuration rendered under it
+/// (`io/zenoh-link-commons/src/lib.rs` @ `pub const TCP_SO_SND_BUF: &str = "so_sndbuf";` and the
+/// line after it).
+pub const SO_SNDBUF_KEY: &str = "so_sndbuf";
+/// The receive half of [`SO_SNDBUF_KEY`].
+pub const SO_RCVBUF_KEY: &str = "so_rcvbuf";
+
+/// The two buffers a config span states for a stream socket, each `None` where it states none.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StreamBuffers {
+    /// `so_sndbuf`: the `SO_SNDBUF` the socket is given before it connects or binds.
+    pub send: Option<u32>,
+    /// `so_rcvbuf`: the `SO_RCVBUF` likewise. Set before a connect, it bounds the window the
+    /// connection offers.
+    pub receive: Option<u32>,
+}
+
+impl StreamBuffers {
+    /// What a span that states neither key answers.
+    pub const NONE: StreamBuffers = StreamBuffers {
+        send: None,
+        receive: None,
+    };
+
+    /// These buffers laid over `under`, key by key: an endpoint's own over its link kind's, as
+    /// upstream's manager lays an endpoint's parameters over the kind's
+    /// (`io/zenoh-transport/src/unicast/manager.rs` @ `// Overwrite config with current endpoint parameters`).
+    pub fn over(self, under: StreamBuffers) -> StreamBuffers {
+        StreamBuffers {
+            send: self.send.or(under.send),
+            receive: self.receive.or(under.receive),
+        }
+    }
+}
+
+/// A buffer value upstream's parse refuses: its key and its text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BadStreamBuffer<'a> {
+    /// [`SO_SNDBUF_KEY`] or [`SO_RCVBUF_KEY`].
+    pub key: &'static str,
+    /// The value as written.
+    pub value: &'a str,
+}
+
+/// The two buffers a bare `key=value;...` config span states, each the first value written, as
+/// upstream's `Parameters::get` takes it, read as a `u32` as upstream's links parse it
+/// (`io/zenoh-links/zenoh-link-tcp/src/utils.rs` @ `if let Some(size) = config.get(TCP_SO_RCV_BUF) {`):
+/// an empty value, one that is no decimal and one past a `u32` are refused with their key, the
+/// receive buffer's first, in upstream's order. The one reader of the two keys, for an endpoint's
+/// config span and for the span a link kind's configuration is rendered into, on every engine.
+pub fn stream_buffers(config: &str) -> Result<StreamBuffers, BadStreamBuffer<'_>> {
+    fn read<'a>(config: &'a str, key: &'static str) -> Result<Option<u32>, BadStreamBuffer<'a>> {
+        match config_value(config, key) {
+            None => Ok(None),
+            Some(value) => value
+                .parse::<u32>()
+                .map(Some)
+                .map_err(|_| BadStreamBuffer { key, value }),
+        }
+    }
+    let receive = read(config, SO_RCVBUF_KEY)?;
+    let send = read(config, SO_SNDBUF_KEY)?;
+    Ok(StreamBuffers { send, receive })
+}
+
+/// Whether every pair of a `key=value;...` span names one of `keys` with its `=`: what a reader of
+/// those keys alone leaves of the span, an empty pair being none. A pair with no `=`, which names
+/// no key ([`config_value`]), is a pair left.
+pub fn names_only(config: &str, keys: &[&str]) -> bool {
+    split_byte(config, PAIR_SEPARATOR).all(|pair| {
+        pair.is_empty()
+            || split_once_byte(pair, KEY_SEPARATOR).is_some_and(|(key, _)| keys.contains(&key))
+    })
+}
+
 /// The first value a `key=value;...` span gives `key`, as upstream's `Parameters::get` reads it;
 /// `None` when no pair names it. The one reader of a key of a span, for this grammar's leaves and
 /// for a reader of an endpoint's config elsewhere ([`endpoint_config`]). Out of line: a reader
@@ -516,9 +611,9 @@ pub fn config_value<'a>(config: &'a str, key: &'a str) -> Option<&'a str> {
 }
 
 /// Every key a `key=value;...` span names, in the order written: a pair with no `=` names none.
-/// Read by the heap profile's locator (`crate::locator`), which checks a span's keys against a set.
-#[cfg(feature = "alloc")]
-pub(crate) fn config_keys(config: &str) -> impl Iterator<Item = &str> {
+/// The one reader of a span's keys, for a reader that checks them against a set with a heap or
+/// without one (an engine's endpoint metadata).
+pub fn config_keys(config: &str) -> impl Iterator<Item = &str> {
     split_byte(config, PAIR_SEPARATOR)
         .filter_map(|pair| split_once_byte(pair, KEY_SEPARATOR))
         .map(|(key, _)| key)
@@ -612,6 +707,90 @@ mod tests {
         assert_eq!(value("udp/224.0.0.224:7447#ttl=iface=lo"), None);
         assert_eq!(value("udp/224.0.0.224:7447#ttl#iface=lo"), None);
         assert_eq!(value("udp/224.0.0.224:7447?iface=lo"), None);
+    }
+
+    /// A span's two buffers are read as `u32`s, each the first one written, and a span that states
+    /// neither, or other keys alone, answers none. Turned red by a reading that takes the last value
+    /// written, or a key's value for the other key.
+    #[test]
+    fn a_spans_two_buffers_are_read_as_u32s() {
+        use super::{stream_buffers, StreamBuffers};
+        let both = |send, receive| {
+            Ok(StreamBuffers {
+                send: Some(send),
+                receive: Some(receive),
+            })
+        };
+        assert_eq!(
+            stream_buffers("so_sndbuf=8192;so_rcvbuf=4096"),
+            both(8192, 4096)
+        );
+        assert_eq!(
+            stream_buffers("iface=lo;so_rcvbuf=4096"),
+            Ok(StreamBuffers {
+                send: None,
+                receive: Some(4096),
+            })
+        );
+        assert_eq!(
+            stream_buffers("so_sndbuf=1;so_sndbuf=2;so_rcvbuf=4294967295"),
+            both(1, u32::MAX)
+        );
+        assert_eq!(stream_buffers(""), Ok(StreamBuffers::NONE));
+        assert_eq!(stream_buffers("iface=lo;dscp=46"), Ok(StreamBuffers::NONE));
+        assert_eq!(stream_buffers("so_rcvbuf"), Ok(StreamBuffers::NONE));
+    }
+
+    /// A buffer value upstream's parse refuses is refused with its key and its text: empty, not a
+    /// decimal, negative, past a `u32`; with both refused, the receive buffer's, as upstream reads
+    /// it first. Turned red by an empty value read as none, or a value cut to a `u32`.
+    #[test]
+    fn a_buffer_value_upstream_refuses_is_refused_with_its_key() {
+        use super::{stream_buffers, BadStreamBuffer, SO_RCVBUF_KEY, SO_SNDBUF_KEY};
+        let bad = |key, value| Err(BadStreamBuffer { key, value });
+        assert_eq!(stream_buffers("so_sndbuf="), bad(SO_SNDBUF_KEY, ""));
+        assert_eq!(stream_buffers("so_rcvbuf=big"), bad(SO_RCVBUF_KEY, "big"));
+        assert_eq!(stream_buffers("so_rcvbuf=-1"), bad(SO_RCVBUF_KEY, "-1"));
+        assert_eq!(
+            stream_buffers("so_sndbuf=4294967296"),
+            bad(SO_SNDBUF_KEY, "4294967296")
+        );
+        assert_eq!(
+            stream_buffers("so_sndbuf=x;so_rcvbuf=y"),
+            bad(SO_RCVBUF_KEY, "y")
+        );
+    }
+
+    /// An endpoint's buffers lie over its kind's key by key, and a span names only the keys given
+    /// when each of its pairs is one of them with its `=`. Turned red by a layer that takes the
+    /// kind's value over the endpoint's, or a pair without `=` read as naming none.
+    #[test]
+    fn an_endpoints_buffers_lie_over_its_kinds_and_a_span_names_only_its_keys() {
+        use super::{names_only, StreamBuffers, SO_RCVBUF_KEY, SO_SNDBUF_KEY};
+        let own = StreamBuffers {
+            send: Some(1),
+            receive: None,
+        };
+        let kind = StreamBuffers {
+            send: Some(8),
+            receive: Some(9),
+        };
+        assert_eq!(
+            own.over(kind),
+            StreamBuffers {
+                send: Some(1),
+                receive: Some(9),
+            }
+        );
+        assert_eq!(StreamBuffers::NONE.over(kind), kind);
+        assert_eq!(own.over(StreamBuffers::NONE), own);
+        let keys = [SO_SNDBUF_KEY, SO_RCVBUF_KEY];
+        assert!(names_only("so_sndbuf=1;so_rcvbuf=2", &keys));
+        assert!(names_only("so_rcvbuf=2;", &keys));
+        assert!(names_only("", &keys));
+        assert!(!names_only("so_rcvbuf=2;iface=lo", &keys));
+        assert!(!names_only("so_rcvbuf", &keys));
+        assert!(!names_only("so_rcvbufx=2", &keys));
     }
 
     /// The address and config a locator's parts are written as, after `serial/`.

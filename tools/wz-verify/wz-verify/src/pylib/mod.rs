@@ -12,9 +12,12 @@
 pub mod artifact_root;
 pub mod cargo_activation;
 pub mod cargo_workspaces;
+pub mod config_reader_source;
 pub mod deepenable_audit;
 pub mod feature_closure;
 pub mod inventory_kinds;
+pub mod layer_e_oracle_scope_gate;
 pub mod retarget_test_refs;
+pub mod row_table;
 pub mod test_sources;
 pub mod verify_plan;

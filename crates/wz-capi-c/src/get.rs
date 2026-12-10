@@ -31,9 +31,9 @@
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::sync::Arc;
 
-use wz_runtime_tokio::reply_sink::{ReplyKind, ReplyRef};
-use wz_runtime_tokio::sample::SampleKind;
-use wz_runtime_tokio::session::QueryOptions;
+use wz_session_core::query_options::QueryOptions;
+use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
+use wz_session_core::sample::SampleKind;
 
 use crate::abi::{
     z_closure_drop_callback_t, z_closure_reply_callback_t, z_loaned_bytes_t, z_loaned_encoding_t,
@@ -47,13 +47,14 @@ use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
 use crate::keyexpr::keyexpr_str;
 use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EUNAVAILABLE, Z_OK};
 use crate::sample::{sample_kind_of, SampleMarshal};
-use crate::session::{session_handle, SessionHandle};
+use crate::session::session_handle;
 use crate::statement::QueryStatement;
 
-use wz_capi_core::cancellation::CancellationToken;
+use wz_capi_port::cancellation::CancellationToken;
 use wz_capi_port::cancellation::TokenRef;
 use wz_capi_port::lodge::Strong;
-use wz_capi_port::{Refusal, ReplyCallback, SessionEngine};
+use wz_capi_port::SessionApi;
+use wz_capi_port::{Refusal, ReplyCallback};
 
 /// The Rust-side wrapper a get's per-face reply callbacks share.
 pub(crate) type CReplyClosure = FfiClosure<z_closure_reply_callback_t>;
@@ -378,7 +379,7 @@ impl ReplyMarshal {
                     // The reply's attachment rides its sample: it is carried on
                     // the Put reply's inner body, and dropping it here would
                     // make a foreign queryable's metadata invisible.
-                    .with_attachment(reply.attachment.map(<[u8]>::to_vec))
+                    .with_attachment(reply.attachment.map(|attachment| attachment.to_vec()))
                     // R311y557 — a reply's sample carries its timestamp too,
                     // read through the same `z_sample_timestamp` accessor.
                     .with_timestamp(reply.timestamp.map(|stamp| {
@@ -420,19 +421,20 @@ impl ReplyMarshal {
         );
     }
 
-    /// An INDEPENDENT copy, for a reply CHANNEL to escape the callback with.
-    fn deep_copy(&self) -> Self {
-        Self {
+    /// An INDEPENDENT copy, for a reply CHANNEL to escape the callback with, or `None` when
+    /// the heap has no room for it ([`SampleMarshal::deep_copy`]).
+    fn deep_copy(&self) -> Option<Self> {
+        Some(Self {
             me: 0,
             is_ok: self.is_ok,
-            sample: self.sample.deep_copy(),
-            err_payload: BytesState::of(self.err_payload.payload.clone()),
+            sample: self.sample.deep_copy()?,
+            err_payload: BytesState::of(self.err_payload.payload.kept()?),
             err_encoding: self.err_encoding.deep_copy(),
             loaned_err_payload: z_loaned_bytes_t::null_value(),
             loaned_err_encoding: crate::abi::z_loaned_encoding_t::null_value(),
             #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
             replier: self.replier,
-        }
+        })
     }
 }
 
@@ -443,15 +445,15 @@ impl ReplyMarshal {
 /// [`EncodingHint`]. One conversion, used by both the Put and the Err arm, so the
 /// two cannot decode the same wire pair differently.
 fn encoding_hint_from_wire(
-    wire: Option<(u32, Option<&[u8]>)>,
-) -> Option<wz_runtime_tokio::sample::EncodingHint> {
+    wire: Option<(u32, Option<wz_session_core::byte_run::RunRef<'_>>)>,
+) -> Option<wz_session_core::sample::EncodingHint> {
     let (id, schema) = wire?;
-    Some(wz_capi_core::encoding_ids::hint_from_schema_bytes(
+    Some(wz_session_core::encoding_hint::hint_from_schema_bytes(
         // The wire id is a `u16` field the codec widened; a value past `u16`
         // cannot have come off the wire, and saturating keeps this total rather
         // than adding a panic path inside a dispatch.
-        u16::try_from(id).unwrap_or(wz_capi_core::encoding_ids::ENCODING_ID_UNKNOWN),
-        schema.unwrap_or(&[]),
+        u16::try_from(id).unwrap_or(wz_codecs::encoding_ids::ENCODING_ID_UNKNOWN),
+        &schema.map(|schema| schema.as_cow()).unwrap_or_default(),
     ))
 }
 
@@ -481,7 +483,10 @@ pub(crate) unsafe fn escape_reply(src: *const z_loaned_reply_t) -> Handle {
     let Some(marshal) = (unsafe { reply_marshal(src) }) else {
         return std::ptr::null_mut();
     };
-    let mut boxed = Box::new(marshal.deep_copy());
+    let Some(copy) = marshal.deep_copy() else {
+        return std::ptr::null_mut();
+    };
+    let mut boxed = Box::new(copy);
     boxed.bind();
     Box::into_raw(boxed) as Handle
 }
@@ -743,7 +748,11 @@ pub unsafe extern "C" fn z_reply_err_clone(
         let Some(m) = (unsafe { reply_err_marshal(this_) }) else {
             return;
         };
-        let mut boxed = Box::new(m.deep_copy());
+        // A heap with no room for the copy leaves the gravestone.
+        let Some(copy) = m.deep_copy() else {
+            return;
+        };
+        let mut boxed = Box::new(copy);
         boxed.bind();
         // SAFETY: `dst` is writable per the caller's contract.
         unsafe {
@@ -1038,7 +1047,7 @@ pub unsafe extern "C" fn z_reply_drop(this_: *mut z_moved_reply_t) {
 
 // --- z_get ------------------------------------------------------------------
 
-/// Issue one get through the engine's one get ([`wz_capi_port::SessionEngine::get`]), a
+/// Issue one get through the engine's one get ([`SessionApi::get`]), a
 /// registry's or a node's: the registry fans it across every face and, where its destination
 /// admits it, the session's own queryables; a node asks it by its own face, which routes it. Each
 /// leg holds a count of the get's one callback.
@@ -1053,7 +1062,7 @@ pub unsafe extern "C" fn z_reply_drop(this_: *mut z_moved_reply_t) {
 /// within the call, so the C `drop(context)` still reports it over; one that reached nobody is
 /// over the same way, with `Z_OK`.
 pub(crate) fn issue_get(
-    engine: &impl SessionEngine,
+    engine: &crate::session::Engine,
     keyexpr: String,
     parameters: Option<Vec<u8>>,
     opts: QueryOptions,
@@ -1084,7 +1093,8 @@ pub(crate) fn issue_get(
         wire: &wz_capi_port::WireKey::literal(),
         of: wz_capi_port::GetOf::Query(&opts),
     };
-    let issued = engine.get(ask, token.map(TokenRef::shared), callback);
+    // Named by the trait: the cooperative engine has a get of its own beside the port's.
+    let issued = SessionApi::get(engine, ask, token.map(TokenRef::shared), callback);
     get_answer(issued)
 }
 
@@ -1116,7 +1126,7 @@ pub(crate) fn get_answer(issued: Result<usize, Refusal>) -> ZResult {
 }
 
 /// The get of a query whose value is a chunk of shared memory, through the engine's get of one
-/// ([`wz_capi_port::SessionEngine::get_shm_on_wire`]): a face that negotiated shared memory is
+/// ([`SessionApi::get_shm_on_wire`]): a face that negotiated shared memory is
 /// sent the chunk's descriptor and every other leg its bytes, the local leg included, the token
 /// and the answer as [`issue_get`]'s.
 #[cfg(all(
@@ -1124,7 +1134,7 @@ pub(crate) fn get_answer(issued: Result<usize, Refusal>) -> ZResult {
     not(feature = "zenoh-c-no-unstable-api")
 ))]
 fn issue_shm_get(
-    engine: &impl SessionEngine,
+    engine: &crate::session::Engine,
     keyexpr: &str,
     opts: QueryOptions,
     value: wz_session_core::extshm::ShmSendHandle,
@@ -1165,6 +1175,18 @@ pub(crate) fn with_promoted_value(
         opts.payload = None;
     }
     (opts, promoted)
+}
+
+/// `opts` with the session's `queries_default_timeout` (`session_ms`) where they state no
+/// timeout, as upstream's get and querier leave such a query the session's
+/// (`zenoh-c/src/get.rs` @ `if options.timeout_ms != 0 {`). The raw field is read for whether the
+/// call stated one; a build without `query-timeout` keeps no timeout to state either way.
+pub(crate) fn with_session_timeout(opts: QueryOptions, session_ms: u32) -> QueryOptions {
+    if opts.timeout_ms == 0 {
+        opts.with_timeout_ms(session_ms)
+    } else {
+        opts
+    }
 }
 
 /// A token a get was handed, one count of the token both C ABIs share.
@@ -1230,7 +1252,7 @@ unsafe fn get_options(options: *mut z_get_options_t) -> (QueryOptions, crate::by
     // SAFETY: the caller's contract.
     let taken_source_info = unsafe { crate::source_info::borrowed_source_info(o.source_info) };
     #[cfg(feature = "zenoh-c-no-unstable-api")]
-    let taken_source_info: Option<wz_runtime_tokio::sample::SourceInfo> = None;
+    let taken_source_info: Option<wz_session_core::sample::SourceInfo> = None;
     if let Some(info) = taken_source_info {
         opts = opts.with_source_info(info);
     }
@@ -1259,10 +1281,8 @@ unsafe fn get_options(options: *mut z_get_options_t) -> (QueryOptions, crate::by
 /// zenoh-c's target constant as a wz target. An unknown value is `None`, which
 /// leaves the wire byte elided and the peer reading its own default — the same
 /// outcome as `BEST_MATCHING`, and better than mapping garbage onto `ALL`.
-pub(crate) fn query_target_of(
-    target: c_int,
-) -> Option<wz_runtime_tokio::session_glue::QueryTarget> {
-    use wz_runtime_tokio::session_glue::QueryTarget;
+pub(crate) fn query_target_of(target: c_int) -> Option<wz_session_core::query_mode::QueryTarget> {
+    use wz_session_core::query_mode::QueryTarget;
     match target {
         1 => Some(QueryTarget::All),
         2 => Some(QueryTarget::AllComplete),
@@ -1275,8 +1295,8 @@ pub(crate) fn query_target_of(
 /// means.
 pub(crate) fn consolidation_of(
     mode: c_int,
-) -> Option<wz_runtime_tokio::session_glue::ConsolidationMode> {
-    use wz_runtime_tokio::session_glue::ConsolidationMode;
+) -> Option<wz_session_core::query_mode::ConsolidationMode> {
+    use wz_session_core::query_mode::ConsolidationMode;
     match mode {
         0 => Some(ConsolidationMode::None),
         1 => Some(ConsolidationMode::Monotonic),
@@ -1427,38 +1447,18 @@ pub(crate) unsafe fn get_with_selector(
             return Z_ENULL;
         };
         let ke = ke.to_owned();
-        if wz_runtime_tokio::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
+        if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
             return Z_EINVAL;
         }
-        // A build without `router-node` holds the registry alone, and the match has the one arm.
-        #[cfg_attr(
-            not(feature = "router-node"),
-            allow(clippy::infallible_destructuring_match)
-        )]
-        let state = match held {
-            SessionHandle::Registry(state) => state,
-            #[cfg(feature = "router-node")]
-            SessionHandle::Node(node) => {
-                // The node asks by its own tables and reads neither a set of links nor a node to
-                // address: it does not carry the call, and asks nothing.
-                if stated != QueryStatement::default() {
-                    return Z_EUNAVAILABLE;
-                }
-                #[cfg(all(
-                    feature = "zenoh-c-shared-memory",
-                    not(feature = "zenoh-c-no-unstable-api")
-                ))]
-                let (opts, value) = with_promoted_value(opts, value, |bytes| {
-                    crate::shm::promoted(
-                        held,
-                        wz_capi_core::session_defaults::PromotedMessage::Query,
-                        bytes,
-                    )
-                });
-                let callback = reply_callback(closure);
-                return issue_get(&**node, ke, params, opts, value, callback, token);
-            }
-        };
+        let opts = with_session_timeout(opts, held.queries_default_timeout_ms());
+        // The node asks by its own tables and reads neither a set of links nor a node to address:
+        // it does not carry the call, and asks nothing.
+        #[cfg(wz_tokio_node)]
+        if matches!(held, crate::session::SessionHandle::Node(_))
+            && stated != QueryStatement::default()
+        {
+            return Z_EUNAVAILABLE;
+        }
         let opts = stated.apply(opts);
         // A large value the session copies into its provider, so that a peer that negotiated
         // shared memory is sent its descriptor.
@@ -1469,18 +1469,36 @@ pub(crate) unsafe fn get_with_selector(
         let (opts, value) = with_promoted_value(opts, value, |bytes| {
             crate::shm::promoted(
                 held,
-                wz_capi_core::session_defaults::PromotedMessage::Query,
+                wz_open_plan::session_defaults::PromotedMessage::Query,
                 bytes,
             )
         });
         let callback = reply_callback(closure);
-        issue_get(&*state.shared, ke, params, opts, value, callback, token)
+        issue_get(held.engine_ref(), ke, params, opts, value, callback, token)
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A query whose call states no timeout takes the session's `queries_default_timeout`, and
+    /// one that states a timeout keeps it (the CONTROL). Turned red by a get that leaves an
+    /// unstated timeout to the engine's own constant.
+    #[test]
+    fn a_query_that_states_no_timeout_takes_the_sessions() {
+        let stated = with_session_timeout(QueryOptions::default().with_timeout_ms(99), 1234);
+        assert_eq!(
+            stated.timeout_ms,
+            QueryOptions::default().with_timeout_ms(99).timeout_ms,
+            "CONTROL: a timeout the call states"
+        );
+        let unstated = with_session_timeout(QueryOptions::default(), 1234);
+        assert_eq!(
+            unstated.timeout_ms,
+            QueryOptions::default().with_timeout_ms(1234).timeout_ms
+        );
+    }
 
     /// A get the engine took answers `Z_OK`, one that reached nobody among them; each refusal
     /// answers upstream's code for its cause: a token cancelled before the call
@@ -1596,7 +1614,7 @@ mod tests {
     ))]
     #[test]
     fn a_large_query_value_is_copied_into_the_sessions_provider_as_the_configuration_says() {
-        use wz_capi_core::session_defaults::{PromotedMessage, PromotedMessages, ShmPromotion};
+        use wz_open_plan::session_defaults::{PromotedMessage, PromotedMessages, ShmPromotion};
         let queries = crate::shm::Promotion::ready_for_test(ShmPromotion {
             threshold: 64,
             messages: PromotedMessages::ALL,
@@ -1677,7 +1695,7 @@ mod tests {
     /// of this table is the load-bearing one.
     #[test]
     fn get_options_carry_the_callers_allowed_destination() {
-        use wz_runtime_tokio::locality::Locality;
+        use wz_session_core::locality::Locality;
         for (c_value, expected) in [
             (crate::publisher::ZC_LOCALITY_ANY, Locality::Any),
             (
@@ -1787,7 +1805,7 @@ mod tests {
     /// layout or link check can see.
     #[test]
     fn a_get_options_qos_trio_reaches_the_query_options_and_the_wire() {
-        use wz_runtime_tokio::qos::{CongestionControl, Priority};
+        use wz_session_core::qos::{CongestionControl, Priority};
 
         let mut opts = z_get_options_t {
             target: crate::get::Z_QUERY_TARGET_BEST_MATCHING,
@@ -1896,7 +1914,7 @@ mod tests {
     struct Answered {
         kind: ReplyKind,
         responder: Option<(&'static [u8], u32)>,
-        source: Option<wz_runtime_tokio::sample::SourceInfo>,
+        source: Option<wz_session_core::sample::SourceInfo>,
     }
 
     #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
@@ -1937,7 +1955,7 @@ mod tests {
         zid[0] = 0x11;
         zid[1] = 0x22;
         let source = || {
-            Some(wz_runtime_tokio::sample::SourceInfo::new(
+            Some(wz_session_core::sample::SourceInfo::new(
                 &[0x99, 0x88],
                 3,
                 1,
@@ -1952,7 +1970,7 @@ mod tests {
             let mut marshal = ReplyMarshal::new(&routed.record());
             marshal.bind();
             assert_eq!(replier_answer(&marshal), (true, zid, 7), "{kind:?}");
-            let mut kept = marshal.deep_copy();
+            let mut kept = marshal.deep_copy().expect("room for the copy");
             drop(marshal);
             kept.bind();
             assert_eq!(replier_answer(&kept), (true, zid, 7), "a kept {kind:?}");
@@ -1977,7 +1995,8 @@ mod tests {
         encoding: Option<(u32, Option<&'static [u8]>)>,
     ) -> ReplyRef<'static> {
         ReplyRef {
-            encoding,
+            encoding: encoding
+                .map(|(id, schema)| (id, schema.map(wz_session_core::byte_run::RunRef::of))),
             timestamp: Some(wz_session_core::reply_stage::TimestampParts {
                 time: 0x99,
                 zid: &[0x05, 0x06],
@@ -1988,7 +2007,7 @@ mod tests {
 
     /// The wire id of `text/plain`, what a reply's encoding names.
     fn text_plain() -> u32 {
-        wz_capi_core::encoding_ids::lookup_id("text/plain")
+        wz_codecs::encoding_ids::lookup_id("text/plain")
             .map(|id| id as u32)
             .expect("text/plain is in the table")
     }

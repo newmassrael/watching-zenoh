@@ -11,9 +11,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{
-    FilterPlane, FilteredPut, ReplyCallback, SessionEngine, SubscriberSink, WireKey,
-};
+use wz_capi_port::{FilterPlane, FilteredPut, ReplyCallback, SessionApi, SubscriberSink, WireKey};
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
@@ -147,15 +145,12 @@ fn hear(engine: &IpEngine, pattern: &str, wire: WireKey) -> Arc<Mutex<Vec<String
             pattern,
             wire,
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    let into = into.clone();
-                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                        into.lock().unwrap().push(sample.keyexpr.to_owned());
-                    })
-                },
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                let into = into.clone();
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    into.lock().unwrap().push(sample.keyexpr.to_owned());
+                })
+            }),
         )
         .expect("a session with ids left declares");
     heard
@@ -241,7 +236,7 @@ fn counts_a_subscriber_declared_by_id(
                 key,
                 &WireKey::literal(),
                 None,
-                false,
+                Locality::Remote,
                 None,
             )
             .expect("a session with ids left declares")
@@ -298,11 +293,11 @@ fn a_get_by_a_shared_id_and_the_rest_is_answered_where_the_dictionary_is_held() 
                 "lab/q/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Queryable {
-                    history: false,
-                    complete: false,
-                    allowed_origin: Locality::Any,
-                    sink: crate::tests::answering(client.holder(), move |query, out| {
+                wz_capi_port::EntityOrder::queryable(
+                    Locality::Any,
+                    false,
+                    false,
+                    crate::tests::answering(client.holder(), move |query, out| {
                         into.lock().unwrap().push(query.keyexpr.to_owned());
                         out.send(wz_session_core::query_sink::AnswerParts::keyed(
                             query.keyexpr,
@@ -310,7 +305,7 @@ fn a_get_by_a_shared_id_and_the_rest_is_answered_where_the_dictionary_is_held() 
                         ))
                         .expect("a reply on the query's own key");
                     }),
-                },
+                ),
             )
             .expect("the engine has queryables in this build");
         let replies = Arc::new(Mutex::new(Vec::<(String, Vec<u8>)>::new()));
@@ -571,7 +566,14 @@ fn a_filtered_plain_put_names_its_key_as_the_links_form_says() {
         ]
         .map(|(key, wire)| {
             let filter = listener
-                .declare_write_filter(FilterPlane::Subscribers, key, &wire, None, false, None)
+                .declare_write_filter(
+                    FilterPlane::Subscribers,
+                    key,
+                    &wire,
+                    None,
+                    Locality::Remote,
+                    None,
+                )
                 .expect("a session with ids left declares")
                 .id;
             (key, filter)
@@ -666,6 +668,67 @@ fn an_endpoint_stated_twice_is_refused_at_the_open() {
     });
 }
 
+/// `liveliness-interest-keyexprs` = `omit` opens only where every link names keys by the
+/// dictionary: a session at `declared`, or at `shared` with an endpoint stated `literal`, is
+/// refused before anything is dialled, and one whose every form is `shared` goes on (and fails
+/// for the endpoint the config does not name), as `ask` does under any form.
+#[test]
+fn omitting_the_key_expressions_is_refused_where_a_link_is_not_shared() {
+    use wz_session_core::policy::LivelinessInterestKeyexprs;
+    let under = |form: KeyWireForm, keyexprs: LivelinessInterestKeyexprs| {
+        let mut policy = policy_of(form);
+        policy
+            .select_liveliness_interest_keyexprs(keyexprs)
+            .expect("a host build allows every value");
+        policy
+    };
+    let stated = |form: KeyWireForm| {
+        OpenKeyIds::new(KeyIdsAtOpen {
+            ids: Some(dictionary()),
+            links: vec![(listen_at(), form)],
+        })
+    };
+    let omit = LivelinessInterestKeyexprs::Omit;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let open = |policy: SessionPolicy, key_ids: OpenKeyIds| {
+            sim.open_ip_keyed(SESSION_HOST, client_config(), policy, key_ids)
+                .err()
+        };
+        let refused = Some(OpenError::KeyWireForm(KeyWireFormRefused::KeyexprsOmitted));
+        assert_eq!(
+            open(
+                under(KeyWireForm::Declared, omit),
+                OpenKeyIds::shared(dictionary())
+            ),
+            refused
+        );
+        assert_eq!(
+            open(
+                under(KeyWireForm::Shared, omit),
+                stated(KeyWireForm::Literal)
+            ),
+            refused,
+            "one endpoint stated apart that is not shared refuses it"
+        );
+        assert_eq!(
+            open(
+                under(KeyWireForm::Shared, omit),
+                stated(KeyWireForm::Shared)
+            ),
+            Some(OpenError::NoEndpoint)
+        );
+        assert_eq!(
+            open(
+                under(KeyWireForm::Declared, LivelinessInterestKeyexprs::Ask),
+                stated(KeyWireForm::Literal)
+            ),
+            Some(OpenError::NoEndpoint),
+            "CONTROL: ask opens wherever the forms do"
+        );
+    });
+}
+
 /// How the reply to a query a peer asks by the dictionary's id 43 and the rest `/x` names its key
 /// on the wire, when the session that answers is opened under `form`: the peer is a stand-in that
 /// records each Response as it arrived.
@@ -681,18 +744,18 @@ fn reply_key_under(
             "lab/q/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Queryable {
-                history: false,
-                complete: false,
-                allowed_origin: Locality::Any,
-                sink: crate::tests::answering(&engine, move |query, out| {
+            wz_capi_port::EntityOrder::queryable(
+                Locality::Any,
+                false,
+                false,
+                crate::tests::answering(&engine, move |query, out| {
                     out.send(wz_session_core::query_sink::AnswerParts::keyed(
                         query.keyexpr,
                         b"answer",
                     ))
                     .expect("a reply on the query's own key");
                 }),
-            },
+            ),
         )
         .expect("the engine has queryables in this build");
     router.send(Command::QueryById(9, 43, "/x"));
@@ -807,6 +870,63 @@ fn a_dictionary_over_the_configs_limit_is_refused_at_the_open() {
     });
 }
 
+/// The ids of the key expressions a stand-in that announces itself a peer is declared, then told
+/// went, by a session opened under `form` holding [`dictionary`] that holds a key of the
+/// dictionary and then one outside it, and lets go of them in the same order. Answers the ids the
+/// two holds were given and what the stand-in recorded, declared and retracted.
+fn keyexprs_told_under(sim: &Sim, form: KeyWireForm) -> ([u64; 2], Vec<u64>, Vec<u64>) {
+    let router = sim.stand_in_announcing(STAND_IN_AT, ROUTER_ZID, WhatAmI::Peer, CatchAll::None);
+    let engine = open_keyed(sim, sim.config(), Some(dictionary()), policy_of(form))
+        .expect("the session opens");
+    let held = engine
+        .acquire_keyexpr("lab/rig/alpha")
+        .expect("a session with ids left declares");
+    let outside = engine
+        .acquire_keyexpr("lab/mark")
+        .expect("a session with ids left declares");
+    let ids = [held.mapping_id(), outside.mapping_id()].map(u64::from);
+    // The two go on one link in the order they were held, so the second's arrival is the first's.
+    sim.reads_until(&engine, "the peer to be declared the key outside", || {
+        router.seen(|seen| seen.keyexprs.contains(&ids[1]))
+    });
+    held.release(&*engine);
+    outside.release(&*engine);
+    sim.reads_until(&engine, "the peer to be told the key outside went", || {
+        router.seen(|seen| seen.undeclared_keyexprs.contains(&ids[1]))
+    });
+    let (declared, retracted) =
+        router.seen(|seen| (seen.keyexprs.clone(), seen.undeclared_keyexprs.clone()));
+    (ids, declared, retracted)
+}
+
+/// Under `shared`, a peer holds the dictionary, so a key of it is named by its id alone and its
+/// declaration and retraction are not sent; a key outside it is declared and retracted as
+/// upstream does. The CONTROL is the declared form, under which both are. Turned red by a link
+/// that declares or retracts a key of the dictionary to a peer that holds it
+/// (`SessionLinkActions::send_declare_keyexpr`, `send_undeclare_kexpr`).
+#[test]
+fn a_shared_link_declares_and_retracts_only_the_keys_outside_the_dictionary() {
+    each_seed(|seed| {
+        let ([held, outside], declared, retracted) =
+            keyexprs_told_under(&Sim::new(seed), KeyWireForm::Shared);
+        assert_eq!(
+            declared,
+            [outside],
+            "the dictionary's key ({held}) is not declared"
+        );
+        assert_eq!(retracted, [outside], "nor retracted");
+
+        let ([held, outside], declared, retracted) =
+            keyexprs_told_under(&Sim::new(seed), KeyWireForm::Declared);
+        assert_eq!(
+            declared,
+            [held, outside],
+            "CONTROL: upstream's form declares both"
+        );
+        assert_eq!(retracted, [held, outside]);
+    });
+}
+
 /// The key every Interest below asks about: an entry of the dictionary of its own (id 41).
 const ASKED: &str = "lab/rig/alpha";
 
@@ -849,7 +969,7 @@ fn filter_by(engine: &IpEngine, declared: ExprId) {
                 suffix: None,
                 aggregate: false,
             }),
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares");
@@ -898,10 +1018,7 @@ fn tokens_by(engine: &IpEngine, declared: ExprId) {
             ASKED,
             WireKey::aliased(declared, None),
             None,
-            wz_capi_port::EntityOrder::LivelinessSubscriber {
-                history: false,
-                sink,
-            },
+            wz_capi_port::EntityOrder::liveliness_subscriber(false, sink),
         )
         .expect("the engine has liveliness");
 }
@@ -981,7 +1098,14 @@ fn a_publishers_bare_put_is_planned_where_its_link_names_its_key_by_the_declarat
             let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
             // Declared on the key's own declaration, which the filter's row names its puts by.
             let filter = listener
-                .declare_write_filter(FilterPlane::Subscribers, "lab/p", &wire, None, false, None)
+                .declare_write_filter(
+                    FilterPlane::Subscribers,
+                    "lab/p",
+                    &wire,
+                    None,
+                    Locality::Remote,
+                    None,
+                )
                 .expect("a session with ids left declares")
                 .id;
             sim.turns_until("the client's subscriber to open the filter", || {
@@ -1088,7 +1212,7 @@ fn two_nodes_under_fixed_keys_exchange_a_put_by_id_from_an_address_zid() {
         let heard = hear(&listener, "lab/**", WireKey::literal());
         let client = fixed_dialler(&sim, &listener, &endpoint, policy, dictionary());
         assert_eq!(
-            &SessionEngine::zid(&*client)[..8],
+            &wz_capi_port::SessionApi::zid(&*client)[..8],
             &[10, 0, 0, 3, 0, 0, 0, 0],
             "the own address, then no listener's ports"
         );

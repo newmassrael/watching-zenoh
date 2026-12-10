@@ -353,9 +353,10 @@ fn a_callback_that_stops_the_split_has_used_the_number() {
                 ..zext_segment_result_t::default()
             }
         );
-        assert!(
-            refusal.contains("piece 2 of 4 of transfer 7"),
-            "the refusal names the piece that did not go: {refusal}"
+        assert_eq!(
+            refusal,
+            "piece 2 of 4 of transfer 7 was not sent (code 100); the transfer number is used",
+            "the refusal names the piece that did not go"
         );
         assert_eq!(
             next_of(&sender),
@@ -401,9 +402,10 @@ fn a_callback_that_refuses_the_only_piece_has_used_the_number() {
                 ..zext_segment_result_t::default()
             }
         );
-        assert!(
-            refusal.contains("piece 1 of 1 of transfer 1"),
-            "the refusal names the piece that did not go: {refusal}"
+        assert_eq!(
+            refusal,
+            "piece 1 of 1 of transfer 1 was not sent (code 100); the transfer number is used",
+            "the refusal names the piece that did not go"
         );
         assert_eq!(next_of(&sender), Some(2), "the number is used");
         release(&mut sender);
@@ -588,30 +590,36 @@ fn a_dropped_sender_is_the_null_state_and_a_second_drop_does_nothing() {
     }
 }
 
-/// The put door over a loopback link: a session that listens holds a subscriber, a session that
+/// The put door between two sessions of the simulated world (`crate::world`) over streams of the
+/// program's transport (`crate::streams`), every wait a count of turns: a session that listens holds a subscriber, a session that
 /// dials it holds the publisher, and each piece of one message arrives as one sample, in order.
-#[cfg(feature = "peer")]
-mod over_loopback {
-    use std::ffi::{c_void, CStr, CString};
+// The sessions are driven by the program on its own time over the program's transport.
+#[cfg(all(
+    feature = "peer",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
+mod between_sessions {
+    use std::ffi::{c_void, CStr};
     use std::sync::{Arc, Mutex};
-    use std::time::Duration;
 
     use wz_capi_pico::result::{Z_ERR_NULL, Z_OK};
     use wz_capi_pico::segment_sender::*;
     use wz_capi_pico::{
-        z_bytes_copy_from_buf, z_bytes_move, z_bytes_to_slice, z_close, z_closure_sample,
-        z_closure_sample_move, z_config_default, z_config_loan_mut, z_config_move,
-        z_declare_publisher, z_declare_subscriber, z_loaned_sample_t, z_open, z_owned_config_t,
-        z_owned_publisher_t, z_owned_session_t, z_owned_slice_t, z_owned_subscriber_t,
-        z_publisher_loan, z_publisher_move, z_publisher_put, z_sample_payload, z_session_drop,
-        z_session_loan, z_session_loan_mut, z_session_move, z_slice_data, z_slice_drop,
-        z_slice_len, z_slice_loan, z_slice_move, z_subscriber_move, z_undeclare_publisher,
-        z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t,
-        zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
+        z_bytes_copy_from_buf, z_bytes_move, z_bytes_to_slice, z_closure_sample,
+        z_closure_sample_move, z_config_default, z_declare_publisher, z_declare_subscriber,
+        z_loaned_sample_t, z_owned_config_t, z_owned_publisher_t, z_owned_slice_t,
+        z_owned_subscriber_t, z_publisher_loan, z_publisher_move, z_publisher_put,
+        z_sample_payload, z_session_loan, z_slice_data, z_slice_drop, z_slice_len, z_slice_loan,
+        z_slice_move, z_subscriber_move, z_undeclare_publisher, z_undeclare_subscriber,
+        z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t,
     };
-    use wz_runtime_tokio_test_support::free_port;
 
     use super::{demo, expected_piece, message, next_of, release};
+    use crate::streams::Streams;
+    use crate::world::World;
 
     type Seen = Arc<Mutex<Vec<Vec<u8>>>>;
 
@@ -635,15 +643,11 @@ mod over_loopback {
         drop(Box::from_raw(context.cast::<Seen>()));
     }
 
-    unsafe fn open_with(key: u8, endpoint: &CStr) -> Option<z_owned_session_t> {
+    /// A config at its defaults.
+    unsafe fn config() -> z_owned_config_t {
         let mut cfg: z_owned_config_t = std::mem::zeroed();
         assert_eq!(z_config_default(&mut cfg), Z_OK);
-        assert_eq!(
-            zp_config_insert(z_config_loan_mut(&mut cfg), key, endpoint.as_ptr()),
-            Z_OK
-        );
-        let mut session: z_owned_session_t = std::mem::zeroed();
-        (z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()) == Z_OK).then_some(session)
+        cfg
     }
 
     unsafe fn view(text: &CStr) -> z_view_keyexpr_t {
@@ -669,13 +673,8 @@ mod over_loopback {
     }
 
     /// Wait for `n` samples, and return them; fails, naming what arrived, when they do not.
-    fn wait_for(seen: &Seen, n: usize) -> Vec<Vec<u8>> {
-        for _ in 0..250 {
-            if seen.lock().unwrap().len() >= n {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
+    fn wait_for(world: &World, seen: &Seen, n: usize) -> Vec<Vec<u8>> {
+        world.until("the samples", || seen.lock().unwrap().len() >= n);
         let got = seen.lock().unwrap().clone();
         assert_eq!(got.len(), n, "expected {n} samples, got {got:?}");
         got
@@ -684,13 +683,12 @@ mod over_loopback {
     #[test]
     fn a_put_reaches_a_subscriber_as_one_sample_per_piece_in_order() {
         let _program = crate::programs::admit();
-        let port = free_port();
-        let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+        let world = World::new();
+        let streams = Streams::new();
         // SAFETY: every session, entity and handle is made by its door and released before the
         // test returns; the subscriber's context is released by its drop callback.
         unsafe {
-            let mut listener =
-                open_with(Z_CONFIG_LISTEN_KEY, &endpoint).expect("the listener opens");
+            let listener = streams.open_listening(&world, &mut config());
             let seen: Seen = Arc::new(Mutex::new(Vec::new()));
             let context = Box::into_raw(Box::new(seen.clone())).cast::<c_void>();
             let mut closure = std::mem::zeroed();
@@ -702,7 +700,7 @@ mod over_loopback {
             let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
             assert_eq!(
                 z_declare_subscriber(
-                    z_session_loan(&listener),
+                    z_session_loan(&*listener),
                     &mut subscriber,
                     z_view_keyexpr_loan(&sub_ke),
                     z_closure_sample_move(&mut closure),
@@ -711,20 +709,16 @@ mod over_loopback {
                 Z_OK
             );
 
-            let mut dialer = None;
-            for _ in 0..250 {
-                if let Some(session) = open_with(Z_CONFIG_CONNECT_KEY, &endpoint) {
-                    dialer = Some(session);
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            let mut dialer = dialer.expect("the dialer opens");
+            let dialer = streams.open_dialling(&world, &mut config());
+            // A put from a session with no link up is refused.
+            world.until("the dialer's link to come up", || {
+                world.faces_up(&dialer) > 0
+            });
             let pub_ke = view(c"demo/segments/one");
             let mut publisher: z_owned_publisher_t = std::mem::zeroed();
             assert_eq!(
                 z_declare_publisher(
-                    z_session_loan(&dialer),
+                    z_session_loan(&*dialer),
                     &mut publisher,
                     z_view_keyexpr_loan(&pub_ke),
                     std::ptr::null(),
@@ -732,20 +726,16 @@ mod over_loopback {
                 Z_OK
             );
 
-            // Republish a plain sample until one crosses, so the subscriber's declaration has
-            // reached the dialer before a transfer number is spent on a put.
-            for _ in 0..250 {
-                if !seen.lock().unwrap().is_empty() {
-                    break;
-                }
-                plain_put(&publisher, b"warm-up");
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            assert!(
-                !seen.lock().unwrap().is_empty(),
-                "CALIBRATION FAILED: no sample crossed the link, so nothing below measures the put"
+            // Put a plain sample again every 20 ms of the program's time until one crosses, so
+            // the subscriber's declaration has reached the dialer before a transfer number is
+            // spent on a put; the warm-ups still on their way land before the record is cleared.
+            world.every_until(
+                "CALIBRATION: a sample crosses the link, or nothing below measures the put",
+                20,
+                || plain_put(&publisher, b"warm-up"),
+                || !seen.lock().unwrap().is_empty(),
             );
-            std::thread::sleep(Duration::from_millis(300));
+            world.for_ms(300);
             seen.lock().unwrap().clear();
 
             let mut sender = demo(1, ZEXT_SEGMENT_ROLLOVER_REFUSE);
@@ -778,7 +768,7 @@ mod over_loopback {
                     ..zext_segment_result_t::default()
                 }
             );
-            let got = wait_for(&seen, 4);
+            let got = wait_for(&world, &seen, 4);
             for (index, piece) in got.iter().enumerate() {
                 assert_eq!(
                     piece,
@@ -808,10 +798,8 @@ mod over_loopback {
             release(&mut sender);
             z_undeclare_publisher(z_publisher_move(&mut publisher));
             z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
-            z_close(z_session_loan_mut(&mut dialer), std::ptr::null());
-            z_session_drop(z_session_move(&mut dialer));
-            z_close(z_session_loan_mut(&mut listener), std::ptr::null());
-            z_session_drop(z_session_move(&mut listener));
+            world.close(dialer);
+            world.close(listener);
         }
     }
 }

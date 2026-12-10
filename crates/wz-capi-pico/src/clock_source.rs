@@ -12,8 +12,10 @@
 //!
 //! A device often has a better clock than the system's, a disciplined hardware clock or a time
 //! master on its bus. A program registers it as a read callback, and `z_timestamp_new` then stamps
-//! with it. What the registry does is [`wz_capi_port::observation::clock`]'s, which the zenoh-c
-//! ABI's doors act on too; this file is the pico ABI's names and result codes for it.
+//! with it. What the registry does is [`wz_node_time::observation::clock`]'s, which the zenoh-c
+//! ABI's doors act on too; this file is the pico ABI's names and result codes for it. The registry
+//! is the process's instruments', laid in the block the first object reserves: before it, and
+//! after `zext_object_pool_release` until a next first object, every door is refused by name.
 //!
 //! The library cannot know whether the registered clock follows a reference. The program can, so it
 //! reports it (`zext_clock_report`), and a build whose `clock-quality-stamping` policy is
@@ -24,12 +26,13 @@
 
 use core::ffi::c_void;
 
-use wz_capi_port::observation::{clock, Refusal};
-use wz_node_time::clock_registry::{RegisteredOrSystem, GLOBAL};
+use wz_node_time::clock_registry::RegisteredOrSystem;
+use wz_node_time::observation::clock::{self, ClockRefusal};
 use wz_session_core::epoch::{EpochSource, SinceEpoch};
 
 use crate::result::{
-    ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_ERR_TIMESTAMP_GENERATION_FAILED, Z_OK,
+    ZResult, ZEXT_ERR_PROCESS_NOT_OPEN, ZEXT_ERR_PROCESS_RELEASED, Z_EINVAL, Z_ERR_NULL,
+    Z_ERR_OVERFLOW, Z_ERR_TIMESTAMP_GENERATION_FAILED, Z_OK,
 };
 
 /// What a registered clock is read through: the time since the Unix epoch, as whole seconds and
@@ -53,10 +56,12 @@ pub const ZEXT_CLOCK_SYNC_LOST: zext_clock_event_t = clock::SYNC_LOST;
 pub const ZEXT_CLOCK_HOLDOVER_EXPIRED: zext_clock_event_t = clock::HOLDOVER_EXPIRED;
 
 /// The pico code of a refusal of the clock doors.
-fn code(refusal: Refusal) -> ZResult {
+fn code(refusal: ClockRefusal) -> ZResult {
     match refusal {
-        Refusal::Full => Z_ERR_OVERFLOW,
-        Refusal::Invalid | Refusal::Unavailable => Z_EINVAL,
+        ClockRefusal::Full => Z_ERR_OVERFLOW,
+        ClockRefusal::Invalid => Z_EINVAL,
+        ClockRefusal::NotOpen => ZEXT_ERR_PROCESS_NOT_OPEN,
+        ClockRefusal::Released => ZEXT_ERR_PROCESS_RELEASED,
     }
 }
 
@@ -64,7 +69,9 @@ fn code(refusal: Refusal) -> ZResult {
 /// registered (the first that can say what time it is answers). `out_handle` receives the handle
 /// `zext_clock_source_unregister` takes; it may be null.
 ///
-/// `Z_ERR_OVERFLOW` when the build's `CLOCK_SOURCES` are all taken.
+/// `Z_ERR_OVERFLOW` when the places the runtime limits lend the registry (`CLOCK_SOURCES`) are
+/// all taken; `ZEXT_ERR_PROCESS_NOT_OPEN` before the first object, `ZEXT_ERR_PROCESS_RELEASED`
+/// after the release.
 ///
 /// # Safety
 /// `read` must be a function that is safe to call from any thread for as long as the source is
@@ -91,7 +98,8 @@ pub unsafe extern "C" fn zext_clock_source_register(
     })
 }
 
-/// Remove a clock registered earlier. `Z_EINVAL` for a handle that is not registered.
+/// Remove a clock registered earlier. `Z_EINVAL` for a handle that is not registered;
+/// `ZEXT_ERR_PROCESS_NOT_OPEN` or `ZEXT_ERR_PROCESS_RELEASED` when there is no registry.
 ///
 /// After it returns the library no longer calls the callback, and the program may release the
 /// context. A call already running on another thread may still be inside the callback. With no
@@ -108,7 +116,8 @@ pub extern "C" fn zext_clock_source_unregister(handle: u32) -> ZResult {
 
 /// Tell the library whether the registered clock follows a reference: one of
 /// `ZEXT_CLOCK_SYNC_ACQUIRED`, `ZEXT_CLOCK_SYNC_LOST` and `ZEXT_CLOCK_HOLDOVER_EXPIRED`.
-/// `Z_EINVAL` for another value. Reporting what is already so is not an error.
+/// `Z_EINVAL` for another value; `ZEXT_ERR_PROCESS_NOT_OPEN` or `ZEXT_ERR_PROCESS_RELEASED` when
+/// there is no registry. Reporting what is already so is not an error.
 #[no_mangle]
 pub extern "C" fn zext_clock_report(event: zext_clock_event_t) -> ZResult {
     crate::ffi::guarded(|| match clock::report(event) {
@@ -168,15 +177,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_null_callback_is_refused_and_an_unknown_handle_and_event_are_invalid() {
+    fn a_null_callback_is_refused() {
         unsafe {
             assert_eq!(
                 zext_clock_source_register(core::ptr::null_mut(), None, core::ptr::null_mut()),
                 Z_ERR_NULL
             );
         }
-        assert_eq!(zext_clock_source_unregister(u32::MAX), Z_EINVAL);
-        assert_eq!(zext_clock_report(99), Z_EINVAL);
+    }
+
+    /// Each refusal of the registry has its code, the two states of no registry each its own
+    /// name in the instruments' band. Turned red by a state answered as a handle not registered,
+    /// or the two answered alike.
+    #[test]
+    fn each_refusal_of_the_registry_has_its_code() {
+        assert_eq!(code(ClockRefusal::Full), Z_ERR_OVERFLOW);
+        assert_eq!(code(ClockRefusal::Invalid), Z_EINVAL);
+        assert_eq!(code(ClockRefusal::NotOpen), ZEXT_ERR_PROCESS_NOT_OPEN);
+        assert_eq!(code(ClockRefusal::Released), ZEXT_ERR_PROCESS_RELEASED);
     }
 
     use wz_node_time::clock_registry::{ClockRegistry, ReadCallback};

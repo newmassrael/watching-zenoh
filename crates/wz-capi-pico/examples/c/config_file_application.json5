@@ -1,0 +1,14 @@
+// A configuration for a program that carries its sessions over a transport of its own: the config
+// is handed the transport with zext_config_set_transport, and the session's links open on it in place
+// of the system's sockets. A library without the app-transport capability refuses this file.
+{
+  mode: "client",
+  connect: {
+    endpoints: ["tcp/192.0.2.1:7447"],
+  },
+  zext: {
+    version: 1,
+    profile: "standard",
+    transport: "application",
+  },
+}

@@ -6,7 +6,7 @@ enum chosen by the build's features, a stream link and a datagram link differ on
 and their write, and the links' storage is one cell type. This note reads where the cooperative
 engine stands against that ruling at the twin's scale, names every implementor and caller the
 change reaches, and lays the steps in the order they land. It is lane T-LINK's design
-(`docs/c-abi-migration/twin-areas.md` section 9 is its reading of the faces' links; its steps
+(`docs/size/readings/twin-areas.md` section 9 is its reading of the faces' links; its steps
 TL1 to TL4 are folded in below). Section 8 carries the lane past the closed set: the residue
 the size justification ledger of 2026-12-03 leaves in the links job, and lane S10's one endpoint
 grammar for the text job, as one design.
@@ -189,6 +189,27 @@ zenoh-pico's is the faces' holding of their links and the open's text, not dispa
 Order: G1 first (the ruling names it, it is a type change with no behaviour, and C2 needs the
 group's driver to be the build's own type); L1 and G2 beside it; TL1a before C1 (C1 moves the fields
 TL1b's place holds); TL3 and TL4 after TL1b; C3 last.
+
+### 4.1 State of the steps
+
+Read on main at `9d23f37f95` (2026-12-07), each name a step deletes searched in `crates/`.
+Section 6 is each step's record; this table is where each ended.
+
+| step | state | commit | what is on main | left |
+|---|---|---|---|---|
+| G1 | done | `869d853dca` | `crates/wz-runtime-coop/src/group_transport.rs` @ `pub enum EitherGroup<A, B> {`, `NoGroup`, a `type Group` in each stack | nothing |
+| G2 | done | `941bf666fb` | `crates/wz-runtime-coop/src/session_drive.rs` @ `type Group: crate::group_transport::SplitGroup + 'static;`; the half held by value (`crates/wz-runtime-posix/src/multicast.rs` @ `receive: Option<HostGroupReceive<S>>,`) | nothing |
+| L1 | done | `106c92481c` | `NoListener` stands; `IpListenerOf` went with 8.5's L4 (`83c5abbc52`), whose `StreamPort`, `DatagramPort` and `LinkPort` are the ports now | nothing |
+| TL1 (TL1a, TL1bc, TL1d) | done | `9a5e2f5a92`; `eeefcad617`; `a32d79d8a1`, `72b2d36060`, `61edeaedc2` | `RowLink`, `LinkRef`, `RowGate` and `RowPlace` in `crates/wz-session-core/src/row_link.rs`, `RowCell` in `crates/wz-runtime-coop/src/session_runtime.rs`; `CoopPlace` went with the closed-set step | nothing |
+| C1 | done at C1a | `b59d531139` | no `LinkCore` was made (section 6, "The rest of C1"); C1a's view `LinkStores` went with `f2f16140a0`, and the stores it read with 8.5's L1 | nothing |
+| TL3 (TL3a to TL3c) | done | `16bce9179e` to `adef7b721d` | `CellOwner` and `CellRef` (`crates/wz-runtime-coop/src/link_cells.rs`); the seam's kinds (`HandleKind`, `OwnedHandles`, `CountedHandles`) went with the closed-set step | nothing: the open into a place is not taken and TL3d is withdrawn (section 6) |
+| C2 | withdrawn | | section 6, "C2, read against the build" | |
+| TL4 | withdrawn here | | handed to U1 (section 6, "TL4, read on `adef7b721d`"): its state is S1's in `docs/design/u1-one-session-core.md` | |
+| C3 | done | `1c6c222aab`, `91c0058a88` | the form it wrote (`PlacesLink`, `AddedLink`, `Kinds`, `ClosedSet`) went with 8.5's L5: a stack names the one kind its composer holds | nothing |
+| the closed-set step | done | `2d2f832788` to `d0c66ac977` | none of the names section 6 lists as deleted is in `crates/` (searched: `CountedHandles`, `OpenSetLinks`, `OpenSet`, `ClosedLink`, `HeapLink`, `CoopPlace`, `HandleKind`, `OwnedHandles`, `OpenKind`) | nothing |
+
+Totals: 8 done, 0 partly, 0 open, 2 withdrawn. Nothing of this section is left to start; what
+followed it is section 8, whose steps' states are in 8.5.1.
 
 ## 5. What each build keeps
 
@@ -433,8 +454,13 @@ comes into `LinkTx` through `place_link(sink: LinkSink)`, and `link_driver(&Link
 cannot miss: a row's link is not reached soundly past it. The cooperative callers left are
 `LinkSeed::open` (`session_actions.rs`, the ends a stats slot is labelled with) and wz-session-mcu's
 `GroupTransmit::driver` (`group_drive/lent_tx.rs`). Taken: U1's K4e lands first. It removes
-`link_driver` and `LinkSink`, `LinkSeed::open` reads the ends from `PlacedFacts`, and `lent_tx`
-resolves through the hold. TL1b lands on K4e, and TL1c and TL1d after it.
+`link_driver`, `LinkSeed::open` reads the ends from `PlacedFacts`, and `lent_tx` resolves through
+the hold. TL1b lands on K4e, and TL1c and TL1d after it. `LinkSink` was to go with it and stays
+(K4e as built, `b8940155a2`): it is the type a link is handed to a session in
+(`crates/wz-session-core/src/link.rs` @ `type LinkSink: Clone;`), which the cooperative runtime
+names as a sink never handed (`crates/wz-runtime-coop/src/session_runtime.rs` @
+`type LinkSink = NoLinkSink;`; under `session-slot`, `type LinkSink = SlotSink<D>;`) and the tokio
+runtime as its counted driver.
 
 The place TL1b binds: `CoopRuntime<C, D, K>` names one `LinkPlace` for every `D`, and `D` is
 `?Sized`. The open set's is `dyn BoxedLinkDriver`, `LentRuntime`'s a sized driver in a cell of the
@@ -738,7 +764,8 @@ the Zephyr image moved with it. Tests: `an_owned_pump_steps_its_session_and_lets
 `a_link_is_owned_only_as_the_one_handle_on_its_cell` (`owned_session`),
 `an_owned_link_is_let_go_by_its_sink_and_frees_its_port` (`owned_links`),
 `an_acceptor_with_no_room_for_its_link_is_never_established_and_its_peer_is_silent`
-(wz-mcu-session-acceptor). Left: wz-session-mcu's nodes, the task form's links
+(wz-mcu-session-acceptor). Left at that point, and closed below ("The closed-set step closed"):
+wz-session-mcu's nodes, the task form's links
 (`TransportState::place_link`, its `CoopPlace::Cell` arm) and wz-capi-coop's admission tests;
 `CoopPlace::Cell` goes once the last of them is closed.
 
@@ -1039,6 +1066,33 @@ beside L4 (the open reads the view), T4 and T5 at any point. The Miri units for
     Unit("link-body-threads", "wz-runtime-coop", "args", ("--features", "threads"), lanes=MIRI,
          filters=("link_region::", "link_body::")),
 
+### 8.5.1 State of the steps
+
+Read on main at `9d23f37f95` (2026-12-07), each name a step deletes searched in `crates/`. Where
+a name of 8.3 did not land as written, the name main has is given.
+
+| step | state | commit | what is on main | left |
+|---|---|---|---|---|
+| L1 | done | `257fc9b2c4` | `crates/wz-runtime-coop/src/link_region.rs` @ `pub struct TxRegion<F: CellFlag = Cell<bool>> {`, `RxRegion`, `SlotBook` (no type is named `LinkRegion`); none of `RxStore`, `TxStore`, `HeapLinkTx`, `PooledRx`, `PooledTx`, `SlottedTx`, `TxLender`, `LinkStores` | nothing |
+| L2 | done | `d52e985435`, `f4e556bef9`, `a683ddf732` | `crates/wz-runtime-coop/src/erased_socket.rs` @ `pub struct SocketOps {`; both flows hold an `ErasedSocket` | nothing |
+| L3 | done | `0cd23d17df` | `crates/wz-runtime-coop/src/link_body.rs` @ `pub enum LinkBody<P, C: CellFlag = Cell<bool>, X = NoLink> {`, `DatagramFlow` (`udp_link.rs`), `StreamFlow` (`stream_link.rs`); no `SetLink`: the kind a composer adds is `LinkBody::Added` (L4s) | nothing |
+| L3s | done | `8801d707d8`, `7cff4e6cf2` | the datagram flow holds one datagram ahead, a wait's or a kept one (`udp_link.rs` @ `ahead: Cell<Option<usize>>,`); a stream's partial front names the bytes it needs and a read short of them asks the front nothing (`stream_link.rs` @ `Front::Partial { need: whole }`) | nothing of the two changes the row names; no measurement of either is recorded here, and whether the link work is at its target is 8.8's to judge |
+| L4 | done | `83c5abbc52` | `LinkDial`, `StreamPort`, `DatagramPort`, `LinkPort` (`crates/wz-runtime-coop/src/ip_stack.rs`); none of `IpDial`, `IpListenerOf`, `IpListener`, `IpTlsListener` | nothing |
+| L4s | done | `e8165009dc`, `5cf241fbd3`, `f276ecc0bc`, `f68abc40d0`, `4a1ee97512` | as the row states | the measurement at `4a1ee97512` the row names is not recorded here |
+| L5 | done | `727a13d851`, `760c6be289`, `643c82c1ab` | none of `AddedLink`, `PlacesLink`, `OwnedOpenSet`, `ClosedSet`; `crates/wz-runtime-coop/src/ip_link.rs` @ `pub fn opened_behind_tables<E, N>(` | nothing |
+| L6 | done | L6a `42b8509b39`; L6b `7ef4963e72` (b), `478b2d2f5e` (c), closed by `6a7b625fe9` | none of `IpDriver`, `UdpStack`, `FixedUdpDriver`, `FixedStreamDriver`, nor of 8.9's removals (`LwipUdpDriver`, `share_socket`, `SharedSessionSocket`, `DriverHandle`, `OwnedLwipLinks`, `LwipOwnedLink`, `LwipSessionLink`, `bind_driver`, `bind_driver_in`, `bind_dialled`, `pump_over`); `LwipBody`, `LwipPump`, `LwipDatagram`, `lwip_ip_links` stand | nothing in `crates/`; a comment of `deploy/mcu_client_and_group.yaml` still names `LENT_MAX` |
+| L7 | done | `56c08f1cfa` | `crates/wz-runtime-posix/src/net/multicast.rs`, `net/scouting.rs` | nothing |
+| T1 | done | `fda02bde7f` | `crates/wz-session-core/src/endpoint.rs` @ `pub struct EndpointView<'a> {`, `pub enum Scheme {`, `pub fn read_endpoint(endpoint: &str) -> EndpointView<'_> {`; `PicoEndpoint` (went with `d0ff255a8d`) and `scheme_of` are gone | nothing |
+| T2 | done | `2dd1269784`, `052e9884a9` | the one writer is `EndpointText`'s (`endpoint.rs` @ `pub fn write(&self, out: &mut dyn PieceOut) {`); `crates/wz-session-core/src/link.rs` @ `pub fn write_locator<W: TextOut + ?Sized>(` is a shell that hands its sink to it. No function is named `write_endpoint` in the session core | nothing |
+| T3 | done | `d1732ab21f` | a group's endpoint is read through the view, its config keys by one out-of-line reader | nothing |
+| T4 | done | `2e72b6409e` | `crates/wz-runtime-posix/src/interfaces.rs` @ `fn each_interface(visit: &mut dyn FnMut(Entry<'_>)) -> bool {` | nothing |
+| T5 | done | `13722732e0`, `39b3fe7622` | the key text's reader is `crates/wz-session-core/src/credential_identity.rs` @ `pub fn zid_from_key_text`; every writer goes through `text_out::hexadecimal` (`zid_hex.rs` @ `pub fn write_zenoh_hex`, `pub fn wide_hex`; `crates/wz-capi-pico/src/zid.rs` @ `pub(crate) fn zid_hex`). No function is named `zid_hex::read` or `zid_hex::write` | not of this row: `zid_hex.rs` @ `pub fn zid_from_wide_text` (`7b25868280`, zenoh-pico's 32-digit text in an advanced publisher's key) reads its digits by `u128::from_str_radix`, the body the key text's reader was taken off |
+| J | open | | `deploy/size_ledger.json`: the links rule is `"owner": "wz_runtime_coop\|wz_runtime_posix"` still, and no rule names `pump_rows`, `sync`, `runtime_impl`, `executor`, `gates` or `held_gates`, each a module of `crates/wz-runtime-coop/src/` | the rules; the main session's, and it waits on nothing |
+
+Totals: 14 done, 0 partly, 1 open (J), 0 withdrawn. With 4.1 the note holds 22 done, 0 partly, 1
+open and 2 withdrawn. What can start now: J, by its owner; and, outside the rows, the wide zid
+text's reader onto the byte loop of `zid_from_key_text`.
+
 ### 8.6 Where it meets the other lanes
 
 - **U1** (`orw-s3-1130`, landing): the coop round's form, the reader seat, `wz_lent` out of the
@@ -1095,13 +1149,21 @@ Judged on the finished replacement (L1 to L7, T1 to T5), not step by step:
    session reads U3's merge against).
 2. **client** (`pico-client-coop-nostd`): links at least 1,500 B lower, text not higher, the image
    not larger.
-3. **Receive Ir**: the window harness of `docs/win-budget/ir-receive.md` (shipped nostd form) per
+3. **Receive Ir**: the window harness of `docs/size/win-budget/ir-receive.md` (shipped nostd form) per
    received message not above its base; the send count of a put not above its base.
 4. **No old path beside the new**: none of `UdpDriver`, `StreamDriver`, `FixedUdpDriver`,
    `FixedStreamDriver`, `IpDriver`, `UdpStack`, `AddedLink`, `Kinds`, `PlacesLink`,
    `OwnedOpenSet`, `LinkSet`, `RxStore`, `TxStore`, `TxLender`, `LinkStores`,
-   `copied_receive`, `PicoEndpoint`, `locator_text::scheme_of` is left in the tree, and the twin's
-   symbols name none; one `impl SessionDatagramLink` and one `impl BoxedLinkDriver` of a unicast
+   `copied_receive`, `PicoEndpoint`, `locator_text::scheme_of` is left on the cooperative path, and
+   the twin's symbols name none. Read on main at `9d23f37f95`: none is a type or a function of a
+   cooperative crate. Three of the names occur in `crates/` and none is the old path: `UdpDriver`
+   is the tokio runtime's own driver (`crates/wz-runtime-tokio/src/lib.rs` @
+   `pub struct UdpDriver {`) and what cites it; `LinkSet` is the session core's set of a session's
+   links (`crates/wz-session-core/src/session_actions.rs` @ `pub type LinkSet<R> =`), another type
+   of the name; `Kinds` is a word of three comments (wz-capture's payload readers,
+   `crates/wz-session-core/src/ext_chain.rs`). `TxStore` stood in one comment of
+   `crates/wz-capi-coop/src/arena.rs` until `04c75c95f2`, which names `TxRegion::reserved`.
+   One `impl SessionDatagramLink` and one `impl BoxedLinkDriver` of a unicast
    link on the cooperative path (`LinkBody`), besides the group's driver (D2) and the P5 edges of
    section 2.2. `IpStack`, the slot profile's stack, keeps its name: its links are the one
    `LinkBody`, but the stack is not `IpLinks` opened another way. It holds the two byte tables

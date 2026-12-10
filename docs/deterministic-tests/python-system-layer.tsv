@@ -1,28 +1,31 @@
 # The system layer of the Python selftests the Python selftest layer gate covers
-# (scripts/lib/python_selftest_layer_gate.py; docs/deterministic-tests.md section 10).
+# (tools/wz-verify/wz-verify/src/gates/python_selftest_layer_gate.rs; docs/deterministic-tests.md
+# section 10).
 # One row per script whose selftest reaches a source a unit selftest may not: kind pending is
 # owed a seam between its judgement and its fact-gathering, and its row goes when it has one;
 # kind system has the host as its subject. The gate holds each row to the sources its script
 # reaches, both ways. A row is added only for a script whose subject is the host.
 path	kind	sources	reason
+scripts/host-bench/ap_matrix.py	system	process	its subject is router_node.c as the host's C compiler builds it: the selftest compiles the C file's own selftest with cc into a scratch directory and runs it, and fails without that compiler
 scripts/host-bench/parity.py	pending	clock,process	census 2026-11-28: reached before the gate
-scripts/host-bench/perf_matrix.py	pending	clock,random,process	census 2026-11-28: reached before the gate
+scripts/host-bench/perf_matrix.py	pending	clock,process	census 2026-11-28: reached before the gate
 scripts/host-bench/readiness.py	system	socket	its subject is the kernel's socket tables: the selftest reads a listener of its own back from /proc/net/tcp; the wait runs on a clock it hands
-scripts/lib/admin_node_verdict.py	pending	clock,socket,thread,process	census 2026-11-28: reached before the gate
+scripts/lib/abi_register.py	system	process	its subject is a landing as git makes it: the selftest merges two lanes of a fixture repository it makes, in both orders, and files the numbers after each merge
+scripts/lib/admin_node_verdict.py	pending	clock,thread,process	census 2026-11-28: reached before the gate
+scripts/lib/api_trace_check.py	system	thread,process	its subject is TLC's search of a recorded run against WzApi: the selftest has the pinned TLC judge every trace of docs/formal/api-trace and each alteration of one, under a timer that stops a search past its bound, and gives no verdict without that tool
+scripts/lib/apt_package_census.py	system	process	its subject is the measurement's recording cargo as the host runs it: the selftest puts the recorder on PATH as cargo in a scratch directory, runs two fixture scripts that call it with bash, and judges the caller it names from /proc; it skips where /proc is absent
 scripts/lib/armed_oracle_census.py	pending	process	census 2026-11-28: reached before the gate
-scripts/lib/armed_skip_guard.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/atom_test_graph.py	pending	process	census 2026-11-28: reached before the gate
-scripts/lib/build_evidence_lint.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/build_normalization.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/bump_sweep.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/capability_cost_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/capi_abi_baseline_gate.py	system	process	its subject is the pinned compiler's reading of a C header: the selftest has zig read fixture headers it writes, and skips without that compiler
-scripts/lib/capi_c_config_verdict_population.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/capi_unknown_value_policy.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/cargo_workspaces.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/changed_crate_packages.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/debt_plane_census.py	pending	process	census 2026-11-28: reached before the gate
-scripts/lib/decline_arming_gate.py	pending	process	census 2026-11-28: reached before the gate
+scripts/lib/derived_merge.py	system	process	its subject is a derived file as a merge driver gets it from the host's tools: the selftest has git merge the copies of a fixture repository it makes, rustfmt lay a generated Rust file out as the commit hook grades it, and cargo fetch and resolve the locks of a fixture workspace from a registry and a git remote it writes to disk
+scripts/lib/doc_rows.py	system	process	its subject is git's text merge as a merge driver is handed it: the selftest has git merge-file merge three copies it writes, the ancestor's lines kept and the markers at the size asked for, and merges the rows of each conflict
 scripts/lib/drop_in_header_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/ensure_zenohd_at_pin.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/facility_trace.py	pending	clock,process	census 2026-11-28: reached before the gate
@@ -30,39 +33,36 @@ scripts/lib/feature_public_surface_census.py	pending	process	census 2026-11-28: 
 scripts/lib/gate_ledger.py	pending	clock,random,process	census 2026-11-28: reached before the gate
 scripts/lib/gate_reason_claims.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/git_tree.py	pending	process	census 2026-11-28: reached before the gate
-scripts/lib/guarded_count_gate.py	pending	clock,process	census 2026-11-28: reached before the gate
-scripts/lib/home_path_range_gate.py	pending	process	census 2026-11-28: reached before the gate
-scripts/lib/hook_script_reference_gate.py	pending	process	census 2026-11-28: reached before the gate
-scripts/lib/hosted_cancelled_kind.py	pending	process	census 2026-11-28: reached before the gate
-scripts/lib/hosted_red_ack.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/kit_compare.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/kit_size_delta.py	pending	process	census 2026-11-28: reached before the gate
+scripts/lib/land_preflight.py	system	process	its subject is git's merge as the landing queue's integrator makes it (merge-tree, the merge drivers, gate 0m's re-merge): the selftest merges branches of a fixture repository it makes onto its main and onto a queue of its items
 scripts/lib/lane_decline_read.py	pending	clock,process	census 2026-11-28: reached before the gate
-scripts/lib/lane_digest.py	pending	process	census 2026-11-28: reached before the gate
-scripts/lib/lane_feature_membership_gate.py	pending	process	census 2026-11-28: reached before the gate
-scripts/lib/lane_graph.py	pending	process	census 2026-11-28: reached before the gate
-scripts/lib/lane_input_closure.py	pending	process	census 2026-11-28: reached before the gate
-scripts/lib/lanes_gate.py	pending	process	census 2026-11-28: reached before the gate
+scripts/lib/lane_digest.py	pending	clock,thread,process	census 2026-11-28: reached before the gate
+scripts/lib/lane_input_closure.py	pending	clock,process	census 2026-11-28: reached before the gate
+scripts/lib/merge_keeps_parents_gate.py	system	process	its subject is git's own re-merge of a merge's parents (merge-tree): the selftest re-merges merges of a fixture repository it makes, and of this clone's history where it holds them; the judge's timing runs on a clock it hands
 scripts/lib/message_catalog_map.py	pending	process	census 2026-11-28: reached before the gate
-scripts/lib/newest_completed_ancestor_run.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/no_allocator_link_gate.py	pending	process	census 2026-11-28: reached before the gate
+scripts/lib/no_panic_gate.py	system	process	its subject is a library as the pinned compiler links it: the selftest compiles fixture cdylibs with rustc at each panic strategy and reads their call graph through objdump and nm, so what the toolchain emits is what it judges
 scripts/lib/oracle_pin_gate.py	pending	process	census 2026-11-28: reached before the gate
-scripts/lib/oracle_provenance_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/oracle_store.py	pending	clock,process	census 2026-11-28: reached before the gate
 scripts/lib/pico_option_field_reader_gate.py	pending	process	census 2026-11-28: reached before the gate
+scripts/lib/pico_upstream_programs.py	system	clock,socket,thread,process	its subject is zenoh-pico's programs as this host builds and plays them against zenohd: the selftest drives the runner's verdicts through runners whose plays it fixes, on deadlines read from the wall clock, and its builder and player reach the compiler, the router's socket and the proxy's thread
 scripts/lib/pico_windows_package.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/pinned_library_gate.py	system	process	its subject is git's snapshot of a repository and its submodules: the selftest runs git over a fixture repository it makes
+scripts/lib/plan_store.py	system	clock,process	its subject is the host file system a store is kept on: the selftest dates records by the file times the host gives them, and has three processes write and trim one store at once over the host's locks and renames
 scripts/lib/platform_surface_matrix.py	pending	clock,thread,process	census 2026-11-28: reached before the gate
-scripts/lib/prose_named_identifier_gate.py	pending	process	census 2026-11-28: reached before the gate
-scripts/lib/python_selftest_determinism.py	system	clock,process	its subject is running a selftest as a process twice and its stall guard; the fixtures it runs are scripts it writes
 scripts/lib/reason_citation_gate.py	pending	process	census 2026-11-28: reached before the gate
+scripts/lib/red_lanes.py	system	process	its subject is a landing range as git gives it: the selftest reads main's rows at the base, the trailers of every commit of the range and the paths it changes from a fixture repository it makes; whether a unit moved it hands
 scripts/lib/relicense_spdx.py	pending	process	census 2026-11-28: reached before the gate
-scripts/lib/router_interest_qos_gate.py	pending	process	census 2026-11-28: reached before the gate
+scripts/lib/row_table.py	system	process	its subject is git's text merge a refused merge leaves: the selftest has git merge-file merge three copies it writes and reads its markers at the size git asked the driver for
 scripts/lib/runci_plan.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/sce_autoroll.py	pending	process	census 2026-11-28: reached before the gate
+scripts/lib/shipped_names.py	system	process	its subject is the pinned toolchain's prebuilt Windows libraries: the selftest asks the pinned rustc for its sysroot and commit and judges every source path those libraries name, and skips without that compiler
 scripts/lib/size_ledger_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/stack_bound_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/stream_fault.py	pending	clock,socket,thread,process	census 2026-11-28: reached before the gate
+scripts/lib/tokio_exit_ratchet.py	system	process	its subject is git's text merge a refused merge leaves: the selftest has git merge-file merge three copies it writes and reads its markers at the size git asked the driver for; the driver itself is handed a text merge of its own
+scripts/lib/tree_root.py	system	process	its subject is a checkout as git holds it: the selftest commits fixture repositories it makes and reads each identity through git (its index, its untracked files, a submodule it clones and its gitlinks), so the tree git sees is what it judges
 scripts/lib/upstream_feature_census.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/upstream_release_distance.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/upstream_switch_map.py	pending	process	census 2026-11-28: reached before the gate

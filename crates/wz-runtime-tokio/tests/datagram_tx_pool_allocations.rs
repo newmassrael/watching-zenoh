@@ -826,7 +826,10 @@ mod multicast {
         for item in items {
             match producer.push(item).expect("linked") {
                 PushOutcome::Pushed => pushed += 1,
-                PushOutcome::Congested | PushOutcome::Held | PushOutcome::Refused(_) => {}
+                PushOutcome::Congested
+                | PushOutcome::ChainExpired
+                | PushOutcome::Held
+                | PushOutcome::Refused(_) => {}
             }
             if !burst {
                 drain(tap, out);
@@ -895,18 +898,15 @@ mod multicast {
         assert_eq!(count, 0, "the frame takes a large slot, not a vector");
     }
 
-    /// The heap queue, measured the same way: the walk frames each datagram in a
-    /// vector of its own when the link lends no slot, and the queue takes a copy
-    /// of it, as a unicast link's heap queue does. The figure the pool removes.
+    /// The heap queue, measured the same way: where the link lends no slot the
+    /// walk frames each datagram in its send place's own buffer, grown once and
+    /// written over by the frames after it, and the queue takes a copy of it, as
+    /// a unicast link's heap queue does. The copy is the figure the pool removes.
     #[test]
     fn the_heap_queue_allocates_each_datagram() {
         let (count, pushed, wrote) = measure(MulticastTxTap::attach, &SMALL, 32, false);
         assert_eq!((pushed, wrote), (32, 32));
-        assert_eq!(
-            count,
-            2 * 32,
-            "the frame and the queue's copy, per datagram"
-        );
+        assert_eq!(count, 32, "the queue's copy, per datagram");
     }
 
     /// The item a producer hands the push is built before it: its boxed Push

@@ -29,7 +29,7 @@ use wz_capi_pico::{
     z_view_keyexpr_from_str, z_view_keyexpr_from_str_unchecked, z_view_keyexpr_loan,
     z_view_keyexpr_t, zp_config_insert, ZResult, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_OK,
 };
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 
 /// Keys not in canon form, each for a cause of its own: an empty chunk, a lone `$*` chunk and a
 /// `*` after `**` (key expressions canonizing would rewrite), and a trailing `/`.
@@ -66,13 +66,14 @@ unsafe fn open_listening(canon: bool) -> Option<z_owned_session_t> {
         ),
         Z_OK
     );
-    #[cfg(feature = "config-policy")]
+    // A build that does not carry the gate has no such policy to state, and `off` alone.
+    #[cfg(all(feature = "config-policy", feature = "outbound-key-canon"))]
     let stated = wz_capi_pico::config_policy::zext_config_set_policy(
         z_config_loan_mut(&mut cfg),
         c"outbound-key-canon".as_ptr(),
         if canon { c"on" } else { c"off" }.as_ptr(),
     ) == Z_OK;
-    #[cfg(not(feature = "config-policy"))]
+    #[cfg(not(all(feature = "config-policy", feature = "outbound-key-canon")))]
     let stated = canon == wz_session_core::policy::SessionPolicy::defaults().outbound_key_canon();
     if !stated {
         wz_capi_pico::z_config_drop(z_config_move(&mut cfg));

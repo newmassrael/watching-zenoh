@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
-use wz_runtime_posix::{PosixClock, PosixEntropy};
+use wz_runtime_posix::host;
 use wz_session_core::app_link_table::{
     AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
 };
@@ -23,12 +23,18 @@ use wz_session_core::WhatAmI;
 use super::{client_config, config_zid};
 use crate::tests::{app_links, AppLinks};
 use crate::EngineHold;
-use crate::{CoopConfig, CoopEngine, OpenError};
+use crate::{CoopConfig, OpenError, Session};
 
-pub(super) type Engine = CoopEngine<AppLinks, PosixClock>;
+pub(super) type Engine = Session<AppLinks, host::Clock>;
 
 /// The group every member joins. Synthetic: no socket is opened for it.
 pub(super) const GROUP: &str = "udp/239.7.7.7:7447#iface=lan7";
+
+/// [`GROUP`]'s address on `port`: a group of the session's beside [`GROUP`] on a port of its
+/// own, which a session over this stack, which tells no group's datagrams apart, may join.
+pub(super) fn group_on(port: u16) -> String {
+    format!("udp/239.7.7.7:{port}#iface=lan7")
+}
 
 /// The address a member's datagrams come from.
 pub(super) fn source(member: u8) -> String {
@@ -105,8 +111,9 @@ pub(super) struct Joined {
     pub(super) transport: Weak<AppTransport>,
 }
 
-/// One member's stack: it joins [`GROUP`], with whatever keys follow it, and refuses anything
-/// else, and hands what its session sends on the group to every other member, from [`source`].
+/// One member's stack: it joins [`GROUP`]'s address on `lan7` on any port ([`group_on`]), with
+/// whatever keys follow it, and refuses anything else, and hands what its session sends on a group
+/// to every other member's every group, from [`source`].
 pub(super) struct MemberStack {
     pub(super) network: Arc<Network>,
     pub(super) member: u8,
@@ -116,7 +123,10 @@ pub(super) struct MemberStack {
 
 impl AppPort for MemberStack {
     fn open(&self, link: LinkHandle, kind: AppLinkKind, locator: &str) -> ProgramOpen {
-        if kind != AppLinkKind::Group || !locator.starts_with(GROUP) {
+        if kind != AppLinkKind::Group
+            || !locator.starts_with("udp/239.7.7.7:")
+            || !locator.contains("#iface=lan7")
+        {
             return ProgramOpen::Refused;
         }
         let transport = self.transport.lock().unwrap().clone();
@@ -210,6 +220,8 @@ pub(super) fn member_config(member: u8, endpoint: &str) -> CoopConfig {
             profile: profile(),
             is_shm: false,
             declarations: GroupDeclarations::Entities,
+            slot: wz_session_core::link_restriction::LinkSlot::group(0),
+            loopback: None,
         }],
         ..client_config()
     }
@@ -222,7 +234,7 @@ pub(super) fn open_member(
     config: CoopConfig,
 ) -> Result<EngineHold<Engine>, OpenError> {
     let links = member_links(network, member, &config);
-    Engine::open(links, PosixClock, PosixEntropy, config)
+    Engine::open(links, host::Clock, host::Entropy, config)
 }
 
 /// [`open_member`] under `policy`, the session's policies in place of the build's defaults: what
@@ -236,7 +248,7 @@ pub(super) fn open_member_under(
     policy: wz_session_core::policy::SessionPolicy,
 ) -> Result<EngineHold<Engine>, OpenError> {
     let links = member_links(network, member, &config);
-    Engine::open_with_policy(links, PosixClock, PosixEntropy, config, policy)
+    Engine::open_with_policy(links, host::Clock, host::Entropy, config, policy)
 }
 
 /// The links of `member`'s session over a stack of `network`, held to `config`'s limits.
@@ -252,4 +264,108 @@ fn member_links(network: &Arc<Network>, member: u8, config: &CoopConfig) -> AppL
     ));
     *own.lock().unwrap() = Arc::downgrade(&transport);
     app_links(SessionTransport::new(transport, &config.limits))
+}
+
+/// A member of the group on the simulated world's clock and entropy, stepped by [`Turns`].
+pub(super) type WorldMember = Session<AppLinks, super::sim::SetClock>;
+
+/// How far the clock moves on at each turn of [`Turns`]: well inside a beacon interval
+/// ([`profile`]), so the members beacon, and lose one another, as their terms say.
+const TURN_MS: u64 = 5;
+
+/// The turns a wait of [`Turns`] takes before it names the run stalled: a guard against a hang,
+/// never a verdict, past the members' lease ([`profile`]).
+const TURNS: usize = 8_192;
+
+/// The members of a group over in-memory stacks on the simulated world's clock and entropy,
+/// stepped by the test's turns: each turn steps every member once, as its read would, and then
+/// moves the clock on by [`TURN_MS`]. A run is a function of its seed and of the test's calls.
+pub(super) struct Turns {
+    sim: super::sim::Sim,
+    members: core::cell::RefCell<Vec<EngineHold<WorldMember>>>,
+}
+
+impl Turns {
+    /// A world of no member yet, of `seed`.
+    pub(super) fn new(seed: u64) -> Self {
+        Self {
+            sim: super::sim::Sim::new(seed),
+            members: core::cell::RefCell::new(Vec::new()),
+        }
+    }
+
+    /// Open a session of `config` over `links`, stepped by each turn from here.
+    pub(super) fn open_links(
+        &self,
+        links: AppLinks,
+        config: CoopConfig,
+    ) -> Result<EngineHold<WorldMember>, OpenError> {
+        let engine = WorldMember::open(links, self.sim.clock(), self.sim.entropy(), config)?;
+        self.members.borrow_mut().push(engine.clone());
+        Ok(engine)
+    }
+
+    /// Open a session for `member` over a stack of `network`, stepped by each turn from here:
+    /// what the tests of a group's traffic policy open (`tests/group_rules.rs`).
+    #[cfg(feature = "interceptors")]
+    pub(super) fn open(
+        &self,
+        network: &Arc<Network>,
+        member: u8,
+        config: CoopConfig,
+    ) -> Result<EngineHold<WorldMember>, OpenError> {
+        self.open_links(member_links(network, member, &config), config)
+    }
+
+    /// [`Self::open`] under `policy`, the session's policies in place of the build's defaults.
+    #[cfg(feature = "access-acl-multicast")]
+    pub(super) fn open_under(
+        &self,
+        network: &Arc<Network>,
+        member: u8,
+        config: CoopConfig,
+        policy: wz_session_core::policy::SessionPolicy,
+    ) -> Result<EngineHold<WorldMember>, OpenError> {
+        let links = member_links(network, member, &config);
+        let engine = WorldMember::open_with_policy(
+            links,
+            self.sim.clock(),
+            self.sim.entropy(),
+            config,
+            policy,
+        )?;
+        self.members.borrow_mut().push(engine.clone());
+        Ok(engine)
+    }
+
+    /// Step every member once, a closed one not at all, and move the clock on.
+    pub(super) fn turn(&self) {
+        // A copy of the list: a member's callbacks run inside its step.
+        let members = self.members.borrow().clone();
+        for engine in &members {
+            match wz_capi_port::SessionDrive::step_once(&**engine, 0) {
+                Ok(()) | Err(wz_capi_port::StepRefused::Closed) => {}
+                Err(refused) => panic!("a member the turns step runs no read task: {refused:?}"),
+            }
+        }
+        self.sim.advance_ms(TURN_MS);
+    }
+
+    /// Turn until `done`, named stalled past [`TURNS`].
+    pub(super) fn until(&self, what: &str, mut done: impl FnMut() -> bool) {
+        for _ in 0..TURNS {
+            if done() {
+                return;
+            }
+            self.turn();
+        }
+        assert!(done(), "STALL: {what} did not come within {TURNS} turns");
+    }
+
+    /// Turn for `ms` of the clock.
+    pub(super) fn for_ms(&self, ms: u64) {
+        for _ in 0..ms.div_ceil(TURN_MS) {
+            self.turn();
+        }
+    }
 }

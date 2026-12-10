@@ -398,7 +398,7 @@ get<u8>():
     1401:\tcmp    $0x1,%rsi
     1405:\tret
 
-0000000000001500 <core::ptr::drop_in_place::<wz_capi_coop::engine::CoopEngine<u8>>>:
+0000000000001500 <core::ptr::drop_in_place::<wz_capi_coop::engine::Session<u8>>>:
     1500:\tpush   %rax
     1501:\tpop    %rax
     1502:\tret
@@ -441,7 +441,7 @@ FIXTURE_EXPECTED = {
     "cell_bytes": 15,
     "borrow_flag_bytes": 11,
     "refcell_symbols": 1,
-    # SubscriberRow 5 + CoopEngine 2 + PicoSessionExt 1.
+    # SubscriberRow 5 + Session 2 + PicoSessionExt 1.
     "drop_body_bytes": 8,
     "d8_drop_list_bytes": 6,
     # z_put's inlined drop_in_place 1210 (5), owned by wz-capi-pico.
@@ -454,7 +454,7 @@ FIXTURE_EXPECTED = {
     "slice_error_fail_rt_bytes": 9,
     # 6 + 6 + 5 + 9.
     "d8_together_bytes": 26,
-    # admit 14, walk 6, z_put 25, SubscriberRow 5, CoopEngine 2, PicoSessionExt 1,
+    # admit 14, walk 6, z_put 25, SubscriberRow 5, Session 2, PicoSessionExt 1,
     # slice_error_fail_rt 9, try_draw 3, next_match 5, panic_bounds_check 2.
     "total_bytes": 72,
 }

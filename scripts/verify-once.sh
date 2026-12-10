@@ -5,13 +5,15 @@
 # R3353 (no register item) -- verify a change ONCE, in the build fleet, and keep each
 # lane's verdict in the clone's author receipt store under the digest of what it read.
 #
-#   bash scripts/verify-once.sh              the landing gate (tier presubmit): the compile
+#   bash scripts/verify-once.sh              (tier presubmit): the compile
 #                                            shapes of the lanes to run, then those lanes:
 #                                            the presubmit lanes whose digest the branch moved
 #                                            from its merge base with origin/main and that
 #                                            have no pass at that digest here
 #   bash scripts/verify-once.sh --only-red   only the lanes whose latest verdict at their
-#                                            current digest is a failure
+#                                            current digest is a failure, or that this line of
+#                                            history judged at other inputs and that have no
+#                                            verdict at their current digest (a repaired lane)
 #   bash scripts/verify-once.sh --all --reason '<why>'
 #                                            every lane; refused without a reason when the
 #                                            store already judged their inputs
@@ -30,9 +32,15 @@
 #                                            (scripts/preflight-shapes.sh --lanes); tier
 #                                            presubmit always does, and runs no lane while
 #                                            one fails
+#   --keep-going                             when a shape fails, run the lanes none of whose
+#                                            shapes this run saw fail (exit 1 still)
 #
-# The tiers are docs/design/two-tier-verification.md's: presubmit gates a landing in minutes,
-# postsubmit judges main after it, and a lane's tier is its entry in scripts/lib/lanes.toml.
+# It is not a landing step (owner decision 2026-12-05): a landing is judged by the hooks'
+# publication, pin and SSOT gates alone, and hosted CI runs every lane on each push to main,
+# a red there a round with an owner, and no lane runs before scripts/land.sh. This runs
+# again a red lane that run named, on its repair (--only-red). The tiers are
+# docs/design/two-tier-verification.md's, and a lane's tier is its entry in
+# scripts/lib/lanes.toml.
 # The lane set, each lane's class and its digest D(L, t) are scripts/lib/lane_digest.py's;
 # the author receipt store and the plans are scripts/lib/gate_ledger.py's, whose docstring
 # says why. The lanes run as units of `bx --checks ci`, one call for all of them; a lane
@@ -44,7 +52,8 @@
 # spare a run, and nothing that admits a candidate to main reads them.
 #
 # It refuses a dirty or untracked tree: bx ships the working state, and a receipt binds
-# to committed bytes.
+# to committed bytes. The one commit it makes is of the pending test records the lanes printed
+# (deploy/test-sets/pending, scripts/lib/test_sets.py), after the lanes ran.
 #
 # A lane deploy/quarantine.json holds at its digest still runs and blocks nothing: its
 # failure is printed with the entry that holds it (scripts/lib/gate_ledger.py, "Quarantine").
@@ -67,10 +76,11 @@ plan_only=0
 check_only=0
 summary_only=0
 preflight=0
+keep_going=0
 tier="presubmit"
 
 usage() {
-    sed -n '5,32p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '5,36p' "$0" | sed 's/^# \{0,1\}//'
 }
 set_mode() {
     if [[ "$mode" != "changed" ]]; then
@@ -115,6 +125,10 @@ while [[ $# -gt 0 ]]; do
         preflight=1
         shift
         ;;
+    --keep-going)
+        keep_going=1
+        shift
+        ;;
     --tier)
         [[ $# -ge 2 && ( "$2" == presubmit || "$2" == postsubmit ) ]] \
             || { echo "verify-once: --tier is presubmit or postsubmit" >&2; exit 2; }
@@ -149,6 +163,26 @@ if [[ $summary_only -eq 1 ]]; then
     exec python3 -I "$ledger" summary --base "$base" --head HEAD
 fi
 
+# The seconds each step of a plan took, said at its end: the plan's own lines account for the
+# ledger and the shapes, and this for the rest of the wall.
+step_started=${EPOCHREALTIME//[.,]/}
+spent=""
+plan_words=()
+lap() {
+    local now=${EPOCHREALTIME//[.,]/}
+    local us=$((now - step_started))
+    spent+="${spent:+, }$1 $((us / 1000000)).$((us / 100000 % 10)) s"
+    plan_words+=("$1=$((us / 1000000)).$(printf '%06d' $((us % 1000000)))")
+    step_started=$now
+}
+# How long this plan took, step by step, kept in the store (`gate_ledger.py plan-time`), so that
+# the plan at a new commit is measured by day (`land_flow_stats.py daily`); a time that cannot be
+# kept holds nothing back.
+keep_plan_time() {
+    python3 -I "$ledger" plan-time --head "$head" --mode "$mode" --tier "$tier" "${plan_words[@]}" \
+        || echo "verify-once: the plan's time could not be kept (above)" >&2
+}
+
 if [[ -n "$(git status --porcelain)" ]]; then
     echo "verify-once: the tree is dirty or has untracked files. Commit first: the fleet is" >&2
     echo "             sent the working state, and a receipt binds to committed bytes." >&2
@@ -156,10 +190,12 @@ if [[ -n "$(git status --porcelain)" ]]; then
     exit 2
 fi
 head="$(git rev-parse HEAD)"
+lap "tree"
 if [[ "$base" == origin/* ]]; then
     git fetch -q origin "${base#origin/}" 2>/dev/null \
         || echo "verify-once: could not fetch $base; it is judged as it is here" >&2
 fi
+lap "fetch"
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -171,8 +207,10 @@ if [[ -n "$reason" ]]; then
 fi
 plan_rc=0
 python3 -I "$ledger" "${plan_args[@]}" || plan_rc=$?
+lap "ledger plan"
 case "$plan_rc" in
 0)
+    keep_plan_time
     echo "verify-once: nothing to run; every lane the branch moved has a pass at its digest" \
         "or is quarantined (above)"
     exit 0
@@ -195,15 +233,25 @@ if [[ $plan_only -eq 1 && -s "$work/ids" ]]; then
     # The expected time is a report from this machine's timings: it never refuses a plan.
     python3 -I scripts/lib/unit_times.py plan --set ci --tier "$tier" --ids "$(cat "$work/ids")" \
         || echo "verify-once: the expected time could not be read (above)" >&2
+    lap "expected time"
     if [[ $preflight -eq 1 ]]; then
         bash scripts/preflight-shapes.sh --plan --lanes "$(cat "$work/ids")" \
             || echo "verify-once: the compile shapes could not be planned (above)" >&2
+        lap "shapes"
     fi
+    keep_plan_time
+    echo "verify-once: plan seconds: $spent" >&2
 fi
 if [[ $plan_only -eq 1 || $check_only -eq 1 ]]; then
+    [[ $plan_only -eq 1 ]] || keep_plan_time
     echo "verify-once: lanes are still to run (above); run \`bash scripts/verify-once.sh\`" >&2
     exit 1
 fi
+# What runs below is a red main carries, run again on its repair, and the landings behind it
+# wait on it, so each bx call from here waits in the fleet's fair queue as landing work (bx RFC
+# 0046, 4), the shapes' call too, which inherits it. A plan or a check, above, runs no bx and is
+# charged nothing.
+export BX_CLASS=land
 
 bx_bin="$(command -v bx || true)"
 if [[ -z "$bx_bin" && -x "$HOME/.local/bin/bx" ]]; then
@@ -222,17 +270,38 @@ ids="$(cat "$work/ids")"
 
 # The shapes compile in minutes and the lanes take hours: a compile or clippy error the shapes
 # find is the lanes' first red, given before any lane runs. Only the lanes about to run are read.
+held_rc=0
 if [[ $preflight -eq 1 ]]; then
     preflight_rc=0
-    bash scripts/preflight-shapes.sh --lanes "$ids" || preflight_rc=$?
+    bash scripts/preflight-shapes.sh --lanes "$ids" --held-out "$work/held" || preflight_rc=$?
     case "$preflight_rc" in
     0) ;;
     3)
         echo "verify-once: a build shape was not measured (above); the lanes build it themselves" >&2
         ;;
     1)
-        echo "verify-once: a build shape of the lanes failed (above); no lane runs until it compiles" >&2
-        exit 1
+        if [[ $keep_going -eq 0 ]]; then
+            echo "verify-once: a build shape of the lanes failed (above); no lane runs until it" >&2
+            echo "             compiles (--keep-going runs the lanes it holds no shape of)" >&2
+            exit 1
+        fi
+        # The lanes a failed shape holds would fail on it; the others are judged now, so the
+        # repair re-runs only what it moves (docs/design/verify-incremental.md, 6).
+        held="$(cat "$work/held" 2>/dev/null || true)"
+        if [[ -z "$held" ]]; then
+            echo "verify-once: a shape failed and no held lane was read (above); no lane runs" >&2
+            exit 1
+        fi
+        ids="$(python3 -I "$ledger" without --ids "$ids" --held "$held")" || {
+            echo "verify-once: the lanes the failed shapes hold could not be left out (above)" >&2
+            exit 2
+        }
+        held_rc=1
+        echo "verify-once: --keep-going: held $held; running the others" >&2
+        if [[ -z "$ids" ]]; then
+            echo "verify-once: every lane to run is held by a failed shape (above)" >&2
+            exit 1
+        fi
         ;;
     *)
         echo "verify-once: the build shapes could not be run (exit $preflight_rc, above): a refused" >&2
@@ -240,31 +309,79 @@ if [[ $preflight -eq 1 ]]; then
         exit 2
         ;;
     esac
+    lap "shapes"
 fi
+keep_plan_time
 started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 started_s=$SECONDS
 echo "verify-once: running ${ids//,/ } in one \`bx --checks ci\` call"
 bx_rc=0
-"$bx_bin" --checks ci --results "$work/results.jsonl" -- \
-    python3 -I "$ledger" units --head "$head" --ids "$ids" || bx_rc=$?
+# `--show-passing`: a passing lane's output is where its layers print the tests they ran
+# (`test-sets ran:`) and the timings they took (`test-sets timed:`), judged and pended below.
+"$bx_bin" --checks ci --show-passing --results "$work/results.jsonl" -- \
+    python3 -I "$ledger" units --head "$head" --ids "$ids" 2>&1 | tee "$work/bx.out" || bx_rc=$?
 echo "verify-once: bx --checks ended $bx_rc after $(( (SECONDS - started_s + 59) / 60 )) min of lanes" \
     "($(( (SECONDS + 59) / 60 )) min in all, tier $tier); recording what it measured"
 
+# A passing lane whose output bx kept only part of, so that the tests it ran cannot all be read,
+# is refused: its pass is written as no verdict (`gate_ledger.py record --unjudged`), since a
+# pass is not run again and nothing would compare those tests with the record.
+unjudged_rc=0
+python3 -I scripts/lib/test_sets.py --unjudged --log "$work/bx.out" >"$work/unjudged" || unjudged_rc=$?
+if [[ $unjudged_rc -ne 0 ]]; then
+    echo "verify-once: the tests the lanes ran could not be read from bx's report (above);" \
+        "no receipt is written" >&2
+    exit 2
+fi
+while IFS=$'\t' read -r unjudged_id unjudged_why; do
+    echo "verify-once: $unjudged_id passed and is refused: $unjudged_why" >&2
+done <"$work/unjudged"
+
+# The receipts are written while HEAD is the commit the lanes ran on and the tree is clean, so
+# before the pending records below are written and committed.
 record_args=(record --mode "$mode" --head "$head" --started "$started"
-    --results "$work/results.jsonl" --ids "$ids")
+    --results "$work/results.jsonl" --ids "$ids" --unjudged "$work/unjudged")
 if [[ -n "$reason" ]]; then
     record_args+=(--reason "$reason")
 fi
 record_rc=0
 python3 -I "$ledger" "${record_args[@]}" || record_rc=$?
+
+# The tests each layer ran are judged here against its record, which no lane reads (a test gone
+# with no row in deploy/test-sets/removed.toml is red), and what grew and went becomes pending
+# files under deploy/test-sets/pending/, committed whatever the verdicts, since a lane that passed
+# is not run again; the landing checks and files them (the `test-sets` action of bx.toml,
+# scripts/lib/test_sets.py).
+pend_rc=0
+python3 -I scripts/lib/test_sets.py --pend --log "$work/bx.out" --pending deploy/test-sets/pending \
+    || pend_rc=$?
+if [[ -n "$(git status --porcelain -- deploy/test-sets/pending)" ]]; then
+    git add -- deploy/test-sets/pending
+    printf '%s\n' "chore(ci): Pend the tests and timings the verified lanes printed" \
+        | git commit -q -F - -- deploy/test-sets/pending
+    echo "verify-once: committed the pending test records as $(git rev-parse --short HEAD);" \
+        "the landing files them"
+fi
+if [[ $pend_rc -ne 0 ]]; then
+    echo "verify-once: a layer's tests disagree with its record (above): add the row the line" >&2
+    echo "             names to deploy/test-sets/removed.toml, or restore the test" >&2
+fi
+
 if [[ $record_rc -ne 0 ]]; then
-    echo "verify-once: a lane failed or was not measured (above); repair it and run" >&2
+    echo "verify-once: a lane failed, was not measured or was refused (above); repair it and run" >&2
     echo "             \`bash scripts/verify-once.sh --only-red\`" >&2
     exit 1
 fi
 if [[ -s "$work/flaky" ]]; then
     echo "verify-once: the lanes that ran passed, and $(tr ',' ' ' <"$work/flaky") is flaky at its" >&2
     echo "             digest (above): it passed and failed at these inputs; change its inputs" >&2
+    exit 1
+fi
+if [[ $pend_rc -ne 0 ]]; then
+    exit 1
+fi
+if [[ $held_rc -ne 0 ]]; then
+    echo "verify-once: the lanes that ran passed; $held wait for a failed shape (above)" >&2
     exit 1
 fi
 echo "verify-once: every lane the branch moved has a pass at its digest or is quarantined (above)"

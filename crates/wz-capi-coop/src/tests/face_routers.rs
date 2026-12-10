@@ -15,18 +15,28 @@ use crate::{CoopConfig, EngineHold};
 /// The simulation's seed: the session here draws nothing it reads, so any seed is the run.
 const SEED: u64 = 0xa6;
 
+/// The session `config` opens on `sim`, its links' fragments rejoined in its faces' Routers
+/// (`reassembly-router` on), which these tests are about.
+fn routed(sim: &Sim, config: CoopConfig) -> EngineHold<SimEngine> {
+    let policy = super::in_routers(crate::engine::resolve_policy(&config));
+    sim.open_under(config, policy)
+}
+
 /// A peer that dials the router stand-in, opened in the simulated world and not stepped past its
 /// open: a build that takes faces beside the dial role's lays its face table out for the faces
 /// its config allows, so the table holds the dial role's row and one row for each face it may
 /// take beside it, each row's read slot made, as where the tables take their memory on use each
 /// is at its first face.
 fn peer(sim: &Sim) -> EngineHold<SimEngine> {
-    let engine = sim.open(CoopConfig {
-        whatami: WhatAmI::Peer,
-        zid: config_zid(0xa6),
-        max_faces: 2,
-        ..sim.config()
-    });
+    let engine = routed(
+        sim,
+        CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(0xa6),
+            max_faces: 2,
+            ..sim.config()
+        },
+    );
     #[cfg(any(wz_on_use, wz_face_spans))]
     engine.make_every_face();
     engine
@@ -273,17 +283,20 @@ fn two_faces(
     std::sync::Arc<std::sync::Mutex<Rejoined>>,
 ) {
     use std::sync::{Arc, Mutex};
-    use wz_capi_port::{SessionEngine, SubscriberSink, WireKey};
+    use wz_capi_port::{SubscriberSink, WireKey};
     use wz_session_core::locality::Locality;
     use wz_session_core::sink::SampleRef;
 
     let first = sim.stand_in(CatchAll::None);
     let second = sim.stand_in_as(SECOND_AT, 0xc6, CatchAll::None);
-    let engine = sim.open(CoopConfig {
-        limits,
-        max_faces: 2,
-        ..sim.config()
-    });
+    let engine = routed(
+        sim,
+        CoopConfig {
+            limits,
+            max_faces: 2,
+            ..sim.config()
+        },
+    );
     engine
         .attach_face(&format!("udp/{SECOND_AT}"))
         .expect("the second stand-in is dialled");
@@ -296,25 +309,22 @@ fn two_faces(
             "demo/in",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    let rejoined = rejoined.clone();
-                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                        let payload = sample.payload;
-                        let mut rejoined = rejoined.lock().unwrap();
-                        match payload.first() {
-                            Some(&byte)
-                                if payload.len() == FIRST_ONE.len()
-                                    && payload.iter().all(|b| *b == byte) =>
-                            {
-                                rejoined.whole.push(byte)
-                            }
-                            _ => rejoined.torn += 1,
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                let rejoined = rejoined.clone();
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    let payload = sample.payload;
+                    let mut rejoined = rejoined.lock().unwrap();
+                    match payload.first() {
+                        Some(&byte)
+                            if payload.len() == FIRST_ONE.len()
+                                && payload.iter().all(|b| *b == byte) =>
+                        {
+                            rejoined.whole.push(byte)
                         }
-                    })
-                },
-            },
+                        _ => rejoined.torn += 1,
+                    }
+                })
+            }),
         )
         .expect("the session declares the subscriber");
     sim.reads_until(&engine, "both stand-ins to see the subscriber", || {

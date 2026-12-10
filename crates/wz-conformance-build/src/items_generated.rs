@@ -15,9 +15,6 @@ pub const FORMAT_VERSION: u32 = 4;
 /// The declaration's `catalog_version`.
 pub const CATALOG_VERSION: u32 = 2;
 
-/// The features of the pico ABI's crate that run its sessions on the cooperative engine, when
-/// the tokio engine is not in the build; every other build runs them on the tokio engine.
-pub const COOP_ENGINE_FEATURES: &[&str] = &["os-host", "os-zephyr"];
 /// The features that build a library for a platform other than a host, each with its word.
 pub const PLATFORM_FEATURES: &[(&str, &str)] = &[("os-zephyr", "zephyr")];
 
@@ -50,6 +47,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("resource-snapshot", &["core", "pico", "c"]),
     ("pool-monitor", &["core"]),
     ("session-memory", &["core", "pico"]),
+    ("panic-report-formatted", &["core", "pico"]),
     ("declarations-synced-event", &["core", "pico"]),
     ("remote-declaration-watch", &["core", "pico"]),
     ("group", &["core", "c"]),
@@ -58,13 +56,17 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("unstable-api", &["core", "pico"]),
     ("connectivity", &["core", "pico"]),
     ("link-event-cause", &["core", "pico"]),
+    ("log-sink", &["core", "pico"]),
     ("link-facts", &["core", "pico"]),
+    ("link-accessors", &["core", "pico", "c"]),
     ("admin-space", &["core", "pico"]),
     ("local-subscriber", &["core", "pico", "c"]),
     ("local-queryable", &["core", "pico", "c"]),
+    ("locality-options-sub", &["core", "pico"]),
+    ("locality-options-query", &["core", "pico"]),
     ("multi-thread", &["core", "pico"]),
-    ("session-step", &["core", "pico"]),
-    ("config-drive", &["core", "pico"]),
+    ("session-step", &["core", "pico", "c"]),
+    ("config-drive", &["core", "pico", "c"]),
     ("redeclare", &["core", "pico"]),
     ("testing-doors", &["core", "pico"]),
     ("transmit-hold", &["core", "pico"]),
@@ -73,6 +75,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("query-request-id", &["core", "pico"]),
     ("get-to-peer", &["core", "pico"]),
     ("get-options", &["core", "pico"]),
+    ("link-report", &["core", "pico"]),
     ("callbacks-refused", &["core", "pico"]),
     ("locality-check", &["core", "pico"]),
     ("encoding-parts", &["core", "pico"]),
@@ -82,6 +85,8 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("tls-mbedtls", &["core", "pico"]),
     ("transport_tls", &["core", "c"]),
     ("transport_quic", &["core", "c"]),
+    ("tls-material-at-link", &["core", "pico", "c"]),
+    ("tls-empty-roots-refused", &["core", "pico", "c"]),
     ("transport_quic_datagram", &["core", "c"]),
     ("transport_ws", &["core", "c"]),
     ("transport_unixsock-stream", &["core", "c"]),
@@ -91,9 +96,12 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("e2e-receiver", &["core", "pico"]),
     ("e2e-sender-demux", &["core", "pico"]),
     ("instance-key", &["core", "pico"]),
+    ("serialize-quota", &["core", "pico", "c"]),
     ("config-verdict", &["core", "c"]),
     ("identity-make", &["core", "c"]),
     ("lifecycle-doors", &["core", "c"]),
+    ("layout-doors", &["core", "c"]),
+    ("config-surface", &["core", "c"]),
     ("segment-sender", &["core", "pico", "c"]),
     ("transfer-receiver", &["core", "pico"]),
     ("transfer-sender", &["core", "pico"]),
@@ -102,11 +110,12 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("message-catalog", &["core", "pico"]),
     ("message-payload", &["core", "pico"]),
     ("proto-text", &["core", "pico"]),
-    ("app-transport", &["core", "pico"]),
+    ("app-transport", &["core", "pico", "c"]),
     ("time-base", &["core", "pico", "c"]),
     ("object-pool", &["core", "pico"]),
     ("object-pool-region", &["core", "pico"]),
     ("placed-channels", &["core", "pico"]),
+    ("scout-storage", &["core", "pico"]),
     ("shared-key-ids", &["core", "pico", "c"]),
     ("link-settings", &["core", "pico"]),
     ("rx-callback-offload", &["core", "c"]),
@@ -122,28 +131,35 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("conformance-digest", &["core", "pico"]),
     ("capability-query", &["core", "pico"]),
     ("config-document", &["core", "pico"]),
+    ("config-e2e", &["core", "pico"]),
     ("device-requires", &["core", "pico"]),
     ("tx-expiry-run", &["core", "pico"]),
     ("tx-fragment-credit", &["core", "pico"]),
     ("tx-held-wait", &["core", "pico"]),
     ("dial-in-flight", &["core", "pico"]),
     ("dial-address-reader", &["core", "pico"]),
+    ("listen-in-background", &["core", "pico", "c"]),
+    ("accept-pending-close", &["core", "pico", "c"]),
     ("config-limits", &["core", "pico"]),
     ("interest-future", &["core", "pico", "c"]),
     ("interest-answer", &["core", "pico", "c"]),
     ("transport_compression", &["core", "c"]),
     ("auth_usrpwd", &["core", "c"]),
     ("interceptors", &["core", "c"]),
+    ("access-acl-multicast", &["core", "c"]),
     ("multicast-locator-keys", &["core", "pico"]),
     ("query-replies-with-final", &["core", "pico"]),
     ("multicast-send-hold", &["core", "pico"]),
     ("multicast-beside-unicast", &["core", "pico"]),
+    ("group-shared-port", &["core", "pico"]),
+    ("session-groups", &["core", "pico"]),
     ("udp-listen", &["core", "pico"]),
-    ("link-admission", &["core", "pico"]),
+    ("link-admission", &["core", "pico", "c"]),
     ("accept-cookie", &["core", "pico"]),
+    ("interface-list-no-heap", &["core", "pico"]),
     ("face-send-places", &["core", "pico"]),
-    ("concurrent-reads", &["core", "pico"]),
-    ("reassembly-router", &["core", "pico"]),
+    ("concurrent-reads", &["core", "pico", "c"]),
+    ("reassembly-router", &["core", "pico", "c"]),
     ("handshake-regions", &["core", "pico"]),
     ("lease-expiry-close", &["core", "pico", "c"]),
     ("ext-body-rules", &["core", "pico"]),
@@ -220,6 +236,7 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
     ("HELD_SESSIONS", "WZ_LIMIT_HELD_SESSIONS", 4),
     ("CALLBACK_THREADS", "WZ_LIMIT_CALLBACK_THREADS", 8),
     ("ENGINE_ROWS", "WZ_LIMIT_ENGINE_ROWS", 256),
+    ("HOST_THREADS", "WZ_LIMIT_HOST_THREADS", 64),
     ("HELD_SAMPLES", "WZ_LIMIT_HELD_SAMPLES", 18),
     ("HELD_REPLIES", "WZ_LIMIT_HELD_REPLIES", 18),
     ("HELD_QUERIES", "WZ_LIMIT_HELD_QUERIES", 18),
@@ -251,6 +268,7 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
         20,
     ),
     ("HELD_ENCODINGS", "WZ_LIMIT_HELD_ENCODINGS", 16),
+    ("HELD_WRITERS", "WZ_LIMIT_HELD_WRITERS", 16),
     (
         "MAX_ENCODING_SCHEMA_BYTES",
         "WZ_LIMIT_MAX_ENCODING_SCHEMA_BYTES",
@@ -332,7 +350,7 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
         "WZ_LIMIT_ADVANCED_SUBSCRIBER_PENDING_BYTES",
         1712,
     ),
-    ("MAX_LOCATOR_LEN", "WZ_LIMIT_MAX_LOCATOR_LEN", 64),
+    ("MAX_LOCATOR_LEN", "WZ_LIMIT_MAX_LOCATOR_LEN", 270),
     (
         "MAX_GROUP_ENDPOINT_LEN",
         "WZ_LIMIT_MAX_GROUP_ENDPOINT_LEN",
@@ -344,14 +362,40 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
         160,
     ),
     ("MAX_GROUP_MEMBERS", "WZ_LIMIT_MAX_GROUP_MEMBERS", 32),
+    ("MAX_SESSION_GROUPS", "WZ_LIMIT_MAX_SESSION_GROUPS", 4),
     ("MAX_MEMBER_KEYEXPRS", "WZ_LIMIT_MAX_MEMBER_KEYEXPRS", 16),
+    ("MAX_GOSSIP_NODES", "WZ_LIMIT_MAX_GOSSIP_NODES", 16),
+    ("MAX_GOSSIP_LOCATORS", "WZ_LIMIT_MAX_GOSSIP_LOCATORS", 4),
     ("MAX_SCOUT_INTERFACES", "WZ_LIMIT_MAX_SCOUT_INTERFACES", 10),
     ("MAX_STATIC_CONNECT", "WZ_LIMIT_MAX_STATIC_CONNECT", 8),
+    ("LINK_INTERFACES", "WZ_LIMIT_LINK_INTERFACES", 4),
+    (
+        "LINK_INTERFACE_NAME_BYTES",
+        "WZ_LIMIT_LINK_INTERFACE_NAME_BYTES",
+        40,
+    ),
+    (
+        "LINK_COMMON_NAME_BYTES",
+        "WZ_LIMIT_LINK_COMMON_NAME_BYTES",
+        256,
+    ),
+    ("MAX_FACE_LINKS", "WZ_LIMIT_MAX_FACE_LINKS", 8),
     ("MAX_PEER_NODES", "WZ_LIMIT_MAX_PEER_NODES", 0),
     ("MAX_FACES", "WZ_LIMIT_MAX_FACES", 1000),
     ("MAX_ACCEPT_PENDING", "WZ_LIMIT_MAX_ACCEPT_PENDING", 100),
+    (
+        "ROUTER_MAX_SUBSCRIBERS",
+        "WZ_LIMIT_ROUTER_MAX_SUBSCRIBERS",
+        64,
+    ),
+    (
+        "ROUTER_MAX_QUERYABLES",
+        "WZ_LIMIT_ROUTER_MAX_QUERYABLES",
+        64,
+    ),
+    ("ROUTER_MAX_TOKENS", "WZ_LIMIT_ROUTER_MAX_TOKENS", 64),
+    ("ROUTER_MAX_INTERESTS", "WZ_LIMIT_ROUTER_MAX_INTERESTS", 64),
     ("RX_POOL_BUFFERS", "WZ_LIMIT_RX_POOL_BUFFERS", 4),
-    ("TX_POOL_SLOTS", "WZ_LIMIT_TX_POOL_SLOTS", 4),
     ("REASSEMBLY_CHAINS", "WZ_LIMIT_REASSEMBLY_CHAINS", 3),
     (
         "SESSION_MAX_PEER_KEYEXPR_ALIASES",
@@ -426,8 +470,11 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
         "WZ_LIMIT_APP_LINK_QUEUE_BYTES",
         262144,
     ),
+    ("SERIALIZE_QUOTA_BYTES", "WZ_LIMIT_SERIALIZE_QUOTA_BYTES", 0),
     ("EVENT_RING_SLOTS", "WZ_LIMIT_EVENT_RING_SLOTS", 64),
     ("EVENT_RECORD_ARGS", "WZ_LIMIT_EVENT_RECORD_ARGS", 4),
+    ("LOG_RECORDS_HELD", "WZ_LIMIT_LOG_RECORDS_HELD", 32),
+    ("LOG_MESSAGE_BYTES", "WZ_LIMIT_LOG_MESSAGE_BYTES", 256),
     ("CLOCK_SOURCES", "WZ_LIMIT_CLOCK_SOURCES", 1),
     ("E2E_SENDER_SLOTS", "WZ_LIMIT_E2E_SENDER_SLOTS", 8),
     ("REPLAY_DEPTH_MAX", "WZ_LIMIT_REPLAY_DEPTH_MAX", 32),
@@ -435,6 +482,11 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
         "MESSAGE_CATALOG_ENTRIES",
         "WZ_LIMIT_MESSAGE_CATALOG_ENTRIES",
         64,
+    ),
+    (
+        "CATALOG_REPLAY_DEPTH_MAX",
+        "WZ_LIMIT_CATALOG_REPLAY_DEPTH_MAX",
+        32,
     ),
     ("INSTANCE_KEY_FIELDS", "WZ_LIMIT_INSTANCE_KEY_FIELDS", 2),
     (
@@ -511,7 +563,33 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
         "WZ_LIMIT_PICO_KEEPALIVES_PER_LEASE",
         3,
     ),
+    ("QUIC_SENT_ROWS", "WZ_LIMIT_QUIC_SENT_ROWS", 16),
+    ("QUIC_RANGE_ROWS", "WZ_LIMIT_QUIC_RANGE_ROWS", 4),
+    (
+        "QUIC_SEND_RING_BYTES",
+        "WZ_LIMIT_QUIC_SEND_RING_BYTES",
+        2920,
+    ),
+    (
+        "QUIC_RECEIVE_RING_BYTES",
+        "WZ_LIMIT_QUIC_RECEIVE_RING_BYTES",
+        3072,
+    ),
 ];
+
+/// The name the session core states by whether it was built for a zenoh preset (`1`) or
+/// not (`0`): its feature `limits-zenoh`, as a crate that depends on it directly reads it.
+pub const ZENOH_LIMITS_STATED_BY: &str = "DEP_WZ_SESSION_CORE_LIMITS_ZENOH";
+/// Each limit whose default is zenoh's own in a session core built for a zenoh preset: its
+/// environment name and that value.
+pub const ZENOH_LIMITS: &[(&str, u64)] = &[
+    ("WZ_LIMIT_HOST_THREADS", 1024),
+    ("WZ_LIMIT_PICO_UNICAST_BATCH_BYTES", 65535),
+];
+
+/// Each limit whose default is its own in a build for a platform with no operating system,
+/// as the session core compiles it on such a target: its environment name and that value.
+pub const NO_OS_LIMITS: &[(&str, u64)] = &[("WZ_LIMIT_MAX_LOCATOR_LEN", 64)];
 
 /// Each policy, the environment name a build states it by, the values it may take (`off`
 /// and `on` for a bool), and upstream's value, which a build that states none runs.
@@ -727,6 +805,18 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "session",
     ),
     (
+        "querier-matching-includes",
+        "WZ_POLICY_QUERIER_MATCHING_INCLUDES",
+        &["off", "on"],
+        "off",
+    ),
+    (
+        "aggregate-filter-match",
+        "WZ_POLICY_AGGREGATE_FILTER_MATCH",
+        &["intersects", "equals"],
+        "intersects",
+    ),
+    (
         "multicast-declarations",
         "WZ_POLICY_MULTICAST_DECLARATIONS",
         &["off", "on"],
@@ -829,14 +919,50 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "off",
     ),
     (
+        "lookup-after-loss",
+        "WZ_POLICY_LOOKUP_AFTER_LOSS",
+        &["off", "on"],
+        "off",
+    ),
+    (
+        "listen-in-background",
+        "WZ_POLICY_LISTEN_IN_BACKGROUND",
+        &["off", "on"],
+        "off",
+    ),
+    (
+        "accept-pending-close",
+        "WZ_POLICY_ACCEPT_PENDING_CLOSE",
+        &["off", "on"],
+        "off",
+    ),
+    (
+        "concurrent-reads",
+        "WZ_POLICY_CONCURRENT_READS",
+        &["off", "on"],
+        "off",
+    ),
+    (
         "query-replies-with-final",
         "WZ_POLICY_QUERY_REPLIES_WITH_FINAL",
         &["off", "on"],
         "off",
     ),
     (
+        "reassembly-router",
+        "WZ_POLICY_REASSEMBLY_ROUTER",
+        &["off", "on"],
+        "off",
+    ),
+    (
         "multicast-send-hold",
         "WZ_POLICY_MULTICAST_SEND_HOLD",
+        &["off", "on"],
+        "off",
+    ),
+    (
+        "govern-multicast",
+        "WZ_POLICY_GOVERN_MULTICAST",
         &["off", "on"],
         "off",
     ),
@@ -863,6 +989,66 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "WZ_POLICY_OUTBOUND_KEY_CANON",
         &["off", "on"],
         "off",
+    ),
+    (
+        "tls-material-at-link",
+        "WZ_POLICY_TLS_MATERIAL_AT_LINK",
+        &["off", "on"],
+        "off",
+    ),
+    (
+        "tls-empty-roots-refused",
+        "WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED",
+        &["off", "on"],
+        "off",
+    ),
+    (
+        "declare-qos-ext",
+        "WZ_POLICY_DECLARE_QOS_EXT",
+        &["stamped", "implied"],
+        "stamped",
+    ),
+    (
+        "held-replies-at-deadline",
+        "WZ_POLICY_HELD_REPLIES_AT_DEADLINE",
+        &["deliver", "discard"],
+        "deliver",
+    ),
+    (
+        "redeclared-key-announce",
+        "WZ_POLICY_REDECLARED_KEY_ANNOUNCE",
+        &["once", "again"],
+        "once",
+    ),
+    (
+        "reply-err-key",
+        "WZ_POLICY_REPLY_ERR_KEY",
+        &["query-key", "empty"],
+        "query-key",
+    ),
+    (
+        "liveliness-interest-keyexprs",
+        "WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS",
+        &["ask", "omit"],
+        "ask",
+    ),
+    (
+        "declared-key-announce",
+        "WZ_POLICY_DECLARED_KEY_ANNOUNCE",
+        &["at-declare", "at-first-entity"],
+        "at-declare",
+    ),
+    (
+        "declared-key-retire",
+        "WZ_POLICY_DECLARED_KEY_RETIRE",
+        &["at-undeclare", "at-close"],
+        "at-undeclare",
+    ),
+    (
+        "link-refusal",
+        "WZ_POLICY_LINK_REFUSAL",
+        &["close-with-reason", "fin"],
+        "close-with-reason",
     ),
 ];
 
@@ -892,24 +1078,25 @@ pub const CARRIED: &[(&str, &str)] = &[
     ("WZ_POLICY_DIAL_ADDRESS_READER", "dial-address-reader"),
     ("WZ_POLICY_INTEREST_FUTURE", "interest-future"),
     ("WZ_POLICY_INTEREST_ANSWER", "interest-answer"),
+    ("WZ_POLICY_LISTEN_IN_BACKGROUND", "listen-in-background"),
+    ("WZ_POLICY_ACCEPT_PENDING_CLOSE", "accept-pending-close"),
+    ("WZ_POLICY_CONCURRENT_READS", "concurrent-reads"),
     (
         "WZ_POLICY_QUERY_REPLIES_WITH_FINAL",
         "query-replies-with-final",
     ),
+    ("WZ_POLICY_REASSEMBLY_ROUTER", "reassembly-router"),
     ("WZ_POLICY_MULTICAST_SEND_HOLD", "multicast-send-hold"),
+    ("WZ_POLICY_GOVERN_MULTICAST", "access-acl-multicast"),
     ("WZ_POLICY_LINK_ADMISSION", "link-admission"),
     ("WZ_POLICY_HANDSHAKE_REGIONS", "handshake-regions"),
     ("WZ_POLICY_EXT_BODY_RULES", "ext-body-rules"),
     ("WZ_POLICY_OUTBOUND_KEY_CANON", "outbound-key-canon"),
-];
-
-/// Each policy an engine runs one way whatever is stated: its environment name, the ABI and
-/// the engine, and that value. A build of that ABI on that engine states the value, and
-/// refuses another.
-pub const ENGINE_FIXED: &[(&str, &str, &str, &str)] = &[
-    ("WZ_POLICY_DIAL_IN_FLIGHT", "pico", "tokio", "on"),
-    ("WZ_POLICY_DIAL_ADDRESS_READER", "pico", "tokio", "on"),
-    ("WZ_POLICY_QUERY_REPLIES_WITH_FINAL", "pico", "tokio", "off"),
+    ("WZ_POLICY_TLS_MATERIAL_AT_LINK", "tls-material-at-link"),
+    (
+        "WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED",
+        "tls-empty-roots-refused",
+    ),
 ];
 
 /// Each ABI and the original it stands in for, whose own value of a policy its sessions
@@ -922,6 +1109,9 @@ pub const ORIGINALS: &[(&str, &str)] =
 pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_TX_EXPIRY_KEEPS_SESSION", "zenoh-pico", "on"),
     ("WZ_POLICY_HANDSHAKE_COOKIE", "zenoh-pico", "fixed"),
+    ("WZ_POLICY_QUERIER_MATCHING_INCLUDES", "zenoh-c", "on"),
+    ("WZ_POLICY_QUERIER_MATCHING_INCLUDES", "zenoh", "on"),
+    ("WZ_POLICY_AGGREGATE_FILTER_MATCH", "zenoh-pico", "equals"),
     ("WZ_POLICY_LOCAL_SUBSCRIBER", "zenoh-c", "on"),
     ("WZ_POLICY_LOCAL_SUBSCRIBER", "zenoh", "on"),
     ("WZ_POLICY_LOCAL_QUERYABLE", "zenoh-c", "on"),
@@ -932,10 +1122,31 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_INTEREST_FUTURE", "zenoh", "on"),
     ("WZ_POLICY_INTEREST_ANSWER", "zenoh-c", "on"),
     ("WZ_POLICY_INTEREST_ANSWER", "zenoh", "on"),
+    ("WZ_POLICY_LOOKUP_AFTER_LOSS", "zenoh-pico", "on"),
+    ("WZ_POLICY_LISTEN_IN_BACKGROUND", "zenoh-c", "on"),
+    ("WZ_POLICY_LISTEN_IN_BACKGROUND", "zenoh", "on"),
+    ("WZ_POLICY_ACCEPT_PENDING_CLOSE", "zenoh-c", "on"),
+    ("WZ_POLICY_ACCEPT_PENDING_CLOSE", "zenoh", "on"),
+    ("WZ_POLICY_CONCURRENT_READS", "zenoh-c", "on"),
+    ("WZ_POLICY_CONCURRENT_READS", "zenoh", "on"),
+    ("WZ_POLICY_LINK_ADMISSION", "zenoh-c", "on"),
+    ("WZ_POLICY_LINK_ADMISSION", "zenoh", "on"),
+    ("WZ_POLICY_TLS_MATERIAL_AT_LINK", "zenoh-c", "on"),
+    ("WZ_POLICY_TLS_MATERIAL_AT_LINK", "zenoh", "on"),
+    ("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED", "zenoh-pico", "on"),
+    ("WZ_POLICY_DECLARE_QOS_EXT", "zenoh-pico", "implied"),
+    (
+        "WZ_POLICY_HELD_REPLIES_AT_DEADLINE",
+        "zenoh-pico",
+        "discard",
+    ),
+    ("WZ_POLICY_REDECLARED_KEY_ANNOUNCE", "zenoh-pico", "again"),
+    ("WZ_POLICY_REPLY_ERR_KEY", "zenoh-pico", "empty"),
+    ("WZ_POLICY_LINK_REFUSAL", "zenoh-pico", "fin"),
 ];
 
-/// The features through which a build on the cooperative engine selects a policy after
-/// it; a build on the tokio engine always does.
-pub const POLICY_SELECTION_FEATURES: &[&str] = &["config-policy"];
 /// The variable that forces the rule an allowance the build does not state follows.
 pub const POLICY_DOMAINS_ENV: &str = "WZ_POLICY_DOMAINS";
+/// The feature that puts a zenoh-c build on the cooperative engine; a build without it
+/// runs on the tokio one.
+pub const C_COOP_ENGINE_FEATURE: &str = "os-host";

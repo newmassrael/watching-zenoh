@@ -23,10 +23,11 @@ use std::rc::Rc;
 
 use wz_runtime_core::{Runtime, RuntimeError, TimeSource};
 
-use crate::executor::{yield_now, Refusals, SpawnRefusal};
+use crate::executor::{yield_now, Refusals};
 use crate::kept::Kept;
 use crate::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime, RuntimePlace, RuntimeRows};
 use core::ptr::NonNull;
+use wz_runtime_core::error::SpawnRefusal;
 
 /// The allocator of this test binary: the system's, counting on a thread that asked it to.
 struct Counting;

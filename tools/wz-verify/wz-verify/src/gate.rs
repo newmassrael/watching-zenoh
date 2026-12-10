@@ -3,28 +3,106 @@
 
 //! What a gate is, what it is handed and what it gives back.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use wz_corpus::{Corpus, Error};
+use wz_corpus::trace::{LOCATION, STDIN};
+use wz_corpus::{Corpus, Error, Read, Tracer};
 
 use crate::text::fnmatch;
 
 pub use wz_corpus::argparse::{Arg, Cli, Exit};
 
+/// Every workflow whose steps wire a lane, the push gate first: `runci_plan.HOSTED_WORKFLOWS` of
+/// the scripts, read by every gate that reads a lane's hosted job.
+pub const HOSTED_WORKFLOWS: [&str; 3] = [
+    ".github/workflows/ci.yml",
+    ".github/workflows/nightly.yml",
+    ".github/workflows/mutation.yml",
+];
+
+/// A script's module docstring, which its port carries as a constant because Rust has no
+/// `__doc__`: prose about the gate, as the docstring was, and so no table of the gate
+/// (`gate_reason_claims` reads a port's tables, and a constant of this type is not one).
+pub type Docstring = &'static str;
+
+/// What a run of a gate reads beside the sources of the binary, as its port declares it in
+/// `const READS` (returned by [`Gate::reads`]), so a plan keeps what a captured run printed by
+/// the digest of what it reads. `scripts/lib/lane_digest.py` and `wz-plan` read the declaration
+/// from the port's file, in the form rustfmt writes and with the fields in this order; the
+/// binary's sources are what `scripts/wz-verify.sh` builds, which no port lists. Every run of a
+/// gate that declares it is held to it ([`held_main`]): what the run read and the declaration
+/// does not cover fails the run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reads {
+    /// Whether it asks cargo about the graph of a workspace (`cargo metadata`, `cargo tree`).
+    pub graph: bool,
+    /// The files and directories of the tree it reads, from the root; `""` is the whole tree.
+    pub paths: &'static [&'static str],
+    /// The variables of the environment it reads. A plan keys a run by those a program's key
+    /// holds and keys no run of a gate that reads any other.
+    pub env: &'static [&'static str],
+    /// What it reads outside the tree, which no key holds, by the name its reader gives it
+    /// ([`wz_corpus::trace::Outside`]): stated, so what a reused run did not read again is named.
+    pub outside: &'static [&'static str],
+}
+
+impl Reads {
+    /// Whether the declaration covers `read`: a path, or a directory's listing, at or under a
+    /// declared path; the graph where it is declared; a variable or an outside thing it names.
+    pub fn covers(&self, read: &Read) -> bool {
+        let under = |path: &str| {
+            self.paths.iter().any(|declared| {
+                declared.is_empty()
+                    || path == *declared
+                    || path
+                        .strip_prefix(declared)
+                        .is_some_and(|rest| rest.starts_with('/'))
+            })
+        };
+        match read {
+            Read::Path(path) | Read::Listing(path) => under(path),
+            Read::Graph(_) => self.graph,
+            Read::Env(name) => self.env.contains(&name.as_str()),
+            Read::Outside(what) => self.outside.contains(&what.as_str()),
+        }
+    }
+}
+
+/// Where a gate stands to the Python script it ports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// The script, from the root (`scripts/lib/policy_read_gate.py`), which the tree still
+    /// holds: `parity` runs it beside the gate.
+    Script(&'static str),
+    /// The script is retired, and the gate replaces it: the command that runs it,
+    /// [`COMMAND`] and the module's name (`wz-verify policy_read_gate`). No script is left to
+    /// run beside it, and nothing names one.
+    Retired(&'static str),
+}
+
+/// What a retired gate's command is before its module's name.
+pub const COMMAND: &str = "wz-verify ";
+
 /// A static gate: the port of one Python gate script. Each lives in `src/gates/<module>.rs`,
 /// where `<module>` is the Python module's name, and exposes `pub const GATE: &dyn Gate`;
 /// `build.rs` finds it there, so adding a gate edits no list.
 pub trait Gate: Sync {
-    /// The script it ports, relative to the root (`scripts/lib/policy_read_gate.py`).
-    fn python(&self) -> &'static str;
+    /// The script it ports while the tree holds it, or the command that replaced the script once
+    /// it is retired.
+    fn origin(&self) -> Origin;
 
     /// The Python module's name (the script's file stem): the gate's name on the command line
     /// and its module's file name.
     fn name(&self) -> &'static str {
-        let python = self.python();
-        let file = python.rsplit('/').next().unwrap_or(python);
-        file.strip_suffix(".py").unwrap_or(file)
+        match self.origin() {
+            Origin::Script(path) => {
+                let file = path.rsplit('/').next().unwrap_or(path);
+                file.strip_suffix(".py").unwrap_or(file)
+            }
+            Origin::Retired(command) => command.strip_prefix(COMMAND).unwrap_or(command),
+        }
     }
 
     /// The arguments `scripts/run-ci.sh` and `.githooks/pre-push` run the script with, which
@@ -38,12 +116,43 @@ pub trait Gate: Sync {
         false
     }
 
+    /// The forms a lane runs it in beside its check, its selftest and its listing, each one a
+    /// run over this repository can make as written: `hold_over_this_repository` makes them too,
+    /// so what the port declares a run reads covers every form a lane runs.
+    #[cfg(test)]
+    fn lane_forms(&self) -> &'static [&'static [&'static str]] {
+        &[]
+    }
+
+    /// The forms a lane runs it in with what the lane hands it, which no run over this repository
+    /// can make as written: each writes what the lane would into `scratch` (an export, a shard
+    /// file, the outcomes of a tool) and names it, and carries what the lane pipes to it.
+    /// `hold_over_this_repository` makes them too.
+    #[cfg(test)]
+    fn lane_runs(&self, _scratch: &Path) -> Vec<LaneRun> {
+        Vec::new()
+    }
+
     /// Whether every hook, lane and script runs this gate in place of its script, through
     /// `scripts/wz-verify.sh` (PORTING.md, "Wiring a ported gate"). The script of a wired gate is
     /// no longer a gate: what is left of it serves only the modules that import it, so `parity`
     /// has nothing to compare the gate with.
     fn wired(&self) -> bool {
         false
+    }
+
+    /// What a run reads, where the port declares it (`const READS`, see [`Reads`]). None leaves
+    /// every run of the gate whose output a lane captures unkeyed, run again by every plan.
+    fn reads(&self) -> Option<Reads> {
+        None
+    }
+
+    /// What a run of the selftest alone ([`SELFTEST`]) reads, where the port declares it apart
+    /// (`const SELFTEST_READS`, read by the plan as `READS` is): a selftest drives its rules over
+    /// fixtures and reads of the tree only what its own lists name, so a lane that runs it is not
+    /// keyed by every file the check reads. The gate's [`Gate::reads`] where it declares none.
+    fn selftest_reads(&self) -> Option<Reads> {
+        self.reads()
     }
 
     /// Hold the tree to the rule.
@@ -119,10 +228,13 @@ impl Report {
     }
 }
 
-/// The program name argparse gives a script: its file name.
+/// The program name a gate's usage and errors give: the script's file name, as argparse gives
+/// it, while the tree holds the script; the command that replaced it once it is retired.
 pub fn prog<G: Gate + ?Sized>(gate: &G) -> &'static str {
-    let python = gate.python();
-    python.rsplit('/').next().unwrap_or(python)
+    match gate.origin() {
+        Origin::Script(path) => path.rsplit('/').next().unwrap_or(path),
+        Origin::Retired(command) => command,
+    }
 }
 
 /// The argparse of a gate that takes `--check` and `--selftest`, with no description or help
@@ -182,10 +294,15 @@ pub fn standard_main<G: Gate + ?Sized>(gate: &G, cx: &Context, argv: &[String]) 
     gate.check(cx)
 }
 
-/// What every gate of one process shares: the tree and its one corpus.
+/// What every gate of one process shares: the tree, its one corpus and the tracer that records
+/// what a run reads of both and of what lies beyond them.
 pub struct Context {
     root: PathBuf,
     corpus: OnceLock<Result<Corpus, Error>>,
+    tracer: Tracer,
+    /// What the standard input holds where the context was handed it ([`Context::fed`]); the
+    /// process's otherwise.
+    input: Option<Vec<u8>>,
 }
 
 impl Context {
@@ -193,24 +310,379 @@ impl Context {
         Context {
             root,
             corpus: OnceLock::new(),
+            tracer: Tracer::default(),
+            input: None,
         }
     }
 
-    /// The top level of the tree.
+    /// This context with `input` as its standard input, as a lane that pipes it to the gate.
+    #[cfg(test)]
+    pub fn fed(mut self, input: Vec<u8>) -> Self {
+        self.input = Some(input);
+        self
+    }
+
+    /// The standard input, read to its end and recorded as a read of [`STDIN`]. What was read
+    /// before an error stops the read is what it holds.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the one reader of the standard input, traced by the context's tracer"
+    )]
+    pub fn stdin(&self) -> Vec<u8> {
+        self.tracer.record(Read::Outside(STDIN.to_string()));
+        if let Some(input) = &self.input {
+            return input.clone();
+        }
+        let mut input = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut std::io::stdin(), &mut input);
+        input
+    }
+
+    /// The top level of the tree, recorded as a read of its location ([`LOCATION`]): what a run
+    /// prints of it no digest of the tree holds.
     pub fn root(&self) -> &Path {
+        self.tracer.record(Read::Outside(LOCATION.to_string()));
         &self.root
+    }
+
+    /// A context over the tree at `root`, another than this one's, read as `what`: what a run
+    /// reads through it is recorded in this context's run as reads of `what` ([`Tracer::beyond`]).
+    pub fn elsewhere(&self, root: PathBuf, what: &str) -> Context {
+        self.tracer.record(Read::Outside(what.to_string()));
+        Context {
+            root,
+            corpus: OnceLock::new(),
+            tracer: self.tracer.beyond(what),
+            input: self.input.clone(),
+        }
+    }
+
+    /// What records the reads of a run ([`held_main`]), and reads the environment and what lies
+    /// outside the tree for it.
+    pub fn tracer(&self) -> &Tracer {
+        &self.tracer
     }
 
     /// The tree, read once for every gate of the process: the work tree when the root is a
     /// checkout's top level, else the files on the disk under it, as an unpacked archive of a
     /// commit holds them ([`Corpus::directory`]).
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the one reader of the context's tree, traced by its tracer"
+    )]
     pub fn corpus(&self) -> Result<&Corpus, Error> {
         self.corpus
-            .get_or_init(|| Corpus::directory(&self.root))
+            .get_or_init(|| {
+                Corpus::directory(&self.root).map(|corpus| corpus.traced(self.tracer.clone()))
+            })
             .as_ref()
             .map_err(Clone::clone)
     }
 }
+
+/// The argv of a run of a gate's selftest alone, the one run [`Gate::selftest_reads`] declares.
+pub const SELFTEST: &str = "--selftest";
+
+/// What the port of `gate` declares a run over `argv` reads: [`Gate::selftest_reads`] for a run
+/// whose argv is [`SELFTEST`] and nothing else, [`Gate::reads`] for any other.
+pub fn declared_reads<G: Gate + ?Sized>(gate: &G, argv: &[String]) -> Option<Reads> {
+    if selftest_alone(argv) {
+        gate.selftest_reads()
+    } else {
+        gate.reads()
+    }
+}
+
+/// Whether `argv` runs a gate's selftest alone ([`SELFTEST`]).
+fn selftest_alone(argv: &[String]) -> bool {
+    matches!(argv, [only] if only == SELFTEST)
+}
+
+/// `gate.main` over `argv` with what it reads recorded and, where its port declares what a run
+/// over that argv reads ([`declared_reads`]), held to the declaration: each read it does not
+/// cover is a line `gate <name> read <what> outside its READS` on stderr, and fails the run.
+pub fn held_main<G: Gate + ?Sized>(gate: &G, cx: &Context, argv: &[String]) -> Report {
+    let (mut report, reads) = traced_main(gate, cx, argv);
+    let which = if selftest_alone(argv) && gate.selftest_reads() != gate.reads() {
+        "SELFTEST_READS"
+    } else {
+        "READS"
+    };
+    if let Some(declared) = declared_reads(gate, argv) {
+        for read in reads.iter().filter(|read| !declared.covers(read)) {
+            report.err(format!(
+                "gate {} read {read} outside its {which}",
+                gate.name()
+            ));
+            report.code = report.code.max(1);
+        }
+    }
+    report
+}
+
+/// `gate.main` over `argv`, and what the run read.
+pub fn traced_main<G: Gate + ?Sized>(
+    gate: &G,
+    cx: &Context,
+    argv: &[String],
+) -> (Report, BTreeSet<Read>) {
+    cx.tracer().begin();
+    let report = gate.main(cx, argv);
+    (report, cx.tracer().end())
+}
+
+/// The top level of this repository, whose sources hold this crate.
+#[cfg(test)]
+pub fn this_repository() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(3)
+        .expect("the crate lives at tools/wz-verify/wz-verify")
+        .to_path_buf()
+}
+
+/// The declaration, as rustfmt writes `const READS`, that covers `reads` and no more than it
+/// must: the graph where one was asked about; each path read and directory listed that is under
+/// no other of them; every variable and everything outside.
+#[cfg(test)]
+pub fn covering(reads: &BTreeSet<Read>) -> String {
+    let places: BTreeSet<&str> = reads
+        .iter()
+        .filter_map(|read| match read {
+            Read::Path(path) | Read::Listing(path) => Some(path.as_str()),
+            _ => None,
+        })
+        .collect();
+    let under = |path: &str, dir: &str| {
+        dir.is_empty()
+            || path
+                .strip_prefix(dir)
+                .is_some_and(|rest| rest.starts_with('/'))
+    };
+    let named = |items: Vec<&str>| {
+        items
+            .iter()
+            .map(|item| format!("{item:?}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let paths = places
+        .iter()
+        .copied()
+        .filter(|path| !places.iter().any(|dir| dir != path && under(path, dir)))
+        .collect();
+    let env = reads
+        .iter()
+        .filter_map(|read| match read {
+            Read::Env(name) => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    let outside = reads
+        .iter()
+        .filter_map(|read| match read {
+            Read::Outside(what) => Some(what.as_str()),
+            _ => None,
+        })
+        .collect();
+    let graph = reads.iter().any(|read| matches!(read, Read::Graph(_)));
+    format!(
+        "pub const READS: Reads = Reads {{\n    graph: {graph},\n    paths: &[{}],\n    env: &[{}],\n    outside: &[{}],\n}};\n",
+        named(paths),
+        named(env),
+        named(outside)
+    )
+}
+
+/// A run a lane makes of a gate ([`Gate::lane_runs`]): its arguments, which name the files the
+/// lane wrote for it, and what the lane pipes to its standard input.
+#[cfg(test)]
+pub struct LaneRun {
+    pub argv: Vec<String>,
+    pub stdin: Vec<u8>,
+}
+
+#[cfg(test)]
+impl LaneRun {
+    /// A run over `argv` with nothing on its standard input.
+    pub fn of(argv: &[&str]) -> LaneRun {
+        LaneRun {
+            argv: argv.iter().map(|arg| arg.to_string()).collect(),
+            stdin: Vec::new(),
+        }
+    }
+}
+
+/// `text` written to `name` under `scratch`, as a lane writes a file it hands a gate: the
+/// path, to name on the run's command line.
+#[cfg(test)]
+pub fn lane_file(scratch: &Path, name: &str, text: &str) -> String {
+    let path = scratch.join(name);
+    std::fs::write(&path, text).expect("a file the lane hands the gate");
+    path.display().to_string()
+}
+
+/// `gate` over this repository in each form a lane runs it in, its check, its selftest, its
+/// listing where it lists and its other lane forms ([`Gate::lane_forms`], [`Gate::lane_runs`]),
+/// held to its exit code, 0 for each, and to what its port declares a run reads: `READS` covers
+/// every run, and the selftest alone is held to `SELFTEST_READS` too ([`declared_reads`]). A run
+/// that exits other than 0 fails, as does a read a declaration does not cover, and a port that
+/// declares no `READS`, each with the declaration that covers what the runs read ([`covering`]),
+/// of every run and of the selftest alone.
+#[cfg(test)]
+pub fn hold_over_this_repository(gate: &'static dyn Gate) {
+    hold_within(gate, HOLD_RUN_LIMIT);
+}
+
+/// How long one run of a hold over this repository may take before the hold fails and leaves it
+/// running. A run that never ends would otherwise hold the whole test run, and with it every
+/// other hold's result, until whatever runs it gives up. Twelve minutes is over twice the
+/// longest run of a gate that ends, as each hold writes it: 348 s, `prose_named_identifier_gate
+/// --check` in a debug build with eight holds at once. It is under the fifteen minutes a run on
+/// a machine of the fleet may hold it alone (`alone_quiet_within` in bx.toml).
+#[cfg(test)]
+pub const HOLD_RUN_LIMIT: std::time::Duration = std::time::Duration::from_secs(720);
+
+/// What a run that did not pass printed from its first line that says `FAIL`, which with the
+/// lines under it is what the gate judged, at most [`FAILED_LINES`] lines; its last lines when no
+/// line says `FAIL`.
+#[cfg(test)]
+fn failed_lines(report: &Report) -> String {
+    let all: Vec<&str> = report.stdout.lines().chain(report.stderr.lines()).collect();
+    let from = all
+        .iter()
+        .position(|l| l.contains("FAIL"))
+        .unwrap_or(all.len().saturating_sub(FAILED_LINES));
+    all[from..all.len().min(from + FAILED_LINES)].join("\n")
+}
+
+/// How many of a failed run's lines its hold writes.
+#[cfg(test)]
+const FAILED_LINES: usize = 40;
+
+/// [`hold_over_this_repository`] with each run given `limit`: a run past it is a finding of the
+/// gate, its argv and the time it was given. Each hold writes, beside its findings and as they
+/// are, the number of its runs and its longest, so the limit can be held to what runs take, and
+/// each run's exit code. A run that exits other than 0 is a finding too, with what it printed: it
+/// is what the gate judged of this repository, which a lane running that form fails on, so a hold
+/// that passed while a run did not would be a green the gate never gave.
+#[cfg(test)]
+fn hold_within(gate: &'static dyn Gate, limit: std::time::Duration) {
+    let words = |form: &[&str]| form.iter().map(|arg| arg.to_string()).collect();
+    let mut forms: Vec<Vec<String>> = vec![words(gate.check_args()), words(&["--selftest"])];
+    if gate.lists() {
+        forms.push(words(&["--list"]));
+    }
+    forms.extend(gate.lane_forms().iter().map(|form| words(form)));
+    let scratch = wz_corpus::scratch::TempDir::new("wz-verify-lane-runs-")
+        .expect("a scratch directory for the lane's runs");
+    let runs = forms
+        .into_iter()
+        .map(|argv| LaneRun {
+            argv,
+            stdin: Vec::new(),
+        })
+        .chain(gate.lane_runs(&scratch.path));
+    let mut every = BTreeSet::new();
+    let mut selftest = BTreeSet::new();
+    let mut uncovered = Vec::new();
+    let mut longest = (std::time::Duration::ZERO, String::new());
+    let mut count = 0;
+    let mut exits = Vec::new();
+    let mut red = Vec::new();
+    for run in runs {
+        let argv = run.argv.clone();
+        let traced = wz_corpus::hold::within(limit, move || {
+            let cx = Context::new(this_repository()).fed(run.stdin);
+            let (report, reads) = traced_main(gate, &cx, &run.argv);
+            (report.code, reads, failed_lines(&report))
+        });
+        let ((code, reads, failed), took) = match traced {
+            Ok(done) => done,
+            Err(took) => wz_corpus::hold::failed(
+                HOLD,
+                gate.name(),
+                &format!(
+                    "the run `{}` was still going after {:.1}s, past the limit of {:?} of one run \
+                     (HOLD_RUN_LIMIT); it is left running",
+                    argv.join(" "),
+                    took.as_secs_f64(),
+                    limit
+                ),
+            ),
+        };
+        count += 1;
+        exits.push(format!("`{}` {code}", argv.join(" ")));
+        if code != 0 {
+            red.push(format!("`{}` exited {code}:\n{failed}", argv.join(" ")));
+        }
+        if took >= longest.0 {
+            longest = (took, argv.join(" "));
+        }
+        for (declared, which) in [
+            (gate.reads(), "READS"),
+            (declared_reads(gate, &argv), "SELFTEST_READS"),
+        ] {
+            let Some(declared) = declared else { continue };
+            uncovered.extend(
+                reads
+                    .iter()
+                    .filter(|read| !declared.covers(read))
+                    .map(|read| format!("{} read {read} outside its {which}", argv.join(" "))),
+            );
+        }
+        if selftest_alone(&argv) {
+            selftest.extend(reads.iter().cloned());
+        }
+        every.extend(reads);
+    }
+    uncovered.sort();
+    uncovered.dedup();
+    let name = gate.name();
+    wz_corpus::hold::note(&format!(
+        "{HOLD} hold {name}: {count} run(s), the longest `{}` {:.1}s of a limit of {:?}; exits {}",
+        longest.1,
+        longest.0.as_secs_f64(),
+        limit,
+        exits.join(", ")
+    ));
+    if gate.reads().is_none() {
+        wz_corpus::hold::failed(
+            HOLD,
+            name,
+            &format!(
+                "declares no READS; what its runs over this repository read:\n{}",
+                covering(&every)
+            ),
+        );
+    }
+    let mut found = Vec::new();
+    if !red.is_empty() {
+        found.push(format!(
+            "{} of its {count} run(s) over this repository did not pass, which the lane running \
+             each fails on:\n{}",
+            red.len(),
+            red.join("\n")
+        ));
+    }
+    if !uncovered.is_empty() {
+        found.push(format!(
+            "runs over this repository read outside what its port declares:\n{}\n\
+             what covers every form (READS):\n{}\n\
+             what covers the selftest alone (SELFTEST_READS):\n{}",
+            uncovered.join("\n"),
+            covering(&every),
+            covering(&selftest).replacen("const READS", "const SELFTEST_READS", 1)
+        ));
+    }
+    if !found.is_empty() {
+        wz_corpus::hold::failed(HOLD, name, &found.join("\n"));
+    }
+}
+
+/// The tool a hold over this repository names in what it finds (`wz_corpus::hold::finding`).
+#[cfg(test)]
+const HOLD: &str = "wz-verify";
 
 /// A site a gate allows: a file pattern (`fnmatch`), the innermost item (`*` for any) and the
 /// reason.
@@ -294,8 +766,43 @@ pub fn list_holds(corpus: &Corpus, kind: &str, sites: &[Site]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{list_findings, Context, Gate, Report, Site};
+    use super::{
+        declared_reads, failed_lines, held_main, hold_within, list_findings, prog, Context, Gate,
+        Origin, Reads, Report, Site, FAILED_LINES, SELFTEST,
+    };
     use std::path::PathBuf;
+    use wz_corpus::Read;
+
+    /// Red if a hold of a run that did not pass leaves out the lines that say why, or writes more
+    /// than its bound of them.
+    #[test]
+    fn a_failed_runs_hold_writes_from_its_first_fail_line_or_its_last_lines() {
+        let report = Report {
+            stdout: "  counted 3\n  FAIL one\n  - the first\n".to_string(),
+            stderr: "  FAIL two\n".to_string(),
+            code: 1,
+        };
+        assert_eq!(
+            failed_lines(&report),
+            "  FAIL one\n  - the first\n  FAIL two"
+        );
+        let long = Report {
+            stdout: format!("FAIL\n{}", "  - more\n".repeat(FAILED_LINES * 2)),
+            stderr: String::new(),
+            code: 1,
+        };
+        assert_eq!(failed_lines(&long).lines().count(), FAILED_LINES);
+        let quiet = Report {
+            stdout: (0..FAILED_LINES + 5)
+                .map(|n| format!("line {n}\n"))
+                .collect(),
+            stderr: String::new(),
+            code: 2,
+        };
+        let shown = failed_lines(&quiet);
+        assert_eq!(shown.lines().count(), FAILED_LINES);
+        assert!(shown.ends_with(&format!("line {}", FAILED_LINES + 4)));
+    }
 
     /// A gate whose every mode says which it is.
     struct Probe {
@@ -303,8 +810,8 @@ mod tests {
     }
 
     impl Gate for Probe {
-        fn python(&self) -> &'static str {
-            "scripts/lib/probe_gate.py"
+        fn origin(&self) -> Origin {
+            Origin::Script("scripts/lib/probe_gate.py")
         }
 
         fn lists(&self) -> bool {
@@ -336,11 +843,311 @@ mod tests {
         Probe { lists }.main(&cx, &argv)
     }
 
+    /// A gate that reads what it is told to in each mode, under the declarations it is given:
+    /// its selftest's apart where `narrowed` is one.
+    struct Reader {
+        reads: Option<Reads>,
+        narrowed: Option<Reads>,
+        reading: Vec<Read>,
+    }
+
+    impl Gate for Reader {
+        fn origin(&self) -> Origin {
+            Origin::Script("scripts/lib/reader_gate.py")
+        }
+
+        fn reads(&self) -> Option<Reads> {
+            self.reads
+        }
+
+        fn selftest_reads(&self) -> Option<Reads> {
+            self.narrowed.or_else(|| self.reads())
+        }
+
+        fn check(&self, cx: &Context) -> Report {
+            for read in &self.reading {
+                cx.tracer().record(read.clone());
+            }
+            let mut report = Report::default();
+            report.out("checked");
+            report
+        }
+
+        fn selftest(&self, cx: &Context) -> Report {
+            for read in &self.reading {
+                cx.tracer().record(read.clone());
+            }
+            Report::default()
+        }
+    }
+
+    const DECLARED: Reads = Reads {
+        graph: false,
+        paths: &["crates/a", "docs/x.md"],
+        env: &["WZ_X"],
+        outside: &["the upstream checkout"],
+    };
+
+    #[test]
+    fn a_declaration_covers_what_is_at_or_under_its_paths_and_what_it_names() {
+        let covered = |read: Read| DECLARED.covers(&read);
+        assert!(covered(Read::Path("crates/a".into())));
+        assert!(covered(Read::Path("crates/a/src/lib.rs".into())));
+        assert!(covered(Read::Listing("crates/a/src".into())));
+        assert!(covered(Read::Path("docs/x.md".into())));
+        assert!(covered(Read::Env("WZ_X".into())));
+        assert!(covered(Read::Outside("the upstream checkout".into())));
+        // Red when a sibling sharing a declared path's prefix, a parent's listing, or anything
+        // the declaration does not name counts as covered.
+        assert!(!covered(Read::Path("crates/ab/src/lib.rs".into())));
+        assert!(!covered(Read::Path("docs/x.md.orig".into())));
+        assert!(!covered(Read::Listing("crates".into())));
+        assert!(!covered(Read::Listing(String::new())));
+        assert!(!covered(Read::Graph("crates".into())));
+        assert!(!covered(Read::Env("HOME".into())));
+        assert!(!covered(Read::Outside("the working directory".into())));
+        let whole = Reads {
+            graph: true,
+            paths: &[""],
+            env: &[],
+            outside: &[],
+        };
+        assert!(whole.covers(&Read::Listing(String::new())));
+        assert!(whole.covers(&Read::Path("any/where".into())));
+        assert!(whole.covers(&Read::Graph(String::new())));
+    }
+
+    #[test]
+    fn a_run_reading_outside_its_reads_fails_with_one_line_for_each_read() {
+        let cx = Context::new(PathBuf::from("/nonexistent"));
+        let argv = ["--check".to_string()];
+        let gate = Reader {
+            reads: Some(DECLARED),
+            narrowed: None,
+            reading: vec![
+                Read::Path("crates/a/src/lib.rs".into()),
+                Read::Path("crates/b/src/lib.rs".into()),
+                Read::Env("HOME".into()),
+                Read::Env("WZ_X".into()),
+            ],
+        };
+        let held = held_main(&gate, &cx, &argv);
+        assert_eq!(held.stdout, "checked\n");
+        assert_eq!(
+            held.stderr,
+            "gate reader_gate read crates/b/src/lib.rs outside its READS\n\
+             gate reader_gate read $HOME outside its READS\n"
+        );
+        assert_eq!(held.code, 1);
+        // Red when what the run read is held to nothing once the declaration covers it, or when
+        // a gate that declares nothing is held at all.
+        let covered = Reader {
+            reads: Some(DECLARED),
+            narrowed: None,
+            reading: vec![Read::Path("crates/a/src/lib.rs".into())],
+        };
+        let undeclared = Reader {
+            reads: None,
+            narrowed: None,
+            reading: vec![Read::Env("HOME".into())],
+        };
+        for gate in [covered, undeclared] {
+            let held = held_main(&gate, &cx, &argv);
+            assert_eq!((held.code, held.stderr.as_str()), (0, ""));
+        }
+        // Red when where the tree is goes unrecorded: a run that prints it prints what no
+        // digest of the tree holds.
+        cx.tracer().begin();
+        let _ = cx.root();
+        let got: Vec<Read> = cx.tracer().end().into_iter().collect();
+        assert_eq!(got, [Read::Outside(wz_corpus::trace::LOCATION.into())]);
+    }
+
+    #[test]
+    fn a_selftest_alone_is_held_to_its_own_declaration_and_every_other_run_to_reads() {
+        let cx = Context::new(PathBuf::from("/nonexistent"));
+        let argv =
+            |words: &[&str]| -> Vec<String> { words.iter().map(|w| w.to_string()).collect() };
+        let narrowed = Reads {
+            graph: false,
+            paths: &["docs/x.md"],
+            env: &[],
+            outside: &[],
+        };
+        let gate = Reader {
+            reads: Some(DECLARED),
+            narrowed: Some(narrowed),
+            reading: vec![Read::Path("crates/a/src/lib.rs".into())],
+        };
+        let selftest = held_main(&gate, &cx, &argv(&[SELFTEST]));
+        // Red when the selftest alone is held to READS: its key would hold every file the check
+        // reads.
+        assert_eq!(
+            (selftest.code, selftest.stderr.as_str()),
+            (
+                1,
+                "gate reader_gate read crates/a/src/lib.rs outside its SELFTEST_READS\n"
+            )
+        );
+        // Red when a run with more words than the selftest's is held to the selftest's
+        // declaration: `--selftest --check` may run anything.
+        for other in [&["--check"][..], &[SELFTEST, "--check"][..]] {
+            let held = held_main(&gate, &cx, &argv(other));
+            assert_eq!((held.code, held.stderr.as_str()), (0, ""), "{other:?}");
+            assert_eq!(declared_reads(&gate, &argv(other)), Some(DECLARED));
+        }
+        assert_eq!(declared_reads(&gate, &argv(&[SELFTEST])), Some(narrowed));
+        // Red when a port that declares no selftest of its own has its selftest held to nothing.
+        let plain = Reader {
+            reads: Some(DECLARED),
+            narrowed: None,
+            reading: Vec::new(),
+        };
+        assert_eq!(declared_reads(&plain, &argv(&[SELFTEST])), Some(DECLARED));
+    }
+
+    /// A gate whose every run naps for `nap` and reads nothing; its check exits `check`, its
+    /// selftest `selftest`.
+    struct Napper {
+        nap: std::time::Duration,
+        check: u8,
+        selftest: u8,
+    }
+
+    impl Gate for Napper {
+        fn origin(&self) -> Origin {
+            Origin::Script("scripts/lib/napping_gate.py")
+        }
+
+        fn reads(&self) -> Option<Reads> {
+            Some(Reads {
+                graph: false,
+                paths: &[],
+                env: &[],
+                outside: &[],
+            })
+        }
+
+        fn check(&self, _cx: &Context) -> Report {
+            std::thread::sleep(self.nap);
+            let mut report = Report {
+                code: self.check,
+                ..Report::default()
+            };
+            if self.check != 0 {
+                report.err("napping-gate: FAIL -- the tree holds what the gate refuses");
+            }
+            report
+        }
+
+        fn selftest(&self, _cx: &Context) -> Report {
+            Report {
+                code: self.selftest,
+                ..Report::default()
+            }
+        }
+    }
+
+    /// The finding of a hold that failed.
+    fn hold_finding(gate: &'static Napper, limit: std::time::Duration) -> String {
+        std::panic::catch_unwind(|| hold_within(gate, limit))
+            .expect_err("the hold fails")
+            .downcast::<String>()
+            .map(|text| *text)
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_hold_fails_on_a_run_that_does_not_pass_and_names_it() {
+        use std::time::Duration;
+        static RED_CHECK: Napper = Napper {
+            nap: Duration::ZERO,
+            check: 1,
+            selftest: 0,
+        };
+        static NO_VERDICT: Napper = Napper {
+            nap: Duration::ZERO,
+            check: 0,
+            selftest: 2,
+        };
+        // Red when a check that exits 1 over this repository leaves its hold green, or fails it
+        // without the run, its exit code and what the gate printed.
+        let finding = hold_finding(&RED_CHECK, Duration::from_secs(60));
+        assert!(
+            finding
+                .starts_with("napping_gate: 1 of its 2 run(s) over this repository did not pass")
+                && finding.contains("`--check` exited 1:\nnapping-gate: FAIL -- the tree holds"),
+            "{finding}"
+        );
+        // Red when a run that gives no verdict (exit 2) is taken for a pass.
+        let finding = hold_finding(&NO_VERDICT, Duration::from_secs(60));
+        assert!(finding.contains("`--selftest` exited 2"), "{finding}");
+    }
+
+    #[test]
+    fn a_hold_fails_on_a_run_past_its_limit_and_names_it() {
+        use std::time::Duration;
+        static SLOW: Napper = Napper {
+            nap: Duration::from_secs(3),
+            check: 0,
+            selftest: 0,
+        };
+        static QUICK: Napper = Napper {
+            nap: Duration::ZERO,
+            check: 0,
+            selftest: 0,
+        };
+        let finding = hold_finding(&SLOW, Duration::from_millis(300));
+        // Red when a run past the limit holds the hold until it ends, or fails it without naming
+        // the gate, the run and the limit.
+        assert!(
+            finding.starts_with("napping_gate: the run `--check` was still going after 0.")
+                && finding.contains("past the limit of 300ms of one run"),
+            "{finding}"
+        );
+        // Red when a run within its limit fails the hold.
+        hold_within(&QUICK, Duration::from_secs(60));
+    }
+
     #[test]
     fn a_gate_is_named_by_its_python_module() {
         assert_eq!(Probe { lists: false }.name(), "probe_gate");
-        assert_eq!(super::prog(&Probe { lists: false }), "probe_gate.py");
+        assert_eq!(prog(&Probe { lists: false }), "probe_gate.py");
         assert_eq!(Probe { lists: false }.check_args(), ["--check"]);
+    }
+
+    /// A gate whose script is retired.
+    struct RetiredProbe;
+
+    impl Gate for RetiredProbe {
+        fn origin(&self) -> Origin {
+            Origin::Retired("wz-verify retired_gate")
+        }
+
+        fn check(&self, _cx: &Context) -> Report {
+            Report::default()
+        }
+
+        fn selftest(&self, _cx: &Context) -> Report {
+            Report::default()
+        }
+    }
+
+    #[test]
+    fn a_retired_gate_is_named_by_its_module_and_runs_as_its_command() {
+        // Red if a retired gate's usage names the script it replaced, or its name keeps the
+        // command's word.
+        assert_eq!(RetiredProbe.name(), "retired_gate");
+        assert_eq!(prog(&RetiredProbe), "wz-verify retired_gate");
+        let usage = RetiredProbe.main(&Context::new(PathBuf::from("/nonexistent")), &[]);
+        assert_eq!(usage.code, 2);
+        assert!(
+            usage
+                .stderr
+                .starts_with("usage: wz-verify retired_gate [-h] [--check] [--selftest]\n"),
+            "{}",
+            usage.stderr
+        );
     }
 
     #[test]
@@ -438,5 +1245,22 @@ mod tests {
         assert_eq!(paths, ["README", "scripts/run-ci.sh"]);
         assert_eq!(corpus.text("scripts/run-ci.sh").unwrap(), Some("echo\n"));
         assert!(Context::new(dir.path.join("absent")).corpus().is_err());
+    }
+
+    #[test]
+    fn a_context_over_another_tree_records_its_reads_as_that_tree() {
+        let dir = wz_corpus::scratch::TempDir::new("wz-verify-elsewhere-").expect("a directory");
+        std::fs::write(dir.path.join("a.txt"), "a\n").expect("write");
+        let cx = Context::new(PathBuf::from("/nonexistent"));
+        cx.tracer().begin();
+        let other = cx.elsewhere(dir.path.clone(), "the tree --root names");
+        let corpus = other
+            .corpus()
+            .expect("a directory git does not hold is read");
+        assert_eq!(corpus.text("a.txt").unwrap(), Some("a\n"));
+        let _ = other.root();
+        let _ = other.tracer().var("WZ_TRACE_UNSET_FOR_A_TEST");
+        let got: Vec<String> = cx.tracer().end().iter().map(ToString::to_string).collect();
+        assert_eq!(got, ["$WZ_TRACE_UNSET_FOR_A_TEST", "the tree --root names"]);
     }
 }

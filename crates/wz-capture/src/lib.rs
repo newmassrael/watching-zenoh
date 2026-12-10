@@ -328,6 +328,9 @@ pub mod control;
 // What a flow's IP headers and frames said, per direction, taken at ingest
 // beside the other per-flow facts and as ungated.
 pub mod ip_facts;
+// A packet's instant as its capture clock knows it: a tick of a stated
+// resolution, compared with a written instant without rounding.
+pub mod capture_time;
 // What a TCP flow's connection did under its session, taken at ingest the same
 // way.
 pub mod dns;
@@ -412,6 +415,8 @@ mod selector_row_tests;
 // the dissection feature renders them.
 #[cfg(test)]
 mod selector_iface_tests;
+#[cfg(test)]
+mod selector_time_tests;
 // The selector a field document's node offers: the sentence that filters by,
 // adds or excludes the field it shows, written by the grammar that reads it.
 // Ungated with [`filter`]: in a build without `dissect` no path is declared and
@@ -2179,6 +2184,7 @@ impl DatagramDissection {
         for stream in &mut self.quic_streams {
             went.absorb(stream.release_before_packet(packet, census));
         }
+        self.ingest.release_interfaces_before(packet as u64);
         went
     }
 
@@ -2469,8 +2475,9 @@ pub struct DissectionMemory {
     pub tls_records: usize,
     /// The scouting lists: their rows and their logged payloads.
     pub scouting: usize,
-    /// Per-packet records outside any list: the packets skipped, and the serial
-    /// line's frames and envelopes.
+    /// Per-packet records outside any list: the packets skipped, the serial
+    /// line's frames and envelopes, and the interfaces each flow direction's
+    /// packets were read off.
     pub packets: usize,
 }
 
@@ -2500,6 +2507,7 @@ impl FlowDissection {
     /// Add what this flow holds to `into`.
     fn add_memory(&self, into: &mut DissectionMemory) {
         into.lists = into.lists.plus(&self.frames.memory());
+        into.packets += self.ingest.ip_facts().allocated_bytes();
         for assembler in [&self.low_to_high, &self.high_to_low] {
             let stream = assembler.memory();
             into.stream_kept += stream.kept;
@@ -2520,12 +2528,30 @@ impl FlowDissection {
 }
 
 impl DatagramDissection {
+    /// The earliest capture instant a message this flow has not read yet can
+    /// still be stamped with, or `None` when there is none.
+    ///
+    /// A datagram is read whole as it arrives, so what is left to read is the
+    /// recovered QUIC streams' unframed tails, and those messages are stamped
+    /// by their observer's clock, which is what each answers by.
+    fn earliest_unread_ns(&self) -> Option<u64> {
+        self.quic_streams
+            .iter()
+            .filter(|stream| {
+                stream.session.buffered(Direction::A) > 0
+                    || stream.session.buffered(Direction::B) > 0
+            })
+            .filter_map(|stream| stream.session.observed_at_nanos())
+            .min()
+    }
+
     /// Add what this flow holds to `into`.
     fn add_memory(&self, into: &mut DissectionMemory) {
         into.lists = into
             .lists
             .plus(&self.frames.memory())
             .plus(&self.quic_datagrams.memory());
+        into.packets += self.ingest.ip_facts().allocated_bytes();
         into.scouting += self.scouting.memory();
         for stream in &self.quic_streams {
             into.lists = into.lists.plus(&stream.frames.memory());
@@ -2556,7 +2582,7 @@ impl Dissection {
             flow.add_memory(&mut memory);
         }
         memory.lists = memory.lists.plus(&self.serial_frames.memory());
-        memory.packets = wz_session_core::heap_account::vec_bytes(&self.skipped)
+        memory.packets += wz_session_core::heap_account::vec_bytes(&self.skipped)
             + wz_session_core::heap_account::vec_bytes(&self.serial_pending)
             + self.serial_origins.allocated_bytes();
         memory
@@ -3508,6 +3534,54 @@ impl FlowDissection {
         })
     }
 
+    /// The earliest capture instant a message this flow has not read yet can
+    /// still be stamped with, over both directions, or `None` when no byte the
+    /// flow holds is still to be read into a message.
+    ///
+    /// Each framing says where in a direction's stream its unread bytes begin:
+    /// the bytes held while the flow is undecided, the tail the observer has not
+    /// framed, the message a WebSocket deframer is assembling, the TLS record
+    /// not yet complete. A decrypted flow's observer frames plaintext, whose
+    /// messages are stamped by the records it came out of, so what it holds
+    /// unframed answers by those records' instants. A record kept because no
+    /// key opened it is not counted: it is read only if a key arrives, and the
+    /// message it opens into is stamped with its own packet's instant whenever
+    /// that is.
+    fn earliest_unread_ns(&self) -> Option<u64> {
+        let clock = self.session.observed_at_nanos();
+        let mut earliest: Option<u64> = None;
+        let mut offer = |at: Option<u64>| {
+            if let Some(at) = at {
+                earliest = Some(earliest.map_or(at, |seen| seen.min(at)));
+            }
+        };
+        for direction in [Direction::A, Direction::B] {
+            let side = dir_index(direction);
+            let assembler = self.assembler(direction);
+            let end = assembler.len();
+            let from = match &self.framing {
+                Framing::Undecided | Framing::OpeningLost => {
+                    end.saturating_sub(self.held[side].len())
+                }
+                Framing::Stream => end.saturating_sub(self.session.buffered(direction)),
+                Framing::WebSocket { a, b } => match direction {
+                    Direction::A => a.unread_from(),
+                    Direction::B => b.unread_from(),
+                },
+                Framing::Encrypted(state) => {
+                    if self.session.buffered(direction) > 0 {
+                        for at in &state.opened_records[side].instants {
+                            offer(at.or(clock));
+                        }
+                    }
+                    state.partial_record_from(side).unwrap_or(end)
+                }
+            };
+            offer(assembler.earliest_unread_instant(from, clock));
+        }
+        earliest
+    }
+
     /// Release the bytes of `direction`'s stream before absolute `offset`,
     /// keeping whole first every message that would be read again from them.
     /// Returns how many bytes went.
@@ -3861,6 +3935,12 @@ impl FlowDissection {
         if released > 0 {
             went.absorb(self.release_stream_behind_held_messages());
         }
+        // The message now oldest can have come in a packet before the bound
+        // (a segment captured ahead of its predecessor), and keeps its interface.
+        let kept = self
+            .oldest_message_packet()
+            .map_or(packet, |first| first.min(packet));
+        self.ingest.release_interfaces_before(kept as u64);
         went
     }
 
@@ -5763,6 +5843,8 @@ mod message_list_census {
             // The container the flows' bytes are read from, not a list.
             lent: _,
             capture_origin_ms: _,
+            // An instant, not a list.
+            newest_ns: _,
             abandoned_chains: _,
             // The census OF discarded messages, which is the opposite of a list
             // a plane should walk: these are gone.
@@ -7122,6 +7204,11 @@ pub struct Dissection {
     /// first 200 packets are someone else's traffic did not start at record
     /// one.
     capture_origin_ms: Option<u64>,
+    /// The latest capture instant this dissection was shown, in nanoseconds,
+    /// over every packet whatever it decoded to: what [`Self::settled_ns`]
+    /// answers when nothing is still being read. The maximum and not the last
+    /// one handed in, so the answer never moves back.
+    newest_ns: Option<u64>,
     /// R311y655 (§1.1f) — chains still OPEN when the caller said the capture
     /// had ended, abandoned by [`Self::finish`].
     ///
@@ -7272,6 +7359,7 @@ impl Default for Dissection {
             keep: Keep::Entries,
             lent: None,
             capture_origin_ms: None,
+            newest_ns: None,
             abandoned_chains: 0,
             dropped_frames: DroppedFrameCensus::default(),
             released: ContainersReleased::default(),
@@ -7547,7 +7635,13 @@ impl Dissection {
     /// `interface_id` is the interface the piece arrived on, which a skip found
     /// after reassembly is attributed to: the piece that completed the datagram
     /// is the packet the skip names.
-    fn push_fragment(&mut self, piece: link::IpFragment, interface_id: u32, ts_nanos: Option<u64>) {
+    fn push_fragment(
+        &mut self,
+        piece: link::IpFragment,
+        read_off: ip_facts::PacketInterface,
+        ts_nanos: Option<u64>,
+    ) {
+        let interface_id = read_off.id;
         // R311y863 — a LOOP, because completing one datagram can yield a piece
         // of ANOTHER. A reassembled carrier is walked into by
         // `transport_from_ip`, and what it finds inside may itself be a
@@ -7622,14 +7716,14 @@ impl Dissection {
                     // Reassembled from pieces: no one packet holds the payload,
                     // and no one IP header speaks for it.
                     d.ip.reassembled = true;
-                    d.ip.interface = Some(interface_id);
+                    d.ip.interface = Some(read_off);
                     self.push_datagram(d, ts_nanos, DatagramLink::Udp, None);
                     return;
                 }
                 Ok(Transport::Tcp(mut s)) => {
                     // Reassembled from pieces: no one packet holds the payload.
                     s.ip.reassembled = true;
-                    s.ip.interface = Some(interface_id);
+                    s.ip.interface = Some(read_off);
                     self.push_segment(s, ts_nanos, tcp::PayloadAt::Here);
                     return;
                 }
@@ -7882,6 +7976,46 @@ impl Dissection {
     /// instead of being applied inside the planes.
     pub fn capture_origin_ms(&self) -> Option<u64> {
         self.capture_origin_ms
+    }
+
+    /// The instant, in nanoseconds, before which this dissection will decode
+    /// no further message: the earliest instant among the bytes it holds and
+    /// has not read into a message yet, which no message decoded from them can
+    /// be stamped before ([`wz_session_core::passive::PassiveFrame::observed_at_ns`]),
+    /// or the latest instant it was shown when nothing is left to read. `None`
+    /// until a packet carried an instant.
+    ///
+    /// Bytes still to be read are the tail of a message being assembled across
+    /// packets, segments held ahead of a hole, and what each flow's framing
+    /// holds back, which each flow answers for itself. Every
+    /// message that began before the instant has been decoded already, so a
+    /// reader ordering messages by time may place every one before it.
+    ///
+    /// It holds for packets fed in the order of their instants, each with one.
+    /// A packet with none is stamped by its flow's clock, which can stand
+    /// before the instant if another flow moved since; an earlier packet fed
+    /// late is stamped by itself. Records opened by a key that arrives later
+    /// are stamped by their packets too.
+    pub fn settled_ns(&self) -> Option<u64> {
+        let newest = self.newest_ns?;
+        // The serial line's messages are stamped by its observer's clock, which
+        // stands for every one still to come off the line.
+        let serial = self
+            .serial
+            .as_ref()
+            .and_then(|_| self.serial_session.observed_at_nanos());
+        let unread = self
+            .flows
+            .iter()
+            .filter_map(FlowDissection::earliest_unread_ns)
+            .chain(
+                self.datagram_flows
+                    .iter()
+                    .filter_map(DatagramDissection::earliest_unread_ns),
+            )
+            .chain(serial)
+            .min();
+        Some(unread.map_or(newest, |at| at.min(newest)))
     }
 
     pub fn limits(&self) -> DissectionLimits {
@@ -8189,19 +8323,16 @@ impl Dissection {
     }
 
     /// The capture interfaces each list's flow was read off, direction `A`
-    /// then `B` ([`filter::DirectionInterfaces`]), one per list of
-    /// [`Self::message_lists_with_origin`] and in its order, as the flows hold
-    /// them now: what a selector's `iface` term reads. The serial line's list
-    /// is `None`: its directions are told apart by interface, and no interface
-    /// is kept for it as a flow's are.
-    pub(crate) fn list_interfaces(&self) -> Vec<Option<[filter::DirectionInterfaces; 2]>> {
-        let of = |facts: &ip_facts::FlowFacts| {
-            let [a, b] = facts.halves();
-            [
-                filter::DirectionInterfaces::of(&a.interfaces),
-                filter::DirectionInterfaces::of(&b.interfaces),
-            ]
-        };
+    /// then `B`, packet by packet ([`ip_facts::InterfaceRuns`]), one per list
+    /// of [`Self::message_lists_with_origin`] and in its order, as the flows
+    /// hold them now: what a selector's `iface` term reads, by the packet a
+    /// row's first byte came in. The serial line's list is `None`: its
+    /// directions are told apart by interface, and no interface is kept for it
+    /// as a flow's are.
+    pub(crate) fn list_interfaces(
+        &self,
+    ) -> Vec<Option<alloc::sync::Arc<[ip_facts::InterfaceRuns; 2]>>> {
+        let of = |facts: &ip_facts::FlowFacts| alloc::sync::Arc::new(facts.read_off().clone());
         self.per_list(
             |f| of(f.ingest.ip_facts()),
             |d| of(d.ingest.ip_facts()),
@@ -9705,10 +9836,14 @@ impl Dissection {
         ts_millis: Option<u64>,
         bytes: &[u8],
     ) {
-        self.push_packet_on_nanos(
+        self.push_packet_read_off(
             link_type,
             packet_index,
-            interface_id,
+            ip_facts::PacketInterface {
+                section: 0,
+                id: interface_id,
+                resolution: capture_time::TsResolution::MILLIS,
+            },
             ts_millis.map(|ms| ms.saturating_mul(NANOS_PER_MILLI)),
             bytes,
         )
@@ -9724,7 +9859,34 @@ impl Dissection {
         ts_nanos: Option<u64>,
         bytes: &[u8],
     ) {
-        self.push_packet_located(link_type, packet_index, interface_id, ts_nanos, bytes, None)
+        self.push_packet_read_off(
+            link_type,
+            packet_index,
+            ip_facts::PacketInterface {
+                section: 0,
+                id: interface_id,
+                resolution: capture_time::TsResolution::NANOS,
+            },
+            ts_nanos,
+            bytes,
+        )
+    }
+
+    /// [`Self::push_packet_on_nanos`] for a source that names the interface
+    /// as a capture container does: its section, its id within it, and the
+    /// resolution of the clock that stamped the packet there. `ts_nanos` is
+    /// that clock's tick in nanoseconds, rounded down. The interface is what a
+    /// row's `first_byte` names and a selector's `iface` term reads, and the
+    /// resolution what its `time` term compares at.
+    pub fn push_packet_read_off(
+        &mut self,
+        link_type: u32,
+        packet_index: usize,
+        read_off: ip_facts::PacketInterface,
+        ts_nanos: Option<u64>,
+        bytes: &[u8],
+    ) {
+        self.push_packet_located(link_type, packet_index, read_off, ts_nanos, bytes, None)
     }
 
     /// [`Self::push_packet_on_nanos`], with where `bytes` sits in the capture
@@ -9735,7 +9897,7 @@ impl Dissection {
         &mut self,
         link_type: u32,
         packet_index: usize,
-        interface_id: u32,
+        read_off: ip_facts::PacketInterface,
         ts_nanos: Option<u64>,
         bytes: &[u8],
         in_container: Option<usize>,
@@ -9760,13 +9922,13 @@ impl Dissection {
         // `serial`'s `declaring_a_readable_link_type_as_serial_takes_its_\
         // decapsulation_away` is what holds this order down.
         if self.declared_serial_linktypes.contains(&link_type) {
-            self.push_serial(interface_id, packet_index, ts_nanos, bytes);
+            self.push_serial(read_off.id, packet_index, ts_nanos, bytes);
             return;
         }
         self.push_packet_inner(
             link_type,
             packet_index,
-            interface_id,
+            read_off,
             ts_nanos,
             bytes,
             in_container,
@@ -9895,7 +10057,7 @@ impl Dissection {
         &mut self,
         link_type: u32,
         packet_index: usize,
-        interface_id: u32,
+        read_off: ip_facts::PacketInterface,
         ts_nanos: Option<u64>,
         bytes: &[u8],
         in_container: Option<usize>,
@@ -9916,6 +10078,9 @@ impl Dissection {
                 None => ts,
             });
         }
+        if let Some(ns) = ts_nanos {
+            self.newest_ns = Some(self.newest_ns.map_or(ns, |newest| newest.max(ns)));
+        }
         let mut segment = match link::decapsulate(link_type, packet_index, bytes) {
             Ok(Transport::Tcp(s)) => s,
             // R311y597 — raweth joins the datagram path rather than getting
@@ -9933,13 +10098,13 @@ impl Dissection {
             // rule downstream can read.
             Ok(Transport::Udp(mut d)) => {
                 let at = lent_place(in_container, bytes, d.payload);
-                d.ip.interface = Some(interface_id);
+                d.ip.interface = Some(read_off);
                 self.push_datagram(d, ts_nanos, DatagramLink::Udp, at);
                 return;
             }
             Ok(Transport::RawEth(mut d)) => {
                 let at = lent_place(in_container, bytes, d.payload);
-                d.ip.interface = Some(interface_id);
+                d.ip.interface = Some(read_off);
                 self.push_datagram(d, ts_nanos, DatagramLink::RawEth, at);
                 return;
             }
@@ -9957,7 +10122,7 @@ impl Dissection {
             // transport strip a whole datagram takes, so nothing downstream
             // learns that this one arrived in pieces.
             Ok(Transport::IpFragment(f)) => {
-                self.push_fragment(f, interface_id, ts_nanos);
+                self.push_fragment(f, read_off, ts_nanos);
                 return;
             }
             Err(reason) => {
@@ -9972,13 +10137,13 @@ impl Dissection {
                         }
                     }
                 }
-                self.note_skip(packet_index, interface_id, reason);
+                self.note_skip(packet_index, read_off.id, reason);
                 return;
             }
         };
         let at = lent_place(in_container, bytes, segment.payload)
             .map_or(tcp::PayloadAt::Here, tcp::PayloadAt::Container);
-        segment.ip.interface = Some(interface_id);
+        segment.ip.interface = Some(read_off);
         self.push_segment(segment, ts_nanos, at);
     }
 
@@ -10916,10 +11081,16 @@ impl Dissection {
         // Each packet under its own section's header: files joined end to end
         // may each declare another link type and timestamp unit.
         for packet in &file.packets {
-            out.push_packet_at_nanos(
+            let unit = file.timestamp_unit_of(packet);
+            out.push_packet_read_off(
                 file.link_type_of(packet),
                 packet.index,
-                Some(packet.ts_nanos(file.timestamp_unit_of(packet))),
+                ip_facts::PacketInterface {
+                    section: u32::try_from(packet.section).unwrap_or(u32::MAX),
+                    id: 0,
+                    resolution: unit.resolution(),
+                },
+                Some(packet.ts_nanos(unit)),
                 &packet.data,
             );
         }
@@ -10983,13 +11154,17 @@ impl Dissection {
         // still learns the capture was incomplete.
         out.capture_reported_drops = Some(file.reported_drops.clone());
         for packet in &file.packets {
-            // R311y720 — the INTERFACE travels with the packet. Only the serial
-            // path reads it, and it is the one fact in the file that stands in
-            // for which wire of a two-wire line the bytes came off.
-            out.push_packet_on_nanos(
+            // R311y720 — the INTERFACE travels with the packet: the one fact in
+            // the file that stands in for which wire of a two-wire line the
+            // bytes came off, and the one a row names its packet's tap by.
+            out.push_packet_read_off(
                 packet.link_type,
                 packet.index,
-                packet.interface_id,
+                ip_facts::PacketInterface {
+                    section: u32::try_from(packet.section).unwrap_or(u32::MAX),
+                    id: packet.interface_id,
+                    resolution: packet.ts_resolution,
+                },
                 file.ts_nanos(packet),
                 &packet.data,
             );
@@ -11431,7 +11606,7 @@ impl Dissection {
                         dissection.push_packet_located(
                             f.link_type,
                             f.index,
-                            f.interface_id,
+                            f.read_off(),
                             f.ts_nanos,
                             f.data,
                             located
@@ -11704,6 +11879,7 @@ impl CaptureCursor {
                                 section: p.section,
                                 interface_id: p.interface_id,
                                 link_type: p.link_type,
+                                ts_resolution: p.ts_resolution,
                                 ts_millis: p.ts_millis,
                                 ts_nanos: p.ts_nanos,
                                 flags: p.flags,
@@ -11743,6 +11919,7 @@ impl CaptureCursor {
                             section: p.section,
                             interface_id: 0,
                             link_type,
+                            ts_resolution: unit.resolution(),
                             ts_millis: Some(p.ts_millis(unit)),
                             ts_nanos: Some(p.ts_nanos(unit)),
                             // A classic record header has no flags word.
@@ -11786,6 +11963,9 @@ pub struct CapturedFrame<'a> {
     /// The `LINKTYPE_*` of the interface, which says what the first bytes of
     /// `data` are.
     pub link_type: u32,
+    /// The resolution of the clock that stamped the packet: the interface's
+    /// `if_tsresol` for a pcapng, the unit its magic names for a classic pcap.
+    pub ts_resolution: capture_time::TsResolution,
     /// The capture time in epoch milliseconds, or `None` for a pcapng block
     /// that carried no time.
     pub ts_millis: Option<u64>,
@@ -11807,6 +11987,17 @@ pub struct CapturedFrame<'a> {
     pub data: &'a [u8],
     /// The length the packet had on the wire.
     pub orig_len: u32,
+}
+
+impl CapturedFrame<'_> {
+    /// The interface the packet was read off, as a dissection keeps it.
+    pub fn read_off(&self) -> ip_facts::PacketInterface {
+        ip_facts::PacketInterface {
+            section: u32::try_from(self.section).unwrap_or(u32::MAX),
+            id: self.interface_id,
+            resolution: self.ts_resolution,
+        }
+    }
 }
 
 /// What [`CaptureCursor::walk`] hands its sink.

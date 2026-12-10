@@ -19,17 +19,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::Notify;
-use wz::runtime_tokio::session::QueryOptions;
 
 use super::get::DEFAULT_TIMEOUT_MS;
-use crate::sessions_driver::{Args, Ctx, KeyDef, KeyKind, Play, RoleDef};
+use crate::sessions_driver::port::{both_engines, DriverQuerier};
+use crate::sessions_driver::{Args, Ctx, DriverSession, KeyDef, KeyKind, RoleDef};
 
 /// How much longer than its timeout a closed loop waits for a question's final
 /// before it says the final was lost and asks again: the session ends a question
 /// at its timeout with a final of its own, so reaching this is a defect to see.
 const FINAL_MARGIN_MS: u64 = 1_000;
 
-pub(crate) static ROLE: RoleDef = RoleDef::played(
+pub(crate) static ROLE: RoleDef = RoleDef::played_by(
     "query",
     &[
         KeyDef::required("key", KeyKind::Keyexpr),
@@ -38,7 +38,7 @@ pub(crate) static ROLE: RoleDef = RoleDef::played(
         KeyDef::optional("count", KeyKind::Count),
         KeyDef::defaulted("timeout_ms", KeyKind::Millis, DEFAULT_TIMEOUT_MS),
     ],
-    play,
+    both_engines!(run),
 )
 .checked(check);
 
@@ -53,21 +53,19 @@ fn check(args: &Args) -> Vec<(&'static str, String)> {
     Vec::new()
 }
 
-fn play(ctx: Ctx) -> Play {
-    Box::pin(run(ctx))
-}
-
-async fn run(ctx: Ctx) {
+async fn run<S: DriverSession>(ctx: Ctx<S>) {
     let key = ctx.text("key");
     let period = ctx.int("period_ms").map(Duration::from_millis);
     let think = Duration::from_millis(ctx.int("think_ms").unwrap_or(0));
     let count = ctx.int("count");
     let timeout_ms = ctx.int("timeout_ms").unwrap_or(DEFAULT_TIMEOUT_MS);
-    let timeout = u32::try_from(timeout_ms).unwrap_or(u32::MAX);
-    let querier = ctx.session.declare_querier(
-        key.clone(),
-        QueryOptions::default().with_timeout_ms(timeout),
-    );
+    let querier = match ctx.session.querier(&key, timeout_ms) {
+        Ok(querier) => querier,
+        Err(e) => {
+            ctx.say.line(&format!("refused key={key}: {e}"));
+            return;
+        }
+    };
     ctx.say.line(&format!("declared key={key}"));
     let mut asked = 0u64;
     while count.is_none_or(|n| asked < n) {
@@ -75,16 +73,16 @@ async fn run(ctx: Ctx) {
         let (replies, finals) = (ctx.say.clone(), ctx.say.clone());
         let answered = Arc::new(Notify::new());
         let notify = Arc::clone(&answered);
-        let sent = querier.get(
+        let sent = querier.ask(
             move |reply| {
                 replies.line(&format!(
                     "reply key={} kind={:?} bytes={}",
-                    reply.keyexpr,
+                    reply.key,
                     reply.kind,
                     reply.payload.len()
                 ));
             },
-            move |_rid| {
+            move || {
                 finals.line(&format!("final n={n}"));
                 notify.notify_one();
             },

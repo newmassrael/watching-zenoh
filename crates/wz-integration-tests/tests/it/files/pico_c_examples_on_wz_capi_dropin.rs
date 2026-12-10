@@ -98,13 +98,12 @@ use std::time::Duration;
 use wz_integration_tests::bounded::{BoundedChild as _, BoundedOutput as _, BoundedStatus as _};
 use wz_integration_tests::common::{
     compile_pico_example_against_wz_capi, compile_pico_example_against_wz_capi_in,
-    devices_holding_group, graceful_terminate, project_root, read_captured,
-    run_query_until_answered, spawn_zenohd_multicast_scouting_on_any_interface,
-    spawn_zenohd_tcp_tls, spawn_zenohd_tls_dialer, wait_for_capture_alive, wait_for_exit,
-    wait_for_substring, wait_for_tcp_accept_alive, wz_capi_pico_beyond_preset,
-    zenoh_pico_cli_binary, zenoh_pico_include_dirs, zenoh_pico_include_dirs_single_threaded,
-    zenoh_pico_library_dir, zenohd_binary, ChildGuard, NetnsPair, PicoHeaderArm, PortReservation,
-    QueryAttempts,
+    devices_holding_group, graceful_terminate, read_captured, run_query_until_answered,
+    spawn_zenohd_multicast_scouting_on_any_interface, spawn_zenohd_tcp_tls,
+    spawn_zenohd_tls_dialer, wait_for_capture_alive, wait_for_exit, wait_for_substring,
+    wait_for_tcp_accept_alive, wz_capi_pico_beyond_preset, zenoh_pico_cli_binary,
+    zenoh_pico_include_dirs, zenoh_pico_include_dirs_single_threaded, zenoh_pico_library_dir,
+    zenohd_binary, ChildGuard, NetnsPair, PicoHeaderArm, PortReservation, QueryAttempts,
 };
 
 /// How many one-shot queries the declaration-propagation window may eat.
@@ -2616,9 +2615,7 @@ fn wildcard_subscriber_against_a_declared_publisher(
 /// compiler — is shared. That is what makes a diff of their OUTPUT a statement
 /// about the two libraries and nothing else.
 fn oracle_binary(example: &str, dir: &std::path::Path) -> std::path::PathBuf {
-    let root = project_root();
-    let src = root
-        .join("vendor/zenoh-pico/examples/unix/c11")
+    let src = wz_codegen_build::data_dir("vendor/zenoh-pico/examples/unix/c11")
         .join(format!("{example}.c"));
     // R311y536 — through the REGISTERED resolver, not a local `join`. Layer A4
     // reads a file's foreign class off the resolver functions it names, so a
@@ -3110,8 +3107,22 @@ fn pico_zscout_source_on_wz_capi_reports_every_zenohd_on_the_group() {
 // wz-proves: api-compat-pico wz->zenohd partial
 // wz-proves: scouting-active wz->zenohd partial
 #[test]
-#[ignore = "needs a network namespace and zenohd; run by run-ci Layer Z after probing for a namespace"]
+#[ignore = "builds a network namespace in a stack of its own, and needs zenohd; run by run-ci Layer Z"]
 fn pico_zscout_legs_hold_in_a_namespace_with_no_default_route_against_a_zenohd() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            pico_zscout_legs_hold_in_a_namespace_with_no_default_route_against_a_zenohd
+        ),
+        &[
+            wz_codegen_build::ZENOHD_FIXTURE,
+            wz_codegen_build::ZENOH_PICO_FIXTURE,
+            wz_integration_tests::common::PicoLibraryForm::stated().fixture(),
+        ],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     let netns = NetnsPair::up("scoutnoroute", "10.251.12.1/30", "10.251.12.2/30");
     let routes = netns.default_routes();
     assert!(
@@ -5087,7 +5098,7 @@ struct PicoExampleTlsFiles {
 fn pico_example_tls_files(dir: &std::path::Path) -> PicoExampleTlsFiles {
     use base64::{engine::general_purpose::STANDARD, Engine as _};
 
-    let path = project_root().join("vendor/zenoh-pico/examples/unix/c11/z_pub_tls.c");
+    let path = wz_codegen_build::data("vendor/zenoh-pico/examples/unix/c11/z_pub_tls.c");
     let source = std::fs::read_to_string(&path).unwrap_or_else(|e| {
         panic!(
             "{}: {e} (is vendor/zenoh-pico checked out?)",

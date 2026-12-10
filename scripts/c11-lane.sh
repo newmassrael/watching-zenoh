@@ -15,17 +15,23 @@
 # ran it (section 9 of that document). The structure is SCE's own C11 gate (SCE ADR
 # 0110, vendor/sce/scripts/gates/c11-mcu.sh) applied to wz's documents:
 #
-#   1. GENERATE. Every document under sources/ (codecs, algorithms, statecharts, buffer
-#      pools, event schemas, links, the feature model), with the standard documents
-#      they import, as ONE set: `sce-codegen orchestrate -l c11 --deploy
+#   1. GENERATE. Every document under sources/ but the statecharts (codecs, algorithms,
+#      buffer pools, event schemas, links, the feature model), with the standard
+#      documents they import, as ONE set: `sce-codegen orchestrate -l c11 --deploy
 #      deploy/codec_node.yaml`. One set because a node is built from one source set
 #      under one deployment: a deployment is a property of the set (SCE refuses
 #      `generate --with-imports --deploy` for that reason), its cross-document
 #      validators (links, reassembly) judge the set together, and C11 holds every list
-#      in an array of the capacity the deployment gives it. The generator refuses the
-#      whole set when it refuses one document, so a document deploy/c11/refusals.tsv
-#      declares refused by the generator is left out of the set and generated alone,
-#      with the same arguments, where it must be refused with the declared words.
+#      in an array of the capacity the deployment gives it. The statecharts are a second
+#      set, generated without the deployment: deploy/codec_node.yaml is the one statement
+#      of what the codec node places, and it places no machine (the node's generated
+#      code is the codec set, out/wz-codecs/node.rs), while a deployed set places each of
+#      its statecharts as `generate --deploy` places one, refusing one the deployment
+#      does not name. Both sets write into one directory, and no file may be written by
+#      both. The generator refuses a whole set when it refuses one document, so a
+#      document deploy/c11/refusals.tsv declares refused by the generator is left out of
+#      its set and generated alone, with that set's arguments, where it must be refused
+#      with the declared words.
 #   2. COMPILE. A unit with a translation unit of its own (`<unit>.c`, a statechart's
 #      machine) is compiled as SCE's own gate compiles a machine: that file, with SCE
 #      ADR 0110 D3's flags exactly (Cortex-M4, -ffreestanding -nostdlib -Werror); its
@@ -89,6 +95,7 @@ BUDGET="deploy/c11/footprint.tsv"
 REFUSALS="deploy/c11/refusals.tsv"
 OUT="$(wz_artifact_dir target/c11-lane)"
 GEN="$OUT/generated"
+CHARTS_GEN="$OUT/charts"
 OBJ="$OUT/obj"
 HOST="$OUT/host"
 REPORT="$OUT/report.md"
@@ -137,7 +144,7 @@ PATH_FLAGS=("-ffile-prefix-map=$ROOT/=" "-ffile-prefix-map=$WZ_ARTIFACTS/=")
 INCLUDES=(-I "$SCE/backends/c/runtime/include" -I "$SCE/backends/c/forge-runtime/include" -I "$GEN")
 
 rm -rf "$OUT"
-mkdir -p "$GEN" "$OBJ" "$HOST" "$OUT/refused"
+mkdir -p "$GEN" "$CHARTS_GEN" "$OBJ" "$HOST" "$OUT/refused"
 
 FAILURES=()
 MEASURED=()
@@ -178,36 +185,65 @@ generator_error() {
     sed -n 's|^[^ :]*\(:[0-9][0-9]*\)*: \(.*[Ee]rror: .*\)$|\2|p' "$1" | sed -n '1p'
 }
 
+# The statecharts among the documents given, one per line: the documents whose root states
+# `sce:kind="statechart"`.
+statecharts() {
+    python3 - "$@" <<'PY'
+import sys
+import xml.etree.ElementTree as ET
+for path in sys.argv[1:]:
+    if ET.parse(path).getroot().get("{http://sce.dev/ext}kind") == "statechart":
+        print(path)
+PY
+}
+
 # Generate the documents given as one set, with the standard documents they import, into
-# the directory $1, its standard error into the file $2. Returns the generator's status.
+# the directory $1, its standard error into the file $2, under the deployment $3 (none when
+# empty). Returns the generator's status.
 generate_set() {
-    local into="$1" errf="$2" doc
-    shift 2
+    local into="$1" errf="$2" deploy="$3" doc
+    shift 3
     local args=() standard=()
     mapfile -t standard < <(standard_imports "$@")
     for doc in "$@" "${standard[@]}"; do
         [[ -n "$doc" ]] && args+=(--document "$doc")
     done
+    if [[ -n "$deploy" ]]; then
+        args=(--deploy "$deploy" "${args[@]}")
+    fi
     sce_codegen_spawn "$CODEGEN" "$WZ_SCE_DIR" "$errf" \
-        orchestrate -l c11 --deploy "$DEPLOY" --input-root sources --output-dir "$into" "${args[@]}"
+        orchestrate -l c11 --input-root sources --output-dir "$into" "${args[@]}"
 }
 
 # ── 1. generate the set ─────────────────────────────────────────────────────────
 mapfile -t SOURCES < <(LC_ALL=C ls sources/*/*.scxml)
 (( ${#SOURCES[@]} > 0 )) || fail "no document under sources/"
-declare -A IS_SOURCE
+declare -A IS_SOURCE IS_CHART
+while IFS= read -r doc; do
+    [[ -n "$doc" ]] && IS_CHART["$doc"]=1
+done < <(statecharts "${SOURCES[@]}")
+# DOCUMENTS is every document generated, NODE_DOCUMENTS and CHART_DOCUMENTS its two sets.
 DOCUMENTS=()
+NODE_DOCUMENTS=()
+CHART_DOCUMENTS=()
 for doc in "${SOURCES[@]}"; do
     IS_SOURCE["$doc"]=1
+    deploy="$DEPLOY"
+    [[ -n "${IS_CHART[$doc]+x}" ]] && deploy=""
     if [[ "${REFUSED_WHERE[$doc]:-}" != generate ]]; then
         DOCUMENTS+=("$doc")
+        if [[ -n "$deploy" ]]; then
+            NODE_DOCUMENTS+=("$doc")
+        else
+            CHART_DOCUMENTS+=("$doc")
+        fi
         continue
     fi
-    # Declared refused by the generator: generated alone, with the arguments the set takes.
+    # Declared refused by the generator: generated alone, with the arguments its set takes.
     alone="$OUT/refused/$(basename "$doc" .scxml)"
     mkdir -p "$alone"
     rc=0
-    generate_set "$alone" "$alone.stderr" "$doc" >"$alone.stdout" || rc=$?
+    generate_set "$alone" "$alone.stderr" "$deploy" "$doc" >"$alone.stdout" || rc=$?
     case "$rc" in
         0)
             FAILURES+=("$doc: generates, and $REFUSALS still names it as refused by the generator; remove its row so it joins the set")
@@ -227,13 +263,28 @@ for doc in "${SOURCES[@]}"; do
             ;;
     esac
 done
-(( ${#DOCUMENTS[@]} > 0 )) || fail "every document under sources/ is declared refused"
+(( ${#NODE_DOCUMENTS[@]} > 0 )) || fail "every document under sources/ but the statecharts is declared refused"
 mapfile -t STANDARD < <(standard_imports "${DOCUMENTS[@]}")
 rc=0
-generate_set "$GEN" "$OUT/generate.stderr" "${DOCUMENTS[@]}" >"$OUT/generate.stdout" || rc=$?
+generate_set "$GEN" "$OUT/generate.stderr" "$DEPLOY" "${NODE_DOCUMENTS[@]}" >"$OUT/generate.stdout" || rc=$?
 if (( rc != 0 )); then
     cat "$OUT/generate.stderr" >&2
     fail "the C11 generation of the set exited $rc"
+fi
+if (( ${#CHART_DOCUMENTS[@]} > 0 )); then
+    rc=0
+    generate_set "$CHARTS_GEN" "$OUT/generate-charts.stderr" "" "${CHART_DOCUMENTS[@]}" \
+        >"$OUT/generate-charts.stdout" || rc=$?
+    if (( rc != 0 )); then
+        cat "$OUT/generate-charts.stderr" >&2
+        fail "the C11 generation of the statecharts exited $rc"
+    fi
+    for made in "$CHARTS_GEN"/*; do
+        [[ -e "$made" ]] || continue
+        [[ ! -e "$GEN/$(basename "$made")" ]] \
+            || fail "$(basename "$made") is written by both the node's set and the statecharts'"
+        cp "$made" "$GEN/"
+    done
 fi
 
 UNITS=()
@@ -319,8 +370,8 @@ first_error() {
     printf '# Layer Bc: the C11 emission of the SCE sources\n\n'
     printf -- '- Compiler: %s\n' "$GCC_VERSION"
     printf -- "- Flags: \`%s\`; a header-only unit adds \`%s\`\n" "${D3_FLAGS[*]}" "${KEEP_FLAGS[*]}"
-    printf -- "- Set: %d documents and %d standard document(s), deployment \`%s\`; %d document(s) left out as refused by the generator\n" \
-        "${#DOCUMENTS[@]}" "${#STANDARD[@]}" "$DEPLOY" "$(( ${#SOURCES[@]} - ${#DOCUMENTS[@]} ))"
+    printf -- "- Sets: %d documents under deployment \`%s\` and %d statechart(s) under none, with %d standard document(s); %d document(s) left out as refused by the generator\n" \
+        "${#NODE_DOCUMENTS[@]}" "$DEPLOY" "${#CHART_DOCUMENTS[@]}" "${#STANDARD[@]}" "$(( ${#SOURCES[@]} - ${#DOCUMENTS[@]} ))"
     printf -- "- Seams a unit may leave undefined (\`%s\` defines, SCE's runtime declares): %s\n\n" \
         "${BOARD_SEAMS#"$ROOT"/}" "${SEAMS[*]}"
     printf '| Unit | .text | .rodata | .data | .bss | verdict |\n|---|---|---|---|---|---|\n'

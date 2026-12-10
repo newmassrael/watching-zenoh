@@ -125,7 +125,12 @@ impl AcceptorTopology for &mut ZephyrTopology {
         // Zephyr delivers on its own RX thread; the drive loop's `service`
         // already yielded to it this iteration, so nothing to pump here.
         match self.peer.try_recv(&mut self.rx) {
-            Ok(Some((len, _))) => Some(self.rx[..len].to_vec()),
+            // A head is not the message: the peer reads none of a datagram its buffer cut.
+            Ok(Some(got)) if got.cut => {
+                log(c"wz: the peer's datagram was longer than its buffer");
+                None
+            }
+            Ok(Some(got)) => Some(self.rx[..got.len].to_vec()),
             Ok(None) => None,
             Err(_) => {
                 log(c"wz: the peer socket failed to receive");
@@ -151,7 +156,7 @@ pub extern "C" fn wz_app_main() -> i32 {
         return 1;
     };
     // Built with NO peer, as an acceptor is: it learns it from the InitSyn.
-    let Some(driver) = CellRc::try_boxed(LinkBody::Datagram(DatagramFlow::acceptor(link))) else {
+    let Some(driver) = CellRc::try_boxed(LinkBody::from(DatagramFlow::acceptor(link))) else {
         log(c"wz: FAIL - the heap has no room for the session link's cell");
         return 1;
     };

@@ -6,7 +6,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{ReplyCallback, SessionEngine, SubscriberSink, WireKey};
+use wz_capi_port::{ReplyCallback, SubscriberSink, WireKey};
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::query_options::QueryOptions;
@@ -30,7 +30,7 @@ fn node(byte: u8) -> Option<SessionZid> {
 type Seen = Arc<Mutex<Vec<Option<SessionZid>>>>;
 
 /// A subscriber of `session` on `demo/t/**` that keeps the link peer of each sample.
-fn subscribing(session: &dyn SessionEngine) -> Seen {
+fn subscribing(session: &wz_capi_port::PortEngine) -> Seen {
     let seen = Seen::default();
     let into = seen.clone();
     session
@@ -38,12 +38,12 @@ fn subscribing(session: &dyn SessionEngine) -> Seen {
             "demo/t/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock().unwrap().push(sample.link_peer);
                 }),
-            },
+            ),
         )
         .expect("the session declares the subscriber");
     seen
@@ -58,16 +58,16 @@ fn answering(session: &HandedSession) -> Seen {
             "demo/t/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Queryable {
-                complete: false,
-                history: false,
-                allowed_origin: Locality::Any,
-                sink: crate::tests::answering(session.holder(), move |query, out| {
+            wz_capi_port::EntityOrder::queryable(
+                Locality::Any,
+                false,
+                false,
+                crate::tests::answering(session.holder(), move |query, out| {
                     into.lock().unwrap().push(query.link_peer);
                     out.send(AnswerParts::keyed("demo/t/answer", b"answer"))
                         .expect("a reply on a key under the query's");
                 }),
-            },
+            ),
         )
         .expect("the engine has queryables in this build");
     seen
@@ -75,7 +75,11 @@ fn answering(session: &HandedSession) -> Seen {
 
 /// A get of `opts` on `demo/t/*` asked of `session`, run until it ends: the link peer of each
 /// reply it was handed.
-fn asking(sim: &Sim, session: &dyn SessionEngine, opts: &QueryOptions) -> Vec<Option<SessionZid>> {
+fn asking(
+    sim: &Sim,
+    session: &wz_capi_port::PortEngine,
+    opts: &QueryOptions,
+) -> Vec<Option<SessionZid>> {
     struct End(Arc<Mutex<bool>>);
     impl Drop for End {
         fn drop(&mut self) {

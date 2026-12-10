@@ -4,6 +4,10 @@
 //! `upstream-link-axis`: wz's per-link `is_streamed` / `is_reliable` must be upstream's, because
 //! they answer upstream's accessors.
 //!
+//! The pre-push hook and `scripts/run-ci.sh` run this gate as `scripts/wz-verify.sh
+//! upstream_link_axis_gate`, in place of its script. The script stays for the modules that import
+//! it (`platform_surface_matrix`), until they are ported.
+//!
 //! The port of `scripts/lib/upstream_link_axis_gate.py`, whose docstring (the `-h` description
 //! here too) states the two arms: the agreement arm reads wz's two `!matches!` bodies against
 //! wz's doc table, and the oracle arm reads each upstream link crate's answers at the pinned
@@ -20,7 +24,6 @@
 //!    upstream crates; the script raises on wz's own `link.rs`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 use std::sync::LazyLock;
 
 use wz_corpus::argparse::{Arg, Cli};
@@ -28,9 +31,27 @@ use wz_corpus::py::{decode_replace, strip, strip_chars, universal_newlines};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Docstring, Gate, Origin, Reads, Report};
 use crate::gates::upstream_citation_anchor_gate::pinned;
 use crate::text::{py_str, py_str_list};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[
+        "crates/wz-session-core/src/link.rs",
+        "scripts/lib/upstream_feature_census.py",
+    ],
+    env: &[
+        "CARGO_HOME",
+        "HOME",
+        "WZ_ARTIFACT_ROOT",
+        "WZ_ORACLE_STORE",
+        "XDG_CACHE_HOME",
+        "ZENOHD_SRC",
+    ],
+    outside: &["the location of the tree", "the pinned upstream checkout"],
+};
 
 /// wz's link module, whose two functions and doc table this grades.
 const WZ_LINK: &str = "crates/wz-session-core/src/link.rs";
@@ -595,7 +616,7 @@ fn upstream_root(cx: &Context) -> Result<Option<Checkout>, String> {
     let Some(pin) = pinned(cx)? else {
         return Ok(None);
     };
-    let corpus = Corpus::external(Path::new(pin.shown())).map_err(|e| e.to_string())?;
+    let corpus = pin.tree()?;
     let prefix = format!("{LINKS}/");
     let has_links = corpus.files().iter().any(|f| f.path().starts_with(&prefix));
     Ok(has_links.then(|| (pin.shown().to_string(), corpus)))
@@ -1004,7 +1025,7 @@ fn selftest_into(report: &mut Report) -> bool {
 }
 
 /// The script's docstring, which its argparse prints as the description.
-const DOC: &str = r#"R2260 (no register item) — WZ'S PER-PROTOCOL `is_streamed` / `is_reliable`
+const DOC: Docstring = r#"R2260 (no register item) — WZ'S PER-PROTOCOL `is_streamed` / `is_reliable`
 MUST BE UPSTREAM'S, BECAUSE THEY ARE UPSTREAM'S ACCESSORS.
 
 ## Why the citation says no item while the file answers for one
@@ -1097,8 +1118,16 @@ pub struct UpstreamLinkAxis;
 pub const GATE: &dyn Gate = &UpstreamLinkAxis;
 
 impl Gate for UpstreamLinkAxis {
-    fn python(&self) -> &'static str {
-        "scripts/lib/upstream_link_axis_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/upstream_link_axis_gate.py")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -1136,6 +1165,12 @@ impl Gate for UpstreamLinkAxis {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "upstream_link_axis_gate");
+    }
 
     #[test]
     fn upstream_link_axis_gate_selftest_holds_every_case() {

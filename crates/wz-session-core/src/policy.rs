@@ -25,8 +25,8 @@
 //! A `SessionPolicy` is a snapshot. A creator (a runtime, a session, a link, an entity) resolves
 //! the snapshot of its scope once, starting from the build defaults, and hands it to the machines
 //! it creates; a machine reads its policies through the snapshot's accessors and never from the
-//! build. `scripts/lib/policy_read_gate.py` refuses a read of the build defaults anywhere but at a
-//! creator it lists.
+//! build. The gate `policy_read_gate` (`scripts/wz-verify.sh`) refuses a read of the build defaults
+//! anywhere but at a creator it lists.
 //!
 //! A policy is a value and not a cargo feature (C3): features unify across a dependency graph and
 //! can only add code, and a policy changes behaviour. So one binary can hold every value its
@@ -93,6 +93,19 @@ impl SnResolution {
     }
 }
 
+impl LivelinessInterestKeyexprs {
+    /// Whether a session may open under this value, `every_link_shared` saying whether its
+    /// `key-wire-form` and the value stated for each of its endpoints are all `shared`: `ask`
+    /// always, and `omit` only then. A link that does not name keys by the dictionary every node
+    /// holds needs the declarations `omit` stops asking for to read its peer's answer short.
+    pub const fn admitted(self, every_link_shared: bool) -> bool {
+        match self {
+            Self::Ask => true,
+            Self::Omit => every_link_shared,
+        }
+    }
+}
+
 /// The value of a bool policy: `on` or `off` as the build states it, or `off`, which is
 /// upstream's behaviour for every bool policy, when it states none. `None` is a word that is
 /// neither, which the generated module refuses to build with.
@@ -135,6 +148,19 @@ pub const fn policy_defaults_only(stated: Option<&str>) -> Option<bool> {
         Some(true)
     } else {
         None
+    }
+}
+
+/// [`policy_defaults_only`] of a policy only the build decides (`binding = "build"`): nothing after
+/// the build selects it, on any target and whatever in the build selects other policies, so an
+/// allowance the build does not state keeps the default alone, unless `WZ_POLICY_DOMAINS` states
+/// `full`. A word that is neither `full` nor `defaults` is refused by the generated module through
+/// [`policy_defaults_only`], which reads the same word.
+#[doc(hidden)]
+pub const fn build_policy_defaults_only(stated: Option<&str>) -> bool {
+    match stated {
+        Some(text) => !same(text, "full"),
+        None => true,
     }
 }
 
@@ -452,6 +478,16 @@ mod tests {
         assert!(unstated_keeps_default(true, false));
     }
 
+    /// A policy only the build decides keeps its default alone wherever nothing states `full`,
+    /// whatever the target and the build's `policy-selection`, which this crate's tests name.
+    /// Turned red by a rule that reads the target or the feature for it, as the other policies'.
+    #[test]
+    fn a_policy_only_the_build_decides_keeps_its_default_unless_full() {
+        assert!(build_policy_defaults_only(None));
+        assert!(build_policy_defaults_only(Some("defaults")));
+        assert!(!build_policy_defaults_only(Some("full")));
+    }
+
     #[test]
     fn a_domain_rule_that_is_neither_is_no_value() {
         assert_eq!(policy_defaults_only(Some("all")), None);
@@ -517,9 +553,13 @@ mod tests {
     /// A policy that turns on what a capability's code does admits `on` only in a build that
     /// carries that code (the session core's `carries-<capability>`), and there exactly where the
     /// domain the build states admits it (`STATED_DOMAIN`, generated beside the policy); `off`,
-    /// upstream's, is the whole domain of a build without it. Turned red by a domain that reads no
-    /// carrier (the default build, which states every value and carries none) or that leaves `on`
-    /// out of a build that carries it (the build with every `carries-*`).
+    /// upstream's, is the whole domain of a build without it, which has no row of the policy in
+    /// `POLICIES` either. A policy the tokio engine runs one way is that value alone in a build of
+    /// that engine, whatever it carries. Turned red by a row kept where the build does not carry the
+    /// policy (a `POLICIES` row without its `cfg`), by a domain that reads no carrier (the default
+    /// build, which states every value and carries none), that leaves `on` out of a build that
+    /// carries it (the build with every `carries-*`), or that reads no engine (the build with every
+    /// feature).
     #[test]
     fn a_capabilitys_policy_admits_on_only_where_the_build_carries_it() {
         macro_rules! carried {
@@ -535,6 +575,15 @@ mod tests {
                     $policy::DOMAIN.contains($policy::Off),
                     !carried || $policy::STATED_DOMAIN.contains($policy::Off),
                     "{}: off, upstream's, is the whole domain where the build does not carry it",
+                    $feature
+                );
+                assert_eq!(
+                    POLICIES
+                        .iter()
+                        .any(|entry| entry.id() == <$policy as PolicyValue>::POLICY),
+                    carried,
+                    "{}: a reader that names the policy by its id finds it exactly where the \
+                     build carries it",
                     $feature
                 );
             }};
@@ -557,48 +606,20 @@ mod tests {
         carried!(TxHeldWait, "carries-tx-held-wait");
         carried!(DialInFlight, "carries-dial-in-flight");
         carried!(DialAddressReader, "carries-dial-address-reader");
+        carried!(ListenInBackground, "carries-listen-in-background");
+        carried!(AcceptPendingClose, "carries-accept-pending-close");
+        carried!(ConcurrentReads, "carries-concurrent-reads");
         carried!(InterestFuture, "carries-interest-future");
         carried!(InterestAnswer, "carries-interest-answer");
         carried!(QueryRepliesWithFinal, "carries-query-replies-with-final");
+        carried!(ReassemblyRouter, "carries-reassembly-router");
         carried!(MulticastSendHold, "carries-multicast-send-hold");
         carried!(LinkAdmission, "carries-link-admission");
         carried!(HandshakeRegions, "carries-handshake-regions");
         carried!(ExtBodyRules, "carries-ext-body-rules");
         carried!(OutboundKeyCanon, "carries-outbound-key-canon");
-    }
-
-    /// A build of the pico ABI on the tokio engine (`fixed-by-engine-tokio`) allows each policy
-    /// that engine runs one way (its `engine_fixed` in deploy/wz-config.toml) that value alone and
-    /// defaults to it, whatever it carries and selects, so a statement of the other is refused;
-    /// any other build defaults to upstream's `off`. Turned red by a generated domain that reads
-    /// no engine (the leg that turns the feature on beside every carrier and the selection) or
-    /// that fixes the value without it (the default build).
-    #[test]
-    fn a_policy_the_tokio_engine_runs_one_way_is_that_value_alone_in_its_builds() {
-        use crate::policy_binding::PolicyField;
-        macro_rules! fixed {
-            ($policy:ident, $runs:ident, $other:ident) => {{
-                let policy = <$policy as PolicyValue>::POLICY;
-                if cfg!(feature = "fixed-by-engine-tokio") {
-                    assert_eq!($policy::DOMAIN.only(), Some($policy::$runs), "{policy}");
-                    assert_eq!($policy::DEFAULT, $policy::$runs, "{policy}");
-                    let mut opened = SessionPolicy::defaults();
-                    assert!(
-                        $policy::select_in(&mut opened, $policy::$other).is_err(),
-                        "{policy}: the other value is refused"
-                    );
-                } else {
-                    assert_eq!(
-                        $policy::DEFAULT,
-                        $policy::Off,
-                        "{policy}: upstream's default"
-                    );
-                }
-            }};
-        }
-        fixed!(DialInFlight, On, Off);
-        fixed!(DialAddressReader, On, Off);
-        fixed!(QueryRepliesWithFinal, Off, On);
+        carried!(TlsMaterialAtLink, "carries-tls-material-at-link");
+        carried!(TlsEmptyRootsRefused, "carries-tls-empty-roots-refused");
     }
 
     /// An ABI that stands in for an original opens its sessions at that original's own value of a
@@ -624,6 +645,101 @@ mod tests {
             original_default("tx-expiry-keeps-session", Original::Zenoh),
             None
         );
+        // zenoh reads each link of a transport on a task of its own, and zenoh-pico runs one read
+        // task a session.
+        assert_eq!(
+            original_default("concurrent-reads", Original::ZenohC),
+            Some("on")
+        );
+        assert_eq!(
+            original_default("concurrent-reads", Original::Zenoh),
+            Some("on")
+        );
+        assert_eq!(
+            original_default("concurrent-reads", Original::ZenohPico),
+            None
+        );
+        assert_eq!(
+            original_default("tls-material-at-link", Original::Zenoh),
+            Some("on")
+        );
+        // zenoh-c's open is zenoh's, which reads a TLS link's files as it makes the link.
+        assert_eq!(
+            original_default("tls-material-at-link", Original::ZenohC),
+            Some("on")
+        );
+        assert_eq!(
+            original_default("tls-material-at-link", Original::ZenohPico),
+            None
+        );
+        // zenoh-pico's Mbed TLS makes nothing of roots that hold no certificate; zenoh's dial,
+        // and zenoh-c's, which is zenoh's, verifies against the public authorities alone.
+        assert_eq!(
+            original_default("tls-empty-roots-refused", Original::ZenohPico),
+            Some("on")
+        );
+        assert_eq!(
+            original_default("tls-empty-roots-refused", Original::Zenoh),
+            None
+        );
+        assert_eq!(
+            original_default("tls-empty-roots-refused", Original::ZenohC),
+            None
+        );
+        // zenoh-pico's client opens again after a loss, scouting as its open did; zenoh's dials
+        // only the endpoints its config connects to, and zenoh-c's open is zenoh's.
+        assert_eq!(
+            original_default("lookup-after-loss", Original::ZenohPico),
+            Some("on")
+        );
+        assert_eq!(original_default("lookup-after-loss", Original::Zenoh), None);
+        assert_eq!(
+            original_default("lookup-after-loss", Original::ZenohC),
+            None
+        );
+        // zenoh-pico lets a get's held replies go unread when its deadline passes; zenoh hands
+        // them before the timeout, and zenoh-c's get is zenoh's.
+        assert_eq!(
+            original_default("held-replies-at-deadline", Original::ZenohPico),
+            Some("discard")
+        );
+        assert_eq!(
+            original_default("held-replies-at-deadline", Original::Zenoh),
+            None
+        );
+        assert_eq!(
+            original_default("held-replies-at-deadline", Original::ZenohC),
+            None
+        );
+        // zenoh-pico sends a key's declaration whenever its program declares the key; zenoh counts
+        // one more holder and sends nothing, and zenoh-c's declaration is zenoh's.
+        assert_eq!(
+            original_default("redeclared-key-announce", Original::ZenohPico),
+            Some("again")
+        );
+        assert_eq!(
+            original_default("redeclared-key-announce", Original::Zenoh),
+            None
+        );
+        assert_eq!(
+            original_default("redeclared-key-announce", Original::ZenohC),
+            None
+        );
+        // zenoh-pico's Err names no key; zenoh's names the query's, and zenoh-c's is zenoh's.
+        assert_eq!(
+            original_default("reply-err-key", Original::ZenohPico),
+            Some("empty")
+        );
+        assert_eq!(original_default("reply-err-key", Original::Zenoh), None);
+        assert_eq!(original_default("reply-err-key", Original::ZenohC), None);
+        // zenoh-pico's accept task closes a connection it has no room for unread; zenoh writes a
+        // Close that says why, and zenoh-c's listener is zenoh's.
+        assert_eq!(
+            original_default("link-refusal", Original::ZenohPico),
+            Some("fin")
+        );
+        assert_eq!(original_default("link-refusal", Original::Zenoh), None);
+        assert_eq!(original_default("link-refusal", Original::ZenohC), None);
         assert_eq!(
             original_default("no-such-policy", Original::ZenohPico),
             None
@@ -659,12 +775,84 @@ mod tests {
                 "{}: an expiry keeps the session as the original's does",
                 original.id()
             );
+            // The rest of the table's policies, each at the original's value where the build
+            // states none and its domain holds it: a leg with `policy-selection` opens zenoh's
+            // and zenoh-c's sessions with their local and interest values on.
             let mut build = SessionPolicy::defaults();
             build
                 .select_handshake_cookie(value)
                 .expect("inside the domain");
             build
                 .select_tx_expiry_keeps_session(keeps)
+                .expect("inside the domain");
+            build
+                .select_local_subscriber(own_or_build(original, LocalSubscriber::STATED))
+                .expect("inside the domain");
+            build
+                .select_local_queryable(own_or_build(original, LocalQueryable::STATED))
+                .expect("inside the domain");
+            build
+                .select_scout_wildcard_ask(own_or_build(original, ScoutWildcardAsk::STATED))
+                .expect("inside the domain");
+            build
+                .select_interest_future(own_or_build(original, InterestFuture::STATED))
+                .expect("inside the domain");
+            build
+                .select_interest_answer(own_or_build(original, InterestAnswer::STATED))
+                .expect("inside the domain");
+            build
+                .select_lookup_after_loss(own_or_build(original, LookupAfterLoss::STATED))
+                .expect("inside the domain");
+            build
+                .select_listen_in_background(own_or_build(original, ListenInBackground::STATED))
+                .expect("inside the domain");
+            build
+                .select_accept_pending_close(own_or_build(original, AcceptPendingClose::STATED))
+                .expect("inside the domain");
+            build
+                .select_tls_material_at_link(own_or_build(original, TlsMaterialAtLink::STATED))
+                .expect("inside the domain");
+            build
+                .select_tls_empty_roots_refused(own_or_build(
+                    original,
+                    TlsEmptyRootsRefused::STATED,
+                ))
+                .expect("inside the domain");
+            build
+                .select_link_admission(own_or_build(original, LinkAdmission::STATED))
+                .expect("inside the domain");
+            build
+                .select_concurrent_reads(own_or_build(original, ConcurrentReads::STATED))
+                .expect("inside the domain");
+            build
+                .select_querier_matching_includes(own_or_build(
+                    original,
+                    QuerierMatchingIncludes::STATED,
+                ))
+                .expect("inside the domain");
+            build
+                .select_declare_qos_ext(own_or_build(original, DeclareQosExt::STATED))
+                .expect("inside the domain");
+            build
+                .select_aggregate_filter_match(own_or_build(original, AggregateFilterMatch::STATED))
+                .expect("inside the domain");
+            build
+                .select_held_replies_at_deadline(own_or_build(
+                    original,
+                    HeldRepliesAtDeadline::STATED,
+                ))
+                .expect("inside the domain");
+            build
+                .select_redeclared_key_announce(own_or_build(
+                    original,
+                    RedeclaredKeyAnnounce::STATED,
+                ))
+                .expect("inside the domain");
+            build
+                .select_reply_err_key(own_or_build(original, ReplyErrKey::STATED))
+                .expect("inside the domain");
+            build
+                .select_link_refusal(own_or_build(original, LinkRefusal::STATED))
                 .expect("inside the domain");
             assert_eq!(
                 opened,
@@ -673,5 +861,156 @@ mod tests {
                 original.id()
             );
         }
+        // A policy the table gives an original's own value that the snapshot above does not
+        // select would read as `of_original` dropping it.
+        for (policy, original, _) in ORIGINAL_DEFAULTS {
+            assert!(
+                [
+                    "handshake-cookie",
+                    "tx-expiry-keeps-session",
+                    "local-subscriber",
+                    "local-queryable",
+                    "scout-wildcard-ask",
+                    "interest-future",
+                    "interest-answer",
+                    "lookup-after-loss",
+                    "listen-in-background",
+                    "accept-pending-close",
+                    "tls-material-at-link",
+                    "tls-empty-roots-refused",
+                    "link-admission",
+                    "concurrent-reads",
+                    "querier-matching-includes",
+                    "declare-qos-ext",
+                    "aggregate-filter-match",
+                    "held-replies-at-deadline",
+                    "redeclared-key-announce",
+                    "reply-err-key",
+                    "link-refusal",
+                ]
+                .contains(policy),
+                "{policy} of {}: an original's value this test does not expect",
+                original.id()
+            );
+        }
+    }
+
+    /// The value of `P` a session of `original` opens at, as the generated table states it: the
+    /// original's own value where the build's environment states none (`stated`, the policy's
+    /// `STATED`) and the build's domain holds it, else the build default.
+    fn own_or_build<P: PolicyValue>(original: Original, stated: bool) -> P {
+        let own = original_default(P::POLICY, original)
+            .and_then(|id| P::IDS.iter().position(|each| *each == id))
+            .and_then(|at| P::ALL.get(at).copied())
+            .unwrap_or(P::DEFAULT);
+        if !stated && P::DOMAIN.contains(own) {
+            own
+        } else {
+            P::DEFAULT
+        }
+    }
+
+    /// A build that serves the ABI standing in for an original (`original-<original>`) holds that
+    /// original's own value of each policy it gives one, and opens its sessions at it, where the
+    /// build states neither the policy nor the value's allowance, though its domains keep only the
+    /// defaults: the leg with those features and `WZ_POLICY_DOMAINS=defaults` reads it where nothing
+    /// else holds the value, a carried policy where the build carries it. Turned red by a domain
+    /// that leaves the kept value out (`Domain::keeping`): a build of the pico ABI that keeps only
+    /// its defaults would open at zenoh's `off` and `stateless`, not zenoh-pico's `on` and `fixed`.
+    #[test]
+    fn a_build_that_serves_an_original_holds_its_own_values_in_a_domain_of_the_defaults() {
+        let pico = Original::ZenohPico;
+        if cfg!(feature = "original-zenoh-pico") {
+            if !TxExpiryKeepsSession::STATED && !TxExpiryKeepsSession::own_allowance_stated(pico) {
+                assert!(TxExpiryKeepsSession::DOMAIN.contains(TxExpiryKeepsSession::On));
+                assert!(SessionPolicy::of_original(pico).tx_expiry_keeps_session());
+            }
+            if !HandshakeCookie::STATED && !HandshakeCookie::own_allowance_stated(pico) {
+                assert!(HandshakeCookie::DOMAIN.contains(HandshakeCookie::Fixed));
+                assert_eq!(
+                    SessionPolicy::of_original(pico).handshake_cookie(),
+                    HandshakeCookie::Fixed
+                );
+            }
+            if !AggregateFilterMatch::STATED && !AggregateFilterMatch::own_allowance_stated(pico) {
+                assert!(AggregateFilterMatch::DOMAIN.contains(AggregateFilterMatch::Equals));
+                assert_eq!(
+                    SessionPolicy::of_original(pico).aggregate_filter_match(),
+                    AggregateFilterMatch::Equals
+                );
+            }
+            if !RedeclaredKeyAnnounce::STATED && !RedeclaredKeyAnnounce::own_allowance_stated(pico)
+            {
+                assert!(RedeclaredKeyAnnounce::DOMAIN.contains(RedeclaredKeyAnnounce::Again));
+                assert_eq!(
+                    SessionPolicy::of_original(pico).redeclared_key_announce(),
+                    RedeclaredKeyAnnounce::Again
+                );
+            }
+            if !ReplyErrKey::STATED && !ReplyErrKey::own_allowance_stated(pico) {
+                assert!(ReplyErrKey::DOMAIN.contains(ReplyErrKey::Empty));
+                assert_eq!(
+                    SessionPolicy::of_original(pico).reply_err_key(),
+                    ReplyErrKey::Empty
+                );
+            }
+            if !LinkRefusal::STATED && !LinkRefusal::own_allowance_stated(pico) {
+                assert!(LinkRefusal::DOMAIN.contains(LinkRefusal::Fin));
+                assert_eq!(
+                    SessionPolicy::of_original(pico).link_refusal(),
+                    LinkRefusal::Fin
+                );
+            }
+        }
+        for (original, serves) in [
+            (Original::ZenohC, cfg!(feature = "original-zenoh-c")),
+            (Original::Zenoh, cfg!(feature = "original-zenoh")),
+        ] {
+            // zenoh reads each link on a task of its own, so its presets read a session's faces
+            // from several threads at once.
+            if serves
+                && cfg!(feature = "carries-concurrent-reads")
+                && !ConcurrentReads::STATED
+                && !ConcurrentReads::own_allowance_stated(original)
+            {
+                assert!(
+                    ConcurrentReads::DOMAIN.contains(ConcurrentReads::On),
+                    "{}",
+                    original.id()
+                );
+                assert!(
+                    SessionPolicy::of_original(original).concurrent_reads(),
+                    "{}",
+                    original.id()
+                );
+            }
+            if serves
+                && cfg!(feature = "carries-local-subscriber")
+                && !LocalSubscriber::STATED
+                && !LocalSubscriber::own_allowance_stated(original)
+            {
+                assert!(
+                    LocalSubscriber::DOMAIN.contains(LocalSubscriber::On),
+                    "{}",
+                    original.id()
+                );
+                assert!(
+                    SessionPolicy::of_original(original).local_subscriber(),
+                    "{}",
+                    original.id()
+                );
+            }
+        }
+    }
+
+    /// `ask` opens whatever the links' forms, and `omit` only where every link is `shared`.
+    /// Turned red by an `admitted` that lets `omit` through without the shared form.
+    #[test]
+    fn omitting_the_key_expressions_is_admitted_only_where_every_link_is_shared() {
+        for every_link_shared in [false, true] {
+            assert!(LivelinessInterestKeyexprs::Ask.admitted(every_link_shared));
+        }
+        assert!(LivelinessInterestKeyexprs::Omit.admitted(true));
+        assert!(!LivelinessInterestKeyexprs::Omit.admitted(false));
     }
 }

@@ -141,7 +141,7 @@ def upstream_root() -> pathlib.Path | None:
     means, and that disagreement is what open debt 578 exists for.
     """
     try:
-        sys.path.insert(0, str(HERE))
+        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
         import upstream_citation_anchor_gate as cite
     except ImportError:  # pragma: no cover - sibling is tracked beside this
         return None
@@ -245,10 +245,12 @@ def implementors(root: pathlib.Path) -> dict[str, set[str]]:
 
 def owned_symbols() -> set[str]:
     """The atom's cfg-DERIVED owned symbol set."""
-    sys.path.insert(0, str(HERE))
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
     import atom_test_graph
 
-    owned, _ref = atom_test_graph.graph().get(ATOM, (set(), set()))
+    owned, _ref = atom_test_graph.graph(
+        atom_test_graph.catalog(str(ROOT / atom_test_graph.STORE))
+    ).get(ATOM, (set(), set()))
     return set(owned)
 
 

@@ -73,13 +73,14 @@ pub struct ReplyRef<'a> {
     pub held: Option<&'a crate::key_arena::KeyRef>,
     /// Put, Del or Err.
     pub kind: ReplyKind,
-    /// The payload: the value of a Put, the error's bytes of an Err, empty for a Del.
-    pub payload: &'a [u8],
+    /// The payload: the value of a Put, the error's bytes of an Err, empty for a Del. A reply of
+    /// this session's own cache hands it as its chunks hold it, in several slices.
+    pub payload: crate::byte_run::RunRef<'a>,
     /// The encoding of `payload` as its packed id and its schema's bytes: the value's for a Put,
     /// the error's for an Err, none for a Del, whose body carries none on the wire.
-    pub encoding: Option<(u32, Option<&'a [u8]>)>,
+    pub encoding: Option<(u32, Option<crate::byte_run::RunRef<'a>>)>,
     /// The attachment a Put or a Del carried (an Err has no slot for one).
-    pub attachment: Option<&'a [u8]>,
+    pub attachment: Option<crate::byte_run::RunRef<'a>>,
     /// The source a Put or a Del carried, `(zid, eid, sn)`: what an advanced subscriber re-keys a
     /// recovered sample by.
     #[cfg(feature = "storage-profile")]
@@ -132,7 +133,7 @@ impl<'a> ReplyRef<'a> {
             keyexpr,
             held: None,
             kind,
-            payload,
+            payload: crate::byte_run::RunRef::of(payload),
             encoding: None,
             attachment: None,
             #[cfg(feature = "storage-profile")]
@@ -225,17 +226,22 @@ impl ReplyArrival {
     /// Hand `deliver` the reply as it is once its arrival is recorded: a reply that carries a
     /// timestamp stack, with the stack completed, and any other as it is.
     pub fn arrive(&self, reply: &ReplyRef<'_>, deliver: &mut dyn FnMut(&ReplyRef<'_>)) {
-        match reply.ts_stack {
-            Some(stack) => {
-                let mut stack = stack.clone();
-                self.record(&mut stack, reply.routed);
-                deliver(&ReplyRef {
-                    ts_stack: Some(&stack),
-                    ..*reply
-                });
-            }
+        match self.arrived(reply) {
+            Some(stack) => deliver(&ReplyRef {
+                ts_stack: Some(&stack),
+                ..*reply
+            }),
             None => deliver(reply),
         }
+    }
+
+    /// The stack `reply` is handed on with once its arrival is recorded, for an engine that admits
+    /// the reply to its get itself and hands it on after: its own stack, completed. `None`, with
+    /// nothing recorded, for a reply that carries none.
+    pub fn arrived(&self, reply: &ReplyRef<'_>) -> Option<crate::ts_stack::TsStack> {
+        let mut stack = reply.ts_stack?.clone();
+        self.record(&mut stack, reply.routed);
+        Some(stack)
     }
 }
 
@@ -497,6 +503,9 @@ pub struct ConsolidatingSink<S: ReplySink, H: ReplyHold = HeapHold> {
     /// instrumented: see [`Self::with_arrival`].
     #[cfg(feature = "pubsub-ts-stack")]
     arrival: Option<ReplyArrival>,
+    /// What a `Latest` get hands of what it held when its deadline ends it, as its creator's
+    /// policy says ([`Self::new`]).
+    at_deadline: crate::policy::HeldRepliesAtDeadline,
 }
 
 #[cfg(feature = "alloc")]
@@ -504,29 +513,46 @@ impl<S: ReplySink> ConsolidatingSink<S> {
     /// Wrap `inner` with `mode`, holding on the heap. `ConsolidationMode::None` is a pure
     /// passthrough — the wrapper is installed on EVERY pending so the registry's
     /// `C` stays one type, and a non-consolidating z_get must therefore behave
-    /// exactly as it did before this type existed.
-    pub fn new(mode: crate::query_mode::ConsolidationMode, inner: S) -> Self {
-        Self::with_hold(mode, inner, HeapHold::default())
+    /// exactly as it did before this type existed. What a `Latest` get held when its deadline
+    /// ends it goes as `at_deadline`, the creator's `held-replies-at-deadline` policy, says.
+    pub fn new(
+        mode: crate::query_mode::ConsolidationMode,
+        inner: S,
+        at_deadline: crate::policy::HeldRepliesAtDeadline,
+    ) -> Self {
+        Self::with_hold(mode, inner, HeapHold::default(), at_deadline)
     }
 
     /// Wrap `inner` in passthrough mode — the constructor every non-z_get
     /// registration path uses (liveliness, the aligner's own plumbing), so their
     /// call sites keep their signatures and their behaviour.
     pub fn passthrough(inner: S) -> Self {
-        Self::new(crate::query_mode::ConsolidationMode::None, inner)
+        // A sink of mode `None` holds nothing back, so its deadline has nothing held to hand.
+        Self::new(
+            crate::query_mode::ConsolidationMode::None,
+            inner,
+            crate::policy::HeldRepliesAtDeadline::Discard,
+        )
     }
 }
 
 #[cfg(feature = "alloc")]
 impl<S: ReplySink, H: ReplyHold> ConsolidatingSink<S, H> {
-    /// Wrap `inner` with `mode`, holding in `hold`.
-    pub fn with_hold(mode: crate::query_mode::ConsolidationMode, inner: S, hold: H) -> Self {
+    /// Wrap `inner` with `mode`, holding in `hold`, handing what it held at a deadline as
+    /// `at_deadline` says ([`Self::new`]).
+    pub fn with_hold(
+        mode: crate::query_mode::ConsolidationMode,
+        inner: S,
+        hold: H,
+        at_deadline: crate::policy::HeldRepliesAtDeadline,
+    ) -> Self {
         Self {
             inner,
             mode,
             cache: hold,
             #[cfg(feature = "pubsub-ts-stack")]
             arrival: None,
+            at_deadline,
         }
     }
 
@@ -588,9 +614,15 @@ impl<S: ReplySink, H: ReplyHold> ReplySink for ConsolidatingSink<S, H> {
     /// The `Latest` check is not duplicated here; `flush_latest` owns it, so the
     /// normal-final path and this one cannot disagree about when a flush is due. The error and
     /// the final are the inner sink's own timeout: its default is that pair, and a sink that
-    /// delivers after its caller lets go of the session knows the leg timed out.
+    /// delivers after its caller lets go of the session knows the leg timed out. A session that
+    /// discards what a get held at its deadline, as zenoh-pico does, lets the cache go unread.
     fn on_timeout(&mut self, rid: crate::wire_id::RequestId) {
-        self.flush_latest();
+        match self.at_deadline {
+            crate::policy::HeldRepliesAtDeadline::Deliver => self.flush_latest(),
+            crate::policy::HeldRepliesAtDeadline::Discard => {
+                crate::reply_hold::flush_latest(self.mode, &mut self.cache, &mut |_| {})
+            }
+        }
         self.inner.on_timeout(rid);
     }
 
@@ -748,12 +780,15 @@ mod tests {
     #[test]
     fn err_reply_view_surfaces_encoding_through_contract() {
         let view = ReplyRef {
-            encoding: Some((4, Some(&b"text/plain"[..]))),
+            encoding: Some((4, Some(crate::byte_run::RunRef::from(b"text/plain")))),
             ..ReplyRef::new(3, "svc/q", ReplyKind::Err, b"boom")
         };
         assert_eq!(view.kind, ReplyKind::Err);
         assert_eq!(view.payload, b"boom");
-        assert_eq!(view.encoding, Some((4, Some(&b"text/plain"[..]))));
+        assert_eq!(
+            view.encoding,
+            Some((4, Some(crate::byte_run::RunRef::from(b"text/plain"))))
+        );
     }
 
     #[cfg(feature = "alloc")]
@@ -806,7 +841,7 @@ mod tests {
             let ended = Arc::clone(seen);
             BoxedReplySink::new(
                 move |reply: &ReplyRef<'_>| {
-                    let payload = String::from_utf8_lossy(reply.payload).into_owned();
+                    let payload = String::from_utf8_lossy(&reply.payload.to_vec()).into_owned();
                     replies.lock().unwrap().push(payload);
                 },
                 move |_rid: crate::wire_id::RequestId| {
@@ -830,6 +865,7 @@ mod tests {
             let mut sink = ConsolidatingSink::new(
                 crate::query_mode::ConsolidationMode::Latest,
                 recording(&held).with_deadline_told(DeadlineTold::Silent),
+                crate::policy::HeldRepliesAtDeadline::Deliver,
             );
             sink.on_reply(&ReplyRef::new(3, "a/b", ReplyKind::Put, b"held"));
             sink.on_timeout(3);
@@ -905,7 +941,11 @@ mod consolidating_sink_tests {
             // (a) a STAMPED Put already cached must not swallow the Err.
             let mut rec = Recorder::default();
             {
-                let mut sink = ConsolidatingSink::new(mode, &mut rec);
+                let mut sink = ConsolidatingSink::new(
+                    mode,
+                    &mut rec,
+                    crate::policy::HeldRepliesAtDeadline::Deliver,
+                );
                 sink.on_reply(&put("a/b", b"data", Some(ts(10))).record());
                 sink.on_reply(&err("a/b", b"boom").record());
                 sink.on_final(1);
@@ -923,7 +963,11 @@ mod consolidating_sink_tests {
             // (b) an UNSTAMPED Put must not be evicted by the Err's tie.
             let mut rec = Recorder::default();
             {
-                let mut sink = ConsolidatingSink::new(mode, &mut rec);
+                let mut sink = ConsolidatingSink::new(
+                    mode,
+                    &mut rec,
+                    crate::policy::HeldRepliesAtDeadline::Deliver,
+                );
                 sink.on_reply(&put("a/b", b"data", None).record());
                 sink.on_reply(&err("a/b", b"boom").record());
                 sink.on_final(1);
@@ -947,7 +991,11 @@ mod consolidating_sink_tests {
     fn err_neither_caches_nor_blocks_a_later_put() {
         let mut rec = Recorder::default();
         {
-            let mut sink = ConsolidatingSink::new(ConsolidationMode::Latest, &mut rec);
+            let mut sink = ConsolidatingSink::new(
+                ConsolidationMode::Latest,
+                &mut rec,
+                crate::policy::HeldRepliesAtDeadline::Deliver,
+            );
             sink.on_reply(&err("a/b", b"e1").record());
             sink.on_reply(&err("a/b", b"e2").record());
             sink.on_reply(&put("a/b", b"data", Some(ts(10))).record());
@@ -989,7 +1037,11 @@ mod consolidating_sink_tests {
     fn none_forwards_every_reply_immediately() {
         let mut rec = Recorder::default();
         {
-            let mut sink = ConsolidatingSink::new(ConsolidationMode::None, &mut rec);
+            let mut sink = ConsolidatingSink::new(
+                ConsolidationMode::None,
+                &mut rec,
+                crate::policy::HeldRepliesAtDeadline::Deliver,
+            );
             sink.on_reply(&put("a/b", b"v1", Some(ts(10))).record());
             sink.on_reply(&put("a/b", b"v2", Some(ts(20))).record());
             sink.on_final(1);
@@ -1012,7 +1064,11 @@ mod consolidating_sink_tests {
     fn latest_delivers_one_per_keyexpr_and_only_at_final() {
         let mut rec = Recorder::default();
         {
-            let mut sink = ConsolidatingSink::new(ConsolidationMode::Latest, &mut rec);
+            let mut sink = ConsolidatingSink::new(
+                ConsolidationMode::Latest,
+                &mut rec,
+                crate::policy::HeldRepliesAtDeadline::Deliver,
+            );
             sink.on_reply(&put("a/b", b"old", Some(ts(10))).record());
             sink.on_reply(&put("a/b", b"new", Some(ts(20))).record());
             assert!(
@@ -1035,7 +1091,11 @@ mod consolidating_sink_tests {
     fn latest_keeps_one_per_distinct_keyexpr() {
         let mut rec = Recorder::default();
         {
-            let mut sink = ConsolidatingSink::new(ConsolidationMode::Latest, &mut rec);
+            let mut sink = ConsolidatingSink::new(
+                ConsolidationMode::Latest,
+                &mut rec,
+                crate::policy::HeldRepliesAtDeadline::Deliver,
+            );
             sink.on_reply(&put("a/1", b"x", Some(ts(10))).record());
             sink.on_reply(&put("a/2", b"y", Some(ts(10))).record());
             sink.on_final(1);
@@ -1050,7 +1110,11 @@ mod consolidating_sink_tests {
     fn latest_ignores_a_stale_out_of_order_arrival() {
         let mut rec = Recorder::default();
         {
-            let mut sink = ConsolidatingSink::new(ConsolidationMode::Latest, &mut rec);
+            let mut sink = ConsolidatingSink::new(
+                ConsolidationMode::Latest,
+                &mut rec,
+                crate::policy::HeldRepliesAtDeadline::Deliver,
+            );
             sink.on_reply(&put("a/b", b"new", Some(ts(20))).record());
             sink.on_reply(&put("a/b", b"old", Some(ts(10))).record());
             sink.on_final(1);
@@ -1070,7 +1134,11 @@ mod consolidating_sink_tests {
     fn monotonic_forwards_immediately_and_suppresses_only_the_stale() {
         let mut rec = Recorder::default();
         {
-            let mut sink = ConsolidatingSink::new(ConsolidationMode::Monotonic, &mut rec);
+            let mut sink = ConsolidatingSink::new(
+                ConsolidationMode::Monotonic,
+                &mut rec,
+                crate::policy::HeldRepliesAtDeadline::Deliver,
+            );
             sink.on_reply(&put("a/b", b"v1", Some(ts(10))).record());
             assert_eq!(
                 sink.inner.delivered.len(),
@@ -1097,12 +1165,17 @@ mod consolidating_sink_tests {
     /// error (data first, then the reason the stream stopped). The default
     /// `on_timeout` would invert it — the Err guard forwards immediately, and
     /// only the following `on_final` drains — so a caller that treats an error
-    /// as terminal would lose data it had already earned.
+    /// as terminal would lose data it had already earned. This is `held-replies-at-deadline` at
+    /// `deliver`, zenoh's value.
     #[test]
     fn timeout_flushes_latest_before_the_error_then_finals() {
         let mut rec = Recorder::default();
         {
-            let mut sink = ConsolidatingSink::new(ConsolidationMode::Latest, &mut rec);
+            let mut sink = ConsolidatingSink::new(
+                ConsolidationMode::Latest,
+                &mut rec,
+                crate::policy::HeldRepliesAtDeadline::Deliver,
+            );
             sink.on_reply(&put("a/b", b"old", Some(ts(10))).record());
             sink.on_reply(&put("a/b", b"new", Some(ts(20))).record());
             assert!(
@@ -1122,6 +1195,39 @@ mod consolidating_sink_tests {
         assert_eq!(rec.finals, alloc::vec![1], "the final still fires, last");
     }
 
+    /// `held-replies-at-deadline` at `discard`, zenoh-pico's value: a `Latest` get its deadline
+    /// ends lets go of what it held unread and hands the timeout alone, and one its final ends
+    /// still hands what it held. Turned red by an `on_timeout` that flushes whatever the policy
+    /// says, or an `on_final` that reads it.
+    #[test]
+    fn a_timeout_under_discard_hands_the_timeout_alone() {
+        let discard = crate::policy::HeldRepliesAtDeadline::Discard;
+        let mut timed = Recorder::default();
+        {
+            let mut sink = ConsolidatingSink::new(ConsolidationMode::Latest, &mut timed, discard);
+            sink.on_reply(&put("a/b", b"new", Some(ts(20))).record());
+            sink.on_timeout(1);
+        }
+        assert_eq!(
+            timed.delivered,
+            alloc::vec![(String::new(), b"Timeout".to_vec())],
+            "what the get held is let go of unread; the timeout alone is handed"
+        );
+        assert_eq!(timed.finals, alloc::vec![1], "the final still fires");
+        let mut answered = Recorder::default();
+        {
+            let mut sink =
+                ConsolidatingSink::new(ConsolidationMode::Latest, &mut answered, discard);
+            sink.on_reply(&put("a/b", b"new", Some(ts(20))).record());
+            sink.on_final(1);
+        }
+        assert_eq!(
+            answered.delivered,
+            alloc::vec![("a/b".to_string(), b"new".to_vec())],
+            "a get its final ends hands what it held under either value"
+        );
+    }
+
     /// A timed-out query must be DISTINGUISHABLE from a peer's normal
     /// completion. Before y323 both fired a bare `on_final` and a caller could
     /// not tell them apart — that was `query-timeout`'s booked residual.
@@ -1130,7 +1236,11 @@ mod consolidating_sink_tests {
         // normal completion: no synthetic reply, just the final
         let mut normal = Recorder::default();
         {
-            let mut sink = ConsolidatingSink::new(ConsolidationMode::None, &mut normal);
+            let mut sink = ConsolidatingSink::new(
+                ConsolidationMode::None,
+                &mut normal,
+                crate::policy::HeldRepliesAtDeadline::Deliver,
+            );
             sink.on_final(7);
         }
         assert!(
@@ -1142,7 +1252,11 @@ mod consolidating_sink_tests {
         // timeout: an Err("Timeout") precedes the final
         let mut timed = Recorder::default();
         {
-            let mut sink = ConsolidatingSink::new(ConsolidationMode::None, &mut timed);
+            let mut sink = ConsolidatingSink::new(
+                ConsolidationMode::None,
+                &mut timed,
+                crate::policy::HeldRepliesAtDeadline::Deliver,
+            );
             sink.on_timeout(7);
         }
         assert_eq!(
@@ -1182,7 +1296,11 @@ mod consolidating_sink_tests {
     fn a_flush_hands_its_replies_on_and_a_timeout_reaches_the_inner_sink() {
         let mut kept = Keeper::default();
         {
-            let mut sink = ConsolidatingSink::new(ConsolidationMode::Latest, &mut kept);
+            let mut sink = ConsolidatingSink::new(
+                ConsolidationMode::Latest,
+                &mut kept,
+                crate::policy::HeldRepliesAtDeadline::Deliver,
+            );
             sink.on_reply(&put("a/b", b"held", Some(ts(10))).record());
             sink.on_reply(&err("a/b", b"boom").record());
             sink.on_final(1);
@@ -1197,7 +1315,11 @@ mod consolidating_sink_tests {
         );
         let mut timed = Keeper::default();
         {
-            let mut sink = ConsolidatingSink::new(ConsolidationMode::Latest, &mut timed);
+            let mut sink = ConsolidatingSink::new(
+                ConsolidationMode::Latest,
+                &mut timed,
+                crate::policy::HeldRepliesAtDeadline::Deliver,
+            );
             sink.on_reply(&put("a/b", b"held", Some(ts(10))).record());
             sink.on_timeout(1);
         }
@@ -1208,7 +1330,11 @@ mod consolidating_sink_tests {
         );
         let mut passed = Keeper::default();
         {
-            let mut sink = ConsolidatingSink::new(ConsolidationMode::None, &mut passed);
+            let mut sink = ConsolidatingSink::new(
+                ConsolidationMode::None,
+                &mut passed,
+                crate::policy::HeldRepliesAtDeadline::Deliver,
+            );
             sink.on_reply(&put("a/b", b"now", None).record());
             sink.on_final(1);
         }
@@ -1269,7 +1395,11 @@ mod consolidating_sink_tests {
     fn latest_unstamped_replies_tie_and_the_last_arrival_wins() {
         let mut rec = Recorder::default();
         {
-            let mut sink = ConsolidatingSink::new(ConsolidationMode::Latest, &mut rec);
+            let mut sink = ConsolidatingSink::new(
+                ConsolidationMode::Latest,
+                &mut rec,
+                crate::policy::HeldRepliesAtDeadline::Deliver,
+            );
             sink.on_reply(&put("a/b", b"first", None).record());
             sink.on_reply(&put("a/b", b"second", None).record());
             sink.on_final(1);
@@ -1293,7 +1423,11 @@ mod consolidating_sink_tests {
         }
         let mut rec = Recorder::default();
         {
-            let mut sink = ConsolidatingSink::new(ConsolidationMode::Latest, &mut rec);
+            let mut sink = ConsolidatingSink::new(
+                ConsolidationMode::Latest,
+                &mut rec,
+                crate::policy::HeldRepliesAtDeadline::Deliver,
+            );
             sink.on_reply(&parts(b"new", 20));
             sink.on_reply(&parts(b"old", 10));
             sink.on_final(1);
@@ -1330,7 +1464,11 @@ mod consolidating_sink_tests {
         ] {
             let mut rec = Recorder::default();
             {
-                let mut sink = ConsolidatingSink::new(ConsolidationMode::Latest, &mut rec);
+                let mut sink = ConsolidatingSink::new(
+                    ConsolidationMode::Latest,
+                    &mut rec,
+                    crate::policy::HeldRepliesAtDeadline::Deliver,
+                );
                 sink.on_reply(&put("a/b", first.0, first.1).record());
                 sink.on_reply(&put("a/b", second.0, second.1).record());
                 sink.on_final(1);
@@ -1424,6 +1562,7 @@ mod consolidating_sink_tests {
                         delivered: &mut delivered,
                         arrivals: Arc::clone(&arrivals),
                     },
+                    crate::policy::HeldRepliesAtDeadline::Deliver,
                 )
                 .with_arrival(Some(node(&arrivals)));
                 sink.on_reply(&stamped(put("a", b"one", Some(ts(1))), true).record());
@@ -1471,12 +1610,41 @@ mod consolidating_sink_tests {
                         delivered: &mut delivered,
                         arrivals: Arc::clone(&arrivals),
                     },
+                    crate::policy::HeldRepliesAtDeadline::Deliver,
                 )
                 .with_arrival(Some(node(&arrivals)));
                 sink.on_reply(&stamped(put("a", b"local", None), false).record());
             }
             let stack = delivered.replies[0].1.as_ref().unwrap();
             assert_eq!(flags(stack), alloc::vec![point::SEND, point::RECEIVE]);
+        }
+
+        /// The stack an engine hands a reply on with is the reply's own, completed by the node
+        /// (routed or not), and a reply that carries none is given none and records no arrival.
+        #[test]
+        fn the_stack_a_reply_arrives_with_is_its_own_completed() {
+            let arrivals = Arc::new(AtomicUsize::new(0));
+            let node = node(&arrivals);
+            let routed = stamped(put("a", b"one", None), true);
+            let stack = node
+                .arrived(&routed.record())
+                .expect("the reply carries a stack");
+            assert_eq!(
+                flags(&stack),
+                alloc::vec![point::SEND, point::ROUTE, point::RECEIVE]
+            );
+            let local = stamped(put("a", b"two", None), false);
+            let stack = node
+                .arrived(&local.record())
+                .expect("the reply carries a stack");
+            assert_eq!(flags(&stack), alloc::vec![point::SEND, point::RECEIVE]);
+            assert_eq!(arrivals.load(Ordering::SeqCst), 2);
+            assert_eq!(node.arrived(&put("a", b"three", None).record()), None);
+            assert_eq!(
+                arrivals.load(Ordering::SeqCst),
+                2,
+                "a reply with no stack records no arrival"
+            );
         }
 
         #[test]
@@ -1490,6 +1658,7 @@ mod consolidating_sink_tests {
                         delivered: &mut delivered,
                         arrivals: Arc::clone(&arrivals),
                     },
+                    crate::policy::HeldRepliesAtDeadline::Deliver,
                 )
                 .with_arrival(Some(node(&arrivals)));
                 sink.on_reply(&stamped(put("a", b"new", Some(ts(9))), true).record());
@@ -1514,6 +1683,7 @@ mod consolidating_sink_tests {
                         delivered: &mut delivered,
                         arrivals: Arc::clone(&arrivals),
                     },
+                    crate::policy::HeldRepliesAtDeadline::Deliver,
                 )
                 .with_arrival(Some(node(&arrivals)));
                 sink.on_reply(&stamped(err("a", b"boom"), true).record());
@@ -1536,6 +1706,7 @@ mod consolidating_sink_tests {
                         delivered: &mut delivered,
                         arrivals: Arc::clone(&arrivals),
                     },
+                    crate::policy::HeldRepliesAtDeadline::Deliver,
                 )
                 .with_arrival(Some(node(&arrivals)));
                 sink.on_reply(&put("a", b"plain", Some(ts(1))).record());
@@ -1556,6 +1727,7 @@ mod consolidating_sink_tests {
                         delivered: &mut delivered,
                         arrivals: Arc::clone(&arrivals),
                     },
+                    crate::policy::HeldRepliesAtDeadline::Deliver,
                 );
                 sink.on_reply(&stamped(put("a", b"one", Some(ts(1))), true).record());
                 sink.on_final(1);
@@ -1582,7 +1754,7 @@ mod link_peer_tests {
     fn a_reply_record_carries_the_link_peer_its_engine_states() {
         let base = ReplyRef {
             encoding: Some((3, None)),
-            attachment: Some(b"att"),
+            attachment: Some(crate::byte_run::RunRef::from(b"att")),
             ..ReplyRef::new(7, "a/b", ReplyKind::Put, b"answer")
         };
         assert_eq!(base.link_peer, None, "the tables name no link's peer");
@@ -1593,9 +1765,17 @@ mod link_peer_tests {
         assert_eq!(linked.link_peer, Some(node(3)));
         assert_eq!(
             (linked.rid, linked.keyexpr, linked.kind, linked.payload),
-            (7, "a/b", ReplyKind::Put, &b"answer"[..])
+            (
+                7,
+                "a/b",
+                ReplyKind::Put,
+                crate::byte_run::RunRef::from(b"answer")
+            )
         );
-        assert_eq!(linked.attachment, Some(&b"att"[..]));
+        assert_eq!(
+            linked.attachment,
+            Some(crate::byte_run::RunRef::from(b"att"))
+        );
         assert_eq!(linked.encoding, Some((3, None)));
     }
 

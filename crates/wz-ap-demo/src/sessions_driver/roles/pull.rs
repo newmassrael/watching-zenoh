@@ -13,10 +13,8 @@
 
 use std::time::Duration;
 
-use wz::runtime_tokio::session::SubscribeOptions;
-use wz::runtime_tokio::sink::SampleRef;
-
-use crate::sessions_driver::{Args, Ctx, KeyDef, KeyKind, Play, RoleDef};
+use crate::sessions_driver::port::{both_engines, DriverQueue};
+use crate::sessions_driver::{Args, Ctx, DriverSession, KeyDef, KeyKind, RoleDef};
 
 /// How many samples the queue holds when the document names no capacity.
 const DEFAULT_CAPACITY: u64 = 16;
@@ -25,14 +23,14 @@ const DEFAULT_CAPACITY: u64 = 16;
 /// the process.
 const MAX_CAPACITY: u64 = 1_048_576;
 
-pub(crate) static ROLE: RoleDef = RoleDef::played(
+pub(crate) static ROLE: RoleDef = RoleDef::played_by(
     "pull",
     &[
         KeyDef::required("key", KeyKind::Keyexpr),
         KeyDef::required("period_ms", KeyKind::Millis),
         KeyDef::defaulted("capacity", KeyKind::Count, DEFAULT_CAPACITY),
     ],
-    play,
+    both_engines!(run),
 )
 .checked(check);
 
@@ -45,11 +43,7 @@ fn check(args: &Args) -> Vec<(&'static str, String)> {
     }
 }
 
-fn play(ctx: Ctx) -> Play {
-    Box::pin(run(ctx))
-}
-
-async fn run(ctx: Ctx) {
+async fn run<S: DriverSession>(ctx: Ctx<S>) {
     let key = ctx.text("key");
     let period = Duration::from_millis(ctx.int("period_ms").unwrap_or(1));
     // Bounded by `check`, so it always fits; the fallback is never taken.
@@ -59,33 +53,18 @@ async fn run(ctx: Ctx) {
             .min(MAX_CAPACITY),
     )
     .unwrap_or(1);
-    let declared = ctx.session.declare_subscriber_buffered(
-        key.clone(),
-        SubscribeOptions::default(),
-        capacity,
-        // Runs on the drive loop, so it keeps only what a line prints.
-        |sample: &SampleRef<'_>| {
-            (
-                sample.keyexpr.to_string(),
-                sample.kind,
-                sample.payload.len(),
-            )
-        },
-    );
-    match declared {
-        Ok((_held, mut queue, _stage)) => {
+    match ctx.session.subscribe_queued(&key, capacity) {
+        Ok(mut queue) => {
             ctx.say
                 .line(&format!("declared key={key} capacity={capacity}"));
             loop {
                 tokio::time::sleep(period).await;
-                let mut drained = Vec::new();
-                while let Ok(item) = queue.try_recv() {
-                    drained.push(item);
-                }
+                let drained = queue.drain();
                 ctx.say.line(&format!("pulled n={}", drained.len()));
-                for (sample_key, kind, bytes) in drained {
+                for sample in drained {
                     ctx.say.line(&format!(
-                        "sample key={sample_key} kind={kind:?} bytes={bytes}"
+                        "sample key={} kind={:?} bytes={}",
+                        sample.key, sample.kind, sample.bytes
                     ));
                 }
             }

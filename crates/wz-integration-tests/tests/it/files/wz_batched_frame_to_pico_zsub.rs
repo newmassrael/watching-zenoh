@@ -73,6 +73,9 @@ const BURST_COUNT: usize = 5;
 /// ~1s.
 const BATCH_TIMEOUT: Duration = Duration::from_secs(15);
 
+// No cooperative form (docs/design/tokio-engine-exit.md, T9, demo-legs-coop): the cooperative
+// run refuses --batch, by the row of its refusals that begins `--declare-id` (section 3.11,
+// demo-run-entities); the leg gains its form when that row is done.
 // wz-proves: transport-batching wz->pico
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo + zenoh-pico CLI); Layer E runs via --ignored"]

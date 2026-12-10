@@ -4,14 +4,27 @@
 //! `accept-deadline`: a test that spawns an external process never waits forever in `accept()`
 //! for it.
 //!
-//! The port of `scripts/lib/accept_deadline_lint.py`, whose docstring states the rule, its
-//! boundary and its floors. The population is `test_sources.under(root, "crates/**/tests")`
-//! ([`crate::pylib::test_sources::under`]), read through the corpus.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! accept_deadline_lint`. It is the port of the script of the same name, whose output it gave byte
+//! for byte; that script is deleted, and the rule is this file's. The population is
+//! `test_sources.under(root, "crates/**/tests")` ([`crate::pylib::test_sources::under`]), read
+//! through the corpus.
+//!
+//! # The rule
+//!
+//! An `accept()` in an integration test (`crates/**/tests/*.rs`) of a file that spawns an external
+//! process (`Command::new` or `CARGO_BIN_EXE`) must have a deadline, because its partner is a
+//! foreign binary that can die, misread its argv or be built without the feature under test, and a
+//! test that waits forever does not fail: it spends the job and hides every verdict after it. A
+//! site passes when `timeout` or `deadline` appears in the six lines above it, or when it is a
+//! non-blocking listener (`set_nonblocking(true)` in the file) polled in a loop its owner ends with
+//! a stop flag. Accepts whose partner is in the same process are out of scope; they are counted and
+//! printed.
 //!
 //! The script takes no option but `--selftest`, found anywhere in its arguments; every other
 //! argument is ignored, and `run-ci.sh` runs it with none.
 //!
-//! Differences:
+//! # Differences from the script
 //! 1. The test sources are the corpus's (`pylib::test_sources`, difference 1): an ignored file
 //!    under a crate's `tests/` is read by the script and not here.
 
@@ -21,8 +34,25 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::pylib::test_sources;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
+
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
 
 const WINDOW: usize = 6;
 const SPAWN_MARKERS: [&str; 2] = ["Command::new", "CARGO_BIN_EXE"];
@@ -103,8 +133,20 @@ pub struct AcceptDeadline;
 pub const GATE: &dyn Gate = &AcceptDeadline;
 
 impl Gate for AcceptDeadline {
-    fn python(&self) -> &'static str {
-        "scripts/lib/accept_deadline_lint.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify accept_deadline_lint")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -263,6 +305,12 @@ fn selftest_failures() -> Vec<&'static str> {
 mod tests {
     use super::{blocking_stop, far, scan, selftest_failures, verdict, BARE, FIXED, POLLED};
     use wz_corpus::Corpus;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "accept_deadline_lint");
+    }
 
     #[test]
     fn accept_deadline_passes_a_non_blocking_accept_under_a_stop_flag() {

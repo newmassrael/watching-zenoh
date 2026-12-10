@@ -88,7 +88,7 @@ import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import depth_axis_census as dc  # noqa: E402
 import test_sources  # noqa: E402
 

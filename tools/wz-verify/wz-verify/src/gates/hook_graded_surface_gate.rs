@@ -4,11 +4,20 @@
 //! `hook-surface`: every check of the commit hook declares which surface it grades (`# grades:
 //! <surface>`), and the declaration holds against the check's own code.
 //!
-//! The port of `scripts/lib/hook_graded_surface_gate.py`, whose docstring states the defect,
-//! how the four surfaces were measured and why the population is `pre-commit` alone.
-//! `scripts/run-ci.sh` runs it with `--check`.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! hook_graded_surface_gate`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! Every check of `.githooks/pre-commit` declares which surface it grades (`# grades: <surface>`),
+//! and the declaration holds against the check's own code: a check that selects its population from
+//! the index must not judge the working tree, and the reverse. The population is every `# ─── Check
+//! <n>` section of the hook, read from its own headers, and the four surfaces are the ones the
+//! checks' markers measured; a check with no declaration, an unknown surface, or code that reads
+//! another surface is a finding, and no check is a failure.
+//!
+//! # Differences from the script
 //!
 //! 1. The hook is read from the corpus (README, case 12); Python reads the working tree.
 //! 2. A hook that is not there: Python dies with a traceback (exit 1); the port prints the
@@ -20,7 +29,15 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[".githooks/pre-commit"],
+    env: &[],
+    outside: &[],
+};
 
 const HOOK: &str = ".githooks/pre-commit";
 const SURFACES: [&str; 4] = ["index-paths", "index-content", "worktree", "not-a-file"];
@@ -51,13 +68,14 @@ static INDEX_PATHS: LazyLock<[Re; 2]> = LazyLock::new(|| {
     ]
 });
 /// Commands that can only read the checkout.
-static WORKTREE_CMD: LazyLock<[Re; 5]> = LazyLock::new(|| {
+static WORKTREE_CMD: LazyLock<[Re; 6]> = LazyLock::new(|| {
     [
         Re::new(r"cargo\s+fmt", pyre::NONE),
         Re::new(r"cargo\s+clippy", pyre::NONE),
         Re::new(r"mnemosyne-cli\s+validate-workspace", pyre::NONE),
-        Re::new(r"\brustfmt\b", pyre::NONE),
-        Re::new(r"run-ci\.sh\s+--layer\s+L\b", pyre::NONE),
+        Re::new(r"\bvalidate_once\.py\b", pyre::NONE),
+        Re::new(r"\brustfmt(?![\w.-])", pyre::NONE),
+        Re::new(r"cargo\s+metadata", pyre::NONE),
     ]
 });
 static COMMENT_OR_ECHO: LazyLock<Re> =
@@ -235,14 +253,43 @@ fn cases() -> Vec<(&'static str, bool, String)> {
         ("worktree declared and a worktree command present", true, sec(c1, Some("worktree"), FMT_TREE)),
         ("worktree declared with nothing to refute it", false, sec(c1, Some("worktree"), "echo hi\n")),
         (
-            "worktree declared over the lockfile layer",
+            "worktree declared over the store's validator door",
             true,
-            sec(c1, Some("worktree"), "lock_out=\"$(bash scripts/run-ci.sh --layer L 2>&1)\"\n"),
+            sec(c1, Some("worktree"), "exec python3 -I scripts/lib/validate_once.py\n"),
         ),
         (
-            "worktree declared over a layer that is not the lockfile one",
+            "worktree declared over rustfmt on a checkout file",
+            true,
+            sec(c1, Some("worktree"), "rustfmt --check --edition 2021 src/lib.rs\n"),
+        ),
+        (
+            "worktree declared over the package graph of a lock's directory",
+            true,
+            sec(
+                c1,
+                Some("worktree"),
+                &format!("{SELECT}(cd \"$lock_dir\" && cargo metadata --locked --offline)\n"),
+            ),
+        ),
+        (
+            "index-paths declared over the package graph of the checkout",
             false,
-            sec(c1, Some("worktree"), "lock_out=\"$(bash scripts/run-ci.sh --layer M 2>&1)\"\n"),
+            sec(
+                c1,
+                Some("index-paths"),
+                &format!("{SELECT}(cd \"$lock_dir\" && cargo metadata --locked --offline)\n"),
+            ),
+        ),
+        (
+            "an index query for rustfmt config files is not rustfmt",
+            true,
+            sec(
+                c1,
+                Some("index-content"),
+                &format!(
+                    "cfgs=\"$(git ls-files --cached -- '*/rustfmt.toml' '*/.rustfmt.toml')\"\n{READ_BLOB}"
+                ),
+            ),
         ),
         ("not-a-file, and it really is not", true, sec(c1, Some("not-a-file"), IDENT)),
         ("not-a-file while touching the index", false, sec(c1, Some("not-a-file"), SELECT)),
@@ -353,8 +400,16 @@ impl HookGradedSurface {
 }
 
 impl Gate for HookGradedSurface {
-    fn python(&self) -> &'static str {
-        "scripts/lib/hook_graded_surface_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify hook_graded_surface_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -389,13 +444,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "hook_graded_surface_gate");
+    }
+
+    #[test]
     fn hook_graded_surface_judges_every_case_as_the_script_does() {
         assert_eq!(selftest_failures(), Vec::<String>::new());
         let cx = Context::new(std::path::PathBuf::from("/nonexistent"));
         let report = HookGradedSurface.selftest(&cx);
         assert_eq!(
             report.stdout,
-            "  hook-surface: selftest passed (18 cases, both verdicts)\n"
+            "  hook-surface: selftest passed (21 cases, both verdicts)\n"
         );
     }
 

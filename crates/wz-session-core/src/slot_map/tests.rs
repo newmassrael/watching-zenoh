@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 use super::*;
-use crate::bounded::{Region, Static, ZeroEmpty};
+use crate::bounded::{Region, SeqPlace, SetHandle, Static, TestRows, ZeroEmpty};
 use core::cell::Cell;
 use core::ptr::NonNull;
 
@@ -11,27 +11,28 @@ enum Test {}
 
 type Map<const N: usize> = SlotMap<Test, u32, N, Static>;
 
-/// A table of the region policy and its rows beside it, as a region of the build's shape lays
-/// them out.
+/// A table of the region policy and the handle its set lends it its rows by, as a region of the
+/// build's shape lays them out; the rows lie apart.
 #[repr(C)]
 struct Placed<T, const N: usize> {
+    rows: SetHandle,
     table: SlotMap<Test, T, N, Region>,
-    rows: SlotRows<T, N>,
 }
 
 // SAFETY: both fields are `ZeroEmpty`.
 unsafe impl<T, const N: usize> ZeroEmpty for Placed<T, N> {}
 
 /// A table of the region policy of `N` rows in a block of zero bytes the fixture holds, lent its
-/// rows for each call through a pointer of the block's provenance, as a session's set lends them:
-/// no reference to the table reaches a row. The rows it made are dropped where they lie, and the
-/// block goes back, when the fixture goes.
+/// rows for each call through the handle of its set, as a session's set lends them: no reference
+/// to the table reaches a row. The rows it made are dropped where they lie, and the block and the
+/// rows go back, when the fixture goes.
 struct RegionMap<T, const N: usize> {
     block: NonNull<Placed<T, N>>,
+    rows: Option<TestRows>,
 }
 
-/// A table of the region policy of `N` rows, empty, its rows beside it in a block of zero bytes.
-fn placed<T, const N: usize>() -> RegionMap<T, N> {
+/// A table of the region policy of `N` rows of zero bytes, its set lent no rows.
+fn unlent<T, const N: usize>() -> RegionMap<T, N> {
     let layout = std::alloc::Layout::new::<Placed<T, N>>();
     // SAFETY: the layout is of a type of some bytes.
     let block = unsafe { std::alloc::alloc_zeroed(layout) };
@@ -39,7 +40,15 @@ fn placed<T, const N: usize>() -> RegionMap<T, N> {
         block: NonNull::new(block)
             .expect("the test allocator answers")
             .cast(),
+        rows: None,
     }
+}
+
+/// A table of the region policy of `N` rows, empty, lent its rows by one walk of its description.
+fn placed<T, const N: usize>() -> RegionMap<T, N> {
+    let mut map = unlent();
+    map.lend_rows();
+    map
 }
 
 impl<T, const N: usize> RegionMap<T, N> {
@@ -56,15 +65,29 @@ impl<T, const N: usize> RegionMap<T, N> {
         unsafe { &mut *core::ptr::addr_of_mut!((*self.block.as_ptr()).table) }
     }
 
-    /// The rows the set lends the table: of the block's provenance, made of no reference.
-    fn lend(&self) -> SetRows<SlotRows<T, N>> {
-        // SAFETY: the rows lie in the block apart from the table, never move while the block
-        // stands, are reached by nothing but the table, and the pointer is the block's.
-        unsafe {
-            SetRows::at(NonNull::new_unchecked(core::ptr::addr_of_mut!(
-                (*self.block.as_ptr()).rows
-            )))
-        }
+    /// The lines of the block's description: its set's handle and the table's two columns.
+    fn lines() -> [SeqPlace; 3] {
+        let [meta, rows] =
+            SlotMap::<Test, T, N, Region>::places(core::mem::offset_of!(Placed<T, N>, table));
+        [
+            SeqPlace::handle(core::mem::offset_of!(Placed<T, N>, rows)),
+            meta,
+            rows,
+        ]
+    }
+
+    /// Lend the table of the block its rows, at the description's bound, by one walk of it.
+    fn lend_rows(&mut self) {
+        assert!(self.rows.is_none(), "lent once");
+        // SAFETY: the block is this fixture's alone, its table holds nothing yet, and the rows go
+        // back after the table's are dropped.
+        self.rows = Some(unsafe { TestRows::lend(self.block.cast::<u8>(), &Self::lines()) });
+    }
+
+    /// The handle the set lends the table its rows by, read through the block's pointer.
+    fn lend(&self) -> SetHandle {
+        // SAFETY: a field of the block, which only the walk writes.
+        unsafe { *core::ptr::addr_of!((*self.block.as_ptr()).rows) }
     }
 
     fn read(&self) -> SlotsRef<'_, Test, T> {
@@ -111,11 +134,29 @@ impl<T, const N: usize> RegionMap<T, N> {
     }
 
     fn vacant(&mut self) -> Option<Vacant<'_, Test, T>> {
-        self.for_insert().into_vacant()
+        let lend = self.lend();
+        self.table_mut().vacant_in(lend)
     }
 
     fn get(&self, handle: Handle<Test>) -> Option<&T> {
         self.read().get(handle)
+    }
+
+    fn get_in(&self, handle: Handle<Test>) -> Option<&T> {
+        self.table().get_in(self.lend(), handle)
+    }
+
+    fn get_mut_in(&mut self, handle: Handle<Test>) -> Option<&mut T> {
+        let lend = self.lend();
+        self.table_mut().get_mut_in(lend, handle)
+    }
+
+    fn iter_in(&self) -> impl Iterator<Item = (Handle<Test>, &T)> + '_ {
+        self.table().iter_in(self.lend())
+    }
+
+    fn next_retired_from_in(&self, cursor: &mut usize) -> Option<(Handle<Test>, &T)> {
+        self.table().next_retired_from_in(self.lend(), cursor)
     }
 
     fn get_mut(&mut self, handle: Handle<Test>) -> Option<&mut T> {
@@ -381,6 +422,24 @@ fn a_slot_taken_and_dropped_unwritten_is_free_again() {
     );
 }
 
+/// The one body that takes a slot for a row takes it under the table's limit alone: at the limit
+/// it takes nothing and the table is left as it was, and a slot it took and let go of unwritten
+/// is taken by it again. Turned red by `SlotMap::vacant_in` taking a slot past the limit, or
+/// counting one it answered `None` for.
+#[test]
+fn the_one_slot_taker_stops_at_the_limit_and_takes_back_a_slot_let_go_of() {
+    let mut map = Map::<4>::new();
+    map.limit_to(1);
+    let (first, _) = map.vacant_in(()).expect("a slot under the limit").insert(1);
+    assert!(map.vacant_in(()).is_none(), "the limit is reached");
+    assert_eq!(map.len(), 1);
+    assert_eq!(map.remove(first), Some(Removal::Taken(1)));
+    drop(map.vacant_in(()).expect("the freed slot"));
+    let (again, row) = map.vacant_in(()).expect("the slot let go of").insert(2);
+    assert_eq!((again.place(), *row), (first.place(), 2));
+    assert_eq!(map.len(), 1);
+}
+
 #[test]
 fn a_limit_under_the_build_bound_refuses_at_the_limit() {
     let mut map = Map::<4>::new();
@@ -432,6 +491,62 @@ fn a_pinned_row_removed_leaves_every_lookup_and_comes_back_at_its_last_unpin() {
     let next = map.insert(8).unwrap();
     assert_ne!(next, h);
     assert_eq!(map.get(h), None);
+}
+
+/// A kept slot hands its row back as any removal does, and no row takes it while it is kept: its
+/// handle names no row, the table counts it, and a table it fills refuses the next row, until it
+/// is let go of, which frees it at a generation the old handle does not name. A row pinned as it
+/// goes is handed back by its last unpin, its slot kept. The CONTROL is the row's removal handing
+/// it back. Turned red by a kept slot put on the free list (the next insert takes it), by a
+/// let-go that leaves it off the list, or by a pinned row's slot freed at its last unpin.
+#[test]
+fn a_kept_slot_is_taken_by_no_row_until_it_is_let_go_of() {
+    let mut map = Map::<2>::new();
+    map.limit_to(1);
+    let h = map.insert(7).unwrap();
+    assert!(map.raw().keep(h.erase()));
+    assert_eq!(map.remove(h), Some(Removal::Taken(7)), "CONTROL");
+    assert_eq!(map.get(h), None);
+    assert!(!map.holds_slot(h), "no row is in it");
+    assert_eq!(map.len(), 1, "the table counts it");
+    assert!(map.insert(8).is_err(), "the table is full to the next row");
+    assert!(
+        !map.raw().keep(h.erase()),
+        "a slot with no row is kept already"
+    );
+    assert!(map.raw().let_go_kept(h.erase()));
+    assert!(!map.raw().let_go_kept(h.erase()), "let go of once");
+    assert_eq!(map.len(), 0);
+    let next = map.insert(8).unwrap();
+    assert_eq!(next.place(), h.place());
+    assert_ne!(next, h, "a new generation");
+
+    let pinned = map.pin(next).unwrap();
+    assert!(
+        map.raw().keep(next.erase()),
+        "a pinned row's slot is kept too"
+    );
+    assert_eq!(map.remove(next), Some(Removal::AfterCalls));
+    assert_eq!(map.unpin(pinned), Some(8), "its last unpin hands it back");
+    assert!(map.insert(9).is_err(), "its slot is kept");
+    assert!(map.raw().let_go_kept(next.erase()));
+    assert!(map.insert(9).is_ok());
+}
+
+/// A slot let go of while its row stands is freed by the row's removal as any slot is. The CONTROL
+/// is the keep taken. Turned red by a let-go of a live row's slot that frees it under the row, or
+/// that leaves it kept.
+#[test]
+fn a_slot_let_go_of_while_its_row_stands_is_freed_by_its_removal() {
+    let mut map = Map::<2>::new();
+    map.limit_to(1);
+    let h = map.insert(7).unwrap();
+    assert!(map.raw().keep(h.erase()), "CONTROL");
+    assert!(map.raw().let_go_kept(h.erase()));
+    assert_eq!(map.get(h), Some(&7), "the row stands");
+    assert_eq!(map.remove(h), Some(Removal::Taken(7)));
+    assert_eq!(map.len(), 0);
+    assert!(map.insert(8).is_ok(), "the slot was freed");
 }
 
 #[test]
@@ -588,10 +703,40 @@ fn a_handle_survives_its_word() {
     let _ = map.remove(a);
     let b = map.insert(2).unwrap();
     assert_eq!(Handle::<Test>::from_bits(b.to_bits()), Some(b));
+    // The port's word is the handle's bits, generation and all: a slot taken again is another.
+    assert_eq!(b.to_word(), u64::from(b.to_bits().get()));
+    assert_ne!(a.to_word(), b.to_word(), "the slot's next generation");
     // A word whose index half is zero is no handle.
     assert_eq!(
         Handle::<Test>::from_bits(NonZeroU32::new(0x0001_0000).unwrap()),
         None
+    );
+}
+
+/// A walk's step names its row by the handle's word, read back as the handle it was made of at
+/// both ends of the index and the generation, and a walk of a table hands back the handles its
+/// inserts did, the slot taken again under its next generation. Turned red by a step whose word
+/// loses a half (the index or the generation read from the other) or whose generation is cut.
+#[test]
+fn a_walk_step_s_word_names_the_handle_it_was_made_of() {
+    for (at, generation) in [(0, 0), (0, u16::MAX), (MAX_SLOTS - 1, 1), (41, 0x8001)] {
+        let handle = RawHandle::at(at, generation).unwrap();
+        let read = RawHandle::of_step(handle.to_bits());
+        assert_eq!(read, handle);
+        assert_eq!((read.place(), read.generation), (at, generation));
+    }
+    let mut map = Map::<4>::new();
+    let a = map.insert(1).unwrap();
+    let _ = map.remove(a);
+    let b = map.insert(2).unwrap();
+    let c = map.insert(3).unwrap();
+    let mut cursor = 0;
+    let walked: std::vec::Vec<_> =
+        core::iter::from_fn(|| map.next_from_in((), &mut cursor)).collect();
+    assert_eq!(walked, [(b, &2), (c, &3)]);
+    assert_ne!(
+        walked[0].0, a,
+        "the slot taken again is named by its next generation"
     );
 }
 
@@ -651,10 +796,10 @@ fn a_placed_table_adds_its_free_slots_by_its_rows_stride() {
 fn a_table_made_without_rows_on_the_lent_policy_refuses_every_insert() {
     let mut map = SlotMap::<Test, u32, 4, Lent>::new();
     assert!(map.is_full());
-    assert!(map.insert(1).is_err());
+    assert!(map.lend_for_insert(SetHandle::default()).insert(1).is_err());
 }
 
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 #[test]
 fn a_growable_table_takes_its_bound_from_its_limit_not_from_the_build() {
     let mut map = SlotMap::<Test, u32, 2, crate::bounded::Heap>::new();
@@ -712,7 +857,7 @@ fn dropping_a_fixed_table_drops_its_live_and_retired_rows_once() {
 /// The growable policy drops each of its rows once too, from the chunks it made them in. Turned red
 /// by a drop of `Chunked` that skips a written row, drops a retired row twice, or drops a place no
 /// row was written to.
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 #[test]
 fn dropping_a_growable_table_drops_its_live_and_retired_rows_once() {
     let drops = Cell::new(0);
@@ -947,6 +1092,75 @@ fn a_raw_removal_leaves_the_row_for_its_caller_and_retires_a_pinned_one() {
     assert_eq!(drops.get(), 2, "the last unpin hands the row back");
 }
 
+/// A pin given back through the untyped core: the pin before the last of a retired row hands back
+/// nothing, the last hands back the place the row still lies at with its slot free, and a retired
+/// row is found the same way by an address inside it. The CONTROL is a live row, which no address
+/// releases. Turned red by a typed unpin or release that reads the slots itself again, or by a raw
+/// unpin that frees a slot still pinned or drops the row.
+#[test]
+fn a_raw_unpin_hands_back_the_place_of_a_retired_rows_last_pin() {
+    let drops = Cell::new(0);
+    let mut map = SlotMap::<Test, Counted<'_>, 4, Static>::new();
+    let (Ok(twice), Ok(over)) = (map.insert(Counted(&drops)), map.insert(Counted(&drops))) else {
+        panic!("a table of four refused one of two rows");
+    };
+    let first_place = map.raw().get(twice.erase()).expect("a live row");
+    assert!(map.raw().pin(twice.erase()), "a live row is pinned");
+    assert!(map.raw().pin(twice.erase()), "and pinned again");
+    assert_eq!(
+        map.raw().remove(twice.erase()),
+        Some(RawRemoval::AfterCalls)
+    );
+    assert_eq!(
+        map.raw().unpin(twice.erase()),
+        None,
+        "one pin is held still"
+    );
+    assert!(map.holds_slot(twice), "the retired row keeps its slot");
+    assert_eq!(
+        map.raw().unpin(twice.erase()),
+        Some(first_place),
+        "the last pin hands back where the row lies"
+    );
+    assert!(!map.holds_slot(twice), "its slot is free");
+    assert_eq!(drops.get(), 0, "the core drops nothing");
+    // SAFETY: the place of the row whose slot was just freed; taken out once, leaving `None`.
+    drop(unsafe {
+        first_place
+            .cast::<Option<Counted<'_>>>()
+            .as_ptr()
+            .replace(None)
+    });
+    assert_eq!(drops.get(), 1);
+    assert_eq!(map.raw().unpin(twice.erase()), None, "given back once");
+
+    let over_place = map.raw().get(over.erase()).expect("a live row");
+    let at = over_place.as_ptr() as usize;
+    assert!(map.raw().pin(over.erase()), "a live row is pinned");
+    assert_eq!(
+        map.raw().release_over(at),
+        None,
+        "CONTROL: a live row is no one's to release"
+    );
+    assert_eq!(map.raw().remove(over.erase()), Some(RawRemoval::AfterCalls));
+    assert_eq!(
+        map.raw().release_over(at),
+        Some(over_place),
+        "its last pin given back by its place"
+    );
+    assert!(!map.holds_slot(over), "its slot is free");
+    // SAFETY: as above.
+    drop(unsafe {
+        over_place
+            .cast::<Option<Counted<'_>>>()
+            .as_ptr()
+            .replace(None)
+    });
+    assert_eq!(drops.get(), 2);
+    assert_eq!(map.raw().release_over(at), None, "given back once");
+    assert!(map.is_empty());
+}
+
 /// Two tables of two strides, each reached through its untyped core alone: a row removed from
 /// either and a row taken again land in that table's own freed slot, at its own stride, and a
 /// handle kept across the removal reads nothing. Turned red by a core that reads one table's
@@ -1057,7 +1271,7 @@ fn a_raw_walk_hands_each_live_row_where_its_handle_finds_it() {
 /// and stay there as more rows come: the untyped core finds a row through the list of the chunks'
 /// places. Turned red by a row found in another chunk than the one it was written in, or a chunk
 /// that moves when one is added.
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 #[test]
 fn a_growable_tables_rows_are_found_where_they_were_put_past_its_first_chunk() {
     let mut map = SlotMap::<Test, u32, 2, crate::bounded::Heap>::new();
@@ -1144,6 +1358,38 @@ fn the_slots_rank_a_row_by_its_handles_bits_as_the_table_does() {
     assert_eq!(Slots::NONE.nth_live(0), None);
 }
 
+/// A slot names its row at the same place whatever rows before it come and go, where a rank moves
+/// with them: a freed slot and a row removed while pinned hold no live row. Turned red by a place
+/// read as a rank, which a row gone before it moves.
+#[test]
+fn a_slot_holds_its_row_at_one_place_while_rows_before_it_go() {
+    let mut map = Map::<4>::new();
+    let first = map.insert(1).unwrap();
+    let second = map.insert(2).unwrap();
+    let third = map.insert(3).unwrap();
+    let place = third.place();
+    assert!(map.slots().places() > place);
+    assert_eq!(map.slots().live_at(place), Some(third.to_bits()));
+    assert!(matches!(map.remove(first), Some(Removal::Taken(1))));
+    assert_eq!(map.slots().live_at(place), Some(third.to_bits()));
+    assert_eq!(map.slots().live_at(first.place()), None, "a freed slot");
+    assert_eq!(
+        map.slots().nth_live(1),
+        Some(third.to_bits()),
+        "its rank moved down by one"
+    );
+    let _pinned = map.pin(second).unwrap();
+    assert!(matches!(map.remove(second), Some(Removal::AfterCalls)));
+    assert_eq!(map.slots().live_at(second.place()), None, "a retired row");
+    assert_eq!(
+        map.slots().live_at(map.slots().places()),
+        None,
+        "past the last"
+    );
+    assert_eq!(Slots::NONE.places(), 0);
+    assert_eq!(Slots::NONE.live_at(0), None);
+}
+
 /// A row found once by its entry is read, changed and removed through it, and its handle names
 /// nothing after: the one look the entry made still tells a handle kept past its row.
 #[test]
@@ -1203,17 +1449,20 @@ fn an_entry_pinned_then_removed_waits_for_its_release() {
 /// column's rows for the other.
 #[test]
 fn a_region_table_of_zero_bytes_lent_its_rows_holds_n_rows() {
-    let mut map = placed::<u32, 3>();
+    let mut map = unlent::<u32, 3>();
     assert!(map.is_empty());
+    assert!(map.insert(9).is_err(), "a table lent no rows has no slot");
+    assert_eq!((map.slots(), map.capacity()), (0, 0));
+    map.lend_rows();
     assert!(
         map.table_mut()
-            .lend_for_insert(SetRows::default())
+            .lend_for_insert(SetHandle::default())
             .insert(9)
             .is_err(),
-        "a table lent no rows has no slot"
+        "a table its set lends no handle has no slot"
     );
     assert_eq!(map.slots(), 0);
-    assert_eq!(map.capacity(), 3);
+    assert_eq!(map.capacity(), 3, "its room is its span's");
     let first = map.insert(10).expect("a slot");
     let second = map.insert(11).expect("a slot");
     let third = map.insert(12).expect("a slot");
@@ -1225,6 +1474,27 @@ fn a_region_table_of_zero_bytes_lent_its_rows_holds_n_rows() {
     assert_eq!(map.get(again), Some(&14));
     assert_eq!((map.get(first), map.get(third)), (Some(&10), Some(&12)));
     assert!(map.insert(15).is_err(), "the freed slot was the only one");
+}
+
+/// A table reached before its set's region is opened makes no slot and reads no row, even holding
+/// spans: each insert and read stops at its set's handle, which only the open writes, with the
+/// spans, before any span is made a place (`Span::first`). Turned red by a table that makes a
+/// slot's place from its spans while its handle is none (`SpanCols::columns`).
+#[test]
+fn a_table_reached_before_its_region_opens_stops_at_its_handle() {
+    let mut map = unlent::<u32, 4>();
+    // Spans no open wrote, far past the block: a place made from them is outside it.
+    let far = Span::new(u32::MAX as usize - 1, 4).expect("in 32 bits");
+    map.table_mut().cols.cols = SpanCols {
+        meta: far,
+        rows: far,
+        slots: 0,
+    };
+    assert_eq!(map.lend().get(), None, "no open wrote the handle");
+    assert!(map.insert(9).is_err(), "no slot is made without the handle");
+    assert!(map.vacant().is_none());
+    assert_eq!((map.slots(), map.len()), (0, 0));
+    assert!(map.iter().next().is_none());
 }
 
 /// A table keyed by a peer's ids, of all zero bytes, holds no id and takes one.
@@ -1244,7 +1514,7 @@ fn a_fixed_id_map_of_zero_bytes_is_empty() {
 /// second chunk there.
 const CONTRACT_ROWS: usize = 40;
 
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 const _: () = assert!(CONTRACT_ROWS > CHUNK_ROWS);
 
 /// A table made to hold `CONTRACT_ROWS` rows.
@@ -1252,7 +1522,7 @@ type ContractMap<P> = SlotMap<Test, u32, CONTRACT_ROWS, P>;
 
 /// Hold `map`, made empty to hold `CONTRACT_ROWS` rows, to what a table answers whatever its
 /// storage policy, the shape a policy gives its rows being the only thing a policy changes
-/// (`docs/c-abi-migration/heap-native.md`, section 2.3): its count bounds it and a refusal hands
+/// (`docs/size/steps/heap-native.md`, section 2.3): its count bounds it and a refusal hands
 /// the value back and takes nothing; a row stays where it was put while it stands; a handle names
 /// nothing once its row left, before and after its slot is taken again; a row removed while pinned
 /// leaves every lookup at once and holds its slot until its last unpin hands it back; a limit
@@ -1385,6 +1655,81 @@ fn an_on_use_table_takes_its_rows_at_its_first_insert_and_holds_its_count() {
     assert!(!whole.holds_rows());
 }
 
+/// The one body that takes a slot for every on-use table takes the table's rows at its first slot,
+/// stops at the table's count, and takes back a slot let go of unwritten. Turned red by
+/// `take_first_use_slot` reading the columns before it added the slot (a slot of no metadata),
+/// taking one past the count, or leaving a slot let go of counted.
+#[cfg(feature = "alloc")]
+#[test]
+fn an_on_use_tables_slot_taker_takes_its_rows_and_stops_at_its_count() {
+    let mut map = SlotMap::<Test, u32, 8, crate::bounded::OnUse>::counted(2);
+    assert!(
+        !map.holds_rows(),
+        "CONTROL: nothing taken before the first slot"
+    );
+    let (first, row) = map.vacant().expect("a slot under the count").insert(1);
+    assert_eq!(*row, 1);
+    assert!(map.holds_rows(), "the first slot took the rows");
+    drop(map.vacant().expect("a second slot"));
+    assert_eq!(map.len(), 1, "a slot let go of unwritten is not counted");
+    let (second, _) = map.vacant().expect("the slot let go of").insert(2);
+    assert!(map.vacant().is_none(), "the count is reached");
+    assert_eq!((map.get(first), map.get(second)), (Some(&1), Some(&2)));
+}
+
+/// An on-use table whose allocator refuses the rows of its first insert hands the value back and
+/// takes neither column's rows, and takes them at the next insert the allocator gives them to.
+/// Turned red by a growth that counts a slot in one column whose other column was refused, or that
+/// marks a refused column's rows taken.
+#[cfg(feature = "alloc")]
+#[test]
+fn an_on_use_table_refused_its_rows_takes_none_and_takes_them_after() {
+    let mut map = SlotMap::<Test, u32, 8, crate::bounded::OnUse>::counted(3);
+    let refused = crate::test_heap::refused(|| map.insert(1));
+    match refused {
+        Err(CapacityFull(back)) => assert_eq!(back, 1),
+        Ok(_) => panic!("a row went in with its rows refused"),
+    }
+    assert!(!map.holds_rows(), "a refused insert takes no column's rows");
+    assert!(map.is_empty());
+    let first = map
+        .insert(2)
+        .expect("a row once the allocator gives its rows");
+    assert!(map.holds_rows());
+    assert_eq!(map.get(first), Some(&2));
+    assert_eq!(map.len(), 1);
+}
+
+/// Rows of more bytes and a wider alignment than a slot's metadata go in each at its own row's
+/// stride and alignment, through the one body every on-use table grows by, and read back as put.
+/// Turned red by a growth that writes a row at the metadata's stride or alignment, or by one that
+/// counts a slot it wrote no row for.
+#[cfg(feature = "alloc")]
+#[test]
+fn an_on_use_table_of_wide_rows_puts_each_at_its_stride() {
+    #[derive(Debug, PartialEq)]
+    #[repr(align(16))]
+    struct Wide([u64; 3]);
+    let mut map = SlotMap::<Test, Wide, 4, crate::bounded::OnUse>::counted(4);
+    let handles = [0_u64, 1, 2, 3].map(|i| {
+        map.insert(Wide([i, i + 1, i + 2]))
+            .expect("a row under the count")
+    });
+    assert!(map.is_full());
+    let mut places = [0_usize; 4];
+    for (at, (handle, i)) in handles.iter().zip(0_u64..).enumerate() {
+        let row = map.get(*handle).expect("a row put");
+        assert_eq!(row, &Wide([i, i + 1, i + 2]));
+        assert_eq!(row as *const Wide as usize % 16, 0, "aligned for its row");
+        places[at] = row as *const Wide as usize;
+    }
+    places.sort_unstable();
+    let stride = core::mem::size_of::<Option<Wide>>();
+    for pair in places.windows(2) {
+        assert_eq!(pair[1] - pair[0], stride, "one row's stride apart");
+    }
+}
+
 /// An on-use table of all zero bytes counted where it lies holds the count it was handed, as one
 /// `counted` made does, in both columns and in its bound, and refuses a row past it. Turned red by a
 /// `count_to` that leaves either column or the bound at the build's `N`.
@@ -1413,7 +1758,7 @@ fn a_zeroed_on_use_table_counted_where_it_lies_holds_its_count() {
 /// The growable policy keeps the table contract once a limit holds it to the count, its rows in
 /// chunks made as they are needed. Turned red by a column of that policy that moves its rows when
 /// it grows, or that a limit does not bound.
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 #[test]
 fn a_growable_table_held_to_a_count_keeps_the_table_contract() {
     let mut map = ContractMap::<crate::bounded::Heap>::new();
@@ -1421,23 +1766,205 @@ fn a_growable_table_held_to_a_count_keeps_the_table_contract() {
     keeps_the_table_contract(&mut map);
 }
 
-/// The lent policy hands its two columns to the body every lent table grows by, and the fixed
-/// policy keeps its own; a region table lent no rows finds no row. Turned red by a lent column
-/// that answers no lent table, which sends every growth of a lent table back to the typed path, by
-/// an inline column that answers one, or by a region table that reads rows it was not lent.
+/// The lent and the region policies keep one slot map column, the spans of its two columns from
+/// its set's handle: naming one policy's for the other compiles only so. A table of either lent no
+/// rows finds no row. Turned red (it stops compiling)
+/// by a policy that gets a column of its own again, or by a table that reads rows it was not lent.
 #[test]
-fn the_lent_policy_alone_hands_its_columns_to_the_lent_body() {
-    let mut lent = SlotMap::<Test, u32, 4, Lent>::new();
-    assert!(lent.cols.meta.as_lent().is_some() && lent.cols.rows.lent_rows().is_some());
+fn a_lent_and_a_region_slot_map_are_one_type() {
+    let one: <Lent as crate::bounded::Storage>::SlotColumns<u32, 4> =
+        <<Region as crate::bounded::Storage>::SlotColumns<u32, 4> as SlotColumns<u32>>::empty();
+    assert_eq!(one.slots(), 0);
     let mut fixed = Map::<4>::new();
-    assert!(fixed.cols.meta.as_lent().is_none() && fixed.cols.rows.lent_rows().is_none());
     let elsewhere = fixed.insert(1).unwrap();
+    let lent = SlotMap::<Test, u32, 4, Lent>::new();
+    // SAFETY: a table of the region policy is `ZeroEmpty`.
+    let region: SlotMap<Test, u32, 4, Region> = unsafe { core::mem::zeroed() };
+    for found in [
+        lent.lend_ref(SetHandle::default()).get(elsewhere),
+        region.lend_ref(SetHandle::default()).get(elsewhere),
+    ] {
+        assert_eq!(found, None, "a table lent no rows finds none");
+    }
+}
+
+/// A table's one-call read (`SlotMap::get_in`) finds what a read through its lend finds, on every
+/// policy: a live row of a narrow and of a wide type where it lies, and nothing for a stale handle,
+/// for a retired row a pin still holds, or in a table lent no rows. Turned red by
+/// `SpanCols::find` reading at a stride other than the table's or finding a retired row, or by the
+/// default `SlotColumns::find` answering other than `SlotsRef::get`.
+#[test]
+fn a_tables_one_call_read_finds_what_its_lend_finds() {
+    let mut narrow = placed::<u8, 3>();
+    let mut wide = placed::<[u64; 4], 3>();
+    let n0 = narrow.insert(1).unwrap();
+    let n1 = narrow.insert(2).unwrap();
+    let w0 = wide.insert([1; 4]).unwrap();
+    let w1 = wide.insert([2; 4]).unwrap();
+    assert_eq!((narrow.get_in(n0), narrow.get_in(n1)), (Some(&1), Some(&2)));
+    assert_eq!(
+        (wide.get_in(w0), wide.get_in(w1)),
+        (Some(&[1; 4]), Some(&[2; 4]))
+    );
+    assert!(
+        core::ptr::eq(wide.get_in(w1).unwrap(), wide.get(w1).unwrap()),
+        "the row where it lies"
+    );
+
+    assert_eq!(narrow.remove(n0), Some(Removal::Taken(1)));
+    let again = narrow.insert(3).unwrap();
+    assert_eq!(again.place(), n0.place());
+    assert_eq!(narrow.get_in(n0), None, "a stale handle names nothing");
+    assert_eq!(narrow.get_in(again), Some(&3));
+
+    let pin = wide.pin(w0).unwrap();
+    assert_eq!(wide.remove(w0), Some(Removal::AfterCalls));
+    assert_eq!(
+        wide.get_in(w0),
+        None,
+        "a retired row is not found by its handle"
+    );
+    assert_eq!(wide.pinned(&pin), Some(&[1; 4]));
+    assert_eq!(wide.unpin(pin), Some([1; 4]));
+    assert_eq!(wide.get_in(w1), Some(&[2; 4]));
+
+    let mut fixed = Map::<4>::new();
+    let kept = fixed.insert(7).unwrap();
+    assert_eq!(fixed.get_in((), kept), Some(&7));
+    assert_eq!(fixed.remove(kept), Some(Removal::Taken(7)));
+    assert_eq!(fixed.get_in((), kept), None);
+
+    let lent = SlotMap::<Test, u32, 4, Lent>::new();
     // SAFETY: a table of the region policy is `ZeroEmpty`.
     let region: SlotMap<Test, u32, 4, Region> = unsafe { core::mem::zeroed() };
     assert_eq!(
-        region.lend_ref(SetRows::default()).get(elsewhere),
+        lent.get_in(SetHandle::default(), kept),
         None,
-        "a table lent no rows finds none"
+        "lent no rows, finds none"
+    );
+    assert_eq!(region.get_in(SetHandle::default(), kept), None);
+}
+
+/// A table's one-call walk (`SlotMap::iter_in`, `next_from_in`, `next_retired_from_in`) visits
+/// what a walk through its lend visits, in slot order, on every policy: the live rows of a wide
+/// type where they lie and not a retired one a pin still holds, which the walk of retired rows
+/// visits alone, and nothing in a table lent no rows. Turned red by `SpanCols::next` stepping at a
+/// stride other than the table's or reading a retired row as live, or by the default
+/// `SlotColumns::next` answering other than `SlotsRef::next_from`.
+#[test]
+fn a_tables_one_call_walk_visits_what_its_lend_visits() {
+    let mut wide = placed::<[u64; 4], 4>();
+    let w0 = wide.insert([1; 4]).unwrap();
+    let w1 = wide.insert([2; 4]).unwrap();
+    let w2 = wide.insert([3; 4]).unwrap();
+    let pin = wide.pin(w1).unwrap();
+    assert_eq!(wide.remove(w1), Some(Removal::AfterCalls));
+
+    let walked: std::vec::Vec<(Handle<Test>, [u64; 4])> =
+        wide.iter_in().map(|(h, row)| (h, *row)).collect();
+    let lent: std::vec::Vec<(Handle<Test>, [u64; 4])> =
+        wide.read().iter().map(|(h, row)| (h, *row)).collect();
+    assert_eq!(walked, lent, "the walk its lend makes");
+    assert_eq!(walked, [(w0, [1; 4]), (w2, [3; 4])]);
+    assert!(
+        core::ptr::eq(wide.iter_in().nth(1).unwrap().1, wide.get(w2).unwrap()),
+        "the row where it lies"
+    );
+    let mut cursor = 0;
+    assert_eq!(
+        wide.next_retired_from_in(&mut cursor)
+            .map(|(h, row)| (h, *row)),
+        Some((w1, [2; 4])),
+        "the retired row, to the walk of retired rows alone"
+    );
+    assert_eq!(wide.next_retired_from_in(&mut cursor), None);
+    assert_eq!(wide.unpin(pin), Some([2; 4]));
+    assert_eq!(wide.iter_in().count(), 2);
+
+    let mut fixed = Map::<4>::new();
+    let a = fixed.insert(7).unwrap();
+    let b = fixed.insert(8).unwrap();
+    let mut cursor = 0;
+    assert_eq!(fixed.next_from_in((), &mut cursor), Some((a, &7)));
+    assert_eq!(fixed.next_from_in((), &mut cursor), Some((b, &8)));
+    assert_eq!(fixed.next_from_in((), &mut cursor), None);
+    assert_eq!(
+        fixed.iter_in(()).collect::<std::vec::Vec<_>>(),
+        fixed.iter().collect::<std::vec::Vec<_>>()
+    );
+
+    let lent = SlotMap::<Test, u32, 4, Lent>::new();
+    assert_eq!(
+        lent.iter_in(SetHandle::default()).count(),
+        0,
+        "lent no rows, walks none"
+    );
+    // SAFETY: a table of the region policy is `ZeroEmpty`.
+    let region: SlotMap<Test, u32, 4, Region> = unsafe { core::mem::zeroed() };
+    assert_eq!(region.iter_in(SetHandle::default()).count(), 0);
+}
+
+/// A table's one-call change (`SlotMap::get_mut_in`) reaches the row a change through its lend
+/// reaches, on every policy: a live row of a narrow and of a wide type, changed where it lies and
+/// read back by the lend, its neighbour untouched, and nothing for a stale handle, for a retired
+/// row a pin still holds, or in a table lent no rows. Turned red by `SlotColumns::find_mut`
+/// reaching a row at a stride other than the table's, or finding a retired row.
+#[test]
+fn a_tables_one_call_change_reaches_what_its_lend_reaches() {
+    let mut narrow = placed::<u8, 3>();
+    let mut wide = placed::<[u64; 4], 3>();
+    let n0 = narrow.insert(1).unwrap();
+    let n1 = narrow.insert(2).unwrap();
+    let w0 = wide.insert([1; 4]).unwrap();
+    let w1 = wide.insert([2; 4]).unwrap();
+    *narrow.get_mut_in(n1).unwrap() = 7;
+    *wide.get_mut_in(w1).unwrap() = [5, 6, 7, 8];
+    assert_eq!((narrow.get(n0), narrow.get(n1)), (Some(&1), Some(&7)));
+    assert_eq!(
+        (wide.get(w0), wide.get(w1)),
+        (Some(&[1; 4]), Some(&[5, 6, 7, 8]))
+    );
+
+    assert_eq!(narrow.remove(n0), Some(Removal::Taken(1)));
+    let again = narrow.insert(3).unwrap();
+    assert_eq!(again.place(), n0.place());
+    assert!(
+        narrow.get_mut_in(n0).is_none(),
+        "a stale handle names nothing"
+    );
+    *narrow.get_mut_in(again).unwrap() = 4;
+    assert_eq!(narrow.get(again), Some(&4));
+
+    let pin = wide.pin(w0).unwrap();
+    assert_eq!(wide.remove(w0), Some(Removal::AfterCalls));
+    assert!(
+        wide.get_mut_in(w0).is_none(),
+        "a retired row is not reached by its handle"
+    );
+    assert_eq!(wide.unpin(pin), Some([1; 4]));
+
+    let mut fixed = Map::<4>::new();
+    let kept = fixed.insert(7).unwrap();
+    *fixed.get_mut_in((), kept).unwrap() = 8;
+    assert_eq!(fixed.get(kept), Some(&8));
+    assert_eq!(fixed.remove(kept), Some(Removal::Taken(8)));
+    assert!(fixed.get_mut_in((), kept).is_none());
+
+    let mut lent = SlotMap::<Test, u32, 4, Lent>::new();
+    // SAFETY: a table of the region policy is `ZeroEmpty`.
+    let mut region: SlotMap<Test, u32, 4, Region> = unsafe { core::mem::zeroed() };
+    assert!(lent.get_mut_in(SetHandle::default(), kept).is_none());
+    assert!(region.get_mut_in(SetHandle::default(), kept).is_none());
+}
+
+/// A slot map of the lent policy holds no pointer: its two columns are offsets from its set's
+/// handle and a count of slots, the region's size on every target. Turned red if a pointer returns
+/// to the lent policy's column.
+#[test]
+fn a_lent_slot_map_holds_offsets_not_a_pointer() {
+    assert_eq!(
+        core::mem::size_of::<<Lent as crate::bounded::Storage>::SlotColumns<u32, 4>>(),
+        20
     );
 }
 
@@ -1503,7 +2030,7 @@ fn a_placed_tables_insert_takes_a_freed_slot_before_it_adds_one() {
     assert_eq!(map.slots(), 2);
 
     let vacant = map.vacant().expect("a third slot is added");
-    assert_eq!(vacant.handle.place(), 2);
+    assert_eq!(vacant.raw.handle.place(), 2);
     drop(vacant);
     assert!(!map.is_full(), "a slot dropped unwritten is free again");
     let d = map.insert([4; 4]).unwrap();
@@ -1659,7 +2186,7 @@ fn a_retired_row_is_given_back_from_an_address_inside_it() {
 }
 
 /// See [`a_row_is_found_from_an_address_inside_it`], for a growable table of several chunks.
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 #[test]
 fn a_row_of_a_growable_table_is_found_from_an_address_inside_it() {
     let rows = CHUNK_ROWS + 3;
@@ -1696,4 +2223,63 @@ fn a_lent_row_read_in_place_stands_while_later_lends_change_the_table() {
         "the row never moved"
     );
     assert_eq!(map.get(c), Some(&[7, 8]));
+}
+
+/// A table's columns of the region policy hold their spans, not pointers nor their bound: two
+/// spans and a count of slots, whatever the rows' type and bound. Turned red by columns that keep
+/// a pointer to their rows, or the build's bound, in their bytes.
+#[test]
+fn a_set_column_holds_its_span_not_a_pointer() {
+    assert_eq!(core::mem::size_of::<SpanSlots<u64, 8>>(), 20);
+    assert_eq!(core::mem::size_of::<SpanSlots<[u8; 3], 1000>>(), 20);
+}
+
+/// A table of the region policy takes its room from the spans its description lent it, not from
+/// its type's bound: lent two rows of each column by lines narrowed from its bound of eight, it
+/// takes two values and refuses the third, and its capacity is two. Turned red by a table whose
+/// capacity or slots are read from `N`.
+#[test]
+fn a_column_takes_its_room_from_its_span() {
+    let mut map = unlent::<u32, 8>();
+    let [handle, meta, rows] = RegionMap::<u32, 8>::lines();
+    assert_eq!(
+        (meta.room, rows.room),
+        (8, 8),
+        "the description holds the bound"
+    );
+    let narrowed = [
+        handle,
+        SeqPlace { room: 2, ..meta },
+        SeqPlace { room: 2, ..rows },
+    ];
+    // SAFETY: the block is this fixture's alone, its table holds nothing yet, and the rows go back
+    // after the table's are dropped (the fixture's drop).
+    map.rows = Some(unsafe { TestRows::lend(map.block.cast::<u8>(), &narrowed) });
+    assert_eq!(map.capacity(), 2, "its room is its spans'");
+    assert!(map.insert(1).is_ok());
+    assert!(map.insert(2).is_ok());
+    assert!(map.insert(3).is_err(), "two rows are all it was lent");
+    assert_eq!(map.len(), 2);
+}
+
+/// Where a column's rows lie is one place in a build without the growable policy's chunked column
+/// (no `alloc`, or `heap-tables-refused`), so the row access every table inlines carries no chunk
+/// flag there, and the flag beside the place where the build keeps that column; the refused
+/// column itself has no room for a row. Turned red by a chunk flag left in a build that refuses
+/// the growable policy's tables, one dropped where they are kept, or a refused column that takes
+/// a row.
+#[test]
+fn rows_lie_at_one_place_unless_the_build_keeps_chunked_columns() {
+    let one_place = core::mem::size_of::<RowsAt>() == core::mem::size_of::<NonNull<u8>>();
+    let chunked = cfg!(all(feature = "alloc", not(feature = "heap-tables-refused")));
+    assert_eq!(one_place, !chunked);
+    assert_eq!(HEAP_TABLES_REFUSED, cfg!(feature = "heap-tables-refused"));
+    // Made apart from the constant whose assertion fails the build.
+    #[cfg(all(feature = "alloc", feature = "heap-tables-refused"))]
+    {
+        let mut refused = HeapRowsRefused::<u32>(PhantomData);
+        assert!(!refused.has_room());
+        assert!(!refused.room_for_one());
+        assert!(matches!(refused.push(7), Err(CapacityFull(7))));
+    }
 }

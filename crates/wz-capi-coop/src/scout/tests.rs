@@ -13,9 +13,8 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use wz_runtime_posix::net::PosixUdpSocket;
+use wz_runtime_posix::host;
 use wz_runtime_posix::scouting::ScoutMember;
-use wz_runtime_posix::PosixClock;
 use wz_session_core::caps;
 use wz_session_core::ext_admit::ScoutingExtRule;
 #[cfg(feature = "scout-rx-verdicts")]
@@ -187,12 +186,12 @@ impl Drop for Responder {
 }
 
 /// A fresh loopback socket of the host's for a window member.
-fn member_socket() -> PosixUdpSocket {
-    PosixUdpSocket::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).expect("bind a member")
+fn member_socket() -> host::UdpSocket {
+    host::UdpSocket::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).expect("bind a member")
 }
 
 /// An ask member on a fresh loopback socket that writes its Scout to `peer`.
-fn asking(peer: SocketAddr) -> ScoutMember<PosixUdpSocket> {
+fn asking(peer: SocketAddr) -> ScoutMember<host::UdpSocket> {
     ScoutMember::new(member_socket(), peer)
 }
 
@@ -215,9 +214,9 @@ fn a_survey_collects_every_answer_for_its_whole_budget() {
         hello_datagram(1, &[0x22; 4], &["tcp/10.0.0.2:7447", "udp/10.0.0.2:7447"]),
     ]);
     let members = ScoutMembers::asking([asking(responder.at)]);
-    let before = PosixClock.now_us();
-    let (_, list) = run_window(&PosixClock, members, params(300, false));
-    let after = PosixClock.now_us();
+    let before = host::Clock.now_us();
+    let (_, list) = run_window(&host::Clock, members, params(300, false));
+    let after = host::Clock.now_us();
 
     let hellos = list.hellos();
     assert_eq!(
@@ -246,7 +245,7 @@ fn a_lookup_ends_at_the_first_answer() {
         hello_datagram(0, &[0x22; 4], &["tcp/10.0.0.2:7447"]),
     ]);
     let members = ScoutMembers::asking([asking(responder.at)]);
-    let (_, list) = run_window(&PosixClock, members, params(5_000, true));
+    let (_, list) = run_window(&host::Clock, members, params(5_000, true));
 
     assert_eq!(list.discovered_locator(), Some("tcp/10.0.0.1:7447"));
     // The second Hello came in the same answer as the first: a window that went on to its
@@ -254,38 +253,50 @@ fn a_lookup_ends_at_the_first_answer() {
     assert_eq!(list.hellos().len(), 1, "the window stopped at the first");
 }
 
+/// The answers a window over one datagram socket of a stack hands over for `ask`, each Hello read
+/// into the buffer `buffer` lends: its zid's first byte and its locators, in the order delivered.
+fn datagram_answers(ask: ScoutAsk, buffer: &mut [u8]) -> Vec<(u8, Vec<String>)> {
+    let mut seen = Vec::new();
+    let delivered = crate::scout_datagram::run_scout::<host::UdpSocket, _>(
+        &host::Clock,
+        ask,
+        &mut table(),
+        buffer,
+        |hello| {
+            let (summary, locators) = read(hello);
+            seen.push((summary.zid[0], locators));
+        },
+    );
+    assert_eq!(
+        delivered,
+        seen.len(),
+        "the count is of the Hellos handed over"
+    );
+    seen
+}
+
 /// The window over one datagram socket of a stack (`scout_datagram`, zenoh-pico's on a platform with
 /// no interface iterator) asks once from a socket the stack binds, reads the responders' unicast
-/// Hellos back on it, and ends at the first for a lookup; a survey collects every answer.
+/// Hellos back on it, and hands each over after the window, the last responder first.
 #[test]
 fn the_window_over_one_datagram_socket_finds_who_answers() {
     let responder = Responder::start(vec![
         hello_datagram(0, &[0x11; 4], &["udp/10.0.0.1:7447"]),
         hello_datagram(1, &[0x22; 4], &["tcp/10.0.0.2:7447"]),
     ]);
-    let mut first_table = table();
-    let first = crate::scout_datagram::scout_first::<PosixUdpSocket, _>(
-        &PosixClock,
-        ask(responder.at, Some([0xAA, 0xBB].into()), 5_000),
-        &mut first_table,
-        &mut [0u8; 2048],
-    )
-    .expect("the responder answered");
-    let (first, locators) = read(first);
-    assert_eq!(first.zid[0], 0x11);
-    assert_eq!(locators, ["udp/10.0.0.1:7447"]);
-
-    let mut seen = Vec::new();
-    let delivered = crate::scout_datagram::run_scout::<PosixUdpSocket, _>(
-        &PosixClock,
+    let seen = datagram_answers(
         ask(responder.at, Some([0xAA, 0xBB].into()), 300),
-        &mut table(),
         &mut [0u8; 2048],
-        |hello| seen.push(read(hello).0.zid[0]),
     );
-    assert_eq!(delivered, 2);
-    assert_eq!(seen, [0x22, 0x11], "after the window, last responder first");
-    assert_eq!(responder.scouts(), 2, "one Scout for each window");
+    assert_eq!(
+        seen,
+        [
+            (0x22, vec!["tcp/10.0.0.2:7447".to_owned()]),
+            (0x11, vec!["udp/10.0.0.1:7447".to_owned()]),
+        ],
+        "after the window, last responder first"
+    );
+    assert_eq!(responder.scouts(), 1, "one Scout for the window");
 }
 
 /// A window reads past a Hello's unknown mandatory extension only where its host asks (the
@@ -305,8 +316,8 @@ fn a_window_reads_past_a_hellos_mandatory_extension_only_where_its_host_asks() {
     ]);
     for chains in [ScoutingExtRule::Refuse, ScoutingExtRule::ReadPast] {
         let mut seen = Vec::new();
-        crate::scout_datagram::run_scout::<PosixUdpSocket, _>(
-            &PosixClock,
+        crate::scout_datagram::run_scout::<host::UdpSocket, _>(
+            &host::Clock,
             ScoutAsk {
                 chains,
                 ..ask(responder.at, None, 300)
@@ -334,32 +345,23 @@ fn the_window_over_one_datagram_socket_asks_an_ipv6_responder() {
         vec![hello_datagram(1, &[0x66; 4], &["tcp/[::1]:7447"])],
     );
     assert!(responder.at.is_ipv6());
-    let mut first_table = table();
-    let first = crate::scout_datagram::scout_first::<PosixUdpSocket, _>(
-        &PosixClock,
-        ask(responder.at, Some([0xAA, 0xBB].into()), 5_000),
-        &mut first_table,
+    let seen = datagram_answers(
+        ask(responder.at, Some([0xAA, 0xBB].into()), 300),
         &mut [0u8; 2048],
-    )
-    .expect("the IPv6 responder answered");
-    let (first, locators) = read(first);
-    assert_eq!(first.zid[0], 0x66);
-    assert_eq!(locators, ["tcp/[::1]:7447"]);
+    );
+    assert_eq!(seen, [(0x66, vec!["tcp/[::1]:7447".to_owned()])]);
     assert_eq!(responder.scouts(), 1);
 }
 
 /// A window over a datagram socket that nobody answers ends with nothing.
 #[test]
 fn the_window_over_one_datagram_socket_finds_nothing_when_nobody_answers() {
-    let mut none_table = table();
-    let none = crate::scout_datagram::scout_first::<PosixUdpSocket, _>(
-        &PosixClock,
+    let seen = datagram_answers(
         // The discard port: nothing listens there on a test host.
         ask(SocketAddr::from((Ipv4Addr::LOCALHOST, 9)), None, 100),
-        &mut none_table,
         &mut [0u8; 2048],
     );
-    assert!(none.is_none());
+    assert!(seen.is_empty());
 }
 
 /// A window nobody answers ends at its deadline with nothing, and says it asked once.
@@ -367,9 +369,9 @@ fn the_window_over_one_datagram_socket_finds_nothing_when_nobody_answers() {
 fn a_window_nobody_answers_ends_empty_at_its_deadline() {
     let responder = Responder::start(Vec::new());
     let members = ScoutMembers::asking([asking(responder.at)]);
-    let before = PosixClock.now_us();
-    let (_, list) = run_window(&PosixClock, members, params(200, false));
-    let after = PosixClock.now_us();
+    let before = host::Clock.now_us();
+    let (_, list) = run_window(&host::Clock, members, params(200, false));
+    let after = host::Clock.now_us();
 
     assert!(list.hellos().is_empty());
     assert_eq!(list.discovered_locator(), None);
@@ -396,7 +398,7 @@ fn a_datagram_that_is_not_an_answer_is_named_and_the_window_goes_on() {
     let answer = hello_datagram(0, &[0x44; 4], &["tcp/10.0.0.4:7447"]);
     let responder = Responder::start(vec![own_scout, truncated, locatorless, answer]);
     let members = ScoutMembers::asking([asking(responder.at)]);
-    let (window, list) = run_window(&PosixClock, members, params(3_000, true));
+    let (window, list) = run_window(&host::Clock, members, params(3_000, true));
 
     assert_eq!(
         list.discovered_locator(),
@@ -435,7 +437,7 @@ fn a_dead_ask_member_does_not_end_the_window() {
     // A member whose peer is an address nothing can be sent to from an IPv4 socket.
     let dead = asking(SocketAddr::from(([0, 0, 0, 0], 0)));
     let members = ScoutMembers::asking([dead, asking(responder.at)]);
-    let (_, list) = run_window(&PosixClock, members, params(3_000, true));
+    let (_, list) = run_window(&host::Clock, members, params(3_000, true));
 
     assert_eq!(list.discovered_locator(), Some("tcp/10.0.0.5:7447"));
 }
@@ -453,7 +455,7 @@ fn the_group_socket_asks_when_nothing_else_can() {
         1,
         "the group socket asks because there is no ask socket"
     );
-    let (_, list) = run_window(&PosixClock, members, params(3_000, true));
+    let (_, list) = run_window(&host::Clock, members, params(3_000, true));
     assert_eq!(list.discovered_locator(), Some("tcp/10.0.0.6:7447"));
 }
 
@@ -466,7 +468,7 @@ fn no_member_is_no_window() {
     let window = std::thread::spawn(|| {
         run_window(
             &FrozenClock,
-            ScoutMembers::<PosixUdpSocket>::asking(Vec::new()),
+            ScoutMembers::<host::UdpSocket>::asking(Vec::new()),
             params(5_000, false),
         )
         .1
@@ -487,43 +489,114 @@ fn no_member_is_no_window() {
     );
 }
 
+/// Sockets that name no interface, so a scout asks by what the host's walk finds, each set as the
+/// system sets it.
+fn auto() -> AskSockets<'static> {
+    AskSockets {
+        interface: None,
+        ttl: None,
+        loopback: MulticastLoopback::OsDefault,
+    }
+}
+
+/// A window whose host has no list of interfaces to walk (Windows) asks by the wildcard, whatever
+/// the session's `scout-wildcard-ask` policy says, as zenoh-pico's scout opens its one link on no
+/// interface where it has no interface iterator; one whose walk found no interface of the group's
+/// family asks by it only under that policy, and one whose walk found an interface asks by that
+/// alone. Turned red by a window that asks nobody where the walk could not be made (the `None` arm
+/// of `members_walked`'s walk), the window an open with no locator scouts with on Windows, which
+/// then fails at once instead of after its budget; by the wildcard asked beside an address found;
+/// and by an address asked of a group of the other family.
+#[test]
+fn a_window_with_no_list_to_walk_asks_by_the_wildcard() {
+    let group = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(239, 255, 91, 81)), 47_481);
+    let pico = ask(group, None, 100);
+    let zenoh = ScoutAsk {
+        wildcard: true,
+        ..pico
+    };
+    let over = |asked: &ScoutAsk, walked: Option<&[Ipv4Addr]>| {
+        members_walked::<host::UdpSocket>(asked, &auto(), |open| {
+            walked.map(|walked| open(&mut walked.iter().copied()))
+        })
+    };
+    for asked in [&pico, &zenoh] {
+        assert_eq!(
+            over(asked, None).askers(),
+            1,
+            "wildcard policy {}: no list to walk, one ask socket on the wildcard",
+            asked.wildcard
+        );
+        assert_eq!(
+            over(asked, Some(&[Ipv4Addr::LOCALHOST])).askers(),
+            1,
+            "wildcard policy {}: an interface found is asked by alone",
+            asked.wildcard
+        );
+    }
+    assert!(
+        over(&pico, Some(&[])).is_empty(),
+        "a walk that found no interface asks nobody under the default policy"
+    );
+    assert_eq!(
+        over(&zenoh, Some(&[])).askers(),
+        1,
+        "a walk that found no interface asks by the wildcard under the policy"
+    );
+    let v6 = ask(
+        SocketAddr::new(
+            IpAddr::V6(Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 0x91)),
+            47_481,
+        ),
+        None,
+        100,
+    );
+    assert!(
+        over(&v6, Some(&[Ipv4Addr::LOCALHOST])).is_empty(),
+        "an IPv4 interface asks no IPv6 group"
+    );
+}
+
+/// The rule a window and a survey both ask by the wildcard under: always where the walk could not
+/// be made, under the policy where it found nothing, never beside an address it found. Turned red
+/// by a rule that leaves a host with no list to walk asking nobody.
+#[test]
+fn the_wildcard_stands_in_for_a_walk_that_could_not_be_made() {
+    assert!(asks_by_the_wildcard(None, false));
+    assert!(asks_by_the_wildcard(None, true));
+    assert!(!asks_by_the_wildcard(Some(false), false));
+    assert!(asks_by_the_wildcard(Some(false), true));
+    assert!(!asks_by_the_wildcard(Some(true), false));
+    assert!(!asks_by_the_wildcard(Some(true), true));
+}
+
 /// The public entry points hand the peers over after the window, last responder first, and count
 /// them. Over the host's own multicast sockets, so it runs where a group can be joined; it asserts
 /// only what must hold anywhere: a window nobody answers delivers nothing and returns on time.
 #[test]
 fn the_public_window_finds_nothing_on_a_group_nobody_answers() {
-    let before = PosixClock.now_us();
+    let before = host::Clock.now_us();
     let mut seen = 0usize;
     // A group and port nothing else is expected to use.
-    let delivered = run_scout::<PosixUdpSocket, _>(
-        &PosixClock,
+    let delivered = run_scout::<host::UdpSocket, _>(
+        &host::Clock,
         ask(
             SocketAddr::new(IpAddr::V4(Ipv4Addr::new(239, 255, 91, 77)), 47_477),
             Some([0x77; 16].into()),
             150,
         ),
+        auto(),
         &mut table(),
         &mut [0u8; 2048],
         |_| seen += 1,
     );
-    let after = PosixClock.now_us();
+    let after = host::Clock.now_us();
     assert_eq!((delivered, seen), (0, 0));
     assert!(
         ran_to_its_deadline(before, after, 150),
         "a public window nobody answers runs to its deadline, ended within {} us",
         after - before
     );
-    assert!(scout_first::<PosixUdpSocket, _>(
-        &PosixClock,
-        ask(
-            SocketAddr::new(IpAddr::V4(Ipv4Addr::new(239, 255, 91, 77)), 47_477),
-            Some([0x77; 16].into()),
-            100
-        ),
-        &mut table(),
-        &mut [0u8; 2048]
-    )
-    .is_none());
 }
 
 /// The Rust preset's window keeps zenoh's collection: it records every Hello, past what a table
@@ -642,21 +715,278 @@ fn a_window_reads_verdicts_only_where_its_host_asks() {
 #[test]
 fn the_window_reads_into_the_buffer_its_caller_lends() {
     let responder = Responder::start(vec![hello_datagram(1, &[0x55; 4], &["tcp/10.0.0.5:7447"])]);
-    let mut short_table = table();
-    let short = crate::scout_datagram::scout_first::<PosixUdpSocket, _>(
-        &PosixClock,
+    let short = datagram_answers(
         ask(responder.at, Some([0xAA, 0xBB].into()), 300),
-        &mut short_table,
         &mut [0u8; 8],
     );
-    assert!(short.is_none(), "a Hello cut to the buffer is no Hello");
-    let mut whole_table = table();
-    let whole = crate::scout_datagram::scout_first::<PosixUdpSocket, _>(
-        &PosixClock,
-        ask(responder.at, Some([0xAA, 0xBB].into()), 5_000),
-        &mut whole_table,
+    assert!(short.is_empty(), "a Hello cut to the buffer is no Hello");
+    let whole = datagram_answers(
+        ask(responder.at, Some([0xAA, 0xBB].into()), 300),
         &mut [0u8; 2048],
-    )
-    .expect("CONTROL: a buffer of the batch reads the whole Hello");
-    assert_eq!(read(whole).0.zid[0], 0x55);
+    );
+    assert_eq!(
+        whole.first().map(|(zid, _)| *zid),
+        Some(0x55),
+        "CONTROL: a buffer of the batch reads the whole Hello"
+    );
+}
+
+/// A survey asks again at the start of each window and lends each Hello of a role it asked for as
+/// the window takes it: a budget past the first period is two windows and two Scouts, the peer that
+/// answers both is lent twice, the first time inside the first window, and the client the survey
+/// did not ask for never. Turned red by a survey that asked once, held its Hellos to a window's
+/// end, lent a role it was not asked for, or returned before its budget.
+#[cfg(feature = "scout-survey")]
+#[test]
+fn a_survey_asks_each_window_and_lends_each_hello_as_it_arrives() {
+    let responder = Responder::start(vec![
+        hello_datagram(1, &[0x22; 4], &["tcp/10.0.0.2:7447"]),
+        hello_datagram(2, &[0x33; 4], &["tcp/10.0.0.3:7447"]),
+    ]);
+    let members = ScoutMembers::asking([asking(responder.at)]);
+    let budget_ms = SCOUT_INITIAL_PERIOD_MS + 300;
+    let mut lent = Vec::new();
+    let mut buffer = vec![0u8; 65_507];
+    let before = host::Clock.now_us();
+    survey_over(
+        &mut HostIo {
+            members,
+            clock: &host::Clock,
+        },
+        ask(responder.at, None, budget_ms),
+        &mut buffer,
+        |hello| {
+            lent.push((hello.zid[0], host::Clock.now_us()));
+            true
+        },
+    );
+    let after = host::Clock.now_us();
+
+    assert_eq!(responder.scouts(), 2, "a Scout at the start of each window");
+    assert_eq!(
+        lent.iter().map(|(zid, _)| *zid).collect::<Vec<_>>(),
+        [0x22, 0x22],
+        "the peer once for each Scout, the client never"
+    );
+    assert!(
+        lent[0].1 - before < SCOUT_INITIAL_PERIOD_MS * 1_000,
+        "the first Hello is lent inside the first window, {} us in",
+        lent[0].1 - before
+    );
+    assert!(
+        ran_to_its_deadline(before, after, budget_ms),
+        "a survey runs to its budget, ended within {} us",
+        after - before
+    );
+}
+
+/// A survey with no socket to ask on finds nobody and still returns only once its budget has
+/// passed, as zenoh-c's `z_scout` sleeps its timeout whatever its scout finds. Turned red by a
+/// survey that returned when it had no socket.
+#[cfg(feature = "scout-survey")]
+#[test]
+fn a_survey_with_no_socket_waits_out_its_budget() {
+    let mut lent = 0usize;
+    let before = host::Clock.now_us();
+    survey_over(
+        &mut HostIo {
+            members: ScoutMembers::<host::UdpSocket>::asking([]),
+            clock: &host::Clock,
+        },
+        ask(SocketAddr::from((Ipv4Addr::LOCALHOST, 9)), None, 150),
+        &mut [0u8; 64],
+        |_| {
+            lent += 1;
+            true
+        },
+    );
+    let after = host::Clock.now_us();
+
+    assert_eq!(lent, 0);
+    assert!(
+        ran_to_its_deadline(before, after, 150),
+        "ended within {} us",
+        after - before
+    );
+}
+
+/// A survey that can be stopped and has no budget ends once it is told to, whether it is told
+/// within a window, as it reads a socket nobody answers on, or between windows, with no socket to
+/// read: only the stop ends it, so a survey that did not look at it would not return. Turned red
+/// by a window that waits past its stop, or a wait between windows that does not look.
+#[cfg(feature = "scout-survey")]
+#[test]
+fn a_survey_for_a_sessions_life_ends_once_it_is_told_to_stop() {
+    for members in [
+        ScoutMembers::<host::UdpSocket>::asking([asking(SocketAddr::from((
+            Ipv4Addr::LOCALHOST,
+            9,
+        )))]),
+        ScoutMembers::<host::UdpSocket>::asking([]),
+    ] {
+        let looks = core::cell::Cell::new(0usize);
+        let stop = || {
+            looks.set(looks.get() + 1);
+            looks.get() > 3
+        };
+        let mut lent = 0usize;
+        survey_over_until::<true, _>(
+            &mut HostIo {
+                members,
+                clock: &host::Clock,
+            },
+            ask(SocketAddr::from((Ipv4Addr::LOCALHOST, 9)), None, u64::MAX),
+            &mut [0u8; 64],
+            |_| {
+                lent += 1;
+                true
+            },
+            &stop,
+        );
+        assert_eq!(lent, 0);
+        assert!(looks.get() > 3, "the survey ended before it was told to");
+    }
+}
+
+/// A survey ends as soon as its hand-off declines: on a clock that never moves its budget never
+/// passes, so only the decline ends it, after one Scout and with the Hello it declined at the only
+/// one lent. Turned red by a survey that went on reading, or asking, after the hand-off declined.
+#[cfg(feature = "scout-survey")]
+#[test]
+fn a_survey_ends_when_its_hand_off_declines() {
+    let responder = Responder::start(vec![
+        hello_datagram(0, &[0x11; 4], &["tcp/10.0.0.1:7447"]),
+        hello_datagram(1, &[0x22; 4], &["tcp/10.0.0.2:7447"]),
+    ]);
+    let members = ScoutMembers::asking([asking(responder.at)]);
+    let mut lent = Vec::new();
+    let mut buffer = vec![0u8; 65_507];
+    survey_over(
+        &mut HostIo {
+            members,
+            clock: &FrozenClock,
+        },
+        ask(responder.at, None, 5_000),
+        &mut buffer,
+        |hello| {
+            lent.push(hello.zid[0]);
+            false
+        },
+    );
+
+    assert_eq!(lent, [0x11], "nothing is lent after the decline");
+    assert_eq!(responder.scouts(), 1, "no Scout after the decline");
+}
+
+/// `scouting/multicast/interface` names its interfaces by address of either family or by name,
+/// comma-separated and trimmed; a name the host does not know names none. Turned red by a reading
+/// that kept the spaces, dropped an IPv6 address, or fell back on the wildcard where the names
+/// name none.
+#[cfg(feature = "scout-survey")]
+#[test]
+fn a_survey_names_its_interfaces_by_address_and_leaves_out_what_names_none() {
+    let six = IpAddr::V6(Ipv6Addr::LOCALHOST);
+    assert_eq!(
+        named(" 127.0.0.1,203.0.113.9 , ::1, wz-no-such-interface"),
+        [
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            IpAddr::V4(Ipv4Addr::new(203, 0, 113, 9)),
+            six,
+        ]
+    );
+    let group = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(239, 255, 91, 82)), 47_482);
+    let zenoh = ScoutAsk {
+        wildcard: true,
+        ..ask(group, None, 100)
+    };
+    let none = AskSockets {
+        interface: Some("wz-no-such-interface"),
+        ..auto()
+    };
+    assert!(
+        members_by::<host::UdpSocket>(&zenoh, &none).is_empty(),
+        "a name that names none is not the wildcard"
+    );
+    #[cfg(target_os = "linux")]
+    assert_eq!(
+        named("lo"),
+        [IpAddr::V4(Ipv4Addr::LOCALHOST)],
+        "a name is its interface's first IPv4 address"
+    );
+}
+
+/// A survey of an IPv6 group named by the IPv6 address of an interface asks by that interface and
+/// lends the Hello its responder answers with; an IPv4 address it is named by asks nobody, beside
+/// the IPv6 one or alone. Needs the host's IPv6 loopback, which stands in for the group. Turned red
+/// by a survey that asked an IPv6 group by no socket, or by an IPv4 one.
+#[cfg(feature = "scout-survey")]
+#[test]
+fn a_survey_asks_an_ipv6_group_by_the_interface_named_by_its_address() {
+    let responder = Responder::start_at(
+        IpAddr::V6(Ipv6Addr::LOCALHOST),
+        vec![hello_datagram(1, &[0x66; 4], &["tcp/[::1]:7447"])],
+    );
+    let sockets = |interface| AskSockets {
+        interface: Some(interface),
+        ttl: None,
+        loopback: MulticastLoopback::OsDefault,
+    };
+    let scout = ask(responder.at, None, 300);
+    assert_eq!(
+        members_by::<host::UdpSocket>(&scout, &sockets("127.0.0.1")).askers(),
+        0,
+        "an IPv4 address asks no IPv6 group"
+    );
+    assert_eq!(
+        members_by::<host::UdpSocket>(&scout, &sockets("127.0.0.1, ::1")).askers(),
+        1,
+        "the IPv6 address of the two asks"
+    );
+    let members = members_by::<host::UdpSocket>(&scout, &sockets("::1"));
+    assert_eq!(members.askers(), 1);
+    let mut lent = Vec::new();
+    survey_over(
+        &mut HostIo {
+            members,
+            clock: &host::Clock,
+        },
+        scout,
+        &mut vec![0u8; 65_507],
+        |hello| {
+            lent.push(hello.zid[0]);
+            true
+        },
+    );
+    assert_eq!(lent, [0x66]);
+    assert_eq!(responder.scouts(), 1);
+}
+
+/// An ask socket takes the hop limit and the loopback a survey states, and a hop limit no
+/// socket can carry is refused, which leaves that socket out of the survey. Turned red by a hop
+/// limit cut to a byte rather than refused.
+#[cfg(feature = "scout-survey")]
+#[test]
+fn an_ask_socket_takes_the_hop_limit_and_loopback_it_is_set() {
+    let options = |ttl| AskSockets {
+        interface: None,
+        ttl,
+        loopback: MulticastLoopback::OsDefault,
+    };
+    let socket = member_socket();
+    assert!(takes_options(&socket, &options(None)));
+    assert!(
+        takes_options(&socket, &options(Some(1))),
+        "CONTROL: a hop of one"
+    );
+    assert!(
+        !takes_options(&socket, &options(Some(256))),
+        "a hop limit past a byte is refused"
+    );
+    assert!(takes_options(
+        &socket,
+        &AskSockets {
+            loopback: MulticastLoopback::Off,
+            ..options(None)
+        }
+    ));
 }

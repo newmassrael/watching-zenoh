@@ -86,11 +86,16 @@ fn recording_machine(heard: &Heard) -> State {
     let heard = Arc::clone(heard);
     State::new(
         Box::new(move |delivery: Delivery<'_>| {
-            let payload = delivery.view().payload;
+            let heard_now = delivery.with_view(|view| {
+                (
+                    view.payload.first().copied(),
+                    view.payload.as_ptr() as usize,
+                )
+            });
             heard
                 .lock()
                 .expect("the record is not poisoned")
-                .push((payload.first().copied(), payload.as_ptr() as usize));
+                .push(heard_now);
         }),
         MissHandlers::default(),
     )

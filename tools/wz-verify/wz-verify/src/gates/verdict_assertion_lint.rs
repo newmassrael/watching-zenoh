@@ -5,12 +5,20 @@
 //! pins the whole list somewhere in the same function, or calls (or is called by) a test-scope
 //! function that does.
 //!
-//! The port of `scripts/lib/verdict_assertion_lint.py`, whose docstring says why a containment
-//! claim about a set says nothing about the rest of it and what counts as a pin. The masking is
-//! the script's own (comments, string and char literals blanked, a lifetime left alone), kept as
-//! it is so that a function ends where the script's ends.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! verdict_assertion_lint`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's. The masking is the script's
+//! own (comments, string and char literals blanked, a lifetime left alone), kept as it is so that a
+//! function ends where the script's ends.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A test that reads the verdict list (`reasons()`) and names a `VerdictReason` must also pin the
+//! whole list in the same function, an `assert_eq!` over an expression holding `reasons()`, because
+//! a containment claim says nothing about the other members and a leg that fires on every capture
+//! would pass it. The population is the reads of `reasons()`, not one spelling of `contains`.
+//!
+//! # Differences from the script
 //!
 //! 1. The Rust sources are the corpus's `.rs` files under `crates/` (tracked, and untracked
 //!    ones git does not ignore); the script walks the directory with `rglob`, ignored files
@@ -27,7 +35,15 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &["crates"],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 /// The verdict list being read, by name: the method, the field and a local all say `reasons`.
 static READS_LIST: LazyLock<Re> = LazyLock::new(|| Re::new(r"\breasons\b", pyre::NONE));
@@ -358,8 +374,16 @@ pub struct VerdictAssertionLint;
 pub const GATE: &dyn Gate = &VerdictAssertionLint;
 
 impl Gate for VerdictAssertionLint {
-    fn python(&self) -> &'static str {
-        "scripts/lib/verdict_assertion_lint.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify verdict_assertion_lint")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -385,6 +409,12 @@ impl Gate for VerdictAssertionLint {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "verdict_assertion_lint");
+    }
 
     const HEAD: &str = "pub fn reasons() {}\n\n#[cfg(test)]\nmod tests {\n";
 

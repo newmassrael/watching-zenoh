@@ -34,6 +34,11 @@ pub enum Scheme {
     Tls,
     /// `quic/`.
     Quic,
+    /// `quic-datagram/`, wz's own name of the link of QUIC datagrams alone, which upstream names
+    /// `quic/...?rel=0`: named where a runtime of the build carries that link
+    /// (`link-quic-datagram`), so a build without it reads the text as no link's.
+    #[cfg(feature = "link-quic-datagram")]
+    QuicDatagram,
     /// `ws/`.
     Ws,
     /// `serial/`.
@@ -48,14 +53,23 @@ pub enum Scheme {
     Reth,
 }
 
+/// How many rows the name of the link of QUIC datagrams adds to [`Scheme::NAMED`].
+const QUIC_DATAGRAM_NAMED: usize = if cfg!(feature = "link-quic-datagram") {
+    1
+} else {
+    0
+};
+
 impl Scheme {
     /// Every scheme a link is named by, in no order a reader depends on: the table
     /// [`Self::named`] reads a name by, so a name and its tag are one fact.
-    pub const NAMED: [Scheme; 10] = [
+    pub const NAMED: [Scheme; 10 + QUIC_DATAGRAM_NAMED] = [
         Scheme::Tcp,
         Scheme::Udp,
         Scheme::Tls,
         Scheme::Quic,
+        #[cfg(feature = "link-quic-datagram")]
+        Scheme::QuicDatagram,
         Scheme::Ws,
         Scheme::Serial,
         Scheme::Unixpipe,
@@ -73,6 +87,8 @@ impl Scheme {
             Scheme::Udp => "udp",
             Scheme::Tls => "tls",
             Scheme::Quic => "quic",
+            #[cfg(feature = "link-quic-datagram")]
+            Scheme::QuicDatagram => "quic-datagram",
             Scheme::Ws => "ws",
             Scheme::Serial => "serial",
             Scheme::Unixpipe => "unixpipe",
@@ -115,6 +131,8 @@ impl Scheme {
             | Scheme::Unixpipe
             | Scheme::UnixsockStream
             | Scheme::Vsock => None,
+            #[cfg(feature = "link-quic-datagram")]
+            Scheme::QuicDatagram => None,
         }
     }
 }
@@ -440,15 +458,20 @@ mod tests {
             assert_eq!(read_endpoint(&text).scheme, scheme, "{text}");
         }
         assert_eq!(Scheme::named(""), Scheme::Unnamed);
-        for other in ["quicx", "TCP", "tc", "udp ", "quic-datagram", "unixsock"] {
+        for other in ["quicx", "TCP", "tc", "udp ", "quic-datagrams", "unixsock"] {
             assert_eq!(Scheme::named(other), Scheme::Other, "{other}");
         }
+        // A build that carries no link of QUIC datagrams names none.
+        #[cfg(not(feature = "link-quic-datagram"))]
+        assert_eq!(Scheme::named("quic-datagram"), Scheme::Other);
         // Every tag but the two no name stands for is in the table.
         for scheme in [
             Scheme::Tcp,
             Scheme::Udp,
             Scheme::Tls,
             Scheme::Quic,
+            #[cfg(feature = "link-quic-datagram")]
+            Scheme::QuicDatagram,
             Scheme::Ws,
             Scheme::Serial,
             Scheme::Unixpipe,

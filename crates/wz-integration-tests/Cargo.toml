@@ -46,15 +46,15 @@ path = "src/lib.rs"
 # a sentinel because the kernel releases it on fd close INCLUDING `SIGKILL`, so a
 # killed test can never strand it. Test-only crate (`publish = false`, no reverse
 # dependency in the workspace), so this reaches no footprint, MCU or `no_std`
-# lane; `libc` was already in `crates/Cargo.lock` via wz-runtime-tokio.
+# lane; `libc` is already in `crates/Cargo.lock`.
 [dependencies]
 libc = "0.2"
 # `common::PortReservation` draws the number it reserves for a child from outside
 # the kernel's autoselect range (`bind_unautoselected`), the one picker the
-# in-process legs share, so the lib needs the crate that holds it. Default
-# features only: the dev-dependency below adds the TLS fixtures for the tests,
-# and cargo unifies the two. Test-only crates on both sides, no footprint lane.
-wz-runtime-tokio-test-support = { path = "../wz-runtime-tokio-test-support" }
+# in-process legs share, so the lib needs the crate that holds it, which names
+# no engine. Default features only: the TLS tests' fixtures come through the
+# dev-dependencies. Test-only crates on both sides, no footprint lane.
+wz-host-test-support = { path = "../wz-host-test-support", features = ["tls-fixtures"] }
 # tests/link_emitter_b6.rs spawns the vendored sce-codegen binary directly, so
 # it needs the same provenance verdict every other consumer of that binary
 # uses. Depending on the helper crate rather than re-deriving the token here is
@@ -120,37 +120,9 @@ libloading = "0.8"
 # R311nx — `codec-serial` pinned so tests/layer3_serial_framing.rs can
 # build the wz serial framing primitives (`wz_codecs::{cobs_encode,
 # cobs_decode, crc32, serial_envelope}`) for the byte-parity compare
-# against the real pico C serial codec. Same dev-dep feature-pin model
-# as the wz-runtime-tokio frag/multicast pins below; resolver=2 keeps it
-# from unifying into wz-codecs's OWN default build under Layer C1.
+# against the real pico C serial codec. A dev-dep feature pin; resolver=2
+# keeps it from unifying into wz-codecs's OWN default build under Layer C1.
 wz-codecs = { path = "../wz-codecs", features = ["codec-serial"] }
-# R311y487 - the close-frame teardown measurement drives the exported C ABI as
-# one of its three clients, so the measurement lives in ONE file beside the
-# pico + demo legs it is compared against (rlib crate-type makes this linkable).
-# The tokio engine's build, named: the crate's default is the cooperative engine, whose lent-only
-# selectors `wz-runtime-tokio` (a dependency of this crate) refuses to share a graph with. These are
-# the features the crate's default named before the cooperative engine became it; phase P5 moves
-# this measurement to the cooperative engine with the tokio engine's removal from the C library.
-wz-capi-pico = { path = "../wz-capi-pico", default-features = false, features = [
-    "engine-tokio",
-    "serial-drive-own-thread",
-    "rx-busy-poll",
-    "link-udp",
-    "peer",
-    "multicast-transport",
-    "scout",
-    "query",
-    "queryable",
-    "liveliness",
-    "liveliness-get",
-    "advanced",
-    "gossip",
-    "multi-thread",
-    "unstable-api",
-    "connectivity",
-    "config-policy",
-    "conformance-digest",
-] }
 # R2221 (open-debt item 569) — the BINARY DOOR a framework links, driven here
 # over bytes a genuine zenohd wrote. Every lane witness reads
 # `wz_capture::Dissection`; the consuming surface reads the fixed-layout
@@ -165,8 +137,25 @@ wz-capi-pico = { path = "../wz-capi-pico", default-features = false, features = 
 # crates already depend on it. No prose in this tree records a decision to keep
 # it out; the omission is one.
 wz-capi-dissect = { path = "../wz-capi-dissect" }
-# The usrpwd method the zenohd interop legs dial with (`UsrPwdMethod::initiator`), which the
-# runtime does not re-export.
+# zenoh's JSON5 document read into wz's typed form and its topology verdicts (`zenoh_config`), which
+# the legs that render a stock zenohd config and judge it read.
+wz-open-plan = { path = "../wz-open-plan", features = [
+    "zenoh-config",
+    # The keys of the links and of the transport the reader honours, which
+    # `wz_reads_a_stock_zenohd_config` reads from fixtures that state them.
+    "transport-link-tcp",
+    "transport-link-tls",
+    "transport-link-unixpipe",
+    "transport-qos",
+    "transport-stats",
+] }
+# The census of children waited on without a bound (`src/bounded.rs`) reads the sources by their
+# syntax, so a zenoh builder's `.wait()` is told apart from a child's, and names each call by its
+# line, which `span-locations` gives outside a procedural macro.
+proc-macro2 = { version = "1.0.101", features = ["span-locations"] }
+syn = { version = "2.0.110", features = ["full", "visit"] }
+# The usrpwd and pubkey methods the zenohd interop legs dial with (`UsrPwdMethod::initiator`,
+# `PubKeyMethod::initiator`), which the runtime does not re-export.
 wz-auth = { path = "../wz-auth" }
 # W3 no-alloc bounded mirror migration — tests build owned-mirror
 # heapless fields via the `codec_bound::bounded_{bytes,string}` helpers
@@ -175,9 +164,32 @@ wz-auth = { path = "../wz-auth" }
 # reach `wz_session_core::serial_link::{encode_frame, decode_frame,
 # SerialFrameReader}` (the wz serial framing logic under test).
 # The storage plane's types (`StoredData`, `HistoryStorage`, `StorageState`, the replication
-# digest), named by the storage tests; their features come from the runtime's storage-* below,
-# which turn the same-named wz-storage features on.
-wz-storage = { path = "../wz-storage" }
+# digest), named by the storage tests, with the features each of those tests reads: the
+# History::All backend, the mount prefix, the wildcard updates and the replica exchange.
+wz-storage = { path = "../wz-storage", features = [
+    "storage-history",
+    "storage-mgr-strip-prefix",
+    "storage-mgr-wildcard-updates",
+    "storage-aligner",
+    # The wildcard registry's read (`wildcard_registry_lens`).
+    "storage-mgr-garbage-collection",
+] }
+# The storage tests host their storages on a session of the zenoh API over the cooperative
+# engine: a storage, the manager of several, and a replica's digest and alignment drivers.
+wz-storage-host = { path = "../wz-storage-host", features = [
+    "storage-aligner",
+    "storage-backend-filesystem",
+] }
+# The wall clock a replica's own entry is stamped with (`wz_zenohd_storage_replication.rs`).
+wz-node-time = { path = "../wz-node-time", features = ["pubsub-timestamp"] }
+# A multicast locator's `#iface=` pins the socket to that interface
+# (`wz_multicast_extra_join_pico_netns_interop.rs`): without it the selector only warns.
+wz-host-net = { path = "../wz-host-net", features = ["locator-iface"] }
+# The volume a document's `backend: "fs"` resolves to, the durable volume over a directory tree,
+# which the filesystem tests host a storage on (`wz_storage_filesystem_serves_pico_zget.rs`,
+# `wz_fs_backend_shares_a_directory_with_upstream.rs`): built by the backend's name, as a host
+# builds it, so the tests reach the arm `storage-backend-filesystem` compiles.
+wz-storage-volumes = { path = "../wz-storage-volumes", features = ["storage-backend-filesystem"] }
 wz-session-core = { path = "../wz-session-core", features = [
     "transport-link-serial",
     # R311y579 (G9) — tests/raweth_framing_pico_layout.rs compares wz's raweth
@@ -237,7 +249,21 @@ wz-session-core = { path = "../wz-session-core", features = [
     # feature, which renders the walk as JSON; a witness that judges a FIELD
     # VALUE cannot go through a renderer without re-deriving the value it is
     # judging, so this pin is what puts the typed tree in a test's hands.
-    "dissect"] }
+    "dissect",
+    # The session core's axes the interop legs ran with while they opened their sessions on the
+    # tokio engine, which turned them on: the static and the active scouting's verdicts, the
+    # secure channel and the TLS material a link holds, the reconnect, the transport counters,
+    # the trace of an action and the deferred fire. Kept so the legs measure the same build.
+    "scouting-static",
+    "scout-rx-verdicts",
+    "secure-channel",
+    "carries-tls-material-at-link",
+    "carries-tls-empty-roots-refused",
+    "session-reconnect",
+    "transport-stats",
+    "action-trace",
+    "deferred-fire",
+] }
 # R311y501 — the §5.26 REST bridge, driven IN-PROCESS by the wz<->zenohd REST
 # interop leg (tests/wz_rest_zenohd_interop.rs). The leg runs wz's bridge and
 # the real `libzenoh_plugin_rest.so` against ONE zenohd and differentials their
@@ -255,15 +281,26 @@ wz-session-core = { path = "../wz-session-core", features = [
 # `rest-sse-subscribe` is the second atom under test and pulls `rest-http-bridge`
 # transitively; both are named so neither can be dropped silently.
 #
-# CLOSURE IMPACT, MEASURED (`scripts/lib/feature_closure.py wz-integration-tests`,
-# with and without this line): distinct wz features 92 -> 95, and the three added
-# are exactly `rest-http-bridge`, `rest-sse-subscribe`, `runtime-tokio`. NOTHING
-# is removed and nothing else is added — the umbrella enables no default of its
-# own here, and every wz-runtime-tokio feature wz-rest pins was already pinned
-# below. So the `cargo test --workspace` unification this table warns about
-# elsewhere is bounded to those three names, all of which are the subject of the
-# leg rather than incidental.
 wz = { path = "../wz", features = ["rest-http-bridge", "rest-sse-subscribe"] }
+# The Rust API the bridge's session (the zenohd interop leg) and the mesh client's (Layer E7m)
+# are opened from, named here with its engine rather than reached through the facade, so the
+# engine these legs judge is this line's and the client crates', not a facade feature's. It is the
+# cooperative engine, and a build that turned the tokio one on beside it would run that one
+# instead: Layer E7m reads `zenoh::FEATURES` to hold it. The legs whose wz end is a peer of it state
+# a put's source info (`unstable`) with an id of their choosing (`internal`), and those whose wz
+# end is a member of a multicast group join it over the udp link (`transport_udp`).
+zenoh = { path = "../wz-zenoh", default-features = false, features = [
+    "engine-coop",
+    "transport_tcp",
+    "transport_udp",
+    "unstable",
+    "internal",
+    # A wz session's shared memory against zenoh's own SHM programs, and the chunk a payload names
+    # read back through `ZBytes::shm_descriptor` (`internal`).
+    "shared-memory",
+    # The pico serial leg's wz end listens on a `serial/` endpoint, a tty of the host.
+    "transport_serial",
+] }
 zenoh-pico-sys = { path = "../zenoh-pico-sys" }
 sce-forge-runtime = { path = "../../vendor/sce/backends/rust/forge-runtime" }
 # `wz_router_hat_serves_a_wz_client_the_way_the_sce_zenoh_inbox_does.rs` runs the wz client of SCE
@@ -278,258 +315,15 @@ wz-mesh-client = { path = "../wz-mesh-client" }
 # production wz crates reach SCE only via sce_forge_runtime + the
 # generated Policy code; this dep is test-surface only.
 sce-rust-runtime = { path = "../../vendor/sce/backends/rust/runtime" }
-# R68a — Layer 3 inbound parser test reaches into wz-runtime-tokio's
-# session_glue (`parse_inbound`, `InboundFrame`, `SessionLinkActions::
-# handle_inbound`) to verify the reverse direction: zenoh-pico encode
-# → wz parse → SessionInitParams.cookie populate.
-# R311nk/nl — `transport-fragmentation` pinned so the frag-interop e2e
-# (tests/wz_reassembles_pico_fragment_tx.rs) compiles the AP reassembly
-# RX path. R311nm — `transport-multicast` pinned so the multicast JOIN
-# interop e2e (tests/wz_publisher_to_pico_multicast_zsub.rs) compiles the
-# in-library multicast publisher (`drive_multicast_session` +
-# `multicast_put_literal`). R311y415 — honesty fix, the same one R311wq
-# already applied to the `storage-aligner` pin below. The earlier claim
-# here — that resolver=2 keeps these two pins from unifying into
-# wz-runtime-tokio's OWN lib/test build under Layer C1 (`cargo test
-# --workspace`), "verified: no frag- or multicast-gated test runs in the
-# C1 region" — was WRONG, and R311y414 spent a review BLOCKER on it.
-# Under `--workspace` a dev-dep feature DOES unify onto the shared build.
-# Measured for THESE TWO PINS specifically — `cargo test -p
-# wz-runtime-tokio --features transport-fragmentation,transport-multicast
-# --lib -- --list` is 331 against 306 for the bare `-p` form, so the pins
-# add 25 lib tests (18 of them `multicast_glue`, countable with
-# `--list | grep -c '^multicast_glue'`). The frag-gated integration
-# targets go from 0-test targets under the isolated `-p` build to
-# udp_frag_e2e 1 / udp_chaos_e2e 3 / layer3_reassembly_tx 1 /
-# layer3_reassembly_rx 4 under C1 (reassembly_rx rides along because
-# `transport-fragmentation = [.., "reassembly"]`).
-# Do NOT cite C1's own 413-test lib binary as this pin's evidence: 82 of
-# the 413-vs-306 delta come from the OTHER pins in this same dep table
-# (storage-aligner, access-extauth-usrpwd and friends), so 413 measures
-# the table, not these two entries.
-# The coverage is ADDITIVE in the strict sense — the 306 isolated test
-# names are a subset of C1's 413, verified by diffing `--list` output, so
-# nothing goes dark — but C1 is not a feature-OFF composition proof FOR
-# wz-runtime-tokio OR wz-session-core (the two crates this table pins;
-# other members do run at their own defaults), and the SUBJECT-scoped
-# proof still belongs to the C1l (frag) / Layer M (multicast) lanes.
-# These counts are a snapshot: the R311wq note below still records 279
-# for the same isolated measurement that now reads 306. Re-run the
-# commands rather than trusting either number.
-# R311ny — the R311nx `transport-link-serial` pin here is GONE. It was a
-# workaround for a now-eliminated skew: `AnyLocator::Serial` used to be
-# gated on wz-session-core's feature while wz-runtime-tokio's dial match
-# arm was gated on its OWN, so enabling only session-core's (the pin above)
-# made the match non-exhaustive. R311ny relocated the serial locator leaf
-# to the ungated `wz_session_core::locator`, so the variant is ALWAYS
-# present and the runtime's `dial_locator` handles it (dial-or-typed-error)
-# regardless of its serial backend — no coupling pin needed here anymore.
-wz-runtime-tokio = { path = "../wz-runtime-tokio", features = [
-    "transport-fragmentation",
-    # R2200 (open-debt item 558) — the PER-CONDUIT reassembly interop e2e
-    # (tests/wz_channel_reassembly_zenohd_interop.rs) opens its session with
-    # `initiate_and_open_session_with_qos`, so the InitSyn carries the `ext_qos`
-    # unit ext and a non-DEFAULT priority rides its own per-priority conduit.
-    # Without the offer there are no conduits to tell apart and the leg's whole
-    # subject disappears — which is why the leg ALSO asserts that two distinct
-    # conduits were actually observed, rather than trusting this pin.
-    # Same additive-unification note as `storage-aligner` below: under
-    # `cargo test --workspace` this reaches the shared wz-runtime-tokio build
-    # (its qos lib tests additionally run there); the isolated
-    # `cargo test -p wz-runtime-tokio` build stays at its defaults.
-    "transport-qos",
-    "transport-multicast",
-    # The serial pin is BACK, for a different reason than R311nx's. That one
-    # was a cross-crate gate-skew workaround and is correctly gone. This one
-    # is a BACKEND requirement: tests/pico_serial_link_to_wz_acceptor.rs
-    # drives a real zenoh-pico client over a serial link, so it needs
-    # `wz_runtime_tokio::serial_pipeline::{accept_serial,
-    # drive_serial_handshake}` — the tty open and the link handshake — which
-    # exist only under this feature. Same unification caveat as the
-    # `storage-aligner` pin below: under `--workspace` this DOES reach the
-    # shared wz-runtime-tokio build (additive coverage), while the isolated
-    # `cargo test -p wz-runtime-tokio` build stays at its defaults.
-    "transport-link-serial",
-    # R311wo (A10) — the storage replication interop e2e
-    # (tests/wz_zenohd_storage_replication.rs) drives an IN-PROCESS wz storage
-    # replica (StorageState + spawn_digest_aligner) against a foreign zenohd
-    # storage-manager, so this dev-dep build of wz-runtime-tokio needs its
-    # storage driver surface. R311wq — honesty fix: the ISOLATED
-    # `cargo test -p wz-runtime-tokio` build stays at its default feature set
-    # (279 lib tests, verified). The earlier claim here — that resolver=2 keeps
-    # this feature off the `cargo test --workspace` build of wz-runtime-tokio —
-    # was WRONG: under `--workspace` a dev-dep feature DOES unify onto the
-    # shared wz-runtime-tokio build, so its storage lib tests additionally run
-    # there. That is purely additive coverage (the default isolated build is
-    # untouched), but the unification claim is not made anymore.
-    "storage-aligner",
-    # R3b — the wz<->zenohd usrpwd interop e2e
-    # (tests/usrpwd_zenohd_interop.rs) dials a usrpwd-guarded zenohd IN-PROCESS
-    # with connect_and_open_session_with_auth + a UsrPwdMethod::initiator
-    # dispatch, so this dev-dep build needs the auth method + the auth-on open
-    # seam. Like the storage-aligner pin above, this unifies onto the shared
-    # wz-runtime-tokio build under `cargo test --workspace` (additive coverage:
-    # the auth lib tests also run there); the isolated `cargo test -p
-    # wz-runtime-tokio` build stays at its default (auth-off) feature set.
-    "access-extauth-usrpwd",
-    # R4c — the wz<->zenohd PUBKEY interop e2e (tests/pubkey_zenohd_interop.rs)
-    # dials a pubkey-guarded zenohd IN-PROCESS with a PubKeyMethod::initiator
-    # dispatch, so this dev-dep build needs the pubkey method (rsa) + the auth-on
-    # open seam. Same additive-unification note as access-extauth-usrpwd above.
-    "access-extauth-pubkey",
-    # The readers of `access_control`, `low_pass_filter`, `downsampling`, `qos/network`, the
-    # `tls/` link's keys, the `unixpipe/` link's and `stats/filters` are their capabilities'
-    # (`zenoh_config::CAPABILITY_HONOURED_KEYS`), and `wz_reads_a_stock_zenohd_config` reads, in
-    # this process, fixtures that state them; without them the reader refuses those keys by name.
-    # Same additive-unification note as access-extauth-usrpwd above.
-    "access-acl",
-    "access-downsampling",
-    "access-quota",
-    "access-qos-overwrite",
-    "transport-link-tls",
-    "transport-link-unixpipe",
-    "transport-stats",
-    # R311wt (pico cross-impl leg) — the storage wildcard-update LIVE-path
-    # interop e2e (tests/wz_storage_wildcard_update_pico_interop.rs) drives a
-    # foreign zenoh-pico `z_put -k demo/**` wildcard PUT into an IN-PROCESS wz
-    # StorageService and inspects its wildcard registry + materialized override.
-    # It needs the write-path override engine (apply_sample_wildcard_aware +
-    # wildcard_puts/deletes) AND the `wildcard_registry_lens` read seam, the
-    # latter gated on `storage-mgr-garbage-collection` (storage_state.rs:896) —
-    # which transitively enables `storage-mgr-wildcard-updates` +
-    # `storage-backend`, and exposes `StorageService::shared_state` for the
-    # concrete-key pre-seed. Adding `storage-mgr-wildcard-updates` alone is
-    # insufficient (the lens would not exist). Same additive-unification note as
-    # the storage-aligner pin above: under `cargo test --workspace` this feature
-    # unifies onto the shared wz-runtime-tokio build, so its GC/wildcard lib
-    # tests additionally run there (purely additive; the concrete-key paths the
-    # existing storage tests exercise stay equivalent).
-    "storage-mgr-garbage-collection",
-    # R311y352 (pico cross-impl leg) — the static-scout open interop e2e
-    # (tests/wz_static_scout_open_to_pico_zsub.rs) calls `open_session_static`
-    # IN-PROCESS against a foreign zenoh-pico `z_sub -m peer -l` listener, and
-    # that entrypoint is gated on `scouting-static` (session_open.rs:2246). The
-    # SIBLING `open_session_at` is UNGATED — "active scouting feeds it too" — so
-    # a test dialing one locator would bind to the wrong atom; only the
-    # dead-first LIST fallthrough is scouting-static's own observable.
-    # MEASURED, not inherited from the sibling pins above: `scouting-static` is
-    # NOT in wz-runtime-tokio's default set, and `cargo test -p wz-runtime-tokio
-    # --test static_scout_open -- --list` collects only the 3 ungated
-    # `open_session_at_*` tests — so this pin is what puts `open_session_static`
-    # in reach at all, and the isolated build is unchanged by it.
-    # The `--workspace` additive-unification note the pins above carry is NOT
-    # repeated here, because it could not be checked: `cargo test --workspace`
-    # does not build in this workspace at all (sce-rust-runtime raises its
-    # `no_std` + `http-send` mutually-exclusive compile_error). Copying an
-    # unverifiable claim forward is how R311wq's wrong resolver=2 note survived.
-    "scouting-static",
-    # R311y358 (pico cross-impl leg) — the storage strip-prefix capture interop
-    # e2e (tests/wz_storage_strip_prefix_pico_interop.rs) drives a foreign
-    # zenoh-pico `z_put home/kitchen/temp` into an IN-PROCESS wz StorageService
-    # configured with strip_prefix = Some("home/kitchen"), and asserts the sample
-    # stores under the STRIPPED key `temp` (not verbatim). The strip is applied in
-    # `declare_with_backend` -> `StorageState::with_strip_prefix` ONLY under this
-    # cfg gate (storage_service.rs:178); it is NOT in wz-runtime-tokio's default
-    # set, so this pin is what compiles the strip path in reach at all. Existing
-    # storage tests use strip_prefix = None (a passthrough), so enabling it does
-    # not change their behavior; under `cargo test --workspace` it is additive
-    # coverage (the strip lib tests also run there), the same note the pins above
-    # carry.
-    "storage-mgr-strip-prefix",
-    # R311y361 (pico cross-impl leg) — the storage filesystem-backend serve
-    # interop e2e (tests/wz_storage_filesystem_serves_pico_zget.rs) declares an
-    # in-process wz StorageService over a FilesystemVolume rooted at a tempdir
-    # (volume_id `fs`), seeds a value (write-through to disk), and a foreign
-    # zenoh-pico z_get reads it back. FilesystemVolume/FilesystemStorage live in
-    # the `filesystem_storage` module, which is `#[cfg(feature =
-    # "storage-backend-filesystem")]` (lib.rs) and OPT-IN (never in default), so
-    # this pin is what compiles it in reach. Same additive-unification note as
-    # the storage-mgr-* pins above; the fs backend adds no third-party dep.
-    "storage-backend-filesystem",
-    # R311y362 (pico cross-impl leg) — the multi-storage-host serve interop e2e
-    # (tests/wz_storage_multi_host_serves_pico_zget.rs) hosts TWO named storages
-    # (a/** and b/**) on one session via RuntimeStorageManager::add_storage, and a
-    # foreign zenoh-pico z_get -k '**' gets a value back from BOTH. RuntimeStorage-
-    # Manager lives in the `storage_manager_service` module, gated
-    # `storage-mgr-multi-storage-host` (lib.rs:1128), opt-in. Same additive-
-    # unification note as the storage-* pins above.
-    # R311y579 (G8) — tests/zenoh_config_emit_zenohd_interop.rs emits a stock
-    # zenoh JSON5 config from `wz_runtime_tokio::zenoh_config` and stands a REAL
-    # zenohd up on it. The module is behind this opt-in feature (a deploy that
-    # never configures a zenoh alongside itself does not select it), so the pin
-    # is what puts the emitter in reach at all. Pure data (a String out of typed
-    # fields), so it composes nothing and cannot change any other test's
-    # behaviour under `--workspace` unification.
-    "zenoh-config",
-    "storage-mgr-multi-storage-host",
-    # R311y475 (pico cross-impl leg) — the storage HISTORY serve interop e2e
-    # (tests/wz_storage_history_serves_pico_zget.rs) seeds THREE timestamped
-    # versions of ONE key into a `History::All` backend and a foreign zenoh-pico
-    # `z_get` must receive ALL THREE; its twin leg seeds the identical three into
-    # the `History::Latest` `MemoryStorage` and the SAME pico binary must receive
-    # exactly ONE. `HistoryStorage` lives in the `storage_history` module, gated
-    # `storage-history` (the wz-storage crate's) and OPT-IN — never in any
-    # default set — so without this pin the module is absent and the proof does
-    # not compile. The wz-runtime-tokio feature forwards
-    # `wz-storage/storage-history`, so this one pin reaches both crates. Same
-    # additive-unification note as the storage-* pins above; it adds no
-    # third-party dep (a `BTreeMap<key, Vec<StoredData>>`).
-    "storage-history",
-    # R311y370 (pico cross-impl leg) — the storage complete-flag wz->pico
-    # witness (tests/wz_storage_complete_flag_pico_codec.rs) drives an
-    # IN-PROCESS wz StorageService with StorageConfig.complete = true / false
-    # and decodes the emitted DeclareQueryable with pico's real C
-    # `_z_declaration_decode`, asserting the config-driven complete bit
-    # reached the wire. The `storage_queryable_complete` gate honors
-    # `config.complete` ONLY under this cfg (storage_service.rs:108-116; with
-    # it OFF the queryable is always complete = the pre-y59 behavior), so this
-    # pin is what makes the config->wire distinction observable at all — and
-    # it is what puts `storage-mgr-complete-flag` in this in-process test
-    # binary's feature closure (audit A4-5 containment). Enabling the gate DOES
-    # change the wire bit for default-config storages — from always-complete
-    # (gate off) to config-driven (StorageConfig defaults complete = false) —
-    # but the existing storage serve / replication interop tests still pass
-    # (RE-RUN this round): a lone incomplete queryable still receives queries
-    # (BestMatching falls back to all-matching, and the aligner queries with
-    # target All), so their serve / converge assertions are unaffected. Same
-    # additive-unification note as the storage-* pins above.
-    "storage-mgr-complete-flag",
-    # R2586 — the `#join=` foreign witness across a network namespace
-    # (tests/wz_multicast_extra_join_pico_netns_interop.rs) pins its wz socket to
-    # the host end of a veth pair with `#iface=`. Without this feature the
-    # multicast selector only WARNS and pins nothing, so the membership lands on
-    # the default-route NIC and the pico peer's datagrams, which arrive on the
-    # veth, are dropped. The witness would then red for a reason that is not its
-    # subject. Adds no third-party dep: `libc` is already in this table's closure.
-    # Same additive-unification note as the storage-* pins above.
-    "locator-iface",
-    # R2612 — the scouting fan-out's DELIVERY witness
-    # (tests/wz_scout_fanout_netns.rs) drives `scouting_fanout` over the same
-    # veth pair, so it needs the module (`scouting-active`) and the enumerator
-    # (`link-interfaces`) beside the pin above. All three are the fan-out's own
-    # requirement, not this leg's: `scout_interface_addresses` reports "cannot
-    # ask" unless a build both enumerates and pins, which is what stops a
-    # fan-out from becoming the same ask sent N times. `libc` is already in this
-    # table's closure, so `link-interfaces` adds no third-party dep either.
-    "scouting-active",
-    "link-interfaces",
-    # R2993 -- the SHM PAYLOAD interop witnesses
-    # (tests/wz_shm_payload_zenohd_interop.rs) open a wz session IN-PROCESS with
-    # `connect_and_open_session_with_shm` / `accept_and_open_session_with_shm`
-    # against upstream's own `z_pub_shm` / `z_sub_shm`, and publish through
-    # `Session::publish_shm` and resolve through `ShmReaderResolver` (zenoh-shm's reader): the
-    # shared-memory provider, the resolver and the challenge-response are all
-    # behind this feature (`session-extshm` brings `transport-shm` and `libc`).
-    # Same additive-unification note as the storage-* pins above: under
-    # `cargo test --workspace` this reaches the shared wz-runtime-tokio build, so
-    # the provider's unit tests additionally run there.
-    "session-extshm",
-] }
-# R71 — `fixture_session_init_params` / `install_session_actions_for_test`
-# / `dispatch_script` live in this sibling crate. Replaces the
-# `_test_support` Cargo feature used through R70.
-wz-runtime-tokio-test-support = { path = "../wz-runtime-tokio-test-support", features = [
-    "tls-fixtures",
+# The buffers, the reader and the auth segment those SHM interop witnesses publish and read
+# through (`docs/shm-transport.md`, section 6), with the handshake's half (`session-extshm`).
+wz-shm-host = { path = "../wz-shm-host", features = ["session-extshm"] }
+# The cooperative engine's pieces the namespace legs measure from outside: a group link's two
+# sockets and its carrier, a scouting window's ask sockets, the host's datagram socket and the one
+# table its refused sends are read by. The same edges and features the engine already builds.
+wz-runtime-posix = { path = "../wz-runtime-posix", features = ["host-multicast"] }
+wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, features = [
+    "session-unicast",
 ] }
 # A sealed lifecycle command's codec and its host signer (`ring`, the default): the commander of
 # `wz_sealed_commander_zenohd_interop` seals each command it sends with a key the test makes.
@@ -543,8 +337,8 @@ tempfile = "3"
 base64 = "0.22"
 # R311y352 — added for a loopback address that is DETERMINISTICALLY
 # connection-refused (bound, never `listen()`ed). R2778 — that helper is now
-# the shared `wz_runtime_tokio_test_support::refusing_port`, which this crate
-# already depends on, and this crate's two copies of it delegate there. What
+# the shared `wz_host_test_support::refusing_port`, which this crate already
+# depends on, and this crate's two copies of it delegate there. What
 # still reaches socket2 directly is the socket-OPTIONS interop test (client
 # sockets it sets options on before connect) and the join-QoS witness (a raw
 # UDP socket); those are why the dependency stays.
@@ -556,16 +350,9 @@ socket2 = "0.6"
 # (1..=2 `$*` runs); the property asserts wz/zenoh-pico byte-equal
 # on forward + reverse + symmetry for every shrunken case.
 proptest = "1"
-# R311nk — the wz<-pico fragmentation interop e2e is a `#[tokio::test]`:
-# it binds an in-test TcpListener acceptor and drives the wz session loop
-# async while an external zenoh-pico z_put client fragments a Put.
+# The REST bridge's zenohd leg (`wz_rest_zenohd_interop.rs`) is a `#[tokio::test]`: it
+# drives the bridge's HTTP end over async sockets of its own.
 tokio = { version = "1", features = ["net", "rt-multi-thread", "macros", "time"] }
-# The pico SERIAL interop e2e builds its own wire: two `openpty` pairs whose
-# masters are pumped into each other, so each stack gets a real device PATH
-# to open (the point of a locator-grammar witness). `default-features =
-# false` matches the wz-runtime-tokio pin — the only default is serialport's
-# libudev port-enumeration backend, which nothing here calls.
-tokio-serial = { version = "5.4", default-features = false }
 # R2046 (open-debt item 419) — the usrpwd foreign witness recomputes the
 # handshake digest so it can assert the dissected `hmac` by VALUE rather than
 # by framing. Upstream's `zenoh_crypto::hmac::sign` is `Hmac::<Sha3_256>`

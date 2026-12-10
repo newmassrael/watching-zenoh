@@ -151,9 +151,10 @@ lwip-sys = { path = "../lwip-sys", optional = true }
 # fixed-memory profile.
 wz-session-wire-fixtures = { path = "../wz-session-wire-fixtures", default-features = false }
 # S9c -- named only to turn the selectors on through the `fixed-memory` feature below:
-# the facade deliberately forwards neither `session-slot` nor `static-link-storage`
-# (a forward would let workspace feature unification take the heap constructors away
-# from the AP host tests), and both are the final binary's to choose. They are the
+# the facade's shell (`session-lwip-shell`, the base this crate names) forwards neither
+# `session-slot` nor `static-link-storage` (a forward would let workspace feature
+# unification take the heap constructors away from the AP host tests), and both are the
+# final binary's to choose. They are the
 # SAME instances the facade pulls, so no second copy of either crate is built.
 wz-session-lwip = { path = "../wz-session-lwip", optional = true, default-features = false }
 wz-link-lwip = { path = "../wz-link-lwip", optional = true, default-features = false }
@@ -191,7 +192,7 @@ lwip = ["lwip-link", "heap", "wz/session-lwip"]
 # fixed-memory profile names, so that no crate in its graph carries `alloc`. `lwip`
 # is this plus `heap`, which is what it always was; `fixed-memory` is this plus the
 # selector set.
-lwip-link = ["wz/session-lwip-fixed", "wz/transport-tx-lend", "dep:lwip-sys"]
+lwip-link = ["wz/session-lwip-shell", "wz/transport-tx-lend", "dep:lwip-sys"]
 
 # S9e -- the heap: the cooperative runtime's heap task pool and the session core's
 # owned forms, which the heap form of the e2e (the `Rc` sink, the topology trait,

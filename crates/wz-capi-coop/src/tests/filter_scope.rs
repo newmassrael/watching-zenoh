@@ -10,7 +10,7 @@
 //! to the first and dialling the second beside it; each router counts every Push, Interest and
 //! query it is sent, whatever it declared. The groups' tests run members of an in-memory group.
 
-use wz_capi_port::{FilterPlane, FilteredPut, SessionDrive, SessionEngine, WireKey};
+use wz_capi_port::{FilterPlane, FilteredPut, SessionDrive, WireKey};
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::{SessionPolicy, WriteFilterScope};
@@ -40,9 +40,9 @@ fn under(scope: WriteFilterScope) -> SessionPolicy {
 /// and waits for both links to complete their handshakes.
 fn on_two_faces(first: &Router, second: &Router, policy: SessionPolicy) -> EngineHold<Engine> {
     let engine = Engine::open_with_policy(
-        host_links(LOOPBACK, wz_runtime_posix::stream::PosixTcpDial).waited_by_owner(),
-        wz_runtime_posix::PosixClock,
-        wz_runtime_posix::PosixEntropy,
+        host_links(LOOPBACK, wz_runtime_posix::host::TcpDial::DEFAULT).waited_by_owner(),
+        wz_runtime_posix::host::Clock,
+        wz_runtime_posix::host::Entropy,
         config(first),
         policy,
     )
@@ -66,7 +66,7 @@ fn publisher_filter(engine: &Engine) -> wz_capi_port::FilterId {
                 suffix: Some(KEY),
                 aggregate: false,
             }),
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares")
@@ -151,7 +151,7 @@ fn under_link_a_put_reaches_only_the_face_whose_peer_subscribed() {
 
 /// The plain lane of a write through its filter leaves out the same face under `link` as the
 /// general publish does, and under `session`, the CONTROL, sends to both. Turned red by a plain
-/// put sent from a plan, which reaches every face (`CoopEngine::decide_put` planning under
+/// put sent from a plan, which reaches every face (`Session::decide_put` planning under
 /// `link`).
 #[test]
 fn under_link_a_plain_put_reaches_only_the_face_whose_peer_subscribed() {
@@ -179,8 +179,8 @@ fn under_link_a_plain_put_reaches_only_the_face_whose_peer_subscribed() {
 /// Under `off` a write filter asks its face's peer nothing and holds no put back: a peer that
 /// declares nothing is sent the put, and the filter's own answer, which a matching status reports,
 /// still says nothing matches. Under `session`, the CONTROL, the face is asked an Interest and
-/// the put is held back. Turned red by an `off` that still asks (`CoopEngine::declare_row`) or
-/// still holds back (`CoopEngine::holds_back_in`, `CoopEngine::decide_put`).
+/// the put is held back. Turned red by an `off` that still asks (`Session::declare_row`) or
+/// still holds back (`Session::holds_back_in`, `Session::decide_put`).
 #[test]
 fn under_off_nothing_is_asked_and_a_peer_that_declares_nothing_gets_the_put() {
     for (scope, sent, interests) in [
@@ -190,9 +190,9 @@ fn under_off_nothing_is_asked_and_a_peer_that_declares_nothing_gets_the_put() {
         let policy = under(scope);
         let router = Router::start(CatchAll::None);
         let engine = Engine::open_with_policy(
-            host_links(LOOPBACK, wz_runtime_posix::stream::PosixTcpDial).waited_by_owner(),
-            wz_runtime_posix::PosixClock,
-            wz_runtime_posix::PosixEntropy,
+            host_links(LOOPBACK, wz_runtime_posix::host::TcpDial::DEFAULT).waited_by_owner(),
+            wz_runtime_posix::host::Clock,
+            wz_runtime_posix::host::Entropy,
             config(&router),
             policy,
         )
@@ -248,9 +248,9 @@ fn under_fixed_keys_nothing_is_asked_and_a_peer_that_declares_nothing_gets_the_p
         let dictionary =
             std::sync::Arc::new(KeyIds::new([(40, "demo/fixed")]).expect("a valid dictionary"));
         let engine = Engine::open_with_key_ids(
-            host_links(LOOPBACK, wz_runtime_posix::stream::PosixTcpDial).waited_by_owner(),
-            wz_runtime_posix::PosixClock,
-            wz_runtime_posix::PosixEntropy,
+            host_links(LOOPBACK, wz_runtime_posix::host::TcpDial::DEFAULT).waited_by_owner(),
+            wz_runtime_posix::host::Clock,
+            wz_runtime_posix::host::Entropy,
             config(&router),
             policy,
             crate::OpenKeyIds::shared(dictionary),
@@ -287,7 +287,7 @@ fn under_fixed_keys_nothing_is_asked_and_a_peer_that_declares_nothing_gets_the_p
 
 /// A querier's get under `link` is asked of the one of two faces whose peer declared a queryable
 /// on its key; under `session`, the CONTROL, of both. Turned red by a walk of the get's faces that
-/// reads no filter (`CoopEngine::get_through_filter`, `Core::next_face_on`). The stand-in declares
+/// reads no filter (`Session::get_through_filter`, `FaceWires::next_face_on`). The stand-in declares
 /// a queryable in the builds whose tests match a peer's queryables (`key-matching-listener`).
 #[cfg(all(feature = "query", feature = "key-matching-listener"))]
 #[test]
@@ -308,7 +308,7 @@ fn under_link_a_queriers_get_is_asked_only_of_the_face_whose_peer_answers() {
                 KEY,
                 &WireKey::literal(),
                 None,
-                false,
+                Locality::Remote,
                 None,
             )
             .expect("a session with ids left declares")
@@ -344,7 +344,7 @@ mod groups {
     use std::time::{Duration, Instant};
 
     use wz_capi_port::group::GroupDeclarations;
-    use wz_capi_port::{FilterPlane, FilteredPut, SessionDrive, SessionEngine, WireKey};
+    use wz_capi_port::{FilterPlane, FilteredPut, SessionDrive, WireKey};
     use wz_session_core::locality::Locality;
     use wz_session_core::policy::WriteFilterScope;
     use wz_session_core::publish_options::PublishOptions;
@@ -397,7 +397,7 @@ mod groups {
                 KEY,
                 &WireKey::literal(),
                 None,
-                false,
+                Locality::Remote,
                 None,
             )
             .expect("a session with ids left declares")
@@ -468,10 +468,10 @@ mod groups {
                 KEY,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: wz_capi_port::SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-                },
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    wz_capi_port::SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                ),
             )
             .expect("a session with ids left declares");
         eventually("the member's subscriber to open the filter", || {

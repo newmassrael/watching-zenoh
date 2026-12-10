@@ -59,6 +59,7 @@ use crate::e2e::{
 use crate::ext_interface::zext_interface_declare_history_queryable;
 use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::{z_view_keyexpr_from_substr, z_view_keyexpr_loan};
+use crate::option_defaults::{write_defaults, Defaults};
 use crate::pubsub::{z_loaned_publisher_t, z_publisher_put};
 use crate::query::{
     z_closure_query, z_closure_query_move, z_loaned_query_t, z_owned_closure_query_t,
@@ -844,16 +845,20 @@ pub unsafe extern "C" fn zext_replay_publisher_put(
     })
 }
 
+/// The defaults [`zext_replay_serve_options_default`] writes.
+static SERVE_DEFAULTS: Defaults = Defaults::sized::<zext_replay_serve_options_t>(&[]);
+
 /// Fill in the default serve options: no segment profile, chunks of 0 bytes.
 ///
 /// # Safety
 /// `this_` is null or holds `struct_size` writable bytes, which the defaults go no further than
-/// (`crate::sized_options::write_default`).
+/// (`crate::option_defaults::write_defaults`).
 #[no_mangle]
 pub unsafe extern "C" fn zext_replay_serve_options_default(
     this_: *mut zext_replay_serve_options_t,
 ) {
-    crate::sized_options::write_default(this_, &zext_replay_serve_options_t::default());
+    // SAFETY: the caller's.
+    unsafe { write_defaults(this_.cast(), &SERVE_DEFAULTS) };
 }
 
 /// Serve the cache: declare, on the cache's session, a queryable on `keyexpr` followed by
@@ -1129,6 +1134,7 @@ mod tests {
     #[test]
     fn the_options_are_read_and_defaulted_no_further_than_their_size() {
         crate::sized_options::the_default_writes_no_further_than_its_size(
+            &SERVE_DEFAULTS,
             &zext_replay_serve_options_t::default(),
             |a, b| {
                 (

@@ -14,9 +14,9 @@
 //! The carrier is kept apart from the doors so that the bodies shared with the `z_*` functions
 //! compile in every build.
 
-use wz_runtime_tokio::session::PublishOptions;
 use wz_session_core::admission_retry::AdmissionRetry;
 use wz_session_core::link_restriction::LinkRestriction;
+use wz_session_core::publish_options::PublishOptions;
 #[cfg(feature = "query")]
 use wz_session_core::session_zid::SessionZid;
 
@@ -61,8 +61,8 @@ impl QueryStatement {
     /// states nothing come back as they were.
     pub(crate) fn apply(
         self,
-        options: wz_runtime_tokio::session::QueryOptions,
-    ) -> wz_runtime_tokio::session::QueryOptions {
+        options: wz_session_core::query_options::QueryOptions,
+    ) -> wz_session_core::query_options::QueryOptions {
         let options = options.with_links(self.links);
         match self.target_peer {
             Some(zid) => options.with_target_peer(zid),
@@ -137,7 +137,7 @@ mod tests {
     #[cfg(feature = "query")]
     #[test]
     fn a_query_statement_that_states_nothing_leaves_the_query_options_as_they_were() {
-        use wz_runtime_tokio::session::QueryOptions;
+        use wz_session_core::query_options::QueryOptions;
         let applied = QueryStatement::default().apply(QueryOptions::default());
         assert_eq!(applied.links, LinkRestriction::Any);
         assert_eq!(applied.target_peer, None);
@@ -146,7 +146,7 @@ mod tests {
     #[cfg(feature = "query")]
     #[test]
     fn each_part_of_a_query_statement_reaches_the_options() {
-        use wz_runtime_tokio::session::QueryOptions;
+        use wz_session_core::query_options::QueryOptions;
         let only_second = LinkRestriction::only([1]).expect("one slot");
         let applied = QueryStatement {
             links: only_second,

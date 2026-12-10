@@ -5,10 +5,27 @@
 //! its own, no host randomness and no process; a script whose selftest must is a row of the
 //! Python system layer's table, with its reason.
 //!
-//! The port of `scripts/lib/python_selftest_layer_gate.py`, whose docstring states the
-//! population, the reach and the table's rules (`docs/deterministic-tests.md` section 10).
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! python_selftest_layer_gate`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's.
 //!
-//! Differences:
+//! # The rule
+//!
+//! A Python selftest reaches no wall clock, no host socket, no thread of its own, no host
+//! randomness and no process; a script whose selftest must is a row of the Python system layer's
+//! table, with its reason (`docs/deterministic-tests.md`, section 10). The population is every
+//! tracked `.py` file under `scripts/` that has a selftest entry, each read as Python; a selftest
+//! reaches a source when it calls one of the source's functions, followed to a fixed point through
+//! what each unit it reaches names. A reach from a script not in the table, and a row whose script
+//! reaches nothing or is gone, are findings.
+//!
+//! A method call is read by the method's name, and it reaches that method of each class of the file
+//! the reach has named (an object exists only once its class is named, through a call, a base or a
+//! value): a `.read` on a fixture tree is not the `read` of a git tree class nothing builds. In a
+//! file that postpones its annotations (`from __future__ import annotations`), an annotation is
+//! never evaluated, so what it names is no reach.
+//!
+//! # Differences from the script
 //! 1. The scripts are the corpus's `.py` files under `scripts/` (`git ls-files -- scripts` in
 //!    the script), which add a work tree's untracked files git does not ignore.
 //! 2. A file that does not parse is named with the corpus parser's error text where the script
@@ -19,7 +36,7 @@
 //!    script prints Python's `repr`; a passing one prints the same line.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::LazyLock;
 
@@ -30,7 +47,24 @@ use wz_corpus::pyparse::parse;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
+
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
 
 const TABLE: &str = "docs/deterministic-tests/python-system-layer.tsv";
 const SCOPE: &str = "scripts";
@@ -150,6 +184,24 @@ fn bound_in(tree: &Tree, function: Id) -> BTreeSet<String> {
     names
 }
 
+/// Every node inside an annotation under `root`: of an annotated assignment, a parameter, or a
+/// function's return.
+fn annotations_in(tree: &Tree, root: Id) -> HashSet<Id> {
+    let mut out = HashSet::new();
+    for n in tree.walk(root) {
+        let found = match tree.kind(n) {
+            K::AnnAssign { annotation, .. } => Some(*annotation),
+            K::Arg { annotation, .. } => *annotation,
+            K::FunctionDef { returns, .. } => *returns,
+            _ => None,
+        };
+        if let Some(annotation) = found {
+            out.extend(tree.walk(annotation));
+        }
+    }
+    out
+}
+
 fn is_main_guard(tree: &Tree, stmt: Id) -> bool {
     let K::If { test, .. } = tree.kind(stmt) else {
         return false;
@@ -212,9 +264,12 @@ struct Script {
     tree: Tree,
     aliases: HashMap<String, String>,
     star: Vec<String>,
+    /// Whether the file postpones its annotations: then none of them is ever evaluated.
+    postponed: bool,
     fns: BTreeMap<String, Id>,
     classes: BTreeMap<String, Id>,
-    meths: HashMap<String, Vec<Id>>,
+    /// A method's name to the classes that define it, each with its definition.
+    meths: HashMap<String, BTreeMap<String, Id>>,
     top: Vec<Id>,
     branch: Vec<(Id, BTreeSet<String>)>,
     local_mods: Vec<usize>,
@@ -270,9 +325,19 @@ impl Script {
                 _ => {}
             }
         }
+        let postponed = tree.body().iter().any(|&stmt| match tree.kind(stmt) {
+            K::ImportFrom {
+                module: Some(module),
+                names,
+                ..
+            } if module == "__future__" => names
+                .iter()
+                .any(|&a| matches!(tree.kind(a), K::Alias { name, .. } if name == "annotations")),
+            _ => false,
+        });
         let mut fns = BTreeMap::new();
         let mut classes = BTreeMap::new();
-        let mut meths: HashMap<String, Vec<Id>> = HashMap::new();
+        let mut meths: HashMap<String, BTreeMap<String, Id>> = HashMap::new();
         let mut top = Vec::new();
         let mut guards = Vec::new();
         for &stmt in tree.body() {
@@ -280,11 +345,16 @@ impl Script {
                 K::FunctionDef { name, .. } => {
                     fns.insert(name.clone(), stmt);
                 }
-                K::ClassDef { name, body, .. } => {
-                    classes.insert(name.clone(), stmt);
+                K::ClassDef {
+                    name: class, body, ..
+                } => {
+                    classes.insert(class.clone(), stmt);
                     for &item in body {
                         if let K::FunctionDef { name, .. } = tree.kind(item) {
-                            meths.entry(name.clone()).or_default().push(item);
+                            meths
+                                .entry(name.clone())
+                                .or_default()
+                                .insert(class.clone(), item);
                         }
                     }
                 }
@@ -316,6 +386,7 @@ impl Script {
             tree,
             aliases,
             star,
+            postponed,
             fns,
             classes,
             meths,
@@ -463,7 +534,7 @@ impl World {
         } else if script.classes.contains_key(name) {
             edges.insert((script.path.clone(), format!("class:{name}")));
             if rest.len() > 1 && script.meths.contains_key(rest[1]) {
-                edges.insert((script.path.clone(), format!("meth:{}", rest[1])));
+                edges.insert((script.path.clone(), format!("call:{}", rest[1])));
             }
         } else if let Some(qual) = script.aliases.get(name) {
             if depth < 8 {
@@ -498,11 +569,20 @@ impl World {
         }
     }
 
-    /// What a node calls of the sources, and the units it names.
+    /// What a node calls of the sources, and the units it names. An annotation the file never
+    /// evaluates is skipped (see the module's documentation).
     fn scan(&self, s: usize, root: Id, local: &BTreeSet<String>, out: &mut UnitScan) {
         let script = &self.scripts[s];
         let tree = &script.tree;
+        let unevaluated = if script.postponed {
+            annotations_in(tree, root)
+        } else {
+            HashSet::new()
+        };
         for n in tree.walk(root) {
+            if unevaluated.contains(&n) {
+                continue;
+            }
             match tree.kind(n) {
                 K::Call {
                     func,
@@ -533,7 +613,7 @@ impl World {
                             let other = &self.scripts[t];
                             if other.meths.contains_key(attr) {
                                 out.edges
-                                    .insert((other.path.clone(), format!("meth:{attr}")));
+                                    .insert((other.path.clone(), format!("call:{attr}")));
                             }
                         }
                     }
@@ -586,11 +666,11 @@ impl World {
                     self.scan(s, function, &bound_in(tree, function), &mut out);
                 }
                 "meth" => {
-                    for &node in &script.meths[name] {
-                        self.scan(s, node, &bound_in(tree, node), &mut out);
-                    }
+                    let (cls, meth) = name.split_once('.').unwrap_or((name, ""));
+                    let node = script.meths[meth][cls];
+                    self.scan(s, node, &bound_in(tree, node), &mut out);
                 }
-                _ => {
+                "class" => {
                     let cls = script.classes[name];
                     self.bases(s, cls, &BTreeSet::new(), &mut out);
                     if let K::ClassDef {
@@ -615,11 +695,36 @@ impl World {
                         }
                     }
                 }
+                _ => {}
             }
         }
         let out = Rc::new(out);
         self.units.borrow_mut().insert(key.clone(), Rc::clone(&out));
         out
+    }
+
+    /// Queues the method `meth` of a named class `cls` of the file at `path` that a `call:`
+    /// unit reached, with the call's caller as its parent; nothing when the class has no such
+    /// method or the method is queued already.
+    fn bind(
+        &self,
+        path: &str,
+        cls: &str,
+        meth: &str,
+        call: &Unit,
+        parent: &mut HashMap<Unit, Option<Unit>>,
+        queue: &mut VecDeque<Unit>,
+    ) {
+        let body = (path.to_string(), format!("meth:{cls}.{meth}"));
+        let defined = self.scripts[self.index[path]]
+            .meths
+            .get(meth)
+            .is_some_and(|by| by.contains_key(cls));
+        if defined && !parent.contains_key(&body) {
+            let caller = parent.get(call).cloned().flatten();
+            parent.insert(body.clone(), caller);
+            queue.push_back(body);
+        }
     }
 
     /// The sources a file's selftest reaches, each with the trail from an entry to its call, in
@@ -637,7 +742,33 @@ impl World {
             }
         }
         let mut found: HashMap<&'static str, String> = HashMap::new();
+        // Per file: the classes named so far, and each method called so far with the unit that
+        // first called it (`call:`, which reaches the method of every named class that has it).
+        let mut named: HashMap<String, BTreeSet<String>> = HashMap::new();
+        let mut called: HashMap<String, Vec<(String, Unit)>> = HashMap::new();
         while let Some(u) = queue.pop_front() {
+            let (path, label) = &u;
+            match label.split_once(':') {
+                Some(("class", name)) => {
+                    named
+                        .entry(path.clone())
+                        .or_default()
+                        .insert(name.to_string());
+                    for (meth, call) in called.get(path).into_iter().flatten() {
+                        self.bind(path, name, meth, call, &mut parent, &mut queue);
+                    }
+                }
+                Some(("call", name)) => {
+                    let calls = called.entry(path.clone()).or_default();
+                    if !calls.iter().any(|(meth, _)| meth == name) {
+                        calls.push((name.to_string(), u.clone()));
+                    }
+                    for cls in named.get(path).into_iter().flatten() {
+                        self.bind(path, cls, name, &u, &mut parent, &mut queue);
+                    }
+                }
+                _ => {}
+            }
             let scan = self.unit(&u);
             for (source, qual) in &scan.direct {
                 if !found.contains_key(source) {
@@ -670,7 +801,7 @@ fn trail(u: &Unit, parent: &HashMap<Unit, Option<Unit>>, home: &str) -> String {
             "the top level".to_string()
         } else if label == BRANCH {
             "the --selftest branch".to_string()
-        } else if let Some(meth) = label.strip_prefix("meth:") {
+        } else if let Some(meth) = label.strip_prefix("call:") {
             format!(".{meth}")
         } else {
             label.split_once(':').map_or("", |(_, n)| n).to_string()
@@ -902,7 +1033,8 @@ fn check(corpus: &Corpus) -> Report {
 
 const TABLE_HEAD: &str = "\
 # The system layer of the Python selftests the Python selftest layer gate covers
-# (scripts/lib/python_selftest_layer_gate.py; docs/deterministic-tests.md section 10).
+# (tools/wz-verify/wz-verify/src/gates/python_selftest_layer_gate.rs; docs/deterministic-tests.md
+# section 10).
 # One row per script whose selftest reaches a source a unit selftest may not: kind pending is
 # owed a seam between its judgement and its fact-gathering, and its row goes when it has one;
 # kind system has the host as its subject. The gate holds each row to the sources its script
@@ -940,6 +1072,13 @@ fn rows(corpus: &Corpus) -> Report {
         }
     }
     report
+}
+
+/// A class that reads the clock when built, named only in annotations.
+macro_rules! annotated {
+    () => {
+        "import time\n\n\nclass Clocked:\n    def __init__(self):\n        self.at = time.time()\n\n\nCACHE: dict[str, Clocked] = {}\n\n\ndef selftest(given: Clocked | None = None) -> Clocked | None:\n    return given\n"
+    };
 }
 
 const HELPER: &str = "import socket\n\n\ndef dial():\n    return socket.create_connection((\"host\", 1))\n\n\ndef quiet():\n    return 1\n\n\nclass Box:\n    def open(self):\n        return dial()\n";
@@ -1026,6 +1165,23 @@ const FIXTURES: &[(&str, &str)] = &[
         "scripts/lib/fx_top.py",
         "import fx_stamp\n\n\ndef selftest():\n    return 1\n",
     ),
+    (
+        "scripts/lib/fx_unbuilt.py",
+        "import fx_helper\n\n\ndef selftest(given):\n    return given.open()\n",
+    ),
+    (
+        "scripts/lib/fx_dispatch.py",
+        "import threading\nimport time\n\n\nclass Quiet:\n    def go(self):\n        return 1\n\n\nclass Loud:\n    def go(self):\n        threading.Thread(target=print).start()\n\n\nclass Late:\n    def go(self):\n        return time.time()\n\n\ndef selftest():\n    Quiet().go()\n    return Late\n",
+    ),
+    (
+        "scripts/lib/fx_inherit.py",
+        "import threading\n\n\nclass Base:\n    def go(self):\n        threading.Thread(target=print).start()\n\n\nclass Child(Base):\n    pass\n\n\ndef selftest():\n    Child().go()\n",
+    ),
+    (
+        "scripts/lib/fx_annotated.py",
+        concat!("from __future__ import annotations\n\n", annotated!()),
+    ),
+    ("scripts/lib/fx_evaluated.py", annotated!()),
     (
         "scripts/lib/test_fx.py",
         "import time\nfrom concurrent import futures\n\n\ndef helper():\n    time.sleep(1)\n\n\ndef test_pool():\n    with futures.ThreadPoolExecutor() as pool:\n        return pool\n",
@@ -1198,6 +1354,35 @@ fn reach_expects() -> Vec<Expect> {
             of("fx_top.py"),
             vec!["clock"],
         ),
+        // Red if an annotation a file postpones is read as a use of what it names; CONTROL: the
+        // same text evaluating its annotations reaches the class's dunder.
+        expect(
+            "a postponed annotation is no reach",
+            of("fx_annotated.py"),
+            none.clone(),
+        ),
+        // Red if a method call reaches the method of every class that has its name: Box of the
+        // helper is never named here, and Loud never in its file.
+        expect(
+            "a method of a class nothing names is no reach",
+            of("fx_unbuilt.py"),
+            none.clone(),
+        ),
+        expect(
+            "a method call reaches only the classes named, one named after the call too",
+            of("fx_dispatch.py"),
+            vec!["clock"],
+        ),
+        expect(
+            "a method a named class inherits is reached",
+            of("fx_inherit.py"),
+            vec!["thread"],
+        ),
+        expect(
+            "CONTROL: an annotation the file evaluates is read as code",
+            of("fx_evaluated.py"),
+            vec!["clock"],
+        ),
         expect(
             "a test_ function of a test_*.py file is an entry, a helper it does not call is not",
             of("test_fx.py"),
@@ -1261,6 +1446,12 @@ const DECLARED: &[(&str, &str)] = &[
         "fx_top.py",
         "pending\tclock\tthe module it imports reads the wall clock",
     ),
+    (
+        "fx_evaluated.py",
+        "pending\tclock\tits annotations name a class that reads the clock",
+    ),
+    ("fx_dispatch.py", "pending\tclock\treads the wall clock"),
+    ("fx_inherit.py", "pending\tthread\tstarts a thread"),
     ("test_fx.py", "pending\tthread\tstarts a pool"),
     ("fx_bench.py", "pending\trandom\tdraws the host entropy"),
 ];
@@ -1491,8 +1682,20 @@ const CLI: Cli = Cli::new(&[
 ]);
 
 impl Gate for PythonSelftestLayerGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/python_selftest_layer_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify python_selftest_layer_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -1533,6 +1736,12 @@ impl Gate for PythonSelftestLayerGate {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "python_selftest_layer_gate");
+    }
+
     fn holds(expects: Vec<Expect>) {
         let failed: Vec<String> = expects
             .into_iter()
@@ -1569,10 +1778,10 @@ mod tests {
         assert_eq!(
             counts,
             Counts {
-                scripts: 21,
-                unit: 4,
-                rows: 17,
-                pending: 16,
+                scripts: 26,
+                unit: 6,
+                rows: 20,
+                pending: 19,
                 system: 1
             }
         );

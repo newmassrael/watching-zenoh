@@ -1,14 +1,23 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! `host-lock`: a crate the cooperative C ABI links holds the host's lock (`wz-host-sync`),
-//! never `std`'s.
+//! `host-lock`: a crate the cooperative C ABI links holds the host's lock (`wz-host-sync`), never
+//! `std`'s.
 //!
-//! The port of `scripts/lib/host_lock_gate.py`, whose docstring states why, the population (what
-//! `cargo tree -e normal` resolves for `wz-capi-pico` under its cooperative documentation sets,
-//! minus test-only files and items) and what is refused.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh host_lock_gate`. It is
+//! the port of the script of the same name, whose output it gave byte for byte; that script is
+//! deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A crate the cooperative C ABI links holds the host's lock (`wz-host-sync`'s `Mutex`, `Condvar`
+//! and `RwLock`), never `std`'s, because `std` boxes its lock on first take on hosts where the lock
+//! is a pthread object, and the library takes no memory once a session is open. The population is
+//! the union of what `cargo tree -e normal` resolves for `wz-capi-pico` under its cooperative
+//! documentation sets, the host's and the Zephyr image's: their `src/**.rs` without what exists
+//! only in a test build. A name of `std`'s lock outside the one file that chooses it is a finding.
+//!
+//! # Differences from the script
 //!
 //! 1. A crate's sources are the tracked `.rs` files under its `src`, where the script walks the
 //!    disk; a crate with none is "no source directory".
@@ -26,11 +35,19 @@ use wz_corpus::py::{self, J};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::gates::doc_feature_sets::documentation_sets;
 use crate::gates::rust_comments::strip_comments;
 use crate::gates::subsystem_spawn_gate::{cfg_test_files, cfg_test_spans};
 use crate::pylib::cargo_workspaces;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: true,
+    paths: &[""],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 /// The library whose graph is the population.
 pub(crate) const LIBRARY: &str = "wz-capi-pico";
@@ -567,8 +584,16 @@ struct HostLock;
 pub const GATE: &dyn Gate = &HostLock;
 
 impl Gate for HostLock {
-    fn python(&self) -> &'static str {
-        "scripts/lib/host_lock_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify host_lock_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -591,10 +616,10 @@ impl Gate for HostLock {
             [mode] if mode == "--check" => self.check(cx),
             [mode] if mode == "--selftest" => self.selftest(cx),
             _ => {
-                let mut report = Report::refused(
-                    "usage: host_lock_gate.py --check | --selftest (a mode is required; there is \
-                     no default)",
-                );
+                let mut report = Report::refused(format!(
+                    "usage: {} --check | --selftest (a mode is required; there is no default)",
+                    prog(self)
+                ));
                 report.code = 2;
                 report
             }
@@ -606,6 +631,12 @@ impl Gate for HostLock {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "host_lock_gate");
+    }
 
     #[test]
     fn host_lock_gate_fixture_rows_hold() {
@@ -674,7 +705,8 @@ mod tests {
         assert_eq!(report.code, 2);
         assert_eq!(
             report.stderr,
-            "usage: host_lock_gate.py --check | --selftest (a mode is required; there is no default)\n"
+            "usage: wz-verify host_lock_gate --check | --selftest (a mode is required; there is no \
+             default)\n"
         );
     }
 }

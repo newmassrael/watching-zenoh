@@ -21,7 +21,7 @@ use core::fmt;
 #[cfg(test)]
 use alloc::string::String;
 
-use crate::text_out::TextOut;
+use crate::text_out::{PieceOut, TextOut};
 
 /// Push `s` onto `out` as a correct JSON string literal: a leading `"`, each
 /// character RFC-8259-escaped (all FIVE of §7's short forms — `"` `\` `\n`
@@ -48,32 +48,69 @@ use crate::text_out::TextOut;
 /// becomes `\b` — which no reader can tell apart and no test in this workspace
 /// pinned.
 pub fn escape_into<W: TextOut + ?Sized>(s: &str, out: &mut W) {
-    out.push('"');
-    escape_body_into(s, out);
-    out.push('"');
+    escape_pieces(s, &mut Pieces(out));
+}
+
+/// [`escape_into`] into any [`PieceOut`]: the one body every writer of a JSON string goes
+/// through, a library's admin space's and a host's documents alike.
+pub fn escape_pieces(s: &str, out: &mut dyn PieceOut) {
+    out.put("\"");
+    escape_body(s, out);
+    out.put("\"");
 }
 
 /// `s` escaped as the BODY of a JSON string, with no quotes: the one place the
-/// escape table lives. [`escape_into`] writes the quotes around it, and
+/// escape table lives. [`escape_pieces`] writes the quotes around it, and
 /// [`JsonStringBody`] writes pieces through it.
-fn escape_body_into<W: TextOut + ?Sized>(s: &str, out: &mut W) {
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            // R311y921 — the other two short forms RFC 8259 §7 defines. They
-            // were `` / `` here and `\b` / `\f` in the report
-            // writer, which is the whole of item 379.
-            '\u{08}' => out.push_str("\\b"),
-            '\u{0C}' => out.push_str("\\f"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
+///
+/// The bytes between two escapes go out as one piece, and an escape's digits are written from a
+/// table, so no character is decoded and nothing goes through `core::fmt`: every byte escaped
+/// is ASCII, and in UTF-8 an ASCII byte is a whole character and never a part of another.
+fn escape_body(s: &str, out: &mut dyn PieceOut) {
+    let mut plain = 0;
+    for (at, &byte) in s.as_bytes().iter().enumerate() {
+        let mut code = [b'\\', b'u', b'0', b'0', 0, 0];
+        let escape = match byte {
+            b'"' => "\\\"",
+            b'\\' => "\\\\",
+            b'\n' => "\\n",
+            b'\r' => "\\r",
+            b'\t' => "\\t",
+            // R311y921 — the other two short forms RFC 8259 §7 defines.
+            b'\x08' => "\\b",
+            b'\x0c' => "\\f",
+            byte if byte < 0x20 => {
+                const DIGITS: &[u8; 16] = b"0123456789abcdef";
+                // A control byte is below 0x20, so each nibble names one of the digits.
+                code[4] = DIGITS.get(usize::from(byte >> 4)).copied().unwrap_or(b'0');
+                code[5] = DIGITS.get(usize::from(byte & 0xf)).copied().unwrap_or(b'0');
+                core::str::from_utf8(&code).unwrap_or_default()
             }
-            c => out.push(c),
-        }
+            _ => continue,
+        };
+        put_plain(out, s, plain, at);
+        out.put(escape);
+        // The escaped byte is one of `s`'s, so the sum is at most its length.
+        plain = at.saturating_add(1);
+    }
+    put_plain(out, s, plain, s.len());
+}
+
+/// Write the bytes of `s` from `from` to `to` as one piece, which need no escape.
+// Out of line: the pieces before each escape and after the last share this one body of the cut.
+#[inline(never)]
+fn put_plain(out: &mut dyn PieceOut, s: &str, from: usize, to: usize) {
+    // Each bound is a character's start or the end, so `get` never refuses here; an index would
+    // link the panic of a cut inside a character, whose message `core::fmt` writes.
+    out.put(s.get(from..to).unwrap_or_default());
+}
+
+/// A [`TextOut`] seen as the [`PieceOut`] the one escaper writes into.
+struct Pieces<'a, W: TextOut + ?Sized>(&'a mut W);
+
+impl<W: TextOut + ?Sized> PieceOut for Pieces<'_, W> {
+    fn put(&mut self, piece: &str) {
+        self.0.push_str(piece);
     }
 }
 
@@ -87,7 +124,7 @@ pub struct JsonStringBody<'a, W: TextOut + ?Sized>(pub &'a mut W);
 
 impl<W: TextOut + ?Sized> fmt::Write for JsonStringBody<'_, W> {
     fn write_str(&mut self, s: &str) -> fmt::Result {
-        escape_body_into(s, self.0);
+        escape_body(s, &mut Pieces(&mut *self.0));
         Ok(())
     }
 }
@@ -218,6 +255,22 @@ mod tests {
             escape_into(input, &mut got);
             assert_eq!(got.finish(), Ok(expected), "escaping {input:?}");
         }
+    }
+
+    /// The text between two escapes is written whole when a character of more than one byte
+    /// stands beside an escape, at the start, in the middle and at the end, and the same bytes
+    /// go into a sink of pieces as into a text. Turned red by a cut of that text that drops it or
+    /// keeps a byte of the escaped character, or by two paths that write different bytes.
+    #[test]
+    fn an_escape_beside_a_wide_character_keeps_both_whole() {
+        let input = "\u{e9}\"\u{fc}\n\u{20ac}\u{01}";
+        let expected = "\"\u{e9}\\\"\u{fc}\\n\u{20ac}\\u0001\"";
+        let mut text: FixedText<64> = FixedText::new();
+        escape_into(input, &mut text);
+        assert_eq!(text.finish(), Ok(expected));
+        let mut pieces: FixedText<64> = FixedText::new();
+        escape_pieces(input, &mut pieces);
+        assert_eq!(pieces.finish(), Ok(expected));
     }
 
     #[test]

@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The gate is its port, run as scripts/wz-verify.sh sce_feature_model by every
+# caller of its check. This file stays for --write, which writes the models,
+# and for its selftest.
 """R3733 (no register item) -- the feature model a crate's state machines are gated by, derived from
 the crate's own cargo features (docs/upstream-parity.md decision D7, SCE's ADR 0057).
 

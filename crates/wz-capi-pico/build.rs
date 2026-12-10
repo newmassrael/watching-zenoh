@@ -7,6 +7,10 @@
 /// The cooperative engine's metadata saying whether it keeps the process's table of engines.
 const ENGINE_ROWS: &str = "DEP_WZ_CAPI_COOP_ENGINE_ROWS";
 
+/// The session core's metadata saying whether the scheme of the link of QUIC datagrams is a tag
+/// of its grammar (`link-quic-datagram`).
+const QUIC_DATAGRAM: &str = "DEP_WZ_SESSION_CORE_QUIC_DATAGRAM";
+
 fn main() {
     // The conformance digest of this build, read from the configuration it was built with, which
     // `zext_conformance_digest` hands out (`src/conformance.rs`).
@@ -15,17 +19,6 @@ fn main() {
     // carries (`wz-capi-pico-ext`): set by the build of that form on this crate's own compile
     // (`cargo rustc -- --cfg wz_additional_apart`), never by a feature, since it takes doors out.
     println!("cargo:rustc-check-cfg=cfg(wz_additional_apart)");
-    // The objects a program holds that no session holds for it lie in the process pools
-    // (`src/process_pool.rs`) in every library without the tokio engine, the form with no heap
-    // after its first object, and in one with it that has the doors which reserve them
-    // (`object-pool`). A library of the tokio engine without the doors keeps them on the heap, as
-    // the engine's own sessions allocate.
-    println!("cargo:rustc-check-cfg=cfg(wz_process_pools)");
-    if std::env::var_os("CARGO_FEATURE_OBJECT_POOL").is_some()
-        || std::env::var_os("CARGO_FEATURE_ENGINE_TOKIO").is_none()
-    {
-        println!("cargo:rustc-cfg=wz_process_pools");
-    }
     // Whether the cooperative engine of this build keeps the process's table of engines, through
     // which a holder's `downgrade` reaches its engine: stated by that crate's build script
     // (`links = "wz_capi_coop"`), since Cargo unifies its `engine-rows` across the graph and no
@@ -34,11 +27,13 @@ fn main() {
     // (`src/session.rs`, `PRESET_OPEN`): a build of the cooperative engine whose config states no
     // limit. One whose config may (`config-limits`, `config-document`) lays the rows of every
     // session out from its config at the open, one config making one plan by one path, and its
-    // library holds no region.
+    // library holds no region. So does one whose config may state group rows (`session-groups`):
+    // the regions are laid out for a session of one group, and the rows a config states shape the
+    // session as a limit does.
     println!("cargo:rustc-check-cfg=cfg(wz_preset_regions)");
-    if std::env::var_os("CARGO_FEATURE_ENGINE_TOKIO").is_none()
-        && std::env::var_os("CARGO_FEATURE_CONFIG_LIMITS").is_none()
+    if std::env::var_os("CARGO_FEATURE_CONFIG_LIMITS").is_none()
         && std::env::var_os("CARGO_FEATURE_CONFIG_DOCUMENT").is_none()
+        && std::env::var_os("CARGO_FEATURE_SESSION_GROUPS").is_none()
     {
         println!("cargo:rustc-cfg=wz_preset_regions");
     }
@@ -47,16 +42,43 @@ fn main() {
     if std::env::var(ENGINE_ROWS).is_ok_and(|kept| kept == "1") {
         println!("cargo:rustc-cfg=wz_engine_rows");
     }
+    // Whether the session core names the scheme of the link of QUIC datagrams, which a crate of
+    // the build that carries that link turns on: Cargo unifies the core's features across the
+    // graph, so no feature of this crate can say it, and a match of the tags names it exactly
+    // where it is one.
+    println!("cargo:rustc-check-cfg=cfg(wz_core_quic_datagram)");
+    println!("cargo:rerun-if-env-changed={QUIC_DATAGRAM}");
+    if std::env::var(QUIC_DATAGRAM).is_ok_and(|named| named == "1") {
+        println!("cargo:rustc-cfg=wz_core_quic_datagram");
+    }
+    // Whether the build is one of a sanitizer (`-Zsanitizer=`, the lanes of `scripts/verify.sh`),
+    // whose runtime stands its own allocator in front of the C library's and starts before
+    // `main`, from the loader: an executable that stands its own `malloc` there
+    // (`tests/client_put_heap.rs`) is entered by the loader while the sanitizer starts, before
+    // the shadow memory its instrumented code reads is mapped, and has no allocator of the C
+    // library to count afterwards.
+    println!("cargo:rustc-check-cfg=cfg(wz_sanitized)");
+    if sanitized() {
+        println!("cargo:rustc-cfg=wz_sanitized");
+    }
     refuse_discarded_unwind_tables_with_std();
+}
+
+/// Whether the flags this crate is compiled with name a sanitizer, as one token
+/// (`-Zsanitizer=address`) or as the value after `-Z`.
+fn sanitized() -> bool {
+    std::env::var("CARGO_ENCODED_RUSTFLAGS")
+        .unwrap_or_default()
+        .split('\x1f')
+        .any(|flag| flag.trim_start_matches("-Z").starts_with("sanitizer="))
 }
 
 /// The linker script that discards the unwind tables (`link/discard-unwind-tables.ld`, given by
 /// `.cargo/capi-discard-unwind-tables.toml`).
 const DISCARD_SCRIPT: &str = "discard-unwind-tables.ld";
 
-/// A library with `std` (the tokio engine's) unwinds a panic through the tables the script
-/// discards. Only the library without `std` (`os-host`), which never unwinds, may be linked with
-/// the script.
+/// Only the host's library (`os-host`), which never unwinds, may be linked with the script that
+/// discards the unwind tables; any other build keeps them.
 fn refuse_discarded_unwind_tables_with_std() {
     println!("cargo:rerun-if-env-changed=CARGO_ENCODED_RUSTFLAGS");
     let discards = std::env::var("CARGO_ENCODED_RUSTFLAGS")

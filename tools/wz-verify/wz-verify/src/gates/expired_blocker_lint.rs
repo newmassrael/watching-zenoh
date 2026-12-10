@@ -3,13 +3,19 @@
 
 //! `expired-blocker`: a comment that states a blocker which has expired.
 //!
-//! The port of `scripts/lib/expired_blocker_lint.py`, whose docstring states the class. A
-//! comment line of a C ABI crate is a finding when it asserts, in one of [`ABSENCE_PATTERNS`],
-//! that a backticked `z_*` / `ze_*` / `zc_*` / `zp_*` identifier does not exist, and the same
-//! crate defines it; a line carrying a [`RETIRED_MARKERS`] phrase is a note about a retired
-//! blocker and is skipped.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! expired_blocker_lint`. It is the port of the script of the same name, whose output it gave byte
+//! for byte; that script is deleted, and the rule is this file's.
 //!
-//! Differences:
+//! # The rule
+//!
+//! A comment does not state a blocker that has expired. A comment line of a C ABI crate is a
+//! finding when it asserts, in one of [`ABSENCE_PATTERNS`], that a backticked `z_*` / `ze_*` /
+//! `zc_*` / `zp_*` identifier does not exist, and the same crate defines it (an export, a `pub
+//! struct` or `pub type`, or a `pub const`); both halves are required, and a line carrying a
+//! [`RETIRED_MARKERS`] phrase is a note about a retired blocker and is skipped.
+//!
+//! # Differences from the script
 //! 1. The files are the corpus's `.rs` files under each crate's `src`, where the script globs
 //!    the disk: an untracked file there is read (and counted) by the script only.
 //! 2. `re.I` is spelled as an inline `(?i)`, which the engine applies with Unicode simple case
@@ -23,7 +29,15 @@ use wz_corpus::py::{splitlines, strip, universal_newlines};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{Corpus, SourceFile};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
 
 /// The crates whose comments this walks.
 const CRATES: [&str; 3] = [
@@ -233,8 +247,16 @@ pub struct ExpiredBlockerLint;
 pub const GATE: &dyn Gate = &ExpiredBlockerLint;
 
 impl Gate for ExpiredBlockerLint {
-    fn python(&self) -> &'static str {
-        "scripts/lib/expired_blocker_lint.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify expired_blocker_lint")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -262,6 +284,12 @@ impl Gate for ExpiredBlockerLint {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "expired_blocker_lint");
+    }
 
     fn sources(items: &[(&'static str, &str)]) -> Vec<(&'static str, String)> {
         items.iter().map(|(p, t)| (*p, t.to_string())).collect()

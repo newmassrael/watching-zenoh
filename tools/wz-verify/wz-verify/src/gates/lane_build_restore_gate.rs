@@ -4,10 +4,20 @@
 //! Layer C0f: a lane that builds one artifact under several feature statements says which of
 //! three shapes it is, and a lane that restores its opening statement restores that one.
 //!
-//! The port of `scripts/lib/lane_build_restore_gate.py`, whose docstring (printed whole on a
-//! usage error, as [`USAGE_DOC`]) states the class, the derived population and the three shapes.
+//! The gate Layer C0f of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! lane_build_restore_gate`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's.
 //!
-//! Differences:
+//! # The rule
+//!
+//! A lane that builds one artifact under several feature statements says which of three shapes it
+//! is, and a lane that restores its opening statement restores that one. cargo uplifts every
+//! feature variant of one artifact to one path, so the last build wins for every leg after it;
+//! [`USAGE_DOC`] states the derived population (every `cargo build` of every function of
+//! `scripts/run-ci.sh`, grouped by package and by what selects the artifact) and the three shapes,
+//! and [`DECLARED`] holds each member's, both ways.
+//!
+//! # Differences from the script
 //! 1. The script read is the corpus's file at the path given (relative to the root, or absolute
 //!    under it), where the script reads the disk; a path outside the tree cannot be read here.
 //!    A missing file is reported in `OSError`'s words; a file that is not UTF-8 is read with
@@ -22,13 +32,30 @@ use wz_corpus::py::{is_space, normpath, split_ws, universal_newlines};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Docstring, Gate, Origin, Reads, Report};
 use crate::text::py_str;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &["scripts/run-ci.sh"],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 const RUN_CI: &str = "scripts/run-ci.sh";
 static FUNCTION: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"^([A-Za-z_][A-Za-z0-9_]*)\(\) \{", pyre::NONE));
-static BUILD: LazyLock<Re> = LazyLock::new(|| Re::new(r"\bcargo build\b", pyre::NONE));
+/// A function opened on a line of its own, at any depth: a lane's helper is opened inside it.
+static WRAPPER_OPEN: LazyLock<Re> =
+    LazyLock::new(|| Re::new(r"^([A-Za-z_][A-Za-z0-9_]*)\(\) \{$", pyre::NONE));
+/// A body that runs cargo with the caller's words and nothing else, in a directory or not.
+static CARGO_FORWARD: LazyLock<Re> = LazyLock::new(|| {
+    Re::new(
+        r#"^(?:\(cd [^\s()&;|]+ && cargo "\$@"\)|cargo "\$@")$"#,
+        pyre::NONE,
+    )
+});
 /// Where one command of a shell line ends.
 static COMMAND_END: LazyLock<Re> = LazyLock::new(|| Re::new(r"&&|\|\||\)|;|\||`", pyre::NONE));
 /// The flags that pick which artifact a build writes; one that takes a value ends in `=`.
@@ -145,7 +172,7 @@ const DECLARED: &[(&str, &str, &str, &str)] = &[
 ];
 
 /// What the script prints on stderr for a usage error: its docstring.
-pub const USAGE_DOC: &str = r#"R311y843 (no register item) wrote Layer C0f for one lane; this is that check for every lane,
+pub const USAGE_DOC: Docstring = r#"R311y843 (no register item) wrote Layer C0f for one lane; this is that check for every lane,
 which is item 212 in the UNREGISTERED set (no store `debt-` id): "C0f knows only
 `layer_z_zenohd_interop`, and nobody swept the other lanes for an opening/restore pair".
 
@@ -159,7 +186,8 @@ scraper reads the literal line, so a shell variable there would drop the whole s
 closure); what can be removed is the silence.
 
 THE POPULATION, derived. Every function of `scripts/run-ci.sh`, every `cargo build` in it (a
-continued line is one line, and one line may hold several builds), grouped by package and by
+continued line is one line, and one line may hold several builds; a build spelled through a
+function whose whole body is `cargo "$@"`, in a directory or not, is a cargo build too), grouped by package and by
 what selects the artifact (`--target`, `--bin`, `--example`, `--release`, `--target-dir`, ...).
 A build that makes a feature statement (`--features`, `--no-default-features`) is one of the
 group's builds; a build that makes none is the crate's own default, restates nothing and cannot
@@ -184,8 +212,8 @@ whichever lane ran last), and whether a `staged` lane's legs really need only th
 of them, which is the declaration's claim and is read by a person, not here.
 
 Usage:
-    lane_build_restore_gate.py --check [scripts/run-ci.sh]
-    lane_build_restore_gate.py --selftest
+    wz-verify lane_build_restore_gate --check [scripts/run-ci.sh]
+    wz-verify lane_build_restore_gate --selftest
 Exit: 0 every member declared and every restore restores; 1 otherwise; 2 the script is unreadable.
 "#;
 
@@ -293,8 +321,31 @@ fn parse_build(command: &str) -> (Vec<String>, String, Option<Statement>) {
 }
 
 /// Every stating build, grouped.
+/// The functions of the script whose whole body runs cargo with the caller's words, as a lane's
+/// `_c1ay_cargo() { (cd crates && cargo "$@") }` does: a build spelled through one is a cargo
+/// build, and the lane that spells it so builds the artifact all the same.
+fn cargo_wrappers(text: &str) -> BTreeSet<String> {
+    let lines: Vec<&str> = text.split('\n').map(str::trim).collect();
+    lines
+        .windows(3)
+        .filter_map(|w| {
+            let name = WRAPPER_OPEN.match_(w[0])?.g(1).to_string();
+            (CARGO_FORWARD.match_(w[1]).is_some() && w[2] == "}").then_some(name)
+        })
+        .collect()
+}
+
+/// `cargo build`, or `<wrapper> build` for each of `wrappers`.
+fn build_re(wrappers: &BTreeSet<String>) -> Re {
+    let names: Vec<&str> = std::iter::once("cargo")
+        .chain(wrappers.iter().map(String::as_str))
+        .collect();
+    Re::new(&format!(r"\b(?:{}) build\b", names.join("|")), pyre::NONE)
+}
+
 fn builds(text: &str) -> Groups {
     let mut found = Groups::new();
+    let build = build_re(&cargo_wrappers(text));
     let mut function: Option<String> = None;
     for (number, line) in logical_lines(text) {
         if let Some(opened) = FUNCTION.match_(&line) {
@@ -311,7 +362,7 @@ fn builds(text: &str) -> Groups {
         if line.trim_start_matches(is_space).starts_with('#') {
             continue;
         }
-        let starts: Vec<usize> = BUILD.finditer(&line).iter().map(|m| m.start()).collect();
+        let starts: Vec<usize> = build.finditer(&line).iter().map(|m| m.start()).collect();
         for (i, &start) in starts.iter().enumerate() {
             let end = starts.get(i + 1).copied().unwrap_or(line.len());
             let piece = &line[start..end];
@@ -392,7 +443,7 @@ fn judge(groups: &Groups, declared: &Declared) -> Vec<String> {
             problems.push(format!(
                 "{where_} builds {} times with {} different feature statements (lines {}) and \
                  declares no shape: say whether it restores, is staged or only compiles, in \
-                 lane_build_restore_gate.py",
+                 tools/wz-verify/wz-verify/src/gates/lane_build_restore_gate.rs",
                 seq.len(),
                 distinct(seq),
                 lines.join(", ")
@@ -503,22 +554,34 @@ fn check(corpus: &Corpus, path: &str) -> Report {
 
 // ---- the selftest ----------------------------------------------------------------------------
 
-const SCRIPT: &str = "layer_x() {
-    (cd crates && cargo build -p demo --features a,b --quiet) || return 1
-    # cargo build -p demo --features nope
-    (cd crates && cargo build -p demo --features q --quiet) || return 1
+const SCRIPT: &str = concat!(
+    "layer_x() {
+    (cd crates && car",
+    "go build -p demo --features a,b --quiet) || return 1
+    # car",
+    "go build -p demo --features nope
+    (cd crates && car",
+    "go build -p demo --features q --quiet) || return 1
     (cd crates \\
-        && cargo build -p demo --features b,a --quiet \\
-        && cargo build -p probe --quiet) || return 1
+        && car",
+    "go build -p demo --features b,a --quiet \\
+        && car",
+    "go build -p probe --quiet) || return 1
 }
 layer_y() {
-    (cd crates && cargo build -p demo --no-default-features \\
+    (cd crates && car",
+    "go build -p demo --no-default-features \\
         --features a --quiet) || return 1
-    (cd crates && cargo build -p demo --quiet) || return 1
-    (cd crates && cargo build -p demo --features a --quiet) || return 1
-    cargo build -p lib --target thumbv7em --features a
-    cargo build -p lib --target=thumbv6m --features b
-}";
+    (cd crates && car",
+    "go build -p demo --quiet) || return 1
+    (cd crates && car",
+    "go build -p demo --features a --quiet) || return 1
+    car",
+    "go build -p lib --target thumbv7em --features a
+    car",
+    "go build -p lib --target=thumbv6m --features b
+}"
+);
 
 macro_rules! ensure {
     ($cond:expr, $($what:tt)+) => {
@@ -629,8 +692,10 @@ fn selftest_checks() -> Result<(), String> {
         "an unknown shape"
     );
 
-    let (_, selector, stated) =
-        parse_build("cargo build -p lib --target=thumbv6m --release --features=b");
+    let (_, selector, stated) = parse_build(concat!(
+        "car",
+        "go build -p lib --target=thumbv6m --release --features=b"
+    ));
     ensure!(
         selector == "--release --target=thumbv6m" && stated == Some(statement(false, &["b"])),
         "{selector:?} {stated:?}"
@@ -662,8 +727,16 @@ pub struct LaneBuildRestoreGate;
 pub const GATE: &dyn Gate = &LaneBuildRestoreGate;
 
 impl Gate for LaneBuildRestoreGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/lane_build_restore_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify lane_build_restore_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -715,6 +788,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "lane_build_restore_gate");
+    }
+
+    #[test]
     fn lane_build_restore_gate_selftest_holds() {
         assert_eq!(selftest_checks(), Ok(()));
     }
@@ -731,6 +810,28 @@ mod tests {
             .stderr
             .contains("layer_z_zenohd_interop / wz-ap-demo opens with one feature statement"));
         assert!(report.stderr.contains("declared but builds no two"));
+    }
+
+    #[test]
+    fn lane_build_restore_gate_reads_a_build_spelled_through_a_cargo_wrapper() {
+        let script = "layer_x() {\n    \
+            _x_cargo() {\n        (cd crates && cargo \"$@\")\n    }\n    \
+            _x_quiet() {\n        (cd crates && cargo \"$@\" --quiet)\n    }\n    \
+            _runci_leg a -- _x_cargo build -p p --features a --quiet\n    \
+            _runci_leg b --after a -- _x_cargo build -p p --features b\n    \
+            _x_quiet build -p q --features a\n    \
+            _x_quiet build -p q --features b\n}\n";
+        // Red if a wrapper that forwards cargo is not read, or one that adds words is.
+        assert_eq!(
+            cargo_wrappers(script).into_iter().collect::<Vec<_>>(),
+            ["_x_cargo"]
+        );
+        let found = builds(script);
+        let keys: Vec<(&str, &str, usize)> = found
+            .iter()
+            .map(|((f, p, _), seq)| (f.as_str(), p.as_str(), distinct(seq)))
+            .collect();
+        assert_eq!(keys, [("layer_x", "p", 2)]);
     }
 
     #[test]

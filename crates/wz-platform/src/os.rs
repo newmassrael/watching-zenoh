@@ -68,6 +68,11 @@ pub use thread_set::ThreadSet;
 #[cfg(any(feature = "std", feature = "os-sys"))]
 pub use wz_host_sync::{CalledGuard, Condvar, Mutex, MutexGuard};
 
+// A value made once at run time in its owner's bytes: the host's, whose drop reads a flag of its
+// own where `std`'s reads its `Once`'s state and links a panic for a state it never holds.
+#[cfg(all(any(feature = "std", feature = "os-sys"), any(unix, windows)))]
+pub use wz_host_sync::OnceLock;
+
 // The same names are a host's own calls' (`std` or `os-sys`) or, in an image, a kernel's through
 // the functions it links: the feature chooses how the names are answered, not which names there
 // are.
@@ -126,10 +131,9 @@ pub unsafe fn condvar_in(place: core::ptr::NonNull<Condvar>) {
 /// The lock and the condition of a monitor: a lock whose release, while a thread sleeps waiting for
 /// it, hands it to that thread, so a holder that takes it again at once waits behind the thread it
 /// kept waiting, and the condition its holders wait on with it held. A host's is
-/// `wz-host-sync`'s word with its hand-off ([`wz_host_sync::HostLock`]) whether or not `std` is
-/// in the build, where the host's typed lock (`os::Mutex`) may be `std`'s, whose release lets the
-/// lock go to whichever thread takes it first; an image's is the kernel's, whose release hands the
-/// mutex to its highest waiter.
+/// `wz-host-sync`'s word with its hand-off ([`wz_host_sync::HostLock`]), the raw lock of the host's
+/// typed lock (`os::Mutex`) too, whether or not `std` is in the build; an image's is the kernel's,
+/// whose release hands the mutex to its highest waiter.
 pub mod monitor {
     #[cfg(all(not(feature = "std"), not(feature = "os-sys")))]
     pub use super::kernel::{Condvar, KernelLock as Raw};
@@ -303,6 +307,12 @@ mod kernel {
     pub fn sleep_ms(ms: u64) {
         // SAFETY: the image's contract (module doc).
         unsafe { wz_os_sleep_ms(u32::try_from(ms).unwrap_or(u32::MAX)) }
+    }
+
+    /// How many CPUs the calling thread may run on: `None`, as the image's functions tell none,
+    /// so a team takes the width its preset names.
+    pub fn cpus() -> Option<usize> {
+        None
     }
 
     /// The bytes a kernel object of `WORDS` words is placed in: the image states that its
@@ -625,6 +635,12 @@ mod sys {
         wz_host_sync::sleep_ms(ms);
     }
 
+    /// How many CPUs the calling thread may run on, which the threads it starts inherit
+    /// (`wz_host_sync::cpus_allowed`): `None` where the host tells none.
+    pub fn cpus() -> Option<usize> {
+        wz_host_sync::cpus_allowed()
+    }
+
     #[cfg(test)]
     mod tests {
         extern crate std;
@@ -828,12 +844,12 @@ mod tests {
     }
 
     #[test]
-    fn a_poisoned_mutex_still_holds_its_value() {
+    fn a_mutex_a_panic_let_go_still_holds_its_value() {
         let shared = alloc::sync::Arc::new(Mutex::new(3));
         let held = alloc::sync::Arc::clone(&shared);
         let _ = std::thread::spawn(move || {
             let _guard = held.lock();
-            panic!("poison the mutex");
+            panic!("the holder panics with the mutex held");
         })
         .join();
         assert_eq!(*shared.lock(), 3);

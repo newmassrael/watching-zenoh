@@ -186,7 +186,14 @@ def small_bounds(fragment: pathlib.Path, bounds: set[str]) -> dict[str, str]:
     kconf = kconfiglib.Kconfig(str(KCONFIG_ROOT), warn_to_stderr=False)
     kconf.warn_assign_undef = False
     kconf.load_config(str(fragment), replace=True)
-    return {sym.name: sym.str_value for sym in kconf.unique_defined_syms if sym.name in bounds}
+    return stated_bounds(((sym.name, sym.str_value) for sym in kconf.unique_defined_syms), bounds)
+
+
+def stated_bounds(values: Iterable[tuple[str, str]], bounds: set[str]) -> dict[str, str]:
+    """The bounds among `values` that have a value. A limit read only by a capability the
+    configuration turns off has no value, its `depends on` not holding: it is read nowhere, and
+    a build states nothing for it rather than an empty value, which its build script refuses."""
+    return {name: text for name, text in values if name in bounds and text}
 
 
 def vector_limits(case_limits: Mapping[str, str], bounds: set[str],
@@ -202,6 +209,7 @@ def build_text(case: cost.Case, env: Mapping[str, str], prefixes: object, vector
     """Build `case` under `limits` in its own directory for `vector` and read its text by key."""
     target = cost.case_target(case).parent / f"{case.id}-capacity-{vector}"
     plan = cost.case_build(case, env, limits=limits, prefixes=prefixes, target_dir=target)
+    cost.refuse_unshipped(plan)
     cost.run_held(list(plan.cmd), plan.env, None)
     out = subprocess.run(["nm", "-S", "-C", "--defined-only", str(plan.lib)],
                          capture_output=True, text=True, check=True).stdout
@@ -319,6 +327,9 @@ def cmd_selftest() -> int:
                         {"WZ_LIMIT_A": "1", "WZ_LIMIT_B": "3", "WZ_LIMIT_P": "7"})
     expect("the large vector states no bound and keeps parameters and policies",
            vec["large"] == {"WZ_LIMIT_P": "9", "WZ_POLICY_X": "on"})
+    expect("a bound the configuration gives no value is not stated, and one it gives is",
+           stated_bounds([("WZ_LIMIT_A", ""), ("WZ_LIMIT_B", "3"), ("WZ_LIMIT_P", "7")], bounds)
+           == {"WZ_LIMIT_B": "3"})
     expect("the small vector states every bound the fragment gives and no parameter of it",
            vec["small"] == {"WZ_LIMIT_P": "9", "WZ_POLICY_X": "on", "WZ_LIMIT_A": "1",
                             "WZ_LIMIT_B": "3"})

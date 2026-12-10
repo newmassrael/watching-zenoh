@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The gate is its port, run as scripts/wz-verify.sh capi_abi_pin, which every
+# caller of --selftest uses. This file stays for the driver with no argument, a
+# driver's work the port refuses, and holds the pinned table the port reads.
 """R311y748 (N55) — pin the dissect ABI's SYMBOL SET to its revision number.
 
 ## The contract this makes mechanical
@@ -73,7 +77,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from artifact_root import artifact  # noqa: E402  (a sibling: where products are)
 
 # The pinned pair. Edit BOTH halves deliberately -- see the module doc.
-EXPECTED_VERSION = 70
+EXPECTED_VERSION = 71
 
 # R2108 (open-debt item 525) -- THE RECORD'S LAYOUT, pinned HERE and read from
 # the artifact through `wz_dissect_record_layout`.
@@ -586,6 +590,10 @@ EXPECTED_SYMBOLS: dict[str, int] = {
     # symbols; the memory rule does not move.
     "wz_dissect_live_row_facts_since_flagged": 69,
     "wz_dissect_live_session_table_since": 69,
+    # (ABI 71) -- the instant before which a handle hands out no further
+    # record: a `uint64_t` the CALLER owns out, nothing retained. One symbol;
+    # the memory rule does not move.
+    "wz_dissect_live_settled_ns": 71,
     # R311y851 — the four analysis planes' door. Both halves moved together,
     # which is the whole of what this gate asks.
     "wz_dissect_pcap_census": 3,

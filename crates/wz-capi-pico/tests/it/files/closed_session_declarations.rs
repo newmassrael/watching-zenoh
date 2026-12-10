@@ -27,7 +27,7 @@ use wz_capi_pico::{
     z_view_keyexpr_loan, z_view_keyexpr_t, zp_config_insert, Z_CONFIG_LISTEN_KEY,
     Z_CONFIG_MODE_KEY, Z_ERR_GENERIC, Z_OK,
 };
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 
 /// A peer that listens on a port of its own and dials nobody.
 unsafe fn open_listening() -> z_owned_session_t {

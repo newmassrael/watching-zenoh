@@ -10,7 +10,7 @@ NOTHING.
 
 The debt this answers, 530, lives in the register half that is NOT the store,
 so there is no `debt-` id to cite and the provenance convention's explicit
-declaration is the only true one available. Its sibling `prose_feature_gate.py`
+declaration is the only true one available. Its sibling `prose_feature_gate`
 stands in the same place for the same reason. The item is named below in full
 instead, which is what a reader grepping for it will find.
 
@@ -94,7 +94,7 @@ A site whose subject or object this gate cannot fix — a pronoun, a relative
 clause, a name the graph does not carry — is NOT waved through. It has to be
 declared with the reason, and a declaration that no longer matches a site is
 also a FAIL, so the list cannot rot into a permission slip. That is the shape
-`prose_feature_gate.py` and `ext_name::DECLARED_EMPTY` already use here.
+`prose_feature_gate` and `ext_name::DECLARED_EMPTY` already use here.
 
 Three discriminators were added after the scan got a site WRONG, and each one
 is a real sentence in this tree rather than a hypothetical: a subject fixed by
@@ -127,8 +127,9 @@ import subprocess
 import sys
 import tempfile
 
-import cargo_workspaces
-import test_sources
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import cargo_workspaces  # noqa: E402
+import test_sources  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
@@ -196,13 +197,12 @@ UNRESOLVED_DECLARED: dict[tuple[str, str, str], str] = {
         "sce-rust-runtime->no_std",
     ): "the object is a Rust compilation mode, not a package",
     (
-        "clause",
-        "scripts/lib/analysis_surface_parity.py",
-        "wz-analyze->wz-tls-record",
+        "arrow",
+        "crates/wz-integration-tests/src/lib.rs",
+        "zenoh_ext_example_binary->zenoh-ext",
     ): (
-        "a relative clause: the ticked name is the OBJECT of the denial and "
-        "the subject is an unticked noun phrase, so both roles this gate needs "
-        "belong to something it did not read"
+        "the subject is a resolver function and the arrow names the foreign class its name "
+        "carries (upstream's zenoh-ext), which shares its name with a package in this graph"
     ),
     (
         "arrow",
@@ -229,6 +229,35 @@ UNRESOLVED_DECLARED: dict[tuple[str, str, str], str] = {
         "output keeps, and `digest` is read off the next row; no package claim"
     ),
 }
+
+# The head SCE writes on every generated buffer pool: `critical-section` closes a sentence
+# about the runtime's feature, and the next sentence's subject is "the crate that includes it",
+# which names no package. The text is SCE's and changes only by regenerating, so each pool the
+# tree includes is declared rather than rewritten.
+_GENERATED_POOL_HEADS = (
+    "out/wz-link-lwip/eth_rx_pool_mcu.rs",
+    "out/wz-link-lwip/scout_rx_pool_mcu.rs",
+    "out/wz-link-lwip/session_rx_pool_mcu.rs",
+    "out/wz-link-lwip/session_rx_pool_mcu_minimal.rs",
+    "out/wz-link-lwip/session_rx_pool_mcu_multicast.rs",
+    "out/wz-link-lwip/session_tx_pool_mcu.rs",
+    "out/wz-runtime-coop/reassembly_pool_mcu.rs",
+    "out/wz-runtime-tokio/reassembly_pool_ap.rs",
+    "out/wz-runtime-tokio/session_rx_pool_ap.rs",
+    "out/wz-runtime-tokio/session_rx_pool_ap_small.rs",
+    "out/wz-runtime-tokio/session_tx_pool_ap.rs",
+    "out/wz-runtime-tokio/session_tx_pool_ap_small.rs",
+    "out/wz-session-core/session_slot_pool_mcu.rs",
+)
+UNRESOLVED_DECLARED.update(
+    {
+        ("clause", path, "critical-section->sce-forge-runtime"): (
+            "SCE's generated pool head: the subject before the full stop is a feature of the "
+            "runtime, and the clause's own subject is the including crate, which no tick names"
+        )
+        for path in _GENERATED_POOL_HEADS
+    }
+)
 
 
 def reachable(edges: set[tuple[str, str]], start: str) -> set[str]:

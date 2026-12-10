@@ -23,14 +23,14 @@ use crate::windows::net::WindowsUdpSocket;
 use crate::windows::stream::WindowsTcpDial;
 
 /// The host's sockets as a stack of the slot profile's session host, made with
-/// `PosixStack::new(local, rx, tx, PosixTcpDial)`. The image states how long its datagram links
+/// `PosixStack::new(local, rx, tx, PosixTcpDial::DEFAULT)`. The image states how long its datagram links
 /// may sleep when the session has nothing due (`PosixStack::with_idle_wait_ms`) when the
 /// session is the only thing its loop waits on.
 #[cfg(unix)]
 pub type PosixStack = wz_runtime_coop::ip_stack::IpStack<PosixUdpSocket, PosixTcpDial>;
 
 /// Winsock's sockets as a stack of the slot profile's session host, made with
-/// `WindowsStack::new(local, rx, tx, WindowsTcpDial)`.
+/// `WindowsStack::new(local, rx, tx, WindowsTcpDial::DEFAULT)`.
 #[cfg(windows)]
 pub type WindowsStack = wz_runtime_coop::ip_stack::IpStack<WindowsUdpSocket, WindowsTcpDial>;
 
@@ -39,9 +39,10 @@ mod tests {
     use super::*;
     use core::net::{IpAddr, Ipv4Addr, SocketAddr};
     use wz_runtime_coop::link_body::LinkBody;
-    use wz_runtime_coop::session_drive::{Bind, LinkOpenError, Locator, SlotStack};
+    use wz_runtime_coop::session_drive::{Bind, Locator, SlotStack};
     use wz_runtime_coop::stream_link::StreamListen;
     use wz_session_core::byte_cells::ByteCells;
+    use wz_session_core::transport_refusal::LinkOpenError;
 
     use crate::windows::stream::WindowsTcpListener;
 
@@ -61,7 +62,7 @@ mod tests {
 
     #[test]
     fn a_dial_opens_the_link_its_protocol_names_in_a_cell_of_the_programs_tables() {
-        let mut stack = WindowsStack::new(LOOPBACK, &RX, &TX, WindowsTcpDial);
+        let mut stack = WindowsStack::new(LOOPBACK, &RX, &TX, WindowsTcpDial::DEFAULT);
         holds_windows_drivers(&stack);
         let listener = WindowsTcpListener::bind(SocketAddr::new(LOOPBACK, 0)).expect("a listener");
         let at = listener.local();

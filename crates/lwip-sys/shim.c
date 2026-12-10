@@ -25,6 +25,9 @@
 
 #if LWIP_TCP
 #include "lwip/tcp.h"
+#include "lwip/memp.h"
+#include "lwip/priv/memp_priv.h"
+#include "lwip/priv/tcp_priv.h"
 
 /* The `tcp` feature: two readings of the TCP configuration that are macros in lwIP and so cannot
  * be reached from Rust. `tcp_sndbuf` is a macro over a field of the pcb, and TCP_WND is an option
@@ -34,6 +37,40 @@
 /* The bytes `tcp_write` can still queue on `pcb` now. */
 unsigned int wz_lwip_tcp_sndbuf(const struct tcp_pcb *pcb) {
     return (unsigned int)tcp_sndbuf(pcb);
+}
+
+/* Whether lwIP's pool of TCP segments has one free: a write takes at least one. A port whose
+ * pools are the heap's (MEMP_MEM_MALLOC) keeps no count of them, and a refused write tells. */
+static int wz_lwip_tcp_segment_free(void) {
+#if MEMP_MEM_MALLOC
+    return 1;
+#else
+    return *memp_pools[MEMP_TCP_SEG]->tab != NULL;
+#endif
+}
+
+/* The bytes one `tcp_write` of a copied part takes on `pcb` now, as far as lwIP tells: none
+ * while its queue holds as many pbufs as the port allows (the check `tcp_write_checks` makes
+ * before anything is queued) or the segment pool has none free, and otherwise the send buffer,
+ * held to a segment for each place left in that queue, since a write whose segments would pass
+ * it is refused whole. */
+unsigned int wz_lwip_tcp_write_room(const struct tcp_pcb *pcb) {
+    u16_t most = (u16_t)LWIP_MIN(TCP_SND_QUEUELEN, (TCP_SNDQUEUELEN_OVERFLOW + 1));
+    u32_t by_queue;
+    u32_t buf;
+    if (pcb->snd_queuelen >= most || !wz_lwip_tcp_segment_free()) {
+        return 0;
+    }
+    by_queue = (u32_t)(most - pcb->snd_queuelen) * (u32_t)tcp_mss(pcb);
+    buf = (u32_t)tcp_sndbuf(pcb);
+    return (unsigned int)(buf < by_queue ? buf : by_queue);
+}
+
+/* lwIP's TCP timer interval in milliseconds (TCP_TMR_INTERVAL): how often its timers retransmit
+ * and free what an acknowledgement released, so a write lwIP refused for memory is worth trying
+ * again once a tick has passed. */
+unsigned int wz_lwip_tcp_tmr_interval(void) {
+    return (unsigned int)TCP_TMR_INTERVAL;
 }
 
 /* The receive window the port advertises with every byte of it free (TCP_WND): the most a peer
@@ -149,6 +186,28 @@ u32_t wz_lwip_route_src(u32_t dst) {
         return 0;
     }
     return ip4_addr_get_u32(netif_ip4_addr(n));
+}
+
+/* The name lwIP gives the `nth` netif, in its list's order, that holds the IPv4
+ * address `addr` (lwIP-native word), or of every netif when `addr` is 0, the
+ * unspecified address, which a socket bound to it is on every interface by.
+ * Written NUL-terminated into `name`, NETIF_NAMESIZE bytes, as
+ * `netif_index_to_name` writes it: the netif's two letters and its number. 0
+ * when there is no such netif, so a caller asks from 0 until it is told 0. The
+ * walk and the address are macros, which is why this is C. */
+int wz_lwip_netif_name_of(u32_t addr, u8_t nth, u8_t *name) {
+    struct netif *n;
+    NETIF_FOREACH(n) {
+        if (addr != 0 && ip4_addr_get_u32(netif_ip4_addr(n)) != addr) {
+            continue;
+        }
+        if (nth != 0) {
+            nth--;
+            continue;
+        }
+        return netif_index_to_name(netif_get_index(n), (char *)name) != NULL;
+    }
+    return 0;
 }
 
 /* ARCHITECTURE section 9.1 -- a pbuf whose memory IS one slot of a transmit pool

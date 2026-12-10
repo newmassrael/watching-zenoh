@@ -100,7 +100,7 @@ fn a_failed_open_names_its_cause_as_the_real_library_does() {
     // connect to it fails while no other test can take the number.
     let held = std::net::TcpListener::bind("127.0.0.1:0").expect("hold a port");
     let busy = held.local_addr().expect("its address").port();
-    let refusing = wz_runtime_tokio_test_support::refusing_port();
+    let refusing = wz_host_test_support::refusing_port();
     let closed = refusing.addr().port();
     let cases = [
         ("peer", "listen", format!("tcp/127.0.0.1:{busy}")),

@@ -64,9 +64,15 @@
 //! in flight, and it surfaced two steps later as "the filesystem volume did not
 //! restore its mirror".
 //!
+//! Legs 1 to 4 run twice, on the AP-full binary's host and on the cooperative engine's
+//! (`--coop-engine`, [`HostEngine`]), whose node keeps every storage on its one session, so the
+//! leg-1 rebinding is no part of it. The cooperative host takes the garbage collection of a
+//! storage from its document, not from leg 5's flags, so that leg is the AP-full host's.
+//!
 //! Requires the zenoh-pico CLI (`z_put` + `z_get`) and a `wz-ap-demo` built
-//! `--no-default-features --features preset-ap-full`. `#[ignore]`d binary-dep
-//! e2e; run-ci Layer E13 drives it.
+//! `--no-default-features --features preset-ap-full` (run-ci Layer E13) or
+//! `--features engine-coop,storage-backend-filesystem` (Layer E13c).
+//! `#[ignore]`d binary-dep e2e.
 
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -74,8 +80,8 @@ use std::time::{Duration, Instant};
 
 use wz_integration_tests::bounded::BoundedChild as _;
 use wz_integration_tests::common::{
-    read_captured, wait_for_substring, wz_ap_demo_binary, zenoh_pico_cli_binary, ChildGuard,
-    PortReservation,
+    assert_demo_binary_newer_than_sources, read_captured, wait_for_substring, wz_ap_demo_binary,
+    zenoh_pico_cli_binary, ChildGuard, PortReservation,
 };
 
 /// The host's per-client terminator. Not unique — every client produces one —
@@ -88,16 +94,74 @@ const MOUNT: &str = "demo/store/**";
 const DATA_KEY: &str = "demo/store/k1";
 const DATA_VALUE: &str = "value-written-by-pico";
 
+/// Which storage host a leg runs: the AP-full binary's, on the tokio engine, or the one on the
+/// zenoh API over the cooperative engine (`--coop-engine`), which the AP-full binary cannot run:
+/// its preset turns on the tokio engine (`api-compat-rust`), and a build with both runs that one.
+/// The legs are the same; each engine's are its own tests, so a red names the engine.
+#[derive(Debug, Clone, Copy)]
+enum HostEngine {
+    ApFull,
+    Coop,
+}
+
+impl HostEngine {
+    /// What the leg's messages call this host.
+    fn label(self) -> &'static str {
+        match self {
+            HostEngine::ApFull => "AP-full",
+            HostEngine::Coop => "cooperative",
+        }
+    }
+
+    /// The argv that asks this host of the demo, beside `--storage-host`.
+    fn argv(self) -> &'static [&'static str] {
+        match self {
+            HostEngine::ApFull => &[],
+            HostEngine::Coop => &["--coop-engine"],
+        }
+    }
+
+    /// How the binary at the shared demo path is built for this host.
+    fn build(self) -> &'static str {
+        match self {
+            HostEngine::ApFull => "--no-default-features --features preset-ap-full",
+            HostEngine::Coop => "--features engine-coop,storage-backend-filesystem",
+        }
+    }
+
+    /// The demo keys the binary must carry for this host's legs.
+    fn needed(self) -> &'static [&'static str] {
+        match self {
+            HostEngine::ApFull => &[
+                "preset-ap-full",
+                // The admin surface the config-write arrives on.
+                "adminspace-config-hotreload",
+                // The manager + the volume seam the storage is created through.
+                "storage-backend",
+                // The durable volume legs 2 and 3 discriminate on. Held back from this
+                // preset until R311y496.
+                "storage-backend-filesystem",
+            ],
+            HostEngine::Coop => &[
+                // The node on the cooperative engine, its storage manager a plugin of it.
+                "engine-coop",
+                // The durable volume legs 2 and 3 discriminate on.
+                "storage-backend-filesystem",
+            ],
+        }
+    }
+}
+
 /// Fail NOW, naming the feature list, if the binary at the shared demo path is
-/// not the AP-full one this file needs.
+/// not the one `engine`'s legs need.
 ///
 /// The demo path is ONE path that many feature sets are written over, which has
 /// already cost this tree three misdiagnoses (R311y482), so every leg reads the
 /// demo's own generated report before it waits on any wire marker. The storage
-/// keys are asserted BESIDE `preset-ap-full` so that a preset which dropped the
+/// keys are asserted BESIDE the host's own key so that a build which dropped the
 /// plane again fails here in milliseconds rather than as a mute 15s timeout that
 /// reads like a wz defect.
-fn assert_apfull_storage_was_built(captured: &str, role: &str) {
+fn assert_storage_host_was_built(engine: HostEngine, captured: &str, role: &str) {
     let line = captured
         .lines()
         .find(|l| l.contains("BUILD FEATURES = ["))
@@ -108,27 +172,21 @@ fn assert_apfull_storage_was_built(captured: &str, role: &str) {
                  below means anything\n--- captured ---\n{captured}"
             )
         });
-    for needed in [
-        "preset-ap-full",
-        // The admin surface the config-write arrives on.
-        "adminspace-config-hotreload",
-        // The manager + the volume seam the storage is created through.
-        "storage-backend",
-        // The durable volume legs 2 and 3 discriminate on. Held back from this
-        // preset until R311y496.
-        "storage-backend-filesystem",
-    ] {
+    let listed = line
+        .split_once("BUILD FEATURES = [")
+        .and_then(|(_, rest)| rest.split_once(']'))
+        .map_or("", |(listed, _)| listed);
+    for needed in engine.needed() {
         assert!(
-            line.contains(&format!(" {needed} ")) || line.contains(&format!("[{needed} ")),
+            listed.split_whitespace().any(|key| key == *needed),
             "the wz-ap-demo ({role}) was built WITHOUT `{needed}`, so the storage \
-             leg this file asserts on is compiled out. Build it with \
-             `--no-default-features --features preset-ap-full` from a tree that \
-             carries the R311y496 preset change.\n{line}"
+             leg this file asserts on is compiled out. Build it with `{}`.\n{line}",
+            engine.build()
         );
     }
 }
 
-/// A spawned AP-full storage host: the child, its stderr reader, and the admin
+/// A spawned storage host: the child, its stderr reader, and the admin
 /// root (`@/<zid>/peer`) scraped from its own log.
 struct StorageHost {
     child: ChildGuard,
@@ -196,14 +254,19 @@ impl StorageHost {
     }
 }
 
-/// Spawn `wz-ap-demo --storage-host <addr>`, optionally on a durable volume
-/// directory, and return it once its admin registrations are logged.
+/// Spawn `wz-ap-demo --storage-host <addr>` on `engine`, optionally on a durable
+/// volume directory, and return it once its admin registrations are logged.
 ///
 /// The build assertion runs BEFORE the readiness wait deliberately: the banner is
 /// emitted ahead of every mode branch, so a wrong binary is named in milliseconds
 /// instead of spending the full readiness timeout to report the same cause.
-fn spawn_storage_host(addr: &str, dir: Option<&Path>, role: &str) -> StorageHost {
-    spawn_storage_host_with(addr, dir, role, &[])
+fn spawn_storage_host(
+    engine: HostEngine,
+    addr: &str,
+    dir: Option<&Path>,
+    role: &str,
+) -> StorageHost {
+    spawn_storage_host_with(engine, addr, dir, role, &[])
 }
 
 /// [`spawn_storage_host`] plus `extra` argv — the host-side policy flags a leg
@@ -211,6 +274,7 @@ fn spawn_storage_host(addr: &str, dir: Option<&Path>, role: &str) -> StorageHost
 /// spawner rather than a second copy so every leg shares the same BUILD FEATURES
 /// assertion and the same readiness barrier.
 fn spawn_storage_host_with(
+    engine: HostEngine,
     addr: &str,
     dir: Option<&Path>,
     role: &str,
@@ -220,7 +284,10 @@ fn spawn_storage_host_with(
     let writer = stderr.try_clone().expect("dup storage-host stderr handle");
     let mut reader = stderr;
 
-    let mut cmd = Command::new(wz_ap_demo_binary());
+    let demo = wz_ap_demo_binary();
+    assert_demo_binary_newer_than_sources(&demo);
+    let mut cmd = Command::new(&demo);
+    cmd.args(engine.argv());
     cmd.arg("--storage-host").arg(addr);
     // R2374 — this host's config-WRITE subscriber now consults
     // `admin_write_permit`, and AP-FULL compiles `adminspace-write` in, so the
@@ -236,7 +303,7 @@ fn spawn_storage_host_with(
         .stderr(Stdio::from(writer));
 
     let mut child = ChildGuard::wrap(
-        format!("wz-ap-demo --storage-host ({role})"),
+        format!("wz-ap-demo --storage-host ({role}, {})", engine.label()),
         cmd.spawn().expect("spawn wz-ap-demo storage host"),
     );
 
@@ -253,7 +320,7 @@ fn spawn_storage_host_with(
             );
         }
     };
-    assert_apfull_storage_was_built(&banner, role);
+    assert_storage_host_was_built(engine, &banner, role);
 
     let tail = match wait_for_substring(
         &mut reader,
@@ -456,13 +523,31 @@ fn pico_writes_sample(z_put: &Path, host: &mut StorageHost, addr: &str) {
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo --features preset-ap-full + zenoh-pico z_put/z_get); Layer E13 runs via --ignored"]
 fn apfull_storage_plane_serves_a_pico_write_to_a_later_pico_read() {
+    a_pico_write_is_served_to_a_later_pico_read(HostEngine::ApFull);
+}
+
+/// Leg 1 on the cooperative engine's host, where the storage stays on the node's one session.
+// The cooperative host keeps its storages in the storage host's own manager, which this build
+// compiles without `storage-mgr-multi-storage-host` (that atom gates the tokio engine's kernel
+// manager), so the serving it shows is credited to no atom.
+// wz-proves: none -- the coop host's manager is not the code the multi-storage atom gates
+#[test]
+#[ignore = "binary-dep e2e (wz-ap-demo --features engine-coop,storage-backend-filesystem + zenoh-pico z_put/z_get); Layer E13c runs via --ignored"]
+fn coop_storage_plane_serves_a_pico_write_to_a_later_pico_read() {
+    a_pico_write_is_served_to_a_later_pico_read(HostEngine::Coop);
+}
+
+/// Leg 1's script on `engine`'s host: pico adds the storage, pico writes into it, a third pico
+/// reads it back.
+fn a_pico_write_is_served_to_a_later_pico_read(engine: HostEngine) {
+    let kind = engine.label();
     let z_put = zenoh_pico_cli_binary("z_put");
     let z_get = zenoh_pico_cli_binary("z_get");
     let dir = tempfile::tempdir().expect("durable volume dir");
     let port = PortReservation::pick();
     let addr = format!("127.0.0.1:{}", port.port());
 
-    let mut host = spawn_storage_host(&addr, Some(dir.path()), "plane");
+    let mut host = spawn_storage_host(engine, &addr, Some(dir.path()), "plane");
     drop(port);
 
     pico_adds_storage(&z_put, &mut host, &addr);
@@ -474,7 +559,7 @@ fn apfull_storage_plane_serves_a_pico_write_to_a_later_pico_read() {
     assert!(
         pico_decoded(&out, DATA_KEY, DATA_VALUE),
         "a real zenoh-pico z_get on `{MOUNT}` did not read back the sample a real \
-         zenoh-pico z_put had written to the SAME AP-full storage host. The storage \
+         zenoh-pico z_put had written to the SAME {kind} storage host. The storage \
          reported live, so this is the storage plane failing to serve across the \
          session boundary, not a configuration miss.\n--- z_get ---\n{out}"
     );
@@ -491,6 +576,22 @@ fn apfull_storage_plane_serves_a_pico_write_to_a_later_pico_read() {
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo --features preset-ap-full + zenoh-pico z_put/z_get); Layer E13 runs via --ignored"]
 fn apfull_storage_plane_survives_a_host_restart_on_a_durable_volume() {
+    a_durable_volume_survives_a_host_restart(HostEngine::ApFull);
+}
+
+/// Leg 2 on the cooperative engine's host: its filesystem volume, rooted at `--storage-host-dir`,
+/// keeps the storage a storage-add places there without naming a volume.
+// The volume is the one `storage-backend-filesystem` compiles into the storage host.
+// wz-proves: storage-backend-filesystem wz->pico
+#[test]
+#[ignore = "binary-dep e2e (wz-ap-demo --features engine-coop,storage-backend-filesystem + zenoh-pico z_put/z_get); Layer E13c runs via --ignored"]
+fn coop_storage_plane_survives_a_host_restart_on_a_durable_volume() {
+    a_durable_volume_survives_a_host_restart(HostEngine::Coop);
+}
+
+/// Leg 2's script on `engine`'s host: the host is killed after pico wrote, and a new process on
+/// the same `--storage-host-dir` serves the value once the storage is added again.
+fn a_durable_volume_survives_a_host_restart(engine: HostEngine) {
     let z_put = zenoh_pico_cli_binary("z_put");
     let z_get = zenoh_pico_cli_binary("z_get");
     let dir = tempfile::tempdir().expect("durable volume dir");
@@ -498,7 +599,7 @@ fn apfull_storage_plane_survives_a_host_restart_on_a_durable_volume() {
     // ── first host: pico configures the storage and writes into it ──
     let port = PortReservation::pick();
     let addr = format!("127.0.0.1:{}", port.port());
-    let mut host = spawn_storage_host(&addr, Some(dir.path()), "durable/first");
+    let mut host = spawn_storage_host(engine, &addr, Some(dir.path()), "durable/first");
     drop(port);
     pico_adds_storage(&z_put, &mut host, &addr);
     pico_writes_sample(&z_put, &mut host, &addr);
@@ -509,7 +610,7 @@ fn apfull_storage_plane_survives_a_host_restart_on_a_durable_volume() {
     // ── second host: same directory, new process, empty manager ──
     let port2 = PortReservation::pick();
     let addr2 = format!("127.0.0.1:{}", port2.port());
-    let mut host2 = spawn_storage_host(&addr2, Some(dir.path()), "durable/second");
+    let mut host2 = spawn_storage_host(engine, &addr2, Some(dir.path()), "durable/second");
     drop(port2);
     pico_adds_storage(&z_put, &mut host2, &addr2);
 
@@ -548,12 +649,28 @@ fn apfull_storage_plane_survives_a_host_restart_on_a_durable_volume() {
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo --features preset-ap-full + zenoh-pico z_put/z_get); Layer E13 runs via --ignored"]
 fn apfull_storage_plane_is_volatile_across_a_restart_without_the_durable_volume() {
+    a_volatile_volume_does_not_survive_a_host_restart(HostEngine::ApFull);
+}
+
+/// Leg 3 on the cooperative engine's host, the calibration of its leg 2.
+// With no --storage-host-dir the storage host places its storages on its in-memory volume.
+// wz-proves: storage-backend-memory-volume wz->pico partial
+// wz-proves: storage-backend-filesystem wz->pico partial
+#[test]
+#[ignore = "binary-dep e2e (wz-ap-demo --features engine-coop,storage-backend-filesystem + zenoh-pico z_put/z_get); Layer E13c runs via --ignored"]
+fn coop_storage_plane_is_volatile_across_a_restart_without_the_durable_volume() {
+    a_volatile_volume_does_not_survive_a_host_restart(HostEngine::Coop);
+}
+
+/// Leg 3's script on `engine`'s host: the same as leg 2's with `--storage-host-dir` absent, the
+/// value read before the restart and gone after it.
+fn a_volatile_volume_does_not_survive_a_host_restart(engine: HostEngine) {
     let z_put = zenoh_pico_cli_binary("z_put");
     let z_get = zenoh_pico_cli_binary("z_get");
 
     let port = PortReservation::pick();
     let addr = format!("127.0.0.1:{}", port.port());
-    let mut host = spawn_storage_host(&addr, None, "volatile/first");
+    let mut host = spawn_storage_host(engine, &addr, None, "volatile/first");
     drop(port);
     pico_adds_storage(&z_put, &mut host, &addr);
     pico_writes_sample(&z_put, &mut host, &addr);
@@ -572,7 +689,7 @@ fn apfull_storage_plane_is_volatile_across_a_restart_without_the_durable_volume(
 
     let port2 = PortReservation::pick();
     let addr2 = format!("127.0.0.1:{}", port2.port());
-    let mut host2 = spawn_storage_host(&addr2, None, "volatile/second");
+    let mut host2 = spawn_storage_host(engine, &addr2, None, "volatile/second");
     drop(port2);
     pico_adds_storage(&z_put, &mut host2, &addr2);
 
@@ -599,13 +716,29 @@ fn apfull_storage_plane_is_volatile_across_a_restart_without_the_durable_volume(
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo --features preset-ap-full + zenoh-pico z_put/z_get); Layer E13 runs via --ignored"]
 fn apfull_storage_del_stops_serving_a_real_pico_get() {
+    storage_del_stops_serving_a_pico_get(HostEngine::ApFull);
+}
+
+/// Leg 4 on the cooperative engine's host: `storage-del` written as the manager's document.
+// The storage host applies the difference of its document, the config-diff lifecycle the atom
+// names; `partial` as on the tokio engine's host, one intent of the document observed.
+// wz-proves: adminspace-config-hotreload wz->pico partial
+#[test]
+#[ignore = "binary-dep e2e (wz-ap-demo --features engine-coop,storage-backend-filesystem + zenoh-pico z_put/z_get); Layer E13c runs via --ignored"]
+fn coop_storage_del_stops_serving_a_real_pico_get() {
+    storage_del_stops_serving_a_pico_get(HostEngine::Coop);
+}
+
+/// Leg 4's script on `engine`'s host: a storage that served stops serving once `storage-del`
+/// despawned it.
+fn storage_del_stops_serving_a_pico_get(engine: HostEngine) {
     let z_put = zenoh_pico_cli_binary("z_put");
     let z_get = zenoh_pico_cli_binary("z_get");
     let dir = tempfile::tempdir().expect("durable volume dir");
     let port = PortReservation::pick();
     let addr = format!("127.0.0.1:{}", port.port());
 
-    let mut host = spawn_storage_host(&addr, Some(dir.path()), "del");
+    let mut host = spawn_storage_host(engine, &addr, Some(dir.path()), "del");
     drop(port);
     pico_adds_storage(&z_put, &mut host, &addr);
     pico_writes_sample(&z_put, &mut host, &addr);
@@ -689,6 +822,7 @@ fn apfull_storage_gc_sweeps_a_wildcard_update_a_real_pico_registered() {
     // period 200 ms so a sweep lands inside the barrier budget; lifespan 0 so the
     // entry pico registers is stale by the time the first sweep sees it.
     let mut host = spawn_storage_host_with(
+        HostEngine::ApFull,
         &addr,
         None,
         "gc",

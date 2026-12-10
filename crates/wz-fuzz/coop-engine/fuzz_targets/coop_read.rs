@@ -29,18 +29,15 @@ use std::rc::Rc;
 
 use libfuzzer_sys::fuzz_target;
 use wz_capi_coop::arena::{admitted_faces, admitted_handshakes};
-use wz_capi_coop::{CoopConfig, CoopEngine};
+use wz_capi_coop::{CoopConfig, Session};
 use wz_capi_port::{
-    EntityOrder, PeerLists, QueryRow, QueryableSink, SessionDrive, SessionEngine, SubscriberSink,
-    WireKey,
+    EntityOrder, PeerLists, QblId, QueryRow, QueryableSink, SessionDrive, SubscriberSink, WireKey,
 };
 use wz_fuzz_ingress_common::{
     advance_ms, handshake_replies, now_us, reset_clock, units, CountingAlloc, Window, BATCH,
     GROWTH_LIMIT,
 };
-use wz_runtime_coop::session_drive::{
-    LinkOpenError, Locator, OpenedLink, SessionDatagramLink, SessionLinks,
-};
+use wz_runtime_coop::session_drive::{Locator, OpenedLink, SessionDatagramLink, SessionLinks};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::entropy::{EntropySource, EntropyUnavailable};
 use wz_session_core::limits::SessionLimits;
@@ -52,6 +49,7 @@ use wz_session_core::reliability::Reliability;
 use wz_session_core::session_init_params::{KeepAliveConf, LinkRxConf, SessionZid, TxQueueConf};
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::sink::SampleRef;
+use wz_session_core::transport_refusal::LinkOpenError;
 use wz_session_core::WhatAmI;
 
 #[global_allocator]
@@ -85,6 +83,9 @@ impl EntropySource for Counting {
 
 /// The datagrams the far end has sent and the engine not yet read.
 type Queue = Rc<RefCell<VecDeque<Vec<u8>>>>;
+
+/// The engine over the harness's link and clock, with the callbacks a C program's are.
+type Engine = Session<Links, Clock>;
 
 /// The network the engine opens its links on: every dial reaches the one far end, whose
 /// datagrams are the harness's queue; nothing listens.
@@ -180,6 +181,7 @@ fn config() -> CoopConfig {
         timeouts: SessionTimeouts::spec_defaults(),
         open_timeout_ms: 5_000,
         redial_ms: None,
+        dial_from: wz_capi_coop::DialFrom::Listed,
         idle_wait_ms: 0,
         listen: Vec::new(),
         accept_pending: admitted_handshakes(&SessionLimits::defaults())
@@ -190,8 +192,26 @@ fn config() -> CoopConfig {
         clock_moves: None,
         node_clock: None,
         limits: SessionLimits::defaults(),
+        process_rows: wz_session_core::process_limits::ProcessRows::BUILD,
         initial_interest: false,
         reply_keys: Default::default(),
+        wire_dialect: Default::default(),
+        liveliness_to_self: None,
+        namespace: None,
+        gossip: None,
+        node: None,
+        transport_mode: None,
+        compression: None,
+        usrpwd: None,
+        lease_beside_read: None,
+        pubkey: None,
+        handshake_offer: None,
+        max_links: None,
+        traffic_policy: None,
+        shared_memory: None,
+        scout_answer: None,
+        sample_judge: None,
+        stats: None,
     }
 }
 
@@ -203,7 +223,7 @@ fuzz_target!(|data: &[u8]| {
     reset_clock();
     let queue: Queue = Rc::default();
     queue.borrow_mut().extend(handshake_replies());
-    let Ok(engine) = CoopEngine::open(Links(queue.clone()), Clock, Counting(0), config()) else {
+    let Ok(engine) = Engine::open(Links(queue.clone()), Clock, Counting(0), config()) else {
         panic!("the far end's handshake opens the engine: the harness is wrong when it does not");
     };
     assert!(
@@ -214,23 +234,23 @@ fuzz_target!(|data: &[u8]| {
         "**",
         WireKey::literal(),
         None,
-        EntityOrder::Subscriber {
-            allowed_origin: Locality::Any,
-            sink: SubscriberSink::shared(|sample: &SampleRef<'_>| {
+        EntityOrder::subscriber(
+            Locality::Any,
+            SubscriberSink::shared(|sample: &SampleRef<'_>| {
                 assert!(!sample.keyexpr.is_empty(), "a sample names its key");
             }),
-        },
+        ),
     );
     let _ = engine.declare_entity_on_wire(
         "**",
         WireKey::literal(),
         None,
-        EntityOrder::Queryable {
-            history: false,
-            complete: false,
-            allowed_origin: Locality::Any,
-            sink: QueryableSink::shared(|_query: &QueryRef<'_>, _row: QueryRow| {}),
-        },
+        EntityOrder::queryable(
+            Locality::Any,
+            false,
+            false,
+            QueryableSink::shared(|_query: &QueryRef<'_>, _row: QueryRow, _queryable: QblId| {}),
+        ),
     );
 
     let window = Window::open();

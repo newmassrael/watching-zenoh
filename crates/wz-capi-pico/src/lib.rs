@@ -4,7 +4,7 @@
 //! # wz-capi-pico — §5.27 api-compat-pico
 //!
 //! A zenoh-pico-compatible C ABI (`z_*` / `zp_*` `#[no_mangle] extern "C"`
-//! symbols) wrapping the wz AP `wz::runtime_tokio` `Session`, so a zenoh-pico
+//! symbols) over the wz cooperative session engine (`wz-capi-coop`), so a zenoh-pico
 //! C program can link the wz cdylib as a binary drop-in. This is the reverse
 //! of the `*-sys` crates (which bind TO a C library); this crate EXPORTS one.
 //!
@@ -12,8 +12,7 @@
 //! as EXTERN symbols in `api.c` (not `static inline`), so these `#[no_mangle]`
 //! exports replace them at link time, and idiomatic pico code touches the
 //! owned structs only through those ops. The ABI is VALIDATED end-to-end
-//! wz-to-wz over loopback TCP (`tests/pubsub_roundtrip.rs`,
-//! `tests/listener_multipeer.rs`); interop against a separately-compiled
+//! wz-to-wz over loopback TCP (`tests/it/files/listener_multipeer.rs`); interop against a separately-compiled
 //! zenoh-pico binary is deferred to a cc round-trip test (a follow-up round).
 //!
 //! ## The session model
@@ -57,17 +56,16 @@
 //!
 //! `no_std` with `alloc` outside its tests, on a host (`os-host`) and on an MCU (`os-zephyr`), so
 //! that the pico C ABI is one crate on both (`docs/upstream-parity.md` section 5a): a C library has
-//! no `std` form (`docs/win-budget/std-heap.md`, S1). What the ABI layer asks of an operating
+//! no `std` form (`docs/size/win-budget/std-heap.md`, S1). What the ABI layer asks of an operating
 //! system beyond `alloc` (a mutex, a condition variable, the calling thread's identity) is the
 //! engine port's `os`, made of the host's own calls; what the platform exports hand to the system
-//! is the host layer of this build (`os`), which reads the PEM files of a `tls/` link too. Only
-//! the tokio engine (`engine-tokio`) links `std`.
+//! is the host layer of this build (`os`), which reads the PEM files of a `tls/` link too.
 //!
 //! This crate is an rlib, so a Rust program or test links it beside `std`. What a program without
 //! `std` needs in its place (the host's heap as the global allocator, a panic that aborts) is
 //! defined by the C library's artifact, `wz-capi-pico-lib`, through [`c_library_runtime!`].
 
-#![cfg_attr(not(any(test, feature = "engine-tokio")), no_std)]
+#![cfg_attr(not(test), no_std)]
 // pico's C type names are snake_case (`z_owned_session_t`,
 // `z_closure_sample_callback_t`); reproducing the ABI names verbatim is the
 // point, so the camel-case convention does not apply to this crate's surface.
@@ -113,46 +111,66 @@ mod prelude {
     pub(crate) use alloc::vec::Vec;
     // The operations of the session's engine, which a build of one engine reaches as its own
     // type rather than as a trait object.
-    pub(crate) use wz_capi_port::SessionEngine as _;
+    pub(crate) use wz_capi_port::SessionApi as _;
+    pub(crate) use wz_capi_port::SessionApi as _;
 }
 
 /// What the C library's artifact (`wz-capi-pico-lib`) defines in `std`'s place, named by
-/// [`c_library_runtime!`]: the host's heap, the report a panic writes and the abort it ends in.
+/// [`c_library_runtime!`]: the host's heap, the report a panic writes and the abort it ends in,
+/// which are the runtime crate's, shared with the library of the additional doors
+/// (`wz-cdylib-runtime`, docs/capi-pico-additional-library.md).
 #[cfg(feature = "os-host")]
 #[doc(hidden)]
-pub mod c_runtime {
-    pub use crate::os::{abort, panicked, Heap};
+pub use wz_cdylib_runtime as c_runtime;
+
+/// The items a program without `std` needs from its last Rust crate: the global allocator over the
+/// host's heap, a panic handler that writes the panic's report and aborts the process, and on a
+/// POSIX host the personality routine the prebuilt `core` names: the runtime crate's macro of
+/// this name, under the path the library's last crate (`wz-capi-pico-lib`, a pinning repository's
+/// own) names it by, so that crate depends on this one alone. Expanded once, in a build that does
+/// not unwind, never in this rlib, so a Rust program or test that links this crate keeps `std`'s
+/// own.
+#[cfg(all(feature = "os-host", not(feature = "host-std")))]
+#[macro_export]
+macro_rules! c_library_runtime {
+    () => {
+        $crate::c_runtime::c_library_runtime!();
+    };
 }
 
 /// The items a program without `std` needs from its last Rust crate: none in a build without
-/// `os-host` (the macro of that build is `src/os/no_std_host.rs`'s, beside the heap it names).
-#[cfg(not(feature = "os-host"))]
+/// `os-host`, where the tokio engine's library links `std`, which defines every one of them (a
+/// second panic handler or C runtime beside its own is refused at the link), and a Zephyr image's
+/// C seams and board define them; nor in a host build with `std` (`host-std`), whose allocator,
+/// panic handler and C runtime are `std`'s.
+#[cfg(any(not(feature = "os-host"), feature = "host-std"))]
 #[macro_export]
 macro_rules! c_library_runtime {
     () => {};
 }
 
+// A host library with `std` links it whatever else it links, so its runtime is there for the
+// macro above to leave out.
+#[cfg(feature = "host-std")]
+extern crate std;
+
 // A session runs on an engine (`docs/capi-pico-on-coop-engine.md`, decision D4), so a build
 // that names neither has no `z_open` to give; it is refused here, by name, rather than by the
 // unresolved crates of the engine the open would have reached.
-#[cfg(not(any(feature = "engine-tokio", feature = "os-host", feature = "os-zephyr")))]
+#[cfg(not(any(feature = "os-host", feature = "os-zephyr")))]
 compile_error!(
-    "wz-capi-pico: a build needs an engine to run its sessions: `engine-tokio` for the session \
-     on its own thread and runtime, `os-host` for the one the program steps on a POSIX or a \
-     Windows host, `os-zephyr` for that one in a Zephyr image"
+    "wz-capi-pico: a build needs a system to run its sessions on: `os-host` for a POSIX or a \
+     Windows host, `os-zephyr` for a Zephyr image"
 );
 
-// A library has one engine (`docs/c-abi-engine-and-memory.md`, E1 and E3). The cooperative forms
-// read and send only what the session lends (`wz-session-core`'s `rx-lent-only` and
-// `wz-capi-coop`'s `tx-lend-only`, which they select), and the tokio engine refuses to be built beside those, so a build that names
-// both is refused here by name. A capability only the tokio engine runs selects it, and is named
-// on its own, so the program is told which feature to drop rather than which engine it pulled in.
-#[cfg(all(feature = "gossip", any(feature = "os-host", feature = "os-zephyr")))]
+// The library's log is handed to the program through the one logger of the process, which the
+// session core installs by comparing and swapping a pointer; a target without that has none.
+#[cfg(all(feature = "log-sink", not(target_has_atomic = "ptr")))]
 compile_error!(
-    "wz-capi-pico: `gossip` runs only on the tokio engine, \
-     and this build names a cooperative one (`os-host` or `os-zephyr`): drop it from the cooperative library, or build the tokio engine's without the \
-     cooperative feature"
+    "wz-capi-pico: `log-sink` installs the process's one logger, which needs a target that \
+     compares and swaps a pointer"
 );
+
 // The cooperative engine's `reth/` groups run over the host's raw packet sockets
 // (`wz-runtime-posix`'s `raweth`), which it opens on Linux, where pico has the transport; another
 // host, and a Zephyr image, which has no raw packet socket, are refused by name rather than by the
@@ -170,51 +188,39 @@ compile_error!(
      socket in src/coop_host.rs: drop the feature from this library, or give that file the \
      target's sockets"
 );
-#[cfg(all(
-    feature = "rx-busy-poll",
-    any(feature = "os-host", feature = "os-zephyr")
-))]
+// The cooperative engine's QUIC connections are the host's (`wz-link-quic` over its UDP sockets,
+// linking `std`), so a Zephyr image is refused them by name rather than by the missing opener of
+// `src/coop_host.rs`, and a host's library takes them only where it says it is one with `std`:
+// without that a build that pulls `std` in would meet the library's own runtime at the link.
+#[cfg(all(feature = "transport-link-quic", feature = "os-zephyr"))]
 compile_error!(
-    "wz-capi-pico: `rx-busy-poll` runs only on the tokio engine, \
-     and this build names a cooperative one (`os-host` or `os-zephyr`): drop it from the cooperative library, or build the tokio engine's without the \
-     cooperative feature"
-);
-#[cfg(all(
-    feature = "serial-drive-own-thread",
-    any(feature = "os-host", feature = "os-zephyr")
-))]
-compile_error!(
-    "wz-capi-pico: `serial-drive-own-thread` runs only on the tokio engine, \
-     and this build names a cooperative one (`os-host` or `os-zephyr`): drop it from the cooperative library, or build the tokio engine's without the \
-     cooperative feature"
+    "wz-capi-pico: `transport-link-quic` on the cooperative engine runs the host's QUIC \
+     connections, which link `std`, and a Zephyr image has none in src/coop_host.rs: drop the \
+     feature from this library"
 );
 #[cfg(all(
     feature = "transport-link-quic",
-    any(feature = "os-host", feature = "os-zephyr")
+    feature = "os-host",
+    not(feature = "host-std")
 ))]
 compile_error!(
-    "wz-capi-pico: `transport-link-quic` runs only on the tokio engine, \
-     and this build names a cooperative one (`os-host` or `os-zephyr`): drop it from the cooperative library, or build the tokio engine's without the \
-     cooperative feature"
+    "wz-capi-pico: `transport-link-quic` on the cooperative engine links `std`, and this host \
+     library is one without it, which no release library may become: name `host-std` beside it \
+     to build a library with `std`, or drop the feature"
 );
-// The cooperative engine's serial lines are the host's ttys (`wz-runtime-posix`'s `serial`), which
-// it opens on Linux and Android; a host without them, and a Zephyr image, whose UARTs no module
-// opens yet, are refused by name rather than by the missing opener of `src/coop_host.rs`.
+// The cooperative engine's serial lines are the host's, composed as every ABI composes them
+// (`wz-capi-coop`'s `serial-host`), which refuses by name a host whose lines `wz-runtime-posix`
+// does not open. A Zephyr image, whose UARTs no module opens yet, is refused here by name rather
+// than by the missing opener of `src/coop_host.rs`.
 #[cfg(all(
     feature = "transport-link-serial",
-    any(
-        all(
-            feature = "os-host",
-            not(any(target_os = "linux", target_os = "android"))
-        ),
-        all(feature = "os-zephyr", not(feature = "os-host"))
-    )
+    feature = "os-zephyr",
+    not(feature = "os-host")
 ))]
 compile_error!(
-    "wz-capi-pico: `transport-link-serial` on the cooperative engine opens the host's ttys, \
-     which `wz-runtime-posix` opens on Linux and Android only, and a Zephyr image has no serial \
-     line in src/coop_host.rs: drop the feature from this library, or give that file the \
-     target's serial lines"
+    "wz-capi-pico: `transport-link-serial` on the cooperative engine opens the host's serial \
+     lines, and a Zephyr image has no serial line in src/coop_host.rs: drop the feature from this \
+     library, or give that file the target's serial lines"
 );
 // `link-tls` is the tls/ link zenoh-pico's `Z_FEATURE_LINK_TLS` names, and carries no code of its
 // own: a secure channel provides it. A build that names it with none would have the switch on and
@@ -225,41 +231,58 @@ compile_error!(
 ))]
 compile_error!(
     "wz-capi-pico: `link-tls` is the tls/ link a secure channel provides, and this build names \
-     none: add `tls-mbedtls` (the cooperative engine) or `transport-link-tls` (the tokio engine), \
-     or drop `link-tls`"
+     none: add `tls-mbedtls` (Mbed TLS) or `transport-link-tls` (rustls), or drop `link-tls`"
 );
+// The policies over a TLS link's certificate material are read only where a tls/ or quic/ link
+// is: a build that names them with neither would let a document select a value nothing reads.
 #[cfg(all(
-    feature = "transport-link-tls",
-    any(feature = "os-host", feature = "os-zephyr")
+    any(feature = "tls-material-at-link", feature = "tls-empty-roots-refused"),
+    not(any(
+        feature = "tls-mbedtls",
+        feature = "transport-link-tls",
+        feature = "transport-link-quic"
+    ))
 ))]
 compile_error!(
-    "wz-capi-pico: `transport-link-tls` runs only on the tokio engine, \
-     and this build names a cooperative one (`os-host` or `os-zephyr`): drop it from the cooperative library, or build the tokio engine's without the \
-     cooperative feature"
+    "wz-capi-pico: `tls-material-at-link` and `tls-empty-roots-refused` are what a TLS link \
+     provides, and this build names none: add `tls-mbedtls`, `transport-link-tls` or \
+     `transport-link-quic`, or drop them"
 );
-// The cooperative engine's unixpipe links are the host's named FIFOs (`wz-runtime-posix`'s
-// `unixpipe`), which it opens on Linux and Android. Another Unix host has named FIFOs no module
-// opens yet, and a Zephyr image has none: both are refused by name rather than by the missing
-// opener of `src/coop_host.rs`. A host with no named FIFO at all (Windows) is not refused: there
-// the feature is inert, as upstream's unixpipe link compiles nothing off Unix
-// (`io/zenoh-links/zenoh-link-unixpipe/src/lib.rs` @ `#[cfg(unix)]`) and the tokio engine's is
-// built on Unix alone, so a `unixpipe/` endpoint is a scheme the build has no link for.
+// A library has one tls/ link: two secure channels would each claim the scheme.
+#[cfg(all(feature = "transport-link-tls", feature = "tls-mbedtls"))]
+compile_error!(
+    "wz-capi-pico: `transport-link-tls` (rustls) and `tls-mbedtls` (Mbed TLS) each provide the \
+     tls/ link, and a library has one: name one of them"
+);
+// rustls holds a chain's dates to the host's wall clock (`wz-tls-rustls`'s `WALL_CLOCK`), which a
+// Zephyr image does not name: refused by name rather than by the missing clock. Mbed TLS is the
+// image's secure channel (`tls-mbedtls`).
+#[cfg(all(
+    feature = "transport-link-tls",
+    feature = "os-zephyr",
+    not(feature = "os-host")
+))]
+compile_error!(
+    "wz-capi-pico: `transport-link-tls` on the cooperative engine is rustls over the host's \
+     wall clock, which a Zephyr image does not have: build the image's tls/ link with \
+     `tls-mbedtls`"
+);
+// The cooperative engine's unixpipe links are the host's named FIFOs, composed as every ABI
+// composes them (`wz-capi-coop`'s `unixpipe-host`), which refuses by name a Unix host whose FIFOs
+// `wz-runtime-posix` does not open. A Zephyr image has none, and is refused here by name rather
+// than by the missing opener of `src/coop_host.rs`. A host with no named FIFO at all (Windows) is
+// not refused: there the feature is inert, as upstream's unixpipe link compiles nothing off Unix
+// (`io/zenoh-links/zenoh-link-unixpipe/src/lib.rs` @ `#[cfg(unix)]`), so a `unixpipe/` endpoint is
+// a scheme the build has no link for.
 #[cfg(all(
     feature = "transport-link-unixpipe",
-    any(
-        all(
-            feature = "os-host",
-            unix,
-            not(any(target_os = "linux", target_os = "android"))
-        ),
-        all(feature = "os-zephyr", not(feature = "os-host"))
-    )
+    feature = "os-zephyr",
+    not(feature = "os-host")
 ))]
 compile_error!(
     "wz-capi-pico: `transport-link-unixpipe` on the cooperative engine opens the host's named \
-     FIFOs, which `wz-runtime-posix` opens on Linux and Android only, and a Zephyr image has no \
-     named FIFO in src/coop_host.rs: drop the feature from this library, or give that file the \
-     target's FIFOs"
+     FIFOs, and a Zephyr image has no named FIFO in src/coop_host.rs: drop the feature from this \
+     library, or give that file the target's FIFOs"
 );
 // The cooperative engine's WebSocket links run over the host's TCP (`wz-runtime-posix`'s `ws`,
 // on a POSIX host and on Windows); a Zephyr image has no opener in `src/coop_host.rs` yet and is
@@ -274,38 +297,13 @@ compile_error!(
      host's TCP, and a Zephyr image has no WebSocket link in src/coop_host.rs: drop the feature \
      from this library, or give that file the target's opener"
 );
-#[cfg(all(
-    feature = "engine-tokio",
-    any(feature = "os-host", feature = "os-zephyr"),
-    not(any(
-        feature = "gossip",
-        feature = "rx-busy-poll",
-        feature = "serial-drive-own-thread",
-        feature = "transport-link-quic",
-        feature = "transport-link-tls"
-    ))
-))]
-compile_error!(
-    "wz-capi-pico: a library has one engine, and this build names `engine-tokio` beside a \
-     cooperative one (`os-host` or `os-zephyr`): the default \
-     features name `os-host`, so build the tokio engine's library with \
-     `--no-default-features` and `engine-tokio` with its features (`wz_config.py \
-     --build-cargo-args tokio` prints them), or the cooperative one without the tokio engine"
-);
 
-// A library is one of zenoh-pico's two threading arms, and a library of one thread starts no
-// thread, where the tokio engine runs its sessions on threads of its own.
+// A library is one of zenoh-pico's two threading arms.
 #[cfg(all(feature = "single-thread", feature = "multi-thread"))]
 compile_error!(
     "wz-capi-pico: `single-thread` and `multi-thread` each name the threading arm the library is \
      the drop-in for; a build names one (the default features name `multi-thread`, so build the \
      single-threaded arm with `--no-default-features`)"
-);
-#[cfg(all(feature = "single-thread", feature = "engine-tokio"))]
-compile_error!(
-    "wz-capi-pico: `single-thread` is a library of one thread, and the tokio engine runs its \
-     sessions on threads of its own: build the single-threaded arm on the cooperative engine \
-     (`os-host` or `os-zephyr`)"
 );
 
 // A library is for one system: `os-host` a POSIX host's or Windows', `os-zephyr` a Zephyr
@@ -317,7 +315,7 @@ compile_error!(
 );
 
 // And the host it names is one whose layer this crate has: a POSIX host, or Windows on an MSVC
-// target, whose C runtime the library links (`src/os/no_std_host.rs`); a GNU Windows target's
+// target, whose C runtime the library links (`wz-cdylib-runtime`, `wz-msvc-runtime`); a GNU Windows target's
 // runtime and unwinder are others, which no build has linked.
 #[cfg(all(feature = "os-host", not(any(unix, all(windows, target_env = "msvc")))))]
 compile_error!(
@@ -326,11 +324,9 @@ compile_error!(
 );
 
 // The doors of the additional features hold their state behind a host's lock, and supervision
-// polls on a host's thread: `wz-host-sync`'s beside `os-host`, or `std`'s beside `engine-tokio`. A
-// build with neither has no lock for them, and is refused here by
-// name.
+// polls on a host's thread: `wz-host-sync`'s beside `os-host`. A build without it has no lock for
+// them, and is refused here by name.
 #[cfg(all(
-    not(feature = "engine-tokio"),
     not(feature = "os-host"),
     any(
         feature = "e2e-sender",
@@ -342,15 +338,13 @@ compile_error!(
     )
 ))]
 compile_error!(
-    "wz-capi-pico: the doors of the additional features need a host's lock and threads: `os-host`, \
-     or `engine-tokio`"
+    "wz-capi-pico: the doors of the additional features need a host's lock and threads: `os-host`"
 );
 
 // wz's own doors of the observation plane, the time base, the segment sender and the admin space
 // keep process-wide state under a host's lock and read its clocks (`wz-host-sync`): the host's own
-// calls beside `os-host`, or `std`'s beside `engine-tokio`. An image has neither, and is refused by name.
+// calls beside `os-host`. An image has none, and is refused by name.
 #[cfg(all(
-    not(feature = "engine-tokio"),
     not(feature = "os-host"),
     any(
         feature = "clock-source",
@@ -364,50 +358,27 @@ compile_error!(
 ))]
 compile_error!(
     "wz-capi-pico: the observation doors, `time-base`, `segment-sender` and `admin-space` need a \
-     host's lock and clock: `os-host`, or `engine-tokio`"
+     host's lock and clock: `os-host`"
 );
 
 // The advanced publisher and subscriber lock their cache and state and stamp from the wall clock:
-// a host's, beside `os-host` or `engine-tokio`. An image has neither.
-#[cfg(all(
-    feature = "advanced",
-    not(feature = "engine-tokio"),
-    not(feature = "os-host")
-))]
-compile_error!(
-    "wz-capi-pico: `advanced` needs a host's lock and wall clock: `os-host`, or \
-     `engine-tokio`"
-);
+// a host's, beside `os-host`. An image has none.
+#[cfg(all(feature = "advanced", not(feature = "os-host")))]
+compile_error!("wz-capi-pico: `advanced` needs a host's lock and wall clock: `os-host`");
 
 // `scout` asks each interface of a host by a socket of its own, and `multicast-transport` joins a
 // group on a host's sockets (`wz-runtime-posix`), which a Zephyr image has none of; `peer` and
 // `multicast-transport` bring `scout`. Beside `os-zephyr` alone it is refused by name, rather than
 // by the host's paths the image lacks.
-#[cfg(all(
-    feature = "os-zephyr",
-    feature = "scout",
-    not(any(feature = "engine-tokio", feature = "os-host"))
-))]
+#[cfg(all(feature = "os-zephyr", feature = "scout", not(feature = "os-host")))]
 compile_error!(
     "wz-capi-pico: `scout`, which `peer` and `multicast-transport` bring, opens a host's \
      multicast sockets, and a Zephyr image has none: an image scouts with `scout-mcu`"
 );
 
-// `scout-mcu` is the cooperative engine's window over one datagram socket; the tokio engine scouts
-// on the host's sockets, which is `scout`.
-#[cfg(all(
-    feature = "scout-mcu",
-    feature = "engine-tokio",
-    not(feature = "scout")
-))]
-compile_error!(
-    "wz-capi-pico: the tokio engine scouts on the host's sockets: a build with it names `scout`, \
-     and `scout-mcu` is the cooperative engine's window over one datagram socket"
-);
-
 pub mod abi;
-// The doors of the additional features (end-to-end protection, stream supervision, instance keys, the
-// replay cache, the message catalog) are a layer over this core that names it only through its C
+// The doors of the additional features (end-to-end protection, instance keys, the replay cache, the
+// message catalog) are a layer over this core that names it only through its C
 // ABI and the extension interface (`ext_interface`). The default build links them into this library.
 // The same sources also build as two: this crate compiled with `--cfg wz_additional_apart` is the
 // core alone, and `wz-capi-pico-ext` compiles the doors' files again as a library of its own that
@@ -456,9 +427,7 @@ pub mod capability;
 // a wz door (`zext.h`) in a build with `conformance-digest`, which the zenoh-pico preset leaves out.
 #[cfg(feature = "conformance-digest")]
 pub mod conformance;
-// What the cooperative engine is given by the system the build runs on (the tokio engine brings
-// its own runtime's).
-#[cfg(not(feature = "engine-tokio"))]
+// What the cooperative engine is given by the system the build runs on.
 mod coop_host;
 pub mod revision;
 // Which library a program runs on (`zext_version_info`), in every build, and with
@@ -475,6 +444,14 @@ pub mod config;
 // (`zext.h`) in a build with `config-policy`, which the zenoh-pico preset leaves out; without
 // them the open runs a session under the build's policies and limits.
 pub mod config_policy;
+// `zext/e2e` of a config's document and the table a session opened from it runs: the session's
+// own state, so the core's in either form of the library.
+#[cfg(feature = "config-e2e")]
+pub mod config_e2e;
+// The members of a zenoh document other than `zext` that a config takes, each to a numbered key:
+// read by the document doors of `config_policy`, in a build with `config-document`.
+#[cfg(feature = "config-document")]
+mod config_members;
 // The limits a config states for its session through a numbered key (`zext.h`): a session opens
 // its tables at a few and a program that holds more names them before the open. The key's number
 // is in every build; only one with `config-limits` reads it, and one without opens at the bound.
@@ -549,7 +526,6 @@ pub mod publication;
 pub mod publisher_settings;
 // zenoh-pico's reading of an endpoint's text, for the cooperative engine's open and the link a
 // group is reported by.
-#[cfg(any(not(feature = "engine-tokio"), feature = "connectivity"))]
 mod endpoint;
 pub mod entity;
 mod entity_handle;
@@ -582,13 +558,18 @@ pub mod get;
 // plane.
 #[cfg(feature = "query")]
 pub mod get_end;
-// The record a pending get of the program's keeps in its place.
+// What became of each send of a get, link by link, in an array the program owns (the report of
+// `zext_get`'s options).
 #[cfg(feature = "query")]
-mod get_row;
+pub mod link_report;
 // The node a get is addressed to by its zenoh id (`zext_get`'s destination), refused while the
 // session's `targeted-query` policy is off.
 #[cfg(feature = "query")]
 mod get_to_peer;
+// How a session gossips: the policy the document's `scouting/gossip` keys resolve to at the open,
+// which the cooperative engine runs.
+#[cfg(feature = "gossip")]
+mod gossip;
 pub mod handlers;
 // The pico internals the unstable arm's headers call from code clang emits into every program
 // that includes them (`_z_pending_query_cancellation_data_clear`).
@@ -617,8 +598,12 @@ pub mod link_cause;
 // (`zext.h`) of the unstable surface, read beside pico's link through the session.
 #[cfg(feature = "link-facts")]
 pub mod link_facts;
+// The library's own log handed to a sink the program sets: wz doors (`zext.h`) of the unstable
+// surface, the one sink the process installs under the session core's diagnostics.
 #[cfg(any(feature = "connectivity", feature = "admin-space"))]
 mod link_properties;
+#[cfg(feature = "log-sink")]
+pub mod log_sink;
 // What one link is opened with apart from the session's: a wz door (`zext.h`) of the unstable
 // surface.
 #[cfg(feature = "link-settings")]
@@ -682,6 +667,8 @@ pub mod open_declared;
 // Where an object a program holds outside a session is placed and let go: a slot of the process
 // pools where the build has them, the heap's otherwise.
 mod object_slot;
+// The one writer of every options struct's defaults, and the rows the doors hand it.
+mod option_defaults;
 mod option_fields;
 mod os;
 // Channels for samples, queries and replies laid out over memory the program hands over, with a
@@ -690,8 +677,7 @@ mod os;
 pub mod placed_channel;
 pub mod platform;
 // The places of the objects a program holds that no session holds for it, reserved once for the
-// process: in every library without the tokio engine, and in one with it that has their doors.
-#[cfg(wz_process_pools)]
+// process.
 mod process_pool;
 // One `.proto` file as a program hands it over (`zext_proto_file_t`, `zext.h`), for the doors
 // that read a schema from its text: the instance keys' and the message payloads', in a build that
@@ -736,7 +722,13 @@ mod test_heap;
 pub mod segment_sender;
 pub mod serde;
 pub mod session;
+// The callbacks the cooperative engine's rows hold of the program, typed by this ABI.
+mod callbacks;
 mod session_ext;
+// One session in several groups, each a row of the config: wz doors (`zext.h`) of the unstable
+// surface.
+#[cfg(feature = "session-groups")]
+pub mod session_groups;
 // The place a session's handle lies in, and what stays in it once the handle is let go of.
 mod session_place;
 // The most memory a session holds, computed from the limits it opened under: wz doors
@@ -772,14 +764,38 @@ pub mod transmit_hold;
 // from the test's thread, for the tests of a listener's faces (`connectivity::history_tests`).
 #[cfg(all(
     test,
-    not(feature = "engine-tokio"),
     feature = "app-transport",
     feature = "peer",
     feature = "session-step",
     feature = "config-drive",
-    feature = "connectivity"
+    feature = "connectivity",
+    feature = "time-base"
 ))]
 mod sim_world;
+// A judge's verdict as C reads it, with its writer: the receiving doors' and, for the verdict a
+// session's judge gave a received sample, the core's.
+#[cfg(any(
+    feature = "config-e2e",
+    all(not(wz_additional_apart), feature = "e2e-receiver")
+))]
+pub mod e2e_verdict;
+// What a machine of the additional features reads of the core through the extension interface:
+// the runtime's rows and the program's time base as a clock. The stream supervisor's in the core
+// alone, and the doors' too where they are linked in.
+#[cfg(any(
+    feature = "e2e-supervision",
+    all(
+        not(wz_additional_apart),
+        any(
+            feature = "message-catalog",
+            feature = "replay-cache",
+            feature = "transfer-receiver",
+            feature = "e2e-sender-demux",
+            feature = "instance-key"
+        )
+    )
+))]
+mod door_reads;
 // The structs the doors write into memory the program sized: each starts with its size. Every
 // build has one such door, `zext_version_info`.
 mod sized;
@@ -791,8 +807,10 @@ mod sized;
     feature = "publisher-settings",
     feature = "key-set-closed",
     feature = "link-event-cause",
+    feature = "log-sink",
     feature = "placed-channels",
     feature = "link-settings",
+    feature = "session-groups",
     feature = "time-base",
     feature = "segment-sender",
     feature = "publish-retry",
@@ -819,6 +837,7 @@ mod sized_in;
     feature = "advanced",
     feature = "placed-channels",
     feature = "link-settings",
+    feature = "session-groups",
     feature = "segment-sender",
     feature = "get-options",
     feature = "get-to-peer",
@@ -843,9 +862,9 @@ mod sized_options;
 #[cfg(feature = "resource-snapshot")]
 pub mod snapshot;
 // Reception supervision per stream: wz doors (`zext.h`) of the unstable surface, over the
-// supervisor of `wz-session-core`.
+// supervisor of `wz-session-core`. The core's own in both forms: a session runs the supervisor its
+// config states, and the message catalog's door adds its rows through the C door.
 #[cfg(feature = "e2e-supervision")]
-#[cfg(not(wz_additional_apart))]
 pub mod stream_supervision;
 pub mod string_array;
 #[cfg(feature = "supervision")]
@@ -878,8 +897,9 @@ pub mod transfer_receiver;
 pub mod transfer_sender;
 // zenoh-pico's TLS keys, of the session and of a `tls/` locator, read into a session's material.
 #[cfg(any(
-    feature = "engine-tokio",
     feature = "tls-mbedtls",
+    feature = "transport-link-tls",
+    feature = "transport-link-quic",
     feature = "device-requires"
 ))]
 mod tls_config;
@@ -951,7 +971,7 @@ const _: () = {
     assert!(size_of::<query::z_owned_closure_query_t>() == 24);
     assert!(
         size_of::<query::z_queryable_options_t>()
-            == if cfg!(feature = "local-queryable") {
+            == if cfg!(feature = "locality-options-query") {
                 8
             } else {
                 1

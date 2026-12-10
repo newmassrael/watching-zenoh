@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 697ebbeb15342abf72ff5f43e47c5284de7e3401dbe9b0cfd5a1867967758641
+// source-hash: ce58d1b35516e2edcfa5fa4bf3feb99f8248059de2e25bffc19536a41563a1c0
 // source: unicast_link.scxml
 
 
@@ -81,7 +81,7 @@
 // bytes). A machine of `ap` keeps its collections on the heap and stays held
 // to the lint.
 
-// SCE-MAP: unicast_link.scxml:99 :: _machine
+// SCE-MAP: unicast_link.scxml:104 :: _machine
 
 use core::time::Duration;
 use sce_rust_runtime::{Engine, StatePolicy};
@@ -430,23 +430,31 @@ pub const UNICAST_LINK_TABLES: ::sce_rust_runtime::DocumentTables<'static> = {
             #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] TransitionRow::new(Some(StateId(4)), Target::state(StateId(7)), false, false),
             // 28: Held, transition 0
             #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(5)), Target::state(StateId(1)), false, false),
-            // 30: Held, transition 1
+            // 29: Held, transition 1
+            #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(5)), Target::state(StateId(4)), false, false),
+            // 31: Held, transition 2
+            #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] TransitionRow::new(Some(StateId(5)), Target::state(StateId(6)), false, true),
+            #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] TransitionRow::new(Some(StateId(5)), Target::state(StateId(7)), false, true),
+            // 32: Held, transition 3
             #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] TransitionRow::new(Some(StateId(5)), Target::state(StateId(6)), false, false),
             #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] TransitionRow::new(Some(StateId(5)), Target::state(StateId(7)), false, false),
-            // 31: Departing, transition 0
+            // 33: Held, transition 4
+            #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] TransitionRow::new(Some(StateId(5)), Target::state(StateId(6)), false, false),
+            #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] TransitionRow::new(Some(StateId(5)), Target::state(StateId(7)), false, false),
+            // 34: Departing, transition 0
             #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] TransitionRow::new(Some(StateId(6)), Target::state(StateId(1)), false, false),
-            // 32: Departing, transition 1
+            // 35: Departing, transition 1
             #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] TransitionRow::new(Some(StateId(6)), Target::state(StateId(0)), false, false),
-            // 33: Departing, transition 2
+            // 36: Departing, transition 2
             #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] TransitionRow::new(Some(StateId(6)), Target::state(StateId(7)), false, false),
-            // 34: the document's initial transition
+            // 37: the document's initial transition
             TransitionRow::new(None, Target::state(StateId(0)), false, false),
         ],
         targets: &[],
         #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] initial: TransitionId(10),
         #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] initial: TransitionId(13),
-        #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] initial: TransitionId(30),
-        #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] initial: TransitionId(34),
+        #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] initial: TransitionId(33),
+        #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] initial: TransitionId(37),
         default_state: ::sce_rust_runtime::StateId(UnicastLinkState::Idle as u16),
         #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] null_event: ::sce_rust_runtime::EventId(8),
         #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] null_event: ::sce_rust_runtime::EventId(9),
@@ -458,7 +466,7 @@ pub const UNICAST_LINK_TABLES: ::sce_rust_runtime::DocumentTables<'static> = {
 #[cfg(any(feature = "face-departures", feature = "link-dial-walk"))] EntryRow::at(8), #[cfg(feature = "link-dial-walk")] EntryRow::NONE, #[cfg(not(feature = "link-dial-walk"))] EntryRow::at(4),
 #[cfg(feature = "link-dial-walk")] EntryRow::at(2), #[cfg(feature = "link-dial-walk")] EntryRow::at(0), #[cfg(any(feature = "link-dial-walk", not(feature = "face-departures")))] EntryRow::at(6),
 #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] EntryRow::at(8), #[cfg(feature = "link-dial-walk")] EntryRow::at(8), #[cfg(feature = "link-dial-walk")] EntryRow::at(8), #[cfg(feature = "link-dial-walk")] EntryRow::at(8), #[cfg(any(feature = "face-departures", feature = "link-dial-walk"))] EntryRow::at(4), #[cfg(feature = "link-dial-walk")] EntryRow::at(0), #[cfg(feature = "link-dial-walk")] EntryRow::at(6), #[cfg(any(feature = "face-departures", feature = "link-dial-walk"))] EntryRow::at(8), #[cfg(feature = "link-dial-walk")] EntryRow::at(8), #[cfg(feature = "link-dial-walk")] EntryRow::at(10), #[cfg(feature = "link-dial-walk")] EntryRow::at(8), #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] EntryRow::at(0), #[cfg(feature = "link-dial-walk")] EntryRow::at(12), #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] EntryRow::at(0), #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] EntryRow::at(14), #[cfg(feature = "link-dial-walk")] EntryRow::at(8), #[cfg(feature = "link-dial-walk")] EntryRow::at(8), #[cfg(feature = "link-dial-walk")] EntryRow::at(8), #[cfg(feature = "link-dial-walk")] EntryRow::at(0), #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] EntryRow::at(12),
-#[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] EntryRow::at(14), #[cfg(feature = "link-dial-walk")] EntryRow::at(8), #[cfg(feature = "link-dial-walk")] EntryRow::at(0), #[cfg(feature = "link-dial-walk")] EntryRow::at(8), #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] EntryRow::at(12),
+#[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] EntryRow::at(14), #[cfg(feature = "link-dial-walk")] EntryRow::at(8), #[cfg(feature = "link-dial-walk")] EntryRow::at(0), #[cfg(feature = "link-dial-walk")] EntryRow::at(6), #[cfg(feature = "link-dial-walk")] EntryRow::at(8), #[cfg(feature = "link-dial-walk")] EntryRow::at(8), #[cfg(feature = "link-dial-walk")] EntryRow::at(8), #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] EntryRow::at(12),
 #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] EntryRow::at(0), #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] EntryRow::at(14), #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] EntryRow::at(8), #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] EntryRow::at(14),],
         entry_paths: &[EntryStep::count(1), EntryStep::new(StateId(1), false), EntryStep::count(1), EntryStep::new(StateId(2), false), EntryStep::count(1), #[cfg(feature = "link-dial-walk")] EntryStep::new(StateId(3), false), #[cfg(feature = "link-dial-walk")] EntryStep::count(1), #[cfg(any(feature = "face-departures", feature = "link-dial-walk"))] EntryStep::new(StateId(4), false), #[cfg(any(feature = "face-departures", feature = "link-dial-walk"))] EntryStep::count(1), #[cfg(not(feature = "link-dial-walk"))] EntryStep::new(StateId(3), false),
 #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] EntryStep::new(StateId(6), false),
@@ -467,7 +475,7 @@ pub const UNICAST_LINK_TABLES: ::sce_rust_runtime::DocumentTables<'static> = {
         parallel: None,
         selection: None,
         candidates: Some(CandidateRows {
-            first_cell: &[0, #[cfg(not(feature = "link-dial-walk"))] 4, #[cfg(not(feature = "link-dial-walk"))] 8, #[cfg(not(feature = "link-dial-walk"))] 10, #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] 10, #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] 12, #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] 12, #[cfg(feature = "link-dial-walk")] 6, #[cfg(feature = "link-dial-walk")] 13, #[cfg(feature = "link-dial-walk")] 20, #[cfg(feature = "link-dial-walk")] 24, #[cfg(feature = "link-dial-walk")] 26, #[cfg(feature = "link-dial-walk")] 28, #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] 28, #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] 30, #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] 30,],
+            first_cell: &[0, #[cfg(not(feature = "link-dial-walk"))] 4, #[cfg(not(feature = "link-dial-walk"))] 8, #[cfg(not(feature = "link-dial-walk"))] 10, #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] 10, #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] 12, #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] 12, #[cfg(feature = "link-dial-walk")] 6, #[cfg(feature = "link-dial-walk")] 13, #[cfg(feature = "link-dial-walk")] 20, #[cfg(feature = "link-dial-walk")] 24, #[cfg(feature = "link-dial-walk")] 26, #[cfg(feature = "link-dial-walk")] 31, #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] 31, #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] 33, #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] 33,],
             cells: &[#[cfg(not(feature = "face-departures"))] CandidateCell::new(EventId(1), 0),
 #[cfg(feature = "face-departures")] CandidateCell::new(EventId(2), 0), #[cfg(not(feature = "face-departures"))] CandidateCell::new(EventId(2), 2),
 #[cfg(feature = "face-departures")] CandidateCell::new(EventId(3), 2), #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] CandidateCell::new(EventId(3), 4),
@@ -512,22 +520,28 @@ pub const UNICAST_LINK_TABLES: ::sce_rust_runtime::DocumentTables<'static> = {
 #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] CandidateCell::new(EventId(17), 44), #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] CandidateCell::new(EventId(17), 46),
 #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] CandidateCell::new(EventId(18), 46), #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] CandidateCell::new(EventId(0), 49),
 #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] CandidateCell::new(EventId(0), 50), #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] CandidateCell::new(EventId(14), 52),
-#[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] CandidateCell::new(EventId(15), 53), #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] CandidateCell::new(EventId(13), 54),
-#[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] CandidateCell::new(EventId(14), 55), #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] CandidateCell::new(EventId(14), 56),
-#[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] CandidateCell::new(EventId(15), 57), #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] CandidateCell::new(EventId(1), 59), #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] CandidateCell::new(EventId(15), 62),],
+#[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] CandidateCell::new(EventId(15), 53), #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] CandidateCell::new(EventId(1), 54),
+#[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] CandidateCell::new(EventId(2), 55), #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] CandidateCell::new(EventId(2), 56),
+#[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] CandidateCell::new(EventId(3), 57), #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] CandidateCell::new(EventId(3), 58),
+#[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] CandidateCell::new(EventId(4), 59), #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] CandidateCell::new(EventId(13), 60),
+#[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] CandidateCell::new(EventId(14), 61), #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] CandidateCell::new(EventId(14), 62),
+#[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] CandidateCell::new(EventId(15), 63), #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] CandidateCell::new(EventId(1), 65), #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] CandidateCell::new(EventId(15), 68),],
             candidates: &[Candidate::count(1), #[cfg(not(feature = "link-dial-walk"))] Candidate::new(TransitionId(2)),
 #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(4)), #[cfg(any(all(feature = "face-departures", feature = "link-dial-walk"), not(feature = "link-dial-walk")))] Candidate::count(1), #[cfg(not(feature = "link-dial-walk"))] Candidate::new(TransitionId(1)), #[cfg(not(all(feature = "face-departures", feature = "link-dial-walk")))] Candidate::count(1), Candidate::new(TransitionId(3)), Candidate::count(1), #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(5)), #[cfg(feature = "link-dial-walk")] Candidate::count(1), Candidate::new(TransitionId(0)), Candidate::count(1), #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] Candidate::new(TransitionId(7)),
 #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] Candidate::new(TransitionId(8)),
 #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(1)), #[cfg(any(feature = "link-dial-walk", not(feature = "face-departures")))] Candidate::count(1), #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] Candidate::new(TransitionId(5)),
-#[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(2)), Candidate::count(1), #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(10)), #[cfg(feature = "link-dial-walk")] Candidate::count(1), #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(9)), #[cfg(feature = "link-dial-walk")] Candidate::count(1), #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(11)), #[cfg(feature = "link-dial-walk")] Candidate::count(1), Candidate::new(TransitionId(6)), Candidate::count(1), #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(8)), #[cfg(feature = "link-dial-walk")] Candidate::count(1), #[cfg(any(feature = "face-departures", feature = "link-dial-walk"))] Candidate::new(TransitionId(7)), #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] Candidate::count(2), #[cfg(not(feature = "link-dial-walk"))] Candidate::new(TransitionId(4)), #[cfg(any(feature = "link-dial-walk", not(feature = "face-departures")))] Candidate::count(1), #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] Candidate::new(TransitionId(8)),
+#[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(2)), Candidate::count(1), #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(10)), #[cfg(feature = "link-dial-walk")] Candidate::count(1), #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(9)), #[cfg(feature = "link-dial-walk")] Candidate::count(1), #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(11)), #[cfg(feature = "link-dial-walk")] Candidate::count(1), Candidate::new(TransitionId(6)), Candidate::count(1), #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(8)), #[cfg(feature = "link-dial-walk")] Candidate::count(1), #[cfg(any(feature = "face-departures", feature = "link-dial-walk"))] Candidate::new(TransitionId(7)), #[cfg(feature = "link-dial-walk")] Candidate::count(1), #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(12)), #[cfg(feature = "link-dial-walk")] Candidate::count(1), #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(13)), #[cfg(feature = "link-dial-walk")] Candidate::count(1), #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(16)), #[cfg(feature = "link-dial-walk")] Candidate::count(1), #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(15)), #[cfg(feature = "link-dial-walk")] Candidate::count(1), #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(17)), #[cfg(feature = "link-dial-walk")] Candidate::count(1), #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(18)), #[cfg(feature = "link-dial-walk")] Candidate::count(1), #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(14)), #[cfg(feature = "link-dial-walk")] Candidate::count(1), #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(19)), #[cfg(feature = "link-dial-walk")] Candidate::count(1), #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] Candidate::new(TransitionId(24)),
+#[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] Candidate::new(TransitionId(25)), #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] Candidate::count(1), #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] Candidate::new(TransitionId(22)), #[cfg(feature = "link-dial-walk")] Candidate::count(1), #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(23)), #[cfg(any(all(feature = "face-departures", not(feature = "link-dial-walk")), all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk")))))] Candidate::count(2),
+#[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] Candidate::count(1), #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] Candidate::new(TransitionId(24)), #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] Candidate::count(3), #[cfg(not(feature = "link-dial-walk"))] Candidate::new(TransitionId(4)),
+#[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(20)), #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(21)), #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] Candidate::new(TransitionId(22)), #[cfg(feature = "link-dial-walk")] Candidate::count(2), #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] Candidate::new(TransitionId(25)), #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(26)), #[cfg(not(feature = "face-departures"))] Candidate::count(1), #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] Candidate::new(TransitionId(8)),
 #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] Candidate::new(TransitionId(5)),
-#[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(12)), Candidate::count(1), #[cfg(not(feature = "link-dial-walk"))] Candidate::new(TransitionId(9)),
-#[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(13)), #[cfg(any(feature = "face-departures", feature = "link-dial-walk"))] Candidate::count(1), #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] Candidate::new(TransitionId(10)),
-#[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(16)), #[cfg(any(feature = "face-departures", feature = "link-dial-walk"))] Candidate::count(1), #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] Candidate::new(TransitionId(11)),
-#[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(15)), #[cfg(any(feature = "face-departures", feature = "link-dial-walk"))] Candidate::count(1), #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] Candidate::new(TransitionId(12)),
-#[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(17)), #[cfg(feature = "link-dial-walk")] Candidate::count(1), #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(18)), #[cfg(feature = "link-dial-walk")] Candidate::count(1), #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(14)), #[cfg(feature = "link-dial-walk")] Candidate::count(1), #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(19)), #[cfg(feature = "link-dial-walk")] Candidate::count(1), #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] Candidate::new(TransitionId(24)),
-#[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] Candidate::new(TransitionId(25)), #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] Candidate::count(1), #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] Candidate::new(TransitionId(22)), #[cfg(feature = "link-dial-walk")] Candidate::count(1), #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(23)), #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] Candidate::count(2),
-#[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] Candidate::count(1), #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] Candidate::new(TransitionId(24)), #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] Candidate::count(3), #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(20)), #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(21)), #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] Candidate::new(TransitionId(22)), #[cfg(feature = "link-dial-walk")] Candidate::count(2), #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] Candidate::new(TransitionId(25)), #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(26)), #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] Candidate::count(1), #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(27)), #[cfg(feature = "link-dial-walk")] Candidate::count(1), #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(28)), #[cfg(feature = "link-dial-walk")] Candidate::count(1), #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(29)), #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] Candidate::count(1), #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] Candidate::new(TransitionId(30)), #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] Candidate::count(2), #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] Candidate::new(TransitionId(31)), #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] Candidate::new(TransitionId(32)), #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] Candidate::count(1), #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] Candidate::new(TransitionId(33)),],
+#[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(27)), Candidate::count(1), #[cfg(not(feature = "link-dial-walk"))] Candidate::new(TransitionId(9)),
+#[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] Candidate::new(TransitionId(30)),
+#[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] Candidate::new(TransitionId(28)), #[cfg(any(all(feature = "face-departures", not(feature = "link-dial-walk")), all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk")))))] Candidate::count(1), #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] Candidate::new(TransitionId(10)),
+#[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] Candidate::new(TransitionId(29)), #[cfg(any(feature = "face-departures", feature = "link-dial-walk"))] Candidate::count(1), #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] Candidate::new(TransitionId(11)),
+#[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(31)), #[cfg(any(feature = "face-departures", feature = "link-dial-walk"))] Candidate::count(1), #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] Candidate::new(TransitionId(12)),
+#[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] Candidate::new(TransitionId(28)),
+#[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] Candidate::new(TransitionId(30)), #[cfg(feature = "link-dial-walk")] Candidate::count(1), #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(32)), #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] Candidate::count(1), #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] Candidate::new(TransitionId(29)), #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] Candidate::count(1), #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] Candidate::new(TransitionId(33)), #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] Candidate::count(2), #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] Candidate::new(TransitionId(34)), #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] Candidate::new(TransitionId(35)), #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] Candidate::count(1), #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] Candidate::new(TransitionId(36)),],
         }),
     }
 };
@@ -600,6 +614,12 @@ pub trait UnicastLinkActions {
     fn end_session(&mut self);
     fn let_go(&mut self);
     fn lose_link(&mut self);
+    /// Tell `tell` each act this host was asked since it was last asked
+    /// this, oldest first, by the act's name with its arguments in the saved
+    /// form, the object of them, or none for an act of no argument: the calls
+    /// a run trace says a step made (docs/adr/0156, D17). A host that keeps
+    /// no record of its acts tells none.
+    fn told_calls(&mut self, _tell: &mut dyn FnMut(&'static str, Option<&str>)) {}
 }
 
 // ======================================================================
@@ -1165,8 +1185,8 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
 
 
     // W3C SCXML 3.7: Execute <onentry> actions for a state
-    #[doc = "SCE-MAP: unicast_link.scxml:99 :: _machine"]
-// SCE-MAP: unicast_link.scxml:99 :: _machine
+    #[doc = "SCE-MAP: unicast_link.scxml:104 :: _machine"]
+// SCE-MAP: unicast_link.scxml:104 :: _machine
     fn execute_entry_actions(&mut self, state: ::sce_rust_runtime::StateId, sce_event_data: Self::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
         match state {
             UnicastLinkState::ID_Backoff => self.sce_on_entry_Backoff(sce_event_data, engine, is_default_entry),
@@ -1183,8 +1203,8 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
     // recorded runs nothing.
 
     // W3C SCXML 3.8: Execute <onexit> actions for a state
-    #[doc = "SCE-MAP: unicast_link.scxml:99 :: _machine"]
-// SCE-MAP: unicast_link.scxml:99 :: _machine
+    #[doc = "SCE-MAP: unicast_link.scxml:104 :: _machine"]
+// SCE-MAP: unicast_link.scxml:104 :: _machine
     fn execute_exit_actions(
         &mut self,
         state: ::sce_rust_runtime::StateId,
@@ -1204,8 +1224,8 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
     // W3C SCXML 3.13: a transition's executable content, run by the engine
     // between the microstep's exits and its entries. `transition` is a
     // written transition's row, one whose row says it has content.
-    #[doc = "SCE-MAP: unicast_link.scxml:99 :: _machine"]
-// SCE-MAP: unicast_link.scxml:99 :: _machine
+    #[doc = "SCE-MAP: unicast_link.scxml:104 :: _machine"]
+// SCE-MAP: unicast_link.scxml:104 :: _machine
     fn execute_transition_content(
         &mut self,
         transition: ::sce_rust_runtime::TransitionId,
@@ -1241,6 +1261,10 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
             #[cfg(feature = "link-dial-walk")] 18 => self.sce_transition_content_18(sce_event_data, engine),
             // Handshaking, transition 6
             #[cfg(feature = "link-dial-walk")] 19 => self.sce_transition_content_19(sce_event_data, engine),
+            // Held, transition 2
+            #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] 30 => self.sce_transition_content_30(sce_event_data, engine),
+            // Held, transition 2
+            #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] 31 => self.sce_transition_content_31(sce_event_data, engine),
             // Idle, transition 4
             #[cfg(feature = "link-dial-walk")] 4 => self.sce_transition_content_4(sce_event_data, engine),
             // Up, transition 0
@@ -1277,7 +1301,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // W3C SCXML 3.7: what entering `Backoff` runs, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_on_entry_Backoff(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
-                // SCE-MAP: unicast_link.scxml:198 :: Backoff :: _state_body
+                // SCE-MAP: unicast_link.scxml:203 :: Backoff :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
                 'action_block: {
@@ -1291,7 +1315,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // W3C SCXML 3.7: what entering `Dialing` runs, a function of its own (docs/adr/0175, D8).
     #[cfg(feature = "link-dial-walk")] #[cfg_attr(debug_assertions, inline(never))]
     fn sce_on_entry_Dialing(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
-                // SCE-MAP: unicast_link.scxml:125 :: Dialing :: _state_body
+                // SCE-MAP: unicast_link.scxml:130 :: Dialing :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
                 'action_block: {
@@ -1305,7 +1329,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // W3C SCXML 3.7: what entering `Up` runs, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_on_entry_Up(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
-                // SCE-MAP: unicast_link.scxml:169 :: Up :: _state_body
+                // SCE-MAP: unicast_link.scxml:174 :: Up :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
                 'action_block: {
@@ -1322,7 +1346,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg(not(feature = "link-dial-walk"))] #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_2(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: unicast_link.scxml:119 :: Idle :: _transition_4
+                // SCE-MAP: unicast_link.scxml:124 :: Idle :: _transition_4
                 // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1337,7 +1361,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg(not(feature = "link-dial-walk"))] #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_4(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: unicast_link.scxml:183 :: Up :: _transition_2
+                // SCE-MAP: unicast_link.scxml:188 :: Up :: _transition_2
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1352,7 +1376,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg(not(feature = "link-dial-walk"))] #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_5(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: unicast_link.scxml:183 :: Up :: _transition_2
+                // SCE-MAP: unicast_link.scxml:188 :: Up :: _transition_2
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1371,7 +1395,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_6(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: unicast_link.scxml:130 :: Dialing :: _transition_0
+                // SCE-MAP: unicast_link.scxml:135 :: Dialing :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1393,7 +1417,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg(not(feature = "link-dial-walk"))] #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_7(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: unicast_link.scxml:190 :: Up :: _transition_4
+                // SCE-MAP: unicast_link.scxml:195 :: Up :: _transition_4
                 // W3C SCXML 3.13: Transition 3 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1411,7 +1435,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_8(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: unicast_link.scxml:193 :: Up :: _transition_5
+                // SCE-MAP: unicast_link.scxml:198 :: Up :: _transition_5
                 // W3C SCXML 3.13: Transition 4 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1426,7 +1450,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg(feature = "link-dial-walk")] #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_10(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: unicast_link.scxml:137 :: Dialing :: _transition_4
+                // SCE-MAP: unicast_link.scxml:142 :: Dialing :: _transition_4
                 // W3C SCXML 3.13: Transition 4 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1441,7 +1465,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg(feature = "link-dial-walk")] #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_12(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: unicast_link.scxml:141 :: Dialing :: _transition_6
+                // SCE-MAP: unicast_link.scxml:146 :: Dialing :: _transition_6
                 // W3C SCXML 3.13: Transition 6 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1456,7 +1480,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg(feature = "link-dial-walk")] #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_14(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: unicast_link.scxml:148 :: Handshaking :: _transition_1
+                // SCE-MAP: unicast_link.scxml:153 :: Handshaking :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1471,7 +1495,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg(feature = "link-dial-walk")] #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_15(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: unicast_link.scxml:151 :: Handshaking :: _transition_2
+                // SCE-MAP: unicast_link.scxml:156 :: Handshaking :: _transition_2
                 // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1486,7 +1510,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg(feature = "link-dial-walk")] #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_16(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: unicast_link.scxml:154 :: Handshaking :: _transition_3
+                // SCE-MAP: unicast_link.scxml:159 :: Handshaking :: _transition_3
                 // W3C SCXML 3.13: Transition 3 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1505,7 +1529,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg(feature = "link-dial-walk")] #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_17(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: unicast_link.scxml:158 :: Handshaking :: _transition_4
+                // SCE-MAP: unicast_link.scxml:163 :: Handshaking :: _transition_4
                 // W3C SCXML 3.13: Transition 4 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1520,7 +1544,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg(feature = "link-dial-walk")] #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_18(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: unicast_link.scxml:161 :: Handshaking :: _transition_5
+                // SCE-MAP: unicast_link.scxml:166 :: Handshaking :: _transition_5
                 // W3C SCXML 3.13: Transition 5 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1535,7 +1559,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg(feature = "link-dial-walk")] #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_19(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: unicast_link.scxml:164 :: Handshaking :: _transition_6
+                // SCE-MAP: unicast_link.scxml:169 :: Handshaking :: _transition_6
                 // W3C SCXML 3.13: Transition 6 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1546,11 +1570,41 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
                 }
     }
 
+    // Held, transition 2: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_30(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: unicast_link.scxml:218 :: Held :: _transition_2
+                // W3C SCXML 3.13: Transition 2 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="end_session">
+            self.actions.end_session();
+
+                }
+    }
+
+    // Held, transition 2: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_31(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: unicast_link.scxml:218 :: Held :: _transition_2
+                // W3C SCXML 3.13: Transition 2 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="end_session">
+            self.actions.end_session();
+
+                }
+    }
+
     // Idle, transition 4: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(feature = "link-dial-walk")] #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_4(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: unicast_link.scxml:119 :: Idle :: _transition_4
+                // SCE-MAP: unicast_link.scxml:124 :: Idle :: _transition_4
                 // W3C SCXML 3.13: Transition 4 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1565,7 +1619,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg(feature = "link-dial-walk")] #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_20(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: unicast_link.scxml:179 :: Up :: _transition_1
+                // SCE-MAP: unicast_link.scxml:184 :: Up :: _transition_1
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1580,7 +1634,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg(feature = "link-dial-walk")] #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_21(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: unicast_link.scxml:183 :: Up :: _transition_2
+                // SCE-MAP: unicast_link.scxml:188 :: Up :: _transition_2
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1595,7 +1649,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg(feature = "link-dial-walk")] #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_22(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: unicast_link.scxml:183 :: Up :: _transition_2
+                // SCE-MAP: unicast_link.scxml:188 :: Up :: _transition_2
                 // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1614,7 +1668,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg(feature = "link-dial-walk")] #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_23(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: unicast_link.scxml:186 :: Up :: _transition_3
+                // SCE-MAP: unicast_link.scxml:191 :: Up :: _transition_3
                 // W3C SCXML 3.13: Transition 3 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1633,7 +1687,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg(feature = "link-dial-walk")] #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_24(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: unicast_link.scxml:190 :: Up :: _transition_4
+                // SCE-MAP: unicast_link.scxml:195 :: Up :: _transition_4
                 // W3C SCXML 3.13: Transition 4 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1651,7 +1705,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_25(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: unicast_link.scxml:193 :: Up :: _transition_5
+                // SCE-MAP: unicast_link.scxml:198 :: Up :: _transition_5
                 // W3C SCXML 3.13: Transition 5 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1930,11 +1984,29 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
         }
     }
 
+    #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] fn sce_content_30(&mut self) {
+        'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="end_session">
+            self.actions.end_session();
+
+        }
+    }
+
     #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] fn sce_content_25(&mut self) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="let_go">
             self.actions.let_go();
+
+        }
+    }
+
+    #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] fn sce_content_31(&mut self) {
+        'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="end_session">
+            self.actions.end_session();
 
         }
     }
@@ -2002,7 +2074,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkCompiled<A> {
     pub fn initialize(&mut self) -> Result<(), ::core::convert::Infallible> {
         self.run.start();
         #[cfg(not(feature = "link-dial-walk"))] self.sce_effect_8();
-        #[cfg(feature = "link-dial-walk")] self.sce_effect_19();
+        #[cfg(feature = "link-dial-walk")] self.sce_effect_20();
         Ok(())
     }
 
@@ -2233,13 +2305,28 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkCompiled<A> {
                 _ => {}
             },
             #[cfg(feature = "link-dial-walk")] UnicastLinkState::Held => match event {
+                UnicastLinkEvent::DialEnded => {
+                    self.run.observe(UnicastLinkState::Held, 2);
+                    self.sce_effect_19();
+                    return;
+                }
+                UnicastLinkEvent::DialExhausted => {
+                    self.run.observe(UnicastLinkState::Held, 1);
+                    self.sce_effect_1();
+                    return;
+                }
+                UnicastLinkEvent::DialGone => {
+                    self.run.observe(UnicastLinkState::Held, 3);
+                    self.sce_effect_2();
+                    return;
+                }
                 UnicastLinkEvent::HeldOver => {
                     self.run.observe(UnicastLinkState::Held, 0);
                     self.sce_effect_3();
                     return;
                 }
                 UnicastLinkEvent::LinkClose => {
-                    self.run.observe(UnicastLinkState::Held, 1);
+                    self.run.observe(UnicastLinkState::Held, 4);
                     self.sce_effect_2();
                     return;
                 }
@@ -2414,6 +2501,14 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkCompiled<A> {
     }
 
     #[cfg(feature = "link-dial-walk")] fn sce_effect_19(&mut self) {
+        #[cfg(not(all(feature = "face-departures", feature = "link-dial-walk")))] self.policy.sce_content_30();
+        #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] self.policy.sce_content_31();
+        self.run.enter(UnicastLinkState::Closed);
+        self.run.end_in(UnicastLinkState::Closed);
+        self.run.exit();
+    }
+
+    #[cfg(feature = "link-dial-walk")] fn sce_effect_20(&mut self) {
         self.run.enter(UnicastLinkState::Idle);
     }
 
@@ -2453,6 +2548,8 @@ compile_error!("feature `alloc` requires `storage-profile`, which this build lea
 compile_error!("feature `app-link` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "clock-source", not(feature = "clock-quality")))]
 compile_error!("feature `clock-source` requires `clock-quality`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "close-scope-link", not(feature = "codec-close")))]
+compile_error!("feature `close-scope-link` requires `codec-close`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "codec-declare", not(feature = "codec-frame")))]
 compile_error!("feature `codec-declare` requires `codec-frame`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "codec-push", not(feature = "codec-frame")))]
@@ -2521,12 +2618,32 @@ compile_error!("feature `dissect` requires `codec-response`, which this build le
 compile_error!("feature `dissect` requires `codec-response-final`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "dissect-serde", not(feature = "dissect")))]
 compile_error!("feature `dissect-serde` requires `dissect`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "egress-qos-overwrite", not(feature = "codec-push")))]
+compile_error!("feature `egress-qos-overwrite` requires `codec-push`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "egress-qos-overwrite", not(feature = "pubsub-qos")))]
+compile_error!("feature `egress-qos-overwrite` requires `pubsub-qos`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "egress-qos-overwrite", not(feature = "reply-egress-gate")))]
+compile_error!("feature `egress-qos-overwrite` requires `reply-egress-gate`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "egress-qos-overwrite", not(feature = "storage-profile")))]
+compile_error!("feature `egress-qos-overwrite` requires `storage-profile`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "ext-listeners", not(feature = "alloc")))]
+compile_error!("feature `ext-listeners` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "ext-listeners-reentrant", not(feature = "ext-listeners")))]
+compile_error!("feature `ext-listeners-reentrant` requires `ext-listeners`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "ext-pubsub-group-membership", not(feature = "alloc")))]
 compile_error!("feature `ext-pubsub-group-membership` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "ext-pubsub-group-membership", not(feature = "wire-bincode")))]
 compile_error!("feature `ext-pubsub-group-membership` requires `wire-bincode`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "ext-pubsub-serde-codec", not(feature = "alloc")))]
 compile_error!("feature `ext-pubsub-serde-codec` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "growing-chains", not(feature = "alloc")))]
+compile_error!("feature `growing-chains` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "growing-chains", not(feature = "reassembly")))]
+compile_error!("feature `growing-chains` requires `reassembly`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "held-slab", not(feature = "alloc")))]
+compile_error!("feature `held-slab` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "held-tick", not(feature = "alloc")))]
+compile_error!("feature `held-tick` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "interest-future", not(feature = "interest-answer")))]
 compile_error!("feature `interest-future` requires `interest-answer`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "link-admission", not(feature = "alloc")))]
@@ -2535,6 +2652,8 @@ compile_error!("feature `link-admission` requires `alloc`, which this build leav
 compile_error!("feature `link-settings` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "link-settings", not(feature = "codec-open-body")))]
 compile_error!("feature `link-settings` requires `codec-open-body`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "listener-sets", not(feature = "alloc")))]
+compile_error!("feature `listener-sets` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "liveliness-get", not(feature = "codec-declare")))]
 compile_error!("feature `liveliness-get` requires `codec-declare`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "liveliness-get", not(feature = "rx-control")))]
@@ -2561,6 +2680,12 @@ compile_error!("feature `multicast-declarations` requires `session-multicast`, w
 compile_error!("feature `multicast-ingress-gate` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "multicast-ingress-gate", not(feature = "session-multicast")))]
 compile_error!("feature `multicast-ingress-gate` requires `session-multicast`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "paced-window", not(feature = "alloc")))]
+compile_error!("feature `paced-window` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "paced-window", not(feature = "session-unicast")))]
+compile_error!("feature `paced-window` requires `session-unicast`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "paced-window", not(feature = "transport-batching")))]
+compile_error!("feature `paced-window` requires `transport-batching`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "peer-row-pools", not(feature = "storage-profile")))]
 compile_error!("feature `peer-row-pools` requires `storage-profile`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "pubsub-attachment", not(feature = "attachment-bytes")))]
@@ -2597,6 +2722,8 @@ compile_error!("feature `query-timeout` requires `query-get`, which this build l
 compile_error!("feature `reassembly` requires `codec-frame`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "reply-egress-gate", not(feature = "alloc")))]
 compile_error!("feature `reply-egress-gate` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "retry-schedule", not(feature = "session-unicast")))]
+compile_error!("feature `retry-schedule` requires `session-unicast`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "routing-namespace", not(feature = "alloc")))]
 compile_error!("feature `routing-namespace` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "routing-namespace", not(feature = "keyexpr-prefix")))]
@@ -2661,6 +2788,8 @@ compile_error!("feature `south-subregions` requires `alloc`, which this build le
 compile_error!("feature `south-subregions` requires `handshake-regions`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "switchboard", not(feature = "codec-push")))]
 compile_error!("feature `switchboard` requires `codec-push`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "transport-closed-whole", not(feature = "face-departures")))]
+compile_error!("feature `transport-closed-whole` requires `face-departures`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "transport-compose", not(feature = "alloc")))]
 compile_error!("feature `transport-compose` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "transport-compose", not(feature = "codec-close")))]

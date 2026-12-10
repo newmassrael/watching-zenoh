@@ -64,6 +64,11 @@ targets = [
     # The x86 Windows package of the pico C ABI library (scripts/lib/pico_windows_package.py
     # --arch x86), built beside the x64 one by the Platform workflow's Windows package job.
     "i686-pc-windows-msvc",
+    # The x64 one, the width the push run's DLL job builds, here so a host of another system
+    # type-checks it (pico_windows_package.py --type-check --arch x64): the code a cfg of
+    # x86_64 holds (the C runtime's labels, the system's structures of that width) is
+    # compiled for no other target.
+    "x86_64-pc-windows-msvc",
     # The same library and the crates it links, built and tested at 32 bits on a 64-bit Linux
     # host (Layer C1p32), so a width defect is caught before a Windows runner sees it.
     "i686-unknown-linux-gnu",

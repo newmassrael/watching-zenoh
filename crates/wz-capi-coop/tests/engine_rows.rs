@@ -18,9 +18,8 @@ use wz_capi_coop::arena::{
     admitted_faces, admitted_handshakes, ArenaMemory, ArenaRegion, HeldPlaces, OpenRegion,
     OpenStorage, PlanFrom, PlanShape,
 };
-use wz_capi_coop::{CoopConfig, CoopEngine, EngineHold, OpenError, OpenKeyIds, RowClaim};
-use wz_runtime_posix::stream::PosixTcpDial;
-use wz_runtime_posix::{PosixClock, PosixEntropy};
+use wz_capi_coop::{CoopConfig, EngineHold, OpenError, OpenKeyIds, RowClaim, Session};
+use wz_runtime_posix::host;
 use wz_session_core::caps;
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::policy::SessionPolicy;
@@ -32,8 +31,8 @@ const LOOPBACK: [u8; 4] = [127, 0, 0, 1];
 
 /// The host's links, counted as the engine's sessions count the parts of a link, read as the one
 /// type the engine composes of them and waited for by their owner, as the engine opens over them.
-type PosixLinks = <wz_runtime_posix::links::PosixLinks<wz_capi_coop::LinkCount> as wz_capi_coop::ComposedLinks>::Closed;
-type Engine = CoopEngine<PosixLinks, PosixClock>;
+type HostLinks = <host::Links<wz_capi_coop::LinkCount> as wz_capi_coop::ComposedLinks>::Closed;
+type Engine = Session<HostLinks, host::Clock>;
 
 /// The arenas the allocator gave and was not given back.
 static OUT: AtomicUsize = AtomicUsize::new(0);
@@ -76,6 +75,7 @@ fn config() -> CoopConfig {
         timeouts: SessionTimeouts::spec_defaults(),
         open_timeout_ms: 100,
         redial_ms: None,
+        dial_from: wz_capi_coop::DialFrom::Listed,
         idle_wait_ms: 10,
         listen: Vec::new(),
         accept_pending: admitted_handshakes(&limits).expect("the build admits its own value"),
@@ -84,8 +84,26 @@ fn config() -> CoopConfig {
         clock_moves: None,
         node_clock: None,
         limits,
+        process_rows: wz_session_core::process_limits::ProcessRows::BUILD,
         initial_interest: false,
         reply_keys: Default::default(),
+        wire_dialect: Default::default(),
+        liveliness_to_self: None,
+        namespace: None,
+        gossip: None,
+        node: None,
+        transport_mode: None,
+        compression: None,
+        usrpwd: None,
+        lease_beside_read: None,
+        pubkey: None,
+        handshake_offer: None,
+        max_links: None,
+        traffic_policy: None,
+        shared_memory: None,
+        scout_answer: None,
+        sample_judge: None,
+        stats: None,
     }
 }
 
@@ -115,12 +133,12 @@ fn open_in(memory: &'static dyn ArenaMemory) -> Result<EngineHold<Engine>, OpenE
         Engine::open_region(rows, HeldPlaces::NONE).expect("the engine's places lay out"),
     ));
     Engine::open_made_in(
-        wz_runtime_posix::links::PosixLinks::new(LOOPBACK, PosixTcpDial)
+        host::Links::new(LOOPBACK, host::TcpDial::DEFAULT)
             .counted_by::<wz_capi_coop::LinkCount>()
             .waited_by_owner()
             .closed(),
-        PosixClock,
-        PosixEntropy,
+        host::Clock,
+        host::Entropy,
         || config,
         SessionPolicy::defaults(),
         OpenKeyIds::none(),
@@ -186,7 +204,7 @@ fn an_open_past_the_builds_rows_is_refused_only_where_the_storage_policy_is_fixe
 /// On the heap policy a table held to no count takes a row of the heap for an open whose row was
 /// kept, so only a count shows the row kept. Turned red by a claim let go of unfilled that leaves
 /// its row claimed (`let_go_unfilled` in the drop of `RowClaim`), or an engine whose drop leaves
-/// it in its row (`self.reach.clear()` in the drop of `CoopEngine`).
+/// it in its row (`self.reach.clear()` in the drop of `Session`).
 fn a_refused_open_gives_its_row_back_on_either_policy() {
     assert_eq!(RowClaim::hold_to(1), Ok(()), "no row is held or claimed");
     assert!(

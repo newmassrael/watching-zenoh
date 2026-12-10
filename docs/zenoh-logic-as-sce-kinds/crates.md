@@ -37,12 +37,15 @@ The `Where` column holds the slices that read the crate (`S1, S2`), or
 | `wz-capi-replay` | excluded: analyzer | The C ABI of capture replay; follows `wz-replay`. |
 | `wz-capture` | excluded: analyzer | The analyzer (pcap reading, dissection, flow verdicts); its place in the migration is the open point of section 8. |
 | `wz-cdylib-build` | excluded: build | Build-script helper that links the C ABI libraries. |
+| `wz-cdylib-runtime` | S7 | |
 | `wz-codecs` | S9 | |
 | `wz-command-seal` | S6 | |
 | `wz-codecs-test-support` | excluded: test | Helpers for the generated codecs' tests. |
 | `wz-codegen-build` | excluded: build | The build-script door that spawns `sce-codegen`; it produces the generated code and holds none of the protocol. |
 | `wz-conformance-build` | excluded: build | Builds the conformance proformas into the test suite. |
 | `wz-conformance-suite` | excluded: test | The conformance requirements and proformas, read and held to their formats. |
+| `wz-dgram-dest` | S9 | |
+| `wz-driver-tokio` | S7 | |
 | `wz-e2e-admin-probe` | excluded: test | An end-to-end test binary. |
 | `wz-e2e-declare-observer` | excluded: test | An end-to-end test binary. |
 | `wz-e2e-harness` | excluded: test | Scaffolding shared by the end-to-end test binaries. |
@@ -59,26 +62,33 @@ The `Where` column holds the slices that read the crate (`S1, S2`), or
 | `wz-fuzz` | excluded: test | Fuzz targets over the C ABI and over the network ingress, with the packages of its own workspace (`coop-engine`, `ingress-common`, `pico-ext`, `session-heap`, `session-slot`): harnesses that drive the doors and the decoders, no logic of their own. |
 | `wz-heap` | S9 | |
 | `wz-host-interop-tests` | excluded: test | Router interop tests for macOS and Windows hosts. |
+| `wz-host-file` | S9 | |
 | `wz-host-net` | S9 | |
 | `wz-host-sync` | S9 | |
+| `wz-host-test-support` | excluded: test | The host's free ports and TLS fixtures for the tests of either engine; names no engine and pulls in no tokio. |
 | `wz-integration-tests` | excluded: test | The merged integration test binaries. |
+| `wz-keyexpr-match` | S2, S6 | |
 | `wz-link-cause` | S9 | |
 | `wz-link-lwip` | S9 | |
+| `wz-link-quic` | S9 | |
 | `wz-mcu-clock` | S9 | |
 | `wz-mcu-multicast-e2e` | S9 | |
 | `wz-mcu-session-acceptor` | S9 | |
 | `wz-mcu-stack` | excluded: measurement | Paints and reads back the stack of the bare-metal deploy binaries; a measurement, not protocol. |
 | `wz-mesh-client` | S10 | |
 | `wz-msvc-runtime` | excluded: binding | The C runtime symbols an MSVC-target library without `std` links in place of Visual Studio's (the memory functions, the stack probe, the DLL entry, x86's 64-bit helpers): the platform's floor under the pico C library, no protocol runs through it. |
-| `wz-node-time` | S9 | |
+| `wz-node-time` | S7, S9 | |
 | `wz-oa-tc6` | S9 | |
+| `wz-open-plan` | S4, S5, S7, S10 | |
 | `wz-packet-fixtures` | excluded: test | Checksum arithmetic for hand-laid test packets. |
 | `wz-packet-socket` | S9 | |
 | `wz-platform` | S7 | |
 | `wz-plugin-abi` | S10 | |
 | `wz-plugin-example` | excluded: example | An example plugin of the plugin ABI. |
+| `wz-quic` | S9 | |
 | `wz-replay` | excluded: analyzer | Capture replay; its place in the migration follows `wz-capture`. |
 | `wz-rest` | S10 | |
+| `wz-router-core` | S4, S5, S10 | |
 | `wz-routing-graph` | S4 | |
 | `wz-runtime-coop` | S5, S7, S10, S12 | |
 | `wz-runtime-core` | S9 | |
@@ -88,20 +98,26 @@ The `Where` column holds the slices that read the crate (`S1, S2`), or
 | `wz-runtime-tokio-multicast-tests` | excluded: test | Multicast tests of the tokio runtime. |
 | `wz-runtime-tokio-test-support` | excluded: test | Helpers for the tokio runtime's tests. |
 | `wz-runtime-zephyr` | S9 | |
-| `wz-session-core` | S1, S2, S3, S10, S11, S12 | |
+| `wz-session-control` | S7 | |
+| `wz-session-core` | S1, S2, S3, S6, S7, S10, S11, S12 | |
 | `wz-session-core-test-support` | excluded: test | Helpers for the session core's tests. |
 | `wz-session-lwip` | S9 | |
 | `wz-session-mcu` | S5, S10 | |
 | `wz-session-wire-fixtures` | excluded: test | Wire fixtures for the session tests. |
+| `wz-shm-host` | S5 | |
 | `wz-spi-scb` | S9 | |
 | `wz-statechart-bridge` | S9 | |
 | `wz-storage` | S6 | |
+| `wz-storage-filesystem` | S5 | |
+| `wz-storage-host` | S6 | |
+| `wz-storage-volumes` | S5 | |
 | `wz-switchboard-codegen` | S10 | |
 | `wz-switchboard-example` | excluded: example | An example of the switchboard. |
 | `wz-switchboard-schema` | S10 | |
 | `wz-tls-mbedtls` | S9 | |
 | `wz-tls-pem` | S9 | |
 | `wz-tls-record` | S9 | |
+| `wz-tls-rustls` | S9 | |
 | `wz-volume-abi` | S10 | |
 | `wz-volume-example` | excluded: example | An example storage volume of the volume ABI. |
 | `wz-workload` | S10 | |
@@ -111,6 +127,7 @@ The `Where` column holds the slices that read the crate (`S1, S2`), or
 | `wz-zenoh-collections` | S6 | |
 | `wz-zenoh-config` | S6 | |
 | `wz-zenoh-core` | S6 | |
+| `wz-zenoh-ext` | S6 | |
 | `wz-zenoh-keyexpr` | S6 | |
 | `wz-zenoh-macros` | S6 | |
 | `wz-zenoh-protocol` | S6 | |

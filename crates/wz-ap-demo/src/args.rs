@@ -510,6 +510,64 @@ pub(crate) fn parse_gateway_south(
     }
 }
 
+/// `--max-links <N>`, the links to one peer the node aggregates (`transport/unicast/max_links`,
+/// which a document's key expands to). A malformed or zero value warns and falls back to one link,
+/// as it always has; a count past the links a face of this build holds is refused, as an open of a
+/// document is refused for it, since a face's snapshot would leave out links the node holds.
+#[cfg(feature = "transport-multilink")]
+pub(crate) fn parse_max_links(
+    args: &[String],
+) -> Result<usize, wz::runtime_tokio::face_links::LinksPastFace> {
+    let max_links = parse_pair(args, "--max-links")
+        .map(|s| match s.trim().parse::<usize>() {
+            Ok(n) if n >= 1 => n,
+            Ok(_) => {
+                eprintln!("wz-ap-demo: --max-links must be >= 1; using 1 (single-link)");
+                1
+            }
+            Err(_) => {
+                eprintln!("wz-ap-demo: --max-links '{s}' is not a number; using 1 (single-link)");
+                1
+            }
+        })
+        .unwrap_or(1);
+    wz::runtime_tokio::face_links::admit_max_links(max_links)
+}
+
+#[cfg(all(test, feature = "transport-multilink"))]
+mod max_links_tests {
+    use super::parse_max_links;
+    use wz::runtime_tokio::face_links::{admit_max_links, LinksPastFace};
+
+    fn argv(words: &[&str]) -> Vec<String> {
+        words.iter().map(|w| (*w).to_owned()).collect()
+    }
+
+    /// One link with no flag or a malformed one, the stated count within the face, and a count
+    /// one past the links a face of the build holds refused with the open plan's judgement. Red
+    /// when the flag is read past the face, or a malformed value stops falling back to one.
+    #[test]
+    fn max_links_past_the_links_a_face_holds_is_refused() {
+        assert_eq!(parse_max_links(&argv(&[])), Ok(1));
+        assert_eq!(parse_max_links(&argv(&["--max-links", "x"])), Ok(1));
+        assert_eq!(parse_max_links(&argv(&["--max-links", "0"])), Ok(1));
+        let held = match admit_max_links(usize::MAX) {
+            Err(LinksPastFace { held, .. }) => held,
+            Ok(_) => unreachable!("no face holds usize::MAX links"),
+        };
+        let at = held.to_string();
+        assert_eq!(parse_max_links(&argv(&["--max-links", &at])), Ok(held));
+        let past = (held + 1).to_string();
+        assert_eq!(
+            parse_max_links(&argv(&["--max-links", &past])),
+            Err(LinksPastFace {
+                stated: held + 1,
+                held
+            })
+        );
+    }
+}
+
 /// R2758 — `--max-sessions <N>`, read the same way by every run-mode.
 ///
 /// A FREE FUNCTION rather than a local in one branch, because two run-modes
@@ -811,7 +869,14 @@ pub(crate) struct SessionAdminSpec {
 /// One answer for the expansion, which withholds the admin keys from such a
 /// run, and for `main`, which refuses the typed flag: a stock config the
 /// expansion hands over must never be one this binary exits(2) on.
-pub(crate) fn single_session_admin_refusal(flag: &str) -> Option<&'static str> {
+///
+/// On the cooperative engine (`coop`) every single-session run hosts it: the
+/// zenoh crate's session declares the admin space its configuration enables, a
+/// listening peer's as a client's, with the locators the session holds.
+pub(crate) fn single_session_admin_refusal(flag: &str, coop: bool) -> Option<&'static str> {
+    if coop {
+        return None;
+    }
     match flag {
         "--listen" => Some("an adminspace host (the one-shot acceptor serves none; --peer does)"),
         "--connect" | "--scout" if !cfg!(feature = "adminspace-core") => Some(
@@ -836,14 +901,15 @@ enum DaemonAdminHost {
     Nowhere(&'static str),
 }
 
-/// The admin host of the run-mode `run_flag`, typed or selected by the file;
-/// `None` is a document that selects no run-mode.
+/// The admin host of the run-mode `run_flag`, typed or selected by the file, on
+/// the cooperative engine where `coop`; `None` is a document that selects no
+/// run-mode.
 ///
 /// The single-session runs answer through `single_session_admin_refusal`, the
 /// same answer `main` refuses a typed `--config-queryable` by, so the flag this
 /// hands over is never one the binary exits(2) on.
 #[cfg(feature = "zenoh-config")]
-fn daemon_admin_host(run_flag: Option<&str>) -> DaemonAdminHost {
+fn daemon_admin_host(run_flag: Option<&str>, coop: bool) -> DaemonAdminHost {
     match run_flag {
         Some("--router-hat") => {
             if cfg!(feature = "adminspace-router-linkstate") {
@@ -857,7 +923,7 @@ fn daemon_admin_host(run_flag: Option<&str>) -> DaemonAdminHost {
         }
         Some("--storage-host") => DaemonAdminHost::Always,
         Some("--peer") | Some("--client-node") => DaemonAdminHost::OnTheFlag,
-        Some(flag) => single_session_admin_refusal(flag)
+        Some(flag) => single_session_admin_refusal(flag, coop)
             .map_or(DaemonAdminHost::OnTheFlag, DaemonAdminHost::Nowhere),
         None => DaemonAdminHost::Nowhere("an adminspace host (this document selects no run-mode)"),
     }
@@ -867,16 +933,17 @@ fn daemon_admin_host(run_flag: Option<&str>) -> DaemonAdminHost {
 /// `Nowhere` for one that enables none: whether there is an admin space to host
 /// is the configuration's answer, not the run-mode's.
 #[cfg(feature = "zenoh-config")]
-fn admin_host_of(enables: bool, run_flag: Option<&str>) -> DaemonAdminHost {
+fn admin_host_of(enables: bool, run_flag: Option<&str>, coop: bool) -> DaemonAdminHost {
     if enables {
-        daemon_admin_host(run_flag)
+        daemon_admin_host(run_flag, coop)
     } else {
         DaemonAdminHost::Nowhere("an adminspace (this configuration enables none)")
     }
 }
 
 /// §5.23 `adminspace-core` — the admin space the single-session run `flag`
-/// hosts, read off `args`: `None` without `--config-queryable`.
+/// hosts, on the cooperative engine where `coop`, read off `args`: `None`
+/// without `--config-queryable`.
 ///
 /// Without it the permit flags and `--metadata` are inert, as they are on a
 /// `--peer` that hosts none: a stock config whose block names a permit and not
@@ -889,12 +956,13 @@ pub(crate) fn session_admin_spec(
     args: &[String],
     flag: &str,
     metadata: Option<wz::runtime_tokio::json5::Json5Value>,
+    coop: bool,
 ) -> Result<Option<SessionAdminSpec>, String> {
     let typed = |name: &str| args.iter().any(|a| a == name);
     if !typed("--config-queryable") {
         return Ok(None);
     }
-    if let Some(missing) = single_session_admin_refusal(flag) {
+    if let Some(missing) = single_session_admin_refusal(flag, coop) {
         return Err(format!("--config-queryable on {flag} needs {missing}"));
     }
     Ok(Some(SessionAdminSpec {
@@ -2743,7 +2811,11 @@ pub(crate) fn expand_stock_zenoh_config_for_build(
     let run_flag = typed_role
         .map(|(flag, _)| flag)
         .or(selected.as_ref().map(|s| s.flag));
-    let admin_host = admin_host_of(cfg.adminspace.is_some(), run_flag);
+    let admin_host = admin_host_of(
+        cfg.adminspace.is_some(),
+        run_flag,
+        cfg!(feature = "engine-coop") && exp.typed("--coop-engine"),
+    );
     // §5.23 `adminspace-core` — `metadata`, onto `--metadata <value>`: the whole
     // value as JSON5 text, taken VERBATIM like `--plugins`, so nothing is
     // approximated. Every run-mode that hosts an adminspace takes it; the value
@@ -5212,7 +5284,7 @@ mod stock_config_tests {
                     ex.effects
                 );
             }
-            let spec = session_admin_spec(&ex.argv, "--connect", None)
+            let spec = session_admin_spec(&ex.argv, "--connect", None, false)
                 .expect("main accepts what the expansion hands over")
                 .expect("and hosts the admin space");
             assert!(spec.read && spec.write, "{spec:?}");
@@ -5221,7 +5293,7 @@ mod stock_config_tests {
                 assert!(!carried(flag), "{flag} reached a client that hosts none");
             }
             let withheld = KeyEffect::WithheldFromThisRun(
-                single_session_admin_refusal("--connect").expect("this build hosts none"),
+                single_session_admin_refusal("--connect", false).expect("this build hosts none"),
             );
             for key in [
                 "adminspace/enabled",
@@ -5249,10 +5321,35 @@ mod stock_config_tests {
         assert_eq!(
             ex.effect("adminspace/enabled"),
             Some(KeyEffect::WithheldFromThisRun(
-                single_session_admin_refusal("--listen").expect("the acceptor hosts none")
+                single_session_admin_refusal("--listen", false).expect("the acceptor hosts none")
             )),
             "{:?}",
             ex.effects
+        );
+    }
+
+    /// With `--coop-engine` an acceptor's admin keys reach the node: the
+    /// cooperative run hosts the admin space on `--listen` too. Turned red by an
+    /// expansion that does not read the engine.
+    #[cfg(feature = "engine-coop")]
+    #[test]
+    fn a_coop_acceptor_run_gains_the_admin_flag() {
+        let doc = r#"{ mode: "peer", adminspace: { enabled: true } }"#;
+        let ex = expand(
+            &[
+                "--config",
+                "z.json5",
+                "--listen",
+                "tcp/127.0.0.1:0",
+                "--coop-engine",
+            ],
+            doc,
+        )
+        .expect("a valid file");
+        assert!(
+            ex.added.iter().any(|a| a == "--config-queryable"),
+            "{:?}",
+            ex.added
         );
     }
 
@@ -5480,21 +5577,21 @@ mod stock_config_tests {
     #[test]
     fn each_run_mode_states_how_it_hosts_the_daemon_admin_space() {
         assert_eq!(
-            daemon_admin_host(Some("--peer")),
+            daemon_admin_host(Some("--peer"), false),
             DaemonAdminHost::OnTheFlag
         );
         assert_eq!(
-            daemon_admin_host(Some("--client-node")),
+            daemon_admin_host(Some("--client-node"), false),
             DaemonAdminHost::OnTheFlag
         );
         assert_eq!(
-            daemon_admin_host(Some("--storage-host")),
+            daemon_admin_host(Some("--storage-host"), false),
             DaemonAdminHost::Always
         );
         assert_eq!(
-            daemon_admin_host(Some("--listen")),
+            daemon_admin_host(Some("--listen"), false),
             DaemonAdminHost::Nowhere(
-                single_session_admin_refusal("--listen").expect("the acceptor hosts none")
+                single_session_admin_refusal("--listen", false).expect("the acceptor hosts none")
             )
         );
         for flag in ["--connect", "--scout"] {
@@ -5502,12 +5599,19 @@ mod stock_config_tests {
                 DaemonAdminHost::OnTheFlag
             } else {
                 DaemonAdminHost::Nowhere(
-                    single_session_admin_refusal(flag).expect("this build hosts none"),
+                    single_session_admin_refusal(flag, false).expect("this build hosts none"),
                 )
             };
-            assert_eq!(daemon_admin_host(Some(flag)), want, "{flag}");
+            assert_eq!(daemon_admin_host(Some(flag), false), want, "{flag}");
         }
-        let router = daemon_admin_host(Some("--router-hat"));
+        for flag in ["--listen", "--connect", "--scout"] {
+            assert_eq!(
+                daemon_admin_host(Some(flag), true),
+                DaemonAdminHost::OnTheFlag,
+                "{flag} on the cooperative engine"
+            );
+        }
+        let router = daemon_admin_host(Some("--router-hat"), false);
         if cfg!(feature = "adminspace-router-linkstate") {
             assert_eq!(router, DaemonAdminHost::Always);
         } else {
@@ -5517,7 +5621,7 @@ mod stock_config_tests {
             );
         }
         assert!(matches!(
-            daemon_admin_host(None),
+            daemon_admin_host(None, false),
             DaemonAdminHost::Nowhere(_)
         ));
         // A configuration that enables no admin space has none to host in any
@@ -5529,10 +5633,14 @@ mod stock_config_tests {
             None,
         ] {
             assert!(
-                matches!(admin_host_of(false, run), DaemonAdminHost::Nowhere(m) if m.contains("enables none")),
+                matches!(admin_host_of(false, run, false), DaemonAdminHost::Nowhere(m) if m.contains("enables none")),
                 "{run:?}"
             );
-            assert_eq!(admin_host_of(true, run), daemon_admin_host(run), "{run:?}");
+            assert_eq!(
+                admin_host_of(true, run, false),
+                daemon_admin_host(run, false),
+                "{run:?}"
+            );
         }
     }
 
@@ -11398,6 +11506,12 @@ impl NodeTimestamping {
         self.drop_future.unwrap_or(false)
     }
 
+    /// The operator's answer for the role this node plays, `None` when they gave none.
+    #[cfg(feature = "engine-coop")]
+    pub(crate) fn stated(self) -> Option<bool> {
+        self.stated
+    }
+
     /// The `timestamping.enabled` map a node of role `whatami` should run with.
     ///
     /// Silence yields zenoh's shipped map verbatim; a stated value overrides
@@ -12855,7 +12969,10 @@ mod session_admin_tests {
                 "--config-write-permit",
             ]),
         ] {
-            assert_eq!(session_admin_spec(&args, "--connect", None), Ok(None));
+            assert_eq!(
+                session_admin_spec(&args, "--connect", None, false),
+                Ok(None)
+            );
         }
     }
 
@@ -12872,7 +12989,7 @@ mod session_admin_tests {
                 "--no-admin-read",
                 "--config-write-permit",
             ]);
-            let got = session_admin_spec(&args, flag, Some(metadata.clone()));
+            let got = session_admin_spec(&args, flag, Some(metadata.clone()), false);
             if cfg!(feature = "adminspace-core") {
                 assert_eq!(
                     got,
@@ -12896,7 +13013,7 @@ mod session_admin_tests {
     fn the_permits_default_to_upstreams() {
         let args = argv(&["--connect", "tcp/r:7447", "--config-queryable"]);
         assert_eq!(
-            session_admin_spec(&args, "--connect", None),
+            session_admin_spec(&args, "--connect", None, false),
             Ok(Some(SessionAdminSpec {
                 read: true,
                 write: false,
@@ -12910,8 +13027,33 @@ mod session_admin_tests {
     #[test]
     fn the_one_shot_acceptor_hosts_none() {
         let args = argv(&["--listen", "tcp/127.0.0.1:0", "--config-queryable"]);
-        let refused = session_admin_spec(&args, "--listen", None).expect_err("refused");
+        let refused = session_admin_spec(&args, "--listen", None, false).expect_err("refused");
         assert!(refused.contains("--peer"), "{refused}");
+    }
+
+    /// On the cooperative engine every single-session run hosts its admin space,
+    /// the listener's too, in every build: the zenoh crate's session declares it.
+    /// Turned red by a refusal that does not read the engine.
+    #[test]
+    fn on_the_cooperative_engine_every_single_session_run_hosts() {
+        for flag in ["--listen", "--connect", "--scout"] {
+            assert_eq!(single_session_admin_refusal(flag, true), None, "{flag}");
+            let args = argv(&[
+                flag,
+                "tcp/127.0.0.1:0",
+                "--config-queryable",
+                "--config-write-permit",
+            ]);
+            assert_eq!(
+                session_admin_spec(&args, flag, None, true),
+                Ok(Some(SessionAdminSpec {
+                    read: true,
+                    write: true,
+                    metadata: None,
+                })),
+                "{flag}"
+            );
+        }
     }
 
     /// The mesh run-modes host their admin space in their own arms, so this
@@ -12919,7 +13061,7 @@ mod session_admin_tests {
     #[test]
     fn the_mesh_run_modes_are_not_refused_here() {
         for flag in ["--peer", "--router-hat", "--storage-host"] {
-            assert_eq!(single_session_admin_refusal(flag), None, "{flag}");
+            assert_eq!(single_session_admin_refusal(flag, false), None, "{flag}");
         }
     }
 }

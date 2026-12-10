@@ -142,7 +142,7 @@ impl Config {
     }
 }
 
-#[cfg(feature = "engine-tokio")]
+#[cfg(wz_engine)]
 impl Config {
     /// The policies an open of the configuration runs under: the build defaults, then the profile
     /// the open's caller names or else the one the `zext` member names, then the member's
@@ -206,10 +206,75 @@ impl Config {
     }
 }
 
+/// The door of a test's own handshake offer, which upstream's tests state through a transport
+/// manager's builder (`io/zenoh-transport/src/manager.rs` @
+/// `pub fn resolution(mut self, resolution: Resolution) -> Self {`) and no configuration key.
+#[cfg(all(feature = "internal", feature = "engine-coop"))]
+impl Config {
+    /// Have each link of the session opened with this configuration announce `offer`'s levels on
+    /// its Init in place of the session's own. A second offer replaces the first; the default
+    /// offer states nothing and leaves every Init as it is without one.
+    #[zenoh_macros::internal]
+    pub fn state_handshake_offer(
+        &mut self,
+        offer: wz_session_core::handshake_axes::HandshakeOffer,
+    ) {
+        self.1.handshake_offer = offer;
+    }
+
+    /// The offer [`Self::state_handshake_offer`] stated, the default one where none was.
+    pub(crate) fn handshake_offer(&self) -> wz_session_core::handshake_axes::HandshakeOffer {
+        self.1.handshake_offer
+    }
+}
+
+/// The door of the transport a program supplies in place of the system's sockets
+/// (`app-transport`), which no configuration key states: a transport is a value of the program's,
+/// not text.
+#[cfg(feature = "app-transport")]
+impl Config {
+    /// Have every link of the session opened with this configuration opened over `transport`,
+    /// in place of the system's sockets. A second transport replaces the first. The open refuses
+    /// what the transport cannot carry by name: a scout, whose search asks on the system's
+    /// sockets, and a locator that names no stream. A session opened for a driver
+    /// (`OpenBuilder::for_driver`, `program-driver`) over it returns
+    /// from its open once its first dial is begun, and its driver's turns complete the handshake,
+    /// as the program's stack moves only while the program runs. A build that runs the tokio
+    /// engine refuses the open by name.
+    pub fn set_transport(&mut self, transport: crate::api::program_transport::ProgramTransport) {
+        self.1.transport = Some(transport);
+    }
+
+    /// The transport [`Self::set_transport`] stated, if any.
+    pub(crate) fn transport(&self) -> Option<&crate::api::program_transport::ProgramTransport> {
+        self.1.transport.as_ref()
+    }
+}
+
+/// The door of the time a program supplies in place of the system's clock (`time-base`), which
+/// no configuration key states: a time base is a value of the program's, not text.
+#[cfg(feature = "time-base")]
+impl Config {
+    /// Have every timer of the session opened with this configuration read `time_base` in place
+    /// of the system's clock: its lease, its batching window, its router's tick and the deadlines
+    /// of its opens and its gets. A second time base replaces the first. A session opened on it
+    /// waits for the program's word that its time moved on (`TimeBase::advanced`), so a program
+    /// that never moves it holds every timer of the session still. A build that runs the tokio
+    /// engine refuses the open by name.
+    pub fn set_time_base(&mut self, time_base: crate::api::time_base::TimeBase) {
+        self.1.time_base = Some(time_base);
+    }
+
+    /// The time base [`Self::set_time_base`] stated, if any.
+    pub(crate) fn time_base(&self) -> Option<&crate::api::time_base::TimeBase> {
+        self.1.time_base.as_ref()
+    }
+}
+
 /// The upstream implementation this API stands in for: a session it opens starts from that
 /// implementation's own behaviour where the build and the configuration state nothing
 /// (`SessionPolicy::of_original`), so a plain build runs as zenoh does.
-#[cfg(feature = "engine-tokio")]
+#[cfg(wz_engine)]
 pub(crate) const STANDS_IN_FOR: wz_session_core::policy::Original =
     wz_session_core::policy::Original::Zenoh;
 
@@ -289,8 +354,17 @@ pub(crate) struct ExtStatements {
     /// The profile the open's caller names.
     profile: Option<String>,
     /// The policies the open's caller states, by the build's table.
-    #[cfg(feature = "engine-tokio")]
+    #[cfg(wz_engine)]
     policies: wz_session_core::policy_document::PolicySet,
+    /// The levels the open's caller has each link's InitSyn announce in place of the session's.
+    #[cfg(all(feature = "internal", feature = "engine-coop"))]
+    handshake_offer: wz_session_core::handshake_axes::HandshakeOffer,
+    /// The transport the open's caller has every link of the session opened over.
+    #[cfg(feature = "app-transport")]
+    transport: Option<crate::api::program_transport::ProgramTransport>,
+    /// The time the open's caller has every timer of the session read.
+    #[cfg(feature = "time-base")]
+    time_base: Option<crate::api::time_base::TimeBase>,
 }
 
 impl ExtStatements {
@@ -353,7 +427,7 @@ impl ExtStatements {
 
     /// Each `zext` member, gathered in its order as the members of a document of its own, which is
     /// what the reader of the member reads.
-    #[cfg(feature = "engine-tokio")]
+    #[cfg(wz_engine)]
     fn tree(&self) -> wz_session_core::json5::Json5Value {
         wz_session_core::json5::Json5Value::Object(
             self.member
@@ -374,7 +448,7 @@ impl ExtStatements {
 
     /// The member over the snapshot a session of this API opens from, zenoh's own behaviour
     /// where the build states none ([`STANDS_IN_FOR`]), then the open's own layer.
-    #[cfg(feature = "engine-tokio")]
+    #[cfg(wz_engine)]
     fn resolve(&self) -> ZResult<wz_session_core::policy_document::Resolved> {
         use wz_session_core::{
             policy::SessionPolicy,
@@ -443,7 +517,7 @@ pub(crate) enum Stated {
 
 impl Stated {
     /// The same value as the tree wz's own JSON5 reader makes.
-    #[cfg(feature = "engine-tokio")]
+    #[cfg(wz_engine)]
     fn to_json5(&self) -> wz_session_core::json5::Json5Value {
         use wz_session_core::json5::Json5Value;
         match self {
@@ -1000,7 +1074,7 @@ mod tests {
     /// The member's `zext/limits`, read whole or inserted, resolves as the reader of a document
     /// resolves it for a creator that holds a session's limits, for each member of the corpus
     /// every door is held to: the limits it selects, or the refusals it meets, each named.
-    #[cfg(feature = "engine-tokio")]
+    #[cfg(wz_engine)]
     #[test]
     fn the_members_limits_resolve_as_the_corpus_states_for_a_session() {
         use wz_session_core::limit_corpus::{cases, Expected};
@@ -1089,7 +1163,7 @@ mod tests {
     /// The member's `version` and `transport` resolve as on every ABI: the version this build
     /// reads and the system's sockets open, and a transport of the program's, which this API is
     /// never handed, is refused by the resolution. Turned red by a resolution that drops either.
-    #[cfg(feature = "engine-tokio")]
+    #[cfg(wz_engine)]
     #[test]
     fn the_version_and_the_transport_resolve_as_on_every_abi() {
         let config =
@@ -1104,7 +1178,7 @@ mod tests {
     }
 
     /// The member's name is the one the reader every ABI shares reads.
-    #[cfg(feature = "engine-tokio")]
+    #[cfg(wz_engine)]
     #[test]
     fn the_member_name_is_the_shared_readers() {
         use wz_session_core::policy_document;
@@ -1137,7 +1211,7 @@ mod tests {
 
     /// The member resolves as the document's `zext` member does on every ABI, and a refused one
     /// names each refusal.
-    #[cfg(feature = "engine-tokio")]
+    #[cfg(wz_engine)]
     #[test]
     fn the_member_resolves_as_a_document_and_a_refused_one_names_each_refusal() {
         use wz_session_core::{json5::parse, policy::SessionPolicy, policy_document};
@@ -1213,7 +1287,7 @@ mod tests {
 
     /// A build without the capability refuses `zext/key-ids` with the policies of the member, by
     /// name, and opens nothing on it.
-    #[cfg(all(feature = "engine-tokio", not(feature = "shared-key-ids")))]
+    #[cfg(all(wz_engine, not(feature = "shared-key-ids")))]
     #[test]
     fn the_members_key_ids_are_refused_without_the_capability() {
         let config = Config::from_json5(

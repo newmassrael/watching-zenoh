@@ -355,6 +355,40 @@ impl TxSn {
     }
 }
 
+/// The next numbers a transport's sender numbers its frames from, of each conduit it sends on and
+/// each channel: one conduit's two ([`TxSn`], where a sender sends on one conduit), or every
+/// conduit's ([`MulticastTxConduits`]). A number is read before the frame is written and taken
+/// once it is, so a frame refused before then takes none.
+pub trait TxNumbers {
+    /// The number the next frame of `(priority, reliable)` takes, read and not taken.
+    fn next(&self, priority: crate::qos::Priority, reliable: bool) -> Sn;
+    /// Take the number the next frame of `(priority, reliable)` takes: it is the one after.
+    fn mint(&mut self, priority: crate::qos::Priority, reliable: bool) -> Sn;
+    /// Start every conduit and channel at `sn`, the origin the transport states, on the ring.
+    fn start_at(&mut self, sn: Sn);
+}
+
+/// One conduit's numbers: the conduit a sender sends on is its own, so the priority names it and
+/// reads nothing.
+impl TxNumbers for TxSn {
+    fn next(&self, _priority: crate::qos::Priority, reliable: bool) -> Sn {
+        if reliable {
+            self.next_reliable
+        } else {
+            self.next_best_effort
+        }
+    }
+
+    fn mint(&mut self, _priority: crate::qos::Priority, reliable: bool) -> Sn {
+        TxSn::mint(self, reliable)
+    }
+
+    fn start_at(&mut self, sn: Sn) {
+        self.next_reliable = sn & self.mask;
+        self.next_best_effort = sn & self.mask;
+    }
+}
+
 /// R311ke — per-channel unicast RX SN gate state, the zenoh-pico
 /// `_z_transport_peer_unicast_t._sn_rx_reliable` / `_sn_rx_best_effort`
 /// pair (transport/peer.c:212-214 seeds both, unicast/rx.c:100-185 gates
@@ -472,7 +506,7 @@ pub const fn reacts_to_gap(
 /// [`RxSn`] per `Priority` conduit when `transport-qos` compiles (zenoh's
 /// per-(priority,reliability) `TransportPriorityRx`,
 /// `io/zenoh-transport/src/unicast/universal/rx.rs`), else the single R311ke
-/// conduit. The RX mirror of `crate::transport_tx::FrameTxConduits`: the
+/// conduit. The RX mirror of the unicast conduits' numbers (`crate::transport_tx::ConduitTxSn`): the
 /// array SHAPE is compile-time behind the feature (no runtime `is_qos` heap
 /// sizing on an MCU no-alloc build), and a non-QoS session admits only
 /// `conduit[Priority::DEFAULT]` (the send seam forces `priority = Data` when
@@ -509,8 +543,8 @@ impl Default for RxConduits {
 
 impl RxConduits {
     /// The `(priority)` conduit — `conduits[priority]` under `transport-qos`,
-    /// the single conduit otherwise (priority ignored, no cfg-skew — mirrors
-    /// [`crate::transport_tx::FrameTxConduits::select`]).
+    /// the single conduit otherwise (priority ignored, no cfg-skew), as a unicast
+    /// sender's conduit is chosen.
     #[inline]
     fn select_mut(&mut self, _priority: crate::qos::Priority) -> &mut RxSn {
         #[cfg(feature = "transport-qos")]
@@ -794,7 +828,7 @@ impl<W: WordCell> RxConduitWords<W> {
 
 /// R311y227 (transport-qos) — the multicast TX per-priority SN conduits: ONE
 /// [`TxSn`] per `Priority` conduit when `transport-qos` compiles (the multicast
-/// mirror of the unicast `crate::transport_tx::FrameTxConduits` and the RX
+/// mirror of the unicast conduits' `crate::transport_tx::ConduitTxSn` and the RX
 /// [`RxConduits`]), else the single 2-channel [`TxSn`] — the pico-faithful
 /// multicast default (zenoh-pico multicast is ALWAYS non-qos, its JOIN sends
 /// `_is_qos = false`, `src/transport/multicast/transport.c:125`). The array SHAPE
@@ -814,11 +848,9 @@ impl<W: WordCell> RxConduitWords<W> {
 /// `Join.ext_qos`, `commons/zenoh-protocol/src/transport/join.rs`
 /// @ `pub ext_qos: Option<ext::QoSType>`).
 ///
-/// DIVERGENCE from the unicast `crate::transport_tx::FrameTxConduits`: that
-/// mirror is shared through `&` (the runtime's word: atomic where the writer task
-/// and the caller are threads); the multicast drive loop is a SINGLE task
-/// that owns `&mut` its conduits, so a plain non-atomic [`TxSn`] is sufficient
-/// and cheaper (no atomics on the MCU no-alloc profile's hot path).
+/// The unicast conduits' numbers are each held under its conduit's lock; the
+/// multicast drive loop is a SINGLE task that owns `&mut` its conduits, so a
+/// plain [`TxSn`] it holds is sufficient.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MulticastTxConduits {
     #[cfg(feature = "transport-qos")]
@@ -990,6 +1022,25 @@ impl MulticastTxConduits {
     }
 }
 
+impl TxNumbers for MulticastTxConduits {
+    fn next(&self, priority: crate::qos::Priority, reliable: bool) -> Sn {
+        MulticastTxConduits::next(self, priority, reliable)
+    }
+
+    fn mint(&mut self, priority: crate::qos::Priority, reliable: bool) -> Sn {
+        MulticastTxConduits::mint(self, priority, reliable)
+    }
+
+    fn start_at(&mut self, sn: Sn) {
+        for wire in 0..crate::qos::Priority::NUM {
+            let priority = crate::qos::Priority::from_wire(u8::try_from(wire).unwrap_or(u8::MAX));
+            for reliable in [true, false] {
+                self.set_next(priority, reliable, sn);
+            }
+        }
+    }
+}
+
 /// The next numbers a member's JOIN states for one conduit's two channels: a qos JOIN's
 /// extension states one pair for each priority, from which
 /// `RxConduitWords::seed_join_per_priority` seeds the member's gates.
@@ -1002,6 +1053,37 @@ pub struct MulticastRxPair {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One conduit's numbers read and take a frame's number on its channel whatever the priority
+    /// named, and start both channels at the origin on the ring; every conduit's numbers keep each
+    /// conduit's apart. Turned red by a channel the other's mint moves, an origin left unmasked,
+    /// or a start that misses a conduit.
+    #[test]
+    fn a_senders_numbers_are_taken_on_its_channel_and_start_at_the_origin() {
+        use crate::qos::Priority;
+        let mut one = TxSn::new(0x7F);
+        TxNumbers::start_at(&mut one, 0x7F + 6);
+        assert_eq!(TxNumbers::next(&one, Priority::DEFAULT, true), 5);
+        assert_eq!(TxNumbers::mint(&mut one, Priority::RealTime, true), 5);
+        assert_eq!(TxNumbers::next(&one, Priority::Background, true), 6);
+        assert_eq!(
+            TxNumbers::next(&one, Priority::DEFAULT, false),
+            5,
+            "the other channel"
+        );
+
+        let mut every = MulticastTxConduits::new(0x7F);
+        TxNumbers::start_at(&mut every, 9);
+        assert_eq!(TxNumbers::mint(&mut every, Priority::DEFAULT, false), 9);
+        assert_eq!(TxNumbers::next(&every, Priority::DEFAULT, false), 10);
+        #[cfg(feature = "transport-qos")]
+        assert_eq!(
+            TxNumbers::next(&every, Priority::Background, false),
+            9,
+            "another conduit"
+        );
+        assert_eq!(TxNumbers::next(&every, Priority::DEFAULT, true), 9);
+    }
 
     /// The 2-bit wire codes map to the zenoh-pico `_z_sn_max` masks
     /// (utils.c: U8_MAX>>1 / U16_MAX>>2 / U32_MAX>>4 / U64_MAX>>1).

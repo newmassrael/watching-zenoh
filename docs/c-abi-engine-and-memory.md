@@ -35,7 +35,7 @@ Every figure here is a committed reading or a reading a gate prints; an estimate
   redial). The tokio engine also does the work of pico's single-threaded arm on its own schedule,
   where pico does it inside `zp_read` and `zp_spin_once` (same note, section 2).
 - **A failed allocation ends the process.** Both engines take memory from the heap as a session
-  runs. `crates/wz-capi-pico/tests/allocation_faults.rs:78` states it for every build:
+  runs. `crates/wz-capi-pico/tests/allocation_faults.rs:82` states it for every build:
   `MEMORY_TAKEN_AT_OPEN` is false, a failed allocation ends in Rust's allocation-failure handler,
   and every message allocates; the instrument measures and prints, and asserts only what holds of
   every build. pico answers the same failure with `_Z_ERR_SYSTEM_OUT_OF_MEMORY`.
@@ -74,6 +74,13 @@ Every figure here is a committed reading or a reading a gate prints; an estimate
   `crates/wz-capi-pico/src/result.rs`) or, where pico refuses a value, the code pico gives for that
   value; no ABI changes. There is one form of each C ABI: no second, heap-backed form beside the
   no-heap one. The Rust API preset may allocate: its API types are `Vec` and `String`.
+  On a host the reservation is the system's fresh pages (`wz_capi_coop::arena::HostPages`): the
+  open takes the whole arena's address space and every bound in one mapping (on Windows its
+  commit charge too), and a page becomes resident only when the session first writes it. Nothing
+  is allocated after the open; the resident set grows, up to the reservation, as the session uses
+  its rows. On Linux, which overcommits by default, a first write may find no free memory where
+  the reservation did not refuse; Windows charges the commit at the open, so there the open is the
+  whole guarantee (`docs/design/coop-open-memory.md`, section 5).
 - **E4. The host libraries are the MCU build plus an OS layer.** The Linux `.so` and the Windows
   DLL become the same `no_std` build as the MCU images over an OS layer (`wz-runtime-posix`
   already covers Linux and Winsock), so `std` leaves the C libraries. pico's platform exports
@@ -130,6 +137,16 @@ What is lost, stated:
   `MAX_KEYEXPR_BYTES`, a declaration past its table, a sample that finds the delivery lane full,
   a reply past `MAX_PENDING_REPLIES`: each is refused with its code or counted where no call can
   be told. zenoh-pico on a host grows several of these while its allocator gives.
+  This is the contract of the zenoh-pico preset and of every image built without a heap (the
+  `no_std` images, the pico ABI's default and its API image), whose bytes it fixes. The zenoh-c
+  preset on a host (`wz-capi-c`, `os-host`) holds upstream zenoh-c's contract instead where the
+  two differ, and the largest rejoined message is one: its sessions rejoin up to their
+  `transport/link/rx/max_message_size` (upstream's 1 GiB by default) in chain buffers taken of
+  the allocator as a chain starts and grown as its fragments come
+  (`wz-capi-coop`'s `grow-with-peers`, after
+  `io/zenoh-transport/src/common/defragmentation.rs` @ `if new_len > self.capacity {`), so a
+  message past `PICO_FRAG_MAX_BYTES` that upstream zenoh-c delivers is delivered there too. No
+  image of the pico ABI turns that feature on.
 - **A limit may not be unbounded in a C ABI build.** A limit that sizes a pool and is stated
   `unbounded` (or whose build default is the no-bound 0: `QUERY_PARAMETERS_MAX_BYTES`,
   `QUERY_ATTACHMENT_MAX_BYTES`, `QUERIER_MAX_PENDING_QUERIES`) is refused at open with
@@ -162,7 +179,7 @@ What is lost, stated:
   heap form is the one that would be shipped by default and the no-heap one the one that rots.
   The decision is one form. The Rust API preset is not a C ABI and keeps its heap.
 - **A `std` host library.** `std` brings its panic machinery and backtrace symbolizer
-  (estimated 150,000 to 350,000 bytes per case, `docs/host-size-debt.md` on its branch,
+  (estimated 150,000 to 350,000 bytes per case, `docs/size/readings/host-size-debt.md` on its branch,
   decision Q5), unwinding, and a global allocator that every crate reaches; a host library built
   that way is not the MCU build, so the two are measured, tested and certified apart. The OS
   layer the host needs already exists without `std` (`wz-runtime-posix`).
@@ -172,14 +189,14 @@ What is lost, stated:
 The cooperative client's 2.5569 (1,030,646 over 403,086, 627,560 bytes over pico), by what takes it
 away. Measured is a committed reading or a case note of the gate; an estimate is labelled with its
 source and the `footprint_attribution.py` scope that turns it into a measurement
-(`docs/host-size-debt.md`, section 6, on the branch `debt-host-size-1`, read-only here).
+(`docs/size/readings/host-size-debt.md`, section 6, on the branch `debt-host-size-1`, read-only here).
 
 | what | bytes | basis | removed by |
 |------|------:|-------|-----------|
 | unwind tables, landing pads, `catch_unwind` at every door | about 187,000 | estimate: the 18.2 percent the tokio client measured (`pico-client` 1,989,401 to `pico-client-small` 1,627,962, 361,439 bytes) applied to the cooperative client | P4 (a `no_std` library cannot unwind), or earlier by a `panic = "abort"` shipped profile once the no-panic gate holds (decision Q5) |
-| `std`'s panic hook and backtrace symbolizer (`backtrace_rs`, `gimli`, `addr2line`, `miniz_oxide`, `rustc_demangle`) | 150,000 to 350,000 | estimate (`host-size-debt.md` Q5); `panic = "abort"` alone keeps it | P4 |
+| `std`'s panic hook and backtrace symbolizer (`backtrace_rs`, `gimli`, `addr2line`, `miniz_oxide`, `rustc_demangle`) | 150,000 to 350,000 | estimate (`docs/size/readings/host-size-debt.md` Q5); `panic = "abort"` alone keeps it | P4 |
 | the allocator's growth paths and the collections (`RawVec` growth, B-trees, `hashbrown`, deques, the drop glue of boxed trait objects, text built with `format!`) | not estimated | no reading; scope `alloc::\|hashbrown\|btree\|as core::fmt::(Debug\|Display)` before and after | P2 |
-| `log` call sites (21 in `wz-session-core`) | small | estimate (`host-size-debt.md` Q4) | a static level for the C libraries (open question) |
+| `log` call sites (21 in `wz-session-core`) | small | estimate (`docs/size/readings/host-size-debt.md` Q4) | a static level for the C libraries (open question) |
 | the engine, the generated codecs and machines, the ABI layer | the rest | measured only as the remainder | the D9 debt loop, symbol by symbol |
 
 Projection, an estimate and not a reading: after P4 the client is 1,030,646 less 337,000 to
@@ -193,11 +210,11 @@ the logic fits; the remainder is what a library exports and an image drops, and 
 is the first thing P4 measures.
 
 The planes over the base client are outliers of their own, measured from paired cases
-(`host-size-debt.md` section 2), and a case of a plane crosses 1.0 only when the plane does:
+(`docs/size/readings/host-size-debt.md` section 2), and a case of a plane crosses 1.0 only when the plane does:
 
 | plane (cooperative) | wz bytes | pico bytes | wz / pico | what removes it |
 |---------------------|--------:|----------:|----------:|-----------------|
-| unstable API | +111,803 | +1,866 | 59.9 | not a phase: the device-requirements door reads endpoints with every scheme's parser (`host-size-debt.md` Q6, estimate up to 110,000); a reduction of its own, before P1 |
+| unstable API | +111,803 | +1,866 | 59.9 | not a phase: the device-requirements door reads endpoints with every scheme's parser (`docs/size/readings/host-size-debt.md` Q6, estimate up to 110,000); a reduction of its own, before P1 |
 | peer over scout | +63,954 | +5,136 | 12.5 | P2 (the face and admission tables in the arena), then the debt loop |
 | scout | +84,207 | +7,377 | 11.4 | P2 (the Hellos to a borrowed buffer), then the debt loop |
 | query and queryable | +325,190 | +34,610 | 9.4 | P2 in part: the case notes of 2026-11-03 put that growth in `decode_one_record`'s borrowed-to-owned conversions, which the in-place forms of P2 replace (unit U3 of the pool note); the rest by the debt loop (R4) |
@@ -244,7 +261,7 @@ moves toward its target, and a reading under it is committed as the tighter row.
   `serial-drive-own-thread`, `rx-busy-poll`, `transport-link-unixpipe`, `transport-link-quic`,
   `transport-link-tls`, `transport-link-ws`, `transport-link-serial`, `raweth-transport`. What
   each becomes: `default` names `engine-coop` (P1); `gossip` is linked and never started in
-  the pico ABI (`gossip: None` in every build, `host-size-debt.md` Q3), leaves the pico
+  the pico ABI (`gossip: None` in every build, `docs/size/readings/host-size-debt.md` Q3), leaves the pico
   preset's default and becomes an opt-in the cooperative engine starts (decision Q7);
   `serial-drive-own-thread` and `rx-busy-poll` are knobs of the tokio engine and retire with it;
   `transport-link-tls` (rustls on the tokio engine) gives way to `tls-mbedtls`, the cooperative
@@ -279,7 +296,9 @@ moves toward its target, and a reading under it is committed as the tighter row.
   C1cc) once `wz-capi-c` has made its own P1 to P4 with its own coverage rows, and the Z8
   examples once the Rust API runs on the engine through driver (C). Then `engine-tokio`,
   `wz-capi-core`'s place under the C ABIs and the tokio pico cases with their D9 rows go in one
-  change (the ceiling refuses a row left for a case that is gone).
+  change (the ceiling refuses a row left for a case that is gone). The pico ABI's half is done
+  (T2e of `docs/design/tokio-engine-exit.md`): `wz-capi-pico` has no `engine-tokio` and no
+  `wz-capi-core` dependency, and its lanes build the cooperative library alone.
 - **P6. The deterministic simulation lane.** The engine over the in-memory network
   (`wz-session-mcu`'s `MemoryNetwork`) and a clock the lane moves (`time-base`), every choice
   (delivery order, loss, a partition, a peer's restart, a pool at its limit) drawn from a seed.
@@ -332,7 +351,16 @@ The questions this record left open, decided. Each keeps its number, so a refere
   panic entry is reachable from the exported doors. Until then the library unwinds and the
   doors' `catch_unwind` (`ffi::guarded`) stays. Reason: with abort, a panic that reaches a door
   ends the process where it returns an error code today; the gate makes "no door panics" a
-  measured property before the unwinding share of section 5 is taken.
+  measured property before the unwinding share of section 5 is taken. The gate is
+  `scripts/lib/no_panic_gate.py` (Layer C1cs): it reads the call graph of each shipped library
+  (the zenoh-c ABI's `capic-default` and the pico ABI's `pico-client`, rows of
+  `deploy/no_panic_reach.json`) from every door to the panic entries, counts a call it cannot
+  resolve (a `dyn` method, a C callback) as reaching one, and holds the doors that reach a panic,
+  the doors that reach one only through such a call and the sites where wz code hands control to
+  something that can panic to a ratchet. An allocation failure is counted apart, as an end and not
+  a panic: with `std` its handler aborts and without it the handler's panic cannot unwind, so it
+  ends the process under either profile and does not hold the switch. The switch to abort waits
+  for the panic counts at zero; the end counts are a ratchet of their own.
 - **Q6. Every link moves to the cooperative engine.** `unixpipe`, `quic`, `ws`, `serial`, `tls`
   and raw Ethernet become link drivers of the cooperative runtime. The pico preset's default
   enables zenoh-pico's own set of links; the others are opt-in. Reason: wz is a framework and
@@ -340,5 +368,78 @@ The questions this record left open, decided. Each keeps its number, so a refere
   leaves off, not one that leaves wz because upstream lacks it.
 - **Q7. `gossip` is off in the pico preset's default and becomes a working opt-in on the
   cooperative engine.** Reason: in the pico ABI it is linked and never started today
-  (`gossip: None` in every build, `host-size-debt.md` Q3), which is code paid for and not run.
+  (`gossip: None` in every build, `docs/size/readings/host-size-debt.md` Q3), which is code paid for and not run.
   As an opt-in it is started and does what it states; off, it is not linked.
+
+## 8. No door panics: what the gate reads and which track removes it
+
+Decision Q5 is read per library: each shipped library aborts once its own row of
+`deploy/no_panic_reach.json` reads no door reaching a panic, so one library does not wait on
+another. The profile is already the library's own: the pico ABI's library is built with
+`capi-nostd` (or `capi-small`), which aborts and carries no unwind tables
+(`crates/.cargo/capi-nostd.toml`, held by `scripts/lib/capability_cost_gate.py`: no pico case
+takes `ship`), so `ship`'s unwinding is the zenoh-c ABI's (`wz-capi-c`) alone, and its
+switch is that library's. For the pico ABI the row at zero changes no profile; it turns "a
+panic aborts" into "no door reaches one".
+
+The rows only go down (`scripts/lib/no_panic_gate.py`). Read on 2026-12-09 at 239 doors of
+`capic-default` (12,163 sites) and 52 of `pico-client` (16 sites), each site is counted under the track
+whose work removes it. A door leaves `reaching` only once every site it reaches is gone, so the
+doors are counted at their nearest site, and a door counted under one track may wait on another.
+
+| Track | What it removes | `capic-default` sites | doors at nearest site | `pico-client` |
+|---|---|---|---|---|
+| cooperative engine (tokio exit) | tokio, mio, futures, parking_lot, an async state machine's resumption check, the tokio engine's own sites | 7,462 | 1 | 0 |
+| bounded containers | a growth of `Vec`, `String`, `HashMap`, `BTreeMap`, `format!`: its capacity overflow is linked whatever reservation comes first | 2,306 | 131 | 0 |
+| host layer (`wz-host-sync`) | `std`'s locks (their poison check), `OnceLock`, thread locals, clocks, sleep, threads, files | 671 | 57 | 0 |
+| link stacks on the cooperative engine | rustls, quinn, tungstenite, ring, rsa, the certificate parsers | 671 | 0 | 0 |
+| wz's own code | an index, an `unwrap` or `expect`, a `panic!` of wz's: a checked index, a `Result`, a length the type carries | 850 | 47 | 0 |
+| SCE runtime | `sce_forge_runtime`'s proven-index read (`proven::at_ref`) and its list walk (`BoundedIter::next`) | 203 | 3 | 16 sites, 52 doors |
+
+So `pico-client` reaches zero by the SCE runtime's two fixes alone, and `capic-default` by the
+cooperative engine as its default and bounded containers in the doors' paths, with the host layer
+and wz's own sites repaid beside them. A growth of a `std` collection keeps its panic in the
+graph even behind `try_reserve`, which is why the containers are a track and not a repair at each
+site.
+
+No host lock is poisoned. `wz-host-sync`'s typed `Mutex`, `Condvar` and `RwLock` are its
+in-place forms in every build, with `std` or without, so a holder that panics lets the lock go as
+it left it and the next take hands it out. `std`'s locks read the thread's panic state at each take
+and release to poison themselves (`std::thread::panicking`), which links the panic machinery into
+every door that takes one. Poisoning serves a program that runs on past a panic; a wz library is
+proved to reach none from its doors and aborts where it is built to, and a panic a door's guard
+catches is already a defect this gate refuses, not a state a lock should keep. The two builds now
+mean one thing by a lock. The lock is `wz-host-sync`'s `RawLock`, whose release hands the lock to a
+sleeper rather than to whichever thread takes it first.
+
+### A face's snapshot holds its texts in place
+
+A face's snapshot (`FaceSnapshot` in `crates/wz-session-core/src/face.rs`) and each of its links'
+(`LinkSnapshot`) hold every text in place, so making one allocates nothing and reaches no growth
+of a collection. Each text is sized by a limit of `deploy/wz-config.toml`, and a value past it is
+refused where it comes in, never cut: a locator a program states past `MAX_LOCATOR_LEN`
+(`Z_EINVAL` at a C door, its text saying to raise `CONFIG_WZ_LIMIT_MAX_LOCATOR_LEN`), a
+certificate's common name past `LINK_COMMON_NAME_BYTES` (the link is refused at its handshake's
+end), an open whose `transport/unicast/max_links` is past `MAX_FACE_LINKS` (`Z_EINVAL`).
+
+| part | bytes, as the bounds size it |
+|---|---|
+| each of a link's two ends (`LinkLocator`) | the largest of `MAX_LOCATOR_LEN`, the group row (`MAX_GROUP_ENDPOINT_LEN`, or `MAX_RAWETH_ENDPOINT_LEN` with raw Ethernet) and the longest IP end (69), and a word |
+| a group link's locator and endpoint (`GroupText`, each) | the group row, and a word |
+| the peer's common name (`CommonName`) | `LINK_COMMON_NAME_BYTES`, and a word |
+| the interfaces (`InterfaceNames`) | `LINK_INTERFACES` names of `LINK_INTERFACE_NAME_BYTES`, each with a word |
+| a face's links (`FaceLinks`) | `MAX_FACE_LINKS` links with the multilink extension, else one, and a word |
+
+| build | locator, group row, common name, interfaces | `LinkSnapshot` | `FaceSnapshot` | read |
+|---|---|---|---|---|
+| default, 64-bit host | 270, 96, 256, 4 of 40 | 1,272 | 1,304 (one link), 10,208 (8 links) | measured: `a_snapshot_holds_its_fields_in_place_and_nothing_besides` |
+| an image for a target with no operating system, 32-bit | 64, 96, 256, 4 of 40 | about 860 | about 890 (one link) | computed from the parts above, not measured |
+
+The test pins the default's bytes and the formula in every build, so a field added to either
+snapshot turns it red. On an MCU image the group row, not the locator, sets an end's size: a
+`MAX_LOCATOR_LEN` below 96 shrinks the node's locator rows but not a snapshot's ends, and the
+common name is the largest single part. A build for a target with no operating system defaults
+the locator to 64 (`[limit.no_os]` in `deploy/wz-config.toml`), the value the default was before
+it moved to 270 to hold a host named by the longest name RFC 1035 allows: the generated Rust reads
+the target, so an image takes it however it is built, and a Zephyr image's Kconfig takes it under
+`WZ_LIMITS_NO_OS`. An image that states the limit keeps what it states.

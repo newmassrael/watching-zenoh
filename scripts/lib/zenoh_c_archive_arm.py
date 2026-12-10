@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The gate is its port, run as scripts/wz-verify.sh zenoh_c_archive_arm by
+# every caller of the gate. This file stays for the modules that import it
+# until they are ported: lib/bump_sweep.py, lib/zenoh_c_census_arm_reach.py,
+# lib/zenoh_c_oracle_arms.py.
 
 """R2278 (no register item) — WHICH BUILD OF zenoh-c UPSTREAM SHIPS IS A
 DERIVED FACT WITH ONE HOME, AND EVERY SENTENCE THAT STATES IT IS ADJUDICATED.
@@ -9,7 +14,7 @@ DERIVED FACT WITH ONE HOME, AND EVERY SENTENCE THAT STATES IT IS ADJUDICATED.
 
 This answers the numeric open-debt register's item 612, which lives in the
 operator's notes rather than in the store, so `gate_provenance_lint`'s item
-grammar cannot resolve it. `prose_feature_gate.py` set the precedent for that
+grammar cannot resolve it. `prose_feature_gate` set the precedent for that
 position: declare the escape hatch on the first line and name the item in the
 body, because a citation the lint cannot check is not a citation.
 
@@ -130,6 +135,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import artifact_root  # noqa: E402  (a sibling: where products are)
+
 # ── the fact, and the pin it is bound to ─────────────────────────────────────
 #
 # Derived 2026-09-02 from eclipse-zenoh/zenoh-c at tag 1.10.0, by two readings
@@ -161,6 +169,22 @@ ARCHIVE_ARM = "unstable-shm"
 # `zenoh-c-oracle-arm.sh`'s output vocabulary. They are not spelled twice on
 # purpose -- `--check` holds this tuple to the set the tree actually uses.
 ARMS = ("nounstable", "unstable", "nounstable-shm", "unstable-shm")
+
+
+def oracle_prefix(env: dict[str, str] | None = None) -> pathlib.Path:
+    """Where the published archive's oracle (headers, libzenohc.so) is read: `WZ_ZENOH_C_PREFIX`,
+    else the tree path the `zenoh-c` test fixture is linked at (scripts/lib/fixtures.toml)."""
+    env = os.environ if env is None else env
+    named = env.get("WZ_ZENOH_C_PREFIX")
+    return pathlib.Path(named) if named else artifact_root.artifact("target/zenoh-c", env)
+
+
+def oracle_source(env: dict[str, str] | None = None) -> pathlib.Path:
+    """Where that oracle's source tree (the examples, upstream's tests) is read: `WZ_ZENOH_C_REF`,
+    else the tree path the `zenoh-c` test fixture is linked at."""
+    env = os.environ if env is None else env
+    named = env.get("WZ_ZENOH_C_REF")
+    return pathlib.Path(named) if named else artifact_root.artifact("target/zenoh-c-ref", env)
 
 # The two CMake switches upstream's build exposes, and the axis each drives.
 AXES = {
@@ -285,6 +309,12 @@ CAPABILITY_FEATURES = frozenset({
     # A node's lifecycle verbs from a client (`wz_capi_c_lifecycle_*`): two wz-own doors and the
     # structs they take, no zenoh-c type; off in the default and in every arm.
     "lifecycle-doors",
+    # The layout report (`wz_capi_c_layout`, `wz_capi_c_layout_name`): two wz-own doors that read
+    # the types' footprints and move none; off in the default and in every arm.
+    "layout-doors",
+    # The config surface (`wz_capi_c_config_honoured*`, `wz_capi_c_config_disposition`): three
+    # wz-own doors over the reader's tables, no zenoh-c type; off in the default and in every arm.
+    "config-surface",
     # The statements of a call beyond the zenoh-c options (`wz_capi_c_*_ext`): seven wz-own doors
     # and the structs they take, no zenoh-c type; off in the default and in every arm.
     "switch-doors",
@@ -301,10 +331,24 @@ CAPABILITY_FEATURES = frozenset({
     # take, no zenoh-c type; a config holds it beside its document, which no footprint carries.
     # Off in the default and in every arm.
     "time-base",
+    # A transport the program supplies (`wz_capi_c_transport_*`, `wz_capi_c_config_transport`), how
+    # a session is driven (`wz_capi_c_config_drive`) and one step of it on the program's thread
+    # (`wz_capi_c_session_step`): wz-own doors and the structs they take, no zenoh-c type, a config
+    # holding its choice beside its document. Off in the default and in every arm.
+    "app-transport",
+    "config-drive",
+    "session-step",
+    # A link's messages rejoined in the cooperative engine's reassembly Router: a behaviour of the
+    # receive, no door and no type, so no footprint moves. Off in the default and in every arm.
+    "reassembly-router",
     # An advanced subscriber's periodic gets run as one job from its declaration: a behaviour of
     # the subscriber, no door and no type, so no footprint moves. On in the default, off in the
     # zenoh-c preset, which runs one job for each source as zenoh does.
     "advanced-periodic-at-declare",
+    # A serializer held to the quota of bytes the process's runtime limits state, a value past it
+    # refused whole: a behaviour of the serializer and its writer's doors, no door and no type, so
+    # no footprint moves. Off in the default and in every arm, as zenoh-c's refuses no value.
+    "serialize-quota",
     # The session behaviours a policy turns on or off at open, each on in the default as zenoh-c's
     # session has it (`deploy/wz-config.toml`): a scouting window that asks on the family wildcard
     # where the host lists no multicast interface, a session's own put and get delivered to its own
@@ -316,7 +360,42 @@ CAPABILITY_FEATURES = frozenset({
     "local-queryable",
     "interest-answer",
     "interest-future",
+    # A listen locator tried once behind the open, and a connection past the handshakes closed at
+    # once, each on in the default as zenoh-c's session does them: behaviours of the session, no
+    # door and no type, so neither moves an axis.
+    "listen-in-background",
+    "accept-pending-close",
+    # One transport to a node, a second link to a node the session holds refused in its handshake,
+    # on in the default as zenoh-c's session holds one: a behaviour of the session's accept and
+    # dial, no door and no type, so no footprint moves.
+    "link-admission",
+    # The session's faces read by several threads at once, on in the default as zenoh-c reads each
+    # link on a task of its own: a behaviour of the session's read, no door and no type, so no
+    # footprint moves.
+    "concurrent-reads",
+    # The certificate material of the `tls/` and `quic/` links read at each link, and a TLS
+    # material with empty roots refused, each a policy's carrier: behaviours of the link's
+    # handshake, no door and no type, so no footprint moves.
+    "tls-material-at-link",
+    "tls-empty-roots-refused",
+    # The traffic policy held to a session's multicast groups too: a behaviour of the
+    # interceptors on a group, no door and no type, so no footprint moves.
+    "access-acl-multicast",
+    # Each link's auth identifier and priorities, which zenoh-c's link doors answer: the two
+    # doors exist in every build and answer as for a link of neither without it, so neither a door
+    # nor a type moves and no footprint moves. On in the default as zenoh-c answers both.
+    "link-accessors",
+    # A Close(EXPIRED) sent to a peer whose lease expired before its link is let go, as zenoh-pico's
+    # lease task sends it: a behaviour of the session, no door and no type, so no footprint moves.
+    # Off in the default and in every arm, as zenoh's receive task sends nothing there.
+    "lease-expiry-close",
 })
+
+# The manifest features that select the ENGINE a build's sessions run on, one a build (a build
+# naming both, or neither, is refused by name in `src/lib.rs`): `engine-tokio` and `os-host`. The
+# engine runs behind the same doors and the same types on every arm, so neither moves an axis; the
+# default names `engine-tokio`, and that leaves the default at the origin of both axes.
+ENGINE_FEATURES = frozenset({"engine-tokio", "os-host"})
 
 CAPI_C_MANIFEST = "crates/wz-capi-c/Cargo.toml"
 
@@ -326,7 +405,11 @@ CAPI_C_MANIFEST = "crates/wz-capi-c/Cargo.toml"
 # the lane legs are what make a default that differs from the published build
 # cost something instead of merely being declared.
 RUNCI = "scripts/run-ci.sh"
-ORACLE_FN = "_runci_build_capi_c_for_oracle"
+# The oracle form is a fixture of the shared builds: the arm is chosen by one function there and
+# made into cargo's words by another, and every lane and test that builds the form asks for it.
+BUILDS = "scripts/lib/wz-builds.sh"
+ORACLE_FN = "wz_capi_c_over_default"
+WORDS_FN = "wz_capi_c_oracle_words"
 
 # A period/question/bang that ends a sentence: followed by space and something
 # that starts one. `install-zenoh-c.sh` and `1.10.0` do not match, which is the
@@ -666,9 +749,7 @@ def installer_pin() -> str:
 def wz_config_module():
     """The build configuration's tool, which holds the selector's rule (the zenoh-c rows of
     deploy/wz-config.toml that name a macro)."""
-    lib = str(ROOT / "scripts" / "lib")
-    if lib not in sys.path:
-        sys.path.insert(0, lib)
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
     import wz_config  # noqa: PLC0415 - loaded where the rule is graded, not at import
 
     return wz_config
@@ -682,6 +763,7 @@ def arm_header(arm: str) -> str:
 
 def check_lattice(manifest: pathlib.Path,
                   runci: pathlib.Path,
+                  builds: pathlib.Path,
                   decl: dict | None = None) -> tuple[int, list[str], list[str]]:
     """Where the DEFAULT sits, and what the divergence it accepts has to cost.
 
@@ -710,7 +792,7 @@ def check_lattice(manifest: pathlib.Path,
     # No exemption list on purpose. An unclassified feature is a decision a
     # round has to make -- the lattice below is SIZED from MANIFEST_FEATURES,
     # so a feature that table does not know makes it the wrong size.
-    for extra in sorted(declared - set(MANIFEST_FEATURES) - CAPABILITY_FEATURES):
+    for extra in sorted(declared - set(MANIFEST_FEATURES) - CAPABILITY_FEATURES - ENGINE_FEATURES):
         fail.append(f"  archive-arm FAIL: {CAPI_C_MANIFEST} declares `{extra}`, "
                     f"which\n    MANIFEST_FEATURES does not classify. The arm "
                     f"lattice is sized from that\n    table, so an unclassified "
@@ -753,14 +835,15 @@ def check_lattice(manifest: pathlib.Path,
         rc = 1
 
     try:
-        selector = shell_function(runci, ORACLE_FN)
+        selector = shell_function(builds, ORACLE_FN)
+        words = shell_function(builds, WORDS_FN)
     except ValueError as exc:
         fail.append(f"  archive-arm FAIL: {exc}. The selector is what turns an "
                     f"installed\n    header into a build; a selector this gate "
                     f"cannot find is one it cannot\n    grade.")
         rc = 1
-        selector = None
-    if selector is not None:
+        selector = words = None
+    if selector is not None and words is not None:
         # The rule the selector applies is the declaration's, so the selector has to call it, and
         # the rule is graded on every arm here: for the header of each, it must add exactly that
         # arm's features to the default. An axis the rule never adds serves that oracle the
@@ -783,8 +866,8 @@ def check_lattice(manifest: pathlib.Path,
                             + (f": it never adds\n    `--features {missing[0]}`." if missing
                                else "."))
                 rc = 1
-        if "--no-default-features" in selector:
-            fail.append(f"  archive-arm FAIL: `{ORACLE_FN}` uses "
+        if "--no-default-features" in selector + words:
+            fail.append(f"  archive-arm FAIL: `{ORACLE_FN}` or `{WORDS_FN}` uses "
                         f"`--no-default-features`.\n    Selecting an arm by "
                         f"SUBTRACTION means the default is no longer the\n    "
                         f"origin, and cargo hands a dependent the default back.")
@@ -863,7 +946,7 @@ def cmd_check() -> int:
     #        SAME verdict over mutated manifests and mutated lane scripts --
     #        grading the shipped path rather than a restatement of it.
     lattice_rc, lattice_report, lattice_fail = check_lattice(manifest,
-                                                             ROOT / RUNCI)
+                                                             ROOT / RUNCI, ROOT / BUILDS)
     for line in lattice_fail:
         print(line, file=sys.stderr)
     for line in lattice_report:
@@ -1174,11 +1257,16 @@ def cmd_selftest() -> int:
             "zenoh-c-shared-memory = []\n"
             "\n[dependencies]\n"
         )
-        good_runci = (
-            "_runci_build_capi_c_for_oracle() {\n"
+        good_builds = (
+            "wz_capi_c_over_default() {\n"
             '    a="$(python3 scripts/lib/wz_config.py --drop-in-features c "$h")"\n'
-            "    cargo build -p wz-capi-c $a --quiet\n"
+            '    echo "$a"\n'
             "}\n"
+            "wz_capi_c_oracle_words() {\n"
+            '    echo "--features $(wz_capi_c_over_default)"\n'
+            "}\n"
+        )
+        good_runci = (
             "layer_c1cc() {\n"
             "    cargo test -p wz-capi-c --quiet\n"
             "    cargo test -p wz-capi-c --features zenoh-c-shared-memory "
@@ -1196,10 +1284,12 @@ def cmd_selftest() -> int:
         ]}
 
         def lattice(manifest_text: str, runci_text: str,
-                    decl: dict = good_decl) -> tuple[int, str]:
+                    decl: dict = good_decl, builds_text: str = good_builds) -> tuple[int, str]:
             (d / "lat.toml").write_text(manifest_text)
             (d / "lat.sh").write_text(runci_text)
-            code, _, failures = check_lattice(d / "lat.toml", d / "lat.sh", decl)
+            (d / "lat-builds.sh").write_text(builds_text)
+            code, _, failures = check_lattice(d / "lat.toml", d / "lat.sh", d / "lat-builds.sh",
+                                              decl)
             return code, "\n".join(failures)
 
         rc_ok, _ = lattice(good_manifest, good_runci)
@@ -1219,6 +1309,14 @@ def cmd_selftest() -> int:
             good_runci)
         case("an unclassified feature is refused",
              rc_bad == 1 and "does not classify" in why)
+
+        # Red if an engine is left out of the classification: an engine selects no arm, so a
+        # manifest that declares both engines, the default naming one, passes.
+        rc_engines, why = lattice(
+            good_manifest.replace("\n[dependencies]",
+                                  'engine-tokio = []\nos-host = []\n\n[dependencies]'),
+            good_runci)
+        case("the two engine features are classified, neither an arm", rc_engines == 0)
 
         rc_bad, why = lattice(good_manifest, good_runci.replace(
             "    cargo test -p wz-capi-c --features zenoh-c-shared-memory "
@@ -1247,19 +1345,23 @@ def cmd_selftest() -> int:
         case("a rule reading an inverse axis the other way round is refused",
              rc_bad == 1 and "serves an oracle on" in why)
 
-        rc_bad, why = lattice(good_manifest, good_runci.replace(
-            "cargo build -p wz-capi-c $a", "cargo build -p wz-capi-c --no-default-features $a"))
+        rc_bad, why = lattice(good_manifest, good_runci, builds_text=good_builds.replace(
+            'echo "--features', 'echo "--no-default-features --features'))
         case("selecting an arm by subtraction is refused",
              rc_bad == 1 and "SUBTRACTION" in why)
 
-        rc_bad, why = lattice(good_manifest, good_runci.replace(
+        rc_bad, why = lattice(good_manifest, good_runci, builds_text=good_builds.replace(
             "--drop-in-features c", "--features pico"))
         case("a selector that does not call the declaration's rule is refused",
              rc_bad == 1 and "does not call" in why)
 
-        rc_bad, why = lattice(good_manifest, good_runci.replace(
-            "_runci_build_capi_c_for_oracle() {", "_some_other_name() {"))
+        rc_bad, why = lattice(good_manifest, good_runci, builds_text=good_builds.replace(
+            "wz_capi_c_over_default() {", "_some_other_name() {"))
         case("a selector this gate cannot find is not a pass",
+             rc_bad == 1 and "no function" in why)
+        rc_bad, why = lattice(good_manifest, good_runci, builds_text=good_builds.replace(
+            "wz_capi_c_oracle_words() {", "_some_other_name() {"))
+        case("a words function this gate cannot find is not a pass",
              rc_bad == 1 and "no function" in why)
 
         # The lattice itself, so the two derivations cannot drift apart.
@@ -1294,6 +1396,19 @@ def cmd_selftest() -> int:
         case("every pinned digest is a SHA-256 in lowercase hex",
              bool(digests) and all(re.fullmatch(r"[0-9a-f]{64}", d) for d in digests))
 
+        # Where the oracle is read: a named location is the caller's, and an unnamed one is the
+        # `zenoh-c` fixture's tree path, under the artifact root when one is set; an empty value
+        # names nothing, as the shell's `${VAR:-}` reads it.
+        case("a named prefix and source are read where they are named",
+             oracle_prefix({"WZ_ZENOH_C_PREFIX": "/p"}) == pathlib.Path("/p")
+             and oracle_source({"WZ_ZENOH_C_REF": "/r"}) == pathlib.Path("/r"))
+        case("an unnamed prefix and source are the zenoh-c fixture's tree paths",
+             oracle_prefix({}) == ROOT / "target/zenoh-c"
+             and oracle_source({"WZ_ZENOH_C_REF": ""}) == ROOT / "target/zenoh-c-ref")
+        case("the fixture's tree paths move with the artifact root",
+             oracle_prefix({"WZ_ARTIFACT_ROOT": str(d)}) == d / "target/zenoh-c"
+             and oracle_source({"WZ_ARTIFACT_ROOT": str(d)}) == d / "target/zenoh-c-ref")
+
     print(f"  archive-arm selftest: {passed}/{passed + failed} arm(s) pass")
     return 1 if failed else 0
 
@@ -1311,9 +1426,9 @@ def main() -> int:
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--ref", default=None,
                     help="zenoh-c source checkout "
-                         "(default $WZ_ZENOH_C_REF or ~/zenoh-c-ref)")
+                         "(default $WZ_ZENOH_C_REF or the zenoh-c fixture's)")
     ap.add_argument("--prefix", default=None,
-                    help="install prefix (default $WZ_ZENOH_C_PREFIX or ~/.local)")
+                    help="install prefix (default $WZ_ZENOH_C_PREFIX or the zenoh-c fixture's)")
     args = ap.parse_args()
 
     if not (args.arm or args.check or args.derive or args.selftest):
@@ -1327,10 +1442,8 @@ def main() -> int:
     if args.check:
         rc |= cmd_check()
     if args.derive:
-        ref = pathlib.Path(args.ref or os.environ.get("WZ_ZENOH_C_REF")
-                           or (pathlib.Path.home() / "zenoh-c-ref"))
-        prefix = pathlib.Path(args.prefix or os.environ.get("WZ_ZENOH_C_PREFIX")
-                              or (pathlib.Path.home() / ".local"))
+        ref = pathlib.Path(args.ref) if args.ref else oracle_source()
+        prefix = pathlib.Path(args.prefix) if args.prefix else oracle_prefix()
         rc |= cmd_derive(args.require, ref, prefix)
     return rc
 

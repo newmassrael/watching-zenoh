@@ -49,9 +49,19 @@ use crate::limits::{MaxLocatorLenHeld, RuntimeLimits};
 /// A zid in its sixteen-byte form ([`crate::credential_identity::zid_from_wire`]).
 pub type DirectoryZid = [u8; CREDENTIAL_ZID_BYTES];
 
-/// A locator's text, as a node advertises it, in a row sized by the build's
-/// [`crate::caps::MAX_LOCATOR_LEN`].
+/// A locator's text in a row sized by the build's [`crate::caps::MAX_LOCATOR_LEN`]: as a node
+/// advertises it, and as a link of a fixed-memory build names its ends.
 pub type LocatorText = heapless::String<{ crate::caps::MAX_LOCATOR_LEN }>;
+
+/// The bytes a [`LocatorText`] holds, read off its type: what a size derived from its row reads,
+/// the row being the one place that names the build's bound.
+pub const LOCATOR_TEXT_BYTES: usize = text_bytes(core::marker::PhantomData::<LocatorText>);
+
+/// The bytes a text of `N` bytes holds, read off its type: `heapless` answers a text's capacity
+/// only of a value, at run time.
+const fn text_bytes<const N: usize>(_: core::marker::PhantomData<heapless::String<N>>) -> usize {
+    N
+}
 
 /// Who confirmed a hint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -345,6 +355,14 @@ impl<const N: usize> LocatorDirectory<N> {
 mod tests {
     use super::*;
     use crate::caps::MAX_LOCATOR_LEN;
+
+    /// The bytes a locator's row is read to hold are the bytes it holds. Turned red by a count
+    /// read apart from the row's type (`text_bytes`).
+    #[test]
+    fn a_locator_rows_bytes_are_those_it_holds() {
+        assert_eq!(LOCATOR_TEXT_BYTES, LocatorText::new().capacity());
+        assert_eq!(LOCATOR_TEXT_BYTES, MAX_LOCATOR_LEN);
+    }
 
     const A: DirectoryZid = [0xa1; 16];
     const B: DirectoryZid = [0xb2; 16];

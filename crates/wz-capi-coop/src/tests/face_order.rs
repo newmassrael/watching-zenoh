@@ -74,7 +74,7 @@ fn a_face_is_tried_and_not_waited_on_under_the_sessions_lock() {
 /// session's lock, which a step of the engine holds; the step tries the slot and finds it held, and
 /// its wait on the slot fails at once rather than closing the cycle, after which the read takes the
 /// session and lets the slot go. Turned red by a take of the session's lock that marks no rank
-/// (`CoreLock::lock`), which lets the step's wait through to wait on the read for ever, or by a try
+/// (`Session::lock`), which lets the step's wait through to wait on the read for ever, or by a try
 /// under it that fails.
 #[cfg(feature = "threads")]
 #[test]

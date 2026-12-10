@@ -47,7 +47,7 @@
 //!
 //! ## The peers/routers SPLIT is made here, at the ABI boundary
 //!
-//! [`peer_identities`](wz_capi_core::faces::SharedSession::peer_identities)
+//! `wz_capi_core::faces::SharedSession::peer_identities`
 //! reports each face's `(zid, whatami)` with `whatami` in its raw 2-bit wire form
 //! (0 Router, 1 Peer, 2 Client). Upstream exports the split as two functions, so
 //! the partition is applied here rather than in the shared core — the core serves
@@ -58,7 +58,7 @@ use std::ffi::c_void;
 use crate::abi::{z_closure_drop_callback_t, z_loaned_session_t, z_owned_string_t};
 use crate::ffi::{guard_val, guarded};
 use crate::result::{ZResult, Z_ENULL, Z_OK};
-use crate::session::{not_a_registry, session_handle};
+use crate::session::session_handle;
 use crate::string::owned_string_from;
 
 /// The zid width zenoh puts on the wire.
@@ -318,7 +318,7 @@ pub unsafe extern "C" fn z_id_to_string(zid: *const z_id_t, dst: *mut z_owned_st
         }
         // SAFETY: the caller's contract.
         let bytes = unsafe { &(*zid).id };
-        let text = wz_runtime_tokio::zid_hex::zid_to_zenoh_hex(bytes);
+        let text = wz_session_core::zid_hex::zid_to_zenoh_hex(bytes);
         // SAFETY: the caller's contract.
         unsafe { *dst = owned_string_from(text.as_bytes()) };
     });
@@ -446,7 +446,7 @@ unsafe fn enumerate_peers(
         let rc = (|| {
             // SAFETY: the caller's contract.
             let Some(handle) = (unsafe { session_handle(session) }) else {
-                return unsafe { not_a_registry(session) };
+                return Z_ENULL;
             };
             let Some(call) = taken.call else {
                 // A closure with no callback is not an error; there is simply

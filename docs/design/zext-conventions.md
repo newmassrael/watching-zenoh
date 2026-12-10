@@ -25,7 +25,7 @@ extra `-I` (H2).
 |---|---|
 | `zext/api.h` | `ZEXT_API` and `ZEXT_CALL`, the marks of every door (H7); `zext.h` includes it first |
 | `zext/errors.h` | every result code a door answers, by name (E1, E3); unconditional |
-| `zext/version.h` | `ZEXT_ABI_REVISION`, `zext_version_info`, `ZEXT_CAP_*` and `zext_capability_present` (V1, V2, V4, D1) |
+| `zext/version.h` | `ZEXT_ABI_REVISION`, `zext_version_info`, `ZEXT_CAP_*` and `zext_capability_present` (V1, V2, V4, D1); the numbers in the `zext/revision.h` it includes, generated from the register `docs/abi/capi-pico/register.toml` |
 | `zext/handles.h` | the generic `zext_loan` / `zext_loan_mut` / `zext_move` / `zext_drop`, the closure types, and `zext_time_base`'s types (L3, C1, C2) |
 | `zext/config.h` | config policy, profile and document doors |
 | `zext/session.h` | the drive and the step of a session, open and close with declarations |
@@ -62,14 +62,15 @@ costs. Within one ABI major a release has shipped the surface only grows:
 each addition moves the revision (V1). A break, anything
 `capi_abi_baseline_gate.py --write` calls one, is allowed at any time and
 moves the revision with a reason recorded in each baseline's changes; within a
-shipped major (`WZ_CAPI_PICO_RELEASED_MAJORS` in `revision.rs`, the one
-record, which the package's `--release` holds) it moves the ABI major in the
-same commit too. Before a major ships no program can be built against it, so
-its breaks move the revision alone. The major is
-one constant, `WZ_CAPI_PICO_ABI_MAJOR` beside the revision in
-`crates/wz-capi-pico/src/revision.rs`: the package names the DLL with it
-(V5), the gate reads it with the package script's reader, `zext_version_info`
-answers it (V4), and `zext/version.h` states it as `ZEXT_ABI_MAJOR`. Each
+shipped major (the released majors of the register
+`docs/abi/capi-pico/register.toml`, the one record, which the package's
+`--release` holds) its landing moves the ABI major too. Before a major ships
+no program can be built against it, so its breaks move the revision alone. The
+major is one number of the register, generated as `WZ_CAPI_PICO_ABI_MAJOR`
+beside the revision in `crates/wz-capi-pico/src/revision_generated.rs`: the
+package names the DLL with it (V5), the gate reads it with the package script's
+reader, `zext_version_info` answers it (V4), and `zext/version.h` states it as
+`ZEXT_ABI_MAJOR` through the generated `zext/revision.h` it includes. Each
 baseline records the major it belongs to, and the major never moves back.
 The gate's form of the rule is `docs/design/capi-abi-baseline.md` section 10.
 
@@ -97,6 +98,20 @@ note says "since revision N". It does not restart when the ABI major moves
 (R0): "since revision N" then names one surface under every major, and a
 program's `#if ZEXT_ABI_REVISION >= N` keeps its meaning when the program is
 rebuilt against a later major.
+
+**Where the number comes from.** No change writes the revision. A change
+declares itself in a pending record (`docs/abi/pending/<name>.toml`: an
+addition; a meaning or a break, each with its reason and who approved it),
+and its "since revision N" notes are written `@abi-revision(<record>)`, naming
+the record. The landing queue numbers the records of one landing as one
+revision, the register's last + 1, in the register
+`docs/abi/capi-pico/register.toml`, whose row lists the records, and generates
+`zext/revision.h` and `revision_generated.rs` from the register; a header
+keeps its token, and the copy a package ships has the number written in
+(`scripts/lib/capi_headers.py`)
+(`docs/design/abi-revision-at-landing.md`). The order of landings is the
+order of the revisions, which only the queue knows, so two changes made at once
+never take one number.
 
 **Rationale.** A single total order answers "does this library have what my
 header declares" with one comparison. A pair such as (minor, patch) needs a
@@ -183,13 +198,16 @@ layout bits equal. The DLL carries a PE `VERSIONINFO` resource with the same
 numbers.
 
 **As built.** `zext/version.h` states `ZEXT_ABI_MAJOR`, `ZEXT_ABI_REVISION`
-(held equal to `crates/wz-capi-pico/src/revision.rs` by a unit test of the
-ABI crate), the layout bits `ZEXT_LAYOUT_*` in the stamp's order with the
+(through `zext/revision.h`, generated from the register with the crate's
+`revision_generated.rs`, so the two cannot disagree), the layout bits `ZEXT_LAYOUT_*` in the stamp's order with the
 pointer width last, `ZEXT_LAYOUT` (the bits of the switches the program
 compiled with), and the check written out in `zext_version_info`'s note. The
 build script of a pico library (`wz_cdylib_build::emit_pico_library`) links a
 compiled resource file into the DLL on an MSVC target: file and product
-version `major.revision`, `OriginalFilename` `<name>-<major>.dll`.
+version the version the DLL is named by (V5; `<major>.<revision>.0` where
+the package gives no product version), `OriginalFilename` the file name it
+ships under, `InternalName` that name without `.dll`, and the ABI major and
+revision in its `FileDescription`.
 
 **Rationale.** A compile-time macro tells what the program was built
 against; only a call can tell what it is running on. A program that checks
@@ -200,22 +218,39 @@ the first sized call.
 `SQLITE_VERSION_NUMBER`. `curl_version_info()`, whose struct grows by
 age. Vulkan's `vkEnumerateInstanceVersion`.
 
-### V5. The library file name carries the ABI major
+### V5. The library file name carries the version it may break at
 
-**Rule.** The shared library is named with its ABI major: `<name>-1.dll` on
-Windows, SONAME `lib<name>.so.1` elsewhere. A new major is a new file, and
-both can be installed side by side.
+**Rule.** The shared library is named with the version it is named by:
+`<name>-<major>.dll` on Windows, SONAME `lib<name>.so.<major>` elsewhere.
+That version is the product's where the package that ships the library gives
+one (`--product-version` of the Windows package, which names the Windows DLL
+alone), and then a version before
+1.0 names the file by its minor, `<name>-0_<minor>.dll`, since before 1.0
+each minor may break the one before (the owner's ruling of 2026-12-09); where
+the package gives none it is the ABI major. The name holds no `.` but its
+extension's: `LoadLibrary` reads what follows the last dot as the extension.
+A version that may break is a new file, and both can be installed side by
+side. The ABI major and revision stay the compatibility check a program
+makes (V4) and the manifest states (`core`), whatever names the file.
 
 **Rationale.** A loader that picks a file by name must not pick an
-incompatible one. Windows has no SONAME, so the name itself carries the major.
+incompatible one. Windows has no SONAME, so the name itself carries the
+version at which the library may break: the major, or before 1.0 the minor.
 
 **Precedent.** OpenSSL 3 (`libcrypto-3-x64.dll`, `libssl.so.3`); libcurl
 (`libcurl.so.4`, `libcurl-4.dll`). Both name the DLL with the major and
 keep the import library and the development link without it
 (`libcrypto.lib`, `libcurl.lib`, `libcurl.so`).
 
-**As built.** The import library keeps `<name>.lib`, which a program links
-whatever the major; it records `<name>-<major>.dll`, the file the program
+**As built.** One rule names the file, written twice: `dll_file` of
+`scripts/lib/pico_windows_package.py`, which names the file the package
+links and ships, and `wz_cdylib_build::dll_file_name`, which names the
+file the version resource states; the package holds the DLL's
+`OriginalFilename` to the name it ships under, and the core's build is given
+the package's product version (`WZ_CAPI_PICO_PRODUCT_VERSION`), so the two
+cannot name one DLL apart. Below, `<name>-<major>.dll` stands for the name
+of either version. The import library keeps `<name>.lib`, which a program links
+whatever the version; it records `<name>-<major>.dll`, the file the program
 loads. Cargo names a `cdylib` by its target, which holds no `-`, so the
 package links the one library twice
 (`scripts/lib/pico_windows_package.py`, `named_link`): the second link
@@ -250,6 +285,14 @@ answers at run time. It is behind the capability `capability-query`: off in
 the MCU presets, on in the host profiles. Every door `zext_X` has a pointer
 typedef `zext_pfn_X_t`, so a program that loads the library dynamically can
 type what it looks up. Within a major the export set never shrinks.
+
+**Where the ids come from.** No change writes an id. A change that adds a
+capability names it in its pending record's `adds` (and one it retires in
+`retires`), and the landing gives it the largest id ever given + 1 in the
+register `docs/abi/capi-pico/register.toml`; a retired id stays taken and is
+never given again. `ZEXT_CAP_*` in `zext/revision.h` and the table of the
+crate's `capabilities_generated.rs` are generated from the register
+(`docs/design/abi-revision-at-landing.md`).
 
 **Rationale.** A host program shipped once runs against libraries built with
 different features. It needs to ask, not crash on a missing symbol. An MCU
@@ -1140,6 +1183,9 @@ A parameter written as `zext_loaned_X_t *` without `const` is an L1 change.
 | `zext_X_loan_mut` for X in `segment_sender`, `e2e_sender`, `stream_supervisor`, `instance_keyer`, `message_payload` | the X's header | `zext_loaned_X_t *zext_X_loan_mut(zext_owned_X_t *this_)` | L1 | as X | W2-features (`segment_sender`: W2-routing) |
 | `zext_transfer_receiver_storage_size`, `_options_default`, `_new_in`, `_receive`, `_poll`, `_reset`, `_get_phase`, `_get_counts`, `_loan`, `_loan_mut`, `_move`, `_drop`, `zext_internal_transfer_receiver_null` / `_check` | zext/transfer.h | as the header states them (`docs/design/zext-transfer.md` section 8): `new_in` takes the moved `zext_moved_e2e_receiver_t` and the moved `zext_moved_closure_transfer_t` on every path, the refusal last | L1 L2 L5 L6 L7 E5 C1 C2 V3 | transfer-receiver | W2-features |
 | `zext_transfer_sender_options_default`, `_new`, `_put`, `_split`, `_get_frame_size`, `_get_next`, `_set_next`, `_loan`, `_loan_mut`, `_move`, `_drop`, `zext_internal_transfer_sender_null` / `_check` | zext/transfer.h | as the header states them (`docs/design/zext-transfer.md` section 8): `new` takes the moved `zext_moved_e2e_sender_t` on every path, `split` hands each frame to a `zext_transfer_frame_fn` with the context last, the refusal last | L1 L2 L7 E5 C1 V3 | transfer-sender | W2-features |
+| `zext_e2e_sender_protect_cell` | zext/e2e.h | `z_result_t zext_e2e_sender_protect_cell(const zext_loaned_e2e_sender_t *this_, size_t stream, const zext_e2e_cell_t *cell, const uint8_t *payload, size_t len, uint8_t *out, size_t capacity, size_t *written, uint64_t *counter, z_owned_string_t *refusal)`: a frame that states its message cell, on the stream's one counter | V3 E5 | e2e-sender | W2-features |
+| `zext_e2e_receiver_judge_no_data` | zext/e2e.h | `z_result_t zext_e2e_receiver_judge_no_data(const zext_loaned_e2e_receiver_t *this_, size_t stream, uint64_t now_ms, zext_e2e_verdict_t *out)`: the verdict on a cycle with no frame, `ZEXT_E2E_NO_NEW_DATA`, moving nothing | V3 E5 | e2e-receiver | W2-features |
+| `zext_e2e_receiver_preset_counter` | zext/e2e.h | `z_result_t zext_e2e_receiver_preset_counter(const zext_loaned_e2e_receiver_t *this_, size_t stream, uint64_t counter)`: the counter a stream holds as accepted before its next frame, so its first frame is judged as a step | V3 E5 | e2e-receiver | W2-features |
 | `zext_pfn_<door>_t` for every door | the door's header | a pointer typedef of the door's final signature | D1 | none (types are unconditional, H1) | the lane of the door |
 
 ### 3.3 Callback types
@@ -1178,8 +1224,8 @@ belongs to two families.
 | `zext_stream_notify_t` | zext/e2e.h | `ZEXT_STREAM_NOTIFY_STATUS_ONLY`, `ZEXT_STREAM_NOTIFY_LAST_VALUE`, `ZEXT_STREAM_NOTIFY_NO_SUPERVISOR` | W3-b |
 | `zext_e2e_rollover_t` | zext/e2e.h | `ZEXT_E2E_ROLLOVER_REFUSE`, `ZEXT_E2E_ROLLOVER_WRAP` | W3-b |
 | `zext_e2e_keying_t` | zext/e2e.h | `ZEXT_E2E_KEYING_INDEXED`, `ZEXT_E2E_KEYING_SENDERS_ARRIVAL`, `ZEXT_E2E_KEYING_SENDERS_BOUND` | W3-b |
-| `zext_e2e_status_t` | zext/e2e.h | `ZEXT_E2E_OK`, `ZEXT_E2E_FIRST`, `ZEXT_E2E_REPEATED`, `ZEXT_E2E_OUT_OF_RANGE`, `ZEXT_E2E_COUNTER_ERROR`, `ZEXT_E2E_INTEGRITY`, `ZEXT_E2E_UNSLOTTED` | W3-b |
-| `zext_e2e_failed_t` | zext/e2e.h | `ZEXT_E2E_FAILED_CRC`, `ZEXT_E2E_FAILED_IDENT`, `ZEXT_E2E_FAILED_LENGTH`, `ZEXT_E2E_FAILED_SHORT` | W3-b |
+| `zext_e2e_status_t` | zext/e2e.h | `ZEXT_E2E_OK`, `ZEXT_E2E_FIRST`, `ZEXT_E2E_REPEATED`, `ZEXT_E2E_OUT_OF_RANGE`, `ZEXT_E2E_COUNTER_ERROR`, `ZEXT_E2E_INTEGRITY`, `ZEXT_E2E_UNSLOTTED`, `ZEXT_E2E_NO_NEW_DATA` | W3-b |
+| `zext_e2e_failed_t` | zext/e2e.h | `ZEXT_E2E_FAILED_CRC`, `ZEXT_E2E_FAILED_IDENT`, `ZEXT_E2E_FAILED_LENGTH`, `ZEXT_E2E_FAILED_SHORT`, `ZEXT_E2E_FAILED_FIELD`, `ZEXT_E2E_FAILED_SIZE` | W3-b |
 | `zext_e2e_unslotted_t` | zext/e2e.h | `ZEXT_E2E_SLOTTED`, `ZEXT_E2E_NOT_LISTED`, `ZEXT_E2E_SLOTS_FULL` | W3-b |
 | `zext_e2e_has_t` | zext/e2e.h | `ZEXT_E2E_HAS_COUNTER`, `ZEXT_E2E_HAS_STEP`, `ZEXT_E2E_HAS_KIND`, `ZEXT_E2E_HAS_RESULT`, `ZEXT_E2E_HAS_SENDER`, `ZEXT_E2E_HAS_STREAM`, `ZEXT_E2E_HAS_SILENCE` | W3-b |
 | `zext_replay_kind_t` | zext/replay.h | `ZEXT_REPLAY_SEND_PERIODIC`, `ZEXT_REPLAY_SEND_EVENT` | W3-b |

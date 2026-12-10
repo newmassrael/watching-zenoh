@@ -7,6 +7,7 @@ path of its build and no internal name (docs/design/capi-library-shipping.md sec
 
     shipped_names.py --check PATH... [--own NAME]... [--internal NAME]... [--names-file FILE]
     shipped_names.py --uninhabited PATH...
+    shipped_names.py --imports PATH...
     shipped_names.py --selftest
 
 A file a deployer receives (a C library, its import library, a header) is read as text the way
@@ -18,16 +19,31 @@ checked file by file.
   `build_normalization.py`, given by the caller), a drive or home path, the cargo home, the
   toolchain's own home, a directory of this repository (`crates/`, `scripts/`, `third-party/`), or a
   source file name (`.rs`, `.py`, `.ld`). The toolchain's library sources are the toolchain's
-  public names (`library/core/src/...` under its virtual root or under the ship rule's neutral
-  name, which the pinned toolchain cannot list file by file) and are not a finding; nor are the
-  sources of the published crates its prebuilt standard library is built from, which the toolchain
-  names under `/rust/deps/<crate>-<version>/` and a library that links `std` carries.
+  public names (`library/core/src/...` under the virtual root of the pinned toolchain's commit or
+  under the ship rule's neutral name, which the pinned toolchain cannot list file by file) and are
+  not a finding, for the crates of its library a shipped library links (`TOOLCHAIN_LINKED_CRATES`;
+  another, such as `test`, and any crate under another commit's root, is a finding); nor are the
+  sources of the published crates its prebuilt libraries are built from, which the toolchain names
+  under `/rust/deps/<crate>-<version>/` and a library that links `std` carries, for the directories
+  the pinned toolchain's own prebuilt libraries name there (another version, or another crate, is a
+  finding). A root is read wherever it stands in a run: a string's bytes carry no end, so a run
+  is the strings the linker laid one after another, and the root is the toolchain's by its own
+  words, not by what comes before it. `--selftest` holds every source path the pinned toolchain's
+  prebuilt Windows libraries name, and every run they hold one in, read from them as `strings` reads
+  them, to this rule.
 * An internal name: by default the names of the path packages of the library's graph in both
   spellings (wz's crates and the trees vendored beside them), and the names of the engine's
   machines (`wz-<word>` standing alone); a caller adds its own. The library's own names (its file
   name as the export directory and the import library record it) are not a finding.
 * In an ELF, a symbol table (`.symtab`) or a debug section: a shipped library keeps its exports
   (`.dynsym`) alone, and its debug information is kept apart (owner, 2026-12-01).
+* In an ELF, a strong symbol it leaves undefined that no library it needs defined, by that
+  library's symbol version (`elf_facts.unbound_imports`): a program that links the library must
+  define it, and a linker refuses the program that does not (a Rust crate's link-time hook, such as
+  `critical-section`'s `_critical_section_1_0_acquire`, left by a graph that links no
+  implementation of it). Every build of a C library a program links is held to this rule alone,
+  a debug one too (`--imports`), against its row of `deploy/library_imports.json`: the symbols it
+  leaves to the program on purpose, and a library with no row is refused.
 * In a shipped text a program or a tool reads (a header, a configuration document; `text_findings`),
   besides the rules above: a directory of the source tree a citation names (`vendor/`, `docs/`,
   `deploy/`), and the name of a file the package ships under another name (wz's extension header
@@ -40,6 +56,9 @@ checked file by file.
   name is written in, four bytes or more, as ASCII and as UTF-16LE (`token_runs`), so its exports,
   its imports and its strings alike. Only the package's own words are no finding: the names its
   maker gives it (its libraries, its header, its crate) and the licence it ships.
+* In a text the core writes for a package (`design_word_path_findings`): a word of the core's own
+  design (`DESIGN_WORDS`): a rule's id, 'door' for a function, a path of its design documents.
+  Another project's text the package carries (zenoh-pico's headers) is not read.
 * The compiler's message for a value of a type that has none (`attempted to instantiate uninhabited
   type`): an unoptimised build keeps it wherever its code declares such a value made, naming the
   type by its crate's path, and no type that has no value may reach such code in any image (owner,
@@ -53,6 +72,7 @@ from __future__ import annotations
 
 import argparse
 import functools
+import json
 import os
 import pathlib
 import re
@@ -86,14 +106,77 @@ PATH_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
      re.compile(r"(?<![A-Za-z0-9_.-])(?:crates|scripts|third-party)[\\/][A-Za-z0-9_.-]")),
 )
 SOURCE_FILE = re.compile(r"[A-Za-z0-9_-]+\.(?:rs|py|ld)(?![A-Za-z0-9_])")
-#: The toolchain's library sources, under its virtual root or the ship rule's neutral name, and the
-#: sources of the published crates its prebuilt standard library is built from, under the root the
-#: toolchain's own build names them by (`/rust/deps/<crate>-<version>/`), which a library that links
-#: `std` (the split form's additional library) carries with it.
-TOOLCHAIN_LIBRARY = re.compile(
-    r"(?:(?<![A-Za-z0-9_])" + re.escape(build_normalization.SHIP_TO)
-    + r"|/rustc/[0-9a-f]{7,40})[\\/]library[\\/](?:core|alloc|std|compiler_builtins)[\\/]"
-    + r"|(?<![A-Za-z0-9_.-])/rust/deps[\\/][A-Za-z0-9_.-]+-[0-9]+\.[0-9]+\.[0-9]+[A-Za-z0-9_.+-]*[\\/]")
+#: The crates of the toolchain's library a shipped library links, by their directories under its
+#: `library/`: `core` and `alloc`, and the prebuilt standard library with the crates of the
+#: toolchain it is linked from (`compiler-builtins` is that crate's directory). The panic runtime is
+#: one: the prebuilt `std`'s own thread cleanup names `panic_abort`'s `__rust_panic_cleanup`, so a
+#: library that links `std` with `panic = "abort"` carries that function's panic location. A crate
+#: of the library no shipped library links (`test`, `proc_macro`) is not one.
+TOOLCHAIN_LINKED_CRATES = ("core", "alloc", "std", "compiler-builtins", "panic_abort", "panic_unwind",
+                           "unwind", "std_detect", "windows_link")
+#: The root the toolchain's own build names the sources of the published crates its prebuilt
+#: libraries are built from by, which a library that links `std` (the split form's additional
+#: library) carries with it.
+TOOLCHAIN_DEPS_ROOT = "/rust/deps"
+#: A directory under `TOOLCHAIN_DEPS_ROOT` as a prebuilt library names it: a crate and its version.
+TOOLCHAIN_DEP = re.compile(re.escape(TOOLCHAIN_DEPS_ROOT.encode("ascii"))
+                           + rb"[\\/]([A-Za-z0-9_.-]+-[0-9]+\.[0-9]+\.[0-9]+[A-Za-z0-9_.+-]*)[\\/]")
+#: The Windows targets of the package (`pico_windows_package.py --arch`), whose prebuilt libraries
+#: `--selftest` reads.
+WINDOWS_TARGETS = ("x86_64-pc-windows-msvc", "i686-pc-windows-msvc")
+
+
+def toolchain_library(commit: str | None, deps: Iterable[str] = ()) -> re.Pattern[str]:
+    """The toolchain's library sources of `TOOLCHAIN_LINKED_CRATES`, under the ship rule's token for
+    the toolchain's root or under the virtual root `/rustc/<commit>` of the toolchain of `commit`
+    (none when it is None), and the sources under `TOOLCHAIN_DEPS_ROOT` in the directories `deps`
+    (`toolchain_deps`). No root asks what stands before it (module doc)."""
+    roots = [re.escape(build_normalization.ship_role_token(build_normalization.SHIP_TOOLCHAIN_ROLE))]
+    if commit:
+        roots.append(re.escape(f"/rustc/{commit}"))
+    crates = "|".join(re.escape(crate) for crate in TOOLCHAIN_LINKED_CRATES)
+    library = r"(?:" + "|".join(roots) + r")[\\/]library[\\/](?:" + crates + r")[\\/]"
+    named = sorted(set(deps))
+    if not named:
+        return re.compile(library)
+    return re.compile(library + r"|" + re.escape(TOOLCHAIN_DEPS_ROOT) + r"[\\/](?:"
+                      + "|".join(re.escape(dep) for dep in named) + r")[\\/]")
+
+
+def toolchain_deps(data: bytes) -> set[str]:
+    """The directories `<crate>-<version>` under `TOOLCHAIN_DEPS_ROOT` the bytes of a prebuilt
+    library of the toolchain name."""
+    return {match.group(1).decode("ascii") for match in TOOLCHAIN_DEP.finditer(data)}
+
+
+@functools.lru_cache(maxsize=None)
+def pinned_toolchain_facts() -> tuple[str | None, str | None]:
+    """The sysroot and the commit of the toolchain this checkout pins (`rust-toolchain.toml`), as
+    its compiler states them, so the toolchain's roots move with the pin; None for what no compiler
+    states."""
+    return build_normalization.rustc_facts(build_normalization.CHECKOUT)
+
+
+@functools.lru_cache(maxsize=None)
+def pinned_toolchain_deps() -> tuple[str, ...]:
+    """`toolchain_deps` of every prebuilt library of every target of the pinned toolchain, which
+    are the libraries a shipped library of any of them links; none when no compiler states its
+    sysroot, so their sources are then a finding."""
+    sysroot = pinned_toolchain_facts()[0]
+    if not sysroot:
+        return ()
+    found: set[str] = set()
+    for rlib in sorted(pathlib.Path(sysroot, "lib", "rustlib").glob("*/lib/*.rlib")):
+        found |= toolchain_deps(rlib.read_bytes())
+    return tuple(sorted(found))
+
+
+@functools.lru_cache(maxsize=None)
+def pinned_toolchain_library() -> re.Pattern[str]:
+    """`toolchain_library` of the pinned toolchain."""
+    return toolchain_library(pinned_toolchain_facts()[1], pinned_toolchain_deps())
+
+
 #: The compiler's message for a value of a type that has none, which an unoptimised build keeps where
 #: its code declares one made (`MaybeUninit::assume_init` of such a type), the type named after it.
 UNINHABITED = re.compile(r"attempted to instantiate uninhabited type")
@@ -123,6 +206,23 @@ _TOKEN_RUN_UTF16 = re.compile(rb"(?:[A-Za-z0-9_.:$-]\x00){2,}")
 SOURCE_DIRECTORY = re.compile(r"(?<![A-Za-z0-9_.-])(?:vendor|docs|deploy)[\\/][A-Za-z0-9_.-]")
 SOURCE_DIRECTORY_KIND = "a directory of the source tree"
 ABSENT_KIND = "a file the package ships under another name"
+#: The words of the core's own design, which no text the core writes for a package says: a
+#: program's author has the package and not the core's design documents. A rule's id names a row of
+#: those documents, "door" is their word for what the headers declare, a function, a path under
+#: docs/design/ is one of them, and a round (R2300, R311y748, Round 2300) or an item of the debt
+#: register names a row of the core's own record. A name that spells the word inside it (the capability switch-doors)
+#: is a name and not the word.
+DESIGN_WORDS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\b[Rr]ules? [A-Z][0-9]+[a-z]?(?:(?:,| and|, and) [A-Z][0-9]+[a-z]?)*\b"),
+     "the id of a rule of the core's design; say what the rule asks"),
+    (re.compile(r"(?<![\w-])doors?(?![\w-])", re.I), "the core's word for a function; say function"),
+    (re.compile(r"\bdocs/design/"), "a design document of the core, which no package ships"),
+    (re.compile(r"(?<![\w-])(?:R[0-9]{3,5}(?:[a-z][0-9]*)?|[Rr]ound [0-9]{3,5}[a-z]?)(?![\w-])"),
+     "a round of the core's record; say what it decided"),
+    (re.compile(r"\b[Oo]pen[- ]debt\b|\bdebt item\b"), "an item of the core's debt register"),
+)
+DESIGN_WORD_KIND = "a word of the core's design"
+BARE_RULE = "the id of a rule of the core's design, named bare; say what the rule asks"
 
 
 @dataclass(frozen=True)
@@ -133,6 +233,8 @@ class Rule:
     internal: tuple[str, ...] = ()
     own: tuple[str, ...] = ()
     patterns: tuple[str, ...] = INTERNAL_PATTERNS
+    #: The toolchain's public sources (`toolchain_library`); the pinned toolchain's when None.
+    toolchain: re.Pattern[str] | None = None
 
 
 def runs(data: bytes) -> list[str]:
@@ -167,7 +269,7 @@ def _name_pattern(name: str) -> re.Pattern[str]:
 def run_findings(run: str, rule: Rule) -> list[tuple[str, str]]:
     """(rule, what matched) of one run, the mapped paths of the build apart (`findings`)."""
     out: list[tuple[str, str]] = []
-    toolchain = bool(TOOLCHAIN_LIBRARY.search(run))
+    toolchain = bool((rule.toolchain or pinned_toolchain_library()).search(run))
     for what, pattern in PATH_RULES:
         # The toolchain's library sources are its public names: a `crates` directory inside them
         # (core's stdarch) is the toolchain's, not one of the repository.
@@ -197,8 +299,51 @@ def run_findings(run: str, rule: Rule) -> list[tuple[str, str]]:
     return out
 
 
+#: The finding of a symbol a library leaves to the program that links it (`import_findings`).
+IMPORT_KIND = "a symbol no library it needs defines, which a program linking it must"
+
+
+#: The C libraries a program links and the symbols each leaves to it (`read_import_table`).
+IMPORT_TABLE = pathlib.Path(__file__).resolve().parents[2] / "deploy" / "library_imports.json"
+IMPORT_SCHEMA = "wz-library-imports/1"
+
+
+def import_findings(data: bytes, left: frozenset[str] = frozenset()) -> list[str]:
+    """Each strong symbol an ELF leaves undefined with no version of a library it needs
+    (`elf_facts.unbound_imports`), but those its library's row leaves to the program (`left`);
+    nothing for another format."""
+    if not data.startswith(b"\x7fELF"):
+        return []
+    try:
+        names = elf_facts.unbound_imports(data)
+    except elf_facts.ElfError as err:
+        return [f"an ELF that cannot be read: {err}"]
+    return [f"{IMPORT_KIND}: {name!r}" for name in names if name not in left]
+
+
+def read_import_table(text: str) -> dict[str, frozenset[str]]:
+    """Each library's file name and the symbols its row leaves to the program, from the text of
+    `deploy/library_imports.json`; `ValueError` for a table not in its form."""
+    table = json.loads(text)
+    if not isinstance(table, dict) or set(table) != {"about", "schema", "libraries"}:
+        raise ValueError("the table's keys are not about, schema and libraries")
+    if table["schema"] != IMPORT_SCHEMA:
+        raise ValueError(f"the table's schema is {table['schema']!r}, not {IMPORT_SCHEMA!r}")
+    rows = table["libraries"]
+    if not isinstance(rows, dict) or not rows:
+        raise ValueError("the table names no library")
+    out: dict[str, frozenset[str]] = {}
+    for name, row in rows.items():
+        left = row.get("left_to_the_program") if isinstance(row, dict) and set(row) == {"left_to_the_program"} else None
+        if not isinstance(left, list) or not all(isinstance(s, str) and s for s in left) or left != sorted(set(left)):
+            raise ValueError(f"{name}: its row is not one sorted list of names, left_to_the_program")
+        out[name] = frozenset(left)
+    return out
+
+
 def elf_findings(data: bytes) -> list[str]:
-    """A symbol table or a debug section of an ELF; nothing for another format."""
+    """A symbol table or a debug section of an ELF, and each symbol it leaves to the program that
+    links it (`import_findings`); nothing for another format."""
     if not data.startswith(b"\x7fELF"):
         return []
     try:
@@ -206,7 +351,7 @@ def elf_findings(data: bytes) -> list[str]:
     except elf_facts.ElfError as err:
         return [f"an ELF that cannot be read: {err}"]
     return [f"the section {s.name}, which a shipped library does not keep" for s in secs
-            if s.kind == SHT_SYMTAB or s.name.startswith((".debug", ".zdebug"))]
+            if s.kind == SHT_SYMTAB or s.name.startswith((".debug", ".zdebug"))] + import_findings(data)
 
 
 def findings(data: bytes, rule: Rule, what: str) -> list[str]:
@@ -324,6 +469,43 @@ def core_name_path_findings(path: pathlib.Path, own: Iterable[str] = (), root: p
     return core_name_findings(path.read_bytes(), name, own, content=name not in names_only)
 
 
+def design_words(text: str, ids: Iterable[str] = ()) -> list[tuple[int, str, str]]:
+    """(line, word, why) of each word of `DESIGN_WORDS` in `text`, and of each rule id of `ids` it
+    names bare, outside those words; its lines counted from 1. A bare id is read only against the
+    ids a caller gives, so a word that merely looks like one (C11, E2E) is not taken for one."""
+    found = []
+    for pattern, why in DESIGN_WORDS:
+        found += [(match.start(), match.end(), match.group(0), why) for match in pattern.finditer(text)]
+    ids = tuple(ids)
+    if ids:
+        bare = re.compile(r"(?<![\w.-])(?:" + "|".join(map(re.escape, ids)) + r")(?![\w-])")
+        found += [(match.start(), match.end(), match.group(0), BARE_RULE) for match in bare.finditer(text)
+                  if not any(start <= match.start() < end for start, end, _, _ in found)]
+    return sorted((text.count("\n", 0, start) + 1, word, why) for start, _, word, why in found)
+
+
+def design_word_path_findings(path: pathlib.Path, root: pathlib.Path | None = None,
+                              upstream: Iterable[str] = ()) -> list[str]:
+    """`design_words` of a text file, or of every text file under a directory (`is_text`), each
+    named by its path from `root` (the path itself when not given) with the line; a file whose path
+    is in `upstream`, or under a directory of it (one ending in '/'), is another project's words and
+    is not read."""
+    upstream = tuple(upstream)
+    if path.is_dir():
+        out: list[str] = []
+        for child in sorted(p for p in path.rglob("*") if p.is_file()):
+            out += design_word_path_findings(child, root or path, upstream)
+        return out
+    name = path.relative_to(root).as_posix() if root is not None else str(path)
+    if any(name == u or (u.endswith("/") and name.startswith(u)) for u in upstream):
+        return []
+    data = path.read_bytes()
+    if not is_text(data):
+        return []
+    return [f"{name}:{line}: {DESIGN_WORD_KIND}: {word!r}, {why}"
+            for line, word, why in design_words(data.decode("utf-8"))]
+
+
 def text_run_findings(run: str, absent: Iterable[str] = ()) -> list[tuple[str, str]]:
     """(rule, what matched) of one run of a shipped text: a directory of the source tree, and a file
     name of `absent`, the files the package ships under another name. The core's names are read
@@ -395,6 +577,112 @@ def read_names(path: pathlib.Path) -> tuple[str, ...]:
     return tuple(out)
 
 
+def toolchain_source_paths(data: bytes, commit: str) -> list[str]:
+    """The source paths a prebuilt library of the toolchain of `commit` names, read as `strings`
+    reads them: under its virtual root `/rustc/<commit>` or under `/rust/deps`."""
+    found = re.finditer(rb"(?:/rustc/" + re.escape(commit.encode("ascii"))
+                        + rb"|/rust/deps)[\\/][A-Za-z0-9_.\\/-]+?\.rs(?![A-Za-z0-9_])", data)
+    return sorted({match.group().decode("ascii") for match in found})
+
+
+def linked_source(path: str, commit: str) -> bool:
+    """Whether `path` (`toolchain_source_paths`) is a source of a crate a shipped library links:
+    under `/rust/deps`, or under the toolchain's `library/` in a directory `TOOLCHAIN_LINKED_CRATES`
+    names."""
+    root = f"/rustc/{commit}"
+    if not path.startswith(root):
+        return True
+    parts = re.split(r"[\\/]", path[len(root):].lstrip("\\/"))
+    return len(parts) > 1 and parts[0] == "library" and parts[1] in TOOLCHAIN_LINKED_CRATES
+
+
+def runs_holding(data: bytes, needle: bytes) -> list[str]:
+    """The ASCII runs of `data` (`runs`) that hold `needle`, each once, read outward from each
+    place it stands, so a large file is not read run by run."""
+    out: dict[str, None] = {}
+    at = data.find(needle)
+    while at >= 0:
+        start, end = at, at + len(needle)
+        while start > 0 and 0x20 <= data[start - 1] <= 0x7e:
+            start -= 1
+        while end < len(data) and 0x20 <= data[end] <= 0x7e:
+            end += 1
+        if end - start >= MIN_RUN:
+            out.setdefault(data[start:end].decode("ascii"))
+        at = data.find(needle, end)
+    return list(out)
+
+
+def toolchain_arms(expect) -> str | None:
+    """The rule on the pinned toolchain's prebuilt Windows libraries, as the package's check reads a
+    DLL linked from them: each source path they name is no finding when its crate is one a shipped
+    library links and a finding otherwise, a run that names only such paths is no finding whatever
+    string stands before them in it, the same path under another commit's root is a finding, and
+    `panic_abort`'s panic location is no finding. Why the arms could not run, or None."""
+    sysroot, commit = pinned_toolchain_facts()
+    if not sysroot or not commit:
+        return "no pinned compiler states its sysroot and commit"
+    libs = [d for d in (pathlib.Path(sysroot, "lib", "rustlib", t, "lib") for t in WINDOWS_TARGETS) if d.is_dir()]
+    if not libs:
+        return f"the pinned toolchain has none of {', '.join(WINDOWS_TARGETS)} installed"
+    other = "f" * 40 if commit != "f" * 40 else "e" * 40
+    rule = Rule()
+    wrong: list[str] = []
+    wrong_runs: list[str] = []
+    unmoved: list[str] = []
+    paths = moved = 0
+    cleanup: list[bool] = []
+    named: set[str] = set()
+    for lib in libs:
+        for rlib in sorted(lib.glob("*.rlib")):
+            data = rlib.read_bytes()
+            for path in toolchain_source_paths(data, commit):
+                paths += 1
+                parts = re.split(r"[\\/]", path[len(f"/rustc/{commit}"):].lstrip("\\/"))
+                if path.startswith(f"/rustc/{commit}") and len(parts) > 1 and parts[0] == "library":
+                    named.add(parts[1])
+                clean = findings(b"\x00" + path.encode("ascii") + b"\x00", rule, "p") == []
+                if clean != linked_source(path, commit):
+                    wrong.append(f"{lib.parent.name}/{rlib.name}: {path}")
+                if path.startswith(f"/rustc/{commit}") and linked_source(path, commit):
+                    moved += 1
+                    elsewhere = path.replace(commit, other, 1).encode("ascii")
+                    if findings(b"\x00" + elsewhere + b"\x00", rule, "p") == []:
+                        unmoved.append(path)
+            for needle in (f"/rustc/{commit}".encode("ascii"), TOOLCHAIN_DEPS_ROOT.encode("ascii")):
+                for run in runs_holding(data, needle):
+                    sources = toolchain_source_paths(run.encode("ascii"), commit)
+                    if sources and all(linked_source(path, commit) for path in sources) and any(
+                            kind in ("a source file name", "a directory of the repository")
+                            for kind, _ in run_findings(run, rule)):
+                        wrong_runs.append(f"{lib.parent.name}/{rlib.name}: {run}")
+            if rlib.name.startswith("libpanic_abort-"):
+                located = [run for run in runs(data)
+                           if "entered unreachable code" in run and f"/rustc/{commit}" in run]
+                cleanup.append(bool(located)
+                               and all(findings(run.encode("ascii"), rule, "p") == [] for run in located))
+    for line in wrong[:SHOWN]:
+        print(f"  shipped-names selftest: judged against the table: {line}", file=sys.stderr)
+    expect("every source path of the pinned toolchain's prebuilt Windows libraries is judged by the table "
+           "of the crates a shipped library links", paths > 0 and not wrong)
+    for line in wrong_runs[:SHOWN]:
+        print(f"  shipped-names selftest: a run of linked sources found: {line}", file=sys.stderr)
+    expect("every run of the pinned toolchain's prebuilt Windows libraries that names only sources of the "
+           "crates a shipped library links is no finding, whatever string stands before them",
+           not wrong_runs)
+    expect("the pinned toolchain's prebuilt libraries name the directories of the crates they are built "
+           "from", bool(pinned_toolchain_deps()))
+    expect("panic_abort's panic location, which a library that links std carries, is the toolchain's",
+           bool(cleanup) and all(cleanup))
+    expect("the linked crates' sources under another commit's root are found", moved > 0 and not unmoved)
+    stale = sorted(set(TOOLCHAIN_LINKED_CRATES) - named)
+    if stale:
+        print(f"  shipped-names selftest: no library of the pinned toolchain names: {', '.join(stale)}",
+              file=sys.stderr)
+    expect("each crate of the table is a directory the pinned toolchain's libraries name", not stale)
+    return None
+
+
 def selftest() -> int:
     ok = 0
     bad = 0
@@ -407,13 +695,46 @@ def selftest() -> int:
             bad += 1
             print(f"  shipped-names selftest FAIL: {name}", file=sys.stderr)
 
+    # The fixtures' toolchain is one of a stated commit, so the arms read the same on every machine;
+    # the pinned toolchain's own libraries are read by `toolchain_arms`.
+    fixture = "0123456789abcdef0123456789abcdef01234567"
+    fixture_deps = ("rustc-demangle-0.1.27", "hashbrown-0.15.2")
     rule = Rule(forbidden=("/srv/tree/crates/a/src/lib.rs",), internal=("wz-session-core", "wz_capi_pico"),
-                own=("wz_capi_pico",))
+                own=("wz_capi_pico",), toolchain=toolchain_library(fixture, fixture_deps))
     clean = b"\x00z_open\x00wz_capi_pico.dll\x00__IMPORT_DESCRIPTOR_wz_capi_pico\x00tx-expiry-keeps-session\x00"
     expect("a library holding its exports, its own name and the configuration's words is clean",
            findings(clean, rule, "f") == [])
     expect("runs are read as ASCII and as UTF-16LE, four characters or more",
            runs(b"ab\x00abcd\x00\x00" + "path".encode("utf-16-le")) == ["abcd", "path"])
+    expect("a rule's id, 'door' in any case and a design document are the core's design words, a list of "
+           "ids one word; a name that spells one inside it, and a longer word, are not",
+           [(n, w) for n, w, _ in design_words("pointer types of the doors (rule D1)\nA Door, "
+                                               "rules E2a, L6 and V5; docs/design/x.md")]
+           == [(1, "doors"), (1, "rule D1"), (2, "Door"), (2, "docs/design/"), (2, "rules E2a, L6 and V5")]
+           and design_words("switch-doors, testing-doors, a doorway, rule of thumb, rule 1") == [])
+    expect("a round of the core's record and an item of its debt register are design words; a short or a "
+           "longer name is not",
+           [w for _, w, _ in design_words("R2300 (open-debt item 631), a debt item; R12, AR2300, R2300-x, R2303b")]
+           == ["R2300", "R2303b", "debt item", "open-debt"]
+           and [w for _, w, _ in design_words("Round 2441 and R311y748; round 12, R311y-x, a Round 24")]
+           == ["R311y748", "Round 2441"])
+    expect("a rule's id named bare is a design word, once where 'rule' names it too; C11, E2E and a "
+           "longer id are not, and no id is read bare unless the caller gives it",
+           [(n, w) for n, w, _ in design_words("the L2 forms\n(rule V3a), V3a.\nC11, E2E, L2b, L2-x",
+                                               ("L2", "V3a"))]
+           == [(1, "L2"), (2, "V3a"), (2, "rule V3a")]
+           and design_words("the L2 forms") == [])
+    with tempfile.TemporaryDirectory() as tmp:
+        tree = pathlib.Path(tmp)
+        (tree / "include" / "upstream").mkdir(parents=True)
+        (tree / "README.md").write_text("Intro.\nEach door of the library.\n", encoding="utf-8")
+        (tree / "include" / "upstream" / "u.h").write_text("/* a door */\n", encoding="utf-8")
+        (tree / "lib.dll").write_bytes(b"\x00door\x00")
+        found = design_word_path_findings(tree, tree, ("include/upstream/",))
+        expect("a shipped text says a design word at its line; another project's text and a file that is "
+               "no text are not read",
+               found == ["README.md:2: a word of the core's design: 'door', the core's word for a function; "
+                         "say function"])
 
     def one(data: bytes, kind: str) -> bool:
         found = findings(data, rule, "f")
@@ -434,21 +755,55 @@ def selftest() -> int:
            findings(b"\x00_/m.rs\x00", rule, "f") == ["f: a source file name: 'm.rs'"])
     expect("a linker script and a python file are source files",
            one(b"\x00t.ld\x00", "a source file name") and one(b"\x00g.py\x00", "a source file name"))
-    expect("the toolchain's library sources are public, under its root or the neutral name",
+    expect("the toolchain's library sources are public, under its root or the ship rule's token for it",
            findings(b"\x00/rustc/0123456789abcdef0123456789abcdef01234567/library/core/src/ptr/mod.rs\x00"
-                    b"_\\library\\alloc\\src\\vec\\mod.rs\x00", rule, "f") == [])
+                    b"_rustc\\library\\alloc\\src\\vec\\mod.rs\x00", rule, "f") == [])
     expect("the sources of the crates the prebuilt standard library is built from are the toolchain's",
            findings(b"\x00`fmt::Formatter`/rust/deps\\rustc-demangle-0.1.27\\src\\v0.rs\x00"
                     b"/rust/deps/hashbrown-0.15.2/src/raw/mod.rs\x00", rule, "f") == [])
-    expect("a source file under a /rust/deps that names no crate and version is found",
+    expect("the toolchain's roots are its own wherever they stand in a run, after the bytes of the "
+           "string the linker laid before them",
+           findings(b"\x00 + : punycode{}.llvm./rust/deps\\rustc-demangle-0.1.27\\src\\lib.rs\x00"
+                    b"Hash table capacity overflow/rust/deps\\hashbrown-0.15.2\\src\\raw.rs\x00"
+                    b"overflow_rustc\\library\\alloc\\src\\vec\\mod.rs\x00"
+                    b"unreachable/rustc/" + fixture.encode() + b"/library\\core\\src\\ptr\\mod.rs\x00",
+                    rule, "f") == [])
+    expect("a source file under a /rust/deps directory the toolchain's libraries do not name is found: "
+           "no crate and version, another version, another crate",
            one(b"\x00/rust/deps/m.rs\x00", "a source file name")
-           and one(b"\x00x/rust/deps/c-1.0.0/m.rs\x00", "a source file name"))
+           and one(b"\x00/rust/deps/hashbrown-0.15.3/src/raw.rs\x00", "a source file name")
+           and one(b"\x00x/rust/deps/c-1.0.0/m.rs\x00", "a source file name")
+           and findings(b"\x00/rust/deps/rustc-demangle-0.1.27/src/lib.rs\x00",
+                        Rule(toolchain=toolchain_library(fixture)), "f")
+           == ["f: a source file name: 'lib.rs'"])
+    expect("a prebuilt library's /rust/deps directories are read by crate and version, in either "
+           "separator, a name with no version left out",
+           toolchain_deps(b"x/rust/deps\\cfg-if-1.0.4\\src\\lib.rs\x00/rust/deps/hashbrown-0.17.1/src\\raw.rs"
+                          b"\x00/rust/deps/m.rs\x00/rust/deps/a-b/c.rs\x00")
+           == {"cfg-if-1.0.4", "hashbrown-0.17.1"})
     expect("a crates directory inside the toolchain's library sources is the toolchain's",
            findings(b"\x00/rustc/0123456789abcdef0123456789abcdef01234567/library\\core\\src\\..\\..\\"
                     b"stdarch\\crates\\core_arch\\src\\x86\\sse2.rs\x00", rule, "f") == []
            and one(b"\x00see crates/a/src\x00", "a directory of the repository"))
-    expect("a source file under the neutral name outside the toolchain's library is found",
-           one(b"\x00_/library/x/src/m.rs\x00", "a source file name"))
+    expect("a library that links std carries the panic runtime's location, which is the toolchain's",
+           findings(b"\x00internal error: entered unreachable code/rustc/" + fixture.encode()
+                    + b"/library\\panic_abort\\src\\lib.rs\x00", rule, "f") == [])
+    expect("compiler-builtins is read at its directory, its libm beside it included",
+           findings(b"\x00/rustc/" + fixture.encode() + b"/library\\compiler-builtins\\compiler-builtins"
+                    b"\\src\\math\\..\\..\\..\\libm\\src\\math\\support\\int_traits.rs\x00", rule, "f") == [])
+    expect("a crate of the toolchain's library no shipped library links is found",
+           one(b"\x00/rustc/" + fixture.encode() + b"/library\\test\\src\\lib.rs\x00", "a source file name")
+           and one(b"\x00/rustc/" + fixture.encode() + b"/library/proc_macro/src/lib.rs\x00", "a source file name"))
+    expect("a linked crate's source under another commit's root, or a toolchain no compiler stated, is found",
+           one(b"\x00/rustc/fedcba9876543210fedcba9876543210fedcba98/library\\panic_abort\\src\\lib.rs\x00",
+               "a source file name")
+           and one(b"\x00/rustc/0123456/library/core/src/ptr/mod.rs\x00", "a source file name")
+           and findings(b"\x00/rustc/" + fixture.encode() + b"/library/core/src/ptr/mod.rs\x00",
+                        Rule(toolchain=toolchain_library(None)), "f") != [])
+    expect("a source file under the toolchain's token outside its library, or under another token, is found",
+           one(b"\x00_rustc/library/x/src/m.rs\x00", "a source file name")
+           and one(b"\x00_sysroot/library/core/src/m.rs\x00", "a source file name")
+           and one(b"\x00_/library/core/src/m.rs\x00", "a source file name"))
     expect("an internal name is found, in either encoding",
            one(b"\x00wz-session-core\x00", "an internal name")
            and one("x wz-session-core".encode("utf-16-le"), "an internal name"))
@@ -476,6 +831,37 @@ def selftest() -> int:
     expect("an ELF with a symbol table and a debug section is two findings, one without them none",
            len(elf_found) == 2 and ".symtab" in elf_found[0] and ".debug_info" in elf_found[1]
            and elf_findings(stripped) == [] and elf_findings(b"MZ\x90\x00") == [])
+    leaves = elf_facts.build_test_elf(needed=["libc.so.6"], verneed=[("libc.so.6", ["GLIBC_2.2.5"])],
+                                      symbols=[("memcpy", False, True, "GLIBC_2.2.5", False),
+                                               ("_critical_section_1_0_release", False, False, None, False),
+                                               ("__gmon_start__", False, True, None, True)])
+    bound = elf_facts.build_test_elf(needed=["libc.so.6"], verneed=[("libc.so.6", ["GLIBC_2.2.5"])],
+                                     symbols=[("memcpy", False, True, "GLIBC_2.2.5", False),
+                                              ("__gmon_start__", False, True, None, True)])
+    expect("a strong undefined symbol no needed library's version names is a finding, and a "
+           "versioned or weak one is not",
+           import_findings(leaves) == [IMPORT_KIND + ": '_critical_section_1_0_release'"]
+           and import_findings(bound) == [] and import_findings(b"MZ\x90\x00") == []
+           and any(IMPORT_KIND in finding for finding in elf_findings(leaves)))
+    expect("a symbol its library's row leaves to the program is no finding",
+           import_findings(leaves, frozenset({"_critical_section_1_0_release"})) == [])
+    good = {"about": "a", "schema": IMPORT_SCHEMA, "libraries": {"liba.so": {"left_to_the_program": ["hook"]}}}
+    expect("the table is read into each library's names", read_import_table(json.dumps(good))
+           == {"liba.so": frozenset({"hook"})})
+    for what, broken in [
+        ("another schema", {**good, "schema": "x/1"}),
+        ("a key of its own", {**good, "extra": 1}),
+        ("no library", {**good, "libraries": {}}),
+        ("an unsorted row", {**good, "libraries": {"liba.so": {"left_to_the_program": ["b", "a"]}}}),
+        ("a row with another key", {**good, "libraries": {"liba.so": {"left_to_the_program": [], "x": 1}}}),
+    ]:
+        try:
+            read_import_table(json.dumps(broken))
+            refused = False
+        except ValueError:
+            refused = True
+        expect(f"a table with {what} is refused", refused)
+    expect("this tree's table reads", bool(read_import_table(IMPORT_TABLE.read_text(encoding="utf-8"))))
     with tempfile.TemporaryDirectory() as tmp:
         root = pathlib.Path(tmp)
         (root / "own").mkdir()
@@ -594,6 +980,9 @@ def selftest() -> int:
                [f.split(": ")[0] for f in found] == ["config/e.schema.json", "include/a.h"]
                and path_findings(top / "config", Rule(), top)
                == ["config/e.schema.json: an internal name: 'x-wz-foo'"])
+    why_not = toolchain_arms(expect)
+    if why_not:
+        print(f"  shipped-names selftest: SKIP the pinned toolchain's prebuilt libraries: {why_not} (not a pass)")
     print(f"  shipped-names selftest: {ok}/{ok + bad} arm(s) pass")
     return 0 if bad == 0 else 1
 
@@ -603,6 +992,7 @@ def main(argv: list[str]) -> int:
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", nargs="+", metavar="PATH")
     mode.add_argument("--uninhabited", nargs="+", metavar="PATH")
+    mode.add_argument("--imports", nargs="+", metavar="PATH")
     mode.add_argument("--selftest", action="store_true")
     ap.add_argument("--own", action="append", default=[], metavar="NAME")
     ap.add_argument("--internal", action="append", default=[], metavar="NAME")
@@ -619,6 +1009,25 @@ def main(argv: list[str]) -> int:
                 return 2
             for finding in uninhabited_path_findings(path):
                 print(f"  shipped-names FAIL: {finding}", file=sys.stderr)
+                rc = 1
+        return rc
+    if args.imports:
+        try:
+            table = read_import_table(IMPORT_TABLE.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as err:
+            print(f"shipped-names: {IMPORT_TABLE.name}: {err}", file=sys.stderr)
+            return 2
+        rc = 0
+        for name in args.imports:
+            path = pathlib.Path(name)
+            if not path.is_file():
+                print(f"shipped-names: {path} is not a file", file=sys.stderr)
+                return 2
+            if path.name not in table:
+                print(f"shipped-names: {path.name} has no row in deploy/{IMPORT_TABLE.name}", file=sys.stderr)
+                return 2
+            for finding in import_findings(path.read_bytes(), table[path.name]):
+                print(f"  shipped-names FAIL: {path}: {finding}", file=sys.stderr)
                 rc = 1
         return rc
     try:

@@ -43,31 +43,42 @@
 //! tokio stream reader reads that as the peer's end too) ends the link: the receive stops and
 //! [`SessionDatagramLink::lost`] says so, after everything that arrived before the end has been
 //! handed over, and the loop tells the session.
+//!
+//! A write the stream fails ends what the link writes and not what it reads: a peer that closes
+//! with bytes of ours unread resets the connection, and what it sent before the reset still waits
+//! in the stream, which hands it over before it reports the reset, as upstream's reader takes it.
+//! So the receive reads on until the stream gives its end or fails a read, and the link is lost
+//! then, for the failure the stream reported first.
 
 use core::cell::{Cell, RefCell};
 use core::ffi::c_int;
 use core::fmt::Debug;
 use core::mem::MaybeUninit;
-use core::net::SocketAddr;
+use core::net::{IpAddr, SocketAddr};
+#[cfg(feature = "link-interfaces")]
+use wz_session_core::link::{InterfaceBounds, InterfaceNames};
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use alloc::vec;
 
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
 use wz_session_core::link::{
-    LinkDropCause, LinkEnds, LinkRoom, LinkSendOutcome, LostCause, RoomAnswer, RoomWait, TxSlot,
-    TxSlotGrant, DEFAULT_LINK_MTU, SESSION_TX_SLOTS, STREAM_BATCH_LENGTH_BYTES,
+    LinkDropCause, LinkEnds, LinkRoom, LinkSendOutcome, LostCause, RoomAnswer, RoomWait, TxLent,
+    TxSlot, DEFAULT_LINK_MTU, STREAM_BATCH_LENGTH_BYTES,
 };
 use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
 
 use crate::atomic::{AtomicU8, Ordering};
-use crate::erased_socket::{ErasedSocket, HoldsSocket, SocketFault};
+use crate::erased_socket::{ErasedSocket, HoldsSocket, PlacedSockets, SocketFault, StreamSide};
 use crate::link_storage::{RxRegion, TxRegion};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::WaitOn;
-use crate::session_drive::{LinkOpenError, LinkProto, PostedRead};
+use crate::session_drive::{CloseTurn, LinkProto, PostedRead};
 use crate::udp_link::{ends_fit, SERVICE_WAIT_MS};
+use wz_session_core::handshake_sieve::HandshakeSieve;
+use wz_session_core::transport_refusal::LinkOpenError;
+use wz_session_core::tx_ring::Clear;
 // The traits the docs name: a flow answers them through the link body it is a variant of.
 #[cfg(doc)]
 use crate::session_drive::SessionDatagramLink;
@@ -76,10 +87,49 @@ use wz_session_core::link::BoxedLinkDriver;
 
 use wz_session_core::byte_cells::CellFlag;
 use wz_session_core::byte_cells::CountCell;
+#[cfg(feature = "transport-lowlatency")]
+use wz_session_core::runtime_cell::FlagCell;
 
 /// The receive buffer of a link that takes the largest batch zenoh can negotiate: its length and
 /// the batch behind it.
 pub const STREAM_RX_CAPACITY: usize = u16::MAX as usize + STREAM_BATCH_LENGTH_BYTES;
+
+/// Whether a link over a stream names its peer by the certificate it presented
+/// ([`StreamSocket::peer_common_name`], the subject's `cert_common_name`): a build of the heap
+/// profile that names them (`peer-cert-names`) over a secure channel. The name is owned text and
+/// the slot profile links no allocator (`session-slot`), so a build of that profile names none,
+/// whichever crate turned the switch on. Where it does, a stream whose
+/// peer's end certificate cannot be read as one is refused at its handshake's end, before a link
+/// is made of it, as upstream's links refuse it; a build that names no peer reads no certificate.
+pub const NAMES_PEERS_BY_CERTIFICATE: bool = cfg!(all(
+    feature = "peer-cert-names",
+    feature = "secure-stream",
+    feature = "alloc",
+    not(feature = "session-slot")
+));
+
+/// A wall clock: the seconds and nanoseconds since the Unix epoch, `None` when it reads no time.
+/// What a stream that closes at a date reads the date against ([`StreamSocket::expiry_left_ms`]):
+/// the clock its certificates' dates were verified on, which is not the session's, a monotonic
+/// one that a date set on the host does not move.
+pub type WallClock = fn() -> Option<(u64, u32)>;
+
+/// How long, in milliseconds, until `wall` reads the Unix second `at_unix`: 0 once it does, so
+/// the instant itself is past, as upstream zenoh judges a chain expired
+/// (`io/zenoh-link-commons/src/tls.rs` @ `if wakeup_time <= now {`). Never less than what is
+/// left: the clock's reading is cut to its millisecond. A clock that reads no time answers
+/// `u64::MAX`, which whoever asks reads as "ask again".
+pub fn ms_until_unix(at_unix: u64, wall: WallClock) -> u64 {
+    match wall() {
+        Some((secs, nanos)) => {
+            let now_ms = secs
+                .saturating_mul(1_000)
+                .saturating_add(u64::from(nanos / 1_000_000));
+            at_unix.saturating_mul(1_000).saturating_sub(now_ms)
+        }
+        None => u64::MAX,
+    }
+}
 
 /// One connected byte stream, IPv4 or IPv6: a platform's TCP socket, or a channel over one. A
 /// link's read and a send on it may reach the stream from two threads at once (a session's read
@@ -112,6 +162,17 @@ pub trait StreamSocket: Sized {
     /// them, and whether the rows of the build name them.
     fn ends(&self) -> StreamEnds<'_>;
 
+    /// Name to `each` the NICs that hold `address`, this stream's own end, as the stack the
+    /// stream lives in knows them, and answer whether the stack could say: asked once, when the
+    /// link over the stream is made, for the subject the link reports (`link-interfaces`). A
+    /// stack that answers `true` and names none says no NIC holds the address; `false` is
+    /// undetermined, which a rule narrowed by `interfaces` reads as matching. A stream over
+    /// another names its own's answer. The provided answer is `false`.
+    fn interfaces_of(&self, address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+        let _ = (address, each);
+        false
+    }
+
     /// Whether [`Self::write`] returns without waiting for the stream to take its bytes, as a
     /// non-blocking write does. A link over such a stream is not asked for room before every
     /// frame: a write taken whole says the stream had room, and only one it did not take whole
@@ -119,11 +180,68 @@ pub trait StreamSocket: Sized {
     /// before every frame, its write saying nothing of the room left.
     const WRITES_NOW: bool = false;
 
+    /// Whether a stream of this type can be made at all: `false` for [`NoStream`], the stream of a
+    /// dial a stack does not carry. A stack that names no stream it can make holds links with none
+    /// of the stream flow's code (`crate::ip_stack::SlotFlows`). The datagram twin is
+    /// `DatagramSocket::CARRIED`.
+    const CARRIED: bool = true;
+
     /// Write `bytes`, in order, as far as the stream takes them: how many it took. A stream that
     /// writes without waiting ([`Self::WRITES_NOW`]) takes what it has room for, `0` when
     /// it has none and fewer than all when it has some; one that does not returns once it has
     /// taken them all.
     fn write(&self, bytes: &[u8]) -> Result<usize, Self::Error>;
+
+    /// [`Self::write`] of a frame the session sends at the priority `lane`: a connection that
+    /// carries each priority apart (a QUIC link's stream per priority) writes it where that
+    /// priority goes. The link hands each frame over whole, its rest after a write that took part
+    /// of it, and the frames of one lane in the order the session sent them. The provided form is
+    /// the one stream's write.
+    #[cfg(feature = "quic")]
+    fn write_lane(&self, bytes: &[u8], lane: Priority) -> Result<usize, Self::Error> {
+        let _ = lane;
+        self.write(bytes)
+    }
+
+    /// The longest best-effort frame the connection carries apart from its streams, each on a
+    /// datagram of its own with no length before it ([`Self::send_apart`]), `None` for one that
+    /// carries every frame on its streams: a QUIC connection whose handshake agreed on the
+    /// datagram companion (`zenoh-mr`, `zenoh-ms-mr`) answers the size both ends batch to. The
+    /// link then sizes, writes and keeps alive its best-effort frames by it. Fixed once the
+    /// connection is made. The provided form carries none.
+    #[cfg(feature = "quic")]
+    fn apart_mtu(&self) -> Option<usize> {
+        None
+    }
+
+    /// Send `frame`, a best-effort batch whole, on a datagram of its own: `true` once the
+    /// connection took it, `false` for one it cannot carry (longer than the path takes now),
+    /// which is lost as a best-effort frame may be. A failure ends what the link writes, as
+    /// upstream ends the pair on its companion's failed write, and the link once its receive meets
+    /// the connection's end. Asked only of a connection that carries frames apart
+    /// ([`Self::apart_mtu`]); the provided form takes none.
+    #[cfg(feature = "quic")]
+    fn send_apart(&self, frame: &[u8]) -> Result<bool, Self::Error> {
+        let _ = frame;
+        Ok(false)
+    }
+
+    /// Whether the connection carries every frame apart, of either class, and has no stream to
+    /// carry one on: a QUIC connection of datagrams alone, as upstream's link of QUIC datagrams
+    /// writes each frame on a datagram of its own. Its [`Self::apart_mtu`] then bounds every
+    /// frame. Fixed once the connection is made. The provided form carries frames on its stream.
+    #[cfg(feature = "quic")]
+    fn apart_only(&self) -> bool {
+        false
+    }
+
+    /// How long ago, in milliseconds, the connection last took a frame of [`Self::send_apart`],
+    /// `None` before the first: the companion's last word, which the session keeps alive by its
+    /// own clock since the peer leases it apart. The provided form never sent one.
+    #[cfg(feature = "quic")]
+    fn ms_since_apart(&self) -> Option<u64> {
+        None
+    }
 
     /// Write every byte of `bytes`, waiting for room whenever the stream takes none: for a writer
     /// that has nowhere to keep what a write leaves (a secure channel's records over the stream).
@@ -159,17 +277,26 @@ pub trait StreamSocket: Sized {
         (true, 0)
     }
 
+    /// Have the stream answer room ([`Self::wait_writable`]) only while it can take `bytes`
+    /// more: the most one frame of its link takes, which the link learns once its session has
+    /// negotiated its batch (`BoxedLinkDriver::shape_tx_queue`), as a socket's send low-water
+    /// mark (`SO_SNDLOWAT`) is the room its writability asks for. A stream whose room its
+    /// platform answers keeps nothing, the provided form.
+    fn set_send_low_water(&self, bytes: usize) {
+        let _ = bytes;
+    }
+
     /// Read what is queued into `buf` without blocking: `Ok(Some(n))` for `n` bytes, `Ok(Some(0))`
     /// when the peer has closed the stream, `Ok(None)` when nothing is queued.
     fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, Self::Error>;
 
     /// Whether a read of this stream by its link is posted into the buffer it is given and
     /// completes there after the call returns, as a socket on a completion port does
-    /// (docs/win-budget/win-io-structure.md section 4.1), in place of a read of what is queued:
+    /// (docs/size/win-budget/win-io-structure.md section 4.1), in place of a read of what is queued:
     /// the link then reads through [`Self::read_posted`], keeps its buffer where it is while a read
-    /// is posted ([`Self::posted_read`]), and takes a completed read as input it holds. A constant,
-    /// so a link over a stream whose reads complete in the call compiles none of it; the provided
-    /// answer is no.
+    /// is posted ([`Self::posted_read`]), and takes a completed read as input it holds. The
+    /// provided answer is no; a build whose streams all answer so leaves out the `posted-reads`
+    /// feature and compiles none of it, and such a build refuses a stream that says yes.
     ///
     /// A stack whose streams say so lends its links receive buffers that lie apart from the link
     /// (a table's, the heap's), so that no move of the link moves the bytes a posted read writes.
@@ -208,8 +335,21 @@ pub trait StreamSocket: Sized {
         Ok(true)
     }
 
-    /// End the connection in both directions. The peer reads the end of the stream.
+    /// End the stream's sending direction: the peer reads every byte written before, then the end
+    /// of the stream (a TCP stream's FIN). The receiving direction stays open, so what the peer
+    /// still sends is read rather than refused, and the connection ends whole when the stream is
+    /// let go of.
     fn shutdown(&self);
+
+    /// Whether every byte written before the stream's sending direction ended
+    /// ([`Self::shutdown`]) has reached the peer as far as letting go of the stream is concerned.
+    /// A stream whose protocol runs in its system's stack is sent on by that stack after it is let
+    /// go of, so the provided answer is `true`; a stream whose protocol runs in the link itself (a
+    /// QUIC connection) closes with whatever its peer has not acknowledged, and answers `false`
+    /// until the peer has. Asked without waiting, after the shutdown alone.
+    fn delivered(&self) -> bool {
+        true
+    }
 
     /// The zid of the key the peer proved when the stream was opened, for a stream that is a
     /// secure channel (decision D1); `None` for a plain connection, which proves nobody.
@@ -217,13 +357,45 @@ pub trait StreamSocket: Sized {
         None
     }
 
+    /// Hand `read` the common name of the certificate the peer presented, for a stream that is a
+    /// secure channel whose peer presented one naming one
+    /// (`wz_session_core::credential_identity::end_common_name`): asked once, when the link over
+    /// the stream is made, for the subject the link reports. A stream whose peer's certificate
+    /// does not read was refused before (`NAMES_PEERS_BY_CERTIFICATE`). The provided form, a
+    /// plain connection's, names none.
+    fn peer_common_name(&self, read: &mut dyn FnMut(&str)) {
+        let _ = read;
+    }
+
+    /// How long, in milliseconds, until the certificate chain the peer presented is no longer
+    /// valid, on the wall clock the stream was given to read that date against
+    /// ([`ms_until_unix`]): 0 once it has expired. `None`, the provided form, for a stream that
+    /// closes at no date: a plain connection, a secure channel that was not told to close at its
+    /// peer's expiry, and one whose peer presented no chain. The session of a link over the
+    /// stream asks it when the last answer has run out, never more than
+    /// `session_drive::EXPIRY_LOOK_MAX_MS` apart, and ends the link at 0.
+    fn expiry_left_ms(&self) -> Option<u64> {
+        None
+    }
+
     /// What a thread other than the link's waits on for this stream's input
-    /// ([`SessionDatagramLink::input_wait`]); `None` when the platform gives none (a secure
-    /// channel holds bytes of its own the socket's wait would not see), and then a link over the
-    /// stream waits in its own loop whatever it was asked.
+    /// ([`SessionDatagramLink::input_wait`]); `None` when the platform gives none, and then a
+    /// link over the stream waits in its own loop whatever it was asked. A stream that holds
+    /// input of its own the wait does not see (a secure channel's records) tells of it in
+    /// [`Self::holds_unread`].
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     fn input_wait(&self) -> Option<WaitOn> {
         None
+    }
+
+    /// Whether the stream holds input it took off what it reads and no read has taken yet, where
+    /// no wait on [`Self::input_wait`] finds it: a secure channel's records the stream below
+    /// delivered and its session did not open, or bytes it opened. A link whose owner waits on
+    /// the stream reads it without a wait then, in a build that asks (`secure-stream`, which a
+    /// crate that makes such a stream turns on). The provided form holds none.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    fn holds_unread(&self) -> bool {
+        false
     }
 
     /// What a thread other than the link's waits on for room on this stream
@@ -235,6 +407,16 @@ pub trait StreamSocket: Sized {
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     fn room_wait(&self) -> Option<WaitOn> {
         self.input_wait()
+    }
+
+    /// How long, in milliseconds and rounded up, until the stream is to be read whatever comes in:
+    /// a stream over a protocol with timers of its own (a QUIC connection's acknowledgement, loss
+    /// and idle timers) runs them in its calls, so an owner that waits on its input
+    /// ([`Self::input_wait`]) ends its wait by then. `None`, the provided form, for a stream that
+    /// has no timer, which input alone wakes.
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn step_due_ms(&self) -> Option<u64> {
+        None
     }
 }
 
@@ -298,12 +480,41 @@ impl<'a> DialPeer<'a> {
     }
 }
 
+/// The two buffers `endpoint`'s config span states for its stream (`stream-socket-buffers`): what a
+/// dial that sizes its socket lays over its link kind's, and what one that does not refuses. The
+/// reader of an endpoint's text refused a value the grammar refuses as the text naming no link, so
+/// one met here is refused as a key no dial applies.
+#[cfg(feature = "stream-socket-buffers")]
+pub fn endpoint_buffers(
+    endpoint: &str,
+) -> Result<wz_session_core::locator_grammar::StreamBuffers, LinkOpenError> {
+    let config = wz_session_core::endpoint::read_endpoint(endpoint).config;
+    wz_session_core::locator_grammar::stream_buffers(config).map_err(|_| LinkOpenError::Unsupported)
+}
+
+/// [`LinkOpenError::Unsupported`] for `endpoint` where it states a buffer of its stream
+/// ([`endpoint_buffers`]): the answer of a stack, a dial or a listener that sizes no socket, so none
+/// opens a link and leaves a key the endpoint states unapplied.
+#[cfg(feature = "stream-socket-buffers")]
+pub fn refuse_stated_buffers(endpoint: &str) -> Result<(), LinkOpenError> {
+    match endpoint_buffers(endpoint)? {
+        wz_session_core::locator_grammar::StreamBuffers::NONE => Ok(()),
+        _ => Err(LinkOpenError::Unsupported),
+    }
+}
+
 /// How a stack opens the connected streams its `tcp/` links run over: a value the stack holds,
 /// so whatever a dial needs besides the address (a secure channel's identity, its context
 /// table) is the dial's, and the stack and the link stay written once.
 pub trait StreamDial {
     /// The stream a dial yields.
     type Stream: StreamSocket;
+
+    /// The listener [`Self::listen`] hands back, held by value where the session keeps its
+    /// ports, so a port listened on after the open takes nothing of the heap. A dial that never
+    /// listens names [`NoListen`].
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    type Listener: StreamListen<Stream = Self::Stream>;
 
     /// Connect to `to`, over a socket of its family, blocking until the stream can carry a
     /// session or the dial has failed: [`LinkOpenError::Refused`] when the other end did not take
@@ -322,8 +533,12 @@ pub trait StreamDial {
     /// [`Self::dial`] of `to` as one address of `peer`, the endpoint the stack dials: what the
     /// stack calls for every stream it dials. A stream that names no peer of its own (a plain
     /// connection) is the dial of the address; a secure channel checks the server by the host
-    /// `peer` names, and takes the material of that endpoint.
+    /// `peer` names, and takes the material of that endpoint. A dial that sizes no socket refuses
+    /// an endpoint that states a buffer (`stream-socket-buffers`, `refuse_stated_buffers`).
     fn dial_for(&self, to: SocketAddr, peer: DialPeer<'_>) -> Result<Self::Stream, LinkOpenError> {
+        #[cfg(feature = "stream-socket-buffers")]
+        refuse_stated_buffers(peer.endpoint())?;
+        #[cfg(not(feature = "stream-socket-buffers"))]
         let _ = peer;
         self.dial(to)
     }
@@ -334,6 +549,9 @@ pub trait StreamDial {
         to: SocketAddr,
         peer: DialPeer<'_>,
     ) -> Result<Self::Stream, LinkOpenError> {
+        #[cfg(feature = "stream-socket-buffers")]
+        refuse_stated_buffers(peer.endpoint())?;
+        #[cfg(not(feature = "stream-socket-buffers"))]
         let _ = peer;
         self.dial_started(to)
     }
@@ -351,15 +569,23 @@ pub trait StreamDial {
     /// Listen on `at` (port 0: the platform picks one, read back with [`StreamListen::local`])
     /// for the connections of the protocol this dial opens. A stack that listens overrides it;
     /// the answer of one that does not is [`LinkOpenError::Unsupported`], as a dial it does not
-    /// carry is. Boxed, so a stack names the listener it opens here and nowhere above, and one
-    /// that never listens links none.
+    /// carry is.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    fn listen(
-        &self,
-        at: SocketAddr,
-    ) -> Result<alloc::boxed::Box<dyn StreamListen<Stream = Self::Stream>>, LinkOpenError> {
+    fn listen(&self, at: SocketAddr) -> Result<Self::Listener, LinkOpenError> {
         let _ = at;
         Err(LinkOpenError::Unsupported)
+    }
+
+    /// [`Self::listen`] on `at` for `endpoint`, the text the session listens on: what the stack
+    /// calls for every port it listens on, as [`Self::dial_for`] is for a dial. A listener that
+    /// sizes no socket refuses an endpoint that states a buffer (`stream-socket-buffers`).
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    fn listen_for(&self, at: SocketAddr, endpoint: &str) -> Result<Self::Listener, LinkOpenError> {
+        #[cfg(feature = "stream-socket-buffers")]
+        refuse_stated_buffers(endpoint)?;
+        #[cfg(not(feature = "stream-socket-buffers"))]
+        let _ = endpoint;
+        self.listen(at)
     }
 }
 
@@ -390,6 +616,42 @@ pub trait StreamListen {
     fn input_wait(&self) -> Option<WaitOn> {
         None
     }
+
+    /// How long, in milliseconds and rounded up, until the listener is to be asked for a
+    /// connection whatever comes in: a listener over a protocol with timers of its own (a QUIC
+    /// endpoint, which sends a handshake's lost flight again when its timer comes due) runs them
+    /// in its calls, so an owner that waits on its input ([`Self::input_wait`]) ends its wait by
+    /// then. `None`, the provided form, for a listener that input alone wakes.
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn step_due_ms(&self) -> Option<u64> {
+        None
+    }
+
+    /// Whether a connection lies on the listener only while its wait (`Self::input_wait`)
+    /// finds it ready, as a port's is asked for (`LinkListener::asked_when_ready`): `true`, the
+    /// provided form, for a listener whose accept takes what a queue holds. One whose accept has
+    /// work of its own under way at times (a secure channel's handshake, a QUIC endpoint's)
+    /// answers `false` while it has. Only a build with such a listener asks (`secure-stream`):
+    /// every listener of one other is asked once its wait found it ready.
+    #[cfg(feature = "secure-stream")]
+    fn asked_when_ready(&self) -> bool {
+        true
+    }
+
+    /// Wake `waker` from now on whenever the listener's work moves where no wait on its input
+    /// finds it (`LinkListener::wake_on_progress`). The provided form keeps nothing.
+    #[cfg(feature = "secure-stream")]
+    fn wake_on_progress(&self, waker: &core::task::Waker) {
+        let _ = waker;
+    }
+
+    /// Whether the listener's wait (`Self::input_wait`) ends for room as well as for input
+    /// (`LinkListener::waits_for_room`): a handshake under way whose flight the stream below had
+    /// no room for. The provided form waits for input alone.
+    #[cfg(feature = "secure-stream")]
+    fn waits_for_room(&self) -> bool {
+        false
+    }
 }
 
 /// A boxed listener is a listener, so a provider that wraps the one a [`StreamDial::listen`] hands
@@ -410,12 +672,106 @@ impl<L: StreamListen + ?Sized> StreamListen for alloc::boxed::Box<L> {
     fn input_wait(&self) -> Option<WaitOn> {
         (**self).input_wait()
     }
+
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn step_due_ms(&self) -> Option<u64> {
+        (**self).step_due_ms()
+    }
+
+    #[cfg(feature = "secure-stream")]
+    fn asked_when_ready(&self) -> bool {
+        (**self).asked_when_ready()
+    }
+
+    #[cfg(feature = "secure-stream")]
+    fn wake_on_progress(&self, waker: &core::task::Waker) {
+        (**self).wake_on_progress(waker);
+    }
+
+    #[cfg(feature = "secure-stream")]
+    fn waits_for_room(&self) -> bool {
+        (**self).waits_for_room()
+    }
 }
 
 /// Whether a stream link over `stream` names both its ends in the rows of the build
 /// ([`StreamEnds::fit`]), asked of the stream before a link is made over it.
 pub fn stream_ends_fit<S: StreamSocket>(stream: &S) -> bool {
     stream.ends().fit()
+}
+
+/// The family of a connected socket a stream link runs over besides IP's: the scheme its ends
+/// are written under and the kind of link it reports.
+#[cfg(any(feature = "unixsock-stream", feature = "vsock"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SockFamily {
+    /// A Unix-domain stream socket on this host (`unixsock-stream/`).
+    #[cfg(feature = "unixsock-stream")]
+    UnixsockStream,
+    /// A vsock socket (`vsock/`).
+    #[cfg(feature = "vsock")]
+    Vsock,
+}
+
+#[cfg(any(feature = "unixsock-stream", feature = "vsock"))]
+impl SockFamily {
+    /// The kind of link a socket of the family carries.
+    pub const fn kind(self) -> wz_session_core::link::LinkKind {
+        match self {
+            #[cfg(feature = "unixsock-stream")]
+            Self::UnixsockStream => wz_session_core::link::LinkKind::UnixsockStream,
+            #[cfg(feature = "vsock")]
+            Self::Vsock => wz_session_core::link::LinkKind::Vsock,
+        }
+    }
+
+    /// The scheme the ends of the family's links are written under.
+    pub const fn scheme(self) -> &'static str {
+        match self {
+            #[cfg(feature = "unixsock-stream")]
+            Self::UnixsockStream => crate::session_drive::UNIXSOCK_STREAM_SCHEME,
+            #[cfg(feature = "vsock")]
+            Self::Vsock => crate::session_drive::VSOCK_SCHEME,
+        }
+    }
+
+    /// What a link of the family reports of itself to a connectivity plane: its kind, on no
+    /// interface this engine names.
+    #[cfg(any(feature = "alloc", feature = "link-interfaces"))]
+    pub fn subject(self) -> &'static wz_session_core::link::LinkSubject {
+        use wz_session_core::link::{LinkKind, LinkSubject};
+        match self {
+            #[cfg(feature = "unixsock-stream")]
+            Self::UnixsockStream => {
+                static UNIXSOCK: LinkSubject = LinkSubject {
+                    kind: Some(LinkKind::UnixsockStream),
+                    ..LinkSubject::UNKNOWN
+                };
+                &UNIXSOCK
+            }
+            #[cfg(feature = "vsock")]
+            Self::Vsock => {
+                static VSOCK: LinkSubject = LinkSubject {
+                    kind: Some(LinkKind::Vsock),
+                    ..LinkSubject::UNKNOWN
+                };
+                &VSOCK
+            }
+        }
+    }
+
+    /// The NICs a link of the family states it sits on, which no stack is asked for: none for a
+    /// Unix socket, and upstream's pseudo-interface for a vsock
+    /// (`io/zenoh-links/zenoh-link-vsock/src/unicast.rs` @ `vec!["vsock".to_string()]`).
+    #[cfg(feature = "link-interfaces")]
+    fn interfaces(self) -> Option<InterfaceNames> {
+        match self {
+            #[cfg(feature = "unixsock-stream")]
+            Self::UnixsockStream => Some(InterfaceNames::NONE),
+            #[cfg(feature = "vsock")]
+            Self::Vsock => InterfaceNames::one(InterfaceBounds::BUILD, "vsock"),
+        }
+    }
 }
 
 /// The two ends of a connected stream, each kind of link in the form its locators take: the
@@ -442,8 +798,36 @@ pub enum StreamEnds<'a> {
         /// The FIFO this end writes.
         peer: &'a str,
     },
+    /// A link over a connected socket of a family other than IP's: the family, then this end's
+    /// name and the peer's, each the text its locator is written with after the family's scheme,
+    /// as upstream names a unixsock-stream link's two ends
+    /// (`io/zenoh-links/zenoh-link-unixsock_stream/src/unicast.rs`
+    /// @ `fn new(socket: UnixStream, src_path: &str, dst_path: &str) -> LinkUnicastUnixSocketStream {`).
+    #[cfg(any(feature = "unixsock-stream", feature = "vsock"))]
+    Socket {
+        /// The socket's family.
+        family: SockFamily,
+        /// This end's name.
+        local: &'a str,
+        /// The peer's.
+        peer: &'a str,
+    },
+    /// A QUIC connection: this end's address and port, then the peer's, and whether it carries
+    /// its frames on its datagrams alone. Its locators are written under `quic/`
+    /// (`crate::session_drive::quic_ends`): a streamed link's with no keys, as upstream writes a
+    /// QUIC link's ends, the streams a link offers being its dial's and its listener's; a link of
+    /// datagrams writes `rel=0`, as upstream's link of datagrams writes its own.
+    #[cfg(feature = "quic")]
+    Quic {
+        /// This end's address and port.
+        local: SocketAddr,
+        /// The other end's.
+        peer: SocketAddr,
+        /// Whether the connection carries its frames on its datagrams alone.
+        datagrams: bool,
+    },
     /// No value: it holds the lifetime of the branches a build without them does not carry.
-    #[cfg(not(feature = "unixpipe"))]
+    #[cfg(not(any(feature = "unixpipe", feature = "unixsock-stream", feature = "vsock")))]
     #[doc(hidden)]
     Never(core::convert::Infallible, core::marker::PhantomData<&'a ()>),
 }
@@ -458,7 +842,19 @@ impl<'a> StreamEnds<'a> {
             Self::Unixpipe { local, peer } => {
                 LinkEnds::named(wz_session_core::link::LinkKind::Unixpipe, local, peer)
             }
-            #[cfg(not(feature = "unixpipe"))]
+            #[cfg(any(feature = "unixsock-stream", feature = "vsock"))]
+            Self::Socket {
+                family,
+                local,
+                peer,
+            } => LinkEnds::named(family.kind(), local, peer),
+            #[cfg(feature = "quic")]
+            Self::Quic {
+                local,
+                peer,
+                datagrams,
+            } => crate::session_drive::quic_ends(datagrams, local, peer),
+            #[cfg(not(any(feature = "unixpipe", feature = "unixsock-stream", feature = "vsock")))]
             Self::Never(never, _) => match never {},
         }
     }
@@ -475,9 +871,28 @@ impl<'a> StreamEnds<'a> {
                     .len()
                     .saturating_add(1)
                     .saturating_add(path.len())
-                    <= wz_session_core::caps::MAX_LOCATOR_LEN
+                    <= wz_session_core::locator_directory::LOCATOR_TEXT_BYTES
             }),
-            #[cfg(not(feature = "unixpipe"))]
+            #[cfg(any(feature = "unixsock-stream", feature = "vsock"))]
+            Self::Socket {
+                family,
+                local,
+                peer,
+            } => [local, peer].into_iter().all(|name| {
+                family
+                    .scheme()
+                    .len()
+                    .saturating_add(1)
+                    .saturating_add(name.len())
+                    <= wz_session_core::locator_directory::LOCATOR_TEXT_BYTES
+            }),
+            #[cfg(feature = "quic")]
+            Self::Quic {
+                local,
+                peer,
+                datagrams,
+            } => crate::session_drive::quic_ends_fit(datagrams, local, peer),
+            #[cfg(not(any(feature = "unixpipe", feature = "unixsock-stream", feature = "vsock")))]
             Self::Never(never, _) => match never {},
         }
     }
@@ -489,7 +904,11 @@ impl<'a> StreamEnds<'a> {
             Self::Ip { local, peer, .. } => Some((local, peer)),
             #[cfg(feature = "unixpipe")]
             Self::Unixpipe { .. } => None,
-            #[cfg(not(feature = "unixpipe"))]
+            #[cfg(any(feature = "unixsock-stream", feature = "vsock"))]
+            Self::Socket { .. } => None,
+            #[cfg(feature = "quic")]
+            Self::Quic { local, peer, .. } => Some((local, peer)),
+            #[cfg(not(any(feature = "unixpipe", feature = "unixsock-stream", feature = "vsock")))]
             Self::Never(never, _) => match never {},
         }
     }
@@ -501,14 +920,45 @@ impl<'a> StreamEnds<'a> {
             Self::Ip { local, peer, .. } => Self::Ip { proto, local, peer },
             #[cfg(feature = "unixpipe")]
             unixpipe @ Self::Unixpipe { .. } => unixpipe,
-            #[cfg(not(feature = "unixpipe"))]
+            #[cfg(any(feature = "unixsock-stream", feature = "vsock"))]
+            socket @ Self::Socket { .. } => socket,
+            #[cfg(feature = "quic")]
+            quic @ Self::Quic { .. } => quic,
+            #[cfg(not(any(feature = "unixpipe", feature = "unixsock-stream", feature = "vsock")))]
+            Self::Never(never, _) => match never {},
+        }
+    }
+
+    /// The NICs a link over the stream sits on: for ends with an address, what `ask` names of
+    /// this end's, `None` when it cannot say; for ends with none, what the family states. Held to
+    /// the build's bounds, which a stack lowers to the runtime's (`StreamFlow::hold_interfaces_to`).
+    #[cfg(feature = "link-interfaces")]
+    fn interfaces(
+        self,
+        ask: impl FnOnce(IpAddr, &mut dyn FnMut(&str)) -> bool,
+    ) -> Option<InterfaceNames> {
+        match self {
+            Self::Ip { local, .. } => {
+                InterfaceNames::collect(InterfaceBounds::BUILD, |each| ask(local.ip(), each))
+            }
+            // Upstream's unixpipe link states no NIC
+            // (`io/zenoh-links/zenoh-link-unixpipe/src/unix/unicast.rs` @ `vec![]`).
+            #[cfg(feature = "unixpipe")]
+            Self::Unixpipe { .. } => Some(InterfaceNames::NONE),
+            #[cfg(any(feature = "unixsock-stream", feature = "vsock"))]
+            Self::Socket { family, .. } => family.interfaces(),
+            #[cfg(feature = "quic")]
+            Self::Quic { local, .. } => {
+                InterfaceNames::collect(InterfaceBounds::BUILD, |each| ask(local.ip(), each))
+            }
+            #[cfg(not(any(feature = "unixpipe", feature = "unixsock-stream", feature = "vsock")))]
             Self::Never(never, _) => match never {},
         }
     }
 
     /// What a link over the stream reports of itself to a connectivity plane: its kind, which
     /// says whether it is streamed and how reliable.
-    #[cfg(feature = "alloc")]
+    #[cfg(any(feature = "alloc", feature = "link-interfaces"))]
     pub fn subject(self) -> &'static wz_session_core::link::LinkSubject {
         match self {
             Self::Ip { proto, .. } => proto.subject(),
@@ -521,7 +971,26 @@ impl<'a> StreamEnds<'a> {
                 };
                 &UNIXPIPE
             }
-            #[cfg(not(feature = "unixpipe"))]
+            #[cfg(any(feature = "unixsock-stream", feature = "vsock"))]
+            Self::Socket { family, .. } => family.subject(),
+            #[cfg(feature = "quic")]
+            Self::Quic { datagrams, .. } => {
+                use wz_session_core::link::{LinkKind, LinkSubject};
+                static QUIC: LinkSubject = LinkSubject {
+                    kind: Some(LinkKind::Quic),
+                    ..LinkSubject::UNKNOWN
+                };
+                static QUIC_DATAGRAM: LinkSubject = LinkSubject {
+                    kind: Some(LinkKind::QuicDatagram),
+                    ..LinkSubject::UNKNOWN
+                };
+                if datagrams {
+                    &QUIC_DATAGRAM
+                } else {
+                    &QUIC
+                }
+            }
+            #[cfg(not(any(feature = "unixpipe", feature = "unixsock-stream", feature = "vsock")))]
             Self::Never(never, _) => match never {},
         }
     }
@@ -532,6 +1001,7 @@ impl<'a> StreamEnds<'a> {
 pub fn link_over<S, P, C>(socket: S, rx: RxRegion<C>, tx: TxRegion<C>) -> StreamFlow<P, C>
 where
     S: StreamSocket + 'static,
+    P: PlacedSockets,
     C: CellFlag + HoldsSocket<S>,
 {
     StreamFlow::framed(socket, rx, 0, tx, StreamFraming::LengthPrefix)
@@ -547,6 +1017,7 @@ pub fn link_over_in<S, P, C>(
 ) -> &mut StreamFlow<P, C>
 where
     S: StreamSocket + 'static,
+    P: PlacedSockets,
     C: CellFlag + HoldsSocket<S>,
 {
     StreamFlow::framed_in(place, socket, rx, 0, tx, StreamFraming::LengthPrefix)
@@ -563,6 +1034,8 @@ pub enum NoStream {}
 
 impl StreamSocket for NoStream {
     type Error = core::convert::Infallible;
+
+    const CARRIED: bool = false;
 
     fn ends(&self) -> StreamEnds<'_> {
         match *self {}
@@ -585,8 +1058,29 @@ impl StreamSocket for NoStream {
     }
 }
 
+/// The listener of a dial that never listens (`StreamDial::Listener`): no value of it exists,
+/// so a port over it is never made and its calls are never reached.
+pub struct NoListen<S>(
+    core::convert::Infallible,
+    core::marker::PhantomData<fn() -> S>,
+);
+
+impl<S: StreamSocket> StreamListen for NoListen<S> {
+    type Stream = S;
+
+    fn local(&self) -> SocketAddr {
+        match self.0 {}
+    }
+
+    fn accept(&self) -> Result<Option<S>, LinkOpenError> {
+        match self.0 {}
+    }
+}
+
 impl StreamDial for NoDial {
     type Stream = NoStream;
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    type Listener = NoListen<NoStream>;
 
     const CARRIED: bool = false;
 
@@ -647,6 +1141,33 @@ pub enum StreamFraming {
 }
 
 impl StreamFraming {
+    /// The most bytes the frame of a batch of `batch` bytes takes on the stream: the batch itself
+    /// behind its length, which the batch counts ([`STREAM_BATCH_LENGTH_BYTES`]), and a WebSocket
+    /// message with the head in front of it. `None` for a serial line, whose frame grows with the
+    /// bytes it stuffs.
+    fn frame_bound(&self, batch: usize) -> Option<usize> {
+        match self {
+            Self::LengthPrefix => Some(batch),
+            #[cfg(feature = "ws")]
+            Self::Ws(_) => Some(batch.saturating_add(crate::ws_link::WsFraming::HEADROOM)),
+            #[cfg(feature = "serial")]
+            Self::Serial(_) => None,
+        }
+    }
+
+    /// The bytes a batch of `batch` bytes takes behind the headroom where it is sealed
+    /// ([`Self::seal`]): the batch itself, which a head in front of it leaves where it lies, and
+    /// for a serial line the frame its stuffing writes over the batch, which grows with it.
+    fn sealed_room(&self, batch: usize) -> usize {
+        match self {
+            Self::LengthPrefix => batch,
+            #[cfg(feature = "ws")]
+            Self::Ws(_) => batch,
+            #[cfg(feature = "serial")]
+            Self::Serial(_) => crate::serial_link::SerialFraming::frame_room(batch),
+        }
+    }
+
     /// The room a send asks the session to leave in front of a batch.
     fn headroom(&self) -> usize {
         match self {
@@ -662,6 +1183,27 @@ impl StreamFraming {
     /// ([`BoxedLinkDriver::batch_length_prefixed`]).
     fn length_prefixed(&self) -> bool {
         matches!(self, Self::LengthPrefix)
+    }
+
+    /// Whether the link awaits the answer to the opening request its end wrote, before which it
+    /// writes nothing of its own (a WebSocket client's, `crate::ws_link::WsFraming::opening`).
+    #[inline(always)]
+    fn opening(&self) -> bool {
+        #[cfg(feature = "ws")]
+        if let Self::Ws(ws) = self {
+            return ws.opening();
+        }
+        false
+    }
+
+    /// Read the answer to the opening request at the front of `held`, the bytes the link read so
+    /// far (`crate::ws_link::WsFraming::open`); `None` on a framing that awaits none.
+    #[cfg(feature = "ws")]
+    fn open(&self, held: &[u8]) -> Option<Result<usize, ()>> {
+        match self {
+            Self::Ws(ws) => ws.open(held),
+            _ => None,
+        }
     }
 
     /// Read the unit at the front of `held`, the bytes a buffer of `capacity` bytes read. With
@@ -753,7 +1295,7 @@ impl StreamFraming {
     }
 
     /// What such a link reports of itself ([`StreamEnds::subject`]).
-    #[cfg(feature = "alloc")]
+    #[cfg(any(feature = "alloc", feature = "link-interfaces"))]
     fn subject(
         &self,
         ends: Option<StreamEnds<'_>>,
@@ -765,6 +1307,29 @@ impl StreamFraming {
             #[cfg(feature = "serial")]
             Self::Serial(_) => Some(crate::serial_link::SerialFraming::subject()),
         }
+    }
+
+    /// The subject a link over a stream with `ends` keeps from its making: its kind
+    /// ([`Self::subject`]) and the NICs it sits on, which `ask` names of an end with an address
+    /// (`StreamSocket::interfaces_of`) and a link with none states itself.
+    #[cfg(feature = "link-interfaces")]
+    fn made_subject(
+        &self,
+        ends: Option<StreamEnds<'_>>,
+        ask: impl FnOnce(IpAddr, &mut dyn FnMut(&str)) -> bool,
+    ) -> Option<wz_session_core::link::LinkSubject> {
+        let kind = self.subject(ends)?;
+        let interfaces = match self {
+            Self::LengthPrefix => ends.and_then(|ends| ends.interfaces(ask)),
+            #[cfg(feature = "ws")]
+            Self::Ws(_) => ends.and_then(|ends| ends.interfaces(ask)),
+            #[cfg(feature = "serial")]
+            Self::Serial(serial) => serial.interfaces(),
+        };
+        Some(wz_session_core::link::LinkSubject {
+            interfaces,
+            ..kind.clone()
+        })
     }
 
     /// The largest batch a slot of `slot_len` bytes carries.
@@ -795,6 +1360,18 @@ impl StreamFraming {
             Self::LengthPrefix => false,
             #[cfg(feature = "ws")]
             Self::Ws(ws) => ws.owes_control(),
+            #[cfg(feature = "serial")]
+            Self::Serial(_) => false,
+        }
+    }
+
+    /// Whether the stream has taken part of a unit of the framing's own and not the rest: no
+    /// frame may start before that unit ends.
+    fn control_begun(&self) -> bool {
+        match self {
+            Self::LengthPrefix => false,
+            #[cfg(feature = "ws")]
+            Self::Ws(ws) => ws.control_begun(),
             #[cfg(feature = "serial")]
             Self::Serial(_) => false,
         }
@@ -846,91 +1423,101 @@ fn seal_length(bytes: &mut [u8], start: usize) -> Option<usize> {
     Some(from)
 }
 
-/// The most frames a stream link owes its stream at once: one for each slot its book can lend.
-const OWED: usize = crate::link_region::LENT_SLOTS;
+/// The length the lean transport writes in front of each batch on a stream, a little-endian
+/// `u32` (`wz_session_core::stream_window::prefix_width`), as upstream's lean transport frames a
+/// streamed link (`io/zenoh-transport/src/unicast/lowlatency/link.rs` @
+/// `let mut buffer = vec![0, 0, 0, 0];`).
+#[cfg(feature = "transport-lowlatency")]
+const LEAN_LENGTH_BYTES: usize = wz_session_core::stream_window::prefix_width(true);
+
+/// The length the lean transport's head `prefix` states.
+#[cfg(feature = "transport-lowlatency")]
+fn lean_length(prefix: [u8; LEAN_LENGTH_BYTES]) -> usize {
+    usize::try_from(u32::from_le_bytes(prefix)).unwrap_or(usize::MAX)
+}
+
+/// [`front`] of a stream the lean transport frames: the batch behind a length of
+/// [`LEAN_LENGTH_BYTES`]. A length past what a buffer of `capacity` bytes holds is a unit that
+/// does not fit, as upstream refuses one past its buffer (`Batch len is invalid`), read from the
+/// head alone, before anything of the batch arrives.
+#[cfg(feature = "transport-lowlatency")]
+fn front_lean(held: &[u8], capacity: usize) -> Front {
+    let Some(&prefix) = held.first_chunk::<LEAN_LENGTH_BYTES>() else {
+        return Front::Partial {
+            need: LEAN_LENGTH_BYTES,
+        };
+    };
+    let len = lean_length(prefix);
+    let whole = len.saturating_add(LEAN_LENGTH_BYTES);
+    if whole > capacity {
+        Front::TooLong
+    } else if held.len() < whole {
+        Front::Partial { need: whole }
+    } else if len == 0 {
+        Front::Skip(whole)
+    } else {
+        Front::Batch {
+            at: LEAN_LENGTH_BYTES,
+            len,
+            used: whole,
+        }
+    }
+}
+
+/// [`StreamFraming::rest`] of a stream the lean transport frames.
+#[cfg(all(feature = "transport-lowlatency", feature = "session-unicast-accept"))]
+fn rest_lean(part: &[u8]) -> Option<usize> {
+    let whole = part
+        .first_chunk::<LEAN_LENGTH_BYTES>()
+        .map_or(LEAN_LENGTH_BYTES, |prefix| {
+            lean_length(*prefix).saturating_add(LEAN_LENGTH_BYTES)
+        });
+    whole.checked_sub(part.len()).filter(|&rest| rest > 0)
+}
+
+/// [`seal_length`] at the lean transport's length: where the bytes to write start, `None` when the
+/// room in front of the batch is shorter than the length, which a slot lent before the link framed
+/// as the lean transport does leaves, or the batch is longer than a stream's batch is.
+#[cfg(feature = "transport-lowlatency")]
+fn seal_lean(bytes: &mut [u8], start: usize) -> Option<usize> {
+    let len = bytes.len().checked_sub(start)?;
+    if len > wz_session_core::stream_window::MAX_FRAME_PAYLOAD {
+        return None;
+    }
+    let length = u32::try_from(len).ok()?;
+    let from = start.checked_sub(LEAN_LENGTH_BYTES)?;
+    bytes
+        .get_mut(from..start)?
+        .copy_from_slice(&length.to_le_bytes());
+    Some(from)
+}
 
 /// How long a service turn waits for room to write, in microseconds.
 const SERVICE_WAIT_US: u64 = SERVICE_WAIT_MS as u64 * 1_000;
 
-/// What a stream link owes its stream: bytes `from .. end` of a slot of the link's, held out of
-/// its pool until they are written. The rest of a frame the stream took only in part, or a frame
-/// handed over behind one ([`StreamFlow::write_owed`]). Every frame a stream link writes lies in
-/// a slot it lent, a frame handed over as bytes included (`copied_send`), so what it owes is never
-/// kept anywhere else, and only the oldest is ever written in part.
-#[derive(Clone, Copy)]
-struct Owed {
-    slot: TxSlot,
-    from: usize,
-    end: usize,
+/// What a write of what a link owes its stream came to (`StreamFlow::write_owed`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Wrote {
+    /// Nothing is left to write now, or the link has ended, which drops what was published.
+    done: bool,
+    /// The stream took bytes of it.
+    took: bool,
 }
 
-/// The frames a stream link owes, oldest first, in a ring of [`OWED`] places. Only the `len`
-/// places from `head` on hold a frame, each written by its push and read once by its pop, so the
-/// ring is made without writing a place: a link made in its cell writes none of them. Each frame
-/// holds a slot of its own, and a link lends at most [`OWED`], so the ring is never full.
-struct OwedQueue {
-    places: [MaybeUninit<Owed>; OWED],
-    head: usize,
-    len: usize,
+/// The length of a bare Close: its header and its reason.
+const CLOSE_BYTES: usize = 2;
+
+/// The mark a frame sent at `priority` is published with, which a stream that carries each
+/// priority apart writes it by ([`StreamSocket::write_lane`]).
+#[cfg(feature = "quic")]
+fn lane_mark(priority: Priority) -> u8 {
+    priority.wire_byte()
 }
 
-impl OwedQueue {
-    const fn new() -> Self {
-        Self {
-            places: [const { MaybeUninit::uninit() }; OWED],
-            head: 0,
-            len: 0,
-        }
-    }
-
-    fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-
-    /// How many frames are owed.
-    fn len(&self) -> usize {
-        self.len
-    }
-
-    /// Put `owed` last; handed back when every place is taken.
-    fn push(&mut self, owed: Owed) -> Result<(), Owed> {
-        if self.len == OWED {
-            return Err(owed);
-        }
-        // `head` is a place of the ring and `len` below its places, so neither sum wraps.
-        let Some(place) = self.places.get_mut(self.head.wrapping_add(self.len) % OWED) else {
-            return Err(owed);
-        };
-        place.write(owed);
-        self.len = self.len.wrapping_add(1);
-        Ok(())
-    }
-
-    /// The oldest, still owed.
-    fn front_mut(&mut self) -> Option<&mut Owed> {
-        if self.len == 0 {
-            return None;
-        }
-        let place = self.places.get_mut(self.head)?;
-        // SAFETY: the ring holds a frame, and the oldest lies at `head`, written by its push and
-        // not yet read by a pop.
-        Some(unsafe { place.assume_init_mut() })
-    }
-
-    /// Take the oldest out.
-    fn pop(&mut self) -> Option<Owed> {
-        if self.len == 0 {
-            return None;
-        }
-        let place = self.places.get(self.head)?;
-        // SAFETY: as in `front_mut`; `head` moves past the place below, so nothing reads it again
-        // before a push writes it.
-        let owed = unsafe { place.assume_init_read() };
-        // A place of the ring, and a length of one or more, checked above.
-        self.head = self.head.wrapping_add(1) % OWED;
-        self.len = self.len.wrapping_sub(1);
-        Some(owed)
-    }
+/// No stream of this build carries priorities apart: every frame is published alike.
+#[cfg(not(feature = "quic"))]
+fn lane_mark(_priority: Priority) -> u8 {
+    0
 }
 
 /// Read the front of `held`, the bytes a buffer of `capacity` bytes holds.
@@ -975,7 +1562,7 @@ fn front(held: &[u8], capacity: usize) -> Front {
 pub struct StreamFlow<P, C: CellFlag = Cell<bool>> {
     /// Dropped before the receive buffer (`rx`): a read the stream posted into the buffer
     /// ([`StreamSocket::read_posted`]) ends in the stream's drop, before its bytes go.
-    socket: ErasedSocket<P, C>,
+    socket: ErasedSocket<P, C, StreamSide>,
     /// How batches lie on the stream.
     framing: StreamFraming,
     /// What the link's receive keeps ([`RxHalf`]).
@@ -983,13 +1570,25 @@ pub struct StreamFlow<P, C: CellFlag = Cell<bool>> {
     /// What the link's sends keep ([`TxHalf`]).
     tx: TxHalf<C>,
     /// Why the link is gone, once it is: written by a receive that reads the stream's end or fails
-    /// a read, and by a send that fails a write, and read by both, which may be two threads.
+    /// a read, and by the link's own close, and read by a receive and a send, which may be two
+    /// threads.
     lost: Lost,
-    /// The failure the socket reported first, kept for the deploy to report.
+    /// The failure the socket reported first, kept for the deploy to report. Once it holds one,
+    /// the link writes nothing more (`Self::unwritable`), while its receive reads what the stream
+    /// still holds.
     error: FirstError<SocketFault>,
     /// Whether the link's owner waits on its stream ([`Self::wait_by_owner`]), so its loop does
     /// not.
     owner_waits: bool,
+    /// Whether the link's session established the lean transport, which frames each batch behind
+    /// a length of four bytes ([`SessionDatagramLink::lean_framing`]): set by the receive's lend,
+    /// read by it and by a send, which may be two threads (`transport-lowlatency`).
+    #[cfg(feature = "transport-lowlatency")]
+    lean: C,
+    /// What the link reports of itself (`StreamFraming::made_subject`), read once where it was
+    /// made, so a rule reads a field and not the stack (`link-interfaces`).
+    #[cfg(feature = "link-interfaces")]
+    subject: Option<wz_session_core::link::LinkSubject>,
 }
 
 /// The half of a [`StreamFlow`] a receive reaches: the buffer the stream is read into and what
@@ -1028,6 +1627,9 @@ struct RxHalf<C: CellFlag> {
     /// Whether the session asked, while a batch is lent, to keep it
     /// ([`SessionDatagramLink::keep`]): it then stays at the front, lent again by the next receive.
     keeping: Cell<bool>,
+    /// The handshake message the link reads through while its unit is longer than the buffer
+    /// ([`HandshakeSieve`]), between the receives that read it; `None` for any other unit.
+    sieve: Cell<Option<HandshakeSieve>>,
 }
 
 /// What a receive found behind the bytes it spent, for the next receive, as zenoh-pico's peer
@@ -1061,50 +1663,79 @@ impl Behind {
     }
 }
 
-use tx_half::{TxHalf, TxHold};
+use tx_half::{TxHalf, TxHold, CLOSE_ENDED, CLOSE_UNTIMED};
 
 /// The half of a [`StreamFlow`] a send reaches, apart in a module of its own so that what it
 /// keeps is reached only through a hold of it ([`TxHold`]).
 mod tx_half {
-    use core::cell::RefCell;
-
-    use wz_session_core::link::TxSlot;
-
-    use super::OwedQueue;
     use crate::atomic::{AtomicBool, Ordering};
     use crate::link_storage::TxRegion;
     use wz_session_core::byte_cells::CellFlag;
+    use wz_session_core::runtime_cell::WordCell;
 
-    /// The memory the session encodes its frames into and what of it the stream still owes. A
+    /// The ring the session encodes its frames into and the link writes to its stream from. A
     /// send, a question of room and a service's write reach it, and a receive reaches it to write
-    /// what is owed before the peer's end. A session whose read steps its link on one thread while
-    /// another sends on it reaches it from both, so each reach holds it first: the read only by a
-    /// try, which leaves what is owed to the send that holds it, and a send by waiting for the
-    /// holder. No holder waits for its stream inside its hold: what the stream does not take is
-    /// owed, so a hold is let go of within the writes it makes.
+    /// what is published before the peer's end. A session whose read steps its link on one thread
+    /// while another sends on it reaches it from both, so each reach holds it first: the read only
+    /// by a try, which leaves what is published to the send that holds it, and a send by waiting
+    /// for the holder. No holder waits for its stream inside its hold: what the stream does not
+    /// take stays published, the ring's one tail, so a hold is let go of within the writes it makes.
     pub(super) struct TxHalf<C: CellFlag> {
         /// Whether a [`TxHold`] of the half stands.
         held: AtomicBool,
-        /// The memory the session encodes its frames into, and which of it is out.
+        /// The ring, and the memory it is laid over.
         region: TxRegion<C>,
-        /// What the link owes the stream, oldest first: the rest of a frame the stream took in
-        /// part, and the frames handed over behind it. Written by the next step that finds the
-        /// stream room (a send, a question of room, the loop's service), never by waiting inside a
-        /// call.
-        owed: RefCell<OwedQueue>,
+        /// How long the link's close waits with the stream taking none of what the ring holds,
+        /// in microseconds (`TxPipeline::close_wait_us`): told by the session once it is
+        /// established, and none before, when no queue of the session's stands to drain. Told
+        /// once, before any close reads it, so no order is asked of it.
+        close_wait_us: C::Word,
+        /// Whether the link's close has begun: its framing told, so its own closing unit is
+        /// written once. Read and written under a hold.
+        closing: C,
+        /// When the close gives up on the stream, on its closer's clock: [`CLOSE_UNTIMED`] while
+        /// its wait starts at the next turn, [`CLOSE_ENDED`] once the stream's sending half has
+        /// ended. Read and written under a hold.
+        close_due_us: C::Word,
+        /// Whether the close has ended the stream's sending direction, so it is ended once
+        /// however many turns wait for its delivery. Read and written under a hold.
+        shut: C,
     }
 
+    /// A close whose wait starts at its next turn ([`TxHalf::close_due_us`]).
+    pub(super) const CLOSE_UNTIMED: u64 = 0;
+
+    /// A close that has ended its stream's sending half ([`TxHalf::close_due_us`]).
+    pub(super) const CLOSE_ENDED: u64 = u64::MAX;
+
     impl<C: CellFlag> TxHalf<C> {
-        /// The half of a link whose frames are built in `tx`, nothing lent and nothing owed.
+        /// The half of a link whose frames are built in `tx`, nothing lent and nothing published.
         pub(super) fn new(tx: TxRegion<C>) -> Self {
             Self {
                 held: AtomicBool::new(false),
                 region: tx,
-                owed: RefCell::new(OwedQueue::new()),
+                close_wait_us: WordCell::new(0),
+                closing: C::new(false),
+                close_due_us: WordCell::new(CLOSE_UNTIMED),
+                shut: C::new(false),
             }
         }
 
-        /// The half, held, when no other holder has it now.
+        /// Keep `wait_us` as the close's wait for the stream ([`Self::close_wait_us`]).
+        pub(super) fn set_close_wait_us(&self, wait_us: u64) {
+            self.close_wait_us
+                .store(wait_us, core::sync::atomic::Ordering::Relaxed);
+        }
+
+        /// How long the link's close waits for the stream to take what the ring holds.
+        pub(super) fn close_wait_us(&self) -> u64 {
+            self.close_wait_us
+                .load(core::sync::atomic::Ordering::Relaxed)
+        }
+
+        /// The half, held, when no other holder has it now. Out of line: every reach of the half
+        /// that does not wait for it takes it here, one body for all.
+        #[inline(never)]
         pub(super) fn try_hold(&self) -> Option<TxHold<'_, C>> {
             self.held
                 .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
@@ -1115,12 +1746,18 @@ mod tx_half {
         /// The half, held, once a holder that has it now lets go: no holder waits for its stream
         /// while it holds the half, so this waits for writes that do not wait. No reach of the
         /// half is made from inside another's hold on the same thread: each step under a hold is
-        /// handed that hold.
+        /// handed that hold. Out of line: every reach of the half takes it here, one body for all.
+        #[inline(never)]
         pub(super) fn hold(&self) -> TxHold<'_, C> {
             loop {
                 if let Some(held) = self.try_hold() {
                     return held;
                 }
+                // The host's seam where there is a host, so a model checker's run gives way to
+                // the holder.
+                #[cfg(any(unix, windows))]
+                wz_host_sync::spin_loop();
+                #[cfg(not(any(unix, windows)))]
                 core::hint::spin_loop();
             }
         }
@@ -1130,54 +1767,48 @@ mod tx_half {
             self.region.lends()
         }
 
-        /// The length of every slot.
+        /// The most bytes one frame is written in.
         pub(super) fn slot_len(&self) -> usize {
             self.region.slot_len()
         }
-
-        /// How many slots the link lends a send that may not take its reserved slot.
-        pub(super) fn shared_slots(&self) -> usize {
-            self.region.shared_slots()
-        }
-
-        // The three below read what a slot of a pool the link holds, which a service of the link
-        // on another thread changes under its hold as it writes what the link owes and gives the
-        // slot back: each is read under a hold of its own, never inside another on this thread.
-
-        /// The first byte of `slot` and its whole length, for the holder of its grant to write.
-        pub(super) fn storage(&self, slot: TxSlot) -> (*mut u8, usize) {
-            self.hold().region().storage(slot)
-        }
-
-        /// Whether a slot the link holds may stay held past the call that holds it.
-        #[cfg(feature = "session-unicast-accept")]
-        pub(super) fn spare(&self) -> bool {
-            self.hold().region().spare()
-        }
-
-        /// Whether the store has the memory for a slot now, as far as a pool goes
-        /// ([`TxRegion::claimable`]).
-        #[cfg(feature = "session-unicast-accept")]
-        pub(super) fn claimable(&self) -> bool {
-            self.hold().region().claimable()
-        }
     }
 
-    /// A hold of a link's [`TxHalf`], the one way to what it keeps: the book of its slots and
-    /// what the stream owes. Let go of as it drops.
+    /// A hold of a link's [`TxHalf`], the one way to its ring. Let go of as it drops.
     pub(super) struct TxHold<'a, C: CellFlag> {
         half: &'a TxHalf<C>,
     }
 
     impl<C: CellFlag> TxHold<'_, C> {
-        /// The book of the link's slots.
+        /// The link's ring.
         pub(super) fn region(&self) -> &TxRegion<C> {
             &self.half.region
         }
 
-        /// What the link owes the stream.
-        pub(super) fn owed(&self) -> &RefCell<OwedQueue> {
-            &self.half.owed
+        /// Mark the link's close begun: `true` for the turn that begins it, `false` after.
+        pub(super) fn begin_close(&self) -> bool {
+            !self.half.closing.load(Ordering::Relaxed) && {
+                self.half.closing.store(true, Ordering::Relaxed);
+                true
+            }
+        }
+
+        /// Mark the stream's sending direction ended by the close: `true` for the turn that ends
+        /// it, `false` after.
+        pub(super) fn begin_shutdown(&self) -> bool {
+            !self.half.shut.load(Ordering::Relaxed) && {
+                self.half.shut.store(true, Ordering::Relaxed);
+                true
+            }
+        }
+
+        /// When the close gives up on the stream ([`TxHalf::close_due_us`]).
+        pub(super) fn close_due_us(&self) -> u64 {
+            self.half.close_due_us.load(Ordering::Relaxed)
+        }
+
+        /// Keep `due_us` as when the close gives up on the stream ([`TxHalf::close_due_us`]).
+        pub(super) fn set_close_due_us(&self, due_us: u64) {
+            self.half.close_due_us.store(due_us, Ordering::Relaxed);
         }
     }
 
@@ -1202,6 +1833,11 @@ impl Lost {
     /// Why the link is gone; `None` while it stands.
     fn get(&self) -> Option<LostCause> {
         self.0.get()
+    }
+
+    /// Whether the link is gone, its cause not read.
+    fn gone(&self) -> bool {
+        self.0.held()
     }
 
     /// The link is gone for `cause`, unless it is gone already: the first cause is kept.
@@ -1233,7 +1869,9 @@ impl<E: Copy> FirstError<E> {
         }
     }
 
-    /// Keep `error`, unless a failure is kept already.
+    /// Keep `error`, unless a failure is kept already. Out of line: every way a link ends comes
+    /// here, one body for all of them.
+    #[inline(never)]
     fn set(&self, error: E) {
         if self
             .state
@@ -1252,9 +1890,14 @@ impl<E: Copy> FirstError<E> {
         }
     }
 
+    /// Whether a failure is kept, whole.
+    fn held(&self) -> bool {
+        self.state.load(Ordering::Acquire) == HELD_ERROR
+    }
+
     /// The failure kept, once it is whole.
     fn get(&self) -> Option<E> {
-        if self.state.load(Ordering::Acquire) != HELD_ERROR {
+        if !self.held() {
             return None;
         }
         // SAFETY: the state says the one write of the failure ended before it was stored, and
@@ -1264,7 +1907,7 @@ impl<E: Copy> FirstError<E> {
 }
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl<P> StreamFlow<P> {
+impl<P: PlacedSockets> StreamFlow<P> {
     /// The link over `socket`, receiving a batch of up to `rx_capacity` bytes with its length (the
     /// largest zenoh negotiates is [`STREAM_RX_CAPACITY`]) and encoding into the slots of `tx`.
     pub fn with_buffers<S: StreamSocket + 'static>(
@@ -1276,7 +1919,7 @@ impl<P> StreamFlow<P> {
     }
 }
 
-impl<P, C: CellFlag> StreamFlow<P, C> {
+impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// The link over the connected `socket`, receiving into `rx_buf` and building its frames in
     /// `tx`.
     pub fn over<S: StreamSocket + 'static>(socket: S, rx_buf: RxRegion<C>, tx: TxRegion<C>) -> Self
@@ -1347,7 +1990,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
     /// type of the stream's, so a stack's open over several stream types is one body.
     pub(crate) fn erased_in(
         place: &mut MaybeUninit<Self>,
-        socket: ErasedSocket<P, C>,
+        socket: ErasedSocket<P, C, StreamSide>,
         mut rx_buf: RxRegion<C>,
         held: usize,
         tx: TxRegion<C>,
@@ -1365,8 +2008,35 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
                 lost: _,
                 error: _,
                 owner_waits: _,
+                #[cfg(feature = "transport-lowlatency")]
+                    lean: _,
+                #[cfg(feature = "link-interfaces")]
+                    subject: _,
             } = driver;
         };
+        #[cfg(feature = "link-interfaces")]
+        let subject = framing.made_subject(socket.ends(), |address, each| {
+            socket.interfaces_of(address, each)
+        });
+        // A secure channel's peer is named by its certificate, which the subject carries for a
+        // rule narrowed by `cert_common_names` and for the link's facts, as upstream's TLS link
+        // reports it (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @
+        // `let auth_identifier = get_server_cert_common_name(tls_conn)?;`).
+        #[cfg(all(
+            feature = "peer-cert-names",
+            feature = "secure-stream",
+            feature = "alloc",
+            not(feature = "session-slot")
+        ))]
+        let subject = subject.map(|mut subject| {
+            // The stream refused a certificate whose name is past the bound where it opened, so
+            // the name it reads is held whole.
+            socket.peer_common_name(&mut |name| {
+                subject.cert_common_name =
+                    wz_session_core::credential_identity::held_common_name(name).ok();
+            });
+            subject
+        });
         let rx_len = rx_buf.capacity();
         let at = place.as_mut_ptr();
         // SAFETY: `at` is the place, aligned for the driver and this call's alone; each field is
@@ -1389,11 +2059,16 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
                 #[cfg(test)]
                 switches: Cell::new(0),
                 keeping: Cell::new(false),
+                sieve: Cell::new(None),
             });
             core::ptr::addr_of_mut!((*at).tx).write(TxHalf::new(tx));
             core::ptr::addr_of_mut!((*at).lost).write(Lost::standing());
             core::ptr::addr_of_mut!((*at).error).write(FirstError::none());
             core::ptr::addr_of_mut!((*at).owner_waits).write(false);
+            #[cfg(feature = "transport-lowlatency")]
+            core::ptr::addr_of_mut!((*at).lean).write(<C as FlagCell>::new(false));
+            #[cfg(feature = "link-interfaces")]
+            core::ptr::addr_of_mut!((*at).subject).write(subject);
             place.assume_init_mut()
         }
     }
@@ -1427,9 +2102,17 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         self.error.get()
     }
 
-    /// The link is gone, for `cause`; the first cause is the one kept.
+    /// The link is gone, for `cause`, or for the failure the stream reported first when it
+    /// reported one (a write that failed before the receive read the stream's end); the first cause
+    /// is the one kept.
     fn end(&self, cause: LostCause) {
-        self.lost.end(cause);
+        self.lost
+            .end(self.error.get().map_or(cause, |first| first.cause()));
+    }
+
+    /// Whether the link writes nothing more: it is gone, or its stream failed a write or a read.
+    fn unwritable(&self) -> bool {
+        self.lost.gone() || self.error.held()
     }
 
     /// Whether the next receive takes input without a wait for the stream: a whole batch in the
@@ -1443,6 +2126,17 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         if self.socket.completes_into_buffer() && self.socket.posted_read() == PostedRead::Done {
             return true;
         }
+        // Input the stream holds unread, which its owner's wait on the socket would not find. A
+        // link that waits in its own loop leaves it to the stream's own wait. Only a build that
+        // links a stream holding input of its own asks.
+        #[cfg(all(
+            feature = "secure-stream",
+            feature = "alloc",
+            not(feature = "session-slot")
+        ))]
+        if self.owner_waits && self.socket.holds_unread() {
+            return true;
+        }
         match self.rx.behind.get() {
             Behind::WHOLE => true,
             Behind::UNREAD => false,
@@ -1452,16 +2146,19 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
 
     /// Read the stream into `room`, the buffer behind the part of a batch the link holds, as its
     /// stack reads: what is queued now, or, for a stream whose reads complete into the buffer, a
-    /// read posted there and taken once it completed.
+    /// read posted there and taken once it completed. A buffer of a pool (`pooled`) is read in
+    /// the call: a read posted into it would keep it the link's for as long as its peer is quiet,
+    /// so a pool smaller than its links would leave the rest none to read their peers with.
     #[inline(always)]
-    fn read_room(&self, room: &mut [u8]) -> Result<Option<usize>, SocketFault> {
-        if self.socket.completes_into_buffer() {
-            // SAFETY: a read is posted only here, by the receive's read for the rest of a batch,
-            // after the part was moved to the front of the buffer, and the receive then ends on
-            // that part (`Behind::part`) with nothing spent before it; so the next receive goes
-            // straight to this read again, moves nothing (nothing lies before the part) and hands it
-            // the same room of the same buffer (its end fixed by the part, `Self::room_end`), which it neither gives back while the read is
-            // posted (`Self::read_is_posted`) nor lends, since no batch lies in it. The receive
+    fn read_room(&self, room: &mut [u8], pooled: bool) -> Result<Option<usize>, SocketFault> {
+        if self.socket.completes_into_buffer() && !pooled {
+            // SAFETY: a read is posted only here, into a buffer of the link's own, which it never
+            // gives back, by the receive's read for the rest of a batch, after the part was moved
+            // to the front of the buffer, and the receive then ends on that part (`Behind::part`)
+            // with nothing spent before it; so the next receive goes straight to this read again,
+            // moves nothing (nothing lies before the part) and hands it the same room of the same
+            // buffer (its end fixed by the part, `Self::room_end`), which it does not lend, since
+            // no batch lies in it. The receive
             // buffer is dropped after the stream (the field order of `StreamFlow`), and the
             // stack that made the link lent a buffer that lies apart from it
             // (`StreamSocket::COMPLETES_INTO_BUFFER`).
@@ -1486,22 +2183,20 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
     /// again while the part waits for it.
     #[inline(always)]
     fn room_end(&self, bytes: &[u8], held: usize, pooled: bool) -> usize {
+        // A unit read through is read to its end and no further: the bytes behind it are the next
+        // unit's, which the sieve would take for its own.
+        if let Some(sieve) = self.rx.sieve.get() {
+            return held.saturating_add(sieve.unread()).min(bytes.len());
+        }
         #[cfg(feature = "session-unicast-accept")]
         if pooled && held > 0 {
-            if let Some(rest) = self.framing.rest(bytes.get(..held).unwrap_or_default()) {
+            if let Some(rest) = self.rest(bytes.get(..held).unwrap_or_default()) {
                 return held.saturating_add(rest).min(bytes.len());
             }
         }
         #[cfg(not(feature = "session-unicast-accept"))]
         let _ = (held, pooled);
         bytes.len()
-    }
-
-    /// Whether the stream has a read posted into the buffer, completed or not: what keeps a
-    /// pooled buffer the link's while it holds nothing else.
-    #[inline(always)]
-    fn read_is_posted(&self) -> bool {
-        self.socket.completes_into_buffer() && self.socket.posted_read() != PostedRead::None
     }
 
     /// Hand the next whole batch to `f` where the buffer holds it, reading the socket until there
@@ -1516,7 +2211,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
     // the client, size ledger, about 700 B each).
     #[inline(never)]
     fn receive(&self, f: &mut dyn FnMut(&[u8])) -> bool {
-        if self.lost.get().is_some() {
+        if self.lost.gone() {
             return false;
         }
         // A receive from inside `f` finds the buffer lent and reads nothing.
@@ -1533,6 +2228,13 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         };
         let mut start = self.rx.spent.get();
         let mut held = self.rx.held.get();
+        // A link whose end awaits the answer to its opening request reads it first, where its
+        // frames will lie; nothing is handed over until it upgraded the connection.
+        #[cfg(feature = "ws")]
+        if self.framing.opening() && !self.open(bytes, &mut held, pooled) {
+            self.rx.held.set(held);
+            return false;
+        }
         // Once a batch is lent, the front is read once more and only to say what lies behind it
         // for the next receive (`behind`): one reading of the front serves both. The part of a
         // batch the last receive found there is what a reading would find again, nothing having
@@ -1564,10 +2266,15 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
                     }
                     lent = true;
                 }
-                Front::TooLong => {
-                    self.end(LostCause::PeerClosed);
-                    break Behind::UNREAD;
-                }
+                // A handshake message longer than the buffer is read through, what the session
+                // does not run passed over; any other unit ends the link.
+                Front::TooLong => match self.sieve_from(bytes, start, held) {
+                    Some(stays) => held = stays,
+                    None => {
+                        self.end(LostCause::PeerClosed);
+                        break Behind::UNREAD;
+                    }
+                },
                 // The peer's end inside the framing is answered as the framing answers it, with
                 // what the link owes written first, and the link ends.
                 // A send that holds the send half now writes what is owed itself.
@@ -1623,13 +2330,29 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
                         start = 0;
                     }
                     let room = self.room_end(bytes, held, pooled);
-                    match self.read_room(bytes.get_mut(held..room).unwrap_or_default()) {
+                    match self.read_room(bytes.get_mut(held..room).unwrap_or_default(), pooled) {
                         Ok(Some(0)) => {
                             self.end(LostCause::PeerClosed);
                             break Behind::UNREAD;
                         }
                         // A read fills at most the room after `held`.
-                        Ok(Some(n)) => held = held.wrapping_add(n),
+                        Ok(Some(n)) => {
+                            let read_from = held;
+                            held = held.wrapping_add(n);
+                            // What stays of a unit read through is told by the length the sieve
+                            // wrote, which the front reads again.
+                            if let Some(sieve) = self.rx.sieve.get() {
+                                match self.sift(sieve, bytes, start, read_from, held) {
+                                    Some(stays) => held = stays,
+                                    None => {
+                                        self.end(LostCause::PeerClosed);
+                                        break Behind::UNREAD;
+                                    }
+                                }
+                                unit = self.front_of(bytes, start, held, !lent);
+                                continue;
+                            }
+                        }
                         // Nothing was added to the part of a batch the front found.
                         Ok(None) => break Behind::part(need),
                         Err(e) => {
@@ -1653,14 +2376,125 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         self.rx.behind.set(behind);
         // Nothing of the link's own is left in the buffer, no part of a batch and no batch kept:
         // a pooled buffer goes back for any link to read into. The facts of a part of a batch are
-        // this link's (`held`, `spent`), so its buffer stays its own while one is there, and so
-        // does a buffer a read is posted into, which the stack may still write.
-        if pooled && start == held && !self.read_is_posted() {
+        // this link's (`held`, `spent`), so its buffer stays its own while one is there; no read
+        // is posted into it (`Self::read_room`).
+        if pooled && start == held {
             self.rx.spent.set(0);
             self.rx.held.set(0);
             buf.idle();
         }
         lent
+    }
+
+    /// Read the answer to the opening request the framing awaits into `bytes`, the receive buffer,
+    /// behind the `held` bytes read before, without waiting: `true` once it upgraded the
+    /// connection, what followed its head moved to the front and counted in `held`, and what the
+    /// link owes written behind it. An answer that refuses the upgrade or does not fit the buffer,
+    /// and a stream that ended or failed, end the link. Nothing was spent before the answer, so it
+    /// lies at the front, and a read posted into the room behind it is handed the same room again;
+    /// a buffer of a pool (`pooled`) is read in the call, as the rest of a batch is
+    /// (`Self::read_room`).
+    #[cfg(feature = "ws")]
+    #[inline(never)]
+    fn open(&self, bytes: &mut [u8], held: &mut usize, pooled: bool) -> bool {
+        loop {
+            match self.framing.open(bytes.get(..*held).unwrap_or_default()) {
+                Some(Ok(head_len)) => {
+                    if let Some(answered) = bytes.get_mut(..*held) {
+                        if head_len <= answered.len() {
+                            answered.copy_within(head_len.., 0);
+                        }
+                    }
+                    *held = held.saturating_sub(head_len);
+                    if let Some(tx) = self.tx.try_hold() {
+                        self.write_owed(&tx);
+                    }
+                    return true;
+                }
+                Some(Err(())) => {
+                    self.end(LostCause::PeerClosed);
+                    return false;
+                }
+                None => {}
+            }
+            let room = bytes.get_mut(*held..).unwrap_or_default();
+            if room.is_empty() {
+                self.end(LostCause::PeerClosed);
+                return false;
+            }
+            match self.read_room(room, pooled) {
+                Ok(Some(0)) => {
+                    self.end(LostCause::PeerClosed);
+                    return false;
+                }
+                Ok(Some(n)) => *held = held.saturating_add(n),
+                Ok(None) => return false,
+                Err(e) => {
+                    self.error.set(e);
+                    self.end(e.cause());
+                    return false;
+                }
+            }
+        }
+    }
+
+    /// Start reading through the unit at `bytes[start..held]`, whose length passes the buffer, as
+    /// a handshake message whose extensions the session does not run are passed over
+    /// ([`HandshakeSieve`]): where what the buffer holds of it ends then. `None` on a framing
+    /// whose unit is not zenoh's length and batch, and for a unit the sieve refuses. The buffer
+    /// stays as long as it is: a peer's handshake is read in the memory the link holds.
+    fn sieve_from(&self, bytes: &mut [u8], start: usize, held: usize) -> Option<usize> {
+        if !self.framing.length_prefixed() {
+            return None;
+        }
+        #[cfg(feature = "transport-lowlatency")]
+        if self.is_lean() {
+            return None;
+        }
+        let prefix = bytes
+            .get(start..held)?
+            .first_chunk::<STREAM_BATCH_LENGTH_BYTES>()?;
+        let sieve = HandshakeSieve::new(
+            usize::from(u16::from_le_bytes(*prefix)),
+            self.rx.len.saturating_sub(STREAM_BATCH_LENGTH_BYTES),
+        );
+        let body = start.saturating_add(STREAM_BATCH_LENGTH_BYTES);
+        self.sift(sieve, bytes, start, body, held)
+    }
+
+    /// Hand `sieve` the bytes of its unit read from `from` to `held`, the unit's length at
+    /// `start`: where what stays of the unit ends. The length is written over with what stays once
+    /// the unit is whole, so the front reads a batch; before, with what stays and the bytes still to
+    /// come, held to the buffer, so the front reads the part of one and the stream is read for the
+    /// rest. `None` when the sieve refuses the unit.
+    fn sift(
+        &self,
+        mut sieve: HandshakeSieve,
+        bytes: &mut [u8],
+        start: usize,
+        from: usize,
+        held: usize,
+    ) -> Option<usize> {
+        self.rx.sieve.set(None);
+        let body = start.saturating_add(STREAM_BATCH_LENGTH_BYTES);
+        let stays = sieve
+            .take(bytes.get_mut(body..held)?, from.saturating_sub(body))
+            .ok()?;
+        let told = if sieve.done() {
+            stays
+        } else {
+            self.rx.sieve.set(Some(sieve));
+            stays
+                .saturating_add(sieve.unread())
+                .min(self.rx.len.saturating_sub(STREAM_BATCH_LENGTH_BYTES))
+        };
+        // The length's place is taken as an array of its two bytes: a copy into `start..body`
+        // keeps a panic for two lengths that differ, which `body`, saturating, leaves possible.
+        *bytes
+            .get_mut(start..)?
+            .first_chunk_mut::<STREAM_BATCH_LENGTH_BYTES>()? =
+            u16::try_from(told).ok()?.to_le_bytes();
+        Some(body.saturating_add(stays))
     }
 
     /// The unit at the front of what the buffer holds from `start` to `held`, as the framing reads
@@ -1670,11 +2504,62 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
     fn front_of(&self, bytes: &mut [u8], start: usize, held: usize, consume: bool) -> Front {
         #[cfg(test)]
         self.rx.fronts.set(self.rx.fronts.get() + 1);
-        self.framing.front(
-            bytes.get_mut(start..held).unwrap_or_default(),
-            self.rx.len,
-            consume,
-        )
+        let held = bytes.get_mut(start..held).unwrap_or_default();
+        #[cfg(feature = "transport-lowlatency")]
+        if self.is_lean() {
+            return front_lean(held, self.rx.len);
+        }
+        self.framing.front(held, self.rx.len, consume)
+    }
+
+    /// Whether the link frames its batches as the lean transport does ([`Self::lean_framing`]).
+    #[cfg(feature = "transport-lowlatency")]
+    #[inline(always)]
+    fn is_lean(&self) -> bool {
+        self.lean.load(Ordering::Acquire)
+    }
+
+    /// The room a send asks the session to leave in front of a batch: the framing's, or the lean
+    /// transport's length once the link frames as it does.
+    #[inline(always)]
+    fn headroom(&self) -> usize {
+        #[cfg(feature = "transport-lowlatency")]
+        if self.is_lean() {
+            return LEAN_LENGTH_BYTES;
+        }
+        self.framing.headroom()
+    }
+
+    /// [`StreamFraming::rest`], at the lean transport's length once the link frames as it does.
+    #[cfg(feature = "session-unicast-accept")]
+    #[inline(always)]
+    fn rest(&self, part: &[u8]) -> Option<usize> {
+        #[cfg(feature = "transport-lowlatency")]
+        if self.is_lean() {
+            return rest_lean(part);
+        }
+        self.framing.rest(part)
+    }
+
+    /// [`StreamFraming::sealed_room`], at the lean transport's, which seals a batch where it
+    /// lies, once the link frames as it does.
+    #[inline(always)]
+    fn sealed_room(&self, batch: usize) -> usize {
+        #[cfg(feature = "transport-lowlatency")]
+        if self.is_lean() {
+            return batch;
+        }
+        self.framing.sealed_room(batch)
+    }
+
+    /// [`StreamFraming::seal`], at the lean transport's length once the link frames as it does.
+    #[inline(always)]
+    fn seal(&self, slot: &mut [u8], start: usize, end: usize) -> Option<(usize, usize)> {
+        #[cfg(feature = "transport-lowlatency")]
+        if self.is_lean() {
+            return seal_lean(slot.get_mut(..end)?, start).map(|from| (from, end));
+        }
+        self.framing.seal(slot, start, end)
     }
 
     /// Whether the link owes the stream anything (a frame or the rest of one, or a unit of the
@@ -1688,43 +2573,33 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         }
     }
 
-    /// `sent`, what the copying send answered for a frame of this link handed over as bytes,
-    /// checked in a debug build against what the link holds: whether the flow sent it or the link
-    /// it is a variant of (`crate::link_body::LinkBody`).
-    pub(crate) fn copied(&self, sent: LinkSendOutcome) -> LinkSendOutcome {
-        // A link that owes its stream nothing has every slot out with the session, which holds one
-        // for each of its conduits at most: one that lends the slots its session needs has one
-        // more for this frame.
-        debug_assert!(
-            sent != LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot)
-                || self.owes()
-                || self.tx.shared_slots() < SESSION_TX_SLOTS,
-            "a stream link that lends its session's slots and owes nothing had none for a frame"
-        );
-        sent
-    }
-
-    /// [`Self::owes`], under `tx`, the hold of the send half.
+    /// [`Self::owes`], under `tx`, the hold of the send half: a record of its ring the stream may
+    /// take now, or a unit of the framing's own. Out of line: every step that asks whether the link
+    /// owes its stream asks here, one body for all.
+    #[inline(never)]
     fn owes_held(&self, tx: &TxHold<'_, C>) -> bool {
-        // A queue being written owes what it held when the write began.
-        !tx.owed().try_borrow().is_ok_and(|owed| owed.is_empty()) || self.framing.owes_control()
+        tx.region().owes() || self.framing.owes_control()
     }
 
     /// Whether a write to the stream returns without waiting for it: always for a stream that
     /// writes without waiting ([`StreamSocket::WRITES_NOW`]), and for one that does not only while
     /// it says it has room now. A write is made under the holds a send is made under, so one that
-    /// could wait for the peer is left owed for the next step instead.
+    /// could wait for the peer is left published for the next step instead. Never while the link
+    /// awaits the answer to its opening request: what it is handed waits until the answer
+    /// upgrades it.
     fn may_write(&self) -> bool {
-        self.socket.writes_now() || self.socket.wait_writable(0).0
+        !self.framing.opening() && (self.socket.writes_now() || self.socket.wait_writable(0).0)
     }
 
-    /// Write the framing's own units, once no frame is owed before them: `true` once nothing
-    /// of them is left (or the stream failed, which ends the link).
-    fn write_control(&self, tx: &TxHold<'_, C>) -> bool {
-        match self
-            .framing
-            .write_control(&mut |bytes| self.socket.write(bytes))
-        {
+    /// Write the framing's own units, once no record is begun before them: `true` once nothing
+    /// of them is left (or the stream failed, which ends the link). `took` is set once the
+    /// stream takes a byte of them.
+    fn write_control(&self, tx: &TxHold<'_, C>, took: &mut bool) -> bool {
+        match self.framing.write_control(&mut |bytes| {
+            let taken = self.socket.write(bytes)?;
+            *took |= taken > 0;
+            Ok(taken)
+        }) {
             Ok(done) => done,
             Err(e) => {
                 self.fail(tx, e);
@@ -1733,192 +2608,127 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         }
     }
 
-    /// Write what the link owes the stream, oldest first, without waiting: `true` once nothing is
-    /// owed (or the link has ended, which gives back whatever it held), `false` when the stream
-    /// took less than all of it (or would not take bytes without waiting), the rest still owed for
-    /// the next step that finds it room.
-    fn write_owed(&self, tx: &TxHold<'_, C>) -> bool {
+    /// Write what the ring has published, record after record in the order the session was lent
+    /// them, and then the framing's own units, without waiting: done once nothing is left to
+    /// write now (or the link has ended, which drops what was published), not done when the
+    /// stream took less than all of it (or would not take bytes without waiting), the rest the
+    /// ring's one tail, written first by the next step that finds the stream room; and whether
+    /// the stream took bytes of it. A record published behind one the session still writes waits
+    /// for it. Out of line: every step of the link writes through it, one body for all of them.
+    #[inline(never)]
+    fn write_owed(&self, tx: &TxHold<'_, C>) -> Wrote {
+        let mut took = false;
         loop {
-            if self.lost.get().is_some() {
-                self.drop_owed(tx);
-                return true;
+            if self.unwritable() {
+                tx.region().discard();
+                return Wrote { done: true, took };
             }
-            // A queue already being written is left to that write, which owes the rest.
-            let Ok(mut owed) = tx.owed().try_borrow_mut() else {
-                return false;
-            };
-            let Some(front) = owed.front_mut() else {
-                drop(owed);
-                return !self.framing.owes_control() || self.may_write() && self.write_control(tx);
-            };
-            if !self.may_write() {
-                return false;
-            }
-            // SAFETY: the slot is held by the link, out of its pool until the pop below or
-            // `drop_owed` gives it back, so nothing writes it.
-            let rest = unsafe { tx.region().held(front.slot, front.from, front.end) };
-            let want = rest.len();
-            match self.socket.write(rest) {
-                Ok(taken) if taken < want => {
-                    front.from = front.from.saturating_add(taken);
-                    return false;
+            // A unit of the framing's own the stream took part of is finished before a record
+            // starts: a frame's bytes inside it would make the stream no unit the peer reads.
+            if self.framing.control_begun() {
+                if !(self.may_write() && self.write_control(tx, &mut took)) {
+                    return Wrote { done: false, took };
                 }
-                Ok(_) => {
-                    if let Some(done) = owed.pop() {
-                        tx.region().release(done.slot);
+                continue;
+            }
+            #[cfg(feature = "quic")]
+            let Some(mark) = tx.region().first_mark() else {
+                let done = !self.framing.owes_control()
+                    || self.may_write() && self.write_control(tx, &mut took);
+                return Wrote { done, took };
+            };
+            #[cfg(not(feature = "quic"))]
+            if !tx.region().owes() {
+                let done = !self.framing.owes_control()
+                    || self.may_write() && self.write_control(tx, &mut took);
+                return Wrote { done, took };
+            }
+            if !self.may_write() {
+                return Wrote { done: false, took };
+            }
+            let mut failed = None;
+            let mut short = false;
+            tx.region().write_first(|rest| {
+                #[cfg(feature = "quic")]
+                let written = self.socket.write_lane(rest, Priority::from_wire(mark));
+                #[cfg(not(feature = "quic"))]
+                let written = self.socket.write(rest);
+                match written {
+                    Ok(taken) => {
+                        short = taken < rest.len();
+                        took |= taken > 0;
+                        taken
+                    }
+                    Err(e) => {
+                        failed = Some(e);
+                        0
                     }
                 }
-                Err(e) => {
-                    drop(owed);
-                    self.fail(tx, e);
-                    return true;
-                }
+            });
+            if let Some(e) = failed {
+                self.fail(tx, e);
+                return Wrote { done: true, took };
+            }
+            if short {
+                return Wrote { done: false, took };
             }
         }
     }
 
-    /// Give back everything the link holds for the stream: the link has ended, and nothing it
-    /// owed will be written. Out of line: every way a link ends comes here, and the loop that
-    /// gives back slots is one body for all of them.
-    #[inline(never)]
-    fn drop_owed(&self, tx: &TxHold<'_, C>) {
-        // No caller holds the queue across this call (`write_owed` lets it go before it fails),
-        // so the queue is free here; a holder up the stack would keep its slots to release.
-        if let Ok(mut owed) = tx.owed().try_borrow_mut() {
-            while let Some(done) = owed.pop() {
-                tx.region().release(done.slot);
-            }
-        }
-    }
-
-    /// The stream failed a write with `error`: the link ends, REPORTED and not swallowed.
+    /// The stream failed a write with `error`: the link writes nothing more and what was published
+    /// is dropped unwritten. The failure is kept and REPORTED, not swallowed, as the link's cause
+    /// once its receive has read what the stream still holds and met its end.
     fn fail(&self, tx: &TxHold<'_, C>, error: SocketFault) {
         self.error.set(error);
-        self.end(error.cause());
-        self.drop_owed(tx);
-    }
-
-    /// Write the frame `from .. end` of `slot`, which the session handed over, prefix included,
-    /// as far as the stream takes it now: taken whole, the slot goes back; taken in part or not at
-    /// all, the rest is owed in the slot for the next step that finds the stream room. Behind
-    /// something already owed it is owed whole, so frames leave in the order they were handed
-    /// over, and a stream that would take it only by waiting is not written. Nothing waits here.
-    fn send(&self, tx: &TxHold<'_, C>, slot: TxSlot, from: usize, end: usize) -> LinkSendOutcome {
-        // Where the rest that is owed starts, and how much of the frame the stream took: the frame
-        // is owed from one place, whether it waits whole or the stream took part of it.
-        let (from, taken) = if self.lost.get().is_none() && !self.write_owed(tx) {
-            (from, 0)
-        } else {
-            if self.lost.get().is_some() {
-                tx.region().release(slot);
-                return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
-            }
-            if !self.may_write() {
-                return self.owe(tx, Owed { slot, from, end }, 0);
-            }
-            // SAFETY: the session handed the slot over and the link holds it: nothing writes it.
-            let frame = unsafe { tx.region().held(slot, from, end) };
-            match self.socket.write(frame) {
-                Ok(taken) if taken >= frame.len() => {
-                    tx.region().release(slot);
-                    return LinkSendOutcome::Sent;
-                }
-                Ok(taken) => (from.saturating_add(taken), taken),
-                Err(e) => {
-                    tx.region().release(slot);
-                    self.fail(tx, e);
-                    return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
-                }
-            }
-        };
-        self.owe(tx, Owed { slot, from, end }, taken)
-    }
-
-    /// Put `owed` behind what is owed already. `skip` is how much of its frame the stream has
-    /// taken: none for a frame that waits whole behind another.
-    fn owe(&self, tx: &TxHold<'_, C>, owed: Owed, skip: usize) -> LinkSendOutcome {
-        // A queue being written takes nothing more until the write ends: the frame is refused.
-        let refused = match tx.owed().try_borrow_mut() {
-            Ok(mut queue) => queue.push(owed),
-            Err(_) => Err(owed),
-        };
-        match refused {
-            Ok(()) => LinkSendOutcome::Sent,
-            Err(owed) => {
-                tx.region().release(owed.slot);
-                self.cannot_owe(tx, skip)
-            }
-        }
-    }
-
-    /// The link has nowhere to keep a frame it owes. One of which nothing was written is refused,
-    /// as a frame the link lends no slot for is. One already begun on the stream cannot be: the
-    /// stream's framing is lost with its rest, so the link ends.
-    fn cannot_owe(&self, tx: &TxHold<'_, C>, skip: usize) -> LinkSendOutcome {
-        if skip == 0 {
-            return LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot);
-        }
-        self.end(LostCause::OsError(0));
-        self.drop_owed(tx);
-        LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
+        tx.region().discard();
     }
 
     // The question never waits: it is asked under the session's lock of the conduit, which the
     // read that steps the link takes too to answer its peer, so a wait for the stream here would
-    // keep the stream's peer from being read. The link writes what it owes as far as the stream
-    // takes it now, and has room while its store has the memory for a slot (`claimable`): a frame
-    // the stream does not take is owed in its slot, so a stream that is full shows as slots that
-    // are out. Behind a frame still owed a droppable message has no room, as zenoh-pico drops one
-    // that finds its transmit lock held
-    // (`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h` @
-    // `return _z_mutex_try_lock(&ztc->_mutex_tx);`), and one that may not be dropped has room
-    // while the link lends a slot to owe it in. The slots counted are those the message may be
-    // lent: its reserved slot too for a message that may take it (`TxRegion::slots_for`). A
-    // message that finds no room is the sender's to wait for, with none of the session's holds.
-    // A link that has ended answers room, so the send that follows reports the end. With `lend`
-    // the room is taken as it is found: the slot is lent under the same hold of the region that
-    // found it free, and a link that lends none has no room.
-    fn room_for(
-        &self,
-        priority: Priority,
-        wait: RoomWait,
-        lend: bool,
-    ) -> (RoomAnswer, Option<TxSlotGrant>) {
-        let congested = (RoomAnswer::at_once(LinkRoom::Congested), None);
-        let tx = if wait.is_droppable() {
-            self.tx.try_hold()
+    // keep the stream's peer from being read. The link writes what its ring has published as far
+    // as the stream takes it now, and has room while its ring has room for a frame as long as the
+    // longest: a stream that is full shows as a ring that is. A ring that owes the stream nothing
+    // is held only by the frames the session holds lent, which the session's own sends settle (a
+    // message joins its open batch, or the batch is sent and its room lent again, as zenoh-pico
+    // appends to the batch its one write buffer holds or flushes it first), so it has room. The
+    // question waits for the send half whatever its message, as a send does: the half is a ring,
+    // not a transmit lock. Its holders are a send on the link, which the place the link's sends
+    // are made under (the face's or the session's) keeps from standing beside this question, and
+    // the read's writes, which never wait. A message that finds no room is the sender's to wait
+    // for, with none of the session's holds: nothing of it is numbered or written yet. A link that
+    // has ended answers room, so the send that follows reports the end. With `lend` the room is
+    // taken as it is found, lent under the same hold that found it.
+    fn room_for(&self, lend: bool) -> (RoomAnswer, Option<TxLent>) {
+        let free = RoomAnswer::at_once(LinkRoom::Free);
+        let tx = self.tx.hold();
+        // One take of the ring answers whether it owes the stream and lends, where the framing owes
+        // nothing of its own: the walk of what is owed has nothing to write then.
+        if lend
+            && !self.framing.owes_control()
+            && !self.framing.control_begun()
+            && !self.unwritable()
+        {
+            match tx.region().lend_clear(usize::MAX, self.headroom()) {
+                Clear::Granted(lent) => return (free, Some(lent)),
+                // Held by the frames the session holds lent, as below.
+                Clear::Full => return (free, None),
+                Clear::Owed => {}
+            }
+        }
+        self.write_owed(&tx);
+        if self.unwritable() {
+            return (free, None);
+        }
+        let lent = if lend {
+            tx.region().lend(usize::MAX, self.headroom())
         } else {
-            Some(self.tx.hold())
+            None
         };
-        let Some(tx) = tx else {
-            return congested;
-        };
-        let owed_written = self.write_owed(&tx);
-        if self.lost.get().is_some() {
-            return (RoomAnswer::at_once(LinkRoom::Free), None);
-        }
-        // A frame still owed holds its slot: behind it a message that may not be dropped has room
-        // only while a slot is left to owe it in.
-        let behind = || {
-            !wait.is_droppable()
-                && tx
-                    .owed()
-                    .try_borrow()
-                    .is_ok_and(|owed| owed.len() < tx.region().slots_for(priority))
-        };
-        if !(owed_written || behind()) {
-            return congested;
-        }
-        if !lend {
-            return if tx.region().claimable_for(priority) {
-                (RoomAnswer::at_once(LinkRoom::Free), None)
-            } else {
-                congested
-            };
-        }
-        match tx.region().acquire_for(self.framing.headroom(), priority) {
-            Some(grant) => (RoomAnswer::at_once(LinkRoom::Free), Some(grant)),
-            None => congested,
+        let room = lent.is_some() || (!lend && tx.region().has_room()) || !self.owes_held(&tx);
+        if room {
+            (free, lent)
+        } else {
+            (RoomAnswer::at_once(LinkRoom::Congested), None)
         }
     }
 }
@@ -1926,27 +2736,22 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
 // The entries of the link this flow is a variant of (`crate::link_body::LinkBody`), which answers
 // each call through them and is the one link type: each entry with more than a field to read is out
 // of line on the heap profile, so the body's tag test calls it and copies none of it in.
-impl<P, C: CellFlag> StreamFlow<P, C> {
+impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // The bytes are copied into a slot the link lends and sent as one, so a frame handed over as
     // bytes takes the steps of a lent one, and the stream's answer to it is a lent frame's. The
     // heap profile's link sends through its own type's slot entries instead
     // (`LinkBody::send_blocking`).
     #[cfg(any(test, not(all(feature = "alloc", not(feature = "session-slot")))))]
     pub(crate) fn send_blocking(&self, bytes: &[u8], reliability: Reliability) -> LinkSendOutcome {
-        self.copied(crate::link_storage::send_copied(
-            self,
-            bytes,
-            reliability,
-            Priority::DEFAULT,
-        ))
+        crate::link_storage::send_copied(self, bytes, reliability, Priority::DEFAULT)
     }
 
     // The room is the link's own answer (`Self::room_for`), a question that never waits. Out of
     // line where the link is reached through its table, which the session asks through the
     // entries the trait derives from this one (`wait_for_room_for`): two entries, one body.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
-    pub(crate) fn wait_for_room(&self, priority: Priority, wait: RoomWait) -> RoomAnswer {
-        self.room_for(priority, wait, false).0
+    pub(crate) fn wait_for_room(&self, _priority: Priority, _wait: RoomWait) -> RoomAnswer {
+        self.room_for(false).0
     }
 
     // The room and the slot are one take of the link's region, under its one hold: a slot of a
@@ -1954,96 +2759,279 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     pub(crate) fn wait_for_room_lent(
         &self,
-        _class: Reliability,
-        priority: Priority,
-        wait: RoomWait,
-    ) -> (RoomAnswer, Option<TxSlotGrant>) {
-        self.room_for(priority, wait, true)
+        class: Reliability,
+        _priority: Priority,
+        _wait: RoomWait,
+    ) -> (RoomAnswer, Option<TxLent>) {
+        #[cfg(feature = "quic")]
+        if self.carries_apart(class) {
+            return self.room_apart(true);
+        }
+        #[cfg(not(feature = "quic"))]
+        let _ = class;
+        self.room_for(true)
     }
 
-    // The session encodes a batch straight into the driver's own storage behind the room its
-    // length takes, and the length is written there at the send: length and batch are one write
-    // from the slot, and no buffer is allocated for either.
-    //
-    // A frame the stream has not taken whole keeps its slot until it is written. A link lent one
-    // slot, as zenoh-pico keeps one write buffer, finds it held by the batch it has just sent
-    // whenever a message follows it (a Close after the drain of the open batch); so a link with no
-    // slot free writes what it owes first, as far as the stream takes it without waiting, and lends
-    // the slot that frees. One the stream frees none for is refused, as before.
+    // A frame carried apart asks for the room of its own carriage, not the streams'.
+    #[cfg(feature = "quic")]
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
-    pub(crate) fn tx_slot_acquire(&self, _want: usize, priority: Priority) -> Option<TxSlotGrant> {
+    pub(crate) fn wait_for_room_for(
+        &self,
+        class: Reliability,
+        _priority: Priority,
+        _wait: RoomWait,
+    ) -> RoomAnswer {
+        if self.carries_apart(class) {
+            self.room_apart(false).0
+        } else {
+            self.room_for(false).0
+        }
+    }
+
+    // The session encodes a batch straight into the link's ring behind the room its length takes,
+    // and the length is written there as the frame is handed back: length and batch are one
+    // record, written from the ring, and no buffer is allocated for either. A link whose ring has
+    // no room writes what it has published first, as far as the stream takes it without waiting,
+    // and lends the room that frees; one the stream frees none for is refused, before the session
+    // numbers or writes anything of the frame. The room reserved is what the batch is sealed in,
+    // so a framing whose unit grows over the batch (a serial line's) has it to grow into.
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    pub(crate) fn tx_lend(&self, want: usize, _priority: Priority) -> Option<TxLent> {
         let tx = self.tx.hold();
-        let headroom = self.framing.headroom();
-        if let Some(grant) = tx.region().acquire_for(headroom, priority) {
-            return Some(grant);
+        let headroom = self.headroom();
+        let want = self.sealed_room(want);
+        if let Some(lent) = tx.region().lend(want, headroom) {
+            return Some(lent);
         }
-        if self.owes_held(&tx) && self.write_owed(&tx) {
-            return tx.region().acquire_for(headroom, priority);
+        if !self.owes_held(&tx) {
+            return None;
         }
-        None
+        self.write_owed(&tx);
+        tx.region().lend(want, headroom)
     }
 
+    // A frame handed back is published in the ring, never refused: it leaves once every frame lent
+    // before it has, whichever conduit each is of, so frames leave whole, one after another, in the
+    // order the session opened them.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
-    pub(crate) fn tx_slot_storage(&self, slot: TxSlot) -> (*mut u8, usize) {
-        self.tx.storage(slot)
+    pub(crate) fn tx_offer(
+        &self,
+        slot: TxSlot,
+        start: usize,
+        len: usize,
+        reliability: Reliability,
+        priority: Priority,
+    ) -> Option<LinkSendOutcome> {
+        Some(self.hand_over(slot, start, len, reliability, priority))
     }
 
+    // As an offer: a frame no send place keeps (a KeepAlive, a handshake's message, a frame handed
+    // over as bytes) is published as any frame is. Upstream's tx task writes a KeepAlive between
+    // the batches it writes, at the control priority, outside the transmit pipeline
+    // (`io/zenoh-transport/src/unicast/universal/link.rs` @
+    // `let message: TransportMessage = KeepAlive.into();`).
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     pub(crate) fn tx_slot_send(
         &self,
         slot: TxSlot,
         start: usize,
         len: usize,
-        _reliability: Reliability,
-        _priority: Priority,
+        reliability: Reliability,
+        priority: Priority,
     ) -> LinkSendOutcome {
-        // The framing seals the batch in the slot: its head written into the headroom and, for a
-        // framing that masks, the batch masked where it lies.
+        self.hand_over(slot, start, len, reliability, priority)
+    }
+
+    // The Close is the link's last write: published behind every frame lent before it, the
+    // session's open batches too, which leave before it. A ring with no room for its two bytes,
+    // once what is published was written as far as the stream takes it, is a stream that takes
+    // nothing: the Close is not written, as upstream writes none on a link it takes down as
+    // unresponsive (`io/zenoh-transport/src/unicast/universal/tx.rs` @
+    // `// Do not enqueue a Close frame on an unresponsive pipeline:`), and the peer reads the
+    // stream's end.
+    pub(crate) fn tx_last(&self, close: &[u8]) -> LinkSendOutcome {
+        if close.len() != CLOSE_BYTES {
+            return LinkSendOutcome::Dropped(LinkDropCause::Oversize);
+        }
+        let Some(lent) = self.tx_lend(CLOSE_BYTES, Priority::Control) else {
+            return LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot);
+        };
+        let start = lent.grant.headroom;
+        // SAFETY: the reservation was lent just now for the Close behind its headroom
+        // (`Self::tx_lend` of `CLOSE_BYTES`), `lent.len` bytes from `lent.base`, and is this
+        // call's alone until it hands it back below.
+        unsafe {
+            core::ptr::copy_nonoverlapping(close.as_ptr(), lent.base.add(start), CLOSE_BYTES)
+        };
+        self.hand_over(
+            lent.grant.slot,
+            start,
+            CLOSE_BYTES,
+            Reliability::Reliable,
+            Priority::Control,
+        )
+    }
+
+    /// Publish the frame `start .. start + len` of the reservation lent as `slot`, sealed where it
+    /// lies by the framing, and write what the ring has published as far as the stream takes it.
+    /// A KeepAlive behind a frame lent or published before it is answered sent and not written:
+    /// that frame speaks the line once written, as upstream's tracker is reset by every batch its
+    /// tx task writes (`keep_alive_tracker.reset();`) and zenoh-pico sends none in a period it
+    /// transmitted in (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+    /// `if (!ztu->_common._transmitted) {`).
+    fn hand_over(
+        &self,
+        slot: TxSlot,
+        start: usize,
+        len: usize,
+        reliability: Reliability,
+        priority: Priority,
+    ) -> LinkSendOutcome {
+        #[cfg(feature = "quic")]
+        if self.carries_apart(reliability) {
+            return self.send_apart(slot, start, len);
+        }
+        #[cfg(not(feature = "quic"))]
+        let _ = reliability;
         let tx = self.tx.hold();
-        match tx.region().seal(slot, start, len, |bytes, at, end| {
-            self.framing.seal(bytes, at, end)
-        }) {
-            Some((from, end)) => self.send(&tx, slot, from, end),
-            None => {
-                tx.region().release(slot);
-                LinkSendOutcome::Dropped(LinkDropCause::Oversize)
-            }
+        let ring = tx.region();
+        if self.unwritable() {
+            ring.abort(slot);
+            return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
+        }
+        if len == 1
+            && !ring.leads(slot)
+            && ring.byte(slot, start) == Some(wz_session_core::wire_const::T_MID_KEEP_ALIVE)
+        {
+            ring.abort(slot);
+            return LinkSendOutcome::Sent;
+        }
+        // A frame that leads is written from where it was sealed, the walk of what is owed
+        // (`Self::write_owed`) left for what it does not settle: a unit of the framing's own the
+        // stream took part of, which goes first, or what is still owed once the frame is written.
+        let mut failed = None;
+        let mut begun = false;
+        let through = ring.publish(
+            slot,
+            start,
+            len,
+            lane_mark(priority),
+            |bytes, at, end| self.seal(bytes, at, end),
+            |rest| {
+                if self.framing.control_begun() {
+                    begun = true;
+                    return 0;
+                }
+                if !self.may_write() {
+                    return 0;
+                }
+                #[cfg(feature = "quic")]
+                let written = self.socket.write_lane(rest, priority);
+                #[cfg(not(feature = "quic"))]
+                let written = self.socket.write(rest);
+                written.unwrap_or_else(|e| {
+                    failed = Some(e);
+                    0
+                })
+            },
+        );
+        if let Some(e) = failed {
+            self.fail(&tx, e);
+            return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
+        }
+        let Some(through) = through else {
+            // A reservation refused here is let go, and may have led the ring: what was published
+            // behind it leads now, and is written with the rest.
+            self.write_owed(&tx);
+            return LinkSendOutcome::Dropped(LinkDropCause::Oversize);
+        };
+        // A stream that took part of the frame, or none, has no room now: the rest is written by
+        // the next step that finds it room, as the walk leaves it.
+        let short = through.taken.is_some_and(|taken| taken < through.published);
+        if begun || (!short && (through.owes || self.framing.owes_control())) {
+            self.write_owed(&tx);
+        }
+        if self.unwritable() {
+            LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
+        } else {
+            LinkSendOutcome::Sent
         }
     }
 
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     pub(crate) fn tx_slot_abort(&self, slot: TxSlot) {
-        self.tx.hold().region().release(slot);
-    }
-
-    #[cfg(feature = "session-unicast-accept")]
-    pub(crate) fn tx_slot_spare(&self) -> bool {
-        self.tx.spare()
-    }
-
-    #[cfg(feature = "session-unicast-accept")]
-    pub(crate) fn tx_slot_claimable(&self) -> bool {
-        self.tx.claimable()
-    }
-
-    pub(crate) fn tx_reserve(&self, on: bool) -> bool {
-        self.tx.hold().region().set_reserve(on)
+        let tx = self.tx.hold();
+        tx.region().abort(slot);
+        // What was published behind the reservation leads once it goes, and leaves now rather than
+        // at the link's next step.
+        self.write_owed(&tx);
     }
 
     pub(crate) fn open_blocking(&self) {}
 
-    // The session's Close frame has been handed over; the stream ends behind it, and the peer
-    // reads the end. What the link still owes is tried once more, without waiting, and what the
-    // stream does not take then is not written: the peer reads a frame cut short by the end of
-    // the stream, which it takes as the end.
+    // The session's Close frame has been handed over behind everything the ring holds. The link
+    // writes it all, waiting for the stream's room between its turns (`Self::close_turn`) on a
+    // clock of the time its waits took, each wait counted at least a tick of the link's service
+    // so a stream whose answer of room its writes do not bear out still runs the clock on. A
+    // close another closer began and left owing is given its whole wait again on this clock.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     pub(crate) fn close_blocking(&self) {
+        {
+            let tx = self.tx.hold();
+            if tx.close_due_us() != CLOSE_ENDED {
+                tx.set_close_due_us(CLOSE_UNTIMED);
+            }
+        }
+        let mut now_us = 0u64;
+        while let CloseTurn::Owes { due_us } = self.close_turn(now_us) {
+            let (_, waited_us) = self.socket.wait_writable(due_us.saturating_sub(now_us));
+            now_us = now_us.saturating_add(waited_us.max(SERVICE_WAIT_US));
+        }
+    }
+
+    // One turn of the close, once the session's Close frame has been handed over behind
+    // everything the ring holds: the link writes as far as the stream takes it now, and waits for
+    // nothing. Once all is written, or the stream has taken none of it for the close's wait, the
+    // stream's sending half ends behind the last byte it took and the peer reads the end; what it
+    // did not take is not written, and the peer reads a frame cut short by the end of the stream,
+    // which it takes as the end. A turn in which the stream takes bytes gives the close its whole
+    // wait again, so a peer that still reads is not cut off, as upstream bounds each batch's write
+    // of its drain and not the drain (`io/zenoh-transport/src/unicast/universal/link.rs` @
+    // `keep_alive_tracker.timeout(),`). A stream written whole ends its sending half at once and
+    // the close then owes until the stream says its peer has it all (`StreamSocket::delivered`),
+    // within what is left of the same wait, so a stream whose protocol the link runs itself is not
+    // let go of, and closed, with its last bytes unsent.
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    pub(crate) fn close_turn(&self, now_us: u64) -> CloseTurn {
         let tx = self.tx.hold();
-        self.framing.closing();
-        self.write_owed(&tx);
-        self.socket.shutdown();
+        let due_us = tx.close_due_us();
+        if due_us == CLOSE_ENDED {
+            return CloseTurn::Ended;
+        }
+        if tx.begin_close() {
+            self.framing.closing();
+        }
+        let wrote = self.write_owed(&tx);
+        let due_us = if wrote.took || due_us == CLOSE_UNTIMED {
+            now_us.saturating_add(self.tx.close_wait_us())
+        } else {
+            due_us
+        };
+        if wrote.done && tx.begin_shutdown() {
+            self.socket.shutdown();
+        }
+        if (!wrote.done || !self.socket.delivered()) && now_us < due_us {
+            // Never one of the two marks: a due at the end of the clock waits as long.
+            tx.set_close_due_us(due_us.min(CLOSE_ENDED - 1));
+            return CloseTurn::Owes { due_us };
+        }
+        if tx.begin_shutdown() {
+            self.socket.shutdown();
+        }
         self.end(LostCause::PeerClosed);
-        self.drop_owed(&tx);
+        tx.region().discard();
+        tx.set_close_due_us(CLOSE_ENDED);
+        CloseTurn::Ended
     }
 
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
@@ -2051,9 +3039,29 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         self.framing.link_ends(self.socket.ends())
     }
 
-    #[cfg(feature = "alloc")]
+    #[cfg(all(feature = "alloc", not(feature = "link-interfaces")))]
     pub(crate) fn link_subject(&self) -> Option<&wz_session_core::link::LinkSubject> {
         self.framing.subject(self.socket.ends())
+    }
+
+    #[cfg(feature = "link-interfaces")]
+    pub(crate) fn link_subject(&self) -> Option<&wz_session_core::link::LinkSubject> {
+        self.subject.as_ref()
+    }
+
+    /// Holds what the link tells of the interfaces it sits on to `bounds`, the runtime's, which
+    /// its stack was told (`crate::session_drive::SessionLinks::hold_interfaces_to`): a set past
+    /// them is no longer told. A heap stack's alone: a fixed image binds the bounds at its build,
+    /// which a link holds from its making.
+    #[cfg(all(
+        feature = "link-interfaces",
+        feature = "alloc",
+        not(feature = "session-slot")
+    ))]
+    pub(crate) fn hold_interfaces_to(&mut self, bounds: InterfaceBounds) {
+        if let Some(subject) = &mut self.subject {
+            subject.hold_interfaces_to(bounds);
+        }
     }
 
     pub(crate) fn peer_credential_zid(&self) -> Option<[u8; CREDENTIAL_ZID_BYTES]> {
@@ -2083,17 +3091,114 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
     pub(crate) fn link_rx_capacity(&self) -> usize {
         self.framing.rx_capacity(self.rx.len).min(DEFAULT_LINK_MTU)
     }
+
+    // The batch is settled once the session is established: the stream is told the most one frame
+    // of it takes, so a stream that holds what its peer has not taken answers room for a frame of
+    // that batch rather than for the largest a stream carries.
+    pub(crate) fn shape_tx_queue(&self, shape: wz_session_core::link::TxQueueShape) {
+        if let Some(frame) = self.framing.frame_bound(shape.batch_bytes) {
+            self.socket.set_send_low_water(frame);
+        }
+        self.tx.set_close_wait_us(shape.pipeline.close_wait_us);
+    }
+}
+
+// The frames of a class the connection carries apart (`StreamSocket::apart_mtu`): the session's
+// best-effort frames on a QUIC connection that agreed on the datagram companion, as upstream pairs
+// its QUIC link with a datagram link over the same connection
+// (`io/zenoh-links/zenoh-link-quic/src/unicast.rs` @ `Ok(LinkUnicast(NewLink::MixedReliability {`).
+// Each leaves whole, at once and with no length before it, ahead of whatever the streams owe.
+#[cfg(feature = "quic")]
+impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
+    /// The longest frame of `class` the connection carries apart, `None` for a class its
+    /// streams carry: the reliable class too on a connection with no stream
+    /// (`StreamSocket::apart_only`).
+    fn apart_mtu(&self, class: Reliability) -> Option<usize> {
+        match class {
+            Reliability::BestEffort => self.socket.apart_mtu(),
+            Reliability::Reliable if self.socket.apart_only() => self.socket.apart_mtu(),
+            Reliability::Reliable => None,
+        }
+    }
+
+    pub(crate) fn carries_apart(&self, class: Reliability) -> bool {
+        self.apart_mtu(class).is_some()
+    }
+
+    // A frame carried apart has no length, so the slot's room for one is its own bound too.
+    pub(crate) fn link_mtu_for(&self, class: Reliability) -> usize {
+        match self.apart_mtu(class) {
+            Some(mtu) => mtu.min(self.link_mtu().saturating_sub(self.framing.headroom())),
+            None => self.link_mtu(),
+        }
+    }
+
+    pub(crate) fn batch_length_prefixed_for(&self, class: Reliability) -> bool {
+        !self.carries_apart(class) && self.batch_length_prefixed()
+    }
+
+    // The streams' writes are the session's hand-overs (`StreamSocket::WRITES_NOW`); only the
+    // carriage apart has a last word of its own to report.
+    pub(crate) fn ms_since_wire_write_for(&self, class: Reliability) -> Option<u64> {
+        if self.carries_apart(class) {
+            self.socket.ms_since_apart()
+        } else {
+            None
+        }
+    }
+
+    /// The room of a frame carried apart: room in the ring to encode it in, whatever the streams
+    /// have published ahead of it, since the connection takes the frame whole and at once. A ring
+    /// the streams owe nothing is held only by the frames the session holds lent, which its own
+    /// sends settle, so it has room (`Self::room_for`). The send half is waited for whatever the
+    /// message, as the streams' question waits for it. A link that has ended answers room, so the
+    /// send that follows reports the end; with `lend` the room is taken as it is found.
+    fn room_apart(&self, lend: bool) -> (RoomAnswer, Option<TxLent>) {
+        let free = RoomAnswer::at_once(LinkRoom::Free);
+        let tx = self.tx.hold();
+        if self.unwritable() {
+            return (free, None);
+        }
+        let lent = if lend {
+            tx.region().lend(usize::MAX, self.framing.headroom())
+        } else {
+            None
+        };
+        let room = lent.is_some() || (!lend && tx.region().has_room()) || !self.owes_held(&tx);
+        if room {
+            (free, lent)
+        } else {
+            (RoomAnswer::at_once(LinkRoom::Congested), None)
+        }
+    }
+
+    /// Send the frame `start .. start + len` of the reservation lent as `slot` apart, out of the
+    /// ring's turn: the connection takes it whole and at once.
+    fn send_apart(&self, slot: TxSlot, start: usize, len: usize) -> LinkSendOutcome {
+        let tx = self.tx.hold();
+        if self.unwritable() {
+            tx.region().abort(slot);
+            return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
+        }
+        match tx
+            .region()
+            .send_now(slot, start, len, |frame| self.socket.send_apart(frame))
+        {
+            Some(Ok(true)) => LinkSendOutcome::Sent,
+            Some(Ok(false)) | None => LinkSendOutcome::Dropped(LinkDropCause::Oversize),
+            Some(Err(error)) => {
+                self.fail(&tx, error);
+                LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
+            }
+        }
+    }
 }
 
 // The slot entries the copying send writes a frame through (`crate::link_storage::send_copied`),
 // answered as the flow answers them for its link.
-impl<P, C: CellFlag> crate::link_storage::SlotLink for StreamFlow<P, C> {
-    fn tx_slot_acquire(&self, want: usize, priority: Priority) -> Option<TxSlotGrant> {
-        self.tx_slot_acquire(want, priority)
-    }
-
-    fn tx_slot_storage(&self, slot: TxSlot) -> (*mut u8, usize) {
-        self.tx_slot_storage(slot)
+impl<P: PlacedSockets, C: CellFlag> crate::link_storage::SlotLink for StreamFlow<P, C> {
+    fn tx_lend(&self, want: usize, priority: Priority) -> Option<TxLent> {
+        self.tx_lend(want, priority)
     }
 
     fn tx_slot_abort(&self, slot: TxSlot) {
@@ -2112,7 +3217,7 @@ impl<P, C: CellFlag> crate::link_storage::SlotLink for StreamFlow<P, C> {
     }
 }
 
-impl<P, C: CellFlag> StreamFlow<P, C> {
+impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     pub(crate) fn service(&self) {
         // What the link owes the stream is written as far as the stream takes it, every step, unless
         // a send holds the send half now: that send writes it, and the read does not wait for it.
@@ -2125,8 +3230,9 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         // last read filled, is read without waiting, and a link its owner waits on does not wait
         // here. A link that still owes the stream waits its
         // tick for room instead of for input, and writes on when it has some.
-        if self.lost.get().is_none() && !self.input_held() && !self.owner_waits_input() {
-            if !self.owes() {
+        if !self.lost.gone() && !self.input_held() && !self.owner_waits_input() {
+            // A link that awaits its opening answer writes nothing until it arrives.
+            if !self.owes() || self.framing.opening() {
                 self.socket.wait_readable(SERVICE_WAIT_MS);
             } else if self.socket.wait_writable(SERVICE_WAIT_US).0 {
                 if let Some(tx) = self.tx.try_hold() {
@@ -2150,12 +3256,18 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         self.rx.buf.try_borrow().is_ok_and(|buf| buf.starved())
     }
 
+    // A link that awaits the answer to its opening request writes nothing whatever room the
+    // stream has, so what it owes is no reason to wait for room: a wait on room would end at
+    // once, and again, until the answer its receive reads (`Self::open`) arrived.
     pub(crate) fn owes_write(&self) -> bool {
-        self.owes()
+        !self.framing.opening() && self.owes()
     }
 
     // A send half another holder has is that holder's to tell of as it lets go.
     pub(crate) fn owes_write_if_free(&self) -> Option<bool> {
+        if self.framing.opening() {
+            return Some(false);
+        }
         self.tx.try_hold().map(|tx| self.owes_held(&tx))
     }
 
@@ -2177,6 +3289,17 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         self.rx.keeping.set(true);
     }
 
+    // Only zenoh's own framing carries the lean transport's length: a framing that frames its
+    // messages itself (a WebSocket's, a serial line's) carries a lean unit as any batch, as
+    // upstream's lean transport writes a length on a streamed link alone
+    // (`io/zenoh-transport/src/unicast/lowlatency/link.rs` @ `if is_streamed {`).
+    #[cfg(feature = "transport-lowlatency")]
+    pub(crate) fn lean_framing(&self) {
+        if self.framing.length_prefixed() {
+            self.lean.store(true, Ordering::Release);
+        }
+    }
+
     // The receive buffer is written by a receive alone (`receive`: its read of the stream and the
     // move to the front before it), never by a service, which waits and writes what is owed, so
     // what a receive lent lies there until the link is next asked to receive.
@@ -2191,6 +3314,16 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         } else {
             None
         }
+    }
+
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    pub(crate) fn step_due_ms(&self) -> Option<u64> {
+        self.socket.step_due_ms()
+    }
+
+    #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+    pub(crate) fn expiry_left_ms(&self) -> Option<u64> {
+        self.socket.expiry_left_ms()
     }
 
     // Whoever waits for input, room is the socket's alone: the driver queues nothing of its own
@@ -2220,14 +3353,78 @@ mod tests {
     use std::vec::Vec;
     use wz_session_core::link::LinkEndpoints;
 
+    /// A dial and a listener that size no socket refuse an endpoint that states a buffer before
+    /// they connect or bind, and dial one that states none, or no endpoint at all. Turned red by a
+    /// provided form that drops the keys and dials anyway.
+    #[cfg(feature = "stream-socket-buffers")]
+    #[test]
+    fn a_dial_that_sizes_nothing_refuses_an_endpoint_that_states_a_buffer() {
+        use wz_session_core::locator_grammar::StreamBuffers;
+        struct Plain(Cell<u32>);
+        impl StreamDial for Plain {
+            type Stream = NoStream;
+            #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+            type Listener = crate::stream_link::NoListen<NoStream>;
+            fn dial(&self, _to: SocketAddr) -> Result<NoStream, LinkOpenError> {
+                self.0.set(self.0.get() + 1);
+                Err(LinkOpenError::Refused)
+            }
+        }
+        let plain = Plain(Cell::new(0));
+        let to = SocketAddr::from(([127, 0, 0, 1], 7447));
+        let sized = DialPeer::of("tcp/127.0.0.1:7447#so_rcvbuf=4096");
+        assert!(matches!(
+            plain.dial_for(to, sized),
+            Err(LinkOpenError::Unsupported)
+        ));
+        assert!(matches!(
+            plain.dial_started_for(to, sized),
+            Err(LinkOpenError::Unsupported)
+        ));
+        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        assert!(matches!(
+            plain.listen_for(to, "tcp/127.0.0.1:7447#so_sndbuf=1"),
+            Err(LinkOpenError::Unsupported)
+        ));
+        assert_eq!(plain.0.get(), 0, "nothing dialled");
+        assert!(matches!(
+            plain.dial_for(to, DialPeer::of("tcp/127.0.0.1:7447")),
+            Err(LinkOpenError::Refused)
+        ));
+        assert!(matches!(
+            plain.dial_for(to, DialPeer::NONE),
+            Err(LinkOpenError::Refused)
+        ));
+        assert_eq!(
+            plain.0.get(),
+            2,
+            "CONTROL: an endpoint of no buffer is dialled"
+        );
+        assert_eq!(
+            endpoint_buffers("tcp/127.0.0.1:7447#so_sndbuf=1;so_rcvbuf=2"),
+            Ok(StreamBuffers {
+                send: Some(1),
+                receive: Some(2),
+            })
+        );
+        assert_eq!(endpoint_buffers(""), Ok(StreamBuffers::NONE));
+    }
+
     /// The place of the tests' links: each stream they hold one in, as a composer states it.
+    #[cfg(feature = "posted-reads")]
     type Tested = crate::erased_socket::OneOf<Pipe, Posting>;
+    /// See the form with posted reads, which has a posting stream beside the pipe: here the pipes
+    /// that wait for room and that try their writes, two types, read through their tables.
+    #[cfg(not(feature = "posted-reads"))]
+    type Tested = crate::erased_socket::OneOf<Pipe, Pipe<true>>;
 
     /// The link the tests make, over the streams of [`Tested`].
     type StreamFlow = super::StreamFlow<Tested>;
 
     /// The locator pair a reader of the link writes its ends as, `None` while it names none.
-    fn endpoints<P, C: CellFlag>(link: &super::StreamFlow<P, C>) -> Option<LinkEndpoints> {
+    fn endpoints<P: PlacedSockets, C: CellFlag>(
+        link: &super::StreamFlow<P, C>,
+    ) -> Option<LinkEndpoints> {
         link.link_ends()?.endpoints().ok()
     }
 
@@ -2261,6 +3458,43 @@ mod tests {
         );
     }
 
+    /// The ends of a QUIC connection are its two addresses under `quic/`, with no keys, and a link
+    /// over it reports itself a QUIC link. Turned red by ends written under another scheme, or a
+    /// subject of another kind.
+    #[cfg(feature = "quic")]
+    #[test]
+    fn a_quic_connection_reports_its_ends_under_quic() {
+        let local = SocketAddr::from(([10, 0, 0, 2], 40_000));
+        let peer = SocketAddr::from(([10, 0, 0, 1], 7447));
+        for (datagrams, kind, rel) in [
+            (false, wz_session_core::link::LinkKind::Quic, ""),
+            (
+                true,
+                wz_session_core::link::LinkKind::QuicDatagram,
+                "?rel=0",
+            ),
+        ] {
+            let ends = StreamEnds::Quic {
+                local,
+                peer,
+                datagrams,
+            };
+            assert_eq!(ends.ip(), Some((local, peer)));
+            assert!(ends.fit());
+            assert_eq!(ends.speaking(LinkProto::Tls), ends);
+            assert_eq!(ends.subject().kind, Some(kind));
+            let written = ends.link_ends().endpoints().expect("both ends written");
+            assert_eq!(
+                written.src.as_str(),
+                std::format!("quic/10.0.0.2:40000{rel}")
+            );
+            assert_eq!(
+                written.dst.as_str(),
+                std::format!("quic/10.0.0.1:7447{rel}")
+            );
+        }
+    }
+
     /// The ends of a link over named FIFOs are its two FIFOs, of no IP, kept as they are under a
     /// channel, and named in a row while `unixpipe/` and the path fit it. Turned red by a bound
     /// that counts the path alone, or ends reported as another kind.
@@ -2289,51 +3523,48 @@ mod tests {
         assert!(!ends.fit());
     }
 
-    /// The ring of what a link owes keeps its frames oldest first across its end, refuses one past
-    /// its places and hands it back, and lends its oldest where it lies. Turned red by a ring that
-    /// reads a place no push wrote, or loses the order once it wraps.
+    /// The ends of a link over a Unix-domain stream socket are its two names, of no IP, kept as
+    /// they are under a channel, reported as a unixsock-stream link's, and named in a row while
+    /// `unixsock-stream/` and the name fit it. Turned red by a bound that counts the name alone,
+    /// or ends reported as another kind.
+    #[cfg(feature = "unixsock-stream")]
     #[test]
-    fn the_owed_ring_keeps_its_frames_in_order_across_its_end() {
-        let owed = |n: u32| Owed {
-            slot: TxSlot(n),
-            from: 0,
-            end: 0,
+    fn the_ends_of_a_unix_socket_link_are_its_two_names() {
+        let row = wz_session_core::caps::MAX_LOCATOR_LEN - "unixsock-stream/".len();
+        let longest = "a".repeat(row);
+        let ends = StreamEnds::Socket {
+            family: SockFamily::UnixsockStream,
+            local: &longest,
+            peer: "/tmp/wz.sock",
         };
-        let slot_of = |owed: &Owed| Some(owed.slot.0);
-        let mut ring = OwedQueue::new();
-        assert!(ring.is_empty());
-        assert!(ring.front_mut().is_none());
-        assert!(ring.pop().is_none());
-        // Some frames in and out first, so the full ring lies across its end.
-        for n in 0..3 {
-            assert!(ring.push(owed(n)).is_ok());
-        }
-        for n in 0..3 {
-            assert_eq!(ring.pop().as_ref().and_then(slot_of), Some(n));
-        }
-        let places = u32::try_from(OWED).expect("a ring of a few places");
-        for n in 10..10 + places {
-            assert!(ring.push(owed(n)).is_ok(), "frame {n} has a place");
-        }
-        let refused = ring.push(owed(99)).err();
+        assert!(ends.fit());
+        assert_eq!(ends.ip(), None);
+        assert_eq!(ends.speaking(LinkProto::Tls), ends);
+        #[cfg(feature = "alloc")]
         assert_eq!(
-            refused.as_ref().and_then(slot_of),
-            Some(99),
-            "one past the places comes back"
+            ends.subject().kind,
+            Some(wz_session_core::link::LinkKind::UnixsockStream)
         );
-        if let Some(front) = ring.front_mut() {
-            front.from = 5;
+        let written = StreamEnds::Socket {
+            family: SockFamily::UnixsockStream,
+            local: "/tmp/wz.sock",
+            peer: "0f1e2d3c-4b5a-4978-8695-a4b3c2d1e0f9",
         }
-        let first = ring.pop().expect("the oldest");
+        .link_ends()
+        .endpoints()
+        .expect("both ends written");
+        assert_eq!(written.src.as_str(), "unixsock-stream//tmp/wz.sock");
         assert_eq!(
-            (slot_of(&first), first.from),
-            (Some(10), 5),
-            "the oldest was lent where it lies"
+            written.dst.as_str(),
+            "unixsock-stream/0f1e2d3c-4b5a-4978-8695-a4b3c2d1e0f9"
         );
-        for n in 11..10 + places {
-            assert_eq!(ring.pop().as_ref().and_then(slot_of), Some(n));
-        }
-        assert!(ring.is_empty());
+        let past = "a".repeat(row + 1);
+        let ends = StreamEnds::Socket {
+            family: SockFamily::UnixsockStream,
+            local: "/tmp/wz.sock",
+            peer: &past,
+        };
+        assert!(!ends.fit());
     }
 
     /// What the test hands the driver to read, in the pieces the stream cuts it into, and what
@@ -2379,6 +3610,27 @@ mod tests {
         /// What the next wait for room leaves the writes that do not wait taking, the peer having
         /// read meanwhile; `None` leaves them as they were.
         room_after_wait: Cell<Option<usize>>,
+        /// What every wait for room leaves the writes that do not wait taking, the peer reading
+        /// that much by the end of the whole wait; `None` leaves them as they were.
+        trickle: Cell<Option<usize>>,
+        /// A wait for room the stream has none for sleeps its whole time, as a stack's wait
+        /// does, rather than returning at once.
+        sleeps: Cell<bool>,
+        /// The most one frame of its link takes, as the link last told it; `None` before.
+        low_water: Cell<Option<usize>>,
+        /// How many shutdowns the stream was asked.
+        shutdowns: Cell<u32>,
+        /// How many asks of whether the peer has every byte answer that it has not yet.
+        undelivered: Cell<u32>,
+        /// Each ask of whether the peer has every byte, and the answer.
+        delivery_asks: RefCell<Vec<bool>>,
+        /// The stream holds input unread where no wait finds it, as a secure channel may.
+        #[cfg(all(
+            feature = "secure-stream",
+            feature = "alloc",
+            not(feature = "session-slot")
+        ))]
+        unread: Cell<bool>,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2409,6 +3661,11 @@ mod tests {
         }
 
         fn write(&self, bytes: &[u8]) -> Result<usize, Broken> {
+            // A stream whose sending half ended takes nothing more, as a socket's write fails
+            // once it was shut for writing.
+            if self.shut.get() {
+                return Err(Broken);
+            }
             if !TRIES {
                 self.waited_writes.set(self.waited_writes.get() + 1);
                 self.writes.borrow_mut().push(bytes.to_vec());
@@ -2439,11 +3696,22 @@ mod tests {
 
         fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
             self.room_waits.borrow_mut().push(timeout_us);
+            if let Some(takes) = self.trickle.get() {
+                self.takes.set(Some(takes));
+                return (true, timeout_us);
+            }
             if let Some(takes) = self.room_after_wait.take() {
                 self.takes.set(Some(takes));
             }
             let room = !self.full.get() && self.takes.get() != Some(0);
+            if !room && self.sleeps.get() {
+                std::thread::sleep(core::time::Duration::from_micros(timeout_us));
+            }
             (room, if room { 0 } else { timeout_us })
+        }
+
+        fn set_send_low_water(&self, bytes: usize) {
+            self.low_water.set(Some(bytes));
         }
 
         fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, Broken> {
@@ -2466,6 +3734,15 @@ mod tests {
 
         fn shutdown(&self) {
             self.shut.set(true);
+            self.shutdowns.set(self.shutdowns.get() + 1);
+        }
+
+        fn delivered(&self) -> bool {
+            assert!(self.shut.get(), "asked only once the sending half ended");
+            let left = self.undelivered.get();
+            self.undelivered.set(left.saturating_sub(1));
+            self.delivery_asks.borrow_mut().push(left == 0);
+            left == 0
         }
 
         #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -2548,6 +3825,354 @@ mod tests {
             looped.input_wait(),
             None,
             "CONTROL: and names its owner no wait"
+        );
+    }
+
+    /// A stream link keeps the NICs its stack names for the stream's own end, each once, asked
+    /// where the link was made and not again by a reader; a stack that says no NIC holds the end leaves a
+    /// definite empty set. CONTROL: a stream whose stack cannot say leaves the set unread
+    /// (`None`), which a rule narrowed by `interfaces` reads as matching, and a link held to bounds
+    /// that do not hold its set tells none. Turned red by a link that reports its kind's static
+    /// subject (`StreamFlow::link_subject` lending `StreamFraming::subject`), by
+    /// `StreamEnds::interfaces` asking of the peer's address, by `InterfaceNames::collect` keeping
+    /// a NIC the stack named twice twice, or by `StreamFlow::hold_interfaces_to` leaving the set.
+    #[cfg(all(
+        feature = "link-interfaces",
+        feature = "alloc",
+        not(feature = "session-slot")
+    ))]
+    #[test]
+    fn a_stream_link_keeps_the_nics_its_stack_names_for_its_own_end() {
+        use wz_session_core::link::LinkKind;
+
+        /// The test's pipe, on a stack that names `lo` the NIC of 10.0.0.2 and no NIC of any
+        /// other address, counting what it was asked. Boxed, so it fits the place of the pipe.
+        struct OnNic(std::boxed::Box<(Pipe, Cell<u32>)>);
+
+        impl StreamSocket for OnNic {
+            type Error = Broken;
+
+            fn ends(&self) -> StreamEnds<'_> {
+                self.0 .0.ends()
+            }
+
+            fn interfaces_of(&self, address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+                self.0 .1.set(self.0 .1.get() + 1);
+                if address == IpAddr::from([10, 0, 0, 2]) {
+                    // Once for each of the NIC's entries, as a host's list holds one per address.
+                    each("lo");
+                    each("lo");
+                }
+                true
+            }
+
+            fn write(&self, bytes: &[u8]) -> Result<usize, Broken> {
+                self.0 .0.write(bytes)
+            }
+
+            fn wait_readable(&self, timeout_ms: c_int) {
+                self.0 .0.wait_readable(timeout_ms);
+            }
+
+            fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, Broken> {
+                self.0 .0.try_read(buf)
+            }
+
+            fn shutdown(&self) {
+                self.0 .0.shutdown();
+            }
+        }
+
+        let link: StreamFlow = link_over(
+            OnNic(std::boxed::Box::new((Pipe::default(), Cell::new(0)))),
+            buffer(),
+            slots(),
+        );
+        let subject = link.link_subject().expect("a stream link reports itself");
+        assert_eq!(subject.kind, Some(LinkKind::Tcp));
+        assert!(
+            subject
+                .interfaces
+                .as_ref()
+                .is_some_and(|names| names.iter().eq(["lo"])),
+            "the NIC of the stream's own end: {subject:?}"
+        );
+        assert!(link.link_subject().is_some());
+        assert_eq!(
+            link.held::<OnNic>().0 .1.get(),
+            1,
+            "asked once, where the link was made"
+        );
+
+        let elsewhere = Pipe(std::boxed::Box::new(PipeState {
+            ends_at: Some((
+                SocketAddr::from(([192, 0, 2, 9], 40_000)),
+                SocketAddr::from(([10, 0, 0, 2], 7447)),
+            )),
+            ..PipeState::default()
+        }));
+        let link: StreamFlow = link_over(
+            OnNic(std::boxed::Box::new((elsewhere, Cell::new(0)))),
+            buffer(),
+            slots(),
+        );
+        assert_eq!(
+            link.link_subject()
+                .and_then(|subject| subject.interfaces.clone()),
+            Some(InterfaceNames::NONE),
+            "a stack that names no NIC of the end, the peer's NIC aside"
+        );
+
+        let mut held: StreamFlow = link_over(
+            OnNic(std::boxed::Box::new((Pipe::default(), Cell::new(0)))),
+            buffer(),
+            slots(),
+        );
+        held.hold_interfaces_to(InterfaceBounds {
+            count: 0,
+            ..InterfaceBounds::BUILD
+        });
+        assert_eq!(
+            held.link_subject()
+                .and_then(|subject| subject.interfaces.clone()),
+            None,
+            "a NIC past the bounds the link's stack was lent is not told"
+        );
+
+        let control: StreamFlow = link_over(Pipe::<false>::default(), buffer(), slots());
+        let subject = control
+            .link_subject()
+            .expect("a stream link reports itself");
+        assert_eq!(subject.kind, Some(LinkKind::Tcp));
+        assert_eq!(
+            subject.interfaces, None,
+            "CONTROL: a stack that cannot say leaves the set unread"
+        );
+    }
+
+    /// A link with no address states the NICs upstream's link of its family states, and asks no
+    /// stack: a unixpipe and a Unix socket none, a vsock its pseudo-interface. Turned red by
+    /// `StreamEnds::interfaces` answering `None` for ends with no address, or by
+    /// `SockFamily::interfaces` swapping the two families' answers.
+    #[cfg(all(
+        feature = "link-interfaces",
+        any(feature = "unixpipe", feature = "unixsock-stream", feature = "vsock")
+    ))]
+    #[test]
+    fn a_link_with_no_address_states_its_nics_and_asks_no_stack() {
+        fn stated(ends: StreamEnds<'_>) -> Option<InterfaceNames> {
+            StreamFraming::LengthPrefix
+                .made_subject(Some(ends), |_, _| {
+                    panic!("a link with no address asks no stack")
+                })
+                .and_then(|subject| subject.interfaces)
+        }
+
+        #[cfg(feature = "unixpipe")]
+        assert_eq!(
+            stated(StreamEnds::Unixpipe {
+                local: "pipe-in",
+                peer: "pipe-out",
+            }),
+            Some(InterfaceNames::NONE)
+        );
+        #[cfg(feature = "unixsock-stream")]
+        assert_eq!(
+            stated(StreamEnds::Socket {
+                family: SockFamily::UnixsockStream,
+                local: "node.sock",
+                peer: "node.sock",
+            }),
+            Some(InterfaceNames::NONE)
+        );
+        #[cfg(feature = "vsock")]
+        assert_eq!(
+            stated(StreamEnds::Socket {
+                family: SockFamily::Vsock,
+                local: "2:7447",
+                peer: "3:7447",
+            }),
+            InterfaceNames::one(InterfaceBounds::BUILD, "vsock")
+        );
+    }
+
+    /// The time left until a Unix second is what the wall clock it is read on has not yet counted
+    /// of it, the clock's reading cut to its millisecond so the answer is never less than what is
+    /// left, and 0 from the second itself on; a clock that reads no time answers the longest
+    /// time, which whoever asks reads as "ask again". CONTROL: a clock before the second.
+    /// Turned red by a reading rounded up, by an instant counted as still ahead, and by a clock
+    /// with no time read as the epoch.
+    #[test]
+    fn the_time_left_until_a_unix_second_is_read_on_the_wall_clock_it_is_given() {
+        fn before() -> Option<(u64, u32)> {
+            Some((10, 500_999_999))
+        }
+        fn at_it() -> Option<(u64, u32)> {
+            Some((12, 0))
+        }
+        fn after() -> Option<(u64, u32)> {
+            Some((13, 1))
+        }
+        fn at_the_end() -> Option<(u64, u32)> {
+            Some((u64::MAX, 999_999_999))
+        }
+        fn unset() -> Option<(u64, u32)> {
+            None
+        }
+        assert_eq!(ms_until_unix(12, before), 1_500, "CONTROL: a date ahead");
+        assert_eq!(ms_until_unix(12, at_it), 0, "the instant itself is past");
+        assert_eq!(ms_until_unix(12, after), 0);
+        assert_eq!(ms_until_unix(12, at_the_end), 0, "no time overflows");
+        assert_eq!(ms_until_unix(u64::MAX, before), u64::MAX - 10_500);
+        assert_eq!(ms_until_unix(12, unset), u64::MAX);
+    }
+
+    /// A stream link over a secure channel keeps the common name its stream names for the peer, in
+    /// the subject it reports, asked once where the link was made; a stream that names none leaves
+    /// none, as a plain connection's does. Turned red by a link that does not ask its stream
+    /// (`StreamSocket::peer_common_name` unread in `StreamFlow::erased_in`), or an erased socket
+    /// that does not pass the question on (`erased_socket::no_common_name` in a stream's table).
+    #[cfg(all(
+        feature = "peer-cert-names",
+        feature = "secure-stream",
+        feature = "alloc",
+        not(feature = "session-slot")
+    ))]
+    #[test]
+    fn a_stream_link_keeps_the_common_name_its_peer_presented() {
+        /// The test's pipe, whose peer presented a certificate naming `.1`, counting what it was
+        /// asked. Boxed, so it fits the place of the pipe.
+        struct Certified(std::boxed::Box<(Pipe, Option<&'static str>, Cell<u32>)>);
+
+        impl StreamSocket for Certified {
+            type Error = Broken;
+
+            fn ends(&self) -> StreamEnds<'_> {
+                self.0 .0.ends()
+            }
+
+            fn peer_common_name(&self, read: &mut dyn FnMut(&str)) {
+                self.0 .2.set(self.0 .2.get() + 1);
+                if let Some(name) = self.0 .1 {
+                    read(name);
+                }
+            }
+
+            fn write(&self, bytes: &[u8]) -> Result<usize, Broken> {
+                self.0 .0.write(bytes)
+            }
+
+            fn wait_readable(&self, timeout_ms: c_int) {
+                self.0 .0.wait_readable(timeout_ms);
+            }
+
+            fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, Broken> {
+                self.0 .0.try_read(buf)
+            }
+
+            fn shutdown(&self) {
+                self.0 .0.shutdown();
+            }
+        }
+
+        let named: StreamFlow = link_over(
+            Certified(std::boxed::Box::new((
+                Pipe::default(),
+                Some("router.example"),
+                Cell::new(0),
+            ))),
+            buffer(),
+            slots(),
+        );
+        let subject = named.link_subject().expect("a stream link reports itself");
+        assert_eq!(subject.cert_common_name.as_deref(), Some("router.example"));
+        assert!(named.link_subject().is_some());
+        assert_eq!(
+            named.held::<Certified>().0 .2.get(),
+            1,
+            "asked once, where the link was made"
+        );
+
+        let unnamed: StreamFlow = link_over(
+            Certified(std::boxed::Box::new((Pipe::default(), None, Cell::new(0)))),
+            buffer(),
+            slots(),
+        );
+        let subject = unnamed
+            .link_subject()
+            .expect("a stream link reports itself");
+        assert_eq!(subject.cert_common_name, None, "a peer that named none");
+        assert_eq!(unnamed.held::<Certified>().0 .2.get(), 1);
+    }
+
+    /// A link its owner waits for, over a stream that holds input of its own unread (a secure
+    /// channel's records), holds input, so its owner reads it without a wait on the socket, which
+    /// would not find it; once the stream holds none, it holds none either. CONTROL: the same link
+    /// left to its own loop does not ask the stream, whose own wait reads it. Turned red by a link
+    /// that does not ask the stream (`StreamSocket::holds_unread` unread in
+    /// `StreamFlow::input_held`), or an erased socket that does not pass the question on.
+    #[cfg(all(
+        feature = "secure-stream",
+        feature = "alloc",
+        not(feature = "session-slot")
+    ))]
+    #[test]
+    fn a_link_its_owner_waits_for_holds_what_its_stream_holds_unread() {
+        /// The test's pipe, naming its wait and holding unread what its state says.
+        struct Sealed(Pipe);
+
+        impl StreamSocket for Sealed {
+            type Error = Broken;
+
+            fn ends(&self) -> StreamEnds<'_> {
+                self.0.ends()
+            }
+
+            fn write(&self, bytes: &[u8]) -> Result<usize, Broken> {
+                self.0.write(bytes)
+            }
+
+            fn wait_readable(&self, timeout_ms: c_int) {
+                self.0.wait_readable(timeout_ms);
+            }
+
+            fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, Broken> {
+                self.0.try_read(buf)
+            }
+
+            fn shutdown(&self) {
+                self.0.shutdown();
+            }
+
+            fn input_wait(&self) -> Option<WaitOn> {
+                Some(WaitOn::Socket(PIPE_HANDLE))
+            }
+
+            fn holds_unread(&self) -> bool {
+                self.0.unread.get()
+            }
+        }
+
+        /// The link a stack makes over a fresh stream holding `unread`.
+        fn made(unread: bool) -> StreamFlow {
+            let pipe = Pipe::default();
+            pipe.unread.set(unread);
+            link_over(Sealed(pipe), buffer(), slots())
+        }
+
+        let mut waited = made(true);
+        waited.wait_by_owner();
+        assert!(
+            waited.holds_input(),
+            "what the stream holds unread is input"
+        );
+        waited.held::<Sealed>().0.unread.set(false);
+        assert!(!waited.holds_input(), "and none once it holds none");
+
+        let looped = made(true);
+        assert!(
+            !looped.holds_input(),
+            "CONTROL: a link in its own loop leaves it to the stream's wait"
         );
     }
 
@@ -2635,7 +4260,7 @@ mod tests {
         slotted(2, 32)
     }
 
-    impl<P> super::StreamFlow<P> {
+    impl<P: crate::erased_socket::PlacedSockets> super::StreamFlow<P> {
         /// The test's socket the link holds, read as the type it was placed as.
         fn held<S: 'static>(&self) -> &S {
             self.socket.peek::<S>()
@@ -2729,6 +4354,212 @@ mod tests {
         let mut got = None;
         link.recv_with(&mut |bytes| got = Some(bytes.to_vec()));
         got
+    }
+
+    /// A batch as the lean transport frames it on a stream: its length in four bytes,
+    /// little-endian, then its bytes.
+    #[cfg(feature = "transport-lowlatency")]
+    fn lean_batch(bytes: &[u8]) -> Vec<u8> {
+        let mut out = (bytes.len() as u32).to_le_bytes().to_vec();
+        out.extend_from_slice(bytes);
+        out
+    }
+
+    /// Once its session established the lean transport, a link frames each batch it sends behind
+    /// a length of four bytes, and lends its slots with room for that length; a slot lent before,
+    /// with room for two, is refused at its send rather than written with a length the peer would
+    /// misread. The CONTROL is the same send before the link is lean. Turned red by a link that
+    /// keeps the two-byte length once lean.
+    #[cfg(feature = "transport-lowlatency")]
+    #[test]
+    fn a_lean_link_frames_what_it_sends_behind_a_length_of_four_bytes() {
+        let link = link();
+        assert_eq!(
+            link.send_blocking(b"abc", Reliability::Reliable),
+            LinkSendOutcome::Sent
+        );
+        let early = link.tx_lend(10, Priority::Data).expect("a slot");
+        assert_eq!(early.grant.headroom, STREAM_BATCH_LENGTH_BYTES, "CONTROL");
+        link.lean_framing();
+        assert_eq!(
+            link.send_blocking(b"abc", Reliability::Reliable),
+            LinkSendOutcome::Sent
+        );
+        assert_eq!(
+            link.pipe().writes.borrow().as_slice(),
+            &[batch(b"abc")],
+            "the lean frame waits behind the slot lent before it"
+        );
+        assert_eq!(
+            link.tx_slot_send(
+                early.grant.slot,
+                2,
+                3,
+                Reliability::Reliable,
+                Priority::Data
+            ),
+            LinkSendOutcome::Dropped(LinkDropCause::Oversize),
+            "a slot with room for the short length"
+        );
+        assert_eq!(
+            link.pipe().writes.borrow().as_slice(),
+            &[batch(b"abc"), lean_batch(b"abc")],
+            "and leaves as that slot is let go"
+        );
+        let lent = link.tx_lend(10, Priority::Data).expect("a slot");
+        assert_eq!(lent.grant.headroom, LEAN_LENGTH_BYTES);
+        link.tx_slot_abort(lent.grant.slot);
+        assert_eq!(link.pipe().writes.borrow().len(), 2, "nothing more written");
+    }
+
+    /// A lean link reads each batch behind a length of four bytes. The CONTROL is a link not lean,
+    /// which reads the same batch behind two. Turned red by a receive that reads the short length
+    /// once the link is lean.
+    #[cfg(feature = "transport-lowlatency")]
+    #[test]
+    fn a_lean_link_reads_each_batch_behind_a_length_of_four_bytes() {
+        let control = link();
+        queue(&control, &batch(b"xyz"));
+        assert_eq!(received(&control).as_deref(), Some(&b"xyz"[..]), "CONTROL");
+        let link = link();
+        link.lean_framing();
+        queue(&link, &lean_batch(b"xyz"));
+        queue(&link, &lean_batch(b"0123456789"));
+        assert_eq!(received(&link).as_deref(), Some(&b"xyz"[..]));
+        assert_eq!(received(&link).as_deref(), Some(&b"0123456789"[..]));
+        assert_eq!(received(&link), None);
+    }
+
+    /// The unit that made the link lean and the one its peer wrote behind it, read in one read:
+    /// the first is read behind the short length and the second behind the long one, the link told
+    /// from inside the lend of the first, as a session that establishes the lean transport tells
+    /// it. Turned red by a receive that reads the front of the next unit before the lend returns.
+    #[cfg(feature = "transport-lowlatency")]
+    #[test]
+    fn the_unit_behind_the_one_that_made_the_link_lean_is_read_behind_the_long_length() {
+        let link = link();
+        let mut both = batch(b"ack");
+        both.extend_from_slice(&lean_batch(b"data"));
+        queue(&link, &both);
+        let mut first = None;
+        assert!(link.recv_with(&mut |bytes| {
+            first = Some(bytes.to_vec());
+            link.lean_framing();
+        }));
+        assert_eq!(first.as_deref(), Some(&b"ack"[..]));
+        assert_eq!(received(&link).as_deref(), Some(&b"data"[..]));
+        assert_eq!(received(&link), None);
+    }
+
+    /// A long length past what the receive buffer holds is a unit the link cannot read: the link
+    /// ends, as upstream's lean read refuses a length past its buffer, read from the length alone.
+    /// Turned red by a lean front that waits for the rest of such a unit.
+    #[cfg(feature = "transport-lowlatency")]
+    #[test]
+    fn a_lean_length_past_the_buffer_ends_the_link() {
+        let link = link();
+        link.lean_framing();
+        queue(&link, &[30, 0, 0, 0, b'a']);
+        assert_eq!(
+            received(&link),
+            None,
+            "CONTROL: the part of a unit that fits"
+        );
+        assert_eq!(link.lost(), None, "CONTROL: the link stands");
+        let link = self::link();
+        link.lean_framing();
+        queue(&link, &[0, 1, 0, 0, b'a']);
+        assert_eq!(received(&link), None);
+        assert_eq!(link.lost(), Some(LostCause::PeerClosed));
+    }
+
+    /// The fields of an InitSyn of a client whose zid is four bytes, with its resolution and batch
+    /// and an extension chain, then an authentication extension of 100 bytes, as a peer whose
+    /// credentials this session does not hold sends it, then the patch extension, which ends the
+    /// chain; and the same InitSyn without the authentication extension.
+    fn init_syn_with_auth() -> (Vec<u8>, Vec<u8>) {
+        let head = [0xc1, 0x09, 0x32, 1, 2, 3, 4, 0x2a, 0x40, 0x00];
+        let patch = [0x27, 1];
+        let mut auth = std::vec![0xc3, 100];
+        auth.resize(102, 0x5a);
+        (
+            [&head[..], &auth, &patch].concat(),
+            [&head[..], &patch].concat(),
+        )
+    }
+
+    /// A handshake message longer than the buffer is read through: the session is handed it
+    /// without the extension it does not run, the link stands, and the batch behind it on the
+    /// stream is read after it, whole, whether the stream hands both over at once or a byte at a
+    /// time. A unit as long that is no handshake message still ends the link. Turned red by a link
+    /// that ends on every unit past its buffer, or reads past the unit it reads through into the
+    /// next.
+    #[test]
+    fn a_handshake_longer_than_the_buffer_is_read_through_and_the_next_batch_after_it() {
+        let (wire, without) = init_syn_with_auth();
+        assert!(
+            wire.len() > 32,
+            "CONTROL: the message passes the link's batch of 32 bytes"
+        );
+        let stream = [batch(&wire), batch(b"next")].concat();
+        for piece in [stream.len(), 1] {
+            let link = link();
+            for part in stream.chunks(piece) {
+                queue(&link, part);
+            }
+            assert_eq!(received(&link), Some(without.clone()), "pieces of {piece}");
+            assert_eq!(received(&link), Some(b"next".to_vec()), "pieces of {piece}");
+            assert_eq!(link.lost(), None, "pieces of {piece}");
+        }
+        let link = link();
+        let mut frame = std::vec![0x05; 40];
+        frame[1] = 0;
+        queue(&link, &batch(&frame));
+        assert_eq!(received(&link), None);
+        assert_eq!(link.lost(), Some(LostCause::PeerClosed));
+    }
+
+    /// The length of a unit read through is written over the two bytes at the unit's start, the
+    /// buffer's last two among them, and a start with fewer than two bytes behind it, however far
+    /// past the buffer, is refused with the buffer as it was. Turned red by the length written
+    /// anywhere but at the start, or by a refusal that is a panic.
+    #[test]
+    fn a_unit_read_through_has_its_length_written_at_its_start_or_is_refused() {
+        const UNIT: usize = 40;
+        let link = link();
+        let mut bytes = [0xee_u8; 8];
+        let end = bytes.len();
+        // Nothing of the unit is held yet: what stays is none, and the length told is the unit's,
+        // at most the buffer's room.
+        let told = UNIT.min(link.rx.len - STREAM_BATCH_LENGTH_BYTES);
+        let told = u16::try_from(told).expect("a length a batch counts");
+        assert_eq!(
+            link.sift(
+                HandshakeSieve::new(UNIT, told.into()),
+                &mut bytes,
+                end - 2,
+                end,
+                end
+            ),
+            Some(end)
+        );
+        assert_eq!(bytes[end - 2..], told.to_le_bytes());
+        assert_eq!(bytes[..end - 2], [0xee; 6]);
+        for start in [end - 1, end, usize::MAX - 1, usize::MAX] {
+            let mut bytes = [0xee_u8; 8];
+            assert_eq!(
+                link.sift(
+                    HandshakeSieve::new(UNIT, told.into()),
+                    &mut bytes,
+                    start,
+                    end,
+                    end
+                ),
+                None,
+                "start {start}"
+            );
+            assert_eq!(bytes, [0xee; 8], "start {start}");
+        }
     }
 
     /// A link that reads into a pool of receive buffers its session's links share.
@@ -3085,6 +4916,29 @@ mod tests {
         );
     }
 
+    /// Over a pool of one buffer, a link reads a handshake message longer than the buffer through,
+    /// reading no byte past it: the batch behind it waits in the stream, whole, and the buffer goes
+    /// back to the pool once the message is handed over. Turned red by a receive that reads a unit
+    /// it reads through to the end of its buffer (`room_end` not bounding it by the sieve).
+    #[cfg(feature = "session-unicast-accept")]
+    #[test]
+    fn a_link_over_a_pool_reads_a_long_handshake_through_and_no_further() {
+        let (wire, without) = init_syn_with_auth();
+        let pool = pool(1);
+        let link = pooled(pool);
+        let next = batch(b"next");
+        queue(&link, &[batch(&wire), next.clone()].concat());
+        assert_eq!(received(&link), Some(without));
+        assert_eq!(
+            *link.pipe().pieces.borrow(),
+            [next],
+            "the next unit waits, whole"
+        );
+        assert_eq!(pool.in_use(), 0, "the link holds nothing of its own");
+        assert_eq!(received(&link).as_deref(), Some(&b"next"[..]));
+        assert_eq!(link.lost(), None);
+    }
+
     /// The bytes a part of a unit lacks, as a link over a pool reads for them: the rest of the
     /// length first, then the rest of the batch it counts; nothing for a whole batch.
     #[cfg(feature = "session-unicast-accept")]
@@ -3161,7 +5015,7 @@ mod tests {
         use crate::session_drive::{SerialLine, SerialLocator, SerialPath};
         use wz_session_core::locator_grammar::SerialOptions;
         StreamFraming::Serial(crate::serial_link::SerialFraming::new(SerialLocator {
-            line: SerialLine::Device(SerialPath::new("/dev/ttyTEST0").expect("a path a row holds")),
+            line: SerialLine::device(SerialPath::new("/dev/ttyTEST0").expect("a path a row holds")),
             baudrate: 115_200,
             options: SerialOptions {
                 exclusive: true,
@@ -3180,6 +5034,35 @@ mod tests {
     #[test]
     fn a_serial_link_over_a_pool_reads_only_the_rest_of_the_frame_it_holds_part_of() {
         reads_only_the_rest_of_the_unit_it_holds_part_of(serial, &serial());
+    }
+
+    /// A serial link writes on its line the frame of a batch handed over as bytes, as the session
+    /// hands over its handshake's messages: the frame its stuffing writes over the reservation is
+    /// longer than the batch, and the room lent for the batch holds it whole. The CONTROL is a link
+    /// of zenoh's own framing, whose unit is the batch behind its length. Turned red by a lend that
+    /// reserves the batch's bytes alone (`StreamFlow::tx_lend`), where the frame does not fit and
+    /// the batch is dropped as oversize.
+    #[cfg(all(feature = "session-unicast-accept", feature = "serial"))]
+    #[test]
+    fn a_serial_link_writes_the_frame_of_a_batch_handed_over_as_bytes() {
+        let control = link();
+        assert_eq!(
+            control.send_blocking(b"first", Reliability::Reliable),
+            LinkSendOutcome::Sent,
+            "CONTROL"
+        );
+        assert_eq!(control.pipe().writes.borrow().concat(), batch(b"first"));
+        let link: Link =
+            StreamFlow::framed(Pipe::<false>::default(), buffer(), 0, slots(), serial());
+        assert_eq!(
+            link.send_blocking(b"first", Reliability::Reliable),
+            LinkSendOutcome::Sent
+        );
+        assert_eq!(
+            link.pipe().writes.borrow().concat(),
+            sealed(&serial(), b"first"),
+            "the batch's whole frame"
+        );
     }
 
     /// What a serial frame's part lacks: through the byte after the COBS block it holds part of,
@@ -3215,7 +5098,9 @@ mod tests {
     /// A stream whose reads are posted into the buffer they are given and complete there later, as
     /// a socket's on a completion port do: bytes the test queues (`arriving`) are written into a
     /// read posted only when the test completes it ([`Posting::complete`]), or in the call that
-    /// posts it when they are queued already, a completion in place.
+    /// posts it when they are queued already, a completion in place. A read in the call takes what
+    /// is queued, and is counted.
+    #[cfg(feature = "posted-reads")]
     #[derive(Default)]
     struct Posting {
         arriving: RefCell<VecDeque<u8>>,
@@ -3225,8 +5110,11 @@ mod tests {
         posts: Cell<u32>,
         /// The calls handed a room other than the one a read is posted into.
         moved_under: Cell<u32>,
+        /// The reads in the call.
+        in_call: Cell<u32>,
     }
 
+    #[cfg(feature = "posted-reads")]
     impl Posting {
         /// Write what is queued into `room`: how many bytes.
         fn fill(&self, room: &mut [u8]) -> usize {
@@ -3252,6 +5140,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "posted-reads")]
     impl StreamSocket for Posting {
         type Error = Broken;
 
@@ -3271,8 +5160,9 @@ mod tests {
 
         fn wait_readable(&self, _timeout_ms: c_int) {}
 
-        fn try_read(&self, _buf: &mut [u8]) -> Result<Option<usize>, Broken> {
-            unreachable!("a stream whose reads complete into the buffer is read by posting")
+        fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, Broken> {
+            self.in_call.set(self.in_call.get() + 1);
+            Ok(Some(self.fill(buf)).filter(|&n| n > 0))
         }
 
         unsafe fn read_posted(&self, buf: &mut [u8]) -> Result<Option<usize>, Broken> {
@@ -3311,10 +5201,12 @@ mod tests {
 
     /// A link over [`Posting`] whose buffer, of a table, takes a batch of 32 bytes behind its
     /// length.
+    #[cfg(feature = "posted-reads")]
     fn posting() -> StreamFlow {
         StreamFlow::over(Posting::default(), buffer(), slots())
     }
 
+    #[cfg(feature = "posted-reads")]
     fn posting_received(link: &StreamFlow) -> Option<Vec<u8>> {
         let mut got = None;
         link.recv_with(&mut |bytes| got = Some(bytes.to_vec()));
@@ -3328,6 +5220,7 @@ mod tests {
     /// read is posted, never under one. Turned red by a receive that does not add the completed
     /// length to `held` (no batch lent), by `input_held` not asking the stream, or by a receive
     /// that moves the part of a batch under a posted read.
+    #[cfg(feature = "posted-reads")]
     #[test]
     fn completed_bytes_extend_a_streams_part_as_a_read_of_their_length() {
         let link = posting();
@@ -3388,6 +5281,7 @@ mod tests {
     /// A read that completes in the call that posts it, its bytes queued already, is taken by the
     /// receive that posted it: the batch is lent there and no read is left posted. Turned red by a
     /// receive that ends on a read answered with bytes.
+    #[cfg(feature = "posted-reads")]
     #[test]
     fn a_read_completed_in_place_is_lent_by_the_receive_that_posted_it() {
         let link = posting();
@@ -3401,35 +5295,48 @@ mod tests {
         assert!(!link.holds_input());
     }
 
-    /// A pooled buffer a read is posted into stays the link's though nothing else of its is in it,
-    /// and goes back to the pool once the read completed and its batch was lent. CONTROL: a link
-    /// over a stream that reads what is queued gives its buffer back at once when it found
-    /// nothing. Turned red by a receive that gives the buffer back with a read posted into it
-    /// (`read_is_posted` not asked), which another link of the pool would then read into.
-    #[cfg(feature = "session-unicast-accept")]
+    /// A pooled buffer is read in the call, never posted into, so it goes back to the pool when
+    /// nothing came and a second link of a pool of one reads its peer through it. CONTROL: a link
+    /// over the same stream with a buffer of its own posts its read. Turned red by a pooled
+    /// receive that posts (`!pooled` dropped from `read_room`), which keeps the pool's one buffer
+    /// the first link's while its peer is quiet and leaves the second none to read with.
+    #[cfg(all(feature = "session-unicast-accept", feature = "posted-reads"))]
     #[test]
-    fn a_pooled_buffer_stays_the_links_while_a_read_is_posted_into_it() {
-        let pool = pool(2);
-        let control = pooled(pool);
-        assert_eq!(received(&control), None);
+    fn a_pooled_buffer_is_read_in_the_call_and_goes_back_when_nothing_came() {
+        let own = posting();
+        assert_eq!(posting_received(&own), None);
         assert_eq!(
-            pool.in_use(),
-            0,
-            "CONTROL: nothing posted, the buffer went back"
+            (
+                own.held::<Posting>().posts.get(),
+                own.held::<Posting>().in_call.get()
+            ),
+            (1, 0),
+            "CONTROL: a buffer of the link's own is posted into"
         );
 
-        let link: StreamFlow =
+        let pool = pool(1);
+        let quiet: StreamFlow =
             StreamFlow::over(Posting::default(), RxRegion::pooled(pool), slots());
-        assert_eq!(posting_received(&link), None);
-        assert_eq!(link.held::<Posting>().posted_read(), PostedRead::Pending);
-        assert_eq!(pool.in_use(), 1, "the buffer a read is posted into is held");
-        link.held::<Posting>()
+        let talking: StreamFlow =
+            StreamFlow::over(Posting::default(), RxRegion::pooled(pool), slots());
+        assert_eq!(posting_received(&quiet), None, "nothing arrived");
+        assert_eq!(quiet.held::<Posting>().posts.get(), 0, "nothing posted");
+        assert_eq!(quiet.held::<Posting>().in_call.get(), 1, "read in the call");
+        assert_eq!(quiet.held::<Posting>().posted_read(), PostedRead::None);
+        assert_eq!(pool.in_use(), 0, "the buffer went back");
+
+        talking
+            .held::<Posting>()
             .arriving
             .borrow_mut()
             .extend(batch(b"one"));
-        link.held::<Posting>().complete();
-        assert_eq!(posting_received(&link).as_deref(), Some(&b"one"[..]));
-        assert_eq!(pool.in_use(), 0, "and goes back once nothing is left in it");
+        assert_eq!(
+            posting_received(&talking).as_deref(),
+            Some(&b"one"[..]),
+            "the second link reads through the pool's one buffer"
+        );
+        assert_eq!(talking.held::<Posting>().posts.get(), 0);
+        assert_eq!(pool.in_use(), 0, "and gives it back");
     }
 
     /// A receive asked from inside the lend finds the buffer lent and reads nothing, and the batch
@@ -3548,7 +5455,8 @@ mod tests {
     /// A receive says whether a whole batch lies behind what it lent, from the one reading of the
     /// front that follows the lend: an empty batch is one (the next receive passes it over), a
     /// batch kept is one (lent again), and a length past the buffer is none, the link ending at
-    /// the receive that reads that length and not at the one before it.
+    /// the receive that reads that length and the first byte of a unit that is no handshake
+    /// message, which no link reads through, and not at the one before it.
     #[test]
     fn a_receive_says_whether_a_whole_batch_lies_behind_what_it_lent() {
         let empty = link();
@@ -3567,7 +5475,7 @@ mod tests {
 
         let long = link();
         let mut wire = batch(b"one");
-        wire.extend([0xff, 0x00]);
+        wire.extend([0xff, 0x00, 0x05]);
         queue(&long, &wire);
         assert_eq!(received(&long).as_deref(), Some(&b"one"[..]));
         assert!(!long.holds_input(), "a length past the buffer is no batch");
@@ -3902,6 +5810,30 @@ mod tests {
         );
     }
 
+    /// What the peer sent before a write of ours failed is received before the link is lost, and
+    /// the link is lost for the failed write: a peer that resets the connection leaves what it
+    /// sent first in the stream, which hands it over before the reset. Turned red by a failed write
+    /// that ends the link at once, whose receive then reads nothing.
+    #[test]
+    fn what_came_before_a_failed_write_is_received_and_the_write_is_the_cause() {
+        let link = trying();
+        queue(&link, &batch(b"sent before"));
+        link.pipe().ends.set(true);
+        link.pipe().write_fails.set(true);
+        assert_eq!(
+            link.send_blocking(b"ours", Reliability::Reliable),
+            LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
+        );
+        assert_eq!(
+            link.lost(),
+            None,
+            "CONTROL: the receive has read nothing yet"
+        );
+        assert_eq!(received(&link).as_deref(), Some(&b"sent before"[..]));
+        assert_eq!(received(&link), None);
+        assert_eq!(link.lost(), Some(LostCause::OsError(BROKEN_NUMBER)));
+    }
+
     #[test]
     fn a_length_the_buffer_cannot_hold_ends_the_link() {
         let link = link();
@@ -4043,36 +5975,39 @@ mod tests {
     #[test]
     fn a_lent_slot_leaves_the_length_room_and_goes_out_framed_in_one_write() {
         let link = link();
-        let grant = link.tx_slot_acquire(10, Priority::Data).expect("a slot");
-        assert_eq!(grant.headroom, STREAM_BATCH_LENGTH_BYTES);
-        let (base, capacity) = link.tx_slot_storage(grant.slot);
+        let lent = link
+            .tx_lend(30, Priority::Data)
+            .expect("a frame of the longest");
+        assert_eq!(lent.grant.headroom, STREAM_BATCH_LENGTH_BYTES);
+        let (base, capacity) = (lent.base, lent.len);
         assert_eq!(capacity, 32);
         // SAFETY: the slot was granted to this test alone and is 32 bytes long.
         let slot = unsafe { core::slice::from_raw_parts_mut(base, capacity) };
         slot[2..5].copy_from_slice(b"xyz");
         assert_eq!(
-            link.tx_slot_send(grant.slot, 2, 3, Reliability::Reliable, Priority::Data),
+            link.tx_slot_send(lent.grant.slot, 2, 3, Reliability::Reliable, Priority::Data),
             LinkSendOutcome::Sent
         );
         assert_eq!(link.pipe().writes.borrow().as_slice(), &[batch(b"xyz")]);
         let again = link
-            .tx_slot_acquire(10, Priority::Data)
-            .expect("the slot is back");
-        let other = link
-            .tx_slot_acquire(10, Priority::Data)
-            .expect("a second slot");
-        assert!(
-            link.tx_slot_acquire(10, Priority::Data).is_none(),
-            "both out"
-        );
-        link.tx_slot_abort(again.slot);
+            .tx_lend(30, Priority::Data)
+            .expect("the ring is free again");
+        let other = link.tx_lend(30, Priority::Data).expect("its other half");
+        assert!(link.tx_lend(30, Priority::Data).is_none(), "both out");
+        link.tx_slot_abort(again.grant.slot);
         assert_eq!(
-            link.tx_slot_send(other.slot, 2, 31, Reliability::Reliable, Priority::Data),
+            link.tx_slot_send(
+                other.grant.slot,
+                2,
+                31,
+                Reliability::Reliable,
+                Priority::Data
+            ),
             LinkSendOutcome::Dropped(LinkDropCause::Oversize),
-            "past the slot"
+            "past the frame"
         );
         assert!(
-            link.tx_slot_acquire(10, Priority::Data).is_some(),
+            link.tx_lend(30, Priority::Data).is_some(),
             "and back anyway"
         );
     }
@@ -4162,48 +6097,65 @@ mod tests {
         assert_eq!(link.lost(), Some(LostCause::PeerClosed));
     }
 
+    /// The ring of a test's link is free: it lends two frames of the longest, the whole of its 64
+    /// bytes, which are let go.
+    fn ring_is_free(link: &StreamFlow) -> bool {
+        let lent: Vec<_> = core::iter::from_fn(|| link.tx_lend(30, Priority::DEFAULT))
+            .take(3)
+            .collect();
+        let free = lent.len() == 2;
+        for frame in lent {
+            link.tx_slot_abort(frame.grant.slot);
+        }
+        free
+    }
+
     /// A question of room never waits for the stream: a link whose stream takes no bytes has room
-    /// at once while nothing is owed, and a frame sent then is owed whole, nothing written. Behind
-    /// it a droppable message has no room and one that may not be dropped has room while a slot is
-    /// left to owe it in; once every slot is owed it has none. Every ask of the stream is for no
-    /// wait, and a link that has ended has room at once, so the send that follows reports the
-    /// end. Turned red by a question that waits for the stream (a `wait_writable` of the message's
-    /// wait), or that answers room behind owed frames past the slots (`behind` without its count).
+    /// while its ring has room for a frame of the longest, and a frame sent then is owed whole,
+    /// nothing written. Once the frames owed fill the ring there is no room, whatever the message
+    /// may wait, and a frame of bytes is refused. Every ask of the stream is for no wait, and a
+    /// link that has ended has room at once, so the send that follows reports the end. Turned red
+    /// by a question that waits for the stream (a `wait_writable` of the message's wait), or one
+    /// that answers room over a ring the frames owed fill.
     #[test]
     fn a_question_of_room_never_waits_for_the_stream() {
         let link = link();
         link.pipe().full.set(true);
         let drop = RoomWait::Drop { wait_us: 1_000 };
         let block = RoomWait::Block { wait_us: 5_000_000 };
+        let longest = [b'l'; 30];
         assert_eq!(
             link.wait_for_room(Priority::DEFAULT, drop),
             RoomAnswer::at_once(LinkRoom::Free),
-            "nothing owed: room for a frame to be owed in"
+            "an empty ring"
         );
         assert_eq!(
-            link.send_blocking(b"first", Reliability::Reliable),
+            link.send_blocking(&longest, Reliability::Reliable),
             LinkSendOutcome::Sent
         );
         assert!(link.pipe().writes.borrow().is_empty(), "nothing written");
         assert!(link.owes(), "the frame is owed");
         assert_eq!(
             link.wait_for_room(Priority::DEFAULT, drop),
-            RoomAnswer::at_once(LinkRoom::Congested),
-            "a droppable message behind an owed frame"
-        );
-        assert_eq!(
-            link.wait_for_room(Priority::DEFAULT, block),
             RoomAnswer::at_once(LinkRoom::Free),
-            "one that may not be dropped, a slot left"
+            "room for another frame behind the owed one"
         );
         assert_eq!(
-            link.send_blocking(b"other", Reliability::Reliable),
-            LinkSendOutcome::Sent
+            link.send_blocking(&longest, Reliability::Reliable),
+            LinkSendOutcome::Sent,
+            "published behind the owed one"
         );
+        for wait in [drop, block] {
+            assert_eq!(
+                link.wait_for_room(Priority::DEFAULT, wait),
+                RoomAnswer::at_once(LinkRoom::Congested),
+                "the frames owed fill the ring: {wait:?}"
+            );
+        }
         assert_eq!(
-            link.wait_for_room(Priority::DEFAULT, block),
-            RoomAnswer::at_once(LinkRoom::Congested),
-            "every slot owed"
+            link.send_blocking(b"third", Reliability::Reliable),
+            LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot),
+            "a frame of bytes the full ring has no room for"
         );
         assert!(
             link.pipe()
@@ -4280,11 +6232,69 @@ mod tests {
         assert_eq!(*link.pipe().writes.borrow(), [batch(b"late")]);
     }
 
+    /// A frame offered behind one the stream would not take is published behind it, nothing of it
+    /// written: the offer asks the stream for room once, by the write of what is owed before it.
+    /// Once the stream takes bytes, the owed frame is written and then the one behind it. Turned
+    /// red by a link that writes a frame ahead of one published before it.
+    #[test]
+    fn a_frame_behind_one_owed_is_published_behind_it_and_written_after_it() {
+        let link = link();
+        link.pipe().full.set(true);
+        assert_eq!(
+            link.send_blocking(b"late", Reliability::Reliable),
+            LinkSendOutcome::Sent
+        );
+        assert_eq!(*link.pipe().room_waits.borrow(), [0], "CONTROL: asked once");
+        let later = lend(&link, b"later");
+        assert_eq!(
+            link.tx_offer(
+                later.slot,
+                later.headroom,
+                5,
+                Reliability::Reliable,
+                Priority::DEFAULT,
+            ),
+            Some(LinkSendOutcome::Sent),
+            "published behind the owed frame"
+        );
+        assert_eq!(*link.pipe().room_waits.borrow(), [0, 0], "asked once more");
+        assert!(link.pipe().writes.borrow().is_empty(), "nothing written");
+        link.pipe().full.set(false);
+        link.service();
+        assert!(!link.owes());
+        assert_eq!(
+            *link.pipe().writes.borrow(),
+            [batch(b"late"), batch(b"later")],
+            "the owed frame, then the one behind it"
+        );
+    }
+
+    /// A frame published behind a reservation the session lets go unsent leaves as the reservation
+    /// goes: it leads the ring then, and is written without waiting for the link's next step.
+    /// Turned red by an abort that leaves the frame behind it unwritten (`write_owed` dropped from
+    /// `tx_slot_abort`).
+    #[test]
+    fn a_frame_behind_a_reservation_let_go_leaves_as_it_goes() {
+        let link = trying();
+        let open = lend(&link, b"open");
+        assert_eq!(
+            link.send_blocking(b"behind", Reliability::Reliable),
+            LinkSendOutcome::Sent
+        );
+        assert!(
+            link.pipe().writes.borrow().is_empty(),
+            "CONTROL: it waits behind the reservation"
+        );
+        link.tx_slot_abort(open.slot);
+        assert_eq!(link.pipe().writes.borrow().concat(), batch(b"behind"));
+        assert!(!link.owes());
+    }
+
     /// A stream that takes half a frame and then would block leaves the call at once: the frame is
-    /// handed over, its rest is the link's to finish, nothing is written by waiting, and the
-    /// question of room says a droppable message has none while the rest is owed, without asking
-    /// the stream. A frame handed over meanwhile waits behind it. The next step that finds the
-    /// stream room writes the rest, then that frame, in order.
+    /// handed over, its rest is the link's to finish, nothing is written by waiting, and a frame
+    /// offered meanwhile is published behind the rest, nothing of it written. The next step that
+    /// finds the stream room writes the rest and then that frame. Turned red by a frame whose
+    /// bytes are written inside the rest of one taken in part.
     #[test]
     fn a_frame_taken_half_is_finished_by_the_next_step_before_any_new_frame() {
         let link = trying();
@@ -4302,22 +6312,23 @@ mod tests {
             0,
             "nothing waited for the rest"
         );
+        let next = lend(&link, b"next");
         assert_eq!(
-            link.wait_for_room(Priority::DEFAULT, RoomWait::Drop { wait_us: 1_000 }),
-            RoomAnswer::at_once(LinkRoom::Congested),
-            "no room while the rest is owed and the stream takes nothing"
-        );
-        assert_eq!(
-            link.send_blocking(b"next", Reliability::Reliable),
-            LinkSendOutcome::Sent,
-            "a frame handed over now waits behind the rest"
+            link.tx_offer(
+                next.slot,
+                next.headroom,
+                4,
+                Reliability::Reliable,
+                Priority::DEFAULT,
+            ),
+            Some(LinkSendOutcome::Sent),
+            "published behind the rest"
         );
         assert_eq!(link.pipe().writes.borrow().len(), 1, "nothing more written");
         assert!(
             link.owes_write(),
             "the owner's wait is told to wake on room"
         );
-
         link.pipe().takes.set(None);
         link.service();
         assert!(
@@ -4330,119 +6341,83 @@ mod tests {
             "the rest first, then the frame behind it"
         );
         assert_eq!(link.pipe().waited_writes.get(), 0);
-        assert_eq!(
-            link.wait_for_room(Priority::DEFAULT, RoomWait::Drop { wait_us: 1_000 }),
-            RoomAnswer::at_once(LinkRoom::Free)
-        );
-        assert_eq!(
-            link.send_blocking(b"whole", Reliability::Reliable),
-            LinkSendOutcome::Sent
-        );
-        assert_eq!(
-            link.wait_for_room(Priority::DEFAULT, RoomWait::Drop { wait_us: 1_000 }),
-            RoomAnswer::at_once(LinkRoom::Free)
-        );
         assert!(
             link.pipe().room_waits.borrow().is_empty(),
             "the stream was never asked"
         );
     }
 
-    /// A lent frame the stream takes only in part keeps its slot out of the pool until the rest is
-    /// written, so the session cannot be lent it again and write over the bytes still owed; once
-    /// the stream has taken them the slot is back.
+    /// The bytes of a frame the stream takes only in part stay in the ring until the rest is
+    /// written, so the session is not lent them again to write over what is owed; once the stream
+    /// has taken them they are lent again. Turned red by a ring that lends the bytes of a record
+    /// it has not finished writing (`TxRing::take_record_part` that gives a record back early).
     #[test]
-    fn a_lent_frame_keeps_its_slot_until_the_stream_has_taken_it_all() {
+    fn a_lent_frame_keeps_its_bytes_until_the_stream_has_taken_them_all() {
         let link = trying();
-        let grant = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
-            .expect("a free slot");
-        let (base, _) = link.tx_slot_storage(grant.slot);
-        // SAFETY: the slot was just granted to this test, 32 bytes long, and five bytes past its
+        let lent = link
+            .tx_lend(30, Priority::DEFAULT)
+            .expect("a frame of the longest");
+        let owed = [b'o'; 30];
+        // SAFETY: the frame was just lent to this test, 32 bytes long, and its 30 bytes past the
         // headroom are inside it.
-        unsafe { core::ptr::copy_nonoverlapping(b"lent!".as_ptr(), base.add(grant.headroom), 5) };
+        unsafe {
+            core::ptr::copy_nonoverlapping(owed.as_ptr(), lent.base.add(lent.grant.headroom), 30)
+        };
         link.pipe().takes.set(Some(3));
         assert_eq!(
             link.tx_slot_send(
-                grant.slot,
-                grant.headroom,
-                5,
+                lent.grant.slot,
+                lent.grant.headroom,
+                30,
                 Reliability::Reliable,
                 Priority::DEFAULT
             ),
             LinkSendOutcome::Sent
         );
+        let other = link
+            .tx_lend(30, Priority::DEFAULT)
+            .expect("CONTROL: the ring's other half is free");
         assert!(
-            link.tx_slot_acquire(16, Priority::DEFAULT).is_some(),
-            "CONTROL: the other slot is free"
-        );
-        assert!(
-            link.tx_slot_acquire(16, Priority::DEFAULT).is_none(),
-            "the owed frame's slot is still held"
+            link.tx_lend(30, Priority::DEFAULT).is_none(),
+            "the owed frame's bytes are not lent again while the stream takes nothing"
         );
         link.pipe().takes.set(None);
-        link.service();
-        assert_eq!(link.pipe().writes.borrow().concat(), batch(b"lent!"));
-        assert_eq!(link.pipe().waited_writes.get(), 0);
-        assert!(
-            link.tx_slot_acquire(16, Priority::DEFAULT).is_some(),
-            "written, the slot is back"
+        let freed = link
+            .tx_lend(30, Priority::DEFAULT)
+            .expect("the owed frame is written and its bytes lent");
+        assert_eq!(freed.base, lent.base, "where the owed frame lay");
+        assert_eq!(link.pipe().writes.borrow().concat(), batch(&owed));
+        assert_eq!(
+            link.pipe().waited_writes.get(),
+            0,
+            "written without waiting"
         );
+        link.tx_slot_abort(other.grant.slot);
+        link.tx_slot_abort(freed.grant.slot);
+        assert!(ring_is_free(&link));
     }
 
-    /// Links of a pool of `slots` outbound slots of 32 bytes with `places` places, and the tables.
-    #[cfg(feature = "session-unicast-accept")]
-    fn pooled_tx_links(
-        places: usize,
-        slots: usize,
-    ) -> (crate::link_storage::LinkTables, std::vec::Vec<StreamFlow>) {
-        use wz_session_core::bounded::{Arena, ARENA_ALIGN};
-
-        #[derive(Clone, Copy)]
-        #[repr(C, align(16))]
-        struct Block([u8; ARENA_ALIGN]);
-
-        let bytes = Arena::counted_cells_bytes(34, 1).expect("fits")
-            + [(32, slots), (0, places)]
-                .iter()
-                .map(|&(size, count)| Arena::byte_cells_bytes(size, count).expect("fits"))
-                .sum::<usize>();
-        let blocks = bytes.div_ceil(ARENA_ALIGN).max(1);
-        let region: &'static mut [Block] = std::vec![Block([0; ARENA_ALIGN]); blocks].leak();
-        // SAFETY: the region is aligned to `ARENA_ALIGN`, as its blocks are, holds at least
-        // `bytes` bytes, and is leaked, so nothing else uses it and it outlives every buffer.
-        let mut arena = unsafe {
-            Arena::over(
-                core::ptr::NonNull::from(region).cast::<u8>(),
-                blocks * ARENA_ALIGN,
+    /// A frame `link` lends of 16 bytes behind its headroom, with `bytes` written there.
+    fn lend(link: &StreamFlow, bytes: &[u8]) -> wz_session_core::link::TxSlotGrant {
+        let lent = link
+            .tx_lend(16, Priority::DEFAULT)
+            .expect("room in the ring");
+        let base = lent.base;
+        // SAFETY: the frame was just lent to this test, 18 bytes long, and `bytes` past its
+        // headroom are inside it.
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                bytes.as_ptr(),
+                base.add(lent.grant.headroom),
+                bytes.len(),
             )
         };
-        let rx = arena
-            .lend_counted_cells_of(34, 1)
-            .expect("the receive pool");
-        let tx = arena.lend_byte_cells(32, slots).expect("the slot pool");
-        let at = arena.lend_byte_cells(0, places).expect("the places");
-        let tables = crate::link_storage::LinkTables::pooled(rx, tx, at);
-        let links = (0..places)
-            .map(|_| {
-                let (_, tx) = tables.claim().expect("a place");
-                StreamFlow::over(Pipe::<true>::default(), buffer(), tx)
-            })
-            .collect();
-        (tables, links)
+        lent.grant
     }
 
-    /// Hand `link` a frame of `bytes` in a slot it lends, the stream taking `takes` of it.
+    /// Hand `link` a frame of `bytes` it lends ([`lend`]), the stream taking `takes` of it.
     fn send_lent(link: &StreamFlow, bytes: &[u8], takes: Option<usize>) -> LinkSendOutcome {
-        let grant = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
-            .expect("a free slot");
-        let (base, _) = link.tx_slot_storage(grant.slot);
-        // SAFETY: the slot was just granted to this test, 32 bytes long, and the frame past its
-        // headroom is inside it.
-        unsafe {
-            core::ptr::copy_nonoverlapping(bytes.as_ptr(), base.add(grant.headroom), bytes.len())
-        };
+        let grant = lend(link, bytes);
         link.pipe().takes.set(takes);
         link.tx_slot_send(
             grant.slot,
@@ -4453,272 +6428,63 @@ mod tests {
         )
     }
 
-    /// A link of a pool whose stream takes a frame only in part keeps its slot, as a link of its
-    /// own slots does, and writes nothing more until the stream has room: it does not wait. The other
-    /// links go on meanwhile through the slots left, each frame written whole, and once the slow
-    /// stream takes the rest the slot is back.
-    #[cfg(feature = "session-unicast-accept")]
+    /// Links of a session's tables of `count` transmit rings of 64 bytes, frames of up to 32, and
+    /// as many receive buffers, and the tables.
+    fn table_links(count: usize) -> (crate::link_storage::LinkTables, Vec<StreamFlow>) {
+        let tables = crate::link_storage::tests::tables(count, 34, count, 2, 32);
+        let links = (0..count)
+            .map(|_| {
+                let (rx, tx) = tables.claim().expect("a link's buffers");
+                StreamFlow::over(Pipe::<true>::default(), rx, tx)
+            })
+            .collect();
+        (tables, links)
+    }
+
+    /// Each link of a session's tables writes from a ring of its own: a link whose stream takes a
+    /// frame only in part keeps its rest in its own ring and writes nothing more until the stream
+    /// has room, and the other link sends meanwhile, each frame written whole. Turned red by links
+    /// that share a ring (`LinkTables::claim`), whose other link finds the slow one's rest in
+    /// front of its frames.
     #[test]
-    fn a_slow_stream_keeps_its_slot_and_the_other_links_go_on() {
-        let (tables, links) = pooled_tx_links(3, 2);
+    fn a_slow_stream_fills_its_own_ring_and_the_other_links_go_on() {
+        let (tables, links) = table_links(2);
+        assert_eq!(tables.in_use(), 2);
         assert_eq!(
             send_lent(&links[0], b"slow!", Some(3)),
             LinkSendOutcome::Sent
         );
         assert!(links[0].owes(), "the rest is owed");
-        assert_eq!(links[0].pipe().waited_writes.get(), 0, "and nothing waited");
-        assert_eq!(tables.tx_in_use(), 1);
         for round in 0..3u8 {
-            for link in &links[1..] {
-                assert_eq!(
-                    send_lent(link, &[b'a' + round; 4], None),
-                    LinkSendOutcome::Sent
-                );
-                assert_eq!(tables.tx_in_use(), 1, "the slot is back after each send");
-            }
+            assert_eq!(
+                send_lent(&links[1], &[b'a' + round; 4], None),
+                LinkSendOutcome::Sent
+            );
         }
-        for link in &links[1..] {
-            assert_eq!(link.pipe().writes.borrow().len(), 3, "every frame, whole");
-            assert_eq!(link.pipe().waited_writes.get(), 0);
-        }
+        assert_eq!(
+            links[1].pipe().writes.borrow().concat(),
+            [batch(b"aaaa"), batch(b"bbbb"), batch(b"cccc")].concat(),
+            "every frame, whole"
+        );
         assert!(links[0].owes(), "the slow stream still owes");
         links[0].pipe().takes.set(None);
         links[0].service();
         assert!(!links[0].owes());
         assert_eq!(links[0].pipe().writes.borrow().concat(), batch(b"slow!"));
-        assert_eq!(tables.tx_in_use(), 0, "written, its slot is back");
     }
 
-    /// A link of a pool whose every slot another link holds for a frame its stream has not
-    /// finished is congested at once, whatever the message may wait, and waits on no stream: the
-    /// step that frees the slot is the other link's. Once that link's stream takes the rest, the
-    /// link has room and sends.
-    #[cfg(feature = "session-unicast-accept")]
-    #[test]
-    fn a_link_that_finds_every_slot_held_is_congested_at_once_and_waits_for_none() {
-        let (tables, links) = pooled_tx_links(2, 1);
-        assert_eq!(
-            send_lent(&links[0], b"held", Some(2)),
-            LinkSendOutcome::Sent
-        );
-        assert_eq!(tables.tx_in_use(), 1);
-        for wait in [
-            RoomWait::Drop { wait_us: 1_000 },
-            RoomWait::Block { wait_us: 1_000_000 },
-        ] {
-            assert_eq!(
-                links[1].wait_for_room(Priority::DEFAULT, wait),
-                RoomAnswer::at_once(LinkRoom::Congested)
-            );
-        }
-        assert!(links[1].pipe().room_waits.borrow().is_empty(), "no wait");
-        assert!(links[1].tx_slot_acquire(16, Priority::DEFAULT).is_none());
-        links[0].pipe().takes.set(None);
-        links[0].service();
-        assert_eq!(tables.tx_in_use(), 0);
-        assert_eq!(
-            links[1]
-                .wait_for_room(Priority::DEFAULT, RoomWait::Block { wait_us: 1_000 })
-                .room,
-            LinkRoom::Free
-        );
-        assert_eq!(send_lent(&links[1], b"after", None), LinkSendOutcome::Sent);
-    }
-
-    /// The room a link of a pool answers with its slot is taken under the hold that found it: a
-    /// second link asking after it finds the pool's one slot held and has no room, where a room
-    /// that only looked answers both free and the frame of one of them is then refused for a
-    /// slot. The slot given back unsent is the pool's again, and the room asked without the slot
-    /// takes none. Turned red by `room_for` answering a lending ask from `claimable_for` with no
-    /// grant, whose second link is answered free.
-    #[cfg(feature = "session-unicast-accept")]
-    #[test]
-    fn a_pooled_links_room_comes_with_its_slot() {
-        let (tables, links) = pooled_tx_links(2, 1);
-        let block = RoomWait::Block { wait_us: 1_000 };
-        let lent = |link: &StreamFlow| {
-            link.wait_for_room_lent(Reliability::Reliable, Priority::DEFAULT, block)
-        };
-        let (answer, grant) = lent(&links[0]);
-        assert_eq!(answer, RoomAnswer::at_once(LinkRoom::Free));
-        let grant = grant.expect("the room comes with its slot");
-        assert_eq!(tables.tx_in_use(), 1, "the slot is held from the answer on");
-        assert_eq!(
-            lent(&links[1]),
-            (RoomAnswer::at_once(LinkRoom::Congested), None)
-        );
-        links[0].tx_slot_abort(grant.slot);
-        assert_eq!(tables.tx_in_use(), 0, "the slot given back is the pool's");
-        assert_eq!(
-            links[1].wait_for_room(Priority::DEFAULT, block).room,
-            LinkRoom::Free
-        );
-        assert_eq!(tables.tx_in_use(), 0, "a room asked alone takes no slot");
-        let (answer, grant) = lent(&links[1]);
-        assert_eq!(answer.room, LinkRoom::Free);
-        assert!(grant.is_some(), "the other link is lent the slot now");
-        assert_eq!(tables.tx_in_use(), 1);
-    }
-
-    /// What a link of a pool answers of its slots without sending (the place of a slot it lent,
-    /// whether that slot may stay held, whether the pool has one) is read under its send half's
-    /// hold, which a service of the link on another thread holds while it writes what the link
-    /// owes and gives the slot back: each answer waits until that hold is let go of, then reads.
-    /// The hold is the test's own here, and the answers are asked from another thread. Turned red
-    /// by an answer read with the half not held, which returns while the test still holds it.
-    #[cfg(feature = "session-unicast-accept")]
-    #[test]
-    fn a_links_slot_answers_wait_for_its_send_half() {
-        use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-        use core::time::Duration;
-
-        type Link = StreamFlow;
-
-        /// The link, handed to the thread that asks it.
-        struct Asked<'a>(&'a Link);
-
-        // SAFETY: while the asking thread runs, the test's thread reaches nothing of the link but
-        // the half's hold, which is atomic, and it joins that thread before it reads the link.
-        unsafe impl Send for Asked<'_> {}
-
-        impl<'a> Asked<'a> {
-            fn link(self) -> &'a Link {
-                self.0
-            }
-        }
-
-        let (_tables, links) = pooled_tx_links(2, 2);
-        let link = &links[0];
-        let grant = link.tx_slot_acquire(16, Priority::DEFAULT).expect("a slot");
-        let (asking, answered) = (AtomicBool::new(false), AtomicUsize::new(0));
-        let held = link.tx.hold();
-        let answers = std::thread::scope(|scope| {
-            let asked = Asked(link);
-            let (asking, answered) = (&asking, &answered);
-            let asker = scope.spawn(move || {
-                let link = asked.link();
-                asking.store(true, Ordering::SeqCst);
-                let (base, len) = link.tx_slot_storage(grant.slot);
-                answered.fetch_add(1, Ordering::SeqCst);
-                let spare = link.tx_slot_spare();
-                answered.fetch_add(1, Ordering::SeqCst);
-                let claimable = link.tx_slot_claimable();
-                answered.fetch_add(1, Ordering::SeqCst);
-                // The place as a number: a pointer is not handed between threads.
-                ((base as usize, len), spare, claimable)
-            });
-            while !asking.load(Ordering::SeqCst) {
-                std::thread::yield_now();
-            }
-            std::thread::sleep(Duration::from_millis(100));
-            assert_eq!(
-                answered.load(Ordering::SeqCst),
-                0,
-                "no answer is read while another holds the half"
-            );
-            drop(held);
-            asker.join().expect("the asking thread")
-        });
-        assert_eq!(
-            answered.load(Ordering::SeqCst),
-            3,
-            "each answer, once let go"
-        );
-        let (base, len) = link.tx_slot_storage(grant.slot);
-        assert_eq!(
-            answers,
-            ((base as usize, len), true, true),
-            "the slot's place, a slot for each link, the slot held"
-        );
-        assert!(link.tx.try_hold().is_some(), "no answer keeps the half");
-        link.tx_slot_abort(grant.slot);
-    }
-
-    /// A link of a pool whose open batch frame would take the last free slot says so
-    /// (`tx_slot_spare`), and one with a slot free besides, or with a slot for every link, says
-    /// it may keep it.
-    #[cfg(feature = "session-unicast-accept")]
-    #[test]
-    fn a_link_says_whether_the_slot_it_holds_leaves_one_spare() {
-        let (tables, links) = pooled_tx_links(3, 2);
-        let first = links[0]
-            .tx_slot_acquire(16, Priority::DEFAULT)
-            .expect("a slot");
-        assert!(links[0].tx_slot_spare(), "another is free");
-        let second = links[1]
-            .tx_slot_acquire(16, Priority::DEFAULT)
-            .expect("a slot");
-        assert!(!links[1].tx_slot_spare(), "it holds the last");
-        assert!(links[2].tx_slot_acquire(16, Priority::DEFAULT).is_none());
-        links[0].tx_slot_abort(first.slot);
-        links[1].tx_slot_abort(second.slot);
-        assert_eq!(tables.tx_in_use(), 0);
-        let own = link();
-        let _held = own.tx_slot_acquire(16, Priority::DEFAULT).expect("a slot");
-        assert!(own.tx_slot_spare(), "slots of its own: always");
-    }
-
-    /// A link whose every slot is out, one of them held by a frame the stream took only part of,
-    /// writes what it owes when it is asked for a slot and lends the one that frees, with no step
-    /// between: one slot serves the frame after a batch the stream has not finished. While the
-    /// stream takes nothing, nothing is freed and the ask is refused.
-    #[test]
-    fn a_slot_asked_while_a_frame_is_owed_is_lent_once_the_stream_takes_it() {
-        let link = trying();
-        let grant = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
-            .expect("a free slot");
-        let (base, _) = link.tx_slot_storage(grant.slot);
-        // SAFETY: the slot was just granted to this test, 32 bytes long, and five bytes past its
-        // headroom are inside it.
-        unsafe { core::ptr::copy_nonoverlapping(b"owed!".as_ptr(), base.add(grant.headroom), 5) };
-        link.pipe().takes.set(Some(3));
-        assert_eq!(
-            link.tx_slot_send(
-                grant.slot,
-                grant.headroom,
-                5,
-                Reliability::Reliable,
-                Priority::DEFAULT
-            ),
-            LinkSendOutcome::Sent
-        );
-        let other = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
-            .expect("the other slot is free");
-        assert!(
-            link.tx_slot_acquire(16, Priority::DEFAULT).is_none(),
-            "the stream takes nothing, so the owed frame keeps its slot"
-        );
-        link.pipe().takes.set(None);
-        let freed = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
-            .expect("the owed frame is written and its slot lent");
-        assert_eq!(freed.slot, grant.slot);
-        assert_eq!(link.pipe().writes.borrow().concat(), batch(b"owed!"));
-        assert_eq!(
-            link.pipe().waited_writes.get(),
-            0,
-            "written without waiting"
-        );
-        link.tx_slot_abort(other.slot);
-        link.tx_slot_abort(freed.slot);
-    }
-
-    /// A link that has ended refuses a frame of either kind as gone, writes nothing, and gives
-    /// back the slot a lent one lay in. Turned red by a send on an ended link that keeps the slot
-    /// (the release skipped before the refusal) or that writes.
+    /// A link that has ended refuses a frame of either kind as gone, writes nothing, and lets go
+    /// of the frame a lent one lay in. Turned red by a send on an ended link that keeps the frame
+    /// (the abort skipped before the refusal) or that writes.
     #[test]
     fn an_ended_link_refuses_either_kind_of_frame_and_gives_back_its_slot() {
         let link = trying();
-        let grant = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
-            .expect("a free slot");
+        let lent = link.tx_lend(16, Priority::DEFAULT).expect("a free slot");
         link.end(LostCause::PeerClosed);
         assert_eq!(
             link.tx_slot_send(
-                grant.slot,
-                grant.headroom,
+                lent.grant.slot,
+                lent.grant.headroom,
                 5,
                 Reliability::Reliable,
                 Priority::DEFAULT
@@ -4731,29 +6497,36 @@ mod tests {
         );
         assert!(link.pipe().writes.borrow().is_empty(), "nothing written");
         let one = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
+            .tx_lend(16, Priority::DEFAULT)
             .expect("the refused frame's slot is back");
-        let two = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
-            .expect("and the other");
-        link.tx_slot_abort(one.slot);
-        link.tx_slot_abort(two.slot);
+        let two = link.tx_lend(16, Priority::DEFAULT).expect("and the other");
+        link.tx_slot_abort(one.grant.slot);
+        link.tx_slot_abort(two.grant.slot);
     }
 
-    /// A stream that fails a write while the link owes it two frames ends the link with the
-    /// failure kept, and every slot those frames held goes back. Turned red by a failed write that
-    /// leaves the owed frames' slots held (`drop_owed` not reached from `fail`).
+    /// A stream that fails a write while the link owes it the rest of a frame ends what the link
+    /// writes with the failure kept, and what the ring held is dropped; the link is lost for that
+    /// failure once its receive meets the stream's end. Turned red by a failed write that leaves
+    /// the owed frame in the ring (`TxRegion::discard` not reached from `fail`), or a link lost
+    /// for the end its receive met rather than the failure first reported.
     #[test]
-    fn a_failed_write_ends_the_link_and_gives_back_every_slot_it_owed() {
+    fn a_failed_write_ends_the_link_and_drops_what_it_owed() {
         let link = trying();
         assert_eq!(send_lent(&link, b"first", Some(3)), LinkSendOutcome::Sent);
-        assert_eq!(send_lent(&link, b"other", Some(0)), LinkSendOutcome::Sent);
-        assert!(
-            link.tx_slot_acquire(16, Priority::DEFAULT).is_none(),
-            "CONTROL: both slots are held for what is owed"
-        );
         link.pipe().write_fails.set(true);
         link.service();
+        assert_eq!(
+            link.lost(),
+            None,
+            "the receive has not met the stream's end"
+        );
+        assert_eq!(
+            link.send_blocking(b"late", Reliability::Reliable),
+            LinkSendOutcome::Dropped(LinkDropCause::WriterGone),
+            "nothing more is written"
+        );
+        link.pipe().ends.set(true);
+        assert_eq!(received(&link), None);
         assert_eq!(link.lost(), Some(LostCause::OsError(BROKEN_NUMBER)));
         assert_eq!(
             link.error(),
@@ -4768,57 +6541,71 @@ mod tests {
             batch(b"first")[..3].to_vec(),
             "only what the stream took before it failed"
         );
-        let one = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
-            .expect("a slot is back");
-        let two = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
-            .expect("and the other");
-        link.tx_slot_abort(one.slot);
-        link.tx_slot_abort(two.slot);
+        assert!(ring_is_free(&link), "the owed frame's bytes are free");
     }
 
-    /// A link closed while it owes the stream tries what it owes once more without waiting,
-    /// writes as much as the stream takes then, in order, and gives back the slots of what the
-    /// stream did not take. Turned red by a close that waits for the stream, writes the second
-    /// frame ahead of the rest of the first, or keeps a slot held.
+    /// A link no established session shaped, whose close therefore has no wait for the stream,
+    /// closed while it owes the stream the rest of a frame tries it once more without waiting,
+    /// writes as much as the stream takes then, and gives back the frame's slot whatever the
+    /// stream did not take. Turned red by a close that waits for the stream with no wait told it,
+    /// or keeps the slot.
     #[test]
     fn a_link_closed_while_it_owes_writes_what_the_stream_takes_and_gives_back_the_rest() {
         let link = trying();
         assert_eq!(send_lent(&link, b"first", Some(3)), LinkSendOutcome::Sent);
-        assert_eq!(send_lent(&link, b"other", Some(0)), LinkSendOutcome::Sent);
-        let rest = batch(b"first").len() - 3;
-        link.pipe().takes.set(Some(rest));
+        link.pipe().takes.set(Some(2));
         link.close_blocking();
-        assert_eq!(link.pipe().writes.borrow().concat(), batch(b"first"));
+        assert_eq!(
+            link.pipe().writes.borrow().concat(),
+            batch(b"first")[..5].to_vec()
+        );
         assert_eq!(link.pipe().waited_writes.get(), 0, "nothing waited");
+        assert!(
+            link.pipe().room_waits.borrow().is_empty(),
+            "no wait for the stream's room"
+        );
         assert!(link.pipe().shut.get());
         assert_eq!(link.lost(), Some(LostCause::PeerClosed));
         assert!(!link.owes());
-        let one = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
-            .expect("a slot is back");
-        let two = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
-            .expect("and the other");
-        link.tx_slot_abort(one.slot);
-        link.tx_slot_abort(two.slot);
+        let one = link.tx_lend(16, Priority::DEFAULT).expect("a slot is back");
+        let two = link.tx_lend(16, Priority::DEFAULT).expect("and the other");
+        link.tx_slot_abort(one.grant.slot);
+        link.tx_slot_abort(two.grant.slot);
     }
 
-    /// A frame the session hands over as bytes is copied into a slot the link lends and sent from
-    /// there: while every slot is out (one with the session, one held by a frame the stream took in
-    /// part, and the stream takes none of what is owed) it is refused as a frame the link lends no
-    /// slot for, nothing of it written, and the link goes on. Once the stream takes what is owed,
-    /// the slot that frees is lent to the next frame of bytes, written behind the rest. Turned red
-    /// by a frame of bytes kept anywhere but a slot, written ahead of the rest owed, or refused in a
-    /// way that ends the link.
+    /// A frame the session hands over as bytes is copied into the ring and sent from there: while
+    /// the ring is full (the rest of a frame the stream took in part, and a frame the session holds
+    /// lent) it is refused as a frame the link has no room for, nothing of it written, and the link
+    /// goes on. Once the stream takes what is owed, the bytes that frees are lent to the next frame
+    /// of bytes, which waits behind the frame the session still holds lent and is written once
+    /// that one is let go. Turned red by a frame of bytes kept anywhere but the ring, written ahead
+    /// of a frame lent before it, or refused in a way that ends the link.
     #[test]
-    fn a_frame_handed_as_bytes_is_sent_from_a_slot_or_refused_when_none_is_free() {
+    fn a_frame_handed_as_bytes_is_sent_from_the_ring_or_refused_when_it_is_full() {
         let link = trying();
+        let owed = [b'o'; 30];
+        let first = link
+            .tx_lend(30, Priority::DEFAULT)
+            .expect("a frame of the longest");
+        // SAFETY: the frame was just lent to this test, 32 bytes long, and its 30 bytes past the
+        // headroom are inside it.
+        unsafe {
+            core::ptr::copy_nonoverlapping(owed.as_ptr(), first.base.add(first.grant.headroom), 30)
+        };
+        link.pipe().takes.set(Some(3));
+        assert_eq!(
+            link.tx_slot_send(
+                first.grant.slot,
+                first.grant.headroom,
+                30,
+                Reliability::Reliable,
+                Priority::DEFAULT
+            ),
+            LinkSendOutcome::Sent
+        );
         let held = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
-            .expect("the session holds one slot");
-        assert_eq!(send_lent(&link, b"first", Some(3)), LinkSendOutcome::Sent);
+            .tx_lend(30, Priority::DEFAULT)
+            .expect("the session holds the ring's other half");
         assert_eq!(
             link.send_blocking(b"next", Reliability::Reliable),
             LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot),
@@ -4827,90 +6614,250 @@ mod tests {
         assert_eq!(link.lost(), None);
         assert_eq!(
             link.pipe().writes.borrow().concat(),
-            batch(b"first")[..3].to_vec()
+            batch(&owed)[..3].to_vec()
         );
         link.pipe().takes.set(None);
         assert_eq!(
             link.send_blocking(b"next", Reliability::Reliable),
             LinkSendOutcome::Sent,
-            "the rest owed is written first, and its slot lent"
+            "the rest owed is written first, and its bytes lent"
         );
+        assert_eq!(
+            link.pipe().writes.borrow().concat(),
+            batch(&owed),
+            "the frame of bytes waits behind the frame the session holds lent"
+        );
+        link.tx_slot_abort(held.grant.slot);
+        link.service();
         assert!(!link.owes());
         assert_eq!(
             link.pipe().writes.borrow().concat(),
-            [batch(b"first"), batch(b"next")].concat(),
-            "the rest first, then the frame of bytes"
+            [batch(&owed), batch(b"next")].concat()
         );
-        link.tx_slot_abort(held.slot);
-        let one = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
-            .expect("the copy's slot is back");
-        let two = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
-            .expect("and the other");
-        link.tx_slot_abort(one.slot);
-        link.tx_slot_abort(two.slot);
+        assert!(ring_is_free(&link));
     }
 
-    /// [`OWED`] slots of 32 bytes: as many as a link's book lends.
-    /// A link owes at most [`OWED`] frames, one in each slot it lends: with every slot owed, a
-    /// frame handed over as bytes is refused as one it lends no slot for, the link goes on, and it
-    /// writes the frames it owes in the order they came. Turned red by a ring shorter than the
-    /// slots a link lends, by a refusal that ends the link, or by owed frames written out of order.
+    /// A frame of another conduit never cuts into one the stream took in part: offered while the
+    /// rest is owed, it is published behind the rest, and each step writes as much of the rest as
+    /// the stream takes and nothing of it; once the rest is written it follows, behind the whole
+    /// frame. Turned red by a link that writes a frame behind an unpaid rest, which puts the
+    /// second frame's bytes inside the first on the wire.
     #[test]
-    fn a_link_whose_every_slot_is_owed_refuses_the_next_frame_and_goes_on() {
-        let link: StreamFlow =
-            StreamFlow::over(Pipe::<true>::default(), buffer(), slotted(OWED, 32));
+    fn a_frame_of_another_conduit_never_cuts_into_one_taken_in_part() {
+        let link = trying();
+        let first = batch(b"data frame");
+        let data = lend(&link, b"data frame");
+        link.pipe().takes.set(Some(4));
+        assert_eq!(
+            link.tx_offer(
+                data.slot,
+                data.headroom,
+                10,
+                Reliability::Reliable,
+                Priority::Data
+            ),
+            Some(LinkSendOutcome::Sent),
+            "begun, its rest the link's"
+        );
+        let urgent = lend(&link, b"urgent");
+        assert_eq!(
+            link.tx_offer(
+                urgent.slot,
+                urgent.headroom,
+                6,
+                Reliability::Reliable,
+                Priority::RealTime,
+            ),
+            Some(LinkSendOutcome::Sent),
+            "published behind the rest"
+        );
+        assert_eq!(link.pipe().writes.borrow().concat(), first[..4].to_vec());
         link.pipe().takes.set(Some(3));
+        link.service();
         assert_eq!(
-            link.send_blocking(b"first", Reliability::Reliable),
-            LinkSendOutcome::Sent
+            link.pipe().writes.borrow().concat(),
+            first[..7].to_vec(),
+            "a step writes more of the rest, and nothing of the other frame"
         );
-        let behind: Vec<Vec<u8>> = (b'a'..).take(OWED - 1).map(|c| std::vec![c; 2]).collect();
-        for frame in &behind {
-            assert_eq!(
-                link.send_blocking(frame, Reliability::Reliable),
-                LinkSendOutcome::Sent
-            );
-        }
+        link.pipe().takes.set(None);
+        link.service();
         assert_eq!(
-            link.send_blocking(b"one too many", Reliability::Reliable),
-            LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot)
+            link.pipe().writes.borrow().concat(),
+            [first, batch(b"urgent")].concat(),
+            "the whole first frame, then the other conduit's"
         );
-        assert_eq!(link.lost(), None);
+        assert!(!link.owes());
+    }
+
+    /// Frames handed over behind one the stream took in part, a handshake's message among them,
+    /// are each published behind it and sent at once, none waiting for the stream: the link has no
+    /// wait of its own, and the frames leave once the stream takes the rest, in the order they were
+    /// lent. Turned red by a send that waits for the stream (a lease of the stream's waits), or by
+    /// a frame lost or begun ahead of one published before it.
+    #[test]
+    fn frames_behind_one_taken_in_part_are_published_without_a_wait() {
+        let link = trying();
+        assert_eq!(send_lent(&link, b"first", Some(3)), LinkSendOutcome::Sent);
+        let hs = lend(&link, b"hs");
+        assert_eq!(
+            link.tx_slot_send(
+                hs.slot,
+                hs.headroom,
+                2,
+                Reliability::Reliable,
+                Priority::Control
+            ),
+            LinkSendOutcome::Sent,
+            "published behind the owed one"
+        );
+        assert_eq!(send_lent(&link, b"third", Some(0)), LinkSendOutcome::Sent);
+        assert_eq!(link.lost(), None, "the link stands");
+        assert!(
+            link.pipe().room_waits.borrow().is_empty(),
+            "nothing waited for the stream"
+        );
+        assert_eq!(
+            link.pipe().writes.borrow().concat(),
+            batch(b"first")[..3].to_vec(),
+            "nothing of them written yet"
+        );
         link.pipe().takes.set(None);
         link.service();
         assert!(!link.owes());
-        let mut expected = batch(b"first");
-        for frame in &behind {
-            expected.extend_from_slice(&batch(frame));
-        }
-        assert_eq!(link.pipe().writes.borrow().concat(), expected);
+        assert_eq!(
+            link.pipe().writes.borrow().concat(),
+            [batch(b"first"), batch(b"hs"), batch(b"third")].concat(),
+            "the whole owed frame, then the others in the order they were lent"
+        );
+        assert!(ring_is_free(&link));
     }
 
-    /// A link that owes nothing has room at once however full its stream is, also while every
-    /// slot is with the session, whose open batches take the message or are sent first and the
-    /// slot lent again, and has room once it has ended, so the send that follows reports the end.
-    /// Turned red by a question of room that waits for the stream, or one that counts the slots the
-    /// session holds (the book read in place of `claimable`), which answers congested below.
+    /// A KeepAlive behind a frame published before it is answered sent and let go: that frame
+    /// speaks the line once written. A KeepAlive that leads is written as any frame. Turned red by
+    /// a KeepAlive written behind another frame, or one lost while it leads.
     #[test]
-    fn a_link_that_owes_nothing_has_room_whatever_slots_its_session_holds() {
+    fn a_keep_alive_behind_another_frame_is_answered_sent_and_not_written() {
+        let link = trying();
+        let keep = wz_session_core::wire_const::T_MID_KEEP_ALIVE;
+        assert_eq!(send_lent(&link, b"first", Some(3)), LinkSendOutcome::Sent);
+        assert_eq!(
+            send_lent(&link, &[keep], Some(0)),
+            LinkSendOutcome::Sent,
+            "the owed frame speaks for the KeepAlive"
+        );
+        assert_eq!(
+            send_lent(&link, b"other", Some(0)),
+            LinkSendOutcome::Sent,
+            "CONTROL: a frame of another kind is published behind it"
+        );
+        link.pipe().takes.set(None);
+        link.service();
+        assert_eq!(
+            link.pipe().writes.borrow().concat(),
+            [batch(b"first"), batch(b"other")].concat(),
+            "the owed frame, then the frame behind it, and no KeepAlive"
+        );
+        assert_eq!(send_lent(&link, &[keep], None), LinkSendOutcome::Sent);
+        assert_eq!(
+            link.pipe().writes.borrow().concat(),
+            [batch(b"first"), batch(b"other"), batch(&[keep])].concat(),
+            "a KeepAlive that leads is written"
+        );
+        assert!(ring_is_free(&link));
+    }
+
+    /// A Close is published behind every frame lent or published before it, so closing the link
+    /// writes the owed frame, a frame a sender held lent meanwhile, and then the Close. A Close is
+    /// two bytes. Turned red by a Close written ahead of a frame lent before it.
+    #[test]
+    fn a_close_is_written_behind_every_frame_before_it() {
+        let link = trying();
+        assert_eq!(send_lent(&link, b"first", Some(3)), LinkSendOutcome::Sent);
+        let kept = lend(&link, b"kept");
+        let close = [wz_session_core::wire_const::T_MID_CLOSE | 0x20, 0x07];
+        assert_eq!(link.tx_last(&close), LinkSendOutcome::Sent, "published");
+        assert_eq!(
+            link.tx_last(&[0; 3]),
+            LinkSendOutcome::Dropped(LinkDropCause::Oversize),
+            "a Close is two bytes"
+        );
+        assert_eq!(
+            link.tx_slot_send(
+                kept.slot,
+                kept.headroom,
+                4,
+                Reliability::Reliable,
+                Priority::DataHigh
+            ),
+            LinkSendOutcome::Sent
+        );
+        link.pipe().takes.set(None);
+        link.close_blocking();
+        assert_eq!(
+            link.pipe().writes.borrow().concat(),
+            [batch(b"first"), batch(b"kept"), batch(&close)].concat(),
+            "the owed frame, the one lent before the Close, then the Close"
+        );
+
+        let clear = trying();
+        assert_eq!(clear.tx_last(&close), LinkSendOutcome::Sent);
+        assert_eq!(clear.pipe().writes.borrow().concat(), batch(&close));
+    }
+
+    /// A link closed while a frame waits behind the owed one writes both as far as the stream
+    /// takes them, owed first, and gives back both slots. Turned red by a close that keeps the
+    /// waiting frame's slot or writes it ahead of the owed one.
+    #[test]
+    fn a_link_closed_with_a_frame_waiting_writes_it_behind_the_owed_one() {
+        let link = trying();
+        assert_eq!(send_lent(&link, b"first", Some(3)), LinkSendOutcome::Sent);
+        assert_eq!(send_lent(&link, b"close", Some(0)), LinkSendOutcome::Sent);
+        link.pipe().takes.set(None);
+        link.close_blocking();
+        assert_eq!(
+            link.pipe().writes.borrow().concat(),
+            [batch(b"first"), batch(b"close")].concat()
+        );
+        assert!(link.pipe().shut.get());
+        let one = link.tx_lend(16, Priority::DEFAULT).expect("a slot is back");
+        let two = link.tx_lend(16, Priority::DEFAULT).expect("and the other");
+        link.tx_slot_abort(one.grant.slot);
+        link.tx_slot_abort(two.grant.slot);
+    }
+
+    /// A link that owes nothing has room at once however full its stream is, also while the frames
+    /// its session holds lent fill its ring, whose open batches take the message or are sent first
+    /// and their room lent again, and has room once it has ended, so the send that follows reports
+    /// the end. Turned red by a question of room that waits for the stream, or one that counts the
+    /// frames the session holds lent (`has_room` alone), which answers congested below.
+    #[test]
+    fn a_link_that_owes_nothing_has_room_whatever_its_session_holds_lent() {
         let link = trying();
         link.pipe().full.set(true);
         assert_eq!(
             link.wait_for_room(Priority::DEFAULT, RoomWait::Drop { wait_us: 1_000 }),
             RoomAnswer::at_once(LinkRoom::Free)
         );
-        let one = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
-            .expect("a free slot");
-        let two = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
-            .expect("the other");
+        let one = link.tx_lend(30, Priority::DEFAULT).expect("a frame");
+        let two = link.tx_lend(30, Priority::DEFAULT).expect("the other");
+        assert!(
+            link.tx_lend(30, Priority::DEFAULT).is_none(),
+            "CONTROL: the session's frames fill the ring"
+        );
         assert_eq!(
             link.wait_for_room(Priority::DEFAULT, RoomWait::Block { wait_us: 5_000_000 }),
             RoomAnswer::at_once(LinkRoom::Free),
-            "every slot is with the session, which settles its own"
+            "the ring is with the session, which settles its own"
+        );
+        let (answer, lent) = link.wait_for_room_lent(
+            Reliability::Reliable,
+            Priority::DEFAULT,
+            RoomWait::Block { wait_us: 5_000_000 },
+        );
+        assert_eq!(answer, RoomAnswer::at_once(LinkRoom::Free));
+        assert!(
+            lent.is_none(),
+            "room, and nothing to lend until the session settles its own"
         );
         link.end(LostCause::PeerClosed);
         assert_eq!(
@@ -4922,29 +6869,71 @@ mod tests {
             link.pipe().room_waits.borrow().is_empty(),
             "the stream was never asked"
         );
-        link.tx_slot_abort(one.slot);
-        link.tx_slot_abort(two.slot);
+        link.tx_slot_abort(one.grant.slot);
+        link.tx_slot_abort(two.grant.slot);
     }
 
-    /// A droppable message does not wait for a send that holds the send half: it is congested at
-    /// once, the stream not asked, and has room once that send lets go. Turned red by a question
-    /// that answers without trying the half (the store's `claimable` alone answers room here);
-    /// one that waits for the half whatever its message (`hold` in place of `try_hold`) never
-    /// returns here.
+    /// A droppable message's question of room waits for the send half another thread holds, as a
+    /// read's service holds it to write and look at what the link owes, and answers room once it
+    /// is let go of: the read's hold is no send standing in front of the message, and a question
+    /// that took it for congestion would have its message dropped with success. The hold is the
+    /// test's own here, and the question is asked from another thread. CONTROL: a question asked
+    /// with the half free answers room at once. Turned red by a droppable question that only tries
+    /// the half (`try_hold` for a droppable message), which answers congested while it is held.
     #[test]
-    fn a_droppable_question_does_not_wait_for_a_send_under_way() {
+    fn a_droppable_question_waits_for_a_service_holding_the_send_half() {
+        use core::sync::atomic::{AtomicBool, Ordering};
+        use core::time::Duration;
+
+        /// The link, handed to the thread that asks it.
+        struct Asked<'a>(&'a Trying);
+
+        // SAFETY: while the asking thread runs, the test's thread reaches nothing of the link but
+        // the half's hold, which is atomic, and it joins that thread before it reads the link.
+        unsafe impl Send for Asked<'_> {}
+
+        impl<'a> Asked<'a> {
+            fn link(self) -> &'a Trying {
+                self.0
+            }
+        }
+
+        let drop_wait = RoomWait::Drop { wait_us: 1_000 };
         let link = trying();
-        let under_way = link.tx.hold();
         assert_eq!(
-            link.wait_for_room(Priority::DEFAULT, RoomWait::Drop { wait_us: 1_000 }),
-            RoomAnswer::at_once(LinkRoom::Congested),
-            "a send holds the half"
-        );
-        drop(under_way);
-        assert_eq!(
-            link.wait_for_room(Priority::DEFAULT, RoomWait::Drop { wait_us: 1_000 }),
+            link.wait_for_room(Priority::DEFAULT, drop_wait),
             RoomAnswer::at_once(LinkRoom::Free),
-            "the send let go"
+            "CONTROL: the half free"
+        );
+        let (asking, answered) = (AtomicBool::new(false), AtomicBool::new(false));
+        let service = link.tx.hold();
+        let answer = std::thread::scope(|scope| {
+            let asked = Asked(&link);
+            let (asking, answered) = (&asking, &answered);
+            let asker = scope.spawn(move || {
+                let link = asked.link();
+                asking.store(true, Ordering::SeqCst);
+                let answer = link.wait_for_room(Priority::DEFAULT, drop_wait);
+                answered.store(true, Ordering::SeqCst);
+                answer
+            });
+            while !asking.load(Ordering::SeqCst) {
+                std::thread::yield_now();
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            let early = answered.load(Ordering::SeqCst);
+            drop(service);
+            let answer = asker.join().expect("the asking thread");
+            assert!(
+                !early,
+                "no answer while the service holds the half: {answer:?}"
+            );
+            answer
+        });
+        assert_eq!(
+            answer,
+            RoomAnswer::at_once(LinkRoom::Free),
+            "room once let go"
         );
         assert!(
             link.pipe().room_waits.borrow().is_empty(),
@@ -4952,21 +6941,21 @@ mod tests {
         );
     }
 
-    /// A link lent one slot, as the pico ABI lends its links one
-    /// (`LINK_TX_SLOTS`), has room while its session's open batch holds that slot: the message
-    /// joins the batch, or sends it and takes the slot again, as zenoh-pico appends to the batch
+    /// A link whose ring is one frame long, as the pico ABI lends each link one buffer
+    /// (`LINK_TX_SLOTS`), has room while its session's open batch holds that frame: the message
+    /// joins the batch, or sends it and is lent its room again, as zenoh-pico appends to the batch
     /// its one write buffer holds or flushes it first. Turned red by a question that counts the
-    /// slot the session holds (the book read in place of `claimable`), which answers congested
-    /// and has the session drop a blocking message and settle its expiry.
+    /// frame the session holds lent (`has_room` alone), which answers congested and has the
+    /// session drop a blocking message and settle its expiry.
     #[test]
-    fn a_link_whose_one_slot_holds_its_sessions_open_batch_has_room() {
+    fn a_link_whose_one_frame_holds_its_sessions_open_batch_has_room() {
         let link: StreamFlow = StreamFlow::over(Pipe::<true>::default(), buffer(), slotted(1, 32));
         let open = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
-            .expect("the one slot, for the session's open batch");
+            .tx_lend(16, Priority::DEFAULT)
+            .expect("the one frame, for the session's open batch");
         assert!(
-            link.tx_slot_acquire(16, Priority::DEFAULT).is_none(),
-            "CONTROL: the open batch holds the link's one slot"
+            link.tx_lend(16, Priority::DEFAULT).is_none(),
+            "CONTROL: the open batch holds the link's ring"
         );
         for wait in [
             RoomWait::Block { wait_us: 5_000_000 },
@@ -4982,41 +6971,7 @@ mod tests {
             link.pipe().room_waits.borrow().is_empty(),
             "the stream was never asked"
         );
-        link.tx_slot_abort(open.slot);
-    }
-
-    /// A link of a pool whose one slot another link's open batch holds is congested at once,
-    /// whatever the message may wait, and has room once the slot is back: the pool is the
-    /// session's other links', which no step of this one frees. Turned red by a question that does
-    /// not ask its store (`claimable`) under the hold, which answers room below.
-    #[cfg(feature = "session-unicast-accept")]
-    #[test]
-    fn a_link_of_a_pool_with_no_slot_left_is_congested_at_once() {
-        let (tables, links) = pooled_tx_links(2, 1);
-        let held = links[0]
-            .tx_slot_acquire(16, Priority::DEFAULT)
-            .expect("the pool's one slot");
-        assert_eq!(tables.tx_in_use(), 1);
-        for wait in [
-            RoomWait::Drop { wait_us: 1_000 },
-            RoomWait::Block { wait_us: 1_000_000 },
-        ] {
-            assert_eq!(
-                links[1].wait_for_room(Priority::DEFAULT, wait),
-                RoomAnswer::at_once(LinkRoom::Congested),
-                "{wait:?}"
-            );
-        }
-        links[0].tx_slot_abort(held.slot);
-        assert_eq!(
-            links[1].wait_for_room(Priority::DEFAULT, RoomWait::Block { wait_us: 1_000 }),
-            RoomAnswer::at_once(LinkRoom::Free),
-            "the slot is back in the pool"
-        );
-        assert!(
-            links[1].pipe().room_waits.borrow().is_empty(),
-            "the stream was never asked"
-        );
+        link.tx_slot_abort(open.grant.slot);
     }
 
     /// A write the stream fails ends the link with the failure kept, and the frame's slot goes
@@ -5030,7 +6985,11 @@ mod tests {
             send_lent(&link, b"lost", None),
             LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
         );
-        assert_eq!(link.lost(), Some(LostCause::OsError(BROKEN_NUMBER)));
+        assert_eq!(
+            link.lost(),
+            None,
+            "the receive has not met the stream's end"
+        );
         assert_eq!(
             link.error(),
             Some(SocketFault {
@@ -5040,13 +6999,11 @@ mod tests {
         );
         assert!(link.pipe().writes.borrow().is_empty(), "nothing written");
         let one = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
+            .tx_lend(16, Priority::DEFAULT)
             .expect("the frame's slot is back");
-        let two = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
-            .expect("and the other");
-        link.tx_slot_abort(one.slot);
-        link.tx_slot_abort(two.slot);
+        let two = link.tx_lend(16, Priority::DEFAULT).expect("and the other");
+        link.tx_slot_abort(one.grant.slot);
+        link.tx_slot_abort(two.grant.slot);
     }
 
     /// A session of this engine over the stream link, and what a droppable and a blocking message
@@ -5136,6 +7093,23 @@ mod tests {
             }
         }
 
+        /// A link over a stream that writes without waiting, as much as it takes.
+        #[cfg(any(feature = "transport-keepalive", feature = "codec-close"))]
+        fn trying_link() -> crate::link_cells::CellRc<Heap> {
+            trying_link_of(4)
+        }
+
+        /// [`trying_link`] with `slots` outbound slots.
+        #[cfg(any(feature = "transport-keepalive", feature = "codec-close"))]
+        fn trying_link_of(slots: usize) -> crate::link_cells::CellRc<Heap> {
+            crate::link_cells::CellRc::try_boxed(Heap::from(StreamFlow::with_buffers(
+                Pipe::<true>::default(),
+                STREAM_RX_CAPACITY,
+                TxRegion::heap(slots, 2048),
+            )))
+            .expect("the heap has room")
+        }
+
         /// A link over a stream that cannot write without waiting.
         fn link() -> crate::link_cells::CellRc<Heap> {
             crate::link_cells::CellRc::try_boxed(Heap::from(StreamFlow::with_buffers(
@@ -5156,11 +7130,20 @@ mod tests {
         /// clock: the session's handle on the actions, and the parts, which keep the link and the
         /// actions while a test reads them, declared after the handle so it goes first.
         fn owned(link: crate::link_cells::CellRc<Heap>, runtime: &CoopRuntime<Stopped>) -> Owned {
+            owned_with(link, runtime, params())
+        }
+
+        /// [`owned`], the session made with `params`.
+        fn owned_with(
+            link: crate::link_cells::CellRc<Heap>,
+            runtime: &CoopRuntime<Stopped>,
+            params: SessionInitParams,
+        ) -> Owned {
             let Ok(opened) = owned_link(link) else {
                 panic!("a link made just now has one handle");
             };
             let (_key, parts) =
-                owned_actions::<Stopped, Heap, Shared, _>(opened, params(), CoopTime::new(runtime))
+                owned_actions::<Stopped, Heap, Shared, _>(opened, params, CoopTime::new(runtime))
                     .expect("the heap has room");
             (parts.actions().clone(), parts)
         }
@@ -5177,19 +7160,47 @@ mod tests {
             (actions, held)
         }
 
-        /// A droppable message on a stream that takes no more bytes is owed whole, nothing written
-        /// and nothing waited for; one behind it is dropped at once, closing nothing; once the
-        /// stream takes bytes again the owed one is written first, then the next. Turned red by a
-        /// question of room that waits for the stream within the message's wait, or a send that
-        /// writes a stream with no room.
+        /// The stream is told the most one frame of its session's negotiated batch takes once the
+        /// session is established, the batch behind its length, which the batch counts: what a
+        /// stream that holds what its peer has not taken answers room by. CONTROL: nothing is
+        /// told before. Turned red by a link that keeps the queue's shape from its stream, or a
+        /// frame counted other than its batch.
         #[test]
-        fn a_droppable_message_on_a_full_stream_is_owed_and_the_next_dropped_at_once() {
+        fn an_established_session_tells_its_stream_the_frame_of_its_batch() {
+            let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+            let (actions, held) = owned(link(), &runtime);
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let link = unsafe { held.pump().reference() };
+            assert_eq!(
+                pipe(&link).low_water.get(),
+                None,
+                "CONTROL: nothing told before the session is established"
+            );
+            actions.enter_established();
+            let batch = actions.negotiated_batch_mtu();
+            assert!(
+                batch < STREAM_RX_CAPACITY,
+                "CONTROL: a batch below the largest a stream carries ({batch})"
+            );
+            assert_eq!(pipe(&link).low_water.get(), Some(batch));
+        }
+
+        /// Droppable messages on a stream that takes no more bytes are each owed whole behind the
+        /// one before, nothing written and nothing waited for, until the frames owed fill the
+        /// link's ring; those behind are dropped at once, closing nothing. Once the stream takes
+        /// bytes again the owed ones are written in the order they were sent, then the next. Turned
+        /// red by a question of room that waits for the stream within the message's wait, a send
+        /// that writes a stream with no room, or a ring that drops a frame it had room for.
+        #[test]
+        fn droppable_messages_on_a_full_stream_fill_the_ring_and_the_rest_drop_at_once() {
             let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
             let (actions, held) = established(link(), &runtime);
             // SAFETY: the copy is read while the link's parts, which hold its sink, live.
             let link = unsafe { held.pump().reference() };
             pipe(&link).full.set(true);
-            for key in ["home/owed", "home/drop"] {
+            let keys: std::vec::Vec<std::string::String> =
+                (0..16).map(|n| std::format!("home/d{n:02}")).collect();
+            for key in &keys {
                 actions
                     .send_push_literal_qos(key, b"D", true, Priority::DEFAULT)
                     .expect("a congestion drop is not the caller's error");
@@ -5215,11 +7226,29 @@ mod tests {
             actions
                 .send_push_literal_qos("home/next", b"N", true, Priority::DEFAULT)
                 .expect("a stream that takes bytes is written");
-            assert_eq!(
-                pipe(&link).writes.borrow().len(),
-                2,
-                "the owed message, then the next; the one behind it was dropped"
+            let wire = pipe(&link).writes.borrow().concat();
+            let has = |key: &str| wire.windows(key.len()).any(|bytes| bytes == key.as_bytes());
+            let owed = keys.iter().take_while(|key| has(key)).count();
+            assert!(
+                owed >= 2,
+                "a message behind the owed one is owed while the ring has room: {wire:?}"
             );
+            assert!(owed < keys.len(), "the ring filled: {wire:?}");
+            assert!(
+                keys[owed..].iter().all(|key| !has(key)),
+                "the messages behind a full ring were dropped: {wire:?}"
+            );
+            let at = |key: &str| {
+                wire.windows(key.len())
+                    .position(|bytes| bytes == key.as_bytes())
+            };
+            assert!(
+                keys[..owed]
+                    .windows(2)
+                    .all(|pair| at(&pair[0]) < at(&pair[1])),
+                "written in the order they were sent: {wire:?}"
+            );
+            assert!(at(&keys[owed - 1]) < at("home/next"), "then the next");
         }
 
         /// A blocking message on a stream that takes no more bytes is owed whole and its send
@@ -5349,6 +7378,1004 @@ mod tests {
                     "conduit {lane} leaves in the order it was sent: {order:?}"
                 );
             }
+        }
+
+        /// The frames of a stream's wire, each read by its length.
+        #[cfg(any(feature = "transport-keepalive", feature = "codec-close"))]
+        fn frames_of(wire: &[u8]) -> std::vec::Vec<&[u8]> {
+            let mut frames = std::vec::Vec::new();
+            let mut rest = wire;
+            while let Some((&head, after)) = rest.split_first_chunk::<2>() {
+                let len = usize::from(u16::from_le_bytes(head));
+                assert!(after.len() >= len, "a frame cut short: {wire:?}");
+                let (frame, next) = after.split_at(len);
+                frames.push(frame);
+                rest = next;
+            }
+            assert!(rest.is_empty(), "bytes past the last frame: {wire:?}");
+            frames
+        }
+
+        /// The session's transport messages `sent`, made while the stream has taken only part of
+        /// a data frame, wait behind that frame and leave whole once the stream takes the rest and
+        /// the drive offers what the conduits keep: the wire is the data frame, then one frame for
+        /// each message, of the transport message ids `mids` in that order. The CONTROL is the
+        /// wire before the stream takes more, the data frame's first bytes alone.
+        #[cfg(any(feature = "transport-keepalive", feature = "codec-close"))]
+        fn wait_behind_a_frame_taken_in_part(
+            sent: impl FnOnce(&SessionHandle<Stopped, Heap, Shared>),
+            mids: &[u8],
+        ) {
+            wait_behind_a_frame_taken_in_part_on(trying_link(), sent, mids);
+        }
+
+        /// [`wait_behind_a_frame_taken_in_part`] over `link`.
+        #[cfg(any(feature = "transport-keepalive", feature = "codec-close"))]
+        fn wait_behind_a_frame_taken_in_part_on(
+            link: crate::link_cells::CellRc<Heap>,
+            sent: impl FnOnce(&SessionHandle<Stopped, Heap, Shared>),
+            mids: &[u8],
+        ) {
+            let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+            let (actions, held) = established(link, &runtime);
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let link = unsafe { held.pump().reference() };
+            pipe(&link).takes.set(Some(3));
+            actions
+                .send_push_literal_qos("home/first", b"F", true, Priority::Data)
+                .expect("begun: the stream takes a part");
+            assert_eq!(
+                pipe(&link).writes.borrow().concat().len(),
+                3,
+                "CONTROL: the data frame's first bytes alone"
+            );
+            sent(&actions);
+            assert_eq!(
+                pipe(&link).writes.borrow().concat().len(),
+                3,
+                "nothing of a message cuts into the frame"
+            );
+            pipe(&link).takes.set(None);
+            crate::session_drive::SessionDatagramLink::service(&*link);
+            actions.offer_kept();
+            let wire = pipe(&link).writes.borrow().concat();
+            let frames = frames_of(&wire);
+            assert!(frames[0].windows(10).any(|bytes| bytes == b"home/first"));
+            let headers: std::vec::Vec<u8> = frames[1..]
+                .iter()
+                .filter_map(|frame| frame.first().map(|header| header & 0x1f))
+                .collect();
+            assert_eq!(headers, mids, "the data frame, then each message: {wire:?}");
+        }
+
+        /// A KeepAlive the session sends while its link has written only part of a data frame
+        /// is answered by that frame and not written: the wire is the data frame alone once the
+        /// stream takes the rest, as upstream's tracker is reset by the batch its tx task wrote.
+        /// Turned red by a link that writes a KeepAlive behind an owed frame.
+        #[cfg(feature = "transport-keepalive")]
+        #[test]
+        fn a_keep_alive_sent_while_a_frame_stands_in_part_is_answered_by_it() {
+            wait_behind_a_frame_taken_in_part(
+                |actions| {
+                    let _ = actions.send_keep_alive();
+                },
+                &[],
+            );
+        }
+
+        /// A Close the session sends while its link has written only part of a data frame is
+        /// not lost: it waits behind the frame and leaves once the stream takes the rest. Turned
+        /// red by a Close lost behind an owed frame.
+        #[cfg(feature = "codec-close")]
+        #[test]
+        fn a_close_sent_while_a_frame_stands_in_part_leaves_behind_it() {
+            wait_behind_a_frame_taken_in_part(
+                |actions| {
+                    actions
+                        .send_close_with_reason(wz_session_core::close_reason::CloseReason::Generic)
+                },
+                &[wz_session_core::wire_const::T_MID_CLOSE],
+            );
+        }
+
+        /// A Close sent behind a KeepAlive that a frame the stream took in part answers is not
+        /// lost: the Close is published behind the frame as the link's last write and leaves
+        /// behind it, with no KeepAlive between them. Turned red by a KeepAlive written behind the owed
+        /// frame, or a Close lost behind it.
+        #[cfg(all(feature = "transport-keepalive", feature = "codec-close"))]
+        #[test]
+        fn a_close_sent_behind_an_answered_keep_alive_leaves_behind_the_frame() {
+            wait_behind_a_frame_taken_in_part(
+                |actions| {
+                    let _ = actions.send_keep_alive();
+                    actions
+                        .send_close_with_reason(wz_session_core::close_reason::CloseReason::Generic)
+                },
+                &[wz_session_core::wire_const::T_MID_CLOSE],
+            );
+        }
+
+        /// A Close sent while its link's ring has no room for it, once the stream took what it would
+        /// of a data frame and the test holds the rest of the ring lent, is not written: a stream
+        /// that takes nothing is the unresponsive link upstream writes no Close on, and the peer
+        /// reads the stream's end. What the ring held before it still leaves, the data frame whole.
+        /// The CONTROL is a lend of the link before the Close, which finds no room. Turned red by a
+        /// Close kept anywhere but the ring (two bytes the link keeps apart), which leaves behind
+        /// the frame.
+        #[cfg(feature = "codec-close")]
+        #[test]
+        fn a_close_its_ring_has_no_room_for_is_not_written() {
+            use wz_session_core::link::BoxedLinkDriver;
+
+            let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+            let (actions, held) = established(trying_link_of(2), &runtime);
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let link = unsafe { held.pump().reference() };
+            pipe(&link).takes.set(Some(3));
+            actions
+                .send_push_literal_qos("home/first", b"F", true, Priority::Data)
+                .expect("begun: the stream takes a part");
+            let lent: std::vec::Vec<_> =
+                core::iter::from_fn(|| BoxedLinkDriver::tx_lend(&*link, 1, Priority::DEFAULT))
+                    .take(64)
+                    .collect();
+            assert!(
+                !lent.is_empty() && lent.len() < 64,
+                "CONTROL: the ring fills ({} lent)",
+                lent.len()
+            );
+            assert!(
+                BoxedLinkDriver::tx_lend(&*link, 1, Priority::DEFAULT).is_none(),
+                "CONTROL: no room left"
+            );
+            actions.send_close_with_reason(wz_session_core::close_reason::CloseReason::Generic);
+            for frame in &lent {
+                BoxedLinkDriver::tx_slot_abort(&*link, frame.grant.slot);
+            }
+            pipe(&link).takes.set(None);
+            crate::session_drive::SessionDatagramLink::service(&*link);
+            actions.offer_kept();
+            let wire = pipe(&link).writes.borrow().concat();
+            let frames = frames_of(&wire);
+            assert_eq!(frames.len(), 1, "the data frame alone: {wire:?}");
+            assert!(frames[0].windows(10).any(|bytes| bytes == b"home/first"));
+        }
+
+        /// A Close of a link taken down at once (`close_for_capacity`), sent behind a KeepAlive
+        /// that a data frame the stream took in part answers, is not lost: the link publishes its
+        /// two bytes behind the frame as its last write, and they leave once the stream takes the
+        /// rest. Turned red by a link that drops a Close behind an owed frame (`NoRoom`), or
+        /// writes the KeepAlive.
+        #[cfg(all(feature = "transport-keepalive", feature = "codec-close"))]
+        #[test]
+        fn a_close_at_once_behind_an_answered_keep_alive_is_the_links_last_write() {
+            wait_behind_a_frame_taken_in_part(
+                |actions| {
+                    let _ = actions.send_keep_alive();
+                    actions.close_for_capacity();
+                },
+                &[wz_session_core::wire_const::T_MID_CLOSE],
+            );
+        }
+
+        /// A Close leaves behind the data staged before it: a message of another conduit sent
+        /// behind a frame the stream took in part goes first, then the Close, as upstream's Close
+        /// waits in the Background queue behind what was queued before it. The CONTROL is the
+        /// wire before the stream takes more: the frame's first bytes alone. Turned red by a Close
+        /// written ahead of a frame published before it.
+        #[cfg(all(feature = "codec-close", feature = "transport-qos"))]
+        #[test]
+        fn a_close_leaves_behind_the_data_staged_before_it() {
+            let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+            let (actions, held) = owned(trying_link(), &runtime);
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let link = unsafe { held.pump().reference() };
+            assert!(
+                actions.set_qos_offer(true),
+                "the session carries a conduit for each priority"
+            );
+            actions.enter_established();
+            pipe(&link).takes.set(Some(3));
+            actions
+                .send_push_literal_qos("home/first", b"F", true, Priority::Data)
+                .expect("begun: the stream takes a part");
+            let mut push = wz_session_core::push_build::build_push_literal("home/second", b"S")
+                .expect("a literal Put encodes");
+            wz_session_core::declare_ext_qos::set_push_qos(
+                &mut push,
+                QosLevel::DEFAULT.with_congestion(CongestionControl::Block),
+            )
+            .expect("a message's extension chain takes its QoS");
+            actions
+                .send_network_message_qos(
+                    wz_session_core::network_message::NetworkMessage::Push(alloc::boxed::Box::new(
+                        push,
+                    )),
+                    true,
+                    false,
+                    Priority::DataHigh,
+                )
+                .expect("the message is handed over");
+            actions.send_close_with_reason(wz_session_core::close_reason::CloseReason::Generic);
+            assert_eq!(
+                pipe(&link).writes.borrow().concat().len(),
+                3,
+                "CONTROL: the frame's first bytes alone"
+            );
+            pipe(&link).takes.set(None);
+            crate::session_drive::SessionDatagramLink::service(&*link);
+            actions.offer_kept();
+            let wire = pipe(&link).writes.borrow().concat();
+            let frames = frames_of(&wire);
+            let last = frames.last().expect("frames");
+            assert_eq!(
+                last.first().map(|header| header & 0x1f),
+                Some(wz_session_core::wire_const::T_MID_CLOSE),
+                "the Close last: {wire:?}"
+            );
+            let second = wire
+                .windows(11)
+                .position(|bytes| bytes == b"home/second")
+                .expect("the kept message left");
+            assert!(
+                second < wire.len() - last.len(),
+                "the kept message before the Close: {wire:?}"
+            );
+        }
+
+        /// The wait an established session tells its link's close: its keep-alive interval
+        /// (`TxPipeline::close_wait_us`).
+        #[cfg(feature = "codec-close")]
+        fn close_wait_us(actions: &SessionHandle<Stopped, Heap, Shared>) -> u64 {
+            actions.keepalive_interval_ms() * 1_000
+        }
+
+        /// A link ended from outside the session machine (`SessionLinkActions::end_link`) while
+        /// its stream has taken part of a data frame writes the rest of the frame and the Close
+        /// behind it once the stream takes bytes again within the close's wait the established
+        /// session told it (its keep-alive interval), and only then ends the stream's sending
+        /// half, as upstream's link drains its pipeline before it goes. The CONTROL is the wire
+        /// before the close: the frame's first bytes alone. Turned red by a close that writes what
+        /// the stream takes without waiting and ends the stream (`StreamFlow::close_blocking`),
+        /// by a link not told the wait (`StreamFlow::shape_tx_queue`), or by a stream ended
+        /// before its last write, which a stream shut for writing refuses.
+        #[cfg(feature = "codec-close")]
+        #[test]
+        fn an_ended_link_writes_what_it_holds_and_its_close_before_its_stream_ends() {
+            let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+            let (actions, held) = established(trying_link(), &runtime);
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let link = unsafe { held.pump().reference() };
+            pipe(&link).takes.set(Some(3));
+            actions
+                .send_push_literal_qos("home/first", b"F", true, Priority::Data)
+                .expect("begun: the stream takes a part");
+            assert_eq!(
+                pipe(&link).writes.borrow().concat().len(),
+                3,
+                "CONTROL: the frame's first bytes alone"
+            );
+            pipe(&link).room_after_wait.set(Some(usize::MAX));
+            actions.end_link(wz_session_core::close_reason::CloseReason::Generic);
+            assert_eq!(
+                *pipe(&link).room_waits.borrow(),
+                [close_wait_us(&actions)],
+                "the close waited for the stream's room within its wait"
+            );
+            let wire = pipe(&link).writes.borrow().concat();
+            let frames = frames_of(&wire);
+            assert_eq!(frames.len(), 2, "the data frame and the Close: {wire:?}");
+            assert!(frames[0].windows(10).any(|bytes| bytes == b"home/first"));
+            assert_eq!(
+                frames[1].first().map(|header| header & 0x1f),
+                Some(wz_session_core::wire_const::T_MID_CLOSE),
+                "the Close last: {wire:?}"
+            );
+            assert!(pipe(&link).shut.get(), "the stream's sending half ended");
+        }
+
+        /// A link ended while its stream takes nothing more waits the close's whole wait for
+        /// room, once, and then ends the stream's sending half with what the stream did not take
+        /// unwritten: a peer that reads nothing holds the end one keep-alive interval. Turned red
+        /// by a close that waits past its wait, or not at all (`StreamFlow::close_turn`).
+        #[cfg(feature = "codec-close")]
+        #[test]
+        fn an_ended_link_whose_stream_takes_nothing_ends_after_its_close_wait() {
+            let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+            let (actions, held) = established(trying_link(), &runtime);
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let link = unsafe { held.pump().reference() };
+            pipe(&link).takes.set(Some(3));
+            actions
+                .send_push_literal_qos("home/first", b"F", true, Priority::Data)
+                .expect("begun: the stream takes a part");
+            actions.end_link(wz_session_core::close_reason::CloseReason::Generic);
+            assert_eq!(
+                *pipe(&link).room_waits.borrow(),
+                [close_wait_us(&actions)],
+                "one wait, the close's whole wait"
+            );
+            assert_eq!(
+                pipe(&link).writes.borrow().concat().len(),
+                3,
+                "nothing more written"
+            );
+            assert!(pipe(&link).shut.get(), "the stream's sending half ended");
+        }
+
+        /// A close whose stream takes a few bytes at each wait is given its whole wait again at
+        /// each take, so a peer that still reads, however slowly, reads everything and the Close:
+        /// the close's wait bounds a stream that takes nothing, not the drain. Each wait here
+        /// spends its whole bound, so the drain outlasts one wait many times over. Turned red by a
+        /// close that bounds the drain as a whole (one wait and the end), or by one that does not
+        /// give the wait again on a take (`StreamFlow::close_turn`).
+        #[cfg(feature = "codec-close")]
+        #[test]
+        fn a_close_whose_stream_keeps_taking_is_given_its_wait_again_at_each_take() {
+            let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+            let (actions, held) = established(trying_link(), &runtime);
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let link = unsafe { held.pump().reference() };
+            pipe(&link).takes.set(Some(3));
+            actions
+                .send_push_literal_qos("home/first", b"F", true, Priority::Data)
+                .expect("begun: the stream takes a part");
+            pipe(&link).trickle.set(Some(4));
+            actions.end_link(wz_session_core::close_reason::CloseReason::Generic);
+            let wait_us = close_wait_us(&actions);
+            let waits = pipe(&link).room_waits.borrow().clone();
+            assert!(waits.len() > 2, "a wait for each take: {waits:?}");
+            assert!(
+                waits.iter().all(|&waited| waited == wait_us),
+                "each wait the whole wait again: {waits:?}"
+            );
+            let wire = pipe(&link).writes.borrow().concat();
+            let frames = frames_of(&wire);
+            assert_eq!(frames.len(), 2, "the data frame and the Close: {wire:?}");
+            assert_eq!(
+                frames[1].first().map(|header| header & 0x1f),
+                Some(wz_session_core::wire_const::T_MID_CLOSE),
+                "the Close last: {wire:?}"
+            );
+            assert!(pipe(&link).shut.get(), "the stream's sending half ended");
+        }
+
+        /// A close's turns are taken on their closer's clock and wait for nothing: a stream that
+        /// takes nothing leaves the close owing, due one wait after its first turn, until a turn
+        /// at that due ends the stream's sending half; the end that follows (`end_link`) tells
+        /// the peer nothing again and waits for nothing. Turned red by a turn that waits, by a due
+        /// moved by a turn the stream took nothing in, or by an end that closes an ended link again
+        /// (`StreamFlow::close_blocking`).
+        #[cfg(feature = "codec-close")]
+        #[test]
+        fn a_close_turned_to_its_end_is_not_closed_again() {
+            use crate::session_drive::{CloseTurn, SessionDatagramLink};
+            let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+            let (actions, held) = established(trying_link(), &runtime);
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let link = unsafe { held.pump().reference() };
+            pipe(&link).takes.set(Some(0));
+            actions.tell_link_end(wz_session_core::close_reason::CloseReason::Generic);
+            let due_us = 5 + close_wait_us(&actions);
+            assert_eq!(link.close_turn(5), CloseTurn::Owes { due_us });
+            assert_eq!(link.close_turn(due_us - 1), CloseTurn::Owes { due_us });
+            assert!(!pipe(&link).shut.get(), "CONTROL: owing, the stream stands");
+            assert_eq!(link.close_turn(due_us), CloseTurn::Ended);
+            assert!(
+                pipe(&link).shut.get(),
+                "the stream's sending half ended at the due"
+            );
+            assert_eq!(link.close_turn(due_us + 1), CloseTurn::Ended);
+            pipe(&link).takes.set(None);
+            actions.end_link(wz_session_core::close_reason::CloseReason::Generic);
+            assert!(
+                pipe(&link).room_waits.borrow().is_empty(),
+                "no turn waited, nor the end"
+            );
+            assert!(
+                pipe(&link).writes.borrow().is_empty(),
+                "nothing written past the end"
+            );
+        }
+
+        /// A close whose stream took everything, the Close last, ends the stream's sending half at
+        /// once and then owes until the stream says its peer has every byte: the link is not let
+        /// go of, and its connection closed, while the peer may still be without the last of it.
+        /// The turns that wait for the delivery keep the due the last take set, and the sending
+        /// half ends once. The CONTROL is the turn that wrote all, which owes. Turned red by a
+        /// close that ends at its last write whatever the peer has (`StreamFlow::close_turn`),
+        /// by one that asks before the sending half ended (the pipe asserts it), or by a shutdown
+        /// made at each turn.
+        #[cfg(feature = "codec-close")]
+        #[test]
+        fn a_close_written_whole_owes_until_its_peer_has_every_byte() {
+            use crate::session_drive::{CloseTurn, SessionDatagramLink};
+            let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+            let (actions, held) = established(trying_link(), &runtime);
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let link = unsafe { held.pump().reference() };
+            pipe(&link).undelivered.set(2);
+            actions.tell_link_end(wz_session_core::close_reason::CloseReason::Generic);
+            let due_us = 5 + close_wait_us(&actions);
+            assert_eq!(
+                link.close_turn(5),
+                CloseTurn::Owes { due_us },
+                "CONTROL: written whole, not delivered"
+            );
+            let wire = pipe(&link).writes.borrow().concat();
+            assert_eq!(
+                frames_of(&wire)
+                    .last()
+                    .and_then(|frame| frame.first())
+                    .map(|header| header & 0x1f),
+                Some(wz_session_core::wire_const::T_MID_CLOSE),
+                "the Close written: {wire:?}"
+            );
+            assert!(pipe(&link).shut.get(), "the sending half ended behind it");
+            assert_eq!(link.close_turn(6), CloseTurn::Owes { due_us });
+            assert_eq!(link.close_turn(7), CloseTurn::Ended);
+            assert_eq!(*pipe(&link).delivery_asks.borrow(), [false, false, true]);
+            assert_eq!(
+                pipe(&link).shutdowns.get(),
+                1,
+                "the sending half ended once"
+            );
+            assert_eq!(link.close_turn(8), CloseTurn::Ended);
+            assert_eq!(
+                pipe(&link).delivery_asks.borrow().len(),
+                3,
+                "nothing asked past the end"
+            );
+        }
+
+        /// A close whose peer never says it has every byte gives up at the due its last take set,
+        /// as a stream that takes nothing does, its sending half ended once. Turned red by a close
+        /// that waits for the delivery past the close's wait (`StreamFlow::close_turn`).
+        #[cfg(feature = "codec-close")]
+        #[test]
+        fn a_close_whose_peer_never_has_every_byte_ends_at_its_due() {
+            use crate::session_drive::{CloseTurn, SessionDatagramLink};
+            let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+            let (actions, held) = established(trying_link(), &runtime);
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let link = unsafe { held.pump().reference() };
+            pipe(&link).undelivered.set(u32::MAX);
+            actions.tell_link_end(wz_session_core::close_reason::CloseReason::Generic);
+            let due_us = 5 + close_wait_us(&actions);
+            assert_eq!(link.close_turn(5), CloseTurn::Owes { due_us });
+            assert_eq!(link.close_turn(due_us - 1), CloseTurn::Owes { due_us });
+            assert_eq!(link.close_turn(due_us), CloseTurn::Ended);
+            assert_eq!(
+                pipe(&link).shutdowns.get(),
+                1,
+                "the sending half ended once"
+            );
+        }
+
+        /// A lean message sent while the stream owes the rest of an earlier one, behind a
+        /// KeepAlive that owed message answers, is not lost: it is published behind the earlier
+        /// one and leaves once the stream takes the rest, no KeepAlive written. The CONTROL is the
+        /// wire before the stream takes more, which holds neither message whole. Turned red by a
+        /// lean message lost behind the owed one, or a KeepAlive written behind it.
+        #[cfg(all(feature = "transport-lowlatency", feature = "transport-keepalive"))]
+        #[test]
+        fn a_lean_message_behind_an_answered_keep_alive_is_not_lost() {
+            let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+            let (actions, held) = owned(trying_link(), &runtime);
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let link = unsafe { held.pump().reference() };
+            assert!(actions.set_lowlatency_offer(true), "a lean session");
+            actions.enter_established();
+            pipe(&link).takes.set(Some(3));
+            actions
+                .send_push_literal_qos("home/first", b"F", true, Priority::Data)
+                .expect("begun: the stream takes a part");
+            let _ = actions.send_keep_alive();
+            let mut push = wz_session_core::push_build::build_push_literal("home/second", b"S")
+                .expect("a literal Put encodes");
+            wz_session_core::declare_ext_qos::set_push_qos(
+                &mut push,
+                QosLevel::DEFAULT.with_congestion(CongestionControl::Block),
+            )
+            .expect("a message's extension chain takes its QoS");
+            actions
+                .send_network_message_qos(
+                    wz_session_core::network_message::NetworkMessage::Push(alloc::boxed::Box::new(
+                        push,
+                    )),
+                    true,
+                    false,
+                    Priority::Data,
+                )
+                .expect("the message is handed over");
+            let has =
+                |wire: &[u8], what: &[u8]| wire.windows(what.len()).any(|bytes| bytes == what);
+            let control = pipe(&link).writes.borrow().concat();
+            assert!(!has(&control, b"home/first"), "CONTROL: {control:?}");
+            assert!(!has(&control, b"home/second"), "CONTROL: {control:?}");
+            pipe(&link).takes.set(None);
+            crate::session_drive::SessionDatagramLink::service(&*link);
+            actions.offer_kept();
+            let wire = pipe(&link).writes.borrow().concat();
+            let frames = frames_of(&wire);
+            let first = frames
+                .iter()
+                .position(|frame| has(&frame[..], b"home/first"))
+                .expect("the earlier message left");
+            let second = frames
+                .iter()
+                .position(|frame| has(&frame[..], b"home/second"))
+                .expect("the kept message left");
+            assert!(first < second, "behind the earlier message: {wire:?}");
+            assert!(
+                !frames.iter().any(|frame| {
+                    frame.first().map(|header| header & 0x1f)
+                        == Some(wz_session_core::wire_const::T_MID_KEEP_ALIVE)
+                }),
+                "no KeepAlive written: {wire:?}"
+            );
+        }
+
+        /// A session over `link`, established with a conduit for each priority, whose stream took
+        /// the first bytes of a data frame and no more since: a blocking message for each key of
+        /// `window` in the Data conduit's open window, and behind the owed frame an express one
+        /// of the more urgent DataHigh conduit (`home/express`), which leaves its own window and
+        /// none other and waits in the link.
+        #[cfg(all(
+            feature = "transport-batching",
+            feature = "transport-qos",
+            feature = "transport-keepalive"
+        ))]
+        fn window_behind_a_waiting_frame(
+            actions: &SessionHandle<Stopped, Heap, Shared>,
+            link: &Heap,
+            window: &[&str],
+        ) {
+            assert!(
+                actions.set_qos_offer(true),
+                "the session carries a conduit for each priority"
+            );
+            actions.enter_established();
+            pipe(link).takes.set(Some(3));
+            actions
+                .send_push_literal_qos("home/first", b"F", true, Priority::Data)
+                .expect("begun: the stream takes a part");
+            actions.batch_start().expect("a window opens");
+            let blocking = |key: &str, express: bool, priority: Priority| {
+                let mut push = wz_session_core::push_build::build_push_literal(key, b"B")
+                    .expect("a literal Put encodes");
+                wz_session_core::declare_ext_qos::set_push_qos(
+                    &mut push,
+                    QosLevel::DEFAULT.with_congestion(CongestionControl::Block),
+                )
+                .expect("a message's extension chain takes its QoS");
+                actions
+                    .send_network_message_qos(
+                        wz_session_core::network_message::NetworkMessage::Push(
+                            alloc::boxed::Box::new(push),
+                        ),
+                        true,
+                        express,
+                        priority,
+                    )
+                    .expect("the message is handed over");
+            };
+            for key in window {
+                blocking(key, false, Priority::Data);
+            }
+            blocking("home/express", true, Priority::DataHigh);
+        }
+
+        /// A window's batch flushed while the stream owes the rest of a frame and another frame
+        /// waits behind it is not lost: the batch is published in the link's ring behind what is
+        /// before it, and leaves behind the frame that waited. The CONTROL is the wire before the flush, which holds none of
+        /// the window's message. Turned red by a link that answers the flushed batch with no room
+        /// (`NoRoom`) and drops it.
+        #[cfg(all(
+            feature = "transport-batching",
+            feature = "transport-qos",
+            feature = "transport-keepalive"
+        ))]
+        #[test]
+        fn a_window_flushed_behind_a_waiting_frame_waits_for_the_stream() {
+            let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+            let (actions, held) = owned(trying_link(), &runtime);
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let link = unsafe { held.pump().reference() };
+            window_behind_a_waiting_frame(&actions, &link, &["home/second"]);
+            let has =
+                |wire: &[u8], what: &[u8]| wire.windows(what.len()).any(|bytes| bytes == what);
+            let control = pipe(&link).writes.borrow().concat();
+            assert!(
+                !has(&control, b"home/second"),
+                "CONTROL: in the window, {control:?}"
+            );
+            actions.batch_flush().expect("the window is flushed");
+            pipe(&link).takes.set(None);
+            crate::session_drive::SessionDatagramLink::service(&*link);
+            let wire = pipe(&link).writes.borrow().concat();
+            let frames = frames_of(&wire);
+            let at = |key: &[u8]| frames.iter().position(|frame| has(&frame[..], key));
+            let second = at(b"home/second").expect("the window's message left");
+            let express = at(b"home/express").expect("the express message left");
+            assert!(express < second, "behind the frame that waited: {wire:?}");
+            assert!(!actions.take_congestion_close(), "nothing closes");
+        }
+
+        /// Two sessions on one thread, each over a stream its peer does not read while the other
+        /// runs, so that neither reads what the other writes: each flushes a window behind a frame
+        /// that waits, one after the other, and neither waits: each flush returns at once with its
+        /// window published in its link's ring, nothing of it written, the stream asked for no
+        /// wait, and the link standing. Turned red by a flush that waits for the stream, which on
+        /// one thread waits out the other end's whole lease and ends its link.
+        #[cfg(all(
+            feature = "transport-batching",
+            feature = "transport-qos",
+            feature = "transport-keepalive"
+        ))]
+        #[test]
+        fn two_ends_that_read_each_other_not_flush_without_waiting() {
+            let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+            let ends = [
+                owned(trying_link(), &runtime),
+                owned(trying_link(), &runtime),
+            ];
+            let window = ["home/w0", "home/w1", "home/w2", "home/w3"];
+            for (actions, held) in &ends {
+                // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+                let link = unsafe { held.pump().reference() };
+                window_behind_a_waiting_frame(actions, &link, &window);
+            }
+            for (actions, held) in &ends {
+                // SAFETY: as above.
+                let link = unsafe { held.pump().reference() };
+                actions.batch_flush().expect("the flush returns");
+                let LinkBody::Stream(flow) = &*link else {
+                    panic!("the test's link is made over a stream");
+                };
+                assert_eq!(flow.lost(), None, "the link stands");
+                assert!(
+                    pipe(&link)
+                        .room_waits
+                        .borrow()
+                        .iter()
+                        .all(|&wait| wait == 0),
+                    "nothing waited for the stream: {:?}",
+                    pipe(&link).room_waits.borrow()
+                );
+                let wire = pipe(&link).writes.borrow().concat();
+                assert!(
+                    !wire.windows(7).any(|bytes| bytes == b"home/w0"),
+                    "nothing of the window reached the stream: {wire:?}"
+                );
+                assert!(!actions.take_congestion_close(), "nothing closes");
+            }
+        }
+
+        /// A blocking message of another conduit sent while the stream still owes a frame is
+        /// published in the link's ring behind it, not begun: once the stream takes the owed frame,
+        /// the link's own step writes the message whole behind it, the drive's offer of what the
+        /// conduits keep adds nothing, and nothing closes. Turned red by a link that begins a frame
+        /// behind one it owes, or one that refuses the message for the place to keep.
+        #[cfg(feature = "transport-qos")]
+        #[test]
+        fn a_message_of_another_conduit_waits_whole_behind_an_owed_frame() {
+            let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+            let (actions, held) = owned(link(), &runtime);
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let link = unsafe { held.pump().reference() };
+            assert!(
+                actions.set_qos_offer(true),
+                "the session carries a conduit for each priority"
+            );
+            actions.enter_established();
+            pipe(&link).full.set(true);
+            actions
+                .send_push_literal_qos("home/first", b"F", true, Priority::Data)
+                .expect("owed whole: the stream takes nothing");
+            let mut push = wz_session_core::push_build::build_push_literal("home/second", b"S")
+                .expect("a literal Put encodes");
+            wz_session_core::declare_ext_qos::set_push_qos(
+                &mut push,
+                QosLevel::DEFAULT.with_congestion(CongestionControl::Block),
+            )
+            .expect("a message's extension chain takes its QoS");
+            actions
+                .send_network_message_qos(
+                    wz_session_core::network_message::NetworkMessage::Push(alloc::boxed::Box::new(
+                        push,
+                    )),
+                    true,
+                    false,
+                    Priority::DataHigh,
+                )
+                .expect("the message is handed over");
+            assert!(
+                pipe(&link).writes.borrow().is_empty(),
+                "nothing reached the stream"
+            );
+            pipe(&link).full.set(false);
+            crate::session_drive::SessionDatagramLink::service(&*link);
+            let has = |write: &[u8], key: &[u8]| write.windows(key.len()).any(|bytes| bytes == key);
+            assert_eq!(
+                pipe(&link).writes.borrow().len(),
+                2,
+                "the owed frame, then the message"
+            );
+            assert!(has(&pipe(&link).writes.borrow()[0], b"home/first"));
+            actions.offer_kept();
+            let writes = pipe(&link).writes.borrow();
+            assert_eq!(writes.len(), 2, "the message, once");
+            assert!(
+                has(&writes[1], b"home/second") && !has(&writes[1], b"home/first"),
+                "whole, in a frame of its own, behind the owed one"
+            );
+            assert!(!actions.take_congestion_close(), "nothing closes");
+        }
+    }
+
+    /// A session's own senders pacing its link's window (`SessionLinkActions::pace_link_window`),
+    /// on a clock the test moves: a put made while the link was written within the quiet floor,
+    /// or past it with nothing heard, joins the open batch and wakes the flusher once, and the
+    /// batch leaves by the flush the wake owes, by the next put past the batching time limit, or
+    /// by the window's end. Each case is measured
+    /// against the same session's puts before it paced the window, each a write of its own.
+    #[cfg(all(
+        feature = "switchboard",
+        feature = "held-sessions",
+        feature = "paced-window",
+        target_has_atomic = "ptr",
+        not(feature = "session-slot")
+    ))]
+    mod paced_window {
+        extern crate std;
+
+        use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use std::vec::Vec;
+
+        use wz_session_core::link::SENDER_QUIET_FLOOR_US;
+        use wz_session_core::session_init_params::{SessionInitParams, TxQueueConf};
+        use wz_session_core::signing_key::SigningKey;
+
+        use super::Pipe;
+        use crate::ip_link::{owned_link, OwnedLink};
+        use crate::link_body::LinkBody;
+        use crate::link_cells::OneTask;
+        use crate::link_storage::TxRegion;
+        use crate::owned_session::{owned_actions, OwnedLinkParts};
+        use crate::session_runtime::SessionHandle;
+        use crate::stream_link::{StreamFlow, STREAM_RX_CAPACITY};
+        use crate::sync::Shared;
+        use crate::time::{ClockSource, CoopTime};
+        use crate::CoopRuntime;
+
+        /// Where each test's clock starts, in microseconds.
+        const START_US: u64 = 1_000_000;
+
+        /// The puts of a burst, more than one so the batch the window holds is told apart from a
+        /// write of one.
+        const BURST: u8 = 5;
+
+        /// A clock the test moves, each test's own.
+        #[derive(Clone, Copy)]
+        struct Hand(&'static AtomicU64);
+
+        impl ClockSource for Hand {
+            fn now_us(&self) -> u64 {
+                self.0.load(Ordering::SeqCst)
+            }
+        }
+
+        impl Hand {
+            fn advance_us(self, us: u64) {
+                self.0.fetch_add(us, Ordering::SeqCst);
+            }
+        }
+
+        type Heap = LinkBody<Pipe>;
+
+        /// What the test's pipe under `link`, made as a stream, recorded.
+        fn pipe(link: &Heap) -> &super::PipeState {
+            match link {
+                LinkBody::Stream(flow) => flow.pipe(),
+                _ => panic!("the test's link is made over a stream"),
+            }
+        }
+
+        /// How many writes reached the stream.
+        fn writes(link: &Heap) -> usize {
+            pipe(link).writes.borrow().len()
+        }
+
+        /// Whether the write `at` carries `payload`.
+        fn carries(link: &Heap, at: usize, payload: &[u8]) -> bool {
+            pipe(link).writes.borrow()[at]
+                .windows(payload.len())
+                .any(|bytes| bytes == payload)
+        }
+
+        /// The payload of the `n`th put, which no other put and no header byte repeats.
+        fn payload(n: u8) -> Vec<u8> {
+            std::vec![0xE0 | n; 4]
+        }
+
+        /// A session whose queue batches (`TxQueueConf::batching`), as the window the senders
+        /// pace needs.
+        fn params() -> SessionInitParams {
+            SessionInitParams {
+                whatami: wz_session_core::WhatAmI::Peer,
+                zid: [0x0A, 0x0B, 0x0C, 0x0D].into(),
+                seq_num_res: wz_session_core::policy::SnResolution::Bits32,
+                req_id_res: 2,
+                batch_size: 1024,
+                lease_ms: 10_000,
+                keep_alive: wz_session_core::session_init_params::KeepAliveConf::PICO,
+                initial_sn: 0,
+                cookie: wz_session_core::session_init_params::cookie_bytes([0u8; 16]),
+                tx_queue: TxQueueConf {
+                    batching: true,
+                    ..TxQueueConf::of_snapshot(
+                        &wz_session_core::policy::SessionPolicy::defaults(),
+                        &wz_session_core::limits::SessionLimits::BUILD,
+                    )
+                },
+                link_rx: wz_session_core::session_init_params::LinkRxConf::default(),
+                policy: wz_session_core::policy::SessionPolicy::defaults(),
+                limits: wz_session_core::limits::SessionLimits::BUILD,
+                cookie_signing_key: SigningKey::new(std::vec![7u8; 32])
+                    .expect(">=32-byte key")
+                    .into(),
+                region: None,
+                key_gate: wz_session_core::session_init_params::OutboundKeyGate::Canon,
+            }
+        }
+
+        /// The session's parts and its handle on its actions, the handle declared first so it
+        /// goes first.
+        type Owned = (
+            SessionHandle<Hand, Heap, Shared>,
+            OwnedLinkParts<Hand, Heap, Shared, OwnedLink<Heap, OneTask>>,
+        );
+
+        /// An established session over a stream that takes every byte, on `runtime`'s clock.
+        fn established(runtime: &CoopRuntime<Hand>) -> Owned {
+            let link = crate::link_cells::CellRc::try_boxed(Heap::from(StreamFlow::with_buffers(
+                Pipe::<false>::default(),
+                STREAM_RX_CAPACITY,
+                TxRegion::heap(4, 2048),
+            )))
+            .expect("the heap has room");
+            let Ok(opened) = owned_link(link) else {
+                panic!("a link made just now has one handle");
+            };
+            let (_key, parts) =
+                owned_actions::<Hand, Heap, Shared, _>(opened, params(), CoopTime::new(runtime))
+                    .expect("the heap has room");
+            let actions = parts.actions().clone();
+            actions.enter_established();
+            (actions, parts)
+        }
+
+        /// A wake that counts its calls in `woken`.
+        fn counting(woken: &Arc<AtomicUsize>) -> Arc<dyn Fn() + Send + Sync> {
+            let woken = Arc::clone(woken);
+            Arc::new(move || {
+                woken.fetch_add(1, Ordering::SeqCst);
+            })
+        }
+
+        /// Put the payloads of `puts` on the session, one put each.
+        fn put(actions: &SessionHandle<Hand, Heap, Shared>, puts: core::ops::Range<u8>) {
+            for n in puts {
+                actions
+                    .send_push_literal("home/paced", &payload(n), true)
+                    .expect("a stream that takes bytes is written");
+            }
+        }
+
+        /// A burst at one instant leaves in two writes where the window is paced: the first put
+        /// at once, the link quiet, and the rest together by the one flush their wake owes, which
+        /// is rung once. The same session's burst before it paced the window is a write a put.
+        /// Turned red by a paced put that writes the link it found written within the floor
+        /// (`TxConduits::paced_may_write`), a burst that rings the wake for each put
+        /// (`TxConduits::owe_paced`), or a flush that writes nothing owed.
+        #[test]
+        fn a_burst_in_a_paced_window_leaves_in_two_writes() {
+            static NOW: AtomicU64 = AtomicU64::new(START_US);
+            let runtime = CoopRuntime::try_new(Hand(&NOW)).expect("the heap has room");
+            let (actions, held) = established(&runtime);
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let link = unsafe { held.pump().reference() };
+            put(&actions, 0..BURST);
+            assert_eq!(
+                writes(&link),
+                usize::from(BURST),
+                "CONTROL: a window nobody paces writes each put"
+            );
+
+            let woken = Arc::new(AtomicUsize::new(0));
+            actions.pace_link_window(counting(&woken));
+            let before = writes(&link);
+            put(&actions, BURST..2 * BURST);
+            assert_eq!(writes(&link) - before, 1, "the first put leaves at once");
+            assert!(carries(&link, before, &payload(BURST)));
+            assert_eq!(woken.load(Ordering::SeqCst), 1, "the burst rings once");
+
+            assert!(actions.flush_paced(), "the burst's rest was owed");
+            assert_eq!(writes(&link) - before, 2, "the rest leave in one write");
+            for n in BURST + 1..2 * BURST {
+                assert!(carries(&link, before + 1, &payload(n)), "put {n} in it");
+            }
+            assert!(!actions.flush_paced(), "nothing is owed after it");
+            assert_eq!(writes(&link) - before, 2);
+            assert_eq!(woken.load(Ordering::SeqCst), 1);
+        }
+
+        /// A put of a one-way stream made once the batching time limit has passed since the link's
+        /// last write writes what the window held with it; one at the quiet floor, and one a
+        /// microsecond short of the limit, are held, the link having heard nothing. Turned red by a
+        /// sender that writes at the floor alone, or a limit read as passed only past it.
+        #[test]
+        fn a_put_past_the_batching_time_limit_writes_what_the_window_held() {
+            static NOW: AtomicU64 = AtomicU64::new(START_US);
+            let clock = Hand(&NOW);
+            let runtime = CoopRuntime::try_new(clock).expect("the heap has room");
+            let (actions, held) = established(&runtime);
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let link = unsafe { held.pump().reference() };
+            let woken = Arc::new(AtomicUsize::new(0));
+            actions.pace_link_window(counting(&woken));
+
+            let limit_us = params().tx_queue.batching_time_limit_us;
+            assert!(
+                limit_us > SENDER_QUIET_FLOOR_US,
+                "CONTROL: the limit lies past the floor"
+            );
+            put(&actions, 0..1);
+            assert_eq!(writes(&link), 1, "a lone put leaves at once");
+            clock.advance_us(SENDER_QUIET_FLOOR_US);
+            put(&actions, 1..2);
+            assert_eq!(writes(&link), 1, "at the floor, a stream's put is held");
+            assert_eq!(woken.load(Ordering::SeqCst), 1);
+            clock.advance_us(limit_us - SENDER_QUIET_FLOOR_US - 1);
+            put(&actions, 2..3);
+            assert_eq!(writes(&link), 1, "short of the limit, the put is held");
+            clock.advance_us(1);
+            put(&actions, 3..4);
+            assert_eq!(writes(&link), 2, "at the limit, the put writes the window");
+            for n in 1..4 {
+                assert!(carries(&link, 1, &payload(n)), "with put {n} it held");
+            }
+            assert!(!actions.flush_paced(), "the put's write left nothing owed");
+            assert_eq!(writes(&link), 2);
+        }
+
+        /// The window's end writes what it holds, and every put after it is a write of its own,
+        /// the clock standing still. Turned red by an end that leaves the held batch in the
+        /// window, or one that leaves the window open.
+        #[test]
+        fn the_paced_window_s_end_writes_what_it_holds() {
+            static NOW: AtomicU64 = AtomicU64::new(START_US);
+            let runtime = CoopRuntime::try_new(Hand(&NOW)).expect("the heap has room");
+            let (actions, held) = established(&runtime);
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let link = unsafe { held.pump().reference() };
+            let woken = Arc::new(AtomicUsize::new(0));
+            actions.pace_link_window(counting(&woken));
+            put(&actions, 0..2);
+            assert_eq!(writes(&link), 1, "the second put is held");
+
+            actions.end_paced_window();
+            assert_eq!(writes(&link), 2, "the end writes it");
+            assert!(carries(&link, 1, &payload(1)));
+            put(&actions, 2..2 + BURST);
+            assert_eq!(
+                writes(&link),
+                2 + usize::from(BURST),
+                "a write a put once the window is closed"
+            );
+            assert_eq!(woken.load(Ordering::SeqCst), 1, "and nothing more rings");
         }
     }
 }

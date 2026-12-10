@@ -431,7 +431,12 @@ derived from the declaration and never chosen by hand:
      read wz's cooperative client 1.77 percent apart on two hosts on 2026-11-21 while zenoh-pico
      read alike, so the ratio does not cancel what a host does to wz's own build. It narrows when
      every host builds in the image the tree declares. A failure names both toolchains; a row is
-     filled from the hosts that grade it. A reading under the
+     filled from the hosts that grade it. The tolerance is no spread between compilers: a compiler
+     builds zenoh-pico, the denominator (MSVC 19.44 to 19.52 moved it 2.1 percent on x64), so a
+     lane that declares its toolchain (the Windows lane's MSVC toolset, the version its compiler
+     states and CMake, `pico_windows_package.py` `MSVC_TOOLSET`, `MSVC_COMPILER`) holds its rows to
+     that toolchain in `--check`, refuses a reading of another, and a move of the pin reads the
+     rows again in the change that moves it. A reading under the
      ratchet by more than the tolerance passes and prints the tighter row, which the round commits:
      every gain is kept. A ratchet case that reads WIN fails until its row is locked (the gate
      prints the locked row), so a case that reaches WIN is held there from that commit on.
@@ -439,7 +444,7 @@ derived from the declaration and never chosen by hand:
      item, paid largest ratio first, each paid in its own round with the ratio read again in that
      round and the row tightened by the reading. A row without a registered item fails. The loop
      ends when every row held to WIN is locked. What the host libraries carry that zenoh-pico does not, plane by plane, and the
-     order the planes are paid in: `docs/host-size-debt.md`.
+     order the planes are paid in: `docs/size/readings/host-size-debt.md`.
   6. **The byte budget stays.** A case's text budget in the gate still holds its own size, with
      its reason, as before. The ceiling adds the reference to it; it does not replace it.
   7. **Unfilled rows do not land.** A row whose `ratio_at_most` is null fails `--check` with the
@@ -517,12 +522,13 @@ derived from the declaration and never chosen by hand:
      held to one of three targets, which the lane that grades it declares and the row states
      (`target`); a row that states another than its lane declares fails, so no case leaves the
      win target by an edit of its row (`scripts/lib/pico_host_ceiling.py`):
-     - **win** (no `target` key): every case of Layer C1cs but `pico-default`, and the
+     - **win** (no `target` key): every case of Layer C1cs but `pico-peer-all`, the crate's
+       default (`pico-default`, zenoh-pico's own default build) among them, and the
        like-for-like library of each width. Rules 2 to 5: locked at WIN, or a ratchet under the
        open-debt item of the case.
-     - **ratchet** (`pico-release-windows-x64`, `pico-release-windows-x86`, `pico-default`, and
+     - **ratchet** (`pico-release-windows-x64`, `pico-release-windows-x86`, `pico-peer-all`, and
        `pico-api-windows-<width>-with-<behaviour>`): the release DLL whole (rule 8), the Linux
-       library of the crate's default, which carries every extension door and is no zenoh-pico
+       library with every extension on (`host-peer-all`), which is no zenoh-pico
        bundle, so that holding it to WIN would contradict the target's own definition, and each of
        wz's own behaviours over the like-for-like library (rule 9), which does work zenoh-pico does
        not; such a row's reading states no `door_bytes`, and the judge prints what it adds. No win target, no debt and no condition of a release: the row
@@ -561,6 +567,18 @@ derived from the declaration and never chosen by hand:
      transport, the program's handlers to language support, and `os::*` and the platform to driver. A case's
      total does not move; the area rows these rules touch are read again once, in the commit that
      moves the rules, and that re-reading is this ruling, not a ratchet loosened.
+  11. **A lock is held by the compiler that judges it (the coordinator under the owner's
+     delegation of 2026-12-05, ruled 2026-12-07).** A locked row, at WIN or at a door's budget,
+     holds bytes, and the C compiler moves them: rows locked from readings of one MSVC version on
+     the owner's Windows host were judged by another version on the hosted job and read a few
+     bytes apart. So the compiler is part of what a lock states: the first part of its reading's
+     `toolchain`, the compiler's own version line, which both lanes write first. A locked row
+     graded by a reading of another compiler fails, naming both, and prints the row that reading
+     sets (locked again at WIN, or at the same budget); a row is locked only from a reading of the
+     compiler that judges it, the hosted run's. A lock that the other compiler's reading does not
+     hold (a LOSS or a TIE, a door over its budget) fails as it would, naming both compilers, and
+     prints no row: no row move clears a lock (rules 3 and 10). A ratchet is not refused for its
+     compiler, since its tolerance is the spread between hosts (rule 4).
 - **D10. The host performance matrix of the pico ABI is a ratchet and a debt loop (owner,
   2026-11-21).** wz is to be faster than zenoh-pico and than a deployment's own build of a
   library of the pico API, and gates hold it, not a reading taken now and then. The matrix is
@@ -582,7 +600,7 @@ derived from the declaration and never chosen by hand:
      so, and fails once the reference measures it again.
   5. **The population.** A cell with no row fails, and a null row fails with the row the run
      writes, so no cell joins the matrix unjudged. The committed table's rows are exactly the
-     default matrix's, held in Layer C0 with the gate's selftest.
+     default matrix's, held in Layer C0hb with the gate's selftest.
   6. **Two pairs, one mechanism.** W over P is committed (`deploy/pico_perf_ceiling.json`). W
      over X, the external library, is measured when the environment names that library, and
      judged against a table the environment names outside the repository, because its figures
@@ -659,13 +677,13 @@ derived from the declaration and never chosen by hand:
      bootstrap interval over at least three repetitions, D1's verdict, and `perf_matrix.py`'s judge: a
      null row is NOT-MEASURED until a run measures it and then fails with the row to write, a WIN locks, a
      ratchet only tightens, a repetition wz lost fails. A size is exact. A completeness row is a shortfall
-     held toward 0, and its figure is read from the tree, so Layer C0 holds a filled one on every run.
+     held toward 0, and its figure is read from the tree, so Layer C0hb holds a filled one on every run.
   4. **Every cell starts null, and every row that is not locked names its debt** (D5): an id of the
      store's inventory, or `debt-TBD` until one is filed, which a filled row may not keep. A cell with no
      harness yet (the thousand keys, queries, churn, the plugins) is NOT-MEASURED in every run and listed
      as a debt; it is never a pass, so a full run exits 3 until each has its harness.
   5. **Where it runs.** The measuring run on a quiet host chosen at that moment (`bx --explain-choice`),
-     never on a hosted runner, for D10's reason; the selftest and the table in Layer C0.
+     never on a hosted runner, for D10's reason; the selftest and the table in Layer C0hb.
 
 ## 5. Steps
 
@@ -776,9 +794,10 @@ eight programs calls it. The programs are `z_put`, `z_sub`, `z_get`, `z_queryabl
 `z_sub_thr`, `z_ping` and `z_pong` in every family.
 
 **A boot** is one image running each workload once, every program started afresh, peer mode over TCP
-loopback with the client side (`z_ping`, `z_pub_thr`, `z_put`, `z_get`) pinned to CPUs 4-7 and the
-server side to 8-11 (two physical cores a side on the bench host: zenoh-c and zenoh run several threads
-a process); zenoh-c's and zenoh's sessions are given `--no-multicast-scouting`, so a session meets only
+loopback with the client side (`z_ping`, `z_pub_thr`, `z_put`, `z_get`) and the server side pinned by the
+one rule of `scripts/host-bench/cpu_layout.py` (plan `pair`: two physical cores a side where the host
+has them, since zenoh-c and zenoh run several threads a process; boots before the layout record ran on
+CPUs 4-7 and 8-11 unless told others), every boot recording its layout; zenoh-c's and zenoh's sessions are given `--no-multicast-scouting`, so a session meets only
 the other side.
 
 **The cells**, each a figure per boot except size:
@@ -893,7 +912,22 @@ stops holding.
 | pico | how long a `reth/` endpoint may be | no cap: the endpoint is read into strings and a map of its config the allocator grows (`vendor/zenoh-pico/src/link/endpoint.c` @ `z_result_t _z_endpoint_from_string(_z_endpoint_t *ep, const _z_string_t *str) {`, `vendor/zenoh-pico/src/transport/raweth/link.c` @ `z_result_t _z_raweth_config_from_strn(_z_str_intmap_t *strint, const char *s, size_t n) {`) | refused past `MAX_RAWETH_ENDPOINT_LEN` (160 bytes by default, a limit of the configuration) by the one reader of a group endpoint on both engines (`parse_reth_locator` in `crates/wz-session-core/src/raweth_link.rs`), which holds the interface, the mapping and the whitelist in rows sized from that bound: no value that fits the endpoint is cut, and none is held on the heap | every row a session holds is finite and its size is stated by the configuration, which can raise it | `an_endpoint_past_the_bound_is_refused_by_it`, `the_longest_rows_the_bound_lets_in_fit` (`crates/wz-session-core/src/raweth_link.rs`), `a_reth_endpoint_is_a_raw_ethernet_group_read_to_its_own_bound` (`crates/wz-session-core/src/group_locator.rs`) |
 | pico | a `reth/` endpoint's metadata (`?rel=`, `?prio=`, any other key) | read by no part of the raweth open, which reads only the four keys of its config (`vendor/zenoh-pico/src/transport/raweth/link.c` @ `#define RAWETH_CONFIG_MAPPING_BUILD`) | the rule of a UDP group's: only `rel=0`, the best effort a group carries, is kept, and any other value or key refuses the endpoint before the group is joined (`kept_metadata` in `crates/wz-session-core/src/group_locator.rs`) | an endpoint that asks for what a group does not do is never joined as if it had not asked | `a_reth_endpoint_is_a_raw_ethernet_group_read_to_its_own_bound` (`crates/wz-session-core/src/group_locator.rs`) |
 | pico | a stream link's send whose stream takes only part of a frame | the send writes under the transport's transmit lock, which a blocking send waits for (`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`), and writes the batch in the call that made it (`vendor/zenoh-pico/src/transport/common/tx.c` @ `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`), where a stream's write that took less than the whole is a failure (`vendor/zenoh-pico/src/link/link.c` @ `if (link_is_streamed && wb != n) {`) | wz has this by structure, in every build and every preset, with no switch: the stream takes what it can now, the rest is owed in the frame's slot and written by a later step, and a question of room answers from the slots left (`crates/wz-runtime-coop/src/stream_link.rs`) | no send waits inside a write while it holds the session or a face (main session, 2026-12-04): one slow stream would hold every link of a one-thread engine | `a_send_to_a_stream_with_no_room_is_owed_and_written_by_the_next_step`, `a_frame_taken_half_is_finished_by_the_next_step_before_any_new_frame`, `a_slow_stream_keeps_its_slot_and_the_other_links_go_on`, `a_question_of_room_never_waits_for_the_stream` (`crates/wz-runtime-coop/src/stream_link.rs`) |
-| pico | a send that finds a link with no room, on a session with more than one link | a blocking send waits for the transport's transmit lock (`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`) and, holding it, writes the batch to each peer's socket in turn in the call that made it (`vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_flush_buffer(_z_transport_common_t *ztc, _z_transport_peer_unicast_slist_t *peers) {`), so one peer whose socket is full holds the send to every other | wz has this by structure, in every build with the session's heap and every preset, with no switch: a send asks each link once for room without waiting (`PushDeadline::probe` in `crates/wz-session-core/src/tx_deadline.rs`), and one that found none waits for that link with nothing of the session held and sends again with its wait spent (`crates/wz-capi-coop/src/engine.rs`) | no send waits for one link while it holds the session or another link (main session, 2026-12-04): one slow peer would hold every link of the session | `the_policy_does_not_touch_a_probe`, `a_spent_deadline_asks_without_a_wait_and_is_no_probe` (`crates/wz-session-core/src/tx_deadline.rs`), `a_probe_behind_a_holder_is_not_taken_and_asks_the_link_nothing` (`crates/wz-session-core/src/session_actions/bundle_tests.rs`), `a_blocking_publish_waits_for_a_slot_a_slow_link_holds_and_a_droppable_one_does_not` (`crates/wz-capi-coop/src/tests/tx_pool.rs`) |
+| pico | a send that finds a link with no room, on a session with more than one link | a blocking send waits for the transport's transmit lock (`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`) and, holding it, writes the batch to each peer's socket in turn in the call that made it (`vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_flush_buffer(_z_transport_common_t *ztc, _z_transport_peer_unicast_slist_t *peers) {`), so one peer whose socket is full holds the send to every other | wz has this by structure, in every build with the session's heap and every preset, with no switch: a send asks each link once for room without waiting (`PushDeadline::probe` in `crates/wz-session-core/src/tx_deadline.rs`), and one that found none waits for that link with nothing of the session held and sends again with its wait spent (`crates/wz-capi-coop/src/engine.rs`) | no send waits for one link while it holds the session or another link (main session, 2026-12-04): one slow peer would hold every link of the session | `a_probes_blocking_chain_waits_as_a_blocking_message_past_its_first_fragment`, `a_spent_deadline_asks_without_a_wait_and_is_no_probe` (`crates/wz-session-core/src/tx_deadline.rs`), `a_probe_behind_a_holder_is_not_taken_and_asks_the_link_nothing` (`crates/wz-session-core/src/session_actions/bundle_tests.rs`), `a_blocking_publish_waits_for_a_slot_a_slow_link_holds_and_a_droppable_one_does_not` (`crates/wz-capi-coop/src/tests/tx_pool.rs`) |
+| zenoh, zenoh-c, pico | what a group link reads when another group of the host is joined on its port | every datagram its socket is handed: the receiver binds its family's wildcard on the group's port (`io/zenoh-links/zenoh-link-udp/src/multicast.rs` @ `let bind_mcast_addr = match mcast_addr.ip() {`; `vendor/zenoh-pico/src/link/transport/udp/udp_multicast_posix.c` @ `inet_pton(address.sin_family, "0.0.0.0", &address.sin_addr);`) and its read passes over only its own datagrams (`io/zenoh-links/zenoh-link-udp/src/multicast.rs` @ `if self.unicast_addr == addr {`; `vendor/zenoh-pico/src/link/transport/udp/udp_multicast_posix.c` @ `rb = recvfrom(sock._fd, ptr, len, 0, (struct sockaddr *)&raddr, &replen);`), so on a host that hands a wildcard socket every group joined on the port (Linux by default) a link reads another group's members as its own | each group link reads every datagram with the address it was sent to and keeps those sent to its group or a `#join=` group alone, on its interface where it names one; any other is dropped and counted by the link (`Destinations::keeps` in `crates/wz-dgram-dest/src/lib.rs`, read by both engines' group links); on Linux the socket also asks the kernel for its own groups' datagrams alone (`IP_MULTICAST_ALL` 0). So a session joins two groups on one port on both engines; where a link cannot read a destination (a host that tells none, the program's transport) the open refuses them before either is joined | a group link carries its own group's traffic, whichever other group the host joined on the same port; a link handed another group's members is a defect of the original, fixed here and not followed (owner, 2026-12-01) | `a_link_keeps_its_own_groups_datagrams_alone` (`crates/wz-dgram-dest/src/lib.rs`); `two_group_links_on_one_port_read_their_own_groups_alone`, `a_link_drops_the_datagrams_of_a_group_its_socket_also_joined` with its CONTROL `a_link_unjudged_reads_a_group_its_socket_also_joined` (`crates/wz-runtime-posix/src/multicast.rs`, and the same pair in `crates/wz-runtime-tokio/src/lib.rs`); `a_session_in_two_groups_on_one_port_reads_each_groups_datagrams_alone` (`crates/wz-capi-coop/src/tests/host_group.rs`); `two_groups_on_one_port_are_refused_only_where_the_links_cannot_tell_them_apart`, `two_groups_on_one_port_over_the_programs_transport_are_refused` (`crates/wz-capi-core/src/drive.rs`) |
+| pico, a peer | whether the interest of a publisher's or a querier's write filter is retracted when the entity is undeclared | not by a peer: `_z_remove_interest` writes the `Interest(Final)` for a client or a group alone (`vendor/zenoh-pico/src/net/primitives.c` @ `// Build the declare message to send on the wire (only needed in client mode or multicast transport)`), so a router a peer asked keeps the interest until the session closes | retracted with `Interest(Final)` in every mode, one retraction for each Interest asked (`undeclare_write_filter` in `crates/wz-session-core/src/session_tables.rs`) | an interest goes when the entity that asked it goes, as zenoh's session retracts it in every mode (`src/api/session.rs` @ `mode: InterestMode::Final,`) | `wz_router_hears_a_pico_peer_the_same_on_wz_and_on_the_real_pico` (`crates/wz-integration-tests/tests/it/files/pico_keyexpr_declaration_twice_and_diff.rs`), which counts the retractions on both arms |
+| pico | which declarations open a publisher's or a querier's write filter | the declarations the session already holds are replayed to a new filter whatever their kind (`vendor/zenoh-pico/src/session/interest.c` @ `void _z_interest_replay_declare(_z_session_t *zn, _z_session_interest_t *interest) {`), and the filter takes a subscriber's and a queryable's in one arm (`vendor/zenoh-pico/src/net/filtering.c` @ `case _Z_INTEREST_MSG_TYPE_DECL_QUERYABLE: {`), though it is made for one kind (`vendor/zenoh-pico/src/net/filtering.c` @ `"write filter must target exactly one entity type");`): a peer's querier is opened by a subscriber whose key meets its own, and a client's by one on its key exactly, a client's interest being aggregate (`vendor/zenoh-pico/src/session/interest.c` @ `? _z_keyexpr_equals(&interest->_key, &res->_key)`) | a filter is opened by the kind it counts alone: a publisher's by subscribers, a querier's by queryables (`write_filter_row_open` in `crates/wz-session-core/src/session_tables.rs`) | a filter answers whether what its entity sends reaches anything, as zenoh's matching status counts queryables for a querier (`src/api/querier.rs` @ `MatchingStatusType::Queryables(self.target == QueryTarget::AllComplete),`) | `a_pico_peer_beside_a_peer_puts_the_same_wire_as_the_real_pico`, `wz_router_hears_a_pico_peer_the_same_on_wz_and_on_the_real_pico` (`crates/wz-integration-tests/tests/it/files/pico_keyexpr_declaration_twice_and_diff.rs`), which pin the Query pico sends and wz does not |
+| pico, where the build states `aggregate-filter-match` at `intersects` | which declarations open a write filter that asked its peers for an aggregated answer, as a client's does | a declaration on the filter's own key alone (`vendor/zenoh-pico/src/session/interest.c` @ `? _z_keyexpr_equals(&_Z_RC_IN_VAL(intr)->_key, key)`), which is `equals`, the value a session of the pico ABI opens at; zenoh asks its peers for no aggregated answer of a publisher (`zenoh/src/api/session.rs` @ `options: InterestOptions::KEYEXPRS + InterestOptions::SUBSCRIBERS,`), and its presets open at `intersects` | `intersects` counts a declaration whose key meets the filter's, as every filter that asked for no aggregated answer is read; `equals` counts one on the filter's key alone of a peer that answers the session's Interests, and of one that answers none counts as `intersects` does (the next row; `KeyRule` in `crates/wz-session-core/src/declare/remote.rs`) | `intersects` opens a filter whose peer answers under a wider key than the filter's, which `equals` leaves shut. Its cost: a declaration a router sends a client for another of its interests, on a key that meets the filter's, opens the filter though nothing on the filter's key answered, and the answer cannot be told from it, as a router's later declaration carries no interest id (`zenoh/src/net/routing/hat/broker/pubsub.rs` @ `if !i.options.aggregate() {`); a build that will not pay it keeps `equals` | `an_aggregated_filter_is_opened_by_a_declaration_on_its_own_key_alone_under_equals` (`crates/wz-capi-coop/src/tests/plain_put.rs`), `a_filter_that_asked_for_an_aggregated_answer_reads_the_peers_answer_for_one` (`crates/wz-session-core/src/session_tables/tests.rs`) |
+| pico, at `aggregate-filter-match` `equals`, the value its sessions open at | which declarations of a peer that answers no Interest open a write filter that asked for an aggregated answer, as a client's publisher dialling a pico peer asks | every declaration is compared by equality with the filter's key, whoever sent it (`vendor/zenoh-pico/src/session/interest.c` @ `? _z_keyexpr_equals(&_Z_RC_IN_VAL(intr)->_key, key)`), and one a peer pushes under the initial interest is not told from an answer (`vendor/zenoh-pico/src/session/interest.c` @ `ignore 0 id, since it is the one initially used`). A pico peer answers no Interest and pushes its subscriber as it holds it, so a client's publisher on a key a wider subscriber of that peer matches stays shut, and each write is answered `Z_OK` and sent nowhere. Measured on Windows between zenoh-pico's own client and peer (the stability gate's upstream control, `--dialer-modes client`): the declared publisher's samples never arrived, `z_put`'s did | an answer and a push are told apart: a peer that has sent a Declare naming an Interest other than the initial one answers Interests, and its declarations are compared by equality; one that has not pushes what it holds, aggregated by nobody, and its declarations count where their key meets the filter's (`KeyRule::Aggregated` in `crates/wz-session-core/src/declare/remote.rs`). A put a filter holds back is counted, with a note at the first and at each doubling (`count_held_back` in `crates/wz-capi-coop/src/engine.rs`) | a write is not dropped in silence while a subscriber that matches it is declared; the difference is pico's, recorded and not followed | `a_peer_that_answers_no_interest_is_read_by_intersection_under_an_aggregated_rule` (`crates/wz-session-core/src/declare/subscriber.rs`), `a_lent_answer_to_an_interest_is_read_as_the_owned_one_is` (`crates/wz-session-core/src/declare/lent_tests.rs`), `a_peer_that_answers_no_interest_opens_an_aggregated_filter_by_a_wider_key_under_equals` and `a_put_its_write_filter_holds_back_is_counted` (`crates/wz-capi-coop/src/tests/plain_put.rs`), `a_clients_publisher_reaches_the_peer_it_dials` (`crates/wz-capi-pico/tests/client_publisher_reaches_a_peer.rs`) |
+| zenoh, zenoh-c, pico | what stops while a link the session's reader answers a query on has no room for the answer | the reader: zenoh's read of a link hands each message to the session in its own call (`io/zenoh-transport/src/unicast/universal/rx.rs` @ `callback.handle_message(msg)`), whose reply, a blocking message, waits in the link's pipeline for room up to `wait_before_close` (`io/zenoh-transport/src/common/pipeline.rs` @ `(self.status.waits.wait_before_close, None)`); zenoh-pico's read hands the query to its queryables in its own call (`vendor/zenoh-pico/src/session/rx.c` @ `return _z_trigger_queryables(transport, &req->_body._query,`) and the reply waits for the transmit lock (`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`), the read of every link of the session waiting with it | the read of that one link: it stops before the record after the one that left it owing, goes on from there once what it owes left, and the link is waited on for room alone meanwhile; the reader is never blocked and reads the session's other links. A reply a callback makes there is held whole in a fixed store (the bytes of one reply of `MAX_REPLY_PAYLOAD_BYTES` shared by at most `MAX_PENDING_REPLIES` replies, no heap), the query's Final after it; a stop past the blocking wait (`wait_before_close`, never past the lease) is settled by the session's expiry policy (`DirectSink::owes_room` and `CoopEngine::send_answers_owed` in `crates/wz-capi-coop/src/engine/direct.rs`, `OwedAnswers` in `crates/wz-capi-coop/src/engine/owed.rs`) | the stopping unit is the link, not the thread: an answer the session owes is never dropped or refused in silence, and one peer that reads slowly holds no other peer's read | `a_frame_of_queries_read_while_the_link_has_no_room_is_answered_whole`, `a_reply_past_the_replies_held_for_a_link_with_no_room_is_refused_and_counted`, `what_a_link_owes_past_its_wait_for_room_is_settled_by_the_expiry_policy` (`crates/wz-capi-coop/src/tests/queryable.rs`) |
+| pico | what answers a query the session has no room to hold | nothing: a query it cannot build is refused before any queryable is asked, and no Final is sent (`vendor/zenoh-pico/src/session/queryable.c` @ `z_result_t ret = _Z_RC_IS_NULL(&query) ? _Z_ERR_SYSTEM_OUT_OF_MEMORY : _Z_RES_OK;`), so its requester waits out its own timeout | its Final alone: no callback runs for it, and it is counted as refused (`CoopEngine::answer_refused` in `crates/wz-capi-coop/src/engine/queries.rs`). Where the build keeps Finals in their rows the Final waits in a fixed queue of one for each face (no heap), which fills only while links have no room, the read of every link stopping while it is full | a query the session took is ended by its Final whatever its answer was, as zenoh ends each query it took (`zenoh/src/api/queryable.rs` @ `self.primitives.send_response_final(&mut ResponseFinal {`) | `a_query_past_the_rows_ends_with_a_final_without_a_callback` (`crates/wz-capi-coop/src/tests/queryable.rs`) |
+| pico | a reliable BLOCK sample of a declared publisher to a subscriber whose session does not answer the publisher's Interest | dropped: the publisher's write waits on its write filter, which only an answered Interest opens (`vendor/zenoh-pico/src/api/api.c` @ `// Check if write filter is active before writing`), and the upstream control run of the defect lost it | sent: the sample reaches every subscriber known when it was put before the next settle, whether or not its session answered the Interest | wz's API promise is `PicoApiService` and DELIVERED (`docs/formal/WzApiService.tla`, `DeliveredBySettle`); a run of zenoh-pico is read against `PicoApiService` alone and a run of wz against `docs/formal/WzApi.tla`, and section 8 of `docs/formal/README.md` records the same fact (coordinator, 2026-12-08) | `docs/formal/api-trace/traces/refuse_settle_with_sample_owed.jsonl`, refused at its settle, and `accept_delivered_by_settle.jsonl` (`scripts/lib/api_trace_check.py --selftest`) |
+| zenoh, zenoh-c | what the id a node numbers its next entity by is once every `u32` has been handed out | the counter wraps: it starts at 1, 0 being the routing core's (`zenoh/src/net/runtime/mod.rs` @ `next_id: AtomicU32::new(1), // 0 is reserved for routing core`), and each id is a `fetch_add` of it (`zenoh/src/net/runtime/mod.rs` @ `self.next_id.fetch_add(1, Ordering::SeqCst)`), so past `u32::MAX` it hands out 0 and then the ids a live declaration may still hold | refused: the node's one count stands one past `u32::MAX` and every declaration after the last id is refused with no id taken, a session's subscriber and queryable tables numbering from that count or from one of their own refused alike (`NodeIds` and `OwnEntityIds` in `crates/wz-session-core/src/entity_ids.rs`, `next_u32_id` in `crates/wz-session-core/src/wire_id.rs`, `EngineState::entity_id` in `crates/wz-capi-core/src/drive/router_node/engine.rs`) | a declaration is retracted by its id, so an id handed out twice would retract a live entity; refusing the declaration that would take one is what keeps every id held by one entity (main session, 2026-12-08) | `a_node_hands_out_its_last_id_and_then_nothing`, `an_own_count_hands_out_from_one_to_its_last_id_and_then_nothing` (`crates/wz-session-core/src/entity_ids.rs`), `the_node_hands_out_its_last_entity_id_and_then_refuses` (`crates/wz-capi-core/src/drive/router_node/engine.rs`) |
+| zenoh, zenoh-c | how long a session's close waits for its links to write what they hold | each transport's close waits for the one before it (`io/zenoh-transport/src/unicast/manager.rs` @ `let _ = tu.close(close::reason::GENERIC).await;`), and each of a transport's links for the one before (`io/zenoh-transport/src/unicast/universal/transport.rs` @ `let _ = l.close().await;`), so the waits of the links add up | every established peer is told first, its Close behind what its link holds, and the links then write side by side, the close waiting for its slowest link alone (`LinkSupervisor::end_faces` in `crates/wz-runtime-coop/src/faces.rs`) | a close is bounded by one link's wait, whatever the number of links it ends (main session, 2026-12-08) | `an_end_drains_its_links_side_by_side_and_waits_for_the_slowest_alone` (`crates/wz-runtime-coop/src/faces.rs`) |
+| zenoh, zenoh-c | how long a link's close waits for a peer that reads slowly | each batch of the drain is written within the keep-alive interval, the session's lease over its keep-alives (`io/zenoh-transport/src/unicast/universal/link.rs` @ `keep_alive_tracker.timeout(),`, `io/zenoh-transport/src/unicast/universal/transport.rs` @ `let keep_alive = self.manager.config.unicast.lease`), so a batch the peer takes too slowly to finish within it ends the drain | the keep-alive interval with the stream taking nothing: a turn in which the stream takes any byte gives the close the whole interval again (`StreamFlow::close_turn` in `crates/wz-runtime-coop/src/stream_link.rs`, the interval from `SessionLinkActions::tx_queue_shape` in `crates/wz-session-core/src/session_actions.rs`) | a link writes what its stream takes and keeps the rest, with no write of a whole batch to bound, so its close is bounded where a live link is judged: by an interval in which the peer takes nothing (main session, 2026-12-08) | `a_close_whose_stream_keeps_taking_is_given_its_wait_again_at_each_take`, `an_ended_link_whose_stream_takes_nothing_ends_after_its_close_wait` (`crates/wz-runtime-coop/src/stream_link.rs`) |
+| zenoh, zenoh-c | what a `quic/` link's close does to its connection | closes it at once (`io/zenoh-link-commons/src/quic/unicast.rs` @ `self.conn.close(quinn::VarInt::from_u32(0), &[0]);`), which drops whatever the peer has not acknowledged | ends the sending half alone, as every stream link's close does: each stream this end writes is finished, so the peer reads every byte written before it and then the stream's end, and the link is let go of, which closes the connection, once the peer has acknowledged every byte or the close's wait ran out (`StreamSocket::shutdown` and `StreamSocket::delivered` for `QuicConnection` in `crates/wz-link-quic/src/wire.rs`, `StreamFlow::close_turn` in `crates/wz-runtime-coop/src/stream_link.rs`) | a link's close ends its sending half and no more (`StreamSocket::shutdown` in `crates/wz-runtime-coop/src/stream_link.rs`), so what it wrote before its Close reaches the peer on every kind of stream (main session, 2026-12-08) | `a_shutdown_is_read_after_every_byte_written_before_it`, `an_end_let_go_once_delivered_is_read_whole_then_closed_at_once` (`crates/wz-link-quic/src/wire/tests.rs`), `a_close_written_whole_owes_until_its_peer_has_every_byte` (`crates/wz-runtime-coop/src/stream_link.rs`) |
+| zenoh, zenoh-c, pico | a locator longer than `MAX_LOCATOR_LEN` (270 bytes by default), stated by a program or advertised by a peer | taken at any length: an endpoint is an owned string (`commons/zenoh-protocol/src/core/endpoint.rs` @ `pub(super) inner: String,`), and pico copies its address onto the heap (`vendor/zenoh-pico/src/link/endpoint.c` @ `return _z_string_copy_substring(address, str, start_offset, addr_len);`) | refused where a program states it, by a refusal that says to raise `CONFIG_WZ_LIMIT_MAX_LOCATOR_LEN` (`AnyLocatorError::TooLong` of `parse_any_locator` in `crates/wz-session-core/src/locator.rs`, `Refusal::TextTooLong` in `crates/wz-session-core/src/transport_refusal.rs`); one a peer advertises past it is skipped and counted | a link's snapshot holds its two ends in place, so the bound sizes it; the default holds the longest host name RFC 1035 allows after the longest scheme, port and metadata, and a deployment that needs a longer one raises the limit (main session, 2026-12-10) | `parse_any_refuses_a_locator_past_max_locator_len` (`crates/wz-session-core/src/locator.rs`), `a_snapshot_holds_its_fields_in_place_and_nothing_besides` (`crates/wz-session-core/src/face.rs`) |
+| zenoh, zenoh-c | a TLS or QUIC peer whose certificate's common name is longer than `LINK_COMMON_NAME_BYTES` (256 bytes by default) | taken at any length: the name is read into an owned string (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @ `fn get_client_cert_common_name(tls_conn: &rustls::CommonState) -> ZResult<TlsAuthId> {`) | the link is refused at the end of its handshake, on both engines, and an access rule naming such a name matches no link (`link_common_name` in `crates/wz-session-core/src/credential_identity.rs`) | a link holds its peer's name in place; the default holds the longest name RFC 5280 lets a certificate carry (ub-common-name, 64 characters) at four bytes a character, so a conforming certificate is never refused for it (main session, 2026-12-10) | `a_stream_whose_peers_common_name_is_past_the_bound_is_refused_at_its_handshakes_end` (`crates/wz-runtime-coop/src/tls_stream.rs`), `peer_chain_common_name_refuses_a_name_past_the_bound` (`crates/wz-runtime-tokio/src/stream_link.rs`), `judge_tries_no_common_name_a_link_cannot_carry` (`crates/wz-access-control/src/lib.rs`) |
+| zenoh, zenoh-c | an open whose `transport/unicast/max_links` is past `MAX_FACE_LINKS` (8 by default, with the multilink extension) | taken: a transport keeps its links in a vector of the heap, as many as the key states (`io/zenoh-transport/src/unicast/manager.rs` @ `multilink: Arc::new(MultiLink::make(prng, config.max_links > 1)?),`) | the open is refused, by the key's name, and the C ABI answers `Z_EINVAL` (`OpenRefusal::LinksPastBuild` in `crates/wz-open-plan/src/open_plan.rs`); the one judgement, `admit_max_links` in `crates/wz-open-plan/src/face_links.rs`, refuses the open plan's count and `wz-ap-demo --max-links` alike | a face holds its links in place, so the bound sizes every face's snapshot; a deployment that needs more raises the limit (main session, 2026-12-10) | `a_count_past_the_links_a_face_holds_is_refused` (`crates/wz-open-plan/src/face_links.rs`), `a_document_past_the_links_a_face_holds_is_refused` (`crates/wz-capi-coop/src/open_plan.rs`), `max_links_past_the_links_a_face_holds_is_refused` (`crates/wz-ap-demo/src/args.rs`) |
 
 The rule, and why it is the pico preset's alone. A group admits a member on an unauthenticated
 Join, keyed by the source address of the datagram, and a single host on the segment can send
@@ -981,6 +1015,104 @@ What the length row costs, stated: a group endpoint longer than `MAX_GROUP_ENDPO
 by upstream, is refused by wz until the configuration states a larger limit. Its fields are sized
 from that limit, so an interface name or a list of `join` groups that fits the endpoint fits them.
 
+Why the write filter rows depart (main session, 2026-12-07). Both are pico's filter keeping what
+its entity no longer needs or never counted. A retraction pico leaves unsent keeps the router's
+interest, and what the router holds for it, until the session closes; zenoh retracts it in every
+mode. A replay that ignores the kind opens a querier's filter on a subscriber, whose node answers
+no query, though the interest asked for queryables alone and pico's own assertion states that a
+filter is of one kind.
+
+What the rows cost, stated: a router a wz pico-preset peer asked sees one `Interest(Final)` for
+each of its entities' interests, where a pico peer sends none. A pico querier whose key meets a
+subscriber and no queryable reports matching through `z_querier_get_matching_status`
+(`vendor/zenoh-pico/src/api/api.c` @ `matching_status->matching = !_z_write_filter_active(&querier->_filter);`)
+and sends its Query, where a wz one reports no match and sends nothing; the get answers `Z_OK`
+with no reply either way.
+
+Where the two originals disagree on the wire, each preset writes and reads its own original's
+form, chosen in one place (`WireDialect` in `crates/wz-session-core/src/wire_dialect.rs`, set by
+the ABI's open): no row above, since no preset departs from its original. A Query's consolidation
+byte is the case that matters for interoperation. zenoh numbers `Auto` 0 and `None`, `Monotonic`,
+`Latest` 1 to 3 (`commons/zenoh-codec/src/zenoh/query.rs` @
+`ConsolidationMode::Latest => 3,`); zenoh-pico writes its API enum as it is, `NONE` 0 to
+`LATEST` 2, and leaves the field out for `AUTO` (`vendor/zenoh-pico/src/protocol/codec/message.c`
+@ `_Z_RETURN_IF_ERR(_z_uint8_encode(wbf, msg->_consolidation));`,
+`vendor/zenoh-pico/include/zenoh-pico/api/constants.h` @
+`Z_CONSOLIDATION_MODE_LATEST = 2,`). The pico preset writes and reads pico's numbers and the
+zenoh and zenoh-c presets zenoh's, so a pico-preset node and a zenoh peer read one another's
+consolidation exactly as stock zenoh-pico and zenoh do: one mode off, `Latest` asked by pico read
+as `Monotonic` by zenoh. The query Final's QoS extension (pico writes none), the liveliness
+Interest a peer sends on each new link (a pico peer sends none), the Close a session's close
+writes on its links (pico writes none) and the initial `DeclareFinal` over a peer's first
+transport (pico pushes nothing to it) follow the same dialect.
+
+| pico | a key of a scouting locator's config or metadata that a scout does not read (`Z_CONFIG_MULTICAST_LOCATOR_KEY`) | the config is read with a UDP link's keys `iface`, `tout` and `join` and the read ends at the first other key, keeping what came before it, so a key written after it is dropped unread (`vendor/zenoh-pico/src/protocol/config.c` @ `if (found == false) {`); the metadata is read with no key at all, so any is accepted and kept nowhere (`vendor/zenoh-pico/src/link/endpoint.c` @ `z_result_t ret = _z_str_intmap_from_strn(strint, p_start, 0, NULL, p_len);`) | `iface`, `tout` and `join` are read with the meaning each has for zenoh-pico's scout: `iface` is the interface the Scout leaves by, the last one standing; `tout` bounds no read, since a window waits by readiness as pico's scout does; `join` joins nothing, a scout's link being a unicast one. Any other key, of the config or the metadata, is refused by its name, and `z_scout` and a `z_open` that scouts answer it with `Z_EINVAL` (`parse_multicast_locator` in `crates/wz-session-core/src/scouting_host.rs`) | a scout that searches somewhere the caller did not ask about is worse than an error, and a key dropped unread asks for something nobody does | `a_scouting_locator_reads_zenoh_picos_keys_and_names_any_other` (`crates/wz-session-core/src/scouting_host/tests.rs`), `a_scout_takes_picos_locator_keys_and_refuses_any_other` (`crates/wz-capi-pico/src/scout.rs`) |
+
+Why the same-port row departs (owner, 2026-12-01). A group link's receiver binds the wildcard of
+its family on the group's port, in the originals and in wz, since not every host binds a
+multicast address (Windows binds none). Linux then hands that socket the datagrams of every group
+any socket of the host joined on the port, so two groups on one port, in one process or in two,
+each read the other's members, Joins included, as their own. Measured on wz (2026-12-01, the
+CONTROL of `two_group_links_on_one_port_read_their_own_groups_alone`): on Linux both links read
+the other group's datagram; on Windows 11 neither did, Winsock handing a socket only the groups it
+joined. A link of one socket joined to two groups, which every host honours, crosses on both. The
+originals refuse nothing and filter nothing, so the crossing is a defect of theirs; wz reads each
+datagram's destination and keeps its own group's, the one fix that holds on every host, where the
+Linux option alone holds on Linux alone. Design: `docs/design/pico-session-groups.md` section 4.
+
+What the row costs, stated: a datagram another group sent to the port is dropped where an original
+would hand it to the link, which no program of a single group can tell. A host whose sockets tell
+no destination, and a program's transport, which hands a link none, cannot carry two groups on one
+port: the open refuses them where an original would join both and cross them.
+
+Why the reader stops one link and not itself (main session, 2026-12-08). A reader that waits for
+room on one link waits for the slowest peer of the session, and every other link's read waits
+with it; a reader that does not wait and drops what found no room leaves a reply unsent or a
+Final in its row, and the next Requests of that link find the rows taken and are refused with no
+answer. Measured: the cooperative engine's reader, held to two Finals, refused four of a frame of
+six queries read while the link had no room (`a_frame_of_queries_read_while_the_link_has_no_room_is_answered_whole`,
+red before the change), and zenoh-pico's `z_client_test` on the Windows DLL counted too few
+replies and aborted. So what the reader owes a link is kept, fixed in size, the read of that link
+alone stops at the record that left it owing, and the link is waited on for room; the wait has
+the bound a blocking message has everywhere else, past which the session's expiry policy settles
+it as it settles a blocking publish (`tx_queue.expiry_keeps_session`).
+
+What the rows cost, stated: a callback that makes more replies than the session holds for a link
+with no room is refused the rest (`_Z_ERR_TRANSPORT_TX_FAILED` at the pico door), where
+zenoh-pico's reply would have waited for room; to answer more from the reader's context the
+program keeps the query and replies outside the callback, where a reply waits for room. A Request
+refused for want of a row is answered with a Final where zenoh-pico answers nothing, so its
+requester ends the query at once rather than at its timeout.
+
+Why the close rows depart (main session, 2026-12-08). A session's close tells each established
+peer with a Close behind everything its link holds, and then waits for the links to write it, as
+upstream's transmit task drains its pipeline onto the link before the link goes
+(`io/zenoh-transport/src/unicast/universal/link.rs` @
+`// Drain the transmission pipeline and write remaining bytes on the wire`). Upstream bounds that
+drain by its keep-alive interval, and so does wz; the bound is on time with nothing taken rather
+than on a batch's write, since a wz link has no whole-batch write to bound. Upstream waits for its
+transports and their links one after another; a wz close tells them all first and waits for them
+together, so a peer that reads nothing holds the close one interval however many peers there are.
+A QUIC link's close ends its streams and not its connection, as a TCP link's ends its sending half
+and not its socket, so the bytes before the Close reach the peer on both. Where TCP's stack goes on
+sending after the socket is let go of, a QUIC connection runs in the link, and quinn's close does
+not deliver what the peer has not acknowledged, so the link is let go of only once the peer has
+acknowledged every byte, within the same wait. Let go of sooner, the connection does not even
+close: while what the peer has not acknowledged fills the congestion window, quinn holds the
+close's own packet behind it (`poll_transmit` counts the stream data still queued as what the
+packet elicits), and the peer is left to its idle timeout.
+
+What the rows cost, stated: a close over several links is shorter than upstream's where more than
+one of them waits, and a close of a link whose peer reads slowly but steadily lasts until the peer
+has read everything, where upstream's may give up on a batch. A QUIC peer of a wz node reads the
+end of each stream before it learns the connection is gone, where a peer of zenoh's learns of the
+close at once. What stays the same as upstream: a QUIC link whose peer acknowledges
+nothing for the whole of its close's wait is let go of with what it holds unacknowledged, and while
+that fills the congestion window the connection's close is held behind it, so that peer learns the
+link is gone only at its idle timeout. Upstream's close is the same quinn close made at once, and
+meets the same hold whenever its window is full as it closes (`poll_transmit` reads alike in
+quinn-proto 0.11.14 through 0.11.19); quinn offers no close that goes out ahead of the window.
+
 ## 8. Limits of an original, measured on wz
 
 A limit an original's users meet, each measured on wz with the original as the control: the
@@ -992,3 +1124,70 @@ and what holds it, not that it is green; the run that holds it is the lane named
 |---|---|---|---|
 | the unicast batch size is fixed when the library is built | zenoh-pico's `BATCH_UNICAST_SIZE` (2048) is a CMake cache value written into its `config.h`: each size is a build of the library of its own | `PICO_UNICAST_BATCH_BYTES` in the `zext/limits` of a session's configuration document, read at open (`zext_config_apply_document`, the `config-document` capability): sessions of one process run on different sizes, every batch on the wire stays within its session's size and a burst fills batches to it, and a size past the build's ceiling (65535, the two bytes the InitSyn carries it in) is refused by name | `crates/wz-capi-pico/tests/it/files/batch_size_per_session.rs` (512, 8192 and the build's 2048 in one process, read off the wire through a relay; the `config-document` leg of the non-default test table); `scripts/pico-compare.sh batch` (the same burst through the same relay on both, zenoh-pico built once per size against one wz build) |
 | a blocking ask for a session's shared-memory provider leaves the provider its transport uses unmade | zenoh-c 1.10.2's `z_obtain_shm_provider` with `blocking` set waits on the receiver of the provider's build (zenoh-c's `src/session.rs` @ `waiter.recv_async()`), a channel of one message (`io/zenoh-transport/src/common/shm/interop.rs` @ `let (sender, receiver) = flume::bounded(1);`). The ask takes that message, and the transport's lazy provider, which reads the same channel without blocking, finds it empty for good (`io/zenoh-transport/src/common/shm/interop.rs` @ `Err(_) => ProviderInitState::Initializing(join_handle.clone()),`): it stays initializing and every message above the threshold goes plain for the life of the session | the build's outcome is one state under a mutex and a condition variable, so a blocking ask and the transport read the same state and both see it ready | `crates/wz-capi-c/src/shm.rs` @ `fn a_blocking_ask_leaves_the_provider_ready_for_the_transport` (C1cc); the promotion differential's sender asks without blocking, the form under which libzenohc's own transport promotes, and ends when the state is not ready (`crates/wz-integration-tests/tests/it/files/zenoh_c_shm_session_keys_twice_and_diff.rs` @ `static z_shm_provider_state await_provider`) |
+
+
+## 9. Release-blocking debts read again on a tree
+
+Two debts the store holds as release-blocking were read again on 2026-12-08 on the tree whose
+fixes their reasons name. A run here says what was run, on which tree, and what it showed; it
+does not pay a debt, whose paid condition is its store reason's, and it changes no store entry.
+
+The tree is 663de46851, an ancestor of main 8503b41286. Between the two, `crates/wz-capi-pico`
+gains two mode constants and nothing else (`config.rs`, `config_members.rs`), while the
+cooperative engine of `crates/wz-capi-coop` changes (`engine/owners.rs`, `engine/direct.rs`,
+`engine/deliveries.rs`, `engine/group.rs`), so the runs below are statements about 663de46851,
+not about 8503b41286. Each command ran through `bx --`, one crate a command; `ran=` is the count
+of tests that ran, read from cargo's result line.
+
+### 9.1 `debt-pico-connect-keeps-one-endpoint`
+
+The original keeps every connect endpoint a program inserts
+(`vendor/zenoh-pico/src/protocol/config.c` @ `res = _z_str_intmap_insert_push(ps, key, _z_str_clone(value));`),
+and a peer opens a transport over the first that answers
+(`vendor/zenoh-pico/src/net/session.c` @ `z_result_t _z_open_locators_peer(_z_session_rc_t *zn, _z_string_t *listen_locator,`)
+and adds the others behind it
+(`vendor/zenoh-pico/src/net/session.c` @ `z_result_t ret = _z_add_peers(&_Z_RC_IN_VAL(zn)->_tp, zid, &pending_peers, config, connect_exit_on_failure);`).
+
+| command | rc | ran= |
+|---|---|---|
+| `cargo test --manifest-path crates/Cargo.toml -p wz-capi-pico --lib connect` | 0 | 9 |
+| `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features listen --lib dial_set` | 0 | 9 |
+
+What they showed: a connect key inserted more than once keeps every endpoint, in the config and
+in its clone (`every_endpoint_inserted_to_connect_to_is_kept_the_last_first`,
+`a_clone_holds_every_endpoint_to_connect_to` in `crates/wz-capi-pico/src/config.rs`); the open
+reads every one (`every_connect_locator_is_read_the_last_inserted_first` in
+`crates/wz-capi-pico/src/session.rs`); and a peer of the cooperative engine opens with a face to
+each endpoint it dials and adds the others once its first link is up
+(`a_peer_opens_with_a_face_up_to_each_endpoint_it_dials`,
+`a_session_stepped_from_its_first_dial_adds_the_others_once_its_link_is_up` in
+`crates/wz-capi-coop/src/tests/dial_set.rs`). The defect the debt was opened for, one endpoint
+kept of several, did not appear.
+
+Left, as the store reason states it: scenario S4 of `docs/link-policy-effects.md` measured on the
+release library, whose table still holds the run of 2026-12-01.
+
+### 9.2 `debt-pico-stability-put-refused-out-of-memory`
+
+| command | rc | ran= |
+|---|---|---|
+| `env WZ_STABILITY_SEED=1765170000 WZ_LOCK_ORDER=panic cargo test --manifest-path crates/Cargo.toml -p wz-capi-pico --features app-transport --test stability calls_on_every_thread -- --ignored --nocapture --test-threads=1 a_refusal_is_explained sessions_opened_and_closed` | 0 | 4 |
+| `cargo test --manifest-path crates/Cargo.toml -p wz-capi-pico --no-default-features --features os-host,app-transport,peer,query,queryable,multi-thread --test allocation_faults allocation -- --ignored --nocapture --test-threads=1 the_left_behind_reading` | 0 | 9 |
+
+What they showed, under seed 1765170000, four workers for 20 s a leg:
+
+- The stream leg (`calls_on_every_thread_over_a_stream_that_blocks_splits_and_cuts_neither_stall_nor_leak`,
+  the test the debt names): 66,204 puts, 11,855 refused, none with -78. The refusals are -100 for a
+  dropped link (11,667) or a closing one (68) and -103 for a closing one (120).
+- The datagram leg: 60,947 puts, 7,982 refused, none with -78 (-100 dropped 7,932, closing 4;
+  -103 closing 46).
+- -78 is still answered, to gets only, each counted under the cause `Full`: 3 of the stream
+  leg's 10,846 gets and 7,105 of the datagram leg's 10,227. The debt names puts; whether these
+  gets are a debt of their own is not decided by this run.
+- The sequence leg held 38 allocations after each of its 40 pairs, and the allocation-fault leg
+  passed its nine tests.
+
+The defect the debt was opened for, puts refused with -78 by `z_bytes_copy_from_buf`, did not
+appear. Left, as the store reason states it: a run of Layer S on main under its seed that reaches
+every leg. The link legs (`pico_link_qos_on_wz_capi` of `crates/wz-integration-tests`) and the
+leak checker's leg under valgrind were not run here, and nothing here ran on 8503b41286.

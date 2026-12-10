@@ -20,6 +20,7 @@
 
 #![cfg(all(feature = "interceptors", feature = "peer"))]
 
+use crate::opened::Opened;
 use std::ffi::{c_void, CString};
 use std::io::Write as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -28,9 +29,8 @@ use std::time::{Duration, Instant};
 
 use wz_capi_c::abi::{
     z_loaned_sample_t, z_moved_bytes_t, z_moved_closure_sample_t, z_moved_config_t,
-    z_moved_publisher_t, z_moved_session_t, z_owned_bytes_t, z_owned_closure_sample_t,
-    z_owned_config_t, z_owned_publisher_t, z_owned_session_t, z_owned_subscriber_t,
-    z_view_keyexpr_t,
+    z_moved_publisher_t, z_owned_bytes_t, z_owned_closure_sample_t, z_owned_config_t,
+    z_owned_publisher_t, z_owned_session_t, z_owned_subscriber_t, z_view_keyexpr_t,
 };
 use wz_capi_c::bytes::z_bytes_copy_from_buf;
 use wz_capi_c::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
@@ -40,7 +40,7 @@ use wz_capi_c::publisher::{
 };
 use wz_capi_c::put::z_put;
 use wz_capi_c::result::Z_OK;
-use wz_capi_c::session::{z_close, z_open, z_session_drop, z_session_loan, z_session_loan_mut};
+use wz_capi_c::session::{z_close, z_open, z_session_loan, z_session_loan_mut};
 use wz_capi_c::sub::{z_closure_sample, z_declare_subscriber};
 
 use crate::listening::{dial_endpoints, LOOPBACK_ANY_PORT};
@@ -59,7 +59,7 @@ enum Via {
 
 const BOTH_PATHS: [Via; 2] = [Via::SessionPut, Via::Publisher];
 
-unsafe fn open_with(entries: &[(&str, String)]) -> (i8, z_owned_session_t) {
+unsafe fn open_with(entries: &[(&str, String)]) -> (i8, Opened) {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     for (key, value) in entries {
@@ -77,12 +77,12 @@ unsafe fn open_with(entries: &[(&str, String)]) -> (i8, z_owned_session_t) {
         (&mut cfg as *mut z_owned_config_t).cast::<z_moved_config_t>(),
         std::ptr::null(),
     );
-    (rc, session)
+    (rc, Opened::new(session))
 }
 
-unsafe fn close_session(mut session: z_owned_session_t) {
-    let _ = z_close(z_session_loan_mut(&mut session), std::ptr::null_mut());
-    z_session_drop((&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>());
+unsafe fn close_session(mut session: Opened) {
+    let _ = z_close(z_session_loan_mut(&mut *session), std::ptr::null_mut());
+    drop(session);
 }
 
 struct CountCtx {

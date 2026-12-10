@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::calls::Call;
-use crate::lane_graph::fixture::{FILES, LINKS};
+use crate::lane_graph::fixture::{FEATURE_FILES, FILES, LINKS};
 use crate::pyrefs::tests::READER;
 use std::cell::RefCell;
 use wz_corpus::scratch::Fixture;
@@ -62,7 +62,7 @@ run_layer A layer_a_audit || overall=1
 exit "$overall"
 "##;
 
-const DECL_FIXTURE: &str = r#"schema = "wz-lanes/3"
+const DECL_FIXTURE: &str = r#"schema = "wz-lanes/5"
 
 [[lane]]
 id = "C"
@@ -134,7 +134,7 @@ fn fixture() -> Vec<(String, String)> {
         (RUNCI, RUNCI_FIXTURE),
         (lane_decl::DECL_PATH, DECL_FIXTURE),
         (WORKFLOW, CI_FIXTURE),
-        ("scripts/lib/gate.py", "import helper\n\nTABLE = \"deploy/table.json\"\n"),
+        ("scripts/lib/gate.py", "import helper\n\nTABLE = \"deploy/table.json\"\nprint(open(TABLE).read())\n"),
         // A module imported for a name, with a build no importer reaches: its own computed cargo
         // call runs only when `build` is called.
         (
@@ -176,6 +176,7 @@ fn empty_tables() -> Tables {
         commands: Some(Table::new()),
         packages: Some(Table::new()),
         parted: Some(Parted::new()),
+        tools: Some(Table::new()),
     }
 }
 
@@ -296,9 +297,9 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         shape, want,
         "G(t) is the dispatch table's lanes, each unit named by its id"
     );
-    // Red if a python argv list of constants, or one that reads the graph, is called opaque, or
-    // one whose package is computed is not, or if the computed build of a module G's script
-    // imports and never calls makes G opaque.
+    // Red if a python argv list, of constants or not, or one that reads the graph, is called
+    // opaque, or a shell call whose package is computed is not, or if the computed build of a
+    // module G's script imports and never calls makes G opaque.
     let opaque: Vec<String> = got
         .iter()
         .filter(|u| u.get("opaque") == Some(&J::Bool(true)))
@@ -306,11 +307,37 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         .collect();
     assert_eq!(
         opaque,
-        ["O", "P"],
-        "only the lanes whose packages are computed are opaque"
+        ["O"],
+        "only the lane whose shell call's packages are computed is opaque"
+    );
+    let ctx = dg.context(&first, None).expect("the context");
+    let computed_p = dg.analyse(&ctx, "P", None).expect("an analysis");
+    let built: BTreeMap<String, BTreeSet<String>> = computed_p
+        .why
+        .builds
+        .iter()
+        .map(|(root, keys)| (root.clone(), keys.iter().cloned().collect()))
+        .collect();
+    let every: BTreeMap<String, BTreeSet<String>> = ctx
+        .base
+        .spaces
+        .iter()
+        .map(|(root, ws)| (root.clone(), ws.members.iter().cloned().collect()))
+        .collect();
+    // Red if an argv list whose package is computed builds less than every package of every
+    // workspace and every submodule: a change of a package it may build would keep its verdict.
+    assert!(
+        built == every
+            && ctx
+                .base
+                .gitlinks
+                .keys()
+                .all(|link| computed_p.links.contains_key(link)),
+        "an argv list whose package is computed builds every package and submodule of the tree: \
+         {:?}",
+        computed_p.why
     );
     // Red if `resolve_call` stops normalising the crates/-relative manifest it tries.
-    let ctx = dg.context(&first, None).expect("the context");
     let call = Call {
         sub: "test".into(),
         packages: vec![],
@@ -318,6 +345,11 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         whole: false,
         cwd: None,
         unresolved: String::new(),
+        features: None,
+        default: true,
+        targets: None,
+        outside: false,
+        dev: true,
     };
     let (pairs, _links, why) = resolve_call(&ctx.base, &call).expect("a resolution");
     let names: Vec<String> = pairs
@@ -328,6 +360,32 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         (why.as_str(), names),
         ("", vec!["tool".to_string()]),
         "a manifest given relative to crates/ is found above it"
+    );
+    // Red if a `cargo install` of a registry's crate is read as a build of the tree, or one with
+    // `--path` is not read as a build of the package there.
+    let installs: Vec<(Vec<String>, String)> = crate::calls::cargo_calls(concat!(
+        "cargo install cargo-mutants --version \"$v\" --locked --root \"$tmp/root\"\n",
+        "cargo \"+$T\" install \"zenohd@$V\" --locked --root \"$B/x\" --bin zenohd\n",
+        "cargo install --locked --path tool\n",
+    ))
+    .iter()
+    .map(|call| {
+        let (pairs, _, why) = resolve_call(&ctx.base, call).expect("a resolution");
+        let names = pairs
+            .iter()
+            .map(|(r, k)| ctx.base.spaces[r].packages[k].name.clone())
+            .collect();
+        (names, why)
+    })
+    .collect();
+    assert_eq!(
+        installs,
+        vec![
+            (vec![], String::new()),
+            (vec![], String::new()),
+            (vec!["tool".to_string()], String::new()),
+        ],
+        "cargo install builds nothing of the tree but the package --path names"
     );
     let rec = dg
         .record(&first, "C", Some(reader), None)
@@ -357,10 +415,9 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
     let w = dg
         .record(&first, "W", Some(reader), None)
         .expect("a record");
-    assert_eq!(
-        env_machine(&w).get("machine").and_then(J::as_str),
-        Some("m1"),
-        "an E lane's key holds it"
+    assert!(
+        env_machine(&w).get("machine").is_none(),
+        "nor does an E lane's: the planning machine is not the one that runs it"
     );
     let defs: Vec<String> = match runci_of(&rec).get("defs") {
         Some(J::List(items)) => items
@@ -459,13 +516,17 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         moved(&mut dg, &data, "G") && !moved(&mut dg, &data, "C"),
         "a data file a lane's script names moves that lane"
     );
-    let declared = h.step(&[("docs/notes/a.md", Some("b\n"))], &[]);
+    let globbed = h.step(&[("docs/notes/a.md", Some("b\n"))], &[]);
     // Red if the `decl` globs leave the inputs.
     assert!(
-        moved(&mut dg, &declared, "G") && !moved(&mut dg, &declared, "C"),
+        moved(&mut dg, &globbed, "G") && !moved(&mut dg, &globbed, "C"),
         "a file a lane declares moves it"
     );
-    let imported = h.step(&[("scripts/lib/helper.py", Some("X = 2\n"))], &[]);
+    let helper_read = format!("{}print(X)\n", lookup(&fixture, "scripts/lib/helper.py"));
+    let imported = h.step(
+        &[("scripts/lib/helper.py", Some(helper_read.as_str()))],
+        &[],
+    );
     // Red if python imports leave the script closure.
     assert!(
         moved(&mut dg, &imported, "G") && !moved(&mut dg, &imported, "C"),
@@ -496,6 +557,23 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         !moved(&mut dg, &manifest, "C") && !moved(&mut dg, &manifest, "B"),
         "and no lane that builds in another workspace"
     );
+    let targeted = h.step(&[("crates/app/src/main.rs", Some("fn main() { }\n"))], &[]);
+    // Red if a lane that reads the graph lists a path cargo discovers a target by with its blob:
+    // a line of any test would move every lane that asks cargo about the graph.
+    assert!(
+        moved(&mut dg, &targeted, "C") && !moved(&mut dg, &targeted, "R"),
+        "a target's source moves the lane that builds it and not one that reads the graph"
+    );
+    let found_target = h.step(
+        &[("crates/core/tests/added.rs", Some("#[test]\nfn t() {}\n"))],
+        &[],
+    );
+    // Red if a path the graph reads for being there leaves the inputs: a target added would move
+    // no lane that asks cargo about the graph.
+    assert!(
+        moved(&mut dg, &found_target, "R"),
+        "a target added moves a lane that reads the graph"
+    );
     let body_text = RUNCI_FIXTURE.replace("cargo test -p app)", "cargo test -p app --quiet)");
     let body = h.step(&[(RUNCI, Some(body_text.as_str()))], &[]);
     // Red if the spec holds run-ci.sh whole instead of the lane's own text.
@@ -519,7 +597,7 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         out.sort();
         out
     };
-    // O and P are opaque and A reads the whole file (below): an edit of run-ci.sh moves them all.
+    // O is opaque and A reads the whole file (below): an edit of run-ci.sh moves both.
     let shared_text = runci_text
         .replace(
             "_fixture_helper() {",
@@ -539,7 +617,7 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
     // Red if `function_closure` stops following a call, or follows one no lane makes.
     assert!(
         shared_text.matches("_fixture_shared").count() == 3
-            && movers(&mut dg, &shared) == ["A", "B", "C", "O", "P"],
+            && movers(&mut dg, &shared) == ["A", "B", "C", "O"],
         "a helper two lanes call moves exactly those two of the lanes that run definitions: {:?}",
         movers(&mut dg, &shared)
     );
@@ -555,13 +633,32 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         .expect("a record");
     assert!(
         own_text != shared_text
-            && movers(&mut dg, &own) == ["A", "O", "P", "W"]
+            && movers(&mut dg, &own) == ["A", "O", "W"]
             && runci_of(&own_w).get("unit").and_then(J::as_str) == Some("definitions"),
         "a lane's own function moves that lane alone of the lanes that run definitions: {:?}",
         movers(&mut dg, &own)
     );
+    let glued_text = own_text.replace(
+        "    echo \"log_",
+        "    \"_fixture_${FIXTURE_KIND:-shared}\"\n    echo \"log_",
+    );
+    let glued = h.step(&[(RUNCI, Some(glued_text.as_str()))], &[]);
+    let glued_w = runci_of(
+        &dg.record(&glued.1, "W", Some(reader), None)
+            .expect("a record"),
+    );
+    let reached_text = glued_text.replace("echo shared2", "echo shared3");
+    let reached = h.step(&[(RUNCI, Some(reached_text.as_str()))], &[]);
+    // Red if a word that glues an expansion onto the start of function names holds the file
+    // whole, or reaches no function it starts: an edit of one would move no lane.
+    assert!(
+        glued_text != own_text
+            && glued_w.get("unit").and_then(J::as_str) == Some("definitions")
+            && movers(&mut dg, &reached) == ["A", "B", "C", "O", "W"],
+        "a call by a name glued onto a function name's start reaches each function it starts: {glued_w:?} {:?}",
+        movers(&mut dg, &reached)
+    );
     for (construct, says) in [
-        ("\"_fixture_${FIXTURE_KIND:-shared}\"", "(_fixture_"),
         ("eval \"$FIXTURE_CMD\"", "(eval)"),
         ("declare -F", "(declare -F)"),
         ("compgen -A function", "(compgen)"),
@@ -730,17 +827,109 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         "the machine's compiler moves every lane"
     );
     set("rustc", "rustc 1.0.0 (fixture)");
-    let before_m = d(&mut dg, &cls.1, "G");
+    let before_m = (d(&mut dg, &cls.1, "G"), d(&mut dg, &cls.1, "W"));
     set("machine", "m2");
-    let w2 = dg
-        .record(&cls.1, "W", Some(reader), None)
-        .expect("a record");
-    assert!(
-        d(&mut dg, &cls.1, "G") == before_m
-            && env_machine(&w2).get("machine").and_then(J::as_str) == Some("m2"),
-        "another machine moves an E lane and not a D lane"
+    let other_machine = |c: Option<&str>| reading(c);
+    let after_m = (
+        dg.digest(&cls.1, "G", Some(&other_machine), None)
+            .expect("a digest"),
+        dg.digest(&cls.1, "W", Some(&other_machine), None)
+            .expect("a digest"),
+    );
+    assert_eq!(
+        after_m, before_m,
+        "another planning machine moves no lane, an E lane included"
     );
     set("machine", "m1");
+
+    // The tools of bx.toml a lane's key holds are the ones it asks: C by `--layer C`, G by the
+    // script it runs (`gate.py`), W none.
+    let bx_text = "[tools.alpha]\nversion_file = \"deploy/alpha.pin\"\nversion_pattern = '^ALPHA=([0-9.]+)'\n\
+                   needed_by = [\"--layer C\"]\n\n\
+                   [tools.beta]\nversion_file = \"deploy/beta.pin\"\nversion_pattern = '^BETA=([0-9.]+)'\n\
+                   needed_by = [\"gate.py\"]\n";
+    h.step(
+        &[
+            ("deploy/alpha.pin", Some("x\nALPHA=1.0\n")),
+            ("deploy/beta.pin", Some("BETA=2.0\n")),
+        ],
+        &[],
+    );
+    let tooled = h.step(&[(BX_TOML, Some(bx_text))], &[]);
+    let tools_of = |dg: &mut Digester, rev: &str, lane: &str| {
+        dg.record(rev, lane, Some(reader), None)
+            .expect("a record")
+            .get("env")
+            .and_then(|e| e.get("tools"))
+            .cloned()
+            .unwrap_or(J::Null)
+    };
+    // Red if a lane's key holds every tool table (the whole of `[tools.*]` hashed for each).
+    assert!(
+        moved(&mut dg, &tooled, "C")
+            && moved(&mut dg, &tooled, "G")
+            && !moved(&mut dg, &tooled, "W"),
+        "a tool table moves the lanes that ask it and no other"
+    );
+    let c_tools = tools_of(&mut dg, &tooled.1, "C");
+    assert_eq!(
+        c_tools.get("alpha").and_then(|t| t.get("version")).cloned(),
+        Some(J::strs(["1.0"])),
+        "a lane's key names the tools it asks and the version each holds"
+    );
+    assert!(
+        c_tools.get("beta").is_none() && tools_of(&mut dg, &tooled.1, "W") == J::Dict(vec![]),
+        "and no other tool"
+    );
+    let bumped = h.step(&[("deploy/alpha.pin", Some("x\nALPHA=1.1\n"))], &[]);
+    // Red if the version a tool's file holds leaves the key: a bump would reuse the old tool's pass.
+    assert!(
+        moved(&mut dg, &bumped, "C")
+            && !moved(&mut dg, &bumped, "G")
+            && !moved(&mut dg, &bumped, "W"),
+        "a tool's version moves the lanes that ask it alone"
+    );
+    let checked = bx_text.replace(
+        "needed_by = [\"gate.py\"]",
+        "needed_by = [\"gate.py\"]\ncheck = \"b\"",
+    );
+    let retold = h.step(&[(BX_TOML, Some(checked.as_str()))], &[]);
+    assert!(
+        moved(&mut dg, &retold, "G")
+            && !moved(&mut dg, &retold, "C")
+            && !moved(&mut dg, &retold, "W"),
+        "another tool's table moves only the lanes that ask it"
+    );
+    let noted_text = format!(
+        "# what the tools are\n{}",
+        checked.replace("[tools.beta]", "# beta\n[tools.beta]")
+    );
+    let noted_bx = h.step(&[(BX_TOML, Some(noted_text.as_str()))], &[]);
+    // Red if a comment in bx.toml is read as part of the table above it.
+    assert!(
+        ["C", "G", "W"]
+            .iter()
+            .all(|lane| !moved(&mut dg, &noted_bx, lane)),
+        "a comment in bx.toml moves no lane"
+    );
+    let refused_text = format!("{bx_text}\nodd = 1.5\n");
+    let refused_bx = h.step(&[(BX_TOML, Some(refused_text.as_str()))], &[]);
+    // Red if a bx.toml the reader refuses keys a lane by no tool: a tool change would then move none.
+    assert!(
+        ["C", "G", "W"]
+            .iter()
+            .all(|lane| moved(&mut dg, &refused_bx, lane))
+            && tools_of(&mut dg, &refused_bx.1, "W").get("*").is_some(),
+        "a bx.toml the reader refuses keys every lane by all its tables"
+    );
+    h.step(
+        &[
+            (BX_TOML, None),
+            ("deploy/alpha.pin", None),
+            ("deploy/beta.pin", None),
+        ],
+        &[],
+    );
 
     let text = dg
         .explain(&dep.0, &dep.1, "C", Some(reader))
@@ -748,6 +937,52 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
     assert!(
         text.contains("crates/core/src/lib.rs") && text.starts_with("C: selected"),
         "explain names the input that moved: {text}"
+    );
+    // Red if explain stops saying what made a moved file an input: a lane selected by a file it
+    // should not read would not say which reading took it.
+    assert!(
+        text.lines()
+            .any(|l| l.starts_with("    a source of the build in crates of ")
+                && l.ends_with(": crates/core/src/lib.rs")),
+        "explain says a moved file is a source of a package the lane builds: {text}"
+    );
+    let said_of = |dg: &mut Digester, step: &(String, String), unit: &str| {
+        dg.explain(&step.0, &step.1, unit, Some(reader))
+            .expect("an explanation")
+    };
+    let said = said_of(&mut dg, &data, "G");
+    // Red if a named file stops naming the text that names it, or the chain of texts that ran it.
+    assert!(
+        said.lines()
+            .any(|l| l == format!("    named by scripts/lib/gate.py <- {RUNCI}: deploy/table.json")),
+        "explain says which text names a moved file, and what ran that text: {said}"
+    );
+    let said = said_of(&mut dg, &globbed, "G");
+    // Red if a file the entry's glob holds is said to come from anything but that glob.
+    assert!(
+        said.lines().any(|l| l
+            == "    matched by docs/notes/**, which the lane's entry declares: docs/notes/a.md"),
+        "explain says which glob of the entry a moved file matches: {said}"
+    );
+    let said = said_of(&mut dg, &manifest, "R");
+    // Red if a manifest read for the graph is said to be read for anything else.
+    assert!(
+        said.lines().any(|l| l
+            == format!(
+                "    read for the cargo graph, which scripts/lib/graph.py <- {RUNCI} asks about: \
+                 tool/Cargo.toml"
+            )),
+        "explain says a moved manifest is read for the graph a text asks cargo about: {said}"
+    );
+    let said = said_of(&mut dg, &found_target, "R");
+    // Red if a path the graph reads for being there is said to be read whole.
+    assert!(
+        said.lines().any(|l| l
+            == format!(
+                "    there or not for the cargo graph, which scripts/lib/graph.py <- {RUNCI} asks \
+                 about: crates/core/tests/added.rs"
+            )),
+        "explain says a target added is read for being there: {said}"
     );
     let text = dg
         .explain(&outside.0, &outside.1, "C", Some(reader))
@@ -759,7 +994,7 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
     let sel = dg
         .select(&data.0, &data.1, Some(reader), &tables)
         .expect("a selection");
-    assert_eq!(sel, ["G", "O", "P"], "select is digest inequality");
+    assert_eq!(sel, ["G", "O"], "select is digest inequality");
 
     // A base with no declaration at all, and a head that adds it and moves one source.
     let bare = h.step(&[(lane_decl::DECL_PATH, None)], &[]);
@@ -820,7 +1055,7 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         .expect("a selection");
     assert_eq!(
         sel,
-        ["G", "O", "P"],
+        ["G", "O"],
         "a lane whose entry differs between the base and the head is selected"
     );
     let no_r = DECL_FIXTURE.replace(
@@ -833,7 +1068,7 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         .select(&whole.0, &whole.1, Some(reader), &tables)
         .expect("a selection");
     assert!(
-        no_r != DECL_FIXTURE && partial.1 == whole.0 && sel == ["O", "P"],
+        no_r != DECL_FIXTURE && partial.1 == whole.0 && sel == ["O"],
         "a lane the base's declaration has no entry for is read with the head's: {sel:?}"
     );
     let undeclared_runci = RUNCI_FIXTURE.to_string() + "run_layer X layer_c_app || overall=1\n";
@@ -873,6 +1108,7 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         commands: Some(Table::new()),
         packages: Some(Table::new()),
         parted: Some(split_parted),
+        tools: Some(Table::new()),
     };
     let parted_text = RUNCI_FIXTURE.replace(
         "layer_b_build() {\n",
@@ -934,9 +1170,9 @@ fn digest_of_hashes_each_part_after_its_length() {
         ("env".into(), J::Dict(vec![])),
         ("inputs".into(), J::List(vec![])),
     ]);
-    // "wz-lane-digest/2" is 16 bytes; the canonical spec is {"a":"\u{e9}","b":1}, 16 bytes in UTF-8.
+    // "wz-lane-digest/3" is 16 bytes; the canonical spec is {"a":"\u{e9}","b":1}, 16 bytes in UTF-8.
     let mut h = Sha256::new();
-    h.update("16:wz-lane-digest/2".as_bytes());
+    h.update("16:wz-lane-digest/3".as_bytes());
     h.update("16:{\"a\":\"\u{e9}\",\"b\":1}".as_bytes());
     h.update("2:{}".as_bytes());
     h.update("2:[]".as_bytes());
@@ -960,6 +1196,8 @@ fn digest_tier_findings_refuse_an_opaque_presubmit_lane() {
         tier: tier.to_string(),
         sample: None,
         sample_reason: String::new(),
+        cadence: "push".to_string(),
+        cadence_reason: String::new(),
     };
     let decls: IndexMap<String, LaneDecl> =
         [("P", "presubmit"), ("Q", "postsubmit"), ("R", "presubmit")]
@@ -1057,5 +1295,2659 @@ fn digest_a_ledger_part_reads_its_own_legs_alone() {
             Err(Error::Digest(_))
         ),
         "a part the ledger does not have has no digest"
+    );
+}
+
+#[test]
+fn digest_a_test_leg_part_reads_the_crate_its_call_tests_alone() {
+    let machine: Machine = [
+        ("rustc", "rustc 1.0.0 (fixture)"),
+        ("cargo", "cargo 1.0.0"),
+        ("cc", "cc"),
+        ("python", "Python 3"),
+        ("machine", "m1"),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let reading = |_: Option<&str>| machine.clone();
+    let reader: EnvReader = &reading;
+    // The fixture's lane C becomes C1ay, a test lane `runci_plan::LEG_PARTED` names, with a leg
+    // that tests each of two crates neither of which depends on the other.
+    assert!(runci_plan::LEG_PARTED.contains(&"C1ay"));
+    let runci = RUNCI_FIXTURE
+        .replace(
+            "layer_c_app() {\n    _fixture_helper\n    (cd crates && cargo test -p app) || return 1\n",
+            "layer_c_app() {\n    _runci_legs_open C1ay \"${WZ_C1AY_PART:-}\" \"${WZ_C1AY_PART_LEGS:-}\" || return 1\n    _runci_leg leaf -- cargo test -p leaf --lib g\n    _runci_leg support -- \\\n        cargo test -p support --lib h\n    wz_test_args leaf t\n    _runci_leg leaf-file -- cargo test -p leaf \"${WZ_TEST_ARGS[@]}\" --quiet\n    _runci_leg app-build -- cargo build -p app\n    _runci_leg app-test -- cargo test -p app --lib\n    _runci_legs_close\n",
+        )
+        .replace("run_layer C layer_c_app", "run_layer C1ay layer_c_app");
+    assert!(runci.contains("_runci_leg support") && runci.contains("run_layer C1ay layer_c_app"));
+    let decl = DECL_FIXTURE.replace("id = \"C\"", "id = \"C1ay\"");
+    let ci = CI_FIXTURE.replace("--layer C\n", "--layer C1ay\n");
+    assert!(ci.contains("--layer C1ay\n"));
+    let mut files = fixture();
+    for (path, text) in files.iter_mut() {
+        if path == RUNCI {
+            *text = runci.clone();
+        } else if path == lane_decl::DECL_PATH {
+            *text = decl.clone();
+        } else if path == WORKFLOW {
+            *text = ci.clone();
+        }
+    }
+    files.push((
+        "crates/leaf/tests/t.rs".to_string(),
+        "#[test]\nfn t0() {}\n".to_string(),
+    ));
+    files.push((
+        "crates/leaf/tests/u.rs".to_string(),
+        "#[test]\nfn u() {}\n".to_string(),
+    ));
+    let fx = Fixture::new();
+    let first_files: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let base = fx.commit(&first_files, &links);
+    let leaf = fx.commit(
+        &[("crates/leaf/src/lib.rs", Some("pub fn g() { 1; }\n"))],
+        &[],
+    );
+    let support = fx.commit(
+        &[("crates/support/src/lib.rs", Some("pub fn h() { 2; }\n"))],
+        &[],
+    );
+    let tests_only = fx.commit(
+        &[("crates/leaf/tests/t.rs", Some("#[test]\nfn t() {}\n"))],
+        &[],
+    );
+    let other_test = fx.commit(
+        &[("crates/leaf/tests/u.rs", Some("#[test]\nfn u() { 1; }\n"))],
+        &[],
+    );
+    let mut dg = Digester::new(fx.root());
+    let mut at = |rev: &str, lane: &str| -> String {
+        dg.digest(rev, lane, Some(reader), None).expect("a digest")
+    };
+    assert_ne!(
+        at(&base, "C1ay:leaf"),
+        at(&leaf, "C1ay:leaf"),
+        "the leaf leg's part reads the crate it tests"
+    );
+    assert_eq!(
+        at(&leaf, "C1ay:leaf"),
+        at(&support, "C1ay:leaf"),
+        "the leaf leg's part reads no crate the support leg tests"
+    );
+    assert_eq!(
+        at(&base, "C1ay:support"),
+        at(&leaf, "C1ay:support"),
+        "the support leg's part reads no crate the leaf leg tests"
+    );
+    assert_ne!(
+        at(&leaf, "C1ay:support"),
+        at(&support, "C1ay:support"),
+        "the support leg's part reads the crate it tests"
+    );
+    assert_ne!(
+        at(&leaf, "C1ay"),
+        at(&support, "C1ay"),
+        "the whole lane reads both crates"
+    );
+    // Red if a leg that names its library alone is keyed by its package's tests too.
+    assert_eq!(
+        at(&support, "C1ay:leaf"),
+        at(&tests_only, "C1ay:leaf"),
+        "a leg of the library alone is not moved by its package's tests"
+    );
+    // Red if a leg that runs one test file through `wz_test_args` is not moved by that file, or
+    // is moved by another test of its package.
+    assert_ne!(
+        at(&support, "C1ay:leaf-file"),
+        at(&tests_only, "C1ay:leaf-file"),
+        "a leg of one test file keys that file"
+    );
+    assert_eq!(
+        at(&tests_only, "C1ay:leaf-file"),
+        at(&other_test, "C1ay:leaf-file"),
+        "a leg of one test file keys no other test of its package"
+    );
+    // Red if a build that links no dev-dependency is keyed by its package's dev-dependencies, or
+    // a test build of the same package is not (`compiles_dev`, `Ask::dev`).
+    assert_eq!(
+        at(&leaf, "C1ay:app-build"),
+        at(&support, "C1ay:app-build"),
+        "a plain build is not moved by a dev-dependency"
+    );
+    assert_ne!(
+        at(&leaf, "C1ay:app-test"),
+        at(&support, "C1ay:app-test"),
+        "a test build is moved by a dev-dependency"
+    );
+}
+
+#[test]
+fn digest_an_input_part_reads_what_its_feature_can_break() {
+    let machine: Machine = [
+        ("rustc", "rustc 1.0.0 (fixture)"),
+        ("cargo", "cargo 1.0.0"),
+        ("cc", "cc"),
+        ("python", "Python 3"),
+        ("machine", "m1"),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let reading = |_: Option<&str>| machine.clone();
+    let reader: EnvReader = &reading;
+    // The fixture's lane W, which builds the whole workspace, becomes C1bzr, the lane
+    // `runci_plan::INPUT_PARTED` names; its part `core.f` reads `a.rs`, which gates an item.
+    assert!(runci_plan::INPUT_PARTED.contains(&"C1bzr"));
+    let runci = RUNCI_FIXTURE.replace(
+        "run_layer W layer_w_workspace",
+        "run_layer C1bzr layer_w_workspace",
+    );
+    assert!(runci.contains("run_layer C1bzr layer_w_workspace"));
+    let mut files = fixture();
+    let overrides = [
+        (RUNCI, runci),
+        (
+            lane_decl::DECL_PATH,
+            DECL_FIXTURE.replace("id = \"W\"", "id = \"C1bzr\""),
+        ),
+        (WORKFLOW, CI_FIXTURE.replace("--layer W", "--layer C1bzr")),
+        (
+            "crates/core/src/lib.rs",
+            "pub mod a;\npub mod b;\n".to_string(),
+        ),
+        (
+            "crates/core/src/a.rs",
+            "#[cfg(feature = \"f\")]\npub fn gated() {}\n".to_string(),
+        ),
+        ("crates/core/src/b.rs", "pub fn plain() {}\n".to_string()),
+    ];
+    for (path, text) in overrides {
+        match files.iter_mut().find(|(p, _)| p == path) {
+            Some(found) => found.1 = text,
+            None => files.push((path.to_string(), text)),
+        }
+    }
+    let fx = Fixture::new();
+    let first_files: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let start = fx.commit(&first_files, &links);
+    let plain_b = fx.commit(
+        &[("crates/core/src/b.rs", Some("pub fn plain() { 1; }\n"))],
+        &[],
+    );
+    let linking_b = fx.commit(
+        &[(
+            "crates/core/src/b.rs",
+            Some("/// See [`crate::a::gated`].\npub fn plain() { 1; }\n"),
+        )],
+        &[],
+    );
+    let app = fx.commit(
+        &[("crates/app/src/main.rs", Some("fn main() { 2; }\n"))],
+        &[],
+    );
+    let gating = fx.commit(
+        &[(
+            "crates/core/src/a.rs",
+            Some("#[cfg(feature = \"f\")]\npub fn gated() { 3; }\n"),
+        )],
+        &[],
+    );
+    let mut dg = Digester::new(fx.root());
+    let mut at = |rev: &str, unit: &str| -> String {
+        dg.digest(rev, unit, Some(reader), None).expect("a digest")
+    };
+    assert_ne!(
+        at(&start, "C1bzr"),
+        at(&plain_b, "C1bzr"),
+        "the lane reads b.rs"
+    );
+    assert_eq!(
+        at(&start, "C1bzr:core.f"),
+        at(&plain_b, "C1bzr:core.f"),
+        "a source with no link the feature can break moves no part"
+    );
+    assert_ne!(
+        at(&plain_b, "C1bzr:core.f"),
+        at(&linking_b, "C1bzr:core.f"),
+        "a link added to an item the feature gates moves the part"
+    );
+    assert_eq!(
+        at(&linking_b, "C1bzr:core.f"),
+        at(&app, "C1bzr:core.f"),
+        "a package outside the crate's closure moves no part of the crate"
+    );
+    assert_ne!(
+        at(&app, "C1bzr:core.f"),
+        at(&gating, "C1bzr:core.f"),
+        "the source that gates the item moves the part"
+    );
+    assert_eq!(
+        at(&app, "C1bzr:core.g"),
+        at(&gating, "C1bzr:core.g"),
+        "another feature's part does not read that source"
+    );
+    let mut dg = Digester::new(fx.root());
+    for bad in ["C1bzr:core", "C1bzr:nope.f"] {
+        assert!(
+            matches!(
+                dg.digest(&start, bad, Some(reader), None),
+                Err(Error::Digest(_))
+            ),
+            "a part that is no <crate>.<feature> of a member has no digest: {bad}"
+        );
+    }
+}
+
+/// Red if a part of a lane parted by member (`runci_plan::CRATE_PARTED`) stops reading a source of
+/// its crate (a link written there would land unjudged), or reads a package outside the crate's
+/// closure (every member would run on any change).
+#[test]
+fn digest_a_member_part_reads_its_crates_closure() {
+    let machine: Machine = [
+        ("rustc", "rustc 1.0.0 (fixture)"),
+        ("cargo", "cargo 1.0.0"),
+        ("cc", "cc"),
+        ("python", "Python 3"),
+        ("machine", "m1"),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let reading = |_: Option<&str>| machine.clone();
+    let reader: EnvReader = &reading;
+    // The fixture's lane W, which builds the whole workspace, becomes C1bz, the lane
+    // `runci_plan::CRATE_PARTED` names; its part `core` reads every source of the crate.
+    assert!(runci_plan::CRATE_PARTED.contains(&"C1bz"));
+    assert!(runci_plan::INPUT_PARTED.contains(&"C1bz"));
+    let runci = RUNCI_FIXTURE.replace(
+        "run_layer W layer_w_workspace",
+        "run_layer C1bz layer_w_workspace",
+    );
+    assert!(runci.contains("run_layer C1bz layer_w_workspace"));
+    let mut files = fixture();
+    let overrides = [
+        (RUNCI, runci),
+        (
+            lane_decl::DECL_PATH,
+            DECL_FIXTURE.replace("id = \"W\"", "id = \"C1bz\""),
+        ),
+        (WORKFLOW, CI_FIXTURE.replace("--layer W", "--layer C1bz")),
+        (
+            "crates/core/src/lib.rs",
+            "pub mod a;\npub mod b;\n".to_string(),
+        ),
+        (
+            "crates/core/src/a.rs",
+            "#[cfg(feature = \"f\")]\npub fn gated() {}\n".to_string(),
+        ),
+        ("crates/core/src/b.rs", "pub fn plain() {}\n".to_string()),
+    ];
+    for (path, text) in overrides {
+        match files.iter_mut().find(|(p, _)| p == path) {
+            Some(found) => found.1 = text,
+            None => files.push((path.to_string(), text)),
+        }
+    }
+    let fx = Fixture::new();
+    let first_files: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let start = fx.commit(&first_files, &links);
+    let plain_b = fx.commit(
+        &[("crates/core/src/b.rs", Some("pub fn plain() { 1; }\n"))],
+        &[],
+    );
+    let app = fx.commit(
+        &[("crates/app/src/main.rs", Some("fn main() { 2; }\n"))],
+        &[],
+    );
+    let mut dg = Digester::new(fx.root());
+    let mut at = |rev: &str, unit: &str| -> String {
+        dg.digest(rev, unit, Some(reader), None).expect("a digest")
+    };
+    assert_ne!(
+        at(&start, "C1bz:core"),
+        at(&plain_b, "C1bz:core"),
+        "a source of the crate that gates nothing moves the member's part"
+    );
+    assert_eq!(
+        at(&plain_b, "C1bz:core"),
+        at(&app, "C1bz:core"),
+        "a package outside the crate's closure moves no part of the crate"
+    );
+    let mut dg = Digester::new(fx.root());
+    for bad in ["C1bz:core.f", "C1bz:nope"] {
+        assert!(
+            matches!(
+                dg.digest(&start, bad, Some(reader), None),
+                Err(Error::Digest(_))
+            ),
+            "a part that is no <crate> of a member has no digest: {bad}"
+        );
+    }
+}
+
+/// The planner and the hosted workflows: what every lane runs through, and what none reads but a
+/// lane that names them. The fixture's code outside the functions holds a pattern that spells the
+/// workflows' directory, as run-ci.sh's annotation of a hosted red does.
+#[test]
+fn digest_a_workflow_or_the_planners_unreached_code_moves_no_lane_that_does_not_read_it() {
+    let machine: Machine = [
+        ("rustc", "rustc 1.0.0 (fixture)"),
+        ("cargo", "cargo 1.0.0"),
+        ("cc", "cc"),
+        ("python", "Python 3"),
+        ("machine", "m1"),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let reading = |_: Option<&str>| machine.clone();
+    let reader: EnvReader = &reading;
+    let planner = "import argparse\n\nimport plan_lib\n\n\ndef main():\n    ap = argparse.ArgumentParser()\n    ap.add_argument(\"--layer\")\n    ap.add_argument(\"--part\")\n    ap.add_argument(\"--selftest\", action=\"store_true\")\n    args = ap.parse_args()\n    if args.selftest:\n        import plan_cases\n        return plan_cases.CASES\n    plan_lib.hosted(\".github/workflows/ci.yml\")\n    return 0\n\n\nif __name__ == \"__main__\":\n    raise SystemExit(main())\n";
+    let plan_lib = "def hosted(path):\n    return open(path).read()\n\n\ndef census():\n    import plan_census\n    return plan_census.ROWS\n";
+    let annotation =
+        r#"[[ "${GITHUB_ACTIONS:-}" == "true" ]] && grep -aE '^\.github/workflows/[^ ]+: ' "$LOG""#;
+    let runci = RUNCI_FIXTURE
+        .replace(
+            "run_layer C layer_c_app",
+            "layer_k_workflows() {\n    actionlint .github/workflows/ci.yml || return 1\n}\nrun_layer K layer_k_workflows || overall=1\nrun_layer C layer_c_app",
+        )
+        .replace("exit \"$overall\"", &format!("{annotation}\nexit \"$overall\""));
+    assert!(
+        runci.contains(r"'^\.github/workflows/") && runci.contains("run_layer K layer_k_workflows"),
+        "the workflow fixture's code outside the functions spells the workflows' directory in a pattern"
+    );
+    let ci = format!("{CI_FIXTURE}      - run: bash scripts/run-ci.sh --layer K\n");
+    let decl = format!(
+        "{DECL_FIXTURE}\n[[lane]]\nid = \"K\"\nfn = \"layer_k_workflows\"\nclass = \"D\"\n"
+    );
+    let mut files = fixture();
+    for (path, text) in files.iter_mut() {
+        if path == RUNCI {
+            *text = runci.clone();
+        } else if path == lane_decl::DECL_PATH {
+            *text = decl.clone();
+        } else if path == WORKFLOW {
+            *text = ci.clone();
+        }
+    }
+    for (path, text) in [
+        (PLANNER, planner),
+        (".github/workflows/platform.yml", "on: push\n"),
+        ("scripts/lib/plan_lib.py", plan_lib),
+        ("scripts/lib/plan_cases.py", "CASES = 1\n"),
+        ("scripts/lib/plan_census.py", "ROWS = 1\n"),
+    ] {
+        files.push((path.to_string(), text.to_string()));
+    }
+    let fx = Fixture::new();
+    let first_files: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let first = fx.commit(&first_files, &links);
+    let other_workflow = fx.commit(
+        &[(
+            ".github/workflows/platform.yml",
+            Some("on: push\nname: moved\n"),
+        )],
+        &[],
+    );
+    let named_ci = format!("name: fixture\n{ci}");
+    let same_env = fx.commit(&[(WORKFLOW, Some(named_ci.as_str()))], &[]);
+    let unreached = fx.commit(
+        &[
+            ("scripts/lib/plan_cases.py", Some("CASES = 2\n")),
+            ("scripts/lib/plan_census.py", Some("ROWS = 2\n")),
+        ],
+        &[],
+    );
+    let read_one = plan_lib.replace("open(path).read()", "open(path).read(1)");
+    let reached = fx.commit(&[("scripts/lib/plan_lib.py", Some(read_one.as_str()))], &[]);
+    let aside_lib = format!(
+        "def added():\n    return 2\n\n\n{}",
+        read_one.replace("return plan_census.ROWS", "return plan_census.ROWS + 1")
+    );
+    let aside_planner = planner.replace("return plan_cases.CASES", "return plan_cases.CASES + 1");
+    let aside = fx.commit(
+        &[
+            ("scripts/lib/plan_lib.py", Some(aside_lib.as_str())),
+            (PLANNER, Some(aside_planner.as_str())),
+        ],
+        &[],
+    );
+    let signed_lib = aside_lib.replace("def hosted(path):", "def hosted(path, n=1):");
+    let signed = fx.commit(
+        &[("scripts/lib/plan_lib.py", Some(signed_lib.as_str()))],
+        &[],
+    );
+    let mut dg = Digester::new(fx.root());
+    let transparent = ["A", "B", "C", "G", "K", "R", "W"];
+    let mut movers = |before: &str, after: &str| -> Vec<&'static str> {
+        transparent
+            .iter()
+            .copied()
+            .filter(|lane| {
+                dg.digest(before, lane, Some(reader), None)
+                    .expect("a digest")
+                    != dg
+                        .digest(after, lane, Some(reader), None)
+                        .expect("a digest")
+            })
+            .collect()
+    };
+    let (by_platform, by_ci, by_unreached, by_reached, by_aside, by_signed) = (
+        movers(&first, &other_workflow),
+        movers(&other_workflow, &same_env),
+        movers(&same_env, &unreached),
+        movers(&unreached, &reached),
+        movers(&reached, &aside),
+        movers(&aside, &signed),
+    );
+    assert_eq!(
+        by_platform,
+        Vec::<&str>::new(),
+        "a workflow no lane reads moves no lane"
+    );
+    assert_eq!(
+        by_ci,
+        ["K"],
+        "an edit of the hosted workflow that leaves every lane's hosted env moves only the lane that reads it"
+    );
+    assert_eq!(
+        by_unreached,
+        Vec::<&str>::new(),
+        "a module only another mode or an uncalled definition of the planner imports moves no lane"
+    );
+    // Red if the planner leaves the key: the code that runs every unit would move no lane.
+    assert_eq!(
+        by_reached, transparent,
+        "the planner's code a unit runs moves every lane"
+    );
+    // Red if a module the planner reaches is keyed by its blob again: every edit of it, a
+    // definition no unit calls included, would move every lane.
+    assert_eq!(
+        by_aside,
+        Vec::<&str>::new(),
+        "an edit of a definition no unit reaches, in a module or the planner it reaches, moves no lane"
+    );
+    // Red if a reached definition's signature leaves the key: what it takes is what it does.
+    assert_eq!(
+        by_signed, transparent,
+        "the signature of a definition a unit reaches moves every lane"
+    );
+    let mut dg = Digester::new(fx.root());
+    let held = dg
+        .record(&first, "C", Some(reader), None)
+        .expect("a record");
+    // Red if a name that follows a backslash in a quoted pattern is read as a path again.
+    assert!(
+        !files_of(&held).iter().any(|f| f.starts_with(".github/")),
+        "a lane that reads no workflow holds none: {:?}",
+        files_of(&held)
+    );
+    let scripts: Vec<String> = match held.get("spec").and_then(|s| s.get("scripts")) {
+        Some(J::List(items)) => items
+            .iter()
+            .map(|f| py::py_str(if let J::List(v) = f { v.first() } else { None }))
+            .collect(),
+        _ => vec![],
+    };
+    // Red if the planner's import closure is read whole, or its --selftest branch is entered.
+    assert!(
+        scripts.iter().any(|p| p == PLANNER)
+            && scripts.iter().any(|p| p == "scripts/lib/plan_lib.py")
+            && !scripts
+                .iter()
+                .any(|p| p == "scripts/lib/plan_cases.py" || p == "scripts/lib/plan_census.py"),
+        "a lane's key holds the planner's code its unit reaches and no other: {scripts:?}"
+    );
+}
+
+/// Turned red by a reader that reads a message naming a script as running it (every lane of a
+/// function that says which module it needs would read that module's inputs), or by one that
+/// stops naming a path a command reads, runs or prints to what may run it.
+#[test]
+fn digest_a_path_an_echo_only_prints_is_no_name_and_one_a_command_takes_is() {
+    let printed = [
+        r#"echo "Layer X FAIL: python3 not on PATH (needed by scripts/lib/x.py)" >&2"#,
+        r#"if ! ok; then echo "see scripts/lib/x.py"; fi"#,
+        r"true && printf '%s\n' scripts/lib/x.py",
+        "(cd crates && echo scripts/lib/x.py)",
+    ];
+    for text in printed {
+        let at = text.find("scripts/").expect("the name");
+        assert!(
+            crate::pyrefs::said(text)[at],
+            "a path an echo or a printf only prints is no name: {text}"
+        );
+    }
+    let taken = [
+        "cat scripts/lib/x.txt",
+        r#"grep -q y "scripts/lib/x.txt""#,
+        "echo scripts/lib/x.sh | bash",
+        r#"bash "$(echo scripts/lib/x.sh)""#,
+        "printf -v run %s scripts/lib/x.sh",
+        "echo y > scripts/lib/x.txt",
+        "x=\"$(\n  echo scripts/lib/x.sh\n)\"",
+        "echo `echo scripts/lib/x.sh`",
+        "python3 scripts/lib/x.py --echo",
+    ];
+    for text in taken {
+        let at = text.find("scripts/").expect("the name");
+        assert!(
+            !crate::pyrefs::said(text)[at],
+            "a path a command reads, runs or prints to what may run it is a name: {text}"
+        );
+    }
+}
+
+/// Turned red by a reader that reads a word the shell matches against a string as a path it opens
+/// (`${e##*/}` read as a glob names the whole tree), or by a mask that reaches past the pattern.
+#[test]
+fn digest_a_pattern_the_shell_matches_is_no_name_and_what_it_opens_is() {
+    let patterns = [
+        (r#"n="${entry##*/}""#, "*"),
+        (r#"x="${f%/scripts/lib/x.py}""#, "scripts/"),
+        (r#"y="${f//scripts\/lib/x}""#, "scripts"),
+        (r#"[[ "$f" == scripts/lib/* ]] && go"#, "scripts/"),
+        ("[[ $f != */scripts/x.sh || -z $g ]]", "*"),
+        (
+            "case \"$f\" in\n  scripts/lib/x.py|*.sh) go ;;\n  (*) ;;\nesac",
+            "scripts/",
+        ),
+        (
+            "case \"$f\" in\n  a) go ;;\n  scripts/lib/x.py) go ;;\nesac",
+            "scripts/",
+        ),
+    ];
+    for (text, at) in patterns {
+        let at = text.find(at).expect("the name");
+        assert!(
+            crate::pyrefs::matched(text)[at],
+            "a pattern or a string the shell matches against is no name: {text}"
+        );
+    }
+    let opened = [
+        r#"cat "${ROOT}/scripts/lib/x.txt""#,
+        r#"bash "${X:-scripts/lib/x.sh}""#,
+        "[[ -f scripts/lib/x.txt ]]",
+        r#"[[ $x == "$(cat scripts/lib/x.txt)" ]]"#,
+        "[[ $x == y ]] && bash scripts/lib/x.sh",
+        "case \"$(cat scripts/lib/x.txt)\" in\n  a) go ;;\nesac",
+        "case \"$f\" in\n  a) bash scripts/lib/x.sh ;;\nesac",
+        "case \"$f\" in\n  a) go ;;\nesac\nbash scripts/lib/x.sh",
+    ];
+    for text in opened {
+        let at = text.find("scripts/").expect("the name");
+        assert!(
+            !crate::pyrefs::matched(text)[at],
+            "a path a command opens beside a pattern is a name: {text}"
+        );
+    }
+    let (fx, first) = first_commit();
+    let mut dg = Digester::new(fx.root());
+    let ctx = dg.context(&first, None).expect("a context");
+    let named = dg.names_in(
+        &ctx.base,
+        "for e in \"$base\"/*/; do\n    n=\"${e##*/}\"\ndone\n[[ \"$f\" == crates/core/* ]] && true\ncase \"$f\" in\n  crates/app/*) true ;;\nesac\ncat crates/core/Cargo.toml\n",
+        "scripts",
+        "shell",
+        &None,
+        &None,
+        false,
+    );
+    assert_eq!(
+        (
+            named.files.iter().cloned().collect::<Vec<_>>(),
+            named.scripts.len(),
+            named.dirs.len()
+        ),
+        (vec!["crates/core/Cargo.toml".to_string()], 0, 0),
+        "a shell text names what it opens and none of the patterns it matches"
+    );
+}
+
+#[test]
+fn digest_a_name_after_a_backslash_in_a_string_names_no_file() {
+    let quoted = r"grep -aE '^\.github/workflows/' log";
+    let bare = r"ls \.github/workflows";
+    assert!(
+        crate::pyrefs::escaped(quoted, quoted.find(".github").expect("the name"), true),
+        "a name after a backslash in a quoted pattern names no file"
+    );
+    assert!(
+        !crate::pyrefs::escaped(bare, bare.find(".github").expect("the name"), true),
+        "an unquoted backslash is removed and leaves the name"
+    );
+    let refs = crate::pyrefs::python_refs(
+        "import re\n\nP = re.compile(r\"^\\.github/workflows/\")\nQ = \".github/workflows\"\n",
+        None,
+        None,
+    )
+    .expect("python");
+    let named: Vec<&str> = refs
+        .found
+        .iter()
+        .map(|(f, _)| f.as_str())
+        .filter(|f| f.starts_with(".github"))
+        .collect();
+    assert_eq!(
+        named,
+        [".github/workflows"],
+        "a python pattern names no file and a plain string does"
+    );
+}
+
+/// A package a lane builds only as a dependency: its tests, benches and examples, its test-only
+/// modules and its test-only items are no input of the lane, unless a file the lane compiles
+/// names one; a lane that builds the package's own tests reads them all.
+#[test]
+fn digest_a_dependencys_test_code_moves_no_lane_that_builds_it_as_a_dependency() {
+    let machine: Machine = [
+        ("rustc", "rustc 1.0.0 (fixture)"),
+        ("cargo", "cargo 1.0.0"),
+        ("cc", "cc"),
+        ("python", "Python 3"),
+        ("machine", "m1"),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let reading = |_: Option<&str>| machine.clone();
+    let reader: EnvReader = &reading;
+    let lib = "pub fn f() {}\n\n#[cfg(test)]\nmod unit;\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        super::f();\n    }\n}\n";
+    let uses = "#[path = \"../../core/tests/support.rs\"]\nmod support;\n";
+    let mut files = fixture();
+    files.retain(|(p, _)| p != "crates/core/src/lib.rs");
+    for (path, text) in [
+        ("crates/core/src/lib.rs", lib),
+        ("crates/core/src/unit.rs", "#[test]\nfn u() {}\n"),
+        (
+            "crates/core/tests/it.rs",
+            "#[test]\nfn it() {\n    core::f();\n}\n",
+        ),
+        ("crates/core/tests/support.rs", "pub fn s() {}\n"),
+        ("crates/app/tests/uses.rs", uses),
+    ] {
+        files.push((path.to_string(), text.to_string()));
+    }
+    let fx = Fixture::new();
+    let first_files: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let first = fx.commit(&first_files, &links);
+    let tested = lib.replace("super::f();", "super::f();\n        super::f();");
+    let coded = tested.replace("pub fn f() {}", "pub fn f() {\n}");
+    let moved_uses = format!("{uses}// moved\n");
+    let steps = [
+        ("crates/core/src/lib.rs", tested.as_str()),
+        ("crates/core/src/unit.rs", "#[test]\nfn u() {\n}\n"),
+        ("crates/core/tests/it.rs", "#[test]\nfn it() {}\n"),
+        ("crates/core/tests/support.rs", "pub fn s() {\n}\n"),
+        ("crates/core/src/lib.rs", coded.as_str()),
+        ("crates/app/tests/uses.rs", moved_uses.as_str()),
+    ];
+    let mut revs = vec![first.clone()];
+    for (path, text) in steps {
+        revs.push(fx.commit(&[(path, Some(text))], &[]));
+    }
+    let mut dg = Digester::new(fx.root());
+    let mut movers = |before: &str, after: &str| -> Vec<&'static str> {
+        ["C", "W"]
+            .into_iter()
+            .filter(|lane| {
+                dg.digest(before, lane, Some(reader), None)
+                    .expect("a digest")
+                    != dg
+                        .digest(after, lane, Some(reader), None)
+                        .expect("a digest")
+            })
+            .collect()
+    };
+    let moved: Vec<Vec<&str>> = revs.windows(2).map(|w| movers(&w[0], &w[1])).collect();
+    // Red if a dependency's test module, test-only module file or tests directory is read again.
+    assert_eq!(
+        moved[..3],
+        [vec!["W"], vec!["W"], vec!["W"]],
+        "a dependency's test code moves only the lane that builds its tests"
+    );
+    // Red if a file a root's test names by #[path] is left out with its directory.
+    assert_eq!(
+        moved[3],
+        ["C", "W"],
+        "a dependency's test file a root names moves its lane"
+    );
+    assert_eq!(
+        moved[4],
+        ["C", "W"],
+        "a dependency's code moves every lane that builds it"
+    );
+    assert_eq!(moved[5], ["C", "W"], "a root's test code moves its lane");
+    let mut dg = Digester::new(fx.root());
+    let rows = |rec: &J| -> Vec<Vec<String>> {
+        match rec.get("inputs").and_then(|i| i.get("files")) {
+            Some(J::List(items)) => items
+                .iter()
+                .map(|f| match f {
+                    J::List(v) => v.iter().map(|x| py::py_str(Some(x))).collect(),
+                    _ => vec![],
+                })
+                .collect(),
+            _ => vec![],
+        }
+    };
+    let held = rows(
+        &dg.record(&first, "C", Some(reader), None)
+            .expect("a record"),
+    );
+    let whole = rows(
+        &dg.record(&first, "W", Some(reader), None)
+            .expect("a record"),
+    );
+    let row = |rows: &[Vec<String>], path: &str| rows.iter().find(|r| r[0] == path).cloned();
+    assert!(
+        row(&held, "crates/core/src/lib.rs")
+            .is_some_and(|r| r[2].starts_with(lane_graph::TEST_FREE)),
+        "a dependency's source is listed without its test items: {held:?}"
+    );
+    assert!(
+        row(&held, "crates/core/src/unit.rs").is_none()
+            && row(&held, "crates/core/tests/it.rs").is_none(),
+        "a dependency's test-only module and test target are no input: {held:?}"
+    );
+    assert!(
+        row(&whole, "crates/core/src/lib.rs")
+            .is_some_and(|r| !r[2].starts_with(lane_graph::TEST_FREE))
+            && row(&whole, "crates/core/src/unit.rs").is_some(),
+        "a package whose tests the lane builds is read whole: {whole:?}"
+    );
+}
+
+/// The acceptance case of a change to test code alone, made on this checkout's commit: a line
+/// added inside the `#[cfg(test)] mod tests` of one source of each of five crates (the first of
+/// its sources, by path, that has one). The change selects no opaque unit, each unit it selects
+/// moves only through those sources, and a unit of static gates does not move. The case makes
+/// its change from the tree it reads, so it holds whatever commit is checked out. It reads every
+/// lane of the tree twice, so it runs by name in a release build:
+/// `cargo test --release -p wz-plan digest_a_test_only_change -- --ignored`.
+#[test]
+#[ignore = "reads every lane of this repository twice"]
+fn digest_a_test_only_change_of_this_repository_moves_only_through_the_sources_it_changed() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let raw = |args: &[&str], index: Option<&Path>, input: Option<&[u8]>| -> Option<Vec<u8>> {
+        let mut cmd = Command::new("git");
+        cmd.arg("-C").arg(&root).args(args);
+        if let Some(index) = index {
+            cmd.env("GIT_INDEX_FILE", index)
+                .env("GIT_AUTHOR_NAME", "wz-plan")
+                .env("GIT_AUTHOR_EMAIL", "wz-plan@invalid")
+                .env("GIT_COMMITTER_NAME", "wz-plan")
+                .env("GIT_COMMITTER_EMAIL", "wz-plan@invalid");
+        }
+        cmd.stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let mut child = cmd.spawn().ok()?;
+        if let Some(input) = input {
+            use std::io::Write;
+            child.stdin.take()?.write_all(input).ok()?;
+        }
+        drop(child.stdin.take());
+        let out = child.wait_with_output().ok()?;
+        out.status.success().then_some(out.stdout)
+    };
+    let git = |args: &[&str], index: Option<&Path>, input: Option<&[u8]>| {
+        raw(args, index, input).map(|o| String::from_utf8_lossy(&o).trim().to_string())
+    };
+    let subject = "digest_a_test_only_change_of_this_repository";
+    let Some(base) = git(
+        &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+        None,
+        None,
+    ) else {
+        eprintln!("this checkout has no commit: the case is not read here");
+        return;
+    };
+    let fail = |text: String| -> ! { wz_corpus::hold::failed("wz-plan", subject, &text) };
+    // The line goes right after the module's opening line, inside code a test build alone has.
+    let opening = "#[cfg(test)]\nmod tests {\n";
+    let mut changed: Vec<String> = Vec::new();
+    let index = std::env::temp_dir().join(format!("wz-plan-accept-{}.index", std::process::id()));
+    let mut staged = git(&["read-tree", &base], Some(&index), None).is_some();
+    for krate in [
+        "wz-capi-coop",
+        "wz-runtime-coop",
+        "wz-session-lwip",
+        "wz-session-mcu",
+        "wz-switchboard-example",
+    ] {
+        let listed = git(
+            &[
+                "ls-tree",
+                "-r",
+                "--name-only",
+                &base,
+                "--",
+                &format!("crates/{krate}/src"),
+            ],
+            None,
+            None,
+        )
+        .unwrap_or_default();
+        let mut sources: Vec<&str> = listed.lines().filter(|p| p.ends_with(".rs")).collect();
+        sources.sort_unstable();
+        let found = sources.into_iter().find_map(|path| {
+            let text = raw(&["show", &format!("{base}:{path}")], None, None)?;
+            let text = String::from_utf8(text).ok()?;
+            let at = text.find(opening)? + opening.len();
+            Some((
+                path.to_string(),
+                format!("{}    // a test-only line\n{}", &text[..at], &text[at..]),
+            ))
+        });
+        let Some((path, text)) = found else {
+            fail(format!(
+                "crates/{krate}/src has no source with `#[cfg(test)] mod tests` at {base}"
+            ));
+        };
+        staged = staged
+            && git(
+                &["hash-object", "-w", "--stdin"],
+                None,
+                Some(text.as_bytes()),
+            )
+            .and_then(|oid| {
+                git(
+                    &[
+                        "update-index",
+                        "--cacheinfo",
+                        &format!("100644,{oid},{path}"),
+                    ],
+                    Some(&index),
+                    None,
+                )
+            })
+            .is_some();
+        changed.push(path);
+    }
+    let head = staged
+        .then(|| git(&["write-tree"], Some(&index), None))
+        .flatten()
+        .and_then(|tree| {
+            git(
+                &["commit-tree", &tree, "-p", &base, "-m", "accept"],
+                Some(&index),
+                None,
+            )
+        });
+    let _ = std::fs::remove_file(&index);
+    let head = head.unwrap_or_else(|| {
+        fail(format!(
+            "a line added to the tests of {changed:?} could not be committed on {base}"
+        ))
+    });
+    let machine: Machine = [
+        ("rustc", "rustc 1.0.0 (fixture)"),
+        ("cargo", "cargo 1.0.0"),
+        ("cc", "cc"),
+        ("python", "Python 3"),
+        ("machine", "m1"),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let spent = crate::digest::Spent::default();
+    let counted = spent.clone();
+    let read = wz_corpus::hold::within(ACCEPTANCE_LIMIT, move || {
+        let reading = |_: Option<&str>| machine.clone();
+        let reader: EnvReader = &reading;
+        let mut dg = Digester::new(&root);
+        dg.spent = counted;
+        let units = dg
+            .lanes(&head, &Tables::default(), None, true)
+            .expect("the units of the changed tree");
+        let selected = dg
+            .select(&base, &head, Some(reader), &Tables::default())
+            .expect("a selection");
+        let mut wrong = vec![];
+        for id in &selected {
+            let why = dg
+                .explain(&base, &head, id, Some(reader))
+                .expect("an explanation");
+            // That the dispatch script is an input whole says what the unit reads, not what moved:
+            // a change of the script would be a file changed. So does an opaque unit's reading of
+            // the whole tree, when what makes it opaque is a lane of the dispatch script it runs,
+            // which no reading of the tree bounds; any other reason is a finding.
+            let whole = format!("  {RUNCI} is an input whole: ");
+            let runs_a_lane = |l: &str| {
+                (l.starts_with("  opaque at ") || l.starts_with("  opaque (")) && {
+                    let reasons = l.split_once("): ").map_or("", |(_, rest)| rest);
+                    reasons
+                        .split("; ")
+                        .all(|r| r.ends_with("runs another lane of run-ci.sh"))
+                }
+            };
+            let moved: Vec<&str> = why
+                .lines()
+                .skip(1)
+                .filter(|l| !l.starts_with(&whole) && !l.starts_with("    ") && !runs_a_lane(l))
+                .collect();
+            let through = moved.iter().all(|l| {
+                l.starts_with("  files changed (") && {
+                    let named = l.split_once("): ").map_or("", |(_, rest)| rest);
+                    named.split(", ").all(|p| changed.iter().any(|c| c == p))
+                }
+            });
+            if moved.is_empty() || !through {
+                wrong.push(why);
+            }
+        }
+        (selected, units.len(), wrong)
+    });
+    let ((selected, units, wrong), took) = read.unwrap_or_else(|took| {
+        wz_corpus::hold::failed(
+            "wz-plan",
+            subject,
+            &format!(
+                "still going after {:.1}s, past its limit of {ACCEPTANCE_LIMIT:?}; it is left running; spent so far: {}",
+                took.as_secs_f64(),
+                spent.line()
+            ),
+        )
+    });
+    wz_corpus::hold::note(&format!(
+        "wz-plan hold {subject}: {} of {units} unit(s) selected in {:.1}s of a limit of {ACCEPTANCE_LIMIT:?}; spent: {}",
+        selected.len(),
+        took.as_secs_f64(),
+        spent.line()
+    ));
+    if selected.iter().any(|id| id == "C0:python_floor_lint") {
+        wz_corpus::hold::failed(
+            "wz-plan",
+            subject,
+            &format!("a unit of static gates moved: {selected:?}"),
+        );
+    }
+    if !wrong.is_empty() {
+        wz_corpus::hold::failed(
+            "wz-plan",
+            subject,
+            &format!(
+                "{} of {} selected unit(s) move for another reason than the changed sources; the first:\n{}",
+                wrong.len(),
+                selected.len(),
+                wrong.iter().take(3).cloned().collect::<Vec<_>>().join("\n")
+            ),
+        );
+    }
+}
+
+/// How long the acceptance case over this repository may read before it fails and is left
+/// running, so a reading that never ends cannot take the run's other findings with it
+/// (`wz_corpus::hold`). In a release build it read 474 units in 162 s to 181 s, as the steps it
+/// prints (`Digester::spent`) say: the planner's listers, which build the gates in a copy of the
+/// tree, took 65 s to 91 s of it, the test-free views of the 156 sets of builds 37 s, and the
+/// walks of 918 analyses, which read each text of a tree once, 28 s to 31 s; of the walks, the
+/// reach of the 599 to 661 runs of python scripts took 14 s to 17 s and their options 1 s.
+/// Twelve minutes is four times that, room for a machine shared with other runs, which has run
+/// it at half that speed. A debug build takes three to four times as long (591 s on a lightly
+/// loaded machine), too near the limit to judge: the case is read in a release build. It is under
+/// the fifteen minutes a run on a machine of the fleet may hold it alone (`alone_quiet_within`
+/// in bx.toml).
+const ACCEPTANCE_LIMIT: std::time::Duration = std::time::Duration::from_secs(720);
+
+/// The fixture's first commit, read by a new digester.
+fn first_commit() -> (Fixture, String) {
+    let fixture = fixture();
+    let fx = Fixture::new();
+    let files: Vec<(&str, Option<&str>)> = fixture
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let first = fx.commit(&files, &links);
+    (fx, first)
+}
+
+#[test]
+fn digest_plan_for_paths_adds_a_line_and_selects_as_select_does() {
+    let (fx, first) = first_commit();
+    let tables = empty_tables();
+    let mut dg = Digester::new(fx.root());
+    let tree_of =
+        |c: &str| git_line(fx.root(), &["rev-parse", &format!("{c}^{{tree}}")]).expect("a tree");
+    let paths = vec!["docs/notes/a.md".to_string()];
+    // Made before the scope: a fixture commit made inside it would be the scope's.
+    let noted = fx.commit(&[("docs/notes/a.md", Some("a\n\n"))], &[]);
+    let loose = || git_line(fx.root(), &["count-objects"]).expect("count-objects");
+    let held = loose();
+    // Red if a changed commit is made where no scope keeps it out of the repository.
+    match dg.paths_commit(&first, &paths, None) {
+        Err(Error::Uncaught(m)) => assert!(m.contains("scratch_objects scope"), "{m}"),
+        other => panic!("a changed commit was made outside a scope: {other:?}"),
+    }
+    let scope = ScratchObjects::open(fx.root()).expect("a scope");
+    let (base, changed) = dg
+        .paths_commit(&first, &paths, None)
+        .expect("a changed commit");
+    // Red if the commit holds the time it was written: the next plan would find no analysis.
+    assert_eq!(
+        dg.paths_commit(&first, &paths, None).expect("again").1,
+        changed
+    );
+    // Red if the change is not a line added to the path alone, or is made on another commit.
+    assert_eq!(
+        (base.as_str(), tree_of(&changed)),
+        (first.as_str(), tree_of(&noted))
+    );
+    drop(scope);
+    let gone = git(fx.root(), &["cat-file", "-e", &changed]);
+    // Red if the changed commit outlives its scope or reached the repository's objects.
+    assert!(gone.is_err(), "{changed} is still in the repository");
+    assert_eq!(loose(), held);
+    let one = |_: Option<&str>| -> Machine {
+        ["rustc", "cargo", "cc", "python", "machine"]
+            .iter()
+            .map(|k| (k.to_string(), "one".to_string()))
+            .collect()
+    };
+    let reader: EnvReader = &one;
+    let (moved, total) = dg
+        .plan_for_paths(&first, &paths, None, &tables)
+        .expect("a plan");
+    // Red if the plan leaves the commit it made in the repository.
+    assert_eq!(loose(), held);
+    // Red if the plan is not `select` over the same two trees, or counts another tree's units.
+    assert_eq!(
+        moved,
+        dg.select(&first, &noted, Some(reader), &tables)
+            .expect("a selection")
+    );
+    assert_eq!(
+        total,
+        dg.lanes(&noted, &tables, None, true).expect("units").len()
+    );
+    // Red if the lane that declares the notes stays, or one that builds a crate moves.
+    assert!(
+        moved.iter().any(|id| id == "G") && !moved.iter().any(|id| id == "B"),
+        "{moved:?}"
+    );
+}
+
+#[test]
+fn digest_digests_gives_each_unit_its_digest_in_the_order_of_the_units() {
+    let (fx, first) = first_commit();
+    let tables = empty_tables();
+    let mut dg = Digester::new(fx.root());
+    let one = |_: Option<&str>| -> Machine {
+        ["rustc", "cargo", "cc", "python", "machine"]
+            .iter()
+            .map(|k| (k.to_string(), "one".to_string()))
+            .collect()
+    };
+    let reader: EnvReader = &one;
+    let listed = dg
+        .digests(&first, Some(reader), &tables)
+        .expect("the digests");
+    let units = ids(&dg.lanes(&first, &tables, None, true).expect("units"));
+    let each: Vec<(String, String)> = units
+        .iter()
+        .map(|id| {
+            let value = dg.digest(&first, id, Some(reader), None).expect("a digest");
+            (id.clone(), value)
+        })
+        .collect();
+    // Red if `digests` leaves a unit out, orders it apart from G(t), or gives it another digest
+    // than `digest`: the parity with the Python would compare other digests than the plan's.
+    assert_eq!(listed, each);
+    let distinct: BTreeSet<&String> = listed.iter().map(|(_, value)| value).collect();
+    assert!(distinct.len() > 1, "{listed:?}");
+}
+
+#[test]
+fn digest_plan_for_paths_takes_a_source_and_refuses_a_bare_submodule() {
+    let (fx, first) = first_commit();
+    let dg = Digester::new(fx.root());
+    let tree_of =
+        |c: &str| git_line(fx.root(), &["rev-parse", &format!("{c}^{{tree}}")]).expect("a tree");
+    let noted = fx.commit(&[("docs/notes/a.md", Some("a\n\n"))], &[]);
+    let removed = fx.commit(&[("docs/other.md", None)], &[]);
+    let _scope = ScratchObjects::open(fx.root()).expect("a scope");
+    let restored = dg
+        .paths_commit(&noted, &["docs/notes/a.md".to_string()], Some(&first))
+        .expect("a commit");
+    // Red if a path does not take its content at the source.
+    assert_eq!(tree_of(&restored.1), tree_of(&first));
+    let gone = dg
+        .paths_commit(&noted, &["docs/other.md".to_string()], Some(&removed))
+        .expect("a commit");
+    // Red if a path the source does not have is kept.
+    assert_eq!(tree_of(&gone.1), tree_of(&removed));
+    // Red if a submodule is given a line, which no pin can hold.
+    match dg.paths_commit(&first, &["vendor/sub".to_string()], None) {
+        Err(Error::Digest(m)) => assert!(m.contains("is a submodule"), "{m}"),
+        other => panic!("a submodule without a source was planned: {other:?}"),
+    }
+}
+
+#[test]
+fn digest_the_selection_guard_holds_a_unit_and_wants_tests() {
+    let (fx, first) = first_commit();
+    let tables = empty_tables();
+    let mut dg = Digester::new(fx.root());
+    let ctx = dg.context(&first, None).expect("a context");
+    let guarded: Vec<(usize, String)> = [
+        ("crates/core/src", &["G"][..]),
+        ("crates/core/src", &["G", "B"][..]),
+        ("crates/none", &["G"][..]),
+    ]
+    .iter()
+    .map(|(dir, unmoved)| {
+        let mut said: Vec<u8> = Vec::new();
+        let found =
+            guard_selection(&mut dg, &ctx, dir, unmoved, &tables, &mut said).expect("a guard");
+        (found, String::from_utf8(said).expect("text"))
+    })
+    .collect();
+    // Red if the guard finds nothing where a unit it holds unmoved moves or there is no source to
+    // change, finds something where a lane builds the sources and the units stay, or stops
+    // explaining a unit it finds moved.
+    assert_eq!(
+        guarded.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
+        vec![0, 1, 1],
+        "{guarded:?}"
+    );
+    assert!(
+        guarded[1]
+            .1
+            .contains("moves B, which reads no Rust source:\nB: selected")
+            && !guarded[1].1.contains("moves G")
+            && guarded[2].1.contains("has none"),
+        "{guarded:?}"
+    );
+}
+
+#[test]
+fn digest_origin_names_the_innermost_directory_and_the_reading_that_named_it() {
+    let reading = |text: &str, parent: &str| (text.to_string(), parent.to_string());
+    let held_dirs = Analysis {
+        runci: J::Dict(vec![("unit".into(), J::s("definitions"))]),
+        scripts: IndexMap::new(),
+        files: ["crates/a/tests/t.rs", "docs/x.md"]
+            .iter()
+            .map(|p| p.to_string())
+            .collect(),
+        links: IndexMap::new(),
+        lock: vec![],
+        opaque: vec![],
+        views: BTreeMap::new(),
+        why: Origins {
+            named: [
+                (
+                    "crates".to_string(),
+                    vec![reading("scripts/lib/conf.py", "scripts/lib/doc.py")],
+                ),
+                (String::new(), vec![reading("tools/g.rs", "")]),
+            ]
+            .into_iter()
+            .collect(),
+            ..Origins::default()
+        },
+        via: [
+            ("scripts/lib/conf.py", "scripts/lib/other.py"),
+            ("scripts/lib/doc.py", RUNCI),
+        ]
+        .iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect(),
+    };
+    let no_graph = |_: &str| false;
+    // Red if `origin` stops naming the innermost directory that holds a path, or the reading
+    // that named it: the importer whose names reached it, not the first text that reached it.
+    assert_eq!(
+        origin(&held_dirs, "crates/a/tests/t.rs", &no_graph),
+        format!("under crates/, named by scripts/lib/conf.py <- scripts/lib/doc.py <- {RUNCI}")
+    );
+    assert_eq!(
+        origin(&held_dirs, "docs/x.md", &no_graph),
+        "under the whole tree, named by tools/g.rs"
+    );
+}
+
+#[test]
+fn digest_a_program_is_keyed_by_what_it_reads() {
+    let one = |_: Option<&str>| -> Machine {
+        ["rustc", "cargo", "cc", "python", "machine"]
+            .iter()
+            .map(|k| (k.to_string(), "one".to_string()))
+            .collect()
+    };
+    let reader: EnvReader = &one;
+    let prog = "import subprocess\n\nNOTES = \"docs/notes/a.md\"\nprint(open(NOTES).read())\n\nsubprocess.run([\"cargo\", \"metadata\", \"--no-deps\"], check=True)\n";
+    let in_dir = "import subprocess\n\nsubprocess.run([\"cargo\", \"metadata\"], cwd=\"crates/core/src\", check=True)\n";
+    let mut files = fixture();
+    files.push(("scripts/lib/q.py".into(), prog.into()));
+    files.push(("scripts/lib/d.py".into(), in_dir.into()));
+    files.push((
+        "scripts/lib/e.py".into(),
+        "import os\n\nprint(os.environ.get(\"CC\", \"\"))\n".into(),
+    ));
+    let fx = Fixture::new();
+    let first_files: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let base = fx.commit(&first_files, &links);
+    let mut dg = Digester::new(fx.root());
+    let ctx = dg.context(&base, None).expect("a context");
+    let guard = |dg: &mut Digester, runs: GuardRuns| {
+        guard_programs(dg, &ctx, runs, "crates/core/src/inner.rs", Some(reader)).expect("a guard")
+    };
+    let guarded = |dg: &mut Digester, kept: &[&str]| {
+        guard(
+            dg,
+            GuardRuns {
+                kept,
+                keyed: &[],
+                unkeyed: &[],
+            },
+        )
+    };
+    // Red if the guard passes a program a source line moves (one that names the directory the
+    // sources are in) or one with no key, or fails one that reads the graph alone.
+    let found: Vec<usize> = [
+        &["scripts/lib/q.py"][..],
+        &["scripts/lib/d.py"],
+        &["scripts/lib/build.py"],
+        &["scripts/lib/q.py", "scripts/lib/d.py"],
+    ]
+    .iter()
+    .map(|programs| guarded(&mut dg, programs))
+    .collect();
+    assert_eq!(found, vec![0, 1, 1, 1]);
+    let runs = [
+        "scripts/lib/e.py",
+        "scripts/lib/q.py",
+        "scripts/lib/build.py",
+    ];
+    let unguarded: Vec<usize> = runs
+        .iter()
+        .map(|run| {
+            guard(
+                &mut dg,
+                GuardRuns {
+                    kept: &[],
+                    keyed: &[],
+                    unkeyed: &[*run],
+                },
+            )
+        })
+        .collect();
+    // Red if the guard passes a run it holds keyless that has a key, or that has none for
+    // another reason than the environment it reads, or fails one that reads the environment.
+    assert_eq!(unguarded, vec![0, 1, 1]);
+    let keyed: Vec<usize> = [
+        "scripts/lib/d.py",
+        "scripts/lib/e.py",
+        "scripts/lib/build.py",
+    ]
+    .iter()
+    .map(|run| {
+        guard(
+            &mut dg,
+            GuardRuns {
+                kept: &[],
+                keyed: &[*run],
+                unkeyed: &[],
+            },
+        )
+    })
+    .collect();
+    // Red if the guard finds a keyed run that reads a source, or passes one with no key.
+    assert_eq!(keyed, vec![0, 1, 1]);
+    let run: Vec<String> = vec!["python3".into(), "scripts/lib/q.py".into()];
+    let pd =
+        |dg: &mut Digester, rev: &str, path: &str, argv: &[String], cwd: &str, env: &[String]| {
+            dg.program_digest(rev, path, argv, cwd, env, Some(reader))
+                .expect("a program's key")
+        };
+    let key = pd(&mut dg, &base, "scripts/lib/q.py", &run, "", &[]);
+    let source = fx.commit(
+        &[
+            ("crates/core/src/inner.rs", Some("pub fn j() {}\n")),
+            ("crates/core/src/lib.rs", Some("pub fn k() {}\n")),
+        ],
+        &[],
+    );
+    let target = fx.commit(
+        &[("crates/core/tests/t.rs", Some("#[test]\nfn t() {}\n"))],
+        &[],
+    );
+    let notes = fx.commit(&[("docs/notes/a.md", Some("b\n"))], &[]);
+    let manifest_text = format!(
+        "{}\n[features]\nx = []\n",
+        lookup(&files, "tool/Cargo.toml")
+    );
+    let manifest = fx.commit(&[("tool/Cargo.toml", Some(manifest_text.as_str()))], &[]);
+    let code_text = format!("{prog}print(1)\n");
+    let code = fx.commit(&[("scripts/lib/q.py", Some(code_text.as_str()))], &[]);
+    let keys: Vec<Option<String>> = [&source, &notes, &manifest, &code]
+        .iter()
+        .map(|rev| pd(&mut dg, rev, "scripts/lib/q.py", &run, "", &[]))
+        .collect();
+    // Red if a source the program does not read moves its key, whatever its graph discovers in it.
+    assert!(key.is_some() && keys[0] == key, "{key:?} {keys:?}");
+    // Red if a target cargo discovers that was not there leaves the key of a graph reader.
+    let discovered = pd(&mut dg, &target, "scripts/lib/q.py", &run, "", &[]);
+    assert!(discovered.is_some() && discovered != key);
+    // Red if a file it names, a manifest of the graph or its code leaves its key.
+    let distinct: BTreeSet<&Option<String>> = keys.iter().collect();
+    assert!(
+        keys.iter().all(Option::is_some) && distinct.len() == 4,
+        "{keys:?}"
+    );
+    // Red if its words, its variables or its directory are not in its key.
+    let mut more = run.clone();
+    more.push("--x".into());
+    let variants: BTreeSet<Option<String>> = [
+        key.clone(),
+        pd(&mut dg, &base, "scripts/lib/q.py", &more, "", &[]),
+        pd(
+            &mut dg,
+            &base,
+            "scripts/lib/q.py",
+            &run,
+            "",
+            &["A=1".to_string()],
+        ),
+        pd(&mut dg, &base, "scripts/lib/q.py", &run, "crates", &[]),
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(variants.len(), 4);
+    // Red if a program that builds, or a path that is no python program of the tree, has a key.
+    let build: Vec<String> = vec!["python3".into(), "scripts/lib/build.py".into()];
+    assert_eq!(
+        pd(&mut dg, &base, "scripts/lib/build.py", &build, "", &[]),
+        None
+    );
+    assert_eq!(
+        pd(&mut dg, &base, "scripts/lib/none.py", &run, "", &[]),
+        None
+    );
+    assert_eq!(pd(&mut dg, &base, "docs/other.md", &run, "", &[]), None);
+}
+
+#[test]
+fn digest_a_gate_run_is_keyed_by_the_wrapper_its_build_and_its_ports_declaration() {
+    let one = |_: Option<&str>| -> Machine {
+        ["rustc", "cargo", "cc", "python", "machine"]
+            .iter()
+            .map(|k| (k.to_string(), "one".to_string()))
+            .collect()
+    };
+    let reader: EnvReader = &one;
+    let (fx, _) = first_commit();
+    let wrapper = "cd \"$(dirname \"$0\")/..\"\ncargo build --release -q -p support --manifest-path crates/Cargo.toml\n";
+    let declared = "pub const READS: Reads = Reads {\n    graph: true,\n    paths: &[\"docs/notes\"],\n    env: &[\"WZ_NOTES\"],\n    outside: &[\"the upstream checkout\"],\n};\n";
+    let home = "pub const READS: Reads = Reads {\n    graph: false,\n    paths: &[],\n    env: &[\"HOME\"],\n    outside: &[],\n};\n";
+    let port_g = gate_port("g");
+    let port_h = gate_port("h");
+    let port_e = gate_port("e");
+    let port_o = gate_port("o");
+    let g_text = format!("pub struct G;\n\n{declared}");
+    let e_text = format!("pub struct E;\n\n{home}");
+    let o_text = format!(
+        "pub struct O;\n\n{}",
+        declared.replace("    env: &[\"WZ_NOTES\"],\n", "")
+    );
+    let gates = fx.commit(
+        &[
+            (WZ_VERIFY, Some(wrapper)),
+            (port_g.as_str(), Some(g_text.as_str())),
+            (port_h.as_str(), Some("pub struct H;\n")),
+            (port_e.as_str(), Some(e_text.as_str())),
+            (port_o.as_str(), Some(o_text.as_str())),
+        ],
+        &[],
+    );
+    let mut dg = Digester::new(fx.root());
+    let argv = |words: &[&str]| -> Vec<String> { words.iter().map(|w| w.to_string()).collect() };
+    let run = argv(&["bash", WZ_VERIFY, "g"]);
+    let pd = |dg: &mut Digester, rev: &str, argv: &[String]| {
+        dg.program_digest(rev, WZ_VERIFY, argv, "", &[], Some(reader))
+            .expect("a gate run's key")
+    };
+    let key = pd(&mut dg, &gates, &run);
+    let manifest = format!(
+        "{}\n[features]\ny = []\n",
+        lookup(&fixture(), "tool/Cargo.toml")
+    );
+    let g_moved = format!("pub struct G2;\n\n{declared}");
+    let wrapper_moved = format!("{wrapper}true\n");
+    let steps: [(&str, &str); 6] = [
+        ("crates/core/src/inner.rs", "pub fn m() {}\n"),
+        ("docs/notes/a.md", "d\n"),
+        ("crates/support/src/lib.rs", "pub fn h() { }\n"),
+        ("tool/Cargo.toml", manifest.as_str()),
+        (port_g.as_str(), g_moved.as_str()),
+        (WZ_VERIFY, wrapper_moved.as_str()),
+    ];
+    let keys: Vec<Option<String>> = steps
+        .iter()
+        .map(|(path, text)| {
+            let rev = fx.commit(&[(*path, Some(*text))], &[]);
+            pd(&mut dg, &rev, &run)
+        })
+        .collect();
+    // Red if a source the gate does not read moves its key, or if a path its port declares, the
+    // source of the binary, a manifest of the graph it declares, its port or the wrapper leaves it.
+    assert!(key.is_some() && keys[0] == key, "{key:?} {keys:?}");
+    assert!(keys.iter().all(Option::is_some), "{keys:?}");
+    assert!(keys.windows(2).all(|w| w[0] != w[1]), "{keys:?}");
+    // Red if a gate run's words are not in its key.
+    let more = pd(&mut dg, &gates, &argv(&["bash", WZ_VERIFY, "g", "--x"]));
+    assert!(more.is_some() && more != key);
+    // Red if a gate whose port declares nothing, one with no port, a wrapper run naming no gate,
+    // a declaration short of the variables it reads or one reading a variable no program's key
+    // holds is keyed, or is not said why.
+    let none: Vec<Vec<String>> = vec![
+        argv(&["bash", WZ_VERIFY, "h"]),
+        argv(&["bash", WZ_VERIFY, "none"]),
+        argv(&["bash", WZ_VERIFY]),
+        argv(&["bash", WZ_VERIFY, "o"]),
+        argv(&["bash", WZ_VERIFY, "e"]),
+    ];
+    let whys: Vec<(Option<String>, Option<String>)> = none
+        .iter()
+        .map(|a| {
+            let got = pd(&mut dg, &gates, a);
+            let why = dg
+                .unkeyed
+                .get(&(WZ_VERIFY.to_string(), a.clone(), String::new()))
+                .cloned();
+            (got, why)
+        })
+        .collect();
+    assert_eq!(
+        whys,
+        vec![
+            (
+                None,
+                Some("the port of h declares no READS this reader reads".to_string())
+            ),
+            (None, Some(format!("no gate none is in {GATE_PORTS}"))),
+            (None, Some(format!("it names no gate of {GATE_PORTS}"))),
+            (
+                None,
+                Some("the port of o declares no READS this reader reads".to_string())
+            ),
+            (
+                None,
+                Some(format!("{port_e}: reads HOME of the environment"))
+            ),
+        ]
+    );
+    let ctx = dg.context(&gates, None).expect("a context");
+    let held = |dg: &mut Digester, command: &str| {
+        let kept = [command];
+        let runs = GuardRuns {
+            kept: &kept,
+            keyed: &[],
+            unkeyed: &[],
+        };
+        guard_programs(dg, &ctx, runs, "crates/core/src/inner.rs", Some(reader)).expect("a guard")
+    };
+    // Red if the guard reads a gate's run as a python program, or passes one with no key.
+    let found = [
+        held(&mut dg, &format!("{WZ_VERIFY} g")),
+        held(&mut dg, &format!("{WZ_VERIFY} h")),
+    ];
+    assert_eq!(found, [0, 1]);
+}
+
+#[test]
+fn digest_a_gate_selftest_alone_is_keyed_by_its_own_declaration() {
+    let one = |_: Option<&str>| -> Machine {
+        ["rustc", "cargo", "cc", "python", "machine"]
+            .iter()
+            .map(|k| (k.to_string(), "one".to_string()))
+            .collect()
+    };
+    let reader: EnvReader = &one;
+    let (fx, _) = first_commit();
+    let wrapper = "cd \"$(dirname \"$0\")/..\"\ncargo build --release -q -p support --manifest-path crates/Cargo.toml\n";
+    let declared = "pub const READS: Reads = Reads {\n    graph: true,\n    paths: &[\"docs/notes\"],\n    env: &[\"WZ_NOTES\"],\n    outside: &[\"the upstream checkout\"],\n};\n";
+    let own = "\npub const SELFTEST_READS: Reads = Reads {\n    graph: false,\n    paths: &[\"docs/own\"],\n    env: &[],\n    outside: &[],\n};\n";
+    let port_s = gate_port("s");
+    let port_g = gate_port("g");
+    let s_text = format!("pub struct S;\n\n{declared}{own}");
+    let g_text = format!("pub struct G;\n\n{declared}");
+    let revs = [
+        fx.commit(
+            &[
+                (WZ_VERIFY, Some(wrapper)),
+                (port_s.as_str(), Some(s_text.as_str())),
+                (port_g.as_str(), Some(g_text.as_str())),
+                ("docs/own/f.md", Some("o\n")),
+            ],
+            &[],
+        ),
+        fx.commit(&[("docs/notes/a.md", Some("e\n"))], &[]),
+        fx.commit(&[("docs/own/f.md", Some("p\n"))], &[]),
+    ];
+    let mut dg = Digester::new(fx.root());
+    let argv = |words: &[&str]| -> Vec<String> { words.iter().map(|w| w.to_string()).collect() };
+    let modes = [
+        argv(&["bash", WZ_VERIFY, "s", SELFTEST]),
+        argv(&["bash", WZ_VERIFY, "s", "--check"]),
+        argv(&["bash", WZ_VERIFY, "g", SELFTEST]),
+        argv(&["bash", WZ_VERIFY, "s", SELFTEST, "--check"]),
+    ];
+    let mut moved = Vec::new();
+    for run in &modes {
+        let keys: Vec<Option<String>> = revs
+            .iter()
+            .map(|rev| {
+                dg.program_digest(rev, WZ_VERIFY, run, "", &[], Some(reader))
+                    .expect("a gate run's key")
+            })
+            .collect();
+        assert!(keys.iter().all(Option::is_some), "{run:?} {keys:?}");
+        moved.push((keys[0] != keys[1], keys[1] != keys[2]));
+    }
+    // Red if the selftest alone is keyed by what only the gate's other runs read, or not by what
+    // its own declaration names; or if a run of another mode, or a port that declares no
+    // selftest of its own, is keyed by the selftest's declaration.
+    assert_eq!(
+        moved,
+        [(false, true), (true, false), (true, false), (true, false)]
+    );
+    let lines: [(&str, &[(&str, bool)]); 6] = [
+        ("bash scripts/wz-verify.sh s --selftest\n", &[("s", true)]),
+        (
+            "bash \"scripts/wz-verify.sh\" \"s\" \"--selftest\" >/dev/null\n",
+            &[("s", true)],
+        ),
+        (
+            "bash scripts/wz-verify.sh s --selftest 2>&1\n",
+            &[("s", false)],
+        ),
+        (
+            "bash scripts/wz-verify.sh s --selftest --check; bash scripts/wz-verify.sh g\n",
+            &[("s", false), ("g", false)],
+        ),
+        (
+            "x=$(bash scripts/wz-verify.sh s --selftest)\n",
+            &[("s", true)],
+        ),
+        ("bash scripts/wz-verify.sh s \"$mode\"\n", &[("s", false)]),
+    ];
+    for (line, want) in lines {
+        let got: Vec<(String, bool)> = gate_run_re()
+            .finditer(line)
+            .iter()
+            .map(|m| {
+                let words: Vec<&str> = m.g(2).split_whitespace().collect();
+                (m.g(1).to_string(), selftest_alone(&words))
+            })
+            .collect();
+        let want: Vec<(String, bool)> = want.iter().map(|(g, s)| (g.to_string(), *s)).collect();
+        // Red if a shell line's run reads as the selftest alone where a word beside the mode (a
+        // redirection's descriptor, another mode, an expansion) may run more, or not where it is.
+        assert_eq!(got, want, "{line}");
+    }
+}
+
+#[test]
+fn digest_object_id_is_a_full_lowercase_hex_id() {
+    assert!(object_id(&"a".repeat(40)));
+    assert!(object_id(&"0123456789abcdef".repeat(4)));
+    // Red if a ref name, a short id or an id in capitals is held as naming one commit for good.
+    for rev in [
+        "HEAD".to_string(),
+        "main".to_string(),
+        "a".repeat(12),
+        "A".repeat(40),
+        "g".repeat(40),
+        "a".repeat(41),
+    ] {
+        assert!(!object_id(&rev), "{rev} is no full object id");
+    }
+}
+
+#[test]
+fn digest_a_digester_shares_its_readings_without_changing_a_record() {
+    let machine: Machine = [
+        ("rustc", "rustc 1.0.0 (fixture)"),
+        ("cargo", "cargo 1.0.0"),
+        ("cc", "cc"),
+        ("python", "Python 3"),
+        ("machine", "m1"),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let reading = |_: Option<&str>| machine.clone();
+    let reader: EnvReader = &reading;
+    let tables = empty_tables();
+    let fixture = fixture();
+    let fx = Fixture::new();
+    let files: Vec<(&str, Option<&str>)> = fixture
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let first = fx.commit(&files, &links);
+    let mut shared = Digester::new(fx.root());
+    let head = |dg: &mut Digester| {
+        commit_of(&dg.context("HEAD", None).expect("HEAD").base.tree).to_string()
+    };
+    assert_eq!(head(&mut shared), first);
+    // The same script text, a file a build reads added and one a script names removed: what the
+    // first tree's readings found must not stand for the second's.
+    let second = fx.commit(
+        &[
+            ("crates/core/src/extra.rs", Some("pub fn e() {}\n")),
+            ("deploy/table.json", None),
+        ],
+        &[],
+    );
+    // Red if the commit a ref named is kept after the ref moves.
+    assert_eq!(head(&mut shared), second);
+    for rev in [&first, &second] {
+        let units = shared
+            .lanes(rev, &tables, None, true)
+            .expect("the lane set");
+        assert!(!units.is_empty());
+        for id in ids(&units) {
+            let kept = shared
+                .record(rev, &id, Some(reader), None)
+                .expect("a record");
+            let alone = Digester::new(fx.root())
+                .record(rev, &id, Some(reader), None)
+                .expect("a record");
+            // Red if a memo of a text, a set of builds or a plan is keyed so that one lane or one
+            // tree is given what another read.
+            assert_eq!(canon(&kept), canon(&alone), "lane {id} at {rev}");
+        }
+    }
+}
+
+/// A lane's cargo call is keyed by what its features build of the closure, and by no member's
+/// manifest outside it.
+#[test]
+fn digest_a_lane_reads_what_its_features_build_and_no_other_members_manifest() {
+    let machine: Machine = [
+        ("rustc", "rustc 1.0.0 (fixture)"),
+        ("cargo", "cargo 1.0.0"),
+        ("cc", "cc"),
+        ("python", "Python 3"),
+        ("machine", "m1"),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let reading = |_: Option<&str>| machine.clone();
+    let reader: EnvReader = &reading;
+    let runci = RUNCI_FIXTURE.replace(
+        "exit \"$overall\"",
+        "layer_f_feat() {\n    (cd feat && cargo test -p top) || return 1\n}\nrun_layer F layer_f_feat || overall=1\nexit \"$overall\"",
+    );
+    let decl =
+        format!("{DECL_FIXTURE}\n[[lane]]\nid = \"F\"\nfn = \"layer_f_feat\"\nclass = \"D\"\n");
+    let mut files = fixture();
+    for (path, text) in files.iter_mut() {
+        if path == RUNCI {
+            *text = runci.clone();
+        } else if path == lane_decl::DECL_PATH {
+            *text = decl.clone();
+        }
+    }
+    let sources = [
+        ("feat/never/src/lib.rs", "pub fn n() {}\n"),
+        ("feat/deep/src/lib.rs", "pub fn d() {}\n"),
+        ("feat/imp/src/lib.rs", "pub fn i() {}\n"),
+    ];
+    files.extend(
+        FEATURE_FILES
+            .iter()
+            .chain(sources.iter())
+            .map(|(p, t)| (p.to_string(), t.to_string())),
+    );
+    let fx = Fixture::new();
+    let first_files: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let first = fx.commit(&first_files, &links);
+    let mut dg = Digester::new(fx.root());
+    let mut h = History {
+        fx,
+        revs: vec![first],
+    };
+    let mut moved = |h: &mut History, path: &str, text: &str| {
+        let (before, after) = h.step(&[(path, Some(text))], &[]);
+        dg.digest(&before, "F", Some(reader), None)
+            .expect("a digest")
+            != dg
+                .digest(&after, "F", Some(reader), None)
+                .expect("a digest")
+    };
+    let manifest = |path: &str| {
+        let text = FEATURE_FILES
+            .iter()
+            .find(|(p, _)| *p == path)
+            .expect("a fixture file")
+            .1;
+        format!("{text}# note\n")
+    };
+    // Red if the lane's inputs are the lock's closure (the asks not passed to lane_graph::inputs).
+    assert!(
+        !moved(&mut h, "feat/never/src/lib.rs", "pub fn n2() {}\n"),
+        "a source of an optional dependency the lane's features leave off does not move it"
+    );
+    assert!(
+        moved(&mut h, "feat/deep/src/lib.rs", "pub fn d2() {}\n"),
+        "one its features turn on does"
+    );
+    // Red if every member's manifest is an input of every lane (workspace_files).
+    assert!(
+        !moved(
+            &mut h,
+            "feat/imp/Cargo.toml",
+            &manifest("feat/imp/Cargo.toml")
+        ),
+        "the manifest of a member outside the closure does not move it"
+    );
+    assert!(
+        moved(&mut h, "feat/Cargo.toml", &manifest("feat/Cargo.toml")),
+        "the workspace's own manifest does"
+    );
+}
+
+/// What a lane's builds name outside their packages (an `include_str!` of a generated file) is an
+/// input of the lane, and a file nothing names is not.
+#[test]
+fn digest_a_file_the_closure_names_outside_its_packages_moves_the_lane_that_builds_it() {
+    let machine: Machine = [
+        ("rustc", "rustc 1.0.0 (fixture)"),
+        ("cargo", "cargo 1.0.0"),
+        ("cc", "cc"),
+        ("python", "Python 3"),
+        ("machine", "m1"),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let reading = |_: Option<&str>| machine.clone();
+    let reader: EnvReader = &reading;
+    let lib = "pub fn f() {}\nconst G: &str = include_str!(\"../../../gen/core.txt\");\n";
+    let mut files = fixture();
+    files.retain(|(p, _)| p != "crates/core/src/lib.rs");
+    for (path, text) in [
+        ("crates/core/src/lib.rs", lib),
+        ("gen/core.txt", "g\n"),
+        ("gen/other.txt", "o\n"),
+    ] {
+        files.push((path.to_string(), text.to_string()));
+    }
+    let fx = Fixture::new();
+    let first_files: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let first = fx.commit(&first_files, &links);
+    let named = fx.commit(&[("gen/core.txt", Some("g2\n"))], &[]);
+    let unnamed = fx.commit(&[("gen/other.txt", Some("o2\n"))], &[]);
+    let mut dg = Digester::new(fx.root());
+    let mut d = |rev: &str| dg.digest(rev, "C", Some(reader), None).expect("a digest");
+    let (at_first, at_named, at_unnamed) = (d(&first), d(&named), d(&unnamed));
+    // Red if `named_reach` is left out of a lane's analysis: the generated file a dependency of
+    // the lane's build includes would keep the lane's key.
+    assert_ne!(
+        at_first, at_named,
+        "a file the closure names moves the lane"
+    );
+    // Red if a file no source names is read: the key would be wider than the build.
+    assert_eq!(at_named, at_unnamed, "a file nothing names does not");
+}
+
+#[test]
+fn digest_a_formatter_in_a_workspace_not_seen_reads_the_sources_and_no_document() {
+    let reading = |_: Option<&str>| {
+        [
+            ("rustc", "rustc 1.0.0 (fixture)"),
+            ("cargo", "cargo 1.0.0"),
+            ("cc", "cc"),
+            ("python", "Python 3"),
+            ("machine", "m1"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect::<Machine>()
+    };
+    let reader: EnvReader = &reading;
+    let runci = RUNCI_FIXTURE.replace(
+        "run_layer C layer_c_app",
+        "layer_f_format() {\n    local dir tool\n    for tool in git cargo rustfmt; do\n        command -v \"$tool\" >/dev/null || return 1\n    done\n    for dir in $(git ls-files \"*Cargo.toml\"); do\n        (cd \"$(dirname \"$dir\")\" && cargo fmt -- --check) || return 1\n    done\n}\nrun_layer F layer_f_format || overall=1\nrun_layer C layer_c_app",
+    );
+    let decl = DECL_FIXTURE.to_string()
+        + "\n[[lane]]\nid = \"F\"\nfn = \"layer_f_format\"\nclass = \"D\"\n";
+    let ci = CI_FIXTURE.to_string() + "      - run: bash scripts/run-ci.sh --layer F\n";
+    let mut files = fixture();
+    for (path, text) in [
+        (RUNCI, runci.as_str()),
+        (lane_decl::DECL_PATH, decl.as_str()),
+        (WORKFLOW, ci.as_str()),
+    ] {
+        files
+            .iter_mut()
+            .find(|(p, _)| p == path)
+            .expect("a fixture file")
+            .1 = text.to_string();
+    }
+    files.push(("rustfmt.toml".into(), "max_width = 100\n".into()));
+    let first_files: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let fx = Fixture::new();
+    let first = fx.commit(&first_files, &links);
+    let mut dg = Digester::new(fx.root());
+    let mut h = History {
+        fx,
+        revs: vec![first.clone()],
+    };
+    let rec = dg
+        .record(&first, "F", Some(reader), None)
+        .expect("a record");
+    // Red if the formatter's call is read as one this reader cannot resolve, or the `cargo` of the
+    // `for` list is read as a call: the lane would be keyed by the whole tree.
+    assert!(
+        matches!(rec.get("opaque"), Some(J::List(v)) if v.is_empty()),
+        "a formatter in a directory not seen leaves its lane readable: {:?}",
+        rec.get("opaque")
+    );
+    let listed = files_of(&rec);
+    // Red if `format_inputs` leaves out a source, a manifest or rustfmt's configuration.
+    assert!(
+        [
+            "crates/core/src/inner.rs",
+            "crates/core/Cargo.toml",
+            "rustfmt.toml"
+        ]
+        .iter()
+        .all(|p| listed.iter().any(|l| l == p)),
+        "a formatter's lane reads the sources, manifests and rustfmt's configuration: {listed:?}"
+    );
+    let mut moved = |dg: &mut Digester, change: &[(&str, Option<&str>)]| {
+        let pair = h.step(change, &[]);
+        dg.digest(&pair.0, "F", Some(reader), None)
+            .expect("a digest")
+            != dg
+                .digest(&pair.1, "F", Some(reader), None)
+                .expect("a digest")
+    };
+    // Red if a document, a script or a data file moves the formatter's lane.
+    assert!(
+        !moved(
+            &mut dg,
+            &[
+                ("README.md", Some("moved\n")),
+                ("docs/other.md", Some("moved\n")),
+                ("deploy/table.json", Some("[]\n")),
+            ]
+        ),
+        "a document, a script or a data file moves no formatter's lane"
+    );
+    assert!(
+        moved(
+            &mut dg,
+            &[("crates/core/src/inner.rs", Some("pub fn j() {}\n"))]
+        ),
+        "a Rust source moves the formatter's lane"
+    );
+    assert!(
+        moved(&mut dg, &[("rustfmt.toml", Some("max_width = 99\n"))]),
+        "rustfmt's configuration moves the formatter's lane"
+    );
+}
+
+#[test]
+fn digest_a_sourced_library_is_read_as_the_functions_a_lane_reaches() {
+    let reading = |_: Option<&str>| {
+        [
+            ("rustc", "rustc 1.0.0 (fixture)"),
+            ("cargo", "cargo 1.0.0"),
+            ("cc", "cc"),
+            ("python", "Python 3"),
+            ("machine", "m1"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect::<Machine>()
+    };
+    let reader: EnvReader = &reading;
+    let lib = "#!/usr/bin/env bash\n# the builds a lane may run\nBUILDS_READY=1\nb_package() {\n    (cd crates && cargo build -p \"$1\" --quiet)\n}\nb_core() {\n    (cd crates && cargo build -p core --quiet)\n}\nb_tool() {\n    cargo build --manifest-path tool/Cargo.toml --quiet\n}\nBUILDS_PYTHON=\"\"\npick_python() {\n    BUILDS_PYTHON=python3\n}\nb_read() {\n    \"$BUILDS_PYTHON\" -I scripts/lib/reader.py --read\n}\n";
+    let runci = RUNCI_FIXTURE
+        .replacen("overall=0\n", "overall=0\nsource scripts/lib/builds.sh\n", 1)
+        .replace(
+            "run_layer C layer_c_app",
+            "layer_s_sourced() {\n    b_core || return 1\n    b_package leaf || return 1\n}\nlayer_v_variable() {\n    local which\n    read -r which\n    b_package \"$which\" || return 1\n}\nlayer_l_glued() {\n    local kind=ool\n    \"b_t${kind}\" || return 1\n}\nlayer_y_python() {\n    pick_python\n    b_read || return 1\n}\nrun_layer S layer_s_sourced || overall=1\nrun_layer L layer_l_glued || overall=1\nrun_layer Y layer_y_python || overall=1\nrun_layer V layer_v_variable || overall=1\nrun_layer C layer_c_app",
+        );
+    let decl = DECL_FIXTURE.to_string()
+        + "\n[[lane]]\nid = \"S\"\nfn = \"layer_s_sourced\"\nclass = \"D\"\n"
+        + "\n[[lane]]\nid = \"V\"\nfn = \"layer_v_variable\"\nclass = \"D\"\n"
+        + "\n[[lane]]\nid = \"L\"\nfn = \"layer_l_glued\"\nclass = \"D\"\n"
+        + "\n[[lane]]\nid = \"Y\"\nfn = \"layer_y_python\"\nclass = \"D\"\n";
+    let ci = CI_FIXTURE.to_string()
+        + "      - run: bash scripts/run-ci.sh --layer S\n"
+        + "      - run: bash scripts/run-ci.sh --layer V\n"
+        + "      - run: bash scripts/run-ci.sh --layer L\n"
+        + "      - run: bash scripts/run-ci.sh --layer Y\n";
+    let mut files = fixture();
+    for (path, text) in [
+        (RUNCI, runci.as_str()),
+        (lane_decl::DECL_PATH, decl.as_str()),
+        (WORKFLOW, ci.as_str()),
+    ] {
+        files
+            .iter_mut()
+            .find(|(p, _)| p == path)
+            .expect("a fixture file")
+            .1 = text.to_string();
+    }
+    files.push(("scripts/lib/builds.sh".into(), lib.into()));
+    let first_files: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let fx = Fixture::new();
+    let first = fx.commit(&first_files, &links);
+    let mut dg = Digester::new(fx.root());
+    let mut h = History {
+        fx,
+        revs: vec![first.clone()],
+    };
+    let opaque_of = |rec: &J| match rec.get("opaque") {
+        Some(J::List(v)) => v
+            .iter()
+            .map(|w| py::py_str(Some(w)))
+            .collect::<Vec<String>>(),
+        _ => vec!["no opaque list".into()],
+    };
+    let crec = dg
+        .record(&first, "C", Some(reader), None)
+        .expect("a record");
+    // Red if a sourced library is read whole: its build of a positional package would make every
+    // lane of the script opaque, those that call none of its functions too.
+    assert!(
+        opaque_of(&crec).is_empty(),
+        "a lane that calls no function of a sourced library is not opaque for it: {:?}",
+        opaque_of(&crec)
+    );
+    assert!(
+        !files_of(&crec).iter().any(|p| p == "tool/src/main.rs"),
+        "a lane builds nothing a sourced library's unreached function builds"
+    );
+    let lrec = dg
+        .record(&first, "L", Some(reader), None)
+        .expect("a record");
+    let lfiles = files_of(&lrec);
+    // Red if a name glued onto the start of a library's function names reaches every function of
+    // the shell (the dispatch script read whole) or none it starts (the build it runs unread).
+    assert!(
+        opaque_of(&lrec).is_empty()
+            && runci_of(&lrec).get("unit").and_then(J::as_str) == Some("definitions")
+            && lfiles.iter().any(|p| p == "tool/src/main.rs")
+            && !lfiles.iter().any(|p| p == "crates/leaf/src/lib.rs"),
+        "a library function a glued name starts is reached, and only such a one: {:?} {:?} {lfiles:?}",
+        opaque_of(&lrec),
+        runci_of(&lrec)
+    );
+    let yrec = dg
+        .record(&first, "Y", Some(reader), None)
+        .expect("a record");
+    // Red if a library function's run of a script through an interpreter variable reads every
+    // mode of the script: the mode that reads run-ci.sh would hold the file whole.
+    assert!(
+        opaque_of(&yrec).is_empty()
+            && runci_of(&yrec).get("unit").and_then(J::as_str) == Some("definitions"),
+        "an interpreter variable a library binds is read off the library: {:?}",
+        runci_of(&yrec)
+    );
+    let srec = dg
+        .record(&first, "S", Some(reader), None)
+        .expect("a record");
+    let sfiles = files_of(&srec);
+    // Red if the positional argument of the call is not read as the package the function builds.
+    assert!(
+        opaque_of(&srec).is_empty()
+            && ["crates/leaf/src/lib.rs", "crates/core/src/lib.rs"]
+                .iter()
+                .all(|p| sfiles.iter().any(|f| f == p))
+            && !sfiles.iter().any(|p| p == "tool/src/main.rs"),
+        "a library function called with a literal word builds that package: {:?} {sfiles:?}",
+        opaque_of(&srec)
+    );
+    let vrec = dg
+        .record(&first, "V", Some(reader), None)
+        .expect("a record");
+    // Red if a positional argument no call site spells as a word is taken as resolved.
+    assert!(
+        opaque_of(&vrec)
+            .iter()
+            .any(|why| why.contains("through a variable")),
+        "a library function called with a variable leaves its lane opaque: {:?}",
+        opaque_of(&vrec)
+    );
+    let mut moved = |dg: &mut Digester, text: &str| -> String {
+        let pair = h.step(&[("scripts/lib/builds.sh", Some(text))], &[]);
+        ["C", "S"]
+            .into_iter()
+            .filter(|lane| {
+                dg.digest(&pair.0, lane, Some(reader), None)
+                    .expect("a digest")
+                    != dg
+                        .digest(&pair.1, lane, Some(reader), None)
+                        .expect("a digest")
+            })
+            .collect()
+    };
+    let unreached = lib.replace(
+        "tool/Cargo.toml --quiet",
+        "tool/Cargo.toml --quiet --locked",
+    );
+    // Red if a library is keyed by its blob: an edit to a function no lane reaches moves them all.
+    assert_eq!(
+        moved(&mut dg, &unreached),
+        "",
+        "an edit to a library function no lane reaches moves no lane"
+    );
+    let reached = unreached.replace("-p core --quiet", "-p core --quiet --locked");
+    assert_eq!(
+        moved(&mut dg, &reached),
+        "S",
+        "an edit to a library function a lane reaches moves that lane alone"
+    );
+    let top = reached.replace("BUILDS_READY=1", "BUILDS_READY=2");
+    // Red if the library's top, which runs where it is sourced, is left out of a lane's key.
+    assert_eq!(
+        moved(&mut dg, &top),
+        "CS",
+        "an edit to a library's top moves every lane of the script that sources it"
+    );
+}
+
+#[test]
+fn digest_a_word_a_cargo_call_or_a_gate_run_computes_is_read_not_left_out() {
+    let reading = |_: Option<&str>| {
+        [
+            ("rustc", "rustc 1.0.0 (fixture)"),
+            ("cargo", "cargo 1.0.0"),
+            ("cc", "cc"),
+            ("python", "Python 3"),
+            ("machine", "m1"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect::<Machine>()
+    };
+    let reader: EnvReader = &reading;
+    let lanes = [
+        ("T", "layer_t_toolchain"),
+        ("K", "layer_k_computed"),
+        ("F", "layer_f_forward"),
+        ("Y", "layer_y_gate"),
+        ("Q", "layer_q_quoted"),
+    ];
+    let runci = RUNCI_FIXTURE
+        .replacen(
+            "overall=0\n",
+            concat!(
+                "overall=0\n",
+                "if [[ -n \"${FIXTURE_COLLECT:-}\" ]]; then\n",
+                "    _collect() {\n        local -a args=(\"$@\" --no-run)\n",
+                "        command cargo \"${args[@]}\" >/dev/null\n    }\n",
+                "    cargo() {\n        command cargo \"$@\"\n        _collect \"$@\"\n    }\n",
+                "fi\n",
+            ),
+            1,
+        )
+        .replace(
+            "run_layer C layer_c_app",
+            concat!(
+                "layer_t_toolchain() {\n    local dir chan=stable\n",
+                "    for dir in $(git ls-files \"*Cargo.toml\"); do\n",
+                "        (cd \"$(dirname \"$dir\")\" && cargo \"+${chan}\" fmt -- --check) || return 1\n",
+                "    done\n}\n",
+                "layer_k_computed() {\n    local sub\n    read -r sub\n",
+                "    (cd crates && cargo \"$sub\" -p core) || return 1\n}\n",
+                "layer_f_forward() {\n    _f_cargo() {\n        (cd crates && cargo \"$@\")\n    }\n",
+                "    _f_leg one -- _f_cargo test -p leaf --quiet || return 1\n}\n",
+                "_f_leg() {\n    shift 2\n    \"$@\"\n}\n",
+                "layer_y_gate() {\n    local gate\n    read -r gate\n",
+                "    bash scripts/wz-verify.sh \"$gate\" --check || return 1\n}\n",
+                "layer_q_quoted() {\n    bash \"scripts/run-ci.sh\" --layer C || return 1\n}\n",
+                "run_layer T layer_t_toolchain || overall=1\n",
+                "run_layer K layer_k_computed || overall=1\n",
+                "run_layer F layer_f_forward || overall=1\n",
+                "run_layer Y layer_y_gate || overall=1\n",
+                "run_layer Q layer_q_quoted || overall=1\n",
+                "run_layer C layer_c_app",
+            ),
+        );
+    let decl = lanes.iter().fold(DECL_FIXTURE.to_string(), |acc, (id, f)| {
+        acc + &format!("\n[[lane]]\nid = \"{id}\"\nfn = \"{f}\"\nclass = \"D\"\n")
+    });
+    let ci = lanes.iter().fold(CI_FIXTURE.to_string(), |acc, (id, _)| {
+        acc + &format!("      - run: bash scripts/run-ci.sh --layer {id}\n")
+    });
+    let mut files = fixture();
+    for (path, text) in [
+        (RUNCI, runci.as_str()),
+        (lane_decl::DECL_PATH, decl.as_str()),
+        (WORKFLOW, ci.as_str()),
+    ] {
+        files
+            .iter_mut()
+            .find(|(p, _)| p == path)
+            .expect("a fixture file")
+            .1 = text.to_string();
+    }
+    files.push(("rustfmt.toml".into(), "max_width = 100\n".into()));
+    let first_files: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let fx = Fixture::new();
+    let first = fx.commit(&first_files, &links);
+    let mut dg = Digester::new(fx.root());
+    let mut rec = |lane: &str| -> (Vec<String>, Vec<String>) {
+        let rec = dg
+            .record(&first, lane, Some(reader), None)
+            .expect("a record");
+        let opaque = match rec.get("opaque") {
+            Some(J::List(v)) => v.iter().map(|w| py::py_str(Some(w))).collect(),
+            _ => vec!["no opaque list".into()],
+        };
+        (opaque, files_of(&rec))
+    };
+    let (c, _) = rec("C");
+    // Red if a wrapper of cargo itself, or what it forwards to, is read as a call of its own: every
+    // lane of the script would be opaque.
+    assert!(
+        c.is_empty(),
+        "a wrapper of cargo itself forwards what each cargo call reads: {c:?}"
+    );
+    let (t, tfiles) = rec("T");
+    // Red if a computed toolchain word hides the call: the formatter would read no source at all.
+    assert!(
+        t.is_empty() && tfiles.iter().any(|p| p == "rustfmt.toml"),
+        "a computed toolchain word is skipped to the subcommand: {t:?} {tfiles:?}"
+    );
+    let (k, _) = rec("K");
+    // Red if a computed subcommand is left out of the lane's inputs instead of making it opaque.
+    assert!(
+        k.iter().any(|why| why.contains("subcommand")),
+        "a computed subcommand leaves its lane opaque: {k:?}"
+    );
+    let (f, ffiles) = rec("F");
+    // Red if a call of a wrapper that forwards its words to cargo is not read as that cargo call.
+    assert!(
+        f.is_empty() && ffiles.iter().any(|p| p == "crates/leaf/src/lib.rs"),
+        "a wrapper that forwards its words to cargo builds what each call names: {f:?} {ffiles:?}"
+    );
+    let (y, _) = rec("Y");
+    // Red if a gate whose name a word computes is left out of the lane's inputs.
+    assert!(!y.is_empty(), "a gate a word names leaves its lane opaque");
+    let (q, _) = rec("Q");
+    // Red if a quoted path of the dispatch script hides a run of another lane.
+    assert!(!q.is_empty(), "a quoted run of another lane is read as one");
+}
+
+#[test]
+fn digest_a_directory_a_slash_a_pathspec_or_a_root_variable_names_is_read() {
+    let reading = |_: Option<&str>| {
+        [
+            ("rustc", "rustc 1.0.0 (fixture)"),
+            ("cargo", "cargo 1.0.0"),
+            ("cc", "cc"),
+            ("python", "Python 3"),
+            ("machine", "m1"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect::<Machine>()
+    };
+    let reader: EnvReader = &reading;
+    let lanes = [
+        ("Dd", "layer_d_dirs"),
+        ("Dg", "layer_g_glob"),
+        ("Dn", "layer_n_none"),
+    ];
+    let runci = RUNCI_FIXTURE.replace(
+        "run_layer C layer_c_app",
+        concat!(
+            "layer_d_dirs() {\n",
+            "    changed=\"$(grep -rln '^// From: /' deploy/ 2>/dev/null)\"\n",
+            "    listed=\"$(git ls-files --others -- docs)\"\n",
+            "    ls \"$ROOT/tool\" >/dev/null || return 1\n",
+            "    [[ -z \"$changed$listed\" ]]\n}\n",
+            "layer_g_glob() {\n    git ls-files --cached -- '*.md' >/dev/null || return 1\n}\n",
+            "layer_n_none() {\n    (cd \"$ROOT/tool\" && ls \"$docs/\" >/dev/null) || return 1\n}\n",
+            "run_layer Dd layer_d_dirs || overall=1\n",
+            "run_layer Dg layer_g_glob || overall=1\n",
+            "run_layer Dn layer_n_none || overall=1\n",
+            "run_layer C layer_c_app",
+        ),
+    );
+    let decl = lanes.iter().fold(DECL_FIXTURE.to_string(), |acc, (id, f)| {
+        acc + &format!("\n[[lane]]\nid = \"{id}\"\nfn = \"{f}\"\nclass = \"D\"\n")
+    });
+    let ci = lanes.iter().fold(CI_FIXTURE.to_string(), |acc, (id, _)| {
+        acc + &format!("      - run: bash scripts/run-ci.sh --layer {id}\n")
+    });
+    let mut files = fixture();
+    for (path, text) in [
+        (RUNCI, runci.as_str()),
+        (lane_decl::DECL_PATH, decl.as_str()),
+        (WORKFLOW, ci.as_str()),
+    ] {
+        files
+            .iter_mut()
+            .find(|(p, _)| p == path)
+            .expect("a fixture file")
+            .1 = text.to_string();
+    }
+    let first_files: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let fx = Fixture::new();
+    let first = fx.commit(&first_files, &links);
+    let mut dg = Digester::new(fx.root());
+    let mut files_for = |lane: &str| -> Vec<String> {
+        let rec = dg
+            .record(&first, lane, Some(reader), None)
+            .expect("a record");
+        files_of(&rec)
+    };
+    let has = |files: &[String], p: &str| files.iter().any(|f| f == p);
+    let d = files_for("Dd");
+    // Red if a directory a lane names as `deploy/`, as a bare git pathspec or under `$ROOT` is left
+    // out of its key: a change there would hand the lane an earlier verdict.
+    assert!(
+        [
+            "deploy/table.json",
+            "docs/other.md",
+            "docs/notes/a.md",
+            "tool/src/main.rs"
+        ]
+        .iter()
+        .all(|p| has(&d, p)),
+        "a directory a name and a slash, a pathspec or a root variable names is read: {d:?}"
+    );
+    let g = files_for("Dg");
+    // Red if a pathspec glob is not read as the files git matches, its `*` across a slash.
+    assert!(
+        ["README.md", "docs/other.md", "docs/notes/a.md"]
+            .iter()
+            .all(|p| has(&g, p))
+            && !g.iter().any(|p| p.starts_with("crates/")),
+        "a pathspec glob reads the files git matches: {g:?}"
+    );
+    let n = files_for("Dn");
+    // Red if the directory a `cd` moves to, or a variable's `$docs/`, is read as one the lane reads.
+    assert!(
+        !n.iter()
+            .any(|p| p.starts_with("tool/") || p.starts_with("docs/")),
+        "a directory a cd moves to or a variable holds is no path read: {n:?}"
+    );
+}
+
+#[test]
+fn digest_a_pathspec_glob_is_matched_as_git_matches_it() {
+    // Red if `*` stops at a slash, a `[!...]` class is not a complement, or a dot is a wildcard.
+    assert!(pathspec_regex("*.md")
+        .fullmatch("docs/notes/a.md")
+        .is_some());
+    assert!(pathspec_regex("a[!b]c").fullmatch("axc").is_some());
+    assert!(pathspec_regex("a[!b]c").fullmatch("abc").is_none());
+    assert!(pathspec_regex("a.md").fullmatch("aXmd").is_none());
+}
+
+#[test]
+fn digest_a_glob_names_the_files_it_matches_not_its_directory() {
+    let reading = |_: Option<&str>| {
+        [
+            ("rustc", "rustc 1.0.0 (fixture)"),
+            ("cargo", "cargo 1.0.0"),
+            ("cc", "cc"),
+            ("python", "Python 3"),
+            ("machine", "m1"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect::<Machine>()
+    };
+    let reader: EnvReader = &reading;
+    let lanes = [
+        ("Dv", "layer_v_var"),
+        ("Dw", "layer_w_word"),
+        ("Dx", "layer_x_whole"),
+        ("Dy", "layer_y_py"),
+    ];
+    let runci = RUNCI_FIXTURE.replace(
+        "run_layer C layer_c_app",
+        concat!(
+            "layer_v_var() {\n    bash scripts/deploy-check.sh || return 1\n}\n",
+            "layer_w_word() {\n    cat deploy/*.json >/dev/null || return 1\n}\n",
+            "layer_x_whole() {\n    bash scripts/deploy-list.sh || return 1\n}\n",
+            "layer_y_py() {\n    python3 scripts/lib/globber.py || return 1\n}\n",
+            "run_layer Dv layer_v_var || overall=1\n",
+            "run_layer Dw layer_w_word || overall=1\n",
+            "run_layer Dx layer_x_whole || overall=1\n",
+            "run_layer Dy layer_y_py || overall=1\n",
+            "run_layer C layer_c_app",
+        ),
+    );
+    let decl = lanes.iter().fold(DECL_FIXTURE.to_string(), |acc, (id, f)| {
+        acc + &format!("\n[[lane]]\nid = \"{id}\"\nfn = \"{f}\"\nclass = \"D\"\n")
+    });
+    let ci = lanes.iter().fold(CI_FIXTURE.to_string(), |acc, (id, _)| {
+        acc + &format!("      - run: bash scripts/run-ci.sh --layer {id}\n")
+    });
+    let mut files = fixture();
+    for (path, text) in [
+        (RUNCI, runci.as_str()),
+        (lane_decl::DECL_PATH, decl.as_str()),
+        (WORKFLOW, ci.as_str()),
+    ] {
+        files
+            .iter_mut()
+            .find(|(p, _)| p == path)
+            .expect("a fixture file")
+            .1 = text.to_string();
+    }
+    for (path, text) in [
+        ("deploy/b.json", "{}\n"),
+        ("deploy/records/r.txt", "a record\n"),
+        (
+            "scripts/deploy-check.sh",
+            concat!(
+                "#!/usr/bin/env bash\nROOT=\"$(cd \"$(dirname \"$0\")/..\" && pwd)\"\n",
+                "DEPLOY_DIR=\"$ROOT/deploy\"\nfor f in \"$DEPLOY_DIR\"/*.json; do\n    cat \"$f\"\ndone\n",
+            ),
+        ),
+        (
+            "scripts/deploy-list.sh",
+            concat!(
+                "#!/usr/bin/env bash\nROOT=\"$(cd \"$(dirname \"$0\")/..\" && pwd)\"\n",
+                "DEPLOY_DIR=\"$ROOT/deploy\"\nls -R \"$DEPLOY_DIR\"\n",
+            ),
+        ),
+        (
+            "scripts/lib/globber.py",
+            concat!(
+                "from pathlib import Path\n\nROOT = Path(__file__).resolve().parents[2]\n",
+                "for path in sorted(ROOT.glob(\"deploy/*.json\")):\n    print(path.read_text())\n",
+            ),
+        ),
+    ] {
+        files.push((path.to_string(), text.to_string()));
+    }
+    let first_files: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let fx = Fixture::new();
+    let first = fx.commit(&first_files, &links);
+    let mut dg = Digester::new(fx.root());
+    let mut files_for = |lane: &str| -> Vec<String> {
+        let rec = dg
+            .record(&first, lane, Some(reader), None)
+            .expect("a record");
+        files_of(&rec)
+    };
+    let has = |files: &[String], p: &str| files.iter().any(|f| f == p);
+    // Red if a glob is read as the directory before its wildcard, or a variable's path as its
+    // assignment names it: a record written under deploy/ would move the lane.
+    for lane in ["Dv", "Dw", "Dy"] {
+        let got = files_for(lane);
+        assert!(
+            has(&got, "deploy/table.json")
+                && has(&got, "deploy/b.json")
+                && !has(&got, "deploy/records/r.txt"),
+            "a glob of {lane} names the files it matches and not its directory: {got:?}"
+        );
+    }
+    // Red if a variable used alone stops naming the directory it holds.
+    let x = files_for("Dx");
+    assert!(
+        has(&x, "deploy/records/r.txt"),
+        "a variable used alone names its whole directory: {x:?}"
+    );
+}
+
+#[test]
+fn digest_a_variable_a_script_binds_only_to_a_path_holds_that_path() {
+    let got = path_vars(concat!(
+        "D=\"$ROOT/deploy\"\nX=out\nX=docs\nfor Y in a; do :; done\nY=deploy\n",
+        "export Z=deploy\n",
+    ));
+    // Red if a variable bound by a loop or exported is read as holding the path it is also given.
+    assert_eq!(
+        got.into_iter().collect::<Vec<_>>(),
+        vec![
+            ("D".to_string(), vec!["$ROOT/deploy".to_string()]),
+            ("X".to_string(), vec!["docs".to_string(), "out".to_string()]),
+        ]
+    );
+    // Red if a script that sources a library is read as the only reader of its variables.
+    assert!(path_vars("source lib.sh\nD=deploy\n").is_empty());
+}
+
+#[test]
+fn digest_a_declared_outside_build_is_read_a_violated_declaration_refused() {
+    let reading = |_: Option<&str>| {
+        [
+            ("rustc", "rustc 1.0.0 (fixture)"),
+            ("cargo", "cargo 1.0.0"),
+            ("cc", "cc"),
+            ("python", "Python 3"),
+            ("machine", "m1"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect::<Machine>()
+    };
+    let reader: EnvReader = &reading;
+    let runci = RUNCI_FIXTURE.replace(
+        "run_layer C layer_c_app",
+        concat!(
+            "layer_z_oracle() {\n    bash scripts/oracle.sh || return 1\n}\n",
+            "run_layer Zo layer_z_oracle || overall=1\n",
+            "layer_z_violates() {\n    bash scripts/bad-oracle.sh || return 1\n}\n",
+            "run_layer Zv layer_z_violates || overall=1\n",
+            "run_layer C layer_c_app",
+        ),
+    );
+    let mut decl = DECL_FIXTURE.to_string();
+    let mut ci = CI_FIXTURE.to_string();
+    for (lane, func) in [("Zo", "layer_z_oracle"), ("Zv", "layer_z_violates")] {
+        decl.push_str(&format!(
+            "\n[[lane]]\nid = \"{lane}\"\nfn = \"{func}\"\nclass = \"D\"\n"
+        ));
+        ci.push_str(&format!(
+            "      - run: bash scripts/run-ci.sh --layer {lane}\n"
+        ));
+    }
+    let mut files = fixture();
+    for (path, text) in [
+        (RUNCI, runci.as_str()),
+        (lane_decl::DECL_PATH, decl.as_str()),
+        (WORKFLOW, ci.as_str()),
+    ] {
+        files
+            .iter_mut()
+            .find(|(p, _)| p == path)
+            .expect("a fixture file")
+            .1 = text.to_string();
+    }
+    let oracle = crate::outside::tests::ORACLE;
+    let violating = oracle.replace(
+        "cargo build -p zenohd",
+        "ZH=\"$ROOT/vendor/zenoh\"\ncargo build -p zenohd",
+    );
+    files.push(("scripts/oracle.sh".to_string(), oracle.to_string()));
+    files.push(("scripts/bad-oracle.sh".to_string(), violating));
+    let first_files: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let fx = Fixture::new();
+    let first = fx.commit(&first_files, &links);
+    let mut dg = Digester::new(fx.root());
+    let held = dg
+        .record(&first, "Zo", Some(reader), None)
+        .expect("a record");
+    let refused = match dg.record(&first, "Zv", Some(reader), None) {
+        Err(Error::Digest(err)) => err,
+        other => format!("{other:?}"),
+    };
+    // Red if a lane that runs a build of a declared outside checkout is opaque, or one that runs
+    // a script whose declaration does not hold is keyed at all (opaque or not).
+    assert!(
+        held.get("opaque") == Some(&J::List(vec![]))
+            && refused.contains("scripts/bad-oracle.sh violates its declaration"),
+        "a declared outside build keeps its lane readable, a violated declaration refuses it: \
+         {:?} {refused}",
+        held.get("opaque")
+    );
+}
+
+#[test]
+fn digest_a_python_path_is_read_only_where_its_value_is_read() {
+    let reading = |_: Option<&str>| {
+        [
+            ("rustc", "rustc 1.0.0 (fixture)"),
+            ("cargo", "cargo 1.0.0"),
+            ("cc", "cc"),
+            ("python", "Python 3"),
+            ("machine", "m1"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect::<Machine>()
+    };
+    let reader: EnvReader = &reading;
+    let runci = RUNCI_FIXTURE.replace(
+        "run_layer C layer_c_app",
+        concat!(
+            "layer_f_flow() {\n    python3 scripts/lib/flow.py || return 1\n}\n",
+            "run_layer Fv layer_f_flow || overall=1\n",
+            "run_layer C layer_c_app",
+        ),
+    );
+    let decl =
+        format!("{DECL_FIXTURE}\n[[lane]]\nid = \"Fv\"\nfn = \"layer_f_flow\"\nclass = \"D\"\n");
+    let ci = format!("{CI_FIXTURE}      - run: bash scripts/run-ci.sh --layer Fv\n");
+    let mut files = fixture();
+    for (path, text) in [
+        (RUNCI, runci.as_str()),
+        (lane_decl::DECL_PATH, decl.as_str()),
+        (WORKFLOW, ci.as_str()),
+    ] {
+        files
+            .iter_mut()
+            .find(|(p, _)| p == path)
+            .expect("a fixture file")
+            .1 = text.to_string();
+    }
+    for (path, text) in [
+        ("deploy/b.json", "{}\n"),
+        ("deploy/records/r.txt", "a record\n"),
+        ("deploy/row.json", "{}\n"),
+        (
+            "scripts/lib/flow.py",
+            concat!(
+                "import re\nimport recs\nfrom recs import TABLE, load, show\n\n",
+                "RECORDS = \"deploy/records\"\nPATTERN = re.compile(r\"deploy/records/\\w+\\.txt\")\n\n\n",
+                "def say(what):\n    print(\"checking\", what)\n\n\n",
+                "def check(path):\n    if path.startswith(RECORDS) or PATTERN.match(path):\n        return True\n",
+                "    say(\"deploy/records/r.txt\")\n    return False\n\n\n",
+                "check(\"x\")\nprint(open(\"deploy/b.json\").read())\nshow(\"deploy/table.json\")\n",
+                "load(\"docs/other.md\")\nif TABLE == \"x\":\n    print(open(recs.OPENED).read())\n\n\n",
+                "class Bad(Exception):\n    pass\n\n\nclass Worse(Bad):\n    pass\n\n\n",
+                "if TABLE == \"y\":\n    raise Worse(f\"no {RECORDS!r}\", \"deploy/records/r.txt\")\n\n\n",
+                "class Row:\n    pass\n\n\nROWS = [Row(\"deploy/row.json\")]\n",
+            ),
+        ),
+        (
+            "scripts/lib/recs.py",
+            concat!(
+                "TABLE = \"docs/notes/a.md\"\nOPENED = \"tool/src/main.rs\"\n\n\n",
+                "def show(p):\n    print(p)\n\n\ndef load(p):\n    return open(p).read()\n",
+            ),
+        ),
+    ] {
+        files.push((path.to_string(), text.to_string()));
+    }
+    let first_files: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let fx = Fixture::new();
+    let first = fx.commit(&first_files, &links);
+    let mut dg = Digester::new(fx.root());
+    let rec = dg
+        .record(&first, "Fv", Some(reader), None)
+        .expect("a record");
+    let got = files_of(&rec);
+    let has = |p: &str| got.iter().any(|f| f == p);
+    // Red if a path whose value reaches no read is read: a record kept under deploy/records
+    // would move a lane that only compares a path with it, or raises an exception of its own
+    // class that says it.
+    assert!(
+        !has("deploy/records/r.txt") && !has("deploy/table.json") && !has("docs/notes/a.md"),
+        "a path compared, matched, printed or raised names nothing the lane reads: {got:?}"
+    );
+    // Red if a path opened, given to another module's function that opens it, a name of another
+    // module the code opens, or one a class of the text keeps is left out.
+    assert!(
+        has("deploy/b.json")
+            && has("docs/other.md")
+            && has("tool/src/main.rs")
+            && has("deploy/row.json"),
+        "a path opened, here or by the function of another module it is given, or kept, is read: {got:?}"
     );
 }

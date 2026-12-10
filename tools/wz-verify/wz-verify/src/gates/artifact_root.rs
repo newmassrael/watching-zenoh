@@ -3,6 +3,9 @@
 
 //! `artifact_root`: where a product of this checkout is.
 //!
+//! `scripts/run-ci.sh` runs this gate as `scripts/wz-verify.sh artifact_root`, in place of its
+//! script. The script stays for the 22 modules that import it, until they are ported.
+//!
 //! The port of `scripts/lib/artifact_root.py`, the Python reading of the one rule
 //! `scripts/lib/artifact-root.sh` states: a product of the tree path `<rel>` is at
 //! `<checkout>/<rel>` when `WZ_ARTIFACT_ROOT` is unset or empty, and at `$WZ_ARTIFACT_ROOT/<rel>`
@@ -20,9 +23,18 @@
 use std::collections::BTreeMap;
 
 use wz_corpus::py::normpath;
+use wz_corpus::trace::LOCATION;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::text::py_str;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 /// The variable the rule reads.
 const ENV: &str = "WZ_ARTIFACT_ROOT";
@@ -173,8 +185,16 @@ pub struct ArtifactRoot;
 pub const GATE: &dyn Gate = &ArtifactRoot;
 
 impl Gate for ArtifactRoot {
-    fn python(&self) -> &'static str {
-        "scripts/lib/artifact_root.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/artifact_root.py")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     /// The leg `run-ci.sh` runs.
@@ -196,12 +216,15 @@ impl Gate for ArtifactRoot {
         match argv {
             [only] if only == "--selftest" => self.selftest(cx),
             [rel] => {
-                let env: BTreeMap<String, String> = std::env::var(ENV)
+                let env: BTreeMap<String, String> = cx
+                    .tracer()
+                    .var(ENV)
                     .map(|value| BTreeMap::from([(ENV.to_string(), value)]))
                     .unwrap_or_default();
                 let checkout = cx
-                    .root()
-                    .canonicalize()
+                    .tracer()
+                    .outside(LOCATION)
+                    .canonicalize(cx.root())
                     .unwrap_or_else(|_| cx.root().to_path_buf());
                 match artifact(rel, &env, &checkout.display().to_string()) {
                     Ok(path) => {
@@ -225,6 +248,12 @@ impl Gate for ArtifactRoot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "artifact_root");
+    }
 
     #[test]
     fn artifact_root_selftest_has_no_failure() {

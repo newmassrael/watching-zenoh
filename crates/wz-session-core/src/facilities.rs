@@ -400,10 +400,7 @@ pub fn read_any_endpoint(endpoint: &str) -> EndpointReading {
         Ok(AnyLocator::Unixsock(_)) => Ok(Endpoint::UnixSocket),
         Ok(AnyLocator::Unixpipe(_)) => Ok(Endpoint::UnixPipe),
         Ok(AnyLocator::Serial(_)) => serial_reading(endpoint),
-        Ok(AnyLocator::Vsock(_)) => Err(reason_of(
-            endpoint,
-            ": a vsock socket is a request no facility of the vocabulary names",
-        )),
+        Ok(AnyLocator::Vsock(_)) => vsock_reading(endpoint),
         Err(error) => Err(format!(
             "{endpoint}: not a locator this build reads ({error:?})"
         )),
@@ -417,6 +414,15 @@ pub fn serial_reading(endpoint: &str) -> EndpointReading {
     Err(reason_of(
         endpoint,
         ": a serial device is a request no facility of the vocabulary names",
+    ))
+}
+
+/// A vsock socket, `endpoint` the text it was read from: a request no facility of the vocabulary
+/// names, so the reading is the reason, as [`serial_reading`] gives a serial line's.
+pub fn vsock_reading(endpoint: &str) -> EndpointReading {
+    Err(reason_of(
+        endpoint,
+        ": a vsock socket is a request no facility of the vocabulary names",
     ))
 }
 
@@ -894,6 +900,22 @@ mod tests {
             Err(
                 "serial//dev/ttyUSB0#baudrate=115200: a serial device is a request no facility \
                  of the vocabulary names"
+                    .to_owned()
+            )
+        );
+    }
+
+    /// A reader's own reading of a vsock socket gives the reason the grammar of every scheme
+    /// gives. Turned red by a reader that words it otherwise, or reads it as a facility.
+    #[test]
+    fn a_vsock_socket_read_by_its_reader_is_the_same_reason() {
+        let text = "vsock/VMADDR_CID_LOCAL:7447";
+        assert_eq!(vsock_reading(text), read_any_endpoint(text));
+        assert_eq!(
+            vsock_reading(text),
+            Err(
+                "vsock/VMADDR_CID_LOCAL:7447: a vsock socket is a request no facility of the \
+                 vocabulary names"
                     .to_owned()
             )
         );

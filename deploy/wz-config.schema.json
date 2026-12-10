@@ -455,6 +455,30 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
+            "querier-matching-includes": {
+              "description": "Which queryables of a peer a matching status read by key, or a matching listener declared on a key, counts for a querier.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "none"
+            },
+            "aggregate-filter-match": {
+              "description": "Which of its peers' declarations open a write filter that asked them for an aggregated answer, as the publisher and the querier of a zenoh-pico client ask.",
+              "enum": [
+                "intersects",
+                "equals"
+              ],
+              "default": "intersects",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "none"
+            },
             "multicast-declarations": {
               "description": "Whether a session declares on a multicast group as zenoh-pico's multicast declarations switch does.",
               "enum": [
@@ -588,7 +612,7 @@
               "x-zext-wire": "visible"
             },
             "tx-fragment-credit": {
-              "description": "Whether a session holds a budget of fragments and tells a peer that a chain was cut.",
+              "description": "Whether a session holds a budget of fragments.",
               "enum": [
                 "off",
                 "on"
@@ -659,6 +683,54 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
+            "lookup-after-loss": {
+              "description": "What a client that states no endpoint and found its node by scouting does once it loses that node.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "timing"
+            },
+            "listen-in-background": {
+              "description": "Whether the open waits for a listen locator it does not require.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "timing"
+            },
+            "accept-pending-close": {
+              "description": "What becomes of a connection that arrives while as many handshakes are under way as accept_pending admits.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "timing"
+            },
+            "concurrent-reads": {
+              "description": "Whether reads of the session from several threads lead and follow each other.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "timing"
+            },
             "query-replies-with-final": {
               "description": "Whether the replies a queryable's callbacks make leave with the query's Final.",
               "enum": [
@@ -671,6 +743,18 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "timing"
             },
+            "reassembly-router": {
+              "description": "Where a session's links rejoin their fragmented messages.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
             "multicast-send-hold": {
               "description": "What a group's send does when its socket has no room for a datagram.",
               "enum": [
@@ -682,6 +766,18 @@
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
               "x-zext-wire": "timing"
+            },
+            "govern-multicast": {
+              "description": "Whether the session's traffic policy holds its multicast groups too.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
             },
             "link-admission": {
               "description": "How many links a session keeps to one remote node.",
@@ -726,6 +822,114 @@
                 "on"
               ],
               "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "tls-material-at-link": {
+              "description": "When the certificate files of the tls/ and quic/ links are read.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "none"
+            },
+            "tls-empty-roots-refused": {
+              "description": "Whether a dial refuses roots that hold no certificate: a root_ca_certificate file, or its base64 form, with no PEM certificate in it.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "none"
+            },
+            "declare-qos-ext": {
+              "description": "How a session's Declares state their QoS.",
+              "enum": [
+                "stamped",
+                "implied"
+              ],
+              "default": "stamped",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "redeclared-key-announce": {
+              "description": "What a session sends when its program declares a key the session declared already, for another publisher, subscriber, queryable or token, or for a part of an advanced publisher or subscriber.",
+              "enum": [
+                "once",
+                "again"
+              ],
+              "default": "once",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "reply-err-key": {
+              "description": "Which key the Response that carries an Err names.",
+              "enum": [
+                "query-key",
+                "empty"
+              ],
+              "default": "query-key",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "liveliness-interest-keyexprs": {
+              "description": "What the Interest of a liveliness subscriber and of a liveliness get asks the peer for besides its tokens.",
+              "enum": [
+                "ask",
+                "omit"
+              ],
+              "default": "ask",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "declared-key-announce": {
+              "description": "When a key the program declares goes on the wire.",
+              "enum": [
+                "at-declare",
+                "at-first-entity"
+              ],
+              "default": "at-declare",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "declared-key-retire": {
+              "description": "What a session sends when the last holder of a key it declared on the wire lets go of it.",
+              "enum": [
+                "at-undeclare",
+                "at-close"
+              ],
+              "default": "at-undeclare",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "link-refusal": {
+              "description": "What a listening session tells a peer whose connection it has no room for: it holds as many links as max_faces admits, or no place or memory for another.",
+              "enum": [
+                "close-with-reason",
+                "fin"
+              ],
+              "default": "close-with-reason",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
@@ -1354,7 +1558,7 @@
               "x-zext-wire": "none"
             },
             "MAX_LOCATOR_LEN": {
-              "description": "The longest locator, in bytes, a node stores: one it is told to connect to, or one it listens on (for example udp/192.168.1.10:7447).",
+              "description": "The longest locator, in bytes, a node stores: one it is told to connect to, or one it listens on (for example udp/192.168.1.10:7447), and the longest named end of a link it reports.",
               "oneOf": [
                 {
                   "type": "integer",
@@ -1375,8 +1579,65 @@
               "x-zext-binding-fixed": "build",
               "x-zext-wire": "none"
             },
+            "MAX_SESSION_GROUPS": {
+              "description": "The multicast groups a session joins at once: the group its listen key names and the rows its config states beside it (the pico ABI's zext_config_group, zext/groups and the group entries of listen/endpoints).",
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "const": "unbounded"
+                }
+              ],
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "both",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
+            },
             "MAX_STATIC_CONNECT": {
               "description": "The locators a node is told to connect to.",
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "const": "unbounded"
+                }
+              ],
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "both",
+              "x-zext-scope": "runtime",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "build",
+              "x-zext-wire": "none"
+            },
+            "LINK_INTERFACES": {
+              "description": "The network interfaces one link names as the ones its local address sits on, read from the stack once when the link is made (link-interfaces).",
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "const": "unbounded"
+                }
+              ],
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "both",
+              "x-zext-scope": "runtime",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "build",
+              "x-zext-wire": "none"
+            },
+            "LINK_INTERFACE_NAME_BYTES": {
+              "description": "The longest network interface name, in bytes, a link keeps among the interfaces it names (link-interfaces).",
               "oneOf": [
                 {
                   "type": "integer",
@@ -1432,21 +1693,84 @@
               "x-zext-binding-fixed": "open",
               "x-zext-wire": "none"
             },
-            "RX_POOL_BUFFERS": {
-              "description": "How many receive buffers, each of the batch a session advertises, the links of a session share when its engine lends their buffers from the session's memory at open.",
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 4294967295,
-              "default": 4,
-              "x-zext-kind": "parameter",
+            "ROUTER_MAX_SUBSCRIBERS": {
+              "description": "The subscribers a node that routes holds for all its faces at once, those its clients declared and those its mesh neighbours sourced.",
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "const": "unbounded"
+                }
+              ],
+              "x-zext-kind": "bound",
+              "x-zext-driven": "remote",
               "x-zext-storage": "both",
               "x-zext-scope": "session",
               "x-zext-binding-heap": "open",
-              "x-zext-binding-fixed": "open",
+              "x-zext-binding-fixed": "build",
               "x-zext-wire": "none"
             },
-            "TX_POOL_SLOTS": {
-              "description": "How many outbound slots, each of the batch a session advertises, the links of a session share when its engine lends their buffers from the session's memory at open.",
+            "ROUTER_MAX_QUERYABLES": {
+              "description": "The queryables a node that routes holds for all its faces at once, those its clients declared and those its mesh neighbours sourced.",
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "const": "unbounded"
+                }
+              ],
+              "x-zext-kind": "bound",
+              "x-zext-driven": "remote",
+              "x-zext-storage": "both",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "build",
+              "x-zext-wire": "none"
+            },
+            "ROUTER_MAX_TOKENS": {
+              "description": "The liveliness tokens a node that routes holds for all its faces at once, those its clients declared and those its mesh neighbours sourced.",
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "const": "unbounded"
+                }
+              ],
+              "x-zext-kind": "bound",
+              "x-zext-driven": "remote",
+              "x-zext-storage": "both",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "build",
+              "x-zext-wire": "none"
+            },
+            "ROUTER_MAX_INTERESTS": {
+              "description": "The future interests a node that routes holds for all its faces at once, one row for each kind of declaration an interest asks for.",
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "const": "unbounded"
+                }
+              ],
+              "x-zext-kind": "bound",
+              "x-zext-driven": "remote",
+              "x-zext-storage": "both",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "build",
+              "x-zext-wire": "none"
+            },
+            "RX_POOL_BUFFERS": {
+              "description": "How many receive buffers, each of the batch a session advertises, the links of a session share when its engine lends their buffers from the session's memory at open.",
               "type": "integer",
               "minimum": 1,
               "maximum": 4294967295,
@@ -1676,6 +2000,22 @@
               "x-zext-binding-fixed": "none",
               "x-zext-wire": "timing"
             },
+            "SNAPSHOT_HISTOGRAM_BUCKETS": {
+              "description": "How many buckets the snapshot's message-interval histogram has, each 8 bytes.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 32,
+              "default": 24,
+              "x-zext-kind": "parameter",
+              "x-zext-storage": "both",
+              "x-zext-scope": [
+                "runtime",
+                "session"
+              ],
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "visible"
+            },
             "SUPERVISION_CHECKPOINTS": {
               "description": "How many checkpoints the node's supervisor watches.",
               "type": "integer",
@@ -1727,6 +2067,70 @@
               "x-zext-binding-fixed": "open",
               "x-zext-wire": "timing"
             },
+            "SERIALIZE_QUOTA_BYTES": {
+              "description": "The most bytes the storage of one serializer takes under the quota the process's runtime limits state (`Quota::held_to`): a value a serializer writes whose encoding would pass what is left is refused whole, before a byte of it is written.",
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295,
+              "default": 0,
+              "x-zext-kind": "parameter",
+              "x-zext-storage": "quota",
+              "x-zext-scope": "runtime",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
+            },
+            "EVENT_RING_SLOTS": {
+              "description": "How many event records the node's event ring holds.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1073741823,
+              "default": 64,
+              "x-zext-kind": "parameter",
+              "x-zext-storage": "both",
+              "x-zext-scope": "runtime",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
+            },
+            "CLOCK_SOURCES": {
+              "description": "How many clock sources an application can register with the node at once, when the clock-source capability is on.",
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "const": "unbounded"
+                }
+              ],
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "both",
+              "x-zext-scope": "runtime",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
+            },
+            "E2E_SENDER_SLOTS": {
+              "description": "How many senders one receiving judge of end-to-end protected frames keeps a counter for, when the e2e-sender-demux capability is on.",
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "const": "unbounded"
+                }
+              ],
+              "x-zext-kind": "bound",
+              "x-zext-driven": "remote",
+              "x-zext-storage": "both",
+              "x-zext-scope": "runtime",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "build",
+              "x-zext-wire": "none"
+            },
             "REPLAY_DEPTH_MAX": {
               "description": "The deepest replay a message may keep: how many of the frames it last sent, as they were sent, a publisher holds for a subscriber that arrives later and asks for them.",
               "oneOf": [
@@ -1748,6 +2152,63 @@
             },
             "MESSAGE_CATALOG_ENTRIES": {
               "description": "How many messages one message catalog declares, when the message-catalog capability is on.",
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "const": "unbounded"
+                }
+              ],
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "both",
+              "x-zext-scope": "runtime",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "build",
+              "x-zext-wire": "none"
+            },
+            "CATALOG_REPLAY_DEPTH_MAX": {
+              "description": "The deepest replay one message of a message catalog may state, when the message-catalog capability is on: a catalog whose message states a deeper one, or a depth of 0, is refused when it is read.",
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "const": "unbounded"
+                }
+              ],
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "quota",
+              "x-zext-scope": "runtime",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
+            },
+            "INSTANCE_KEY_FIELDS": {
+              "description": "How many fields of a payload one message's instance key names, when the instance-key capability is on.",
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "const": "unbounded"
+                }
+              ],
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "both",
+              "x-zext-scope": "runtime",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "build",
+              "x-zext-wire": "none"
+            },
+            "INSTANCES_PER_MESSAGE": {
+              "description": "How many instances one message's instance key may tell apart, when the instance-key capability is on: the product of the lengths of the lists of values its key fields may take.",
               "oneOf": [
                 {
                   "type": "integer",
@@ -1896,7 +2357,7 @@
               "x-zext-wire": "negotiated"
             },
             "PICO_MULTICAST_BATCH_BYTES": {
-              "description": "The batch size, in bytes, a session of the zenoh-pico interface advertises in the Join of a multicast group, as zenoh-pico's BATCH_MULTICAST_SIZE.",
+              "description": "The most batch size, in bytes, a session of the zenoh-pico interface may advertise in the Join of a multicast group, as zenoh-pico's BATCH_MULTICAST_SIZE, and the size of the buffers a group's datagrams are read into.",
               "type": "integer",
               "minimum": 1,
               "maximum": 65535,
@@ -2075,6 +2536,24 @@
             ],
             "additionalProperties": false
           }
+        },
+        "e2e": {
+          "description": "End-to-end protection of the node's messages: the node the program runs as, and the message catalog of its deployment, by which each session protects what it puts on a protected message the node publishes and judges what it receives on one it subscribes to (the config-e2e capability of the pico ABI).",
+          "type": "object",
+          "properties": {
+            "node": {
+              "type": "string",
+              "minLength": 1
+            },
+            "catalog": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "node",
+            "catalog"
+          ],
+          "additionalProperties": false
         },
         "owned-address": {
           "description": "The node's own IPv4 address, dotted, which heads the zid zid-derivation = address-ports derives in place of the address of a listener, so that a node that only dials derives one.",

@@ -4,18 +4,24 @@
 //! `home-path-range`: a commit in the pushed range that ADDS a line naming the pusher's home
 //! directory is refused, even when a later commit removes it and the tip is clean.
 //!
-//! The port of `scripts/lib/home_path_range_gate.py`, whose docstring states the defect, the
-//! measure (per commit, per changed blob, lines naming the term against every parent; a merge
-//! charged only for what it adds itself; the ledger's files counted as one) and what it will not
-//! do. `--term <home> --range <base>..<tip> [--repo REPO]` and `--selftest` print what the script
-//! prints, on the same streams, with the same exit codes, and the argv is read as its argparse
-//! reads it.
+//! The gate `scripts/lib/home-path-scan.sh` and Layer C0 of `scripts/run-ci.sh` run, as
+//! `scripts/wz-verify.sh home_path_range_gate`. It is the port of the script of the same name,
+//! whose output it gave byte for byte; that script is deleted, and the rule is this file's. `--term
+//! <home> --range <base>..<tip> [--repo REPO]` and `--selftest` print what the script printed, on
+//! the same streams, with the same exit codes, and the argv is read as its argparse read it.
+//!
+//! # The rule
+//!
+//! A home path in a commit is published even when the tip is clean. For every commit of the pushed
+//! range and every file it changes against a parent, a commit whose count of lines naming the term
+//! is higher than every parent's added one, and is refused; a merge is charged only for what it
+//! adds itself, and the ledger's files are counted as one.
 //!
 //! It reads commits, not a tree, so its reads are git's (`rev-list`, `diff-tree`, `cat-file`),
 //! taken through `wz_corpus::git::command`; the selftest commits real fixture repositories, as
 //! the script's does, because the property is about what git stores.
 //!
-//! Deliberate differences:
+//! # Differences from the script
 //!
 //! 1. git runs without the variables that locate a repository (`GIT_DIR`, `GIT_WORK_TREE`, ...),
 //!    as every reader of `wz_corpus::git` does, so `--repo` is the repository read even inside
@@ -36,12 +42,25 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use wz_corpus::argparse::{Arg, Cli};
-use wz_corpus::git::command;
 use wz_corpus::py;
 use wz_corpus::scratch::TempDir;
+use wz_corpus::trace::Outside;
+use wz_corpus::Tracer;
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::text::{py_str, py_str_list};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[
+        "the history of the repository --repo names, through git",
+        "the location of the tree",
+        "the selftest's own repositories, through git",
+    ],
+};
 
 const GITLINK_MODE: &str = "160000";
 
@@ -91,10 +110,24 @@ fn not_started(e: &std::io::Error) -> Raised {
     }
 }
 
+/// What the gate reads of a repository's history beside its files.
+const HISTORY: &str = "the history of the repository --repo names, through git";
+/// What the selftest reads of the repositories it makes.
+const FIXTURES: &str = "the selftest's own repositories, through git";
+
+/// A repository read through git, by the reader its reads are recorded under.
+#[derive(Clone, Copy)]
+struct Git<'a> {
+    repo: &'a Path,
+    reader: Outside<'a>,
+}
+
 /// `git <args>` in `repo`, raising on a non-zero exit (a gate must not read a failed listing as
 /// an empty one).
-fn git(repo: &Path, args: &[&str]) -> Result<Vec<u8>, Raised> {
-    let done = command(repo, args)
+fn git(repo: Git<'_>, args: &[&str]) -> Result<Vec<u8>, Raised> {
+    let done = repo
+        .reader
+        .git_command(repo.repo, args)
         .stdin(Stdio::null())
         .output()
         .map_err(|e| not_started(&e))?;
@@ -161,7 +194,7 @@ fn lines_naming(data: &[u8], term: &[u8]) -> usize {
 /// Lines naming the term in a blob, memoised by object id: commit N's new blob is commit N+1's
 /// old one, so each version is read once.
 struct LineCounter<'r> {
-    repo: &'r Path,
+    repo: Git<'r>,
     term: Vec<u8>,
     memo: HashMap<String, usize>,
     blobs_read: usize,
@@ -185,7 +218,7 @@ impl LineCounter<'_> {
 
 /// `(path, old_oid, new_oid)` for each blob `commit` changes against `parent`.
 fn changed_blobs(
-    repo: &Path,
+    repo: Git<'_>,
     parent: Option<&str>,
     commit: &str,
 ) -> Result<Vec<(String, String, String)>, Raised> {
@@ -267,7 +300,7 @@ fn findings_repr(found: &[Finding]) -> String {
 
 /// `(commits, blobs_read, findings)` for `rev_range`.
 fn grade_range(
-    repo: &Path,
+    repo: Git<'_>,
     term: &str,
     rev_range: &str,
 ) -> Result<(usize, usize, Vec<Finding>), Raised> {
@@ -329,7 +362,7 @@ fn grade_range(
     Ok((lines.len(), counter.blobs_read, findings))
 }
 
-fn check(repo: &Path, term: &str, rev_range: &str) -> Report {
+fn check(repo: Git<'_>, term: &str, rev_range: &str) -> Report {
     if term.is_empty() || term == "/" {
         return Report::refused(
             "home-path-range FAIL: the term is empty or /, so there is nothing to scan for",
@@ -379,24 +412,39 @@ const FIXTURE_DATE: &str = "1767225600 +0000";
 /// A fixture repository in a directory of its own.
 struct Repo {
     dir: TempDir,
+    tracer: Tracer,
 }
 
 impl Repo {
-    fn new() -> Result<Repo, Raised> {
+    fn new(tracer: &Tracer) -> Result<Repo, Raised> {
         let dir = TempDir::new("home-path-range-").map_err(|e| Raised {
             kind: "OSError",
             message: e.to_string(),
         })?;
-        Ok(Repo { dir })
+        Ok(Repo {
+            dir,
+            tracer: tracer.clone(),
+        })
     }
 
     fn path(&self) -> &Path {
         &self.dir.path
     }
 
+    /// The repository as the gate reads one.
+    fn git(&self) -> Git<'_> {
+        Git {
+            repo: self.path(),
+            reader: self.tracer.outside(FIXTURES),
+        }
+    }
+
     /// `git <args>` with the fixtures' people and date, checked: its stripped stdout.
     fn run(&self, args: &[&str]) -> Result<String, Raised> {
-        let done = command(self.path(), args)
+        let done = self
+            .tracer
+            .outside(FIXTURES)
+            .git_command(self.path(), args)
             .envs([
                 ("GIT_AUTHOR_NAME", "t"),
                 ("GIT_AUTHOR_EMAIL", "t@example.invalid"),
@@ -454,8 +502,8 @@ impl Repo {
 
     /// A repository whose base commit already names the term in a ledger-shaped file, so an
     /// absolute per-commit count would refuse everything.
-    fn fresh() -> Result<(Repo, String), Raised> {
-        let repo = Repo::new()?;
+    fn fresh(tracer: &Tracer) -> Result<(Repo, String), Raised> {
+        let repo = Repo::new(tracer)?;
         repo.run(&["init", "-q", "-b", "main"])?;
         let leak = leak();
         let base = repo.commit(
@@ -469,7 +517,7 @@ impl Repo {
     }
 
     fn verdict(&self, base: &str) -> Result<(u8, Vec<Finding>), Raised> {
-        let (_, _, found) = grade_range(self.path(), FIXTURE_TERM, &format!("{base}..HEAD"))?;
+        let (_, _, found) = grade_range(self.git(), FIXTURE_TERM, &format!("{base}..HEAD"))?;
         Ok((u8::from(!found.is_empty()), found))
     }
 }
@@ -491,18 +539,22 @@ fn short(commit: &str) -> String {
 
 /// One arm of the selftest: what it found wrong, appended to `failures`; what its command-line
 /// calls printed, appended to `log`.
-type Arm = fn(&mut Vec<String>, &mut Report) -> Result<(), Raised>;
+type Arm = fn(&Tracer, &mut Vec<String>, &mut Report) -> Result<(), Raised>;
 
 /// The defect: an intermediate commit adds the line, the tip removes it. The tip is clean, so a
 /// checkout scan is green; the range is not.
 fn arm_intermediate_add_then_remove(
+    tracer: &Tracer,
     failures: &mut Vec<String>,
     _: &mut Report,
 ) -> Result<(), Raised> {
-    let (repo, base) = Repo::fresh()?;
+    let (repo, base) = Repo::fresh(tracer)?;
     let mid = repo.commit("adds", &[("a.txt", Some(&format!("clean\n{}", leak())))])?;
     repo.commit("removes", &[("a.txt", Some("clean\n"))])?;
-    let tip = std::fs::read_to_string(repo.path().join("a.txt")).unwrap_or_default();
+    let tip = tracer
+        .outside(FIXTURES)
+        .read_to_string(repo.path().join("a.txt"))
+        .unwrap_or_default();
     let (rc, found) = repo.verdict(&base)?;
     if tip.contains(FIXTURE_TERM) {
         failures.push("fixture error: the tip should be clean".to_string());
@@ -518,8 +570,12 @@ fn arm_intermediate_add_then_remove(
 }
 
 /// A clean range, over a file that already names the term, is green.
-fn arm_clean_range(failures: &mut Vec<String>, _: &mut Report) -> Result<(), Raised> {
-    let (repo, base) = Repo::fresh()?;
+fn arm_clean_range(
+    tracer: &Tracer,
+    failures: &mut Vec<String>,
+    _: &mut Report,
+) -> Result<(), Raised> {
+    let (repo, base) = Repo::fresh(tracer)?;
     repo.commit("edit", &[("a.txt", Some("still clean\n"))])?;
     let grown = format!("{}extra\n", leak().repeat(3));
     repo.commit("unrelated ledger edit", &[("ledger.json", Some(&grown))])?;
@@ -534,8 +590,12 @@ fn arm_clean_range(failures: &mut Vec<String>, _: &mut Report) -> Result<(), Rai
 }
 
 /// Appending one more home-path line to a file that already has three is a raise (3 -> 4).
-fn arm_raise_over_base(failures: &mut Vec<String>, _: &mut Report) -> Result<(), Raised> {
-    let (repo, base) = Repo::fresh()?;
+fn arm_raise_over_base(
+    tracer: &Tracer,
+    failures: &mut Vec<String>,
+    _: &mut Report,
+) -> Result<(), Raised> {
+    let (repo, base) = Repo::fresh(tracer)?;
     let bad = repo.commit("ledger raise", &[("ledger.json", Some(&leak().repeat(4)))])?;
     let (_, found) = repo.verdict(&base)?;
     let got: Vec<(&str, usize, usize)> = found
@@ -552,8 +612,12 @@ fn arm_raise_over_base(failures: &mut Vec<String>, _: &mut Report) -> Result<(),
 }
 
 /// A commit that lowers the count is fine (a rewrite repaired it).
-fn arm_lowered_count(failures: &mut Vec<String>, _: &mut Report) -> Result<(), Raised> {
-    let (repo, base) = Repo::fresh()?;
+fn arm_lowered_count(
+    tracer: &Tracer,
+    failures: &mut Vec<String>,
+    _: &mut Report,
+) -> Result<(), Raised> {
+    let (repo, base) = Repo::fresh(tracer)?;
     repo.commit("lowers", &[("ledger.json", Some(&leak().repeat(2)))])?;
     let (rc, found) = repo.verdict(&base)?;
     if rc != 0 {
@@ -566,8 +630,12 @@ fn arm_lowered_count(failures: &mut Vec<String>, _: &mut Report) -> Result<(), R
 }
 
 /// A file added then deleted inside the range is named.
-fn arm_added_then_deleted(failures: &mut Vec<String>, _: &mut Report) -> Result<(), Raised> {
-    let (repo, base) = Repo::fresh()?;
+fn arm_added_then_deleted(
+    tracer: &Tracer,
+    failures: &mut Vec<String>,
+    _: &mut Report,
+) -> Result<(), Raised> {
+    let (repo, base) = Repo::fresh(tracer)?;
     let added = repo.commit("new file", &[("b.txt", Some(&leak()))])?;
     repo.commit("delete it", &[("b.txt", None)])?;
     let (_, found) = repo.verdict(&base)?;
@@ -581,8 +649,12 @@ fn arm_added_then_deleted(failures: &mut Vec<String>, _: &mut Report) -> Result<
 }
 
 /// A merge is not charged for a side branch's blob that is in the range as its own commit.
-fn arm_clean_merge(failures: &mut Vec<String>, _: &mut Report) -> Result<(), Raised> {
-    let (repo, base) = Repo::fresh()?;
+fn arm_clean_merge(
+    tracer: &Tracer,
+    failures: &mut Vec<String>,
+    _: &mut Report,
+) -> Result<(), Raised> {
+    let (repo, base) = Repo::fresh(tracer)?;
     repo.run(&["checkout", "-q", "-b", "side"])?;
     let side = repo.commit("side adds", &[("s.txt", Some(&leak()))])?;
     repo.run(&["checkout", "-q", "main"])?;
@@ -601,8 +673,12 @@ fn arm_clean_merge(failures: &mut Vec<String>, _: &mut Report) -> Result<(), Rai
 }
 
 /// An evil merge (the resolution itself adds the line) is charged.
-fn arm_evil_merge(failures: &mut Vec<String>, _: &mut Report) -> Result<(), Raised> {
-    let (repo, base) = Repo::fresh()?;
+fn arm_evil_merge(
+    tracer: &Tracer,
+    failures: &mut Vec<String>,
+    _: &mut Report,
+) -> Result<(), Raised> {
+    let (repo, base) = Repo::fresh(tracer)?;
     repo.run(&["checkout", "-q", "-b", "side"])?;
     repo.commit("side edit", &[("s.txt", Some("side\n"))])?;
     repo.run(&["checkout", "-q", "main"])?;
@@ -624,8 +700,12 @@ fn arm_evil_merge(failures: &mut Vec<String>, _: &mut Report) -> Result<(), Rais
 
 /// The sealed ledger: moving ledger lines into a segment adds nothing, and appending a line to
 /// the ledger is named once, as the ledger.
-fn arm_sealed_ledger(failures: &mut Vec<String>, _: &mut Report) -> Result<(), Raised> {
-    let repo = Repo::new()?;
+fn arm_sealed_ledger(
+    tracer: &Tracer,
+    failures: &mut Vec<String>,
+    _: &mut Report,
+) -> Result<(), Raised> {
+    let repo = Repo::new(tracer)?;
     repo.run(&["init", "-q", "-b", "main"])?;
     let leak = leak();
     let base = repo.commit("base", &[(LEDGER_MAIN, Some(&leak.repeat(3)))])?;
@@ -660,12 +740,16 @@ fn arm_sealed_ledger(failures: &mut Vec<String>, _: &mut Report) -> Result<(), R
 }
 
 /// The command line: a bad range and an empty term fail; a good range prints its population.
-fn arm_command_line(failures: &mut Vec<String>, log: &mut Report) -> Result<(), Raised> {
-    let (repo, base) = Repo::fresh()?;
+fn arm_command_line(
+    tracer: &Tracer,
+    failures: &mut Vec<String>,
+    log: &mut Report,
+) -> Result<(), Raised> {
+    let (repo, base) = Repo::fresh(tracer)?;
     repo.commit("edit", &[("a.txt", Some("x\n"))])?;
     let range = format!("{base}..HEAD");
     let mut call = |term: &str, rev_range: &str| {
-        let report = check(repo.path(), term, rev_range);
+        let report = check(repo.git(), term, rev_range);
         log.stdout.push_str(&report.stdout);
         log.stderr.push_str(&report.stderr);
         report.code
@@ -694,11 +778,11 @@ const ARMS: [Arm; 9] = [
     arm_command_line,
 ];
 
-fn selftest() -> Report {
+fn selftest(tracer: &Tracer) -> Report {
     let mut report = Report::default();
     let mut failures = Vec::new();
     for arm in ARMS {
-        if let Err(raised) = arm(&mut failures, &mut report) {
+        if let Err(raised) = arm(tracer, &mut failures, &mut report) {
             let mut uncaught = raised.uncaught();
             uncaught.stdout = std::mem::take(&mut report.stdout);
             uncaught.stderr = std::mem::take(&mut report.stderr) + &uncaught.stderr;
@@ -741,20 +825,34 @@ const CLI: Cli = Cli::new(&[
 pub const GATE: &dyn Gate = &HomePathRangeGate;
 
 impl Gate for HomePathRangeGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/home_path_range_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify home_path_range_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    /// The range of commits a push publishes, under the home directory the shell passes.
+    #[cfg(test)]
+    fn lane_forms(&self) -> &'static [&'static [&'static str]] {
+        &[&["--term", "/nonexistent-home", "--range", "HEAD~1..HEAD"]]
     }
 
     fn check_args(&self) -> &'static [&'static str] {
         &["--selftest"]
     }
 
-    fn check(&self, _cx: &Context) -> Report {
-        selftest()
+    fn check(&self, cx: &Context) -> Report {
+        selftest(cx.tracer())
     }
 
-    fn selftest(&self, _cx: &Context) -> Report {
-        selftest()
+    fn selftest(&self, cx: &Context) -> Report {
+        selftest(cx.tracer())
     }
 
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
@@ -764,7 +862,7 @@ impl Gate for HomePathRangeGate {
             Err(stop) => return stop.into(),
         };
         if args.flag("selftest") {
-            return selftest();
+            return selftest(cx.tracer());
         }
         let repo = match args.value("repo") {
             Some(".") | None => cx.root().to_path_buf(),
@@ -772,7 +870,11 @@ impl Gate for HomePathRangeGate {
         };
         match (args.value("term"), args.value("rev_range")) {
             (Some(term), Some(rev_range)) if !term.is_empty() && !rev_range.is_empty() => {
-                check(&repo, term, rev_range)
+                let repo = Git {
+                    repo: &repo,
+                    reader: cx.tracer().outside(HISTORY),
+                };
+                check(repo, term, rev_range)
             }
             _ => CLI
                 .error(prog, "--term and --range are required (or --selftest)")
@@ -789,10 +891,16 @@ impl Gate for HomePathRangeGate {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "home_path_range_gate");
+    }
+
     fn arm_holds(arm: Arm) {
         let mut failures = Vec::new();
         let mut log = Report::default();
-        arm(&mut failures, &mut log).expect("the fixture's git runs");
+        arm(&Tracer::default(), &mut failures, &mut log).expect("the fixture's git runs");
         assert_eq!(failures, Vec::<String>::new());
     }
 
@@ -843,7 +951,7 @@ mod tests {
 
     #[test]
     fn the_selftest_prints_its_command_line_calls_and_passes() {
-        let report = selftest();
+        let report = selftest(&Tracer::default());
         assert_eq!(report.code, 0, "{}", report.stderr);
         let out: Vec<&str> = report.stdout.lines().collect();
         assert_eq!(out.len(), 2);
@@ -865,11 +973,12 @@ mod tests {
 
     #[test]
     fn a_finding_is_reported_with_its_short_commit() {
-        let (repo, base) = Repo::fresh().expect("a fixture");
+        let tracer = Tracer::default();
+        let (repo, base) = Repo::fresh(&tracer).expect("a fixture");
         let added = repo
             .commit("adds", &[("a.txt", Some(&format!("clean\n{}", leak())))])
             .expect("a commit");
-        let report = check(repo.path(), FIXTURE_TERM, &format!("{base}..HEAD"));
+        let report = check(repo.git(), FIXTURE_TERM, &format!("{base}..HEAD"));
         assert_eq!(report.code, 1);
         assert_eq!(
             report.stdout,
@@ -889,13 +998,17 @@ mod tests {
                 &added[..12]
             )
         );
-        let slash = check(repo.path(), "/", &format!("{base}..HEAD"));
+        let slash = check(repo.git(), "/", &format!("{base}..HEAD"));
         assert_eq!(slash.code, 1);
         assert_eq!(
             slash.stderr,
             "home-path-range FAIL: the term is empty or /, so there is nothing to scan for\n"
         );
-        let elsewhere = check(Path::new("/nonexistent"), FIXTURE_TERM, "a..b");
+        let nowhere = Git {
+            repo: Path::new("/nonexistent"),
+            reader: tracer.outside(FIXTURES),
+        };
+        let elsewhere = check(nowhere, FIXTURE_TERM, "a..b");
         assert_eq!(elsewhere.code, 1);
         assert!(elsewhere.stderr.starts_with(
             "home-path-range FAIL: git rev-list --reverse --parents a..b failed (128): "
@@ -916,11 +1029,11 @@ mod tests {
 
     #[test]
     fn the_argv_is_read_as_the_script_reads_it() {
-        const USAGE: &str = "usage: home_path_range_gate.py [-h] [--selftest] [--term TERM]
-                               [--range REV_RANGE] [--repo REPO]";
+        const USAGE: &str = "usage: wz-verify home_path_range_gate [-h] [--selftest] [--term TERM]
+                                      [--range REV_RANGE] [--repo REPO]";
 
-        const HELP: &str = "usage: home_path_range_gate.py [-h] [--selftest] [--term TERM]
-                               [--range REV_RANGE] [--repo REPO]
+        const HELP: &str = "usage: wz-verify home_path_range_gate [-h] [--selftest] [--term TERM]
+                                      [--range REV_RANGE] [--repo REPO]
 
 R3190 (no register item) -- A HOME PATH IN A COMMIT IS PUBLISHED EVEN WHEN THE
 TIP IS CLEAN.
@@ -943,7 +1056,7 @@ options:
         assert_eq!(
             bare.stderr,
             format!(
-                "{USAGE}\nhome_path_range_gate.py: error: --term and --range are required (or \
+                "{USAGE}\nwz-verify home_path_range_gate: error: --term and --range are required (or \
                  --selftest)\n"
             )
         );
@@ -952,12 +1065,12 @@ options:
         let ambiguous = run(&["--r", "x"]);
         assert_eq!(ambiguous.code, 2);
         assert!(ambiguous.stderr.ends_with(
-            "home_path_range_gate.py: error: ambiguous option: --r could match --range, --repo\n"
+            "wz-verify home_path_range_gate: error: ambiguous option: --r could match --range, --repo\n"
         ));
         let missing = run(&["--term"]);
-        assert!(missing
-            .stderr
-            .ends_with("home_path_range_gate.py: error: argument --term: expected one argument\n"));
+        assert!(missing.stderr.ends_with(
+            "wz-verify home_path_range_gate: error: argument --term: expected one argument\n"
+        ));
         let help = run(&["-h"]);
         assert_eq!((help.code, help.stdout.as_str()), (0, HELP));
         let graded = run(&["--te", "/home/x", "--ra", "a..b"]);

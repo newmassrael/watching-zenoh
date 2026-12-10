@@ -11,7 +11,9 @@
 //! the graph, so any crate in it can turn on what declares the items. Whether this build answers a
 //! peer's Interest (`interest-answer`) is stated the same way, as `interest_answer`, and whether
 //! it keeps the Interest's row (`interest-future`), as `interest_future`, for an engine that
-//! compiles its own half of the answer beside this crate's.
+//! compiles its own half of the answer beside this crate's. Whether it was built for a zenoh
+//! preset (`limits-zenoh`) is stated as `limits_zenoh`, which a C ABI crate's conformance
+//! statement reads.
 
 #[path = "src/ext_chains_cfg.rs"]
 mod ext_chains_cfg;
@@ -71,6 +73,25 @@ fn main() {
     println!(
         "cargo:interest_future={}",
         u8::from(on("CARGO_FEATURE_INTEREST_FUTURE"))
+    );
+    // Whether this build answers the lifecycle verbs as a query (`lifecycle_query`, the condition
+    // of its module), which a router routes where the core answers them.
+    let lifecycle_query = on("CARGO_FEATURE_STORAGE_PROFILE")
+        && on("CARGO_FEATURE_SESSION_UNICAST")
+        && on("CARGO_FEATURE_SESSION_CLOSE_INGRESS")
+        && on("CARGO_FEATURE_ALLOC");
+    println!("cargo:session_close_ingress={}", u8::from(lifecycle_query));
+    // Whether the scheme of the link of QUIC datagrams is a tag of the grammar
+    // (`link-quic-datagram`), for a dependent whose match of the tags names each.
+    println!(
+        "cargo:quic_datagram={}",
+        u8::from(on("CARGO_FEATURE_LINK_QUIC_DATAGRAM"))
+    );
+    // Which default the limits that a zenoh preset takes upstream's value of were compiled with
+    // (`limits-zenoh`, `caps_generated.rs`), for a C ABI crate's conformance statement.
+    println!(
+        "cargo:limits_zenoh={}",
+        u8::from(on("CARGO_FEATURE_LIMITS_ZENOH"))
     );
 
     // Whether this build admits what a frame walk reads (`drive::decide_admitted`): a build that
@@ -140,5 +161,137 @@ fn main() {
         && on("CARGO_FEATURE_STORAGE_PROFILE");
     if group_frames {
         println!("cargo:rustc-cfg=wz_group_frames");
+    }
+
+    // Whether the build sends data: a message body (a put, a query, a reply, a declaration, a
+    // token) through a send place. Every item of that path reads this one cfg, so a feature added
+    // to the set is added here alone: a set repeated at each item lost a member at one of them and
+    // left a build that compiles the item without what it calls.
+    println!("cargo:rustc-check-cfg=cfg(wz_data_send)");
+    let data_send = [
+        "CARGO_FEATURE_CODEC_PUSH",
+        "CARGO_FEATURE_CODEC_REQUEST",
+        "CARGO_FEATURE_CODEC_RESPONSE",
+        "CARGO_FEATURE_CODEC_RESPONSE_FINAL",
+        "CARGO_FEATURE_DECLARE_KEYEXPR",
+        "CARGO_FEATURE_DECLARE_SUBSCRIBER",
+        "CARGO_FEATURE_DECLARE_QUERYABLE",
+        "CARGO_FEATURE_DECLARE_TOKEN",
+        "CARGO_FEATURE_DECLARE_INTEREST",
+        "CARGO_FEATURE_LIVELINESS_TOKEN",
+    ]
+    .iter()
+    .any(|feature| on(feature));
+    if data_send {
+        println!("cargo:rustc-cfg=wz_data_send");
+    }
+
+    // Whether the build compiles more than one send place: a group's, and a link's, which exists
+    // where a data send does. Only then is the places' one body compiled once over `dyn`
+    // adapters (`send_place::as_body`); a build with one place compiles it for that place, its
+    // adapter's calls inlined, as a copy shared with no other would gain nothing from the
+    // indirect calls.
+    println!("cargo:rustc-check-cfg=cfg(wz_place_one_body)");
+    if on("CARGO_FEATURE_SESSION_MULTICAST")
+        && session_unicast
+        && on("CARGO_FEATURE_STORAGE_PROFILE")
+        && data_send
+    {
+        println!("cargo:rustc-cfg=wz_place_one_body");
+    }
+
+    // Whether a link's send place keeps a batch its link had no room to begin
+    // (`send_place::SendPlace::offer_held`): a build whose link places write in lent slots, the
+    // one way a link answers that it has no room for a frame yet (`BoxedLinkDriver::tx_offer`).
+    // A place keeps one where a group's does too (`wz_place_keeps`): the condition of the kept
+    // batch's state and of every step that offers it again, stated once.
+    //
+    // Not the lend-only build, the pico preset's: zenoh-pico keeps no batch its link did not take.
+    // Its sender writes the batch under the transmit lock until the stream took all of it, and a
+    // stream that takes less fails the send (`src/link/link.c` @ `if (link_is_streamed && wb != n) {`);
+    // a message that may not be dropped waits for that lock, and one that may is dropped
+    // (`src/transport/common/tx.c` @
+    // `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`). So a
+    // sender there waits for the link's room before it writes, with nothing kept.
+    //
+    // Only a build with the unicast session's link bundle (`session_actions`, the condition of its
+    // module): its drive is the one walk that offers a kept batch again
+    // (`SessionLinkActions::offer_kept`, `carry_link_intents` before a Close), so a link half
+    // outside it keeps no batch it would leave unoffered and hands each to wait in its link.
+    println!("cargo:rustc-check-cfg=cfg(wz_link_keeps)");
+    println!("cargo:rustc-check-cfg=cfg(wz_place_keeps)");
+    let lend_only = on("CARGO_FEATURE_TX_LEND_ONLY");
+    let link_keeps =
+        on("CARGO_FEATURE_TRANSPORT_TX_LEND") && data_send && !lend_only && unicast_runtime_items;
+    if link_keeps {
+        println!("cargo:rustc-cfg=wz_link_keeps");
+    }
+    if link_keeps || on("CARGO_FEATURE_SESSION_MULTICAST") {
+        println!("cargo:rustc-cfg=wz_place_keeps");
+    }
+
+    // Whether a link place writes a frame sent whole and hands it over in one call of its lender
+    // (`send_place::BatchLend::send_whole`), recording nothing of its slot: a build whose link
+    // places keep no batch (the lend-only build), so such a frame leaves in the call that wrote it,
+    // and that routes each conduit to the one link its binding holds, so the link the room is asked
+    // of is the link the frame leaves by. An aggregating build records the slot, which a conduit
+    // routed to another link meanwhile finds by it.
+    println!("cargo:rustc-check-cfg=cfg(wz_whole_frames)");
+    if lend_only && data_send && !(on("CARGO_FEATURE_TRANSPORT_MULTILINK") && session_unicast) {
+        println!("cargo:rustc-cfg=wz_whole_frames");
+    }
+
+    // Whether a sender hands its link a frame to wait behind what the link holds
+    // (`transport_tx::Handover::Queued`): a handshake message, and a batch of a build whose link
+    // keeps none of a place's. A Close is the link's last write and a
+    // KeepAlive overtakes, so a build with none of these has no such frame.
+    println!("cargo:rustc-check-cfg=cfg(wz_hands_queued)");
+    let handshake = (on("CARGO_FEATURE_CODEC_INIT_BODY") || on("CARGO_FEATURE_CODEC_OPEN_BODY"))
+        && (on("CARGO_FEATURE_SESSION_UNICAST_OPEN") || on("CARGO_FEATURE_SESSION_UNICAST_ACCEPT"));
+    let batches_wait = data_send && !link_keeps;
+    if handshake || batches_wait {
+        println!("cargo:rustc-cfg=wz_hands_queued");
+    }
+
+    // Whether the link bundle's tests hand a frame to wait behind what the link holds
+    // (`session_actions::bundle_tests`: the keepalive's marks, a frame the link did not write):
+    // the conditions of their module and of those tests, so that a test build holds that hand-over
+    // where they make it and not in a build that hands none.
+    println!("cargo:rustc-check-cfg=cfg(wz_tests_hand_queued)");
+    let bundle_tests = unicast_runtime_items
+        && on("CARGO_FEATURE_ALLOC")
+        && !on("CARGO_FEATURE_SESSION_SLOT")
+        && (on("CARGO_FEATURE_ACTION_TRACE")
+            || (on("CARGO_FEATURE_REPLY_EGRESS_GATE") && on("CARGO_FEATURE_CODEC_RESPONSE"))
+            || on("CARGO_FEATURE_CODEC_INIT_BODY")
+            || on("CARGO_FEATURE_CODEC_OPEN_BODY"));
+    let tests_hand = on("CARGO_FEATURE_TRANSPORT_KEEPALIVE")
+        || (on("CARGO_FEATURE_LINK_LOSS_COUNT") && on("CARGO_FEATURE_CODEC_PUSH"));
+    if bundle_tests && tests_hand {
+        println!("cargo:rustc-cfg=wz_tests_hand_queued");
+    }
+
+    // Whether a link's owner can install the egress gate of everything the link sends
+    // (`SessionLinkActions::set_egress_gate`): a build that holds the link's bundle
+    // (`session_actions`, the condition of its module) with the egress admission of replies
+    // (`reply-egress-gate`) and that sends a reply or an Interest's answer, the gate of replies
+    // being the one the link's own gate is asked beside. The condition of the gate, of the key
+    // table it resolves the link's ids against and of every send that asks it, stated once, so
+    // that a build without it compiles none of them: a router's chain alone turns the admission
+    // of replies on with no session's link, and what only a link's send calls is not built there.
+    println!("cargo:rustc-check-cfg=cfg(wz_egress_gate)");
+    let egress_gate = unicast_runtime_items
+        && on("CARGO_FEATURE_REPLY_EGRESS_GATE")
+        && (on("CARGO_FEATURE_CODEC_RESPONSE")
+            || on("CARGO_FEATURE_LIVELINESS_TOKEN")
+            || on("CARGO_FEATURE_DECLARE_SUBSCRIBER"));
+    if egress_gate {
+        println!("cargo:rustc-cfg=wz_egress_gate");
+    }
+    // Whether that gate may give a message a QoS of its own (`egress-qos-overwrite`): the
+    // condition of the verdict that carries one and of each send that writes the message with it.
+    println!("cargo:rustc-check-cfg=cfg(wz_egress_qos)");
+    if egress_gate && on("CARGO_FEATURE_EGRESS_QOS_OVERWRITE") {
+        println!("cargo:rustc-cfg=wz_egress_qos");
     }
 }

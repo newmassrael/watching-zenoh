@@ -234,7 +234,13 @@ REFUSAL_TOKENS = frozenset({"code", "success"})
 # (call in `relayed_handshake`), the QUIC mixed-reliability leg, and the
 # hot-reload volume leg, whose call went into `start_storage_host`, where the
 # file's state-flip leg resolves the demo too. 218 measured, 213 after.
-CARRIED_SUBJECT = 213
+# 213 -> 200, the reader made to see a leg that stands on a `DemoRun`. Eight legs
+# moved onto `(run.demo)()` and left the population unseen, the number falling
+# to 205 as if paid; read again, with their coop twins and the four coop legs of
+# the storage plane, it was 225. The call went into each file's run helper
+# (`round_trip`, `times_out`, `spawn_storage_host_with`), where every leg of the
+# file resolves the demo: 225 measured, 200 after.
+CARRIED_SUBJECT = 200
 # 24 -> 25 (item 900): `wz_client_and_multicast_peer_sessions_in_one_process_zenohd.rs`
 # reaches `wz-ap-demo` only through `spawn_zenohd*`, whose readiness probe execs
 # it; the sessions under test are in the test process, so the demo is the probe
@@ -246,8 +252,16 @@ CARRIED_SUBJECT = 213
 # hand one document to wz's C library and to libzenohc and read what each declares
 # through a zenohd; the subjects are the two libraries, and the demo is that
 # zenohd's readiness probe.
-PROBE_ROUTE = 29
-REFUSAL_ONLY = 8
+# 29 -> 28: the coop client's form of `wz_fragment_tx_zenohd_interop.rs` dropped the leg
+# that had wz abandon an over-budget chain toward zenohd; the file's two probe-route legs
+# stay. A leg gone, not a leg that turned subject, so the subject budget does not move.
+# 28 -> 30: the batch axis of `wz_negotiated_axes_zenohd_interop.rs` added two legs that reach
+# `wz-ap-demo` only through `spawn_zenohd*`, as the file's seven older legs do: the subject is
+# what wz adopts from the zenohd it dialled, and the demo is that zenohd's readiness probe.
+PROBE_ROUTE = 30
+# 8 -> 9: `wz_reconnect_with_listen_is_rejected` runs to its exit on either engine,
+# so its coop twin is a refusal too; the pair reaches the demo through its run.
+REFUSAL_ONLY = 9
 
 # THE LIVE POLICY SPLIT, budgeted so it cannot go back to being invisible.
 #
@@ -267,7 +281,12 @@ REFUSAL_ONLY = 8
 # item 9 asked for the triage that makes the disagreement legible. What the budget
 # buys is that the next round to touch a probe-route fixture has to move a number
 # and say which side it took.
-EXEMPT_ROUTE_CHECKED = 16
+#
+# 16 -> 18: the two batch legs of `wz_negotiated_axes_zenohd_interop.rs` take R2200's side, as
+# the file's seven older legs do, through the file's one dial helper (`dial_zenohd`), which
+# checks the demo before every arm: a stale demo there fails to reach Established and points the
+# investigation at the session layer, which is R2200's reason.
+EXEMPT_ROUTE_CHECKED = 18
 
 
 # The check's own argument is not a use of the demo. `assert_demo_binary_newer_
@@ -308,8 +327,61 @@ class Triage:
                 + len(self.probe) + len(self.refusal))
 
 
+# A `DemoRun` value carries the resolver its run spawns (`demo: wz_ap_demo_binary`), and a leg
+# that stands on both engines reaches the demo as `(run.demo)()`: it names the run, never the
+# resolver. Read without this, every leg of that shape left the population unseen, the budgets
+# falling as if the debt had been paid.
+DEMO_RUN_CONST_RE = re.compile(
+    r"\b(?:const|static)\s+([A-Za-z_][A-Za-z0-9_]*)\s*:\s*DemoRun\s*=\s*DemoRun\s*\{"
+    r"[^;]*?\bdemo\s*:\s*([A-Za-z_][A-Za-z0-9_]*)"
+)
+CONST_ITEM_RE = re.compile(r"\b(?:const|static)\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*:")
+
+
+def demo_resolvers(chunks: dict[str, str], helper_reach: dict[str, frozenset[str]],
+                   lib_code: str) -> frozenset[str]:
+    """Every name through which a fixture holds the demo's path itself.
+
+    The resolver, each harness fn of no argument that returns a `PathBuf` and reaches it (the
+    demo of a build the run needs, refused when it is another), and each `DemoRun` value whose
+    `demo` is one of those.
+    """
+    fns = {DEMO_RESOLVER} | {
+        name for name, body in chunks.items()
+        if DEMO_RESOLVER in helper_reach.get(name, frozenset())
+        and re.match(re.escape(name) + r"\s*\(\s*\)\s*->\s*(?:std::path::)?PathBuf\b", body)
+    }
+    runs = {m.group(1) for m in DEMO_RUN_CONST_RE.finditer(lib_code) if m.group(2) in fns}
+    return frozenset(fns | runs)
+
+
+def local_const_bodies(code: str) -> dict[str, str]:
+    """Every `const` and `static` item of one file, mapped to its initializer up to its `;`.
+
+    A fixture's own `const TOKIO: Engine = Engine { run: TOKIO_RUN, .. }` is how its legs reach
+    the run they stand on, so reach goes through it as through a function.
+    """
+    out: dict[str, str] = {}
+    for m in CONST_ITEM_RE.finditer(code):
+        depth, i, n = 0, m.end(), len(code)
+        while i < n:
+            ch = code[i]
+            if ch in "([{":
+                depth += 1
+            elif ch in ")]}":
+                depth -= 1
+                if depth < 0:
+                    break
+            elif ch == ";" and depth == 0:
+                break
+            i += 1
+        out[m.group(1)] = out.get(m.group(1), "") + code[m.end():i]
+    return out
+
+
 def classify(idents: frozenset[str], demo_routes: frozenset[str],
-             spawning_helpers: frozenset[str]) -> str | None:
+             spawning_helpers: frozenset[str],
+             resolvers: frozenset[str] = frozenset({DEMO_RESOLVER})) -> str | None:
     """Which class ONE fixture is in, from the identifiers it can reach.
 
     Returns None when the fixture does not reach the demo at all -- a file in the
@@ -323,7 +395,7 @@ def classify(idents: frozenset[str], demo_routes: frozenset[str],
     """
     if not (idents & demo_routes):
         return None
-    if DEMO_RESOLVER not in idents:
+    if not (idents & resolvers):
         return "probe"
     holds_alive = SPAWN_CALL in idents or bool(idents & spawning_helpers)
     if not holds_alive and (idents & REFUSAL_TOKENS):
@@ -334,8 +406,11 @@ def classify(idents: frozenset[str], demo_routes: frozenset[str],
 def triage(tests_dir: Path | None = None) -> Triage:
     by_helper, pkgs_by_helper = corpus.helper_classes()
     helper_reach = corpus.helper_idents()
+    resolvers = demo_resolvers(
+        corpus._helper_chunks(), helper_reach, corpus.strip_code(corpus.LIB_RS.read_text())
+    )
     demo_routes = frozenset(
-        {DEMO_RESOLVER}
+        resolvers
         | {h for h, p in pkgs_by_helper.items() if WATCHED_BINARY in p}
     )
     spawning_helpers = frozenset(
@@ -346,22 +421,25 @@ def triage(tests_dir: Path | None = None) -> Triage:
     root = tests_dir if tests_dir is not None else corpus.TESTS_DIR
     for path in test_sources.files(root):
         cf = corpus.scan_file(path, by_helper, pkgs_by_helper)
-        if WATCHED_BINARY not in cf.binaries:
+        code = corpus.strip_code(path.read_text())
+        if WATCHED_BINARY not in cf.binaries and not (
+            set(re.findall(r"[A-Za-z0-9_]+", code)) & resolvers
+        ):
             continue
         out.files.append(path)
-        code = corpus.strip_code(path.read_text())
-        local = corpus.local_fn_bodies(code)
+        local = {**local_const_bodies(code), **corpus.local_fn_bodies(code)}
         edges = corpus.reexec_edges(code, local)
         # The ROUTE is read with the check's own call masked out; whether the
         # fixture CHECKS is read from the unmasked graph. Two questions, two
         # reads -- see `FRESHNESS_CALL_EXPR`.
-        route_local = corpus.local_fn_bodies(FRESHNESS_CALL_EXPR.sub(";", code))
+        masked = FRESHNESS_CALL_EXPR.sub(";", code)
+        route_local = {**local_const_bodies(masked), **corpus.local_fn_bodies(masked)}
         for t in cf.tests:
             idents = corpus.reachable_idents(t.name, local, edges)
             if not (idents & demo_routes):
                 continue
             route = corpus.reachable_idents(t.name, route_local, edges)
-            cls = classify(route, demo_routes, spawning_helpers)
+            cls = classify(route, demo_routes, spawning_helpers, resolvers)
             label = f"{path.name}::{t.name}"
             checked = FRESHNESS_CALL in idents
             if cls is None:
@@ -528,7 +606,7 @@ def check() -> int:
 # anything.
 #
 # `_SELFTEST_ONESHOT_NO_STATUS` is here for the opposite reason -- it is a branch
-# the LIVE corpus cannot currently reach. All 8 no-spawn fixtures in the tree
+# the LIVE corpus cannot currently reach. All 9 no-spawn fixtures in the tree
 # assert a refusal, so the `REFUSAL_TOKENS` half of the refusal test is never
 # exercised by real code, and a rule the fixture cannot even create is a rule
 # that has never been walked.
@@ -650,6 +728,40 @@ fn wz_talks_through_a_real_zenohd() {
     let _ = (read_captured(&mut zenohd), child);
 }
 ''',
+    # A leg standing on a run of the demo: the run is a fixture-local value holding
+    # the harness's `TOKIO_RUN`, and the demo is `(run.demo)()`; no line names the
+    # resolver. One holds the demo alive, one runs it to its refusal.
+    "through_a_run.rs": '''\
+use wz_integration_tests::common::{read_captured, DemoRun, TOKIO_RUN};
+
+struct Engine {
+    run: DemoRun,
+}
+
+const TOKIO: Engine = Engine { run: TOKIO_RUN };
+
+#[test]
+fn a_leg_on_a_run_of_the_demo() {
+    leg(&TOKIO);
+}
+
+fn leg(engine: &Engine) {
+    let demo = (engine.run.demo)();
+    let child = engine.run.command(&demo).spawn().expect("x");
+    let _ = read_captured(&mut child);
+}
+
+#[test]
+fn a_refusal_on_a_run_of_the_demo() {
+    refused(&TOKIO_RUN);
+}
+
+fn refused(run: &DemoRun) {
+    let demo = (run.demo)();
+    let out = run.command(&demo).arg("--peer").output().expect("x");
+    assert_eq!(out.status.code(), Some(2));
+}
+''',
     # In the tests dir, drives no wz-ap-demo. Must not enter any population.
     "not_in_the_population.rs": '''\
 #[test]
@@ -671,6 +783,8 @@ _SELFTEST_EXPECTED = {
         "probe",
     "orphan_check.rs::checks_a_binary_it_never_runs": "orphan-check",
     "probe_and_subject.rs::wz_talks_through_a_real_zenohd": "subject-carried",
+    "through_a_run.rs::a_leg_on_a_run_of_the_demo": "subject-carried",
+    "through_a_run.rs::a_refusal_on_a_run_of_the_demo": "refusal",
 }
 
 # The probe-route fixtures that carry the check: the live policy split, one

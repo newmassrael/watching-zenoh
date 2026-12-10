@@ -7,13 +7,11 @@
 
 use std::sync::{Arc, Mutex, OnceLock};
 
-use wz_capi_port::{SessionEngine, SubscriberSink, WireKey};
-use wz_session_core::limit_binding::Quota;
+use wz_capi_port::{SubscriberSink, WireKey};
 use wz_session_core::locality::Locality;
 use wz_session_core::sink::SampleRef;
 
-use super::entity_tables::lowered;
-use super::{open, open_under, until, CatchAll, Command, Engine, Router};
+use super::{open, until, CatchAll, Command, Engine, Router};
 use crate::{EngineHandle, EngineHold};
 
 /// A Push the router sends is read in place and reaches the subscriber with its key and payload.
@@ -28,17 +26,14 @@ fn a_push_read_in_place_reaches_the_subscriber() {
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    let into = into.clone();
-                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                        into.lock()
-                            .unwrap()
-                            .push((sample.keyexpr.to_owned(), sample.payload.to_vec()));
-                    })
-                },
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                let into = into.clone();
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    into.lock()
+                        .unwrap()
+                        .push((sample.keyexpr.to_owned(), sample.payload.to_vec()));
+                })
+            }),
         )
         .expect("the session declares the subscriber");
     until(&engine, "the router to see the subscriber", || {
@@ -85,10 +80,7 @@ fn a_key_named_by_an_alias_the_peer_undeclares_is_read_where_the_alias_kept_it()
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink,
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, sink),
         )
         .expect("the session declares the subscriber");
     until(&engine, "the router to see the subscriber", || {
@@ -112,20 +104,15 @@ fn a_key_named_by_an_alias_the_peer_undeclares_is_read_where_the_alias_kept_it()
     );
 }
 
-/// A batch that carries more samples than the session's round holds reaches the subscriber whole
-/// and in order, each sample once and with the session free, however the read hands them out:
-/// where the round fills, the rest of the batch waits in the link while the round is handed out,
-/// and the read goes on from the next sample, losing none (decision Q4). The CONTROL is the
-/// session's count of the samples it handed out.
+/// A batch of many samples reaches the subscriber whole and in order, each sample once and with
+/// the session free: the read hands each sample out as it reads it, the rest of the batch waiting
+/// in the link meanwhile, and goes on from the next sample, losing none (decision Q4). The CONTROL
+/// is the session's count of the samples it handed out.
 #[test]
-fn a_batch_of_more_samples_than_the_round_holds_reaches_the_subscriber_in_order() {
+fn a_batch_of_many_samples_reaches_the_subscriber_in_order() {
     const SAMPLES: u8 = 24;
-    const RECORDS: usize = 4;
     let router = Router::start(CatchAll::None);
-    let engine = open_under(
-        &router,
-        lowered(|l| l.select_delivery_lane_events(Quota::at_most(RECORDS))),
-    );
+    let engine = open(&router);
     let got = Arc::new(Mutex::new(Vec::new()));
     let into = got.clone();
     let session = EngineHold::downgrade(&engine);
@@ -134,13 +121,13 @@ fn a_batch_of_more_samples_than_the_round_holds_reaches_the_subscriber_in_order(
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     let free = session.upgrade().map(|engine| engine.session_is_free());
                     into.lock().unwrap().push((sample.payload.to_vec(), free));
                 }),
-            },
+            ),
         )
         .expect("the session declares the subscriber");
     until(&engine, "the router to see the subscriber", || {

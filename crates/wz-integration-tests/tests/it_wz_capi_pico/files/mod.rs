@@ -5,6 +5,5 @@
 //! file of `files/` is named here by hand, in order.
 
 mod close_frame_on_teardown;
-mod pico_abi_option_layout;
 mod pico_pure_function_oracle;
 mod wz_matching_purge_on_pico_vanish;

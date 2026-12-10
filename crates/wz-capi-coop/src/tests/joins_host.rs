@@ -21,7 +21,7 @@ use std::sync::atomic::AtomicUsize;
 use wz_capi_port::ReplyCallback;
 #[cfg(all(feature = "advanced", feature = "ticker"))]
 use wz_capi_port::SubscriberSink;
-use wz_capi_port::{SessionDrive, SessionEngine, WireKey};
+use wz_capi_port::{SessionDrive, WireKey};
 #[cfg(all(feature = "advanced", feature = "ticker"))]
 use wz_session_core::locality::Locality;
 #[cfg(all(feature = "advanced", feature = "ticker"))]
@@ -99,10 +99,10 @@ fn the_join_of_the_let_goes_waits_for_a_place_a_jobs_runner_lets_go_on_another_t
             "demo/joined/job/sub",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-            },
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+            ),
         )
         .expect("the session declares the subscriber")
         .id;
@@ -204,7 +204,15 @@ fn joins_an_end_handed_out_on_another_thread(join: fn(&super::Engine, *const cor
         .cast_mut()
         .cast::<core::ffi::c_void>();
     // SAFETY: the owner stands for the process, and neither function holds a lock the engine does.
-    let callback = unsafe { ReplyCallback::of_owner(owner_reply, owner, 1, slow_end) };
+    let callback = unsafe {
+        ReplyCallback::of_owner(
+            owner_reply,
+            owner,
+            wz_capi_port::GetsOwner::of_place(owner),
+            1,
+            slow_end,
+        )
+    };
     let mut opts = remote_get();
     opts.timeout_ms = 20;
     let issued = engine.get(
@@ -258,12 +266,16 @@ fn joins_an_end_handed_out_on_another_thread(join: fn(&super::Engine, *const cor
 /// undeclaration returns after its pending queries' drops: the row is gone, so only what the
 /// hand-out owes holds the cancellation. Turned red by a hand-out that owes nothing for the end it
 /// carries past the row (`hand_out_ended_gets`), or a cancellation that joins none
-/// (`CoopEngine::cancel_gets_of` with no `join_owed`).
+/// (`Session::cancel_gets_of` with no `join_owed`).
 #[cfg(feature = "query")]
 #[test]
 fn a_cancellation_of_an_owners_gets_waits_for_an_end_handed_out_on_another_thread() {
     joins_an_end_handed_out_on_another_thread(|engine, owner| {
-        SessionEngine::cancel_gets_of(engine, owner, true)
+        wz_capi_port::SessionApi::cancel_gets_of(
+            engine,
+            wz_capi_port::GetsOwner::of_place(owner),
+            true,
+        )
     });
 }
 
@@ -292,14 +304,18 @@ unsafe fn joins_inside(owner: *mut core::ffi::c_void, _tag: u64) {
     // SAFETY: as above.
     let engine = unsafe { &*inside.engine.load(Ordering::SeqCst) };
     engine.join_let_gos();
-    SessionEngine::cancel_gets_of(engine, owner.cast_const(), true);
+    wz_capi_port::SessionApi::cancel_gets_of(
+        engine,
+        wz_capi_port::GetsOwner::of_place(owner),
+        true,
+    );
     inside.joined.store(true, Ordering::SeqCst);
 }
 
 /// A join made from inside a delivery returns at once, as D1.6's join does, though the delivery
 /// owes the very let-go it would wait for: a get's end, handed out past its row, calls the
 /// engine's join of its let-goes and the cancellation of its owner's gets, and both return. Turned
-/// red by a join that waits on a thread that delivers (`CoopEngine::join` without its
+/// red by a join that waits on a thread that delivers (`Session::join` without its
 /// `joins`), which waits for itself.
 #[cfg(feature = "query")]
 #[test]
@@ -319,7 +335,15 @@ fn a_join_made_inside_a_gets_end_returns_at_once() {
         .cast_mut()
         .cast::<core::ffi::c_void>();
     // SAFETY: the owner stands for the process, and the end reaches the engine, which outlives it.
-    let callback = unsafe { ReplyCallback::of_owner(owner_reply, owner, 1, joins_inside) };
+    let callback = unsafe {
+        ReplyCallback::of_owner(
+            owner_reply,
+            owner,
+            wz_capi_port::GetsOwner::of_place(owner),
+            1,
+            joins_inside,
+        )
+    };
     let mut opts = remote_get();
     opts.timeout_ms = 20;
     let issued = engine.get(

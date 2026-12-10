@@ -22,7 +22,7 @@ use wz_capi_pico::{
     z_owned_session_t, z_session_drop, z_session_loan_mut, z_session_move, zp_config_insert,
     ZResult, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_OK,
 };
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 
 /// Pairs opened and closed in turn: each pair is two sessions with a read task each, so the
 /// rounds start more threads than the host's records hold at once (`wz_host_sync::THREADS`, 64).

@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A link placed while the last link's parts are owed to the face's send place waits for the pay:
-//! the face's row holds one link's actions, and a send on another thread that holds the place at
-//! the instant its link is lost keeps the last actions until the read pays the place. The made
-//! link waits in the read's slot with its handshake owed, the life is told nothing, and the read's
-//! next look, after its pay, begins the handshake.
+//! A link placed while a send holds the face's send place waits for the read's next look: a look
+//! holds the session's lock, which a send that holds the place may wait for, so the look lets the
+//! last link's parts go by leaving that to the send, as it lets go, and tries the place for the
+//! placing; a try that finds it held leaves the placing owed. The made link waits in the face's
+//! record with its handshake owed, the life is told nothing, and the read's next look takes the
+//! place before the session's lock, waiting for the send, and places the link under it.
 //!
 //! The test runs in the simulated world (`tests::sim`) under each seed of its list. The send is
 //! the test's own thread holding the dial role's place (`holding_the_dial_send_place`), and the
-//! read runs on a thread of its own, which waits in its pay for that hold. The read tells the
-//! test, through a hook the engine runs on the read's thread just before that pay
-//! (`Takes::before_owed_pay`), that it reached the wait: the one interleaving the test is about
+//! read runs on a thread of its own, which waits for that hold at its next look. The read tells the
+//! test, through a hook the engine runs on the read's thread just before that wait
+//! (`Takes::before_placing_wait`), that it reached the wait: the one interleaving the test is about
 //! is the script's, and nothing is timed. A dial is made as it begins (`DialPlan::Made`), so the
 //! lost link's redial and the next link's placement fall in the look that lost it.
 
@@ -32,31 +33,36 @@ const READS: usize = 4_096;
 /// ends with its link, and the first round after a loss is dialled at once.
 const REDIAL_MS: u64 = 50;
 
-/// What the read's thread tells the test's: that its turn is about to pay an owed change of the
-/// place (`Pay`), or that its reads ended, whether the handshake was owed by then (`Done`).
+/// What the read's thread tells the test's: that its look is about to wait for the place for an
+/// owed placing (`Wait`), or that its reads ended, whether the handshake was owed by then
+/// (`Done`).
 #[derive(Debug, PartialEq, Eq)]
 enum Reached {
-    Pay,
+    Wait,
     Done(bool),
 }
 
 /// A link lost while a send holds the dial role's place is dialled again at once and made, and
 /// its placement waits: with the place held, the read owes the handshake (one owed, none begun),
-/// the dial was made once, the life still dials, and the read waits in its pay. Once the hold
-/// goes, the read's pay lets the last parts go and its next look begins the owed handshake, once,
-/// on the link the dial made (no second dial), and the link comes up.
+/// the dial was made once, the life still dials, and the read's next look waits for the place.
+/// The send that holds the place meanwhile takes the session's lock and is not held up by the
+/// read, which waits for the place with the session's lock let go of. Once the hold goes, letting
+/// the last link's parts go as it does, the read's look places the made link under the place and
+/// begins the owed handshake, once, on the link the dial made (no second dial), and the link's
+/// first write, its handshake, brings it up.
 ///
 /// # Control
 ///
 /// The same loss with the place free places the next link at once: no handshake is owed, and the
 /// link comes up on one dial.
 ///
-/// Turned red by a placement that writes the next link's actions into the row while the place is
-/// owed (no handshake owed while the place is held), one that answers the life a refusal or
-/// drops the made link (a second dial, or no link up), and a look that never begins an owed
-/// handshake (none begun, the life left dialling).
+/// Turned red by a placement that puts the next link's parts in a place a send holds (no handshake
+/// owed while the place is held), a placing left owed and never made, or made twice (none or two
+/// begun, the life left dialling), one that answers the life a refusal or drops the made link (a
+/// second dial, or no link up), and a look that waits for the place under the session's lock (the
+/// send's take of that lock never returns).
 #[test]
-fn a_link_placed_while_the_last_parts_are_owed_waits_for_the_pay() {
+fn a_link_placed_while_a_send_holds_the_place_waits_for_the_reads_next_look() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
@@ -98,13 +104,13 @@ fn a_link_placed_while_the_last_parts_are_owed_waits_for_the_pay() {
         let _router = sim.stand_in(CatchAll::None);
         dials.plan(DialPlan::Made);
         let (reached, signals) = mpsc::channel();
-        let at_pay = reached.clone();
+        let at_wait = reached.clone();
         *engine
             .takes
-            .before_owed_pay
+            .before_placing_wait
             .lock()
             .expect("the hook's lock") = Some(Box::new(move || {
-            let _ = at_pay.send(Reached::Pay);
+            let _ = at_wait.send(Reached::Wait);
         }));
         // The read's thread is handed the engine by reference, the channel's sender by value.
         let session = &*engine;
@@ -117,17 +123,24 @@ fn a_link_placed_while_the_last_parts_are_owed_waits_for_the_pay() {
                         }
                         let _ = SessionDrive::read(session, false);
                     }
-                    let _ = reached.send(Reached::Done(owed() >= 1));
+                    let was_owed = owed() >= 1;
+                    // The read after the look that owed the placing waits for the place.
+                    if was_owed {
+                        let _ = SessionDrive::read(session, false);
+                    }
+                    let _ = reached.send(Reached::Done(was_owed));
                 });
-                // The first word is the read's: its pay reached, or its reads over without one.
+                // The first word is the read's: its wait reached, or its reads over without one.
                 assert_eq!(
                     signals.recv().expect("the read's thread tells the test"),
-                    Reached::Pay,
-                    "the read's turn came to an owed pay while the place is held"
+                    Reached::Wait,
+                    "the read's look came to wait for the place it owes a placing"
                 );
-                assert_eq!(owed(), 1, "the placement found the place owed and waits");
+                assert_eq!(owed(), 1, "the placement found the place held and waits");
                 assert_eq!(begun(), 0, "nothing begun while the place is held");
                 assert_eq!(dials.count(), 1, "the lost link was dialled again, once");
+                // The send that holds the place takes the session's lock here, as a send may: the
+                // read waits for the place with that lock let go of.
                 assert!(
                     matches!(engine.dial_phase(), Some(LinkPhase::Dialing { .. })),
                     "the life still dials, its handshake not told begun: {:?}",
@@ -135,7 +148,7 @@ fn a_link_placed_while_the_last_parts_are_owed_waits_for_the_pay() {
                 );
                 assert!(
                     !read.is_finished(),
-                    "the read waits in its pay for the hold"
+                    "the read waits for the place the send holds"
                 );
                 read
             });
@@ -149,7 +162,11 @@ fn a_link_placed_while_the_last_parts_are_owed_waits_for_the_pay() {
                 "the read's reads ended with the handshake owed"
             );
         });
-        sim.reads_until(&engine, "the owed handshake begun", || begun() >= 1);
+        assert_eq!(
+            begun(),
+            1,
+            "the read's look that waited for the place began the owed handshake"
+        );
         sim.reads_until(&engine, "the link the dial made up", || {
             engine.dial_phase() == Some(LinkPhase::Up)
         });

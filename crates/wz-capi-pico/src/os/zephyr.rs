@@ -226,7 +226,7 @@ mod threads {
 
     use super::Clock;
     use crate::result::{ZResult, Z_OK};
-    use crate::sync::{Z_ERR_SYSTEM_GENERIC, Z_ETIMEDOUT};
+    use crate::result::{Z_ERR_SYSTEM_GENERIC, Z_ETIMEDOUT};
 
     /// pico `_z_mutex_t`: Zephyr's `pthread_mutex_t`, a 32-bit handle.
     pub type RawMutex = u32;

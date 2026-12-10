@@ -4,6 +4,11 @@
 //! `no-heap-ratchet`: what the pico C ABI on the cooperative engine allocates after a session
 //! opens, held per operation family so that it can only fall, until it is zero.
 //!
+//! The pre-push hook and `scripts/run-ci.sh` run this gate as `scripts/wz-verify.sh
+//! no_heap_ratchet_gate`, in place of its script's pure modes. `--check` with `--profile`, which
+//! needs the Kconfig resolver, stays with the script, and the lane that measures calls the script
+//! for it.
+//!
 //! The port of `scripts/lib/no_heap_ratchet_gate.py`, whose docstring states the reading, the
 //! table and the rules. `scripts/run-ci.sh` and the hook run it with `--declared` (and
 //! `--selftest`); the lane that measures runs `--check`, `--fill` and `--release-form`.
@@ -31,10 +36,27 @@ use std::sync::LazyLock;
 use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
+use wz_corpus::trace::Outside;
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 
 use self::pyjson::{dumps, float_repr, loads, repr, str_of, Pj};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[
+        "crates/wz-capi-pico/tests/c/pico_no_heap_after_open.c",
+        "crates/wz-capi-pico/tests/no_heap_after_open.rs",
+        "deploy/no_heap_ratchet.json",
+    ],
+    env: &[],
+    outside: &[
+        "the location of the tree",
+        "the readings --check or --fill names",
+        "the table --table names",
+    ],
+};
 
 /// Python's `json.loads` over a `str`, as CPython 3.12's C scanner reads it: the error texts
 /// (`<msg>: line L column C (char P)`, positions in characters), `NaN` and `Infinity`, ints and
@@ -1608,8 +1630,13 @@ pub(crate) fn os_error(error: &std::io::Error, path: &str) -> String {
     }
 }
 
-fn read_disk(path: &str) -> Result<Vec<u8>, String> {
-    std::fs::read(path).map_err(|e| os_error(&e, &path_str(path)))
+/// A table `--table` names, read from the disk.
+const TABLE_GIVEN: &str = "the table --table names";
+/// A reading `--check` or `--fill` names, read from the disk.
+const READINGS: &str = "the readings --check or --fill names";
+
+fn read_disk(given: Outside<'_>, path: &str) -> Result<Vec<u8>, String> {
+    given.read(path).map_err(|e| os_error(&e, &path_str(path)))
 }
 
 fn selftest_report() -> Report {
@@ -1636,8 +1663,22 @@ pub const GATE: &dyn Gate = &NoHeapRatchet;
 pub struct NoHeapRatchet;
 
 impl Gate for NoHeapRatchet {
-    fn python(&self) -> &'static str {
-        "scripts/lib/no_heap_ratchet_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/no_heap_ratchet_gate.py")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    /// The release form the no-heap lane resolves before it measures.
+    #[cfg(test)]
+    fn lane_forms(&self) -> &'static [&'static [&'static str]] {
+        &[&["--release-form", "--features os-host"]]
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -1688,21 +1729,23 @@ impl Gate for NoHeapRatchet {
                     }
                 }
             }
-            Some(path) => match read_disk(path).map(String::from_utf8) {
-                Ok(Ok(text)) => py::universal_newlines(&text),
-                Ok(Err(e)) => {
-                    return Report::refused(format!(
-                        "  no-heap-ratchet FAIL: {} cannot be read: {e}",
-                        path_str(path)
-                    ))
+            Some(path) => {
+                match read_disk(cx.tracer().outside(TABLE_GIVEN), path).map(String::from_utf8) {
+                    Ok(Ok(text)) => py::universal_newlines(&text),
+                    Ok(Err(e)) => {
+                        return Report::refused(format!(
+                            "  no-heap-ratchet FAIL: {} cannot be read: {e}",
+                            path_str(path)
+                        ))
+                    }
+                    Err(e) => {
+                        return Report::refused(format!(
+                            "  no-heap-ratchet FAIL: {} cannot be read: {e}",
+                            path_str(path)
+                        ))
+                    }
                 }
-                Err(e) => {
-                    return Report::refused(format!(
-                        "  no-heap-ratchet FAIL: {} cannot be read: {e}",
-                        path_str(path)
-                    ))
-                }
-            },
+            }
         };
         if args.flag("declared") {
             let read = |path: &str| match corpus.text(path) {
@@ -1741,7 +1784,7 @@ impl Gate for NoHeapRatchet {
         let paths = checking.or_else(|| args.values("fill")).unwrap_or_default();
         let mut texts = Vec::new();
         for path in paths {
-            match read_disk(path) {
+            match read_disk(cx.tracer().outside(READINGS), path) {
                 Ok(bytes) => texts.push(py::universal_newlines(&py::decode_replace(&bytes))),
                 Err(e) => {
                     return Report::refused(format!(
@@ -2365,6 +2408,12 @@ fn case_release_form() -> Result<usize, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "no_heap_ratchet_gate");
+    }
 
     fn holds(case: Case) {
         if let Err(message) = case() {

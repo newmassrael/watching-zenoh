@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The gate is its port, run as scripts/wz-verify.sh oracle_pin_gate by every
+# caller of the gate. This file stays for the modules that import it until they
+# are ported: formal/upstream_traces.py, lib/ensure_zenohd_at_pin.py,
+# lib/oracle_store.py.
 """R2240 (no register item) — a foreign oracle this tree BUILT can fall behind
 the version this tree PINS, and nothing measured that.
 
@@ -373,7 +378,7 @@ def main() -> int:
         action="store_true",
         help=(
             "print the `target/…` oracle roots this gate judges, one per line, and exit. "
-            "R2326: `oracle_provenance_gate.py` asks this rather than carrying a copy of "
+            "R2326: `wz-verify oracle_provenance_gate` asks this rather than carrying a copy of "
             "the four directory names -- a coverage claim derived from the mechanism's own "
             "population cannot go stale when a fifth zenohd variant is added."
         ),

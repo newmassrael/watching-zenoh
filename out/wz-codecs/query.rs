@@ -6,15 +6,16 @@
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
-// are gated on the `alloc` feature (see
+// exist where the runtime is built with its `alloc` feature (see
 // `backends/rust/forge-runtime/src/codec.rs`). MCU / `no_std` consumers see
-// only the sink-based primary `encode` + `SliceSink` paths.
-#[cfg(feature = "alloc")]
-extern crate alloc;
-#[cfg(feature = "alloc")]
-use alloc::vec::Vec;
-#[cfg(feature = "alloc")]
-use sce_forge_runtime::codec::VecSink;
+// only the sink-based primary `encode` + `SliceSink` paths. The runtime's
+// `with_alloc!` reads that choice where the runtime is built, so this unit
+// names no feature of the crate that includes it (docs/adr/0053, amendment
+// of 2026-12-07).
+sce_forge_runtime::with_alloc! {
+    use sce_forge_runtime::__private::Vec;
+    use sce_forge_runtime::codec::VecSink;
+}
 
 use sce_forge_runtime::codec::{Bounded, ListView};
 use super::query_ext_entry::QueryExtEntryView;
@@ -205,7 +206,7 @@ impl<S: QueryStorage> QueryIn<S> {
     /// Decode the next frame from `cursor`. On success the cursor advances
     /// past the consumed bytes; on a refusal it does not move, so a caller that
     /// receives `NeedMoreBytes` reads the frame again from the same place once
-    /// more bytes have arrived (RFC §synth-5-B L494-519, docs/adr/0128).
+    /// more bytes have arrived (RFC §synth-5-B, docs/adr/0128).
     pub fn decode<'f>(cursor: &mut SceCursor<'f>) -> Result<Self, CodecError> where S: QueryFrom<'f> {
         let mut _out = Self::default();
         Self::decode_into(cursor, &mut _out)?;
@@ -359,23 +360,25 @@ impl<S: QueryStorage> QueryIn<S> {
         QueryWire::encode_form(self, w)
     }
 
-    /// Heap-backed convenience facade. It reserves nothing, since the
-    /// largest frame passes `u32` (docs/adr/0077 §7), and delegates to
-    /// `encode` over a
-    /// `VecSink`, and returns the freshly-encoded bytes: the encode refuses
-    /// no value and the vector cannot run out of room. Callers targeting
-    /// zero-alloc hot paths should call `encode` directly against a
-    /// caller-owned sink.
-    ///
-    /// Gated on the `alloc` feature — `VecSink` lives behind the
-    /// same gate (see `backends/rust/forge-runtime/src/codec.rs`). MCU /
-    /// `no_std` builds without `alloc` only see the sink-based
-    /// primary `encode`.
-    #[cfg(feature = "alloc")]
-    pub fn encode_to_vec(&self) -> Vec<u8> where S: QueryWrite {
-        let mut _sce_v: Vec<u8> = Vec::new();
-        let Ok(()) = self.encode(&mut VecSink::new(&mut _sce_v));
-        _sce_v
+    sce_forge_runtime::with_alloc! {
+        /// Heap-backed convenience facade. It reserves nothing, since the
+        /// codec has no largest frame or one past `u32` (docs/adr/0077 §7), and
+        /// delegates to `encode` over a
+        /// `VecSink`, and returns the freshly-encoded bytes: the encode refuses
+        /// no value and the vector cannot run out of room. Callers targeting
+        /// zero-alloc hot paths should call `encode` directly against a
+        /// caller-owned sink.
+        ///
+        /// Present exactly where `sce-forge-runtime` is built with its `alloc`
+        /// feature, as `VecSink` is: the runtime's `with_alloc!` reads that
+        /// choice, so the crate that includes this unit declares nothing for it
+        /// (docs/adr/0053, amendment of 2026-12-07). `no_std` builds without
+        /// `alloc` see only the sink-based primary `encode`.
+        pub fn encode_to_vec(&self) -> Vec<u8> where S: QueryWrite {
+            let mut _sce_v: Vec<u8> = Vec::new();
+            let Ok(()) = self.encode(&mut VecSink::new(&mut _sce_v));
+            _sce_v
+        }
     }
 }
 
@@ -431,7 +434,7 @@ pub trait QueryForm: ::sce_forge_runtime::__private::Form {
     /// The `parameters` field.
     fn parameters(&self) -> Option<::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, { usize::MAX }>>;
     /// The `extensions` field.
-    fn extensions(&self) -> Option<::sce_forge_runtime::codec::Lawful<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::query_ext_entry::QueryExtEntryForm> + Clone, { usize::MAX }, 1>, QueryExtensionsLaw>>;
+    fn extensions(&self) -> Option<::sce_forge_runtime::codec::Lawful<::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::query_ext_entry::QueryExtEntryForm> + Clone, { usize::MAX }, 1>, QueryExtensionsLaw>>;
 
     /// Write the value into `w` by the form the build gives the codec: its
     /// printed body, or its table. A parent writes a value it holds
@@ -449,7 +452,7 @@ impl<T: QueryForm + ?Sized> QueryForm for &T {
     fn parameters(&self) -> Option<::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, { usize::MAX }>> {
         (**self).parameters()
     }
-    fn extensions(&self) -> Option<::sce_forge_runtime::codec::Lawful<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::query_ext_entry::QueryExtEntryForm> + Clone, { usize::MAX }, 1>, QueryExtensionsLaw>> {
+    fn extensions(&self) -> Option<::sce_forge_runtime::codec::Lawful<::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::query_ext_entry::QueryExtEntryForm> + Clone, { usize::MAX }, 1>, QueryExtensionsLaw>> {
         (**self).extensions()
     }
     #[inline]
@@ -507,7 +510,7 @@ impl<'a> QueryForm for QueryParts<'a> {
     fn parameters(&self) -> Option<::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, { usize::MAX }>> {
         self.parameters.as_option().copied()
     }
-    fn extensions(&self) -> Option<::sce_forge_runtime::codec::Lawful<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::query_ext_entry::QueryExtEntryForm> + Clone, { usize::MAX }, 1>, QueryExtensionsLaw>> {
+    fn extensions(&self) -> Option<::sce_forge_runtime::codec::Lawful<::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::query_ext_entry::QueryExtEntryForm> + Clone, { usize::MAX }, 1>, QueryExtensionsLaw>> {
         self.extensions.as_option().map(|_l| _l.walk())
     }
     #[inline]
@@ -550,7 +553,7 @@ impl<S: QueryWrite> QueryForm for QueryOwned<S> {
     fn parameters(&self) -> Option<::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, { usize::MAX }>> {
         self.parameters.as_option().map(::sce_forge_runtime::codec::Bounded::as_bytes)
     }
-    fn extensions(&self) -> Option<::sce_forge_runtime::codec::Lawful<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::query_ext_entry::QueryExtEntryForm> + Clone, { usize::MAX }, 1>, QueryExtensionsLaw>> {
+    fn extensions(&self) -> Option<::sce_forge_runtime::codec::Lawful<::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::query_ext_entry::QueryExtEntryForm> + Clone, { usize::MAX }, 1>, QueryExtensionsLaw>> {
         self.extensions.as_option().map(|_l| _l.list_walk())
     }
     #[inline]
@@ -571,7 +574,7 @@ impl<'a> QueryForm for QueryView<'a> {
     fn parameters(&self) -> Option<::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, { usize::MAX }>> {
         self.parameters.as_option().copied()
     }
-    fn extensions(&self) -> Option<::sce_forge_runtime::codec::Lawful<::sce_forge_runtime::codec::BoundedIter<impl Iterator<Item = impl super::query_ext_entry::QueryExtEntryForm> + Clone, { usize::MAX }, 1>, QueryExtensionsLaw>> {
+    fn extensions(&self) -> Option<::sce_forge_runtime::codec::Lawful<::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::query_ext_entry::QueryExtEntryForm> + Clone, { usize::MAX }, 1>, QueryExtensionsLaw>> {
         self.extensions.as_option().map(|_l| _l.walk())
     }
     #[inline]
@@ -621,9 +624,7 @@ impl QueryWire {
             ::sce_forge_runtime::cold::put_vle(w, _d_parameters_len, 64)?;
         }
         if let Some(_v) = src.parameters() {
-            for _s in ::sce_forge_runtime::codec::ByteRun::slices(_v.inner()) {
-                ::sce_forge_runtime::cold::put_slice(w, _s)?;
-            }
+            ::sce_forge_runtime::cold::put_run(w, _v.inner())?;
         }
         if let Some(_v) = src.extensions() {
             for (_i, _e) in _v.into_iter().enumerate() {
@@ -633,13 +634,39 @@ impl QueryWire {
         Ok(())
     }
 
-    /// The bytes [`Self::write_printed`] writes for `src`, counted with
-    /// nothing written.
-    #[doc(hidden)]
-    pub fn count_printed<S: QueryForm + ?Sized>(src: &S) -> usize {
-        let mut _c = ::sce_forge_runtime::codec::CountSink::new();
-        let Ok(()) = Self::write_printed(src, &mut _c);
-        _c.len()
+    /// The bytes [`Self::encode_form`] writes for `src`, found without
+    /// writing them: the sum of the widths of its fields, each codec it
+    /// holds by its own `size_of` (docs/adr/0200).
+    #[allow(unused_variables, unused_assignments)]
+    pub fn size_of<S: QueryForm + ?Sized>(src: &S) -> usize {
+        let mut _n: usize = 0;
+        let _k_extensions: usize = src.extensions().map_or(0, |_l| _l.len());
+        let _p_header_c_0: bool = src.consolidation().is_some();
+        let _p_header_p_0: bool = src.parameters().is_some();
+        let _p_header_z_0: bool = src.extensions().is_some();
+        let _n_d_parameters_len_0: usize = match src.parameters() {
+            Some(_v) => _v.len(),
+            None => 0,
+        };
+        let _f_d_parameters_len: Option<usize> = if src.parameters().is_some() { Some(_n_d_parameters_len_0) } else { None };
+        let _d_parameters_len: u64 = ::sce_forge_runtime::codec::widen_usize(_f_d_parameters_len.unwrap_or(0));
+        let _c_header: u8 = (((((src.header() & !0x20) | (u8::from(_p_header_c_0) << 5)) & !0x40) | (u8::from(_p_header_p_0) << 6)) & !0x80) | (u8::from(_p_header_z_0) << 7);
+        _n += 1;
+        if let Some(_v) = src.consolidation() {
+            _n += ::sce_forge_runtime::codec::vle_width(_v, 64);
+        }
+        if (_c_header & 0x40) != 0 {
+            _n += ::sce_forge_runtime::codec::vle_width(_d_parameters_len, 64);
+        }
+        if let Some(_v) = src.parameters() {
+            _n += _v.len();
+        }
+        if let Some(_v) = src.extensions() {
+            for (_i, _e) in _v.into_iter().enumerate() {
+                _n += super::query_ext_entry::QueryExtEntryWire::size_of_in(&_e, &super::query_ext_entry::QueryExtEntryOverrides::header_z(_i + 1 < _k_extensions));
+            }
+        }
+        _n
     }
 }
 
@@ -648,6 +675,11 @@ impl<S: QueryForm + ?Sized> ::sce_forge_runtime::codec::SourceWrite<S> for Query
 
     fn write<K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> where CodecError: From<K::Error> {
         <S as QueryForm>::write_form(src, w)
+    }
+
+    #[inline]
+    fn size(src: &S) -> Result<usize, Self::Error<::core::convert::Infallible>> {
+        Ok(Self::size_of(src))
     }
 }
 
@@ -707,6 +739,34 @@ pub trait QueryHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, super::query_
         }
         None
     }
+
+    /// The set of rules the `ChainHook` of the type of `entry` judges the entries
+    /// of the chain `site` by (docs/adr/0199, D1); `None` for an entry of a type no
+    /// chain the read reaches holds.
+    #[doc(hidden)]
+    fn table_admission(
+        &self,
+        entry: &'static ::sce_forge_runtime::table::TableKey,
+        site: ::sce_forge_runtime::codec::ChainSite,
+    ) -> Option<&'static ::sce_forge_runtime::codec::AdmissionSet> {
+        if let Some(set) = <Self as super::query_ext_entry::QueryExtEntryHook<'f>>::table_admission(self, entry, site) {
+            return Some(set);
+        }
+        None
+    }
+
+    /// Hand `refused`, the entry of the chain `site` its admission refused, to the
+    /// `ChainHook` of the type of `entry` (docs/adr/0199, D5); false for an entry of
+    /// a type no chain the read reaches holds.
+    #[doc(hidden)]
+    fn table_refused(
+        &mut self,
+        entry: &'static ::sce_forge_runtime::table::TableKey,
+        site: ::sce_forge_runtime::codec::ChainSite,
+        refused: ::sce_forge_runtime::codec::RefusedEntry,
+    ) -> bool {
+        <Self as super::query_ext_entry::QueryExtEntryHook<'f>>::table_refused(self, entry, site, refused)
+    }
 }
 
 impl<'f, H: ?Sized> QueryHook<'f> for H where H: ::sce_forge_runtime::codec::ChainHook<'f, super::query_ext_entry::QueryExtEntryView<'f>> + super::query_ext_entry::QueryExtEntryHook<'f> {}
@@ -730,6 +790,24 @@ impl<'f, H: ?Sized + QueryHook<'f>> ::sce_forge_runtime::table::TableHook<'f> fo
         entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
     ) -> Result<(), ::sce_forge_runtime::codec::EntryRefused> {
         <H as QueryHook<'f>>::show_table_entry(self.0, site, bytes, entry).unwrap_or(Ok(()))
+    }
+
+    fn admission(
+        &self,
+        entry: &'static ::sce_forge_runtime::table::TableKey,
+        site: ::sce_forge_runtime::codec::ChainSite,
+    ) -> &'static ::sce_forge_runtime::codec::AdmissionSet {
+        <H as QueryHook<'f>>::table_admission(self.0, entry, site)
+            .unwrap_or(&::sce_forge_runtime::codec::AdmissionSet::DOCUMENT)
+    }
+
+    fn refused(
+        &mut self,
+        entry: &'static ::sce_forge_runtime::table::TableKey,
+        site: ::sce_forge_runtime::codec::ChainSite,
+        refused: ::sce_forge_runtime::codec::RefusedEntry,
+    ) {
+        <H as QueryHook<'f>>::table_refused(self.0, entry, site, refused);
     }
 }
 
@@ -777,6 +855,11 @@ impl<'a> ::sce_forge_runtime::codec::EntryCarriers for QueryView<'a> {
 // one copies a few words however long its lists may be. `decode` refuses the
 // frames `Query::decode` refuses, with the same error: the entries
 // are decoded once to check them, and a walk afterwards cannot fail.
+/// The site the entries of the chain `extensions` are shown to a hook at
+/// (docs/adr/0130), which a hook that tells its chains apart names rather
+/// than spells (docs/adr/0199, D6).
+pub const QUERY_EXTENSIONS_SITE: ::sce_forge_runtime::codec::ChainSite = ::sce_forge_runtime::codec::ChainSite { codec: "query", field: "extensions" };
+
 #[allow(dead_code)]
 pub struct QueryExtensionsWalk;
 
@@ -801,7 +884,7 @@ impl<'f, H: super::query_ext_entry::QueryExtEntryHook<'f>> ::sce_forge_runtime::
 // The scan of `extensions` reads this rule as a type and not as data: the chain carries a test of an entry's identifier to the next entry, which is no bit range of a carrier
 // (docs/adr/0173).
 impl<'b> ::sce_forge_runtime::codec::ChainScanRule<super::query_ext_entry::QueryExtEntryView<'b>> for QueryExtensionsChain {
-    const SITE: ::sce_forge_runtime::codec::ChainSite = ::sce_forge_runtime::codec::ChainSite { codec: "query", field: "extensions" };
+    const SITE: ::sce_forge_runtime::codec::ChainSite = QUERY_EXTENSIONS_SITE;
 
     fn follows(_e: &super::query_ext_entry::QueryExtEntryView<'b>) -> bool {
         _e.z()
@@ -921,7 +1004,7 @@ impl<'a> QueryView<'a> {
             }
             let _rest = cursor.rest();
             let mut _law = ::sce_forge_runtime::codec::Judging::<QueryExtensionsLaw, _>::new(());
-            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain::<QueryExtensionsWalk, QueryExtensionsChain, _, _, 1>(cursor, _hook, ::sce_forge_runtime::codec::ChainScan { args: [0] }, &mut Noted { law: &mut _law });
+            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain::<QueryExtensionsWalk, QueryExtensionsChain, _, 1>(cursor, _hook, ::sce_forge_runtime::codec::ChainScan { args: [0] }, Some(&mut Noted { law: &mut _law }));
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [0])).ok_or(CodecError::TooManyElements).and_then(|_l| _law.lawful(_l).ok_or(CodecError::PresentIfMismatch)).map(Some));
         } else {
             extensions = None;
@@ -989,13 +1072,14 @@ impl<'a> QueryView<'a> {
         QueryWire::encode_form(self, w)
     }
 
-    /// Heap-backed convenience facade over [`Self::encode`], which refuses no
-    /// value (docs/adr/0065).
-    #[cfg(feature = "alloc")]
-    pub fn encode_to_vec(&self) -> Vec<u8> {
-        let mut _sce_v: Vec<u8> = Vec::new();
-        let Ok(()) = self.encode(&mut VecSink::new(&mut _sce_v));
-        _sce_v
+    sce_forge_runtime::with_alloc! {
+        /// Heap-backed convenience facade over [`Self::encode`], which refuses no
+        /// value (docs/adr/0065).
+        pub fn encode_to_vec(&self) -> Vec<u8> {
+            let mut _sce_v: Vec<u8> = Vec::new();
+            let Ok(()) = self.encode(&mut VecSink::new(&mut _sce_v));
+            _sce_v
+        }
     }
 
     pub fn mid(&self) -> u8 {
@@ -1072,7 +1156,7 @@ impl<'a, D> QueryIn<::sce_forge_runtime::codec::Lent<'a, D>> where D: QueryLentS
             consolidation: self.consolidation,
             parameters_len: self.parameters_len,
             parameters: self.parameters.into_option().map(|_v| _v.store::<S, QueryParametersField>()).transpose()?.into(),
-            extensions: self.extensions.into_option().map(|_v| ::sce_forge_runtime::codec::try_collect_lawful(_v, |_e| _e.try_into_owned_in::<S>())).transpose()?.into(),
+            extensions: ::sce_forge_runtime::codec::try_collect_optional(self.extensions, |_e| _e.try_into_owned_in::<S>())?,
         })
     }
 
@@ -1161,7 +1245,7 @@ impl<'a, D> QueryIn<::sce_forge_runtime::codec::Lent<'a, D>> where D: QueryLentS
             consolidation: self.consolidation,
             parameters_len: self.parameters_len,
             parameters: self.parameters.into_option().map(|_v| ::sce_forge_runtime::codec::Bounded::from_built(<S as ::sce_forge_runtime::codec::OriginBytes<QueryParametersField>>::bytes_from(origin, _v.into_inner().as_slice()))).transpose()?.into(),
-            extensions: self.extensions.into_option().map(|_v| ::sce_forge_runtime::codec::try_collect_lawful(_v, |_e| _e.try_into_owned_in_origin::<S>(origin))).transpose()?.into(),
+            extensions: ::sce_forge_runtime::codec::try_collect_optional(self.extensions, |_e| _e.try_into_owned_in_origin::<S>(origin))?,
         })
     }
 }

@@ -66,13 +66,13 @@
 //! message and one node, the sender, the receiving judge and the rows a reception supervisor is
 //! given: the same values a program would hand those pieces by hand, read from the catalog.
 
-use alloc::format;
-use alloc::string::{String, ToString};
-use alloc::sync::Arc;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use wz_app_schema::catalog_plan::{read_catalog, CatalogJudge, CatalogPlan, ProtectionRefusal};
 use wz_session_core::json5::Json5Value;
+use wz_session_core::sentence;
+use wz_session_core::text_out::{show, PieceOut, Pieces};
 
 use crate::e2e_frame::Values;
 use crate::e2e_profile::{read_json, DocError, Pointer, Profile};
@@ -125,19 +125,25 @@ pub enum HandleError {
     Receiver(NewError),
 }
 
+impl Pieces for HandleError {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        match self {
+            Self::NoSuchMessage => out.put("the catalog has no such message"),
+            Self::NoSuchNode => out.put("the catalog has no such node"),
+            Self::NotPublisher => out.put("the node does not publish the message"),
+            Self::NotSubscriber => out.put("the node does not subscribe to the message"),
+            Self::Unprotected => out.put("the message is not protected"),
+            Self::NotSupervised => out.put("the message's reception is not supervised"),
+            Self::Document(e) => e.put_to(out),
+            Self::Sender(e) => e.put_to(out),
+            Self::Receiver(e) => e.put_to(out),
+        }
+    }
+}
+
 impl core::fmt::Display for HandleError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Self::NoSuchMessage => f.write_str("the catalog has no such message"),
-            Self::NoSuchNode => f.write_str("the catalog has no such node"),
-            Self::NotPublisher => f.write_str("the node does not publish the message"),
-            Self::NotSubscriber => f.write_str("the node does not subscribe to the message"),
-            Self::Unprotected => f.write_str("the message is not protected"),
-            Self::NotSupervised => f.write_str("the message's reception is not supervised"),
-            Self::Document(e) => write!(f, "{e}"),
-            Self::Sender(e) => write!(f, "{e}"),
-            Self::Receiver(e) => write!(f, "{e}"),
-        }
+        show(self, f)
     }
 }
 
@@ -170,26 +176,26 @@ fn keying(message: &Message) -> Keying {
 }
 
 /// The rules of a catalog that depend on what a profile says, which the catalog's reader asks:
-/// each profile read by its reader, and a protected message's sender made for every node that
-/// publishes it and its receiver for every node that subscribes to it.
+/// each profile read by its reader, and a protected message's sender judged as it would be made
+/// for every node that publishes it and its receiver for every node that subscribes to it.
 struct Judge;
 
 /// The header values refused for `node`.
-fn refused_for(node: &Node, error: &dyn core::fmt::Display) -> ProtectionRefusal {
-    ProtectionRefusal::Values(format!("for `{}`: {error}", node.name))
+fn refused_for(node: &Node, error: &dyn Pieces) -> ProtectionRefusal {
+    ProtectionRefusal::Values(sentence!["for `", node.name, "`: ", error])
 }
 
 impl CatalogJudge for Judge {
     fn e2e_profile(&self, tree: &Json5Value) -> Result<(), String> {
         Profile::from_tree(tree)
             .map(|_| ())
-            .map_err(|e| e.to_string())
+            .map_err(|e| sentence![e])
     }
 
     fn segment_profile(&self, tree: &Json5Value) -> Result<(), String> {
         SegmentProfile::from_tree(tree)
             .map(|_| ())
-            .map_err(|e| e.to_string())
+            .map_err(|e| sentence![e])
     }
 
     fn protection(
@@ -202,14 +208,14 @@ impl CatalogJudge for Judge {
         let Some(protection) = &message.protection else {
             return Ok(());
         };
-        // One profile shared by every sender and receiver judged here.
-        let profile = Arc::new(
-            Profile::from_tree(profile).map_err(|e| ProtectionRefusal::Profile(e.to_string()))?,
-        );
+        // Each sender and receiver is judged as its maker would refuse it, and none is made: the
+        // catalog's reader links no header writer, CRC or judge of its own.
+        let profile =
+            Profile::from_tree(profile).map_err(|e| ProtectionRefusal::Profile(sentence![e]))?;
         for &node in &message.publishers {
             let node = &nodes[node];
             let values = values_for(&protection.values, node).map_err(|e| refused_for(node, &e))?;
-            StreamSender::new(Arc::clone(&profile), values, SenderOptions::default())
+            StreamSender::check(&profile, values, &SenderOptions::default())
                 .map_err(|e| refused_for(node, &e))?;
         }
         // A message no node subscribes to is still judged as a receiver would judge it: one with
@@ -222,13 +228,7 @@ impl CatalogJudge for Judge {
         let unsubscribed = message.subscribers.is_empty().then_some(&no_address);
         for node in subscribers.chain(unsubscribed) {
             let values = values_for(&protection.values, node).map_err(|e| refused_for(node, &e))?;
-            match Receiver::new(
-                Arc::clone(&profile),
-                &values,
-                keying(message),
-                None,
-                sender_slots,
-            ) {
+            match Receiver::check(&profile, &values, keying(message), None, sender_slots) {
                 Ok(_) => {}
                 Err(NewError::NoSenderInCell | NewError::BadBoundList) => {
                     return Err(ProtectionRefusal::SendersUnsupported);
@@ -401,7 +401,8 @@ impl Catalog {
 }
 
 fn number(value: impl Into<u64>) -> Json5Value {
-    Json5Value::Number(value.into().to_string())
+    let value: u64 = value.into();
+    Json5Value::Number(sentence![value])
 }
 
 fn text(value: &str) -> Json5Value {
@@ -421,7 +422,7 @@ fn table_documents(
     let mut entries = Vec::with_capacity(rows.len());
     for row in rows {
         let tree = read_json(row.text)
-            .map_err(|e| Refusal::new(invalid, &at.key(row.name), e.to_string()))?;
+            .map_err(|e| Refusal::new(invalid, &at.key(row.name), sentence![e]))?;
         entries.push(member(row.name, tree));
     }
     Ok(Json5Value::Object(entries))
@@ -435,7 +436,7 @@ fn table_nodes(table: &Table, list: &[u16], at: &Pointer<'_>) -> Result<Json5Val
             return Err(Refusal::new(
                 RefusalKind::UnknownNode,
                 &at.index(j),
-                format!("the table has no node {index}"),
+                sentence!["the table has no node ", index],
             ));
         };
         out.push(text(node.name));
@@ -519,14 +520,14 @@ fn table_message(table: &Table, row: &MessageRow, at: &Pointer<'_>) -> Result<Js
             return Err(Refusal::new(
                 RefusalKind::UnknownE2eProfile,
                 &here.key("profile"),
-                format!("the table has no e2e profile {}", protection.profile),
+                sentence!["the table has no e2e profile ", protection.profile],
             ));
         };
         let values = read_json(protection.values).map_err(|e| {
             Refusal::new(
                 RefusalKind::ValuesInvalid,
                 &here.key("values"),
-                e.to_string(),
+                sentence![e],
             )
         })?;
         entries.push(member(
@@ -546,7 +547,7 @@ fn table_message(table: &Table, row: &MessageRow, at: &Pointer<'_>) -> Result<Js
                 return Err(Refusal::new(
                     RefusalKind::UnknownNode,
                     &item.key("node"),
-                    format!("the table has no node {}", sender.node),
+                    sentence!["the table has no node ", sender.node],
                 ));
             };
             senders.push(Json5Value::Object(alloc::vec![
@@ -594,7 +595,7 @@ fn table_message(table: &Table, row: &MessageRow, at: &Pointer<'_>) -> Result<Js
             return Err(Refusal::new(
                 RefusalKind::UnknownSegmentProfile,
                 &at.key("segment_profile"),
-                format!("the table has no segment profile {index}"),
+                sentence!["the table has no segment profile ", index],
             ));
         };
         entries.push(member("segment_profile", text(profile.name)));
@@ -602,24 +603,54 @@ fn table_message(table: &Table, row: &MessageRow, at: &Pointer<'_>) -> Result<Js
     Ok(Json5Value::Object(entries))
 }
 
-/// The bounds of a runtime that states nothing: the messages its `MESSAGE_CATALOG_ENTRIES` lends a
-/// catalog at the build's value, and the rest as [`limits_with_messages`] reads them.
-pub fn build_limits() -> Limits {
-    limits_with_messages(
-        wz_session_core::process_limits::ProcessRows::BUILD.message_catalog_entries,
-    )
+/// What the process's runtime lends the machines a catalog is read for, under the build's values:
+/// the rows of `wz_session_core::process_limits::ProcessRows` of the same limits, as the door
+/// that reads a catalog holds them, from the snapshot or through the extension interface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LentRows {
+    /// The messages one catalog declares (`MESSAGE_CATALOG_ENTRIES`).
+    pub messages: usize,
+    /// The sender slots one receiving judge keeps (`E2E_SENDER_SLOTS`).
+    pub sender_slots: usize,
+    /// The key fields one keyer names (`INSTANCE_KEY_FIELDS`).
+    pub key_fields: usize,
+    /// The instances one keyer tells apart (`INSTANCES_PER_MESSAGE`).
+    pub instances: usize,
+    /// The deepest replay one message states (`CATALOG_REPLAY_DEPTH_MAX`).
+    pub replay_depth: usize,
 }
 
-/// The bounds a catalog is read against: `messages`, the messages the runtime's
-/// `MESSAGE_CATALOG_ENTRIES` lends one catalog under the build's value
-/// (`wz_session_core::process_limits::ProcessRows`), and this build's `REPLAY_DEPTH_MAX`,
-/// `E2E_SENDER_SLOTS`, `INSTANCE_KEY_FIELDS` and `INSTANCES_PER_MESSAGE`.
-pub fn limits_with_messages(messages: usize) -> Limits {
+impl LentRows {
+    /// The rows `rows`, a process's, lend a catalog's machines.
+    pub const fn of(rows: &wz_session_core::process_limits::ProcessRows) -> Self {
+        Self {
+            messages: rows.message_catalog_entries,
+            sender_slots: rows.e2e_sender_slots(),
+            key_fields: rows.instance_key_fields(),
+            instances: rows.instances_per_message(),
+            replay_depth: rows.catalog_replay_depth_max,
+        }
+    }
+}
+
+/// The bounds of a runtime that states nothing: what it lends at the build's values, read as
+/// [`limits_lent`] reads them.
+pub fn build_limits() -> Limits {
+    limits_lent(LentRows::of(
+        &wz_session_core::process_limits::ProcessRows::BUILD,
+    ))
+}
+
+/// The bounds a catalog is read against: what the process's runtime lends (`lent`). A catalog is
+/// read before any session holds its messages, so a message's replay depth is judged against the
+/// process's `CATALOG_REPLAY_DEPTH_MAX`, and the replay cache made on a session judges it again
+/// against that session's `REPLAY_DEPTH_MAX`.
+pub fn limits_lent(lent: LentRows) -> Limits {
     Limits {
-        messages,
-        replay_depth_max: wz_session_core::caps::REPLAY_DEPTH_MAX,
-        sender_slots: wz_session_core::caps::E2E_SENDER_SLOTS,
-        key_fields: wz_session_core::caps::INSTANCE_KEY_FIELDS,
-        instances: wz_session_core::caps::INSTANCES_PER_MESSAGE,
+        messages: lent.messages,
+        replay_depth_max: lent.replay_depth,
+        sender_slots: lent.sender_slots,
+        key_fields: lent.key_fields,
+        instances: lent.instances,
     }
 }

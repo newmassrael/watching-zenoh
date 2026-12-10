@@ -3,11 +3,22 @@
 
 //! `tree-citation`: a `path:LINE` citation of this tree must name a line the tree has.
 //!
-//! The port of `scripts/lib/tree_citation_gate.py`, whose docstring states what a citation is,
-//! what is not graded and the two modes. Docstrings are read from the Python syntax
-//! (`wz_corpus::pyparse`).
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! tree_citation_gate`. It is the port of the script of the same name, whose output it gave byte
+//! for byte; that script is deleted, and the rule is this file's. Docstrings are read from the
+//! Python syntax (`wz_corpus::pyparse`). `scripts/append-round.sh` runs `--prose` on a round's
+//! prose files before the entry is appended.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A `path:LINE` citation of this tree names a line the tree has. A citation is a path whose first
+//! segment is a top-level directory of the tracked files, then `:LINE` or `:FIRST-LAST`; it must
+//! name a tracked file and its last line must be inside it. A path inside a submodule, one whose
+//! first two segments name nothing tracked, and a bare file name are not graded. `--check` reads
+//! the comments of the tracked sources, scripts and hooks, not their code or Markdown; `--prose`
+//! reads the files it is handed, a round's prose before it freezes.
+//!
+//! # Differences from the script
 //!
 //! 1. The tree is the corpus's: tracked files and the untracked ones git does not ignore, where
 //!    the script lists `git ls-files -s`.
@@ -25,7 +36,27 @@ use wz_corpus::ast::{C, K};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, pyparse, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[
+        "the location of the tree",
+        "the prose files the command line names",
+    ],
+};
+
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
 
 static CITE: LazyLock<Re> = LazyLock::new(|| {
     Re::new(
@@ -476,6 +507,9 @@ fn check(corpus: &Corpus) -> Report {
     finish(findings, graded, what, true, Report::default())
 }
 
+/// The prose files a mode names, read from the disk.
+const PROSE: &str = "the prose files the command line names";
+
 fn prose(corpus: &Corpus, cx: &Context, files: &[String]) -> Report {
     let tree = Tree::of_corpus(corpus);
     let mut texts: Vec<(String, String)> = Vec::new();
@@ -486,7 +520,7 @@ fn prose(corpus: &Corpus, cx: &Context, files: &[String]) -> Report {
         } else {
             cx.root().join(path)
         };
-        match std::fs::read(&path) {
+        match cx.tracer().outside(PROSE).read(&path) {
             Ok(bytes) => texts.push((
                 f.clone(),
                 py::universal_newlines(&py::decode_replace(&bytes)),
@@ -520,8 +554,26 @@ fn prose(corpus: &Corpus, cx: &Context, files: &[String]) -> Report {
 }
 
 impl Gate for TreeCitation {
-    fn python(&self) -> &'static str {
-        "scripts/lib/tree_citation_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify tree_citation_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
+    }
+
+    /// A round's prose, which the round files append; any prose file stands for it.
+    #[cfg(test)]
+    fn lane_forms(&self) -> &'static [&'static [&'static str]] {
+        &[&["--prose", "tools/wz-verify/README.md"]]
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -560,8 +612,9 @@ impl Gate for TreeCitation {
             }
             return prose(corpus, cx, &argv[1..]);
         }
-        let mut report =
-            Report::refused("usage: tree_citation_gate.py --check | --prose FILE... | --selftest");
+        let mut report = Report::refused(
+            "usage: wz-verify tree_citation_gate --check | --prose FILE... | --selftest",
+        );
         report.code = 2;
         report
     }
@@ -573,6 +626,12 @@ mod tests {
         check, citations, comment_lines, docstrings, fixture, judge, selftest_cases, CASES,
     };
     use wz_corpus::Corpus;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "tree_citation_gate");
+    }
 
     #[test]
     fn tree_citation_gate_judges_every_selftest_case() {

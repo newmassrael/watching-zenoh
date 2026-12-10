@@ -5,18 +5,26 @@
 //! them, and pin the reader's blind spots (a doc link a macro emits or a `#[doc]` attribute
 //! writes, naming a foreign wz crate) empty.
 //!
-//! The port of `scripts/lib/doclink_dependents.py`, whose docstring states why the link text and
-//! not the dependency graph is the population, and how an unqualified link is resolved through
-//! the file's imports and the re-export chains. Its output is that script's, byte for byte, on a
-//! tree where the two readers agree.
+//! The gate `scripts/lib/changed_crate_packages.py` and Layer C0d of `scripts/run-ci.sh` run, as
+//! `scripts/wz-verify.sh doclink_dependents`. It is the port of the script of the same name, whose
+//! output it gave byte for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A crate set expands to every workspace crate whose docs link into one of them, qualified
+//! (`[wz_x::Foo]`) or unqualified through the file's imports and the re-export chains, as rustdoc
+//! resolves them; the link text, not the dependency graph, is the population that can break. The
+//! reader's blind spots (a doc link a macro emits or a `#[doc]` attribute writes, naming a foreign
+//! wz crate) are pinned empty.
+//!
+//! # Differences from the script
 //!
 //! 1. The files read are the corpus's `crates/**.rs`: the tracked ones and the untracked ones git
 //!    does not ignore, where the Python walks the directory (an ignored file outside a `target`
 //!    directory is read there and not here). They are read in git's order where the Python takes
-//!    the directory walk's; the order matters only when one crate re-exports the same name from
-//!    two crates, where the later file wins in both.
+//!    the sorted directory walk's, which lists a directory's files before its subdirectories; the
+//!    order matters only when one crate re-exports the same name from two crates, where the later
+//!    file wins in both.
 //! 2. The selftest's synthetic workspaces are in-memory corpora, not temporary directories.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -25,7 +33,25 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
+use crate::text::{py_str, py_str_list};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
+
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
 
 static LINK: LazyLock<Re> = LazyLock::new(|| {
     Re::new(
@@ -62,7 +88,7 @@ static ANY_LINK: LazyLock<Re> =
 static DOC_ATTR: LazyLock<Re> = LazyLock::new(|| Re::new(r#"#\[doc\s*=\s*"([^"]*)""#, pyre::NONE));
 
 const USAGE: &str =
-    "doclink_dependents: usage: doclink_dependents.py <crate-name>... | --check-blind-spots | --selftest";
+    "doclink_dependents: usage: wz-verify doclink_dependents <crate-name>... | --check-blind-spots | --selftest";
 
 /// The text of a file as `read_text(errors="ignore")` gives it: undecodable bytes dropped,
 /// newlines universal.
@@ -343,6 +369,46 @@ const INDENTED: &str = "mod t {\n    macro_rules! quiet {\n        () => { \"{\\
 const LOUD: &str =
     "macro_rules! loud {\n    () => {\n        /// see [wz_y_item]\n        fn f() {}\n    };\n}\n";
 
+/// A synthetic workspace: an unqualified link through an import and the crate it re-exports, a
+/// qualified link, and a build's output under `target/`, which is not read.
+const EDGE_SOURCES: [(&str, &str); 5] = [
+    (
+        "crates/wz-a/src/lib.rs",
+        "use wz_b::Thing;\n/// see [`Thing`]\npub fn f() {}\n",
+    ),
+    ("crates/wz-b/src/lib.rs", "pub use wz_c::Thing;\n"),
+    ("crates/wz-c/src/lib.rs", "pub struct Thing;\n"),
+    (
+        "crates/wz-d/src/lib.rs",
+        "/// [`wz_c::Thing`]\npub fn g() {}\n",
+    ),
+    ("crates/wz-e/target/debug/out.rs", "/// [`wz_c::Thing`]\n"),
+];
+
+/// The edges of `EDGE_SOURCES`, written as the script prints a dict of lists, and the wanted ones.
+fn edge_case() -> (String, String) {
+    let render = |graph: Vec<(String, Vec<String>)>| -> String {
+        let items: Vec<String> = graph
+            .into_iter()
+            .map(|(target, sources)| format!("{}: {}", py_str(&target), py_str_list(&sources)))
+            .collect();
+        format!("{{{}}}", items.join(", "))
+    };
+    let corpus = Corpus::in_memory(EDGE_SOURCES);
+    let got = edges(&read_files(&corpus, "crates"))
+        .into_iter()
+        .map(|(target, sources)| (target, sources.into_iter().collect()))
+        .collect();
+    let want = vec![
+        ("wz-b".to_string(), vec!["wz-a".to_string()]),
+        (
+            "wz-c".to_string(),
+            vec!["wz-a".to_string(), "wz-d".to_string()],
+        ),
+    ];
+    (render(got), render(want))
+}
+
 /// The selftest's first failure, or None when every case holds.
 fn selftest_failure() -> Option<String> {
     let found = macro_bodies(INDENTED);
@@ -368,6 +434,10 @@ fn selftest_failure() -> Option<String> {
     {
         return Some("a column-0 macro lost its own body".to_string());
     }
+    let (got, want) = edge_case();
+    if got != want {
+        return Some(format!("edges {got}, wanted {want}"));
+    }
     for (what, sources, want) in blind_spot_cases() {
         let got = blind_spot_rc(&sources);
         if got != want {
@@ -384,8 +454,30 @@ pub struct DoclinkDependents;
 pub const GATE: &dyn Gate = &DoclinkDependents;
 
 impl Gate for DoclinkDependents {
-    fn python(&self) -> &'static str {
-        "scripts/lib/doclink_dependents.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify doclink_dependents")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
+    }
+
+    /// The crates whose doc-link dependents the doc lanes name.
+    #[cfg(test)]
+    fn lane_forms(&self) -> &'static [&'static [&'static str]] {
+        &[
+            &["wz-session-core"],
+            &["wz-session-core-test-support"],
+            &["wz-ap-demo"],
+        ]
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -457,8 +549,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "doclink_dependents");
+    }
+
+    #[test]
     fn doclink_dependents_selftest_holds() {
         assert_eq!(selftest_failure(), None);
+    }
+
+    #[test]
+    fn doclink_dependents_reads_a_synthetic_workspace_but_not_its_build_output() {
+        let (got, want) = edge_case();
+        assert_eq!(got, want);
+        assert_eq!(want, "{'wz-b': ['wz-a'], 'wz-c': ['wz-a', 'wz-d']}");
     }
 
     #[test]

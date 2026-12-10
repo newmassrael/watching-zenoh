@@ -4,10 +4,21 @@
 //! `atomic_ledger`: the atomic store's ledger as one mapping, the main file and the sealed segments
 //! it lists, read and refused as mnemosyne's `AtomicStore::load` reads and refuses it.
 //!
-//! The port of `scripts/lib/atomic_ledger.py`. [`changelog_entries`] is the library the gates that
-//! read a ledger entry import; `--check` prints the ledger's size.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh atomic_ledger --check`,
+//! and the library the ports that read a ledger entry import ([`changelog_entries`]). It is the
+//! port of the script of the same name, whose output it gave byte for byte; the script now keeps
+//! only `store_files` and `changelog_entries`, the reader of the ledger the modules that import it
+//! share, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! The ledger is the main file's unsealed entries and every segment it lists under `ledger_layout`,
+//! read as `AtomicStore::load` reads them: a segment that is missing, whose bytes are not the ones
+//! the main file pins, written at another schema, or holding an entry the main file or an earlier
+//! segment holds is refused. From schema 49 an absent publishable field is filled from its audit
+//! twin. `--check` prints the ledger's size.
+//!
+//! # Differences from the script
 //!
 //! 1. A main file or a segment that is not JSON is refused with one line naming it, where the
 //!    script raises `JSONDecodeError` out of `changelog_entries`; `--check` then prints it as a
@@ -25,7 +36,15 @@ use std::path::Path;
 use wz_corpus::py::{dumps, json_loads, normpath, py_str, sha256_hex, Dump, J};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Docstring, Gate, Origin, Reads, Report};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &["docs/.atomic"],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 /// The store's main file.
 pub const STORE: &str = "docs/.atomic/workspace.atomic.json";
@@ -51,7 +70,7 @@ const TWINS: [(&str, &str, bool); 5] = [
     ),
 ];
 
-const DOC: &str = r#"The atomic store's ledger as one mapping, read without `mnemosyne-cli`.
+const DOC: Docstring = r#"The atomic store's ledger as one mapping, read without `mnemosyne-cli`.
 
 R4403 (no register item) -- the store's ledger is sealed into segment files
 (mnemosyne Round 1344, schema v49): the main file `docs/.atomic/workspace.atomic.json`
@@ -380,8 +399,16 @@ pub struct AtomicLedger;
 pub const GATE: &dyn Gate = &AtomicLedger;
 
 impl Gate for AtomicLedger {
-    fn python(&self) -> &'static str {
-        "scripts/lib/atomic_ledger.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/atomic_ledger.py")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -416,6 +443,12 @@ impl Gate for AtomicLedger {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "atomic_ledger");
+    }
 
     #[test]
     fn atomic_ledger_selftest_holds_every_case() {

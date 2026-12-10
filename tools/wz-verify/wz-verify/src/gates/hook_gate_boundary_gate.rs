@@ -4,10 +4,38 @@
 //! `hook-gate-boundary`: every gate section of `.githooks/pre-push` owns its own refusals,
 //! names itself in their messages and declares the surface its verdict reads.
 //!
-//! The port of `scripts/lib/hook_gate_boundary_gate.py`, whose docstring states the three arms
-//! and the surface vocabulary. Its output is that script's, byte for byte.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! hook_gate_boundary_gate`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! Every gate section of `.githooks/pre-push` owns its own refusals, names itself in their messages
+//! and declares the surface its verdict reads. Sections are cut at the hook's own `# ─── ` headers,
+//! and a section is a gate when its header opens `gate <N>`: each gate section must hold at least
+//! one `exit 1`, each refusal must name the gate it belongs to, and each must carry a `# grades:`
+//! line from the surface vocabulary that agrees with what its code reads.
+//!
+//! The vocabulary is three surfaces, derived from what each gate's verdict reads. A commit hook's
+//! four values could not cover the previous-run gate (deleted on 2026-12-05), which read the
+//! previous hosted run and no file at all.
+//!
+//! - `pushed-range`: the verdict reads the commits being pushed. Gate 0 hands
+//!   `"$nda_base..$local_sha"` to a scan that runs `git diff -U0` and `git log --format=%B` on it;
+//!   gate 0c walks `push_shas` into `git log`; gate 1 hands `"${sha}:"` to the schema gate, which
+//!   resolves it with `git show`.
+//! - `worktree`: the verdict runs a command that can only read the checkout: cargo, run-ci.sh, a
+//!   `scripts/` program, mnemosyne-cli.
+//! - `not-a-file`: the verdict reads no file surface. Gate 0p reads the clone's own git config
+//!   (`wz.land-integrator`) and the ref a push names.
+//!
+//! The surface is where the verdict's input comes from, not where the population came from: a gate
+//! that picks its crates out of a pushed range and then runs `cargo test` on the files on disk is
+//! `worktree`. Each class is falsified against the section's code: `pushed-range` with no
+//! range-content read, `worktree` with no checkout-running command, and `not-a-file` with either,
+//! are refused. An undeclared gate is red.
+//!
+//! # Differences from the script
 //!
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,8 +45,16 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::text::{py_str, py_str_list};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[".githooks/pre-push"],
+    env: &[],
+    outside: &[],
+};
 
 const HOOK: &str = ".githooks/pre-push";
 
@@ -624,8 +660,16 @@ const CLI: Cli = Cli::new(&[
 pub const GATE: &dyn Gate = &HookGateBoundary;
 
 impl Gate for HookGateBoundary {
-    fn python(&self) -> &'static str {
-        "scripts/lib/hook_gate_boundary_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify hook_gate_boundary_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -709,6 +753,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "hook_gate_boundary_gate");
+    }
+
+    #[test]
     fn hook_gate_boundary_gate_every_selftest_case_holds() {
         assert_eq!(selftest_failures(), Vec::<Vec<String>>::new());
         assert_eq!(cases().len(), 27);
@@ -746,7 +796,7 @@ mod tests {
         assert_eq!(report.code, 2);
         assert_eq!(
             report.stderr,
-            "usage: hook_gate_boundary_gate.py [-h] [--check] [--selftest]\nhook_gate_boundary_gate.py: error: pass exactly one of --check / --selftest\n"
+            "usage: wz-verify hook_gate_boundary_gate [-h] [--check] [--selftest]\nwz-verify hook_gate_boundary_gate: error: pass exactly one of --check / --selftest\n"
         );
     }
 }

@@ -6,10 +6,11 @@
 //! their keys lie in. Its
 //! size is its `size_of` and its layout its fields' offsets; the open takes it zeroed, the state of
 //! the session's image (`crate::image::take_with_arena`), every table of it empty
-//! (`ZeroEmpty`), and `StateRegion::place` opens its key arena and hands it to the application's
-//! tables; each set lends its tables their rows where the region keeps them as it is bound or
-//! built (`RegistryRegion::bind`, the face sets' build), so nothing is planned, lent or walked for
-//! the state at the open.
+//! (`ZeroEmpty`), and `StateRegion::place` opens its key arena, lends the application's half its
+//! rows, the bytes after the image's head its half's own description sizes, by the
+//! writes that description folds to, and hands its tables the key arena
+//! (`RegistryRegion::open`); a face's set lends its tables their rows where the region keeps them
+//! as it is built (the face sets' build), so nothing is planned for the state at the open.
 //!
 //! A region is reached through a pointer to it, never by a reference to the whole: the tables'
 //! rows and the key arena lie in it beside the tables, reached through the tables, and a unique
@@ -21,6 +22,7 @@
 
 use core::ops::{Deref, DerefMut};
 use core::ptr::{addr_of_mut, NonNull};
+use wz_capi_port::EngineCallbacks;
 
 use wz_session_core::bounded::ZeroEmpty;
 use wz_session_core::caps;
@@ -84,28 +86,35 @@ unsafe impl<T: Sync> Sync for RegionField<T> {}
 /// of each face, `Rec`, lies in the place of the face's row, so the region's size is the one its
 /// engine's record gives it. The key arena is the last field, so a region dropped in place lets
 /// go of its keys after the registry, whose handle drops it first.
-pub struct StateRegion<Rec: 'static> {
-    registry: RegistryRegion<Rec>,
-    /// The values the state owns and its tasks reach by handles: its round and its planes,
-    /// written by the open (`StatePlaces`), none of them laid out over rows here.
-    places: StatePlaces<Rec>,
+pub struct StateRegion<Rec: 'static, Abi: EngineCallbacks> {
+    registry: RegistryRegion<Rec, Abi>,
+    /// The values the state owns and its tasks reach by handles: its planes and its declaration
+    /// watches, written by the open (`StatePlaces`), none of them laid out over rows here.
+    places: StatePlaces<Rec, Abi>,
     keys: KeyArena<{ caps::KEY_ARENA_BYTES }>,
 }
 
 // SAFETY: the registry's region, the places and the key arena are `ZeroEmpty`.
-unsafe impl<Rec: 'static> ZeroEmpty for StateRegion<Rec> {}
+unsafe impl<Rec: 'static, Abi: EngineCallbacks> ZeroEmpty for StateRegion<Rec, Abi> {}
 
-impl<Rec: 'static> StateRegion<Rec> {
+impl<Rec: 'static, Abi: EngineCallbacks> StateRegion<Rec, Abi> {
     /// Open the key arena of the zeroed region at `region`, its keys at most `limits` long and
     /// together at most the bytes `limits` state (a lowered `KEY_ARENA_BYTES` holds the arena as an
     /// arena it lends from is held), hand it to the registry's application's tables and hand it
-    /// back. Every table is empty at its zero bytes, each bound one of nothing until the registry is
-    /// bound (`RegistryRegion::bind`), which lends the tables their rows.
+    /// back. Every table is empty at its zero bytes; the application's half is lent its rows here,
+    /// `rows`, the bytes the session's image lays out after its head for them
+    /// (`crate::image::take_with_arena`), as `RegistryRegion::open` asks them, and held to the
+    /// session's limits as it is bound (`RegistryRegion::bind`).
     ///
     /// # Safety
     /// `region` points at a `StateRegion` of all zero bytes, aligned, that nothing else reaches,
-    /// and which neither moves nor is given back while a table or a key of it lives.
-    pub(crate) unsafe fn place(region: NonNull<Self>, limits: &SessionLimits) -> KeySpace {
+    /// and which neither moves nor is given back while a table or a key of it lives; `rows` are
+    /// what `RegistryRegion::open` asks of them, standing as long.
+    pub(crate) unsafe fn place(
+        region: NonNull<Self>,
+        limits: &SessionLimits,
+        rows: NonNull<u8>,
+    ) -> KeySpace {
         let at = region.as_ptr();
         // SAFETY: the key arena field, projected from the region's pointer, aligned and of zero
         // bytes, before any key exists; no reference to it is made, so the space keeps the block's
@@ -117,9 +126,10 @@ impl<Rec: 'static> StateRegion<Rec> {
                 limits.max_keyexpr_bytes_held(),
             )
         };
-        // SAFETY: the registry of the caller's region, zeroed, which nothing else reaches; the key
-        // arena stays in the region for as long as the tables do.
-        unsafe { RegistryRegion::keep_keys_in(Self::registry_at(region), keys) };
+        // SAFETY: the registry of the caller's region, zeroed, which nothing else reaches and which
+        // neither moves nor is given back while its half stands; the key arena stays in the region
+        // for as long as the tables do; the rows are the caller's, as `open` asks them.
+        unsafe { RegistryRegion::open(Self::registry_at(region), keys, rows) };
         keys
     }
 
@@ -127,7 +137,7 @@ impl<Rec: 'static> StateRegion<Rec> {
     ///
     /// # Safety
     /// `region` points at a `StateRegion`.
-    pub(crate) unsafe fn registry_at(region: NonNull<Self>) -> NonNull<RegistryRegion<Rec>> {
+    pub(crate) unsafe fn registry_at(region: NonNull<Self>) -> NonNull<RegistryRegion<Rec, Abi>> {
         // SAFETY: the caller's contract: a field of a region that lies at a pointer that is not
         // null is not null either.
         unsafe { NonNull::new_unchecked(addr_of_mut!((*region.as_ptr()).registry)) }
@@ -137,7 +147,7 @@ impl<Rec: 'static> StateRegion<Rec> {
     ///
     /// # Safety
     /// `region` points at a `StateRegion`.
-    pub(crate) unsafe fn places_at(region: NonNull<Self>) -> NonNull<StatePlaces<Rec>> {
+    pub(crate) unsafe fn places_at(region: NonNull<Self>) -> NonNull<StatePlaces<Rec, Abi>> {
         // SAFETY: the caller's contract: a field of a region that lies at a pointer that is not
         // null is not null either.
         unsafe { NonNull::new_unchecked(addr_of_mut!((*region.as_ptr()).places)) }

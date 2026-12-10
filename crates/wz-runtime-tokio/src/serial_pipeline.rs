@@ -727,18 +727,17 @@ pub fn clear_serial_buffers(stream: &SerialStream) -> io::Result<()> {
 ///
 /// Pins yield NO name: there is no device file, and the host tty backend
 /// refuses that target anyway.
-pub(crate) fn serial_interface_names(endpoint: &SerialEndpoint) -> Vec<String> {
-    match &endpoint.target {
-        SerialTarget::Device(path) => {
-            let name = path.rsplit('/').next().unwrap_or(path);
-            if name.is_empty() {
-                Vec::new()
-            } else {
-                vec![name.to_string()]
-            }
-        }
-        SerialTarget::Pins { .. } => Vec::new(),
-    }
+pub(crate) fn serial_interface_names(
+    endpoint: &SerialEndpoint,
+) -> Option<wz_session_core::link::InterfaceNames> {
+    let path = match &endpoint.target {
+        SerialTarget::Device(path) => Some(path.as_str()),
+        SerialTarget::Pins { .. } => None,
+    };
+    wz_session_core::link::LinkSubject::serial_device_names(
+        wz_session_core::link::InterfaceBounds::BUILD,
+        path,
+    )
 }
 
 /// Dial a serial endpoint as the link Initiator: open the tty and drive

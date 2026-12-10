@@ -3,7 +3,7 @@
 
 //! R311y271 — FOREIGN-INTEROP ADMINSPACE PLUGINS: a real zenoh-pico `z_get` CLI
 //! reads wz's `@/<zid>/peer/plugins/**` admin leg and decodes the compiled-subsystem
-//! record wz serves there — the `storage_manager` entry, `path: "__static__"`.
+//! record wz serves there — the `storage_manager` entry, `path: "__static_lib__"`.
 //!
 //! ## What is claimed, and why it is PARTIAL
 //!
@@ -14,9 +14,10 @@
 //!
 //! - **B — witnessed.** pico decodes
 //!   `@/<zid>/peer/plugins/storage_manager` carrying the real registry record
-//!   (`name`/`id`/`version`/`state: "Loaded"`/`path: "__static__"` — the
-//!   superset marker for wz's compiled-subsystem registry, which is NOT a dlopen
-//!   PluginsManager; the §5.22 plugin family stays reserved).
+//!   (`name`/`id`/`version`/`state: "Loaded"`/`path: "__static_lib__"` — the
+//!   path upstream's plugins manager reports of a statically linked plugin; wz's
+//!   compiled-subsystem registry is NOT a dlopen PluginsManager, and the §5.22 plugin
+//!   family stays reserved).
 //! - **C + the local_data field — NOT witnessed, for a faithful reason.** Both
 //!   report *started* plugins (wz mirrors zenoh's `plugins_status`, which replies
 //!   each STARTED plugin's `path()`). This binary compiles `storage-backend` in,
@@ -170,9 +171,9 @@ fn wz_peer_admin_plugins_decoded_by_pico_z_get() {
         "the plugins record identifies the compiled storage_manager subsystem and its state\n  got: {line}"
     );
     assert!(
-        line.contains(r#""path":"__static__""#),
-        "the plugins record carries wz's __static__ marker — the superset signal that this \
-         registry is the compiled-subsystem set, NOT a dlopen PluginsManager (§5.22 stays \
-         reserved)\n  got: {line}"
+        line.contains(r#""path":"__static_lib__""#),
+        "the plugins record carries the path upstream reports of a statically linked plugin, \
+         __static_lib__: this registry is the compiled-subsystem set, NOT a dlopen \
+         PluginsManager (§5.22 stays reserved)\n  got: {line}"
     );
 }

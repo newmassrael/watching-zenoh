@@ -1,0 +1,241 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The registry of the session's transports its admin space's metrics leg is written from
+//! (`Session::stats_registry`), kept over the simulated network (`tests::sim`): a link that comes
+//! up opens a transport, counted under the `stats/filters` keys the config gives each link, a
+//! lost link keeps what it counted until a read past the collection delay retires it, and a
+//! session whose config keeps no registry reads none.
+
+use wz_capi_port::{PeerLists, WireKey};
+use wz_session_core::locality::Locality;
+use wz_session_core::publish_options::PublishOptions;
+use wz_session_core::stats_registry::{
+    MetricsQuery, StatsKeyFilters, StatsRegistry, GARBAGE_COLLECTION_DELAY_MS,
+};
+use wz_session_core::WhatAmI;
+
+use super::sim::{Sim, SimEngine};
+use super::CatchAll;
+use crate::{CoopConfig, SessionStats};
+
+/// The seed every test here runs on: the session's and the stand-in's entropy.
+const SEED: u64 = 0x5eed_57a7;
+
+/// The key the session's links count payloads under.
+const FILTER: &str = "demo/**";
+
+/// What the session counts: its links under [`FILTER`], and the registry kept.
+fn counted() -> Option<SessionStats> {
+    Some(SessionStats {
+        filters: StatsKeyFilters::new(vec![String::from(FILTER)]).expect("one filter"),
+        registry: true,
+    })
+}
+
+/// The document `registry` writes, the closed transports among it, named as an admin space
+/// names its node.
+fn document(registry: &StatsRegistry) -> String {
+    let mut doc = String::new();
+    registry
+        .clone()
+        .reported_as("a1b2", WhatAmI::Client, "v1")
+        .encode_metrics(
+            &mut doc,
+            MetricsQuery {
+                disconnected: true,
+                ..MetricsQuery::default()
+            },
+        );
+    doc
+}
+
+/// The count of each series of the payloads sent under `key`.
+fn sent_under(doc: &str, key: &str) -> Vec<String> {
+    let label = format!("key=\"{key}\"");
+    doc.lines()
+        .filter(|line| {
+            line.starts_with("zenoh_tx_network_message_payload_per_key_bytes_count{")
+                && line.contains(&label)
+        })
+        .filter_map(|line| line.rsplit(' ').next().map(String::from))
+        .collect()
+}
+
+/// The transports the document counts as open.
+fn opened(doc: &str) -> String {
+    doc.lines()
+        .find_map(|line| {
+            line.strip_prefix(r#"zenoh_transports_opened{local_id="a1b2",local_whatami="client"} "#)
+        })
+        .map(String::from)
+        .unwrap_or_else(|| panic!("no transports gauge:\n{doc}"))
+}
+
+fn put(engine: &SimEngine, key: &str) {
+    engine
+        .publish_on_wire_all(
+            key,
+            &WireKey::literal(),
+            b"counted",
+            &PublishOptions::put().with_locality(Locality::Remote),
+        )
+        .expect("a put the link carries");
+}
+
+/// A session whose config keeps the registry counts its link as one open transport, and a put on
+/// a key under its filter once under that filter, a put off it not at all; once the link's lease
+/// runs out the transport is closed with what it counted, and a read past the collection delay
+/// retires it, the read that crosses the delay still holding it. The CONTROL is the count before
+/// any put, which is none. Turned red by a link that opens no transport, a filter the link is not
+/// given, a loss that drops the transport's counts at once, or a read that retires before it
+/// copies.
+#[test]
+fn a_links_transport_is_counted_under_its_filters_kept_lost_and_retired() {
+    let sim = Sim::new(SEED);
+    let router = sim.stand_in(CatchAll::Held);
+    let engine = sim.open(CoopConfig {
+        lease_ms: 600,
+        redial_ms: Some(50),
+        open_timeout_ms: 300,
+        stats: counted(),
+        ..sim.config()
+    });
+    sim.steps_until(&engine, 10, "the link's transport to open", || {
+        engine
+            .stats_registry()
+            .is_some_and(|registry| opened(&document(&registry)) == "1")
+    });
+    let before = document(&engine.stats_registry().expect("the registry is kept"));
+    assert!(
+        sent_under(&before, FILTER).iter().all(|count| count == "0"),
+        "CONTROL: nothing sent yet:\n{before}"
+    );
+
+    put(&engine, "demo/b");
+    put(&engine, "other/c");
+    sim.steps_until(&engine, 10, "the stand-in to receive both puts", || {
+        router.seen(|s| {
+            ["demo/b", "other/c"]
+                .iter()
+                .all(|key| s.samples.iter().any(|(k, _)| k == key))
+        })
+    });
+    let up = document(&engine.stats_registry().expect("the registry is kept"));
+    let counts = sent_under(&up, FILTER);
+    assert!(
+        !counts.is_empty() && counts.iter().all(|count| count == "1"),
+        "one put under the filter: {counts:?}\n{up}"
+    );
+    assert_eq!(opened(&up), "1", "{up}");
+
+    router.freeze();
+    sim.steps_with_time(&engine, 10, "the lease to run out", || {
+        engine.peer_identities().is_empty()
+    });
+    let lost = engine
+        .stats_registry()
+        .expect("the session outlives its link");
+    let lost_doc = document(&lost);
+    assert_eq!(opened(&lost_doc), "0", "{lost_doc}");
+    assert_eq!(
+        sent_under(&lost_doc, FILTER),
+        counts,
+        "the closed transport keeps what it counted:\n{lost_doc}"
+    );
+    assert!(lost_doc.contains(r#"disconnected="true""#), "{lost_doc}");
+
+    sim.advance_ms(GARBAGE_COLLECTION_DELAY_MS + 1);
+    let crossing = engine.stats_registry().expect("the registry is kept");
+    assert_eq!(
+        crossing, lost,
+        "the read that crosses the delay still holds it"
+    );
+    let after = engine.stats_registry().expect("the registry is kept");
+    assert_ne!(after, crossing, "the read after the delay retired it");
+    assert!(
+        !document(&after).contains(r#"disconnected="true""#),
+        "{}",
+        document(&after)
+    );
+}
+
+/// A session whose config keeps no registry reads none, whatever its links count. The CONTROL is
+/// the same session's link, which is up and carried the put. Turned red by a registry kept for a
+/// session no admin space reads.
+#[test]
+fn a_session_that_keeps_no_registry_reads_none() {
+    let sim = Sim::new(SEED);
+    let router = sim.stand_in(CatchAll::Held);
+    let engine = sim.open(CoopConfig {
+        stats: Some(SessionStats {
+            registry: false,
+            ..counted().expect("counted")
+        }),
+        ..sim.config()
+    });
+    put(&engine, "demo/b");
+    sim.steps_until(&engine, 10, "the stand-in to receive the put", || {
+        router.seen(|s| s.samples.iter().any(|(k, _)| k == "demo/b"))
+    });
+    assert!(
+        !engine.peer_identities().is_empty(),
+        "CONTROL: the link is up"
+    );
+    assert!(engine.stats_registry().is_none());
+}
+
+/// The open links of each protocol the document counts.
+#[cfg(all(wz_face_joins, feature = "connectivity"))]
+fn links_opened(doc: &str, protocol: &str) -> String {
+    let label = format!("protocol=\"{protocol}\"");
+    doc.lines()
+        .filter(|line| line.starts_with("zenoh_links_opened{") && line.contains(&label))
+        .find_map(|line| line.rsplit(' ').next().map(String::from))
+        .unwrap_or_else(|| panic!("no {protocol} links gauge:\n{doc}"))
+}
+
+/// A second link that joins a face, where both ends hold more than one link to a peer, is a link
+/// of the face's one transport in the registry, as upstream adds a link to the transport it joins
+/// (`io/zenoh-transport/src/unicast/manager.rs` @ `async fn init_existing_transport_unicast(`):
+/// one transport, two links. The CONTROL is the read before the second dial, one transport of one
+/// link. Turned red by a joined link that opens a transport of its own (two transports) or that the
+/// face's transport does not hold (one link).
+#[cfg(all(wz_face_joins, feature = "connectivity"))]
+#[test]
+fn a_link_that_joins_a_face_is_a_link_of_its_transport() {
+    use super::multilink_offer::holding;
+    use super::transport_mode::{dialler, listener};
+
+    let sim = Sim::new(SEED);
+    let (listener, endpoint) = listener(
+        &sim,
+        CoopConfig {
+            stats: counted(),
+            ..holding(2)
+        },
+    );
+    let client = dialler(&sim, &listener, &endpoint, holding(2));
+    sim.turns_until("the client to hold the listener's face", || {
+        client.faces_up() == 1
+    });
+    let one = document(&listener.stats_registry().expect("the registry is kept"));
+    assert_eq!(
+        (opened(&one), links_opened(&one, "tcp")),
+        (String::from("1"), String::from("1")),
+        "CONTROL: one link\n{one}"
+    );
+
+    client
+        .attach_face(&endpoint)
+        .expect("the second dial reaches the port");
+    sim.turns_until("the second link to join at both ends", || {
+        listener.joined_links() == 1 && client.joined_links() == 1
+    });
+    let two = document(&listener.stats_registry().expect("the registry is kept"));
+    assert_eq!(
+        (opened(&two), links_opened(&two, "tcp")),
+        (String::from("1"), String::from("2")),
+        "{two}"
+    );
+}

@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The gate is its port, run as scripts/wz-verify.sh artifact_root by every
+# caller of the gate. This file stays for the 22 modules that import it, until
+# they are ported.
 """R4401 (no register item) -- where a product of this checkout is.
 
 This is the Python reading of the one rule.

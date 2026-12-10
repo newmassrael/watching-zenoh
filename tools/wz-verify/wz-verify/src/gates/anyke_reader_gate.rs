@@ -5,11 +5,21 @@
 //! file declares, each naming the implementation it mirrors, and in no other line of wz's own
 //! code.
 //!
-//! The port of `scripts/lib/anyke_reader_gate.py`, whose docstring says why there are two
-//! readers (zenoh's and pico's rules differ on `_anyke=true`), why both now live in
-//! `wz-session-core`'s `selector_params.rs`, and what a third copy cost.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! anyke_reader_gate`. It is the port of the script of the same name, whose output it gave byte for
+//! byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! Every reader of the `_anyke` selector flag is one this tree meant to have. Two readings are
+//! owned on purpose, because the implementations they mirror differ: zenoh's, which splits on `;`
+//! and takes the key before the first `=`, and pico's byte scan, which needs the flag to stand
+//! alone between separators. Both live in `wz-session-core`'s `selector_params.rs`, each named in
+//! `OWNERS`. The population is every tracked `crates/**/*.rs` line holding an `_anyke` literal in
+//! code, outside test modules and comments; a literal outside the owners is a finding, and an owner
+//! that no longer holds its reader is a stale baseline and a finding too.
+//!
+//! # Differences from the script
 //!
 //! 1. The population is the corpus's `.rs` files under `crates/` in git's order, which is
 //!    `git ls-files`'s; the corpus also holds an untracked file git does not ignore, which
@@ -24,8 +34,25 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::text::py_str;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
+
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
 
 /// The files allowed to hold an `_anyke` reader, and the implementation each reading in it
 /// mirrors. A file here must carry the literal and must name each reference, so why it is
@@ -304,8 +331,20 @@ pub struct AnykeReaderGate;
 pub const GATE: &dyn Gate = &AnykeReaderGate;
 
 impl Gate for AnykeReaderGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/anyke_reader_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify anyke_reader_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -349,6 +388,12 @@ impl Gate for AnykeReaderGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "anyke_reader_gate");
+    }
 
     /// The owner file, holding zenoh's reading and pico's.
     const OWNER: &str = "// zenoh's rules\nfn f(p: &str) -> bool { p == \"_anyke\" }\n\

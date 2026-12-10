@@ -22,7 +22,7 @@ use crate::CoopConfig;
 
 /// A region of an engine that keeps no record of a face beside the face's row: what a test of the
 /// reservation alone opens, whose shape no engine's record changes.
-type Region = StateRegion<()>;
+type Region = StateRegion<(), wz_capi_port::PortCallbacks>;
 
 /// The allocator, counting its reservations and what it is given back, and keeping the bytes it
 /// was last asked for.
@@ -102,12 +102,17 @@ fn a_state_opens_in_its_image_with_its_arena_given_back_once() {
     let region = region_of(&config);
     let plan = plan_of(&region, &config).expect("the region admits its own");
     let bytes = plan.reserved_bytes().expect("within the address space");
-    let (Taken { state, engine }, tail) =
-        crate::image::take_with_arena::<Region, ()>(bytes, &OPENED).expect("the host has it");
+    let (Taken { state, engine }, rows, tail) = crate::image::take_with_arena::<Region, ()>(
+        crate::engine::app_row_bytes::<wz_capi_port::PortCallbacks>(),
+        bytes,
+        &OPENED,
+    )
+    .expect("the host has it");
     let arena = SessionArena::over(tail);
-    // SAFETY: the state is a zeroed `StateRegion` this test alone reaches; no key or table of the
-    // region outlives the block.
-    let _keys = unsafe { Region::place(state.as_ptr(), region.limits()) };
+    // SAFETY: the state is a zeroed `StateRegion` this test alone reaches, its half's rows the
+    // image's after its head; no key or table of the region outlives the block, which the arena
+    // holds until it is dropped below.
+    let _keys = unsafe { Region::place(state.as_ptr(), region.limits(), rows) };
     assert_eq!(
         OPENED.counts(),
         (1, 0),
@@ -178,26 +183,27 @@ fn a_state_refused_by_its_region_or_its_memory_reserves_nothing() {
     let bytes = plan.reserved_bytes().expect("within the address space");
     let head =
         Arena::span(core::mem::size_of::<ImageHead<Region, ()>>()).expect("an image in the space");
+    let rows = crate::engine::app_row_bytes::<wz_capi_port::PortCallbacks>();
     assert_eq!(
-        crate::image::take_with_arena::<Region, ()>(bytes, &NoMemory).err(),
+        crate::image::take_with_arena::<Region, ()>(rows, bytes, &NoMemory).err(),
         Some(ArenaRefused::NoMemory {
-            bytes: head + bytes,
+            bytes: head + Arena::span(rows).expect("rows in the space") + bytes,
         })
     );
 }
 
 /// An open of a session whose shape the build fixes reserves one block, and its size is the span of
-/// its image (the region and the engine's place) and the arena the open's plan lays out after it:
-/// neither asks anything apart, and the arena holds nothing the image does. Turned red by an open
-/// that reserves the region, the engine or a table apart from the block, or a block sized by
-/// anything but the two.
+/// its image (the region and the engine's place), the span of its application half's rows after
+/// it, which the build sizes, and the arena the open's plan lays out after them: none asks anything
+/// apart, and the arena holds nothing the image does. Turned red by an open that reserves the
+/// region, the engine, the rows or a table apart from the block, by a plan that counts the rows
+/// again, or a block sized by anything but the three.
 #[test]
 #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
 fn an_open_reserves_one_block_of_its_region_and_its_plan() {
     use super::{host_links, CatchAll, Engine, Router, LOOPBACK};
     use crate::arena::{HeldPlaces, OpenRegion, OpenStorage, PlanFrom};
-    use wz_runtime_posix::stream::PosixTcpDial;
-    use wz_runtime_posix::{PosixClock, PosixEntropy};
+    use wz_runtime_posix::host;
     use wz_session_core::bounded::ARENA_ALIGN;
 
     static BLOCK: Counted = Counted::new();
@@ -207,9 +213,9 @@ fn an_open_reserves_one_block_of_its_region_and_its_plan() {
             .expect("the engine's places lay out"),
     ));
     let engine = Engine::open_made_in(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
-        PosixClock,
-        PosixEntropy,
+        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+        host::Clock,
+        host::Entropy,
         || super::config(&router),
         wz_session_core::policy::SessionPolicy::defaults(),
         crate::OpenKeyIds::none(),
@@ -225,19 +231,20 @@ fn an_open_reserves_one_block_of_its_region_and_its_plan() {
         "one block for the image and its arena"
     );
     let head = Arena::span(Engine::IMAGE_BYTES).expect("an image in the space");
+    let rows = Arena::span(crate::engine::app_row_bytes::<wz_capi_port::PortCallbacks>())
+        .expect("rows in the space");
+    assert!(rows > 0, "CONTROL: the half lays rows out");
     assert_eq!(
         BLOCK.last.load(Ordering::SeqCst),
-        head + engine.arena_bytes().max(ARENA_ALIGN),
-        "the block is the image's span and the plan's arena"
+        head + rows + engine.arena_bytes().max(ARENA_ALIGN),
+        "the block is the image's span, its half's rows and the plan's arena"
     );
 }
 
-/// What the state owns and its tasks reach by handles that count nothing (its round, the planes of
-/// its gets, its queryables and its faces' watchers, the places it lends its Router and its registry
-/// in for a step) lies
-/// in its region (`crate::engine::StatePlaces`), so the arena an open lays out holds no place of
-/// them. Turned red by a plan that still reserves one, which the open would leave unused, or by a
-/// region too small to hold the round.
+/// What the state owns and its tasks reach by handles that count nothing (the planes of its gets,
+/// its queryables and its faces' watchers, the places it lends its Router and its registry in for a
+/// step) lies in its region (`crate::engine::StatePlaces`), so the arena an open lays out holds no
+/// place of them. Turned red by a plan that still reserves one, which the open would leave unused.
 #[test]
 fn the_states_own_values_lie_in_its_region_and_not_in_its_arena() {
     let plan = crate::arena::ArenaPlan::of(
@@ -246,7 +253,6 @@ fn the_states_own_values_lie_in_its_region_and_not_in_its_arena() {
     )
     .expect("the client's limits lay an arena out");
     for part in [
-        "delivery round",
         "registry lend",
         "router lend",
         "query plane",

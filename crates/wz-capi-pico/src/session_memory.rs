@@ -16,14 +16,17 @@
 //! - each link's transmit storage, each batch at most the batch the session advertises
 //!   (`PICO_UNICAST_BATCH_BYTES`), as no batch the two sides of a link agree on is larger: on the
 //!   tokio engine as many batches as the queue sizes the snapshot states, one size for each
-//!   priority (`PICO_TX_QUEUE_SIZE`); on the cooperative engine the slots its arena lends the
-//!   links, which a frame is encoded into and sent from with no queue behind: a pool the links
-//!   share in a build that listens (`TX_POOL_SLOTS`), a slot each (`LINK_TX_SLOTS`) otherwise;
+//!   priority (`PICO_TX_QUEUE_SIZE`); on the cooperative engine each link's transmit ring, which
+//!   its arena lends it and its frames are encoded into and written from with no queue behind, of
+//!   `LINK_TX_SLOTS` batches, each slot the batch or the room of the widest handshake message where
+//!   that is wider (`wz_capi_coop::arena::LINK_HANDSHAKE_BYTES`), as the handshake is sent before
+//!   any batch is negotiated;
 //! - the links' receive buffers: on the tokio engine each link's read storage the open states
 //!   (upstream's default, one buffer of the widest batch, `RX_BUFFER_SIZE`); on the cooperative
 //!   engine buffers of the advertised batch, which no batch the two sides of a link agree on
-//!   outgrows, as zenoh-pico reads into a buffer of its `BATCH_UNICAST_SIZE`: a pool the links
-//!   share in a build that listens (`RX_POOL_BUFFERS`), a buffer each otherwise;
+//!   outgrows, as zenoh-pico reads into a buffer of its `BATCH_UNICAST_SIZE`, or of the handshake's
+//!   room where that is wider: a pool the links share in a build that listens
+//!   (`RX_POOL_BUFFERS`), a buffer each otherwise;
 //! - the links' reassembly, each buffer a message of at most `PICO_FRAG_MAX_BYTES`: on the tokio
 //!   engine one for each of the two reliabilities a link rejoins apart, as upstream keeps one
 //!   buffer for each; on the cooperative engine the session's one pool, which its faces share,
@@ -40,7 +43,13 @@
 //!   enforced;
 //! - one reception supervisor: the rows of the program's storage it may use, as many as the
 //!   runtime's `E2E_SUPERVISED_STREAMS` lends it. The storage is the program's, so this is the
-//!   bound of what is used of it.
+//!   bound of what is used of it;
+//! - one receiving judge's sender slots, as many as the runtime's `E2E_SENDER_SLOTS` lends it, in a
+//!   build with `e2e-sender-demux`, each slot its judge;
+//! - one instance keyer: its key fields, as many as the runtime's `INSTANCE_KEY_FIELDS` lends it,
+//!   each the keyer's own row, whose listed values are beside it and not counted, so the row is not
+//!   enforced; and its instances, as many as the runtime's `INSTANCES_PER_MESSAGE` lends it, each the
+//!   length of the instance's last value, which is kept in the program's storage.
 //!
 //! A session that only dials holds one link. A listening session on the tokio engine accepts links
 //! to no bound, and a session on a group rejoins the messages of every member, so their link rows
@@ -150,40 +159,13 @@ impl Default for MemoryBasis {
 }
 
 impl MemoryBasis {
-    /// The basis of a session opened under `limits` that holds `links` links at most
-    /// (`links_of`), one of them its dial's where it `dials`, advertises `batch` and opens each
-    /// link with `tx_queue` and `rx`. On the tokio engine each link holds every priority's queue
-    /// of batches, a receive buffer of `rx`'s size and a reassembly for each of the two
-    /// reliabilities it rejoins apart.
-    #[cfg(feature = "engine-tokio")]
-    pub(crate) fn of(
-        limits: &SessionLimits,
-        links: Option<usize>,
-        _dials: bool,
-        batch: u16,
-        tx_queue: &TxQueueConf,
-        rx: &LinkRxConf,
-    ) -> Self {
-        let per_link = |items: usize| links.and_then(|links| links.checked_mul(items));
-        Self {
-            limits: *limits,
-            transmit: per_link(tx_queue.sizes.iter().sum()),
-            batch_bytes: usize::from(batch),
-            receive: per_link(1),
-            rx_bytes: rx.buffer_size,
-            reassembly: per_link(2),
-            message_bytes: limits.pico_frag_max_bytes().most(),
-        }
-    }
-
     /// The basis of a session as [`Self::of`] states it on the cooperative engine, whose open
     /// reserves its links' buffers in its arena: the receive buffers and the slots its plan lends
     /// them, each of the advertised batch, which no batch the two sides of a link agree on is
-    /// larger than, and the reassembly buffers of the session's one pool
+    /// larger than, or of the handshake's room where that is wider, and the reassembly buffers of the session's one pool
     /// (`wz_capi_coop::arena::link_buffers`, the plan's own reckoning), whatever its faces. The
     /// engine queues no batch and reads no stream into a buffer of `rx`'s size, and the pool is the
     /// same whether the session dials, so none of these is read.
-    #[cfg(not(feature = "engine-tokio"))]
     pub(crate) fn of(
         limits: &SessionLimits,
         links: Option<usize>,
@@ -213,28 +195,14 @@ const ABI_ROWS: usize = 4;
 /// The rows of the machines the process holds apart from any session, one for each this build has.
 const PROCESS_ROWS: usize = cfg!(feature = "supervision") as usize
     + cfg!(feature = "message-catalog") as usize
-    + cfg!(feature = "e2e-supervision") as usize;
+    + cfg!(feature = "e2e-supervision") as usize
+    + cfg!(feature = "e2e-sender-demux") as usize
+    + 2 * cfg!(feature = "instance-key") as usize;
 
 const _: () = assert!(
     wz_session_core::session_memory::SESSION_TABLE_ROWS + ABI_ROWS + PROCESS_ROWS
         <= wz_session_core::session_memory::MEMORY_ROWS
 );
-
-/// How many links a session whose open listens on `listen` (none for one that only dials) holds
-/// at most: one for a dial, and on the tokio engine no bound for a listener, which accepts every
-/// link that completes its handshake whatever its limits state.
-#[cfg(feature = "engine-tokio")]
-pub(crate) fn links_of(
-    listen: Option<&str>,
-    _dials: bool,
-    _dialled_besides: usize,
-    _limits: &SessionLimits,
-) -> Option<usize> {
-    match listen {
-        None => Some(1),
-        Some(_) => None,
-    }
-}
 
 /// How many links a session whose open listens on `listen` (none for one that only dials) holds
 /// at most on the cooperative engine under `limits`: one for a dial, and one for each of the
@@ -245,7 +213,6 @@ pub(crate) fn links_of(
 /// to a session that lists an endpoint to dial (its `dials`), so a listener holds its
 /// `MAX_FACES` either way; none for a group, which rejoins the messages of every member, nor for
 /// a value over the build's, which the open refuses.
-#[cfg(not(feature = "engine-tokio"))]
 pub(crate) fn links_of(
     listen: Option<&str>,
     dials: bool,
@@ -268,37 +235,14 @@ pub(crate) fn links_of(
     .checked_add(usize::from(dials))
 }
 
-/// What sizes the transmit row's count: the queue sizes the snapshot states on the tokio engine,
-/// whose links queue their batches; on the cooperative engine, whose links queue none, the slots
-/// its arena lends: the pool the links share in a build that listens, a slot for each link
-/// (`LINK_TX_SLOTS`) in one that only dials.
-#[cfg(feature = "engine-tokio")]
-const LINK_TX_BASIS: &core::ffi::CStr = c"PICO_TX_QUEUE_SIZE";
-#[cfg(not(feature = "engine-tokio"))]
-const LINK_TX_BASIS: &core::ffi::CStr = if wz_capi_coop::arena::LINKS_SHARE_POOLS {
-    c"TX_POOL_SLOTS"
-} else {
-    c"LINK_TX_SLOTS"
-};
+const LINK_TX_BASIS: &core::ffi::CStr = c"LINK_TX_SLOTS";
 
-/// What sizes the receive row: the read storage the tokio engine's open states for each link; on
-/// the cooperative engine the pool of buffers of the advertised batch the links share in a build
-/// that listens, a buffer of that batch for each link in one that only dials.
-#[cfg(feature = "engine-tokio")]
-const LINK_RX_BASIS: &core::ffi::CStr = c"RX_BUFFER_SIZE";
-#[cfg(not(feature = "engine-tokio"))]
 const LINK_RX_BASIS: &core::ffi::CStr = if wz_capi_coop::arena::LINKS_SHARE_POOLS {
     c"RX_POOL_BUFFERS"
 } else {
     c"PICO_UNICAST_BATCH_BYTES"
 };
 
-/// What sizes the reassembly row: on the tokio engine the bound on a rejoined message, two
-/// buffers of it for each link; on the cooperative engine the session's one pool of chains its
-/// faces share, whatever the faces.
-#[cfg(feature = "engine-tokio")]
-const LINK_REASSEMBLY_BASIS: &core::ffi::CStr = c"PICO_FRAG_MAX_BYTES";
-#[cfg(not(feature = "engine-tokio"))]
 const LINK_REASSEMBLY_BASIS: &core::ffi::CStr = c"REASSEMBLY_CHAINS";
 
 impl MemoryBasis {
@@ -385,6 +329,39 @@ fn push_process_rows(memory: &mut SessionMemory, process: &ProcessRows) {
             basis: c"E2E_SUPERVISED_STREAMS",
             count: Some(process.e2e_supervised_streams),
             entry_bytes: core::mem::size_of::<wz_session_core::stream_supervisor::StreamSlot>(),
+            enforced: true,
+        },
+    );
+    #[cfg(feature = "e2e-sender-demux")]
+    put(
+        memory,
+        MemoryRow {
+            part: c"e2e receiver sender slots",
+            basis: c"E2E_SENDER_SLOTS",
+            count: Some(process.e2e_sender_slots()),
+            entry_bytes: wz_app_frame::e2e_receiver::SLOT_BYTES,
+            enforced: true,
+        },
+    );
+    #[cfg(feature = "instance-key")]
+    put(
+        memory,
+        MemoryRow {
+            part: c"instance keyer fields",
+            basis: c"INSTANCE_KEY_FIELDS",
+            count: Some(process.instance_key_fields()),
+            entry_bytes: wz_app_frame::instance_key::KEY_FIELD_BYTES,
+            enforced: false,
+        },
+    );
+    #[cfg(feature = "instance-key")]
+    put(
+        memory,
+        MemoryRow {
+            part: c"instance keyer instances",
+            basis: c"INSTANCES_PER_MESSAGE",
+            count: Some(process.instances_per_message()),
+            entry_bytes: wz_app_frame::instance_key::INSTANCE_BYTES,
             enforced: true,
         },
     );
@@ -609,12 +586,6 @@ mod tests {
     fn a_dial_holds_one_link_and_a_listener_its_engines_bound() {
         let limits = SessionLimits::defaults();
         assert_eq!(links_of(None, true, 0, &limits), Some(1));
-        #[cfg(feature = "engine-tokio")]
-        assert_eq!(
-            links_of(Some("tcp/127.0.0.1:7447"), false, 0, &limits),
-            None
-        );
-        #[cfg(not(feature = "engine-tokio"))]
         {
             assert_eq!(
                 links_of(Some("tcp/127.0.0.1:7447"), false, 0, &limits),
@@ -644,7 +615,7 @@ mod tests {
                 assert_eq!(links_of(None, true, 2, &lowered), Some(3));
             }
         }
-        #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+        #[cfg(feature = "peer")]
         assert_eq!(
             links_of(Some("udp/224.0.0.224:7446#iface=lo"), false, 0, &limits),
             None
@@ -670,14 +641,22 @@ mod tests {
     }
 
     /// The rows of the process's machines follow the rows its runtime lends them: a runtime that
-    /// lends fewer catalog entries and stream rows reports fewer bytes for them, and the
-    /// supervisor's storage, which the build's value sizes, stays as it was.
+    /// lends fewer catalog entries, stream rows, sender slots, key fields and instances reports
+    /// fewer bytes for them, and the supervisor's storage, which the build's value sizes, stays as
+    /// it was.
     #[test]
     fn the_process_rows_follow_what_the_runtime_lends() {
         let lowered = ProcessRows {
             supervision_checkpoints: 1,
             message_catalog_entries: 1,
             e2e_supervised_streams: 1,
+            #[cfg(feature = "e2e-sender-demux")]
+            e2e_sender_slots: 1,
+            #[cfg(feature = "instance-key")]
+            instance_key_fields: 1,
+            #[cfg(feature = "instance-key")]
+            instances_per_message: 1,
+            ..ProcessRows::BUILD
         };
         let basis = MemoryBasis::default();
         let (build, low) = (
@@ -715,6 +694,44 @@ mod tests {
                 Some((Some(ProcessRows::BUILD.e2e_supervised_streams), entry))
             );
             assert_eq!(row(&low, c"stream supervisor rows"), Some((Some(1), entry)));
+        }
+        #[cfg(feature = "e2e-sender-demux")]
+        {
+            let entry = wz_app_frame::e2e_receiver::SLOT_BYTES;
+            assert_eq!(
+                row(&build, c"e2e receiver sender slots"),
+                Some((Some(ProcessRows::BUILD.e2e_sender_slots()), entry))
+            );
+            assert_eq!(
+                row(&low, c"e2e receiver sender slots"),
+                Some((Some(1), entry))
+            );
+        }
+        #[cfg(feature = "instance-key")]
+        {
+            use wz_app_frame::instance_key::{INSTANCE_BYTES, KEY_FIELD_BYTES};
+            assert_eq!(
+                row(&build, c"instance keyer fields"),
+                Some((
+                    Some(ProcessRows::BUILD.instance_key_fields()),
+                    KEY_FIELD_BYTES
+                ))
+            );
+            assert_eq!(
+                row(&low, c"instance keyer fields"),
+                Some((Some(1), KEY_FIELD_BYTES))
+            );
+            assert_eq!(
+                row(&build, c"instance keyer instances"),
+                Some((
+                    Some(ProcessRows::BUILD.instances_per_message()),
+                    INSTANCE_BYTES
+                ))
+            );
+            assert_eq!(
+                row(&low, c"instance keyer instances"),
+                Some((Some(1), INSTANCE_BYTES))
+            );
         }
         assert_eq!(
             low.rows().len(),
@@ -786,19 +803,6 @@ mod tests {
             (transmit.basis, receive.basis, reassembly.basis),
             (LINK_TX_BASIS, LINK_RX_BASIS, LINK_REASSEMBLY_BASIS)
         );
-        #[cfg(feature = "engine-tokio")]
-        {
-            let queued: usize = queue.sizes.iter().sum();
-            assert_eq!(transmit.count, Some(links * queued));
-            assert_eq!(
-                (receive.count, receive.entry_bytes),
-                (Some(links), rx.buffer_size)
-            );
-            if reassembly.count.is_some() {
-                assert_eq!(reassembly.count, Some(links * 2));
-            }
-        }
-        #[cfg(not(feature = "engine-tokio"))]
         {
             let buffers = wz_capi_coop::arena::link_buffers(links, batch, &limits)
                 .expect("the build's batch and pools");

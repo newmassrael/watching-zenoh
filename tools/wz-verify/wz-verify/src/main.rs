@@ -6,6 +6,7 @@
 //!     wz-verify [--root DIR] <gate> [ARGS...]
 //!     wz-verify [--root DIR] run <gate>...
 //!     wz-verify [--root DIR] parity <gate> [-- ARGS...] | --all
+//!     wz-verify [--root DIR] trace <gate> [ARGS...]
 //!     wz-verify list
 //!
 //! `<gate>` is the Python module's name (`policy_read_gate`). It takes the script's own
@@ -13,7 +14,10 @@
 //! the two outputs is the parity check. `run` holds several gates to the tree in one process,
 //! each with the arguments `scripts/run-ci.sh` gives it, which reads, lexes and parses each file
 //! once for all of them. `parity` runs a gate and its script on the same arguments and compares
-//! the bytes (`parity.rs`). `list` names every gate and the script it ports. The tree is the git
+//! the bytes (`parity.rs`). Every run of a gate is held to what its port declares it reads
+//! (`gate::held_main`). `trace` runs a gate and prints what the run read, one read a line, and
+//! exits with the gate's exit code. `list` names every gate and the script it ports, and what a
+//! run of it reads where its port declares that (`gate::Reads`). The tree is the git
 //! top level of the current directory unless `--root` names one, which may be any directory: one
 //! that is no checkout's top level, such as an unpacked archive of a commit, is read from the disk
 //! (`Context::corpus`).
@@ -29,11 +33,13 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
-use gate::{Context, Gate, Report};
+use gate::{held_main, traced_main, Context, Gate, Origin, Report};
+use wz_corpus::Read;
 
 const USAGE: &str = "usage: wz-verify [--root DIR] <gate> [ARGS...]
        wz-verify [--root DIR] run <gate>...
        wz-verify [--root DIR] parity <gate> [-- ARGS...] | --all
+       wz-verify [--root DIR] trace <gate> [ARGS...]
        wz-verify list
 a gate is named by its Python module; `wz-verify list` names them all";
 
@@ -59,7 +65,7 @@ fn cli(args: Vec<String>) -> u8 {
         }
     }
     let Some(command) = args.next() else {
-        return usage_error("wz-verify", "name a gate, run, parity or list");
+        return usage_error("wz-verify", "name a gate, run, parity, trace or list");
     };
     if command == "-h" || command == "--help" {
         println!("{USAGE}");
@@ -80,8 +86,11 @@ fn cli(args: Vec<String>) -> u8 {
     if command == "parity" {
         return parity::command(&cx, gates::ALL, &rest);
     }
+    if command == "trace" {
+        return trace(&cx, &rest);
+    }
     match gate(&command) {
-        Some(gate) => emit(gate.main(&cx, &rest)),
+        Some(gate) => emit(held_main(gate, &cx, &rest)),
         None => usage_error("wz-verify", &format!("no gate is called {command}")),
     }
 }
@@ -91,14 +100,42 @@ fn gate(name: &str) -> Option<&'static dyn Gate> {
     gates::ALL.iter().copied().find(|gate| gate.name() == name)
 }
 
-/// Every gate and the script it ports, one per line.
+/// Every gate and the script it ports, or `retired` where it replaced the script, one per line,
+/// with `reads=` and what a run of it reads of the tree where its port declares that: `graph`
+/// for the cargo graph, then the paths, or `nothing`; then `env=` and the variables it reads, and `outside=` and what it reads outside
+/// the tree, each `;`-separated, where it reads any.
 fn list(args: &[String]) -> u8 {
     if let Some(extra) = args.first() {
         return usage_error("wz-verify list", &format!("takes no argument: {extra}"));
     }
     let mut out = String::new();
     for gate in gates::ALL {
-        out.push_str(&format!("{} {}\n", gate.name(), gate.python()));
+        let origin = match gate.origin() {
+            Origin::Script(script) => script,
+            Origin::Retired(_) => "retired",
+        };
+        out.push_str(&format!("{} {origin}", gate.name()));
+        if let Some(reads) = gate.reads() {
+            let items: Vec<&str> = reads
+                .graph
+                .then_some("graph")
+                .into_iter()
+                .chain(reads.paths.iter().copied())
+                .collect();
+            let items = if items.is_empty() {
+                "nothing".to_string()
+            } else {
+                items.join(",")
+            };
+            out.push_str(&format!(" reads={items}"));
+            if !reads.env.is_empty() {
+                out.push_str(&format!(" env={}", reads.env.join(";")));
+            }
+            if !reads.outside.is_empty() {
+                out.push_str(&format!(" outside={}", reads.outside.join(";")));
+            }
+        }
+        out.push('\n');
     }
     let _ = std::io::stdout().lock().write_all(out.as_bytes());
     0
@@ -119,8 +156,35 @@ fn run(cx: &Context, names: &[String]) -> u8 {
     }
     gates
         .into_iter()
-        .map(|gate| emit(gate.main(cx, &default_args(gate))))
+        .map(|gate| emit(held_main(gate, cx, &default_args(gate))))
         .fold(0, u8::max)
+}
+
+/// One gate over its arguments, printing what the run read in place of what the gate printed:
+/// `path`, `listing`, `graph`, `env` or `outside`, a space and what was read. The gate's exit
+/// code, which is not held to its declaration, so what a run reads can be read before it is
+/// declared.
+fn trace(cx: &Context, args: &[String]) -> u8 {
+    let Some((name, argv)) = args.split_first() else {
+        return usage_error("wz-verify trace", "name the gate to trace");
+    };
+    let Some(gate) = gate(name) else {
+        return usage_error("wz-verify trace", &format!("no gate is called {name}"));
+    };
+    let (report, reads) = traced_main(gate, cx, argv);
+    let mut out = String::new();
+    for read in &reads {
+        let (kind, what) = match read {
+            Read::Path(path) => ("path", path),
+            Read::Listing(dir) => ("listing", dir),
+            Read::Graph(dir) => ("graph", dir),
+            Read::Env(name) => ("env", name),
+            Read::Outside(what) => ("outside", what),
+        };
+        out.push_str(&format!("{kind} {what}\n"));
+    }
+    let _ = std::io::stdout().lock().write_all(out.as_bytes());
+    report.code
 }
 
 /// The arguments `run` gives a gate.
@@ -145,6 +209,10 @@ fn usage_error(prog: &str, message: &str) -> u8 {
 }
 
 /// The git top level of the current directory.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "where the tree is is asked before any run, and every run records it as its location"
+)]
 fn toplevel() -> Result<PathBuf, String> {
     let out = Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
@@ -166,7 +234,7 @@ mod tests {
     #[test]
     fn every_gate_is_found_by_its_python_module_once() {
         for g in ALL {
-            assert_eq!(gate(g.name()).unwrap().python(), g.python());
+            assert_eq!(gate(g.name()).unwrap().origin(), g.origin());
         }
         assert!(gate("policy_read_gate").is_some());
         assert!(gate("policy-read").is_none());
@@ -181,8 +249,8 @@ mod tests {
         assert_eq!(none.code, 2);
         assert_eq!(
             none.stderr,
-            "usage: policy_read_gate.py [-h] [--check] [--selftest]\n\
-             policy_read_gate.py: error: state --check or --selftest\n"
+            "usage: wz-verify policy_read_gate [-h] [--check] [--selftest]\n\
+             wz-verify policy_read_gate: error: state --check or --selftest\n"
         );
         assert_eq!(policy.main(&cx, &["--list".to_string()]).code, 2);
         let bogus = policy.main(&cx, &["--bogus".to_string(), "x".to_string()]);
@@ -202,6 +270,11 @@ mod tests {
         run.extend(["run".to_string(), "nothing".to_string()]);
         assert_eq!(cli(run), 2);
         assert_eq!(cli(vec!["run".into()]), 2);
+        let mut trace = root();
+        trace.push("trace".into());
+        assert_eq!(cli(trace.clone()), 2);
+        trace.push("nothing".into());
+        assert_eq!(cli(trace), 2);
         assert_eq!(cli(vec!["list".into(), "x".into()]), 2);
         assert_eq!(cli(vec![]), 2);
     }

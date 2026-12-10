@@ -2,118 +2,555 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The one wait of a send that may not be dropped for its links' room. Every form of such a send
-//! calls it: a put's faces each sent apart (`CoopEngine::legs_unheld`), a plan written after the
-//! session's lock (`CoopEngine::write_plan`), the dial role's one face
-//! (`CoopEngine::on_dial_unheld`), and faces sent under the session's lock, as their one send
-//! place or in the one-lock form (`CoopEngine::fan_out_unheld`). Each tries once, and what
+//! calls it: a put's faces each sent apart (`Session::legs_unheld`), a plan written after the
+//! session's lock (`Session::write_plan`), the dial role's one face
+//! (`Session::on_dial_unheld`), and faces sent under the session's lock, as their one send
+//! place or in the one-lock form (`Session::fan_out_unheld`). Each tries once, and what
 //! differs between them is only what it lets go of before it waits, which its pass holds and lets
 //! go of itself.
 
 use super::*;
+use wz_capi_port::EngineCallbacks;
+use wz_session_core::tx_deadline::PushDeadline;
 
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> {
+/// The bit every name `Session::chain_sender` gives is marked by, which no plan's leg's name
+/// carries.
+const NAMED_SENDER: u64 = 1 << 63;
+
+/// The one name of every send of a session its program drives (`Session::program_sender`):
+/// past the names the count gives under `NAMED_SENDER` and every plan leg's.
+const PROGRAM_SENDER: u64 = u64::MAX;
+
+/// How the passes of a send that waits for its links' room ended (`Session::passes_until_room`):
+/// with the last pass's outcome as it is, or with it handed to the answer of a sender that waits
+/// for no room and found none.
+#[derive(Clone, Copy)]
+enum PassesEnded {
+    Done,
+    ToReader,
+}
+
+/// How long a send waits for its links' room with nothing held (`Session::until_room`): its
+/// message's own deadline (`PushDeadline`). A message that may not be dropped waits its
+/// `wait_before_close`, within the lease (`blocking_wait_us`), and under
+/// `tx-no-progress-deadline` no longer than its window with nothing of it leaving: the window is
+/// whole again after any pass in which something of the message left on any face, a fragment of
+/// a chain a face's link keeps for it or the leg of a face whose link took it, never a face whose
+/// link is down, and the whole wait never is. A droppable one waits its `wait_before_drop`, extended for each fragment that left of such
+/// a chain (`PushDeadline::fragments_out`), as upstream's queue extends a droppable message's
+/// deadline for each fragment it pushed
+/// (`io/zenoh-transport/src/common/pipeline.rs` @ `// adopt deadline for the next fragment`):
+/// upstream drops a droppable message only once that deadline passes, never at a link's first
+/// want of room. The wait is spent once over the faces it is made for, so the face whose chain
+/// went furthest names the extension.
+pub(super) struct SendWait {
+    droppable: bool,
+    /// The most fragments that left of a chain a face's link keeps for the send.
+    sent: core::cell::Cell<usize>,
+    /// Whether something of the message left on a face since the wait last read it.
+    left: core::cell::Cell<bool>,
+}
+
+impl SendWait {
+    /// The wait of a message that may be dropped when `droppable`.
+    pub(super) const fn of(droppable: bool) -> Self {
+        Self {
+            droppable,
+            sent: core::cell::Cell::new(0),
+            left: core::cell::Cell::new(false),
+        }
+    }
+
+    /// Whether the message may be dropped.
+    pub(super) const fn droppable(&self) -> bool {
+        self.droppable
+    }
+
+    /// A face's link had no room for the send and keeps a chain of it of which `after`
+    /// fragments left (`SessionLinkActions::kept_chain_sent`), where it kept `before` of it
+    /// ahead of the send, `None` where it keeps none: fragments of the message left on that face
+    /// where the chain is longer than it was.
+    pub(super) fn kept(&self, before: Option<usize>, after: Option<usize>) {
+        if let Some(sent) = after {
+            self.sent.set(self.sent.get().max(sent));
+        }
+        if after > before {
+            self.left.set(true);
+        }
+    }
+
+    /// What a face's link made of a send of the message (`LegFate`), the link keeping `before`
+    /// fragments of the send's chain ahead of the send and `after` once it was made, read only of
+    /// a link that had no room: a link that took the leg is something of the message leaving, one
+    /// with no room is where the chain went on or did not, and one that took nothing, being down
+    /// or refusing the send, gives the window nothing back.
+    pub(super) fn answered(
+        &self,
+        fate: LegFate,
+        before: Option<usize>,
+        after: impl FnOnce() -> Option<usize>,
+    ) {
+        match fate {
+            LegFate::Took => self.left.set(true),
+            LegFate::NoRoom => self.kept(before, after()),
+            LegFate::TookNothing => {}
+        }
+    }
+
+    /// Whether something of the message left since the last reading, which this one ends.
+    fn take_left(&self) -> bool {
+        self.left.replace(false)
+    }
+
+    /// The message's deadline under the session's queue `conf` and lease `lease_ms`, before any
+    /// of its wait is spent or any fragment of it left: a blocking message's whole wait bounded by
+    /// the lease, its no-progress window as `conf` names it.
+    fn deadline(&self, conf: &TxQueueConf, lease_ms: u64) -> PushDeadline {
+        if self.droppable {
+            PushDeadline::new(true, conf)
+        } else {
+            let within_lease = TxQueueConf {
+                wait_before_close_us: blocking_wait_us(conf.wait_before_close_us, lease_ms),
+                ..*conf
+            };
+            PushDeadline::new(false, &within_lease)
+        }
+    }
+}
+
+/// How a put's passes go where the session is let go of between them (`Session::fan_out_unheld`):
+/// the wait they spend, and, where the first was made before the take that goes on with it
+/// (`Session::send_prepared`), what it came to and the faces it found no room on, which the
+/// take's passes go on from (`Session::until_room_after`); `None` where the take makes it.
+#[cfg(not(any(wz_face_places, wz_dial_alone)))]
+pub(super) struct Passes<'w> {
+    pub(super) wait: &'w SendWait,
+    pub(super) first: Option<(Result<usize, FanoutError>, DroppedOn)>,
+}
+
+/// A send's deadline as its wait for room spends it (`Session::until_room`): spent by the
+/// session's clock up to `at_us`, extended by the fragments of the furthest chain kept for the
+/// send up to `counted` of them, and its window whole again after a pass in which something of
+/// the message left.
+struct Spending {
+    deadline: PushDeadline,
+    at_us: u64,
+    counted: usize,
+}
+
+impl Spending {
+    /// The message's deadline (`SendWait::deadline`) at `now_us`, nothing of it spent.
+    const fn new(deadline: PushDeadline, now_us: u64) -> Self {
+        Self {
+            deadline,
+            at_us: now_us,
+            counted: 0,
+        }
+    }
+
+    /// Spend the session's clock from the last reading to `now_us`.
+    fn spend_to(&mut self, now_us: u64) {
+        self.deadline.spend(now_us.saturating_sub(self.at_us));
+        self.at_us = now_us;
+    }
+
+    /// A pass of the send that found no room on some face ended at `now_us`: the clock to it is
+    /// spent, the fragments of the furthest chain kept for the send past those counted move the
+    /// deadline (`PushDeadline::fragments_out`), and where something of the message left in the
+    /// pass the window is whole again (`PushDeadline::progressed`).
+    fn after_pass(&mut self, now_us: u64, wait: &SendWait) {
+        self.spend_to(now_us);
+        let sent = wait.sent.get();
+        self.deadline
+            .fragments_out(sent.saturating_sub(self.counted));
+        self.counted = self.counted.max(sent);
+        if wait.take_left() {
+            self.deadline.progressed();
+        }
+    }
+
+    /// How long the send may still wait for room.
+    fn left_us(&self) -> u64 {
+        self.deadline.left_us()
+    }
+}
+
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    Session<L, C, Abi>
+{
     /// Send by `pass` until its links had room or its wait is spent: each pass asks every link
     /// for room once, with no wait (`RoomAsk::Tries`), and puts the place of each face that had
-    /// none in the set it is handed, numbered at `mark`; it is handed too the set the pass before
-    /// it found (`None` on the first). A pass that found room on every face ends the send. One
+    /// none in the set it is handed, numbered at `mark`; it is handed too what the passes before
+    /// it found ([`Again`], `None` on the first). A pass that found room on every face ends the send. One
     /// that did not waits with nothing of the session or of any face held, on the session's clock,
     /// as a wait under a face's place or the session's lock would hold up the read that steps
     /// the link, which takes them to answer its peer, and two peers so held would wait on each
-    /// other. The wait is the one a message that may not be dropped makes (`blocking_wait_us`),
-    /// counted from the first pass that found no room; once it is spent the last pass asks again
-    /// with the wait spent (`RoomAsk::Spent`), whose want of room is the message's expiry, which
-    /// the session's `tx-expiry-keeps-session` policy settles. What the last pass came to.
+    /// other. The wait is the message's own deadline (`wait`), counted from the first pass that
+    /// found no room and moved after each pass by what of the message left in it, which extends a
+    /// droppable one's and gives a blocking one's no-progress window back (`Spending`);
+    /// once it is spent the last pass asks again with the wait spent (`RoomAsk::Spent`),
+    /// whose want of room is a blocking message's expiry, which the session's
+    /// `tx-expiry-keeps-session` policy settles, and a droppable message's drop, its chain cut
+    /// there. What the last pass came to.
     ///
-    /// The session's reader waits for nothing: the room its links lack is made by the reads of
-    /// peers that may be waiting for this reader's own, so a pass of the reader that found no room
-    /// ends the send as `to_reader` answers it, the session kept whatever its expiry policy.
-    /// Where other threads send droppable puts, the faces waited on are marked
-    /// (`LinkRooms::waiting_on`), and each wait is a look of a tick at most
-    /// (`Self::look_for_room`).
+    /// A sender that waits for no room (`Self::waits_for_no_room`) has a pass that found no room
+    /// end the send as `to_reader` answers it, the session kept whatever its expiry policy; a
+    /// droppable message is dropped there and counted, its caller answered as by any drop.
+    ///
+    /// Where other threads send, the send waits in the line of each face it waits on
+    /// (`LinkRooms::waiting_on`) from its first wait until its wait is spent, and each wait is a
+    /// look of a tick at most (`Self::look_for_room`). A pass passes over a face a wait ahead of
+    /// the send's own stands on (`Self::passes_over`), as one with no room: the room a waiting
+    /// send is owed is not taken by one that came after it. A send passed over on every face it
+    /// waits on waits a tick for the line to move, as the generation ahead of it leaves by its own
+    /// sends or expiries. Once its wait is spent the send is counted out of every line at once
+    /// (`WaitingOnSet::leave_every_line`) and its last pass asks each face as a send in no line:
+    /// its expiry is settled at its deadline whether or not the line ahead of it moved.
+    ///
+    /// `first`, where the send's first pass was made before this wait (`Self::send_prepared`): what
+    /// it came to and the faces it found no room on, which the send goes on from in place of a
+    /// first pass of its own.
     pub(super) fn until_room<O>(
         &self,
         mark: u64,
-        mut pass: impl FnMut(bool, Option<&DroppedOn>, &mut DroppedOn) -> O,
+        wait: &SendWait,
+        first: Option<(O, DroppedOn)>,
+        mut pass: impl FnMut(bool, Option<&Again>, &mut DroppedOn) -> O,
         to_reader: impl FnOnce(O) -> O,
     ) -> O {
+        let mut first = first;
+        let pass: &mut dyn FnMut(bool, Option<&Again>, &mut DroppedOn) -> O = &mut pass;
+        let mut out = None;
+        let ended = self.passes_until_room(mark, wait, &mut |spent, again, no_room| {
+            out = Some(match first.take() {
+                Some((made, found)) => {
+                    *no_room = found;
+                    made
+                }
+                None => pass(spent, again, no_room),
+            });
+        });
+        // The passes make their first before anything ends them; a send that made none makes its
+        // last, its wait spent.
+        let out = match out {
+            Some(out) => out,
+            None => pass(true, None, &mut DroppedOn::none(mark)),
+        };
+        match ended {
+            PassesEnded::Done => out,
+            PassesEnded::ToReader => to_reader(out),
+        }
+    }
+
+    /// The passes of [`Self::until_room`], each handed to `pass`: how they ended. One body for
+    /// every send that waits for its links' room.
+    #[inline(never)]
+    fn passes_until_room(
+        &self,
+        mark: u64,
+        wait: &SendWait,
+        pass: &mut dyn FnMut(bool, Option<&Again>, &mut DroppedOn),
+    ) -> PassesEnded {
         let mut spent = false;
-        let mut again: Option<DroppedOn> = None;
-        let mut deadline_us: Option<u64> = None;
-        // The faces whose room the send waits for, marked from its first wait to its end.
         #[cfg(wz_behind_waiters)]
-        let mut _marked = None;
+        let mut again: Option<WaitingOnSet<'_, L::Waits>> = None;
+        #[cfg(not(wz_behind_waiters))]
+        let mut again: Option<Again> = None;
+        let mut deadline: Option<Spending> = None;
         #[cfg(all(test, feature = "listen"))]
         let mut _counted = None;
         loop {
             let mut no_room = DroppedOn::none(mark);
-            let out = pass(spent, again.as_ref(), &mut no_room);
-            if spent || no_room.is_empty() {
-                return out;
+            #[cfg(wz_behind_waiters)]
+            let handed = again.as_deref();
+            #[cfg(not(wz_behind_waiters))]
+            let handed = again.as_ref();
+            pass(spent, handed, &mut no_room);
+            #[cfg(wz_behind_waiters)]
+            let behind = match again.as_mut() {
+                Some(waiting) => {
+                    waiting.went_on(&no_room);
+                    waiting.behind_on(&no_room)
+                }
+                None => 0,
+            };
+            if no_room.is_empty() || spent {
+                return PassesEnded::Done;
             }
-            if self.reads_here() {
-                return to_reader(out);
+            if self.waits_for_no_room() {
+                if wait.droppable() {
+                    self.count_unsent_drop();
+                    return PassesEnded::Done;
+                }
+                return PassesEnded::ToReader;
             }
             #[cfg(all(test, feature = "listen"))]
             if _counted.is_none() {
                 _counted = Some(SlotWaiting::begin(&self.takes));
             }
             #[cfg(wz_behind_waiters)]
-            {
-                _marked = Some(self.rooms.waiting_on(&no_room));
-            }
+            let behind = if again.is_some() {
+                behind
+            } else {
+                again
+                    .insert(self.rooms.waiting_on(&no_room))
+                    .behind_on(&no_room)
+            };
             let Some(core) = self.live() else {
-                return out;
+                return PassesEnded::Done;
             };
             let now_us = core.0.now_us();
-            let deadline = *deadline_us.get_or_insert_with(|| {
-                now_us.saturating_add(blocking_wait_us(
-                    core.0.engine.config.tx_queue.wait_before_close_us,
-                    core.0.engine.config.lease_ms,
-                ))
+            let config = &core.0.engine.config;
+            let spending = deadline.get_or_insert_with(|| {
+                Spending::new(wait.deadline(&config.tx_queue, config.lease_ms), now_us)
             });
-            let owing = core
-                .0
-                .engine
-                .transport
-                .links
-                .owing_waits(&core.0.session.faces);
+            spending.after_pass(now_us, wait);
+            let mut owing = core.0.engine.transport.links.owing_waits(&core.0.faces);
             drop(core);
-            let left_us = deadline.saturating_sub(now_us);
+            let left_us = spending.left_us();
+            // Passed over on every face it waits on, the send waits a tick for the line to move: a
+            // look at a link that has room would find it at once.
+            #[cfg(wz_behind_waiters)]
+            if behind == no_room.len() {
+                sleep_ms(u32::try_from(ROOM_LOOK_MS).unwrap_or(1));
+            } else if left_us > 0 {
+                self.look_for_room(&no_room, &mut owing, left_us);
+            }
+            #[cfg(not(wz_behind_waiters))]
             if left_us > 0 {
-                self.look_for_room(&no_room, &owing, left_us);
+                self.look_for_room(&no_room, &mut owing, left_us);
             }
             let Some(core) = self.live() else {
-                return out;
+                return PassesEnded::Done;
             };
-            core.0
-                .engine
-                .transport
-                .links
-                .write_owed_now(&core.0.session.faces);
-            spent = core.0.now_us() >= deadline;
+            core.0.engine.transport.links.write_owed_now(&core.0.faces);
+            spending.spend_to(core.0.now_us());
+            spent = spending.left_us() == 0;
             drop(core);
-            again = Some(no_room);
+            // A send whose wait is spent is owed no room any more, and holds no send behind it.
+            #[cfg(wz_behind_waiters)]
+            if let Some(waiting) = again.as_mut().filter(|_| spent) {
+                waiting.leave_every_line();
+            }
+            #[cfg(not(wz_behind_waiters))]
+            {
+                again = Some(Again { faces: no_room });
+            }
         }
+    }
+
+    /// Stand behind the sends that wait for their room on the session's faces now, before an
+    /// operation of the one-lock form takes the session's lock: such an operation makes its sends
+    /// at once under that lock (`Self::live_on_link`), so one made while a blocking send waits
+    /// with nothing held would take the room that send is owed. It waits in the line of each face
+    /// a send waits on, as a pass of a blocking send does (`Self::until_room`), until the sends
+    /// ahead of it there have left or its own wait is spent, as zenoh's later message queues
+    /// behind the waiting one on its transport's pipeline
+    /// (`io/zenoh-transport/src/common/pipeline.rs` @ `let mut queue = zlock!(self.stage_in[idx]);`).
+    /// It stands behind a wait on a face it may send nothing to, as it decides its faces only
+    /// under the lock. The session's reader stands behind no one (`Self::passes_over`).
+    #[cfg(all(any(wz_one_lock, wz_send_lock), wz_behind_waiters))]
+    pub(super) fn behind_waiting_sends(&self) {
+        let waited = self.rooms.waited();
+        if waited.is_empty() {
+            return;
+        }
+        self.until_room(
+            waited.as_of(),
+            &SendWait::of(false),
+            None,
+            |spent, again, no_room| {
+                if spent {
+                    return;
+                }
+                let faces = again.map_or(&waited, |again| &again.faces);
+                for at in (0..crate::arena::MAX_FACE_SETS).filter(|&at| faces.contains(at)) {
+                    if self.passes_over(at, again, || false) {
+                        no_room.insert(at);
+                    }
+                }
+            },
+            |out| out,
+        );
+    }
+
+    /// The line of the face at place `at`, as a test reads it (`LinkRooms::line_of`).
+    #[cfg(all(test, feature = "std", wz_behind_waiters))]
+    pub(crate) fn line_of(&self, at: usize) -> (LineCount, LineCount, bool) {
+        self.rooms.line_of(at)
+    }
+
+    /// A send's place in the line of the face at place `at`, as a test stands one there: counted
+    /// in until it is dropped, as the wait of a send whose thread does not move.
+    #[cfg(all(test, feature = "std", wz_behind_waiters))]
+    pub(crate) fn waits_in_line(&self, at: usize) -> WaitingOnSet<'_, L::Waits> {
+        let mut set = DroppedOn::none(0);
+        set.insert(at);
+        self.rooms.waiting_on(&set)
+    }
+
+    /// Whether a pass of a send that may not be dropped passes over the face at place `at` for
+    /// another send's wait ahead of it there, standing in the faces' lines as `again` says
+    /// (`LinkRooms::behind`): the face is then one it found no room on. Where no other thread
+    /// sends, no send waits beside it. The session's reader is passed over on no face: it waits
+    /// for nothing and stands in no line (`Self::until_room`), and the room its links lack is
+    /// made by reads of peers that may wait for its own. Nor is a send the face's link keeps a
+    /// chain for, as `keeps_chain` answers (`SessionLinkActions::keeps_chain_for`): the link
+    /// writes nothing else until that send comes back, so a send ahead of it in the line waits on
+    /// its chain, and it would wait on that send in turn until one of the two spent its wait.
+    /// What the reader owes a face's link stands first in its line (`Self::owed_first`): a send
+    /// that waits takes the room only once those answers left, since the reader asks the link once
+    /// a pass and a send that waits beside it would take each room the link makes.
+    #[inline(always)]
+    pub(super) fn passes_over(
+        &self,
+        at: usize,
+        again: Option<&Again>,
+        keeps_chain: impl FnOnce() -> bool,
+    ) -> bool {
+        #[cfg(wz_behind_waiters)]
+        {
+            let ahead = self.rooms.behind(at, again.map(|again| &again.line));
+            let behind = (ahead || self.owed_first(at)) && !self.reads_here() && !keeps_chain();
+            #[cfg(test)]
+            if behind {
+                self.takes
+                    .passed_behind
+                    .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            }
+            behind
+        }
+        #[cfg(not(wz_behind_waiters))]
+        {
+            let _ = (at, again, keeps_chain);
+            false
+        }
+    }
+
+    /// Whether the session's reader owes the link of the face at place `at` answers it had no room
+    /// for (`Self::face_owes`): a reply it held and a Final left in its query's row, which no send
+    /// that waits for room goes before (`Self::passes_over`). Its read of that link stops until
+    /// they left, so a peer that waits on that read for room of its own would otherwise wait on
+    /// the sends of this side's program, and a get there for its Final, for as long as they keep
+    /// the link full.
+    #[cfg(all(wz_behind_waiters, feature = "queryable"))]
+    fn owed_first(&self, at: usize) -> bool {
+        self.face_owes(at)
+    }
+
+    /// A build that keeps no answer for its link's room sends each as it is made.
+    #[cfg(all(wz_behind_waiters, not(feature = "queryable")))]
+    fn owed_first(&self, _at: usize) -> bool {
+        false
+    }
+
+    /// [`Self::passes_over`] of a send standing in the faces' lines as `again` says, the face's
+    /// link keeping a chain for it where `keeps_chain`, as a test of a stalled link asks it
+    /// (`tests::congestion::stalled_link`, built with `tx-held-wait`).
+    #[cfg(all(test, feature = "std", wz_behind_waiters, feature = "tx-held-wait"))]
+    pub(crate) fn passes_over_as(&self, at: usize, again: &Again, keeps_chain: bool) -> bool {
+        self.passes_over(at, Some(again), || keeps_chain)
+    }
+
+    /// The name a send that waits for room with nothing held (`Self::until_room`) gives each of
+    /// its sends (`SessionLinkActions::set_chain_sender`): a link's send place keeps a blocking
+    /// message's chain whose fragment past its first found no room for the sender of that name,
+    /// which comes back to the place with the message once it waited, and goes on with it then,
+    /// so the chain waits for room between its fragments within the message's one wait with
+    /// nothing held. The top bit is set: a plan's leg names its sends by its slot and its ticket,
+    /// below it (`Self::write_leg_on`). The session's reader, which waits for no room and does not
+    /// come back, names none; a session its program drives names every send alike
+    /// (`Self::program_sender`).
+    pub(super) fn chain_sender(&self) -> u64 {
+        if let Some(program) = self.program_sender() {
+            return program;
+        }
+        if self.reads_here() {
+            return 0;
+        }
+        self.chain_senders
+            .fetch_add(1, core::sync::atomic::Ordering::Relaxed)
+            | NAMED_SENDER
+    }
+
+    /// The name of every send of a session its program drives (`Self::program_drives`), `None`
+    /// in any other. Its links are given room only by the program's steps, so a send there waits
+    /// for nothing and is refused what they have no room for; the program comes back after a step
+    /// with the put it was refused, and a chain cut at a fragment its link had no room for goes on
+    /// from that fragment then, as upstream's queue waits for each fragment's batch, rather than
+    /// being sent again from its first: a chain past the link's bound is sent whole once over the
+    /// steps it takes. The program is the one sender that comes back, so one name serves all of
+    /// its sends: any other message of its lets the cut chain go, and no send of the session waits
+    /// on a put the program gave up.
+    pub(super) fn program_sender(&self) -> Option<u64> {
+        self.program_drives().then_some(PROGRAM_SENDER)
+    }
+
+    /// Whether a send of the calling thread waits for no room on the session's links, and gives up
+    /// what they have no room for: on the session's reader (`Self::reads_here`), as the room its
+    /// links lack is made by the reads of peers that may be waiting for this reader's own; and on
+    /// any thread of a session its program drives over its own transport
+    /// (`Self::program_drives`), whose links are given room only by the program's steps on its
+    /// drive thread, so a wait there would hold up the step it waits for, and one on another
+    /// thread would wait on the program, which no call of such a session does (`zext/session.h`,
+    /// THE DRIVE OF A SESSION): what such a link cannot take now is held up to its bound by the
+    /// link itself and refused past it.
+    pub(super) fn waits_for_no_room(&self) -> bool {
+        self.program_drives() || self.reads_here()
+    }
+
+    /// Whether a send that may be dropped is dropped on a link with no room for it, as zenoh drops
+    /// it: `false` in a session its program drives over its own transport, where a link with no room makes no send wait
+    /// (`Self::waits_for_no_room`), so every send is refused as one that may not be dropped is,
+    /// its caller told, as zenoh-pico's put answers a message it did not send
+    /// (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`): what
+    /// such a session answers as sent was taken by its link.
+    pub(super) fn drops_for_room(&self) -> bool {
+        !self.program_drives()
+    }
+
+    /// Whether the program drives the session over its own transport: opened with
+    /// `OpenUntil::DialBegun`, its links stepped by the program's own calls on its drive thread.
+    #[cfg(feature = "app-transport")]
+    fn program_drives(&self) -> bool {
+        self.program_drive
+            .drives
+            .load(core::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// `false` in a build without the program's transport: a session its program drives runs over
+    /// the host's links, whose room the host's stack makes whatever the program's steps, so a
+    /// wait for it ends without them and its sends wait as those of a session the library drives.
+    #[cfg(not(feature = "app-transport"))]
+    fn program_drives(&self) -> bool {
+        false
     }
 
     /// Whether the calling thread is the session's reader: it sits in the reader's seat, or it
     /// hands out what a read read, its callbacks' sends among them, which a read that leads its
     /// pass does after it stood up from the seat (`leader_seat`).
-    pub(super) fn reads_here(&self) -> bool {
+    fn reads_here(&self) -> bool {
         self.seat.sits_here() || self.deliveries.delivers_here()
     }
 
     /// Wait with nothing of the session or of any face held, within `left_us` (and
     /// `ROOM_LOOK_MS` where other threads' droppable sends would take the room), on the stack's
-    /// own waits, whose time is the session's clock: for the first link that owes its stack
-    /// (`owing`) to take bytes, the others looked at by the write that follows, or, where none
-    /// owes, for the input of a face of `waited`, the faces the wait is for, as the slot it lacks
+    /// own waits, whose time is the session's clock: for a link that owes its stack (`owing`) to
+    /// take bytes, the others looked at by the write that follows, or, where none owes, for the input of a face of `waited`, the faces the wait is for, as the slot it lacks
     /// is held by a frame another sender builds within its call. A link's readiness to be written
     /// is reported only once its stack takes a share of what it holds, below which the link would
     /// wait on its stack long after it could take bytes: past the look the waiter has every link
     /// write what it owes itself, as far as each stack takes it now, so a slot a stack took the
     /// bytes of is back. Where nothing names a wait, a tick passes, as nothing names the release.
-    fn look_for_room(&self, waited: &DroppedOn, owing: &OwingWaits, left_us: u64) {
+    ///
+    /// Where other threads send, the look is a tick on the first link that owes, and every link is
+    /// looked at after it. Where none does, the look is the send's whole wait left, so it waits
+    /// for room on every link that owes at once: a face whose peer reads again while another's
+    /// stays full ends the wait there, and the pass after it gives the send's window back, where a
+    /// wait on the first link alone would spend the window to its end and expire the send. Input
+    /// does not end it: no read runs beside the send, so input once there would end each wait at
+    /// once.
+    fn look_for_room(&self, waited: &DroppedOn, owing: &mut OwingWaits, left_us: u64) {
         let ms = left_us.div_ceil(1_000);
         #[cfg(wz_behind_waiters)]
         let ms = ms.min(ROOM_LOOK_MS);
@@ -125,12 +562,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 .count(),
             ms,
         );
+        #[cfg(wz_behind_waiters)]
         if let Some(owing) = owing.first() {
             self.rooms
                 .waits()
                 .wait_room(owing.on, u64::from(ms).saturating_mul(1_000));
-            #[cfg(all(test, feature = "listen", not(wz_behind_waiters)))]
-            self.takes.slot_wakes.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        #[cfg(not(wz_behind_waiters))]
+        if !owing.is_empty() {
+            for wait in owing.iter_mut() {
+                *wait = wz_runtime_coop::session_drive::LinkWait::room(wait.on);
+            }
+            self.rooms.waits().wait(owing, ms);
             return;
         }
         #[cfg(any(feature = "tx-held-wait", wz_behind_waiters))]
@@ -138,12 +582,176 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             self.rooms
                 .waits()
                 .wait(&[wz_runtime_coop::session_drive::LinkWait::input(on)], ms);
-            #[cfg(all(test, feature = "listen", not(wz_behind_waiters)))]
-            self.takes.slot_wakes.fetch_add(1, Ordering::Relaxed);
             return;
         }
         #[cfg(not(any(feature = "tx-held-wait", wz_behind_waiters)))]
         let _ = waited;
         sleep_ms(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LegFate, SendWait, Spending};
+    use wz_session_core::limits::SessionLimits;
+    use wz_session_core::policy::SessionPolicy;
+    use wz_session_core::session_init_params::TxQueueConf;
+
+    /// A queue whose blocking message waits 2000 us in all and a droppable one 100 us, extended
+    /// up to 1000 us over its fragments, with the no-progress window `no_progress_us`.
+    fn queue(no_progress_us: Option<u64>) -> TxQueueConf {
+        TxQueueConf {
+            wait_before_close_us: 2_000,
+            wait_before_drop_us: 100,
+            max_wait_before_drop_fragments_us: 1_000,
+            no_progress_us,
+            ..TxQueueConf::of_snapshot(&SessionPolicy::defaults(), &SessionLimits::BUILD)
+        }
+    }
+
+    /// A blocking send's wait under a window of 500 us, read at the first pass that found no room
+    /// at 10 us, as `until_room` reads it.
+    fn windowed(wait: &SendWait) -> Spending {
+        let mut spending = Spending::new(wait.deadline(&queue(Some(500)), 60_000), 10);
+        spending.after_pass(10, wait);
+        spending
+    }
+
+    /// Two faces keep a chain of the send's each, and only the second's goes on, below the first's
+    /// furthest: the window is whole again, as something of the message left. Red if the window
+    /// is read off the furthest chain alone.
+    #[test]
+    fn a_window_is_whole_again_when_only_the_second_face_goes_on() {
+        let wait = SendWait::of(false);
+        wait.kept(None, Some(5));
+        wait.kept(None, Some(1));
+        let mut spending = windowed(&wait);
+        assert_eq!(spending.left_us(), 500, "the window, not the whole wait");
+        wait.kept(Some(5), Some(5));
+        wait.kept(Some(1), Some(1));
+        spending.after_pass(410, &wait);
+        assert_eq!(spending.left_us(), 100, "neither went on: the window runs");
+        wait.kept(Some(5), Some(5));
+        wait.kept(Some(1), Some(2));
+        spending.after_pass(420, &wait);
+        assert_eq!(
+            spending.left_us(),
+            500,
+            "the second went on: the window is whole"
+        );
+    }
+
+    /// A face whose link took what was left of the send's leg while another still has no room is
+    /// something of the message leaving: the window is whole again. Red if only a kept chain's
+    /// fragments count.
+    #[test]
+    fn a_window_is_whole_again_when_a_face_takes_its_leg() {
+        let wait = SendWait::of(false);
+        let mut spending = windowed(&wait);
+        spending.after_pass(400, &wait);
+        assert_eq!(spending.left_us(), 110);
+        wait.answered(LegFate::Took, None, || None);
+        spending.after_pass(450, &wait);
+        assert_eq!(spending.left_us(), 500);
+    }
+
+    /// A face whose link is down took nothing of the leg, though the publish skips it as it passes
+    /// a face that took it (`leg_outcome`): the window is not given back, and the wait ends at it.
+    /// CONTROL: a face that took its leg on the same pass gives it back. Red if a send to a link
+    /// that is down reads as a leg taken.
+    #[test]
+    fn a_face_whose_link_is_down_gives_the_window_nothing_back() {
+        use wz_session_core::send_wire_error::SendWireError;
+        let wait = SendWait::of(false);
+        let mut spending = windowed(&wait);
+        let down = LegFate::of(&Err(SendWireError::TransportUnavailable));
+        assert_eq!(down, LegFate::TookNothing);
+        wait.answered(down, Some(4), || Some(4));
+        spending.after_pass(400, &wait);
+        assert_eq!(
+            spending.left_us(),
+            110,
+            "a link that is down gave nothing back"
+        );
+        wait.answered(down, None, || None);
+        spending.after_pass(510, &wait);
+        assert_eq!(spending.left_us(), 0, "the wait ends at its window");
+
+        let control = SendWait::of(false);
+        let mut taken = windowed(&control);
+        control.answered(LegFate::of(&Ok(())), None, || None);
+        taken.after_pass(400, &control);
+        assert_eq!(
+            taken.left_us(),
+            500,
+            "CONTROL: a leg taken gives the window back"
+        );
+    }
+
+    /// With nothing of the message leaving on any face, the wait ends at its window, the whole wait
+    /// far from spent, and a reading does not count a face's going on twice. Red if a pass with no
+    /// face going on gives the window back, or the window does not bound the wait.
+    #[test]
+    fn a_wait_with_no_face_going_on_ends_at_its_window() {
+        let wait = SendWait::of(false);
+        wait.kept(None, Some(3));
+        wait.kept(None, Some(2));
+        let mut spending = windowed(&wait);
+        for at in [110, 210, 310, 410] {
+            wait.kept(Some(3), Some(3));
+            wait.kept(Some(2), Some(2));
+            wait.kept(None, None);
+            spending.after_pass(at, &wait);
+        }
+        assert_eq!(spending.left_us(), 100);
+        spending.after_pass(510, &wait);
+        assert_eq!(
+            spending.left_us(),
+            0,
+            "spent at the window, 1500 us of the whole left"
+        );
+    }
+
+    /// Going on never buys the whole wait back: a face going on every pass still ends at the
+    /// whole wait. Red if progress gives back the whole wait.
+    #[test]
+    fn a_wait_whose_faces_go_on_ends_at_its_whole_wait() {
+        let wait = SendWait::of(false);
+        let mut spending = windowed(&wait);
+        for (sent, at) in [(1, 410), (2, 810), (3, 1_210), (4, 1_610), (5, 2_010)] {
+            wait.kept(Some(sent - 1), Some(sent));
+            spending.after_pass(at, &wait);
+        }
+        assert_eq!(spending.left_us(), 0);
+    }
+
+    /// Without the window a blocking send waits its whole `wait_before_close`, never past the
+    /// lease; a droppable one its `wait_before_drop`, extended by the fragments of the furthest
+    /// chain alone. Red if the lease no longer bounds the wait, or a droppable wait is extended by
+    /// a face that went on below the furthest chain.
+    #[test]
+    fn a_wait_without_the_window_is_the_whole_wait_or_the_drop_wait() {
+        let blocking = SendWait::of(false);
+        let whole = Spending::new(blocking.deadline(&queue(None), 60_000), 0);
+        assert_eq!(whole.left_us(), 2_000);
+        let leased = Spending::new(blocking.deadline(&queue(None), 1), 0);
+        assert_eq!(leased.left_us(), 1_000, "a lease of 1 ms bounds the wait");
+
+        let droppable = SendWait::of(true);
+        let mut drop = Spending::new(droppable.deadline(&queue(Some(50)), 60_000), 0);
+        drop.after_pass(0, &droppable);
+        assert_eq!(drop.left_us(), 100, "the window bounds no droppable wait");
+        droppable.kept(None, Some(1));
+        droppable.kept(None, None);
+        drop.after_pass(0, &droppable);
+        assert_eq!(
+            drop.left_us(),
+            300,
+            "100 extended by 200 for the fragment out"
+        );
+        droppable.kept(Some(1), Some(1));
+        droppable.kept(None, Some(1));
+        drop.after_pass(0, &droppable);
+        assert_eq!(drop.left_us(), 300, "no chain went past the furthest");
     }
 }

@@ -16,7 +16,7 @@ use wz_capi_port::LivelinessSink;
 use wz_capi_port::QueryableSink;
 #[cfg(feature = "key-matching-listener")]
 use wz_capi_port::{FilterPlane, MatchingSink};
-use wz_capi_port::{Refusal, SessionDrive, SessionEngine, SubscriberSink, WireKey};
+use wz_capi_port::{Refusal, SessionDrive, SubscriberSink, WireKey};
 #[cfg(feature = "liveliness")]
 use wz_session_core::declare::liveliness_sample::LivelinessSample;
 use wz_session_core::limit_binding::Quota;
@@ -65,10 +65,7 @@ fn declare(
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink,
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, sink),
         )
         .map(|declared| declared.id)
 }
@@ -150,12 +147,16 @@ fn the_close_lets_go_of_every_rows_callback() {
         );
         alive
     };
-    assert_eq!(engine.subscriber_rows(), 1);
+    // A listener is a row of the one table of entities beside the subscriber's.
+    assert_eq!(
+        engine.subscriber_rows(),
+        1 + usize::from(cfg!(feature = "key-matching-listener"))
+    );
     SessionDrive::close(&*engine);
     assert_eq!(
         engine.subscriber_rows(),
         0,
-        "the close emptied the subscribers' rows"
+        "the close emptied the one table of entities"
     );
     assert_eq!(counts.callbacks_dropped(), 1);
     #[cfg(feature = "key-matching-listener")]
@@ -170,7 +171,7 @@ fn the_close_lets_go_of_every_rows_callback() {
 ///
 /// # Control
 ///
-/// A close whose walk left out a kind the build keeps (the engine's `CALLED_TABLES`) reds
+/// A close whose walk left out a kind the build keeps (the engine's `let_go_of_rows`) reds
 /// `each kind's`.
 #[cfg(any(feature = "queryable", feature = "liveliness"))]
 #[test]
@@ -181,7 +182,7 @@ fn the_close_lets_go_of_each_kind_the_build_keeps() {
     #[cfg(feature = "queryable")]
     {
         let guard = Dropped(counts.callbacks_dropped.clone());
-        let sink = QueryableSink::shared(move |_query, _row| {
+        let sink = QueryableSink::shared(move |_query, _row, _queryable| {
             let _held = &guard;
         });
         assert!(engine
@@ -189,12 +190,7 @@ fn the_close_lets_go_of_each_kind_the_build_keeps() {
                 "demo/drop/q",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Queryable {
-                    history: false,
-                    complete: false,
-                    allowed_origin: Locality::Any,
-                    sink
-                }
+                wz_capi_port::EntityOrder::queryable(Locality::Any, false, false, sink,)
             )
             .is_ok());
     }
@@ -209,10 +205,7 @@ fn the_close_lets_go_of_each_kind_the_build_keeps() {
                 "demo/drop/l",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::LivelinessSubscriber {
-                    history: false,
-                    sink
-                }
+                wz_capi_port::EntityOrder::liveliness_subscriber(false, sink,)
             )
             .is_ok());
     }
@@ -311,10 +304,7 @@ fn a_liveliness_subscribers_callback_is_dropped_once_on_each_end() {
                 key,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::LivelinessSubscriber {
-                    history: false,
-                    sink: sink(counts),
-                },
+                wz_capi_port::EntityOrder::liveliness_subscriber(false, sink(counts)),
             )
             .map(|declared| declared.id)
     };
@@ -353,9 +343,11 @@ fn a_queryables_callback_is_dropped_once_on_each_end() {
     let engine = open_under(&router, limits);
     let sink = |counts: &Counts| -> QueryableSink {
         let guard = Dropped(counts.callbacks_dropped.clone());
-        QueryableSink::shared(move |_query: &QueryRef<'_>, _row: QueryRow| {
-            let _held = &guard;
-        })
+        QueryableSink::shared(
+            move |_query: &QueryRef<'_>, _row: QueryRow, _queryable: wz_capi_port::QblId| {
+                let _held = &guard;
+            },
+        )
     };
     let declare = |key: &str, counts: &Counts| {
         engine
@@ -363,12 +355,7 @@ fn a_queryables_callback_is_dropped_once_on_each_end() {
                 key,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Queryable {
-                    history: false,
-                    complete: false,
-                    allowed_origin: Locality::Remote,
-                    sink: sink(counts),
-                },
+                wz_capi_port::EntityOrder::queryable(Locality::Remote, false, false, sink(counts)),
             )
             .map(|declared| declared.id)
     };
@@ -406,6 +393,7 @@ fn a_queryables_callback_is_dropped_once_on_each_end() {
 #[test]
 fn a_queryable_undeclared_while_a_query_owes_it_a_call_is_let_go_of_after_it() {
     use std::sync::Mutex;
+    use wz_capi_port::SessionApi;
     use wz_capi_port::{EntityRow, QueryRow, QueryableSink};
     use wz_session_core::query_sink::{AnswerParts, QueryRef};
 
@@ -422,18 +410,20 @@ fn a_queryable_undeclared_while_a_query_owes_it_a_call_is_let_go_of_after_it() {
         );
         let undeclaring = engine.clone();
         let guard = Dropped(dropped);
-        QueryableSink::shared(move |query: &QueryRef<'_>, row: QueryRow| {
-            let _held = &guard;
-            called.fetch_add(1, Ordering::SeqCst);
-            let both = ids.lock().unwrap().take();
-            if let Some(both) = both {
-                undeclaring.undeclare_entity(both[1 - me]);
-            }
-            let key = query.keyexpr;
-            undeclaring
-                .reply_query(row, key, &AnswerParts::keyed(key, b"one").into())
-                .expect("a reply on the query's own key");
-        })
+        QueryableSink::shared(
+            move |query: &QueryRef<'_>, row: QueryRow, _queryable: wz_capi_port::QblId| {
+                let _held = &guard;
+                called.fetch_add(1, Ordering::SeqCst);
+                let both = ids.lock().unwrap().take();
+                if let Some(both) = both {
+                    undeclaring.undeclare_entity(both[1 - me]);
+                }
+                let key = query.keyexpr;
+                undeclaring
+                    .reply_query(row, key, &AnswerParts::keyed(key, b"one").into())
+                    .expect("a reply on the query's own key");
+            },
+        )
     };
     let declare = |me: usize| {
         engine
@@ -441,12 +431,7 @@ fn a_queryable_undeclared_while_a_query_owes_it_a_call_is_let_go_of_after_it() {
                 "demo/drop/owed",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Queryable {
-                    history: false,
-                    complete: false,
-                    allowed_origin: Locality::Remote,
-                    sink: sink(me),
-                },
+                wz_capi_port::EntityOrder::queryable(Locality::Remote, false, false, sink(me)),
             )
             .expect("a row is free")
             .id
@@ -522,10 +507,7 @@ fn a_liveliness_subscriber_undeclared_while_a_token_owes_it_a_call_is_let_go_of_
                 "demo/drop/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::LivelinessSubscriber {
-                    history: false,
-                    sink: sink(me),
-                },
+                wz_capi_port::EntityOrder::liveliness_subscriber(false, sink(me)),
             )
             .expect("a row is free")
             .id
@@ -753,6 +735,121 @@ fn a_listeners_undeclaration_waits_for_no_other_listeners_call() {
     engine.undeclare_matching_listener(running_id);
 }
 
+/// A write filter undeclared on another thread while one of its two listeners' callbacks runs:
+/// the undeclaration returns only once that call has returned, with both listeners' callbacks
+/// let go of and the filter gone. Turned red by an undeclaration that returns with the call still
+/// running, or that stops after the first listener it takes and leaves the other one or the
+/// filter standing.
+#[cfg(feature = "threads")]
+#[test]
+fn a_filters_undeclaration_waits_for_its_listeners_running_call_and_takes_both() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::mpsc;
+    use std::sync::Mutex;
+    use std::time::Duration;
+    use wz_session_core::declare_form::InterestAsk;
+
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let key = "demo/filter/wait";
+    let filter = engine
+        .declare_write_filter(
+            wz_capi_port::FilterPlane::Subscribers,
+            key,
+            &WireKey::literal(),
+            Some(InterestAsk {
+                mapping_id: 0,
+                suffix: Some(key),
+                aggregate: false,
+            }),
+            Locality::Remote,
+            None,
+        )
+        .expect("a row is free")
+        .id;
+    let (running_token, idle_token) = (Arc::new(()), Arc::new(()));
+    let running_alive = Arc::downgrade(&running_token);
+    let idle_alive = Arc::downgrade(&idle_token);
+    let called = Arc::new(AtomicBool::new(false));
+    let (entered_tx, entered) = mpsc::channel::<()>();
+    let (release, release_rx) = mpsc::channel::<()>();
+    let running = {
+        let called = Arc::clone(&called);
+        let entered_tx = Mutex::new(entered_tx);
+        let release_rx = Mutex::new(release_rx);
+        wz_capi_port::MatchingSink::shared(move |_matching: bool| {
+            let _ = &running_token;
+            if called.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            let _ = entered_tx.lock().unwrap().send(());
+            let _ = release_rx.lock().unwrap().recv();
+        })
+    };
+    engine
+        .declare_filter_matching_listener(filter, running)
+        .expect("a row is free");
+    engine
+        .declare_filter_matching_listener(
+            filter,
+            wz_capi_port::MatchingSink::shared(move |_matching: bool| {
+                let _ = &idle_token;
+            }),
+        )
+        .expect("a row is free");
+    super::until(&engine, "the router to see the Interest", || {
+        router.seen(|s| s.interests) >= 1
+    });
+    router.send(super::Command::DeclareSubscriber(1, "demo/**"));
+    let stop = Arc::new(AtomicBool::new(false));
+    let reader = {
+        let engine = engine.clone();
+        let stop = Arc::clone(&stop);
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::SeqCst) {
+                let _ = SessionDrive::read(&*engine, false);
+            }
+        })
+    };
+    entered
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the first listener is called");
+    let returned = Arc::new(AtomicBool::new(false));
+    let undeclarer = {
+        let engine = engine.clone();
+        let returned = Arc::clone(&returned);
+        std::thread::spawn(move || {
+            engine.undeclare_write_filter(filter);
+            returned.store(true, Ordering::SeqCst);
+        })
+    };
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(
+        !returned.load(Ordering::SeqCst),
+        "the undeclaration waits while the listener's call runs"
+    );
+    assert!(
+        running_alive.upgrade().is_some(),
+        "CONTROL: the running callback is held"
+    );
+    release.send(()).expect("the callback waits");
+    undeclarer.join().expect("the undeclaration returns");
+    stop.store(true, Ordering::SeqCst);
+    reader.join().expect("the reader returns");
+    assert!(
+        running_alive.upgrade().is_none(),
+        "the listener whose call ran was let go of"
+    );
+    assert!(
+        idle_alive.upgrade().is_none(),
+        "the filter's other listener went with it"
+    );
+    assert!(
+        engine.filter_facts(filter).is_none(),
+        "the filter itself went"
+    );
+}
+
 /// Two listeners owed their verdict in one delivery, the first undeclaring itself from inside its
 /// call: the hand-out that finds the first's row gone lets its callback go and goes on to the
 /// second, which is told once. Turned red by a hand-out that stops at a listener whose row went
@@ -928,6 +1025,74 @@ fn an_undeclaration_after_the_close_waits_for_the_rows_call_and_answers_closed()
     );
 }
 
+/// An undeclaration that does not wait returns while a call of its row runs on another thread,
+/// the callback still held, and that call lets the callback go as it returns, once: a subscriber's
+/// callback holds the read task until it is released, and this thread undeclares the subscriber
+/// meanwhile. CONTROL: the callback is held while its call runs. Turned red by a detached
+/// undeclaration that joins the row's calls (`undeclare_entity_as` not `DETACHED`),
+/// which returns only once the call timed out of its wait, or by a callback never let go of.
+#[cfg(feature = "threads")]
+#[test]
+fn a_detached_undeclaration_returns_while_the_rows_call_runs_and_the_call_lets_go() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::mpsc;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let counts = Counts::default();
+    let returned = Arc::new(AtomicBool::new(false));
+    let (entered_tx, entered) = mpsc::channel::<()>();
+    let (release, release_rx) = mpsc::channel::<()>();
+    let sink = {
+        let guard = Dropped(counts.callbacks_dropped.clone());
+        let returned = Arc::clone(&returned);
+        let entered_tx = Mutex::new(entered_tx);
+        let release_rx = Mutex::new(release_rx);
+        SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+            let _held = &guard;
+            let _ = entered_tx.lock().unwrap().send(());
+            let _ = release_rx
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(5));
+            returned.store(true, Ordering::SeqCst);
+        })
+    };
+    let id = declare(&engine, "demo/detached/**", sink).expect("declared");
+    SessionDrive::start_read_task(&*engine).expect("the read task starts");
+    router.send(super::Command::Push("demo/detached/a", b"p"));
+    entered
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the callback is called on the read task");
+    engine.undeclare_entity_detached(id);
+    assert!(
+        !returned.load(Ordering::SeqCst),
+        "the undeclaration returned while the row's call still runs"
+    );
+    assert_eq!(
+        counts.callbacks_dropped(),
+        0,
+        "CONTROL: the callback is held while its call runs"
+    );
+    release.send(()).expect("the call waits");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while counts.callbacks_dropped() == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "the call that ended last let the callback go"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    engine.undeclare_entity_detached(id);
+    assert_eq!(
+        counts.callbacks_dropped(),
+        1,
+        "let go of once, and a second undeclaration lets go of nothing"
+    );
+}
+
 /// From inside a callback an end does not wait, whichever row it ends: a subscriber's callback
 /// running on this thread undeclares another subscriber whose callback runs on another thread, and
 /// the undeclaration returns at once, the other's callback still held; that callback is let go of
@@ -1003,10 +1168,7 @@ fn an_undeclaration_inside_a_callback_returns_at_once_and_the_running_call_lets_
             "demo/inner/a",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::SessionLocal,
-                sink: inner_sink,
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::SessionLocal, inner_sink),
         )
         .expect("declared")
         .id;

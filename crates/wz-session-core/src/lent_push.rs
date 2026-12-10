@@ -578,8 +578,10 @@ fn lay_push(
     });
     #[cfg(not(feature = "pubsub-ts-stack"))]
     let stack_entry = None;
-    let mut outer = [crate::lent_layout::UNUSED_ENTRY; OUTER_ENTRIES];
-    let outer = crate::lent_layout::filled(&mut outer, [qos_entry, stack_entry]);
+    let mut outer =
+        crate::lent_layout::EntrySlots::new([crate::lent_layout::UNUSED_ENTRY; OUTER_ENTRIES]);
+    outer.push(qos_entry);
+    outer.push(stack_entry);
     let stamp_zid: Option<Bytes<'_, 16>> = body
         .timestamp
         .map(|stamp| crate::codec_owned::sent(stamp.zid_prefix()))
@@ -627,8 +629,10 @@ fn lay_push(
             value: Bounded::lent(attachment),
         }),
     });
-    let mut chain = [crate::lent_layout::UNUSED_ENTRY; BODY_ENTRIES];
-    let chain = crate::lent_layout::filled(&mut chain, [source_info_entry, attachment_entry]);
+    let mut chain =
+        crate::lent_layout::EntrySlots::new([crate::lent_layout::UNUSED_ENTRY; BODY_ENTRIES]);
+    chain.push(source_info_entry);
+    chain.push(attachment_entry);
     let envelope = PushEnvelopeParts {
         // The flags its writer writes: `M` for the sender's space, `N` when a suffix rides, `Z`
         // when the outer chain holds an entry.
@@ -638,7 +642,7 @@ fn lay_push(
             | if outer.is_empty() { 0 } else { FLAG_PUSH_Z },
         keyexpr,
         // A chain of no entry is none: the bounds of a chain hold one entry or more.
-        extensions: Bounded::new(FrameSlice::new(outer)).into(),
+        extensions: Bounded::new(FrameSlice::new(outer.as_slice())).into(),
     };
     if put {
         let schema: Option<Bytes<'_, 255>> = body
@@ -657,7 +661,7 @@ fn lay_push(
             encoding: encoding.into(),
             extensions_has_0x12: MsgPutExtensionsHas0x12::NotHas0x12 {
                 // `None` for a chain of no entry.
-                extensions: sce_forge_runtime::codec::Chain::new(&*chain),
+                extensions: sce_forge_runtime::codec::Chain::new(chain.as_slice()),
                 payload: Bounded::lent(&payload),
             },
         };
@@ -667,7 +671,7 @@ fn lay_push(
         let message = MsgDelParts {
             header: DEL_HEADER,
             timestamp: timestamp().into(),
-            extensions: Bounded::new(FrameSlice::new(chain)).into(),
+            extensions: Bounded::new(FrameSlice::new(chain.as_slice())).into(),
         };
         let Ok(()) = PushWire::encode_codec_zenoh_msg_del(&envelope, &message, out);
     }
@@ -747,6 +751,41 @@ impl PutHead {
     /// The QoS byte of the Put, the default one when it carries none.
     pub fn qos(&self) -> crate::sample::QosLevel {
         self.qos
+    }
+
+    /// The head as three words, for a holder that keeps it where no lock orders its reads
+    /// (`crate::filter_verdicts::PreparedPuts`): its bytes, then its length, its QoS byte and its
+    /// declaration in one word.
+    #[cfg(feature = "codec-push")]
+    pub(crate) fn to_words(self) -> [u32; 3] {
+        let [a, b, c, d, e, f, g, h] = self.bytes;
+        [
+            u32::from_le_bytes([a, b, c, d]),
+            u32::from_le_bytes([e, f, g, h]),
+            u32::from(self.len)
+                | u32::from(self.qos.raw).wrapping_shl(8)
+                | u32::from(self.id).wrapping_shl(16),
+        ]
+    }
+
+    /// The head [`Self::to_words`] wrote; `None` for words no head writes: a length past the
+    /// room, or the declaration `0`, the literal key, whose text a head does not hold.
+    #[cfg(feature = "codec-push")]
+    pub(crate) fn from_words(words: [u32; 3]) -> Option<Self> {
+        let [low, high, facts] = words;
+        let len = (facts & 0xFF) as u8;
+        let id = facts.wrapping_shr(16) as crate::wire_id::ExprId;
+        if usize::from(len) > PUT_HEAD_ROOM || id == 0 {
+            return None;
+        }
+        let [a, b, c, d] = low.to_le_bytes();
+        let [e, f, g, h] = high.to_le_bytes();
+        Some(Self {
+            bytes: [a, b, c, d, e, f, g, h],
+            len,
+            id,
+            qos: crate::sample::QosLevel::from_raw((facts.wrapping_shr(8) & 0xFF) as u8),
+        })
     }
 
     /// Whether this is the head of a Put on `key`: the head's declaration with nothing after it.

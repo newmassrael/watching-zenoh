@@ -43,7 +43,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use wz_runtime_tokio::accept_loop::{FaceForwarder, FaceId};
-use wz_runtime_tokio::router_forward::RouterForwarder;
+use wz_runtime_tokio::router_forward::{router_clock, TokioRouter};
 use wz_runtime_tokio::routing_policy::Zid;
 use wz_runtime_tokio::session_glue::{
     BoxedLinkDriver, HostSink, IterationEvent, LinkSendOutcome, SessionLinkActions,
@@ -123,7 +123,7 @@ fn client_over(link: &Arc<CountingLink>, peer: Zid) -> Arc<SessionLinkActions> {
 
 /// `messages` as one frame face `face` received: each record lent where the frame lies, through
 /// the face's read, as the face's receive lends a frame's records.
-fn forward_frame(fwd: &RouterForwarder, face: FaceId, messages: Vec<NetworkMessage>) {
+fn forward_frame(fwd: &TokioRouter, face: FaceId, messages: Vec<NetworkMessage>) {
     let batch: Vec<u8> = messages
         .iter()
         .flat_map(|message| {
@@ -175,7 +175,7 @@ struct Measured {
 /// message of each frame is built outside the counted span, so that what is counted is the router's
 /// forward and not the test's construction of its input.
 fn measure(case: &str, congestion: CongestionControl, subscribers: usize, n: usize) -> Measured {
-    let fwd = RouterForwarder::new(zid(0x01));
+    let fwd = TokioRouter::with_clock(zid(0x01), router_clock());
     let publisher_link = Arc::new(CountingLink {
         frames: AtomicUsize::new(0),
     });
@@ -192,7 +192,13 @@ fn measure(case: &str, congestion: CongestionControl, subscribers: usize, n: usi
             &fwd,
             face,
             vec![NetworkMessage::Declare(Box::new(
-                build_declare_subscriber(7, 0, Some("demo/x")).expect("declare subscriber"),
+                build_declare_subscriber(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    7,
+                    0,
+                    Some("demo/x"),
+                )
+                .expect("declare subscriber"),
             ))],
         );
         links.push(link);
@@ -273,26 +279,17 @@ fn measure(case: &str, congestion: CongestionControl, subscribers: usize, n: usi
 /// The cases and the allocations and bytes one forward of each costs, as of the commit that recorded
 /// them. `(case, congestion control, subscribers, allocations, bytes)`.
 ///
-/// One record per build the cost differs in: with `time-hlc` the router stamps every put it forwards
-/// from the hybrid clock: 14 more bytes a forward to one subscriber and 224 to sixteen, in the same
-/// allocations. A Put the router may drop is sent, as one it may not, the one encoding of its
-/// fan-out. Measured on a build host with `routing-router-hat` alone, with `time-hlc` and with
-/// `pubsub-ts-stack` beside it.
-#[cfg(not(any(feature = "time-hlc", feature = "pubsub-ts-stack")))]
+/// One record per build the cost differs in. Each face's frame is encoded into its link's send
+/// place, so the stamp a `time-hlc` router adds to every put it forwards lands in no allocation, and
+/// that build reads as one without it. A Put the router may drop is sent, as one it may not, the one
+/// encoding of its fan-out. Measured on a build host with `routing-router-hat` alone, with
+/// `time-hlc` and with `pubsub-ts-stack` beside it.
+#[cfg(not(feature = "pubsub-ts-stack"))]
 const BUDGET: [(&str, CongestionControl, usize, usize, usize); 4] = [
-    ("drop_k1", CongestionControl::Drop, 1, 2, 98),
-    ("block_k1", CongestionControl::Block, 1, 2, 102),
-    ("drop_k16", CongestionControl::Drop, 16, 17, 728),
-    ("block_k16", CongestionControl::Block, 16, 17, 762),
-];
-
-/// The same cases in a build with `time-hlc`.
-#[cfg(all(feature = "time-hlc", not(feature = "pubsub-ts-stack")))]
-const BUDGET: [(&str, CongestionControl, usize, usize, usize); 4] = [
-    ("drop_k1", CongestionControl::Drop, 1, 2, 112),
-    ("block_k1", CongestionControl::Block, 1, 2, 116),
-    ("drop_k16", CongestionControl::Drop, 16, 17, 952),
-    ("block_k16", CongestionControl::Block, 16, 17, 986),
+    ("drop_k1", CongestionControl::Drop, 1, 1, 56),
+    ("block_k1", CongestionControl::Block, 1, 1, 58),
+    ("drop_k16", CongestionControl::Drop, 16, 1, 56),
+    ("block_k16", CongestionControl::Block, 16, 1, 58),
 ];
 
 /// The same cases in a build with `pubsub-ts-stack`, with `time-hlc` or without: the router records
@@ -302,10 +299,10 @@ const BUDGET: [(&str, CongestionControl, usize, usize, usize); 4] = [
 /// one encoding. Measured with `routing-router-hat,pubsub-ts-stack` and with `time-hlc` beside them, which read the same.
 #[cfg(feature = "pubsub-ts-stack")]
 const BUDGET: [(&str, CongestionControl, usize, usize, usize); 4] = [
-    ("drop_k1", CongestionControl::Drop, 1, 9, 482),
-    ("block_k1", CongestionControl::Block, 1, 12, 846),
-    ("drop_k16", CongestionControl::Drop, 16, 84, 6_422),
-    ("block_k16", CongestionControl::Block, 16, 102, 7_776),
+    ("drop_k1", CongestionControl::Drop, 1, 8, 464),
+    ("block_k1", CongestionControl::Block, 1, 11, 986),
+    ("drop_k16", CongestionControl::Drop, 16, 68, 6_164),
+    ("block_k16", CongestionControl::Block, 16, 86, 7_766),
 ];
 
 /// Frames per case. Few, because the figure is exact and not a mean: it is the same at 100 as at

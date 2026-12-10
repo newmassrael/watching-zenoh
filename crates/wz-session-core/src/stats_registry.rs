@@ -782,37 +782,44 @@ struct LinkDirection {
 }
 
 impl LinkDirection {
-    /// Fold this side of a closing link into `own`, the transport's cells, under the link's
-    /// `protocol`, and keep nothing: a closed link counts no more. A folded series is created
-    /// even at zero, as upstream's `drain_into` creates its target.
-    fn drain_into(&mut self, own: &mut TransportDirection, protocol: &str) {
+    /// Fold this side of a closing link into `fold`, the transport's cells of the link's
+    /// protocol, and keep nothing: a closed link counts no more. The fold was made as the link
+    /// opened, so the close only adds to it and takes no memory.
+    fn drain_into(&mut self, fold: &mut ProtocolFold) {
         // Counters wrap, as every counter of this registry does.
-        let bytes = own
-            .bytes
-            .entry(BytesLabels {
-                protocol: String::from(protocol),
-            })
-            .or_default();
-        *bytes = bytes.wrapping_add(core::mem::take(&mut self.bytes));
-        let transport_message = own
+        fold.closed = true;
+        fold.bytes = fold.bytes.wrapping_add(core::mem::take(&mut self.bytes));
+        fold.transport_message = fold
             .transport_message
-            .entry(TransportMessageLabels {
-                protocol: String::from(protocol),
-            })
-            .or_default();
-        *transport_message =
-            transport_message.wrapping_add(core::mem::take(&mut self.transport_message));
-        for (labels, value) in self.network_message.take().counted() {
-            let count = own
-                .network_message
-                .entry(NetworkMessageLabels {
-                    priority: labels.priority,
-                    message: labels.message,
-                    shm: labels.shm,
-                    protocol: String::from(protocol),
-                })
-                .or_default();
-            *count = count.wrapping_add(value);
+            .wrapping_add(core::mem::take(&mut self.transport_message));
+        fold.network_message.add(&self.network_message.take());
+    }
+}
+
+/// One direction of the link-scoped families of a transport's closed links of one protocol:
+/// upstream's series of the transport's own bucket under that protocol, which a link's removal
+/// folds its counts into (`commons/zenoh-stats/src/family.rs` @ `pub(crate) fn remove_link(`).
+/// Made as the first link of the protocol opens ([`TransportMetrics::open_link`]), so no close
+/// takes memory; its series are written once a link of it has closed, at zero too, as upstream's
+/// `drain_into` creates its target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ProtocolFold {
+    protocol: String,
+    /// Whether a link of the protocol has closed, from when the series exist.
+    closed: bool,
+    bytes: u64,
+    transport_message: u64,
+    network_message: LinkNetworkCounts,
+}
+
+impl ProtocolFold {
+    fn of(protocol: &str) -> Self {
+        Self {
+            protocol: String::from(protocol),
+            closed: false,
+            bytes: 0,
+            transport_message: 0,
+            network_message: LinkNetworkCounts::default(),
         }
     }
 }
@@ -853,6 +860,13 @@ impl LinkNetworkCounts {
     /// can no longer take.
     fn take(&mut self) -> Self {
         Self(core::mem::take(&mut self.0))
+    }
+
+    /// Add `other`'s counts to these, label set by label set.
+    fn add(&mut self, other: &Self) {
+        for (sum, count) in self.0.iter_mut().zip(other.0.iter()) {
+            *sum = sum.wrapping_add(*count);
+        }
     }
 }
 
@@ -982,13 +996,16 @@ fn row_of(block: &mut [PerKeyRow], labels: usize) -> Option<&mut PerKeyRow> {
 /// One direction of the cells that belong to the transport rather than to
 /// one of its open links — upstream's `None` link bucket
 /// (`commons/zenoh-stats/src/family.rs` @ `links: HashMap<Option<LinkLabels>, HashMap<S, M>>,`).
-/// The link-scoped families land here only when a link closes, which is why
-/// they are keyed by their full label set, protocol included.
+/// The link-scoped families land here when a link closes, in the fold of its protocol
+/// (`folds`), and when a transport is retired into this one, in the maps keyed by their full
+/// label set, protocol included; they are read as one ([`Self::bytes_read`] and its siblings).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct TransportDirection {
     bytes: BTreeMap<BytesLabels, u64>,
     transport_message: BTreeMap<TransportMessageLabels, u64>,
     network_message: BTreeMap<NetworkMessageLabels, u64>,
+    /// One fold for each protocol a link of the transport has carried.
+    folds: Vec<ProtocolFold>,
     network_message_payload: PayloadTable,
     network_message_dropped_payload: BTreeMap<NetworkMessageDroppedPayloadLabels, PayloadHistogram>,
     network_message_payload_per_key: PerKeyRows,
@@ -1005,10 +1022,75 @@ fn merge_into<L: Ord + Clone, M: StatsMetric>(into: &mut BTreeMap<L, M>, from: &
 }
 
 impl TransportDirection {
+    /// Make the fold of `protocol`'s links, unless one of its links made it before.
+    fn reserve_fold(&mut self, protocol: &str) {
+        if !self.folds.iter().any(|fold| fold.protocol == protocol) {
+            self.folds.push(ProtocolFold::of(protocol));
+        }
+    }
+
+    fn fold_mut(&mut self, protocol: &str) -> Option<&mut ProtocolFold> {
+        self.folds.iter_mut().find(|fold| fold.protocol == protocol)
+    }
+
+    /// The folds a closed link has written to.
+    fn closed_folds(&self) -> impl Iterator<Item = &ProtocolFold> {
+        self.folds.iter().filter(|fold| fold.closed)
+    }
+
+    /// The `bytes` series of the transport's own bucket: those retired into it and those its
+    /// closed links folded.
+    fn bytes_read(&self) -> BTreeMap<BytesLabels, u64> {
+        let mut series = self.bytes.clone();
+        for fold in self.closed_folds() {
+            let cell = series
+                .entry(BytesLabels {
+                    protocol: fold.protocol.clone(),
+                })
+                .or_default();
+            *cell = cell.wrapping_add(fold.bytes);
+        }
+        series
+    }
+
+    /// The `transport_message` series of the transport's own bucket, read as [`Self::bytes_read`].
+    fn transport_message_read(&self) -> BTreeMap<TransportMessageLabels, u64> {
+        let mut series = self.transport_message.clone();
+        for fold in self.closed_folds() {
+            let cell = series
+                .entry(TransportMessageLabels {
+                    protocol: fold.protocol.clone(),
+                })
+                .or_default();
+            *cell = cell.wrapping_add(fold.transport_message);
+        }
+        series
+    }
+
+    /// The `network_message` series of the transport's own bucket, read as
+    /// [`Self::bytes_read`]: a label set a closed link counted nothing of has no series.
+    fn network_message_read(&self) -> BTreeMap<NetworkMessageLabels, u64> {
+        let mut series = self.network_message.clone();
+        for fold in self.closed_folds() {
+            for (labels, value) in fold.network_message.counted() {
+                let cell = series
+                    .entry(NetworkMessageLabels {
+                        priority: labels.priority,
+                        message: labels.message,
+                        shm: labels.shm,
+                        protocol: fold.protocol.clone(),
+                    })
+                    .or_default();
+                *cell = cell.wrapping_add(value);
+            }
+        }
+        series
+    }
+
     fn merge_from(&mut self, other: &Self) {
-        merge_into(&mut self.bytes, &other.bytes);
-        merge_into(&mut self.transport_message, &other.transport_message);
-        merge_into(&mut self.network_message, &other.network_message);
+        merge_into(&mut self.bytes, &other.bytes_read());
+        merge_into(&mut self.transport_message, &other.transport_message_read());
+        merge_into(&mut self.network_message, &other.network_message_read());
         self.network_message_payload
             .merge_from(&other.network_message_payload);
         merge_into(
@@ -1041,8 +1123,8 @@ fn bytes_cells(m: &TransportMetrics, d: StatsDirection) -> Cells<'_, BytesLabels
             (Some(&link.labels), labels, d.of(&link.directions).bytes)
         })
         .collect();
-    let own = &d.of(&m.directions).bytes;
-    cells.extend(own.iter().map(|(l, v)| (None, l.clone(), *v)));
+    let own = d.of(&m.directions).bytes_read();
+    cells.extend(own.into_iter().map(|(l, v)| (None, l, v)));
     cells
 }
 
@@ -1060,8 +1142,8 @@ fn transport_message_cells(
             (Some(&link.labels), labels, value)
         })
         .collect();
-    let own = &d.of(&m.directions).transport_message;
-    cells.extend(own.iter().map(|(l, v)| (None, l.clone(), *v)));
+    let own = d.of(&m.directions).transport_message_read();
+    cells.extend(own.into_iter().map(|(l, v)| (None, l, v)));
     cells
 }
 
@@ -1081,8 +1163,8 @@ fn network_message_cells(
             cells.push((Some(&link.labels), labels, value));
         }
     }
-    let own = &d.of(&m.directions).network_message;
-    cells.extend(own.iter().map(|(l, v)| (None, l.clone(), *v)));
+    let own = d.of(&m.directions).network_message_read();
+    cells.extend(own.into_iter().map(|(l, v)| (None, l, v)));
     cells
 }
 
@@ -1151,7 +1233,8 @@ fn payload_per_key_cells(
 /// families and the payload families take no memory to count at all: a link's
 /// counters are made with the link, the payload tables with the transport, and
 /// the per-key rows when its filter list is set. Only a dropped payload's
-/// series is made the first time a drop of its labels is counted.
+/// series is made the first time a drop of its labels is counted. A link's
+/// close takes none either: its counts fold where its open made room for them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TransportMetrics {
     links: Vec<LinkMetrics>,
@@ -1209,8 +1292,12 @@ impl TransportMetrics {
     /// which is why a freshly opened link reports `0` rather than nothing.
     pub fn open_link(&mut self, link: LinkLabels) -> LinkSlot {
         let slot = LinkSlot(self.links.len());
+        let protocol = link.protocol();
+        for own in &mut self.directions {
+            own.reserve_fold(&protocol);
+        }
         self.links.push(LinkMetrics {
-            protocol: link.protocol(),
+            protocol,
             labels: link,
             open: true,
             directions: Default::default(),
@@ -1223,14 +1310,17 @@ impl TransportMetrics {
     /// and drop them from the per-link one — upstream's `remove_link`
     /// (`commons/zenoh-stats/src/family.rs` @ `pub(crate) fn remove_link(`). A
     /// folded series is created even at zero, as upstream's `drain_into`
-    /// creates its target.
+    /// creates its target. The fold of the link's protocol was made at its
+    /// open, so a close takes no memory.
     pub fn close_link(&mut self, slot: LinkSlot) {
         let Some(link) = self.links.get_mut(slot.0).filter(|link| link.open) else {
             return;
         };
         link.open = false;
         for (own, link_side) in self.directions.iter_mut().zip(link.directions.iter_mut()) {
-            link_side.drain_into(own, &link.protocol);
+            if let Some(fold) = own.fold_mut(&link.protocol) {
+                link_side.drain_into(fold);
+            }
         }
     }
 
@@ -1825,6 +1915,17 @@ impl StatsRegistry {
         }
     }
 
+    /// This registry as the node `zid` in role `whatami`, built as `build_version`, reports it:
+    /// what a host that counts its transports apart from where it names its node states as it
+    /// answers, so the document's every family is headed by the names the rest of its answer
+    /// gives (the cooperative engine's admin space).
+    pub fn reported_as(mut self, zid: &str, whatami: WhatAmI, build_version: &str) -> Self {
+        self.local_zid = String::from(zid);
+        self.local_whatami = whatami;
+        self.build_version = String::from(build_version);
+        self
+    }
+
     fn register(&mut self, labels: TransportLabels) -> StatsTransportId {
         let id = StatsTransportId(self.next_id);
         // A 64-bit count of registrations does not come back round.
@@ -2285,6 +2386,100 @@ impl<'a> EncodeCtx<'a> {
                 }
             }
         }
+    }
+}
+
+/// The peers that left a group's transport since its partitions were last read, by zid, each
+/// partition handed back with its link closed ([`MulticastMetrics::peer_left`]), in the order they
+/// left.
+pub type DepartedPeers = Vec<(Vec<u8>, MulticastPeerMetrics)>;
+
+/// A group's transport as a node's registry holds it: the group's own transport and one per peer
+/// the registry has seen on it, by zid. Upstream registers the group's transport when it opens and
+/// each peer's partition as the peer is admitted
+/// (`io/zenoh-transport/src/multicast/transport.rs` @ `.multicast_transport_stats(config.link.link.get_dst().to_string());`);
+/// a host that reads the group's counts as it answers a query registers the peers it finds at
+/// that read, which is the moment the registry is read.
+#[cfg(feature = "storage-profile")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegisteredGroup {
+    transport: StatsTransportId,
+    peers: BTreeMap<Vec<u8>, StatsTransportId>,
+}
+
+#[cfg(feature = "storage-profile")]
+impl RegisteredGroup {
+    /// Register in `registry` the transport whose counts `metrics` holds, on its group, with none
+    /// of its peers yet.
+    pub fn open(registry: &mut StatsRegistry, metrics: &MulticastMetrics) -> Self {
+        Self {
+            transport: registry.open_multicast_transport(metrics.group()),
+            peers: BTreeMap::new(),
+        }
+    }
+
+    /// Bring the registry's copy of the group up to `metrics`, its counts as of now: the group's
+    /// partition, each peer that left (`departed`) copied in and closed at `now_ms`, which marks
+    /// it disconnected until collection retires it, and each peer on the group, registered the
+    /// first time it is seen. The departures go first: a peer that left and came back between
+    /// two reads is two transports, the closed one and the new one, as it is two peer records
+    /// upstream.
+    pub fn sync(
+        &mut self,
+        registry: &mut StatsRegistry,
+        metrics: &MulticastMetrics,
+        departed: DepartedPeers,
+        now_ms: u64,
+    ) {
+        registry.set_transport_metrics(self.transport, metrics.transport().clone());
+        for (zid, left) in departed {
+            let id = match self.peers.remove(&zid) {
+                Some(id) => id,
+                // Joined and left between two reads: registered only to be reported as the
+                // disconnected transport it now is.
+                None => registry.open_multicast_peer(
+                    &crate::zid_hex::zid_to_zenoh_hex(&zid),
+                    left.whatami,
+                    metrics.group(),
+                ),
+            };
+            registry.set_transport_metrics(id, left.metrics().clone());
+            registry.close_transport(id, now_ms);
+        }
+        for (zid, peer) in metrics.peers() {
+            let id = *self.peers.entry(zid.to_vec()).or_insert_with(|| {
+                registry.open_multicast_peer(
+                    &crate::zid_hex::zid_to_zenoh_hex(zid),
+                    peer.whatami,
+                    metrics.group(),
+                )
+            });
+            registry.set_transport_metrics(id, peer.metrics().clone());
+        }
+    }
+
+    /// The transport stopped with the counts `last` and the departures `departed` it held: the
+    /// group and every peer still on it are copied in with their links closed and closed at
+    /// `now_ms`, as a deleted multicast transport drops every peer record it held.
+    pub fn close(
+        mut self,
+        registry: &mut StatsRegistry,
+        mut last: MulticastMetrics,
+        departed: DepartedPeers,
+        now_ms: u64,
+    ) {
+        self.sync(registry, &last, departed, now_ms);
+        last.close_links();
+        registry.set_transport_metrics(self.transport, last.transport().clone());
+        for (zid, peer) in last.peers() {
+            if let Some(id) = self.peers.get(zid) {
+                registry.set_transport_metrics(*id, peer.metrics().clone());
+            }
+        }
+        for id in self.peers.values() {
+            registry.close_transport(*id, now_ms);
+        }
+        registry.close_transport(self.transport, now_ms);
     }
 }
 

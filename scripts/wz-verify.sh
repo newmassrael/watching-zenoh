@@ -14,7 +14,8 @@
 # script resolved its own REPO from its path: a copy of the tree with no .git (an archive the lane
 # planner unpacks to list a parted lane) is read from the disk, the way the script read it.
 #
-# Every call builds first. The build is cargo's incremental one, so it costs nothing when the
+# Every call builds first, or runs the store's build of exactly its sources (below). The build is
+# cargo's incremental one, so it costs nothing when the
 # sources have not moved, and it is never skipped: a gate run from a binary older than its sources
 # would judge with rules the tree no longer holds. A build that fails ends here with cargo's message
 # and a non-zero exit, and nothing falls back to the Python script: a fallback would hide a broken
@@ -34,26 +35,218 @@
 # and the times decide only whether identical work is done again. The toolchain, the cargo
 # configuration and the flags are in cargo's own fingerprint, so the key needs only the sources.
 # A copy with no checkout named is refused rather than built inside itself.
+#
+# The store. A build is kept by what it is a function of, so that every checkout of a machine whose
+# inputs hold the same content runs one build of them, and no new worktree builds again what another
+# built (docs/design/land-submit-side.md, 4). The store is WZ_VERIFY_STORE (absolute), else the
+# host's cache directory: `$XDG_CACHE_HOME/wz-verify-store`, else `~/.cache/wz-verify-store`, the
+# way scripts/lib/validate_once.py keeps its passes. A checkout runs the binary kept under the key
+# of its inputs and builds it there first when it is missing. The key is the content of
+# tools/wz-verify, rust-toolchain.toml and .cargo/config.toml as the checkout holds them (staged
+# into a scratch copy of its index, so a change not yet committed is keyed by its content and the
+# checkout's own index is not written), the flags cargo reads from the environment, the machine's
+# architecture and its C library, which the binary links. That is every input of the release
+# binary (its dep-info lists no file outside tools/wz-verify), so a kept binary is never older
+# than its sources. One key is built by one caller at a time (a lock of the key, where `flock`
+# is on the machine; another caller of the key waits and runs what the first kept). The store
+# keeps the 16 entries used last, and of those only what was used within
+# seven days. Two arguments serve a caller that carries the store between machines and
+# run no gate:
+#   --entry <file>  append `path=<entry>` and `name=<key>` to <file> (a workflow step's output
+#                   file); build nothing
+#   --build         make the binary this checkout's calls run
+# The cache that carries the store between runs is .github/actions/wz-verify. `--selftest` drives the
+# key and the pruning on a repository it makes, and builds nothing.
 
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-if (($# == 0)); then
-    echo "usage: scripts/wz-verify.sh <gate> [ARGS...]" >&2
+usage() {
+    echo "usage: scripts/wz-verify.sh <gate> [ARGS...] | --entry <file> | --build | --selftest" >&2
     echo "  a gate is named by the Python module it ports" >&2
     exit 2
-fi
+}
+(($# > 0)) || usage
+mode=gate
+case "$1" in
+    --entry)
+        (($# == 2)) || usage
+        mode=entry
+        entry_out="$2"
+        ;;
+    --build)
+        (($# == 1)) || usage
+        mode=build
+        ;;
+    --selftest)
+        (($# == 1)) || usage
+        mode=selftest
+        ;;
+    -*) usage ;;
+esac
 
 # shellcheck source=scripts/lib/artifact-root.sh
 source "$root/scripts/lib/artifact-root.sh"
 
+#: How many entries the store keeps, and for how many days an entry nobody ran is kept.
+STORE_KEEP=16
+STORE_DAYS=7
+
+# The store's directory, printed; nothing when the host names no cache directory.
+store_dir() {
+    if [[ -n "${WZ_VERIFY_STORE:-}" ]]; then
+        printf '%s\n' "$WZ_VERIFY_STORE"
+    elif [[ "${XDG_CACHE_HOME:-}" == /* ]]; then
+        printf '%s\n' "$XDG_CACHE_HOME/wz-verify-store"
+    elif [[ "${HOME:-}" == /* && "$HOME" != / ]]; then
+        printf '%s\n' "$HOME/.cache/wz-verify-store"
+    fi
+}
+
+# The store's entry for the checkout at $tree, printed; nothing when there is no store.
+store_entry() {
+    local store inputs=(tools/wz-verify rust-toolchain.toml .cargo/config.toml)
+    store="$(store_dir)"
+    [[ -n "$store" ]] || return 0
+    if [[ "$store" != /* ]]; then
+        echo "wz-verify.sh: WZ_VERIFY_STORE must be an absolute path, got '$store'" >&2
+        return 2
+    fi
+    # A command substitution does not inherit errexit, so each step's failure is returned here.
+    local index scratch listing key input
+    index="$(git -C "$tree" rev-parse --path-format=absolute --git-path index)" || return 2
+    scratch="$(mktemp "${TMPDIR:-/tmp}/wz-verify-index.XXXXXX")" || return 2
+    if [[ -f "$index" ]]; then
+        cp -- "$index" "$scratch" || { rm -f -- "$scratch"; return 2; }
+    else
+        rm -f -- "$scratch"
+    fi
+    for input in "${inputs[@]}"; do
+        if [[ -e "$tree/$input" ]]; then
+            GIT_INDEX_FILE="$scratch" git -C "$tree" add -A -- "$input" || { rm -f -- "$scratch"; return 2; }
+        else
+            GIT_INDEX_FILE="$scratch" git -C "$tree" rm -r -q --cached --ignore-unmatch -- "$input" \
+                || { rm -f -- "$scratch"; return 2; }
+        fi
+    done
+    listing="$(GIT_INDEX_FILE="$scratch" git -C "$tree" ls-files -s -- "${inputs[@]}")" \
+        || { rm -f -- "$scratch"; return 2; }
+    rm -f -- "$scratch" "$scratch.lock"
+    key="$(
+        set -o pipefail
+        {
+            printf '%s\n' "$listing"
+            printf 'machine %s\nlibc %s\n' "$(uname -m)" "$(getconf GNU_LIBC_VERSION 2>/dev/null || echo unknown)"
+            env | LC_ALL=C sort | grep -E '^(RUSTC|RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_BUILD_[A-Z_]+|CARGO_PROFILE_[A-Z_]+|CARGO_TARGET_[A-Z0-9_]+_(LINKER|RUSTFLAGS))=' || true
+        } | sha256sum
+    )" || return 2
+    mkdir -p -- "$store" || return 2
+    printf '%s/%s\n' "$store" "${key%% *}"
+}
+
+# Drop what the store no longer keeps: past the $STORE_KEEP entries used last, and any not used
+# within $STORE_DAYS days. A binary a caller runs now keeps running: its file is unlinked, not
+# changed.
+prune_store() {
+    local store="$1" name kept=0
+    local -a names=()
+    mapfile -t names < <(cd -- "$store" && ls -1t -- 2>/dev/null)
+    for name in "${names[@]}"; do
+        # A lock or a copy left by a caller that ended before it renamed it in.
+        if [[ "$name" =~ ^[0-9a-f]{64}\.(lock|[0-9]+)$ ]]; then
+            [[ -e "$store/${name%.*}" || -z "$(find "$store/$name" -maxdepth 0 -mtime +"$STORE_DAYS" 2>/dev/null)" ]] \
+                || rm -f -- "$store/$name"
+            continue
+        fi
+        [[ "$name" =~ ^[0-9a-f]{64}$ ]] || continue
+        kept=$((kept + 1))
+        if ((kept > STORE_KEEP)) || [[ -n "$(find "$store/$name" -maxdepth 0 -mtime +"$STORE_DAYS" 2>/dev/null)" ]]; then
+            rm -f -- "$store/$name" "$store/$name.lock"
+        fi
+    done
+}
+
+# The store's key and its pruning, on a repository made for it: no build, no gate.
+store_selftest() {
+    local fixture failed=0 a b c d e names
+    fixture="$(mktemp -d "${TMPDIR:-/tmp}/wz-verify-selftest.XXXXXX")"
+    expect() { # <what> <command that holds>...
+        local what="$1"
+        shift
+        if "$@"; then echo "  ok   $what"; else echo "  FAIL $what"; failed=$((failed + 1)); fi
+    }
+    tree="$fixture/tree"
+    mkdir -p "$tree/tools/wz-verify/src" "$tree/.cargo" "$fixture/store"
+    printf '[package]\n' >"$tree/tools/wz-verify/Cargo.toml"
+    printf 'fn main() {}\n' >"$tree/tools/wz-verify/src/main.rs"
+    printf '[toolchain]\n' >"$tree/rust-toolchain.toml"
+    printf '[build]\n' >"$tree/.cargo/config.toml"
+    printf 'other\n' >"$tree/other.txt"
+    git -C "$tree" init -q
+    git -C "$tree" add -A
+    git -C "$tree" -c core.hooksPath=/dev/null -c user.name=selftest -c user.email=selftest@invalid \
+        commit -q -m fixture
+    export WZ_VERIFY_STORE="$fixture/store"
+    a="$(store_entry)"
+    b="$(store_entry)"
+    # Red when the key moves with nothing changed, or lies outside the store.
+    expect "one content is one key" test "$a" = "$b"
+    expect "the key is an entry of the store" test "${a%/*}" = "$fixture/store"
+    printf 'x\n' >>"$tree/other.txt"
+    expect "a file that is no input of the build does not move the key" test "$(store_entry)" = "$a"
+    printf '// edit\n' >>"$tree/tools/wz-verify/src/main.rs"
+    c="$(store_entry)"
+    # Red when a change not yet committed shares the committed content's binary.
+    expect "a change of a source not yet committed is another key" test "$c" != "$a"
+    expect "keying leaves the checkout's index as it was" test -z "$(git -C "$tree" diff --cached --name-only)"
+    git -C "$tree" checkout -q -- tools/wz-verify/src/main.rs
+    printf 'fn f() {}\n' >"$tree/tools/wz-verify/src/new.rs"
+    d="$(store_entry)"
+    expect "a new source not yet added is another key" test "$d" != "$a"
+    rm -f -- "$tree/tools/wz-verify/src/new.rs"
+    e="$(RUSTFLAGS=-Cdebuginfo=1 store_entry)"
+    expect "the flags cargo reads are in the key" test "$e" != "$a"
+    expect "CONTROL: the committed content keys as it did" test "$(store_entry)" = "$a"
+
+    local store="$fixture/store" i now
+    rm -rf -- "$store"
+    mkdir -p "$store"
+    now="$(date +%s)"
+    for i in 1 2 3 4 5; do
+        : >"$store/$(printf '%064x' "$i")"
+        touch -d "@$((now - 86400 * (10 - i)))" "$store/$(printf '%064x' "$i")"
+    done
+    touch -d "@$now" "$store/$(printf '%064x' 4)" "$store/$(printf '%064x' 5)"
+    : >"$store/$(printf '%064x' 9).lock"
+    touch -d "@$((now - 86400 * 9))" "$store/$(printf '%064x' 9).lock"
+    : >"$store/$(printf '%064x' 8).lock"
+    : >"$store/$(printf '%064x' 7).4242"
+    touch -d "@$((now - 86400 * 9))" "$store/$(printf '%064x' 7).4242"
+    : >"$store/another-file"
+    STORE_KEEP=3 prune_store "$store"
+    names="$(find "$store" -mindepth 1 -printf '%f\n' | sed -E 's/^0+//' | LC_ALL=C sort | tr '\n' ' ')"
+    # Red when an entry used today is dropped, an entry unused for longer than the days kept stays,
+    # a lock beside nothing outlives the days kept, or a file not of the store is touched.
+    expect "the store keeps what was used last and within the days kept: $names" \
+        test "$names" = "3 4 5 8.lock another-file "
+    rm -rf -- "$fixture"
+    echo "wz-verify.sh selftest: $failed failure(s)"
+    ((failed == 0))
+}
+
 # Physical, as git names a checkout's top level and as each script's resolved path named it.
+if [[ "$mode" == selftest ]]; then
+    store_selftest
+    exit
+fi
 tree="$(cd "$root" && pwd -P)"
 top="$(git -C "$tree" rev-parse --show-toplevel 2>/dev/null || true)"
+entry=""
 if [[ -n "$top" && "$(cd "$top" && pwd -P)" == "$tree" ]]; then
     wz_artifact_root_init "$root" || exit 2
     target="$(wz_artifact_dir "$root/tools/wz-verify")/target"
+    entry="$(store_entry)"
 else
     checkout="${WZ_VERIFY_BUILD_CHECKOUT:-}"
     if [[ "$checkout" != /* || ! -f "$checkout/tools/wz-verify/Cargo.toml" ]]; then
@@ -77,6 +270,37 @@ else
     done
 fi
 
+if [[ "$mode" == entry ]]; then
+    [[ -z "$entry" ]] || printf 'path=%s\nname=%s\n' "$entry" "${entry##*/}" >>"$entry_out"
+    exit 0
+fi
+
 cd "$root"
-cargo build --release --locked -q -p wz-verify --manifest-path "$root/tools/wz-verify/Cargo.toml" --target-dir "$target"
-exec "$target/release/wz-verify" --root "$tree" "$@"
+binary="$target/release/wz-verify"
+build_here() {
+    cargo build --release --locked -q -p wz-verify --manifest-path "$root/tools/wz-verify/Cargo.toml" --target-dir "$target"
+}
+if [[ -z "$entry" ]]; then
+    build_here
+elif [[ ! -x "$entry" ]]; then
+    lock_fd=""
+    if command -v flock >/dev/null 2>&1; then
+        exec {lock_fd}>"$entry.lock"
+        flock "$lock_fd"
+    fi
+    # Another caller of the key may have kept it while this one waited.
+    if [[ ! -x "$entry" ]]; then
+        build_here
+        # Whole or absent: a call beside this one runs the entry only once it is renamed in.
+        cp -- "$binary" "$entry.$$"
+        mv -f -- "$entry.$$" "$entry"
+        prune_store "${entry%/*}"
+    fi
+    [[ -z "$lock_fd" ]] || exec {lock_fd}>&-
+fi
+if [[ -n "$entry" ]]; then
+    touch -c -- "$entry"
+    binary="$entry"
+fi
+[[ "$mode" == gate ]] || exit 0
+exec "$binary" --root "$tree" "$@"

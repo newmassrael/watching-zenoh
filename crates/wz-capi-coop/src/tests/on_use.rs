@@ -11,7 +11,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use wz_capi_port::{KeyAsk, KeyNotHeld, SessionEngine, SessionKeys, SubscriberSink, WireKey};
+use wz_capi_port::{KeyAsk, KeyNotHeld, SessionApi, SessionKeys, SubscriberSink, WireKey};
 use wz_session_core::key_arena::block_bytes;
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::locality::Locality;
@@ -84,7 +84,6 @@ fn an_objects_key_is_a_copy_of_its_own_and_refused_past_the_sessions_bound() {
         .key(KeyAsk::Hold("demo/held"))
         .expect("room for a copy")
         .expect("a hold answers its key");
-    assert!(held.is_own());
     assert_eq!(held.as_str(), "demo/held");
     assert_eq!(
         engine.key_counts().used,
@@ -95,8 +94,12 @@ fn an_objects_key_is_a_copy_of_its_own_and_refused_past_the_sessions_bound() {
         .key(KeyAsk::Share(&held))
         .expect("room for a copy")
         .expect("a share answers its key");
-    assert!(shared.is_own());
     assert_eq!(shared.as_str(), "demo/held");
+    assert_ne!(
+        shared.as_str().as_ptr(),
+        held.as_str().as_ptr(),
+        "a share is another copy"
+    );
     assert!(matches!(keys(&engine).key(KeyAsk::Release(held)), Ok(None)));
     assert!(matches!(
         keys(&engine).key(KeyAsk::Release(shared)),
@@ -124,16 +127,13 @@ fn a_subscriber_declared_after_the_open_is_told_and_handed_a_push() {
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    let received = received.clone();
-                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                        assert_eq!(sample.payload, b"hello");
-                        received.fetch_add(1, Ordering::SeqCst);
-                    })
-                },
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                let received = received.clone();
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    assert_eq!(sample.payload, b"hello");
+                    received.fetch_add(1, Ordering::SeqCst);
+                })
+            }),
         )
         .expect("the session declares the subscriber");
     sim.steps_until(&engine, 0, "the stand-in to see the subscriber", || {
@@ -149,7 +149,7 @@ fn a_subscriber_declared_after_the_open_is_told_and_handed_a_push() {
 /// role's at the place's first face: none at the open, one once a face is attached, which then
 /// comes up. Turned red by an open that makes every place's slot (`direct::count_face_rows` making
 /// the faces of its rows past the dial role's), or by an attach that makes none (`direct::make_face_row` left out of
-/// `CoopEngine::attach_face`): the attached face then has no slot a read turns and never comes
+/// `Session::attach_face`): the attached face then has no slot a read turns and never comes
 /// up.
 #[cfg(feature = "listen")]
 #[test]
@@ -210,6 +210,8 @@ fn an_on_use_plan_lays_out_no_place_for_the_rooms_or_the_runtime() {
         &mut plan,
         &crate::engine::OpenHolds {
             held: &HeldPlaces::NONE,
+            #[cfg(feature = "lookup-walk")]
+            lookup: None,
         },
     )
     .expect("the holds lay out");
@@ -233,7 +235,7 @@ fn an_on_use_plan_lays_out_no_place_for_the_rooms_or_the_runtime() {
 /// (`runtime-plan`) or not, and whether it takes faces beside its dial role's or not: none of the
 /// session's one table set, the key arena, the faces' sets and the index of the held ones, a peer's
 /// tables, the places of the rooms or of a step, the
-/// declaration watchers, the gets' tables, the held Finals or the round's tables, each counted from
+/// declaration watchers, the gets' tables or the held Finals, each counted from
 /// the plan and taking its memory at its first row, nor the links' buffers and places, which each
 /// link takes of the heap as it opens, nor the endpoints' texts, which each role's table takes as
 /// its first is written, nor the reassembly buffers, which each chain takes as it starts; the
@@ -258,14 +260,11 @@ fn an_on_use_plan_from_the_config_lays_out_no_row_of_the_tables_it_counts() {
         "the endpoints' texts take their own rows"
     );
     for part in [
-        "link receive flags",
         "link receive buffers",
         "link receive heads",
-        "link transmit flags",
+        "link transmit record",
         "link transmit slots",
-        "link places",
-        "link reserve slots",
-        "reassembly flags",
+        "reassembly record",
         "reassembly buffers",
     ] {
         assert!(!laid(part), "{part} lies on the heap, each link's own");
@@ -285,10 +284,6 @@ fn an_on_use_plan_from_the_config_lays_out_no_row_of_the_tables_it_counts() {
         "held replies",
         "held finals",
         "kept answers",
-        "delivery records",
-        "delivery callbacks",
-        "delivery keys",
-        "delivery round",
     ] {
         assert!(!laid(part), "{part} is counted, not laid out");
     }
@@ -353,68 +348,10 @@ fn an_on_use_sessions_links_take_their_batch_of_the_heap() {
     );
     let links = links_of(&config).expect("within the address space");
     let report = link_buffers(links, config.batch_size, &config.limits).expect("the plan's batch");
-    // A listening session's links share the outbound slots in either form: on use as a count
-    // each link's own slot is sent under (`TransportRows::bound_links`).
-    let transmit = if cfg!(feature = "listen") {
-        wz_session_core::caps::TX_POOL_SLOTS.min(links)
-    } else {
-        links
-    };
     assert_eq!(
         (report.receive, report.transmit, report.bytes),
-        (links, transmit, batch),
-        "a buffer of the batch for each link, and the slots they share"
-    );
-}
-
-/// A listening session whose tables take their memory on use bounds its links by the outbound
-/// slots they share, as the lent form's pool does: with one slot for more links than one the plan
-/// reads the pool short, and the links' source, unbounded as counted (CONTROL), is bounded by a
-/// count of one over every link. Turned red by a plan that counts no slots on use
-/// (`pooled_buffers` holding the outbound slots to the receive pools' `LINKS_SHARE_POOLS`), by
-/// `tx_pool_short` answering never on use, or by a source the bound is not handed
-/// (`TransportRows::bound_links`).
-#[cfg(feature = "listen")]
-#[test]
-fn an_on_use_listeners_links_are_bounded_by_the_slots_they_share() {
-    use crate::arena::{links_of, ArenaPlan, LinkSlotFlag};
-    use wz_session_core::caps;
-
-    let mut limits = SessionLimits::defaults();
-    if limits.select_tx_pool_slots(1).is_err() {
-        // A build that keeps the build's value alone has no pool of one slot to try.
-        return;
-    }
-    let config = crate::CoopConfig {
-        whatami: wz_session_core::WhatAmI::Peer,
-        listen: vec!["tcp/127.0.0.1:0".to_owned()],
-        limits,
-        ..super::client_config()
-    };
-    let links = links_of(&config).expect("within the address space");
-    assert!(links > 1, "CONTROL: the listener holds more links than one");
-    let plan = ArenaPlan::of(&config, &config.limits).expect("the limits lay a plan out");
-    assert!(plan.tx_pool_short(), "one slot for more links than one");
-    let transport = plan
-        .transport()
-        .counted()
-        .expect("the allocator has the count");
-    assert_eq!(
-        transport.links.bound(),
-        None,
-        "CONTROL: counted, no bound yet"
-    );
-    let flags: [LinkSlotFlag; caps::TX_POOL_SLOTS] = core::array::from_fn(|_| Default::default());
-    // SAFETY: the flags are this test's, each free, reached by nothing else, and they outlive the
-    // source, which is read and dropped here.
-    let bounded = unsafe {
-        plan.transport()
-            .bound_links(transport.links, core::ptr::NonNull::from(&flags).cast())
-    };
-    assert_eq!(
-        bounded.bound(),
-        Some((1, links)),
-        "a count of one over every link"
+        (links, links, batch),
+        "a buffer of the batch and a transmit ring for each link"
     );
 }
 
@@ -488,7 +425,7 @@ fn an_on_use_open_asks_its_memory_for_its_state_alone() {
     assert_eq!(engine.arena_bytes(), 0, "no arena is reserved");
     let first = BLOCK.first.load(Ordering::SeqCst) as *const u8;
     assert!(!first.is_null(), "the block was given");
-    #[cfg(any(feature = "queryable", feature = "connectivity"))]
+    #[cfg(wz_state_planes)]
     {
         let state = engine.state_at() as usize;
         let block = first as usize..first as usize + BLOCK.bytes.load(Ordering::SeqCst);

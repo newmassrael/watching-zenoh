@@ -16,7 +16,7 @@ the pinned tree.
 wz: a single-session client of `wz-ap-demo` hosts one with `--config-queryable`.
 `wz-ap-demo --config <file>` is the daemon form and reads the file as zenohd
 does, through the one table of zenohd's writes over its file
-(`DAEMON_OVERRIDES` in `crates/wz-runtime-tokio/src/zenoh_config.rs`): it hosts
+(`DAEMON_OVERRIDES` in `crates/wz-open-plan/src/zenoh_config.rs`): it hosts
 the admin space in every run-mode that has one, whatever the file says about
 `adminspace/enabled` (an explicit `false` included, which the report names as
 overridden), under the permissions the file states. The expansion adds

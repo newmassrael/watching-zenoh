@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use wz_capi_port::{SessionDrive, SessionEngine, SubscriberSink, WireKey};
+use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
@@ -31,7 +31,7 @@ fn until_seen(what: &str, done: impl Fn() -> bool) {
 /// A Push the router sends while the test's thread holds the session's lock is not read: the read
 /// task's step of the link waits for the session, and takes the Push once the lock is let go.
 /// The CONTROL is the same Push reaching the subscriber after. Turned red by a step of the link
-/// in this form that reads its input without the session's lock (`CoopEngine::walk_pump`).
+/// in this form that reads its input without the session's lock (`Session::walk`).
 #[test]
 fn a_links_step_in_the_one_lock_form_waits_for_the_session() {
     let router = Router::start(CatchAll::None);
@@ -43,12 +43,12 @@ fn a_links_step_in_the_one_lock_form_waits_for_the_session() {
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_: &SampleRef<'_>| {
                     into.fetch_add(1, Ordering::SeqCst);
                 }),
-            },
+            ),
         )
         .expect("the session declares the subscriber");
     until(&engine, "the router to see the subscriber", || {
@@ -111,10 +111,7 @@ fn a_callback_in_the_one_lock_form_finds_the_session_free() {
             "demo/in/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink,
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, sink),
         )
         .expect("the session declares the subscriber");
     until(&engine, "the router to see the subscriber", || {
@@ -150,8 +147,8 @@ mod rows {
 
     /// A subscriber's row handing what it hears to `sink`, the timestamp shown when `expose`,
     /// boxed so it lies where it is while a call of it runs.
-    fn row(sink: SubscriberSink, expose: bool) -> Box<SubscriberRow> {
-        Box::new(SubscriberRow::new(
+    fn row(sink: SubscriberSink, expose: bool) -> Box<SubscriberRow<wz_capi_port::PortCallbacks>> {
+        Box::new(SubscriberRow::<wz_capi_port::PortCallbacks>::new(
             WireKey::literal().into_anchor(),
             sink,
             expose,
@@ -159,7 +156,7 @@ mod rows {
     }
 
     /// Hand `sample` to `row` by a call begun as the session's dispatch begins one, and end it.
-    fn hand(row: &SubscriberRow, sample: &SampleRef<'_>) {
+    fn hand(row: &SubscriberRow<wz_capi_port::PortCallbacks>, sample: &SampleRef<'_>) {
         let call = SubscriberCall::new(row.begin().expect("a live row begins a call"));
         call.hand_pinned(sample);
         assert!(
@@ -344,4 +341,100 @@ mod rows {
             "each subscriber reads the key where the block lies"
         );
     }
+}
+
+/// The word the one-lock form's sessions keep their dues in, as its lock kind names it.
+type FormWord = <crate::form::SessionLock as wz_runtime_coop::sync::LockKind>::Word;
+
+/// A word of the one-lock form written under the session's lock and read by a thread that holds
+/// nothing, as a read working out its wait reads a link's due, is read whole: each value written
+/// carries its own count in both halves, and every value read has the two halves equal and never
+/// goes back. The CONTROL is the reader having read the writer's last value. Turned red by a word
+/// of two halves read with no order between them, and, at compile time, by a word that is a cell
+/// (`form::UnderCoreLock`'s holders, `HeldUnderOneLock`), which no thread but its holder may load.
+#[test]
+fn the_one_lock_forms_word_is_read_whole_beside_its_writer() {
+    use wz_session_core::runtime_cell::WordCell;
+    fn crosses<T: Send + Sync>() {}
+    crosses::<FormWord>();
+    const WRITES: u64 = 200_000;
+    let pair = |count: u64| (count << 32) | count;
+    let word = Arc::new(<FormWord as WordCell>::new(pair(0)));
+    let writer = {
+        let word = word.clone();
+        std::thread::spawn(move || {
+            for count in 1..=WRITES {
+                word.store(pair(count), Ordering::Release);
+            }
+        })
+    };
+    let mut last = 0u64;
+    while last < WRITES {
+        let read = word.load(Ordering::Acquire);
+        let (high, low) = (read >> 32, read & u64::from(u32::MAX));
+        assert_eq!(high, low, "a value read whole: {read:#x}");
+        assert!(
+            low >= last,
+            "a value read never goes back: {low} after {last}"
+        );
+        last = low;
+    }
+    writer.join().expect("the writer ends");
+    assert_eq!(
+        last, WRITES,
+        "CONTROL: the reader read the writer's last value"
+    );
+}
+
+/// A bound over the links' dues that one thread lowers as it arms each due while another thread
+/// writes the bound anew from the dues, as a waiting read with nothing held walks them in the
+/// one-lock form, is never left past a due armed: each write of the bound compares the word it
+/// read. The CONTROL is the bound of the same dues walked alone. Turned red by a word whose
+/// compare and write are two steps another thread's write falls between, which loses a lowering.
+#[test]
+fn a_bound_lowered_beside_a_walk_of_the_one_lock_form_stands_at_no_due_past() {
+    use wz_session_core::session_timers::{SessionTimers, TimerEntry, NEVER};
+    const DUES: usize = 64;
+    const ROUNDS: u64 = 200;
+    struct Dues {
+        bound: SessionTimers<FormWord>,
+        entries: Vec<TimerEntry<FormWord>>,
+    }
+    let dues = Arc::new(Dues {
+        bound: SessionTimers::new(),
+        entries: (0..DUES).map(|_| TimerEntry::never()).collect(),
+    });
+    let earliest = |dues: &Dues| {
+        dues.entries
+            .iter()
+            .map(TimerEntry::at_us)
+            .min()
+            .unwrap_or(NEVER)
+    };
+    for round in 0..ROUNDS {
+        let walker = {
+            let dues = dues.clone();
+            std::thread::spawn(move || {
+                for _ in 0..DUES {
+                    let _ = dues.bound.walk(|| earliest(&dues));
+                }
+            })
+        };
+        let base = (ROUNDS - round) * 1_000_000;
+        for (at, entry) in dues.entries.iter().enumerate() {
+            dues.bound.arm(entry, base + (DUES - at) as u64);
+        }
+        walker.join().expect("the walker ends");
+        assert!(
+            dues.bound.next_us() <= earliest(&dues),
+            "round {round}: the bound {} stands past the earliest due {}",
+            dues.bound.next_us(),
+            earliest(&dues)
+        );
+    }
+    assert_eq!(
+        dues.bound.walk(|| earliest(&dues)),
+        earliest(&dues),
+        "CONTROL: a walk alone writes the earliest due"
+    );
 }

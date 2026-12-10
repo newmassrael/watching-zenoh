@@ -18,10 +18,8 @@
 //! holds one the port is not asked for another, so the next connection waits queued on it as
 //! upstream's does.
 
-use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::cell::RefCell;
-use core::ffi::c_int;
 use core::marker::PhantomData;
 
 use wz_session_core::group_locator::GroupLocator;
@@ -34,13 +32,12 @@ use crate::ip_link::PlacesStream;
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::{BufferSource, LinkBuffers, RxOf, TxOf};
 use crate::session_drive::{
-    LinkListener, LinkOpenError, ListenerBeside, Locator, OpenedLink, PendingDial, SessionLinks,
-    WaitOn, WsLocator,
+    LinkListener, ListenerBeside, Locator, OpenedLink, PendingDial, SessionLinks, WaitOn, WsLocator,
 };
 use crate::stream_link::{
     stream_ends_fit, StreamDial, StreamFlow, StreamFraming, StreamListen, StreamSocket,
 };
-use crate::udp_link::SERVICE_WAIT_MS;
+use wz_session_core::transport_refusal::LinkOpenError;
 
 /// The receive buffer of a WebSocket link: the largest batch zenoh's link sends behind the
 /// longest header a frame has.
@@ -70,6 +67,10 @@ pub type WsDriverOf<P, N> = StreamFlow<P, <N as CountKind>::Flag>;
 struct WsPlace<N: CountKind> {
     cells: N::Cells,
     owner_waits: bool,
+    /// The most every link keeps of the interfaces its stack names
+    /// ([`SessionLinks::hold_interfaces_to`]).
+    #[cfg(feature = "link-interfaces")]
+    interfaces: wz_session_core::link::InterfaceBounds,
 }
 
 // Not derived: a derive would ask `N: Clone` and `N: Default` of a kind of count.
@@ -86,6 +87,8 @@ impl<N: CountKind> Default for WsPlace<N> {
         Self {
             cells: Default::default(),
             owner_waits: false,
+            #[cfg(feature = "link-interfaces")]
+            interfaces: wz_session_core::link::InterfaceBounds::BUILD,
         }
     }
 }
@@ -148,6 +151,8 @@ impl<N: CountKind> WsPlace<N> {
         T: PlacesStream<N>,
     {
         let owner_waits = self.owner_waits;
+        #[cfg(feature = "link-interfaces")]
+        let interfaces = self.interfaces;
         let fits = stream_ends_fit(&stream);
         let placed = T::place(&self.cells, fits, |place| {
             let framing = StreamFraming::Ws(framing);
@@ -155,6 +160,8 @@ impl<N: CountKind> WsPlace<N> {
             if owner_waits {
                 link.wait_by_owner();
             }
+            #[cfg(feature = "link-interfaces")]
+            link.hold_interfaces_to(interfaces);
             link
         })?;
         Ok(T::opened(placed))
@@ -207,7 +214,6 @@ type DialCell<O, N> = RefCell<Option<WsDialing<Stream<O>, N>>>;
 /// Its link is placed by the stack `T` the WebSocket links wrap.
 pub struct WsDial<O: WsOpen, T, N: CountKind = OneTask> {
     dialing: Option<CellRc<DialCell<O, N>, N>>,
-    opener: O,
     place: WsPlace<N>,
     placing: PhantomData<fn() -> T>,
 }
@@ -237,42 +243,6 @@ where
     }
 }
 
-impl<O: WsOpen, T: PlacesStream<N>, N: CountKind> WsDial<O, T, N>
-where
-    Stream<O>: 'static,
-    <N as CountKind>::Flag: HoldsSocket<Stream<O>>,
-{
-    /// The dial, waited out: asked again each time its connection can be written or read, until
-    /// the server answers or [`OPEN_WAIT_US`] has passed on the opener's clock, which refuses it
-    /// as an open worth trying later.
-    fn wait(mut self) -> Result<OpenedLink<T::Pump, N>, LinkOpenError> {
-        let deadline = self.opener.now_us().saturating_add(OPEN_WAIT_US);
-        loop {
-            if let Some(made) = self.poll() {
-                return made;
-            }
-            let now = self.opener.now_us();
-            let cell = self.dialing.as_deref().ok_or(LinkOpenError::Refused)?;
-            let held = cell.borrow();
-            let dialing = held.as_ref().ok_or(LinkOpenError::Refused)?;
-            if now >= deadline {
-                return Err(LinkOpenError::Refused);
-            }
-            let wait_ms = deadline
-                .saturating_sub(now)
-                .div_ceil(1_000)
-                .min(u64::try_from(SERVICE_WAIT_MS).unwrap_or(u64::MAX));
-            if dialing.filled.is_none() {
-                dialing.stream.wait_writable(wait_ms.saturating_mul(1_000));
-            } else {
-                dialing
-                    .stream
-                    .wait_readable(c_int::try_from(wait_ms).unwrap_or(c_int::MAX));
-            }
-        }
-    }
-}
-
 /// A dial of [`WsLinks`] over the stack `T`: the stack's, or a WebSocket one.
 pub enum WsLinksDial<D, O: WsOpen, T, N: CountKind = OneTask> {
     /// A dial of the stack the WebSocket links stand beside.
@@ -294,6 +264,13 @@ where
         match self {
             Self::Links(dial) => dial.poll(),
             Self::Ws(dial) => dial.poll(),
+        }
+    }
+
+    fn answered_between_steps(&self) -> bool {
+        match self {
+            Self::Links(dial) => dial.answered_between_steps(),
+            Self::Ws(dial) => dial.answered_between_steps(),
         }
     }
 }
@@ -335,7 +312,7 @@ type HandshakeRow<O, N> = Option<WsAccepting<Stream<O>, N>>;
 /// connections it accepted whose requests are still to be answered, in a table of rows reserved
 /// when it opened, as many as the stack's `handshakes`. Its links are placed by the stack `T`.
 pub struct WsListener<O: WsOpen, T, N: CountKind> {
-    listener: Box<dyn StreamListen<Stream = Stream<O>>>,
+    listener: <O::Dial as StreamDial>::Listener,
     opener: O,
     shape: WsShape<N>,
     /// One row for each handshake that may run at once, a connection or free: its length is
@@ -431,6 +408,39 @@ where
             None
         }
     }
+
+    // With no handshake under way, the port's work is the next connection on the listener's
+    // queue, which the wait above finds; a handshake is stepped by each accept, at every step,
+    // so its request and its deadline are read on time.
+    fn asked_when_ready(&self) -> bool {
+        self.idle() && self.has_room() && stream_asked_when_ready(&self.listener)
+    }
+
+    // An accept begins the handshake of the connection it took.
+    fn accept_may_start_work(&self) -> bool {
+        true
+    }
+
+    // The listener's wait is the port's while no request is under way (`Self::input_wait`).
+    #[cfg(feature = "secure-stream")]
+    fn waits_for_room(&self) -> bool {
+        self.idle() && self.has_room() && self.listener.waits_for_room()
+    }
+}
+
+/// Whether the stream listener under a `ws/` port is asked for a connection once its wait found
+/// it ready (`StreamListen::asked_when_ready`): always, in a build that links no listener with
+/// work of its own (`secure-stream`).
+fn stream_asked_when_ready<L: StreamListen + ?Sized>(listener: &L) -> bool {
+    #[cfg(feature = "secure-stream")]
+    {
+        listener.asked_when_ready()
+    }
+    #[cfg(not(feature = "secure-stream"))]
+    {
+        let _ = listener;
+        true
+    }
 }
 
 /// The links of the stack `S` and WebSocket links beside them, over the connections `O` opens: a
@@ -476,6 +486,8 @@ impl<S, O: WsOpen, N: CountKind> WsLinks<S, O, N> {
                 place: WsPlace {
                     cells: Default::default(),
                     owner_waits: self.shape.place.owner_waits,
+                    #[cfg(feature = "link-interfaces")]
+                    interfaces: self.shape.place.interfaces,
                 },
                 tx_slots: self.shape.tx_slots,
                 tx_capacity: self.shape.tx_capacity,
@@ -532,7 +544,6 @@ impl<S, O: WsOpen, N: CountKind> WsLinks<S, O, N> {
             .ok_or(LinkOpenError::Exhausted)?;
         Ok(WsDial {
             dialing: Some(dialing),
-            opener: self.opener.clone(),
             place: self.shape.place,
             placing: PhantomData,
         })
@@ -584,12 +595,13 @@ where
         self.links.open_acceptor(port)
     }
 
-    // A WebSocket link is made by its handshake, which waits for the server: a caller that opens
-    // and does not ask again (a node's dialer over an endpoint its config names) is held until
-    // the server answers, as a waiting open of a serial line is.
+    // A WebSocket link is made by its handshake, which runs on the session's turns: only a dial
+    // begun and asked again there waits for the server (`Self::begin_initiator`), bounded by the
+    // session's open deadline. An open that is not asked again would hold its caller's thread for
+    // the whole handshake, so it is refused, and no connection is begun for it.
     fn open_initiator(&self, to: Locator) -> Result<OpenedLink<S::Pump, N>, LinkOpenError> {
         match to.as_ws() {
-            Some(at) => self.dial_ws(at)?.wait(),
+            Some(_) => Err(LinkOpenError::Unsupported),
             None => self.links.open_initiator(to),
         }
     }
@@ -620,6 +632,13 @@ where
         self.links.dial_in_flight(in_flight);
     }
 
+    // The stack's own links and the IP links it wraps are held alike.
+    #[cfg(feature = "link-interfaces")]
+    fn hold_interfaces_to(&mut self, bounds: wz_session_core::link::InterfaceBounds) {
+        self.shape.place.interfaces = bounds;
+        self.links.hold_interfaces_to(bounds);
+    }
+
     // A dial the wrapped stack plans reads its endpoint as that stack was told.
     #[cfg(feature = "dial-address-reader")]
     fn read_dial_addresses(&mut self, reads: bool) {
@@ -638,6 +657,11 @@ where
 
     fn lend_groups(&mut self, groups: N::Groups) {
         self.links.lend_groups(groups);
+    }
+
+    #[cfg(feature = "quic")]
+    fn wake_on_progress(&mut self, waker: &core::task::Waker) {
+        self.links.wake_on_progress(waker);
     }
 
     fn begin_initiator(&self, to: Locator) -> Result<Self::Dial, LinkOpenError> {
@@ -660,6 +684,22 @@ where
         }
     }
 
+    // The stack beside is handed the text its stream may be sized by; a `ws/` endpoint's
+    // buffers are refused by its reader, as upstream's link reads none.
+    #[cfg(feature = "stream-socket-buffers")]
+    fn open_listener_for(
+        &self,
+        at: Locator,
+        endpoint: &str,
+    ) -> Result<Self::Listener, LinkOpenError> {
+        if at.as_ws().is_some() {
+            return self.open_listener(at);
+        }
+        self.links
+            .open_listener_for(at, endpoint)
+            .map(ListenerBeside::Stack)
+    }
+
     fn open_listener(&self, at: Locator) -> Result<Self::Listener, LinkOpenError> {
         let Some(at) = at.as_ws() else {
             return self.links.open_listener(at).map(ListenerBeside::Stack);
@@ -678,8 +718,17 @@ where
         }))
     }
 
-    fn open_group(&self, endpoint: &str, group: &GroupLocator) -> Result<S::Group, LinkOpenError> {
-        self.links.open_group(endpoint, group)
+    fn open_group(
+        &self,
+        endpoint: &str,
+        group: &GroupLocator,
+        options: crate::group_transport::GroupOptions,
+    ) -> Result<S::Group, LinkOpenError> {
+        self.links.open_group(endpoint, group, options)
+    }
+
+    fn tells_groups_apart(&self) -> bool {
+        self.links.tells_groups_apart()
     }
 }
 

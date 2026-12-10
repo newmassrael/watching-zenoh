@@ -106,6 +106,254 @@ impl<T: TextOut + ?Sized> PieceOut for T {
     }
 }
 
+/// A value written as the pieces of its text, in place of an argument of `core::fmt`: what a
+/// sentence a node hands out is made of (a refusal's reason, with the name and the numbers it
+/// states), so the image that says it links no formatter for it. Text is one piece as it is, a
+/// number its decimal digits as `{n}` prints it, and a type with a text of its own puts its
+/// pieces in order, which is also what its `Display` writes ([`show`]).
+pub trait Pieces {
+    /// Put this value's text to `out`, piece after piece.
+    fn put_to(&self, out: &mut dyn PieceOut);
+}
+
+impl Pieces for str {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        out.put(self);
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl Pieces for alloc::string::String {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        out.put(self);
+    }
+}
+
+impl<T: Pieces + ?Sized> Pieces for &T {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        (**self).put_to(out);
+    }
+}
+
+macro_rules! pieces_of_narrower {
+    ($($int:ty),*) => {$(
+        impl Pieces for $int {
+            fn put_to(&self, out: &mut dyn PieceOut) {
+                put_number(out, u64::from(*self));
+            }
+        }
+    )*};
+}
+
+pieces_of_narrower!(u8, u16, u32);
+
+impl Pieces for u64 {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        put_number(out, *self);
+    }
+}
+
+impl Pieces for usize {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        // A `usize` is at most 64 bits on every target this builds for.
+        put_number(out, *self as u64);
+    }
+}
+
+macro_rules! pieces_of_narrower_signed {
+    ($($int:ty),*) => {$(
+        impl Pieces for $int {
+            fn put_to(&self, out: &mut dyn PieceOut) {
+                put_signed(out, i64::from(*self));
+            }
+        }
+    )*};
+}
+
+pieces_of_narrower_signed!(i8, i16, i32);
+
+impl Pieces for i64 {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        put_signed(out, *self);
+    }
+}
+
+impl Pieces for isize {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        // An `isize` is at most 64 bits on every target this builds for.
+        put_signed(out, *self as i64);
+    }
+}
+
+/// `n` put to `out` as `{n}` prints it: a minus before the digits of a negative number.
+fn put_signed(out: &mut dyn PieceOut, n: i64) {
+    if n < 0 {
+        out.put("-");
+    }
+    put_number(out, n.unsigned_abs());
+}
+
+impl Pieces for u128 {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        put_wide(out, *self);
+    }
+}
+
+impl Pieces for i128 {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        if *self < 0 {
+            out.put("-");
+        }
+        put_wide(out, self.unsigned_abs());
+    }
+}
+
+/// `n` put to `out` in decimal, one piece. A number of 64 bits takes [`put_number`], which
+/// divides by a word a 32-bit target holds in two registers, not four.
+#[inline(never)]
+fn put_wide(out: &mut dyn PieceOut, mut n: u128) {
+    let mut digits = [0u8; 39];
+    let mut start = digits.len();
+    for slot in digits.iter_mut().rev() {
+        // A remainder of ten is below ten, so the byte is an ASCII digit.
+        *slot = b'0'.wrapping_add((n % 10) as u8);
+        n /= 10;
+        start = start.saturating_sub(1);
+        if n == 0 {
+            break;
+        }
+    }
+    out.put(ascii(digits.get(start..)));
+}
+
+/// `n` put to `out` in decimal, one piece. Out of line: a sentence that states a number carries
+/// a call of this and not the digits' buffer.
+#[inline(never)]
+fn put_number(out: &mut dyn PieceOut, n: u64) {
+    let mut digits = [0u8; 20];
+    out.put(decimal(n, &mut digits));
+}
+
+/// A number written as `{n:#x}` prints it: `0x` and its lowercase hexadecimal digits, with no
+/// leading zeros.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hex(pub u64);
+
+impl Pieces for Hex {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        let mut nibbles = [0u8; 32];
+        out.put("0x");
+        out.put(hexadecimal(u128::from(self.0), &mut nibbles));
+    }
+}
+
+/// A text written as `{s:?}` prints it: between double quotes, each character escaped as a
+/// `str`'s `Debug` escapes it, so a value a sentence shows is told apart from the words around
+/// it, a control character and a combining mark by their escapes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StrDebug<'a>(pub &'a str);
+
+impl Pieces for StrDebug<'_> {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        out.put("\"");
+        let mut utf8 = [0u8; 4];
+        for c in self.0.chars() {
+            if c == '\'' {
+                // `char::escape_debug` escapes a single quote, which a `str`'s `Debug` leaves.
+                out.put("'");
+            } else {
+                for e in c.escape_debug() {
+                    out.put(e.encode_utf8(&mut utf8));
+                }
+            }
+        }
+        out.put("\"");
+    }
+}
+
+/// A character written as `{c:?}` prints it: between single quotes, escaped as `char`'s `Debug`
+/// escapes it, so a sentence that shows the character a text may not hold shows a control
+/// character by its escape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CharDebug(pub char);
+
+impl Pieces for CharDebug {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        out.put("'");
+        if self.0 == '"' {
+            // `char::escape_debug` escapes a double quote, which a `char`'s `Debug` leaves.
+            out.put("\"");
+        } else {
+            let mut utf8 = [0u8; 4];
+            for c in self.0.escape_debug() {
+                out.put(c.encode_utf8(&mut utf8));
+            }
+        }
+        out.put("'");
+    }
+}
+
+/// Put `parts` to `out` in order: the sentence they make. One body for every sentence, so a
+/// place that says one carries the list of its pieces and a call.
+#[inline(never)]
+pub fn put_all(out: &mut dyn PieceOut, parts: &[&dyn Pieces]) {
+    for part in parts {
+        part.put_to(out);
+    }
+}
+
+/// The sentence `parts` make, on the heap: the text `format!` builds of the same pieces.
+#[cfg(feature = "alloc")]
+#[inline(never)]
+pub fn text_of(parts: &[&dyn Pieces]) -> alloc::string::String {
+    let mut text = alloc::string::String::new();
+    put_all(&mut text, parts);
+    text
+}
+
+/// `value` written to a formatter: the `Display` of a type that puts its own pieces, so one body
+/// says its text to a sink and to a `write!`. Width and alignment flags are not applied.
+pub fn show(value: &dyn Pieces, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    let mut shown = Shown { f, result: Ok(()) };
+    value.put_to(&mut shown);
+    shown.result
+}
+
+/// A formatter as a sink of pieces: it keeps the first refusal of its formatter and puts nothing
+/// after it.
+struct Shown<'a, 'f> {
+    f: &'a mut fmt::Formatter<'f>,
+    result: fmt::Result,
+}
+
+impl PieceOut for Shown<'_, '_> {
+    fn put(&mut self, piece: &str) {
+        if self.result.is_ok() {
+            self.result = self.f.write_str(piece);
+        }
+    }
+}
+
+/// The sentence its pieces make, on the heap ([`crate::text_out::text_of`]): what `format!`
+/// builds of the same text, with no `core::fmt`. Each piece is a [`crate::text_out::Pieces`]:
+/// `sentence!["the key `", key, "` appears twice"]`.
+#[cfg(feature = "alloc")]
+#[macro_export]
+macro_rules! sentence {
+    ($($piece:expr),+ $(,)?) => {
+        $crate::text_out::text_of(&[$(&$piece as &dyn $crate::text_out::Pieces),+])
+    };
+}
+
+/// Its pieces put to a sink in order ([`crate::text_out::put_all`]), as `write!` writes the same
+/// text: `put_pieces!(out, "at byte ", offset)`.
+#[macro_export]
+macro_rules! put_pieces {
+    ($out:expr, $($piece:expr),+ $(,)?) => {
+        $crate::text_out::put_all($out, &[$(&$piece as &dyn $crate::text_out::Pieces),+])
+    };
+}
+
 /// `at` as `{at}` prints it ([`TextOut::push_socket_addr`]), written at the front of `text`: the
 /// text, for a writer that puts it into a sink as one piece.
 pub fn socket_addr_text(at: SocketAddr, text: &mut [u8; SOCKET_ADDR_TEXT_LEN]) -> &str {
@@ -564,6 +812,11 @@ impl<const N: usize> fmt::Write for FixedText<N> {
 
 impl<const N: usize> TextOut for FixedText<N> {}
 
+/// A text held in place takes each piece whole or not at all
+/// ([`crate::bounded::PlacedText::push_str`]): a writer
+/// whose pieces could carry it past its room hands them to a [`FixedText`], which says so.
+impl<const N: usize> TextOut for crate::bounded::PlacedText<N> {}
+
 /// Text written into bytes the caller lends, under [`FixedText`]'s contract: what does not fit is
 /// refused and counted, what is held stays a prefix of the document, and [`Self::finish`] answers
 /// `Ok` only if nothing was refused. One body for every length of buffer, so a writer that writes
@@ -616,6 +869,54 @@ impl fmt::Write for SliceText<'_> {
 }
 
 impl TextOut for SliceText<'_> {}
+
+/// Text on the heap under [`FixedText`]'s contract: a write the heap has no room for is refused
+/// and remembered, the text held stays a prefix of the document, and [`Self::finish`] hands the
+/// text out only if nothing was refused. Each write asks the heap with `try_reserve`
+/// ([`crate::bounded::push_heap_text`]), so a full heap is an answer the caller gives, where a
+/// `String` growing would end the program.
+#[cfg(feature = "alloc")]
+#[derive(Debug, Default)]
+pub struct HeapText {
+    text: alloc::string::String,
+    refused: bool,
+}
+
+#[cfg(feature = "alloc")]
+impl HeapText {
+    /// An empty text, which holds no memory until it is written.
+    pub const fn new() -> Self {
+        Self {
+            text: alloc::string::String::new(),
+            refused: false,
+        }
+    }
+
+    /// The text written, or the refusal of the heap if any write was refused.
+    pub fn finish(self) -> Result<alloc::string::String, crate::bounded::CapacityFull<()>> {
+        if self.refused {
+            return Err(crate::bounded::CapacityFull(()));
+        }
+        Ok(self.text)
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl fmt::Write for HeapText {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        // Past a refusal nothing more is written, so the text held stays a prefix.
+        if self.refused {
+            return Err(fmt::Error);
+        }
+        crate::bounded::push_heap_text(&mut self.text, s).map_err(|_| {
+            self.refused = true;
+            fmt::Error
+        })
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl TextOut for HeapText {}
 
 #[cfg(test)]
 mod tests {
@@ -689,13 +990,15 @@ mod tests {
     }
 
     /// The host library writes every address of the corpus as the corpus says, so a link's end
-    /// reads the same whichever form the build links. Turned red by a host writer handed the
-    /// wrong family number or the address's bytes in the wrong order.
+    /// reads the same whichever form the build links. Each is written into a buffer of no zero
+    /// byte, so the text ends at the NUL the library wrote. Turned red by a host writer handed the
+    /// wrong family number or the address's bytes in the wrong order, or one that measures the
+    /// text past its NUL.
     #[cfg(feature = "host-address-text")]
     #[test]
     fn the_host_writes_every_address_of_the_corpus_as_the_corpus_says() {
         for &(ip, text) in crate::address_text::corpus::ADDRESSES {
-            let mut held = [0u8; IP_TEXT_ROOM];
+            let mut held = [b'x'; IP_TEXT_ROOM];
             assert_eq!(
                 crate::address_text::host::write_ip(ip, &mut held),
                 text,
@@ -963,5 +1266,150 @@ mod tests {
         let mut f: FixedText<16> = FixedText::new();
         document(&mut f);
         assert_eq!(f.finish(), Ok(s.as_str()));
+    }
+
+    /// A number is put as `{n}` prints it and a `Hex` as `{n:#x}` does, at the ends of each
+    /// width. Turned red by a digit dropped or a prefix left out in `put_number` or `Hex`.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_number_piece_is_what_the_formatter_prints() {
+        for n in [0u64, 1, 9, 10, 0x1f, 1 << 32, u64::MAX - 1, u64::MAX] {
+            assert_eq!(crate::sentence![n], std::format!("{n}"));
+            assert_eq!(crate::sentence![Hex(n)], std::format!("{n:#x}"));
+        }
+        assert_eq!(crate::sentence![u8::MAX], "255");
+        assert_eq!(crate::sentence![u16::MAX], "65535");
+        assert_eq!(crate::sentence![u32::MAX], "4294967295");
+        assert_eq!(crate::sentence![usize::MAX], std::format!("{}", usize::MAX));
+    }
+
+    /// Every character is shown as its `Debug` shows it. Turned red by taking the double quote
+    /// through `escape_debug`, which escapes it where `Debug` does not.
+    #[test]
+    fn a_character_is_shown_as_its_debug_shows_it() {
+        for c in (0..=u32::from(char::MAX)).filter_map(char::from_u32) {
+            let mut shown: FixedText<16> = FixedText::new();
+            CharDebug(c).put_to(&mut shown);
+            assert_eq!(shown.finish(), Ok(std::format!("{c:?}").as_str()));
+        }
+    }
+
+    /// A type that puts its own pieces: a name between two texts and a count.
+    struct Named<'a>(&'a str, u32);
+
+    impl Pieces for Named<'_> {
+        fn put_to(&self, out: &mut dyn PieceOut) {
+            crate::put_pieces!(out, "the field `", self.0, "` holds ", self.1);
+        }
+    }
+
+    impl fmt::Display for Named<'_> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            show(self, f)
+        }
+    }
+
+    /// A sentence is the text `format!` builds of the same pieces, a type's own pieces among
+    /// them, borrowed or owned. Turned red by a piece put out of order in `put_all`.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_sentence_is_the_text_the_formatter_builds() {
+        let name = std::string::String::from("id");
+        let named = Named(&name, 7);
+        assert_eq!(std::format!("{named}"), "the field `id` holds 7");
+        assert_eq!(
+            crate::sentence!["values: ", named, " (", name, ", ", &name, ")"],
+            std::format!("values: {named} ({name}, {name})")
+        );
+    }
+
+    /// A formatter that refuses a piece ends the `Display` with its refusal, and nothing is put
+    /// after the piece it refused. Turned red by a `Shown` that keeps putting past a refusal.
+    #[test]
+    fn a_display_of_pieces_stops_at_its_formatters_refusal() {
+        use core::fmt::Write as _;
+        let mut short: FixedText<12> = FixedText::new();
+        assert!(write!(short, "{}", Named("id", 7)).is_err());
+        assert_eq!(short.prefix(), "the field `");
+        assert_eq!(short.demanded(), "the field `".len() + "id".len());
+    }
+
+    /// A signed number is its decimal, with a minus before a negative one, as `{n}` prints it,
+    /// at both ends of its width. Turned red by a minus lost, or by the magnitude of the most
+    /// negative number taken by negating it.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_signed_number_is_its_decimal_after_its_sign() {
+        assert_eq!(
+            crate::sentence![-7i8, " ", i8::MIN, " ", i8::MAX, " ", 0i16],
+            "-7 -128 127 0"
+        );
+        assert_eq!(
+            crate::sentence![i64::MIN, " ", i32::MIN, " ", isize::MAX],
+            std::format!("{} {} {}", i64::MIN, i32::MIN, isize::MAX)
+        );
+    }
+
+    /// A number of 128 bits is its decimal, with a minus before a negative one, as `{n}` prints
+    /// it, at both ends of its width. Turned red by a digit lost past the 64th bit or a minus
+    /// lost.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_wide_number_is_its_decimal_after_its_sign() {
+        assert_eq!(
+            crate::sentence![
+                i128::MIN,
+                " ",
+                i128::MAX,
+                " ",
+                u128::MAX,
+                " ",
+                0u128,
+                " ",
+                -1i128
+            ],
+            std::format!("{} {} {} 0 -1", i128::MIN, i128::MAX, u128::MAX)
+        );
+    }
+
+    /// A text is shown as `{s:?}` shows it for every escape `str`'s `Debug` has: the quotes,
+    /// the backslash, the named control characters, the other control characters, a combining
+    /// mark first and after a letter, a character a font has no glyph for, and plain text in
+    /// several scripts. Turned red by a character escaped another way than `Debug` escapes it.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_text_is_shown_as_its_debug_shows_it() {
+        let texts = [
+            "",
+            "plain",
+            "\"double\" and 'single' quotes",
+            "back\\slash",
+            "\t\r\n\0",
+            "\u{1}\u{1b}\u{7f}\u{80}\u{9f}",
+            "\u{301}a\u{301}",
+            "\u{200b}\u{feff}\u{e000}\u{10ffff}",
+            "\u{fffd}\u{2028}\u{ad}",
+            "zone \u{e9}t\u{e9} \u{c548}\u{b155} \u{1f600}",
+        ];
+        for text in texts {
+            assert_eq!(
+                crate::sentence![StrDebug(text)],
+                std::format!("{text:?}"),
+                "{text:?}"
+            );
+        }
+        let mut every = std::string::String::new();
+        for code in (0..0x3000u32)
+            .chain(0xe000..0xe100)
+            .chain(0x1_0000..0x1_0100)
+        {
+            if let Some(c) = char::from_u32(code) {
+                every.push(c);
+            }
+        }
+        assert_eq!(
+            crate::sentence![StrDebug(&every)],
+            std::format!("{every:?}")
+        );
     }
 }

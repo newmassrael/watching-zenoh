@@ -24,9 +24,11 @@
 //! [`Mutex`], [`Condvar`] and [`RwLock`] are the typed forms, in the shape of `std`'s, that every
 //! crate of a C ABI's graph holds for a lock it makes while a session is open: making, taking,
 //! waiting on and notifying one takes no memory on any host. They are the in-place ones
-//! ([`in_place`]), or in a build with `std` (the `std` feature) `std`'s where `std`'s lie in
-//! their own bytes as well. A lock whose holder panicked is handed out as it was left, and in a
-//! build with `std` reads as poisoned ([`Mutex::is_poisoned`]).
+//! ([`in_place`]) in every build. A lock whose holder panicked is let go by the unwind and handed
+//! out again as the holder left it: no lock is poisoned. Poisoning serves a program that runs on
+//! past a panic; a wz library is proved to reach none from its doors and aborts on one where it is
+//! built to, so reading the panic state at every take and release would only cost the call and
+//! link a path into the panic machinery.
 //!
 //! [`OnceLock`] is a process-wide value made by its first caller at run time, in the shape of
 //! `std`'s, filled and read without memory of the heap.
@@ -49,13 +51,22 @@
 //! trait ([`RawMutex`]), the flag and the typed lock over a raw lock ([`in_place::Mutex`]) alone,
 //! made of `core`: the lock a build of one thread there takes is the same flag a host's build of
 //! one thread takes.
+//!
+//! [`std_thread`] starts a thread of `std`'s (the `std-thread` feature), named and as many as
+//! the host gives, for a library with `std` whose thread is not one of the pool's.
+//!
+//! A build with the model checker (the `model` feature, which a crate's tests turn on) answers
+//! every wait on a word, wake, thread, sleep and clock reading of a thread of a model's run from
+//! the model, and those of every other thread from the host, and its typed forms are the in-place
+//! ones: a test of threads runs under each schedule of its threads up to a bound, on a clock that
+//! moves only when every thread sleeps, and a deadlock fails it instead of hanging it.
 
 #![no_std]
 
 // Nothing here allocates: a lock and a condition variable are a word of their owner's, and a
 // thread's body lies in a record of a static pool.
 
-#[cfg(any(test, feature = "std"))]
+#[cfg(any(test, feature = "model", feature = "std-thread"))]
 extern crate std;
 
 // The raw lock's trait and the body of a build of one thread need no host: they are what a build
@@ -100,18 +111,42 @@ use core::time::Duration;
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
-use unix as sys;
+use unix as host;
 #[cfg(any(windows, all(test, unix)))]
 mod counter;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-use windows as sys;
+use windows as host;
+// The host's calls; in a build with the model checker (`model`), the model's on a thread of a
+// model's run and the host's on every other thread.
+#[cfg(all(any(unix, windows), not(feature = "model")))]
+use host as sys;
+#[cfg(all(any(unix, windows), feature = "model"))]
+pub mod model;
+#[cfg(all(any(unix, windows), feature = "model"))]
+use model::hooked as sys;
+
+#[cfg(all(any(unix, windows), feature = "std-thread"))]
+pub mod std_thread;
+
+/// A point where the model checker may run another thread of a model's run: each take and release
+/// of a lock, a park, an unpark and a notification. Nothing in a build without it.
+#[cfg(any(unix, windows))]
+#[inline(always)]
+fn preempt() {
+    #[cfg(feature = "model")]
+    model::point();
+}
 
 /// The host's wall clock: the seconds and nanoseconds since the Unix epoch, `None` for a clock set
 /// before it. `CLOCK_REALTIME` on a POSIX host, the precise system time on Windows. Set by the
 /// host's administrator, so it may step; a deadline is on [`monotonic_ns`] instead.
+// The two clocks are out of line on every host, the host's read inlined into them: a reader of a
+// clock carries a call, not the read with its checks and its scaling (the performance counter's
+// two divisions on Windows, which a 32-bit build makes calls of their own).
 #[cfg(any(unix, windows))]
+#[inline(never)]
 pub fn wall_clock() -> Option<(u64, u32)> {
     sys::wall_clock()
 }
@@ -119,6 +154,7 @@ pub fn wall_clock() -> Option<(u64, u32)> {
 /// The host's monotonic clock in nanoseconds: `CLOCK_MONOTONIC` on a POSIX host, the performance
 /// counter on Windows. It never steps back, and a date set on the host moves it not at all.
 #[cfg(any(unix, windows))]
+#[inline(never)]
 pub fn monotonic_ns() -> u64 {
     sys::monotonic_ns()
 }
@@ -166,6 +202,7 @@ impl Parker {
     /// from `EMPTY` to `PARKED` in one step, so a wake either finds the thread marked as waiting
     /// and wakes it, or is kept for it.
     fn park_until(&self, deadline_ns: Option<u64>) -> bool {
+        preempt();
         if self.state.fetch_sub(1, Ordering::Acquire) == NOTIFIED {
             return true;
         }
@@ -179,6 +216,7 @@ impl Parker {
 
     /// Wake the thread that waits, or the next wait.
     pub fn unpark(&self) {
+        preempt();
         if self.state.swap(NOTIFIED, Ordering::Release) == PARKED {
             sys::wake_one(&self.state);
         }
@@ -371,6 +409,7 @@ impl RawLock {
     /// Take the lock if no thread holds it, without waiting: whether it was taken.
     #[inline]
     pub fn try_lock(&self) -> bool {
+        preempt();
         self.state
             .compare_exchange(UNLOCKED, LOCKED, Ordering::Acquire, Ordering::Relaxed)
             .is_ok()
@@ -391,6 +430,7 @@ impl RawLock {
         {
             self.hand_over();
         }
+        preempt();
     }
 
     /// A release that found a sleeper counted: give the lock to the sleepers, not to whoever
@@ -568,6 +608,7 @@ impl RawCondvar {
         if cfg!(feature = "one-thread") {
             return;
         }
+        preempt();
         let seen = self.epoch.load(Ordering::Relaxed);
         if seen & WAITERS != 0 {
             self.notify_marked(seen);
@@ -603,57 +644,20 @@ impl Default for RawCondvar {
     }
 }
 
-// The typed forms: the in-place ones, or `std`'s where those lie in their own bytes too (Linux's,
-// Android's and the BSDs' futex, Windows' slim lock and address wait). `std`'s are pthread objects
-// elsewhere (macOS, QNX), which must not move once used, so `std` boxes each the first time it is
-// taken: a lock made after a session opened would allocate on its first take. One name, one
-// contract, whichever answers it.
-#[cfg(all(
-    feature = "std",
-    any(
-        target_os = "linux",
-        target_os = "android",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "dragonfly",
-        windows
-    )
-))]
-mod std_lock;
-#[cfg(not(all(
-    feature = "std",
-    any(
-        target_os = "linux",
-        target_os = "android",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "dragonfly",
-        windows
-    )
-)))]
-#[cfg(any(unix, windows))]
-use in_place as chosen;
-#[cfg(all(
-    feature = "std",
-    any(
-        target_os = "linux",
-        target_os = "android",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "dragonfly",
-        windows
-    )
-))]
-use std_lock as chosen;
-
 pub mod in_place;
 #[cfg(any(unix, windows))]
 mod once;
+// A turn's list of posted records is a pointer exchanged with compare-and-swap, which a target
+// with no such exchange (`thumbv6m`) does not have.
 #[cfg(any(unix, windows))]
 pub mod pages;
+#[cfg(target_has_atomic = "ptr")]
+pub mod turn;
 
+// The typed forms are the in-place ones on every host, with `std` or without: one lock, one
+// meaning, and no reading of a panic at a take or a release.
 #[cfg(any(unix, windows))]
-pub use chosen::{
+pub use in_place::{
     CalledGuard, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard,
 };
 #[cfg(any(unix, windows))]
@@ -680,21 +684,80 @@ impl Instant {
     pub fn duration_since(&self, earlier: Self) -> Duration {
         Duration::from_nanos(self.0.saturating_sub(earlier.0))
     }
+
+    /// The reading `duration` after this one, `None` past the clock's reach.
+    pub fn checked_add(&self, duration: Duration) -> Option<Self> {
+        let nanos = u64::try_from(duration.as_nanos()).ok()?;
+        self.0.checked_add(nanos).map(Self)
+    }
+}
+
+// The limits this crate sizes its pool by, generated from the one declaration
+// (`deploy/wz-config.toml`) the session core reads them from too.
+#[cfg(any(unix, windows))]
+#[path = "limits_generated.rs"]
+mod limits;
+
+/// A limit: `stated` is the text of the build's `WZ_LIMIT_<NAME>`, if it set one; the session
+/// core's own reading of the same text.
+#[cfg(any(unix, windows))]
+const fn limit(stated: Option<&str>, default: usize) -> usize {
+    let Some(text) = stated else {
+        return default;
+    };
+    let digits = text.as_bytes();
+    assert!(!digits.is_empty(), "a WZ_LIMIT_* value is empty");
+    let mut value = 0usize;
+    let mut rest = digits;
+    while let [digit, tail @ ..] = rest {
+        assert!(
+            digit.is_ascii_digit(),
+            "a WZ_LIMIT_* value is not a decimal number"
+        );
+        let next = match value.checked_mul(10) {
+            Some(tens) => tens.checked_add(digit.saturating_sub(b'0') as usize),
+            None => None,
+        };
+        assert!(
+            next.is_some(),
+            "a WZ_LIMIT_* value is past the address space"
+        );
+        value = match next {
+            Some(next) => next,
+            None => 0,
+        };
+        rest = tail;
+    }
+    value
 }
 
 /// How many threads [`spawn_fn`] runs at once in the process: the records of its pool, each the
 /// place of one thread's body until it runs it and of the word that says it has ended. The
-/// engine's read task is one for each session that started it, and a reception supervisor's
-/// polling task one for each that polls on a task; a spawn past them is refused as a system that
-/// gives no thread is, which the C ABI answers with the code zenoh-pico's start of a task has for
-/// it. A Zephyr image sizes the same pool by `CONFIG_WZ_OS_THREADS`
-/// (`deploy/zephyr-common/Kconfig.wz`); a host's records are a few kilobytes of static memory
-/// whatever it runs, so the bound is a host's and not a program's statement. The stack is the
-/// system's, reserved by the thread's own creation as zenoh-pico's tasks' are
-/// (`vendor/zenoh-pico/src/system/windows/system.c` @
+/// engine's read task is one for each session that started it (two where it is a team), and a
+/// reception supervisor's polling task one for each that polls on a task; a spawn past them is
+/// refused as a system that gives no thread is, which the C ABI answers with the code
+/// zenoh-pico's start of a task has for it. The build states it as the limit `HOST_THREADS`
+/// (`WZ_LIMIT_HOST_THREADS`): 64 by default, one word of taken bits, and in a zenoh preset's build
+/// (`limits-zenoh`) as many as its sessions need, as zenoh bounds no sessions of a process. A
+/// Zephyr image sizes its kernel's threads by `CONFIG_WZ_OS_THREADS`
+/// (`deploy/zephyr-common/Kconfig.wz`). The stack is the system's, reserved by the thread's own
+/// creation as zenoh-pico's tasks' are (`vendor/zenoh-pico/src/system/windows/system.c` @
 /// `*task = CreateThread(NULL, 0, (LPTHREAD_START_ROUTINE)fun, arg, 0, NULL);`).
 #[cfg(any(unix, windows))]
-pub const THREADS: usize = 64;
+pub const THREADS: usize = limits::HOST_THREADS;
+
+/// The records one word of taken bits names ([`ThreadPool::taken`]).
+#[cfg(any(unix, windows))]
+const WORD_RECORDS: usize = u64::BITS as usize;
+
+/// The pools [`THREADS`] records lie in: one where they fit one word of taken bits, else one for
+/// each word's worth of them.
+#[cfg(any(unix, windows))]
+const POOLS: usize = THREADS.div_ceil(WORD_RECORDS);
+
+/// The records of each pool of the process: all of [`THREADS`] in one, or a word's worth in each.
+#[cfg(any(unix, windows))]
+const POOL_RECORDS: usize = if POOLS > 1 { WORD_RECORDS } else { THREADS };
 
 /// The bytes a thread's body may take: a body is moved into its record whole, so one that does
 /// not fit is refused when it is compiled ([`spawn_fn`]). A multiple of eight.
@@ -787,40 +850,62 @@ struct ThreadPool<R: ?Sized = [ThreadRecord]> {
 #[cfg(any(unix, windows))]
 const PROCESS_HEAD_BYTES: usize = 128;
 
-/// The words of the process every thread of a session writes: its pool of thread records, which a
-/// spawn takes from the first. The pool's word and its first record lie inside the head's
-/// [`PROCESS_HEAD_BYTES`], so a process that spawns one thread writes one page of the library's
-/// zeroed data and not two.
+/// The words of the process every thread of a session writes: its pools of thread records, which
+/// a spawn takes from the first with a record free. The first pool's word and its first record lie
+/// inside the head's [`PROCESS_HEAD_BYTES`], so a process that spawns one thread writes one page
+/// of the library's zeroed data and not two.
 #[repr(C, align(128))]
 #[cfg(any(unix, windows))]
 struct ProcessWords {
-    pool: ThreadPool<[ThreadRecord; THREADS]>,
+    pools: [ThreadPool<[ThreadRecord; POOL_RECORDS]>; POOLS],
 }
 
 #[cfg(any(unix, windows))]
 const _: () = {
     assert!(core::mem::align_of::<ProcessWords>() == PROCESS_HEAD_BYTES);
     assert!(
-        core::mem::offset_of!(ProcessWords, pool)
-            + core::mem::offset_of!(ThreadPool<[ThreadRecord; THREADS]>, records)
+        core::mem::offset_of!(ProcessWords, pools)
+            + core::mem::offset_of!(ThreadPool<[ThreadRecord; POOL_RECORDS]>, records)
             + core::mem::size_of::<ThreadRecord>()
             <= PROCESS_HEAD_BYTES,
         "the pool's word and the first thread record lie in the head"
     );
     assert!(
-        THREADS <= u64::BITS as usize,
-        "every record of the pool has a bit of its word"
+        POOL_RECORDS <= WORD_RECORDS,
+        "every record of a pool has a bit of its word"
+    );
+    assert!(
+        POOLS * POOL_RECORDS == THREADS,
+        "a pool past one word's records is whole words of them"
     );
 };
 
-/// The process's pool of thread records.
+/// The process's pools of thread records.
 #[cfg(any(unix, windows))]
 static PROCESS: ProcessWords = ProcessWords {
-    pool: ThreadPool {
-        taken: AtomicU64::new(0),
-        records: [const { ThreadRecord::new() }; THREADS],
-    },
+    pools: [const {
+        ThreadPool {
+            taken: AtomicU64::new(0),
+            records: [const { ThreadRecord::new() }; POOL_RECORDS],
+        }
+    }; POOLS],
 };
+
+/// A record of the process's pools no end holds, now held by both ([`take_from`]).
+#[cfg(any(unix, windows))]
+fn take_process_record() -> Option<&'static ThreadRecord> {
+    take_from(&PROCESS.pools)
+}
+
+/// A record of `pools` no end holds, now held by both: the first pool's lowest free one, else the
+/// next pool's, so a process that runs no more threads than one word holds reads one word, as a
+/// pool of one word does; `None` when every record of every pool is held.
+#[cfg(any(unix, windows))]
+fn take_from<const N: usize>(
+    pools: &'static [ThreadPool<[ThreadRecord; N]>],
+) -> Option<&'static ThreadRecord> {
+    pools.iter().find_map(|pool| take_record(pool))
+}
 
 /// The lowest record of `pool` no end holds, now held by both, its thread not yet finished;
 /// `None` when every record is held.
@@ -958,14 +1043,18 @@ pub fn spawn_fn<F: FnOnce() + Send + 'static>(body: F) -> Option<Thread> {
         drop(body);
         return None;
     }
-    spawn_in(&PROCESS.pool, body)
+    spawn_in(take_process_record(), body)
 }
 
-/// [`spawn_fn`] on the records of `pool`. The part that depends on the body's type is the move
-/// into the room and the pointer to its run; taking a record and starting the thread are one
-/// function for every body.
+/// [`spawn_fn`] on `taken`, a record a take of a pool answered: `None`, the body then dropped
+/// here, where it found none. The part that depends on the body's type is the move into the room
+/// and the pointer to its run; taking a record and starting the thread are one function for every
+/// body.
 #[cfg(any(unix, windows))]
-fn spawn_in<F: FnOnce() + Send + 'static>(pool: &'static ThreadPool, body: F) -> Option<Thread> {
+fn spawn_in<F: FnOnce() + Send + 'static>(
+    taken: Option<&'static ThreadRecord>,
+    body: F,
+) -> Option<Thread> {
     const {
         assert!(
             core::mem::size_of::<F>() <= BODY_BYTES
@@ -973,7 +1062,7 @@ fn spawn_in<F: FnOnce() + Send + 'static>(pool: &'static ThreadPool, body: F) ->
             "a thread's body fits the room of its record"
         );
     }
-    let record = take_record(pool)?;
+    let record = taken?;
     // SAFETY: the record was just taken, so nothing else reads or writes its room or its run; the
     // room holds an `F` (asserted above), which the thread moves out once, or which is moved out
     // here when no thread was started, before the record is let go.
@@ -1011,6 +1100,51 @@ pub fn sleep_ms(ms: u64) {
     sys::sleep_ms(ms);
 }
 
+/// Sleep the calling thread for at least `duration`, a part of a microsecond rounded up: the shape
+/// of `std::thread::sleep`, through the host's sleep ([`sleep_us`]).
+#[cfg(any(unix, windows))]
+pub fn sleep(duration: Duration) {
+    sleep_us(u64::try_from(duration.as_nanos().div_ceil(1_000)).unwrap_or(u64::MAX));
+}
+
+/// Let another thread run before the calling one goes on: `sched_yield` on a POSIX host,
+/// `SwitchToThread` on Windows, the shape of `std::thread::yield_now`. In a model checker's run
+/// the calling thread gives way to the others (`model`), as a thread that waits on them must.
+#[cfg(any(unix, windows))]
+pub fn yield_now() {
+    sys::yield_now();
+}
+
+/// A turn of a loop that waits by spinning on what another thread does: the processor's hint
+/// (`core::hint::spin_loop`), and in a model checker's run a point where the spinning thread
+/// gives way to the others, so a spin on a thread the schedule holds back ends. A loop that
+/// retries a write another thread raced needs no other thread and spins with the plain hint.
+#[inline(always)]
+pub fn spin_loop() {
+    #[cfg(all(any(unix, windows), feature = "model"))]
+    model::yield_point();
+    core::hint::spin_loop();
+}
+
+/// How many CPUs the calling thread may run on, which the threads it starts inherit: its affinity
+/// mask on Linux and Android (`sched_getaffinity`), the process's on Windows
+/// (`GetProcessAffinityMask`), and the CPUs online on another POSIX host that tells them; `None`
+/// for a host that tells neither. As many threads as this run at once, so a team made as wide
+/// runs no two of its threads on one CPU by its own choice.
+#[cfg(any(unix, windows))]
+pub fn cpus_allowed() -> Option<usize> {
+    sys::cpus_allowed()
+}
+
+/// Fill `buf` with the host's cryptographic randomness: whether it did, the bytes unspecified
+/// when it did not. `getrandom(2)` on Linux and Android, `getentropy(2)` on Apple's systems and
+/// another POSIX host, a read of `/dev/urandom` on Neutrino, and `ProcessPrng` on Windows. A
+/// generator that gives nothing fails the fill rather than being waited on.
+#[cfg(any(unix, windows))]
+pub fn random_fill(buf: &mut [u8]) -> bool {
+    sys::random_fill(buf)
+}
+
 /// Sleep the calling thread for at least `us` microseconds, the finest a C program's sleep asks
 /// for, so a library's sleeps of every unit are this one body. Windows sleeps whole milliseconds,
 /// a part of one rounded up.
@@ -1031,6 +1165,22 @@ mod tests {
     use std::time::{Duration, Instant};
     #[cfg(not(feature = "one-thread"))]
     use std::vec::Vec;
+
+    /// A fill longer than one call of the generator is filled whole, two fills differ, and an
+    /// empty one is filled. Turned red by a fill that stops at the first call's bytes (the tail
+    /// left zero) or answers false for a generator that gave.
+    #[test]
+    fn the_host_s_randomness_fills_the_whole_buffer() {
+        let mut first = [0u8; 1000];
+        let mut second = [0u8; 1000];
+        assert!(random_fill(&mut first) && random_fill(&mut second));
+        assert_ne!(first, second, "two fills of a thousand bytes differ");
+        assert!(
+            first[900..].iter().any(|&b| b != 0),
+            "the tail past the first calls is filled"
+        );
+        assert!(random_fill(&mut []), "nothing asked is a fill");
+    }
 
     /// The text the environment holds for a name is handed over whole, and a name it does not hold
     /// reads as none. Turned red by an `env_var` that answers none, or the text of another name.
@@ -1700,13 +1850,13 @@ mod tests {
         static POOL: ThreadPool<[ThreadRecord; 2]> = pool();
         assert_eq!(free_records(&POOL), 2, "CONTROL: no record is held");
         let go = Arc::new(AtomicBool::new(false));
-        let joined = spawn_in(&POOL, held_until(&go)).expect("a free record");
-        let detached = spawn_in(&POOL, held_until(&go)).expect("a free record");
+        let joined = spawn_in(take_record(&POOL), held_until(&go)).expect("a free record");
+        let detached = spawn_in(take_record(&POOL), held_until(&go)).expect("a free record");
         assert_eq!(free_records(&POOL), 0);
         let witness = Arc::new(());
         let refused = {
             let witness = witness.clone();
-            spawn_in(&POOL, move || drop(witness))
+            spawn_in(take_record(&POOL), move || drop(witness))
         };
         assert!(
             refused.is_none(),
@@ -1731,7 +1881,7 @@ mod tests {
         let seen = Arc::new(AtomicUsize::new(0));
         let again = {
             let seen = seen.clone();
-            spawn_in(&POOL, move || {
+            spawn_in(take_record(&POOL), move || {
                 seen.store(current_thread(), Ordering::SeqCst)
             })
         }
@@ -1779,6 +1929,41 @@ mod tests {
             record.let_go(HELD_BY_HANDLE | HELD_BY_THREAD);
         }
         assert_eq!(free_records(&POOL), 3);
+    }
+
+    /// A take past the first pool's records is answered from the next pool's lowest free one, a
+    /// record given back clears its own pool's bit, and the first pool's record is taken first
+    /// again; a take of pools whose every record is held answers none. CONTROL: the first take is
+    /// the first pool's first record. Turned red by a walk that stops at the first pool, or by a
+    /// let go that clears the bit of a pool other than the record's own.
+    #[test]
+    fn a_take_past_one_pool_is_answered_from_the_next_and_gives_back_to_its_own() {
+        static POOLS: [ThreadPool<[ThreadRecord; 2]>; 2] = [pool(), pool()];
+        let in_pool = |record: &ThreadRecord| {
+            POOLS
+                .iter()
+                .position(|pool| pool.records.iter().any(|r| core::ptr::eq(r, record)))
+        };
+        let first = take_from(&POOLS).expect("a free record");
+        assert_eq!(in_pool(first), Some(0), "CONTROL: the first pool first");
+        let second = take_from(&POOLS).expect("a free record");
+        let third = take_from(&POOLS).expect("the next pool's record");
+        let fourth = take_from(&POOLS).expect("the next pool's last record");
+        assert_eq!(
+            (in_pool(second), in_pool(third), in_pool(fourth)),
+            (Some(0), Some(1), Some(1))
+        );
+        assert!(take_from(&POOLS).is_none(), "every record is held");
+        third.let_go(HELD_BY_HANDLE | HELD_BY_THREAD);
+        assert_eq!(POOLS[1].taken.load(Ordering::SeqCst), 0b10);
+        assert_eq!(POOLS[0].taken.load(Ordering::SeqCst), 0b11);
+        first.let_go(HELD_BY_HANDLE | HELD_BY_THREAD);
+        let again = take_from(&POOLS).expect("a record given back");
+        assert!(core::ptr::eq(again, first), "the first pool's record first");
+        for record in [again, second, fourth] {
+            record.let_go(HELD_BY_HANDLE | HELD_BY_THREAD);
+        }
+        assert_eq!(free_records(&POOLS[0]) + free_records(&POOLS[1]), 4);
     }
 
     /// A body as large as the room reaches its thread whole: every byte it was made with. Turned
@@ -1881,38 +2066,29 @@ mod tests {
     static ALLOCATOR: Counting = Counting;
 
     /// The crate's lock, condition variable and reader-writer lock take no memory when first
-    /// taken, waited on or notified, whichever form the build chose for the host, and neither do
-    /// the in-place ones.
+    /// taken, waited on or notified, on every host.
     ///
     /// # Control
     ///
-    /// A `std` build on macOS that chose `std`'s lock, which boxes a pthread mutex on its first
-    /// take, counts an allocation; the box the control makes is counted.
+    /// A lock that boxed a system object on its first take (`std`'s on macOS) counts an
+    /// allocation; the box the control makes is counted.
     #[test]
     fn the_locks_take_no_memory_when_first_taken() {
-        use crate::in_place::{
-            Condvar as InPlaceCondvar, Mutex as InPlaceMutex, RwLock as InPlaceRwLock,
-        };
         assert_eq!(
             allocations(first_use!(Mutex, Condvar, RwLock)),
             0,
-            "the chosen locks live in their own bytes"
-        );
-        assert_eq!(
-            allocations(first_use!(InPlaceMutex, InPlaceCondvar, InPlaceRwLock)),
-            0,
-            "the in-place locks live in their own bytes"
+            "the locks live in their own bytes"
         );
         let control = allocations(|| drop(core::hint::black_box(Box::new(1_u64))));
         assert_eq!(control, 1, "the allocator counts");
     }
 
-    /// A lock whose holder panicked reads as poisoned and still hands out the value as the holder
-    /// left it, whichever form the build chose; one no holder panicked in does not.
-    #[cfg(feature = "std")]
+    /// A lock whose holder panicked is let go by the unwind and taken again, at once, with the
+    /// value as the holder left it: no lock is poisoned. Turned red by a guard whose drop keeps
+    /// the lock on an unwind (the try is refused) or a take that refuses a lock a panic let go.
     #[cfg(not(feature = "one-thread"))]
     #[test]
-    fn a_lock_its_holder_panicked_in_reads_as_poisoned_and_is_handed_out() {
+    fn a_lock_its_holder_panicked_in_is_taken_again_as_the_holder_left_it() {
         let mutex = Arc::new(Mutex::new(1_u32));
         let holder = {
             let mutex = mutex.clone();
@@ -1923,9 +2099,13 @@ mod tests {
             })
         };
         assert!(holder.join().is_err(), "the holder panicked");
-        assert!(mutex.is_poisoned());
-        assert_eq!(*mutex.lock(), 2, "the value as the holder left it");
-        assert!(!Mutex::new(0_u32).is_poisoned());
+        assert_eq!(
+            mutex.try_lock().map(|value| *value),
+            Some(2),
+            "the lock is free, with the value as the holder left it"
+        );
+        *mutex.lock() = 3;
+        assert_eq!(*mutex.lock(), 3, "and is taken and let go as before");
     }
 
     /// The host's locks in their form of one thread (`one-thread`), one module so a run names

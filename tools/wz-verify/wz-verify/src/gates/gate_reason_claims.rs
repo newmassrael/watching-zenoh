@@ -3,10 +3,15 @@
 
 //! `gate-reason-claims`: what a gate writes in backticks inside its own tables must exist.
 //!
+//! The pre-push hook and `scripts/run-ci.sh` run this gate as `scripts/wz-verify.sh
+//! gate_reason_claims`, in place of its script. The script stays for the modules that import it
+//! (`upstream_release_distance`), until they are ported.
+//!
 //! The port of `scripts/lib/gate_reason_claims.py`, whose docstring states the three classes
 //! (REGEX, FIXTURE, REASON), the arms a REASON token resolves by, the per-file budget and the
 //! pinned count of declared upstream citations. The scripts are read as Python syntax
-//! (`wz_corpus::pyparse`), the Rust corpus through the one corpus of the process.
+//! (`wz_corpus::pyparse`), the ports' tables by the grammar (`wz_corpus::Tables`), the Rust
+//! corpus through the one corpus of the process.
 //!
 //! Deliberate differences:
 //!
@@ -24,6 +29,38 @@
 //!    holding no `inventory_entries` (the script dies on it).
 //! 5. The selftest's line-continuation control reads an in-memory tree, not a temporary
 //!    directory; a tree the selftest cannot read is a SELFTEST FAIL line, not a traceback.
+//! 6. The population is every gate's own tables, and a gate is a script under `scripts/lib` or
+//!    its Rust port under `tools/wz-verify/wz-verify/src/gates`; the script reads the scripts
+//!    only. A port's tables are its top-level `const` and `static` items whose name is
+//!    UPPERCASE, and their strings are the string literals of the value, a `concat!` of literals
+//!    one string; an item inside an inline module is code, as a Python function's local is. A
+//!    port's command line (type `Cli`) and its docstring (type `Docstring`) are no tables, as
+//!    the script's parser, built inside a function, and its docstring were not. A port the
+//!    grammar cannot read is skipped, as a script the parser cannot read is.
+//! 7. A port's table is a REGEX when its value makes a pattern call (`Re::new`, `Regex::new`,
+//!    `RegexBuilder::new`, `RegexSet::new`), or a pattern argument names it, composes it
+//!    (`format!`, a captured `{NAME}`, `+`, `join`, `concat`) or iterates over it (a `for`, or
+//!    a closure handed to a method of it); a function of the port that hands one of its
+//!    parameters on to a pattern position is a pattern position too. The script knows `re`'s own
+//!    functions only: a Python gate calls them directly, where a port wraps `Re::new` in helpers.
+//! 8. A port's table is a FIXTURE when it exists only in a test build, or when every reader of it
+//!    is test code or reached from a unit named `selftest`, and none is reached from the port's
+//!    other entry points (the units nothing in the file calls, a `selftest` never entered). The
+//!    script asks only that every reader be in the selftest's closure; a port's selftest and its
+//!    check share the gate's own functions, and a table the check reads is a claim it makes.
+//! 9. A port's sibling keys are the strings that are elements of an array or a tuple of its
+//!    tables, or the value of a field of a struct row (the row's name among them, where the
+//!    script keyed the row by it); the script reads a dict's keys and the members of a set, a
+//!    list or a tuple.
+//! 10. An anchored citation of this tree, `path` @ `needle` with a path that is not upstream's,
+//!     is one claim: the needle must occur in that tracked file, read outside the anchored
+//!     citations the file carries itself, and the file must not be the one whose table cites it,
+//!     whose own text would answer it. The script resolves the two halves apart, the needle by the
+//!     crates arms, so a command, a flag or a line of another tracked file was checked by nothing.
+//! 11. The script reads a table from a plain assignment (`ast.Assign`) only, never from an
+//!     annotated one (`ast.AnnAssign`), so a script's typed table is not graded there, and the
+//!     scripts' population stays the script's here. Every table of a port is typed, and every one
+//!     is graded: which is why the ports' tables held citations no run had graded before.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -31,14 +68,25 @@ use std::sync::LazyLock;
 
 use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::ast::{BinOpKind, Ctx, Id, Tree, C, K};
+use wz_corpus::item_tables::{self as rust, Tables};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, pyparse, Corpus, Literals};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::gates::upstream_citation_anchor_gate::resolved_spans;
 use crate::text::{fnmatch, py_str, py_str_list};
 
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &["the location of the tree"],
+};
+
 const GATES: &str = "scripts/lib";
+/// Where the Rust ports of the gates live: a gate is a script under [`GATES`] or a port here.
+const PORTS: &str = "tools/wz-verify/wz-verify/src/gates";
 const STORE: &str = "docs/.atomic/workspace.atomic.json";
 
 /// An inventory id is lowercase words joined by hyphens; a citation of a family of them adds
@@ -87,6 +135,9 @@ static GITMODULES_URL: LazyLock<Re> = LazyLock::new(|| Re::new(r"url\s*=\s*(\S+)
 static GIT_CLONE: LazyLock<Re> = LazyLock::new(|| Re::new(r"git\s+clone[^\n]*", pyre::NONE));
 static CLONE_URL: LazyLock<Re> = LazyLock::new(|| Re::new(r"(?:https://|git@)\S+", pyre::NONE));
 static BACKTICKED: LazyLock<Re> = LazyLock::new(|| Re::new(r"`([^`]+)`", pyre::NONE));
+/// An anchored citation: a path, then `@`, then the needle that path holds.
+static ANCHORED: LazyLock<Re> =
+    LazyLock::new(|| Re::new(r"`([^`\s]*/[^`\s]*)`\s*@\s*`([^`\n]{1,200})`", pyre::NONE));
 
 /// The gate.
 pub struct GateReasonClaims;
@@ -226,8 +277,11 @@ fn inventory_ids(corpus: &Corpus, root: Option<&Path>) -> Result<BTreeSet<String
     Ok(ids)
 }
 
-/// What a claim may be answered by, and nothing else: `scripts/**` is absent by construction.
+/// What a claim may be answered by, and nothing else: the crates arms read `crates/**`, so
+/// `scripts/**` answers none of them by construction; an anchored citation is answered by the one
+/// tracked file it names.
 pub struct Claims<'c> {
+    corpus: &'c Corpus,
     paths: HashSet<&'c str>,
     path_list: Vec<&'c str>,
     tops: HashSet<&'c str>,
@@ -276,6 +330,7 @@ impl<'c> Claims<'c> {
             );
         }
         Ok(Claims {
+            corpus,
             paths,
             path_list,
             tops,
@@ -314,6 +369,34 @@ impl<'c> Claims<'c> {
         self.per_file
             .iter()
             .any(|text| needles.iter().all(|n| n.is_match(text)))
+    }
+
+    /// Whether `needle` occurs in the tracked file at `path`, outside the anchored citations that
+    /// file carries, and `path` is not `from`, the file whose table cites it.
+    fn anchored(&self, path: &str, needle: &str, from: &str) -> bool {
+        if path == from || !self.paths.contains(path) {
+            return false;
+        }
+        let Ok(Some(text)) = self.corpus.text(path) else {
+            return false;
+        };
+        ANCHORED.sub(text, |_| String::new()).contains(needle)
+    }
+
+    /// Where `token`, met in a table of the gate at `from`, resolves, or none: an anchored needle
+    /// by its file alone, any other token by the arms of [`Claims::resolve`].
+    pub fn resolve_in(
+        &self,
+        token: &Token,
+        from: &str,
+        siblings: &BTreeSet<String>,
+    ) -> Option<&'static str> {
+        match &token.within {
+            Some(path) => self
+                .anchored(path, &token.text, from)
+                .then_some("anchored in the tree"),
+            None => self.resolve(&token.text, siblings),
+        }
     }
 
     /// Where `token` resolves, or none.
@@ -627,28 +710,201 @@ pub fn sibling_keys(tree: &Tree) -> BTreeSet<String> {
     keys
 }
 
+/// A backticked token, and the tracked file it is the needle of when it ends an anchored
+/// citation of this tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Token {
+    pub text: String,
+    pub within: Option<String>,
+}
+
+impl Token {
+    /// A token no citation anchors.
+    pub fn bare(text: &str) -> Token {
+        Token {
+            text: text.to_string(),
+            within: None,
+        }
+    }
+}
+
+/// Reads a string constant `name` of the sibling module `module` under scripts/lib, or None.
+pub type Sibling<'a> = &'a dyn Fn(&str, &str) -> Option<String>;
+
+/// A [`Sibling`] that reads none.
+pub fn no_sibling(_module: &str, _name: &str) -> Option<String> {
+    None
+}
+
+/// The names `tree` binds, at its top level, to one string literal.
+pub fn module_strings(tree: &Tree) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for &node in tree.body() {
+        let K::Assign { targets, value } = tree.kind(node) else {
+            continue;
+        };
+        let [target] = targets.as_slice() else {
+            continue;
+        };
+        if let (Some(name), Some(text)) = (tree.name_id(*target), tree.const_str(*value)) {
+            out.insert(name.to_string(), text.to_string());
+        }
+    }
+    out
+}
+
+/// Name -> (module, name) for each top-level import of a one-segment module: `import m [as a]`
+/// binds `a` to (m, None), whose attributes are m's names; `from m import n [as a]` binds `a`
+/// to (m, n).
+fn module_imports(tree: &Tree) -> HashMap<String, (String, Option<String>)> {
+    let mut out = HashMap::new();
+    let alias = |id: Id| match tree.kind(id) {
+        K::Alias { name, asname } => Some((name.clone(), asname.clone())),
+        _ => None,
+    };
+    for &node in tree.body() {
+        match tree.kind(node) {
+            K::Import(names) => {
+                for (name, asname) in names.iter().filter_map(|&a| alias(a)) {
+                    if !name.contains('.') {
+                        out.insert(asname.unwrap_or_else(|| name.clone()), (name, None));
+                    }
+                }
+            }
+            K::ImportFrom {
+                module: Some(module),
+                names,
+                level: 0,
+            } if !module.is_empty() && !module.contains('.') => {
+                for (name, asname) in names.iter().filter_map(|&a| alias(a)) {
+                    if name != "*" {
+                        let bound = asname.unwrap_or_else(|| name.clone());
+                        out.insert(bound, (module.clone(), Some(name)));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// A name or an attribute chain as Python writes it, `value` for any other expression.
+fn dotted(tree: &Tree, node: Id) -> String {
+    match tree.kind(node) {
+        K::Name { id, .. } => id.clone(),
+        K::Attribute { value, attr, .. } => format!("{}.{attr}", dotted(tree, *value)),
+        _ => "value".to_string(),
+    }
+}
+
+/// The texts of the string literals under `value`, an f-string read whole: adjacent literals with
+/// one f-string among them are one `JoinedStr`, and read part by part a citation it formats
+/// splits at the value and the sentence after it is paired into a token. A formatted value that
+/// names a string constant of this module or of a sibling it imports stands as that string; any
+/// other (a call, a conversion, a format spec) stands as `<unread NAME>`, which no arm resolves.
+fn string_texts(tree: &Tree, value: Id, sibling: Sibling<'_>) -> Vec<String> {
+    let own = module_strings(tree);
+    let imports = module_imports(tree);
+    let read = |node: Id| -> Option<String> {
+        match tree.kind(node) {
+            K::Name { id, .. } => {
+                if let Some(text) = own.get(id) {
+                    return Some(text.clone());
+                }
+                match imports.get(id) {
+                    Some((module, Some(name))) => sibling(module, name),
+                    _ => None,
+                }
+            }
+            K::Attribute { value, attr, .. } => match imports.get(tree.name_id(*value)?) {
+                Some((module, None)) => sibling(module, attr),
+                _ => None,
+            },
+            _ => None,
+        }
+    };
+    let formatted = |part: Id| -> String {
+        if let Some(text) = tree.const_str(part) {
+            return text.to_string();
+        }
+        let inner = match tree.kind(part) {
+            K::FormattedValue {
+                value,
+                conversion,
+                format_spec,
+            } => {
+                if *conversion == -1 && format_spec.is_none() {
+                    if let Some(text) = read(*value) {
+                        return text;
+                    }
+                }
+                *value
+            }
+            _ => part,
+        };
+        format!("<unread {}>", dotted(tree, inner))
+    };
+    let walked = tree.walk(value);
+    let mut parts = HashSet::new();
+    let mut specs = HashSet::new();
+    for &node in &walked {
+        match tree.kind(node) {
+            K::JoinedStr(values) => parts.extend(values.iter().copied()),
+            K::FormattedValue {
+                format_spec: Some(spec),
+                ..
+            } => {
+                specs.insert(*spec);
+            }
+            _ => {}
+        }
+    }
+    walked
+        .into_iter()
+        .filter_map(|sub| match tree.kind(sub) {
+            K::JoinedStr(values) if !specs.contains(&sub) => {
+                Some(values.iter().map(|&p| formatted(p)).collect())
+            }
+            K::Constant(C::Str(text)) if !parts.contains(&sub) => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// The backticked tokens of `text` that are this gate's to resolve. An upstream citation the
 /// anchor gate grades against the pin (a span of [`resolved_spans`]) is that gate's claim, both
-/// halves of it: the path is not a file of this tree and the needle is upstream's text.
-fn claimed_tokens(text: &str) -> Vec<String> {
+/// halves of it: the path is not a file of this tree and the needle is upstream's text. The
+/// needle of any other anchored citation is read in the file its path names.
+fn claimed_tokens(text: &str) -> Vec<Token> {
     let spans = resolved_spans(text);
+    let outside = |start: usize, end: usize| !spans.iter().any(|&(a, b)| a <= start && end <= b);
+    let anchors: Vec<(usize, String)> = ANCHORED
+        .finditer(text)
+        .iter()
+        .filter(|m| outside(m.start(), m.end()))
+        .map(|m| (m.end(), m.g(1).to_string()))
+        .collect();
     BACKTICKED
         .finditer(text)
         .iter()
-        .filter(|m| {
-            let (start, end) = (m.start() + 1, m.end() - 1);
-            !spans.iter().any(|&(a, b)| a <= start && end <= b)
+        .filter(|m| outside(m.start() + 1, m.end() - 1))
+        .map(|m| Token {
+            text: m.g(1).to_string(),
+            within: anchors
+                .iter()
+                .find(|(end, _)| *end == m.end())
+                .map(|(_, path)| path.clone()),
         })
-        .map(|m| m.g(1).to_string())
         .collect()
 }
 
 /// One table that carries backticked tokens: its name, its class and the tokens.
-pub type Table = (String, &'static str, Vec<String>);
+pub type Table = (String, &'static str, Vec<Token>);
 
 /// The tables of a module that carry backticked tokens, in the order the module first assigns
 /// them.
-pub fn classify(tree: &Tree) -> Vec<Table> {
+pub fn classify(tree: &Tree, sibling: Sibling<'_>) -> Vec<Table> {
     let mut assigns: Vec<(String, Id)> = Vec::new();
     for &node in tree.body() {
         let K::Assign { targets, .. } = tree.kind(node) else {
@@ -668,10 +924,9 @@ pub fn classify(tree: &Tree) -> Vec<Table> {
     let closure = selftest_closure(tree);
     let mut out = Vec::new();
     for (name, node) in &assigns {
-        let tokens: Vec<String> = tree
-            .walk(assign_value(tree, *node))
-            .into_iter()
-            .filter_map(|sub| tree.const_str(sub))
+        let tokens: Vec<Token> = string_texts(tree, assign_value(tree, *node), sibling)
+            .iter()
+            .map(String::as_str)
             .flat_map(claimed_tokens)
             .collect();
         if tokens.is_empty() {
@@ -689,6 +944,277 @@ pub fn classify(tree: &Tree) -> Vec<Table> {
     out
 }
 
+// The ports' tables: the same three classes, derived from what the grammar says of a Rust file.
+
+/// The calls whose first argument is a pattern: the regex constructors, as a read names them.
+const PATTERN_CALLS: [&str; 4] = [
+    "Re::new",
+    "Regex::new",
+    "RegexBuilder::new",
+    "RegexSet::new",
+];
+
+/// Every call position that takes a pattern: the constructors' first argument, and each
+/// parameter of a unit of the file that hands that parameter on to a pattern position.
+fn pattern_positions(file: &Tables) -> BTreeSet<(String, usize)> {
+    let mut positions: BTreeSet<(String, usize)> =
+        PATTERN_CALLS.iter().map(|c| (c.to_string(), 0)).collect();
+    loop {
+        let mut grew = false;
+        for unit in &file.units {
+            for call in &unit.code.calls {
+                for (index, arg) in call.args.iter().enumerate() {
+                    if !positions.contains(&(call.callee.clone(), index)) {
+                        continue;
+                    }
+                    let Some(name) = &arg.name else {
+                        continue;
+                    };
+                    if let Some(param) = unit.params.iter().position(|p| p.as_ref() == Some(name)) {
+                        grew |= positions.insert((unit.key.clone(), param));
+                    }
+                }
+            }
+        }
+        if !grew {
+            return positions;
+        }
+    }
+}
+
+/// The code of every table and unit of a file.
+fn codes(file: &Tables) -> impl Iterator<Item = &rust::Code> {
+    file.tables
+        .iter()
+        .map(|t| &t.code)
+        .chain(file.units.iter().map(|u| &u.code))
+}
+
+/// Every table of a port that is a regular expression, by dataflow: one whose value makes a
+/// pattern call, one a pattern argument names, composes or iterates over, and every fragment
+/// composed into one of those.
+fn rust_regex_tables(file: &Tables, pool: &HashSet<String>) -> BTreeSet<String> {
+    let positions = pattern_positions(file);
+    let is_pattern =
+        |call: &rust::Call, index: usize| positions.contains(&(call.callee.clone(), index));
+    let mut binds: HashMap<&str, BTreeSet<String>> = HashMap::new();
+    for code in codes(file) {
+        for (name, iterated) in &code.binds {
+            binds
+                .entry(name.as_str())
+                .or_default()
+                .extend(iterated.iter().filter(|n| pool.contains(*n)).cloned());
+        }
+    }
+    let mut seeds: BTreeSet<String> = BTreeSet::new();
+    for table in &file.tables {
+        let builds = table
+            .code
+            .calls
+            .iter()
+            .any(|call| (0..call.args.len()).any(|index| is_pattern(call, index)));
+        if builds && pool.contains(&table.name) {
+            seeds.insert(table.name.clone());
+        }
+    }
+    for code in codes(file) {
+        for call in &code.calls {
+            for (index, arg) in call.args.iter().enumerate() {
+                if !is_pattern(call, index) {
+                    continue;
+                }
+                if let Some(name) = arg.name.as_ref().filter(|n| pool.contains(*n)) {
+                    seeds.insert(name.clone());
+                }
+                seeds.extend(arg.composed.iter().filter(|n| pool.contains(*n)).cloned());
+                for read in &arg.reads {
+                    if let Some(bound) = binds.get(read.as_str()) {
+                        seeds.extend(bound.iter().cloned());
+                    }
+                }
+            }
+        }
+    }
+    let lookup: HashMap<&str, &rust::Table> =
+        file.tables.iter().map(|t| (t.name.as_str(), t)).collect();
+    let mut out = seeds.clone();
+    let mut stack: Vec<String> = seeds.into_iter().collect();
+    while let Some(name) = stack.pop() {
+        let Some(table) = lookup.get(name.as_str()) else {
+            continue;
+        };
+        for fragment in table.code.composed.iter().filter(|n| pool.contains(*n)) {
+            if out.insert(fragment.clone()) {
+                stack.push(fragment.clone());
+            }
+        }
+    }
+    out
+}
+
+/// The last segment of a unit's key: its own name.
+fn unit_name(key: &str) -> &str {
+    key.rsplit("::").next().unwrap_or(key)
+}
+
+/// Which units of a port are a selftest's or a test's, and which the gate's other entry points
+/// reach.
+struct Sides {
+    /// Reached from a test-only unit or from a unit named `selftest`.
+    fixture: BTreeSet<String>,
+    /// Reached from a unit nothing in the file calls (a trait method, `main`, a public
+    /// function), never through a unit named `selftest`.
+    production: BTreeSet<String>,
+}
+
+/// The units `seeds` reach through the names they read, entering only those `enter` takes.
+fn reach<'f>(
+    units: &HashMap<&'f str, &'f rust::Unit>,
+    seeds: Vec<&'f str>,
+    enter: &dyn Fn(&rust::Unit) -> bool,
+) -> BTreeSet<String> {
+    let mut seen: BTreeSet<String> = seeds.iter().map(|s| s.to_string()).collect();
+    let mut stack = seeds;
+    while let Some(key) = stack.pop() {
+        let Some(unit) = units.get(key) else {
+            continue;
+        };
+        for read in &unit.code.reads {
+            let Some((&callee, next)) = units.get_key_value(read.as_str()) else {
+                continue;
+            };
+            if enter(next) && seen.insert(callee.to_string()) {
+                stack.push(callee);
+            }
+        }
+    }
+    seen
+}
+
+impl Sides {
+    fn new(file: &Tables) -> Sides {
+        let units: HashMap<&str, &rust::Unit> =
+            file.units.iter().map(|u| (u.key.as_str(), u)).collect();
+        let fixture_seeds = file
+            .units
+            .iter()
+            .filter(|u| u.test_only || unit_name(&u.key) == "selftest")
+            .map(|u| u.key.as_str())
+            .collect();
+        let fixture = reach(&units, fixture_seeds, &|_| true);
+        let called: HashSet<&str> = file
+            .units
+            .iter()
+            .flat_map(|u| u.code.reads.iter().filter(move |r| **r != u.key))
+            .map(String::as_str)
+            .collect();
+        let production_unit = |u: &rust::Unit| !u.test_only && unit_name(&u.key) != "selftest";
+        let roots = file
+            .units
+            .iter()
+            .filter(|u| production_unit(u) && !called.contains(u.key.as_str()))
+            .map(|u| u.key.as_str())
+            .collect();
+        let production = reach(&units, roots, &production_unit);
+        Sides {
+            fixture,
+            production,
+        }
+    }
+
+    /// Whether every reader of `name` is a selftest's or a test's and none is the gate's own
+    /// check; the readers are followed through the tables that compose `name`.
+    fn only_fixtures_read(&self, file: &Tables, name: &str) -> bool {
+        let mut readers: BTreeSet<&str> = BTreeSet::new();
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut tables = vec![name];
+        while let Some(table) = tables.pop() {
+            if !seen.insert(table) {
+                continue;
+            }
+            for unit in &file.units {
+                if unit.code.reads.contains(table) {
+                    readers.insert(unit.key.as_str());
+                }
+            }
+            for other in &file.tables {
+                if other.name != table && other.code.reads.contains(table) {
+                    if other.test_only {
+                        readers.insert(TEST_READER);
+                    } else {
+                        tables.push(other.name.as_str());
+                    }
+                }
+            }
+        }
+        !readers.is_empty()
+            && readers.iter().all(|r| {
+                *r == TEST_READER || (self.fixture.contains(*r) && !self.production.contains(*r))
+            })
+    }
+}
+
+/// The reader a test-only table stands for.
+const TEST_READER: &str = "<test>";
+
+/// The declared types of a port's command line and of its docstring. In the script the one was
+/// a parser built inside a function and the other the module's docstring, and neither was a
+/// table; a port declares them as constants, and these types say so.
+const NOT_TABLES: [&str; 2] = ["Cli", "Docstring"];
+
+/// Whether a top-level item of a port is one of its tables: UPPERCASE, and not its command line
+/// or its docstring.
+fn is_table(item: &rust::Table) -> bool {
+    is_upper(&item.name)
+        && !item
+            .type_name
+            .as_deref()
+            .is_some_and(|ty| NOT_TABLES.contains(&ty))
+}
+
+/// Every string that is a member of an array, a tuple or a struct row of some table of a port.
+pub fn rust_sibling_keys(file: &Tables) -> BTreeSet<String> {
+    file.tables
+        .iter()
+        .filter(|t| is_table(t))
+        .flat_map(|t| t.code.members.iter().cloned())
+        .collect()
+}
+
+/// The tables of a port that carry backticked tokens, in the order of the file.
+pub fn classify_rust(file: &Tables) -> Vec<Table> {
+    let pool: HashSet<String> = file
+        .tables
+        .iter()
+        .filter(|t| is_table(t))
+        .map(|t| t.name.clone())
+        .collect();
+    let regexy = rust_regex_tables(file, &pool);
+    let sides = Sides::new(file);
+    let mut out = Vec::new();
+    for table in file.tables.iter().filter(|t| pool.contains(&t.name)) {
+        let tokens: Vec<Token> = table
+            .code
+            .strings
+            .iter()
+            .map(String::as_str)
+            .flat_map(claimed_tokens)
+            .collect();
+        if tokens.is_empty() {
+            continue;
+        }
+        let class = if regexy.contains(&table.name) {
+            "REGEX"
+        } else if table.test_only || sides.only_fixtures_read(file, &table.name) {
+            "FIXTURE"
+        } else {
+            "REASON"
+        };
+        out.push((table.name.clone(), class, tokens));
+    }
+    out
+}
+
 /// What a survey of the gates' tables finds.
 pub struct Survey {
     pub counts: BTreeMap<&'static str, usize>,
@@ -698,36 +1224,58 @@ pub struct Survey {
     pub declared: Vec<String>,
 }
 
+/// The tables of the gate at `path` and the sibling keys its claims may name, read by the reader
+/// of its language: a script under [`GATES`] as Python, a port under [`PORTS`] by the grammar.
+/// None for any other file, and for one its reader cannot read.
+fn gate_tables(
+    corpus: &Corpus,
+    path: &str,
+    sibling: Sibling<'_>,
+) -> Option<(BTreeSet<String>, Vec<Table>)> {
+    let under = |dir: &str, ext: &str| {
+        path.strip_prefix(dir)
+            .is_some_and(|rest| rest.starts_with('/') && path.ends_with(ext))
+    };
+    if under(GATES, ".py") {
+        let tree = pyparse::parse(corpus.text(path).ok()??).ok()?;
+        Some((sibling_keys(&tree), classify(&tree, sibling)))
+    } else if under(PORTS, ".rs") {
+        let file = corpus.file(path)?.tables().ok()?;
+        Some((rust_sibling_keys(file), classify_rust(file)))
+    } else {
+        None
+    }
+}
+
 pub fn survey(corpus: &Corpus, claims: &Claims) -> Survey {
     let mut counts = BTreeMap::from([("REASON", 0), ("FIXTURE", 0), ("REGEX", 0)]);
     let mut unresolved: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut declared = Vec::new();
     let mut tables = 0;
-    let prefix = format!("{GATES}/");
+    let sibling = |module: &str, name: &str| -> Option<String> {
+        let Ok(Some(text)) = corpus.text(&format!("{GATES}/{module}.py")) else {
+            return None;
+        };
+        let tree = pyparse::parse(text).ok()?;
+        module_strings(&tree).remove(name)
+    };
     for path in corpus.entries().keys() {
-        if !path.starts_with(&prefix) || !path.ends_with(".py") {
-            continue;
-        }
-        let Ok(Some(text)) = corpus.text(path) else {
+        let Some((siblings, classified)) = gate_tables(corpus, path, &sibling) else {
             continue;
         };
-        let Ok(tree) = pyparse::parse(text) else {
-            continue;
-        };
-        let siblings = sibling_keys(&tree);
-        for (_name, kind, tokens) in classify(&tree) {
+        for (_name, kind, tokens) in classified {
             tables += 1;
             *counts.entry(kind).or_default() += tokens.len();
             if kind != "REASON" {
                 continue;
             }
             for token in tokens {
-                match claims.resolve(&token, &siblings) {
+                match claims.resolve_in(&token, path, &siblings) {
                     None => unresolved
                         .entry(py::basename(path).to_string())
                         .or_default()
-                        .push(token),
-                    Some("declared upstream") => declared.push(token),
+                        .push(token.text),
+                    Some("declared upstream") => declared.push(token.text),
                     Some(_) => {}
                 }
             }
@@ -848,7 +1396,7 @@ fn run(corpus: &Corpus, root: Option<&Path>) -> Result<Report, String> {
 
 fn classes(source: &str) -> HashMap<String, &'static str> {
     match pyparse::parse(source) {
-        Ok(tree) => classify(&tree)
+        Ok(tree) => classify(&tree, &no_sibling)
             .into_iter()
             .map(|(name, kind, _)| (name, kind))
             .collect(),
@@ -949,17 +1497,28 @@ fn classifier_cases() -> Result<(), String> {
         "def main():\n    return TABLE\n"
     );
     let read = pyparse::parse(anchored).ok().and_then(|tree| {
-        classify(&tree)
+        classify(&tree, &no_sibling)
             .into_iter()
             .find(|(name, ..)| name == "TABLE")
             .map(|(_, kind, tokens)| (kind, tokens))
     });
-    if read != Some(("REASON", vec!["something".to_string()])) {
+    if read != Some(("REASON", vec![Token::bare("something")])) {
         return Err(
             "the halves of an anchored upstream citation were read as tokens of this gate"
                 .to_string(),
         );
     }
+    let in_tree = claimed_tokens("built by `scripts/b.sh` @ `cd $DIR` and `x`");
+    let needle = Token {
+        text: "cd $DIR".to_string(),
+        within: Some("scripts/b.sh".to_string()),
+    };
+    if in_tree != [Token::bare("scripts/b.sh"), needle, Token::bare("x")] {
+        return Err(
+            "the needle of an anchored citation of the tree was not read in its file".to_string(),
+        );
+    }
+    formatted_cases()?;
     let not_a_pattern = "import re\nSUBJ = 'a `token` here'\ndef main():\n    return \
                          re.sub(r'x', '', SUBJ) + SUBJ.split(',')[0]\n";
     expect_class(
@@ -968,6 +1527,215 @@ fn classifier_cases() -> Result<(), String> {
         "REASON",
         "a regex SUBJECT was classed",
     )
+}
+
+/// `classify_rust` over `source`, by name; a fixture the grammar cannot read classes nothing.
+fn rust_classes(source: &str) -> HashMap<String, &'static str> {
+    match Tables::parse(source) {
+        Ok(file) => classify_rust(&file)
+            .into_iter()
+            .map(|(name, kind, _)| (name, kind))
+            .collect(),
+        Err(_) => HashMap::new(),
+    }
+}
+
+/// `rust_classes(source).get(key) == want`, or the failure `what` names with what it got.
+fn expect_rust_class(source: &str, key: &str, want: &str, what: &str) -> Result<(), String> {
+    let got = rust_classes(source);
+    if got.get(key).copied() == Some(want) {
+        Ok(())
+    } else {
+        Err(format!("{what} {}", class_repr(&got, key)))
+    }
+}
+
+/// The port classifier's derivations, over fixtures of their own.
+fn rust_classifier_cases() -> Result<(), String> {
+    let reason = "const EXEMPT: [(&str, &str); 1] = [(\"k\", \"cites `something`\")];\n\
+                  pub fn check() -> usize {\n    EXEMPT.len()\n}\n";
+    expect_rust_class(
+        reason,
+        "EXEMPT",
+        "REASON",
+        "a port's table its check reads was classed",
+    )?;
+    let tested = "const CASES: [&str; 1] = [\"a `first` case\"];\n#[cfg(test)]\nmod tests {\n    \
+                  #[test]\n    fn t() {\n        assert_eq!(super::CASES.len(), 1);\n    }\n}\n";
+    expect_rust_class(
+        tested,
+        "CASES",
+        "FIXTURE",
+        "a port's table only its test module reads was classed",
+    )?;
+    let test_item = "#[cfg(test)]\nconst ROW: &str = \"a `row` only a test build has\";\n";
+    expect_rust_class(
+        test_item,
+        "ROW",
+        "FIXTURE",
+        "a port's table that exists only in a test build was classed",
+    )?;
+    let selftest = "const SRC: &str = \"a `first` token\";\nstruct G;\nimpl G {\n    \
+                    fn selftest(&self) -> usize {\n        cases()\n    }\n    \
+                    fn check(&self) -> usize {\n        0\n    }\n    \
+                    fn main(&self, s: bool) -> usize {\n        \
+                    if s { self.selftest() } else { self.check() }\n    }\n}\n\
+                    fn cases() -> usize {\n    SRC.len()\n}\n";
+    expect_rust_class(
+        selftest,
+        "SRC",
+        "FIXTURE",
+        "a port's table only its selftest reaches was classed",
+    )?;
+    expect_rust_class(
+        &selftest.replace("        0\n", "        cases()\n"),
+        "SRC",
+        "REASON",
+        "a port's table its check reaches through the selftest's function was classed",
+    )?;
+    let direct = "static PAT: LazyLock<Re> = LazyLock::new(|| Re::new(r\"`([^`]+)`\", NONE));\n\
+                  pub fn f(s: &str) -> bool {\n    PAT.is_match(s)\n}\n";
+    expect_rust_class(
+        direct,
+        "PAT",
+        "REGEX",
+        "a port's table whose value is a pattern was classed",
+    )?;
+    let wrapped = "fn re(pattern: &str) -> Re {\n    Re::new(pattern, NONE)\n}\n\
+                   const FRAG: &str = r\"`(z_[a-z]*)`\";\nstatic DECL: LazyLock<Re> = \
+                   LazyLock::new(|| re(&format!(r\"{FRAG} is not declared\")));\n";
+    expect_rust_class(
+        wrapped,
+        "FRAG",
+        "REGEX",
+        "a fragment a wrapped pattern call's format string captures was classed",
+    )?;
+    let iterated = "const PATTERNS: [&str; 2] = [r\"`a`\", r\"no `b`\"];\n\
+                    pub fn compile() -> Vec<Re> {\n    \
+                    PATTERNS.iter().map(|p| Re::new(p, NONE)).collect()\n}\n";
+    expect_rust_class(
+        iterated,
+        "PATTERNS",
+        "REGEX",
+        "a port's table a closure compiles member by member was classed",
+    )?;
+    let subscripted = "const REASONS: [&str; 1] = [\"cites `something`\"];\n\
+                       pub fn f() -> Re {\n    Re::new(REASONS[0], NONE)\n}\n";
+    if rust_classes(subscripted).get("REASONS") == Some(&"REGEX") {
+        return Err("a port's table a pattern SUBSCRIPTS was exempted as a regex".to_string());
+    }
+    let subject = "const SUBJ: &str = \"a `token` here\";\n\
+                   pub fn f(re: &Re) -> bool {\n    re.is_match(SUBJ)\n}\n";
+    expect_rust_class(
+        subject,
+        "SUBJ",
+        "REASON",
+        "a port's regex SUBJECT was classed",
+    )?;
+    let lower = "#[allow(non_upper_case_globals)]\nconst low: &str = \"a `lower` name\";\n\
+                 pub fn f() -> &'static str {\n    low\n}\n";
+    if rust_classes(lower).contains_key("low") {
+        return Err("a port's item whose name is not UPPERCASE was read as a table".to_string());
+    }
+    let prose = "const DOC: Docstring = \"the `doc` of the gate\";\nconst CLI: Cli = \
+                 Cli::new(&[Arg::flag(&[\"--x\"], \"x\").help(\"reads `x`\")]).description(DOC);\n\
+                 pub fn f() -> Cli {\n    CLI\n}\n";
+    if !rust_classes(prose).is_empty() {
+        return Err("a port's docstring or command line was read as a table".to_string());
+    }
+    let documented = "/// The `documented` table.\nconst T: &str = \"plain\";\n\
+                      pub fn f() -> &'static str {\n    T\n}\n";
+    if !rust_classes(documented).is_empty() {
+        return Err("a port's doc comment was read as its table's value".to_string());
+    }
+    // The fixture's path is split in this source so that the line is not itself a citation.
+    let anchored = concat!(
+        "const TABLE: &str = concat!(\"cites `zenoh/src/api/\", ",
+        "\"session.rs` @ `fn x()` and `something`\");\n",
+        "pub fn f() -> &'static str {\n    TABLE\n}\n"
+    );
+    let read = Tables::parse(anchored)
+        .ok()
+        .map(|file| classify_rust(&file));
+    if read
+        != Some(vec![(
+            "TABLE".to_string(),
+            "REASON",
+            vec![Token::bare("something")],
+        )])
+    {
+        return Err(
+            "a port's concat! was not read as one string, or the halves of its anchored \
+             upstream citation were read as tokens of this gate"
+                .to_string(),
+        );
+    }
+    let rows = "const ROWS: [(&str, &str); 1] = [(\"a key\", \"why `x`\")];\n";
+    let keys = Tables::parse(rows)
+        .map(|file| rust_sibling_keys(&file))
+        .unwrap_or_default();
+    if !keys.contains("a key") {
+        return Err("a port's row key was not a sibling key".to_string());
+    }
+    let named =
+        "const BOTH: &[Row] = &[Row {\n    name: \"a named row\",\n    reason: \"why\",\n}];\n";
+    let keys = Tables::parse(named)
+        .map(|file| rust_sibling_keys(&file))
+        .unwrap_or_default();
+    if !keys.contains("a named row") {
+        return Err("a port's struct row's name was not a sibling key".to_string());
+    }
+    Ok(())
+}
+
+/// The class and tokens `classify` reads for `key` in `source`, as Python's `repr` of
+/// `classify(...).get(key)` writes them.
+fn tokens_repr(source: &str, key: &str, sibling: Sibling<'_>) -> String {
+    let found = pyparse::parse(source).ok().and_then(|tree| {
+        classify(&tree, sibling)
+            .into_iter()
+            .find(|(name, ..)| name == key)
+    });
+    match found {
+        Some((_, kind, tokens)) => {
+            let texts: Vec<String> = tokens.into_iter().map(|token| token.text).collect();
+            format!("({}, {})", py_str(kind), py_str_list(&texts))
+        }
+        None => "None".to_string(),
+    }
+}
+
+/// The f-string derivations: a citation an f-string formats is read whole.
+fn formatted_cases() -> Result<(), String> {
+    let formatted = "PATH = 'crates/x.rs'\nTABLE = {'k': 'reads ' f'`{PATH}` -- and then ' 'cites \
+                     `after`'}\ndef main():\n    return TABLE\n";
+    let got = tokens_repr(formatted, "TABLE", &no_sibling);
+    if got != "('REASON', ['crates/x.rs', 'after'])" {
+        return Err(format!(
+            "an f-string citation of a module constant was read as {got}"
+        ));
+    }
+    let sib = |module: &str, name: &str| {
+        (module == "sib" && name == "P").then(|| "crates/y.rs".to_string())
+    };
+    for imported in [
+        "import sib\nV = f'`{sib.P}`'\n",
+        "from sib import P\nV = f'`{P}`'\n",
+    ] {
+        let source = format!("{imported}def main():\n    return V\n");
+        let got = tokens_repr(&source, "V", &sib);
+        if got != "('REASON', ['crates/y.rs'])" {
+            return Err(format!(
+                "a sibling's constant in an f-string was read as {got}"
+            ));
+        }
+    }
+    let unread = "T = {'k': f'`{make()}` and `{sib.P!r}`'}\ndef main():\n    return T\n";
+    let got = tokens_repr(unread, "T", &no_sibling);
+    if got != "('REASON', ['<unread value>', '<unread sib.P>'])" {
+        return Err(format!("an unread f-string value was read as {got}"));
+    }
+    Ok(())
 }
 
 /// The resolver's derivations over `corpus`: the real tree, or a fixture that holds what the
@@ -986,8 +1754,32 @@ fn corpus_cases(corpus: &Corpus, root: Option<&Path>) -> Result<(), String> {
     if claims.resolve("a sibling", &sibling) != Some("sibling row") {
         return Err("a sibling row key did not resolve as one".to_string());
     }
+    let anchored = |path: &str, needle: &str, from: &str| {
+        let token = Token {
+            text: needle.to_string(),
+            within: Some(path.to_string()),
+        };
+        claims.resolve_in(&token, from, &none)
+    };
+    if anchored(".gitmodules", "url = ", "scripts/lib/x.py") != Some("anchored in the tree") {
+        return Err("a needle its tracked file holds did not resolve as anchored".to_string());
+    }
+    if anchored(".gitmodules", "zzqq-not-in-the-file", "scripts/lib/x.py").is_some() {
+        return Err("a needle its file does not hold resolved as anchored".to_string());
+    }
+    if anchored("zzqq/nosuch.txt", "url = ", "scripts/lib/x.py").is_some() {
+        return Err("a needle of a file the tree does not track resolved".to_string());
+    }
+    if anchored(".gitmodules", "url = ", ".gitmodules").is_some() {
+        return Err(
+            "a citation answered by the text of the file that makes it resolved".to_string(),
+        );
+    }
     if resolve("deploy/*.nosuchext").is_some() {
         return Err("a glob matching nothing resolved".to_string());
+    }
+    if resolve("<unread sib.P>").is_some() {
+        return Err("the placeholder of an unread f-string value resolved".to_string());
     }
     if resolve("platform-*") != Some("inventory ids") {
         return Err("a glob over real inventory ids did not resolve as one".to_string());
@@ -1094,10 +1886,12 @@ fn corpus_cases(corpus: &Corpus, root: Option<&Path>) -> Result<(), String> {
 }
 
 fn selftest_over(corpus: Result<&Corpus, String>, root: Option<&Path>) -> Report {
-    let result = classifier_cases().and_then(|()| corpus_cases(corpus?, root));
+    let result = classifier_cases()
+        .and_then(|()| rust_classifier_cases())
+        .and_then(|()| corpus_cases(corpus?, root));
     let mut report = Report::default();
     match result {
-        Ok(()) => report.out("gate-reason-claims: selftest OK (30 derivations driven)"),
+        Ok(()) => report.out("gate-reason-claims: selftest OK (55 derivations driven)"),
         Err(message) => {
             report.err(format!("gate-reason-claims: SELFTEST FAIL -- {message}"));
             report.code = 1;
@@ -1110,8 +1904,16 @@ const CLI: Cli = Cli::new(&[Arg::flag(&["--selftest"], "selftest").help("drive e
     .description("every backticked token in a gate's own tables must exist");
 
 impl Gate for GateReasonClaims {
-    fn python(&self) -> &'static str {
-        "scripts/lib/gate_reason_claims.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/gate_reason_claims.py")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -1152,13 +1954,20 @@ impl Gate for GateReasonClaims {
 #[cfg(test)]
 mod tests {
     use super::{
-        classes, classifier_cases, corpus_cases, pin_file_sources, run, selftest_over,
-        sibling_keys, upstream_names, Claims, GateReasonClaims, STORE,
+        classes, classifier_cases, classify_rust, corpus_cases, pin_file_sources, run,
+        rust_classifier_cases, rust_sibling_keys, selftest_over, sibling_keys, survey,
+        upstream_names, Claims, GateReasonClaims, Token, PORTS, STORE,
     };
     use crate::gate::{Context, Gate};
     use std::collections::BTreeSet;
     use std::path::PathBuf;
-    use wz_corpus::{pyparse, Corpus};
+    use wz_corpus::{pyparse, Corpus, Tables};
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "gate_reason_claims");
+    }
 
     /// A tree that holds what the selftest asks of the real one.
     fn tree() -> Corpus {
@@ -1202,7 +2011,7 @@ mod tests {
             (report.code, report.stdout.as_str(), report.stderr.as_str()),
             (
                 0,
-                "gate-reason-claims: selftest OK (30 derivations driven)\n",
+                "gate-reason-claims: selftest OK (55 derivations driven)\n",
                 ""
             )
         );
@@ -1253,6 +2062,190 @@ mod tests {
     }
 
     #[test]
+    fn gate_reason_claims_classifies_a_ports_tables_as_its_selftest_asks() {
+        assert_eq!(rust_classifier_cases(), Ok(()));
+    }
+
+    #[test]
+    fn gate_reason_claims_classes_a_ports_reason_fixture_and_regex_tables() {
+        let file = Tables::parse(concat!(
+            "const EXEMPT: [(&str, &str); 1] = [(\"k\", \"cites `something`\")];\n",
+            "const CASES: [&str; 1] = [\"a `case` only a test reads\"];\n",
+            "static PAT: LazyLock<Re> = LazyLock::new(|| Re::new(r\"`([^`]+)`\", NONE));\n",
+            "#[allow(non_upper_case_globals)]\nconst low: &str = \"a `lower` name\";\n",
+            "pub fn check(s: &str) -> bool {\n",
+            "    PAT.is_match(s) && EXEMPT.len() == 1 && low.is_empty()\n}\n",
+            "#[cfg(test)]\nmod tests {\n    const INNER: &str = \"`inner`\";\n",
+            "    #[test]\n    fn t() {\n        assert_eq!(super::CASES.len(), INNER.len());\n",
+            "    }\n}\n",
+        ))
+        .unwrap();
+        assert_eq!(
+            classify_rust(&file),
+            [
+                (
+                    "EXEMPT".to_string(),
+                    "REASON",
+                    vec![Token::bare("something")]
+                ),
+                ("CASES".to_string(), "FIXTURE", vec![Token::bare("case")]),
+                ("PAT".to_string(), "REGEX", vec![Token::bare("([^")]),
+            ]
+        );
+        assert_eq!(
+            rust_sibling_keys(&file),
+            BTreeSet::from([
+                "k".to_string(),
+                "cites `something`".to_string(),
+                "a `case` only a test reads".to_string(),
+            ])
+        );
+    }
+
+    #[test]
+    fn gate_reason_claims_reads_a_struct_rows_name_as_a_sibling_key() {
+        let port = concat!(
+            "const BOTH: &[Row] = &[Row {\n    name: \"incremental read\",\n",
+            "    reason: \"plain\",\n}];\n",
+            "const ONLY: &[Row] = &[Row {\n    name: \"other\",\n",
+            "    reason: \"rides `incremental read` in BOTH\",\n}];\n",
+            "pub fn check() -> usize {\n    BOTH.len() + ONLY.len()\n}\n",
+        );
+        let corpus = Corpus::in_memory([
+            (
+                STORE.to_string(),
+                r#"{"inventory_entries": [{"id": "platform-a"}]}"#.to_string(),
+            ),
+            (
+                ".gitmodules".to_string(),
+                "url = https://github.com/o/zenoh\n".to_string(),
+            ),
+            (
+                "crates/a/src/lib.rs".to_string(),
+                "pub fn f() {}\n".to_string(),
+            ),
+            (format!("{PORTS}/x_gate.rs"), port.to_string()),
+        ]);
+        let claims = Claims::new(&corpus, None).unwrap();
+        let found = survey(&corpus, &claims);
+        assert_eq!((found.tables, found.counts["REASON"]), (1, 1));
+        assert!(found.unresolved.is_empty(), "{:?}", found.unresolved);
+    }
+
+    #[test]
+    fn gate_reason_claims_reads_an_anchored_needle_in_its_file_and_only_there() {
+        let port = r#"const REASONS: [(&str, &str); 5] = [
+    ("a", "built by `scripts/b.sh` @ `cd $DIR`"),
+    ("b", "`scripts/b.sh` @ `zz_crates_only`"),
+    ("c", "`scripts/c.sh` @ `zz_cited_only`"),
+    ("d", "`tools/wz-verify/wz-verify/src/gates/x_gate.rs` @ `REASONS`"),
+    ("e", "`scripts/none.sh` @ `cd $DIR`"),
+];
+pub fn check() -> usize {
+    REASONS.len()
+}
+"#;
+        let corpus = Corpus::in_memory([
+            (
+                STORE.to_string(),
+                r#"{"inventory_entries": [{"id": "platform-a"}]}"#.to_string(),
+            ),
+            (
+                ".gitmodules".to_string(),
+                "url = https://github.com/o/zenoh
+"
+                .to_string(),
+            ),
+            (
+                "crates/a/src/lib.rs".to_string(),
+                "pub fn zz_crates_only() {}
+pub fn zz_cited_only() {}
+"
+                .to_string(),
+            ),
+            (
+                "scripts/b.sh".to_string(),
+                "cd $DIR
+make
+"
+                .to_string(),
+            ),
+            (
+                "scripts/c.sh".to_string(),
+                "# see `scripts/c.sh` @ `zz_cited_only`
+"
+                .to_string(),
+            ),
+            (format!("{PORTS}/x_gate.rs"), port.to_string()),
+        ]);
+        let claims = Claims::new(&corpus, None).unwrap();
+        let found = survey(&corpus, &claims);
+        assert_eq!((found.tables, found.counts["REASON"]), (1, 10));
+        assert_eq!(
+            found.unresolved.get("x_gate.rs").map(Vec::as_slice),
+            Some(
+                [
+                    "zz_crates_only",
+                    "zz_cited_only",
+                    "REASONS",
+                    "scripts/none.sh",
+                    "cd $DIR"
+                ]
+                .map(String::from)
+                .as_slice()
+            )
+        );
+    }
+
+    #[test]
+    fn gate_reason_claims_reads_the_ports_tables_beside_the_scripts() {
+        let port = concat!(
+            "const REASONS: [(&str, &str); 2] = [\n",
+            "    (\"a\", \"see `real_name` and `zenoh:a/b.rs`\"),\n",
+            "    (\"b\", \"`zz_missing_name`\"),\n];\n",
+            "const CASES: [&str; 1] = [\"a `zz_case_only` case\"];\n",
+            "pub fn check() -> usize {\n    REASONS.len()\n}\n",
+            "#[cfg(test)]\nmod tests {\n    const CASE: &str = \"`zz_fixture_only`\";\n",
+            "    #[test]\n    fn t() {\n        assert!(super::CASES.len() < CASE.len());\n",
+            "    }\n}\n",
+        );
+        let corpus = Corpus::in_memory([
+            (
+                STORE.to_string(),
+                r#"{"inventory_entries": [{"id": "platform-a"}]}"#.to_string(),
+            ),
+            (
+                ".gitmodules".to_string(),
+                "url = https://github.com/o/zenoh\n".to_string(),
+            ),
+            (
+                "crates/a/src/lib.rs".to_string(),
+                "pub fn real_name() {}\n".to_string(),
+            ),
+            (format!("{PORTS}/x_gate.rs"), port.to_string()),
+            (format!("{PORTS}/broken.rs"), "fn broken( {\n".to_string()),
+            ("tools/elsewhere/y_gate.rs".to_string(), port.to_string()),
+        ]);
+        let report = run(&corpus, None).unwrap();
+        assert_eq!(report.code, 1);
+        assert_eq!(
+            report.stdout,
+            "gate-reason-claims: 2 table(s) carrying 4 backticked token(s) -- 3 REASON, 1 \
+             FIXTURE, 0 REGEX; corpus is 1 crates file(s), scripts/** deliberately absent\n"
+        );
+        assert_eq!(
+            report.stderr,
+            "gate-reason-claims: FAIL\n  - 1 citation(s) declare an upstream, pinned at 3 -- \
+             this change REMOVED one (['zenoh:a/b.rs']). The name is checked against the \
+             repositories this tree clones and the REMAINDER is checked by nothing, so a \
+             declaration moves this number rather than buying silence: move the pin and say \
+             which citation it is.\n  - x_gate.rs: 1 unresolved citation(s), budget 0 -- \
+             ['zz_missing_name']. A count above budget is a citation this change ADDED: fix the \
+             citation, never the budget.\n"
+        );
+    }
+
+    #[test]
     fn gate_reason_claims_checks_the_budget_and_the_declared_pin() {
         let store = r#"{"inventory_entries": [{"id": "platform-a"}]}"#;
         let gate = "REASONS = {'a': 'see `real_name` and `zenoh:a/b.rs`', 'b': \
@@ -1294,6 +2287,36 @@ mod tests {
              declared upstream: 3 citation(s) name a repository this tree clones (1 known), \
              exactly as pinned; what follows the colon is checked by nothing and says so\n"
         ));
+    }
+
+    #[test]
+    fn gate_reason_claims_reads_an_f_string_citation_through_the_sibling_it_imports() {
+        let store = r#"{"inventory_entries": [{"id": "platform-a"}]}"#;
+        let gate = "import paths\nREASONS = {'a': 'fed by ' f'`{paths.READER}` -- and ' \
+                    '`zenoh:a` `zenoh:b` `zenoh:c`'}\ndef main():\n    return REASONS\n";
+        let files = |reader: &str| {
+            Corpus::in_memory([
+                (STORE, store.to_string()),
+                (
+                    ".gitmodules",
+                    "url = https://github.com/o/zenoh\n".to_string(),
+                ),
+                ("crates/a/src/lib.rs", "pub fn real_name() {}\n".to_string()),
+                ("scripts/lib/paths.py", format!("READER = '{reader}'\n")),
+                ("scripts/lib/x_gate.py", gate.to_string()),
+            ])
+        };
+        let report = run(&files("crates/a/src/lib.rs"), None).unwrap();
+        assert_eq!(report.code, 0, "{}", report.stderr);
+        let report = run(&files("crates/a/src/gone.rs"), None).unwrap();
+        assert_eq!(report.code, 1);
+        assert!(
+            report.stderr.contains(
+                "x_gate.py: 1 unresolved citation(s), budget 0 -- ['crates/a/src/gone.rs']"
+            ),
+            "{}",
+            report.stderr
+        );
     }
 
     #[test]

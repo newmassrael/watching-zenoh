@@ -7,8 +7,10 @@
 # scope's counts held to its committed row. Not on a push: a scope takes hours, which no push can
 # wait on; Layer C0 holds the table itself on every push.
 #
-# The scopes are read from the table by the first job, so a scope added there is run here the next
-# night with no edit of this file. A red night is a debt item of its own (a missed mutant is a test
+# The scopes are read from the table by the first job, the plan (scripts/lib/lane_verdicts.py), which
+# writes the matrix of the scopes whose passes it does not reuse. A scope added there is named in the
+# plan job's `matrices` fallback here too (lane_verdicts.py --check holds the two equal), so a plan
+# that cannot be made still runs every scope. A red night is a debt item of its own (a missed mutant is a test
 # to write, a lower kill rate a test that stopped noticing), not a red of the push it ran after.
 #
 # No cargo cache: cargo-mutants builds each scope in a copy of the workspace with its own target
@@ -18,12 +20,32 @@
 name: Mutation
 
 on:
-  schedule:
-    - cron: "41 4 * * *"
+  # No schedule: GitHub delays scheduled events and drops some (docs/design/hosted-verdict-flow.md,
+  # 2.4). night-dispatch.yml starts the night once main has moved, one night of any workflow at a
+  # time (scripts/lib/nights.json).
+  # A dispatch with `sha` judges that commit: every job checks it out (each checkout's `ref`), and
+  # the run is named `Mutation @ <sha>` so that scripts/lib/night_dispatch.py --verdict finds a
+  # candidate's run by the commit and no reader of main's nights takes it for one (2.5 there).
+  # A dispatch with `change` and `sha` is the change run of that commit, named
+  # 'Mutation change @ <sha>': the plan reuses each scope whose key holds a pass, so it mutates the
+  # scopes the commit moved (docs/design/commit-verdicts.md).
   workflow_dispatch:
+    inputs:
+      sha:
+        description: "A commit to judge instead of the branch's head (a release candidate); empty judges the head"
+        type: string
+        default: ""
+      change:
+        description: "With sha: the change run of that commit"
+        type: boolean
+        default: false
 
+run-name: ${{ inputs.sha && format('{0} @ {1}', inputs.change && 'Mutation change' || 'Mutation', inputs.sha) || 'Mutation' }}
+
+# One per commit given by `sha`, so a candidate's run and main's night never replace each other,
+# and one per kind of run, so a change run and a candidate's run of one commit do not either.
 concurrency:
-  group: mutation
+  group: mutation-${{ inputs.change }}-${{ inputs.sha }}
   cancel-in-progress: false
 
 permissions:
@@ -33,25 +55,125 @@ env:
   WZ_DECLINED_EXPECT: ""
 
 jobs:
-  scopes:
-    name: the scopes of the mutation table
+  # THE PLAN (docs/design/hosted-verdict-flow.md, 2.7; scripts/lib/lane_verdicts.py). Every other job
+  # needs it: a job runs only when the plan names it, and a lane step is skipped when the plan reuses
+  # a hosted pass at its key; the step summary names each reuse and the run it reuses. A plan that
+  # cannot be made names every job. lane-verdicts.yml records the run's outcomes against it.
+  # It writes the matrix of `mutants`: the scopes of the table whose passes it does not reuse.
+  plan:
+    name: what this run reuses (lane reuse plan)
     runs-on: ubuntu-22.04
-    timeout-minutes: 10
+    # In front of every push job, so the push's 60 minutes hold it (soft_job_gate.py, PUSH_TIME):
+    # 8 is what pico-dll-windows's 52 leaves.
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      statuses: write
+    # The commit this run judges: a dispatch's sha, else the run's own. The planner is not read
+    # from it but from this workflow's own revision (the checkout below): a dispatch of an older
+    # commit would run a planner that does not know this file's call to it (lane_verdicts.py
+    # --check holds the job to this shape).
+    env:
+      WZ_JUDGED_SHA: ${{ inputs.sha || github.sha }}
     outputs:
-      scopes: ${{ steps.read.outputs.scopes }}
+      # A plan step that wrote no outputs (a planner that did not plan) runs every job and every
+      # row of each matrix; a plan job that did not pass runs every job by each job's guard.
+      jobs: ${{ steps.plan.outputs.jobs || '["mutants"]' }}
+      reuse: ${{ steps.plan.outputs.reuse || '[]' }}
+      matrices: ${{ steps.plan.outputs.matrices || '{"mutants":["session-core-sequence","session-core-establishment","session-core-liveness","codecs-hand-written","capi-pico-doors"]}' }}
     steps:
-      - name: Checkout
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
+      - name: Checkout the planner, at this workflow's own revision
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          # One commit deep, at this revision's gitlinks: cargo loads a path dependency inside a
+          # submodule, and another commit's gitlink is fetched as deep (scripts/lib/gitlinks.py).
+          submodules: true
+      - name: Fetch the commit this run judges
+        run: git cat-file -e "$WZ_JUDGED_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$WZ_JUDGED_SHA"
 
-      - name: Read the scopes
-        id: read
+      - name: Restore the manifest of hosted passes
+        uses: actions/cache/restore@v4
+        with:
+          path: lane-verdicts-store
+          key: lane-verdicts-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            lane-verdicts-
+
+      # One reading of this commit's lanes for every run of it (docs/design/hosted-verdict-flow.md,
+      # 2.8), keyed by its tree and the reader's code with no restore prefix: a table of another
+      # tree or code is never read. On a miss the plan makes it; only main's own runs keep it.
+      - name: Name the table of this commit's lanes
+        id: table
         run: |
-          scopes="$(python3 scripts/lib/mutation_ratchet_gate.py --parts-json)"
-          echo "scopes=$scopes" >> "$GITHUB_OUTPUT"
+          key="$(python3 scripts/lib/lane_verdicts.py --table-key --rev "$WZ_JUDGED_SHA")" || key=""
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the table of this commit's lanes
+        id: table-restore
+        if: ${{ steps.table.outputs.key != '' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: lane-table
+          key: lane-table-${{ steps.table.outputs.key }}
+
+      - name: Plan the run against the manifest
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WZ_RUN_INPUTS: ${{ toJSON(inputs) }}
+        # Its exit is read, not raised: a planner that did not plan (an argument, an import, its
+        # syntax) has the outputs it may have written emptied, so the outputs above fall back to
+        # every job and every row, and keeps a plan saying so for the record of the run's unjudged
+        # jobs (lane_verdicts.py --unjudged). lane_verdicts.py --check holds the call to the
+        # parser and this fallback.
+        run: |
+          rc=0
+          python3 scripts/lib/lane_verdicts.py --plan --workflow mutation.yml --out lane-verdicts-plan \
+            --rev "$WZ_JUDGED_SHA" --table lane-table/table.json \
+            --manifest lane-verdicts-store/manifest.json --run "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --apply ${{ !inputs.change && '--audit' || '' }} || rc=$?
+          if [ "$rc" != 0 ]; then
+            echo "::error title=lane reuse plan::the planner exited $rc before it planned: every job runs"
+            echo "lane-verdicts: the planner exited $rc before it planned: every job runs" >> "$GITHUB_STEP_SUMMARY"
+            printf 'jobs=\nreuse=\nmatrices=\n' >> "$GITHUB_OUTPUT"
+            mkdir -p lane-verdicts-plan
+            jq -n --arg workflow mutation.yml --arg run "$GITHUB_RUN_ID" --arg commit "$WZ_JUDGED_SHA" \
+              --arg event "$GITHUB_EVENT_NAME" --argjson inputs "${WZ_RUN_INPUTS:-null}" \
+              --arg failed "the planner exited $rc" \
+              '{schema: "wz-hosted-lane-plan-unmade/1", workflow: $workflow, run: $run, commit: $commit,
+                context: {event: $event, inputs: ($inputs // {})}, failed: $failed, jobs: null, units: []}' \
+              > lane-verdicts-plan/lane-plan.json
+          fi
+
+      - name: Keep the table of this commit's lanes
+        if: ${{ github.ref == 'refs/heads/main' && !inputs.sha && steps.table.outputs.key != '' && steps.table-restore.outputs.cache-hit != 'true' && hashFiles('lane-table/table.json') != '' }}
+        uses: actions/cache/save@v4
+        with:
+          path: lane-table
+          key: lane-table-${{ steps.table.outputs.key }}
+
+      - name: Keep the plan for the record
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: lane-plan
+          path: lane-verdicts-plan/lane-plan.json
+          retention-days: 30
+
+      # A plan not made runs every job and reuses nothing; this red is what says so. The jobs still
+      # run: each one's guard runs it when the plan job did not pass (lane_verdicts.py, JOBS_GUARD).
+      - name: Fail the job when the run was not planned
+        if: ${{ !cancelled() }}
+        run: python3 scripts/lib/lane_verdicts.py --made --plan-file lane-verdicts-plan/lane-plan.json
 
   mutants:
     name: mutants ${{ matrix.scope }}
-    needs: scopes
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'mutants')) }}
+    needs: plan
     runs-on: ubuntu-22.04
     # A scope is cut so that it ends well inside this; its first measured night says how long
     # it takes, and a scope that comes near it is split in the table.
@@ -59,15 +181,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scope: ${{ fromJSON(needs.scopes.outputs.scopes) }}
+        scope: ${{ fromJSON(needs.plan.outputs.matrices).mutants }}
     env:
       WZ_CMUT_PART: ${{ matrix.scope }}
     steps:
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       - name: Checkout (with submodules)
         # The workspace reaches vendor/sce by path, and the copy cargo-mutants builds reaches it
         # through the same relative path.
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
@@ -76,7 +202,18 @@ jobs:
       - name: Install cargo-mutants at the table's pin
         run: bash scripts/install-cargo-mutants.sh
 
+      - name: Prerequisites ready
+        id: ready
+        run: echo "every prerequisite of this job's lanes passed"
+
+      - name: No verdict, a prerequisite failed
+        if: ${{ !cancelled() && steps.ready.outcome != 'success' }}
+        run: |
+          echo "::error::no verdict: a prerequisite of this job failed, so none of its lanes ran"
+          exit 1
+
       - name: Layer Cmut — mutate ${{ matrix.scope }} and hold it to its row
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: bash scripts/run-ci.sh --layer Cmut
 
       # Every night and not only a red one: the missed list and each mutant's log are what a

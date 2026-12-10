@@ -3,7 +3,7 @@
 //
 //! §5.27 `api-compat-pico` — the encoding a C program sets on
 //! `z_query_reply_err_options_t` goes out with the error and surfaces on a real
-//! peer's error reply, measured over TCP between two sessions.
+//! peer's error reply, measured between two sessions.
 //!
 //! ## What this exists to catch
 //!
@@ -23,29 +23,42 @@
 //! build that stamped an encoding on every error would pass ARM 1 for a reason
 //! that has nothing to do with the option. ARM 3 sets a DIFFERENT encoding, so
 //! the value read is the one set and not a constant.
+//!
+//! The sessions are sessions of the simulated world (`crate::world`) over streams of the
+//! program's transport (`crate::streams`): every wait is a count of turns, so the outcome is the
+//! same on every host.
 
-#![cfg(all(feature = "peer", feature = "query", feature = "queryable"))]
+// The sessions are driven by the program on its own time over the program's transport.
+#![cfg(all(
+    feature = "peer",
+    feature = "query",
+    feature = "queryable",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
 
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use wz_capi_pico::{
-    z_bytes_copy_from_str, z_bytes_len, z_bytes_move, z_close, z_closure_query, z_closure_reply,
-    z_config_default, z_config_loan_mut, z_config_move, z_declare_queryable, z_encoding_from_str,
-    z_encoding_move, z_encoding_to_string, z_get, z_get_options_default, z_get_options_t,
-    z_internal_encoding_check, z_loaned_query_t, z_loaned_reply_t, z_open, z_owned_config_t,
-    z_owned_encoding_t, z_owned_queryable_t, z_owned_session_t, z_query_reply_err,
-    z_query_reply_err_options_default, z_query_reply_err_options_t, z_reply_err,
-    z_reply_err_encoding, z_reply_err_payload, z_reply_is_ok, z_session_loan, z_session_move,
-    z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, zp_config_insert,
-    Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK,
+    z_bytes_copy_from_str, z_bytes_len, z_bytes_move, z_closure_query, z_closure_reply,
+    z_config_default, z_declare_queryable, z_encoding_from_str, z_encoding_move,
+    z_encoding_to_string, z_get, z_get_options_default, z_get_options_t, z_internal_encoding_check,
+    z_loaned_query_t, z_loaned_reply_t, z_owned_config_t, z_owned_encoding_t, z_owned_queryable_t,
+    z_owned_session_t, z_query_reply_err, z_query_reply_err_options_default,
+    z_query_reply_err_options_t, z_reply_err, z_reply_err_encoding, z_reply_err_payload,
+    z_reply_is_ok, z_session_loan, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t,
+    Z_OK,
 };
-use wz_runtime_tokio_test_support::free_port;
+
+use crate::streams::Streams;
+use crate::world::World;
 
 /// What one error reply carried: its encoding rendered as the string a C
-/// program reads with `z_encoding_to_string` (None when it carried none), and
-/// the length of its payload.
+/// program reads with `z_encoding_to_string` (None for a NULL encoding, which
+/// the accessor never answers), and the length of its payload.
 type Seen = (Option<String>, usize);
 
 struct ReplyCtx {
@@ -144,23 +157,15 @@ unsafe extern "C" fn on_query(query: *const z_loaned_query_t, ctx: *mut c_void) 
     }
 }
 
-unsafe fn open_with(key: u8, endpoint: &std::ffi::CStr) -> Option<z_owned_session_t> {
+/// A config at its defaults.
+unsafe fn config() -> z_owned_config_t {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
-    assert_eq!(
-        zp_config_insert(z_config_loan_mut(&mut cfg), key, endpoint.as_ptr()),
-        Z_OK
-    );
-    let mut session: z_owned_session_t = std::mem::zeroed();
-    if z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()) == Z_OK {
-        Some(session)
-    } else {
-        None
-    }
+    cfg
 }
 
-/// Issue one get and wait (bounded) for `want` replies to have been recorded.
-unsafe fn get_once(session: &z_owned_session_t, seen: &Arc<Mutex<Vec<Seen>>>, want: usize) {
+/// Issue one get, its replies recorded in `seen`.
+unsafe fn get_once(session: &z_owned_session_t, seen: &Arc<Mutex<Vec<Seen>>>) {
     let ctx = Box::into_raw(Box::new(ReplyCtx { seen: seen.clone() })).cast::<c_void>();
     let mut closure = std::mem::zeroed();
     assert_eq!(
@@ -181,23 +186,16 @@ unsafe fn get_once(session: &z_owned_session_t, seen: &Arc<Mutex<Vec<Seen>>>, wa
         ),
         Z_OK
     );
-    for _ in 0..250 {
-        if seen.lock().unwrap().len() >= want {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
 }
 
 #[test]
 fn the_encoding_of_an_error_reply_crosses_the_wire_and_null_options_leave_it_absent() {
     let _program = crate::programs::admit();
-    let port = free_port();
-    let listen = std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
-    let connect = std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+    let world = World::new();
+    let streams = Streams::new();
 
     unsafe {
-        let mut responder = open_with(Z_CONFIG_LISTEN_KEY, &listen).expect("listener z_open");
+        let responder = streams.open_listening(&world, &mut config());
 
         let arm = Arc::new(Mutex::new(0u8));
         let qctx = Box::into_raw(Box::new(QueryCtx { arm: arm.clone() })).cast::<c_void>();
@@ -214,7 +212,7 @@ fn the_encoding_of_an_error_reply_crosses_the_wire_and_null_options_leave_it_abs
         );
         assert_eq!(
             z_declare_queryable(
-                z_session_loan(&responder),
+                z_session_loan(&*responder),
                 &mut queryable,
                 z_view_keyexpr_loan(&qke),
                 wz_capi_pico::z_closure_query_move(&mut qclosure),
@@ -223,36 +221,31 @@ fn the_encoding_of_an_error_reply_crosses_the_wire_and_null_options_leave_it_abs
             Z_OK
         );
 
-        let mut getter = None;
-        for _ in 0..250 {
-            if let Some(session) = open_with(Z_CONFIG_CONNECT_KEY, &connect) {
-                getter = Some(session);
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let mut getter = getter.expect("getter z_open never succeeded");
+        let getter = streams.open_dialling(&world, &mut config());
+        // A get from a session with no link up is refused.
+        world.until("the getter's link to come up", || {
+            world.faces_up(&getter) > 0
+        });
 
         let seen: Arc<Mutex<Vec<Seen>>> = Arc::new(Mutex::new(Vec::new()));
 
-        // The first get may land before the queryable declaration has propagated,
-        // so retry until SOMETHING comes back - bounded, so a genuine failure
-        // still fails fast.
-        for _ in 0..250 {
-            if !seen.lock().unwrap().is_empty() {
-                break;
-            }
-            *arm.lock().unwrap() = 0;
-            seen.lock().unwrap().clear();
-            get_once(&getter, &seen, 1);
-        }
-        assert!(
-            !seen.lock().unwrap().is_empty(),
-            "CALIBRATION FAILED: no error reply crossed the wire at all, so nothing \
-             below measures the encoding option"
+        // The first get may leave before the queryable's declaration has reached the getter,
+        // so ask again every 100 ms of the program's time until SOMETHING comes back.
+        world.every_until(
+            "CALIBRATION: an error reply crosses the wire, or nothing below measures the \
+             encoding option",
+            100,
+            || {
+                *arm.lock().unwrap() = 0;
+                seen.lock().unwrap().clear();
+                get_once(&getter, &seen);
+            },
+            || !seen.lock().unwrap().is_empty(),
         );
-        get_once(&getter, &seen, 2);
-        get_once(&getter, &seen, 3);
+        get_once(&getter, &seen);
+        world.until("the second error reply", || seen.lock().unwrap().len() >= 2);
+        get_once(&getter, &seen);
+        world.until("the third error reply", || seen.lock().unwrap().len() >= 3);
 
         let got = seen.lock().unwrap().clone();
         assert_eq!(
@@ -267,9 +260,9 @@ fn the_encoding_of_an_error_reply_crosses_the_wire_and_null_options_leave_it_abs
         );
         assert_eq!(
             got[1],
-            (None, "bust!!".len()),
-            "an error replied with NULL options carries none: ARM 1 measured the \
-             option and not something the runtime stamps on every error"
+            (Some(String::from("zenoh/bytes")), "bust!!".len()),
+            "an error replied with NULL options carries none, read as the default: ARM 1 \
+             measured the option and not something the runtime stamps on every error"
         );
         assert_eq!(
             got[2],
@@ -278,15 +271,7 @@ fn the_encoding_of_an_error_reply_crosses_the_wire_and_null_options_leave_it_abs
         );
 
         wz_capi_pico::z_undeclare_queryable(wz_capi_pico::z_queryable_move(&mut queryable));
-        wz_capi_pico::z_close(
-            wz_capi_pico::z_session_loan_mut(&mut getter),
-            std::ptr::null(),
-        );
-        z_close(
-            wz_capi_pico::z_session_loan_mut(&mut responder),
-            std::ptr::null(),
-        );
-        wz_capi_pico::z_session_drop(z_session_move(&mut getter));
-        wz_capi_pico::z_session_drop(z_session_move(&mut responder));
+        world.close(getter);
+        world.close(responder);
     }
 }

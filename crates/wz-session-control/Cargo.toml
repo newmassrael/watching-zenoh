@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# wz-session-control -- the session's control plane, written once over values
+# (docs/design/control-plane-one-body.md). It is built against the session core alone, so what it
+# decides names no link stack, clock source or callback of an ABI, and every engine instantiated
+# over those shares one copy of it. No `std`, nothing allocated.
+
+[package]
+name = "wz-session-control"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "The session's control plane, written once over values that name no link stack, clock or ABI."
+publish = false
+
+[lib]
+name = "wz_session_control"
+path = "src/lib.rs"
+
+[features]
+# The parts of a change a build tells only with the engine's feature of the same name, forwarded
+# by the engine so a change has the shape that build tells.
+# A group's ask of its members' declarations, and what a group is told of a retraction.
+group = []
+# A liveliness subscriber's Interest.
+liveliness = []
+# The key a retraction names whole, which a face that answers Interests is asked by.
+interest-answer = []
+
+[dependencies]
+# The values a change is made of; `declare-subscriber` holds the one kind of entity every build
+# declares.
+wz-session-core = { path = "../wz-session-core", default-features = false, features = [
+    "declare-subscriber",
+] }
+
+[lints]
+workspace = true

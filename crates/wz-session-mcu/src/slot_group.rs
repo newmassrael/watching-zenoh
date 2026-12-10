@@ -41,7 +41,6 @@
 use core::cell::{Cell, RefCell};
 
 use wz_runtime_coop::group_transport::GroupTransport;
-use wz_runtime_coop::session_drive::LinkOpenError;
 use wz_runtime_coop::{ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopRuntime, CoopTime};
 use wz_runtime_core::TimeSource;
 use wz_session_core::driver_loop::IterationEvent;
@@ -54,6 +53,7 @@ use wz_session_core::policy::SessionPolicy;
 use wz_session_core::session_init_params::{LinkRxConf, TxQueueConf};
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::slot_observer::{ObserverCell, Requesters};
+use wz_session_core::transport_refusal::LinkOpenError;
 use wz_session_core::WhatAmI;
 
 use crate::app_layer::NoReplies;

@@ -147,153 +147,6 @@ struct HostedEntry<R: SessionRuntime, T: TimeSource> {
     _gc: crate::storage_gc_service::GarbageCollector,
 }
 
-/// R2696 — why a wire `volume-add` could not be turned into a [`Volume`].
-///
-/// The counterpart of upstream refusing to `declare_dynamic_plugin_by_name` for
-/// a backend it cannot find (`plugins/zenoh-plugin-storage-manager/src/lib.rs` @
-/// `fn spawn_volume`). wz resolves COMPILED backends instead of `dlopen`ing one,
-/// so "not found" here means "not in this build" — which is a different fact and
-/// says so.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum VolumeBuildError {
-    /// No backend of this name is compiled into this build. It is NOT a claim
-    /// that wz has no such backend: `fs` reads this way without
-    /// `storage-backend-filesystem`.
-    UnknownBackend(String),
-    /// The backend was named and asked correctly, and could not be built — the
-    /// filesystem volume cannot create or canonicalize its root.
-    ///
-    /// R2802 replaced `MissingParameter`, whose one producer was `fs` without a
-    /// `root`. That refusal rested on "a volume with no root would be rooted
-    /// wherever the process stands", and upstream roots it somewhere definite:
-    /// `ZENOH_BACKEND_FS_ROOT`, else under the zenoh home. A stock
-    /// `volumes: { fs: { backend: "fs" } }` names no root and must build.
-    Unavailable {
-        /// The backend that was asked for.
-        backend: String,
-        /// Why it could not be built.
-        reason: String,
-    },
-    /// The client sent parameters this backend does not read. Refused rather
-    /// than ignored: a volume silently built from a config it did not honour is
-    /// a volume the operator cannot reason about, and `?rooot=/srv` must not
-    /// produce a volume rooted somewhere else.
-    UnknownParameters {
-        /// The backend that was asked for.
-        backend: String,
-        /// The keys it does not read, in the order the payload sent them.
-        keys: Vec<String>,
-    },
-}
-
-impl core::fmt::Display for VolumeBuildError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            VolumeBuildError::UnknownBackend(b) => {
-                write!(f, "no storage backend '{b}' is compiled into this build")
-            }
-            VolumeBuildError::Unavailable { backend, reason } => {
-                write!(
-                    f,
-                    "storage backend '{backend}' could not be built: {reason}"
-                )
-            }
-            VolumeBuildError::UnknownParameters { backend, keys } => {
-                write!(
-                    f,
-                    "storage backend '{backend}' does not read {}",
-                    keys.join(", ")
-                )
-            }
-        }
-    }
-}
-
-/// R2696 — build the volume a wire `volume-add` named, from the COMPILED
-/// backends this build carries.
-///
-/// The wz counterpart of upstream's `spawn_volume`
-/// (`plugins/zenoh-plugin-storage-manager/src/lib.rs` @ `fn spawn_volume`),
-/// which resolves a backend name to a dynamic plugin and starts it. wz composes
-/// its backends, so this resolves a NAME to a constructor and the refusal for an
-/// unknown one names the build rather than a missing library.
-///
-/// The parameter vocabulary is each backend's own, and it is derived from the
-/// constructor rather than invented: `fs` takes `root` because
-/// [`FilesystemVolume::new`](crate::filesystem_storage::FilesystemVolume::new)
-/// takes a `root`. That name is wz's, not mirrored -- upstream's fs volume reads
-/// no parameter at all and takes its root from the environment -- so it is
-/// OPTIONAL (R2802): without it the volume is rooted exactly where upstream's
-/// is (`FilesystemVolume::from_env`, which exists only in a build carrying the
-/// backend).
-///
-/// ⚠ `mem` takes NO parameters and says so rather than ignoring them, for the
-/// reason [`UnknownParameters`](VolumeBuildError::UnknownParameters) carries.
-///
-/// ⚠ The dlopen backend (`storage-mgr-dynamic-volume-loading`) is deliberately
-/// not reachable from here — see
-/// `wz_admin::adminspace::AdminConfigWrite::AddVolume` (a plain span: a build
-/// without the admin space has no such item to link), which states why
-/// upstream's `paths` field is not carried on the wire.
-pub fn build_volume(
-    backend: &str,
-    volume_cfg: &[(String, String)],
-) -> Result<Box<dyn Volume>, VolumeBuildError> {
-    /// The keys a backend does not read, preserving the payload's order.
-    fn unknown_keys(volume_cfg: &[(String, String)], known: &[&str]) -> Vec<String> {
-        volume_cfg
-            .iter()
-            .map(|(k, _)| k)
-            .filter(|k| !known.contains(&k.as_str()))
-            .cloned()
-            .collect()
-    }
-
-    match backend {
-        // R2787 — `memory` is upstream's name for the same backend
-        // (`plugins/zenoh-plugin-storage-manager/src/lib.rs` @ `const MEMORY_BACKEND_NAME: &str = "memory";`),
-        // and a stock document names it: `volumes: { v: { backend: "memory" } }`.
-        "mem" | "memory" => {
-            let unknown = unknown_keys(volume_cfg, &[]);
-            if !unknown.is_empty() {
-                return Err(VolumeBuildError::UnknownParameters {
-                    backend: String::from(backend),
-                    keys: unknown,
-                });
-            }
-            Ok(Box::new(wz_storage::storage_volume::MemoryVolume))
-        }
-        #[cfg(feature = "storage-backend-filesystem")]
-        "fs" => {
-            let unknown = unknown_keys(volume_cfg, &["root"]);
-            if !unknown.is_empty() {
-                return Err(VolumeBuildError::UnknownParameters {
-                    backend: String::from(backend),
-                    keys: unknown,
-                });
-            }
-            // R2802 — `root` is wz's, and optional: without it the volume is
-            // rooted where upstream's plugin roots it (see `from_env`).
-            let Some(root) = volume_cfg
-                .iter()
-                .find(|(k, _)| k == "root")
-                .map(|(_, v)| v.as_str())
-            else {
-                return crate::filesystem_storage::FilesystemVolume::from_env()
-                    .map(|v| Box::new(v) as Box<dyn Volume>)
-                    .map_err(|e| VolumeBuildError::Unavailable {
-                        backend: String::from(backend),
-                        reason: e.to_string(),
-                    });
-            };
-            Ok(Box::new(crate::filesystem_storage::FilesystemVolume::new(
-                root,
-            )))
-        }
-        other => Err(VolumeBuildError::UnknownBackend(String::from(other))),
-    }
-}
-
 /// Why [`RuntimeStorageManager::add_storage`] failed.
 #[derive(Debug)]
 pub enum RuntimeStorageManagerError {
@@ -342,7 +195,7 @@ pub enum PluginApplyError {
         /// The volume.
         volume: String,
         /// Why.
-        error: VolumeBuildError,
+        error: wz_storage_volumes::volume_build::VolumeBuildError,
     },
     /// A declared volume names libraries (`__path__`) and none could serve it.
     DynamicVolume {
@@ -378,78 +231,22 @@ impl core::fmt::Display for PluginApplyError {
     }
 }
 
-/// R2787 — build the volume a DOCUMENT declared, the declarative twin of
-/// [`build_volume`].
-///
-/// A volume with no `__path__` is one of this build's backends, named by its
-/// `backend` or by its own name (upstream's `VolumeConfig::backend`); its
-/// parameters are its `rest` minus `backend`, which names the backend and is no
-/// parameter of it. A value that is not a string reaches the backend as its
-/// JSON text.
-///
-/// A volume WITH `__path__` is loaded from the first path that loads, which is
-/// upstream's rule for a plugin declared by paths, and is handed its whole
-/// `rest` as its configuration, as upstream hands its `VolumeConfig` to the
-/// library. A build without dynamic volume loading refuses it by name.
+/// The volume a DOCUMENT declared, through the builder every engine's host resolves volumes
+/// with ([`build_declared_volume`](wz_storage_volumes::volume_build::build_declared_volume)),
+/// its refusal named as upstream's log names it.
 #[cfg(feature = "adminspace-config-hotreload")]
 fn build_declared_volume(volume: &VolumeDecl) -> Result<Box<dyn Volume>, PluginApplyError> {
-    let Some(paths) = &volume.paths else {
-        let params: Vec<(String, String)> = volume
-            .rest
-            .iter()
-            .filter(|(key, _)| key != "backend")
-            .map(|(key, value)| {
-                let text = match value {
-                    Json5Value::String(s) => s.clone(),
-                    other => other.to_json5_text(),
-                };
-                (key.clone(), text)
-            })
-            .collect();
-        return build_volume(volume.backend(), &params).map_err(|error| PluginApplyError::Volume {
+    use wz_storage_volumes::volume_build::DeclaredVolumeError;
+    wz_storage_volumes::volume_build::build_declared_volume(volume).map_err(|error| match error {
+        DeclaredVolumeError::Backend(error) => PluginApplyError::Volume {
             volume: volume.name.clone(),
             error,
-        });
-    };
-    #[cfg(all(unix, feature = "storage-mgr-dynamic-volume-loading"))]
-    {
-        let config = (!volume.rest.is_empty())
-            .then(|| Json5Value::Object(volume.rest.clone()).to_json5_text());
-        let mut failures = Vec::with_capacity(paths.len());
-        for path in paths {
-            match crate::dynamic_volume::DynamicVolume::load(path) {
-                Ok(loaded) => {
-                    return match loaded.configure(config.as_deref()) {
-                        Ok(()) => Ok(Box::new(loaded)),
-                        Err(e) => Err(PluginApplyError::DynamicVolume {
-                            volume: volume.name.clone(),
-                            reason: format!("{path} refused its configuration: {e}"),
-                        }),
-                    };
-                }
-                Err(e) => failures.push(format!("{path}: {e}")),
-            }
-        }
-        Err(PluginApplyError::DynamicVolume {
+        },
+        DeclaredVolumeError::Library(reason) => PluginApplyError::DynamicVolume {
             volume: volume.name.clone(),
-            reason: if failures.is_empty() {
-                String::from("`__path__` names no library")
-            } else {
-                failures.join("; ")
-            },
-        })
-    }
-    #[cfg(not(all(unix, feature = "storage-mgr-dynamic-volume-loading")))]
-    {
-        let _ = paths;
-        Err(PluginApplyError::DynamicVolume {
-            volume: volume.name.clone(),
-            reason: String::from(
-                "this build loads no volume from a library path (it lacks \
-                 `storage-mgr-dynamic-volume-loading`)",
-            ),
-        })
-    }
+            reason,
+        },
+    })
 }
 
 /// Hosts N live [`StorageService`]s over a volume registry — the AP runtime
@@ -614,9 +411,9 @@ impl<R: SessionRuntime, T: TimeSource> RuntimeStorageManager<R, T> {
     ///
     /// The leaves, in upstream's own emission order:
     ///
-    /// - `version` — `PLUGIN_VERSION` upstream (`:344-351`); the node build
-    ///   version here, since a statically composed subsystem has no version of its
-    ///   own to be at.
+    /// - `version` — the version this crate states in the `storage_manager`
+    ///   record, as upstream states `StoragesPlugin::PLUGIN_VERSION` in both
+    ///   (`:349-353`). Every registered volume's own body takes the same version.
     /// - `volumes/<id>/__path__` and `volumes/<id>` — one pair per REGISTERED
     ///   volume (`:353-368`). Registered, not merely used: upstream walks its
     ///   volume plugin manager, so a volume that currently backs no storage still
@@ -635,12 +432,10 @@ impl<R: SessionRuntime, T: TimeSource> RuntimeStorageManager<R, T> {
     /// snapshot wherever it already reflects a storage add/remove, so the
     /// freshness contract is the one it already keeps for the `Started` bit.
     #[cfg(feature = "adminspace-plugins-handlers")]
-    pub fn admin_status_leaves(
-        &self,
-        version: &str,
-    ) -> Vec<wz_admin::adminspace::AdminPluginStatusLeaf> {
+    pub fn admin_status_leaves(&self) -> Vec<wz_admin::adminspace::AdminPluginStatusLeaf> {
         use wz_admin::adminspace::{AdminPluginStatusLeaf, WZ_STATIC_PLUGIN_PATH};
 
+        let version = crate::PLUGIN_VERSION;
         let mut leaves = Vec::new();
         let mut version_json = String::new();
         wz_session_core::json::escape_into(version, &mut version_json);
@@ -1057,7 +852,7 @@ mod tests {
         mgr.register_volume("spare", Box::new(MemoryVolume));
 
         // Before any storage: the volumes are already visible, and no storage is.
-        let idle = mgr.admin_status_leaves("9.9.9");
+        let idle = mgr.admin_status_leaves();
         let idle_keys: Vec<&str> = idle.iter().map(|l| l.suffix.as_str()).collect();
         assert_eq!(
             idle_keys,
@@ -1078,7 +873,7 @@ mod tests {
         )
         .expect("storage hosts");
 
-        let live = mgr.admin_status_leaves("9.9.9");
+        let live = mgr.admin_status_leaves();
         let by_suffix = |s: &str| -> String {
             let have: Vec<&str> = live.iter().map(|l| l.suffix.as_str()).collect();
             live.iter()
@@ -1087,14 +882,25 @@ mod tests {
                 .json_body
                 .clone()
         };
+        // Upstream answers `version` with the plugin's crate version, the one its
+        // record states (`plugins/zenoh-plugin-storage-manager/src/lib.rs` @
+        // `StoragesPlugin::PLUGIN_VERSION.into(),`), as a JSON string.
         assert_eq!(
             by_suffix("version"),
-            "\"9.9.9\"",
-            "the version leaf is a JSON string, not a bare token"
+            format!("\"{}\"", env!("CARGO_PKG_VERSION")),
+            "the version leaf is this crate's version as a JSON string"
+        );
+        assert_eq!(
+            crate::compiled_plugins()
+                .iter()
+                .find(|p| p.id == "storage_manager")
+                .and_then(|p| p.version.as_deref()),
+            Some(env!("CARGO_PKG_VERSION")),
+            "the record states the version its leaf does"
         );
         assert_eq!(
             by_suffix("volumes/mem/__path__"),
-            "\"__static__\"",
+            "\"__static_lib__\"",
             "a statically composed volume reports the static marker"
         );
         assert_eq!(
@@ -1113,7 +919,7 @@ mod tests {
         // volumes in place — a snapshot rendered once at declare time would keep
         // reporting `storages/s1` here.
         assert!(mgr.remove_storage("s1"));
-        let torn_down = mgr.admin_status_leaves("9.9.9");
+        let torn_down = mgr.admin_status_leaves();
         let after: Vec<&str> = torn_down.iter().map(|l| l.suffix.as_str()).collect();
         assert_eq!(
             after, idle_keys,
@@ -1640,7 +1446,7 @@ mod tests {
         name: &str,
     ) -> Option<String> {
         let suffix = format!("storages/{name}");
-        mgr.admin_status_leaves("v")
+        mgr.admin_status_leaves()
             .into_iter()
             .find(|leaf| leaf.suffix == suffix)
             .map(|leaf| leaf.json_body)
@@ -1773,7 +1579,7 @@ mod tests {
         assert!(!mgr.plugin_running());
         assert_eq!(mgr.storage_names().collect::<Vec<_>>(), vec!["intent"]);
         let leaves: Vec<String> = mgr
-            .admin_status_leaves("v")
+            .admin_status_leaves()
             .into_iter()
             .map(|leaf| leaf.suffix)
             .filter(|suffix| suffix.starts_with("volumes/") && !suffix.ends_with("__path__"))
@@ -1861,68 +1667,6 @@ mod tests {
         assert!(mgr.is_empty(), "the plugin's storages went with it");
     }
 
-    // R2696 — the wire's backend name resolves against what THIS BUILD carries,
-    // and every refusal names what it refused.
-    #[test]
-    fn build_volume_resolves_mem_and_names_what_it_cannot_build() {
-        assert!(
-            build_volume("mem", &[]).is_ok(),
-            "the in-memory backend is unconditional"
-        );
-        // `.err()` rather than `unwrap_err()` throughout: the Ok side is a
-        // `Box<dyn Volume>`, which is not `Debug` and cannot be — the trait is
-        // object-safe precisely because it carries no such bound.
-        assert_eq!(
-            build_volume("no-such-backend", &[]).err(),
-            Some(VolumeBuildError::UnknownBackend(String::from(
-                "no-such-backend"
-            ))),
-            "an unknown backend is refused BY NAME, never substituted"
-        );
-        // A backend that reads no parameters says so rather than ignoring them:
-        // a volume built from a config it did not honour is one the operator
-        // cannot reason about.
-        assert_eq!(
-            build_volume("mem", &[(String::from("root"), String::from("/srv"))]).err(),
-            Some(VolumeBuildError::UnknownParameters {
-                backend: String::from("mem"),
-                keys: vec![String::from("root")],
-            }),
-        );
-    }
-
-    // R2696 — the filesystem backend's parameter contract, on the build that
-    // carries it. The cfg is the CALLER's: without the feature there is no `fs`
-    // arm to test and the catch-all's answer is already pinned above.
-    //
-    // R2802 — this test used to assert that `fs` with no `root` is refused, on
-    // the premise that such a volume "would be rooted wherever the process
-    // stands". Upstream roots it somewhere definite (`ZENOH_BACKEND_FS_ROOT`,
-    // else under the zenoh home), so the no-root arm now builds that volume, and
-    // its rule is witnessed where it lives without touching this process's
-    // environment: `filesystem_storage::tests::the_root_is_derived_as_upstreams_plugin_derives_it`
-    // and `..._creates_and_canonicalizes_the_derived_root`.
-    #[cfg(feature = "storage-backend-filesystem")]
-    #[test]
-    fn build_volume_fs_takes_an_optional_root_and_reads_nothing_else() {
-        assert!(build_volume("fs", &[(String::from("root"), String::from("/srv/wz"))]).is_ok());
-        assert_eq!(
-            build_volume(
-                "fs",
-                &[
-                    (String::from("root"), String::from("/srv/wz")),
-                    (String::from("rooot"), String::from("/srv/typo")),
-                ]
-            )
-            .err(),
-            Some(VolumeBuildError::UnknownParameters {
-                backend: String::from("fs"),
-                keys: vec![String::from("rooot")],
-            }),
-            "a typo'd key must not produce a volume rooted somewhere else"
-        );
-    }
-
     // R311y503 — a live storage now starts its periodic garbage collector
     // (`tokio::spawn`), so a test that hosts one must run inside a runtime,
     // exactly as production does. Nothing about the assertions changed.
@@ -1978,7 +1722,7 @@ mod tests {
         // Before any storage: registry reports storage_manager Loaded (compiled, not running).
         assert!(mgr.is_empty());
         assert_eq!(
-            compiled_plugins_dyn("0.1.0", !mgr.is_empty())[0].state,
+            compiled_plugins_dyn(!mgr.is_empty())[0].state,
             AdminPluginState::Loaded
         );
 
@@ -2000,8 +1744,9 @@ mod tests {
             panic!("storage-add must Apply: {out:?}");
         };
         let config = intent
-            .to_storage_config()
-            .expect("AddStorage -> StorageConfig");
+            .to_storage_config(&wz_admin::adminspace::UnnamedStorageVolume::Memory)
+            .expect("AddStorage -> StorageConfig")
+            .expect("on the in-memory volume");
         assert_eq!(config.name, "demo");
         assert_eq!(config.key_expr, "demo/**");
         mgr.add_storage(&session, &config, SessionZid::from([0x01]))
@@ -2011,7 +1756,7 @@ mod tests {
         assert_eq!(mgr.len(), 1);
         assert!(mgr.storage("demo").is_some());
         assert_eq!(
-            compiled_plugins_dyn("0.1.0", !mgr.is_empty())[0].state,
+            compiled_plugins_dyn(!mgr.is_empty())[0].state,
             AdminPluginState::Started,
             "a live storage -> the builder reports storage_manager Started (the state a \
              storage-hosting host would surface via the plugins admin reply)"
@@ -2031,7 +1776,7 @@ mod tests {
         assert!(mgr.remove_storage(&name), "despawn the named storage");
         assert!(mgr.is_empty());
         assert_eq!(
-            compiled_plugins_dyn("0.1.0", !mgr.is_empty())[0].state,
+            compiled_plugins_dyn(!mgr.is_empty())[0].state,
             AdminPluginState::Loaded,
             "despawn -> storage_manager Loaded"
         );
@@ -2261,9 +2006,9 @@ mod tests {
     // exactly as production does. Nothing about the assertions changed.
     #[tokio::test]
     async fn filesystem_volume_composes_durably_across_a_manager_restart() {
-        use crate::filesystem_storage::FilesystemVolume;
         use crate::session::PublishOptions;
         use wz_session_core::locality::Locality;
+        use wz_storage_filesystem::FilesystemVolume;
 
         let dir = tempfile::tempdir().expect("tempdir");
         // R2802 — an fs storage names its directory, as upstream's must.
@@ -2325,7 +2070,7 @@ mod tests {
     ))]
     #[tokio::test]
     async fn a_hosted_fs_storage_reports_the_directory_its_volume_resolved() {
-        use crate::filesystem_storage::FilesystemVolume;
+        use wz_storage_filesystem::FilesystemVolume;
 
         let dir = tempfile::tempdir().expect("tempdir");
         let spelled = dir.path().join("x").join("..");
@@ -2341,7 +2086,7 @@ mod tests {
             .expect("host an fs-backed storage");
 
         let body = mgr
-            .admin_status_leaves("v")
+            .admin_status_leaves()
             .into_iter()
             .find(|leaf| leaf.suffix == "storages/reported")
             .map(|leaf| leaf.json_body)
@@ -2367,7 +2112,7 @@ mod tests {
     ))]
     #[test]
     fn the_fs_volume_reports_upstreams_root_and_version() {
-        use crate::filesystem_storage::FilesystemVolume;
+        use wz_storage_filesystem::FilesystemVolume;
 
         let dir = tempfile::tempdir().expect("tempdir");
         // Spelled through a `..` over a directory that exists, so the body must
@@ -2382,7 +2127,7 @@ mod tests {
             Box::new(FilesystemVolume::new(dir.path().join("x").join(".."))),
         );
         mgr.register_volume("mem", Box::new(MemoryVolume));
-        let leaves = mgr.admin_status_leaves("v");
+        let leaves = mgr.admin_status_leaves();
         let body_at = |suffix: &str| {
             leaves
                 .iter()
@@ -2397,7 +2142,7 @@ mod tests {
                 .to_string_lossy(),
             &mut want,
         );
-        want.push_str(",\"version\":\"v\"}");
+        want.push_str(&format!(",\"version\":\"{}\"}}", env!("CARGO_PKG_VERSION")));
         assert_eq!(body_at("volumes/fs"), want);
         assert_eq!(
             body_at("volumes/mem"),

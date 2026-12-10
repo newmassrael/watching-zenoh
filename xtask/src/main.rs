@@ -217,7 +217,7 @@ fn regen_codecs(root: &Path) {
     // fields read and written through the runtime's out-of-line field forms where the pinned SCE
     // has them (docs/adr/0173 decision 3). Not tables (docs/adr/0155): a build links the walker
     // whole for the few cold codecs it uses, and each table's row dispatch is larger than the
-    // printed body it replaces (docs/design/codec-parity.md, C4 measured).
+    // printed body it replaces (docs/size/steps/codec-parity.md, C4 measured).
     let inline_decode = InlineDecode::Codecs(
         body_reads
             .hot_codecs(HOT_DECODE_CODECS)
@@ -489,15 +489,16 @@ fn regen_codec_deployment(
 ///                      peer_connection, clock_quality, supervision,
 ///                      stream_activation, app_link, replay_round,
 ///                      replay_serving, unicast_link (statecharts);
-///                      tick_elapsed, tick_until_due, key_facts, the keyexpr matcher,
-///                      stream_deadline, declaration_stall_deadline,
+///                      tick_elapsed, tick_until_due, stream_deadline, declaration_stall_deadline,
 ///                      take_generation, capacity_quotient, capacity_liveness_bound,
 ///                      capacity_service_bound, capacity_lateness_limit,
 ///                      capacity_cost_with_margin, capacity_calibrated_emission
 ///                      (algorithms);
-///                      key_facts_schema, reset_peer_schema, take_generation_duplicate
+///                      reset_peer_schema, take_generation_duplicate
 ///                      (event-schemas); take_generation_kind, put_outcome (enums);
 ///                      take_generation_result (union)
+///   wz-keyexpr-match : key_facts, the keyexpr matcher (algorithms); key_facts_schema,
+///                      keyexpr_shape_schema (event-schemas)
 ///   wz-app-frame     : e2e_counter_step, e2e_counter_verdict, drop_report_due,
 ///                      replay_reply_admission, counter_after (algorithms)
 ///   wz-runtime-tokio : reassembly_pool_ap, session_rx_pool_ap,
@@ -513,6 +514,11 @@ fn regen_codec_deployment(
 ///   wz-volume-abi    : abi_gate_verdict, volume_abi_verdict (algorithms)
 ///   wz-session-core  : also fragment_pacing_wait (algorithm), fragment_pacing_step
 ///                      (event-schema)
+///   wz-session-core  : also the serialization format: serde_leb128_length,
+///                      serde_leb128_byte, serde_leb128_value, serde_bool_byte,
+///                      serde_bool_value (algorithms), serde_leb128_read (event-schema),
+///                      and serde_unsigned_byte, serde_unsigned_value at uint8 to
+///                      uint64 (instances of generic algorithms)
 fn regen_statecharts_and_pools(root: &Path) {
     // `Codegen::from_manifest` derives the SCE workspace as
     // <manifest>/../../vendor/sce; any crates/* dir resolves to repo/vendor/sce.
@@ -563,25 +569,6 @@ fn regen_statecharts_and_pools(root: &Path) {
         "tick_elapsed",
         // The resource snapshot's sampler — how long until a period is over.
         "tick_until_due",
-        // The keyexpr matcher's facts of a key's text, read once (docs/query-answer-path.md L0).
-        "key_facts",
-        // The keyexpr wildcard matcher (wz-session-core `keyexpr_match`): the three relations
-        // over two key texts and the chunk steps they share. Each document names those it calls
-        // as sibling modules (`super::<name>`), so they are emitted into one directory and
-        // included as siblings.
-        "keyexpr_relation",
-        "keyexpr_matches",
-        "keyexpr_walk",
-        "keyexpr_relation_dp",
-        "keyexpr_chunk_intersects",
-        "keyexpr_chunk_includes",
-        "keyexpr_chunk_matches",
-        "keyexpr_dsl_matches",
-        "keyexpr_range_equal",
-        "keyexpr_has_dsl",
-        "keyexpr_shape",
-        "keyexpr_chunk_end",
-        "keyexpr_chunk_kind",
         // Reception supervision per stream — a stream's deadline, `period x factor` in range.
         "stream_deadline",
         // The declaration-sync watch — when a peer's initial declarations have stalled.
@@ -601,19 +588,35 @@ fn regen_statecharts_and_pools(root: &Path) {
         // A datagram writer's fragment pacing (wz-session-core `fragment_pacing`): how long the
         // writer waits before a datagram, the pacer's run taken and given back.
         "fragment_pacing_wait",
+        // The serialization format's `VarInt` and `bool` (wz-session-core `serde_codec`,
+        // docs/design/sce-generic-instances.md section 6): the bytes written one at a time and
+        // read back, the `VarInt`'s read as its record, `serde_leb128_read`.
+        "serde_leb128_length",
+        "serde_leb128_byte",
+        "serde_leb128_value",
+        "serde_bool_byte",
+        "serde_bool_value",
     ];
     // One set, as the C11 lane generates them: the generator reads which of these call which,
     // and hints `#[inline]` only on the leaves no other document of the set calls
     // (`emit_algorithm_set`).
     codegen.emit_algorithm_set(session_core_algorithms, &algorithms, &sc_out);
+    // The serialization format's fixed-width numbers (docs/design/sce-generic-instances.md,
+    // section 5): two generic documents, each instantiated at the four unsigned widths, which
+    // `serde_codec` calls for every number of 64 bits or fewer. The generator names each unit by
+    // its generic and its argument (`serde_unsigned_byte_t1_wn6_uint16`).
+    for stem in ["serde_unsigned_byte", "serde_unsigned_value"] {
+        for width in ["uint8", "uint16", "uint32", "uint64"] {
+            codegen.emit_instance(stem, &[("W", width)], &algorithms, &sc_out);
+        }
+    }
     // The record types the algorithms above take and return, emitted beside them: an
     // algorithm names its record's schema as the sibling module `super::<schema>`.
     for stem in [
-        "key_facts_schema",
-        "keyexpr_shape_schema",
         "reset_peer_schema",
         "take_generation_duplicate",
         "fragment_pacing_step",
+        "serde_leb128_read",
     ] {
         codegen.emit_event_schema(stem, &algorithms, &sc_out);
     }
@@ -624,6 +627,37 @@ fn regen_statecharts_and_pools(root: &Path) {
     codegen.emit_union("take_generation_result", &algorithms, &sc_out);
     let std_collection = repo_relative(root, &root.join("vendor/sce/stdlib/collection"));
     codegen.emit_enum("put_outcome", &std_collection, &sc_out);
+    // The keyexpr wildcard matcher (wz-keyexpr-match): the three relations over two key texts,
+    // the chunk steps they share, and the facts of a key's text read once
+    // (docs/query-answer-path.md L0). A set of its own, in the matcher's crate, which reads no
+    // build configuration. Each document names those it calls, and the records it returns, as
+    // sibling modules (`super::<name>`), so they are emitted into one directory and included as
+    // siblings.
+    let keyexpr_out = root.join("out/wz-keyexpr-match");
+    mkdir(&keyexpr_out);
+    codegen.emit_algorithm_set(
+        &[
+            "key_facts",
+            "keyexpr_relation",
+            "keyexpr_matches",
+            "keyexpr_walk",
+            "keyexpr_relation_dp",
+            "keyexpr_chunk_intersects",
+            "keyexpr_chunk_includes",
+            "keyexpr_chunk_matches",
+            "keyexpr_dsl_matches",
+            "keyexpr_range_equal",
+            "keyexpr_has_dsl",
+            "keyexpr_shape",
+            "keyexpr_chunk_end",
+            "keyexpr_chunk_kind",
+        ],
+        &algorithms,
+        &keyexpr_out,
+    );
+    for stem in ["key_facts_schema", "keyexpr_shape_schema"] {
+        codegen.emit_event_schema(stem, &algorithms, &keyexpr_out);
+    }
     // The receiving judge of end-to-end protected frames (wz-app-frame `e2e_judge`): the step of
     // a counter from its baseline in the counter's own width, and what that step is. And the
     // instance keys' (`instance_key`): whether the drops held are reported now.
@@ -695,6 +729,7 @@ fn regen_statecharts_and_pools(root: &Path) {
     // artifact and its content depends on which stem was emitted last).
     for krate in [
         "wz-session-core",
+        "wz-keyexpr-match",
         "wz-runtime-tokio",
         "wz-runtime-coop",
         "wz-link-lwip",

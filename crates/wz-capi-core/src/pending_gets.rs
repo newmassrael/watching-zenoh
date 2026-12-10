@@ -119,8 +119,7 @@ pub(crate) struct PlacedGet {
     /// The fan of a get asked under a token, registered on it
     /// (`wz_capi_port::cancellation::fan_on`), let go of after the callback, so a cancel waiting
     /// on the fan returns after the callback's drop.
-    pub(crate) _fan:
-        Option<wz_capi_port::lodge::Strong<wz_capi_port::cancellation::CancellableFan>>,
+    pub(crate) _fan: Option<wz_capi_port::lodge::Strong<wz_capi_port::cancellation::TokenLink>>,
     pub(crate) _place: PendingPlace,
 }
 

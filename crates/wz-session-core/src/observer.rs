@@ -188,7 +188,9 @@ enum AppHalf {
 #[cfg(feature = "shared-application-half")]
 impl AppHalf {
     fn own() -> Self {
-        Self::Own(SlotObserver::new())
+        let mut app = SlotObserver::new();
+        app.keep_to_one_face();
+        Self::Own(app)
     }
 
     /// Run `f` over the half, held for the call where it is shared.
@@ -304,13 +306,21 @@ impl core::ops::DerefMut for AppHalf {
 /// the reverse).
 pub struct ObserverApp<'a> {
     /// The local subscriptions.
-    pub subscribers: &'a mut crate::pubsub::SubscriberTable<crate::sink::BoxedSink>,
+    pub subscribers: &'a mut crate::pubsub::SubscriberTable<
+        crate::sink::BoxedSink,
+        crate::bounded::Profile,
+        crate::slot_observer::SessionEntityIds,
+    >,
     /// The statechart switchboard.
     #[cfg(feature = "switchboard")]
     pub switchboard: &'a mut SwitchboardRegistry,
     /// The local queryables.
     #[cfg(feature = "query-queryable")]
-    pub queryables: &'a mut QueryableRegistry<crate::query_sink::BoxedQuerySink>,
+    pub queryables: &'a mut QueryableRegistry<
+        crate::query_sink::BoxedQuerySink,
+        crate::bounded::Profile,
+        crate::slot_observer::SessionEntityIds,
+    >,
     /// The listeners on the subscribers a peer declares, and the matching watches.
     #[cfg(feature = "declare-subscriber")]
     pub remote_subscribers: &'a mut crate::declare::subscriber::RemoteSubscriberTable<
@@ -384,13 +394,21 @@ impl ObserverApp<'_> {
 /// The application half of an [`ApplicationLayerObserver`], to read ([`ObserverApp`]).
 pub struct ObserverAppRef<'a> {
     /// The local subscriptions.
-    pub subscribers: &'a crate::pubsub::SubscriberTable<crate::sink::BoxedSink>,
+    pub subscribers: &'a crate::pubsub::SubscriberTable<
+        crate::sink::BoxedSink,
+        crate::bounded::Profile,
+        crate::slot_observer::SessionEntityIds,
+    >,
     /// The statechart switchboard.
     #[cfg(feature = "switchboard")]
     pub switchboard: &'a SwitchboardRegistry,
     /// The local queryables.
     #[cfg(feature = "query-queryable")]
-    pub queryables: &'a QueryableRegistry<crate::query_sink::BoxedQuerySink>,
+    pub queryables: &'a QueryableRegistry<
+        crate::query_sink::BoxedQuerySink,
+        crate::bounded::Profile,
+        crate::slot_observer::SessionEntityIds,
+    >,
     /// The listeners on the subscribers a peer declares, and the matching watches.
     #[cfg(feature = "declare-subscriber")]
     pub remote_subscribers: &'a crate::declare::subscriber::RemoteSubscriberTable<
@@ -430,18 +448,9 @@ pub struct ObserverFace<'a> {
     pub subscribers: TableViewMut<'a, crate::pubsub::SubscriberPeer>,
     /// What the peer's queries are judged by.
     pub queries: &'a mut crate::query::QueryPeer,
-    /// The subscribers the peer declared.
-    #[cfg(feature = "declare-subscriber")]
-    pub remote_subscribers: TableViewMut<'a, crate::declare::subscriber::RemoteSubscriberPeer>,
-    /// The queryables the peer declared.
-    #[cfg(feature = "declare-queryable")]
-    pub remote_queryables: TableViewMut<'a, crate::declare::queryable::RemoteQueryablePeer>,
-    /// The tokens the peer declared.
-    #[cfg(feature = "liveliness-subscriber")]
-    pub tokens: TableViewMut<'a, crate::declare::liveliness_subscriber::PeerTokens>,
-    /// What answers the peer's liveliness interests.
-    #[cfg(feature = "liveliness-token")]
-    pub token_answers: &'a mut crate::declare::local_token::TokenAnswers,
+    /// What the peer declared, of every kind: its subscribers, queryables and tokens, one kind's
+    /// view at a time.
+    pub remote: TableViewMut<'a, crate::declare::remote::RemoteDeclPeer>,
     /// The session's gets pending on the peer.
     pub replies: &'a mut ReplyRegistry<
         crate::reply_sink::ConsolidatingSink<crate::reply_sink::BoxedReplySink>,
@@ -457,18 +466,8 @@ pub struct ObserverFaceRef<'a> {
     pub subscribers: TableView<'a, crate::pubsub::SubscriberPeer>,
     /// What the peer's queries are judged by.
     pub queries: &'a crate::query::QueryPeer,
-    /// The subscribers the peer declared.
-    #[cfg(feature = "declare-subscriber")]
-    pub remote_subscribers: TableView<'a, crate::declare::subscriber::RemoteSubscriberPeer>,
-    /// The queryables the peer declared.
-    #[cfg(feature = "declare-queryable")]
-    pub remote_queryables: TableView<'a, crate::declare::queryable::RemoteQueryablePeer>,
-    /// The tokens the peer declared.
-    #[cfg(feature = "liveliness-subscriber")]
-    pub tokens: TableView<'a, crate::declare::liveliness_subscriber::PeerTokens>,
-    /// What answers the peer's liveliness interests.
-    #[cfg(feature = "liveliness-token")]
-    pub token_answers: &'a crate::declare::local_token::TokenAnswers,
+    /// What the peer declared, of every kind: its subscribers, queryables and tokens.
+    pub remote: TableView<'a, crate::declare::remote::RemoteDeclPeer>,
     /// The session's gets pending on the peer.
     pub replies:
         &'a ReplyRegistry<crate::reply_sink::ConsolidatingSink<crate::reply_sink::BoxedReplySink>>,
@@ -488,18 +487,16 @@ fn face_of<'a>(
     peers: &'a mut PeerTables,
     requesters: &'a mut ObserverRequesters,
 ) -> ObserverFace<'a> {
-    let keys = &peers.keys;
+    let crate::peer_tables::PeerTablesMut {
+        subscribers,
+        remote,
+        queries,
+        ..
+    } = peers.views_mut();
     ObserverFace {
-        subscribers: TableViewMut::new(&mut peers.subscribers, keys),
-        queries: &mut peers.queries,
-        #[cfg(feature = "declare-subscriber")]
-        remote_subscribers: TableViewMut::new(&mut peers.remote_subscribers, keys),
-        #[cfg(feature = "declare-queryable")]
-        remote_queryables: TableViewMut::new(&mut peers.remote_queryables, keys),
-        #[cfg(feature = "liveliness-subscriber")]
-        tokens: TableViewMut::new(&mut peers.tokens, keys),
-        #[cfg(feature = "liveliness-token")]
-        token_answers: &mut peers.token_answers,
+        subscribers,
+        queries,
+        remote,
         replies: &mut requesters.replies,
         #[cfg(feature = "liveliness-get")]
         liveliness_gets: &mut requesters.liveliness_gets,
@@ -514,14 +511,7 @@ fn face_ref_of<'a>(
     ObserverFaceRef {
         subscribers: peers.subscribers(),
         queries: &peers.queries,
-        #[cfg(feature = "declare-subscriber")]
-        remote_subscribers: peers.remote_subscribers(),
-        #[cfg(feature = "declare-queryable")]
-        remote_queryables: peers.remote_queryables(),
-        #[cfg(feature = "liveliness-subscriber")]
-        tokens: peers.tokens(),
-        #[cfg(feature = "liveliness-token")]
-        token_answers: &peers.token_answers,
+        remote: peers.remote(),
         replies: &requesters.replies,
         #[cfg(feature = "liveliness-get")]
         liveliness_gets: &requesters.liveliness_gets,
@@ -561,6 +551,20 @@ impl ApplicationLayerObserver {
             observer
         };
         observer
+    }
+
+    /// Whether this observer's application half is one the faces of a node share
+    /// (`Self::sharing`) rather than its own: what a runtime asks before it installs on the half
+    /// what belongs to the half, not to one face, which the node then installs once.
+    pub fn shares_application_half(&self) -> bool {
+        #[cfg(feature = "shared-application-half")]
+        {
+            matches!(self.app, AppHalf::Shared(_))
+        }
+        #[cfg(not(feature = "shared-application-half"))]
+        {
+            false
+        }
     }
 
     /// Say which link this face came in on: the rows of the shared half hear its peer, and are
@@ -726,7 +730,7 @@ impl ApplicationLayerObserver {
     /// Register a local subscription on `keyexpr_pattern` that hears what `allowed_origin`
     /// admits, delivered to `sink`. What it owes this observer's peer (a peer that holds a future
     /// subscriber interest is told of it) is written by the next [`Self::dispatch_event`] or
-    /// [`Self::announce`], which reads the table's moves since the peer last looked.
+    /// `Self::announce`, which reads the table's moves since the peer last looked.
     pub fn register_subscriber(
         &mut self,
         keyexpr_pattern: &str,
@@ -839,7 +843,7 @@ impl ApplicationLayerObserver {
     /// subscriber side first, so a `DeclKexpr` binds before the planes that resolve through it.
     /// A peer's Interest is answered into `answers` as it is read, out of the subscribers,
     /// queryables and tokens this session holds, and so are the FUTURE declarations the
-    /// subscription table owes the peer since it last looked ([`Self::announce`]).
+    /// subscription table owes the peer since it last looked (`Self::announce`).
     ///
     /// `event` is `Copy`; the same reference fans into each table at zero cost.
     pub fn dispatch_event(
@@ -1171,7 +1175,7 @@ mod tests {
         let publisher = observer.with_parts(|app, face| {
             assert!(app.admits_matching_listener(), "an empty session has room");
             app.remote_subscribers.declare_matching_listener_seeded(
-                face.remote_subscribers.shared(),
+                face.remote.subscribers(),
                 PublisherCriterion::any_locality("demo/held").expect("a short key"),
                 false,
                 BoxedMatchingSink::new(|_| {}),
@@ -1183,7 +1187,7 @@ mod tests {
                 "one listener of two is held"
             );
             app.remote_queryables.declare_matching_listener_seeded(
-                face.remote_queryables.shared(),
+                face.remote.queryables(),
                 QuerierCriterion::new("demo/held", crate::locality::Locality::Any, false)
                     .expect("a short key"),
                 false,
@@ -1519,7 +1523,7 @@ mod tests {
                 let log = Arc::clone(&log);
                 kept.with_parts(|app, face| {
                     app.remote_subscribers.declare_matching_listener(
-                        face.remote_subscribers.shared(),
+                        face.remote.subscribers(),
                         key,
                         BoxedMatchingSink::new(move |matching| {
                             log.lock().unwrap().push((key, matching));
@@ -2022,7 +2026,7 @@ mod tests {
                 .tables
                 .liveliness_subscribers
                 .register(
-                    crate::table_view::TableView::new(&observer.peers.tokens, &observer.peers.keys),
+                    observer.peers.tokens(),
                     SUB_INTEREST,
                     "k/**",
                     history,
@@ -2306,8 +2310,12 @@ mod sub_interest_reply_tests {
         let id = observer
             .subscribe("demo/mc/cross", |_| {})
             .expect("no quota is stated on this table");
-        let kexpr = crate::declare_build::build_declare_kexpr(1, "demo/mc/cross")
-            .expect("a literal key builds");
+        let kexpr = crate::declare_build::build_declare_kexpr(
+            crate::policy::DeclareQosExt::Stamped,
+            1,
+            "demo/mc/cross",
+        )
+        .expect("a literal key builds");
         let interest = crate::interest_build::build_interest_subscribers(3, true, false, 1, None)
             .expect("an alias builds");
         // In two frames, as the member sends them: the alias outlives the batch that declared it.
@@ -2647,7 +2655,7 @@ mod history_replay_is_peer_scoped {
             .tables
             .liveliness_subscribers
             .register(
-                crate::table_view::TableView::new(&observer.peers.tokens, &observer.peers.keys),
+                observer.peers.tokens(),
                 9,
                 "live/**",
                 true, // history: the replay fires inside `register`
@@ -2676,7 +2684,7 @@ mod history_replay_is_peer_scoped {
         let mut observer = ApplicationLayerObserver::new();
         // Same shape as the local token above, but arriving over the wire.
         observer.app.tables.liveliness_subscribers.dispatch_declare(
-            crate::table_view::TableViewMut::new(&mut observer.peers.tokens, &observer.peers.keys),
+            observer.peers.tokens_mut(),
             &crate::transport_profile::owned::DeclareOwnedVariant::CodecZenohDeclToken(
                 decl_token_nonlocal(41, 0, Some("live/theirs")),
             ),
@@ -2690,7 +2698,7 @@ mod history_replay_is_peer_scoped {
             .tables
             .liveliness_subscribers
             .register(
-                crate::table_view::TableView::new(&observer.peers.tokens, &observer.peers.keys),
+                observer.peers.tokens(),
                 9,
                 "live/**",
                 true,
@@ -2746,20 +2754,40 @@ mod queryable_interest_reply_tests {
 
     impl DeclareReplySink for RecordingSink {
         #[cfg(feature = "liveliness-token")]
-        fn send_declare_token_reply(&self, _token_id: u64, _keyexpr: &str, _interest_id: u64) {}
+        fn send_declare_token_reply(
+            &self,
+            _token_id: u64,
+            _keyexpr: &str,
+            _interest_id: u64,
+        ) -> crate::response_sink::ReplySent {
+            Ok(())
+        }
 
-        fn send_declare_final_reply(&self, interest_id: u64) {
+        fn send_declare_final_reply(&self, interest_id: u64) -> crate::response_sink::ReplySent {
             self.wire
                 .lock()
                 .unwrap()
                 .push(alloc::format!("final {interest_id}"));
+            Ok(())
         }
 
         #[cfg(feature = "declare-subscriber")]
-        fn send_declare_subscriber_reply(&self, _id: u64, _keyexpr: &str, _interest_id: u64) {}
+        fn send_declare_subscriber_reply(
+            &self,
+            _id: u64,
+            _keyexpr: &str,
+            _interest_id: u64,
+        ) -> crate::response_sink::ReplySent {
+            Ok(())
+        }
 
         #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
-        fn send_undeclare_subscriber_reply(&self, _subscriber_id: u64) {}
+        fn send_undeclare_subscriber_reply(
+            &self,
+            _subscriber_id: u64,
+        ) -> crate::response_sink::ReplySent {
+            Ok(())
+        }
 
         fn send_declare_queryable_reply(
             &self,
@@ -2767,10 +2795,11 @@ mod queryable_interest_reply_tests {
             keyexpr: &str,
             complete: bool,
             interest_id: u64,
-        ) {
+        ) -> crate::response_sink::ReplySent {
             self.wire.lock().unwrap().push(alloc::format!(
                 "queryable {queryable_id} {keyexpr} complete={complete} interest={interest_id}"
             ));
+            Ok(())
         }
     }
 
@@ -3157,17 +3186,36 @@ mod shared_half_tests {
         Arc::new(TestHalf(Mutex::new(SlotObserver::new())))
     }
 
-    fn token(id: u64) -> DriverLoopOutcome {
+    fn frame(declare: crate::transport_profile::owned::DeclareOwned) -> DriverLoopOutcome {
         DriverLoopOutcome::FramePayload {
             priority: crate::qos::Priority::DEFAULT,
             reliable: true,
             sn: 0,
-            messages: vec![NetworkMessage::Declare(Box::new(
-                fx::declare_envelope_decl_token(fx::decl_token(id, 0, Some("t/a"))),
-            ))],
+            messages: vec![NetworkMessage::Declare(Box::new(declare))],
             has_ext: false,
             extensions: crate::driver_loop::FrameExtensions::new(),
         }
+    }
+
+    fn token(id: u64) -> DriverLoopOutcome {
+        frame(fx::declare_envelope_decl_token(fx::decl_token(
+            id,
+            0,
+            Some("t/a"),
+        )))
+    }
+
+    fn retracted(id: u64) -> DriverLoopOutcome {
+        frame(fx::declare_envelope_undecl_token(fx::undecl_token(id)))
+    }
+
+    type Told = Arc<Mutex<Vec<(LivelinessSampleKind, u64)>>>;
+
+    fn recorder(told: &Told) -> BoxedLivelinessSampleSink {
+        let told = Arc::clone(told);
+        BoxedLivelinessSampleSink::new(move |sample| {
+            told.lock().unwrap().push((sample.kind, sample.token_id));
+        })
     }
 
     /// A liveliness subscriber registered through one face is the other face's too, and a key
@@ -3175,25 +3223,23 @@ mod shared_half_tests {
     /// first face's loss, its `Delete` at the second's. Red on observers that keep a half each
     /// (`ApplicationLayerObserver::sharing` building its own), where the second face holds no
     /// subscriber, and on a half that tells each face's token as it comes, where the first loss
-    /// tells `Delete`.
+    /// tells `Delete`. Both are told under the id `0` the half names a key by: red on a half that
+    /// tells a face's token id (`5`, `7`).
     #[test]
     fn two_faces_over_one_half_tell_a_key_they_both_hold_once() {
         let limits = crate::limits::SessionLimits::defaults();
         let half = half();
         let mut first = ApplicationLayerObserver::sharing(Arc::clone(&half), &limits);
         let mut second = ApplicationLayerObserver::sharing(half, &limits);
-        let told: Arc<Mutex<Vec<LivelinessSampleKind>>> = Arc::new(Mutex::new(Vec::new()));
-        let sink = Arc::clone(&told);
+        let told: Told = Arc::new(Mutex::new(Vec::new()));
         first
             .with_parts(|app, face| {
                 app.liveliness_subscribers.register(
-                    face.tokens.shared(),
+                    face.remote.tokens(),
                     9,
                     "t/a",
                     false,
-                    BoxedLivelinessSampleSink::new(move |sample| {
-                        sink.lock().unwrap().push(sample.kind);
-                    }),
+                    recorder(&told),
                 )
             })
             .expect("a table of the build's bound has room");
@@ -3208,27 +3254,112 @@ mod shared_half_tests {
         crate::driver_loop::deliver_frame(&token(7), |event| {
             second.dispatch_event(event, &crate::declare_reply_sink::Unanswered)
         });
-        assert_eq!(*told.lock().unwrap(), vec![LivelinessSampleKind::Put]);
+        assert_eq!(*told.lock().unwrap(), vec![(LivelinessSampleKind::Put, 0)]);
         assert_eq!(first.flush_liveliness_on_link_loss(), 1);
         assert_eq!(
             *told.lock().unwrap(),
-            vec![LivelinessSampleKind::Put],
+            vec![(LivelinessSampleKind::Put, 0)],
             "the second face still holds the key"
         );
         assert_eq!(second.flush_liveliness_on_link_loss(), 1);
         assert_eq!(
             *told.lock().unwrap(),
-            vec![LivelinessSampleKind::Put, LivelinessSampleKind::Delete]
+            vec![
+                (LivelinessSampleKind::Put, 0),
+                (LivelinessSampleKind::Delete, 0)
+            ]
         );
     }
 
-    /// An observer made alone keeps a half of its own: nothing registered on another is seen.
-    /// Red on `new` handing out a half another observer shares.
+    /// A history subscriber registered in the half after a face's peer declared a token is
+    /// replayed the key's `Put` from the half's presence and, when the peer retracts the token,
+    /// told its `Delete` under the same id, `0`: a subscriber that pairs a `Delete` with the
+    /// `Put` it was told hears the key go. Red on a half that tells the retraction under the
+    /// face's token id (`(Delete, 5)`), which such a subscriber drops as a token it never heard
+    /// of.
+    #[test]
+    fn a_history_replayed_from_the_half_hears_the_key_go_under_its_id() {
+        let limits = crate::limits::SessionLimits::defaults();
+        let mut face = ApplicationLayerObserver::sharing(half(), &limits);
+        crate::driver_loop::deliver_frame(&token(5), |event| {
+            face.dispatch_event(event, &crate::declare_reply_sink::Unanswered)
+        });
+        let told: Told = Arc::new(Mutex::new(Vec::new()));
+        let replayed = face
+            .with_app(|app| {
+                let registered = app.liveliness_subscribers.register_unreplayed(
+                    9,
+                    "t/a",
+                    true,
+                    recorder(&told),
+                )?;
+                assert!(registered, "a new row");
+                Ok::<_, crate::registry_error::RegisterError>(app.token_presence.replay_to(
+                    &mut *app.liveliness_subscribers,
+                    &mut (),
+                    9,
+                ))
+            })
+            .expect("a table of the build's bound has room");
+        assert_eq!(replayed, 1);
+        assert_eq!(*told.lock().unwrap(), vec![(LivelinessSampleKind::Put, 0)]);
+        crate::driver_loop::deliver_frame(&retracted(5), |event| {
+            face.dispatch_event(event, &crate::declare_reply_sink::Unanswered)
+        });
+        assert_eq!(
+            *told.lock().unwrap(),
+            vec![
+                (LivelinessSampleKind::Put, 0),
+                (LivelinessSampleKind::Delete, 0)
+            ]
+        );
+    }
+
+    /// An observer made alone tells a peer token's `Put` and `Delete` under the id its peer gave
+    /// the token, `5`, as a session in a build that shares no half tells them: the half is its
+    /// one face's and names no key for other faces. Red on a half that tells every news under the
+    /// id `0` a shared half names a key by (`keep_to_one_face` not called by `AppHalf::own`).
+    #[test]
+    fn an_observer_made_alone_tells_its_peer_token_under_its_id() {
+        let limits = crate::limits::SessionLimits::defaults();
+        let mut alone = ApplicationLayerObserver::with_limits(&limits);
+        let told: Told = Arc::new(Mutex::new(Vec::new()));
+        alone
+            .with_parts(|app, face| {
+                app.liveliness_subscribers.register(
+                    face.remote.tokens(),
+                    9,
+                    "t/a",
+                    false,
+                    recorder(&told),
+                )
+            })
+            .expect("a table of the build's bound has room");
+        crate::driver_loop::deliver_frame(&token(5), |event| {
+            alone.dispatch_event(event, &crate::declare_reply_sink::Unanswered)
+        });
+        crate::driver_loop::deliver_frame(&retracted(5), |event| {
+            alone.dispatch_event(event, &crate::declare_reply_sink::Unanswered)
+        });
+        assert_eq!(
+            *told.lock().unwrap(),
+            vec![
+                (LivelinessSampleKind::Put, 5),
+                (LivelinessSampleKind::Delete, 5)
+            ]
+        );
+    }
+
+    /// An observer made alone keeps a half of its own: nothing registered on another is seen, and
+    /// it says it shares none, as one made over a half says it does. Red on `new` handing out a
+    /// half another observer shares, or on `shares_application_half` reading the wrong form.
     #[test]
     fn an_observer_made_alone_shares_no_half() {
         let limits = crate::limits::SessionLimits::defaults();
         let mut shared = ApplicationLayerObserver::sharing(half(), &limits);
         let alone = ApplicationLayerObserver::with_limits(&limits);
+        assert!(shared.shares_application_half());
+        assert!(!alone.shares_application_half());
         shared
             .with_app(|app| app.subscribers.register("demo/a", |_| {}))
             .expect("a table of the build's bound has room");

@@ -3,11 +3,20 @@
 
 //! `one-sided-wait`: a multi-process test asserts only on a process it has waited on.
 //!
-//! The port of `scripts/lib/one_sided_wait_lint.py`, whose docstring states the defect, the
-//! shape read from source, the exemptions and the population. `scripts/run-ci.sh` runs it with
-//! `--check`.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! one_sided_wait_lint`. It is the port of the script of the same name, whose output it gave byte
+//! for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A multi-process test asserts only on a process it has waited on. In each test function that both
+//! waits on a capture (`wait_for_substring`, `wait_for_capture_alive`) and reads one
+//! (`read_captured`), every capture an assertion's condition reads positively must come from a
+//! reader the same function waits on. A negated read is an absence claim and out of scope, as is a
+//! `contains` in a panic message or an `if`; an asserted process that is complete without a log
+//! wait (it was waited on to exit) is exempt by a listed row with its reason.
+//!
+//! # Differences from the script
 //!
 //! 1. The files read are the corpus's matching `crates/**/tests/**/*.rs` (README, case 12),
 //!    ordered component by component as Python sorts its `Path`s; Python globs the working
@@ -21,8 +30,25 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::text::py_tuple;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
+
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
 
 /// (path relative to the root, test fn, reader) -> why the reader needs no wait.
 const EXEMPT: &[((&str, &str, &str), &str)] = &[
@@ -525,8 +551,20 @@ pub const GATE: &dyn Gate = &OneSidedWait;
 pub struct OneSidedWait;
 
 impl Gate for OneSidedWait {
-    fn python(&self) -> &'static str {
-        "scripts/lib/one_sided_wait_lint.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify one_sided_wait_lint")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -545,8 +583,8 @@ impl Gate for OneSidedWait {
             _ => {
                 let mut report = Report::default();
                 report.err(
-                    "\n    python3 scripts/lib/one_sided_wait_lint.py [--check]\n    python3 \
-                     scripts/lib/one_sided_wait_lint.py --selftest\n",
+                    "\n    wz-verify one_sided_wait_lint [--check]\n    wz-verify one_sided_wait_lint \
+                     --selftest\n",
                 );
                 report.code = 2;
                 report
@@ -558,6 +596,12 @@ impl Gate for OneSidedWait {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "one_sided_wait_lint");
+    }
 
     #[test]
     fn one_sided_wait_selftest_cases_behave_as_claimed() {

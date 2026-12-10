@@ -1,15 +1,26 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! `log-facade`: a crate a library without a logger can link reaches the `log` facade only
-//! through the session core's diagnostics (`wz_session_core::diag`).
+//! `log-facade`: a crate a library without a logger can link reaches the `log` facade only through
+//! the session core's diagnostics (`wz_session_core::diag`).
 //!
-//! The port of `scripts/lib/log_facade_gate.py`, whose docstring states why, the population (every
-//! member of the `crates` workspace but the host crates of `EXEMPT`, minus test-only files and
-//! items, and their manifests' normal dependencies) and what is refused.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh log_facade_gate`. It is
+//! the port of the script of the same name, whose output it gave byte for byte; that script is
+//! deleted, and the rule is this file's.
 //!
-//! Deliberate differences, the ones of `host_lock_gate`'s port, whose metadata and trees this
-//! reads:
+//! # The rule
+//!
+//! A crate that a library without a logger can link reaches the `log` facade only through the
+//! session core's diagnostics (`diag_error!`, `diag_warn!`, `diag_info!`, `diag_debug!`), which
+//! compile to nothing without `wz-session-core`'s `log` feature. The population is every member of
+//! the `crates` workspace but `EXEMPT`, whose rows must be a host's alone (outside the graphs
+//! `host_lock_gate` reads, and calling the facade): their `src/**.rs` without what exists only in a
+//! test build, and their manifests' normal dependencies. A facade macro called by its path, an
+//! import from the facade, or a dependency on `log` outside `ALLOWED` is a finding.
+//!
+//! # Differences from the script
+//!
+//! The ones of `host_lock_gate`'s port, whose metadata and trees this reads:
 //!
 //! 1. A crate's sources are the tracked `.rs` files under its `src`, where the script walks the
 //!    disk; a crate with none is "no source directory".
@@ -25,11 +36,19 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::gates::host_lock_gate::{cooperative_tree, LIBRARY};
 use crate::gates::rust_comments::strip_comments;
 use crate::gates::subsystem_spawn_gate::{cfg_test_files, cfg_test_spans};
 use crate::pylib::cargo_workspaces;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: true,
+    paths: &[""],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 /// The crate whose diagnostics are the door; a workspace without it measured nothing.
 const DOOR: &str = "wz-session-core";
@@ -97,18 +116,25 @@ const EXEMPT: &Reasons = &[
         "an end-to-end test binary whose log lines are what its lane reads",
     ),
     ("wz-host-net", "the host network layer of the tokio runtime"),
-    ("wz-replay", "the capture replayer's live mode, a host tool"),
-    (
-        "wz-routing-graph",
-        "the link-state graph of the tokio runtime's router",
-    ),
-    (
+    ("wz-replay", "the capture replayer's live mode, a host tool"),    (
         "wz-runtime-tokio",
         "the tokio runtime, whose hosts install a logger",
     ),
     (
         "wz-storage",
         "the storage plane of the tokio runtime's router",
+    ),
+    (
+        "wz-storage-host",
+        "the drivers of a storage hosted by a program on the Rust API",
+    ),
+    (
+        "wz-storage-filesystem",
+        "the filesystem volume, which reports a key it refuses and a file it cannot read",
+    ),
+    (
+        "wz-storage-volumes",
+        "the volumes every host of the storage manager resolves, a loaded one reporting a row it could not take",
     ),
 ];
 
@@ -287,7 +313,8 @@ fn grade(
             findings.push(format!(
                 "the exempt crate {name} is in the cooperative C ABI's graph, so a library \
                  without a logger compiles its facade calls; call `wz_session_core::diag_warn!` \
-                 or `diag_debug!` and take it off EXEMPT"
+                 or a sibling (`diag_error!`, `diag_info!`, `diag_debug!`) and take it off \
+                 EXEMPT"
             ));
         }
         if places(corpus, &src_of(corpus, package))?.is_empty() {
@@ -331,8 +358,8 @@ fn grade(
         }
         findings.push(format!(
             "{rel}:{line} names the `log` facade ({text}); write \
-             `wz_session_core::diag_warn!` or `diag_debug!`, which a build without \
-             `wz-session-core/log` compiles to nothing"
+             `wz_session_core::diag_warn!` or a sibling (`diag_error!`, `diag_info!`, \
+             `diag_debug!`), which a build without `wz-session-core/log` compiles to nothing"
         ));
     }
     let mut by_path: Vec<(&str, usize)> = lists
@@ -755,8 +782,16 @@ struct LogFacade;
 pub const GATE: &dyn Gate = &LogFacade;
 
 impl Gate for LogFacade {
-    fn python(&self) -> &'static str {
-        "scripts/lib/log_facade_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify log_facade_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -779,10 +814,10 @@ impl Gate for LogFacade {
             [mode] if mode == "--check" => self.check(cx),
             [mode] if mode == "--selftest" => self.selftest(cx),
             _ => {
-                let mut report = Report::refused(
-                    "usage: log_facade_gate.py --check | --selftest (a mode is required; there is \
-                     no default)",
-                );
+                let mut report = Report::refused(format!(
+                    "usage: {} --check | --selftest (a mode is required; there is no default)",
+                    prog(self)
+                ));
                 report.code = 2;
                 report
             }
@@ -794,6 +829,12 @@ impl Gate for LogFacade {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "log_facade_gate");
+    }
 
     #[test]
     fn log_facade_gate_fixture_rows_hold() {
@@ -815,8 +856,8 @@ mod tests {
             [concat!(
                 "crates/shell/src/lib",
                 ".rs:22 names the `log` facade (log::warn!); write ",
-                "`wz_session_core::diag_warn!` or `diag_debug!`, which a build without ",
-                "`wz-session-core/log` compiles to nothing"
+                "`wz_session_core::diag_warn!` or a sibling (`diag_error!`, `diag_info!`, ",
+                "`diag_debug!`), which a build without `wz-session-core/log` compiles to nothing"
             )]
         );
     }
@@ -849,7 +890,8 @@ mod tests {
         assert_eq!(report.code, 2);
         assert_eq!(
             report.stderr,
-            "usage: log_facade_gate.py --check | --selftest (a mode is required; there is no default)\n"
+            "usage: wz-verify log_facade_gate --check | --selftest (a mode is required; there is no \
+             default)\n"
         );
     }
 }

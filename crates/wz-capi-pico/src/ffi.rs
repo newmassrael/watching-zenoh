@@ -51,7 +51,7 @@ pub(crate) struct CClosure<C> {
     pub(crate) call: C,
     pub(crate) drop: Option<unsafe extern "C" fn(*mut core::ffi::c_void)>,
     /// The owner it is counted in, none while it is counted in none ([`CClosure::uncounted`],
-    /// [`CClosure::count_in`]): told when its `drop(context)` has run, which takes no memory of
+    /// `CClosure::count_in`): told when its `drop(context)` has run, which takes no memory of
     /// its own. Let go of by [`release`] alone, so the drop of a closure is that one call and
     /// holds no test of its own of whether the hold is there.
     released: core::mem::ManuallyDrop<Option<HeldIn>>,
@@ -112,15 +112,7 @@ impl CountIn {
     /// Keep the owner's place until the hold is dropped, for what lies in it and is reached apart
     /// from the owner after it let go: the place stands, and the owner's close does not wait for
     /// it, as it is no closure.
-    #[cfg(any(
-        feature = "advanced",
-        all(
-            test,
-            not(feature = "engine-tokio"),
-            feature = "peer",
-            feature = "query"
-        )
-    ))]
+    #[cfg(feature = "advanced")]
     pub(crate) fn keep(self) -> KeptIn {
         self.open().count_one(true);
         KeptIn(self)
@@ -148,26 +140,10 @@ impl CountIn {
 
 /// One keep of an owner's place ([`CountIn::keep`]): dropped, it tells the count, and the last of
 /// the holds and keeps let go of after the owner let go of its place gives the place back.
-#[cfg(any(
-    feature = "advanced",
-    all(
-        test,
-        not(feature = "engine-tokio"),
-        feature = "peer",
-        feature = "query"
-    )
-))]
+#[cfg(feature = "advanced")]
 pub(crate) struct KeptIn(CountIn);
 
-#[cfg(any(
-    feature = "advanced",
-    all(
-        test,
-        not(feature = "engine-tokio"),
-        feature = "peer",
-        feature = "query"
-    )
-))]
+#[cfg(feature = "advanced")]
 impl Drop for KeptIn {
     fn drop(&mut self) {
         self.0.let_go(true);
@@ -229,7 +205,7 @@ impl Drop for HeldIn {
 impl<C> CClosure<C> {
     /// Adopt a moved C closure's fields. The caller nulls the source (pico's
     /// consume-on-all-paths contract): from here this value owns the
-    /// responsibility to run `drop(context)`. Counted in no owner until [`Self::count_in`], so a
+    /// responsibility to run `drop(context)`. Counted in no owner until `Self::count_in`, so a
     /// closure dropped before it (a call refused before its session is read) runs its
     /// `drop(context)` and tells nobody.
     pub(crate) fn uncounted(
@@ -246,7 +222,7 @@ impl<C> CClosure<C> {
     }
 
     /// The closure's context, C function and C drop, for a holder that runs the drop itself (an
-    /// engine's row, `wz_capi_port::SubscriberSink::c`): this value no longer drops it. Taken
+    /// engine's row, `crate::pubsub::subscriber_sink`): this value no longer drops it. Taken
     /// from a closure counted in no owner, as that holder tells none.
     pub(crate) fn into_c_parts(
         self,
@@ -268,12 +244,7 @@ impl<C> CClosure<C> {
 
     /// Count this closure in `owner` until its `drop(context)` has run, so the owner's place
     /// stands until then. A closure counted already is left as it is.
-    #[cfg(any(
-        feature = "connectivity",
-        feature = "remote-declaration-watch",
-        feature = "declarations-synced-event",
-        test
-    ))]
+    #[cfg(test)]
     pub(crate) fn count_in(&mut self, owner: CountIn) {
         if self.released.is_none() {
             *self.released = Some(owner.hold());
@@ -317,7 +288,7 @@ fn release(
 }
 
 /// How many closures an owner answers for are still held: counted up as each is adopted under the
-/// owner ([`CClosure::count_in`]) and down as each runs its `drop(context)`, so the owner's place
+/// owner (`CClosure::count_in`) and down as each runs its `drop(context)`, so the owner's place
 /// goes back with the last of the owner and them, with no latch and no allocation for each
 /// closure. It lies inline in the owner's place. Nothing waits on it: the wait for the calls in
 /// flight and their drops, zenoh-pico's `_z_sync_group_wait`, is the engine's one join, made by
@@ -325,7 +296,7 @@ fn release(
 ///
 /// Its lock is a kernel's in a Zephyr image, which is made where it stays and never moved
 /// (`Self::init_at`); only a build whose lock is the host's makes one by value.
-#[cfg_attr(any(test, feature = "engine-tokio"), derive(Default))]
+#[cfg_attr(test, derive(Default))]
 pub(crate) struct OpenClosures {
     state: Mutex<Open>,
 }
@@ -355,15 +326,6 @@ impl OpenClosures {
     // Built where a caller is: the cooperative engine's session tail, the answering places of
     // `object_slot` (`write_at`, `write_parts`) and this module's tests. A tokio-engine build
     // with none of those features makes no count in place.
-    #[cfg(any(
-        test,
-        not(feature = "engine-tokio"),
-        feature = "query",
-        feature = "connectivity",
-        feature = "advanced",
-        feature = "remote-declaration-watch",
-        feature = "declarations-synced-event"
-    ))]
     pub(crate) unsafe fn init_at(at: core::ptr::NonNull<Self>) {
         let at = at.as_ptr();
         // SAFETY: `at` is valid for writes of a `Self` that stays there (the caller's contract),
@@ -458,50 +420,16 @@ pub extern "C" fn zext_callbacks_get_refused() -> usize {
 
 // The form of the mark this build links, under one name for `InCallback`. The three forms' modules
 // are named apart, so no two module declarations of the file share a name in any build.
-#[cfg(all(not(feature = "engine-tokio"), not(feature = "multi-thread")))]
+#[cfg(not(feature = "multi-thread"))]
 use one_thread_depth as callback_depth;
-#[cfg(feature = "engine-tokio")]
-use thread_local_depth as callback_depth;
-#[cfg(all(not(feature = "engine-tokio"), feature = "multi-thread"))]
+#[cfg(feature = "multi-thread")]
 use thread_set_depth as callback_depth;
-
-/// How many of the program's callbacks each thread is running: a thread-local count in the tokio
-/// engine's build, which links `std`.
-#[cfg(feature = "engine-tokio")]
-mod thread_local_depth {
-    use core::cell::Cell;
-
-    std::thread_local! {
-        static IN_CALLBACK: Cell<usize> = const { Cell::new(0) };
-    }
-
-    pub(super) fn within(call: &mut dyn FnMut()) {
-        IN_CALLBACK.with(|depth| depth.set(depth.get().saturating_add(1)));
-        let _entered = Entered;
-        call();
-    }
-
-    #[cfg(any(test, feature = "supervision"))]
-    pub(super) fn here() -> bool {
-        IN_CALLBACK.with(|depth| depth.get()) > 0
-    }
-
-    /// One callback of the calling thread, counted out as it drops, so one that unwinds is too.
-    struct Entered;
-
-    impl Drop for Entered {
-        fn drop(&mut self) {
-            // This callback was counted in, so the count is one or more.
-            IN_CALLBACK.with(|depth| depth.set(depth.get().saturating_sub(1)));
-        }
-    }
-}
 
 /// The threads inside the program's callbacks in a library without `std` and with threads: a set
 /// each thread is in for as long as its outermost callback runs, by its word while it is the only
 /// one and by a link in its own frame beside it, since an MCU kernel gives a Rust image no
 /// thread-local storage and a session takes no heap after it opens.
-#[cfg(all(not(feature = "engine-tokio"), feature = "multi-thread"))]
+#[cfg(feature = "multi-thread")]
 mod thread_set_depth {
     use wz_platform::os::ThreadSet;
 
@@ -521,7 +449,7 @@ mod thread_set_depth {
 /// single-threaded arm: the program calls from one thread at a time, as zenoh-pico's arm without
 /// threads asks, and no task of the library's runs a callback, so one count is every thread's.
 /// Read and written in two steps, with no read-modify-write a target without one would lack.
-#[cfg(all(not(feature = "engine-tokio"), not(feature = "multi-thread")))]
+#[cfg(not(feature = "multi-thread"))]
 mod one_thread_depth {
     use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -568,7 +496,7 @@ mod tests {
             assert!(InCallback::here(), "the callback is marked");
             InCallback::run(&mut || assert!(InCallback::here(), "and a nested one"));
             assert!(InCallback::here(), "the outer callback still runs");
-            #[cfg(any(feature = "engine-tokio", feature = "multi-thread"))]
+            #[cfg(feature = "multi-thread")]
             {
                 let elsewhere = std::thread::spawn(InCallback::here)
                     .join()
@@ -593,7 +521,7 @@ mod tests {
     /// More threads inside callbacks at once than the build's `CALLBACK_THREADS` states are each
     /// marked on their own, and the door that counts refused callbacks answers none. Turned red by
     /// a mark of fixed room, which refuses or misses the thread past it.
-    #[cfg(any(feature = "engine-tokio", feature = "multi-thread"))]
+    #[cfg(feature = "multi-thread")]
     #[test]
     fn more_threads_than_callback_threads_are_each_marked_and_none_refused() {
         let threads = wz_session_core::caps::CALLBACK_THREADS + 2;

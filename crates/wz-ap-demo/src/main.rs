@@ -89,11 +89,18 @@ use std::process::ExitCode;
 
 use wz::runtime_tokio::keyexpr_canon::check_outbound_keyexpr_pico_safe;
 
+mod advanced_lines;
 mod args;
+#[cfg(feature = "engine-coop")]
+mod coop_demo;
+#[cfg(feature = "engine-coop")]
+mod coop_storage_host;
 mod flags;
 mod runner;
 mod sessions;
 mod sessions_access;
+#[cfg(feature = "engine-coop")]
+mod sessions_coop;
 mod sessions_driver;
 mod sessions_facilities;
 mod sessions_run;
@@ -188,7 +195,7 @@ fn demo_main() -> ExitCode {
             eprintln!("wz-ap-demo: {message}");
             return ExitCode::from(2);
         }
-        Some(Ok(path)) => return run_sessions_mode(&path),
+        Some(Ok(document)) => return run_sessions_mode(&document),
     }
     // `--check-sessions <file>`: the same document judged for this build and not
     // started. Read after `--sessions`, so a command line carrying both is refused
@@ -199,7 +206,7 @@ fn demo_main() -> ExitCode {
             eprintln!("wz-ap-demo: {message}");
             return ExitCode::from(2);
         }
-        Some(Ok(path)) => return check_sessions_mode(&path),
+        Some(Ok(document)) => return check_sessions_mode(&document),
     }
     // `--device-requires <file>`: the same document judged, answered with what a
     // `--sessions` run of it asks of the operating system. Read after
@@ -210,7 +217,7 @@ fn demo_main() -> ExitCode {
             eprintln!("wz-ap-demo: {message}");
             return ExitCode::from(2);
         }
-        Some(Ok(path)) => return device_requires_mode(&path),
+        Some(Ok(document)) => return device_requires_mode(&document),
     }
 
     // The whole command line against the flag table, before any other reader looks a flag up:
@@ -569,6 +576,16 @@ fn demo_main() -> ExitCode {
     // `--client-node <listen>` is the same mesh announcing the client role: a client that binds
     // its listen endpoints and dials its router, as upstream's client does
     // (`zenoh/src/net/runtime/orchestrator.rs` @ `async fn start_client(&self) -> ZResult<()> {`).
+    // `--coop-engine` runs the single-session run alone; the run-modes below would take the
+    // flag and run on the tokio engine regardless.
+    #[cfg(feature = "engine-coop")]
+    let coop_engine = match crate::coop_demo::coop_engine_flag(rest) {
+        Ok(asked) => asked,
+        Err(message) => {
+            eprintln!("wz-ap-demo: {message}");
+            return ExitCode::from(2);
+        }
+    };
     let mesh_arm = match (
         parse_pair(rest, "--peer"),
         parse_pair(rest, "--client-node"),
@@ -778,22 +795,16 @@ fn demo_main() -> ExitCode {
             // same peer N times, e.g. `--connect a,a`, or a mutual connect). Non-numeric
             // or `0` warns and falls back to `1` (single-link), mirroring --max-payload's
             // graceful-degrade rather than aborting the run.
+            // A count past the links a face of the build holds is refused, as an open of a
+            // document is (`args::parse_max_links`).
             #[cfg(feature = "transport-multilink")]
-            let max_links: usize = parse_pair(rest, "--max-links")
-                .map(|s| match s.trim().parse::<usize>() {
-                    Ok(n) if n >= 1 => n,
-                    Ok(_) => {
-                        eprintln!("wz-ap-demo: --max-links must be >= 1; using 1 (single-link)");
-                        1
-                    }
-                    Err(_) => {
-                        eprintln!(
-                            "wz-ap-demo: --max-links '{s}' is not a number; using 1 (single-link)"
-                        );
-                        1
-                    }
-                })
-                .unwrap_or(1);
+            let max_links: usize = match crate::args::parse_max_links(rest) {
+                Ok(max_links) => max_links,
+                Err(past) => {
+                    eprintln!("wz-ap-demo: {past}");
+                    return ExitCode::from(2);
+                }
+            };
             // R2758 — `--max-sessions <N>` bounds how many peers this node
             // holds at once (zenoh `unicast.max_sessions`). UNGATED, unlike
             // `--max-links` above: aggregation is a `transport-multilink`
@@ -1412,6 +1423,24 @@ fn demo_main() -> ExitCode {
     // (mirrors --router-hat): a build without it rejects the flag rather than
     // silently no-op'ing, so the catalog claim and the binary stay in lockstep.
     if let Some(storage_host_listen) = parse_pair(rest, "--storage-host") {
+        // `--coop-engine`: the node on the zenoh API over the cooperative engine, its storage
+        // manager a plugin of the node (docs/design/tokio-engine-exit.md, T9).
+        #[cfg(feature = "engine-coop")]
+        if coop_engine {
+            return run_coop_storage_host_mode(crate::coop_storage_host::CoopStorageHost {
+                listen: storage_host_listen,
+                storage_dir: parse_pair(rest, "--storage-host-dir"),
+                admin: crate::args::SessionAdminSpec {
+                    read: !rest.iter().any(|a| a == "--no-admin-read"),
+                    write: rest.iter().any(|a| a == "--config-write-permit"),
+                    metadata: metadata.clone(),
+                },
+                plugins: parse_pair(rest, "--plugins"),
+                tuning,
+                aggregation: !aggregation.is_empty(),
+                uncarried: crate::coop_storage_host::uncarried_flags(rest),
+            });
+        }
         #[cfg(feature = "adminspace-config-hotreload")]
         return {
             // R311y497 — `--storage-volume <path.so>` (+ its config) dlopens a
@@ -1608,13 +1637,18 @@ fn demo_main() -> ExitCode {
     } else {
         "--connect"
     };
-    let admin_host = match crate::args::session_admin_spec(rest, single_session_flag, metadata) {
-        Ok(spec) => spec,
-        Err(message) => {
-            eprintln!("wz-ap-demo: {message}");
-            return ExitCode::from(2);
-        }
-    };
+    #[cfg(feature = "engine-coop")]
+    let admin_on_coop = coop_engine;
+    #[cfg(not(feature = "engine-coop"))]
+    let admin_on_coop = false;
+    let admin_host =
+        match crate::args::session_admin_spec(rest, single_session_flag, metadata, admin_on_coop) {
+            Ok(spec) => spec,
+            Err(message) => {
+                eprintln!("wz-ap-demo: {message}");
+                return ExitCode::from(2);
+            }
+        };
 
     // env_logger reads RUST_LOG (defaults to off). The integration
     // test fixture (R121c) sets RUST_LOG=info to surface subscriber-
@@ -1691,7 +1725,13 @@ fn demo_main() -> ExitCode {
     // scouting; from here on the two paths are indistinguishable, which is the
     // point (a scouted locator is dialed by the same one-shot Initiator code as
     // an argv one).
-    let connect_opt = if scout_requested {
+    // On the cooperative engine `--scout` is the session's own lookup, stated in its
+    // configuration (`coop_demo::Lookup`): no locator is found for it before it opens.
+    #[cfg(feature = "engine-coop")]
+    let looks_up = scout_requested && coop_engine;
+    #[cfg(not(feature = "engine-coop"))]
+    let looks_up = false;
+    let connect_opt = if scout_requested && !looks_up {
         let budget_ms = scout_budget_ms.unwrap_or(DEFAULT_SCOUT_BUDGET_MS);
         match resolve_scouted_locator(
             &runtime,
@@ -1791,8 +1831,17 @@ fn demo_main() -> ExitCode {
             print_usage();
             return ExitCode::from(2);
         }
-        (None, Some(addr)) => Role::Initiator {
-            connect: crate::args::split_endpoint_list(&addr),
+        (None, None) if !looks_up => {
+            eprintln!("wz-ap-demo: exactly one of --listen / --connect is required");
+            eprintln!();
+            print_usage();
+            return ExitCode::from(2);
+        }
+        (None, connect) => Role::Initiator {
+            // A client that looks its node up states no endpoint.
+            connect: connect
+                .map(|addr| crate::args::split_endpoint_list(&addr))
+                .unwrap_or_default(),
             reconnect,
             // R311y365 — the root-CA PEM path for a `tls/...` --connect (verified
             // against server name `localhost`). Read here, applied only on the
@@ -1828,14 +1877,16 @@ fn demo_main() -> ExitCode {
             // (`_z_open`'s no-locator branch). Built only for `--reconnect`,
             // because a one-shot open never reopens and would retain a plan
             // nothing reads.
-            rescout: (scout_requested && reconnect).then(|| crate::args::RescoutPlan {
-                // Path-qualified rather than via the `use` at the top of this
-                // file: that import is `scouting-active`-gated, while this
-                // construction is feature-uniform like every other field of the
-                // variant (the flag PARSES in both builds and only its
-                // execution is gated — `resolve_scouted_locator`).
-                zid: node_zid.clone(),
-                socket: scout_socket.clone(),
+            rescout: (scout_requested && reconnect && !looks_up).then(|| {
+                crate::args::RescoutPlan {
+                    // Path-qualified rather than via the `use` at the top of this
+                    // file: that import is `scouting-active`-gated, while this
+                    // construction is feature-uniform like every other field of the
+                    // variant (the flag PARSES in both builds and only its
+                    // execution is gated — `resolve_scouted_locator`).
+                    zid: node_zid.clone(),
+                    socket: scout_socket.clone(),
+                }
             }),
             // Item 751 — `--gateway-south`, which a one-shot client's session
             // carries to its Open; refused above on a `--reconnect` or `--scout`
@@ -1844,12 +1895,6 @@ fn demo_main() -> ExitCode {
         },
         (Some(_), Some(_)) => {
             eprintln!("wz-ap-demo: --listen and --connect are mutually exclusive");
-            eprintln!();
-            print_usage();
-            return ExitCode::from(2);
-        }
-        (None, None) => {
-            eprintln!("wz-ap-demo: exactly one of --listen / --connect is required");
             eprintln!();
             print_usage();
             return ExitCode::from(2);
@@ -2933,6 +2978,36 @@ fn demo_main() -> ExitCode {
         }),
     };
     let outcome = runtime.block_on(async move {
+        // `--coop-engine`: the single-session run on the zenoh API over the cooperative engine,
+        // beside the tokio one until a lane's verdict on it is the same
+        // (docs/design/tokio-engine-exit.md, T9).
+        #[cfg(feature = "engine-coop")]
+        if coop_engine {
+            return crate::coop_demo::run(crate::coop_demo::CoopRun {
+                role,
+                key: key_opt,
+                publisher: publisher_spec,
+                query_role: query_role_spec,
+                declare: declare_spec,
+                remote_log: remote_log_spec,
+                reply_log: reply_log_spec,
+                zid: node_zid,
+                tuning,
+                timestamping,
+                connect: crate::coop_demo::ConnectPhase {
+                    retry: connect_retry,
+                    timeout: connect_timeout,
+                },
+                scout_listen: scout_listen_requested.then(|| scout_socket.clone()),
+                lookup: looks_up.then(|| crate::coop_demo::Lookup {
+                    socket: scout_socket.clone(),
+                    timeout_ms: scout_budget_ms.unwrap_or(DEFAULT_SCOUT_BUDGET_MS),
+                    again: reconnect,
+                }),
+                admin: admin_host,
+            })
+            .await;
+        }
         run_demo(
             role,
             key_opt,
@@ -3130,7 +3205,8 @@ fn run_peer_mode(
 /// 2), then run every session until each has ended or the process is
 /// signalled ([`sessions_run::run_sessions`]). Exit 0, or 1 when a session
 /// failed to serve.
-fn run_sessions_mode(path: &str) -> ExitCode {
+fn run_sessions_mode(document: &crate::sessions::DocumentArgs) -> ExitCode {
+    let path = document.path.as_str();
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
         Err(e) => {
@@ -3138,7 +3214,7 @@ fn run_sessions_mode(path: &str) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let caps = crate::sessions::BuildCapabilities::of_this_build();
+    let caps = crate::sessions::BuildCapabilities::of_this_build_on(document.coop_engine);
     match crate::sessions::judge_sessions_document(&text, &caps) {
         Ok(plan) => {
             env_logger::Builder::from_env(env_logger::Env::default().filter_or("RUST_LOG", "info"))
@@ -3150,7 +3226,18 @@ fn run_sessions_mode(path: &str) -> ExitCode {
                     return ExitCode::from(1);
                 }
             };
-            match runtime.block_on(crate::sessions_run::run_sessions(plan)) {
+            #[cfg(feature = "engine-coop")]
+            let ran = if document.coop_engine {
+                runtime.block_on(crate::sessions_run::run_sessions_with(
+                    plan,
+                    crate::sessions_coop::run_session,
+                ))
+            } else {
+                runtime.block_on(crate::sessions_run::run_sessions(plan))
+            };
+            #[cfg(not(feature = "engine-coop"))]
+            let ran = runtime.block_on(crate::sessions_run::run_sessions(plan));
+            match ran {
                 Ok(true) => ExitCode::SUCCESS,
                 Ok(false) => ExitCode::from(1),
                 Err(e) => {
@@ -3177,7 +3264,8 @@ fn run_sessions_mode(path: &str) -> ExitCode {
 /// property of the document and of the features this binary was built with, so a
 /// caller that asks the binary it is about to start gets the answer that start
 /// would give.
-fn check_sessions_mode(path: &str) -> ExitCode {
+fn check_sessions_mode(document: &crate::sessions::DocumentArgs) -> ExitCode {
+    let path = document.path.as_str();
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
         Err(e) => {
@@ -3185,7 +3273,7 @@ fn check_sessions_mode(path: &str) -> ExitCode {
             return ExitCode::from(3);
         }
     };
-    let caps = crate::sessions::BuildCapabilities::of_this_build();
+    let caps = crate::sessions::BuildCapabilities::of_this_build_on(document.coop_engine);
     match crate::sessions::judge_sessions_document(&text, &caps) {
         Ok(plan) => {
             eprintln!(
@@ -3207,7 +3295,8 @@ fn check_sessions_mode(path: &str) -> ExitCode {
 /// it, and for a document it accepts, what a `--sessions` run of it asks of the
 /// operating system as one JSON line on stdout
 /// ([`crate::sessions_facilities`]). The exit status is `--check-sessions`'.
-fn device_requires_mode(path: &str) -> ExitCode {
+fn device_requires_mode(document: &crate::sessions::DocumentArgs) -> ExitCode {
+    let path = document.path.as_str();
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
         Err(e) => {
@@ -3215,7 +3304,7 @@ fn device_requires_mode(path: &str) -> ExitCode {
             return ExitCode::from(3);
         }
     };
-    let caps = crate::sessions::BuildCapabilities::of_this_build();
+    let caps = crate::sessions::BuildCapabilities::of_this_build_on(document.coop_engine);
     match crate::sessions::judge_sessions_document(&text, &caps) {
         Ok(plan) => {
             println!(
@@ -3273,6 +3362,27 @@ fn run_storage_host_mode(listen: String, opts: crate::runner::StorageHostOpts) -
         }
     };
     match runtime.block_on(crate::runner::run_storage_host(&listen, opts)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("wz-ap-demo: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// The storage host on the cooperative engine (`--coop-engine --storage-host <listen>`,
+/// [`coop_storage_host::run`]).
+#[cfg(feature = "engine-coop")]
+fn run_coop_storage_host_mode(host: crate::coop_storage_host::CoopStorageHost) -> ExitCode {
+    env_logger::Builder::from_env(env_logger::Env::default().filter_or("RUST_LOG", "info")).init();
+    let runtime = match build_demo_runtime() {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("wz-ap-demo: tokio runtime build failed: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    match runtime.block_on(crate::coop_storage_host::run(host)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("wz-ap-demo: {e}");

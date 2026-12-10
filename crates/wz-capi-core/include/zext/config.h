@@ -34,6 +34,13 @@ extern "C" {
  * open; a program that holds more names them here before it opens, e.g.
  * "MAX_SUBSCRIPTIONS=4,MAX_PUBLISHERS=2": NAME=count items separated by
  * commas, each NAME a session limit's id, a later item over an earlier one.
+ * PICO_MULTICAST_BATCH_BYTES is no table: it is the batch size a session
+ * states in a multicast group's Join, which every member of the group states
+ * alike. A session states 2048, zenoh-pico's CMake default (the build's value
+ * where that is less), so it joins a group of such programs; a zenohd's group
+ * and one of zenoh-pico built by its make state 8192, and a session joins one
+ * only where its config states "PICO_MULTICAST_BATCH_BYTES=8192" here, up to
+ * the build's value.
  * The build's value of each limit is its bound. An item that is not
  * NAME=count, a name that is no session limit, a count the build's domain
  * leaves out and a count past the bound answer ZEXT_ERR_CONFIG_INVALID_VALUE,
@@ -41,14 +48,19 @@ extern "C" {
  * declaration past what the session opened with is refused as one that
  * finds no memory is. Where the library has process pools, NAME may also be
  * a held value of the process (HELD_SAMPLES, HELD_REPLIES, HELD_QUERIES,
- * HELD_ENCODINGS, HELD_HELLOS, HELD_SMALL_PAYLOAD_BLOCKS,
+ * HELD_ENCODINGS, HELD_HELLOS, HELD_WRITERS, HELD_SMALL_PAYLOAD_BLOCKS,
  * HELD_MEDIUM_PAYLOAD_BLOCKS, HELD_LARGE_PAYLOAD_BLOCKS): the process's first
  * open reserves those pools at the counts its config states, each up to the
  * build's value, and fixes them; a later open that states more of one is
  * refused with ZEXT_ERR_SYSTEM_OUT_OF_MEMORY. */
 #define ZEXT_CONFIG_LIMITS_KEY ((uint8_t)0xC0)
 
-/* ================================================ doors */
+/* The most bytes a file zext_config_apply_file reads holds, 1 MiB; zenoh's own
+ * reference document is about 51 KB. Since revision
+ * @abi-revision(cfgfile-1207-apply-file). */
+#define ZEXT_CONFIG_FILE_MOST_BYTES 1048576
+
+/* ================================================ functions */
 
 /* What an open of this config would ask of the operating system, as ONE
  * JSON object with the keys of the target-build manifest:
@@ -61,7 +73,7 @@ extern "C" {
  * facility vocabulary. The config is read as z_open reads it, and is not
  * consumed. Requires: the device-requires capability (on in a build that
  * names nothing, off in the zenoh-pico preset), which implies the unstable
- * API. Since revision 11.
+ * API. Since revision @abi-revision(zext-final-form).
  *
  * Z_OK with the object, or the code z_open would refuse the config with,
  * the string then naming the reason. */
@@ -75,12 +87,12 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * code. The open composes them, lowest first: the build defaults, the
  * profile (zext_config_set_profile's, else the document's), the document's
  * zext/policies, then zext_config_set_policy's statements. The first two
- * doors require the config-policy capability (on in a build that names
+ * functions require the config-policy capability (on in a build that names
  * nothing, off in the zenoh-pico preset, whose sessions run under the
  * build's policies and limits), zext_config_apply_document the
  * config-document capability (it links a JSON5 reader); a build whose
  * domain of a policy holds one value refuses every other value of it. Since
- * revision 11.
+ * revision @abi-revision(zext-final-form).
  *
  * Each call is checked at once against the build, as the open will compose
  * it: a policy, value or profile the build does not have, a value the
@@ -94,12 +106,26 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * declaration's ids); a second statement of the policy replaces the first.
  * zext_config_set_profile names the profile the session starts from, in
  * place of the one the document names. zext_config_apply_document hands the
- * config a
- * zenoh JSON5 document of which only the zext member is read, so the document
- * a zenoh-c program opens with configures these policies alike; a second
- * call replaces the first. In a build with the shared-key-ids capability the
- * member's zext/key-ids states the key ids every node shares (dictionary, a
- * list of { id, key }, and links, a list of { locator, form }), under what
+ * config a zenoh JSON5 document, so the document a zenoh-c program opens with
+ * configures these sessions alike; a second call replaces what the first's
+ * zext member stated. Since revision
+ * @abi-revision(cfgfile-1207-document-members) its other members are read
+ * too, where before every one was stepped over: its mode, the endpoints and
+ * timeouts of connect and listen, its scouting and its timestamping are
+ * written to the zenoh-pico keys that spell them, as zp_config_insert writes
+ * them, so a key holds the last value either function wrote to it. Each
+ * locator of connect/endpoints is a value of Z_CONFIG_CONNECT_KEY in place of
+ * those the key held, dialled in the order the list names them;
+ * listen/endpoints names one. A member zenoh has and a zenoh-pico session has
+ * no counterpart of is stepped over. A name zenoh's config does not have, a
+ * value of a form it does not take (null for an object such as connect or
+ * scouting among them), a member stated twice, mode "router", more than one
+ * locator of listen/endpoints, an id or a namespace other than null and a
+ * scouting interface other than "auto" answer ZEXT_ERR_CONFIG_INVALID_VALUE,
+ * values the config's keys have no room for ZEXT_ERR_CONFIG_FAILED_INSERT, and
+ * the config is left as it was. In a build with the shared-key-ids capability
+ * the member's zext/key-ids states the key ids every node shares (dictionary,
+ * a list of { id, key }, and links, a list of { locator, form }), under what
  * zext_config_set_key_ids and zext_config_set_key_wire_form state; a build
  * without it refuses zext/key-ids, and a refused part of it refuses the
  * document, as a refused policy does. The member's zext/limits states the
@@ -124,7 +150,25 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * or bound; a listener whose address names no node is refused the same way
  * by the cooperative engine. In a build with the switch-doors capability its
  * zext/entity-links states the rows zext_config_set_entity_links is lent (see
- * there); a build without it refuses the member. */
+ * there); a build without it refuses the member. In a build with the
+ * config-e2e capability (since revision
+ * @abi-revision(cfge2e-1207-config-e2e)) its zext/e2e states
+ * { node, catalog }: the node the session is and the deployment's message
+ * catalog, as zext_message_catalog_new reads one, from which the open makes
+ * the session's protection (zext/e2e.h); a build without it refuses the
+ * member, and so does a runtime document.
+ * ZEXT_ERR_CONFIG_INVALID_VALUE: a member of zext/e2e of a refused form, a
+ * catalog the catalog function refuses, a node it does not name.
+ * ZEXT_ERR_UNSUPPORTED: a catalog of a shape this form does not take yet (an
+ * instance key, a segment profile, senders named for a message the node
+ * receives in a build without e2e-sender-demux, a protection with no frame
+ * bound); the member's
+ * path is logged with each. In a build with the session-groups capability
+ * its zext/groups states group rows (zext_config_group, zext/links.h), and
+ * listen/endpoints may name several groups beside at most one unicast
+ * locator: Z_CONFIG_LISTEN_KEY takes the unicast one, else the first group,
+ * and each other group is an unnamed row; a build without it refuses
+ * zext/groups and, as above, a listen/endpoints of more than one. */
 #if defined(ZEXT_FEATURE_CONFIG_POLICY) && ZEXT_FEATURE_CONFIG_POLICY == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_config_set_policy(z_loaned_config_t *config, const char *policy,
@@ -137,18 +181,56 @@ ZEXT_API z_result_t ZEXT_CALL
 zext_config_apply_document(z_loaned_config_t *config, const char *json5);
 #endif
 
+/* Hands the config the zenoh JSON5 document in the file at `path`, as
+ * zext_config_apply_document hands it a text: the same reader, the same
+ * members and the same refusals, the config left as it was on each. The path
+ * is UTF-8, resolved against the process's current directory (on Windows
+ * opened through the wide API, so a name outside ASCII opens the file it
+ * names), and names a file whose name ends in .json5 or .json, the names
+ * zenoh reads as JSON5 (a YAML file zenoh reads is refused); the file may
+ * start with one UTF-8 byte order mark and holds at most
+ * ZEXT_CONFIG_FILE_MOST_BYTES. It is read whole into memory the call frees
+ * before it returns, so a program that applies it before z_open takes no
+ * memory after the open. Requires: the config-document capability, in a
+ * library built for a host (Windows, Linux, macOS); an image without a file
+ * system hands its document as text. Since revision
+ * @abi-revision(cfgfile-1207-apply-file).
+ *
+ * A NULL argument answers ZEXT_ERR_NULL; a path that is not UTF-8 or names no
+ * .json5 or .json file Z_EINVAL; a file that cannot be opened or read to its
+ * end ZEXT_ERR_SYSTEM_GENERIC; a file past the bound, text that is not UTF-8
+ * and every document zext_config_apply_document refuses
+ * ZEXT_ERR_CONFIG_INVALID_VALUE; values the config's keys have no room for
+ * ZEXT_ERR_CONFIG_FAILED_INSERT. */
+#if defined(ZEXT_FEATURE_CONFIG_DOCUMENT) && ZEXT_FEATURE_CONFIG_DOCUMENT == 1
+ZEXT_API z_result_t ZEXT_CALL
+zext_config_apply_file(z_loaned_config_t *config, const char *path);
+#endif
+
 /* The limits of the process's runtime, from a zenoh JSON5 document of which
  * only the zext member's zext/limits is read: the limits of the machines the
  * process makes apart from any session, its supervisor
  * (SUPERVISION_CHECKPOINTS), its message catalogs (MESSAGE_CATALOG_ENTRIES)
- * and its reception supervisors (E2E_SUPERVISED_STREAMS). Each is at most the
- * build's value, which sizes what the build reserves; a limit the document
- * does not state keeps the build's value, and a second call replaces the
- * first. Requires: the config-document capability. Since revision 11.
+ * and the replay depth of their messages (CATALOG_REPLAY_DEPTH_MAX), its
+ * reception supervisors (E2E_SUPERVISED_STREAMS), its receiving judges'
+ * sender slots (E2E_SENDER_SLOTS), its instance keyers' fields and
+ * instances (INSTANCE_KEY_FIELDS, INSTANCES_PER_MESSAGE), the slots of its
+ * event log (EVENT_RING_SLOTS, with the event-ring capability) and the places
+ * of its clock registry (CLOCK_SOURCES, with the clock-source capability).
+ * Each is at most the build's value, which sizes what the build reserves; a
+ * limit the document does not state keeps the build's value, and a second
+ * call replaces the first. Requires: the config-document capability. Since
+ * revision @abi-revision(zext-final-form).
  *
  * ORDER. The process's first such machine takes the limits: the first call
- * of a zext_supervision_* function, zext_stream_supervisor_new or
- * zext_message_catalog_new. A program states them before that call; a call
+ * of a zext_supervision_* function, zext_stream_supervisor_new,
+ * zext_message_catalog_new, zext_e2e_receiver_new or a function that makes an
+ * instance keyer, and, with the event-ring or the clock-source capability,
+ * the process's first object (z_config_default or any other), which lays the
+ * event log and the clock registry in the block it reserves (and
+ * zext_object_pool_storage_size, which sizes that block, reads them without
+ * taking them). A program states them before that
+ * call; a call
  * of this function after it answers Z_EINVAL and the process keeps the
  * limits it took.
  *
@@ -166,11 +248,11 @@ ZEXT_API z_result_t ZEXT_CALL
 zext_runtime_limits_apply_document(const char *json5);
 #endif
 
-/* ================================================ door types
+/* ================================================ function types
  *
- * The type of each door above, for a program that looks the door up in a
- * library it loads itself (GetProcAddress, dlsym): declared in every build,
- * as a type is. Since revision 11. */
+ * The type of each function above, for a program that looks the function up in
+ * a library it loads itself (GetProcAddress, dlsym): declared in every build,
+ * as a type is. Since revision @abi-revision(zext-final-form). */
 typedef z_result_t (ZEXT_CALL *zext_pfn_config_get_device_requires_t)(
     const z_loaned_config_t *config, z_owned_string_t *out_requirement);
 typedef z_result_t (ZEXT_CALL *zext_pfn_config_set_policy_t)(
@@ -179,6 +261,9 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_config_set_profile_t)(
     z_loaned_config_t *config, const char *profile);
 typedef z_result_t (ZEXT_CALL *zext_pfn_config_apply_document_t)(
     z_loaned_config_t *config, const char *json5);
+/* Since revision @abi-revision(cfgfile-1207-apply-file). */
+typedef z_result_t (ZEXT_CALL *zext_pfn_config_apply_file_t)(
+    z_loaned_config_t *config, const char *path);
 typedef z_result_t (ZEXT_CALL *zext_pfn_runtime_limits_apply_document_t)(
     const char *json5);
 

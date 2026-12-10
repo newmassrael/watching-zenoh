@@ -524,6 +524,9 @@ pub extern "C" fn wz_dissect_abi_version() -> c_int {
     // library before 70 refuses: no symbol moves, and a caller passes the flag
     // only to a library that reports 70 or more. The row-facts document moved
     // to revision 38 (`keys`); the memory rule does not move.
+    // 71, for `wz_dissect_live_settled_ns`: the instant before which a handle
+    // hands out no further record, to a `uint64_t` the caller owns. One symbol;
+    // nothing is retained and the memory rule does not move.
     WZ_DISSECT_ABI_REVISION
 }
 
@@ -541,7 +544,7 @@ pub extern "C" fn wz_dissect_abi_version() -> c_int {
 /// It lives AFTER the function rather than above it on purpose: an item placed
 /// between a doc comment and the item it documents takes that doc, which is
 /// the doc-ownership defect the C1bz budget records.
-pub const WZ_DISSECT_ABI_REVISION: c_int = 70;
+pub const WZ_DISSECT_ABI_REVISION: c_int = 71;
 
 /// R2108 (open-debt item 525) — THE RECORD'S LAYOUT, reported by the artifact.
 ///
@@ -633,8 +636,9 @@ pub unsafe extern "C" fn wz_dissect_record_layout(out: *mut usize, cap: usize) -
 /// ```
 ///
 /// (The document also carries `payload_field_types`, `value_families` and
-/// `doors`, described where each arrived; `payload_formats` is the list of
-/// payload formats this build decodes without a declared layout.)
+/// `functions`, described where each arrived; `payload_formats` is the list of
+/// payload formats this build decodes without a declared layout. At revision 6
+/// the function list also goes out under its retiring key, `doors`.)
 ///
 /// Strings rather than arrays, and deliberately: they are the SAME strings the
 /// command line prints, so a consumer rendering them beside a capture shows
@@ -710,27 +714,34 @@ pub unsafe extern "C" fn wz_dissect_readable_surfaces(out: *mut *mut c_char) -> 
     s.push_str(",\"value_families\":[");
     wz_capture::doc_revision::value_families_into(&mut s);
     s.push(']');
-    s.push_str(",\"doors\":[");
+    let mut functions = String::from("[");
     let mut first = true;
     let mut door = Some(Door::FIRST);
     while let Some(d) = door {
         if !first {
-            s.push(',');
+            functions.push(',');
         }
         first = false;
-        s.push_str("{\"name\":");
-        wz_session_core::json::escape_into(d.name(), &mut s);
+        functions.push_str("{\"name\":");
+        wz_session_core::json::escape_into(d.name(), &mut functions);
         match d.subsumed_by() {
             Some(current) => {
-                s.push_str(",\"subsumed_by\":");
-                wz_session_core::json::escape_into(current.name(), &mut s);
+                functions.push_str(",\"subsumed_by\":");
+                wz_session_core::json::escape_into(current.name(), &mut functions);
             }
-            None => s.push_str(",\"subsumed_by\":null"),
+            None => functions.push_str(",\"subsumed_by\":null"),
         }
-        s.push('}');
+        functions.push('}');
         door = d.next();
     }
-    s.push_str("]}");
+    functions.push(']');
+    // The list's old key carries it once more: revision 6 announces that key as
+    // retiring, and a consumer reading it by name keeps its answer until the next.
+    s.push_str(",\"functions\":");
+    s.push_str(&functions);
+    s.push_str(",\"doors\":");
+    s.push_str(&functions);
+    s.push('}');
     write_string(s, out)
 }
 
@@ -4568,8 +4579,9 @@ pub unsafe extern "C" fn wz_dissect_live_release_containers(
 /// Records are grouped by the flow-list they came from, each list in the order
 /// it decoded them. They are NOT globally sorted by time; a consumer that needs
 /// that sorts on `ts_ns`, which is on every record. A live reader cannot sort
-/// globally without holding messages back until nothing older can arrive, and
-/// on a link that moment never comes.
+/// globally without holding messages back until nothing older can arrive;
+/// [`wz_dissect_live_settled_ns`] says, after each drain, up to which instant
+/// that has happened.
 ///
 /// # Safety
 /// `handle` must be a live handle, `out` must point to at least `cap` writable
@@ -4623,6 +4635,50 @@ pub unsafe extern "C" fn wz_dissect_live_lost(handle: *const live::LiveDissectio
     }
     // SAFETY: caller contract above.
     unsafe { (*handle).lost() }
+}
+
+/// (ABI 71) — THE SETTLED INSTANT: `*settled_ns` receives the instant, in
+/// nanoseconds on the clock of [`WzDissectRecord::ts_ns`], before which this
+/// handle will hand out no further record.
+///
+/// It is the instant of the packet that carried the first byte of the earliest
+/// message still being assembled (a message split across packets, a segment
+/// held ahead of a hole, a record still arriving), or the latest instant pushed
+/// when no message is in progress. Where the framing unit a message travels in
+/// began in an earlier packet than the message (its length prefix arrived
+/// first), it is that earlier packet's instant: never late, and early by at
+/// most the packets between the two. [`WZ_DISSECT_NO_TIMESTAMP`] until a packet
+/// carried an instant.
+///
+/// Read it after a drain that returned fewer records than its buffer holds:
+/// every record with an earlier `ts_ns` has been handed out then, and every
+/// record drained after the call carries this `ts_ns` or a later one. A
+/// consumer that numbers its records in time order can number every record
+/// before the instant for good. It holds for packets pushed in the order of
+/// their instants, each with one; see [`live::LiveDissection::settled_ns`] for
+/// the cases outside that.
+///
+/// # Errors
+///
+/// [`WZ_DISSECT_ERR_INVALID_ARG`] for a null argument; `*settled_ns` is not
+/// written.
+///
+/// # Safety
+/// `handle` must be a live handle that has not been closed, and `settled_ns`
+/// a writable `uint64_t`. Neither may be null.
+#[no_mangle]
+pub unsafe extern "C" fn wz_dissect_live_settled_ns(
+    handle: *const live::LiveDissection,
+    settled_ns: *mut u64,
+) -> c_int {
+    if handle.is_null() || settled_ns.is_null() {
+        return WZ_DISSECT_ERR_INVALID_ARG;
+    }
+    // SAFETY: caller contract above.
+    let at = unsafe { (*handle).settled_ns() };
+    // SAFETY: null-checked above.
+    unsafe { *settled_ns = at };
+    WZ_DISSECT_OK
 }
 
 /// R2205 (open-debt item 560) — THE BYTES a drained record was decoded from,
@@ -7470,6 +7526,10 @@ mod tests {
     // read by one handle, against the same capture read as one.
     mod next_container;
 
+    // `wz_dissect_live_settled_ns`: the instant before which a live handle
+    // hands out no further record, over messages split across packets.
+    mod settled_instant;
+
     // Classic pcap files joined end to end, through every door that takes a
     // container, against the same packets merged into one file.
     mod joined_pcap;
@@ -7601,9 +7661,9 @@ mod tests {
             .split("\"value_families\":[")
             .nth(1)
             .expect("the catalogue carries the value_families array")
-            .split("],\"doors\"")
+            .split("],\"functions\"")
             .next()
-            .expect("the array is followed by the doors array");
+            .expect("the array is followed by the functions array");
         // ⚠ R2184 (open-debt item 556) — THE ROWS ARE WALKED, NOT SPLIT ON
         // `"},{"`. That split was this test's own reading of the array until
         // the `carries` axis put OBJECTS inside a row, at which point the
@@ -7749,9 +7809,9 @@ mod tests {
             .split("\"value_families\":[")
             .nth(1)
             .expect("the catalogue carries the value_families array")
-            .split("],\"doors\"")
+            .split("],\"functions\"")
             .next()
-            .expect("the array is followed by the doors array");
+            .expect("the array is followed by the functions array");
         let mut emitted: Vec<(String, String, String)> = Vec::new();
         for scope in wz_capture::doc_revision::object_scopes(rows) {
             let entry = |key: &str| -> Option<String> {
@@ -9367,11 +9427,16 @@ mod tests {
         // the traffic as it is on a real session.
         let declare = framed_frame(
             0,
-            &wz_session_core::declare_build::build_declare_subscriber(1, 0, Some("demo/**"))
-                .expect("the production subscriber builder")
-                .try_as_borrowed()
-                .expect("re-borrow")
-                .encode_to_vec(),
+            &wz_session_core::declare_build::build_declare_subscriber(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                1,
+                0,
+                Some("demo/**"),
+            )
+            .expect("the production subscriber builder")
+            .try_as_borrowed()
+            .expect("re-borrow")
+            .encode_to_vec(),
         );
         let put = framed_frame(
             1,
@@ -9975,12 +10040,16 @@ mod tests {
         }
         // Independent wire handshake: both Inits offer LowLatency (unit 5).
         // Each direction changes prefix width only after its own Open.
-        let declare =
-            wz_session_core::declare_build::build_declare_subscriber(1, 0, Some("demo/**"))
-                .expect("subscriber")
-                .try_as_borrowed()
-                .expect("borrow")
-                .encode_to_vec();
+        let declare = wz_session_core::declare_build::build_declare_subscriber(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            1,
+            0,
+            Some("demo/**"),
+        )
+        .expect("subscriber")
+        .try_as_borrowed()
+        .expect("borrow")
+        .encode_to_vec();
         let push = wz_codecs::lent::Push {
             header: wz_codecs::lent::Push::default().header | wz_codecs::wire_const::FLAG_N_N,
             keyexpr: literal("demo/temp"),
@@ -10680,10 +10749,11 @@ mod tests {
         // the parser read it as. Revision 8 is `zenoh` joining the fields,
         // revision 9 its words becoming the sequential test's three, and
         // revision 10 the four `e2e` fields joining. Revision 14 is `iface`
-        // and `iface.all` joining, and nothing here either.
+        // and `iface.all` joining, and revision 15 `time` read to the
+        // nanosecond and `iface` of the row's packet: nothing here either.
         assert_eq!(
             verdict,
-            "{\"document\":{\"name\":\"selector_diagnose\",\"revision\":14},\"ok\":true,\
+            "{\"document\":{\"name\":\"selector_diagnose\",\"revision\":15},\"ok\":true,\
              \"tokens\":[{\"start\":0,\"end\":3,\"kind\":\"word\",\"role\":\"field\"},\
              {\"start\":4,\"end\":6,\"kind\":\"operator\",\"role\":\"operator\"},\
              {\"start\":7,\"end\":14,\"kind\":\"word\",\"role\":\"value\"}]}"
@@ -10703,7 +10773,7 @@ mod tests {
         unsafe { wz_dissect_string_free(out) };
         assert!(
             verdict.starts_with(
-                "{\"document\":{\"name\":\"selector_diagnose\",\"revision\":14},\"ok\":false,\"at\":"
+                "{\"document\":{\"name\":\"selector_diagnose\",\"revision\":15},\"ok\":false,\"at\":"
             ),
             "the verdict must carry a position: {verdict}"
         );
@@ -11455,7 +11525,9 @@ mod tests {
         // and the session rows it wrote; no struct is new.
         // 70, for `WZ_DISSECT_ROW_FACTS_NUMBERED_KEYS`: a flag value of that
         // door and no symbol; a library before 70 refuses it.
-        assert_eq!(wz_dissect_abi_version(), 70);
+        // 71, for `wz_dissect_live_settled_ns`: one symbol, a `uint64_t` the
+        // caller owns out; nothing retained.
+        assert_eq!(wz_dissect_abi_version(), 71);
     }
 
     /// R311y913 (unregistered item 435) — THE LINKED SURFACE CAN SAY WHAT IT
@@ -11527,9 +11599,11 @@ mod tests {
         // `carries`: which keys arrive beside each word.
         // Revision 5, because it grew `payload_formats`: which payload formats
         // this build decodes without a declared layout.
+        // Revision 6, because the function list took the key `functions` and its
+        // old key retires.
         assert!(
             doc.starts_with(
-                "{\"document\":{\"name\":\"readable_surfaces\",\"revision\":5},\"link_types\":\""
+                "{\"document\":{\"name\":\"readable_surfaces\",\"revision\":6},\"link_types\":\""
             ),
             "the document is one JSON object opening with its revision: {doc}"
         );
@@ -11615,6 +11689,28 @@ mod tests {
     /// either direction: a door added to the header and not the walk would be
     /// undescribed, and a name misspelled in the walk would describe a door
     /// that does not exist.
+    /// The function list goes out under `functions` and, at the revision that announces its
+    /// old key retiring, under that key with the same rows. Red if either key is dropped
+    /// from the emitter or the two lists come apart.
+    #[test]
+    fn the_function_list_goes_out_under_its_name_and_its_retiring_key_alike() {
+        let doc = call_readable_surfaces();
+        let list = |key: &str| -> String {
+            let opens = format!(",\"{key}\":[");
+            let at = doc
+                .find(&opens)
+                .unwrap_or_else(|| panic!("no `{key}` list in {doc}"));
+            let rest = &doc[at + opens.len() - 1..];
+            rest[..=rest.find(']').expect("the list closes")].to_owned()
+        };
+        let functions = list("functions");
+        assert!(
+            functions.starts_with(&format!("[{{\"name\":\"{}\"", Door::FIRST.name())),
+            "the list opens with the first function: {functions}"
+        );
+        assert_eq!(list("doors"), functions);
+    }
+
     #[test]
     fn every_pcap_door_the_header_exports_says_whether_it_is_current() {
         const HEADER: &str = include_str!("../include/wz_dissect.h");
@@ -19303,12 +19399,16 @@ mod tests {
         let del = push(wz_codecs::lent::PushVariant::CodecZenohMsgDel(
             wz_codecs::lent::MsgDel::default(),
         ));
-        let declare =
-            wz_session_core::declare_build::build_declare_subscriber(1, 0, Some("demo/**"))
-                .expect("the production subscriber builder")
-                .try_as_borrowed()
-                .expect("re-borrow")
-                .encode_to_vec();
+        let declare = wz_session_core::declare_build::build_declare_subscriber(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            1,
+            0,
+            Some("demo/**"),
+        )
+        .expect("the production subscriber builder")
+        .try_as_borrowed()
+        .expect("re-borrow")
+        .encode_to_vec();
         let interest = wz_session_core::interest_build::build_interest_subscribers(
             9,
             true,

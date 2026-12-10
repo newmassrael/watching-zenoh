@@ -24,8 +24,8 @@ use rcgen::ExtendedKeyUsagePurpose;
 use common::{library, Authority, End};
 use wz_capi_coop::arena::{admitted_faces, admitted_handshakes};
 use wz_capi_coop::EngineHold;
-use wz_capi_coop::{CoopConfig, CoopEngine, OpenError};
-use wz_capi_port::{SessionDrive, SessionEngine, SubscriberSink, WireKey};
+use wz_capi_coop::{CoopConfig, OpenError, Session};
+use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
 use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_posix::net::PosixUdpSocket;
 use wz_runtime_posix::stream::PosixTcpDial;
@@ -49,7 +49,7 @@ type Links = <IpLinks<
     wz_runtime_coop::group_transport::NoGroups,
     wz_capi_coop::LinkCount,
 > as wz_capi_coop::ComposedLinks>::Closed;
-type Engine = CoopEngine<Links, PosixClock>;
+type Engine = Session<Links, PosixClock>;
 
 fn clock_ms() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
@@ -82,6 +82,7 @@ fn base_config() -> CoopConfig {
         timeouts: SessionTimeouts::spec_defaults(),
         open_timeout_ms: 5_000,
         redial_ms: None,
+        dial_from: wz_capi_coop::DialFrom::Listed,
         idle_wait_ms: 100,
         listen: Vec::new(),
         accept_pending: admitted_handshakes(&wz_session_core::limits::SessionLimits::defaults())
@@ -92,14 +93,32 @@ fn base_config() -> CoopConfig {
         clock_moves: None,
         node_clock: None,
         limits: wz_session_core::limits::SessionLimits::defaults(),
+        process_rows: wz_session_core::process_limits::ProcessRows::BUILD,
         initial_interest: false,
         reply_keys: Default::default(),
+        wire_dialect: Default::default(),
+        liveliness_to_self: None,
+        namespace: None,
+        gossip: None,
+        node: None,
+        transport_mode: None,
+        compression: None,
+        usrpwd: None,
+        lease_beside_read: None,
+        pubkey: None,
+        handshake_offer: None,
+        max_links: None,
+        traffic_policy: None,
+        shared_memory: None,
+        scout_answer: None,
+        sample_judge: None,
+        stats: None,
     }
 }
 
 fn open(dial: TlsDial<PosixTcpDial>, config: CoopConfig) -> Result<EngineHold<Engine>, OpenError> {
     Engine::open(
-        IpLinks::new(LOOPBACK, PosixTcpDial)
+        IpLinks::new(LOOPBACK, PosixTcpDial::DEFAULT)
             .counted_by::<wz_capi_coop::LinkCount>()
             .with_tls(dial)
             .waited_by_owner()
@@ -156,7 +175,7 @@ fn roots(authority: &Authority) -> &'static Trust {
 /// vouches for.
 fn listener_dial(server: &End, mutual_roots: Option<&Authority>) -> TlsDial<PosixTcpDial> {
     TlsDial::chain(
-        PosixTcpDial,
+        PosixTcpDial::DEFAULT,
         ChainTrust {
             identity: Some(identity(server)),
             roots: mutual_roots.map(roots),
@@ -171,7 +190,7 @@ fn listener_dial(server: &End, mutual_roots: Option<&Authority>) -> TlsDial<Posi
 /// address it dials, presenting `mutual_as` under mutual TLS.
 fn client_dial(authority: &Authority, mutual_as: Option<&End>) -> TlsDial<PosixTcpDial> {
     TlsDial::chain(
-        PosixTcpDial,
+        PosixTcpDial::DEFAULT,
         ChainTrust {
             identity: mutual_as.map(identity),
             roots: Some(roots(authority)),
@@ -226,15 +245,12 @@ fn hearing(session: &Engine) -> Arc<Mutex<Vec<Vec<u8>>>> {
             "demo/t/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    let into = into.clone();
-                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                        into.lock().unwrap().push(sample.payload.to_vec());
-                    })
-                },
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                let into = into.clone();
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    into.lock().unwrap().push(sample.payload.to_vec());
+                })
+            }),
         )
         .expect("the session declares the subscriber");
     heard
@@ -371,7 +387,7 @@ fn a_client_that_does_not_trust_the_listeners_root_never_opens() {
 
 /// A pinned dial: the identity is the zid, and the listener lists the port when it can accept.
 fn pinned(identity: &'static Identity, accepts: bool) -> TlsDial<PosixTcpDial> {
-    let dial = TlsDial::new(PosixTcpDial, identity);
+    let dial = TlsDial::new(PosixTcpDial::DEFAULT, identity);
     if accepts {
         dial.with_accept(ACCEPT)
     } else {

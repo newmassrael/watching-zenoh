@@ -15,24 +15,26 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use crate::tests::{host_links, PosixLinks};
+use crate::tests::{host_links, HostLinks};
 use crate::LinkCount;
 use wz_capi_port::SessionDrive;
 use wz_runtime_coop::link_cells::CountKind;
-use wz_runtime_coop::session_drive::{LinkOpenError, Locator, OpenedLink, SessionLinks};
-use wz_runtime_posix::stream::PosixTcpDial;
-use wz_runtime_posix::{PosixClock, PosixEntropy};
+use wz_runtime_coop::session_drive::{
+    LinkWait, LinkWaits, LinksRefused, Locator, OpenedLink, SessionLinks, WaitOn,
+};
+use wz_runtime_posix::host;
 use wz_session_core::link_life::LinkPhase;
 use wz_session_core::policy::SessionPolicy;
+use wz_session_core::transport_refusal::LinkOpenError;
 
 use super::sim::{each_seed, DialEngine, DialPlan, Dials, Sim, StandIn};
 use super::{client_config, CatchAll, Command, LOOPBACK};
 use crate::arena::AllocatorMemory;
 use crate::open_source::{Counted, EndpointTextList, OpenEndpoints, OpenInput, OpenSource};
-use crate::{CoopConfig, CoopEngine, EngineHold, OpenError, OpenKeyIds, RowClaim};
+use crate::{CoopConfig, EngineHold, OpenError, OpenKeyIds, RowClaim, Session};
 
 thread_local! {
     /// Whether the thread's allocations are being counted.
@@ -193,26 +195,98 @@ pub(crate) fn uncounted<T>(f: impl FnOnce() -> T) -> T {
 /// The host's links, whose every dial is refused at once, and counted: the links of an open whose
 /// dials all fail, which reserves and gives back what the host's links take of its arena.
 struct Refusals {
-    inner: PosixLinks,
+    inner: HostLinks,
     dials: Arc<AtomicUsize>,
     /// The times the session asked the links for their waits.
     waits_taken: Arc<AtomicUsize>,
+    /// What the session asked its waits to keep.
+    keeps: Arc<Keeps>,
+}
+
+/// What a session asked its links' waits to keep ([`LinkWaits::hold_links`]), and whether they
+/// refuse it.
+#[derive(Default)]
+struct Keeps {
+    /// The asks.
+    asks: AtomicUsize,
+    /// The handles the last ask named.
+    handles: AtomicUsize,
+    /// The dials made before the last ask.
+    dialled_before: AtomicUsize,
+    /// Whether the waits refuse the ask, as a heap with no room for it would.
+    refuse: AtomicBool,
+}
+
+/// The host's waits, which note what the session asks them to keep ([`Keeps`]).
+#[derive(Clone)]
+struct KeptWaits {
+    inner: <HostLinks as SessionLinks<LinkCount>>::Waits,
+    keeps: Arc<Keeps>,
+    dials: Arc<AtomicUsize>,
+}
+
+impl LinkWaits for KeptWaits {
+    type Wake = <<HostLinks as SessionLinks<LinkCount>>::Waits as LinkWaits>::Wake;
+
+    fn wait(&self, on: &[LinkWait], timeout_ms: u32) {
+        self.inner.wait(on, timeout_ms);
+    }
+
+    fn wait_ready(&self, on: &mut [LinkWait], timeout_ms: u32) -> usize {
+        self.inner.wait_ready(on, timeout_ms)
+    }
+
+    fn attach(&self, on: WaitOn) {
+        self.inner.attach(on);
+    }
+
+    fn hold_links(&self, links: usize) -> Result<(), LinksRefused> {
+        self.keeps.asks.fetch_add(1, Ordering::SeqCst);
+        self.keeps.handles.store(links, Ordering::SeqCst);
+        self.keeps
+            .dialled_before
+            .store(self.dials.load(Ordering::SeqCst), Ordering::SeqCst);
+        if self.keeps.refuse.load(Ordering::SeqCst) {
+            return Err(LinksRefused::NoMemory { bytes: links });
+        }
+        self.inner.hold_links(links)
+    }
+
+    fn wait_room(&self, on: WaitOn, timeout_us: u64) -> bool {
+        self.inner.wait_room(on, timeout_us)
+    }
+
+    fn wake(&self) -> Option<Self::Wake> {
+        self.inner.wake()
+    }
+
+    fn wake_beside(&self, waker: &core::task::Waker) -> bool {
+        self.inner.wake_beside(waker)
+    }
+
+    fn any_ready(&self, on: &[LinkWait]) -> bool {
+        self.inner.any_ready(on)
+    }
 }
 
 impl SessionLinks<LinkCount> for Refusals {
-    type Pump = <PosixLinks as SessionLinks<LinkCount>>::Pump;
+    type Pump = <HostLinks as SessionLinks<LinkCount>>::Pump;
 
-    type Dial = <PosixLinks as SessionLinks<LinkCount>>::Dial;
+    type Dial = <HostLinks as SessionLinks<LinkCount>>::Dial;
 
-    type Group = <PosixLinks as SessionLinks<LinkCount>>::Group;
+    type Group = <HostLinks as SessionLinks<LinkCount>>::Group;
 
-    type Listener = <PosixLinks as SessionLinks<LinkCount>>::Listener;
+    type Listener = <HostLinks as SessionLinks<LinkCount>>::Listener;
 
-    type Waits = <PosixLinks as SessionLinks<LinkCount>>::Waits;
+    type Waits = KeptWaits;
 
     fn waits(&self) -> Self::Waits {
         self.waits_taken.fetch_add(1, Ordering::SeqCst);
-        self.inner.waits()
+        KeptWaits {
+            inner: self.inner.waits(),
+            keeps: self.keeps.clone(),
+            dials: self.dials.clone(),
+        }
     }
 
     fn open_acceptor(&self, port: u16) -> Result<OpenedLink<Self::Pump, LinkCount>, LinkOpenError> {
@@ -226,7 +300,7 @@ impl SessionLinks<LinkCount> for Refusals {
 
     // So do the cells the session lays out for the links' drivers, which are of the tables it
     // lent and of nothing else: a link of the host's opened in none would be refused.
-    const LINK_CELL_BYTES: usize = <PosixLinks as SessionLinks<LinkCount>>::LINK_CELL_BYTES;
+    const LINK_CELL_BYTES: usize = <HostLinks as SessionLinks<LinkCount>>::LINK_CELL_BYTES;
 
     fn link_cell_bytes(&self) -> usize {
         self.inner.link_cell_bytes()
@@ -324,7 +398,6 @@ enum Watching {
 /// dial after the loss is refused at once, so what is counted is the loss and its telling.
 #[cfg(feature = "connectivity")]
 fn a_loss_counted(seed: u64, watching: Watching) -> (u64, usize) {
-    use wz_capi_port::SessionEngine;
     use wz_session_core::face::{
         FaceEventKind, FaceEventSink, FaceRowSink, FaceSnapshot, NumberedRow,
     };
@@ -336,7 +409,7 @@ fn a_loss_counted(seed: u64, watching: Watching) -> (u64, usize) {
     let into = downs.clone();
     let watched = match watching {
         Watching::Nothing => Ok(0),
-        Watching::Rows => SessionEngine::watch_face_rows(
+        Watching::Rows => wz_capi_port::SessionApi::watch_face_rows(
             &*engine,
             FaceRowSink::of_arc(Arc::new(move |kind: FaceEventKind, _row: &NumberedRow| {
                 if kind == FaceEventKind::Down {
@@ -344,7 +417,7 @@ fn a_loss_counted(seed: u64, watching: Watching) -> (u64, usize) {
                 }
             })),
         ),
-        Watching::Snapshots => SessionEngine::watch_faces(
+        Watching::Snapshots => wz_capi_port::SessionApi::watch_faces(
             &*engine,
             FaceEventSink::of_arc(Arc::new(
                 move |kind: FaceEventKind, _face: &FaceSnapshot| {
@@ -357,14 +430,14 @@ fn a_loss_counted(seed: u64, watching: Watching) -> (u64, usize) {
     };
     assert!(watched.is_ok(), "an open session watches its faces");
     assert!(
-        SessionEngine::face_link_at(&*engine, 0).is_some(),
+        wz_capi_port::SessionApi::face_link_at(&*engine, 0).is_some(),
         "the session stands on a face"
     );
 
     lose(router, &dials);
     let allocations = counted(|| {
         sim.reads_until(&engine, "the face to be lost", || {
-            SessionEngine::face_link_at(&*engine, 0).is_none()
+            wz_capi_port::SessionApi::face_link_at(&*engine, 0).is_none()
         });
     });
     (allocations, downs.load(Ordering::SeqCst))
@@ -412,7 +485,6 @@ fn a_face_lost_is_told_to_a_watcher_of_its_rows_with_nothing_allocated() {
 #[cfg(feature = "connectivity")]
 #[test]
 fn a_change_of_a_session_watched_after_its_open_is_held_and_told_with_nothing_allocated() {
-    use wz_capi_port::SessionEngine;
     use wz_session_core::face::{
         FaceEventKind, FaceLinkRow, FaceRowSink, LentEnd, LinkTexts, NumberedRow, RowEnds,
     };
@@ -433,7 +505,7 @@ fn a_change_of_a_session_watched_after_its_open_is_held_and_told_with_nothing_al
         };
         let watching = counted(|| {
             assert!(
-                SessionEngine::watch_face_rows(&*engine, sink).is_ok(),
+                wz_capi_port::SessionApi::watch_face_rows(&*engine, sink).is_ok(),
                 "an open session watches its faces"
             );
         });
@@ -459,6 +531,8 @@ fn a_change_of_a_session_watched_after_its_open_is_held_and_told_with_nothing_al
             mtu: 0,
             group: None,
             cause: wz_session_core::link::LinkCause::UNSTATED,
+            closed_whole: false,
+            said: wz_session_core::face::SaidAt::NONE,
         };
         let went = row;
         let mut place = Untold::new();
@@ -501,7 +575,7 @@ fn a_change_of_a_session_watched_after_its_open_is_held_and_told_with_nothing_al
 #[cfg(not(feature = "connectivity"))]
 #[test]
 fn a_watch_of_face_rows_without_the_plane_is_refused_with_nothing_allocated() {
-    use wz_capi_port::{Refusal, SessionEngine};
+    use wz_capi_port::Refusal;
     use wz_session_core::face::{FaceEventKind, FaceRowSink, NumberedRow};
 
     each_seed(|seed| {
@@ -512,7 +586,8 @@ fn a_watch_of_face_rows_without_the_plane_is_refused_with_nothing_allocated() {
         let held = Arc::downgrade(&watcher);
         let sink = FaceRowSink::of_arc(watcher);
         let mut answer = None;
-        let watching = counted(|| answer = Some(SessionEngine::watch_face_rows(&*engine, sink)));
+        let watching =
+            counted(|| answer = Some(wz_capi_port::SessionApi::watch_face_rows(&*engine, sink)));
         assert_eq!(answer, Some(Err(Refusal::NotBuilt)));
         assert_eq!(watching, 0, "a refused watch takes nothing of the heap");
         assert!(held.upgrade().is_none(), "the refused sink is let go of");
@@ -550,10 +625,91 @@ const THREE: &[&str] = &["tcp/127.0.0.1:1", "tcp/127.0.0.1:2", "tcp/127.0.0.1:3"
 /// Links whose every dial is refused at once.
 fn refusing() -> Refusals {
     Refusals {
-        inner: host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        inner: host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
         dials: Arc::new(AtomicUsize::new(0)),
         waits_taken: Arc::new(AtomicUsize::new(0)),
+        keeps: Arc::new(Keeps::default()),
     }
+}
+
+/// An open from a config of one endpoint over `links`, whose dial is refused: what it was refused
+/// with.
+fn open_refusing(links: Refusals) -> Option<OpenError> {
+    let config = || CoopConfig {
+        endpoints: vec![ONE[0].into()],
+        ..client_config()
+    };
+    Session::<_, _>::open_made_in(
+        links,
+        host::Clock,
+        host::Entropy,
+        config,
+        SessionPolicy::defaults(),
+        OpenKeyIds::none(),
+        crate::arena::OpenStorage {
+            memory: &AllocatorMemory,
+            plan: crate::arena::PlanFrom::config(&crate::arena::HeldPlaces::NONE),
+        },
+    )
+    .err()
+}
+
+/// An open asks its links' waits to keep what each handle its links may hold at once takes
+/// (`crate::arena::handles_of`: its links, its ports and the two sockets of each of its groups),
+/// once and before it dials, whether its tables are lent at the open or take their memory on use,
+/// so a link placed after the open takes nothing of the heap for its wait (on a Windows host, the
+/// slot its overlapped operation stands in). The CONTROL is the open refused at its dial, after the
+/// ask. Turned red by an open that asks for another count, asks twice or after it dials, or never
+/// asks.
+#[test]
+fn an_open_has_its_links_waits_keep_for_each_handle_before_it_dials() {
+    let handles = crate::arena::handles_of(&CoopConfig {
+        endpoints: vec![ONE[0].into()],
+        ..client_config()
+    })
+    .expect("a session the build admits");
+    let links = refusing();
+    let (dials, keeps) = (links.dials.clone(), links.keeps.clone());
+    let refused = open_refusing(links);
+    assert!(
+        matches!(refused, Some(OpenError::Unreachable(_))),
+        "CONTROL: the open was refused at its dial: {refused:?}"
+    );
+    assert!(dials.load(Ordering::SeqCst) >= 1, "CONTROL: it dialled");
+    assert_eq!(keeps.asks.load(Ordering::SeqCst), 1, "asked once");
+    assert_eq!(
+        keeps.handles.load(Ordering::SeqCst),
+        handles,
+        "for each handle its links may hold"
+    );
+    assert_eq!(
+        keeps.dialled_before.load(Ordering::SeqCst),
+        0,
+        "before any dial"
+    );
+}
+
+/// Waits that cannot keep what the session's handles take refuse its open as its arena's memory
+/// would, by the bytes asked, with nothing dialled. Turned red by an open that dials past the
+/// refusal, or reports it as another one.
+#[test]
+fn an_open_whose_links_waits_cannot_keep_for_its_handles_is_refused_before_it_dials() {
+    let handles = crate::arena::handles_of(&CoopConfig {
+        endpoints: vec![ONE[0].into()],
+        ..client_config()
+    })
+    .expect("a session the build admits");
+    let links = refusing();
+    links.keeps.refuse.store(true, Ordering::SeqCst);
+    let dials = links.dials.clone();
+    assert_eq!(
+        open_refusing(links),
+        Some(OpenError::Arena(crate::arena::ArenaRefused::NoMemory {
+            bytes: handles
+        })),
+        "refused as the memory refuses"
+    );
+    assert_eq!(dials.load(Ordering::SeqCst), 0, "nothing was dialled");
 }
 
 /// The allocations of an open from `source` whose dials are all refused, and that it was refused
@@ -565,10 +721,10 @@ fn open_counted(source: impl OpenSource) -> u64 {
     let mut refused = None;
     let rows_before = RowClaim::rows_taken_here();
     let allocations = counted(|| {
-        refused = CoopEngine::open_made_in(
+        refused = Session::<_, _>::open_made_in(
             refusing(),
-            PosixClock,
-            PosixEntropy,
+            host::Clock,
+            host::Entropy,
             source,
             SessionPolicy::defaults(),
             OpenKeyIds::none(),
@@ -648,10 +804,10 @@ fn an_open_refused_at_its_dials_leaves_nothing_of_the_heap_held() {
             ..client_config()
         };
         unreachable = matches!(
-            CoopEngine::open_made_in(
+            Session::<_, _>::open_made_in(
                 refusing(),
-                PosixClock,
-                PosixEntropy,
+                host::Clock,
+                host::Entropy,
                 config,
                 SessionPolicy::defaults(),
                 OpenKeyIds::none(),
@@ -684,10 +840,10 @@ fn an_open_refused_at_its_dials_leaves_nothing_of_the_heap_held() {
 fn an_open_takes_its_links_waits_once_for_its_wake_and_its_rooms() {
     let links = refusing();
     let (dials, waits_taken) = (links.dials.clone(), links.waits_taken.clone());
-    let refused = CoopEngine::open(
+    let refused = Session::<_, _>::open(
         links,
-        PosixClock,
-        PosixEntropy,
+        host::Clock,
+        host::Entropy,
         CoopConfig {
             endpoints: vec![ONE[0].into()],
             ..client_config()
@@ -715,7 +871,7 @@ fn an_open_takes_its_links_waits_once_for_its_wake_and_its_rooms() {
 #[test]
 fn links_without_a_resolver_refuse_a_host_name_before_any_dial() {
     use crate::{EndpointAt, EndpointRefusal, Refusal};
-    use wz_runtime_coop::locator_text::DialRefused;
+    use wz_session_core::transport_refusal::DialRefused;
 
     // Asked through a function, as the transport asks it of the links it is generic over.
     fn resolves<L: SessionLinks<LinkCount>>() -> bool {
@@ -724,16 +880,17 @@ fn links_without_a_resolver_refuse_a_host_name_before_any_dial() {
 
     let dials = Arc::new(AtomicUsize::new(0));
     let links = Refusals {
-        inner: host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        inner: host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
         dials: dials.clone(),
         waits_taken: Arc::new(AtomicUsize::new(0)),
+        keeps: Arc::new(Keeps::default()),
     };
     assert!(!resolves::<Refusals>(), "these links have no resolver");
     let endpoint = "tcp/router.example:7447";
-    let refused = CoopEngine::open(
+    let refused = Session::<_, _>::open(
         links,
-        PosixClock,
-        PosixEntropy,
+        host::Clock,
+        host::Entropy,
         CoopConfig {
             endpoints: vec![endpoint.into()],
             ..client_config()
@@ -807,14 +964,15 @@ fn an_origin_past_the_sessions_ring_is_refused_before_anything_is_dialled() {
             )
             .expect("an origin of no width of its own is judged at the open");
         let dials = Arc::new(AtomicUsize::new(0));
-        let refused = CoopEngine::open_made_in(
+        let refused = Session::<_, _>::open_made_in(
             Refusals {
-                inner: host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+                inner: host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
                 dials: dials.clone(),
                 waits_taken: Arc::new(AtomicUsize::new(0)),
+                keeps: Arc::new(Keeps::default()),
             },
-            PosixClock,
-            PosixEntropy,
+            host::Clock,
+            host::Entropy,
             Stated {
                 config: config(),
                 dial: ONE,

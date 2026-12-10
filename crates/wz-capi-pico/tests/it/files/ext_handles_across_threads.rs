@@ -25,6 +25,7 @@ use std::sync::Barrier;
 
 use wz_capi_pico::e2e_receiver::*;
 use wz_capi_pico::e2e_sender::*;
+use wz_capi_pico::e2e_verdict::*;
 use wz_capi_pico::instance_key::*;
 use wz_capi_pico::message_catalog::*;
 use wz_capi_pico::message_payload::*;

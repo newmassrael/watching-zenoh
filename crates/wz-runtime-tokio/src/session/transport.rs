@@ -230,8 +230,8 @@ pub trait TransportState<R: SessionRuntime, T: TimeSource>: sealed::Sealed {
     /// `None` for it; what it does have is the LINK it runs over, and the interceptors' `link_protocols`
     /// and `interfaces` axes read exactly that. `Some` therefore means "this transport can be
     /// governed by its link and its keys alone", and the session installs a policy on it only
-    /// when the host also asked for that (`InterceptorConfig::govern_multicast`): upstream
-    /// installs none on a group, so the default stays upstream's.
+    /// when its `govern-multicast` policy is on too: upstream installs none on a group, so the
+    /// default stays upstream's.
     ///
     /// Always `Some` for a group once the feature is on, even before the session was told its link:
     /// an unknown link is `LinkSubject::UNKNOWN`, which the matchers treat as matching every
@@ -561,6 +561,22 @@ pub struct MulticastPayload {
     /// build (RX-only).
     #[cfg(feature = "codec-push")]
     pub(crate) tx: crate::multicast_pipeline::MulticastTxProducer,
+    /// The form the group's session writes its Declares in, its policy's `declare-qos-ext`: what
+    /// the reply route's sink is made with (`TransportState::reply_route`).
+    #[cfg(all(
+        feature = "query-queryable",
+        feature = "codec-push",
+        feature = "codec-response-final"
+    ))]
+    pub(crate) declare_form: wz_session_core::policy::DeclareQosExt,
+    /// The key the group's session names on an Err, its policy's `reply-err-key`: what the reply
+    /// route's sink is made with beside `declare_form`.
+    #[cfg(all(
+        feature = "query-queryable",
+        feature = "codec-push",
+        feature = "codec-response-final"
+    ))]
+    pub(crate) reply_err_key: wz_session_core::policy::ReplyErrKey,
     /// The link the group runs over, as the §5.16 interceptors see it: set ONCE by
     /// [`Session::set_group_link_subject`](super::Session::set_group_link_subject) when the host
     /// has the group's link, shared with the ingress gate the dispatcher holds. Unset reads as
@@ -664,7 +680,11 @@ impl<R: SessionRuntime, T: TimeSource> TransportState<R, T> for Multicast {
         );
         #[cfg(not(feature = "access-acl-multicast"))]
         let backing = crate::multicast_glue::TokioReplyBacking::new(payload.tx.clone());
-        wz_session_core::multicast_reply_sink::MulticastReplySink::new(backing)
+        wz_session_core::multicast_reply_sink::MulticastReplySink::new(
+            backing,
+            payload.declare_form,
+            payload.reply_err_key,
+        )
     }
 
     #[cfg(all(
@@ -757,7 +777,9 @@ pub(super) fn group_sent(
     match pushed {
         Ok(PushOutcome::Held) => Err(SendWireError::HeldConduit),
         Ok(PushOutcome::Refused(refused)) => Err(SendWireError::Codec(refused)),
-        Ok(PushOutcome::Pushed | PushOutcome::Congested) | Err(_) => Ok(()),
+        Ok(PushOutcome::Pushed | PushOutcome::Congested | PushOutcome::ChainExpired) | Err(_) => {
+            Ok(())
+        }
     }
 }
 

@@ -4,12 +4,24 @@
 //! `totality-debt`: the release code of the C ABI library's core crates is total, and what
 //! is not yet total is a register that only shrinks.
 //!
-//! The port of `scripts/lib/totality_debt_gate.py`, whose docstring states the five rules (root,
-//! shape, register, sites, ratchet) and what a text read cannot see. Comments are removed as the
-//! script removes them (`rust_comments::strip_comments`), so its line numbers, spans and counts are
-//! the script's.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! totality_debt_gate`. It is the port of the script of the same name, whose output it gave byte
+//! for byte; that script is deleted, and the rule is this file's. Comments are removed as the
+//! script removed them (`rust_comments::strip_comments`), so its line numbers, spans and counts
+//! were the script's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! The release code of the C ABI library's core crates is total, and what is not yet total is a
+//! register that only shrinks. Root: each crate root of `CRATES` denies every lint of `LINTS`
+//! outside a test build. Shape: a totality lint is allowed in one place only, an outer
+//! `#[allow(..)]` of totality lints alone on a `mod` item of the crate root, under a line naming
+//! its row of the register (`docs/c-abi-architecture.md`, section 7). Register: the rows and the
+//! attributes agree both ways. Sites: for the lints a text read can see (`unwrap`, `expect`, the
+//! panicking macros) a row lists exactly what its module's non-test source holds. Ratchet: no row
+//! has an id past `LAST_ID`, and the lint cells equal `CELLS`, lowered in the commit that pays one.
+//!
+//! # Differences from the script
 //!
 //! 1. A crate's files are the corpus's (the tracked content), where the script walks the disk with
 //!    `rglob`: an untracked `.rs` file under a held crate is read by the script only.
@@ -28,8 +40,33 @@ use wz_corpus::{py, Corpus};
 
 use super::rust_comments::strip_comments;
 use super::subsystem_spawn_gate::{cfg_test_files, cfg_test_spans};
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::text::{py_str, py_str_list};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &["the location of the tree"],
+};
+
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[
+        "crates/wz-capi-coop/src/lib.rs",
+        "crates/wz-capi-pico/src/lib.rs",
+        "crates/wz-capi-port/src/lib.rs",
+        "crates/wz-platform/src/lib.rs",
+        "crates/wz-runtime-coop/src/lib.rs",
+        "crates/wz-session-core/src/lib.rs",
+        "crates/wz-session-mcu/src/lib.rs",
+    ],
+    env: &[],
+    outside: &[],
+};
 
 /// The crates whose release code is held total (the release C ABI library's core).
 pub const CRATES: &[&str] = &[
@@ -1028,8 +1065,20 @@ fn selftest_failures(corpus: Option<&Corpus>) -> (Vec<String>, usize) {
 }
 
 impl Gate for TotalityDebtGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/totality_debt_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify totality_debt_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -1081,7 +1130,7 @@ impl Gate for TotalityDebtGate {
             [mode] if mode == "--selftest" => self.selftest(cx),
             _ => {
                 let mut report = Report::refused(
-                    "usage: totality_debt_gate.py --check | --selftest (a mode is required; \
+                    "usage: wz-verify totality_debt_gate --check | --selftest (a mode is required; \
                      there is no default)",
                 );
                 report.code = 2;
@@ -1094,6 +1143,12 @@ impl Gate for TotalityDebtGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "totality_debt_gate");
+    }
 
     fn findings(fixture: &Fixture) -> Vec<String> {
         grade(&fixture.corpus(), "", &["demo"], 2, 2)
@@ -1163,7 +1218,7 @@ mod tests {
             assert_eq!(report.code, 2);
             assert_eq!(
                 report.stderr,
-                "usage: totality_debt_gate.py --check | --selftest (a mode is required; there is no default)\n"
+                "usage: wz-verify totality_debt_gate --check | --selftest (a mode is required; there is no default)\n"
             );
         }
     }

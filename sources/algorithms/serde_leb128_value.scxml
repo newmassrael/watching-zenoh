@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The serialization format's VarInt read back (docs/design/sce-generic-instances.md, section 6):
+  LEB128, the low seven bits first, ended by the first byte without its high bit, as the value
+  and the count of bytes it took. The caller hands the bytes left to read, at most 10 of them.
+
+  Refused, failing `precondition` with no value: a tenth byte other than 0 or 1, whose bits do not
+  fit 64; and bytes that end before a byte without its high bit, a VarInt cut short. A longer
+  encoding than the canonical one (a last byte of 0 after a byte with its high bit) is read as the
+  value it states, as zenoh-ext's reader (the leb128 crate) reads it.
+
+  Vectors: AC 02 -> 300 in 2 · 00 -> 0 in 1 · 80 00 -> 0 in 2 · FF x9 01 -> 2^64 - 1 in 10.
+  Refused: none · 80 · FF x9 02 · FF x10.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="algorithm"
+       name="serde_leb128_value"
+       version="1.0">
+  <sce:import kind="event-schema" src="serde_leb128_read.scxml" as="Read"/>
+  <sce:signature>
+    <sce:param name="bytes" type="bytes[10]"/>
+    <sce:return type="record:Read" may-fail="true"/>
+  </sce:signature>
+  <sce:body>
+    <sce:var name="value" type="uint64" init="0"/>
+    <sce:var name="length" type="uint32" init="0"/>
+    <sce:var name="i" type="uint32" init="0"/>
+    <sce:while cond="length === 0 &amp;&amp; i &lt; len(bytes)">
+      <sce:var name="b" type="uint8" init="bytes[i]"/>
+      <sce:if cond="i === 9">
+        <sce:require cond="b &lt; 2"/>
+      </sce:if>
+      <sce:var name="low" type="uint64" init="b &amp; 127"/>
+      <sce:assign target="value" expr="value | (low &lt;&lt; (7 * i))"/>
+      <sce:if cond="(b &amp; 128) === 0">
+        <sce:assign target="length" expr="i + 1"/>
+      </sce:if>
+      <sce:assign target="i" expr="i + 1"/>
+    </sce:while>
+    <sce:require cond="length !== 0"/>
+    <sce:var name="read" type="record:Read">
+      <sce:set name="value" expr="value"/>
+      <sce:set name="length" expr="length"/>
+    </sce:var>
+    <sce:return expr="read"/>
+  </sce:body>
+</scxml>

@@ -105,14 +105,16 @@
 //! declares.
 
 use std::ffi::c_void;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::Arc;
+
+use wz_host_sync::{Condvar, Mutex};
 
 use crate::abi::{z_loaned_bytes_t, z_owned_bytes_t, Handle};
 use crate::bytes::BytesState;
 use crate::ffi::{guard_val, guarded};
 use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EUNAVAILABLE, Z_OK};
-use wz_runtime_tokio::shm_buffer::IssuedBuffer;
-use wz_runtime_tokio::shm_reader::{
+use wz_shm_host::shm_buffer::IssuedBuffer;
+use wz_shm_host::shm_reader::{
     global_client_storage, ChunkID, PosixShmClient, ProtocolID, SegmentID, ShmClient,
     ShmClientStorage, ShmSegment, WithProtocolID, ZResult as ClientResult,
 };
@@ -193,7 +195,7 @@ pub const Z_LAYOUT_ERROR_PROVIDER_INCOMPATIBLE_LAYOUT: z_layout_error_t = 1;
 ///
 /// TWO arms, and the allocator is not one of them. A chunk a provider of this process
 /// issued is `zenoh-shm`'s buffer, held as the runtime's
-/// [`IssuedBuffer`](wz_runtime_tokio::shm_buffer::IssuedBuffer) whichever backend made it
+/// [`IssuedBuffer`](wz_shm_host::shm_buffer::IssuedBuffer) whichever backend made it
 /// (the built-in pool, or a C program's callbacks), so the lifecycle is upstream's: the chunk
 /// is on its provider's busy list, a descriptor of it can go on the wire, and its memory goes
 /// back to the backend when every holder has let go and the provider is asked to collect.
@@ -221,7 +223,7 @@ enum ChunkBacking {
     /// buffers of one payload that are alive in this process are counted by it, and a
     /// received buffer is writable only while it is the only one (R3058).
     Received {
-        bytes: wz_runtime_tokio::RxBytes,
+        bytes: wz_session_core::link::RxBytes,
         holders: Arc<()>,
     },
 }
@@ -1829,9 +1831,7 @@ impl SessionShm {
         let Some(pool_size) = self.pool_size else {
             return (Z_SHM_PROVIDER_STATE_DISABLED, None);
         };
-        let Ok(mut state) = self.state.lock() else {
-            return (Z_SHM_PROVIDER_STATE_ERROR, None);
-        };
+        let mut state = self.state.lock();
         match &*state {
             SessionProviderInit::Ready(provider) => {
                 (Z_SHM_PROVIDER_STATE_READY, Some(provider.clone()))
@@ -1847,12 +1847,10 @@ impl SessionShm {
                         let built = MemoryLayout::try_from(pool_size)
                             .ok()
                             .and_then(Provider::pool);
-                        if let Ok(mut state) = this.state.lock() {
-                            *state = match built {
-                                Some(provider) => SessionProviderInit::Ready(provider),
-                                None => SessionProviderInit::Failed,
-                            };
-                        }
+                        *this.state.lock() = match built {
+                            Some(provider) => SessionProviderInit::Ready(provider),
+                            None => SessionProviderInit::Failed,
+                        };
                         this.ready.notify_all();
                     });
                 if spawned.is_err() {
@@ -1875,12 +1873,12 @@ impl SessionShm {
     /// The first large message asks for the provider and starts it being made, and is sent as
     /// its bytes, as upstream's is; so is every message while it is being made, and every one
     /// for a session whose configuration gives it none. The copy is the transport's, the one the
-    /// top crate makes too (`wz_runtime_tokio::shm_buffer::transport_copy`): a receiver of the
+    /// top crate makes too (`wz_shm_host::shm_buffer::transport_copy`): a receiver of the
     /// session itself is handed the bytes.
     pub(crate) fn promote(
         self: &Arc<Self>,
-        promotion: &wz_capi_core::session_defaults::ShmPromotion,
-        message: wz_capi_core::session_defaults::PromotedMessage,
+        promotion: &wz_open_plan::session_defaults::ShmPromotion,
+        message: wz_open_plan::session_defaults::PromotedMessage,
         bytes: &[u8],
         peer_shares_memory: impl FnOnce() -> bool,
     ) -> Option<wz_session_core::extshm::ShmSendHandle> {
@@ -1890,18 +1888,18 @@ impl SessionShm {
         let (_, Some(provider)) = self.try_get() else {
             return None;
         };
-        wz_runtime_tokio::shm_buffer::transport_copy(&provider.shm.0, bytes)
+        wz_shm_host::shm_buffer::transport_copy(&provider.shm.0, bytes)
     }
 
     /// Wait for a build that has started: upstream's blocking `recv` on the
     /// initializer.
     fn wait_ready(&self) -> Option<Provider> {
-        let mut state = self.state.lock().ok()?;
+        let mut state = self.state.lock();
         loop {
             match &*state {
                 SessionProviderInit::Ready(provider) => return Some(provider.clone()),
                 SessionProviderInit::Idle | SessionProviderInit::Failed => return None,
-                SessionProviderInit::Initializing => state = self.ready.wait(state).ok()?,
+                SessionProviderInit::Initializing => state = self.ready.wait(state),
             }
         }
     }
@@ -1911,7 +1909,7 @@ impl SessionShm {
 /// copies them into its provider ([`SessionShm::promote`]), and `None` when it does not.
 pub(crate) fn promoted(
     session: &crate::session::SessionHandle,
-    message: wz_capi_core::session_defaults::PromotedMessage,
+    message: wz_open_plan::session_defaults::PromotedMessage,
     bytes: &[u8],
 ) -> Option<wz_session_core::extshm::ShmSendHandle> {
     session.shm()?.promote(
@@ -1934,7 +1932,7 @@ pub(crate) fn promoted_put(
     };
     promoted(
         session,
-        wz_capi_core::session_defaults::PromotedMessage::Put,
+        wz_open_plan::session_defaults::PromotedMessage::Put,
         bytes,
     )
 }
@@ -1948,7 +1946,7 @@ pub(crate) fn promoted_put(
 #[derive(Clone)]
 pub(crate) struct Promotion {
     shm: Arc<SessionShm>,
-    promotion: wz_capi_core::session_defaults::ShmPromotion,
+    promotion: wz_open_plan::session_defaults::ShmPromotion,
     peer_shares_memory: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
@@ -1956,20 +1954,31 @@ impl Promotion {
     /// What `session` copies a payload by, or `None` for a session opened without a provider.
     pub(crate) fn of(session: &crate::session::SessionHandle) -> Option<Self> {
         let shm = Arc::clone(session.shm()?);
+        #[cfg(feature = "engine-tokio")]
         let peer_shares_memory: Arc<dyn Fn() -> bool + Send + Sync> = match session {
             crate::session::SessionHandle::Registry(state) => {
                 let shared = Arc::downgrade(&state.shared);
                 Arc::new(move || shared.upgrade().is_some_and(|shared| shared.has_shm_peer()))
             }
-            #[cfg(feature = "router-node")]
+            #[cfg(wz_tokio_node)]
             crate::session::SessionHandle::Node(node) => {
-                let forwarder = Arc::downgrade(&node.shared_forwarder());
+                let forwarder = node.forwarder().downgrade();
                 Arc::new(move || {
                     forwarder
                         .upgrade()
                         .is_some_and(|forwarder| forwarder.has_shm_peer())
                 })
             }
+        };
+        // A reach of the engine that does not hold it, as the tokio arms reach their state: the
+        // session closes and goes while a queryable that copies replies stands.
+        #[cfg(feature = "os-host")]
+        let peer_shares_memory: Arc<dyn Fn() -> bool + Send + Sync> = {
+            let engine = wz_capi_port::EngineHolder::downgrade(&session.engine());
+            Arc::new(move || {
+                <crate::session::EngineHold as wz_capi_port::EngineHolder>::upgrade(&engine)
+                    .is_some_and(|engine| wz_capi_port::SessionApi::has_shm_peer(&*engine))
+            })
         };
         Some(Self {
             shm,
@@ -1982,7 +1991,7 @@ impl Promotion {
     /// payload that is a chunk already, which is sent as itself, and for one not copied.
     pub(crate) fn promote(
         &self,
-        message: wz_capi_core::session_defaults::PromotedMessage,
+        message: wz_open_plan::session_defaults::PromotedMessage,
         payload: &crate::bytes::Outbound,
     ) -> Option<wz_session_core::extshm::ShmSendHandle> {
         let crate::bytes::Outbound::Bytes(bytes) = payload else {
@@ -1994,7 +2003,7 @@ impl Promotion {
     /// The buffer `bytes`, carried by a `message`, are sent from when they are copied.
     pub(crate) fn promote_bytes(
         &self,
-        message: wz_capi_core::session_defaults::PromotedMessage,
+        message: wz_open_plan::session_defaults::PromotedMessage,
         bytes: &[u8],
     ) -> Option<wz_session_core::extshm::ShmSendHandle> {
         self.shm
@@ -2007,7 +2016,7 @@ impl Promotion {
     /// A promotion over `shm` by `promotion`, whose peers are asked through `peer_shares_memory`.
     pub(crate) fn for_test(
         shm: Arc<SessionShm>,
-        promotion: wz_capi_core::session_defaults::ShmPromotion,
+        promotion: wz_open_plan::session_defaults::ShmPromotion,
         peer_shares_memory: impl Fn() -> bool + Send + Sync + 'static,
     ) -> Self {
         Self {
@@ -2020,7 +2029,7 @@ impl Promotion {
     /// A promotion whose provider is made and ready, so that the first payload it admits is
     /// copied rather than sent as its bytes while the provider is being made.
     #[cfg(any(feature = "query", feature = "queryable"))]
-    pub(crate) fn ready_for_test(promotion: wz_capi_core::session_defaults::ShmPromotion) -> Self {
+    pub(crate) fn ready_for_test(promotion: wz_open_plan::session_defaults::ShmPromotion) -> Self {
         let shm = SessionShm::from_config(true, true, 1 << 16);
         // The first ask starts the build, as upstream's does.
         let _ = shm.try_get();
@@ -2034,7 +2043,7 @@ impl Promotion {
 #[cfg(test)]
 mod promotion_tests {
     use super::*;
-    use wz_capi_core::session_defaults::{PromotedMessage, PromotedMessages, ShmPromotion};
+    use wz_open_plan::session_defaults::{PromotedMessage, PromotedMessages, ShmPromotion};
 
     /// Puts from 64 bytes, and nothing else.
     const PUTS_FROM_64: ShmPromotion = ShmPromotion {
@@ -2229,7 +2238,11 @@ pub unsafe extern "C" fn z_obtain_shm_provider(
         let Some(session) = (unsafe { crate::session::session_handle(this_) }) else {
             // SAFETY: checked non-null above.
             unsafe { *out_state = Z_SHM_PROVIDER_STATE_DISABLED };
+            #[cfg(feature = "engine-tokio")]
             return unsafe { crate::session::not_a_registry(this_) };
+            // The cooperative engine's session has one form, so no session is all this can be.
+            #[cfg(feature = "os-host")]
+            return Z_ENULL;
         };
         let Some(shm) = session.shm() else {
             // SAFETY: checked non-null above.
@@ -3454,7 +3467,7 @@ impl ForeignBackend {
         if self.threadsafe {
             f(self.context.ptr)
         } else {
-            let _guard = self.serialise.lock().unwrap_or_else(|e| e.into_inner());
+            let _guard = self.serialise.lock();
             f(self.context.ptr)
         }
     }
@@ -5370,7 +5383,7 @@ mod received_chunk_tests {
     use crate::abi::z_moved_bytes_t;
     use crate::bytes::{z_bytes_drop, z_bytes_loan, z_bytes_loan_mut, Payload};
     use std::sync::atomic::{AtomicBool, Ordering};
-    use wz_runtime_tokio::{RxBytes, RxStorage, ShmChunkView};
+    use wz_session_core::link::{RxBytes, RxStorage, ShmChunkView};
 
     /// A received chunk of shared memory, as far as the C side can tell. The bytes are
     /// never written through the pointer it hands out; the tests compare the pointer.
@@ -5646,7 +5659,7 @@ mod foreign_backend_tests {
     const SEGMENT_ID: z_segment_id_t = 7;
     /// How long the concurrency probe waits for a second caller before deciding
     /// there is not going to be one.
-    const PEER_WAIT: Duration = Duration::from_millis(400);
+    const PEER_WAIT_MS: u64 = 400;
     /// What `defragment_fn` returns: a number no wz book-keeping path could
     /// produce, so an answer that did not come from the backend is visible.
     const DEFRAGMENT_ANSWER: usize = 0xDEF7A6;
@@ -5731,8 +5744,8 @@ mod foreign_backend_tests {
             })
         }
 
-        fn lock(&self) -> std::sync::MutexGuard<'_, HarnessState> {
-            self.state.lock().unwrap_or_else(|e| e.into_inner())
+        fn lock(&self) -> wz_host_sync::MutexGuard<'_, HarnessState> {
+            self.state.lock()
         }
 
         /// The address of slot `n`.
@@ -5791,12 +5804,9 @@ mod foreign_backend_tests {
             // together both see `in_flight == 2`; two that wz serialised each
             // time out alone.
             while state.in_flight < 2 {
-                let (guard, timeout) = harness
-                    .peer
-                    .wait_timeout(state, PEER_WAIT)
-                    .unwrap_or_else(|e| e.into_inner());
+                let (guard, timed_out) = harness.peer.wait_timeout_ms(state, PEER_WAIT_MS);
                 state = guard;
-                if timeout.timed_out() {
+                if timed_out {
                     break;
                 }
             }
@@ -7023,7 +7033,7 @@ mod foreign_backend_tests {
 //
 // `z_posix_shm_client_new` is the POSIX member of the default client set, and
 // it is `zenoh-shm`'s POSIX client, the one the process's reader attaches by
-// (`wz_runtime_tokio::shm_reader`): it opens a segment by upstream's name
+// (`wz_shm_host::shm_reader`): it opens a segment by upstream's name
 // (`{id}.zenoh`), which is the name `zenoh-shm`'s providers make a segment under,
 // so a segment one half of this workspace publishes is one the other half can read.
 // The test proves that with a segment `zenoh-shm` made rather than a file written by
@@ -7035,7 +7045,7 @@ mod foreign_backend_tests {
 // weak "unless wz negotiates SHM transport". wz DOES negotiate it --
 // `wz-session-core/src/drive.rs` @ `ShmChallengeRejected` is a live driver arm
 // that runs `shm_recv_init_syn` / `shm_recv_init_ack` and lets BOTH roles
-// decide `is_shm` at the Open phase, and `wz-runtime-tokio/src/shm_auth_segment.rs`
+// decide `is_shm` at the Open phase, and `wz-shm-host/src/shm_auth_segment.rs`
 // publishes a real POSIX auth segment for it. What is inert is the PAYLOAD
 // path (`wz-session-core/src/extshm.rs` says so in its own banner: R3a landed
 // the codec and the trait, R3b never wired the RX resolver). The two are
@@ -7329,13 +7339,7 @@ pub unsafe extern "C" fn z_open_with_custom_shm_clients(
             return Z_EINVAL;
         };
         // SAFETY: the caller's contract, delegated.
-        unsafe {
-            crate::session::open_session(
-                this_,
-                config,
-                Some(wz_capi_core::faces::ShmReader::Clients(storage)),
-            )
-        }
+        unsafe { crate::session::open_with_shm_clients(this_, config, storage) }
     })
 }
 

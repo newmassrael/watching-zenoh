@@ -46,7 +46,9 @@ fn subscribe(
     let into = delivered.clone();
     let declares_before = router.seen(|s| s.declares);
     let subscriber = EngineSubscriber::declare(engine, "demo/data", options, move |sample| {
-        into.lock().unwrap().push(sample.view().payload[0]);
+        into.lock()
+            .unwrap()
+            .push(sample.with_view(|view| view.payload[0]));
     })
     .expect("the subscriber declares on the cooperative engine");
     until(engine, "the router to see the subscription", || {
@@ -159,7 +161,10 @@ fn a_heartbeat_ahead_of_the_stream_asks_the_cache_for_the_range() {
 
     // The publisher's last number is 3, which no sample has said: a beacon is a plain push of the
     // number in the serialization format, on the publisher's own key.
-    assert_eq!(z_serialize::<u32>(&3), [3, 0, 0, 0]);
+    assert_eq!(
+        z_serialize::<u32>(&3).expect("a test runs under no serialization quota"),
+        [3, 0, 0, 0]
+    );
     router.send(Command::Push("demo/data/@adv/pub/2/7/_", &[3, 0, 0, 0]));
     wait_for(&engine, &router, &delivered, &[0, 1, 2, 3]);
     assert!(

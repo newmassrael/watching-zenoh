@@ -23,13 +23,13 @@
 //! doors. `zext_supervision_stop` on the checkpoint whose hook is running is refused until the hook
 //! returns.
 //!
-//! What the supervisor does is [`wz_capi_port::observation::supervision`]'s, which the zenoh-c
+//! What the supervisor does is [`wz_node_time::observation::supervision`]'s, which the zenoh-c
 //! ABI's doors act on too; this file is the pico ABI's names and result codes for it.
 
 use core::ffi::c_void;
 
-use wz_capi_port::observation::supervision as supervisor;
-use wz_capi_port::observation::Refusal;
+use wz_node_time::observation::supervision as supervisor;
+use wz_node_time::observation::Refusal;
 use wz_platform::os::{StaticCondvar, StaticMutex};
 
 use crate::closures::{zext_closure_supervision_callback_t, zext_moved_closure_supervision_t};

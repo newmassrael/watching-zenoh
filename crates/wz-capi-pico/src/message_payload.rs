@@ -66,6 +66,7 @@ use crate::ffi::{guard_val, guarded};
 use crate::message_catalog::{
     zext_loaned_message_catalog_t, zext_message_catalog_get_entry, zext_message_entry_t,
 };
+use crate::option_defaults::{write_defaults, Defaults};
 #[cfg(feature = "proto-text")]
 use crate::proto_file::{proto_files, zext_proto_file_t};
 use crate::result::{
@@ -564,16 +565,20 @@ pub unsafe extern "C" fn zext_internal_payload_schema_check(
     guard_val(|| !this_.is_null() && !(*this_).handle.is_null())
 }
 
+/// The defaults [`zext_message_payload_options_default`] writes.
+static PAYLOAD_DEFAULTS: Defaults = Defaults::sized::<zext_message_payload_options_t>(&[]);
+
 /// Fill in the default payload options: a storage of no value and no byte.
 ///
 /// # Safety
 /// `this_` is null or holds `struct_size` writable bytes, which the defaults go no further than
-/// (`crate::sized_options::write_default`).
+/// (`crate::option_defaults::write_defaults`).
 #[no_mangle]
 pub unsafe extern "C" fn zext_message_payload_options_default(
     this_: *mut zext_message_payload_options_t,
 ) {
-    crate::sized_options::write_default(this_, &zext_message_payload_options_t::default());
+    // SAFETY: the caller's.
+    unsafe { write_defaults(this_.cast(), &PAYLOAD_DEFAULTS) };
 }
 
 /// How many bytes of storage a payload of `fields` values and `bytes` bytes takes, wherever the
@@ -1318,6 +1323,7 @@ mod sized_tests {
     #[test]
     fn the_options_are_read_and_defaulted_no_further_than_their_size() {
         crate::sized_options::the_default_writes_no_further_than_its_size(
+            &PAYLOAD_DEFAULTS,
             &zext_message_payload_options_t::default(),
             |a, b| a == b,
             // SAFETY: the check's buffers hold their `struct_size` bytes, or are null.

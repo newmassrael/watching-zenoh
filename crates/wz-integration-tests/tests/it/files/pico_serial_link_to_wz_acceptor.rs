@@ -31,8 +31,8 @@
 //! `_Z_FLAG_SERIAL_INIT` and loops until it reads back `INIT|ACK`.
 //! `_z_serial_protocol_listen` (`serial_protocol.c:249`) opens the tty and
 //! returns — nothing in pico ever EMITS `_Z_FLAG_SERIAL_ACK`. So pico must
-//! be the serial-link Initiator and wz must be the Responder
-//! (`drive_serial_handshake(.., SerialRole::Responder)`), which is also the
+//! be the serial-link Initiator and wz must be the Responder (a session that
+//! LISTENS on the `serial/` endpoint), which is also the
 //! zenoh-session direction this corpus already uses for pico (client opens,
 //! wz accepts).
 //!
@@ -43,9 +43,9 @@
 //! single `openpty` yields one path (the slave) plus a master fd that has
 //! no reusable path, so it cannot feed two path-opening processes. Two
 //! pairs whose masters are pumped into each other give each side a real
-//! device path and keep the locator parse load-bearing on both ends. No
-//! external tool (socat) is involved, so the test has no host dependency
-//! beyond the pico binary.
+//! device path and keep the locator parse load-bearing on both ends
+//! (`wz_integration_tests::serial_wire`). No external tool (socat) is involved,
+//! so the test has no host dependency beyond the pico binary.
 //!
 //! ## What would break it
 //!
@@ -57,6 +57,9 @@
 //! ENDPOINT CONFIG map (`endpoint.c:388`, key `"baudrate"`,
 //! `link/config/serial.h:31`). Had wz cut the tail anywhere else, the
 //! device path it opens would carry the tail and the open would fail ENOENT.
+//!
+//! The wz end is a zenoh session of the cooperative engine that listens on the
+//! serial endpoint, as an application listens on one.
 //!
 //! ## Both locator SHAPES are driven — the R311y467 residual, closed
 //!
@@ -94,60 +97,17 @@
 
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::Duration;
-
-use tokio_serial::SerialStream;
+use std::time::{Duration, Instant};
 
 use wz_integration_tests::common::{zenoh_pico_cli_binary, ChildGuard};
-use wz_runtime_tokio::observer::ApplicationLayerObserver;
-use wz_runtime_tokio::runtime_impl::TokioTime;
-use wz_runtime_tokio::session::{SubscribeOptions, TokioSession};
-use wz_runtime_tokio::session_glue::drive_session_until_terminal;
-use wz_runtime_tokio::session_open::{
-    accept_and_open_session, bind_endpoint, DialedLink, DEFAULT_OPEN_TICK_MS,
-};
-use wz_runtime_tokio_test_support::fixture_session_init_params;
+use wz_integration_tests::serial_wire::Wire;
 use wz_session_core::locator::{parse_any_locator, AnyLocator, SerialTarget};
-use wz_session_core::session_timeouts::SessionTimeouts;
+use zenoh::{Config, Wait};
 
-const ITER_CAP: usize = 4096;
 const KEYEXPR: &str = "demo/serial-interop";
 const BAUDRATE: u32 = 115_200;
-
-/// One PTY pair, reduced to what the test needs: the master (pumped by the
-/// bridge) and the slave's device PATH (handed to a stack as a locator).
-/// The slave handle itself is retained so the pty never loses its last
-/// slave fd — a master read would otherwise fail EIO the moment the only
-/// slave closes. It is never read from, so it steals no bytes from the
-/// stack that opens the same path.
-struct PtyEnd {
-    master: SerialStream,
-    path: String,
-    _slave_keepalive: SerialStream,
-}
-
-fn pty_end() -> PtyEnd {
-    let (master, slave) = SerialStream::pair().expect("openpty pair");
-    let path = tokio_serial::SerialPort::name(&slave).expect("pty slave has a device path");
-    PtyEnd {
-        master,
-        path,
-        _slave_keepalive: slave,
-    }
-}
-
-/// Pump bytes both ways between two pty masters, making the two slave
-/// devices behave as the two ends of one wire.
-async fn bridge(a: SerialStream, b: SerialStream) {
-    let (mut a_rd, mut a_wr) = tokio::io::split(a);
-    let (mut b_rd, mut b_wr) = tokio::io::split(b);
-    let a_to_b = async { tokio::io::copy(&mut a_rd, &mut b_wr).await };
-    let b_to_a = async { tokio::io::copy(&mut b_rd, &mut a_wr).await };
-    tokio::select! {
-        _ = a_to_b => {}
-        _ = b_to_a => {}
-    }
-}
+/// How long the pico client is given to establish, publish and close.
+const WITHIN: Duration = Duration::from_secs(30);
 
 /// Fields wz reads back off the delivered `Sample`.
 #[derive(Default)]
@@ -166,17 +126,17 @@ const METADATA_PRESENT: &str = "?meta=x";
 
 // wz-proves: locator-serial pico->wz
 // wz-proves: transport-link-serial pico->wz partial
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[test]
 #[ignore = "binary-dep e2e (zenoh-pico CLI z_pub built with Z_FEATURE_LINK_SERIAL); Layer E runs via --ignored"]
-async fn pico_serial_client_establishes_and_publishes_to_wz_acceptor() {
-    serial_interop_over_metadata_span(METADATA_ABSENT).await;
+fn pico_serial_client_establishes_and_publishes_to_wz_acceptor() {
+    serial_interop_over_metadata_span(METADATA_ABSENT);
 }
 
 // wz-proves: locator-serial pico->wz
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[test]
 #[ignore = "binary-dep e2e (zenoh-pico CLI z_pub built with Z_FEATURE_LINK_SERIAL); Layer E runs via --ignored"]
-async fn pico_serial_client_establishes_over_a_metadata_bearing_locator() {
-    serial_interop_over_metadata_span(METADATA_PRESENT).await;
+fn pico_serial_client_establishes_over_a_metadata_bearing_locator() {
+    serial_interop_over_metadata_span(METADATA_PRESENT);
 }
 
 /// One pico->wz serial interop run, parameterised on the `?metadata` span so
@@ -184,17 +144,15 @@ async fn pico_serial_client_establishes_over_a_metadata_bearing_locator() {
 /// identically from [`BAUDRATE`] in both, because that is where pico reads the
 /// speed from. The metadata span is therefore the only variable, which is what
 /// makes the second arm a measurement of the grammar rather than of the link.
-async fn serial_interop_over_metadata_span(metadata: &str) {
+fn serial_interop_over_metadata_span(metadata: &str) {
     let z_pub = zenoh_pico_cli_binary("z_pub");
 
     // ── The wire: two pty pairs, masters pumped into each other. wz takes
     //    one slave path, pico the other; neither side ever sees the other's
     //    file descriptor.
-    let wz_end = pty_end();
-    let pico_end = pty_end();
-    let wz_locator = format!("serial/{}{metadata}#baudrate={BAUDRATE}", wz_end.path);
-    let pico_locator = format!("serial/{}{metadata}#baudrate={BAUDRATE}", pico_end.path);
-    tokio::spawn(bridge(wz_end.master, pico_end.master));
+    let (_wire, wz_path, pico_path) = Wire::new();
+    let wz_locator = format!("serial/{wz_path}{metadata}#baudrate={BAUDRATE}");
+    let pico_locator = format!("serial/{pico_path}{metadata}#baudrate={BAUDRATE}");
 
     // ── THE ATOM'S OWN CODE. `parse_serial_locator` must cut the tail exactly
     //    where pico's endpoint parser cuts it; the assertions name the split
@@ -206,7 +164,7 @@ async fn serial_interop_over_metadata_span(metadata: &str) {
     };
     assert_eq!(
         endpoint.target,
-        SerialTarget::Device(wz_end.path.clone()),
+        SerialTarget::Device(wz_path.clone()),
         "the device path stops at the first `?` or `#` — no tail is part of it \
          (locator `{wz_locator}`)"
     );
@@ -215,72 +173,48 @@ async fn serial_interop_over_metadata_span(metadata: &str) {
         "the baudrate comes off the `#`-delimited config tail, pico's SERIAL_CONFIG_BAUDRATE_KEY"
     );
 
-    // ── The wz end of the wire is BOUND AND OPENED FIRST, and R2740 is why
-    //    that ordering is now load-bearing rather than incidental.
-    //
-    //    This file used to spawn pico first, over a comment asserting that
-    //    "pico's INIT is not lost by starting early: it goes into the wz pty's
-    //    input queue (which retains it — the keepalive fd keeps a slave open)
-    //    and `_z_connect_serial` blocks on the read rather than re-sending, so
-    //    the byte MUST survive the gap." R2727 FALSIFIED that sentence and
-    //    nothing re-read it: both the tty open (`open_serial_device`, which
-    //    ends in `clear_serial_buffers`) and the accept itself
-    //    (`BoundListener::accept_raw`'s serial arm, a second unconditional
-    //    clear) now `tcflush(TCIOFLUSH)` the device. An INIT that reached the
-    //    queue before wz opened is therefore DISCARDED, and since pico blocks
-    //    on the read rather than re-sending — the second half of that same
-    //    sentence, which is still true — neither side ever speaks again and
-    //    the link deadlocks until the test's own timeout fires.
-    //
-    //    That is not hypothetical and not a slow machine: measured on
-    //    `accept_endpoint`, this test's own accept costs 0.8-2.2 ms against a
-    //    20 s ceiling, so the hosted failure at that ceiling was a genuine
-    //    stall and not an overrun. Hosted run `35448201406` lost the
-    //    `?metadata` arm to exactly this race while the tree's Layer E inputs
-    //    were byte-identical to the previous green run's. Forcing the
-    //    interleaving (a sleep between the spawn and the accept) reproduces it
-    //    on both arms every time, and removing the two clears makes that same
-    //    forced interleaving pass — which is what identifies the clear rather
-    //    than the ordering as the mechanism.
-    //
-    //    So the acceptor opens the device BEFORE any peer exists to speak into
-    //    it, which is also upstream's deployment order (a listener is up long
-    //    before a peer dials). The SPLIT seam is what makes that expressible in
-    //    a single-threaded test body: `accept_raw` is the "cheap, local,
-    //    unblocked" half — it binds, opens the tty and runs both clears, then
-    //    returns without waiting for the peer — and `handshake` is the half
-    //    that blocks for the INIT. `accept_endpoint` is precisely
-    //    `bind_locator` + `accept_raw` + `handshake` composed
-    //    (`accept_locator` -> `accept_bound_on`), so driving the two halves
-    //    here keeps R311y805's point intact: what this foreign witness
-    //    adjudicates is still the SHIPPED path, observed at the seam the
-    //    multi-peer accept loop itself uses, not a primitive underneath it.
-    //    The parse assertions above stay: the bind re-does the split
-    //    internally from the same string, so a mis-split still opens the wrong
-    //    device here.
-    //
-    //    Open-debt 795 removed the mechanism this ordering was written
-    //    around, and the ordering stays for the reason above (it is upstream's
-    //    deployment order): the accept no longer `tcflush`es the device, it
-    //    reads what the device holds and keeps an `INIT` that is already on
-    //    the wire, so the early-spawn interleaving no longer deadlocks.
-    //    `serial_link_e2e` holds that with a pty master that writes the `INIT`
-    //    before the accept. The ordering is therefore no longer what keeps this
-    //    link up, and this test does not rely on it for that.
-    let mut listener = bind_endpoint(&wz_locator)
-        .await
-        .expect("wz binds its serial listen string");
-    let (accepted, _peer) = listener
-        .accept_raw()
-        .await
-        .expect("wz opens the tty its serial listen string names");
+    // ── The wz end of the wire is OPENED FIRST, which is upstream's deployment
+    //    order (a listener is up long before a peer dials): the session listens
+    //    on the same string, so a mis-split opens the wrong device here. The
+    //    serial-LINK handshake (pico sends INIT, wz answers INIT|ACK) sits below
+    //    the zenoh transport and has no TCP analogue; pico implements only its
+    //    CONNECT half, so wz must already be the Responder waiting.
+    let session = zenoh::open(
+        Config::from_json5(&format!(
+            r#"{{ mode: "peer",
+                  listen: {{ endpoints: [{wz_locator:?}] }},
+                  scouting: {{ multicast: {{ enabled: false }} }} }}"#
+        ))
+        .expect("a configuration zenoh reads"),
+    )
+    .wait()
+    .expect("wz listens on its serial listen string");
 
-    // ── Foreign initiator SECOND, now that the device is open and flushed.
-    //    The serial-LINK handshake (pico sends INIT, wz answers INIT|ACK) sits
-    //    below the zenoh transport and has no TCP analogue; pico implements
-    //    only its CONNECT half, so wz must already be the Responder waiting.
-    //    `-n 1` makes pico publish exactly once then close, so the wz drive
-    //    loop reaches a terminal state after the single Put.
+    // ── The subscription is declared before the client dials, so its
+    //    `Declare(DeclSubscriber)` ships as the link comes up: pico's
+    //    `z_declare_publisher` arms a write filter that SUPPRESSES the Put
+    //    until it observes a matching subscriber, and that interest is
+    //    matched by EXACT keyexpr equality on the client side — so the
+    //    literal must be identical. Same constraint as the TCP
+    //    `pico_pub_attachment` leg. Named binding (NOT `_`): a `_`-drop would
+    //    immediately undeclare it and re-arm pico's filter before the Put.
+    let captured = Arc::new(StdMutex::new(Captured::default()));
+    let _subscriber = {
+        let captured = captured.clone();
+        session
+            .declare_subscriber(KEYEXPR)
+            .callback(move |sample| {
+                let mut c = captured.lock().unwrap();
+                c.keyexpr_ok = sample.key_expr().as_str() == KEYEXPR;
+                c.payload = sample.payload().to_bytes().into_owned();
+                c.fired += 1;
+            })
+            .wait()
+            .expect("wz declares the subscriber")
+    };
+
+    // ── Foreign initiator SECOND. `-n 1` makes pico publish exactly once
+    //    then close, so the wz session's link ends after the single Put.
     let mut z_pub_child = ChildGuard::wrap(
         "z_pub (zenoh-pico serial initiator)",
         Command::new(&z_pub)
@@ -300,91 +234,34 @@ async fn serial_interop_over_metadata_span(metadata: &str) {
             .expect("spawn zenoh-pico z_pub"),
     );
 
-    // ── The deferred Responder half: await pico's INIT, answer INIT|ACK.
-    //    The device is already open, so nothing between here and the read can
-    //    discard what pico sends.
-    let wz_link = tokio::time::timeout(Duration::from_secs(20), accepted.handshake())
-        .await
-        .expect("the pico serial initiator reaches wz within 20s")
-        .expect("wz answers INIT|ACK over the tty it opened");
-    assert!(
-        matches!(wz_link, DialedLink::Serial { .. }),
-        "a `serial/...` listen string must accept into the serial link variant"
-    );
-
-    // ── Zenoh transport open over the handshaked serial link — the same
-    //    accept path the TCP pico legs use; only the framing differs. The
-    //    endpoint the link carries (R311y474: a tty's address is not readable
-    //    off the stream, and the adminspace `{src,dst}` view needs it) is now
-    //    threaded by the seam itself, from the same parse asserted above.
-    let mut opened = tokio::time::timeout(
-        Duration::from_secs(20),
-        accept_and_open_session(
-            wz_link,
-            fixture_session_init_params(),
-            TokioTime::new(),
-            Some(ITER_CAP),
-            DEFAULT_OPEN_TICK_MS,
-        ),
-    )
-    .await
-    .expect("session open completes within 20s")
-    .expect("wz acceptor reaches Established against the pico serial client");
-
-    // ── The subscription is declared through the full `TokioSession` so its
-    //    `Declare(DeclSubscriber)` ships on the wire: pico's
-    //    `z_declare_publisher` arms a write filter that SUPPRESSES the Put
-    //    until it observes a matching subscriber, and that interest is
-    //    matched by EXACT keyexpr equality on the client side — so the
-    //    literal must be identical, and a local-only register would deliver
-    //    nothing. Same constraint as the TCP `pico_pub_attachment` leg.
-    let captured = Arc::new(StdMutex::new(Captured::default()));
-    let session = TokioSession::new(
-        opened.actions.clone(),
-        Arc::new(wz_runtime_tokio::sync::PlainMutex::new(
-            ApplicationLayerObserver::new(),
-        )),
-        Arc::new(opened.clock),
-    );
-    // Named binding (NOT `_`): a `_`-drop would immediately emit
-    // `Declare(UndeclSubscriber)` and re-arm pico's filter before the Put.
-    let _subscriber = {
-        let captured = captured.clone();
-        session
-            .declare_subscriber(KEYEXPR, SubscribeOptions::default(), move |sample| {
-                let mut c = captured.lock().unwrap();
-                c.keyexpr_ok = sample.keyexpr == KEYEXPR;
-                c.payload = sample.payload.to_vec();
-                c.fired += 1;
-            })
-            .expect("wz declares the subscriber over the serial link")
-    };
-
-    let timeouts = SessionTimeouts::spec_defaults();
-    let session_drive = session.clone();
-    let drive = drive_session_until_terminal(
-        &mut opened.inbound,
-        &opened.actions,
-        &mut opened.engine,
-        None,
-        &opened.clock,
-        &timeouts,
-        move |event| session_drive.dispatch_iteration_event(event),
-    );
-
-    tokio::select! {
-        _ = drive => {}
-        _ = tokio::time::sleep(Duration::from_secs(30)) => {
-            panic!(
-                "wz drive did not terminate within 30s — the pico serial client never \
-                 published+closed"
-            )
+    // The client establishes, publishes and closes: the Put arrives and then the
+    // session holds no transport to it any more.
+    let deadline = Instant::now() + WITHIN;
+    let mut established = false;
+    let closed = loop {
+        let linked = session.info().transports().wait().next().is_some();
+        established |= linked;
+        if established && !linked && captured.lock().unwrap().fired > 0 {
+            break true;
         }
-    }
+        if Instant::now() >= deadline {
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
 
     let _ = z_pub_child.child_mut().kill();
     let _ = z_pub_child.child_mut().wait();
+    let _ = session.close().wait();
 
+    assert!(
+        established,
+        "the pico serial client never reached a transport with wz within {WITHIN:?}"
+    );
+    assert!(
+        closed,
+        "the pico serial client did not publish and close within {WITHIN:?}"
+    );
     let c = captured.lock().unwrap();
     assert_eq!(
         c.fired, 1,

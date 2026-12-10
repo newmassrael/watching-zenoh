@@ -22,9 +22,10 @@ runs:
     # Default branch only: an entry written on any other ref is unreadable from
     # main, so a branch run would pay for the bytes and nobody could use them.
     # The class is `rocksdb-engine` in .github/cache-classes.json; it is
-    # protected there, so neither the pruner nor a size pass removes it.
+    # protected there, so neither the pruner nor a size pass removes it. Nor from a run of a release
+    # candidate (`sha`), which is dispatched on main to judge another commit.
     - name: Save the native engine
-      if: github.ref == 'refs/heads/main' && steps.restore.outputs.cache-hit != 'true'
+      if: github.ref == 'refs/heads/main' && !github.event.inputs.sha && steps.restore.outputs.cache-hit != 'true'
       uses: actions/cache/save@v4
       with:
         path: target/rocksdb-engine

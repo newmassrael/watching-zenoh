@@ -2,26 +2,23 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The fixtures of a session on the tokio engine (`wz-runtime-tokio`), behind `sessions`: the
-//! deterministic init params, the recording, queue and chaos link drivers, the hand-advanced
-//! `Hal` of the SCE engine, and the handshake driver of the capability tests. A crate whose test
+//! deterministic init params, the recording, queue and chaos link drivers, and the handshake
+//! driver of the capability tests. A crate whose test
 //! build must not link that engine (a cooperative-engine build) takes the support crate without
 //! default features and keeps the port pickers and the TLS fixtures, which name no engine.
 
 use std::collections::VecDeque;
 use std::io;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-
-use sce_rust_runtime::Hal;
 
 use wz_runtime_tokio::runtime_impl::TokioTime;
 use wz_runtime_tokio::session_fsm_unicast::{
     SessionFsmUnicastEvent as FsmEvent, SessionFsmUnicastMachine,
 };
 use wz_runtime_tokio::session_glue::{
-    new_session_actions, new_session_engine, poll_and_dispatch, poll_and_dispatch_one,
+    drive_session_until_terminal, new_session_actions, new_session_engine, poll_and_dispatch_one,
     BoxedLinkDriver, IterationEvent, LinkSendOutcome, SessionActionsBinding, SessionInitParams,
-    SessionLinkActions, SessionZid, SigningKey, WhatAmI,
+    SessionLinkActions, SessionTimeouts, SessionZid, SigningKey, WhatAmI,
 };
 use wz_runtime_tokio::{LinkDriver, LinkEvent, LostCause, Reliability, RxFrame, TxFrame};
 
@@ -156,7 +153,7 @@ pub fn zenohd_interop_session_init_params() -> SessionInitParams {
 // fixtures the INTEGRATION tests (`tests/*.rs`) consume:
 // `fixture_session_init_params` (a shared `wz-session-core` return type,
 // safe across the cycle), `LifecycleRecordingDriver`,
-// `install_session_actions_for_test`, `dispatch_script`, and `TestHal`.
+// `install_session_actions_for_test` and `dispatch_script`.
 
 /// Test [`BoxedLinkDriver`] that counts `open_blocking` / `close_blocking`
 /// calls *in addition to* recording every outbound frame. This is the
@@ -486,97 +483,6 @@ fn reclone_rx(frame: &RxFrame) -> RxFrame {
 // calling the native `SessionFsmUnicastActions` trait methods on a
 // `SessionActionsBinding` rather than dispatching Lua by name.
 
-/// Process-global synthetic tick state backing [`TestHal`].
-///
-/// The atomic is `static` because `Hal` methods are associated (no
-/// `&self`), so the impl can only reach this state via process-global
-/// storage. Test code that needs isolated tick streams across
-/// concurrently-running test binaries must put each test in its own
-/// binary (`#[test]` fns in the same test binary share this state
-/// and should run sequentially — `cargo test` defaults to multi-thread
-/// per binary, so use `--test-threads=1` if a test asserts on the
-/// initial tick value).
-static TEST_HAL_TICK_MS: AtomicU64 = AtomicU64::new(0);
-
-/// Zero-sized [`Hal`] impl whose `now_ticks_ms` reads from a
-/// process-global `AtomicU64` the test advances by hand.
-///
-/// R116 entry — became viable when SCE upstream commit `fa3a2fda`
-/// ("fix: route scheduler clock through Hal trait under std builds")
-/// unified `SchedTimePoint` to `u64` ms and routed `sched_now()` /
-/// `sched_now_plus()` through `<P::Hal as Hal>::now_ticks_ms()` on
-/// both std and no_std profiles. Before that fix, a `TestHal` on the
-/// std build was decorative: the SCE Engine's std path read
-/// `Instant::now()` directly and the consumer's `Hal` impl had no
-/// causal effect on scheduler resolution.
-///
-/// Usage pattern matches SCE's own regression test
-/// (`sce-rust-runtime/tests/hal_clock_routing.rs`):
-///
-/// 1. Anchor the synthetic clock to a known epoch via [`test_hal_set_ticks`]
-///    at test entry so the assertion baseline is independent of any
-///    prior mutation in the same test binary.
-/// 2. Construct an `Engine<P, TestHal>` (the policy's `type Hal`
-///    associated type must resolve to `TestHal` — see
-///    [`hal_timer_routing.rs`](../tests/hal_timer_routing.rs) for the
-///    test-policy shape needed to opt in; the production session-FSM
-///    policy emits `type Hal = StdHal` from the codegen template and
-///    is not Hal-swappable today).
-/// 3. Call `engine.schedule_event(Ev, Duration::from_secs(N), …)`
-///    and assert `!engine.has_ready_events()` immediately (clock
-///    hasn't advanced).
-/// 4. Call [`test_hal_set_ticks`] / [`test_hal_advance_ticks`] to push
-///    the synthetic clock past `ready_at`, then assert
-///    `engine.has_ready_events()` — the scheduler's `pop_ready_event_at`
-///    now sees the synthetic clock via `sched_now()`.
-///
-/// `wake()` is a no-op (matches `StdHal`'s single-threaded contract);
-/// `irq_save` direct-passes the closure (matches `StdHal`'s `!Sync`
-/// engine model — no critical section needed under std).
-#[derive(Debug, Clone, Copy, Default)]
-pub struct TestHal;
-
-impl Hal for TestHal {
-    fn now_ticks_ms() -> u64 {
-        TEST_HAL_TICK_MS.load(Ordering::SeqCst)
-    }
-    fn wake() {}
-    fn irq_save<F, R>(f: F) -> R
-    where
-        F: FnOnce() -> R,
-    {
-        f()
-    }
-}
-
-/// Set the synthetic tick value backing [`TestHal::now_ticks_ms`].
-///
-/// Mirrors the `mock_set_ticks` helper in SCE's
-/// `hal_clock_routing.rs`. Anchoring tests to a non-zero epoch at
-/// entry (e.g. `test_hal_set_ticks(1_000_000)`) makes the assertion
-/// baseline independent of any prior `test_hal_advance_ticks` call
-/// in the same test binary — important because `cargo test` runs
-/// `#[test]` fns multi-threaded by default and they share the
-/// process-global atomic.
-pub fn test_hal_set_ticks(ms: u64) {
-    TEST_HAL_TICK_MS.store(ms, Ordering::SeqCst);
-}
-
-/// Advance the synthetic tick by `delta_ms` (relative to the current
-/// value). Returns the new tick value.
-///
-/// Convenience over [`test_hal_set_ticks`] for the common "schedule
-/// a 5s delay, advance 5_001 ms, assert ready" pattern.
-pub fn test_hal_advance_ticks(delta_ms: u64) -> u64 {
-    TEST_HAL_TICK_MS.fetch_add(delta_ms, Ordering::SeqCst) + delta_ms
-}
-
-/// Read the current synthetic tick. Mainly useful in assertions that
-/// surface "advance_ticks went the wrong way" via the returned value
-/// rather than via the indirect `has_ready_events` boolean.
-pub fn test_hal_now_ticks() -> u64 {
-    TEST_HAL_TICK_MS.load(Ordering::SeqCst)
-}
 // ── R311xr — shared establishment-handshake driver for the capability e2e tests
 //    (lowlatency / compression / shm). Extracted from the three byte-identical
 //    `establish_pair` helpers (one differing line: which `set_*_offer` was
@@ -687,9 +593,10 @@ pub async fn establish_pair_through_with(
 
 /// What the responding session's drive reads of what the initiating session sends in `send`:
 /// each frame the initiator writes meanwhile, handed to the responder through `engine` (the
-/// responder's, from [`establish_pair_with_responder_engine`]) in the order written, every
-/// transport message of a unit read where the unit lies and handed to `on_event`, each record
-/// lent, as the responder's drive hands its events to whatever dispatches them.
+/// responder's, from [`establish_pair_with_responder_engine`]) in the order written, read by the
+/// session's drive loop one frame a turn, every transport message of a unit read where the unit
+/// lies and handed to `on_event`, each record lent, as the responder's drive hands its events to
+/// whatever dispatches them.
 pub async fn hand_responder(
     pair: &EstablishedPair,
     engine: &mut SessionFsmEngine,
@@ -708,9 +615,16 @@ pub async fn hand_responder(
         .collect();
     let written = frames.len();
     let mut link = QueueDriver::with(frames);
-    for _ in 0..written {
-        poll_and_dispatch(&mut link, &pair.resp_actions, engine, &mut *on_event).await;
-    }
+    drive_session_until_terminal(
+        &mut link,
+        &pair.resp_actions,
+        engine,
+        Some(written),
+        &TokioTime::new(),
+        &SessionTimeouts::spec_defaults(),
+        on_event,
+    )
+    .await;
 }
 
 /// [`hand_responder`] of the initiator declaring a subscriber on `keyexpr`, named whole on the

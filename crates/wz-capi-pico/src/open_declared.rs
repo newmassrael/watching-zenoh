@@ -25,7 +25,6 @@ use crate::pubsub::{
     z_moved_closure_sample_t, z_owned_publisher_t, z_owned_subscriber_t, z_publisher_options_t,
 };
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_OK};
-#[cfg(not(feature = "engine-tokio"))]
 use crate::session::{open_before_links, requested, BeforeLinks};
 use crate::session::{
     z_close, z_close_options_t, z_internal_session_null, z_loaned_session_t, z_open,
@@ -195,8 +194,24 @@ pub struct zext_open_options_t {
     pub count: usize,
 }
 
+/// What a step of `zext_close` that fails does (`ZEXT_CLOSE_*`).
+pub type zext_close_failure_t = u32;
+/// Every step is made and the session closed; the answer is the first step's that failed.
+pub const ZEXT_CLOSE_CONTINUE: zext_close_failure_t = 0;
+/// The first step that fails stops the close: the session stays open.
+pub const ZEXT_CLOSE_KEEP_OPEN: zext_close_failure_t = 1;
+
+/// What `zext_close` does with what the session still owes its program (`ZEXT_CLOSE_PENDING_*`).
+pub type zext_close_pending_t = u32;
+/// The close ends a get still waiting and a query still held, as `z_close` does.
+pub const ZEXT_CLOSE_PENDING_END: zext_close_pending_t = 0;
+/// The close is refused while a get waits for its end or a query for its Final.
+pub const ZEXT_CLOSE_PENDING_REFUSE: zext_close_pending_t = 1;
+
 /// What `zext_close` adds to `z_close`: the declarations, an array of `count` elements, whose
-/// entities are undeclared before the session is closed. Sized as [`zext_open_options_t`] is.
+/// entities are undeclared before the session is closed, and what a failed step and what is still
+/// pending do. Sized as [`zext_open_options_t`] is; a program sized before `on_failure` states
+/// neither member and has `z_close`'s behaviour.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct zext_close_options_t {
@@ -206,7 +221,21 @@ pub struct zext_close_options_t {
     pub declarations: *mut zext_declaration_t,
     /// How many elements `declarations` holds.
     pub count: usize,
+    /// What a step that fails does.
+    pub on_failure: zext_close_failure_t,
+    /// What a get or a query the session still owes its program does.
+    pub pending: zext_close_pending_t,
 }
+
+// The header's layout: the two members after the three words, with no padding on either width.
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    assert!(offset_of!(zext_close_options_t, on_failure) == size_of::<[usize; 3]>());
+    #[cfg(target_pointer_width = "64")]
+    assert!(size_of::<zext_close_options_t>() == 32);
+    #[cfg(target_pointer_width = "32")]
+    assert!(size_of::<zext_close_options_t>() == 20);
+};
 
 impl zext_open_options_t {
     /// No declaration, in a struct of this build's size.
@@ -218,12 +247,43 @@ impl zext_open_options_t {
 }
 
 impl zext_close_options_t {
-    /// No declaration, in a struct of this build's size.
+    /// No declaration and `z_close`'s behaviour, in a struct of this build's size.
     const DEFAULT: Self = Self {
         struct_size: core::mem::size_of::<Self>(),
         declarations: core::ptr::null_mut(),
         count: 0,
+        on_failure: ZEXT_CLOSE_CONTINUE,
+        pending: ZEXT_CLOSE_PENDING_END,
     };
+}
+
+/// What `zext_close`'s options ask of the close beyond its undeclarations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CloseWay {
+    /// The first step that fails stops the close (`ZEXT_CLOSE_KEEP_OPEN`).
+    keep_open: bool,
+    /// What the session still owes its program refuses the close (`ZEXT_CLOSE_PENDING_REFUSE`).
+    refuse_pending: bool,
+}
+
+impl CloseWay {
+    /// The way `ext` states; `None` for a member whose value no `ZEXT_CLOSE_*` names.
+    fn of(ext: &zext_close_options_t) -> Option<Self> {
+        let keep_open = match ext.on_failure {
+            ZEXT_CLOSE_CONTINUE => false,
+            ZEXT_CLOSE_KEEP_OPEN => true,
+            _ => return None,
+        };
+        let refuse_pending = match ext.pending {
+            ZEXT_CLOSE_PENDING_END => false,
+            ZEXT_CLOSE_PENDING_REFUSE => true,
+            _ => return None,
+        };
+        Some(Self {
+            keep_open,
+            refuse_pending,
+        })
+    }
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are no declaration.
@@ -231,10 +291,15 @@ unsafe impl crate::sized_in::SizedIn for zext_open_options_t {
     const BASE: usize = core::mem::size_of::<Self>();
 }
 
-// SAFETY: as above.
+// SAFETY: as above; all-zero members past the base are `z_close`'s behaviour. The base is the
+// struct before `on_failure`, which a program compiled before it sized.
 unsafe impl crate::sized_in::SizedIn for zext_close_options_t {
-    const BASE: usize = core::mem::size_of::<Self>();
+    const BASE: usize = core::mem::offset_of!(Self, on_failure);
 }
+
+/// The defaults [`zext_open_options_default`] writes.
+static OPEN_DEFAULTS: crate::option_defaults::Defaults =
+    crate::option_defaults::Defaults::sized::<zext_open_options_t>(&[]);
 
 /// Fill `options` with no declaration, no further than its `struct_size`, which is kept; nothing
 /// for a null one or a `struct_size` short of the struct.
@@ -243,8 +308,13 @@ unsafe impl crate::sized_in::SizedIn for zext_close_options_t {
 /// `options` is null or holds `struct_size` writable bytes.
 #[no_mangle]
 pub unsafe extern "C" fn zext_open_options_default(options: *mut zext_open_options_t) {
-    crate::sized_options::write_default(options, &zext_open_options_t::DEFAULT);
+    // SAFETY: the caller's.
+    unsafe { crate::option_defaults::write_defaults(options.cast(), &OPEN_DEFAULTS) };
 }
+
+/// The defaults [`zext_close_options_default`] writes.
+static CLOSE_DEFAULTS: crate::option_defaults::Defaults =
+    crate::option_defaults::Defaults::sized::<zext_close_options_t>(&[]);
 
 /// Fill `options` with no declaration, as [`zext_open_options_default`] does.
 ///
@@ -252,7 +322,8 @@ pub unsafe extern "C" fn zext_open_options_default(options: *mut zext_open_optio
 /// `options` is null or holds `struct_size` writable bytes.
 #[no_mangle]
 pub unsafe extern "C" fn zext_close_options_default(options: *mut zext_close_options_t) {
-    crate::sized_options::write_default(options, &zext_close_options_t::DEFAULT);
+    // SAFETY: the caller's.
+    unsafe { crate::option_defaults::write_defaults(options.cast(), &CLOSE_DEFAULTS) };
 }
 
 /// The kinds of entity, as an element names them.
@@ -294,7 +365,6 @@ struct Parts {
     keyexpr: *const z_loaned_keyexpr_t,
     callback: *mut c_void,
     // Read only by the declare doors, which the tokio engine never reaches.
-    #[cfg_attr(feature = "engine-tokio", allow(dead_code))]
     options: *const c_void,
     entity: *mut c_void,
 }
@@ -480,7 +550,6 @@ unsafe fn drop_closure(kind: Kind, callback: *mut c_void) {
 ///
 /// # Safety
 /// `session` is a live loan; `element` was judged ([`Elements::judged`]).
-#[cfg(not(feature = "engine-tokio"))]
 unsafe fn declare_one(session: *const z_loaned_session_t, element: Parts) -> ZResult {
     match element.kind {
         Kind::Subscriber => crate::pubsub::z_declare_subscriber(
@@ -541,7 +610,6 @@ unsafe fn undeclare_one(kind: Kind, entity: *mut c_void) -> ZResult {
 /// The declarations an open makes into its session before the links open
 /// ([`crate::session::BeforeLinks`]): how many were handed to their doors, so a failure undoes
 /// those and forgoes the rest.
-#[cfg(not(feature = "engine-tokio"))]
 struct Declaring<'a> {
     elements: &'a Elements,
     /// The elements handed to their doors, from the first: each consumed its closure.
@@ -550,7 +618,6 @@ struct Declaring<'a> {
     declared: usize,
 }
 
-#[cfg(not(feature = "engine-tokio"))]
 impl BeforeLinks for Declaring<'_> {
     unsafe fn declare(&mut self, session: *const z_loaned_session_t) -> ZResult {
         for at in 0..self.elements.count {
@@ -656,7 +723,6 @@ pub unsafe extern "C" fn zext_open(
 ///
 /// # Safety
 /// As [`zext_open`]'s; `elements` was judged and `session` is not null.
-#[cfg(not(feature = "engine-tokio"))]
 unsafe fn open_judged(
     session: *mut z_owned_session_t,
     config: *mut z_moved_config_t,
@@ -682,23 +748,6 @@ unsafe fn open_judged(
     code
 }
 
-/// The tokio engine opens no session held back (`docs/c-abi-engine-and-memory.md`, P5: its path
-/// of the C library goes): every element forgone, the config consumed, and the door unsupported.
-///
-/// # Safety
-/// As [`zext_open`]'s; `elements` was judged.
-#[cfg(feature = "engine-tokio")]
-unsafe fn open_judged(
-    _session: *mut z_owned_session_t,
-    config: *mut z_moved_config_t,
-    _options: *const z_open_options_t,
-    elements: &Elements,
-) -> ZResult {
-    elements.forgo(0);
-    consume_config(config);
-    crate::result::ZEXT_ERR_UNSUPPORTED
-}
-
 /// Consume the config the program moved to a door that opens nothing, as `z_open` consumes one it
 /// refuses.
 ///
@@ -711,13 +760,19 @@ unsafe fn consume_config(config: *mut z_moved_config_t) {
 }
 
 /// Undeclare the entities of `ext`'s declarations, the last first, each through its kind's
-/// undeclare door, which leaves its handle null, then close `session` as `z_close` does with
-/// `options`. Every step is made; the code is the first step's that did not answer `Z_OK`. `ext`
-/// NULL, or a count of 0, is `z_close`. `Z_ERR_NULL` for a null session, or a null array of a
-/// count; `Z_EINVAL` for an `ext` whose `struct_size` is short of the struct, or an array whose
-/// sizes `zext_open` refuses; `ZEXT_ERR_UNSUPPORTED` for a longer `ext` with a byte set past
-/// this build's; nothing undeclared or closed on these. An element whose handle is null is passed
-/// over.
+/// undeclare door, which leaves its handle null whatever it answers, then close `session` as
+/// `z_close` does with `options`. Under `ZEXT_CLOSE_CONTINUE` every step is made and the code is
+/// the first step's that did not answer `Z_OK`; under `ZEXT_CLOSE_KEEP_OPEN` the first such step
+/// stops the close, the session open and the elements before it declared, and its code is the
+/// answer: a later call with the same array passes over the handles left null and goes on. Under
+/// `ZEXT_CLOSE_PENDING_REFUSE` a session that still owes its program a get's end or a query's
+/// Final is refused with `ZEXT_ERR_CLOSE_PENDING`: before the first step, nothing undone; and at
+/// the close, read under the hold every get begins in, the steps made and the session open. `ext`
+/// NULL, or a count of 0 with neither member set, is `z_close`. `Z_ERR_NULL` for a null
+/// session, or a null array of a count; `Z_EINVAL` for an `ext` whose `struct_size` is short of
+/// the struct or whose member no `ZEXT_CLOSE_*` names, or an array whose sizes `zext_open`
+/// refuses; `ZEXT_ERR_UNSUPPORTED` for a longer `ext` with a byte set past this build's;
+/// nothing undeclared or closed on these. An element whose handle is null is passed over.
 ///
 /// # Safety
 /// `session` is null or a live loan; `options` null or close options; `ext` is null or holds
@@ -737,7 +792,10 @@ pub unsafe extern "C" fn zext_close(
             Err(code) => return code,
         }
     };
-    if ext.count == 0 {
+    let Some(way) = CloseWay::of(&ext) else {
+        return Z_EINVAL;
+    };
+    if ext.count == 0 && !way.refuse_pending {
         return z_close(session, options.cast());
     }
     crate::ffi::guarded(|| {
@@ -748,20 +806,33 @@ pub unsafe extern "C" fn zext_close(
             Ok(elements) => elements,
             Err(code) => return code,
         };
+        // Read before the first step too, so a refusal in the common case undoes nothing.
+        if way.refuse_pending && !crate::session::is_settled(session) {
+            return crate::result::ZEXT_ERR_CLOSE_PENDING;
+        }
         let mut first = Z_OK;
         for at in (0..elements.count).rev() {
             let Ok(element) = Parts::of(&*elements.at(at)) else {
                 continue;
             };
-            if element.entity.is_null() {
+            // A null pointer, or a block an earlier step left null: how a close stopped at a failed
+            // step resumes.
+            if !crate::abi::obj_check(element.entity.cast()) {
                 continue;
             }
             let code = undeclare_one(element.kind, element.entity);
+            if code != Z_OK && way.keep_open {
+                return code;
+            }
             if first == Z_OK {
                 first = code;
             }
         }
-        let closed = z_close(session, options.cast());
+        let closed = if way.refuse_pending {
+            crate::session::close_settled(session)
+        } else {
+            z_close(session, options.cast())
+        };
         if first == Z_OK {
             first = closed;
         }
@@ -929,6 +1000,61 @@ mod tests {
         let parts = Parts::of(&element).expect("a subscriber");
         assert_eq!(parts.callback, callback.cast());
         assert!(parts.takes_closure());
+    }
+
+    /// The close's two members name a way each, a program sized before them is read with
+    /// `z_close`'s, and a value no `ZEXT_CLOSE_*` names is `Z_EINVAL` before the session is read.
+    /// The CONTROL is a known way, which reaches the session and finds it null. Turned red by an
+    /// unknown value read as a way, or a base that takes in the new members.
+    #[test]
+    fn a_close_way_is_named_by_its_two_members_and_an_unknown_one_is_refused() {
+        use crate::sized_in::SizedIn;
+        let with = |on_failure, pending| zext_close_options_t {
+            on_failure,
+            pending,
+            ..zext_close_options_t::DEFAULT
+        };
+        assert_eq!(
+            <zext_close_options_t as SizedIn>::BASE,
+            core::mem::size_of::<[usize; 3]>(),
+            "the struct a program compiled before the members"
+        );
+        assert_eq!(
+            CloseWay::of(&with(ZEXT_CLOSE_CONTINUE, ZEXT_CLOSE_PENDING_END)),
+            Some(CloseWay {
+                keep_open: false,
+                refuse_pending: false
+            })
+        );
+        assert_eq!(
+            CloseWay::of(&with(ZEXT_CLOSE_KEEP_OPEN, ZEXT_CLOSE_PENDING_REFUSE)),
+            Some(CloseWay {
+                keep_open: true,
+                refuse_pending: true
+            })
+        );
+        assert_eq!(CloseWay::of(&with(2, ZEXT_CLOSE_PENDING_END)), None);
+        assert_eq!(CloseWay::of(&with(ZEXT_CLOSE_CONTINUE, 2)), None);
+        // SAFETY: the options are a live value of this frame; a null session is never read.
+        unsafe {
+            assert_eq!(
+                zext_close(
+                    core::ptr::null_mut(),
+                    core::ptr::null(),
+                    &with(7, ZEXT_CLOSE_PENDING_END)
+                ),
+                Z_EINVAL
+            );
+            assert_eq!(
+                zext_close(
+                    core::ptr::null_mut(),
+                    core::ptr::null(),
+                    &with(ZEXT_CLOSE_CONTINUE, ZEXT_CLOSE_PENDING_REFUSE)
+                ),
+                Z_ERR_NULL,
+                "CONTROL: a known way reaches the session"
+            );
+        }
     }
 
     /// The array is read at the stride its first element states: an empty array of no pointer is
@@ -1133,14 +1259,21 @@ mod tests {
     #[test]
     fn the_options_are_read_and_defaulted_no_further_than_their_size() {
         crate::sized_options::the_default_writes_no_further_than_its_size(
+            &OPEN_DEFAULTS,
             &zext_open_options_t::DEFAULT,
             |a, b| a.declarations == b.declarations && a.count == b.count,
             // SAFETY: the check's buffers hold their `struct_size` bytes, or are null.
             |at| unsafe { zext_open_options_default(at) },
         );
         crate::sized_options::the_default_writes_no_further_than_its_size(
+            &CLOSE_DEFAULTS,
             &zext_close_options_t::DEFAULT,
-            |a, b| a.declarations == b.declarations && a.count == b.count,
+            |a, b| {
+                a.declarations == b.declarations
+                    && a.count == b.count
+                    && a.on_failure == b.on_failure
+                    && a.pending == b.pending
+            },
             // SAFETY: as above.
             |at| unsafe { zext_close_options_default(at) },
         );
@@ -1194,45 +1327,9 @@ mod tests {
             }
         }
     }
-
-    /// The tokio engine opens no session held back: the door answers `ZEXT_ERR_UNSUPPORTED`,
-    /// every closure dropped once and the config consumed. Turned red by a tokio open that
-    /// declares after its links came up, or one that keeps a closure.
-    #[cfg(feature = "engine-tokio")]
-    #[test]
-    fn the_tokio_engine_refuses_a_session_held_back() {
-        let key = z_loaned_keyexpr_t::borrowed("demo/od".as_ptr(), "demo/od".len());
-        let drops = AtomicUsize::new(0);
-        // SAFETY: every pointer is to a live value of this frame, of the kind its element names.
-        unsafe {
-            let mut closure = counted_closure(&drops);
-            let mut sub: z_owned_subscriber_t = core::mem::zeroed();
-            let mut declarations = [subscriber(
-                ZEXT_DECLARE_SUBSCRIBER,
-                &key,
-                z_closure_sample_move(&mut closure),
-                &mut sub,
-            )];
-            let mut config: z_owned_config_t = core::mem::zeroed();
-            assert_eq!(crate::config::z_config_default(&mut config), Z_OK);
-            let mut session: z_owned_session_t = core::mem::zeroed();
-            assert_eq!(
-                open_with(
-                    &mut session,
-                    crate::config::z_config_move(&mut config),
-                    declarations.as_mut_ptr(),
-                    1,
-                ),
-                crate::result::ZEXT_ERR_UNSUPPORTED
-            );
-            assert_eq!(drops.load(Ordering::SeqCst), 1);
-            assert!(!crate::config::z_internal_config_check(&config));
-            assert!(!z_internal_subscriber_check(&sub));
-        }
-    }
 }
 
-#[cfg(all(test, not(feature = "engine-tokio"), feature = "peer"))]
+#[cfg(all(test, feature = "peer"))]
 mod open_tests {
     use super::tests::{close_with, open_with, publisher, subscriber};
     use super::*;
@@ -1392,6 +1489,131 @@ mod open_tests {
                 Z_OK
             );
             z_session_drop(z_session_move(&mut session));
+        }
+    }
+
+    /// Under `ZEXT_CLOSE_KEEP_OPEN` the first step that fails stops the close: a subscriber of a
+    /// session closed under it, undone first, answers `Z_ERR_SESSION_CLOSED` and is left null,
+    /// the subscriber before it stays declared with its closure held, and the session stays open;
+    /// a second call with the same array passes over the null handle and closes. Turned red by a
+    /// failed step that goes on to the close, or a resume that stops at a null handle.
+    #[test]
+    fn keep_open_stops_at_a_failed_step_and_a_second_call_goes_on() {
+        let key = z_loaned_keyexpr_t::borrowed("demo/od/keep".as_ptr(), "demo/od/keep".len());
+        let (kept_drops, gone_drops) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        // SAFETY: every pointer is to a live value of this frame, of the kind its element names.
+        unsafe {
+            let mut kept_closure = counted_closure(&kept_drops);
+            let mut gone_closure = counted_closure(&gone_drops);
+            let mut kept: z_owned_subscriber_t = core::mem::zeroed();
+            let mut gone: z_owned_subscriber_t = core::mem::zeroed();
+            let mut declarations = [
+                subscriber(
+                    ZEXT_DECLARE_SUBSCRIBER,
+                    &key,
+                    z_closure_sample_move(&mut kept_closure),
+                    &mut kept,
+                ),
+                subscriber(
+                    ZEXT_DECLARE_SUBSCRIBER,
+                    &key,
+                    z_closure_sample_move(&mut gone_closure),
+                    &mut gone,
+                ),
+            ];
+            let mut session: z_owned_session_t = core::mem::zeroed();
+            let mut other: z_owned_session_t = core::mem::zeroed();
+            for (owned, at) in [(&mut session, 0), (&mut other, 1)] {
+                let mut config = listening(c"tcp/127.0.0.1:0");
+                assert_eq!(
+                    open_with(
+                        owned,
+                        z_config_move(&mut config),
+                        declarations.as_mut_ptr().add(at),
+                        1,
+                    ),
+                    Z_OK
+                );
+            }
+            assert_eq!(
+                crate::session::z_close(z_session_loan_mut(&mut other), core::ptr::null()),
+                Z_OK
+            );
+            let ext = zext_close_options_t {
+                declarations: declarations.as_mut_ptr(),
+                count: declarations.len(),
+                on_failure: ZEXT_CLOSE_KEEP_OPEN,
+                ..zext_close_options_t::DEFAULT
+            };
+            assert_eq!(
+                zext_close(z_session_loan_mut(&mut session), core::ptr::null(), &ext),
+                crate::result::Z_ERR_SESSION_CLOSED,
+                "the step on the closed session's subscriber"
+            );
+            assert!(!z_internal_subscriber_check(&gone), "its handle let go");
+            assert!(
+                z_internal_subscriber_check(&kept),
+                "the step before it not made"
+            );
+            assert_eq!(kept_drops.load(Ordering::SeqCst), 0, "its closure held");
+            assert!(
+                !crate::session::z_session_is_closed(crate::session::z_session_loan(&session)),
+                "the session open"
+            );
+            assert_eq!(
+                zext_close(z_session_loan_mut(&mut session), core::ptr::null(), &ext),
+                Z_OK,
+                "the second call goes on"
+            );
+            assert!(!z_internal_subscriber_check(&kept));
+            assert_eq!(kept_drops.load(Ordering::SeqCst), 1, "its closure, once");
+            assert!(crate::session::z_session_is_closed(
+                crate::session::z_session_loan(&session)
+            ));
+            z_session_drop(z_session_move(&mut session));
+            z_session_drop(z_session_move(&mut other));
+        }
+    }
+
+    /// A session that owes its program nothing is closed under `ZEXT_CLOSE_PENDING_REFUSE` as
+    /// `z_close` closes it, with no declaration as with one. Turned red by a reading that finds
+    /// something owed on a session that owes nothing, or a refusal of the close itself.
+    #[test]
+    fn refuse_pending_closes_a_session_that_owes_nothing() {
+        let key = z_loaned_keyexpr_t::borrowed("demo/od/settled".as_ptr(), "demo/od/settled".len());
+        // SAFETY: every pointer is to a live value of this frame, of the kind its element names.
+        unsafe {
+            for count in [0, 1] {
+                let mut publ: z_owned_publisher_t = core::mem::zeroed();
+                let mut declarations = [publisher(&key, &mut publ)];
+                let mut config = listening(c"tcp/127.0.0.1:0");
+                let mut session: z_owned_session_t = core::mem::zeroed();
+                assert_eq!(
+                    open_with(
+                        &mut session,
+                        z_config_move(&mut config),
+                        declarations.as_mut_ptr(),
+                        count,
+                    ),
+                    Z_OK
+                );
+                let ext = zext_close_options_t {
+                    declarations: declarations.as_mut_ptr(),
+                    count,
+                    pending: ZEXT_CLOSE_PENDING_REFUSE,
+                    ..zext_close_options_t::DEFAULT
+                };
+                assert_eq!(
+                    zext_close(z_session_loan_mut(&mut session), core::ptr::null(), &ext),
+                    Z_OK,
+                    "count {count}"
+                );
+                assert!(crate::session::z_session_is_closed(
+                    crate::session::z_session_loan(&session)
+                ));
+                assert!(!z_internal_publisher_check(&publ));
+                z_session_drop(z_session_move(&mut session));
+            }
         }
     }
 

@@ -1,0 +1,3531 @@
+# The size register: the one source of the size work of the C libraries against zenoh-pico.
+# Read, checked and rendered by scripts/lib/size_register_gate.py, whose module doc says what each
+# table is; its view is docs/size/README.md, written by `size_register_gate.py --render`.
+# The cases and the areas are deploy/size_ledger.json's; the ceilings stay there.
+
+# ---- families: a body goes to the first whose pattern finds its name (generic arguments off) ----
+
+[[family]]
+id = "sieve"
+kind = "W"
+areas = ["sessions", "driver", "transport"]
+wz = ["HandshakeSieve"]
+pico = []
+about = "a handshake longer than the link's buffer read through, extensions passed over as zenoh reads them"
+
+[[family]]
+id = "scouting"
+kind = "P"
+areas = ["sessions", "driver", "transport"]
+wz = ["\\bz_scout\\b", "scout::", "look_up::", "Lookup>?::", "scouting_host", "ScoutWindow", "HelloTable", "ScoutMembers", "parse_multicast_locator", "scouting::"]
+pico = ["scout", "_z_hello"]
+about = "scouting and the open's lookup of a node: the windows, the Hello tables, the multicast sockets"
+
+[[family]]
+id = "interfaces"
+kind = "P"
+areas = ["sessions", "driver", "transport"]
+wz = ["interfaces::"]
+pico = ["interface_iterator"]
+about = "the walk of the host's network interfaces"
+
+[[family]]
+id = "matching"
+kind = "P"
+areas = ["sessions", "driver", "transport"]
+wz = ["matching", "unwatch", "filter_verdicts", "publish_verdicts", "write_filter", "declare_filtered", "filter_schema", "filter_facts", "filter_key_loan"]
+pico = ["_z_write_filter", "matching_listener"]
+about = "write filters and matching listeners"
+
+[[family]]
+id = "interest-replay"
+kind = "P"
+areas = ["sessions", "driver", "transport"]
+wz = ["replay::", "Replays", "TransferWalk", "ReplayCursor", "interest", "tell_"]
+pico = ["interest"]
+about = "declarations told to the faces, again to a peer that comes up, and the Interests that ask for them"
+
+[[family]]
+id = "multicast"
+kind = "W"
+areas = ["sessions", "driver", "transport"]
+wz = ["group", "multicast", "Multicast", "GroupStep", "join_group", "leave_group", "GapLost"]
+pico = ["multicast", "_z_join"]
+about = "a group (multicast) session: its join, its members, its step"
+
+[[family]]
+id = "query"
+kind = "P"
+areas = ["sessions", "driver", "transport"]
+wz = ["query", "get_on", "\\bget_", "::get\\b", "reply", "queryable", "querier", "GetRow", "ask_legs", "hold_leg", "owe_leg", "settle_get", "answer", "_gets", "get_call", "selector_params", "lent_request"]
+pico = ["query", "_z_get", "reply", "queryable", "querier", "_z_pending_query"]
+about = "gets, queries, queryables and their replies"
+
+[[family]]
+id = "tasks"
+kind = "P"
+areas = ["sessions", "driver", "transport"]
+wz = ["start_reader", "stop_reader", "start_ticker", "stop_ticker", "InCallback", "Cancellation", "cancel"]
+pico = ["zp_start_read_task", "zp_stop_read_task", "zp_start_lease_task", "zp_stop_lease_task", "_zp_read_task", "_zp_lease_task", "cancellation", "zp_spin_once", "zp_read", "zp_send_keep_alive", "zp_send_join"]
+about = "the reader and the ticker: their starts, stops and the callback hand-off"
+
+[[family]]
+id = "admin"
+kind = "W"
+areas = ["sessions", "driver", "transport"]
+wz = ["json::", "admin"]
+pico = ["admin_space"]
+about = "the admin space and its JSON text"
+
+[[family]]
+id = "liveliness"
+kind = "P"
+areas = ["sessions", "driver", "transport"]
+wz = ["liveliness", "token"]
+pico = ["liveliness", "token"]
+about = "liveliness tokens and their subscribers"
+
+[[family]]
+id = "advanced"
+kind = "W"
+areas = ["sessions", "driver", "transport"]
+wz = ["advanced", "Advanced", "::cache", "Cache", "miss_", "Miss", "heartbeat", "Heartbeat", "history", "History", "ext_listeners"]
+pico = ["advanced", "cache", "miss", "heartbeat"]
+about = "the advanced publisher and subscriber: caches, miss detection, heartbeats"
+
+[[family]]
+id = "inbound"
+kind = "P"
+areas = ["sessions", "driver", "transport"]
+wz = ["dispatch_record", "dispatch_declare", "dispatch_datagram", "dispatch_control", "RemoteDecl", "wireexpr_resolve", "read_control_in_place", "admit_head_in_place", "DirectSink", "on_record", "RecordsLent", "byte_run", "unit_walk", "Deliveries", "pin_and_call"]
+pico = ["_z_handle_", "_z_trigger_", "_z_process", "_z_get_keyexpr_from_wireexpr"]
+about = "a received message dispatched to the plane that reads it"
+
+[[family]]
+id = "declare"
+kind = "PM"
+areas = ["sessions", "driver", "transport"]
+wz = ["declare", "admit_key", "admit_listener", "name_key", "SessionTables", "slot_map", "row_pool", "key_arena", "Declarations", "registry::", "keyexpr", "NamedKey", "lent_of", "::key\\b", "id_map", "number_and_hold", "write_listener", "PinReach", "wire_form", "TakenRow", "key_of_loan", "entity_call_ended", "row_entity_id"]
+pico = ["declare", "_z_register_", "_z_unregister_", "resource", "_z_get_resource", "subscription", "_z_prune_declaration", "_z_subscriber"]
+about = "own declarations, their tables and their keys"
+
+[[family]]
+id = "publish-tx"
+kind = "P"
+areas = ["sessions", "driver", "transport"]
+wz = ["fan_out", "put_on", "TxRoute", "send_as", "hand_lent", "decide_put", "decide_alone", "send_on_links", "call_pinned", "put_leg", "leg_of", "chain_from", "send_place", "tx_ring", "LinkLeg", "publish", "send_push", "write_owed", "tx_slot", "tx_lend", "next_peer", "pin_walk", "chunks::", "batch_link", "batch_door", "session_write", "SendParts", "WaitingOnSet", "behind_waiting_sends", "RoomTable", "look_for_room", "SiteSend", "WaitRoom"]
+pico = ["_z_write", "_z_send_", "_z_transport_tx", "_z_link_send", "_z_publisher", "_z_wbuf", "prepare_wbuf", "finalize_wbuf"]
+about = "a put decided, placed and sent"
+
+[[family]]
+id = "peers"
+kind = "P"
+areas = ["sessions", "driver", "transport"]
+wz = ["place_link_session", "listen_row", "end_links", "dial_besides", "take_dial_answer", "read_node", "link_to_node", "ports_again", "LinkSupervisor", "faces_added", "face_table", "FaceTable", "FaceRow", "peer_pools", "make_row", "engine_of", "remove_face", "judge_second_link", "close_held", "drop_link", "lend_wire", "OnWire", "SiteWire", "FaceSite", "init_in", "listen_again", "has_router_peer", "place_session_with_router", "walk_ended", "take_held", "face_link_at", "next_face_on", "EngineRows", "LinkPlan", "walk_turn", "walk_column", "::walk\\b", "end_pass"]
+pico = ["_z_transport_peer", "accept_task", "_z_open_connect_locator", "_z_new_peer", "_z_add_peers", "_zp_add_peers", "_z_pending_peers", "_z_open_bind_listener", "reopen", "has_router_peer", "_zp_start_transport_tasks"]
+about = "the faces of a session: accept, the second link to a node, the face table and its rows"
+
+[[family]]
+id = "open-close"
+kind = "PM"
+areas = ["sessions", "driver", "transport"]
+wz = ["assemble", "lend_session", "open_links", "CoreGuard", "\\bz_open\\b", "::close\\b", "arena::", "open::", "\\bz_close\\b", "image::", "open_source", "OpenEndpoints", "session_zid", "write_text", "process_pool", "wire_zid"]
+pico = ["^_z_open$", "_z_session_init", "_z_close", "_z_session_clear", "_z_session_close", "_z_open_locators", "^z_open$", "^z_close$", "_z_config", "_z_open_socket", "_z_info", "fetch_zid", "info_session"]
+about = "the session opened and closed, its arena and its plan"
+
+[[family]]
+id = "read-turn"
+kind = "P"
+areas = ["sessions", "driver", "transport"]
+wz = ["session_turn", "::look\\b", "link_wait", "ReadSink", "::serve\\b", "::pump\\b", "row_turn", "face_pass", "carry_look", "end_wait", "::receive\\b", "recv_copied", "wait_for_datagram", "poll_on", "poll_writable", "IdleWait", "pump_", "walk_lent"]
+pico = ["_zp_unicast_read", "_z_socket_wait_readable", "_z_link_recv", "_z_unicast_process_messages", "read_exact", "_z_read\\b"]
+about = "the read: the session's turn, the waits and a link's receive"
+
+[[family]]
+id = "links"
+kind = "PM"
+areas = ["sessions", "driver", "transport"]
+wz = ["StreamFlow", "DatagramFlow", "begin_initiator", "dial::", "::bind\\b", "hand_over", "erased_socket", "LinkBody", "LinkPlace", "PosixUdpSocket", "PosixTcp", "link_region", "link_storage", "udp_link", "stream_link", "ip_stack", "RawAddr", "name_of", "link_of_row", "socket_addr_at", "set_nonblocking"]
+pico = ["_z_open_link", "_z_listen_link", "_z_tcp_", "_z_udp_", "_z_link_", "_z_new_link", "_z_f_link_", "_z_socket"]
+about = "a link: its sockets, its dial, its regions"
+
+[[family]]
+id = "text"
+kind = "P"
+areas = ["sessions", "driver", "transport"]
+wz = ["locator_text", "kept_text", "address_text", "endpoint", "EndpointText", "locator_grammar", "LinkTexts", "EndTexts", "dialled_text"]
+pico = ["_z_endpoint", "_z_locator", "config_from", "config_onto", "config_strlen", "_z_ip_port", "address"]
+about = "locators, endpoints and addresses as text"
+
+[[family]]
+id = "lease"
+kind = "P"
+areas = ["sessions", "driver", "transport"]
+wz = ["due", "lease", "keep_alive", "keepalive", "Timers", "timeout"]
+pico = ["lease", "keep_alive", "_zp_unicast_failed_result", "_z_send_keep_alive"]
+about = "keep-alives, leases and the session's dues"
+
+[[family]]
+id = "platform"
+kind = "P"
+areas = ["sessions", "driver", "transport"]
+wz = ["host_sync", "RawLock", "init_core", "::block\\b", "futex", "sleep", "executor", "runtime_impl", "wz_cdylib_runtime", "platform", "os::", "timestamp", "CoopLocks", "plane_lock", "ClockSource", "DrawsEntropy", "PosixClock"]
+pico = ["_z_executor", "z_sleep", "z_clock", "z_time", "_z_mutex", "_z_condvar", "_z_task", "_z_socket_set", "zp_spin", "z_random", "_z_runtime", "clock_elapsed", "_z_get_time"]
+about = "the host: locks, clocks, the executor"
+
+[[family]]
+id = "transport"
+kind = "P"
+areas = ["sessions", "driver", "transport"]
+wz = ["link_life", "session_actions", "unicast_link", "SessionLinkActions", "session_fsm", "transport", "handshake", "initial_sn", "fragment", "defrag", "reassembl"]
+pico = ["_z_unicast_", "_z_new_transport", "_z_transport", "fragment", "_z_conduit", "_z_sn_", "_z_multicast", "_z_raweth"]
+about = "a link's session: the handshake, the life, fragments"
+
+[[family]]
+id = "payload"
+kind = "P"
+areas = ["sessions", "driver", "transport"]
+wz = ["sample", "encoding", "payload"]
+pico = ["_z_sample", "encoding", "_z_bytes"]
+about = "samples and their encodings"
+
+[[family]]
+id = "residue"
+kind = "P"
+areas = ["sessions", "driver", "transport"]
+wz = ["drop_glue", "drop_in_place", "core::iter", "::drop\\b", "RefCell"]
+pico = []
+about = "what the language adds around a body: drop glue, iterator adapters, cells"
+
+[[family]]
+id = "doors"
+kind = "PM"
+areas = ["doors"]
+wz = [""]
+pico = [""]
+about = "the C ABI doors: the area whole, not yet read by family"
+
+[[family]]
+id = "codec"
+kind = "P"
+areas = ["codec"]
+wz = [""]
+pico = [""]
+about = "the wire codec: the area whole"
+
+[[family]]
+id = "keyexpr"
+kind = "P"
+areas = ["keyexpr"]
+wz = [""]
+pico = [""]
+about = "key expressions: the area whole"
+
+[[family]]
+id = "language"
+kind = "P"
+areas = ["language"]
+wz = [""]
+pico = [""]
+about = "language support: the area whole"
+
+[[family]]
+id = "heap"
+kind = "M"
+areas = ["heap"]
+wz = [""]
+pico = [""]
+about = "dynamic memory: the area whole"
+
+[[family]]
+id = "rest"
+kind = "unread"
+areas = ["sessions", "doors", "transport", "driver", "keyexpr", "codec", "language", "heap"]
+wz = []
+pico = []
+about = "what no family names"
+
+# ---- steps: what takes bytes back, with its design and its state on main ----
+
+[[step]]
+id = "get-G1"
+title = "a get's legs owed whole in the issue's first hold"
+design = "docs/size/steps/get-one-life.md"
+section = "7"
+status = "landed"
+commit = "f476c03ca1"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "size"
+estimate = [3500, 6000]
+measured = ["pico-api-coop-nostd=-185"]
+
+[[step]]
+id = "rem-P1"
+title = "a declaration crosses two layers: the door hands the ask the row keeps"
+design = "docs/design/sessions-remainder.md"
+section = "4f"
+status = "landed"
+commit = "1254e6cc66"
+families = ["declare"]
+cases = ["pico-client-coop-nostd", "pico-api-coop-nostd"]
+owner = "u-lane"
+measured = ["pico-client-coop-nostd=+698", "pico-api-coop-nostd=+714"]
+
+[[step]]
+id = "rem-P2"
+title = "the put's way a fact of its publisher's row, decided where it changes"
+design = "docs/design/sessions-remainder.md"
+section = "4f"
+status = "landed"
+commit = "ca92585465"
+families = ["publish-tx"]
+cases = ["pico-client-coop-nostd"]
+owner = "u-lane"
+measured = ["pico-client-coop-nostd=+6"]
+
+[[step]]
+id = "D1.5c"
+title = "the read of a face by one reader where the build has one thread"
+design = "docs/design/receive-one-reader.md"
+section = "8"
+status = "landed"
+commit = "9758b5408a"
+families = ["read-turn", "inbound"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "d1"
+measured = ["pico-api-coop-nostd=-973", "pico-client-coop-nostd=+140"]
+
+[[step]]
+id = "D7-G1a"
+title = "declarations laid out over the one layout"
+design = "docs/design/d7-one-body-helpers.md"
+status = "landed"
+commit = "42265c66dc"
+families = ["codec"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "d7"
+measured = ["pico-api-coop-nostd=-500", "pico-client-coop-nostd=-448"]
+
+[[step]]
+id = "D7-G1c"
+title = "a declaration laid out where it is composed"
+design = "docs/design/d7-one-body-helpers.md"
+status = "landed"
+commit = "37cdc37bfc"
+families = ["codec"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "d7"
+measured = ["pico-api-coop-nostd=-176", "pico-client-coop-nostd=-96"]
+
+[[step]]
+id = "D7-G1b"
+title = "each declaration laid out from the codec's parts"
+design = "docs/design/d7-one-body-helpers.md"
+status = "landed"
+commit = "c88bec1f0c"
+families = ["codec"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "d7"
+measured = ["pico-api-coop-nostd=-1100", "pico-client-coop-nostd=-880"]
+
+[[step]]
+id = "D7-R1"
+title = "a read's entries kept in its record in place"
+design = "docs/design/d7-one-body-helpers.md"
+status = "landed"
+commit = "fa6074742a"
+families = ["codec"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "d7"
+measured = ["pico-api-coop-nostd=-1504", "pico-client-coop-nostd=-112"]
+
+[[step]]
+id = "get-G1b"
+title = "a get's seven columns one record of each leg's outcome"
+design = "docs/size/steps/get-one-life.md"
+section = "7"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "size"
+estimate = [400, 900]
+after = ["get-G1"]
+
+[[step]]
+id = "get-G2"
+title = "settle_leg the one write of a leg's column"
+design = "docs/size/steps/get-one-life.md"
+section = "7"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "size"
+estimate = [150, 350]
+after = ["get-G1b"]
+
+[[step]]
+id = "get-G3"
+title = "the one end walk: expiry, hand-out and retirement"
+design = "docs/size/steps/get-one-life.md"
+section = "7"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "size"
+estimate = [200, 600]
+after = ["get-G2"]
+
+[[step]]
+id = "rem-P3"
+title = "the send place the link's ring: one record of the open batch"
+design = "docs/design/sessions-remainder.md"
+section = "4"
+status = "not-started"
+families = ["publish-tx", "links"]
+cases = ["*"]
+owner = "u-lane"
+estimate = [2000, 3000]
+after = ["ltx-S5"]
+
+[[step]]
+id = "rem-P4"
+title = "one table of declared keys with an id column and one resolve body"
+design = "docs/design/sessions-remainder.md"
+section = "4b"
+status = "not-started"
+families = ["declare"]
+cases = ["*"]
+owner = "sessionsback"
+estimate = [200, 800]
+
+[[step]]
+id = "rem-P5"
+title = "the open a plan of the build, the close a Close per face, one endpoint form"
+design = "docs/design/sessions-remainder.md"
+section = "4e"
+status = "not-started"
+families = ["open-close", "text"]
+cases = ["*"]
+owner = "sessionsback"
+estimate = [3000, 4500]
+
+[[step]]
+id = "rem-P1b"
+title = "a declaration's row built in its slot, not moved into it"
+design = "docs/design/sessions-remainder.md"
+section = "5"
+status = "withdrawn"
+families = ["declare"]
+cases = ["pico-client-coop-nostd"]
+owner = "sessionsback"
+estimate = [100, 250]
+after = ["rem-P5"]
+
+[[step]]
+id = "rem-P1r"
+title = "an unbuilt kind refused once, by type, and the row's callback made in one match"
+design = "docs/design/sessions-remainder.md"
+section = "5"
+status = "branch"
+branch = "sessionsback-p8-1210"
+families = ["declare"]
+cases = ["pico-client-coop-nostd", "pico-api-coop-nostd"]
+owner = "sessionsback"
+estimate = [150, 300]
+measured = ["pico-client-coop-nostd=-118", "pico-api-coop-nostd=-1377"]
+
+[[step]]
+id = "rem-fold"
+title = "a refused ask handed back whole into its order, one value let go after the lock"
+design = "docs/design/sessions-remainder.md"
+section = "5"
+status = "branch"
+branch = "sessionsback-fold-1210"
+families = ["declare"]
+cases = ["pico-client-coop-nostd", "pico-api-coop-nostd"]
+owner = "sessionsback"
+estimate = [40, 80]
+measured = ["pico-client-coop-nostd=-110", "pico-api-coop-nostd=-311"]
+
+[[step]]
+id = "rem-U1"
+title = "a listener's row read once as it is undeclared"
+design = "docs/design/sessions-remainder.md"
+section = "5"
+status = "branch"
+branch = "sessionsback-u1-1210"
+families = ["declare"]
+cases = ["pico-client-coop-nostd", "pico-api-coop-nostd"]
+owner = "sessionsback"
+estimate = [150, 300]
+measured = ["pico-client-coop-nostd=-359", "pico-api-coop-nostd=+38"]
+
+[[step]]
+id = "cfg-L1"
+title = "one session config the runtime holds, each link borrowing it"
+design = "docs/size/steps/one-session-config.md"
+section = "2"
+status = "not-started"
+families = ["open-close", "peers"]
+cases = ["*"]
+owner = "sessionsback"
+estimate = [250, 450]
+after = ["rem-U1"]
+
+[[step]]
+id = "rem-P6"
+title = "the tell and the replay one walk over the face rows"
+design = "docs/design/sessions-remainder.md"
+section = "4b"
+status = "not-started"
+families = ["interest-replay", "declare"]
+cases = ["*"]
+owner = "u-lane"
+estimate = [800, 1200]
+
+[[step]]
+id = "rem-P7"
+title = "one read turn: the session's own work due rows of the tasks job"
+design = "docs/design/sessions-remainder.md"
+section = "4b"
+status = "not-started"
+families = ["read-turn", "tasks"]
+cases = ["*"]
+owner = "sessionsback"
+estimate = [1500, 2500]
+
+[[step]]
+id = "close-D1"
+title = "a table of one face closes its link by the link's own end"
+design = "docs/size/steps/close-drain.md"
+section = "3"
+status = "branch"
+branch = "sessionsback-clean-1210"
+families = ["peers", "open-close"]
+cases = ["pico-client-coop-nostd"]
+owner = "sessionsback"
+estimate = [250, 450]
+measured = ["pico-client-coop-nostd=-909"]
+
+[[step]]
+id = "site-W1"
+title = "the take of a face site's waker in one body, its look inline"
+design = "docs/size/steps/face-site-lends.md"
+section = "2"
+status = "branch"
+branch = "sessionsback-faces-1210"
+families = ["links"]
+cases = ["pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop", "pico-api-coop-nostd"]
+owner = "sessionsback"
+estimate = [150, 350]
+measured = ["pico-client-coop-nostd=-286", "pico-client-coop-nostd-on-use=-258", "pico-peer-coop=-245", "pico-api-coop-nostd=-118"]
+
+[[step]]
+id = "rem-P8"
+title = "the table core's growth and walks one body per job, generic over no row type"
+design = "docs/design/sessions-remainder.md"
+section = "5"
+status = "not-started"
+families = ["peers", "residue", "rest"]
+cases = ["*"]
+owner = "sessionsback"
+estimate = [300, 800]
+
+[[step]]
+id = "codec-C5"
+title = "declarations on their arm entries over the one layout"
+design = "docs/size/steps/codec-parity.md"
+section = "5"
+status = "not-started"
+families = ["codec"]
+cases = ["pico-api-coop-nostd"]
+owner = "codec"
+estimate = [700, 1500]
+
+[[step]]
+id = "codec-C6"
+title = "the Response's and the Request's entries kept by the one read"
+design = "docs/size/steps/codec-parity.md"
+section = "5"
+status = "not-started"
+families = ["codec"]
+cases = ["pico-api-coop-nostd"]
+owner = "codec"
+estimate = [2500, 3400]
+
+[[step]]
+id = "codec-C8"
+title = "the network message a peek-byte variant of the record's bodies"
+design = "docs/size/steps/codec-parity.md"
+section = "5"
+status = "not-started"
+families = ["codec"]
+cases = ["pico-api-coop-nostd"]
+owner = "codec"
+estimate = [0, 700]
+
+[[step]]
+id = "codec-C9"
+title = "the admission rule as data"
+design = "docs/size/steps/codec-parity.md"
+section = "5"
+status = "not-started"
+families = ["codec"]
+cases = ["pico-api-coop-nostd"]
+owner = "codec"
+estimate = [1500, 2500]
+
+[[step]]
+id = "codec-C10"
+title = "cold printed bodies through the runtime's out-of-line forms"
+design = "docs/size/steps/codec-parity.md"
+section = "5"
+status = "not-started"
+families = ["codec"]
+cases = ["pico-api-coop-nostd"]
+owner = "codec"
+estimate = [2000, 4000]
+
+[[step]]
+id = "codec-C11"
+title = "the control and scouting messages as tables"
+design = "docs/size/steps/codec-parity.md"
+section = "5"
+status = "not-started"
+families = ["codec"]
+cases = ["pico-api-coop-nostd"]
+owner = "codec"
+estimate = [2300, 5000]
+
+[[step]]
+id = "codec-C12"
+title = "one chain walk per entry type"
+design = "docs/size/steps/codec-parity.md"
+section = "5"
+status = "not-started"
+families = ["codec"]
+cases = ["pico-api-coop-nostd"]
+owner = "codec"
+estimate = [400, 700]
+
+[[step]]
+id = "B1a"
+title = "one body for each piece of the read turn and the open made in two or more"
+design = "docs/size/steps/b1-read-turn.md"
+section = "4"
+status = "branch"
+branch = "sizestruct-a1"
+families = ["read-turn", "open-close", "peers"]
+cases = ["pico-peer-coop", "pico-api-coop-nostd", "pico-client-coop-nostd", "pico-client-coop-nostd-on-use"]
+owner = "size"
+measured = ["pico-peer-coop=-332", "pico-api-coop-nostd=-647", "pico-client-coop-nostd=+323", "pico-client-coop-nostd-on-use=+349"]
+
+[[step]]
+id = "B1b"
+title = "the window's loop shared by its two hosts through a helper"
+design = "docs/size/steps/b1-read-turn.md"
+section = "7"
+status = "withdrawn"
+families = ["scouting"]
+cases = ["pico-peer-coop", "pico-api-coop-nostd"]
+owner = "size"
+measured = ["pico-peer-coop=+296", "pico-api-coop-nostd=+303"]
+
+[[step]]
+id = "B1b2"
+title = "the lookup one call of the stepped scout z_scout uses"
+design = "docs/size/steps/b1-read-turn.md"
+section = "8"
+status = "branch"
+branch = "sizestruct-b1b2-code"
+families = ["scouting", "interfaces"]
+cases = ["pico-peer-coop", "pico-api-coop-nostd"]
+owner = "size"
+
+[[step]]
+id = "B1c"
+title = "the accept a turn of its own over the ports' rows"
+design = "docs/size/steps/b1-read-turn.md"
+section = "9"
+status = "withdrawn"
+families = ["peers"]
+cases = ["pico-peer-coop"]
+owner = "size"
+
+[[step]]
+id = "B1d"
+title = "the dues one walk of one table of deadlines"
+design = "docs/size/steps/b1-read-turn.md"
+section = "9"
+status = "withdrawn"
+families = ["lease"]
+cases = ["pico-peer-coop"]
+owner = "size"
+
+[[step]]
+id = "census-A1p"
+title = "each port kept at its row of one table"
+design = "docs/size/readings/work-census-sessions-driver.md"
+section = "2"
+status = "branch"
+branch = "sizestruct-b1a-base"
+families = ["peers"]
+cases = ["pico-peer-coop", "pico-api-coop-nostd"]
+owner = "size"
+measured = ["pico-peer-coop=-192", "pico-api-coop-nostd=-41"]
+
+[[step]]
+id = "S1-1"
+title = "one read of a face for its life"
+design = "docs/size/steps/s1-link-life-owner.md"
+section = "3"
+status = "withdrawn"
+families = ["read-turn", "links"]
+cases = ["*"]
+owner = "size"
+
+[[step]]
+id = "S1-2"
+title = "one trait between the life and its I/O"
+design = "docs/size/steps/s1-link-life-owner.md"
+section = "3"
+status = "withdrawn"
+families = ["read-turn", "links"]
+cases = ["*"]
+owner = "size"
+
+[[step]]
+id = "S1-3"
+title = "a link's end in one body"
+design = "docs/size/steps/s1-link-life-owner.md"
+section = "3"
+status = "withdrawn"
+families = ["read-turn", "links"]
+cases = ["*"]
+owner = "size"
+
+[[step]]
+id = "S1-4"
+title = "one bound of the dues: the engine's bounds over the core's due words the core's alone"
+design = "docs/size/steps/s1-link-life-owner.md"
+section = "3"
+status = "not-started"
+families = ["lease"]
+cases = ["*"]
+owner = "size"
+
+[[step]]
+id = "S2-0"
+title = "the told bits and write_owed for the send lock's build"
+design = "docs/size/steps/s2-s3-declare-and-put.md"
+section = "3.3"
+status = "branch"
+branch = "nrt-s2"
+families = ["declare", "interest-replay"]
+cases = ["*"]
+owner = "nr-tests"
+
+[[step]]
+id = "S2-1"
+title = "every declaration told through the one writer"
+design = "docs/size/steps/s2-s3-declare-and-put.md"
+section = "3.3"
+status = "not-started"
+families = ["declare"]
+cases = ["*"]
+owner = "size"
+after = ["S2-0"]
+
+[[step]]
+id = "S2-2"
+title = "a link's coming up is the writer from an empty told"
+design = "docs/size/steps/s2-s3-declare-and-put.md"
+section = "3.3"
+status = "not-started"
+families = ["interest-replay"]
+cases = ["*"]
+owner = "size"
+after = ["S2-1"]
+
+[[step]]
+id = "S2-3"
+title = "the declaration's step in the core, one body"
+design = "docs/size/steps/s2-s3-declare-and-put.md"
+section = "3.3"
+status = "not-started"
+families = ["declare"]
+cases = ["*"]
+owner = "size"
+after = ["S2-1"]
+
+[[step]]
+id = "S3-1"
+title = "one walk of the links for a put"
+design = "docs/size/steps/s2-s3-declare-and-put.md"
+section = "4.2"
+status = "folded"
+into = ["S3-1a", "S3-1b", "S3-1c"]
+families = ["publish-tx"]
+cases = ["*"]
+owner = "size"
+
+[[step]]
+id = "S3-2"
+title = "one keeper of a frame's room per link"
+design = "docs/size/steps/s2-s3-declare-and-put.md"
+section = "4.2"
+status = "not-started"
+families = ["publish-tx", "links"]
+cases = ["*"]
+owner = "size"
+
+[[step]]
+id = "S3-1a"
+title = "the leg borrows the publication; leg_of names the key alone"
+design = "docs/size/steps/s3-1-one-put-record.md"
+section = "3"
+status = "not-started"
+families = ["publish-tx"]
+cases = ["*"]
+owner = "size"
+
+[[step]]
+id = "S3-1b"
+title = "the decision is the record"
+design = "docs/size/steps/s3-1-one-put-record.md"
+section = "3"
+status = "not-started"
+families = ["publish-tx"]
+cases = ["*"]
+owner = "size"
+after = ["S3-1a"]
+
+[[step]]
+id = "S3-1c"
+title = "the core's entry for a put read the same way"
+design = "docs/size/steps/s3-1-one-put-record.md"
+section = "3"
+status = "not-started"
+families = ["publish-tx", "transport"]
+cases = ["*"]
+owner = "size"
+after = ["S3-1b"]
+
+[[step]]
+id = "edge-DR1"
+title = "the get family"
+design = "docs/design/edge-parity-2.md"
+section = "5"
+status = "not-started"
+families = ["doors"]
+cases = ["pico-api-coop-nostd"]
+owner = "edge"
+estimate = [2650, 3000]
+
+[[step]]
+id = "edge-DR2"
+title = "the reply and the held query"
+design = "docs/design/edge-parity-2.md"
+section = "5"
+status = "not-started"
+families = ["doors"]
+cases = ["pico-api-coop-nostd"]
+owner = "edge"
+estimate = [3700, 4200]
+
+[[step]]
+id = "edge-DR3"
+title = "the filtered entities"
+design = "docs/design/edge-parity-2.md"
+section = "5"
+status = "not-started"
+families = ["doors"]
+cases = ["*"]
+owner = "edge"
+estimate = [1050, 1400]
+
+[[step]]
+id = "edge-DR4"
+title = "the write family"
+design = "docs/design/edge-parity-2.md"
+section = "5"
+status = "not-started"
+families = ["doors"]
+cases = ["*"]
+owner = "edge"
+estimate = [730, 1020]
+
+[[step]]
+id = "edge-DK1"
+title = "the key expressions"
+design = "docs/design/edge-parity-2.md"
+section = "5"
+status = "not-started"
+families = ["doors"]
+cases = ["*"]
+owner = "edge"
+estimate = [1300, 1780]
+
+[[step]]
+id = "edge-DS1"
+title = "the kept sample"
+design = "docs/design/edge-parity-2.md"
+section = "5"
+status = "not-started"
+families = ["doors"]
+cases = ["pico-client-coop-nostd", "pico-client-coop-nostd-on-use"]
+owner = "edge"
+estimate = [700, 840]
+
+[[step]]
+id = "edge-SW1"
+title = "the hello doors as rows"
+design = "docs/design/edge-parity-2.md"
+section = "5"
+status = "not-started"
+families = ["scouting"]
+cases = ["pico-api-coop-nostd", "pico-peer-coop"]
+owner = "edge"
+estimate = [100, 300]
+
+[[step]]
+id = "edge-SW2"
+title = "the scout door and the lookup over one delivery"
+design = "docs/design/edge-parity-2.md"
+section = "5"
+status = "not-started"
+families = ["scouting", "interfaces"]
+cases = ["pico-api-coop-nostd", "pico-peer-coop"]
+owner = "edge"
+estimate = [2500, 2800]
+
+[[step]]
+id = "edge-LK1"
+title = "the open from its plan"
+design = "docs/design/edge-parity-2.md"
+section = "5"
+status = "not-started"
+families = ["links", "open-close"]
+cases = ["*"]
+owner = "edge"
+estimate = [1950, 2150]
+
+[[step]]
+id = "edge-LK3"
+title = "the stream carriage's read"
+design = "docs/size/steps/stream-read.md"
+section = "4"
+status = "not-started"
+families = ["links", "read-turn"]
+cases = ["*"]
+owner = "sessionsback"
+estimate = [50, 80]
+
+[[step]]
+id = "edge-LK3a"
+title = "the handshake read through as one cold body out of the receive"
+design = "docs/size/steps/stream-read.md"
+section = "3"
+status = "withdrawn"
+families = ["links", "read-turn"]
+cases = ["*"]
+owner = "sessionsback"
+measured = ["pico-client-coop-nostd=+175", "pico-client-coop-nostd-on-use=+178", "pico-peer-coop=+365"]
+
+[[step]]
+id = "edge-AV2"
+title = "a miss listener a row of the place"
+design = "docs/design/edge-parity-2.md"
+section = "5"
+status = "not-started"
+families = ["advanced"]
+cases = ["pico-api-coop-nostd"]
+owner = "edge"
+estimate = [1100, 1600]
+
+[[step]]
+id = "edge-AV3"
+title = "one admission over the source row"
+design = "docs/design/edge-parity-2.md"
+section = "5"
+status = "not-started"
+families = ["advanced"]
+cases = ["pico-api-coop-nostd"]
+owner = "edge"
+estimate = [1280, 1660]
+
+[[step]]
+id = "edge-LK2"
+title = "the send"
+design = "docs/design/edge-parity-2.md"
+section = "5"
+status = "folded"
+into = ["ltx-S5"]
+families = ["links", "publish-tx"]
+cases = ["*"]
+owner = "edge"
+
+[[step]]
+id = "ltx-S5"
+title = "the session's contract named for the ring, the slot lend deleted"
+design = "docs/design/link-tx-ring.md"
+section = "4"
+status = "not-started"
+families = ["publish-tx", "links"]
+cases = ["*"]
+owner = "ltx"
+
+[[step]]
+id = "drv-F1"
+title = "a socket read as its one type where the place names one"
+design = "docs/size/steps/fixed-socket-calls.md"
+section = "2"
+status = "branch"
+branch = "sessionsback-1210"
+families = ["links"]
+cases = ["pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop"]
+owner = "sessionsback"
+estimate = [600, 1500]
+
+[[step]]
+id = "drv-F2"
+title = "a panic's report written as its parts, with no buffer"
+design = "docs/size/steps/panic-report-parts.md"
+section = "6"
+status = "withdrawn"
+families = ["platform"]
+cases = ["pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop"]
+owner = "sessionsback"
+measured = ["pico-client-coop-nostd=+184", "pico-client-coop-nostd-on-use=+184", "pico-peer-coop=+184"]
+
+[[step]]
+id = "e2d-T2-3"
+title = "a placed link's parts hold its session half, end and handle as fields"
+design = "docs/design/e2d-face-site-steps.md"
+section = "3"
+status = "not-started"
+families = ["peers"]
+cases = ["*"]
+owner = "e2"
+estimate = [50, 200]
+
+[[step]]
+id = "e2d-T2-4"
+title = "what the supervisor keeps the transport state's"
+design = "docs/design/e2d-face-site-steps.md"
+section = "3"
+status = "not-started"
+families = ["peers"]
+cases = ["*"]
+owner = "e2"
+estimate = [0, 300]
+
+[[step]]
+id = "e2d-T2-5"
+title = "a face's send place a column of the row where it is no lock of its own"
+design = "docs/design/e2d-face-site-steps.md"
+section = "3"
+status = "not-started"
+families = ["peers", "publish-tx"]
+cases = ["*"]
+owner = "e2"
+
+[[step]]
+id = "pp-F2"
+title = "the held operations as one hold and the operation in its caller"
+design = "docs/size/steps/peer-proportion.md"
+section = "5"
+status = "not-started"
+families = ["peers", "publish-tx"]
+cases = ["pico-peer-coop"]
+owner = "size"
+
+[[step]]
+id = "pp-F5"
+title = "the read of many faces"
+design = "docs/size/steps/peer-proportion.md"
+section = "5"
+status = "not-started"
+families = ["read-turn"]
+cases = ["pico-peer-coop"]
+owner = "size"
+estimate = [0, 3000]
+
+[[step]]
+id = "irb-R1"
+title = "one unit for the driver's waits, the one conversion at the call that waits"
+design = "docs/size/readings/inlined-runtime-bytes.md"
+section = "4"
+status = "not-started"
+families = ["tasks", "read-turn", "platform"]
+cases = ["*"]
+owner = "size"
+estimate = [0, 1682]
+
+[[step]]
+id = "irb-R2"
+title = "a refusal crosses a layer as the code the door answers"
+design = "docs/size/readings/inlined-runtime-bytes.md"
+section = "4"
+status = "not-started"
+families = ["open-close", "declare", "residue"]
+cases = ["*"]
+owner = "size"
+estimate = [0, 3815]
+
+[[step]]
+id = "D1-left"
+title = "the receive: one reader a session, one dispatch: the steps its design's state still leaves"
+design = "docs/design/receive-one-reader.md"
+section = "8"
+status = "not-started"
+families = ["read-turn", "inbound", "transport"]
+cases = ["*"]
+owner = "d1"
+
+[[step]]
+id = "D2-left"
+title = "multicast the session's one transport: the steps its design's state still leaves"
+design = "docs/design/d2-multicast-one-transport.md"
+section = "8"
+status = "not-started"
+families = ["multicast"]
+cases = ["*"]
+owner = "d2"
+
+[[step]]
+id = "D3-left"
+title = "the engine, port and door layers folded into one call path: the steps its design's state still leaves"
+design = "docs/design/d3-one-call-path.md"
+section = "11.3"
+status = "not-started"
+families = ["doors", "query", "declare", "liveliness", "payload", "admin"]
+cases = ["*"]
+owner = "d3"
+
+[[step]]
+id = "D4-left"
+title = "declarations once, replayed on an Interest: the steps its design's state still leaves"
+design = "docs/design/d4-declarations-once.md"
+section = "7"
+status = "not-started"
+families = ["declare", "interest-replay", "matching"]
+cases = ["*"]
+owner = "d4"
+
+[[step]]
+id = "D5-left"
+title = "the open a layout the build writes: the steps its design's state still leaves"
+design = "docs/design/d5-build-time-open.md"
+section = "5"
+status = "not-started"
+families = ["open-close", "heap"]
+cases = ["*"]
+owner = "d5"
+
+[[step]]
+id = "D6-left"
+title = "one raw lock and one session monitor: the steps its design's state still leaves"
+design = "docs/design/d6-one-lock.md"
+section = "8"
+status = "not-started"
+families = ["platform", "tasks"]
+cases = ["*"]
+owner = "d6"
+
+[[step]]
+id = "D8-left"
+title = "the language's residue: bounds, cells, drops, panics: the steps its design's state still leaves"
+design = "docs/design/d8-rust-residue.md"
+section = "4"
+status = "not-started"
+families = ["residue", "rest"]
+cases = ["*"]
+owner = "d8"
+
+[[step]]
+id = "D9-left"
+title = "the entities one relation, the kind a column: the steps its design's state still leaves"
+design = "docs/design/d9-entity-relation.md"
+section = "9.2"
+status = "not-started"
+families = ["declare", "query", "matching"]
+cases = ["*"]
+owner = "d9"
+
+[[step]]
+id = "D7-G2"
+title = "Init and Open laid out over the one layout"
+design = "docs/design/d7-one-body-helpers.md"
+status = "withdrawn"
+families = ["codec"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "d7"
+
+[[step]]
+id = "D7-G3"
+title = "the interest and the response final laid out from their parts"
+design = "docs/design/d7-one-body-helpers.md"
+status = "not-started"
+families = ["codec"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "d7"
+
+[[step]]
+id = "D7-R2"
+title = "consumers read the entry the hook kept"
+design = "docs/design/d7-one-body-helpers.md"
+status = "not-started"
+families = ["codec", "inbound"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "d7"
+
+[[step]]
+id = "heap-J1"
+title = "RAM held, heap read and not held (the ruler: no library byte)"
+design = "docs/size/steps/mcu-heap-over-pico.md"
+section = "4"
+status = "landed"
+commit = "ef2ebdbc9a"
+families = []
+cases = ["*"]
+owner = "mcuheap"
+measured = ["pico-api-coop-nostd=+0", "pico-client-coop-nostd=+0", "pico-client-coop-nostd-on-use=+0", "pico-peer-coop=+0"]
+
+[[step]]
+id = "heap-J2"
+title = "one image row: its worst cell's heap plus its static RAM (the ruler)"
+design = "docs/size/steps/mcu-heap-over-pico.md"
+section = "4"
+status = "landed"
+commit = "ef2ebdbc9a"
+families = []
+cases = ["*"]
+owner = "mcuheap"
+measured = ["pico-api-coop-nostd=+0", "pico-client-coop-nostd=+0", "pico-client-coop-nostd-on-use=+0", "pico-peer-coop=+0"]
+
+[[step]]
+id = "heap-J3"
+title = "the hold workload: both libraries under the same promise (the ruler)"
+design = "docs/size/steps/mcu-heap-over-pico.md"
+section = "4"
+status = "landed"
+commit = "47dc99720f"
+families = []
+cases = ["*"]
+owner = "mcuheap"
+measured = ["pico-api-coop-nostd=+0", "pico-client-coop-nostd=+0", "pico-client-coop-nostd-on-use=+0", "pico-peer-coop=+0"]
+
+[[step]]
+id = "heap-H4"
+title = "the lookup's place (RAM)"
+design = "docs/size/steps/mcu-heap-over-pico.md"
+section = "4"
+status = "branch"
+branch = "mcuram-1210"
+families = []
+cases = ["*"]
+owner = "mcuram"
+
+[[step]]
+id = "heap-H5"
+title = "the chain pool by its claimants (RAM)"
+design = "docs/size/steps/mcu-heap-over-pico.md"
+section = "4"
+status = "branch"
+branch = "mcuram-1210"
+families = []
+cases = ["*"]
+owner = "mcuram"
+
+[[step]]
+id = "heap-T1"
+title = "a link's transmit slot apart from its receive buffer, a datagram's at its MTU (RAM)"
+design = "docs/size/steps/mcu-heap-over-pico.md"
+section = "4"
+status = "branch"
+branch = "mcuram-t1-1210"
+families = []
+cases = ["*"]
+owner = "mcuram"
+after = ["heap-P1"]
+
+[[step]]
+id = "heap-T2"
+title = "the image's rest row by row, each row derived (RAM)"
+design = "docs/size/steps/mcu-heap-over-pico.md"
+section = "4"
+status = "not-started"
+families = []
+cases = ["*"]
+owner = "mcuram"
+after = ["heap-H5"]
+
+[[step]]
+id = "heap-T3"
+title = "no 64-bit atomic on the image's path (static RAM)"
+design = "docs/size/steps/mcu-heap-over-pico.md"
+section = "4"
+status = "folded"
+into = ["D6-left"]
+families = []
+cases = ["*"]
+owner = "d6"
+
+[[step]]
+id = "heap-T4"
+title = "the open's four small blocks in the image (RAM)"
+design = "docs/size/steps/mcu-heap-over-pico.md"
+section = "4"
+status = "folded"
+into = ["D5-left"]
+families = []
+cases = ["*"]
+owner = "d5"
+
+[[step]]
+id = "heap-P1"
+title = "the region and the image in static storage laid out by the build (RAM)"
+design = "docs/size/steps/mcu-heap-over-pico.md"
+section = "4"
+status = "branch"
+branch = "mcuram-1210"
+families = []
+cases = ["*"]
+owner = "mcuram"
+after = ["heap-J1"]
+
+[[step]]
+id = "img-S1"
+title = "the receive and delivery in zenoh-pico's shape"
+design = "docs/size/readings/whole-image-2026-12-02.md"
+section = "6"
+status = "folded"
+into = ["D1-left", "D1.5c"]
+families = ["read-turn", "inbound"]
+cases = ["*"]
+owner = "size"
+
+[[step]]
+id = "img-S2"
+title = "multicast the session's one transport"
+design = "docs/size/readings/whole-image-2026-12-02.md"
+section = "6"
+status = "folded"
+into = ["D2-left"]
+families = ["multicast"]
+cases = ["*"]
+owner = "size"
+
+[[step]]
+id = "img-S3"
+title = "the engine, port and door layers folded"
+design = "docs/size/readings/whole-image-2026-12-02.md"
+section = "6"
+status = "folded"
+into = ["D3-left"]
+families = ["doors"]
+cases = ["*"]
+owner = "size"
+
+[[step]]
+id = "img-S4"
+title = "declarations broadcast once, replayed on an Interest"
+design = "docs/size/readings/whole-image-2026-12-02.md"
+section = "6"
+status = "folded"
+into = ["D4-left", "rem-P6"]
+families = ["declare", "interest-replay"]
+cases = ["*"]
+owner = "size"
+
+[[step]]
+id = "img-S5"
+title = "the open-time assembly a layout of the build"
+design = "docs/size/readings/whole-image-2026-12-02.md"
+section = "6"
+status = "folded"
+into = ["D5-left", "rem-P5"]
+families = ["open-close", "heap"]
+cases = ["*"]
+owner = "size"
+
+[[step]]
+id = "img-S6"
+title = "one session lock, out of line"
+design = "docs/size/readings/whole-image-2026-12-02.md"
+section = "6"
+status = "folded"
+into = ["D6-left"]
+families = ["platform"]
+cases = ["*"]
+owner = "size"
+
+[[step]]
+id = "img-S7"
+title = "the collections' core not generic"
+design = "docs/size/readings/whole-image-2026-12-02.md"
+section = "6"
+status = "folded"
+into = ["rem-P8"]
+families = ["residue", "rest"]
+cases = ["*"]
+owner = "size"
+
+[[step]]
+id = "img-S8"
+title = "one codec write path"
+design = "docs/size/readings/whole-image-2026-12-02.md"
+section = "6"
+status = "folded"
+into = ["codec-C5", "codec-C11", "D7-G3", "D7-G1a", "D7-G1b", "D7-G1c"]
+families = ["codec"]
+cases = ["*"]
+owner = "size"
+
+[[step]]
+id = "img-S9"
+title = "advanced on the L3 primitives"
+design = "docs/size/readings/whole-image-2026-12-02.md"
+section = "6"
+status = "folded"
+into = ["edge-AV2", "edge-AV3"]
+families = ["advanced"]
+cases = ["*"]
+owner = "size"
+
+[[step]]
+id = "img-S10"
+title = "the leaves: links, text, scout"
+design = "docs/size/readings/whole-image-2026-12-02.md"
+section = "6"
+status = "folded"
+into = ["edge-LK1", "edge-LK3", "edge-SW2", "B1b2"]
+families = ["links", "scouting", "text"]
+cases = ["*"]
+owner = "size"
+
+[[step]]
+id = "img-S11"
+title = "fewer moves, drops and error conversions"
+design = "docs/size/readings/whole-image-2026-12-02.md"
+section = "6"
+status = "folded"
+into = ["D8-left"]
+families = ["residue"]
+cases = ["*"]
+owner = "size"
+
+[[step]]
+id = "img-S12"
+title = "build policy: opt-level \"s\" on cold crates, both sides measured at it"
+design = "docs/size/readings/whole-image-2026-12-02.md"
+section = "6"
+status = "not-started"
+families = []
+cases = ["*"]
+owner = "mcuram"
+
+[[step]]
+id = "AX-1"
+title = "the session's turn bodies carry every plane's arm"
+design = "docs/size/readings/api-twin-over-peer.md"
+section = "4.1"
+status = "folded"
+into = ["rem-P7"]
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd"]
+owner = "size"
+
+[[step]]
+id = "AX-2a"
+title = "the reader's debts one log, written by one writer"
+design = "docs/size/readings/api-twin-over-peer.md"
+section = "4.2"
+status = "not-started"
+families = ["query", "inbound"]
+cases = ["pico-api-coop-nostd"]
+owner = "size"
+
+[[step]]
+id = "AX-2b"
+title = "one form a message: the codec's view the only reader, the layout the only writer"
+design = "docs/size/readings/api-twin-over-peer.md"
+section = "4.2"
+status = "not-started"
+families = ["query", "codec"]
+cases = ["pico-api-coop-nostd"]
+owner = "size"
+
+[[step]]
+id = "AX-3"
+title = "the multicast plane, read and owned"
+design = "docs/size/readings/api-twin-over-peer.md"
+section = "4.3"
+status = "folded"
+into = ["D2-left"]
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "size"
+
+[[step]]
+id = "AX-4"
+title = "one write path for every form of a put"
+design = "docs/size/readings/api-twin-over-peer.md"
+section = "4.4"
+status = "folded"
+into = ["S3-1a", "rem-P3"]
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd"]
+owner = "size"
+
+[[step]]
+id = "sieve-W"
+title = "the sieve a capability of its own, off in the zenoh-pico preset"
+design = "docs/size/steps/handshake-sieve.md"
+section = "2"
+status = "not-started"
+families = ["sieve"]
+cases = ["*"]
+owner = "mcuram"
+
+# ---- documents: every file under docs/size ----
+
+[[document]]
+path = "docs/size/readings/api-twin-over-peer.md"
+about = "The API twin over the peer: what its planes add, and the excess each adds"
+
+[[document]]
+path = "docs/size/readings/cases-audit-2026-11-25.md"
+about = "every size case of 2026-11-25 and the query plane as the largest feature cause"
+
+[[document]]
+path = "docs/size/readings/closure-2026-11-30.md"
+about = "the bottom-up closure of the bar: per job the bar is parity"
+
+[[document]]
+path = "docs/size/readings/closure.md"
+about = "Closure table: every losing or ratcheted cell, the design that owns it, and where it ends"
+
+[[document]]
+path = "docs/size/readings/floor-contracts-2026-11-25.md"
+about = "the floor of the preset's size by contract, as a design lane read it"
+
+[[document]]
+path = "docs/size/readings/host-size-debt.md"
+about = "The pico host libraries against zenoh-pico: where the bytes are"
+
+[[document]]
+path = "docs/size/readings/inlined-runtime-bytes.md"
+about = "The language runtime's bytes in wz's areas, by the pattern that writes them"
+
+[[document]]
+path = "docs/size/readings/justification-2026-12-03.md"
+about = "the twin's excess sorted into just cost, stronger contract and structural debt, job by job"
+
+[[document]]
+path = "docs/size/readings/open-questions.md"
+about = "questions the rows raise that no step answers: the peer reference's query doors, a store reason"
+
+[[document]]
+path = "docs/size/readings/session-job-closure.md"
+about = "The session job read by closure: where wz's 2.75 times is"
+
+[[document]]
+path = "docs/size/readings/size-closure-ledger.md"
+about = "Size closure ledger: what grew between the 11-30 base and int-1130b"
+
+[[document]]
+path = "docs/size/readings/twin-areas.md"
+about = "The API twin's driver area body by body, and the peer and twin designs' estimates by area (twin-areas)"
+
+[[document]]
+path = "docs/size/readings/whole-image-2026-12-02.md"
+about = "the twin and the client by area, job and cause, and the ranked replacements the D lanes took"
+
+[[document]]
+path = "docs/size/readings/work-census-sessions-driver.md"
+about = "The work of wz's sessions, driver and transport areas, against zenoh-pico's"
+
+[[document]]
+path = "docs/size/steps/b1-read-turn.md"
+about = "B1: the read turn, read against zenoh-pico's read task"
+
+[[document]]
+path = "docs/size/steps/close-drain.md"
+about = "a link's close by one path, and the read turn's wait"
+
+[[document]]
+path = "docs/size/steps/codec-parity.md"
+about = "Codec parity: the codec job at zenoh-pico's bytes"
+
+[[document]]
+path = "docs/size/steps/face-site-lends.md"
+about = "the key's naming and the site's lends read by line, and the waker's take in one body"
+
+[[document]]
+path = "docs/size/steps/fixed-socket-calls.md"
+about = "a socket read as its one type where the place names one, with no table between"
+
+[[document]]
+path = "docs/size/steps/get-one-life.md"
+about = "One get life: its legs owed at once, one end walk"
+
+[[document]]
+path = "docs/size/steps/handshake-sieve.md"
+about = "The handshake sieve: a cell zenoh-pico counts no body for"
+
+[[document]]
+path = "docs/size/steps/heap-native.md"
+about = "Migration lane heap-native: the storage policy is the storage shape"
+
+[[document]]
+path = "docs/size/steps/mcu-heap-over-pico.md"
+about = "MCU heap over zenoh-pico: what each arm holds, and the structure for each term"
+
+[[document]]
+path = "docs/size/steps/one-session-config.md"
+about = "cfg-L1: one session config the runtime holds, each link borrowing it"
+
+[[document]]
+path = "docs/size/steps/panic-report-parts.md"
+about = "a panic's report written as its parts, with no buffer and no formatting state"
+
+[[document]]
+path = "docs/size/steps/peer-proportion.md"
+about = "The peer step in proportion: what it adds over the client, by owner, and the structure that brings it to zenoh-pico's order (peer-proportion)"
+
+[[document]]
+path = "docs/size/steps/peer-rows.md"
+about = "Faces as rows of one transport: one body for every face, the state as data (peer-rows)"
+
+[[document]]
+path = "docs/size/steps/s1-link-life-owner.md"
+about = "S1: one owner of a face's life"
+
+[[document]]
+path = "docs/size/steps/s11-value-records.md"
+about = "S11: a value handed to a callback is one record (lane S11)"
+
+[[document]]
+path = "docs/size/steps/s2-s3-declare-and-put.md"
+about = "S2 and S3: one writer of the declarations, one walk of a put"
+
+[[document]]
+path = "docs/size/steps/s3-1-one-put-record.md"
+about = "S3-1 at the level of code: one record of a put"
+
+[[document]]
+path = "docs/size/steps/session-row.md"
+about = "Migration lane session-row: one session, one row"
+
+[[document]]
+path = "docs/size/steps/size-steps.md"
+about = "Size steps: the client cases' areas broken into body-level steps, and every cell above 1 after them"
+
+[[document]]
+path = "docs/size/steps/stream-read.md"
+about = "the stream carriage's read, read by line, and its steps"
+
+[[document]]
+path = "docs/size/win-budget/codec-scale.md"
+about = "Codec scale: why the wire codec grows with each feature, and the structure that does not"
+
+[[document]]
+path = "docs/size/win-budget/feature-cells.md"
+about = "Feature cells: the Windows doors over budget, attributed and closed"
+
+[[document]]
+path = "docs/size/win-budget/heap.md"
+about = "Winning the heap: the shipped preset's open against zenoh-pico"
+
+[[document]]
+path = "docs/size/win-budget/ir-multicast.md"
+about = "Winning budget: the multicast data path"
+
+[[document]]
+path = "docs/size/win-budget/ir-receive.md"
+about = "Winning budget: the Ir of receiving one message"
+
+[[document]]
+path = "docs/size/win-budget/ir-send-query.md"
+about = "Instruction budget: send, query, declare, open"
+
+[[document]]
+path = "docs/size/win-budget/lang-rt.md"
+about = "Size: the language area, what each feature adds to it, and why"
+
+[[document]]
+path = "docs/size/win-budget/release-dll-2026-11-25.md"
+about = "the shipped DLL by crate and feature, read from its PDB, and its first step"
+
+[[document]]
+path = "docs/size/win-budget/rss.md"
+about = "Winning RSS: the resident set of a perf-matrix process against zenoh-pico"
+
+[[document]]
+path = "docs/size/win-budget/size.md"
+about = "Size: where the pico preset's code exceeds zenoh-pico's, and the designs that close it"
+
+[[document]]
+path = "docs/size/win-budget/std-heap.md"
+about = "The std and heap forms: winning the four budgets against zenoh-pico"
+
+[[document]]
+path = "docs/size/win-budget/text.md"
+about = "Text budget: every area at or under zenoh-pico"
+
+[[document]]
+path = "docs/size/win-budget/win-io-structure.md"
+about = "Windows I/O structure: the data path that wins every Windows cell"
+
+[[document]]
+path = "docs/size/win-budget/windows-verdict-2026-11-25.md"
+about = "what the Windows rows measured, x86 against x64, and the same-feature rows"
+
+# ---- readings and rows: written by size_register_gate.py --refresh, never by hand ----
+
+[[reading]]
+case = "pico-api-coop-nostd"
+commit = "f4a5cf0e13"
+date = "2026-12-10"
+pin = "6a881c21dad1"
+
+[[reading]]
+case = "pico-client-coop-nostd"
+commit = "f4a5cf0e13"
+date = "2026-12-10"
+pin = "6a881c21dad1"
+
+[[reading]]
+case = "pico-client-coop-nostd-on-use"
+commit = "f4a5cf0e13"
+date = "2026-12-10"
+pin = "6a881c21dad1"
+
+[[reading]]
+case = "pico-peer-coop"
+commit = "f4a5cf0e13"
+date = "2026-12-10"
+pin = "6a881c21dad1"
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "codec"
+family = "codec"
+wz = 58762
+pico = 36707
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "doors"
+family = "doors"
+wz = 120028
+pico = 74440
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "driver"
+family = "admin"
+wz = 134
+pico = 0
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "driver"
+family = "advanced"
+wz = 902
+pico = 124
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "driver"
+family = "declare"
+wz = 508
+pico = 0
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "driver"
+family = "inbound"
+wz = 1236
+pico = 0
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "driver"
+family = "interest-replay"
+wz = 623
+pico = 0
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "driver"
+family = "interfaces"
+wz = 2084
+pico = 388
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "driver"
+family = "lease"
+wz = 556
+pico = 358
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "driver"
+family = "links"
+wz = 10311
+pico = 6409
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "driver"
+family = "liveliness"
+wz = 114
+pico = 0
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "driver"
+family = "matching"
+wz = 113
+pico = 0
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "driver"
+family = "multicast"
+wz = 13219
+pico = 4159
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "driver"
+family = "open-close"
+wz = 2304
+pico = 233
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "driver"
+family = "payload"
+wz = 21
+pico = 0
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "driver"
+family = "peers"
+wz = 9325
+pico = 605
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "driver"
+family = "platform"
+wz = 2692
+pico = 4309
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "driver"
+family = "publish-tx"
+wz = 3583
+pico = 254
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "driver"
+family = "query"
+wz = 1482
+pico = 457
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "driver"
+family = "read-turn"
+wz = 11794
+pico = 953
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "driver"
+family = "residue"
+wz = 1396
+pico = 0
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "driver"
+family = "rest"
+wz = 2462
+pico = 4048
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "driver"
+family = "scouting"
+wz = 2393
+pico = 4
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "driver"
+family = "tasks"
+wz = 1058
+pico = 5
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "driver"
+family = "text"
+wz = 1555
+pico = 3751
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "driver"
+family = "transport"
+wz = 1121
+pico = 27
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "heap"
+family = "heap"
+wz = 4590
+pico = 1521
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "keyexpr"
+family = "keyexpr"
+wz = 9722
+pico = 14439
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "language"
+family = "language"
+wz = 23841
+pico = 64770
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "sessions"
+family = "admin"
+wz = 850
+pico = 988
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "sessions"
+family = "advanced"
+wz = 7417
+pico = 942
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "sessions"
+family = "declare"
+wz = 40196
+pico = 5544
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "sessions"
+family = "inbound"
+wz = 15739
+pico = 3143
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "sessions"
+family = "interest-replay"
+wz = 11319
+pico = 8092
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "sessions"
+family = "lease"
+wz = 2338
+pico = 79
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "sessions"
+family = "links"
+wz = 1352
+pico = 129
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "sessions"
+family = "liveliness"
+wz = 2142
+pico = 4400
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "sessions"
+family = "matching"
+wz = 5366
+pico = 3227
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "sessions"
+family = "multicast"
+wz = 30273
+pico = 83
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "sessions"
+family = "open-close"
+wz = 21312
+pico = 3266
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "sessions"
+family = "payload"
+wz = 961
+pico = 1873
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "sessions"
+family = "peers"
+wz = 13034
+pico = 2924
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "sessions"
+family = "platform"
+wz = 1054
+pico = 158
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "sessions"
+family = "publish-tx"
+wz = 29307
+pico = 534
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "sessions"
+family = "query"
+wz = 30933
+pico = 15871
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "sessions"
+family = "read-turn"
+wz = 21038
+pico = 3
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "sessions"
+family = "residue"
+wz = 1807
+pico = 0
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "sessions"
+family = "rest"
+wz = 3612
+pico = 1080
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "sessions"
+family = "scouting"
+wz = 4607
+pico = 2597
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "sessions"
+family = "sieve"
+wz = 1127
+pico = 0
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "sessions"
+family = "tasks"
+wz = 1288
+pico = 1327
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "sessions"
+family = "text"
+wz = 6317
+pico = 0
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "sessions"
+family = "transport"
+wz = 2106
+pico = 157
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "transport"
+family = "admin"
+wz = 0
+pico = 162
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "transport"
+family = "advanced"
+wz = 373
+pico = 0
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "transport"
+family = "declare"
+wz = 14
+pico = 233
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "transport"
+family = "inbound"
+wz = 3720
+pico = 0
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "transport"
+family = "interest-replay"
+wz = 1741
+pico = 0
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "transport"
+family = "lease"
+wz = 852
+pico = 1397
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "transport"
+family = "links"
+wz = 323
+pico = 10
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "transport"
+family = "multicast"
+wz = 5580
+pico = 7378
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "transport"
+family = "open-close"
+wz = 246
+pico = 274
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "transport"
+family = "peers"
+wz = 3097
+pico = 4145
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "transport"
+family = "platform"
+wz = 699
+pico = 0
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "transport"
+family = "publish-tx"
+wz = 6650
+pico = 3807
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "transport"
+family = "query"
+wz = 487
+pico = 124
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "transport"
+family = "read-turn"
+wz = 2056
+pico = 2620
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "transport"
+family = "residue"
+wz = 18
+pico = 0
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "transport"
+family = "rest"
+wz = 755
+pico = 400
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "transport"
+family = "scouting"
+wz = 147
+pico = 0
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "transport"
+family = "text"
+wz = 18
+pico = 37
+
+[[row]]
+case = "pico-api-coop-nostd"
+area = "transport"
+family = "transport"
+wz = 8808
+pico = 7075
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "codec"
+family = "codec"
+wz = 31029
+pico = 35440
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "doors"
+family = "doors"
+wz = 32831
+pico = 19034
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "driver"
+family = "declare"
+wz = 81
+pico = 0
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "driver"
+family = "inbound"
+wz = 479
+pico = 0
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "driver"
+family = "interest-replay"
+wz = 91
+pico = 0
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "driver"
+family = "interfaces"
+wz = 0
+pico = 388
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "driver"
+family = "lease"
+wz = 234
+pico = 232
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "driver"
+family = "links"
+wz = 8980
+pico = 6263
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "driver"
+family = "matching"
+wz = 8
+pico = 0
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "driver"
+family = "open-close"
+wz = 940
+pico = 312
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "driver"
+family = "payload"
+wz = 21
+pico = 0
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "driver"
+family = "peers"
+wz = 4605
+pico = 257
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "driver"
+family = "platform"
+wz = 2048
+pico = 3530
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "driver"
+family = "publish-tx"
+wz = 1901
+pico = 254
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "driver"
+family = "query"
+wz = 212
+pico = 112
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "driver"
+family = "read-turn"
+wz = 5214
+pico = 887
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "driver"
+family = "residue"
+wz = 423
+pico = 0
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "driver"
+family = "rest"
+wz = 1627
+pico = 48
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "driver"
+family = "tasks"
+wz = 0
+pico = 15
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "driver"
+family = "text"
+wz = 1230
+pico = 3751
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "driver"
+family = "transport"
+wz = 256
+pico = 0
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "heap"
+family = "heap"
+wz = 2655
+pico = 1521
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "keyexpr"
+family = "keyexpr"
+wz = 9149
+pico = 13490
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "language"
+family = "language"
+wz = 8903
+pico = 45028
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "sessions"
+family = "advanced"
+wz = 0
+pico = 224
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "sessions"
+family = "declare"
+wz = 22166
+pico = 4763
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "sessions"
+family = "inbound"
+wz = 3670
+pico = 2903
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "sessions"
+family = "interest-replay"
+wz = 2860
+pico = 5824
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "sessions"
+family = "lease"
+wz = 452
+pico = 47
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "sessions"
+family = "links"
+wz = 461
+pico = 0
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "sessions"
+family = "liveliness"
+wz = 0
+pico = 382
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "sessions"
+family = "matching"
+wz = 4042
+pico = 2848
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "sessions"
+family = "multicast"
+wz = 164
+pico = 0
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "sessions"
+family = "open-close"
+wz = 8704
+pico = 2374
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "sessions"
+family = "payload"
+wz = 592
+pico = 1840
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "sessions"
+family = "peers"
+wz = 2910
+pico = 2633
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "sessions"
+family = "platform"
+wz = 74
+pico = 92
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "sessions"
+family = "publish-tx"
+wz = 16331
+pico = 518
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "sessions"
+family = "query"
+wz = 334
+pico = 1174
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "sessions"
+family = "read-turn"
+wz = 3551
+pico = 0
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "sessions"
+family = "residue"
+wz = 532
+pico = 0
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "sessions"
+family = "rest"
+wz = 1464
+pico = 716
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "sessions"
+family = "scouting"
+wz = 0
+pico = 104
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "sessions"
+family = "sieve"
+wz = 1127
+pico = 0
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "sessions"
+family = "tasks"
+wz = 0
+pico = 1038
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "sessions"
+family = "text"
+wz = 2628
+pico = 0
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "sessions"
+family = "transport"
+wz = 1152
+pico = 28
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "transport"
+family = "declare"
+wz = 7
+pico = 0
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "transport"
+family = "inbound"
+wz = 3220
+pico = 0
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "transport"
+family = "interest-replay"
+wz = 528
+pico = 0
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "transport"
+family = "lease"
+wz = 916
+pico = 647
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "transport"
+family = "links"
+wz = 313
+pico = 10
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "transport"
+family = "multicast"
+wz = 0
+pico = 220
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "transport"
+family = "open-close"
+wz = 12
+pico = 274
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "transport"
+family = "peers"
+wz = 2258
+pico = 1708
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "transport"
+family = "platform"
+wz = 641
+pico = 0
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "transport"
+family = "publish-tx"
+wz = 4410
+pico = 3524
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "transport"
+family = "read-turn"
+wz = 859
+pico = 1347
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "transport"
+family = "residue"
+wz = 21
+pico = 0
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "transport"
+family = "rest"
+wz = 542
+pico = 8
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "transport"
+family = "text"
+wz = 0
+pico = 37
+
+[[row]]
+case = "pico-client-coop-nostd"
+area = "transport"
+family = "transport"
+wz = 6753
+pico = 6176
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "codec"
+family = "codec"
+wz = 31025
+pico = 35440
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "doors"
+family = "doors"
+wz = 32857
+pico = 19034
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "driver"
+family = "declare"
+wz = 112
+pico = 0
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "driver"
+family = "inbound"
+wz = 487
+pico = 0
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "driver"
+family = "interest-replay"
+wz = 95
+pico = 0
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "driver"
+family = "interfaces"
+wz = 0
+pico = 388
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "driver"
+family = "lease"
+wz = 234
+pico = 232
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "driver"
+family = "links"
+wz = 8945
+pico = 6263
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "driver"
+family = "matching"
+wz = 8
+pico = 0
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "driver"
+family = "open-close"
+wz = 887
+pico = 312
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "driver"
+family = "payload"
+wz = 21
+pico = 0
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "driver"
+family = "peers"
+wz = 4587
+pico = 257
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "driver"
+family = "platform"
+wz = 2126
+pico = 3530
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "driver"
+family = "publish-tx"
+wz = 1901
+pico = 254
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "driver"
+family = "query"
+wz = 212
+pico = 112
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "driver"
+family = "read-turn"
+wz = 5302
+pico = 887
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "driver"
+family = "residue"
+wz = 371
+pico = 0
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "driver"
+family = "rest"
+wz = 1663
+pico = 48
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "driver"
+family = "tasks"
+wz = 0
+pico = 15
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "driver"
+family = "text"
+wz = 1222
+pico = 3751
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "driver"
+family = "transport"
+wz = 370
+pico = 0
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "heap"
+family = "heap"
+wz = 3635
+pico = 1521
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "keyexpr"
+family = "keyexpr"
+wz = 9139
+pico = 13490
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "language"
+family = "language"
+wz = 7156
+pico = 45028
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "sessions"
+family = "advanced"
+wz = 0
+pico = 224
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "sessions"
+family = "declare"
+wz = 23068
+pico = 4763
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "sessions"
+family = "inbound"
+wz = 5296
+pico = 2903
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "sessions"
+family = "interest-replay"
+wz = 2629
+pico = 5824
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "sessions"
+family = "lease"
+wz = 452
+pico = 47
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "sessions"
+family = "links"
+wz = 309
+pico = 0
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "sessions"
+family = "liveliness"
+wz = 0
+pico = 382
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "sessions"
+family = "matching"
+wz = 4163
+pico = 2848
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "sessions"
+family = "multicast"
+wz = 164
+pico = 0
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "sessions"
+family = "open-close"
+wz = 8800
+pico = 2374
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "sessions"
+family = "payload"
+wz = 592
+pico = 1840
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "sessions"
+family = "peers"
+wz = 4463
+pico = 2633
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "sessions"
+family = "platform"
+wz = 74
+pico = 92
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "sessions"
+family = "publish-tx"
+wz = 15839
+pico = 518
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "sessions"
+family = "query"
+wz = 437
+pico = 1174
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "sessions"
+family = "read-turn"
+wz = 3576
+pico = 0
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "sessions"
+family = "residue"
+wz = 374
+pico = 0
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "sessions"
+family = "rest"
+wz = 3566
+pico = 716
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "sessions"
+family = "scouting"
+wz = 0
+pico = 104
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "sessions"
+family = "sieve"
+wz = 1127
+pico = 0
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "sessions"
+family = "tasks"
+wz = 0
+pico = 1038
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "sessions"
+family = "text"
+wz = 2761
+pico = 0
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "sessions"
+family = "transport"
+wz = 1152
+pico = 28
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "transport"
+family = "declare"
+wz = 7
+pico = 0
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "transport"
+family = "inbound"
+wz = 3154
+pico = 0
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "transport"
+family = "interest-replay"
+wz = 528
+pico = 0
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "transport"
+family = "lease"
+wz = 916
+pico = 647
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "transport"
+family = "links"
+wz = 315
+pico = 10
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "transport"
+family = "multicast"
+wz = 0
+pico = 220
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "transport"
+family = "open-close"
+wz = 12
+pico = 274
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "transport"
+family = "peers"
+wz = 2249
+pico = 1708
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "transport"
+family = "platform"
+wz = 641
+pico = 0
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "transport"
+family = "publish-tx"
+wz = 4410
+pico = 3524
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "transport"
+family = "read-turn"
+wz = 862
+pico = 1347
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "transport"
+family = "residue"
+wz = 21
+pico = 0
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "transport"
+family = "rest"
+wz = 536
+pico = 8
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "transport"
+family = "text"
+wz = 0
+pico = 37
+
+[[row]]
+case = "pico-client-coop-nostd-on-use"
+area = "transport"
+family = "transport"
+wz = 6475
+pico = 6176
+
+[[row]]
+case = "pico-peer-coop"
+area = "codec"
+family = "codec"
+wz = 33174
+pico = 35547
+
+[[row]]
+case = "pico-peer-coop"
+area = "doors"
+family = "doors"
+wz = 36684
+pico = 19616
+
+[[row]]
+case = "pico-peer-coop"
+area = "driver"
+family = "declare"
+wz = 79
+pico = 0
+
+[[row]]
+case = "pico-peer-coop"
+area = "driver"
+family = "inbound"
+wz = 470
+pico = 0
+
+[[row]]
+case = "pico-peer-coop"
+area = "driver"
+family = "interest-replay"
+wz = 174
+pico = 0
+
+[[row]]
+case = "pico-peer-coop"
+area = "driver"
+family = "interfaces"
+wz = 1761
+pico = 388
+
+[[row]]
+case = "pico-peer-coop"
+area = "driver"
+family = "lease"
+wz = 343
+pico = 347
+
+[[row]]
+case = "pico-peer-coop"
+area = "driver"
+family = "links"
+wz = 9481
+pico = 6263
+
+[[row]]
+case = "pico-peer-coop"
+area = "driver"
+family = "matching"
+wz = 8
+pico = 0
+
+[[row]]
+case = "pico-peer-coop"
+area = "driver"
+family = "open-close"
+wz = 1345
+pico = 312
+
+[[row]]
+case = "pico-peer-coop"
+area = "driver"
+family = "payload"
+wz = 21
+pico = 0
+
+[[row]]
+case = "pico-peer-coop"
+area = "driver"
+family = "peers"
+wz = 8610
+pico = 561
+
+[[row]]
+case = "pico-peer-coop"
+area = "driver"
+family = "platform"
+wz = 2370
+pico = 3530
+
+[[row]]
+case = "pico-peer-coop"
+area = "driver"
+family = "publish-tx"
+wz = 1821
+pico = 254
+
+[[row]]
+case = "pico-peer-coop"
+area = "driver"
+family = "query"
+wz = 543
+pico = 112
+
+[[row]]
+case = "pico-peer-coop"
+area = "driver"
+family = "read-turn"
+wz = 10066
+pico = 953
+
+[[row]]
+case = "pico-peer-coop"
+area = "driver"
+family = "residue"
+wz = 781
+pico = 0
+
+[[row]]
+case = "pico-peer-coop"
+area = "driver"
+family = "rest"
+wz = 1409
+pico = 48
+
+[[row]]
+case = "pico-peer-coop"
+area = "driver"
+family = "scouting"
+wz = 2783
+pico = 4
+
+[[row]]
+case = "pico-peer-coop"
+area = "driver"
+family = "tasks"
+wz = 0
+pico = 15
+
+[[row]]
+case = "pico-peer-coop"
+area = "driver"
+family = "text"
+wz = 1434
+pico = 3751
+
+[[row]]
+case = "pico-peer-coop"
+area = "driver"
+family = "transport"
+wz = 414
+pico = 22
+
+[[row]]
+case = "pico-peer-coop"
+area = "heap"
+family = "heap"
+wz = 2886
+pico = 1521
+
+[[row]]
+case = "pico-peer-coop"
+area = "keyexpr"
+family = "keyexpr"
+wz = 9149
+pico = 13490
+
+[[row]]
+case = "pico-peer-coop"
+area = "language"
+family = "language"
+wz = 11797
+pico = 46674
+
+[[row]]
+case = "pico-peer-coop"
+area = "sessions"
+family = "advanced"
+wz = 0
+pico = 224
+
+[[row]]
+case = "pico-peer-coop"
+area = "sessions"
+family = "declare"
+wz = 24737
+pico = 4763
+
+[[row]]
+case = "pico-peer-coop"
+area = "sessions"
+family = "inbound"
+wz = 4764
+pico = 2903
+
+[[row]]
+case = "pico-peer-coop"
+area = "sessions"
+family = "interest-replay"
+wz = 3004
+pico = 5824
+
+[[row]]
+case = "pico-peer-coop"
+area = "sessions"
+family = "lease"
+wz = 852
+pico = 57
+
+[[row]]
+case = "pico-peer-coop"
+area = "sessions"
+family = "links"
+wz = 468
+pico = 0
+
+[[row]]
+case = "pico-peer-coop"
+area = "sessions"
+family = "liveliness"
+wz = 0
+pico = 382
+
+[[row]]
+case = "pico-peer-coop"
+area = "sessions"
+family = "matching"
+wz = 3999
+pico = 2848
+
+[[row]]
+case = "pico-peer-coop"
+area = "sessions"
+family = "multicast"
+wz = 164
+pico = 0
+
+[[row]]
+case = "pico-peer-coop"
+area = "sessions"
+family = "open-close"
+wz = 14027
+pico = 2688
+
+[[row]]
+case = "pico-peer-coop"
+area = "sessions"
+family = "payload"
+wz = 592
+pico = 1840
+
+[[row]]
+case = "pico-peer-coop"
+area = "sessions"
+family = "peers"
+wz = 6572
+pico = 2700
+
+[[row]]
+case = "pico-peer-coop"
+area = "sessions"
+family = "platform"
+wz = 74
+pico = 92
+
+[[row]]
+case = "pico-peer-coop"
+area = "sessions"
+family = "publish-tx"
+wz = 16656
+pico = 518
+
+[[row]]
+case = "pico-peer-coop"
+area = "sessions"
+family = "query"
+wz = 514
+pico = 1174
+
+[[row]]
+case = "pico-peer-coop"
+area = "sessions"
+family = "read-turn"
+wz = 10021
+pico = 0
+
+[[row]]
+case = "pico-peer-coop"
+area = "sessions"
+family = "residue"
+wz = 751
+pico = 0
+
+[[row]]
+case = "pico-peer-coop"
+area = "sessions"
+family = "rest"
+wz = 1379
+pico = 716
+
+[[row]]
+case = "pico-peer-coop"
+area = "sessions"
+family = "scouting"
+wz = 4613
+pico = 2597
+
+[[row]]
+case = "pico-peer-coop"
+area = "sessions"
+family = "sieve"
+wz = 1127
+pico = 0
+
+[[row]]
+case = "pico-peer-coop"
+area = "sessions"
+family = "tasks"
+wz = 0
+pico = 1038
+
+[[row]]
+case = "pico-peer-coop"
+area = "sessions"
+family = "text"
+wz = 3839
+pico = 0
+
+[[row]]
+case = "pico-peer-coop"
+area = "sessions"
+family = "transport"
+wz = 1356
+pico = 28
+
+[[row]]
+case = "pico-peer-coop"
+area = "transport"
+family = "declare"
+wz = 7
+pico = 0
+
+[[row]]
+case = "pico-peer-coop"
+area = "transport"
+family = "inbound"
+wz = 3752
+pico = 0
+
+[[row]]
+case = "pico-peer-coop"
+area = "transport"
+family = "interest-replay"
+wz = 531
+pico = 0
+
+[[row]]
+case = "pico-peer-coop"
+area = "transport"
+family = "lease"
+wz = 856
+pico = 948
+
+[[row]]
+case = "pico-peer-coop"
+area = "transport"
+family = "links"
+wz = 316
+pico = 10
+
+[[row]]
+case = "pico-peer-coop"
+area = "transport"
+family = "multicast"
+wz = 0
+pico = 220
+
+[[row]]
+case = "pico-peer-coop"
+area = "transport"
+family = "open-close"
+wz = 139
+pico = 274
+
+[[row]]
+case = "pico-peer-coop"
+area = "transport"
+family = "peers"
+wz = 2845
+pico = 2892
+
+[[row]]
+case = "pico-peer-coop"
+area = "transport"
+family = "platform"
+wz = 707
+pico = 0
+
+[[row]]
+case = "pico-peer-coop"
+area = "transport"
+family = "publish-tx"
+wz = 4403
+pico = 3524
+
+[[row]]
+case = "pico-peer-coop"
+area = "transport"
+family = "read-turn"
+wz = 1392
+pico = 2390
+
+[[row]]
+case = "pico-peer-coop"
+area = "transport"
+family = "residue"
+wz = 21
+pico = 0
+
+[[row]]
+case = "pico-peer-coop"
+area = "transport"
+family = "rest"
+wz = 568
+pico = 20
+
+[[row]]
+case = "pico-peer-coop"
+area = "transport"
+family = "scouting"
+wz = 147
+pico = 0
+
+[[row]]
+case = "pico-peer-coop"
+area = "transport"
+family = "text"
+wz = 0
+pico = 37
+
+[[row]]
+case = "pico-peer-coop"
+area = "transport"
+family = "transport"
+wz = 7568
+pico = 6548

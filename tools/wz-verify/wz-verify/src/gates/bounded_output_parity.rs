@@ -3,11 +3,20 @@
 
 //! `bounded-output-parity`: every bounded read says what its ceiling cost.
 //!
-//! The port of `scripts/lib/bounded_output_parity.py`, whose docstring states the four checks and
-//! what it deliberately does not check. [`DOORS`] and [`EMITTERS`] hold the script's rows; the
-//! script's notes say which document each door emits.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh bounded_output_parity`.
+//! It is the port of the script of the same name, whose output it gave byte for byte; that script
+//! is deleted, and the rule is this file's. Each row's note says which document its door emits.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! Every bounded read says what its ceiling cost. Every entry point whose body builds a bounded
+//! dissection (`from_capture_bounded`, `from_capture_declaring_bounded`) is a row of [`DOORS`],
+//! read from the code and not from a naming convention; every row names a door that still exists
+//! and a test that exists and asserts on `dropped_by_limits`; and every emitter a bounded door
+//! writes through ([`EMITTERS`]) renders that group. That the counters are correct is the pinned
+//! tests' question, not this gate's.
+//!
+//! # Differences from the script
 //!
 //! 1. A source the script reads that is not in the tree ends the script with a Python traceback
 //!    (`read_text` raises); the port prints the traceback's last line, the `FileNotFoundError`,
@@ -21,7 +30,23 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[
+        "crates/wz-analyze/src/lib.rs",
+        "crates/wz-capi-dissect/src/lib.rs",
+        "crates/wz-capi-dissect/src/tests/session_table.rs",
+        "crates/wz-capture/src/census_json.rs",
+        "crates/wz-capture/src/fields_json.rs",
+        "crates/wz-capture/src/report.rs",
+        "crates/wz-capture/src/session_table_json.rs",
+    ],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 const CAPI: &str = "crates/wz-capi-dissect/src/lib.rs";
 const CLI: &str = "crates/wz-analyze/src/lib.rs";
@@ -310,7 +335,10 @@ fn run(corpus: &Corpus, root: &std::path::Path) -> Report {
         for line in found {
             report.err(format!("  - {line}"));
         }
-        report.err("\n  Edit bounded_output_parity.py in the same commit as the change.");
+        report.err(
+            "\n  Edit tools/wz-verify/wz-verify/src/gates/bounded_output_parity.rs in the same commit \
+             as the change.",
+        );
         return report;
     }
     report.out(format!(
@@ -328,8 +356,16 @@ pub struct BoundedOutputParity;
 pub const GATE: &dyn Gate = &BoundedOutputParity;
 
 impl Gate for BoundedOutputParity {
-    fn python(&self) -> &'static str {
-        "scripts/lib/bounded_output_parity.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify bounded_output_parity")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     /// The script takes no argument.
@@ -359,6 +395,12 @@ mod tests {
     use super::{extern_c_bodies, fn_body, run, strip_comments, with_constants, CAPI, CLI};
     use std::path::Path;
     use wz_corpus::Corpus;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "bounded_output_parity");
+    }
 
     /// A tree whose every door and emitter holds, one file per source the gate reads.
     fn sound() -> Vec<(String, String)> {
@@ -452,9 +494,10 @@ mod tests {
         assert!(report.stderr.contains(
             "the table names `wz_dissect_pcap_summary_keyed` and no bounded reader by that name"
         ));
-        assert!(report
-            .stderr
-            .ends_with("\n\n  Edit bounded_output_parity.py in the same commit as the change.\n"));
+        assert!(report.stderr.ends_with(
+            "\n\n  Edit tools/wz-verify/wz-verify/src/gates/bounded_output_parity.rs in the same \
+                 commit as the change.\n"
+        ));
     }
 
     #[test]

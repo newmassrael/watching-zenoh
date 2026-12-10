@@ -6,10 +6,11 @@
 //! A gate asks a [`Corpus`] for the files of a tree (a work tree or a commit), and asks each
 //! [`SourceFile`] for what it needs: its text, the text with comments (and, on request, literal
 //! bodies) blanked, its syntax (items, structs, the spans that exist only in a test build, its
-//! module declarations), the file read as TOML or as JSON. Each is computed on first use and at
-//! most once per file per process, so gates that run in one process over one corpus share one
-//! read, one lex and one parse of every file; [`Corpus::cargo_metadata`] and
-//! [`Corpus::cargo_tree`] run one cargo per question the same way.
+//! module declarations), its top-level tables and what reads them, the file read as TOML or as
+//! JSON. Each is computed on first use and at most once per file per process, so gates that run
+//! in one process over one corpus share one read, one lex and one parse of every file;
+//! [`Corpus::cargo_metadata`] and [`Corpus::cargo_tree`] run one cargo per question the same
+//! way. A [`Tracer`] records what a run reads of the tree and beyond it ([`trace`]).
 //!
 //! Every offset this crate hands out is a byte offset into the file's own text. The blanked text
 //! has the same length and the same line breaks as the text, so an offset found in one is the
@@ -25,23 +26,32 @@ pub mod argparse;
 pub mod ast;
 mod cfg;
 pub mod git;
+pub mod hold;
+pub mod item_tables;
+pub mod jobs;
 mod lines;
 mod modules;
+pub mod parity;
 pub mod py;
 pub mod pyparse;
 pub mod pyre;
 pub mod pytok;
 pub mod scratch;
+pub mod shapes;
 pub mod shell;
 mod strip;
 mod syntax;
+pub mod trace;
 mod tree;
 pub mod xml;
 pub mod yaml;
 
+pub use item_tables::Tables;
 pub use lines::LineIndex;
+pub use shapes::Shapes;
 pub use strip::{strip, Literals};
 pub use syntax::{ItemSpan, ModDecl, StructDef, StructField, Syntax};
+pub use trace::{Read, Tracer};
 pub use tree::{
     glob_regex, CargoMetadata, CargoRun, Corpus, Entry, Error, ObjectId, Result, SourceFile,
 };

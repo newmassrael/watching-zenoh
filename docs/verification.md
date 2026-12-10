@@ -24,6 +24,18 @@ and resolves the set when the lane runs:
 A crate a build does not reach fails the lane; it is never measured as an empty set. Run
 `bash scripts/verify.sh units <lane>` to print a lane's units as they resolve.
 
+A lane runs a part of itself alone: `asan tests`, `tsan tests` and `miri` take the units to run
+(`library` names every crate of that id, `library/wz-capi-pico` the one) and, after `--`, the
+tests, which take the place of the unit's own filters. A test of one unit then runs under the
+lane's build without the rest of the lane:
+
+```text
+bash scripts/verify.sh asan tests library/wz-capi-pico -- files::coop_sends_overlap::
+```
+
+A name the lane has not is refused, and a unit whose filters match no test fails, so a misspelt
+name never passes by running nothing.
+
 Every lane builds with the nightly `crates/wz-fuzz/rust-toolchain.toml` pins, the one nightly of
 the tree: branch coverage, the sanitizers, `-Zbuild-std` and the interpreter exist only there.
 Moving it is a commit of its own, for the fuzz targets and these lanes together.
@@ -33,7 +45,7 @@ Moving it is a commit of its own, for the fuzz targets and these lanes together.
 
 The units' tests are built with `-Cinstrument-coverage -Zcoverage-options=branch`, every process
 writes its profile, and the merge is exported over every test executable with `llvm-cov export`.
-`scripts/lib/coverage_floor_gate.py` sums each crate's files under `crates/<crate>/src/` (without
+`scripts/wz-verify.sh coverage_floor_gate` sums each crate's files under `crates/<crate>/src/` (without
 the files that hold only tests) and holds lines, branches and functions to the crate's row of
 `deploy/coverage_floor.json`: a fall past the tolerance fails, a rise passes and prints the
 tighter row to commit, a row not filled yet is NOT-MEASURED, which fails the lane. The functions no
@@ -121,7 +133,7 @@ Each finding is named by the lane that found it, with where it was repaired.
 | lane | finding | repair |
 |---|---|---|
 | Vtsan | Three C examples of the library (`examples/c/profiles.c`, `examples/c/transports.c`, `tests/c/pico_app_transport.c`) waited for a get to end by polling a `volatile` flag that the reply closure's drop sets on a session thread: a data race in the program, which no library can give a happens-before edge to. | The examples wait under a mutex (`ex_counter_t`, a `z_owned_mutex_t`), as zenoh-pico's own `examples/unix/c11/z_get.c` waits for its drop under a mutex and a condition variable. |
-| Vtsan | A data race on a key's reference count in the cooperative engine: `z_undeclare_subscriber` drops the subscriber's entry outside the session lock (`crates/wz-capi-coop/src/engine.rs`, the undeclare's `drop((entry, callback))`) while the read task takes a declaration that names the same key (`absorb_declare_view`, `crates/wz-session-core/src/pubsub.rs`). | An undeclared entity is handed back as its callback alone: the tables let go of the row's key where they take the row out, under the session lock, both when no call of it runs (`undeclare_entity`) and when the call that ends last lets the row go (each walk of `release_drained_*` maps the row `into_callback` under the lock), `crates/wz-session-core/src/session_tables.rs`; what is dropped after the lock (the callback, and the key's anchor, whose counts are atomic) touches no count of the arena. A debug build fails at once when a key of the session's arena is made, shared or let go of on a thread that does not hold the session lock, whether or not another thread holds it meanwhile (`KeySpace::guard_by_owner_lock`, which asks the thread's marks, `SessionHeld::held_on_this_thread`), so the path fails on any run that takes it, not only on one whose timing the detector sees. The hosted step of Layer Vtsan stays soft (`deploy/soft_jobs.json`) until it reads green on two consecutive main runs after this repair, and becomes a gate then. |
+| Vtsan | A data race on a key's reference count in the cooperative engine: `z_undeclare_subscriber` drops the subscriber's entry outside the session lock (`crates/wz-capi-coop/src/engine.rs`, the undeclare's `drop((entry, callback))`) while the read task takes a declaration that names the same key (`absorb_declare_view`, `crates/wz-session-core/src/pubsub.rs`). | An undeclared entity is handed back as its callback alone: the tables let go of the row's key where they take the row out, under the session lock, both when no call of it runs (`undeclare_entity`) and when the call that ends last lets the row go (`release_entity_over`, which finds the row by where it lies, maps it `into_callback` under the lock), `crates/wz-session-core/src/session_tables.rs`; what is dropped after the lock (the callback, and the key's anchor, whose counts are atomic) touches no count of the arena. A debug build fails at once when a key of the session's arena is made, shared or let go of on a thread that does not hold the session lock, whether or not another thread holds it meanwhile (`KeySpace::guard_by_owner_lock`, which asks the thread's marks, `SessionHeld::held_on_this_thread`), so the path fails on any run that takes it, not only on one whose timing the detector sees. The hosted step of Layer Vtsan stays soft (`deploy/soft_jobs.json`) until it reads green on two consecutive main runs after this repair, and becomes a gate then. |
 | Vcov | The in-memory link the engine's tests run sessions over (`wz-session-mcu`'s `memory`) lent no outbound slot, so a session of the C library's build, which sends only from storage its link lends, could not send its handshake, and a test of the admission gate never opened. | The memory link lends two slots, as every link of the cooperative runtime does. |
 | Vcov | The tests of the lent control records fed the build that lends every record (the MCU kit's) owned frames, which that build asserts it never raises, and one walk test named a record kind the kit's build does not lend. | The tests feed such a build the one form it has and pin the lent result; the walk test is gated on the kinds it walks. |
 | Vcov, Vasan | `wz-session-core`'s tests of the tables (the limits each table enforces, the observer's fan and its interest answers, the slot fan, the subscribers, a group's keyexpr answers) handed the build that lends every record owned frames, which it asserts it never raises (`driver_loop::owned_records`): 35 failed in the library's set and 29 in the kit's. | One stand-in for the receive (`driver_loop::deliver_frame`) hands a test's frame to a table as the build delivers it: the outcome itself where the tables read owned records, and in the build that lends every record the frame's batch walked where it lies, each record lent as that build's receive lends it. The plain-put lane's two tests compare that lent delivery there, the build having no such lane. No test is gated off: each checks its claim in the form the build ships. |
@@ -135,6 +147,6 @@ bash scripts/run-ci.sh --layer Vcov     # or Vtsan, Vasan, Vmiri; WZ_RUN_LAYER_V
 bx --checks ci -- python3 scripts/lib/runci_plan.py --only Vcov,Vtsan,Vasan,Vmiri
 ```
 
-The first measurement fills `deploy/coverage_floor.json`: after a Vcov run, `python3
-scripts/lib/coverage_floor_gate.py --fill target/verify/coverage/export.json` prints the `crates`
+The first measurement fills `deploy/coverage_floor.json`: after a Vcov run, `bash
+scripts/wz-verify.sh coverage_floor_gate --fill target/verify/coverage/export.json` prints the `crates`
 and `modules` objects to commit. A row is never written by hand, and `--fill` never loosens a filled one.

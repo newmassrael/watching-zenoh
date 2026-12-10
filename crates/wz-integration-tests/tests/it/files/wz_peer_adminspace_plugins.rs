@@ -26,7 +26,7 @@
 //!      compiled plugin whose entity key intersects.
 //!   4. Assert B logs `REPLY RECEIVED` keyed `@/<zid>/peer/plugins/storage_manager`
 //!      (the LIVE plugin id) with a `PluginStatusRec` body carrying
-//!      `"state":"Loaded"` + `"path":"__static__"` (the wz-native static marker).
+//!      `"state":"Loaded"` + `"path":"__static_lib__"` (upstream's static plugin path).
 //!
 //! Needs the demo built with
 //! `--features routing-peer,adminspace-plugins-handlers,storage-backend` (Layer E6e).
@@ -151,13 +151,13 @@ fn wz_peer_admin_plugins_introspection_over_the_wire() {
     );
     // The zenoh `PluginStatusRec` body for a wz static subsystem (the reply log
     // debug-escapes the quotes, so they appear backslash-escaped). This pins the
-    // exact shape + content (id/name = storage_manager, state = Loaded, the wz-native
-    // `__static__` path marker), not just a bare key match.
+    // exact shape + content (id/name = storage_manager, state = Loaded, upstream's
+    // `__static_lib__` path of a statically linked plugin), not just a bare key match.
     assert!(
         reply.contains(r#"body=Put"#)
             && reply.contains(r#"\"id\":\"storage_manager\""#)
             && reply.contains(r#"\"state\":\"Loaded\""#)
-            && reply.contains(r#"\"path\":\"__static__\""#),
+            && reply.contains(r#"\"path\":\"__static_lib__\""#),
         "the plugins introspection reply body must be the zenoh PluginStatusRec for the \
          static storage_manager subsystem (id/state/path), not a bare echo.\n--- B ---\n{reply}"
     );

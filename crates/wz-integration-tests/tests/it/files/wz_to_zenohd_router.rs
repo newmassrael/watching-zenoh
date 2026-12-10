@@ -86,13 +86,13 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use wz_host_test_support::localhost_cert_key_pem;
 use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, read_captured, spawn_publishing_zpub,
     spawn_subscribed_zsub, spawn_zenohd_on_ephemeral_tcp, spawn_zenohd_tcp_quic,
     spawn_zenohd_tcp_tls, spawn_zenohd_tcp_udp, spawn_zenohd_tcp_unixsock, spawn_zenohd_tcp_ws,
     wait_for_substring, wz_ap_demo_binary, zenoh_pico_cli_binary, ChildGuard, PortReservation,
 };
-use wz_runtime_tokio_test_support::localhost_cert_key_pem;
 
 /// The absolute filesystem path for a leg's zenohd `unixsock-stream/` listener,
 /// keyed on the test's reserved (unique) `tcp_port` so concurrent-file legs never

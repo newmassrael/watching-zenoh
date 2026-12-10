@@ -16,6 +16,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 
+use wz_session_core::put_pieces;
+use wz_session_core::text_out::{show, PieceOut, Pieces};
+
 /// A place in a source file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Pos {
@@ -212,15 +215,23 @@ pub struct ProtoDiagnostic {
     pub reason: String,
 }
 
-impl fmt::Display for ProtoDiagnostic {
-    /// `{file}: line {line}: {reason}` for a place in a file, `{file}: {reason}`
-    /// for a whole file, and the reason alone otherwise.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Pieces for ProtoDiagnostic {
+    /// `{file}: line {line}: {reason}` for a place in a file, `{file}: {reason}` for a whole
+    /// file, and the reason alone otherwise.
+    fn put_to(&self, out: &mut dyn PieceOut) {
         match (&self.file, self.line) {
-            (Some(file), Some(line)) => write!(f, "{file}: line {line}: {}", self.reason),
-            (Some(file), None) => write!(f, "{file}: {}", self.reason),
-            (None, _) => f.write_str(&self.reason),
+            (Some(file), Some(line)) => {
+                put_pieces!(out, file, ": line ", line, ": ", self.reason)
+            }
+            (Some(file), None) => put_pieces!(out, file, ": ", self.reason),
+            (None, _) => out.put(&self.reason),
         }
+    }
+}
+
+impl fmt::Display for ProtoDiagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        show(self, f)
     }
 }
 

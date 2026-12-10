@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The gate is its port, run as scripts/wz-verify.sh completeness_gate by every
+# caller of its check. This file stays for the criterion that reads the
+# catalogue WZ_FEATURE_CATALOGUE names, which the port refuses, and for its
+# selftest.
 """R4583 (no register item) -- the completeness scoreboard: wz's architecture is held to be
 more complete than zenoh-pico's, and than a deployment's own pico-compatible build, by four
 criteria, each a figure that may not get worse.
@@ -66,8 +71,9 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
-import guarded_count_shell  # noqa: E402
 import runci_plan  # noqa: E402
+import runci_sandbox  # noqa: E402
+import test_sets  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 RATCHET = "deploy/completeness_ratchet.json"
@@ -149,13 +155,13 @@ def declared(source: str) -> Declared:
     return Declared(runs, control, neither)
 
 
-def whole_file_guard(runci: str, stem: str) -> tuple[int, int]:
-    """(count, line) of the count guard of the lane invocation that runs every test of
-    `stem`: `wz_test_args wz-integration-tests <stem>` with no filter word, then the next
+def whole_file_guard(runci: str, stem: str) -> int:
+    """The line of the guarded run of the lane invocation that runs every test of `stem`:
+    `wz_test_args wz-integration-tests <stem>` with no filter word, then the next
     `_runci_guarded_test`. Exactly one is required."""
     lines = runci.split("\n")
     want = ["wz_test_args", "wz-integration-tests", stem]
-    found: list[tuple[int, int]] = []
+    found: list[int] = []
     for i, line in enumerate(lines):
         if line.split() != want:
             continue
@@ -164,15 +170,13 @@ def whole_file_guard(runci: str, stem: str) -> tuple[int, int]:
             if not words.startswith("_runci_guarded_test"):
                 continue
             try:
-                tokens = shlex.split(words)
+                shlex.split(words)
             except ValueError as exc:
                 raise Fatal(f"{RUNCI}:{j + 1}: the guard of {stem} does not read ({exc})") from exc
-            if len(tokens) < 3 or not tokens[2].isdigit():
-                raise Fatal(f"{RUNCI}:{j + 1}: the guard of {stem} states no exact count")
-            found.append((int(tokens[2]), j + 1))
+            found.append(j + 1)
             break
     if len(found) != 1:
-        raise Fatal(f"{RUNCI}: {len(found)} whole-file count guard(s) of {stem}; one is read")
+        raise Fatal(f"{RUNCI}: {len(found)} whole-file guarded run(s) of {stem}; one is read")
     return found[0]
 
 
@@ -199,13 +203,22 @@ def private_internal_programs() -> frozenset[str]:
                      for path in pico_upstream_programs.private_internals())
 
 
+def file_tests(stem: str, names: set[str]) -> set[str]:
+    """The names of the tests of the integration test file `stem` among a record's names."""
+    prefix = f"files::{stem}::"
+    return {n for n in names
+            if n.startswith("wz-integration-tests|") and n.split("|", 2)[2].startswith(prefix)}
+
+
 def read_suite(suite: Suite, runci: str, sources: dict[str, str], lanes_of_line,
                upstream: list[str] | None,
-               private: frozenset[str] = frozenset()) -> SuiteReading:
+               private: frozenset[str] = frozenset(), *, recorded) -> SuiteReading:
     """The figures of one suite. `sources` maps a file stem to its text; `upstream` is the
     list of upstream program names when the tree holds them, else None; `private` names the
     programs that reach the original's private layer, which a file may pin and no file may run,
-    and which neither count holds."""
+    and which neither count holds. `recorded(layers)` is the names the test records of those
+    layers hold (`test_sets.recorded`): the whole-file run's tests the harness listed, which must
+    be as many as the file declares."""
     runs: set[str] = set()
     control: set[str] = set()
     everything: set[str] = set()
@@ -216,11 +229,16 @@ def read_suite(suite: Suite, runci: str, sources: dict[str, str], lanes_of_line,
         decl = declared(sources[stem])
         if not decl.tests():
             raise Fatal(f"{stem}.rs declares no upstream program: the reader lost its subject")
-        guard, line = whole_file_guard(runci, stem)
-        if guard != decl.tests():
-            raise Fatal(f"{RUNCI}:{line} guards {guard} test(s) of {stem} and the file declares "
-                        f"{decl.tests()}; `count_guard_lint.py` names which side moved")
-        lanes |= set(lanes_of_line(line))
+        line = whole_file_guard(runci, stem)
+        layers = sorted(lanes_of_line(line))
+        lanes |= set(layers)
+        tests = file_tests(stem, recorded(layers))
+        if not tests:
+            raise Fatal(f"the test record of {', '.join(layers) or 'no layer'} holds no test of "
+                        f"{stem} (deploy/test-sets): `test_sets.py --bootstrap <layer>` lists them")
+        if len(tests) != decl.tests():
+            raise Fatal(f"the test record of {', '.join(layers)} holds {len(tests)} test(s) of "
+                        f"{stem} and the file declares {decl.tests()}")
         stray = sorted(set(decl.runs) & private)
         if stray:
             raise Fatal(f"{stem}.rs runs {', '.join(stray)} on wz, which the program lane leaves "
@@ -342,8 +360,8 @@ CONTRACTS: tuple[Contract, ...] = (
     Contract("layer-direction",
              "the session core names no crate above it, and the pico ABI's core none of its "
              "extension doors",
-             (Gate("scripts/lib/layer_direction_gate.py",
-                   "scripts/lib/layer_direction_gate.py --check"),)),
+             (Gate("tools/wz-verify/wz-verify/src/gates/layer_direction_gate.rs",
+                   "scripts/wz-verify.sh layer_direction_gate --check"),)),
     Contract("hourglass-c-abi",
              "each C ABI crate exports a C surface only, its symbol set graded against the "
              "upstream library and its ABI pinned",
@@ -379,7 +397,7 @@ def lane_resolver(runci: str):
     """A function from a line number of `runci` to the ids of the lanes that reach it: the
     lanes whose dispatched function is the line's enclosing function or calls it, directly or
     through other functions. A line outside every function, or a comment, reaches none."""
-    fns = guarded_count_shell.functions(runci)
+    fns = runci_sandbox.functions(runci)
     lines = runci.split("\n")
     names = {name for name, _, _ in fns}
     calls: dict[str, set[str]] = {}
@@ -403,7 +421,7 @@ def lane_resolver(runci: str):
     def lanes_of_line(lineno: int) -> list[str]:
         if lines[lineno - 1].lstrip().startswith("#"):
             return []
-        fn = guarded_count_shell.enclosing(fns, lineno)
+        fn = runci_sandbox.enclosing(fns, lineno)
         return sorted(reach.get(fn, set())) if fn else []
 
     return lanes_of_line
@@ -551,6 +569,10 @@ def read_board() -> Board:
 
     runci = (ROOT / RUNCI).read_text(encoding="utf-8")
     lanes_of_line = lane_resolver(runci)
+
+    def recorded_of(layers: list[str]) -> set[str]:
+        return {n for layer in layers for n in test_sets.recorded(test_sets.RECORD_DIR, layer)}
+
     suites: list[SuiteReading] = []
     for suite in SUITES:
         sources = {}
@@ -564,7 +586,8 @@ def read_board() -> Board:
             found = {p.stem for glob in suite.upstream_globs for p in vendored.glob(glob)}
             upstream = sorted(found) or None
         private = private_internal_programs() if suite.private_internals else frozenset()
-        suites.append(read_suite(suite, runci, sources, lanes_of_line, upstream, private))
+        suites.append(read_suite(suite, runci, sources, lanes_of_line, upstream, private,
+                                 recorded=recorded_of))
     try:
         partial = sorted(depth_axis_census.partial_atoms())
     except depth_axis_census.Fatal as exc:
@@ -707,16 +730,14 @@ layer_x_lane() {
     # python3 scripts/lib/gamma_gate.py --check
     helper_runs || return 1
     wz_test_args wz-integration-tests one_file
-    _runci_guarded_test "X one file" 3 \\
+    _runci_guarded_test "X one file" \\
         cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" -- --ignored || return 1
     wz_test_args wz-integration-tests two_guards
-    _runci_guarded_test X 1 cargo test || return 1
+    _runci_guarded_test X cargo test || return 1
     wz_test_args wz-integration-tests two_guards
-    _runci_guarded_test X 1 cargo test || return 1
-    wz_test_args wz-integration-tests at_least
-    _runci_guarded_test X + cargo test || return 1
+    _runci_guarded_test X cargo test || return 1
     wz_test_args wz-integration-tests one_file one_test
-    _runci_guarded_test X 1 cargo test || return 1
+    _runci_guarded_test X cargo test || return 1
 }
 python3 scripts/lib/delta_gate.py --check
 run_layer X layer_x_lane || overall=1
@@ -771,46 +792,51 @@ def selftest() -> int:
     expect("a pinned program neither links", decl.pinned_neither, ["z_d"])
     expect("a file's tests count every declaration", decl.tests(), 5)
     expect("a whole-file guard is read with a quoted label",
-           whole_file_guard(RUNCI_SAMPLE, "one_file"), (3, 11))
+           whole_file_guard(RUNCI_SAMPLE, "one_file"), 11)
     expect("two whole-file guards are refused",
            "2 whole-file" in raises(lambda: whole_file_guard(RUNCI_SAMPLE, "two_guards")), True)
-    expect("a guard of no exact count is refused",
-           "no exact count" in raises(lambda: whole_file_guard(RUNCI_SAMPLE, "at_least")), True)
     expect("a file with no whole-file guard is refused",
            "0 whole-file" in raises(lambda: whole_file_guard(RUNCI_SAMPLE, "absent")), True)
     lanes = lane_resolver(RUNCI_SAMPLE)
     suite = Suite("s", "sample", ("one_file",), "", ())
+
+    def rec3(layers: list[str]) -> set[str]:
+        return {f"wz-integration-tests|tests/it/main.rs|files::one_file::t{i}" for i in range(3)} \
+            | {"wz-integration-tests|tests/it/main.rs|files::other::t0", "p|src/lib.rs|files::one_file::x"} \
+            if layers == ["X"] else set()
     # z_a and z_b run on wz; z_c only on the control: the three tests the sample lane guards.
     three = (RUST_SAMPLE.replace('run_upstream_test("z_e");', "")
              .replace('pinned("z_d", &WITH_HOOKS, &["_z_x"], Control::CannotLink(&["_z_x"]));',
                       ""))
-    got = read_suite(suite, RUNCI_SAMPLE, {"one_file": three}, lanes, None)
+    got = read_suite(suite, RUNCI_SAMPLE, {"one_file": three}, lanes, None, recorded=rec3)
     expect("wz passes the programs it runs", got.wz_passes, 2)
     expect("the original also passes the pinned program it runs", got.control_passes, 3)
     expect("the shortfall is what the original passes and wz does not", got.shortfall, 1)
-    private = read_suite(suite, RUNCI_SAMPLE, {"one_file": three}, lanes, None, frozenset({"z_c"}))
+    private = read_suite(suite, RUNCI_SAMPLE, {"one_file": three}, lanes, None, frozenset({"z_c"}), recorded=rec3)
     expect("a pinned program that reaches the private layer is counted on neither library",
            (private.wz_passes, private.control_passes, private.shortfall, private.population),
            (2, 2, 0, 3))
     expect("a program classified private and run on wz is refused",
            "private layer" in raises(lambda: read_suite(suite, RUNCI_SAMPLE, {"one_file": three},
-                                                        lanes, None, frozenset({"z_a"}))), True)
+                                                        lanes, None, frozenset({"z_a"}), recorded=rec3)), True)
     expect("the suite's lane is the lane of its guard", got.lanes, ["X"])
-    expect("a guard that disagrees with the file is refused",
-           "guards 3" in raises(lambda: read_suite(suite, RUNCI_SAMPLE,
-                                                   {"one_file": RUST_SAMPLE}, lanes, None)),
-           True)
+    expect("a file whose layer's test record holds none of its tests is refused",
+           "holds no test of one_file" in raises(lambda: read_suite(
+               suite, RUNCI_SAMPLE, {"one_file": three}, lanes, None, recorded=lambda _: set())), True)
+    expect("a record that holds another number of the file's tests than it declares is refused",
+           "holds 3 test(s) of one_file and the file declares 5" in raises(lambda: read_suite(
+               suite, RUNCI_SAMPLE, {"one_file": RUST_SAMPLE}, lanes, None, recorded=rec3)), True)
     expect("a missing file is refused",
-           "missing" in raises(lambda: read_suite(suite, RUNCI_SAMPLE, {}, lanes, None)), True)
+           "missing" in raises(lambda: read_suite(suite, RUNCI_SAMPLE, {}, lanes, None, recorded=rec3)), True)
     expect("an upstream program no file declares is refused",
            "z_new" in raises(lambda: read_suite(suite, RUNCI_SAMPLE, {"one_file": three}, lanes,
-                                                ["z_a", "z_b", "z_c", "z_new"])), True)
+                                                ["z_a", "z_b", "z_c", "z_new"], recorded=rec3)), True)
     expect("a declared program upstream does not have is refused",
            "z_c" in raises(lambda: read_suite(suite, RUNCI_SAMPLE, {"one_file": three}, lanes,
-                                              ["z_a", "z_b"])), True)
+                                              ["z_a", "z_b"], recorded=rec3)), True)
     expect("an upstream population the files cover is cross-checked",
            read_suite(suite, RUNCI_SAMPLE, {"one_file": three}, lanes,
-                      ["z_a", "z_b", "z_c"]).population_checked, True)
+                      ["z_a", "z_b", "z_c"], recorded=rec3).population_checked, True)
 
     # ---- (b)
     decl_sample = {

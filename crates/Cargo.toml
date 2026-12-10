@@ -52,6 +52,10 @@ members = [
     # The C runtime that library links on the MSVC targets in Visual Studio's place, so it links
     # with the toolchain's own linker and imports no C runtime DLL.
     "wz-msvc-runtime",
+    # What a host's C library without `std` defines in its last crate (the global allocator, the
+    # panic handler, the personality routine), for the pico library and for the library of its
+    # additional doors alike.
+    "wz-cdylib-runtime",
     # The doors of wz-capi-pico's additional features as a library of their own, built from the
     # same sources over the core library's C ABI: the second form of the pico library
     # (docs/capi-pico-additional-library.md).
@@ -74,6 +78,13 @@ members = [
     # The cooperative engine behind the port: one session-core session the program steps, as
     # zenoh-pico's single-threaded arm does, with no runtime thread of its own.
     "wz-capi-coop",
+    # The session's control plane, written once over values: built against the session core alone, so
+    # it names no link stack, clock source or ABI (docs/design/control-plane-one-body.md).
+    "wz-session-control",
+    # The cooperative engine's read made by tasks of a tokio runtime (driver form C,
+    # docs/design/tokio-engine-exit.md 2.5): a session's turns waited on with the reactor's
+    # readiness, for a program that runs tokio and wants no read thread of the library's.
+    "wz-driver-tokio",
     # Inventory atom `api-compat-rust` (open-debt item 910, the zenoh family's Rust API): the
     # zenoh crate's public Rust API at the pin, its library named `zenoh` and versioned as the
     # pinned zenoh, so a Rust user replaces zenoh by changing one dependency line.
@@ -93,8 +104,14 @@ members = [
     "wz-zenoh-protocol",
     "wz-zenoh-codec",
     "wz-zenoh-shm",
+    # The shared memory of the process as a session engine on a host sends and reads it, over
+    # `wz-zenoh-shm`, shared by the tokio engine and the cooperative one.
+    "wz-shm-host",
     "wz-zenoh-util",
     "wz-zenoh-config",
+    # The ecosystem crate `zenoh-ext` over `zenoh`, its advanced entities hosted on the session's
+    # engine by `wz-ext-pubsub` (docs/design/zenoh-ext-on-the-session-engine.md).
+    "wz-zenoh-ext",
     # R311y578 (G1) — pcap ingest + link/IP/TCP decapsulation + TCP flow
     # reassembly, feeding `wz_session_core::passive`. Knows nothing about
     # zenoh; the seam is a byte stream plus a direction, so a live tap can
@@ -119,6 +136,12 @@ members = [
     # built from it: the one reading both the tokio runtime and the cooperative host use, so the
     # policy under a multicast socket is written once.
     "wz-host-net",
+    # A hosted OS's files read whole, secrets by the owner-only rule, new files made whole: what
+    # an identity's maker and reader stand on, with no runtime under it.
+    "wz-host-file",
+    # Where a datagram was sent, as the host tells it with each one, and which of a group link's
+    # datagrams it keeps by that: the one reading both engines' group links read through.
+    "wz-dgram-dest",
     # The two ways a TLS config key hands over PEM material (a file path, a base64 token), resolved
     # into the PEM bytes both the tokio engine's rustls configs and the cooperative engine's Mbed
     # TLS channel take, so the refusal of an empty file is written once.
@@ -133,6 +156,9 @@ members = [
     # The node's time (§5.18): the wall clock in NTP64, the node HLC with its per-role switch, and
     # the stamper that borrows it, which every engine that stamps shares.
     "wz-node-time",
+    # The reader of a node's configuration document and the defaults it plans from, which every
+    # engine opens from and the plan door and the offline tool read with no engine at all.
+    "wz-open-plan",
     # What a node or a driver sends over time (docs/target-build-contract.md 5c): arrivals, payloads,
     # the pacing of a recorded sequence and payload mutation, which the replay tool and the traffic
     # driver both play.
@@ -198,6 +224,10 @@ members = [
     # `conformance/suite/` and held to their formats. It links nothing of the engine.
     "wz-conformance-suite",
     "wz-runtime-core",
+    # The keyexpr wildcard matcher, beneath the session core and reading no build configuration,
+    # so the upstream key expression crate a procedural macro compiles for the host needs no
+    # session core.
+    "wz-keyexpr-match",
     "wz-session-core",
     # The server layer above the core, one crate per concern, each built on the core and never
     # named by it (`scripts/lib/layer_direction_gate.py`): the auth methods, the storage plane and
@@ -226,7 +256,7 @@ members = [
     # wz-runtime-tokio so the runtime-agnostic kernel mirrors the
     # kernel(wz-session-core)/forwarder(wz-runtime-tokio) split (its first pair,
     # RouteTable and RoutingForwarder, was retired in R2912).
-    # std-allowed (petgraph is std-only), pulled only by routing-peer.
+    # It builds without `std`, for the gossip plane of a cooperative engine.
     "wz-routing-graph",
     # R311tt — the §5.16 access-control ACL policy KERNEL (pure decision engine,
     # zenoh interceptor/authorization.rs mirror). Lifted out of wz-runtime-tokio
@@ -240,8 +270,21 @@ members = [
     # (Session) + wz-session-core (keyexpr canon + encoding). No MCU build
     # pulls it.
     "wz-rest",
+    # A storage hosted on a session of the Rust API, over wz-storage's `StorageHost` seam. At the
+    # layer of wz-rest, above both: wz-storage cannot name the API (zenoh -> wz-capi-coop -> wz-admin
+    # -> wz-storage would close a cycle) and the API carries nothing wz-only (C10).
+    "wz-storage-host",
+    # The durable storage volume over a directory tree, upstream's filesystem backend's format. It
+    # names no engine, so a storage host on either engine registers it.
+    "wz-storage-filesystem",
+    # The volume a backend's name or a declared volume resolves to, the same on either engine's
+    # host of the storage manager.
+    "wz-storage-volumes",
     "wz-runtime-tokio",
     "wz-runtime-tokio-test-support",
+    # The port pickers and TLS certificates of the tests, naming no engine, so a test build of
+    # the cooperative engine reaches them without the tokio test-support crate.
+    "wz-host-test-support",
     # R311mo (Level B) — isolated multicast-only test crate for the tokio
     # Session API. Like the wz-mcu-* crates it CANNOT join the `--workspace`
     # unification (the workspace pulls transport-unicast in from siblings,
@@ -280,6 +323,9 @@ members = [
     # Why a link went, and the one reading of a host's error numbers into the kinds a session tells
     # a program, which both engines read a socket's failure through.
     "wz-link-cause",
+    # The router's tables, sans-I/O, lifted out of the tokio engine so either engine can hold the
+    # router role over them (docs/design/tokio-engine-exit.md, step T1 (b)).
+    "wz-router-core",
     # The global heap as the runtime services' allocator: the one out-of-line body the session
     # core, the cooperative runtime and the engine take and give back their heap blocks through.
     "wz-heap",
@@ -291,6 +337,16 @@ members = [
     # authentication over the pinned Mbed TLS, as a stream over the cooperative runtime's
     # stream port.
     "wz-tls-mbedtls",
+    # The host's secure channel over rustls's unbuffered API, the same stream port's channel as
+    # wz-tls-mbedtls: the `tls/` link of a host library on the cooperative engine.
+    "wz-tls-rustls",
+    # The host's QUIC connections over quinn-proto, the streams the cooperative runtime's `quic/`
+    # links run over.
+    "wz-link-quic",
+    # A QUIC connection of fixed memory and the TLS 1.3 handshake it carries, over the primitives of
+    # the image's crypto library: the protocol under the `quic/` link of an image with no allocator
+    # (docs/design/slot-quic.md).
+    "wz-quic",
     "wz-link-lwip",
     # The MCU session shell that is written once for every network stack (no_std
     # lib; the application layer, the admin node, the connection manager and the
@@ -443,10 +499,13 @@ opt-level = 3
 # (`scripts/lib/capability_cost_gate.py`). It is linked as one program (`fat`, one codegen unit):
 # a generic instantiated in several crates is kept once and what no export reaches is not
 # carried, where thin LTO left 201 same-named copies (43,573 bytes) in the Windows x64 DLL with
-# `std`. A panic still unwinds inside Rust, as in `release`, but no ABI door catches it: a panic
-# that reaches an `extern "C"` frame aborts there (`ffi::catch` is a plain call, the owner's
-# panic policy for the C libraries). The panic strategy row stays until the C libraries' packages
-# move onto `capi-nostd` (std-heap SH3). Selected with `cargo build --profile ship`.
+# `std`. A panic unwinds, as in `release`. The zenoh-c ABI's doors catch it and answer an error
+# code (`wz-capi-c`'s `ffi::guarded` and `guard_val` are `catch_unwind`), which needs the
+# unwinding; the pico ABI's doors are plain calls (`wz-capi-pico`'s `ffi::catch`), so a panic that
+# reaches one aborts at its `extern "C"` frame. The profile moves to `panic = "abort"` once no door
+# of a shipped library reaches a panic (decision Q5 of docs/c-abi-engine-and-memory.md), which
+# `scripts/lib/no_panic_gate.py` reads from each library's call graph. Selected with
+# `cargo build --profile ship`.
 [profile.ship]
 inherits = "release"
 lto = "fat"
@@ -454,8 +513,9 @@ codegen-units = 1
 
 # The C ABI libraries for a deployer who wants the smallest binary, selected with
 # `cargo build --profile capi-small`. A panic ABORTS the process without unwinding. Under `ship`
-# a panic aborts at the C boundary too, as no ABI door catches one (`ffi::catch` is a plain
-# call); what this profile drops beyond that is the unwind tables and the std backtrace support.
+# a panic of the pico ABI aborts at the C boundary too (its `ffi::catch` is a plain call) and one of
+# the zenoh-c ABI is caught and answered with an error code (`ffi::guarded`); what this profile
+# drops beyond that is the unwinding, its tables and the std backtrace support.
 # zenoh-pico is C, where the same bug is an assertion or a fault, so for the pico-class client
 # this is the like-for-like build. Moving the C libraries' packages onto an aborting profile is
 # std-heap SH3's, not this comment's. The size gate grades both profiles

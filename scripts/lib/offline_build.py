@@ -99,10 +99,13 @@ messages) the version a checkout build of the same tree composes, `v<version>-<g
 expected version is asked of `git` in the checkout, outside the sandbox. The product is not
 searched for the string: a bundle that never reads `zenoh::GIT_VERSION` (ap-demo) links it away.
 
-The staging directory is `WZ_OFFLINE_BUILD_ROOT`, else the machine's cache directory
-(`$XDG_CACHE_HOME`, else `~/.cache`) under `watching-zenoh/offline-build/<key of the checkout>`. It
-persists, so a second run copies what changed and builds incrementally; a root inside the checkout is
-refused, because the sandbox covers the checkout.
+The staging directory is named by the tree it builds (`scripts/lib/tree_root.py`), under
+`WZ_OFFLINE_BUILD_BASE`, else the machine's cache directory (`$XDG_CACHE_HOME`, else `~/.cache`)
+under `watching-zenoh/offline-build`. Not by the checkout's path: a stage copies each file with its
+times, and cargo, which judges a path dependency fresh by times, would keep a build another tree
+made in a stage the two shared. A run of the same tree again builds incrementally; the two stages
+used last are kept and the rest retired. A base inside the checkout
+is refused, because the sandbox covers the checkout.
 
 Exit 0 on success, 1 on a finding or a failed build, 2 on a usage error or a host that cannot hold
 the sandbox.
@@ -111,7 +114,9 @@ the sandbox.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
+import io
 import json
 import os
 import re
@@ -121,6 +126,8 @@ import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 ROOT = Path(__file__).resolve().parents[2]
 DECL = ROOT / "deploy" / "offline-build.json"
@@ -859,21 +866,20 @@ def check(decl: dict) -> tuple[Graph, dict[tuple[str, str], Package]]:
 # The build, in a sandbox that holds only the entry
 
 
-def stage_root(env: dict[str, str] | None = None) -> Path:
+def stage_base(env: dict[str, str] | None = None) -> Path:
+    """The directory that holds the stages, each named by the tree it builds (`tree_root.held`)."""
     env = os.environ if env is None else env
-    given = env.get("WZ_OFFLINE_BUILD_ROOT", "")
+    given = env.get("WZ_OFFLINE_BUILD_BASE", "")
     if given:
-        root = Path(given)
-        if not root.is_absolute():
-            raise Unusable(f"WZ_OFFLINE_BUILD_ROOT must be an absolute path, got {given!r}")
+        base = Path(given)
+        if not base.is_absolute():
+            raise Unusable(f"WZ_OFFLINE_BUILD_BASE must be an absolute path, got {given!r}")
     else:
-        cache = Path(env.get("XDG_CACHE_HOME") or Path.home() / ".cache")
-        key = hashlib.sha256(str(ROOT).encode()).hexdigest()[:12]
-        root = cache / "watching-zenoh" / "offline-build" / key
-    # Both spellings: a `target` of the checkout may be a link to a machine cache, and a root under it
+        base = Path(env.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "watching-zenoh" / "offline-build"
+    # Both spellings: a `target` of the checkout may be a link to a machine cache, and a base under it
     # is still a path the checkout names.
-    resolved = Path(os.path.realpath(root))
-    for spelling in (Path(os.path.normpath(root)), resolved):
+    resolved = Path(os.path.realpath(base))
+    for spelling in (Path(os.path.normpath(base)), resolved):
         if spelling.is_relative_to(ROOT) or spelling.is_relative_to(ROOT.resolve()):
             raise Unusable(f"the staging directory {spelling} is inside the checkout, which the sandbox covers")
     return resolved
@@ -1131,64 +1137,71 @@ def build(decl: dict, ids: list[str]) -> None:
     commit = describe_checkout()
     expected = f"v{reader_version}-{commit}"
 
-    stage = stage_root()
-    src = stage / "src"
-    stage_source(decl, src)
-    crates_dir = vendor(decl, src, stage)
-    bindir = toolchain_bin(decl["toolchain"]["channel"])
-    path = [tool_dir(decl, stage, bundles), stub_dir(stage), bindir]
-    target = stage / "target"
-    calls = stage / "calls.log"
-    env = {"HOME": str(stage / "home"), "CARGO_HOME": str(cargo_home(stage, crates_dir)),
-           "CARGO_TARGET_DIR": str(target), "TMPDIR": "/tmp", "OFFLINE_BUILD_CALLS": str(calls),
-           decl["commit_input"]["variable"]: commit}
-    for key in CARRIED:
-        if os.environ.get(key):
-            env[key] = os.environ[key]
-    (stage / "home").mkdir(exist_ok=True)
-    logs = stage / "logs"
-    logs.mkdir(exist_ok=True)
-    workspace = src / Path(decl["cargo"]["manifest"]).parent
-    failed: list[str] = []
-    for b in bundles:
-        calls.write_text("")
-        argv = [str(bindir / "cargo"), *bundle_argv(decl, b)[1:]]
-        log = logs / f"{b['id']}.log"
-        messages = logs / f"{b['id']}.messages.jsonl"
-        print(f"  offline-build: {b['id']}: {' '.join(argv[1:])} (log {log})", flush=True)
-        with log.open("w") as err, messages.open("w") as out:
-            rc = subprocess.run(sandbox_argv(stage, bindir, path, env, workspace) + argv,
-                                stdout=out, stderr=err, check=False).returncode
-        problems: list[str] = []
-        if rc != 0:
-            tail = log.read_text(errors="replace").splitlines()[-40:]
-            problems.append(f"cargo exited {rc}; the log ends:\n      " + "\n      ".join(tail))
-        made = [c for c in calls.read_text().splitlines() if c]
-        if made:
-            problems.append("called a program a build with no network and no history must not: " + "; ".join(made))
-        if rc == 0:
-            products = target / decl["cargo"]["product_dir"]
-            for product in b["products"]:
-                if not (products / product).is_file():
-                    problems.append(f"declared product {product} is not in {products}")
-            holds_reader = any(meta.get(k) and meta[k].dir.resolve() == reader_dir.resolve()
-                               for k in graph.packages[b["id"]])
-            if holds_reader:
-                staged_reader = src / reader_dir.resolve().relative_to(ROOT.resolve())
-                given = script_env(messages.read_text(errors="replace"), staged_reader,
-                                   decl["commit_input"]["rustc_env"])
-                if given != [expected]:
-                    problems.append(f"the build script of {staged_reader} handed rustc "
-                                    f"{decl['commit_input']['rustc_env']}={given}, where a checkout build "
-                                    f"of this tree composes [{expected!r}]")
-        if problems:
-            failed.append(b["id"])
-            print(f"  offline-build FAIL {b['id']}:\n    " + "\n    ".join(problems), file=sys.stderr)
-        else:
-            print(f"  offline-build: {b['id']} built with no network, no .git and only the declared inputs")
-    if failed:
-        raise Finding(f"{len(failed)} of {len(bundles)} bundles failed the offline build: {', '.join(failed)}")
+    # Imported here: the build alone names its stage by the tree, through git, and every other mode
+    # reads the entry file alone, as a caller with no .git reads it.
+    import tree_root
 
+    try:
+        with tree_root.held(stage_base(), ROOT) as stage:
+            src = stage / "src"
+            stage_source(decl, src)
+            crates_dir = vendor(decl, src, stage)
+            bindir = toolchain_bin(decl["toolchain"]["channel"])
+            path = [tool_dir(decl, stage, bundles), stub_dir(stage), bindir]
+            target = stage / "target"
+            calls = stage / "calls.log"
+            env = {"HOME": str(stage / "home"), "CARGO_HOME": str(cargo_home(stage, crates_dir)),
+                   "CARGO_TARGET_DIR": str(target), "TMPDIR": "/tmp", "OFFLINE_BUILD_CALLS": str(calls),
+                   decl["commit_input"]["variable"]: commit}
+            for key in CARRIED:
+                if os.environ.get(key):
+                    env[key] = os.environ[key]
+            (stage / "home").mkdir(exist_ok=True)
+            logs = stage / "logs"
+            logs.mkdir(exist_ok=True)
+            workspace = src / Path(decl["cargo"]["manifest"]).parent
+            failed: list[str] = []
+            for b in bundles:
+                calls.write_text("")
+                argv = [str(bindir / "cargo"), *bundle_argv(decl, b)[1:]]
+                log = logs / f"{b['id']}.log"
+                messages = logs / f"{b['id']}.messages.jsonl"
+                print(f"  offline-build: {b['id']}: {' '.join(argv[1:])} (log {log})", flush=True)
+                with log.open("w") as err, messages.open("w") as out:
+                    rc = subprocess.run(sandbox_argv(stage, bindir, path, env, workspace) + argv,
+                                        stdout=out, stderr=err, check=False).returncode
+                problems: list[str] = []
+                if rc != 0:
+                    tail = log.read_text(errors="replace").splitlines()[-40:]
+                    problems.append(f"cargo exited {rc}; the log ends:\n      " + "\n      ".join(tail))
+                made = [c for c in calls.read_text().splitlines() if c]
+                if made:
+                    problems.append("called a program a build with no network and no history must not: " + "; ".join(made))
+                if rc == 0:
+                    products = target / decl["cargo"]["product_dir"]
+                    for product in b["products"]:
+                        if not (products / product).is_file():
+                            problems.append(f"declared product {product} is not in {products}")
+                    holds_reader = any(meta.get(k) and meta[k].dir.resolve() == reader_dir.resolve()
+                                       for k in graph.packages[b["id"]])
+                    if holds_reader:
+                        staged_reader = src / reader_dir.resolve().relative_to(ROOT.resolve())
+                        given = script_env(messages.read_text(errors="replace"), staged_reader,
+                                           decl["commit_input"]["rustc_env"])
+                        if given != [expected]:
+                            problems.append(f"the build script of {staged_reader} handed rustc "
+                                            f"{decl['commit_input']['rustc_env']}={given}, where a checkout build "
+                                            f"of this tree composes [{expected!r}]")
+                if problems:
+                    failed.append(b["id"])
+                    print(f"  offline-build FAIL {b['id']}:\n    " + "\n    ".join(problems), file=sys.stderr)
+                else:
+                    print(f"  offline-build: {b['id']} built with no network, no .git and only the declared inputs")
+            if failed:
+                raise Finding(f"{len(failed)} of {len(bundles)} bundles failed the offline build: {', '.join(failed)}")
+
+    except tree_root.Unusable as e:
+        raise Unusable(str(e)) from e
 
 # ---------------------------------------------------------------------------------------------
 # Self-test
@@ -1354,7 +1367,7 @@ def selftest() -> int:
     try:
         # Any path under the checkout is refused; this one names no product
         # directory, so the artifact-root lint has nothing to read into it.
-        stage_root({"WZ_OFFLINE_BUILD_ROOT": str(ROOT / "staged-inside-the-checkout")})
+        stage_base({"WZ_OFFLINE_BUILD_BASE": str(ROOT / "staged-inside-the-checkout")})
         refused = False
     except Unusable:
         refused = True
@@ -1375,6 +1388,34 @@ def selftest() -> int:
            cargo_commands(decl, "selftest", []) == [] and cargo_commands(decl, "firmware", []) == [])
     expect("--print-cargo-argv of an unknown bundle (or one the lane computes) is refused",
            _refused(lambda: cargo_commands(decl, "build", ["@UNKNOWN@"])))
+
+    # A printer's command line is read by `parse` and answered by `printed`, the two halves `main`
+    # runs them with, in this process: what is judged is how the words are read.
+    def mode(*words: str) -> tuple[int, str]:
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                args = parse(list(words))
+        except SystemExit as stop:
+            return (stop.code if isinstance(stop.code, int) else 2), ""
+        lines = printed(decl, args)
+        return 0, "" if lines is None else "".join(line + "\n" for line in lines)
+
+    def lines_of(lines: list[str]) -> tuple[int, str]:
+        return 0, "".join(line + "\n" for line in lines)
+
+    first = decl["firmware"][0]
+    # Red if a printer reads another word than its ID (and FIELD), prints another build's lines, or
+    # takes a word count its mode does not.
+    expect("each firmware printer reads its ID, and --firmware-field its FIELD, after the option",
+           mode("--firmware-ids") == lines_of([f["id"] for f in decl["firmware"]])
+           and mode("--firmware-cargo", first["id"]) == lines_of(firmware_argv(first))
+           and mode("--firmware-env", first["id"]) == lines_of(firmware_env(first))
+           and mode("--firmware-commands", first["id"]) == lines_of(firmware_commands(decl, first))
+           and mode("--firmware-field", first["id"], "target") == lines_of(firmware_field(first, "target")))
+    expect("a printer given another number of words than its mode reads is refused",
+           [mode(*words)[0] for words in (("--firmware-cargo",), ("--firmware-field", first["id"]),
+                                          ("--firmware-ids", first["id"]), ("--check", first["id"]),
+                                          ("--firmware-env", first["id"], "x"))] == [2] * 5)
 
     if fails:
         for f in fails:
@@ -1567,7 +1608,8 @@ def selftest_firmware(decl: dict, expect) -> None:
            any("is not lowercase" in p for p in shape_findings(upper)))
 
 
-def main() -> int:
+def parse(argv: list[str] | None = None) -> argparse.Namespace:
+    """The command line read, each mode's word count held; a wrong one exits 2 as argparse does."""
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", action="store_true")
@@ -1575,14 +1617,44 @@ def main() -> int:
     mode.add_argument("--selftest", action="store_true")
     mode.add_argument("--product-dir", action="store_true")
     mode.add_argument("--firmware-ids", action="store_true")
-    mode.add_argument("--firmware-cargo", metavar="ID")
-    mode.add_argument("--firmware-env", metavar="ID")
-    mode.add_argument("--firmware-commands", metavar="ID")
-    mode.add_argument("--firmware-field", nargs=2, metavar=("ID", "FIELD"))
+    # A firmware printer is named by its option alone and reads its ID (and FIELD) as the words
+    # after it: the planner reads a run's mode off the options its command line spells, and keys a
+    # printer's run by what that mode reads (`lane_digest.py`); an option's value it cannot.
+    mode.add_argument("--firmware-cargo", action="store_true", help="ID: that build's cargo argv")
+    mode.add_argument("--firmware-env", action="store_true", help="ID: that build's environment")
+    mode.add_argument("--firmware-commands", action="store_true", help="ID: the commands its tools put on PATH")
+    mode.add_argument("--firmware-field", action="store_true", help="ID FIELD: one field of that build")
+    ap.add_argument("words", nargs="*", metavar="ID", help="the ID (and FIELD) a firmware printer reads")
     ap.add_argument("--bundle", action="append", default=[], help="with --build: one bundle id (repeatable)")
     ap.add_argument(PRINT_CARGO_ARGV, action="store_true",
                     help="print the cargo commands the run would make, one JSON object a line, and run none")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
+    reads = 2 if args.firmware_field else int(args.firmware_cargo or args.firmware_env or args.firmware_commands)
+    if len(args.words) != reads:
+        ap.error(f"this mode reads {reads} word(s) after its option, not {len(args.words)}")
+    return args
+
+
+def printed(decl: dict, args: argparse.Namespace) -> list[str] | None:
+    """The lines a printer mode prints, `None` for a mode that is no printer. The printers read the
+    file alone: a caller with no `.git` and no cargo reads them too."""
+    if args.product_dir:
+        return [decl["cargo"]["product_dir"]]
+    if args.firmware_ids:
+        return [f["id"] for f in decl["firmware"]]
+    if args.firmware_cargo:
+        return firmware_argv(firmware_build(decl, args.words[0]))
+    if args.firmware_env:
+        return firmware_env(firmware_build(decl, args.words[0]))
+    if args.firmware_commands:
+        return firmware_commands(decl, firmware_build(decl, args.words[0]))
+    if args.firmware_field:
+        return firmware_field(firmware_build(decl, args.words[0]), args.words[1])
+    return None
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse(argv)
     try:
         if args.print_cargo_argv:
             decl = load()
@@ -1593,20 +1665,7 @@ def main() -> int:
         if args.selftest:
             return selftest()
         decl = load()
-        # The printers read the file alone: a caller with no `.git` and no cargo reads them too.
-        lines: list[str] | None = None
-        if args.product_dir:
-            lines = [decl["cargo"]["product_dir"]]
-        elif args.firmware_ids:
-            lines = [f["id"] for f in decl["firmware"]]
-        elif args.firmware_cargo is not None:
-            lines = firmware_argv(firmware_build(decl, args.firmware_cargo))
-        elif args.firmware_env is not None:
-            lines = firmware_env(firmware_build(decl, args.firmware_env))
-        elif args.firmware_commands is not None:
-            lines = firmware_commands(decl, firmware_build(decl, args.firmware_commands))
-        elif args.firmware_field is not None:
-            lines = firmware_field(firmware_build(decl, args.firmware_field[0]), args.firmware_field[1])
+        lines = printed(decl, args)
         if lines is not None:
             sys.stdout.write("".join(line + "\n" for line in lines))
             return 0
@@ -1617,7 +1676,8 @@ def main() -> int:
                   f"submodules {', '.join(graph.submodules) or 'none'}; "
                   f"{len(decl['firmware'])} firmware builds)")
             return 0
-        build(decl, args.bundle)
+        if args.build:
+            build(decl, args.bundle)
         return 0
     except Finding as e:
         print(f"offline_build FAIL: {e}", file=sys.stderr)
@@ -1625,7 +1685,6 @@ def main() -> int:
     except Unusable as e:
         print(f"offline_build: cannot run: {e}", file=sys.stderr)
         return 2
-
 
 if __name__ == "__main__":
     sys.exit(main())

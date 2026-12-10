@@ -1025,6 +1025,43 @@ impl StreamAssembler {
         self.run_at(stream_offset).and_then(|run| run.at_ns())
     }
 
+    /// The earliest instant a message not yet read off this direction can still
+    /// be stamped with, when nothing before stream offset `from` is left to
+    /// read: the least instant of the bytes `from..` the stream holds and of
+    /// every segment held ahead of a hole. `None` when there are none.
+    ///
+    /// A message is stamped by the run its first byte is in, and one may begin
+    /// at any of those bytes; a run that waited behind a hole can be older than
+    /// the one before it, so the least of them is the bound and the first is
+    /// not. A byte whose packet stated no instant, or that was trimmed, is
+    /// stamped by its reader's clock instead, which `clock` is.
+    pub(crate) fn earliest_unread_instant(&self, from: usize, clock: Option<u64>) -> Option<u64> {
+        let mut earliest: Option<u64> = None;
+        let mut offer = |at: Option<u64>| {
+            if let Some(at) = at.or(clock) {
+                earliest = Some(earliest.map_or(at, |seen| seen.min(at)));
+            }
+        };
+        if from < self.end {
+            if from < self.discarded {
+                offer(None);
+            }
+            let first = self
+                .runs
+                .first_ending_after(from.max(self.discarded) as u64);
+            for run in self.runs.iter_from(first) {
+                if run.stream_offset as usize >= self.end {
+                    break;
+                }
+                offer(run.at_ns());
+            }
+        }
+        for held in &self.pending {
+            offer(held.at_ns);
+        }
+        earliest
+    }
+
     /// How far the bytes `start..end` of the stream are known to be the ones
     /// their sender wrote, by the checksums of the packets that carried them:
     /// the weakest of those packets'. `None` when one of them failed its
@@ -1488,7 +1525,7 @@ impl SegmentCopies {
         let d = usize::from(!seg.from_low);
         let len = u32::try_from(seg.payload.len()).unwrap_or(u32::MAX);
         let fingerprint = fingerprint(seg);
-        let interface = seg.ip.interface.unwrap_or(NO_INTERFACE);
+        let interface = seg.ip.interface.map_or(NO_INTERFACE, |i| i.id);
         if self.read_off[d].note(interface) {
             self.dropped[d] += core::mem::take(&mut self.unowed[d]);
         }
@@ -2129,7 +2166,11 @@ mod tests {
 
     /// `seg` as read off capture interface `interface`.
     fn on(interface: u32, mut s: Segment<'static>) -> Segment<'static> {
-        s.ip.interface = Some(interface);
+        s.ip.interface = Some(crate::ip_facts::PacketInterface {
+            section: 0,
+            id: interface,
+            resolution: crate::capture_time::TsResolution::MICROS,
+        });
         s
     }
 

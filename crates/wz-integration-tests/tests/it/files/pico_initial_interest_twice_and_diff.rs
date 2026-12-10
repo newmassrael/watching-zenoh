@@ -25,12 +25,10 @@
 //!
 //! ## The oracle is a build product, and this row belongs to the lane that provisions it
 //!
-//! `libzenohpico.so` and the zenoh-c library come from `scripts/build-zenoh-pico-cli.sh` and the
-//! zenoh-c build. The dialler is a real zenoh-c peer, so the row is owned by Layer C1cc, whose job
-//! provisions that oracle and fails instead of skipping when it is absent (`WZ_C1CC_REQUIRE`).
-//! Layer E, where the row first stood, runs in a job that provisions no zenoh-c: an absence that
-//! FAILED the row there graded the job and not the listener. Layer E's `--ignored` sweep still
-//! reaches the row, and where the oracle is absent it skips with a note, as the `zenoh_c_*` rows do.
+//! `libzenohpico.so` and the zenoh-c library are the `zenoh-pico` and `zenoh-c` test fixtures,
+//! which the row makes present itself wherever it runs (`scripts/lib/fixtures.toml`). The dialler
+//! is a real zenoh-c peer, so the row is owned by Layer C1cc; Layer E's `--ignored` sweep reaches it
+//! too, and a fixture that cannot be made fails it there with the store's reason.
 //!
 //! ## Reading a red
 //!
@@ -189,7 +187,7 @@ fn run_arm(
     rust_log: &str,
     arm: &str,
 ) -> Arm {
-    let port = wz_runtime_tokio_test_support::free_port();
+    let port = wz_host_test_support::free_port();
     let mut listener_capture = tempfile::tempfile().expect("the listener's capture");
     let mut listener_errors = tempfile::tempfile().expect("the listener's error capture");
     let listener_child = ChildGuard::wrap(
@@ -250,15 +248,8 @@ fn a_zenoh_peer_that_dials_a_pico_listener_is_not_left_waiting_on_wz_and_zenoh_p
     let dir = tempfile::tempdir().expect("tempdir");
     // The dialler links the real zenoh-c library alone, so the pairing of its header with wz's
     // zenoh-c cdylib, which other rows check, is not a fact this row depends on.
-    let Some((zc_include, _libdir, _examples)) = zenoh_c_oracle() else {
-        eprintln!(
-            "skip: the zenoh-c ORACLE is absent. This row needs zenoh-c's headers, libzenohc.so \
-             and its examples (default prefix ~/.local, override WZ_ZENOH_C_PREFIX). \
-             Layer C1cc with WZ_C1CC_REQUIRE=1 fails instead of skipping."
-        );
-        return;
-    };
-    let zc_lib = zenoh_c_shared_library().expect("the zenoh-c shared library");
+    let (zc_include, _libdir, _examples) = zenoh_c_oracle();
+    let zc_lib = zenoh_c_shared_library();
     let zc_libdir = zc_lib
         .parent()
         .expect("libzenohc.so has a parent")

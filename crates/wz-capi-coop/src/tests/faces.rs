@@ -11,7 +11,6 @@
 
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::SessionEngine;
 use wz_session_core::face::{FaceEventKind, FaceSnapshot};
 use wz_session_core::link::LinkKind;
 use wz_session_core::link_life::LinkPhase;
@@ -43,7 +42,7 @@ fn a_session_reports_the_face_it_stands_on() {
         assert_eq!(face.links.len(), 1);
         let link = &face.links[0];
         assert_eq!(link.kind, Some(LinkKind::Udp), "the stand-in speaks UDP");
-        assert_eq!(link.dst, format!("udp/{STAND_IN_AT}"));
+        assert_eq!(link.dst.as_str(), format!("udp/{STAND_IN_AT}"));
         assert!(
             link.src.starts_with(&format!("udp/{SESSION_HOST}:")),
             "{}",
@@ -206,7 +205,8 @@ fn walking_the_faces_a_row_at_a_time_allocates_nothing() {
 /// sample the second pushed in the same turn of the world, which the read reads after it, the first
 /// face's row lying ahead of the second's. The CONTROL is each face's arrival, told as it came.
 /// Turned red by a change left to a hand-out at the end of the read's pass, which tells it after
-/// the sample.
+/// the sample, or by a read with no read task that claims one face a pass as a team's does
+/// (`Session::team_follows`), which reads the second face first.
 #[cfg(feature = "listen")]
 #[test]
 fn a_face_change_is_told_before_the_records_that_follow_it() {
@@ -235,10 +235,14 @@ fn a_face_change_is_told_before_the_records_that_follow_it() {
         listener
             .watch_faces(wz_session_core::face::FaceEventSink::of_arc(Arc::new(
                 move |kind: FaceEventKind, face: &FaceSnapshot| {
-                    into.lock().unwrap().push(match (kind, face.zid[0]) {
-                        (FaceEventKind::Up, _) => "up",
-                        (FaceEventKind::Down, 0xc1) => "down",
-                        (FaceEventKind::Down, _) => "down of another face",
+                    into.lock().unwrap().push(if !kind.of_face() {
+                        "a link of a face"
+                    } else if kind.is_arrival() {
+                        "up"
+                    } else if face.zid[0] == 0xc1 {
+                        "down"
+                    } else {
+                        "down of another face"
                     });
                 },
             )))
@@ -249,12 +253,12 @@ fn a_face_change_is_told_before_the_records_that_follow_it() {
                 "demo/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         into.lock().unwrap().push("sample");
                     }),
-                },
+                ),
             )
             .expect("the listener declares its subscriber");
         let first = sim.tcp_stand_in_dialling(FIRST_HOST, LISTENER_AT, 0xc1, WhatAmI::Client);
@@ -287,5 +291,145 @@ fn a_face_change_is_told_before_the_records_that_follow_it() {
             ["down", "sample"],
             "the departure is told before the record read after it: {turns:?}"
         );
+        // A read with no read task has no thread of a team to leave a face to.
+        #[cfg(all(wz_leaders, feature = "read-team"))]
+        assert_eq!(
+            listener
+                .takes
+                .faces_left_to_followers
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "a read with no team left no face to a follower"
+        );
+    });
+}
+
+/// Whether each departure of a face the session was told said its transport was closed whole.
+fn departures(engine: &EngineHold<super::sim::SimEngine>) -> Arc<Mutex<Vec<bool>>> {
+    let told: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let into = told.clone();
+    engine
+        .watch_faces(wz_session_core::face::FaceEventSink::of_arc(Arc::new(
+            move |kind: FaceEventKind, face: &FaceSnapshot| {
+                if kind.of_face() && !kind.is_arrival() {
+                    into.lock().unwrap().push(face.closed_whole);
+                }
+            },
+        )))
+        .expect("an open session watches its faces");
+    told
+}
+
+/// A face the peer closes with a Close of the session departs closed whole, as upstream's
+/// session closes a transport on such a Close and deletes none of its links
+/// (`io/zenoh-transport/src/unicast/universal/rx.rs` @
+/// `fn handle_close(&self, link: &Link, _reason: u8, session: bool) -> ZResult<()> {`). Turned red
+/// by a session that takes the peer's Close of the session as a link it lost. Only a build that
+/// tells the two ends apart (`transport-closed-whole`) keeps the fact. The stand-in of a build
+/// whose every Close names its link alone (`close-scope-link`) closes no session whole, so that
+/// build holds the link-scoped close instead (the test below).
+#[cfg(all(feature = "transport-closed-whole", not(feature = "close-scope-link")))]
+#[test]
+fn a_face_the_peer_closes_whole_departs_closed_whole() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(CoopConfig {
+            redial_ms: Some(50),
+            open_timeout_ms: 300,
+            ..sim.config()
+        });
+        let told = departures(&engine);
+        router.send(Command::Close);
+        sim.reads_until(&engine, "the face to go", || {
+            !told.lock().unwrap().is_empty()
+        });
+        assert_eq!(*told.lock().unwrap(), [true]);
+    });
+}
+
+/// A peer that closes its session closes its link to this one with a Close of that link alone, as
+/// zenoh's transport writes each Close (`io/zenoh-transport/src/unicast/universal/transport.rs` @
+/// `async fn close(&self, reason: u8) -> ZResult<()> {`), so the face departs lost with its link
+/// here, which zenoh-c's link doors tell as the link's going. Turned red by a Close that names the
+/// session where the link is the session's last.
+#[cfg(all(
+    feature = "close-scope-link",
+    feature = "transport-closed-whole",
+    feature = "listen"
+))]
+#[test]
+fn a_face_whose_peer_closes_its_session_departs_lost_with_its_link() {
+    use super::transport_mode::{dialler, listener};
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = listener(&sim, super::client_config());
+        let client = dialler(&sim, &listener, &endpoint, super::client_config());
+        let told: Arc<Mutex<Vec<bool>>> = Arc::default();
+        let into = told.clone();
+        wz_capi_port::SessionApi::watch_faces(
+            &*listener,
+            wz_session_core::face::FaceEventSink::of_arc(Arc::new(
+                move |kind: FaceEventKind, face: &FaceSnapshot| {
+                    if kind.of_face() && !kind.is_arrival() {
+                        into.lock().unwrap().push(face.closed_whole);
+                    }
+                },
+            )),
+        )
+        .expect("an open session watches its faces");
+        drop(client);
+        sim.turns_until("the listener to lose the face", || {
+            !told.lock().unwrap().is_empty()
+        });
+        assert_eq!(*told.lock().unwrap(), [false]);
+    });
+}
+
+/// In a build that does not tell the two ends apart, a face the peer closes with a Close of the
+/// session departs as every face there does, lost with its link. Turned red by a build that keeps
+/// the fact where its ABI does not read it.
+#[cfg(not(feature = "transport-closed-whole"))]
+#[test]
+fn a_face_closed_whole_departs_lost_where_the_build_tells_no_close_whole() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(CoopConfig {
+            redial_ms: Some(50),
+            open_timeout_ms: 300,
+            ..sim.config()
+        });
+        let told = departures(&engine);
+        router.send(Command::Close);
+        sim.reads_until(&engine, "the face to go", || {
+            !told.lock().unwrap().is_empty()
+        });
+        assert_eq!(*told.lock().unwrap(), [false]);
+    });
+}
+
+/// A face whose lease runs out departs lost with its link, not closed whole, as upstream deletes
+/// the link whose read failed and then the transport it was the last of
+/// (`io/zenoh-transport/src/unicast/universal/link.rs` @
+/// `zenoh_runtime::ZRuntime::RX.spawn(async move {`). The CONTROL of the test above:
+/// turned red by a session that tells every departure as closed whole.
+#[test]
+fn a_face_whose_lease_runs_out_departs_lost_with_its_link() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(CoopConfig {
+            lease_ms: 600,
+            redial_ms: Some(50),
+            open_timeout_ms: 300,
+            ..sim.config()
+        });
+        let told = departures(&engine);
+        router.freeze();
+        sim.steps_with_time(&engine, 10, "the lease to run out", || {
+            !told.lock().unwrap().is_empty()
+        });
+        assert_eq!(*told.lock().unwrap(), [false]);
     });
 }

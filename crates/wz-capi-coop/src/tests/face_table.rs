@@ -10,21 +10,23 @@
 //! routers the world's stand-ins; the others still run over the host's loopback.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use wz_capi_port::{FilterPlane, SessionDrive, SessionEngine, SubscriberSink, WireKey};
+use wz_capi_port::{FilterPlane, GetOutcome, Refusal, SessionDrive, SubscriberSink, WireKey};
 use wz_session_core::declare_form::InterestAsk;
+use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::query_mode::ConsolidationMode;
 use wz_session_core::reply_sink::ReplyKind;
 use wz_session_core::sink::SampleRef;
 
-use super::get::{ask, remote_get, settle};
+use super::get::{ask, ask_told, remote_get, settle};
 use super::sim::{each_seed, Sim};
 use super::{open, until, CatchAll, Command, Engine, Router};
-use crate::EngineHold;
+use crate::{CoopConfig, EngineHold};
 
 /// The second router is another node: a session holds one face for each zid, and two routers of
 /// one zid would be the one node dialled twice (`tests::one_face`).
@@ -64,10 +66,10 @@ fn a_declaration_and_a_put_reach_every_face() {
             keyexpr,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-            },
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+            ),
         )
     };
     subscribe("demo/early/**").expect("a session with ids left declares");
@@ -176,6 +178,67 @@ fn a_get_is_asked_of_every_face_and_ends_with_the_last_final() {
     });
 }
 
+/// A get past the session's table of pending gets is refused before its walk of the faces: no
+/// face is asked, and its callback is told it was refused once and dropped once, in the call. The
+/// CONTROL is the first get, which takes the table's one row and asks both faces. Turned red by a
+/// leg written before the get's row is taken (`has_room_for_get` in `Session::ask_legs`): a
+/// stand-in sees a second request.
+#[test]
+fn a_get_refused_for_want_of_a_row_asks_no_face_and_ends_once() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let first = sim.stand_in(CatchAll::None);
+        let second = sim.stand_in_as(SECOND_AT, SECOND_ROUTER_ZID, CatchAll::None);
+        let limits =
+            super::entity_tables::lowered(|l| l.select_max_pending_queries(Quota::at_most(1)));
+        let engine = sim.open(CoopConfig {
+            limits,
+            ..sim.config()
+        });
+        engine
+            .attach_face(&format!("udp/{SECOND_AT}"))
+            .expect("the second stand-in is dialled");
+        sim.steps_until(&engine, 0, "both faces to be up", || engine.faces_up() == 2);
+        settle(&sim, &first, &engine, Command::Silence);
+        settle(&sim, &second, &engine, Command::Silence);
+
+        let (issued, _held) = ask(&engine, "demo/g/a", &remote_get(), None);
+        assert_eq!(
+            issued,
+            Ok(2),
+            "CONTROL: the one row holds a get of both faces"
+        );
+        sim.reads_until(&engine, "both stand-ins to be asked", || {
+            [&first, &second]
+                .iter()
+                .all(|router| router.seen(|s| s.request_ids.len()) == 1)
+        });
+
+        let (refused, told) = ask_told(&engine, "demo/g/b", &remote_get(), None);
+        assert_eq!(
+            refused,
+            Err(Refusal::TableFull),
+            "refused for want of a row"
+        );
+        assert!(told.dropped(), "its callback was dropped once, in the call");
+        assert_eq!(told.end(), Some(GetOutcome::Refused));
+        assert_eq!(told.ends(), 1, "told its end once");
+        assert_eq!(
+            told.after_drop.load(Ordering::SeqCst),
+            0,
+            "told before the drop"
+        );
+        sim.rest(&engine);
+        for router in [&first, &second] {
+            assert_eq!(
+                router.seen(|s| s.request_ids.len()),
+                1,
+                "no face was asked the refused get"
+            );
+        }
+    });
+}
+
 /// The payloads of `replies`, sorted: what reached a get from faces whose order the world draws.
 fn payloads(replies: &[(ReplyKind, String, Vec<u8>)]) -> Vec<Vec<u8>> {
     let mut payloads: Vec<Vec<u8>> = replies.iter().map(|(_, _, p)| p.clone()).collect();
@@ -215,7 +278,7 @@ fn a_filter_and_a_listener_count_the_peers_of_every_face() {
                 suffix: Some("demo/m/x"),
                 aggregate: false,
             }),
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares")
@@ -267,18 +330,18 @@ fn a_query_is_answered_to_its_face_and_a_lost_face_leaves_the_other() {
             "demo/q/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Queryable {
-                history: false,
-                complete: false,
-                allowed_origin: Locality::Remote,
-                sink: crate::tests::answering(&engine, move |query, out| {
+            wz_capi_port::EntityOrder::queryable(
+                Locality::Remote,
+                false,
+                false,
+                crate::tests::answering(&engine, move |query, out| {
                     out.send(wz_session_core::query_sink::AnswerParts::keyed(
                         query.keyexpr,
                         b"mine",
                     ))
                     .expect("a reply on the query's own key");
                 }),
-            },
+            ),
         )
         .expect("the engine has queryables in this build");
     until(&engine, "both routers to see the queryable", || {

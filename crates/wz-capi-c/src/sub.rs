@@ -7,7 +7,7 @@
 //! ## One C subscription is N wz subscribers
 //!
 //! A zenoh-c session is "one session, many peers"; a wz unicast `Session` is
-//! exactly one peer. [`wz_capi_core`] resolves that with a face
+//! exactly one peer. `wz_capi_core` resolves that with a face
 //! registry and a declaration SSOT replayed onto each face as it comes up, so a
 //! `z_declare_subscriber` before any peer is connected still records the
 //! subscription and every FUTURE face gets it. That is upstream's
@@ -15,7 +15,7 @@
 //! than re-derived here.
 //!
 //! The subscriber is declared through the port as every preset declares one
-//! ([`SessionEngine::declare_entity_on_link_set`]): its one callback lies in the
+//! ([`wz_capi_port::SessionApi::declare_entity_on_link_set`]): its one callback lies in the
 //! engine's row and every face calls it through a shared borrow, and the C
 //! `drop(context)` runs when the engine lets the row's callback go, after its last
 //! call.
@@ -32,7 +32,7 @@
 use std::ffi::c_void;
 use std::sync::Arc;
 
-use wz_runtime_tokio::sink::SampleRef;
+use wz_session_core::sink::SampleRef;
 
 use crate::abi::{
     z_closure_drop_callback_t, z_closure_sample_callback_t, z_loaned_keyexpr_t, z_loaned_session_t,
@@ -45,8 +45,8 @@ use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EUNAVAILABLE, Z_OK};
 use crate::sample::MarshalCache;
 use crate::session::session_handle;
 
-use wz_capi_core::faces::WireKey;
-use wz_capi_port::{EntityOrder, EntityRow, Refusal, SessionEngine, SubscriberSink};
+use wz_capi_port::WireKey;
+use wz_capi_port::{EntityOrder, EntityRow, Refusal, SubscriberSink};
 use wz_session_core::link_restriction::LinkRestriction;
 
 /// The Rust-side wrapper a subscription's per-face callbacks share.
@@ -71,7 +71,7 @@ pub(crate) fn make_subscriber_callback(
     // rewritten in place: a stream's every message would otherwise build a whole marshal
     // (a keyexpr string, a boundary list, the views over them) and drop it again. One call at a
     // time rewrites it; a call that overlaps another builds one of its own.
-    let kept = std::sync::Mutex::new(MarshalCache::new());
+    let kept = wz_host_sync::Mutex::new(MarshalCache::new());
     move |view: &SampleRef<'_>| {
         let Some(call) = closure.callback() else {
             return;
@@ -88,11 +88,8 @@ pub(crate) fn make_subscriber_callback(
             }));
         };
         match kept.try_lock() {
-            Ok(mut cache) => cache.with_view(view, hand),
-            // A call of the C side panicked while it held the marshal, and was caught: what the
-            // marshal holds is rewritten by the next sample all the same.
-            Err(std::sync::TryLockError::Poisoned(held)) => held.into_inner().with_view(view, hand),
-            Err(std::sync::TryLockError::WouldBlock) => MarshalCache::new().with_view(view, hand),
+            Some(mut cache) => cache.with_view(view, hand),
+            None => MarshalCache::new().with_view(view, hand),
         }
     }
 }
@@ -113,7 +110,7 @@ struct SubscriberState {
     /// holder, so it is dropped after `Drop` has retracted the subscription: no face feeds a lane
     /// that is stopping.
     #[cfg(feature = "rx-callback-offload")]
-    offload: Option<wz_runtime_tokio::session::DetachedOffload>,
+    offload: Option<crate::offload::SubscriberLane>,
 }
 
 /// Where a subscription's callback runs.
@@ -121,8 +118,8 @@ struct SubscriberState {
 pub(crate) enum Delivery {
     /// On the thread that delivers the sample, as zenoh-c runs it.
     Inline,
-    /// Behind a delivery lane of its own, on a task of the application runtime, with the answer
-    /// a full lane gives.
+    /// Behind a delivery lane of its own, on a thread of its own, with the answer a full lane
+    /// gives.
     #[cfg(feature = "rx-callback-offload")]
     Offloaded(wz_session_core::policy::SubscriberOverload),
 }
@@ -134,7 +131,7 @@ pub(crate) enum Delivery {
 #[cfg(feature = "rx-callback-offload")]
 pub(crate) unsafe fn offload_of<'a>(
     subscriber: *const z_loaned_subscriber_t,
-) -> Option<&'a wz_runtime_tokio::session::DetachedOffload> {
+) -> Option<&'a crate::offload::SubscriberLane> {
     if subscriber.is_null() {
         return None;
     }
@@ -155,7 +152,7 @@ pub(crate) unsafe fn offload_of<'a>(
 /// callback to be let go of, as zenoh-c's undeclare waits for its callbacks. It holds the engine
 /// counted, so that the subscription can be retracted after the session handle has been let go of.
 pub(crate) struct SubscriberHolder {
-    pub(crate) engine: Arc<dyn SessionEngine>,
+    pub(crate) engine: crate::session::EngineHold,
     pub(crate) row: EntityRow,
     /// The identity of the session the subscription is declared on, held for
     /// [`z_subscriber_id`], its one reader, and so only where that door is.
@@ -216,9 +213,9 @@ pub struct z_subscriber_options_t {
 /// `options` must be null or a valid subscriber-options struct.
 unsafe fn subscriber_allowed_origin(
     options: *const z_subscriber_options_t,
-) -> wz_runtime_tokio::locality::Locality {
+) -> wz_session_core::locality::Locality {
     if options.is_null() {
-        return wz_runtime_tokio::locality::Locality::Any;
+        return wz_session_core::locality::Locality::Any;
     }
     // SAFETY: the caller's contract.
     crate::put::locality_from_c(unsafe { (*options).allowed_origin })
@@ -360,8 +357,8 @@ pub(crate) unsafe fn declare_subscriber_on(
 
 /// The body of [`declare_subscriber_on`], for a subscriber whose callback runs where `delivery`
 /// says. An offloaded one whose lane cannot be started (its answer to a full lane is `block`,
-/// which no loop of this ABI's sessions drains) answers `Z_EUNAVAILABLE`, with the closure consumed
-/// and nothing declared.
+/// which no loop of this ABI's sessions drains, or the host starts no thread for it) answers
+/// `Z_EUNAVAILABLE`, with the closure consumed and nothing declared.
 ///
 /// # Safety
 /// As [`z_declare_subscriber`].
@@ -409,23 +406,22 @@ pub(crate) unsafe fn declare_subscriber_delivered(
         // hoisted so the verdict is uniform whether or not a peer is connected
         // yet — the registry declares best-effort per face, so a per-face reject
         // would otherwise be swallowed.
-        if wz_runtime_tokio::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
+        if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
             return Z_EINVAL;
         }
 
         // SAFETY: the caller's contract for the options struct.
         let allowed_origin = unsafe { subscriber_allowed_origin(options) };
         let closure = Arc::new(cclosure);
-        // An offloaded callback runs on the application runtime behind a lane of its own, which
-        // the row's callback feeds; the lane is kept with the subscription and stopped after it.
+        // An offloaded callback runs on a thread of its own behind a lane of its own, which the
+        // row's callback feeds; the lane is kept with the subscription and stopped after it.
         #[cfg(feature = "rx-callback-offload")]
         let mut offload = None;
         let sink = match delivery {
             Delivery::Inline => SubscriberSink::shared(make_subscriber_callback(closure)),
             #[cfg(feature = "rx-callback-offload")]
             Delivery::Offloaded(overload) => {
-                let Ok(lane) = wz_runtime_tokio::session::DetachedOffload::spawn(
-                    wz_runtime_tokio::runtime_pool::WzRuntime::Application.handle(),
+                let Some(lane) = crate::offload::SubscriberLane::spawn(
                     held.session_limits(),
                     overload,
                     make_subscriber_callback(closure),
@@ -434,7 +430,7 @@ pub(crate) unsafe fn declare_subscriber_delivered(
                 };
                 let feed = lane.feed();
                 offload = Some(lane);
-                SubscriberSink::shared(move |view: &SampleRef<'_>| feed.admit(view))
+                SubscriberSink::shared(feed)
             }
         };
         // One declaration through the port, whichever engine holds the session: the registry
@@ -449,10 +445,7 @@ pub(crate) unsafe fn declare_subscriber_delivered(
             WireKey::literal(),
             links,
             None,
-            EntityOrder::Subscriber {
-                allowed_origin,
-                sink,
-            },
+            EntityOrder::subscriber(allowed_origin, sink),
         ) {
             Ok(declared) => declared.id,
             Err(Refusal::Closed) => return crate::result::Z_EGENERIC,
@@ -519,9 +512,8 @@ pub unsafe extern "C" fn z_declare_background_subscriber(
 /// This subscriber's GLOBAL ENTITY ID (zenoh-c `z_subscriber_id`).
 ///
 /// R311y568. UNSTABLE-gated as upstream gates it, and it has to be:
-/// `z_entity_global_id_t` lives in [`crate::advanced`], which is not compiled on
-/// the other arm. Built through the shared
-/// [`for_entity`](crate::entity::z_entity_global_id_t::for_entity)
+/// `z_entity_global_id_t` lives in [`crate::entity`], which is not compiled on
+/// the other arm. Built through the shared `z_entity_global_id_t::for_entity_of`
 /// constructor, so the zid / eid convention is stated once for all five
 /// entity-id accessors.
 ///
@@ -658,8 +650,7 @@ pub unsafe extern "C" fn z_internal_subscriber_null(this_: *mut z_owned_subscrib
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wz_capi_core::faces::SharedSession;
-    use wz_runtime_tokio::locality::Locality;
+    use wz_session_core::locality::Locality;
 
     /// R311y554 — `z_subscriber_options_t`'s ONE field is read.
     ///
@@ -777,71 +768,70 @@ mod tests {
     }
 
     /// How many times [`count_drop`] ran.
+    #[cfg(feature = "peer")]
     static DROPS: AtomicUsize = AtomicUsize::new(0);
 
     /// A C closure's drop that counts its runs.
+    #[cfg(feature = "peer")]
     unsafe extern "C" fn count_drop(_context: *mut c_void) {
         DROPS.fetch_add(1, Ordering::SeqCst);
     }
 
-    /// A subscriber the door holds as a row of its session's engine is retracted through the port
-    /// when its handle is undeclared, and the C closure's drop has run by the time the undeclare
-    /// returns, as zenoh-c's undeclare waits for its callbacks. CONTROL: the drop has not run
-    /// while the subscriber stands. Red on a holder that retracts by anything but the engine's
-    /// row, or an undeclare that returns before the closure is let go of.
+    /// A subscriber the door declares on its session's engine is retracted through it when its
+    /// handle is undeclared, and the C closure's drop has run by the time the undeclare returns,
+    /// as zenoh-c's undeclare waits for its callbacks. CONTROL: the drop has not run while the
+    /// subscriber stands. Red on a holder that retracts by anything but the engine's row, or an
+    /// undeclare that returns before the closure is let go of.
+    // The test opens a peer that listens, which a build does with `peer`.
+    #[cfg(feature = "peer")]
     #[test]
-    fn an_undeclared_subscriber_has_let_its_closure_go_through_the_port() {
-        let shared = Arc::new(
-            SharedSession::new(
-                wz_runtime_tokio::runtime_impl::TokioTime::new(),
-                [0x5a; 16].into(),
-                wz_session_core::policy::SessionPolicy::of_original(crate::session::STANDS_IN_FOR),
-            )
-            .expect("test host entropy"),
-        );
-        let engine = shared.as_engine();
-        let closure = Arc::new(CClosure::new(
-            std::ptr::null_mut(),
-            None,
-            Some(count_drop as unsafe extern "C" fn(*mut c_void)),
-        ));
+    fn an_undeclared_subscriber_has_let_its_closure_go_through_the_engine() {
+        use std::ffi::CString;
+
+        use crate::abi::z_view_keyexpr_t;
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use crate::session::quiet_peer::{close, open};
+        use crate::session::z_session_loan;
+
         DROPS.store(0, Ordering::SeqCst);
-        let row = engine
-            .declare_entity_on_link_set(
-                "wz/sub/port",
-                WireKey::literal(),
-                LinkRestriction::Any,
-                None,
-                EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(make_subscriber_callback(closure)),
-                },
-            )
-            .expect("an open session with ids left declares")
-            .id;
-        let handle = state_handle(
-            SubscriberHolder {
-                engine,
-                row,
-                #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-                zid: [0x5a; 16],
-            },
-            "wz/sub/port".to_owned(),
-        );
-        assert_eq!(
-            DROPS.load(Ordering::SeqCst),
-            0,
-            "CONTROL: the closure stands with the subscriber"
-        );
-        let mut owned = z_owned_subscriber_t::from_handle(handle);
-        // SAFETY: a live owned subscriber on this frame, moved once.
-        let undeclared =
-            unsafe { z_undeclare_subscriber((&mut owned as *mut z_owned_subscriber_t).cast()) };
-        assert_eq!(undeclared, Z_OK);
-        assert_eq!(
-            DROPS.load(Ordering::SeqCst),
-            1,
-            "the closure was let go of by the time the undeclare returned"
-        );
+        // SAFETY: a session, a key view, a closure and a subscriber this test makes, each a local
+        // moved once.
+        unsafe {
+            let session = open();
+            let key = CString::new("wz/sub/port").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let mut closure: z_owned_closure_sample_t = std::mem::zeroed();
+            z_closure_sample(&mut closure, None, Some(count_drop), std::ptr::null_mut());
+            let mut owned: z_owned_subscriber_t = std::mem::zeroed();
+            assert_eq!(
+                z_declare_subscriber(
+                    z_session_loan(&session),
+                    &mut owned,
+                    z_view_keyexpr_loan(&view),
+                    (&mut closure as *mut z_owned_closure_sample_t)
+                        .cast::<z_moved_closure_sample_t>(),
+                    std::ptr::null_mut(),
+                ),
+                Z_OK
+            );
+            assert_eq!(
+                DROPS.load(Ordering::SeqCst),
+                0,
+                "CONTROL: the closure stands with the subscriber"
+            );
+            assert_eq!(
+                z_undeclare_subscriber(
+                    (&mut owned as *mut z_owned_subscriber_t).cast::<z_moved_subscriber_t>()
+                ),
+                Z_OK
+            );
+            assert_eq!(
+                DROPS.load(Ordering::SeqCst),
+                1,
+                "the closure was let go of by the time the undeclare returned"
+            );
+            close(session);
+        }
     }
 }

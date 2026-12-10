@@ -6,11 +6,14 @@
 //! The option fields that carry a locality (`allowed_origin` on a subscriber and a
 //! queryable, `allowed_destination` on a publisher, a put, a delete, a querier and a get)
 //! exist only when pico's local subscriber or local queryable switch is on
-//! (`vendor/zenoh-pico/include/zenoh-pico/api/types.h` @ `#if Z_FEATURE_LOCAL_SUBSCRIBER == 1`).
-//! Without the switch pico passes `z_locality_default()` (ANY) and has no local path to
-//! take, so its traffic is remote only; this crate says `Remote` for that arm. With the
-//! switch, each struct's field is read through one method named as the field
-//! (`locality_option_field`), so a caller is the same in both arms.
+//! (`vendor/zenoh-pico/include/zenoh-pico/api/types.h` @ `#if Z_FEATURE_LOCAL_SUBSCRIBER == 1`),
+//! which this crate lays out with `locality-options-sub` and `locality-options-query`. Without
+//! the switch pico passes `z_locality_default()` (ANY) and has no local path to take, so its
+//! traffic is remote only; this crate says `Remote` for a build without the delivery
+//! (`local-subscriber`, `local-queryable`), and ANY for one that carries it without the
+//! fields, whose session's policy then decides alone. With the fields, each struct's field is
+//! read through one method named as the field (`locality_option_field`), so a caller is the
+//! same in every arm.
 //!
 //! With `locality-check` the two predicates zenoh-pico keeps inside its library are doors of
 //! `zext.h` (`zext_locality_allows_local`, `zext_locality_allows_remote`), read by the same
@@ -18,8 +21,8 @@
 //! one it does not (`zext_locality_is_valid`), which the two read as admitting both.
 
 #[cfg(any(
-    feature = "local-subscriber",
-    feature = "local-queryable",
+    feature = "locality-options-sub",
+    feature = "locality-options-query",
     feature = "locality-check",
     test
 ))]
@@ -42,8 +45,8 @@ pub const Z_LOCALITY_REMOTE: z_locality_t = 2;
 /// arm is the ANY arm), which is [`Locality::Any`]. Only an arm with a locality field
 /// has a value to read.
 #[cfg(any(
-    feature = "local-subscriber",
-    feature = "local-queryable",
+    feature = "locality-options-sub",
+    feature = "locality-options-query",
     feature = "locality-check",
     test
 ))]
@@ -56,8 +59,9 @@ pub(crate) fn locality_from_pico(value: z_locality_t) -> Locality {
 }
 
 /// The locality an entity takes when its options are NULL or its arm has no field: what
-/// `z_*_options_default` writes, `Z_LOCALITY_ANY`, with the switch `feature` on; remote
-/// only without it.
+/// `z_*_options_default` writes, `Z_LOCALITY_ANY`, where the build carries the delivery
+/// `feature`, so the session's policy of that name decides whether its own traffic reaches the
+/// entity; remote only without it.
 macro_rules! default_locality {
     ($feature:literal) => {{
         #[cfg(feature = $feature)]
@@ -69,21 +73,21 @@ macro_rules! default_locality {
 }
 
 /// Give `$ty` a method `$field()` answering the struct's locality field as a
-/// [`Locality`](wz_session_core::locality::Locality)
-/// with the switch `$feature` on, and `Remote` without it (the field is then absent).
+/// [`Locality`](wz_session_core::locality::Locality) where the layout `$layout` gives the
+/// struct the field, and [`default_locality`] of the delivery `$delivery` where it does not.
 macro_rules! locality_option_field {
-    ($ty:ty, $field:ident, $feature:literal) => {
+    ($ty:ty, $field:ident, $layout:literal, $delivery:literal) => {
         impl $ty {
-            #[cfg(feature = $feature)]
+            #[cfg(feature = $layout)]
             #[inline]
             pub(crate) fn $field(&self) -> wz_session_core::locality::Locality {
                 crate::locality::locality_from_pico(self.$field)
             }
 
-            #[cfg(not(feature = $feature))]
+            #[cfg(not(feature = $layout))]
             #[inline]
             pub(crate) fn $field(&self) -> wz_session_core::locality::Locality {
-                wz_session_core::locality::Locality::Remote
+                crate::locality::default_locality!($delivery)
             }
         }
     };
@@ -139,6 +143,46 @@ mod tests {
         assert_eq!(locality_from_pico(Z_LOCALITY_REMOTE), Locality::Remote);
         assert_eq!(locality_from_pico(7), Locality::Any);
         assert_eq!(locality_from_pico(-1), Locality::Any);
+    }
+
+    /// A subscriber's and a queryable's options without the field take the locality of every
+    /// entity of the build: remote only without the delivery, and every one with it, so that a
+    /// build carrying the delivery with upstream's default layout leaves the choice to the
+    /// session's policy. With the field, a zeroed struct holds `Z_LOCALITY_ANY`. Turned red by an
+    /// options struct without the field that answers `Remote` where the build carries the
+    /// delivery, which no policy could then turn on.
+    #[test]
+    fn options_without_the_field_take_the_builds_delivery() {
+        let any_if = |carried: bool| {
+            if carried {
+                Locality::Any
+            } else {
+                Locality::Remote
+            }
+        };
+        // SAFETY: both structs are plain integers, for which zeroes are a value.
+        let subscriber: crate::session::z_subscriber_options_t = unsafe { core::mem::zeroed() };
+        assert_eq!(
+            subscriber.allowed_origin(),
+            if cfg!(feature = "locality-options-sub") {
+                Locality::Any
+            } else {
+                any_if(cfg!(feature = "local-subscriber"))
+            }
+        );
+        #[cfg(feature = "queryable")]
+        {
+            // SAFETY: as above.
+            let queryable: crate::query::z_queryable_options_t = unsafe { core::mem::zeroed() };
+            assert_eq!(
+                queryable.allowed_origin(),
+                if cfg!(feature = "locality-options-query") {
+                    Locality::Any
+                } else {
+                    any_if(cfg!(feature = "local-queryable"))
+                }
+            );
+        }
     }
 
     /// The two doors answer zenoh-pico's two predicates value for value, a value it does not name

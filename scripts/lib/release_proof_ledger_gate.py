@@ -40,7 +40,16 @@ than the tree does:
   and policies. Each is a column of its own, so the profile cell names a profile and nothing else.
 * STATUSES. `proven`, `observed`, `unproven` and `none` are derived from the cited lanes (a gated
   lane of the release form, one that is not gated, lanes of other forms only, no lane) and a row
-  stating another is refused. A lane cited on an API row names one of the row's names in its
+  stating another is refused. An instrumented lane (build `instrumented`) is of the release form
+  only as the release library's twin: every other column the release form's, and the digest its run
+  recorded of its resolved build (`deploy/release_proof_builds.json`) that of the profile's resolved
+  build in this tree, so a release build that moved leaves the lane no proof until it runs again.
+* PARITY. A criterion of like-for-like parity (the `parity` table) is read against the ceiling rows it
+  names, and against lanes of the like-for-like form (`LIKE`: the release's twin or zenoh-pico's
+  preset, without std on Windows), never the release form's: it is proven only by a gated lane of that
+  form while every row it names is a WIN, so a lane cited over a loss proves nothing. A lane whose
+  `gated` is `declared` (its host, conditions and command written, no runner running it yet) proves
+  and observes nothing. A lane cited on an API row names one of the row's names in its
   programs (comments removed); a lane cited on an example or test row runs that program.
 * GAPS. A row short of `proven` names a work item (`W<nn>`), an `n/a` row gives its reason, every
   cited work item exists and every work item is cited.
@@ -54,6 +63,7 @@ Exit 0 when the ledger holds, 1 on a finding, 2 on a usage error.
 from __future__ import annotations
 
 import fnmatch
+import json
 import pathlib
 import re
 import shutil
@@ -102,24 +112,48 @@ TABLES = {
     "examples": ("program", "lanes", "status", "gap"),
     "tests": ("program", "kind", "lanes", "status", "gap"),
     "criteria": ("row", "cell", "reading", "lanes", "status", "gap"),
+    "parity": ("row", "cell", "reading", "ceiling", "lanes", "status", "gap"),
     "ext": ("row", "feature", "doors", "release DLL", "tests", "fuzz", "sanitizer", "coverage floor", "docs", "gap"),
     "work": ("item", "priority", "what", "estimate", "files"),
 }
-ROW_KEY = {"api": "row", "criteria": "row", "ext": "row", "work": "item", "lanes": "lane"}
-ROW_SHAPE = {"api": r"A\d{2}", "criteria": r"C\d{2}", "ext": r"E\d{2}", "work": r"W\d{2}", "lanes": r"L\d{2}"}
+ROW_KEY = {"api": "row", "criteria": "row", "parity": "row", "ext": "row", "work": "item", "lanes": "lane"}
+ROW_SHAPE = {"api": r"A\d{2}", "criteria": r"C\d{2}", "parity": r"C\d{2}", "ext": r"E\d{2}", "work": r"W\d{2}",
+             "lanes": r"L\d{2}"}
 
 HOSTS = ("linux", "windows", "macos")
 FORMS = ("std", "nostd")
 LIBRARIES = ("single", "split", "crate")
-BUILDS = ("whole", "features")
-GATED = ("gate", "observed", "manual")
+BUILDS = ("whole", "features", "instrumented")
+# `declared`: a lane written with its host, its conditions and its command that no runner runs yet; it
+# proves and observes nothing until it runs.
+GATED = ("gate", "observed", "manual", "declared")
 # The lane columns that make the release form, each with the one value it reads there.
 # A lane runs the release form when every column reads one of its values there: the profile is either
 # library a release ships, the release library of each of zenoh-pico's threading arms
 # (pico_windows_package.RELEASE_PROFILES, which the selftest holds this to).
 RELEASE = {"host": ("windows",), "form": ("nostd",), "profile": ("host-peer-ext-admin", "host-peer-ext-admin-st"),
            "library": ("single",), "build": ("whole",)}
+# The lane columns of the like-for-like form a parity row is proven in: the release's twin (zenoh-pico's
+# preset with the switches the release turns on, pico_windows_package.LIKE_PROFILE) or zenoh-pico's
+# preset itself, built whole without std on Windows as the one library. The release DLL is not like for
+# like, so a lane of the release form proves no parity row.
+LIKE = {"host": ("windows",), "form": ("nostd",), "profile": ("host-peer-admin", "zenoh-pico"),
+        "library": ("single",), "build": ("whole",)}
+# An instrumented lane is of the release form when it is the release form in every column but the
+# build, and its build is the release library's own but for the instrumentation: the record its run
+# wrote of the digest of its resolved build (pico_windows_package.build_digest) is the digest of that
+# profile's resolved build in this tree. A record that no longer is leaves the lane no proof.
+BUILD_RECORDS = pathlib.Path("deploy") / "release_proof_builds.json"
+# A ceiling a criterion is read against: such a criterion is a parity row, read from the ceiling's rows.
+CEILING_FILE = re.compile(r"(?:^|/)pico_(?:host|perf)_ceiling\w*\.json$")
+BUILD_RECORDS_SCHEMA = "wz-release-proof-builds/1"
 DERIVED = ("proven", "observed", "unproven", "none")
+# A criterion that a release's own refusal proves names the refusal in its reading:
+# `release judgement \x60<name>\x60`, each name one of the judgements `pico_windows_package.py --release`
+# holds every package to (`RELEASE_JUDGEMENTS`). A name that is not one proves nothing, so its row's
+# lanes are read as none, and a judgement no criterion names is a finding: the release proof is red
+# the moment its release stops running what a criterion says it runs.
+JUDGEMENT = re.compile(r"release judgement \x60([a-z][a-z-]*)\x60")
 STATED = ("absent", "n/a")
 TEST_KINDS = ("api", "program", "internal", "script")
 PRIORITIES = ("P0", "P1", "P2")
@@ -200,8 +234,39 @@ def lane_list(cell: str, where: str, findings: list[str]) -> list[str]:
     return LANE_ID.findall(cell)
 
 
-def read_lanes(rows: list[dict[str, str]], root: pathlib.Path, findings: list[str]) -> dict[str, dict]:
+def build_records(root: pathlib.Path, findings: list[str]) -> dict[str, dict]:
+    """The records of the instrumented lanes' builds, by lane (`BUILD_RECORDS`)."""
+    path = root / BUILD_RECORDS
+    if not path.is_file():
+        findings.append(f"{BUILD_RECORDS} is missing")
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as err:
+        findings.append(f"{BUILD_RECORDS} is not JSON: {err}")
+        return {}
+    if not isinstance(data, dict) or data.get("schema") != BUILD_RECORDS_SCHEMA \
+            or not isinstance(data.get("lanes"), dict):
+        findings.append(f"{BUILD_RECORDS} is not of schema {BUILD_RECORDS_SCHEMA} with an object of lanes")
+        return {}
+    records = {}
+    for lid, record in data["lanes"].items():
+        if not (isinstance(record, dict) and isinstance(record.get("profile"), str)
+                and isinstance(record.get("digest"), str)):
+            findings.append(f"{BUILD_RECORDS}: {lid} does not state the profile and the digest of its build")
+            continue
+        records[lid] = record
+    return records
+
+
+def read_lanes(rows: list[dict[str, str]], root: pathlib.Path, findings: list[str],
+               build_digest=None) -> dict[str, dict]:
+    """The lanes of the ledger. `build_digest` gives the digest of a profile's resolved build in this
+    tree, which an instrumented lane's record is held to."""
     lanes: dict[str, dict] = {}
+    records = build_records(root, findings)
+    for lid in sorted(set(records) - {row["lane"] for row in rows if row["build"] == "instrumented"}):
+        findings.append(f"{BUILD_RECORDS}: {lid} is no instrumented lane of the ledger")
     for row in rows:
         lid = row["lane"]
         where = f"lane {lid}"
@@ -210,10 +275,30 @@ def read_lanes(rows: list[dict[str, str]], root: pathlib.Path, findings: list[st
             if row[column] not in allowed:
                 findings.append(f"{where}: {column} '{row[column]}' is not one of {', '.join(allowed)}")
         release = all(row[column] in values for column, values in RELEASE.items())
-        if (row["release form"] == "yes") != release:
+        twin_of_release = row["build"] == "instrumented" and all(
+            row[column] in values for column, values in RELEASE.items() if column != "build")
+        if twin_of_release:
+            record = records.get(lid)
+            if record is None:
+                why = f"no record of its build in {BUILD_RECORDS}"
+            elif record["profile"] != row["profile"]:
+                why = f"its build's record is of {record['profile']}, not {row['profile']}"
+            elif build_digest is None or record["digest"] != build_digest(row["profile"]):
+                why = (f"its build's digest {record['digest'][:12]} is not that of {row['profile']}'s "
+                       "resolved build in this tree: run the lane and write its record")
+            else:
+                why = None
+            release = why is None
+            if row["release form"] == "yes" and why is not None:
+                findings.append(f"{where}: release form 'yes', but {why}")
+            elif row["release form"] == "no" and why is None:
+                findings.append(f"{where}: release form 'no', but its build is the release library's own "
+                                "but for the instrumentation")
+        elif (row["release form"] == "yes") != release:
             stated = ", ".join(f"{column} {row[column]}" for column in RELEASE)
             findings.append(f"{where}: release form '{row['release form']}', but {stated} make it "
                             f"{'yes' if release else 'no'}")
+        like = all(row[column] in values for column, values in LIKE.items())
         sources = ticks(row["source"])
         if not sources:
             findings.append(f"{where}: names no source")
@@ -241,12 +326,13 @@ def read_lanes(rows: list[dict[str, str]], root: pathlib.Path, findings: list[st
         names: set[str] = set()
         for rel in sorted(files):
             names |= set(NAME_REF.findall(strip_comments(rel, (root / rel).read_text(encoding="utf-8", errors="replace"))))
-        lanes[lid] = {"release": release, "gated": row["gated"], "files": files, "names": names}
+        lanes[lid] = {"release": release, "like": like, "gated": row["gated"], "files": files, "names": names}
     return lanes
 
 
 def derived_status(cited: list[str], lanes: dict[str, dict]) -> str:
-    release = [lanes[lid] for lid in cited if lid in lanes and lanes[lid]["release"]]
+    release = [lanes[lid] for lid in cited
+               if lid in lanes and lanes[lid]["release"] and lanes[lid]["gated"] != "declared"]
     if any(lane["gated"] == "gate" for lane in release):
         return "proven"
     if release:
@@ -254,14 +340,65 @@ def derived_status(cited: list[str], lanes: dict[str, dict]) -> str:
     return "unproven" if cited else "none"
 
 
+def ceiling_reading(cell: str, root: pathlib.Path, where: str, findings: list[str]) -> list[str]:
+    """The rows a parity row's ceiling cell names that are no WIN: the cell is a ceiling file in
+    backticks followed by the `fnmatch` patterns of its rows, as many files as it reads. A host
+    ceiling's case is a WIN locked at `{"verdict": "win"}` (pico_host_ceiling.py), a performance
+    table's row at `{"locked": true}` (perf_matrix.py); a ratchet, a budget and a row not filled are
+    none."""
+    groups: list[tuple[str, list[str]]] = []
+    for token in ticks(cell):
+        if token.endswith(".json"):
+            groups.append((token, []))
+        elif groups:
+            groups[-1][1].append(token)
+        else:
+            findings.append(f"{where}: ceiling pattern {token} follows no ceiling file")
+    if not groups:
+        findings.append(f"{where}: its ceiling names no ceiling file")
+    losing: list[str] = []
+    for rel, patterns in groups:
+        path = root / rel
+        if not patterns:
+            findings.append(f"{where}: ceiling {rel} names no row")
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as err:
+            findings.append(f"{where}: ceiling {rel} cannot be read: {err}")
+            continue
+        if isinstance(data.get("cases"), dict):
+            rows, won = data["cases"], (lambda r: isinstance(r, dict) and r.get("verdict") == "win")
+        elif isinstance(data.get("rows"), dict):
+            rows, won = data["rows"], (lambda r: isinstance(r, dict) and r.get("locked") is True)
+        else:
+            findings.append(f"{where}: ceiling {rel} is no host ceiling (cases) and no performance table (rows)")
+            continue
+        for pattern in patterns:
+            matched = [key for key in rows if fnmatch.fnmatchcase(key, pattern)]
+            if not matched:
+                findings.append(f"{where}: ceiling pattern {pattern} matches no row of {rel}")
+            losing += [f"{rel}:{key}" for key in matched if not won(rows[key])]
+    return sorted(set(losing))
+
+
+def parity_status(cited: list[str], lanes: dict[str, dict], losing: list[str]) -> str:
+    """A parity row's status: proven by a gated lane of the like-for-like form whose ceiling rows are
+    every one a WIN, observed by such a lane that is not gated; a row that loses anywhere, or is read by
+    no lane of that form, is unproven."""
+    like = [lanes[lid] for lid in cited if lid in lanes and lanes[lid]["like"] and lanes[lid]["gated"] != "declared"]
+    if like and not losing:
+        return "proven" if any(lane["gated"] == "gate" for lane in like) else "observed"
+    return "unproven" if cited else "none"
+
+
 def judge_status(where: str, row: dict[str, str], cited: list[str], lanes: dict[str, dict],
-                 findings: list[str]) -> None:
+                 findings: list[str], want: str | None = None) -> None:
     status, gap = row["status"], row["gap"]
     if status not in DERIVED + STATED:
         findings.append(f"{where}: status '{status}' is not one of {', '.join(DERIVED + STATED)}")
         return
     if status in DERIVED:
-        want = derived_status(cited, lanes)
+        want = derived_status(cited, lanes) if want is None else want
         if status != want:
             findings.append(f"{where}: status {status}, but its lanes make it {want}")
     if status == "proven":
@@ -341,7 +478,7 @@ def check(text: str, pops: dict, root: pathlib.Path) -> list[str]:
                 findings.append(f"table {name}: row id '{rid}' is not of the form {ROW_SHAPE[name]}")
         for rid in sorted({r for r in ids if ids.count(r) > 1}):
             findings.append(f"table {name}: {rid} is two rows")
-    lanes = read_lanes(found.get("lanes", []), root, findings)
+    lanes = read_lanes(found.get("lanes", []), root, findings, pops.get("build_digest"))
     cited_lanes: set[str] = set()
 
     api_rows = found.get("api", [])
@@ -396,11 +533,37 @@ def check(text: str, pops: dict, root: pathlib.Path) -> list[str]:
     cited_lanes |= program_rows(found.get("examples", []), pops["examples"], "examples", lanes, findings)
     cited_lanes |= program_rows(found.get("tests", []), pops["tests"], "tests", lanes, findings)
 
+    named_judgements: set[str] = set()
     for row in found.get("criteria", []):
         where = f"criterion {row['row']}"
         cited = lane_list(row["lanes"], where, findings)
         cited_lanes |= set(cited)
-        judge_status(where, row, cited, lanes, findings)
+        judgements = JUDGEMENT.findall(row["reading"])
+        named_judgements |= set(judgements)
+        ceilings = [token for token in ticks(row["cell"] + " " + row["reading"]) if CEILING_FILE.search(token)]
+        if ceilings:
+            findings.append(f"{where}: it is read against {', '.join(ceilings)}, so it is a row of the parity "
+                            "table, which reads that ceiling's rows")
+        unrun = [name for name in judgements if name not in pops["judgements"]]
+        if unrun and row["status"] != "none":
+            findings.append(f"{where}: release judgement {', '.join(unrun)} is not one "
+                            "`pico_windows_package.py --release` runs, so no lane proves it")
+        judge_status(where, row, [] if unrun else cited, lanes, findings)
+    for name in sorted(pops["judgements"] - named_judgements):
+        findings.append(f"release judgement {name}, which `pico_windows_package.py --release` runs, "
+                        "is named by no criterion")
+    criterion_ids = [row["row"] for name in ("criteria", "parity") for row in found.get(name, [])]
+    for rid in sorted({r for r in criterion_ids if criterion_ids.count(r) > 1}):
+        findings.append(f"criterion {rid} is a row of both the criteria and the parity table")
+    for row in found.get("parity", []):
+        where = f"criterion {row['row']}"
+        cited = lane_list(row["lanes"], where, findings)
+        cited_lanes |= set(cited)
+        losing = ceiling_reading(row["ceiling"], root, where, findings)
+        if losing and row["status"] in ("proven", "observed"):
+            findings.append(f"{where}: {len(losing)} of its ceiling rows are no WIN ({', '.join(losing[:3])}"
+                            f"{', ...' if len(losing) > 3 else ''}), so no lane proves it")
+        judge_status(where, row, cited, lanes, findings, want=parity_status(cited, lanes, losing))
 
     ext_rows = found.get("ext", [])
     claim(ext_rows, "row", "doors", pops["ext"], "the doors", findings)
@@ -431,7 +594,7 @@ def check(text: str, pops: dict, root: pathlib.Path) -> list[str]:
         if row["priority"] not in PRIORITIES:
             findings.append(f"work {row['item']}: priority '{row['priority']}' is not one of {', '.join(PRIORITIES)}")
     cited_work: set[str] = set()
-    for name in ("api", "switches", "examples", "tests", "criteria", "ext"):
+    for name in ("api", "switches", "examples", "tests", "criteria", "parity", "ext"):
         for row in found.get(name, []):
             cited_work |= set(WORK_ID.findall(row["gap"]))
             for cell in row.values():
@@ -463,6 +626,19 @@ def ext_doors(header: str) -> set[str]:
     text = LINE_COMMENT.sub(" ", BLOCK_COMMENT.sub(" ", header))
     return {n for n in dig.declared_functions(text)
             if n.startswith(EXT_PREFIX) and not n.endswith(("_fn", "_t"))}
+
+
+def release_build_digest(profile: str) -> str:
+    """The digest of the registered profile `profile`'s resolved build in this tree."""
+    import pico_windows_package  # the packager is large; only a reading of the tree needs it
+    return pico_windows_package.build_digest(
+        pico_windows_package.resolve_profile(wz_config.load_decl(), profile))
+
+
+def release_judgements() -> set[str]:
+    """The names of the judgements `pico_windows_package.py --release` runs."""
+    import pico_windows_package  # the packager is large; only a reading of the tree needs it
+    return {name for name, _ in pico_windows_package.RELEASE_JUDGEMENTS}
 
 
 def populations(root: pathlib.Path, pico: pathlib.Path, ext: pathlib.Path) -> tuple[dict, list[str]]:
@@ -500,13 +676,15 @@ def populations(root: pathlib.Path, pico: pathlib.Path, ext: pathlib.Path) -> tu
         "examples": examples,
         "tests": tests,
         "ext": ext_doors("\n".join(p.read_text(encoding="utf-8") for p in ext_headers(ext, findings))),
+        "judgements": release_judgements(),
+        "build_digest": release_build_digest,
     }, findings
 
 
 def tally(text: str) -> str:
     found, _ = tables(text)
     parts = []
-    for name in ("api", "switches", "examples", "tests", "criteria"):
+    for name in ("api", "switches", "examples", "tests", "criteria", "parity"):
         counts: dict[str, int] = {}
         for row in found.get(name, []):
             counts[row["status"]] = counts.get(row["status"], 0) + 1
@@ -548,6 +726,10 @@ def fixture_tables() -> dict[str, list[list[str]]]:
              "host-peer-ext-admin", "single", "whole", "gate", "yes"],
             ["L03", "a lane of other names", "\x60t/b.c\x60", "\x60src/x.rs\x60", "linux", "std", "p", "crate",
              "features", "observed", "no"],
+            ["L06", "the twin", NOTHING, "\x60wf.yml#job1\x60", "windows", "nostd", "host-peer-admin", "single",
+             "whole", "gate", "no"],
+            ["L07", "the release library instrumented", NOTHING, "\x60src/x.rs\x60", "windows", "nostd",
+             "host-peer-ext-admin", "single", "instrumented", "gate", "yes"],
         ],
         "api": [
             ["A01", "put", "\x60z_put\x60 \x60z_put_*\x60", "L01, L02", "proven", NOTHING],
@@ -566,6 +748,12 @@ def fixture_tables() -> dict[str, list[list[str]]]:
         ],
         "criteria": [
             ["C01", "size", "a reading", "L03", "unproven", "W01"],
+            ["C02", "a refusal", "release judgement \x60j-one\x60 of the packager", "L02", "proven", NOTHING],
+            ["C04", "a twin's run", "an instrumented build", "L07", "proven", NOTHING],
+        ],
+        "parity": [
+            ["C03", "size", "like for like", "\x60c/host.json\x60 \x60a-*\x60 \x60c/perf.json\x60 \x60t/*\x60", "L06",
+             "proven", NOTHING],
         ],
         "ext": [
             ["E01", "f", "\x60zext_a*\x60", "yes", "\x60src/x.rs\x60", "none", "none", "none", "\x60src/x.rs\x60", "W01"],
@@ -604,6 +792,8 @@ def fixture_pops() -> dict:
         "examples": {"ex/z_put.c"},
         "tests": {"ts/z_api_t.c", "ts/z_priv.c"},
         "ext": {"zext_a1", "zext_a2", "zext_b"},
+        "judgements": {"j-one"},
+        "build_digest": lambda profile: f"digest-of-{profile}",
     }
 
 
@@ -626,6 +816,11 @@ def cmd_selftest() -> int:
             "ex/z_put.c": "int main(void) { z_put(0); return 0; }\n",
             "src/x.rs": "// a source\n",
             "wf.yml": "jobs:\n  job1:\n    runs-on: x\n",
+            "c/host.json": json.dumps({"cases": {"a-x64": {"verdict": "win"}, "a-x86": {"verdict": "win"},
+                                                 "b-x64": {"ratio_at_most": 1.5}}}),
+            "c/perf.json": json.dumps({"rows": {"t/1": {"locked": True}, "u/1": {"ratio_at_most": 1.1}}}),
+            str(BUILD_RECORDS): json.dumps({"schema": BUILD_RECORDS_SCHEMA, "lanes": {
+                "L07": {"profile": "host-peer-ext-admin", "digest": "digest-of-host-peer-ext-admin"}}}),
         }
         for rel, body in files.items():
             (root / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -649,6 +844,22 @@ def cmd_selftest() -> int:
         expect("the release form's profiles are the libraries a release ships",
                RELEASE["profile"] == pico_windows_package.RELEASE_PROFILES,
                (RELEASE["profile"], pico_windows_package.RELEASE_PROFILES))
+        expect("the judgements read are the ones the packager's --release runs",
+               release_judgements() == {name for name, _ in pico_windows_package.RELEASE_JUDGEMENTS},
+               release_judgements())
+
+        def unrun(pops: dict) -> None:
+            pops["judgements"] = set()
+
+        dropped = run(pops_change=unrun)
+        expect("a criterion that names a judgement the release no longer runs is red, and says why",
+               has(dropped, "criterion C02: release judgement j-one is not one")
+               and has(dropped, "criterion C02: status proven, but its lanes make it none"), dropped)
+        honest = run(lambda t: t["criteria"][1].__setitem__(slice(4, 6), ["none", "W01"]), pops_change=unrun)
+        expect("that criterion holds once it says none and names its work item", honest == [], honest)
+        expect("a judgement the release runs that no criterion names",
+               has(run(pops_change=lambda p: p["judgements"].add("j-two")),
+                   "release judgement j-two, which"))
 
         def set_cell(table: str, index: int, column: str, value: str):
             def change(tabs):
@@ -659,6 +870,68 @@ def cmd_selftest() -> int:
             def change(tabs):
                 tabs[table].append(row)
             return change
+
+        losing = run(set_cell("parity", 0, "ceiling", "\x60c/host.json\x60 \x60*-x64\x60"))
+        expect("a parity row over a ceiling row that is no WIN is red however its lanes read",
+               has(losing, "criterion C03: 1 of its ceiling rows are no WIN (c/host.json:b-x64)")
+               and has(losing, "criterion C03: status proven, but its lanes make it unproven"), losing)
+        honest = run(lambda t: (set_cell("parity", 0, "ceiling", "\x60c/host.json\x60 \x60*-x64\x60")(t),
+                                t["parity"][0].__setitem__(slice(5, 7), ["unproven", "W01"])))
+        expect("that row holds once it says unproven and names its work item", honest == [], honest)
+        expect("a performance row that is no WIN is a loss too",
+               has(run(set_cell("parity", 0, "ceiling", "\x60c/perf.json\x60 \x60*\x60")),
+                   "no WIN (c/perf.json:u/1)"))
+        declared = run(set_cell("lanes", 3, "gated", "declared"))
+        expect("a declared lane of the like-for-like form, its ceiling all WIN, proves nothing",
+               has(declared, "criterion C03: status proven, but its lanes make it unproven"), declared)
+        cited_alone = run(set_cell("parity", 0, "lanes", "L02"))
+        expect("a lane of the release form proves no parity row, its ceiling all WIN or not",
+               has(cited_alone, "criterion C03: status proven, but its lanes make it unproven"), cited_alone)
+        expect("a parity ceiling pattern that matches no row",
+               has(run(set_cell("parity", 0, "ceiling", "\x60c/host.json\x60 \x60z-*\x60")),
+                   "pattern z-* matches no row of c/host.json"))
+        expect("a parity ceiling that is no file",
+               has(run(set_cell("parity", 0, "ceiling", "\x60c/none.json\x60 \x60a-*\x60")),
+                   "ceiling c/none.json cannot be read"))
+        expect("a criterion of the criteria table read against a ceiling is refused, so no citation proves it",
+               has(run(set_cell("criteria", 0, "reading", "rows of \x60deploy/pico_host_ceiling.json\x60")),
+                   "criterion C01: it is read against deploy/pico_host_ceiling.json, so it is a row of the parity"))
+        expect("a criterion that is a row of both tables",
+               has(run(add_row("parity", ["C01", "x", "y", "\x60c/host.json\x60 \x60a-*\x60", "L06", "proven",
+                                          NOTHING])), "criterion C01 is a row of both"))
+
+        def moved(pops: dict) -> None:
+            pops["build_digest"] = lambda profile: "digest-of-another-build"
+
+        stale = run(pops_change=moved)
+        expect("an instrumented lane whose recorded build is not the release build now proves nothing",
+               has(stale, "lane L07: release form 'yes', but its build's digest")
+               and has(stale, "criterion C04: status proven, but its lanes make it unproven"), stale)
+        unrecorded = run(set_cell("lanes", 4, "profile", "host-peer-ext-admin-st"))
+        expect("an instrumented lane of another profile than its record's",
+               has(unrecorded, "lane L07: release form 'yes', but its build's record is of host-peer-ext-admin"),
+               unrecorded)
+        expect("an instrumented lane of another form than the release's is no release form, and says no",
+               run(lambda t: (set_cell("lanes", 4, "host", "linux")(t), set_cell("lanes", 4, "release form", "no")(t),
+                              t["criteria"][2].__setitem__(slice(4, 6), ["unproven", "W01"]))) == [])
+        records = root / BUILD_RECORDS
+        kept = records.read_text(encoding="utf-8")
+        records.write_text(json.dumps({"schema": BUILD_RECORDS_SCHEMA, "lanes": {
+            "L07": {"profile": "host-peer-ext-admin", "digest": "digest-of-host-peer-ext-admin"},
+            "L01": {"profile": "p", "digest": "d"}}}), encoding="utf-8")
+        orphan = run()
+        records.unlink()
+        missing = run()
+        records.write_text(kept, encoding="utf-8")
+        expect("a record of a lane that is not instrumented", has(orphan, "L01 is no instrumented lane"), orphan)
+        expect("no record file", has(missing, f"{BUILD_RECORDS} is missing")
+               and has(missing, "lane L07: release form 'yes', but no record of its build"), missing)
+        import pico_host_ceiling
+        expect("a host ceiling's WIN is the one pico_host_ceiling.py locks",
+               pico_host_ceiling.LOCKED[pico_host_ceiling.TARGET_WIN] == "win")
+        expect("the twin of the like-for-like form is the packager's",
+               pico_windows_package.LIKE_PROFILE in LIKE["profile"]
+               and set(pico_windows_package.PRESETS) <= set(LIKE["profile"]))
 
         expect("a public name no row claims",
                has(run(pops_change=lambda p: p["api"].add("z_delete")), "z_delete is claimed by no row"))

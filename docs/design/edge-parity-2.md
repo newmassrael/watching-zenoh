@@ -344,6 +344,23 @@ tests of them. Ceiling: 700 / 900 twin, 600 / 800 client. Prerequisites: U1 K4c,
 TR1 (the staged batch). Read against `ir-send-query.md`'s send count before it lands: the lent slot is a
 copy the send no longer makes, and the step is kept only if the send's instructions a message do not rise.
 
+LK2 is a change of the session's send contract, not of the links alone, and stays a candidate structural
+replacement on that ground. Read 2026-12-07 on the twin (explain at origin/main 8e0b3c7fac): the links' send
+bodies come to 4,555 B, and the twin is `tx-lend-only`, so every frame the session sends, its handshake,
+keep-alive and close included, is written in a slot the link lends, of memory the session's arena gave
+the link. A session holds a slot per conduit for its open batch across calls, and one more for the frame
+that leaves meanwhile (`SESSION_TX_SLOTS`, `crates/wz-session-core/src/link.rs` 1562-1574). A batch
+flushed from a slot lent before a stream's short write must then be taken, since refusing it loses a batch
+whose sequence number is already minted (`StreamFlow::send`, `crates/wz-runtime-coop/src/stream_link.rs`
+2473-2480), so the stream's owed frames are bounded by the slots a session may hold at once and not by one
+tail. zenoh-pico owes nothing because it writes its one buffer whole under its transmit lock. The two ways
+to that shape are the session's staging buffer as the only send buffer (a third send form beside the lend
+and the heap, over the 113 `transport-tx-lend` and 148 `tx-lend-only` sites of `wz-session-core`), or a
+session that keeps no batch open across calls while its stream owes; either is this step, and neither is a
+change of the links alone. Reducing the owed queue to one tail while the contract stands is unsound. The
+structure taken for it is `link-tx-ring.md`: one transmit ring per transport, reserved before a message is
+accepted, so a commit cannot be refused.
+
 **LK3, the stream carriage's read (no step owns it).** The stream's read is one body of the carriage,
 called by the pump: one read into the face's receive buffer and the length-prefixed batches split there
 (zenoh-pico's `_z_link_recv_zbuf` and its transport's split); the pump's `stream_link` lines (1,731 twin,
@@ -467,7 +484,8 @@ is above its ceiling's high end is paid inside the step before the next lands.
   explain names the owner of a line, not which call site it came from. Its reading is the first thing the
   main session takes from this note.
 - LK2 changes the send's form. It is kept only if the send's instruction count a message does not rise, and
-  this note does not know that it will not.
+  this note does not know that it will not. Nor does it know the session side's size once the lend leaves
+  the twin: the links' 4,555 B of send bodies are read, the session's change is not.
 - The client's doors margin depends on DS1's reading of `element_copy_into`: its 1,063 B are the sample's
   keep in the client's image (one keeper linked) and 130 B in the twin's, and the step's figure is read on
   each.

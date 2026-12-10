@@ -17,7 +17,7 @@ use core::ptr::NonNull;
 use wz_runtime_core::TimeSource;
 use wz_session_core::bounded::Storage;
 #[cfg(feature = "group")]
-use wz_session_core::group_locator::parse_group_locator;
+use wz_session_core::group_locator::{parse_group_locator, GroupLocator};
 use wz_session_core::link::SessionRuntime;
 #[cfg(feature = "link-admission")]
 use wz_session_core::link_admission::LinkAdmission;
@@ -32,39 +32,48 @@ use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::session_zid::SessionZid;
 #[cfg(feature = "shared-key-ids")]
 use wz_session_core::shared_key_ids::LinkKeyForms;
+#[cfg(any(
+    feature = "transport-qos",
+    feature = "transport-lowlatency",
+    feature = "transport-compression",
+    feature = "transport-shm"
+))]
+use wz_session_core::transport_mode::SessionOffer;
 
-use super::{EndpointAt, EndpointRefusal, LinkCalls, Refusal, TransportRefusal, TransportSession};
 #[cfg(feature = "group")]
 use super::{GroupHalves, GroupRecord};
+use super::{LinkCalls, TransportSession};
 use crate::dial::Begun;
-use crate::executor::SpawnRefusal;
 #[cfg(feature = "listen")]
 use crate::faces::Accepted;
 use crate::faces::{
-    DialAnswer, DialEndpoint, EndpointTexts, FaceId, FacePlaces, FaceRead, FaceRecord, FaceWire,
-    IdleWait, LinkEnd, LinkSupervisor, RowsLent, WaitRoom, WaitedFaces, Wire,
+    DialAnswer, DialEndpoint, EndpointTexts, FaceId, FacePlaces, FaceRead, FaceRecord, IdleWait,
+    LinkEnd, LinkSupervisor, RowsLent, WaitRoom, WaitedFaces, Wire,
 };
 #[cfg(feature = "group")]
 use crate::group_transport::SplitGroup;
 use crate::link_cells::{CellOwner, CellRef, OneTask, PlacedHalves};
 #[cfg(feature = "listen")]
 use crate::locator_text::parse_listen_locator;
-use crate::reassembly_rx::{ChainStore, SessionReassembly, SESSION_REASSEMBLY_SLOTS};
+use crate::reassembly_rx::{
+    ChainStore, SessionReassembly, SESSION_CHAIN_CAP, SESSION_REASSEMBLY_SLOTS,
+};
 use crate::session_drive::{
-    place_session_with_router, LinkOpenError, LinkWait, OpenedLink, PumpFields,
-    SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionPump, SessionRole, SharedPump,
-    WaitOn,
+    place_session_with_router, LinkWait, OpenedLink, PumpFields, SessionDatagramLink,
+    SessionDriveConfig, SessionLinks, SessionPump, SessionRole, SharedPump, WaitOn,
 };
 use crate::session_runtime::{CoopActions, EntropyCount, RowCell, SessionEntropy, SessionHandle};
 use crate::stream_link::DialPeer;
 use crate::sync::LockKind;
 use crate::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime};
-use wz_session_core::caps;
+use wz_runtime_core::error::SpawnRefusal;
 use wz_session_core::chain_staging::ChainStaging;
 use wz_session_core::due_word::DueLend;
 use wz_session_core::link_life::{Effects, LinkRole};
 use wz_session_core::reassembly_dispatch::ChainPeers;
 use wz_session_core::row_link::RowGate;
+use wz_session_core::transport_refusal::LinkOpenError;
+use wz_session_core::transport_refusal::{EndpointAt, EndpointRefusal, Refusal, TransportRefusal};
 
 /// The runtime of a link's session over the transport of `T`, read under the lock type of the
 /// values it lends the session and as sending through the type of its link's sink.
@@ -111,21 +120,32 @@ type LinkTime<T> = CoopTime<<T as TransportFaces>::Clock>;
 #[cfg(feature = "listen")]
 pub type AcceptedOf<T> = (OpenedOf<T>, Option<DialEndpoint>, usize);
 
-/// What the cell of the actions of a link over the transport of `T` holds, and the place a face's
-/// row keeps for the actions of the link it places itself ([`PumpPlace::actions`]).
-pub type ActionsCellOf<T> = ActionsCell<LinkRuntime<T>, LinkTime<T>>;
+/// What a face's row keeps of the session of a link over the transport of `T` it places itself
+/// ([`PumpPlace::session`]).
+pub type RowSessionOf<T> = RowSession<LinkRuntime<T>, LinkTime<T>>;
 
-/// What the cell of a link's actions holds: the actions, and beside them the two halves they hold,
-/// the link's own state and the session's kernel, which the actions reach by references that
-/// count nothing (`TransportState::place_actions`). The last handle on the actions drops the
-/// three in the order they are declared, the actions first, whose drop reaches no half.
+/// The session of a link as its owner's row keeps it: the cell of the link's actions, and apart
+/// from it the session's kernel the actions reach by a reference that counts nothing
+/// (`TransportState::place_actions`). Dropped whole, the two go in the order they are declared,
+/// the cell first, whose actions' drop reaches no kernel. The kernel of a face a second link
+/// joins is held by both links' actions and may outlive the cell of the link the face came up on,
+/// so with `transport-multilink` the two are dropped apart as well (`RowSession::drop_cell`,
+/// `RowSession::drop_kernel`).
+pub struct RowSession<R: SessionRuntime, T: TimeSource> {
+    cell: ActionsCell<R, T>,
+    kernel: SessionCore<R, T>,
+}
+
+/// What the cell of a link's actions holds: the actions, and beside them the link's own state,
+/// which the actions reach by a reference that counts nothing, as they reach the session's kernel
+/// beside the cell ([`RowSession`]). The cell's drop drops the two in the order they are
+/// declared, the actions first, whose drop reaches no half.
 pub struct ActionsCell<R: SessionRuntime, T: TimeSource> {
     actions: SessionLinkActions<R, T>,
     link: LinkState<R>,
-    core: SessionCore<R, T>,
-    /// The actions reach `link` and `core`, fields of this same value, by references that count
-    /// nothing: the value is written in its place and never moved, and a borrow of it as a whole,
-    /// its drop's, must not take those fields from the references.
+    /// The actions reach `link`, a field of this same value, by a reference that counts nothing:
+    /// the value is written in its place and never moved, and a borrow of it as a whole, its
+    /// drop's, must not take that field from the reference.
     _pinned: core::marker::PhantomPinned,
 }
 
@@ -179,13 +199,9 @@ pub trait TransportFaces {
             <Self::Lock as LockKind>::LinkCount,
         >>::Sink,
     >;
-    /// What a face holds of its link while the link is up or in its handshake: the session's half
-    /// of the link itself, or a handle on the place that holds it apart from the session's state.
-    type Wire: FaceWire;
     /// The engine's record of one face.
     type Face: FaceRecord<
         <Self::Lock as LockKind>::LinkCount,
-        Wire = Self::Wire,
         Pump = <Self::Links as SessionLinks<<Self::Lock as LockKind>::LinkCount>>::Pump,
         Dial = <Self::Links as SessionLinks<<Self::Lock as LockKind>::LinkCount>>::Dial,
     >;
@@ -237,7 +253,7 @@ pub trait TransportRouter {
 impl<P, S> TransportRouter for SessionReassembly<P, S>
 where
     P: ChainPeers,
-    S: ChainStaging<SESSION_REASSEMBLY_SLOTS, { caps::PICO_FRAG_MAX_BYTES }>,
+    S: ChainStaging<SESSION_REASSEMBLY_SLOTS, SESSION_CHAIN_CAP>,
 {
     fn abort_peer_chains(&mut self, zid: &[u8]) {
         // The count of the chains ended is the Router's own record, read by no caller here.
@@ -257,6 +273,7 @@ pub type GroupOf<T> = <T as TransportFaces>::Group;
 
 /// A dial under way over the network of `T`.
 type DialOf<T> = <<T as TransportFaces>::Links as SessionLinks<CountOf<T>>>::Dial;
+
 /// The session's table of its faces, each place holding the face's record beside its row, which
 /// the supervisor and the transport are handed to read a face by its place.
 pub type FaceRowsOf<T> = <T as TransportFaces>::Places;
@@ -271,17 +288,39 @@ type OpenedOf<T> = OpenedLink<PumpOf<T>, CountOf<T>>;
 /// it is under way.
 type AnswerOf<T> = DialAnswer<PumpOf<T>, CountOf<T>>;
 
+/// A group endpoint read into what its joins are opened from, once, at the session's open
+/// ([`TransportState::plan_group`]): the endpoint as written, whose text the group's fields are
+/// views of, so the plan is the group's one copy of it, and the statement made for it
+/// (`link-settings`), so no join of the group reads its text again.
+#[cfg(feature = "group")]
+#[derive(Debug, Clone)]
+pub struct GroupPlan {
+    locator: GroupLocator,
+    /// What the session states of the group beside its endpoint, which its joins carry.
+    options: crate::group_transport::GroupOptions,
+    #[cfg(feature = "link-settings")]
+    stated: Option<LinkSettings>,
+}
+
+#[cfg(feature = "group")]
+impl GroupPlan {
+    /// The group's endpoint, read: its text as written is [`GroupLocator::endpoint`].
+    pub fn locator(&self) -> &GroupLocator {
+        &self.locator
+    }
+
+    /// The statement made for the group's endpoint, `None` where none was.
+    #[cfg(feature = "link-settings")]
+    pub fn stated(&self) -> Option<LinkSettings> {
+        self.stated
+    }
+}
+
 /// The transport of a session over the faces of [`crate::faces`]: the session's links and what
 /// their handshakes and receives are handed. What a link coming up or going does to the session's
 /// tables, its replay and its watchers is the session's to carry out, with the values this
 /// answers.
 pub struct TransportState<T: TransportFaces> {
-    /// Whether the links' pool of outbound slots is smaller than the links (`TX_POOL_SLOTS`), so
-    /// that a link may find every slot held by another link's frame its stream has not finished:
-    /// a publish that may not be dropped then waits for a slot with nothing of the session held
-    /// (the engine's publish to a link).
-    #[cfg(feature = "listen")]
-    pub tx_pool_short: bool,
     /// The session's faces, each at the place the session's tables name it by for as long as it
     /// is held, the dial role's at the first, which is never taken out, over the network their
     /// links are opened on: the faces' links, the dials
@@ -309,6 +348,50 @@ pub struct TransportState<T: TransportFaces> {
     /// (`link-settings`).
     #[cfg(feature = "link-settings")]
     pub link_settings: LinkStatements,
+    /// The capabilities every link the session dials or takes offers in its handshake, staged on
+    /// the link's actions before it sends or reads anything (`transport-qos`,
+    /// `transport-lowlatency`, `transport-compression`, `transport-shm`).
+    #[cfg(any(
+        feature = "transport-qos",
+        feature = "transport-lowlatency",
+        feature = "transport-compression",
+        feature = "transport-shm"
+    ))]
+    pub offer: SessionOffer,
+    /// The user-password authentication every link the session dials presents and every link it
+    /// takes asks of its peer, `None` for none, a fresh dispatch on each link's actions before it
+    /// sends or reads anything (`auth-usrpwd`).
+    #[cfg(feature = "auth-usrpwd")]
+    pub usrpwd: Option<crate::auth::UsrPwdAuth>,
+    /// The public-key authentication every link the session dials or takes runs with its peer,
+    /// `None` for none, a fresh method on each link's actions before it sends or reads anything
+    /// (`auth-pubkey`).
+    #[cfg(feature = "auth-pubkey")]
+    pub pubkey: Option<crate::auth::PubKeyAuth>,
+    /// The levels each link the session dials or takes announces on its Init in place of the
+    /// session's own: the request-id resolution in the parameters its handshake reads, the patch
+    /// level on the InitSyn of a link it dials, before it sends anything (`handshake-offer`).
+    #[cfg(feature = "handshake-offer")]
+    pub handshake_offer: wz_session_core::handshake_axes::HandshakeOffer,
+    /// How the node the session is keeps its south apart, which each link the session dials or
+    /// takes is told before it sends or reads anything, so its Open announces the bound the
+    /// partition gives its peer (`south-bound`). The node's router places the face by the same
+    /// partition, so the two cannot place one remote differently.
+    #[cfg(feature = "south-bound")]
+    pub south: wz_session_core::region_partition::SouthPartition,
+    /// The multilink extension every link the session dials or takes runs with its peer, `None`
+    /// for a session that holds one link to a peer, upstream's default, whose links run none: a
+    /// fresh dispatch on each link's actions before it sends or reads anything
+    /// (`transport-multilink`).
+    #[cfg(feature = "transport-multilink")]
+    pub peer_links: Option<crate::peer_links::PeerLinks>,
+    /// The challenge of the shared memory every link the session dials or takes offers, `None`
+    /// for a session that offers none: the session's one auth segment, which a peer maps to prove
+    /// it reads this host's memory, a clone of it on each link's actions before it sends or reads
+    /// anything, so every link leases its handoff counters from the one segment, as upstream's
+    /// transport manager holds one for all of its links (`transport-shm`).
+    #[cfg(feature = "transport-shm")]
+    pub shm: Option<wz_shm_host::shm_auth_segment::PosixShmAuthenticator>,
     /// The one reassembly Router of the session, which its links share: its chains are keyed by
     /// their peers where its links are several peers' (`TransportFaces::Peers`), and staged in
     /// the session's buffers for them, each claimed by a chain while it is open, lent from the
@@ -349,7 +432,8 @@ pub struct WireMaking<'a, C: ClockSource + 'static, N: EntropyCount = OneTask> {
 }
 
 /// What a link the session places itself is opened as ([`TransportState::place_wire`]): the
-/// face it serves, the role of its handshake, and the endpoint it was dialled to or taken on.
+/// face it serves, the role of its handshake, the endpoint it was dialled to or taken on, and the
+/// node it was dialled for.
 pub struct OpenedAs<'e> {
     /// The face the link serves.
     pub face: FaceId,
@@ -357,6 +441,12 @@ pub struct OpenedAs<'e> {
     pub role: SessionRole,
     /// The endpoint the link was dialled to or taken on, when it was dialled from the session's.
     pub endpoint: Option<&'e DialEndpoint>,
+    /// The node the link was dialled for, whose zid its InitAck must carry, or the link closes
+    /// before its Open, as upstream's dial of a node it found
+    /// (`io/zenoh-transport/src/unicast/establishment/open.rs` @
+    /// `// Check if the expected_zid matches the peer's ZID`); `None` for a link dialled for no
+    /// node, and for one taken on a port.
+    pub node: Option<crate::faces::NodeZid>,
 }
 
 /// Where the session of a link its owner steps itself is built, and how the owner ends it
@@ -378,19 +468,19 @@ pub struct PumpPlace<'p, T: TransportFaces, E> {
     /// resolves through and which the owner retires before it lets the link's bytes go
     /// ([`PlacedWire::held`]).
     pub gate: &'p RowGate<DueWordOf<T>>,
-    /// The place in the owner's row the link's actions are written in, with the two halves they
-    /// hold ([`ActionsCell`]), holding nothing: every handle on the actions is a reference into
-    /// it that counts nothing ([`CoopActions`]), and the owner drops the value there once it
-    /// let go of every holder of one, keeping the place unmoved until then.
-    pub actions: NonNull<ActionsCellOf<T>>,
+    /// The place in the owner's row the link's session is written in, its actions with the link's
+    /// state and the session's kernel ([`RowSession`]), holding nothing: every handle on the
+    /// actions is a reference into it that counts nothing ([`CoopActions`]), and the owner drops
+    /// the value there once it let go of every holder of one, keeping the place unmoved until then.
+    pub session: NonNull<RowSessionOf<T>>,
 }
 
 /// Where a link's making places its actions and the gate its sends resolve the link through, in
 /// its owner's row ([`PumpPlace`], [`TransportState::place_actions`]): the word the link keeps
-/// its due in (`None`, its own), the place its actions are written in and the row's gate.
+/// its due in (`None`, its own), the place its session is written in and the row's gate.
 struct RowLend<'g, T: TransportFaces> {
     due: Option<DueLend<DueWordOf<T>>>,
-    actions: NonNull<ActionsCellOf<T>>,
+    session: NonNull<RowSessionOf<T>>,
     gate: &'g RowGate<DueWordOf<T>>,
 }
 
@@ -406,26 +496,28 @@ struct PlacedActions<T: TransportFaces> {
 /// in its owner's row where `due` lends one.
 ///
 /// # Safety
-/// `at` is the place of a whole [`ActionsCell`], aligned and holding nothing, which stays where
-/// it lies and whose value is dropped only once every handle on the actions is let go of: the
+/// `at` is the place of a whole [`RowSession`], aligned and holding nothing, which stays where
+/// it lies and whose values are dropped only once every handle on the actions is let go of: the
 /// halves are written whole before the handles on them are made, the handles are kept by the
-/// actions alone, and the cell neither moves nor drops the halves while a handle on the actions
+/// actions alone, and the place neither moves nor drops the halves while a handle on the actions
 /// lives, the actions dropped before them.
 // Always inlined: its one caller held these values in its own frame.
 #[inline(always)]
 unsafe fn write_actions<T: TransportFaces>(
-    at: *mut ActionsCellOf<T>,
+    at: *mut RowSessionOf<T>,
     place: LinkPlaceOf<T>,
     params: SessionInitParams,
     clock: LinkTime<T>,
     due: Option<DueLend<DueWordOf<T>>>,
 ) {
-    // SAFETY: `at` is the place of a whole cell's value, aligned and holding nothing (the
-    // caller's), so its fields are places of their types, apart and holding nothing.
+    // SAFETY: `at` is the place of a whole session's value, aligned and holding nothing (the
+    // caller's), so its fields, and the cell's, are places of their types, apart and holding
+    // nothing.
     unsafe {
-        core::ptr::addr_of_mut!((*at)._pinned).write(core::marker::PhantomPinned);
-        let link = core::ptr::addr_of_mut!((*at).link);
-        let kernel = core::ptr::addr_of_mut!((*at).core);
+        let cell = core::ptr::addr_of_mut!((*at).cell);
+        let kernel = core::ptr::addr_of_mut!((*at).kernel);
+        core::ptr::addr_of_mut!((*cell)._pinned).write(core::marker::PhantomPinned);
+        let link = core::ptr::addr_of_mut!((*cell).link);
         let Ok(actions) = SessionLinkActions::<LinkRuntime<T>, LinkTime<T>>::build_placed(
             place,
             params,
@@ -443,14 +535,65 @@ unsafe fn write_actions<T: TransportFaces>(
                 ))
             },
         );
-        core::ptr::addr_of_mut!((*at).actions).write(actions);
+        core::ptr::addr_of_mut!((*cell).actions).write(actions);
     }
 }
 
-/// The actions a link's making wrote in its owner's row (`RowLend::actions`), dropped there if
-/// the making is refused after them, so the row's place holds nothing again. Declared before what
+/// The body of [`super::bind_kernel`], which writes the fields of a session's row.
+///
+/// # Safety
+/// As [`super::bind_kernel`].
+#[cfg(feature = "transport-multilink")]
+pub(super) unsafe fn bind_kernel<T: TransportFaces>(
+    at: NonNull<RowSessionOf<T>>,
+    face: NonNull<RowSessionOf<T>>,
+) {
+    // SAFETY: the caller's contract: the cell at `at` is whole, so its actions' field is a
+    // place of its type, written with no reader of it, and `face`'s kernel stays.
+    unsafe {
+        let kernel = NonNull::new_unchecked(core::ptr::addr_of_mut!((*face.as_ptr()).kernel));
+        core::ptr::addr_of_mut!((*at.as_ptr()).cell.actions.core)
+            .write(PlacedRef::of_place(kernel));
+    }
+}
+
+/// A session's halves reached apart, by the face a second link joins: the link's actions bound to
+/// the face's kernel, and each half dropped when its last holder goes.
+#[cfg(feature = "transport-multilink")]
+impl<R: SessionRuntime, T: TimeSource> RowSession<R, T> {
+    /// The actions of the session at `at`.
+    ///
+    /// # Safety
+    /// `at` holds a whole cell, which stays while the borrow lives.
+    pub unsafe fn actions<'a>(at: NonNull<Self>) -> &'a SessionLinkActions<R, T> {
+        // SAFETY: the caller's contract.
+        unsafe { &*core::ptr::addr_of!((*at.as_ptr()).cell.actions) }
+    }
+
+    /// Drop the cell of the session at `at`, its actions and the link's state, and leave its
+    /// kernel where it lies.
+    ///
+    /// # Safety
+    /// `at` holds a whole cell, which nothing reaches after this.
+    pub unsafe fn drop_cell(at: NonNull<Self>) {
+        // SAFETY: the caller's contract.
+        unsafe { core::ptr::drop_in_place(core::ptr::addr_of_mut!((*at.as_ptr()).cell)) };
+    }
+
+    /// Drop the kernel of the session at `at`.
+    ///
+    /// # Safety
+    /// `at` holds a whole kernel, which no actions hold any more and nothing reaches after this.
+    pub unsafe fn drop_kernel(at: NonNull<Self>) {
+        // SAFETY: the caller's contract.
+        unsafe { core::ptr::drop_in_place(core::ptr::addr_of_mut!((*at.as_ptr()).kernel)) };
+    }
+}
+
+/// The session a link's making wrote in its owner's row (`RowLend::session`), dropped there if
+/// the making is refused after it, so the row's place holds nothing again. Declared before what
 /// the making builds, it goes after every handle on the actions made on the way.
-struct RowWritten<T: TransportFaces>(Option<NonNull<ActionsCellOf<T>>>);
+struct RowWritten<T: TransportFaces>(Option<NonNull<RowSessionOf<T>>>);
 
 impl<T: TransportFaces> RowWritten<T> {
     /// The making is whole: what it wrote stays, the owner's to drop.
@@ -598,8 +741,9 @@ impl<T: TransportFaces> TransportState<T> {
     /// two halves they hold (its own state and the session's kernel) and the gate every send of
     /// them resolves the link through, and what keeps the link while its session runs.
     ///
-    /// The actions are written in the place the owner's row lends (`RowLend::actions`) and sent
-    /// through the row's gate. They reach the halves by references that count nothing, neither
+    /// The actions are written in the place the owner's row lends (`RowLend::session`), the
+    /// kernel beside their cell, and sent through the row's gate. They reach the halves by
+    /// references that count nothing, neither
     /// half is a value of a frame on the way to its place, and nothing on the link is counted: its
     /// owner is the hold, whose drop retires the gate before the link goes.
     /// With `link-admission`, under the session's policy of that name, the link has its place in
@@ -621,21 +765,21 @@ impl<T: TransportFaces> TransportState<T> {
         // link that ends its handshake is a face of its own.
         #[cfg(feature = "link-admission")]
         let admits = params.policy.link_admission();
-        let RowLend { due, actions, gate } = row;
+        let RowLend { due, session, gate } = row;
         // SAFETY: the gate lies in the owner's row, which stays where it lies longer than
         // any link it holds; the link lies in the cell the hold keeps, whose drop retires
         // the gate before the bytes go, and which the owner lets go of only with every hold
         // of the link let go of (`PlacedWire::held`).
         let place = unsafe { gate.place(NonNull::from(&*sink)) };
-        let at = actions.as_ptr();
-        // SAFETY: the row's place is aligned for a whole cell's value and holds nothing
-        // (`PumpPlace::actions`), so the actions are written whole there; the handle is a
-        // reference to their field, which the owner keeps where it lies, and drops, only
-        // once every handle on the actions is let go of.
+        let at = session.as_ptr();
+        // SAFETY: the row's place is aligned for a whole session's value and holds nothing
+        // (`PumpPlace::session`), so the actions and their halves are written whole there; the
+        // handle is a reference to their field, which the owner keeps where it lies, and drops,
+        // only once every handle on the actions is let go of.
         let handle = unsafe {
             write_actions::<T>(at, place, params, clock, due);
             CoopActions::of_place(NonNull::new_unchecked(core::ptr::addr_of_mut!(
-                (*at).actions
+                (*at).cell.actions
             )))
         };
         let placed = PlacedActions {
@@ -663,6 +807,32 @@ impl<T: TransportFaces> TransportState<T> {
     ) -> wz_session_core::policy::KeyWireForm {
         self.key_forms
             .form_of(endpoint.map(|endpoint| endpoint.text(&self.endpoints)))
+    }
+
+    /// The offer of the link dialled to or taken on `endpoint`: the session's, with the QoS band
+    /// and class the endpoint states (`prio`, `rel`) in place of the session's, on a session that
+    /// offers the QoS transport (`session-extqos`). An endpoint that states neither gives a link
+    /// that states neither, as upstream reads the metadata of the link's endpoint alone, and only
+    /// where it offers QoS
+    /// (`io/zenoh-transport/src/unicast/establishment/ext/qos.rs` @ `let metadata = endpoint.metadata();`).
+    #[cfg(feature = "session-extqos")]
+    fn offer_of(&self, endpoint: Option<&DialEndpoint>) -> SessionOffer {
+        use wz_session_core::transport_mode::TransportMode;
+        let qos_link = match endpoint {
+            Some(endpoint) if self.offer.mode == TransportMode::Qos => {
+                let view = wz_session_core::endpoint::read_endpoint(endpoint.text(&self.endpoints));
+                // Every endpoint a link is made on was read by the reader of its text first
+                // (`crate::locator_text`), which refuses one whose values do not read.
+                wz_session_core::extqos::qos_link_from_metadata(view.metadata)
+                    .ok()
+                    .flatten()
+            }
+            _ => None,
+        };
+        SessionOffer {
+            qos_link,
+            ..self.offer
+        }
     }
 
     /// The statement of the link dialled to or taken on `endpoint` apart from the session's, when
@@ -701,27 +871,55 @@ impl<T: TransportFaces> TransportState<T> {
         place_session_with_router(place, runtime, fields, stage)
     }
 
-    /// Open the link of the group `endpoint` names (`group`), read here once for every stack
-    /// (`parse_group_locator`). A member's link is reported by the endpoint the group was joined
-    /// by, in a row of `GROUP_ROW_LEN` bytes, which holds the bound of every kind the build joins:
-    /// the reading refuses an endpoint past its kind's bound before the group is joined, so no row
-    /// of this engine is held on the heap. Refused with why; the caller, which knows which of the
-    /// config's groups it handed, names it.
+    /// Read the group endpoint `endpoint` into the plan its joins are opened from
+    /// ([`GroupPlan`]): the endpoint as written, the one copy of its text, read once for every
+    /// stack (`parse_group_locator`), what the session states of the group beside it
+    /// (`options`), and the statement made for it (`link-settings`). A member's
+    /// link is reported by the endpoint the group was joined by, in a row of `GROUP_ROW_LEN` bytes,
+    /// which holds the bound of every kind the build joins: the reading refuses an endpoint past
+    /// its kind's bound before the group is joined, so no row of this engine is held on the heap.
+    /// Refused with why; the caller, which knows which of the config's groups it handed, names it.
     #[cfg(feature = "group")]
-    // Out of line: the reading of the endpoint and the opening of the stack's sockets are the
-    // stack's, one body however the session's join that asks for them is built.
+    pub fn plan_group(
+        &self,
+        endpoint: &str,
+        options: crate::group_transport::GroupOptions,
+    ) -> Result<GroupPlan, Refusal> {
+        let locator = parse_group_locator(endpoint).map_err(Refusal::GroupEndpoint)?;
+        Ok(GroupPlan {
+            locator,
+            options,
+            #[cfg(feature = "link-settings")]
+            stated: self.link_settings.of(Some(endpoint)),
+        })
+    }
+
+    /// Open the link of the group `plan` names, read once at the session's open
+    /// ([`Self::plan_group`]): no join reads the endpoint's text again.
+    #[cfg(feature = "group")]
+    // Out of line: the opening of the stack's sockets is the stack's, one body however the
+    // session's join that asks for them is built.
     #[inline(never)]
-    pub fn open_group(&self, endpoint: &str) -> Result<GroupHalves<GroupTransportOf<T>>, Refusal> {
-        let group = parse_group_locator(endpoint).map_err(Refusal::GroupEndpoint)?;
+    pub fn open_group(
+        &self,
+        plan: &GroupPlan,
+    ) -> Result<GroupHalves<GroupTransportOf<T>>, Refusal> {
+        let endpoint = plan.locator.endpoint();
         // Over the stack its endpoint states, where the links hold more than one
         // (`link-settings`).
         #[cfg(feature = "link-settings")]
+        let joined = self.links.links().open_group_on(
+            endpoint,
+            &plan.locator,
+            plan.options,
+            plan.stated
+                .map_or(LinkCarrier::Config, |stated| stated.carrier),
+        );
+        #[cfg(not(feature = "link-settings"))]
         let joined = self
             .links
             .links()
-            .open_group_on(endpoint, &group, self.carrier_of(endpoint));
-        #[cfg(not(feature = "link-settings"))]
-        let joined = self.links.links().open_group(endpoint, &group);
+            .open_group(endpoint, &plan.locator, plan.options);
         let mut transport = joined.map_err(Refusal::Link)?;
         // A group's session answers a member inside the read that delivered the ask, and a read
         // that held the transport its answer is sent on would refuse the answer: a stack's group
@@ -743,7 +941,7 @@ impl<T: TransportFaces> TransportState<T> {
     /// one: a link that is up, a port it listens on (a peer's unicast transport stands before any
     /// peer comes; a port whose open is still under way does not listen yet), or a group it
     /// joined (a group whose join is still under way is not joined yet,
-    /// [`GroupRecord::joined`]). A client whose router went away holds none until a dial of it
+    /// `GroupRecord::joined`). A client whose router went away holds none until a dial of it
     /// succeeds again.
     pub fn holds_transport<#[cfg(feature = "group")] 'g>(
         &self,
@@ -808,18 +1006,11 @@ impl<T: TransportFaces> TransportState<T> {
         #[cfg(feature = "link-settings")]
         let listened = {
             let carrier = self.carrier_of(endpoint);
-            self.links.listen_on(at, row, named, carrier)
+            self.links.listen_on(at, endpoint, row, named, carrier)
         };
         #[cfg(not(feature = "link-settings"))]
-        let listened = self.links.listen(at, row, named);
+        let listened = self.links.listen(at, endpoint, row, named);
         listened.map_err(|why| refused(Refusal::Link(why)))
-    }
-
-    /// Whether a link of the session holds input it has already taken from its stack: with a
-    /// group that took a datagram its next step reads (`Self::group_took_input`), what makes a
-    /// read's wait none ([`Self::idle_wait`]), a face whose row is lent passed over.
-    pub fn holds_input(&self, faces: WaitedFaces<'_, FaceRowsOf<T>, impl RowsLent>) -> bool {
-        self.links.holds_input(faces)
     }
 
     /// Whether the dial role's face has what an open waits for: its link is up, or it stands by
@@ -855,11 +1046,7 @@ impl<T: TransportFaces> TransportState<T> {
                 .read_face(rows, at, id, now_us, answer, dialled, &self.endpoints);
         // The face is read out of line, so its role is a value here; a table of the dial role's
         // face alone holds no other role, which this step then knows when compiled.
-        let role = if <FaceRowsOf<T> as FacePlaces<T::Face, CountOf<T>>>::TAKES {
-            role
-        } else {
-            LinkRole::Dial
-        };
+        let role = <FaceRowsOf<T> as FacePlaces<T::Face, CountOf<T>>>::known_role(role);
         let effects = self
             .links
             .place_mut(rows, at)
@@ -868,8 +1055,8 @@ impl<T: TransportFaces> TransportState<T> {
         FaceStep { role, effects }
     }
 
-    /// End the handshake of the face at `at` that is over, and say why: the Close its peer sent,
-    /// its task's end, or its deadline. Its task is told to stop, and ends in the session's next
+    /// End the handshake of the face at `at` that is over, and say why: the Close this end staged
+    /// for it, its task's end, or its deadline. Its task is told to stop, and ends in the session's next
     /// pass of its tasks; the link is let go of then by the caller.
     pub fn end_handshake(&self, faces: &FaceRowsOf<T>, at: usize) -> Refusal {
         let why = Refusal::from(self.links.handshake_end(faces, at));
@@ -905,10 +1092,10 @@ impl<T: TransportFaces> TransportState<T> {
             end,
             stage,
             due,
-            actions,
+            session,
             gate,
         } = place;
-        let row = RowLend { due, actions, gate };
+        let row = RowLend { due, session, gate };
         let mut written = RowWritten(None);
         let built = self.build_wire(calls, opened, opened_as, making, row, &mut written)?;
         let pump = self
@@ -946,8 +1133,13 @@ impl<T: TransportFaces> TransportState<T> {
             face,
             role,
             endpoint,
+            node,
         } = opened_as;
-        #[cfg(not(any(feature = "link-settings", feature = "shared-key-ids")))]
+        #[cfg(not(any(
+            feature = "link-settings",
+            feature = "shared-key-ids",
+            feature = "session-extqos"
+        )))]
         let _ = endpoint;
         // SAFETY: the pump goes to its owner's row, and the sink to the hold beside it, which
         // outlives every read of the pump (`PlacedWire::held`).
@@ -963,17 +1155,35 @@ impl<T: TransportFaces> TransportState<T> {
         // row lends: a link made after the open takes no memory of the heap for them, and nothing
         // on the link is counted. What is written in the row goes again if the making is refused
         // after it.
-        let at = row.actions;
-        // The width the link offers and the origin it announces, where its endpoint states them
-        // apart from the session's (`link-settings`): the width in the parameters its handshake
-        // reads, the origin among its handshake's facts, read where the Open's origin is decided.
+        let at = row.session;
+        // The width, batch, lease and keep-alive the link offers and the origin it announces,
+        // where its endpoint states them apart from the session's (`link-settings`): the offers in
+        // the parameters its handshake reads, the origin among its handshake's facts, read where
+        // the Open's origin is decided. The open judged the batch at most the session's.
         #[cfg(feature = "link-settings")]
         let stated = self.link_settings_of(endpoint);
         #[cfg(feature = "link-settings")]
+        let params = match stated {
+            Some(stated) => SessionInitParams {
+                seq_num_res: stated.width(params.seq_num_res),
+                batch_size: stated.batch(params.batch_size),
+                lease_ms: stated.lease(params.lease_ms),
+                keep_alive: wz_session_core::session_init_params::KeepAliveConf {
+                    per_lease: stated.keep_alive.unwrap_or(params.keep_alive.per_lease),
+                    ..params.keep_alive
+                },
+                ..params
+            },
+            None => params,
+        };
+        // The request-id resolution the session's offer states, in the parameters both the
+        // InitSyn a link dials with and the InitAck a link it takes answers are written from.
+        #[cfg(feature = "handshake-offer")]
         let params = SessionInitParams {
-            seq_num_res: stated
-                .and_then(|stated| stated.sn_resolution)
-                .unwrap_or(params.seq_num_res),
+            req_id_res: self
+                .handshake_offer
+                .req_id_res()
+                .unwrap_or(params.req_id_res),
             ..params
         };
         // Bound hold first, so a refusal below drops the actions' handle before the link's hold,
@@ -983,6 +1193,21 @@ impl<T: TransportFaces> TransportState<T> {
         #[cfg(feature = "link-settings")]
         if let Some(origin) = stated.and_then(|stated| stated.initial_sn) {
             actions.state_initial_sn(origin);
+        }
+        if let Some(node) = node {
+            actions.expect_peer_zid(node);
+        }
+        #[cfg(feature = "south-bound")]
+        actions.set_south_partition(self.south.clone());
+        // The patch level a dialled link's InitSyn announces. A link the session takes answers
+        // from its current level, the lower of it and the dialler's, as upstream's acceptor does.
+        #[cfg(feature = "handshake-offer")]
+        if let (SessionRole::Initiator, Some(level)) = (role, self.handshake_offer.patch()) {
+            let announced = actions.announce_patch(level);
+            debug_assert!(
+                announced,
+                "the open admits a patch offer only in a build that stages the InitSyn"
+            );
         }
         written.0 = Some(at);
         // An acceptor mints a cookie at each InitAck from a nonce its binding draws from the
@@ -994,6 +1219,54 @@ impl<T: TransportFaces> TransportState<T> {
             && wz_session_core::entropy::EntropySource::try_next_u64(&mut *entropy).is_err()
         {
             return Err(TransportRefusal::EntropyUnavailable);
+        }
+        // What the link offers, on its fresh actions before its handshake sends or reads anything:
+        // the peer's offer is merged in as its Init is read.
+        #[cfg(any(
+            feature = "transport-qos",
+            feature = "transport-lowlatency",
+            feature = "transport-compression",
+            feature = "transport-shm"
+        ))]
+        {
+            #[cfg(not(feature = "session-extqos"))]
+            let staged = actions.apply_offer(&self.offer);
+            #[cfg(feature = "session-extqos")]
+            let staged = actions.apply_offer(&self.offer_of(endpoint));
+            debug_assert!(
+                staged.is_ok(),
+                "the open admits only an offer its build carries: {staged:?}"
+            );
+        }
+        // The authentication of the link's side, one dispatch of every method the session states
+        // for it, its own so no two handshakes share a challenge, installed before its InitSyn is
+        // sent or read. The methods are in the order the tokio engine's node lists them.
+        #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
+        {
+            let mut methods: alloc::vec::Vec<
+                alloc::boxed::Box<dyn wz_session_core::auth_dispatch::AuthMethod>,
+            > = alloc::vec::Vec::new();
+            #[cfg(feature = "auth-pubkey")]
+            methods.extend(self.pubkey.as_ref().map(|auth| auth.method(role)));
+            #[cfg(feature = "auth-usrpwd")]
+            methods.extend(self.usrpwd.as_ref().and_then(|auth| auth.method(role)));
+            if !methods.is_empty() {
+                actions.install_auth_dispatch(wz_session_core::auth_dispatch::AuthDispatch::new(
+                    methods,
+                ));
+            }
+        }
+        // The multilink extension, on its own envelope beside the authentication, its own dispatch
+        // so no two handshakes share a challenge.
+        #[cfg(feature = "transport-multilink")]
+        if let Some(links) = self.peer_links.as_ref() {
+            actions.install_multilink_dispatch(links.dispatch(role));
+        }
+        // The shared memory's challenge, on its own extension: each link's dispatch runs its own
+        // exchange over the session's one segment.
+        #[cfg(feature = "transport-shm")]
+        if let Some(segment) = self.shm.as_ref() {
+            actions.install_shm_auth(alloc::boxed::Box::new(segment.clone()));
         }
         // One reference on the link, which its gates hold (`SharedPump::share`), read as the type
         // the stack's links are.
@@ -1056,7 +1329,7 @@ impl<T: TransportFaces> TransportState<T> {
     ) -> Result<OpenedOf<T>, TransportRefusal> {
         answer.map_err(|refused| {
             TransportRefusal::Unreachable(EndpointRefusal::new(
-                EndpointAt::of_dial(endpoint),
+                endpoint.map_or(EndpointAt::Unnamed, EndpointAt::from),
                 Refusal::Link(refused),
             ))
         })

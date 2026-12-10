@@ -32,7 +32,7 @@ use wz_capi_pico::{
     Z_CONFIG_LISTEN_KEY, Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY, Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY,
     Z_OK,
 };
-use wz_runtime_tokio_test_support::localhost_cert_key_pem;
+use wz_host_test_support::localhost_cert_key_pem;
 
 #[test]
 fn z_open_listen_quic_with_cert_config_binds() {

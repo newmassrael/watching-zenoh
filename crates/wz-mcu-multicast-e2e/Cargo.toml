@@ -125,7 +125,7 @@ fixed-memory = [
 ]
 
 [dependencies]
-# The composable-framework boundary. `session-lwip-fixed` lights up
+# The composable-framework boundary. `session-lwip-shell` lights up
 # `wz::{session_lwip, link_lwip, runtime_coop}` together with the
 # lwip_real_build cfg, with no heap (the `heap` feature adds it as `session-lwip`);
 # transport-multicast / transport-fragmentation /
@@ -134,7 +134,7 @@ fixed-memory = [
 # fragmentation implies reassembly, so the inbound Fragment RX arm + the
 # outbound fragment split both light up.
 wz = { path = "../wz", default-features = false, features = [
-    "session-lwip-fixed",
+    "session-lwip-shell",
     "transport-multicast",
     "transport-fragmentation",
     "codec-push",
@@ -164,9 +164,10 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
 # wz-mcu-session-acceptor). No FFI is called here.
 lwip-sys = { path = "../lwip-sys" }
 # S9c -- named only to turn the selectors on through the `fixed-memory` feature below:
-# the facade deliberately forwards neither `session-slot` nor `static-link-storage`
-# (a forward would let workspace feature unification take the heap constructors away
-# from the AP host tests), and both are the final binary's to choose. They are the
+# the facade's shell (`session-lwip-shell`, the base this crate names) forwards neither
+# `session-slot` nor `static-link-storage` (a forward would let workspace feature
+# unification take the heap constructors away from the AP host tests), and both are the
+# final binary's to choose. They are the
 # SAME instances the facade pulls, so no second copy of either crate is built. The
 # crate names every type it uses through the facade.
 wz-session-lwip = { path = "../wz-session-lwip", optional = true, default-features = false }

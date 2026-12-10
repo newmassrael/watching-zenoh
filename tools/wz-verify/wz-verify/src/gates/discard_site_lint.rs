@@ -3,12 +3,19 @@
 
 //! `discard-site`: every site that discards captured evidence accounts for it.
 //!
-//! The port of `scripts/lib/discard_site_lint.py`, whose docstring states the defect, what is
-//! flagged and why the window is the removal's own block. Its output is that script's, byte for
-//! byte, on a tree where the two readers agree. The script takes no option and reads no argv, so
-//! neither does this.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! discard_site_lint`. It is the port of the script of the same name, whose output it gave byte for
+//! byte; that script is deleted, and the rule is this file's. It takes no option and reads no argv.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! Every site that discards captured evidence accounts for it. A removal from a collection inside
+//! `crates/wz-capture/src/**` (`.drain(`, `.remove(`, `.pop(`, `.pop_front(`, `.swap_remove(`,
+//! `.retain(`) whose statement window holds no accounting token is a finding unless it is
+//! registered with its reason. `mem::take` is not a removal in this sense: it moves the whole
+//! collection to a caller that still holds it.
+//!
+//! # Differences from the script
 //!
 //! 1. The population is the corpus's: the tracked files under the scanned directories and the
 //!    untracked ones git does not ignore, where the Python globs the disk (an ignored `.rs` file
@@ -22,8 +29,16 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::text::py_str_list;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 /// The scanned crates' source directories.
 const SRCS: [&str; 4] = [
@@ -105,6 +120,16 @@ pub const ALLOWED: &[(&str, &str, &str)] = &[
         "wz-capture/tcp_facts.rs",
         "peer.pending.pop_front();",
         "A direction's small segment leaves the queue of segments awaiting their acknowledgement when an acknowledgement covers it (round 4535): it was queued only to time that answer, and the gap is kept in `gaps` or counted in `gaps_more` beside the removal. Two answers give no gap: an acknowledgement stamped before its segment, a capture clock that stepped back, and an acknowledging packet the capture gave no time; neither is a time of the connection.",
+    ),
+    (
+        "wz-capture/tcp_facts.rs",
+        "self.resent.pop_front();",
+        "A direction remembers its last RESENT_HELD retransmissions only so a D-SACK can mark the one it names; the oldest leaves when a new one comes. The retransmission itself is counted in `retransmits` and kept in `events` or counted in `more` beside the removal, so nothing read from the capture goes; a D-SACK naming a retransmission older than those marks nothing, as the module doc states.",
+    ),
+    (
+        "wz-capture/tcp_facts.rs",
+        "self.sent.pop_front();",
+        "A direction remembers the first transmissions of its last SENT_HELD unacknowledged segments only to time a resend of them: a segment leaves when the peer acknowledges it, and the oldest when a new one comes. Neither is evidence read from the capture; a resend of data no longer remembered is untimed (`since_sent_ns` None), so it is neither a probe nor early, as the module doc states.",
     ),
     (
         "wz-capture/segment_chain.rs",
@@ -621,6 +646,11 @@ pub const ALLOWED: &[(&str, &str, &str)] = &[
         "let _ = self.log.pop_front();",
         "a QUIC stream's run map from plaintext offset to the packet that carried it: bookkeeping of where bytes came from, let go of only behind the oldest message the stream still holds, so no held message loses its place; the messages a release takes are counted where the release counts them",
     ),
+    (
+        "wz-capture/ip_facts.rs",
+        "let _ = self.runs.pop_front();",
+        "a flow direction's stretches of packets read off one interface: bookkeeping of which interface each packet came in on, let go of only for the packets before the oldest one a held message or datagram came in (`release_interfaces_before`), so no held row loses the interface its first byte names; the messages and bytes the same release takes are counted where the release counts them (`Released`)",
+    ),
 ];
 
 /// The number of leading whitespace characters of `line`.
@@ -735,8 +765,16 @@ pub struct DiscardSite;
 pub const GATE: &dyn Gate = &DiscardSite;
 
 impl Gate for DiscardSite {
-    fn python(&self) -> &'static str {
-        "scripts/lib/discard_site_lint.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify discard_site_lint")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -809,6 +847,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "discard_site_lint");
+    }
+
+    #[test]
     fn discard_site_lint_window_is_the_removals_own_block() {
         let text = "fn f() {\n    if a {\n        flow.frames.drain(..cut);\n    }\n    if b {\n        self.drops.frames += 1;\n    }\n}\n";
         let found = windows(text);
@@ -852,7 +896,7 @@ mod tests {
 
     #[test]
     fn discard_site_lint_allowed_list_is_well_formed() {
-        assert_eq!(ALLOWED.len(), 111);
+        assert_eq!(ALLOWED.len(), 114);
         assert!(ALLOWED
             .iter()
             .all(|(f, l, r)| !f.is_empty() && !l.is_empty() && !r.is_empty()));

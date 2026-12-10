@@ -58,6 +58,10 @@ jump_label!("memcmp", crate::mem::memcmp);
 jump_label!("strlen", crate::mem::strlen);
 jump_label!("strchr", crate::string::strchr);
 jump_label!("strstr", crate::string::strstr);
+jump_label!("fmod", crate::math::fmod);
+// x86's compiler widens an `f32` remainder to `fmod`, as that runtime has no `fmodf`.
+#[cfg(target_arch = "x86_64")]
+jump_label!("fmodf", crate::math::fmodf);
 
 #[cfg(target_arch = "x86")]
 jump_label!("_allmul", crate::int64::allmul);

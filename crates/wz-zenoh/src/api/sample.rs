@@ -83,37 +83,37 @@ impl From<Locality> for PublisherLocalityConf {
 
 /// The links an entity may use, beside its [`Locality`]: what the engine's link slots are
 /// matched against. A build with no engine has no links to tell apart, so it carries none.
-#[cfg(feature = "engine-tokio")]
+#[cfg(wz_engine)]
 pub(crate) type Links = wz_session_core::link_restriction::LinkRestriction;
 
 /// The links an entity may use. A build with no engine has no links to tell apart, so the one
 /// value there is is "any".
-#[cfg(not(feature = "engine-tokio"))]
+#[cfg(not(wz_engine))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Links;
 
 /// What an entity that states no links has: every link.
-#[cfg(feature = "engine-tokio")]
+#[cfg(wz_engine)]
 pub(crate) const ANY_LINKS: Links = Links::Any;
 
 /// What an entity that states no links has: every link.
-#[cfg(not(feature = "engine-tokio"))]
+#[cfg(not(wz_engine))]
 pub(crate) const ANY_LINKS: Links = Links;
 
 /// The policies of the session an entity is declared on: the snapshot its engine was opened
 /// with, which decides what an entity may state.
-#[cfg(feature = "engine-tokio")]
+#[cfg(wz_engine)]
 pub(crate) type Policy = wz_session_core::policy::SessionPolicy;
 
 /// The policies of the session an entity is declared on. A build with no engine opens no
 /// session, so there is no snapshot to hold.
-#[cfg(not(feature = "engine-tokio"))]
+#[cfg(not(wz_engine))]
 pub(crate) type Policy = std::convert::Infallible;
 
 /// Whether the session whose snapshot is `policy` lets an entity be limited to `links`: an
 /// unrestricted set always, a restricted one only when its `entity-link-restriction` policy is
 /// on. The refusal is the policy's own text, as an error of the call that stated the set.
-#[cfg(feature = "engine-tokio")]
+#[cfg(wz_engine)]
 pub(crate) fn admit_links(links: Links, policy: &Policy) -> ZResult<()> {
     if !links.is_restricted() {
         return Ok(());
@@ -125,7 +125,7 @@ pub(crate) fn admit_links(links: Links, policy: &Policy) -> ZResult<()> {
 }
 
 /// A build with no engine states no set of links, so there is nothing to admit.
-#[cfg(not(feature = "engine-tokio"))]
+#[cfg(not(wz_engine))]
 pub(crate) fn admit_links(_links: Links, _policy: &Policy) -> ZResult<()> {
     Ok(())
 }
@@ -133,12 +133,12 @@ pub(crate) fn admit_links(_links: Links, _policy: &Policy) -> ZResult<()> {
 /// What a publish may state for the case where no link had room: how often it is offered again,
 /// and how long it waits between the offers. A build with no engine has no links to lack room,
 /// so the one value there is is "none".
-#[cfg(feature = "engine-tokio")]
+#[cfg(wz_engine)]
 pub(crate) type Retry = Option<wz_session_core::admission_retry::AdmissionRetry>;
 
 /// What a publish may state for the case where no link had room. A build with no engine has no
 /// links to lack room, so the one value there is is "none".
-#[cfg(not(feature = "engine-tokio"))]
+#[cfg(not(wz_engine))]
 pub(crate) type Retry = Option<std::convert::Infallible>;
 
 /// What a publish that states no retry has: it waits for room, as upstream's does.
@@ -153,14 +153,14 @@ pub(crate) const NO_PEER: TargetPeer = None;
 /// Whether the session whose snapshot is `policy` lets a publish state `retry`: none always, one
 /// only when its `publisher-admission-retry` policy is on and its numbers are ones the policy
 /// accepts. The refusal is the policy's own text, as an error of the call that stated the retry.
-#[cfg(feature = "engine-tokio")]
+#[cfg(wz_engine)]
 pub(crate) fn admit_retry(retry: Retry, policy: &Policy) -> ZResult<()> {
     wz_session_core::admission_retry::admit_by(retry, policy)
         .map_err(|refusal| zerror!("{refusal}").into())
 }
 
 /// A build with no engine states no retry, so there is nothing to admit.
-#[cfg(not(feature = "engine-tokio"))]
+#[cfg(not(wz_engine))]
 pub(crate) fn admit_retry(_retry: Retry, _policy: &Policy) -> ZResult<()> {
     Ok(())
 }
@@ -174,20 +174,20 @@ pub(crate) const NOT_ATOMIC: Atomic = false;
 /// Whether the session whose snapshot is `policy` lets a publish state the all-or-none form:
 /// unstated always, stated only when its `multi-route-atomic-tx` policy is on. The refusal is the
 /// policy's own text, as an error of the call that stated it.
-#[cfg(feature = "engine-tokio")]
+#[cfg(wz_engine)]
 pub(crate) fn admit_atomic(atomic: Atomic, policy: &Policy) -> ZResult<()> {
     wz_session_core::atomic_tx::admit_by(atomic, policy)
         .map_err(|refusal| zerror!("{refusal}").into())
 }
 
 /// A build with no engine has no links to reach, so nothing is stated and nothing to admit.
-#[cfg(not(feature = "engine-tokio"))]
+#[cfg(not(wz_engine))]
 pub(crate) fn admit_atomic(_atomic: Atomic, _policy: &Policy) -> ZResult<()> {
     Ok(())
 }
 
 /// The identity the engine names the node `zid` by, at the size it has.
-#[cfg(feature = "engine-tokio")]
+#[cfg(wz_engine)]
 pub(crate) fn peer_zid(zid: ZenohId) -> wz_session_core::session_zid::SessionZid {
     let zid = zenoh_protocol::core::ZenohIdProto::from(zid);
     wz_session_core::session_zid::SessionZid::new(&zid.to_le_bytes()[..zid.size()])
@@ -197,7 +197,7 @@ pub(crate) fn peer_zid(zid: ZenohId) -> wz_session_core::session_zid::SessionZid
 /// Whether the session whose snapshot is `policy` lets a query name `peer`: no node always, one
 /// only when its `targeted-query` policy is on. The refusal is the policy's own text, as an error
 /// of the call that named the node.
-#[cfg(feature = "engine-tokio")]
+#[cfg(wz_engine)]
 pub(crate) fn admit_target(peer: TargetPeer, policy: &Policy) -> ZResult<()> {
     let Some(zid) = peer else {
         return Ok(());
@@ -207,7 +207,7 @@ pub(crate) fn admit_target(peer: TargetPeer, policy: &Policy) -> ZResult<()> {
 }
 
 /// A build with no engine names no node, so there is nothing to admit.
-#[cfg(not(feature = "engine-tokio"))]
+#[cfg(not(wz_engine))]
 pub(crate) fn admit_target(_peer: TargetPeer, _policy: &Policy) -> ZResult<()> {
     Ok(())
 }

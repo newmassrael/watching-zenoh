@@ -97,6 +97,9 @@ fn main() {
     // So is the room for sessions (feature `host-lock`): a host program holds more of them than
     // an image, and the library's own count of keys it holds at once is sized to that.
     let host = env::var_os("CARGO_FEATURE_HOST_LOCK").is_some();
+    // QUIC's packet protection (feature `quic`): the C side's calls and the cipher mode of a
+    // header mask, which only an image with a QUIC link pays for.
+    let quic = env::var_os("CARGO_FEATURE_QUIC").is_some();
 
     let mut cmake_config = cmake::Config::new(&mbedtls);
     if rsa {
@@ -104,6 +107,9 @@ fn main() {
     }
     if host {
         cmake_config.cflag("-DWZ_TLS_HOST=1");
+    }
+    if quic {
+        cmake_config.cflag("-DWZ_TLS_QUIC=1");
     }
     // The cmake crate writes a Visual Studio build's Release flags itself, as the C compiler's flags
     // less every optimisation flag (cmake 0.1, `set_compiler`: "this *overrides* things like the
@@ -150,6 +156,9 @@ fn main() {
     }
     if host {
         channel.define("WZ_TLS_HOST", Some("1"));
+    }
+    if quic {
+        channel.define("WZ_TLS_QUIC", Some("1"));
     }
     channel.compile("wz_tls");
     emit_system_imports(Path::new(&env::var("OUT_DIR").expect("set by cargo")));

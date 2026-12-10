@@ -15,18 +15,18 @@ use std::sync::{Arc, Mutex};
 
 use wz_capi_port::cancellation::{CancellationToken, TokenRef};
 use wz_capi_port::lodge::Strong;
-use wz_capi_port::{Refusal, ReplyCallback, SessionDrive, SessionEngine, SubscriberSink, WireKey};
+use wz_capi_port::{Refusal, ReplyCallback, SessionApi, SessionDrive, SubscriberSink, WireKey};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
-use wz_session_core::query_options::QueryOptions;
+use wz_session_core::query_options::{QueryOptions, QueryOptionsOf};
 use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 use super::sim::{each_seed, SetClock, Sim, SimEngine, StandIn, STAND_IN_AT};
 use super::{CatchAll, Command};
-use crate::{CoopConfig, CoopEngine, CoopLinks, EngineHold};
+use crate::{CloseUnsettled, CoopConfig, CoopLinks, EngineHold, Session};
 
 /// What the callbacks of a get's legs saw: each reply as its kind, key and payload, and whether
 /// every callback has been dropped, which is when the get is over.
@@ -69,15 +69,76 @@ pub(super) fn remote_get() -> QueryOptions {
     opts
 }
 
+/// What a get's report noted of one send: its link's slot, its peer, and what became of it.
+#[cfg(feature = "link-report")]
+pub(super) type Noted = (
+    Option<wz_session_core::link_restriction::LinkSlot>,
+    Option<wz_session_core::session_zid::SessionZid>,
+    wz_session_core::link_report::LinkOutcome,
+);
+
+/// A caller's report of a get's sends link by link, with room for `room` entries, as a caller's
+/// array would be, and the count of the sends past that room.
+#[cfg(feature = "link-report")]
+#[derive(Debug)]
+pub(super) struct Reported {
+    room: usize,
+    noted: Mutex<(Vec<Noted>, usize)>,
+}
+
+#[cfg(feature = "link-report")]
+impl Reported {
+    pub(super) fn with_room(room: usize) -> Self {
+        Self {
+            room,
+            noted: Mutex::new((Vec::new(), 0)),
+        }
+    }
+
+    /// The entries noted, in the order they were.
+    pub(super) fn entries(&self) -> Vec<Noted> {
+        self.noted.lock().unwrap().0.clone()
+    }
+
+    /// The sends that found no room left.
+    pub(super) fn past_room(&self) -> usize {
+        self.noted.lock().unwrap().1
+    }
+}
+
+#[cfg(feature = "link-report")]
+impl wz_session_core::link_report::LinkReport for Reported {
+    fn note(
+        &self,
+        slot: Option<wz_session_core::link_restriction::LinkSlot>,
+        node: Option<&wz_session_core::session_zid::SessionZid>,
+        outcome: wz_session_core::link_report::LinkOutcome,
+    ) -> Option<usize> {
+        let mut noted = self.noted.lock().unwrap();
+        if noted.0.len() == self.room {
+            noted.1 += 1;
+            return None;
+        }
+        noted.0.push((slot, node.copied(), outcome));
+        Some(noted.0.len() - 1)
+    }
+
+    fn settle(&self, entry: usize, outcome: wz_session_core::link_report::LinkOutcome) {
+        if let Some(noted) = self.noted.lock().unwrap().0.get_mut(entry) {
+            noted.2 = outcome;
+        }
+    }
+}
+
 /// What a reply callback runs from inside itself before it records the reply.
 type Inside = Arc<dyn Fn() + Send + Sync>;
 
 /// Ask a get on `keyexpr` with `opts` of `engine`, under `token` when there is one, its legs
 /// recorded in what is returned.
 pub(super) fn ask<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
-    engine: &CoopEngine<L, C>,
+    engine: &Session<L, C>,
     keyexpr: &str,
-    opts: &QueryOptions,
+    opts: &QueryOptionsOf<'_>,
     token: Option<TokenRef>,
 ) -> (Result<usize, Refusal>, Arc<Mutex<Leg>>) {
     ask_running(engine, keyexpr, opts, token, None)
@@ -92,13 +153,13 @@ pub(super) fn under(token: &Strong<CancellationToken>) -> Option<TokenRef> {
 /// lock is free.
 #[cfg(feature = "local-queryable")]
 pub(super) fn ask_stepping<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
-    engine: &CoopEngine<L, C>,
+    engine: &Session<L, C>,
     keyexpr: &str,
     opts: &QueryOptions,
-    step: EngineHold<CoopEngine<L, C>>,
+    step: EngineHold<Session<L, C>>,
 ) -> (Result<usize, Refusal>, Arc<Mutex<Leg>>)
 where
-    EngineHold<CoopEngine<L, C>>: Send + Sync,
+    EngineHold<Session<L, C>>: Send + Sync,
 {
     let inside: Inside = Arc::new(move || {
         let _ = SessionDrive::read(&*step, false);
@@ -108,9 +169,9 @@ where
 
 /// [`ask`], each reply callback running `inside` from inside itself first, when there is one.
 fn ask_running<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
-    engine: &CoopEngine<L, C>,
+    engine: &Session<L, C>,
     keyexpr: &str,
-    opts: &QueryOptions,
+    opts: &QueryOptionsOf<'_>,
     token: Option<TokenRef>,
     inside: Option<Inside>,
 ) -> (Result<usize, Refusal>, Arc<Mutex<Leg>>) {
@@ -143,7 +204,7 @@ fn ask_running<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
 pub(super) fn settle<L: CoopLinks + 'static>(
     sim: &Sim,
     router: &StandIn,
-    engine: &CoopEngine<L, SetClock>,
+    engine: &Session<L, SetClock>,
     command: Command,
 ) {
     router.send(command);
@@ -249,6 +310,71 @@ fn a_get_is_answered_and_ends_with_its_final() {
     });
 }
 
+/// A get's consolidation goes out in the numbering of the session's wire dialect: `Latest` is 3 in
+/// zenoh's and 2 in zenoh-pico's, which writes its API's enum as it is. The CONTROL is zenoh's
+/// byte. Turned red by an engine that writes a get's parts in zenoh's dialect whatever its config
+/// states (`ask_legs` in `engine.rs`).
+#[test]
+fn a_gets_consolidation_goes_out_in_the_sessions_wire_dialect() {
+    use wz_session_core::query_mode::ConsolidationMode;
+    use wz_session_core::wire_dialect::WireDialect;
+    each_seed(|seed| {
+        for (dialect, byte) in [(WireDialect::Zenoh, 3), (WireDialect::Pico, 2)] {
+            let sim = Sim::new(seed);
+            let config = CoopConfig {
+                wire_dialect: dialect,
+                ..sim.config()
+            };
+            let (router, engine) = opened(&sim, config, Command::Answer("demo/g/**", b"r"));
+            let opts = remote_get().with_consolidation(ConsolidationMode::Latest);
+            let (issued, leg) = ask(&engine, "demo/g/a", &opts, None);
+            assert_eq!(issued, Ok(1), "one leg: the link's peer");
+            sim.reads_until(&engine, "the get to end", || ended(&leg));
+            assert_eq!(
+                router.seen(|s| s.consolidations.clone()),
+                vec![Some(byte)],
+                "{dialect:?}"
+            );
+        }
+    });
+}
+
+/// A get's report names the one face the get was asked of by the face's peer, as a send its link
+/// took, with nothing past its room; a report with no room counts the send past it and holds
+/// nothing back. The CONTROL is each get's end, which says it was asked. Turned red by a face noted
+/// by no peer or by another's, a send noted where the report had no room, or a get a full report
+/// keeps from its link (`link_report::ReportedLegs::note_face`).
+#[cfg(feature = "link-report")]
+#[test]
+fn a_gets_report_names_its_face_by_its_peer_and_counts_a_send_past_its_room() {
+    use wz_session_core::link_report::LinkOutcome;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
+        let reported = Reported::with_room(2);
+        let opts: QueryOptionsOf<'_> = remote_get();
+        let (issued, leg) = ask(&engine, "demo/g/a", &opts.with_link_report(&reported), None);
+        assert_eq!(issued, Ok(1), "one leg: the link's peer");
+        sim.reads_until(&engine, "CONTROL: the get to end", || ended(&leg));
+        let entries = reported.entries();
+        assert_eq!(entries.len(), 1, "one entry for the one face: {entries:?}");
+        assert_eq!(
+            (entries[0].1, entries[0].2),
+            (super::config_zid(super::ROUTER_ZID), LinkOutcome::Sent),
+            "the face named by its peer, its send taken"
+        );
+        assert_eq!(reported.past_room(), 0);
+
+        let full = Reported::with_room(0);
+        let opts: QueryOptionsOf<'_> = remote_get();
+        let (issued, leg) = ask(&engine, "demo/g/b", &opts.with_link_report(&full), None);
+        assert_eq!(issued, Ok(1), "a report with no room holds no send back");
+        sim.reads_until(&engine, "CONTROL: the second get to end", || ended(&leg));
+        assert!(full.entries().is_empty(), "nothing noted past the room");
+        assert_eq!(full.past_room(), 1, "the send past the room is counted");
+    });
+}
+
 /// A get's leg carries the request id of the get's row in the session's tables, and a get asked
 /// in the row the first gave back carries the row's next generation. The CONTROL is the first get's
 /// end. Turned red by a leg asked under an id its face counts itself, which numbers the two gets
@@ -274,10 +400,10 @@ fn a_gets_leg_carries_the_id_of_its_row() {
 }
 
 /// A get of the link's peer alone reads the session's timestamp policy, holds its leg and finds that
-/// no other link is up under one hold of the session; a build that asks groups takes one more to
-/// find that no group is asked. The CONTROL is the leg's end, which says the get was asked. Turned
-/// red by the policy read under a hold of its own, before the walk of the faces, or by a hold taken
-/// after the last leg only to find no face left.
+/// no other link is up, nor any group, under one hold of the session, in a build that asks groups
+/// as in one that does not. The CONTROL is the leg's end, which says the get was asked. Turned red
+/// by the policy read under a hold of its own, before the walk of the faces, or by a hold taken
+/// after the last leg only to find no face left, as the groups' walk in a hold after the links'.
 #[test]
 fn a_get_of_one_peer_holds_the_session_once_for_its_links() {
     each_seed(|seed| {
@@ -289,11 +415,41 @@ fn a_get_of_one_peer_holds_the_session_once_for_its_links() {
         let held = takes() - before;
         assert_eq!(issued, Ok(1), "one leg: the link's peer");
         assert_eq!(
-            held,
-            1 + usize::from(cfg!(feature = "group")),
-            "one hold for the policy, the leg and the walk of the links"
+            held, 1,
+            "one hold for the policy, the leg and the walk of the links and groups"
         );
         sim.reads_until(&engine, "CONTROL: the leg to end", || ended(&leg));
+    });
+}
+
+/// A get its Final ends is handed out in one take of the session where it held nothing back, and in
+/// two where it held its reply to its end: the hold that retires it finds that no other get is
+/// ended, and the walk ends there. The CONTROL is each get's end. Turned red by a walk of the ended
+/// gets that takes the session once more after the last get only to find none.
+#[test]
+fn an_ended_get_is_handed_out_in_the_hold_that_retires_it() {
+    use wz_session_core::query_mode::ConsolidationMode;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
+        let walked = || engine.takes.ended_walk_holds.load(Ordering::SeqCst);
+        for (mode, holds, held) in [
+            (ConsolidationMode::None, 1, "nothing held"),
+            (ConsolidationMode::Latest, 2, "its reply held"),
+        ] {
+            let before = walked();
+            let opts = remote_get().with_consolidation(mode);
+            let (issued, leg) = ask(&engine, "demo/g/a", &opts, None);
+            assert_eq!(issued, Ok(1), "CONTROL: one leg, the link's peer");
+            sim.reads_until(&engine, "CONTROL: the get to end", || ended(&leg));
+            assert_eq!(walked() - before, holds, "{held}");
+            assert_eq!(
+                leg.lock().unwrap().replies.len(),
+                1,
+                "CONTROL: {held}, the get answered"
+            );
+        }
     });
 }
 
@@ -314,12 +470,12 @@ fn a_reply_is_handed_to_the_gets_alone_by_its_kind() {
                 "demo/g/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                         count.fetch_add(1, Ordering::SeqCst);
                     }),
-                },
+                ),
             )
             .expect("the session declares the subscriber");
         settle(&sim, &router, &engine, Command::Answer("demo/g/**", b"r"));
@@ -342,9 +498,8 @@ fn a_reply_is_handed_to_the_gets_alone_by_its_kind() {
 
 /// A get that keeps the latest reply of each key holds its replies to its Final and hands each to
 /// its callback after it, from the rows it held them in, before its end: one reply on each of three
-/// keys, one of them deeper than the others. Turned red by a held reply put back in the round of
-/// deliveries, which a build that reads a reply only where it lies has no place for, and whose gate
-/// admits the room of one record where the Final releases three.
+/// keys, one of them deeper than the others. Turned red by a held reply lost, handed twice, or
+/// handed as anything but a Put of its payload.
 #[test]
 fn a_latest_get_hands_each_key_it_held_after_its_final() {
     each_seed(|seed| {
@@ -378,10 +533,9 @@ fn a_latest_get_hands_each_key_it_held_after_its_final() {
 }
 
 /// A get that consolidates nothing hands its replies to its callback in the order its peer sent
-/// them, each once, and ends once, after the last: three replies on three keys. Read without a
-/// round of deliveries where the read hands each reply to its get itself, and through one
-/// elsewhere. Turned red by a reply handed out of its order, lost or handed twice, or by anything
-/// handed after the end.
+/// them, each once, and ends once, after the last: three replies on three keys, each handed to its
+/// get by the read itself. Turned red by a reply handed out of its order, lost or handed twice, or
+/// by anything handed after the end.
 #[test]
 fn a_gets_replies_come_in_their_order_and_its_end_after_them_once() {
     each_seed(|seed| {
@@ -478,8 +632,7 @@ fn a_get_nobody_answers_ends_at_its_deadline() {
 /// A get's end at its deadline is called by the read whose look swept the deadline, once that look
 /// let the session's lock go: the timeout reply finds the session free. The CONTROL is the get
 /// halfway, open and handed nothing. Turned red by a sweep that calls the end under the session's
-/// lock, or leaves it to a hand-out after the read, which no form without the round has: the get
-/// never ends.
+/// lock, or leaves it to a hand-out after the read, which no form has: the get never ends.
 #[test]
 fn a_get_end_is_called_by_its_timer_with_no_lock() {
     each_seed(|seed| {
@@ -705,12 +858,11 @@ fn a_get_cancelled_before_its_answer_is_handed_nothing_after_the_cancel() {
     });
 }
 
-/// One token cancels each get registered on it, each fan naming its own get's row, and no get of
+/// One token cancels each get registered on it, each link naming its own get's row, and no get of
 /// another token: two gets under one token both end with its cancel, and a third under another
 /// token stands until that token's. The CONTROL is the third get, open after the first cancel.
-/// Turned red by a fan that names a row other than its own get's
-/// (`CoopEngine::attach_after_issue`), which leaves one of the token's gets open or ends the other
-/// token's.
+/// Turned red by a link that names a row other than its own get's (`Session::hold_leg`),
+/// which leaves one of the token's gets open or ends the other token's.
 #[test]
 fn a_token_ends_each_get_its_fans_name_and_no_other() {
     each_seed(|seed| {
@@ -779,10 +931,10 @@ fn a_get_under_a_cancelled_token_is_refused_cancelled_with_nothing_asked() {
     });
 }
 
-/// A get asked under a token is registered on it by the engine, its fan in the get's row, so the
+/// A get asked under a token is registered on it by the engine, its link in the get's row, so the
 /// token's cancel ends it with no step, and returns only once its callback is dropped: nothing is
 /// handed after. Turned red by an engine that drops the get's token (the get stands past the
-/// cancel, or the token counts no fan while the get stands).
+/// cancel, or the token counts no link while the get stands).
 #[test]
 fn a_get_under_a_token_is_ended_by_its_cancel_through_the_fan_in_its_row() {
     each_seed(|seed| {
@@ -794,7 +946,7 @@ fn a_get_under_a_token_is_ended_by_its_cancel_through_the_fan_in_its_row() {
         assert_eq!(
             token.active(),
             1,
-            "the get's fan is registered while it stands"
+            "the get's link is registered while it stands"
         );
         assert!(!ended(&leg), "CONTROL: open before the cancel");
         token.cancel();
@@ -805,12 +957,12 @@ fn a_get_under_a_token_is_ended_by_its_cancel_through_the_fan_in_its_row() {
     });
 }
 
-/// A get under a token that its answer ended takes its fan off the token as its row is retired,
+/// A get under a token that its answer ended takes its link off the token as its row is retired,
 /// before the row leaves its slot: the token counts it until the row is let go of, and a later
 /// get under the same token, whose row may take the same slot, is the one its cancel ends. Turned
-/// red by a retirement that leaves the fan listed where the row lay (the later cancel walks a
+/// red by a retirement that leaves the link listed where the row lay (the later cancel walks a
 /// list through the slot the later get's row took and never ends, or reaches what is no longer
-/// a fan).
+/// a link).
 #[test]
 fn a_get_under_a_token_ended_by_its_answer_leaves_the_token_its_later_gets_alone() {
     each_seed(|seed| {
@@ -827,19 +979,62 @@ fn a_get_under_a_token_ended_by_its_answer_leaves_the_token_its_later_gets_alone
         assert_eq!(
             token.active(),
             0,
-            "the fan went with the answered get's row"
+            "the link went with the answered get's row"
         );
         let (issued, later) = ask(&engine, "demo/g/b", &remote_get(), under(&token));
         assert_eq!(issued, Ok(1));
         assert_eq!(
             token.active(),
             1,
-            "CONTROL: the later get's fan is registered"
+            "CONTROL: the later get's link is registered"
         );
         token.cancel();
         assert!(ended(&later), "the cancel ended the later get");
         assert!(later.lock().unwrap().replies.is_empty());
         assert_eq!(token.active(), 0);
+    });
+}
+
+/// A cancel told again for a get its token cancelled already, as a cancel that took the get's link
+/// off its token as the row was retired tells it, ends nothing: not the get, twice, and not a later
+/// get that took the same row, whose generation tells the two apart; the later get's own row word
+/// ends it. The CONTROL is the later get's request id, the first's row at its next generation.
+/// Turned red by an engine cancel that ends a row by its slot alone (the later get ends at the
+/// stale cancel), or that ends a retired get again.
+#[test]
+fn a_cancel_told_again_ends_no_later_get_of_the_same_row() {
+    use wz_capi_port::cancellation::{FanCanceller, FanKey};
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim, sim.config(), Command::Silence);
+        let token = CancellationToken::new().expect("a token place is free");
+        let (issued, first) = ask(&engine, "demo/g/a", &remote_get(), under(&token));
+        assert_eq!(issued, Ok(1));
+        sim.rest(&engine);
+        let first_rid = router
+            .seen(|s| s.request_ids.last().copied())
+            .expect("the first get's query");
+        token.cancel();
+        token.cancel();
+        assert!(ended(&first), "the first cancel ended the get");
+        let (issued, later) = ask(&engine, "demo/g/b", &remote_get(), None);
+        assert_eq!(issued, Ok(1));
+        sim.rest(&engine);
+        let later_rid = router
+            .seen(|s| s.request_ids.last().copied())
+            .expect("the later get's query");
+        assert_eq!(
+            (later_rid & 0xffff, later_rid >> 16),
+            (first_rid & 0xffff, (first_rid >> 16) + 1),
+            "CONTROL: the later get took the first's row at its next generation"
+        );
+        let canceller: &dyn FanCanceller = &*engine;
+        canceller.cancel_fan(FanKey::of_row(u64::from(first_rid)));
+        canceller.cancel_fan(FanKey::of_row(u64::from(first_rid)));
+        assert!(!ended(&later), "the later get of the same row stands");
+        canceller.cancel_fan(FanKey::of_row(u64::from(later_rid)));
+        assert!(ended(&later), "its own row word ends it");
+        assert!(later.lock().unwrap().replies.is_empty());
     });
 }
 
@@ -864,7 +1059,7 @@ unsafe fn owner_end(owner: *mut core::ffi::c_void, tag: u64) {
 
 /// Ask a get on `keyexpr` of `owner`'s, tagged `tag`.
 fn ask_of<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
-    engine: &CoopEngine<L, C>,
+    engine: &Session<L, C>,
     keyexpr: &str,
     owner: &'static Owner,
     tag: u64,
@@ -873,7 +1068,15 @@ fn ask_of<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
         .cast_mut()
         .cast::<core::ffi::c_void>();
     // SAFETY: the owner stands for the process, and neither function holds a lock the engine does.
-    let callback = unsafe { ReplyCallback::of_owner(owner_reply, owner, tag, owner_end) };
+    let callback = unsafe {
+        ReplyCallback::of_owner(
+            owner_reply,
+            owner,
+            wz_capi_port::GetsOwner::of_place(owner),
+            tag,
+            owner_end,
+        )
+    };
     engine.get(
         wz_capi_port::GetAsk {
             keyexpr,
@@ -904,7 +1107,11 @@ fn cancel_gets_of_ends_that_owners_gets_and_no_other() {
         ] {
             assert_eq!(ask_of(&engine, key, owner, tag), Ok(1));
         }
-        SessionEngine::cancel_gets_of(&*engine, core::ptr::from_ref(first).cast(), true);
+        wz_capi_port::SessionApi::cancel_gets_of(
+            &*engine,
+            wz_capi_port::GetsOwner::of_place(first),
+            true,
+        );
         let mut ended = first.ended.lock().unwrap().clone();
         ended.sort_unstable();
         assert_eq!(ended, [1, 2], "each of the owner's gets ended once");
@@ -912,12 +1119,97 @@ fn cancel_gets_of_ends_that_owners_gets_and_no_other() {
             second.ended.lock().unwrap().is_empty(),
             "CONTROL: the other owner's get stands"
         );
-        SessionEngine::cancel_gets_of(&*engine, core::ptr::from_ref(second).cast(), true);
+        wz_capi_port::SessionApi::cancel_gets_of(
+            &*engine,
+            wz_capi_port::GetsOwner::of_place(second),
+            true,
+        );
         assert_eq!(
             *second.ended.lock().unwrap(),
             [3],
             "its own owner's walk ends it"
         );
+    });
+}
+
+/// The close ends the gets of every owner, each once, by the walk an owner's cancellation ends
+/// its own by, and a cancellation after the close finds none of them left. The CONTROL is each
+/// owner's get before the close, standing. Turned red by a close whose walk picks gets by an
+/// owner (`GetsEnder::Close` in `Session::retire_gets_by`), or one made under the hold an
+/// owner's cancellation takes, which finds nothing once the close let go of the session: either
+/// leaves the gets standing and their tags unhanded.
+#[test]
+fn the_close_ends_every_owners_gets_once() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
+        let first: &'static Owner = Box::leak(Box::default());
+        let second: &'static Owner = Box::leak(Box::default());
+        for (key, owner, tag) in [("demo/g/a", first, 1), ("demo/g/b", second, 2)] {
+            assert_eq!(ask_of(&engine, key, owner, tag), Ok(1));
+        }
+        for owner in [first, second] {
+            assert!(
+                owner.ended.lock().unwrap().is_empty(),
+                "CONTROL: each get stands before the close"
+            );
+        }
+        SessionDrive::close(&*engine);
+        assert_eq!(*first.ended.lock().unwrap(), [1], "the close ends it once");
+        assert_eq!(*second.ended.lock().unwrap(), [2], "and the other owner's");
+        wz_capi_port::SessionApi::cancel_gets_of(
+            &*engine,
+            wz_capi_port::GetsOwner::of_place(first),
+            true,
+        );
+        assert_eq!(
+            *first.ended.lock().unwrap(),
+            [1],
+            "a cancellation after the close ends nothing again"
+        );
+    });
+}
+
+/// A close that waits for the session's gets closes nothing while one stands and closes once it
+/// ended; a get asked once a close marked the session closing, before the close let it go, is
+/// refused under the hold every get begins in. The CONTROL is the get asked before the mark,
+/// standing. Turned red by a reading of what the session owes that passes over a standing get
+/// (`Session::owes_the_program`), or a get that reads the mark only before its hold
+/// (`Session::ask_legs`).
+#[test]
+fn a_close_that_waits_for_the_gets_closes_once_none_stands() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
+        let owner: &'static Owner = Box::leak(Box::default());
+        assert_eq!(
+            ask_of(&engine, "demo/g/settled", owner, 1),
+            Ok(1),
+            "CONTROL: seed {seed:#x}: the get stands"
+        );
+        assert!(!engine.is_settled(), "the standing get is owed its end");
+        assert_eq!(engine.close_if_settled(), Err(CloseUnsettled));
+        assert!(!SessionDrive::is_closed(&*engine), "nothing closed");
+        assert!(owner.ended.lock().unwrap().is_empty(), "the get stands on");
+        wz_capi_port::SessionApi::cancel_gets_of(
+            &*engine,
+            wz_capi_port::GetsOwner::of_place(owner),
+            true,
+        );
+        assert_eq!(
+            *owner.ended.lock().unwrap(),
+            [1],
+            "the cancellation ended it"
+        );
+        assert!(engine.is_settled(), "nothing owed once it ended");
+        engine.mark_closing();
+        assert_eq!(
+            ask_of(&engine, "demo/g/late", owner, 2),
+            Err(Refusal::Closed),
+            "a get after the mark, refused under its hold"
+        );
+        assert_eq!(engine.close_if_settled(), Ok(()));
+        assert!(SessionDrive::is_closed(&*engine), "closed once settled");
     });
 }
 
@@ -985,11 +1277,12 @@ fn a_get_ends_with_its_link_where_the_session_dials_again() {
     });
 }
 
-/// A get cancelled before its deadline bounds a read's wait no longer, with no step between: the
-/// index of the gets' deadlines reads the table its earliest key names when a read asks, so the
-/// end it was not told of is read then. The CONTROL is the wait while the sooner get is open,
-/// which its deadline bounds. Turned red by a wait read off a bound that an end does not raise
-/// (the read wakes at a deadline no get holds), or by a root answered without its table read.
+/// A get cancelled before its deadline bounds a read's wait no longer once that deadline passes:
+/// the gets' due time is a lower bound an end leaves where it was, so the read may wake once at the
+/// deadline no get holds, and the sweep that wake runs finds no get expired and settles the due
+/// time on the later get. The CONTROL is the wait while the sooner get is open, which its deadline
+/// bounds. Turned red by a sweep whose miss settles nothing (the wait stays at the passed
+/// deadline), or by an end that drops the due time below the later get's (the read waits past it).
 #[test]
 fn a_get_cancelled_before_its_deadline_bounds_the_wait_no_longer() {
     each_seed(|seed| {
@@ -1011,11 +1304,22 @@ fn a_get_cancelled_before_its_deadline_bounds_the_wait_no_longer() {
         );
         token.cancel();
         assert!(ended(&leg), "cancel returns once the leg is over");
+        let early = engine
+            .get_wait_ms()
+            .expect("the later get still bounds a read's wait");
+        assert!(
+            early <= 4_001,
+            "the wait left is past the later get's deadline: {early} ms"
+        );
+        sim.advance_ms(200);
+        for _ in 0..8 {
+            let _ = SessionDrive::read(&*engine, false);
+        }
         let left = engine
             .get_wait_ms()
             .expect("the later get still bounds a read's wait");
         assert!(
-            left > 1_000 && left <= 4_001,
+            left > 1_000 && left <= 3_801,
             "the cancelled get's deadline still bounds the wait: {left} ms"
         );
         assert!(!ended(&later_leg), "the later get is open");
@@ -1047,7 +1351,7 @@ fn take_the_gets_rows(sim: &Sim, router: &StandIn, engine: &EngineHold<SimEngine
 }
 
 /// A get asked under a token lying in its owner's place, as a querier's is, is asked with no
-/// allocation: its fan, the token's registration, lies in the get's row, and the engine tags the
+/// allocation: its link, the token's registration, lies in the get's row, and the engine tags the
 /// leg with the row's key, keeping no undo of it. Where the tables take their memory on use, the get keeps
 /// the key its replies must match as an allocation of its own, counted against the session's key
 /// budget as a block of the key arena is elsewhere (`HeapKey`), and that one allocation is all it
@@ -1076,7 +1380,7 @@ fn a_cancellable_get_allocates_nothing_and_its_fan_ends_it() {
                     wire: &WireKey::literal(),
                     of: wz_capi_port::GetOf::Query(&opts),
                 },
-                // SAFETY: the token outlives the get, whose fan its cancel waits for below.
+                // SAFETY: the token outlives the get, whose link its cancel waits for below.
                 Some(unsafe { TokenRef::placed(&token) }),
                 // SAFETY: the counter outlives the get: the test reads its end below.
                 unsafe { ReplyCallback::raw(ignore_reply, context, Some(count_end)) },
@@ -1310,7 +1614,7 @@ fn a_get_whose_last_leg_is_not_sent_ends_at_once_and_is_handed_out_once() {
 /// the get answered and the ended gets are handed out between that hold and the call's return,
 /// as another thread's step may (`Takes::hands_out_mid_issue`). The CONTROL is the first get,
 /// issued and open. Turned red by a refusal not marked in the hold whose forget ended the get
-/// (`refuse_get_in` in `CoopEngine::ask_legs`'s walk of the links, or in its hold of the legs
+/// (`refuse_get_in` in `Session::ask_legs`'s walk of the links, or in its hold of the legs
 /// no link took): the hand-out tells the get answered.
 #[test]
 fn a_get_refused_after_its_last_leg_ended_it_is_told_refused_whatever_runs_between() {
@@ -1350,7 +1654,7 @@ fn a_get_refused_after_its_last_leg_ended_it_is_told_refused_whatever_runs_betwe
 /// ended gets are handed out between that hold and the call's return
 /// (`Takes::hands_out_mid_issue`). The CONTROL is the first get, issued and open. Turned red by
 /// the asker's end after the groups' walk not refusing a get the call answers an error for
-/// (`CoopEngine::ask_legs`): the hand-out tells the get answered.
+/// (`Session::ask_legs`): the hand-out tells the get answered.
 #[cfg(feature = "group")]
 #[test]
 fn a_get_refused_after_the_groups_walk_is_told_refused_whatever_runs_between() {
@@ -1383,11 +1687,53 @@ fn a_get_refused_after_the_groups_walk_is_told_refused_whatever_runs_between() {
     });
 }
 
-/// A get under a token, whose asker's own leg ends after its legs are issued, and whose one leg
-/// its link refused, is refused and told so in the hold that ends that leg: its callback is told it
-/// was refused and handed nothing. The CONTROL is the first get, issued and open. Turned red by
-/// the asker's end after the issue not refusing a get the call answers an error for
-/// (`CoopEngine::get_on`, `refuses`): the hand-out after it tells the get answered.
+/// A get whose ended gets are handed out between the holds of its issue, as another thread's step
+/// may (`Takes::hands_out_mid_issue`), stands through them while its leg is owed: the call
+/// answers one leg, the get is open at its return, and the stand-in's reply and Final end it
+/// later. The CONTROL is the hand-out itself, which runs inside the issue. Turned red by an issue
+/// that ends its row in a hold where a leg is still owed (`Session::ask_legs`, the row's end read
+/// before the plan's legs are owed): the hand-out retires the get before its answer comes.
+#[cfg(feature = "std")]
+#[test]
+fn a_get_handed_out_between_its_issues_holds_stands_while_its_leg_is_owed() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
+        let handed = Arc::new(AtomicUsize::new(0));
+        let counts = Arc::clone(&handed);
+        *engine.takes.mid_issue.lock().unwrap() = Some(Box::new(move || {
+            counts.fetch_add(1, Ordering::SeqCst);
+        }));
+        engine
+            .takes
+            .hands_out_mid_issue
+            .store(true, Ordering::SeqCst);
+        let (issued, seen) = ask(&engine, "demo/g/a", &remote_get(), None);
+        engine
+            .takes
+            .hands_out_mid_issue
+            .store(false, Ordering::SeqCst);
+        assert_eq!(
+            handed.load(Ordering::SeqCst),
+            1,
+            "CONTROL: the hand-out ran inside the issue"
+        );
+        assert_eq!(issued, Ok(1), "one leg: the link's peer");
+        assert!(!ended(&seen), "the get stands while its leg is owed");
+        sim.reads_until(&engine, "the get to end", || ended(&seen));
+        assert_eq!(
+            seen.lock().unwrap().replies,
+            vec![(ReplyKind::Put, "demo/g/a".to_owned(), b"r".to_vec())]
+        );
+        assert_eq!(router.seen(|s| s.queries), 1);
+    });
+}
+
+/// A get under a token, whose one leg its link refused, is refused and told so in the hold that
+/// ends that leg, as a get of no token is: its callback is told it was refused and handed nothing.
+/// The CONTROL is the first get, issued and open. Turned red by a refusal not marked in the hold
+/// whose forget ended the get (`refuse_get_in` in `Session::ask_legs`): the hand-out after it
+/// tells the get answered.
 #[test]
 fn a_get_under_a_token_whose_leg_is_refused_is_told_refused() {
     each_seed(|seed| {
@@ -1404,6 +1750,7 @@ fn a_get_under_a_token_whose_leg_is_refused_is_told_refused() {
         assert_eq!(refused, Err(Refusal::Unavailable), "the get is told why");
         assert!(told.dropped(), "the get ended before it returned");
         assert_eq!(told.end(), Some(GetOutcome::Refused));
+        assert_eq!(told.ends(), 1, "told its end once");
         assert_eq!(
             told.after_drop.load(Ordering::SeqCst),
             0,
@@ -1456,7 +1803,7 @@ fn a_peer_passes_over_a_face_whose_link_ended_and_a_client_is_refused() {
 
 /// A get's leg whose send a link refuses takes that link's face out of the view at the refusal,
 /// before the get returns, in every form of the session: sent under the session's lock
-/// (`Core::exclude_refused_now`) as written from a plan after it (`CoopEngine::leg_refused`),
+/// (`Replays::exclude_refused_now`) as written from a plan after it (`Session::leg_refused`),
 /// so how the session takes its locks does not decide what a later operation finds. The link's
 /// writer is lost (`Sim::lose_writes_to`): the first get's write is dropped, which closes the
 /// face's gate, and the second get's leg is refused at it, a client's as the link's refusal and
@@ -1537,12 +1884,13 @@ fn a_tokens_get_of_a_build_without_them_is_refused_as_not_built() {
     });
 }
 
-/// What a get whose callback is told its end saw ([`ReplyCallback::raw_told`]): the end its
-/// engine noted, as `GetOutcome as usize + 1` (`0` for none), whether that came before the
-/// callback's drop, and the drops.
+/// What a get whose callback is told its end saw ([`ReplyCallback::raw_told`]): the last end its
+/// engine noted, as `GetOutcome as usize + 1` (`0` for none), how many ends were noted, whether
+/// one came after the callback's drop, and the drops.
 #[derive(Default)]
 pub(super) struct Told {
     end: AtomicUsize,
+    ends: AtomicUsize,
     pub(super) after_drop: AtomicUsize,
     dropped: AtomicUsize,
 }
@@ -1558,6 +1906,11 @@ impl Told {
     pub(super) fn dropped(&self) -> bool {
         self.dropped.load(Ordering::SeqCst) == 1
     }
+
+    /// How many ends the engine noted.
+    pub(super) fn ends(&self) -> usize {
+        self.ends.load(Ordering::SeqCst)
+    }
 }
 
 unsafe fn told_reply(_context: *mut core::ffi::c_void, _reply: &ReplyRef<'_>) {}
@@ -1569,6 +1922,7 @@ unsafe fn told_end(context: *mut core::ffi::c_void, end: wz_capi_port::GetOutcom
         told.after_drop.fetch_add(1, Ordering::SeqCst);
     }
     told.end.store(end as usize + 1, Ordering::SeqCst);
+    told.ends.fetch_add(1, Ordering::SeqCst);
 }
 
 unsafe fn told_drop(context: *mut core::ffi::c_void) {
@@ -1579,7 +1933,7 @@ unsafe fn told_drop(context: *mut core::ffi::c_void) {
 
 /// Ask a get on `keyexpr` with `opts` whose callback is told its end, under `token`.
 pub(super) fn ask_told<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
-    engine: &CoopEngine<L, C>,
+    engine: &Session<L, C>,
     keyexpr: &str,
     opts: &QueryOptions,
     token: Option<TokenRef>,
@@ -1614,7 +1968,7 @@ fn a_get_is_told_how_it_ended_before_its_callback_is_dropped() {
         use wz_capi_port::GetOutcome;
         let sim = Sim::new(seed);
         let (router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/a", b"r"));
-        assert!(SessionEngine::tells_get_ends(&*engine));
+        assert!(wz_capi_port::SessionApi::tells_get_ends(&*engine));
 
         let (issued, answered) = ask_told(&engine, "demo/g/a", &remote_get(), None);
         assert_eq!(issued, Ok(1));
@@ -1670,8 +2024,8 @@ fn a_get_is_told_how_it_ended_before_its_callback_is_dropped() {
 /// refused is told it was refused, its refusal being the call's answer. The CONTROLs are the get
 /// that asked nobody, answered `Ok(0)`, and the refused get's callback, dropped in the call all
 /// the same. Turned red by the issue dropping a callback its cancelled token never let stand
-/// without noting it (`CoopEngine::hold_leg`), by a get that reached nobody let go of with no
-/// end noted (`CoopEngine::ask_legs`), or by a refusal told as an end the get never had.
+/// without noting it (`Session::hold_leg`), by a get that reached nobody let go of with no
+/// end noted (`Session::ask_legs`), or by a refusal told as an end the get never had.
 #[test]
 fn a_get_cancelled_before_it_is_asked_is_told_so_and_a_refused_one_refused() {
     each_seed(|seed| {

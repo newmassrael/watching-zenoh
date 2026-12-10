@@ -1,0 +1,4493 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The router role on this engine (`router`): the engine's router over two of its faces, a hub
+//! that two clients dial in the simulated world (`tests::sim`), under each seed of its list. What
+//! a client sends reaches the router through the read of the hub's face to it, and what the
+//! router sends goes through the other face's own send place to the client at its end, whose
+//! subscriber hears it.
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::{Arc, Mutex};
+
+use wz_capi_port::{EntityRow, FilterPlane, FilteredPut, FilteredWrite, SubscriberSink, WireKey};
+use wz_session_core::declare_form::InterestAsk;
+use wz_session_core::locality::Locality;
+use wz_session_core::publish_options::PublishOptions;
+use wz_session_core::qos::CongestionControl;
+use wz_session_core::sink::SampleRef;
+use wz_session_core::WhatAmI;
+
+use super::sim::{each_seed, HandedSession, IpEngine, Sim};
+use super::{client_config, config_zid};
+use crate::CoopConfig;
+
+/// The key the clients' put is routed on.
+const KEY: &str = "demo/routed";
+
+/// The key the clients put on before the hub routes.
+const KEY_BEFORE: &str = "demo/unrouted";
+
+/// The host `10.0.0.{last}` of the world.
+fn host(last: u8) -> IpAddr {
+    IpAddr::V4(Ipv4Addr::new(10, 0, 0, last))
+}
+
+/// The host the hub is on.
+fn hub_host() -> IpAddr {
+    host(2)
+}
+
+/// The configuration of a peer of the world on [`hub_host`], listening on a port the world's stack
+/// picks there and dialling nothing.
+fn hub_config() -> CoopConfig {
+    CoopConfig {
+        whatami: WhatAmI::Peer,
+        zid: config_zid(0xa1),
+        listen: vec![format!("tcp/{}:0", hub_host())],
+        ..client_config()
+    }
+}
+
+/// [`hub_config`] stating a router node (`CoopConfig::node`): the session routes from its open.
+fn node_config() -> CoopConfig {
+    CoopConfig {
+        whatami: WhatAmI::Router,
+        node: Some(crate::NodeAsk {
+            south: wz_session_core::region_partition::SouthPartition::Auto,
+            timestamping: wz_node_time::node_clock::TimestampingEnabled::default(),
+            runtime_limits: wz_session_core::limits::RuntimeLimits::BUILD,
+            drop_future_timestamp: false,
+        }),
+        ..hub_config()
+    }
+}
+
+/// `engine`, opened on [`hub_config`], handed to the world, with the endpoint it is bound to.
+fn handed_hub(sim: &Sim, engine: crate::EngineHold<IpEngine>) -> (HandedSession, String) {
+    let endpoint = engine.listening().pop().expect("one port is bound");
+    (sim.hand(engine), endpoint)
+}
+
+/// A peer of the world on [`hub_config`] under the policy its configuration resolves to.
+fn hub(sim: &Sim) -> (HandedSession, String) {
+    handed_hub(sim, sim.open_ip_on(hub_host(), hub_config()))
+}
+
+/// A client of the world on `10.0.0.{last}`, the node `id`, dialling `hub`.
+fn client(sim: &Sim, last: u8, id: u8, hub: &str) -> HandedSession {
+    sim.open_handed(
+        host(last),
+        CoopConfig {
+            zid: config_zid(id),
+            endpoints: vec![hub.to_owned()],
+            ..client_config()
+        },
+    )
+}
+
+/// Each payload a subscriber heard, in the order it was handed.
+type Heard = Arc<Mutex<Vec<Vec<u8>>>>;
+
+/// What `session` hears on `key`, each payload in the order it was handed.
+fn hearing(session: &IpEngine, key: &str) -> Heard {
+    hearing_from(session, key, Locality::Any).0
+}
+
+/// What `session` hears on `key` by a subscriber that takes what `origin` admits, with the row
+/// that subscriber is declared in.
+fn hearing_from(session: &IpEngine, key: &str, origin: Locality) -> (Heard, EntityRow) {
+    let heard = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+    let into = heard.clone();
+    let row = session
+        .declare_entity_on_wire(
+            key,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::subscriber(
+                origin,
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    into.lock().unwrap().push(sample.payload.to_vec());
+                }),
+            ),
+        )
+        .expect("the session declares the subscriber")
+        .id;
+    (heard, row)
+}
+
+/// A write of the routing session's publisher goes to the router while its filter holds no answer
+/// of the router's yet: the filter is declared after C's subscriber, and the write is made before
+/// the session serves its own entry, which asks the router. That the filter still reads nothing
+/// matching then is the CONTROL. Turned red by a filter that holds the write back on that reading
+/// in the router role (`Declarations::publish_verdicts` without the router's case: C hears nothing), as
+/// the router routes each write by its own tables.
+#[test]
+fn a_routing_sessions_write_goes_to_the_router_before_its_filter_is_answered() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (hub, hub_at) = hub(&sim);
+        let c = client(&sim, 4, 0xc3, &hub_at);
+        sim.turns_until("the hub to hold C", || hub.faces_up() == 1);
+        assert_eq!(hub.route_faces(), 1, "the router holds the face");
+        let at_c = hearing(&c, KEY);
+        sim.turns_to_rest();
+        let filter = hub
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                KEY,
+                &WireKey::literal(),
+                Some(InterestAsk {
+                    mapping_id: 0,
+                    suffix: Some(KEY),
+                    aggregate: false,
+                }),
+                Locality::Remote,
+                None,
+            )
+            .expect("the hub declares the filter")
+            .id;
+        assert!(
+            hub.write_filter_active(filter),
+            "CONTROL: the filter holds no answer of the router's yet"
+        );
+        let options = PublishOptions::put().with_locality(Locality::Remote);
+        assert!(matches!(
+            hub.publish_filtered(filter, b"early", FilteredWrite::Options(&options)),
+            FilteredPut::Sent(Ok(_))
+        ));
+        sim.turns_until("C to hear the write", || {
+            heard(&at_c).iter().any(|got| got == b"early")
+        });
+    });
+}
+
+/// The key the routing session's matching listener watches.
+#[cfg(feature = "key-matching-listener")]
+const MATCHED: &str = "demo/matched/**";
+
+/// The hub's matching listener on a key is told as C, a face's peer, declares a subscriber on it
+/// and as that one goes, as the router holds them, and the hub's matching status of the other
+/// nodes reads the same; a status of the session's own entities alone reads none of C's, nor does
+/// a listener of them. Turned red by filters read off the faces' peers once the router speaks for
+/// the session (`Peers::routed` in `Declarations::peers`: no peer of a face declares anything to the
+/// session), answers the router is not asked again for when its tables are written
+/// (`Session::match_in_router`), or a status read off the faces
+/// (`Session::routed_matching` in `Session::matching_status`).
+#[cfg(feature = "key-matching-listener")]
+#[test]
+fn the_routing_sessions_matching_listener_follows_what_the_router_holds() {
+    use wz_capi_port::MatchingSink;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (hub, hub_at) = hub(&sim);
+        let c = client(&sim, 4, 0xc3, &hub_at);
+        sim.turns_until("the hub to hold C", || hub.faces_up() == 1);
+        assert_eq!(hub.route_faces(), 1, "the router holds the face");
+        let listening = |locality: Locality| {
+            let told = Arc::new(Mutex::new(Vec::<bool>::new()));
+            let into = told.clone();
+            hub.declare_matching_listener_in(
+                FilterPlane::Subscribers,
+                MATCHED,
+                MatchingSink::shared(move |matching: bool| into.lock().unwrap().push(matching)),
+                locality,
+            )
+            .expect("the session declares the listener");
+            told
+        };
+        let remote = listening(Locality::Remote);
+        let own = listening(Locality::SessionLocal);
+        let status =
+            |locality: Locality| hub.matching_status(FilterPlane::Subscribers, MATCHED, locality);
+        sim.turns_to_rest();
+        assert!(remote.lock().unwrap().is_empty(), "nothing matches yet");
+        assert_eq!(status(Locality::Remote), Some(false));
+        let (_, row) = hearing_from(&c, "demo/matched/x", Locality::Any);
+        sim.turns_until("the listener to be told C's subscriber", || {
+            !remote.lock().unwrap().is_empty()
+        });
+        assert_eq!(*remote.lock().unwrap(), [true]);
+        assert_eq!(status(Locality::Remote), Some(true));
+        assert_eq!(status(Locality::Any), Some(true));
+        assert_eq!(
+            status(Locality::SessionLocal),
+            Some(false),
+            "the session's own entities alone match none of C's"
+        );
+        assert_eq!(c.undeclare_entity(row), wz_capi_port::Retraction::Retracted);
+        sim.turns_until("the listener to be told it went", || {
+            remote.lock().unwrap().len() == 2
+        });
+        assert_eq!(*remote.lock().unwrap(), [true, false]);
+        assert_eq!(status(Locality::Remote), Some(false));
+        sim.turns_to_rest();
+        assert!(
+            own.lock().unwrap().is_empty(),
+            "a listener of the session's own entities is told none of C's"
+        );
+    });
+}
+
+/// What `heard` holds now.
+fn heard(heard: &Heard) -> Vec<Vec<u8>> {
+    heard.lock().unwrap().clone()
+}
+
+/// `from` puts `payload` on `key` to its links.
+fn put(from: &IpEngine, key: &str, payload: &[u8]) {
+    put_to(from, key, payload, Locality::Remote);
+}
+
+/// `from` puts `payload` on `key` to what `to` admits.
+fn put_to(from: &IpEngine, key: &str, payload: &[u8], to: Locality) {
+    from.publish_on_wire_all(
+        key,
+        &WireKey::literal(),
+        payload,
+        &PublishOptions::put().with_locality(to),
+    )
+    .expect("a put the links carry");
+}
+
+/// The hub's router holds the two faces the clients dialled it on, and a put B sends reaches C
+/// once C declared its key: read off the hub's face to B by the walk of that face, routed by the
+/// router, sent through the face to C's send place, and heard by C's subscriber. Before the hub
+/// routes, what B puts on a key C declared reaches C not at all, which is the control. Turned red
+/// by a walk that hands a routed face's records to the session and not the router
+/// (`Session::walk`), or a look that hands the router no link (`Session::hold_in_router`).
+#[test]
+fn a_put_one_face_reads_is_routed_to_the_face_that_declared_its_key() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (hub, hub_at) = hub(&sim);
+        let b = client(&sim, 3, 0xb2, &hub_at);
+        let c = client(&sim, 4, 0xc3, &hub_at);
+        sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+        let unrouted = hearing(&c, KEY_BEFORE);
+        sim.turns_to_rest();
+        put(&b, KEY_BEFORE, b"unrouted");
+        sim.turns_to_rest();
+        assert!(
+            unrouted.lock().unwrap().is_empty(),
+            "CONTROL: a hub that routes nothing forwards nothing"
+        );
+        assert_eq!(hub.route_faces(), 2, "the router holds both faces");
+        let heard = hearing(&c, KEY);
+        sim.turns_to_rest();
+        put(&b, KEY, b"routed");
+        sim.turns_until("C to hear the put the router sent it", || {
+            heard.lock().unwrap().iter().any(|got| got == b"routed")
+        });
+        sim.turns_to_rest();
+        assert_eq!(
+            heard.lock().unwrap().as_slice(),
+            [b"routed".to_vec()],
+            "C hears the routed put once"
+        );
+    });
+}
+
+/// A session whose config states a node (`CoopConfig::node`) routes from its open, as a node of
+/// its role: the router is made before any face comes up, so a put B sends reaches C with no call
+/// of `route_faces`, and the router holds both faces once they are up. The CONTROL is the test
+/// above, whose hub states no node and forwards nothing until it is told to route. Turned red by
+/// an open that makes no router for a node (`Session::open_links_until`: C hears nothing).
+#[test]
+fn a_session_that_states_a_node_routes_from_its_open() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (hub, hub_at) = handed_hub(&sim, sim.open_ip_on(hub_host(), node_config()));
+        let b = client(&sim, 3, 0xb2, &hub_at);
+        let c = client(&sim, 4, 0xc3, &hub_at);
+        sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+        let heard = hearing(&c, KEY);
+        sim.turns_to_rest();
+        put(&b, KEY, b"routed");
+        sim.turns_until("C to hear the put the router sent it", || {
+            heard.lock().unwrap().iter().any(|got| got == b"routed")
+        });
+        assert_eq!(
+            hub.route_faces(),
+            2,
+            "the router the open made holds both faces"
+        );
+    });
+}
+
+/// A routing session refuses a get that asks for a report of its sends link by link, by name, and
+/// notes nothing in it: its router asks the faces for it, so no face's send is the session's to
+/// note. The CONTROL is the same get stating no report, which is asked. Turned red by a router's
+/// get that takes a report it leaves empty (`Session::ask_legs`).
+#[cfg(all(feature = "link-report", feature = "query"))]
+#[test]
+fn a_routing_sessions_get_refuses_a_report_of_its_links() {
+    use wz_session_core::query_options::{QueryOptions, QueryOptionsOf};
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (hub, _) = handed_hub(&sim, sim.open_ip_on(hub_host(), node_config()));
+        let (asked, _) = super::get::ask(&*hub, "demo/report/x", &QueryOptions::get(), None);
+        assert!(
+            asked.is_ok(),
+            "CONTROL: a get stating no report is asked: {asked:?}"
+        );
+        let reported = super::get::Reported::with_room(2);
+        let opts: QueryOptionsOf<'_> = QueryOptions::get();
+        let (refused, _) = super::get::ask(
+            &*hub,
+            "demo/report/x",
+            &opts.with_link_report(&reported),
+            None,
+        );
+        assert_eq!(
+            refused,
+            Err(wz_capi_port::Refusal::NotHonoured(
+                wz_capi_port::StatementNotHonoured::LinkReport
+            ))
+        );
+        assert!(reported.entries().is_empty(), "nothing noted");
+    });
+}
+
+/// Two router nodes, the second dialling the first (the multi-hop of a router pair): B dials R1, C
+/// dials R2, and B's put reaches C over the link between the two routers, once. What zenoh's router
+/// does over that link is read off each router in turn, so a failure names the step that broke:
+/// a link to a router adds the other to the graph of the routers at once
+/// (`zenoh/src/net/routing/hat/router/mod.rs` @ `let link_id = self.net_mut().add_link(transport.clone());`),
+/// and the trees over that graph are computed `TREES_MS` later;
+/// the subscriber C declared to R2 is declared on to the routers of R2's tree as R2's own
+/// (`zenoh/src/net/routing/hat/router/pubsub.rs` @
+/// `self.propagate_sourced_subscriber(ctx.tables, &res, &other_info, None, &ctx.tables.zid);`),
+/// so R1 holds it; R1 routes B's put to the face of that router
+/// (`zenoh/src/net/routing/hat/router/pubsub.rs` @ `fn insert_faces_for_subs(`), so R2's faces
+/// count it; and R2 hands it to C. The CONTROL, run first under each seed, is one node that B
+/// and C both dial, where C hears the put once, and that R2 holds C's subscriber. Turned red by a
+/// router that adds no node for a router it links to, declares no subscriber on to another router,
+/// routes no put to a router's face, or forwards none of a router's puts to its clients.
+#[test]
+fn a_put_crosses_two_router_nodes_one_of_which_dialled_the_other() {
+    each_seed(|seed| {
+        {
+            let sim = Sim::new(seed);
+            let (r1, r1_at) = handed_hub(&sim, sim.open_ip_on(hub_host(), node_config()));
+            let b = client(&sim, 3, 0xb2, &r1_at);
+            let c = client(&sim, 4, 0xc3, &r1_at);
+            sim.turns_until("R1 to hold B and C", || r1.faces_up() == 2);
+            let at_c = hearing(&c, KEY);
+            sim.turns_to_rest();
+            put(&b, KEY, b"one node");
+            sim.turns_to_rest();
+            assert_eq!(
+                heard(&at_c),
+                [b"one node".to_vec()],
+                "CONTROL: C hears B's put through one router node, once"
+            );
+        }
+        let sim = Sim::new(seed);
+        let (r1, r1_at) = handed_hub(&sim, sim.open_ip_on(hub_host(), node_config()));
+        let far = host(6);
+        let (r2, r2_at) = handed_hub(
+            &sim,
+            sim.open_ip_on(
+                far,
+                CoopConfig {
+                    zid: config_zid(0xa6),
+                    listen: vec![format!("tcp/{far}:0")],
+                    endpoints: vec![r1_at.clone()],
+                    ..node_config()
+                },
+            ),
+        );
+        sim.turns_until("the two routers to hold each other", || {
+            r1.faces_up() == 1 && r2.faces_up() == 1
+        });
+        let b = client(&sim, 3, 0xb2, &r1_at);
+        let c = client(&sim, 4, 0xc3, &r2_at);
+        sim.turns_until("R1 to hold B and R2 to hold C", || {
+            r1.faces_up() == 2 && r2.faces_up() == 2
+        });
+        let at_c = hearing(&c, KEY);
+        for _ in 0..3 {
+            sim.turns_to_rest();
+            sim.advance_ms(TREES_MS);
+        }
+        sim.turns_to_rest();
+        assert_eq!(
+            r2.router_holds_remote_subscriber(KEY),
+            Some(true),
+            "CONTROL: R2's router holds the subscriber C declared to it"
+        );
+        let linked = (
+            r1.has_router_peer() && r2.has_router_peer(),
+            r1.router_routers_known(),
+            r2.router_routers_known(),
+        );
+        let declared_on = r1.router_holds_remote_subscriber(KEY);
+        let counted_at_r2 = || router_messages(&r2);
+        let before = counted_at_r2();
+        put(&b, KEY, b"two nodes");
+        sim.turns_to_rest();
+        let sent_to_r2 = before.zip(counted_at_r2()).map(|(was, is)| is > was);
+        assert_eq!(
+            (linked, declared_on, sent_to_r2, heard(&at_c)),
+            (
+                (true, Some(2), Some(2)),
+                Some(true),
+                router_messages(&r2).map(|_| true),
+                vec![b"two nodes".to_vec()]
+            ),
+            "((each holds the other as a router, R1's routers, R2's routers), R1 holds C's \
+             subscriber, R2's faces counted the put R1 sent, what C heard)"
+        );
+    });
+}
+
+/// How long after a change of the graph of the routers its trees are computed again, which is
+/// when a router declares on what its tree's children were not told
+/// (`zenoh/src/net/routing/hat/mod.rs` @ `pub static ref TREES_COMPUTATION_DELAY_MS: u64 = 100;`).
+const TREES_MS: u64 = 100;
+
+/// What the faces of `node`'s router counted, where the build counts it; `None` where it does not.
+fn router_messages(node: &IpEngine) -> Option<u64> {
+    #[cfg(wz_router_resource_snapshot)]
+    {
+        Some(node.router_reading().expect("a router").messages)
+    }
+    #[cfg(not(wz_router_resource_snapshot))]
+    {
+        let _ = node;
+        None
+    }
+}
+
+/// A put a face sends reaches the routing session's own subscribers through the router: one the
+/// session declared before the router was made and one it declared after each hear B's put once,
+/// and one that takes the session's own puts alone is not hosted and hears nothing. Once the later
+/// one is undeclared, the router hosts it no more and the next put reaches the earlier one alone.
+/// That C hears each put is the control that the router routed it. Turned red by a router made
+/// without the subscribers the session holds (`Session::host_session_subscribers` in
+/// `Session::route_faces`), a declaration the router is not told of
+/// (`Session::host_in_router` in `Session::declare_row`), a hand-out of what the router
+/// handed that never runs (`Session::hand_routed` in `Session::carry_router`), a session
+/// subscriber hosted whatever its origin, or an undeclaration the router keeps hosting
+/// (`Session::unhost_in_router` in `Session::undeclare_row`).
+#[test]
+fn a_put_a_face_sends_reaches_the_routing_sessions_own_subscribers() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (hub, hub_at) = hub(&sim);
+        let b = client(&sim, 3, 0xb2, &hub_at);
+        let c = client(&sim, 4, 0xc3, &hub_at);
+        sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+        let (early, _) = hearing_from(&hub, KEY, Locality::Any);
+        assert_eq!(hub.route_faces(), 2, "the router holds both faces");
+        let (late, late_row) = hearing_from(&hub, KEY, Locality::Remote);
+        let (own_only, _) = hearing_from(&hub, KEY, Locality::SessionLocal);
+        let at_c = hearing(&c, KEY);
+        assert_eq!(
+            hub.router_hosted_subscribers(),
+            Some(2),
+            "the router hosts the two subscribers that hear other nodes"
+        );
+        sim.turns_to_rest();
+        put(&b, KEY, b"routed");
+        sim.turns_until("the hub's subscribers and C to hear B's put", || {
+            !heard(&early).is_empty() && !heard(&late).is_empty() && !heard(&at_c).is_empty()
+        });
+        sim.turns_to_rest();
+        assert_eq!(
+            heard(&at_c),
+            [b"routed".to_vec()],
+            "CONTROL: C hears B's put"
+        );
+        assert_eq!(
+            heard(&early),
+            [b"routed".to_vec()],
+            "a subscriber declared before the router hears it once"
+        );
+        assert_eq!(
+            heard(&late),
+            [b"routed".to_vec()],
+            "a subscriber declared after the router hears it once"
+        );
+        assert!(
+            heard(&own_only).is_empty(),
+            "a subscriber of the session's own puts hears no face's"
+        );
+        assert_eq!(
+            hub.undeclare_entity(late_row),
+            wz_capi_port::Retraction::Retracted
+        );
+        assert_eq!(
+            hub.router_hosted_subscribers(),
+            Some(1),
+            "the router lets go of the undeclared subscriber"
+        );
+        sim.turns_to_rest();
+        put(&b, KEY, b"after");
+        sim.turns_until("the earlier subscriber to hear B's next put", || {
+            heard(&early).len() == 2
+        });
+        sim.turns_to_rest();
+        assert_eq!(
+            heard(&late),
+            [b"routed".to_vec()],
+            "an undeclared subscriber hears nothing more"
+        );
+    });
+}
+
+/// The routing session's own put reaches a face through the router, and is not handed back to the
+/// session: C, which declared the key, hears the hub's put once, and the hub's subscriber of what
+/// other nodes put hears nothing of it. Turned red by a put the router is not handed
+/// (`Session::route_own_put` in `Session::put_on_links`: C hears nothing), or one the
+/// router hands back to the session's subscribers as well as to the faces (`Locality::Remote`
+/// gone from both `Session::route_own_put` and `Session::host_in_router`).
+#[test]
+fn the_routing_sessions_own_put_reaches_a_face_and_not_the_session_again() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (hub, hub_at) = hub(&sim);
+        let _b = client(&sim, 3, 0xb2, &hub_at);
+        let c = client(&sim, 4, 0xc3, &hub_at);
+        sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+        assert_eq!(hub.route_faces(), 2, "the router holds both faces");
+        let at_c = hearing(&c, KEY);
+        let (at_hub, _) = hearing_from(&hub, KEY, Locality::Remote);
+        sim.turns_to_rest();
+        put_to(&hub, KEY, b"own", Locality::Any);
+        sim.turns_until("C to hear the hub's put", || !heard(&at_c).is_empty());
+        sim.turns_to_rest();
+        assert_eq!(
+            heard(&at_c),
+            [b"own".to_vec()],
+            "C hears the hub's put once"
+        );
+        assert!(
+            heard(&at_hub).is_empty(),
+            "the hub's subscriber of other nodes' puts hears nothing of its own session's"
+        );
+    });
+}
+
+/// The routing session's write filter reads what the faces' peers declare off the router, which
+/// they declare to: it matches nothing until C declares its key, and then C's subscriber. A write
+/// of its publisher goes to the router, and a write that brings nothing of its own is answered as
+/// the general publish's. Turned red by a filter read off the faces' peers (`Declarations::peers`: it
+/// never reads C's subscriber), or a plain write sent the plain way, which the router is never
+/// handed (`Session::put_on_links`).
+#[test]
+fn a_routing_sessions_filtered_write_goes_to_the_router() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (hub, hub_at) = hub(&sim);
+        let _b = client(&sim, 3, 0xb2, &hub_at);
+        let c = client(&sim, 4, 0xc3, &hub_at);
+        sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+        assert_eq!(hub.route_faces(), 2, "the router holds both faces");
+        let filter = hub
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                KEY,
+                &WireKey::literal(),
+                Some(InterestAsk {
+                    mapping_id: 0,
+                    suffix: Some(KEY),
+                    aggregate: false,
+                }),
+                Locality::Remote,
+                None,
+            )
+            .expect("the hub declares the filter")
+            .id;
+        sim.turns_to_rest();
+        assert!(
+            hub.write_filter_active(filter),
+            "CONTROL: nothing matches the filter before C declares its key"
+        );
+        let at_c = hearing(&c, KEY);
+        sim.turns_until("the filter to read C's subscriber off the router", || {
+            !hub.write_filter_active(filter)
+        });
+        let params = PublishOptions::put()
+            .plain_put_params()
+            .expect("a plain put");
+        assert_eq!(
+            hub.put_plain_filtered(filter, b"plain", &params),
+            FilteredPut::NotPlain,
+            "a plain write is the general publish's"
+        );
+        let options = PublishOptions::put().with_locality(Locality::Remote);
+        assert!(
+            matches!(
+                hub.publish_filtered(filter, b"filtered", FilteredWrite::Options(&options)),
+                FilteredPut::Sent(Ok(_))
+            ),
+            "the write is sent"
+        );
+        sim.turns_until("C to hear the hub's write", || !heard(&at_c).is_empty());
+        sim.turns_to_rest();
+        assert_eq!(
+            heard(&at_c),
+            [b"filtered".to_vec()],
+            "C hears the write once"
+        );
+    });
+}
+
+/// The routing session's put addressed to one node, by its options or by its publisher's write
+/// filter, is sent by the router to that node's face alone, where that node declared the key: C
+/// hears it and B, which declared the key too, does not; one addressed to D, which declared
+/// nothing, reaches no one. A filter addressed to C reads C's subscriber off the router, and one
+/// addressed to D matches nothing. The CONTROL is the same put addressed to no node, which B and
+/// C both hear. Turned red by an addressed put the router routes by its key
+/// (`Session::route_own_put` without `FaceRouter::publish_to`: B hears C's), a publisher's
+/// node the router is not handed (`Session::row_node`: B hears the filter's write), or a
+/// filter answered for the other nodes together (`RoutedMatches::declares_at`: the filter
+/// addressed to D matches B's and C's subscribers).
+#[cfg(feature = "publish-target")]
+#[test]
+fn the_routing_sessions_put_addressed_to_one_node_reaches_that_nodes_face_alone() {
+    use wz_session_core::session_zid::SessionZid;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (hub, hub_at) = hub(&sim);
+        let b = client(&sim, 3, 0xb2, &hub_at);
+        let c = client(&sim, 4, 0xc3, &hub_at);
+        let _d = client(&sim, 5, 0xd4, &hub_at);
+        sim.turns_until("the hub to hold B, C and D", || hub.faces_up() == 3);
+        assert_eq!(hub.route_faces(), 3, "the router holds the three faces");
+        let at_b = hearing(&b, KEY);
+        let at_c = hearing(&c, KEY);
+        sim.turns_to_rest();
+        let node = |id: u8| SessionZid::from([id; 4]);
+        let addressed = |payload: &[u8], id: u8| {
+            hub.publish_on_wire_all(
+                KEY,
+                &WireKey::literal(),
+                payload,
+                &PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_target_peer(node(id)),
+            )
+            .expect("a put the router carries");
+        };
+        put(&hub, KEY, b"all");
+        sim.turns_until("B and C to hear the put to every node", || {
+            !heard(&at_b).is_empty() && !heard(&at_c).is_empty()
+        });
+        addressed(b"to-c", 0xc3);
+        addressed(b"to-d", 0xd4);
+        addressed(b"to-b", 0xb2);
+        sim.turns_until("B and C to hear the puts addressed to them", || {
+            heard(&at_b).len() == 2 && heard(&at_c).len() == 2
+        });
+        let filter = |id: u8| {
+            let filter = hub
+                .declare_write_filter(
+                    FilterPlane::Subscribers,
+                    KEY,
+                    &WireKey::literal(),
+                    Some(InterestAsk {
+                        mapping_id: 0,
+                        suffix: Some(KEY),
+                        aggregate: false,
+                    }),
+                    Locality::Remote,
+                    None,
+                )
+                .expect("the hub declares the filter")
+                .id;
+            wz_capi_port::SessionApi::address_write_filter(&*hub, filter, node(id))
+                .expect("the hub addresses the filter");
+            filter
+        };
+        let to_c = filter(0xc3);
+        let to_d = filter(0xd4);
+        sim.turns_until("the filter addressed to C to read C's subscriber", || {
+            !hub.write_filter_active(to_c)
+        });
+        sim.turns_to_rest();
+        assert!(
+            hub.write_filter_active(to_d),
+            "the filter addressed to D matches nothing: D declared nothing"
+        );
+        let options = PublishOptions::put().with_locality(Locality::Remote);
+        for (filter, payload) in [(to_c, b"row-c"), (to_d, b"row-d")] {
+            assert!(
+                matches!(
+                    hub.publish_filtered(filter, payload, FilteredWrite::Options(&options)),
+                    FilteredPut::Sent(Ok(_))
+                ),
+                "the write is handed to the router"
+            );
+        }
+        sim.turns_until("C to hear its publisher's write", || {
+            heard(&at_c).len() == 3
+        });
+        sim.turns_to_rest();
+        assert_eq!(heard(&at_b), [b"all".to_vec(), b"to-b".to_vec()]);
+        assert_eq!(
+            heard(&at_c),
+            [b"all".to_vec(), b"to-c".to_vec(), b"row-c".to_vec()]
+        );
+    });
+}
+
+/// How many puts B sends while the hub's face to C has no room, and the bytes of each: more than
+/// the face's link takes into what it owes its stack, so the router holds the rest for C.
+const PUTS: usize = 96;
+const PUT_BYTES: usize = 1024;
+
+/// The payload of put `n`: its number, then filler.
+fn payload(n: usize) -> Vec<u8> {
+    let mut payload = vec![0xa5; PUT_BYTES];
+    payload[..2].copy_from_slice(&u16::try_from(n).expect("a test's count").to_be_bytes());
+    payload
+}
+
+/// `from` puts `payload` on `key` to its links, waiting for room rather than dropping it.
+fn put_blocking(from: &IpEngine, key: &str, payload: &[u8]) {
+    from.publish_on_wire_all(
+        key,
+        &WireKey::literal(),
+        payload,
+        &PublishOptions::put()
+            .with_locality(Locality::Remote)
+            .with_congestion_control(CongestionControl::Block),
+    )
+    .expect("a put the links carry");
+}
+
+/// While the hub's face to C has no room, every put B sends reaches D, and none waits for C: the
+/// router writes each leg to C without waiting and holds what C's link has no room for. Once C's
+/// link has room again, what was held reaches C, in the order B sent it: the hub's read writes
+/// what the link owed, which owes the router the offer of what it holds. That C heard less than
+/// every put before it had room is the control. Turned red by a router whose legs wait for a
+/// face's room (D hears nothing past C's fill), or an engine that never offers the router's held
+/// messages again (`Session::carry_router`, `Session::owe_router_room`: C never hears
+/// the rest).
+#[test]
+fn a_face_with_no_room_holds_back_no_leg_to_another_face() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (hub, hub_at) = hub(&sim);
+        let b = client(&sim, 3, 0xb2, &hub_at);
+        let c = client(&sim, 4, 0xc3, &hub_at);
+        let d = client(&sim, 5, 0xd4, &hub_at);
+        sim.turns_until("the hub to hold B, C and D", || hub.faces_up() == 3);
+        assert_eq!(hub.route_faces(), 3, "the router holds the three faces");
+        let at_c = hearing(&c, KEY);
+        let at_d = hearing(&d, KEY);
+        sim.turns_to_rest();
+        let hub_addr: SocketAddr = hub_at
+            .trim_start_matches("tcp/")
+            .parse()
+            .expect("the hub's endpoint names its address");
+        let to_c = sim
+            .dialled_from(host(4), hub_addr)
+            .expect("CONTROL: C dialled the hub");
+        sim.withhold_room(to_c);
+        for n in 0..PUTS {
+            put_blocking(&b, KEY, &payload(n));
+        }
+        sim.turns_until("D to hear every put", || at_d.lock().unwrap().len() == PUTS);
+        assert!(
+            at_c.lock().unwrap().len() < PUTS,
+            "CONTROL: the face to C had no room for every put"
+        );
+        sim.give_room(to_c);
+        sim.turns_until("C to hear every put once its face has room", || {
+            at_c.lock().unwrap().len() == PUTS
+        });
+        let sent: Vec<Vec<u8>> = (0..PUTS).map(payload).collect();
+        assert_eq!(
+            *at_c.lock().unwrap(),
+            sent,
+            "C hears each put once, in order"
+        );
+        assert_eq!(
+            *at_d.lock().unwrap(),
+            sent,
+            "D hears each put once, in order"
+        );
+    });
+}
+
+/// The key C puts on for B to hear, over the face the hub's router holds to B.
+#[cfg(all(wz_face_joins, feature = "connectivity"))]
+const KEY_BACK: &str = "demo/back";
+
+/// A hub and B, each holding up to two links to a peer, and C: B dialled the hub twice, the
+/// second link joined the face of the first at both ends, and the hub's router holds B's face,
+/// the joined link beside it, and C's face. Answers the hub, B, C, the hub's port and where B's
+/// first link to it is dialled from.
+#[cfg(all(wz_face_joins, feature = "connectivity"))]
+fn joined_at_the_hub(
+    sim: &Sim,
+) -> (
+    HandedSession,
+    HandedSession,
+    HandedSession,
+    SocketAddr,
+    SocketAddr,
+) {
+    let holding = || Some(crate::SessionMaxLinks::new(2).expect("more than one link"));
+    let (hub, hub_at) = handed_hub(
+        sim,
+        sim.open_ip_on(
+            hub_host(),
+            CoopConfig {
+                max_links: holding(),
+                ..hub_config()
+            },
+        ),
+    );
+    let b = sim.open_handed(
+        host(3),
+        CoopConfig {
+            zid: config_zid(0xb2),
+            endpoints: vec![hub_at.clone()],
+            max_links: holding(),
+            ..client_config()
+        },
+    );
+    let c = client(sim, 4, 0xc3, &hub_at);
+    sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+    assert_eq!(hub.route_faces(), 2, "the router holds both faces");
+    let port: SocketAddr = hub_at
+        .trim_start_matches("tcp/")
+        .parse()
+        .expect("a stream endpoint");
+    let first = sim.dialled_from(host(3), port).expect("B dialled the hub");
+    b.attach_face(&hub_at)
+        .expect("B's second dial reaches the port");
+    sim.turns_until("B's second link to join at both ends", || {
+        hub.joined_links() == 1 && b.joined_links() == 1
+    });
+    assert_eq!(hub.faces_up(), 2, "the joined link is no face of its own");
+    (hub, b, c, port, first)
+}
+
+/// `from` puts `payload` on `key` until `at` holds it: the world turns between the puts, so the
+/// hub's router holds what each end declared by the time one is heard.
+#[cfg(all(wz_face_joins, feature = "connectivity"))]
+fn put_until_heard(sim: &Sim, from: &IpEngine, key: &str, at: &Heard, payload: &[u8]) {
+    sim.turns_until("the put to be heard", || {
+        put(from, key, payload);
+        heard(at).iter().any(|got| got == payload)
+    });
+}
+
+/// A peer's second link to a routing hub joins the face of its first at the hub, and what it
+/// carries is routed as that face's: B's first link lost, the hub's face to B goes on over the
+/// joined link, and B's put reaches C and C's put reaches B, routed both ways. That B's put
+/// reaches C while both links stand is the CONTROL. Turned red by a joined link the router does
+/// not read (`Session::hold_joined_in_router` handing the router nothing: C hears nothing
+/// once the first link is lost).
+#[cfg(all(wz_face_joins, feature = "connectivity"))]
+#[test]
+fn a_joined_link_is_routed_as_the_face_it_joined() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (hub, b, c, _, first) = joined_at_the_hub(&sim);
+        let at_c = hearing(&c, KEY);
+        let at_b = hearing(&b, KEY_BACK);
+        sim.turns_to_rest();
+        put_until_heard(&sim, &b, KEY, &at_c, b"over-two-links");
+        sim.end_stream_at(first);
+        sim.turns_until("the hub and B to lose B's first link", || {
+            hub.carried_faces() == 1 && b.carried_faces() == 1
+        });
+        assert_eq!(
+            (hub.faces_up(), hub.joined_links()),
+            (2, 1),
+            "the hub's face to B goes on over the joined link"
+        );
+        put_until_heard(&sim, &b, KEY, &at_c, b"over-the-joined-link");
+        put_until_heard(&sim, &c, KEY_BACK, &at_b, b"back-over-the-joined-link");
+    });
+}
+
+/// The joined link lost, the hub's router lets go of it and routes on over the face's own link:
+/// the router holds the two faces, and B's put reaches C and C's put reaches B. Turned red by a
+/// loss that takes the face the link joined out of the router (the face's id let go of in
+/// `Session::hold_joined_in_router`: C hears nothing).
+#[cfg(all(wz_face_joins, feature = "connectivity"))]
+#[test]
+fn a_joined_link_lost_leaves_the_router_routing_over_the_face() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (hub, b, c, port, _) = joined_at_the_hub(&sim);
+        let at_c = hearing(&c, KEY);
+        let at_b = hearing(&b, KEY_BACK);
+        sim.turns_to_rest();
+        let second = sim
+            .dialled_from(host(3), port)
+            .expect("B dialled the hub again");
+        sim.end_stream_at(second);
+        sim.turns_until("the hub and B to lose the joined link", || {
+            hub.joined_links() == 0 && b.joined_links() == 0
+        });
+        sim.turns_to_rest();
+        assert_eq!(
+            (hub.faces_up(), hub.carried_faces()),
+            (2, 0),
+            "the hub's face to B stands on its own link"
+        );
+        assert_eq!(hub.route_faces(), 2, "the router holds the two faces");
+        put_until_heard(&sim, &b, KEY, &at_c, b"over-the-first-link");
+        put_until_heard(&sim, &c, KEY_BACK, &at_b, b"back-over-the-first-link");
+    });
+}
+
+/// A reading of what the router's faces counted holds nothing of the router's tables while it waits
+/// for a face's send place: the router's tick, which writes the tables, runs while a reading waits
+/// for the place of the hub's face to C, which another thread holds. That the reading waits until
+/// that place is let go of is the control. Turned red by a reading that holds the tables while it
+/// reads the faces (`RouterMessagesView::reading`).
+#[cfg(wz_router_resource_snapshot)]
+#[test]
+fn a_reading_of_the_routers_faces_holds_no_table_while_it_waits_for_a_face() {
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    const BOUND: Duration = Duration::from_secs(5);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (hub, hub_at) = hub(&sim);
+        let _b = client(&sim, 3, 0xb2, &hub_at);
+        let c = client(&sim, 4, 0xc3, &hub_at);
+        sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+        assert_eq!(hub.route_faces(), 2, "the router holds both faces");
+        sim.turns_to_rest();
+        let c_zid = wz_capi_port::SessionApi::zid(&*c);
+        let hub: &IpEngine = &hub;
+        std::thread::scope(|threads| {
+            let (held, place_held) = channel();
+            let (release, released) = channel::<()>();
+            let holder = threads.spawn(move || {
+                hub.with_place_of_peer(&c_zid, move || {
+                    let _ = held.send(());
+                    let _ = released.recv();
+                })
+            });
+            place_held
+                .recv_timeout(BOUND)
+                .expect("CONTROL: the hub's face to C is found and its place held");
+            let (read, reading) = channel();
+            let reader = threads.spawn(move || {
+                let _ = read.send(hub.router_reading());
+            });
+            std::thread::sleep(Duration::from_millis(100));
+            let waited = reading.try_recv().is_err();
+            let (ticked, tick) = channel();
+            let ticker = threads.spawn(move || {
+                let _ = ticked.send(hub.router_tick());
+            });
+            let tick = tick.recv_timeout(BOUND);
+            let _ = release.send(());
+            assert!(holder.join().expect("the holder ends"), "a face to C");
+            let read = reading.recv_timeout(BOUND);
+            reader.join().expect("the reader ends");
+            ticker.join().expect("the ticker ends");
+            assert!(
+                waited,
+                "CONTROL: the reading waits for the place of the face to C"
+            );
+            assert!(
+                matches!(read, Ok(Some(_))),
+                "the reading ends once the place is let go of"
+            );
+            assert_eq!(
+                tick,
+                Ok(true),
+                "the router's tick ran while a reading waited for a face"
+            );
+        });
+    });
+}
+
+/// A leg of the router that finds a face's send place held by another thread is told as that
+/// thread lets go of it, through the waker the router's egress set on the face: the place, not the
+/// link, is what the leg waits for, and nothing else rings while it is held. Once rung the ask is
+/// spent, so a later hold and let go ring nothing; a face whose watch is let go of rings nothing.
+/// That the try finds no room while the place is held is the control. Turned red by a face whose
+/// watch is set on the link (`CoopFace::watch_link_room` reaching the link's actions, which tell no
+/// room on this engine: nothing rings), a held try that asks nothing (`CoopFace::ask_room` not
+/// called), or a place's let go that tells no ask (`FaceSite::let_go`).
+#[test]
+fn a_leg_that_found_a_faces_place_held_is_told_as_it_is_let_go() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    const BOUND: Duration = Duration::from_secs(5);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (hub, hub_at) = hub(&sim);
+        let _b = client(&sim, 3, 0xb2, &hub_at);
+        let c = client(&sim, 4, 0xc3, &hub_at);
+        sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+        sim.turns_to_rest();
+        let c_zid = wz_capi_port::SessionApi::zid(&*c);
+        let c_zid = &c_zid[..];
+        let hub: &IpEngine = &hub;
+        let rang = Arc::new(AtomicUsize::new(0));
+        let ring = Arc::clone(&rang);
+        assert!(
+            hub.watch_room_of_peer(
+                c_zid,
+                Some(Arc::new(move || {
+                    ring.fetch_add(1, Ordering::SeqCst);
+                }))
+            ),
+            "CONTROL: the hub holds a face to C"
+        );
+        let leg = super::push_on_receivers_id(1, b"held");
+        // Hold the place of the hub's face to C on a thread of its own while `inside` runs here.
+        let held_while = |inside: &dyn Fn()| {
+            std::thread::scope(|threads| {
+                let (held, place_held) = channel();
+                let (release, released) = channel::<()>();
+                let holder = threads.spawn(move || {
+                    hub.with_place_of_peer(c_zid, move || {
+                        let _ = held.send(());
+                        let _ = released.recv();
+                    })
+                });
+                place_held
+                    .recv_timeout(BOUND)
+                    .expect("CONTROL: the place of the face to C held");
+                inside();
+                let _ = release.send(());
+                assert!(holder.join().expect("the holder ends"), "a face to C");
+            });
+        };
+        held_while(&|| {
+            assert_eq!(
+                hub.router_try_send_to_peer(c_zid, &leg),
+                Some(false),
+                "CONTROL: a leg finds no room on a held place"
+            );
+            assert_eq!(
+                rang.load(Ordering::SeqCst),
+                0,
+                "nothing rings while it is held"
+            );
+        });
+        assert_eq!(
+            rang.load(Ordering::SeqCst),
+            1,
+            "the let go rang the watcher once"
+        );
+        held_while(&|| {});
+        assert_eq!(
+            rang.load(Ordering::SeqCst),
+            1,
+            "a hold no leg asked of rings nothing"
+        );
+        assert!(hub.watch_room_of_peer(c_zid, None));
+        held_while(&|| {
+            assert_eq!(hub.router_try_send_to_peer(c_zid, &leg), Some(false));
+        });
+        assert_eq!(
+            rang.load(Ordering::SeqCst),
+            1,
+            "a watch let go of rings nothing"
+        );
+    });
+}
+
+/// What a face's link counted stays in the router's reading once the link goes and the router
+/// retires the face: the reading after B closed is no less than before. That the reading counted
+/// B's puts while B was up is the control. Turned red by a face whose link went that is read as
+/// having counted nothing when it is retired (`CoopFace::message_reading`,
+/// `DirectFace::keep_reading`).
+#[cfg(wz_router_resource_snapshot)]
+#[test]
+fn a_face_whose_link_went_keeps_its_count_in_the_routers_reading() {
+    use wz_capi_port::SessionDrive;
+
+    const SENT: u64 = 3;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (hub, hub_at) = hub(&sim);
+        let b = client(&sim, 3, 0xb2, &hub_at);
+        let c = client(&sim, 4, 0xc3, &hub_at);
+        sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+        assert_eq!(hub.route_faces(), 2, "the router holds both faces");
+        let heard = hearing(&c, KEY);
+        sim.turns_to_rest();
+        let counted = || hub.router_reading().expect("a router").messages;
+        let before_puts = counted();
+        for n in 0..SENT {
+            put(&b, KEY, &n.to_be_bytes());
+        }
+        sim.turns_until("C to hear B's puts", || {
+            heard.lock().unwrap().len() == usize::try_from(SENT).expect("a count")
+        });
+        let before = counted();
+        assert!(
+            before >= before_puts + SENT,
+            "CONTROL: the router counted B's puts ({before_puts} then {before})"
+        );
+        SessionDrive::close(&*b);
+        sim.turns_until("the hub to let go of B", || hub.faces_up() == 1);
+        sim.turns_to_rest();
+        let after = counted();
+        assert!(
+            after >= before,
+            "B's count is kept as the router retires its face ({before} then {after})"
+        );
+    });
+}
+
+/// At most how many puts B sends before the router stops reading it in the gate's tests: more
+/// than the router holds for one face with no room (`EgressBudget`) before it stops reading the
+/// face that fed it.
+const GATED_PUTS: usize = 1024;
+
+/// Turns of the world D's hearing is watched over while B is held back.
+const HELD_TURNS: usize = 256;
+
+/// The puts B sends once the router stopped reading it.
+const HELD_PUTS: usize = 8;
+
+/// The clock moved on after each turn while B's puts are held back: four seconds over
+/// [`HELD_TURNS`], past the hub's keep-alive of B, short of the five seconds of the hub's
+/// `wait_before_close` and of the ten of B's lease.
+const HELD_STEP_MS: u64 = 16;
+
+/// The hub of the gate's tests, which the router stopped reading B on, and what B put by then.
+struct Gated {
+    hub: HandedSession,
+    b: HandedSession,
+    _c: HandedSession,
+    _d: HandedSession,
+    /// What C and D heard on [`KEY`].
+    at_c: Arc<Mutex<Vec<Vec<u8>>>>,
+    at_d: Arc<Mutex<Vec<Vec<u8>>>>,
+    /// The end of C's link at C, whose room is withheld.
+    to_c: SocketAddr,
+    /// The puts B sent, payloads `0..sent`.
+    sent: usize,
+}
+
+impl Gated {
+    /// The hub holding B, C and D, its face to C with no room, and B putting, a turn of the world
+    /// after each, until the router stops reading B: that it does before [`GATED_PUTS`] is the
+    /// control. Then the world turned, the clock still, so D heard what the router read before.
+    fn new(sim: &Sim) -> Self {
+        let (hub, hub_at) = hub(sim);
+        let b = client(sim, 3, 0xb2, &hub_at);
+        let c = client(sim, 4, 0xc3, &hub_at);
+        let d = client(sim, 5, 0xd4, &hub_at);
+        sim.turns_until("the hub to hold B, C and D", || hub.faces_up() == 3);
+        assert_eq!(hub.route_faces(), 3, "the router holds the three faces");
+        let at_c = hearing(&c, KEY);
+        let at_d = hearing(&d, KEY);
+        sim.turns_to_rest();
+        let hub_addr: SocketAddr = hub_at
+            .trim_start_matches("tcp/")
+            .parse()
+            .expect("the hub's endpoint names its address");
+        let to_c = sim
+            .dialled_from(host(4), hub_addr)
+            .expect("CONTROL: C dialled the hub");
+        sim.withhold_room(to_c);
+        let mut sent = 0;
+        while hub.router_gated_faces() != Some(1) && sent < GATED_PUTS {
+            put_blocking(&b, KEY, &payload(sent));
+            sent += 1;
+            sim.turn();
+        }
+        assert_eq!(
+            hub.router_gated_faces(),
+            Some(1),
+            "CONTROL: the router stopped reading B within {GATED_PUTS} puts"
+        );
+        for _ in 0..HELD_TURNS {
+            sim.turn();
+        }
+        Self {
+            hub,
+            b,
+            _c: c,
+            _d: d,
+            at_c,
+            at_d,
+            to_c,
+            sent,
+        }
+    }
+
+    /// B puts [`HELD_PUTS`] more, and the world turns [`HELD_TURNS`] times, the clock moved
+    /// on [`HELD_STEP_MS`] after each: D hears none of them while B is held back.
+    fn put_held(&mut self, sim: &Sim) {
+        let heard = self.at_d.lock().unwrap().len();
+        for _ in 0..HELD_PUTS {
+            put_blocking(&self.b, KEY, &payload(self.sent));
+            self.sent += 1;
+        }
+        for _ in 0..HELD_TURNS {
+            sim.turn();
+            sim.advance_ms(HELD_STEP_MS);
+        }
+        assert_eq!(
+            self.at_d.lock().unwrap().len(),
+            heard,
+            "B is not read while the router holds it back"
+        );
+    }
+
+    /// Every put B sent, in order.
+    fn puts(&self) -> Vec<Vec<u8>> {
+        (0..self.sent).map(payload).collect()
+    }
+}
+
+/// A face whose puts fill what the router holds for a face with no room is not read until that is
+/// sent, and is read again once it is: while the hub's face to C has no room, the router stops
+/// reading B (`Gated::new`); then B puts more, which D, which has room, does not hear while B is
+/// held back, over more of the clock than B's own time at the hub takes to come due. Once C has
+/// room, the router sends what it held, reads B again, and C and D hear every put, in order.
+/// Turned red by an engine that reads a face the router does not read on
+/// (`Session::gate_face`, or `Session::walk` as B's time comes: D hears the puts sent while
+/// B is held back), or one that never reads it again (`Session::carry_router`: C and D never
+/// hear the rest).
+#[test]
+fn a_face_the_router_stops_reading_is_read_again_once_its_puts_are_sent() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let mut gated = Gated::new(&sim);
+        gated.put_held(&sim);
+        sim.give_room(gated.to_c);
+        sim.turns_until("C and D to hear every put", || {
+            gated.at_c.lock().unwrap().len() == gated.sent
+                && gated.at_d.lock().unwrap().len() == gated.sent
+        });
+        let puts = gated.puts();
+        assert_eq!(
+            *gated.at_c.lock().unwrap(),
+            puts,
+            "C hears each put once, in order"
+        );
+        assert_eq!(
+            *gated.at_d.lock().unwrap(),
+            puts,
+            "D hears each put once, in order"
+        );
+        assert_eq!(
+            gated.hub.router_gated_faces(),
+            Some(0),
+            "the router reads B again"
+        );
+    });
+}
+
+/// A face the router stops reading for a face that never makes room is read again once the router
+/// closes that face, as zenoh's blocked send closes it after `wait_before_close` and its read
+/// goes on: while the hub's face to C has no room, the router stops reading B and D hears nothing
+/// of B's later puts for four seconds of the clock (`Gated::put_held`), the control; past five, the
+/// router closes the face to C at its tick and lets B go at that tick, before the engine's look
+/// at the closed link takes C out of the router, and D hears every put B sent, in order. Turned
+/// red by a router that closes the face without letting go of the faces it held back
+/// (`FaceRouter::sweep_egress` without its `release_gates`: B is let go only once C is taken
+/// out), by a session whose due misses the router's next tick (`Timing::due_inputs`), or a router
+/// whose deadlines run on the wall's clock (`router_clock`): C is never closed in time.
+#[test]
+fn a_face_the_router_stops_reading_is_read_again_once_the_face_with_no_room_is_closed() {
+    /// The clock moved on after each turn once B's later puts were sent, until D hears them.
+    const STEP_MS: u64 = 16;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let mut gated = Gated::new(&sim);
+        gated.put_held(&sim);
+        sim.turns_with_time(STEP_MS, "the router to close C", || {
+            gated.hub.router_destinations_closed() == Some(1)
+        });
+        assert_eq!(
+            gated.hub.router_gated_faces(),
+            Some(0),
+            "the tick that closed C let B go"
+        );
+        sim.turns_with_time(STEP_MS, "D to hear every put once C is closed", || {
+            gated.at_d.lock().unwrap().len() == gated.sent
+        });
+        assert_eq!(
+            *gated.at_d.lock().unwrap(),
+            gated.puts(),
+            "D hears each put once, in order"
+        );
+        assert!(
+            gated.at_c.lock().unwrap().len() < gated.sent,
+            "C, closed with no room, heard less than every put"
+        );
+        assert_eq!(
+            gated.hub.router_gated_faces(),
+            Some(0),
+            "the router reads B again"
+        );
+    });
+}
+
+/// Queries a face's peer asks the routing session's own queryables, which the router hosts.
+#[cfg(all(feature = "queryable", feature = "query"))]
+mod routed_queries {
+    use super::*;
+
+    use wz_capi_port::{QueryRow, QueryableSink, ReplyCallback};
+    use wz_session_core::query_mode::ConsolidationMode;
+    use wz_session_core::query_options::QueryOptions;
+    use wz_session_core::query_sink::AnswerParts;
+    use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
+
+    use crate::EngineHold;
+
+    /// The key every query of these tests asks, and each queryable answers for.
+    const ASKED: &str = "demo/asked/**";
+
+    /// A queryable of `session` on [`ASKED`] taking what `origin` admits, answering each query
+    /// with its `name` under `demo/asked/{name}`: the row it is declared in.
+    fn answering_as(session: &HandedSession, name: &'static str, origin: Locality) -> EntityRow {
+        let key = format!("demo/asked/{name}");
+        session
+            .declare_entity_on_wire(
+                ASKED,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::queryable(
+                    origin,
+                    false,
+                    false,
+                    crate::tests::answering(session.holder(), move |_query, out| {
+                        out.send(AnswerParts::keyed(&key, name.as_bytes()))
+                            .expect("a reply under the query's key");
+                    }),
+                ),
+            )
+            .expect("the engine has queryables in this build")
+            .id
+    }
+
+    /// The payloads of the replies a get of `session` on `key` is handed, in the order it is
+    /// handed them, and whether the get has ended (its callback let go of).
+    fn asking(session: &IpEngine, key: &str) -> (Heard, Arc<Mutex<bool>>) {
+        // Unconsolidated, so each reply is handed as it comes and not at the get's end.
+        asking_with(
+            session,
+            key,
+            &QueryOptions::get()
+                .with_timeout_ms(60_000)
+                .with_consolidation(ConsolidationMode::None),
+        )
+    }
+
+    /// [`asking`] with `opts`.
+    fn asking_with(
+        session: &IpEngine,
+        key: &str,
+        opts: &QueryOptions,
+    ) -> (Heard, Arc<Mutex<bool>>) {
+        struct End(Arc<Mutex<bool>>);
+        impl Drop for End {
+            fn drop(&mut self) {
+                *self.0.lock().unwrap() = true;
+            }
+        }
+        let replies = Heard::default();
+        let ended = Arc::new(Mutex::new(false));
+        let end = End(ended.clone());
+        let into = replies.clone();
+        session
+            .get(
+                wz_capi_port::GetAsk {
+                    keyexpr: key,
+                    wire: &WireKey::literal(),
+                    of: wz_capi_port::GetOf::Query(opts),
+                },
+                None,
+                ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+                    let _held = &end;
+                    if reply.kind == ReplyKind::Put {
+                        into.lock().unwrap().push(reply.payload.to_vec());
+                    }
+                }),
+            )
+            .expect("the engine asks a get");
+        (replies, ended)
+    }
+
+    /// The payloads of the replies a get of `session` on `key` was handed once it ended, sorted.
+    fn asked(sim: &Sim, session: &IpEngine, key: &str) -> Vec<Vec<u8>> {
+        let (replies, ended) = asking(session, key);
+        sim.turns_until("the get to end", || *ended.lock().unwrap());
+        let mut replies = replies.lock().unwrap().clone();
+        replies.sort();
+        replies
+    }
+
+    /// A query a face's peer asks reaches the routing session's own queryables through the
+    /// router, and their replies reach the peer: one the session declared before the router was
+    /// made and one it declared after each answer once, and one that answers the session's own
+    /// queries alone is not hosted and answers nothing. Once the later one is undeclared the
+    /// router hosts it no more and the next query is answered by the earlier one alone. C's reply
+    /// is the control that the router routed the query. Turned red by a router made without the
+    /// queryables the session holds (`Session::host_session_entities`), a queryable's
+    /// declaration the router is not told of (`HostAs::Queryable` in `Session::declare_row`),
+    /// a hand-out of what the router handed that never runs (`Session::hand_routed_query`), a
+    /// reply not written through the router's hold (`Session::reply_routed` in
+    /// `Session::reply_row`), a queryable hosted whatever its origin, or an undeclaration the
+    /// router keeps hosting (`Hosted::Queryable` in `Session::unhost_in_router`).
+    #[test]
+    fn a_query_a_face_asks_reaches_the_routing_sessions_own_queryables() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            let b = client(&sim, 3, 0xb2, &hub_at);
+            let c = client(&sim, 4, 0xc3, &hub_at);
+            sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+            answering_as(&hub, "early", Locality::Any);
+            assert_eq!(hub.route_faces(), 2, "the router holds both faces");
+            let late = answering_as(&hub, "late", Locality::Remote);
+            answering_as(&hub, "own", Locality::SessionLocal);
+            answering_as(&c, "c", Locality::Any);
+            assert_eq!(
+                hub.router_hosted_queryables(),
+                Some(2),
+                "the router hosts the two queryables that answer other nodes"
+            );
+            sim.turns_to_rest();
+            assert_eq!(
+                asked(&sim, &b, ASKED),
+                [b"c".to_vec(), b"early".to_vec(), b"late".to_vec()],
+                "C's reply is the CONTROL; each hosted queryable answers once"
+            );
+            assert_eq!(
+                hub.undeclare_entity(late),
+                wz_capi_port::Retraction::Retracted
+            );
+            assert_eq!(
+                hub.router_hosted_queryables(),
+                Some(1),
+                "the router lets go of the undeclared queryable"
+            );
+            sim.turns_to_rest();
+            assert_eq!(
+                asked(&sim, &b, ASKED),
+                [b"c".to_vec(), b"early".to_vec()],
+                "an undeclared queryable answers nothing more"
+            );
+        });
+    }
+
+    /// A query the router handed that the routing session's queryable keeps is answered after its
+    /// callback returned, and the get that asked it ends only once the program lets it go: the
+    /// reply made under the keep reaches the asker, and the router's Final follows the release.
+    /// C's reply, heard while the kept query holds the get open, is the control that the router
+    /// routed the query. Turned red by a keep the routed query does not take
+    /// (`Session::keep_routed` in `Session::keep_row`: the Final leaves with the callback),
+    /// a reply to a kept query refused (`Session::reply_routed`), or a release that does not
+    /// let the router's hold go (`Session::release_routed` in `Session::answer`: the get
+    /// never ends).
+    #[test]
+    fn a_routed_query_the_session_keeps_is_answered_and_ended_by_its_release() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            let b = client(&sim, 3, 0xb2, &hub_at);
+            let c = client(&sim, 4, 0xc3, &hub_at);
+            sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+            assert_eq!(hub.route_faces(), 2, "the router holds both faces");
+            let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
+            let slot = kept.clone();
+            let session = EngineHold::downgrade(hub.holder());
+            hub.declare_entity_on_wire(
+                ASKED,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::queryable(
+                    Locality::Any,
+                    false,
+                    false,
+                    QueryableSink::shared(move |_query, row, _queryable| {
+                        let engine = session.upgrade().expect("the session answering its query");
+                        *slot.lock().unwrap() =
+                            engine.keep_query(row).expect("room to keep the query");
+                    }),
+                ),
+            )
+            .expect("the engine has queryables in this build");
+            answering_as(&c, "c", Locality::Any);
+            sim.turns_to_rest();
+            let (replies, ended) = asking(&b, ASKED);
+            sim.turns_until("C's reply and the hub's keep", || {
+                !replies.lock().unwrap().is_empty() && kept.lock().unwrap().is_some()
+            });
+            sim.turns_to_rest();
+            assert_eq!(
+                *replies.lock().unwrap(),
+                [b"c".to_vec()],
+                "CONTROL: C's reply is routed"
+            );
+            assert!(!*ended.lock().unwrap(), "the kept query holds the get open");
+            let row = kept.lock().unwrap().take().expect("the kept query");
+            let answered = hub.answer_query(row, "demo/asked/kept", &mut |out| {
+                out.send(AnswerParts::keyed("demo/asked/kept", b"kept"))
+                    .expect("a reply under the query's key");
+            });
+            assert_eq!(answered, Ok(()), "a kept query is answered");
+            sim.turns_until("the kept query's reply", || {
+                replies.lock().unwrap().len() == 2
+            });
+            sim.turns_to_rest();
+            assert!(!*ended.lock().unwrap(), "a reply lets go of no keep");
+            hub.release_query(row);
+            sim.turns_until("the get to end", || *ended.lock().unwrap());
+            assert_eq!(*replies.lock().unwrap(), [b"c".to_vec(), b"kept".to_vec()]);
+        });
+    }
+
+    /// The routing session's get is asked of the faces by the router, and ends with the router's
+    /// end of it: B's and C's queryables each answer it once, and a get no queryable answers still
+    /// ends, with nothing. Turned red by a get the router is not asked (`Session::route_get` in
+    /// `Session::ask_legs`: it ends at once with nothing), a reply the router routes back that
+    /// the get is not handed (`Session::hand_routed_reply`), or a leg the router's end does not
+    /// end (`Session::end_routed_leg`: the get never ends).
+    #[test]
+    fn the_routing_sessions_get_is_asked_by_the_router_and_ended_by_it() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            let b = client(&sim, 3, 0xb2, &hub_at);
+            let c = client(&sim, 4, 0xc3, &hub_at);
+            sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+            assert_eq!(hub.route_faces(), 2, "the router holds both faces");
+            answering_as(&b, "b", Locality::Any);
+            answering_as(&c, "c", Locality::Any);
+            sim.turns_to_rest();
+            assert_eq!(
+                asked(&sim, &hub, ASKED),
+                [b"b".to_vec(), b"c".to_vec()],
+                "each face's queryable answers once"
+            );
+            assert!(
+                asked(&sim, &hub, "demo/unasked/**").is_empty(),
+                "a get no queryable answers ends with nothing"
+            );
+        });
+    }
+
+    /// The flags of the stack of each reply a get of `session` on [`ASKED`] made with `opts` was
+    /// handed, once it ended: `None` for a reply that carries no stack.
+    #[cfg(feature = "pubsub-ts-stack")]
+    fn stacks_asked(sim: &Sim, session: &IpEngine, opts: &QueryOptions) -> Vec<Option<Vec<u8>>> {
+        let stacks = Arc::new(Mutex::new(Vec::<Option<Vec<u8>>>::new()));
+        let into = stacks.clone();
+        let ended = Arc::new(Mutex::new(false));
+        struct End(Arc<Mutex<bool>>);
+        impl Drop for End {
+            fn drop(&mut self) {
+                *self.0.lock().unwrap() = true;
+            }
+        }
+        let end = End(ended.clone());
+        session
+            .get(
+                wz_capi_port::GetAsk {
+                    keyexpr: ASKED,
+                    wire: &WireKey::literal(),
+                    of: wz_capi_port::GetOf::Query(opts),
+                },
+                None,
+                ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+                    let _held = &end;
+                    into.lock().unwrap().push(
+                        reply
+                            .ts_stack
+                            .map(|stack| stack.stack.iter().map(|record| record.flags).collect()),
+                    );
+                }),
+            )
+            .expect("the engine asks a get");
+        sim.turns_until("the get to end", || *ended.lock().unwrap());
+        let handed = stacks.lock().unwrap();
+        handed.clone()
+    }
+
+    /// The router of the routing session records its routing on the stack of the get it sends a
+    /// face and on the reply it routes back to the session, as upstream's dispatcher does for each
+    /// face it hands a Request or a Response to (`zenoh/src/net/routing/dispatcher/queries.rs` @
+    /// `interception_point::ROUTE,`); the session's arrival hook then records its receive alone,
+    /// told the reply was not routed to it over a link, as upstream's session records only
+    /// `RECEIVE` on what its dispatcher handed it. The CONTROL is the same get with no arrival
+    /// hook: the reply carries the get's send, the router's two routings and B's send, and nothing
+    /// the session added. Turned red by a router that records no routing (`wz-router-core`'s
+    /// `pubsub-ts-stack` not turned on by this crate's), by a routed reply handed to the hook as
+    /// routed (`routed: false` in `Session::hand_routed_reply`: a second routing), or by a
+    /// hook not applied there (no receive).
+    #[cfg(feature = "pubsub-ts-stack")]
+    #[test]
+    fn the_router_records_its_routing_and_the_session_its_receive_on_a_routed_reply() {
+        use wz_session_core::reply_sink::ReplyArrival;
+        use wz_session_core::ts_stack::{point, TsStack};
+
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            let b = client(&sim, 3, 0xb2, &hub_at);
+            sim.turns_until("the hub to hold B", || hub.faces_up() == 1);
+            assert_eq!(hub.route_faces(), 1, "the router holds B's face");
+            b.declare_entity_on_wire(
+                ASKED,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::queryable(
+                    Locality::Any,
+                    false,
+                    false,
+                    crate::tests::answering(b.holder(), |query, out| {
+                        let mut stack = query
+                            .ts_stack
+                            .cloned()
+                            .expect("the get leaves with its stack");
+                        assert!(stack.record(point::SEND, vec![0xb2], false));
+                        out.with_ts_stack(&stack);
+                        out.send(AnswerParts::keyed("demo/asked/b", b"b"))
+                            .expect("a reply under the query's key");
+                    }),
+                ),
+            )
+            .expect("the engine has queryables in this build");
+            sim.turns_to_rest();
+            let mut sent = TsStack::new(point::SEND | point::ROUTE | point::RECEIVE);
+            assert!(sent.record(point::SEND, vec![0xa1], false));
+            let opts = QueryOptions::get()
+                .with_timeout_ms(60_000)
+                .with_consolidation(ConsolidationMode::None)
+                .with_ts_stack(Some(sent), None);
+            let routed = [point::SEND, point::ROUTE, point::SEND, point::ROUTE];
+            assert_eq!(
+                stacks_asked(&sim, &hub, &opts),
+                [Some(routed.to_vec())],
+                "CONTROL: the router recorded its routing both ways, and the session nothing"
+            );
+            let arriving = opts.with_reply_arrival(ReplyArrival::new(|stack, routed| {
+                if routed {
+                    let _ = stack.record(point::ROUTE, vec![0xee], false);
+                }
+                let _ = stack.record(point::RECEIVE, vec![0xa1], false);
+            }));
+            let mut received = routed.to_vec();
+            received.push(point::RECEIVE);
+            assert_eq!(
+                stacks_asked(&sim, &hub, &arriving),
+                [Some(received)],
+                "the session records its receive alone"
+            );
+        });
+    }
+
+    /// A get of the routing session that asks its own queryables alone holds no leg on the
+    /// router and asks no face: it ends with nothing though B and C answer its key. Turned red by
+    /// a router leg held whatever the get's destination (`remote` in `Session::ask_legs`).
+    #[test]
+    fn the_routing_sessions_get_for_its_own_queryables_alone_asks_no_face() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            let b = client(&sim, 3, 0xb2, &hub_at);
+            let c = client(&sim, 4, 0xc3, &hub_at);
+            sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+            assert_eq!(hub.route_faces(), 2, "the router holds both faces");
+            answering_as(&b, "b", Locality::Any);
+            answering_as(&c, "c", Locality::Any);
+            sim.turns_to_rest();
+            let (replies, ended) = asking_with(
+                &hub,
+                ASKED,
+                &QueryOptions::get()
+                    .with_timeout_ms(60_000)
+                    .with_consolidation(ConsolidationMode::None)
+                    .with_allowed_destination(Locality::SessionLocal),
+            );
+            sim.turns_until("the get to end", || *ended.lock().unwrap());
+            assert!(
+                replies.lock().unwrap().is_empty(),
+                "no face is asked for the session's own queryables"
+            );
+            // The control: the same get open to every node is answered by both.
+            assert_eq!(asked(&sim, &hub, ASKED), [b"b".to_vec(), b"c".to_vec()]);
+        });
+    }
+
+    /// A get of the routing session addressed to one node is sent by the router to that node's
+    /// face alone: C answers it and B does not; one addressed to a node no face reaches ends with
+    /// nothing and is not widened. The CONTROL is the same get addressed to no node, which both
+    /// answer. Turned red by an addressed get the router routes as any other
+    /// (`FaceRouter::local_get_to` not taken in `Session::route_get`: B answers too), or one
+    /// that holds no leg on the router (`Session::ask_legs`: nobody answers).
+    #[cfg(feature = "get-to-peer")]
+    #[test]
+    fn the_routing_sessions_get_addressed_to_one_node_asks_that_nodes_face_alone() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            let b = client(&sim, 3, 0xb2, &hub_at);
+            let c = client(&sim, 4, 0xc3, &hub_at);
+            sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+            assert_eq!(hub.route_faces(), 2, "the router holds both faces");
+            answering_as(&b, "b", Locality::Any);
+            answering_as(&c, "c", Locality::Any);
+            sim.turns_to_rest();
+            let addressed = |node: u8| {
+                let (replies, ended) = asking_with(
+                    &hub,
+                    ASKED,
+                    &QueryOptions::get()
+                        .with_timeout_ms(60_000)
+                        .with_consolidation(ConsolidationMode::None)
+                        .with_target_peer([node; 4]),
+                );
+                sim.turns_until("the addressed get to end", || *ended.lock().unwrap());
+                let mut replies = replies.lock().unwrap().clone();
+                replies.sort();
+                replies
+            };
+            assert_eq!(
+                asked(&sim, &hub, ASKED),
+                [b"b".to_vec(), b"c".to_vec()],
+                "CONTROL: a get addressed to no node is answered by both"
+            );
+            assert_eq!(addressed(0xc3), [b"c".to_vec()], "C's node alone answers");
+            assert!(
+                addressed(0xc9).is_empty(),
+                "a node no face reaches is asked nothing"
+            );
+        });
+    }
+
+    /// A queryable of `session` on [`ASKED`] that keeps each query it is handed past its call
+    /// and answers nothing in it: the rows of the queries it kept, in the order it kept them.
+    fn keeping(session: &HandedSession) -> Arc<Mutex<Vec<QueryRow>>> {
+        let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
+        let slot = kept.clone();
+        let reach = EngineHold::downgrade(session.holder());
+        session
+            .declare_entity_on_wire(
+                ASKED,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::queryable(
+                    Locality::Any,
+                    false,
+                    false,
+                    QueryableSink::shared(move |_query, row, _queryable| {
+                        let engine = reach.upgrade().expect("the session answering its query");
+                        if let Some(row) = engine.keep_query(row).expect("room to keep the query") {
+                            slot.lock().unwrap().push(row);
+                        }
+                    }),
+                ),
+            )
+            .expect("the engine has queryables in this build");
+        kept
+    }
+
+    /// The options of the gets of these tests that a test reads each reply of as it comes.
+    fn unconsolidated() -> QueryOptions {
+        QueryOptions::get()
+            .with_timeout_ms(60_000)
+            .with_consolidation(ConsolidationMode::None)
+    }
+
+    /// The routing session's get finds its own queryable and another node's, under the session's
+    /// `local-queryable` policy, which has a get reach the session's own queryables with or
+    /// without the router: one reply of each, the session's own answering once; once the session's
+    /// queryable is undeclared the get finds C's alone. C's reply is the control that the router
+    /// asked the face. Turned red by a get whose leg of the session's own queryables is dropped
+    /// once it holds one on the router (`Session::ask_legs`: "own" is missing), or a router
+    /// that routes the session's get back to the queryable it hosts for the session
+    /// (`FaceRouter::local_get` asking the local face: "own" answers twice).
+    #[cfg(feature = "local-queryable")]
+    #[test]
+    fn the_routing_sessions_get_finds_its_own_queryable_and_another_nodes() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let config = hub_config();
+            let policy = crate::tests::delivering_locally(&config);
+            let (hub, hub_at) = handed_hub(
+                &sim,
+                sim.open_ip_keyed(hub_host(), config, policy, crate::OpenKeyIds::none())
+                    .expect("the session opens"),
+            );
+            let c = client(&sim, 4, 0xc3, &hub_at);
+            sim.turns_until("the hub to hold C", || hub.faces_up() == 1);
+            assert_eq!(hub.route_faces(), 1, "the router holds the face");
+            let own = answering_as(&hub, "own", Locality::Any);
+            answering_as(&c, "c", Locality::Any);
+            sim.turns_to_rest();
+            assert_eq!(
+                asked(&sim, &hub, ASKED),
+                [b"c".to_vec(), b"own".to_vec()],
+                "C's reply is the CONTROL; the session's own queryable answers once"
+            );
+            assert_eq!(
+                hub.undeclare_entity(own),
+                wz_capi_port::Retraction::Retracted
+            );
+            sim.turns_to_rest();
+            assert_eq!(
+                asked(&sim, &hub, ASKED),
+                [b"c".to_vec()],
+                "an undeclared queryable is asked no more"
+            );
+        });
+    }
+
+    /// A get of the routing session asked under a token, of C's queryable that keeps the query and
+    /// answers nothing: the token counts the get while it stands, and its cancel ends the get
+    /// while C still keeps the query, returning once the get's callback was let go of; a get
+    /// asked under the token cancelled is refused `Cancelled` and let go of in the call. Turned
+    /// red by a routing session that keeps no fan of a get's token (`token.active()` reads 0,
+    /// and the cancel ends nothing), or one whose cancel lets the fan go before the callback.
+    #[test]
+    fn the_routing_sessions_get_under_a_token_is_ended_by_its_cancel() {
+        use super::super::get::{ask, under, Leg};
+        use wz_capi_port::cancellation::CancellationToken;
+        use wz_capi_port::lodge::Strong;
+        use wz_capi_port::Refusal;
+
+        /// A get of `session` on `key` under `token`, its leg recorded.
+        fn asked_under(
+            session: &IpEngine,
+            key: &str,
+            token: &Strong<CancellationToken>,
+        ) -> (Result<usize, Refusal>, Arc<Mutex<Leg>>) {
+            ask(session, key, &unconsolidated(), under(token))
+        }
+
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            let c = client(&sim, 4, 0xc3, &hub_at);
+            sim.turns_until("the hub to hold C", || hub.faces_up() == 1);
+            assert_eq!(hub.route_faces(), 1, "the router holds the face");
+            let kept = keeping(&c);
+            sim.turns_to_rest();
+            let token = CancellationToken::new().expect("a token place is free");
+            let (issued, leg) = asked_under(&hub, "demo/asked/t", &token);
+            assert!(issued.is_ok(), "{issued:?}");
+            sim.turns_until("C to keep the query", || !kept.lock().unwrap().is_empty());
+            assert!(
+                !leg.lock().unwrap().ended,
+                "CONTROL: the get is open while its query is kept"
+            );
+            assert_eq!(
+                token.active(),
+                1,
+                "the token counts the get while it stands"
+            );
+            token.cancel();
+            assert!(
+                leg.lock().unwrap().ended,
+                "the cancel returns once the get's callback was let go of"
+            );
+            assert!(leg.lock().unwrap().replies.is_empty());
+            assert_eq!(token.active(), 0, "the get's fan was let go of");
+            assert!(!kept.lock().unwrap().is_empty(), "C still keeps the query");
+
+            let (issued, refused) = asked_under(&hub, "demo/asked/u", &token);
+            assert_eq!(issued, Err(Refusal::Cancelled));
+            assert!(
+                refused.lock().unwrap().ended,
+                "a refused get's callback is let go of in the call"
+            );
+            let rows: Vec<QueryRow> = kept.lock().unwrap().drain(..).collect();
+            for row in rows {
+                c.release_query(row);
+            }
+            sim.turns_to_rest();
+        });
+    }
+
+    /// A query C's queryable keeps past its call answers the routing session's get through C, and
+    /// the get ends only once C lets the query go: the router's leg of the get stays open while C
+    /// keeps the query, and a keep released answers nothing more. With `consolidation` none, the
+    /// reply is handed while the query is kept; with `Latest` it is held until the get ends, as
+    /// zenoh's session holds each key's newest reply (`zenoh/src/api/session.rs` @
+    /// `ConsolidationMode::Auto | ConsolidationMode::Latest => {`).
+    fn a_query_a_face_keeps_answers_the_routing_sessions_get(consolidation: ConsolidationMode) {
+        use wz_session_core::query_sink::ReplyError;
+
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            let c = client(&sim, 4, 0xc3, &hub_at);
+            sim.turns_until("the hub to hold C", || hub.faces_up() == 1);
+            assert_eq!(hub.route_faces(), 1, "the router holds the face");
+            let kept = keeping(&c);
+            sim.turns_to_rest();
+            let (replies, ended) = asking_with(
+                &hub,
+                ASKED,
+                &QueryOptions::get()
+                    .with_timeout_ms(60_000)
+                    .with_consolidation(consolidation),
+            );
+            sim.turns_until("C to keep the query", || !kept.lock().unwrap().is_empty());
+            let row = kept.lock().unwrap()[0];
+            let answered = c.answer_query(row, "demo/asked/kept", &mut |out| {
+                out.send(AnswerParts::keyed("demo/asked/kept", b"kept"))
+                    .expect("a reply under the query's key");
+            });
+            assert_eq!(answered, Ok(()), "a kept query is answered");
+            sim.turns_to_rest();
+            if consolidation == ConsolidationMode::Latest {
+                assert!(
+                    replies.lock().unwrap().is_empty(),
+                    "a Latest get hands no reply over before its end"
+                );
+            } else {
+                assert_eq!(
+                    *replies.lock().unwrap(),
+                    [b"kept".to_vec()],
+                    "the reply made under the keep reaches the get"
+                );
+            }
+            assert!(!*ended.lock().unwrap(), "the kept query holds the get open");
+            c.release_query(row);
+            sim.turns_until("the get to end", || *ended.lock().unwrap());
+            assert_eq!(
+                *replies.lock().unwrap(),
+                [b"kept".to_vec()],
+                "the get is handed the kept query's reply once"
+            );
+            let mut answered = false;
+            assert_eq!(
+                c.answer_query(row, "demo/asked/kept", &mut |_out| answered = true),
+                Err(ReplyError::NoQuery),
+                "the row of a keep released names no query"
+            );
+            assert!(!answered, "a keep released is answered");
+        });
+    }
+
+    /// [`a_query_a_face_keeps_answers_the_routing_sessions_get`], unconsolidated. Turned red by a
+    /// reply of a face's kept query the router does not route back to the session's get
+    /// (`Session::hand_routed_reply`), or a get the router ends with the face's call and not
+    /// with its release (`Session::end_routed_leg` on the reply: the get ends while C keeps
+    /// the query).
+    #[test]
+    fn a_query_a_face_keeps_answers_the_routing_sessions_get_and_ends_it() {
+        a_query_a_face_keeps_answers_the_routing_sessions_get(ConsolidationMode::None);
+    }
+
+    /// [`a_query_a_face_keeps_answers_the_routing_sessions_get`] of the default mode (`Latest`):
+    /// the routing session consolidates the replies the router hands its get as a session does
+    /// those of its faces. Turned red by a routing session whose get hands every reply over as it
+    /// comes.
+    #[test]
+    fn the_routing_sessions_latest_get_hands_a_kept_querys_reply_at_its_end() {
+        a_query_a_face_keeps_answers_the_routing_sessions_get(ConsolidationMode::Latest);
+    }
+}
+
+/// The routing session's tokens, liveliness subscribers and liveliness gets, through its router.
+#[cfg(feature = "liveliness")]
+mod routed_tokens {
+    use super::*;
+    use wz_capi_port::LivelinessSink;
+    use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
+
+    /// What a liveliness subscriber was told, each as its kind and key, in order.
+    pub(super) type Told = Arc<Mutex<Vec<String>>>;
+
+    /// `session`'s token on `key`.
+    pub(super) fn token(session: &IpEngine, key: &str) -> EntityRow {
+        session
+            .declare_entity_on_wire(
+                key,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::token(),
+            )
+            .expect("the session declares the token")
+            .id
+    }
+
+    /// What a liveliness subscriber of `session` on `pattern` is told.
+    pub(super) fn living(session: &IpEngine, pattern: &str, history: bool) -> Told {
+        let told = Told::default();
+        let into = told.clone();
+        session
+            .declare_entity_on_wire(
+                pattern,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::liveliness_subscriber(
+                    history,
+                    LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+                        let kind = match sample.kind {
+                            LivelinessSampleKind::Put => "Put",
+                            LivelinessSampleKind::Delete => "Delete",
+                        };
+                        into.lock()
+                            .unwrap()
+                            .push(format!("{kind} {}", sample.keyexpr));
+                    }),
+                ),
+            )
+            .expect("the session declares the liveliness subscriber");
+        told
+    }
+
+    /// What `told` holds now.
+    pub(super) fn told(told: &Told) -> Vec<String> {
+        told.lock().unwrap().clone()
+    }
+
+    /// The routing session's tokens and liveliness subscribers are the router's: a token of B
+    /// reaches the hub's liveliness subscriber and its retraction does, the hub's own token reaches
+    /// C's subscriber, and a subscriber declared after a token is alive is told it only where it
+    /// asked for history. Turned red by a liveliness subscriber the router is not asked for
+    /// (`HostAs::Liveliness` in `Session::host_in_router`: the hub hears nothing), a token the
+    /// router does not hold (`HostAs::Token`: C hears nothing), or the tokens the router told not
+    /// counted per subscriber (`RoutedTokens::up`: the subscriber with no history is told B's).
+    #[test]
+    fn the_routing_sessions_liveliness_is_the_routers() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            let b = client(&sim, 3, 0xb2, &hub_at);
+            let c = client(&sim, 4, 0xc3, &hub_at);
+            sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+            assert_eq!(hub.route_faces(), 2, "the router holds both faces");
+            let at_hub = living(&hub, "demo/live/**", false);
+            sim.turns_to_rest();
+            let of_b = token(&b, "demo/live/b");
+            sim.turns_until("the hub to be told B's token", || !told(&at_hub).is_empty());
+            assert_eq!(told(&at_hub), ["Put demo/live/b"]);
+            assert_eq!(
+                b.undeclare_entity(of_b),
+                wz_capi_port::Retraction::Retracted
+            );
+            sim.turns_until("the hub to be told it went", || told(&at_hub).len() == 2);
+            assert_eq!(told(&at_hub), ["Put demo/live/b", "Delete demo/live/b"]);
+
+            let at_c = living(&c, "demo/live/**", false);
+            sim.turns_to_rest();
+            token(&hub, "demo/live/hub");
+            sim.turns_until("C to be told the hub's token", || {
+                told(&at_c).iter().any(|got| got == "Put demo/live/hub")
+            });
+
+            token(&b, "demo/live/b2");
+            sim.turns_until("the hub to be told B's second token", || {
+                told(&at_hub).iter().any(|got| got == "Put demo/live/b2")
+            });
+            let with_history = living(&hub, "demo/live/**", true);
+            let without = living(&hub, "demo/live/**", false);
+            sim.turns_until("the history to be told", || {
+                told(&with_history)
+                    .iter()
+                    .any(|got| got == "Put demo/live/b2")
+            });
+            sim.turns_to_rest();
+            assert!(
+                !told(&without)
+                    .iter()
+                    .any(|got| got.ends_with("demo/live/b2")),
+                "a subscriber that asked no history is not told a token alive before it"
+            );
+        });
+    }
+
+    /// The routing session's liveliness get is answered by the router with the tokens of the
+    /// other nodes its tables hold, and ends; one no token meets ends with nothing, and a token
+    /// its node retracted is found no more. Turned red by a liveliness get that holds no leg on
+    /// the router (`Session::ask_legs`: nothing answers), or one the router's tables are not
+    /// read for (`Session::route_snapshot`).
+    #[cfg(feature = "liveliness-get")]
+    #[test]
+    fn the_routing_sessions_liveliness_get_is_answered_by_the_router() {
+        use wz_capi_port::ReplyCallback;
+        use wz_session_core::reply_sink::{DeadlineTold, ReplyRef};
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            let b = client(&sim, 3, 0xb2, &hub_at);
+            let c = client(&sim, 4, 0xc3, &hub_at);
+            sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+            assert_eq!(hub.route_faces(), 2, "the router holds both faces");
+            let watch = living(&hub, "demo/live/**", false);
+            let of_b = token(&b, "demo/live/b");
+            token(&c, "demo/live/c");
+            sim.turns_until("the router to hold both tokens", || told(&watch).len() == 2);
+            let alive = |pattern: &str| {
+                struct End(Arc<Mutex<bool>>);
+                impl Drop for End {
+                    fn drop(&mut self) {
+                        *self.0.lock().unwrap() = true;
+                    }
+                }
+                let keys = Arc::new(Mutex::new(Vec::<String>::new()));
+                let ended = Arc::new(Mutex::new(false));
+                let end = End(ended.clone());
+                let into = keys.clone();
+                hub.get(
+                    wz_capi_port::GetAsk {
+                        keyexpr: pattern,
+                        wire: &WireKey::literal(),
+                        of: wz_capi_port::GetOf::Tokens {
+                            timeout_ms: 60_000,
+                            told: DeadlineTold::Reply,
+                        },
+                    },
+                    None,
+                    ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+                        let _held = &end;
+                        into.lock().unwrap().push(reply.keyexpr.to_owned());
+                    }),
+                )
+                .expect("the engine asks a liveliness get");
+                sim.turns_until("the liveliness get to end", || *ended.lock().unwrap());
+                let mut keys = keys.lock().unwrap().clone();
+                keys.sort();
+                keys
+            };
+            assert_eq!(alive("demo/live/**"), ["demo/live/b", "demo/live/c"]);
+            assert!(
+                alive("demo/none/**").is_empty(),
+                "a get no token meets ends with nothing"
+            );
+            assert_eq!(
+                b.undeclare_entity(of_b),
+                wz_capi_port::Retraction::Retracted
+            );
+            sim.turns_until("the router to let go of B's token", || {
+                told(&watch).len() == 3
+            });
+            assert_eq!(
+                alive("demo/live/**"),
+                ["demo/live/c"],
+                "a token its node retracted is found no more"
+            );
+        });
+    }
+}
+
+/// The routing session's entities as the router holds them: their ids, their one undeclaration,
+/// a group's join over the session, and an undeclaration from inside what the router handed.
+mod routed_entities {
+    use super::*;
+
+    use crate::EngineHold;
+    use wz_capi_port::Retraction;
+
+    /// A queryable of `session` on `key` that answers nothing: the row it is declared in, or
+    /// the refusal.
+    #[cfg(all(feature = "queryable", feature = "liveliness"))]
+    fn quiet_queryable(session: &IpEngine, key: &str) -> Result<EntityRow, wz_capi_port::Refusal> {
+        use wz_session_core::query_sink::QueryRef;
+        session
+            .declare_entity_on_wire(
+                key,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::queryable(
+                    Locality::Any,
+                    false,
+                    false,
+                    wz_capi_port::QueryableSink::shared(
+                        |_: &QueryRef<'_>,
+                         _: wz_capi_port::QueryRow,
+                         _queryable: wz_capi_port::QblId| {},
+                    ),
+                ),
+            )
+            .map(|declared| declared.id)
+    }
+
+    /// The routing session's queryables and tokens take the entity ids its subscribers take: a
+    /// subscriber takes the last one and the router hosts it, then a queryable and a token are
+    /// refused and the router hosts neither (C's liveliness subscriber is told no token), and the
+    /// undeclaration of what holds the last id takes it out of the router. Turned red by a
+    /// declaration hosted in the router before its row is made (`Session::host_in_router`
+    /// ahead of the tables: the refused queryable is hosted), or an undeclaration the router keeps
+    /// hosting.
+    #[cfg(all(feature = "queryable", feature = "liveliness"))]
+    #[test]
+    fn a_routing_session_with_no_entity_id_left_hosts_nothing_in_its_router() {
+        use super::routed_tokens::{living, told};
+        use wz_capi_port::Refusal;
+
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            let c = client(&sim, 4, 0xc3, &hub_at);
+            sim.turns_until("the hub to hold C", || hub.faces_up() == 1);
+            assert_eq!(hub.route_faces(), 1, "the router holds the face");
+            let at_c = living(&c, "demo/spent/**", false);
+            sim.turns_to_rest();
+            hub.entity_ids_from(Some(u32::MAX));
+            let (_, last) = hearing_from(&hub, "demo/spent/s", Locality::Any);
+            assert_eq!(
+                hub.entity_id_of(last),
+                Some(u32::MAX),
+                "the last entity id is handed out"
+            );
+            assert_eq!(
+                hub.router_hosted_subscribers(),
+                Some(1),
+                "CONTROL: the router hosts the subscriber that took it"
+            );
+            assert_eq!(
+                quiet_queryable(&hub, "demo/spent/q"),
+                Err(Refusal::NoEntityId),
+                "a queryable past the last id is refused"
+            );
+            assert_eq!(
+                hub.router_hosted_queryables(),
+                Some(0),
+                "a refused queryable is not hosted"
+            );
+            assert_eq!(
+                hub.declare_entity_on_wire(
+                    "demo/spent/t",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::token(),
+                )
+                .map(|declared| declared.id),
+                Err(Refusal::NoEntityId),
+                "a token past the last id is refused"
+            );
+            sim.turns_to_rest();
+            assert!(
+                told(&at_c).is_empty(),
+                "a refused token reaches no face's peer"
+            );
+            assert_eq!(hub.undeclare_entity(last), Retraction::Retracted);
+            assert_eq!(
+                hub.router_hosted_subscribers(),
+                Some(0),
+                "the last id's undeclaration takes its subscriber out of the router"
+            );
+        });
+    }
+
+    /// The routing session's one undeclaration takes the entity of whichever kind its row names
+    /// out of the router: a token's row takes the token (C is told it went) and leaves the
+    /// subscriber and the queryable hosted, a queryable's the queryable, a row retracted already
+    /// takes nothing, and the subscriber's the subscriber. Turned red by an undeclaration that
+    /// takes a hosted entity of another kind (`Session::unhost_in_router` reading the row's
+    /// kind wrong), or one that leaves the router holding the token (C is never told it went).
+    #[cfg(all(feature = "queryable", feature = "liveliness"))]
+    #[test]
+    fn the_routing_sessions_one_undeclaration_takes_each_kind_from_the_router() {
+        use super::routed_tokens::{living, token, told};
+
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            let c = client(&sim, 4, 0xc3, &hub_at);
+            sim.turns_until("the hub to hold C", || hub.faces_up() == 1);
+            assert_eq!(hub.route_faces(), 1, "the router holds the face");
+            let at_c = living(&c, "demo/one/**", false);
+            sim.turns_to_rest();
+            let (_, subscriber) = hearing_from(&hub, "demo/one/s", Locality::Any);
+            let queryable = quiet_queryable(&hub, "demo/one/q").expect("a row is free");
+            let of_hub = token(&hub, "demo/one/t");
+            let hosted = || {
+                (
+                    hub.router_hosted_subscribers(),
+                    hub.router_hosted_queryables(),
+                )
+            };
+            assert_eq!(
+                hosted(),
+                (Some(1), Some(1)),
+                "CONTROL: the router hosts one of each kind"
+            );
+            sim.turns_until("C to be told the hub's token", || !told(&at_c).is_empty());
+
+            assert_eq!(hub.undeclare_entity(of_hub), Retraction::Retracted);
+            sim.turns_until("C to be told the token went", || told(&at_c).len() == 2);
+            assert_eq!(told(&at_c), ["Put demo/one/t", "Delete demo/one/t"]);
+            assert_eq!(
+                hosted(),
+                (Some(1), Some(1)),
+                "the token's row takes the token alone"
+            );
+            assert_eq!(hub.undeclare_entity(queryable), Retraction::Retracted);
+            assert_eq!(
+                hosted(),
+                (Some(1), Some(0)),
+                "the queryable's row takes the queryable alone"
+            );
+            assert_eq!(hub.undeclare_entity(of_hub), Retraction::Unknown);
+            assert_eq!(hub.undeclare_entity(queryable), Retraction::Unknown);
+            sim.turns_to_rest();
+            assert_eq!(
+                hosted(),
+                (Some(1), Some(0)),
+                "a row retracted already takes nothing"
+            );
+            assert_eq!(told(&at_c).len(), 2, "nor tells C anything again");
+            assert_eq!(hub.undeclare_entity(subscriber), Retraction::Retracted);
+            assert_eq!(
+                hosted(),
+                (Some(0), Some(0)),
+                "the subscriber's row takes the subscriber"
+            );
+        });
+    }
+
+    /// A group joined over the routing session, whose event subscriber takes the last entity id,
+    /// is refused when its queryable finds none left, and the subscriber it had declared is
+    /// retracted with the refusal: the router hosts nothing of the group. Turned red by a join
+    /// that keeps its subscriber past the refusal (`HostedGroup::join`), or a routing session
+    /// whose undeclaration leaves the subscriber hosted (`Session::unhost_in_router` in
+    /// `Session::undeclare_row`).
+    #[cfg(feature = "queryable")]
+    #[test]
+    fn a_group_whose_queryable_is_refused_on_the_routing_session_retracts_its_event_subscriber() {
+        use wz_ext_pubsub::group::{HostedGroup, HostedGroupError};
+        use wz_session_core::group_membership::Member;
+        use wz_session_core::qos::Priority;
+
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            let _c = client(&sim, 4, 0xc3, &hub_at);
+            sim.turns_until("the hub to hold C", || hub.faces_up() == 1);
+            assert_eq!(hub.route_faces(), 1, "the router holds the face");
+            hub.entity_ids_from(Some(u32::MAX));
+            let joined = HostedGroup::join(
+                hub.holder().clone(),
+                "demo/group".to_owned(),
+                Member::new("one"),
+                Priority::DEFAULT,
+            );
+            assert!(
+                matches!(
+                    joined,
+                    Err(HostedGroupError::Refused(
+                        "the member's queryable was refused"
+                    ))
+                ),
+                "the join is refused at its queryable"
+            );
+            assert_eq!(
+                hub.next_entity_id(),
+                None,
+                "the event subscriber took the last id"
+            );
+            assert_eq!(
+                hub.router_hosted_subscribers(),
+                Some(0),
+                "the event subscriber is retracted from the router with the refusal"
+            );
+            assert_eq!(hub.router_hosted_queryables(), Some(0));
+        });
+    }
+
+    /// An undeclaration made inside a delivery the router handed the routing session returns at
+    /// once, though it ends the row whose call is running: the hub's subscriber undeclares
+    /// itself from inside its call for B's put, the callback still held, and is let go of only
+    /// once that call returned; the router hosts it no more, and B's next put, which C hears, is
+    /// handed it no more. C hearing both puts is the control that the router routed them.
+    /// Turned red by a hand-out of what the router handed made outside the session's delivery
+    /// (`Session::hand_routed`: the undeclaration waits for its own call), one made under the
+    /// router's tables (the router's let-go of the subscriber waits on them), or a callback let
+    /// go of while its call still runs.
+    #[test]
+    fn an_undeclare_inside_a_routed_delivery_returns_at_once() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        /// Notes, as it drops, whether the call it was held for had returned.
+        struct Probe {
+            returned: Arc<AtomicBool>,
+            seen: Arc<Mutex<Option<bool>>>,
+        }
+
+        impl Drop for Probe {
+            fn drop(&mut self) {
+                *self.seen.lock().unwrap() = Some(self.returned.load(Ordering::SeqCst));
+            }
+        }
+
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            let b = client(&sim, 3, 0xb2, &hub_at);
+            let c = client(&sim, 4, 0xc3, &hub_at);
+            sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+            assert_eq!(hub.route_faces(), 2, "the router holds both faces");
+            let returned = Arc::new(AtomicBool::new(false));
+            let seen: Arc<Mutex<Option<bool>>> = Arc::default();
+            let calls = Arc::new(AtomicUsize::new(0));
+            let own_row: Arc<Mutex<Option<EntityRow>>> = Arc::default();
+            // What the undeclaration inside the call answered, and whether the callback was still
+            // held when it returned.
+            let inner: Arc<Mutex<Option<(Retraction, bool)>>> = Arc::default();
+            let sink = {
+                let probe = Probe {
+                    returned: returned.clone(),
+                    seen: seen.clone(),
+                };
+                let (seen, calls, own_row, inner) =
+                    (seen.clone(), calls.clone(), own_row.clone(), inner.clone());
+                let reach = EngineHold::downgrade(hub.holder());
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    let _held = &probe;
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    let row = own_row.lock().unwrap().take();
+                    if let Some(row) = row {
+                        let engine = reach.upgrade().expect("the session whose delivery this is");
+                        let answer = engine.undeclare_entity(row);
+                        let held = seen.lock().unwrap().is_none();
+                        *inner.lock().unwrap() = Some((answer, held));
+                    }
+                    returned.store(true, Ordering::SeqCst);
+                })
+            };
+            let row = hub
+                .declare_entity_on_wire(
+                    KEY,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::subscriber(Locality::Remote, sink),
+                )
+                .expect("the session declares the subscriber")
+                .id;
+            *own_row.lock().unwrap() = Some(row);
+            let at_c = hearing(&c, KEY);
+            assert_eq!(
+                hub.router_hosted_subscribers(),
+                Some(1),
+                "CONTROL: the router hosts the subscriber"
+            );
+            sim.turns_to_rest();
+            put(&b, KEY, b"first");
+            sim.turns_until("the subscriber's call to undeclare it", || {
+                inner.lock().unwrap().is_some()
+            });
+            let (answer, held) = inner.lock().unwrap().take().expect("the call undeclared");
+            assert_eq!(
+                answer,
+                Retraction::Retracted,
+                "the undeclaration inside the routed delivery ended the row"
+            );
+            assert!(held, "it returned while the running call held its callback");
+            sim.turns_until("the callback to be let go of", || {
+                seen.lock().unwrap().is_some()
+            });
+            assert_eq!(
+                *seen.lock().unwrap(),
+                Some(true),
+                "let go of only after its running call returned"
+            );
+            assert_eq!(
+                hub.router_hosted_subscribers(),
+                Some(0),
+                "the router hosts the undeclared subscriber no more"
+            );
+            put(&b, KEY, b"second");
+            sim.turns_until("C to hear both puts", || heard(&at_c).len() == 2);
+            sim.turns_to_rest();
+            assert_eq!(
+                calls.load(Ordering::SeqCst),
+                1,
+                "an undeclared subscriber is handed nothing more"
+            );
+        });
+    }
+}
+
+/// The faces of the routing session, as a connectivity plane reads them.
+#[cfg(feature = "connectivity")]
+mod routed_faces {
+    use super::*;
+
+    use wz_capi_port::PeerLists;
+    use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
+
+    /// What a watch was told of each face, in order: the kind, the peer's zid and its role in
+    /// wire form.
+    type Told = Arc<Mutex<Vec<(FaceEventKind, [u8; 16], u8)>>>;
+
+    /// The zid of the node `id` as a face names it: its four bytes, padded with zeros.
+    fn face_zid(id: u8) -> [u8; 16] {
+        let mut zid = [0; 16];
+        zid[..4].fill(id);
+        zid
+    }
+
+    /// The routing session's face watch is told of C's face as it comes up and as it goes, with
+    /// C's zid and its role (a client, 2 in wire form), and the snapshots and the identities list
+    /// it while it is up; a watch that was removed is told of no later face, and says it was gone
+    /// the second time it is removed. Turned red by a face the router holds that the session's
+    /// plane no longer tells (`Session::hold_in_router` taking the face's look), or a watch
+    /// told after its removal.
+    #[test]
+    fn a_face_watch_of_the_routing_session_is_told_of_a_face_coming_and_going() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            assert!(
+                hub.face_snapshots().is_empty(),
+                "CONTROL: a hub no client dialled stands on no face"
+            );
+            let told = Told::default();
+            let into = told.clone();
+            let watch = hub
+                .watch_faces(FaceEventSink::of_arc(Arc::new(
+                    move |kind: FaceEventKind, face: &FaceSnapshot| {
+                        into.lock().unwrap().push((kind, face.zid, face.whatami));
+                    },
+                )))
+                .expect("an open session watches its faces");
+            let c = client(&sim, 4, 0xc3, &hub_at);
+            sim.turns_until("the hub to hold C", || hub.faces_up() == 1);
+            assert_eq!(hub.route_faces(), 1, "the router holds the face");
+            sim.turns_until("the watch to be told C came", || {
+                !told.lock().unwrap().is_empty()
+            });
+            assert_eq!(
+                *told.lock().unwrap(),
+                [(FaceEventKind::Up, face_zid(0xc3), 2)],
+                "C's face, a client's"
+            );
+            assert!(hub
+                .face_snapshots()
+                .iter()
+                .any(|face| face.zid == face_zid(0xc3)));
+            assert_eq!(
+                hub.peer_identities(),
+                vec![(vec![0xc3; 4], 2)],
+                "the identities of the faces are C's"
+            );
+            assert!(!hub.has_router_peer(), "a client is no router");
+
+            drop(c);
+            sim.turns_until("the watch to be told C went", || {
+                told.lock().unwrap().len() == 2
+            });
+            assert_eq!(
+                told.lock().unwrap()[1],
+                (FaceEventKind::Down, face_zid(0xc3), 2)
+            );
+            sim.turns_until("the hub to let go of C's face", || {
+                hub.face_snapshots().is_empty()
+            });
+
+            assert!(hub.unwatch_faces(watch));
+            assert!(!hub.unwatch_faces(watch), "a watch that is gone says so");
+            let _d = client(&sim, 5, 0xd4, &hub_at);
+            sim.turns_until("the hub to hold D", || hub.faces_up() == 1);
+            sim.turns_to_rest();
+            assert_eq!(
+                told.lock().unwrap().len(),
+                2,
+                "a watch that was removed is told nothing"
+            );
+        });
+    }
+
+    /// A routing session that dials a routing session: each holds the other as a face of its role
+    /// (a peer, 1 in wire form) and routes it, which is the link two nodes of a mesh make, and the
+    /// hub lets go of the face of the session that closed. Turned red by a router that takes no
+    /// face of a peer that dialled it (`Session::route_face`: the hub routes none), or a
+    /// face whose role is read off the session's own (each reads the other as a client).
+    #[test]
+    fn a_routing_session_that_dials_a_routing_session_holds_it_as_a_face() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            let dialler = sim.open_handed(
+                host(3),
+                CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(0xb2),
+                    endpoints: vec![hub_at.clone()],
+                    ..client_config()
+                },
+            );
+            sim.turns_until("the two to hold each other", || {
+                hub.faces_up() == 1 && dialler.faces_up() == 1
+            });
+            assert_eq!(hub.route_faces(), 1, "the hub routes the dialling session");
+            assert_eq!(
+                dialler.route_faces(),
+                1,
+                "the dialling session routes the hub"
+            );
+            assert_eq!(
+                hub.peer_identities(),
+                vec![(vec![0xb2; 4], 1)],
+                "the hub holds the dialling session as a peer"
+            );
+            assert_eq!(
+                dialler.peer_identities(),
+                vec![(vec![0xa1; 4], 1)],
+                "the dialling session holds the hub as a peer"
+            );
+            assert!(
+                !hub.has_router_peer() && !dialler.has_router_peer(),
+                "a peer that routes is no router in its wire form"
+            );
+            drop(dialler);
+            sim.turns_until(
+                "the hub to let go of the face of the session that closed",
+                || hub.face_snapshots().is_empty(),
+            );
+        });
+    }
+}
+
+/// The routing session's own buffer of shared memory, put or asked with, as the router sends it to
+/// the faces: the descriptor to a face whose peer negotiated shared memory, which reads the buffer
+/// through it, and the bytes to any other.
+/// A routing node under a namespace (`CoopConfig::namespace`): its router's face for the session
+/// carries the namespace (`FaceRouter::with_local_namespace`), so what the session sends goes to
+/// the faces under it and what the faces send reaches the session with it taken off, while what
+/// the router forwards between two faces keeps the keys they named. The hub is a router node
+/// that B (`0xb2`) and C (`0xc3`) dial, neither under a namespace.
+#[cfg(feature = "routing-namespace")]
+mod routed_namespace {
+    use super::*;
+
+    use wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr;
+
+    /// The hub's namespace.
+    const NS: &str = "ns";
+
+    /// [`KEY`] under [`NS`]: the key a face names what the hub's session names [`KEY`].
+    const UNDER: &str = "ns/demo/routed";
+
+    /// What a subscriber was handed: each sample's key and payload, in the order handed.
+    type Keyed = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
+
+    /// What `session` hears on `key`, each sample's key and payload.
+    fn keyed(session: &IpEngine, key: &str) -> Keyed {
+        let heard = Keyed::default();
+        let into = heard.clone();
+        session
+            .declare_entity_on_wire(
+                key,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        into.lock()
+                            .unwrap()
+                            .push((sample.keyexpr.to_owned(), sample.payload.to_vec()));
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        heard
+    }
+
+    /// What `keyed` holds now, sorted.
+    fn sorted(keyed: &Keyed) -> Vec<(String, Vec<u8>)> {
+        let mut heard = keyed.lock().unwrap().clone();
+        heard.sort();
+        heard
+    }
+
+    /// `key` and `payload` as a subscriber holds them.
+    fn sample(key: &str, payload: &[u8]) -> (String, Vec<u8>) {
+        (key.to_owned(), payload.to_vec())
+    }
+
+    /// A router node of the world on [`hub_host`] under `namespace`, and B and C dialling it,
+    /// once it holds both faces.
+    fn hub_under(sim: &Sim, namespace: Option<&str>) -> [HandedSession; 3] {
+        let config = CoopConfig {
+            namespace: namespace.map(|ns| OwnedNonWildKeyExpr::new(ns).expect("a namespace")),
+            ..node_config()
+        };
+        let (hub, hub_at) = handed_hub(sim, sim.open_ip_on(hub_host(), config));
+        let b = client(sim, 3, 0xb2, &hub_at);
+        let c = client(sim, 4, 0xc3, &hub_at);
+        sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+        [hub, b, c]
+    }
+
+    /// What B's subscribers on [`UNDER`] and on [`KEY`] and the hub's on [`KEY`] were handed, each
+    /// sorted.
+    #[derive(Debug, PartialEq, Eq)]
+    struct Heard3 {
+        b_under: Vec<(String, Vec<u8>)>,
+        b_bare: Vec<(String, Vec<u8>)>,
+        hub: Vec<(String, Vec<u8>)>,
+    }
+
+    /// The hub under `namespace` in the world of `seed` puts `hub` on [`KEY`], and C puts `c` on
+    /// [`KEY`] and `c-under` on [`UNDER`], each to the other nodes: what B's subscribers and the
+    /// hub's were handed once three samples reached B and one the hub, and the world rests.
+    fn routed_under(seed: u64, namespace: Option<&str>) -> Heard3 {
+        let sim = Sim::new(seed);
+        let [hub, b, c] = hub_under(&sim, namespace);
+        let b_under = keyed(&b, UNDER);
+        let b_bare = keyed(&b, KEY);
+        let at_hub = keyed(&hub, KEY);
+        // The router holds what each declared before anything is put.
+        sim.turns_to_rest();
+        put(&hub, KEY, b"hub");
+        put(&c, KEY, b"c");
+        put(&c, UNDER, b"c-under");
+        sim.turns_until("B to be handed three samples and the hub one", || {
+            b_under.lock().unwrap().len() + b_bare.lock().unwrap().len() == 3
+                && at_hub.lock().unwrap().len() == 1
+        });
+        sim.turns_to_rest();
+        Heard3 {
+            b_under: sorted(&b_under),
+            b_bare: sorted(&b_bare),
+            hub: sorted(&at_hub),
+        }
+    }
+
+    /// A router node under a namespace sends its session's put to the faces under the namespace,
+    /// hands its session's subscriber a face's put under the namespace with it taken off and
+    /// none from outside it, and forwards C's puts to B on the keys C named, inside the namespace
+    /// or out. The CONTROL, run first, is the same hub under none: B hears the hub's put on the
+    /// bare key, and the hub C's. Turned red by a node's links decorated as a peer's are
+    /// (`CoopConfig::link_namespace`: C's put on [`KEY`] does not reach B on it), or a router
+    /// made without the namespace (`Session::router_of`: B hears the hub's put on the bare
+    /// key).
+    #[test]
+    fn a_routing_nodes_namespace_is_its_sessions_face_alone() {
+        assert_eq!(
+            routed_under(crate::tests::sim::SEEDS[0], None),
+            Heard3 {
+                b_under: vec![sample(UNDER, b"c-under")],
+                b_bare: vec![sample(KEY, b"c"), sample(KEY, b"hub")],
+                hub: vec![sample(KEY, b"c")],
+            },
+            "CONTROL: a hub under no namespace"
+        );
+        each_seed(|seed| {
+            assert_eq!(
+                routed_under(seed, Some(NS)),
+                Heard3 {
+                    b_under: vec![sample(UNDER, b"c-under"), sample(UNDER, b"hub")],
+                    b_bare: vec![sample(KEY, b"c")],
+                    hub: vec![sample(KEY, b"c-under")],
+                }
+            );
+        });
+    }
+
+    /// A router node under a namespace asks the faces for its session's get under the namespace,
+    /// and hands the get the replies with it taken off; a face's get under the namespace reaches
+    /// the session's queryable with it taken off, and the reply goes back under it. C's
+    /// queryable, outside the namespace, is not asked by the hub's get. The CONTROL, run first,
+    /// is the same hub under none, whose get C's queryable answers and B's does not. Turned red
+    /// by a node's links decorated as a peer's are (`CoopConfig::link_namespace`), or a router
+    /// made without the namespace (`Session::router_of`: the hub's get asks C).
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    #[test]
+    fn a_routing_nodes_namespace_puts_its_sessions_queries_and_replies_under_it() {
+        use wz_capi_port::ReplyCallback;
+        use wz_session_core::query_mode::ConsolidationMode;
+        use wz_session_core::query_options::QueryOptions;
+        use wz_session_core::query_sink::AnswerParts;
+        use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
+
+        /// A queryable of `session` on `asked` answering each query with `name` under `key`.
+        fn answering(session: &HandedSession, asked: &str, key: &'static str, name: &'static str) {
+            session
+                .declare_entity_on_wire(
+                    asked,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::queryable(
+                        Locality::Any,
+                        false,
+                        false,
+                        crate::tests::answering(session.holder(), move |_query, out| {
+                            out.send(AnswerParts::keyed(key, name.as_bytes()))
+                                .expect("a reply under the query's key");
+                        }),
+                    ),
+                )
+                .expect("the session declares the queryable");
+        }
+
+        /// The key and payload of each reply a get of `session` on `key` of the other nodes was
+        /// handed once it ended, sorted.
+        fn asked(sim: &Sim, session: &IpEngine, key: &str) -> Vec<(String, Vec<u8>)> {
+            struct End(Arc<Mutex<bool>>);
+            impl Drop for End {
+                fn drop(&mut self) {
+                    *self.0.lock().unwrap() = true;
+                }
+            }
+            let replies = Keyed::default();
+            let ended = Arc::new(Mutex::new(false));
+            let end = End(ended.clone());
+            let into = replies.clone();
+            session
+                .get(
+                    wz_capi_port::GetAsk {
+                        keyexpr: key,
+                        wire: &WireKey::literal(),
+                        of: wz_capi_port::GetOf::Query(
+                            &QueryOptions::get()
+                                .with_allowed_destination(Locality::Remote)
+                                .with_timeout_ms(60_000)
+                                .with_consolidation(ConsolidationMode::None),
+                        ),
+                    },
+                    None,
+                    ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+                        let _held = &end;
+                        if reply.kind == ReplyKind::Put {
+                            into.lock()
+                                .unwrap()
+                                .push((reply.keyexpr.to_owned(), reply.payload.to_vec()));
+                        }
+                    }),
+                )
+                .expect("the session asks a get");
+            sim.turns_until("the get to end", || *ended.lock().unwrap());
+            sorted(&replies)
+        }
+
+        /// What the hub under `namespace` in the world of `seed` and B were handed of their gets
+        /// on `demo/asked/**` and `ns/demo/asked/**`, B's queryable answering under the
+        /// namespace, C's outside it and the hub's under the key its session names.
+        fn asked_under(seed: u64, namespace: Option<&str>) -> [Vec<(String, Vec<u8>)>; 2] {
+            let sim = Sim::new(seed);
+            let [hub, b, c] = hub_under(&sim, namespace);
+            answering(&b, "ns/demo/asked/**", "ns/demo/asked/b", "b");
+            answering(&c, "demo/asked/**", "demo/asked/c", "c");
+            answering(&hub, "demo/asked/**", "demo/asked/hub", "hub");
+            // The router holds each queryable before anyone asks.
+            sim.turns_to_rest();
+            [
+                asked(&sim, &hub, "demo/asked/**"),
+                asked(&sim, &b, "ns/demo/asked/**"),
+            ]
+        }
+
+        assert_eq!(
+            asked_under(crate::tests::sim::SEEDS[0], None),
+            [vec![sample("demo/asked/c", b"c")], Vec::new()],
+            "CONTROL: a hub under no namespace"
+        );
+        each_seed(|seed| {
+            assert_eq!(
+                asked_under(seed, Some(NS)),
+                [
+                    vec![sample("demo/asked/b", b"b")],
+                    vec![sample("ns/demo/asked/hub", b"hub")],
+                ]
+            );
+        });
+    }
+}
+
+#[cfg(feature = "transport-shm")]
+mod routed_shared_memory {
+    use super::*;
+
+    use wz_session_core::link::RxBytes;
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    use wz_session_core::query_options::QueryOptions;
+    use wz_shm_host::shm_buffer::IssuedBuffer;
+
+    use crate::tests::sim::SEEDS;
+    use crate::SessionShm;
+
+    /// The bytes the routing session writes into the buffer it puts or asks with.
+    const IN_BUFFER: &[u8] = b"in shared memory";
+
+    /// The key the buffer is sent on.
+    const SENT: &str = "shm/rig";
+
+    /// The key each client keeps what it is handed on.
+    const KEPT: &str = "shm/**";
+
+    /// The node B is, which a get addressed to one node names.
+    const B: u8 = 0xb2;
+
+    /// `config` offering shared memory, read through the process's reader.
+    fn offering(config: CoopConfig) -> CoopConfig {
+        CoopConfig {
+            shared_memory: Some(SessionShm::of_process()),
+            ..config
+        }
+    }
+
+    /// What a client keeps of each payload or value it is handed: its bytes and a share of the
+    /// storage they lie in.
+    type Kept = Arc<Mutex<Vec<(Vec<u8>, Option<RxBytes>)>>>;
+
+    /// What B and C were handed of the buffer the routing session sent, B's first, and whether its
+    /// owner held the buffer alone while they kept what they were handed: no descriptor of it sent
+    /// and no receiver holding it.
+    #[derive(Debug, PartialEq, Eq)]
+    struct Routed {
+        heard: [Vec<Vec<u8>>; 2],
+        alone: bool,
+    }
+
+    impl Routed {
+        /// B handed [`IN_BUFFER`] once, C as well when `to_c`, the owner holding the buffer
+        /// `alone` or not.
+        fn handed(to_c: bool, alone: bool) -> Self {
+            let once = vec![IN_BUFFER.to_vec()];
+            Self {
+                heard: [once.clone(), if to_c { once } else { Vec::new() }],
+                alone,
+            }
+        }
+    }
+
+    /// How the routing session sends the buffer.
+    #[derive(Clone, Copy)]
+    enum Sends {
+        /// A put.
+        Put,
+        /// [`Sends::Put`] addressed to B alone.
+        #[cfg(feature = "publish-target")]
+        PutToB,
+        /// A get whose value is the buffer, which a queryable of each client is handed.
+        #[cfg(all(feature = "query", feature = "queryable"))]
+        Get,
+        /// [`Sends::Get`] addressed to B alone.
+        #[cfg(all(feature = "query", feature = "queryable", feature = "get-to-peer"))]
+        GetToB,
+    }
+
+    impl Sends {
+        /// Have `client` keep what it is handed of this send on [`KEPT`] into `kept`.
+        fn receive(self, client: &HandedSession, kept: &Kept) {
+            let into = kept.clone();
+            let order = match self {
+                Self::Put => Self::keeping_samples(into),
+                #[cfg(feature = "publish-target")]
+                Self::PutToB => Self::keeping_samples(into),
+                #[cfg(all(feature = "query", feature = "queryable"))]
+                Self::Get => Self::keeping_queries(into),
+                #[cfg(all(feature = "query", feature = "queryable", feature = "get-to-peer"))]
+                Self::GetToB => Self::keeping_queries(into),
+            };
+            client
+                .declare_entity_on_wire(KEPT, WireKey::literal(), None, order)
+                .expect("the client declares");
+        }
+
+        /// A subscriber that keeps the payload of each sample it is handed into `into`.
+        fn keeping_samples(into: Kept) -> wz_capi_port::EntityOrder {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    into.lock()
+                        .unwrap()
+                        .push((sample.payload.to_vec(), sample.payload_shared_owned()));
+                }),
+            )
+        }
+
+        /// A queryable that keeps the value of each query it is handed into `into`.
+        #[cfg(all(feature = "query", feature = "queryable"))]
+        fn keeping_queries(into: Kept) -> wz_capi_port::EntityOrder {
+            wz_capi_port::EntityOrder::queryable(
+                Locality::Any,
+                false,
+                false,
+                wz_capi_port::QueryableSink::shared(
+                    move |query: &wz_session_core::query_sink::QueryRef<'_>,
+                          _,
+                          _queryable: wz_capi_port::QblId| {
+                        into.lock().unwrap().push((
+                            query.payload.unwrap_or_default().to_vec(),
+                            query.payload_shared.cloned(),
+                        ));
+                    },
+                ),
+            )
+        }
+
+        /// Send `buffer` from `from` on [`SENT`], to the other nodes alone.
+        fn send(self, from: &HandedSession, buffer: wz_session_core::extshm::ShmSendHandle) {
+            match self {
+                Self::Put => {
+                    let remote = PublishOptions::put().with_locality(Locality::Remote);
+                    from.publish_shm_on_wire_all(SENT, &WireKey::literal(), buffer, &remote)
+                        .expect("the node puts the buffer");
+                }
+                #[cfg(feature = "publish-target")]
+                Self::PutToB => {
+                    let to_b = PublishOptions::put()
+                        .with_locality(Locality::Remote)
+                        .with_target_peer(wz_session_core::session_zid::SessionZid::from([B; 4]));
+                    from.publish_shm_on_wire_all(SENT, &WireKey::literal(), buffer, &to_b)
+                        .expect("the node puts the buffer to B");
+                }
+                #[cfg(all(feature = "query", feature = "queryable"))]
+                Self::Get => Self::ask(from, QueryOptions::get(), buffer),
+                #[cfg(all(feature = "query", feature = "queryable", feature = "get-to-peer"))]
+                Self::GetToB => {
+                    Self::ask(from, QueryOptions::get().with_target_peer([B; 4]), buffer)
+                }
+            }
+        }
+
+        /// Ask from `from` on [`SENT`] with `opts`, of the other nodes alone, with `buffer` for
+        /// the value; its replies are not read.
+        #[cfg(all(feature = "query", feature = "queryable"))]
+        fn ask(
+            from: &HandedSession,
+            opts: QueryOptions,
+            buffer: wz_session_core::extshm::ShmSendHandle,
+        ) {
+            let opts = opts
+                .with_allowed_destination(Locality::Remote)
+                .with_timeout_ms(60_000);
+            from.get_shm_on_wire(
+                SENT,
+                &WireKey::literal(),
+                &opts,
+                buffer,
+                None,
+                wz_capi_port::ReplyCallback::shared(
+                    |_: &wz_session_core::reply_sink::ReplyRef<'_>| {},
+                ),
+            )
+            .expect("the node asks with the buffer");
+        }
+    }
+
+    /// The hub, offering shared memory, and B, which offers it when `b_offers`, and C, which does
+    /// not, each dialling it in the world `sim`, once the router holds both faces.
+    fn hub_with_b_and_c(sim: &Sim, b_offers: bool) -> [HandedSession; 3] {
+        let (hub, hub_at) = handed_hub(sim, sim.open_ip_on(hub_host(), offering(hub_config())));
+        let at_b = CoopConfig {
+            zid: config_zid(B),
+            endpoints: vec![hub_at.clone()],
+            ..client_config()
+        };
+        let b = sim.open_handed(host(3), if b_offers { offering(at_b) } else { at_b });
+        let c = client(sim, 4, 0xc3, &hub_at);
+        sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+        assert_eq!(hub.route_faces(), 2, "the router holds both faces");
+        [hub, b, c]
+    }
+
+    /// A buffer of the host's holding [`IN_BUFFER`].
+    fn in_buffer() -> Arc<IssuedBuffer> {
+        let mut issued = IssuedBuffer::alloc(IN_BUFFER.len()).expect("the host gives a buffer");
+        issued.write(IN_BUFFER);
+        Arc::new(issued)
+    }
+
+    /// What B and C kept into `kept` once the world of `sim` rests, and whether the owner of
+    /// `issued` held it alone meanwhile; `kept` is emptied after, which lets go of what they
+    /// kept.
+    fn read_routed(sim: &Sim, kept: &[Kept; 2], issued: &IssuedBuffer) -> Routed {
+        sim.turns_to_rest();
+        let heard = |kept: &Kept| -> Vec<Vec<u8>> {
+            kept.lock()
+                .unwrap()
+                .iter()
+                .map(|(bytes, _)| bytes.clone())
+                .collect()
+        };
+        let routed = Routed {
+            heard: [heard(&kept[0]), heard(&kept[1])],
+            alone: issued.is_unique(),
+        };
+        for kept in kept {
+            kept.lock().unwrap().clear();
+        }
+        routed
+    }
+
+    /// The hub, offering shared memory, holding B, which offers it when `b_offers`, and C, which
+    /// does not, in the world of `seed`; the hub then sends a buffer holding [`IN_BUFFER`] once as
+    /// `sends` says, until B was handed it and the world rests.
+    fn route_buffer(seed: u64, b_offers: bool, sends: Sends) -> Routed {
+        let sim = Sim::new(seed);
+        let [hub, b, c] = hub_with_b_and_c(&sim, b_offers);
+        let kept: [Kept; 2] = Default::default();
+        sends.receive(&b, &kept[0]);
+        sends.receive(&c, &kept[1]);
+        let issued = in_buffer();
+        // The router holds what each client declared before the buffer is sent.
+        sim.turns_to_rest();
+        sends.send(&hub, issued.send_handle());
+        sim.turns_until("B to be handed the buffer", || {
+            !kept[0].lock().unwrap().is_empty()
+        });
+        read_routed(&sim, &kept, &issued)
+    }
+
+    /// A queryable of `session` on [`KEPT`] answering each query with `buffer` under [`SENT`].
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    fn answering_with(session: &HandedSession, buffer: wz_session_core::extshm::ShmSendHandle) {
+        use wz_session_core::query_sink::{AnswerParts, ReplyMeta};
+
+        session
+            .declare_entity_on_wire(
+                KEPT,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::queryable(
+                    Locality::Any,
+                    false,
+                    false,
+                    crate::tests::answering(session.holder(), move |_query, out| {
+                        let meta = ReplyMeta::new().with_shared(Some(&buffer));
+                        out.send(AnswerParts::keyed_meta(SENT, IN_BUFFER, meta))
+                            .expect("a reply under the query's key");
+                    }),
+                ),
+            )
+            .expect("the session declares");
+    }
+
+    /// A get of `asker` on [`SENT`], of the other nodes alone, keeping each Put reply's payload
+    /// and the storage it lies in into `kept`.
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    fn asking_into(asker: &HandedSession, kept: &Kept) {
+        use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
+
+        let into = kept.clone();
+        asker
+            .get(
+                wz_capi_port::GetAsk {
+                    keyexpr: SENT,
+                    wire: &WireKey::literal(),
+                    of: wz_capi_port::GetOf::Query(
+                        &QueryOptions::get()
+                            .with_allowed_destination(Locality::Remote)
+                            .with_timeout_ms(60_000),
+                    ),
+                },
+                None,
+                wz_capi_port::ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+                    if reply.kind == ReplyKind::Put {
+                        into.lock()
+                            .unwrap()
+                            .push((reply.payload.to_vec(), reply.payload_shared.cloned()));
+                    }
+                }),
+            )
+            .expect("the session asks");
+    }
+
+    /// The hub, offering shared memory, holding B, which offers it when `b_offers`, and C, which
+    /// does not, in the world of `seed`, the hub's queryable on [`KEPT`] answering each query with
+    /// a buffer holding [`IN_BUFFER`]; B and C each ask on [`SENT`] once, until each was handed
+    /// its reply and the world rests.
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    fn answer_with_buffer(seed: u64, b_offers: bool) -> Routed {
+        let sim = Sim::new(seed);
+        let [hub, b, c] = hub_with_b_and_c(&sim, b_offers);
+        let issued = in_buffer();
+        answering_with(&hub, issued.send_handle());
+        // The router hosts the queryable and each client holds it before they ask.
+        sim.turns_to_rest();
+        let kept: [Kept; 2] = Default::default();
+        asking_into(&b, &kept[0]);
+        asking_into(&c, &kept[1]);
+        sim.turns_until("B and C to be handed the reply", || {
+            kept.iter().all(|kept| !kept.lock().unwrap().is_empty())
+        });
+        read_routed(&sim, &kept, &issued)
+    }
+
+    /// The routing session's put of a buffer of shared memory reaches B, whose face negotiated
+    /// shared memory, as the buffer's descriptor (while B keeps what it was handed the owner does
+    /// not hold the buffer alone), and C, whose face did not, as its bytes. The CONTROL, run first,
+    /// is the same put while B offers none, which leaves the owner holding the buffer alone.
+    /// Turned red by a put routed as its bytes (`FaceRouter::publish_shm_with` not taken in
+    /// `Session::route_own_put`: the owner holds it alone), or a descriptor sent to C (C is
+    /// handed nothing).
+    #[test]
+    fn the_routing_sessions_buffer_put_goes_to_each_face_as_that_face_negotiated() {
+        assert_eq!(
+            route_buffer(SEEDS[0], false, Sends::Put),
+            Routed::handed(true, true),
+            "CONTROL: B offers no shared memory"
+        );
+        each_seed(|seed| {
+            assert_eq!(
+                route_buffer(seed, true, Sends::Put),
+                Routed::handed(true, false)
+            );
+        });
+    }
+
+    /// The routing session's put of a buffer of shared memory, addressed to B alone, reaches B as
+    /// the buffer's descriptor, B's face having negotiated shared memory, and C not at all. The
+    /// CONTROL, run first, is the same put while B offers none, which B is handed as the bytes.
+    /// Turned red by an addressed buffer put routed as its bytes (`FaceRouter::publish_shm_to`
+    /// not taken in `Session::route_own_put`: the owner holds the buffer alone), or routed by
+    /// its key (C is handed it too).
+    #[cfg(feature = "publish-target")]
+    #[test]
+    fn the_routing_sessions_buffer_put_addressed_to_one_node_goes_as_its_face_negotiated() {
+        assert_eq!(
+            route_buffer(SEEDS[0], false, Sends::PutToB),
+            Routed::handed(false, true),
+            "CONTROL: B offers no shared memory"
+        );
+        each_seed(|seed| {
+            assert_eq!(
+                route_buffer(seed, true, Sends::PutToB),
+                Routed::handed(false, false)
+            );
+        });
+    }
+
+    /// The routing session's get whose value is a buffer of shared memory reaches a queryable of
+    /// B, whose face negotiated shared memory, with the buffer's descriptor for its value, and one
+    /// of C, whose face did not, with its bytes. The CONTROL, run first, is the same get while B
+    /// offers none. Turned red by a value routed as its bytes (`FaceRouter::local_get_shm` not
+    /// taken in `Session::route_get`: the owner holds the buffer alone), or a query that
+    /// carries the value twice (the chain refuses it: nobody is asked).
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    #[test]
+    fn the_routing_sessions_get_with_a_buffer_goes_to_each_face_as_that_face_negotiated() {
+        assert_eq!(
+            route_buffer(SEEDS[0], false, Sends::Get),
+            Routed::handed(true, true),
+            "CONTROL: B offers no shared memory"
+        );
+        each_seed(|seed| {
+            assert_eq!(
+                route_buffer(seed, true, Sends::Get),
+                Routed::handed(true, false)
+            );
+        });
+    }
+
+    /// The routing session's get whose value is a buffer of shared memory, addressed to B alone,
+    /// reaches B's queryable with the buffer's descriptor for its value, and C's not at all. The
+    /// CONTROL, run first, is the same get while B offers none, which B is handed as the bytes.
+    /// Turned red by an addressed get routed as its bytes (`FaceRouter::local_get_to_shm` not
+    /// taken in `Session::route_get`: the owner holds the buffer alone), or routed as any other
+    /// get with a buffer (C is handed it too).
+    #[cfg(all(feature = "query", feature = "queryable", feature = "get-to-peer"))]
+    #[test]
+    fn the_routing_sessions_get_with_a_buffer_addressed_to_one_node_goes_as_its_face_negotiated() {
+        assert_eq!(
+            route_buffer(SEEDS[0], false, Sends::GetToB),
+            Routed::handed(false, true),
+            "CONTROL: B offers no shared memory"
+        );
+        each_seed(|seed| {
+            assert_eq!(
+                route_buffer(seed, true, Sends::GetToB),
+                Routed::handed(false, false)
+            );
+        });
+    }
+
+    /// The hub, offering shared memory, and B, which offers it when `b_offers`, in the world of
+    /// `seed`; B then sends the hub a buffer holding [`IN_BUFFER`] once as `sends` says, which the
+    /// hub's own subscriber or queryable on [`KEPT`], hosted by its router, keeps. What the hub
+    /// was handed once the world rests, and whether B held its buffer alone meanwhile.
+    fn hub_handed(seed: u64, b_offers: bool, sends: Sends) -> (Vec<Vec<u8>>, bool) {
+        let sim = Sim::new(seed);
+        let [hub, b, _c] = hub_with_b_and_c(&sim, b_offers);
+        let kept: [Kept; 2] = Default::default();
+        sends.receive(&hub, &kept[0]);
+        let issued = in_buffer();
+        // B holds what the hub declared before the buffer is sent.
+        sim.turns_to_rest();
+        sends.send(&b, issued.send_handle());
+        sim.turns_until("the hub to be handed the buffer", || {
+            !kept[0].lock().unwrap().is_empty()
+        });
+        let Routed {
+            heard: [at_hub, _],
+            alone,
+        } = read_routed(&sim, &kept, &issued);
+        (at_hub, alone)
+    }
+
+    /// A face's put of a buffer of shared memory reaches the routing session's own subscriber,
+    /// which the router hosts, as the buffer: read through the session's reader where the face
+    /// negotiated shared memory, so while the subscriber keeps what it was handed B does not hold
+    /// its buffer alone. The CONTROL, run first, is the same put while B offers none, which the
+    /// hub is handed as the bytes, B holding its buffer alone. Turned red by a router given no
+    /// reader for the session (`Session::reading_shared_memory`: the subscriber is handed
+    /// nothing).
+    #[test]
+    fn a_faces_buffer_put_reaches_the_routing_sessions_subscriber_as_the_buffer() {
+        assert_eq!(
+            hub_handed(SEEDS[0], false, Sends::Put),
+            (vec![IN_BUFFER.to_vec()], true),
+            "CONTROL: B offers no shared memory"
+        );
+        each_seed(|seed| {
+            assert_eq!(
+                hub_handed(seed, true, Sends::Put),
+                (vec![IN_BUFFER.to_vec()], false)
+            );
+        });
+    }
+
+    /// A face's get whose value is a buffer of shared memory reaches the routing session's own
+    /// queryable, which the router hosts, with the buffer for its value: while the queryable
+    /// keeps what it was handed B does not hold its buffer alone. The CONTROL, run first, is the
+    /// same get while B offers none, whose value the hub is handed as the bytes. Turned red by a
+    /// router given no reader for the session (the query is handed to nobody), or a routed query
+    /// that copies the buffer the router lent (`RoutedQuery::of` passing over
+    /// `QueryRef::payload_shared`: B holds its buffer alone).
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    #[test]
+    fn a_faces_get_with_a_buffer_reaches_the_routing_sessions_queryable_as_the_buffer() {
+        assert_eq!(
+            hub_handed(SEEDS[0], false, Sends::Get),
+            (vec![IN_BUFFER.to_vec()], true),
+            "CONTROL: B offers no shared memory"
+        );
+        each_seed(|seed| {
+            assert_eq!(
+                hub_handed(seed, true, Sends::Get),
+                (vec![IN_BUFFER.to_vec()], false)
+            );
+        });
+    }
+
+    /// The routing session's queryable answering with a buffer of shared memory: the router sends
+    /// the reply to the face that asked, to B, whose face negotiated shared memory, as the
+    /// buffer's descriptor (while B keeps what it was handed the owner does not hold the buffer
+    /// alone), and to C, whose face did not, as its bytes. The CONTROL, run first, is the same
+    /// answer while B offers none, which leaves the owner holding the buffer alone. Turned red by
+    /// a routed reply staged as its bytes (`QueryResponder` copying `PartsBody::Shared`), or a
+    /// descriptor sent to a face that reads none (C is handed nothing).
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    #[test]
+    fn the_routing_sessions_reply_with_a_buffer_goes_to_each_face_as_that_face_negotiated() {
+        assert_eq!(
+            answer_with_buffer(SEEDS[0], false),
+            Routed::handed(true, true),
+            "CONTROL: B offers no shared memory"
+        );
+        each_seed(|seed| {
+            assert_eq!(answer_with_buffer(seed, true), Routed::handed(true, false));
+        });
+    }
+
+    /// A reply B's queryable makes with a buffer of shared memory to the routing session's get is
+    /// handed to the get as the buffer: read through the session's reader where B's face
+    /// negotiated shared memory, so while the get's callback keeps what it was handed B does not
+    /// hold its buffer alone. The CONTROL, run first, is the same reply while B offers none, which
+    /// the get is handed as the bytes, B holding its buffer alone. Turned red by a routed reply
+    /// the router hands the session's local face as its bytes (the get keeps a copy: B holds its
+    /// buffer alone), or one it hands nobody (the get is handed nothing).
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    #[test]
+    fn a_faces_reply_with_a_buffer_reaches_the_routing_sessions_get_as_the_buffer() {
+        /// The hub's get of B's queryable answering with a buffer, in the world of `seed`: what
+        /// the get was handed once the world rests, and whether B held its buffer alone meanwhile.
+        fn hub_asks(seed: u64, b_offers: bool) -> (Vec<Vec<u8>>, bool) {
+            let sim = Sim::new(seed);
+            let [hub, b, _c] = hub_with_b_and_c(&sim, b_offers);
+            let issued = in_buffer();
+            answering_with(&b, issued.send_handle());
+            // The router holds B's queryable before the hub asks.
+            sim.turns_to_rest();
+            let kept: [Kept; 2] = Default::default();
+            asking_into(&hub, &kept[0]);
+            sim.turns_until("the hub's get to be handed the reply", || {
+                !kept[0].lock().unwrap().is_empty()
+            });
+            let Routed {
+                heard: [at_hub, _],
+                alone,
+            } = read_routed(&sim, &kept, &issued);
+            (at_hub, alone)
+        }
+
+        assert_eq!(
+            hub_asks(SEEDS[0], false),
+            (vec![IN_BUFFER.to_vec()], true),
+            "CONTROL: B offers no shared memory"
+        );
+        each_seed(|seed| {
+            assert_eq!(hub_asks(seed, true), (vec![IN_BUFFER.to_vec()], false));
+        });
+    }
+
+    /// A get whose value is a buffer of shared memory, asked for an owner
+    /// (`ReplyCallback::asked_for`) of a queryable that keeps the query, is ended by the owner's
+    /// `cancel_gets_of` while the query is still kept, whether the routing session asks B's
+    /// queryable through its router or B asks the routing session's own, which the router hosts:
+    /// the get's callback is let go of by the time the cancel returns. The CONTROL is the get
+    /// standing while its query is kept. Turned red by a get with a buffer whose row keeps no
+    /// owner of its callback, which the cancel does not find: the get stands until its timeout.
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    #[test]
+    fn a_get_with_a_buffer_is_ended_by_its_owner_whichever_side_asks() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use wz_capi_port::QueryRow;
+
+        /// The get's callback, counted while it lives.
+        struct Live(Arc<AtomicUsize>);
+
+        impl Drop for Live {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+
+        /// A queryable of `session` on [`KEPT`] that keeps each query it is handed past its call
+        /// and answers nothing: the rows of the queries it kept.
+        fn keeping(session: &HandedSession) -> Arc<Mutex<Vec<QueryRow>>> {
+            let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
+            let slot = kept.clone();
+            let reach = crate::EngineHold::downgrade(session.holder());
+            session
+                .declare_entity_on_wire(
+                    KEPT,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::queryable(
+                        Locality::Any,
+                        false,
+                        false,
+                        wz_capi_port::QueryableSink::shared(move |_query, row, _queryable| {
+                            let engine = reach.upgrade().expect("the session answering its query");
+                            if let Some(row) =
+                                engine.keep_query(row).expect("room to keep the query")
+                            {
+                                slot.lock().unwrap().push(row);
+                            }
+                        }),
+                    ),
+                )
+                .expect("the session declares");
+            kept
+        }
+
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let [hub, b, _c] = hub_with_b_and_c(&sim, true);
+            let at_hub = keeping(&hub);
+            let at_b = keeping(&b);
+            // Each side holds the other's queryable before either asks.
+            sim.turns_to_rest();
+            let issued = in_buffer();
+            for (asker, keeper, kept, who) in [
+                (&hub, &b, &at_b, "the routing session"),
+                (&b, &hub, &at_hub, "B"),
+            ] {
+                let place = Box::new(0_u8);
+                let owner = wz_capi_port::GetsOwner::of_place(&*place);
+                let live = Arc::new(AtomicUsize::new(1));
+                let alive = Live(Arc::clone(&live));
+                let opts = QueryOptions::get()
+                    .with_allowed_destination(Locality::Remote)
+                    .with_timeout_ms(60_000);
+                asker
+                    .get_shm_on_wire(
+                        SENT,
+                        &WireKey::literal(),
+                        &opts,
+                        issued.send_handle(),
+                        None,
+                        wz_capi_port::ReplyCallback::shared(
+                            move |_: &wz_session_core::reply_sink::ReplyRef<'_>| {
+                                let _ = &alive;
+                            },
+                        )
+                        .asked_for(owner),
+                    )
+                    .unwrap_or_else(|refused| panic!("{who} asks with the buffer: {refused:?}"));
+                sim.turns_until("the query to be kept", || !kept.lock().unwrap().is_empty());
+                assert_eq!(
+                    live.load(Ordering::SeqCst),
+                    1,
+                    "CONTROL: {who}: the kept query holds the get open"
+                );
+                wz_capi_port::SessionApi::cancel_gets_of(&**asker, owner, true);
+                assert_eq!(
+                    live.load(Ordering::SeqCst),
+                    0,
+                    "{who}: the cancel returns once the get's callback was let go of"
+                );
+                assert!(
+                    !kept.lock().unwrap().is_empty(),
+                    "{who}: the query is still kept"
+                );
+                let rows: Vec<QueryRow> = kept.lock().unwrap().drain(..).collect();
+                for row in rows {
+                    keeper.release_query(row);
+                }
+                sim.turns_to_rest();
+            }
+        });
+    }
+}
+
+/// The traffic policy of a node (`CoopConfig::traffic_policy` beside `CoopConfig::node`) is its
+/// router's: what a face reads is judged by the policy's ingress rules before the router routes
+/// it, and what the router sends on a face by its egress rules, as the tokio engine's node installs
+/// the policy on its forwarder. A node hub routes B's two puts, on a key a rule names and on one no
+/// rule names, to C and D.
+#[cfg(feature = "interceptors")]
+mod node_traffic_policy {
+    use super::*;
+
+    use wz_router_core::interceptor::{
+        AclConfig, AclFlow, AclMessage, AclPolicy, AclRule, InterceptorConfig, Permission,
+        SubjectSelector, Zid,
+    };
+
+    /// The key a rule names.
+    const SECRET: &str = "lab/secret/a";
+
+    /// The key no rule names, put after [`SECRET`].
+    const OPEN: &str = "lab/open/a";
+
+    /// The node C is, which a rule may name.
+    const C: u8 = 0xc3;
+
+    /// A peer's zid as its Init carries it (`config_zid`): four bytes of `byte`.
+    fn zid(byte: u8) -> Zid {
+        Zid::try_from(vec![byte; 4]).expect("a zid")
+    }
+
+    /// A policy that allows what no rule names and denies, in the direction `flow`, a put on a
+    /// key under `lab/secret/` of a face whose peer `subject` selects.
+    fn denying_secret_puts(subject: SubjectSelector, flow: AclFlow) -> InterceptorConfig {
+        InterceptorConfig::default().with_acl(AclPolicy::new(AclConfig {
+            default_permission: Permission::Allow,
+            rules: vec![AclRule {
+                subject,
+                key_exprs: vec!["lab/secret/**".to_owned()],
+                messages: vec![AclMessage::Put],
+                flow,
+                permission: Permission::Deny,
+                link_protocols: Vec::new(),
+                interfaces: Vec::new(),
+                usernames: Vec::new(),
+                cert_common_names: Vec::new(),
+            }],
+        }))
+    }
+
+    /// What C and D heard, C's first, of B's put on [`SECRET`] and then on [`OPEN`] through a
+    /// node hub under `policy`: read once both heard the second, which each link carries after
+    /// the first, and the world rested.
+    fn heard_through_node(seed: u64, policy: Option<InterceptorConfig>) -> [Vec<Vec<u8>>; 2] {
+        let sim = Sim::new(seed);
+        let node = CoopConfig {
+            traffic_policy: policy,
+            ..node_config()
+        };
+        let (hub, hub_at) = handed_hub(&sim, sim.open_ip_on(hub_host(), node));
+        let b = client(&sim, 3, 0xb2, &hub_at);
+        let c = client(&sim, 4, C, &hub_at);
+        let d = client(&sim, 5, 0xd4, &hub_at);
+        sim.turns_until("the hub to hold B, C and D", || hub.faces_up() == 3);
+        let at_c = hearing(&c, "lab/**");
+        let at_d = hearing(&d, "lab/**");
+        sim.turns_to_rest();
+        put(&b, SECRET, b"secret");
+        put(&b, OPEN, b"open");
+        sim.turns_until("C and D to hear the put on the open key", || {
+            [&at_c, &at_d]
+                .iter()
+                .all(|at| heard(at).iter().any(|got| got == b"open"))
+        });
+        sim.turns_to_rest();
+        [heard(&at_c), heard(&at_d)]
+    }
+
+    /// A put a face reads on a key the node's ingress rules deny is routed to no face, and the put
+    /// after it, on a key no rule names, is routed to both. The CONTROL is the same pair through a
+    /// node that states no policy, which C and D both hear. Turned red by a router given no policy
+    /// (`Session::router_of`): the face's records reach the router and not the session's
+    /// receive, so nothing else judges them.
+    #[test]
+    fn a_put_the_nodes_ingress_rules_deny_is_routed_to_no_face() {
+        each_seed(|seed| {
+            let both = vec![b"secret".to_vec(), b"open".to_vec()];
+            assert_eq!(
+                heard_through_node(seed, None),
+                [both.clone(), both],
+                "CONTROL: no policy"
+            );
+            let open = vec![b"open".to_vec()];
+            assert_eq!(
+                heard_through_node(
+                    seed,
+                    Some(denying_secret_puts(SubjectSelector::Any, AclFlow::Ingress))
+                ),
+                [open.clone(), open]
+            );
+        });
+    }
+
+    /// A put the router sends on a face whose peer the node's egress rules deny it to leaves
+    /// nothing on that face and reaches the other: a deny naming C keeps B's put on the named key
+    /// from C alone, and the put after it reaches both. Turned red by a router given no policy
+    /// (`Session::router_of`), since a node's links give the router's sends no gate of their
+    /// own (`CoopConfig::link_traffic_policy`): C hears the named key.
+    #[test]
+    fn a_put_the_nodes_egress_rules_deny_to_one_face_reaches_the_other_alone() {
+        each_seed(|seed| {
+            assert_eq!(
+                heard_through_node(
+                    seed,
+                    Some(denying_secret_puts(
+                        SubjectSelector::Zid(zid(C)),
+                        AclFlow::Egress
+                    ))
+                ),
+                [
+                    vec![b"open".to_vec()],
+                    vec![b"secret".to_vec(), b"open".to_vec()]
+                ]
+            );
+        });
+    }
+}
+
+/// A node opens under every key-wire form, the session's or one endpoint's, with the dictionary
+/// or without: its router reads a peer's id of the dictionary its face's link holds and names
+/// each key it sends a face as that face's link names keys. The CONTROL is the node with neither.
+/// Turned red by an open that refuses a node any form or the dictionary (`Session::assemble`).
+#[cfg(feature = "shared-key-ids")]
+#[test]
+fn a_node_opens_under_every_key_wire_form() {
+    use crate::OpenKeyIds;
+    use wz_session_core::policy::{KeyWireForm, SessionPolicy};
+    use wz_session_core::shared_key_ids::{KeyIds, KeyIdsAtOpen};
+
+    let sim = Sim::new(super::sim::SEEDS[0]);
+    let dictionary = || Arc::new(KeyIds::new([(40, "lab/rig")]).expect("a valid dictionary"));
+    let opens = |form: KeyWireForm, key_ids: OpenKeyIds| {
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_key_wire_form(form)
+            .expect("a host build allows every value of the key-wire form");
+        sim.open_ip_keyed(hub_host(), node_config(), policy, key_ids)
+            .is_ok()
+    };
+    let shared = || OpenKeyIds::shared(dictionary());
+    assert!(
+        opens(KeyWireForm::Declared, OpenKeyIds::none()),
+        "CONTROL: the node with neither opens"
+    );
+    assert!(
+        opens(KeyWireForm::Declared, shared()),
+        "a dictionary under `declared`"
+    );
+    assert!(
+        opens(KeyWireForm::Literal, OpenKeyIds::none()),
+        "the literal form"
+    );
+    assert!(
+        opens(KeyWireForm::Literal, shared()),
+        "a dictionary under the literal form"
+    );
+    assert!(
+        opens(KeyWireForm::Shared, shared()),
+        "the session's `shared`"
+    );
+    assert!(
+        opens(
+            KeyWireForm::Declared,
+            OpenKeyIds::new(KeyIdsAtOpen {
+                ids: Some(dictionary()),
+                links: vec![("tcp/10.0.0.9:7447".to_owned(), KeyWireForm::Shared)],
+            }),
+        ),
+        "`shared` stated for one endpoint"
+    );
+}
+
+/// A node's router reads a peer's id of the dictionary its face's link holds, on a face it took
+/// and on a face it dialled: the link's key ids are installed as the link is made, before the
+/// router holds its face (`LinkMaking::tell_made`, then `Session::route_faces`), and the
+/// router reads them as the face registers. The node is of role peer, since a session under
+/// `shared` names keys by the dictionary to no router.
+#[cfg(feature = "shared-key-ids")]
+mod node_shared_key_ids {
+    use super::*;
+    use crate::OpenKeyIds;
+    use wz_session_core::policy::{KeyWireForm, SessionPolicy};
+    use wz_session_core::shared_key_ids::{KeyIds, SharedKeyIds};
+
+    /// The dictionary every session of these worlds that holds one holds.
+    fn dictionary() -> SharedKeyIds {
+        Arc::new(KeyIds::new([(40, "lab/rig"), (41, "lab/rig/alpha")]).expect("a valid dictionary"))
+    }
+
+    fn policy_of(form: KeyWireForm) -> SessionPolicy {
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_key_wire_form(form)
+            .expect("a host build allows every value of the key-wire form");
+        policy
+    }
+
+    fn key_ids(held: bool) -> OpenKeyIds {
+        if held {
+            OpenKeyIds::shared(dictionary())
+        } else {
+            OpenKeyIds::none()
+        }
+    }
+
+    /// A node of role peer on [`hub_host`] under `declared`, dialling `endpoints`, holding the
+    /// dictionary when `held`, with the endpoint it listens on.
+    fn peer_node(sim: &Sim, held: bool, endpoints: Vec<String>) -> (HandedSession, String) {
+        peer_node_under(sim, KeyWireForm::Declared, held, endpoints)
+    }
+
+    /// [`peer_node`] under `form`.
+    fn peer_node_under(
+        sim: &Sim,
+        form: KeyWireForm,
+        held: bool,
+        endpoints: Vec<String>,
+    ) -> (HandedSession, String) {
+        let engine = sim
+            .open_ip_keyed(
+                hub_host(),
+                CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    endpoints,
+                    ..node_config()
+                },
+                policy_of(form),
+                key_ids(held),
+            )
+            .expect("a node opens under every form, with or without the dictionary");
+        handed_hub(sim, engine)
+    }
+
+    /// A client on `10.0.0.{last}`, the node `id`, dialling `hub` under `shared` with the
+    /// dictionary.
+    fn shared_client(sim: &Sim, last: u8, id: u8, hub: &str) -> HandedSession {
+        sim.hand(
+            sim.open_ip_keyed(
+                host(last),
+                CoopConfig {
+                    zid: config_zid(id),
+                    endpoints: vec![hub.to_owned()],
+                    ..client_config()
+                },
+                policy_of(KeyWireForm::Shared),
+                key_ids(true),
+            )
+            .expect("the client opens"),
+        )
+    }
+
+    /// `from` puts on `lab/rig/alpha` by the dictionary's id, then on `lab/rig/gamma` by an id
+    /// of it and the rest, then on `lab/mark` whole: the literal, on the same reliable link,
+    /// is the mark that the two before it have arrived.
+    fn put_by_ids(from: &IpEngine) {
+        let remote = PublishOptions::put().with_locality(Locality::Remote);
+        from.publish_on_wire_all(
+            "lab/rig/alpha",
+            &WireKey::aliased(41, None),
+            b"alpha",
+            &remote,
+        )
+        .expect("a put the link carries");
+        from.publish_on_wire_all(
+            "lab/rig/gamma",
+            &WireKey::aliased(40, Some("/gamma".to_owned())),
+            b"gamma",
+            &remote,
+        )
+        .expect("a put the link carries");
+        from.publish_on_wire_all("lab/mark", &WireKey::literal(), b"mark", &remote)
+            .expect("a put the link carries");
+    }
+
+    /// What the node's own subscriber and C's heard of B's puts by ids, through a node on a face
+    /// it took from B, read once both heard the mark.
+    fn heard_from_a_face_taken(seed: u64, held: bool) -> [Vec<Vec<u8>>; 2] {
+        let sim = Sim::new(seed);
+        let (node, node_at) = peer_node(&sim, held, Vec::new());
+        let b = shared_client(&sim, 3, 0xb2, &node_at);
+        let c = client(&sim, 4, 0xc3, &node_at);
+        sim.turns_until("the node to hold B and C", || node.faces_up() == 2);
+        let at_node = hearing(&node, "lab/**");
+        let at_c = hearing(&c, "lab/**");
+        sim.turns_to_rest();
+        put_by_ids(&b);
+        sim.turns_until("the node and C to hear the mark", || {
+            [&at_node, &at_c]
+                .iter()
+                .all(|at| heard(at).iter().any(|got| got == b"mark"))
+        });
+        sim.turns_to_rest();
+        [heard(&at_node), heard(&at_c)]
+    }
+
+    /// Turned red by a router that reads a face's ids in the peer's declarations alone
+    /// (`RouterFaceState::key_spaces` without the dictionary), or a face registered before its
+    /// link's key ids are installed (`FaceRuntime::new` reads none): the node and C hear the mark
+    /// alone.
+    #[test]
+    fn a_put_by_shared_ids_on_a_face_the_node_took_is_routed_as_its_key() {
+        each_seed(|seed| {
+            let [at_node, at_c] = heard_from_a_face_taken(seed, true);
+            let all = [b"alpha".to_vec(), b"gamma".to_vec(), b"mark".to_vec()];
+            assert_eq!(at_node, all, "the node's own subscriber hears all three");
+            assert_eq!(at_c, all, "C hears all three, routed to its face");
+        });
+    }
+
+    /// The CONTROL of the test above: the same world with a node that holds no dictionary reads
+    /// none of B's ids, and routes the literal alone.
+    #[test]
+    fn a_node_without_the_dictionary_routes_no_put_by_shared_ids() {
+        each_seed(|seed| {
+            let [at_node, at_c] = heard_from_a_face_taken(seed, false);
+            assert_eq!(
+                at_node,
+                [b"mark".to_vec()],
+                "the node hears the literal alone"
+            );
+            assert_eq!(at_c, [b"mark".to_vec()], "C hears the literal alone");
+        });
+    }
+
+    /// A put by ids from a peer the node dialled: L listens under `shared` with the dictionary,
+    /// the node dials it, and the node's own subscriber hears what L puts by ids. Turned red as
+    /// the test of a face the node took is, on the dialled path.
+    #[test]
+    fn a_put_by_shared_ids_on_a_face_the_node_dialled_is_read_as_its_key() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let listener = sim
+                .open_ip_keyed(
+                    host(3),
+                    CoopConfig {
+                        whatami: WhatAmI::Peer,
+                        zid: config_zid(0xb2),
+                        listen: vec![format!("tcp/{}:0", host(3))],
+                        ..client_config()
+                    },
+                    policy_of(KeyWireForm::Shared),
+                    key_ids(true),
+                )
+                .expect("the listener opens");
+            let listener_at = listener.listening().pop().expect("one port is bound");
+            let listener = sim.hand(listener);
+            let (node, _) = peer_node(&sim, true, vec![listener_at]);
+            sim.turns_until("the node to hold its face to L", || node.faces_up() == 1);
+            let at_node = hearing(&node, "lab/**");
+            sim.turns_to_rest();
+            put_by_ids(&listener);
+            sim.turns_until("the node to hear the mark", || {
+                heard(&at_node).iter().any(|got| got == b"mark")
+            });
+            sim.turns_to_rest();
+            assert_eq!(
+                heard(&at_node),
+                [b"alpha".to_vec(), b"gamma".to_vec(), b"mark".to_vec()],
+                "the node hears all three"
+            );
+        });
+    }
+
+    /// A node of role peer under `form` with the dictionary, and B and C, clients under `shared`
+    /// with it, dialling the node, once it holds both faces.
+    fn node_with_b_and_c(sim: &Sim, form: KeyWireForm) -> [HandedSession; 3] {
+        let (node, node_at) = peer_node_under(sim, form, true, Vec::new());
+        let b = shared_client(sim, 3, 0xb2, &node_at);
+        let c = shared_client(sim, 4, 0xc3, &node_at);
+        sim.turns_until("the node to hold B and C", || node.faces_up() == 2);
+        [node, b, c]
+    }
+
+    /// What the node's own subscriber heard of L's puts by ids on a face the node attached to L
+    /// after its open, as its scouting and its gossip attach one to a node they find
+    /// (`Session::attach_face`, `AddedFaces::dial_named`): L listens under `shared` with the
+    /// dictionary, and the node holds the dictionary when `held`.
+    fn heard_on_a_face_attached(seed: u64, held: bool) -> Vec<Vec<u8>> {
+        let sim = Sim::new(seed);
+        let listener = sim
+            .open_ip_keyed(
+                host(3),
+                CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(0xb2),
+                    listen: vec![format!("tcp/{}:0", host(3))],
+                    ..client_config()
+                },
+                policy_of(KeyWireForm::Shared),
+                key_ids(true),
+            )
+            .expect("the listener opens");
+        let listener_at = listener.listening().pop().expect("one port is bound");
+        let listener = sim.hand(listener);
+        let (node, _) = peer_node(&sim, held, Vec::new());
+        node.attach_face(&listener_at)
+            .expect("the node attaches a face to L");
+        sim.turns_until("the node to hold its face to L", || node.faces_up() == 1);
+        let at_node = hearing(&node, "lab/**");
+        sim.turns_to_rest();
+        put_by_ids(&listener);
+        sim.turns_until("the node to hear the mark", || {
+            heard(&at_node).iter().any(|got| got == b"mark")
+        });
+        sim.turns_to_rest();
+        heard(&at_node)
+    }
+
+    /// A put by ids from a peer the node attached a face to after its open, the path a node
+    /// found by scouting or named by gossip is dialled on, is read as its key: the link of a
+    /// face dialled apart from the config is given its key ids as it is made, before the router
+    /// holds the face. Turned red by a link made on that path with no key ids
+    /// (`LinkMaking::tell_made` not told a form for it, `TransportState::key_form_of`), or a
+    /// router that registers the face before its link is made (`FaceRuntime::new` reads none):
+    /// the node hears the mark alone.
+    #[test]
+    fn a_put_by_shared_ids_on_a_face_the_node_attached_is_read_as_its_key() {
+        each_seed(|seed| {
+            assert_eq!(
+                heard_on_a_face_attached(seed, true),
+                [b"alpha".to_vec(), b"gamma".to_vec(), b"mark".to_vec()],
+            );
+        });
+    }
+
+    /// The CONTROL of the test above: a node that holds no dictionary attaches the same face and
+    /// reads the literal alone.
+    #[test]
+    fn a_node_without_the_dictionary_reads_no_put_by_shared_ids_on_a_face_it_attached() {
+        each_seed(|seed| {
+            assert_eq!(heard_on_a_face_attached(seed, false), [b"mark".to_vec()]);
+        });
+    }
+
+    /// What C, a client under `shared` with the dictionary, heard through a node under `form`
+    /// with the dictionary: B's put on `lab/rig/alpha`, the node's own on `lab/rig/gamma` and
+    /// B's on `lab/mark`, each put whole by its session and named on each link as that link's
+    /// form says. Sorted, since the node's own put and B's reach C on two paths.
+    fn heard_through_a_node_under(seed: u64, form: KeyWireForm) -> Vec<Vec<u8>> {
+        let sim = Sim::new(seed);
+        let [node, b, c] = node_with_b_and_c(&sim, form);
+        let at_c = hearing(&c, "lab/**");
+        sim.turns_to_rest();
+        put(&b, "lab/rig/alpha", b"alpha");
+        put(&node, "lab/rig/gamma", b"gamma");
+        put(&b, "lab/mark", b"mark");
+        sim.turns_until("C to hear the three", || heard(&at_c).len() >= 3);
+        sim.turns_to_rest();
+        let mut at_c = heard(&at_c);
+        at_c.sort();
+        at_c
+    }
+
+    /// A node under `shared` names what it routes to a face by the dictionary, by the head of
+    /// the fan-out made once for the faces that name keys by it and by a message of the face's own
+    /// for its own put, and C reads each. Turned red by a head whose bytes C cannot read
+    /// (`SharedCarrier::spliced_to`, `NamedHead::of`), a message named so that C reads no key
+    /// (`FaceKeyForm::name`), or a node refused the form.
+    #[test]
+    fn a_node_under_shared_routes_what_each_face_reads_by_the_dictionary() {
+        each_seed(|seed| {
+            assert_eq!(
+                heard_through_a_node_under(seed, KeyWireForm::Shared),
+                [b"alpha".to_vec(), b"gamma".to_vec(), b"mark".to_vec()],
+            );
+        });
+    }
+
+    /// The CONTROL of the test above: the same world through a node under `declared`, which
+    /// sends every key whole.
+    #[test]
+    fn a_node_under_declared_routes_the_same_puts_whole() {
+        each_seed(|seed| {
+            assert_eq!(
+                heard_through_a_node_under(seed, KeyWireForm::Declared),
+                [b"alpha".to_vec(), b"gamma".to_vec(), b"mark".to_vec()],
+            );
+        });
+    }
+
+    /// The key and payload of each reply C's get on `lab/rig/alpha` was handed through a node
+    /// under `form`, once it ended, sorted: B and the node each answer on `lab/rig/**` under
+    /// the asked key. C names the query by the dictionary's id; under `shared` the node asks B
+    /// by it too, and B's reply mirrors it.
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    fn answered_through_a_node_under(seed: u64, form: KeyWireForm) -> Vec<(String, Vec<u8>)> {
+        use wz_capi_port::ReplyCallback;
+        use wz_session_core::query_mode::ConsolidationMode;
+        use wz_session_core::query_options::QueryOptions;
+        use wz_session_core::query_sink::AnswerParts;
+        use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
+
+        fn answering(session: &HandedSession, name: &'static str) {
+            session
+                .declare_entity_on_wire(
+                    "lab/rig/**",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::queryable(
+                        Locality::Any,
+                        false,
+                        false,
+                        crate::tests::answering(session.holder(), move |_query, out| {
+                            out.send(AnswerParts::keyed("lab/rig/alpha", name.as_bytes()))
+                                .expect("a reply under the query's key");
+                        }),
+                    ),
+                )
+                .expect("the session declares the queryable");
+        }
+
+        struct End(Arc<Mutex<bool>>);
+        impl Drop for End {
+            fn drop(&mut self) {
+                *self.0.lock().unwrap() = true;
+            }
+        }
+        let sim = Sim::new(seed);
+        let [node, b, c] = node_with_b_and_c(&sim, form);
+        answering(&b, "b");
+        answering(&node, "node");
+        // The router holds both queryables before C asks.
+        sim.turns_to_rest();
+        let replies = Arc::new(Mutex::new(Vec::<(String, Vec<u8>)>::new()));
+        let ended = Arc::new(Mutex::new(false));
+        let end = End(ended.clone());
+        let into = replies.clone();
+        c.get(
+            wz_capi_port::GetAsk {
+                keyexpr: "lab/rig/alpha",
+                wire: &WireKey::literal(),
+                of: wz_capi_port::GetOf::Query(
+                    &QueryOptions::get()
+                        .with_timeout_ms(60_000)
+                        .with_consolidation(ConsolidationMode::None),
+                ),
+            },
+            None,
+            ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+                let _held = &end;
+                if reply.kind == ReplyKind::Put {
+                    into.lock()
+                        .unwrap()
+                        .push((reply.keyexpr.to_owned(), reply.payload.to_vec()));
+                }
+            }),
+        )
+        .expect("C asks a get");
+        sim.turns_until("C's get to end", || *ended.lock().unwrap());
+        let mut replies = replies.lock().unwrap().clone();
+        replies.sort();
+        replies
+    }
+
+    /// A node under `shared` reads C's query by the dictionary's id, asks B by it, reads B's
+    /// reply that mirrors the id and relays it to C, which reads each reply under the asked key.
+    /// Turned red by a Request named so that B reads no key (`FaceKeyForm::name`: B is not
+    /// asked), a mirrored reply the node does not resolve by the dictionary (`key_spaces` on a
+    /// Response: C is handed the node's reply alone), or a reply named so that C reads no key
+    /// (`FaceRouter::mirror_reply`).
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    #[test]
+    fn a_get_through_a_node_under_shared_is_answered_under_the_asked_key() {
+        each_seed(|seed| {
+            assert_eq!(
+                answered_through_a_node_under(seed, KeyWireForm::Shared),
+                [
+                    ("lab/rig/alpha".to_owned(), b"b".to_vec()),
+                    ("lab/rig/alpha".to_owned(), b"node".to_vec()),
+                ],
+            );
+        });
+    }
+
+    /// The CONTROL of the test above: the same get through a node under `declared`, which asks
+    /// B and relays its reply whole.
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    #[test]
+    fn a_get_through_a_node_under_declared_is_answered_the_same() {
+        each_seed(|seed| {
+            assert_eq!(
+                answered_through_a_node_under(seed, KeyWireForm::Declared),
+                [
+                    ("lab/rig/alpha".to_owned(), b"b".to_vec()),
+                    ("lab/rig/alpha".to_owned(), b"node".to_vec()),
+                ],
+            );
+        });
+    }
+
+    /// What C's liveliness subscriber on `lab/rig/**` was told through a node under `form`, in
+    /// order: B's token on `lab/rig/alpha`, the node's own on `lab/rig/gamma`, then B's
+    /// retraction. C's subscriber and B's token are named by the dictionary on their links.
+    #[cfg(feature = "liveliness")]
+    fn told_through_a_node_under(seed: u64, form: KeyWireForm) -> Vec<String> {
+        use super::routed_tokens::{living, token, told};
+
+        let sim = Sim::new(seed);
+        let [node, b, c] = node_with_b_and_c(&sim, form);
+        let at_c = living(&c, "lab/rig/**", false);
+        // The router holds C's subscriber before any token.
+        sim.turns_to_rest();
+        let of_b = token(&b, "lab/rig/alpha");
+        sim.turns_until("C to be told B's token", || told(&at_c).len() == 1);
+        token(&node, "lab/rig/gamma");
+        sim.turns_until("C to be told the node's token", || told(&at_c).len() == 2);
+        assert_eq!(
+            b.undeclare_entity(of_b),
+            wz_capi_port::Retraction::Retracted
+        );
+        sim.turns_until("C to be told B's token went", || told(&at_c).len() == 3);
+        sim.turns_to_rest();
+        told(&at_c)
+    }
+
+    /// A node under `shared` reads B's token and C's liveliness subscriber by the dictionary,
+    /// and tells C each token and B's retraction under its key. Turned red by a declaration
+    /// named so that C reads no key (`FaceKeyForm::name` in `egress_through`), or an interest
+    /// or a token the node does not read by the dictionary (`key_spaces`): C is told nothing.
+    #[cfg(feature = "liveliness")]
+    #[test]
+    fn a_token_through_a_node_under_shared_is_told_under_its_key() {
+        each_seed(|seed| {
+            assert_eq!(
+                told_through_a_node_under(seed, KeyWireForm::Shared),
+                [
+                    "Put lab/rig/alpha",
+                    "Put lab/rig/gamma",
+                    "Delete lab/rig/alpha"
+                ],
+            );
+        });
+    }
+
+    /// The CONTROL of the test above: the same tokens through a node under `declared`.
+    #[cfg(feature = "liveliness")]
+    #[test]
+    fn a_token_through_a_node_under_declared_is_told_the_same() {
+        each_seed(|seed| {
+            assert_eq!(
+                told_through_a_node_under(seed, KeyWireForm::Declared),
+                [
+                    "Put lab/rig/alpha",
+                    "Put lab/rig/gamma",
+                    "Delete lab/rig/alpha"
+                ],
+            );
+        });
+    }
+}
+
+/// A node's own gossip on the cooperative engine (`gossip`): the peers its router's link-state
+/// names, dialled as its autoconnect admits, and its ports named in the lists it sends, so a peer
+/// it is named to dials it. The worlds are a peer A that two others each dial alone: the node P
+/// and a peer B, each on a host of its own.
+#[cfg(feature = "gossip")]
+mod node_autoconnect {
+    use super::*;
+    use wz_codecs::whatami::WhatAmIMatcher;
+    use wz_router_core::gossip::GossipPolicy;
+
+    /// The policy a peer gossips under where its configuration states none of the keys.
+    fn shipped() -> GossipPolicy {
+        GossipPolicy::shipped(WhatAmI::Peer)
+    }
+
+    /// [`shipped`] with an autoconnect that names no role: told of a node, it dials none.
+    fn dials_nobody() -> GossipPolicy {
+        let mut policy = shipped();
+        policy.autoconnect = WhatAmIMatcher::empty();
+        policy
+    }
+
+    /// A peer of the world on `10.0.0.{last}`, the node `id`, listening on a port the world's
+    /// stack picks there, dialling `dial` where it names an endpoint, gossiping under `gossip`
+    /// and, where `node`, routing between its faces as a peer node: handed to the world, with
+    /// the endpoint it is bound to.
+    fn peer(
+        sim: &Sim,
+        last: u8,
+        id: u8,
+        dial: Option<&str>,
+        gossip: GossipPolicy,
+        node: bool,
+    ) -> (HandedSession, String) {
+        let config = CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(id),
+            listen: vec![format!("tcp/{}:0", host(last))],
+            endpoints: dial
+                .map(|endpoint| vec![endpoint.to_owned()])
+                .unwrap_or_default(),
+            gossip: Some(gossip),
+            node: node.then(|| crate::NodeAsk {
+                south: wz_session_core::region_partition::SouthPartition::Auto,
+                timestamping: wz_node_time::node_clock::TimestampingEnabled::default(),
+                runtime_limits: wz_session_core::limits::RuntimeLimits::BUILD,
+                drop_future_timestamp: false,
+            }),
+            ..client_config()
+        };
+        let engine = sim.open_ip_on(host(last), config);
+        let endpoint = engine.listening().pop().expect("one port is bound");
+        (sim.hand(engine), endpoint)
+    }
+
+    /// A, then the node P under `node` and the peer B under `b`, each dialling A alone, once A
+    /// holds its face to each.
+    fn a_with_node_and_peer(
+        sim: &Sim,
+        node: GossipPolicy,
+        b: GossipPolicy,
+    ) -> (HandedSession, HandedSession, HandedSession) {
+        let (a, a_at) = peer(sim, 2, 0xa1, None, shipped(), false);
+        let (p, _) = peer(sim, 3, 0xc3, Some(&a_at), node, true);
+        let (b, _) = peer(sim, 4, 0xb2, Some(&a_at), b, false);
+        sim.turns_until("A to hold P and B", || {
+            a.faces_up() == 2 && p.faces_up() >= 1 && b.faces_up() >= 1
+        });
+        (a, p, b)
+    }
+
+    /// The node dials the peer its router is told of by A's list, B, which dials nobody it is told
+    /// of: the face between them is the node's dial. The CONTROL is the same node under an
+    /// autoconnect that names no role, which holds its face to A alone once the world rests.
+    /// Turned red by a node whose router dials nothing it names (`RouterRole::autoconnect` not
+    /// enabled, or its queue not drained at the session's turn: `dial_router_named`).
+    #[test]
+    fn a_peer_node_dials_the_peer_its_routers_link_state_names() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (a, p, b) = a_with_node_and_peer(&sim, dials_nobody(), dials_nobody());
+            sim.turns_to_rest();
+            assert_eq!(
+                (a.faces_up(), p.faces_up(), b.faces_up()),
+                (2, 1, 1),
+                "CONTROL: a node that dials nobody holds its face to A alone"
+            );
+        });
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (a, p, b) = a_with_node_and_peer(&sim, shipped(), dials_nobody());
+            sim.turns_until("the node to dial B", || {
+                p.faces_up() >= 2 && b.faces_up() >= 2
+            });
+            sim.turns_to_rest();
+            assert_eq!(
+                (a.faces_up(), p.faces_up(), b.faces_up()),
+                (2, 2, 2),
+                "the node and B hold one face to each other beside their faces to A"
+            );
+        });
+    }
+
+    /// A peer that dials the nodes it is told of, B, dials the node, which dials nobody: the
+    /// node's router names it where its port is reached in the list it sends A, which A passes
+    /// on to B. Turned red by a router that names no locator of the node
+    /// (`Session::advertise_ports` not called before a face is held).
+    #[test]
+    fn a_peer_dials_the_node_its_link_state_names_where_its_port_is_reached() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (a, p, b) = a_with_node_and_peer(&sim, dials_nobody(), shipped());
+            sim.turns_until("B to dial the node", || {
+                p.faces_up() >= 2 && b.faces_up() >= 2
+            });
+            sim.turns_to_rest();
+            assert_eq!(
+                (a.faces_up(), p.faces_up(), b.faces_up()),
+                (2, 2, 2),
+                "the node and B hold one face to each other beside their faces to A"
+            );
+        });
+    }
+}
+
+/// A routing node's declarations under an aggregate (`Session::set_declaration_aggregation`):
+/// its router hosts the aggregate as one subscriber of its local face, and hands what it is handed
+/// on it to the subscribers on it whose key the sample's reaches.
+#[cfg(feature = "open-plan")]
+mod routed_aggregation {
+    use super::*;
+    use wz_open_plan::declaration_aggregation::DeclarationAggregation;
+
+    /// A router node under `aggregation`, with B and C dialling it, the node's subscribers on
+    /// `demo/a` and `demo/b`, and B's put on `demo/a` heard: what the node's router hosted
+    /// then, what each subscriber heard, and what it hosted after each was undeclared in turn.
+    fn routed_under(
+        seed: u64,
+        aggregation: DeclarationAggregation,
+    ) -> (usize, Vec<Vec<Vec<u8>>>, [usize; 2]) {
+        let sim = Sim::new(seed);
+        let engine = sim.open_ip_on(hub_host(), node_config());
+        assert!(
+            engine.set_declaration_aggregation(aggregation),
+            "a node that holds no aggregate takes the plan"
+        );
+        let (hub, hub_at) = handed_hub(&sim, engine);
+        let b = client(&sim, 3, 0xb2, &hub_at);
+        let _c = client(&sim, 4, 0xc3, &hub_at);
+        sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+        let (on_a, a_row) = hearing_from(&hub, "demo/a", Locality::Any);
+        let (on_b, b_row) = hearing_from(&hub, "demo/b", Locality::Any);
+        let hosted = hub.router_hosted_subscribers().expect("the node routes");
+        sim.turns_to_rest();
+        put(&b, "demo/a", b"a");
+        sim.turns_until("the subscriber on the put's key to hear it", || {
+            !heard(&on_a).is_empty()
+        });
+        sim.turns_to_rest();
+        let heard_by = vec![heard(&on_a), heard(&on_b)];
+        assert_eq!(
+            hub.undeclare_entity(a_row),
+            wz_capi_port::Retraction::Retracted
+        );
+        let after_a = hub.router_hosted_subscribers().expect("the node routes");
+        assert_eq!(
+            hub.undeclare_entity(b_row),
+            wz_capi_port::Retraction::Retracted
+        );
+        let after_b = hub.router_hosted_subscribers().expect("the node routes");
+        (hosted, heard_by, [after_a, after_b])
+    }
+
+    /// A node's subscribers on one aggregate are hosted by its router as the aggregate's one
+    /// subscriber, which stands while one of them does and goes with the last; B's put on one key
+    /// reaches the subscriber on it once and not the other. The CONTROL, run first, is the same
+    /// node handed no aggregate: each subscriber hosted on its own key, the put heard the same.
+    /// Turned red by a router that hosts the subscribers on an aggregate as well
+    /// (`ListenerKind::Samples if row.untold()` in `host_session_entities`, `untold_holder` in
+    /// `declare_row`), a hand-out that hands the aggregate's sample to every subscriber on it
+    /// (`keyexpr_intersects` in `hand_routed_sample`), or an aggregate the router keeps after its
+    /// last subscriber (`take_retired` in `undeclare_row`).
+    #[test]
+    fn a_routing_nodes_subscribers_on_an_aggregate_are_hosted_as_one() {
+        let aggregated = || {
+            DeclarationAggregation::new(vec!["demo/**".to_owned()], Vec::new())
+                .expect("a key expression, in a build that matches inclusion")
+        };
+        each_seed(|seed| {
+            let heard_once = vec![vec![b"a".to_vec()], Vec::new()];
+            let (hosted, heard_by, after) = routed_under(seed, DeclarationAggregation::none());
+            assert_eq!(hosted, 2, "CONTROL: each subscriber hosted on its own key");
+            assert_eq!(heard_by, heard_once, "CONTROL");
+            assert_eq!(after, [1, 0], "CONTROL");
+
+            let (hosted, heard_by, after) = routed_under(seed, aggregated());
+            assert_eq!(hosted, 1, "the aggregate hosted for both");
+            assert_eq!(
+                heard_by, heard_once,
+                "the subscriber on the put's key alone, once"
+            );
+            assert_eq!(after, [1, 0], "the aggregate goes with its last subscriber");
+        });
+    }
+
+    /// The keys of the node's subscribers in [`a_routed_sample_reaches_each_subscriber_its_key_intersects`]:
+    /// the first five on the aggregate `demo/**`, wildcards among them and one on the aggregate's
+    /// own key, and the last on a key the aggregate does not include though it intersects it,
+    /// hosted on its own key.
+    const SUBSCRIBERS: [&str; 6] = [
+        "demo/a",
+        "demo/*",
+        "demo/**",
+        "demo/a/**",
+        "demo/*/b",
+        "*/a",
+    ];
+
+    /// The keys B puts on, in order, each payload its key: concrete keys, a key outside the
+    /// aggregate, and a key with a wildcard.
+    const PUTS: [&str; 5] = ["demo/a", "demo/a/b", "demo/c/b", "other/a", "demo/*/b"];
+
+    /// What each subscriber of [`SUBSCRIBERS`] hears of [`PUTS`], each once, as zenoh's
+    /// intersection of the put's key and the subscriber's reads them
+    /// (`zenoh/src/api/session.rs` @ `&& key_expr.intersects(&sub.key_expr)`), written out by hand
+    /// and not by the matcher under test: `**` matches no chunk or any, `*` one chunk, and keys of
+    /// different chunk counts with no `**` meet nowhere.
+    const HEARD: [&[&str]; 6] = [
+        &["demo/a"],
+        &["demo/a"],
+        &["demo/a", "demo/a/b", "demo/c/b", "demo/*/b"],
+        &["demo/a", "demo/a/b", "demo/*/b"],
+        &["demo/a/b", "demo/c/b", "demo/*/b"],
+        &["demo/a", "other/a"],
+    ];
+
+    /// What each subscriber of [`SUBSCRIBERS`] on a router node under `aggregation` heard of B's
+    /// [`PUTS`], each payload as text, in the order heard.
+    fn heard_under(seed: u64, aggregation: DeclarationAggregation) -> Vec<Vec<String>> {
+        let sim = Sim::new(seed);
+        let engine = sim.open_ip_on(hub_host(), node_config());
+        assert!(engine.set_declaration_aggregation(aggregation));
+        let (hub, hub_at) = handed_hub(&sim, engine);
+        let b = client(&sim, 3, 0xb2, &hub_at);
+        let _c = client(&sim, 4, 0xc3, &hub_at);
+        sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+        let heard_by: Vec<Heard> = SUBSCRIBERS
+            .iter()
+            .map(|key| hearing_from(&hub, key, Locality::Any).0)
+            .collect();
+        sim.turns_to_rest();
+        for key in PUTS {
+            put(&b, key, key.as_bytes());
+        }
+        let expected: usize = HEARD.iter().map(|keys| keys.len()).sum();
+        sim.turns_until("every subscriber to hear what reaches it", || {
+            heard_by.iter().map(|got| heard(got).len()).sum::<usize>() >= expected
+        });
+        sim.turns_to_rest();
+        heard_by
+            .iter()
+            .map(|got| {
+                heard(got)
+                    .into_iter()
+                    .map(|payload| String::from_utf8(payload).expect("a key's text"))
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// A sample the router hands an aggregate reaches each subscriber on it whose key the
+    /// sample's intersects, as zenoh's session hands it, wildcards on either side and a subscriber
+    /// on the aggregate's own key among them, and once: a subscriber the aggregate intersects but
+    /// does not include, hosted on its own key, is not handed it again through the aggregate. The
+    /// CONTROL, run first, is the same node handed no aggregate, each subscriber hosted on its own
+    /// key, which hears the same table. Turned red by a hand-out that reads inclusion where
+    /// zenoh reads intersection, or that hands the aggregate's sample to a subscriber not on it
+    /// (`hand_routed_sample`), or a matcher that disagrees with zenoh's intersection
+    /// (`keyexpr_match::keyexpr_intersects`).
+    #[test]
+    fn a_routed_sample_reaches_each_subscriber_its_key_intersects() {
+        let table: Vec<Vec<String>> = HEARD
+            .iter()
+            .map(|keys| keys.iter().map(|key| (*key).to_owned()).collect())
+            .collect();
+        each_seed(|seed| {
+            assert_eq!(
+                heard_under(seed, DeclarationAggregation::none()),
+                table,
+                "CONTROL: each subscriber on its own key"
+            );
+            let aggregated = DeclarationAggregation::new(vec!["demo/**".to_owned()], Vec::new())
+                .expect("a key expression, in a build that matches inclusion");
+            assert_eq!(heard_under(seed, aggregated), table);
+        });
+    }
+}

@@ -5,26 +5,75 @@
 //! `sce-rust-runtime`'s `no_std` or the session core's `rx-lent-only`, derived from the
 //! resolved feature graph.
 //!
-//! The port of `scripts/lib/nostd_workspace_members.py`, whose docstring states why the set is
-//! derived per member rather than from the workspace's unified graph.
+//! The program Layers C1 and C2 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! nostd_workspace_members`, for the members they exclude. It is the port of the script of the
+//! same name, whose output it gave byte for byte; that script is deleted, and the rule is this
+//! file's.
 //!
-//! Deliberate differences:
+//! # The rule
 //!
-//! 1. `cargo metadata` and `cargo tree` are the corpus's runs, each answered once per process.
+//! `sce-rust-runtime`'s `no_std` and `http-send` are mutually exclusive (a `compile_error!` in
+//! the runtime), and `wz-runtime-tokio` pulls `http-send`. So a workspace member whose own
+//! dependency declarations switch `no_std` on cannot share a feature-unified graph with the rest:
+//! `cargo test --workspace` (Layer C1) and `cargo clippy --workspace` (Layer C2) exclude it, and it
+//! is built and tested on a lane of its own. The set is derived, never written down: a hand-kept
+//! list missed a member that gained such a dependency, and Layer C1 stopped compiling.
+//!
+//! The cooperative engine's C library is the second kind (docs/c-abi-engine-and-memory.md, P1):
+//! `wz-capi-pico`'s default build names `os-host`, which switches `wz-session-core/rx-lent-only`
+//! on, and `wz-runtime-tokio` refuses to be built in a graph that has it. A member whose own build
+//! enables `wz-session-core feature "rx-lent-only"` is excluded by the same rule.
+//!
+//! The predicate is per member: a member is in the set when its OWN build (`cargo tree -p
+//! <member>`, its default features and its dev-dependencies, which is what the workspace lanes
+//! unify) enables the feature node. A member that merely depends on a forcing crate sits under the
+//! node in the unified graph without forcing anything in its own build, so the whole workspace's
+//! inverted tree answers too many.
+//!
+//! One `cargo metadata` of the resolved graph gives the members and each member's closure; a
+//! member's tree of a target outside its closure is empty, and no run is made to say so. The
+//! trees a run in order would read are started side by side (at most 16 at once: cargo serializes
+//! much of each run), and read in that order, a target's tree only when the one before it found
+//! nothing, so the answer, and the failure that stops it, are a serial run's.
+//!
+//! It prints the members, one per line, and their count on stderr, so a lane shows what it
+//! excluded; exit 0 with the set (which may be empty), 2 when cargo cannot answer.
+//!
+//! # Differences from the script
+//!
+//! 1. `cargo metadata` and `cargo tree` are the corpus's runs, each answered once per process;
+//!    the trees started side by side are those answers, read again in order.
 //! 2. A cargo that cannot be started, or output that is not JSON, is named in the corpus's words,
 //!    where the script names Python's `FileNotFoundError` or `JSONDecodeError`; a cargo a
-//!    signal ended "died with a signal", where the script names the signal.
+//!    signal ended "died with a signal", where the script names the signal. A graph whose
+//!    `resolve` is not a mapping is named as a missing key, where the script fails with a
+//!    `TypeError`.
 
-use wz_corpus::py;
-use wz_corpus::pyre::{self, Re};
-use wz_corpus::Corpus;
-
-use std::sync::LazyLock;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock};
 
 use serde_json::Value;
+use wz_corpus::py;
+use wz_corpus::pyre::{self, Re};
+use wz_corpus::{CargoRun, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 
+/// What a run reads: the cargo graph of the workspace, and no file of the tree beside it.
+pub const READS: Reads = Reads {
+    graph: true,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
+
+/// The workspace, by its manifest's directory: cargo reads the graph there, where it finds the
+/// workspace's cargo configuration.
+const WORKSPACE: &str = "crates";
+/// The most trees started at once: cargo serializes much of each run, and more gained under a
+/// tenth.
+const MOST_AT_ONCE: usize = 16;
 const TARGET: &str = "sce-rust-runtime";
 const FEATURE_NODE: &str = "sce-rust-runtime feature \"no_std\"";
 /// The second exclusive feature: the cooperative C library's lent-only receive, which the tokio
@@ -57,32 +106,144 @@ fn called_process_error(args: &[&str], code: Option<i32>) -> String {
     }
 }
 
-/// The names of the workspace's members, sorted.
-fn workspace_members(corpus: &Corpus) -> Result<Vec<String>, String> {
-    let args = ["--no-deps", "--format-version", "1"];
+/// Each member's closure, by package name: the packages its own build can reach.
+type Reach = BTreeMap<String, BTreeSet<String>>;
+
+/// `KeyError` as Python words it: the key, quoted.
+fn missing(key: &str) -> String {
+    py::py_repr_str(key)
+}
+
+/// The workspace's resolved graph, every member, feature and platform at once.
+fn workspace_graph(corpus: &Corpus) -> Result<Arc<CargoRun>, String> {
+    let args = ["--format-version", "1"];
     let run = corpus
-        .cargo_metadata("crates", &args)
+        .cargo_metadata(WORKSPACE, &args)
         .map_err(|e| e.to_string())?;
     if run.code != Some(0) {
         let words = [&["cargo", "metadata"][..], &args[..]].concat();
         return Err(called_process_error(&words, run.code));
     }
-    let meta = run.json()?;
-    let packages = meta
-        .get("packages")
+    run.json()?;
+    Ok(run)
+}
+
+/// The members' package ids, as the graph lists them.
+fn member_ids(meta: &Value) -> Result<Vec<&str>, String> {
+    meta.get("workspace_members")
         .and_then(Value::as_array)
-        .ok_or_else(|| "'packages'".to_string())?;
-    let mut names = packages
+        .ok_or_else(|| missing("workspace_members"))?
+        .iter()
+        .map(|id| id.as_str().ok_or_else(|| missing("workspace_members")))
+        .collect()
+}
+
+/// Each package's name, by its id.
+fn names(meta: &Value) -> Result<HashMap<&str, &str>, String> {
+    meta.get("packages")
+        .and_then(Value::as_array)
+        .ok_or_else(|| missing("packages"))?
         .iter()
         .map(|p| {
-            p.get("name")
+            let id = p
+                .get("id")
                 .and_then(Value::as_str)
-                .map(str::to_string)
-                .ok_or_else(|| "'name'".to_string())
+                .ok_or_else(|| missing("id"))?;
+            let name = p
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or_else(|| missing("name"))?;
+            Ok((id, name))
         })
-        .collect::<Result<Vec<_>, _>>()?;
-    names.sort();
-    Ok(names)
+        .collect()
+}
+
+/// The names of the workspace's members, sorted: the packages of the graph whose id is a
+/// member's.
+fn workspace_members(meta: &Value) -> Result<Vec<String>, String> {
+    let ids: BTreeSet<&str> = member_ids(meta)?.into_iter().collect();
+    let mut out = Vec::new();
+    for p in meta
+        .get("packages")
+        .and_then(Value::as_array)
+        .ok_or_else(|| missing("packages"))?
+    {
+        let id = p
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| missing("id"))?;
+        if ids.contains(id) {
+            let name = p
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or_else(|| missing("name"))?;
+            out.push(name.to_string());
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// Each member's closure, by package name, in the resolved graph: it holds the member's own
+/// graph, so a target outside it is in no tree of that member.
+fn closures(meta: &Value) -> Result<Reach, String> {
+    let names = names(meta)?;
+    let nodes = meta
+        .get("resolve")
+        .and_then(|r| r.get("nodes"))
+        .and_then(Value::as_array)
+        .ok_or_else(|| missing("resolve"))?;
+    let mut deps: HashMap<&str, Vec<&str>> = HashMap::new();
+    for node in nodes {
+        let id = node
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| missing("id"))?;
+        let edges = node
+            .get("deps")
+            .and_then(Value::as_array)
+            .ok_or_else(|| missing("deps"))?
+            .iter()
+            .map(|d| {
+                d.get("pkg")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| missing("pkg"))
+            })
+            .collect::<Result<Vec<&str>, String>>()?;
+        deps.insert(id, edges);
+    }
+    let mut out = Reach::new();
+    for member in member_ids(meta)? {
+        let mut seen: BTreeSet<&str> = BTreeSet::from([member]);
+        let mut stack = vec![member];
+        while let Some(at) = stack.pop() {
+            for &dep in deps.get(at).into_iter().flatten() {
+                if seen.insert(dep) {
+                    stack.push(dep);
+                }
+            }
+        }
+        let name = names.get(member).ok_or_else(|| missing(member))?;
+        let reached = seen
+            .into_iter()
+            .map(|id| {
+                names
+                    .get(id)
+                    .map(|n| n.to_string())
+                    .ok_or_else(|| missing(id))
+            })
+            .collect::<Result<BTreeSet<String>, String>>()?;
+        out.insert(name.to_string(), reached);
+    }
+    Ok(out)
+}
+
+/// Whether `member`'s tree of `target` can hold anything: a target outside a member's closure
+/// has an empty tree, which no run is needed to say.
+fn asked(member: &str, target: &str, reach: &Reach) -> bool {
+    reach
+        .get(member)
+        .is_none_or(|closure| closure.contains(target))
 }
 
 /// `member`'s own build inverted at `target`; empty when it does not depend on it at all.
@@ -91,7 +252,7 @@ fn member_tree(corpus: &Corpus, member: &str, target: &str) -> Result<String, St
         "-p", member, "-e", "features", "-i", target, "--prefix", "depth",
     ];
     let run = corpus
-        .cargo_tree("crates", &args)
+        .cargo_tree(WORKSPACE, &args)
         .map_err(|e| e.to_string())?;
     if run.code == Some(0) {
         return Ok(run.stdout.clone());
@@ -103,25 +264,65 @@ fn member_tree(corpus: &Corpus, member: &str, target: &str) -> Result<String, St
     Err(called_process_error(&words, run.code))
 }
 
-/// Whether `member`'s own build switches on a feature the workspace graph cannot hold.
-fn excluded(corpus: &Corpus, member: &str) -> Result<bool, String> {
-    for (target, node) in EXCLUSIVE {
-        if enables_node(&member_tree(corpus, member, target)?, node) {
-            return Ok(true);
+/// The members whose own build switches on a feature the workspace graph cannot hold, each
+/// member's tree of a target read with `tree`, in the order a run after another reads them: a
+/// target's tree only when the one before it found nothing, so the answer, and the failure that
+/// stops it, are that order's.
+fn found_members(
+    members: &[String],
+    tree: &dyn Fn(&str, &str) -> Result<String, String>,
+    reach: &Reach,
+) -> Result<Vec<String>, String> {
+    let mut found = Vec::new();
+    for member in members {
+        for (target, node) in EXCLUSIVE {
+            if asked(member, target, reach) && enables_node(&tree(member, target)?, node) {
+                found.push(member.clone());
+                break;
+            }
         }
     }
-    Ok(false)
+    Ok(found)
+}
+
+/// [`found_members`] of cargo's trees: every tree a run in order could read is started first,
+/// side by side (at most `MOST_AT_ONCE`), as the corpus's answers, which the run in order then
+/// reads.
+fn found_side_by_side(
+    corpus: &Corpus,
+    members: &[String],
+    reach: &Reach,
+) -> Result<Vec<String>, String> {
+    let wanted: Vec<(&str, &str)> = members
+        .iter()
+        .flat_map(|m| {
+            EXCLUSIVE
+                .into_iter()
+                .map(move |(target, _)| (m.as_str(), target))
+        })
+        .filter(|(m, target)| asked(m, target, reach))
+        .collect();
+    let at_once = wz_corpus::jobs::jobs().min(MOST_AT_ONCE).min(wanted.len());
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..at_once {
+            scope.spawn(|| {
+                while let Some((member, target)) = wanted.get(next.fetch_add(1, Ordering::Relaxed))
+                {
+                    // Its answer, or its failure, is the corpus's, read below in order.
+                    let _ = member_tree(corpus, member, target);
+                }
+            });
+        }
+    });
+    found_members(members, &|m, target| member_tree(corpus, m, target), reach)
 }
 
 fn members(cx: &Context) -> Report {
     let found = cx.corpus().map_err(|e| e.to_string()).and_then(|corpus| {
-        let mut found = Vec::new();
-        for member in workspace_members(corpus)? {
-            if excluded(corpus, &member)? {
-                found.push(member);
-            }
-        }
-        Ok(found)
+        let graph = workspace_graph(corpus)?;
+        let meta = graph.json()?;
+        found_side_by_side(corpus, &workspace_members(meta)?, &closures(meta)?)
     });
     let found = match found {
         Ok(found) => found,
@@ -153,7 +354,17 @@ fn members(cx: &Context) -> Report {
 /// A case: the tree, the node, whether it is enabled, and what the case is.
 type Case = (String, &'static str, bool, &'static str);
 
-fn cases() -> Vec<Case> {
+/// The inverted trees the selftest reads.
+struct Trees {
+    forcing: String,
+    std_only: String,
+    other_no_std: String,
+    lent: String,
+    owned: String,
+    other_lent: String,
+}
+
+fn trees() -> Trees {
     let forcing = [
         "0sce-rust-runtime v0.1.0 (/x/runtime)",
         "1sce-rust-runtime feature \"default\"",
@@ -193,6 +404,25 @@ fn cases() -> Vec<Case> {
         "1wz-capi-coop feature \"rx-lent-only\"",
     ]
     .join("\n");
+    Trees {
+        forcing,
+        std_only,
+        other_no_std,
+        lent,
+        owned,
+        other_lent,
+    }
+}
+
+fn cases() -> Vec<Case> {
+    let Trees {
+        forcing,
+        std_only,
+        other_no_std,
+        lent,
+        owned,
+        other_lent,
+    } = trees();
     vec![
         (
             forcing,
@@ -262,12 +492,76 @@ fn selftest() -> Report {
              lent-only receive",
         );
     }
+    if let Some(failure) = serial_failure() {
+        return Report::refused(format!("selftest FAIL: {failure}"));
+    }
     let mut report = Report::default();
     report.out(format!(
         "nostd-workspace-members: selftest OK ({} cases)",
         cases.len()
     ));
     report
+}
+
+/// What the order of the reads and the closures decide, over fixed trees and a fixed graph: the
+/// first that does not hold, or none.
+fn serial_failure() -> Option<String> {
+    let t = trees();
+    let held: Vec<((&str, &str), String)> = vec![
+        (("a", TARGET), t.forcing),
+        (("b", TARGET), t.std_only),
+        (("b", LENT_TARGET), t.lent),
+        (("c", TARGET), String::new()),
+        (("c", LENT_TARGET), t.owned),
+    ];
+    let tree = |member: &str, target: &str| -> Result<String, String> {
+        held.iter()
+            .find(|((m, t), _)| *m == member && *t == target)
+            .map(|(_, text)| text.clone())
+            .ok_or_else(|| called_process_error(&["cargo", "tree", "-p", member], Some(101)))
+    };
+    let named = |list: &[&str]| -> Vec<String> { list.iter().map(|s| s.to_string()).collect() };
+    // Red if the members named are not those a run one after another names, or a tree that run
+    // never reads (the second target of a member the first already excludes) is read.
+    if found_members(&named(&["a", "b", "c"]), &tree, &Reach::new()) != Ok(named(&["a", "b"])) {
+        return Some("the members named are not a serial run's".into());
+    }
+    if found_members(&named(&["a", "b", "c", "d"]), &tree, &Reach::new()).is_ok() {
+        return Some("a member's tree that fails is not a failure".into());
+    }
+    // Red if the members are not the workspace's alone, a member's closure is not read off the
+    // resolved graph (a dependency of a dependency is in it, a package nothing reaches is not),
+    // or a tree outside it is asked for.
+    let meta = serde_json::json!({
+        "packages": (["b", "a", "x", "y", TARGET].map(|i| serde_json::json!({"id": i, "name": i}))),
+        "workspace_members": ["a", "b"],
+        "resolve": {"nodes": [
+            {"id": "a", "deps": [{"pkg": "x"}]},
+            {"id": "x", "deps": [{"pkg": TARGET}]},
+            {"id": "b", "deps": [{"pkg": "y"}]},
+            {"id": "y", "deps": []},
+            {"id": TARGET, "deps": []},
+        ]},
+    });
+    let set = |list: &[&str]| -> BTreeSet<String> { list.iter().map(|s| s.to_string()).collect() };
+    let want = Reach::from([
+        ("a".to_string(), set(&["a", "x", TARGET])),
+        ("b".to_string(), set(&["b", "y"])),
+    ]);
+    let reach = closures(&meta);
+    if workspace_members(&meta) != Ok(named(&["a", "b"])) || reach.as_ref() != Ok(&want) {
+        return Some(format!("the closures read {reach:?}"));
+    }
+    // "d" reaches neither target, and its trees fail when asked for.
+    let narrowed = Reach::from([
+        ("b".to_string(), set(&["b", LENT_TARGET])),
+        ("a".to_string(), set(&[TARGET])),
+        ("d".to_string(), set(&["d"])),
+    ]);
+    if found_members(&named(&["a", "b", "c", "d"]), &tree, &narrowed) != Ok(named(&["a", "b"])) {
+        return Some("a tree outside a member's closure was asked for".into());
+    }
+    None
 }
 
 fn py_bool(b: bool) -> &'static str {
@@ -283,12 +577,20 @@ struct NostdWorkspaceMembers;
 pub const GATE: &dyn Gate = &NostdWorkspaceMembers;
 
 impl Gate for NostdWorkspaceMembers {
-    fn python(&self) -> &'static str {
-        "scripts/lib/nostd_workspace_members.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify nostd_workspace_members")
     }
 
     fn check_args(&self) -> &'static [&'static str] {
         &[]
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -332,6 +634,29 @@ mod tests {
             report.stdout,
             "nostd-workspace-members: selftest OK (9 cases)\n"
         );
+    }
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "nostd_workspace_members");
+    }
+
+    #[test]
+    fn nostd_workspace_members_reads_in_order_within_each_closure() {
+        assert_eq!(serial_failure(), None);
+    }
+
+    #[test]
+    fn nostd_workspace_members_names_a_graph_without_its_keys() {
+        let bare = serde_json::json!({"packages": [], "workspace_members": []});
+        assert_eq!(closures(&bare), Err("'resolve'".to_string()));
+        assert_eq!(
+            workspace_members(&serde_json::json!({})),
+            Err("'workspace_members'".to_string())
+        );
+        let reach = Reach::from([("a".to_string(), BTreeSet::from(["a".to_string()]))]);
+        assert!(asked("b", TARGET, &reach) && !asked("a", TARGET, &reach));
     }
 
     #[test]

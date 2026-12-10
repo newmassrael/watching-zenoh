@@ -12,6 +12,7 @@
     not(feature = "zenoh-c-no-unstable-api")
 ))]
 
+use crate::opened::Opened;
 use std::ffi::{c_void, CString};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -19,9 +20,9 @@ use std::time::{Duration, Instant};
 
 use wz_capi_c::abi::{
     z_loaned_query_t, z_loaned_reply_t, z_moved_bytes_t, z_moved_closure_query_t,
-    z_moved_closure_reply_t, z_moved_config_t, z_moved_queryable_t, z_moved_session_t,
-    z_moved_slice_t, z_owned_bytes_t, z_owned_closure_query_t, z_owned_closure_reply_t,
-    z_owned_config_t, z_owned_queryable_t, z_owned_session_t, z_owned_slice_t, z_view_keyexpr_t,
+    z_moved_closure_reply_t, z_moved_config_t, z_moved_queryable_t, z_moved_slice_t,
+    z_owned_bytes_t, z_owned_closure_query_t, z_owned_closure_reply_t, z_owned_config_t,
+    z_owned_queryable_t, z_owned_session_t, z_owned_slice_t, z_view_keyexpr_t,
 };
 use wz_capi_c::bytes::{z_bytes_copy_from_str, z_bytes_to_slice};
 use wz_capi_c::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
@@ -31,7 +32,7 @@ use wz_capi_c::query::{
     z_closure_query, z_declare_queryable, z_query_payload, z_query_reply, z_undeclare_queryable,
 };
 use wz_capi_c::result::Z_OK;
-use wz_capi_c::session::{z_close, z_open, z_session_drop, z_session_loan, z_session_loan_mut};
+use wz_capi_c::session::{z_close, z_open, z_session_loan, z_session_loan_mut};
 use wz_capi_c::shm::*;
 use wz_capi_c::slice::{z_slice_data, z_slice_drop, z_slice_len, z_slice_loan};
 
@@ -81,7 +82,7 @@ unsafe extern "C" fn on_over(_ctx: *mut c_void) {
 }
 
 /// A peer that dials nothing and scouts nothing, opened alone.
-unsafe fn open_alone() -> z_owned_session_t {
+unsafe fn open_alone() -> Opened {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     for (key, value) in [
@@ -102,7 +103,7 @@ unsafe fn open_alone() -> z_owned_session_t {
         std::ptr::null(),
     );
     assert_eq!(rc, Z_OK, "a peer with no endpoint opens");
-    session
+    Opened::new(session)
 }
 
 /// The session's own queryable is handed the chunk's bytes as the get's value, and its one reply
@@ -122,7 +123,7 @@ fn a_get_whose_value_is_shared_memory_hands_its_bytes_to_the_sessions_own_querya
         let mut queryable: z_owned_queryable_t = std::mem::zeroed();
         assert_eq!(
             z_declare_queryable(
-                z_session_loan(&session),
+                z_session_loan(&*session),
                 &mut queryable,
                 z_view_keyexpr_loan(&view),
                 (&mut qclosure as *mut z_owned_closure_query_t).cast::<z_moved_closure_query_t>(),
@@ -162,7 +163,7 @@ fn a_get_whose_value_is_shared_memory_hands_its_bytes_to_the_sessions_own_querya
         );
         assert_eq!(
             z_get(
-                z_session_loan(&session),
+                z_session_loan(&*session),
                 z_view_keyexpr_loan(&view),
                 std::ptr::null(),
                 (&mut closure as *mut z_owned_closure_reply_t).cast::<z_moved_closure_reply_t>(),
@@ -196,9 +197,9 @@ fn a_get_whose_value_is_shared_memory_hands_its_bytes_to_the_sessions_own_querya
             (&mut provider as *mut z_owned_shm_provider_t).cast::<z_moved_shm_provider_t>(),
         );
         assert_eq!(
-            z_close(z_session_loan_mut(&mut session), std::ptr::null_mut()),
+            z_close(z_session_loan_mut(&mut *session), std::ptr::null_mut()),
             Z_OK
         );
-        z_session_drop((&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        drop(session);
     }
 }

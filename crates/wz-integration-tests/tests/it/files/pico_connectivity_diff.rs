@@ -252,7 +252,7 @@ fn wait_for_marker(capture: &mut File, needle: &str, budget: Duration, arm: &str
 fn run_arm(driver: &Path, arm: &str) -> String {
     let demo = wz_ap_demo_binary();
     assert_demo_binary_newer_than_sources(&demo);
-    let port = wz_runtime_tokio_test_support::free_port();
+    let port = wz_host_test_support::free_port();
     let endpoint = format!("tcp/127.0.0.1:{port}");
 
     let mut capture = tempfile::tempfile().expect("the driver capture");

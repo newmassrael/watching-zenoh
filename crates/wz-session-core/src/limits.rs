@@ -638,7 +638,7 @@ mod enforcement {
         observer.with_parts(|app_half, face_half| {
             app_half
                 .liveliness_subscribers
-                .register(face_half.tokens.shared(), index as u64, &key, false, sink)
+                .register(face_half.remote.tokens(), index as u64, &key, false, sink)
                 .map(|_| ())
         })
     }
@@ -1234,7 +1234,7 @@ mod enforcement {
         );
         observer.with_parts(|app_half, mut face_half| {
             app_half.remote_subscribers.dispatch_declare(
-                face_half.remote_subscribers.reborrow(),
+                face_half.remote.subscribers_mut(),
                 &body,
                 &no_aliases(),
             )
@@ -1248,7 +1248,7 @@ mod enforcement {
         );
         observer.with_parts(|app_half, mut face_half| {
             app_half.remote_subscribers.dispatch_declare(
-                face_half.remote_subscribers.reborrow(),
+                face_half.remote.subscribers_mut(),
                 &body,
                 &no_aliases(),
             )
@@ -1257,7 +1257,7 @@ mod enforcement {
 
     #[cfg(feature = "declare-subscriber")]
     fn remote_subscriber_tally(observer: &ApplicationLayerObserver) -> (usize, u32) {
-        let peer = observer.face_ref().remote_subscribers;
+        let peer = observer.face_ref().remote.subscribers();
         (peer.declared_count(), peer.refusals())
     }
 
@@ -1272,7 +1272,7 @@ mod enforcement {
         );
         observer.with_parts(|app_half, mut face_half| {
             app_half.remote_queryables.dispatch_declare(
-                face_half.remote_queryables.reborrow(),
+                face_half.remote.queryables_mut(),
                 &body,
                 &no_aliases(),
             )
@@ -1286,7 +1286,7 @@ mod enforcement {
         );
         observer.with_parts(|app_half, mut face_half| {
             app_half.remote_queryables.dispatch_declare(
-                face_half.remote_queryables.reborrow(),
+                face_half.remote.queryables_mut(),
                 &body,
                 &no_aliases(),
             )
@@ -1295,7 +1295,7 @@ mod enforcement {
 
     #[cfg(feature = "declare-queryable")]
     fn remote_queryable_tally(observer: &ApplicationLayerObserver) -> (usize, u32) {
-        let peer = observer.face_ref().remote_queryables;
+        let peer = observer.face_ref().remote.queryables();
         (peer.declared_count(), peer.refusals())
     }
 
@@ -1306,7 +1306,7 @@ mod enforcement {
         );
         observer.with_parts(|app_half, mut face_half| {
             app_half.liveliness_subscribers.dispatch_declare(
-                face_half.tokens.reborrow(),
+                face_half.remote.tokens_mut(),
                 &body,
                 &no_aliases(),
             )
@@ -1320,7 +1320,7 @@ mod enforcement {
         );
         observer.with_parts(|app_half, mut face_half| {
             app_half.liveliness_subscribers.dispatch_declare(
-                face_half.tokens.reborrow(),
+                face_half.remote.tokens_mut(),
                 &body,
                 &no_aliases(),
             )
@@ -1330,8 +1330,8 @@ mod enforcement {
     #[cfg(feature = "liveliness-subscriber")]
     fn peer_token_tally(observer: &ApplicationLayerObserver) -> (usize, u32) {
         (
-            observer.face_ref().tokens.count(),
-            observer.face_ref().tokens.refusals(),
+            observer.face_ref().remote.tokens().count(),
+            observer.face_ref().remote.tokens().refusals(),
         )
     }
 
@@ -1501,10 +1501,10 @@ mod enforcement {
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: None,
             kind: PartsKind::Reply {
-                body: PartsBody::Put(payload),
+                body: PartsBody::Put(crate::byte_run::RunRef::of(payload)),
                 encoding: None,
                 timestamp: None,
-                attachment,
+                attachment: attachment.map(crate::byte_run::RunRef::of),
                 source_info: None,
             },
         }
@@ -2320,14 +2320,14 @@ mod enforcement {
                     assert_eq!(
                         observer.with_parts(|app_half, face_half| app_half
                             .liveliness_subscribers
-                            .register(face_half.tokens.shared(), 1, "abc", false, sink())
+                            .register(face_half.remote.tokens(), 1, "abc", false, sink())
                             .err()),
                         too_long
                     );
                     assert_eq!(
                         observer.with_parts(|app_half, face_half| app_half
                             .liveliness_subscribers
-                            .register(face_half.tokens.shared(), 2, "ab", false, sink())),
+                            .register(face_half.remote.tokens(), 2, "ab", false, sink())),
                         Ok(true)
                     );
                     assert_eq!(
@@ -2407,6 +2407,37 @@ mod enforcement {
         assert_eq!(sampler.until_due_us(0), period_us);
         assert!(!sampler.is_due(period_us - 1));
         assert!(sampler.is_due(period_us));
+    }
+
+    /// `SNAPSHOT_HISTOGRAM_BUCKETS` stated below the build's: the sampler's snapshots carry the
+    /// stated count, the counters' tail folded into its last bucket. A build that keeps the
+    /// build's value alone refuses the statement itself, and a count over the build's is refused.
+    #[test]
+    fn snapshot_histogram_buckets_stated_is_the_count_the_snapshot_carries() {
+        let mut over = RuntimeLimits::defaults();
+        assert!(over
+            .select_snapshot_histogram_buckets(caps::SNAPSHOT_HISTOGRAM_BUCKETS + 1)
+            .is_err());
+        let sampler = sampled_at_zero(&RuntimeLimits::defaults());
+        assert_eq!(
+            usize::from(sampler.latest().unwrap().buckets),
+            caps::SNAPSHOT_HISTOGRAM_BUCKETS
+        );
+        let value = caps::SNAPSHOT_HISTOGRAM_BUCKETS / 2;
+        let mut limits = RuntimeLimits::defaults();
+        let stated = limits.select_snapshot_histogram_buckets(value);
+        if value == 0 || SnapshotHistogramBuckets::DOMAIN.is_singleton() {
+            assert!(
+                value == 0 || stated.is_err(),
+                "a build of one value refuses another"
+            );
+            return;
+        }
+        stated.expect("a count under the build's is inside the domain");
+        let sampler = sampled_at_zero(&limits);
+        let latest = sampler.latest().unwrap();
+        assert_eq!(usize::from(latest.buckets), value);
+        assert_eq!(latest.histogram().len(), value);
     }
 
     /// The shape of a replay cache of `depth` frames for one instance.

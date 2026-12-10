@@ -5,17 +5,20 @@
 //!
 //! Existing `layer3_init_body.rs` validates wz encode == zenoh-pico
 //! encode (forward direction). R68a closes the loop: zenoh-pico
-//! encodes an InitAck wire, wz's `parse_inbound` decodes it, and
-//! the cookie payload populated into `SessionLinkActions::
-//! inbound_cookie` matches the cookie zenoh-pico originally serialised.
+//! encodes an InitAck wire, wz's `parse_inbound` decodes it, and a
+//! session that receives it answers with the cookie zenoh-pico
+//! originally serialised.
+//!
+//! The cookie half runs against a zenoh session of the cooperative engine: the session dials the
+//! test's loopback TCP end, the test answers its InitSyn with an InitAck zenoh-pico encoded, and the
+//! OpenSyn the session sends next carries the InitAck's cookie verbatim.
 //!
 //! Wire path:
 //! ```text
 //!   pico _z_init_encode (body)
 //!     ↓ prepend transport-header byte (MID_INIT | FLAG_S | FLAG_A)
 //!   bytes ─→ wz parse_inbound ─→ InboundFrame::Init { body.cookie }
-//!     ↓ handle_inbound side-effect
-//!   inbound_cookie slot populated with the same bytes
+//!   bytes ─→ a cooperative session ─→ its OpenSyn { body.cookie }, the same bytes
 //! ```
 //!
 //! `_z_init_encode` writes ONLY the body (version + cbyte + zid +
@@ -24,16 +27,14 @@
 //! by prepending the header byte ourselves so the wire matches what
 //! a peer would observe end-to-end.
 
-use std::sync::Arc;
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::time::Duration;
 
 use wz_codecs::wire_const::PROTOCOL_VERSION;
-use wz_runtime_tokio::runtime_impl::TokioTime;
-use wz_runtime_tokio::session_glue::{
-    new_session_actions, parse_inbound, BoxedLinkDriver, InboundFrame, InboundParseError,
-    LinkSendOutcome,
-};
-use wz_runtime_tokio::Reliability;
-use wz_runtime_tokio_test_support::fixture_session_init_params;
+use wz_session_core::inbound::{parse_inbound, InboundFrame};
+use wz_session_core::parse_error::InboundParseError;
+use zenoh::{Config, Wait};
 use zenoh_pico_sys::{
     _z_delete_context_t, _z_id_t, _z_init_encode, _z_slice_t, _z_t_msg_init_t, _z_wbuf_clear,
     _z_wbuf_make, _z_wbuf_to_zbuf, _z_zbuf_clear,
@@ -47,6 +48,9 @@ const FLAG_T_INIT_S: u8 = 0x40;
 const FLAG_T_INIT_A: u8 = 0x20;
 
 const WHATAMI_PEER: u8 = 0x02;
+
+/// How long a read of the session's next message waits.
+const WITHIN: Duration = Duration::from_secs(10);
 
 fn make_cookie_slice(payload: &[u8]) -> _z_slice_t {
     if payload.is_empty() {
@@ -116,16 +120,26 @@ fn pico_encode_initack_frame(
     }
 }
 
-/// Inert link driver: every send/open/close call is a no-op. The
-/// R68a test path drives `SessionLinkActions::handle_inbound`
-/// directly without exercising the outbound side.
-struct NoopDriver;
-impl BoxedLinkDriver for NoopDriver {
-    fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
-        LinkSendOutcome::Sent
-    }
-    fn open_blocking(&self) {}
-    fn close_blocking(&self) {}
+/// The next batch `stream` carries, read as a TCP link frames it: its length, two bytes
+/// little-endian, before it.
+fn read_batch(stream: &mut TcpStream) -> Vec<u8> {
+    stream
+        .set_read_timeout(Some(WITHIN))
+        .expect("a read timeout is set");
+    let mut len = [0u8; 2];
+    stream.read_exact(&mut len).expect("a batch's length");
+    let mut batch = vec![0u8; usize::from(u16::from_le_bytes(len))];
+    stream.read_exact(&mut batch).expect("the batch");
+    batch
+}
+
+/// Write `message` to `stream` as the one message of a batch, framed as `read_batch` reads one.
+fn send_batch(stream: &mut TcpStream, message: &[u8]) {
+    let len = u16::try_from(message.len()).expect("a batch's length fits its prefix");
+    stream
+        .write_all(&len.to_le_bytes())
+        .expect("the prefix is written");
+    stream.write_all(message).expect("the batch is written");
 }
 
 // wz-proves: codec-init-body pico->wz partial
@@ -178,35 +192,65 @@ fn parse_inbound_decodes_pico_initack_frame() {
 #[test]
 fn handle_inbound_populates_cookie_slot_from_initack() {
     let cookie = vec![0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
-    let wire = pico_encode_initack_frame(
+    let listener =
+        TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("the test's end listens on loopback");
+    let port = listener.local_addr().expect("its port").port();
+    // A peer's open waits for the handshake of its connect endpoint, which the test answers, so
+    // the open runs on a thread of its own.
+    let config = format!(
+        r#"{{ mode: "peer",
+              connect: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},
+              scouting: {{ multicast: {{ enabled: false }}, gossip: {{ enabled: false }} }} }}"#
+    );
+    let config = Config::from_json5(&config).expect("a configuration zenoh reads");
+    let opening = std::thread::spawn(move || {
+        zenoh::open(config)
+            .wait()
+            .expect("the cooperative peer opens")
+    });
+    let (mut stream, _) = listener.accept().expect("the peer dials the test's end");
+
+    let syn = read_batch(&mut stream);
+    assert!(
+        matches!(
+            parse_inbound(&syn),
+            Ok(InboundFrame::Init { is_ack: false, .. })
+        ),
+        "the peer opens with an InitSyn"
+    );
+    // The resolutions the peer offers are zenoh's own (`U32`), which the answer keeps.
+    let ack = pico_encode_initack_frame(
         PROTOCOL_VERSION,
         WHATAMI_PEER,
         &[0xA0, 0xA1, 0xA2, 0xA3],
-        0,
-        0,
+        2,
+        2,
         0x1000,
         &cookie,
     );
+    send_batch(&mut stream, &ack);
 
-    let driver: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(NoopDriver);
-    let actions = new_session_actions(driver, fixture_session_init_params(), TokioTime::new())
-        .expect("the heap has room");
-
-    let pre = actions.fact_inbound_cookie(|slot| slot.clone());
-    assert!(pre.is_none(), "cookie slot starts empty");
-
-    let frame = actions
-        .handle_inbound(&wire)
-        .expect("handle_inbound on pico InitAck");
-    actions.admit_init(&frame.control_facts());
-    assert!(matches!(frame, InboundFrame::Init { is_ack: true, .. }));
-
-    let post = actions.fact_inbound_cookie(|slot| slot.clone());
-    assert_eq!(
-        post.as_deref(),
-        Some(cookie.as_slice()),
-        "handle_inbound must capture the InitAck cookie verbatim"
-    );
+    let open = read_batch(&mut stream);
+    match parse_inbound(&open).expect("wz parses the peer's next message") {
+        InboundFrame::Open { is_ack, body, .. } => {
+            assert!(!is_ack, "the peer answers the InitAck with an OpenSyn");
+            assert_eq!(
+                body.cookie
+                    .as_option()
+                    .map(|c| c.as_bytes().into_inner().as_slice()),
+                Some(cookie.as_slice()),
+                "the session must carry the InitAck cookie verbatim"
+            );
+        }
+        other => panic!(
+            "expected the OpenSyn, got {:?}",
+            std::mem::discriminant(&other)
+        ),
+    }
+    // The link ends with the OpenSyn unanswered, which ends the peer's open.
+    drop(stream);
+    let session = opening.join().expect("the peer's open returns");
+    session.close().wait().expect("the peer closes");
 }
 
 // wz-proves: none -- empty-wire error path; no foreign code invoked

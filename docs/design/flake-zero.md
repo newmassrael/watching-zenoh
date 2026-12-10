@@ -1,0 +1,261 @@
+# Flake zero: a test suite where a flaky verdict cannot arise
+
+Status: design, stage F1 landed with it (the test layer gate holds every crate and shared state;
+section 5). Owner direction 2026-12-10: flakiness is to be absent by construction, at any cost,
+in the structure that stays right longest. The policy of 2026-12-05 is unchanged and is the
+premise here: a pass after a retry is recorded as a failure, and nothing is re-run to turn a red
+green (`docs/rfc/0001-a-lane-lands-alone-and-a-verdict-is-keyed-by-what-it-read.md` section 5.5, the receipt store's flaky standing).
+
+A test is flaky when one digest of what it reads (its source, its inputs, its build) gives two
+verdicts (RFC 0001 section 8). That definition is the one this document builds on: a verdict is
+a function of the digest, or the test is defective. The structure below removes each way a
+verdict can depend on something outside the digest, and the gates of section 5 refuse a test that
+reintroduces one.
+
+## 1. Inventory
+
+### 1.1 Hosted history, 2026-11-27 to 2026-12-09
+
+The last 1000 runs of `ci.yml` and the runs of `nightly.yml` in the same window, with the jobs of
+each, read through the hosted API on 2026-12-10.
+
+| Reading | Count | What it shows |
+|---|---|---|
+| runs of ci.yml | 1000 | 868 cancelled (replaced while queued or running), 129 failed, 3 running |
+| run attempts above 1 | 0 | nothing was re-run: the 12-05 policy holds on the hosted side |
+| commits with two or more runs | 33 | the population where one digest could give two verdicts |
+| jobs whose verdict differs on one commit | 2 | both the lane reuse plan, dispatch against push (a different input, not a flake) |
+| jobs whose verdict moved between neighbouring commits | 65 of 178 | 280 moves; most follow a change, so a move is a candidate, never a verdict |
+| isolated failures (a failure between two passes on neighbouring commits) | 28 in 23 jobs | the candidates worth a repeat at one digest |
+
+Read plainly: the hosted history cannot separate a flake from a red that a commit made and the
+next one paid, because the same digest is almost never run twice. Of 33 commits run more than once
+only two show a job whose verdict differs, and both differences come from an input that differs
+(the reuse plan of a dispatched run is not that of a push). The isolated failures name where to
+look: the Miri units, the fuzz seeds, codec footprint shards, the clippy shards of the largest
+feature sets, the non-default test legs, the demo-spawning router e2e lanes, the Zephyr admin node
+against a stock zenohd, and the two portability hosts. That nothing in the record can say which of
+them is a flake is itself a finding: section 5.3 adds the repeated run that can.
+
+### 1.2 Known flakes, from the record of this tree
+
+| Test | Class | Cause found | State |
+|---|---|---|---|
+| routing `three_node_combination` | scheduling, external process | a probe waited on a lane lock; four fixes, one process stop of unknown cause | open |
+| gossip mesh tests | scheduling, time | peers meet by a gossip round on the wall clock | open |
+| Z8 regions shard | external process, time | the zenohd side readied by a sleep | open |
+| MCU fragmentation round trip | time, resources | a deadline on a loaded host | open |
+| `tests::step` (cooperative engine) | scheduling | a two-thread step judged by its order | moved to the simulated world (`docs/deterministic-tests.md` section 6) |
+| three pico C ABI peer tests (attachment, encoding, moved get parts) | time, network | a dial retried on `thread::sleep`, waits of 10 ms on a free port of the host | moved to the simulated world with this design (section 6, F1) |
+
+### 1.3 Test code, read 2026-12-10
+
+A text census of every test file and inline test module of `crates/` (comments and literals
+blanked). Lines and files that name each source:
+
+| Source | Needles | Lines | Files |
+|---|---|---:|---:|
+| wall clock | `Instant::now`, `SystemTime`, `PosixClock` | 1317 | 329 |
+| sleep | `thread::sleep`, `tokio::time::sleep` | 1190 | 386 |
+| a duration as a deadline | `timeout`, `recv_timeout`, `Duration::from_*` | 3444 | 590 |
+| host sockets | `UdpSocket`, `TcpListener`, `TcpStream`, `tokio::net`, `socket2`, ... | 1086 | 186 |
+| a port number written down | `127.0.0.1:NNNN`, `:7447`, a group address with a port | 340 | 97 |
+| threads of the test | `thread::spawn`, `thread::scope`, `tokio::spawn`, `spawn_blocking` | 360 | 178 |
+| a runtime's workers | `multi_thread`, `new_multi_thread`, `worker_threads` | 420 | 89 |
+| a paused runtime clock | `start_paused`, `time::pause` | 15 | 4 |
+| host entropy | `rand::`, `OsRng`, `getrandom`, `PosixEntropy` | 4 | 3 |
+| processes | `Command::new` | 903 | 291 |
+| shared state | `static mut`, `env::set_var`, `set_current_dir`, lazy statics | 93 | 77 |
+| the file system | a temporary directory, `/tmp/`, `create_dir_all`, `fs::write` | 1386 | 315 |
+
+The gate's own reading of the same tree (section 5.1) after this design's first stage: 2687 test
+modules in 104 crates, 1742 in the unit layer, 945 rows in the system layer, 533 of them pending a
+move to the simulated world and 412 whose subject is the host.
+
+## 2. Causes
+
+The taxonomy of Luo et al. (FSE 2014) and its revision by Parry et al. (TOSEM 2021), cut along the
+seams of this tree:
+
+| Class | Mechanism | Where it lives here |
+|---|---|---|
+| Time | a wall clock read or slept on, a deadline judged as an outcome | the wall clock, sleep and deadline rows of 1.3 |
+| Scheduling | the order the host gives threads, a runtime's workers, async tasks | threads and runtime workers of 1.3 |
+| Network | a port taken by another test, a route the host lacks, multicast on a shared interface | sockets and written ports of 1.3 |
+| Shared state | the process environment, the working directory, a mutable static, a file path two tests share; test order dependence (Lam et al., iDFlakies, ICST 2019) | shared state and file system rows of 1.3 |
+| External process | zenohd, QEMU, a demo binary, readied by a sleep or a line of its log | processes of 1.3 |
+| Resources | memory, cores, file descriptors on a loaded host; a deadline sized for an idle one | every deadline of 1.3 on a busy runner |
+
+## 3. The structure for each class
+
+The rule in one line: a test's verdict is a function of its digest and a seed the test names.
+Every input outside those two is replaced by a seam the test drives.
+
+### 3.1 Time: an injected clock
+
+The engines are sans-I/O: a session is stepped with `now` and asked when it next needs a step.
+That is the seam. A unit test owns its clock (`SetClock` in the cooperative engine's simulated
+world, the program's time base `zext_time_base_*` in the pico and C ABIs) and moves it by turns;
+a wait is a count of turns, and a run that never brings its outcome about fails at the same turn
+on every host (`STALL`, never a deadline judged as an outcome). A runtime's paused clock
+(`start_paused`) is the same idea for async code and is accepted where it is the only clock.
+
+### 3.2 Scheduling: deterministic simulation, and model checking at the boundary
+
+Two tools, chosen by what the test is about:
+
+- **Deterministic simulation** for everything that is not itself about concurrency: one thread
+  runs every node of the test in turns, the order of the turns and of every choice a scheduler
+  would make drawn from one seeded generator, and the seed printed with every failure so a red
+  replays exactly. This is the structure of FoundationDB's simulation (Zhou et al., SIGMOD 2021)
+  and TigerBeetle's VOPR, and the cooperative engine's world already has it
+  (`crates/wz-capi-coop/src/tests/sim.rs`: the seeded schedule, the eight seeds of `each_seed`).
+- **Model checking** where the interleaving is the subject (a lock, a seat, an arena shared
+  across threads): `loom` explores every interleaving of a bounded test under the C11 memory model
+  (after CDSChecker, Norris and Demsky, OOPSLA 2013); `shuttle` samples them by probabilistic
+  concurrency testing (Burckhardt et al., ASPLOS 2010) where the state space is too large. Either
+  turns a schedule-dependent bug into a deterministic red; a stress test on the host scheduler
+  cannot.
+
+The checker the tree uses is wz-host-sync's own (`model`), because the code under test reaches
+the host only through that crate: every lock, wait, park, clock read and thread start of a model
+run is a point where it may switch threads, the run's clock moves only when every thread waits,
+and the search is preemption-bounded (CHESS, Musuvathi and Qadeer, PLDI 2007) followed by PCT runs
+from a fixed seed. Its one gap is atomics: a protocol built on `core::sync::atomic` alone (a view
+claimed once by a compare-and-swap, a word read under Acquire) runs one thread at a time with no
+switch inside it, so no interleaving of it is explored. The structure closes that gap as loom
+does: wz-host-sync gives the atomic types, plain `core` atomics in every build but `model`, where
+each load, store and read-modify-write is a switch point and is judged by a memory-order model
+(at the least, SeqCst as one total order and Acquire/Release as happens-before, a load allowed to
+read any store not hidden by one it happens after). Code whose protocol is atomic takes its
+atomics from there, and its tests run under `check` like every other boundary test. Until then
+such a test stays a pending row, owed this step, never a system row.
+
+A model build reads pico's monotonic clock from the run (`crates/wz-capi-pico/src/os/unix.rs` and
+`os/windows.rs`, `clock_now`), so a deadline the C ABI computes and a timed wait of the run agree
+on one clock. The Windows reading is unverified: no machine the fleet's build tool reaches builds
+Windows yet. Its arithmetic, nanoseconds to counter ticks, is `os/arith.rs`'s, which every host
+compiles and tests; the Windows branch is that one call.
+
+A test with one thread whose only nondeterminism is the clock (a process instrument read on its
+period or past a deadline: the supervisor, the sampler) runs as a simulation, `model::simulate`:
+one run on the model's clock, which moves only where the test sleeps and then by exactly what it
+slept. One thread has one schedule, so that run is the whole search; a run in which the model could
+choose between threads fails the simulation, as such a scenario is `check`'s to search. A process
+instrument that its first call makes (a `OnceLock`) is made in that run, so the simulation needs
+no second run that would find it made.
+
+### 3.3 Network: no host socket in the unit layer, an isolated network in the system layer
+
+- Unit layer: the links are the simulated world's (the program's transport `zext_transport_*`,
+  the world's streams). No socket, no port, nothing another test can take.
+- System layer: each test runs in a network of its own, a network namespace with its own loopback
+  and routes (the test environment lane's fixtures: entering a network, a namespace per test, a
+  multicast loopback, a raw Ethernet pair). Inside its own namespace a fixed port is safe; outside
+  one a written port is refused (section 5.4). `free_port` (bind, read, close, then bind again)
+  is a race by construction and goes with the host loopback.
+
+### 3.4 Shared state: every resource the test's own
+
+The environment, the working directory and mutable statics are process-wide, and libtest runs a
+binary's tests on threads of one process: a write there is read by whichever test the schedule
+puts after it. A test takes its state by value (a config, a value of its own); a test whose
+subject is the environment runs it in a child process (as `open_refuses_a_refused_clock` does).
+Files live in a directory the test creates and owns. The order of tests is part of the seed
+(section 5.2), so an order dependence is found and is not luck.
+
+### 3.5 External processes: readiness, never a timed wait
+
+A peer process is ready when it says so, not after a sleep or a log line: the harness hands it a
+listening socket it already bound (socket activation, `LISTEN_FDS`), or waits on a readiness
+descriptor the child writes once its listener is up (the `sd_notify` protocol). Its deadline is a
+stall guard only. A process whose output decides the verdict is read to its end, its exit status
+checked.
+
+### 3.6 Resources: budgets in work, not in seconds
+
+A deadline sized for an idle host is a resource flake on a busy one. A test states its budget in
+the unit of its subject (turns, bytes, frames); a wall-clock bound, where one remains, is a stall
+guard generous enough that only a hang meets it, and its meeting is reported as `STALL` with the
+state of the run, never as the test's outcome.
+
+## 4. The verdict of a run
+
+Hermeticity (Bazel's sense: a test reads only what its digest names) makes "run it again" an
+experiment with no new information. So the receipt store keys every verdict by digest, a second
+verdict at a digest it already holds is a flake by definition, and the 12-05 policy records it as
+a failure. Classification is by the sequential probability ratio test (Wald, 1945) over repeated
+runs at one digest, the same test the flow verdicts of this tree use; Micco ("Flaky Tests at
+Google", 2016) is the scale argument for treating it as data, not anecdote.
+
+## 5. Gates
+
+### 5.1 The test layer gate (landed, F1)
+
+`tools/wz-verify/wz-verify/src/gates/deterministic_test_layer_gate.rs`, the Rust counterpart of
+the Python selftest layer gate: a test module that reaches the wall clock, a host socket, a thread
+of its own or a runtime's workers, host entropy, a process or shared state with no seam between is
+red unless the table `docs/deterministic-tests/system-layer.tsv` holds its row with a reason
+(`docs/deterministic-tests.md` sections 4 and 5). This design extends it to every crate's inline
+test modules (184 modules were outside it), adds the `global` source (an environment write, a
+working directory, a mutable static) and reads a runtime's workers and blocking pool, Unix sockets
+and raw sockets. A pending row is a debt with its seam named; the table shrinks by moves only.
+
+### 5.2 The determinism lane (F3, nightly)
+
+For each crate whose tests run in the simulated world: run them with one seed twice and compare
+the verdicts and the trace digests the world records; run them with N further seeds and a shuffled
+test order (`--shuffle` with its printed seed). Any difference is red, and the seed that shows it
+is the reproducer. This is the Rust counterpart of Layer C0det, which runs the Python selftests
+twice under `PYTHONHASHSEED` 0 and 1 in separate temporary directories.
+
+What runs now is Layer C1det (`scripts/run-ci.sh`, nightly job `world-seeds`), over the
+cooperative engine's simulation, `crates/wz-capi-coop/src/tests`:
+
+- The tests are the modules of that directory the system-layer table names in no row, so each is
+  one the layer gate holds to reach nothing of the host.
+- They run three times: under the fixed seeds on one test thread, under them again on the
+  harness's pool of threads, and under sixteen further seeds. A red in any run is the finding.
+- The further seeds are drawn from a digest of the crate's sources and the table, which the
+  lane's key holds: the verdict stays a function of the key (class D), and each change of the
+  crate tries seeds no earlier run tried. The lane prints them before the first run.
+- A run takes them from `WZ_SIM_SEEDS` (decimal or `0x` hexadecimal, between commas or white
+  space), read once per process where the world takes its seeds (`run_seeds` in
+  `sim.rs`) and handed to each test as a value. A value that does not read fails the test that
+  asked, so a lane that named seeds never passes on the fixed ones alone.
+
+Still to come, in this order: a digest of each run's trace compared between the two runs of one
+seed (a pass that took another path is a finding too); the test order shuffled under a printed
+seed; the feature forms of the non-default test legs under the drawn seeds; and a seed for the
+pico C ABI's program world (`tests/support/program_world.rs`), which has no entropy of its own
+to seed yet.
+
+### 5.3 Repeats at one digest (F4)
+
+A lane runs the candidates of 1.1 several times at one digest and feeds the receipt store, so the
+flaky standing is measured rather than guessed; quarantine (`deploy/quarantine.json`) and its
+release (60 stress runs, two green promotions) stay as RFC 0001 defines them.
+
+### 5.4 System-layer rules (F5)
+
+For the rows whose subject is the host: a deadline only as a stall guard, no readiness read from a
+log line, no written port outside a network fixture, no `free_port`. Read by text as the layer gate
+is, with a table of the same form for what remains.
+
+## 6. Stages
+
+| Stage | Work | State |
+|---|---|---|
+| F0 | this document | landed |
+| F1 | the layer gate over every crate and shared state; 267 rows taken by census, each pending row naming its seam; three pico C ABI peer tests moved to the simulated world through a shared world helper (`tests/support/program_streams.rs`: a listening and a dialling session), so the other host-loopback pending rows of that crate can follow | landed |
+| F2 | retire pending rows crate by crate, the most-reached seams first: the pico and C ABI peer tests onto the program's world, the cooperative engine's remaining stand-in tests onto its simulation, the cross-thread units under wz-host-sync's model checker. In order: the pico rows (host primitives made system rows; the reply channel's waits and the session's time under the model; the session wait loops onto the world), then wz-session-core, wz-runtime-coop, wz-capi-coop and wz-capi-c; wz-runtime-tokio's rows leave with that engine | in progress |
+| F2a | atomics in the model checker (3.2): wz-host-sync's atomic types, a switch point and a memory-order model in `model`, taken by the atomic protocols under test (the pico sample marshal's views first) | after the pico wait loops |
+| F3 | a seed injected into every simulated world; the nightly Rust determinism lane (5.2). First step: `WZ_SIM_SEEDS` in the cooperative engine's simulation and Layer C1det; the rest is listed at the end of 5.2 | first step done |
+| F4 | repeated runs at one digest feeding the flaky standing (5.3) | with F3 |
+| F5 | the system-layer rules gate (5.4), on top of the test environment lane's network fixtures | after that lane's multicast gate |
+| F6 | readiness by socket activation for zenohd, QEMU and the demo binaries | after F5 |
+
+Overlapping lanes: the test environment lane (its network steps: a namespace per test, the
+multicast loopback, the raw Ethernet pair, the multicast gate) is F5's foundation and is not
+duplicated here; the incremental verification lane's C0det is 5.2's Python half, and F3 reuses its
+form.

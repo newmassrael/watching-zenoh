@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The gate is its port, run as scripts/wz-verify.sh
+# nondefault_feature_legs_gate by every caller of the gate. This file stays for
+# the modules that import it until they are ported: lib/capi_library_build.py,
+# lib/pinned_library_gate.py.
 """R4607 (no register item) -- every non-default feature of the engine and session crates is turned
 on by a leg of the non-default tests gate, or a row here says where else it is exercised.
 
@@ -63,7 +68,10 @@ import sys
 from typing import Callable, NamedTuple, Optional
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-LEGS_FILE = "scripts/lib/nondefault-tests-gate.sh"
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import row_table  # noqa: E402 -- after the path insert
+
+LEGS_FILE = row_table.LEGS_TABLE
 
 #: The crates whose every non-default feature must be turned on by a leg or excused by a row.
 GOVERNED: tuple[str, ...] = (
@@ -84,10 +92,32 @@ class Exemption(NamedTuple):
 
 
 EXEMPT: dict[tuple[str, str], Exemption] = {
+    ("wz-capi-coop", "growing-chains"): Exemption(
+        "forward",
+        "`grow-with-peers` by the name of the chains it grows, which the reassembly chains were "
+        "first chosen by; the growth of every table a remote peer adds to is that one feature",
+    ),
+    ("wz-capi-coop", "metrics-gzip"): Exemption(
+        "forward",
+        "the admin space's metrics compressed as upstream's are, wz-admin's feature of the same "
+        "name, which only the zenoh preset turns on beside `admin-space`; wz-admin's leg with it "
+        "runs the compressed leg's tests",
+    ),
     ("wz-runtime-coop", "interest-answer"): Exemption(
         "forward",
         "the answering end of a peer's Interest, the session core's feature of the same name, which "
         "the session core's default turns on; the facade names it beside its accepting role",
+    ),
+    ("wz-capi-pico", "group-shared-port"): Exemption(
+        "forward",
+        "two groups of a session on one port, the cooperative engine's feature of the same name, "
+        "named beside the groups beside the unicast links it implies; the engine's leg with it "
+        "runs the host groups' tests",
+    ),
+    ("wz-capi-pico", "interface-list-no-heap"): Exemption(
+        "forward",
+        "the host's interface list read from Linux's routing socket, the host runtime's feature of "
+        "the same name; that crate's leg with it holds its walk to the `getifaddrs` table",
     ),
     ("wz-session-mcu", "listen"): Exemption(
         "lane",
@@ -109,24 +139,34 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
             ("deploy/zephyr-capi-pico/rust/Cargo.toml", '"os-zephyr"'),
         ),
     ),
+    ("wz-capi-pico", "model"): Exemption(
+        "lane",
+        "the model checker under the sessions' read tasks, whose searches take minutes each: lane "
+        "C1mc runs them, one part a search (SKIPS of the tests gate say the same)",
+        (
+            ("scripts/run-ci.sh", "run_layer C1mc layer_c1mc_model_checked_sessions"),
+            ("scripts/run-ci.sh", 'local features="model,app-transport'),
+            (".github/workflows/nightly.yml", "bash scripts/run-ci.sh --layer C1mc"),
+        ),
+    ),
     ("wz-capi-pico", "tls-mbedtls"): Exemption(
         "lane",
         "the cooperative engine's secure channel, refused beside the tokio engine every leg of "
         "this crate keeps; lane C1co runs its files (SKIPS of the tests gate say the same)",
         (("scripts/run-ci.sh", '_runci_guarded_test "C1co tls os-host"'),),
     ),
-    ("wz-capi-pico", "gossip"): Exemption(
-        "gap",
-        "linked and never started: every pico session is opened with no gossip policy, so a build "
-        "with it behaves as one without and no test can read what it changes; the crate's only "
-        "sites refuse it beside a cooperative engine. Q7 makes it a working opt-in there",
-        (
-            ("crates/wz-capi-pico/src/session.rs", "zenoh-pico has no gossip: its peers are introduced"),
-            (
-                "docs/c-abi-engine-and-memory.md",
-                "`gossip` is off in the pico preset's default and becomes a working opt-in",
-            ),
-        ),
+    ("wz-capi-pico", "transport-qos"): Exemption(
+        "forward",
+        "the engine's QoS transport, the cooperative engine's feature of the same name, which only a "
+        "facade that carries the cooperative runtime's QoS transport beside this library turns on; "
+        "the door states no QoS mode, and the engine's legs run the tests that read it",
+    ),
+    ("wz-capi-pico", "panic-report-formatted"): Exemption(
+        "forward",
+        "the report a panic of the host's library writes with its message formatted, the runtime "
+        "crate's feature of the same name, where the handler and its report are (a crate of its "
+        "own, which the library of the additional doors links too); that crate's leg with it runs "
+        "the formatted report's tests",
     ),
     ("wz-capi-pico", "pinning-lock"): Exemption(
         "lane",
@@ -136,6 +176,19 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
         (
             ("examples/pinned-library/Cargo.toml", 'wz-lock = ["abi/pinning-lock"]'),
             ("scripts/run-ci.sh", "run_layer C1pl layer_c1pl_pinned_library"),
+        ),
+    ),
+    ("wz-session-core", "row-said-at"): Exemption(
+        "lane",
+        "where the engine that made a face's link row keeps what the link said, a field of the row "
+        "with no reader in this crate; the cooperative engine's `link-accessors` turns it on and "
+        "that engine's leg with it runs the tests that stamp and read it",
+        (
+            ("crates/wz-capi-coop/Cargo.toml", '"wz-session-core/row-said-at"'),
+            (
+                "scripts/lib/nondefault_test_legs.toml",
+                '"wz-capi-coop:tests::link_accessors:fe7ffef6 link-accessors" = ""',
+            ),
         ),
     ),
     # The session's transport state, which the cooperative engine holds in this runtime
@@ -148,21 +201,8 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
         (
             ("crates/wz-capi-coop/Cargo.toml", '"wz-runtime-coop/group"'),
             (
-                "scripts/lib/nondefault-tests-gate.sh",
-                '"wz-capi-coop|hook|app-transport,group|tests::group::"',
-            ),
-        ),
-    ),
-    ("wz-runtime-coop", "link-admission"): Exemption(
-        "lane",
-        "the say on a second link to a node that a session's transport state installs in each "
-        "link's handshake, which the cooperative engine forwards its `link-admission` to; the "
-        "engine's legs with it run the one-face tests, and the leg without it the face each link is",
-        (
-            ("crates/wz-capi-coop/Cargo.toml", '"wz-runtime-coop/link-admission"'),
-            (
-                "scripts/lib/nondefault-tests-gate.sh",
-                '"wz-capi-coop|hook|-default,std,key-matching-listener,link-admission,query,queryable|tests::one_thread::listen::"',
+                "scripts/lib/nondefault_test_legs.toml",
+                '"wz-capi-coop:tests::group:::65bc6508 group" = ""',
             ),
         ),
     ),
@@ -174,8 +214,8 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
         (
             ("crates/wz-capi-coop/Cargo.toml", '"wz-runtime-coop/query"'),
             (
-                "scripts/lib/nondefault-tests-gate.sh",
-                '"wz-capi-coop|hook|app-transport,group,query,queryable|tests::group::"',
+                "scripts/lib/nondefault_test_legs.toml",
+                '"wz-capi-coop:tests::group:::5925a59e query" = ""',
             ),
         ),
     ),
@@ -187,8 +227,60 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
         (
             ("crates/wz-capi-coop/Cargo.toml", '"wz-runtime-coop/queryable"'),
             (
-                "scripts/lib/nondefault-tests-gate.sh",
-                '"wz-capi-coop|hook|app-transport,group,query,queryable|tests::group::"',
+                "scripts/lib/nondefault_test_legs.toml",
+                '"wz-capi-coop:tests::group:::5925a59e queryable" = ""',
+            ),
+        ),
+    ),
+    ("wz-runtime-coop", "transport-compression"): Exemption(
+        "lane",
+        "the compression offer a session's transport state stages on each link's handshake, which "
+        "the cooperative engine forwards its `transport-compression` to; the engine's leg with it "
+        "runs the compression tests",
+        (
+            ("crates/wz-capi-coop/Cargo.toml", '"wz-runtime-coop/transport-compression"'),
+            (
+                "scripts/lib/nondefault_test_legs.toml",
+                '"wz-capi-coop:tests::compression:::259c0c9b transport-compression" = ""',
+            ),
+        ),
+    ),
+    ("wz-runtime-coop", "transport-shm"): Exemption(
+        "lane",
+        "the shared memory's challenge a session's transport state installs on each link's "
+        "handshake over the session's one segment, which the cooperative engine forwards its "
+        "`transport-shm` to; the engine's leg with it runs the shared-memory tests",
+        (
+            ("crates/wz-capi-coop/Cargo.toml", '"wz-runtime-coop/transport-shm"'),
+            (
+                "scripts/lib/nondefault_test_legs.toml",
+                '"wz-capi-coop:tests::shared_memory:::65ef5be8 transport-shm" = ""',
+            ),
+        ),
+    ),
+    ("wz-runtime-coop", "handshake-offer"): Exemption(
+        "lane",
+        "the levels each link's InitSyn announces in place of the session's own, which a "
+        "session's transport state stages on each link it dials and the cooperative engine "
+        "forwards its `handshake-offer` to; the engine's leg with it runs the offer's tests",
+        (
+            ("crates/wz-capi-coop/Cargo.toml", '"wz-runtime-coop/handshake-offer"'),
+            (
+                "scripts/lib/nondefault_test_legs.toml",
+                '"wz-capi-coop:tests::handshake_axes:::11e4169d handshake-offer" = ""',
+            ),
+        ),
+    ),
+    ("wz-runtime-coop", "south-bound"): Exemption(
+        "lane",
+        "how the node a session is keeps its south apart, which a session's transport state "
+        "hands each link before its handshake and the cooperative engine forwards its "
+        "`south-bound` to; the engine's leg with it runs the announcement's tests",
+        (
+            ("crates/wz-capi-coop/Cargo.toml", '"wz-runtime-coop/south-bound"'),
+            (
+                "scripts/lib/nondefault_test_legs.toml",
+                '"wz-capi-coop:tests::south_bound:::fe17ec2e south-bound" = ""',
             ),
         ),
     ),
@@ -200,8 +292,8 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
         (
             ("crates/wz-capi-coop/Cargo.toml", '"wz-runtime-coop/shared-key-ids"'),
             (
-                "scripts/lib/nondefault-tests-gate.sh",
-                '"wz-capi-coop|hook|listen,liveliness,liveliness-get,query,queryable,shared-key-ids|tests::shared_key_ids::"',
+                "scripts/lib/nondefault_test_legs.toml",
+                '"wz-capi-coop:tests::shared_key_ids:::da050f60 shared-key-ids" = ""',
             ),
         ),
     ),
@@ -268,26 +360,12 @@ def closure(features: dict[str, list[str]], start: list[str]) -> set[str]:
 
 
 def legs(text: str) -> list[Leg]:
-    """The rows of the `LEGS=(...)` table, a backslash-newline joining a row's lines as bash does."""
-    m = re.search(r"(?m)^LEGS=\($(.*?)^\)$", text, re.S)
-    if m is None:
-        raise ValueError(f"no LEGS=( ... ) table in {LEGS_FILE}")
-    body = re.sub(r"\\\n", "", m.group(1))
+    """The legs of the table of legs, as `row_table.legs` reads them; `ValueError` where it is none."""
     out: list[Leg] = []
-    for line in body.splitlines():
-        row = line.strip()
-        if not row.startswith('"'):
-            continue
-        fields = row[1 : row.rindex('"')].split("|")
-        if len(fields) < 3:
-            raise ValueError(f"a LEGS row of fewer than three fields: {row}")
+    for leg in row_table.legs(row_table.parse(text)):
         # An `@env:NAME=VALUE` token sets the leg's environment and turns no feature on.
-        names = [
-            f for f in re.sub(r"\s", "", fields[2]).split(",") if f and not f.startswith("@env:")
-        ]
-        out.append(
-            Leg(fields[0], tuple(n for n in names if n != "-default"), "-default" in names)
-        )
+        names = [t for t in leg.tokens if not t.startswith("@env:")]
+        out.append(Leg(leg.package, tuple(n for n in names if n != "-default"), "-default" in names))
     return out
 
 
@@ -579,7 +657,7 @@ q = []
 
 
 def _legs(*rows: str) -> str:
-    return "#!/usr/bin/env bash\nLEGS=(\n" + "\n".join(rows) + "\n)\n\nSKIPS=(\n)\n"
+    return row_table.legs_text(list(rows))
 
 
 def selftest() -> int:
@@ -599,10 +677,10 @@ def selftest() -> int:
     except ValueError:
         pass
 
-    table = legs(_legs('    "a|hook|\\', "        z,\\", '        w|mod::"', '    "b|hook|q|"'))
-    expect("a row over lines", table[0] == Leg("a", ("z", "w"), False), table)
-    expect("-default is a flag", legs(_legs('    "a|hook|-default,y|"'))[0].no_default, "")
-    env_leg = legs(_legs('    "a|lane|@env:WZ_X_ALLOWS_ON=off,y|"'))[0]
+    table = legs(_legs("a|hook|z,w|mod::", "b|hook|q|"))
+    expect("a leg's features are its token rows", table[0] == Leg("a", ("w", "z"), False), table)
+    expect("-default is a flag", legs(_legs("a|hook|-default,y|"))[0].no_default, "")
+    env_leg = legs(_legs("a|lane|@env:WZ_X_ALLOWS_ON=off,y|"))[0]
     expect("an @env: token is no feature", env_leg == Leg("a", ("y",), False), env_leg)
 
     gov = ("a",)
@@ -611,26 +689,26 @@ def selftest() -> int:
         "crates/b/Cargo.toml": _B,
         "lane.txt": "the lane runs a with feature w",
     }
-    clean = _legs('    "a|hook|z,w|"', '    "b|hook|q|"')
+    clean = _legs("a|hook|z,w|", "b|hook|q|")
     report = verdict(_fake({**files, LEGS_FILE: clean}), gov, {})
     expect("the clean tree passes", report.findings == [], report.findings)
     want = ["a: 3 non-default, 3 turned on by a leg, 0 forward, 0 lane, 0 gap"]
     expect("the summary counts", report.summary == want, report.summary)
 
-    report = verdict(_fake({**files, LEGS_FILE: _legs('    "a|hook|y|"', '    "b|hook|q|"')}), gov, {})
+    report = verdict(_fake({**files, LEGS_FILE: _legs("a|hook|y|", "b|hook|q|")}), gov, {})
     both = any("a / z" in f for f in report.findings) and any("a / w" in f for f in report.findings)
     expect("a feature in no leg fails", both, report.findings)
     expect("a covered one does not", not any("a / y:" in f for f in report.findings), report.findings)
 
-    report = verdict(_fake({**files, LEGS_FILE: _legs('    "a|hook|z,w,nope|"')}), gov, {})
+    report = verdict(_fake({**files, LEGS_FILE: _legs("a|hook|z,w,nope|")}), gov, {})
     expect("a leg naming an undeclared feature fails", any("`nope`" in f for f in report.findings), report.findings)
 
-    dep_leg = _legs('    "a|hook|z,w,b/q|"', '    "b|hook|q|"')
+    dep_leg = _legs("a|hook|z,w,b/q|", "b|hook|q|")
     report = verdict(_fake({**files, LEGS_FILE: dep_leg}), gov, {})
     expect("a dependency's declared feature passes", report.findings == [], report.findings)
-    report = verdict(_fake({**files, LEGS_FILE: _legs('    "a|hook|z,w,b/nope|"', '    "b|hook|q|"')}), gov, {})
+    report = verdict(_fake({**files, LEGS_FILE: _legs("a|hook|z,w,b/nope|", "b|hook|q|")}), gov, {})
     expect("a dependency's undeclared feature fails", any("`b/nope`" in f for f in report.findings), report.findings)
-    report = verdict(_fake({**files, LEGS_FILE: _legs('    "a|hook|z,w,c/q|"', '    "b|hook|q|"')}), gov, {})
+    report = verdict(_fake({**files, LEGS_FILE: _legs("a|hook|z,w,c/q|", "b|hook|q|")}), gov, {})
     expect("a crate it does not depend on fails", any("`c/q`" in f for f in report.findings), report.findings)
     expect("a dev table names a dependency", _depends_on("[dev-dependencies]\nb = \"1\"\n", "b"), "")
     expect("a dependency's own table names it", _depends_on("[dependencies.b]\npath = \"../b\"\n", "b"), "")
@@ -639,12 +717,12 @@ def selftest() -> int:
     report = verdict(_fake({**files, LEGS_FILE: _legs()}), gov, {})
     expect("an empty table fails", any("no leg" in f for f in report.findings), report.findings)
 
-    no_w = _legs('    "a|hook|z|"', '    "b|hook|q|"')
+    no_w = _legs("a|hook|z|", "b|hook|q|")
     fwd = {("a", "w"): Exemption("forward", "it forwards")}
     report = verdict(_fake({**files, LEGS_FILE: no_w}), gov, fwd)
     expect("a forward whose target a leg turns on passes", report.findings == [], report.findings)
 
-    report = verdict(_fake({**files, LEGS_FILE: _legs('    "a|hook|y|"')}), gov, {("a", "z"): fwd[("a", "w")], ("a", "w"): fwd[("a", "w")]})
+    report = verdict(_fake({**files, LEGS_FILE: _legs("a|hook|y|")}), gov, {("a", "z"): fwd[("a", "w")], ("a", "w"): fwd[("a", "w")]})
     expect("a forward whose target no leg turns on fails", any("forwards to b/q" in f for f in report.findings), report.findings)
 
     sited = _fake({**files, LEGS_FILE: no_w}, {"a": [("crates/a/src/lib.rs", '#[cfg(feature = "w")]\nfn f() {}\n')]})
@@ -676,7 +754,7 @@ def selftest() -> int:
     report = verdict(_fake({**files, LEGS_FILE: no_w}), gov, {("a", "w"): Exemption("maybe", "r")})
     expect("an unknown kind fails", any("none of" in f for f in report.findings), report.findings)
 
-    defaultless = _legs('    "a|hook|-default,y,z,w|"', '    "b|hook|q|"')
+    defaultless = _legs("a|hook|-default,y,z,w|", "b|hook|q|")
     report = verdict(_fake({**files, LEGS_FILE: defaultless}), gov, {})
     expect("a -default leg still covers what it names", report.findings == [], report.findings)
 

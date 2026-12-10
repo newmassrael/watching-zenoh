@@ -6,7 +6,7 @@
 //! ## Nothing below the ABI is new
 //!
 //! A token and a liveliness subscription are declared through the port
-//! ([`SessionEngine::declare_entity_on_link_set`]), as every preset declares them: the
+//! ([`wz_capi_port::SessionApi::declare_entity_on_link_set`]), as every preset declares them: the
 //! session's engine, the registry of faces or a node, keeps the SSOT and replays both onto
 //! every face as it comes up. This module is the zenoh-c
 //! SPELLING of that plane: different type footprints, different options structs,
@@ -34,9 +34,9 @@
 
 use std::sync::Arc;
 
-use wz_capi_core::faces::WireKey;
-use wz_capi_port::{EntityOrder, EntityRow, LivelinessSink, Refusal, SessionEngine};
-use wz_runtime_tokio::declare::{LivelinessSample, LivelinessSampleKind};
+use wz_capi_port::WireKey;
+use wz_capi_port::{EntityOrder, EntityRow, LivelinessSink, Refusal};
+use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 use wz_session_core::link_restriction::LinkRestriction;
 
 use crate::abi::{
@@ -80,7 +80,7 @@ const _: () = {
 ///
 /// `Drop` RETRACTS — see the module note.
 struct TokenState {
-    engine: Arc<dyn SessionEngine>,
+    engine: crate::session::EngineHold,
     row: EntityRow,
 }
 
@@ -99,7 +99,7 @@ fn liveliness_kind_of(kind: LivelinessSampleKind) -> z_sample_kind_t {
 }
 
 /// Build the wz-side liveliness callback from a shared C closure: called through a shared
-/// borrow, as the port's sink is ([`LivelinessSink::shared`]).
+/// borrow, as the port's sink is ([`LivelinessSink::per_key`]).
 ///
 /// A liveliness sample carries no payload, so the marshal is built with an empty
 /// one and no attachment; the KIND is the entire signal.
@@ -213,7 +213,7 @@ pub(crate) unsafe fn declare_token_on(
         let ke = ke.to_owned();
         // The same outbound canonicity gate the data plane applies, hoisted so the
         // verdict is uniform whether or not a peer is connected yet.
-        if wz_runtime_tokio::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
+        if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
             return Z_EINVAL;
         }
         // One declaration through the port, whichever engine holds the session: the registry
@@ -228,7 +228,7 @@ pub(crate) unsafe fn declare_token_on(
             WireKey::literal(),
             links,
             None,
-            EntityOrder::Token,
+            EntityOrder::token(),
         ) {
             Ok(declared) => declared.id,
             Err(Refusal::Closed) => return crate::result::Z_EGENERIC,
@@ -410,7 +410,7 @@ pub(crate) unsafe fn declare_subscriber_on(
             return Z_ENULL;
         };
         let ke = ke.to_owned();
-        if wz_runtime_tokio::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
+        if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
             return Z_EINVAL;
         }
         // A NULL options pointer is upstream's "defaults", not an error.
@@ -425,15 +425,20 @@ pub(crate) unsafe fn declare_subscriber_on(
         // on its own face, which is told the tokens of the others. Refused as a token is, the
         // closure the engine dropped having run its drop. It is handed back as the same
         // `z_owned_subscriber_t` a data subscription is, so one `z_undeclare_subscriber`
-        // retracts both, and waits for the callback to be let go of.
-        let sink = LivelinessSink::shared(make_liveliness_callback(Arc::new(cclosure)));
+        // retracts both, and waits for the callback to be let go of. The callback is told of the
+        // key, not of each token on it, as upstream's router tells the session's own face: a key
+        // already told is not told again (`zenoh/src/net/routing/hat/peer/token.rs` @
+        // `fn maybe_propagate_token(`) and goes when no face holds a token on it
+        // (`zenoh/src/net/routing/dispatcher/token.rs` @ `pub(crate) fn undeclare_token(`). An
+        // engine that tells each token keeps them apart by the face that holds them.
+        let sink = LivelinessSink::per_key(make_liveliness_callback(Arc::new(cclosure)));
         let engine = held.engine();
         let row = match engine.declare_entity_on_link_set(
             &ke,
             WireKey::literal(),
             links,
             None,
-            EntityOrder::LivelinessSubscriber { history, sink },
+            EntityOrder::liveliness_subscriber(history, sink),
         ) {
             Ok(declared) => declared.id,
             Err(Refusal::Closed) => return crate::result::Z_EGENERIC,
@@ -544,7 +549,7 @@ pub unsafe extern "C" fn z_liveliness_get_options_default(this_: *mut z_liveline
 ///
 /// The request is a CURRENT liveliness `Interest`, each live token comes back as
 /// a `Declare(DeclToken)` and the snapshot ends with one `DeclFinal`. wz models
-/// that with [`wz_runtime_tokio::session::Session::liveliness_get`], whose
+/// that as the engine's get of the tokens, whose
 /// application surface is already reply-shaped — which is why this maps onto the
 /// same `z_owned_closure_reply_t` and the same `crate::get::fire_reply` marshal
 /// `z_get` uses, rather than a parallel one.
@@ -555,7 +560,7 @@ pub unsafe extern "C" fn z_liveliness_get_options_default(this_: *mut z_liveline
 /// (`liveliness_to_self`), and one leg per connected face; a node answers from its own tables and
 /// asks a router above it. Each leg holds a count of the get's one callback, so a face that
 /// finalises early cannot complete the snapshot while later faces are still being issued, and a
-/// refused get answers as a refused `z_get` does ([`crate::get::get_answer`]).
+/// refused get answers as a refused `z_get` does (`crate::get::get_answer`).
 ///
 /// # Safety
 /// `session` must be a valid loaned session; `key_expr` must be a valid loaned
@@ -623,12 +628,14 @@ pub(crate) unsafe fn liveliness_get_on(
             return crate::result::Z_ENULL;
         };
         let ke = ke.to_owned();
-        if wz_runtime_tokio::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
+        if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
             return crate::result::Z_EINVAL;
         }
-        // A NULL options pointer is upstream's "defaults", not an error.
+        // A NULL options pointer is upstream's "defaults", not an error: the session's
+        // `queries_default_timeout`, which upstream's liveliness get starts from
+        // (`zenoh/src/api/liveliness.rs` @ `timeout: self.session.queries_default_timeout(),`).
         let timeout_ms = if options.is_null() {
-            0
+            u64::from(held.queries_default_timeout_ms())
         } else {
             // SAFETY: the caller's contract.
             unsafe { (*options).timeout_ms }
@@ -648,27 +655,25 @@ pub(crate) unsafe fn liveliness_get_on(
         let callback = crate::get::reply_callback(closure);
         // A node answers from its own tables, which read no restriction of links: the engine
         // refuses a get that states one, and asks nothing.
-        let issued = match held {
-            crate::session::SessionHandle::Registry(state) => {
-                SessionEngine::get_on_link_set(&*state.shared, ask, links, token, callback)
-            }
-            #[cfg(feature = "router-node")]
-            crate::session::SessionHandle::Node(node) => {
-                SessionEngine::get_on_link_set(&**node, ask, links, token, callback)
-            }
-        };
+        let issued = wz_capi_port::SessionApi::get_on_link_set(
+            held.engine_ref(),
+            ask,
+            links,
+            token,
+            callback,
+        );
         crate::get::get_answer(issued)
     })
 }
 
-#[cfg(test)]
+// The tests open a peer that listens, which a build does with `peer`.
+#[cfg(all(test, feature = "peer"))]
 mod tests {
     use super::*;
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use crate::abi::z_loaned_sample_t;
-    use wz_capi_core::faces::{SessionResources, SharedSession};
 
     /// How many puts, deletes and drops the C closure below saw.
     static PUTS: AtomicUsize = AtomicUsize::new(0);
@@ -690,109 +695,163 @@ mod tests {
         DROPS.fetch_add(1, Ordering::SeqCst);
     }
 
-    /// A token and a liveliness subscriber the doors hold as rows of their session's engine are
-    /// retracted through the port: the subscriber, on a session that tells its own subscribers
-    /// of its own tokens as zenoh-c's does, hears the token's PUT when it is declared and its
-    /// DELETE when its handle is undeclared, and its C closure has been let go of by the time
-    /// its own undeclare returns. CONTROLS: no DELETE while the token stands, no drop while the
+    /// A token and a liveliness subscriber the doors declare on a session's engine are retracted
+    /// through it: the subscriber, on a session that tells its own subscribers of its own tokens
+    /// as zenoh-c's does, hears the token's PUT inside the call that declares it and its DELETE
+    /// inside the call that undeclares it, and its C closure has been let go of by the time its
+    /// own undeclare returns. CONTROLS: no DELETE while the token stands, no drop while the
     /// subscriber stands. Red on a token whose drop retracts by anything but the engine's row,
     /// on a callback that maps the kinds otherwise, or on a subscriber's undeclare that returns
     /// before its closure is let go of.
     #[test]
-    fn a_token_and_a_liveliness_subscriber_are_retracted_through_the_port() {
-        let mut resources = SessionResources::under(
-            wz_session_core::policy::SessionPolicy::of_original(crate::session::STANDS_IN_FOR),
-        );
-        resources.liveliness_to_self = true;
-        let shared = Arc::new(
-            SharedSession::new_with_resources(
-                wz_runtime_tokio::runtime_impl::TokioTime::new(),
-                [0x5b; 16].into(),
-                resources,
-            )
-            .expect("test host entropy"),
-        );
-        let engine = shared.as_engine();
+    fn a_token_and_a_liveliness_subscriber_are_retracted_through_the_engine() {
+        use std::ffi::CString;
+
+        use crate::abi::{z_moved_subscriber_t, z_view_keyexpr_t};
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use crate::session::quiet_peer::{close, open};
+        use crate::session::z_session_loan;
+
         PUTS.store(0, Ordering::SeqCst);
         DELETES.store(0, Ordering::SeqCst);
         DROPS.store(0, Ordering::SeqCst);
+        // SAFETY: a session, key views, a closure, a subscriber and a token this test makes, each
+        // a local moved once.
+        unsafe {
+            let session = open();
+            let view_of = |text: &CString| {
+                let mut view: z_view_keyexpr_t = std::mem::zeroed();
+                assert_eq!(z_view_keyexpr_from_str(&mut view, text.as_ptr()), Z_OK);
+                view
+            };
+            let (watched, on) = (
+                CString::new("wz/live/**").unwrap(),
+                CString::new("wz/live/a").unwrap(),
+            );
+            let (watched, on) = (view_of(&watched), view_of(&on));
 
-        let closure = Arc::new(CClosure::new(
-            std::ptr::null_mut(),
-            Some(count_kind as unsafe extern "C" fn(*const z_loaned_sample_t, *mut c_void)),
-            Some(count_drop as unsafe extern "C" fn(*mut c_void)),
-        ));
-        let row = engine
-            .declare_entity_on_link_set(
-                "wz/live/**",
-                WireKey::literal(),
-                LinkRestriction::Any,
+            let mut closure: z_owned_closure_sample_t = std::mem::zeroed();
+            crate::sub::z_closure_sample(
+                &mut closure,
+                Some(count_kind),
+                Some(count_drop),
+                std::ptr::null_mut(),
+            );
+            let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
+            assert_eq!(
+                z_liveliness_declare_subscriber(
+                    z_session_loan(&session),
+                    &mut subscriber,
+                    z_view_keyexpr_loan(&watched),
+                    (&mut closure as *mut z_owned_closure_sample_t)
+                        .cast::<z_moved_closure_sample_t>(),
+                    std::ptr::null_mut(),
+                ),
+                Z_OK
+            );
+            let mut token: z_owned_liveliness_token_t = std::mem::zeroed();
+            assert_eq!(
+                z_liveliness_declare_token(
+                    z_session_loan(&session),
+                    &mut token,
+                    z_view_keyexpr_loan(&on),
+                    std::ptr::null()
+                ),
+                Z_OK
+            );
+            assert_eq!(
+                (PUTS.load(Ordering::SeqCst), DELETES.load(Ordering::SeqCst)),
+                (1, 0),
+                "CONTROL: the token's PUT, and no DELETE while it stands"
+            );
+
+            assert_eq!(
+                z_liveliness_undeclare_token(
+                    (&mut token as *mut z_owned_liveliness_token_t)
+                        .cast::<z_moved_liveliness_token_t>()
+                ),
+                Z_OK
+            );
+            assert_eq!(
+                DELETES.load(Ordering::SeqCst),
+                1,
+                "the token's undeclare retracted it, and the subscriber heard"
+            );
+
+            assert_eq!(
+                DROPS.load(Ordering::SeqCst),
+                0,
+                "CONTROL: the closure stands with the subscriber"
+            );
+            assert_eq!(
+                crate::sub::z_undeclare_subscriber(
+                    (&mut subscriber as *mut z_owned_subscriber_t).cast::<z_moved_subscriber_t>()
+                ),
+                Z_OK
+            );
+            assert_eq!(
+                DROPS.load(Ordering::SeqCst),
+                1,
+                "the closure was let go of by the time the undeclare returned"
+            );
+            close(session);
+        }
+    }
+
+    /// A liveliness get asks the session's engine: a closed session refuses it with zenoh-c's
+    /// closed-session code, and the C closure is let go of once, within the call. Red on a door
+    /// that asks anything but the engine the session holds, or that keeps the closure.
+    #[cfg(feature = "liveliness-get")]
+    #[test]
+    fn a_liveliness_get_on_a_closed_session_is_refused_by_its_engine() {
+        use std::ffi::CString;
+
+        use crate::abi::{z_moved_closure_reply_t, z_owned_closure_reply_t, z_view_keyexpr_t};
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use crate::session::quiet_peer::{close, open};
+        use crate::session::{z_close, z_session_loan, z_session_loan_mut};
+
+        static GET_DROPS: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C" fn count_get_drop(_context: *mut c_void) {
+            GET_DROPS.fetch_add(1, Ordering::SeqCst);
+        }
+
+        // SAFETY: a session, a key view and a closure this test makes, each a local.
+        unsafe {
+            let mut session = open();
+            assert_eq!(
+                z_close(z_session_loan_mut(&mut session), std::ptr::null_mut()),
+                crate::result::Z_OK
+            );
+            let key = CString::new("wz/liveliness/closed").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(
+                z_view_keyexpr_from_str(&mut view, key.as_ptr()),
+                crate::result::Z_OK
+            );
+            let mut closure: z_owned_closure_reply_t = std::mem::zeroed();
+            crate::get::z_closure_reply(
+                &mut closure,
                 None,
-                EntityOrder::LivelinessSubscriber {
-                    history: false,
-                    sink: LivelinessSink::shared(make_liveliness_callback(closure)),
-                },
-            )
-            .expect("an open session with ids left declares")
-            .id;
-        let mut subscriber = z_owned_subscriber_t::from_handle(state_handle(
-            SubscriberHolder {
-                engine: Arc::clone(&engine),
-                row,
-                #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-                zid: [0x5b; 16],
-            },
-            "wz/live/**".to_owned(),
-        ));
-
-        let row = engine
-            .declare_entity_on_link_set(
-                "wz/live/a",
-                WireKey::literal(),
-                LinkRestriction::Any,
-                None,
-                EntityOrder::Token,
-            )
-            .expect("an open session with ids left declares")
-            .id;
-        let mut token =
-            z_owned_liveliness_token_t::from_handle(Box::into_raw(Box::new(TokenState {
-                engine,
-                row,
-            })) as Handle);
-        assert_eq!(
-            (PUTS.load(Ordering::SeqCst), DELETES.load(Ordering::SeqCst)),
-            (1, 0),
-            "CONTROL: the token's PUT, and no DELETE while it stands"
-        );
-
-        // SAFETY: a live owned token on this frame, moved once.
-        let undeclared = unsafe {
-            z_liveliness_undeclare_token((&mut token as *mut z_owned_liveliness_token_t).cast())
-        };
-        assert_eq!(undeclared, Z_OK);
-        assert_eq!(
-            DELETES.load(Ordering::SeqCst),
-            1,
-            "the token's undeclare retracted it, and the subscriber heard"
-        );
-
-        assert_eq!(
-            DROPS.load(Ordering::SeqCst),
-            0,
-            "CONTROL: the closure stands with the subscriber"
-        );
-        // SAFETY: a live owned subscriber on this frame, moved once.
-        let undeclared = unsafe {
-            crate::sub::z_undeclare_subscriber(
-                (&mut subscriber as *mut z_owned_subscriber_t).cast(),
-            )
-        };
-        assert_eq!(undeclared, Z_OK);
-        assert_eq!(
-            DROPS.load(Ordering::SeqCst),
-            1,
-            "the closure was let go of by the time the undeclare returned"
-        );
+                Some(count_get_drop),
+                std::ptr::null_mut(),
+            );
+            assert_eq!(
+                z_liveliness_get(
+                    z_session_loan(&session),
+                    z_view_keyexpr_loan(&view),
+                    (&mut closure as *mut z_owned_closure_reply_t)
+                        .cast::<z_moved_closure_reply_t>(),
+                    std::ptr::null_mut(),
+                ),
+                crate::result::Z_ESESSION_CLOSED
+            );
+            assert_eq!(
+                GET_DROPS.load(Ordering::SeqCst),
+                1,
+                "let go of within the call"
+            );
+            close(session);
+        }
     }
 }

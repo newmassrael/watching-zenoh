@@ -316,6 +316,11 @@ pub const CALLBACK_THREADS: usize = generated::CALLBACK_THREADS;
 /// row of the heap when none is vacant, and the table keeps it for the next open.
 pub const ENGINE_ROWS: usize = generated::ENGINE_ROWS;
 
+/// The threads a host process runs at once through the library: the records of the host's pool of
+/// threads (`wz-host-sync`'s `THREADS`, which reads this limit from the same declaration), a
+/// session's read task among them. A thread past them is refused, and the open that asked for it.
+pub const HOST_THREADS: usize = generated::HOST_THREADS;
+
 /// The owned samples a program holds through the C ABI at once: the slots of the process's pool of
 /// samples, reserved as [`HELD_SESSIONS`]'s is.
 pub const HELD_SAMPLES: usize = generated::HELD_SAMPLES;
@@ -362,6 +367,11 @@ pub const HELD_LARGE_PAYLOAD_BLOCKS: usize = generated::HELD_LARGE_PAYLOAD_BLOCK
 /// encodings, each with room for a schema of [`MAX_ENCODING_SCHEMA_BYTES`], reserved as
 /// [`HELD_SESSIONS`]'s pool is.
 pub const HELD_ENCODINGS: usize = generated::HELD_ENCODINGS;
+
+/// The bytes writers and serializers a program holds through the C ABI at once: the slots of the
+/// process's pool of writers, from a writer's empty to its finish or its drop, reserved as
+/// [`HELD_SESSIONS`]'s pool is.
+pub const HELD_WRITERS: usize = generated::HELD_WRITERS;
 
 /// The longest schema an encoding a program builds may carry, and the room every place that keeps
 /// an encoding to send it later holds for one. A longer one is refused where it is made, never cut
@@ -584,15 +594,10 @@ pub const GROUP_READS_PER_MOVE: usize = generated::GROUP_READS_PER_MOVE;
 /// any declared keyexpr. A key past it is refused as a typed error, not shortened.
 pub const MAX_ADMIN_KEY_BYTES: usize = 2 * MAX_KEYEXPR_BYTES;
 
-/// Maximum byte length of one static-scouting peer locator string
-/// (`deploy.connect[]` entry, e.g. `"udp/192.168.1.10:7447"`). Bounds the
-/// [`crate::bounded::BoundedString`] each
-/// `crate::scout_static::synth_static_locators` entry is built into on
-/// the no-alloc backing; a configured locator longer than this is rejected
-/// (skipped) rather than truncated. Matches the conservative per-locator
-/// length the scouting Hello sizing uses (docs/scouting-fsm.md §2.6,
-/// "per-locator length of 64 bytes") — long enough for an `ipv6` locator
-/// with a `proto/` prefix and port, with margin.
+/// The longest locator, in bytes, a node stores (one it is told to connect to, one it listens
+/// on) and the longest named end of a link it reports: the text of each locator row, and the
+/// bound a program's locator is refused past where it states it, never cut short. Its default
+/// holds a host named by the longest name RFC 1035 allows.
 pub const MAX_LOCATOR_LEN: usize = generated::MAX_LOCATOR_LEN;
 
 /// The longest endpoint, socket keys included, a session joins a multicast group by: the text a
@@ -612,11 +617,24 @@ pub const MAX_RAWETH_ENDPOINT_LEN: usize = generated::MAX_RAWETH_ENDPOINT_LEN;
 /// A JOIN from one more is not admitted while every row is held.
 pub const MAX_GROUP_MEMBERS: usize = generated::MAX_GROUP_MEMBERS;
 
+/// The multicast groups a session joins at once, the one its listen key names among them; an
+/// open of more is refused. A session joins at most one a group slot of a set of links names.
+pub const MAX_SESSION_GROUPS: usize = generated::MAX_SESSION_GROUPS;
+
 /// The keyexpr ids one member of a multicast group may hold declared to a session whose group
 /// lends its records: the rows each member's are noted in, so that what it declared is unbound when
 /// it leaves. A declaration of one more new id is refused and counted as one past the alias table's
 /// room is, and a key the member names by it is dropped, as one naming an undeclared id is.
 pub const MAX_MEMBER_KEYEXPRS: usize = generated::MAX_MEMBER_KEYEXPRS;
+
+/// The nodes a session's gossip holds beside its own: the rows of the nodes a face reached or a
+/// list told of. A node told of when every row is held is not kept, not dialled and counted, and
+/// is told of again by the next list that names it.
+pub const MAX_GOSSIP_NODES: usize = generated::MAX_GOSSIP_NODES;
+
+/// The locators a session's gossip keeps of one node, in the order the node advertised them. A
+/// locator past them, or longer than a locator's row, is skipped whole and counted.
+pub const MAX_GOSSIP_LOCATORS: usize = generated::MAX_GOSSIP_LOCATORS;
 
 /// The interfaces a scouting window asks on: the rows its ask sockets are held in, beside the
 /// group's socket. An interface past them is left out and counted, as zenoh-pico's scout leaves
@@ -633,6 +651,25 @@ pub const MAX_SCOUT_INTERFACES: usize = generated::MAX_SCOUT_INTERFACES;
 /// `mcu_target.yaml:263 = 8`): a static deploy is a small fixed peer set
 /// (e.g. one AP for a fixed AP<->MCU pair), so few configured locators.
 pub const MAX_STATIC_CONNECT: usize = generated::MAX_STATIC_CONNECT;
+
+/// The network interfaces one link's subject names (`link::InterfaceNames`): the rows of a
+/// fixed image's table of them in each link. A link whose stack names more reports interfaces it
+/// could not tell.
+pub const LINK_INTERFACES: usize = generated::LINK_INTERFACES;
+
+/// The longest interface name, in bytes, a link's subject keeps: the text of each row of
+/// [`LINK_INTERFACES`]. A longer name leaves the link's interfaces untold, never cut short.
+pub const LINK_INTERFACE_NAME_BYTES: usize = generated::LINK_INTERFACE_NAME_BYTES;
+
+/// The longest common name, in bytes, a link keeps of its peer's leaf certificate
+/// (`credential_identity::CommonName`). A certificate whose common name is longer is refused
+/// with its link, never kept cut short.
+pub const LINK_COMMON_NAME_BYTES: usize = generated::LINK_COMMON_NAME_BYTES;
+
+/// The links one face holds to its peer at most in a build with multilink: the most
+/// `transport/unicast/max_links` may state, past which an open is refused, and the links a
+/// face's snapshot holds in place (`face::FACE_LINKS`).
+pub const MAX_FACE_LINKS: usize = generated::MAX_FACE_LINKS;
 
 /// Maximum number of nodes a fixed-memory image holds a session with BY THEIR ZID, beside the
 /// [`MAX_STATIC_CONNECT`] locators it is told to connect to: the peers a lifecycle `open` names
@@ -656,6 +693,25 @@ pub const MAX_FACES: usize = generated::MAX_FACES;
 /// a link past either bound is taken off its port and closed rather than left waiting there.
 pub const MAX_ACCEPT_PENDING: usize = generated::MAX_ACCEPT_PENDING;
 
+/// Maximum number of subscribers a node that routes holds for all its faces at once, those its
+/// clients declared and those its mesh neighbours sourced. The heap profile holds no bound unless
+/// a session's limits state one, as zenoh's router holds none; the fixed profile holds this many.
+/// A declaration that would add one more is refused and counted, and is not passed on.
+pub const ROUTER_MAX_SUBSCRIBERS: usize = generated::ROUTER_MAX_SUBSCRIBERS;
+
+/// Maximum number of queryables a node that routes holds for all its faces at once, held as
+/// [`ROUTER_MAX_SUBSCRIBERS`] is.
+pub const ROUTER_MAX_QUERYABLES: usize = generated::ROUTER_MAX_QUERYABLES;
+
+/// Maximum number of liveliness tokens a node that routes holds for all its faces at once, held
+/// as [`ROUTER_MAX_SUBSCRIBERS`] is.
+pub const ROUTER_MAX_TOKENS: usize = generated::ROUTER_MAX_TOKENS;
+
+/// Maximum number of future interests a node that routes holds for all its faces at once, one row
+/// per kind of declaration an interest asks for, held as [`ROUTER_MAX_SUBSCRIBERS`] is. Past it an
+/// interest is answered with what the node holds now and is not kept.
+pub const ROUTER_MAX_INTERESTS: usize = generated::ROUTER_MAX_INTERESTS;
+
 /// How many receive buffers the links of a session whose engine lends them from its arena share
 /// at most: a link holds one only while it holds part of a batch or something it was asked to
 /// keep, and reads into a free one otherwise, as zenoh-pico reads every peer into its transport's
@@ -677,18 +733,6 @@ pub const HANDED_LEG_BYTES: usize = generated::HANDED_LEG_BYTES;
 /// waiting for the links of their peers, in slots of the batch it advertises that its engine lends
 /// from its arena; a datagram that finds every slot held is dropped and counted. At least `1`.
 pub const UDP_PORT_SLOTS: usize = generated::UDP_PORT_SLOTS;
-
-/// How many outbound slots the links of a session whose engine lends them from its arena share at
-/// most: a link holds one from a frame's encode to its write, a frame its stream took in part
-/// until the rest is written, and a batch frame left open only while the pool keeps another free,
-/// as zenoh-pico encodes every message into its transport's one write buffer.
-/// At least `1`.
-pub const TX_POOL_SLOTS: usize = generated::TX_POOL_SLOTS;
-
-const _: () = assert!(
-    TX_POOL_SLOTS >= 1,
-    "a pool of no outbound slot sends nothing"
-);
 
 /// How many buffers, each of [`PICO_FRAG_MAX_BYTES`], the links of a session whose engine lends
 /// them from its arena share at most to rejoin fragmented messages in: a chain holds one from its
@@ -782,6 +826,12 @@ pub const E2E_SUPERVISED_STREAMS: usize = generated::E2E_SUPERVISED_STREAMS;
 /// program's bytes are refused and nothing is sized by it.
 pub const APP_LINK_QUEUE_BYTES: usize = generated::APP_LINK_QUEUE_BYTES;
 
+/// The most bytes the storage of one serializer takes under the process's quota
+/// (`serde_format::Quota::held_to`), the build's value where nothing states one. A quota: a
+/// value a serializer writes past it is refused whole, and nothing is sized by it. `0` states
+/// none, every preset's.
+pub const SERIALIZE_QUOTA_BYTES: usize = generated::SERIALIZE_QUOTA_BYTES;
+
 /// How many event records the node's event ring holds (`event_ring::EventRing`). A count of
 /// records of a fixed size, so it sizes the ring's memory. At least `1`.
 pub const EVENT_RING_SLOTS: usize = generated::EVENT_RING_SLOTS;
@@ -789,6 +839,15 @@ pub const EVENT_RING_SLOTS: usize = generated::EVENT_RING_SLOTS;
 /// How many integer arguments one event record carries (`event_ring::Record`). At most `255`:
 /// the count is one byte of a record's meta word.
 pub const EVENT_RECORD_ARGS: usize = generated::EVENT_RECORD_ARGS;
+
+/// How many records of the library's log the process holds until they are handed to the program's
+/// sink (`log-sink`). Each is a place of [`LOG_MESSAGE_BYTES`], so it sizes the ring's memory.
+/// At least `1`.
+pub const LOG_RECORDS_HELD: usize = generated::LOG_RECORDS_HELD;
+
+/// The most bytes of one message of the library's log (`log-sink`), before its NUL: a longer one
+/// is cut and marked. At least `16`.
+pub const LOG_MESSAGE_BYTES: usize = generated::LOG_MESSAGE_BYTES;
 
 /// How many clock sources an application can register with the node at once, when `clock-source` is
 /// on (`wz_node_time::clock_registry`). `0` registers none and leaves the system clock the only
@@ -802,8 +861,8 @@ pub const E2E_SENDER_SLOTS: usize = generated::E2E_SENDER_SLOTS;
 
 /// The deepest replay one message, or one instance of it, keeps: how many of the frames it last
 /// sent a publisher holds for a subscriber that arrives later. Each message states its own depth,
-/// from `1` to this, and the message catalog's reader refuses one above
-/// it. At least `1`.
+/// from `1` to this, and the replay cache made on a session refuses one above that session's
+/// value. At least `1`.
 pub const REPLAY_DEPTH_MAX: usize = generated::REPLAY_DEPTH_MAX;
 
 const _: () = assert!(
@@ -819,6 +878,17 @@ pub const MESSAGE_CATALOG_ENTRIES: usize = generated::MESSAGE_CATALOG_ENTRIES;
 const _: () = assert!(
     MESSAGE_CATALOG_ENTRIES >= 1,
     "a message catalog holds at least one message"
+);
+
+/// The deepest replay one message of a message catalog states, when the `message-catalog`
+/// capability is on: a catalog whose message states a deeper one is refused when it is read, and
+/// the replay cache made on a session judges the depth again against [`REPLAY_DEPTH_MAX`] as
+/// that session holds it. At least `1`.
+pub const CATALOG_REPLAY_DEPTH_MAX: usize = generated::CATALOG_REPLAY_DEPTH_MAX;
+
+const _: () = assert!(
+    CATALOG_REPLAY_DEPTH_MAX >= 1,
+    "a message of a catalog that keeps a replay keeps at least one frame"
 );
 
 /// How many payload fields one message's instance key names, when `instance-key` is on. A keyer
@@ -891,10 +961,12 @@ pub const DECLARATION_SYNC_RX_NO_PROGRESS_MS: usize = generated::DECLARATION_SYN
 /// `msg._body._init._batch_size = Z_BATCH_UNICAST_SIZE;`). At most `u16::MAX`.
 pub const PICO_UNICAST_BATCH_BYTES: usize = generated::PICO_UNICAST_BATCH_BYTES;
 
-/// The batch size a group session of the pico ABI advertises in its Join, pico's
-/// `BATCH_MULTICAST_SIZE`, which pico requires every member to state alike
-/// (`vendor/zenoh-pico/src/transport/multicast/rx.c` @ `(msg->_batch_size != Z_BATCH_MULTICAST_SIZE)`).
-/// At most `u16::MAX`.
+/// The most batch size a group session of the pico ABI may advertise in its Join, pico's
+/// `BATCH_MULTICAST_SIZE`, and what a group's datagrams are read into. pico requires every member
+/// to state one batch alike
+/// (`vendor/zenoh-pico/src/transport/multicast/rx.c` @ `(msg->_batch_size != Z_BATCH_MULTICAST_SIZE)`),
+/// so a session opens at pico's CMake default where this is more (`[limit.opening]` of
+/// `deploy/wz-config.toml`), and its config states up to this. At most `u16::MAX`.
 pub const PICO_MULTICAST_BATCH_BYTES: usize = generated::PICO_MULTICAST_BATCH_BYTES;
 
 /// The lease, in milliseconds, a session of the pico ABI advertises, unicast and in a Join: pico's
@@ -931,3 +1003,20 @@ pub const PICO_KEEPALIVES_PER_LEASE: usize = generated::PICO_KEEPALIVES_PER_LEAS
 /// accept (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
 /// `z_clock_advance_ms(&recv_deadline, Z_TRANSPORT_ACCEPT_TIMEOUT);`).
 pub const PICO_ACCEPT_TIMEOUT_MS: usize = generated::PICO_ACCEPT_TIMEOUT_MS;
+
+/// The packets a QUIC connection of a fixed-memory build has in flight that its peer must
+/// acknowledge: the rows of its table of what it sent (`wz-quic`'s `SENT_ROWS`, which reads this
+/// limit from the same declaration). The session core holds no such table.
+pub const QUIC_SENT_ROWS: usize = generated::QUIC_SENT_ROWS;
+
+/// The gaps a QUIC connection of a fixed-memory build keeps in what it received, for each of its
+/// packet numbers, its stream and a CRYPTO stream (`wz-quic`'s `RANGE_ROWS`).
+pub const QUIC_RANGE_ROWS: usize = generated::QUIC_RANGE_ROWS;
+
+/// The bytes of its stream a QUIC connection of a fixed-memory build holds written and not yet
+/// acknowledged (`wz-quic`'s `SEND_RING_BYTES`).
+pub const QUIC_SEND_RING_BYTES: usize = generated::QUIC_SEND_RING_BYTES;
+
+/// The bytes of its stream a QUIC connection of a fixed-memory build holds received and not yet
+/// read, the window it states to its peer (`wz-quic`'s `RECEIVE_RING_BYTES`).
+pub const QUIC_RECEIVE_RING_BYTES: usize = generated::QUIC_RECEIVE_RING_BYTES;

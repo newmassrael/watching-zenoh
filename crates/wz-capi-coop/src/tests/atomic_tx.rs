@@ -1,0 +1,445 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! A publish that states the all-or-none form (policy `multi-route-atomic-tx`), on a build that
+//! carries it out (`atomic-tx`): sent under its face's promise on a session whose policy admits
+//! it, refused by name with nothing sent on one whose policy is off. The order of the asking, the
+//! sending and the giving back is `engine::atomic`'s, tested there without a link.
+//!
+//! The router is the world's stand-in (`tests::sim`), under each seed of its list.
+
+use wz_capi_port::{FanoutError, StatementNotHonoured, WireKey};
+use wz_session_core::locality::Locality;
+use wz_session_core::publish_options::PublishOptions;
+
+use super::sim::{each_seed, Sim};
+use super::CatchAll;
+
+/// The policies of a build's defaults, with `multi-route-atomic-tx` on.
+fn atomic_policy() -> wz_session_core::policy::SessionPolicy {
+    let mut policy = wz_session_core::policy::SessionPolicy::defaults();
+    policy
+        .select_multi_route_atomic_tx(wz_session_core::policy::MultiRouteAtomicTx::On)
+        .expect("the test build's domain holds every value");
+    policy
+}
+
+/// On a session whose policy admits the form, an all-or-none publish reaches the router's face;
+/// the same publish on a session whose policy is off is refused by name and reaches no face, and
+/// the plain publish after it is the one the second router sees. Turned red by an engine that
+/// still refuses the form, by a publish of the form sent to no face though its one face had room,
+/// or by a refusal that reads the build and not the session's policy.
+#[test]
+fn an_all_or_none_publish_reaches_the_face_of_a_session_that_admits_it() {
+    let atomic = PublishOptions::put()
+        .with_locality(Locality::Remote)
+        .with_atomic_tx();
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::Held);
+        let engine = sim.open_under(sim.config(), atomic_policy());
+        assert_eq!(
+            engine.publish_on_wire_all("demo/atomic/a", &WireKey::literal(), b"all", &atomic),
+            Ok(0),
+            "the session admits the form"
+        );
+        sim.turns_until("the router to receive the publish", || {
+            router.seen(|s| s.samples.iter().any(|(_, v)| v == b"all"))
+        });
+    });
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let refusing = sim.stand_in(CatchAll::Held);
+        let off = sim.open(sim.config());
+        assert_eq!(
+            off.publish_on_wire_all("demo/atomic/b", &WireKey::literal(), b"refused", &atomic),
+            Err(FanoutError::NotHonoured(StatementNotHonoured::AtomicTx))
+        );
+        off.publish_on_wire_all(
+            "demo/atomic/b",
+            &WireKey::literal(),
+            b"plain",
+            &PublishOptions::put().with_locality(Locality::Remote),
+        )
+        .expect("a publish that states nothing is sent");
+        sim.turns_until("the second router to receive the plain put", || {
+            refusing.seen(|s| s.samples.iter().any(|(_, v)| v == b"plain"))
+        });
+        assert_eq!(
+            refusing.seen(|s| s.samples.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>()),
+            vec![b"plain".to_vec()],
+            "the refused publish went out on no link"
+        );
+    });
+}
+
+/// An all-or-none publish on a build that carries a link's egress gate (`interceptors`): each
+/// face's Push is asked of its link's gate before its room, a face the gate refuses takes no part
+/// and the faces it admits are sent the Push, as upstream asks each face's interceptors before
+/// its transport takes a message and goes on to the next face
+/// (`zenoh/src/net/primitives/mux.rs` @
+/// `self.can_schedule(&mut msg) && self.handler.schedule(msg).unwrap_or(false)`).
+///
+/// The links are the world's streams (`tests::sim`): a listener whose policy admits the form
+/// and the clients that dial it, under each seed of its list.
+#[cfg(all(feature = "interceptors", feature = "connectivity"))]
+mod through_the_gate {
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::sync::{Arc, Mutex};
+
+    use wz_capi_port::WireKey;
+    use wz_router_core::interceptor::{
+        AclConfig, AclFlow, AclMessage, AclPolicy, AclRule, InterceptorConfig, Permission,
+        SubjectSelector, Zid,
+    };
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+
+    use super::super::sim::{each_seed, HandedSession, Sim, SESSION_HOST};
+    use super::super::transport_mode::hear;
+    use super::super::{client_config, config_zid};
+    use super::atomic_policy;
+    use crate::CoopConfig;
+    use wz_session_core::WhatAmI;
+
+    /// What a subscriber heard: each sample's key and payload.
+    type Heard = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
+
+    /// The zids of the two clients, each a byte four times.
+    const FIRST: u8 = 0xc1;
+    const SECOND: u8 = 0xc2;
+
+    /// A listener on the session's host whose policy admits the all-or-none form, stating
+    /// `policy`, handed to the world, and the endpoint it is bound to.
+    fn listener(sim: &Sim, policy: Option<InterceptorConfig>) -> (HandedSession, String) {
+        let engine = sim
+            .open_ip_keyed(
+                SESSION_HOST,
+                CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(0xa1),
+                    listen: vec![format!("tcp/{SESSION_HOST}:0")],
+                    traffic_policy: policy,
+                    ..client_config()
+                },
+                atomic_policy(),
+                crate::OpenKeyIds::none(),
+            )
+            .expect("the session opens");
+        let endpoint = engine.listening().pop().expect("one port is bound");
+        (sim.hand(engine), endpoint)
+    }
+
+    /// A client on host `10.0.0.host` whose zid is made of `byte`, dialling `endpoint`, handed to
+    /// the world once `listener` holds `faces` faces.
+    fn client(
+        sim: &Sim,
+        listener: &HandedSession,
+        endpoint: &str,
+        (byte, host): (u8, u8),
+        faces: usize,
+    ) -> HandedSession {
+        let client = sim.hand(sim.open_ip_on(
+            IpAddr::V4(Ipv4Addr::new(10, 0, 0, host)),
+            CoopConfig {
+                endpoints: vec![endpoint.to_owned()],
+                zid: config_zid(byte),
+                ..client_config()
+            },
+        ));
+        sim.turns_until("the listener to hold the client's face", || {
+            listener.faces_up() == faces
+        });
+        client
+    }
+
+    fn has_heard(heard: &Heard, key: &str) -> bool {
+        heard.lock().unwrap().iter().any(|(at, _)| at == key)
+    }
+
+    /// An all-or-none put of `listener`'s on `key`.
+    fn put_all_or_none(listener: &HandedSession, key: &str) {
+        let atomic = PublishOptions::put()
+            .with_locality(Locality::Remote)
+            .with_atomic_tx();
+        listener
+            .publish_on_wire_all(key, &WireKey::literal(), b"x", &atomic)
+            .expect("the session admits the form");
+    }
+
+    /// A policy that allows what no rule names and denies, on egress, a put on a key under
+    /// `lab/secret/` to the face of the peer whose zid is made of `byte`.
+    fn denying_secret_puts_to(byte: u8) -> InterceptorConfig {
+        InterceptorConfig::default().with_acl(AclPolicy::new(AclConfig {
+            default_permission: Permission::Allow,
+            rules: vec![AclRule {
+                subject: SubjectSelector::Zid(Zid::try_from(vec![byte; 4]).expect("a zid")),
+                key_exprs: vec!["lab/secret/**".to_owned()],
+                messages: vec![AclMessage::Put],
+                flow: AclFlow::Egress,
+                permission: Permission::Deny,
+                link_protocols: Vec::new(),
+                interfaces: Vec::new(),
+                usernames: Vec::new(),
+                cert_common_names: Vec::new(),
+            }],
+        }))
+    }
+
+    /// The keys each of two clients hears, past the puts that found them ready, of an all-or-none
+    /// put on `lab/secret/a` and then one on `lab/open/end` from a listener stating `policy`:
+    /// read once both heard the second, which each link carries after the first, in its order.
+    fn heard_of_two_all_or_none_puts(
+        seed: u64,
+        policy: Option<InterceptorConfig>,
+    ) -> [Vec<String>; 2] {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = listener(&sim, policy);
+        let first = client(&sim, &listener, &endpoint, (FIRST, 3), 1);
+        let second = client(&sim, &listener, &endpoint, (SECOND, 4), 2);
+        let heard = [hear(&first, "lab/**"), hear(&second, "lab/**")];
+        // The listener learns of each client's subscriber over its link: it puts until both hear.
+        sim.turns_until("both clients to hear the listener", || {
+            put_all_or_none(&listener, "lab/open/ready");
+            heard.iter().all(|heard| has_heard(heard, "lab/open/ready"))
+        });
+        put_all_or_none(&listener, "lab/secret/a");
+        put_all_or_none(&listener, "lab/open/end");
+        sim.turns_until("both clients to hear the put after the secret one", || {
+            heard.iter().all(|heard| has_heard(heard, "lab/open/end"))
+        });
+        heard.map(|heard| past_ready(&heard))
+    }
+
+    /// The keys `heard` holds, in the order heard, past the puts that found its session ready.
+    fn past_ready(heard: &Heard) -> Vec<String> {
+        heard
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(key, _)| key.clone())
+            .filter(|key| key != "lab/open/ready")
+            .collect()
+    }
+
+    /// An all-or-none put the egress rules deny to one face reaches the other face and not that
+    /// one, and the put after it reaches both: the refused face takes no part in the promise, and
+    /// is not a face short of room that would send the put to none. The CONTROLS are the same
+    /// puts under no policy and under a rule naming a node that is neither client, which both
+    /// clients hear. Turned red by a promise asked of no gate (`Session::atomic_on_faces`),
+    /// under which the second client hears the secret put, or by a refusal read as a face short
+    /// of room (`LegRoom::NoRoom`), under which neither does.
+    #[test]
+    fn an_all_or_none_put_reaches_every_face_but_the_one_its_gate_refuses() {
+        each_seed(|seed| {
+            let both = vec!["lab/secret/a".to_owned(), "lab/open/end".to_owned()];
+            assert_eq!(
+                heard_of_two_all_or_none_puts(seed, None),
+                [both.clone(), both.clone()],
+                "CONTROL: no policy"
+            );
+            assert_eq!(
+                heard_of_two_all_or_none_puts(seed, Some(denying_secret_puts_to(0xd1))),
+                [both.clone(), both.clone()],
+                "CONTROL: a rule naming another node"
+            );
+            assert_eq!(
+                heard_of_two_all_or_none_puts(seed, Some(denying_secret_puts_to(SECOND))),
+                [both, vec!["lab/open/end".to_owned()]]
+            );
+        });
+    }
+
+    /// The size limits on the way out (`access-quota`), which a link's gate reads off the Push.
+    #[cfg(feature = "access-quota")]
+    mod size {
+        use super::*;
+        use wz_router_core::interceptor::InterceptorFlow;
+        use wz_router_core::interceptor_rules::low_pass::{LowPassMessage, LowPassRule};
+
+        /// A policy that refuses, on egress, a put on a key under `lab/size/` whose payload is
+        /// above four bytes.
+        fn at_most_four_bytes() -> InterceptorConfig {
+            InterceptorConfig::default().with_low_pass(vec![LowPassRule {
+                key_exprs: vec!["lab/size/**".to_owned()],
+                max_payload_size: 4,
+                messages: vec![LowPassMessage::Put],
+                flows: vec![InterceptorFlow::Egress],
+                link_protocols: Vec::new(),
+                interfaces: Vec::new(),
+            }])
+        }
+
+        /// An all-or-none put of `listener`'s of `payload` on `key`.
+        fn put_all_or_none_of(listener: &HandedSession, key: &str, payload: &[u8]) {
+            let atomic = PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_atomic_tx();
+            listener
+                .publish_on_wire_all(key, &WireKey::literal(), payload, &atomic)
+                .expect("the session admits the form");
+        }
+
+        /// The payloads a client hears on `lab/size/a` of an all-or-none put of five bytes and
+        /// one of four there from a listener stating `policy`, once it heard the put after them.
+        fn heard_under(seed: u64, policy: Option<InterceptorConfig>) -> Vec<Vec<u8>> {
+            let sim = Sim::new(seed);
+            let (listener, endpoint) = listener(&sim, policy);
+            let first = client(&sim, &listener, &endpoint, (FIRST, 3), 1);
+            let heard = hear(&first, "lab/**");
+            sim.turns_until("the client to hear the listener", || {
+                put_all_or_none(&listener, "lab/open/ready");
+                has_heard(&heard, "lab/open/ready")
+            });
+            put_all_or_none_of(&listener, "lab/size/a", b"12345");
+            put_all_or_none_of(&listener, "lab/size/a", b"1234");
+            put_all_or_none(&listener, "lab/open/end");
+            sim.turns_until("the client to hear the put after the two", || {
+                has_heard(&heard, "lab/open/end")
+            });
+            payloads_on(&heard, "lab/size/a")
+        }
+
+        /// The payloads `heard` holds on `key`, in the order heard.
+        fn payloads_on(heard: &Heard, key: &str) -> Vec<Vec<u8>> {
+            heard
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(at, _)| at == key)
+                .map(|(_, payload)| payload.clone())
+                .collect()
+        }
+
+        /// An all-or-none put above an egress size limit leaves on no link and the one at the
+        /// limit after it is heard: the gate is handed the Push with its payload, and the face it
+        /// refuses takes no part. The CONTROL is the same puts under no policy, both heard.
+        /// Turned red by a promise asked of no gate (`Session::atomic_on_faces`), under which
+        /// the client hears the five bytes, or by a gate handed the put without its payload.
+        #[test]
+        fn an_all_or_none_put_above_the_size_limit_leaves_on_no_link() {
+            each_seed(|seed| {
+                assert_eq!(
+                    heard_under(seed, None),
+                    [b"12345".to_vec(), b"1234".to_vec()],
+                    "CONTROL: no policy"
+                );
+                assert_eq!(
+                    heard_under(seed, Some(at_most_four_bytes())),
+                    [b"1234".to_vec()]
+                );
+            });
+        }
+    }
+
+    /// The QoS overwrite on the way out (`access-qos-overwrite`), which a link's gate gives the
+    /// Push it admits.
+    #[cfg(feature = "access-qos-overwrite")]
+    mod qos {
+        use super::*;
+        use wz_capi_port::SubscriberSink;
+        use wz_router_core::interceptor::InterceptorFlow;
+        use wz_router_core::interceptor_rules::qos_overwrite::{
+            PriorityUpdate, QosFilter, QosOverwriteMessage, QosOverwriteRule, QosOverwrites,
+        };
+        use wz_session_core::qos::Priority;
+        use wz_session_core::sink::SampleRef;
+
+        /// Each sample a client heard, by its key, with the band it was heard on.
+        type Bands = Vec<(String, Option<Priority>)>;
+
+        /// A policy that gives a put on a key under `lab/qos/`, on egress, the real-time band.
+        fn real_time_out() -> InterceptorConfig {
+            InterceptorConfig::default().with_qos_overwrite(vec![QosOverwriteRule {
+                zids: Vec::new(),
+                interfaces: Vec::new(),
+                link_protocols: Vec::new(),
+                messages: vec![QosOverwriteMessage::Put],
+                key_exprs: vec!["lab/qos/**".to_owned()],
+                overwrite: QosOverwrites {
+                    priority: Some(PriorityUpdate::Set(Priority::RealTime)),
+                    ..QosOverwrites::default()
+                },
+                flows: vec![InterceptorFlow::Egress],
+                filter: QosFilter::default(),
+                payload_size: None,
+            }])
+        }
+
+        /// The band of each sample a client hears, past the puts that found it ready, of an
+        /// all-or-none put on `lab/qos/a` and then one on `lab/open/a` from a listener stating
+        /// `policy`, once it heard the second.
+        fn bands_heard(seed: u64, policy: Option<InterceptorConfig>) -> Bands {
+            let sim = Sim::new(seed);
+            let (listener, endpoint) = listener(&sim, policy);
+            let client = client(&sim, &listener, &endpoint, (FIRST, 3), 1);
+            let heard: Arc<Mutex<Bands>> = Arc::default();
+            let into = heard.clone();
+            client
+                .declare_entity_on_wire(
+                    "lab/**",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                            into.lock().unwrap().push((
+                                sample.keyexpr.to_owned(),
+                                sample.qos.map(|qos| qos.priority()),
+                            ));
+                        }),
+                    ),
+                )
+                .expect("the session declares");
+            let heard_on = |key: &str| heard.lock().unwrap().iter().any(|(at, _)| at == key);
+            sim.turns_until("the client to hear the listener", || {
+                put_all_or_none(&listener, "lab/open/ready");
+                heard_on("lab/open/ready")
+            });
+            put_all_or_none(&listener, "lab/qos/a");
+            put_all_or_none(&listener, "lab/open/a");
+            sim.turns_until(
+                "the client to hear the put after the one overwritten",
+                || heard_on("lab/open/a"),
+            );
+            let bands = heard
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(key, _)| key != "lab/open/ready")
+                .cloned()
+                .collect();
+            bands
+        }
+
+        /// An all-or-none put the egress overwrite governs is heard on the real-time band, and the
+        /// put after it, on a key no rule names, on the band it was sent on. The CONTROL is the
+        /// same puts under no policy, neither heard on the real-time band. Turned red by a promise
+        /// made of the Push as it was built rather than as the gate left it
+        /// (`Session::atomic_on_faces`).
+        #[test]
+        fn an_all_or_none_put_the_overwrite_governs_is_heard_on_the_band_it_gives() {
+            each_seed(|seed| {
+                let control = bands_heard(seed, None);
+                let plain = control
+                    .iter()
+                    .find(|(key, _)| key == "lab/open/a")
+                    .expect("CONTROL: the put on lab/open/a is heard")
+                    .1;
+                assert!(
+                    control
+                        .iter()
+                        .all(|(_, band)| *band != Some(Priority::RealTime)),
+                    "CONTROL: no policy, {control:?}"
+                );
+                assert_eq!(
+                    bands_heard(seed, Some(real_time_out())),
+                    [
+                        ("lab/qos/a".to_owned(), Some(Priority::RealTime)),
+                        ("lab/open/a".to_owned(), plain),
+                    ]
+                );
+            });
+        }
+    }
+}

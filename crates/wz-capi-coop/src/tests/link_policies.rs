@@ -5,22 +5,23 @@
 //! on its links make their extension, and under the policy off they do as zenoh-pico's links do.
 //! `dial-in-flight`: a stream dial is left under way, or connects and waits in the call that
 //! begins it. `dial-address-reader`: a dial reads the address its endpoint writes with wz's reader,
-//! or hands the resolver every host.
+//! or hands the resolver every host. `link-interfaces`: a link keeps no more of the interfaces its
+//! stack names than the process's runtime lends.
 
 use std::sync::{Arc, Mutex};
 
 use wz_runtime_coop::link_cells::CountKind;
-use wz_runtime_coop::session_drive::{LinkOpenError, Locator, OpenedLink, SessionLinks};
-use wz_runtime_posix::stream::PosixTcpDial;
-use wz_runtime_posix::{PosixClock, PosixEntropy};
+use wz_runtime_coop::session_drive::{Locator, OpenedLink, SessionLinks};
+use wz_runtime_posix::host;
 #[cfg(feature = "dial-address-reader")]
 use wz_session_core::policy::DialAddressReader;
 #[cfg(feature = "dial-in-flight")]
 use wz_session_core::policy::DialInFlight;
 use wz_session_core::policy::SessionPolicy;
+use wz_session_core::transport_refusal::LinkOpenError;
 
-use super::{client_config, host_links, PosixLinks, LOOPBACK};
-use crate::{CoopConfig, CoopEngine, LinkCount, OpenError};
+use super::{client_config, host_links, HostLinks, LOOPBACK};
+use crate::{CoopConfig, LinkCount, OpenError, Session};
 
 /// What a session told its links of each policy, in the order told.
 #[derive(Debug, Default, Clone)]
@@ -29,24 +30,26 @@ struct Heard {
     dials_in_flight: Vec<bool>,
     #[cfg(feature = "dial-address-reader")]
     reads_dial_addresses: Vec<bool>,
+    #[cfg(feature = "link-interfaces")]
+    interfaces: Vec<wz_session_core::link::InterfaceBounds>,
 }
 
 /// The host's links, whose every dial is refused at once, keeping what the session tells them.
 struct Told {
-    inner: PosixLinks,
+    inner: HostLinks,
     heard: Arc<Mutex<Heard>>,
 }
 
 impl SessionLinks<LinkCount> for Told {
-    type Pump = <PosixLinks as SessionLinks<LinkCount>>::Pump;
+    type Pump = <HostLinks as SessionLinks<LinkCount>>::Pump;
 
-    type Dial = <PosixLinks as SessionLinks<LinkCount>>::Dial;
+    type Dial = <HostLinks as SessionLinks<LinkCount>>::Dial;
 
-    type Group = <PosixLinks as SessionLinks<LinkCount>>::Group;
+    type Group = <HostLinks as SessionLinks<LinkCount>>::Group;
 
-    type Listener = <PosixLinks as SessionLinks<LinkCount>>::Listener;
+    type Listener = <HostLinks as SessionLinks<LinkCount>>::Listener;
 
-    type Waits = <PosixLinks as SessionLinks<LinkCount>>::Waits;
+    type Waits = <HostLinks as SessionLinks<LinkCount>>::Waits;
 
     fn waits(&self) -> Self::Waits {
         self.inner.waits()
@@ -60,7 +63,7 @@ impl SessionLinks<LinkCount> for Told {
         self.inner.lend_buffers(tables);
     }
 
-    const LINK_CELL_BYTES: usize = <PosixLinks as SessionLinks<LinkCount>>::LINK_CELL_BYTES;
+    const LINK_CELL_BYTES: usize = <HostLinks as SessionLinks<LinkCount>>::LINK_CELL_BYTES;
 
     fn link_cell_bytes(&self) -> usize {
         self.inner.link_cell_bytes()
@@ -95,6 +98,16 @@ impl SessionLinks<LinkCount> for Told {
         self.inner.reads_dial_addresses()
     }
 
+    #[cfg(feature = "link-interfaces")]
+    fn hold_interfaces_to(&mut self, bounds: wz_session_core::link::InterfaceBounds) {
+        self.heard
+            .lock()
+            .expect("what was told")
+            .interfaces
+            .push(bounds);
+        self.inner.hold_interfaces_to(bounds);
+    }
+
     fn open_initiator(
         &self,
         _to: Locator,
@@ -106,18 +119,23 @@ impl SessionLinks<LinkCount> for Told {
 /// What a session opened under `policy` told its links; its one endpoint is refused, which ends
 /// the open after the links were told.
 fn told_under(policy: SessionPolicy) -> Heard {
+    told_with(policy, client_config())
+}
+
+/// [`told_under`] for a session opened with `config`, its endpoints aside.
+fn told_with(policy: SessionPolicy, config: CoopConfig) -> Heard {
     let heard = Arc::new(Mutex::new(Heard::default()));
     let links = Told {
-        inner: host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        inner: host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
         heard: heard.clone(),
     };
-    let refused = CoopEngine::open_with_policy(
+    let refused = Session::<_, _>::open_with_policy(
         links,
-        PosixClock,
-        PosixEntropy,
+        host::Clock,
+        host::Entropy,
         CoopConfig {
             endpoints: vec!["tcp/127.0.0.1:1".into()],
-            ..client_config()
+            ..config
         },
         policy,
     )
@@ -179,4 +197,37 @@ fn a_session_tells_its_links_to_read_dial_addresses_only_under_its_policy() {
             "{value:?}"
         );
     }
+}
+
+/// A session tells its links, once and before it dials, the bounds the process's runtime lends a
+/// link of the interfaces its stack names (`CoopConfig::process_rows`): the build's for a session
+/// whose process states none, and the lowered ones a process lends. Turned red by an open that
+/// tells its links nothing (the links keep the build's bounds whatever the process lends), or
+/// tells them the build's in place of its rows'.
+#[cfg(feature = "link-interfaces")]
+#[test]
+fn a_session_tells_its_links_the_interface_bounds_its_process_lends() {
+    use wz_session_core::link::InterfaceBounds;
+    use wz_session_core::process_limits::ProcessRows;
+    assert_eq!(
+        told_under(SessionPolicy::defaults()).interfaces,
+        [InterfaceBounds::BUILD],
+        "a process that states none"
+    );
+    let lent = ProcessRows {
+        link_interfaces: 1,
+        link_interface_name_bytes: 8,
+        ..ProcessRows::BUILD
+    };
+    let config = CoopConfig {
+        process_rows: lent,
+        ..client_config()
+    };
+    assert_eq!(
+        told_with(SessionPolicy::defaults(), config).interfaces,
+        [InterfaceBounds {
+            count: 1,
+            name_bytes: 8
+        }]
+    );
 }

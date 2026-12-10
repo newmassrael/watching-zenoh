@@ -5,10 +5,19 @@
 //! non-test read of an extension header's id field in a crate's `src` is classified, and no codec
 //! chain names its entries by the id.
 //!
-//! The port of `scripts/lib/ext_identity_gate.py`, whose docstring states the defect, the
-//! population and the kinds a site may be. `scripts/run-ci.sh` runs it with `--check`.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! ext_identity_gate`. It is the port of the script of the same name, whose output it gave byte for
+//! byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A reader tells an extension by its identity (the id, the mandatory bit and the encoding
+//! together, upstream's `iext::eid`), never by its 4-bit id, so that a look-alike is not taken for
+//! the declared extension. A site is any non-test read of the 4-bit id field of an extension header
+//! in a crate's `src`: the `.ext_id()` accessor, the `ext_id(..)` function, or a header masked with
+//! the four-bit mask. A site not listed with the reason it may read the id alone is a finding.
+//!
+//! # Differences from the script
 //!
 //! 1. The population is what the corpus lists under `crates/` and `sources/` (README, case 12);
 //!    Python reads `git ls-files -- crates sources`, tracked only.
@@ -25,8 +34,25 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::text::py_str;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
+
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
 
 static RUST_SOURCE: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"^crates/[^/]+/src/.+\.rs$", pyre::NONE));
@@ -213,6 +239,13 @@ const CLASSIFIED: &[(Place, Class)] = &[
         (
             "outbound",
             "sorts a chain this side hands over whole into the same ascending id order, so a seeded chain is written like a staged one",
+        ),
+    ),
+    (
+        ("crates/wz-session-core/src/session_actions.rs", "announce_patch"),
+        (
+            "outbound",
+            "replaces the patch entry on this side's own InitSyn chain before the handshake sends anything, by the id as `stage_id_in_canonical_order` replaces an entry, so either form of the id goes; no received extension is read",
         ),
     ),
     (
@@ -676,8 +709,20 @@ pub const GATE: &dyn Gate = &ExtIdentity;
 pub struct ExtIdentity;
 
 impl Gate for ExtIdentity {
-    fn python(&self) -> &'static str {
-        "scripts/lib/ext_identity_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify ext_identity_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -714,6 +759,12 @@ impl Gate for ExtIdentity {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "ext_identity_gate");
+    }
 
     #[test]
     fn ext_identity_reds_every_red_case() {
@@ -875,8 +926,8 @@ mod tests {
         let cx = Context::new(std::path::PathBuf::from("/nonexistent"));
         let report = ExtIdentity.main(&cx, &[]);
         assert_eq!(report.code, 2);
-        assert!(report
-            .stderr
-            .ends_with("ext_identity_gate.py: error: pass exactly one of --check / --selftest\n"));
+        assert!(report.stderr.ends_with(
+            "wz-verify ext_identity_gate: error: pass exactly one of --check / --selftest\n"
+        ));
     }
 }

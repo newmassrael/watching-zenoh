@@ -72,6 +72,8 @@ use wz_session_core::locator_directory::{
 };
 use wz_session_core::peer_connection::PeerConnectionState;
 use wz_session_core::peer_planner::{DialEnd, PeerAction, PeerPlanner, PeerPorts};
+#[cfg(feature = "lifecycle-reset")]
+use wz_session_core::reset_generations::{Linear, ResetGenerations};
 use wz_session_core::retry_period::{FixedRetryPeriod, ZenohDefaultRetry};
 
 /// Where a [`ConnectManager`] reads the endpoints it should hold sessions with.
@@ -132,7 +134,7 @@ impl EndpointSource for StaticEndpoints {
     }
 }
 
-pub use wz_runtime_coop::locator_text::DialRefused;
+pub use wz_session_core::transport_refusal::DialRefused;
 
 /// Why a dial did not start a session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -496,19 +498,7 @@ impl NodeDesk {
     /// Take `generation` as the latest of the peer `zid`, unless one as late was taken.
     #[cfg(feature = "lifecycle-reset")]
     pub fn take_generation(&self, zid: &DirectoryZid, generation: u64) -> Generation {
-        self.store.with(|t| {
-            if let Some(entry) = t.generations.iter_mut().find(|(peer, _)| peer == zid) {
-                if generation <= entry.1 {
-                    return Generation::Duplicate { last: entry.1 };
-                }
-                entry.1 = generation;
-                return Generation::Taken;
-            }
-            match t.generations.push((*zid, generation)) {
-                Ok(()) => Generation::Taken,
-                Err(_) => Generation::NoRoom,
-            }
-        })
+        self.store.with(|t| t.generations.take(zid, generation))
     }
 
     /// The links of the node `zid`, by whether a close was ordered for them.
@@ -978,8 +968,9 @@ impl NodeKey for Infallible {
     }
 }
 
-/// How many peers the machines hold: the endpoints the control names and the nodes asked for.
-const PEERS: usize = caps::MAX_STATIC_CONNECT + MAX_PEER_NODES;
+/// How many peers the machines hold: the endpoints the control names and the nodes asked for, a
+/// row of the manager's table each ([`Rows`]).
+const PEERS: usize = Rows::<()>::ROWS;
 
 /// How many dials can be in flight for the peers, with the ones a peer stopped wanting while
 /// they ran: each of the peers dials once at a time.
@@ -1014,7 +1005,7 @@ struct Tables {
     /// would let a retransmission of its reset close the session once more: a peer with no entry
     /// and no place for one is refused, and the sender learns why (`Generation::NoRoom`).
     #[cfg(feature = "lifecycle-reset")]
-    generations: FixedVec<(DirectoryZid, u64), MAX_PEER_NODES>,
+    generations: ResetGenerations<MAX_PEER_NODES, Linear>,
     /// Whether the manager's dialer holds a session to the node it dials for
     /// ([`Dialer::VERIFIES_NODES`]), written when the manager is made. `false` before: a store
     /// nobody dials from holds no node.
@@ -1211,7 +1202,7 @@ impl PeerStore {
                 held: FixedVec::new(),
                 requests: FixedVec::new(),
                 #[cfg(feature = "lifecycle-reset")]
-                generations: FixedVec::new(),
+                generations: ResetGenerations::new(),
                 verifies_nodes: false,
             })),
         }
@@ -1341,7 +1332,7 @@ impl<S> Row<S> {
 /// is the profile's (`BoundedVec`): the growable one where there is a heap, a fixed
 /// table of that many rows under `bounded-heapless`, where a row past the bound could
 /// only be a defect and is hung up and refused rather than grown (`reconcile`).
-type Rows<S> = BoundedVec<Row<S>, PEERS>;
+type Rows<S> = BoundedVec<Row<S>, { caps::MAX_STATIC_CONNECT + MAX_PEER_NODES }>;
 
 /// The retry schedule a manager runs: upstream's default. No door sets another, so it is a
 /// constant of the build, and a period of it is the index of its next wait.

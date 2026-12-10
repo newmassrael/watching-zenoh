@@ -18,7 +18,7 @@
 //! at the open, by what it asked for, and not opened as a node without it.
 
 use wz_runtime_tokio::accept_loop::{peer_loop_shared, FaceSources, RoutingFaceDrive};
-use wz_runtime_tokio::router_forward::RouterForwarder;
+use wz_runtime_tokio::router_forward::{HeldQuery, RouterForwarder, WeakRouterForwarder};
 use wz_runtime_tokio::routing_policy::Zid;
 use wz_runtime_tokio::session::QueryOptions;
 use wz_runtime_tokio::session_open::DialConfig;
@@ -35,38 +35,17 @@ pub use local_face::{
 };
 use wz_runtime_tokio::router_forward::MatchPlane;
 use wz_session_core::locality::Locality;
+use wz_session_core::wire_id::EntityId;
 
-/// What a forwarding node announces itself as, and which hats it builds: the pin builds a peer hat
-/// in the north and a broker hat for the clients south of it for a peer, and a router hat in the
-/// north with a peer hat and a broker hat south of it for a router
-/// (`zenoh/src/net/routing/gateway.rs` @ `GatewaySouthConf::Preset(GatewayPresetConf::Auto) => match mode {`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NodeRole {
-    /// A router.
-    Router,
-    /// A peer that forwards between the sessions it accepts and dials.
-    Peer,
-    /// A client that keeps a south apart (`gateway/south`): the gateway of the nodes that find it,
-    /// which forwards between them and the router it dialled.
-    Client,
-}
-
-impl NodeRole {
-    /// The role as the handshake and the scouting answer name it.
-    pub(crate) fn whatami(self) -> WhatAmI {
-        match self {
-            Self::Router => WhatAmI::Router,
-            Self::Peer => WhatAmI::Peer,
-            Self::Client => WhatAmI::Client,
-        }
-    }
-}
+/// What a forwarding node announces itself as, which the open plan chooses for every engine that
+/// runs one.
+pub use wz_open_plan::node_role::NodeRole;
 
 /// A running router node. Dropping it does not stop it; [`RouterState::close`] does, and joins the
 /// thread the node runs on.
 pub struct RouterState {
     zid: SessionZid,
-    forwarder: Arc<RouterForwarder>,
+    forwarder: RouterForwarder,
     listen_locators: Vec<String>,
     /// The node's own face, for liveliness: what the program is told of the tokens of the other
     /// faces, and where its own tokens are counted.
@@ -74,7 +53,7 @@ pub struct RouterState {
     /// Counted, so that what ends a query of the node (the cancellation the port's `get`
     /// records) can hold the face on its own.
     liveliness: Arc<LocalLiveliness>,
-    /// What the node keeps to be the port's engine (`SessionEngine`): its clock, its ids, the
+    /// What the node keeps to be the port's engine (`SessionApi`): its clock, its ids, the
     /// subscriptions and the periodic jobs it holds for the program.
     engine: engine::EngineState,
     /// The request ids the node's own face gives its queries, so that the replies the router
@@ -86,7 +65,7 @@ pub struct RouterState {
     /// State of the ABI that holds the node, which the core cannot name (zenoh-c's shared-memory
     /// provider is one): the one place the shim attaches it, as it does on a
     /// [`SessionState`](super::SessionState). Set once, right after the open.
-    abi_extension: std::sync::OnceLock<Box<dyn std::any::Any + Send + Sync>>,
+    abi_extension: wz_platform::os::OnceLock<Box<dyn std::any::Any + Send + Sync>>,
     /// What the node's own session applies itself above its faces, as the open was told
     /// ([`OpenStance::session_defaults`]).
     session_defaults: crate::session_defaults::SessionDefaults,
@@ -122,9 +101,7 @@ impl RouterState {
     /// Attach this ABI's per-node state. Once: a second call is refused and returns the value it
     /// was handed, so a shim cannot silently replace state a live handle already reads.
     pub fn set_abi_extension<E: std::any::Any + Send + Sync>(&self, ext: E) -> Result<(), E> {
-        self.abi_extension
-            .set(Box::new(ext))
-            .map_err(|boxed| *boxed.downcast::<E>().expect("the value just boxed"))
+        self.abi_extension.set_with(ext, |ext| Box::new(ext))
     }
 
     /// This ABI's per-node state, if the shim attached one of type `E`.
@@ -152,23 +129,22 @@ impl RouterState {
 
     /// The data plane [`Self::forwarder`] is, counted: what a declaration made on the node holds
     /// so that it can be withdrawn after the session that made it has been let go of.
-    pub fn shared_forwarder(&self) -> Arc<RouterForwarder> {
-        Arc::clone(&self.forwarder)
+    pub fn shared_forwarder(&self) -> RouterForwarder {
+        self.forwarder.clone()
     }
 
-    /// Declare a liveliness token of the node on `keyexpr`: the nodes that asked are told, and so
-    /// are the subscribers of the node itself. The id answered retracts it
-    /// ([`undeclare_token`](Self::undeclare_token)).
-    pub fn declare_token(&self, keyexpr: &str) -> u64 {
-        let id = self.forwarder.host_token(keyexpr);
-        self.liveliness.own_up(id, keyexpr);
-        id
+    /// Declare a liveliness token of the node on `keyexpr` under `id`, the entity id its declarer
+    /// took: the nodes that asked are told, and so are the subscribers of the node itself. The same
+    /// id retracts it ([`undeclare_token`](Self::undeclare_token)).
+    pub fn declare_token(&self, id: EntityId, keyexpr: &str) {
+        self.forwarder.host_token(id, keyexpr);
+        self.liveliness.own_up(u64::from(id), keyexpr);
     }
 
     /// Retract the token `id` the node declared. Retracting one that is gone does nothing.
-    pub fn undeclare_token(&self, id: u64) {
+    pub fn undeclare_token(&self, id: EntityId) {
         if self.forwarder.unhost_token(id) {
-            self.liveliness.own_down(id);
+            self.liveliness.own_down(u64::from(id));
         }
     }
 
@@ -212,7 +188,7 @@ impl RouterState {
     /// the node holds the handler.
     pub fn node_query_holder(&self) -> RouterQueryHolder {
         RouterQueryHolder {
-            forwarder: Arc::downgrade(&self.forwarder),
+            forwarder: self.forwarder.downgrade(),
             closed: self.stop.clone(),
             kept: self.engine.kept_queries(),
         }
@@ -402,16 +378,16 @@ impl RouterState {
 /// kept by its id is kept in the node's slab, held weakly: the slab is the node's engine's.
 #[derive(Clone)]
 pub struct RouterQueryHolder {
-    forwarder: std::sync::Weak<RouterForwarder>,
+    forwarder: WeakRouterForwarder,
     closed: Arc<AtomicBool>,
-    kept: std::sync::Weak<wz_capi_port::HeldSlab<RouterKept>>,
+    kept: std::sync::Weak<wz_session_core::held_slab::HeldSlab<RouterKept>>,
 }
 
 /// What a node keeps of a query a program keeps past its handler by id: the forwarder's hold of
 /// it, which answers on the query's own route and owes its final until dropped. The program's copy
 /// keeps the query's key and parameters itself.
 pub(crate) struct RouterKept {
-    held: wz_runtime_tokio::router_forward::HeldRouterQuery,
+    held: HeldQuery,
 }
 
 impl RouterQueryHolder {
@@ -449,13 +425,15 @@ impl RouterQueryHolder {
         let Some(held) = forwarder.hold_current_query() else {
             return Ok(None);
         };
-        kept.keep(view.rid, RouterKept { held }).map(Some)
+        kept.keep(view.rid, RouterKept { held })
+            .map(Some)
+            .map_err(|_full| wz_capi_port::Refusal::TableFull)
     }
 }
 
 /// A query kept through the forwarder of a router node.
 pub struct RouterHeld {
-    held: Option<wz_runtime_tokio::router_forward::HeldRouterQuery>,
+    held: Option<HeldQuery>,
 }
 
 impl RouterHeld {
@@ -473,7 +451,7 @@ impl RouterHeld {
 /// fallback the refusals of the open exist against.
 pub(crate) fn refused_ask(stance: &OpenStance) -> Option<&'static str> {
     // A namespace is the node's own session's: its face carries it (see
-    // `RouterForwarder::with_local_namespace`). A build without the decorator never gets one: the
+    // `RouterBuild::with_local_namespace`). A build without the decorator never gets one: the
     // plan refuses the document that states it.
     // The node joins one group: its forwarder holds one multicast face to forward into, as the
     // router host of the demo does.
@@ -495,6 +473,14 @@ pub(crate) fn refused_ask(stance: &OpenStance) -> Option<&'static str> {
     if stance.session_policy.key_wire_form() != wz_session_core::policy::KeyWireForm::Declared {
         return Some("a `key-wire-form` other than `declared`");
     }
+    // Its faces' interests ask for key expressions: `omit` needs a dictionary they do not read.
+    if !stance
+        .session_policy
+        .liveliness_interest_keyexprs()
+        .admitted(false)
+    {
+        return Some("`liveliness-interest-keyexprs` = `omit`");
+    }
     #[cfg(feature = "shared-key-ids")]
     if stance.session_defaults.key_ids != wz_session_core::shared_key_ids::KeyIdsAtOpen::default() {
         return Some(concat!(
@@ -506,7 +492,7 @@ pub(crate) fn refused_ask(stance: &OpenStance) -> Option<&'static str> {
     // The node's timers run on the system's clock: a time base the program supplies is a
     // session's, and a node opened on it would keep the wall clock's time unasked.
     #[cfg(feature = "time-base")]
-    if stance.session_defaults.time_base.is_some() {
+    if stance.time_base.is_some() {
         return Some("a time base the program supplies");
     }
     None
@@ -589,7 +575,7 @@ async fn join_group(
             policy: link_conf.policy,
             limits: link_conf.limits,
         },
-        opts,
+        *opts,
         None,
     );
     Ok(JoinedGroup {
@@ -647,6 +633,7 @@ pub(crate) fn open_router_blocking(
         session_limits,
         runtime_limits,
         key_gate,
+        link_defaults,
         ..
     } = stance;
     // The prefix as the forwarder takes it. The plan validated the text, so one that does not
@@ -713,18 +700,17 @@ pub(crate) fn open_router_blocking(
     // How the node keeps its south apart: a remote is placed in the first subregion whose
     // filters match it (its role, its zid, its interfaces, the region name it announced), and a
     // remote in a subregion hears of its own region alone. Before any face registers.
-    let forwarder = forwarder.with_south_partition(gateway_south);
+    let forwarder = forwarder.with_south_partition(gateway_south).share();
     // Whether the graphs the router floods carry the nodes past the next hop
     // (`scouting/gossip/multihop`), so that a peer hears of the peers two links away.
     #[cfg(feature = "gossip")]
     if let Some(gossip) = gossip {
         forwarder.set_gossip_multihop(gossip.multihop);
     }
-    let forwarder = Arc::new(forwarder);
     // The traffic policy the config states, which a build without the interceptors never holds:
     // the plan refuses a document that states one there.
     #[cfg(feature = "interceptors")]
-    policy.install_on(&*forwarder);
+    policy.install_on(&forwarder);
     #[cfg(not(feature = "interceptors"))]
     let _ = policy;
     // How the node's own session reads a descriptor it is handed (a Put its subscribers are
@@ -774,11 +760,14 @@ pub(crate) fn open_router_blocking(
     let _ = auth;
     // The node's own face, told of the tokens of the others its liveliness subscribers ask for:
     // each subscriber is an interest the router answers (`LocalLiveliness::subscribe`).
-    let (liveliness, face_sink) =
-        LocalLiveliness::start(Arc::downgrade(&forwarder)).map_err(|error| {
-            log_open_failure("the face of the router node", &error);
-            OpenError::DriveFailed
-        })?;
+    let (liveliness, face_sink) = LocalLiveliness::start(
+        forwarder.downgrade(),
+        session_policy.held_replies_at_deadline(),
+    )
+    .map_err(|error| {
+        log_open_failure("the face of the router node", &error);
+        OpenError::DriveFailed
+    })?;
     forwarder.attach_local_face(face_sink);
     let shutdown = Arc::new(Notify::new());
     let stop = Arc::new(AtomicBool::new(false));
@@ -830,7 +819,10 @@ pub(crate) fn open_router_blocking(
                 dial,
                 listen,
                 listen_phase,
-                SessionTls::from(tls),
+                SessionLinks {
+                    tls: SessionTls::from(tls),
+                    layer: link_defaults,
+                },
                 link_conf,
                 offer,
                 node_forwarder,
@@ -910,7 +902,7 @@ pub(crate) fn open_router_blocking(
                 shutdown,
                 stop,
                 driver: StdMutex::new(Some(handle)),
-                abi_extension: std::sync::OnceLock::new(),
+                abi_extension: wz_platform::os::OnceLock::new(),
                 session_defaults,
                 session_policy,
                 session_limits,
@@ -936,10 +928,10 @@ async fn run_router(
     dial: DialPhase,
     listen: Vec<String>,
     listen_phase: ListenPhase,
-    tls: SessionTls,
+    links: SessionLinks,
     link_conf: LinkConf,
     offer: SessionOffer,
-    forwarder: Arc<RouterForwarder>,
+    forwarder: RouterForwarder,
     face_drive: RoutingFaceDrive,
     groups: Vec<GroupJoin>,
     dial_intents: Option<wz_runtime_tokio::accept_loop::DialIntentReceiver>,
@@ -954,7 +946,7 @@ async fn run_router(
     let BoundListeners { legs, late } = match bind_listeners(
         &listen,
         listen_phase,
-        &tls,
+        &links,
         // `refused_ask` has refused a node asked to bind over the program's transport.
         &NO_APP,
         zid,
@@ -1063,10 +1055,7 @@ async fn run_router(
             }
         }
     }
-    let dial_config = match connect
-        .first()
-        .map(|endpoint| dial_config(tls.for_link(TlsRole::Dial, endpoint), endpoint))
-    {
+    let dial_config = match connect.first().map(|endpoint| links.dial_config(endpoint)) {
         None => DialConfig::default(),
         Some(Ok(config)) => config,
         Some(Err(error)) => {
@@ -1135,7 +1124,7 @@ async fn run_router(
         DEFAULT_OPEN_TICK_MS,
         until_stopped,
         |_event| {},
-        forwarder.clone(),
+        forwarder.face_forwarder(),
         face_drive,
     );
     // The scouting has no end of its own: it runs beside the faces until they are served no more.

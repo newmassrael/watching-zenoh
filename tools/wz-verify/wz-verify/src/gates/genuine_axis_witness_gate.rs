@@ -4,12 +4,22 @@
 //! `genuine-axis`: how many handshake-negotiated axes are witnessed by a test that drives a
 //! foreign implementation, as a ratcheted number.
 //!
-//! The port of `scripts/lib/genuine_axis_witness_gate.py`, whose docstring states why it stands
-//! beside [`super::negotiated_axis_witness_gate`] and what it checks. Neither derivation is
-//! written here: the axes are that gate's ([`axes_of`]), the foreign corpus
-//! [`super::crossimpl_corpus`]'s, and this file is the join and the floor.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! genuine_axis_witness_gate`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's. Neither derivation is
+//! written here: the axes are [`super::negotiated_axis_witness_gate`]'s ([`axes_of`]), the foreign
+//! corpus [`super::crossimpl_corpus`]'s, and this file is the join and the floor.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! How many handshake-negotiated axes are witnessed by a test that drives a foreign implementation
+//! is a ratcheted number. Neither derivation is this gate's: the axes are
+//! `negotiated_axis_witness_gate`'s and the tests that can witness a foreign implementation are
+//! `crossimpl_corpus`'s; an axis counts when one of its witnesses is such a test. The count must
+//! equal `GENUINE_AXIS_FLOOR`: below it an axis lost its foreign witness, above it the floor is
+//! raised in the same commit.
+//!
+//! # Differences from the script
 //!
 //! 1. The sources are the corpus's `.rs` files (tracked, and untracked but not ignored), where
 //!    the script walks the disk; a driven binary's `src` directory is one that holds a file of
@@ -25,11 +35,28 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 
 use super::crossimpl_corpus;
 use super::negotiated_axis_witness_gate::{
     assert_arguments, axes_of, rust_sources_in, text_of, witnesses, Axis, ACTIONS_REL, CAPS_REL,
+};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
+
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
 };
 
 /// Measured, not chosen: the number this gate prints. Raise it in the commit that adds the next
@@ -528,8 +555,20 @@ pub const GATE: &dyn Gate = &GenuineAxisWitness;
 pub struct GenuineAxisWitness;
 
 impl Gate for GenuineAxisWitness {
-    fn python(&self) -> &'static str {
-        "scripts/lib/genuine_axis_witness_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify genuine_axis_witness_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -560,6 +599,12 @@ impl Gate for GenuineAxisWitness {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "genuine_axis_witness_gate");
+    }
 
     #[test]
     fn genuine_axis_selftest_arms_hold() {

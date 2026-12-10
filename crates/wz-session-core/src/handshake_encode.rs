@@ -296,7 +296,7 @@ fn write_init(
 /// `BatchSize::MAX` ([`crate::session_init_params::RX_BUFFER_SIZE`]): the Init body's own codec
 /// bound (`InitBody::MAX_ENCODED_BYTES`, a cookie of a u16 length) is past it, and an Open body
 /// has no bound of its own. A link lends up to this much
-/// ([`crate::link::BoxedLinkDriver::tx_slot_acquire`]); a message longer than the slot it lent is
+/// ([`crate::link::BoxedLinkDriver::tx_lend`]); a message longer than the slot it lent is
 /// refused by the write.
 #[cfg(feature = "tx-lend-only")]
 pub const HANDSHAKE_LEND_WANT: usize = crate::session_init_params::RX_BUFFER_SIZE;
@@ -1320,6 +1320,105 @@ mod tests {
     }
     #[cfg(all(feature = "alloc", feature = "codec-open-body"))]
     use wz_codecs::wire_const;
+
+    /// The widest message of each kind, written by this node's encoders with every extension
+    /// zenoh 1.10.2 states on it at its widest, the widest zid, region name and cookie, is as
+    /// long as the bound counts it (`crate::handshake_bound`), so a link whose buffers hold the
+    /// bound carries any handshake of that release. Turned red by a bound that counts a field at
+    /// another width than the codec writes it, or a header or a length the bound leaves out.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-open-body",
+        not(feature = "session-fixed-storage")
+    ))]
+    #[test]
+    fn the_widest_handshake_messages_are_as_long_as_their_bound() {
+        use crate::ext_header::establishment_ext_id as id;
+        use crate::ext_header::{EXT_ENC_Z64, EXT_ENC_ZBUF};
+        use crate::handshake_bound::{
+            HANDSHAKE_MESSAGE_MAX_BYTES, INIT_ACK_MAX_BYTES, INIT_SYN_MAX_BYTES,
+            OPEN_ACK_MAX_BYTES, OPEN_SYN_MAX_BYTES,
+        };
+        use crate::transport_profile::{ExtEntryOwned, ExtEntryOwnedVariant, ExtZbufOwned};
+        let unit = |header: u8| ExtEntryOwned {
+            header,
+            body: ExtEntryOwnedVariant::CodecZenohExtUnit(wz_codecs::ext_unit::ExtUnit::default()),
+        };
+        let z64 = |header: u8| ExtEntryOwned {
+            header: header | EXT_ENC_Z64,
+            body: ExtEntryOwnedVariant::CodecZenohExtZint(wz_codecs::ext_zint::ExtZint {
+                value: u64::MAX,
+            }),
+        };
+        let zbuf = |header: u8, len: usize| ExtEntryOwned {
+            header: header | EXT_ENC_ZBUF,
+            body: ExtEntryOwnedVariant::CodecZenohExtZbuf(ExtZbufOwned {
+                value_len: len as u64,
+                value: crate::codec_owned::owned_bytes(&alloc::vec![0xa5; len])
+                    .expect("within the bound"),
+            }),
+        };
+        let mut params = open_params(u64::MAX);
+        params.zid =
+            crate::session_zid::SessionZid::from_array([0xc3; crate::session_zid::ZID_MAX]);
+        params.region = Some(
+            crate::extregion::RegionName::new(&"r".repeat(crate::extregion::MAX_REGION_NAME_LEN))
+                .expect("the longest region name"),
+        );
+        params.initial_sn = u64::from(u32::MAX);
+        let cookie = alloc::vec![0x5a; crate::caps::HANDSHAKE_COOKIE_BYTES];
+        let init = |shm: usize, multilink: usize| {
+            alloc::vec![
+                unit(id::QOS),
+                z64(id::QOS),
+                zbuf(id::SHM, shm),
+                zbuf(id::MULTILINK, multilink),
+                unit(id::LOWLATENCY),
+                unit(id::COMPRESSION),
+                z64(id::PATCH),
+            ]
+        };
+        let open = |shm: usize, multilink: ExtEntryOwned| {
+            alloc::vec![
+                unit(id::QOS),
+                zbuf(id::SHM, shm),
+                multilink,
+                unit(id::LOWLATENCY),
+                unit(id::COMPRESSION),
+                z64(crate::extbound::REMOTE_BOUND_EXT_HEADER),
+            ]
+        };
+        // The shared-memory and multilink bodies at the widest each message carries.
+        let init_syn = super::encode_init(&params, false, &init(5, 69), None).expect("encodes");
+        let init_ack =
+            super::encode_init(&params, true, &init(14, 134), Some(&cookie)).expect("encodes");
+        let open_syn = super::encode_open(
+            &params,
+            false,
+            Some(&cookie),
+            &open(34, zbuf(id::MULTILINK, 65)),
+        )
+        .expect("encodes");
+        let open_ack = super::encode_open(&params, true, None, &open(25, unit(id::MULTILINK)))
+            .expect("encodes");
+        assert_eq!(init_syn.len(), INIT_SYN_MAX_BYTES, "InitSyn");
+        assert_eq!(init_ack.len(), INIT_ACK_MAX_BYTES, "InitAck");
+        assert_eq!(open_syn.len(), OPEN_SYN_MAX_BYTES, "OpenSyn");
+        assert_eq!(open_ack.len(), OPEN_ACK_MAX_BYTES, "OpenAck");
+        assert_eq!(
+            HANDSHAKE_MESSAGE_MAX_BYTES,
+            [
+                init_syn.len(),
+                init_ack.len(),
+                open_syn.len(),
+                open_ack.len()
+            ]
+            .into_iter()
+            .max()
+            .expect("four messages"),
+            "the bound is the widest of the four"
+        );
+    }
 
     /// The Open the lend-only send writes in two steps, the head and then the
     /// chain where it is staged, is the Open written whole: the Z flag follows the

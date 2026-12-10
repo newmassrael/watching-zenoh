@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The gate is its port, run as scripts/wz-verify.sh stack_frame_gate by every
+# caller of the gate. This file stays for --check, which reads an ELF a build
+# made, a driver's work the port refuses, and for the modules that import it
+# until they are ported: kit-lane.sh, lib/image_top_report.py,
+# lib/resource_budget_gate.py, lib/stack_bound_gate.py.
 
 """R3320 (no register item) -- no stack frame of a final MCU image may be larger
 than half the stack the image declares for its task.
@@ -271,7 +277,7 @@ IMAGES = (
         pattern=r"(?m)^CONFIG_MAIN_STACK_SIZE=(\d+)\s*$",
         unit=1,
         entry="wz_app_main",
-        peak=11352,
+        peak=10304,
     ),
     # The same node over `tcp/` (`overlays/t2g_tcp.conf` after `overlays/t2g_fixed.conf`, the node of
     # `fixed_tcp.rs`): the stack is the fixed-memory overlay's, which the TCP overlay does not state
@@ -306,6 +312,18 @@ IMAGES = (
     # observer's install grew with the observer's tables lent at open and kept as rows of one table
     # (the commits since `c72460b30`, not bisected), and the canonizer fell with its walk in one
     # pass. The chain is still under the kit's reading of 2026-11-05, so `chain_misses` stays.
+    #
+    # 11,704 bytes over 7 frames on 2026-12-05 (Layer Qzb on a build host, main of 2026-12-05 with
+    # the fixed client given its dial): `wz_app_main` 2,728 (3,632), `fixed_tcp::start` 5,128,
+    # `install_observer` 3,336, the canonizer 376 and its walk (112, 16 and 8). The thread's entry
+    # gave back 904 bytes (the commits since `f0c4f4d77f`, not bisected). `zephyr-fixed` read
+    # 10,304 over 8 frames at the same tree (`wz_app_main` 4,640, the connect manager's 360, 240
+    # and 40, `dial_expecting` 208, `spawn_session` 4,720, the copy 16 and 80), from 11,352.
+    #
+    # 11,160 bytes over the same 7 frames on 2026-12-10 (the kit lane's build and Layer Qzb at
+    # main 6f3cf01b2a read alike): `install_observer` 3,336 to 2,792 and every other frame as
+    # before. The observer's tables changed under it since 2026-12-05 (the numbering of
+    # subscribers and queryables from one source, the drained mark dropped; not bisected).
     Image(
         key="zephyr-fixed-tcp",
         elf=None,
@@ -313,7 +331,7 @@ IMAGES = (
         pattern=r"(?m)^CONFIG_MAIN_STACK_SIZE=(\d+)\s*$",
         unit=1,
         entry="wz_app_main",
-        peak=12520,
+        peak=11160,
     ),
     # The Zephyr CLIENT on the fixed-memory profile: the same rule, over the overlay of its own.
     # Its `run` is inlined into the board's `wz_app_main`, which is the thread's entry symbol.
@@ -543,7 +561,11 @@ IMAGES = (
         # 2,248 bytes over 17 frames on 2026-11-30, read by Layer Qzk on a build host at c36fb81320:
         # the loop's round out of line (`RunningNode::round`), the node driven where `start` put
         # it (`wz_app_main` holds one copy of it, 80 bytes fewer).
-        peak=2248,
+        # 1,936 bytes over 11 frames on 2026-12-10, read by scripts/kit-lane.sh build at
+        # 08dedf8e16: the dial again, now under the session's open (`open` 616, `init_core` and
+        # its `memset`). The path of 2,560 through `ends_fit` and the endpoint text's writers
+        # is gone: a socket without IPv6 has its ends answered without writing them (8bed594f5f).
+        peak=1936,
     ),
     # The fixed client with its storage block taken from the kernel heap at start
     # (`overlays/t2g_client_heap.conf`, CONFIG_WZ_STORAGE_HEAP, feature `heap-storage`): the code of
@@ -563,7 +585,11 @@ IMAGES = (
         # 2,248 bytes over 17 frames on 2026-11-30, read by Layer Qzk on a build host at c36fb81320:
         # the loop's round out of line (`RunningNode::round`), the node driven where `start` put
         # it (`wz_app_main` holds one copy of it, 80 bytes fewer).
-        peak=2248,
+        # 1,936 bytes over 11 frames on 2026-12-10, read by scripts/kit-lane.sh build at
+        # 08dedf8e16: the dial again, now under the session's open (`open` 616, `init_core` and
+        # its `memset`). The path of 2,560 through `ends_fit` and the endpoint text's writers
+        # is gone: a socket without IPv6 has its ends answered without writing them (8bed594f5f).
+        peak=1936,
     ),
     # The same client with the session coalescing a send window into one datagram
     # (`overlays/t2g_client_batching.conf`). The batch writer and its flush path are two more
@@ -621,7 +647,11 @@ IMAGES = (
         # 2,248 bytes over 17 frames on 2026-11-30, read by Layer Qzk on a build host at c36fb81320:
         # the loop's round out of line (`RunningNode::round`), the node driven where `start` put
         # it (`wz_app_main` holds one copy of it, 80 bytes fewer).
-        peak=2248,
+        # 1,984 bytes over 11 frames on 2026-12-10, read by scripts/kit-lane.sh build at
+        # 08dedf8e16: the dial again, now under the session's open (`open` 616, `init_core` and
+        # its `memset`). The path of 2,560 through `ends_fit` and the endpoint text's writers
+        # is gone: a socket without IPv6 has its ends answered without writing them (8bed594f5f).
+        peak=1984,
     ),
     # The fixed client that ASKS (`overlays/t2g_client_get.conf`): the getter of
     # `wz_session_mcu::slot_getter` is the application layer the observer's drain runs inside, and
@@ -731,7 +761,12 @@ IMAGES = (
         # 2,660 bytes over 14 frames on 2026-11-30, read by Layer Qzk on a build host at
         # c36fb81320: the same receive, `wz_app_main` 80 bytes less once the node is driven where
         # `start` put it.
-        peak=2660,
+        # 1,968 bytes over 11 frames on 2026-12-10, read by scripts/kit-lane.sh build at
+        # 08dedf8e16: the dial under the session's open, as the fixed client's (8bed594f5f). The
+        # receive of a reply is no longer on a chain of direct calls: the executor polls the
+        # pump's future through its erased table (`run_among` to `poll_erased`), a call
+        # through a register, which the stack bound gate follows and this reader does not.
+        peak=1968,
     ),
     # The fixed client over the secure channel (`overlays/t2g_client_tls.conf`, decision D9):
     # the dial completes a TLS 1.3 handshake in Mbed TLS before the session sees a byte, and every
@@ -827,18 +862,24 @@ IMAGES = (
         # the tick into `wz_app_main`, whose frame held the rows it builds and moves into the
         # status, so `wz_app_main` 2,128 to 528 under the same chain (10,416 to 8,816; 2,144 at
         # 0e84586930 against 1,536 at 7f1c008dde, the rows copied twice there).
-        peak=8816,
+        # 5,880 bytes over 26 frames on 2026-12-10 (the kit lane's build and Layer Qzk at main
+        # 6f3cf01b2a read alike): the receive's drain of a Declare's replies is gone (its frame
+        # was 5,016), the answers of an Interest written into a writer (9510a18f32) and the
+        # reply stage deleted (271353bba3), so the worst chain is the dial under
+        # `fixed_admin::start` (1,032; 4,336 on 2026-11-29, not attributed) again, the claim of a
+        # slot 1,072 above the channel's handshake. The largest frame is 2,008.
+        peak=5880,
     ),
     # The pico C ABI on the cooperative engine for Zephyr, arm W of the MCU speed matrix
     # (`deploy/zephyr-mcu-speed`, `scripts/mcu-speed.sh`, which runs this row on each image of the
     # arm it builds). The program's main thread opens the session, so the chain held is the one under
-    # `z_open`: the engine put together (`CoopEngine::assemble`, the registry's sets of face tables
+    # `z_open`: the engine put together (`Session::assemble`, the registry's sets of face tables
     # and the delivery lane), the dial, and a face's loss and the session's end beneath them
     # (`Core::remove_face`, `Core::end_links`). Every frame of the image is held to half the stack,
     # as in the rows above.
     #
     # The image of 2026-11-22 did not boot: the stack overflowed inside `z_open`, whose chain held
-    # `CoopEngine::assemble` at 16,128 bytes (the delivery lane built as a value and moved twice)
+    # `Session::assemble` at 16,128 bytes (the delivery lane built as a value and moved twice)
     # and `Registry::new` at 55,040 (each face's tables, 18 KB, built as a value and moved), and the
     # image's other frames over 8,192 were `Core::remove_face` 36,352, `Registry::give_back` and
     # `Core::end_links` 18,176 each and `FaceRows::lent` 8,960 (docs/coop-mcu-stack.md, findings 10

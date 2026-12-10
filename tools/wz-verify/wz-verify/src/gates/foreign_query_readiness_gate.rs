@@ -3,13 +3,25 @@
 
 //! `foreign-query-readiness`: a foreign one-shot query is spawned under a bounded retry.
 //!
-//! The port of `scripts/lib/foreign_query_readiness_gate.py`, whose docstring states the
-//! ordering it guards, the population (every integration test that resolves both a foreign
-//! declarer and a foreign querier) and the two accepted retry forms. The script runs its selftest
-//! when `--selftest` appears anywhere in its arguments and the check otherwise, whatever else
-//! they hold.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! foreign_query_readiness_gate`. It is the port of the script of the same name, whose output it
+//! gave byte for byte; that script is deleted, and the rule is this file's. It runs its selftest
+//! when `--selftest` appears anywhere in its arguments and the check otherwise, whatever else they
+//! hold.
 //!
-//! Differences:
+//! # The rule
+//!
+//! A foreign one-shot query is not a verdict. A foreign declarer prints its readiness line before
+//! the call that declares, so a querier that dials the router separately can arrive first, get no
+//! reply and exit, and a test that believes that single result reads a lost race as a routing
+//! failure. The population is every tracked integration test that resolves both a foreign declarer
+//! binary and a foreign querier binary, read from the resolver call sites; every spawn of the
+//! querier must sit under a bounded retry of the whole one-shot, either
+//! `run_query_until_answered(...)` or a `for <v> in 1..=<N>` loop whose span holds the spawn, and
+//! the form found is printed per file. A deny leg passes `attempts = 1` through the helper. An
+//! empty population is a failure.
+//!
+//! # Differences from the script
 //! 1. The population is the corpus's files the pathspecs of `test_sources.tracked_pathspecs`
 //!    match (tracked, and untracked but not ignored), where the script lists the tracked ones
 //!    (`git ls-files`); the two readings differ only on an untracked file.
@@ -23,9 +35,26 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::pylib::test_sources;
 use crate::text::fnmatch;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
+
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
 
 const DECLARER_BINS: [&str; 2] = ["z_queryable", "z_storage"];
 const QUERIER_BINS: [&str; 2] = ["z_get", "z_querier"];
@@ -392,8 +421,20 @@ pub struct ForeignQueryReadiness;
 pub const GATE: &dyn Gate = &ForeignQueryReadiness;
 
 impl Gate for ForeignQueryReadiness {
-    fn python(&self) -> &'static str {
-        "scripts/lib/foreign_query_readiness_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify foreign_query_readiness_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -440,6 +481,12 @@ impl Gate for ForeignQueryReadiness {
 mod tests {
     use super::{audit, code_only, run, selftest_lines, SELFTEST};
     use wz_corpus::Corpus;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "foreign_query_readiness_gate");
+    }
 
     #[test]
     fn foreign_query_readiness_judges_every_fixture_as_the_script_does() {

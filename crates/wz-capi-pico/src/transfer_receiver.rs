@@ -16,30 +16,33 @@
 //! state per stream are allocated once, when the receiver is made. The time is the program's time
 //! base, or the library's clock, read in 32-bit milliseconds and extended past their wrap here.
 
-use alloc::format;
 use alloc::vec::Vec;
 use core::ffi::{c_char, c_void};
 
+use wz_app_frame::e2e_frame;
 use wz_app_frame::e2e_receiver::{Receiver, Status};
 use wz_app_frame::segment_profile::{roles, SegmentProfile};
 use wz_app_frame::transfer_reassembly::{
     Counts, Ended, Ending, OffsetUnit, Outcome, Phase, Reassembler, Receipt, Refusal, Segment,
     TransferShape, TransferTimeouts,
 };
+use wz_session_core::sentence;
 
 use crate::abi::z_owned_string_t;
-use crate::additional::{Clock, TimeBaseLoan};
 use crate::closures::{
     zext_closure_transfer_call, zext_closure_transfer_drop, zext_closure_transfer_loan,
     zext_closure_transfer_move, zext_internal_closure_transfer_check,
     zext_internal_closure_transfer_null, zext_moved_closure_transfer_t,
     zext_owned_closure_transfer_t,
 };
+use crate::door_reads::{Clock, TimeBaseLoan};
 use crate::e2e::{
     adopt, behind, bytes_arg, clear_refusal, locked, release, utf8_arg, write_refusal,
 };
-use crate::e2e_receiver::{take_receiver, to_c, zext_e2e_verdict_t, zext_moved_e2e_receiver_t};
+use crate::e2e_receiver::{take_receiver, zext_moved_e2e_receiver_t};
+use crate::e2e_verdict::{to_c, zext_e2e_verdict_t};
 use crate::ffi::{guard_val, guarded};
+use crate::option_defaults::{write_defaults, Defaults};
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_OK};
 use crate::sized::{Out, SizedOut};
 
@@ -553,11 +556,12 @@ impl State {
                 receipt.outcome = ZEXT_TRANSFER_UNSLOTTED;
             }
             _ => {
-                let payload = verdict
-                    .payload_offset
-                    .checked_add(verdict.payload_bytes)
-                    .and_then(|end| frame.get(verdict.payload_offset..end));
-                let read = payload.and_then(|payload| roles(&self.profile, payload));
+                // The whole body, the bytes a profile places before the header included: a
+                // segment is what the protection protects, wherever its header sits.
+                let payload = e2e_frame::body(self.protection.profile(), frame);
+                let read = payload
+                    .as_deref()
+                    .and_then(|payload| roles(&self.profile, payload));
                 // The protection's streams are the joining states', which `new_in` held equal.
                 match (read, self.streams.get_mut(joined_in)) {
                     (Some(read), Some(joining)) => {
@@ -715,16 +719,20 @@ pub unsafe extern "C" fn zext_transfer_receiver_storage_size(
     })
 }
 
+/// The defaults [`zext_transfer_receiver_options_default`] writes.
+static RECEIVER_DEFAULTS: Defaults = Defaults::sized::<zext_transfer_receiver_options_t>(&[]);
+
 /// Fill in the default receiver options: no limit on either time.
 ///
 /// # Safety
 /// `this_` is null or holds `struct_size` writable bytes, which the defaults go no further than
-/// (`crate::sized_options::write_default`).
+/// (`crate::option_defaults::write_defaults`).
 #[no_mangle]
 pub unsafe extern "C" fn zext_transfer_receiver_options_default(
     this_: *mut zext_transfer_receiver_options_t,
 ) {
-    crate::sized_options::write_default(this_, &zext_transfer_receiver_options_t::default());
+    // SAFETY: the caller's.
+    unsafe { write_defaults(this_.cast(), &RECEIVER_DEFAULTS) };
 }
 
 /// A receiver over `len` bytes at `storage`, laid out as `shape` says, judging each frame with
@@ -798,18 +806,19 @@ pub unsafe extern "C" fn zext_transfer_receiver_new_in(
         let profile = match SegmentProfile::parse(text) {
             Ok(profile) => profile,
             Err(why) => {
-                write_refusal(refusal, &format!("segment profile: {why}"));
+                write_refusal(refusal, &sentence!["segment profile: ", why]);
                 return Z_ERR_CONFIG_INVALID_VALUE;
             }
         };
         if shape.streams != protection.streams() {
             write_refusal(
                 refusal,
-                &format!(
-                    "shape: {} stream(s), and the protection keeps {}",
+                &sentence![
+                    "shape: ",
                     shape.streams,
+                    " stream(s), and the protection keeps ",
                     protection.streams()
-                ),
+                ],
             );
             return Z_ERR_CONFIG_INVALID_VALUE;
         }
@@ -817,11 +826,12 @@ pub unsafe extern "C" fn zext_transfer_receiver_new_in(
             if bytes != shape.segment_bytes as u64 {
                 write_refusal(
                     refusal,
-                    &format!(
-                        "shape: segments of {} bytes, and the segment profile's offsets count \
-                         segments of {bytes}",
-                        shape.segment_bytes
-                    ),
+                    &sentence![
+                        "shape: segments of ",
+                        shape.segment_bytes,
+                        " bytes, and the segment profile's offsets count segments of ",
+                        bytes
+                    ],
                 );
                 return Z_ERR_CONFIG_INVALID_VALUE;
             }
@@ -1117,9 +1127,9 @@ mod tests {
     };
     use crate::closures::{zext_closure_transfer, zext_transfer_event_t as Event};
     use crate::e2e_receiver::{
-        zext_e2e_receiver_move, zext_e2e_receiver_new, zext_owned_e2e_receiver_t, ZEXT_E2E_FIRST,
-        ZEXT_E2E_INTEGRITY,
+        zext_e2e_receiver_move, zext_e2e_receiver_new, zext_owned_e2e_receiver_t,
     };
+    use crate::e2e_verdict::{ZEXT_E2E_FIRST, ZEXT_E2E_INTEGRITY};
 
     /// A CRC-16 over a one-byte counter, a two-byte length and the payload.
     const PROTECTION: &str = r#"{
@@ -1402,6 +1412,7 @@ mod tests {
     #[test]
     fn the_options_and_the_shape_are_read_no_further_than_their_size() {
         crate::sized_options::the_default_writes_no_further_than_its_size(
+            &RECEIVER_DEFAULTS,
             &zext_transfer_receiver_options_t::default(),
             |a, b| a == b,
             // SAFETY: the check's buffers hold their `struct_size` bytes, or are null.
@@ -1689,14 +1700,15 @@ mod tests {
                 .err()
                 .expect("refused");
             assert_eq!(code, Z_ERR_CONFIG_INVALID_VALUE);
-            assert!(text.starts_with("segment profile"), "{text}");
+            let profile = SegmentProfile::parse("{}").expect_err("refused");
+            assert_eq!(text, alloc::format!("segment profile: {profile}"));
             assert_eq!(*told.drops.borrow(), 1, "the closure went with the refusal");
 
             let (code, text) = made(&mut storage, &shape(2), SEGMENTS, None, None)
                 .err()
                 .expect("refused");
             assert_eq!(code, Z_ERR_CONFIG_INVALID_VALUE);
-            assert!(text.contains("protection keeps 1"), "{text}");
+            assert_eq!(text, "shape: 2 stream(s), and the protection keeps 1");
 
             let wide = zext_transfer_shape_t {
                 segment_bytes: 8,
@@ -1706,7 +1718,10 @@ mod tests {
                 .err()
                 .expect("refused");
             assert_eq!(code, Z_ERR_CONFIG_INVALID_VALUE);
-            assert!(text.contains("segments of 8 bytes"), "{text}");
+            assert_eq!(
+                text,
+                "shape: segments of 8 bytes, and the segment profile's offsets count segments of 4"
+            );
 
             let (code, _) = made(&mut storage[..65], &shape(1), SEGMENTS, None, None)
                 .err()

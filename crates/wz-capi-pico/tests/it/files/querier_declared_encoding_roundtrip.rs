@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
 //! §5.27 `api-compat-pico` — the encoding a querier is DECLARED with is the
-//! default encoding of the value of every get through it, measured over TCP
-//! between two sessions and read off the query a peer's queryable receives.
+//! default encoding of the value of every get through it, measured between two
+//! sessions and read off the query a peer's queryable receives.
 //!
 //! ## What this exists to catch
 //!
@@ -25,32 +25,48 @@
 //! encoding is a default and not an override. ARM 3 is the negative arm, a
 //! querier declared with NULL options: the queryable reads no encoding, which is
 //! what stops ARM 1 passing for a build that stamped one on every query.
+//!
+//! The sessions are sessions of the simulated world (`crate::world`) over streams of the
+//! program's transport (`crate::streams`): every wait is a count of turns, so the outcome is the
+//! same on every host.
 
-// These ask with a get or a querier and answer with a queryable, so they need both ends.
-#![cfg(all(feature = "peer", feature = "query", feature = "queryable"))]
+// These ask with a get or a querier and answer with a queryable, so they need both ends; the
+// sessions are driven by the program on its own time over the program's transport.
+#![cfg(all(
+    feature = "peer",
+    feature = "query",
+    feature = "queryable",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use wz_capi_pico::config_limits::ZEXT_CONFIG_LIMITS_KEY;
 use wz_capi_pico::{
-    z_bytes_copy_from_str, z_bytes_move, z_close, z_closure_query, z_closure_reply,
-    z_config_default, z_config_loan_mut, z_config_move, z_declare_querier, z_declare_queryable,
-    z_encoding_from_str, z_encoding_move, z_encoding_to_string, z_internal_encoding_check,
-    z_loaned_query_t, z_loaned_reply_t, z_open, z_owned_config_t, z_owned_encoding_t,
-    z_owned_querier_t, z_owned_queryable_t, z_owned_session_t, z_querier_get,
-    z_querier_get_options_default, z_querier_get_options_t, z_querier_loan, z_querier_move,
-    z_querier_options_default, z_querier_options_t, z_query_reply, z_session_drop, z_session_loan,
-    z_session_loan_mut, z_session_move, z_undeclare_querier, z_view_keyexpr_from_str,
-    z_view_keyexpr_loan, z_view_keyexpr_t, zp_config_insert, Z_CONFIG_CONNECT_KEY,
-    Z_CONFIG_LISTEN_KEY, Z_OK,
+    z_bytes_copy_from_str, z_bytes_move, z_closure_query, z_closure_reply, z_config_default,
+    z_config_loan_mut, z_declare_querier, z_declare_queryable, z_encoding_from_str,
+    z_encoding_move, z_encoding_to_string, z_internal_encoding_check, z_loaned_query_t,
+    z_loaned_reply_t, z_owned_config_t, z_owned_encoding_t, z_owned_querier_t, z_owned_queryable_t,
+    z_owned_session_t, z_querier_get, z_querier_get_options_default, z_querier_get_options_t,
+    z_querier_loan, z_querier_move, z_querier_options_default, z_querier_options_t, z_query_reply,
+    z_session_loan, z_undeclare_querier, z_view_keyexpr_from_str, z_view_keyexpr_loan,
+    z_view_keyexpr_t, zp_config_insert, Z_OK,
 };
-use wz_runtime_tokio_test_support::free_port;
+
+use crate::streams::Streams;
+use crate::world::World;
+
+/// How many gets may end unanswered before one reaches the queryable.
+const ASKS: usize = 100;
 
 /// The encoding each query carried, rendered as the string a C program reads
-/// with `z_encoding_to_string`, or `None` when it carried none.
+/// with `z_encoding_to_string`, or `None` for a NULL encoding, which the accessor never
+/// answers.
 type Seen = Option<String>;
 
 struct QueryCtx {
@@ -101,14 +117,11 @@ unsafe extern "C" fn on_reply_drop(ctx: *mut c_void) {
     ended.store(true, Ordering::SeqCst);
 }
 
-unsafe fn open_with(key: u8, endpoint: &std::ffi::CStr) -> Option<z_owned_session_t> {
+/// A config at its defaults but for two queriers: the getter holds two at once, past what a
+/// session opens with.
+unsafe fn config() -> z_owned_config_t {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
-    assert_eq!(
-        zp_config_insert(z_config_loan_mut(&mut cfg), key, endpoint.as_ptr()),
-        Z_OK
-    );
-    // The getter holds two queriers at once, past what a session opens with.
     assert_eq!(
         zp_config_insert(
             z_config_loan_mut(&mut cfg),
@@ -117,12 +130,7 @@ unsafe fn open_with(key: u8, endpoint: &std::ffi::CStr) -> Option<z_owned_sessio
         ),
         Z_OK
     );
-    let mut session: z_owned_session_t = std::mem::zeroed();
-    if z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()) == Z_OK {
-        Some(session)
-    } else {
-        None
-    }
+    cfg
 }
 
 unsafe fn declare_querier(
@@ -149,12 +157,12 @@ unsafe fn declare_querier(
 ///
 /// Each get holds one of the session's pending-query places until it ends, and
 /// a get sent while every place is held is refused with
-/// `Z_ERR_SYSTEM_OUT_OF_MEMORY`. The calibration below sends a get every 20 ms
-/// until one crosses, so without this wait the gets still in flight when the
-/// queryable's declaration arrives held places for as long as their answers
-/// took, and a slow host refused ARM 2 (hosted macOS, run 46290543284). Waiting
-/// for each get's end keeps at most one in flight on every host.
-unsafe fn get(querier: &z_owned_querier_t, own_encoding: Option<&mut z_owned_encoding_t>) {
+/// `Z_ERR_SYSTEM_OUT_OF_MEMORY`: waiting for each get's end keeps at most one in flight.
+unsafe fn get(
+    world: &World,
+    querier: &z_owned_querier_t,
+    own_encoding: Option<&mut z_owned_encoding_t>,
+) {
     let ended = Arc::new(AtomicBool::new(false));
     let mut closure = std::mem::zeroed();
     assert_eq!(
@@ -180,23 +188,15 @@ unsafe fn get(querier: &z_owned_querier_t, own_encoding: Option<&mut z_owned_enc
         ),
         Z_OK
     );
-    // The get's own timeout (pico's default, 10 s) bounds this: it ends every get.
-    for _ in 0..1500 {
-        if ended.load(Ordering::SeqCst) {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    panic!("a get did not end within 15 s, past its own timeout");
+    // The get's own timeout (pico's default, 10 s of the program's time) ends every get.
+    world.until("the get ends", || ended.load(Ordering::SeqCst));
 }
 
-fn wait_for(seen: &Arc<Mutex<Vec<Seen>>>, n: usize) -> Vec<Seen> {
-    for _ in 0..250 {
-        if seen.lock().unwrap().len() >= n {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
+/// What the queryable read, once it has read `n` queries.
+fn wait_for(world: &World, seen: &Arc<Mutex<Vec<Seen>>>, n: usize) -> Vec<Seen> {
+    world.until("the queries reach the queryable", || {
+        seen.lock().unwrap().len() >= n
+    });
     let got = seen.lock().unwrap().clone();
     assert_eq!(got.len(), n, "expected {n} queries, got {got:?}");
     got
@@ -205,12 +205,11 @@ fn wait_for(seen: &Arc<Mutex<Vec<Seen>>>, n: usize) -> Vec<Seen> {
 #[test]
 fn a_querier_declared_with_an_encoding_sends_it_as_the_default_of_every_get() {
     let _program = crate::programs::admit();
-    let port = free_port();
-    let listen = std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
-    let connect = std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+    let world = World::new();
+    let streams = Streams::new();
 
     unsafe {
-        let mut responder = open_with(Z_CONFIG_LISTEN_KEY, &listen).expect("listener z_open");
+        let responder = streams.open_listening(&world, &mut config());
 
         let seen: Arc<Mutex<Vec<Seen>>> = Arc::new(Mutex::new(Vec::new()));
         let qctx = Box::into_raw(Box::new(QueryCtx { seen: seen.clone() })).cast::<c_void>();
@@ -224,7 +223,7 @@ fn a_querier_declared_with_an_encoding_sends_it_as_the_default_of_every_get() {
         assert_eq!(z_view_keyexpr_from_str(&mut qke, c"demo/qe".as_ptr()), Z_OK);
         assert_eq!(
             z_declare_queryable(
-                z_session_loan(&responder),
+                z_session_loan(&*responder),
                 &mut queryable,
                 z_view_keyexpr_loan(&qke),
                 wz_capi_pico::z_closure_query_move(&mut qclosure),
@@ -233,15 +232,11 @@ fn a_querier_declared_with_an_encoding_sends_it_as_the_default_of_every_get() {
             Z_OK
         );
 
-        let mut getter = None;
-        for _ in 0..250 {
-            if let Some(session) = open_with(Z_CONFIG_CONNECT_KEY, &connect) {
-                getter = Some(session);
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let mut getter = getter.expect("getter z_open never succeeded");
+        let getter = streams.open_dialling(&world, &mut config());
+        // A get from a session with no link up is refused.
+        world.until("the getter's link to come up", || {
+            world.faces_up(&getter) > 0
+        });
 
         // A querier declared with an encoding, moved in as a C program does.
         let mut declared_encoding: z_owned_encoding_t = std::mem::zeroed();
@@ -258,34 +253,33 @@ fn a_querier_declared_with_an_encoding_sends_it_as_the_default_of_every_get() {
             "the declare must consume the options' moved encoding, as pico's steals it"
         );
 
-        // Republish until the queryable's declaration has propagated, then forget
-        // what crossed.
-        for _ in 0..250 {
-            if !seen.lock().unwrap().is_empty() {
-                break;
-            }
-            get(&declared, None);
-            std::thread::sleep(Duration::from_millis(20));
+        // Ask again every 20 ms of the program's time until the queryable's declaration has
+        // reached the getter, then forget what crossed: each get has ended, so nothing of the
+        // calibration is still on its way.
+        let mut asks = 0;
+        while seen.lock().unwrap().is_empty() {
+            assert!(
+                asks < ASKS,
+                "CALIBRATION FAILED: no query reached the queryable at all, so nothing \
+                 below measures the declared encoding"
+            );
+            asks += 1;
+            get(&world, &declared, None);
+            world.for_ms(20);
         }
-        assert!(
-            !seen.lock().unwrap().is_empty(),
-            "CALIBRATION FAILED: no query reached the queryable at all, so nothing \
-             below measures the declared encoding"
-        );
-        std::thread::sleep(Duration::from_millis(300));
         seen.lock().unwrap().clear();
 
         // ARM 1 - a get with no encoding of its own.
-        get(&declared, None);
+        get(&world, &declared, None);
         // ARM 2 - a get with one, on the same querier.
         let mut own: z_owned_encoding_t = std::mem::zeroed();
         assert_eq!(
             z_encoding_from_str(&mut own, c"application/json".as_ptr()),
             Z_OK
         );
-        let after_first = wait_for(&seen, 1);
-        get(&declared, Some(&mut own));
-        let got = wait_for(&seen, 2);
+        let after_first = wait_for(&world, &seen, 1);
+        get(&world, &declared, Some(&mut own));
+        let got = wait_for(&world, &seen, 2);
         assert_eq!(after_first[0], Some(String::from("text/plain")));
         assert_eq!(
             got[0],
@@ -301,20 +295,19 @@ fn a_querier_declared_with_an_encoding_sends_it_as_the_default_of_every_get() {
         // ARM 3 - the negative arm: a querier declared with nothing.
         seen.lock().unwrap().clear();
         let mut plain = declare_querier(&getter, std::ptr::null_mut());
-        get(&plain, None);
-        let got = wait_for(&seen, 1);
+        get(&world, &plain, None);
+        let got = wait_for(&world, &seen, 1);
         assert_eq!(
-            got[0], None,
-            "a querier declared with NULL options sends no encoding: ARM 1 measured the \
-             option and not something the runtime stamps on every query"
+            got[0],
+            Some(String::from("zenoh/bytes")),
+            "a querier declared with NULL options sends no encoding, read as the default: \
+             ARM 1 measured the option and not something the runtime stamps on every query"
         );
 
         z_undeclare_querier(z_querier_move(&mut plain));
         z_undeclare_querier(z_querier_move(&mut declared));
         wz_capi_pico::z_undeclare_queryable(wz_capi_pico::z_queryable_move(&mut queryable));
-        z_close(z_session_loan_mut(&mut getter), std::ptr::null());
-        z_close(z_session_loan_mut(&mut responder), std::ptr::null());
-        z_session_drop(z_session_move(&mut getter));
-        z_session_drop(z_session_move(&mut responder));
+        world.close(getter);
+        world.close(responder);
     }
 }

@@ -5,7 +5,7 @@ perf matrix reads arm W (`libwz_capi_pico`, zenoh-pico's preset on the cooperati
 `std`) above arm P (zenoh-pico 1.10.2, the same switches) in the resident-set row of every judged
 cell. This note reads what the difference is made of, names the largest part's cause in the code,
 and lays the structure that removes it. The broader inventory of the resident set is
-`docs/c-abi-migration/base-rss.md` and `docs/win-budget/rss.md`; this note adds what moved after
+`docs/c-abi-migration/base-rss.md` and `docs/size/win-budget/rss.md`; this note adds what moved after
 them.
 
 ## 1. Readings
@@ -232,3 +232,96 @@ python3 -I scripts/host-bench/perf_matrix.py resident-text <run>/perf.json <perf
 `perf` prints `run-text-check` for arm W (0, every line but a tenth names a function of the build),
 `resident-text` exits 0 when no role held a page past the laid-out run, and the library's `r-xp`
 of `smaps_client` and `smaps_server` reads the figure of 6.4.
+
+## 7. The layout made from the build it lays out
+
+Status: design, 2026-12-08, on `origin/main` `cbfe28f219`. Nothing was built or run for this
+section; every byte figure is one of section 6's.
+
+### 7.1 Why a committed list does not hold
+
+The list of section 6 is the trace of one build, committed (`crates/wz-capi-pico/link/run-text.ld`,
+337 lines at `cbfe28f219`). Section 6.2 cause 2 is that it decays with every landing, and the tree
+since its regeneration (`e65db65617`, Round 4851) shows it:
+
+- Four commits edited its lines by hand as paths moved (`0cd23d17df`, `82049dace6`, `cc4dbaab37`,
+  `505669978b`). A hand edit can follow a rename. It cannot follow a function the compiler took
+  inline or put out of line since the trace; only a trace sees that.
+- A regeneration is a pass of the matrix under callgrind. Round 4851 records one outlasting its
+  4 h job on a shared host, so it runs rarely and the list is read stale most of the time.
+- The list ships to every repository that pins wz (`scripts/lib/capi_library_build.py` lines 24
+  and 73, `--with-config capi-run-text`). Those builds have other features and other crate
+  hashes, so even a fresh list lays out a build it did not trace.
+- No matrix reading of the regenerated list exists. The figures of 6.4 are the model's.
+
+### 7.2 The structure (L4): each link of the library lays out its own trace
+
+The library is linked twice from one compilation, and the list is an intermediate of the build,
+never a file of the tree:
+
+1. **Link A.** The release form as today, without the run-text script.
+2. **Trace.** Each cell of the run-text set (transport, role, batching), a short run against link
+   A under callgrind: enough messages to pass the open, the steady state and the close. Only the
+   set of functions each process executed is read. Nothing is timed, so a busy host changes
+   nothing (`perf_matrix.run_stands` already says so of a traced run).
+3. **Plan.** `perf_matrix.run_text_plan` of those profiles and link A's symbols (S1 to S3 of
+   6.3 unchanged), written into the build's target directory.
+4. **Link B.** `cargo rustc -p <library crate>` with link A's profile, configurations and
+   features, and `-- -C link-arg=-Wl,-T,<the plan's absolute path>`. Arguments after `--`
+   reach the library crate alone, so no dependency is compiled again; the library crate is
+   compiled again from the same input. The build asserts that link B's function symbols and
+   their sizes are link A's, so the plan names link B's own functions by construction.
+   `run-text-check` stays as that assertion: its held share is 1, and below it the build
+   fails rather than ships.
+
+On Windows the steps are the same, and the plan is written as lld-link's order file
+(`perf_matrix.py run-text-order`, `/ORDER:@`), which no package build links today.
+
+Who reads link B: the matrix's arm W, the Windows package and a pinning repository's build (whose
+trace drives its own library through the same C ABI). The size gate keeps link A: the layout moves
+where functions lie and not what they are, so the bytes differ by alignment alone
+(`crates/.cargo/capi-run-text.toml` lines 14 to 15), and the trace's cost is paid only by a
+build that ships the library or reads its residency.
+
+What L4 removes: the committed `run-text.ld` (its head becomes the plan writer's docstring), the
+fixed path of `capi-run-text.toml`, the STALE verdict, and every hand edit of the list.
+
+### 7.3 The alternatives
+
+| option | holds across landings | effect on the size bar | why not |
+|---|---|---|---|
+| (a) the committed list, made again more often | no, it decays between passes | none | the cause of 7.1 |
+| (b) `#[link_section]` on the run's functions in the source | no: a function inlined or outlined since moves, and each new function on the path needs a hand mark | none | a hand-kept copy of a trace |
+| (c) PGO (`-Cprofile-generate`, `-Cprofile-use`) | in part: a changed function loses its profile | moves inlining and code, so the gate's bytes move with each profile | ties the resident set to the size bar, and its profile decays as the list does |
+| (d) a post-link optimizer (BOLT) | yes, from a profile of the same binary | small | ELF only, a tool outside the pinned toolchain; it acts on blocks, so it belongs to L2 (7.4) |
+| (e) L4 | yes, by construction | none | chosen |
+
+### 7.4 What stays after L4: L2
+
+By the model of 6.4, a laid-out tcp role holds 234 to 266 KiB of text against zenoh-pico's 272,
+a multicast role 326. Multicast loses after any layout by function, because a role holds every
+window of each function it ran, whole, and half of those bytes it never runs (6.1, tcp `ping`).
+What is left is code: less of it, and the run's cold blocks out of its functions. Less code is the
+size program's per-job ceilings (`docs/design/api-one-body-per-job.md` section 1 holds the twin's;
+the release case `pico-release-coop-nostd` gets its own rows). The cold blocks are one probe
+before any design:
+
+- **P1.** The release form with LLVM's hot-cold splitting (`-C llvm-args=-hot-cold-split=true`):
+  a block that only reaches a cold call (`#[cold]`, a panic) is outlined into a function of its
+  own, which no trace names, so L4 lays it past the run. Read, for link B with and without it, the
+  size gate's release case and the model's resident text of 6.4. It is adopted only where the
+  bytes do not rise past the release case's ceiling.
+
+### 7.5 Steps
+
+- **L4-1** (`scripts/lib/capi_library_build.py`, `scripts/lib/capability_cost_gate.py`,
+  `scripts/pico-compare.sh`, `scripts/host-bench/perf_matrix.py`): the two links and the plan
+  as one function the consumers call; the trace's cells and message count as constants of
+  `perf_matrix.py`; selftests of link B's command (only the library crate's arguments differ
+  from link A's) and of the symbol assertion.
+- **L4-2**: `crates/wz-capi-pico/link/run-text.ld` and the fixed path of `capi-run-text.toml`
+  go; `capi_library_build.py`'s `capi-run-text` names the plan of the build.
+- **L4-3** (Windows): the package build links the order file.
+- **Reading** (the main session): the run of 6.5 with `PERF_SMAPS=1` on link B, tcp and
+  multicast, Linux and Windows; then P1. The debt is paid when no `rss_kib` row reads LOSS on
+  either.

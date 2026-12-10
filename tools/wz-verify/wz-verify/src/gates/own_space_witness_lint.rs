@@ -3,14 +3,19 @@
 
 //! `own-space-witness`: every keyexpr-resolution plane carries an own-space witness pair.
 //!
-//! The port of `scripts/lib/own_space_witness_lint.py`, whose docstring states why the pair and
-//! why the population is derived. A plane is every `.rs` file under
-//! `crates/wz-session-core/src` that takes `impl Into<MappingSpaces<...>>` or calls
-//! `.mapping_spaces()` (the resolver's own file aside); each must hold a test named
-//! `an_own_space*` and one named `without_an*own_space*`. `--executed <log>` also requires every
-//! witness to appear as run in a cargo test log.
+//! The gate Layers C0 and C1own of `scripts/run-ci.sh` run, as
+//! `scripts/wz-verify.sh own_space_witness_lint`. It is the port of the script of the same name,
+//! whose output it gave byte for byte; that script is deleted, and the rule is this file's.
 //!
-//! Differences:
+//! # The rule
+//!
+//! Every keyexpr-resolution plane carries an own-space witness pair. A plane is every `.rs` file
+//! under `crates/wz-session-core/src` that takes `impl Into<MappingSpaces<...>>` or calls
+//! `.mapping_spaces()`, the resolver's own file aside; each must hold a test named `an_own_space*`
+//! and one named `without_an*own_space*`. With `--executed <log>`, every witness must also appear
+//! as run in a cargo test log.
+//!
+//! # Differences from the script
 //! 1. The planes are the corpus's files, where the script globs the disk: an untracked file
 //!    there is read by the script only.
 //! 2. A source or log that is not UTF-8 is read with replacement, where the script dies with a
@@ -25,7 +30,15 @@ use wz_corpus::py::universal_newlines;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &["the location of the tree", "the test log --executed names"],
+};
 
 const SRC_ROOT: &str = "crates/wz-session-core/src";
 static FAN_PARAM: LazyLock<Re> =
@@ -39,7 +52,7 @@ static ANTI_VACUITY: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"^without_an.*own_space", pyre::NONE));
 static RAN: LazyLock<Re> = LazyLock::new(|| Re::new(r"^test ([\w:]+) \.\.\. ok$", pyre::M));
 
-const USAGE: &str = "usage: own_space_witness_lint.py [--executed <cargo-test-log>]";
+const USAGE: &str = "usage: wz-verify own_space_witness_lint [--executed <cargo-test-log>]";
 
 /// Every module that consumes the space pair, with its text, in the corpus's order.
 fn plane_files(corpus: &Corpus) -> Result<Vec<(&str, String)>, String> {
@@ -102,6 +115,9 @@ fn check_executed(expected: &BTreeSet<String>, log_path: &str, log: &str) -> Vec
         .collect()
 }
 
+/// The cargo test log `--executed` names, read from the disk.
+const LOG: &str = "the test log --executed names";
+
 fn run(corpus: &Corpus, root: &std::path::Path, argv: &[String]) -> Report {
     if !corpus
         .files()
@@ -145,7 +161,7 @@ fn run(corpus: &Corpus, root: &std::path::Path, argv: &[String]) -> Report {
     }
     match argv {
         [flag, log_path] if flag == "--executed" => {
-            let log = match std::fs::read(root.join(log_path)) {
+            let log = match corpus.tracer().outside(LOG).read(root.join(log_path)) {
                 Ok(bytes) => universal_newlines(&String::from_utf8_lossy(&bytes)),
                 Err(e) => {
                     return Report::refused(format!("own-space-witness: {log_path}: {e}"));
@@ -193,8 +209,22 @@ pub struct OwnSpaceWitnessLint;
 pub const GATE: &dyn Gate = &OwnSpaceWitnessLint;
 
 impl Gate for OwnSpaceWitnessLint {
-    fn python(&self) -> &'static str {
-        "scripts/lib/own_space_witness_lint.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify own_space_witness_lint")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    /// The cargo test log the witness lane names; any file stands for it.
+    #[cfg(test)]
+    fn lane_forms(&self) -> &'static [&'static [&'static str]] {
+        &[&["--executed", "tools/wz-verify/README.md"]]
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -222,6 +252,12 @@ impl Gate for OwnSpaceWitnessLint {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "own_space_witness_lint");
+    }
 
     const PLANE: &str = "fn f(s: impl Into<MappingSpaces<'a>>) {}\n#[test]\nfn an_own_space_reads_ours() {}\n#[test]\nfn without_an_own_space_reads_nothing() {}\n";
 

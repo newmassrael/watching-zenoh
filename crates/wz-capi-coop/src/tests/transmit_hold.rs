@@ -21,7 +21,7 @@ fn hold(engine: &Engine, take: bool, most_ms: u32) -> Result<(), TransmitHoldRef
 #[cfg(wz_transmit_hold)]
 #[test]
 fn a_held_link_drops_another_threads_droppable_put_until_it_is_let_go() {
-    use wz_capi_port::{FanoutError, SessionEngine, WireKey};
+    use wz_capi_port::{FanoutError, WireKey};
     use wz_session_core::locality::Locality;
     use wz_session_core::publish_options::PublishOptions;
     use wz_session_core::qos::CongestionControl;
@@ -76,7 +76,7 @@ fn a_held_link_drops_another_threads_droppable_put_until_it_is_let_go() {
 /// A take while a hold is held is refused, from the holding thread and from another; a let go
 /// is refused with none held and from a thread that does not hold it; once let go of, another
 /// thread takes the hold and lets go of it itself. Turned red by a claim that lets two takes
-/// interleave or a let go that a thread other than the holder makes (`CoopEngine::let_go_transmit`).
+/// interleave or a let go that a thread other than the holder makes (`Session::let_go_transmit`).
 #[cfg(wz_transmit_hold)]
 #[test]
 fn a_hold_is_one_threads_and_is_refused_to_every_other_use() {

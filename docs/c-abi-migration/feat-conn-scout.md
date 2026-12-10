@@ -10,10 +10,10 @@ measurement is to read.
 ## 1. The reading
 
 - The per-feature report of `pico-api-coop-nostd` (2026-11-27, read through
-  `docs/c-abi-migration/peer-rows.md` section 8.3 and `docs/win-budget/lang-rt.md` section 3.1):
+  `docs/size/steps/peer-rows.md` section 8.3 and `docs/size/win-budget/lang-rt.md` section 3.1):
   `scout` adds 54,024 against zenoh-pico's 4,850, of which language 16,953 against 1,422;
   `connectivity` adds 60,260 against 17,378, of which language 9,540 against 3,330.
-- The peer case's scout step (`docs/c-abi-migration/peer-proportion.md` section 2, group G0):
+- The peer case's scout step (`docs/size/steps/peer-proportion.md` section 2, group G0):
   33,472 against 4,850. Owners: `scouting_host` 5,978, `capi_pico::scout` 4,802,
   `runtime_posix::interfaces` 4,094, `runtime_posix::multicast` 3,864, `text_out` 2,388,
   `runtime_posix::scouting` 1,984, `core::net::parser` 1,620, `scouting_message` 1,597. Bodies:
@@ -42,7 +42,7 @@ Its 14,427 is therefore read by the owners above, not by its own lines.
 | the C door | `z_scout` 533: reads the config's `what`, `zid`, `timeout` and multicast locator, calls `_z_scout` | `z_scout` 3,148: the same reads, the scout config's values trimmed (`str::trim`, Unicode), the locator by `parse_multicast_locator` (`SocketAddr::from_str`), the claim of the process's table | the Unicode trim and the second address reader are **form** (SC4, SC6); the claim is the no-heap contract (the table is static, so two threads share it) |
 | an owned hello | `z_hello_clone` copies `_z_hello_t` | `z_hello_clone` 1,752: a `Box<HelloState>` with a boxed `StringArrayState` of `String`s | **form** of the same copy (SC7) |
 
-What peer-rows.md section 8.3 called the interface enumeration's **behaviour** is not one: zenoh-pico
+What docs/size/steps/peer-rows.md section 8.3 called the interface enumeration's **behaviour** is not one: zenoh-pico
 enumerates the host's interfaces too on POSIX and lwIP (`include/zenoh-pico/link/transport/udp_unicast.h`
 defines `ZP_PLATFORM_HAS_UDP_INTERFACE_ITERATOR` for both). What differs is the rule: zenoh-pico
 takes every UP interface of the family and pins its link by name, wz takes the first IPv4 address of

@@ -117,8 +117,8 @@ pub enum SendDeclareError {
     /// counted: nothing is cached and nothing reaches the wire, so the caller
     /// may re-declare once the pool refills.
     ///
-    /// Present only under `tx-lend-only`, as the wire-plane variant is.
-    #[cfg(feature = "tx-lend-only")]
+    /// Present only under `tx-lend-only` with the session tier, as the wire-plane variant is.
+    #[cfg(all(feature = "tx-lend-only", feature = "storage-profile"))]
     LinkRefused(crate::link::LinkDropCause),
     /// Declare-plane projection of
     /// [`SendWireError::HeldConduit`](crate::send_wire_error::SendWireError::HeldConduit): a
@@ -190,7 +190,7 @@ impl fmt::Display for SendDeclareError {
                  session holds a multicast transport (no declare handshake \
                  bundle) — no bytes emitted",
             ),
-            #[cfg(feature = "tx-lend-only")]
+            #[cfg(all(feature = "tx-lend-only", feature = "storage-profile"))]
             Self::LinkRefused(cause) => write!(
                 f,
                 "send_declare: the link refused the DECLARE before it was \
@@ -246,13 +246,16 @@ impl From<crate::send_wire_error::SendWireError> for SendDeclareError {
             W::UnsupportedVariant => Self::RequiresUnicast,
             W::ExceedsReassemblyCap => Self::ExceedsReassemblyCap,
             W::FragmentTxBudgetExhausted => Self::FragmentTxBudgetExhausted,
-            #[cfg(feature = "tx-lend-only")]
+            #[cfg(all(feature = "tx-lend-only", feature = "storage-profile"))]
             W::LinkRefused(cause) => Self::LinkRefused(cause),
             W::HeldConduit => Self::HeldConduit,
             // A declaration the link did not take within its deadline is one the transport did
             // not take now: a replay paces it and tries again, as it does a link that is down.
             W::Expired => Self::TransportUnavailable,
             W::NoRoom => Self::NoRoom,
+            // Answered of a request or a liveliness get's Interest alone, never of a declaration:
+            // a link's gate that refuses one consumes it as sent.
+            W::EgressRefused => Self::TransportUnavailable,
         }
     }
 }

@@ -9,48 +9,27 @@
 //! existed, which is what makes the subscriber independent of the order in which
 //! the two sides declared.
 
-use wz::runtime_tokio::declare::LivelinessSampleKind;
-use wz::runtime_tokio::session::LivelinessSubscriberOptions;
+use crate::sessions_driver::port::both_engines;
+use crate::sessions_driver::{Ctx, DriverSession, KeyDef, KeyKind, RoleDef};
 
-use crate::sessions_driver::{Ctx, KeyDef, KeyKind, Play, RoleDef};
-
-pub(crate) static ROLE: RoleDef = RoleDef::played(
+pub(crate) static ROLE: RoleDef = RoleDef::played_by(
     "liveliness_subscribe",
     &[
         KeyDef::required("key", KeyKind::Keyexpr),
         KeyDef::optional("history", KeyKind::Flag),
     ],
-    play,
+    both_engines!(run),
 );
 
-fn play(ctx: Ctx) -> Play {
-    Box::pin(run(ctx))
-}
-
-/// The words `subscribe` prints for a put and a delete, so a harness waits on one
+/// Each token is said in the words `subscribe` prints for a sample, so a harness waits on one
 /// vocabulary for both: a token that appears is a `Put`, one that goes is a `Del`.
-fn kind_word(kind: LivelinessSampleKind) -> &'static str {
-    match kind {
-        LivelinessSampleKind::Put => "Put",
-        LivelinessSampleKind::Delete => "Del",
-    }
-}
-
-async fn run(ctx: Ctx) {
+async fn run<S: DriverSession>(ctx: Ctx<S>) {
     let key = ctx.text("key");
     let history = ctx.flag("history").unwrap_or(false);
     let say = ctx.say.clone();
-    let declared = ctx.session.declare_liveliness_subscriber(
-        key.clone(),
-        LivelinessSubscriberOptions::default().with_history(history),
-        move |sample| {
-            say.line(&format!(
-                "sample key={} kind={}",
-                sample.keyexpr,
-                kind_word(sample.kind)
-            ));
-        },
-    );
+    let declared = ctx.session.watch_tokens(&key, history, move |token, kind| {
+        say.line(&format!("sample key={token} kind={kind:?}"));
+    });
     match declared {
         Ok(_held) => {
             ctx.say
@@ -80,13 +59,6 @@ mod tests {
             .iter()
             .map(ToString::to_string)
             .collect()
-    }
-
-    /// A token that appears is said `Put` and one that goes away `Del`.
-    #[test]
-    fn a_sample_kind_is_said_as_put_or_del() {
-        assert_eq!(kind_word(LivelinessSampleKind::Put), "Put");
-        assert_eq!(kind_word(LivelinessSampleKind::Delete), "Del");
     }
 
     /// The key and the optional history flag are read as written; a flag left out

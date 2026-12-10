@@ -3,18 +3,33 @@
 
 //! `workflow-cache-budget`: every hosted cache key class is declared, owned and budgeted.
 //!
-//! The port of `scripts/lib/workflow_cache_budget_gate.py`, whose docstring states the eight
-//! rules it holds the workflows and `.github/cache-classes.json` to. It is run with no argument
-//! (`run-ci.sh` does) or with `--selftest` alone, as the script reads its argv.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! workflow_cache_budget_gate`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's. It is run with no argument
+//! or with `--selftest` alone.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! Every hosted cache key class is declared, owned and budgeted in `.github/cache-classes.json`.
+//! Over every cache use in the workflows and the composite actions they call: each use falls in
+//! exactly one declared class and each class has a use; the jobs that save a class are its declared
+//! owners and the jobs that only read a shared key are its declared readers; a key that names a
+//! commit or a run is refused unless its class allows it; and the declared sizes stay under the
+//! repository's cache cap. The pruner, `.github/workflows/cache-prune.yml`, holds only a
+//! schedule, a manual dispatch and a default-branch `workflow_run`, with one job whose token is
+//! `actions: write` and `contents: read`. Its `workflow_run` follows `ci.yml`, `nightly.yml`
+//! and `platform.yml`, whose superseded generations it deletes after each run, and no job of
+//! those runs deletes a cache: one would wait for every saver and then hold the run and its
+//! concurrency group open for a runner of its own.
+//!
+//! # Differences from the script
 //!
 //! 1. The workflows and actions are the corpus's `.github/workflows/*.yml` and
 //!    `.github/actions/**/action.yml`, not a glob of the disk: a file git ignores is not read.
 //! 2. A `generation_suffix` or `stale_patterns` entry is held to the `regex` crate's syntax,
 //!    not to Python's `re.compile`, and a refused one is worded with that crate's error. Every
 //!    entry the registry carries is valid to both.
-//! 3. Any other argument prints `usage: scripts/lib/workflow_cache_budget_gate.py [--selftest]`,
+//! 3. Any other argument prints `usage: wz-verify workflow_cache_budget_gate [--selftest]`,
 //!    the script's `sys.argv[0]` as `run-ci.sh` runs it, whatever path it was run by.
 //! 4. A value of a type the script does not expect where it would raise (a workflow that is not
 //!    a mapping, a step that is not one) is read as absent, where the script dies.
@@ -25,10 +40,27 @@ use std::sync::LazyLock;
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::yaml::{self, Y};
-use wz_corpus::Corpus;
+use wz_corpus::{Corpus, Tracer};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::text::{py_str, py_str_list, py_tuple};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &["GITHUB_ACTIONS"],
+    outside: &["the clock"],
+};
+
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
 
 pub const REGISTRY: &str = ".github/cache-classes.json";
 pub const PRUNE_WORKFLOW: &str = ".github/workflows/cache-prune.yml";
@@ -64,9 +96,10 @@ const CLASS_FIELDS: [&str; 13] = [
 const KINDS: [&str; 2] = ["actions-cache", "rust-cache"];
 const CHURN: [&str; 3] = ["pinned", "manifest", "run"];
 const TARGET_FRACTION: f64 = 0.85;
+/// The workflows whose runs judge main, each followed by cache-prune.yml's `workflow_run`.
+const FOLLOWED_WORKFLOWS: [&str; 3] = ["ci.yml", "nightly.yml", "platform.yml"];
+/// The name the job that deleted a run's superseded generations inside the run had.
 const EVICT_JOB: &str = "evict-superseded";
-const EVICTING_WORKFLOWS: [&str; 2] = ["ci.yml", "platform.yml"];
-const SPEC_OUTPUT: &str = "${{ steps.cache-series.outputs.spec }}";
 
 static EXPR: LazyLock<Re> = LazyLock::new(|| Re::new(r"\$\{\{(.*?)\}\}", pyre::NONE));
 static PRIMARY_KEY: LazyLock<Re> = LazyLock::new(|| {
@@ -76,6 +109,9 @@ static PRIMARY_KEY: LazyLock<Re> = LazyLock::new(|| {
     )
 });
 static ISO_DATE: LazyLock<Re> = LazyLock::new(|| Re::new(r"\d{4}-\d{2}-\d{2}", pyre::NONE));
+/// A step that deletes an Actions cache entry through the REST API.
+static CACHE_DELETE: LazyLock<Re> =
+    LazyLock::new(|| Re::new(r"-X\s+DELETE\b[^\n]*actions/caches", pyre::NONE));
 
 // ── Python's view of a value ────────────────────────────────────────────────
 
@@ -538,9 +574,10 @@ pub fn iso_text(days: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
-/// Today, in UTC, as days from the epoch.
-pub fn today() -> i64 {
-    let secs = std::time::SystemTime::now()
+/// Today, in UTC, as days from the epoch, read from the clock through `tracer`.
+pub fn today(tracer: &Tracer) -> i64 {
+    let secs = tracer
+        .now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     (secs / 86_400) as i64
@@ -578,18 +615,28 @@ fn is_false(value: &Y) -> bool {
     py::strip(&s(value)).to_lowercase() == "false"
 }
 
-/// Job name -> its steps, with local composite actions expanded in place.
-fn job_steps<'d>(doc: &'d Y, docs: &'d Docs) -> Vec<(String, Vec<&'d Y>)> {
-    fn expand<'d>(steps: Vec<&'d Y>, docs: &'d Docs, out: &mut Vec<&'d Y>) {
+/// Job name -> its steps, with local composite actions expanded in place, each step with the
+/// scope its `steps.<id>` names: the job's own (0), or one per expansion of an action, since an
+/// action's steps see only their siblings' ids and two actions of one job may use the same id.
+fn job_steps<'d>(doc: &'d Y, docs: &'d Docs) -> Vec<(String, Vec<(usize, &'d Y)>)> {
+    fn expand<'d>(
+        steps: Vec<&'d Y>,
+        scope: usize,
+        docs: &'d Docs,
+        scopes: &mut usize,
+        out: &mut Vec<(usize, &'d Y)>,
+    ) {
         for step in steps {
             let uses = s_or_empty(get(step, "uses"));
             if uses.starts_with("./.github/actions/") {
                 let path = format!("{}/action.yml", uses[2..].trim_end_matches('/'));
                 let comp = docs.get(&path).unwrap_or(&NULL);
                 let runs = get(comp, "runs");
-                expand(items(get(runs, "steps")), docs, out);
+                *scopes += 1;
+                let own = *scopes;
+                expand(items(get(runs, "steps")), own, docs, scopes, out);
             } else {
-                out.push(step);
+                out.push((scope, step));
             }
         }
     }
@@ -602,7 +649,7 @@ fn job_steps<'d>(doc: &'d Y, docs: &'d Docs) -> Vec<(String, Vec<&'d Y>)> {
         .filter(|(_, job)| matches!(job, Y::Map(_)))
         .map(|(name, job)| {
             let mut out = Vec::new();
-            expand(items(get(job, "steps")), docs, &mut out);
+            expand(items(get(job, "steps")), 0, docs, &mut 0, &mut out);
             (s(name), out)
         })
         .collect()
@@ -653,29 +700,32 @@ pub fn derive_uses(docs: &Docs) -> Vec<Row> {
         }
         let base = path.rsplit('/').next().unwrap_or(path);
         for (job, steps) in job_steps(doc, docs) {
-            let mut keys_by_id: Vec<(&Y, String)> = Vec::new();
-            for step in &steps {
+            let mut keys_by_id: Vec<(usize, &Y, String)> = Vec::new();
+            for &(scope, step) in &steps {
                 let uses = s_or_empty(get(step, "uses"));
                 let w = get(step, "with");
                 if uses.starts_with("actions/cache/restore@") && get(step, "id").truthy() {
                     let key = s_or_empty(get(w, "key"));
                     let id = get(step, "id");
-                    match keys_by_id.iter_mut().find(|(k, _)| py_eq(k, id)) {
-                        Some(slot) => slot.1 = key,
-                        None => keys_by_id.push((id, key)),
+                    match keys_by_id
+                        .iter_mut()
+                        .find(|(at, k, _)| *at == scope && py_eq(k, id))
+                    {
+                        Some(slot) => slot.2 = key,
+                        None => keys_by_id.push((scope, id, key)),
                     }
                 }
             }
-            let resolve = |template: &str| -> String {
+            let resolve = |scope: usize, template: &str| -> String {
                 EXPR.sub(template, |m| match PRIMARY_KEY.fullmatch(m.g(1)) {
                     Some(mm) => keys_by_id
                         .iter()
-                        .find(|(k, _)| py_eq(k, &ys(mm.g(1))))
-                        .map_or_else(|| m.whole().to_string(), |(_, v)| v.clone()),
+                        .find(|(at, k, _)| *at == scope && py_eq(k, &ys(mm.g(1))))
+                        .map_or_else(|| m.whole().to_string(), |(_, _, v)| v.clone()),
                     None => m.whole().to_string(),
                 })
             };
-            for step in &steps {
+            for &(scope, step) in &steps {
                 let uses = s_or_empty(get(step, "uses"));
                 let w = get(step, "with");
                 let name = [get(step, "name"), get(step, "id")]
@@ -715,7 +765,7 @@ pub fn derive_uses(docs: &Docs) -> Vec<Row> {
                     row.paths = rust_cache_paths(w);
                 } else if uses.starts_with("actions/cache/save@") {
                     row.kind = "actions-cache";
-                    row.template = resolve(&s_or_empty(get(w, "key")));
+                    row.template = resolve(scope, &s_or_empty(get(w, "key")));
                     row.cond = s_or_empty(get(step, "if"));
                     row.role = "save";
                 } else if uses.starts_with("actions/cache/restore@") {
@@ -936,11 +986,6 @@ pub fn check_registry(reg: &Y) -> Vec<String> {
                 "{REGISTRY}: class `{cid}` churns per run but does not allow a run-scoped key"
             ));
         }
-        if kind.as_str() == Some("actions-cache") && get(cls, "readers").truthy() {
-            fails.push(format!(
-                "{REGISTRY}: class `{cid}` is actions-cache; `readers` applies to rust-cache only"
-            ));
-        }
     }
     for (i, a) in classes.iter().enumerate() {
         for (j, b) in classes.iter().enumerate() {
@@ -1049,8 +1094,14 @@ pub fn check_uses(rows: &[Row], reg: &Y) -> Vec<String> {
                      a branch run writes an entry no other ref can read"
                 ));
             }
-        } else if r.kind == "rust-cache" {
+        } else {
             readers.entry(cid).or_default().insert(r.owner.clone());
+        }
+    }
+    // An actions-cache job that restores and saves a class owns it; one that only restores reads it.
+    for (cid, read) in readers.iter_mut() {
+        if let Some(saved) = savers.get(cid) {
+            read.retain(|owner| !saved.contains(owner));
         }
     }
     let empty = BTreeSet::new();
@@ -1073,7 +1124,7 @@ pub fn check_uses(rows: &[Row], reg: &Y) -> Vec<String> {
                 sorted_repr(&want.difference(have).cloned().collect())
             ));
         }
-        if get(cls, "kind").as_str() == Some("rust-cache") {
+        {
             let want_r: BTreeSet<String> = items(get(cls, "readers")).into_iter().map(s).collect();
             let have_r = readers.get(&cid).unwrap_or(&empty);
             if *have_r != want_r {
@@ -1217,110 +1268,62 @@ pub fn check_prune(doc: Option<&Y>) -> Vec<String> {
     fails
 }
 
-/// Rule 8: the job that deletes superseded generations right after the saves.
-pub fn check_evict(docs: &Docs, rows: &[Row]) -> Vec<String> {
+/// The workflow names cache-prune.yml's `workflow_run` trigger follows.
+fn workflow_run_followed(prune: Option<&Y>) -> BTreeSet<String> {
+    let Some(prune) = prune else {
+        return BTreeSet::new();
+    };
+    let on = get_true(prune).unwrap_or_else(|| get(prune, "on"));
+    if !matches!(on, Y::Map(_)) {
+        return BTreeSet::new();
+    }
+    match get(get(on, "workflow_run"), "workflows") {
+        names @ Y::List(_) => items(names).into_iter().map(s).collect(),
+        _ => BTreeSet::new(),
+    }
+}
+
+/// Rule 8: a run's superseded generations are deleted after the run, not in it.
+pub fn check_followed(docs: &Docs, prune: Option<&Y>) -> Vec<String> {
     let mut fails = Vec::new();
-    let mut scripts: BTreeMap<&str, String> = BTreeMap::new();
-    for base in EVICTING_WORKFLOWS {
+    let followed = workflow_run_followed(prune);
+    for base in FOLLOWED_WORKFLOWS {
         let path = format!(".github/workflows/{base}");
         let doc = docs.get(&path).unwrap_or(&NULL);
         let jobs = get(doc, "jobs");
         if !matches!(doc, Y::Map(_)) || !matches!(jobs, Y::Map(_)) {
             fails.push(format!(
-                "{path}: not read, so its `{EVICT_JOB}` job cannot be checked"
+                "{path}: not read, so where its superseded cache generations go cannot be checked"
             ));
             continue;
         }
-        let savers: BTreeSet<String> = rows
-            .iter()
-            .filter(|r| r.file == base && r.role == "save")
-            .map(|r| r.job.clone())
-            .collect();
-        let job = get(jobs, EVICT_JOB);
-        if !matches!(job, Y::Map(_)) {
-            fails.push(format!(
-                "{path}: no `{EVICT_JOB}` job; the superseded generations of its {} saving \
-                 job(s) stay until cache-prune.yml runs after the whole run",
-                savers.len()
-            ));
-            continue;
-        }
-        let needs: BTreeSet<String> = match get(job, "needs") {
-            Y::Str(one) => BTreeSet::from([one.clone()]),
-            other => items(other).into_iter().map(s).collect(),
+        let name = get(doc, "name");
+        let is_followed = match name {
+            Y::Str(n) => followed.contains(n),
+            _ => false,
         };
-        if needs != savers {
+        if !is_followed {
             fails.push(format!(
-                "{path} [{EVICT_JOB}]: needs {} but the jobs that save are {} (extra {}, missing {})",
-                sorted_repr(&needs),
-                sorted_repr(&savers),
-                sorted_repr(&needs.difference(&savers).cloned().collect()),
-                sorted_repr(&savers.difference(&needs).cloned().collect())
+                "{path}: {PRUNE_WORKFLOW}'s workflow_run does not follow {}, so the superseded \
+                 generations its saves leave wait for the pruner's schedule",
+                repr(name)
             ));
         }
-        let perms = get(job, "permissions");
-        if !py_eq(perms, &ymap(&[("actions", "write")])) {
-            fails.push(format!(
-                "{path} [{EVICT_JOB}]: permissions must be exactly `actions: write`, found {}",
-                repr(perms)
-            ));
-        }
-        let cond = s_or_empty(get(job, "if"));
-        if !cond.contains("github.event_name == 'push'") || !cond.contains(MAIN_ONLY) {
-            fails.push(format!(
-                "{path} [{EVICT_JOB}]: `if` must require `github.event_name == 'push'` and \
-                 `{MAIN_ONLY}`; a pull request, a fork's included, must never get this token"
-            ));
-        }
-        let steps: Vec<&Y> = items(get(job, "steps"))
-            .into_iter()
-            .filter(|step| matches!(step, Y::Map(_)))
-            .collect();
-        if steps.len() != 1 || has(steps[0], "uses") || !get(steps[0], "run").truthy() {
-            fails.push(format!(
-                "{path} [{EVICT_JOB}]: must be one inline `run` step and no `uses`: a \
-                 checkout or an action would put code beside a token that can delete caches"
-            ));
-        } else {
-            let env = get(steps[0], "env");
-            let mut lines = vec![s(get(steps[0], "run"))];
-            for k in ["SAVERS_JQ", "EVICT_JQ"] {
-                lines.push(format!("{k}={}", s(get(env, k))));
-            }
-            scripts.insert(base, lines.join("\n"));
-        }
-        for name in &savers {
-            let sj = get(jobs, name);
-            let spec = get(get(sj, "outputs"), "cache_spec");
-            if spec.as_str() != Some(SPEC_OUTPUT) {
-                fails.push(format!(
-                    "{path} [{name}]: a saving job without `outputs.cache_spec: {SPEC_OUTPUT}`; \
-                     `{EVICT_JOB}` cannot know its series"
-                ));
-            }
-            let spec_steps: Vec<&Y> = items(get(sj, "steps"))
+        for (key, job) in pairs(jobs) {
+            let job_name = s(key);
+            let runs: Vec<String> = items(get(job, "steps"))
                 .into_iter()
-                .filter(|step| {
-                    matches!(step, Y::Map(_)) && get(step, "id").as_str() == Some("cache-series")
-                })
+                .filter(|step| matches!(step, Y::Map(_)))
+                .map(|step| s_or_empty(get(step, "run")))
                 .collect();
-            let want = format!("--saver-spec \"{base}:${{GITHUB_JOB}}\"");
-            if spec_steps.len() != 1 || !s_or_empty(get(spec_steps[0], "run")).contains(&want) {
+            if job_name == EVICT_JOB || CACHE_DELETE.search(&runs.join("\n")).is_some() {
                 fails.push(format!(
-                    "{path} [{name}]: needs one step `id: cache-series` running \
-                     `cache_prune.py {want}`, the pruner's own series definition"
+                    "{path} [{job_name}]: a job of the run deletes caches; it waits for the \
+                     savers, then holds the run and its concurrency group open for a runner of \
+                     its own. {PRUNE_WORKFLOW} applies the superseded pass when the run completes"
                 ));
             }
         }
-    }
-    let distinct: BTreeSet<&String> = scripts.values().collect();
-    if distinct.len() > 1 {
-        let names: Vec<&str> = scripts.keys().copied().collect();
-        fails.push(format!(
-            "the `{EVICT_JOB}` script differs between {}; it is one rule, written once and \
-             copied verbatim, since the job may run no file of the repository",
-            py_str_list(&names)
-        ));
     }
     fails
 }
@@ -1333,11 +1336,11 @@ pub fn check(docs: &Docs, reg: &Y, prune: Option<&Y>) -> (Vec<String>, usize) {
     }
     fails.extend(check_prune(prune));
     if docs.keys().any(|p| {
-        EVICTING_WORKFLOWS
+        FOLLOWED_WORKFLOWS
             .iter()
             .any(|b| p.ends_with(&format!("/{b}")))
     }) {
-        fails.extend(check_evict(docs, &rows));
+        fails.extend(check_followed(docs, prune));
     }
     (fails, rows.len())
 }
@@ -1414,8 +1417,9 @@ fn run_check(corpus: &Corpus) -> Report {
         report.code = 1;
         return report;
     }
-    let github = std::env::var("GITHUB_ACTIONS").is_ok_and(|v| v == "true");
-    for notice in stale_measurements(&reg, today()) {
+    let tracer = corpus.tracer();
+    let github = tracer.var("GITHUB_ACTIONS").is_ok_and(|v| v == "true");
+    for notice in stale_measurements(&reg, today(tracer)) {
         report.out(format!("workflow-cache-budget NOTICE: {notice}"));
         if github {
             report.out(format!("::warning title=stale cache measurement::{notice}"));
@@ -1564,7 +1568,7 @@ fn wf(d: &mut Docs) -> &mut Y {
 /// The selftest's cases over the fixture: a label, its mutation (none for the prune workflow's
 /// absence) and the phrase a failure must carry (none for clean).
 fn cases() -> Vec<(&'static str, Option<Mutation>, Option<&'static str>)> {
-    let cases: [(&'static str, Option<Mutation>, Option<&'static str>); 24] = [
+    let cases: [(&'static str, Option<Mutation>, Option<&'static str>); 27] = [
         ("a coherent fixture is clean", Some(|_, _, _| {}), None),
         (
             "a cache key in no declared class",
@@ -1606,6 +1610,31 @@ fn cases() -> Vec<(&'static str, Option<Mutation>, Option<&'static str>)> {
                     ys("${{ github.ref == 'refs/heads/main' }}")
             }),
             Some("owners: declared"),
+        ),
+        (
+            "an actions-cache restore in a job that saves none of it, not declared a reader",
+            Some(|d, _, _| {
+                push(
+                    at(wf(d), &["jobs", "r", "steps"]),
+                    load("{id: e2, uses: actions/cache/restore@v4, name: re2, with: {path: p, key: 'eng-${{ x }}'}}"),
+                )
+            }),
+            Some("readers: declared"),
+        ),
+        (
+            "the same restore in a job the class declares a reader stays clean",
+            Some(|d, r, _| {
+                push(
+                    at(wf(d), &["jobs", "r", "steps"]),
+                    load("{id: e2, uses: actions/cache/restore@v4, name: re2, with: {path: p, key: 'eng-${{ x }}'}}"),
+                );
+                set(
+                    at(r, &["classes", "0"]),
+                    "readers",
+                    Y::List(vec![ys("a.yml:r")]),
+                );
+            }),
+            None,
         ),
         (
             "a declared reader that left",
@@ -1735,137 +1764,148 @@ fn cases() -> Vec<(&'static str, Option<Mutation>, Option<&'static str>)> {
             }),
             Some("matches no declared class"),
         ),
+        (
+            "a save reads the key of its own action's restore, not another's of the same id",
+            Some(|d, _, _| {
+                for name in ["own", "other"] {
+                    push(
+                        at(wf(d), &["jobs", "j", "steps"]),
+                        load(&format!("{{uses: ./.github/actions/{name}}}")),
+                    );
+                }
+                d.insert(
+                    ".github/actions/own/action.yml".to_string(),
+                    load(
+                        "runs: {steps: [{id: x, uses: actions/cache/restore@v4, name: ro, \
+                         with: {key: 'apt-${{ runner.os }}'}}, {uses: actions/cache/save@v4, \
+                         name: so, if: \"always() && github.ref == 'refs/heads/main'\", with: \
+                         {key: '${{ steps.x.outputs.cache-primary-key }}-${{ github.run_id }}'}}]}",
+                    ),
+                );
+                d.insert(
+                    ".github/actions/other/action.yml".to_string(),
+                    load(
+                        "runs: {steps: [{id: x, uses: actions/cache/restore@v4, name: rt, \
+                         with: {key: 'eng-${{ y }}'}}]}",
+                    ),
+                );
+            }),
+            None,
+        ),
     ];
     cases.to_vec()
 }
 
-fn evict_docs() -> Docs {
-    let saver = |base: &str| {
+fn followed_docs() -> Docs {
+    let workflow = |name: &str, job: &str| {
         load(&format!(
-            "outputs: {{cache_spec: '{SPEC_OUTPUT}'}}\nsteps:\n  - id: cache-series\n    run: \
-             'python3 scripts/lib/cache_prune.py --saver-spec \"{base}:${{GITHUB_JOB}}\"'\n  - uses: \
-             Swatinem/rust-cache@v2\n    name: rs\n    with: {{shared-key: main, save-if: \
-             \"${{{{ github.ref == 'refs/heads/main' }}}}\"}}\n"
+            "name: {name}\njobs:\n  {job}:\n    steps:\n      - uses: Swatinem/rust-cache@v2\n        \
+             name: rs\n        with: {{shared-key: main, save-if: \"${{{{ github.ref == \
+             'refs/heads/main' }}}}\"}}\n"
         ))
-    };
-    let evict = |needs: &str| {
-        load(&format!(
-            "needs: [{needs}]\nif: \"always() && github.event_name == 'push' && github.ref == \
-             'refs/heads/main'\"\npermissions: {{actions: write}}\nsteps:\n  - run: gh api ...\n    \
-             env: {{SAVERS_JQ: s, EVICT_JQ: e}}\n"
-        ))
-    };
-    let workflow = |job: &str, base: &str| {
-        Y::Map(vec![(
-            ys("jobs"),
-            Y::Map(vec![(ys(job), saver(base)), (ys(EVICT_JOB), evict(job))]),
-        )])
     };
     Docs::from([
+        (".github/workflows/ci.yml".to_string(), workflow("CI", "j")),
         (
-            ".github/workflows/ci.yml".to_string(),
-            workflow("j", "ci.yml"),
+            ".github/workflows/nightly.yml".to_string(),
+            workflow("Nightly", "n"),
         ),
         (
             ".github/workflows/platform.yml".to_string(),
-            workflow("leg", "platform.yml"),
+            workflow("Platform", "leg"),
         ),
     ])
 }
 
-type EvictMutation = fn(&mut Docs);
+fn followed_prune(names: &[&str]) -> Y {
+    Y::Map(vec![(
+        Y::Bool(true),
+        Y::Map(vec![(
+            ys("workflow_run"),
+            Y::Map(vec![
+                (
+                    ys("workflows"),
+                    Y::List(names.iter().map(|n| ys(n)).collect()),
+                ),
+                (ys("types"), Y::List(vec![ys("completed")])),
+                (ys("branches"), Y::List(vec![ys("main")])),
+            ]),
+        )]),
+    )])
+}
 
-fn evict_job<'d>(d: &'d mut Docs, file: &str) -> &'d mut Y {
+/// A job that deletes a cache entry, as the eviction job did.
+const DELETING_JOB: &str =
+    "needs: [j]\npermissions: {actions: write}\nsteps:\n  - run: 'gh api -X \
+                            DELETE \"repos/$R/actions/caches/$id\"'\n";
+
+const THREE: &[&str] = &["CI", "Nightly", "Platform"];
+
+type FollowedMutation = fn(&mut Docs);
+
+fn followed_jobs<'d>(d: &'d mut Docs, file: &str) -> &'d mut Y {
     at(
         d.get_mut(&format!(".github/workflows/{file}"))
             .expect("a fixture workflow"),
-        &["jobs", EVICT_JOB],
+        &["jobs"],
     )
 }
 
-fn evict_cases() -> Vec<(&'static str, EvictMutation, Option<&'static str>)> {
-    let cases: [(&'static str, EvictMutation, Option<&'static str>); 8] = [
+fn followed_cases() -> Vec<(
+    &'static str,
+    FollowedMutation,
+    &'static [&'static str],
+    Option<&'static str>,
+)> {
+    let cases: [(
+        &'static str,
+        FollowedMutation,
+        &'static [&'static str],
+        Option<&'static str>,
+    ); 5] = [
         (
-            "an eviction job that waits for exactly the savers stays clean",
+            "three workflows the pruner follows, none deleting caches, stay clean",
             |_| {},
+            THREE,
             None,
         ),
         (
-            "an eviction job that does not wait for a saver",
-            |d| set(evict_job(d, "ci.yml"), "needs", Y::List(Vec::new())),
-            Some("missing ['j']"),
+            "a workflow the pruner does not follow",
+            |_| {},
+            &["CI", "Nightly"],
+            Some("does not follow 'Platform'"),
         ),
         (
-            "an eviction job with a wider token",
-            |d| {
-                set(
-                    evict_job(d, "ci.yml"),
-                    "permissions",
-                    ymap(&[("actions", "write"), ("contents", "read")]),
-                )
-            },
-            Some("exactly `actions: write`"),
+            "the eviction job back in a run",
+            |d| set(followed_jobs(d, "ci.yml"), EVICT_JOB, load(DELETING_JOB)),
+            THREE,
+            Some("ci.yml [evict-superseded]: a job of the run deletes caches"),
         ),
         (
-            "an eviction job that also runs on a pull request",
-            |d| {
-                set(
-                    evict_job(d, "ci.yml"),
-                    "if",
-                    ys("always() && github.ref == 'refs/heads/main'"),
-                )
-            },
-            Some("must never get this token"),
+            "a job of another name that deletes caches",
+            |d| set(followed_jobs(d, "nightly.yml"), "tidy", load(DELETING_JOB)),
+            THREE,
+            Some("nightly.yml [tidy]: a job of the run deletes caches"),
         ),
         (
-            "an eviction job that checks the repository out",
+            "a followed workflow that is not read",
             |d| {
-                if let Y::List(steps) = at(evict_job(d, "ci.yml"), &["steps"]) {
-                    steps.insert(0, load("{uses: actions/checkout@v4}"));
-                }
+                d.remove(".github/workflows/platform.yml");
             },
-            Some("no `uses`"),
-        ),
-        (
-            "a saver that hands over no series",
-            |d| {
-                del(
-                    at(
-                        d.get_mut(".github/workflows/ci.yml").expect("ci"),
-                        &["jobs", "j"],
-                    ),
-                    "outputs",
-                )
-            },
-            Some("without `outputs.cache_spec"),
-        ),
-        (
-            "two workflows whose eviction scripts differ",
-            |d| {
-                set(
-                    at(evict_job(d, "platform.yml"), &["steps", "0"]),
-                    "run",
-                    ys("gh api something else"),
-                )
-            },
-            Some("script differs"),
-        ),
-        (
-            "a workflow with savers and no eviction job",
-            |d| {
-                del(
-                    at(
-                        d.get_mut(".github/workflows/platform.yml")
-                            .expect("platform"),
-                        &["jobs"],
-                    ),
-                    EVICT_JOB,
-                )
-            },
-            Some("no `evict-superseded` job"),
+            THREE,
+            Some("platform.yml: not read"),
         ),
     ];
     cases.to_vec()
+}
+
+/// The selftest's arms that are no row of `cases` or `followed_cases`: the empty population and
+/// the age of a measurement.
+const INLINE_ARMS: usize = 2;
+
+/// How many arms the selftest drives.
+fn arm_count() -> usize {
+    cases().len() + followed_cases().len() + INLINE_ARMS
 }
 
 /// The selftest's lines, in its order, and how many arms misbehaved.
@@ -1911,11 +1951,12 @@ fn selftest_lines() -> (Vec<String>, usize) {
     } else {
         lines.push("  ok   an empty population is seen as zero (main() FAILs on it)".to_string());
     }
-    let evict = evict_cases();
-    for (label, mutate, want) in &evict {
-        let mut d = evict_docs();
+    let followed = followed_cases();
+    for (label, mutate, names, want) in &followed {
+        let mut d = followed_docs();
         mutate(&mut d);
-        let got = check_evict(&d, &derive_uses(&d)).join("\n");
+        let prune = followed_prune(names);
+        let got = check_followed(&d, Some(&prune)).join("\n");
         if !verdict(label, *want, &got, &mut lines) {
             bad += 1;
         }
@@ -1937,7 +1978,7 @@ fn selftest_lines() -> (Vec<String>, usize) {
         ));
         bad += 1;
     }
-    let total = cases.len() + evict.len() + 2;
+    let total = arm_count();
     lines.push(format!(
         "  {}/{total} arm(s) behaved as claimed",
         total - bad
@@ -1952,8 +1993,20 @@ pub struct WorkflowCacheBudget;
 pub const GATE: &dyn Gate = &WorkflowCacheBudget;
 
 impl Gate for WorkflowCacheBudget {
-    fn python(&self) -> &'static str {
-        "scripts/lib/workflow_cache_budget_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify workflow_cache_budget_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -1983,7 +2036,7 @@ impl Gate for WorkflowCacheBudget {
         }
         if !argv.is_empty() {
             let mut report = Report::default();
-            report.err(format!("usage: {} [--selftest]", self.python()));
+            report.err(format!("usage: {} [--selftest]", prog(self)));
             report.code = 2;
             return report;
         }
@@ -1996,13 +2049,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "workflow_cache_budget_gate");
+    }
+
+    #[test]
     fn every_selftest_arm_behaves_as_claimed() {
         let (lines, bad) = selftest_lines();
         assert_eq!(bad, 0, "{}", lines.join("\n"));
+        let arms = arm_count();
         assert_eq!(
             lines.last().map(String::as_str),
-            Some("  34/34 arm(s) behaved as claimed")
+            Some(format!("  {arms}/{arms} arm(s) behaved as claimed").as_str())
         );
+        // Red if an arm is driven that the count does not hold: one verdict line each.
+        let verdicts = lines
+            .iter()
+            .filter(|l| l.starts_with("  ok ") || l.starts_with("  BAD"))
+            .count();
+        assert_eq!(verdicts, arms, "{}", lines.join("\n"));
     }
 
     #[test]
@@ -2090,7 +2156,7 @@ mod tests {
         assert_eq!(report.code, 2);
         assert_eq!(
             report.stderr,
-            "usage: scripts/lib/workflow_cache_budget_gate.py [--selftest]\n"
+            "usage: wz-verify workflow_cache_budget_gate [--selftest]\n"
         );
     }
 }

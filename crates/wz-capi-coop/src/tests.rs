@@ -16,7 +16,7 @@ use wz_session_core::query_sink::AnswerParts;
 
 use crate::EngineHold;
 use wz_capi_port::{
-    FilterPlane, FilteredPut, PeerLists, SessionDrive, SessionEngine, SubscriberSink, WireKey,
+    FilterPlane, FilteredPut, PeerLists, SessionApi, SessionDrive, SubscriberSink, WireKey,
 };
 #[cfg(feature = "threads")]
 use wz_runtime_coop::ip_stack::IpLinks;
@@ -31,10 +31,7 @@ use wz_runtime_coop::sync::Shared;
 #[cfg(feature = "threads")]
 use wz_runtime_coop::udp_link::{DatagramSocket, Received};
 use wz_runtime_coop::{ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopRuntime, CoopTime};
-#[cfg(feature = "threads")]
-use wz_runtime_posix::net::{PosixNetError, PosixUdpSocket, PosixWaits};
-use wz_runtime_posix::stream::PosixTcpDial;
-use wz_runtime_posix::{PosixClock, PosixEntropy};
+use wz_runtime_posix::host;
 use wz_session_core::close_reason::CloseReason;
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::driver_loop::{DriverOutcome, IterationEvent};
@@ -56,25 +53,79 @@ use wz_session_core::sink::{BoxedSink, SampleRef};
 use wz_session_core::WhatAmI;
 use wz_session_mcu::app_layer::dispatch_to;
 
-use crate::{CoopConfig, CoopEngine};
+use crate::{CoopConfig, Session};
 
 /// The host's links as [`host_links`] makes them: counted as the engine's sessions count the parts
 /// of a link ([`crate::LinkCount`]), each held by one owner, its session's sink, as the engine's
 /// form holds a link, and read as the one type the engine composes of them
 /// (`ComposedLinks::Closed`).
 pub(crate) type HostLinks =
-    <wz_runtime_posix::links::PosixLinks<crate::LinkCount> as crate::ComposedLinks>::Closed;
-
-/// The host's links an engine opens over: [`HostLinks`], which [`host_links`] makes waited for
-/// by their owner (`waited_by_owner`).
-pub(crate) type PosixLinks = HostLinks;
+    <wz_runtime_posix::host::Links<crate::LinkCount> as crate::ComposedLinks>::Closed;
 
 /// The host's links bound on `local`, whose `tcp/` dial is `dial`, counted as the engine's
 /// sessions count a link's parts and held as its form holds them.
-pub(crate) fn host_links(local: impl Into<std::net::IpAddr>, dial: PosixTcpDial) -> HostLinks {
-    wz_runtime_posix::links::PosixLinks::new(local, dial)
+pub(crate) fn host_links(local: impl Into<std::net::IpAddr>, dial: host::TcpDial) -> HostLinks {
+    wz_runtime_posix::host::Links::new(local, dial)
         .counted_by::<crate::LinkCount>()
         .closed()
+}
+
+/// The common name of the subject of the server certificate of [`tls_material`].
+#[cfg(all(
+    any(feature = "tls-rustls", feature = "tls-mbedtls"),
+    feature = "listen"
+))]
+pub(crate) const SERVER_COMMON_NAME: &str = "router.example";
+
+/// The TLS block of both ends of a test's secure link (`tls/`, `quic/`): the roots of an
+/// authority, and the chain and key of a server it issued for 127.0.0.1, named
+/// [`SERVER_COMMON_NAME`], which a dial of that address checks.
+#[cfg(all(
+    any(feature = "tls-rustls", feature = "tls-mbedtls"),
+    feature = "listen"
+))]
+pub(crate) fn tls_material() -> wz_platform::tls_material::CapiTlsConfig {
+    tls_material_ending(None)
+}
+
+/// [`tls_material`] whose server's certificate ends at the Unix second `ends_at`, when one is
+/// given: with none, at the date the issuer gives a certificate it is told none for.
+#[cfg(all(
+    any(feature = "tls-rustls", feature = "tls-mbedtls"),
+    feature = "listen"
+))]
+pub(crate) fn tls_material_ending(
+    ends_at: Option<u64>,
+) -> wz_platform::tls_material::CapiTlsConfig {
+    let ca_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
+    let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("params");
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    params.key_usages = vec![
+        rcgen::KeyUsagePurpose::KeyCertSign,
+        rcgen::KeyUsagePurpose::CrlSign,
+    ];
+    let ca = params.self_signed(&ca_key).expect("a root");
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
+    let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("params");
+    params.subject_alt_names.push(rcgen::SanType::IpAddress(
+        std::net::Ipv4Addr::LOCALHOST.into(),
+    ));
+    params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+    if let Some(ends_at) = ends_at {
+        params.not_after =
+            rcgen::date_time_ymd(1970, 1, 1) + core::time::Duration::from_secs(ends_at);
+    }
+    params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, SERVER_COMMON_NAME);
+    let cert = params.signed_by(&key, &ca, &ca_key).expect("a server");
+    wz_platform::tls_material::CapiTlsConfig {
+        root_ca_pem: Some(ca.pem().into_bytes()),
+        listen_cert_pem: Some(cert.pem().into_bytes()),
+        listen_key_pem: Some(key.serialize_pem().into_bytes()),
+        verify_name_on_connect: true,
+        ..wz_platform::tls_material::CapiTlsConfig::default()
+    }
 }
 
 /// The program's transport as the engine's links, counted as its sessions count a link's parts and
@@ -116,7 +167,7 @@ const ADVANCED_PUBLISHER_EID: u32 = 7;
 ))]
 const ADVANCED_PUBLISHER_KEY: &str = "demo/data/@adv/pub/2/7/_";
 
-type Engine = CoopEngine<PosixLinks, PosixClock>;
+type Engine = Session<HostLinks, host::Clock>;
 
 /// A queryable's callback that answers each query it is handed with what `answer` writes into a
 /// responder of it, through the engine `engine` holds, reached without holding it, by the query's
@@ -136,14 +187,12 @@ where
     H::Handle: 'static,
 {
     let session = H::downgrade(engine);
-    wz_capi_port::QueryableSink::shared(move |query, row| {
+    wz_capi_port::QueryableSink::shared(move |query, row, _queryable| {
         if let Some(engine) = H::upgrade(&session) {
-            let answered = wz_capi_port::SessionEngine::answer_query(
-                &*engine,
-                row,
-                query.keyexpr,
-                &mut |out| answer(query, out),
-            );
+            let answered =
+                wz_capi_port::SessionApi::answer_query(&*engine, row, query.keyexpr, &mut |out| {
+                    answer(query, out)
+                });
             assert_eq!(
                 answered,
                 Ok(()),
@@ -180,6 +229,9 @@ pub(crate) fn params(whatami: WhatAmI, zid: u8) -> SessionInitParams {
 /// What the test tells the router to do.
 enum Command {
     DeclareSubscriber(wz_session_core::wire_id::EntityId, &'static str),
+    /// Answer Interest `.0` with subscriber `.1` on the key `.2`, stamped with the Interest, as a
+    /// router answers one: the stand-in is then a peer that answers the session's Interests.
+    AnswerSubscriber(u64, wz_session_core::wire_id::EntityId, &'static str),
     /// Declare queryable `.0` on the key, complete as `.2` says. Declared only: it answers
     /// nothing, which is all a test of what matches needs. Only the builds whose tests watch or
     /// match a peer's queryables send it: a key's matching listener, the faces' table of a listener
@@ -232,6 +284,19 @@ enum Command {
     /// routes to once the subscriber has declared a key expression to it: the id is one the
     /// session under test declared, and the key is what that declaration says.
     PushReceiverAlias(wz_session_core::wire_id::ExprId, &'static [u8]),
+    /// From now on, answer each Push that reaches the stand-in in the turn that read it, with a
+    /// Push naming id `.0` in the RECEIVER's space, as a router routes another node's answer to a
+    /// put back within the time the put takes to return. Sent only by the tests of a routed ping
+    /// (`tests::routed_ping`), and compiled where they are.
+    #[cfg(feature = "threads")]
+    AnswerPushes(wz_session_core::wire_id::ExprId),
+    /// Answer Interest `.0` as a zenoh router answers a client's aggregated Interest on a key the
+    /// client declared as id `.2` of its own space while a subscriber of another node matches it:
+    /// in one batch window, so that one frame carries both, subscriber `.1` on that id of the
+    /// RECEIVER's space with no suffix, stamped with the Interest, then the Interest's final. Sent
+    /// only by the tests of a routed ping (`tests::routed_ping`), and compiled where they are.
+    #[cfg(all(feature = "threads", feature = "liveliness-get"))]
+    AnswerSubscriberByAlias(u64, u64, wz_session_core::wire_id::ExprId),
     /// Declare the key `.1` under id `.0` in the router's own space, as a peer that names its
     /// keys by alias does.
     DeclareKeyexpr(wz_session_core::wire_id::ExprId, &'static str),
@@ -239,6 +304,16 @@ enum Command {
     /// router's space with no suffix, undeclare the id, and push `.1` on it again, which the
     /// receiver can no longer resolve.
     PushAliasThenUndeclare(wz_session_core::wire_id::ExprId, &'static [u8]),
+    /// As zenoh-pico's `z_put` example sends them, each in a batch of its own and nothing between
+    /// them: declare the key `.1` under id `.0` of the sender's space, push `.2` naming that id
+    /// with no suffix, undeclare the id, then close the session and stop. Sent only by the tests of
+    /// a client's declared put (`tests::declared_put`), and compiled where they are.
+    #[cfg(feature = "listen")]
+    DeclaredPutThenClose(
+        wz_session_core::wire_id::ExprId,
+        &'static str,
+        &'static [u8],
+    ),
     /// In one batch window, so that one frame carries both: push `.2` on the key `.1`, then
     /// retract subscriber `.0` of the router's.
     PushThenUndeclareSubscriber(u64, &'static str, &'static [u8]),
@@ -270,6 +345,17 @@ enum Command {
     Close,
     /// Ask a query of request id `.0` on the key.
     Query(wz_session_core::wire_id::RequestId, &'static str),
+    /// Ask a query of request id `.0` on the key `.1`, of the QoS `.2`.
+    #[cfg(feature = "queryable")]
+    QueryOf(
+        wz_session_core::wire_id::RequestId,
+        &'static str,
+        wz_session_core::sample::QosLevel,
+    ),
+    /// Ask `.1` queries on the key in one batch window, so that one frame carries them all; their
+    /// request ids count up from `.0`.
+    #[cfg(feature = "queryable")]
+    QueryBatch(wz_session_core::wire_id::RequestId, u8, &'static str),
     /// In one batch window, so that one frame carries all three: push on the key `.0`, ask a
     /// query of request id `.1` on the key `.2`, and push on `.0` again.
     #[cfg(feature = "queryable")]
@@ -324,6 +410,12 @@ enum Command {
     /// whatever key the Interest asks: a peer that keeps no rule of the protocol's.
     #[cfg(feature = "liveliness-get")]
     StrayToken(u64, &'static str),
+    /// Hold each token `.0` names, id and key, and tell them in one batch window as declarations
+    /// of the initial interest, then that interest's Final: what a zenoh-pico peer sends a peer it
+    /// meets (`vendor/zenoh-pico/src/session/interest.c` @
+    /// `z_result_t _z_interest_push_declarations_to_peer(_z_session_t *zn, void *peer) {`).
+    #[cfg(feature = "liveliness-get")]
+    InitialTokens(&'static [(u64, &'static str)]),
     /// Push `.1` on the key as the advanced publisher of identity `(zid 2, eid 7)` would, with
     /// sequence number `.2`.
     #[cfg(all(
@@ -378,6 +470,9 @@ struct Seen {
     declares: usize,
     /// The id of each subscriber the router was declared, in the order the declarations arrived.
     subscribers: Vec<u64>,
+    /// The id of each queryable the router was declared, in the order the declarations arrived.
+    #[cfg(feature = "queryable")]
+    queryables: Vec<u64>,
     /// The kind of each key expression and subscriber declaration the router was told, in the
     /// order they arrived: what the replay's order of kinds is read by.
     declared_kinds: Vec<&'static str>,
@@ -387,15 +482,25 @@ struct Seen {
     /// The id of each subscriber the router was told went, in the order the retractions arrived
     /// (the direct read's tests read it).
     undeclared_subscribers: Vec<u64>,
+    /// Each subscriber's declaration (`true`) and retraction (`false`) the router was told, by
+    /// id, in the one order they arrived in.
+    subscriber_changes: Vec<(bool, u64)>,
     /// The id of each key expression the router was declared, in the order the declarations
-    /// arrived (the link sets' tests read it).
-    #[cfg(feature = "link-sets")]
+    /// arrived.
     keyexprs: Vec<u64>,
     /// The id of each key expression the router was told went, in the order the retractions
     /// arrived.
-    #[cfg(feature = "link-sets")]
     undeclared_keyexprs: Vec<u64>,
+    /// How each Push the router was sent named its key on the wire: its id and the rest after it,
+    /// in the order they arrived.
+    push_keys: Vec<(wz_session_core::wire_id::ExprId, Option<String>)>,
+    /// How each query the session asked named its key on the wire: its id and the rest after it,
+    /// in the order they arrived.
+    #[cfg(feature = "query")]
+    request_wire: Vec<(wz_session_core::wire_id::ExprId, Option<String>)>,
     interests: usize,
+    /// The id of each Interest the router was sent, in the order they arrived.
+    interest_ids: Vec<u64>,
     /// The Interest each subscriber declaration that answers one names, in the order they arrived.
     #[cfg(wz_initial_final)]
     subscriber_answers: Vec<u64>,
@@ -411,7 +516,42 @@ struct Seen {
     /// queryable is complete, in the order they arrived (`tests::link_interest` reads it).
     #[cfg(all(feature = "listen", feature = "interest-answer", feature = "queryable"))]
     queryable_answers: Vec<(u64, bool)>,
+    /// Each token declaration the router was told: the Interest it answers (`None` for none) and
+    /// its id, in the order they arrived (`tests::link_interest` reads it).
+    #[cfg(all(
+        feature = "listen",
+        feature = "interest-answer",
+        feature = "liveliness"
+    ))]
+    tokens_told: Vec<(Option<u64>, u64)>,
+    /// The id of each token the router was told went, in the order the retractions arrived.
+    #[cfg(all(
+        feature = "listen",
+        feature = "interest-answer",
+        feature = "liveliness"
+    ))]
+    undeclared_tokens: Vec<u64>,
     pushes: usize,
+    /// The sequence number of the frame each Push the router was sent came in, in the order they
+    /// arrived (`tests::udp_loss` reads the numbers a lost datagram leaves missing).
+    push_sns: Vec<u64>,
+    /// The key each subscriber declaration names whole on the wire, in the order they arrived
+    /// (`tests::namespace` reads what a namespace put the keys under, `tests::aggregation` what
+    /// an aggregate declared).
+    #[cfg(any(feature = "routing-namespace", feature = "open-plan"))]
+    subscriber_keys: Vec<String>,
+    /// What each Interest the router was sent asks about, in the order they arrived: the key it
+    /// names whole, or `None` for a Final; one naming its key otherwise is not recorded
+    /// (`tests::aggregation` reads it).
+    #[cfg(feature = "open-plan")]
+    interest_asks: Vec<Option<String>>,
+    /// The key each query the session asked names whole on the wire, in the order they arrived.
+    #[cfg(all(feature = "routing-namespace", feature = "query"))]
+    request_keys: Vec<String>,
+    /// The key each Response to the router's queries names whole on the wire, in the order they
+    /// arrived.
+    #[cfg(all(feature = "routing-namespace", feature = "queryable"))]
+    response_keys: Vec<String>,
     /// What the router's catch-all subscriber received, when it holds one.
     samples: Vec<(String, Vec<u8>)>,
     /// The reliability of the frame each of `samples` came in, in their order.
@@ -420,6 +560,17 @@ struct Seen {
     /// `final` for a ResponseFinal.
     #[cfg(feature = "queryable")]
     answers: Vec<&'static str>,
+    /// The request id each of `answers` names, in their order.
+    #[cfg(feature = "queryable")]
+    answer_ids: Vec<u32>,
+    /// Each Response to the router's queries, in the order they arrived: the payload of an Err,
+    /// `None` for a reply.
+    #[cfg(feature = "queryable")]
+    responses: Vec<Option<Vec<u8>>>,
+    /// The header of each ResponseFinal, in the order they arrived: its Z flag says whether an
+    /// extension, the QoS of the query it ends, follows.
+    #[cfg(feature = "queryable")]
+    final_headers: Vec<u8>,
     /// How each Response named its key on the wire: its id, the rest after it and the mapping bit
     /// (`true` is the sender's space).
     #[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
@@ -439,6 +590,10 @@ struct Seen {
     /// The request id each query the session asked carried, in the order they arrived.
     #[cfg(feature = "query")]
     request_ids: Vec<wz_session_core::wire_id::RequestId>,
+    /// The consolidation byte each query the session asked carried, none where it left the field
+    /// out, in the order they arrived.
+    #[cfg(feature = "query")]
+    consolidations: Vec<Option<u64>>,
     /// The parameters of each query the held cache was asked, in the order they arrived.
     #[cfg(all(
         feature = "advanced",
@@ -483,9 +638,10 @@ struct Router {
 }
 
 impl Router {
-    /// A stand-in that accepts on a free port. Its acceptor arms its accept window
-    /// (`SessionTimeouts::accepting_inactivity_ms`, one second) when it starts and closes silently
-    /// once the window passes with no handshake, so a test dials it as soon as it starts it.
+    /// A stand-in that accepts on a free port. Its acceptor starts at the first datagram that
+    /// reaches the port (`run_router`) and arms its accept window
+    /// (`SessionTimeouts::accepting_inactivity_ms`, one second) then, closing silently once the
+    /// window passes with no handshake.
     fn start(catch_all: CatchAll) -> Self {
         Self::start_as(ROUTER_ZID, catch_all)
     }
@@ -582,6 +738,19 @@ fn router_port() -> u16 {
     panic!("no free port below the host's ephemeral ports");
 }
 
+/// A router dialled once its accept window has passed since it started answers all the same: the
+/// window counts from the datagram that opens its link (`first_datagram`), so a session whose dial
+/// reaches the router late, after another endpoint's refusal the host took seconds to give, opens.
+/// Turned red by a stand-in whose acceptor starts, and arms its window, as it binds its port.
+#[test]
+fn a_router_dialled_past_its_accept_window_from_its_start_answers() {
+    let router = Router::start(CatchAll::None);
+    let window_ms = SessionTimeouts::spec_defaults().accepting_inactivity_ms;
+    std::thread::sleep(Duration::from_millis(window_ms + 500));
+    let engine = open(&router);
+    assert_eq!(engine.faces_up(), 1, "the router answers the late dial");
+}
+
 /// A stand-in's port lies below the ports the host gives a bind of port 0 and is handed once in
 /// the process. Turned red by a port the host could give another socket, or one handed twice.
 #[test]
@@ -602,20 +771,20 @@ const ROUTER_TX_SLOTS: usize = 2;
 /// The host's links of the router stand-in, counted for one task: the stand-in's session runs on
 /// a runtime of its own on its own thread, whichever form the engine under test takes, so its
 /// link's parts are counted as that runtime's are and not as the engine's.
-type RouterLinks = wz_runtime_posix::links::PosixLinks<wz_runtime_coop::link_cells::OneTask>;
+type RouterLinks = wz_runtime_posix::host::Links<wz_runtime_coop::link_cells::OneTask>;
 
 /// The host's links the router stand-in accepts on: each lends its session [`ROUTER_TX_SLOTS`]
 /// slots of the stand-in's batch, `batch_size` bytes, in every build of the crate, and is held
 /// by the session's sink, its one owner.
 fn router_links(batch_size: u16) -> RouterLinks {
-    RouterLinks::new(LOOPBACK, PosixTcpDial)
+    RouterLinks::new(LOOPBACK, host::TcpDial::DEFAULT)
         .with_tx_buffers(ROUTER_TX_SLOTS, usize::from(batch_size))
 }
 
 /// Answer each CURRENT Interest in tokens that `event` carries with the tokens `observer` holds:
 /// one `DeclToken` for each that matches, then the `DeclareFinal`, written into `sink` as the
 /// session core writes them where it answers a peer's Interest (`interest-answer`), through the
-/// same writer (`TokenAnswers::answer_record` for the Interest the receive lends), answered from
+/// same writer (`local_token::answer_record` for the Interest the receive lends), answered from
 /// the stand-in's tokens. The router stand-in's session is built with the session core of the
 /// engine under test, and a core built without `interest-answer` (`wz_interest_answer`, the
 /// zenoh-pico preset's peer that joins no group) answers none; a router answers every one, so the
@@ -626,12 +795,13 @@ fn answer_token_interests(
     event: IterationEvent<'_, '_>,
     sink: &dyn wz_session_core::response_sink::DeclareReplySink,
 ) {
-    use wz_session_core::declare::local_token::TokenAnswers;
+    use wz_session_core::declare::local_token::answer_record;
     // A lent Interest is taken by its kind, as the session core's own planes take it.
     if let IterationEvent::InPlace(record) = event {
         observer.read_parts(|app, face| {
-            TokenAnswers::default().answer_record(
+            answer_record(
                 app.local_tokens,
+                wz_session_core::link_restriction::FaceLink::UNNAMED,
                 &record,
                 face.subscribers.mapping_spaces(),
                 sink,
@@ -649,10 +819,16 @@ fn run_router(
     ready: std::sync::mpsc::Sender<()>,
 ) {
     let links = router_links(params(whatami, zid).batch_size);
-    let opened = links.open_acceptor(port).expect("bind the router's end");
+    let opened = wz_runtime_coop::ip_link::opened_behind_tables(
+        links.open_acceptor(port).expect("bind the router's end"),
+    );
     let _ = ready.send(());
+    let mut early = Vec::new();
+    if !first_datagram(opened.pump(), &inbox, &mut early) {
+        return;
+    }
     let stand_in = StandInSession::start(
-        wz_runtime_coop::ip_link::opened_behind_tables(opened),
+        opened,
         StandInNode {
             zid,
             whatami,
@@ -660,9 +836,14 @@ fn run_router(
             catch_all,
         },
         seen,
-        PosixEntropy,
-        PosixClock,
+        host::Entropy,
+        host::Clock,
     );
+    for command in early {
+        if !stand_in.apply(command) {
+            return;
+        }
+    }
     loop {
         stand_in.run_until_idle();
         match inbox.try_recv() {
@@ -673,6 +854,33 @@ fn run_router(
             }
             Err(TryRecvError::Empty) => {}
             Err(TryRecvError::Disconnected) => return,
+        }
+    }
+}
+
+/// Wait until a datagram reaches the router's port, kept for its session's first receive, taking
+/// what the test sends meanwhile into `early`: `false` once the test let the router go first.
+/// An acceptor's accept window counts from the datagram that opens its link, as upstream's UDP
+/// listener makes a link of a source's first datagram
+/// (`io/zenoh-links/zenoh-link-udp/src/unicast.rs` @ `A new peers has sent data to this socket`),
+/// so a session that reaches the router only after another endpoint's dial refused (a host that
+/// retries a refused connect refuses it seconds later) finds the router answering.
+fn first_datagram(
+    link: &impl SessionDatagramLink,
+    inbox: &Receiver<Command>,
+    early: &mut Vec<Command>,
+) -> bool {
+    loop {
+        link.service();
+        if link.recv_with(&mut |_| link.keep()) {
+            return true;
+        }
+        loop {
+            match inbox.try_recv() {
+                Ok(command) => early.push(command),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => return false,
+            }
         }
     }
 }
@@ -712,6 +920,29 @@ struct StandInSession<C: ClockSource + 'static> {
     /// ([`Command::StrayToken`]).
     #[cfg(feature = "liveliness-get")]
     stray: StrayCell,
+    /// The id each Push that reaches the stand-in is answered on at once
+    /// ([`Command::AnswerPushes`]).
+    #[cfg(feature = "threads")]
+    echo: EchoCell,
+}
+
+/// The id of the receiver's space a stand-in answers each Push on, `None` while it answers none.
+#[cfg(feature = "threads")]
+type EchoCell = std::rc::Rc<std::cell::Cell<Option<wz_session_core::wire_id::ExprId>>>;
+
+/// A Push of `value` naming id `id` in the RECEIVER's space with no suffix.
+fn push_on_receivers_id(id: wz_session_core::wire_id::ExprId, value: &[u8]) -> NetworkMessage {
+    // The aliased builder names the SENDER's space; this Push names the receiver's.
+    let mut push = wz_session_core::push_build::build_push_aliased(id, None, value)
+        .expect("a Push naming an id");
+    push.keyexpr.body = wz_session_core::wire::parts::WireexprOwnedVariant::WireexprNonlocal(
+        wz_session_core::wire::parts::WireexprNonlocalOwned {
+            id,
+            suffix_len: Default::default(),
+            suffix: Default::default(),
+        },
+    );
+    NetworkMessage::Push(Box::new(push))
 }
 
 /// The token a stand-in answers each Interest with besides those it asks for.
@@ -803,6 +1034,10 @@ impl<C: ClockSource + 'static> StandInSession<C> {
         // (`answer_token_interests`).
         #[cfg(all(feature = "liveliness", not(wz_interest_answer)))]
         let (token_answers, token_answer_sink) = (observer.clone(), actions.clone());
+        #[cfg(feature = "threads")]
+        let echo: EchoCell = std::rc::Rc::new(std::cell::Cell::new(None));
+        #[cfg(feature = "threads")]
+        let (echoed, echo_sink) = (echo.clone(), actions.clone());
         let mut dispatch = dispatch_to(observer, actions.clone());
         let counted = seen.clone();
         let task = spawn_owned_session(
@@ -827,7 +1062,16 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                 subscriber,
                             ) => {
                                 seen.subscribers.push(subscriber.id);
+                                seen.subscriber_changes.push((true, subscriber.id));
                                 seen.declared_kinds.push("subscriber");
+                                #[cfg(any(feature = "routing-namespace", feature = "open-plan"))]
+                                if let (0, Some(whole), _) =
+                                    wz_session_core::wireexpr_resolve::id_suffix_and_space_viewed(
+                                        &subscriber.keyexpr.body,
+                                    )
+                                {
+                                    seen.subscriber_keys.push(whole.to_owned());
+                                }
                                 #[cfg(all(feature = "listen", feature = "interest-answer"))]
                                 {
                                     let (mapping, rest, _) =
@@ -844,19 +1088,39 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             }
                             wz_codecs::declare::DeclareViewVariant::CodecZenohDeclKexpr(key) => {
                                 seen.declared_kinds.push("keyexpr");
-                                #[cfg(feature = "link-sets")]
                                 seen.keyexprs.push(key.id);
-                                #[cfg(not(feature = "link-sets"))]
-                                let _ = key;
                             }
                             wz_codecs::declare::DeclareViewVariant::CodecZenohUndeclSubscriber(
                                 gone,
                             ) => {
                                 seen.undeclared_subscribers.push(gone.id);
+                                seen.subscriber_changes.push((false, gone.id));
                             }
-                            #[cfg(feature = "link-sets")]
+                            #[cfg(feature = "queryable")]
+                            wz_codecs::declare::DeclareViewVariant::CodecZenohDeclQueryable(
+                                queryable,
+                            ) => {
+                                seen.queryables.push(queryable.id);
+                            }
                             wz_codecs::declare::DeclareViewVariant::CodecZenohUndeclKexpr(gone) => {
                                 seen.undeclared_keyexprs.push(gone.id);
+                            }
+                            #[cfg(all(
+                                feature = "listen",
+                                feature = "interest-answer",
+                                feature = "liveliness"
+                            ))]
+                            wz_codecs::declare::DeclareViewVariant::CodecZenohDeclToken(token) => {
+                                seen.tokens_told
+                                    .push((declare.interest_id.as_option().copied(), token.id));
+                            }
+                            #[cfg(all(
+                                feature = "listen",
+                                feature = "interest-answer",
+                                feature = "liveliness"
+                            ))]
+                            wz_codecs::declare::DeclareViewVariant::CodecZenohUndeclToken(gone) => {
+                                seen.undeclared_tokens.push(gone.id);
                             }
                             _ => {}
                         }
@@ -898,8 +1162,24 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             }
                         }
                     }
-                    if let Some(_interest) = record.interest() {
+                    if let Some(interest) = record.interest() {
                         seen.interests += 1;
+                        seen.interest_ids.push(interest.interest_id);
+                        #[cfg(feature = "open-plan")]
+                        match wz_session_core::interest_build::interest_body(
+                            &interest.header_c_or_f,
+                        ) {
+                            None => seen.interest_asks.push(None),
+                            Some(body) => {
+                                if let Some((0, Some(whole), _)) = body.keyexpr.as_option().map(|keyexpr| {
+                                    wz_session_core::wireexpr_resolve::id_suffix_and_space_viewed(
+                                        &keyexpr.body,
+                                    )
+                                }) {
+                                    seen.interest_asks.push(Some(whole.to_owned()));
+                                }
+                            }
+                        }
                         #[cfg(all(
                             feature = "shared-key-ids",
                             feature = "listen",
@@ -907,7 +1187,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             feature = "queryable"
                         ))]
                         if let Some(keyexpr) =
-                            wz_session_core::interest_build::interest_body(&_interest.header_c_or_f)
+                            wz_session_core::interest_build::interest_body(&interest.header_c_or_f)
                                 .and_then(|body| body.keyexpr.as_option())
                         {
                             let (id, rest, _sender) =
@@ -917,31 +1197,83 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             seen.interest_keys.push((id, rest.map(str::to_owned)));
                         }
                     }
-                    if record.push().is_some() {
+                    if let Some(push) = record.push() {
                         seen.pushes += 1;
+                        seen.push_sns.push(record.sn());
+                        let (id, rest, _sender) =
+                            wz_session_core::wireexpr_resolve::id_suffix_and_space_viewed(
+                                &push.keyexpr.body,
+                            );
+                        seen.push_keys.push((id, rest.map(str::to_owned)));
                     }
                     #[cfg(feature = "queryable")]
-                    if let Some(_response) = record.response() {
+                    if let Some(response) = record.response() {
                         seen.answers.push("reply");
+                        seen.answer_ids.push(response.request_id);
+                        seen.responses.push(match &response.body {
+                            wz_codecs::response::ResponseViewVariant::CodecZenohErr(err) => {
+                                Some(err.payload.into_inner().to_vec())
+                            }
+                            _ => None,
+                        });
+                        #[cfg(feature = "routing-namespace")]
+                        if let (0, Some(whole), _) =
+                            wz_session_core::wireexpr_resolve::id_suffix_and_space_viewed(
+                                &response.keyexpr.body,
+                            )
+                        {
+                            seen.response_keys.push(whole.to_owned());
+                        }
                         #[cfg(feature = "shared-key-ids")]
                         {
                             let (id, rest, sender) =
                                 wz_session_core::wireexpr_resolve::id_suffix_and_space_viewed(
-                                    &_response.keyexpr.body,
+                                    &response.keyexpr.body,
                                 );
                             seen.reply_keys.push((id, rest.map(str::to_owned), sender));
                         }
                     }
                     #[cfg(feature = "queryable")]
-                    if record.response_final().is_some() {
+                    if let Some(response_final) = record.response_final() {
                         seen.answers.push("final");
+                        seen.answer_ids.push(response_final.request_id);
+                        seen.final_headers.push(response_final.header);
                     }
                     #[cfg(feature = "query")]
                     if let Some(request) = record.request() {
                         seen.queries += 1;
                         seen.request_ids.push(request.rid);
+                        let (id, rest, _sender) =
+                            wz_session_core::wireexpr_resolve::id_suffix_and_space_viewed(
+                                &request.keyexpr.body,
+                            );
+                        seen.request_wire.push((id, rest.map(str::to_owned)));
+                        if let wz_codecs::request::RequestViewVariant::CodecZenohQuery(query) =
+                            &request.body
+                        {
+                            seen.consolidations
+                                .push(query.consolidation.as_option().copied());
+                        }
+                        #[cfg(feature = "routing-namespace")]
+                        if let (0, Some(whole), _) =
+                            wz_session_core::wireexpr_resolve::id_suffix_and_space_viewed(
+                                &request.keyexpr.body,
+                            )
+                        {
+                            seen.request_keys.push(whole.to_owned());
+                        }
                     }
                     drop(seen);
+                    // Answered in the turn that read it, as a router's route of another node's
+                    // answer follows a put within the time the put takes to return.
+                    #[cfg(feature = "threads")]
+                    if let (Some(id), true) = (echoed.get(), record.push().is_some()) {
+                        let _ = echo_sink.send_network_message(
+                            push_on_receivers_id(id, b"pong"),
+                            true,
+                            false,
+                        );
+                    }
                     #[cfg(feature = "query")]
                     if silenced.get() && record.request().is_some() {
                         return;
@@ -955,7 +1287,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     #[cfg(feature = "liveliness-get")]
                     if let (Some((id, key)), Some(interest)) = (strayed.get(), record.interest()) {
                         use wz_session_core::response_sink::DeclareReplySink as _;
-                        stray_sink.send_declare_token_reply(id, key, interest.interest_id);
+                        let _ = stray_sink.send_declare_token_reply(id, key, interest.interest_id);
                     }
                 }
                 #[cfg(all(feature = "liveliness", not(wz_interest_answer)))]
@@ -978,6 +1310,8 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             muted: muting,
             #[cfg(feature = "liveliness-get")]
             stray,
+            #[cfg(feature = "threads")]
+            echo,
         }
     }
 
@@ -994,6 +1328,12 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     id,
                     wz_session_core::named_key::NamedKey::literal(key).expect("a key"),
                 );
+            }
+            Command::AnswerSubscriber(interest, id, key) => {
+                use wz_session_core::response_sink::DeclareReplySink;
+                let _ = self
+                    .actions
+                    .send_declare_subscriber_reply(u64::from(id), key, interest);
             }
             #[cfg(any(
                 feature = "key-matching-listener",
@@ -1035,7 +1375,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 )
             ))]
             Command::UndeclareQueryable(id) => {
-                self.actions.send_undeclare_queryable(id);
+                let _ = self.actions.send_undeclare_queryable(id);
             }
             #[cfg(wz_initial_final)]
             Command::AskSubscribers(id, key) => {
@@ -1064,7 +1404,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             }
             #[cfg(all(feature = "listen", feature = "interest-answer"))]
             Command::EndInterest(id) => {
-                self.actions.send_interest_final(id);
+                let _ = self.actions.send_interest_final(id);
             }
             #[cfg(feature = "liveliness-get")]
             Command::MuteInterests => {
@@ -1087,10 +1427,27 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 self.observer
                     .borrow_mut()
                     .with_app(|app| app.local_tokens.unregister(id));
-                self.actions.send_undeclare_token(id);
+                let _ = self.actions.send_undeclare_token(id);
             }
             #[cfg(feature = "liveliness-get")]
             Command::StrayToken(id, key) => self.stray.set(Some((id, key))),
+            #[cfg(feature = "liveliness-get")]
+            Command::InitialTokens(tokens) => {
+                use wz_session_core::extbound::INITIAL_INTEREST_ID;
+                use wz_session_core::response_sink::DeclareReplySink;
+                let _ = self.actions.batch_start();
+                for &(id, key) in tokens {
+                    let _ = self
+                        .observer
+                        .borrow_mut()
+                        .with_app(|app| app.local_tokens.register(id, key));
+                    let _ = self
+                        .actions
+                        .send_declare_token_reply(id, key, INITIAL_INTEREST_ID);
+                }
+                let _ = self.actions.send_declare_final_reply(INITIAL_INTEREST_ID);
+                let _ = self.actions.batch_stop();
+            }
             #[cfg(feature = "liveliness")]
             Command::HoldToken(id, key) => {
                 let _ = self
@@ -1138,26 +1495,50 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     .send_push_with_meta_literal(key, value, true, &meta);
             }
             Command::PushReceiverAlias(id, value) => {
-                // The aliased builder names the SENDER's space; this Push names the receiver's.
-                let mut push = wz_session_core::push_build::build_push_aliased(id, None, value)
-                    .expect("a Push naming an id");
-                push.keyexpr.body =
-                    wz_session_core::wire::parts::WireexprOwnedVariant::WireexprNonlocal(
-                        wz_session_core::wire::parts::WireexprNonlocalOwned {
-                            id,
-                            suffix_len: Default::default(),
-                            suffix: Default::default(),
-                        },
-                    );
+                let _ =
+                    self.actions
+                        .send_network_message(push_on_receivers_id(id, value), true, false);
+            }
+            #[cfg(feature = "threads")]
+            Command::AnswerPushes(id) => self.echo.set(Some(id)),
+            #[cfg(all(feature = "threads", feature = "liveliness-get"))]
+            Command::AnswerSubscriberByAlias(interest, id, key) => {
+                let mut subscriber =
+                    wz_session_core::declare_build::build_declare_subscriber_nonlocal(
+                        wz_session_core::policy::DeclareQosExt::Stamped,
+                        id,
+                        key,
+                        None,
+                    )
+                    .expect("a declaration naming an id");
+                // The Interest's id and the envelope's flag that says it is there go together.
+                subscriber.header |= wz_session_core::wire_const::FLAG_N_DECLARE_I;
+                subscriber.interest_id = Some(interest).into();
+                let _ = self.actions.batch_start();
                 let _ = self.actions.send_network_message(
-                    NetworkMessage::Push(Box::new(push)),
+                    NetworkMessage::Declare(Box::new(subscriber)),
                     true,
                     false,
                 );
+                let _ = self.actions.send_network_message(
+                    NetworkMessage::Declare(Box::new(
+                        wz_session_core::declare_build::build_declare_final_reply(
+                            wz_session_core::policy::DeclareQosExt::Stamped,
+                            interest,
+                        ),
+                    )),
+                    true,
+                    false,
+                );
+                let _ = self.actions.batch_stop();
             }
             Command::DeclareKeyexpr(id, key) => {
-                let declare = wz_session_core::declare_build::build_declare_kexpr(id, key)
-                    .expect("a declaration");
+                let declare = wz_session_core::declare_build::build_declare_kexpr(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    id,
+                    key,
+                )
+                .expect("a declaration");
                 let _ = self.actions.send_network_message(
                     NetworkMessage::Declare(Box::new(declare)),
                     true,
@@ -1167,7 +1548,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             Command::PushThenUndeclareSubscriber(id, key, value) => {
                 let _ = self.actions.batch_start();
                 let _ = self.actions.send_push_literal(key, value, true);
-                self.actions.send_undeclare_subscriber(id);
+                let _ = self.actions.send_undeclare_subscriber(id);
                 let _ = self.actions.batch_stop();
             }
             Command::DeclarePushKeepAlivePush(id, key, first, second) => {
@@ -1177,8 +1558,12 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             .expect("a Push naming an id"),
                     ))
                 };
-                let declare = wz_session_core::declare_build::build_declare_kexpr(id, key)
-                    .expect("a declaration");
+                let declare = wz_session_core::declare_build::build_declare_kexpr(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    id,
+                    key,
+                )
+                .expect("a declaration");
                 let _ = self.actions.batch_start();
                 let _ = self.actions.send_network_message(
                     NetworkMessage::Declare(Box::new(declare)),
@@ -1188,7 +1573,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 let _ = self
                     .actions
                     .send_network_message(aliased(first), true, false);
-                self.actions.send_keep_alive();
+                let _ = self.actions.send_keep_alive();
                 let _ = self
                     .actions
                     .send_network_message(aliased(second), true, false);
@@ -1201,7 +1586,10 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             .expect("a Push naming an id"),
                     ))
                 };
-                let undeclare = wz_session_core::declare_build::build_undeclare_kexpr(id);
+                let undeclare = wz_session_core::declare_build::build_undeclare_kexpr(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    id,
+                );
                 let _ = self.actions.batch_start();
                 let _ = self.actions.send_network_message(aliased(), true, false);
                 let _ = self.actions.send_network_message(
@@ -1212,13 +1600,39 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 let _ = self.actions.send_network_message(aliased(), true, false);
                 let _ = self.actions.batch_stop();
             }
+            #[cfg(feature = "listen")]
+            Command::DeclaredPutThenClose(id, key, value) => {
+                let declare = wz_session_core::declare_build::build_declare_kexpr(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    id,
+                    key,
+                )
+                .expect("a declaration");
+                let push = wz_session_core::push_build::build_push_aliased(id, None, value)
+                    .expect("a Push naming an id");
+                let undeclare = wz_session_core::declare_build::build_undeclare_kexpr(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    id,
+                );
+                for message in [
+                    NetworkMessage::Declare(Box::new(declare)),
+                    NetworkMessage::Push(Box::new(push)),
+                    NetworkMessage::Declare(Box::new(undeclare)),
+                ] {
+                    let _ = self.actions.send_network_message(message, true, false);
+                }
+                self.actions.send_close_with_reason(CloseReason::Generic);
+                self.local.run_until_idle();
+                return false;
+            }
             #[cfg(any(
                 feature = "remote-declaration-watch",
                 feature = "declarations-synced-event"
             ))]
             Command::FinishInitial => {
                 use wz_session_core::response_sink::DeclareReplySink;
-                self.actions
+                let _ = self
+                    .actions
                     .send_declare_final_reply(wz_session_core::extbound::INITIAL_INTEREST_ID);
             }
             Command::Close => {
@@ -1228,6 +1642,30 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             }
             Command::Query(rid, key) => {
                 let _ = self.actions.send_request_query(rid, 0, Some(key));
+            }
+            #[cfg(feature = "queryable")]
+            Command::QueryOf(rid, key, qos) => {
+                if let Some(key) = wz_session_core::wire_key::WireKey::from_parts(0, Some(key)) {
+                    let _ = self
+                        .actions
+                        .send_get_parts(wz_session_core::query_parts::GetParts {
+                            rid,
+                            key,
+                            query: wz_session_core::query_parts::QueryParts {
+                                qos,
+                                ..wz_session_core::query_parts::QueryParts::PLAIN
+                            },
+                        });
+                }
+            }
+            #[cfg(feature = "queryable")]
+            Command::QueryBatch(first, count, key) => {
+                let _ = self.actions.batch_start();
+                for index in 0..count {
+                    let rid = first + wz_session_core::wire_id::RequestId::from(index);
+                    let _ = self.actions.send_request_query(rid, 0, Some(key));
+                }
+                let _ = self.actions.batch_stop();
             }
             #[cfg(feature = "queryable")]
             Command::QueryBetweenPushes(pushed, rid, asked) => {
@@ -1472,6 +1910,7 @@ fn client_config() -> CoopConfig {
         timeouts: SessionTimeouts::spec_defaults(),
         open_timeout_ms: 5_000,
         redial_ms: None,
+        dial_from: crate::DialFrom::Listed,
         idle_wait_ms: 100,
         listen: Vec::new(),
         accept_pending: crate::arena::admitted_handshakes(
@@ -1485,8 +1924,26 @@ fn client_config() -> CoopConfig {
         clock_moves: None,
         node_clock: None,
         limits: wz_session_core::limits::SessionLimits::defaults(),
+        process_rows: wz_session_core::process_limits::ProcessRows::BUILD,
         initial_interest: false,
         reply_keys: Default::default(),
+        wire_dialect: Default::default(),
+        liveliness_to_self: None,
+        namespace: None,
+        gossip: None,
+        node: None,
+        transport_mode: None,
+        compression: None,
+        usrpwd: None,
+        lease_beside_read: None,
+        pubkey: None,
+        handshake_offer: None,
+        max_links: None,
+        traffic_policy: None,
+        shared_memory: None,
+        scout_answer: None,
+        sample_judge: None,
+        stats: None,
     }
 }
 
@@ -1499,15 +1956,28 @@ fn open_with(config: CoopConfig) -> EngineHold<Engine> {
     open_with_policy(config, policy)
 }
 
+/// `policy` with its session's links' fragments rejoined in their faces' reassembly Routers
+/// (`reassembly-router` on), which a build carrying the Router admits and upstream leaves off: how
+/// a test of the Routers opens its session.
+#[cfg(feature = "reassembly-router")]
+fn in_routers(
+    mut policy: wz_session_core::policy::SessionPolicy,
+) -> wz_session_core::policy::SessionPolicy {
+    policy
+        .select_reassembly_router(wz_session_core::policy::ReassemblyRouter::On)
+        .expect("a build carrying reassembly-router admits it on");
+    policy
+}
+
 /// [`open_with`] under `policy`, the snapshot of the session's policies a test selected.
 fn open_with_policy(
     config: CoopConfig,
     policy: wz_session_core::policy::SessionPolicy,
 ) -> EngineHold<Engine> {
     Engine::open_with_policy(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
-        PosixClock,
-        PosixEntropy,
+        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+        host::Clock,
+        host::Entropy,
         config,
         policy,
     )
@@ -1515,12 +1985,17 @@ fn open_with_policy(
 }
 
 /// The policies of a session that admits its links (`link-admission` on), which upstream leaves
-/// off. Its users are `one_face` and the listener's tests of `one_thread`.
+/// off. Its users are `one_face`, the listener's tests of `one_thread` and `multilink_join`.
 #[cfg(all(
     feature = "link-admission",
     any(
         not(feature = "threads"),
-        all(feature = "query", feature = "queryable")
+        all(feature = "query", feature = "queryable"),
+        all(
+            feature = "transport-multilink",
+            feature = "listen",
+            feature = "connectivity"
+        )
     )
 ))]
 fn admitting() -> wz_session_core::policy::SessionPolicy {
@@ -1561,9 +2036,9 @@ fn open_delivering(router: &Router) -> EngineHold<Engine> {
 fn open_delivering_with(config: CoopConfig) -> EngineHold<Engine> {
     let policy = delivering_locally(&config);
     Engine::open_with_policy(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
-        PosixClock,
-        PosixEntropy,
+        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+        host::Clock,
+        host::Entropy,
         config,
         policy,
     )
@@ -1588,6 +2063,93 @@ fn until(engine: &Engine, what: &str, mut done: impl FnMut() -> bool) {
     while !done() {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         let _ = SessionDrive::read(engine, false);
+    }
+}
+
+// Told by the stages of the tests whose runs have stopped on a host: a listening peer's dials
+// (`tests::dial_set`) and a client's rounds (`tests::routed_ping`).
+#[cfg(any(feature = "listen", feature = "threads"))]
+/// The stages of a long test, told on stderr as each ends and, while one runs, every
+/// [`Stages::EVERY`] with how far it got: a run that outlives its bound on a host with no debugger
+/// names the stage it stopped in (seen with `--nocapture`). The last stage is told as the value
+/// goes, a panic's unwinding among the ways it goes.
+pub(crate) struct Stages {
+    test: &'static str,
+    /// The stage running and when it began.
+    now: Arc<Mutex<(&'static str, Instant)>>,
+    /// How far the stage running got, in its own count.
+    progress: Arc<AtomicUsize>,
+    /// Dropped to end the watch.
+    stop: Option<std::sync::mpsc::Sender<()>>,
+    watch: Option<JoinHandle<()>>,
+}
+
+#[cfg(any(feature = "listen", feature = "threads"))]
+impl Stages {
+    /// How often the stage running is told.
+    const EVERY: Duration = Duration::from_secs(10);
+
+    /// The stages of `test`, its first `first`.
+    pub(crate) fn begin(test: &'static str, first: &'static str) -> Self {
+        let now = Arc::new(Mutex::new((first, Instant::now())));
+        let progress = Arc::new(AtomicUsize::new(0));
+        let (stop, stopped) = channel::<()>();
+        let (seen, count) = (Arc::clone(&now), Arc::clone(&progress));
+        let watch = std::thread::spawn(move || {
+            while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                stopped.recv_timeout(Self::EVERY)
+            {
+                let (stage, since) = *seen.lock().unwrap_or_else(|held| held.into_inner());
+                eprintln!(
+                    "{test}: in `{stage}` for {:?}, at {}",
+                    since.elapsed(),
+                    count.load(Ordering::SeqCst)
+                );
+            }
+        });
+        Self {
+            test,
+            now,
+            progress,
+            stop: Some(stop),
+            watch: Some(watch),
+        }
+    }
+
+    /// End the stage running and begin `stage`.
+    pub(crate) fn enter(&self, stage: &'static str) {
+        let mut now = self.now.lock().unwrap_or_else(|held| held.into_inner());
+        self.told(*now);
+        *now = (stage, Instant::now());
+        self.progress.store(0, Ordering::SeqCst);
+    }
+
+    /// How far the stage running got. Its one reader is a test of the read task's thread
+    /// (`routed_ping`).
+    #[cfg(feature = "threads")]
+    pub(crate) fn at(&self, progress: usize) {
+        self.progress.store(progress, Ordering::SeqCst);
+    }
+
+    fn told(&self, (stage, since): (&'static str, Instant)) {
+        eprintln!(
+            "{}: `{stage}` took {:?}, at {}",
+            self.test,
+            since.elapsed(),
+            self.progress.load(Ordering::SeqCst)
+        );
+    }
+}
+
+#[cfg(any(feature = "listen", feature = "threads"))]
+impl Drop for Stages {
+    fn drop(&mut self) {
+        drop(self.stop.take());
+        if let Some(watch) = self.watch.take() {
+            let _ = watch.join();
+        }
+        let now = *self.now.lock().unwrap_or_else(|held| held.into_inner());
+        self.told(now);
     }
 }
 
@@ -1617,8 +2179,7 @@ fn sessions_open_past_the_builds_rows_on_the_heap_policy_and_closed_ones_are_rea
     let held: Vec<crate::RowClaim> = (0..wz_session_core::caps::ENGINE_ROWS)
         .map(|_| crate::RowClaim::take().expect("the heap gives a row"))
         .collect();
-    // Each stand-in is dialled right after it starts: one started ahead of the opens before its
-    // own would be past its accept window (`Router::start`) by the time it is dialled.
+    // A stand-in answers one session: each open dials a router of its own.
     let (routers, engines): (Vec<Router>, Vec<EngineHold<Engine>>) = (0..11)
         .map(|_| {
             let router = Router::start(CatchAll::None);
@@ -1648,8 +2209,9 @@ fn sessions_open_past_the_builds_rows_on_the_heap_policy_and_closed_ones_are_rea
 
 /// The router stand-in's link lends its session two slots of the stand-in's whole batch, which a
 /// lend-only session that batches needs. The CONTROL is links of the stand-in's kind as they come,
-/// stated no slots, which lend the slots their session needs (`SESSION_TX_SLOTS`), each as long
-/// as their receive buffer, and none past them while those are out. Not the engine's links: where
+/// stated no slots, whose ring holds the frames their session needs (`SESSION_TX_SLOTS`), each as
+/// long as their receive buffer, and none past them while those are out: a frame is lent as long
+/// as it is asked for, so each is asked for the whole buffer. Not the engine's links: where
 /// the open lends their tables, one bound outside an open has none and is refused.
 #[test]
 fn the_router_stand_ins_link_lends_its_session_a_slot_of_its_batch() {
@@ -1659,53 +2221,51 @@ fn the_router_stand_ins_link_lends_its_session_a_slot_of_its_batch() {
         .open_acceptor(0)
         .expect("bind the router's end")
         .into_sink();
-    let grant = sink
-        .tx_slot_acquire(usize::from(batch), Priority::DEFAULT)
+    let lent = sink
+        .tx_lend(usize::from(batch), Priority::DEFAULT)
         .expect("the stand-in's link lends its session a slot");
-    let (base, len) = sink.tx_slot_storage(grant.slot);
+    let (grant, base, len) = (lent.grant, lent.base, lent.len);
     assert!(!base.is_null(), "the slot is memory");
     assert!(
         len >= grant.headroom + usize::from(batch),
         "a slot of {len} bytes holds a batch of {batch} after its headroom"
     );
     let second = sink
-        .tx_slot_acquire(usize::from(batch), Priority::DEFAULT)
+        .tx_lend(usize::from(batch), Priority::DEFAULT)
         .expect("a second slot while the first is out");
     sink.tx_slot_abort(grant.slot);
-    sink.tx_slot_abort(second.slot);
+    sink.tx_slot_abort(second.grant.slot);
 
     #[cfg(not(wz_on_use))]
     assert!(
         matches!(
-            host_links(LOOPBACK, PosixTcpDial).open_acceptor(0),
-            Err(wz_runtime_coop::session_drive::LinkOpenError::Exhausted)
+            host_links(LOOPBACK, host::TcpDial::DEFAULT).open_acceptor(0),
+            Err(wz_session_core::transport_refusal::LinkOpenError::Exhausted)
         ),
         "an engine's link bound outside an open has no tables and is refused"
     );
-    let plain = RouterLinks::new(LOOPBACK, PosixTcpDial)
+    let plain = RouterLinks::new(LOOPBACK, host::TcpDial::DEFAULT)
         .open_acceptor(0)
         .expect("bind a plain end")
         .into_sink();
+    let frame = plain.link_rx_capacity();
     let held = [(); wz_session_core::link::SESSION_TX_SLOTS].map(|()| {
         plain
-            .tx_slot_acquire(usize::from(batch), Priority::DEFAULT)
-            .expect("CONTROL: a link given no storage lends its session's slots")
+            .tx_lend(frame, Priority::DEFAULT)
+            .expect("CONTROL: a link given no storage lends its session's frames")
     });
-    for grant in &held {
+    for lent in &held {
         assert_eq!(
-            plain.tx_slot_storage(grant.slot).1,
-            plain.link_rx_capacity(),
+            lent.len, frame,
             "CONTROL: each as long as its receive buffer"
         );
     }
     assert!(
-        plain
-            .tx_slot_acquire(usize::from(batch), Priority::DEFAULT)
-            .is_none(),
+        plain.tx_lend(1, Priority::DEFAULT).is_none(),
         "CONTROL: and none past them while they are out"
     );
-    for grant in held {
-        plain.tx_slot_abort(grant.slot);
+    for lent in held {
+        plain.tx_slot_abort(lent.grant.slot);
     }
 }
 
@@ -1735,16 +2295,13 @@ fn a_stepped_client_session_declares_receives_and_publishes() {
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    let count = count.clone();
-                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                        assert_eq!(sample.payload, b"hello");
-                        count.fetch_add(1, Ordering::SeqCst);
-                    })
-                },
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                let count = count.clone();
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    assert_eq!(sample.payload, b"hello");
+                    count.fetch_add(1, Ordering::SeqCst);
+                })
+            }),
         )
         .expect("the session declares the subscriber");
     until(&engine, "the router to see the subscriber", || {
@@ -1779,6 +2336,383 @@ fn a_stepped_client_session_declares_receives_and_publishes() {
     });
 }
 
+/// A session whose config advertises a batch shorter than the router's InitAck opens to the router
+/// and publishes what the router receives: its links' buffers hold the handshake's room whatever
+/// the batch, and what it sends after the handshake is framed by the batch the two negotiate. The
+/// router's InitAck carries the cookie it issues, longer than the batch with the message's head;
+/// the CONTROL holds the batch under the room. Turned red by link buffers of the advertised batch
+/// alone, which do not read the InitAck whole, so the open fails.
+#[test]
+fn a_session_whose_batch_is_shorter_than_the_handshake_opens_and_publishes() {
+    const BATCH: u16 = 32;
+    let router = Router::start(CatchAll::Held);
+    let engine = open_with(CoopConfig {
+        batch_size: BATCH,
+        ..config(&router)
+    });
+    assert!(
+        engine.has_router_peer(),
+        "the open read the router's InitAck"
+    );
+    assert!(
+        usize::from(BATCH) < crate::arena::LINK_HANDSHAKE_BYTES,
+        "CONTROL: the batch is shorter than the handshake's room"
+    );
+    engine
+        .publish_on_wire_all(
+            "demo/b",
+            &WireKey::literal(),
+            b"world",
+            &PublishOptions::put().with_locality(Locality::Remote),
+        )
+        .expect("a put the link carries");
+    until(&engine, "the router to receive the put", || {
+        router.seen(|s| {
+            s.samples
+                .iter()
+                .any(|(k, v)| k == "demo/b" && v == b"world")
+        })
+    });
+}
+
+/// A key the program declares once more keeps its id, and its declaration is sent again only
+/// under `redeclared-key-announce` `again`, zenoh-pico's own value: the router hears the key once
+/// under `once`, upstream's, and twice under `again`, each before the subscriber declared after
+/// the second hold. Turned red by a key held once more whose declaration is sent under `once`,
+/// or not sent under `again` (`declare_own_key`).
+#[test]
+fn a_key_declared_once_more_is_sent_again_only_where_the_policy_says() {
+    use wz_session_core::policy::RedeclaredKeyAnnounce;
+    for (value, told) in [
+        (RedeclaredKeyAnnounce::Once, &["keyexpr", "subscriber"][..]),
+        (
+            RedeclaredKeyAnnounce::Again,
+            &["keyexpr", "keyexpr", "subscriber"][..],
+        ),
+    ] {
+        let router = Router::start(CatchAll::None);
+        let opening = config(&router);
+        let mut policy = crate::engine::resolve_policy(&opening);
+        policy
+            .select_redeclared_key_announce(value)
+            .expect("policy-selection keeps every value in the test build's domain");
+        let engine = open_with_policy(opening, policy);
+        let before = router.seen(|s| s.declared_kinds.len());
+        let first = engine
+            .acquire_keyexpr("demo/again/key")
+            .expect("room for a key expression declaration");
+        let second = engine
+            .acquire_keyexpr("demo/again/key")
+            .expect("the key held once more");
+        assert_eq!(
+            first.mapping_id(),
+            second.mapping_id(),
+            "{value:?}: one key, one id"
+        );
+        let subscriber = engine
+            .declare_entity_on_wire(
+                "demo/again/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                ),
+            )
+            .expect("the session declares the subscriber")
+            .id;
+        until(&engine, "the router to hear the subscriber", || {
+            router.seen(|s| s.declared_kinds[before..].contains(&"subscriber"))
+        });
+        assert_eq!(
+            router.seen(|s| s.declared_kinds[before..].to_vec()),
+            told,
+            "{value:?}"
+        );
+        engine.undeclare_entity(subscriber);
+        second.release(&*engine);
+        first.release(&*engine);
+    }
+}
+
+/// A session open to `router` whose `declared-key-announce` and `declared-key-retire` are
+/// `announce` and `retire`, and whose `redeclared-key-announce` is upstream's `once`.
+fn open_keyed(
+    router: &Router,
+    announce: wz_session_core::policy::DeclaredKeyAnnounce,
+    retire: wz_session_core::policy::DeclaredKeyRetire,
+) -> EngineHold<Engine> {
+    let opening = config(router);
+    let mut policy = crate::engine::resolve_policy(&opening);
+    policy
+        .select_declared_key_announce(announce)
+        .expect("policy-selection keeps every value in the test build's domain");
+    policy
+        .select_declared_key_retire(retire)
+        .expect("policy-selection keeps every value in the test build's domain");
+    policy
+        .select_redeclared_key_announce(wz_session_core::policy::RedeclaredKeyAnnounce::Once)
+        .expect("policy-selection keeps every value in the test build's domain");
+    open_with_policy(opening, policy)
+}
+
+/// Declare a subscriber on the literal `key` and wait for the router to hear it: what was sent
+/// before it has reached the router by then.
+fn fence(engine: &EngineHold<Engine>, router: &Router, key: &'static str) {
+    let before = router.seen(|s| s.subscribers.len());
+    engine
+        .declare_entity_on_wire(
+            key,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+            ),
+        )
+        .expect("the session declares the subscriber");
+    until(engine, "the router to hear the fence", || {
+        router.seen(|s| s.subscribers.len() > before)
+    });
+}
+
+/// Under `declared-key-announce` `at-first-entity` a declared key is not sent until the first
+/// entity named by it: a put on it goes with the key whole, and the subscriber declared on it is
+/// told after the key it names. Upstream's `at-declare` sends the key as it is declared, and the
+/// put names it. Turned red by a declaration sent whatever the policy (`declare_own_key`'s
+/// `told`), a put that names a held-back declaration (the told filter of
+/// `SessionTables::named_at`, which every link's put reads), or an entity told before its key
+/// (`EngineState::tell_named_key` in `name_key`).
+#[test]
+fn a_declared_key_goes_on_the_wire_with_its_first_entity_where_the_policy_says() {
+    use wz_session_core::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire};
+    for announce in [
+        DeclaredKeyAnnounce::AtDeclare,
+        DeclaredKeyAnnounce::AtFirstEntity,
+    ] {
+        let router = Router::start(CatchAll::None);
+        let engine = open_keyed(&router, announce, DeclaredKeyRetire::AtUndeclare);
+        let before = router.seen(|s| s.declared_kinds.len());
+        let hold = engine
+            .acquire_keyexpr("demo/first")
+            .expect("room for a key expression declaration");
+        let id = hold.mapping_id();
+        let put = |payload: &'static [u8]| {
+            let pushes = router.seen(|s| s.pushes);
+            engine
+                .publish_on_wire_all(
+                    "demo/first",
+                    &WireKey::aliased(id, None),
+                    payload,
+                    &PublishOptions::put().with_locality(Locality::Remote),
+                )
+                .expect("a put the link carries");
+            until(&engine, "the router to receive the put", || {
+                router.seen(|s| s.pushes > pushes)
+            });
+            router.seen(|s| s.push_keys.last().cloned().expect("a push"))
+        };
+        let (named, rest) = put(b"before");
+        match announce {
+            DeclaredKeyAnnounce::AtDeclare => {
+                assert_eq!(named, id, "upstream: the put names the declaration");
+                assert_eq!(router.seen(|s| s.keyexprs.clone()), [u64::from(id)]);
+            }
+            DeclaredKeyAnnounce::AtFirstEntity => {
+                assert_eq!(
+                    (named, rest.as_deref()),
+                    (0, Some("demo/first")),
+                    "the key whole"
+                );
+                assert!(
+                    router.seen(|s| s.keyexprs.is_empty()),
+                    "nothing declared yet"
+                );
+            }
+        }
+        let subscriber = engine
+            .declare_entity_on_wire(
+                "demo/first",
+                WireKey::aliased(id, None),
+                None,
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                ),
+            )
+            .expect("the session declares the subscriber")
+            .id;
+        until(&engine, "the router to hear the subscriber", || {
+            router.seen(|s| s.declared_kinds[before..].contains(&"subscriber"))
+        });
+        assert_eq!(
+            router.seen(|s| s.declared_kinds[before..].to_vec()),
+            ["keyexpr", "subscriber"],
+            "{announce:?}: the key once, before the entity named by it"
+        );
+        assert_eq!(
+            router.seen(|s| s.keyexprs.clone()),
+            [u64::from(id)],
+            "{announce:?}"
+        );
+        let (named, _) = put(b"after");
+        assert_eq!(named, id, "{announce:?}: a told declaration names the put");
+        engine.undeclare_entity(subscriber);
+        hold.release(&*engine);
+        until(&engine, "the router to hear the key go", || {
+            router.seen(|s| s.undeclared_keyexprs == [u64::from(id)])
+        });
+    }
+}
+
+/// A key no entity was named by under `at-first-entity` goes with nothing on the wire: neither
+/// its declaration nor its retraction is sent. Turned red by a retraction sent for a declaration
+/// no peer was told (`EngineState::retract_keyexpr`'s `told`).
+#[test]
+fn a_key_no_entity_was_named_by_leaves_nothing_on_the_wire() {
+    use wz_session_core::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire};
+    let router = Router::start(CatchAll::None);
+    let engine = open_keyed(
+        &router,
+        DeclaredKeyAnnounce::AtFirstEntity,
+        DeclaredKeyRetire::AtUndeclare,
+    );
+    let hold = engine
+        .acquire_keyexpr("demo/unnamed")
+        .expect("room for a key expression declaration");
+    hold.release(&*engine);
+    fence(&engine, &router, "demo/fence");
+    assert_eq!(
+        router.seen(|s| (s.keyexprs.clone(), s.undeclared_keyexprs.clone())),
+        (Vec::new(), Vec::new())
+    );
+}
+
+/// Under `declared-key-retire` `at-close` a told key's last release sends nothing, and the key
+/// declared again holds the same id with nothing sent; upstream's `at-undeclare` retracts it and
+/// declares it again under a new declaration. Turned red by a release that retracts a told key
+/// under `at-close` (`release_keyexpr` in the tables), or a declaration that makes a new one
+/// beside the retired one.
+#[test]
+fn a_released_key_stays_declared_until_the_close_where_the_policy_says() {
+    use wz_session_core::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire};
+    for retire in [DeclaredKeyRetire::AtUndeclare, DeclaredKeyRetire::AtClose] {
+        let router = Router::start(CatchAll::None);
+        let engine = open_keyed(&router, DeclaredKeyAnnounce::AtDeclare, retire);
+        let hold = engine
+            .acquire_keyexpr("demo/kept")
+            .expect("room for a key expression declaration");
+        let id = hold.mapping_id();
+        hold.release(&*engine);
+        fence(&engine, &router, "demo/fence/1");
+        let again = engine
+            .acquire_keyexpr("demo/kept")
+            .expect("room for a key expression declaration");
+        fence(&engine, &router, "demo/fence/2");
+        let (declared, undeclared) =
+            router.seen(|s| (s.keyexprs.clone(), s.undeclared_keyexprs.clone()));
+        match retire {
+            DeclaredKeyRetire::AtUndeclare => {
+                assert_eq!(undeclared, [u64::from(id)], "upstream retracts it");
+                assert_eq!(declared.len(), 2, "and declares it again");
+            }
+            DeclaredKeyRetire::AtClose => {
+                assert_eq!(again.mapping_id(), id, "the same declaration");
+                assert_eq!(
+                    (declared, undeclared),
+                    (std::vec![u64::from(id)], Vec::new())
+                );
+            }
+        }
+        again.release(&*engine);
+    }
+}
+
+/// What a session receives is read alike under either `declared-key-announce` value: a key the
+/// router declares, then a push naming it, reaches the session's subscriber. Turned red by a
+/// policy that reaches the peers' declarations of the session (read in `DeclareKeyexpr`).
+#[test]
+fn a_peers_declared_key_is_read_alike_under_either_announce_value() {
+    use wz_session_core::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire};
+    for announce in [
+        DeclaredKeyAnnounce::AtDeclare,
+        DeclaredKeyAnnounce::AtFirstEntity,
+    ] {
+        let router = Router::start(CatchAll::None);
+        let engine = open_keyed(&router, announce, DeclaredKeyRetire::AtUndeclare);
+        let got = Arc::new(Mutex::new(Vec::<String>::new()));
+        let into = got.clone();
+        let before = router.seen(|s| s.subscribers.len());
+        engine
+            .declare_entity_on_wire(
+                "demo/peer/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        into.lock().unwrap().push(sample.keyexpr.to_string());
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        until(&engine, "the router to hear the subscriber", || {
+            router.seen(|s| s.subscribers.len() > before)
+        });
+        router.send(Command::DeclareKeyexpr(7, "demo/peer/k"));
+        router.send(Command::PushAliasThenUndeclare(7, b"by id"));
+        until(&engine, "the push naming the router's id", || {
+            !got.lock().unwrap().is_empty()
+        });
+        assert_eq!(
+            got.lock().unwrap()[0],
+            "demo/peer/k",
+            "{announce:?}: the router's id resolves to its key"
+        );
+    }
+}
+
+/// A get on a declared key under `at-first-entity` names the key whole while no entity told
+/// it, and upstream's `at-declare` names the declaration. Turned red by a get that names a
+/// held-back declaration (`sent_wire` in `Session::get_on`).
+#[cfg(feature = "query")]
+#[test]
+fn a_get_on_a_held_back_key_names_it_whole() {
+    use wz_session_core::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire};
+    for announce in [
+        DeclaredKeyAnnounce::AtDeclare,
+        DeclaredKeyAnnounce::AtFirstEntity,
+    ] {
+        let router = Router::start(CatchAll::None);
+        let engine = open_keyed(&router, announce, DeclaredKeyRetire::AtUndeclare);
+        let hold = engine
+            .acquire_keyexpr("demo/asked")
+            .expect("room for a key expression declaration");
+        let id = hold.mapping_id();
+        let issued = engine.get(
+            wz_capi_port::GetAsk {
+                keyexpr: "demo/asked",
+                wire: &WireKey::aliased(id, None),
+                of: wz_capi_port::GetOf::Query(&get::remote_get()),
+            },
+            None,
+            wz_capi_port::ReplyCallback::shared(|_: &wz_session_core::reply_sink::ReplyRef<'_>| {}),
+        );
+        assert!(matches!(issued, Ok(1)), "one leg: the link's peer");
+        until(&engine, "the router to receive the query", || {
+            router.seen(|s| !s.request_wire.is_empty())
+        });
+        let (named, rest) = router.seen(|s| s.request_wire[0].clone());
+        match announce {
+            DeclaredKeyAnnounce::AtDeclare => assert_eq!(named, id),
+            DeclaredKeyAnnounce::AtFirstEntity => {
+                assert_eq!((named, rest.as_deref()), (0, Some("demo/asked")));
+            }
+        }
+        hold.release(&*engine);
+    }
+}
+
 /// A session open under `config` whose links answer their peers' Interests (the
 /// `interest-answer` policy on, which upstream leaves off, and nothing else selected).
 #[cfg(feature = "interest-answer")]
@@ -1788,9 +2722,9 @@ fn open_answering(config: CoopConfig) -> EngineHold<Engine> {
         .select_interest_answer(wz_session_core::policy::InterestAnswer::On)
         .expect("a build carrying interest-answer admits it on");
     Engine::open_with_policy(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
-        PosixClock,
-        PosixEntropy,
+        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+        host::Clock,
+        host::Entropy,
         config,
         policy,
     )
@@ -1829,10 +2763,10 @@ fn a_subscriber_declared_after_a_peers_interest_is_answered_by_the_declaration()
             "demo/a",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-            },
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+            ),
         )
         .expect("the session declares the subscriber");
     // Waited for with the session unstepped.
@@ -1853,6 +2787,81 @@ fn a_subscriber_declared_after_a_peers_interest_is_answered_by_the_declaration()
         !router.seen(|s| s.subscriber_answers.contains(&INTEREST)),
         "a FUTURE declaration is told with no Interest's id"
     );
+}
+
+/// A linked peer's Interest is answered under its face's send place, which a send of the
+/// program's holds while it writes its burst on the link after the session's lock: a read that
+/// comes to the Interest while another holder has the place waits for it before it takes the
+/// session's lock, and answers once the place is let go of. The test's thread holds the dial
+/// role's place as such a send does, and a read on another thread is let reach the Interest
+/// (`Takes::interest_place_waits`), then held off past it. CONTROL: the `DeclareFinal` reaches
+/// the peer once the place is let go of. Turned red by an answer written under the session's lock
+/// alone (`DirectSink::answer_link_interest`), whose entry is then counted
+/// (`Takes::record_entries`) and whose `DeclareFinal` reaches the peer while the place is held.
+#[cfg(all(
+    feature = "std",
+    feature = "interest-answer",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    debug_assertions,
+    wz_plans,
+    wz_face_places
+))]
+#[test]
+fn a_peers_interest_is_answered_only_once_its_faces_send_place_is_let_go_of() {
+    use std::sync::atomic::Ordering;
+    use wz_session_core::driver_loop::RecordKind;
+
+    const INTEREST: u64 = 43;
+    let router =
+        Router::start_announcing(router_port(), ROUTER_ZID, WhatAmI::Client, CatchAll::None);
+    let engine = open_answering(CoopConfig {
+        whatami: WhatAmI::Peer,
+        ..config(&router)
+    });
+    let engine: &Engine = &engine;
+    let entries =
+        || engine.takes.record_entries[RecordKind::Interest as usize].load(Ordering::SeqCst);
+    let waits = || engine.takes.interest_place_waits.load(Ordering::SeqCst);
+    let answered = || router.seen(|s| s.interest_finals.contains(&INTEREST));
+    let (entries_before, waits_before) = (entries(), waits());
+    std::thread::scope(|scope| {
+        let reader = engine
+            .holding_the_send_place_of(0, || {
+                router.send(Command::AskSubscribers(INTEREST, "demo/**"));
+                let reader = scope.spawn(move || {
+                    until(engine, "the read to answer the Interest", || {
+                        entries() > entries_before
+                    })
+                });
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while waits() == waits_before {
+                    assert!(
+                        Instant::now() < deadline,
+                        "timed out waiting for the read to reach the Interest"
+                    );
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                // An answer that does not wait for the place is under way past the count.
+                std::thread::sleep(Duration::from_millis(200));
+                assert_eq!(
+                    entries(),
+                    entries_before,
+                    "the read waits for the place before it takes the session's lock"
+                );
+                assert!(
+                    !answered(),
+                    "no answer reaches the peer while the place is held"
+                );
+                reader
+            })
+            .expect("the dial role's face holds its link");
+        reader
+            .join()
+            .expect("the read answers once the place is let go of");
+    });
+    until(engine, "CONTROL: the answer to reach the peer", answered);
 }
 
 /// The engine's halves of the answer to a peer's Interest are compiled where the session core's
@@ -1904,10 +2913,10 @@ fn a_link_that_answers_no_interest_leaves_a_peers_unanswered() {
             "demo/a",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-            },
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+            ),
         )
         .expect("the session declares the subscriber");
     until(&engine, "CONTROL: the declaration", || {
@@ -1935,18 +2944,17 @@ fn a_link_that_answers_no_interest_leaves_a_peers_unanswered() {
 #[cfg(feature = "node-clock")]
 #[test]
 fn the_open_builds_the_node_clock_its_config_asks_for_over_the_sessions_zid() {
-    static LIMITS: wz_session_core::limits::RuntimeLimits =
-        wz_session_core::limits::RuntimeLimits::BUILD;
     let router = Router::start(CatchAll::None);
     let asked = open_with(CoopConfig {
         node_clock: Some(crate::NodeClockAsk {
             enabled: wz_node_time::node_clock::TimestampingEnabled::all(true),
-            limits: &LIMITS,
+            limits: wz_node_time::node_clock::NodeClockLimits::BUILD,
             max_delta_ms: None,
+            drop_future_timestamp: false,
         }),
         ..config(&router)
     });
-    let zid = SessionEngine::zid(&*asked);
+    let zid = wz_capi_port::SessionApi::zid(&*asked);
     let clock = asked.node_clock().view();
     assert!(asked.node_clock().clock_refused().is_none());
     assert!(clock.is_stamping(), "every role stamps under the ask");
@@ -1963,6 +2971,35 @@ fn the_open_builds_the_node_clock_its_config_asks_for_over_the_sessions_zid() {
     assert!(none.stamp().is_none());
 }
 
+/// The open builds the session's node clock with the drop its config's ask states: a received Put
+/// whose timestamp is past the clock's bound is dropped under it, and handed on, stamped again,
+/// under upstream's default (the CONTROL). Turned red by `node_clock_of` leaving the ask's drop
+/// out of the clock it builds.
+#[cfg(all(feature = "timestamping", feature = "stamp-received"))]
+#[test]
+fn the_open_builds_the_node_clock_with_the_future_timestamp_drop_its_config_asks_for() {
+    let received = |drop_future_timestamp| {
+        let router = Router::start(CatchAll::None);
+        let engine = open_with(CoopConfig {
+            node_clock: Some(crate::NodeClockAsk {
+                enabled: wz_node_time::node_clock::TimestampingEnabled::all(true),
+                limits: wz_node_time::node_clock::NodeClockLimits::BUILD,
+                max_delta_ms: None,
+                drop_future_timestamp,
+            }),
+            ..config(&router)
+        });
+        let future = wz_node_time::timestamp_source::wall_clock_ntp64() + (10u64 << 32);
+        let far = wz_session_core::sample::TimestampHint::new(future, &[0x0B]).expect("a short id");
+        engine.node_clock().view().treat_received(true, Some(far))
+    };
+    assert!(
+        received(false).is_some(),
+        "CONTROL: a Put past the bound is handed on"
+    );
+    assert!(received(true).is_none(), "and dropped under the drop");
+}
+
 /// An open whose node clock's configured bound the build does not allow opens nothing and says
 /// why, as the tokio engine refuses its open; the build's own bound opens the session with the
 /// clock held to it. Turned red by an open that goes on without the clock it was asked for.
@@ -1970,14 +3007,15 @@ fn the_open_builds_the_node_clock_its_config_asks_for_over_the_sessions_zid() {
 #[test]
 fn an_open_whose_clock_bound_is_refused_opens_nothing() {
     use crate::OpenError;
-    use wz_node_time::node_clock::{MaxDeltaRefused, TimestampingEnabled};
+    use wz_node_time::node_clock::{MaxDeltaRefused, NodeClockLimits, TimestampingEnabled};
     use wz_session_core::limits::RuntimeLimits;
-    static LIMITS: RuntimeLimits = RuntimeLimits::BUILD;
+    const LIMITS: RuntimeLimits = RuntimeLimits::BUILD;
     let ask = |max_delta_ms| {
         Some(crate::NodeClockAsk {
             enabled: TimestampingEnabled::all(true),
-            limits: &LIMITS,
+            limits: NodeClockLimits::of(&LIMITS),
             max_delta_ms: Some(max_delta_ms),
+            drop_future_timestamp: false,
         })
     };
     let build_ms = LIMITS.clock_max_forward_step_ms();
@@ -2007,9 +3045,9 @@ fn an_open_whose_clock_bound_is_refused_opens_nothing() {
         .expect("a value the build's domain refuses");
     let other = Router::start(CatchAll::None);
     let refused = Engine::open(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
-        PosixClock,
-        PosixEntropy,
+        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+        host::Clock,
+        host::Entropy,
         CoopConfig {
             node_clock: ask(refused_ms),
             ..config(&other)
@@ -2040,10 +3078,10 @@ fn a_subscriber_is_undeclared_in_one_hold_of_the_session() {
             "demo/a",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-            },
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+            ),
         )
         .expect("the session declares the subscriber")
         .id;
@@ -2057,10 +3095,9 @@ fn a_subscriber_is_undeclared_in_one_hold_of_the_session() {
     assert_eq!(takes() - declared, 1, "one hold for the undeclaration");
 }
 
-/// Each operation lets the session go as it ends, its round sealed and its lock let go in the one
-/// drop of its hold: the same operation on another thread right after takes the session at once.
-/// Turned red by a hold whose drop seals the round and leaves the lock held, where the other
-/// thread waits past the bound.
+/// Each operation lets the session go as it ends, its lock let go in the drop of its hold: the same
+/// operation on another thread right after takes the session at once. Turned red by a hold whose
+/// drop leaves the lock held, where the other thread waits past the bound.
 #[test]
 fn an_operation_lets_the_session_go_for_the_next_one_on_another_thread() {
     let router = Router::start(CatchAll::None);
@@ -2093,10 +3130,15 @@ fn an_operation_lets_the_session_go_for_the_next_one_on_another_thread() {
 /// buffer back at the pass's end; where the session has one reader, the read keeps that buffer for
 /// the next read and takes the session once. A build whose read looks at its faces (one with no
 /// threads that takes faces) serves the session's entry at the reading of the last look, under a
-/// take of its own after the look's: three takes. Turned red by a step that
-/// reads the clock again for its link, a wait that reads it with nothing to bound, or a read that
-/// takes the session for the groups of a session that joined none (a pass over them beside the
-/// walk of `CoopEngine::pump`, whose groups' rows move their groups in their own turns).
+/// take of its own after the look's: three takes. The one-lock form (`wz_one_lock`) takes the
+/// session as the face-lock form does: its links' due words and its own due are the target's
+/// atomic word, which its wait reads with nothing held. Turned red by a step that
+/// reads the clock again for its link, a wait that reads it with nothing to bound, an open that
+/// wakes the reader for a scouting group the session does not answer on
+/// (`Session::begin_answering`), whose wake the read serves the session's entry for, or a
+/// read that takes the session for the groups of a session that joined none (a pass over them
+/// beside the walk of `Session::pump`, whose groups' rows move their groups in their own
+/// turns).
 #[test]
 fn a_read_step_reads_the_clock_once_and_takes_the_session_for_its_wait_and_its_step() {
     let router = Router::start(CatchAll::None);
@@ -2145,11 +3187,13 @@ fn a_read_step_reads_the_clock_once_and_takes_the_session_for_its_wait_and_its_s
     );
 }
 
-/// The session's step ends a chain of its one reassembly Router once the chain is past its
-/// deadline, though no link's receive sweeps it, and not before: a step at once leaves a chain
-/// staged now on the Router's epoch open, as one measured on another epoch would not be. The
-/// CONTROL is the chain, open when it is begun.
-#[cfg(feature = "reassembly-router")]
+/// The session's step ends a best-effort chain of its one reassembly Router once the chain is
+/// past its deadline (a reliable one has none: `ReassemblyConfig::untimed_reliable`), though no
+/// link's receive sweeps it, and not before: a step at once leaves a chain staged now on the
+/// Router's epoch open, as one measured on another epoch would not be. The CONTROL is the chain,
+/// open when it is begun. Where chains grow (`grow-with-peers`) no chain has a deadline
+/// (`a_growing_sessions_step_leaves_a_best_effort_chain_open`).
+#[cfg(all(feature = "reassembly-router", not(feature = "grow-with-peers")))]
 #[test]
 fn the_sessions_step_ends_a_chain_past_its_deadline() {
     use wz_session_core::extfragment::FragmentMarkers;
@@ -2157,12 +3201,14 @@ fn the_sessions_step_ends_a_chain_past_its_deadline() {
     use wz_session_core::reassembly_dispatch::{Fragment, IngestOutcome};
 
     let router = Router::start(CatchAll::None);
-    let engine = open(&router);
+    let config = config(&router);
+    let policy = in_routers(crate::engine::resolve_policy(&config));
+    let engine = open_with_policy(config, policy);
     let begun = engine.with_chain_router(|reassembly, now_ms| {
         reassembly.ingest(
             Fragment {
                 peer_key: &[0x5a; 16],
-                reliable: true,
+                reliable: false,
                 sn: 1,
                 more: 1,
                 payload: b"part",
@@ -2186,6 +3232,52 @@ fn the_sessions_step_ends_a_chain_past_its_deadline() {
     until(&engine, "the step to end the chain", || open_chains() == 0);
 }
 
+/// Where chains grow to the session's bound (`grow-with-peers`) the session's Router gives a
+/// best-effort chain no deadline, as upstream's defragmentation buffer keeps a chain until its
+/// next fragment, a gap in its sequence or the link's end ends it
+/// (`io/zenoh-transport/src/common/defragmentation.rs` @ `if sn != self.sn.get() {`): the Router
+/// is never due and the session's step leaves the chain open. The CONTROL is the chain, open when
+/// it is begun. Turned red by a growing session's Router that times its chains out, which would
+/// end a message of mebibytes for the time its fragments take to cross.
+#[cfg(all(feature = "reassembly-router", feature = "grow-with-peers"))]
+#[test]
+fn a_growing_sessions_step_leaves_a_best_effort_chain_open() {
+    use wz_session_core::extfragment::FragmentMarkers;
+    use wz_session_core::qos::Priority;
+    use wz_session_core::reassembly_dispatch::{Fragment, IngestOutcome};
+
+    let router = Router::start(CatchAll::None);
+    let config = config(&router);
+    let policy = in_routers(crate::engine::resolve_policy(&config));
+    let engine = open_with_policy(config, policy);
+    let begun = engine.with_chain_router(|reassembly, now_ms| {
+        reassembly.ingest(
+            Fragment {
+                peer_key: &[0x5a; 16],
+                reliable: false,
+                sn: 1,
+                more: 1,
+                payload: b"part",
+                priority: Priority::DEFAULT,
+                markers: FragmentMarkers::NONE,
+            },
+            wz_session_core::sn::mask_from_res(0x02),
+            now_ms,
+            |_| {},
+        )
+    });
+    assert_eq!(begun, IngestOutcome::Begun);
+    let open_chains = || engine.with_chain_router(|reassembly, _| reassembly.active_chains());
+    assert_eq!(open_chains(), 1, "CONTROL: the chain is open");
+    assert_eq!(
+        engine.with_chain_router(|reassembly, _| reassembly.due_ms()),
+        u64::MAX,
+        "the best-effort chain has no deadline"
+    );
+    let _ = SessionDrive::read(&*engine, false);
+    assert_eq!(open_chains(), 1, "the step leaves the chain open");
+}
+
 /// The samples a read takes from a link that leaves its datagram where it lies are handed to the
 /// subscriber's callback where they lie, each once, with the session free: their payloads are
 /// read in the datagram, which is held back only until the last callback returns. A read that
@@ -2205,19 +3297,16 @@ fn a_received_sample_is_handed_where_it_lies_and_an_empty_read_hands_nothing() {
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    let count = count.clone();
-                    let free = free.clone();
-                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                        if let Some(engine) = session.upgrade() {
-                            free.lock().unwrap().push(engine.session_is_free());
-                        }
-                        count.fetch_add(1, Ordering::SeqCst);
-                    })
-                },
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                let count = count.clone();
+                let free = free.clone();
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    if let Some(engine) = session.upgrade() {
+                        free.lock().unwrap().push(engine.session_is_free());
+                    }
+                    count.fetch_add(1, Ordering::SeqCst);
+                })
+            }),
         )
         .expect("the session declares the subscriber");
     until(&engine, "the router to see the subscriber", || {
@@ -2285,15 +3374,12 @@ fn a_received_push_is_handed_to_the_subscribers_alone_under_one_lookup() {
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    let count = count.clone();
-                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                        count.fetch_add(1, Ordering::SeqCst);
-                    })
-                },
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                let count = count.clone();
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                })
+            }),
         )
         .expect("the session declares the subscriber");
     until(&engine, "the router to see the subscriber", || {
@@ -2313,10 +3399,11 @@ fn a_received_push_is_handed_to_the_subscribers_alone_under_one_lookup() {
         SAMPLES,
         "each Push to the subscribers' plane alone"
     );
-    assert_eq!(
-        lookups_after - lookups,
-        SAMPLES,
-        "one lookup of the face a Push, its drains included"
+    // A read that hands a link's Push with nothing of the session held looks the face up for
+    // none of them but the first, which keeps what the others are read by.
+    assert!(
+        lookups_after - lookups <= SAMPLES,
+        "more than one lookup of the face a Push, its drains included"
     );
     assert_eq!(
         fanned_after, fanned,
@@ -2342,21 +3429,18 @@ fn a_subscriber_undeclared_inside_its_callback_is_handed_nothing_more() {
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    let count = count.clone();
-                    let own_id = own_id.clone();
-                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                        if count.fetch_add(1, Ordering::SeqCst) + 1 == 3 {
-                            let id = own_id.lock().unwrap().take();
-                            if let (Some(id), Some(engine)) = (id, session.upgrade()) {
-                                engine.undeclare_entity(id);
-                            }
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                let count = count.clone();
+                let own_id = own_id.clone();
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    if count.fetch_add(1, Ordering::SeqCst) + 1 == 3 {
+                        let id = own_id.lock().unwrap().take();
+                        if let (Some(id), Some(engine)) = (id, session.upgrade()) {
+                            engine.undeclare_entity(id);
                         }
-                    })
-                },
-            },
+                    }
+                })
+            }),
         )
         .expect("declared")
         .id;
@@ -2403,7 +3487,7 @@ fn a_retraction_after_a_push_in_one_batch_is_applied_after_the_pushs_callback() 
             "demo/o",
             &WireKey::literal(),
             ask,
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares")
@@ -2423,19 +3507,16 @@ fn a_retraction_after_a_push_in_one_batch_is_applied_after_the_pushs_callback() 
             "demo/o",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    let seen = seen.clone();
-                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
-                        if let Some(engine) = session.upgrade() {
-                            seen.lock()
-                                .unwrap()
-                                .push(engine.write_filter_active(filter));
-                        }
-                    })
-                },
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                let seen = seen.clone();
+                SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                    if let Some(engine) = session.upgrade() {
+                        seen.lock()
+                            .unwrap()
+                            .push(engine.write_filter_active(filter));
+                    }
+                })
+            }),
         )
         .expect("declared");
     until(&engine, "the router to see the subscriber", || {
@@ -2453,10 +3534,9 @@ fn a_retraction_after_a_push_in_one_batch_is_applied_after_the_pushs_callback() 
 }
 
 /// The samples of one batch are handed in the read that hands the first of them, in a build of one
-/// thread as in one of threads: a round of one thread takes one record at a time, and the read
-/// steps on while the link still holds the rest of the batch it read, which the round's gate tells
-/// the read (`holds_input`). Turned red by a read that ends after the first record while the link
-/// holds the rest.
+/// thread as in one of threads: the read hands each record out as it reads it, and steps on while
+/// the link still holds the rest of the batch it read. Turned red by a read that ends after the
+/// first record while the link holds the rest.
 #[test]
 fn the_samples_of_one_batch_are_handed_in_the_read_that_hands_the_first() {
     const SAMPLES: u8 = 3;
@@ -2470,12 +3550,12 @@ fn the_samples_of_one_batch_are_handed_in_the_read_that_hands_the_first() {
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock().unwrap().push(sample.payload.to_vec());
                 }),
-            },
+            ),
         )
         .expect("the session declares the subscriber");
     until(&engine, "the router to see the subscriber", || {
@@ -2513,12 +3593,12 @@ fn settled_links_are_moved_only_once_a_link_ends() {
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock().unwrap().push(sample.payload.to_vec());
                 }),
-            },
+            ),
         )
         .expect("the session declares the subscriber");
     until(&engine, "the router to see the subscriber", || {
@@ -2576,12 +3656,12 @@ fn the_read_that_hands_what_one_receive_took_moves_the_links_once() {
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock().unwrap().push(sample.payload.to_vec());
                 }),
-            },
+            ),
         )
         .expect("the session declares the subscriber");
     until(&engine, "the router to see the subscriber", || {
@@ -2634,9 +3714,9 @@ fn a_sample_for_three_subscribers_is_handed_to_each_in_order_with_the_session_fr
                 "demo/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         handed.lock().unwrap().push((tag, sample.payload.to_vec()));
                         if tag != 2 {
                             return;
@@ -2654,7 +3734,7 @@ fn a_sample_for_three_subscribers_is_handed_to_each_in_order_with_the_session_fr
                             published.lock().unwrap().push(put.is_ok());
                         }
                     }),
-                },
+                ),
             )
             .expect("the session declares the subscriber");
     }
@@ -2818,7 +3898,7 @@ fn a_write_filter_suppresses_until_a_subscriber_is_declared() {
                 suffix: Some("demo/x"),
                 aggregate: false,
             }),
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares")
@@ -2878,7 +3958,7 @@ fn a_filtered_publish_is_held_back_then_sent() {
                 suffix: Some("demo/x"),
                 aggregate: false,
             }),
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares")
@@ -2968,7 +4048,7 @@ fn a_listener_from_a_filter_counts_what_the_filter_counts() {
                 suffix: Some("demo/f"),
                 aggregate: false,
             }),
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares")
@@ -3021,7 +4101,7 @@ fn a_listener_declared_on_a_matching_filter_is_told_as_it_is_declared() {
                 suffix: Some("demo/f"),
                 aggregate: false,
             }),
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares")
@@ -3055,7 +4135,7 @@ fn a_listener_declared_on_a_matching_filter_is_told_as_it_is_declared() {
 /// A listener's verdict is called by the read whose bookkeeping read the peer's declaration that
 /// moved it, once that read let the session's lock go: the verdict finds the session free. The
 /// CONTROL is the verdict itself, `true`. Turned red by a verdict called under the session's lock,
-/// or left to a hand-out after the read, which no form without the round has: it is never called.
+/// or left to a hand-out after the read, which no form has: it is never called.
 #[test]
 fn a_matching_verdict_is_called_by_its_reader_with_no_lock() {
     let router = Router::start(CatchAll::None);
@@ -3070,7 +4150,7 @@ fn a_matching_verdict_is_called_by_its_reader_with_no_lock() {
                 suffix: Some("demo/v"),
                 aggregate: false,
             }),
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares")
@@ -3143,7 +4223,7 @@ fn a_build_without_the_queryables_plane_refuses_their_listener_and_filter() {
                 suffix: Some("demo/q"),
                 aggregate: false,
             }),
-            false,
+            Locality::Remote,
             None,
         ),
         Err(wz_capi_port::Refusal::NotBuilt)
@@ -3207,7 +4287,7 @@ fn a_queryable_matching_listener_counts_what_its_filter_counts() {
             "demo/q",
             &WireKey::literal(),
             ask(),
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares")
@@ -3218,7 +4298,7 @@ fn a_queryable_matching_listener_counts_what_its_filter_counts() {
             "demo/q",
             &WireKey::literal(),
             ask(),
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares")
@@ -3299,7 +4379,7 @@ fn a_listener_declared_on_a_match_is_told_once() {
                 suffix: Some("demo/x"),
                 aggregate: false,
             }),
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares")
@@ -3348,15 +4428,12 @@ fn a_lost_link_is_dialled_again_and_the_session_declares_again() {
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    let count = count.clone();
-                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
-                        count.fetch_add(1, Ordering::SeqCst);
-                    })
-                },
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                let count = count.clone();
+                SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                })
+            }),
         )
         .expect("the session declares the subscriber");
     let filter = engine
@@ -3369,7 +4446,7 @@ fn a_lost_link_is_dialled_again_and_the_session_declares_again() {
                 suffix: Some("demo/x"),
                 aggregate: false,
             }),
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares")
@@ -3465,15 +4542,12 @@ fn a_stepped_session_keeps_its_lease() {
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    let count = count.clone();
-                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
-                        count.fetch_add(1, Ordering::SeqCst);
-                    })
-                },
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                let count = count.clone();
+                SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                })
+            }),
         )
         .expect("the session declares the subscriber");
     let quiet = Instant::now() + Duration::from_millis(3 * lease_ms);
@@ -3503,76 +4577,77 @@ fn reads_in(engine: &Engine, span: Duration) -> u32 {
 /// input ended from one its bound ended. One test opens a session over these, so the counts are
 /// that session's alone; the router stand-in's links are the host's own.
 #[cfg(feature = "threads")]
-struct WatchedUdp(PosixUdpSocket);
+struct WatchedUdp(host::UdpSocket);
 
 #[cfg(feature = "threads")]
 impl DatagramSocket for WatchedUdp {
-    type Error = PosixNetError;
+    type Error = host::NetError;
 
     type Net = ();
 
-    fn bind(_net: &(), at: std::net::SocketAddr) -> Result<Self, PosixNetError> {
-        PosixUdpSocket::bind(at).map(Self)
+    fn bind(_net: &(), at: std::net::SocketAddr) -> Result<Self, host::NetError> {
+        host::UdpSocket::bind(at).map(Self)
     }
 
     fn local(&self) -> std::net::SocketAddr {
-        <PosixUdpSocket as DatagramSocket>::local(&self.0)
+        <host::UdpSocket as DatagramSocket>::local(&self.0)
     }
 
-    fn send_to(&self, to: std::net::SocketAddr, bytes: &[u8]) -> Result<(), PosixNetError> {
-        <PosixUdpSocket as DatagramSocket>::send_to(&self.0, to, bytes)
+    fn send_to(&self, to: std::net::SocketAddr, bytes: &[u8]) -> Result<(), host::NetError> {
+        <host::UdpSocket as DatagramSocket>::send_to(&self.0, to, bytes)
     }
 
     fn wait_readable(&self, timeout_ms: core::ffi::c_int) {
-        <PosixUdpSocket as DatagramSocket>::wait_readable(&self.0, timeout_ms)
+        <host::UdpSocket as DatagramSocket>::wait_readable(&self.0, timeout_ms)
     }
 
     fn times_out(&self) -> bool {
-        <PosixUdpSocket as DatagramSocket>::times_out(&self.0)
+        <host::UdpSocket as DatagramSocket>::times_out(&self.0)
     }
 
     const CAN_SET_RECEIVE_TIMEOUT: bool =
-        <PosixUdpSocket as DatagramSocket>::CAN_SET_RECEIVE_TIMEOUT;
+        <host::UdpSocket as DatagramSocket>::CAN_SET_RECEIVE_TIMEOUT;
 
     fn set_receive_timeout(&self, ms: core::ffi::c_int) -> bool {
-        <PosixUdpSocket as DatagramSocket>::set_receive_timeout(&self.0, ms)
+        <host::UdpSocket as DatagramSocket>::set_receive_timeout(&self.0, ms)
     }
 
-    fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, PosixNetError> {
-        <PosixUdpSocket as DatagramSocket>::recv_waiting(&self.0, buf)
+    fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, host::NetError> {
+        <host::UdpSocket as DatagramSocket>::recv_waiting(&self.0, buf)
     }
 
-    fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, PosixNetError> {
-        <PosixUdpSocket as DatagramSocket>::try_recv(&self.0, buf)
+    fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, host::NetError> {
+        <host::UdpSocket as DatagramSocket>::try_recv(&self.0, buf)
     }
 
     fn lost_datagram(
-        error: &PosixNetError,
+        error: &host::NetError,
     ) -> Option<wz_runtime_coop::datagram_loss::DatagramLoss> {
-        <PosixUdpSocket as DatagramSocket>::lost_datagram(error)
+        <host::UdpSocket as DatagramSocket>::lost_datagram(error)
     }
 
-    fn refuses_address(error: &PosixNetError) -> bool {
-        <PosixUdpSocket as DatagramSocket>::refuses_address(error)
+    fn refuses_address(error: &host::NetError) -> bool {
+        <host::UdpSocket as DatagramSocket>::refuses_address(error)
     }
 
-    fn address_in_use(error: &PosixNetError) -> bool {
-        <PosixUdpSocket as DatagramSocket>::address_in_use(error)
+    fn address_in_use(error: &host::NetError) -> bool {
+        <host::UdpSocket as DatagramSocket>::address_in_use(error)
     }
 
     wz_runtime_coop::with_heap_link_seams! {
         type Waits = WatchedWaits;
 
         fn input_wait(&self) -> Option<WaitOn> {
-            <PosixUdpSocket as DatagramSocket>::input_wait(&self.0)
+            <host::UdpSocket as DatagramSocket>::input_wait(&self.0)
         }
     }
 }
 
-/// The host's waits ([`PosixWaits`]), each counted in [`WATCHED`] by what ended it.
+/// The host's waits ([`host::Waits`]), each counted in [`WATCHED`] by what ended it. The host's
+/// own are held, not made at each call: a Windows host's are the session's completion port.
 #[cfg(feature = "threads")]
-#[derive(Clone, Copy, Default)]
-struct WatchedWaits;
+#[derive(Clone, Default)]
+struct WatchedWaits(host::Waits);
 
 /// The most entries a plain wait of [`WatchedWaits`] is counted for: a client's one link and its
 /// session's wake fit with room to spare.
@@ -3581,7 +4656,7 @@ const WATCHED_ROOM: usize = 8;
 
 #[cfg(feature = "threads")]
 impl LinkWaits for WatchedWaits {
-    type Wake = <PosixWaits as LinkWaits>::Wake;
+    type Wake = <host::Waits as LinkWaits>::Wake;
 
     // The host's plain wait tells nothing of what it found, so the same entries are waited on
     // through the form that does, which makes the same poll.
@@ -3592,7 +4667,7 @@ impl LinkWaits for WatchedWaits {
                 entries.copy_from_slice(on);
                 self.wait_ready(entries, timeout_ms);
             }
-            None => PosixWaits.wait(on, timeout_ms),
+            None => self.0.wait(on, timeout_ms),
         }
     }
 
@@ -3601,23 +4676,28 @@ impl LinkWaits for WatchedWaits {
             return 0;
         }
         WATCHED.begin(on, timeout_ms);
-        let ready = PosixWaits.wait_ready(on, timeout_ms);
+        let ready = self.0.wait_ready(on, timeout_ms);
         WATCHED.end(&on[..ready.min(on.len())]);
         ready
     }
 
     fn wait_room(&self, on: WaitOn, timeout_us: u64) -> bool {
-        PosixWaits.wait_room(on, timeout_us)
+        self.0.wait_room(on, timeout_us)
     }
 
     fn wake(&self) -> Option<Self::Wake> {
-        PosixWaits.wake()
+        self.0.wake()
     }
 
     fn attach(&self, on: WaitOn) {
         if matches!(on, WaitOn::Socket(_)) {
             WATCHED.attached.fetch_add(1, Ordering::Relaxed);
         }
+        self.0.attach(on);
+    }
+
+    fn hold_links(&self, links: usize) -> Result<(), wz_runtime_coop::session_drive::LinksRefused> {
+        self.0.hold_links(links)
     }
 }
 
@@ -3747,20 +4827,20 @@ fn a_quiet_session_waits_on_its_link_and_wakes_for_a_push() {
     /// The host's links over the watched datagram socket, as the engine reads them.
     type WatchedLinks = <IpLinks<
         WatchedUdp,
-        PosixTcpDial,
+        host::TcpDial,
         wz_runtime_coop::stream_link::NoDial,
         wz_runtime_coop::group_transport::NoGroups,
         crate::LinkCount,
     > as crate::ComposedLinks>::Closed;
 
     let router = Router::start(CatchAll::None);
-    let engine = CoopEngine::<WatchedLinks, _>::open(
-        IpLinks::<WatchedUdp, PosixTcpDial>::new(LOOPBACK, PosixTcpDial)
+    let engine = Session::<WatchedLinks, _>::open(
+        IpLinks::<WatchedUdp, host::TcpDial>::new(LOOPBACK, host::TcpDial::DEFAULT)
             .counted_by::<crate::LinkCount>()
             .waited_by_owner()
             .closed(),
         StoppedClock,
-        PosixEntropy,
+        host::Entropy,
         CoopConfig {
             idle_wait_ms: u32::MAX,
             lease_ms: 60_000,
@@ -3778,12 +4858,12 @@ fn a_quiet_session_waits_on_its_link_and_wakes_for_a_push() {
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_: &SampleRef<'_>| {
                     noted.lock().unwrap().get_or_insert(WATCHED.ends());
                 }),
-            },
+            ),
         )
         .expect("the session declares the subscriber");
     SessionDrive::start_read_task(&*engine).expect("a read task");
@@ -3843,9 +4923,9 @@ fn a_put_another_thread_makes_inside_a_read_tasks_callback_is_sent_and_both_retu
             "demo/in/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_: &SampleRef<'_>| {
                     let _ = entered.send(());
                     let sent = put_seen
                         .lock()
@@ -3855,7 +4935,7 @@ fn a_put_another_thread_makes_inside_a_read_tasks_callback_is_sent_and_both_retu
                         after.fetch_add(1, Ordering::SeqCst);
                     }
                 }),
-            },
+            ),
         )
         .expect("the session declares the subscriber");
     SessionDrive::start_read_task(&*engine).expect("a read task");
@@ -3902,6 +4982,47 @@ fn a_start_given_no_thread_is_refused_and_a_later_start_runs_the_task() {
     );
 
     SessionDrive::start_read_task(&*engine).expect("a read task once a thread is given");
+    assert!(SessionDrive::read_task_is_running(&*engine));
+    SessionDrive::close(&*engine);
+}
+
+/// With `read-team` a start the system gives fewer threads than the team's is refused `NoThread`
+/// and leaves no thread of the team running: the thread made already is stopped and joined, the
+/// session stays open, and a start once the system gives every thread runs the team. CONTROL: the
+/// start asked a second thread. Turned red by a team kept short, or a refusal that leaves the
+/// thread made already stepping the session. Where the faces go to the pool's owners the task is
+/// its seat alone, and the pool's own refusal is the owners' tests' (`owners`).
+#[cfg(all(feature = "read-team", not(wz_owners)))]
+#[test]
+fn a_team_the_system_gives_too_few_threads_is_stopped_whole_and_refused() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use wz_capi_port::ReadTaskStartRefused;
+
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let ended = Arc::new(AtomicBool::new(false));
+    let mut asked = 0;
+    let refused = engine.start_reader(|body| {
+        asked += 1;
+        if asked > 1 {
+            return None;
+        }
+        let ended = ended.clone();
+        wz_platform::os::spawn(move || {
+            body.run();
+            ended.store(true, Ordering::SeqCst);
+        })
+    });
+    assert_eq!(refused, Err(ReadTaskStartRefused::NoThread));
+    assert_eq!(asked, 2, "CONTROL: the start asked a second thread");
+    assert!(
+        ended.load(Ordering::SeqCst),
+        "the thread made already was stopped and joined"
+    );
+    assert!(!SessionDrive::read_task_is_running(&*engine));
+    assert!(!SessionDrive::is_closed(&*engine), "the session stays open");
+    SessionDrive::start_read_task(&*engine).expect("a team once the system gives its threads");
     assert!(SessionDrive::read_task_is_running(&*engine));
     SessionDrive::close(&*engine);
 }
@@ -3963,8 +5084,8 @@ fn the_peers_are_read_one_at_a_time_and_handed_on_with_the_session_free() {
 }
 
 /// An open asked for a place for the ABI's handle lends it from the session's arena, its last row:
-/// the place is aligned as a span starts, holds the layout, takes the arena two spans more than the
-/// same open without it, and is the program's to write; a handle aligned past a span is refused.
+/// the place is aligned as a span starts, holds the layout, takes the arena a table of one cell
+/// more than the same open without it, and is the program's to write; a handle aligned past a span is refused.
 #[test]
 fn an_open_asked_for_a_handle_lends_its_place_from_the_sessions_arena() {
     use crate::arena::{AllocatorMemory, ArenaPlan, ArenaRefused};
@@ -3973,8 +5094,6 @@ fn an_open_asked_for_a_handle_lends_its_place_from_the_sessions_arena() {
     #[cfg(not(wz_on_use))]
     use wz_session_core::bounded::Arena;
     use wz_session_core::bounded::ARENA_ALIGN;
-    #[cfg(not(wz_on_use))]
-    use wz_session_core::byte_cells::LentByteCells;
     use wz_session_core::policy::SessionPolicy;
 
     #[repr(C, align(8))]
@@ -3983,9 +5102,9 @@ fn an_open_asked_for_a_handle_lends_its_place_from_the_sessions_arena() {
     let layout = Layout::new::<Handle>();
     let router = Router::start(CatchAll::None);
     let holding = Engine::open_made_in(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
-        PosixClock,
-        PosixEntropy,
+        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+        host::Clock,
+        host::Entropy,
         || config(&router),
         SessionPolicy::defaults(),
         OpenKeyIds::none(),
@@ -4002,14 +5121,13 @@ fn an_open_asked_for_a_handle_lends_its_place_from_the_sessions_arena() {
     // Where the tables take their memory on use the place is an allocation of its own, and the
     // arena is the same with it or without it.
     #[cfg(not(wz_on_use))]
-    let place_rows = Arena::span(LentByteCells::FLAG_BYTES)
-        .and_then(|flag| Arena::span(layout.size()).map(|bytes| flag + bytes));
+    let place_rows = Arena::byte_cells_bytes(layout.size(), 1);
     #[cfg(wz_on_use)]
     let place_rows = Some(0);
     assert_eq!(
         Some(holding.arena_bytes()),
         place_rows.map(|rows| without.arena_bytes() + rows),
-        "the place is two spans of the arena, or none of it on use"
+        "the place is a table of one cell in the arena, or none of it on use"
     );
 
     let drive = Engine::into_drive(holding.clone());
@@ -4053,27 +5171,51 @@ fn an_open_asked_for_a_handle_lends_its_place_from_the_sessions_arena() {
     );
 }
 
+/// The kinds whose handles keep a place of their own are the advanced entities', so a build keeps
+/// places exactly where it builds those: the tests of places run in the `advanced` build. Turned
+/// red by a kind that keeps a place in a build without `advanced`, which those tests would leave
+/// untried, or by an advanced build that keeps none.
+#[test]
+fn a_build_keeps_places_exactly_where_it_builds_the_advanced_entities() {
+    use crate::arena::build_keeps;
+    use wz_capi_port::keeps_place;
+    use wz_session_core::session_tables::EntityKind;
+
+    let kept = EntityKind::ALL
+        .iter()
+        .any(|kind| keeps_place(*kind) && build_keeps(*kind));
+    assert_eq!(kept, cfg!(feature = "advanced"));
+}
+
 /// An open asked for places of an entity kind lends one for each row the session keeps of the kind,
 /// from its own arena: every one is lent once and the one past them is refused, a place given back
 /// is lent again, and another session's places are its own, so one session at its limit refuses
 /// nothing to the other. Turned red by places shared between sessions, or counted by anything but
 /// the session's own limit.
+// The advanced entities are the kinds whose handles keep a place beside their rows
+// (`a_build_keeps_places_exactly_where_it_builds_the_advanced_entities`).
+#[cfg(feature = "advanced")]
 #[test]
 fn an_open_lends_a_place_for_each_row_of_an_entity_kind_from_its_own_arena() {
-    use crate::arena::{AllocatorMemory, ArenaPlan, EntityKind, HeldPlaces};
+    use crate::arena::{AllocatorMemory, ArenaPlan, HeldPlaces};
     use crate::OpenKeyIds;
     use core::alloc::Layout;
-    use wz_capi_port::PlaceLender;
     use wz_session_core::bounded::ARENA_ALIGN;
     use wz_session_core::policy::SessionPolicy;
+    use wz_session_core::session_tables::EntityKind;
 
+    let kind = EntityKind::ALL
+        .iter()
+        .copied()
+        .find(|kind| wz_capi_port::keeps_place(*kind) && crate::arena::build_keeps(*kind))
+        .expect("an advanced build keeps a place of some kind");
     let layout = Layout::from_size_align(48, 8).expect("a layout");
-    let held = HeldPlaces::NONE.with_entity(EntityKind::Querier, layout);
+    let held = HeldPlaces::NONE.with_entity(kind, layout);
     let open = |router: &Router| {
         Engine::open_made_in(
-            host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
-            PosixClock,
-            PosixEntropy,
+            host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+            host::Clock,
+            host::Entropy,
             || config(router),
             SessionPolicy::defaults(),
             OpenKeyIds::none(),
@@ -4089,9 +5231,9 @@ fn an_open_lends_a_place_for_each_row_of_an_entity_kind_from_its_own_arena() {
     let rows = ArenaPlan::of(&config(&router), &config(&router).limits)
         .expect("a plan")
         .entities()
-        .of_kind(EntityKind::Querier);
-    assert!(rows > 0, "the session keeps queriers");
-    assert_eq!(one.place_counts(EntityKind::Querier), (0, rows));
+        .of_kind(kind);
+    assert!(rows > 0, "the session keeps rows of the kind");
+    assert_eq!(one.place_counts(kind), (0, rows));
     assert_eq!(
         one.place_counts(EntityKind::Subscriber),
         (0, 0),
@@ -4100,30 +5242,27 @@ fn an_open_lends_a_place_for_each_row_of_an_entity_kind_from_its_own_arena() {
     assert_eq!(one.claim_place(EntityKind::Subscriber), None);
 
     let mut lent: Vec<_> = (0..rows)
-        .map(|_| {
-            one.claim_place(EntityKind::Querier)
-                .expect("a place for each row")
-        })
+        .map(|_| one.claim_place(kind).expect("a place for each row"))
         .collect();
     assert!(lent.iter().all(|place| {
-        place.kind() == EntityKind::Querier && place.as_ptr().as_ptr() as usize % ARENA_ALIGN == 0
+        place.kind() == kind && place.as_ptr().as_ptr() as usize % ARENA_ALIGN == 0
     }));
-    assert_eq!(one.claim_place(EntityKind::Querier), None, "none past them");
+    assert_eq!(one.claim_place(kind), None, "none past them");
     let theirs = other
-        .claim_place(EntityKind::Querier)
+        .claim_place(kind)
         .expect("the other session's places are its own");
-    assert_eq!(other.place_counts(EntityKind::Querier), (1, rows));
+    assert_eq!(other.place_counts(kind), (1, rows));
     let theirs = one
         .give_back_place(theirs)
         .expect_err("a session takes back no place another lent");
-    assert_eq!(other.place_counts(EntityKind::Querier), (1, rows));
+    assert_eq!(other.place_counts(kind), (1, rows));
 
     let first = lent.pop().expect("a lent place");
     #[cfg(not(wz_on_use))]
     let at = first.as_ptr();
     assert_eq!(one.give_back_place(first), Ok(()));
     let again = one
-        .claim_place(EntityKind::Querier)
+        .claim_place(kind)
         .expect("a place given back is lent again");
     // The arena's table lends the place again; on use a place is an allocation of its own, which
     // the allocator need not hand out at the same address.
@@ -4134,37 +5273,37 @@ fn an_open_lends_a_place_for_each_row_of_an_entity_kind_from_its_own_arena() {
         assert_eq!(one.give_back_place(place), Ok(()));
     }
     assert_eq!(other.give_back_place(theirs), Ok(()));
-    assert_eq!(one.place_counts(EntityKind::Querier), (0, rows));
-    assert_eq!(other.place_counts(EntityKind::Querier), (0, rows));
+    assert_eq!(one.place_counts(kind), (0, rows));
+    assert_eq!(other.place_counts(kind), (0, rows));
 }
 
 /// A place the ABI gives back on the thread that holds its session's lock (the last count of a
 /// get let go of by a drop made under the lock) would wait on itself: a debug build fails there at
 /// once, so no such path survives a test. Turned red by a hold of the lock the thread does not
 /// mark.
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, feature = "advanced"))]
 #[test]
 #[should_panic(expected = "taken again on the thread that holds it")]
 fn a_place_given_back_under_its_sessions_lock_fails_instead_of_waiting() {
-    use crate::arena::{AllocatorMemory, EntityKind, HeldPlaces, OpenStorage};
+    use crate::arena::{AllocatorMemory, HeldPlaces, OpenStorage};
     use crate::OpenKeyIds;
     use core::alloc::Layout;
-    use wz_capi_port::PlaceLender;
     use wz_session_core::policy::SessionPolicy;
+    use wz_session_core::session_tables::EntityKind;
 
     // The lock is the session's whatever the kind: any kind the build lays a place of its own for.
     let kind = EntityKind::ALL
         .iter()
         .copied()
-        .find(|kind| kind.keeps_place() && crate::arena::build_keeps(*kind))
-        .expect("every build keeps a place of some kind");
+        .find(|kind| wz_capi_port::keeps_place(*kind) && crate::arena::build_keeps(*kind))
+        .expect("an advanced build keeps a place of some kind");
     let layout = Layout::from_size_align(48, 8).expect("a layout");
     let held = HeldPlaces::NONE.with_entity(kind, layout);
     let router = Router::start(CatchAll::None);
     let engine = Engine::open_made_in(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
-        PosixClock,
-        PosixEntropy,
+        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+        host::Clock,
+        host::Entropy,
         || config(&router),
         SessionPolicy::defaults(),
         OpenKeyIds::none(),
@@ -4178,43 +5317,53 @@ fn a_place_given_back_under_its_sessions_lock_fails_instead_of_waiting() {
     let _ = engine.under_the_lock(|| engine.give_back_place(place));
 }
 
-/// A session of the `advanced-cache` build keeps a ring of `ADVANCED_CACHE_BYTES` for its caches,
-/// zeroed at its open and its own: what one call writes the next reads, and another session's
-/// ring is another span.
+/// A session of the `advanced-cache` build keeps a table of its own for its caches, laid by its open
+/// over as many chunks as `ADVANCED_CACHE_BYTES` holds and, in a build with advanced subscribers,
+/// a share for each it holds at once, every one free: what one call takes the next
+/// sees taken, and another session's table is another, whose takes leave this one's chunks free.
+/// Turned red by a table laid at each call (a take lost), one of another count of chunks, or two
+/// sessions sharing chunks.
 #[cfg(feature = "advanced-cache")]
 #[test]
-fn an_open_keeps_a_zeroed_ring_of_its_own_for_its_caches() {
+fn an_open_lays_a_table_of_its_own_for_its_caches() {
+    use wz_session_core::cache_chunk::class_of;
     use wz_session_core::caps::ADVANCED_CACHE_BYTES;
 
     let (router, other_router) = (Router::start(CatchAll::None), Router::start(CatchAll::None));
     let (one, other) = (open(&router), open(&other_router));
-    let ring = one.cache_bytes().expect("the session keeps a ring");
-    let mut seen = (0, false);
-    ring.with_cache_bytes(&mut |bytes| {
-        seen = (bytes.len(), bytes.iter().all(|byte| *byte == 0));
-        if let Some(first) = bytes.first_mut() {
-            *first = 7;
-        }
+    let chunks = one.cache_chunks().expect("the session keeps a table");
+    let mut seen = (0, 0, false);
+    chunks.with_cache_table(&mut |table| {
+        seen = (table.capacity(), table.free(), table.take().is_some());
     });
+    let subscribers = if cfg!(feature = "advanced") {
+        wz_session_core::caps::MAX_ADVANCED_SUBSCRIBERS
+    } else {
+        0
+    };
+    let count = class_of(ADVANCED_CACHE_BYTES).count
+        + subscribers * wz_session_core::cache_chunk::HOLD_BACK_CHUNKS;
+    assert!(count > 0, "the build's default holds a chunk");
     assert_eq!(
         seen,
-        (ADVANCED_CACHE_BYTES, true),
-        "the ring is the limit's, zeroed"
+        (count, count, true),
+        "the limit's chunks, every one free"
     );
+    let mut other_free = 0;
     other
-        .cache_bytes()
-        .expect("the other session keeps a ring")
-        .with_cache_bytes(&mut |bytes| {
-            if let Some(first) = bytes.first_mut() {
-                *first = 9;
-            }
+        .cache_chunks()
+        .expect("the other session keeps a table")
+        .with_cache_table(&mut |table| {
+            let _ = table.take();
+            other_free = table.free();
         });
-    let mut first = None;
-    ring.with_cache_bytes(&mut |bytes| first = bytes.first().copied());
+    assert_eq!(other_free, count - 1);
+    let mut free = None;
+    chunks.with_cache_table(&mut |table| free = Some(table.free()));
     assert_eq!(
-        first,
-        Some(7),
-        "a session's ring is its own and keeps what was written"
+        free,
+        Some(count - 1),
+        "a session's table is its own and keeps what was taken"
     );
 }
 
@@ -4226,7 +5375,7 @@ fn an_open_keeps_a_zeroed_ring_of_its_own_for_its_caches() {
 #[test]
 fn an_advanced_session_holds_a_fixed_table_of_listener_rows_of_its_own() {
     use core::ffi::c_void;
-    use wz_capi_port::ext_listeners::{ExtListener, EXT_LISTENER_ROWS};
+    use wz_session_core::ext_listeners::{ExtListener, EXT_LISTENER_ROWS};
 
     unsafe extern "C" fn ignore(_event: *const c_void, _context: *mut c_void) {}
     // SAFETY: the function reads neither the event nor the context, and nothing is dropped.
@@ -4261,7 +5410,7 @@ fn an_advanced_session_holds_a_fixed_table_of_listener_rows_of_its_own() {
 #[cfg(feature = "advanced")]
 #[test]
 fn a_sessions_listener_rows_are_reentrant_only_under_its_policy() {
-    use wz_capi_port::ext_listeners::ExtListenerRows;
+    use wz_session_core::ext_listeners::ExtListenerRows;
     use wz_session_core::policy::AdvancedMissSelfRetract;
 
     for value in [AdvancedMissSelfRetract::Off, AdvancedMissSelfRetract::On] {
@@ -4273,9 +5422,9 @@ fn a_sessions_listener_rows_are_reentrant_only_under_its_policy() {
             continue;
         }
         let engine = Engine::open_with_policy(
-            host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
-            PosixClock,
-            PosixEntropy,
+            host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+            host::Clock,
+            host::Entropy,
             config,
             policy,
         )
@@ -4299,7 +5448,7 @@ fn a_sessions_listener_rows_are_reentrant_only_under_its_policy() {
 fn a_drive_is_the_engines_own_allocation_and_its_drop_closes_the_session() {
     let router = Router::start(CatchAll::None);
     let engine = open(&router);
-    let drive: crate::CoopDrive<PosixLinks, PosixClock> = Engine::into_drive(engine.clone());
+    let drive: crate::CoopDrive<HostLinks, host::Clock> = Engine::into_drive(engine.clone());
     assert!(
         core::ptr::addr_eq(
             EngineHold::as_ptr(&drive.engine()),
@@ -4341,18 +5490,15 @@ fn a_sample_naming_an_id_the_session_declared_is_resolved_and_delivered() {
             "demo/named",
             WireKey::aliased(id, None),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    let record = record.clone();
-                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                        record
-                            .lock()
-                            .unwrap()
-                            .push((sample.keyexpr.to_string(), sample.payload.to_vec()));
-                    })
-                },
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                let record = record.clone();
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    record
+                        .lock()
+                        .unwrap()
+                        .push((sample.keyexpr.to_string(), sample.payload.to_vec()));
+                })
+            }),
         )
         .expect("the session declares the subscriber");
     until(&engine, "the router to see the declarations", || {
@@ -4425,14 +5571,18 @@ fn a_session_redeclares_over_each_link_that_is_up_and_a_closed_one_refuses() {
     use wz_capi_port::RedeclareRefusal;
     let router = Router::start(CatchAll::None);
     let engine = open(&router);
-    assert_eq!(SessionEngine::redeclare(&*engine), Ok(1), "the dial link");
+    assert_eq!(
+        wz_capi_port::SessionApi::redeclare(&*engine),
+        Ok(1),
+        "the dial link"
+    );
     router.send(Command::Close);
     drop(router);
     until(&engine, "the session to end", || {
         SessionDrive::is_closed(&*engine)
     });
     assert_eq!(
-        SessionEngine::redeclare(&*engine),
+        wz_capi_port::SessionApi::redeclare(&*engine),
         Err(RedeclareRefusal::Closed)
     );
 }
@@ -4441,7 +5591,7 @@ fn a_session_redeclares_over_each_link_that_is_up_and_a_closed_one_refuses() {
 /// declaration again, under the id it was declared with, and answers the count of links; an
 /// undeclared subscriber is refused by name and a closed session as closed. CONTROL: the first
 /// declaration the router reads. Turned red by a redeclare that tells nothing
-/// (`Core::reannounce`), one under another id, or one that tells a retracted row.
+/// (`Replays::reannounce`), one under another id, or one that tells a retracted row.
 #[test]
 fn a_subscriber_redeclared_alone_is_told_again_under_its_id() {
     use wz_capi_port::RedeclareRefusal;
@@ -4453,17 +5603,17 @@ fn a_subscriber_redeclared_alone_is_told_again_under_its_id() {
             "demo/again",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-            },
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+            ),
         )
         .expect("the session declares the subscriber");
     until(&engine, "CONTROL: the declaration", || {
         router.seen(|s| s.subscribers.len() == before + 1)
     });
     assert_eq!(
-        SessionEngine::redeclare_entity(&*engine, declared.id),
+        wz_capi_port::SessionApi::redeclare_entity(&*engine, declared.id),
         Ok(1),
         "the dial link"
     );
@@ -4477,7 +5627,7 @@ fn a_subscriber_redeclared_alone_is_told_again_under_its_id() {
     );
     engine.undeclare_entity(declared.id);
     assert_eq!(
-        SessionEngine::redeclare_entity(&*engine, declared.id),
+        wz_capi_port::SessionApi::redeclare_entity(&*engine, declared.id),
         Err(RedeclareRefusal::Undeclared)
     );
     router.send(Command::Close);
@@ -4486,7 +5636,7 @@ fn a_subscriber_redeclared_alone_is_told_again_under_its_id() {
         SessionDrive::is_closed(&*engine)
     });
     assert_eq!(
-        SessionEngine::redeclare_entity(&*engine, declared.id),
+        wz_capi_port::SessionApi::redeclare_entity(&*engine, declared.id),
         Err(RedeclareRefusal::Closed)
     );
 }
@@ -4584,9 +5734,9 @@ fn a_session_that_only_dials_opens_on_the_zid_its_stated_address_heads() {
     }
     let open = |config: CoopConfig| {
         Engine::open_made_in(
-            host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
-            PosixClock,
-            PosixEntropy,
+            host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+            host::Clock,
+            host::Entropy,
             move || config,
             policy,
             OpenKeyIds::none(),
@@ -4604,7 +5754,7 @@ fn a_session_that_only_dials_opens_on_the_zid_its_stated_address_heads() {
     })
     .expect("the session opens");
     assert_eq!(
-        &SessionEngine::zid(&*engine)[..8],
+        &wz_capi_port::SessionApi::zid(&*engine)[..8],
         &[127, 0, 0, 1, 0, 0, 0, 0],
         "the stated address, then no listener's ports"
     );
@@ -4640,8 +5790,8 @@ fn an_open_whose_source_gives_no_cookie_key_is_refused_with_the_entropy_refusal(
 
     let router = Router::start(CatchAll::None);
     let refused = Engine::open(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
-        PosixClock,
+        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+        host::Clock,
         Dry,
         config(&router),
     )
@@ -4669,8 +5819,8 @@ fn an_open_whose_source_gives_nothing_opens_where_no_cookie_key_is_drawn() {
 
     let router = Router::start(CatchAll::None);
     let opened = Engine::open(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
-        PosixClock,
+        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+        host::Clock,
         Dry,
         config(&router),
     );
@@ -4829,9 +5979,9 @@ fn a_key_wire_form_but_declared_is_refused_in_a_build_without_shared_key_ids() {
             .select_key_wire_form(form)
             .expect("a host build allows every value of the key-wire form");
         Engine::open_with_policy(
-            host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
-            PosixClock,
-            PosixEntropy,
+            host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+            host::Clock,
+            host::Entropy,
             client_config(),
             policy,
         )
@@ -4846,6 +5996,39 @@ fn a_key_wire_form_but_declared_is_refused_in_a_build_without_shared_key_ids() {
     assert_eq!(open(KeyWireForm::Declared), Some(OpenError::NoEndpoint));
 }
 
+/// A build without the shared key ids has no link that names keys by the dictionary, so a session
+/// that would leave the key expressions out of its liveliness interests is refused before it
+/// dials, and `ask` opens on (and fails here for the endpoint the config does not name).
+#[cfg(not(feature = "shared-key-ids"))]
+#[test]
+fn omitting_the_key_expressions_is_refused_in_a_build_without_shared_key_ids() {
+    use crate::{KeyWireFormRefused, OpenError};
+    use wz_session_core::policy::{LivelinessInterestKeyexprs, SessionPolicy};
+
+    let open = |keyexprs: LivelinessInterestKeyexprs| {
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_liveliness_interest_keyexprs(keyexprs)
+            .expect("a host build allows every value");
+        Engine::open_with_policy(
+            host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+            host::Clock,
+            host::Entropy,
+            client_config(),
+            policy,
+        )
+        .err()
+    };
+    assert_eq!(
+        open(LivelinessInterestKeyexprs::Omit),
+        Some(OpenError::KeyWireForm(KeyWireFormRefused::KeyexprsOmitted))
+    );
+    assert_eq!(
+        open(LivelinessInterestKeyexprs::Ask),
+        Some(OpenError::NoEndpoint)
+    );
+}
+
 /// A width of sequence numbers the build's `sn-resolution` domain leaves out is refused at the
 /// open, before anything is reserved or dialled, and a width it holds goes on to the endpoints.
 #[test]
@@ -4858,9 +6041,9 @@ fn a_width_outside_the_sn_resolution_domain_is_refused_at_the_open() {
         let mut config = client_config();
         config.sn_resolution = width;
         let refused = Engine::open(
-            host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
-            PosixClock,
-            PosixEntropy,
+            host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+            host::Clock,
+            host::Entropy,
             config,
         )
         .err();
@@ -4885,9 +6068,9 @@ fn a_group_of_a_width_outside_the_sn_resolution_domain_is_refused_at_the_open() 
 
     for width in SnResolution::WIDTHS {
         let refused = Engine::open(
-            host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
-            PosixClock,
-            PosixEntropy,
+            host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+            host::Clock,
+            host::Entropy,
             CoopConfig {
                 groups: vec![GroupJoin {
                     endpoint: "udp/239.7.7.7:7447#iface=lan7".to_owned(),
@@ -4904,6 +6087,8 @@ fn a_group_of_a_width_outside_the_sn_resolution_domain_is_refused_at_the_open() 
                     },
                     is_shm: false,
                     declarations: GroupDeclarations::Entities,
+                    slot: wz_session_core::link_restriction::LinkSlot::group(0),
+                    loopback: None,
                 }],
                 ..client_config()
             },
@@ -4951,13 +6136,15 @@ fn a_build_without_groups_refuses_a_session_that_joins_one() {
             },
             is_shm: false,
             declarations: GroupDeclarations::Entities,
+            slot: wz_session_core::link_restriction::LinkSlot::group(0),
+            loopback: None,
         }],
         ..client_config()
     };
     let refused = Engine::open(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
-        PosixClock,
-        PosixEntropy,
+        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+        host::Clock,
+        host::Entropy,
         joining(),
     )
     .err();
@@ -4982,8 +6169,8 @@ fn a_build_without_groups_refuses_a_session_that_joins_one() {
 #[test]
 fn an_endpoint_refusal_reads_as_its_endpoint_and_its_reason() {
     use crate::{EndpointAt, EndpointRefusal, Refusal};
-    use wz_runtime_coop::locator_text::DialRefused;
-    use wz_runtime_coop::session_drive::LinkOpenError;
+    use wz_session_core::transport_refusal::DialRefused;
+    use wz_session_core::transport_refusal::LinkOpenError;
 
     let refusal = |endpoint: &str, why| {
         EndpointRefusal::new(EndpointAt::Dial(0), why)
@@ -5053,8 +6240,8 @@ fn an_endpoint_refusal_reads_as_its_endpoint_and_its_reason() {
 #[test]
 fn a_dial_refused_at_once_names_its_endpoint_and_its_cause() {
     use crate::{EndpointAt, EndpointRefusal, OpenError, Refusal};
-    use wz_runtime_coop::locator_text::DialRefused;
-    use wz_runtime_coop::session_drive::LinkOpenError;
+    use wz_session_core::transport_refusal::DialRefused;
+    use wz_session_core::transport_refusal::LinkOpenError;
 
     let unread = "tcp/127.0.0.1:0";
     for (endpoint, why, read) in [
@@ -5095,7 +6282,7 @@ fn a_dial_refused_at_once_names_its_endpoint_and_its_cause() {
 #[test]
 fn a_build_without_the_udp_listener_refuses_a_udp_endpoint_to_listen_on() {
     use crate::{EndpointAt, EndpointRefusal, OpenError, Refusal};
-    use wz_runtime_coop::session_drive::LinkOpenError;
+    use wz_session_core::transport_refusal::LinkOpenError;
 
     let listening_on = |endpoint: &str| CoopConfig {
         whatami: WhatAmI::Peer,
@@ -5219,9 +6406,9 @@ fn read_through(config: &CoopConfig, refused: Option<&crate::OpenError>) -> Stri
 /// What the open of `config` was refused with, `None` when it opened.
 fn open_with_result(config: CoopConfig) -> Option<crate::OpenError> {
     Engine::open(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
-        PosixClock,
-        PosixEntropy,
+        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+        host::Clock,
+        host::Entropy,
         config,
     )
     .err()
@@ -5240,9 +6427,9 @@ fn a_config_made_inside_the_open_is_refused_as_the_config_handed_in() {
 
     let made = Cell::new(0u32);
     let refused = Engine::open_made_in(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
-        PosixClock,
-        PosixEntropy,
+        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+        host::Clock,
+        host::Entropy,
         || {
             made.set(made.get() + 1);
             client_config()
@@ -5258,9 +6445,9 @@ fn a_config_made_inside_the_open_is_refused_as_the_config_handed_in() {
     assert_eq!(refused, Some(OpenError::NoEndpoint));
     assert_eq!(made.get(), 1, "the maker runs once, inside the open");
     let handed_in = Engine::open(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
-        PosixClock,
-        PosixEntropy,
+        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+        host::Clock,
+        host::Entropy,
         client_config(),
     )
     .err();
@@ -5287,9 +6474,9 @@ fn a_config_made_inside_the_open_opens_the_session_the_config_opens() {
         ..client_config()
     };
     let made = Engine::open_made_in(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
-        PosixClock,
-        PosixEntropy,
+        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+        host::Clock,
+        host::Entropy,
         listener,
         SessionPolicy::defaults(),
         OpenKeyIds::none(),
@@ -5370,6 +6557,7 @@ fn an_open_whose_dial_is_refused_lets_go_of_the_port_it_bound() {
 
 #[cfg(feature = "link-admission")]
 mod admission_heap;
+// A session's routing namespace on its links, in the simulated world.
 #[cfg(all(
     feature = "advanced",
     feature = "ticker",
@@ -5380,8 +6568,16 @@ mod advanced;
 #[cfg(all(feature = "app-transport", feature = "listen"))]
 mod app_listen;
 mod arena;
+#[cfg(feature = "routing-namespace")]
+mod namespace;
+// A session's declaration aggregation on its links, in the simulated world.
+#[cfg(feature = "open-plan")]
+mod aggregation;
 // What an open over the host's links on the host's clock reserves.
 mod arena_host;
+// What a peer of zenoh's configuration document reserves and makes resident on a host.
+#[cfg(all(feature = "open-plan", feature = "listen", target_os = "linux"))]
+mod peer_open_memory;
 // What the links the engine opens on a host do with the buffers their session's arena lends them.
 mod arena_links;
 // The CPU an open's walk of its config takes, on the host's clock.
@@ -5391,6 +6587,9 @@ mod decl_watch;
 mod dial_in_flight;
 // What the program lets go of on a session a step ended, before its close.
 mod ended_session;
+// The keep-alives of a session sent beside its read.
+#[cfg(feature = "lease-beside-read")]
+mod lease_turn;
 // How a session holds the endpoints it dials: each a peer of its own is a build that listens.
 #[cfg(feature = "listen")]
 mod dial_set;
@@ -5408,8 +6607,9 @@ mod face_order;
 // role's, and a link's fragments rejoin in it.
 #[cfg(all(feature = "listen", feature = "reassembly-router"))]
 mod face_routers;
-// Each link's fragments rejoined in buffers of its own, where no Router rejoins them.
-#[cfg(all(feature = "listen", not(feature = "reassembly-router")))]
+// Each link's fragments rejoined in buffers of its own, where no Router rejoins them: a build
+// without the Router, and a session whose reassembly-router policy is off in a build with it.
+#[cfg(feature = "listen")]
 mod face_rejoin;
 #[cfg(all(
     feature = "listen",
@@ -5420,9 +6620,66 @@ mod face_rejoin;
 mod face_table;
 #[cfg(feature = "connectivity")]
 mod faces;
+mod node_dial;
+#[cfg(all(feature = "lookup-walk", feature = "scout-datagram"))]
+mod walk_lookup;
+// What a listening peer allocates while the faces of the nodes that dial it come and go.
+#[cfg(feature = "listen")]
+mod listener_heap;
+// What a session allocates when it listens on a port again after its open.
+#[cfg(all(feature = "listen", feature = "listen-in-background"))]
+mod relisten_heap;
+// The transport a session's links offer, and the modes a build refuses.
+mod transport_mode;
+// The levels a session's links announce in place of its own, and the axes each face settled.
+#[cfg(all(feature = "handshake-offer", feature = "negotiated-axes"))]
+mod handshake_axes;
+// The bound a node's links announce for each peer from how the node keeps its south apart.
+#[cfg(all(feature = "router", feature = "gossip", feature = "connectivity"))]
+mod south_bound;
+// The compression a session's links offer, and the build that refuses it.
+#[cfg(feature = "transport-compression")]
+mod compression;
+// The user-password authentication a session's links run, and the peers it refuses. Not
+// `usrpwd`: a store reason cites `wz-auth`'s method by that file name alone.
+#[cfg(feature = "auth-usrpwd")]
+mod user_password;
+// The public-key authentication a session's links run, and the peers it refuses.
+#[cfg(feature = "auth-pubkey")]
+mod rsa_identity;
+// The multilink extension a session's links run when it holds more than one link to a peer.
+#[cfg(feature = "transport-multilink")]
+mod multilink_offer;
+// A second link to a peer a face is up to, joining that face or refused.
+#[cfg(wz_face_joins)]
+mod multilink_join;
+// The access control of the session's faces, judging what each face's peer sends and what each
+// link sends.
+#[cfg(feature = "interceptors")]
+mod access_rules;
+// The same rules narrowed by the NICs the host's stack names, over loopback.
+#[cfg(all(feature = "interceptors", feature = "listen", feature = "threads"))]
+mod access_rules_host;
+// The rate and size limits and the QoS overwrite of the session's traffic policy, on each face
+// and each link.
+#[cfg(any(
+    feature = "access-downsampling",
+    feature = "access-quota",
+    feature = "access-qos-overwrite"
+))]
+mod traffic_rules;
+// The shared memory a session's links negotiate, and the stamp it leaves on each face's tables.
+#[cfg(feature = "transport-shm")]
+mod shared_memory;
 // Two ends over a stream of the simulated world, each handed to it.
 #[cfg(all(feature = "link-facts", feature = "listen"))]
 mod link_facts;
+// What a link's row names of its face's record, read back while the link stands.
+#[cfg(feature = "link-accessors")]
+mod link_accessors;
+// The same over loopback, the NICs the host's stack names, each session stepped by its read task.
+#[cfg(all(feature = "link-accessors", feature = "listen", feature = "threads"))]
+mod link_accessors_host;
 // Two ends over loopback, each stepped by its read task.
 #[cfg(all(feature = "link-facts", feature = "listen", feature = "threads"))]
 mod link_facts_host;
@@ -5431,6 +6688,18 @@ mod link_facts_host;
 mod filter_scope;
 #[cfg(feature = "query")]
 mod get;
+// A peer's gossip: two peers that each dial a third come to hold a face to each other.
+#[cfg(feature = "gossip")]
+mod gossip;
+// The router role over each link of the host a node listens on, each session stepped by its task.
+#[cfg(feature = "router")]
+mod router_links;
+// The router role: the engine's router over two faces routes a put one reads to the other.
+#[cfg(feature = "router")]
+mod router_role;
+// A peer found by the engine's own scout over the host's loopback multicast.
+#[cfg(feature = "scout-answer")]
+mod scout_answer;
 // A get addressed to one node, in the simulated world of the listener's tests.
 #[cfg(all(
     feature = "get-to-peer",
@@ -5449,6 +6718,15 @@ mod get_target;
     feature = "threads"
 ))]
 mod link_peer;
+// A session's judge of the samples it receives, in the simulated world of the listener's tests.
+#[cfg(all(
+    feature = "sample-verdict",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+mod sample_verdict;
 // Each member is stepped by its read task.
 #[cfg(all(feature = "group", feature = "app-transport", feature = "threads"))]
 mod group;
@@ -5457,12 +6735,49 @@ mod group;
 mod group_congested;
 #[cfg(all(feature = "group", feature = "app-transport"))]
 mod group_stack;
+// One session in two groups, each member stepped by the test's turns.
+#[cfg(all(feature = "group", feature = "app-transport"))]
+mod two_groups;
+// The session's traffic policy held to its groups where it governs them, each member stepped by
+// the test's turns.
+#[cfg(all(feature = "group", feature = "app-transport", feature = "interceptors"))]
+mod group_rules;
 // The keys the program's objects hold in the session's key arena, counted as its blocks: a session
 // whose tables take their memory on use keeps none and hands copies of their own (`on_use`).
 #[cfg(not(wz_on_use))]
 mod held_keys;
 #[cfg(feature = "group-host")]
 mod host_group;
+// Two sessions over a QUIC connection of the host's loopback, streamed and of datagrams alone.
+#[cfg(all(feature = "quic", feature = "listen"))]
+mod host_quic;
+// Two sessions over a `tls/` link of the host's loopback, the listener's read stepped by its task.
+#[cfg(all(
+    any(feature = "tls-rustls", feature = "tls-mbedtls"),
+    feature = "listen",
+    feature = "threads"
+))]
+mod host_tls;
+// Two sessions over a `ws/` link of the host's loopback, the listener's read stepped by its task.
+#[cfg(all(unix, feature = "listen", feature = "threads"))]
+mod host_ws;
+// Two sessions over a `unixsock-stream/` link of the host, its links composed as an ABI's are.
+#[cfg(all(unix, feature = "listen", feature = "threads"))]
+mod host_unixsock;
+// Two sessions over the program's transport, a program of the test's carrying their streams.
+#[cfg(all(
+    unix,
+    feature = "app-transport",
+    feature = "listen",
+    feature = "threads"
+))]
+mod host_app;
+// Two sessions over a serial wire of two pty pairs, the line's links composed as every ABI's are.
+#[cfg(all(feature = "serial-host", feature = "listen", target_os = "linux"))]
+mod host_serial;
+// Sessions over the host's named FIFOs, their links composed as every ABI's are.
+#[cfg(all(feature = "unixpipe-host", feature = "listen", target_os = "linux"))]
+mod host_unixpipe;
 mod in_place;
 // The joins of a teardown made on a host thread while a step lets a place go on another.
 #[cfg(all(
@@ -5470,13 +6785,19 @@ mod in_place;
     any(feature = "query", all(feature = "advanced", feature = "ticker"))
 ))]
 mod joins_host;
-// The closed key set a session asks its declarations of (`CoopEngine::hold_key_set`).
+// The closed key set a session asks its declarations of (`Session::hold_key_set`).
 #[cfg(feature = "key-set-closed")]
 mod key_set;
 // A peer's Interest on a face the listener took off its port, asked as zenoh-pico's client asks it.
 #[cfg(feature = "listen")]
 mod link_interest;
+// A client's put on a key it declared, retracted and closed on at once, as zenoh-pico's z_put.
+#[cfg(feature = "listen")]
+mod declared_put;
 mod link_sets;
+// A publish to all of its faces or none, on a build that carries it out.
+#[cfg(wz_atomic_tx)]
+mod atomic_tx;
 // The listener's tests run in the simulated world, every session handed to it or read on the
 // test's own thread.
 #[cfg(all(
@@ -5486,6 +6807,14 @@ mod link_sets;
     feature = "threads"
 ))]
 mod listen;
+// A session's ports end at its close, not with its engine.
+#[cfg(all(feature = "listen", feature = "std"))]
+mod close_ports;
+// What a session's close tells the peer of each of its links.
+mod close_tells;
+// The locators a listening session's ports are reached at.
+#[cfg(feature = "host-locators")]
+mod listen_locators;
 // What a listener's read task does on a thread of its own, timed by the wall clock: the quiet read
 // a build whose read steps every face itself enters, under the face's locks or, in the one-lock
 // form, under the session's.
@@ -5496,6 +6825,10 @@ mod listen;
     feature = "threads"
 ))]
 mod listen_host;
+// A listening session read by a driver of the program's executor, turn by turn, on the wall clock.
+// The driver polls the host's descriptors itself (`poll(2)`), as a POSIX program's executor does.
+#[cfg(all(unix, feature = "driven-reader", feature = "listen"))]
+mod driven_host;
 #[cfg(feature = "liveliness")]
 mod liveliness;
 #[cfg(feature = "local-subscriber")]
@@ -5529,12 +6862,15 @@ mod one_face;
     )
 ))]
 mod one_thread;
-// The open's handshake, a turn of its own where the read steps each face itself (`direct`).
+// The open's handshake, read by a program's reads where the read steps each face itself.
 mod open_turn;
 // A read task's step and its callbacks where the session's one lock keeps every value.
 #[cfg(wz_one_lock)]
 mod one_lock;
-// A link placed while the last link's parts are owed to the dial role's send place: the place is
+// The sends of a read task's session whose faces share the session's send lock.
+#[cfg(wz_send_lock)]
+mod send_lock;
+// A link placed while a send holds the dial role's send place: the place is
 // held by the test's thread, which only the face locks' form keeps apart from the session's lock
 // (not the one-lock form's); a lost link dialled again at once needs no departure told
 // (`connectivity`).
@@ -5546,6 +6882,9 @@ mod one_lock;
     not(any(feature = "listen", feature = "group", feature = "connectivity"))
 ))]
 mod owed_placement;
+// What a hold's let-go writes, counted through the engine's test seam.
+#[cfg(feature = "std")]
+mod let_go;
 mod plain_put;
 mod program_clock;
 #[cfg(feature = "queryable")]
@@ -5567,9 +6906,19 @@ mod replay;
 mod shared_key_ids;
 // The simulated world the unit tests of a session step through: an in-memory network, a clock
 // the test moves and a router stand-in on the test's own thread.
+// A peer's autoconnect finding a peer that answers its scouting group.
+#[cfg(all(
+    feature = "scout-autoconnect",
+    feature = "scout-answer",
+    feature = "threads"
+))]
+mod scout_autoconnect;
 mod sim;
 #[cfg(feature = "liveliness-get")]
 mod snapshot;
+// The registry of the session's transports its admin space reads.
+#[cfg(all(feature = "transport-stats", feature = "admin-space"))]
+mod stats_registry;
 mod step;
 // Two threads of the host step one session at once.
 #[cfg(feature = "threads")]
@@ -5579,17 +6928,29 @@ mod ticker;
 mod timestamps;
 // The program's hold of its links' transmit admission, and its refusal by a build that keeps none.
 mod transmit_hold;
-// A short pool's blocking publish probes the faces first and waits for its slot with nothing of
-// the session held.
+// A short pool's slow link holds no spare slot, and a blocking publish waits for its room with
+// nothing of the session held.
 #[cfg(feature = "listen")]
 mod tx_pool;
 // A stream link that owes its stream what it did not take: the stall the tests make.
 mod tx_expiry;
+// What a datagram link loses is what its receiver's socket had no room for, read from the host's
+// count of that socket's drops.
+#[cfg(target_os = "linux")]
+mod udp_loss;
 // A send of the session's reader that waits for no room, where a blocking one waits for it with
 // nothing held.
 mod reader_room;
-// What a session tells its links of the policies of its links.
-#[cfg(any(feature = "dial-in-flight", feature = "dial-address-reader"))]
+// A client's rounds of a put and its answer through a router, its read task beside its thread.
+#[cfg(feature = "threads")]
+mod routed_ping;
+// What a session tells its links of the policies of its links, and of the interfaces its process
+// lends a link.
+#[cfg(any(
+    feature = "dial-in-flight",
+    feature = "dial-address-reader",
+    feature = "link-interfaces"
+))]
 mod link_policies;
 
 /// The one-lock form (`wz_one_lock`, the crate's build script) is kept by exactly the builds whose
@@ -5597,24 +6958,60 @@ mod link_policies;
 /// `threads` build of a target with no host's lock or without 8- and 64-bit atomics, or one whose
 /// environment withholds the face's locks (`WZ_COOP_VALUE_LOCKS=off`, read here as the compiler
 /// was handed it). Such a build plans no send apart from the session's lock (`wz_plans`) and
-/// gives no face a send place of its own (`wz_face_places`). Turned red by a script that gives
-/// the locks the environment withholds, keeps the one lock beside the face's locks, or gives the
-/// one-lock form plans or face places.
+/// gives no face a send place of its own (`wz_face_places`), which is built exactly where
+/// `face-send-places` is named outside that form. A build whose faces join a second link to their
+/// peer (`transport-multilink` with `listen`) keeps the face's locks where its target gives them,
+/// its joined links let go of under their face's place (`wz_joins_apart`). Turned red by a script
+/// that gives the locks the environment withholds, keeps the one lock beside the face's locks,
+/// gives the one-lock form plans or face places, gives a face its own place without the switch,
+/// or has joins choose the one-lock form again.
 #[test]
 fn the_one_lock_form_is_kept_by_exactly_the_threads_builds_without_the_face_locks() {
     let withheld = option_env!("WZ_COOP_VALUE_LOCKS") == Some("off");
+    let takes_faces = cfg!(any(feature = "listen", feature = "group"));
     let face_locks = !withheld
         && cfg!(all(
             any(unix, windows),
             target_has_atomic = "8",
             target_has_atomic = "64"
         ));
+    let face_joins = cfg!(all(feature = "transport-multilink", feature = "listen"));
+    assert_eq!(cfg!(wz_face_joins), face_joins);
     let one_lock = cfg!(feature = "threads") && !face_locks;
     assert_eq!(cfg!(wz_one_lock), one_lock);
-    assert_eq!(cfg!(wz_plans), cfg!(feature = "threads") && !one_lock);
+    assert_eq!(
+        cfg!(wz_joins_apart),
+        face_joins && cfg!(feature = "threads") && !one_lock
+    );
     assert!(!(one_lock && cfg!(wz_face_places)));
     assert_eq!(
-        cfg!(any(wz_face_places, wz_one_send_place)),
-        cfg!(any(feature = "listen", feature = "group"))
+        cfg!(wz_face_places),
+        takes_faces && !one_lock && cfg!(feature = "face-send-places")
     );
+    assert_eq!(cfg!(any(wz_face_places, wz_one_send_place)), takes_faces);
+}
+
+/// The send-lock form (`wz_send_lock`) is kept by exactly the `threads` builds with the face's
+/// locks that take faces past the dial role's and name no `face-send-places`: zenoh-pico's locks,
+/// every face sharing one send place behind the session's send lock. Such a build writes no plan
+/// (`wz_plans`), which every other `threads` build with the face's locks writes. Turned red by a script that keeps the per-face form in a
+/// build without the switch, takes the send-lock form where the switch is named or the dial role's
+/// face is the only one, or writes plans in it.
+#[test]
+fn the_send_lock_form_is_kept_by_exactly_the_threads_builds_whose_faces_share_one_place() {
+    let takes_faces = cfg!(any(feature = "listen", feature = "group"));
+    let threads_with_face_locks = cfg!(all(feature = "threads", not(wz_one_lock)));
+    let send_lock = threads_with_face_locks && takes_faces && !cfg!(feature = "face-send-places");
+    assert_eq!(cfg!(wz_send_lock), send_lock);
+    assert!(!(send_lock && cfg!(wz_face_places)));
+    assert_eq!(cfg!(wz_plans), threads_with_face_locks && !send_lock);
+}
+
+/// How many threads step the faces at once is asked of every build: a build whose read task makes
+/// no team that leads and follows or owns faces answers one. Turned red by a width answered for a
+/// team the build does not make.
+#[cfg(not(all(feature = "read-team", wz_leaders)))]
+#[test]
+fn a_build_without_a_read_team_steps_faces_on_one_thread() {
+    assert_eq!(crate::read_team_width(), 1);
 }

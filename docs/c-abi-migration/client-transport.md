@@ -15,7 +15,7 @@ pin `6a881c21dad1`): total 182,670 against zenoh-pico's 170,500 (1.071). Its tra
 ## 1. Why the row moved over its ratchet
 
 The area grew by 4,446 from the reading before it (22,617) while sessions fell by 11,339: the D9
-ruling (`size-steps.md` 8, item 6) placed seven session-core modules in the transport area as
+ruling (`docs/size/steps/size-steps.md` 8, item 6) placed seven session-core modules in the transport area as
 zenoh-pico places the same work, and the row's ratchet was read before them. By file:
 
 | file | bytes now | before the ruling |
@@ -111,7 +111,7 @@ ratchet by 890 to 1,170. Section 5 names what closes the rest.
   codec). By the D9 principle its buffer half is language and its VLE half codec; that is a ledger
   rule, the owner's or main's to rule, not a step of this lane. Ruled yes by the main session
   (2026-11-28) and built (8.1). It is an attribution, not a size gain.
-- **T10 and T11** (`base-transport.md` 1, `size-steps.md` TS-5): the declare, push and interest
+- **T10 and T11** (`base-transport.md` 1, `docs/size/steps/size-steps.md` TS-5): the declare, push and interest
   writers written inside the dispatch, an area move to codec.
 
 Sessions (49,263 against 27,508) are not read by this lane yet; after the transport row is under
@@ -248,9 +248,12 @@ Tests, each with the change that turns it red:
   span cut otherwise than one chunk with more, `write_fragment` answering the bytes it kept, the
   `span.more` arm of its check dropped (a message of one chunk sent as an unended chain), or
   `fragments_after` counting otherwise than the plan cuts.
-- `bundle_tests::chain_cut_without_a_stop_fragment::a_first_fragment_with_no_slot_gives_the_frames_number_back`
-  (new; `CuttingLink` counts its grants): the `unmint` of `emit_fragment_chain`'s first-fragment
-  end removed (the next frame on SN 1), the defect 6.2 named.
+- `bundle_tests::chain_cut_without_a_stop_fragment::a_first_fragment_is_written_in_the_slot_its_frame_was_lent`
+  (`CuttingLink` counts its grants): `RoomLent::keep` taken out of the frame's past-the-budget
+  answer (the first fragment's own ask refused, nothing of the chain left). It was
+  `a_first_fragment_with_no_slot_gives_the_frames_number_back`, whose first fragment found no slot
+  after its frame's; since the first fragment is written in the frame's slot no chain reaches that
+  end with a lent frame, and the first-fragment `unmint` (defect 6.2) is held by the cap test below.
 - `bundle_tests::chain_cut_without_a_stop_fragment::a_chain_past_the_reassembly_cap_leaves_nothing_and_gives_its_number_back`
   (new): the cap taken out of `admit_chain` (the chain leaves) or the `unmint` removed.
 - `bundle_tests::lent_window::a_put_past_its_key_bound_in_a_window_is_refused_as_its_writers` (new,

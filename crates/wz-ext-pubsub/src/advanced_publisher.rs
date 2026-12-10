@@ -25,11 +25,12 @@
 //! a socket.
 
 use alloc::borrow::Cow;
+#[cfg(any(test, feature = "cache-heap", feature = "transport-shm"))]
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicU32, Ordering};
 use core::time::Duration;
 
-use wz_node_time::node_clock::{DataStamp, NodeHlc, NodeHlcRef};
+use wz_node_time::node_clock::{DataStamp, NodeHlcRef};
 use wz_node_time::timestamp_source::wall_clock_ntp64;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::{PublishError, PublishOptions};
@@ -40,7 +41,9 @@ use wz_session_core::sample::{
 };
 use wz_session_core::session_zid::SessionZid;
 
-use crate::advanced_cache::{CacheConfig, CacheStore, SampleBody};
+#[cfg(any(test, feature = "cache-heap"))]
+use crate::advanced_cache::CacheStore;
+use crate::advanced_cache::{CacheConfig, CacheRoom, LentCache, SampleBody};
 use crate::prelude::*;
 
 /// How an advanced publisher tags its samples for downstream detection /
@@ -89,14 +92,15 @@ impl MissDetectionConfig {
 
 /// R311y562 — per-put value metadata for [`PublisherBlock::put_with`].
 ///
-/// Deliberately just the two fields upstream lets a caller set on an advanced
-/// put. `ze_advanced_publisher_put` takes the caller's whole
-/// `ze_advanced_publisher_put_options_t` and then overwrites
-/// `put_options.timestamp` and `put_options.source_info` with the publisher's
-/// own sequencing values before publishing
-/// (`vendor/zenoh-pico/src/api/advanced_publisher.c:396-407`) — so on this
-/// publisher those two are not caller-settable anywhere, and modelling them
-/// here would advertise a knob whose value is discarded one line later.
+/// The fields upstream lets a caller set on an advanced put: the encoding, the attachment and,
+/// for a host whose contract keeps it, the timestamp. zenoh's publisher stamps the put's builder
+/// and lets the caller's own timestamp replace that stamp (`zenoh-ext/src/advanced_publisher.rs`
+/// @ `builder = builder.timestamp(hlc.new_timestamp());`, then the builder's
+/// `fn timestamp<TS: Into<Option<uhlc::Timestamp>>>(self, timestamp: TS) -> Self {`), so its host
+/// hands the caller's timestamp here. `ze_advanced_publisher_put` overwrites
+/// `put_options.timestamp` and `put_options.source_info` with the publisher's own values
+/// (`vendor/zenoh-pico/src/api/advanced_publisher.c:396-407`), so a zenoh-pico host hands none.
+/// The source info is the publisher's on every contract.
 ///
 /// `#[non_exhaustive]`, matching [`AdvancedPublisherOptions`]: the QoS trio
 /// (priority / congestion control / express) also rides upstream's struct and
@@ -114,6 +118,9 @@ pub struct AdvancedPutOptions<'a> {
     /// An opaque attachment side-band — the inner body ext id 0x03. Put-only
     /// on the wire, so there is no delete-side counterpart.
     pub attachment: Option<Cow<'a, [u8]>>,
+    /// The caller's timestamp, which the sample is sent and kept with in place of the
+    /// publisher's stamp; `None` for the publisher's.
+    pub timestamp: Option<TimestampHint>,
 }
 
 impl<'a> AdvancedPutOptions<'a> {
@@ -138,6 +145,12 @@ impl<'a> AdvancedPutOptions<'a> {
     /// Set the attachment side-band, read where its holder keeps it for as long as the put runs.
     pub fn with_attachment_lent(mut self, attachment: &'a [u8]) -> Self {
         self.attachment = Some(Cow::Borrowed(attachment));
+        self
+    }
+
+    /// Set the caller's timestamp, which replaces the publisher's stamp.
+    pub fn with_timestamp(mut self, timestamp: TimestampHint) -> Self {
+        self.timestamp = Some(timestamp);
         self
     }
 }
@@ -362,8 +375,8 @@ pub enum AdvancedPublisherError {
     /// Upstream refuses the same construction rather than degrading it:
     /// `zenoh-ext/src/advanced_publisher.rs` @ `if conf.session.hlc().is_none() {`
     /// guards a `bail!` naming the `timestamping` setting. wz models the same
-    /// absence — [`NodeHlc`] holds an `Option` and answers
-    /// [`is_stamping`](NodeHlc::is_stamping) `false` for a
+    /// absence — [`NodeHlc`](wz_node_time::node_clock::NodeHlc) holds an `Option` and answers
+    /// [`is_stamping`](wz_node_time::node_clock::NodeHlc::is_stamping) `false` for a
     /// role whose `timestamping.enabled` entry is off — so the state upstream
     /// refuses to build on is reachable here and gets the same answer.
     ///
@@ -549,6 +562,7 @@ impl PublisherPlan {
 
     /// The block of a publisher whose plain publisher took the entity id `eid`, keeping its samples
     /// in `cache` (made from [`Self::cache`] where the host keeps caches).
+    #[cfg(any(test, feature = "cache-heap"))]
     pub fn into_block(self, eid: u32, cache: Option<CacheStore>) -> PublisherBlock {
         #[cfg(feature = "ext-pubsub-sample-miss-detection")]
         let adv_keyexpr = self.adv_keyexpr(eid);
@@ -676,45 +690,70 @@ impl NumberOrder {
     }
 }
 
-/// Where a publisher's samples are kept, as the one put body asks it: whether a sample fits,
-/// before it takes a time or a number, and the sample with the stamps it went out with, once it
-/// was sent. A cache on the heap or in a ring a store reaches is one ([`CacheStore`]); a host
-/// whose caches are rows of its session's ring keeps them through the ring.
+/// Where a publisher's samples are kept, as the one put body asks it: the room a sample will be
+/// kept in, before it takes a time or a number, and the sample with the stamps it went out with,
+/// in that room, once it was sent. A cache on the heap is one ([`CacheStore`]); a host whose
+/// caches are queues of its session's table, or of bytes a program lent, keeps them through the
+/// table.
 pub trait SampleKeep {
-    /// Whether the cache can keep `body`.
-    fn check_room(&self, body: &SampleBody<'_>) -> Result<(), PublishError>;
+    /// Admit `body`: the room the cache will keep it in, or the refusal of a cache that cannot.
+    fn check_room(&self, body: &SampleBody<'_>) -> Result<CacheRoom, PublishError>;
 
-    /// Keep `body`, sent with `source_info` and `timestamp`: the stamps the put's options carried.
+    /// Keep `body`, sent with `source_info` and `timestamp` (the stamps the put's options
+    /// carried), in the room [`Self::check_room`] admitted it to.
     fn keep(
         &self,
+        room: CacheRoom,
         body: SampleBody<'_>,
         source_info: Option<&SourceInfo>,
         timestamp: &TimestampHint,
     );
 
-    /// Take back the room [`Self::check_room`] admitted `body` to, for a put that failed after it
-    /// and keeps nothing. A cache that reserves nothing when it admits does nothing.
-    fn withdraw(&self, body: &SampleBody<'_>) {
-        let _ = body;
-    }
+    /// Give back the room [`Self::check_room`] admitted a sample to, for a put that failed after
+    /// it and keeps nothing.
+    fn withdraw(&self, room: CacheRoom);
 }
 
+#[cfg(any(test, feature = "cache-heap"))]
 impl SampleKeep for CacheStore {
-    fn check_room(&self, body: &SampleBody<'_>) -> Result<(), PublishError> {
+    fn check_room(&self, body: &SampleBody<'_>) -> Result<CacheRoom, PublishError> {
         CacheStore::check_room(self, body)
-    }
-
-    fn withdraw(&self, body: &SampleBody<'_>) {
-        CacheStore::withdraw(self, body);
     }
 
     fn keep(
         &self,
+        room: CacheRoom,
         body: SampleBody<'_>,
         source_info: Option<&SourceInfo>,
         timestamp: &TimestampHint,
     ) {
+        // A cache on the heap takes nothing as it admits, so its room holds nothing to fill.
+        drop(room);
         self.retain(body, source_info, timestamp);
+    }
+
+    fn withdraw(&self, room: CacheRoom) {
+        drop(room);
+    }
+}
+
+impl SampleKeep for LentCache {
+    fn check_room(&self, body: &SampleBody<'_>) -> Result<CacheRoom, PublishError> {
+        LentCache::check_room(self, body)
+    }
+
+    fn keep(
+        &self,
+        room: CacheRoom,
+        body: SampleBody<'_>,
+        source_info: Option<&SourceInfo>,
+        timestamp: &TimestampHint,
+    ) {
+        LentCache::keep(self, room, body, source_info, timestamp);
+    }
+
+    fn withdraw(&self, room: CacheRoom) {
+        LentCache::withdraw(self, room);
     }
 }
 
@@ -754,10 +793,10 @@ pub fn publish_sample<'a, K: SampleKeep + ?Sized>(
                     SamplePayload::Chunk(chunk) => Some(Arc::clone(chunk).send_handle()),
                 },
             };
-            keep.check_room(&body)?;
+            let room = keep.check_room(&body)?;
             Some(Admitted {
                 keep,
-                body: Some(body),
+                admitted: Some((room, body)),
             })
         }
         None => None,
@@ -773,8 +812,13 @@ pub fn publish_sample<'a, K: SampleKeep + ?Sized>(
         NumberOrder::BeforeTime => number(),
         NumberOrder::AfterTime => None,
     };
-    // A session's zid is at most sixteen bytes, which is all a timestamp refuses.
-    let timestamp = TimestampHint::new(time()?, stamps.zid).ok_or(PublishError::ExceedsCapacity)?;
+    // The caller's timestamp replaces the publisher's stamp where its host handed one, and then
+    // no time is asked of the clock. A session's zid is at most sixteen bytes, which is all a
+    // timestamp refuses.
+    let timestamp = match &put.options.timestamp {
+        Some(given) => given.clone(),
+        None => TimestampHint::new(time()?, stamps.zid).ok_or(PublishError::ExceedsCapacity)?,
+    };
     let sn = match order {
         NumberOrder::BeforeTime => early,
         NumberOrder::AfterTime => number(),
@@ -800,10 +844,10 @@ pub fn publish_sample<'a, K: SampleKeep + ?Sized>(
     }
     let written = send(&mut opts)?;
     if let (Some(mut admitted), Some(timestamp)) = (kept, &opts.timestamp) {
-        if let Some(body) = admitted.body.take() {
+        if let Some((room, body)) = admitted.admitted.take() {
             admitted
                 .keep
-                .keep(body, opts.source_info.as_ref(), timestamp);
+                .keep(room, body, opts.source_info.as_ref(), timestamp);
         }
     }
     Ok(written)
@@ -815,13 +859,13 @@ pub fn publish_sample<'a, K: SampleKeep + ?Sized>(
 /// put that sent nothing.
 struct Admitted<'k, 'b, K: SampleKeep + ?Sized> {
     keep: &'k K,
-    body: Option<SampleBody<'b>>,
+    admitted: Option<(CacheRoom, SampleBody<'b>)>,
 }
 
 impl<K: SampleKeep + ?Sized> Drop for Admitted<'_, '_, K> {
     fn drop(&mut self) {
-        if let Some(body) = self.body.take() {
-            self.keep.withdraw(&body);
+        if let Some((room, _)) = self.admitted.take() {
+            self.keep.withdraw(room);
         }
     }
 }
@@ -831,6 +875,7 @@ impl<K: SampleKeep + ?Sized> Drop for Admitted<'_, '_, K> {
 /// what the beacon says. It reads no session: a host hands each put the node clock it stamps from
 /// and sends the sample through its own publisher with the options the block folded, so every
 /// host stamps and keeps one way.
+#[cfg(any(test, feature = "cache-heap"))]
 pub struct PublisherBlock {
     keyexpr: String,
     zid: SessionZid,
@@ -848,6 +893,7 @@ pub struct PublisherBlock {
     heartbeat: Option<(Duration, bool)>,
 }
 
+#[cfg(any(test, feature = "cache-heap"))]
 impl PublisherBlock {
     /// Stamp and keep one put of `payload`, carrying the encoding and the attachment `options`
     /// lend, and hand it to `send` with the options it goes out with: what `send` answers is
@@ -857,7 +903,7 @@ impl PublisherBlock {
     /// (`vendor/zenoh-pico/src/api/advanced_publisher.c:402-407`).
     pub fn put_with(
         &self,
-        hlc: &NodeHlc,
+        hlc: NodeHlcRef<'_>,
         payload: &[u8],
         options: AdvancedPutOptions<'_>,
         send: impl FnOnce(&[u8], PublishOptions<'_>) -> Result<usize, PublishError>,
@@ -877,7 +923,7 @@ impl PublisherBlock {
     #[cfg(feature = "transport-shm")]
     pub fn put_shm_with(
         &self,
-        hlc: &NodeHlc,
+        hlc: NodeHlcRef<'_>,
         payload: &Arc<dyn ShmChunk>,
         options: AdvancedPutOptions<'_>,
         send: impl FnOnce(PublishOptions<'_>) -> Result<usize, PublishError>,
@@ -896,13 +942,28 @@ impl PublisherBlock {
     /// attachment (`message.c:263,269-276`).
     pub fn delete(
         &self,
-        hlc: &NodeHlc,
+        hlc: NodeHlcRef<'_>,
         send: impl FnOnce(&[u8], PublishOptions<'_>) -> Result<usize, PublishError>,
     ) -> Result<usize, PublishError> {
+        self.delete_at(hlc, None, send)
+    }
+
+    /// [`Self::delete`] carrying the caller's `timestamp` in place of the publisher's stamp
+    /// where it is `Some`, as [`AdvancedPutOptions::timestamp`] does for a put.
+    pub fn delete_at(
+        &self,
+        hlc: NodeHlcRef<'_>,
+        timestamp: Option<TimestampHint>,
+        send: impl FnOnce(&[u8], PublishOptions<'_>) -> Result<usize, PublishError>,
+    ) -> Result<usize, PublishError> {
+        let options = AdvancedPutOptions {
+            timestamp,
+            ..AdvancedPutOptions::default()
+        };
         self.put_sample(
             hlc,
             SamplePayload::Bytes(&[]),
-            AdvancedPutOptions::default(),
+            options,
             SampleKind::Del,
             |opts| send(&[], opts),
         )
@@ -912,7 +973,7 @@ impl PublisherBlock {
     /// ([`publish_sample`]).
     fn put_sample(
         &self,
-        hlc: &NodeHlc,
+        hlc: NodeHlcRef<'_>,
         payload: SamplePayload<'_>,
         options: AdvancedPutOptions<'_>,
         kind: SampleKind,
@@ -932,7 +993,7 @@ impl PublisherBlock {
                 order: NumberOrder::AfterTime,
             },
             self.cache.as_ref(),
-            || proposed_stamp(hlc.view()),
+            || proposed_stamp(hlc),
             self.qos.apply(PublishOptions::put()),
             // A host's publish takes its options whole, and the cache keeps the stamps of the
             // options the put wrote, which the copy carries unchanged.
@@ -1028,7 +1089,10 @@ pub fn proposed_stamp(hlc: NodeHlcRef<'_>) -> Result<u64, PublishError> {
 /// fail-fast guard (`.is_some()`) and the actual timer start
 /// (`.zip(seqnum).map(...)`) gate on this ONE predicate, so the precondition cannot
 /// drift between the guard and the start arm (previously hand-mirrored twice).
-#[cfg(feature = "ext-pubsub-sample-miss-detection")]
+#[cfg(all(
+    feature = "ext-pubsub-sample-miss-detection",
+    any(test, feature = "cache-heap")
+))]
 fn heartbeat_spawn_params(options: &AdvancedPublisherOptions) -> Option<(Duration, bool)> {
     match (
         options.sample_miss_detection.state_publisher,
@@ -1057,7 +1121,10 @@ fn should_emit_heartbeat(sporadic: bool, sn: u32, last_emitted: u32) -> bool {
 /// `send`, which puts it on the `@adv` KE. Returns `false` (no beacon) when nothing
 /// has been published yet (`seqnum_now == 0`). A publish error (e.g. a torn-down
 /// link) is non-fatal — the next tick re-emits (zenoh advanced_publisher.rs:392-394).
-#[cfg(feature = "ext-pubsub-sample-miss-detection")]
+#[cfg(all(
+    feature = "ext-pubsub-sample-miss-detection",
+    any(test, feature = "cache-heap")
+))]
 fn emit_heartbeat(seqnum_now: u32, send: impl FnOnce(&[u8])) -> bool {
     match heartbeat_payload(seqnum_now) {
         Some(payload) => {
@@ -1132,6 +1199,9 @@ pub fn heartbeat_publish_options(sporadic: bool) -> PublishOptions<'static> {
     let _ = sporadic;
     opts
 }
+
+#[cfg(feature = "publisher-host")]
+pub mod host;
 
 #[cfg(test)]
 mod tests;

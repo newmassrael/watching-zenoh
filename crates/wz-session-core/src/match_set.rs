@@ -27,14 +27,18 @@ const MAX_SET_WORDS: usize = 4;
 
 /// The words of a [`SubscriberSet`]: one bit for every place of a table of `MAX_SUBSCRIPTIONS`
 /// rows, at most [`MAX_SET_WORDS`].
-const SET_WORDS: usize = {
-    let words = caps::MAX_SUBSCRIPTIONS.div_ceil(64);
+type SetWords = [u64; {
+    let rows = caps::MAX_SUBSCRIPTIONS;
+    let words = rows.div_ceil(64);
     if words < MAX_SET_WORDS {
         words
     } else {
         MAX_SET_WORDS
     }
-};
+}];
+
+/// How many words a [`SubscriberSet`] holds ([`SetWords`]).
+const SET_WORDS: usize = core::mem::size_of::<SetWords>() / core::mem::size_of::<u64>();
 
 /// How many answers a peer's side keeps at once, one for each id its low bits pick. A power of
 /// two, so the pick is a mask.
@@ -53,7 +57,7 @@ const ENTRY_MASK: usize = PEER_MATCH_ENTRIES.wrapping_sub(1);
 /// walk hands them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SubscriberSet {
-    words: [u64; SET_WORDS],
+    words: SetWords,
 }
 
 impl SubscriberSet {

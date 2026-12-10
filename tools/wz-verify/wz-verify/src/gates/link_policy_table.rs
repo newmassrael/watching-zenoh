@@ -1,34 +1,53 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! `link-policy-table`: the Markdown tables of the link policy measurement, one per scenario,
-//! and the summary of the four questions it answers.
+//! `link-policy-table`: the Markdown tables of the link policy measurement, one per scenario, and
+//! the summary of the four questions it answers.
 //!
-//! The port of `scripts/lib/link_policy_table.py`'s renderer and `--selftest`, whose docstring
-//! states what each cell holds. The selftest is the script's, check for check, and prints its
-//! line.
+//! The table `scripts/measure-link-policies.sh` prints, as `scripts/wz-verify.sh link_policy_table
+//! <OUT_DIR>`, and the selftest Layer C0 of `scripts/run-ci.sh` runs. It is the port of the script
+//! of the same name, whose selftest output it gave byte for byte; that script is deleted, and the
+//! rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
 //!
-//! 1. `OUT_DIR` is not ported. The script reads `<OUT_DIR>/runs.jsonl` and `meta.json`, which
-//!    `scripts/measure-link-policies.sh` writes outside the tree, and a gate of this registry
-//!    reads only the tree it is handed. Its argparse is mirrored (`name the results directory, or
-//!    --selftest`); past that this port ends with `link-policy-table: OUT_DIR is the script's:
-//!    it reads a measurement's output, and this port reads only the tree` on stderr, exit 2.
-//! 2. A run is a JSON value of `wz_corpus::py::J`, which holds integers; a measured value that
+//! A measurement's directory holds `runs.jsonl`, one run a line, and `meta.json`, the commit, host,
+//! command and repeats it was taken at (absent, each is `?`). The tables are one per scenario, a
+//! row per link policy row and library, the control (`P`) first: the runs and their errors, then
+//! each measured value as its median and range over the runs that hold it, with how many held it
+//! when not all did. The summary answers the four questions per row and library; the runs that
+//! could not be set up are listed last. A directory without `runs.jsonl` is refused, exit 2, and a
+//! line of it that is not JSON, exit 1.
+//!
+//! # Differences from the script
+//!
+//! 1. A run is a JSON value of `wz_corpus::py::J`, which holds integers; a measured value that
 //!    is not an integer is read as absent. The selftest's runs hold integers only; the medians
 //!    and the waits it computes are real numbers, formatted as the script formats them.
-//! 3. A failing check prints `got` and `want` in Python's notation for the kinds the checks
+//! 2. A failing check prints `got` and `want` in Python's notation for the kinds the checks
 //!    compare (numbers, strings, lists of strings, booleans, `None`).
-//! 4. A run's field that is a list or an object where the table prints its text is printed as
+//! 3. A run's field that is a list or an object where the table prints its text is printed as
 //!    JSON, where the script prints Python's `str()` of it.
+//! 4. A line or a `meta.json` that is not JSON is named with serde_json's reason, where the script
+//!    gives `JSONDecodeError`'s; a `meta.json` that is not JSON is a one-line refusal, exit 1,
+//!    where the script ends in a traceback, exit 1.
 
 use std::collections::BTreeMap;
 
 use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::py::{self, J};
 
-use crate::gate::{prog, Context, Gate, Report};
+#[cfg(test)]
+use crate::gate::{lane_file, LaneRun};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &["the results directory the command line names"],
+};
 
 const ROW_ORDER: [&str; 7] = ["P", "R0", "R1", "R2", "R3", "R4", "R5"];
 const MODES: [&str; 2] = ["client", "peer"];
@@ -907,6 +926,89 @@ const CLI: Cli = Cli::new(&[
     "R4800 (debt-congestion-reliability-policies-unmeasured) -- the table of the link policy",
 );
 
+/// The directory a measurement wrote, read from the disk.
+const RESULTS: &str = "the results directory the command line names";
+
+/// `Path(out) / name` as Python writes it: empty and `.` segments dropped, so a trailing or
+/// doubled slash with them.
+fn joined(out: &str, name: &str) -> String {
+    let mut segments: Vec<&str> = out
+        .split('/')
+        .filter(|s| !s.is_empty() && *s != ".")
+        .collect();
+    segments.push(name);
+    let path = segments.join("/");
+    if out.starts_with('/') {
+        format!("/{path}")
+    } else {
+        path
+    }
+}
+
+/// A JSON document of the measurement, or why it is not one.
+fn document(bytes: &[u8]) -> Result<J, String> {
+    py::json_loads(bytes).map(|value| J::from_serde(&value))
+}
+
+/// The tables of the measurement in `out`: its `runs.jsonl`, one run a line, and the
+/// `meta.json` beside it, which may be absent.
+fn results(cx: &Context, out: &str) -> Report {
+    let given = cx.tracer().outside(RESULTS);
+    let runs_path = joined(out, "runs.jsonl");
+    let meta_path = joined(out, "meta.json");
+    if !given.is_file(&runs_path) {
+        let mut report = Report {
+            code: 2,
+            ..Report::default()
+        };
+        report.err(format!("link-policy-table: {runs_path} does not exist"));
+        return report;
+    }
+    let meta = if given.is_file(&meta_path) {
+        let parsed = given
+            .read(&meta_path)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| document(&bytes));
+        match parsed {
+            Ok(meta) => meta,
+            Err(e) => {
+                return Report::refused(format!("link-policy-table: {meta_path} is not JSON ({e})"))
+            }
+        }
+    } else {
+        J::Dict(Vec::new())
+    };
+    let text = match given.read(&runs_path) {
+        Ok(bytes) => match String::from_utf8(bytes) {
+            Ok(text) => text,
+            Err(e) => {
+                return Report::refused(format!(
+                    "link-policy-table: {runs_path} is not UTF-8 ({e})"
+                ))
+            }
+        },
+        Err(e) => return Report::refused(format!("link-policy-table: {runs_path}: {e}")),
+    };
+    let mut runs = Vec::new();
+    for (number, line) in py::splitlines(&text).iter().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        match document(line.as_bytes()) {
+            Ok(run) => runs.push(run),
+            Err(e) => {
+                return Report::refused(format!(
+                    "link-policy-table: {runs_path}:{} is not JSON ({e})",
+                    number + 1
+                ))
+            }
+        }
+    }
+    let mut report = Report::default();
+    report.out(render(&runs, &meta));
+    report
+}
+
 /// The gate.
 pub struct LinkPolicyTable;
 
@@ -914,8 +1016,16 @@ pub struct LinkPolicyTable;
 pub const GATE: &dyn Gate = &LinkPolicyTable;
 
 impl Gate for LinkPolicyTable {
-    fn python(&self) -> &'static str {
-        "scripts/lib/link_policy_table.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify link_policy_table")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -931,7 +1041,7 @@ impl Gate for LinkPolicyTable {
         selftest()
     }
 
-    fn main(&self, _cx: &Context, argv: &[String]) -> Report {
+    fn main(&self, cx: &Context, argv: &[String]) -> Report {
         let prog = prog(self);
         let args = match CLI.parse(prog, argv) {
             Ok(args) => args,
@@ -940,30 +1050,41 @@ impl Gate for LinkPolicyTable {
         if args.flag("selftest") {
             return selftest();
         }
-        if args.value("out").is_none() {
+        let Some(out) = args.value("out") else {
             return CLI
                 .error(prog, "name the results directory, or --selftest")
                 .into();
-        }
-        let mut report = Report {
-            code: 2,
-            ..Report::default()
         };
-        report.err(
-            "link-policy-table: OUT_DIR is the script's: it reads a measurement's \
-             output, and this port reads only the tree",
-        );
-        report
+        results(cx, out)
     }
 
     fn cli(&self) -> Cli {
         CLI
+    }
+
+    /// The table a measurement's script prints from the directory it wrote.
+    #[cfg(test)]
+    fn lane_runs(&self, scratch: &std::path::Path) -> Vec<LaneRun> {
+        lane_file(scratch, "meta.json", "{\"commit\": \"c\", \"repeats\": 1}");
+        lane_file(
+            scratch,
+            "runs.jsonl",
+            "{\"row\": \"R0\", \"library\": \"wz\", \"mode\": \"client\", \"scenario\": \"S0\", \
+             \"repeat\": 1}\n",
+        );
+        vec![LaneRun::of(&[&scratch.display().to_string()])]
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "link_policy_table");
+    }
 
     fn holds(prefix: &str) {
         let all = checks();
@@ -1038,16 +1159,88 @@ mod tests {
             (none.code, none.stderr.as_str()),
             (
                 2,
-                "usage: link_policy_table.py [-h] [--selftest] [out]\nlink_policy_table.py: \
-                 error: name the results directory, or --selftest\n"
+                "usage: wz-verify link_policy_table [-h] [--selftest] [out]\nwz-verify \
+                 link_policy_table: error: name the results directory, or --selftest\n"
             )
         );
         assert_eq!(run(&["--self"]).code, 0);
         assert_eq!(run(&["out", "--selftest"]).code, 0);
-        assert_eq!(run(&["out"]).code, 2);
         assert!(run(&["a", "b"])
             .stderr
             .ends_with("error: unrecognized arguments: b\n"));
         assert!(Num::F(2.0).repr() == "2.0" && number(Num::F(92.5)) == "92.5");
+    }
+
+    fn results_of(files: &[(&str, &str)]) -> (Report, String) {
+        let scratch = wz_corpus::scratch::TempDir::new("link-policy-table-").unwrap();
+        let dir = scratch.path.join("out");
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, text) in files {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+        let out = dir.to_string_lossy().into_owned();
+        let cx = Context::new(std::path::PathBuf::from("/nonexistent"));
+        (GATE.main(&cx, std::slice::from_ref(&out)), out)
+    }
+
+    #[test]
+    fn link_policy_table_renders_the_runs_and_meta_a_directory_holds() {
+        let runs = "{\"row\": \"R0\", \"library\": \"wz\", \"mode\": \"client\", \
+                    \"scenario\": \"S3\", \"repeat\": 1, \"error\": \"no match\"}\n\n";
+        let meta = "{\"commit\": \"abc\", \"host\": \"h\", \"command\": [\"x\", \"--rows\"], \
+                    \"repeats\": 1}";
+        let (report, _) = results_of(&[("runs.jsonl", runs), ("meta.json", meta)]);
+        assert_eq!(report.code, 0, "{}", report.stderr);
+        let run = document(runs.lines().next().unwrap().as_bytes()).unwrap();
+        let meta = document(meta.as_bytes()).unwrap();
+        assert_eq!(report.stdout, format!("{}\n", render(&[run], &meta)));
+        assert!(report
+            .stdout
+            .contains("- commit: abc\n- host: h\n- command: x --rows\n"));
+        assert!(report.stdout.contains("- R0 client S3 #1: no match"));
+    }
+
+    #[test]
+    fn link_policy_table_reads_a_directory_without_meta_as_unknown() {
+        let (report, _) = results_of(&[("runs.jsonl", "")]);
+        assert_eq!(report.code, 0, "{}", report.stderr);
+        assert!(report
+            .stdout
+            .contains("- commit: ?\n- host: ?\n- command: \n- repeats: ?\n"));
+    }
+
+    #[test]
+    fn link_policy_table_refuses_a_directory_without_runs_or_with_a_bad_line() {
+        let (missing, out) = results_of(&[("meta.json", "{}")]);
+        assert_eq!(
+            (missing.code, missing.stderr),
+            (
+                2,
+                format!("link-policy-table: {out}/runs.jsonl does not exist\n")
+            )
+        );
+        let (bad, out) = results_of(&[("runs.jsonl", "{}\nnot json\n")]);
+        assert_eq!(bad.code, 1);
+        assert!(
+            bad.stderr.starts_with(&format!(
+                "link-policy-table: {out}/runs.jsonl:2 is not JSON ("
+            )),
+            "{}",
+            bad.stderr
+        );
+        let (bad_meta, out) = results_of(&[("runs.jsonl", ""), ("meta.json", "[")]);
+        assert_eq!(bad_meta.code, 1);
+        assert!(bad_meta
+            .stderr
+            .starts_with(&format!("link-policy-table: {out}/meta.json is not JSON (")));
+    }
+
+    #[test]
+    fn link_policy_table_joins_a_name_as_a_python_path() {
+        assert_eq!(joined("/a/b/", "runs.jsonl"), "/a/b/runs.jsonl");
+        assert_eq!(joined("a//./b", "runs.jsonl"), "a/b/runs.jsonl");
+        assert_eq!(joined("", "meta.json"), "meta.json");
+        assert_eq!(joined(".", "meta.json"), "meta.json");
+        assert_eq!(joined("/", "meta.json"), "/meta.json");
     }
 }

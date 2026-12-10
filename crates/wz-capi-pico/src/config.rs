@@ -30,6 +30,13 @@ use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z
 
 /// pico `Z_CONFIG_MODE_KEY` (config.h.in:84).
 pub const Z_CONFIG_MODE_KEY: u8 = 0x40;
+/// pico `Z_CONFIG_MODE_CLIENT`, the value of [`Z_CONFIG_MODE_KEY`] for a client
+/// (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @ `#define Z_CONFIG_MODE_CLIENT "client"`).
+pub const Z_CONFIG_MODE_CLIENT: &str = "client";
+/// pico `Z_CONFIG_MODE_DEFAULT`, the mode of a config that states none
+/// (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @
+/// `#define Z_CONFIG_MODE_DEFAULT Z_CONFIG_MODE_CLIENT`).
+pub const Z_CONFIG_MODE_DEFAULT: &str = Z_CONFIG_MODE_CLIENT;
 /// pico `Z_CONFIG_CONNECT_KEY` (config.h.in:95).
 pub const Z_CONFIG_CONNECT_KEY: u8 = 0x41;
 /// pico `Z_CONFIG_LISTEN_KEY` (config.h.in:103).
@@ -375,8 +382,15 @@ mod entries {
             }
             // The rows held after the replaced one move down over it, in their order; their values
             // stay where they lie in the text.
+            // `at` is a held row (`rposition`), so the rows from it to `held` are at least one and
+            // the turn by one lies within them; the test of an empty range states that to the
+            // compiler, which keeps `rotate_left`'s assertion, a panic, without it.
             if let Some(at) = replaced {
-                if let Some(rows) = self.rows.get_mut(at..self.held) {
+                if let Some(rows) = self
+                    .rows
+                    .get_mut(at..self.held)
+                    .filter(|rows| !rows.is_empty())
+                {
                     rows.rotate_left(1);
                 }
             }
@@ -391,6 +405,276 @@ mod entries {
             self.held = last.saturating_add(1);
             self.end = start.saturating_add(need);
             Z_OK
+        }
+
+        /// Keeps the values `values` names under their keys, all of them or none. Each key named
+        /// there takes, in place of every value it holds, the values named with it, one row each,
+        /// held after every other row so that the first named is read first ([`Self::walk`] reads
+        /// the row held last first, as zenoh-pico's open reads a pushed key's value pushed last
+        /// first). A key whose values are those it holds, in that order, is not written again, so
+        /// it takes no text and the place a borrow of it reads stays.
+        /// `Z_ERR_CONFIG_FAILED_INSERT`, the table as it was, when the rows or the text have no
+        /// room for the values, a value holds a NUL, which no C string the config lends carries,
+        /// or a value's writer fails.
+        ///
+        /// The values are measured, then written past every value held, and only then placed in
+        /// rows, so a refusal at any step writes no row. The text past `end` holds no value, which
+        /// is why the second step may write there and leave it on a refusal. The bytes come only
+        /// through `write_str` of whole `&str` pieces, so a value's place holds the bytes of a
+        /// `&str`, the invariant [`Self::get`] reads by.
+        #[cfg(feature = "config-document")]
+        pub(crate) fn insert_each<V: ValueText>(
+            &mut self,
+            values: impl Iterator<Item = (u8, V)> + Clone,
+        ) -> ZResult {
+            // The keys written, by their number, decided before any row moves.
+            let mut writes = KeyNumbers::default();
+            let mut need = 0usize;
+            let mut rows = self.held;
+            for (at, (key, _)) in values.clone().enumerate() {
+                if values.clone().take(at).any(|(before, _)| before == key) {
+                    continue;
+                }
+                let Ok(plan) = self.planned(key, values.clone()) else {
+                    return Z_ERR_CONFIG_FAILED_INSERT;
+                };
+                let Some(plan) = plan else { continue };
+                let (Some(next), Some(kept)) =
+                    (need.checked_add(plan.bytes), rows.checked_sub(plan.held))
+                else {
+                    return Z_ERR_CONFIG_FAILED_INSERT;
+                };
+                need = next;
+                rows = kept.saturating_add(plan.count);
+                writes.add(key);
+            }
+            let text_fits = self
+                .end
+                .checked_add(need)
+                .is_some_and(|end| end <= self.text.len());
+            if rows > self.rows.len() || !text_fits {
+                return Z_ERR_CONFIG_FAILED_INSERT;
+            }
+            // The text, past every value held, each value and its terminator in the order named.
+            let mut cursor = self.end;
+            for (key, value) in values.clone() {
+                if !writes.has(key) {
+                    continue;
+                }
+                let Some(room) = self.text.get_mut(cursor..) else {
+                    return Z_ERR_CONFIG_FAILED_INSERT;
+                };
+                let mut sink = Place { room, len: 0 };
+                if value.write_text(&mut sink).is_err() {
+                    return Z_ERR_CONFIG_FAILED_INSERT;
+                }
+                let len = sink.len;
+                let Some(terminator) = cursor.checked_add(len).and_then(|at| self.text.get_mut(at))
+                else {
+                    return Z_ERR_CONFIG_FAILED_INSERT;
+                };
+                *terminator = MaybeUninit::new(0);
+                cursor = cursor.saturating_add(len).saturating_add(1);
+            }
+            // A writer that wrote other pieces than it measured is refused before a row moves.
+            if self.end.checked_add(need) != Some(cursor) {
+                return Z_ERR_CONFIG_FAILED_INSERT;
+            }
+            // The rows: every row of a key written goes, the others keep their order, and each
+            // key's values follow them, its first named held last.
+            let mut kept = 0usize;
+            for at in 0..self.held {
+                let Some(&row) = self.held_rows().get(at) else {
+                    break;
+                };
+                if writes.has(row.key) {
+                    continue;
+                }
+                if let Some(slot) = self.rows.get_mut(kept) {
+                    *slot = MaybeUninit::new(row);
+                }
+                kept = kept.saturating_add(1);
+            }
+            let (written_from, written_to) = (self.end, cursor);
+            for (at, (key, _)) in values.clone().enumerate() {
+                if !writes.has(key) || values.clone().take(at).any(|(before, _)| before == key) {
+                    continue;
+                }
+                let count = values.clone().filter(|(named, _)| *named == key).count();
+                let mut index = 0usize;
+                let mut start = written_from;
+                for (named, _) in values.clone().filter(|(named, _)| writes.has(*named)) {
+                    let len = self.terminated_len(start, written_to);
+                    if named == key {
+                        let slot = kept
+                            .saturating_add(count)
+                            .saturating_sub(1)
+                            .saturating_sub(index);
+                        if let Some(slot) = self.rows.get_mut(slot) {
+                            *slot = MaybeUninit::new(Row {
+                                key,
+                                start: start as u32,
+                                len: len as u32,
+                            });
+                        }
+                        index = index.saturating_add(1);
+                    }
+                    start = start.saturating_add(len);
+                }
+                kept = kept.saturating_add(count);
+            }
+            self.held = kept;
+            self.end = cursor;
+            Z_OK
+        }
+
+        /// The bytes of the value written at `start` with its terminator, the text before `to`
+        /// written by [`Self::insert_each`]'s second step.
+        #[cfg(feature = "config-document")]
+        fn terminated_len(&self, start: usize, to: usize) -> usize {
+            let text = self.text.get(start..to).unwrap_or(&[]);
+            // SAFETY: the bytes between the end of the values held and `to` were written by the
+            // step that wrote every value of the call, and a `MaybeUninit<u8>` is laid out as a
+            // `u8`.
+            let text =
+                unsafe { core::slice::from_raw_parts(text.as_ptr().cast::<u8>(), text.len()) };
+            text.iter()
+                .position(|&byte| byte == 0)
+                .map_or(text.len(), |nul| nul.saturating_add(1))
+        }
+
+        /// What writing the values `values` names for `key` takes, `None` when the key holds
+        /// those values already, in the order the open reads them, or `Err` for a value whose
+        /// writer fails or that holds a NUL.
+        #[cfg(feature = "config-document")]
+        fn planned<V: ValueText>(
+            &self,
+            key: u8,
+            values: impl Iterator<Item = (u8, V)>,
+        ) -> Result<Option<Plan>, ()> {
+            let of_key = |row: &&Row| row.key == key;
+            let mut held_values = self
+                .held_rows()
+                .iter()
+                .rev()
+                .filter(of_key)
+                .map(|row| self.row_value(row).map(str::as_bytes));
+            let mut plan = Plan {
+                bytes: 0,
+                count: 0,
+                held: self.held_rows().iter().filter(of_key).count(),
+            };
+            let mut same = true;
+            for (_, value) in values.filter(|(named, _)| *named == key) {
+                let held = held_values.next().flatten();
+                let mut measure = Measure {
+                    held,
+                    len: 0,
+                    same: held.is_some(),
+                };
+                value.write_text(&mut measure).map_err(|_| ())?;
+                same = same && measure.same && held.map(<[u8]>::len) == Some(measure.len);
+                plan.bytes = measure
+                    .len
+                    .checked_add(1)
+                    .and_then(|place| plan.bytes.checked_add(place))
+                    .ok_or(())?;
+                plan.count = plan.count.saturating_add(1);
+            }
+            let same = same && held_values.next().is_none();
+            Ok((!same).then_some(plan))
+        }
+    }
+
+    /// What writing one key's values takes: the bytes of their text with terminators, their
+    /// rows, and the rows the key holds now, which they replace.
+    #[cfg(feature = "config-document")]
+    struct Plan {
+        bytes: usize,
+        count: usize,
+        held: usize,
+    }
+
+    /// A set of key numbers. Not the policy value `KeySet`, which names a closed set of key
+    /// expressions.
+    #[cfg(feature = "config-document")]
+    #[derive(Default)]
+    struct KeyNumbers([u64; 4]);
+
+    #[cfg(feature = "config-document")]
+    impl KeyNumbers {
+        fn add(&mut self, key: u8) {
+            if let Some(word) = self.0.get_mut(usize::from(key / 64)) {
+                *word |= 1u64 << (key % 64);
+            }
+        }
+
+        fn has(&self, key: u8) -> bool {
+            self.0
+                .get(usize::from(key / 64))
+                .is_some_and(|word| word & (1u64 << (key % 64)) != 0)
+        }
+    }
+
+    /// A value [`ConfigEntries::insert_each`] writes from pieces of text. It is written more than
+    /// once, and writes the same pieces each time.
+    #[cfg(feature = "config-document")]
+    pub(crate) trait ValueText {
+        /// Writes the value's pieces to `out`.
+        fn write_text(&self, out: &mut dyn core::fmt::Write) -> core::fmt::Result;
+    }
+
+    #[cfg(feature = "config-document")]
+    impl<T: ValueText + ?Sized> ValueText for &T {
+        fn write_text(&self, out: &mut dyn core::fmt::Write) -> core::fmt::Result {
+            (**self).write_text(out)
+        }
+    }
+
+    /// The length of the bytes a value writes, whether they are those its key holds, and a
+    /// refusal of a NUL.
+    #[cfg(feature = "config-document")]
+    struct Measure<'h> {
+        held: Option<&'h [u8]>,
+        len: usize,
+        same: bool,
+    }
+
+    #[cfg(feature = "config-document")]
+    impl core::fmt::Write for Measure<'_> {
+        fn write_str(&mut self, text: &str) -> core::fmt::Result {
+            if text.as_bytes().contains(&0) {
+                return Err(core::fmt::Error);
+            }
+            let end = self.len.checked_add(text.len()).ok_or(core::fmt::Error)?;
+            self.same = self.same
+                && self.held.and_then(|held| held.get(self.len..end)) == Some(text.as_bytes());
+            self.len = end;
+            Ok(())
+        }
+    }
+
+    /// The place of one value in the config's text, written from its first byte; a NUL is
+    /// refused as [`Measure`] refuses one.
+    #[cfg(feature = "config-document")]
+    struct Place<'p> {
+        room: &'p mut [MaybeUninit<u8>],
+        len: usize,
+    }
+
+    #[cfg(feature = "config-document")]
+    impl core::fmt::Write for Place<'_> {
+        fn write_str(&mut self, text: &str) -> core::fmt::Result {
+            if text.as_bytes().contains(&0) {
+                return Err(core::fmt::Error);
+            }
+            let end = self.len.checked_add(text.len()).ok_or(core::fmt::Error)?;
+            let room = self.room.get_mut(self.len..end).ok_or(core::fmt::Error)?;
+            for (slot, &byte) in room.iter_mut().zip(text.as_bytes()) {
+                *slot = MaybeUninit::new(byte);
+            }
+            self.len = end;
+            Ok(())
         }
     }
 
@@ -498,10 +782,44 @@ mod entries {
                 "text copied whole"
             );
         }
+
+        /// A replaced key's row is taken out of where it stood and held last, the rows after it
+        /// moved down in their order, whichever row it was: the only one, the first, one between
+        /// two, or the last, which has no row after it. Turned red by a replace that leaves the
+        /// row where it stood, moves the other rows out of their order, or loses one.
+        #[test]
+        fn a_replaced_row_is_held_last_whichever_row_it_was() {
+            let mut place = place_filled(0);
+            let at = place.as_mut_ptr();
+            // SAFETY: a place for one table that holds none.
+            unsafe { ConfigEntries::write_empty(at) };
+            // SAFETY: `write_empty` left a table there, borrowed nowhere else.
+            let entries = unsafe { &mut *at };
+            fn keys(entries: &ConfigEntries) -> Vec<u8> {
+                entries.held_rows().iter().map(|row| row.key).collect()
+            }
+            assert_eq!(entries.insert(1, "a"), Z_OK);
+            assert_eq!(entries.insert(1, "b"), Z_OK);
+            assert_eq!(keys(entries), [1], "the only row");
+            assert_eq!(entries.insert(2, "c"), Z_OK);
+            assert_eq!(entries.insert(3, "d"), Z_OK);
+            assert_eq!(entries.insert(1, "e"), Z_OK);
+            assert_eq!(keys(entries), [2, 3, 1], "the first row");
+            assert_eq!(entries.insert(1, "f"), Z_OK);
+            assert_eq!(keys(entries), [2, 3, 1], "the last row");
+            assert_eq!(entries.insert(3, "g"), Z_OK);
+            assert_eq!(keys(entries), [2, 1, 3], "a row between two");
+            assert_eq!(
+                [entries.get(1), entries.get(2), entries.get(3)],
+                [Some("f"), Some("c"), Some("g")]
+            );
+        }
     }
 }
 
 pub(crate) use entries::ConfigEntries;
+#[cfg(feature = "config-document")]
+pub(crate) use entries::ValueText;
 
 /// Every value zenoh-pico's open reads under one key, the last inserted first and the values of
 /// its bucket held before it after them (`ConfigEntries::walk`), read where the config holds
@@ -519,9 +837,11 @@ impl<'a> KeyValues<'a> {
         self.entries.walk(self.key)
     }
 
-    /// The value inserted last, which zenoh-pico's open tries first.
+    /// The value inserted last, which zenoh-pico's open tries first: the first of
+    /// [`Self::iter`], read by the one out-of-line read of a key's value
+    /// ([`ConfigEntries::get`]) rather than by a walk of each reader's own.
     pub(crate) fn first(self) -> Option<&'a str> {
-        self.iter().next()
+        self.entries.get(self.key)
     }
 
     /// Whether the key holds no value.
@@ -551,12 +871,16 @@ pub(crate) struct ConfigState {
     /// (`zext_config_set_link_settings`), which the open hands the engine.
     #[cfg(feature = "link-settings")]
     pub(crate) link_settings: wz_session_core::link_settings::LinkStatements,
+    /// The groups the session joins beside what the keys open, in the order the program added
+    /// them (`zext_config_group`), which the open composes with the document's.
+    #[cfg(feature = "session-groups")]
+    pub(crate) groups: crate::session_groups::GroupRows,
     /// The time base the program supplies (`zext_config_set_time_base`), which the session opened
     /// from this config times its deadlines by in place of the system's clock.
     #[cfg(feature = "time-base")]
     pub(crate) time_base: Option<wz_node_time::time_base::TimeBaseHold>,
     /// How the session opened from this config is driven (`zext_config_set_drive`).
-    #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
+    #[cfg(feature = "multi-thread")]
     pub(crate) drive: crate::drive_mode::Drive,
     /// The rows that give an entity declared with no set of links its set
     /// (`zext_config_set_entity_links`), borrowed from the program; they replace the rows the
@@ -569,7 +893,7 @@ pub(crate) struct ConfigState {
     pub(crate) key_set: Option<wz_session_core::key_catalogue::KeyCatalogue<'static>>,
     /// The region of the program's memory the session opened from this config reserves its arena
     /// in (`zext_config_set_session_region`), in place of the build's memory.
-    #[cfg(all(feature = "object-pool-region", not(feature = "engine-tokio")))]
+    #[cfg(feature = "object-pool-region")]
     pub(crate) region: Option<crate::session_region::SessionRegion>,
 }
 
@@ -615,6 +939,34 @@ impl ConfigState {
         }
     }
 
+    /// Records the values `values` names under their keys, each key's in place of the values it
+    /// held, or none of them ([`ConfigEntries::insert_each`]). Only [`Z_CONFIG_CONNECT_KEY`], the
+    /// key zenoh-pico's insert pushes ([`Self::insert`]), holds several values: any other key named
+    /// twice is refused with `Z_ERR_CONFIG_FAILED_INSERT`, as the config has one row for it. A
+    /// document is the one caller, and writes no key whose value a door judges: a value of the
+    /// limits key is refused with `Z_ERR_CONFIG_INVALID_VALUE` and the config kept, so no value of
+    /// it enters unjudged.
+    #[cfg(feature = "config-document")]
+    pub(crate) fn insert_each<V: ValueText>(
+        &mut self,
+        values: impl Iterator<Item = (u8, V)> + Clone,
+    ) -> ZResult {
+        #[cfg(feature = "config-limits")]
+        if values
+            .clone()
+            .any(|(key, _)| key == crate::config_limits::ZEXT_CONFIG_LIMITS_KEY)
+        {
+            return crate::result::Z_ERR_CONFIG_INVALID_VALUE;
+        }
+        let twice = values.clone().enumerate().any(|(at, (key, _))| {
+            key != Z_CONFIG_CONNECT_KEY && values.clone().take(at).any(|(before, _)| before == key)
+        });
+        if twice {
+            return crate::result::Z_ERR_CONFIG_FAILED_INSERT;
+        }
+        self.entries.insert_each(values)
+    }
+
     /// A config in a slot of its own, empty or a copy of `from`, written in place; `None` when the
     /// pool of configs has no free slot. Released by [`free_config`].
     fn place(from: Option<&ConfigState>) -> Option<*mut ConfigState> {
@@ -637,15 +989,17 @@ impl ConfigState {
             addr_of_mut!((*at).key_ids).write(Default::default());
             #[cfg(feature = "link-settings")]
             addr_of_mut!((*at).link_settings).write(Default::default());
+            #[cfg(feature = "session-groups")]
+            addr_of_mut!((*at).groups).write(Default::default());
             #[cfg(feature = "time-base")]
             addr_of_mut!((*at).time_base).write(None);
-            #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
+            #[cfg(feature = "multi-thread")]
             addr_of_mut!((*at).drive).write(Default::default());
             #[cfg(feature = "entity-link-table")]
             addr_of_mut!((*at).entity_links).write(crate::link_table::LinkTable::EMPTY);
             #[cfg(feature = "key-set-closed")]
             addr_of_mut!((*at).key_set).write(None);
-            #[cfg(all(feature = "object-pool-region", not(feature = "engine-tokio")))]
+            #[cfg(feature = "object-pool-region")]
             addr_of_mut!((*at).region).write(None);
             return;
         };
@@ -660,15 +1014,17 @@ impl ConfigState {
             key_ids,
             #[cfg(feature = "link-settings")]
             link_settings,
+            #[cfg(feature = "session-groups")]
+            groups,
             #[cfg(feature = "time-base")]
             time_base,
-            #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
+            #[cfg(feature = "multi-thread")]
             drive,
             #[cfg(feature = "entity-link-table")]
             entity_links,
             #[cfg(feature = "key-set-closed")]
             key_set,
-            #[cfg(all(feature = "object-pool-region", not(feature = "engine-tokio")))]
+            #[cfg(feature = "object-pool-region")]
             region,
         } = from;
         entries.write_copy(addr_of_mut!((*at).entries));
@@ -679,15 +1035,17 @@ impl ConfigState {
         addr_of_mut!((*at).key_ids).write(key_ids.clone());
         #[cfg(feature = "link-settings")]
         addr_of_mut!((*at).link_settings).write(link_settings.clone());
+        #[cfg(feature = "session-groups")]
+        addr_of_mut!((*at).groups).write(groups.clone());
         #[cfg(feature = "time-base")]
         addr_of_mut!((*at).time_base).write(time_base.clone());
-        #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
+        #[cfg(feature = "multi-thread")]
         addr_of_mut!((*at).drive).write(*drive);
         #[cfg(feature = "entity-link-table")]
         addr_of_mut!((*at).entity_links).write(entity_links.clone());
         #[cfg(feature = "key-set-closed")]
         addr_of_mut!((*at).key_set).write(*key_set);
-        #[cfg(all(feature = "object-pool-region", not(feature = "engine-tokio")))]
+        #[cfg(feature = "object-pool-region")]
         addr_of_mut!((*at).region).write(*region);
     }
 }
@@ -1364,7 +1722,6 @@ mod tests {
     }
 
     /// With the process pools, a config and its clone are each a slot of them, not the heap's.
-    #[cfg(wz_process_pools)]
     #[test]
     fn a_config_and_its_clone_lie_in_the_process_pools() {
         let config = Config::new();
@@ -1381,5 +1738,223 @@ mod tests {
                 "a config is a slot of the pools"
             );
         }
+    }
+
+    /// A value written as the pieces it names, each through its own `write_str`.
+    #[cfg(feature = "config-document")]
+    struct Pieces(&'static [&'static str]);
+
+    #[cfg(feature = "config-document")]
+    impl ValueText for Pieces {
+        fn write_text(&self, out: &mut dyn core::fmt::Write) -> core::fmt::Result {
+            self.0.iter().try_for_each(|piece| out.write_str(piece))
+        }
+    }
+
+    /// A value whose writer refuses after its first piece.
+    #[cfg(feature = "config-document")]
+    struct Failing;
+
+    #[cfg(feature = "config-document")]
+    impl ValueText for Failing {
+        fn write_text(&self, out: &mut dyn core::fmt::Write) -> core::fmt::Result {
+            out.write_str("tcp/")?;
+            Err(core::fmt::Error)
+        }
+    }
+
+    /// The values of one call are kept together, read back as the pieces they were written in,
+    /// and a call one of whose writers fails keeps none of its values. Turned red by a write that
+    /// places a value in its row before every value of the call is written.
+    #[cfg(feature = "config-document")]
+    #[test]
+    fn the_values_of_one_call_are_kept_together_or_none_is() {
+        let mut entries = ConfigEntries::default();
+        let mode = Pieces(&["pe", "er"]);
+        let listen = Pieces(&["tcp/", "127.0.0.1:7447"]);
+        let both: [(u8, &dyn ValueText); 2] =
+            [(Z_CONFIG_MODE_KEY, &mode), (Z_CONFIG_LISTEN_KEY, &listen)];
+        assert_eq!(entries.insert_each(both.into_iter()), Z_OK);
+        assert_eq!(entries.get(Z_CONFIG_MODE_KEY), Some("peer"));
+        assert_eq!(entries.get(Z_CONFIG_LISTEN_KEY), Some("tcp/127.0.0.1:7447"));
+        let client = Pieces(&["client"]);
+        let refused: [(u8, &dyn ValueText); 2] = [
+            (Z_CONFIG_MODE_KEY, &client),
+            (Z_CONFIG_CONNECT_KEY, &Failing),
+        ];
+        assert_eq!(
+            entries.insert_each(refused.into_iter()),
+            Z_ERR_CONFIG_FAILED_INSERT
+        );
+        assert_eq!(entries.get(Z_CONFIG_MODE_KEY), Some("peer"));
+        assert_eq!(entries.get(Z_CONFIG_CONNECT_KEY), None);
+        let wide = Pieces(&["\u{e9}", "\u{65e5}"]);
+        assert_eq!(
+            entries.insert_each([(Z_CONFIG_SESSION_ZID_KEY, &wide)].into_iter()),
+            Z_OK
+        );
+        assert_eq!(
+            entries.get(Z_CONFIG_SESSION_ZID_KEY),
+            Some("\u{e9}\u{65e5}")
+        );
+        assert_eq!(entries.get(Z_CONFIG_LISTEN_KEY), Some("tcp/127.0.0.1:7447"));
+    }
+
+    /// A value its key holds already takes no text and keeps the place a borrow of it reads, so a
+    /// full text still takes it; a changed value finds no room and the call keeps the old one.
+    /// Turned red by a call that writes a held value again.
+    #[cfg(feature = "config-document")]
+    #[test]
+    fn a_value_held_already_is_not_written_again() {
+        let mut config = Config::new();
+        assert_eq!(config.insert(Z_CONFIG_MODE_KEY, "peer"), Z_OK);
+        let lent = config.get(Z_CONFIG_MODE_KEY);
+        let rest = value_of(caps::CONFIG_TEXT_BYTES - "peer".len() - 2, b'c');
+        assert_eq!(config.insert(Z_CONFIG_CONNECT_KEY, &rest), Z_OK);
+        // SAFETY: the config is live, holds a `ConfigState` and is borrowed nowhere else.
+        let state = unsafe { &mut *(config.0.handle as *mut ConfigState) };
+        let same = Pieces(&["pe", "er"]);
+        assert_eq!(
+            state.insert_each([(Z_CONFIG_MODE_KEY, &same)].into_iter()),
+            Z_OK
+        );
+        assert_eq!(config.get(Z_CONFIG_MODE_KEY), lent);
+        // SAFETY: as above.
+        let state = unsafe { &mut *(config.0.handle as *mut ConfigState) };
+        let changed = Pieces(&["client"]);
+        assert_eq!(
+            state.insert_each([(Z_CONFIG_MODE_KEY, &changed)].into_iter()),
+            Z_ERR_CONFIG_FAILED_INSERT
+        );
+        assert_eq!(config.text(Z_CONFIG_MODE_KEY).as_deref(), Some("peer"));
+    }
+
+    /// New keys past the config's rows refuse the whole call: a held key named in it keeps its
+    /// value. Turned red by a call that writes the keys that fit.
+    #[cfg(feature = "config-document")]
+    #[test]
+    fn new_keys_past_the_rows_refuse_the_whole_call() {
+        let mut entries = ConfigEntries::default();
+        let keys = u8::try_from(caps::CONFIG_ENTRIES).expect("rows fit the key space");
+        for key in 0..keys - 1 {
+            assert_eq!(entries.insert(key, ""), Z_OK, "key {key}");
+        }
+        let (x, y, z) = (Pieces(&["x"]), Pieces(&["y"]), Pieces(&["z"]));
+        assert_eq!(
+            entries.insert_each([(0, &x), (keys - 1, &y), (keys, &z)].into_iter()),
+            Z_ERR_CONFIG_FAILED_INSERT
+        );
+        assert_eq!(entries.get(0), Some(""));
+        assert_eq!(entries.get(keys - 1), None);
+        assert_eq!(
+            entries.insert_each([(0, &x), (keys - 1, &y)].into_iter()),
+            Z_OK
+        );
+        assert_eq!(entries.get(0), Some("x"));
+        assert_eq!(entries.get(keys - 1), Some("y"));
+    }
+
+    /// A value that holds a NUL is refused, and the call keeps nothing. Turned red by a call that
+    /// lends a value cut at its NUL.
+    #[cfg(feature = "config-document")]
+    #[test]
+    fn a_value_with_a_nul_is_refused() {
+        let mut entries = ConfigEntries::default();
+        let (peer, nul) = (Pieces(&["peer"]), Pieces(&["tcp/", "\0"]));
+        assert_eq!(
+            entries
+                .insert_each([(Z_CONFIG_MODE_KEY, &peer), (Z_CONFIG_LISTEN_KEY, &nul)].into_iter()),
+            Z_ERR_CONFIG_FAILED_INSERT
+        );
+        assert_eq!(entries.get(Z_CONFIG_MODE_KEY), None);
+        assert_eq!(entries.get(Z_CONFIG_LISTEN_KEY), None);
+    }
+
+    /// The values named for one key replace every value it holds, the first named read first, as
+    /// zenoh-pico's open reads the value pushed last first; a key not named keeps its row, and the
+    /// same values handed again are not written again. Turned red by a call that keeps a value the
+    /// key held, holds the values so the last named is read first, or writes held values again.
+    #[cfg(feature = "config-document")]
+    #[test]
+    fn the_values_named_for_a_key_replace_every_value_it_holds() {
+        let mut entries = ConfigEntries::default();
+        assert_eq!(entries.push(Z_CONFIG_CONNECT_KEY, "tcp/old-1"), Z_OK);
+        assert_eq!(entries.insert(Z_CONFIG_MODE_KEY, "peer"), Z_OK);
+        assert_eq!(entries.push(Z_CONFIG_CONNECT_KEY, "tcp/old-2"), Z_OK);
+        let (a, b) = (Pieces(&["tcp/", "a"]), Pieces(&["tcp/b"]));
+        let named = [(Z_CONFIG_CONNECT_KEY, &a), (Z_CONFIG_CONNECT_KEY, &b)];
+        assert_eq!(entries.insert_each(named.into_iter()), Z_OK);
+        let connect = |entries: &ConfigEntries| {
+            entries
+                .walk(Z_CONFIG_CONNECT_KEY)
+                .map(String::from)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(connect(&entries), ["tcp/a", "tcp/b"]);
+        assert_eq!(entries.get(Z_CONFIG_CONNECT_KEY), Some("tcp/a"));
+        assert_eq!(entries.get(Z_CONFIG_MODE_KEY), Some("peer"));
+        let lent = entries.get(Z_CONFIG_CONNECT_KEY).map(str::as_ptr);
+        assert_eq!(entries.insert_each(named.into_iter()), Z_OK);
+        assert_eq!(entries.get(Z_CONFIG_CONNECT_KEY).map(str::as_ptr), lent);
+        let reversed = [(Z_CONFIG_CONNECT_KEY, &b), (Z_CONFIG_CONNECT_KEY, &a)];
+        assert_eq!(entries.insert_each(reversed.into_iter()), Z_OK);
+        assert_eq!(connect(&entries), ["tcp/b", "tcp/a"]);
+        let one = Pieces(&["tcp/c"]);
+        assert_eq!(
+            entries.insert_each([(Z_CONFIG_CONNECT_KEY, &one)].into_iter()),
+            Z_OK
+        );
+        assert_eq!(connect(&entries), ["tcp/c"]);
+        assert_eq!(entries.get(Z_CONFIG_MODE_KEY), Some("peer"));
+    }
+
+    /// Only the key zenoh-pico's insert pushes takes several values in one call; any other key
+    /// named twice is refused and the config keeps nothing. Turned red by a call that keeps the
+    /// last value of a key named twice.
+    #[cfg(feature = "config-document")]
+    #[test]
+    fn only_the_pushed_key_takes_several_values_in_one_call() {
+        let config = Config::new();
+        // SAFETY: the config is live, holds a `ConfigState` and is borrowed nowhere else.
+        let state = unsafe { &mut *(config.0.handle as *mut ConfigState) };
+        let (peer, client) = (Pieces(&["peer"]), Pieces(&["client"]));
+        assert_eq!(
+            state.insert_each(
+                [(Z_CONFIG_MODE_KEY, &peer), (Z_CONFIG_MODE_KEY, &client)].into_iter()
+            ),
+            Z_ERR_CONFIG_FAILED_INSERT
+        );
+        assert_eq!(state.get(Z_CONFIG_MODE_KEY), None);
+        let (a, b) = (Pieces(&["tcp/a"]), Pieces(&["tcp/b"]));
+        assert_eq!(
+            state.insert_each([(Z_CONFIG_CONNECT_KEY, &a), (Z_CONFIG_CONNECT_KEY, &b)].into_iter()),
+            Z_OK
+        );
+        assert_eq!(
+            state
+                .values(Z_CONFIG_CONNECT_KEY)
+                .iter()
+                .collect::<Vec<_>>(),
+            ["tcp/a", "tcp/b"]
+        );
+    }
+
+    /// The limits key, whose value its insert judges, is refused by the call that writes several
+    /// keys, and the config keeps what it held. Turned red by a call that records it unjudged.
+    #[cfg(all(feature = "config-document", feature = "config-limits"))]
+    #[test]
+    fn the_limits_key_is_refused_by_the_call_of_several_keys() {
+        use crate::config_limits::ZEXT_CONFIG_LIMITS_KEY as LIMITS;
+        use crate::result::Z_ERR_CONFIG_INVALID_VALUE;
+        let config = Config::new();
+        // SAFETY: the config is live, holds a `ConfigState` and is borrowed nowhere else.
+        let state = unsafe { &mut *(config.0.handle as *mut ConfigState) };
+        let (peer, limits) = (Pieces(&["peer"]), Pieces(&["MAX_SUBSCRIPTIONS=1"]));
+        assert_eq!(
+            state.insert_each([(Z_CONFIG_MODE_KEY, &peer), (LIMITS, &limits)].into_iter()),
+            Z_ERR_CONFIG_INVALID_VALUE
+        );
+        assert!(config.get(Z_CONFIG_MODE_KEY).is_null());
+        assert!(config.get(LIMITS).is_null());
     }
 }

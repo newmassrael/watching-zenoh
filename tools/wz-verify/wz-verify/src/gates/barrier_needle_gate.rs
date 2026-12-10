@@ -4,14 +4,23 @@
 //! `barrier-needle`: an e2e barrier must not wait on a string that no producer in the tree can
 //! print.
 //!
-//! The port of `scripts/lib/barrier_needle_gate.py`, whose docstring states the population (every
-//! needle handed to `wait_for_substring` or to a wrapper derived to a fixed point), what counts as a
-//! producer (the non-test literals of the crates' sources, every C source, the vendored
-//! zenoh-pico tree, the C probes embedded in tests and the printf formats of the shell scripts),
-//! the exact matcher and the two declarations. Exit codes: 0 green, 1 a finding, 2 the gate
-//! cannot see its subject (and a command line other than `--check` or `--selftest`).
+//! The gate Layer C0s of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! barrier_needle_gate`. It is the port of the script of the same name, whose output it gave byte
+//! for byte; that script is deleted, and the rule is this file's. Exit codes: 0 green, 1 a finding,
+//! 2 the gate cannot see its subject (and a command line other than `--check` or `--selftest`).
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! An end-to-end barrier must not wait on a string no producer in the tree can print. The needles
+//! are every argument handed to `wait_for_substring` and to any wrapper that forwards one of its
+//! own parameters into it, derived to a fixed point, read as a literal, a `format!` template or an
+//! identifier resolved to a `const` or `let` in the same file; any other argument is unreadable and
+//! a finding. The producers are the string literals of the non-test `crates/*/src/**` code of every
+//! crate that is not test support, of the tracked C sources and the vendored zenoh-pico tree, and
+//! the C probes embedded in tests, each read as a template whose placeholders print one token. A
+//! needle that is no substring of what some template can print is a finding.
+//!
+//! # Differences from the script
 //!
 //! 1. The files are the corpus's: the tracked files of the tree (a staged addition included), in
 //!    git's order, where the script asks `git ls-files --cached --others --exclude-standard`
@@ -43,10 +52,27 @@ use wz_corpus::py::{self, py_repr_str};
 use wz_corpus::pyre::{self, Re, NONE};
 use wz_corpus::{Corpus, SourceFile};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::gates::crossimpl_corpus::unescape_rust_string;
 use crate::gates::rust_comments::strip_comments;
 use crate::gates::silent_skip_gate::{fn_table, innermost, match_close, FnItem};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &["the checkout of vendor/zenoh-pico"],
+};
+
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
 
 const BASE_WAIT: &str = "wait_for_substring";
 /// A placeholder prints one token this long, at most.
@@ -131,6 +157,10 @@ static LEADING_REF: LazyLock<Re> = LazyLock::new(|| re(r"^&+\s*(?:mut\s+)?"));
 static CONVERSION: LazyLock<Re> =
     LazyLock::new(|| re(r"\.(?:to_string|to_owned|as_str|as_ref|into|clone)\(\)$"));
 static IDENT_ONLY: LazyLock<Re> = LazyLock::new(|| re(r"[A-Za-z_][A-Za-z0-9_]*"));
+/// A needle read off a field of a value (`engine.run.dialled`): the last name is the field.
+static FIELD_READ: LazyLock<Re> = LazyLock::new(|| {
+    re(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\.([A-Za-z_][A-Za-z0-9_]*)")
+});
 static STRING_LIT: LazyLock<Re> = LazyLock::new(|| re(r#""(?:[^"\\]|\\.)*""#));
 static CALLED: LazyLock<Re> = LazyLock::new(|| re(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\("));
 static MUT_PREFIX: LazyLock<Re> = LazyLock::new(|| re(r"^mut\s+"));
@@ -1303,6 +1333,28 @@ impl<'s> Tree<'s> {
             }
             return Some(if any_ok { Got::Texts(out) } else { Got::Echo });
         }
+        if let Some(m) = FIELD_READ.fullmatch(&e) {
+            // A field is read for every value a struct literal of the tree gives it, as a run
+            // the test stands on is one of the consts that name its lines.
+            let given = built(format!(
+                r#"\b{}\s*:\s*("(?:[^"\\]|\\.)*")"#,
+                pyre::escape(m.g(1))
+            ));
+            let values: Vec<String> = self
+                .srcs
+                .iter()
+                .flat_map(|s| {
+                    given
+                        .finditer(s.lit())
+                        .iter()
+                        .flat_map(|g| pieces(g.g(1)))
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            if !values.is_empty() {
+                return Some(Got::Texts(values));
+            }
+        }
         let mut found = pieces(&e);
         let bare = STRING_LIT.sub_str(&e, "\"\"");
         for m in CALLED.finditer(&bare) {
@@ -2336,6 +2388,21 @@ fn reader_rows(rows: &mut Rows) {
         "the forwarding call is skipped and nothing is unreadable",
         forwarded == 1 && unresolved.is_empty(),
     );
+    let fielded = Src::new(
+        "crates/c/tests/f.rs",
+        &format!(
+            "{WAIT_DEF}{}",
+            concat!(
+                "const RUN: Run = Run { dialled: \"opened at\" };\n",
+                "fn a_test() {\n    wait_for_substring(&mut f, engine.run.dialled, 5);\n}\n",
+            )
+        ),
+    );
+    let (fsites, funres, _ff, _fe) = Tree::new(std::slice::from_ref(&fielded)).needle_sites();
+    rows.expect(
+        "a needle read off a field is every value a struct literal gives that field",
+        texts_of(&fsites) == ["opened at"] && funres.is_empty(),
+    );
     let src2 = Src::new(
         "crates/c/tests/u.rs",
         &WAIT_TEXT.replace("\"never printed\"", "mystery(1)"),
@@ -2544,8 +2611,20 @@ struct BarrierNeedleGate;
 pub const GATE: &dyn Gate = &BarrierNeedleGate;
 
 impl Gate for BarrierNeedleGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/barrier_needle_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify barrier_needle_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -2566,7 +2645,7 @@ impl Gate for BarrierNeedleGate {
             [mode] if mode == "--selftest" => self.selftest(cx),
             _ => {
                 let mut report =
-                    Report::refused("usage: barrier_needle_gate.py --check | --selftest");
+                    Report::refused("usage: wz-verify barrier_needle_gate --check | --selftest");
                 report.code = 2;
                 report
             }
@@ -2578,6 +2657,12 @@ impl Gate for BarrierNeedleGate {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "barrier_needle_gate");
+    }
 
     fn run_rows(group: fn(&mut Rows)) -> Rows {
         let mut rows = Rows::default();
@@ -2617,7 +2702,7 @@ mod tests {
                 .lines()
                 .filter(|l| l.starts_with("  selftest "))
                 .count(),
-            38
+            39
         );
         assert!(report
             .stdout
@@ -2651,7 +2736,7 @@ mod tests {
             assert_eq!(report.code, 2);
             assert_eq!(
                 report.stderr,
-                "usage: barrier_needle_gate.py --check | --selftest\n"
+                "usage: wz-verify barrier_needle_gate --check | --selftest\n"
             );
             assert!(report.stdout.is_empty());
         }

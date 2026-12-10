@@ -469,7 +469,6 @@ pub fn resolve(
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
 
     use super::*;
     use crate::Suite;
@@ -505,11 +504,16 @@ mod tests {
 
     #[test]
     fn every_protocol_fact_is_held_by_the_files_it_names() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        // The facts name files across the crates, so the test declares the directory whole.
+        let root = wz_codegen_build::data_dir("crates");
         let catalogue = Catalogue::committed().unwrap();
         assert!(!catalogue.facts.is_empty());
         let read = |id: &str, path: &str| {
-            std::fs::read_to_string(root.join(path)).unwrap_or_else(|e| panic!("{id}: {path}: {e}"))
+            let within = path
+                .strip_prefix("crates/")
+                .unwrap_or_else(|| panic!("{id}: {path} is outside the declared crates/"));
+            std::fs::read_to_string(root.join(within))
+                .unwrap_or_else(|e| panic!("{id}: {path}: {e}"))
         };
         for (id, fact) in &catalogue.facts {
             for (path, text) in &fact.holds {

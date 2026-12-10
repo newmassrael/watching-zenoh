@@ -4,7 +4,7 @@
  *
  * A zenoh-pico C program whose sessions open no socket: two sessions in one process
  * joined by an in-memory transport this program implements through the extension
- * doors (zext_transport_*, zext.h). Compiled against zenoh-pico's OWN headers for
+ * functions (zext_transport_*, zext.h). Compiled against zenoh-pico's OWN headers for
  * this host plus zext.h, linked against the library built with the app-transport
  * capability.
  *

@@ -3,41 +3,26 @@
 
 //! `answer`: hold a queryable on `key` that answers every query with `reply`.
 
-use wz::runtime_tokio::session::QueryableOptions;
+use crate::sessions_driver::port::both_engines;
+use crate::sessions_driver::{Ctx, DriverSession, KeyDef, KeyKind, RoleDef};
 
-use crate::sessions_driver::{Ctx, KeyDef, KeyKind, Play, RoleDef};
-
-pub(crate) static ROLE: RoleDef = RoleDef::played(
+pub(crate) static ROLE: RoleDef = RoleDef::played_by(
     "answer",
     &[
         KeyDef::required("key", KeyKind::Keyexpr),
         KeyDef::required("reply", KeyKind::Text),
     ],
-    play,
+    both_engines!(run),
 );
 
-fn play(ctx: Ctx) -> Play {
-    Box::pin(run(ctx))
-}
-
-async fn run(ctx: Ctx) {
+async fn run<S: DriverSession>(ctx: Ctx<S>) {
     let key = ctx.text("key");
     let reply = ctx.text("reply");
     let say = ctx.say.clone();
-    let declared = ctx.session.declare_queryable(
-        key.clone(),
-        QueryableOptions::default(),
-        move |query, responder| {
-            let _ = responder.send(wz::runtime_tokio::query_sink::AnswerParts::put(
-                reply.as_bytes(),
-            ));
-            say.line(&format!(
-                "replied key={} bytes={}",
-                query.keyexpr,
-                reply.len()
-            ));
-        },
-    );
+    let bytes = reply.len();
+    let declared = ctx.session.answer(&key, reply.into_bytes(), move |asked| {
+        say.line(&format!("replied key={asked} bytes={bytes}"));
+    });
     match declared {
         Ok(_held) => {
             ctx.say.line(&format!("declared key={key}"));

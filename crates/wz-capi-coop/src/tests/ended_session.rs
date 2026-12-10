@@ -7,8 +7,8 @@
 //! the links, which are down; a query the program keeps is let go of there the same way. Each test
 //! ends its session by its link's end, which the session dials no more, and holds a CONTROL: what
 //! the ended session still holds before the undeclaration. Each is turned red by its kind's
-//! undeclaration reaching a live session alone (`CoopEngine::live` where
-//! `CoopEngine::unreleased` is taken), which leaves the row and the callback to the close.
+//! undeclaration reaching a live session alone (`Session::live` where
+//! `Session::unreleased` is taken), which leaves the row and the callback to the close.
 //!
 //! Each test runs in the simulated world (`tests::sim`) under each seed of its list: the router
 //! is the world's stand-in, and the session's reads bring the end of its link about.
@@ -17,15 +17,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 
 use wz_capi_port::{
-    EntityOrder, EntityRow, FilterPlane, MatchingSink, SessionDrive, SessionEngine, SubscriberSink,
-    WireKey,
+    EntityOrder, EntityRow, FilterPlane, FilteredRequest, InterestRule, MatchingSink, SessionApi,
+    SessionDrive, SubscriberSink, WireKey,
 };
 use wz_session_core::locality::Locality;
 use wz_session_core::sink::SampleRef;
 
 use super::sim::{each_seed, Sim, SimEngine, StandIn};
 use super::{CatchAll, Command};
-use crate::EngineHold;
+use crate::{CoopConfig, EngineHold};
 
 /// Counts its own drop: held by a callback, so the callback's drop is read off the count.
 struct Dropped(Arc<AtomicUsize>);
@@ -66,6 +66,48 @@ fn end_by_a_step(sim: &Sim, router: StandIn, engine: &SimEngine) {
     drop(router);
     sim.reads_until(engine, "the link's end to end the session", || {
         SessionDrive::is_closed(engine)
+    });
+}
+
+/// A peer whose dialled link its node closes goes on without it: the session stays open and a
+/// put on it is answered as sent, to no link, as zenoh-pico's peer drops that peer alone
+/// (`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `// Peer will be dropped thanks to the error`)
+/// and answers a send to no peer with success. The CONTROL is a client, whose session the same
+/// close ends. Turned red by a peer's dial role that ends the session at the loss of its link.
+#[test]
+fn a_peer_goes_on_when_the_node_it_dialled_closes_the_link() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, client) = opened(&sim);
+        end_by_a_step(&sim, router, &client);
+        assert!(
+            SessionDrive::is_closed(&*client),
+            "CONTROL: seed {seed:#x}: the close ends a client"
+        );
+        SessionDrive::close(&*client);
+
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let peer = sim.open(CoopConfig {
+            whatami: wz_session_core::WhatAmI::Peer,
+            ..sim.config()
+        });
+        assert_eq!(peer.faces_up(), 1, "CONTROL: the peer's link is up");
+        router.send(Command::Close);
+        drop(router);
+        sim.reads_until(&peer, "the peer's link to go", || peer.faces_up() == 0);
+        assert!(
+            !SessionDrive::is_closed(&*peer),
+            "the peer's session goes on"
+        );
+        let sent = peer.publish_on_wire_all(
+            "demo/ended/peer",
+            &WireKey::literal(),
+            b"v",
+            &wz_session_core::publish_options::PublishOptions::put(),
+        );
+        assert!(sent.is_ok(), "a put to no link is sent: {sent:?}");
+        SessionDrive::close(&*peer);
     });
 }
 
@@ -127,11 +169,13 @@ fn let_go_of_after_the_end(
 fn a_subscriber_undeclared_after_a_step_ended_the_session_is_let_go_of_then() {
     let_go_of_after_the_end(
         "demo/ended/s",
-        |guard| EntityOrder::Subscriber {
-            allowed_origin: Locality::Any,
-            sink: SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                let _held = &guard;
-            }),
+        |guard| {
+            EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    let _held = &guard;
+                }),
+            )
         },
         |engine| engine.subscriber_rows(),
     );
@@ -145,15 +189,19 @@ fn a_queryable_undeclared_after_a_step_ended_the_session_is_let_go_of_then() {
 
     let_go_of_after_the_end(
         "demo/ended/q",
-        |guard| EntityOrder::Queryable {
-            history: false,
-            complete: false,
-            allowed_origin: Locality::Any,
-            sink: QueryableSink::shared(
-                move |_query: &QueryRef<'_>, _row: wz_capi_port::QueryRow| {
-                    let _held = &guard;
-                },
-            ),
+        |guard| {
+            EntityOrder::queryable(
+                Locality::Any,
+                false,
+                false,
+                QueryableSink::shared(
+                    move |_query: &QueryRef<'_>,
+                          _row: wz_capi_port::QueryRow,
+                          _queryable: wz_capi_port::QblId| {
+                        let _held = &guard;
+                    },
+                ),
+            )
         },
         |engine| engine.read_tables(|tables| tables.queryables().iter().count()),
     );
@@ -167,11 +215,13 @@ fn a_liveliness_subscriber_undeclared_after_a_step_ended_the_session_is_let_go_o
 
     let_go_of_after_the_end(
         "demo/ended/l",
-        |guard| EntityOrder::LivelinessSubscriber {
-            history: false,
-            sink: LivelinessSink::shared(move |_sample: LivelinessSample<'_>| {
-                let _held = &guard;
-            }),
+        |guard| {
+            EntityOrder::liveliness_subscriber(
+                false,
+                LivelinessSink::shared(move |_sample: LivelinessSample<'_>| {
+                    let _held = &guard;
+                }),
+            )
         },
         |engine| engine.read_tables(|tables| tables.liveliness_subscribers().iter().count()),
     );
@@ -184,7 +234,7 @@ fn a_token_undeclared_after_a_step_ended_the_session_leaves_its_table() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (router, engine) = opened(&sim);
-        let id = declare(&engine, "demo/ended/t", EntityOrder::Token);
+        let id = declare(&engine, "demo/ended/t", EntityOrder::token());
         let tokens =
             |engine: &SimEngine| engine.read_tables(|tables| tables.tokens().iter().count());
         end_by_a_step(&sim, router, &engine);
@@ -255,7 +305,7 @@ fn a_write_filter_undeclared_after_a_step_ended_the_session_lets_go_of_its_liste
                 "demo/ended/f",
                 &WireKey::literal(),
                 None,
-                false,
+                Locality::Remote,
                 None,
             )
             .expect("a row is free")
@@ -280,6 +330,67 @@ fn a_write_filter_undeclared_after_a_step_ended_the_session_lets_go_of_its_liste
             "the filter's undeclaration let go of its listener's sink"
         );
         assert_eq!(watching(&engine), (0, 0), "both left their tables");
+        SessionDrive::close(&*engine);
+    });
+}
+
+/// A publisher's write filter, whose row holds the declaration of its key, undeclared once a step
+/// ended its session leaves its table and gives that declaration back with it, through the body a
+/// live session's undeclaration runs (`Declarations::unwatch_filter`). Turned red by that body's give-back
+/// of the filter's key (`Declarations::let_go_of_keyexpr`) left out, which leaves the declaration held.
+#[test]
+fn an_ended_sessions_filter_goes_with_its_key_given_back() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim);
+        let declared = engine
+            .declare_filtered(FilteredRequest {
+                keyexpr: "demo/ended/p",
+                held: None,
+                plane: FilterPlane::Subscribers,
+                interest: InterestRule::Aggregated,
+                destination: Locality::Remote,
+                schema: None,
+                links: wz_session_core::link_restriction::LinkRestriction::Any,
+                node: None,
+            })
+            .expect("declared");
+        end_by_a_step(&sim, router, &engine);
+        let keys =
+            |engine: &SimEngine| engine.read_tables(|tables| tables.keyexprs().iter().count());
+        assert_eq!(
+            keys(&engine),
+            1,
+            "CONTROL: the ended session holds the filter's key"
+        );
+        assert_eq!(watching(&engine), (0, 1), "CONTROL: and the filter");
+        engine.undeclare_write_filter(declared.filter);
+        assert_eq!(watching(&engine), (0, 0), "the filter left its table");
+        assert_eq!(keys(&engine), 0, "its key's declaration went with it");
+        SessionDrive::close(&*engine);
+    });
+}
+
+/// What the program undeclares on a session a step ended goes through legs that say, before any
+/// send, that nothing they tell reaches a link (`Legs::untold`), as that undeclaration sends
+/// nothing, though a face's link may stand until the close ends it. The CONTROL is an
+/// operation's hold on the open session, which lends a link. Where faces beside the dial role's
+/// are taken, turned red by `Legs::lends_no_link` reading the hold alone.
+#[test]
+fn an_undeclaration_after_a_step_ended_the_session_tells_no_link() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim);
+        assert_eq!(
+            engine.hold_lends_no_link(),
+            Some(false),
+            "CONTROL: an operation's hold lends a link"
+        );
+        end_by_a_step(&sim, router, &engine);
+        assert!(
+            engine.untold_lends_no_link(),
+            "the ended session's undeclaration lends none"
+        );
         SessionDrive::close(&*engine);
     });
 }
@@ -336,22 +447,24 @@ fn keeping(
     declare(
         engine,
         key,
-        EntityOrder::Queryable {
-            history: false,
-            complete: false,
-            allowed_origin: Locality::Any,
-            sink: QueryableSink::shared(move |_query: &QueryRef<'_>, row: QueryRow| {
-                let engine = reach.upgrade().expect("the session answering its query");
-                *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
-            }),
-        },
+        EntityOrder::queryable(
+            Locality::Any,
+            false,
+            false,
+            QueryableSink::shared(
+                move |_query: &QueryRef<'_>, row: QueryRow, _queryable: wz_capi_port::QblId| {
+                    let engine = reach.upgrade().expect("the session answering its query");
+                    *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
+                },
+            ),
+        ),
     );
     kept
 }
 
 /// A get a kept query holds open past a step that ended its session, cancelled by its token then,
-/// is let go of at the cancel: its callback, which holds its fan, is dropped, and the token holds
-/// no fan.
+/// is let go of at the cancel: its row, which holds its token link, is dropped, and the token
+/// counts no link.
 #[cfg(feature = "local-queryable")]
 #[test]
 fn a_get_cancelled_after_a_step_ended_the_session_is_let_go_of_then() {
@@ -385,7 +498,7 @@ fn a_get_cancelled_after_a_step_ended_the_session_is_let_go_of_then() {
             leg.lock().unwrap().ended,
             "the cancel let go of the get's callback"
         );
-        assert_eq!(token.active(), 0, "and of the fan it held");
+        assert_eq!(token.active(), 0, "and of the link it held");
         engine.release_query(held);
         SessionDrive::close(&*engine);
     });
@@ -433,8 +546,15 @@ fn an_owners_gets_cancelled_after_a_step_ended_the_session_are_ended_then() {
             .cast::<core::ffi::c_void>();
         // SAFETY: the owner stands for the process, and neither function holds a lock the engine
         // does.
-        let callback =
-            unsafe { wz_capi_port::ReplyCallback::of_owner(owner_reply, at, 7, owner_end) };
+        let callback = unsafe {
+            wz_capi_port::ReplyCallback::of_owner(
+                owner_reply,
+                at,
+                wz_capi_port::GetsOwner::of_place(at),
+                7,
+                owner_end,
+            )
+        };
         let issued = engine.get(
             wz_capi_port::GetAsk {
                 keyexpr: "demo/ended/o/a",
@@ -455,7 +575,11 @@ fn an_owners_gets_cancelled_after_a_step_ended_the_session_are_ended_then() {
             owner.ended.lock().unwrap().is_empty(),
             "CONTROL: the kept query holds the get open past the end"
         );
-        SessionEngine::cancel_gets_of(&*engine, core::ptr::from_ref(owner).cast(), true);
+        wz_capi_port::SessionApi::cancel_gets_of(
+            &*engine,
+            wz_capi_port::GetsOwner::of_place(owner),
+            true,
+        );
         assert_eq!(
             *owner.ended.lock().unwrap(),
             [7],

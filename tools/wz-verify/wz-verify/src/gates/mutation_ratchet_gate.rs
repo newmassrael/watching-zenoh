@@ -4,12 +4,23 @@
 //! `mutation-ratchet`: how much of a change to the code its tests notice, held so that it can
 //! only grow.
 //!
-//! The port of `scripts/lib/mutation_ratchet_gate.py`, whose docstring states what is measured,
-//! what is held and each mode. `scripts/run-ci.sh` runs `--declared` (Layer C0); Layer Cmut runs
-//! cargo-mutants itself and hands its outcomes to `--check` and `--rows`, which read them and run
-//! nothing, so every mode is ported.
+//! The gate Layers C0 and Cmut of `scripts/run-ci.sh` run, as
+//! `scripts/wz-verify.sh mutation_ratchet_gate`. It is the port of the script of the same name,
+//! whose output it gave byte for byte; that script is deleted, and the rule is this file's. Layer
+//! Cmut runs cargo-mutants itself and hands its outcomes to `--check` and `--rows`, which read them
+//! and run nothing; the mutation workflow reads its scopes with `--parts-json`.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! How much of a change to the code its tests notice is held so that it can only grow. A scope of
+//! `deploy/mutation_ratchet.json` names a crate and files of it; Layer Cmut hands each to
+//! cargo-mutants and the outcomes to `--check` and `--rows`. A scope's kill rate (caught /
+//! (caught + missed)) falling below its row, or its missed count rising above it, fails, and a null
+//! row fails with the commands that fill it; a run that cannot be read as a measurement is refused
+//! rather than read as clean. `--declared` holds the table's scopes to the tree, and `--parts`,
+//! `--parts-json`, `--argv` and `--tool-version` give the lane its cut and its commands.
+//!
+//! # Differences from the script
 //!
 //! 1. The committed table and the package manifests are read from the corpus (README, case 12);
 //!    Python reads the working tree. A table named by `--table` and the outcomes files are read
@@ -28,11 +39,25 @@ use wz_corpus::argparse::{Arg, Args, Cli, Group};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{prog, Context, Gate, Report};
+#[cfg(test)]
+use crate::gate::{lane_file, LaneRun};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 
 use super::no_heap_ratchet_gate::pyjson::{self, Pj};
 use super::no_heap_ratchet_gate::{os_error, path_str};
 use super::unhonoured_kind_evidence_gate::decode_error;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[
+        "the location of the tree",
+        "the outcomes --check or --rows names",
+        "the table --table names",
+    ],
+};
 
 const TABLE: &str = "deploy/mutation_ratchet.json";
 /// The cargo workspace cargo-mutants copies; its outcomes name files relative to it.
@@ -673,7 +698,7 @@ fn null_row(name: &str, row: &Row) -> String {
         "scope {name} has no row in {TABLE}: it was never measured. Measure it with \
          `WZ_DECLINED_EXPECT= WZ_CMUT_PART={name} bash scripts/run-ci.sh --layer Cmut` (the \
          nightly job arms WZ_DECLINED_EXPECT empty the same way), print its row with \
-         `python3 scripts/lib/mutation_ratchet_gate.py --rows <its outcomes.json>` and commit \
+         `bash scripts/wz-verify.sh mutation_ratchet_gate --rows <its outcomes.json>` and commit \
          that object as scopes.{name}.row. The row this run measured: {}",
         pyjson::dumps(&row.as_json())
     )
@@ -779,6 +804,11 @@ fn fail_lines(report: &mut Report, findings: &[String]) {
     }
 }
 
+/// A table `--table` names, read from the disk.
+const TABLE_GIVEN: &str = "the table --table names";
+/// The mutation outcomes `--check` or `--rows` names, read from the disk.
+const OUTCOMES: &str = "the outcomes --check or --rows names";
+
 fn run(cx: &Context, args: &Args) -> Report {
     let mut report = Report::default();
     let tree = match cx.corpus() {
@@ -788,7 +818,10 @@ fn run(cx: &Context, args: &Args) -> Report {
     let (shown, bytes) = match args.value("table") {
         Some(path) => (
             path_str(path),
-            std::fs::read(path).map_err(|e| os_error(&e, &path_str(path))),
+            cx.tracer()
+                .outside(TABLE_GIVEN)
+                .read(path)
+                .map_err(|e| os_error(&e, &path_str(path))),
         ),
         None => {
             let shown = format!("{}/{TABLE}", cx.root().display());
@@ -881,7 +914,12 @@ fn run(cx: &Context, args: &Args) -> Report {
         .iter()
         .map(|p| {
             let shown = path_str(p);
-            let text = read_text(std::fs::read(p).map_err(|e| os_error(&e, &shown)));
+            let text = read_text(
+                cx.tracer()
+                    .outside(OUTCOMES)
+                    .read(p)
+                    .map_err(|e| os_error(&e, &shown)),
+            );
             (shown, text)
         })
         .collect();
@@ -1501,8 +1539,16 @@ pub const GATE: &dyn Gate = &MutationRatchet;
 pub struct MutationRatchet;
 
 impl Gate for MutationRatchet {
-    fn python(&self) -> &'static str {
-        "scripts/lib/mutation_ratchet_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify mutation_ratchet_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -1533,11 +1579,45 @@ impl Gate for MutationRatchet {
     fn cli(&self) -> Cli {
         CLI
     }
+
+    /// Layer Cmut's reads of the table, and the workflow's.
+    #[cfg(test)]
+    fn lane_forms(&self) -> &'static [&'static [&'static str]] {
+        &[
+            &["--tool-version"],
+            &["--parts"],
+            &["--parts-json"],
+            &[
+                "--argv",
+                "session-core-sequence",
+                "--output",
+                "target/cmut/session-core-sequence/out",
+                "--jobs",
+                "2",
+            ],
+        ]
+    }
+
+    /// Layer Cmut's judgement of the outcomes cargo-mutants wrote, and the rows they measure.
+    #[cfg(test)]
+    fn lane_runs(&self, scratch: &std::path::Path) -> Vec<LaneRun> {
+        let outcomes = lane_file(scratch, "outcomes.json", r#"{"outcomes": []}"#);
+        vec![
+            LaneRun::of(&["--check", &outcomes, "--expect", "session-core-sequence"]),
+            LaneRun::of(&["--rows", &outcomes]),
+        ]
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "mutation_ratchet_gate");
+    }
 
     #[test]
     fn mutation_ratchet_reads_the_package_name_from_its_section() {
@@ -1618,7 +1698,7 @@ mod tests {
         let report = MutationRatchet.main(&cx, &[]);
         assert_eq!(report.code, 2);
         assert!(report.stderr.ends_with(
-            "mutation_ratchet_gate.py: error: one of the arguments --selftest --declared --parts \
+            "wz-verify mutation_ratchet_gate: error: one of the arguments --selftest --declared --parts \
              --parts-json --tool-version --argv --check --rows is required\n"
         ));
         let report = MutationRatchet.main(&cx, &["--parts".to_string(), "--declared".to_string()]);

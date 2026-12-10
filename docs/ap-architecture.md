@@ -169,8 +169,8 @@ verdict), not the places that read it; "per face" multiplies by the faces a sess
 | a write filter and its interest | `FilterEntry` and `FilterCache`; per face `FaceEntry::filters` (a `MatchingInterestHold`); `face_epochs`, `mcast_epochs` | 2 + 1 per face | `WriteFilterRow`, its verdict kept against the routing's version |
 | a declared key expression | the registry's `SessionTables::keyexprs` and each entity's `WireKey` and held handles; `wz-capi-c` `DeclaredKeyexpr`; on a node `wz-zenoh` `RouterKeys` | 2 tables | one `keyexprs` table, on every mode |
 | ids | the registry's entity ids; `next_match_id`, `next_filter_id`, `next_group_id`, `next_face_watcher_id`, `last_decl_watch_id`; on a node `RouterEngine::ids` (`wz-zenoh`), `next_hosted_id` (the hat), `next_request` and the port engine's `next_entity_id` and `next_local_id` | 11 counters | `SessionTables` mints entity, key expression and request ids; a handle names the rest |
-| a pending get | `wz-zenoh` `PendingQueries` and `QuerierEntry`; the registry's fan (`QueryTargets`, `QueryFace`) under the port's `CancellableFan`; per face the observer's `Requesters` (request id, a consolidation of its own); on a node `local_face.rs` (`QueryHold`, `ReplyRegistry`) | 3 + 1 per face | one `PendingGetRow` with its legs and one consolidation |
-| a query held past its handler, and its Final | `final_holds` per face; the port's `HeldSlab` and `lodge`; `wz-capi-c` `HeldRoute` and `PendingReply`; the router's `HeldRouterQuery` | 4 | one held-query row of the routing: the Final goes with the last holder |
+| a pending get | `wz-zenoh` `PendingQueries` and `QuerierEntry`; the registry's fan (`QueryTargets`, `QueryFace`) under the port's `TokenLink`; per face the observer's `Requesters` (request id, a consolidation of its own); on a node `local_face.rs` (`QueryHold`, `ReplyRegistry`) | 3 + 1 per face | one `PendingGetRow` with its legs and one consolidation |
+| a query held past its handler, and its Final | `final_holds` per face; the session core's `HeldSlab` and the port's `lodge`; `wz-capi-c` `HeldRoute` and `PendingReply`; the router's `HeldRouterQuery` | 4 | one held-query row of the routing: the Final goes with the last holder |
 | a face: its link, its peer's zid, its direction | the registry's `faces` (`FaceEntry`: the session, the peer zid, `dialled`) and its four sender views; the router's `Tables::faces` (`RouterFaceState`) and `joined_links`; the transport's own facts | 2 models, 5 views in one | the routing's one face table; L2 holds the transport; a sender's view is a version of the table |
 | who listens to faces coming and going | the registry's `face_watchers`; the router's `FaceWatches` and `FaceEvents`; `wz-zenoh` `transport_listeners` and `link_listeners` | 2 + the façade's | one face event list of the routing |
 | where the node listens | the registry's `listen_locators` and `group_locators`; `RouterState::listen_locators` | 2 | the driver's listeners, read by the routing for a Hello and the admin space |
@@ -253,7 +253,7 @@ overwrite) are a face's policy in the routing, where upstream's are.
 
 A9. **One open.** A configuration document is resolved once into one plan (`OpenPlan` of
 `wz-capi-core/src/open_plan.rs` today, beside the runtime's own reader in
-`wz-runtime-tokio/src/zenoh_config.rs`) that every preset's open consumes. Whether a key is
+`wz-open-plan/src/zenoh_config.rs`) that every preset's open consumes. Whether a key is
 applied by the session (`SESSION_HONOURED_KEYS`) or by the engine is a column of the one table of
 decision D6 of `docs/zenoh-api-on-the-engine.md`.
 

@@ -71,6 +71,30 @@ pub use crate::{
 /// for a tree that has changes (or `release` where the build has no history to ask).
 pub const GIT_VERSION: &str = env!("WZ_ZENOH_GIT_VERSION");
 
+/// The features this build was compiled with, each as ` zenoh/<feature>`, as upstream's constant
+/// lists them (`zenoh/src/lib.rs` @ `pub const FEATURES`): upstream's that this crate declares, and
+/// the engine its sessions run on (`engine-tokio`, `engine-coop`; `build.rs` runs the tokio one
+/// where both are on).
+pub const FEATURES: &str = zenoh_util::concat_enabled_features!(
+    prefix = "zenoh",
+    features = [
+        "shared-memory",
+        "transport_quic",
+        "transport_serial",
+        "transport_unixpipe",
+        "transport_tcp",
+        "transport_tls",
+        "transport_udp",
+        "transport_unixsock-stream",
+        "transport_ws",
+        "transport_vsock",
+        "unstable",
+        "engine-tokio",
+        "engine-coop",
+        "default"
+    ]
+);
+
 /// # Payload primitives and encoding
 ///
 /// The [`ZBytes`](crate::bytes::ZBytes) type is Zenoh's representation of raw byte data.
@@ -419,12 +443,20 @@ pub mod timestamp_stack {
     };
 }
 
+#[cfg(all(
+    feature = "plugins",
+    not(all(feature = "unstable", feature = "internal"))
+))]
+compile_error!(
+    "Plugin support is internal and unstable. The `unstable` and `internal` features must be enabled to use `plugins`."
+);
+
 /// What zenoh's own crates and the language bindings reach into: the traits of the builders, which
 /// the builders of a sample implement, the node sessions share, the task controller of
-/// `zenoh-task`, which the ecosystem's crates spawn and stop their tasks through, and the helpers of
-/// the family's own crates, which the ecosystem crate `zenoh-ext` names through this module. The
-/// rest of upstream's module (the plugins, the buffers and the timers) arrives with the slices that
-/// give them a body.
+/// `zenoh-task`, which the ecosystem's crates spawn and stop their tasks through, the helpers of
+/// the family's own crates, which the ecosystem crate `zenoh-ext` names through this module, and
+/// the check a started plugin makes of its configuration. The rest of upstream's module (the
+/// plugins manager, the buffers and the timers) arrives with the slices that give them a body.
 #[zenoh_macros::internal]
 pub mod internal {
     pub use zenoh_core::{zasynclock, zerror, zlock, zread, ztimeout, zwrite, ResolveFuture};
@@ -435,12 +467,41 @@ pub mod internal {
     /// The node's clock as a session lends it ([`Session::hlc`](crate::Session::hlc)).
     pub use crate::api::session::NodeHlc;
 
+    /// The levels a test has each link's Init announce
+    /// ([`Config::state_handshake_offer`](crate::Config::state_handshake_offer)) and the axes a
+    /// link's handshake settled ([`Session::negotiated_axes`](crate::Session::negotiated_axes)).
+    #[cfg(feature = "engine-coop")]
+    pub use wz_session_core::handshake_axes::{
+        HandshakeOffer, HandshakeOfferRefused, InitSizes, NegotiatedAxes,
+    };
+
+    /// What the ecosystem crate `zenoh-ext` hosts its advanced entities through: the engine a
+    /// session runs on and its node clock, held as the hosts of the C ABIs hold them, and the
+    /// readings between this crate's types and the engine's that a hosted put needs.
+    #[cfg(feature = "advanced-host")]
+    pub mod advanced_host {
+        pub use crate::api::session::advanced_host::{
+            encoding_hint, engine_congestion, engine_locality, engine_priority, entity_global_id,
+            hosted_subscriber, stamps_of, timestamp_hint, EngineHold, SampleReader, SessionHost,
+        };
+    }
+
     /// The node several sessions share, and the session that is made on it
     /// ([`session::init`](crate::session::init)), and the roles of the family's runtime pool.
     pub mod runtime {
         pub use zenoh_runtime::ZRuntime;
 
         pub use crate::api::runtime::{DynamicRuntime, Runtime, RuntimeBuilder};
+    }
+    /// Plugins support: what a started plugin answers when its configuration is about to change
+    /// ([`Session::start_plugin`](crate::Session::start_plugin)).
+    #[cfg(feature = "plugins")]
+    pub mod plugins {
+        /// Where a node places a storage added without a volume
+        /// ([`Session::place_unnamed_storages`](crate::Session::place_unnamed_storages)).
+        #[cfg(feature = "storage-placement")]
+        pub use crate::api::plugins::UnnamedStorageVolume;
+        pub use crate::api::plugins::{Response, RunningPlugin, RunningPluginTrait};
     }
     #[zenoh_macros::unstable]
     pub mod builders {
@@ -636,6 +697,20 @@ pub mod matching {
     };
 }
 
+/// # What the peers of a session's links declare and retract
+///
+/// A watch told each declaration of one kind that the peers make and retract, with the id it was
+/// declared under, its key and the peer
+/// ([`Session::declare_declaration_watch`](crate::Session::declare_declaration_watch)). wz's own,
+/// not upstream's: a program that names it is not portable to zenoh.
+#[cfg(feature = "declaration-watch")]
+pub mod declaration_watch {
+    pub use crate::api::declaration_watch::{
+        DeclarationEvent, DeclarationKind, DeclarationWatch, DeclarationWatchBuilder,
+        DeclarationWatchUndeclaration,
+    };
+}
+
 /// # Publish/subscribe primitives
 ///
 /// The builders of a publication and of a publisher, the publisher and the subscriber.
@@ -691,6 +766,11 @@ pub mod session {
         info::SessionInfo,
         session::{open, Session, SessionClosedError, Undeclarable},
     };
+    // A wz-only door, so it is outside the surface the build holds to upstream's unless the
+    // feature is asked for: the open for a driver of the program's, the driver's end of the
+    // session, and what a driver the program writes itself names a turn and its wait by.
+    #[cfg(feature = "program-driver")]
+    pub use crate::api::{builders::session::DrivenOpenBuilder, session::SessionDriver};
     #[zenoh_macros::unstable]
     pub use crate::api::{
         builders::{
@@ -705,6 +785,8 @@ pub mod session {
         },
         info::{Link, LinkEvent, Transport, TransportEvent},
     };
+    #[cfg(feature = "program-driver")]
+    pub use wz_capi_port::{DriveHandle, DrivenRun, DrivenSession, DrivenTurn};
 }
 
 /// # Callback handler trait.
@@ -849,6 +931,17 @@ pub mod config {
     // each value came from.
     #[cfg(feature = "open-policies")]
     pub use wz_session_core::policy_document::{Origin, Provenance, Resolved};
+    // A wz-only door: the transport a program supplies in place of the system's sockets
+    // (`Config::set_transport`), and what its port and its calls name a link and its state by.
+    #[cfg(feature = "app-transport")]
+    pub use crate::api::program_transport::{
+        AppLinkKind, AppPort, InboundRefusal, LinkHandle, ProgramEvent, ProgramOpen, ProgramSend,
+        ProgramTransport,
+    };
+    // A wz-only door: the time a program supplies in place of the system's clock
+    // (`Config::set_time_base`), and the read it is made of.
+    #[cfg(feature = "time-base")]
+    pub use crate::api::time_base::{ProgramTime, TimeBase};
 }
 
 /// The helpers `internal` re-exports reach a caller by the paths the ecosystem crate names, and they

@@ -45,7 +45,8 @@ evaluated in the order it is written, with the values the text itself gives:
     with every feature. Any other loop is read once, every value its variable takes at once;
   * a variable no text binds is unset where the lane runs, under the environment of its hosted job:
     `${X:-d}` is `d` and `${X:+w}` is empty;
-  * `$(python3 x.py ...)` of a program of the tree, with words the text gives, is what it prints:
+  * `$(python3 x.py ...)` of a program of the tree, and `$(bash scripts/wz-verify.sh <gate> ...)`
+    of a gate (`lane_digest.gate_reads` keys it), with words the text gives, is what it prints:
     the plan runs it (`Queries`, in the root, the root's path read back as the root), as
     `pico_tokio_args` and the footprint lane's `RUSTFLAGS` read `wz_config.py` and
     `build_normalization.py`;
@@ -88,7 +89,7 @@ not give is passed as `@UNKNOWN@`, and the program refuses a run whose builds su
 be asked about, is read from its code. A lane is DERIVED (every build it makes is a shape), PARTIAL,
 UNDERIVED, or NO-BUILD (it makes none). `plan` prints every shape and every UNDERIVED line; `check` fails while one is left. A
 lane whose builds a planner of its own decides is read through that planner (`PROVIDERS`): the LEGS
-rows of `nondefault-tests-gate.sh`, and the configurations `allfeat_clippy_plan.py` gives Layer C1bf.
+rows of `nondefault-tests-gate.sh`, and the configurations the `allfeat_clippy_plan` gate gives Layer C1bf.
 
     preflight_shapes.py plan [--lanes L,M] [--history H]
                                             the shapes, each lane's reading, the programs run, the
@@ -96,10 +97,6 @@ rows of `nondefault-tests-gate.sh`, and the configurations `allfeat_clippy_plan.
                                             shapes are expected to take, by workspace (TIME lines)
     preflight_shapes.py units [--lanes L,M] the plan of [checks.preflight] (JSON Lines, bx reads it)
     preflight_shapes.py check [--lanes L,M] the plan; exit 1 while a lane is PARTIAL or UNDERIVED
-    preflight_shapes.py run-shape --cwd D [--env K=V]... -- cargo ...
-                                            one unit: build one shape, print PASS, or FAIL with its
-                                            first error lines; exit 0, 1, or 3 when the machine has
-                                            no standard library for the shape's target
     preflight_shapes.py report --units U --results R
                                             one line a shape from bx's results, a failure first
     preflight_shapes.py record --results R --history H
@@ -107,9 +104,14 @@ rows of `nondefault-tests-gate.sh`, and the configurations `allfeat_clippy_plan.
                                             machine-local history `plan --history` reads
     preflight_shapes.py --selftest
 
+A unit runs `scripts/lib/shape_runner.py` (one shape: PASS, or FAIL with its first error lines),
+a program of its own so that the blob in every shape's key is the run's and not this reader's. With
+`units --keys-out`, each unit hands the runner its key's listing (`--inputs`, `audit_word`), and
+the runner checks a pass against what the build read (its dep-info): a read the key leaves out is
+UNSOUND, a red, and no pass is kept under that key.
+
 Exit: 0 done; 1 a shape failed, or (check) a lane is not derived; 2 usage, or no plan could be made;
-3 (run-shape) the machine cannot build the shape's target, (report) no shape failed and one was not
-measured.
+3 (report) no shape failed and one was not measured.
 """
 
 from __future__ import annotations
@@ -125,6 +127,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
 import zlib
 from dataclasses import dataclass, field
@@ -132,19 +135,23 @@ from pathlib import Path
 from typing import Callable, Iterable, Protocol
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import runci_plan  # noqa: E402  (a sibling: the dispatch table, read one way)
+import shape_runner  # noqa: E402  (the run a unit makes)
+from shape_runner import HOST, NO_TARGET, ROOT, SAY, UNAUDITED, UNSOUND  # noqa: E402
+import plan_store  # noqa: E402
+import row_table  # noqa: E402
 
 RUNCI = "scripts/run-ci.sh"
-#: The file whose ERE names the lines of a build log that carry an error: one statement of it.
-BUILD_EVIDENCE = "scripts/lib/build-evidence.sh"
 #: The file that states how `wz_test_args` finds a test file's target.
 TEST_TARGET = "scripts/lib/test_target.sh"
 #: The names a lane's text gives the repository root: they hold the root whatever the text binds.
 ROOT_NAMES = frozenset({"repo_root", "REPO_ROOT", "ROOT", "REPO", "root", "repo", "_wz_tt_root"})
-#: What stands for the root in a value, and for the machine's host triple until a unit runs.
-ROOT = "@ROOT@"
-HOST = "{host}"
+#: The program a unit runs (`shape_runner.py`), whose blob is in every shape's key.
+RUNNER = "scripts/lib/shape_runner.py"
+#: The exits of a unit that measured nothing: no standard library for its target, or reads that
+#: could not be read (`shape_runner.UNAUDITED`).
+UNMEASURED_STATUSES = (NO_TARGET, UNAUDITED)
 #: Functions of the dispatch script whose output is a fact of the machine a unit runs on, not of
 #: the text. A plan is refused while the script no longer defines one of them.
 MACHINE_FUNCTIONS = {"rust_host_triple": HOST}
@@ -179,16 +186,8 @@ UNKNOWN_WORD = "@UNKNOWN@"
 MAX_ITERATIONS = 128
 #: How deep a function call is followed.
 MAX_DEPTH = 8
-#: The exit status of a unit whose machine has no standard library for its target: bx reads it as
-#: `unmeasured_status`, no verdict, and tries the unit on another machine.
-NO_TARGET = 3
 #: The exit of `report` when no shape failed and one was not measured (2 is a usage error's).
 UNMEASURED_EXIT = 3
-#: What a failed shape prints: its first error lines, then its tail.
-FIRST_LINES = 16
-TAIL_LINES = 30
-#: The prefix of every line a unit prints, so a reader of bx's output finds them.
-SAY = "preflight:"
 #: bx's grammar for a unit's name and for each of its `exclusive` keys: `is_unit_name` of bx's
 #: crates/bx-fleet/src/declaration.rs (release 39e27728), which `check_unit` of its plan-line
 #: reader (crates/bx-fleet/src/checks.rs) applies to both. A line that breaks it is not a refused
@@ -709,10 +708,29 @@ class _Lexer:
         return items, i
 
 
+#: The items of each shell text read in this process, or why it does not read. A plan reads the
+#: same sourced files, scripts and substitutions once for every lane and every evaluation of one,
+#: and nothing changes a text's items once they are read.
+_SHELL_ITEMS: dict[str, list | ShellSyntax] = {}
+#: How many texts the lexer read, and how many reads `_SHELL_ITEMS` answered.
+SHELL_READS = {"lexed": 0, "remembered": 0}
+
+
 def read_shell(text: str) -> list:
     """The items of a shell text (see `Cmd`); ShellSyntax where it cannot be split."""
-    items, _ = _Lexer(text).read(0, None)
-    return items
+    got = _SHELL_ITEMS.get(text)
+    if got is None:
+        SHELL_READS["lexed"] += 1
+        try:
+            got, _ = _Lexer(text).read(0, None)
+        except ShellSyntax as err:
+            got = err
+        _SHELL_ITEMS[text] = got
+    else:
+        SHELL_READS["remembered"] += 1
+    if isinstance(got, ShellSyntax):
+        raise ShellSyntax(*got.args)
+    return got
 
 
 # -- values ------------------------------------------------------------------------------------
@@ -1067,7 +1085,7 @@ class Evaluator:
         self.negative = False
         #: runs a python program of the tree whose output a lane captures (`Queries`); None reads
         #: none
-        self.query: Callable[[str, list[str], list[str]], str | int] | None = None
+        self.query: Callable[[str, list[str], list[str], str], str | int] | None = None
         #: whether every function the text calls is followed (the code outside the lanes), not only
         #: those that build or whose output is captured
         self.follow = False
@@ -1597,7 +1615,7 @@ class Evaluator:
             if rel is None:
                 return None
             is_file = rel in self.tree.entries
-            is_dir = rel == "" or any(p.startswith(rel + "/") for p in self.tree.entries)
+            is_dir = rel == "" or bool(under(self.tree, rel))
             held = is_file if values[0] == "-f" else (is_dir if values[0] == "-d" else is_file or is_dir)
             return True if held else None
         if len(values) == 3 and values[1] in ("==", "=", "!="):
@@ -1684,14 +1702,14 @@ class Evaluator:
         elif prog in self.primitives:
             self.primitives[prog](rest)
         elif prog in ("bash", "sh"):
-            self.shell_script(here, cwd, env, rest, depth)
+            self.shell_script(here, cwd, env, rest, depth, [prog, *rest])
         elif prog in INTERPRETERS:
             self.python_script(here, cwd, rest, [prog, *rest], env)
         elif _SCRIPT_PATH.search(prog) and not self.defined(prog):
             if prog.endswith(".py"):
                 self.python_script(here, cwd, [prog, *rest], [prog, *rest], env)
             else:
-                self.shell_script(here, cwd, env, [prog, *rest], depth)
+                self.shell_script(here, cwd, env, [prog, *rest], depth, [prog, *rest])
         elif prog in MACHINE_FUNCTIONS:
             return
         elif self.defined(prog) and (self.builds(prog) or self.capture is not None or self.follow):
@@ -1702,9 +1720,15 @@ class Evaluator:
             finally:
                 self.cwd = saved
 
-    def shell_script(self, here: str, cwd: str | None, env: list[str], rest: list[str], depth: int) -> None:
-        """A shell script run as a program: its cargo calls are the lane's, read in a process of its
-        own that inherits only what is exported (or read through `PROVIDERS`)."""
+    def shell_script(self, here: str, cwd: str | None, env: list[str], rest: list[str], depth: int,
+                     argv: list[str]) -> None:
+        """A shell script run as a program (`argv`, its words after the interpreter `rest`): its
+        cargo calls are the lane's, read in a process of its own that inherits only what is
+        exported (or read through `PROVIDERS`). A gate's run through the wrapper of the gates,
+        where a lane captures it, is what it prints when the plan runs it (`ask`), as a python
+        program's is."""
+        from lane_digest import WZ_VERIFY
+
         i = 0
         code = None
         while i < len(rest) and rest[i].startswith("-"):
@@ -1733,6 +1757,9 @@ class Evaluator:
             args, text = rest[i + 1:], self.tree.text(path)
             if text is None:
                 return
+            if path == WZ_VERIFY and self.capture is not None:
+                self.capture.append(self.ask(cwd, env, list(argv), path,
+                                             "$(" + " ".join(shown(w) for w in argv)[:60] + ")"))
         self.scripts.append((here, path, args))
         provider = self.providers.get(path)
         if provider is not None:
@@ -1849,7 +1876,7 @@ class Evaluator:
         # What the lane exports reaches the program as it reaches a build; a value the text does
         # not give is left as the plan's own environment has it.
         given = [f"{k}={v}" for k, v in self.exported_words().items() if not unknowns(v)]
-        got = self.query(cwd, given + list(env), list(argv))
+        got = self.query(cwd, given + list(env), list(argv), path)
         if isinstance(got, str):
             return got
         return Unknown(f"{name}, which exited {got}")
@@ -2375,8 +2402,8 @@ def test_target(tree: Tree, crate: str, name: str) -> str | None:
     if f"{base}/{name}.rs" in tree.entries:
         return name
     suffix = f"/files/{name}.rs"
-    for path in sorted(tree.entries):
-        if path.startswith(base + "/") and path.endswith(suffix):
+    for path in under(tree, base):
+        if path.endswith(suffix):
             middle = path[len(base) + 1:-len(suffix)]
             if middle and "/" not in middle:
                 return middle
@@ -2793,11 +2820,11 @@ def bx_name_problems(units_: Iterable[dict]) -> list[str]:
 
 
 def unit(shape: Shape, workspace: str) -> dict:
-    argv = ["python3", "scripts/lib/preflight_shapes.py", "run-shape", "--cwd", shape.cwd or "."]
+    argv = ["python3", RUNNER, "--cwd", shape.cwd or "."]
     for e in shape.env:
         argv += ["--env", e]
     return {"name": shape.name(), "argv": argv + ["--", "cargo", *shape.cargo()],
-            "exclusive": [target_key(workspace)], "unmeasured_status": [NO_TARGET]}
+            "exclusive": [target_key(workspace)], "unmeasured_status": list(UNMEASURED_STATUSES)}
 
 
 # -- python programs -----------------------------------------------------------------------------
@@ -2871,6 +2898,8 @@ class Reading:
     unread: list[Unread] = field(default_factory=list)
     #: (where, the command as the lane spells it) of each build the lane wants to fail
     negative: list[tuple[str, str]] = field(default_factory=list)
+    #: the seconds the reading took, the programs it ran for a captured value among them
+    seconds: float = field(default=0.0, compare=False)
 
     def say(self, u: Unread) -> None:
         """Note a part not derived, once however many evaluations reach it."""
@@ -2886,16 +2915,224 @@ class Reading:
 Provider = Callable[[Tree, list, str], tuple[list, list]]
 
 
+# -- what a lane's reading read, and the readings kept by it -------------------------------------
+
+
+def under(tree: Tree, directory: str) -> list[str]:
+    """The tracked paths below `directory`, sorted (git_tree's `under` where the tree has one)."""
+    own = getattr(tree, "under", None)
+    if own is not None:
+        return own(directory)
+    prefix = directory.rstrip("/") + "/"
+    return sorted(p for p in tree.entries if p.startswith(prefix))
+
+
+def _mark(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest()
+
+
+def text_mark(tree: Tree, path: str) -> str | None:
+    """What a read of `path` is read for: its blob where the tree names one, else its text's
+    hash; None for no file."""
+    oid = getattr(tree.entries.get(path), "oid", None) if hasattr(tree.entries, "get") else None
+    if oid is not None:
+        return oid
+    text = tree.text(path)
+    return None if text is None else _mark(text)
+
+
+def answer_mark(got: str | int) -> str:
+    """What a program run for a captured value answered: its output, or its exit."""
+    return _mark(got) if isinstance(got, str) else f"exit {got}"
+
+
+#: A fact a reading read: (kind, what it names) and the value it read. Kinds: "text" (a file's
+#: blob), "has" (whether a path is tracked), "under" (the paths below a directory), "paths" (every
+#: path), "entry" (a path's row of the table), "query" (a program's answer), "provider" (what a planner of `PROVIDERS` reads beside
+#: the tree).
+Facts = dict[tuple[str, str], object]
+
+
+class _NotedEntries:
+    """A tree's path table that notes each question asked of it."""
+
+    def __init__(self, entries, facts: Facts) -> None:
+        self._entries = entries
+        self._facts = facts
+
+    def __contains__(self, path: object) -> bool:
+        got = path in self._entries
+        self._facts[("has", str(path))] = got
+        return got
+
+    def __iter__(self):
+        self._facts[("paths", "")] = _mark("\n".join(sorted(self._entries)))
+        return iter(self._entries)
+
+    def get(self, path: str, default=None):
+        got = self._entries.get(path, default)
+        self._facts[("entry", path)] = repr(self._entries.get(path))
+        return got
+
+
+class NotedTree:
+    """A tree that notes what is read of it into `facts`, so a reading can be kept by what it read."""
+
+    def __init__(self, tree: Tree, facts: Facts) -> None:
+        self.inner = tree
+        self.facts = facts
+        self.entries = _NotedEntries(tree.entries, facts)
+
+    def text(self, path: str) -> str | None:
+        self.facts[("text", path)] = text_mark(self.inner, path)
+        return self.inner.text(path)
+
+    def under(self, directory: str) -> list[str]:
+        got = under(self.inner, directory)
+        self.facts[("under", directory)] = _mark("\n".join(got))
+        return got
+
+
+def fact_now(kind: str, name: str, tree: Tree, query, marks: dict[str, str]) -> object:
+    """The value the fact (kind, name) has now; a fact of a kind not known has none it can hold."""
+    if kind == "text":
+        return text_mark(tree, name)
+    if kind == "has":
+        return name in tree.entries
+    if kind == "entry":
+        return repr(tree.entries.get(name))
+    if kind == "under":
+        return _mark("\n".join(under(tree, name)))
+    if kind == "paths":
+        return _mark("\n".join(sorted(tree.entries)))
+    if kind == "query" and query is not None:
+        cwd, env, argv, path = json.loads(name)
+        return answer_mark(query(cwd, list(env), list(argv), path))
+    if kind == "provider":
+        return marks.get(name)
+    return object()
+
+
+def _reading_doc(r: Reading) -> dict:
+    return {"shapes": [[{k: list(v) if isinstance(v, tuple) else v for k, v in vars(s).items()}, site]
+                       for s, site in r.shapes],
+            "unread": [[u.where, u.why] for u in r.unread],
+            "negative": [list(n) for n in r.negative]}
+
+
+def _reading_of(lane: str, doc: dict) -> Reading:
+    shapes = [(Shape(**{k: tuple(v) if isinstance(v, list) else v for k, v in s.items()}), site)
+              for s, site in doc["shapes"]]
+    return Reading(lane, shapes, [Unread(w, y) for w, y in doc["unread"]],
+                   [(w, c) for w, c in doc["negative"]])
+
+
+#: The modules whose code decides a reading: a change to one is a new reader, whose readings are
+#: kept apart from the old one's.
+READER_MODULES = ("preflight_shapes.py", "runci_plan.py", "lane_digest.py")
+#: Where the readings are kept, in the clone's plan store (`plan_store.py`).
+READINGS_STORE = "preflight-shapes/readings"
+#: How many readings of one lane under one key are kept, newest first.
+KEPT_VARIANTS = 4
+
+
+class ReadingStore:
+    """The readings of the lanes, kept by what each read: a lane's reading under a key (the lane,
+    the dispatch text, what it is given) holds the facts it read with their values, and is read
+    back where every fact still has its value. A reading is a function of what it reads, so one
+    whose facts all hold is the reading a new one would make."""
+
+    def __init__(self, directory: Path | None, clock: Callable[[], float] = time.monotonic) -> None:
+        self.directory = directory
+        #: what times each fact's check
+        self._clock = clock
+        self.kept = 0
+        self.made = 0
+        self._reader: str | None = None
+        #: each kind of fact checked: how many were and in how many seconds
+        self.checks: dict[str, list] = {}
+        #: the value each fact has now, while the tree, the programs and the marks are these
+        self._now: dict[tuple[str, str], object] = {}
+        self._against: tuple | None = None
+
+    def reader(self) -> str:
+        if self._reader is None:
+            self._reader = _mark("".join(_mark((HERE / m).read_text(encoding="utf-8")) for m in READER_MODULES))
+        return self._reader
+
+    def key(self, lane: str, text: str, given: object) -> str:
+        return _mark(json.dumps([lane, _mark(text), repr(given)]))
+
+    def _file(self, lane: str, key: str) -> Path | None:
+        if self.directory is None:
+            return None
+        return self.directory / self.reader()[:16] / re.sub(r"[^A-Za-z0-9._-]", "_", lane) / f"{key[:32]}.json"
+
+    def _variants(self, path: Path | None) -> list:
+        if path is None:
+            return []
+        try:
+            doc = json.loads(plan_store.read_text(path))
+        except (OSError, ValueError):
+            return []
+        got = doc.get("variants") if isinstance(doc, dict) else None
+        return got if isinstance(got, list) else []
+
+    def lookup(self, lane: str, key: str, tree: Tree, query, marks: dict[str, str]) -> Reading | None:
+        for v in self._variants(self._file(lane, key)):
+            try:
+                facts = v["facts"]
+                if all(self._fact(kind, name, tree, query, marks) == value for kind, name, value in facts):
+                    got = _reading_of(lane, v["reading"])
+                    self.kept += 1
+                    return got
+            except (KeyError, TypeError, ValueError):
+                continue
+        return None
+
+    def _fact(self, kind: str, name: str, tree: Tree, query, marks: dict[str, str]) -> object:
+        """`fact_now`, once a fact while the tree, the programs and the marks stay the same objects:
+        every lane holds the facts of the code outside the lanes, and many lanes the same files."""
+        against = (tree, query, marks)
+        if self._against is None or any(a is not b for a, b in zip(self._against, against)):
+            self._against, self._now = against, {}
+        if (kind, name) not in self._now:
+            started = self._clock()
+            self._now[(kind, name)] = fact_now(kind, name, tree, query, marks)
+            spent = self.checks.setdefault(kind, [0, 0.0])
+            spent[0] += 1
+            spent[1] += self._clock() - started
+        return self._now[(kind, name)]
+
+    def save(self, lane: str, key: str, facts: Facts, reading: Reading) -> None:
+        path = self._file(lane, key)
+        if path is None:
+            return
+        entry = {"facts": [[kind, name, value] for (kind, name), value in facts.items()],
+                 "reading": _reading_doc(reading)}
+        variants = [entry] + [v for v in self._variants(path) if v.get("facts") != entry["facts"]]
+        try:
+            plan_store.write_text(path, json.dumps({"variants": variants[:KEPT_VARIANTS]}))
+        except OSError:
+            return
+        self.made += 1
+
+
 def read_lanes(text: str, tree: Tree, *, only: list[str] | None = None,
                pins: dict[str, list] | None = None, providers: dict[str, Provider] | None = None,
                names: frozenset[str] = frozenset(), hosted_env: dict[str, dict[str, str]] | None = None,
-               query: Callable[[str, list[str], list[str]], str | int] | None = None
+               query: Callable[[str, list[str], list[str], str], str | int] | None = None,
+               store: ReadingStore | None = None, marks: dict[str, str] | None = None,
+               clock: Callable[[], float] = time.monotonic
                ) -> tuple[dict[str, Reading], list[Unread]]:
     """The lanes of the dispatch table `text` (`only`: those named), read (see the module
     docstring). `pins` gives a lane the values of variables its text computes, one evaluation each
     (`PROVIDERS`); a value that is an exception says why there are none. `hosted_env` is the
     environment each lane runs under; `query` runs the python programs whose output a lane
-    captures. Raises ValueError for a name in `only` the table does not hold."""
+    captures. `store` keeps each lane's reading by what it read and reads it back where that
+    still stands; `marks` names what each provider reads beside the tree, and a lane that reaches
+    a provider with no mark is not kept. `clock` times each lane's reading. Raises ValueError for a
+    name in `only` the table does not hold."""
     import lane_digest
 
     table = runci_plan.lanes(text)
@@ -2905,7 +3142,10 @@ def read_lanes(text: str, tree: Tree, *, only: list[str] | None = None,
     defs = lane_digest.parse_shell(text)
     dispatch = {m.group(1): m.group(2) for m in runci_plan.DISPATCH.finditer(text)}
     top: list[Unread] = []
-    base = Evaluator(defs.funcs, tree, providers=providers)
+    marks = dict(marks or {})
+    # What the code outside the lanes reads is read by every lane, which starts where it stands.
+    shared: Facts = {}
+    base = Evaluator(defs.funcs, NotedTree(tree, shared), providers=providers)
     # The code outside the lanes is what every lane runs first: every function it calls is read,
     # as what sets the values the lanes read (the artifact root, the logs). It holds no dispatch
     # table (`parse_shell` leaves it out; each lane is read on its own below), and no program is
@@ -2925,16 +3165,48 @@ def read_lanes(text: str, tree: Tree, *, only: list[str] | None = None,
     for lane in table:
         if only is not None and lane not in only:
             continue
+        started = clock()
         fn = dispatch[lane]
+        worlds = (pins or {}).get(lane) or [None]
+        key = None
+        if store is not None:
+            given = [worlds, sorted((hosted_env or {}).get(lane, {}).items()), sorted(names)]
+            key = store.key(lane, text, given)
+            held = store.lookup(lane, key, tree, query, marks)
+            if held is not None:
+                held.seconds = clock() - started
+                out[lane] = held
+                continue
         reading = Reading(lane)
         out[lane] = reading
-        worlds = (pins or {}).get(lane) or [None]
+        facts: Facts = dict(shared)
+        noted = NotedTree(tree, facts)
+        keep = True
+
+        def noted_query(cwd: str, env: list[str], argv: list[str], path: str) -> str | int:
+            got = query(cwd, env, argv, path)  # type: ignore[misc]
+            facts[("query", json.dumps([cwd, list(env), list(argv), path]))] = answer_mark(got)
+            return got
+
+        def noted_provider(name: str, provide: Provider) -> Provider:
+            def run(t: Tree, args: list, here: str) -> tuple[list, list]:
+                nonlocal keep
+                if name not in marks:
+                    keep = False
+                facts[("provider", name)] = marks.get(name)
+                return provide(t, args, here)
+            return run
+
+        lane_providers = {name: noted_provider(name, p) for name, p in (providers or {}).items()}
         python: list[tuple] = []
         for world in worlds:
             if isinstance(world, Exception):
                 reading.say(Unread(fn, f"the values of its computed calls: {world}"))
                 continue
             ev = base.fork()
+            ev.tree = noted
+            ev.providers = dict(lane_providers)
+            ev.query = noted_query if query is not None else None
             ev.pinned = dict(world or {})
             # The environment the lane runs under: the hosted job's, which a unit of [checks.ci]
             # carries; a value the runner fills in is not the text's to give.
@@ -2956,8 +3228,11 @@ def read_lanes(text: str, tree: Tree, *, only: list[str] | None = None,
             for u in ev.unread:
                 reading.say(u)
             python.extend(r for r in ev.python if r not in python)
-        for u in python_findings(tree, python):
+        for u in python_findings(noted, python):
             reading.say(u)
+        if store is not None and key is not None and keep:
+            store.save(lane, key, facts, reading)
+        reading.seconds = clock() - started
     return out, top
 
 
@@ -2965,33 +3240,20 @@ def read_lanes(text: str, tree: Tree, *, only: list[str] | None = None,
 
 LEGS_GATE = "scripts/lib/nondefault-tests-gate.sh"
 FEATURES_GATE = "scripts/lib/nondefault-features-gate.sh"
-_LEGS = re.compile(r"(?m)^LEGS=\($(.*?)^\)$", re.S)
 
 
 def leg_rows(text: str) -> list[tuple[str, str, list[str], str]]:
-    """The rows of a `LEGS=( ... )` table: (package, scope, feature tokens, filter), read as
-    `nondefault_feature_legs_gate.legs` reads them."""
-    m = _LEGS.search(text)
-    if m is None:
-        raise ValueError(f"no LEGS=( ... ) table in {LEGS_GATE}")
-    rows = []
-    for line in re.sub(r"\\\n", "", m.group(1)).splitlines():
-        row = line.strip()
-        if not row.startswith('"'):
-            continue
-        fields = row[1:row.rindex('"')].split("|")
-        if len(fields) < 3:
-            raise ValueError(f"a LEGS row of fewer than three fields: {row}")
-        tokens = [t for t in re.sub(r"\s", "", fields[2]).split(",") if t]
-        rows.append((fields[0].strip(), fields[1].strip(), tokens, re.sub(r"\s", "", fields[3]) if len(fields) > 3 else ""))
-    return rows
+    """The legs of the gate's table of legs (`row_table.LEGS_TABLE`): (package, scope, feature tokens,
+    filter), in key order, as `row_table.legs` reads them."""
+    return [(leg.package, leg.scope, list(leg.tokens), leg.filter)
+            for leg in row_table.legs(row_table.parse(text))]
 
 
 def legs_provider(tree: Tree, args: list, here: str) -> tuple[list, list]:
     """`nondefault-tests-gate.sh`: one `cargo test` in crates/ per leg it runs (every row with
     `--all-legs` or `--plan`, the `hook` rows with no argument), as its `leg_feature_args` and
     `leg_filter_args` spell it."""
-    text = tree.text(LEGS_GATE) or ""
+    text = tree.text(row_table.LEGS_TABLE) or ""
     calls: list[Call] = []
     unread: list[Unread] = []
     mode = args[0] if args else ""
@@ -3045,16 +3307,21 @@ class Workspace:
 
 
 def read_workspace(root: Path) -> Workspace:
-    """The C1bf configurations (`allfeat_clippy_plan.workspace_plan`), the members
-    `nondefault-features-gate.sh --list-members` prints and the Zephyr stand-ins
-    (`no_allocator_link_gate.ZEPHYR_BUILD_VALUES`). Runs cargo metadata and that script."""
-    import allfeat_clippy_plan
+    """The C1bf configurations (the plan of the `allfeat_clippy_plan` gate, one shard of one, as
+    Layer C1bf reads it), the members `nondefault-features-gate.sh --list-members` prints and the
+    Zephyr stand-ins (`no_allocator_link_gate.ZEPHYR_BUILD_VALUES`). Runs the gate, which runs
+    cargo metadata, and that script."""
     import no_allocator_link_gate
 
-    try:
-        listed, _ = allfeat_clippy_plan.workspace_plan(0, 1)
-    except (allfeat_clippy_plan.PlanError, SystemExit) as err:
-        raise RuntimeError(f"allfeat_clippy_plan.py could not plan: {err}") from err
+    planned = subprocess.run(["bash", "scripts/wz-verify.sh", "allfeat_clippy_plan", "plan",
+                              "--shard", "0", "--shards", "1"],
+                             cwd=root, capture_output=True, text=True, check=False)
+    if planned.returncode != 0:
+        raise RuntimeError(f"allfeat_clippy_plan could not plan: {planned.stderr.strip()}")
+    listed = [(parts[0], parts[1], parts[2:]) for parts in
+              (line.split() for line in planned.stdout.splitlines()) if len(parts) >= 2]
+    if not listed:
+        raise RuntimeError("allfeat_clippy_plan planned no configuration")
     done = subprocess.run(["bash", FEATURES_GATE, "--list-members"], cwd=root, capture_output=True,
                           text=True, check=False)
     if done.returncode != 0:
@@ -3081,7 +3348,7 @@ def features_provider(ws: Workspace) -> Provider:
             if mode == "sets":
                 if pkg not in by:
                     unread.append(Unread(f"{here} {pkg}", "the gate clippies its declared sets, and "
-                                         "allfeat_clippy_plan.py gave none for it"))
+                                         "the allfeat_clippy_plan gate gave none for it"))
                 calls += clippy_calls(FEATURES_GATE, by.get(pkg, []), ws.zephyr)
             elif mode == "lib-only":
                 calls += clippy_calls(FEATURES_GATE, [(pkg, "lib-only", ["--all-features"])], [])
@@ -3092,7 +3359,7 @@ def features_provider(ws: Workspace) -> Provider:
 
 
 def c1bf_worlds(ws: Workspace) -> list:
-    """Layer C1bf's loop over `allfeat_clippy_plan.py plan`: one evaluation per configuration, its
+    """Layer C1bf's loop over `scripts/wz-verify.sh allfeat_clippy_plan plan`: one evaluation per configuration, its
     `crate` and `args` the plan line's and `zephyr_values` the stand-ins."""
     zephyr = tuple(ws.zephyr)
     return [{"crate": [crate], "label": [label], "args": [tuple(args)], "zephyr_values": [zephyr]}
@@ -3109,6 +3376,22 @@ class Plan:
     top: list[Unread]
     #: each program the plan ran for a value a lane captures: (its command, its exit)
     queries: list[tuple[str, int]] = field(default_factory=list)
+    #: the seconds each step of `read_plan` took, in order
+    spent: dict[str, float] = field(default_factory=dict)
+    #: each run of a program for a captured value: (its command, its seconds)
+    query_runs: list[tuple[str, float]] = field(default_factory=list)
+    #: the runs of a program for a captured value read back from the store, which ran nothing
+    query_kept: int = 0
+    #: (texts the lexer read, reads answered by the texts already read)
+    shell_reads: tuple[int, int] = (0, 0)
+    #: the lanes whose reading was read back from the store (`ReadingStore`), which read nothing
+    readings_kept: int = 0
+    #: each kind of fact the store checked against the tree: (how many, seconds)
+    fact_checks: dict[str, tuple[int, float]] = field(default_factory=dict)
+    #: the keys of programs a lane captures a value of made (`Queries`): (how many, seconds)
+    query_keys: tuple[int, float] = (0, 0.0)
+    #: each program run with no key, which runs every plan: (its command, why it has none)
+    query_unkeyed: list[tuple[str, str]] = field(default_factory=list)
 
     def underived(self) -> list[tuple[str, Unread]]:
         out = [("<top>", u) for u in self.top]
@@ -3161,7 +3444,7 @@ def read_history(text: str) -> dict[str, list[float]]:
             continue
         secs, status = row.get("secs"), row.get("exit")
         if (isinstance(secs, (int, float)) and not isinstance(secs, bool) and secs >= 0
-                and isinstance(status, int) and not isinstance(status, bool) and status != NO_TARGET):
+                and isinstance(status, int) and not isinstance(status, bool) and status not in UNMEASURED_STATUSES):
             out.setdefault(str(row.get("name")), []).append(float(secs))
     return out
 
@@ -3219,6 +3502,191 @@ def units(plan: Plan, tree: Tree) -> list[dict]:
     return [unit(s, workspace_of(tree, s)) for s in order(plan.shapes)]
 
 
+# -- the verdicts of shapes, kept by their keys ------------------------------------------------------
+#
+# A shape's verdict is kept in the clone's receipt store (`gate_ledger.py`, "Build shapes") under
+# S(s, t), the key `lane_digest.build_record` makes of the cargo call it builds, the command it runs
+# and the runner's blob (docs/design/verify-incremental.md). A run compiles only the shapes with no
+# pass at their key: after a red, the failed ones and those the repair moved.
+
+
+def build_call(shape: Shape):
+    """The call `lane_digest` keys a build by, for what `shape` builds: its packages, its manifest
+    (one under the root read from the root), its directory and the features it asks (None for every
+    one)."""
+    import lane_digest
+
+    manifest = shape.manifest
+    if manifest is not None and manifest.startswith(ROOT):
+        manifest = manifest[len(ROOT):].lstrip("/")
+    return lane_digest.Call(shape.kind, tuple(shape.packages), manifest, shape.workspace, shape.cwd or None, "",
+                            None if shape.all_features else tuple(shape.features), not shape.no_default)
+
+
+def shape_keys(plan: Plan, tree, root: Path) -> list[dict]:
+    """Each unit's key, in the units' order: {"name", "digest", "lanes", "build", "channel", "audit"},
+    what makes it again at another commit, and the key's listing as the runner checks a pass against
+    it (`shape_runner.encode_inputs`). Raises what `lane_digest` raises for a tree it cannot read."""
+    import lane_digest
+
+    out: list[dict] = []
+    for s in order(plan.shapes):
+        u = unit(s, workspace_of(tree, s))
+        call_ = build_call(s)
+        channel = s.toolchain[1:] if s.toolchain and s.toolchain.startswith("+") else None
+        record = lane_digest.build_record(root, tree.commit, call_, argv=u["argv"], runner=RUNNER, channel=channel)
+        out.append({"name": u["name"], "digest": lane_digest.digest_of(record),
+                    "lanes": sorted({site.split()[0] for site in plan.shapes[s]}),
+                    "build": {k: list(v) if isinstance(v, tuple) else v for k, v in call_._asdict().items()},
+                    "channel": channel, "audit": audit_word(record)})
+    return out
+
+
+def audit_word(record: dict) -> str:
+    """The listing of a build's key (`lane_digest.build_record`) as the runner reads it."""
+    inputs = record.get("inputs") or {}
+    return shape_runner.encode_inputs([row[0] for row in inputs.get("files") or []],
+                                      [row[0] for row in inputs.get("gitlinks") or []])
+
+
+def audited(u: dict, word: str) -> dict:
+    """The unit with its key's listing handed to the runner (`--inputs`, before the command). The
+    key is made of the unit without it: the listing is a function of the key."""
+    argv = list(u["argv"])
+    at = argv.index("--")
+    return {**u, "argv": argv[:at] + ["--inputs", word] + argv[at:]}
+
+
+def keyed_argv(argv: list[str]) -> list[str]:
+    """A unit's argv as its key holds it: without the listing `audited` handed the runner."""
+    at = argv.index("--") if "--" in argv else len(argv)
+    head = argv[:at]
+    if "--inputs" in head:
+        i = head.index("--inputs")
+        head = head[:i] + head[i + 2:]
+    return head + argv[at:]
+
+
+class LedgerShapes:
+    """The verdicts of shapes in the clone's receipt store (`gate_ledger.py`, "Build shapes")."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+
+    def receipts(self, digest: str) -> list[dict]:
+        import gate_ledger
+
+        return gate_ledger.shape_receipts(self.root, digest)
+
+    def keep(self, record: dict) -> None:
+        import gate_ledger
+
+        gate_ledger.write_shape_receipt(self.root, record)
+
+
+class MemoryShapes:
+    """The verdicts of shapes held in memory, oldest first: what a selftest keeps them in."""
+
+    def __init__(self) -> None:
+        self.held: dict[str, list[dict]] = {}
+
+    def receipts(self, digest: str) -> list[dict]:
+        return list(self.held.get(digest, []))
+
+    def keep(self, record: dict) -> None:
+        self.held.setdefault(record["digest"], []).append(record)
+
+
+def _standing(store, digest: str) -> tuple[str | None, dict | None]:
+    import gate_ledger
+
+    measured = [r for r in store.receipts(digest) if r.get("verdict") in ("pass", "fail")]
+    return gate_ledger.standing(gate_ledger.verdicts_of(measured)), (measured[-1] if measured else None)
+
+
+def select(store, units_: list[dict], keys: dict[str, dict], inherit: bool = True
+           ) -> tuple[list[str], list[dict], list[str]]:
+    """(one line a shape, the units to compile, the names of the flaky ones). A shape with a pass at
+    its key in `store` is inherited unless `inherit` is False, and every other compiles. A failure
+    is never kept as a verdict that spares a run: it only marks its key to compile again, and a key
+    that passed and failed (flaky) lends no pass, so it compiles on every run and that run's verdict
+    is the shape's."""
+    lines: list[str] = []
+    run: list[dict] = []
+    flaky: list[str] = []
+    inherited = 0
+    for u in units_:
+        key = keys.get(u["name"])
+        if key is None:
+            run.append(u)
+            lines.append(f"RUN        {u['name']}  no key was made for it")
+            continue
+        stands, last = _standing(store, key["digest"])
+        if stands == "flaky":
+            flaky.append(u["name"])
+            run.append(u)
+            lines.append(f"FLAKY      {u['name']}  passed and failed at key {key['digest'][:12]}; compiled again, "
+                         f"and its pass is not inherited")
+        elif stands == "pass" and inherit and last is not None:
+            inherited += 1
+            lines.append(f"INHERITED  {u['name']}  pass on {str(last.get('commit'))[:12]} (key {key['digest'][:12]})")
+        else:
+            run.append(u)
+            why = (f"fail on {str(last.get('commit'))[:12]} (exit {last.get('exit')})" if stands == "fail" and last
+                   else "compiled again: --no-inherit" if stands == "pass" else "no verdict")
+            lines.append(f"RUN        {u['name']}  {why} at key {key['digest'][:12]}")
+    lines.sort(key=lambda s: (not s.startswith("FLAKY"), not s.startswith("RUN"), s))
+    lines.append(f"{SAY} {len(units_)} shape(s): {len(run)} to compile ({len(flaky)} of them flaky), "
+                 f"{inherited} inherited")
+    return lines, run, flaky
+
+
+def shape_receipts_of(head: str, units_: list[dict], keys: dict[str, dict], results_text: str,
+                      executor: dict, ended: str, tick: Callable[[], int]) -> list[dict]:
+    """A receipt per unit of `units_` (those compiled) from bx's results file, under its key: a pass,
+    a fail, or unmeasured (no result, a run bx did not take from the shape, or a machine with no
+    standard library for the shape's target). `tick` orders receipts of one key."""
+    import gate_ledger
+
+    rows: dict[str, dict] = {}
+    for line in results_text.splitlines():
+        if line.strip():
+            row = json.loads(line)
+            rows[str(row.get("name"))] = row
+    out: list[dict] = []
+    for u in units_:
+        key = keys.get(u["name"])
+        if key is None:
+            continue
+        row = rows.get(u["name"])
+        if row is None:
+            verdict, status, why = "unmeasured", None, "bx reported no unit of it"
+        else:
+            verdict, status, why = gate_ledger.run_verdict(row)
+            if status == NO_TARGET:
+                verdict, why = "unmeasured", "the machine has no standard library for its target"
+            elif status == UNAUDITED:
+                verdict, why = "unmeasured", "it compiled, and what it read could not be read"
+            elif status == UNSOUND:
+                verdict, why = "unmeasured", "it compiled and read what its key leaves out; the key is unsound"
+        out.append({
+            "schema": gate_ledger.SCHEMA, "unit": "shape", "name": u["name"], "digest": key["digest"],
+            "build": key.get("build"), "channel": key.get("channel"), "lanes": key.get("lanes"),
+            "argv": keyed_argv(u["argv"]),
+            "verdict": verdict, "exit": status, "unmeasured_why": why,
+            "host": row.get("host") if row and isinstance(row.get("host"), str) else None,
+            "executor": executor, "ended": ended, "commit": head, "recorded_ns": tick(),
+        })
+    return out
+
+
+def held_lanes(made: list[dict]) -> list[str]:
+    """The lanes that make a shape this run compiled and saw fail (`made`, its receipts): they wait
+    for it to compile. A failure kept from an earlier run holds nothing, since its shape compiled
+    again here, and an unmeasured shape holds nothing."""
+    return sorted({lane for rec in made if rec.get("verdict") == "fail" for lane in rec.get("lanes") or []})
+
+
 def compile_env_names(rs_texts: Iterable[tuple[str, str]]) -> frozenset[str]:
     """The environment variables a compile of the tree reads: every name an `env!` or
     `option_env!` names, and every upper-case string a build script holds (the names it reads,
@@ -3245,33 +3713,90 @@ def read_compile_env(root: Path, tree: Tree) -> frozenset[str]:
 
 
 class Queries:
-    """The python programs of the tree whose output a lane captures (`$(python3 x.py ...)`,
-    `< <(python3 x.py ...)`), run while the plan is made: each once, in the directory of the root the
-    lane runs it in, with the words the lane passes. The root's path in what one prints is read
-    back as the root, so the plan says the same on every checkout."""
+    """The python programs of the tree, and the gates run through `scripts/wz-verify.sh`, whose
+    output a lane captures (`$(python3 x.py ...)`, `< <(python3 x.py ...)`), run while the plan
+    is made: each once, in the directory of the root the lane runs it in, with the words the lane
+    passes. The root's path in what one prints is read
+    back as the root, so the plan says the same on every checkout. What a run printed is kept by
+    the digest of what it reads (`lane_digest.program_digest`) and read back where that digest
+    stands, so a program runs again only when something it reads moved; a run whose reads the
+    reader cannot say is never kept."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, commit: str) -> None:
         self.root = root
+        self.commit = commit
         self.ran: dict[tuple, str | int] = {}
+        self.seconds: dict[tuple, float] = {}
+        #: the runs read back from the store, which ran no program
+        self.kept = 0
+        #: the keys made (`_digest`), and the seconds they took
+        self.keyed = 0
+        self.keying = 0.0
+        #: why each run with no key has none: it runs every plan
+        self.unkeyed: dict[tuple, str] = {}
 
-    def __call__(self, cwd: str, env: list[str], argv: list[str]) -> str | int:
+    def _digest(self, cwd: str, env: list[str], argv: list[str], path: str) -> str | None:
+        import lane_digest
+
+        started = time.monotonic()
+        try:
+            got = lane_digest.program_digest(self.root, self.commit, path, argv, cwd=cwd, env=env)
+        except (lane_digest.DigestError, lane_digest.GitError, lane_digest.lane_graph.GraphError,
+                OSError, ValueError) as err:
+            self.unkeyed[(cwd, tuple(env), tuple(argv))] = f"its reads could not be read: {err}"
+            return None
+        else:
+            if got is None:
+                self.unkeyed[(cwd, tuple(env), tuple(argv))] = lane_digest.UNKEYED.get(
+                    (path, tuple(argv), cwd), "this reader cannot say what it reads")
+            return got
+        finally:
+            self.keyed += 1
+            self.keying += time.monotonic() - started
+
+    def __call__(self, cwd: str, env: list[str], argv: list[str], path: str) -> str | int:
+        import lane_digest
+
         key = (cwd, tuple(env), tuple(argv))
-        if key not in self.ran:
-            real = str(self.root)
-            words = [w.replace(ROOT, real) for w in argv]
-            extra = dict(e.replace(ROOT, real).split("=", 1) for e in env)
-            try:
-                done = subprocess.run(words, cwd=self.root / cwd, env={**os.environ, **extra},
-                                      stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                                      timeout=QUERY_SECONDS, check=False)
-            except (OSError, subprocess.TimeoutExpired):
-                self.ran[key] = -1
-            else:
-                out = done.stdout
-                for path in sorted({real, str(self.root.resolve())}, key=len, reverse=True):
-                    out = out.replace(path, ROOT)
-                self.ran[key] = out if done.returncode == 0 else done.returncode
+        if key in self.ran:
+            return self.ran[key]
+        digest = self._digest(cwd, env, argv, path)
+        held = None if digest is None else lane_digest.stored_output(digest)
+        if held is not None:
+            self.kept += 1
+            self.ran[key] = held
+            return held
+        real = str(self.root)
+        words = [w.replace(ROOT, real) for w in argv]
+        extra = dict(e.replace(ROOT, real).split("=", 1) for e in env)
+        started = time.monotonic()
+        try:
+            done = subprocess.run(words, cwd=self.root / cwd, env={**os.environ, **extra},
+                                  stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                  timeout=QUERY_SECONDS, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            # Not the program's answer: a machine that could not start it or waited too long.
+            self.ran[key] = -1
+        else:
+            out = done.stdout
+            for prefix in sorted({real, str(self.root.resolve())}, key=len, reverse=True):
+                out = out.replace(prefix, ROOT)
+            self.ran[key] = out if done.returncode == 0 else done.returncode
+            if digest is not None:
+                lane_digest.store_output(digest, argv, self.ran[key])
+        self.seconds[key] = time.monotonic() - started
         return self.ran[key]
+
+    def spent(self) -> list[tuple[str, float]]:
+        """Each run's command and seconds, one a run: a program run under two environments is
+        two runs."""
+        return [(f"cd {cwd or '.'} && " + " ".join(argv), secs)
+                for (cwd, _, argv), secs in self.seconds.items()]
+
+    def no_keys(self) -> list[tuple[str, str]]:
+        """Each run with no key, as `spent` names it, and why it has none."""
+        return [(f"cd {cwd or '.'} && " + " ".join(argv), why)
+                for (cwd, _, argv), why in self.unkeyed.items()]
 
     def report(self) -> list[tuple[str, int]]:
         """Each program run, once whatever environment it was run under, with its exit."""
@@ -3288,6 +3813,16 @@ def read_plan(root: Path, only: list[str] | None = None) -> Plan:
     metadata, the planners the lanes use and the programs whose output a lane captures)."""
     from git_tree import GitTree
 
+    spent: dict[str, float] = {}
+    clock = time.monotonic()
+
+    def lap(step: str) -> None:
+        nonlocal clock
+        now = time.monotonic()
+        spent[step] = now - clock
+        clock = now
+
+    shells = dict(SHELL_READS)
     tree = GitTree(root, "HEAD")
     text = tree.text(RUNCI)
     if text is None:
@@ -3300,8 +3835,10 @@ def read_plan(root: Path, only: list[str] | None = None) -> Plan:
     if problems:
         raise RuntimeError("; ".join(problems))
     names = read_compile_env(root, tree)
+    lap("tree")
     hosted = runci_plan.hosted_runs(runci_plan.read_workflows())
     hosted_env = {lane: dict(h.env) for lane, h in hosted.items()}
+    lap("workflows")
     providers: dict[str, Provider] = {LEGS_GATE: legs_provider}
     pins: dict[str, list] = {}
     try:
@@ -3310,88 +3847,61 @@ def read_plan(root: Path, only: list[str] | None = None) -> Plan:
         pins["C1bf"] = c1bf_worlds(ws)
     except RuntimeError as err:
         pins["C1bf"] = [err]
-    queries = Queries(root)
+    lap("workspace")
+    queries = Queries(root, tree.commit)
+    store = ReadingStore(plan_store.store(READINGS_STORE))
+    marks = {LEGS_GATE: "the tree"}
+    if FEATURES_GATE in providers:
+        marks[FEATURES_GATE] = _mark(repr(ws))
     readings, top = read_lanes(text, tree, only=only, pins=pins, providers=providers, names=names,
-                               hosted_env=hosted_env, query=queries)
-    return make_plan(readings, top, queries.report())
+                               hosted_env=hosted_env, query=queries, store=store, marks=marks)
+    lap("lanes")
+    plan = make_plan(readings, top, queries.report())
+    plan.spent = spent
+    plan.query_runs = queries.spent()
+    plan.query_kept = queries.kept
+    plan.readings_kept = store.kept
+    plan.fact_checks = {kind: (n, secs) for kind, (n, secs) in store.checks.items()}
+    plan.query_keys = (queries.keyed, queries.keying)
+    plan.query_unkeyed = queries.no_keys()
+    plan.shell_reads = (SHELL_READS["lexed"] - shells["lexed"], SHELL_READS["remembered"] - shells["remembered"])
+    return plan
+
+
+#: How many of the slowest lanes and program runs `spent_lines` names.
+SLOWEST = 5
+
+
+def spent_lines(plan: Plan) -> list[str]:
+    """Where the seconds of `read_plan` went: each step, the lanes' share of the programs run for a
+    captured value and of the shell texts read, and the slowest lanes and runs."""
+    total = sum(plan.spent.values())
+    runs = sum(secs for _, secs in plan.query_runs)
+    lexed, remembered = plan.shell_reads
+    steps = ", ".join(f"{step} {secs:.1f} s" for step, secs in plan.spent.items())
+    out = [f"{SAY} plan made in {total:.1f} s: {steps}; {len(plan.readings)} lane(s) read "
+           f"({plan.readings_kept} read back from the store), "
+           f"{len(plan.query_runs)} program run(s) for a captured value in {runs:.1f} s and "
+           f"{plan.query_kept} read back from the store ({len(plan.queries)} distinct), {lexed} shell text(s) lexed and {remembered} read again "
+           "from memory"]
+    lanes = sorted(plan.readings.values(), key=lambda r: (-r.seconds, r.lane))[:SLOWEST]
+    if lanes:
+        out.append(f"{SAY} slowest lanes: " + ", ".join(f"{r.lane} {r.seconds:.1f} s" for r in lanes))
+    slow = sorted(plan.query_runs, key=lambda q: (-q[1], q[0]))[:SLOWEST]
+    if slow:
+        out.append(f"{SAY} slowest program runs: " + "; ".join(f"{secs:.1f} s {cmd}" for cmd, secs in slow))
+    if plan.fact_checks or plan.query_keys[0]:
+        checks = sorted(plan.fact_checks.items(), key=lambda c: (-c[1][1], c[0]))
+        out.append(f"{SAY} facts checked: "
+                   + (", ".join(f"{n} {kind} in {secs:.1f} s" for kind, (n, secs) in checks) or "none")
+                   + f"; {plan.query_keys[0]} program key(s) made in {plan.query_keys[1]:.1f} s")
+    if plan.query_unkeyed:
+        out.append(f"{SAY} programs with no key, run every plan: "
+                   + "; ".join(f"{cmd} ({why})" for cmd, why in sorted(plan.query_unkeyed)))
+    return out
 
 
 # -- a unit ------------------------------------------------------------------------------------
-
-
-def error_markers(text: str) -> re.Pattern[str]:
-    """`WZ_BUILD_ERROR_MARKERS` of `build-evidence.sh` as a python pattern: one statement of what
-    an error line of a build is."""
-    m = re.search(r"(?m)^WZ_BUILD_ERROR_MARKERS='([^']*)'", text)
-    if m is None:
-        raise ValueError(f"{BUILD_EVIDENCE} states no WZ_BUILD_ERROR_MARKERS")
-    return re.compile(m.group(1).replace("[[:space:]]", r"\s"), re.M)
-
-
-def evidence(output: str, markers: re.Pattern[str]) -> list[str]:
-    """What a failed shape prints: its first error lines with their numbers, then its tail, as
-    `wz_build_evidence` prints a failed build."""
-    lines = output.splitlines()
-    first = [f"{n}:{line}" for n, line in enumerate(lines, 1) if markers.search(line)][:FIRST_LINES]
-    out = (["  -- the first error line(s) of the build, with their line numbers --", *first] if first
-           else ["  -- no line of the build carries an error marker; the tail follows --"])
-    out.append(f"  -- the build's last {TAIL_LINES} line(s) --")
-    return out + lines[-TAIL_LINES:]
-
-
-def bound(root: Path, env: list[str], argv: list[str], host: Callable[[], str]) -> tuple[dict[str, str], list[str]]:
-    """A unit's environment and command as it runs: `ROOT` the checkout it runs in, `HOST` the host
-    of the toolchain there (`host`, asked only when a word names it). Bound where the unit runs and
-    not where it is planned: a fleet machine's checkout is not at the planner's path, and a value a
-    build reads with `include!(env!(..))` must be absolute, since a relative one is read from the
-    source file's directory."""
-    def word(w: str) -> str:
-        w = w.replace(ROOT, str(root))
-        return w.replace(HOST, host()) if HOST in w else w
-
-    return dict(e.split("=", 1) for e in (word(w) for w in env)), [word(w) for w in argv]
-
-
-def run_shape(root: Path, cwd: str, env: list[str], argv: list[str]) -> int:
-    """One unit: build the shape, say PASS or FAIL; NO_TARGET when the machine has no standard
-    library for its target."""
-    where = root / cwd
-    host: str | None = None
-
-    def host_of() -> str:
-        nonlocal host
-        if host is None:
-            done = subprocess.run(["rustc", "-vV"], cwd=where, capture_output=True, text=True, check=False)
-            m = re.search(r"(?m)^host: (\S+)", done.stdout)
-            if m is None:
-                raise RuntimeError(f"rustc -vV named no host: {done.stderr.strip()}")
-            host = m.group(1)
-        return host
-
-    env_words, argv = bound(root, env, argv, host_of)
-    shown_cmd = f"cd {cwd} && " + (" ".join(f"{k}={shlex.quote(v)}" for k, v in env_words.items()) + " "
-                                   if env_words else "") + shlex.join(argv)
-    if "--target" in argv:
-        target = argv[argv.index("--target") + 1]
-        if not target.endswith(".json"):
-            done = subprocess.run(["rustc", "--print", "target-libdir", "--target", target], cwd=where,
-                                  capture_output=True, text=True, check=False)
-            libdir = done.stdout.strip()
-            if done.returncode != 0 or not libdir or not Path(libdir).is_dir():
-                print(f"{SAY} NO-TARGET this machine's toolchain has no standard library for {target}: "
-                      f"{shown_cmd}", flush=True)
-                return NO_TARGET
-    started = time.monotonic()
-    done = subprocess.run(argv, cwd=where, env={**os.environ, **env_words}, stdout=subprocess.PIPE,
-                          stderr=subprocess.STDOUT, text=True, check=False)
-    secs = round(time.monotonic() - started)
-    if done.returncode == 0:
-        print(f"{SAY} PASS ({secs}s) {shown_cmd}", flush=True)
-        return 0
-    print(f"{SAY} FAIL (exit {done.returncode}, {secs}s) {shown_cmd}", flush=True)
-    markers = error_markers((root / BUILD_EVIDENCE).read_text(encoding="utf-8"))
-    print("\n".join(evidence(done.stdout or "", markers)), flush=True)
-    return 1
 
 
 def report(units_text: str, results_text: str) -> tuple[list[str], int]:
@@ -3413,14 +3923,16 @@ def report(units_text: str, results_text: str) -> tuple[list[str], int]:
         status = row.get("exit") if row else None
         if isinstance(status, int) and not isinstance(status, bool) and status == 0:
             verdict = "PASS"
-        elif isinstance(status, int) and not isinstance(status, bool) and status != NO_TARGET:
-            verdict = "FAIL"
+        elif isinstance(status, int) and not isinstance(status, bool) and status not in UNMEASURED_STATUSES:
+            # An UNSOUND shape compiled and read what its key leaves out: the key is wrong, and a
+            # pass kept under it could be reused where the build reads something else.
+            verdict = "UNSOUND" if status == UNSOUND else "FAIL"
             failed += 1
         else:
             verdict = "UNMEASURED"
             unmeasured += 1
         lines.append(f"{verdict:10} {u['name']}  {cmd}")
-    lines.sort(key=lambda s: (not s.startswith("FAIL"), not s.startswith("UNMEASURED"), s))
+    lines.sort(key=lambda s: (not s.startswith(("FAIL", "UNSOUND")), not s.startswith("UNMEASURED"), s))
     lines.append(f"{SAY} {len(lines)} shape(s): {failed} FAIL, {unmeasured} UNMEASURED")
     return lines, (1 if failed else (UNMEASURED_EXIT if unmeasured else 0))
 
@@ -3433,8 +3945,8 @@ cd "$repo_root" || exit 2
 source scripts/lib/test_target.sh
 # run_layer X layer_in_a_comment || overall=1
 _runci_guarded_test() {
-    local label="$1" expect="$2"
-    shift 2
+    local label="$1"
+    shift
     if ! out="$( (cd crates && "$@") 2>&1 | tee /dev/stderr )"; then
         echo "  ${label} FAIL" >&2
         return 1
@@ -3455,12 +3967,12 @@ layer_a() {
     for f in a b; do
         (cd crates && cargo build -p wz-a --features "$f" --quiet) || return 1
     done
-    _runci_guarded_test A 1 cargo test -p wz-a --features "$feats" --lib --quiet -- some_filter || return 1
+    _runci_guarded_test A cargo test -p wz-a --features "$feats" --lib --quiet -- some_filter || return 1
     cat <<'EOF'
 cargo build -p not-a-call (a heredoc body)
 EOF
     cargo clippy --manifest-path deploy/d/Cargo.toml --target thumbv7m-none-eabi -- -D warnings
-    WZ_LIMIT_X=2 _runci_guarded_test A 1 cargo test -p wz-a "${WZ_TEST_ARGS[@]}" --quiet
+    WZ_LIMIT_X=2 _runci_guarded_test A cargo test -p wz-a "${WZ_TEST_ARGS[@]}" --quiet
 }
 layer_b() {
     local nostd_args
@@ -3474,7 +3986,7 @@ layer_b() {
     }
     _b_each
     wz_test_args wz-a merged_file
-    _runci_guarded_test B 1 env WZ_ZENOHD_BIN="$zenohd" cargo test -p wz-a "${WZ_TEST_ARGS[@]}" \
+    _runci_guarded_test B env WZ_ZENOHD_BIN="$zenohd" cargo test -p wz-a "${WZ_TEST_ARGS[@]}" \
         --features q --quiet || return 1
     case "${mode:-x}" in
         x) bash scripts/lib/x.sh --all ;;
@@ -3582,6 +4094,10 @@ def selftest() -> int:
             raise AssertionError(f"preflight_shapes selftest: {name}: {detail}")
         cases += 1
 
+    # A lane's reading is timed; the selftest hands it a clock that stands still.
+    def still() -> float:
+        return 0.0
+
     # The lexer: a heredoc body, a comment, a conditional, a case arm and a nested function are
     # read as bash reads them.
     items = read_shell(
@@ -3612,6 +4128,40 @@ def selftest() -> int:
            heads_of(group) == ["[[ -n x ]]", "group", "echo", "return", "}", "read", "mapfile"]
            and group[1].after == "||" and group[2].guarded and group[5].stdin == '"$b"'
            and group[6].feed == "d e", group)
+    # A text is lexed once: read again it is the items of the first read, and one that does not
+    # read is refused each time it is read.
+    lexed = SHELL_READS["lexed"]
+    again = read_shell("for x in a b; do echo $x; done\n")
+    expect("a text read again is not lexed again", again is loop and SHELL_READS["lexed"] == lexed,
+           (SHELL_READS, lexed))
+    try:
+        read_shell("f() {\n echo 'unclosed\n}\n")
+    except ShellSyntax as err:
+        expect("a text that does not read is refused again, with its reason", "quote" in str(err)
+               or "closed" in str(err), err)
+    else:
+        raise AssertionError("an unclosed quote was read the second time")
+    # Where a plan's seconds went: each step, the programs run, the texts lexed, the slowest first.
+    timed = Plan({}, {"A": Reading("A", seconds=2.0), "B": Reading("B", seconds=5.0)}, [],
+                 [("cd . && python3 q.py", 0)], spent={"tree": 1.0, "lanes": 7.0},
+                 query_runs=[("cd . && python3 q.py", 1.0), ("cd x && python3 r.py", 3.0)], query_kept=3,
+                 shell_reads=(4, 9), readings_kept=1)
+    said = spent_lines(timed)
+    expect("the plan says where its seconds went", said == [
+        f"{SAY} plan made in 8.0 s: tree 1.0 s, lanes 7.0 s; 2 lane(s) read (1 read back from the store), "
+        "2 program run(s) for a "
+        "captured value in 4.0 s and 3 read back from the store (1 distinct), 4 shell text(s) lexed and 9 "
+        "read again from memory",
+        f"{SAY} slowest lanes: B 5.0 s, A 2.0 s",
+        f"{SAY} slowest program runs: 3.0 s cd x && python3 r.py; 1.0 s cd . && python3 q.py"], said)
+    timed.fact_checks, timed.query_keys = {"text": (40, 0.5), "query": (3, 2.0)}, (3, 1.5)
+    timed.query_unkeyed = [("cd . && python3 q.py --x", "it builds core")]
+    # Red if the facts a read-back costs are not said, slowest kind first, with the programs' keys,
+    # or a program run every plan is not said with why it has no key.
+    expect("the plan says what its facts cost", spent_lines(timed)[3:] == [
+        f"{SAY} facts checked: 3 query in 2.0 s, 40 text in 0.5 s; 3 program key(s) made in 1.5 s",
+        f"{SAY} programs with no key, run every plan: cd . && python3 q.py --x (it builds core)"],
+        spent_lines(timed))
 
     tree = DictTree({**_FIXTURE_FILES, RUNCI: _FIXTURE_RUNCI})
     names = frozenset({"WZ_LIMIT_X", "WZ_PORT"})
@@ -3622,10 +4172,87 @@ def selftest() -> int:
                ("scripts/lib/p.py", "--build", "--out", UNKNOWN_WORD, PRINT_CARGO_ARGV):
                    '{"cwd":".","env":{},"argv":["cargo","build","-p","wz-g2"]}\n'}
 
-    def query(cwd: str, env: list[str], argv: list[str]) -> str | int:
+    asked: list[tuple[str, list[str]]] = []
+
+    def query(cwd: str, env: list[str], argv: list[str], path: str) -> str | int:
+        asked.append((path, argv))
         return answers.get(tuple(argv[2:]), 1) if cwd == "" and argv[:2] == ["python3", "-I"] else 1
 
-    readings, top = read_lanes(_FIXTURE_RUNCI, tree, names=names, providers={}, query=query)
+    # A gate's run through the wrapper whose output a lane captures is asked as a program's is.
+    gate_runci = ('#!/usr/bin/env bash\nlayer_w() {\n    local p\n    p="$(bash scripts/wz-verify.sh g)"\n'
+                  '    (cd crates && cargo build -p "$p")\n}\nrun_layer W layer_w || overall=1\n')
+    gate_tree = DictTree({"scripts/wz-verify.sh": "exec wz-verify \"$@\"\n", RUNCI: gate_runci})
+    gate_asked: list[tuple[str, list[str]]] = []
+
+    def gate_query(cwd: str, env: list[str], argv: list[str], path: str) -> str | int:
+        gate_asked.append((path, argv))
+        return "wz-g\n" if argv == ["bash", "scripts/wz-verify.sh", "g"] else 1
+
+    gate_read, _ = read_lanes(gate_runci, gate_tree, clock=still, providers={}, query=gate_query)
+    shown_w = [s.shown() for s, _ in gate_read["W"].shapes]
+    # Red if the wrapper's run is read as a script whose output is unknown, so the package the
+    # lane builds is unread, or the plan runs it with other words than the lane gives.
+    expect("a gate's run a lane captures is what the plan's run of it prints",
+           shown_w == ["cd crates && cargo check -p wz-g --keep-going --message-format=short"]
+           and gate_asked == [("scripts/wz-verify.sh", ["bash", "scripts/wz-verify.sh", "g"])],
+           (shown_w, gate_asked))
+    readings, top = read_lanes(_FIXTURE_RUNCI, tree, clock=still, names=names, providers={}, query=query)
+    # Red when a lane is read back where something it read moved, or read again where nothing did.
+    with tempfile.TemporaryDirectory(prefix="wz-readings-") as kept_dir:
+        first_store = ReadingStore(Path(kept_dir), still)
+        first, _ = read_lanes(_FIXTURE_RUNCI, tree, clock=still, names=names, providers={}, query=query, store=first_store)
+        again = ReadingStore(Path(kept_dir), still)
+        second, _ = read_lanes(_FIXTURE_RUNCI, tree, clock=still, names=names, providers={}, query=query, store=again)
+        expect("every lane read again with nothing moved is read back, the same reading",
+               first_store.made == len(first) and again.kept == len(first) and again.made == 0
+               and second == first, (first_store.made, again.kept, again.made))
+
+        def read_of(lane: str) -> set[str]:
+            key = again.key(lane, _FIXTURE_RUNCI, [[None], [], sorted(names)])
+            facts = again._variants(again._file(lane, key))[0]["facts"]
+            return {name for kind, name, _ in facts if kind == "text"}
+
+        only_e = sorted(read_of("E") - read_of("D"))
+        moved_tree = DictTree({**_FIXTURE_FILES, RUNCI: _FIXTURE_RUNCI,
+                               only_e[0]: (tree.text(only_e[0]) or "") + "\n# moved\n"})
+        third = ReadingStore(Path(kept_dir), still)
+        third_got, _ = read_lanes(_FIXTURE_RUNCI, moved_tree, clock=still, names=names, providers={}, query=query,
+                                  store=third)
+        expect("a file one lane read moves that lane alone", bool(only_e) and third.made == 1
+               and third.kept == len(first) - 1 and third_got["D"] == first["D"],
+               (only_e, third.made, third.kept))
+        fourth = ReadingStore(Path(kept_dir), still)
+        read_lanes(_FIXTURE_RUNCI, tree, clock=still, names=frozenset({"WZ_PORT"}), providers={}, query=query, store=fourth)
+        expect("what every lane is given moves every lane", fourth.kept == 0 and fourth.made == len(first),
+               (fourth.kept, fourth.made))
+
+        def other_query(cwd: str, env: list[str], argv: list[str], path: str) -> str | int:
+            got = query(cwd, env, argv, path)
+            return got + "WZ_LIMIT_X=9\n" if isinstance(got, str) and "WZ_LIMIT_X=4" in got else got
+
+        fifth = ReadingStore(Path(kept_dir), still)
+        fifth_got, _ = read_lanes(_FIXTURE_RUNCI, tree, clock=still, names=names, providers={}, query=other_query, store=fifth)
+        expect("a program's new answer moves the lanes that asked it", 0 < fifth.made < len(first)
+               and fifth_got["E"] != first["E"], (fifth.made, fifth.kept))
+        expect("no store keeps nothing", ReadingStore(None, still).lookup("E", "k", tree, query, {}) is None)
+        counted: list[str] = []
+
+        def counting(cwd: str, env: list[str], argv: list[str], path: str) -> str | int:
+            counted.append(path)
+            return 0
+
+        asking = json.dumps(["", [], ["python3", "q.py"], "q.py"])
+        once, marks0 = ReadingStore(None, still), {}
+        got = [once._fact("query", asking, tree, counting, marks0) for _ in range(2)]
+        got.append(once._fact("query", asking, moved_tree, counting, marks0))
+        # Red if a fact is checked again for each lane that holds it, or kept past the tree it
+        # was checked against.
+        expect("a fact is checked once against one tree", len(counted) == 2 and got[0] == got[1] == got[2]
+               and once.checks["query"][0] == 2, (counted, once.checks))
+    # Red if a run is asked without the tree path of the program it runs (the key of its output).
+    expect("each program run is asked with its path in the tree", asked and all(
+        path.endswith(".py") and not path.startswith(("/", ROOT)) and any(w.endswith(path) for w in argv)
+        for path, argv in asked), asked)
     expect("lanes in the table's order, a commented line none",
            list(readings) == ["A", "B", "C", "D", "E", "F", "G"], list(readings))
     expect("no top finding", top == [], top)
@@ -3723,7 +4350,7 @@ def selftest() -> int:
                      "TIME crates: 2 shape(s), one at a time; 1 with a past run, expected 20 s; 1 never run",
                      "TIME deploy/d: 1 shape(s), one at a time; 1 with a past run, expected 5 s"], timed)
     try:
-        read_lanes(_FIXTURE_RUNCI, tree, only=["Z"], providers={})
+        read_lanes(_FIXTURE_RUNCI, tree, clock=still, only=["Z"], providers={})
     except ValueError:
         cases += 1
     else:
@@ -3735,7 +4362,7 @@ def selftest() -> int:
            ev.expand(word, split=False))
 
     # A value given to a computed call, one evaluation a value, as a lane's own planner gives it.
-    pinned, _ = read_lanes(_FIXTURE_RUNCI, tree, only=["B"], names=names, providers={},
+    pinned, _ = read_lanes(_FIXTURE_RUNCI, tree, clock=still, only=["B"], names=names, providers={},
                            pins={"B": [{"crate": ["wz-c"]}, {"crate": ["wz-d"]}]})
     got = sorted(s.shown() for s, _ in pinned["B"].shapes if s.kind == "clippy")
     expect("pinned values", got == [
@@ -3743,7 +4370,7 @@ def selftest() -> int:
         for c in ("wz-c", "wz-d")], got)
     expect("pinned values leave nothing unread", not any("crate" in u.why for u in pinned["B"].unread),
            [u.why for u in pinned["B"].unread])
-    refused, _ = read_lanes(_FIXTURE_RUNCI, tree, only=["C"], providers={},
+    refused, _ = read_lanes(_FIXTURE_RUNCI, tree, clock=still, only=["C"], providers={},
                             pins={"C": [RuntimeError("no plan")]})
     expect("a planner that fails is said", any("no plan" in u.why for u in refused["C"].unread),
            [u.why for u in refused["C"].unread])
@@ -3792,8 +4419,8 @@ def selftest() -> int:
            merged)
 
     u = unit(clip, workspace_of(tree, clip))
-    expect("a unit", u["exclusive"] == ["cargo-target:crates"] and u["unmeasured_status"] == [NO_TARGET]
-           and u["argv"][:6] == ["python3", "scripts/lib/preflight_shapes.py", "run-shape", "--cwd", "crates", "--"]
+    expect("a unit", u["exclusive"] == ["cargo-target:crates"] and u["unmeasured_status"] == [NO_TARGET, UNAUDITED]
+           and u["argv"][:5] == ["python3", RUNNER, "--cwd", "crates", "--"]
            and re.fullmatch(r"clippy:x:[0-9a-f]{8}", u["name"]), u)
     paths = ["crates", ".", "deploy/mcu-qemu-demo", "deploy/zephyr-app/rust", "a:b", "a/b", "a_b",
              "a_2fb", "sp ace/é", "x" * 200, "y" * 200]
@@ -3821,7 +4448,7 @@ def selftest() -> int:
         return [argv[i + 1] for i in range(k) if argv[i] == "--env"], argv[k + 1:]
 
     rendered = [unit(s, workspace_of(tree, s)) for r in readings.values() for s, _ in r.shapes]
-    ran = [bound(Path("/r"), *handed(u), lambda: "x86_64-unknown-linux-gnu") for u in rendered]
+    ran = [shape_runner.bound(Path("/r"), *handed(u), lambda: "x86_64-unknown-linux-gnu") for u in rendered]
     expect("no unit runs with @ROOT@ or the host's placeholder left in a word or a value",
            len(ran) > 5 and not any(ROOT in w or HOST in w for env, argv in ran for w in [*env.values(), *argv]),
            [argv for _, argv in ran])
@@ -3831,13 +4458,14 @@ def selftest() -> int:
     expect("a name is a function of the command", clip.name() == call(
         ["clippy", "--all-targets", "-p", "x", "--", "-D", "warnings"]).name())
 
-    legs_text = ('LEGS=(\n    # a comment\n    "wz-a|hook|f1, f2|--test=own"\n'
-                 '    "wz-a|lane|-default,@env:WZ_K=v,g|--test-target=it"\n    "wz-b|lane|h|mod::"\n)\n')
-    legs_tree = DictTree({**_FIXTURE_FILES, LEGS_GATE: legs_text})
+    legs_text = row_table.legs_text(["wz-a|hook|f2,f1|--test=own",
+                                     "wz-a|lane|-default,@env:WZ_K=v,g|--test-target=it",
+                                     "wz-b|lane|h|mod::"])
+    legs_tree = DictTree({**_FIXTURE_FILES, row_table.LEGS_TABLE: legs_text})
     calls, unread = legs_provider(legs_tree, ["--all-legs"], "here")
-    expect("LEGS rows as the gate spells them", [(c.env, c.argv) for c in calls] == [
-        ([], ["test", "-p", "wz-a", "--features", "f1,f2", "--test", "own"]),
+    expect("the legs as the gate spells them", [(c.env, c.argv) for c in calls] == [
         (["WZ_K=v"], ["test", "-p", "wz-a", "--no-default-features", "--features", "g", "--test", "it"]),
+        ([], ["test", "-p", "wz-a", "--features", "f1,f2", "--test", "own"]),
         ([], ["test", "-p", "wz-b", "--features", "h"]),
     ] and unread == [], (calls, unread))
     calls, _ = legs_provider(legs_tree, [], "here")
@@ -3857,16 +4485,134 @@ def selftest() -> int:
         ("a/src/y.rs", 'std::env::var("WZ_RUNTIME_ONLY")'),
     ]) == {"WZ_N", "WZ_M", "WZ_K", "OTHER"})
 
-    markers = error_markers("WZ_BUILD_ERROR_MARKERS='^error(\\[E[0-9]+\\])?:|^[[:space:]]*error:'\n")
-    shown_ev = evidence("a\nerror[E0308]: mismatched\nb\n   error: aborting\n", markers)
-    expect("first error lines, then the tail", shown_ev[1:3] == ["2:error[E0308]: mismatched", "4:   error: aborting"],
-           shown_ev)
     lines, rc = report(json.dumps(u) + "\n" + json.dumps(unit(t1, "crates")) + "\n",
                        json.dumps({"name": u["name"], "exit": 0}) + "\n" + json.dumps({"name": t1.name(), "exit": 101}))
     expect("a report puts a failure first", rc == 1 and lines[0].startswith("FAIL") and lines[1].startswith("PASS"), lines)
     lines, rc = report(json.dumps(u) + "\n", "")
     expect("a unit with no result is not measured", rc == UNMEASURED_EXIT and lines[0].startswith("UNMEASURED"), lines)
+
+    import lane_digest
+
+    rooted = call(["check", "--manifest-path", "@ROOT@/deploy/d/Cargo.toml", "--no-default-features",
+                   "--features", "a"], cwd="crates")
+    every = call(["clippy", "-p", "x", "--all-features"])
+    bc, be = build_call(rooted), build_call(every)
+    # Red when a shape's call is keyed by other packages or features than it builds: a manifest
+    # under @ROOT@ read from the shape's directory, the default set kept where it is turned off, or
+    # every feature narrowed to none.
+    expect("a shape's call is what it builds", isinstance(bc, lane_digest.Call)
+           and posixpath.normpath(posixpath.join(bc.cwd or "", bc.manifest or "")) == "deploy/d/Cargo.toml"
+           and bc.default is False and bc.features == ("a",) and isinstance(be, lane_digest.Call)
+           and be.packages == ("x",) and be.features is None and be.default, (bc, be))
+    store = MemoryShapes()
+    head = "c" * 40
+    su = [{"name": f"check:{n}:0000000{i}", "argv": ["python3", RUNNER, "--cwd", ".", "--", "cargo", "check"]}
+          for i, n in enumerate("abcd")]
+    sk = {x["name"]: {"name": x["name"], "digest": f"{i}" * 64, "lanes": [f"L{i}"], "build": {},
+                      "channel": "1.90" if i == 0 else None}
+          for i, x in enumerate(su)}
+    ticks = itertools.count(1)
+
+    def keep(units_: list[dict], keys: dict[str, dict], *rows: tuple[int, object]) -> list[dict]:
+        made = shape_receipts_of(head, units_, keys, "".join(json.dumps({"name": su[i]["name"], "exit": e}) + "\n"
+                                                             for i, e in rows),
+                                 {"kind": "author"}, "t", lambda: next(ticks))
+        for rec in made:
+            store.keep(rec)
+        return made
+
+    _lines, run, flaky = select(store, su, sk)
+    # Red when a shape with no receipt at its key is inherited.
+    expect("with no receipt every shape compiles", run == su and flaky == [], [x["name"] for x in run])
+    made = keep(su, sk, (0, 0), (1, 101), (2, NO_TARGET))
+    # Red when a run with no standard library for its target, or no result, is read as a verdict.
+    expect("a pass, a fail, and unmeasured for no target and for no result",
+           [r["verdict"] for r in made] == ["pass", "fail", "unmeasured", "unmeasured"]
+           and all(r["digest"] == sk[r["name"]]["digest"] and r["commit"] == head for r in made), made)
+    # Red when a receipt lacks what its key was made of: whoever reads the store later recomputes
+    # the key at another commit from the call, the command and the channel.
+    expect("a receipt carries the call, the command and the channel of its key",
+           made[0]["channel"] == "1.90" and made[1]["channel"] is None and made[0]["argv"] == su[0]["argv"]
+           and made[0]["build"] == {}, made[0])
+    _lines, run, flaky = select(store, su, sk)
+    # Red when a pass is not kept by its key, or a fail is reused.
+    expect("a shape with a pass at its key is inherited; a failed, unmeasured or unrun one compiles",
+           [x["name"] for x in run] == [su[1]["name"], su[2]["name"], su[3]["name"]], [x["name"] for x in run])
+    moved = {**sk, su[0]["name"]: {**sk[su[0]["name"]], "digest": "e" * 64}}
+    _lines, run, _f = select(store, su, moved)
+    # Red when a pass is reused by the shape's name and not its key: the repair moved it.
+    expect("a shape whose key moved compiles again", su[0] in run, [x["name"] for x in run])
+    _lines, run, _f = select(store, su, sk, inherit=False)
+    expect("without inheritance every shape compiles", run == su)
+    # Red when the lanes held are not those of a failed shape: an unmeasured shape holds none.
+    expect("the lanes of a failed shape are held, and no other", held_lanes(made) == ["L1"], held_lanes(made))
+    again = keep(su[:1], sk, (0, 1))
+    # Red when a failure an earlier run kept holds a lane: its shape compiled again in this run.
+    expect("only what this run saw fail holds its lanes", held_lanes(again) == ["L0"], held_lanes(again))
+    lines, run, flaky = select(store, su, sk)
+    # Red when a key that passed and failed is inherited, or held without a run: a failure only
+    # marks its key to compile again, and the run decides.
+    expect("a key that passed and failed compiles again and lends no pass",
+           flaky == [su[0]["name"]] and su[0] in run and lines[0].startswith("FLAKY"), (flaky, lines[:1]))
+    expect("the summary counts each state",
+           lines[-1].endswith("4 shape(s): 4 to compile (1 of them flaky), 0 inherited"), lines[-1])
+    # The listing a unit hands the runner is its key's (`audit_word` of the key's record).
+    rec = {"inputs": {"files": [["crates/a/src/lib.rs", "100644", "1" * 40]], "gitlinks": [["vendor/sub", "2" * 40]],
+                      "lock": []}}
+    plain_argv = ["python3", RUNNER, "--cwd", "crates", "--", "cargo", "check", "-p", "a"]
+    unit_ = audited({"name": "n", "argv": plain_argv}, audit_word(rec))
+    # Red if the listing is not handed to the runner, or the key is read with it: the listing is a
+    # function of the key, and a receipt keeps the argv its key was made of.
+    expect("a unit hands its key's listing to the runner, and its key's argv is without it",
+           unit_["argv"][4:6] == ["--inputs", audit_word(rec)] and keyed_argv(unit_["argv"]) == plain_argv
+           and shape_runner.parse(unit_["argv"][2:])[3] == audit_word(rec)
+           and shape_runner.decode_inputs(audit_word(rec)) == (frozenset({"crates/a/src/lib.rs"}), ("vendor/sub",)),
+           unit_["argv"][:6])
     print(f"preflight_shapes selftest: {cases} cases pass")
+    return 0
+
+
+def _json_lines(path: str) -> list[dict]:
+    p = Path(path)
+    return [json.loads(line) for line in p.read_text(encoding="utf-8").splitlines() if line.strip()] if p.is_file() else []
+
+
+def verdicts_main(root: Path, ns: argparse.Namespace) -> int:
+    """`select` and `receipts`: the shapes' verdicts in the clone's receipt store."""
+    import gate_ledger
+
+    store = LedgerShapes(root)
+    keys = {k["name"]: k for k in _json_lines(ns.keys)}
+    units_ = _json_lines(ns.units)
+    if ns.cmd == "select":
+        lines, run, _flaky = select(store, units_, keys, inherit=not ns.no_inherit)
+        print("\n".join(line for line in lines if not line.startswith("INHERITED")))
+        if ns.run_out is not None:
+            Path(ns.run_out).write_text("".join(json.dumps(u, separators=(",", ":")) + "\n" for u in run),
+                                        encoding="utf-8")
+        return 0
+    results = Path(ns.results)
+    made = shape_receipts_of(ns.head, units_, keys, results.read_text(encoding="utf-8") if results.is_file() else "",
+                             {"kind": "author", "clone": gate_ledger.clone_id(root)}, gate_ledger.now(),
+                             gate_ledger.recorded_ns)
+    if ns.held_out is not None:
+        Path(ns.held_out).write_text(",".join(held_lanes(made)), encoding="utf-8")
+    try:
+        moved = gate_ledger.resolve(root, "HEAD") != ns.head or not gate_ledger.tree_is_clean(root)
+    except gate_ledger.LedgerError as err:
+        print(f"{SAY} {err}; no verdict of a shape is kept", file=sys.stderr)
+        return 1
+    if moved:
+        print(f"{SAY} the checkout is not the clean {ns.head[:12]} the shapes were keyed at; no verdict of a "
+              f"shape is kept", file=sys.stderr)
+        return 1
+    for rec in made:
+        store.keep(rec)
+    counts: dict[str, int] = {}
+    for rec in made:
+        counts[rec["verdict"]] = counts.get(rec["verdict"], 0) + 1
+    print(f"{SAY} kept the verdict of {len(made)} shape(s) by key: "
+          + (", ".join(f"{n} {v}" for v, n in sorted(counts.items())) or "none"))
     return 0
 
 
@@ -3875,25 +4621,6 @@ def main(argv: list[str] | None = None) -> int:
     if args == ["--selftest"]:
         return selftest()
     root = HERE.parents[1]
-    if args[:1] == ["run-shape"]:
-        # Read by hand: the command after `--` holds a `--` of its own (a clippy's lints).
-        cwd, env, i = ".", [], 1
-        while i < len(args) and args[i] != "--":
-            if args[i] in ("--cwd", "--env") and i + 1 < len(args):
-                if args[i] == "--cwd":
-                    cwd = args[i + 1]
-                else:
-                    env.append(args[i + 1])
-                i += 2
-                continue
-            print(f"{SAY} run-shape takes --cwd D, --env K=V and -- cargo ..., and was given {args[i]}",
-                  file=sys.stderr)
-            return 2
-        command = args[i + 1:]
-        if not command or command[0] != "cargo":
-            print(f"{SAY} run-shape runs a cargo command, and was given {command}", file=sys.stderr)
-            return 2
-        return run_shape(root, cwd, env, command)
     ap = argparse.ArgumentParser(description="the cargo build shapes of the lanes (see the docstring)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("plan", "units", "check"):
@@ -3901,6 +4628,9 @@ def main(argv: list[str] | None = None) -> int:
         sp.add_argument("--lanes", default=None,
                         help="the lanes to read, comma-separated, a part (`C1h:2`) as its lane "
                              "(default: every lane)")
+        if name == "units":
+            sp.add_argument("--keys-out", default=None,
+                            help="write each unit's key S(s, t) here, one JSON object a line")
         if name != "units":
             sp.add_argument("--history", default=None,
                             help="the shapes' past times (`record`); the plan says the time the shapes "
@@ -3911,7 +4641,21 @@ def main(argv: list[str] | None = None) -> int:
     hp = sub.add_parser("record")
     hp.add_argument("--results", required=True)
     hp.add_argument("--history", required=True)
+    sel = sub.add_parser("select")
+    sel.add_argument("--units", required=True)
+    sel.add_argument("--keys", required=True)
+    sel.add_argument("--run-out", default=None, help="write the units to compile here (JSON Lines)")
+    sel.add_argument("--no-inherit", action="store_true", help="compile every shape, a pass at its key or not")
+    kp = sub.add_parser("receipts")
+    kp.add_argument("--units", required=True)
+    kp.add_argument("--keys", required=True)
+    kp.add_argument("--results", required=True)
+    kp.add_argument("--head", required=True)
+    kp.add_argument("--held-out", default=None,
+                    help="write here, comma-separated, the lanes of the shapes this run saw fail")
     ns = ap.parse_args(args)
+    if ns.cmd in ("select", "receipts"):
+        return verdicts_main(root, ns)
     if ns.cmd == "record":
         results = Path(ns.results)
         rows = history_rows(results.read_text(encoding="utf-8") if results.is_file() else "",
@@ -3933,15 +4677,30 @@ def main(argv: list[str] | None = None) -> int:
     except (RuntimeError, ValueError, OSError) as err:
         print(f"{SAY} no plan: {err}", file=sys.stderr)
         return 2
+    print("\n".join(spent_lines(plan)), file=sys.stderr)
     if ns.cmd == "units":
         from git_tree import GitTree
 
-        made = units(plan, GitTree(root, "HEAD"))
+        tree = GitTree(root, "HEAD")
+        made = units(plan, tree)
         problems = bx_name_problems(made)
         for problem in problems:
             print(f"{SAY} no plan: {problem}", file=sys.stderr)
         if problems:
             return 2
+        if ns.keys_out is not None:
+            import lane_digest
+
+            try:
+                keys = shape_keys(plan, tree, root)
+            except (lane_digest.DigestError, lane_digest.GitError, lane_digest.lane_graph.GraphError) as err:
+                print(f"{SAY} no key of the shapes: {err}", file=sys.stderr)
+                return 2
+            lane_digest.keep_stores()
+            words = {k["name"]: k.pop("audit") for k in keys}
+            made = [audited(u, words[u["name"]]) if u["name"] in words else u for u in made]
+            Path(ns.keys_out).write_text("".join(json.dumps(k, separators=(",", ":")) + "\n" for k in keys),
+                                         encoding="utf-8")
         for u in made:
             print(json.dumps(u, separators=(",", ":")))
         return 0

@@ -1,0 +1,321 @@
+# The read of a face stops for room, at the record that owes it
+
+Status: implemented, 2026-12-08. Branch `zcrash-1208`. Decided with the coordinator by message
+(direction B, rulings D1 and D2). The red test is
+`tests::queryable::a_frame_of_queries_read_while_the_link_has_no_room_is_answered_whole`
+(`crates/wz-capi-coop`). The stop of the read itself is replaced by section 5 (2026-12-10): the
+read of a link goes on whatever its room, and what stops is the dispatch of its Requests.
+
+## 1. The defect
+
+zenoh-pico's `tests/z_client_test` against the Windows DLL failed at reply 9522 of 10000: its
+assert on the queries' wait aborted (`0xC0000409` is the UCRT's `abort()`, not a stack
+overrun). The cooperative engine's reader waits for no room (`room_wait.rs`,
+`waits_for_no_room`). When the router read slowly and the link had no room:
+
+1. a reply a callback made on the reader was refused (`ReplyError::NoRoom`) and lost;
+2. the query's Final stayed in its row (`FinalHolds`, stage `Unsent`);
+3. once `MAX_PENDING_FINALS` rows held such Finals, every later Request was refused with no
+   callback and no Final (`FinalHolds::arrive` answering `false`), and the requester waited out
+   its timeout.
+
+## 2. How upstream answers on its reader
+
+Both originals answer in the task that reads, and both block it until the transmit side has room.
+
+- zenoh 1.10.2: the read of a link hands each message to the session in the link's RX task
+  (`io/zenoh-transport/src/unicast/universal/rx.rs` @ `callback.handle_message(msg)`); a reply
+  is pushed into the transmission pipeline (`zenoh/src/net/primitives/mux.rs` @
+  `fn send_response(&self, msg: &mut Response) -> bool {`), which waits up to
+  `wait_before_close` for a batch for a message that may not be dropped
+  (`io/zenoh-transport/src/common/pipeline.rs` @
+  `(self.status.waits.wait_before_close, None)`) and closes the transport past it.
+- zenoh-pico: the read task triggers the queryables
+  (`src/session/rx.c` @ `return _z_trigger_queryables(transport, &req->_body._query,`); a reply
+  and the Final are sent blocking (`src/net/primitives.c` @
+  `if (_z_send_n_msg(zn, &z_msg, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK, NULL) != _Z_RES_OK) {`,
+  `src/net/query.c` @
+  `z_result_t ret = _z_send_n_msg(session, &z_msg, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK, NULL);`),
+  taking the transmit mutex as a block (`src/transport/common/tx.c` @
+  `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`).
+
+The cooperative engine reads every face and runs every timer on one thread, so a reader that
+blocked for one link's room would stop all of them. What stops here is the READ OF ONE LINK,
+not a thread: the decided deviation (`docs/upstream-parity.md`, section 7).
+
+## 3. Invariants
+
+1. An answer owed (a reply, a Final) is never dropped or refused silently.
+2. The reader never blocks the engine. With no room, the read of that link goes on; only the
+   dispatch of its Requests waits, in their order, until the room comes back (section 5). Other
+   faces and links run.
+3. A reply a callback makes on the reader that its link has no room for is held, in a store of
+   fixed size named by its query; no Request of that link is dispatched until what is held is
+   sent.
+4. A read stopped past `wait_before_close` is settled by the expiry policy, as upstream
+   settles a mutual fill. The rule for a put from the reader (`reader_room.rs`) is unchanged.
+
+## 4. The state
+
+### The resume point
+
+A unit (a batch) is walked a record at a time. The hand of a face's read answers
+`takes_another() == false` after a record that left its face owing; the walk stops before the
+next record, and the stream link keeps the batch where it lies (`SessionDatagramLink::keep`)
+with the transport's resume point (`UnicastRx::resumes_datagram`: the unit's offset and the next
+record's), the mechanism a read that runs out of delivery room already uses. While the face owes,
+its walk took no unit and it was waited on for its room alone. Section 5 replaces that stop: the
+walk reads on, and the face is waited on for its input or its room.
+
+### The held rows
+
+- A Final the link had no room for stays in its query's row (stage `Unsent`), as now.
+- A reply a callback makes on the reader with no room is written whole, as the network message its
+  link is handed, into a fixed store made in the engine's place at the open
+  (`OwedAnswers` in `crates/wz-capi-coop/src/engine/owed.rs`): the bytes of one reply of
+  `MAX_REPLY_PAYLOAD_BYTES` and its head, shared in the order held by at most
+  `MAX_PENDING_REPLIES` replies, each named by its query (link generation, request id, place). A
+  read stops at the record that left it owing, so what is held is what is left of one callback's
+  replies on each link that stopped: one reply of any size the session allows is held where
+  nothing else is, and smaller ones share the same bytes; one let go of moves those after it down.
+  The query's Final stays in its row while a reply of it is held, and leaves after them. A reply
+  past the store is refused to the callback with an explicit error and counted (ruling D2); a
+  program that answers more on the reader takes the query and answers it outside the callback,
+  where a send may wait.
+- A Request that finds every row held by the program's kept queries is not handed to a callback
+  but is answered by its Final, so its requester ends with no reply instead of a timeout (ruling
+  D1). Refusals are counted. The Final waits in one place of the face it came by, named by the
+  link's generation, so one sent after the place came to hold another session is let go of and
+  counted stale. A face's read once stopped at the first answer it owed, so one place a face was
+  enough; section 5 keeps a few (`REFUSED_FINALS`). The room grows with the faces made, not with the most the face table holds: no fixed array
+  of `MAX_FACES` Finals sits in the engine, the read of every link is not stopped where such an
+  array fills, and no count of Finals the array had no place for is kept.
+- That place is in the face's send place (`RowSend::refused`, among the parts `FaceSite::hold_send`
+  lends), so the send place's lock is its lock and no row has a lock of its own; it is reached
+  only through a hold of the send place, which the type keeps. The read that refuses the Request
+  holds the session's lock, which comes after the send place, so it leaves the Final on its own
+  stack (`RecordsLent::refused`) and keeps it in the place once the Request's dispatch let the
+  session go (`CoopEngine::keep_refused_final`), where the sends of what the reader owes already
+  hold the place. The Final goes with the place's parts as the link goes.
+- Whether a face owes anything of the two is one fact with one owner: a mark beside the face's
+  place (`owed::OwesMark`), one bit for the Final its place keeps, set and cleared under the
+  place, and one for the replies the store holds for it, set and cleared under the store's lock.
+  What looks for the faces that owe without a lock (the read's own stop, the senders' walk of the
+  places, a reply or a Final that goes behind what is held) reads the mark, and the store keeps no
+  place of its own to find them by. A mark whose Final went with its link's parts is cleared, and
+  the Final counted stale, by the next holder of the place, or by a sender that found the place
+  with no parts. The store counts the marked faces, so the senders walk the marks only while one
+  is.
+
+### A group's read is not stopped
+
+A group's walk could stop the same way: it already stops before a record its hand takes no
+other of and walks the kept datagram on from there (`GroupStep::read_one`, `ReadOne::Kept`, on
+a transport that keeps its input). It is not used for room, by decision. A group is one socket
+read for every member, over datagrams: a stopped read slows no sender, as a stream's does, and the
+socket's buffer drops what every member sends past it, the members' JOINs (their leases) and
+their reliable data among it. A stop for one Final's room would turn the group's send congestion
+into loss on every member's receive. A group therefore answers as its congestion does every other
+reply (`GroupTx::count_reply_drop`, and upstream's multicast, which drops on congestion and
+closes nothing): its read goes on, the refused Request's Final waits in the group's row while the
+socket has no room, and one refused while those places are taken is dropped and counted among the
+group's dropped replies (`CoopEngine::keep_refused_final`). A link whose read cannot stop
+inside a unit counts such a Final with the replies the store had no place for
+(`OwedAnswers::unheld`).
+
+### The expiry
+
+A face records when its read stopped (`DirectFace::owed_since_us`), and its walk is due again
+when the wait ends. Past `wait_before_close` (never past the lease) the session's
+`tx-expiry-keeps-session` policy settles it as a blocking message's expiry: off, the link is
+closed, as zenoh closes the transport; on, what the face holds is dropped, counted, and the read
+goes on.
+
+## 5. The read stops past a batch
+
+Decided with the coordinator, 2026-12-10: the read of a link stops only when the Requests it read
+and could not answer pass one batch. The tests are
+`tests::queryable::two_sessions_that_fill_each_others_stream_with_answers_both_finish`,
+`tests::queryable::queries_past_a_batch_kept_while_the_link_has_no_room_wait_in_the_stream_and_are_answered`,
+`tests::queryable::with_every_row_held_and_no_room_each_refused_final_leaves_in_order_once_the_link_frees`,
+`tests::queryable::two_sessions_that_stop_each_others_read_are_ended_by_their_spent_wait_for_room`,
+`engine::parked::tests::a_read_hands_another_while_a_batch_or_less_is_kept_and_the_most_then_fits`
+(`crates/wz-capi-coop`) and
+`faces::tests::a_link_owed_answers_is_waited_on_for_its_input_and_its_room`
+(`crates/wz-runtime-coop`).
+
+### The cycle a stop at the first owed answer made
+
+Two sessions that each ask the other gets whose answers fill the stream between them each come to
+owe their link answers it has no room for. Under section 4 each then stopped reading that link at
+once and waited for its room alone; the room of each was made only by the other's read, which had
+stopped too. Neither read again, though each had only a few Requests unanswered. A stream's room is
+its peer's read: a reader that stops at its first owed answer makes its own room depend on itself.
+
+### The invariant
+
+A link that owes answers is read on while the Requests read past them fit one batch. Every record
+but a Request is handed as it is read: a peer's answers to this session's gets, its declarations,
+its Interests, its data. None of them makes an answer this link is owed, so none waits for room,
+and none is dropped. A Request read while its link owes, or while Requests read before it are still
+kept, is kept undispatched (`KeptRequests`, `crates/wz-capi-coop/src/engine/parked.rs`): its bytes
+as the frame held them, its key resolved as it was read, and the channel and priority of its frame.
+Once the link owes nothing its walk hands the kept Requests in the order they came, before it reads
+its input, until the link owes again.
+
+### Where the read stops
+
+The read of a link stops before its next record (`Session::reads_stop_for_room`, asked as
+`DirectSink::takes_another` after each record and before each walk of the face) where the link owes
+and either:
+
+- the Requests kept take more than one batch of the build (`caps::PICO_UNICAST_BATCH_BYTES`); or
+- the Final of a Request refused for want of a row waits in its face's send place.
+
+The record it would read next stays where the link holds it, in its stream or in the datagram its
+receive keeps (`UnicastRx::resumes_datagram`). The face is told so (`ReadFacts::reads_stopped`)
+and waited on for its room alone (`LinkWait::room`): its input is left unread, and a wait on it
+would end at once. Its own time is served as a face whose input is held back is
+(`ThroughInput::Serve`), so its lease and its wait for room are judged.
+
+The store is one per session, fixed when it opens: the batch, and room past it for one Request of
+the most bytes the session reads (a head, the longest key, `caps::MAX_KEYEXPR_BYTES`, and the
+longer of a batch and a message rejoined from its fragments, `caps::PICO_FRAG_MAX_BYTES`). The read
+is asked whether it takes another after every record it hands, so the one Request it hands past
+the batch always fits: no Request is refused for want of room among those kept. The store is
+shared by every face; each kept Request is tagged with its face's link (`FaceGate::link`), and one
+of a link that went is let go of undispatched and counted stale.
+
+A link's Request is refused only for want of a row, as it is dispatched, and only a Request its
+link owes nothing before is dispatched. The refused one's Final, unsent, makes the link owe and
+stops its read until it is sent, so a link's send place keeps one refused Final at most
+(`LINK_REFUSED_FINALS`, tied to `REFUSED_FINALS` by a constant assertion); the place's overflow
+is unreachable for a link (a debug assertion, and a count where it is not built). A group's read
+never stops for room: its place keeps `REFUSED_FINALS` and its congestion drops past them, as it
+drops a reply.
+
+### Why the frame of queries is still answered whole
+
+The test of ruling D1 reads a frame of queries while its link has no room. The first query's
+answers fill the link and are held; the read goes on through the frame, and each later query of it
+is kept, in order, since a frame is never past a batch. Once the link takes bytes again the held
+answers leave, then each kept query is handed and answered, its replies and its Final in the order
+the frame asked them.
+
+### The cycle that remains, and how it ends
+
+A cycle of waits needs each session's read to wait for room only the other's read makes. A
+session's read now waits for room only once it has read a batch of Requests it could not answer, so
+two sessions that each send the other a few gets drain each other's streams and both finish. Two
+that each send the other more than a batch of Requests whose answers fill the stream both stop, and
+neither reads the other's answers: the cycle is the one upstream has, and it ends as upstream ends
+it. Each link's wait for room is spent after `wait_before_close` (`owed_wait_us`, never past the
+lease); what it owes is then sent as a send whose wait was spent (`RoomAsk::Spent`), which the
+session's expiry policy settles, closing the link where the policy closes (section 4, "The
+expiry"). No step waits in between: a stopped face is waited on for its room and its due.
+
+### Against the originals
+
+zenoh 1.10.2 reads a link in one loop that hands each batch to its messages' handlers before it
+reads the next (`io/zenoh-transport/src/unicast/universal/link.rs:528`,
+`transport.read_messages(batch, link, #[cfg(feature = "stats")] &stats)?;`). An answer made there
+that may not be dropped is pushed with `wait_before_close` as its deadline
+(`io/zenoh-transport/src/common/pipeline.rs:901`, `(self.status.waits.wait_before_close, None)`)
+and waits for room inside that push (`pipeline.rs:910`,
+`let mut sent = queue.push_network_message(msg, priority, &mut deadline)?;`): the read of the link
+stops at the first answer it has no room for, and two peers that fill each other's stream both stop
+until the deadline closes the transport. zenoh-pico sends its replies and Finals blocking from its
+read task (section 2), with the same cycle. wz stops later, past a batch of unanswered Requests, so
+the cycle forms only for peers that send each other more than that, and it ends as upstream's does,
+by the spent wait and the expiry policy.
+
+## 6. Every form keeps what its link has no room for
+
+Decided with the coordinator, 2026-12-10. The red test is
+`tests::queryable::a_frame_of_queries_read_while_the_link_has_no_room_is_answered_whole`
+(`crates/wz-capi-coop`), which failed in the send-lock form (zenoh-pico's three locks, the
+multi-threaded library's default) and in both forms of one thread; the contract's test is
+`session_runtime::cookie_nonce_draw_tests::a_session_over_a_link_that_cannot_wait_asks_it_for_room_once`
+(`crates/wz-runtime-coop`).
+
+### The defect
+
+The store of sections 4 and 5 was built only beside the plans (`wz_plans`). In every other form
+a reply or a Final the reader made for a link with no room was sent as a send that waits
+(`RoomAsk::Waits`), and the cooperative link answered it at once: it never waits, as a wait under
+the holds a send is made under would stop the read that makes room. Its answer, `Congested`, says
+a wait was spent, so the session settled a Final as a blocking message's expiry with no wait made,
+and a session whose policy closes on expiry closed at the first full ring.
+
+### The contract
+
+- A profile states whether its links wait for room (`SessionRuntime::LINKS_WAIT_FOR_ROOM`,
+  `crates/wz-session-core/src/link.rs`). The cooperative profile's do not.
+- On a session whose links do not wait, a send that names no way, or names `RoomAsk::Waits`, is
+  asked once, as `RoomAsk::Tries` asks: one that finds no room is handed back to its caller as
+  `SendWireError::NoRoom`, nothing sent, minted or closed, for the caller to keep or to wait for
+  with nothing held.
+- A congestion is settled as an expiry only where a wait was spent: the link's own, or the
+  engine's, which it names by `RoomAsk::Spent` once its wait with nothing held ran out
+  (`owed_wait_us`, `room_wait.rs`).
+
+### One store, every form
+
+The store (`owed.rs`, `parked.rs`, `RowSend::refused`) is built in every build that answers
+queries, with no cfg of its own. The forms differ only in the locks its sends take: the plan form
+holds a face's place before the session's lock; the send-lock form takes the session's send lock
+before any face's place, as every other send of that form does (`Session::send_held`); the
+one-lock form and the forms of one thread hold a face's place as their own sends do. A writer that
+is not the reader, in a form that writes no plan, sends its reply at once under the hold its
+operation takes, where no wait may be made, so it keeps a reply its link has no room for as the
+reader does; in the plan form it waits for room with nothing held (`Session::write_plan`).
+
+### The bounds
+
+Every place an answer is kept is fixed when the session opens. Past each, what does not fit is
+refused to whoever made it, and counted; no overflow closes a session, since no wait for room was
+made. The tests are `a_reply_past_the_replies_held_for_a_link_with_no_room_is_refused_and_counted`,
+`a_reply_made_outside_the_read_while_its_link_has_no_room_is_kept_where_no_plan_is_written`,
+`queries_past_a_batch_kept_while_the_link_has_no_room_wait_in_the_stream_and_are_answered` and
+`with_every_row_held_and_no_room_each_refused_final_leaves_in_order_once_the_link_frees`
+(`tests::queryable`).
+
+| What is kept | Where | Bound | Past the bound |
+|---|---|---|---|
+| A reply its link has no room for, made on the reader, by a program that drives the session, or by any writer of a form that writes no plan | `OwedAnswers` (`engine/owed.rs`), one per session | `MAX_PENDING_REPLIES` replies, sharing the bytes of one reply of `MAX_REPLY_PAYLOAD_BYTES` and its head | refused to its maker (`ReplyError::NoRoom`), counted (`OwedAnswers::unheld`); the session stays |
+| A query's Final its link has no room for | the query's row (`FinalHolds`, stage `Unsent`) | the rows, `MAX_PENDING_FINALS` a session | no row is taken past them: the next Request is refused, answered by its Final alone (next rows) |
+| A Request read while its link owes | `KeptRequests` (`engine/parked.rs`), one per session | one receive batch (`caps::PICO_UNICAST_BATCH_BYTES`), and room for one Request of the most bytes past it | not reached: the read stops past the batch and the next Request stays in the stream (section 5) |
+| A refused Request's Final | its face's send place (`RowSend::refused`) | a link's one (`LINK_REFUSED_FINALS`), a group's `REFUSED_FINALS` (four) | a link's: not reached, its read stops while its one Final waits; a group's: dropped and counted among its dropped replies; the session stays |
+
+What the store holds is sent once the link has room, in the order held. Its wait is the one wait
+in all of this: a link that stays full for `wait_before_close` (never past the lease,
+`owed_wait_us`) has what it owes sent once more as a send whose wait was spent
+(`RoomAsk::Spent`), which the session's expiry policy settles (section 4, "The expiry").
+
+### The least store
+
+Asked by the coordinator, 2026-12-10: whether a store of `max(B, R)` bytes, the read stopping
+where the store is not empty and has less than `R` free, keeps the same "no Request refused".
+Here `B` is the batch (`caps::PICO_UNICAST_BATCH_BYTES`, 2048 by default), `R` the most one kept
+Request takes (`REQUEST_MOST` in `parked.rs`: a head of 10 bytes, `caps::MAX_KEYEXPR_BYTES`, 256,
+and the longer of a batch and `caps::PICO_FRAG_MAX_BYTES`, 4096: 4362 bytes), and `S` the store
+(`KEPT_BYTES`, `B + R`, 6410 bytes).
+
+- It does keep "no Request refused". A Request is handed only where the read was let on: with the
+  store empty, which holds it since `S >= R`, or with `R` or more free. Any `S >= R` with that stop
+  refuses none.
+- It does not keep section 5. Under that stop the read keeps Requests while `used <= S - R`. To
+  read on through a batch of them, as section 5 needs to drain a peer that fills the stream with
+  its gets, `S - R >= B`: the store is `B + R` again. At `S = max(B, R) = R` the read keeps one
+  Request and stops, which is the stop at the first owed answer that section 5 replaced, and the
+  cycle of two sessions that each send the other a few gets comes back. The test that holds
+  section 5 is `two_sessions_that_fill_each_others_stream_with_answers_both_finish`; it was not
+  run against the smaller store.
+- The two stops are one rule. "Kept bytes past `B`" (`KeptRequests::takes_another`) and "less
+  than `R` free" are the same test at `S = B + R`, so the store as built is already the least that
+  keeps both "no Request refused" and section 5. It stays at `B + R`.
+
+What makes `R` large is the fragment bound: a Request rejoined from its fragments may be
+`PICO_FRAG_MAX_BYTES`. A build that states that bound at or under its batch
+(`WZ_LIMIT_PICO_FRAG_MAX_BYTES`) has `R = 10 + 256 + B`, 2314 bytes, and a store of 4362 bytes,
+with the same two guarantees. The store follows the build's limits and needs no form of its own.

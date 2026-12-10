@@ -383,6 +383,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
+name = "sce-contract-observer"
+version = "0.1.0"
+
+[[package]]
 name = "sce-decimal"
 version = "0.1.0"
 
@@ -415,6 +419,8 @@ dependencies = [
  "getrandom",
  "heapless",
  "portable-atomic",
+ "sce-contract-observer",
+ "sce-forge-runtime",
  "sce-portable-bytes",
  "thiserror",
 ]
@@ -657,6 +663,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-keyexpr-match"
+version = "0.1.0"
+dependencies = [
+ "sce-forge-runtime",
+ "sce-portable-bytes",
+]
+
+[[package]]
 name = "wz-link-cause"
 version = "0.1.0"
 dependencies = [
@@ -683,6 +697,7 @@ dependencies = [
  "sce-portable-bytes",
  "sha2",
  "wz-codecs",
+ "wz-keyexpr-match",
  "wz-link-cause",
  "wz-runtime-core",
  "zeroize",

@@ -41,11 +41,12 @@ use core::ffi::{c_char, c_void, CStr};
 
 use wz_app_frame::segment_sender::{Rollover, SegmentSender, Split, SplitError};
 use wz_host_sync::{Mutex, MutexGuard};
+use wz_session_core::sentence;
 
 use crate::abi::{z_moved_bytes_t, z_owned_bytes_t, z_owned_string_t};
 use crate::bytes::{bytes_copy_from_parts, store_owned_string, ByteBuf};
 use crate::ffi::{guard_val, guarded};
-use crate::prelude::{format, Box, ToString};
+use crate::prelude::Box;
 use crate::pubsub::{
     z_loaned_publisher_t, z_publisher_put, z_publisher_put_options_default,
     z_publisher_put_options_t, z_timestamp_t,
@@ -300,21 +301,26 @@ pub unsafe extern "C" fn zext_segment_sender_new(
                 Z_OK
             }
             Err(why) => {
-                write_refusal(refusal, &why.to_string());
+                write_refusal(refusal, &sentence![why]);
                 Z_ERR_CONFIG_INVALID_VALUE
             }
         }
     })
 }
 
+/// The defaults [`zext_segment_put_options_default`] writes.
+static SEGMENT_PUT_DEFAULTS: crate::option_defaults::Defaults =
+    crate::option_defaults::Defaults::sized::<zext_segment_put_options_t>(&[]);
+
 /// Fill in the default put options, no timestamp, no further than the program's `struct_size`
-/// (`crate::sized_options::write_default`).
+/// (`crate::option_defaults::write_defaults`).
 ///
 /// # Safety
 /// `this_` is null or holds `struct_size` writable bytes.
 #[no_mangle]
 pub unsafe extern "C" fn zext_segment_put_options_default(this_: *mut zext_segment_put_options_t) {
-    crate::sized_options::write_default(this_, &zext_segment_put_options_t::default());
+    // SAFETY: the caller's.
+    unsafe { crate::option_defaults::write_defaults(this_.cast(), &SEGMENT_PUT_DEFAULTS) };
 }
 
 /// Split one message with the sender behind `this_`, handing each piece to `emit`, and report it
@@ -354,7 +360,7 @@ unsafe fn split_reporting(
             },
         ),
         Err(SplitError::Refused(why)) => {
-            write_refusal(refusal, &why.to_string());
+            write_refusal(refusal, &sentence![why]);
             return Z_EINVAL;
         }
         Err(SplitError::Emit {
@@ -365,11 +371,17 @@ unsafe fn split_reporting(
         }) => {
             write_refusal(
                 refusal,
-                &format!(
-                    "piece {} of {pieces} of transfer {transfer} was not sent (code {error}); \
-                     the transfer number is used",
-                    sent.saturating_add(1)
-                ),
+                &sentence![
+                    "piece ",
+                    sent.saturating_add(1),
+                    " of ",
+                    pieces,
+                    " of transfer ",
+                    transfer,
+                    " was not sent (code ",
+                    error,
+                    "); the transfer number is used"
+                ],
             );
             (
                 error,
@@ -678,6 +690,7 @@ mod tests {
     #[test]
     fn the_options_are_read_and_defaulted_no_further_than_their_size() {
         crate::sized_options::the_default_writes_no_further_than_its_size(
+            &SEGMENT_PUT_DEFAULTS,
             &zext_segment_put_options_t::default(),
             |a, b| a.struct_size == b.struct_size && a.timestamp == b.timestamp,
             // SAFETY: the check's buffers hold their `struct_size` bytes, or are null.

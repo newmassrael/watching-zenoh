@@ -19,21 +19,23 @@
 //!
 //! Nothing here allocates: a path is copied into a buffer of the longest a row names.
 
-#![cfg(any(target_os = "linux", target_os = "android"))]
+// The POSIX calls a FIFO end makes (`mkfifo`, `open` with `O_CLOEXEC`, `flock`, `poll`) are every
+// host's of this crate but Neutrino's, whose C library is not measured for them.
+#![cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 
 use core::ffi::{c_char, c_int};
 
 wz_runtime_coop::with_heap_link_seams! {
     use wz_runtime_coop::session_drive::WaitOn;
 }
-use wz_runtime_coop::session_drive::LinkOpenError;
 use wz_runtime_coop::unixpipe_link::{Fifo, FifoOpen};
 use wz_runtime_coop::ClockSource;
+use wz_session_core::transport_refusal::LinkOpenError;
 
 use crate::net::{errno, poll_writable};
 
 /// The longest path a FIFO of a link is named by, with its NUL: no longer than a row's locator.
-const PATH_BUF: usize = wz_session_core::caps::MAX_LOCATOR_LEN + 1;
+const PATH_BUF: usize = wz_session_core::locator_directory::LOCATOR_TEXT_BYTES + 1;
 
 /// A path as the C calls take it: its bytes and a NUL, in a buffer of the longest a row names.
 struct CPath {
@@ -247,13 +249,13 @@ impl FifoOpen for PosixFifoOpen {
         Ok(PosixFifo { fd, node: None })
     }
 
-    // The kernel's random bytes; should it fail, the clock's low bits, since two dials that draw
-    // the same suffix are told apart by the lock and draw again.
+    // The kernel's random bytes, as the host's entropy draws them on each host; should it fail,
+    // the clock's low bits, since two dials that draw the same suffix are told apart by the lock
+    // and draw again.
     fn suffix(&self) -> u32 {
+        use wz_session_core::entropy::EntropySource;
         let mut bytes = [0u8; 4];
-        // SAFETY: `bytes` is live and writable for its length.
-        let got = unsafe { libc::getrandom(bytes.as_mut_ptr().cast(), bytes.len(), 0) };
-        if usize::try_from(got).ok() == Some(bytes.len()) {
+        if crate::PosixEntropy.try_fill_bytes(&mut bytes).is_ok() {
             u32::from_ne_bytes(bytes)
         } else {
             // Truncated on purpose: the low bits move fastest.

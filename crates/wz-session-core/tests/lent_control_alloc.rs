@@ -173,27 +173,65 @@ fn every_control_writer_costs_the_heap_nothing_and_its_builder_costs_it_somethin
     pair!(
         wrong,
         "declare_kexpr",
-        lent::declare_kexpr(core::num::NonZero::new(5).unwrap(), key).unwrap(),
-        owned::build_declare_kexpr(5, key).unwrap()
+        lent::declare_kexpr(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            core::num::NonZero::new(5).unwrap(),
+            key
+        )
+        .unwrap(),
+        owned::build_declare_kexpr(wz_session_core::policy::DeclareQosExt::Stamped, 5, key)
+            .unwrap()
     );
     pair!(
         wrong,
         "declare_subscriber",
-        lent::declare_subscriber(1, 0, Some(key)).unwrap(),
-        owned::build_declare_subscriber(1, 0, Some(key)).unwrap()
+        lent::declare_subscriber(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            1,
+            0,
+            Some(key)
+        )
+        .unwrap(),
+        owned::build_declare_subscriber(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            1,
+            0,
+            Some(key)
+        )
+        .unwrap()
     );
     pair!(
         wrong,
         "declare_subscriber on an alias",
-        lent::declare_subscriber(1, 7, None).unwrap(),
-        owned::build_declare_subscriber(1, 7, None).unwrap()
+        lent::declare_subscriber(wz_session_core::policy::DeclareQosExt::Stamped, 1, 7, None)
+            .unwrap(),
+        owned::build_declare_subscriber(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            1,
+            7,
+            None
+        )
+        .unwrap()
     );
     pair!(
         wrong,
         "declare_queryable with info",
-        lent::declare_queryable(2, 0, Some(key), info).unwrap(),
+        lent::declare_queryable(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            2,
+            0,
+            Some(key),
+            info
+        )
+        .unwrap(),
         {
-            let mut built = owned::build_declare_queryable(2, 0, Some(key)).unwrap();
+            let mut built = owned::build_declare_queryable(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                2,
+                0,
+                Some(key),
+            )
+            .unwrap();
             owned::set_declare_queryable_info(&mut built, info).expect("within the bound");
             built
         }
@@ -201,38 +239,62 @@ fn every_control_writer_costs_the_heap_nothing_and_its_builder_costs_it_somethin
     pair!(
         wrong,
         "declare_token",
-        lent::declare_token(3, 0, Some(key)).unwrap(),
-        owned::build_declare_token(3, 0, Some(key)).unwrap()
+        lent::declare_token(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            3,
+            0,
+            Some(key)
+        )
+        .unwrap(),
+        owned::build_declare_token(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            3,
+            0,
+            Some(key)
+        )
+        .unwrap()
     );
     pair!(
         wrong,
         "declare_token_nonlocal",
-        lent::declare_token_nonlocal(3, 4, Some(key)).unwrap(),
-        owned::build_declare_token_nonlocal(3, 4, Some(key)).unwrap()
+        lent::declare_token_nonlocal(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            3,
+            4,
+            Some(key)
+        )
+        .unwrap(),
+        owned::build_declare_token_nonlocal(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            3,
+            4,
+            Some(key)
+        )
+        .unwrap()
     );
     pair!(
         wrong,
         "undeclare_kexpr",
-        lent::undeclare_kexpr(5),
-        owned::build_undeclare_kexpr(5)
+        lent::undeclare_kexpr(wz_session_core::policy::DeclareQosExt::Stamped, 5),
+        owned::build_undeclare_kexpr(wz_session_core::policy::DeclareQosExt::Stamped, 5)
     );
     pair!(
         wrong,
         "undeclare_subscriber",
-        lent::undeclare_subscriber(1),
-        owned::build_undeclare_subscriber(1)
+        lent::undeclare_subscriber(wz_session_core::policy::DeclareQosExt::Stamped, 1),
+        owned::build_undeclare_subscriber(wz_session_core::policy::DeclareQosExt::Stamped, 1)
     );
     pair!(
         wrong,
         "undeclare_queryable",
-        lent::undeclare_queryable(2),
-        owned::build_undeclare_queryable(2)
+        lent::undeclare_queryable(wz_session_core::policy::DeclareQosExt::Stamped, 2),
+        owned::build_undeclare_queryable(wz_session_core::policy::DeclareQosExt::Stamped, 2)
     );
     pair!(
         wrong,
         "undeclare_token",
-        lent::undeclare_token(3),
-        owned::build_undeclare_token(3)
+        lent::undeclare_token(wz_session_core::policy::DeclareQosExt::Stamped, 3),
+        owned::build_undeclare_token(wz_session_core::policy::DeclareQosExt::Stamped, 3)
     );
     // The retraction that names its key makes its body in an array of the caller's.
     pair!(
@@ -249,32 +311,43 @@ fn every_control_writer_costs_the_heap_nothing_and_its_builder_costs_it_somethin
             let mut slot = [0u8; SLOT];
             let len = {
                 let mut sink = SliceSink::new(&mut slot);
-                lent::undeclare_subscriber_naming(1, &named)
-                    .encode(&mut sink)
-                    .expect("fits the slot");
+                lent::undeclare_subscriber_naming(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    1,
+                    &named,
+                )
+                .encode(&mut sink)
+                .expect("fits the slot");
                 sink.position()
             };
             NamedWritten { bytes: slot, len }
         },
-        owned::build_undeclare_subscriber_on_wire(1, 7, "tail").unwrap()
+        owned::build_undeclare_subscriber_on_wire(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            1,
+            7,
+            "tail"
+        )
+        .unwrap()
     );
     pair!(
         wrong,
         "declare_final",
-        lent::declare_final(),
-        owned::build_declare_final()
+        lent::declare_final(wz_session_core::policy::DeclareQosExt::Stamped),
+        owned::build_declare_final(wz_session_core::policy::DeclareQosExt::Stamped)
     );
     pair!(
         wrong,
         "declare_token_reply",
-        lent::declare_token_reply(9, key).unwrap(),
-        owned::build_declare_token_reply(9, key).unwrap()
+        lent::declare_token_reply(wz_session_core::policy::DeclareQosExt::Stamped, 9, key).unwrap(),
+        owned::build_declare_token_reply(wz_session_core::policy::DeclareQosExt::Stamped, 9, key)
+            .unwrap()
     );
     pair!(
         wrong,
         "declare_final_reply",
-        lent::declare_final_reply(9),
-        owned::build_declare_final_reply(9)
+        lent::declare_final_reply(wz_session_core::policy::DeclareQosExt::Stamped, 9),
+        owned::build_declare_final_reply(wz_session_core::policy::DeclareQosExt::Stamped, 9)
     );
     pair!(
         wrong,

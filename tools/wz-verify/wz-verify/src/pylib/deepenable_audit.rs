@@ -20,7 +20,7 @@ use wz_corpus::{py, Corpus};
 use crate::gates::rust_comments::strip_comments;
 
 /// The config reader whose constants these are.
-pub const SOURCE: &str = "crates/wz-runtime-tokio/src/zenoh_config.rs";
+pub const SOURCE: &str = crate::pylib::config_reader_source::ZENOH_CONFIG_RS;
 
 /// An item declaration, which no constant's body holds: finding one means a read ran past the
 /// constant it was asked for.

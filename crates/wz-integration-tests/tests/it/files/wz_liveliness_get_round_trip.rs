@@ -43,18 +43,56 @@
 //! `build_interest_liveliness_get_emits_current_only_wire_bytes` unit test;
 //! this end-to-end test cross-checks the full decode + dispatch path.
 
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 
 use wz_integration_tests::common::{
-    graceful_terminate, read_captured, wait_for_substring, wz_ap_demo_binary, ChildGuard,
-    PortReservation,
+    assert_demo_binary_newer_than_sources, graceful_terminate, read_captured, wait_for_substring,
+    ChildGuard, DemoRun, PortReservation, COOP_RUN, TOKIO_RUN,
+};
+
+/// The engine both demos of a run stand on, and the words its lines state a token and a get in.
+struct Engine {
+    /// The demos' engine and the lines every leg reads.
+    run: DemoRun,
+    /// The acceptor's line once its token is declared.
+    declared: &'static str,
+    /// The initiator's line once its get is answered in full.
+    finished: &'static str,
+}
+
+/// The tokio run: its lines carry the ids the tokio session numbers a token and a get with.
+const TOKIO: Engine = Engine {
+    run: TOKIO_RUN,
+    declared: "DECLARED TOKEN id=1",
+    finished: "LIVELINESS GET FINAL interest_id=",
+};
+
+/// The run on the zenoh API over the cooperative engine (`--coop-engine`), which gives a token
+/// and a get no id: its lines state the token by its key.
+const COOP: Engine = Engine {
+    run: COOP_RUN,
+    declared: "DECLARED TOKEN keyexpr='demo/token'",
+    finished: "LIVELINESS GET FINAL",
 };
 
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo bin); Layer E runs via --ignored"]
 fn wz_liveliness_get_round_trip_against_wz_acceptor() {
-    let demo = wz_ap_demo_binary();
+    round_trip(&TOKIO);
+}
+
+/// The same get with both demos on the cooperative engine: the token the acceptor holds is the
+/// get's one reply, under the get's filter and the token's key, and the get ends.
+#[test]
+#[ignore = "binary-dep e2e (wz-ap-demo built with engine-coop); Layer E runs via --ignored"]
+fn wz_liveliness_get_round_trip_on_the_coop_engine() {
+    round_trip(&COOP);
+}
+
+fn round_trip(engine: &Engine) {
+    let demo = (engine.run.demo)();
+    assert_demo_binary_newer_than_sources(&demo);
     let port_res = PortReservation::pick();
     let port = port_res.port();
     let addr = format!("127.0.0.1:{port}");
@@ -72,7 +110,9 @@ fn wz_liveliness_get_round_trip_against_wz_acceptor() {
 
     let mut acceptor_child = ChildGuard::wrap(
         "wz-ap-demo acceptor (--listen --declare-token)",
-        Command::new(&demo)
+        engine
+            .run
+            .command(&demo)
             .arg("--listen")
             .arg(&addr)
             .arg("--declare-token")
@@ -108,7 +148,9 @@ fn wz_liveliness_get_round_trip_against_wz_acceptor() {
 
     let mut initiator_child = ChildGuard::wrap(
         "wz-ap-demo initiator (--connect --liveliness-get)",
-        Command::new(&demo)
+        engine
+            .run
+            .command(&demo)
             .arg("--connect")
             .arg(&addr)
             .arg("--liveliness-get")
@@ -122,7 +164,7 @@ fn wz_liveliness_get_round_trip_against_wz_acceptor() {
 
     let dialed = wait_for_substring(
         &mut initiator_stderr_reader,
-        "connected to",
+        engine.run.dialled,
         Duration::from_secs(5),
     );
 
@@ -155,19 +197,21 @@ fn wz_liveliness_get_round_trip_against_wz_acceptor() {
 
     if let Err(c) = &dialed {
         panic!(
-            "wz-ap-demo --connect did not log 'connected to' within 5s — initiator \
+            "wz-ap-demo --connect did not log '{}' within 5s — initiator \
              TCP dial against {addr} failed.\n\
              --- captured initiator stderr ---\n{c}\n\
-             --- captured acceptor stderr ---\n{acceptor_captured}"
+             --- captured acceptor stderr ---\n{acceptor_captured}",
+            engine.run.dialled
         );
     }
 
     // Acceptor-side trace: declare_task logs DECLARED TOKEN once the
     // token is held (the source of the matching get reply).
     assert!(
-        acceptor_captured.contains("DECLARED TOKEN id=1"),
-        "acceptor stderr lacks 'DECLARED TOKEN id=1' — Session::declare_token \
-         did not fire on the acceptor side.\n--- acceptor stderr ---\n{acceptor_captured}"
+        acceptor_captured.contains(engine.declared),
+        "acceptor stderr lacks '{}' — Session::declare_token \
+         did not fire on the acceptor side.\n--- acceptor stderr ---\n{acceptor_captured}",
+        engine.declared
     );
 
     let reply_text = match reply_captured {
@@ -199,7 +243,9 @@ fn wz_liveliness_get_round_trip_against_wz_acceptor() {
         ),
     };
     assert!(
-        final_text.contains("LIVELINESS GET FINAL interest_id="),
-        "initiator stderr missing expected GET FINAL line:\n--- initiator stderr ---\n{final_text}"
+        final_text.contains(engine.finished),
+        "initiator stderr missing expected GET FINAL line '{}':\n\
+         --- initiator stderr ---\n{final_text}",
+        engine.finished
     );
 }

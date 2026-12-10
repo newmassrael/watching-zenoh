@@ -13,22 +13,22 @@ what the census found on the wz side.
 
 ## 1. Answer
 
-About 565k production lines of hand-written Rust were classified in twelve
-slices. 7.2k already run through generated SCE code (A), 85k are expressible
-with a kind SCE has today (K), and 203k are blocked (G). The rest is platform
-seam (S, 79k), diagnostics (D, 36k) and glue (X, 155k), which do not move or
-move by a separate decision. Slices S1 to S6 were taken first (369k lines); S7
+About 577k production lines of hand-written Rust were classified in twelve
+slices. 7.3k already run through generated SCE code (A), 84k are expressible
+with a kind SCE has today (K), and 214k are blocked (G). The rest is platform
+seam (S, 79k), diagnostics (D, 36k) and glue (X, 156k), which do not move or
+move by a separate decision. Slices S1 to S6 were taken first (381k lines); S7
 to S10 added the C ABI crates, the MCU runtimes and network stacks, and the
 crates and files the first six left out; S11 and S12 added the application
 frame layer, its replay and the application transport. `crates.md` names a
 slice or a reason for every crate, and `files.md` does the same for every file
 of the crates a slice reads (section 2, Coverage).
 
-The blocked lines do not need 203k lines' worth of new language. They meet a
+The blocked lines do not need 214k lines' worth of new language. They meet a
 small set of missing elements, and one of them dominates: a machine cannot own a
-table keyed by a runtime value (U1, 143 rows, in every slice). After it come
-text as data (U2a, 63 rows), unbounded data (U10, 54 rows), shared state with a
-stated memory ordering (U8, 39 rows in S1 to S6, a request now withdrawn,
+table keyed by a runtime value (U1, 146 rows, in every slice). After it come
+text as data (U2a, 63 rows), unbounded data (U10, 53 rows), shared state with a
+stated memory ordering (U8, 40 rows in S1 to S6, a request now withdrawn,
 section 5), in-flight request tables (U9, 36 rows, most of which reduce to U1),
 and JSON documents (U12, 27 rows). A layout known only at run time (U15) is
 decided in section 5.1: the shape is a codec document compiled at build, and a
@@ -68,7 +68,7 @@ image.
   | S6 | the `wz-zenoh*` crates; `wz-storage`, `wz-admin`, `wz-ext-pubsub`, `wz-auth`, `wz-access-control` | 93 |
   | S7 | the zenoh-pico preset's C ABI: `wz-capi-pico`, `wz-capi-port`, `wz-capi-coop`, `wz-capi-core` | 106 |
   | S8 | the zenoh-c preset's C ABI: `wz-capi-c` | 73 |
-  | S9 | MCU and hosted runtimes, links, network stacks, TLS, time: 22 crates | 87 |
+  | S9 | MCU and hosted runtimes, links, network stacks, TLS, time: 26 crates | 87 |
   | S10 | application framing, bridges, the demo, and the files S1 to S6 left out | 85 |
   | S11 | the application frame layer (`.proto` schemas, instance keys, the message catalogue, end-to-end receive and send, segment joining) and its replay, with the SCE documents written for them | 38 |
   | S12 | the application transport, stream supervision and key ids in the session core and both runtimes, and the zenoh-pico doors to S11's code | 44 |
@@ -114,6 +114,11 @@ image.
   §4.12 records); only algorithms are called from an algorithm body; `sce:extern`
   appears nowhere in SCE's documents (it is a proposal in this repository's
   `docs/rfc-sce-protocol-synthesis.md` §5.I).
+- **Row ids.** A row is cited by its slice and id (`S7 row 216`). The ids the slices held
+  on 2026-12-07 stay; a row added after takes a name, lowercase words joined by `-`
+  (`S7 row driven-reader`), because the next number on a lane's base is the number another
+  lane takes in parallel. `scripts/lib/doc_rows.py` holds the ids and merges the slices by
+  their rows, so two lanes' new rows at the end of one table merge with no conflict.
 - **Counting.** Line counts are approximate. S2 counts code lines only; the
   other slices count production lines including comments. One G row may carry
   several gap codes, so lines are not summed per gap; rows are counted.
@@ -122,22 +127,22 @@ image.
 
 | Class | Lines | Share |
 |---|---|---|
-| A | 7,172 | 1 % |
-| K | 85,163 | 15 % |
-| G | 202,588 | 36 % |
+| A | 7,341 | 1 % |
+| K | 84,276 | 15 % |
+| G | 214,326 | 37 % |
 | S | 78,928 | 14 % |
 | D | 36,220 | 6 % |
-| X | 155,818 | 28 % |
-| Total | 565,889 | |
+| X | 156,378 | 27 % |
+| Total | 577,469 | |
 
 | Slice | A | K | G | S | D | X |
 |---|---|---|---|---|---|---|
 | S1 | 45 | 10,871 | 40,472 | 6,581 | 2,697 | 10,424 |
-| S2 | 0 | 7,006 | 9,049 | 1,662 | 463 | 3,368 |
+| S2 | 169 | 6,412 | 21,470 | 1,662 | 463 | 3,590 |
 | S3 | 184 | 4,174 | 4,058 | 281 | 16,588 | 9,035 |
 | S4 | 3,513 | 5,352 | 46,356 | 6,609 | 4,610 | 9,431 |
 | S5 | 870 | 11,800 | 24,180 | 30,100 | 980 | 9,750 |
-| S6 | 0 | 16,930 | 25,946 | 6,829 | 5,133 | 34,322 |
+| S6 | 0 | 16,637 | 25,263 | 6,829 | 5,133 | 34,660 |
 | S7 | 0 | 3,889 | 22,506 | 5,565 | 1,587 | 25,712 |
 | S8 | 0 | 10,624 | 3,438 | 2,766 | 1,294 | 24,631 |
 | S9 | 2,452 | 4,147 | 6,393 | 13,655 | 1,497 | 4,986 |
@@ -169,26 +174,26 @@ them; section 4.1 maps each slice's letters.
 
 | Code | Missing element | Rows | SCE evidence |
 |---|---|---|---|
-| U1 | A table keyed by a runtime value (id, zid, keyexpr, name) that a machine owns and mutates: bind, replace, unbind, lookup by key, a counted refusal when full | 143 (S1 12, S2 18, S3 1, S4 34, S5 14, S6 18, S7 28, S8 3, S9 6, S10 3, S11 3, S12 3) | a `sce-static` statechart has no bounded-collection variable; statechart `list<T>` variables append, clear and read by index only; `bounded-collection` addresses entries by handle. SCE ADR 0108 answers it, landed on the Interpreter, Rust and C11; section 7.4 reads the rows whose only gap it is |
-| U2a | Text as data: parse, produce, slice and compare texts (locators, keys, selectors, ACL subjects) | 63 (S1 8, S6 15, S7 20, S9 3, S10 6, S11 5, S12 6) | a record's string has one write and one comparison; `list<T>` refuses a string element |
-| U2b | A table keyed by a text | 22 (S5 4, S7 3, S8 2, S9 1, S10 4, S11 6, S12 2) | a lookup keyed by a text is refused; ADR 0108's map admits a text key |
+| U1 | A table keyed by a runtime value (id, zid, keyexpr, name) that a machine owns and mutates: bind, replace, unbind, lookup by key, a counted refusal when full | 146 (S1 12, S2 21, S3 1, S4 34, S5 14, S6 18, S7 28, S8 3, S9 6, S10 3, S11 3, S12 3) | a `sce-static` statechart has no bounded-collection variable; statechart `list<T>` variables append, clear and read by index only; `bounded-collection` addresses entries by handle. SCE ADR 0108 answers it, landed on the Interpreter, Rust and C11; section 7.4 reads the rows whose only gap it is. At the pin `ac5e3072e04` (2026-12-08): ADR 0154 (accepted 2026-12-05) keeps a map's slots in storage its host lends, sized at run time, and names each entry's slot; Rust's `Lent` and `LentIndexed` storages and the 64-bit `SlotIndex` are in it, as is ADR 0108 D4's `Linear` storage |
+| U2a | Text as data: parse, produce, slice and compare texts (locators, keys, selectors, ACL subjects) | 63 (S1 8, S6 15, S7 20, S9 3, S10 6, S11 5, S12 6) | a record's string has one write and one comparison; `list<T>` refuses a string element. At the pin `ac5e3072e04` (2026-12-08): a list of bounded texts is accepted (item 4a (iv)); ADR 0163 (accepted 2026-11-29) reads and prints a text by one grammar checked to read it one way in linear time, and the reader's half is built on Rust (the automata, the walker, `<sce:lift codec>`); the printer is not |
+| U2b | A table keyed by a text | 22 (S5 4, S7 3, S8 2, S9 1, S10 4, S11 6, S12 2) | a lookup keyed by a text is refused; ADR 0108's map admits a text key. At the pin `ac5e3072e04` (2026-12-08): the key's text is read by ADR 0163's grammar, as U2a's |
 | U3 | A record or list element that holds bytes, a list or a collection | 20 (S1 5, S4 8, S7 1, S8 3, S11 3) | a record's fields are fixed-width numbers, `bool`, `enum:` or a bounded string. A bounded `bytes` field is accepted (SCE `docs/SCE_ACCEPTED_SUBSET.md`, "A byte string"), which S1 to S6 read as refused; section 7.4 reads the 20 rows again |
-| U4 | A statechart or algorithm step that encodes or decodes a codec value and branches on the result | 11 (S1 9, S3 1, S10 1) | calls are defined between algorithms only; no text lets an algorithm call a codec. Answered by the boundary binding (section 5) |
-| U5 | Recursive data: keyexpr trie, JSON5 value tree, persistent-map trie, shm `AllocPolicy` tree | 21 (S3 1, S4 3, S5 6, S6 7, S8 1, S11 3) | no tree kind exists; `docs/rfc-sce-protocol-synthesis.md` §5.H deferred it |
-| U6 | A general graph: shortest-path trees, reachability, removal of detached nodes | 9 (S4 7, S11 2) | no kind holds a graph |
+| U4 | A statechart or algorithm step that encodes or decodes a codec value and branches on the result | 11 (S1 9, S3 1, S10 1) | calls are defined between algorithms only; no text lets an algorithm call a codec. Answered by the boundary binding (section 5). Requested of SCE on 2026-12-08 as a codec call from a machine or an algorithm, taken up as SCE ADR 0205; not in the pin |
+| U5 | Recursive data: keyexpr trie, JSON5 value tree, persistent-map trie, shm `AllocPolicy` tree | 21 (S3 1, S4 3, S5 6, S6 7, S8 1, S11 3) | no tree kind exists; `docs/rfc-sce-protocol-synthesis.md` §5.H deferred it. At the pin `ac5e3072e04` (2026-12-08): ADR 0164 (accepted 2026-11-29) declares a recursive type in one document, a value a tree of at most its bound of nodes in an arena by index; only the record has landed, nothing of it is built, and its C11 arena's proof tool waits for the owner (its D12) |
+| U6 | A general graph: shortest-path trees, reachability, removal of detached nodes | 9 (S4 7, S11 2) | no kind holds a graph. At the pin `ac5e3072e04` (2026-12-08): ADR 0165 (accepted 2026-11-29) declares a graph as a relation over a machine's tables, its searches statements of one proved library; of it only step 2 is built, one total order of keys (`sce-portable-bytes` `compare`, proved) |
 | U7 | A bounded pool of statechart instances routed by a runtime key | 10 (S1 4, S7 5, S12 1) | the reassembly, multicast and peer-table routers stay in Rust for this |
-| U8 | State shared across execution contexts with a stated memory ordering: locks, RCU snapshots, atomics protocols, fences between lanes | 39 (S1 7, S2 1, S4 20, S5 6, S6 5) | `queue` and `broadcast-log` state their guarantee for their own element only; no `sce:extern` for atomics or fences. Withdrawn as a request (section 5); S7 to S10 classify such state by what it is, behind a door |
+| U8 | State shared across execution contexts with a stated memory ordering: locks, RCU snapshots, atomics protocols, fences between lanes | 40 (S1 7, S2 2, S4 20, S5 6, S6 5) | `queue` and `broadcast-log` state their guarantee for their own element only; no `sce:extern` for atomics or fences. Withdrawn as a request (section 5); S7 to S10 classify such state by what it is, behind a door |
 | U9 | Many requests in flight, each with its own deadline and cancellation; executor `select` loops | 36 (S1 2, S4 14, S5 2, S6 6, S7 12) | see 4.2: a single deadline is expressible; the table of in-flight requests is U1 |
-| U10 | Unbounded data: growable buffers, payload arenas, caches, reorder buffers | 54 (S2 2, S3 1, S4 10, S5 11, S6 8, S7 2, S8 3, S9 5, S10 4, S11 6, S12 2) | AP may hold it; on MCU it is a permanent constraint (`ARCHITECTURE.md` §2.3) |
+| U10 | Unbounded data: growable buffers, payload arenas, caches, reorder buffers | 53 (S2 1, S3 1, S4 10, S5 11, S6 8, S7 2, S8 3, S9 5, S10 4, S11 6, S12 2) | AP may hold it; on MCU it is a permanent constraint (`ARCHITECTURE.md` §2.3). Section 5.0 gives every collection a bound in its type and leaves its storage to the deployment; At the pin `ac5e3072e04` (2026-12-08): ADR 0108 D4's storages and ADR 0154's lent storage, sized at run time, are in it |
 | U11 | A value-returning host or library function inside a step: HMAC, SHAKE/keccak, lz4, RSA, xxh3, SipHash, RFC 3339, float formatting, a logarithm | 20 (S1 6, S3 1, S4 2, S5 1, S6 5, S9 4, S10 1) | only a procedure's `<sce:helper>` returns a host value; `sce:extern` is absent. SCE ADR 0109 D5 to D7 answer part of it |
-| U12 | A JSON / JSON5 document used as data (configuration, admin replies, profiles) | 27 (S5 10, S7 2, S8 1, S10 11, S11 3) | no codec encoding is JSON; `text-template` has no list or record hole |
-| U13 | A step that reads a value another component computed in the same macrostep (Q), or a host effect per element of a collection (I) | 6 (S3 5, S9 1) | `<sce:action>` returns only whether it ran; `<sce:action>` inside `<foreach>` is refused |
-| U14 | A document generic over the application's types | 1 (S3) | `docs/rfc-sce-protocol-synthesis.md` §5.G deferred it |
-| U15 | A wire layout known only at run time: a header whose widths, byte order, masks, marks and CRC model arrive as a profile on every call, or a `.proto` schema a deployment hands over at run time | 7 (S10 4, S11 3) | a codec fixes each field's offset, size and order in the document; nothing in SCE reads a layout description at run time. Decided in section 5.1: the shape is a codec document compiled at build, a run-time description is read by a generated interpreter of the same language |
-| U16 | A queue or pool whose capacity is a run-time value (a C program states a channel's capacity when it makes it; W4's lend book) | 7 (S7 1, S11 5, S12 1), and W4 | a `queue` is bounded at build, segmented or intrusive |
+| U12 | A JSON / JSON5 document used as data (configuration, admin replies, profiles) | 27 (S5 10, S7 2, S8 1, S10 11, S11 3) | no codec encoding is JSON; `text-template` has no list or record hole. At the pin `ac5e3072e04` (2026-12-08): ADR 0163 derives JSON from a type as a grammar, and ADR 0185 (accepted 2026-12-03) prints a schema's value as that JSON; neither the JSON reader nor the printer is built, only the crate `sce-json-text` the runtime's JSON writers delegate to |
+| U13 | A step that reads a value another component computed in the same macrostep (Q), or a host effect per element of a collection (I) | 6 (S3 5, S9 1) | `<sce:action>` returns only whether it ran; `<sce:action>` inside `<foreach>` is refused. At the pin `ac5e3072e04` (2026-12-08): ADR 0167 (accepted 2026-11-29) carries the value as an internal event's data and declares a host effect inside `<foreach>`; nothing of it is built |
+| U14 | A document generic over the application's types | 1 (S3) | `docs/rfc-sce-protocol-synthesis.md` §5.G deferred it. At the pin `ac5e3072e04` (2026-12-08): ADR 0166 (accepted 2026-11-29) lets a document take types and bounds as parameters, checked once under their classes, each import generating its instance; steps 1 to 4 and step 5's generation on the Rust lane are built, and every other lane refuses an instance by name. A root document is instantiated by `--type-arg`, with no allocator under `--no-std`. Its row, and S6 row 115 added after the counts, still wait for U10, and for the application's own build to instantiate the document over its types (two gaps requested of SCE on 2026-12-08: a record class that walks a record's fields, and on Rust the call of an algorithm that returns a byte string) |
+| U15 | A wire layout known only at run time: a header whose widths, byte order, masks, marks and CRC model arrive as a profile on every call, or a `.proto` schema a deployment hands over at run time | 7 (S10 4, S11 3) | a codec fixes each field's offset, size and order in the document; nothing in SCE reads a layout description at run time. Decided in section 5.1: the shape is a codec document compiled at build, a run-time description is read by a generated interpreter of the same language. At the pin `ac5e3072e04` (2026-12-08): ADR 0180 (proposed 2026-12-02, steps 2 to 5 built) makes a codec a static table of its value's layout, read and written by one interpreter, from the plan its printed form comes from; a description read at run time (item 8) has no record yet |
+| U16 | A queue or pool whose capacity is a run-time value (a C program states a channel's capacity when it makes it; W4's lend book) | 7 (S7 1, S11 5, S12 1), and W4 | a `queue` is bounded at build, segmented or intrusive. Requested of SCE on 2026-12-08 as storage sized at run time and lent by the host, taken up as SCE ADR 0206; not in the pin |
 | U17 | A full queue that drops the newest or evicts the oldest, with one consumer that removes and several producers | 3 (S7 1, S8 1, S11 1) | a `queue` gives back only its oldest element, and `overwrite-oldest` was refused on it; `broadcast-log` forgets its oldest but is read without removal, with one producer |
 | U18 | A post from a thread that is not the machine's owner whose effects must be applied before the posting call returns (zenoh-c runs a session's delivery to itself inside the call) | 1 (S8) | ADR 0084: "no input waits for a macrostep"; only start, stop and the destructor wait |
-| P | Expressible, but the generated form would break a measured or stated performance property | 22 (S1 2, S2 7, S3 1, S4 7, S5 1, S6 1, S7 2, S10 1) | each row cites the measurement or `docs/query-answer-path.md` |
+| P | Expressible, but the generated form would break a measured or stated performance property | 23 (S1 2, S2 8, S3 1, S4 7, S5 1, S6 1, S7 2, S10 1) | each row cites the measurement or `docs/query-answer-path.md` |
 | L1 | The codec census's L1 (a body chosen by an extension's identity) | 1 (S2) | `docs/zenoh-as-sce-codec-documents.md` |
 
 ### 4.1 Slice letters to catalogue codes
@@ -273,7 +278,7 @@ binding before ADR 0100). What has landed was read on SCE `origin/main`
    moved to `7f52c3d78ee` in Round 4594, which also makes a Rust map's storage a
    parameter of its type (`Inline` or `Heap`). The `Linear` storage wz asked for
    small MCU tables (no hash, no seed) is not on SCE main yet. Section 7.4 reads
-   U1's rows against it.
+   U1's rows against it. It is in the pin `ac5e3072e04` (section 5.2).
 2. **The literal-shift fix.** `(1 << m)` typed as the literal's width in every
    backend. Landed on 2026-11-20; a shift count at or past the width is still
    unstated, and wz's are below 64.
@@ -337,7 +342,10 @@ Of the elements this census found missing, U3 is in 4a, U16 and U18 in ADR
 reading another component's value, a document generic over the application's
 types) were sent the SCE session for the record on 2026-11-20, to be placed
 after the zenoh-pico preset; U10 and U12 were left per preset. The owner's
-ruling of 2026-11-28 schedules all six in the forms of section 5.0. U15 is
+ruling of 2026-11-28 schedules all six in the forms of section 5.0, and the
+SCE session wrote them as ADR 0164 (U5), ADR 0165 (U6), ADR 0167 (U13), ADR
+0166 (U14) and ADR 0163 with ADR 0185 (U12); section 5.2 says what of each is
+built. U15 is
 decided below. U9 is U1 once a single deadline is a statechart timer (section
 4.2). P rows are measured one by one when their slice moves.
 
@@ -443,6 +451,31 @@ item 8, after the text-grammar codec: the identity `interpret(d, b) =
 compile(d)(b)` means something only once the language it interprets is whole,
 and the interpreter reads the same encode and decode plan every backend prints,
 not the document's text, so the differential compares one plan read two ways.
+
+### 5.2 Where the order stands at the pin (2026-12-08)
+
+Read from the records' own status lines and order of work at the SCE pin `ac5e3072e04`
+(`vendor/sce`), which SCE `origin/main` was 33 commits past when this was read. A record
+accepted is a decision; "built" is what its status line says has landed.
+
+| Item | Record | At the pin |
+|---|---|---|
+| 1 | ADR 0108, amended by ADR 0154 | The map and the set on the Interpreter, Rust and C11, as in section 7.4; D4's `Linear` storage (no hash, no seed); ADR 0154 (accepted 2026-12-05): Rust's `Lent` and `LentIndexed` storages, sized at run time, and the 64-bit `SlotIndex` that ADR 0111's pool takes too |
+| 2 | the literal-shift fix | Landed 2026-11-20 |
+| 3 | ADR 0110 | Accepted 2026-11-20, landed through its step 5 |
+| 4 | ADR 0111 | Amended 2026-11-28 (a machine asks for a link by one dial per locator; the host ends what it holds explicitly). Built: step 2 (the pool, Rust and C11, the lending form a header of its own), the first part of step 3 (a link's stages, open, append and arm, batches in its pool's slots; the contract observer and the door of host handles, amendment of 2026-12-05) and step 8 (the build entry, amendment of 2026-12-06); step 4's decisions written 2026-12-07. Not yet: the rest of step 3, step 3a (the dial), and steps 5 to 7 (the receive coupling, typed carriage in C11, the drive and the ask) |
+| 4a | ADR 0108 D10 and D12, ADR 0086 section 7.3 | (i) a map's record value with a bounded byte string, Rust and C11 (2026-11-22; a Rust map keyed by such a record stays refused); (iii) a map whose value is a map, a set, a list or a record that holds a list, on the Interpreter, Rust and C11; (iv) a statechart's list of bounded texts. (ii) in part: a statechart's record variable and a map's record value may hold a list, and an algorithm reads a record that holds a list only as a parameter, on Rust. Section 7.4 reads U3's rows against it |
+| 4b | ADR 0157 (U17) | Accepted 2026-11-28; D2 and D3 built on seven lanes, D4 as far as the grammar, the checker and the Interpreter |
+| 4c | (U7) | No record; ADR 0111 names it as this item |
+| 5 | ADR 0100, then 5b to 5d | ADR 0100 accepted 2026-11-14. No record at the pin states a field over several bit runs, a derived checksum, or a `message-catalog` kind |
+| beside 5 | ADR 0180 (proposed 2026-12-02) | Steps 2 to 5 built: a codec off the hot path is a static table of its value's layout, read and written by one interpreter, from the plan its printed form comes from. It is the interpreter binding 3 (section 5.1) asks for over a table fixed at build, not yet over a description read at run time |
+| 6 | ADR 0163 (U2a, U2b, U12), amended by ADR 0185 | Accepted 2026-11-29. Built on Rust: the automata (`sce-rust-regexp`), the crate `sce-json-text`, a grammar's checks and plan, the walker `sce_forge_runtime::grammar::text` and `<sce:lift codec>`. Not yet: the printer, the path, JSON and JSON5 as grammars, and the steps after. ADR 0185 (accepted 2026-12-03, not built) prints a schema's value as JSON |
+| 7 | ADR 0109's C11 lane, SHAKE128 | ADR 0109 is built on Rust and C++ (its D0); no record at the pin opens its C11 lane or names SHAKE128 |
+| 8 | (U15's binding 3) | No record |
+| 5.0 | ADR 0164 (U5) | Accepted 2026-11-29; only the record has landed, and its C11 arena's proof tool waits for the owner (D12) |
+| 5.0 | ADR 0165 (U6) | Accepted 2026-11-29; step 2 built (one total order of keys, `compare` in `sce-portable-bytes`, proved) |
+| 5.0 | ADR 0166 (U14) | Accepted 2026-11-29; steps 1 to 4 built, and step 5's generation on the Rust lane: an import with arguments generates one unit per instance, which declares no generic parameter; every other lane refuses an instance by name |
+| 5.0 | ADR 0167 (U13) | Accepted 2026-11-29; nothing built |
 
 ## 6. Behaviour a migration must carry
 
@@ -556,7 +589,7 @@ The list above is the census as taken. This list records what changed since.
   from the same parse as the dispatch, and `register_bindings` hands it to
   `SwitchboardRegistry::apply_spec`, which owns the mapping from a document row
   to a registry row. The demo reads no YAML at run time.
-- **The reset-generation pilot (S2 row 30 and S5 row M5), half done.** The rule
+- **The reset-generation pilot (S2 row 30 and S5 row M5).** The rule
   is `sources/algorithms/take_generation.scxml`, an algorithm that takes the
   table `inout` (SCE ADR 0108, a `map<record, uint64>` keyed by the zid as its
   two halves) and answers taken, duplicate or no room.
@@ -565,13 +598,12 @@ The list above is the census as taken. This list records what changed since.
   build (Round 4594, SCE `7f52c3d78ee`). The heap profile's `lifecycle_query`
   answers through it in `Heap` storage (row 30), its bound one no node reaches
   and its seed the host's entropy. The fixed-memory profile's connect manager
-  (row M5) still holds its `FixedVec`. Moved onto the map in `Inline` storage it
-  is all zero bytes in `.bss`, and it costs the `zephyr-admin-fixed-tls` image
-  2,288 bytes of text and 96 of data, 1,480 of them the map's hashing (SipHash
-  and its probe), for a table of two peers that a linear search reads for less;
-  the kit's text and stack gates refuse it. The move waits for a map of a small
-  bound without a hash, asked of the SCE side; the three client images are
-  unchanged by it.
+  (row M5) answers through it in `Linear` storage (SCE ADR 0108, D4, at SCE
+  `95aab112aaa`), the room it was built with and no index: the map hashes no
+  key, so the table of a few peers is read by a scan, as its `FixedVec` was. In
+  `Inline` storage the map had cost the `zephyr-admin-fixed-tls` image 2,288
+  bytes of text and 96 of data, 1,480 of them its hashing (SipHash and its
+  probe), which the kit's text and stack gates refused.
 
 ### 7.2 What S7 to S10 found (2026-11-20)
 
@@ -630,11 +662,11 @@ slices' line numbers have moved.
 the code; 17,930 lines).
 | Verdict | Rows | What decides it |
 |---|---|---|
-| Fits now: 31 | S1 55, 68; S2 7, 8, 9, 10, 14, 17, 21, 27, 30, 32, 37, 39, 43; S4 25, 26, 55; S5 41, M2, M4, M5, M17; S7 3, 4, 10, 13; S8 53; S9 9; S10 22; S11 2 | Every table is a `map<K, V>[N]` or `set<K>[N]` of accepted keys and values, written by put, remove and clear and walked in first-put order; callbacks, sinks, handles and sockets stay in a host table under the same key. S2 30's AP rule is already generated (section 7.1) and S5 M5 waits for its MCU move. S5 41 and S5 M17 own no keyed table (two slots; pools of host objects), so U1 was a misreading for them. S5 M2 needs its key, `Endpoint(slot) | Node(zid)`, written as a record of a kind and its fields. S7 3's bound is a configured `max_faces`, so its `N` is a build constant at least the configured value. S7 13 states its bound since W16's first table (below): a `map<record:FinalKey, record:FinalHold>[N]` and a `set<record:FinalKey>[N]`, checked by a probe at the pin (Rust and C11 ok). S7 10 and S2 39 state theirs since W16's second and third tables (below), and S1 55, S2 7, S8 53 and S10 22 since its fourth to seventh (below) |
+| Fits now: 32 | S1 55, 68; S2 7, 8, 9, 10, 14, 17, 21, 27, 30, 32, 37, 39, 43; S4 24, 25, 26, 55; S5 41, M2, M4, M5, M17; S7 3, 4, 10, 13; S8 53; S9 9; S10 22; S11 2 | Every table is a `map<K, V>[N]` or `set<K>[N]` of accepted keys and values, written by put, remove and clear and walked in first-put order; callbacks, sinks, handles and sockets stay in a host table under the same key. S2 30's AP rule is already generated (section 7.1), and S5 M5's fixed-memory table holds the same rule in `Linear` storage. S5 41 and S5 M17 own no keyed table (two slots; pools of host objects), so U1 was a misreading for them. S5 M2 needs its key, `Endpoint(slot) | Node(zid)`, written as a record of a kind and its fields. S7 3's bound is a configured `max_faces`, so its `N` is a build constant at least the configured value. S7 13 states its bound since W16's first table (below): a `map<record:FinalKey, record:FinalHold>[N]` and a `set<record:FinalKey>[N]`, checked by a probe at the pin (Rust and C11 ok). S7 10 and S2 39 state theirs since W16's second and third tables (below), and S1 55, S2 7, S8 53 and S10 22 since its fourth to seventh, and S4 24 since the router's tables state theirs (below) |
 | Waits for a nested value, item 4a (iii): 6 | S1 47; S2 34; S4 23; S5 61; S7 52, 76 | A value holds a set, a map, a queue or an optional list: the member scope's three sets (S1 47, which also runs one machine per member, U7), the consolidation cache inside each pending query (S2 34), a hat's own tables (S4 23), a request's optional path list (S5 61), a listener's replay queue (S7 52), a match's set of faces and a face's map of matches (S7 76) |
-| Has no stated bound: 3 | S2 44; S4 24, 58 | Every table fits the map, and nothing states how many entries it may hold (W16) |
+| Retires with the tokio engine: 2 | S2 44; S4 58 | Tables of the tokio engine's session alone, which row T9 of `docs/design/tokio-engine-exit.md` retires with `wz-runtime-tokio`; the cooperative engine does the same work in bounded tables (W16) |
 | Reads a minimum by deadline: 3 | S2 31, 42; S7 18 | `next_deadline_ms` and the ticker's next due take the least deadline. A walk folds it (a P row to measure); S2 31 also lets two pending queries share a request id, which one key cannot hold, and S7 18 states no bound |
-| Walks in key order: 4 | S2 41; S4 61; S5 17, 57 | The accepted walk is in first-put order. S5 57 puts the protocols on the wire in ascending order and S2 41 drops a lost link's tokens lowest id first, with a second map kept in step; S4 61 and S5 17 order replies and admin leaves by key. S5 17 and S5 57 state no bound either |
+| Walks in key order: 4 | S2 41; S4 61; S5 17, 57 | The accepted walk is in first-put order. S5 57 puts the protocols on the wire in ascending order and S2 41 drops a lost link's tokens lowest id first, with a second map kept in step; S4 61 and S5 17 order replies and admin leaves by key. S5 17 and S5 57 state no bound either. A walk in key order was requested of SCE on 2026-12-08, taken up as SCE ADR 0207; not in the pin |
 | Has a key the pin does not accept: 2 | S1 61; S4 73 | A key that is a sum type carrying data (`PeerKey`, `MeshDialKey` with an address or a path) needs a record encoding first; S1 61 also holds a generated machine in every entry (U7) and walks its keys in order |
 | Reads entries by place: 1 | S7 8 | The declaration replay finds the n-th entry of a kind and moves every face's cursor when one is inserted or removed; a map reads by key only |
 | Owns no table yet: 1 | S8 47 | A chunk's holders are an `Arc`'s strong count; a machine needs a chunk id the host mints and a bound on live chunks |
@@ -680,11 +712,25 @@ the code; 17,930 lines).
   `MAX_SUBSCRIPTIONS`, `MAX_LIVELINESS_SUBSCRIPTIONS` and `MAX_LOCAL_TOKENS`
   together (`crates/wz-mesh-client/src/lib.rs` @
   `fn keep(held: &mut HashMap<u64, Box<dyn Any>>, next_id: &mut u64, what: Box<dyn Any>) -> u64 {`).
-  Three remain: the declaration sync (S2 44), whose waits are rows of the
-  declaration cache, which holds the matching interests of S4 58 among its
-  rows; a face's declaration numbers (S4 24), as many as the router's tables,
-  which state no bound; and the matching interests (S4 58), which
-  `declare_publisher` and `declare_querier` take with no way to refuse.
+  A face's declaration numbers (S4 24) are as many as the keys the router's
+  tables hold for the face to be told, and those tables state their bounds:
+  `ROUTER_MAX_SUBSCRIBERS`, `ROUTER_MAX_QUERYABLES` and `ROUTER_MAX_TOKENS`,
+  open on a build whose tables grow as zenoh's router, a build constant on one
+  whose tables are fixed; a declaration past one is refused and counted
+  (`docs/design/router-table-limits.md`). Two remain, and both are given no
+  bound, since they leave with the engine that holds them. The declaration
+  sync (S2 44) and the declaration cache it waits beside exist only under
+  wz-session-core's `session-reconnect`, which only the tokio engine turns on
+  (`crates/wz-runtime-tokio/Cargo.toml` @ `session-reconnect = [`);
+  wz-router-core names it for the sessions of its own tests alone. The
+  matching interests (S4 58), which `declare_publisher` and
+  `declare_querier` take with no way to refuse, are a table of the tokio
+  session. Both retire with `wz-runtime-tokio` at row T9 of
+  `docs/design/tokio-engine-exit.md`. The cooperative engine does their work
+  in bounded tables: each link's replay of the session's declarations
+  (`crates/wz-capi-coop/src/engine.rs` @
+  `pub fn declarations_synced(&self) -> bool {`) and one Interest for each
+  write filter (S7 10).
 
 **U3's 20 rows.** Read with a bounded byte-string field accepted, which S1 to S6
 read as refused, and checked by probes: a list of records with a `bytes[16]`
@@ -692,11 +738,42 @@ field passes on every lane; a map whose value is such a record passes on C11 and
 is refused by Rust; a statechart record with a list field, a map whose value is a
 map, and a map whose value is a list are refused on every lane.
 
-| Rows | What they hold | Leaves U3 with |
-|---|---|---|
-| S1 8, 13, 16; S7 72; S8 31, 61; S11 15, 35 | A record with a bounded byte string and no list | Now as a list element; as a map value once 4a (i) lands |
-| S1 58, 63; S4 48, 49, 60, 72 | A record with a list field | 4a (ii) |
-| S4 3, 7, 8, 13; S8 59; S11 29 | A collection whose element is a collection (a hat's tables, nested maps, a ring per key) | 4a (iii); S4 13's table is the SCE session's fixture `linkstate_interest`, refused until then |
+Read again at the pin `ac5e3072e04` (2026-12-08) from SCE's ADR 0108 (D10, D12)
+and ADR 0086 section 7.3, not probed. (i) landed on 2026-11-22 and is in every
+wz pin since `2d736122d01`: a map's value may be a record with a bounded byte
+string on Rust and C11, and a Rust map keyed by such a record stays refused.
+(iii) is in the pin: a map's value may be a map, a list or a record whose field
+is a list, on the Interpreter, Rust and C11 (D12); a record whose field is a map
+is no such value, and a list whose element is a map stays refused. (ii) is in
+the pin in part: a statechart's record variable and a map's record value may
+hold a list, and an algorithm reads a record that holds a list only as a
+parameter, on Rust; a list whose element is such a record, and an algorithm's
+local, return or optional of one, stay refused. None of what stays refused is
+on SCE's `origin/main` past the pin on 2026-12-08, so those rows wait for SCE,
+not for a pin move: SCE took them up on 2026-12-08 as a revision of ADR 0108.
+
+| Rows | What they hold | Leaves U3 with | Besides U3 (section 4) |
+|---|---|---|---|
+| S1 8, 13, 16; S7 72; S8 31, 61; S11 15, 35 | A record with a bounded byte string and no list | Now, as a list element and as a map value (4a (i), in the pin); a row that would key a Rust map by such a record waits for SCE (ADR 0108 revision) | S1 8: U4 (S1's W, the actions build and send codec messages; SCE ADR 0205) and U11 (S1's F, the cookie's HMAC). S1 13: none in its row; the logic left is the chain's encode, U4. S1 16: U11 (the methods' host crypto) and U4 (the envelope is a codec). S7 72: P (the fan-out's measured send path) and U10 (a payload of no bound). S8 31: U10 (replies per callback and their payloads have no bound). S8 61: U10 (parked while a query is open) and the walk in timestamp order, which a map does not give (section 7.4, "Walks in key order"; SCE ADR 0207). S11 15, 35: U16 (the count and the room of each are run-time values in the caller's storage; SCE ADR 0206) |
+| S4 72 | A record with a list field, as a map's value (a Hello's locators under its zid) | Now (4a (ii) in part, in the pin) | None: U1 is in the pin (section 4, U1) |
+| S1 58, 63; S4 48, 49, 60 | A list whose element is a record with a list field (decoded Hellos with their locators; filter and rule lists whose rules hold lists) | The rest of 4a (ii), not on SCE's `origin/main`: waits for SCE (ADR 0108 revision) | S1 58: U4 (S1's W; SCE ADR 0205). S4 48, 60: U8 (S4's C, state shared across contexts). S1 63, S4 49: none |
+| S4 13; S8 59; S11 29 | A map whose value is a map or a list (keyexpr to zid to value; a ring per key; a ring per instance) | Now (4a (iii), in the pin); S4 13's table is the SCE session's fixture `linkstate_interest` | S4 13: none (U1 in the pin). S8 59: U2b, in the pin (a map admits a text key). S11 29: U16 (the rings' count and size are run-time values; SCE ADR 0206) |
+| S4 3, 7 | A map whose value is a record of several keyed tables (a hat per region) | Waits for SCE (ADR 0108 revision): a record whose field is a map is no map value under D12; written as maps keyed by region and the inner key it fits now | None (U1 in the pin) |
+| S4 8 | A fold over a runtime set of holders, each a keyed table | Now as a map by holder whose value is the holder's map (D12); a list of maps stays refused | None (U1 in the pin) |
+
+A row leaves U3 now on U3 alone; the last column names the gaps of section 4
+that still hold it. Where one does, what moves now is the decision a row makes,
+written as an algorithm the Rust calls, with the row's storage left as it is:
+replacing a storage that moves no decision only grows the code. On 2026-12-08:
+S8 31 makes no decision to move (its reply QoS and an error's encoding are one
+statement each in session-core already); S8 61's delivery order is a derived
+order on its keys, and its parking time stamp now takes the session's NTP64
+layout instead of a copy of it; S11 15's admission is the algorithm
+`instance_value_admission`, which S11 29's rings ask too, and S11 35's the
+algorithm `held_sample_cell`. U4, U16,
+U3's rest and the walk in key order are requests to SCE: ADR 0205, ADR 0206, a
+revision of ADR 0108 and ADR 0207, none in the pin. A row moves when its ADR
+lands and the pin moves to it.
 
 ## 8. Open points
 

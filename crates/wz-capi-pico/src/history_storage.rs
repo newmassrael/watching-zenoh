@@ -7,9 +7,10 @@
 //!
 //! An advanced publisher's cache keeps whole samples (key, payload, encoding, attachment, time,
 //! source, kind) and answers zenoh's cache queries with them, on its own reply QoS. By default it
-//! keeps them as records of its session's ring, which every cache of the session shares and which
-//! lets the oldest record of any of them go for a new one. Lent bytes are the same records in the
-//! program's own memory, sized for the publisher's own depth: no other cache takes them, and under
+//! keeps them in a queue of its own in the chunks of its session's cache memory, which every cache
+//! of the session takes from and in which a cache lets go of its own oldest samples alone. Lent
+//! bytes are the same queue in the program's own memory, sized for the publisher's own depth: no
+//! other cache takes them, and under
 //! `ZEXT_HISTORY_REFUSE_NEW` a put the cache could keep only by letting a kept sample go is
 //! refused before anything is sent.
 //!
@@ -42,7 +43,7 @@ pub type zext_history_release_fn = unsafe extern "C" fn(bytes: *mut c_void, cont
 #[allow(non_camel_case_types)]
 pub type zext_history_overflow_t = u8;
 
-/// A full cache lets its oldest samples go for a new one, as a cache in the session's ring does.
+/// A full cache lets its oldest samples go for a new one, as a cache in the session's memory does.
 pub const ZEXT_HISTORY_EVICT_OLDEST: zext_history_overflow_t = 0;
 /// A full cache refuses a new sample before it is sent (`Z_ERR_SYSTEM_OUT_OF_MEMORY`), keeping
 /// every sample it holds.
@@ -261,6 +262,14 @@ unsafe fn size_into(out: *mut usize, size: Option<usize>) -> ZResult {
     code
 }
 
+/// The defaults [`zext_advanced_publisher_options_default`] writes.
+static ADVANCED_PUBLISHER_DEFAULTS: crate::option_defaults::Defaults =
+    crate::option_defaults::Defaults::sized::<zext_advanced_publisher_options_t>(
+        crate::option_defaults::image!(&[
+            crate::option_defaults::preset!(zext_advanced_publisher_options_t, storage.overflow: zext_history_overflow_t = ZEXT_HISTORY_EVICT_OLDEST),
+        ]),
+    );
+
 /// Fill `options` with no lent bytes, no further than its `struct_size`, which is kept; nothing
 /// for a null one or a `struct_size` short of the struct.
 ///
@@ -271,10 +280,16 @@ pub unsafe extern "C" fn zext_advanced_publisher_options_default(
     options: *mut zext_advanced_publisher_options_t,
 ) {
     // SAFETY: the caller's.
-    unsafe {
-        crate::sized_options::write_default(options, &zext_advanced_publisher_options_t::DEFAULT)
-    };
+    unsafe { crate::option_defaults::write_defaults(options.cast(), &ADVANCED_PUBLISHER_DEFAULTS) };
 }
+
+/// The defaults [`zext_advanced_subscriber_options_default`] writes.
+static ADVANCED_SUBSCRIBER_DEFAULTS: crate::option_defaults::Defaults =
+    crate::option_defaults::Defaults::sized::<zext_advanced_subscriber_options_t>(
+        crate::option_defaults::image!(&[
+            crate::option_defaults::preset!(zext_advanced_subscriber_options_t, storage.overflow: zext_history_overflow_t = ZEXT_HISTORY_EVICT_OLDEST),
+        ]),
+    );
 
 /// Fill `options` with no lent bytes, as [`zext_advanced_publisher_options_default`] does.
 ///
@@ -286,7 +301,7 @@ pub unsafe extern "C" fn zext_advanced_subscriber_options_default(
 ) {
     // SAFETY: the caller's.
     unsafe {
-        crate::sized_options::write_default(options, &zext_advanced_subscriber_options_t::DEFAULT)
+        crate::option_defaults::write_defaults(options.cast(), &ADVANCED_SUBSCRIBER_DEFAULTS)
     };
 }
 
@@ -340,7 +355,8 @@ pub unsafe extern "C" fn zext_declare_advanced_publisher(
 }
 
 /// The bytes of storage a history of `samples` samples (one at least) takes when each sample's
-/// key, payload, encoding schema and attachment together take at most `sample_bytes`, in `out`
+/// payload, encoding schema and attachment together take at most `sample_bytes` (the key is not
+/// kept: every sample is on the publisher's key), in `out`
 /// (rule E4): `Z_OK`; `Z_ERR_NULL` for a null `out`; `Z_ERR_SYSTEM_OUT_OF_MEMORY` for a size
 /// past the address space, `out` then 0.
 ///
@@ -520,7 +536,8 @@ mod tests {
     fn storage_is_taken_or_refused_and_released_once_either_way() {
         let released = Released(AtomicUsize::new(0));
         let mut words = vec![0u64; 64];
-        assert_eq!(least(), 32 + 88);
+        assert_eq!(Some(least()), lent_span_bytes(1, 0));
+        assert!(least() <= 512, "the bytes below hold one sample");
         let whole = storage(&mut words, 0, 512, ZEXT_HISTORY_REFUSE_NEW, &released);
         // SAFETY: the bundle and its bytes are live.
         let taken = unsafe { take(&whole) }.expect("taken").expect("lent");
@@ -636,12 +653,14 @@ mod tests {
                 && a.reserved == b.reserved
         };
         crate::sized_options::the_default_writes_no_further_than_its_size(
+            &ADVANCED_PUBLISHER_DEFAULTS,
             &zext_advanced_publisher_options_t::DEFAULT,
             |a, b| same(&a.storage, &b.storage),
             // SAFETY: the check's buffers hold their `struct_size` bytes, or are null.
             |at| unsafe { zext_advanced_publisher_options_default(at) },
         );
         crate::sized_options::the_default_writes_no_further_than_its_size(
+            &ADVANCED_SUBSCRIBER_DEFAULTS,
             &zext_advanced_subscriber_options_t::DEFAULT,
             |a, b| same(&a.storage, &b.storage),
             // SAFETY: as above.
@@ -654,19 +673,19 @@ mod tests {
         ));
     }
 
-    /// The size the door answers is a ring's state and the records, written to `out`; a size past
-    /// the address space is refused with `out` written 0, and a null `out` is refused. Turned
-    /// red by a size that leaves out the ring's state or the records' alignment, or an overflow
-    /// answered as a size of 0 with `Z_OK`.
+    /// The size the door answers is the cache's table of chunks for that many samples, one at
+    /// least, written to `out`; a size past the address space is refused with `out` written 0,
+    /// and a null `out` is refused. Turned red by a size other than the cache's own arithmetic,
+    /// a history of no sample, or an overflow answered as a size of 0 with `Z_OK`.
     #[test]
     fn the_storage_sizes_are_written_out_and_an_overflow_is_refused() {
         let mut out = 7;
         // SAFETY: `out` is a live local, or null as the case under test.
         unsafe {
             assert_eq!(zext_history_storage_size(2, 14, &mut out), Z_OK);
-            assert_eq!(out, 32 + 2 * 104);
+            assert_eq!(Some(out), lent_span_bytes(2, 14));
             assert_eq!(zext_history_storage_size(0, 14, &mut out), Z_OK);
-            assert_eq!(out, 32 + 104, "one sample at least");
+            assert_eq!(Some(out), lent_span_bytes(1, 14), "one sample at least");
             assert_eq!(
                 zext_history_storage_size(usize::MAX, 1, &mut out),
                 Z_ERR_SYSTEM_OUT_OF_MEMORY

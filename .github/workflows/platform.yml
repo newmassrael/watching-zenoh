@@ -6,7 +6,7 @@
 #
 # The `platform-macos` and `platform-windows` inventory atoms claim that wz RUNS
 # on those hosts, and the only evidence for that is a hosted runner of the
-# host's own kind. `ci.yml` carries it in its `portability` job, behind every
+# host's own kind. `nightly.yml` carries it in its `portability` job, behind every
 # other job's queue: a run in flight is never cancelled there (owner decision,
 # 2026-10-01), so one question about a macOS test costs a full CI wait. This
 # lane asks only that question.
@@ -16,143 +16,38 @@
 # the pin serves there, built once under their union feature set and run one at
 # a time on their own deadline. It is the SAME gate as the `portability` job's
 # last step, not a second definition of the leg, so the two cannot disagree
-# about what a host owes. `ci.yml` stays the proof lane; this one is where a
+# about what a host owes. `nightly.yml` stays the proof lane; this one is where a
 # red on a host is read, narrowed (`only`) and, when a target stalls, looked at
 # (the gate samples the stalled process before it kills it).
 #
-# What a red here means, stated because gate 2c reads every workflow: the
-# previous-run gate grades EVERY run on the tip commit, whichever workflow it
-# belongs to. A red Platform run therefore refuses the next push until it is
-# acknowledged in `docs/hosted-red-acks.md`, exactly as a red CI run does. That
-# is the intended coupling: a host that does not run wz is a red, not a note.
+# What a red here means: a red Platform run is read at the start of the next
+# round and paid as a round of its own, exactly as a red CI run is (owner
+# decision 2026-12-05). That is the intended coupling: a host that does not run
+# wz is a red, not a note.
 #
-# Triggers. A push to main that touches what the leg builds or the gate that
-# declares it, and a manual dispatch for a narrowed or repeated run. "What the
-# leg builds" is the dependency closure of its crates, not only the crates it is
-# about: `scripts/lib/platform_trigger_paths_gate.py` derives that closure and
-# fails when a crate in it has no path here.
+# Triggers. A dispatch alone: its night, over the whole tree, is dispatched by
+# night-dispatch.yml once main has moved and the last night is a day old, and a
+# manual dispatch makes a narrowed or repeated run (see `on:` below). Until
+# 2026-12-07 a push to main that touched what the leg builds started it, under a
+# path list derived from the leg's dependency closure; a night builds the whole
+# tree, so the trigger-paths gate (platform_trigger_paths_gate) now holds that this
+# workflow is a whole night of scripts/lib/nights.json instead.
 
 name: Platform
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - ".github/workflows/platform.yml"
-      - "scripts/lib/platform_surface_matrix.py"
-      - "scripts/lib/upstream_link_axis_gate.py"
-      - "scripts/pico-c-program.sh"
-      - "scripts/lib/rust-toolchain-pinned.sh"
-      # The router's pin: the release record the router steps read its channel from, and its reader.
-      - "scripts/lib/upstream_releases.json"
-      - "scripts/lib/upstream_release_distance.py"
-      # What the Windows package of the pico library is made from beyond the crates below: its
-      # packager and the steps that run it, the preset and the configuration reader that resolve its
-      # features, the header tree and licences it copies, and the schemas it ships.
-      - ".github/actions/pico-windows-package/**"
-      - "scripts/lib/pico_windows_package.py"
-      # The ship rule every crate of the library is compiled with and the check of what it ships.
-      - "scripts/lib/build_normalization.py"
-      - "scripts/lib/shipped_names.py"
-      # The pinning repository whose package the pinned-library job builds under its own name.
-      - "examples/pinned-library/**"
-      # zenoh-pico's own programs run on the package (`pico-upstream-windows`): the runner, the
-      # units it links beside them, which live under crates/wz-capi-pico below, and the integration
-      # lane's file it reads the client test's replacements from.
-      - "scripts/lib/pico_upstream_programs.py"
-      - "crates/wz-integration-tests/tests/it/files/pico_upstream_api_tests_on_wz.rs"
-      # The ceiling the nostd rows hold the release DLL to: its table, the rule of a row, the
-      # verdict it imports, and the script that builds zenoh-pico for the reading.
-      - "deploy/pico_host_ceiling.json"
-      - "scripts/lib/pico_host_ceiling.py"
-      - "scripts/lib/kit_compare.py"
-      - "scripts/host-bench/windows/size_ceiling.ps1"
-      - "scripts/lib/wz_config.py"
-      - "scripts/lib/upstream_switch_map.py"
-      - "scripts/requirements-kconfig.txt"
-      # The one preparation of that interpreter, which every job reaching the reader uses.
-      - ".github/actions/kconfig-interpreter/**"
-      - "scripts/provision-kconfiglib.sh"
-      - "configs/**"
-      - "deploy/Kconfig*"
-      - "deploy/wz-config.toml"
-      - "deploy/wz-config.schema.json"
-      - "deploy/message-catalog.schema.json"
-      - "vendor/zenoh-pico"
-      - "LICENSE"
-      - "LICENSE-COMMERCIAL.md"
-      - "crates/wz-runtime-tokio/**"
-      - "crates/wz-session-core/**"
-      - "crates/wz-auth/**"
-      - "crates/wz-storage/**"
-      - "crates/wz-admin/**"
-      - "crates/wz-integration-tests/**"
-      - "crates/wz-capi-core/**"
-      - "crates/wz-capi-port/**"
-      - "crates/wz-platform/**"
-      - "crates/wz-capi-coop/**"
-      - "crates/wz-session-mcu/**"
-      - "crates/wz-command-seal/**"
-      - "crates/wz-runtime-coop/**"
-      - "crates/wz-runtime-posix/**"
-      - "crates/wz-capi-pico/**"
-      - "crates/wz-capi-c/**"
-      - "crates/zenoh-pico-sys/**"
-      - "crates/wz-host-interop-tests/**"
-      - "crates/wz/**"
-      - "crates/wz-access-control/**"
-      - "crates/wz-capi-dissect/**"
-      - "crates/wz-capi-replay/**"
-      - "crates/wz-replay/**"
-      - "crates/wz-analyze/**"
-      - "crates/wz-packet-socket/**"
-      - "crates/wz-host-net/**"
-      - "crates/wz-link-cause/**"
-      - "crates/wz-tls-pem/**"
-      - "crates/wz-ext-pubsub/**"
-      - "crates/wz-node-time/**"
-      - "crates/wz-workload/**"
-      - "crates/wz-tls-record/**"
-      - "crates/wz-capture/**"
-      - "crates/wz-app-frame/**"
-      - "crates/wz-app-schema/**"
-      - "crates/wz-cdylib-build/**"
-      - "crates/wz-abi-stamp/**"
-      - "crates/wz-conformance-build/**"
-      # The patched copies of three crates.io packages the lane builds (THIRD_PARTY.md): a change to
-      # one is a change to what the macOS and Windows legs compile.
-      - "third-party/quinn-udp/**"
-      - "third-party/ring/**"
-      - "third-party/socket2/**"
-      - "crates/wz-codecs/**"
-      - "crates/wz-codecs-test-support/**"
-      - "crates/wz-codegen-build/**"
-      - "crates/wz-mesh-client/**"
-      - "crates/wz-packet-fixtures/**"
-      - "crates/wz-rest/**"
-      - "crates/wz-routing-graph/**"
-      - "crates/wz-runtime-core/**"
-      - "crates/wz-heap/**"
-      - "crates/wz-runtime-tokio-test-support/**"
-      - "crates/wz-session-core-test-support/**"
-      - "crates/wz-session-wire-fixtures/**"
-      - "crates/wz-statechart-bridge/**"
-      - "crates/wz-switchboard-schema/**"
-      - "vendor/sce"
-      - "crates/Cargo.toml"
-      - "crates/Cargo.lock"
-      # The pico library without `std` (`os-host`): its host's locks, threads and clocks, and
-      # the configuration its profile is built with.
-      - "crates/wz-host-sync/**"
-      - "crates/wz-zenoh-buffers/**"
-      - "crates/wz-zenoh-collections/**"
-      - "crates/wz-zenoh-core/**"
-      - "crates/wz-zenoh-keyexpr/**"
-      - "crates/wz-zenoh-result/**"
-      - "crates/wz-zenoh-runtime/**"
-      - "crates/wz-zenoh-shm/**"
-      - "crates/.cargo/capi-nostd.toml"
-      - "rust-toolchain.toml"
+  # Once a night over the whole tree, and a manual dispatch for a narrowed or repeated run.
+  # A push to main may hold about six of the account's twenty concurrent jobs
+  # (docs/verdicts-in-the-fleet.md, "One push in six slots") and a run of this workflow is
+  # 23 jobs, so the hosts this tree's machines cannot run are judged once a day. The night is
+  # night-dispatch.yml's (one night of any workflow at a time), not a schedule's: the schedule
+  # it had was given 1 run of 4 asked from 2026-12-04 to 2026-12-08
+  # (docs/design/hosted-verdict-flow.md, 2.4). A red is printed on the push runs that follow it
+  # by ci.yml's `nightly-verdict` job.
+  # A dispatch with `sha` judges that commit: every job checks it out (each checkout's `ref`), under
+  # this file as the dispatched branch holds it, and the run is named `<title> @ <sha>` so that
+  # scripts/lib/night_dispatch.py --verdict finds a candidate's runs by the commit and no reader of
+  # the branch's own runs takes it for one of them (docs/design/hosted-verdict-flow.md, 2.5).
   workflow_dispatch:
     inputs:
       host:
@@ -164,12 +59,31 @@ on:
         description: "Comma-separated test targets of the leg (a diagnosis; reported PARTIAL). Empty runs the whole leg."
         type: string
         default: ""
+      sha:
+        description: "A commit to judge instead of the branch's head (a release candidate); empty judges the head"
+        type: string
+        default: ""
+
+# A run over both hosts and every target of their legs is a night, and says so in its name, which
+# night-dispatch.yml and ci.yml's `nightly-verdict` job read to tell it from a narrowed run; a
+# narrowed run keeps GitHub's own name, which a name of whitespace alone leaves it. A run of a
+# commit given by `sha` names the commit after it.
+run-name: ${{ inputs.sha && format('{0} @ {1}', inputs.host == 'both' && inputs.only == '' && 'Platform night' || 'Platform', inputs.sha) || (inputs.host == 'both' && inputs.only == '' && 'Platform night' || ' ') }}
 
 # Latest-only and never cancelling a run in flight, the policy `ci.yml` records
 # (owner decision, 2026-10-01): a waiting run is replaced by the newest, a
-# running one is left to finish and be read.
+# running one is left to finish and be read. The group is one per event and per
+# whole run, as ci.yml's is per event and night: a waiting run is replaced only by
+# a newer run of its own kind, so a narrowed dispatch never takes the place of a
+# night, nor a night of a narrowed dispatch; and per commit given by `sha`, so a candidate's run
+# and the branch's night never replace each other. On 2026-12-06, when a push still started this workflow, 82 of its
+# 88 runs ended `cancelled` and every one of them had run no job: a waiting run
+# replaced by a newer push. The six that started all finished; a run in flight
+# was never cancelled, but a push lands more often than this workflow ends. A push
+# starts no run of it now; the one Windows question a push asks, whether the
+# pico DLL builds and passes its test, is ci.yml's `pico-dll-windows`.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}-${{ inputs.host == 'both' && inputs.only == '' }}-${{ inputs.sha }}
   cancel-in-progress: false
 
 permissions:
@@ -183,11 +97,125 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
+  # THE PLAN (docs/design/hosted-verdict-flow.md, 2.7; scripts/lib/lane_verdicts.py). Every other job
+  # needs it: a job runs only when the plan names it, and a lane step is skipped when the plan reuses
+  # a hosted pass at its key; the step summary names each reuse and the run it reuses. A plan that
+  # cannot be made names every job. lane-verdicts.yml records the run's outcomes against it.
+  plan:
+    name: what this run reuses (lane reuse plan)
+    runs-on: ubuntu-22.04
+    # In front of every push job, so the push's 60 minutes hold it (soft_job_gate.py, PUSH_TIME):
+    # 8 is what pico-dll-windows's 52 leaves.
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      statuses: write
+    # The commit this run judges: a dispatch's sha, else the run's own. The planner is not read
+    # from it but from this workflow's own revision (the checkout below): a dispatch of an older
+    # commit would run a planner that does not know this file's call to it (lane_verdicts.py
+    # --check holds the job to this shape).
+    env:
+      WZ_JUDGED_SHA: ${{ inputs.sha || github.sha }}
+    outputs:
+      # A plan step that wrote no outputs (a planner that did not plan) runs every job and every
+      # row of each matrix; a plan job that did not pass runs every job by each job's guard.
+      jobs: ${{ steps.plan.outputs.jobs || '["capi","capi-coop","capi-examples","interop","leg","package-windows","package-windows-pinned-library","package-windows-preset","package-windows-preset-udp","package-windows-single-thread","pico-upstream-windows","pico-upstream-windows-single-thread"]' }}
+      reuse: ${{ steps.plan.outputs.reuse || '[]' }}
+      matrices: ${{ steps.plan.outputs.matrices || '{}' }}
+    steps:
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
+      - name: Checkout the planner, at this workflow's own revision
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          # One commit deep, at this revision's gitlinks: cargo loads a path dependency inside a
+          # submodule, and another commit's gitlink is fetched as deep (scripts/lib/gitlinks.py).
+          submodules: true
+      - name: Fetch the commit this run judges
+        run: git cat-file -e "$WZ_JUDGED_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$WZ_JUDGED_SHA"
+
+      - name: Restore the manifest of hosted passes
+        uses: actions/cache/restore@v4
+        with:
+          path: lane-verdicts-store
+          key: lane-verdicts-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            lane-verdicts-
+
+      # One reading of this commit's lanes for every run of it (docs/design/hosted-verdict-flow.md,
+      # 2.8), keyed by its tree and the reader's code with no restore prefix: a table of another
+      # tree or code is never read. On a miss the plan makes it; only main's own runs keep it.
+      - name: Name the table of this commit's lanes
+        id: table
+        run: |
+          key="$(python3 scripts/lib/lane_verdicts.py --table-key --rev "$WZ_JUDGED_SHA")" || key=""
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the table of this commit's lanes
+        id: table-restore
+        if: ${{ steps.table.outputs.key != '' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: lane-table
+          key: lane-table-${{ steps.table.outputs.key }}
+
+      - name: Plan the run against the manifest
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WZ_RUN_INPUTS: ${{ toJSON(inputs) }}
+        # Its exit is read, not raised: a planner that did not plan (an argument, an import, its
+        # syntax) has the outputs it may have written emptied, so the outputs above fall back to
+        # every job and every row, and keeps a plan saying so for the record of the run's unjudged
+        # jobs (lane_verdicts.py --unjudged). lane_verdicts.py --check holds the call to the
+        # parser and this fallback.
+        run: |
+          rc=0
+          python3 scripts/lib/lane_verdicts.py --plan --workflow platform.yml --out lane-verdicts-plan \
+            --rev "$WZ_JUDGED_SHA" --table lane-table/table.json \
+            --manifest lane-verdicts-store/manifest.json --run "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --apply --audit || rc=$?
+          if [ "$rc" != 0 ]; then
+            echo "::error title=lane reuse plan::the planner exited $rc before it planned: every job runs"
+            echo "lane-verdicts: the planner exited $rc before it planned: every job runs" >> "$GITHUB_STEP_SUMMARY"
+            printf 'jobs=\nreuse=\nmatrices=\n' >> "$GITHUB_OUTPUT"
+            mkdir -p lane-verdicts-plan
+            jq -n --arg workflow platform.yml --arg run "$GITHUB_RUN_ID" --arg commit "$WZ_JUDGED_SHA" \
+              --arg event "$GITHUB_EVENT_NAME" --argjson inputs "${WZ_RUN_INPUTS:-null}" \
+              --arg failed "the planner exited $rc" \
+              '{schema: "wz-hosted-lane-plan-unmade/1", workflow: $workflow, run: $run, commit: $commit,
+                context: {event: $event, inputs: ($inputs // {})}, failed: $failed, jobs: null, units: []}' \
+              > lane-verdicts-plan/lane-plan.json
+          fi
+
+      - name: Keep the table of this commit's lanes
+        if: ${{ github.ref == 'refs/heads/main' && !inputs.sha && steps.table.outputs.key != '' && steps.table-restore.outputs.cache-hit != 'true' && hashFiles('lane-table/table.json') != '' }}
+        uses: actions/cache/save@v4
+        with:
+          path: lane-table
+          key: lane-table-${{ steps.table.outputs.key }}
+
+      - name: Keep the plan for the record
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: lane-plan
+          path: lane-verdicts-plan/lane-plan.json
+          retention-days: 30
+
+      # A plan not made runs every job and reuses nothing; this red is what says so. The jobs still
+      # run: each one's guard runs it when the plan job did not pass (lane_verdicts.py, JOBS_GUARD).
+      - name: Fail the job when the run was not planned
+        if: ${{ !cancelled() }}
+        run: python3 scripts/lib/lane_verdicts.py --made --plan-file lane-verdicts-plan/lane-plan.json
+
   leg:
     name: leg (${{ matrix.os }})
+    needs: plan
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'leg')) }}
     runs-on: ${{ matrix.os }}
-    outputs:
-      cache_spec: ${{ steps.cache-series.outputs.spec }}
     timeout-minutes: 30
     strategy:
       # Each host is its own signal: a macOS stall must not hide the Windows result.
@@ -208,6 +236,9 @@ jobs:
       # still takes a runner for the seconds it needs to skip its steps.
       WZ_HOST_SELECTED: ${{ (inputs.host == '' || inputs.host == 'both' || inputs.host == matrix.host) && 'true' || 'false' }}
     steps:
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       # Git for Windows keeps the 260-character path limit unless told otherwise, and the SCE
       # submodule holds file names past it (docs/adr/0170-... is 214 characters), so the
       # checkout below could not write them. NTFS holds such paths; only git's setting refused.
@@ -220,6 +251,7 @@ jobs:
         if: ${{ env.WZ_HOST_SELECTED == 'true' }}
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
@@ -232,12 +264,12 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           # The SAVER of class `rust-host-workspace` in .github/cache-classes.json.
-          # `portability` (ci.yml) and `capi` (below) build the same workspace on
+          # `portability` (nightly.yml) and `capi` (below) build the same workspace on
           # the same hosts and only READ this key; the three used to keep three
           # copies of it.
           shared-key: host-workspace
           add-job-id-key: "false"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && !inputs.sha }}
           # This lane is read while it is red; a cache saved only on success
           # would make every diagnostic run pay the cold build again.
           cache-on-failure: true
@@ -251,14 +283,6 @@ jobs:
         with:
           python-version-file: .github/python-version
 
-      - name: Name the cache series this job saves
-        # Handed to `evict-superseded` as this job's `cache_spec` output; see
-        # that job, and the same step in ci.yml.
-        if: ${{ !cancelled() && env.WZ_HOST_SELECTED == 'true' }}
-        id: cache-series
-        shell: bash
-        run: python scripts/lib/cache_prune.py --saver-spec "platform.yml:${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
-
       - name: platform surface matrix selftest, on this host
         # The gate's own verdicts, driven on the host the leg will run on: the
         # process-tree handling and the stall diagnostics are the parts whose
@@ -269,8 +293,8 @@ jobs:
         run: python scripts/lib/platform_surface_matrix.py --selftest
 
       - name: platform surface matrix, the leg this host is owed
-        # `RUNNER_OS` is lower-cased with `tr`: macOS ships bash 3.2, which has
-        # no `${var,,}`. The dispatch input travels through the environment, not
+        # `RUNNER_OS` is lower-cased with `tr`, which any bash reads (`${var,,}`
+        # needs bash 4). The dispatch input travels through the environment, not
         # through the script text.
         if: ${{ env.WZ_HOST_SELECTED == 'true' }}
         timeout-minutes: 20
@@ -412,9 +436,9 @@ jobs:
   # job.
   interop:
     name: interop (${{ matrix.os }})
+    needs: plan
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'interop')) }}
     runs-on: ${{ matrix.os }}
-    outputs:
-      cache_spec: ${{ steps.cache-series.outputs.spec }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -427,6 +451,9 @@ jobs:
     env:
       WZ_HOST_SELECTED: ${{ (inputs.host == '' || inputs.host == 'both' || inputs.host == matrix.host) && 'true' || 'false' }}
     steps:
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       # Git for Windows keeps the 260-character path limit unless told otherwise, and the SCE
       # submodule holds file names past it (docs/adr/0170-... is 214 characters), so the
       # checkout below could not write them. NTFS holds such paths; only git's setting refused.
@@ -439,6 +466,7 @@ jobs:
         if: ${{ env.WZ_HOST_SELECTED == 'true' }}
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
@@ -493,7 +521,7 @@ jobs:
           # serve it.
           shared-key: platform-interop
           add-job-id-key: "false"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && !inputs.sha }}
           cache-on-failure: true
           workspaces: |
             crates -> target
@@ -581,14 +609,6 @@ jobs:
           verdict "wz reaches Established against zenohd:" "$handshake"
           [ "$handshake" = PASS ] && [ "$all" = PASS ]
 
-      - name: Name the cache series this job saves
-        # Handed to `evict-superseded` as this job's `cache_spec` output; see
-        # that job, and the same step in ci.yml.
-        if: ${{ !cancelled() && env.WZ_HOST_SELECTED == 'true' }}
-        id: cache-series
-        shell: bash
-        run: python scripts/lib/cache_prune.py --saver-spec "platform.yml:${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
-
       # The promoted tests are the GATE half of this job. The step above observes and
       # cannot fail the run; this one has no `continue-on-error`, so a red here fails the
       # job and reaches the previous-run gate like any other. Which tests are promoted is
@@ -608,6 +628,7 @@ jobs:
           bin="$PWD/target/zenohd-host/bin/zenohd$exe"
           if command -v cygpath > /dev/null 2>&1; then bin="$(cygpath -m "$bin")"; fi
           python scripts/lib/platform_surface_matrix.py --promoted "$host" > promoted.tsv
+          source scripts/lib/guarded-test.sh
           count=0
           while IFS=$'\t' read -r target test; do
             # Python writes a Windows line ending on a Windows runner; a name with a
@@ -621,13 +642,14 @@ jobs:
               exit 1
             fi
             log="$RUNNER_TEMP/promoted-$count.log"
-            (cd crates && WZ_ZENOHD_BIN="$bin" cargo test -p wz-host-interop-tests --test "$target" \
-              -- --ignored --exact "$test" --nocapture) > "$log" 2>&1 || { cat "$log"; exit 1; }
-            cat "$log"
-            if ! grep -q '^test result: ok\. 1 passed' "$log"; then
-              echo "::error::the promoted test $test did not run exactly one passing test"
+            if ! _runci_guarded_test "interop $test on $RUNNER_OS" \
+              env WZ_ZENOHD_BIN="$bin" cargo test -p wz-host-interop-tests --test "$target" \
+              -- --ignored --exact "$test" --nocapture > "$log" 2>&1; then
+              cat "$log"
+              echo "::error::the promoted test $test did not run as its listing names it, or failed"
               exit 1
             fi
+            cat "$log"
           done < promoted.tsv
           echo "interop-gate on ${RUNNER_OS}: ${count} promoted test(s) passed"
 
@@ -655,6 +677,8 @@ jobs:
   # job's: it is the owner's decision whether the platform tags may claim the C ABI.
   capi:
     name: C ABI (${{ matrix.os }})
+    needs: plan
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'capi')) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -668,6 +692,9 @@ jobs:
     env:
       WZ_HOST_SELECTED: ${{ (inputs.host == '' || inputs.host == 'both' || inputs.host == matrix.host) && 'true' || 'false' }}
     steps:
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       # Git for Windows keeps the 260-character path limit unless told otherwise, and the SCE
       # submodule holds file names past it (docs/adr/0170-... is 214 characters), so the
       # checkout below could not write them. NTFS holds such paths; only git's setting refused.
@@ -680,6 +707,7 @@ jobs:
         if: ${{ env.WZ_HOST_SELECTED == 'true' }}
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
@@ -707,8 +735,8 @@ jobs:
         with:
           python-version-file: .github/python-version
 
-      # scripts/pico-c-program.sh resolves the tokio engine's feature list and renders the arm's
-      # header through `wz_config.py`, which resolves with the pinned Kconfig interpreter.
+      # scripts/pico-c-program.sh renders the arm's header through `wz_config.py`, which
+      # resolves with the pinned Kconfig interpreter.
       - name: The pinned Kconfig interpreter
         if: ${{ env.WZ_HOST_SELECTED == 'true' }}
         uses: ./.github/actions/kconfig-interpreter
@@ -776,7 +804,7 @@ jobs:
               integrated=SKIPPED
               if [ "$built" = PASS ]; then
                 integrated=FAIL
-                (cd crates && cargo test -p "$crate" --tests -- --nocapture) && integrated=PASS
+                (cd crates && cargo test --no-fail-fast -p "$crate" --tests -- --nocapture) && integrated=PASS
                 # wz-capi-pico's merged executable `it` requires the pools' door, `object-pool` (its
                 # Cargo.toml), so `--tests` above leaves it out and keeps the default build; it runs
                 # here on its own, with the door.
@@ -962,8 +990,8 @@ jobs:
       # doors (zext_transport_*, zext.h), over a stream pair with injected partial
       # sends and would-blocks, a datagram pair and a two-member group, each carrying a
       # put and a query. It is the Windows DLL's evidence that a host program can hand the
-      # library its own network stack. The cdylib is built with the app-transport
-      # capability for it, which the script takes as its third argument. A GATE since two
+      # library its own network stack. The cdylib is the default build with the
+      # app-transport capability over it, which the script takes as its third argument. A GATE since two
       # consecutive hosted runs read it green on both hosts (Platform runs 44891883427
       # and 44895098014, from the job logs); a red here now fails the run: a session over
       # a transport the program supplies no longer carries a put or a query on a host it
@@ -972,7 +1000,7 @@ jobs:
         if: ${{ !cancelled() && env.WZ_HOST_SELECTED == 'true' }}
         timeout-minutes: 25
         shell: bash
-        run: bash scripts/pico-c-program.sh crates/wz-capi-pico/tests/c/pico_app_transport.c "a pico C program over a transport it supplies" app-transport
+        run: bash scripts/pico-c-program.sh crates/wz-capi-pico/tests/c/pico_app_transport.c "a pico C program over a transport it supplies" default,app-transport
 
   # The pico C ABI on the cooperative engine, the single-threaded arm: the program drives its
   # session with `zp_read`, `zp_send_keep_alive` and `zp_spin_once` from its own loop, and every
@@ -999,8 +1027,11 @@ jobs:
   # consecutive hosted runs read it green on both hosts.
   capi-coop:
     name: C ABI cooperative engine (${{ matrix.os }})
+    needs: plan
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'capi-coop')) }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 180
+    # The sum of its steps' bounds, since each step runs after a red one before it.
+    timeout-minutes: 210
     continue-on-error: true
     strategy:
       fail-fast: false
@@ -1015,6 +1046,9 @@ jobs:
     env:
       WZ_HOST_SELECTED: ${{ (inputs.host == '' || inputs.host == 'both' || inputs.host == matrix.host) && 'true' || 'false' }}
     steps:
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       # Git for Windows keeps the 260-character path limit unless told otherwise, and the SCE
       # submodule holds file names past it (docs/adr/0170-... is 214 characters), so the
       # checkout below could not write them. NTFS holds such paths; only git's setting refused.
@@ -1027,6 +1061,7 @@ jobs:
         if: ${{ env.WZ_HOST_SELECTED == 'true' }}
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
@@ -1088,25 +1123,23 @@ jobs:
           [ "$host" = PASS ] || overall=FAIL
           # The library without `std` stands on these: the host's lock, condition variable, parker,
           # threads and clocks (`wz-host-sync`: pthreads, or Win32 on Windows), and its global
-          # allocator (`src/os/no_std_host.rs`: the C library's heap, or the process heap on
-          # Windows), whose tests are compiled in every test build of the library. A filter that
-          # runs no test is not a pass, so the allocator's count is read from the harness's line.
-          # Its `std` build is the lock every C ABI crate holds with `std` (`std`'s where it lies in
-          # its own bytes, the in-place one on macOS), whose tests count what a first take
-          # allocates and read a panicked holder's lock as poisoned.
+          # allocator (`wz-cdylib-runtime`: the C library's heap, or the process heap on
+          # Windows), beside the report its panic handler writes. A run of no test is not a pass,
+          # so the leg is judged by the tests its listing names (scripts/lib/guarded-test.sh).
+          # Every build holds its locks in place, so the one build is the whole of it.
           sync=FAIL
-          (cd crates && cargo test -p wz-host-sync --lib &&
-            cargo test -p wz-host-sync --lib --features std) && sync=PASS
+          (cd crates && cargo test -p wz-host-sync --lib) && sync=PASS
           verdict "the host's locks, threads and clocks without std (wz-host-sync):" "$sync"
           [ "$sync" = PASS ] || overall=FAIL
           heap=FAIL
           heap_log="$(mktemp)"
-          if (cd crates && cargo test -p wz-capi-pico --lib os::no_std_host::) > "$heap_log" 2>&1 \
-              && grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$heap_log"; then
+          source scripts/lib/guarded-test.sh
+          if _runci_guarded_test "capi-coop wz-cdylib-runtime on $RUNNER_OS" \
+              cargo test -p wz-cdylib-runtime --lib > "$heap_log" 2>&1; then
             heap=PASS
           fi
           cat "$heap_log"
-          verdict "the global allocator of the library without std (os::no_std_host):" "$heap"
+          verdict "the global allocator of the library without std (wz-cdylib-runtime):" "$heap"
           [ "$heap" = PASS ] || overall=FAIL
           for features in os-host os-host,app-transport; do
             built=FAIL
@@ -1115,6 +1148,39 @@ jobs:
             [ "$built" = PASS ] || overall=FAIL
           done
           [ "$overall" = PASS ]
+
+      # `serial/` and `unixpipe/` of `wz-capi-c` on the cooperative engine (`os-host`), on each
+      # host `wz-runtime-posix` opens them on: a pseudo-terminal and a pair of named FIFOs on Linux
+      # and macOS, and on Windows a COM port the runner does not have, which the build refuses as a
+      # line that did not open and not as a scheme its links do not carry. A filter that runs no
+      # test is not a pass, so each filter is a leg of its own, judged by the tests its listing
+      # names (scripts/lib/guarded-test.sh).
+      - name: the C library's serial and unixpipe links on the cooperative engine (observed)
+        if: ${{ !cancelled() && env.WZ_HOST_SELECTED == 'true' }}
+        timeout-minutes: 30
+        continue-on-error: true
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            features=os-host,peer,transport_serial
+            set -- a_serial_listener_on_a_port_the_host_has_not_is_refused_as_a_line
+          else
+            features=os-host,peer,transport_serial,transport_unixpipe
+            set -- a_serial_listener_opens_on_a_tty_and_refuses_what_is_none \
+              a_client_reaches_a_peer_over_unixpipe
+          fi
+          source scripts/lib/guarded-test.sh
+          links=PASS
+          links_log="$(mktemp)"
+          for filter in "$@"; do
+            _runci_guarded_test "capi-coop wz-capi-c $filter on $RUNNER_OS" \
+              cargo test -p wz-capi-c --no-default-features --features "$features" --lib -- "$filter" \
+              >> "$links_log" 2>&1 || links=FAIL
+          done
+          cat "$links_log"
+          echo "capi-coop on ${RUNNER_OS}: wz-capi-c links ($features): $links"
+          echo "capi-coop on ${RUNNER_OS}: wz-capi-c links ($features): $links" >> "$GITHUB_STEP_SUMMARY"
+          [ "$links" = PASS ]
 
       - name: the cooperative engine's teardown over tcp (observed)
         if: ${{ !cancelled() && env.WZ_HOST_SELECTED == 'true' }}
@@ -1125,14 +1191,16 @@ jobs:
           # Two peers over tcp/ on the loopback exchange round trips, the listening one answering
           # from inside its subscriber's callback; then each teardown call of the dialling one
           # returns in time, with its peer open and with its peer gone
-          # (crates/wz-capi-pico/tests/it/files/coop_tcp_teardown.rs). The summary is read: a
-          # filter that selects nothing passes.
-          rc=0
-          out="$(cd crates && cargo test -p wz-capi-pico --no-default-features \
-            --features os-host,peer,multi-thread,object-pool --test it files::coop_tcp_teardown:: 2>&1)" || rc=$?
-          echo "$out"
+          # (crates/wz-capi-pico/tests/it/files/coop_tcp_teardown.rs). A filter that selects
+          # nothing passes, so the leg is judged by the tests its listing names
+          # (scripts/lib/guarded-test.sh).
+          source scripts/lib/guarded-test.sh
           verdict=FAIL
-          if [ "$rc" = 0 ] && grep -q '^test result: ok\. 2 passed' <<<"$out"; then verdict=PASS; fi
+          if _runci_guarded_test "capi-coop teardown over tcp on $RUNNER_OS" \
+            cargo test -p wz-capi-pico --no-default-features \
+            --features os-host,peer,multi-thread,object-pool --test it files::coop_tcp_teardown::; then
+            verdict=PASS
+          fi
           echo "capi-coop on ${RUNNER_OS}: the teardown over tcp: $verdict"
           echo "capi-coop on ${RUNNER_OS}: the teardown over tcp: $verdict" >> "$GITHUB_STEP_SUMMARY"
           [ "$verdict" = PASS ]
@@ -1223,6 +1291,39 @@ jobs:
             exit 1
           fi
 
+      # zenoh-c's shared-memory arm (`zenoh-c-shared-memory`) on the cooperative engine, on Windows
+      # alone, beside the `capi` job's arm on the tokio engine: the library moves onto this engine,
+      # and its segments must map on Windows before it does (docs/design/tokio-engine-exit.md, 5.2
+      # and A7). The segment is the named file mapping `wz-shm-host` makes through `zenoh-shm`, as
+      # on the tokio engine; on Linux the row table runs the sessions' shared-memory tests
+      # (scripts/lib/nondefault_test_legs.toml). `peer`: its sessions listen. A pass needs the
+      # library's tests to have run and among them its shared-memory ones (`shm::` and the
+      # sessions' `shared_memory` tests), so a feature set that compiled them out is no pass.
+      - name: the zenoh-c library's shared memory on the cooperative engine (observed)
+        if: ${{ !cancelled() && env.WZ_HOST_SELECTED == 'true' && runner.os == 'Windows' }}
+        timeout-minutes: 30
+        continue-on-error: true
+        shell: bash
+        run: |
+          # One verdict line: the library's tests ran, its shared-memory ones among them.
+          verdict() {
+            echo "capi-coop on ${RUNNER_OS}: zenoh-c's shared memory on the cooperative engine: $1"
+            echo "capi-coop on ${RUNNER_OS}: zenoh-c's shared memory on the cooperative engine: $1" >> "$GITHUB_STEP_SUMMARY"
+          }
+          log="$(mktemp)"
+          rc=0
+          (cd crates && cargo test -p wz-capi-c --no-default-features \
+            --features os-host,peer,zenoh-c-shared-memory --lib) > "$log" 2>&1 || rc=$?
+          cat "$log"
+          ran="$(sed -n 's/^test result: [a-zA-Z]*\. \([0-9][0-9]*\) passed.*/\1/p' "$log" | awk '{ s += $1 } END { print s + 0 }')"
+          shm_ran="$(grep -Ec '^test (shm::[^ ]*|[^ ]*shared_memory[^ ]*) \.\.\. ok$' "$log" || true)"
+          if [ "$rc" = 0 ] && [ "$ran" -gt 0 ] && [ "$shm_ran" -gt 0 ]; then
+            verdict "PASS (ran=$ran, shared memory ran=$shm_ran)"
+          else
+            verdict "FAIL (rc=$rc, ran=$ran, shared memory ran=$shm_ran)"
+            exit 1
+          fi
+
   # The C examples of the pico C ABI (crates/wz-capi-pico/examples/c/), on Linux and on
   # Windows: the policy profile a session opens under, the build's and one a configuration
   # document chooses when the session opens, the three transport configs over
@@ -1238,7 +1339,7 @@ jobs:
   # A job of its own and not steps of `capi`: that job's budget is spent by what it gates,
   # and Linux is not one of its hosts. The examples are the program set of the release package
   # (`package-windows`), so every example builds the library the package ships: the profile
-  # `host-peer-ext-admin` resolved by the pinned Kconfig interpreter, on the engine it chooses (the
+  # `host-peer-ext-admin` resolved by the pinned Kconfig interpreter, on the pico ABI's engine (the
   # cooperative one, `WZ_PICO_ENGINE`), in the form a release ships, without `std`
   # (`WZ_PICO_FORM`: `os-host` on Linux and on Windows, the `capi-nostd` profile;
   # owner, 2026-11-23, docs/c-abi-engine-and-memory.md E7), as ONE feature list
@@ -1258,6 +1359,8 @@ jobs:
   # a release whose examples do not hold their checks is not one to ship.
   capi-examples:
     name: C ABI examples (${{ matrix.os }})
+    needs: plan
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'capi-examples')) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
@@ -1273,6 +1376,9 @@ jobs:
       WZ_PICO_ENGINE: coop
       WZ_PICO_FORM: nostd
     steps:
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       # Git for Windows keeps the 260-character path limit unless told otherwise, and the SCE
       # submodule holds file names past it (docs/adr/0170-... is 214 characters), so the
       # checkout below could not write them. NTFS holds such paths; only git's setting refused.
@@ -1285,6 +1391,7 @@ jobs:
         if: ${{ env.WZ_HOST_SELECTED == 'true' }}
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
@@ -1330,8 +1437,8 @@ jobs:
         uses: ./.github/actions/kconfig-interpreter
 
       # The release package's build, every example's: the profile's list without `os-host`, since
-      # scripts/pico-c-program.sh names the engine itself (`WZ_PICO_ENGINE=coop` puts `os-host` in
-      # front of the program's capabilities), and the limits and policies the profile sets, which
+      # scripts/pico-c-program.sh names the engine itself (it puts `os-host` in front of the
+      # program's capabilities), and the limits and policies the profile sets, which
       # that script builds the library with from the environment. The library a release ships is
       # built from the same resolution (`resolve_profile` of scripts/lib/pico_windows_package.py,
       # through `wz_config.resolved_build`), so an example here runs against the release DLL's
@@ -1457,6 +1564,15 @@ jobs:
         shell: bash
         run: bash scripts/pico-c-program.sh crates/wz-capi-pico/examples/c/redial.c "example of a client that dials its lost link again" "$WZ_EXAMPLE_FEATURES"
 
+      # Observed, as every new program of this job starts, until two consecutive hosted runs read
+      # it green on both hosts.
+      - name: example, a session configured from one file (observed)
+        if: ${{ !cancelled() && env.WZ_HOST_SELECTED == 'true' }}
+        timeout-minutes: 15
+        continue-on-error: true
+        shell: bash
+        run: bash scripts/pico-c-program.sh crates/wz-capi-pico/examples/c/config_file.c "example of a session configured from one file" "$WZ_EXAMPLE_FEATURES"
+
       # The platform exports the periodic task stands on (its timer, lock, task and event
       # wait), on the Linux row too, which the `capi` job does not run.
       - name: every platform export (gated)
@@ -1497,7 +1613,8 @@ jobs:
   # width of Windows and form of the library, a row of the matrix each. The widths: x64
   # (`x86_64-pc-windows-msvc`) and x86 (`i686-pc-windows-msvc`, a 32-bit program, which the 64-bit
   # runner runs as Windows runs any).
-  # Each is the DLL in a debug and a release build with its import library and symbols, zenoh-pico's
+  # Each is the DLL of the release build with its import library (no debug build ships, owner
+  # 2026-12-08; the symbols are kept apart), zenoh-pico's
   # headers with the config.h of the DLL's build and zext.h, the examples, a configuration sample,
   # the usage and release notes, the licence and the notices derived from the dependency graph, and
   # a manifest of every file's SHA-256, as one deterministic zip. The feature set is the registered
@@ -1509,12 +1626,12 @@ jobs:
   # (crates/wz-capi-pico/csrc/pico_layout_pins.c) are compiled against its headers, and every
   # example and a check program are compiled against the package's own headers and import library
   # with MSVC's cl of the package's width (`vcvarsall.bat x64` or `x86`, chosen by the manifest's
-  # target) and run, for both builds. The upload follows only a passing test, so a package this
+  # target) and run, in Visual Studio's Release and Debug configurations alike. The upload follows only a passing test, so a package this
   # job publishes is one that passed it, and precedes the size readings of the rows `nostd`, so the
-  # package a release ships is uploaded with the symbols of both builds (the PDB beside each DLL)
+  # package a release ships is uploaded with its symbols (the PDB of each DLL)
   # whatever those readings say, and a size red can be read function by function from the same run.
   #
-  # Every DLL is the C library without `std` (docs/win-budget/std-heap.md, S1: `os-host` over the
+  # Every DLL is the C library without `std` (docs/size/win-budget/std-heap.md, S1: `os-host` over the
   # system's own calls), the only form it has. The rows `single` are the package a release ships
   # (owner, 2026-11-23, docs/c-abi-engine-and-memory.md E7, and the release workflow's
   # `windows-packages`, which runs the same action on the same rows): the one DLL, the examples and
@@ -1536,19 +1653,23 @@ jobs:
   # verdict rather than observing a form the release already judges. The one step that is not a gate
   # is the programs under AddressSanitizer, observed until its first runs are read.
   #
-  # No Rust cache: the package is built with full debug information in both profiles, which no
+  # No Rust cache: the package is built with full debug information in its profile, which no
   # entry of the cached workspace was built with.
   package-windows:
     name: pico library package ${{ matrix.arch }} ${{ matrix.form }} (windows-latest)
+    needs: plan
     runs-on: windows-latest
     timeout-minutes: 120
-    if: ${{ inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows' }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'package-windows')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
     strategy:
       fail-fast: false
       matrix:
         arch: [x64, x86]
         form: [single, split]
     steps:
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       # Git for Windows keeps the 260-character path limit unless told otherwise, and the SCE
       # submodule holds file names past it (docs/adr/0170-... is 214 characters), so the
       # checkout below could not write them. NTFS holds such paths; only git's setting refused.
@@ -1560,6 +1681,7 @@ jobs:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       # The toolchain, the build and the package's test are the composite action the release
@@ -1571,26 +1693,30 @@ jobs:
           arch: ${{ matrix.arch }}
           form: ${{ matrix.form }}
 
+      # Uploaded whether or not the package passed its test, as ci.yml's push lane uploads its own:
+      # a package whose test failed is the one whose DLL and symbols are read to find why.
       - name: Upload the package
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: pico-windows-package-${{ matrix.arch }}-${{ matrix.form }}
           path: |
             ${{ steps.package.outputs.directory }}/*.zip
             ${{ steps.package.outputs.directory }}/*.zip.sha256
-          if-no-files-found: error
+          if-no-files-found: ${{ steps.package.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
 
       # The symbols of the package's DLLs, kept apart from the package (owner, 2026-12-01): a crash
       # dump of this build is read against them.
       - name: Upload the symbols kept apart
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: pico-windows-symbols-${{ matrix.arch }}-${{ matrix.form }}
           path: |
             ${{ steps.package.outputs.symbols }}/*.zip
             ${{ steps.package.outputs.symbols }}/*.zip.sha256
-          if-no-files-found: error
+          if-no-files-found: ${{ steps.package.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
 
       # The package's examples and check program compiled with MSVC's AddressSanitizer
@@ -1627,40 +1753,14 @@ jobs:
         run: python scripts/lib/pico_windows_package.py --measure --arch "$WZ_PACKAGE_ARCH"
 
       # The release DLL's text against zenoh-pico's, both built on this runner in this job, held to the
-      # width's row of the ceiling (docs/upstream-parity.md D9), which only refuses growth: the
-      # release DLL carries wz's own doors and has no win target (D9 rule 10). The plan derives the reference from the
-      # package's own manifest; the reference is built from an archive of the pinned submodule, as a
-      # Windows host given the same plan by hand builds it, and linked by the pinned Rust toolchain's
-      # lld-link, the linker the release DLL is linked with; the judge reads both DLLs and grades the
-      # ratio. A finding, an unfilled row or a ratio over its ratchet fails the step.
+      # width's row of the ceiling by the action `package-windows-pinned-library` runs too, so a
+      # package of another library name is graded by the same step and row (its header says how).
       - name: the release DLL against zenoh-pico built as the same build, held to its ceiling row (gated)
         if: ${{ !cancelled() && steps.package.outcome == 'success' && matrix.form == 'single' }}
-        shell: bash
-        env:
-          WZ_PACKAGE_ARCH: ${{ matrix.arch }}
-          WZ_PACKAGE_OUT: ${{ steps.package.outputs.directory }}
-        run: |
-          out="$(cygpath -u "$WZ_PACKAGE_OUT")"
-          set -- "$out"/*-windows-"$WZ_PACKAGE_ARCH"-*.zip
-          if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
-            echo "pico-size-ceiling on Windows $WZ_PACKAGE_ARCH: the build left no single zip in $out: FAIL" | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-          zip="$(cygpath -w "$1")"
-          work="$(cygpath -u "$RUNNER_TEMP")/pico-size-$WZ_PACKAGE_ARCH"
-          rm -rf "$work"
-          mkdir -p "$work"
-          python scripts/lib/pico_windows_package.py --size-plan "$zip" "$(cygpath -w "$work/plan.json")"
-          git -C vendor/zenoh-pico archive --format=zip --prefix=zenoh-pico/ -o "$(cygpath -w "$work/zenoh-pico.zip")" HEAD
-          sysroot="$(cygpath -u "$(rustc --print sysroot)")"
-          host="$(rustc -vV | sed -n 's/^host: //p')"
-          linker="$sysroot/lib/rustlib/$host/bin/gcc-ld/lld-link.exe"
-          if [ ! -f "$linker" ]; then
-            echo "pico-size-ceiling on Windows $WZ_PACKAGE_ARCH: the Rust toolchain ships no $linker: FAIL" | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/host-bench/windows/size_ceiling.ps1 -Plan "$(cygpath -w "$work/plan.json")" -PicoSource "$(cygpath -w "$work/zenoh-pico.zip")" -Linker "$(cygpath -w "$linker")" -Work "$(cygpath -w "$work/build")" -Out "$(cygpath -w "$work/reading")"
-          python scripts/lib/pico_windows_package.py --size-judge "$zip" "$(cygpath -w "$work/reading")"
+        uses: ./.github/actions/pico-size-ceiling
+        with:
+          arch: ${{ matrix.arch }}
+          directory: ${{ steps.package.outputs.directory }}
 
       # The like-for-like verdict of the same DLL (docs/upstream-parity.md D9): the release DLL counts
       # wz's own doors and behaviours, which zenoh-pico has no switch of, on wz's side alone. Its twin
@@ -1673,6 +1773,7 @@ jobs:
       # switch of zenoh-pico's on (the judge holds it). It runs whatever the step above found, so a red release row still
       # reads the rows that say where the bytes are; a reading the step above did not leave fails it.
       - name: the release DLL's twin and each door and behaviour over it, held to their ceiling rows (gated)
+        id: size-features
         if: ${{ !cancelled() && steps.package.outcome == 'success' && matrix.form == 'single' }}
         shell: bash
         env:
@@ -1681,29 +1782,57 @@ jobs:
           work="$(cygpath -u "$RUNNER_TEMP")/pico-size-$WZ_PACKAGE_ARCH"
           python scripts/lib/pico_windows_package.py --size-features "$(cygpath -w "$work/reading")"
 
+      # The like-for-like twin's DLL and PDB (`pico-api-windows-WIDTH`), which the step above keeps on
+      # every run (pico_windows_package.py `kept_after`): the twin read by area against its Linux twin
+      # with `size_ledger_gate.py --explain --dll` from this run's bytes, which no other step builds.
+      - name: Upload the like-for-like library and its symbols
+        if: ${{ !cancelled() && (steps.size-features.outcome == 'success' || steps.size-features.outcome == 'failure') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: pico-windows-api-library-${{ matrix.arch }}
+          path: ${{ runner.temp }}/pico-size-${{ matrix.arch }}/reading/libraries/host-peer-admin
+          if-no-files-found: warn
+          retention-days: 7
+
+      # The DLL and the PDB of each library a red row of the step above reads, which it keeps beside
+      # its reading and no other step builds again, so the row is read function by function from this
+      # run with the two `size_ledger_gate.py --explain --dll` runs the step printed under it.
+      - name: Upload the libraries the red ceiling rows read
+        if: ${{ !cancelled() && steps.size-features.outcome == 'failure' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: pico-windows-size-libraries-${{ matrix.arch }}
+          path: ${{ runner.temp }}/pico-size-${{ matrix.arch }}/reading/libraries
+          if-no-files-found: warn
+          retention-days: 7
+
   # The Windows packages of the release's second library, zenoh-pico's single-threaded arm
   # (`host-peer-ext-admin-st`, pico_windows_package.py RELEASE_PROFILES), one per width, built and tested
   # by the action `package-windows` runs, as the release workflow's `windows-packages` builds them: the
   # zip extracted and held to its manifest and to its one threading arm (its build statement, its
   # config.h and the door of that arm its library exports), the layout pins compiled against its
   # headers, and its example, a program of one session per process, run as two processes, and the
-  # check program, for both builds. Observed, as each new package has started: the job is
-  # `continue-on-error` until two consecutive hosted runs read both rows green, and then a red fails
-  # the run as `package-windows` does (the release workflow's rows already fail the release on
-  # one). It reads no size: the ceiling's rows hold the
-  # multi-threaded release DLL, and the single-threaded library's rows are not declared yet
-  # (docs/release-proof-pico-windows.md W04). No Rust cache, as for `package-windows`.
+  # check program, each in Visual Studio's Release and Debug configurations. A gate, as `package-windows` is: a red row fails the run. It was
+  # observed while new, and read green on both rows on the three Platform runs on main after the link
+  # of the library without the C runtime resolved a float's remainder again (47725216179,
+  # 47735287512 and 47740171324, 2026-12-07), each row in 8 to 10 minutes. It reads the library's
+  # size as `package-windows` reads the release DLL's, by its own rows (docs/release-proof-pico-windows.md
+  # W04); its like-for-like rows are the multi-threaded arm's alone. No Rust cache, as for
+  # `package-windows`.
   package-windows-single-thread:
     name: pico library package ${{ matrix.arch }} single single-thread (windows-latest)
+    needs: plan
     runs-on: windows-latest
     timeout-minutes: 120
-    continue-on-error: true
-    if: ${{ inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows' }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'package-windows-single-thread')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
     strategy:
       fail-fast: false
       matrix:
         arch: [x64, x86]
     steps:
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       # Git for Windows keeps the 260-character path limit unless told otherwise, and the SCE
       # submodule holds file names past it (docs/adr/0170-... is 214 characters), so the
       # checkout below could not write them. NTFS holds such paths; only git's setting refused.
@@ -1715,6 +1844,7 @@ jobs:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: build the package and run its regression test
@@ -1726,24 +1856,37 @@ jobs:
           arm: single-thread
 
       - name: Upload the package
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: pico-windows-package-${{ matrix.arch }}-single-single-thread
           path: |
             ${{ steps.package.outputs.directory }}/*.zip
             ${{ steps.package.outputs.directory }}/*.zip.sha256
-          if-no-files-found: error
+          if-no-files-found: ${{ steps.package.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
 
       - name: Upload the symbols kept apart
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: pico-windows-symbols-${{ matrix.arch }}-single-single-thread
           path: |
             ${{ steps.package.outputs.symbols }}/*.zip
             ${{ steps.package.outputs.symbols }}/*.zip.sha256
-          if-no-files-found: error
+          if-no-files-found: ${{ steps.package.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
+
+      # The single-threaded library against zenoh-pico built as the same build in that arm, held to
+      # its width's row (`pico-release-st-windows-<width>`) by the step `package-windows` runs, the
+      # arm read from the package's build statement. After the uploads, so a size red never keeps the
+      # package from them.
+      - name: the single-threaded library against zenoh-pico built as the same build, held to its ceiling row (gated)
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        uses: ./.github/actions/pico-size-ceiling
+        with:
+          arch: ${{ matrix.arch }}
+          directory: ${{ steps.package.outputs.directory }}
 
   # zenoh-pico's preset as a Windows package (`pico_windows_package.py --build OUT --preset zenoh-pico`):
   # the library of the build the host benches measure as arm W, configs/zenoh-pico_defconfig alone,
@@ -1756,10 +1899,14 @@ jobs:
   # and no release carries it. No Rust cache, as for `package-windows`.
   package-windows-preset:
     name: pico library package x64 zenoh-pico preset (windows-latest)
+    needs: plan
     runs-on: windows-latest
     timeout-minutes: 120
-    if: ${{ inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows' }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'package-windows-preset')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
     steps:
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       # Git for Windows keeps the 260-character path limit unless told otherwise, and the SCE
       # submodule holds file names past it (docs/adr/0170-... is 214 characters), so the
       # checkout below could not write them. NTFS holds such paths; only git's setting refused.
@@ -1771,6 +1918,7 @@ jobs:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: build the package and run its regression test
@@ -1782,13 +1930,14 @@ jobs:
           preset: zenoh-pico
 
       - name: Upload the package
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: pico-windows-preset-zenoh-pico-x64
           path: |
             ${{ steps.package.outputs.directory }}/*.zip
             ${{ steps.package.outputs.directory }}/*.zip.sha256
-          if-no-files-found: error
+          if-no-files-found: ${{ steps.package.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
 
   # The preset with `udp-listen`: arm W's udp cells of the performance matrix on Windows run on it, since
@@ -1796,10 +1945,14 @@ jobs:
   # and 6; `perf_matrix.py windows-plan` takes it beside the preset's package).
   package-windows-preset-udp:
     name: pico library package x64 zenoh-pico preset with udp-listen (windows-latest)
+    needs: plan
     runs-on: windows-latest
     timeout-minutes: 120
-    if: ${{ inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows' }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'package-windows-preset-udp')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
     steps:
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       # Git for Windows keeps the 260-character path limit unless told otherwise, and the SCE
       # submodule holds file names past it (docs/adr/0170-... is 214 characters), so the
       # checkout below could not write them. NTFS holds such paths; only git's setting refused.
@@ -1811,6 +1964,7 @@ jobs:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: build the package and run its regression test
@@ -1823,13 +1977,14 @@ jobs:
           with: udp-listen
 
       - name: Upload the package
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: pico-windows-preset-zenoh-pico-with-udp-listen-x64
           path: |
             ${{ steps.package.outputs.directory }}/*.zip
             ${{ steps.package.outputs.directory }}/*.zip.sha256
-          if-no-files-found: error
+          if-no-files-found: ${{ steps.package.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
 
   # The release profile's package under another library's name, built from the pinning repository
@@ -1837,17 +1992,24 @@ jobs:
   # --manifest-path examples/pinned-library/Cargo.toml`), and tested as every package is: the proof
   # that a repository which pins wz ships the same checked package under its own name, by reference
   # to wz's build alone (docs/design/capi-library-shipping.md, sections 4 and 5.6). x64, in the one
-  # form a release ships; no release carries it. No Rust cache, as for `package-windows`.
+  # form a release ships; no release carries it. Its release DLL is held to the ceiling row of wz's
+  # own x64 package by the same action, so the plan and the judge are shown to read a package of
+  # another name; a red row is the release row's, as `package-windows` reads it. No Rust cache, as
+  # for `package-windows`.
   package-windows-pinned-library:
     name: pico library package x64 of a pinning repository's name (windows-latest)
+    needs: plan
     runs-on: windows-latest
     timeout-minutes: 120
-    if: ${{ inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows' }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'package-windows-pinned-library')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
     steps:
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       # Git for Windows keeps the 260-character path limit unless told otherwise, and the SCE
       # submodule holds file names past it (docs/adr/0170-... is 214 characters), so the
       # checkout below could not write them. NTFS holds such paths; only git's setting refused.
-      # scripts/lib/windows_longpaths_gate.py holds every Windows job to this step.
+      # The workflow_preamble gate of tools/wz-verify holds every Windows job to this step.
       - name: Let git write paths longer than 260 characters
         if: runner.os == 'Windows'
         shell: bash
@@ -1856,6 +2018,7 @@ jobs:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: build the package and run its regression test
@@ -1867,14 +2030,23 @@ jobs:
           library: pinned_pico,wz-example-pinned-library,examples/pinned-library/Cargo.toml
 
       - name: Upload the package
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: pico-windows-pinned-library-x64
           path: |
             ${{ steps.package.outputs.directory }}/*.zip
             ${{ steps.package.outputs.directory }}/*.zip.sha256
-          if-no-files-found: error
+          if-no-files-found: ${{ steps.package.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
+
+      # After the upload, as in `package-windows`, so a size red never keeps the package from it.
+      - name: the release DLL against zenoh-pico built as the same build, held to its ceiling row (gated)
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        uses: ./.github/actions/pico-size-ceiling
+        with:
+          arch: x64
+          directory: ${{ steps.package.outputs.directory }}
 
   # zenoh-pico's own API tests and example programs on the DLL a release ships
   # (scripts/lib/pico_upstream_programs.py; docs/release-proof-pico-windows.md, item W03): the
@@ -1888,24 +2060,33 @@ jobs:
   # tells a host that cannot carry it from a red of the library. One verdict line per scenario and
   # library, in the step summary.
   #
-  # The router is built in the observed step with `cargo install` on its own release's channel, as
-  # the interop job builds it, and no cache is saved for it. The step is an observation while it is
+  # The router is the build an earlier main run saved (`.github/cache-classes.json`,
+  # `pico-upstream-router`), or on a miss is built in the observed step with `cargo install` on its
+  # own release's channel, as the interop job builds it; the router and the run are the action
+  # `.github/actions/pico-upstream-programs`, which ci.yml's `pico-dll-windows` runs too. The step is an observation while it is
   # new (deploy/soft_jobs.json): it becomes a gate once two consecutive main runs read every verdict
   # line of both widths PASS. `scripts/pico-upstream-programs.sh` makes the same run of the same
   # profile's library without `std` on a Linux host.
   pico-upstream-windows:
     name: zenoh-pico's programs on the release DLL ${{ matrix.arch }} (windows-latest)
-    needs: package-windows
+    needs: [plan, package-windows]
     runs-on: windows-latest
     # The step below and the toolchain before it; the step plays zenoh-pico's test scripts too,
     # the restore and routed cases among them minutes each.
     timeout-minutes: 330
-    if: ${{ inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows' }}
+    # Not held to the package job's verdict: a row of the other form, or a step after the upload
+    # (the sanitizer, the size ceiling), fails that job with this width's package made and tested,
+    # and a skip here would hide these programs behind it. Where no package was uploaded the
+    # download below fails.
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-upstream-windows')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
     strategy:
       fail-fast: false
       matrix:
         arch: [x64, x86]
     steps:
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       # Git for Windows keeps the 260-character path limit unless told otherwise, and the SCE
       # submodule holds file names past it (docs/adr/0170-... is 214 characters), so the
       # checkout below could not write them. NTFS holds such paths; only git's setting refused.
@@ -1917,36 +2098,8 @@ jobs:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
-
-      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
-        shell: bash
-        run: bash scripts/lib/rust-toolchain-pinned.sh
-
-      - name: Set up Python (the runner and the configuration reader are python)
-        uses: actions/setup-python@v5
-        with:
-          python-version-file: .github/python-version
-
-      # The router's version is read from the script that owns it and its channel from the
-      # release record (scripts/lib/upstream_releases.json), as the interop job reads them.
-      - name: Read the router's pin (version from the builder script, channel from the release record)
-        shell: bash
-        run: |
-          version="$(grep -m1 '^ZENOHD_VERSION=' scripts/build-zenohd.sh | sed 's/.*:-\([0-9][0-9.]*\)}.*/\1/')"
-          [[ "$version" =~ ^[0-9]+(\.[0-9]+)+$ ]] || { echo "::error::scripts/build-zenohd.sh declares no ZENOHD_VERSION default (read: ${version})"; exit 1; }
-          # Asked for this version, the record also refuses a builder script and a record that
-          # name different releases. Windows' python ends its line with CR, which is dropped.
-          channel="$(python scripts/lib/upstream_release_distance.py --toolchain "eclipse-zenoh/zenoh@${version}" | tr -d '\r')" \
-            || { echo "::error::the release record does not answer for zenoh ${version} (scripts/lib/upstream_releases.json)"; exit 1; }
-          [ -n "$channel" ] || { echo "::error::the release record holds no channel for zenoh ${version}"; exit 1; }
-          echo "ZENOHD_VERSION=${version}" >> "$GITHUB_ENV"
-          echo "ZENOHD_CHANNEL=${channel}" >> "$GITHUB_ENV"
-          echo "router pin: zenohd ${version} on channel ${channel}"
-
-      - name: Install the router's Rust toolchain
-        shell: bash
-        run: rustup toolchain install "$ZENOHD_CHANNEL" --profile minimal
 
       - name: Download the release package of this width
         uses: actions/download-artifact@v4
@@ -1954,29 +2107,17 @@ jobs:
           name: pico-windows-package-${{ matrix.arch }}-single
           path: ${{ runner.temp }}/pico-package
 
+      # The router and zenoh-pico's programs, by the action ci.yml's `pico-dll-windows` runs on
+      # every push without the control.
       - name: zenoh-pico's own programs on the release DLL (observed)
         timeout-minutes: 300
         continue-on-error: true
-        shell: bash
-        env:
-          WZ_PACKAGE_ARCH: ${{ matrix.arch }}
-        run: |
-          temp="$(cygpath -u "$RUNNER_TEMP")"
-          verdict() {
-            echo "pico-upstream on Windows $WZ_PACKAGE_ARCH: $1"
-            echo "pico-upstream on Windows $WZ_PACKAGE_ARCH: $1" >> "$GITHUB_STEP_SUMMARY"
-          }
-          if ! cargo "+$ZENOHD_CHANNEL" install zenohd --version "$ZENOHD_VERSION" --locked --root "$temp/zenohd"; then
-            verdict "zenohd $ZENOHD_VERSION did not build: NOT-MEASURED"
-            exit 1
-          fi
-          set -- "$temp"/pico-package/*-windows-"$WZ_PACKAGE_ARCH"-nostd-*.zip
-          if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
-            verdict "the download holds no single nostd package of this width: NOT-MEASURED"
-            exit 1
-          fi
-          python scripts/lib/pico_upstream_programs.py --package "$(cygpath -w "$1")" \
-            --zenohd "$(cygpath -w "$temp/zenohd/bin/zenohd.exe")"
+        uses: ./.github/actions/pico-upstream-programs
+        with:
+          arch: ${{ matrix.arch }}
+          package: ${{ runner.temp }}/pico-package
+          minutes: "300"
+          save: ${{ !inputs.sha }}
 
   # zenoh-pico's programs of its single-threaded arm on the release's single-threaded library
   # (scripts/lib/pico_upstream_programs.py reads the package's arm from its header and plays that arm's
@@ -1988,16 +2129,19 @@ jobs:
   # both widths PASS.
   pico-upstream-windows-single-thread:
     name: zenoh-pico's single-threaded programs on the release DLL ${{ matrix.arch }} (windows-latest)
-    needs: package-windows-single-thread
+    needs: [plan, package-windows-single-thread]
     runs-on: windows-latest
     timeout-minutes: 150
     continue-on-error: true
-    if: ${{ inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows' }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-upstream-windows-single-thread')) && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
     strategy:
       fail-fast: false
       matrix:
         arch: [x64, x86]
     steps:
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       # Git for Windows keeps the 260-character path limit unless told otherwise, and the SCE
       # submodule holds file names past it (docs/adr/0170-... is 214 characters), so the
       # checkout below could not write them. NTFS holds such paths; only git's setting refused.
@@ -2009,36 +2153,8 @@ jobs:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
-
-      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
-        shell: bash
-        run: bash scripts/lib/rust-toolchain-pinned.sh
-
-      - name: Set up Python (the runner and the configuration reader are python)
-        uses: actions/setup-python@v5
-        with:
-          python-version-file: .github/python-version
-
-      # The router's version is read from the script that owns it and its channel from the
-      # release record (scripts/lib/upstream_releases.json), as the interop job reads them.
-      - name: Read the router's pin (version from the builder script, channel from the release record)
-        shell: bash
-        run: |
-          version="$(grep -m1 '^ZENOHD_VERSION=' scripts/build-zenohd.sh | sed 's/.*:-\([0-9][0-9.]*\)}.*/\1/')"
-          [[ "$version" =~ ^[0-9]+(\.[0-9]+)+$ ]] || { echo "::error::scripts/build-zenohd.sh declares no ZENOHD_VERSION default (read: ${version})"; exit 1; }
-          # Asked for this version, the record also refuses a builder script and a record that
-          # name different releases. Windows' python ends its line with CR, which is dropped.
-          channel="$(python scripts/lib/upstream_release_distance.py --toolchain "eclipse-zenoh/zenoh@${version}" | tr -d '\r')" \
-            || { echo "::error::the release record does not answer for zenoh ${version} (scripts/lib/upstream_releases.json)"; exit 1; }
-          [ -n "$channel" ] || { echo "::error::the release record holds no channel for zenoh ${version}"; exit 1; }
-          echo "ZENOHD_VERSION=${version}" >> "$GITHUB_ENV"
-          echo "ZENOHD_CHANNEL=${channel}" >> "$GITHUB_ENV"
-          echo "router pin: zenohd ${version} on channel ${channel}"
-
-      - name: Install the router's Rust toolchain
-        shell: bash
-        run: rustup toolchain install "$ZENOHD_CHANNEL" --profile minimal
 
       - name: Download the single-threaded release package of this width
         uses: actions/download-artifact@v4
@@ -2048,101 +2164,9 @@ jobs:
 
       - name: zenoh-pico's own single-threaded programs on the release DLL (observed)
         timeout-minutes: 120
-        shell: bash
-        env:
-          WZ_PACKAGE_ARCH: ${{ matrix.arch }}
-        run: |
-          temp="$(cygpath -u "$RUNNER_TEMP")"
-          verdict() {
-            echo "pico-upstream on Windows $WZ_PACKAGE_ARCH: $1"
-            echo "pico-upstream on Windows $WZ_PACKAGE_ARCH: $1" >> "$GITHUB_STEP_SUMMARY"
-          }
-          if ! cargo "+$ZENOHD_CHANNEL" install zenohd --version "$ZENOHD_VERSION" --locked --root "$temp/zenohd"; then
-            verdict "zenohd $ZENOHD_VERSION did not build: NOT-MEASURED"
-            exit 1
-          fi
-          set -- "$temp"/pico-package/*-windows-"$WZ_PACKAGE_ARCH"-nostd-*.zip
-          if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
-            verdict "the download holds no single nostd package of this width: NOT-MEASURED"
-            exit 1
-          fi
-          python scripts/lib/pico_upstream_programs.py --package "$(cygpath -w "$1")" \
-            --zenohd "$(cygpath -w "$temp/zenohd/bin/zenohd.exe")"
-
-  # The superseded generations of this workflow's two saved classes, deleted as
-  # soon as the savers finish. The why, the least-privilege argument and the
-  # rule are written once, on the `evict-superseded` job of ci.yml, and
-  # `workflow_cache_budget_gate.py` holds this job's script to that one.
-  evict-superseded:
-    name: evict superseded cache generations
-    needs:
-      - leg
-      - interop
-    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-22.04
-    timeout-minutes: 10
-    permissions:
-      actions: write
-    steps:
-      - name: Delete the generations this run's saves superseded
-        env:
-          GH_TOKEN: ${{ github.token }}
-          NEEDS: ${{ toJSON(needs) }}
-          # What each saver handed over: its job name and its classes' series.
-          SAVERS_JQ: >-
-            to_entries[]
-            | select((.value.outputs.cache_spec // "") != "")
-            | {job: .key, spec: (.value.outputs.cache_spec | fromjson)}
-          # The pruner's superseded pass (cache_prune.py `plan`, pass 3) over the
-          # series the savers name: group a class's default-branch keys by the key
-          # with its generation suffix removed, keep the newest `keep`, and only
-          # in a series whose newest entry this run attempt created.
-          EVICT_JQ: >-
-            def t: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
-            [ $savers[] as $s
-              | $s.spec[] as $c
-              | [ $caches[]
-                  | select(.key as $k | any($c.prefixes[]; . as $p | $k | startswith($p)))
-                  | select(.key as $k | all($c.stale[]; . as $re | ($k | test($re)) | not)) ]
-              | group_by(if $c.suffix then (.key | sub($c.suffix; "")) else $c.cls end)[]
-              | sort_by([(.created_at | t), .id]) | reverse
-              | select((.[0].created_at | t) >= ($started | t))
-              | .[$c.keep:][]
-            ] | unique_by(.id)[] | "\(.id)\t\(.size_in_bytes)\t\(.key)"
-        run: |
-          set -euo pipefail
-          work="$RUNNER_TEMP/evict"
-          mkdir -p "$work"
-          printf '%s' "$NEEDS" | jq -c "$SAVERS_JQ" >"$work/savers.jsonl"
-          if [ ! -s "$work/savers.jsonl" ]; then
-            echo "no saving job handed over a series definition; nothing to evict"
-            exit 0
-          fi
-          if ! started="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}" --jq .run_started_at)" \
-            || ! gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/caches?ref=refs/heads/main&per_page=100" \
-              --jq '.actions_caches[]' >"$work/caches.jsonl"; then
-            echo "::warning title=evict-superseded::the run or the cache list could not be read; nothing deleted, cache-prune.yml will apply the same rule after the run"
-            exit 0
-          fi
-          jq -rn --arg started "$started" \
-            --slurpfile savers "$work/savers.jsonl" --slurpfile caches "$work/caches.jsonl" \
-            "$EVICT_JQ" >"$work/evict.tsv"
-          deleted=0
-          failed=0
-          while IFS=$'\t' read -r id size key; do
-            if ! [[ "$id" =~ ^[0-9]+$ ]]; then
-              echo "::warning title=evict-superseded::refusing a cache id that is not a number: $id"
-              failed=$((failed + 1))
-              continue
-            fi
-            echo "superseded: $id ($((size / 1000000)) MB) $key"
-            if gh api -X DELETE "repos/${GITHUB_REPOSITORY}/actions/caches/${id}" >/dev/null; then
-              deleted=$((deleted + 1))
-            else
-              failed=$((failed + 1))
-            fi
-          done <"$work/evict.tsv"
-          echo "evicted $deleted superseded generation(s) right after the saves"
-          if [ "$failed" -gt 0 ]; then
-            echo "::warning title=evict-superseded::$failed deletion(s) failed; cache-prune.yml applies the same rule after the run"
-          fi
+        uses: ./.github/actions/pico-upstream-programs
+        with:
+          arch: ${{ matrix.arch }}
+          package: ${{ runner.temp }}/pico-package
+          minutes: "120"
+          save: ${{ !inputs.sha }}

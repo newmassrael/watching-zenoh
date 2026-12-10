@@ -81,29 +81,9 @@ wz_session_core::heap_session_profile!("wz-runtime-tokio";);
 // multicast transport drive loop (`multicast_glue`) is independent of this
 // module (it dispatches into the shared `ApplicationLayerObserver` directly,
 // not through the unicast `SessionLinkActions`).
-/// One observation of what a router tells its faces about declarations, target `wz::routing`: a
-/// tracing event where `tracing-spans` is built, a `log` record elsewhere. The tracing event is a
-/// ROOT event (`parent: None`): upstream's test of its regions counts every event that has its
-/// `register_subscriber` span as an ancestor, and a declaration is sent to a face from inside
-/// that span, so an event that took the current span as its parent would be counted as one more
-/// registration. The message names the node, as the root event carries no `demux{zid}` scope.
-#[allow(unused_macros)] // a build without a router feature has no call
-macro_rules! route_event {
-    ($fmt:literal $(, $arg:expr)* $(,)?) => {{
-        #[cfg(feature = "tracing-spans")]
-        tracing::debug!(
-            target: "wz::routing",
-            parent: Option::<tracing::Id>::None,
-            $fmt
-            $(, $arg)*
-        );
-        #[cfg(not(feature = "tracing-spans"))]
-        log::debug!(target: "wz::routing", $fmt $(, $arg)*);
-    }};
-}
-
 /// One line of what a PEER tells its faces, written by the face registry of the C ABI core
-/// (`wz-capi-core`), which has no logger of its own: the same observation as `route_event!`
+/// (`wz-capi-core`), which has no logger of its own: the same observation as the router's
+/// `route_event!`
 /// (target `wz::routing`, a root tracing event where `tracing-spans` is built, a `log` record
 /// elsewhere), so the sender of a declaration reads in the run log of upstream's regions tests
 /// beside the router's lines. A peer keeps no other trace of the declarations it sends, and a
@@ -111,7 +91,15 @@ macro_rules! route_event {
 /// receiver without it. The caller formats lazily (`format_args!`), so a run that does not log at
 /// debug level pays a level check.
 pub fn route_trace(line: core::fmt::Arguments<'_>) {
-    route_event!("{}", line);
+    #[cfg(feature = "tracing-spans")]
+    tracing::debug!(
+        target: "wz::routing",
+        parent: Option::<tracing::Id>::None,
+        "{}",
+        line
+    );
+    #[cfg(not(feature = "tracing-spans"))]
+    log::debug!(target: "wz::routing", "{}", line);
 }
 
 /// Whether a `wz::routing` line ([`route_trace`]) is written now: what a caller asks before it
@@ -127,26 +115,9 @@ pub fn route_tracing() -> bool {
     }
 }
 
-/// A data message's timestamp as a `wz::routing` line names it: the NTP64 time in hex and the
-/// stamping node's zid as zenoh prints it (`<time>/<zid>`), or `none`. Upstream's regions tests
-/// judge a duplicate delivery by this pair (`unique_timestamps`), so the router's egress lines,
-/// its boundary decisions and a peer's receptions name one message by it. Formatted only when a
-/// line is written.
-pub struct TimestampText<'a>(pub Option<&'a wz_session_core::sample::TimestampHint>);
-
-impl core::fmt::Display for TimestampText<'_> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self.0 {
-            Some(ts) => write!(
-                f,
-                "{:016x}/{}",
-                ts.time,
-                wz_session_core::zid_hex::zid_to_zenoh_hex(&ts.zid)
-            ),
-            None => f.write_str("none"),
-        }
-    }
-}
+/// A data message's timestamp as a `wz::routing` line names it, at the path the C ABI core reads
+/// it by.
+pub use wz_session_core::sample::TimestampText;
 
 // R311y453 — live NIC-name resolution for the §5.16 `interfaces` subject axis.
 // Gated on `link-interfaces`, which owns the `libc` dependency the `getifaddrs`
@@ -456,16 +427,9 @@ pub mod uring_reactor;
 mod test_fixtures;
 
 // Open-debt item 776 — the door for a unit test whose fixture is ANOTHER workspace
-// member's cdylib (the example plugin and volume). Its absence is a skip unless the
+// member's cdylib (the example plugin). Its absence is a skip unless the
 // lane that builds it declares the fixture required; see the module docs.
-#[cfg(all(
-    test,
-    unix,
-    any(
-        feature = "plugin-dynamic-loading",
-        feature = "storage-mgr-dynamic-volume-loading"
-    )
-))]
+#[cfg(all(test, unix, feature = "plugin-dynamic-loading"))]
 mod built_fixture;
 
 // R311il — the `script_bind` module (the generic Lua `bind_unit` /
@@ -760,18 +724,39 @@ pub use wz_admin::adminspace;
 /// is `Loaded` (compiled into the binary); a host that actually instantiates the
 /// subsystem at runtime would report `Started` (which additionally surfaces it in
 /// the local_data `plugins` field, faithful to zenoh's `started_plugins_iter`).
-/// `version` is the node build version. Reports `storage_manager` (the wz mirror of
-/// `zenoh-plugin-storage-manager`) under `storage-backend` and `rest` (the wz mirror
-/// of `zenoh-plugin-rest`) under `rest-http-bridge`.
+/// Reports `storage_manager` (the wz mirror of `zenoh-plugin-storage-manager`) under
+/// `storage-backend` and `rest` (the wz mirror of `zenoh-plugin-rest`) under
+/// `rest-http-bridge`.
+///
+/// Each states the version and the long version upstream reports of a statically linked
+/// plugin (`plugins/zenoh-plugin-trait/src/manager/static_plugin.rs` @
+/// `Some(P::PLUGIN_VERSION)` and `Some(P::PLUGIN_LONG_VERSION)`): its crate's version
+/// (`plugin_version!()`) and `v` with the tree's git description, or with that version where
+/// the build has no git (`plugin_long_version!()`). Every crate of this workspace takes the
+/// workspace's version and a git description is the tree's, so this crate's two are the ones
+/// the bridge's crate states as well, as the plugin of its session's node (`wz_rest::admin`).
 #[cfg(feature = "adminspace-plugins-handlers")]
-pub fn compiled_plugins(version: &str) -> Vec<wz_admin::adminspace::AdminPlugin> {
+pub fn compiled_plugins() -> Vec<wz_admin::adminspace::AdminPlugin> {
     use wz_admin::adminspace::{AdminPlugin, AdminPluginState};
 
     compiled_plugin_ids()
         .into_iter()
-        .map(|id| AdminPlugin::wz_static(id, id, Some(version), AdminPluginState::Loaded))
+        .map(|id| {
+            AdminPlugin::wz_static(id, id, Some(PLUGIN_VERSION), AdminPluginState::Loaded)
+                .with_long_version(PLUGIN_LONG_VERSION)
+        })
         .collect()
 }
+
+/// The version a compiled-in subsystem states, its crate's (`plugin_version!()`), in its
+/// record and in the leaves it reports of itself.
+#[cfg(feature = "adminspace-plugins-handlers")]
+pub(crate) const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The long version a compiled-in subsystem states, which the build script asks of git
+/// (`wz_codegen_build::emit_plugin_long_version`).
+#[cfg(feature = "adminspace-plugins-handlers")]
+const PLUGIN_LONG_VERSION: &str = env!("WZ_PLUGIN_LONG_VERSION");
 
 /// The ids of every compiled-in subsystem with a zenoh-plugin analogue, in registry
 /// order — the ONE place the registry's membership is decided, which both
@@ -787,8 +772,9 @@ pub fn compiled_plugins(version: &str) -> Vec<wz_admin::adminspace::AdminPlugin>
 /// A wz "plugin" is a cargo-feature/subsystem, so this list IS the registry: an
 /// empty one (the admin surface compiled, no subsystem) is valid and means what it
 /// says. `rest` is spelled here and as `wz_rest::admin::PLUGIN_ID` there, because
-/// `wz-rest` sits ABOVE this crate and cannot be named from it; the join is held by
-/// a test in `wz-rest`, which is the only crate that can see both spellings.
+/// `wz-rest` sits ABOVE this crate and cannot be named from it; both are upstream's
+/// `RestPlugin::DEFAULT_NAME` (`plugins/zenoh-plugin-rest/src/lib.rs` @
+/// `const DEFAULT_NAME: &'static str = "rest";`).
 #[cfg(feature = "adminspace-plugins-handlers")]
 fn compiled_plugin_ids() -> Vec<&'static str> {
     let mut ids = Vec::new();
@@ -823,20 +809,16 @@ fn compiled_plugin_ids() -> Vec<&'static str> {
 /// same host; a stale "not wired" note reopens finished work exactly as the
 /// `Volume::create_storage` one did.)
 #[cfg(feature = "adminspace-config-hotreload")]
-pub fn compiled_plugins_dyn(
-    version: &str,
-    storage_started: bool,
-) -> Vec<wz_admin::adminspace::AdminPlugin> {
+pub fn compiled_plugins_dyn(storage_started: bool) -> Vec<wz_admin::adminspace::AdminPlugin> {
     use wz_admin::adminspace::AdminPluginState;
 
     // The SAME membership [`compiled_plugins`] reports, with the one subsystem this
     // builder is told about promoted. `rest` is not promoted here and must not be:
-    // whether the bridge is accepting is a fact only the bridge holds, and it hands
-    // the host a whole `Started` record through `wz_rest::RestAdmin::plugin_record`
-    // to fold over this one. Adding a second bool here would ask the host to keep a
-    // flag in step with something it does not own, which is the shape
-    // `RestAdmin` exists to refuse.
-    let mut plugins = compiled_plugins(version);
+    // whether the bridge is accepting is a fact only the bridge holds, and it reports
+    // it as a started plugin of the Rust API's node (`wz_rest::admin`), not to this
+    // registry. Adding a second bool here would ask the host to keep a flag in step
+    // with something it does not own.
+    let mut plugins = compiled_plugins();
     if storage_started {
         if let Some(sm) = plugins.iter_mut().find(|p| p.id == "storage_manager") {
             sm.state = AdminPluginState::Started;
@@ -873,7 +855,7 @@ mod compiled_plugins_tests {
 
     #[test]
     fn compiled_plugins_reflects_the_compiled_subsystem_cfgs() {
-        let plugins = compiled_plugins("9.9.9");
+        let plugins = compiled_plugins();
         let ids: Vec<&str> = plugins.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(
             ids,
@@ -882,7 +864,26 @@ mod compiled_plugins_tests {
         );
         for p in &plugins {
             assert_eq!(p.name, p.id, "wz uses one string for id and name");
-            assert_eq!(p.version.as_deref(), Some("9.9.9"), "{}", p.id);
+            // Upstream's static plugin states its crate's version and long version
+            // (`static_plugin.rs` @ `Some(P::PLUGIN_VERSION)`, `Some(P::PLUGIN_LONG_VERSION)`),
+            // not the node's.
+            assert_eq!(
+                p.version.as_deref(),
+                Some(env!("CARGO_PKG_VERSION")),
+                "{}",
+                p.id
+            );
+            assert_eq!(
+                p.long_version.as_deref(),
+                Some(env!("WZ_PLUGIN_LONG_VERSION")),
+                "{}",
+                p.id
+            );
+            assert!(
+                env!("WZ_PLUGIN_LONG_VERSION").starts_with('v'),
+                "{}",
+                env!("WZ_PLUGIN_LONG_VERSION")
+            );
             assert_eq!(
                 p.path, WZ_STATIC_PLUGIN_PATH,
                 "{} is compiled in, not a dlopen .so",
@@ -904,12 +905,12 @@ mod compiled_plugins_tests {
 
     // The DYNAMIC builder promotes the ONE subsystem it is told about and leaves
     // every other member alone. `rest` in particular must stay `Loaded` here: its
-    // running state is the bridge's to report (`wz_rest::RestAdmin`), and a builder
+    // running state is the bridge's to report (`wz_rest::admin`), and a builder
     // that guessed it would be reporting a port nobody is listening on.
     #[cfg(feature = "adminspace-config-hotreload")]
     #[test]
     fn compiled_plugins_dyn_promotes_only_the_storage_manager() {
-        let plugins = super::compiled_plugins_dyn("9.9.9", true);
+        let plugins = super::compiled_plugins_dyn(true);
         let ids: Vec<&str> = plugins.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(ids, expected_ids(), "promotion does not change membership");
         for p in &plugins {
@@ -1309,13 +1310,13 @@ pub mod plugin_plane;
 // declares its subscribers and publishers under, one declaration per aggregate.
 // Held in every build; a build without `keyexpr-includes` refuses a non-empty
 // list, having no inclusion test to apply it with.
-pub mod declaration_aggregation;
+pub use wz_open_plan::declaration_aggregation;
 
 // `plugins_loading/search_dirs`: the directories a plugin named without a
 // `__path__` is searched for in, and the file name it is searched for by. Plain
 // data and file-system reads, so the config reader holds it in every build and
 // the plugin plane searches with it where a build loads plugins.
-pub mod plugin_search_dirs;
+pub use wz_open_plan::plugin_search_dirs;
 
 // R311y786 — the connection-retry SCHEDULE (zenoh's `ConnectionRetryPeriod`):
 // one transcription of the grow-then-clamp arithmetic, shared by the client
@@ -1337,14 +1338,18 @@ pub mod startup_phase;
 // starting one. `WzConfig` is how wz is configured; this is how wz configures
 // the zenoh next to it.
 #[cfg(feature = "zenoh-config")]
-pub mod zenoh_config;
+pub use wz_open_plan::zenoh_config;
+// The reader's tests that need this runtime (the scheme census, the mapping from `WzConfig`, the
+// pubkey loader).
+#[cfg(all(test, feature = "zenoh-config"))]
+mod zenoh_config_runtime_tests;
 
 // The verdicts of [`zenoh_config`] as FIELDS (a variant name, a
 // message, an endpoint, and the node and config key each defect points at)
 // for a reader that attaches a reason to the field it is about and so cannot
 // take it as a sentence.
 #[cfg(feature = "zenoh-config")]
-pub mod zenoh_config_finding;
+pub use wz_open_plan::zenoh_config_finding;
 
 /// R311y579 (G9) — the raweth (L2) link's TRANSPORT: an `AF_PACKET` socket and
 /// the `RawEthIo` seam that lets the framing above it be driven without
@@ -1441,25 +1446,12 @@ pub mod observer;
 #[cfg(any(feature = "transport-unicast", feature = "transport-multicast"))]
 pub mod session;
 
-// R4b — the §5.16 pubkey transport-auth method (`PubKeyMethod`, mutual RSA
-// challenge-response, the wz mirror of zenoh `auth/pubkey.rs`). AP-only +
-// std-gated because the `rsa` crate requires std — unlike usrpwd, which lives
-// in the no_std session kernel. The `AuthMethod` trait + dispatch + ZBuf codec
-// stay in `wz-session-core`; this is the concrete impl where its crypto dep
-// mandates. Gated on `access-extauth-pubkey`.
+// The RSA identity a node's document names (`keypair_from_config`), decoded into the key
+// the pubkey method is built with. The method and its shared accepted-key set are
+// `wz-auth`'s (`wz_auth::pubkey`); this is where the document's reader and that crate
+// meet in this runtime. Gated on `access-extauth-pubkey`.
 #[cfg(feature = "access-extauth-pubkey")]
-pub mod extauth_pubkey;
-
-// R2627 — the SHARED pubkey accepted-key store (`PubKeyLookup`) and the RSA
-// identity loader (`keypair_from_config`), the wz analogues of zenoh's
-// `RwLock<AuthPubKey>` and `AuthPubKey::from_config`. It carries runtime
-// `add_pubkey` / `del_pubkey` / `disable` and the inline-PEM / PEM-file load,
-// the two residuals that kept `access-extauth-pubkey` PARTIAL. Split from the
-// wire method for the reason `extauth_usrpwd_store` is: a lock and a filesystem
-// belong here, not in the code that encodes a handshake. Gated on
-// `access-extauth-pubkey`.
-#[cfg(feature = "access-extauth-pubkey")]
-pub mod extauth_pubkey_store;
+pub mod extauth_pubkey_identity;
 
 // R2567 — the SHARED usrpwd credential store (`UsrPwdStore`), the wz analogue
 // of zenoh's `RwLock<AuthUsrPwd>`. It carries runtime `add_user` / `del_user`
@@ -1469,13 +1461,6 @@ pub mod extauth_pubkey_store;
 // on `access-extauth-usrpwd`.
 #[cfg(feature = "access-extauth-usrpwd")]
 pub mod extauth_usrpwd_store;
-
-/// R4b — re-export the `rsa` crate the pubkey method is built against: a
-/// `PubKeyMethod`'s constructors take `RsaPrivateKey` / `RsaPublicKey`, so a
-/// consumer must name those types, and re-exporting the exact version avoids a
-/// version-skew between the caller's `rsa` and the method's.
-#[cfg(feature = "access-extauth-pubkey")]
-pub use rsa;
 
 // R311y205 (transport-multilink IMPL-1) — the AP-side ephemeral-RSA glue for
 // the §5.1 multi-link aggregation feature: the process-wide ephemeral RSA-512
@@ -2097,14 +2082,6 @@ pub mod tls_pipeline;
 #[cfg(any(feature = "transport-link-tls", feature = "transport-link-quic"))]
 pub mod tls_config;
 
-// The identity a client presents over the TLS link, made on the computer it runs on by the rule a
-// declared node's `--make-identity` holds to, and the zid a peer computes for it
-// (`tls-identity-make`, the C library's identity door). Unix only, which the module states of
-// itself: the key is its owner's alone by its file mode, which is what the contract asks of a
-// secret.
-#[cfg(feature = "tls-identity-make")]
-pub mod tls_identity;
-
 // R311y578 (G10) — TLS / QUIC session-key export in the NSS key-log format,
 // the mechanism that lets wz WITNESS its own encrypted transport rather than
 // only assert that the handshake completed (the standing R311y534 debt).
@@ -2201,30 +2178,16 @@ pub mod unixpipe_pipeline;
 #[cfg(feature = "transport-link-quic")]
 pub mod quic_config;
 
-// The engine's buffers of shared memory: the one send buffer over `zenoh-shm`'s `ShmBufInner`,
-// whoever holds it, and the owner of a buffer a provider of this process issued. Its docs are
-// inside the module and none here: an outer doc on the `mod` line would make the module's own
-// `//!` resolve its links in this file's scope, which is the break Layer C1bz's budget counts.
-#[cfg(feature = "transport-shm")]
-pub mod shm_buffer;
-// The reader of the process, `zenoh-shm`'s over a client storage, as the engine's
-// `ShmResolver`. Its docs are inside the module, for the reason the note on `shm_buffer`
-// gives.
-#[cfg(feature = "transport-shm")]
-pub mod shm_reader;
 // What a node that forwards a message holds while it routes it: the chunks of its
-// shared-memory slices. Its docs are inside the module, for the reason the note on
-// `shm_buffer` gives.
-#[cfg(feature = "transport-shm")]
+// shared-memory slices. The relay is the router core's, which a routing build carries; the
+// buffers, the reader and the auth segment it is built on are `wz_shm_host`'s, the one
+// shared-memory system of the process both engines use.
+#[cfg(all(feature = "transport-shm", feature = "routing-peer"))]
 pub mod shm_relay;
 
-// session-extshm (R311y507) — the POSIX AUTH SEGMENT behind zenoh's SHM
-// establishment challenge-response: a `/dev/shm/{id}.zenoh` object holding a
-// random challenge, which a peer can only answer by mapping it. The `std` half
-// of the split whose wire format lives in `wz_session_core::extshm`; the
-// module doc explains why the layout and the object NAME are both wire format.
-#[cfg(feature = "session-extshm")]
-pub mod shm_auth_segment;
+// The session's use of the shared-memory handoff of a link, over this engine's runtime.
+#[cfg(all(test, unix, feature = "session-extshm"))]
+mod shm_link_handoff_tests;
 
 // R311xk — host QUIC backend. The STREAM sibling of `tls_pipeline`: zenoh
 // carries a batch over ONE bidirectional QUIC stream (uni rejected, bidi=1)
@@ -2359,41 +2322,6 @@ pub use wz_node_time::time_base;
 #[cfg(feature = "storage-backend")]
 pub mod storage_service;
 
-// R311y279 — the `storage-backend-filesystem` atom (§5.24 storage): a durable,
-// filesystem-backed `filesystem_storage::FilesystemVolume` /
-// `filesystem_storage::FilesystemStorage` — the wz counterpart of zenoh's
-// `zenoh-backend-filesystem`. It implements the no_std storage seam
-// (`wz_storage::storage_backend` / `wz_storage::storage_volume`)
-// over a directory tree that mirrors the key space (R2801): each value a raw
-// file at its key's path, read from the directory on every get, written
-// durably (fsync'd) so the store survives a restart and a power loss. std-only;
-// lives here (not the no_std kernel) because it uses `std::fs`. Opt-in —
-// never in `default`.
-#[cfg(feature = "storage-backend-filesystem")]
-pub mod filesystem_storage;
-
-// R2573 — the key <-> relative-path translation the §5.11 fs storage places
-// every value by, per the owner's decision that wz's fs backend should MIRROR a
-// user's directory tree. Pure translation, no IO; pinned by test before R2801
-// rewired [`filesystem_storage`] onto it, so the rewire moved onto a fixed
-// contract instead of acquiring one as it went.
-#[cfg(feature = "storage-backend-filesystem")]
-pub mod filesystem_keypath;
-
-// R2801 — the `.zenoh_datainfo` sidecar of the §5.24 fs storage: the RocksDB
-// database, byte-compatible with zenoh's filesystem backend, that holds each
-// value's encoding and timestamp beside the raw file.
-#[cfg(feature = "storage-backend-filesystem")]
-pub mod filesystem_datainfo;
-
-// R311y497 — the `storage-mgr-dynamic-volume-loading` atom (§5.24): a `dlopen`ed
-// storage `Volume` (`wz_storage::storage_volume::Volume`), the storage-side
-// twin of `plugin`. R311y256 deprecated this atom on an explicit CONDITION —
-// "if `plugin-dynamic-loading` is ever built, this returns with it" — which
-// R311y492 fired; see the module doc. AP/std/unix-only and opt-in.
-#[cfg(all(unix, feature = "storage-mgr-dynamic-volume-loading"))]
-pub mod dynamic_volume;
-
 // R311y69 — `ext-pubsub-advanced-cache` (§5.25): the publisher-side
 // sample ring + the `@adv` queryable answering `_sn` / `_max` recovery
 // and history selectors from it.
@@ -2524,9 +2452,12 @@ mod link_collision;
 pub mod link_registry;
 
 // What an accepting node gives an inbound link before its handshake is complete (upstream's
-// `accept_timeout` and `accept_pending`): plain configuration data that the C interfaces carry
-// for every role, so it is not behind `routing-accept` with the loop that reads it.
-pub mod accept_bounds;
+// `accept_timeout` and `accept_pending`): plain configuration data the open plan reads
+// (`wz-open-plan`), so it is not behind `routing-accept` with the loop that reads it.
+pub use wz_open_plan::accept_bounds;
+// How many links to one peer a face of the build holds, judged where a count is stated: the same
+// judgement the open plan refuses a document by.
+pub use wz_open_plan::face_links;
 // Decision D5 of `docs/session-lifecycle-intent.md` — the peers a face loop is
 // told to hold, a node by its zid or a configured endpoint by its locator,
 // each driven by its connection machine: a planner that performs the
@@ -2546,9 +2477,10 @@ pub mod peer_board;
 // R2864 (open-debt item 751) — the pin's region-keyed routing structure
 // (`RegionMap`, the `Auto` region set, the hat per region), ported before any
 // forwarder routes on it. Gated on `routing-accept`, the lowest routing atom,
-// because every node kind builds regions in the pin.
+// because every node kind builds regions in the pin. The router core's
+// (docs/design/t5-router-on-coop.md, step R1), named here at its old path.
 #[cfg(feature = "routing-accept")]
-pub mod routing_region;
+pub use wz_router_core::routing_region;
 
 // R2844 — the stats registry of a node, recorded by whatever drives its
 // sessions (the face loop, the storage host) where a transport opens and
@@ -2598,15 +2530,9 @@ pub mod routing_policy;
 ))]
 pub mod session_lifecycle_open;
 
-// R2702 — who is on the other end of a link: the validated routing identity and
-// the authenticated name, read off the handshake the session ran. Gated on the
-// UNION of its two consumers rather than on either, because that is what it is:
-// routing keys its graph on the zid and the §5.16 enforcer reads both as ACL
-// subject axes, and while the readers lived inside the routing module the
-// enforcer could not exist without one. The routing consumer is the region-hat forwarder, which a
-// peer node is as well since the single-net forwarder retired (open-debt item 751 step 7), so the
-// gate names it and not `routing-peer`, which a build can have with no forwarder to read them.
-#[cfg(any(feature = "routing-router-hat", feature = "access-acl"))]
+// Who is on the other end of a client session's link, as the §5.16 enforcer reads it. A router's
+// faces read the same through the router core (`wz_router_core::face`).
+#[cfg(feature = "access-acl")]
 pub(crate) mod peer_identity;
 
 // R311y108 — §5.21 router-hat slice 1a: the DUAL-mesh router forwarder. A 4th
@@ -2652,7 +2578,9 @@ pub mod capacity_control;
 // — and `access-acl`'s residual named this gate as the reason wz could not.
 // `routing-peer` stays in the list because a routing build installs chains on
 // its forwarders whether or not it enables a knob: the forwarder fields are
-// unconditional and name the chain type.
+// unconditional and name the chain type. The chain itself is the router core's
+// (`wz_router_core::interceptor`, docs/design/tokio-engine-exit.md step T1 (c)):
+// this module names it at its old path and holds the document's compile.
 #[cfg(any(
     feature = "routing-peer",
     feature = "access-acl",
@@ -2660,6 +2588,16 @@ pub mod capacity_control;
     feature = "access-quota"
 ))]
 pub mod interceptor;
+
+/// The time every interceptor context of this engine answers
+/// ([`interceptor::InterceptorContext::now`]): one monotonic origin for the whole
+/// process, so a chain called through a face, a held route, a group and a client
+/// session measures a rate on one clock. Built only with a context that reads it.
+#[cfg(any(feature = "routing-router-hat", feature = "access-acl"))]
+pub(crate) fn interceptor_now() -> core::time::Duration {
+    static ORIGIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    ORIGIN.get_or_init(std::time::Instant::now).elapsed()
+}
 
 // P4 linkstate-peer routing (step c3c-3 atom2) — the peer interest table
 // `linkstate_interest::LinkstatepeerInterest`: which peers are interested in
@@ -2671,38 +2609,25 @@ pub mod interceptor;
 // / query route by feeding the interested-peer set to `directions_toward`.
 // Gated on `routing-peer`.
 #[cfg(feature = "routing-peer")]
-pub mod linkstate_interest;
+// Lifted into `wz-router-core` (docs/design/tokio-engine-exit.md, step T1 (b)).
+pub use wz_router_core::linkstate_interest;
 
-// The client faces' declarations on one plane (subscribers, queryables, liveliness tokens), indexed
-// by key and changed only through methods that record the key they moved, so
-// [`route_cache::RouteCache::bring_to_retiring`] can leave out a route and not the whole cache.
-// Gated on `routing-router-hat`, with the forwarder that holds it.
-#[cfg(feature = "routing-router-hat")]
-pub(crate) mod client_store;
-// A persistent index of members by keyexpr (a trie of chunks), so that a declaration finds the
-// interests it meets without trying every face's (`docs/router-table-snapshots.md`, section 7).
-// Gated on `routing-peer`, with the stores that hold it.
-#[cfg(feature = "routing-peer")]
-pub(crate) mod keyexpr_index;
-// A persistent hash map (a hash array mapped trie with path copying), so that a copy of the
-// router's tables shares its stores and a write copies only the path it changes
-// (`docs/router-table-snapshots.md`, phase 6). Gated on `routing-peer`, with the stores that hold
-// it.
-#[cfg(feature = "routing-peer")]
-pub(crate) mod persistent_map;
 // R2908 — `route_cache::RouteCache`: the per-(source, keyexpr) route both
 // mesh forwarders compute once and reuse until a table it was read from
 // changes, upstream's `Routes<T>` on the routing `Resource`. Gated on
-// `routing-peer`, with the tables it caches over. The module documents itself from
-// inside, so its links resolve against its own items.
+// `routing-peer`, with the tables it caches over. The router core's
+// (docs/design/t5-router-on-coop.md, step R2), over this engine's locks.
 #[cfg(feature = "routing-peer")]
-pub mod route_cache;
+pub mod route_cache {
+    //! The router core's route memo ([`wz_router_core::route_cache`]) over this engine's locks
+    //! ([`PlainLocks`](crate::sync::PlainLocks)), at the path it had in this crate.
 
-// The router's witnesses and the route memo's: counts that rise and are read from any thread,
-// each an atomic with `Relaxed` ordering (`docs/router-task-per-face.md`, phase 1). Gated on
-// `routing-peer` with the tables whose work it counts.
-#[cfg(feature = "routing-peer")]
-mod counter;
+    pub use wz_router_core::route_cache::RouteInputs;
+
+    /// The route memo of a version of the router's tables, its locks this engine's.
+    pub type RouteCache<T, S = wz_routing_graph::Zid> =
+        wz_router_core::route_cache::RouteCache<T, S, crate::sync::PlainLocks>;
+}
 
 // FUTURE-mode subscriber-interest store (R311y146) —
 // `future_interest::FutureInterestStore`: which CLIENT faces declared a FUTURE
@@ -2713,7 +2638,8 @@ mod counter;
 // zenoh's per-`FaceState` `remote_interests` + `face_hat.local_subs`, bundled per
 // face; both forwarders own one. Gated on `routing-peer`.
 #[cfg(feature = "routing-peer")]
-pub mod future_interest;
+// Lifted into `wz-router-core` (docs/design/tokio-engine-exit.md, step T1 (b)).
+pub use wz_router_core::future_interest;
 
 // P4 linkstate-peer routing (query-routing atom 3) — the pending-query return
 // table `linkstate_pending::PendingQueries`: the per-outbound-face `out qid
@@ -2723,7 +2649,8 @@ pub mod future_interest;
 // analogue of zenoh's per-`FaceState` `pending_queries`. Gated on
 // `routing-peer`.
 #[cfg(feature = "routing-peer")]
-pub mod linkstate_pending;
+// Lifted into `wz-router-core` (docs/design/tokio-engine-exit.md, step T1 (b)).
+pub use wz_router_core::linkstate_pending;
 
 // R311y512 — §5.21 `routing-interest-pending-gc`: the PENDING-CURRENT-INTEREST
 // table `interest_broker::PendingCurrentInterests` a p2p_peer-shaped broker
@@ -2737,7 +2664,8 @@ pub mod linkstate_pending;
 // `zenoh/src/net/routing/hat/peer/interests.rs` @ `fn route_interest`. Gated on
 // `routing-interest-pending-gc`, which pulls the forwarder that owns the table.
 #[cfg(feature = "routing-interest-pending-gc")]
-pub mod interest_broker;
+// Lifted into `wz-router-core` (docs/design/tokio-engine-exit.md, step T1 (b)).
+pub use wz_router_core::interest_broker;
 
 // A4b (session-reconnect) — the re-dial + re-handshake supervisor over
 // `session_open`: `open_session_with_reconnect` opens the actions bundle
@@ -3516,11 +3444,31 @@ pub struct UdpDriver {
     /// How many datagrams of `own_source` the link has read past
     /// ([`Self::own_datagrams_read_past`]).
     own_read_past: u64,
+    /// How many datagrams sent to no group of this group link's it has read past
+    /// ([`Self::foreign_datagrams`]). Counted as each is read past, by the receive future, which
+    /// a cancelled poll drops: an atomic since that future must be `Send` and only reads the link.
+    foreign_read_past: core::sync::atomic::AtomicU64,
     peer: Option<SocketAddr>,
     /// Open-debt item 902 — what the send halves taken from this driver
     /// ([`Self::group_sender`]) trip when a write fails, and what
     /// [`LinkDriver::poll_event`] reports as the link's loss.
     write_latch: udp_pipeline::DatagramWriteLatch,
+    /// A group link's reading of each datagram's destination, and the datagrams it keeps by it:
+    /// another group's on the same port is dropped and counted ([`Self::foreign_datagrams`]).
+    /// `None` for every other driver, and for a host that tells no destination.
+    #[cfg(all(
+        feature = "transport-multicast",
+        any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "macos",
+            windows
+        )
+    ))]
+    told: Option<(
+        wz_host_net::dgram_dest::Receiver,
+        wz_host_net::dgram_dest::Destinations,
+    )>,
 }
 
 /// R2929 — the send half of a [`UdpDriver`]: the socket its datagrams leave
@@ -3563,8 +3511,19 @@ impl UdpDriver {
             send_socket: None,
             own_source: None,
             own_read_past: 0,
+            foreign_read_past: core::sync::atomic::AtomicU64::new(0),
             peer: Some(peer),
             write_latch: Default::default(),
+            #[cfg(all(
+                feature = "transport-multicast",
+                any(
+                    target_os = "linux",
+                    target_os = "android",
+                    target_os = "macos",
+                    windows
+                )
+            ))]
+            told: None,
         }
     }
 
@@ -3651,9 +3610,20 @@ impl UdpDriver {
                 .as_ref()
                 .and_then(|socket| socket.local_addr().ok()),
             own_read_past: 0,
+            foreign_read_past: core::sync::atomic::AtomicU64::new(0),
             send_socket: write.socket,
             peer,
             write_latch: Default::default(),
+            #[cfg(all(
+                feature = "transport-multicast",
+                any(
+                    target_os = "linux",
+                    target_os = "android",
+                    target_os = "macos",
+                    windows
+                )
+            ))]
+            told: read.told,
         })
     }
 
@@ -3838,8 +3808,19 @@ impl UdpDriver {
             send_socket: None,
             own_source: None,
             own_read_past: 0,
+            foreign_read_past: core::sync::atomic::AtomicU64::new(0),
             peer: Some(bound.peer),
             write_latch: Default::default(),
+            #[cfg(all(
+                feature = "transport-multicast",
+                any(
+                    target_os = "linux",
+                    target_os = "android",
+                    target_os = "macos",
+                    windows
+                )
+            ))]
+            told: bound.told,
         })
     }
 
@@ -3908,8 +3889,19 @@ impl UdpDriver {
             send_socket: None,
             own_source: None,
             own_read_past: 0,
+            foreign_read_past: core::sync::atomic::AtomicU64::new(0),
             peer: Some(bound.peer),
             write_latch: Default::default(),
+            #[cfg(all(
+                feature = "transport-multicast",
+                any(
+                    target_os = "linux",
+                    target_os = "android",
+                    target_os = "macos",
+                    windows
+                )
+            ))]
+            told: None,
         })
     }
 
@@ -3947,8 +3939,19 @@ impl UdpDriver {
             send_socket: None,
             own_source: None,
             own_read_past: 0,
+            foreign_read_past: core::sync::atomic::AtomicU64::new(0),
             peer: None,
             write_latch: Default::default(),
+            #[cfg(all(
+                feature = "transport-multicast",
+                any(
+                    target_os = "linux",
+                    target_os = "android",
+                    target_os = "macos",
+                    windows
+                )
+            ))]
+            told: None,
         })
     }
 
@@ -3962,6 +3965,79 @@ impl UdpDriver {
     async fn receive_datagram(socket: &UdpSocket) -> io::Result<RxFrame> {
         crate::link_rx_datagram::recv_frame(socket).await
     }
+
+    /// Receive one datagram off a group link's `socket` with where it was sent, past every one
+    /// sent to no group of the link's, which `told`'s destinations do not keep: a host may hand a
+    /// link on a port another group shares that group's datagrams too; each read past is counted
+    /// in `foreign` as it is, so a poll cancelled while it waits for the next loses no count.
+    #[cfg(all(
+        feature = "transport-multicast",
+        any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "macos",
+            windows
+        )
+    ))]
+    async fn receive_told(
+        socket: &UdpSocket,
+        told: &(
+            wz_host_net::dgram_dest::Receiver,
+            wz_host_net::dgram_dest::Destinations,
+        ),
+        foreign: &core::sync::atomic::AtomicU64,
+    ) -> io::Result<RxFrame> {
+        let (receiver, keeps) = told;
+        let raw = Self::raw_socket(socket);
+        let mut buf = vec![0u8; 65507];
+        loop {
+            let arrival = socket
+                .async_io(tokio::io::Interest::READABLE, || {
+                    match receiver.recv(raw, &mut buf, false) {
+                        Ok(Some(arrival)) => Ok(arrival),
+                        Ok(None) => Err(io::ErrorKind::WouldBlock.into()),
+                        Err(code) => Err(io::Error::from_raw_os_error(code)),
+                    }
+                })
+                .await?;
+            if keeps.keeps(&arrival) {
+                buf.truncate(arrival.len);
+                return Ok(RxFrame::with_src(buf, arrival.from));
+            }
+            foreign.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// `socket` as the host names it, for the reading of each datagram's destination.
+    #[cfg(all(
+        feature = "transport-multicast",
+        unix,
+        any(target_os = "linux", target_os = "android", target_os = "macos")
+    ))]
+    fn raw_socket(socket: &UdpSocket) -> wz_host_net::dgram_dest::RawSocket {
+        use std::os::fd::AsRawFd;
+        socket.as_raw_fd()
+    }
+
+    /// `socket` as the host names it, for the reading of each datagram's destination.
+    #[cfg(all(feature = "transport-multicast", windows))]
+    fn raw_socket(socket: &UdpSocket) -> wz_host_net::dgram_dest::RawSocket {
+        use std::os::windows::io::AsRawSocket;
+        // A `SOCKET` is the handle's own value.
+        socket.as_raw_socket() as wz_host_net::dgram_dest::RawSocket
+    }
+
+    /// How many datagrams this group link read past as sent to no group of its own: 0 on any
+    /// other driver.
+    pub fn foreign_datagrams(&self) -> u64 {
+        self.foreign_read_past
+            .load(core::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Whether this build's group links keep the datagrams sent to their own group alone, by the
+    /// destination the host tells with each: what lets a session join several groups on one port.
+    #[cfg(feature = "transport-multicast")]
+    pub const GROUP_LINKS_TELL_DESTINATION: bool = wz_host_net::dgram_dest::GIVES_DESTINATION;
 
     /// Receive one datagram off `socket`, with its source. Single datagram size
     /// cap = 65507 bytes (max UDP payload). R51 baseline allocates per-recv.
@@ -4132,6 +4208,17 @@ impl LinkDriver for UdpDriver {
                 }
             }
         };
+        // A group link keeps the datagrams sent to its own group alone, by their destination.
+        #[cfg(all(
+            feature = "transport-multicast",
+            any(
+                target_os = "linux",
+                target_os = "android",
+                target_os = "macos",
+                windows
+            )
+        ))]
+        let (told, foreign) = (self.told.as_ref(), &self.foreign_read_past);
         // Item 902 — a write the link's send half could not make is the link's
         // loss too. The latch is read FIRST (`biased`) and its error is the
         // same `Err` a failed receive is, so both reach the one arm below.
@@ -4141,7 +4228,13 @@ impl LinkDriver for UdpDriver {
                 () = self.write_latch.tripped() => {
                     Err(io::Error::other("a write on this link failed"))
                 }
-                received = Self::receive_datagram(socket) => received,
+                received = async {
+                    #[cfg(all(feature = "transport-multicast", any(target_os = "linux", target_os = "android", target_os = "macos", windows)))]
+                    if let Some(told) = told {
+                        return Self::receive_told(socket, told, foreign).await;
+                    }
+                    Self::receive_datagram(socket).await
+                } => received,
             };
             // What this member's send socket sent comes back on the joined socket while the
             // loopback is on, and is read past here, before the session reads or counts it.
@@ -4912,8 +5005,19 @@ mod udp_multicast_config_tests {
             send_socket: Some(std::sync::Arc::new(send)),
             own_source: Some(own),
             own_read_past: 0,
+            foreign_read_past: core::sync::atomic::AtomicU64::new(0),
             peer: Some(at),
             write_latch: Default::default(),
+            #[cfg(all(
+                feature = "transport-multicast",
+                any(
+                    target_os = "linux",
+                    target_os = "android",
+                    target_os = "macos",
+                    windows
+                )
+            ))]
+            told: None,
         };
         assert_eq!(link.own_datagrams_read_past(), 0, "nothing read yet");
         match link.poll_event().await {
@@ -4927,6 +5031,109 @@ mod udp_multicast_config_tests {
             link.own_datagrams_read_past(),
             1,
             "the own datagram read past is counted, the member's is not"
+        );
+    }
+
+    /// What a group link read whose joined socket the host also joined to another group on the
+    /// same port, which every host honours, so the destination check meets a foreign datagram on
+    /// every host. `judged`: the link as it opens, keeping its own group's datagrams by
+    /// destination; otherwise the CONTROL, the link with its reading of destinations taken away.
+    /// Returns whether it read its own group's datagram, the other's, and how many it dropped.
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        windows
+    ))]
+    async fn foreign_membership_read(judged: bool, own: std::net::Ipv4Addr) -> (bool, bool, u64) {
+        let other = std::net::Ipv4Addr::new(
+            own.octets()[0],
+            own.octets()[1],
+            own.octets()[2],
+            own.octets()[3].wrapping_add(1),
+        );
+        let iface = std::env::var("WZ_TEST_GROUP_IFACE").ok();
+        let cfg = McastSocketConfig {
+            iface: iface.as_deref(),
+            loopback: MulticastLoopback::On,
+            ..defaults()
+        };
+        let mut link = UdpDriver::bind_multicast_link(own, 0, cfg)
+            .await
+            .expect("the link joins its group");
+        let joined = link
+            .socket
+            .as_ref()
+            .expect("a link has a joined half")
+            .clone();
+        let port = joined.local_addr().expect("a bound socket").port();
+        let on = iface
+            .as_deref()
+            .and_then(|iface| iface.parse::<std::net::Ipv4Addr>().ok())
+            .unwrap_or(std::net::Ipv4Addr::UNSPECIFIED);
+        joined
+            .join_multicast_v4(other, on)
+            .expect("the host joins the link's socket to the other group too");
+        if !judged {
+            link.told = None;
+        }
+        let sender = UdpDriver::bind_multicast_link(own, port, cfg)
+            .await
+            .expect("a third member");
+        let send = sender
+            .send_socket
+            .as_ref()
+            .expect("a link sends from a socket of its own");
+        for (group, payload) in [(own, &b"to-own"[..]), (other, &b"to-other"[..])] {
+            send.send_to(payload, (group, port)).await.expect("sent");
+        }
+        let (mut heard_own, mut heard_other) = (false, false);
+        let window = tokio::time::Instant::now() + std::time::Duration::from_millis(500);
+        while let Ok(event) = tokio::time::timeout_at(window, link.poll_event()).await {
+            if let LinkEvent::Rx(frame) = event {
+                heard_own |= &*frame.bytes == b"to-own";
+                heard_other |= &*frame.bytes == b"to-other";
+            }
+        }
+        (heard_own, heard_other, link.foreign_datagrams())
+    }
+
+    /// A group link whose joined socket also holds another group's membership on its port keeps
+    /// its own group's datagram and drops the other's, counting it. Turned red by a link that
+    /// reads a datagram whatever its destination.
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        windows
+    ))]
+    #[tokio::test]
+    #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
+    async fn a_link_drops_the_datagrams_of_a_group_its_socket_also_joined() {
+        let read = foreign_membership_read(true, std::net::Ipv4Addr::new(239, 255, 91, 40)).await;
+        println!("a link whose socket also joined another group, judged: {read:?}");
+        assert!(read.0, "its own group: {read:?}");
+        assert!(!read.1, "not the other group: {read:?}");
+        assert!(read.2 >= 1, "the other group's datagram counted: {read:?}");
+    }
+
+    /// The CONTROL: the same socket with no destination read reads both groups, so the host did
+    /// hand the link the other group's datagram. Turned red by a host that does not deliver a
+    /// membership's datagrams, which would leave the judged test proving nothing.
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        windows
+    ))]
+    #[tokio::test]
+    #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
+    async fn a_link_unjudged_reads_a_group_its_socket_also_joined() {
+        let read = foreign_membership_read(false, std::net::Ipv4Addr::new(239, 255, 91, 42)).await;
+        println!("a link whose socket also joined another group, unjudged (CONTROL): {read:?}");
+        assert!(
+            read.0 && read.1,
+            "CONTROL: both groups reach the socket: {read:?}"
         );
     }
 

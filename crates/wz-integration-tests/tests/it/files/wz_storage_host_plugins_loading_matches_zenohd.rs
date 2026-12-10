@@ -29,7 +29,7 @@
 //! directory (found). The names differ by one prefix and by design: upstream's is `zenoh_plugin_`
 //! (`zenoh/src/api/plugins.rs` @ `pub static ref PLUGIN_PREFIX: String = "zenoh_plugin_".to_string();`),
 //! the ABI its libraries are built against, and wz's is
-//! `wz_runtime_tokio::plugin_search_dirs::PLUGIN_LIBRARY_PREFIX`, the ABI a wz host loads.
+//! `wz_open_plan::plugin_search_dirs::PLUGIN_LIBRARY_PREFIX`, the ABI a wz host loads.
 //!
 //! ## How each node is handed the document
 //!
@@ -62,7 +62,7 @@ use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, read_captured, wait_for_substring, wz_ap_demo_binary,
     zenohd_binary, ChildGuard, PortReservation,
 };
-use wz_runtime_tokio::plugin_search_dirs::plugin_library_file_name;
+use wz_open_plan::plugin_search_dirs::plugin_library_file_name;
 
 /// The plugin the document names, by its key in the `plugins` section.
 const PLUGIN: &str = "wzwit";

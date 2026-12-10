@@ -39,14 +39,24 @@ use crate::plane_lock::{LockFamily, Pending, Queued};
 /// The watchers a plane holds at once: one for each connectivity listener the session holds, of
 /// transports and of links, which is the most a program that declares a watch for each of its
 /// listeners asks for. A watch past them is refused.
-pub const MAX_WATCHERS: usize =
-    crate::caps::MAX_TRANSPORT_EVENTS_LISTENERS + crate::caps::MAX_LINK_EVENTS_LISTENERS;
+pub const MAX_WATCHERS: usize = list_rows(core::marker::PhantomData::<WatcherSinks>);
+
+/// The watchers' sinks, each beside the id that stops it.
+type WatcherSinks = heapless::Vec<
+    (u64, FaceRowSink),
+    { crate::caps::MAX_TRANSPORT_EVENTS_LISTENERS + crate::caps::MAX_LINK_EVENTS_LISTENERS },
+>;
+
+/// The rows a heapless list holds, read off its type.
+const fn list_rows<T, const N: usize>(_: core::marker::PhantomData<heapless::Vec<T, N>>) -> usize {
+    N
+}
 
 /// The watchers, each under the id that stops it, in the order of their ids.
 struct Watchers {
     /// The id the last watcher was given, `0` before the first.
     last: u64,
-    sinks: heapless::Vec<(u64, FaceRowSink), MAX_WATCHERS>,
+    sinks: WatcherSinks,
 }
 
 /// What one place of the faces (a face's place in the face table, a member's row of a group)
@@ -415,7 +425,13 @@ impl<'a, K: LockFamily> Telling<'a, K> {
         let claimed = plane
             .order
             .with(|order| !core::mem::replace(&mut order.telling, true));
-        claimed.then_some(Self(plane))
+        // Made only when claimed: a guard made and dropped for a refused claim would let go of the
+        // hand-out its holder still tells under.
+        if claimed {
+            Some(Self(plane))
+        } else {
+            None
+        }
     }
 }
 
@@ -559,6 +575,8 @@ mod tests {
             kind: None,
             mtu: 0,
             group: None,
+            closed_whole: false,
+            said: crate::face::SaidAt::NONE,
         }
     }
 
@@ -809,6 +827,53 @@ mod tests {
         );
         assert!(!plane.owed(), "nothing is left owed");
         assert!(!plane.hand_out(take_from(&plane, &places)));
+    }
+
+    /// A claim refused while another hand-out tells leaves that hand-out its holder's: a second
+    /// call beside it is refused too, and the holder tells the change held meanwhile after its
+    /// own. The CONTROL is the first call beside it, refused as ever. Turned red by a refused claim
+    /// that lets go of the holder's hand-out (the second call then tells inside the first's
+    /// change, out of the order stamped).
+    #[test]
+    fn a_refused_claim_leaves_the_hand_out_with_its_holder() {
+        let plane = Arc::<FacePlane<StdLocks>>::from(plane::<StdLocks>());
+        let places: HeldPlaces = Arc::new(Mutex::new([(1, Untold::new()), (2, Untold::new())]));
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let beside = Arc::new(Mutex::new(Vec::new()));
+        let (by, at, into, inner) = (
+            Arc::clone(&plane),
+            Arc::clone(&places),
+            Arc::clone(&told),
+            Arc::clone(&beside),
+        );
+        plane
+            .watch(shared_sink(move |_, told| {
+                into.lock().unwrap().push(told.row.zid[0]);
+                if told.row.zid[0] == 1 {
+                    by.came(&mut at.lock().unwrap()[1].1);
+                    for _ in 0..2 {
+                        let handed = by.hand_out(take_from(&by, &at));
+                        inner.lock().unwrap().push(handed);
+                    }
+                }
+            }))
+            .unwrap();
+        plane.came(&mut places.lock().unwrap()[0].1);
+        assert!(plane.hand_out(take_from(&plane, &places)));
+        assert!(
+            !beside.lock().unwrap()[0],
+            "CONTROL: the first call beside the hand-out is refused"
+        );
+        assert_eq!(
+            *beside.lock().unwrap(),
+            [false, false],
+            "and so is the second: the refusal left the claim with its holder"
+        );
+        assert_eq!(
+            *told.lock().unwrap(),
+            [1, 2],
+            "each change after the one before"
+        );
     }
 
     /// A face refused for the places departures untold held is counted by the plane, from none.

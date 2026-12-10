@@ -1,29 +1,25 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! Request dispatch: map a parsed HTTP request onto a wz `Session` operation.
+//! Request dispatch: map a parsed HTTP request onto a [`Session`] operation.
 //!
-//! `GET`/`POST` -> [`TokioSession::query`] (JSON reply array, or raw first
-//! reply with `?_raw`); `PUT`/`PATCH` -> [`TokioSession::publish`] Put;
-//! `DELETE` -> [`TokioSession::publish`] Del; `OPTIONS` -> a CORS preflight
+//! `GET`/`POST` -> [`Session::get`] (JSON reply array, or raw first
+//! reply with `?_raw`); `PUT`/`PATCH` -> [`Session::put`];
+//! `DELETE` -> [`Session::delete`]; `OPTIONS` -> a CORS preflight
 //! answer. The URL path becomes the keyexpr via [`path_to_keyexpr`] (zenoh
 //! `path_to_key_expr` parity: strip the leading `/`, resolve the `@/local`
 //! admin alias, canonicalise — an invalid keyexpr is `400`).
 
-use std::sync::{Arc, Mutex};
-
-use tokio::sync::oneshot;
 use tokio::time::{timeout, Duration};
 
-use wz_runtime_tokio::reply_sink::{ReplyKind, ReplyRef};
-use wz_runtime_tokio::session::{PublishOptions, QueryOptions, TokioSession};
-use wz_runtime_tokio::session_glue::ConsolidationMode;
-use wz_session_core::encoding::encoding_from_mime;
-use wz_session_core::sample::{EncodingHint, TimestampHint};
+use zenoh::bytes::Encoding;
+use zenoh::key_expr::KeyExpr;
+use zenoh::query::{ConsolidationMode, Parameters, Reply, Selector};
+use zenoh::time::Timestamp;
+use zenoh::Session;
 
 use wz_session_core::keyexpr_canon::canonize_keyexpr;
 use wz_session_core::selector_params::has_param;
-use wz_session_core::zid_hex::zid_to_zenoh_hex;
 
 use crate::http::{Method, Request, Response};
 
@@ -35,48 +31,43 @@ const RAW_KEY: &str = "_raw";
 const TIME_KEY: &str = "_time";
 use crate::{json, QUERY_TIMEOUT_MS};
 
-/// One collected reply, copied out of the borrowed [`ReplyRef`] inside the
-/// callback (the record does not outlive the call).
+/// One collected reply, copied out of the [`Reply`] the session handed over.
 struct ReplyRow {
-    key: String,
-    kind: ReplyKind,
+    /// The reply's key, or `None` for an error reply, which has none.
+    key: Option<String>,
     payload: Vec<u8>,
-    /// The reply's decoded encoding hint, if any. R311y501 — the WHOLE hint,
-    /// where this used to keep only the packed id and drop the schema string.
-    /// Dropping it was two divergences at once: the rendered `encoding` lost
-    /// its `;schema` suffix (zenoh emits `application/json;charset=utf-8`), and
-    /// the schema-vs-no-schema split is what selects zenoh's `value` branch.
-    encoding: Option<EncodingHint>,
-    /// R311y501 — the reply's inline body timestamp, if it carried one.
-    timestamp: Option<TimestampHint>,
+    /// The encoding of the reply's arm: the error's for an error, the
+    /// sample's otherwise. Kept whole, schema included: the schema-vs-no-schema
+    /// split is what selects zenoh's `value` branch, and the rendered
+    /// `encoding` carries the `;schema` suffix zenoh emits.
+    encoding: Encoding,
+    /// The reply's timestamp, if it carried one.
+    timestamp: Option<Timestamp>,
 }
 
 impl ReplyRow {
-    /// The row `reply` is kept as. The record's encoding is the one of its arm: the error's for
-    /// an Err, the value's otherwise.
-    fn of(reply: &ReplyRef<'_>) -> Self {
-        Self {
-            key: reply.keyexpr.to_string(),
-            kind: reply.kind,
-            payload: reply.payload.to_vec(),
-            encoding: reply.encoding.map(EncodingHint::of),
-            timestamp: reply
-                .timestamp
-                .and_then(|stamp| TimestampHint::new(stamp.time, stamp.zid)),
+    /// The row `reply` is kept as.
+    fn of(reply: &Reply) -> Self {
+        match reply.result() {
+            Ok(sample) => Self {
+                key: Some(sample.key_expr().as_str().to_string()),
+                payload: sample.payload().to_bytes().into_owned(),
+                encoding: sample.encoding().clone(),
+                timestamp: sample.timestamp().copied(),
+            },
+            Err(error) => Self {
+                key: None,
+                payload: error.payload().to_bytes().into_owned(),
+                encoding: error.encoding().clone(),
+                timestamp: None,
+            },
         }
     }
-}
 
-impl ReplyRow {
-    /// The MIME rendering, through the SAME SSOT the SSE path uses (an absent
-    /// hint renders zenoh's `zenoh/bytes` default, not the empty string).
-    fn encoding_mime(&self) -> String {
-        json::mime_or_default(self.encoding.as_ref())
-    }
-
-    /// `(id, has_schema)` — what selects the `value` rendering branch.
-    fn encoding_id(&self) -> Option<(u16, bool)> {
-        self.encoding.as_ref().map(|e| (e.id(), e.schema.is_some()))
+    /// The key a rendering shows: zenoh's REST plugin shows an error reply
+    /// under `ERROR`.
+    fn shown_key(&self) -> &str {
+        self.key.as_deref().unwrap_or("ERROR")
     }
 }
 
@@ -147,20 +138,23 @@ fn html_escape(raw: &str) -> String {
 }
 
 /// Dispatch one parsed request to a session op and build the outcome.
-pub async fn dispatch(session: &TokioSession, zid: &[u8], req: Request) -> Outcome {
+pub async fn dispatch(session: &Session, req: Request) -> Outcome {
+    let zid = session.zid().to_string();
     match req.method {
         Method::Options => Outcome::Response(Response::options()),
-        Method::Get | Method::Post if is_event_stream(&req) => sse_outcome(zid, &req),
-        Method::Get | Method::Post => Outcome::Response(handle_query(session, zid, &req).await),
-        Method::Put | Method::Patch => Outcome::Response(handle_write(session, zid, &req, false)),
-        Method::Delete => Outcome::Response(handle_write(session, zid, &req, true)),
+        Method::Get | Method::Post if is_event_stream(&req) => sse_outcome(&zid, &req),
+        Method::Get | Method::Post => Outcome::Response(handle_query(session, &zid, &req).await),
+        Method::Put | Method::Patch => {
+            Outcome::Response(handle_write(session, &zid, &req, false).await)
+        }
+        Method::Delete => Outcome::Response(handle_write(session, &zid, &req, true).await),
         Method::Head => Outcome::Response(Response::empty(405, "Method Not Allowed")),
     }
 }
 
 /// SSE dispatch (feature-on): resolve the keyexpr and hand it to the streamer.
 #[cfg(feature = "rest-sse-subscribe")]
-fn sse_outcome(zid: &[u8], req: &Request) -> Outcome {
+fn sse_outcome(zid: &str, req: &Request) -> Outcome {
     match path_to_keyexpr(split_target(&req.target).0, zid) {
         Ok(ke) => Outcome::Sse(ke),
         Err(()) => Outcome::Response(Response::text(400, "Bad Request", "invalid keyexpr")),
@@ -170,7 +164,7 @@ fn sse_outcome(zid: &[u8], req: &Request) -> Outcome {
 /// SSE dispatch (feature-off): report `501` rather than silently mis-answering
 /// the `Accept: text/event-stream` request as a one-shot JSON query.
 #[cfg(not(feature = "rest-sse-subscribe"))]
-fn sse_outcome(_zid: &[u8], _req: &Request) -> Outcome {
+fn sse_outcome(_zid: &str, _req: &Request) -> Outcome {
     Outcome::Response(Response::text(
         501,
         "Not Implemented",
@@ -178,7 +172,7 @@ fn sse_outcome(_zid: &[u8], _req: &Request) -> Outcome {
     ))
 }
 
-async fn handle_query(session: &TokioSession, zid: &[u8], req: &Request) -> Response {
+async fn handle_query(session: &Session, zid: &str, req: &Request) -> Response {
     let (path, query) = split_target(&req.target);
     let ke = match path_to_keyexpr(path, zid) {
         Ok(k) => k,
@@ -189,26 +183,10 @@ async fn handle_query(session: &TokioSession, zid: &[u8], req: &Request) -> Resp
     // `Parameters::from(url.query())` then `contains_key(RAW_KEY)`
     // (zenoh-plugin-rest/src/lib.rs:435-442), i.e. the same dialect every other
     // zenoh selector uses; `;` is a legal RFC 3986 query sub-delim, so a
-    // conformant `?_raw;_time=[now(-10s)..]` arrives here intact and the `&`
-    // reading saw ONE parameter named `_raw;_time=[now(-10s)..]` — both knobs
-    // silently wrong. Worse, :148 forwards the query string VERBATIM as the
-    // outgoing zenoh parameters, so wz's local reading and the downstream
-    // queryable's reading disagreed about the very same bytes.
+    // conformant `?_raw;_time=[now(-10s)..]` arrives here intact. The query
+    // string goes out VERBATIM as the selector's parameters, so wz's local
+    // reading and the downstream queryable's reading are of the same bytes.
     let raw = has_param(query, RAW_KEY);
-
-    let rows: Arc<Mutex<Vec<ReplyRow>>> = Arc::new(Mutex::new(Vec::new()));
-    let (tx, rx) = oneshot::channel::<()>();
-    let mut tx = Some(tx);
-    let rows_cb = Arc::clone(&rows);
-
-    let on_reply = move |rv: &ReplyRef<'_>| {
-        rows_cb.lock().unwrap().push(ReplyRow::of(rv));
-    };
-    let on_final = move |_rid: wz_session_core::wire_id::RequestId| {
-        if let Some(tx) = tx.take() {
-            let _ = tx.send(());
-        }
-    };
 
     // Consolidation mirrors zenoh's REST plugin: a time-range selector
     // (`_time=...`) disables consolidation (each historical sample is kept),
@@ -216,52 +194,50 @@ async fn handle_query(session: &TokioSession, zid: &[u8], req: &Request) -> Resp
     // Presence, not a prefix match: upstream asks `parameters.time_range().is_some()`
     // (lib.rs:437), and a valueless `_time` is a key with an empty value rather
     // than an absent key.
-    let has_time = has_param(query, TIME_KEY);
-    let consolidation = if has_time {
+    let consolidation = if has_param(query, TIME_KEY) {
         ConsolidationMode::None
     } else {
         ConsolidationMode::Latest
     };
-    let mut opts = QueryOptions::get()
-        .with_timeout_ms(QUERY_TIMEOUT_MS)
-        .with_consolidation(consolidation);
-    if !query.is_empty() {
-        opts = opts.with_parameters(query.as_bytes().to_vec());
-    }
+    let key_expr = match KeyExpr::try_from(ke) {
+        Ok(key_expr) => key_expr,
+        Err(_) => return Response::text(400, "Bad Request", "invalid keyexpr"),
+    };
+    let selector = Selector::owned(key_expr, Parameters::from(query.to_string()));
+    let mut get = session
+        .get(selector)
+        .consolidation(consolidation)
+        .timeout(Duration::from_millis(u64::from(QUERY_TIMEOUT_MS)));
     // R311y501 — forward the request BODY as the query's VALUE, with its
-    // Content-Type as the encoding. Upstream does exactly this
+    // Content-Type as the encoding, as upstream does
     // (`plugin-rest/src/lib.rs:448-453`: a non-empty body becomes
-    // `.payload(body).encoding(content_type)`), and its absence here was a
-    // named residual — a `GET`/`POST` carrying a body reached the queryable
-    // stripped, so a value-driven queryable could not be addressed through wz's
-    // bridge at all. An ABSENT Content-Type takes zenoh's `Encoding::default()`
-    // (`zenoh/bytes`) — spelled out rather than routed through
-    // `encoding_from_mime("")`, which does NOT yield that: an unknown MIME falls
-    // to the custom-id arm and the empty string would become a custom encoding
-    // carrying an empty schema.
+    // `.payload(body).encoding(content_type)`). An ABSENT Content-Type leaves
+    // the encoding at its default (`zenoh/bytes`).
     if !req.body.is_empty() {
-        let encoding = match req.headers.get("content-type") {
-            Some(ct) => encoding_from_mime(ct),
-            None => EncodingHint::ZENOH_BYTES,
-        };
-        opts = opts.with_payload(req.body.clone()).with_encoding(encoding);
+        get = get.payload(req.body.clone());
+        if let Some(ct) = req.headers.get("content-type") {
+            get = get.encoding(Encoding::from(ct));
+        }
     }
+    let replies = match get.await {
+        Ok(replies) => replies,
+        Err(e) => return Response::text(500, "Internal Server Error", &e.to_string()),
+    };
 
-    // `Session::query` returns an inert rid token (`ReplyHandle` is a `Copy`
-    // u64 with no Drop) — nothing to hold. Replies + the terminal final are
-    // delivered to the callbacks by the caller's drive loop; a query that
-    // never receives a wire final is reaped at its query-timeout deadline by
-    // serve's sweep task (Session::sweep_expired_queries), which also fires
-    // `on_final` so the wait below completes.
-    if session.query(&ke, opts, on_reply, on_final).is_err() {
-        return Response::text(500, "Internal Server Error", "query failed");
-    }
+    // The replies end when the query does: at its last answer, or at its
+    // timeout. The HTTP-side bound is a little longer, so the query's own end
+    // wins the race and this one only guards a session that never ends it.
+    let mut rows = Vec::new();
+    let _ = timeout(
+        Duration::from_millis(u64::from(QUERY_TIMEOUT_MS) + 500),
+        async {
+            while let Ok(reply) = replies.recv_async().await {
+                rows.push(ReplyRow::of(&reply));
+            }
+        },
+    )
+    .await;
 
-    // Wait for on_final, bounded a little past the query's own deadline so the
-    // query timeout wins the race and terminates a silent-queryable GET.
-    let _ = timeout(Duration::from_millis(QUERY_TIMEOUT_MS as u64 + 500), rx).await;
-
-    let rows = rows.lock().unwrap();
     if raw {
         match rows.first() {
             // R311y501 — the Content-Type is the sample's encoding, exactly as
@@ -269,7 +245,7 @@ async fn handle_query(session: &TokioSession, zid: &[u8], req: &Request) -> Resp
             // `zenoh/bytes` via `mime_or_default`, so the former
             // `application/octet-stream` empty-string fallback is unreachable
             // and gone rather than left as dead cover).
-            Some(r) => Response::raw(r.encoding_mime(), r.payload.clone()),
+            Some(r) => Response::raw(r.encoding.to_string(), r.payload.clone()),
             None => Response::empty(200, "OK"),
         }
     } else if wants_html(req.headers.get("accept")) {
@@ -280,11 +256,7 @@ async fn handle_query(session: &TokioSession, zid: &[u8], req: &Request) -> Resp
         // per reply, joined by a newline, wrapped in `<dl>`.
         let mut items = Vec::with_capacity(rows.len());
         for r in rows.iter() {
-            let key = if matches!(r.kind, ReplyKind::Err) {
-                "ERROR"
-            } else {
-                r.key.as_str()
-            };
+            let key = r.shown_key();
             items.push(format!(
                 "<dt>{}</dt>\n<dd>{}</dd>\n",
                 html_escape(key),
@@ -298,17 +270,13 @@ async fn handle_query(session: &TokioSession, zid: &[u8], req: &Request) -> Resp
     } else {
         let mut items = Vec::with_capacity(rows.len());
         for r in rows.iter() {
-            let key = if matches!(r.kind, ReplyKind::Err) {
-                "ERROR"
-            } else {
-                r.key.as_str()
-            };
-            let value = json::payload_to_json(&r.payload, r.encoding_id());
+            let key = r.shown_key();
+            let value = json::payload_to_json(&r.payload, &r.encoding);
             let timestamp = json::timestamp_json(r.timestamp.as_ref());
             items.push(json::sample_object(
                 key,
                 &value,
-                &r.encoding_mime(),
+                &r.encoding.to_string(),
                 &timestamp,
             ));
         }
@@ -316,7 +284,7 @@ async fn handle_query(session: &TokioSession, zid: &[u8], req: &Request) -> Resp
     }
 }
 
-fn handle_write(session: &TokioSession, zid: &[u8], req: &Request, is_delete: bool) -> Response {
+async fn handle_write(session: &Session, zid: &str, req: &Request, is_delete: bool) -> Response {
     let (path, _query) = split_target(&req.target);
     let ke = match path_to_keyexpr(path, zid) {
         Ok(k) => k,
@@ -324,15 +292,15 @@ fn handle_write(session: &TokioSession, zid: &[u8], req: &Request, is_delete: bo
     };
 
     let result = if is_delete {
-        session.publish(&ke, &[], PublishOptions::del())
+        session.delete(ke).await
     } else {
         // Content-Type -> encoding; an absent header uses the default encoding
         // (zenoh's `unwrap_or_default()`), NOT a forced octet-stream.
-        let opts = match req.headers.get("content-type") {
-            Some(ct) => PublishOptions::put().with_encoding(encoding_from_mime(ct)),
-            None => PublishOptions::put(),
-        };
-        session.publish(&ke, &req.body, opts)
+        let put = session.put(ke, req.body.clone());
+        match req.headers.get("content-type") {
+            Some(ct) => put.encoding(Encoding::from(ct)).await,
+            None => put.await,
+        }
     };
 
     match result {
@@ -362,18 +330,16 @@ fn split_target(target: &str) -> (&str, &str) {
 }
 
 /// Map a URL path to a canonical keyexpr (zenoh `path_to_key_expr` parity).
-/// Strips the leading `/`, resolves the `@/local` admin alias to `@/<zid-hex>`,
-/// then canonicalises; an invalid keyexpr yields `Err(())` (-> `400`).
-fn path_to_keyexpr(path: &str, zid: &[u8]) -> Result<String, ()> {
+/// Strips the leading `/`, resolves the `@/local` admin alias to `@/<zid>`,
+/// then canonicalises; an invalid keyexpr yields `Err(())` (-> `400`). `zid`
+/// is the session's id as it displays, the form the admin space registers its
+/// `@/<zid>/<whatami>` root under.
+fn path_to_keyexpr(path: &str, zid: &str) -> Result<String, ()> {
     let p = path.strip_prefix('/').unwrap_or(path);
-    // `@/local` -> `@/<zid>` where <zid> is the SSOT zenoh zid rendering
-    // (LE-bytes -> u128 -> BE hex, one leading zero stripped), the SAME form
-    // the adminspace registers its `@/<zid>/<whatami>` root under
-    // (`AdminLocalData::peer_zid_hex`); a naive per-byte hex would miss it.
     let raw = if p == "@/local" {
-        format!("@/{}", zid_to_zenoh_hex(zid))
+        format!("@/{zid}")
     } else if let Some(suffix) = p.strip_prefix("@/local/") {
-        format!("@/{}/{}", zid_to_zenoh_hex(zid), suffix)
+        format!("@/{zid}/{suffix}")
     } else {
         p.to_string()
     };
@@ -387,32 +353,19 @@ fn path_to_keyexpr(path: &str, zid: &[u8]) -> Result<String, ()> {
 mod tests {
     use super::*;
 
-    /// A reply is kept with the encoding of the arm its kind is and with the timestamp it holds
-    /// as parts.
+    /// An error reply is shown under `ERROR`, as zenoh's REST plugin shows it;
+    /// any other under its key. Turned red by a row that shows an error's
+    /// absent key as the empty string.
     #[test]
-    fn a_reply_row_keeps_the_encoding_of_its_arm_and_its_timestamp() {
-        let put = ReplyRef {
-            encoding: Some((8, None)),
-            timestamp: Some(wz_session_core::reply_stage::TimestampParts {
-                time: 0x42,
-                zid: &[1, 2],
-            }),
-            ..ReplyRef::new(1, "demo/r", ReplyKind::Put, b"v")
+    fn an_error_reply_is_shown_under_error() {
+        let row = |key: Option<&str>| ReplyRow {
+            key: key.map(str::to_string),
+            payload: Vec::new(),
+            encoding: Encoding::default(),
+            timestamp: None,
         };
-        let row = ReplyRow::of(&put);
-        assert_eq!(row.key, "demo/r");
-        assert_eq!(row.kind, ReplyKind::Put);
-        assert_eq!(row.payload, b"v");
-        assert_eq!(row.encoding, Some(EncodingHint::of((8, None))));
-        assert_eq!(row.timestamp, TimestampHint::new(0x42, &[1, 2]));
-
-        let err = ReplyRef {
-            encoding: Some((9, Some(&b"e"[..]))),
-            ..ReplyRef::new(1, "demo/r", ReplyKind::Err, b"v")
-        };
-        let row = ReplyRow::of(&err);
-        assert_eq!(row.encoding, Some(EncodingHint::of((9, Some(b"e")))));
-        assert_eq!(row.timestamp, None);
+        assert_eq!(row(Some("demo/r")).shown_key(), "demo/r");
+        assert_eq!(row(None).shown_key(), "ERROR");
     }
 
     /// Upstream reads the FIRST media type of `Accept`, so preference ORDER
@@ -450,19 +403,22 @@ mod tests {
 
     #[test]
     fn path_to_keyexpr_strips_and_canonicalises() {
-        assert_eq!(path_to_keyexpr("/demo/key", &[]).unwrap(), "demo/key");
+        assert_eq!(path_to_keyexpr("/demo/key", "ab").unwrap(), "demo/key");
         // Collapsing leading slash + a trailing slash is a non-canonical form
         // canonize_keyexpr rejects (empty chunk).
-        assert!(path_to_keyexpr("/demo//key", &[]).is_err());
+        assert!(path_to_keyexpr("/demo//key", "ab").is_err());
     }
 
+    /// `@/local` resolves to the session's id as it displays: LE bytes read as
+    /// a u128 and shown in hex, the form the admin space registers its root
+    /// under, NOT a per-byte "0102ab". Turned red by a bridge that renders the
+    /// id's bytes itself.
     #[test]
     fn path_to_keyexpr_resolves_local_alias() {
-        // @/local resolves via the SSOT zenoh zid rendering (LE -> u128 -> BE
-        // hex, leading zero stripped): [0x01,0x02,0xab] -> u128 0xab0201 ->
-        // "ab0201" (the form the adminspace registers under), NOT a naive
-        // per-byte "0102ab".
-        let zid = [0x01u8, 0x02, 0xab];
+        let zid = zenoh::session::ZenohId::try_from(&[0x01u8, 0x02, 0xab][..])
+            .expect("a zid of three bytes")
+            .to_string();
+        assert_eq!(zid, "ab0201");
         assert_eq!(path_to_keyexpr("/@/local", &zid).unwrap(), "@/ab0201");
         assert_eq!(
             path_to_keyexpr("/@/local/status", &zid).unwrap(),

@@ -16,7 +16,7 @@
 \* for each atomic state in document order. The
 \* module TransportChart instantiates AppendixD.tla over the same tables and checks
 \* that every step of this one is Appendix D's (Refines).
-EXTENDS DocumentTables, Effects
+EXTENDS DocumentTables, Effects, TransportChartAssumptions
 
 (*
   @typeAlias: data = {heard_ms: Int, sent_ms: Int, armed_heard_ms: Int, armed_sent_ms: Int, dial_ms: Int, open_bound_ms: Int, init_ack_step_ms: Int, open_ack_step_ms: Int, accept_bound_ms: Int, init_syn_step_ms: Int, open_syn_step_ms: Int, closing_ms: Int, backoff_ms: Int, lease_ms: Int, keepalive_ms: Int, join_interval_ms: Int, close_reason: Int};
@@ -111,8 +111,14 @@ EXTENDS DocumentTables, Effects
         | Call_send__open__ack(UNIT)
         | Call_send__open__syn(UNIT)
         | Call_take__link(UNIT);
+  @typeAlias: services = Str -> Int;
 *)
 DocTypes == TRUE
+
+\* Whether every lane writes the document's variables in the saved form
+\* after each step, which a run trace of it says (docs/adr/0156, D17).
+\* @type: Bool;
+DocDataSaved == TRUE
 
 (*
   @typeAlias: fconf = {s_Idle: Bool, s_Dialing: Bool, s_Opening: Bool,
@@ -130,7 +136,9 @@ DocTypes == TRUE
   @typeAlias: fmachine = {conf: $fconf, hist: $fhist, data: $data,
                           intq: $fqueue, extq: $fqueue, delayed: $fdelayed, armed: $fdelayed,
                           event: $event, phase: Str, calls: Seq($call), cut: Bool,
-                          made: Seq($made)};
+                          made: Seq($made), inv: Set(Str)};
+  @typeAlias: fanswer = {intq: Seq($event), extq: Seq($event), services: $services,
+                         kept: Bool, cut: Bool};
   @typeAlias: ftold = {exited: Seq(Str), fired: Seq(Int), entered: Seq(Str), called: Seq($call)};
   @typeAlias: fresult = {m: $fmachine, told: $ftold};
   @typeAlias: fselection = {pick: Seq(Int), raise: Seq($event), cut: Bool};
@@ -143,35 +151,7 @@ CONSTANTS
     Root,
     \* the events that may come from outside
     \* @type: Set($event);
-    Outside,
-    \* the most of them that come
-    \* @type: Int;
-    MaxOutside,
-    \* each comes only when the machine is settled
-    \* @type: Bool;
-    ArriveSettled,
-    \* @type: Bool;
-    ExitOrder,
-    \* @type: Bool;
-    EntryOrder,
-    \* @type: Bool;
-    RemoveConflicts,
-    \* @type: Bool;
-    EnterAncestors,
-    \* @type: Bool;
-    FillParallel,
-    \* @type: Bool;
-    RecordHistory,
-    \* @type: Bool;
-    DeepHistory,
-    \* @type: Bool;
-    DoneCompound,
-    \* @type: Bool;
-    DoneParallel,
-    \* @type: Bool;
-    RunToCompletion,
-    \* @type: Bool;
-    ExitOneByOne
+    Outside
 
 VARIABLES
     \* the active states, a flag of each state of FlatStates
@@ -197,10 +177,16 @@ VARIABLES
     \* @type: Int;
     arrived,
     \* @type: Str;
-    outcome
+    outcome,
+    \* the states left to invoke once the macrostep is done
+    \* @type: Set(Str);
+    invoking,
+    \* the state of the seams the document calls
+    \* @type: $services;
+    services
 
 vars == <<active, recorded, datamodel, internalQueue, externalQueue, delayed,
-          currentEvent, phase, told, arrived, outcome>>
+          currentEvent, phase, told, arrived, outcome, invoking, services>>
 
 \* The states a configuration may hold, and the histories.
 \* @type: Set(Str);
@@ -287,6 +273,16 @@ configuration == ConfSet(active)
 
 \* @type: Str -> Set(Str);
 historyValue == HistSets(recorded)
+
+\* AppendixD.tla's NoAnswer.
+\* @type: $services => $fanswer;
+NoAnswer(sv) == [intq |-> <<>>, extq |-> <<>>, services |-> sv, kept |-> TRUE, cut |-> FALSE]
+
+\* AppendixD.tla's AnswerAfter.
+\* @type: ($fanswer, $fanswer) => $fanswer;
+AnswerAfter(a, b) ==
+    [intq |-> a.intq \o b.intq, extq |-> a.extq \o b.extq, services |-> b.services,
+     kept |-> a.kept /\ b.kept, cut |-> a.cut \/ b.cut]
 
 \* @type: Set(Str);
 DocStates == {"Idle", "Dialing", "Opening", "SentInitSyn", "GotInitAck",
@@ -572,6 +568,12 @@ DocDone == [s \in DocStates |->
       [] s = "Closed" -> Variant("Ev_done_2estate_2eClosed", UNIT)
       [] OTHER -> DocNoEvent]
 
+\* @type: $event => Bool;
+DocEventOK(e) == VariantTag(e) \in DocEventTags
+
+\* @type: $call => Bool;
+DocCallOK(c) == VariantTag(c) \in {"Call_bring__up", "Call_dial__endpoint", "Call_emit__peer__lost", "Call_enable__rx__tx__regions", "Call_end__session", "Call_enter__running", "Call_free__pool__slots", "Call_give__up__dial", "Call_init__rx__seq", "Call_leave__established", "Call_let__go", "Call_lose__link", "Call_open__multicast__link", "Call_record__established__at", "Call_release__link", "Call_release__multicast__link", "Call_send__close__frame__with__reason", "Call_send__init__ack__with__cookie", "Call_send__init__syn", "Call_send__join", "Call_send__keep__alive", "Call_send__open__ack", "Call_send__open__syn", "Call_take__link"}
+
 \* @type: (Str, $data, $event, $fconf) => {holds: Bool, raise: Seq($event), cut: Bool};
 DocGuard(cond, data, event, conf) ==
     CASE cond = "heard_ms !== armed_heard_ms" -> Holds((data.heard_ms # data.armed_heard_ms))
@@ -644,20 +646,18 @@ DocExecute(block, data, event, conf, pending) ==
       [] block = "onexit MemberActive" -> Cancelled(data, <<108, 101, 97, 115, 101>>)
       [] OTHER -> Unchanged(data)
 
-\* The capacity of the external queue, which the internal queue takes too
-\* (docs/adr/0076): 2, declared by sce:capacity; held in the slots s1..s1.
-\* The capacity of the delayed sends waiting: 2, declared by sce:scheduler-capacity; held in the slots s1..s2.
-\* A run chooses each capacity, at most the slots its queue is held in. A
-\* run that reaches every state at a capacity with NoOverflow holding
-\* has the behaviours of every larger capacity, the document's among them,
-\* since no step it takes passes the smaller (docs/adr/0156, D17).
-CONSTANTS
-    \* @type: Int;
-    QueueCapacity,
-    \* @type: Int;
-    DelayedCapacity
+\* The document calls no seam.
+\* @type: Set(Str);
+DocInvokers == {}
 
-ASSUME QueueCapacity \in 0..1 /\ DelayedCapacity \in 0..2
+\* @type: Set($services);
+DocServicesStart == {[v \in {} |-> 0]}
+
+\* @type: Set($services);
+DocServices == {[v \in {} |-> 0]}
+
+\* @type: (Str, $data, $event, $fconf, $services) => Set($fanswer);
+DocInvoke(state, data, event, conf, sv) == {}
 
 \* The queue of no event.
 \* @type: $fqueue;
@@ -690,8 +690,8 @@ QueueSeq(q) == SubSeq(<<q.s1>>, 1, IF q.len > QueueCapacity THEN QueueCapacity E
 DelayedEmpty ==
     [len |-> 0,
      over |-> FALSE,
-     s1 |-> [event |-> DocNoEvent, id |-> Absent, mark |-> 0],
-     s2 |-> [event |-> DocNoEvent, id |-> Absent, mark |-> 0]]
+     s1 |-> [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE],
+     s2 |-> [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE]]
 
 \* The sends s in the slots of q, with over where q was or where the most
 \* held at once while they were made, peak, are more than the capacity
@@ -700,15 +700,15 @@ DelayedEmpty ==
 DelayedOf(q, s, peak) ==
     [len |-> Len(s),
      over |-> q.over \/ peak > DelayedCapacity,
-     s1 |-> IF 1 <= Len(s) THEN s[1] ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0],
-     s2 |-> IF 2 <= Len(s) THEN s[2] ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0]]
+     s1 |-> IF 1 <= Len(s) THEN s[1] ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE],
+     s2 |-> IF 2 <= Len(s) THEN s[2] ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE]]
 
 \* The event at the place i of q.
 \* @type: ($fdelayed, Int) => $pending;
 DelayedAt(q, i) ==
     CASE i = 1 -> q.s1
       [] i = 2 -> q.s2
-      [] OTHER -> [event |-> DocNoEvent, id |-> Absent, mark |-> 0]
+      [] OTHER -> [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE]
 
 \* The events of q but the one at the place i.
 \* @type: ($fdelayed, Int) => $fdelayed;
@@ -716,7 +716,7 @@ DelayedRemove(q, i) ==
     [len |-> q.len - 1,
      over |-> q.over,
      s1 |-> IF 1 < i THEN q.s1 ELSE q.s2,
-     s2 |-> IF 2 < i THEN q.s2 ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0]]
+     s2 |-> IF 2 < i THEN q.s2 ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE]]
 
 \* The events q holds, as the sequence AppendixD.tla holds.
 \* @type: $fdelayed => Seq($pending);
@@ -766,7 +766,7 @@ DescendantPairs == {<<"SentInitSyn", "Opening">>,
 Machine == [conf |-> active, hist |-> recorded, data |-> datamodel,
             intq |-> internalQueue, extq |-> externalQueue, delayed |-> delayed,
             armed |-> delayed, event |-> currentEvent, phase |-> phase, calls |-> <<>>,
-            cut |-> FALSE, made |-> <<>>]
+            cut |-> FALSE, made |-> <<>>, inv |-> invoking]
 
 \* @type: $ftold;
 NoTold == [exited |-> <<>>, fired |-> <<>>, entered |-> <<>>, called |-> <<>>]
@@ -777,7 +777,7 @@ Unstarted == [conf |-> Inactive, hist |-> UnrecordedHistories,
               data |-> DocData0, intq |-> QueueEmpty, extq |-> QueueEmpty,
               delayed |-> DelayedEmpty, armed |-> DelayedEmpty,
               event |-> DocNoEvent, phase |-> "start", calls |-> <<>>, cut |-> FALSE,
-              made |-> <<>>]
+              made |-> <<>>, inv |-> {}]
 
 \* @type: $fmachine => $fmachine;
 Kept(m) == [m EXCEPT !.calls = <<>>, !.cut = FALSE, !.made = <<>>]
@@ -1223,6 +1223,7 @@ Microstep(sel, m) ==
         ms_xo20 == IF ms_ex19 THEN [ms_xo19 EXCEPT !.conf.s_Closed = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xo19
         ms_exited == IF ExitOrder THEN ms_xr20 ELSE ms_xo20
         ms_left == [ms_exited EXCEPT !.conf.s_Idle = @ /\ ~ms_ex0, !.conf.s_Dialing = @ /\ ~ms_ex1, !.conf.s_Opening = @ /\ ~ms_ex2, !.conf.s_SentInitSyn = @ /\ ~ms_ex3, !.conf.s_GotInitAck = @ /\ ~ms_ex4, !.conf.s_Accepting = @ /\ ~ms_ex5, !.conf.s_AwaitingInitSyn = @ /\ ~ms_ex6, !.conf.s_SentInitAck = @ /\ ~ms_ex7, !.conf.s_Established = @ /\ ~ms_ex8, !.conf.s_Closing = @ /\ ~ms_ex9, !.conf.s_Released = @ /\ ~ms_ex10, !.conf.s_Departing = @ /\ ~ms_ex11, !.conf.s_Backoff = @ /\ ~ms_ex12, !.conf.s_Held = @ /\ ~ms_ex13, !.conf.s_GroupOpening = @ /\ ~ms_ex14, !.conf.s_GroupRunning = @ /\ ~ms_ex15, !.conf.s_GroupStopped = @ /\ ~ms_ex16, !.conf.s_MemberActive = @ /\ ~ms_ex17, !.conf.s_MemberExpired = @ /\ ~ms_ex18, !.conf.s_Closed = @ /\ ~ms_ex19]
+        \* @type: Seq(Str);
         ms_exitSeq == IF ExitOrder THEN (IF ms_ex19 THEN <<"Closed">> ELSE <<>>) \o (IF ms_ex18 THEN <<"MemberExpired">> ELSE <<>>) \o (IF ms_ex17 THEN <<"MemberActive">> ELSE <<>>) \o (IF ms_ex16 THEN <<"GroupStopped">> ELSE <<>>) \o (IF ms_ex15 THEN <<"GroupRunning">> ELSE <<>>) \o (IF ms_ex14 THEN <<"GroupOpening">> ELSE <<>>) \o (IF ms_ex13 THEN <<"Held">> ELSE <<>>) \o (IF ms_ex12 THEN <<"Backoff">> ELSE <<>>) \o (IF ms_ex11 THEN <<"Departing">> ELSE <<>>) \o (IF ms_ex10 THEN <<"Released">> ELSE <<>>) \o (IF ms_ex9 THEN <<"Closing">> ELSE <<>>) \o (IF ms_ex8 THEN <<"Established">> ELSE <<>>) \o (IF ms_ex7 THEN <<"SentInitAck">> ELSE <<>>) \o (IF ms_ex6 THEN <<"AwaitingInitSyn">> ELSE <<>>) \o (IF ms_ex5 THEN <<"Accepting">> ELSE <<>>) \o (IF ms_ex4 THEN <<"GotInitAck">> ELSE <<>>) \o (IF ms_ex3 THEN <<"SentInitSyn">> ELSE <<>>) \o (IF ms_ex2 THEN <<"Opening">> ELSE <<>>) \o (IF ms_ex1 THEN <<"Dialing">> ELSE <<>>) \o (IF ms_ex0 THEN <<"Idle">> ELSE <<>>) ELSE (IF ms_ex0 THEN <<"Idle">> ELSE <<>>) \o (IF ms_ex1 THEN <<"Dialing">> ELSE <<>>) \o (IF ms_ex2 THEN <<"Opening">> ELSE <<>>) \o (IF ms_ex3 THEN <<"SentInitSyn">> ELSE <<>>) \o (IF ms_ex4 THEN <<"GotInitAck">> ELSE <<>>) \o (IF ms_ex5 THEN <<"Accepting">> ELSE <<>>) \o (IF ms_ex6 THEN <<"AwaitingInitSyn">> ELSE <<>>) \o (IF ms_ex7 THEN <<"SentInitAck">> ELSE <<>>) \o (IF ms_ex8 THEN <<"Established">> ELSE <<>>) \o (IF ms_ex9 THEN <<"Closing">> ELSE <<>>) \o (IF ms_ex10 THEN <<"Released">> ELSE <<>>) \o (IF ms_ex11 THEN <<"Departing">> ELSE <<>>) \o (IF ms_ex12 THEN <<"Backoff">> ELSE <<>>) \o (IF ms_ex13 THEN <<"Held">> ELSE <<>>) \o (IF ms_ex14 THEN <<"GroupOpening">> ELSE <<>>) \o (IF ms_ex15 THEN <<"GroupRunning">> ELSE <<>>) \o (IF ms_ex16 THEN <<"GroupStopped">> ELSE <<>>) \o (IF ms_ex17 THEN <<"MemberActive">> ELSE <<>>) \o (IF ms_ex18 THEN <<"MemberExpired">> ELSE <<>>) \o (IF ms_ex19 THEN <<"Closed">> ELSE <<>>)
         ms_c1 == IF sel.pick[1] = 5 THEN RunBlock("states.Idle.transitions[4]", ms_left) ELSE ms_left
         ms_c2 == IF sel.pick[2] = 8 THEN RunBlock("states.Dialing.transitions[1]", ms_c1) ELSE (IF sel.pick[2] = 11 THEN RunBlock("states.Dialing.transitions[4]", ms_c1) ELSE (IF sel.pick[2] = 13 THEN RunBlock("states.Dialing.transitions[6]", ms_c1) ELSE ms_c1))
@@ -1236,6 +1237,8 @@ Microstep(sel, m) ==
         ms_c16 == IF sel.pick[16] = 68 THEN RunBlock("states.MemberActive.transitions[0]", ms_c14) ELSE ms_c14
         ms_fired == ms_c16
         ms_fr1 == ((sel.pick[1] = 1) \/ (sel.pick[2] = 9) \/ (sel.pick[9] = 51) \/ (sel.pick[10] = 56) \/ (sel.pick[11] = 58) \/ (sel.pick[12] = 60))
+        ms_fp2 == ((sel.pick[3] = 21) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Opening)
+        ms_fp5 == ((sel.pick[5] = 31) /\ EnterAncestors /\ EntryUpToActive /\ ~ms_fired.conf.s_Accepting)
         ms_fr8 == ((sel.pick[4] = 23) \/ (sel.pick[6] = 32))
         ms_fr9 == ((sel.pick[3] = 14) \/ (sel.pick[3] = 15) \/ (sel.pick[3] = 16) \/ (sel.pick[3] = 22) \/ (sel.pick[4] = 14) \/ (sel.pick[4] = 15) \/ (sel.pick[4] = 16) \/ (sel.pick[4] = 24) \/ (sel.pick[5] = 26) \/ (sel.pick[5] = 27) \/ (sel.pick[6] = 26) \/ (sel.pick[6] = 27) \/ (sel.pick[6] = 33) \/ (sel.pick[6] = 34) \/ (sel.pick[6] = 35) \/ (sel.pick[6] = 36) \/ (sel.pick[7] = 42) \/ (sel.pick[7] = 43) \/ (sel.pick[7] = 48))
         ms_fr10 == ((sel.pick[3] = 18) \/ (sel.pick[3] = 19) \/ (sel.pick[4] = 18) \/ (sel.pick[4] = 19) \/ (sel.pick[5] = 25) \/ (sel.pick[5] = 28) \/ (sel.pick[5] = 29) \/ (sel.pick[6] = 25) \/ (sel.pick[6] = 28) \/ (sel.pick[6] = 29) \/ (sel.pick[7] = 39) \/ (sel.pick[7] = 44) \/ (sel.pick[7] = 45) \/ (sel.pick[7] = 47) \/ (sel.pick[8] = 49) \/ (sel.pick[8] = 50))
@@ -1246,6 +1249,8 @@ Microstep(sel, m) ==
         ms_fr17 == ((sel.pick[1] = 4) \/ (sel.pick[16] = 70))
         ms_fr18 == ((sel.pick[16] = 69) \/ (sel.pick[16] = 71))
         ms_fr19 == ((sel.pick[1] = 5) \/ (sel.pick[1] = 6) \/ (sel.pick[2] = 11) \/ (sel.pick[2] = 12) \/ (sel.pick[2] = 13) \/ (sel.pick[3] = 20) \/ (sel.pick[4] = 20) \/ (sel.pick[5] = 30) \/ (sel.pick[6] = 30) \/ (sel.pick[9] = 53) \/ (sel.pick[9] = 54) \/ (sel.pick[9] = 55) \/ (sel.pick[10] = 57) \/ (sel.pick[11] = 59) \/ (sel.pick[12] = 61) \/ (sel.pick[15] = 67))
+        ms_in2 == ((sel.pick[2] = 7) \/ ms_fp2)
+        ms_in5 == ((sel.pick[1] = 2) \/ ms_fp5)
         ms_nd1a == [ms_fired EXCEPT !.conf.s_Idle = TRUE]
         ms_nd1 == IF (sel.pick[17] = 72) THEN ms_nd1a ELSE ms_fired
         ms_nd2a == [ms_nd1 EXCEPT !.conf.s_Dialing = TRUE]
@@ -1253,7 +1258,7 @@ Microstep(sel, m) ==
         ms_nd2 == IF ms_fr1 THEN ms_nd2b ELSE ms_nd1
         ms_nd3a == [ms_nd2 EXCEPT !.conf.s_Opening = TRUE]
         ms_nd3b == RunBlock("onentry Opening", ms_nd3a)
-        ms_nd3 == IF (sel.pick[2] = 7) THEN ms_nd3b ELSE ms_nd2
+        ms_nd3 == IF ms_in2 THEN ms_nd3b ELSE ms_nd2
         ms_nd4a == [ms_nd3 EXCEPT !.conf.s_SentInitSyn = TRUE]
         ms_nd4b == RunBlock("onentry SentInitSyn", ms_nd4a)
         ms_nd4 == IF (sel.pick[2] = 7) THEN ms_nd4b ELSE ms_nd3
@@ -1262,7 +1267,7 @@ Microstep(sel, m) ==
         ms_nd5 == IF (sel.pick[3] = 21) THEN ms_nd5b ELSE ms_nd4
         ms_nd6a == [ms_nd5 EXCEPT !.conf.s_Accepting = TRUE]
         ms_nd6b == RunBlock("onentry Accepting", ms_nd6a)
-        ms_nd6 == IF (sel.pick[1] = 2) THEN ms_nd6b ELSE ms_nd5
+        ms_nd6 == IF ms_in5 THEN ms_nd6b ELSE ms_nd5
         ms_nd7a == [ms_nd6 EXCEPT !.conf.s_AwaitingInitSyn = TRUE]
         ms_nd7b == RunBlock("onentry AwaitingInitSyn", ms_nd7a)
         ms_nd7 == IF (sel.pick[1] = 2) THEN ms_nd7b ELSE ms_nd6
@@ -1347,7 +1352,7 @@ Microstep(sel, m) ==
         ms_nr14 == IF (sel.pick[1] = 2) THEN ms_nr14b ELSE ms_nr13
         ms_nr15a == [ms_nr14 EXCEPT !.conf.s_Accepting = TRUE]
         ms_nr15b == RunBlock("onentry Accepting", ms_nr15a)
-        ms_nr15 == IF (sel.pick[1] = 2) THEN ms_nr15b ELSE ms_nr14
+        ms_nr15 == IF ms_in5 THEN ms_nr15b ELSE ms_nr14
         ms_nr16a == [ms_nr15 EXCEPT !.conf.s_GotInitAck = TRUE]
         ms_nr16b == RunBlock("onentry GotInitAck", ms_nr16a)
         ms_nr16 == IF (sel.pick[3] = 21) THEN ms_nr16b ELSE ms_nr15
@@ -1356,14 +1361,15 @@ Microstep(sel, m) ==
         ms_nr17 == IF (sel.pick[2] = 7) THEN ms_nr17b ELSE ms_nr16
         ms_nr18a == [ms_nr17 EXCEPT !.conf.s_Opening = TRUE]
         ms_nr18b == RunBlock("onentry Opening", ms_nr18a)
-        ms_nr18 == IF (sel.pick[2] = 7) THEN ms_nr18b ELSE ms_nr17
+        ms_nr18 == IF ms_in2 THEN ms_nr18b ELSE ms_nr17
         ms_nr19a == [ms_nr18 EXCEPT !.conf.s_Dialing = TRUE]
         ms_nr19b == RunBlock("onentry Dialing", ms_nr19a)
         ms_nr19 == IF ms_fr1 THEN ms_nr19b ELSE ms_nr18
         ms_nr20a == [ms_nr19 EXCEPT !.conf.s_Idle = TRUE]
         ms_nr20 == IF (sel.pick[17] = 72) THEN ms_nr20a ELSE ms_nr19
         ms_entered == IF EntryOrder THEN ms_nd20 ELSE ms_nr20
-        ms_entrySeq == IF EntryOrder THEN (IF (sel.pick[17] = 72) THEN <<"Idle">> ELSE <<>>) \o (IF ms_fr1 THEN <<"Dialing">> ELSE <<>>) \o (IF (sel.pick[2] = 7) THEN <<"Opening">> ELSE <<>>) \o (IF (sel.pick[2] = 7) THEN <<"SentInitSyn">> ELSE <<>>) \o (IF (sel.pick[3] = 21) THEN <<"GotInitAck">> ELSE <<>>) \o (IF (sel.pick[1] = 2) THEN <<"Accepting">> ELSE <<>>) \o (IF (sel.pick[1] = 2) THEN <<"AwaitingInitSyn">> ELSE <<>>) \o (IF (sel.pick[5] = 31) THEN <<"SentInitAck">> ELSE <<>>) \o (IF ms_fr8 THEN <<"Established">> ELSE <<>>) \o (IF ms_fr9 THEN <<"Closing">> ELSE <<>>) \o (IF ms_fr10 THEN <<"Released">> ELSE <<>>) \o (IF ms_fr11 THEN <<"Departing">> ELSE <<>>) \o (IF ms_fr12 THEN <<"Backoff">> ELSE <<>>) \o (IF ms_fr13 THEN <<"Held">> ELSE <<>>) \o (IF (sel.pick[1] = 3) THEN <<"GroupOpening">> ELSE <<>>) \o (IF (sel.pick[13] = 62) THEN <<"GroupRunning">> ELSE <<>>) \o (IF ms_fr16 THEN <<"GroupStopped">> ELSE <<>>) \o (IF ms_fr17 THEN <<"MemberActive">> ELSE <<>>) \o (IF ms_fr18 THEN <<"MemberExpired">> ELSE <<>>) \o (IF ms_fr19 THEN <<"Closed">> ELSE <<>>) ELSE (IF ms_fr19 THEN <<"Closed">> ELSE <<>>) \o (IF ms_fr18 THEN <<"MemberExpired">> ELSE <<>>) \o (IF ms_fr17 THEN <<"MemberActive">> ELSE <<>>) \o (IF ms_fr16 THEN <<"GroupStopped">> ELSE <<>>) \o (IF (sel.pick[13] = 62) THEN <<"GroupRunning">> ELSE <<>>) \o (IF (sel.pick[1] = 3) THEN <<"GroupOpening">> ELSE <<>>) \o (IF ms_fr13 THEN <<"Held">> ELSE <<>>) \o (IF ms_fr12 THEN <<"Backoff">> ELSE <<>>) \o (IF ms_fr11 THEN <<"Departing">> ELSE <<>>) \o (IF ms_fr10 THEN <<"Released">> ELSE <<>>) \o (IF ms_fr9 THEN <<"Closing">> ELSE <<>>) \o (IF ms_fr8 THEN <<"Established">> ELSE <<>>) \o (IF (sel.pick[5] = 31) THEN <<"SentInitAck">> ELSE <<>>) \o (IF (sel.pick[1] = 2) THEN <<"AwaitingInitSyn">> ELSE <<>>) \o (IF (sel.pick[1] = 2) THEN <<"Accepting">> ELSE <<>>) \o (IF (sel.pick[3] = 21) THEN <<"GotInitAck">> ELSE <<>>) \o (IF (sel.pick[2] = 7) THEN <<"SentInitSyn">> ELSE <<>>) \o (IF (sel.pick[2] = 7) THEN <<"Opening">> ELSE <<>>) \o (IF ms_fr1 THEN <<"Dialing">> ELSE <<>>) \o (IF (sel.pick[17] = 72) THEN <<"Idle">> ELSE <<>>)
+        \* @type: Seq(Str);
+        ms_entrySeq == IF EntryOrder THEN (IF (sel.pick[17] = 72) THEN <<"Idle">> ELSE <<>>) \o (IF ms_fr1 THEN <<"Dialing">> ELSE <<>>) \o (IF ms_in2 THEN <<"Opening">> ELSE <<>>) \o (IF (sel.pick[2] = 7) THEN <<"SentInitSyn">> ELSE <<>>) \o (IF (sel.pick[3] = 21) THEN <<"GotInitAck">> ELSE <<>>) \o (IF ms_in5 THEN <<"Accepting">> ELSE <<>>) \o (IF (sel.pick[1] = 2) THEN <<"AwaitingInitSyn">> ELSE <<>>) \o (IF (sel.pick[5] = 31) THEN <<"SentInitAck">> ELSE <<>>) \o (IF ms_fr8 THEN <<"Established">> ELSE <<>>) \o (IF ms_fr9 THEN <<"Closing">> ELSE <<>>) \o (IF ms_fr10 THEN <<"Released">> ELSE <<>>) \o (IF ms_fr11 THEN <<"Departing">> ELSE <<>>) \o (IF ms_fr12 THEN <<"Backoff">> ELSE <<>>) \o (IF ms_fr13 THEN <<"Held">> ELSE <<>>) \o (IF (sel.pick[1] = 3) THEN <<"GroupOpening">> ELSE <<>>) \o (IF (sel.pick[13] = 62) THEN <<"GroupRunning">> ELSE <<>>) \o (IF ms_fr16 THEN <<"GroupStopped">> ELSE <<>>) \o (IF ms_fr17 THEN <<"MemberActive">> ELSE <<>>) \o (IF ms_fr18 THEN <<"MemberExpired">> ELSE <<>>) \o (IF ms_fr19 THEN <<"Closed">> ELSE <<>>) ELSE (IF ms_fr19 THEN <<"Closed">> ELSE <<>>) \o (IF ms_fr18 THEN <<"MemberExpired">> ELSE <<>>) \o (IF ms_fr17 THEN <<"MemberActive">> ELSE <<>>) \o (IF ms_fr16 THEN <<"GroupStopped">> ELSE <<>>) \o (IF (sel.pick[13] = 62) THEN <<"GroupRunning">> ELSE <<>>) \o (IF (sel.pick[1] = 3) THEN <<"GroupOpening">> ELSE <<>>) \o (IF ms_fr13 THEN <<"Held">> ELSE <<>>) \o (IF ms_fr12 THEN <<"Backoff">> ELSE <<>>) \o (IF ms_fr11 THEN <<"Departing">> ELSE <<>>) \o (IF ms_fr10 THEN <<"Released">> ELSE <<>>) \o (IF ms_fr9 THEN <<"Closing">> ELSE <<>>) \o (IF ms_fr8 THEN <<"Established">> ELSE <<>>) \o (IF (sel.pick[5] = 31) THEN <<"SentInitAck">> ELSE <<>>) \o (IF (sel.pick[1] = 2) THEN <<"AwaitingInitSyn">> ELSE <<>>) \o (IF ms_in5 THEN <<"Accepting">> ELSE <<>>) \o (IF (sel.pick[3] = 21) THEN <<"GotInitAck">> ELSE <<>>) \o (IF (sel.pick[2] = 7) THEN <<"SentInitSyn">> ELSE <<>>) \o (IF ms_in2 THEN <<"Opening">> ELSE <<>>) \o (IF ms_fr1 THEN <<"Dialing">> ELSE <<>>) \o (IF (sel.pick[17] = 72) THEN <<"Idle">> ELSE <<>>)
     IN  [m |-> ms_entered,
         told |-> [exited |-> ms_exitSeq, fired |-> Fired(sel), entered |-> ms_entrySeq,
                   called |-> ms_entered.calls]]
@@ -1404,7 +1410,7 @@ MacrostepDone(m) ==
 
 \* AppendixD.tla's Settled.
 \* @type: Bool;
-Settled == phase = "loop" /\ MacrostepDone(Machine) /\ externalQueue.len = 0
+Settled == phase = "loop" /\ MacrostepDone(Machine) /\ invoking = {} /\ externalQueue.len = 0
 
 \* @type: $fresult => Bool;
 Becomes(r) ==
@@ -1417,6 +1423,8 @@ Becomes(r) ==
     /\ currentEvent' = r.m.event
     /\ phase' = r.m.phase
     /\ told' = r.told
+    /\ invoking' = r.m.inv
+    /\ services' = services
 
 \* AppendixD.tla's Init.
 \* @type: Bool;
@@ -1432,6 +1440,8 @@ Init ==
     /\ told = NoTold
     /\ arrived = 0
     /\ outcome = None
+    /\ invoking = Unstarted.inv
+    /\ services \in DocServicesStart
 
 \* AppendixD.tla's StartFrom.
 \* @type: $fmachine => $fresult;
@@ -1443,6 +1453,7 @@ StartFrom(m) ==
         st_nr20a == [st_bound EXCEPT !.conf.s_Idle = TRUE]
         st_nr20 == st_nr20a
         st_entered == IF EntryOrder THEN st_nd1 ELSE st_nr20
+        \* @type: Seq(Str);
         st_entrySeq == <<"Idle">>
     IN  [m |-> st_entered,
         told |-> [NoTold EXCEPT !.fired = <<75>>, !.entered = st_entrySeq,
@@ -1473,7 +1484,7 @@ InternalResult == NextInMacrostep(Machine)
 CanExternal ==
     /\ phase = "loop"
     /\ externalQueue.len # 0
-    /\ RunToCompletion => MacrostepDone(Machine)
+    /\ RunToCompletion => (MacrostepDone(Machine) /\ invoking = {})
 \* @type: $fresult;
 ExternalResult == TakeEvent([Machine EXCEPT !.extq = QueueTail(@), !.event = externalQueue.s1])
 
@@ -1524,13 +1535,27 @@ StopResult ==
         sp_xo19 == IF active.s_MemberExpired THEN [sp_xo18 EXCEPT !.conf.s_MemberExpired = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xo18
         sp_xo20 == IF active.s_Closed THEN [sp_xo19 EXCEPT !.conf.s_Closed = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xo19
         sp_stopped == IF ExitOrder THEN sp_xr20 ELSE sp_xo20
+        \* @type: Seq(Str);
         sp_seq == IF ExitOrder THEN (IF active.s_Closed THEN <<"Closed">> ELSE <<>>) \o (IF active.s_MemberExpired THEN <<"MemberExpired">> ELSE <<>>) \o (IF active.s_MemberActive THEN <<"MemberActive">> ELSE <<>>) \o (IF active.s_GroupStopped THEN <<"GroupStopped">> ELSE <<>>) \o (IF active.s_GroupRunning THEN <<"GroupRunning">> ELSE <<>>) \o (IF active.s_GroupOpening THEN <<"GroupOpening">> ELSE <<>>) \o (IF active.s_Held THEN <<"Held">> ELSE <<>>) \o (IF active.s_Backoff THEN <<"Backoff">> ELSE <<>>) \o (IF active.s_Departing THEN <<"Departing">> ELSE <<>>) \o (IF active.s_Released THEN <<"Released">> ELSE <<>>) \o (IF active.s_Closing THEN <<"Closing">> ELSE <<>>) \o (IF active.s_Established THEN <<"Established">> ELSE <<>>) \o (IF active.s_SentInitAck THEN <<"SentInitAck">> ELSE <<>>) \o (IF active.s_AwaitingInitSyn THEN <<"AwaitingInitSyn">> ELSE <<>>) \o (IF active.s_Accepting THEN <<"Accepting">> ELSE <<>>) \o (IF active.s_GotInitAck THEN <<"GotInitAck">> ELSE <<>>) \o (IF active.s_SentInitSyn THEN <<"SentInitSyn">> ELSE <<>>) \o (IF active.s_Opening THEN <<"Opening">> ELSE <<>>) \o (IF active.s_Dialing THEN <<"Dialing">> ELSE <<>>) \o (IF active.s_Idle THEN <<"Idle">> ELSE <<>>) ELSE (IF active.s_Idle THEN <<"Idle">> ELSE <<>>) \o (IF active.s_Dialing THEN <<"Dialing">> ELSE <<>>) \o (IF active.s_Opening THEN <<"Opening">> ELSE <<>>) \o (IF active.s_SentInitSyn THEN <<"SentInitSyn">> ELSE <<>>) \o (IF active.s_GotInitAck THEN <<"GotInitAck">> ELSE <<>>) \o (IF active.s_Accepting THEN <<"Accepting">> ELSE <<>>) \o (IF active.s_AwaitingInitSyn THEN <<"AwaitingInitSyn">> ELSE <<>>) \o (IF active.s_SentInitAck THEN <<"SentInitAck">> ELSE <<>>) \o (IF active.s_Established THEN <<"Established">> ELSE <<>>) \o (IF active.s_Closing THEN <<"Closing">> ELSE <<>>) \o (IF active.s_Released THEN <<"Released">> ELSE <<>>) \o (IF active.s_Departing THEN <<"Departing">> ELSE <<>>) \o (IF active.s_Backoff THEN <<"Backoff">> ELSE <<>>) \o (IF active.s_Held THEN <<"Held">> ELSE <<>>) \o (IF active.s_GroupOpening THEN <<"GroupOpening">> ELSE <<>>) \o (IF active.s_GroupRunning THEN <<"GroupRunning">> ELSE <<>>) \o (IF active.s_GroupStopped THEN <<"GroupStopped">> ELSE <<>>) \o (IF active.s_MemberActive THEN <<"MemberActive">> ELSE <<>>) \o (IF active.s_MemberExpired THEN <<"MemberExpired">> ELSE <<>>) \o (IF active.s_Closed THEN <<"Closed">> ELSE <<>>)
-    IN  [m |-> [sp_stopped EXCEPT !.conf = Inactive, !.phase = "end"],
+    IN  [m |-> [sp_stopped EXCEPT !.conf = Inactive, !.phase = "end", !.inv = {}],
         told |-> [NoTold EXCEPT !.exited = sp_seq, !.called = sp_stopped.calls]]
 
 \* AppendixD.tla's StopOutcome: the first top-level final state active.
 \* @type: Str;
 StopOutcome == IF active.s_Closed THEN "Closed" ELSE None
+
+\* AppendixD.tla's CanInvoke.
+\* @type: Bool;
+CanInvoke == phase = "loop" /\ invoking # {} /\ MacrostepDone(Machine)
+
+\* AppendixD.tla's InvokeAnswers.
+\* @type: Set($fanswer);
+InvokeAnswers ==
+    {NoAnswer(services)}
+
+\* A computation of the calls is Beyond.
+\* @type: Bool;
+InvokeCut == \E a \in InvokeAnswers : a.cut
 
 \* AppendixD.tla's CutHere.
 \* @type: Bool;
@@ -1541,6 +1566,7 @@ CutHere ==
     \/ CanInternal /\ InternalResult.m.cut
     \/ CanExternal /\ ExternalResult.m.cut
     \/ CanStop /\ StopResult.m.cut
+    \/ CanInvoke /\ InvokeCut
 
 \* The cut a step of the loop can reach. The start, the loop and the exit
 \* are distinct phases, so CutHere under a step's guard is its own phase's
@@ -1553,6 +1579,7 @@ CutInLoop ==
     \/ EventlessSelection.cut
     \/ (CanEventless \/ CanInternal) /\ EventlessResult.m.cut
     \/ CanExternal /\ ExternalResult.m.cut
+    \/ CanInvoke /\ InvokeCut
 
 \* @type: Bool;
 Start == CanStart /\ ~StartResult.m.cut /\ Becomes(StartResult) /\ UNCHANGED <<arrived, outcome>>
@@ -1581,17 +1608,46 @@ External == CanExternal /\ ~CutInLoop /\ Becomes(ExternalResult) /\ UNCHANGED <<
 Stop ==
     CanStop /\ ~StopResult.m.cut /\ Becomes(StopResult) /\ outcome' = StopOutcome /\ UNCHANGED arrived
 
-\* AppendixD.tla's Due, of a place i the delayed sends hold.
+\* AppendixD.tla's Call: the queues are records of slots.
+\* @type: Bool;
+Call ==
+    /\ CanInvoke
+    /\ ~CutInLoop
+    /\ \E a \in InvokeAnswers :
+           /\ internalQueue' = QueueCat(internalQueue, a.intq)
+           /\ externalQueue' = QueueCat(externalQueue, a.extq)
+           /\ services' = a.services
+    /\ invoking' = {}
+    /\ told' = NoTold
+    /\ UNCHANGED <<active, recorded, datamodel, delayed, currentEvent, phase, arrived,
+                   outcome>>
+
+\* AppendixD.tla's DueReady, of a place i the delayed sends hold: the
+\* machine is running, settled where ArriveSettled holds, and, for a send to
+\* the internal queue, between macrosteps, once the calls the macrostep left
+\* to make are made.
 \* @type: Int => Bool;
-Due(i) ==
+DueReady(i) ==
     /\ phase = "loop"
     /\ i <= delayed.len
     /\ ArriveSettled => Settled
-    /\ externalQueue' = QueueCat(externalQueue, <<DelayedAt(delayed, i).event>>)
-    /\ delayed' = DelayedRemove(delayed, i)
-    /\ told' = NoTold
-    /\ UNCHANGED <<active, recorded, datamodel, internalQueue, currentEvent,
-                   phase, arrived, outcome>>
+    /\ DelayedAt(delayed, i).internal => (MacrostepDone(Machine) /\ invoking = {})
+
+\* AppendixD.tla's Due, of a place i the delayed sends hold: its event onto
+\* the internal queue where the send was made to it, else onto the external
+\* queue.
+\* @type: Int => Bool;
+Due(i) ==
+    LET du_send == DelayedAt(delayed, i)
+    IN  /\ DueReady(i)
+        /\ internalQueue' = IF du_send.internal THEN QueueCat(internalQueue, <<du_send.event>>)
+                            ELSE internalQueue
+        /\ externalQueue' = IF du_send.internal THEN externalQueue
+                            ELSE QueueCat(externalQueue, <<du_send.event>>)
+        /\ delayed' = DelayedRemove(delayed, i)
+        /\ told' = NoTold
+        /\ UNCHANGED <<active, recorded, datamodel, currentEvent, phase, arrived, outcome,
+                       invoking, services>>
 
 \* AppendixD.tla's Arrive.
 \* @type: $event => Bool;
@@ -1602,14 +1658,22 @@ Arrive(e) ==
     /\ arrived' = IF ArriveSettled THEN arrived ELSE arrived + 1
     /\ told' = NoTold
     /\ UNCHANGED <<active, recorded, datamodel, internalQueue, delayed,
-                   currentEvent, phase, outcome>>
+                   currentEvent, phase, outcome, invoking, services>>
 
+\* The machine's own steps, which LiveSpec's fairness is of.
 \* @type: Bool;
 Step == Start \/ Macrostep \/ External \/ Stop
 
+\* One disjunct a named action, Step's written out beside the environment's,
+\* so each action is an obligation of its own: of an inductive invariant,
+\* that the action keeps it (docs/adr/0156, D4).
 \* @type: Bool;
 Next ==
-    \/ Step
+    \/ Start
+    \/ Macrostep
+    \/ External
+    \/ Stop
+    \/ Call
     \/ \E i \in 1..DelayedCapacity : Due(i)
     \/ \E e \in Outside : Arrive(e)
 
@@ -1631,7 +1695,14 @@ StepEnabled ==
 
 \* AppendixD.tla's LiveSpec.
 \* @type: Bool;
-LiveSpec == Spec /\ ([]<>(~StepEnabled) \/ []<><<Step>>_vars)
+LiveSpec ==
+    /\ Spec
+    /\ []<>(~StepEnabled) \/ []<><<Step>>_vars
+    /\ []<>(~CanInvoke) \/ []<><<Call>>_vars
+
+\* AppendixD.tla's CallsKeepPreconditions.
+\* @type: Bool;
+CallsKeepPreconditions == CanInvoke => \A a \in InvokeAnswers : a.kept
 
 \* AppendixD.tla's LegalConfiguration, of the configuration active holds.
 \* @type: Bool;
@@ -1672,5 +1743,160 @@ ChildrenExitFirst ==
 ParentsEnterFirst ==
     \A i, j \in DOMAIN told.entered :
         i < j => <<told.entered[i], told.entered[j]>> \notin DescendantPairs
+
+\* AppendixD.tla's EnterOnlyInactive.
+\* @type: Bool;
+EnterOnlyInactive ==
+    [][\A i \in DOMAIN told'.entered :
+           told'.entered[i] \in configuration =>
+               \E j \in DOMAIN told'.exited : told'.exited[j] = told'.entered[i]]_vars
+
+\* The type invariant of the flat module (docs/adr/0156, D4): each variable
+\* holds a value of its type, as the tables give the values of each, and
+\* each bounded structure holds no more than its bound.
+\* @type: Set($fconf);
+FlatConfigurations == [s_Idle: BOOLEAN, s_Dialing: BOOLEAN, s_Opening: BOOLEAN,
+                       s_SentInitSyn: BOOLEAN, s_GotInitAck: BOOLEAN,
+                       s_Accepting: BOOLEAN, s_AwaitingInitSyn: BOOLEAN,
+                       s_SentInitAck: BOOLEAN, s_Established: BOOLEAN,
+                       s_Closing: BOOLEAN, s_Released: BOOLEAN,
+                       s_Departing: BOOLEAN, s_Backoff: BOOLEAN,
+                       s_Held: BOOLEAN, s_GroupOpening: BOOLEAN,
+                       s_GroupRunning: BOOLEAN, s_GroupStopped: BOOLEAN,
+                       s_MemberActive: BOOLEAN, s_MemberExpired: BOOLEAN,
+                       s_Closed: BOOLEAN]
+
+\* @type: Set($fhist);
+FlatHistoryValues == [FlatHistories -> FlatConfigurations]
+
+\* A send pending: an event of the document, the id it was made under or
+\* none, and its mark.
+\* @type: $pending => Bool;
+PendingTyped(p) ==
+    /\ DocEventOK(p.event)
+    /\ VariantTag(p.id) \in {"Absent", "Present"}
+    /\ p.mark \in Nat
+
+\* A queue of events: the count it holds, whether it was ever given more
+\* than its capacity, and an event of the document in each slot.
+\* @type: $fqueue => Bool;
+QueueTyped(q) ==
+    /\ q.len \in Nat
+    /\ q.over \in BOOLEAN
+    /\ DocEventOK(q.s1)
+
+\* The delayed sends, held as a queue holds its events.
+\* @type: $fdelayed => Bool;
+DelayedTyped(q) ==
+    /\ q.len \in Nat
+    /\ q.over \in BOOLEAN
+    /\ PendingTyped(q.s1)
+    /\ PendingTyped(q.s2)
+
+\* Each variable holds a value of its type: a part a variable, and one a
+\* sequence of what a step tells, each a candidate invariant Houdini may
+\* drop alone (docs/adr/0156, D9).
+\* @type: Bool;
+TypedActive == active \in FlatConfigurations
+
+\* @type: Bool;
+TypedRecorded == recorded \in FlatHistoryValues
+
+\* @type: Bool;
+TypedData == DocDataOK(datamodel)
+
+\* @type: Bool;
+TypedInternalQueue == QueueTyped(internalQueue)
+
+\* @type: Bool;
+TypedExternalQueue == QueueTyped(externalQueue)
+
+\* @type: Bool;
+TypedDelayed == DelayedTyped(delayed)
+
+\* @type: Bool;
+TypedCurrentEvent == DocEventOK(currentEvent)
+
+\* @type: Bool;
+TypedPhase == phase \in {"start", "loop", "exit", "end"}
+
+\* @type: Bool;
+TypedExited == \A i \in DOMAIN told.exited : told.exited[i] \in FlatStates
+
+\* @type: Bool;
+TypedFired == \A i \in DOMAIN told.fired : told.fired[i] \in 1..Len(DocTransitions)
+
+\* @type: Bool;
+TypedEntered == \A i \in DOMAIN told.entered : told.entered[i] \in FlatStates
+
+\* @type: Bool;
+TypedCalled == \A i \in DOMAIN told.called : DocCallOK(told.called[i])
+
+\* @type: Bool;
+TypedArrived == arrived \in 0..MaxOutside
+
+\* @type: Bool;
+TypedOutcome == outcome \in {None, "Closed"}
+
+\* @type: Bool;
+TypedInvoking == invoking \subseteq DocInvokers
+
+\* @type: Bool;
+TypedServices == services \in DocServices
+
+\* Every variable holds a value of its type.
+\* @type: Bool;
+VariablesTyped ==
+    /\ TypedActive
+    /\ TypedRecorded
+    /\ TypedData
+    /\ TypedInternalQueue
+    /\ TypedExternalQueue
+    /\ TypedDelayed
+    /\ TypedCurrentEvent
+    /\ TypedPhase
+    /\ TypedExited
+    /\ TypedFired
+    /\ TypedEntered
+    /\ TypedCalled
+    /\ TypedArrived
+    /\ TypedOutcome
+    /\ TypedInvoking
+    /\ TypedServices
+
+\* No queue of events holds more than its capacity.
+\* @type: Bool;
+QueueBound == internalQueue.len <= QueueCapacity /\ externalQueue.len <= QueueCapacity
+
+\* The delayed sends are no more than their capacity.
+\* @type: Bool;
+DelayedBound == delayed.len <= DelayedCapacity
+
+\* The type invariant: every variable typed, and every bound held.
+\* @type: Bool;
+TypeOK == VariablesTyped /\ QueueBound /\ DelayedBound
+
+\* Each variable any value of its type, for Apalache to start a step of
+\* Houdini from (docs/adr/0156, D9), conjoined with the candidates
+\* assumed. It narrows nothing the types do not: Gen gives every value of
+\* a type whose sequences and sets are no longer than 1, the longest
+\* text of the data, of an event's data and of a call's arguments, and the
+\* states that invoke; a value past that is one the type invariant's parts
+\* exclude. A step reads no sequence of told, which it writes anew.
+\* @type: Bool;
+AnyState ==
+    /\ active = Gen(1)
+    /\ recorded = Gen(1)
+    /\ datamodel = Gen(1)
+    /\ internalQueue = Gen(1)
+    /\ externalQueue = Gen(1)
+    /\ delayed = Gen(1)
+    /\ currentEvent = Gen(1)
+    /\ phase = Gen(1)
+    /\ told = Gen(1)
+    /\ arrived = Gen(1)
+    /\ outcome = Gen(1)
+    /\ invoking = Gen(1)
+    /\ services = Gen(1)
 
 ====

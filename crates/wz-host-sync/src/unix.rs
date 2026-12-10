@@ -197,7 +197,7 @@ mod ulock {
     pub(crate) fn wait(word: &AtomicU32, expected: u32, deadline_ns: Option<u64>) {
         let timeout_us = deadline_ns.map_or(0, |deadline| {
             let left = deadline
-                .saturating_sub(super::monotonic_ns())
+                .saturating_sub(crate::monotonic_ns())
                 .div_ceil(1_000);
             u32::try_from(left).unwrap_or(u32::MAX).max(1)
         });
@@ -363,7 +363,7 @@ mod pairs {
         lock: *mut libc::pthread_mutex_t,
         deadline_ns: u64,
     ) {
-        let left = deadline_ns.saturating_sub(super::monotonic_ns());
+        let left = deadline_ns.saturating_sub(crate::monotonic_ns());
         libc::pthread_cond_timedwait_relative_np(cond, lock, &super::timespec_of(left));
     }
 
@@ -521,6 +521,118 @@ pub(crate) fn sleep_ms(ms: u64) {
     sleep_us(ms.saturating_mul(1_000));
 }
 
+/// `sched_yield`: another thread ready on the processor runs first, where there is one.
+pub(crate) fn yield_now() {
+    // SAFETY: no argument; it cannot fail on Linux, and a refusal elsewhere only means none ran.
+    let _ = unsafe { libc::sched_yield() };
+}
+
+/// The CPUs of the calling thread's affinity mask on Linux and Android, those online elsewhere and
+/// where the mask is not read; `None` where neither is told (`crate::cpus_allowed`).
+pub(crate) fn cpus_allowed() -> Option<usize> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        // SAFETY: a zeroed set is an empty one, live for the call that writes the calling thread's
+        // mask into it, and the count reads only that set.
+        let count = unsafe {
+            let mut set: libc::cpu_set_t = core::mem::zeroed();
+            if libc::sched_getaffinity(0, core::mem::size_of::<libc::cpu_set_t>(), &mut set) == 0 {
+                libc::CPU_COUNT(&set)
+            } else {
+                0
+            }
+        };
+        if let Some(count) = usize::try_from(count).ok().filter(|&count| count > 0) {
+            return Some(count);
+        }
+    }
+    cpus_online()
+}
+
+/// The CPUs online, on a host whose C library names the query.
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple",
+    target_os = "freebsd",
+    target_os = "dragonfly",
+    target_os = "netbsd",
+    target_os = "openbsd",
+    target_os = "illumos",
+    target_os = "solaris"
+))]
+fn cpus_online() -> Option<usize> {
+    // SAFETY: a query of the system's configuration; no memory is handed over.
+    let online = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) };
+    usize::try_from(online).ok().filter(|&online| online > 0)
+}
+
+/// A host whose C library names no query of the CPUs online tells none.
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple",
+    target_os = "freebsd",
+    target_os = "dragonfly",
+    target_os = "netbsd",
+    target_os = "openbsd",
+    target_os = "illumos",
+    target_os = "solaris"
+)))]
+fn cpus_online() -> Option<usize> {
+    None
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+mod cpus_tests {
+    /// A thread held to one CPU of those it may run on is told one CPU, and the count it was told
+    /// before is the count of its mask. CONTROL: the thread may run on at least one CPU before it
+    /// is held, and the mask the count is read against is the one the call reads. Turned red by a
+    /// count read off the CPUs online (`_SC_NPROCESSORS_ONLN`), which a mask does not move.
+    #[test]
+    fn a_thread_held_to_one_cpu_is_told_one() {
+        std::thread::spawn(|| {
+            let size = core::mem::size_of::<libc::cpu_set_t>();
+            // SAFETY: a zeroed set is an empty one, live for the call that writes the calling
+            // thread's mask into it; the macros read only that set.
+            let (mask, first) = unsafe {
+                let mut set: libc::cpu_set_t = core::mem::zeroed();
+                assert_eq!(
+                    libc::sched_getaffinity(0, size, &mut set),
+                    0,
+                    "CONTROL: a mask"
+                );
+                let first = (0..usize::try_from(libc::CPU_SETSIZE).expect("a size"))
+                    .find(|&cpu| libc::CPU_ISSET(cpu, &set))
+                    .expect("CONTROL: a CPU the thread may run on");
+                (
+                    usize::try_from(libc::CPU_COUNT(&set)).expect("a count"),
+                    first,
+                )
+            };
+            assert_eq!(
+                super::cpus_allowed(),
+                Some(mask),
+                "CONTROL: the mask's count"
+            );
+            // SAFETY: as above, a set of the one CPU the thread already may run on.
+            let held = unsafe {
+                let mut set: libc::cpu_set_t = core::mem::zeroed();
+                libc::CPU_SET(first, &mut set);
+                libc::sched_setaffinity(0, size, &set)
+            };
+            assert_eq!(held, 0, "the thread was held to one CPU");
+            assert_eq!(
+                super::cpus_allowed(),
+                Some(1),
+                "one CPU told once held to one"
+            );
+        })
+        .join()
+        .expect("the thread ran");
+    }
+}
+
 /// `nanosleep`, slept again for what is left when a signal cuts it short, as the standard
 /// library's sleep does. Out of line: the millisecond sleep is this body too.
 #[inline(never)]
@@ -536,8 +648,76 @@ pub(crate) fn sleep_us(us: u64) {
     }
 }
 
+/// Fill `buf` from the kernel's generator: whether it did. Each call is asked for at most
+/// [`RANDOM_CALL_MAX`] bytes, the most `getrandom(2)` and `getentropy(2)` fill whole and, once the
+/// generator is seeded, without an interruption, so a call that gives none failed and the fill
+/// fails with it rather than spinning on a generator that will not answer.
+pub(crate) fn random_fill(buf: &mut [u8]) -> bool {
+    let mut rest = buf;
+    while !rest.is_empty() {
+        let got = random_bytes(rest);
+        if got == 0 {
+            return false;
+        }
+        rest = core::mem::take(&mut rest)
+            .get_mut(got..)
+            .unwrap_or_default();
+    }
+    true
+}
+
+/// The most bytes one call of the generator is asked for (`random_fill`).
+const RANDOM_CALL_MAX: usize = 256;
+
+/// Fill the front of `rest`, at most [`RANDOM_CALL_MAX`] bytes: how many it gave, none when it
+/// could not. `getrandom(2)` on Linux and Android.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn random_bytes(rest: &mut [u8]) -> usize {
+    let take = rest.len().min(RANDOM_CALL_MAX);
+    // SAFETY: the first `take` bytes of `rest` are live and writable.
+    let got = unsafe { libc::getrandom(rest.as_mut_ptr().cast(), take, 0) };
+    usize::try_from(got).unwrap_or(0).min(take)
+}
+
+/// [`random_bytes`] on Neutrino, whose C library has neither `getrandom` nor `getentropy`: a read
+/// of `/dev/urandom`, the descriptor opened for the read and closed after it, so a random service
+/// that is not running fails the fill.
+#[cfg(target_os = "nto")]
+fn random_bytes(rest: &mut [u8]) -> usize {
+    let take = rest.len().min(RANDOM_CALL_MAX);
+    // SAFETY: the path is a NUL-terminated literal; the descriptor is this call's own.
+    let fd = unsafe { libc::open(c"/dev/urandom".as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
+    if fd < 0 {
+        return 0;
+    }
+    // SAFETY: the first `take` bytes of `rest` are live and writable; `fd` is open.
+    let got = unsafe { libc::read(fd, rest.as_mut_ptr().cast(), take) };
+    // SAFETY: `fd` is this call's own descriptor, closed exactly once.
+    unsafe { libc::close(fd) };
+    usize::try_from(got).unwrap_or(0).min(take)
+}
+
+/// [`random_bytes`] on every other POSIX host: `getentropy(2)`, which fills all it is asked for
+/// or fails.
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "nto")))]
+fn random_bytes(rest: &mut [u8]) -> usize {
+    let take = rest.len().min(RANDOM_CALL_MAX);
+    // SAFETY: the first `take` bytes of `rest` are live and writable.
+    if unsafe { libc::getentropy(rest.as_mut_ptr().cast(), take) } == 0 {
+        take
+    } else {
+        0
+    }
+}
+
 /// `bytes` bytes of an anonymous private mapping, which the system hands zero and makes resident a
-/// page at a time as each is first touched; `None` when it has none to map.
+/// page at a time as each is first touched; `None` when it has none to map. On Linux and Android
+/// the mapping is advised to take no transparent huge page (`MADV_NOHUGEPAGE`): where the
+/// system's setting is `always`, a first write would otherwise make a whole huge page resident
+/// around it, and a block whose rows are written sparsely would be resident by the huge pages
+/// those writes fall in rather than by the pages written.
+// One body for every table that reserves its pages.
+#[inline(never)]
 pub(crate) fn map_pages(bytes: usize) -> Option<core::ptr::NonNull<u8>> {
     // SAFETY: an anonymous mapping names no file and no address, so it overlays nothing this
     // process holds; the system picks where it lies.
@@ -552,10 +732,16 @@ pub(crate) fn map_pages(bytes: usize) -> Option<core::ptr::NonNull<u8>> {
         )
     };
     if at == libc::MAP_FAILED {
-        None
-    } else {
-        core::ptr::NonNull::new(at.cast::<u8>())
+        return None;
     }
+    // A kernel built without transparent huge pages refuses the advice, and then has none to give
+    // the block: the answer changes nothing the block is.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    // SAFETY: the range is the mapping just made, this call's alone; the advice writes no byte.
+    unsafe {
+        libc::madvise(at, bytes, libc::MADV_NOHUGEPAGE)
+    };
+    core::ptr::NonNull::new(at.cast::<u8>())
 }
 
 /// Unmap what [`map_pages`] mapped; its pages go back to the system at once.
@@ -566,4 +752,48 @@ pub(crate) fn map_pages(bytes: usize) -> Option<core::ptr::NonNull<u8>> {
 pub(crate) unsafe fn unmap_pages(base: core::ptr::NonNull<u8>, bytes: usize) {
     // A whole mapping of this process is never refused, so the call's answer says nothing.
     unsafe { libc::munmap(base.as_ptr().cast::<c_void>(), bytes) };
+}
+
+/// The bytes of the host's page, as the system states it.
+pub(crate) fn page_bytes() -> usize {
+    // SAFETY: `sysconf` reads a value of the system and writes nothing.
+    let bytes = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    usize::try_from(bytes)
+        .ok()
+        .filter(|bytes| *bytes > 0)
+        .unwrap_or(4096)
+}
+
+/// The bytes of the `bytes` at `base` resident now, in whole pages, read with `mincore`, which a
+/// process asks of its own mappings with no privilege, a batch of pages at a time into a table of
+/// the caller's frame. `None` when the system refuses the range.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) fn resident_bytes(base: core::ptr::NonNull<u8>, bytes: usize) -> Option<usize> {
+    const BATCH: usize = 256;
+    let page = page_bytes();
+    let pages = bytes.div_ceil(page);
+    let mut states = [0_u8; BATCH];
+    let (mut read, mut resident) = (0_usize, 0_usize);
+    while read < pages {
+        let now = (pages - read).min(BATCH);
+        let at = base.as_ptr().wrapping_add(read.wrapping_mul(page));
+        // SAFETY: the call reads which of `now` pages from `at` are resident and writes a byte
+        // for each into `states`, which holds at least `now`; a range not mapped is refused,
+        // not read.
+        if unsafe { libc::mincore(at.cast::<c_void>(), now * page, states.as_mut_ptr()) } != 0 {
+            return None;
+        }
+        resident += states[..now]
+            .iter()
+            .filter(|state| **state & 1 == 1)
+            .count();
+        read += now;
+    }
+    Some(resident.saturating_mul(page))
+}
+
+/// A POSIX host that states no residency of a page this crate reads.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+pub(crate) fn resident_bytes(_base: core::ptr::NonNull<u8>, _bytes: usize) -> Option<usize> {
+    None
 }

@@ -4,12 +4,22 @@
 //! `analysis-surface-config-free`: the two analysis surfaces (the command line and the C ABI)
 //! do not reach configuration, derived by four arms (binding, closure, copy, vocabulary).
 //!
-//! The port of `scripts/lib/analysis_surface_config_free.py`, whose docstring states the item,
-//! the arms and why each population must be non-empty. The surfaces' sources, their flags and
-//! symbols and the `NO_REACH_PATH` table are the parity gate's port
-//! ([`crate::gates::analysis_surface_parity`]), as the script imports them from its module.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! analysis_surface_config_free`. It is the port of the script of the same name, whose output it
+//! gave byte for byte; that script is deleted, and the rule is this file's. The surfaces' sources,
+//! their flags and symbols and the `NO_REACH_PATH` table are the parity gate's port
+//! ([`crate::gates::analysis_surface_parity`]).
 //!
-//! Differences:
+//! # The rule
+//!
+//! The two analysis surfaces, the command line (`wz-analyze`) and the C ABI (`wz-capi-dissect`), do
+//! not reach configuration, and that is derived rather than written. Four arms each read a
+//! population that must be non-empty: the bindings each surface's source names, the closure of
+//! crates it depends on, the copies of configuration it could hold, and the configuration
+//! vocabulary in its flags and symbols. A surface that reaches configuration by any of them
+//! contradicts the `NO_REACH_PATH` entry of the parity gate and is a finding.
+//!
+//! # Differences from the script
 //! 1. The tracked population (`git ls-files`) is the corpus's: a work tree's untracked files git
 //!    does not ignore are in it too.
 //! 2. A surface source that cannot be read, and a `cargo metadata` whose output is no JSON, are
@@ -23,9 +33,26 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::gates::analysis_surface_parity::{capi_symbols, cli_flags, CAPI, CLI, NO_REACH_PATH};
 use crate::text::py_str_list;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: true,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
+
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
 
 const NAME: &str = "analysis-surface-config-free";
 const KEYS_CONST: &str = "HONOURED_CONFIG_KEYS";
@@ -572,7 +599,7 @@ fn set(items: &[&str]) -> BTreeSet<String> {
 pub fn selftest() -> Report {
     let report = Report::default();
     let mut cases: Vec<(&str, Vec<String>)> = Vec::new();
-    let ssot = "crates/wz-runtime-tokio/src/zenoh_config.rs";
+    let ssot = crate::pylib::config_reader_source::ZENOH_CONFIG_RS;
     let keys = strings(&["mode", "connect/endpoints", "scouting/multicast/enabled"]);
 
     cases.push((
@@ -783,8 +810,20 @@ pub struct AnalysisSurfaceConfigFree;
 pub const GATE: &dyn Gate = &AnalysisSurfaceConfigFree;
 
 impl Gate for AnalysisSurfaceConfigFree {
-    fn python(&self) -> &'static str {
-        "scripts/lib/analysis_surface_config_free.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify analysis_surface_config_free")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -819,6 +858,12 @@ impl Gate for AnalysisSurfaceConfigFree {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "analysis_surface_config_free");
+    }
 
     #[test]
     fn analysis_surface_config_free_selftest_reds_every_mutation() {

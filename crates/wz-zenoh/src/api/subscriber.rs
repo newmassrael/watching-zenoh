@@ -43,6 +43,37 @@ pub(crate) struct SubscriberInner {
     pub(crate) key_expr: KeyExpr<'static>,
     pub(crate) kind: SubscriberKind,
     pub(crate) undeclare_on_drop: bool,
+    /// What undeclares a subscriber that stands for an entity hosted on the session
+    /// (`advanced_host::hosted_subscriber`), in place of the session's undeclaration.
+    #[cfg(feature = "advanced-host")]
+    pub(crate) retraction: Option<HostRetraction>,
+}
+
+/// The host's undeclaration of the entity a subscriber stands for. It is behind a lock only so
+/// that the subscriber is `Sync` whatever the host's handle is, as every other subscriber is.
+#[cfg(feature = "advanced-host")]
+pub(crate) struct HostRetraction(std::sync::Mutex<Box<dyn FnOnce() -> ZResult<()> + Send>>);
+
+#[cfg(feature = "advanced-host")]
+impl HostRetraction {
+    pub(crate) fn new(retract: impl FnOnce() -> ZResult<()> + Send + 'static) -> Self {
+        Self(std::sync::Mutex::new(Box::new(retract)))
+    }
+
+    fn retract(self) -> ZResult<()> {
+        let retract = self
+            .0
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        retract()
+    }
+}
+
+#[cfg(feature = "advanced-host")]
+impl fmt::Debug for HostRetraction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HostRetraction").finish_non_exhaustive()
+    }
 }
 
 /// A [`Resolvable`] returned by [`Subscriber::undeclare`]
@@ -218,6 +249,10 @@ impl<Handler> Subscriber<Handler> {
     fn undeclare_impl(&mut self) -> ZResult<()> {
         // set the flag first to avoid double panic if this function panics
         self.inner.undeclare_on_drop = false;
+        #[cfg(feature = "advanced-host")]
+        if let Some(retraction) = self.inner.retraction.take() {
+            return retraction.retract();
+        }
         self.inner
             .session
             .undeclare_subscriber_inner(self.inner.id, self.inner.kind)?;

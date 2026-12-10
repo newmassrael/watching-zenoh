@@ -79,6 +79,16 @@ pub use wz_runtime_tokio as runtime_tokio;
 #[cfg(feature = "rest-http-bridge")]
 pub use wz_rest as rest;
 
+// §5.24 storage-backend-filesystem — the durable storage volume over a directory tree, re-exported
+// as `wz::storage_filesystem`. It names no engine: a storage host on either engine registers it.
+#[cfg(feature = "storage-backend-filesystem")]
+pub use wz_storage_filesystem as storage_filesystem;
+
+// The storage manager hosted on a session of the zenoh crate on the cooperative engine, re-exported
+// as `wz::storage_host`; the place of a storage added without a volume is `ext::storage_host`.
+#[cfg(feature = "zenoh-storage-host")]
+pub use wz_storage_host as storage_host;
+
 // §5.27 api-compat-pico — the zenoh-pico-compatible C ABI, re-exported as
 // `wz::capi_pico`. The cfg gate here is the atom's composition toggle (the
 // audit-catalog-status.sh A3 active-site); the whole wz-capi-pico crate is
@@ -92,23 +102,19 @@ pub use wz_capi_pico as capi_pico;
 // named in wz's own terms; the crates themselves carry upstream's package names and nothing
 // wz-only (C10), which is why the door lives here and not in them. Each member joins this module
 // with its slice.
-#[cfg(feature = "api-compat-rust")]
+// `zenoh-engine-coop` carries the session crate alone, on the cooperative engine, and
+// `zenoh-ext-advanced` adds zenoh-ext's advanced entities to it.
+#[cfg(any(feature = "api-compat-rust", feature = "zenoh-engine-coop"))]
 pub mod zenoh_family {
     pub use zenoh;
-    pub use zenoh_buffers;
-    pub use zenoh_codec;
-    pub use zenoh_collections;
-    pub use zenoh_config;
-    pub use zenoh_core;
-    pub use zenoh_keyexpr;
-    pub use zenoh_macros;
-    pub use zenoh_protocol;
-    pub use zenoh_result;
-    pub use zenoh_runtime;
-    pub use zenoh_shm;
-    pub use zenoh_sync;
-    pub use zenoh_task;
-    pub use zenoh_util;
+    #[cfg(any(feature = "api-compat-rust", feature = "zenoh-ext-advanced"))]
+    pub use zenoh_ext;
+    #[cfg(feature = "api-compat-rust")]
+    pub use {
+        zenoh_buffers, zenoh_codec, zenoh_collections, zenoh_config, zenoh_core, zenoh_keyexpr,
+        zenoh_macros, zenoh_protocol, zenoh_result, zenoh_runtime, zenoh_shm, zenoh_sync,
+        zenoh_task, zenoh_util,
+    };
 }
 
 // §5.27 — THE TWO C ABIs ARE MUTUALLY EXCLUSIVE, and this is where that is
@@ -244,7 +250,7 @@ pub use wz_link_lwip as link_lwip;
 // the same `lwip_real_build` condition as `link_lwip` (the crate names
 // LwipUdpSocket, present only in a real lwIP build), so the namespace is
 // populated exactly when the underlying crate body is non-empty.
-#[cfg(all(feature = "session-lwip-fixed", lwip_real_build))]
+#[cfg(all(feature = "session-lwip-shell", lwip_real_build))]
 pub use wz_session_lwip as session_lwip;
 
 // `runtime_core` re-export is needed by BOTH profiles (the trait
@@ -281,6 +287,32 @@ pub mod ext {
     #[cfg(feature = "api-compat-rust")]
     pub mod policies {
         pub use zenoh::config::{Origin, Provenance, Resolved};
+    }
+
+    /// Where a node of the Rust API places a storage its admin space adds without naming a
+    /// volume. `Session::place_unnamed_storages` states it: the in-memory volume by default, or a
+    /// filesystem volume with each storage in the directory of its name, a name that cannot be
+    /// one refused. The storage manager's document records the storage in upstream's form
+    /// (`volume: { id, dir }`), and a storage whose add names a volume keeps it. The method is
+    /// the `storage-placement` door of the compatibility crate, which this module turns on.
+    #[cfg(feature = "zenoh-storage-host")]
+    pub mod storage_host {
+        pub use zenoh::internal::plugins::UnnamedStorageVolume;
+    }
+
+    /// What the peers of a session's links declare and retract, a declaration at a time with the
+    /// id each was declared under, its key and the peer, through the Rust API
+    /// (`Session::declare_declaration_watch`). The C doors are the declaration listeners of the C
+    /// ABIs, over the same watch of the engine.
+    #[cfg(all(
+        feature = "zenoh-declaration-watch",
+        any(feature = "api-compat-rust", feature = "zenoh-engine-coop")
+    ))]
+    pub mod declaration_watch {
+        pub use crate::zenoh_family::zenoh::declaration_watch::{
+            DeclarationEvent, DeclarationKind, DeclarationWatch, DeclarationWatchBuilder,
+            DeclarationWatchUndeclaration,
+        };
     }
 
     /// Tell the peer of `session` everything the session holds again: its subscriptions,

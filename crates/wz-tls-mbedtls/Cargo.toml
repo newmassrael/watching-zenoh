@@ -48,8 +48,9 @@ feature-sets = [
 
 [dependencies]
 # The stream port the channel implements (`stream_link::StreamSocket`, `StreamDial`) and the
-# dial's error (`session_drive::LinkOpenError`).
-wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, features = ["session-unicast"] }
+# dial's error (`transport_refusal::LinkOpenError` of wz-session-core). Its streams hold records
+# and handshakes of their own, which a link and a port over them ask of them (`secure-stream`).
+wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, features = ["session-unicast", "secure-stream"] }
 # This crate IS a secure channel, so it states one: `secure-channel` is the marker the lifecycle
 # verbs need before they compile (decision D2), and a cooperative build gets it from here and
 # from nowhere else.
@@ -58,6 +59,9 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
 wz-command-seal = { path = "../wz-command-seal", default-features = false, optional = true }
 # The library's lock and each stream's, where threads reach them (`host-lock`).
 wz-host-sync = { path = "../wz-host-sync", optional = true }
+# The primitives a QUIC connection of fixed memory asks of its crypto library, filled over PSA
+# (`quic`).
+wz-quic = { path = "../wz-quic", optional = true }
 
 [build-dependencies]
 # The pinned Mbed TLS through its own CMake, as zenoh-pico-sys builds zenoh-pico.
@@ -84,6 +88,8 @@ wz-capi-port = { path = "../wz-capi-port", features = ["shared-sinks"] }
 # A key that signs what the `es256` tests verify, made by another implementation than the one
 # under test (`ring`, which the peer's rustls already links).
 wz-command-seal = { path = "../wz-command-seal" }
+# The vectors of RFC 9001 appendix A, which the `quic` tests hold the library to.
+wz-quic = { path = "../wz-quic", features = ["conformance"] }
 
 [features]
 # `wz-runtime-coop`'s session tier needs a form of its task pool, and the two forms are mutually
@@ -123,6 +129,17 @@ session-close-ingress = ["wz-session-core/session-close-ingress"]
 # sealed lifecycle command with (decision D17, docs/command-seal.md), and the echo it draws when
 # it starts (`es256::random_echo`). The C side is always compiled; this is the Rust port over it.
 es256 = ["dep:wz-command-seal"]
+# QUIC's packet protection over the library's PSA Crypto (`quic::PsaQuic`, `wz_quic::crypto::Crypto`
+# for a connection of fixed memory, docs/design/slot-quic.md): HKDF with SHA-256, AES-128-GCM
+# packet keys and AES-128 header keys in the PSA key store. Off by default: the C side's calls and
+# the ECB mode header masks need (`WZ_TLS_QUIC`, `config/wz_tls_crypto_config.h`) are built only
+# for an image with a QUIC link. Needs `vendored` to build that configuration here.
+quic = ["dep:wz-quic"]
 
 [lints]
 workspace = true
+
+# The directories outside this package that its build script reads, as it names them: a cargo git
+# checkout of wz keeps the submodules they lie in (scripts/lib/pinned_library_gate.py, outside_reads).
+[package.metadata.wz-build]
+reads = ["../../vendor/mbedtls", "../../vendor/tf-psa-crypto"]

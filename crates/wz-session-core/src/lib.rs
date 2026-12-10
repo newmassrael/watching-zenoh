@@ -57,6 +57,21 @@ compile_error!(
      target has none, so enable `no_std` as well, which brings `portable-atomic`."
 );
 
+// `storage-profile` compiles the session tier's modules, whose items are made of one of the
+// two profiles' storage; with neither, they name types no profile defines and the build fails
+// deep inside them. A feature that needs the tier (`peer-row-pools`, `egress-qos-overwrite`,
+// a dependent's verbs) names `storage-profile` and leaves the profile to the image, so a build
+// that chose none is refused here, by name.
+#[cfg(all(
+    feature = "storage-profile",
+    not(any(feature = "alloc", feature = "session-slot"))
+))]
+compile_error!(
+    "wz-session-core: `storage-profile` (asked for by a feature that needs the session tier) \
+     selects no storage profile by itself. Enable `alloc` for the heap profile or \
+     `session-slot` for the per-session slot profile."
+);
+
 // The `alloc` crate is linked by the heap profile (`alloc`) and by nothing else. The
 // per-session slot profile (`session-slot` without `alloc`) compiles the session
 // machinery against fixed storage and links NO allocator: a `Vec`, a `String` or a
@@ -130,7 +145,7 @@ pub use wz_codecs::wire_const;
 pub use wz_codecs::whatami::WhatAmI;
 
 // The session core's diagnostics, compiled in with the `log` feature and out without it
-// (`diag_warn!`, `diag_debug!`).
+// (`diag_error!`, `diag_warn!`, `diag_info!`, `diag_debug!`).
 pub mod diag;
 
 // R221 — zenoh keyexpr structural canonicalization mirror.
@@ -147,19 +162,11 @@ pub mod diag;
 // path, which is AP-retention per the Track 2 borrow boundary.
 pub mod keyexpr_canon;
 
-// R311dn / di-15-pre — keyexpr glob + intersection matchers
-// (zenoh `**` / `*` / `$*` DSL) lifted from
-// `wz-runtime-tokio::pubsub`. Its text entry points
-// (`keyexpr_matches`, `keyexpr_intersects`, `keyexpr_includes`)
-// back the inherent `has_matching` methods on
-// `Remote{Subscriber,Queryable}Registry` (R311do / R311dp).
-//
-// R311fz — un-gated from `alloc`: the matcher now backs its one
-// indexed buffer onto `bounded::BoundedVec<&str, MAX_KEYEXPR_CHUNKS>`
-// (the `$*`-split paths became allocation-free peekable / head-tail
-// walks), so keyexpr matching exists on the MCU no-heap profile. The
-// alloc-gated callers (`pubsub` / `query` / `declare`) are unaffected.
-pub mod keyexpr_match;
+// The keyexpr wildcard matcher (`keyexpr_matches`, `keyexpr_intersects`, `keyexpr_includes`),
+// a crate of its own beneath this one: it reads no build configuration, so a crate that needs
+// keys alone compiles it without this crate, whose policies and limits come from the build's
+// environment. Its storage backing is this crate's profile (`bounded::ENFORCES_CAPACITY`).
+pub use wz_keyexpr_match as keyexpr_match;
 
 // Ungated keyexpr non-wild-prefix SSOT (the `NonWildKeyExpr` newtype +
 // `strip_nonwild_prefix`, the wz port
@@ -201,6 +208,11 @@ pub mod bounded;
 // Unconditional, like [`bounded`].
 pub mod key_arena;
 
+// The key an object outside the session's lock keeps (a block of the key arena, or a copy of its
+// own), and the one door an engine offers it for holding, sharing and letting go of a block.
+#[cfg(feature = "alloc")]
+pub mod held_key;
+
 // The column and the keys of the on-use storage policy ([`bounded::OnUse`]): a table's rows taken
 // from the allocator at its first value, all at once, and a key an allocation of its own counted
 // against the session's key budget. Gated on `alloc`, whose allocator it takes them from.
@@ -236,6 +248,10 @@ pub mod slot_map;
 // links it.
 pub mod session_tables;
 
+// The tables a test makes of the policy its build gives a session's own.
+#[cfg(test)]
+mod built_tables;
+
 // The write filters' verdicts and plain ways, a word a row, read by a put that finds its session
 // held with nothing of the session taken. Unconditional, like [`session_tables`]; its plain ways
 // are the `alloc` profile's, as a filter's row keeps one there alone.
@@ -261,6 +277,22 @@ pub mod step_lend;
 // link stay in the image's `.bss` and the link holds a claim on them, so the link is a few words
 // and moving it moves no bytes. Unconditional, like [`bounded`]: it needs no feature.
 pub mod byte_cells;
+
+// The one table of fixed chunks a pool of fixed blocks lays over its memory: a process's pools, a
+// session's arena, bytes a program lent. Unconditional, as `byte_cells` is: it allocates nothing.
+pub mod chunks;
+
+// Witnesses: counts that rise and are read from any thread, each an atomic with `Relaxed` ordering.
+// The router's and the serialization codec's. Unconditional: it allocates nothing.
+pub mod counter;
+
+// A byte string in one slice or in several its holder walks: what a reply's payload, attachment
+// and schema are on their way out. Unconditional, as `chunks` is: it allocates nothing.
+pub mod byte_run;
+
+// The chunk an advanced publisher's cache keeps a sample in: what the session's plan sizes the
+// caches' table by and what a cache writes, one layout for both. Unconditional, as `chunks` is.
+pub mod cache_chunk;
 
 // R311gb (Track 2 no-alloc gating) — deploy-declared capacity
 // constants: the SSOT for the bounded backing sizes (`N`) the
@@ -438,6 +470,18 @@ pub mod registry_error;
 // R311gh).
 pub mod sink;
 
+// The verdict an end-to-end receiving judge gives a frame: a value the application frame's judge
+// writes and a sample's record carries.
+pub mod frame_verdict;
+
+// The callbacks an ABI hands its session, typed by the ABI: what a row of the session's tables
+// holds of the program.
+pub mod callbacks;
+
+// The periodic jobs of a session as its state holds them: the rows an engine with no task of its
+// own runs as the session is stepped.
+pub mod periodic_jobs;
+
 // The subscribers a peer's key reached, kept while the subscriptions stand: the receive path's
 // answer for a key it has matched before, read with no pattern matched.
 pub mod match_set;
@@ -497,6 +541,30 @@ pub mod reply_sink;
 // generic-over-sink rewrites land in the apply sub-rounds.
 pub mod decl_sink;
 
+// What a declaration watch is told and the key it is narrowed to: one vocabulary for every ABI
+// that hands a program the peers' declarations.
+pub mod decl_watch;
+
+// The listener rows a session holds for an extension (the advanced subscriber's sample-miss
+// listeners), keyed by their owner and walked without reading the event.
+#[cfg(feature = "ext-listeners")]
+pub mod ext_listeners;
+
+// The set of a program's listeners declared on one entity of a C ABI, each removed by the id it
+// was given, called with the set unlocked.
+#[cfg(feature = "listener-sets")]
+pub mod listener_set;
+
+// The queries an engine whose runtime holds a kept query as a value of its own keeps past their
+// callbacks, each under a row of its own whose turn moves as it is let go of.
+#[cfg(feature = "held-slab")]
+pub mod held_slab;
+
+// A periodic job as an engine that runs it in a task or a thread of its own holds it, and the one
+// body of its stop.
+#[cfg(feature = "held-tick")]
+pub mod held_tick;
+
 // R311y442 — the zenoh SELECTOR-PARAMETER dialect (`;` list separator, `=`
 // field separator, the bare `_anyke` reply-keyexpr flag) as ONE definition for
 // every wz crate that reads or writes a selector. It lives here rather than
@@ -538,6 +606,11 @@ pub mod link_restriction;
 // Addressing a query to one node by its identity (policy `targeted-query`): the value's rules
 // and the refusal a build without the policy gives. no_std + no_alloc clean; unconditional.
 pub mod peer_target;
+
+// The caller's report of what became of each send of one get, link by link. no_std + no_alloc
+// clean; under `link-report`, which upstream has no counterpart of.
+#[cfg(feature = "link-report")]
+pub mod link_report;
 
 // Offering a publish again when no link had room (policy `publisher-admission-retry`): the
 // value a publish states and the refusal a build without the policy gives. no_std + no_alloc
@@ -634,6 +707,21 @@ pub mod qos;
 // `SessionLinkActions::apply_offer` can STAGE, not what the caller can NAME).
 pub mod transport_mode;
 
+// What a link's InitSyn offers beyond the session's configuration (`HandshakeOffer`) and what
+// its handshake settled with the peer (`NegotiatedAxes`), each as one value. Pure no_std +
+// no_alloc value types; unconditional, as `transport_mode` is: the reader of a link's actions
+// is gated with the actions.
+pub mod handshake_axes;
+
+// The most bytes one handshake message takes, the least a link's buffers hold whatever batch the
+// session advertises. Unconditional constants, read by every engine that sizes a link's buffers.
+pub mod handshake_bound;
+
+// A handshake message longer than a link's buffer read through, the extensions the session does
+// not run passed over as they arrive. Unconditional with the bound it reads by: it reads header
+// bytes alone, and every engine whose links take a peer's handshake reaches it.
+pub mod handshake_sieve;
+
 // R311ed — session `CloseReason` discriminator (byte-valued enum whose
 // discriminants are upstream's close-reason wire values; the session FSM's
 // four close-reason mutators set four of them). Pure no_std
@@ -715,6 +803,8 @@ pub mod endpoint;
 // The endpoint a session joins a multicast group by, read once into fields of fixed size, for
 // every engine that opens group sockets.
 pub mod group_locator;
+// Why a session's transport refused an endpoint, a link or the open. Documented in its own `//!`.
+pub mod transport_refusal;
 // What an open of a configuration asks of the operating system, for every reader of one
 // (docs/target-build-contract.md T9). Pure alloc over the locator parse above.
 #[cfg(feature = "alloc")]
@@ -796,6 +886,9 @@ pub mod handshake_stray;
 // member alike: identity, channel gates, the lease and the patch level of its chains. Ungated: it
 // allocates nothing and reads only ungated modules.
 pub mod peer_rx;
+// Whether a transport spoke in its keep-alive tick, a link's and a group's alike, and the one rule
+// that ends the tick. Ungated, as `peer_rx` is.
+pub mod transmitted;
 // A session's own zid as a value that is one to sixteen bytes by construction.
 // Ungated for the reason [`credential_identity`] is: it allocates nothing, and
 // the fixed-memory profile keeps the same value in the session's storage.
@@ -879,16 +972,15 @@ pub mod column_out;
 // and a column's hole name it in every build (`sample::EntityGlobalId` re-exports it).
 pub mod entity_global_id;
 
-// The session's round of deliveries: what the session hands its callbacks under its lock, held
-// until the lock is let go and handed to them after it, with the calls it owes and the kinds of
-// record it keeps named by the engine. Its rows are shared with the deliveries across threads,
-// so it is gated as [`face`] is.
+// The calls the rows of the session's tables are made through, as the engine names them, and the
+// drops under way of the rows the session took out of them. Its calls end on other threads than
+// the one that began them, so it is gated as [`face`] is.
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
 pub mod round;
 
 // The answering end of the session's queries: the Finals its queryables still owe, held by link
 // generation and request id, the generation each query belongs to, and the calls a get of the
-// session's own hands its queryables. Gated as [`round`] is, which holds the queries.
+// session's own hands its queryables. Gated as [`round`] is, whose calls it holds.
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
 pub mod query_plane;
 
@@ -953,6 +1045,10 @@ mod ext_body_rules;
 // and `RequestId`. Unconditional: every build that names either holds it at
 // the width the wire carries.
 pub mod wire_id;
+
+// Where a table numbers the entities it declares: a count of its own, or one it shares with the
+// other tables of its session or of its node. Unconditional: every build with a table holds one.
+pub mod entity_ids;
 
 // The key expression a network message names, as the wire carries it, with no value for the id
 // `0` and no text. Unconditional: the builders of every message that names a key take it.
@@ -1108,6 +1204,10 @@ pub mod deferred_fire;
 // no_std + no_alloc clean (pure value types with wire_byte helpers).
 pub mod query_mode;
 
+// The few acts zenoh and zenoh-pico write apart on the wire, and the dialect a session writes
+// them in, which the ABI it is opened through states. Pure value type, no_std + no_alloc clean.
+pub mod wire_dialect;
+
 // Wire-encode-time metadata bundles (PushMetadata + QueryMetadata)
 // routed from session API through the codec layer. Uses Sample +
 // query_mode types; alloc-gated due to `Vec<u8>` attachment slots.
@@ -1182,9 +1282,8 @@ pub mod encoding;
 pub mod zid_hex;
 
 // R311y50 — the SSOT JSON string-literal escaper shared by the hand-rolled
-// (no `serde_json`) admin / config JSON emitters (`adminspace`, `config`).
-// `alloc`-only; ungated by any admin/routing cfg so every emitter reaches it.
-#[cfg(feature = "storage-profile")]
+// (no `serde_json`) admin / config JSON emitters (`adminspace`, `config`, the C
+// library's admin space). It needs no allocator, so no cfg gates it: every emitter reaches it.
 pub mod json;
 
 // One document, two encodings: the structured writer (`doc_out::DocOut`) a
@@ -1248,6 +1347,13 @@ pub mod vle;
 // feature implies `alloc`, so the gate subsumes the allocator need.
 #[cfg(feature = "ext-pubsub-serde-codec")]
 pub mod serde_codec;
+
+// The serialization format's rules over any storage (a `Sink` written, a `Source` read): the bytes
+// of a number, a `VarInt` and a `bool` by the SCE documents, which `serde_codec` writes into a
+// `Vec<u8>`, zenoh-ext into `ZBytes`, each C ABI's serializer into its writer and an image without
+// an allocator into storage it lends. In every build: every C ABI serializes, held to the process's
+// quota here.
+pub mod serde_format;
 
 // R74 / R311di-11 — `NetworkMessage` application-layer envelope batch
 // + `parse_frame_payload` dispatcher. Uses `Box<Request>` etc. so
@@ -1364,12 +1470,18 @@ pub mod session_timers;
 pub mod tx_buf;
 
 // A slot a link lent for one outbound frame, as a [`tx_buf::TxBuf`]: the
-// session half of `BoxedLinkDriver::tx_slot_acquire` (ARCHITECTURE section
+// session half of `BoxedLinkDriver::tx_lend` (ARCHITECTURE section
 // 9.1, "the codec writes directly into a pool slot"). It allocates nothing
 // itself (it is a pointer into memory the link owns) and is gated with
 // `link`, the module that defines the link driver trait it borrows.
 #[cfg(feature = "storage-profile")]
 pub mod tx_lease;
+
+// The transmit ring of one link (docs/design/link-tx-ring.md): records a session reserves, writes
+// in place and commits, and its link writes to the wire. No allocation; gated with `link`, whose
+// count of the lends a session holds at once bounds its records.
+#[cfg(feature = "storage-profile")]
+pub mod tx_ring;
 
 // Outbound `T_MID_FRAME` envelope encoders (`encode_frame_envelope` +
 // the `encode_frame_with_*` family) hoisted from
@@ -1997,6 +2109,12 @@ pub mod ext_view;
 #[cfg(feature = "session-extauth")]
 pub mod auth_dispatch;
 
+// The usrpwd dictionary's text read into the table a responder looks a user up in: the parse
+// alone, without the method's hashing, so a reader of a node's document refuses a bad one
+// without linking the method (`wz-auth` re-exports it).
+#[cfg(feature = "session-extauth")]
+pub mod usrpwd_dictionary;
+
 // SSOT for the Z_EXT_MULTILINK establishment ext (`transport-multilink`) — the
 // wz mirror of zenoh `establishment/ext/multilink.rs`. The 0x4 ext is UN-wrapped
 // (NOT muxed through `auth_dispatch`): the single-method
@@ -2438,6 +2556,16 @@ pub mod declaration_sync;
 // [`session_actions`] (it names the FSM engine + the action bundle).
 #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
 pub mod drive;
+
+// The walk of a group member's datagram and the read of each message's head (`multicast_rx`'s walk
+// of a kept datagram).
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "storage-profile",
+    wz_group_frames,
+    feature = "reassembly"
+))]
+mod unit_walk;
 
 // The unicast session's own timers (handshake, lease, keep-alive, the application layer's wake),
 // which every drive loop asks when it may wait and tells the time. Gated like [`drive`], whose
@@ -2912,6 +3040,11 @@ pub mod multicast_dispatch;
 #[cfg(feature = "session-multicast")]
 mod multicast_peer_rows;
 
+// Whether a table whose rows a remote peer adds (a group's members, their fragments' buffers, a
+// face's peers) grows past its fixed rows: types alone, so ungated, and an image that names no
+// growth links nothing of it.
+pub mod table_growth;
+
 // Open-debt item 913 — each multicast member's declarations kept apart for the session's
 // observer, which sees no member: the dispatcher scopes their ids by member and retracts what a
 // departing member held. Crate-private; reached through
@@ -2994,15 +3127,14 @@ pub mod multicast_stats;
 ))]
 pub mod multicast_tx;
 
-// A multicast group's send place in zenoh-pico's `_wbuf` form: one batch buffer, each conduit's
-// next number and the datagram the socket refused, written once and sent from where it lies. Its
-// writes of a network message are gated inside by the messages a group sends.
+// A transport's send place in zenoh-pico's `_wbuf` form: one batch, each conduit's next number
+// and the datagram the socket refused, written once and sent from where it lies; a group's, and a
+// link's conduit's. Its writes of a network message are gated inside by the messages it sends.
 #[cfg(all(
-    feature = "session-multicast",
-    feature = "codec-frame",
+    any(feature = "session-multicast", feature = "session-unicast"),
     feature = "storage-profile"
 ))]
-pub mod group_send;
+pub mod send_place;
 
 // R311md — the shared observer-drain reply sink SSOT
 // (`multicast_reply_sink::MulticastReplySink<Q>` +

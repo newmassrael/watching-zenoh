@@ -256,6 +256,13 @@ impl<S: DatagramSocket + 'static> DatagramSocket for LaneSocket<S> {
         }
     }
 
+    fn interfaces_of(&self, address: core::net::IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+        match self {
+            Self::Own(socket) => socket.interfaces_of(address, each),
+            Self::Lane { socket, .. } => socket.interfaces_of(address, each),
+        }
+    }
+
     fn send_to(&self, to: SocketAddr, bytes: &[u8]) -> Result<(), S::Error> {
         match self {
             Self::Own(socket) => socket.send_to(to, bytes),
@@ -302,18 +309,21 @@ impl<S: DatagramSocket + 'static> DatagramSocket for LaneSocket<S> {
         }
     }
 
-    // A lane's datagram copied out of the queue, as much of it as `buf` holds.
+    // A lane's datagram copied out of the queue, as much of it as `buf` holds, and told cut when
+    // that is not all of it.
     fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, S::Error> {
         match self {
             Self::Own(socket) => socket.try_recv(buf),
             Self::Lane { .. } => {
                 let mut got = None;
                 self.lend_recv(&mut |datagram, from| {
-                    let len = datagram.len().min(buf.len());
-                    if let (Some(to), Some(bytes)) = (buf.get_mut(..len), datagram.get(..len)) {
+                    let taken = Received::copied(datagram.len(), buf.len(), from);
+                    if let (Some(to), Some(bytes)) =
+                        (buf.get_mut(..taken.len), datagram.get(..taken.len))
+                    {
                         to.copy_from_slice(bytes);
                     }
-                    got = Some((len, from));
+                    got = Some(taken);
                     true
                 })?;
                 Ok(got)
@@ -363,6 +373,15 @@ impl<S: DatagramSocket + 'static> DatagramSocket for LaneSocket<S> {
     fn holds_datagram(&self) -> bool {
         match self {
             Self::Own(socket) => socket.holds_datagram(),
+            Self::Lane { .. } => false,
+        }
+    }
+
+    // A lane takes no source: the port it shares answers for its own.
+    #[cfg(feature = "udp-listen")]
+    fn holds_port_source(&self) -> bool {
+        match self {
+            Self::Own(socket) => socket.holds_port_source(),
             Self::Lane { .. } => false,
         }
     }

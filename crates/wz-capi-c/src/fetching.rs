@@ -28,8 +28,8 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
+use wz_host_sync::{Mutex, MutexGuard};
 
 use crate::abi::z_loaned_sample_t;
 use crate::sample::EscapedSample;
@@ -193,20 +193,17 @@ impl Fetching {
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
-        // A panic inside the user callback is caught, so a poisoned lock is not a
-        // state worth refusing to read.
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
+        self.state.lock()
     }
 }
 
-/// The wall clock as an NTP64 word, converted as uhlc's `From<Duration>` does:
-/// whole seconds in the high half, the nanoseconds scaled into the fraction.
+/// The wall clock as an NTP64 word, converted as uhlc's `From<Duration>` does,
+/// by the session's one statement of that layout.
 fn ntp64_now() -> u64 {
     let since = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
-    let fraction = (u64::from(since.subsec_nanos()) * (1 << 32)) / 1_000_000_000;
-    (since.as_secs() << 32) + fraction
+    wz_session_core::ntp64::Ntp64::from_unix(since.as_secs(), since.subsec_nanos()).as_word()
 }
 
 #[cfg(test)]

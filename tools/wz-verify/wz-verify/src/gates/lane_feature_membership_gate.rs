@@ -5,13 +5,23 @@
 //! `#[ignore]` note declares, every ignored test must be selected by some lane, and every owner a note
 //! names (`Layer <X> runs via`) must be a registered layer that selects the test.
 //!
-//! The port of `scripts/lib/lane_feature_membership_gate.py`, whose docstring states the defect,
-//! both sides of the comparison, the cfg-site filter and the owner arm. run-ci.sh's builds are read
-//! by [`feature_closure::cargo_builds`], its helper calls by [`retarget_test_refs::expand`], the test
-//! files by [`test_sources::files`], and a feature closure is `cargo tree` through the corpus
-//! ([`feature_closure::closure`]).
+//! The gate Layer C0s of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! lane_feature_membership_gate`. It is the port of the script of the same name, whose output it
+//! gave byte for byte; that script is deleted, and the rule is this file's. run-ci.sh's builds are
+//! read by [`feature_closure::cargo_builds`], its helper calls by [`retarget_test_refs::expand`],
+//! the test files by [`test_sources::files`], and a feature closure is `cargo tree` through the
+//! corpus ([`feature_closure::closure`]).
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! An e2e test does not run against a binary that lacks a feature its own `#[ignore]` note
+//! declares, every ignored test is selected by some lane, and every owner a note names (`Layer <X>
+//! runs via`) is a registered layer that selects the test. The lanes' builds and their feature
+//! closures are read from `scripts/run-ci.sh` and `cargo tree`; a test selected by a lane whose
+//! build lacks a feature the test's cfg sites need, an ignored test no lane selects, and an owner
+//! that does not select its test are findings.
+//!
+//! # Differences from the script
 //!
 //! 1. The test files, the manifests and the cfg sites are the corpus's, where the script walks
 //!    the disk (`rglob`, `glob`): an ignored file is read there and not here.
@@ -28,9 +38,26 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
 use super::crossimpl_corpus::unescape_rust_string;
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::pylib::{feature_closure, retarget_test_refs, test_sources};
 use crate::text::py_str;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: true,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
+
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
 
 const TESTS_DIR: &str = "crates/wz-integration-tests/tests";
 const RUN_CI: &str = "scripts/run-ci.sh";
@@ -66,7 +93,7 @@ static RESOLVED_FEATURES: LazyLock<Re> = LazyLock::new(|| {
     Re::new(
         concat!(
             r#"\b([A-Za-z_][A-Za-z0-9_]*)="\$\((?:[^)]*--(?:resolve-features|resolve-build|build-cargo-args"#,
-            r"|bench-cargo-args)\b|\s*pico_[a-z_]*args\b)",
+            r"|bench-cargo-args|default-on-engine)\b|\s*pico_[a-z_]*args\b)",
         ),
         pyre::NONE,
     )
@@ -99,6 +126,8 @@ static MANIFEST_NAME: LazyLock<Re> =
 struct Row {
     target: String,
     func: String,
+    /// What libtest names the test before `func` (`test_sources::libtest_prefix`).
+    prefix: String,
     /// binary -> features, in the order the note names the binaries.
     requires: Vec<(String, BTreeSet<String>)>,
     orphaned: Vec<String>,
@@ -260,6 +289,7 @@ fn ignored_tests(
             rows.push(Row {
                 target: test_sources::stem(&path).to_string(),
                 func: fm.g(1).to_string(),
+                prefix: test_sources::libtest_prefix(&path),
                 requires,
                 orphaned,
                 owners: OWNER.findall(&unescape_rust_string(note)),
@@ -495,7 +525,19 @@ fn lane_runs(events: &[(usize, Event)]) -> Vec<(usize, String, Builds)> {
     out
 }
 
-fn selects(name: &str, positive: &Option<Filter>, skips: &[String], exact: bool) -> bool {
+/// Whether an invocation runs the test `func`, which libtest names `full`. The lane is read with
+/// each `wz_test_args` call back in its one-file spelling (`--test <file> [<filter>]`,
+/// `--exact <test>`), whose filter is the test's own name; a sweep's filter and every `--skip`
+/// are libtest's, held to the whole name.
+fn selects(
+    func: &str,
+    full: &str,
+    retargeted: bool,
+    positive: &Option<Filter>,
+    skips: &[String],
+    exact: bool,
+) -> bool {
+    let name = if retargeted { func } else { full };
     if let Some(positive) = positive {
         let candidates: &[String] = match positive {
             Filter::One(one) => std::slice::from_ref(one),
@@ -509,7 +551,7 @@ fn selects(name: &str, positive: &Option<Filter>, skips: &[String], exact: bool)
             return false;
         }
     }
-    !skips.iter().any(|s| name.contains(s.as_str()))
+    !skips.iter().any(|s| full.contains(s.as_str()))
 }
 
 /// The text of a file as `read_text(errors="ignore")` reads it: invalid bytes dropped.
@@ -597,7 +639,16 @@ fn check(
             if !inv.targets.is_empty() && !inv.targets.contains(&row.target) {
                 continue;
             }
-            if selects(&row.func, &inv.positive, &inv.skips, inv.exact) {
+            let full = format!("{}{}", row.prefix, row.func);
+            let retargeted = !inv.targets.is_empty();
+            if selects(
+                &row.func,
+                &full,
+                retargeted,
+                &inv.positive,
+                &inv.skips,
+                inv.exact,
+            ) {
                 claimed.push((lane, builds));
             }
         }
@@ -962,8 +1013,20 @@ pub struct LaneFeatureMembershipGate;
 pub const GATE: &dyn Gate = &LaneFeatureMembershipGate;
 
 impl Gate for LaneFeatureMembershipGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/lane_feature_membership_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify lane_feature_membership_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -993,6 +1056,12 @@ impl Gate for LaneFeatureMembershipGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "lane_feature_membership_gate");
+    }
 
     fn strings(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
@@ -1046,6 +1115,29 @@ mod tests {
         ));
     }
 
+    /// Red if a scalar holding a build's resolved cargo arguments by `--default-on-engine` is read
+    /// as a filter assembled at runtime.
+    #[test]
+    fn lane_feature_membership_gate_reads_an_engines_default_as_cargo_arguments() {
+        let body = concat!(
+            "    local coop\n",
+            "    coop=\"$(python3 scripts/lib/wz_config.py --default-on-engine c coop)\" || return 1\n",
+            "    other=\"$(python3 scripts/lib/wz_config.py --check)\"\n",
+        );
+        let arrays = cargo_arg_arrays(body);
+        assert!(arrays.contains("coop"));
+        assert!(!arrays.contains("other"));
+        let inv = parse_invocation(
+            "cargo test -p wz-capi-c $coop -- --ignored --quiet",
+            &[],
+            10,
+            &arrays,
+        )
+        .expect("read");
+        assert_eq!(inv.package.as_deref(), Some("wz-capi-c"));
+        assert_eq!(inv.positive, None);
+    }
+
     #[test]
     fn lane_feature_membership_gate_reads_an_invocation_as_cargo_does() {
         let arrays: BTreeSet<String> = ["args".to_string()].into();
@@ -1073,19 +1165,48 @@ mod tests {
             read("cargo test -p p -- --ignored --skip"),
             Err(Stop::Crash(_))
         ));
-        assert!(selects(
-            "a_test",
-            &Some(Filter::One("a_".into())),
-            &[],
-            false
-        ));
+        let one = |f: &str| Some(Filter::One(f.into()));
+        assert!(selects("a_test", "a_test", true, &one("a_"), &[], false));
+        assert!(!selects("a_test", "a_test", true, &one("a_"), &[], true));
         assert!(!selects(
             "a_test",
-            &Some(Filter::One("a_".into())),
+            "a_test",
+            false,
+            &None,
+            &strings(&["test"]),
+            false
+        ));
+        // Red if a `--skip` is held to the test's own name, not the module path libtest gives a
+        // merged file's test: `--skip apfull` then runs every test of `apfull_x`.
+        let merged = "files::apfull_x::coop_leg";
+        assert!(!selects(
+            "coop_leg",
+            merged,
+            false,
+            &None,
+            &strings(&["apfull"]),
+            false
+        ));
+        assert!(selects("coop_leg", merged, false, &None, &[], false));
+        // A retargeted one-file call names the test by its own name, `--exact` included.
+        assert!(selects(
+            "coop_leg",
+            merged,
+            true,
+            &one("coop_leg"),
             &[],
             true
         ));
-        assert!(!selects("a_test", &None, &strings(&["test"]), false));
+        // A sweep's `--exact` is the whole name.
+        assert!(!selects(
+            "coop_leg",
+            merged,
+            false,
+            &one("coop_leg"),
+            &[],
+            true
+        ));
+        assert!(selects("coop_leg", merged, false, &one(merged), &[], true));
     }
 
     #[test]

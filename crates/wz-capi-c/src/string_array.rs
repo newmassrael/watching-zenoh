@@ -56,9 +56,8 @@ pub(crate) struct StringArrayState {
 /// this crate minted, dropped exactly once by `StringArrayState::drop` — is one
 /// this function establishes and a caller cannot break.
 ///
-/// Gated on its one consumer, `z_link_interfaces`, which the no-unstable arms do
-/// not compile — an ungated definition is dead code there, and `-D warnings` is
-/// right about that.
+/// Gated on its one consumer, `z_link_interfaces`, which the no-unstable arms do not
+/// compile — an ungated definition is dead code there, and `-D warnings` is right about that.
 #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
 pub(crate) fn owned_string_array_from(values: &[String]) -> z_owned_string_array_t {
     let handle = Box::into_raw(Box::new(StringArrayState::from_strings(values))) as Handle;

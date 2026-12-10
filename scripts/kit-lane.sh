@@ -71,6 +71,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # Products of this checkout, under the artifact root (scripts/lib/artifact-root.sh).
 # shellcheck source=scripts/lib/artifact-root.sh
 source "$ROOT/scripts/lib/artifact-root.sh"
+# shellcheck source=scripts/lib/guarded-test.sh
+source "$ROOT/scripts/lib/guarded-test.sh" || exit 2
 wz_artifact_root_init "$ROOT" || exit 2
 LAB_ENV="${KIT_LAB_ENV:-$HOME/.config/wz-kit-lab.env}"
 LANE_HOME="${KIT_LANE_HOME:-$HOME/wz-kit-lane}"
@@ -560,7 +562,7 @@ PY
     # The stack bound with the calls through a register followed, held to the rows of deploy/resource_budget.json
     # that commit one; it is the figure the quarter of free stack applies to, and the kit's reading lies under it.
     local bound_rows
-    bound_rows="$(python3 "$ROOT/scripts/lib/stack_bound_gate.py" --list)"
+    bound_rows="$(bash "$ROOT/scripts/wz-verify.sh" stack_bound_gate --list)"
     if [[ "$KIND" == measure ]] || is_compare_image "$key" || [[ "${BUILD_VARIANT:-}" == compare ]]; then
         :
     elif [[ $'\n'"$bound_rows"$'\n' == *$'\n'"$key"$'\n'* ]]; then
@@ -577,7 +579,7 @@ PY
     # The text of the image told by who owns it, held to the rows of deploy/text_budget.json; an image
     # with no row is not held, and a compare build is not the gate's.
     local text_rows
-    text_rows="$(python3 "$ROOT/scripts/lib/text_owner_gate.py" --list)"
+    text_rows="$(bash "$ROOT/scripts/wz-verify.sh" text_owner_gate --list)"
     if is_compare_image "$key" || [[ "${BUILD_VARIANT:-}" == compare ]]; then
         :
     elif [[ $'\n'"$text_rows"$'\n' == *$'\n'"$key"$'\n'* ]]; then
@@ -1325,36 +1327,32 @@ run_passive() {
         bad "$key" "the reset failed ($OUT/reset.log)"
         return 1
     fi
-    (
-        cd "$ROOT/crates" &&
-            WZ_ZEPHYR_PASSIVE_KIT_CONSOLE="$OUT/console.raw" \
-                WZ_ZEPHYR_PASSIVE_KIT_MARK="$mark" \
-                WZ_ZEPHYR_PASSIVE_COMMANDER_CERT="$OUT/commander/commander.pem" \
-                WZ_ZEPHYR_PASSIVE_COMMANDER_KEY="$OUT/commander/commander.key" \
-                WZ_ZENOHD_BIN="$KIT_ZENOHD" \
-                WZ_ZENOH_CORE_EXAMPLES_DIR="${KIT_ZENOH_EXAMPLES:-$(dirname "$KIT_ZENOHD")}" \
-                cargo test -p wz-integration-tests --test it "$PASSIVE_TEST" -- \
-                --ignored --exact --test-threads=1
-    ) >"$OUT/passive.log" 2>&1
-    # A filter that matches nothing runs nothing and exits 0: the verdict is the count.
-    if grep -q '^test result: ok\. 1 passed' "$OUT/passive.log"; then
+    # A filter that matches nothing runs nothing and exits 0: the leg is judged by the test its
+    # listing names (scripts/lib/guarded-test.sh).
+    if _runci_guarded_test "$key passive" env \
+        WZ_ZEPHYR_PASSIVE_KIT_CONSOLE="$OUT/console.raw" \
+        WZ_ZEPHYR_PASSIVE_KIT_MARK="$mark" \
+        WZ_ZEPHYR_PASSIVE_COMMANDER_CERT="$OUT/commander/commander.pem" \
+        WZ_ZEPHYR_PASSIVE_COMMANDER_KEY="$OUT/commander/commander.key" \
+        WZ_ZENOHD_BIN="$KIT_ZENOHD" \
+        WZ_ZENOH_CORE_EXAMPLES_DIR="${KIT_ZENOH_EXAMPLES:-$(dirname "$KIT_ZENOHD")}" \
+        cargo test -p wz-integration-tests --test it "$PASSIVE_TEST" -- \
+        --ignored --exact --test-threads=1 >"$OUT/passive.log" 2>&1; then
         ok "$key" "a passive intent held the session the peer opened with its own key, not the claimant's, and close ended it ($OUT/passive.log)"
     else
         bad "$key" "the passive scenario did not pass, or did not run ($OUT/passive.log)"
     fi
-    (
-        cd "$ROOT/crates" &&
-            WZ_ZEPHYR_PASSIVE_KIT_CONSOLE="$OUT/console.raw" \
-                WZ_ZEPHYR_PASSIVE_KIT_MARK="$mark" \
-                WZ_ZEPHYR_PASSIVE_COMMANDER_CERT="$OUT/commander/commander.pem" \
-                WZ_ZEPHYR_PASSIVE_COMMANDER_KEY="$OUT/commander/commander.key" \
-                WZ_ZENOHD_BIN="$KIT_ZENOHD" \
-                WZ_ZENOH_CORE_EXAMPLES_DIR="${KIT_ZENOH_EXAMPLES:-$(dirname "$KIT_ZENOHD")}" \
-                cargo test -p wz-integration-tests --test it "$SEALED_TEST" -- \
-                --ignored --exact --test-threads=1
-    ) >"$OUT/sealed.log" 2>&1
-    # A filter that matches nothing runs nothing and exits 0: the verdict is the count.
-    if grep -q '^test result: ok\. 1 passed' "$OUT/sealed.log"; then
+    # A filter that matches nothing runs nothing and exits 0: the leg is judged by the test its
+    # listing names (scripts/lib/guarded-test.sh).
+    if _runci_guarded_test "$key sealed" env \
+        WZ_ZEPHYR_PASSIVE_KIT_CONSOLE="$OUT/console.raw" \
+        WZ_ZEPHYR_PASSIVE_KIT_MARK="$mark" \
+        WZ_ZEPHYR_PASSIVE_COMMANDER_CERT="$OUT/commander/commander.pem" \
+        WZ_ZEPHYR_PASSIVE_COMMANDER_KEY="$OUT/commander/commander.key" \
+        WZ_ZENOHD_BIN="$KIT_ZENOHD" \
+        WZ_ZENOH_CORE_EXAMPLES_DIR="${KIT_ZENOH_EXAMPLES:-$(dirname "$KIT_ZENOHD")}" \
+        cargo test -p wz-integration-tests --test it "$SEALED_TEST" -- \
+        --ignored --exact --test-threads=1 >"$OUT/sealed.log" 2>&1; then
         ok "$key" "the image took its listed commander's sealed command after the echo and refused the same object again, a changed signature and a key no list names ($OUT/sealed.log)"
     else
         bad "$key" "the sealed scenario did not pass, or did not run ($OUT/sealed.log)"

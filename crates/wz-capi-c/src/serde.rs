@@ -27,20 +27,27 @@
 //!
 //! - ARITHMETIC types are FIXED-WIDTH LITTLE-ENDIAN. `int32` is four bytes,
 //!   `uint64` is eight, `float` is its IEEE-754 bit pattern in four.
-//! - LENGTHS — a sequence length, and the length prefixing a string — are VLE
-//!   (`zint`), which is [`wz_capi_core::codec`], the same encoder the zenoh-pico
-//!   ABI serializes with. One implementation, both ABIs, because both are read
-//!   by the same foreign peers.
+//! - LENGTHS — a sequence length, and the length prefixing a string — are the
+//!   serialization format's LEB128 `VarInt`, as zenoh-c's serializer, zenoh-ext's,
+//!   writes them, by the session core's rules of the format. It is not the
+//!   zenoh-pico ABI's protocol VLE: the two differ for a length of 2^63 or more.
+//!
+//! A serializer is held to the process's quota of serialized bytes, and a write
+//! past it is refused with the writer's code (`crate::bytes::refusal_code`).
 
 use std::ffi::{c_char, CStr};
 
-use wz_capi_core::codec::{decode_zint, encode_zint, VLE_LEN};
+use core::convert::Infallible;
+
+use wz_session_core::serde_format::{
+    put_fixed, put_varint, read_varint, Measure, Quota, QuotaExceeded, Sink,
+};
 
 use crate::abi::{
     z_loaned_bytes_t, z_loaned_string_t, z_owned_bytes_t, z_owned_string_t, ze_loaned_serializer_t,
     ze_moved_serializer_t, ze_owned_serializer_t, Handle,
 };
-use crate::bytes::{bytes_slice, writer_state, WriterState};
+use crate::bytes::{bytes_slice, refusal_code, writer_state, HeldWriter, WriterState};
 use crate::ffi::{guard_val, guarded};
 use crate::result::{ZResult, Z_EDESERIALIZE, Z_ENULL, Z_EPARSE, Z_OK};
 use crate::string::owned_string_from;
@@ -86,26 +93,32 @@ impl ze_deserializer_t {
         Some(out)
     }
 
-    /// Consume a VLE length.
-    fn take_zint(&mut self) -> Option<u64> {
-        let (v, used) = decode_zint(self.rest())?;
+    /// Consume a LEB128 length.
+    fn take_varint(&mut self) -> Option<u64> {
+        let (v, used) = read_varint(self.rest())?;
         self.pos += used;
         Some(v)
     }
 }
 
-/// Append a VLE length to a serializer's buffer.
-fn push_zint(state: &mut WriterState, v: u64) {
-    let mut buf = [0u8; VLE_LEN];
-    let n = encode_zint(&mut buf, v);
-    state.buf.extend_from_slice(&buf[..n]);
+/// What a write into a serializer answers: nothing, or the quota it would pass.
+type Written = Result<(), QuotaExceeded<Infallible>>;
+
+/// Write `run` with its LEB128 length before it, as one value: held to the quota whole.
+fn put_prefixed(state: &mut HeldWriter, run: &[u8]) -> Written {
+    let mut head = Measure::new();
+    let Ok(()) = put_varint(&mut head, run.len() as u64);
+    state.take_with(head.bytes().saturating_add(run.len()), |state| {
+        put_varint(state, run.len() as u64)?;
+        state.put(run)
+    })
 }
 
-/// Resolve the [`WriterState`] behind a loaned serializer.
+/// Resolve the [`HeldWriter`] behind a loaned serializer.
 ///
 /// # Safety
 /// `this_` must be null or a valid loaned serializer.
-unsafe fn serializer_state<'a>(this_: *mut ze_loaned_serializer_t) -> Option<&'a mut WriterState> {
+unsafe fn serializer_state<'a>(this_: *mut ze_loaned_serializer_t) -> Option<&'a mut HeldWriter> {
     if this_.is_null() {
         return None;
     }
@@ -114,20 +127,50 @@ unsafe fn serializer_state<'a>(this_: *mut ze_loaned_serializer_t) -> Option<&'a
 }
 
 /// Run `body` against a loaned serializer's state, mapping absence onto
-/// `Z_ENULL` — the shape every `ze_serializer_serialize_*` below shares.
+/// `Z_ENULL` and a write past its quota onto the writer's code — the shape every
+/// `ze_serializer_serialize_*` below shares.
 ///
 /// # Safety
 /// `this_` must be null or a valid loaned serializer.
 unsafe fn with_serializer(
     this_: *mut ze_loaned_serializer_t,
-    body: impl FnOnce(&mut WriterState),
+    body: impl FnOnce(&mut HeldWriter) -> Written,
 ) -> ZResult {
     guarded(|| {
         // SAFETY: the caller's contract, delegated.
         let Some(state) = (unsafe { serializer_state(this_) }) else {
             return Z_ENULL;
         };
-        body(state);
+        match body(state) {
+            Ok(()) => Z_OK,
+            Err(past) => refusal_code(past),
+        }
+    })
+}
+
+/// A fresh payload of the one value `write` writes into `this_`, as a serializer of its own
+/// writes it: held to the process's quota, and refused with the writer's code past it, the
+/// payload left null.
+///
+/// # Safety
+/// `this_` must be null or valid and writable.
+unsafe fn one_value(
+    this_: *mut z_owned_bytes_t,
+    write: impl FnOnce(&mut HeldWriter) -> Written,
+) -> ZResult {
+    guarded(|| {
+        if this_.is_null() {
+            return Z_ENULL;
+        }
+        // SAFETY: the caller's contract.
+        unsafe { *this_ = z_owned_bytes_t::null_value() };
+        let mut state = Quota::of_process(WriterState::new_empty());
+        if let Err(past) = write(&mut state) {
+            return refusal_code(past);
+        }
+        let handle = Box::into_raw(Box::new(state.into_inner().finish())) as Handle;
+        // SAFETY: the caller's contract.
+        unsafe { *this_ = z_owned_bytes_t::from_handle(handle) };
         Z_OK
     })
 }
@@ -142,7 +185,7 @@ pub unsafe extern "C" fn ze_serializer_empty(this_: *mut ze_owned_serializer_t) 
         if this_.is_null() {
             return Z_ENULL;
         }
-        let handle = Box::into_raw(Box::new(WriterState::new_empty())) as Handle;
+        let handle = Box::into_raw(Box::new(Quota::of_process(WriterState::new_empty()))) as Handle;
         // SAFETY: the caller's contract.
         unsafe { *this_ = ze_owned_serializer_t::from_handle(handle) };
         Z_OK
@@ -238,7 +281,7 @@ pub unsafe extern "C" fn ze_serializer_serialize_sequence_length(
     len: usize,
 ) -> ZResult {
     // SAFETY: the caller's contract, delegated.
-    unsafe { with_serializer(this_, |state| push_zint(state, len as u64)) }
+    unsafe { with_serializer(this_, |state| put_varint(state, len as u64)) }
 }
 
 /// Serialize a byte run with its VLE length — the shared body of the two string
@@ -248,12 +291,7 @@ pub unsafe extern "C" fn ze_serializer_serialize_sequence_length(
 /// `this_` must be null or a valid loaned serializer.
 unsafe fn serialize_bytes(this_: *mut ze_loaned_serializer_t, bytes: &[u8]) -> ZResult {
     // SAFETY: the caller's contract, delegated.
-    unsafe {
-        with_serializer(this_, |state| {
-            push_zint(state, bytes.len() as u64);
-            state.buf.extend_from_slice(bytes);
-        })
-    }
+    unsafe { with_serializer(this_, |state| put_prefixed(state, bytes)) }
 }
 
 /// Serialize a NUL-terminated string (zenoh-c `ze_serializer_serialize_str`).
@@ -360,7 +398,7 @@ pub unsafe extern "C" fn ze_deserializer_deserialize_sequence_length(
         }
         // SAFETY: the caller's contract.
         let de = unsafe { &mut *this_ };
-        let Some(v) = de.take_zint() else {
+        let Some(v) = de.take_varint() else {
             return Z_EDESERIALIZE;
         };
         // A length that does not fit the host's `size_t` is a malformed payload,
@@ -402,7 +440,7 @@ pub unsafe extern "C" fn ze_deserializer_deserialize_string(
             len: de.len,
             pos: de.pos,
         };
-        let Some(n) = probe.take_zint() else {
+        let Some(n) = probe.take_varint() else {
             return Z_EDESERIALIZE;
         };
         let Ok(n) = usize::try_from(n) else {
@@ -443,9 +481,7 @@ macro_rules! fixed_width_codec {
             pub unsafe extern "C" fn $ser(this_: *mut z_owned_bytes_t, val: $ty) -> ZResult {
                 // SAFETY: the caller's contract — the same little-endian bytes
                 // the serializer-level sibling writes.
-                unsafe {
-                    crate::bytes::z_bytes_copy_from_buf(this_, val.to_le_bytes().as_ptr(), $n)
-                }
+                unsafe { one_value(this_, |state| put_fixed(val, state)) }
             }
 
             #[doc = concat!("Serialize a `", stringify!($ty), "` (zenoh-c `", stringify!($ser_into), "`).")]
@@ -458,11 +494,7 @@ macro_rules! fixed_width_codec {
                 val: $ty,
             ) -> ZResult {
                 // SAFETY: the caller's contract, delegated.
-                unsafe {
-                    with_serializer(this_, |state| {
-                        state.buf.extend_from_slice(&val.to_le_bytes())
-                    })
-                }
+                unsafe { with_serializer(this_, |state| put_fixed(val, state)) }
             }
 
             #[doc = concat!("Deserialize a whole payload as a `", stringify!($ty), "` (zenoh-c `", stringify!($de), "`).")]
@@ -543,7 +575,7 @@ fixed_width_codec! {
 #[no_mangle]
 pub unsafe extern "C" fn ze_serialize_bool(this_: *mut z_owned_bytes_t, val: bool) -> ZResult {
     // SAFETY: the caller's contract.
-    unsafe { crate::bytes::z_bytes_copy_from_buf(this_, [u8::from(val)].as_ptr(), 1) }
+    unsafe { one_value(this_, |state| state.put(&[u8::from(val)])) }
 }
 
 /// Serialize a `bool` (zenoh-c `ze_serializer_serialize_bool`).
@@ -556,7 +588,7 @@ pub unsafe extern "C" fn ze_serializer_serialize_bool(
     val: bool,
 ) -> ZResult {
     // SAFETY: the caller's contract, delegated.
-    unsafe { with_serializer(this_, |state| state.buf.push(u8::from(val))) }
+    unsafe { with_serializer(this_, |state| state.put(&[u8::from(val)])) }
 }
 
 /// Deserialize a whole payload as a `bool` (zenoh-c `ze_deserialize_bool`).
@@ -667,13 +699,8 @@ pub unsafe extern "C" fn ze_serialize_buf(
         }
         // SAFETY: as above — `len` readable bytes.
         let body = unsafe { std::slice::from_raw_parts(data, len) };
-        let mut framed = Vec::with_capacity(len + VLE_LEN);
-        let mut header = [0u8; VLE_LEN];
-        let n = encode_zint(&mut header, len as u64);
-        framed.extend_from_slice(&header[..n]);
-        framed.extend_from_slice(body);
-        // SAFETY: `framed` is a live local for the duration of the call.
-        unsafe { crate::bytes::z_bytes_copy_from_buf(this_, framed.as_ptr(), framed.len()) }
+        // SAFETY: the caller's contract.
+        unsafe { one_value(this_, |state| put_prefixed(state, body)) }
     })
 }
 
@@ -870,7 +897,7 @@ pub unsafe extern "C" fn ze_deserializer_deserialize_slice(
             len: de.len,
             pos: de.pos,
         };
-        let Some(n) = probe.take_zint() else {
+        let Some(n) = probe.take_varint() else {
             return Z_EDESERIALIZE;
         };
         let Ok(n) = usize::try_from(n) else {
@@ -972,6 +999,117 @@ pub unsafe extern "C" fn ze_deserialize_string(
 mod tests {
     use super::*;
     use crate::abi::{z_moved_bytes_t, ze_moved_serializer_t};
+
+    /// The bytes of a finished serializer `ser`, and the payload, to be dropped.
+    unsafe fn finished(ser: ze_owned_serializer_t) -> (Vec<u8>, z_owned_bytes_t) {
+        let mut payload = z_owned_bytes_t::null_value();
+        let mut moved = ze_moved_serializer_t { _this: ser };
+        // SAFETY: a live serializer this test made, moved once.
+        unsafe { ze_serializer_finish(&mut moved, &mut payload) };
+        // SAFETY: the payload just finished.
+        let loaned = unsafe { crate::bytes::z_bytes_loan(&payload) };
+        // SAFETY: as above.
+        let bytes = unsafe { crate::bytes::bytes_slice(loaned) }
+            .expect("a finished payload")
+            .to_vec();
+        (bytes, payload)
+    }
+
+    /// A serializer under a quota refuses a write past it whole with zenoh-c's code for a write its
+    /// writer could not make, a length and the run it prefixes as one value, the writer's door
+    /// held to it as well; a writer is under none, a serializer made with nothing stated under
+    /// none. Turned red by a door that writes into the buffer without its quota.
+    #[cfg(feature = "serialize-quota")]
+    #[test]
+    fn a_serializer_refuses_a_write_past_its_quota_whole() {
+        // SAFETY: every pointer below is a live local this test owns.
+        unsafe {
+            let handle = Box::into_raw(Box::new(Quota::new(WriterState::new_empty(), 6))) as Handle;
+            let mut ser = ze_owned_serializer_t::from_handle(handle);
+            let s = ze_serializer_loan_mut(&mut ser);
+            assert_eq!(ze_serializer_serialize_uint16(s, 0x0201), Z_OK);
+            assert_eq!(
+                ze_serializer_serialize_buf(s, [7u8; 4].as_ptr(), 4),
+                crate::result::Z_EIO,
+                "a length and four bytes in the four left"
+            );
+            assert_eq!(ze_serializer_serialize_buf(s, [7u8; 3].as_ptr(), 3), Z_OK);
+            assert_eq!(ze_serializer_serialize_bool(s, true), crate::result::Z_EIO);
+            let as_writer = s as *mut crate::abi::z_loaned_bytes_writer_t;
+            assert_eq!(
+                crate::bytes::z_bytes_writer_write_all(as_writer, [9u8].as_ptr(), 1),
+                crate::result::Z_EIO
+            );
+            let (bytes, mut payload) = finished(ser);
+            assert_eq!(bytes, [1, 2, 3, 7, 7, 7]);
+            crate::bytes::z_bytes_drop(&mut payload as *mut _ as *mut z_moved_bytes_t);
+
+            let mut made = ze_owned_serializer_t::null_value();
+            assert_eq!(ze_serializer_empty(&mut made), Z_OK);
+            let state = writer_state(made.handle).expect("a serializer");
+            assert_eq!(state.quota(), None, "every preset states no quota");
+            ze_serializer_drop(&mut made as *mut _ as *mut ze_moved_serializer_t);
+            let mut writer = crate::abi::z_owned_bytes_writer_t::null_value();
+            assert_eq!(crate::bytes::z_bytes_writer_empty(&mut writer), Z_OK);
+            let state = writer_state(writer.handle).expect("a writer");
+            assert_eq!(state.quota(), None, "a writer is under no quota");
+            crate::bytes::z_bytes_writer_drop(
+                &mut writer as *mut _ as *mut crate::abi::z_moved_bytes_writer_t,
+            );
+        }
+    }
+
+    /// A build whose serializers keep no quota holds a writer's buffer alone, in its bytes, and a
+    /// serializer writes a length-prefixed run as its LEB128 length and the run. Turned red by a
+    /// quota, or a count of it, kept in a build without the capability.
+    #[cfg(not(feature = "serialize-quota"))]
+    #[test]
+    fn a_serializer_without_a_quota_is_its_buffer_alone() {
+        assert_eq!(
+            core::mem::size_of::<HeldWriter>(),
+            core::mem::size_of::<WriterState>()
+        );
+        // SAFETY: every pointer below is a live local this test owns.
+        unsafe {
+            let mut ser = ze_owned_serializer_t::null_value();
+            assert_eq!(ze_serializer_empty(&mut ser), Z_OK);
+            let s = ze_serializer_loan_mut(&mut ser);
+            assert_eq!(ze_serializer_serialize_buf(s, [7u8; 3].as_ptr(), 3), Z_OK);
+            let (bytes, mut payload) = finished(ser);
+            assert_eq!(bytes, [3, 7, 7, 7]);
+            crate::bytes::z_bytes_drop(&mut payload as *mut _ as *mut z_moved_bytes_t);
+        }
+    }
+
+    /// A sequence's length is the serialization format's LEB128, zenoh-c's serializer's
+    /// (`zenoh-ext/src/serialization.rs` @
+    /// `leb128::write::unsigned(&mut serializer.0, self.0 as u64).unwrap();`): 2^63 is ten bytes,
+    /// nine of `0x80` and a `0x01`, where the zenoh-pico ABI's protocol VLE writes nine, and it
+    /// reads back.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn a_length_of_two_to_the_sixty_third_is_leb128s_ten_bytes() {
+        // SAFETY: every pointer below is a live local this test owns.
+        unsafe {
+            let mut ser = ze_owned_serializer_t::null_value();
+            assert_eq!(ze_serializer_empty(&mut ser), Z_OK);
+            let s = ze_serializer_loan_mut(&mut ser);
+            assert_eq!(ze_serializer_serialize_sequence_length(s, 1 << 63), Z_OK);
+            let (bytes, mut payload) = finished(ser);
+            assert_eq!(
+                bytes,
+                [0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01]
+            );
+            let mut de = ze_deserializer_from_bytes(crate::bytes::z_bytes_loan(&payload));
+            let mut n = 0usize;
+            assert_eq!(
+                ze_deserializer_deserialize_sequence_length(&mut de, &mut n),
+                Z_OK
+            );
+            assert_eq!(n, 1 << 63);
+            crate::bytes::z_bytes_drop(&mut payload as *mut _ as *mut z_moved_bytes_t);
+        }
+    }
 
     /// The sequence of writes `z_bytes.c`'s custom-struct section makes,
     /// deserialized back — and, crucially, the BYTES it produces asserted

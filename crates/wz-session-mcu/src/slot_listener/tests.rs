@@ -10,8 +10,8 @@ use core::net::{IpAddr, Ipv4Addr};
 use std::boxed::Box;
 use std::collections::VecDeque;
 use std::vec::Vec;
-use wz_runtime_coop::session_drive::LinkOpenError;
 use wz_runtime_coop::udp_link::Received;
+use wz_session_core::transport_refusal::LinkOpenError;
 
 const PORT: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 7447);
 const A: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2)), 7001);
@@ -163,7 +163,7 @@ fn an_init_syn_is_offered_and_left_at_the_head_for_the_session_it_opened() {
     assert_eq!(again, AcceptPass::default());
     let (socket, _lane) = admitted.pop().expect("a's session");
     let mut buf = [0u8; 8];
-    assert_eq!(socket.try_recv(&mut buf), Ok(Some((1, A))));
+    assert_eq!(socket.try_recv(&mut buf), Ok(Some(Received::whole(1, A))));
     assert_eq!(listener.counts().admitted, 1);
 }
 
@@ -301,7 +301,7 @@ fn a_peer_whose_lane_is_given_back_is_read_by_the_listener_again() {
     let mut buf = [0u8; 8];
     assert_eq!(
         socket.try_recv(&mut buf),
-        Ok(Some((1, A))),
+        Ok(Some(Received::whole(1, A))),
         "the session read its InitSyn"
     );
     drop(lane);

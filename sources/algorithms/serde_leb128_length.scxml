@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  How many bytes the serialization format's VarInt takes for a value (docs/design/sce-generic-instances.md,
+  section 6): canonical LEB128, seven bits a byte, so 1 for a value below 2^7 and 10 for one of
+  2^63 or more. The writer writes that many bytes, each answered by serde_leb128_byte.
+
+  The count stops at 10, so every shift is by 7 times a count below 10, proved within 64 bits;
+  the document declares no failure of its own.
+
+  Vectors: 0 -> 1 · 127 -> 1 · 128 -> 2 · 2^32 - 1 -> 5 · 2^63 - 1 -> 9 · 2^64 - 1 -> 10.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="algorithm"
+       name="serde_leb128_length"
+       version="1.0">
+  <sce:signature>
+    <sce:param name="value" type="uint64"/>
+    <sce:return type="uint32"/>
+  </sce:signature>
+  <sce:body>
+    <sce:var name="n" type="uint32" init="1"/>
+    <sce:while cond="n &lt; 10">
+      <sce:if cond="(value &gt;&gt; (7 * n)) === 0">
+        <sce:return expr="n"/>
+      </sce:if>
+      <sce:assign target="n" expr="n + 1"/>
+    </sce:while>
+    <sce:return expr="n"/>
+  </sce:body>
+</scxml>

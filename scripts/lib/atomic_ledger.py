@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The gate is its port, run as scripts/wz-verify.sh atomic_ledger by every
+# caller of the gate. This file keeps only store_files and changelog_entries,
+# the reader of the ledger the modules that import it share, until they are
+# ported: lib/atomic_store_merge.py, lib/zephyr_board_table_gate.py.
 """The atomic store's ledger as one mapping, read without `mnemosyne-cli`.
 
 R4403 (no register item) -- the store's ledger is sealed into segment files
@@ -16,9 +21,6 @@ refuses: a segment that is missing, whose bytes are not the ones the main file p
 written at another generation, or holding an entry the main file or an earlier segment
 holds. An absent publishable field is filled from its audit twin, so an entry here is
 the entry mnemosyne holds in memory.
-
-    atomic_ledger.py --check      read the ledger of this tree; print its size, exit 0
-    atomic_ledger.py --selftest   every refusal and the happy path on a store made here
 """
 
 from __future__ import annotations
@@ -26,8 +28,6 @@ from __future__ import annotations
 import hashlib
 import json
 import pathlib
-import sys
-import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 STORE = pathlib.Path("docs") / ".atomic" / "workspace.atomic.json"
@@ -96,83 +96,3 @@ def changelog_entries(root: pathlib.Path | None = None) -> dict:
                 if publishable not in entry:
                     entry[publishable] = entry.get(audit, empty)
     return entries
-
-
-def selftest() -> int:
-    failed = 0
-
-    def expect(name: str, ok: bool) -> None:
-        nonlocal failed
-        print(f"  {'ok  ' if ok else 'FAIL'} {name}")
-        failed += 0 if ok else 1
-
-    def write_store(root: pathlib.Path, main_entries: dict, segments: dict) -> None:
-        atomic = root / STORE.parent
-        (atomic / "ledger").mkdir(parents=True, exist_ok=True)
-        rows = []
-        for name, seg_entries in segments.items():
-            raw = json.dumps({"schema_version": 49, "changelog_entries": seg_entries}).encode()
-            (atomic / name).write_bytes(raw)
-            rows.append({"file": name, "entries": len(seg_entries),
-                         "sha256": hashlib.sha256(raw).hexdigest()})
-        doc = {"changelog_entries": main_entries, "schema_version": 49}
-        if rows:
-            doc["ledger_layout"] = {"segment_entries": 1, "segments": rows}
-        (root / STORE).write_text(json.dumps(doc), encoding="utf-8")
-
-    with tempfile.TemporaryDirectory() as tmp:
-        root = pathlib.Path(tmp)
-        write_store(root, {"Round 2": {"decision_summary": "two"}},
-                    {"ledger/segment-0001.json": {"Round 1": {
-                        "decision_summary": "one", "changes_bullets": ["c"],
-                        "publishable_changes_bullets": []}}})
-        got = changelog_entries(root)
-        expect("the main file and its segment read as one ledger", sorted(got) == ["Round 1", "Round 2"])
-        expect("an absent publishable field reads as its audit twin",
-               got["Round 2"]["publishable_decision_summary"] == "two")
-        expect("a publishable field redacted to nothing stays redacted",
-               got["Round 1"]["publishable_changes_bullets"] == [])
-        expect("the store files are the main file and its segment",
-               [p.name for p in store_files(root)] == ["workspace.atomic.json", "segment-0001.json"])
-
-        segment = root / STORE.parent / "ledger/segment-0001.json"
-        segment.write_bytes(segment.read_bytes() + b" ")
-        try:
-            changelog_entries(root)
-            expect("a changed segment is refused", False)
-        except LedgerRefused as err:
-            expect("a changed segment is refused", "sha256" in str(err))
-        segment.unlink()
-        try:
-            changelog_entries(root)
-            expect("a missing segment is refused", False)
-        except LedgerRefused as err:
-            expect("a missing segment is refused", "cannot be read" in str(err))
-
-        write_store(root, {"Round 1": {}}, {"ledger/segment-0001.json": {"Round 1": {}}})
-        try:
-            changelog_entries(root)
-            expect("an entry held twice is refused", False)
-        except LedgerRefused as err:
-            expect("an entry held twice is refused", "also in" in str(err))
-    print(f"atomic_ledger selftest: {'FAILED' if failed else 'ok'}")
-    return 1 if failed else 0
-
-
-def main(argv: list[str]) -> int:
-    if argv == ["--selftest"]:
-        return selftest()
-    if argv == ["--check"]:
-        try:
-            entries = changelog_entries()
-        except LedgerRefused as err:
-            print(f"atomic_ledger: REFUSED {err}", file=sys.stderr)
-            return 1
-        print(f"atomic_ledger: {len(entries)} entries in {len(store_files())} file(s)")
-        return 0
-    print(__doc__, file=sys.stderr)
-    return 2
-
-
-if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))

@@ -45,23 +45,7 @@ impl<U: DatagramSocket, C: ClockSource> ScoutIo for SocketIo<'_, U, C> {
     }
 
     fn drain(&mut self, buffer: &mut [u8], on_datagram: &mut dyn FnMut(&[u8])) -> bool {
-        let mut any = false;
-        loop {
-            match self.socket.try_recv(buffer) {
-                Ok(Some((len, _from))) => {
-                    // Cut to the buffer, as the stack cuts a datagram longer than the read.
-                    let len = len.min(buffer.len());
-                    any = true;
-                    on_datagram(buffer.get(..len).unwrap_or_default());
-                }
-                Ok(None) => break,
-                Err(_) => {
-                    self.lost = true;
-                    break;
-                }
-            }
-        }
-        any
+        drain_socket(&self.socket, &mut self.lost, buffer, on_datagram)
     }
 
     fn gone(&self) -> bool {
@@ -75,6 +59,68 @@ impl<U: DatagramSocket, C: ClockSource> ScoutIo for SocketIo<'_, U, C> {
 
     fn now_us(&self) -> u64 {
         self.clock.now_us()
+    }
+}
+
+/// Read every datagram `socket` holds into `buffer`, handing each to `on_datagram`: whether one
+/// arrived. A read that fails marks the socket `lost`.
+fn drain_socket<U: DatagramSocket>(
+    socket: &U,
+    lost: &mut bool,
+    buffer: &mut [u8],
+    on_datagram: &mut dyn FnMut(&[u8]),
+) -> bool {
+    let mut any = false;
+    loop {
+        match socket.try_recv(buffer) {
+            // A datagram longer than the buffer was read, and none of it is handed on.
+            Ok(Some(got)) if got.cut => any = true,
+            Ok(Some(got)) => {
+                any = true;
+                on_datagram(buffer.get(..got.len).unwrap_or_default());
+            }
+            Ok(None) => break,
+            Err(_) => {
+                *lost = true;
+                break;
+            }
+        }
+    }
+    any
+}
+
+/// The one datagram socket of `U` a dial walk's lookup asks by (`crate::look_up`), bound as a
+/// window's is: zenoh-pico's open-time lookup on a platform with no interface iterator, opened as
+/// each look begins and let go of as it ends.
+#[cfg(feature = "lookup-walk")]
+pub struct LookSocket<U> {
+    socket: U,
+    group: SocketAddr,
+    lost: bool,
+}
+
+#[cfg(feature = "lookup-walk")]
+impl<U: DatagramSocket<Net = ()> + Send + 'static> crate::look_up::LookupSockets for LookSocket<U> {
+    fn open(ask: &crate::look_up::LookAsk) -> Option<Self> {
+        let group = SocketAddr::new(ask.scout.group, ask.scout.port);
+        let socket = U::bind(&(), scout_bind(group)).ok()?;
+        Some(Self {
+            socket,
+            group,
+            lost: false,
+        })
+    }
+
+    fn send(&mut self, scout: &[u8]) -> bool {
+        self.socket.send_to(self.group, scout).is_ok()
+    }
+
+    fn drain(&mut self, buffer: &mut [u8], on_datagram: &mut dyn FnMut(&[u8])) {
+        drain_socket(&self.socket, &mut self.lost, buffer, on_datagram);
+    }
+
+    fn gone(&self) -> bool {
+        self.lost
     }
 }
 
@@ -93,22 +139,8 @@ pub fn run_scout<U: DatagramSocket<Net = ()>, C: ClockSource>(
     buffer: &mut [u8],
     on_hello: impl FnMut(TableHello<'_>),
 ) -> usize {
-    scout_window::<U, C>(clock, ask, false, table, buffer);
+    scout_window::<U, C>(clock, ask, table, buffer);
     table.deliver_in_upstream_order(on_hello)
-}
-
-/// Scout `group` for `budget_ms` and answer the FIRST node that replies, as `table` keeps it, or
-/// `None` when none does in the window: zenoh-pico's open-time lookup, which `_z_open` runs when
-/// its config names no locator. `table` is where the window records it and `buffer` what it
-/// reads into, as [`run_scout`]'s.
-pub fn scout_first<'t, U: DatagramSocket<Net = ()>, C: ClockSource>(
-    clock: &C,
-    ask: ScoutAsk,
-    table: &'t mut HelloTable,
-    buffer: &mut [u8],
-) -> Option<TableHello<'t>> {
-    scout_window::<U, C>(clock, ask, true, table, buffer);
-    table.first()
 }
 
 /// What the window's socket is bound to: the unspecified address of the group's family, on a port
@@ -119,14 +151,12 @@ fn scout_bind(group: SocketAddr) -> SocketAddr {
 }
 
 /// One window over a socket of `U` bound for `ask`'s group, recording in `table`, which it
-/// clears, ending at the first Hello when `exit_on_first`: the one body a scout and an open's
-/// lookup both run, as both of zenoh-pico's run `_z_scout_inner`. A socket that cannot be bound
+/// clears, to the end of its budget, as zenoh-pico's scout runs `_z_scout_inner`. A socket that cannot be bound
 /// is a window nobody answers. The window opens its own socket by the host's calls, so `U` is a
 /// socket of a host whose network is no value (`()`).
 pub fn scout_window<U: DatagramSocket<Net = ()>, C: ClockSource>(
     clock: &C,
     ask: ScoutAsk,
-    exit_on_first: bool,
     table: &mut HelloTable,
     buffer: &mut [u8],
 ) {
@@ -139,7 +169,7 @@ pub fn scout_window<U: DatagramSocket<Net = ()>, C: ClockSource>(
         what: ask.what,
         zid: ask.zid,
         timeout_ms: ask.budget_ms,
-        exit_on_first,
+        exit_on_first: false,
     };
     let mut io = SocketIo {
         socket,
@@ -159,6 +189,74 @@ pub fn scout_window<U: DatagramSocket<Net = ()>, C: ClockSource>(
 mod tests {
     use super::*;
     use core::net::{Ipv4Addr, Ipv6Addr};
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+    use std::vec::Vec;
+    use wz_runtime_coop::udp_link::Received;
+
+    /// A socket that hands out what the test queued, each copied into the buffer it is given.
+    #[derive(Default)]
+    struct Queued(RefCell<VecDeque<Vec<u8>>>);
+
+    impl DatagramSocket for Queued {
+        type Error = ();
+
+        type Waits = wz_runtime_coop::session_drive::NoWaits;
+
+        type Net = ();
+
+        fn bind(_net: &(), _at: SocketAddr) -> Result<Self, ()> {
+            Ok(Self::default())
+        }
+
+        fn local(&self) -> SocketAddr {
+            SocketAddr::from((Ipv4Addr::LOCALHOST, 7446))
+        }
+
+        fn send_to(&self, _to: SocketAddr, _bytes: &[u8]) -> Result<(), ()> {
+            Ok(())
+        }
+
+        fn wait_readable(&self, _timeout_ms: c_int) {}
+
+        fn times_out(&self) -> bool {
+            false
+        }
+
+        fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, ()> {
+            self.try_recv(buf)
+        }
+
+        fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, ()> {
+            let Some(bytes) = self.0.borrow_mut().pop_front() else {
+                return Ok(None);
+            };
+            let got = Received::copied(bytes.len(), buf.len(), self.local());
+            buf[..got.len].copy_from_slice(&bytes[..got.len]);
+            Ok(Some(got))
+        }
+    }
+
+    /// A datagram longer than the buffer, which the socket tells cut, is read and handed to
+    /// nobody, and the socket is not lost for it: the whole one behind it is handed on. Turned red
+    /// by a drain that hands on the head of a cut datagram, or stops at it.
+    #[test]
+    fn a_cut_datagram_is_read_and_handed_to_nobody() {
+        let socket = Queued::default();
+        socket.0.borrow_mut().push_back(b"longer".to_vec());
+        socket.0.borrow_mut().push_back(b"ok".to_vec());
+        let mut lost = false;
+        let mut buffer = [0u8; 4];
+        let mut seen = Vec::new();
+        assert!(drain_socket(
+            &socket,
+            &mut lost,
+            &mut buffer,
+            &mut |datagram| { seen.push(datagram.to_vec()) }
+        ));
+        assert_eq!(seen, [b"ok".to_vec()]);
+        assert!(!lost, "a cut datagram is no failed read");
+    }
 
     /// The window's socket is of the group's family, unbound to any one address of it, and on a
     /// port the stack picks.

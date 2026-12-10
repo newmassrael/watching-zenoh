@@ -215,7 +215,13 @@ pub fn wire_vsock_stream(
         // Without it an ACL narrowed by
         // `interfaces` -- the spelling a zenoh-authored config uses to target a
         // vsock link -- matches nothing here.
-        addressless_link_subject(LinkKind::Vsock, vec!["vsock".to_string()]),
+        addressless_link_subject(
+            LinkKind::Vsock,
+            wz_session_core::link::InterfaceNames::one(
+                wz_session_core::link::InterfaceBounds::BUILD,
+                "vsock",
+            ),
+        ),
         endpoints,
     )
     .settling_rx(inbound.rx_settler());
@@ -343,9 +349,11 @@ mod tests {
             .link_subject()
             .expect("the vsock pipeline states a §5.16 subject");
         assert_eq!(subject.kind, Some(LinkKind::Vsock));
-        assert_eq!(
-            subject.interfaces.as_deref(),
-            Some(&["vsock".to_string()][..]),
+        assert!(
+            subject
+                .interfaces
+                .as_ref()
+                .is_some_and(|names| names.iter().eq(["vsock"])),
             "a vsock link must name the `vsock` pseudo-interface; an empty set \
              leaves an `interfaces`-narrowed rule silently not governing it",
         );

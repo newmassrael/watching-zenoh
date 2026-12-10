@@ -182,7 +182,7 @@ fn a_refused_catalog_is_a_code_and_a_reason_that_names_the_rule() {
         "replay_depth: 6",
         &format!(
             "replay_depth: {}",
-            wz_session_core::caps::REPLAY_DEPTH_MAX + 1
+            wz_session_core::caps::CATALOG_REPLAY_DEPTH_MAX + 1
         ),
     );
     let (rc, why) = catalog(&deep).unwrap_err();
@@ -219,6 +219,7 @@ mod e2e {
     use wz_app_frame::message_catalog::{build_limits, Catalog};
     use wz_capi_pico::e2e_receiver::*;
     use wz_capi_pico::e2e_sender::*;
+    use wz_capi_pico::e2e_verdict::*;
 
     /// The profile and values texts a program would hand the e2e doors by hand for the pose
     /// message, as the node at `address`.
@@ -714,3 +715,27 @@ mod supervision {
         release(&mut owned);
     }
 }
+
+/// A refused catalog's reason is the reader's refusal whole, and a key a C string cannot carry is
+/// refused at its place. Turned red by a word of either changed.
+#[test]
+fn a_refused_catalog_says_why_in_these_words() {
+    let _program = crate::programs::admit();
+    let said: Vec<String> = [
+        "{nodes: [",
+        r"{nodes: [{name: 'a'}], messages: [{key_expr: 'k\u0000x', id: 1, publishers: ['a'], subscribers: []}]}",
+    ]
+    .iter()
+    .map(|text| {
+        let (rc, why): (ZResult, String) = catalog(text).expect_err("refused");
+        format!("{rc}: {why}")
+    })
+    .collect();
+    assert_eq!(said, REFUSED_WORDS);
+}
+
+/// What `a_refused_catalog_says_why_in_these_words` holds each text to: the code and the reason.
+const REFUSED_WORDS: &[&str] = &[
+    "-89: syntax: not JSON5 at byte 9: expected ] closing an array",
+    "-89: key_expr at /messages/0/key_expr: a NUL byte, which a C string cannot carry",
+];

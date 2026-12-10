@@ -187,8 +187,8 @@ impl QueryPeer {
         let RequestOwnedVariant::CodecZenohQuery(query) = &request.body else {
             return None;
         };
-        let arrival = Arrival::of(&mut *pending_final_rids, request.rid)?;
         let qos = crate::declare_ext_qos::read_request_qos(request);
+        let arrival = Arrival::answering(&mut *pending_final_rids, request.rid, qos)?;
         // Read and acknowledged before the query is routed, and a value that cannot be read
         // drops the whole query with no Final, as its dispatch does.
         #[cfg(feature = "transport-shm")]
@@ -361,9 +361,6 @@ mod tests {
         fn retire(&self) -> bool {
             true
         }
-        fn drained(&self) -> bool {
-            true
-        }
     }
 
     /// Tables of numbered queryables and no other kind with a callback.
@@ -379,7 +376,94 @@ mod tests {
         type LivelinessPresence = crate::session_tables::Absent;
         type FilterPresence = crate::session_tables::Absent;
         type GetPresence = crate::session_tables::Absent;
+        type Told<K> = crate::session_tables::told::Untold<K>;
         type GetLegs = crate::get_legs::OwedLegs<0, 0>;
+        type Published<Row> = crate::session_tables::Unpublished;
+    }
+
+    /// A queryable's callback that keeps the id its tables numbered its row by.
+    struct Told(crate::wire_id::EntityId);
+
+    impl crate::row_callback::RowCallback for Told {
+        type Call = core::convert::Infallible;
+        const READS_ROW_IN_PLACE: bool = false;
+        fn begin(&self) -> Option<core::convert::Infallible> {
+            None
+        }
+        unsafe fn end(call: core::convert::Infallible) -> bool {
+            match call {}
+        }
+        fn retire(&self) -> bool {
+            true
+        }
+        fn numbered(&mut self, id: crate::wire_id::EntityId) {
+            self.0 = id;
+        }
+    }
+
+    /// Tables of queryables told their ids and no other kind with a callback.
+    enum ToldRows {}
+
+    impl crate::session_tables::RowCallbacks for ToldRows {
+        type Subscriber = ();
+        type Queryable = Told;
+        type LivelinessSubscriber = ();
+        type Matching = ();
+        type Reply = ();
+        type QueryablePresence = crate::session_tables::Present;
+        type LivelinessPresence = crate::session_tables::Absent;
+        type FilterPresence = crate::session_tables::Absent;
+        type GetPresence = crate::session_tables::Absent;
+        type Told<K> = crate::session_tables::told::Untold<K>;
+        type GetLegs = crate::get_legs::OwedLegs<0, 0>;
+        type Published<Row> = crate::session_tables::Unpublished;
+    }
+
+    /// The callback of each queryable a query's pin takes holds the id its declaration returned,
+    /// told before its row was written: the one id a call hands the program, as upstream's
+    /// dispatch hands each queryable its own (`zenoh/src/api/session.rs` @ `query.eid = eid;`).
+    /// The queryable reached is the second declared, so an id counted from zero or from the first
+    /// is not it. Turned red by a row written with no word to its callback (`write_listener` in
+    /// `session_tables`).
+    #[test]
+    fn a_pinned_queryables_callback_holds_the_id_its_declaration_returned() {
+        use crate::bounded::{BoundedVec, Static};
+        use crate::locality::Locality;
+        use crate::session_tables::{KeyForm, PinReach};
+        let (request, peer, _) = fixture();
+        let mut own = HashMap::new();
+        own.insert(7, String::from("q/a"));
+        let mut tables = crate::built_tables::of_build::<ToldRows>();
+        let mut declare = |key: &str| {
+            tables
+                .declare_queryable(key, Locality::Any, false, KeyForm::default(), Told(0))
+                .expect("the tables have room for two queryables")
+                .id
+        };
+        let passed = declare("q/b");
+        let reached = declare("q/a");
+        assert_ne!(passed, reached);
+        let mut room = QueryRoom::default();
+        let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
+        let mut query = QueryPeer::default()
+            .pin_request(
+                &request,
+                MappingSpaces::with_own(&peer, &own),
+                &mut room,
+                &mut finals.of_link(1, 0),
+            )
+            .expect("an M=0 alias resolves in our space");
+        let mut told = BoundedVec::<u32, 2, Static>::new_static();
+        assert!(
+            tables.pin(PinReach::Query(&mut query), &mut told, |callback| {
+                callback.queries().map(|row| row.0)
+            })
+        );
+        assert_eq!(
+            told.iter().copied().collect::<alloc::vec::Vec<_>>(),
+            [reached],
+            "the reached queryable's callback holds its declared id"
+        );
     }
 
     /// A query's pin takes, in one hold and in the table's order, every queryable it reaches:
@@ -394,11 +478,11 @@ mod tests {
     fn a_querys_pin_takes_every_queryable_it_reaches_in_one_hold() {
         use crate::bounded::{BoundedVec, Static};
         use crate::locality::Locality;
-        use crate::session_tables::{KeyForm, SessionTables};
+        use crate::session_tables::{KeyForm, PinReach};
         let (request, peer, _) = fixture();
         let mut own = HashMap::new();
         own.insert(7, String::from("q/a"));
-        let mut tables = SessionTables::<NumberedRows>::new();
+        let mut tables = crate::built_tables::of_build::<NumberedRows>();
         for (n, key) in [(1, "q/a"), (2, "q/b"), (3, "q/a"), (4, "q/a")] {
             assert!(tables
                 .declare_queryable(key, Locality::Any, false, KeyForm::default(), Numbered(n))
@@ -416,7 +500,9 @@ mod tests {
             .expect("an M=0 alias resolves in our space");
         let mut first = BoundedVec::<u32, 2, Static>::new_static();
         assert!(
-            !tables.pin_queryables(&mut query, &mut first, |row| Some(row.0)),
+            !tables.pin(PinReach::Query(&mut query), &mut first, |callback| {
+                callback.queries().map(|row| row.0)
+            }),
             "room for two calls of three"
         );
         assert_eq!(
@@ -428,14 +514,22 @@ mod tests {
             .declare_queryable("q/a", Locality::Any, false, KeyForm::default(), Numbered(5))
             .is_ok());
         let mut rest = BoundedVec::<u32, 4, Static>::new_static();
-        assert!(tables.pin_queryables(&mut query, &mut rest, |row| Some(row.0)));
+        assert!(
+            tables.pin(PinReach::Query(&mut query), &mut rest, |callback| {
+                callback.queries().map(|row| row.0)
+            })
+        );
         assert_eq!(
             rest.iter().copied().collect::<alloc::vec::Vec<_>>(),
             [4, 5],
             "the next pin begins with the row the first had no room for"
         );
         let mut none = BoundedVec::<u32, 4, Static>::new_static();
-        assert!(tables.pin_queryables(&mut query, &mut none, |row| Some(row.0)));
+        assert!(
+            tables.pin(PinReach::Query(&mut query), &mut none, |callback| {
+                callback.queries().map(|row| row.0)
+            })
+        );
         assert!(none.is_empty(), "a walk that ended stays ended");
         let mut again = QueryPeer::default()
             .pin_request(
@@ -447,13 +541,66 @@ mod tests {
             .expect("the same Request pins again");
         let mut unwritten = crate::bounded::PinnedCalls::<u32, 2>::new();
         assert!(
-            !tables.pin_queryables(&mut again, &mut unwritten, |row| Some(row.0)),
+            !tables.pin(PinReach::Query(&mut again), &mut unwritten, |callback| {
+                callback.queries().map(|row| row.0)
+            }),
             "room for two calls of four"
         );
         assert_eq!(
             (unwritten.take(), unwritten.take(), unwritten.take()),
             (Some(1), Some(3), None),
             "the first two rows on the key, in the table's order"
+        );
+    }
+
+    /// A query's pin takes the queryables of the one table of entities and passes a subscriber's
+    /// row on the key between them, though its pattern meets the key. The CONTROL is the
+    /// subscriber's row standing in the table. Turned red by a pin that matches a row by its
+    /// pattern alone (`KindFacts::record` unread in `SessionTables::pin`).
+    #[test]
+    fn a_querys_pin_passes_a_subscribers_row_on_its_key() {
+        use crate::bounded::{BoundedVec, Static};
+        use crate::locality::Locality;
+        use crate::row_callback::ListenerKind;
+        use crate::session_tables::{KeyForm, PinReach};
+        let (request, peer, _) = fixture();
+        let mut own = HashMap::new();
+        own.insert(7, String::from("q/a"));
+        let mut tables = crate::built_tables::of_build::<NumberedRows>();
+        assert!(tables
+            .declare_queryable("q/a", Locality::Any, false, KeyForm::default(), Numbered(1))
+            .is_ok());
+        assert!(tables
+            .declare_subscriber("q/a", Locality::Any, KeyForm::default(), ())
+            .is_ok());
+        assert!(tables
+            .declare_queryable("q/a", Locality::Any, false, KeyForm::default(), Numbered(3))
+            .is_ok());
+        assert_eq!(
+            tables.entity_rows().count(),
+            3,
+            "CONTROL: the subscriber's row stands between the queryables"
+        );
+        let mut room = QueryRoom::default();
+        let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
+        let mut query = QueryPeer::default()
+            .pin_request(
+                &request,
+                MappingSpaces::with_own(&peer, &own),
+                &mut room,
+                &mut finals.of_link(1, 0),
+            )
+            .expect("an M=0 alias resolves in our space");
+        let mut calls = BoundedVec::<ListenerKind, 4, Static>::new_static();
+        assert!(
+            tables.pin(PinReach::Query(&mut query), &mut calls, |callback| {
+                Some(callback.kind())
+            })
+        );
+        assert_eq!(
+            calls.iter().copied().collect::<alloc::vec::Vec<_>>(),
+            [ListenerKind::Queries, ListenerKind::Queries],
+            "the two queryables alone"
         );
     }
 

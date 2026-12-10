@@ -112,6 +112,39 @@ pub unsafe fn realloc(ptr: *mut c_void, size: usize) -> *mut c_void {
     crt_realloc(ptr, size)
 }
 
+/// The C runtime's `strtod`: the number at the head of the NUL-terminated `text`, with where it
+/// stopped written through `end` when that is not null. Imported from the system's C runtime by
+/// DLL name as its heap is (the API set it exports its conversions by): the reader zenoh-pico's build
+/// on this host calls for a duration's number, so the library links no float reader of its own.
+///
+/// # Safety
+/// `text` is a NUL-terminated string, and `end` is null or a place the call may write.
+#[cfg(feature = "advanced")]
+pub(crate) unsafe fn strtod(text: *const c_char, end: *mut *mut c_char) -> f64 {
+    #[cfg_attr(
+        target_arch = "x86",
+        link(
+            name = "api-ms-win-crt-convert-l1-1-0.dll",
+            kind = "raw-dylib",
+            modifiers = "+verbatim",
+            import_name_type = "undecorated"
+        )
+    )]
+    #[cfg_attr(
+        not(target_arch = "x86"),
+        link(
+            name = "api-ms-win-crt-convert-l1-1-0.dll",
+            kind = "raw-dylib",
+            modifiers = "+verbatim"
+        )
+    )]
+    extern "C" {
+        #[link_name = "strtod"]
+        fn crt_strtod(text: *const c_char, end: *mut *mut c_char) -> f64;
+    }
+    crt_strtod(text, end)
+}
+
 // ---------------------------------------------------------------------------
 // Monotonic clock
 // ---------------------------------------------------------------------------
@@ -134,10 +167,22 @@ fn frequency() -> i64 {
 
 /// Read the performance counter, which is what pico's `z_clock_now` reads.
 pub fn clock_now() -> Clock {
-    let mut ticks = 0_i64;
-    // SAFETY: a live local the call writes.
-    unsafe { QueryPerformanceCounter(&mut ticks) };
-    Clock { quad_part: ticks }
+    // Under the model checker a run's time is the run's own, which moves only when every thread of
+    // it waits, so a deadline read here and a timed wait of the run's agree on one clock; it is
+    // read in the counter's ticks, which the elapsed arithmetic divides by the counter's rate.
+    #[cfg(feature = "model")]
+    {
+        Clock {
+            quad_part: arith::ticks_of_nanos(wz_host_sync::monotonic_ns(), frequency()),
+        }
+    }
+    #[cfg(not(feature = "model"))]
+    {
+        let mut ticks = 0_i64;
+        // SAFETY: a live local the call writes.
+        unsafe { QueryPerformanceCounter(&mut ticks) };
+        Clock { quad_part: ticks }
+    }
 }
 
 /// Elapsed time in `unit` between two readings, in pico's arithmetic.
@@ -294,10 +339,7 @@ pub unsafe fn random_fill(buf: *mut c_void, len: usize) {
     feature = "tls-mbedtls"
 ))]
 pub(crate) fn read_file(path: &str) -> Option<alloc::vec::Vec<u8>> {
-    use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_READ, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::Storage::FileSystem::{
-        CreateFileA, ReadFile, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, OPEN_EXISTING,
-    };
+    use windows_sys::Win32::Storage::FileSystem::CreateFileA;
     if path.as_bytes().contains(&0) {
         return None;
     }
@@ -317,39 +359,106 @@ pub(crate) fn read_file(path: &str) -> Option<alloc::vec::Vec<u8>> {
             core::ptr::null_mut(),
         )
     };
+    read_handle(handle, usize::MAX).ok()
+}
+
+/// The whole file at the UTF-8 `path` a config is read from, at most `most` bytes. The path is
+/// opened through the wide API (`CreateFileW`), as zenoh-c's `zc_config_from_file` opens it
+/// through Rust's `std::fs`: a narrow open would read the bytes in the process's ANSI code page and
+/// name another file, or none, for a path with a character outside ASCII.
+#[cfg(feature = "config-document")]
+pub(crate) fn read_config_file(
+    path: &str,
+    most: usize,
+) -> Result<alloc::vec::Vec<u8>, super::ReadRefused> {
+    use windows_sys::Win32::Storage::FileSystem::CreateFileW;
+    if path.as_bytes().contains(&0) {
+        return Err(super::ReadRefused::Unreadable);
+    }
+    let name: alloc::vec::Vec<u16> = path.encode_utf16().chain(core::iter::once(0)).collect();
+    // SAFETY: `name` is NUL-terminated and lives across the call; no security attributes and no
+    // template are passed.
+    let handle = unsafe {
+        CreateFileW(
+            name.as_ptr(),
+            GENERIC_READ,
+            FILE_SHARE_READ,
+            core::ptr::null(),
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            core::ptr::null_mut(),
+        )
+    };
+    read_handle(handle, most)
+}
+
+/// The bytes of the file `handle` was opened on, read to its end and at most `most`, and the
+/// handle closed: the read stops one byte past `most`, so a file larger than the bound is refused
+/// after no more than that. An invalid handle, a failed open, is `Unreadable`.
+#[cfg(any(
+    feature = "transport-link-tls",
+    feature = "transport-link-quic",
+    feature = "tls-mbedtls",
+    feature = "config-document"
+))]
+fn read_handle(
+    handle: windows_sys::Win32::Foundation::HANDLE,
+    most: usize,
+) -> Result<alloc::vec::Vec<u8>, super::ReadRefused> {
+    use super::ReadRefused;
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::ReadFile;
     if handle == INVALID_HANDLE_VALUE {
-        return None;
+        return Err(ReadRefused::Unreadable);
     }
     let mut bytes = alloc::vec::Vec::new();
     let mut chunk = [0u8; 4096];
     let whole = loop {
+        let room = most
+            .saturating_add(1)
+            .saturating_sub(bytes.len())
+            .min(chunk.len());
         let mut got: u32 = 0;
-        // SAFETY: `chunk` is writable for its length, `got` receives the count, and the handle is
-        // open for synchronous reading (no `OVERLAPPED`).
+        // SAFETY: `chunk` is writable for `room` bytes and more, `got` receives the count, and the
+        // handle is open for synchronous reading (no `OVERLAPPED`).
         let ok = unsafe {
             ReadFile(
                 handle,
                 chunk.as_mut_ptr(),
-                u32::try_from(chunk.len()).unwrap_or(u32::MAX),
+                u32::try_from(room).unwrap_or(u32::MAX),
                 &mut got,
                 core::ptr::null_mut(),
             )
         };
         if ok == 0 {
-            break false;
+            break Err(ReadRefused::Unreadable);
         }
         if got == 0 {
-            break true;
+            break Ok(());
         }
         let Some(read) = usize::try_from(got).ok().and_then(|got| chunk.get(..got)) else {
-            break false;
+            break Err(ReadRefused::Unreadable);
         };
         bytes.extend_from_slice(read);
+        if bytes.len() > most {
+            break Err(ReadRefused::PastBound);
+        }
     };
     // SAFETY: the handle is open, and closed once.
     unsafe { CloseHandle(handle) };
-    whole.then_some(bytes)
+    whole.map(|()| bytes)
 }
+
+#[cfg(any(
+    feature = "transport-link-tls",
+    feature = "transport-link-quic",
+    feature = "tls-mbedtls",
+    feature = "config-document"
+))]
+use windows_sys::Win32::{
+    Foundation::GENERIC_READ,
+    Storage::FileSystem::{FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, OPEN_EXISTING},
+};
 
 /// The host primitives of pico's multi-threaded arm: mutex, condvar and task. pico
 /// compiles its own only under `Z_FEATURE_MULTI_THREAD == 1`
@@ -371,8 +480,8 @@ mod threads {
     };
 
     use super::{arith, clock_now, frequency, Clock};
+    use crate::result::Z_ETIMEDOUT;
     use crate::result::{ZResult, Z_ERR_GENERIC, Z_OK};
-    use crate::sync::Z_ETIMEDOUT;
 
     /// pico `_Z_ERR_SYSTEM_TASK_FAILED` (`utils/result.h:87`): what pico's Windows
     /// `_z_task_init` reports when `CreateThread` returns no handle.

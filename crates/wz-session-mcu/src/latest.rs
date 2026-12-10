@@ -34,6 +34,7 @@
 
 use core::cell::{Cell, UnsafeCell};
 
+use wz_session_core::byte_run::RunRef;
 use wz_session_core::caps;
 use wz_session_core::sample_kind::SampleKind;
 use wz_session_core::sink::{SampleRef, SampleSink};
@@ -63,8 +64,9 @@ pub struct Latest<'a> {
 pub trait LatestSlots: Sync {
     /// Keep a sample in cell `index`, cutting the payload to `capacity` bytes (and to the cell's own).
     /// A key longer than `MAX_KEYEXPR_BYTES` is refused: the cell is left as it was and the refusal
-    /// is counted in [`refused_keys`](Self::refused_keys).
-    fn put(&self, index: usize, capacity: usize, key: &str, payload: &[u8], kind: SampleKind);
+    /// is counted in [`refused_keys`](Self::refused_keys). The payload is one slice or a run its
+    /// lender walks, as a reply of a cache answering out of its chunks is.
+    fn put(&self, index: usize, capacity: usize, key: &str, payload: RunRef<'_>, kind: SampleKind);
 
     /// How many samples any cell refused because their key was longer than `MAX_KEYEXPR_BYTES`.
     fn refused_keys(&self) -> u32;
@@ -109,7 +111,7 @@ impl<const N: usize> LatestCell<N> {
         &self,
         capacity: usize,
         key: &str,
-        payload: &[u8],
+        payload: RunRef<'_>,
         kind: SampleKind,
     ) -> Result<(), KeyTooLong> {
         let key_len = key.len();
@@ -121,9 +123,10 @@ impl<const N: usize> LatestCell<N> {
         // no reference into either array exists while this writes.
         unsafe {
             let (cell_payload, cell_key) = (&mut *self.payload.get(), &mut *self.key.get());
-            // `keep` is within both and `key_len` within the key's array, checked above.
-            if let (Some(into), Some(from)) = (cell_payload.get_mut(..keep), payload.get(..keep)) {
-                into.copy_from_slice(from);
+            // `keep` is within the cell's array and `key_len` within the key's, checked above; the
+            // payload is copied as far as the kept bytes reach, whichever form it was lent in.
+            if let Some(into) = cell_payload.get_mut(..keep) {
+                payload.copy_into(into);
             }
             if let Some(into) = cell_key.get_mut(..key_len) {
                 into.copy_from_slice(key.as_bytes());
@@ -203,7 +206,7 @@ unsafe impl<const N: usize> Sync for LatestCell<N> {}
 unsafe impl<const K: usize, const N: usize> Sync for LatestCells<K, N> {}
 
 impl<const K: usize, const N: usize> LatestSlots for LatestCells<K, N> {
-    fn put(&self, index: usize, capacity: usize, key: &str, payload: &[u8], kind: SampleKind) {
+    fn put(&self, index: usize, capacity: usize, key: &str, payload: RunRef<'_>, kind: SampleKind) {
         if let Some(cell) = self.cells.get(index) {
             if cell.put(capacity, key, payload, kind).is_err() {
                 self.refused_keys
@@ -253,7 +256,7 @@ impl SampleSink for LatestSink {
             self.index,
             self.capacity,
             sample.keyexpr,
-            sample.payload,
+            RunRef::of(sample.payload),
             sample.kind,
         );
     }
@@ -342,6 +345,33 @@ mod tests {
 
     fn slots() -> &'static LatestCells<2, 8> {
         Box::leak(Box::new(LatestCells::new()))
+    }
+
+    /// A payload lent in slices is kept as one lent whole is: its bytes in order, cut at the
+    /// capacity across a slice's middle, with the length it arrived with. Turned red by a cut that
+    /// stops at a slice's end, or a copy that writes a slice at the cell's start.
+    #[test]
+    fn a_payload_lent_in_slices_is_kept_in_order_and_cut_at_the_capacity() {
+        let slots = slots();
+        let mut span = [0u8; 32];
+        let chain = wz_session_core::byte_run::laid_in_chunks(&mut span, 3, b"abcdefgh")
+            .expect("a chain of three chunks");
+        slots.put(0, 5, "demo/k", chain.run(), SampleKind::Put);
+        assert_eq!(
+            read(slots, 0),
+            Some((
+                "demo/k".to_owned(),
+                b"abcde".to_vec(),
+                8,
+                SampleKind::Put,
+                1
+            ))
+        );
+        slots.put(1, 8, "demo/k", chain.run(), SampleKind::Put);
+        assert_eq!(
+            read(slots, 1).map(|kept| kept.1),
+            Some(b"abcdefgh".to_vec())
+        );
     }
 
     fn read(

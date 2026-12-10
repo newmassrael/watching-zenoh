@@ -1,0 +1,177 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# wz-open-plan — the reader of a node's configuration document and what it plans: zenoh's JSON5
+# document read into wz's typed form, its verdicts as fields, the keys wz honours, and the
+# defaults a document states where it names none.
+#
+# It was a module of `wz-runtime-tokio`, which was the first host to open a node from a document.
+# Every engine opens from the same document (docs/design/tokio-engine-exit.md, step T1a and
+# section 6, decision 2), and the owner's plan door and the offline tool read it with no engine at
+# all, so the reader is a crate of its own with no runtime in it. Neither a client image nor an MCU
+# image links it: the session core holds no JSON5 reader of a node's document.
+#
+# The tokio runtime re-exports its modules at the paths they always had there.
+#
+# `rlib` only: a Rust-internal seam, like `wz-node-time`.
+
+[package]
+name = "wz-open-plan"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "The reader of a node's configuration document and the defaults it plans from; independent of any runtime."
+publish = false
+# The build script states which capabilities' keys the reader reads (`build.rs`), as metadata an
+# engine's build script reads (`DEP_WZ_OPEN_PLAN_<KEY>`): Cargo unifies this crate's features
+# across the graph, so no feature of the engine can say it.
+links = "wz_open_plan"
+
+[lib]
+name = "wz_open_plan"
+path = "src/lib.rs"
+crate-type = ["rlib"]
+
+[features]
+# zenoh's JSON5 document read into wz's typed form (`zenoh_config`) and its verdicts as fields
+# (`zenoh_config_finding`). The tokio runtime's feature of the same name forwards here.
+# The document's south (`gateway/south`) is read into the core's partition, a list of subregions
+# among its forms (`south-subregions`).
+zenoh-config = ["dep:wz-routing-graph", "wz-router-core/gossip", "wz-session-core/south-subregions"]
+# The features below gate the reader's handling of the keys a capability owns. Each is forwarded
+# by the tokio runtime's feature of the same name, and turns on what that feature turns on in the
+# session core, so the reader is built against the same core in either crate. The four interceptor
+# capabilities (`access-acl`, `access-downsampling`, `access-quota`, `access-qos-overwrite`) also
+# gate their part of `policy_statement` and turn on their rule types in the router core, which
+# `interceptor_rules` names.
+access-acl = [
+    "interceptors",
+    "transport-unicast",
+    "dep:wz-access-control",
+    "wz-router-core/access-acl",
+    "wz-session-core/reply-egress-gate",
+]
+access-downsampling = ["interceptors", "wz-router-core/access-downsampling"]
+# The usrpwd dictionary file the document names, read by the session core's parse
+# (`usrpwd_file`, and the dictionary of `auth_statement`).
+access-extauth-usrpwd = ["wz-session-core/session-extauth"]
+# The RSA identity the document names, checked as the `rsa` crate checks a key it decodes
+# (`pubkey_identity`): the PKCS#1 encoding and the integer arithmetic, no cryptography.
+access-extauth-pubkey = [
+    "dep:pkcs1",
+    "dep:pkcs8",
+    "dep:num-bigint-dig",
+    "dep:num-integer",
+    "dep:num-traits",
+    "dep:zeroize",
+]
+access-qos-overwrite = [
+    "interceptors",
+    "wz-router-core/access-qos-overwrite",
+    "wz-session-core/query-value",
+]
+access-quota = [
+    "interceptors",
+    "wz-router-core/access-quota",
+    "wz-session-core/attachment-bytes",
+    "wz-session-core/query-value",
+]
+# The interceptors a statement asks for, built in the router core's configuration
+# (`PolicyStatement::interceptor_config`). Each interceptor capability above turns it on; a routing
+# engine turns it on with none, for the empty configuration its forwarders are installed with.
+interceptors = ["wz-router-core/interceptors"]
+# What a document means for an open (`open_plan`, `open_facilities`): the reading and the refusals
+# every engine's open runs, read for what the opening engine states it carries. The plan holds the
+# groups an open joins in the port's form and the TLS material in the platform's, reads the
+# certificate files the document names, checks a namespace as the prefix decorator reads it, and
+# holds the process to the limits of its machines.
+open-plan = [
+    "zenoh-config",
+    "session-defaults",
+    "transport-unicast",
+    "wz-session-core/process-runtime",
+    "dep:wz-capi-port",
+    "dep:wz-platform",
+    "dep:wz-tls-pem",
+    "wz-session-core/keyexpr-prefix",
+]
+adminspace-config-hotreload = []
+adminspace-core = []
+keyexpr-includes = ["wz-session-core/keyexpr-includes"]
+plugin-dynamic-loading = []
+routing-router-hat = ["keyexpr-includes"]
+runtime-zero-copy = []
+shared-key-ids = ["wz-session-core/shared-key-ids"]
+# What a session applies itself above its links (`session_defaults`): the publication QoS rules,
+# read with the inclusion test of key expressions and written over a publication's own QoS.
+session-defaults = ["keyexpr-includes", "wz-session-core/pubsub-qos"]
+transport-link-tcp = []
+transport-link-quic = [
+    "transport-link-tcp",
+    "wz-session-core/secure-channel",
+    "wz-session-core/carries-tls-material-at-link",
+    "wz-session-core/carries-tls-empty-roots-refused",
+]
+transport-link-tls = [
+    "transport-link-tcp",
+    "wz-session-core/secure-channel",
+    "wz-session-core/carries-tls-material-at-link",
+    "wz-session-core/carries-tls-empty-roots-refused",
+]
+transport-link-unixpipe = ["transport-link-tcp"]
+transport-multilink = ["wz-session-core/transport-multilink", "access-extauth-pubkey", "transport-unicast"]
+transport-qos = ["wz-session-core/transport-qos"]
+transport-stats = ["wz-session-core/transport-stats"]
+transport-unicast = [
+    "wz-session-core/session-unicast",
+    "wz-session-core/rx-in-place",
+    "wz-session-core/rx-push",
+    "wz-session-core/rx-response",
+    "wz-session-core/rx-control",
+]
+
+[dependencies]
+# A node's role.
+wz-codecs = { path = "../wz-codecs", default-features = false, features = ["alloc"] }
+# The JSON5 reader, the policy document, the limits, the locators and the regions the document
+# names. Without the core's defaults: the reader is a seam every engine's build links, and a default
+# taken here would turn on, in every one of them, what that build did not name.
+wz-session-core = { path = "../wz-session-core", default-features = false, features = ["alloc"] }
+# The per-role timestamping switch the document states.
+wz-node-time = { path = "../wz-node-time" }
+# The link weights and the autoconnect strategies of the document (`zenoh-config`).
+wz-routing-graph = { path = "../wz-routing-graph", optional = true }
+# The rules the interceptors enforce, which the document is compiled into, and the configuration a
+# statement builds (`interceptors`): the core's, so the core never depends on its reader. The
+# gossip policy and its one resolver, which the document's keys are read into (`zenoh-config`).
+wz-router-core = { path = "../wz-router-core", features = ["interceptor-rules"] }
+# The access-control rules the document compiles to (`access-acl`).
+wz-access-control = { path = "../wz-access-control", optional = true }
+# The multicast groups an open joins, as every engine reads them (`open-plan`).
+wz-capi-port = { path = "../wz-capi-port", optional = true }
+# The TLS material an open carries (`open-plan`).
+wz-platform = { path = "../wz-platform", optional = true }
+# The certificate files a document names, read as PEM (`open-plan`).
+wz-tls-pem = { path = "../wz-tls-pem", optional = true }
+# The PKCS#1 decoding of the RSA identity, the one `rsa` 0.9 decodes with (`access-extauth-pubkey`).
+pkcs1 = { version = "0.7", default-features = false, features = ["pem", "std", "pkcs8"], optional = true }
+pkcs8 = { version = "0.10", default-features = false, optional = true }
+# The arithmetic `rsa` 0.9 checks a decoded key with, on its own big integers
+# (`access-extauth-pubkey`).
+num-bigint-dig = { version = "0.8", default-features = false, features = ["zeroize"], optional = true }
+num-integer = { version = "0.1", default-features = false, optional = true }
+num-traits = { version = "0.2", default-features = false, optional = true }
+# The private key's integers and DER are wiped when dropped (`access-extauth-pubkey`).
+zeroize = { version = "1", optional = true }
+
+[dev-dependencies]
+# The plugin search directories are read off real directories.
+tempfile = "3"
+# `pubkey_identity`'s verdicts are pinned against the crate whose checks it transcribes.
+rsa = "0.9"
+rand = "0.8"
+
+[lints]
+workspace = true

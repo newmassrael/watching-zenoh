@@ -37,6 +37,9 @@ use core::ops::Deref;
 #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
 use wz_runtime_core::TimeSource;
 
+mod interface_names;
+pub use interface_names::{InterfaceBounds, InterfaceNames};
+
 /// R311y453 — which LINK PROTOCOL a transport speaks, as a RULE sees it: the wz
 /// mirror of zenoh's `InterceptorLink` (`zenoh-config/src/lib.rs:317-327`), and
 /// the vocabulary of the §5.16 `link_protocols` subject axis.
@@ -423,6 +426,16 @@ pub const DEFAULT_LINK_MTU: usize = 65_535;
 /// the batch it advertises is that (`BoxedLinkDriver::link_rx_capacity`).
 pub const UDP_LINK_MTU: usize = 1450;
 
+/// The largest datagram a zenoh UDP link declares it receives, zenoh's
+/// (`io/zenoh-links/zenoh-link-udp/src/lib.rs` @
+/// `const UDP_MAX_MTU: BatchSize = u16::MAX - 8 - 40;`): the 16-bit length, less a UDP
+/// header and an IPv6 one. Its listener reads each datagram into a buffer of that many bytes
+/// (`io/zenoh-links/zenoh-link-udp/src/unicast.rs` @
+/// `let mut buff = zenoh_buffers::vec::uninit(UDP_MAX_MTU as usize);`), and so does a datagram
+/// link of the zenoh preset. A datagram longer than the buffer is cut by the socket, which the
+/// receive tells and the link refuses whole, a handshake message too: zenoh reads none past it.
+pub const UDP_MAX_MTU: u16 = u16::MAX - 8 - 40;
+
 /// The width of the length a streamed link writes in front of every batch: the
 /// `StreamEnvelope` `payload_len`, a little-endian `u16` (zenoh's `BatchSize`).
 ///
@@ -612,6 +625,13 @@ impl core::fmt::Debug for RoomPermit {
     }
 }
 
+/// Whether this build's session keeps a batch its link refuses to begin
+/// ([`BoxedLinkDriver::tx_offer`] answering `None`) in its send place and offers it again
+/// later. Where it does, a link that still owes a frame may answer a message that must not be
+/// dropped with room: the message waits in its place, whole. Where it does not, the link answers
+/// room only while it can keep the message's frame itself, behind the owed one.
+pub const SESSION_KEEPS_REFUSED: bool = cfg!(wz_link_keeps);
+
 /// R2923 — how a sender asks [`BoxedLinkDriver::wait_for_room`] for room: the
 /// wait it may spend, and whether its message may be dropped.
 ///
@@ -650,6 +670,19 @@ pub enum RoomWait {
 /// once whatever the bound, and the bound is reached only by a stream that does not stop; this
 /// is the bound the writer kept before the key was read.
 pub const BATCHING_TIME_LIMIT_US: u64 = 200;
+
+/// How soon after the last write of a link's batches a sender's own message still joins the open
+/// batch rather than writing it: 8 microseconds. Messages that come faster than a write is made
+/// are a stream, and a write per message would be a system call per message; a request and its
+/// reply are a round trip apart, tens of microseconds, and leave at once.
+///
+/// The floor of the link writer's rule for a sender that writes its own message on its thread,
+/// and of a window the session's senders pace where the link has no writer
+/// (`SessionLinkActions::pace_link_window`): past it, such a sender writes the batch where the
+/// link heard something since its last write or the batching time limit has passed; else what it
+/// leaves is written by a later sender that may, by a batch that fills, or by the thread that
+/// writes it at the limit.
+pub const SENDER_QUIET_FLOOR_US: u64 = 8;
 
 /// What the flush a link's writer runs at idle found (`BoxedLinkDriver::set_idle_flush`):
 /// whether every open batch frame was taken, or a producer held one and it was left open.
@@ -712,6 +745,15 @@ pub struct TxPipeline {
     pub batching_time_limit_us: u64,
     /// `transport/link/tx/queue/allocation/mode`: when the queue's batches are allocated.
     pub allocation: QueueAllocation,
+    /// How long the link's close waits with its stack taking none of what its queue still holds
+    /// and the Close behind it, in microseconds, before it ends its stream whatever is left: the
+    /// session's keep-alive interval, its lease over its keep-alives. Every write the stack takes
+    /// part of gives the close the whole wait again, so a peer that still reads is not cut off
+    /// and one that reads nothing holds the close one interval. Upstream's transmit task drains
+    /// its pipeline onto the link before the link goes, each batch's write bounded by the same
+    /// interval (`io/zenoh-transport/src/unicast/universal/link.rs` @
+    /// `keep_alive_tracker.timeout(),`).
+    pub close_wait_us: u64,
 }
 
 impl TxPipeline {
@@ -719,8 +761,15 @@ impl TxPipeline {
     pub const DEFAULT: Self = Self {
         batching_time_limit_us: BATCHING_TIME_LIMIT_US,
         allocation: QueueAllocation::Lazy,
+        close_wait_us: DEFAULT_KEEP_ALIVE_US,
     };
 }
+
+/// Upstream's default keep-alive interval, in microseconds: its default lease over its default
+/// keep-alives in one (`commons/zenoh-config/src/defaults.rs` @ `lease: 10_000,`), what a link
+/// shaped by no session waits for its stack at its close ([`TxPipeline::close_wait_us`]).
+pub const DEFAULT_KEEP_ALIVE_US: u64 =
+    10_000_000 / crate::session_init_params::KEEP_ALIVE_PER_LEASE as u64;
 
 impl Default for TxPipeline {
     fn default() -> Self {
@@ -958,7 +1007,7 @@ pub trait BoxedLinkDriver {
     }
 
     /// [`Self::wait_for_room_for`] with the room taken: a `Free` answer may carry the slot the
-    /// frame is to be written in, lent as [`Self::tx_slot_acquire`] lends one, and the session
+    /// frame is to be written in, lent as [`Self::tx_lend`] lends one, and the session
     /// writes the frame there without asking for a slot again. A link whose slots other
     /// sessions' links lend too (a pool) answers so, since between a `Free` that only looked
     /// and the acquire that follows another link can take the slot the answer saw, and the
@@ -974,7 +1023,7 @@ pub trait BoxedLinkDriver {
         class: Reliability,
         priority: crate::qos::Priority,
         wait: RoomWait,
-    ) -> (RoomAnswer, Option<TxSlotGrant>) {
+    ) -> (RoomAnswer, Option<TxLent>) {
         (self.wait_for_room_for(class, priority, wait), None)
     }
 
@@ -1070,6 +1119,17 @@ pub trait BoxedLinkDriver {
     /// driver that WRAPS another must forward this.
     fn shape_tx_queue(&self, shape: TxQueueShape) {
         let _ = shape;
+    }
+
+    /// The lease the link's established session adopted, in milliseconds: the longest a link that
+    /// waits for its stream to take what it owes may see none of it taken before it ends as lost,
+    /// as upstream's link ends once its lease runs out
+    /// (`io/zenoh-transport/src/unicast/universal/link.rs` @
+    /// `bail!("{link}: expired after {} milliseconds", lease_tracker.timeout().as_millis());`).
+    /// A driver that never waits for its stream has nothing to bound. A driver that WRAPS another
+    /// must forward this.
+    fn set_lease(&self, lease_ms: u64) {
+        let _ = lease_ms;
     }
 
     /// Have the link's writer run `hook` whenever it is about to wait with nothing to write,
@@ -1324,7 +1384,6 @@ pub trait BoxedLinkDriver {
     /// Read here, on the link driver, because it is the only object that knows
     /// its own scheme and its own local address — deriving it from a dial
     /// locator instead would be wrong for an ACCEPTED link, which never had one.
-    #[cfg(feature = "alloc")]
     fn link_subject(&self) -> Option<&LinkSubject> {
         None
     }
@@ -1405,6 +1464,10 @@ pub trait BoxedLinkDriver {
     /// of [`Self::tx_slot_send`] or [`Self::tx_slot_abort`]. A driver that
     /// WRAPS another must forward all four slot methods, as it does
     /// `send_prioritized`.
+    ///
+    /// Kept for the tokio engine's drivers, which lend through it and
+    /// [`Self::tx_slot_storage`]; a cooperative driver answers [`Self::tx_lend`] alone. Both go
+    /// with the tokio engine (`docs/design/tokio-engine-exit.md`, T9).
     fn tx_slot_acquire(&self, want: usize, priority: crate::qos::Priority) -> Option<TxSlotGrant> {
         let _ = (want, priority);
         None
@@ -1425,6 +1488,21 @@ pub trait BoxedLinkDriver {
         (core::ptr::null_mut(), 0)
     }
 
+    /// The slot the session writes a frame of up to `want` bytes in, with its memory: what the
+    /// session asks, once, where it lends a slot. Its memory is the session's alone, as a grant's
+    /// is, until the slot is passed to exactly one of [`Self::tx_slot_send`] or
+    /// [`Self::tx_slot_abort`]; it is not null, and the headroom lies in it.
+    ///
+    /// The default is [`Self::tx_slot_acquire`] and [`Self::tx_slot_storage`] asked in turn,
+    /// and a grant whose memory is none a frame can be written in handed back
+    /// ([`TxLent::of`]), so a driver that implements those two, or forwards them to one it wraps,
+    /// lends through this unchanged. A driver that keeps its slots' memory itself answers in one
+    /// step what it lends, as every cooperative driver does; the default goes with the tokio
+    /// engine's drivers.
+    fn tx_lend(&self, want: usize, priority: crate::qos::Priority) -> Option<TxLent> {
+        TxLent::of(self, self.tx_slot_acquire(want, priority)?)
+    }
+
     /// Send `len` bytes of a granted slot, starting `start` bytes in (the
     /// headroom the grant named, where the frame begins): the bytes the session
     /// wrote, however far short of the `want` the slot was asked for. Take the slot: it
@@ -1443,6 +1521,69 @@ pub trait BoxedLinkDriver {
         let _ = (slot, start, len, reliability, priority);
         LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
     }
+
+    /// [`Self::tx_slot_send`] of a frame its sender can keep: `None` where the link cannot begin a
+    /// frame now, as a stream link still writing the rest of an earlier one cannot, nothing of
+    /// `slot` read and the slot still the sender's, to offer again or give back; otherwise what
+    /// `tx_slot_send` answers, the slot taken. A send place offers its batch through this and
+    /// keeps a batch the link answers `None` for (`crate::send_place::SendPlace::offer_held`).
+    ///
+    /// The default begins every frame: a link that writes each frame whole, or queues it, has
+    /// no frame of its own to finish first.
+    fn tx_offer(
+        &self,
+        slot: TxSlot,
+        start: usize,
+        len: usize,
+        reliability: Reliability,
+        priority: crate::qos::Priority,
+    ) -> Option<LinkSendOutcome> {
+        Some(self.tx_slot_send(slot, start, len, reliability, priority))
+    }
+
+    /// [`Self::send_prioritized`] of a frame its sender can keep, handed over as bytes: `None`
+    /// where the link has no slot to copy it into or cannot begin it now, nothing of `bytes`
+    /// taken, for the sender to offer again; otherwise what `send_prioritized` answers. A send
+    /// place offers through this a batch it built in a buffer of its own, and keeps one the link
+    /// answers `None` for, as it keeps a lent batch [`Self::tx_offer`] answers `None` for.
+    ///
+    /// The default takes every frame: a link that queues bytes, or writes them whole, has no
+    /// frame of its own to finish first.
+    fn tx_offer_copied(
+        &self,
+        bytes: &[u8],
+        reliability: Reliability,
+        priority: crate::qos::Priority,
+    ) -> Option<LinkSendOutcome> {
+        Some(self.send_prioritized(bytes, reliability, priority))
+    }
+
+    /// Write `close`, a bare Close of this link, as the link's last write: behind every frame the
+    /// link holds and every batch a send place keeps for it ([`Self::tx_kept_none`]). A link
+    /// whose storage has no room for it once what it holds is written as far as its wire takes it
+    /// writes none: a wire that takes nothing is the unresponsive link upstream writes no Close on
+    /// (`io/zenoh-transport/src/unicast/universal/tx.rs` @
+    /// `// Do not enqueue a Close frame on an unresponsive pipeline:`). Upstream's Close leaves behind
+    /// every batch staged before it, the more urgent conduits' too: its transmit pipeline pulls the
+    /// most urgent conduit that holds a batch first, and the Close waits in the least urgent
+    /// (`io/zenoh-transport/src/common/pipeline.rs` @ `while let Some(prio) = self.status.get_pending() {`).
+    /// `at_once` marks a link taken down at once.
+    ///
+    /// The default queues it at the lowest priority, or, `at_once`, ahead of what the link has
+    /// queued ([`Self::send_urgent`]): a link that writes each frame whole has nothing of its
+    /// own to finish first.
+    fn tx_last(&self, close: &[u8], reliability: Reliability, at_once: bool) -> LinkSendOutcome {
+        if at_once {
+            self.send_urgent(close, reliability)
+        } else {
+            self.send_prioritized(close, reliability, crate::qos::Priority::Background)
+        }
+    }
+
+    /// No send place keeps a batch for this link now: what the link held back to write last
+    /// ([`Self::tx_last`]) may go. Told by the walk that offers the kept batches again once it
+    /// leaves none kept. The default holds nothing back.
+    fn tx_kept_none(&self) {}
 
     /// Give a granted slot back unsent: the frame did not fit, or the session
     /// is unwinding. The slot returns to the pool as it is.
@@ -1496,6 +1637,33 @@ pub struct TxSlotGrant {
     pub headroom: usize,
 }
 
+/// A slot a link lent with its memory ([`BoxedLinkDriver::tx_lend`]): the grant, the slot's first
+/// byte and its whole length, the headroom included. A raw pointer, for the reason
+/// [`BoxedLinkDriver::tx_slot_storage`] answers one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TxLent {
+    /// The slot, and the headroom in front of the frame.
+    pub grant: TxSlotGrant,
+    /// The slot's first byte: the headroom's.
+    pub base: *mut u8,
+    /// The slot's length, the headroom included.
+    pub len: usize,
+}
+
+impl TxLent {
+    /// `grant`'s memory, as `driver` names it ([`BoxedLinkDriver::tx_slot_storage`]): `None`,
+    /// the slot handed back, where it names none a frame can be written in (a null pointer, or a
+    /// headroom past the slot), so a driver that misbehaves costs a frame and never leaks a slot.
+    pub fn of<D: BoxedLinkDriver + ?Sized>(driver: &D, grant: TxSlotGrant) -> Option<Self> {
+        let (base, len) = driver.tx_slot_storage(grant.slot);
+        if base.is_null() || grant.headroom > len {
+            driver.tx_slot_abort(grant.slot);
+            return None;
+        }
+        Some(Self { grant, base, len })
+    }
+}
+
 /// The TX conduits a session holds a batch open on at once: one for each priority where the build
 /// carries QoS conduits (`transport-qos`), one otherwise.
 #[cfg(feature = "transport-qos")]
@@ -1515,8 +1683,9 @@ pub const SESSION_TX_CONDUITS: usize = 1;
 /// The extra one is for a link whose writer keeps a slot after [`BoxedLinkDriver::tx_slot_send`]
 /// returns (a stream that took the frame in part, a queue a writer task drains). A link whose
 /// send copies the frame out and frees the slot before it returns needs one slot per conduit,
-/// since a session drains its windows before a transport message: the lwIP datagram driver
-/// lends one (`wz-session-lwip`'s `LENT_MAX`, `limits.tx_lend_slots` in the deploy tables).
+/// since a session drains its windows before a transport message: a datagram link over lwIP
+/// lends one (`wz-session-lwip`'s `LWIP_LINK_TX_SLOTS`, `limits.tx_lend_slots` in the deploy
+/// tables).
 pub const SESSION_TX_SLOTS: usize = SESSION_TX_CONDUITS + 1;
 
 /// Whether a session of this build can carry more than one link to its peer: the
@@ -1554,7 +1723,7 @@ pub struct LinkEndpoints {
 pub type LocatorText = String;
 /// See the `String` form of this alias.
 #[cfg(feature = "session-slot")]
-pub type LocatorText = heapless::String<{ crate::caps::MAX_LOCATOR_LEN }>;
+pub type LocatorText = crate::locator_directory::LocatorText;
 
 /// A locator longer than a link of this build holds one, [`crate::caps::MAX_LOCATOR_LEN`]
 /// bytes under `session-slot`: the link whose end it is cannot name that end, so it is
@@ -1569,9 +1738,10 @@ impl core::fmt::Display for LocatorTooLong {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(
             f,
-            "a locator of {} bytes is longer than MAX_LOCATOR_LEN ({})",
+            "a locator of {} bytes is longer than MAX_LOCATOR_LEN ({}): raise \
+             CONFIG_WZ_LIMIT_MAX_LOCATOR_LEN",
             self.len,
-            crate::caps::MAX_LOCATOR_LEN
+            crate::locator_directory::LOCATOR_TEXT_BYTES
         )
     }
 }
@@ -1586,7 +1756,7 @@ impl LinkEndpoints {
 
     /// See the `String` form of this constant.
     #[cfg(feature = "session-slot")]
-    pub const BOUND: Option<usize> = Some(crate::caps::MAX_LOCATOR_LEN);
+    pub const BOUND: Option<usize> = Some(crate::locator_directory::LOCATOR_TEXT_BYTES);
 
     /// Build a pair from two already-rendered locator strings.
     #[cfg(not(feature = "session-slot"))]
@@ -1719,6 +1889,14 @@ pub fn write_locator<W: TextOut + ?Sized>(kind: LinkKind, end: LinkEnd<'_>, mut 
     kind.locator_text(end).write(&mut out);
 }
 
+/// The longest locator an IP end of a link is written as ([`write_locator`]): an IPv6 end with
+/// every group written out and the widest scope, after the longest scheme of an IP link and with
+/// the metadata a link of that scheme writes. A text that holds this many bytes holds every IP end,
+/// so what holds a link's ends in place sizes itself past it and never meets an IP end it cannot
+/// hold.
+pub const LONGEST_IP_LOCATOR_LEN: usize =
+    "quic/[ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff%4294967295]:65535?rel=0".len();
+
 /// The ends a heap-profile driver keeps, opened once and lent as [`LinkEnds`]: two socket
 /// addresses, or the two names of an addressless link.
 #[cfg(feature = "alloc")]
@@ -1791,10 +1969,10 @@ impl<T: BoxedLinkDriver + ?Sized> LinkEndsText for T {
 /// Every field is an [`Option`], and the distinction is load-bearing — see
 /// [`interfaces`](Self::interfaces).
 ///
-/// Heap profile only: the interface names and the certificate's common name are
-/// owned text, and what reads them is the §5.16 rule engine, which is the heap
-/// profile's.
-#[cfg(feature = "alloc")]
+/// Every storage profile keeps one: the interface names are held as the profile
+/// holds a bounded list ([`InterfaceNames`]). The certificate's common name is
+/// held in place ([`crate::credential_identity::CommonName`]) and read by the §5.16
+/// rule engine, which is the heap profile's, so it is the heap profile's alone.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LinkSubject {
     /// What KIND of link the transport is, or `None` when the driver cannot say
@@ -1820,8 +1998,9 @@ pub struct LinkSubject {
     /// zenoh cannot express that difference: it maps a failed lookup to the same
     /// `vec![]` it uses for "no NICs"
     /// (`io/zenoh-link-commons/src/unicast.rs:112-118`), so upstream silently
-    /// reads a broken syscall as a definite negative.
-    pub interfaces: Option<Vec<String>>,
+    /// reads a broken syscall as a definite negative. A set past the bounds the
+    /// runtime lends ([`InterfaceBounds`]) is not determined either.
+    pub interfaces: Option<InterfaceNames>,
     /// R2698 — the COMMON NAME on the peer's leaf certificate, for a link that
     /// presents one:
     ///
@@ -1841,7 +2020,8 @@ pub struct LinkSubject {
     /// only ever been able to ask "is this peer named X". Splitting it here
     /// would invent a distinction no rule can express and no upstream document
     /// can request.
-    pub cert_common_name: Option<String>,
+    #[cfg(feature = "alloc")]
+    pub cert_common_name: Option<crate::credential_identity::CommonName>,
     /// The zid the public key of the peer's LEAF certificate names
     /// ([`crate::credential_identity::zid_from_spki_der`] over its
     /// `SubjectPublicKeyInfo`), or `None` for a link with no peer certificate.
@@ -1857,7 +2037,6 @@ pub struct LinkSubject {
     pub cert_credential_zid: Option<[u8; crate::credential_identity::CREDENTIAL_ZID_BYTES]>,
 }
 
-#[cfg(feature = "alloc")]
 impl LinkSubject {
     /// A subject nothing is known about — every axis indeterminate. What a
     /// driver with no transport identity reports, and the value a
@@ -1865,9 +2044,77 @@ impl LinkSubject {
     pub const UNKNOWN: Self = Self {
         kind: None,
         interfaces: None,
+        #[cfg(feature = "alloc")]
         cert_common_name: None,
         cert_credential_zid: None,
     };
+
+    /// The subject of a link over IP of `kind`, on the NICs `interfaces` names: what its local
+    /// address resolved to when the link was made, `None` where that address could not be read
+    /// or resolved, which leaves the set indeterminate rather than empty. A link that presents a
+    /// certificate adds it afterwards (`Self::with_cert_common_name`).
+    pub fn ip(kind: LinkKind, interfaces: Option<InterfaceNames>) -> Self {
+        Self {
+            kind: Some(kind),
+            interfaces,
+            ..Self::UNKNOWN
+        }
+    }
+
+    /// The subject of a group link of `kind` joined on `iface`, its locator's `#iface=`. A group
+    /// socket is bound to the group's address, which no NIC holds, so the NIC is the one the
+    /// membership was installed on: a name is that NIC as written, held to `bounds`, an
+    /// address the NICs `resolve` finds holding it, and no `#iface=` leaves the choice to the
+    /// kernel's default route, which nothing here reads, so the set is indeterminate.
+    pub fn group(
+        kind: LinkKind,
+        iface: Option<&str>,
+        bounds: InterfaceBounds,
+        resolve: impl FnOnce(core::net::IpAddr) -> Option<InterfaceNames>,
+    ) -> Self {
+        let interfaces = match iface {
+            None => None,
+            Some(selector) => match selector.parse::<core::net::IpAddr>() {
+                Ok(address) => resolve(address),
+                Err(_) => InterfaceNames::one(bounds, selector),
+            },
+        };
+        Self::ip(kind, interfaces)
+    }
+
+    /// The subject of a link of `kind` that has no IP address (a unix socket, a pipe, a serial
+    /// line, a vsock channel), on the NICs its family states: a definite set, never
+    /// indeterminate, so a rule narrowed by `interfaces` is answered rather than applied blind.
+    /// Each family states upstream's answer for its link, which differs between them.
+    pub fn addressless(kind: LinkKind, interfaces: InterfaceNames) -> Self {
+        Self::ip(kind, Some(interfaces))
+    }
+
+    /// The NICs a serial link on the device at `path` states: the device's name, its path's
+    /// last component, as a NIC names its link; none for a link on pins, which has no device,
+    /// or a path that names nothing. `None` for a name longer than `bounds` hold.
+    pub fn serial_device_names(
+        bounds: InterfaceBounds,
+        path: Option<&str>,
+    ) -> Option<InterfaceNames> {
+        match path.and_then(|path| path.rsplit('/').next()) {
+            Some(name) if !name.is_empty() => InterfaceNames::one(bounds, name),
+            _ => Some(InterfaceNames::NONE),
+        }
+    }
+
+    /// This subject with its interfaces held to `bounds`: a set past them is no longer told, as
+    /// one a stack named past them is not (`InterfaceNames::collect`). What a stack does to the
+    /// link it makes when the runtime lends less than the build holds.
+    pub fn hold_interfaces_to(&mut self, bounds: InterfaceBounds) {
+        if self
+            .interfaces
+            .as_ref()
+            .is_some_and(|names| !names.within(bounds))
+        {
+            self.interfaces = None;
+        }
+    }
 
     /// R2794 — the protocol a RULE sees this link as, derived from its
     /// [`kind`](Self::kind) and never stored beside it.
@@ -1883,17 +2130,23 @@ impl LinkSubject {
     /// chain is readable for one window inside the link's own wiring — before
     /// the stream is split, after which the rustls connection is gone — while
     /// the subject itself is built by a helper shared with every transport that
-    /// never sees a certificate. Threading an `Option<String>` through that
-    /// helper would put a TLS-only parameter on the tcp, vsock, serial and
-    /// unixsock paths, where the only honest argument is `None`.
+    /// never sees a certificate. Threading a name through that helper would put a
+    /// TLS-only parameter on the tcp, vsock, serial and unixsock paths, where the
+    /// only honest argument is `None`. The name is one the link already held to its
+    /// bound where it read the certificate
+    /// ([`crate::credential_identity::link_common_name`]).
+    #[cfg(feature = "alloc")]
     #[must_use]
-    pub fn with_cert_common_name(mut self, cert_common_name: Option<String>) -> Self {
+    pub fn with_cert_common_name(
+        mut self,
+        cert_common_name: Option<crate::credential_identity::CommonName>,
+    ) -> Self {
         self.cert_common_name = cert_common_name;
         self
     }
 
     /// This subject with the zid its peer certificate's key names filled in,
-    /// for the reason and at the moment [`Self::with_cert_common_name`] is:
+    /// for the reason and at the moment `Self::with_cert_common_name` is:
     /// the chain is readable only inside the link's own wiring.
     #[must_use]
     pub fn with_cert_credential_zid(
@@ -1936,9 +2189,10 @@ impl LinkSubject {
     /// `interfaces` axis (`downsampling.rs:92-96` returns early unless EVERY link
     /// of the transport has a listed interface), a second inconsistency between
     /// the two axes that wz does not reproduce.
+    #[cfg(feature = "alloc")]
     pub fn matches_interfaces(&self, interfaces: &[String]) -> bool {
         match &self.interfaces {
-            Some(names) => names.iter().any(|n| interfaces.contains(n)),
+            Some(names) => names.iter().any(|n| interfaces.iter().any(|i| i == n)),
             None => true,
         }
     }
@@ -1951,7 +2205,7 @@ impl LinkSubject {
     ///
     /// An EMPTY `protocols` list means the rule does not narrow by protocol at
     /// all, so it matches everything; the same holds for
-    /// [`opt_matches_interfaces`](Self::opt_matches_interfaces). That is what
+    /// `opt_matches_interfaces`. That is what
     /// makes both axes OPT-IN, as zenoh's `Option<NEVec<_>>` config fields are.
     pub fn opt_matches_protocols(subject: Option<&Self>, protocols: &[InterceptorLink]) -> bool {
         protocols.is_empty() || subject.is_none_or(|s| s.matches_protocols(protocols))
@@ -1959,6 +2213,7 @@ impl LinkSubject {
 
     /// [`matches_interfaces`](Self::matches_interfaces) over an OPTIONAL subject.
     /// See [`opt_matches_protocols`](Self::opt_matches_protocols).
+    #[cfg(feature = "alloc")]
     pub fn opt_matches_interfaces(subject: Option<&Self>, interfaces: &[String]) -> bool {
         interfaces.is_empty() || subject.is_none_or(|s| s.matches_interfaces(interfaces))
     }
@@ -1995,7 +2250,9 @@ pub struct LocalHeld;
 ///   and read by a send of any thread before it begins a fragment chain;
 /// - with `transport-stats`, a transport's partition of the stats registry
 ///   (`TransportMetrics`), which a send counts into where it hands a frame to its link, the read
-///   where it reads one, and the session's calls read.
+///   where it reads one, and the session's calls read;
+/// - with `transport-stats`, a group's partitions of the stats registry (`GroupPartitions`),
+///   which the group's senders and its receive count into and the registry's read copies.
 ///
 /// Each is reached under the locks of its own path alone. The list is the impls of this trait and
 /// no other: it is sealed, so no other value takes a lock of its own by naming the family.
@@ -2023,6 +2280,22 @@ mod own_locked {
 
     #[cfg(feature = "transport-stats")]
     impl Listed for crate::stats_registry::TransportMetrics {}
+
+    #[cfg(all(
+        feature = "transport-stats",
+        feature = "session-multicast",
+        feature = "codec-join",
+        feature = "codec-frame",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    impl Listed for Option<crate::multicast_stats::GroupPartitions> {}
+
+    #[cfg(feature = "session-extshm")]
+    impl Listed for crate::transport_tx::ShmTxSlot {}
+
+    #[cfg(feature = "session-extshm")]
+    impl Listed for crate::extshm::ShmAuthDispatch {}
 }
 
 #[cfg(all(
@@ -2038,6 +2311,22 @@ impl OwnLocked for Option<TxQueueShape> {}
 
 #[cfg(feature = "transport-stats")]
 impl OwnLocked for crate::stats_registry::TransportMetrics {}
+
+#[cfg(all(
+    feature = "transport-stats",
+    feature = "session-multicast",
+    feature = "codec-join",
+    feature = "codec-frame",
+    feature = "codec-close",
+    feature = "storage-profile"
+))]
+impl OwnLocked for Option<crate::multicast_stats::GroupPartitions> {}
+
+#[cfg(feature = "session-extshm")]
+impl OwnLocked for crate::transport_tx::ShmTxSlot {}
+
+#[cfg(feature = "session-extshm")]
+impl OwnLocked for crate::extshm::ShmAuthDispatch {}
 
 /// The heap had no room for a value a runtime keeps behind its pointer
 /// ([`ShareValues::share`], `WrapsActions::wrap_actions` with `alloc` and no `session-slot`).
@@ -2266,6 +2555,18 @@ pub trait SessionRuntime: Runtime + Sized {
     /// Take the hold of `place` and resolve the link it names; `None` once that link was retired,
     /// which a send answers as a link whose writer is gone ([`LinkDropCause::WriterGone`]).
     fn hold_link(place: &Self::LinkPlace) -> Option<Self::LinkHold<'_>>;
+
+    /// Whether this profile's links wait for room when a send asks them to
+    /// ([`BoxedLinkDriver::wait_for_room`] with a wait), as a queue that blocks its sender up to
+    /// the message's deadline does. A profile whose links answer at once, the wait being made by
+    /// the session's owner with nothing of the session held, says `false`: a send that names no
+    /// way of its own is then asked once, as
+    /// [`RoomAsk::Tries`](crate::session_actions::RoomAsk::Tries) asks, and a message that finds
+    /// no room is handed back to its caller unsent, for the owner to keep or to wait for. A
+    /// congestion is settled only as the expiry of a wait some sender made: the link's own, or
+    /// the owner's, which it names by
+    /// [`RoomAsk::Spent`](crate::session_actions::RoomAsk::Spent).
+    const LINKS_WAIT_FOR_ROOM: bool = true;
 }
 
 /// A runtime that makes its shared handle out of an owned [`SessionLinkActions`] bundle (tokio
@@ -3078,6 +3379,66 @@ impl LostCause {
 mod tests {
     use super::*;
 
+    /// The subject's shapes keep "could not determine" apart from "on no NIC": an IP link whose
+    /// address resolved to nothing is `None`, an addressless link's stated empty set is
+    /// `Some([])`, and a group's NIC is its `#iface=` name as written, the NICs holding its
+    /// address, or none where no `#iface=` names one. Turned red by a constructor that folds
+    /// `None` into an empty set, which would make a rule narrowed by `interfaces` skip a link
+    /// it cannot read.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_link_subjects_shapes_keep_an_unread_set_apart_from_an_empty_one() {
+        let bounds = InterfaceBounds::BUILD;
+        let lo = || InterfaceNames::one(bounds, "lo");
+        let ip = LinkSubject::ip(LinkKind::Tcp, lo());
+        assert_eq!((ip.kind, ip.interfaces), (Some(LinkKind::Tcp), lo()));
+        assert_eq!(LinkSubject::ip(LinkKind::Udp, None).interfaces, None);
+        assert!(LinkSubject::ip(LinkKind::Udp, None).matches_interfaces(&[String::from("x")]));
+        assert!(LinkSubject::ip(LinkKind::Tcp, lo()).matches_interfaces(&[String::from("lo")]));
+
+        let piped = LinkSubject::addressless(LinkKind::Unixpipe, InterfaceNames::NONE);
+        assert_eq!(piped.interfaces, Some(InterfaceNames::NONE));
+        assert!(!piped.matches_interfaces(&[String::from("lo")]));
+
+        let named = LinkSubject::group(LinkKind::Udp, Some("eth7"), bounds, |_| unreachable!());
+        assert_eq!(named.interfaces, InterfaceNames::one(bounds, "eth7"));
+        let by_address = LinkSubject::group(LinkKind::Udp, Some("127.0.0.1"), bounds, |address| {
+            assert_eq!(address, core::net::IpAddr::from([127, 0, 0, 1]));
+            lo()
+        });
+        assert_eq!(by_address.interfaces, lo());
+        let unpinned = LinkSubject::group(LinkKind::Udp, None, bounds, |_| unreachable!());
+        assert_eq!(
+            (unpinned.kind, unpinned.interfaces),
+            (Some(LinkKind::Udp), None)
+        );
+    }
+
+    /// A serial link states its device's name, the last component of its path, and nothing for
+    /// a link on pins or a path that ends in a separator. Turned red by a name that keeps the
+    /// directory, which no NIC list carries.
+    #[test]
+    fn a_serial_link_states_its_devices_name() {
+        let bounds = InterfaceBounds::BUILD;
+        let named = |path| LinkSubject::serial_device_names(bounds, Some(path));
+        assert!(named("/dev/ttyUSB0").is_some_and(|names| names.iter().eq(["ttyUSB0"])));
+        assert!(named("COM3").is_some_and(|names| names.iter().eq(["COM3"])));
+        assert_eq!(named("/dev/"), Some(InterfaceNames::NONE));
+        assert_eq!(
+            LinkSubject::serial_device_names(bounds, None),
+            Some(InterfaceNames::NONE)
+        );
+        let short = InterfaceBounds {
+            name_bytes: 3,
+            ..bounds
+        };
+        assert_eq!(
+            LinkSubject::serial_device_names(short, Some("/dev/ttyUSB0")),
+            None,
+            "a device name past the bytes is not told"
+        );
+    }
+
     /// A transmit conduit is the value that keeps a lock of its own (`OwnLocked`), whatever
     /// holds the rest of the session; that no other value is, the trait's sealed list and its
     /// `compile_fail` example hold. Turned red, at build, by the conduit taken off the list.
@@ -3245,6 +3606,39 @@ mod tests {
     /// A row held in the link takes a locator within the bound and refuses the pair when either
     /// end is past it, naming the longer length, as a pair built from text does. Turned red by a
     /// writer that keeps a cut end.
+    /// The widest IP end of every kind of IP link is written in at most
+    /// `LONGEST_IP_LOCATOR_LEN` bytes, and the widest of them in exactly that many. Turned red by
+    /// a scheme or a metadata longer than the constant counts, which would leave an IP end a
+    /// snapshot of a link could not hold.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn the_widest_ip_end_of_every_kind_fits_the_longest_ip_locator() {
+        let widest = SocketAddr::V6(core::net::SocketAddrV6::new(
+            core::net::Ipv6Addr::new(
+                0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff,
+            ),
+            u16::MAX,
+            0,
+            u32::MAX,
+        ));
+        let mut longest = 0;
+        for kind in [
+            LinkKind::Tcp,
+            LinkKind::Udp,
+            LinkKind::UdpReliable,
+            LinkKind::Tls,
+            LinkKind::Quic,
+            LinkKind::QuicDatagram,
+            LinkKind::Ws,
+        ] {
+            let mut text = String::new();
+            write_locator(kind, LinkEnd::Ip(widest), &mut text);
+            assert!(text.len() <= LONGEST_IP_LOCATOR_LEN, "{kind:?}: {text}");
+            longest = longest.max(text.len());
+        }
+        assert_eq!(longest, LONGEST_IP_LOCATOR_LEN);
+    }
+
     #[cfg(feature = "session-slot")]
     #[test]
     fn ends_written_into_a_held_row_refuse_an_end_past_the_bound() {

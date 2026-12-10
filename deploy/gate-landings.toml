@@ -1,0 +1,44 @@
+# The round each gate's landing filed, for the gates under scripts/lib whose header cites
+# `R<landing>` (scripts/lib/gate_provenance_lint.py, its last section): a row table
+# (scripts/lib/row_table.py), `"<gate file name>" = "<round>"`, sorted by name.
+#
+# Written whole by the landing's filing (`gate_provenance_lint.py --fill`, which
+# scripts/file-round.sh runs), never by hand: the round is a fact of the order in which
+# changes reach main, which only the landing knows (docs/design/derived-values-in-derived-files.md).
+
+"api_trace_check.py" = "4980"
+"bash-floor.sh" = "4988"
+"capi_c_engine_symbol_gate.py" = "4975"
+"capi_headers.py" = "5043"
+"capi_manual.py" = "4979"
+"config_reader_source.py" = "4974"
+"crate_layer_gate.py" = "5019"
+"derive_outputs_gate.py" = "5030"
+"derived_merge.py" = "4972"
+"doc_part_sources.py" = "5051"
+"doc_rows.py" = "4976"
+"engine_swap_perf_gate.py" = "4974"
+"failed_lane_evidence_gate.py" = "5006"
+"formal_tools.py" = "4980"
+"gitlinks.py" = "5107"
+"guarded-test.sh" = "4988"
+"host-tier.sh" = "4984"
+"jobs.py" = "5013"
+"lane_verdicts.py" = "5004"
+"night_dispatch.py" = "4982"
+"no_panic_gate.py" = "5006"
+"out_source_hash_gate.py" = "5038"
+"removed_module_callers_gate.py" = "4978"
+"router_pin_warm.py" = "5006"
+"row_table.py" = "4972"
+"sce_pin_copies.py" = "5002"
+"sequential_rates.py" = "4983"
+"sibling_import_path_gate.py" = "4978"
+"size_form_share.py" = "4994"
+"size_register_gate.py" = "5032"
+"test_legs.py" = "4988"
+"test_sets.py" = "4988"
+"tokio_exit_ratchet.py" = "4974"
+"tokio_share_gate.py" = "4974"
+"tree_root.py" = "5004"
+"zephyr_patch_queue.py" = "5024"

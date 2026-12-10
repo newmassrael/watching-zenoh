@@ -15,12 +15,14 @@
 //!
 //! # One frame, in order
 //!
-//! 1. The frame is opened under the profile. A frame shorter than the header
-//!    fails integrity as [`FAILED_SHORT`], with an empty payload.
+//! 1. The frame is opened under the profile. A frame that ends before its
+//!    header does fails integrity as [`FAILED_SHORT`], with an empty payload.
 //! 2. **Integrity.** The CRC, then the rules of the profile's `judge` object:
 //!    the identifier field must equal the expected one in the bits it owns
-//!    ([`FAILED_IDENT`]) and, when the profile says so, the length field must
-//!    agree with the frame ([`FAILED_LENGTH`]). A frame that fails any of them
+//!    ([`FAILED_IDENT`]), each field or part `judge.expect` lists must equal
+//!    the expected one ([`FAILED_FIELD`]), the frame's size must lie in the
+//!    profile's `frame` bounds ([`FAILED_SIZE`]) and, when the profile says so,
+//!    the length field must agree with the frame ([`FAILED_LENGTH`]). A frame that fails any of them
 //!    is [`Status::Integrity`] and moves no state of the stream it is judged in.
 //! 3. **The stream.** Under [`Keying::Indexed`] it is the caller's index. Under
 //!    [`Keying::Senders`] it is the slot of the sender identity the frame's
@@ -32,7 +34,17 @@
 //!    sender holds no slot is [`Status::Integrity`] with no stream.
 //! 4. **The counter**, in that stream's judge: the first intact frame is
 //!    [`Status::First`], the baseline; then the step, reported as the profile's
-//!    `counter_errors` rule says.
+//!    `counter_errors` rule says. A stream given a baseline before its first
+//!    frame, by the profile's `counter.baseline` or by
+//!    [`Receiver::preset_counter`], judges its first frame as a step from it
+//!    too, so it is never `First`.
+//!
+//! # A cycle with no frame
+//!
+//! A caller that judges on a cycle of its own, and has no frame for a stream in
+//! one, asks [`Receiver::no_data`]: [`Status::NoNewData`], with the stream's
+//! timeout judged at that instant, and no state moved. It is not a frame, so
+//! it is not an integrity error, as an empty frame would be.
 //!
 //! # Storage
 //!
@@ -43,9 +55,12 @@
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use crate::e2e_frame::{logical_value, open_view, BuildError, OpenedView, Values};
+use wz_session_core::put_pieces;
+use wz_session_core::text_out::{show, PieceOut, Pieces};
+
+use crate::e2e_frame::{logical_value, open_view, part_value, BuildError, OpenedView, Values};
 use crate::e2e_judge::{CounterReason, CounterWidthError, Judge, JudgeConfig, Judgment};
-use crate::e2e_profile::{CounterErrors, Profile};
+use crate::e2e_profile::{CounterErrors, ExpectedField, Profile};
 
 /// The CRC did not match.
 pub const FAILED_CRC: u8 = 1;
@@ -53,72 +68,14 @@ pub const FAILED_CRC: u8 = 1;
 pub const FAILED_IDENT: u8 = 2;
 /// The length field does not agree with the frame.
 pub const FAILED_LENGTH: u8 = 4;
-/// The frame is shorter than the header.
+/// The frame ends before its header does.
 pub const FAILED_SHORT: u8 = 8;
+/// A field or part the profile's `judge.expect` lists is not the expected one.
+pub const FAILED_FIELD: u8 = 16;
+/// The frame's size lies outside the profile's `frame` bounds.
+pub const FAILED_SIZE: u8 = 32;
 
-/// What a frame was judged to be.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Status {
-    /// Intact, and the next frame of its stream.
-    Ok,
-    /// Intact, and the first of its stream: the baseline.
-    First,
-    /// Intact, and the same counter again.
-    Repeated,
-    /// Intact, and a step above the largest gap.
-    OutOfRange,
-    /// Intact, and a repetition or a step out of range, under a profile that
-    /// reports the two as one.
-    CounterError,
-    /// Not intact: see [`Verdict::failed`].
-    Integrity,
-    /// Intact or not, of a sender no slot holds, so judged in no stream.
-    Unslotted,
-}
-
-/// Why a frame of a sender was judged in no slot.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Unslotted {
-    /// The bound list does not name the sender.
-    NotListed,
-    /// Every slot is taken by another sender.
-    Full,
-}
-
-/// The verdict on one frame.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Verdict {
-    /// What the frame was judged to be.
-    pub status: Status,
-    /// The integrity checks it failed, as `FAILED_*` bits; 0 when intact.
-    pub failed: u8,
-    /// Why it was judged in no slot, for [`Status::Unslotted`].
-    pub unslotted: Option<Unslotted>,
-    /// The stream it was judged in; `None` when it was judged in none.
-    pub stream: Option<usize>,
-    /// The counter it carries; `None` for a frame shorter than the header.
-    pub counter: Option<u64>,
-    /// The step from the stream's baseline, for an intact frame after the first.
-    pub step: Option<u64>,
-    /// The kind, result and sender identity of its message cell, when the
-    /// profile names them and the frame has a header.
-    pub kind: Option<u64>,
-    /// See [`Verdict::kind`].
-    pub result: Option<u64>,
-    /// See [`Verdict::kind`].
-    pub sender: Option<u64>,
-    /// The silence before the frame exceeded the profile's timeout (see
-    /// [`crate::e2e_judge`]); false for a frame judged in no stream, and
-    /// always under a profile that states no timeout (`timeout_ms` 0).
-    pub timeout: bool,
-    /// The silence before the frame, when the stream has an instant to measure
-    /// it from.
-    pub silence_ms: Option<u64>,
-    /// Where the payload starts in the frame.
-    pub payload_offset: usize,
-    /// How long it is.
-    pub payload_bytes: usize,
-}
+pub use wz_session_core::frame_verdict::{Status, Unslotted, Verdict};
 
 /// How a receiver's streams are chosen.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,7 +100,8 @@ pub enum Keying {
 /// Why a receiver was not made.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NewError {
-    /// The expected values do not give the identifier field the profile judges.
+    /// The expected values do not give the identifier field the profile judges,
+    /// or a field or part its `judge.expect` lists.
     Expected(BuildError),
     /// A receiver of no stream or no slot.
     NoStreams,
@@ -168,27 +126,38 @@ pub enum NewError {
     BadBoundList,
 }
 
-impl core::fmt::Display for NewError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Pieces for NewError {
+    fn put_to(&self, out: &mut dyn PieceOut) {
         match self {
-            Self::Expected(e) => write!(f, "expected: {e}"),
-            Self::NoStreams => f.write_str("a receiver keeps at least one stream"),
-            Self::MaxGap { given, limit } => write!(
-                f,
-                "max_gap is 1 to {limit} under this profile, this one is {given}"
+            Self::Expected(e) => put_pieces!(out, "expected: ", e),
+            Self::NoStreams => out.put("a receiver keeps at least one stream"),
+            Self::MaxGap { given, limit } => put_pieces!(
+                out,
+                "max_gap is 1 to ",
+                limit,
+                " under this profile, this one is ",
+                given
             ),
             Self::NoSenderInCell => {
-                f.write_str("keying by sender needs the profile's `cell` to name a `sender` part")
+                out.put("keying by sender needs the profile's `cell` to name a `sender` part")
             }
-            Self::TooManySlots { slots, limit } => write!(
-                f,
-                "{slots} sender slots asked for, and the build allows at most {limit}"
+            Self::TooManySlots { slots, limit } => put_pieces!(
+                out,
+                slots,
+                " sender slots asked for, and the build allows at most ",
+                limit
             ),
-            Self::BadBoundList => f.write_str(
+            Self::BadBoundList => out.put(
                 "the bound list must name at most one sender per slot, each once, each a value \
                  the cell's sender part holds",
             ),
         }
+    }
+}
+
+impl core::fmt::Display for NewError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        show(self, f)
     }
 }
 
@@ -207,15 +176,25 @@ pub enum ReceiveError {
     Counter(CounterWidthError),
 }
 
+impl Pieces for ReceiveError {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        match self {
+            Self::NoSuchStream { stream, streams } => put_pieces!(
+                out,
+                "stream ",
+                stream,
+                " is not one of the receiver's ",
+                streams,
+                " streams"
+            ),
+            Self::Counter(e) => put_pieces!(out, e),
+        }
+    }
+}
+
 impl core::fmt::Display for ReceiveError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Self::NoSuchStream { stream, streams } => write!(
-                f,
-                "stream {stream} is not one of the receiver's {streams} streams"
-            ),
-            Self::Counter(e) => write!(f, "{e}"),
-        }
+        show(self, f)
     }
 }
 
@@ -234,10 +213,116 @@ struct Stream {
     /// The sender that holds the slot, under sender keying.
     sender: Option<u64>,
     /// The CRC of the frame that became the baseline, which the replay admission compares a
-    /// reply carrying the baseline's counter with (`crate::replay_admission`).
+    /// reply carrying the baseline's counter with (`crate::replay_admission`); `None` while the
+    /// baseline is one no frame brought (none, or a preset one).
     #[cfg(feature = "replay")]
     baseline_crc: Option<u64>,
 }
+
+/// A field the profile's `judge.expect` lists, as the receiver judges it: the
+/// bits of its logical value judged and the value they must hold.
+#[derive(Debug, Clone, Copy)]
+struct ExpectedBits {
+    field: usize,
+    mask: u64,
+    value: u64,
+}
+
+/// The streams a receiver keeps, as its keying asks and its build allows.
+enum Table {
+    /// Streams the caller names by index.
+    Indexed(usize),
+    /// Slots senders take in arrival order.
+    Free(usize),
+    /// One slot per listed sender identity, in the list's order.
+    Bound(Vec<u64>),
+}
+
+/// What a receiver is made from, read and refused before any judge is built.
+struct Plan {
+    expected_ident: Option<u64>,
+    expected_fields: Vec<ExpectedBits>,
+    /// The `max_gap` given in place of the profile's, within its limit.
+    max_gap: Option<u64>,
+    table: Table,
+}
+
+/// Read what a receiver of `profile` expects and keeps, refused in the order [`Receiver::new`]
+/// refuses: the identifier, the listed fields, the `max_gap`, then the keying.
+fn plan(
+    profile: &Profile,
+    expected: &Values,
+    keying: Keying,
+    max_gap: Option<u64>,
+    slot_limit: usize,
+) -> Result<Plan, NewError> {
+    let expected_ident = match profile.rules().ident {
+        Some(index) => Some(logical_value(profile, index, expected).map_err(NewError::Expected)?),
+        None => None,
+    };
+    let expected_fields = profile
+        .expected_fields()
+        .iter()
+        .map(|judged| expected_bits(profile, judged, expected))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(NewError::Expected)?;
+    let limit = profile.max_gap_limit();
+    if let Some(given) = max_gap {
+        if given == 0 || given > limit {
+            return Err(NewError::MaxGap { given, limit });
+        }
+    }
+    let table = match keying {
+        Keying::Indexed { streams } => {
+            if streams == 0 {
+                return Err(NewError::NoStreams);
+            }
+            Table::Indexed(streams)
+        }
+        Keying::Senders { slots, bound } => {
+            if slots == 0 {
+                return Err(NewError::NoStreams);
+            }
+            if slots > slot_limit {
+                return Err(NewError::TooManySlots {
+                    slots,
+                    limit: slot_limit,
+                });
+            }
+            let Some(cell) = profile.cell() else {
+                return Err(NewError::NoSenderInCell);
+            };
+            let Some(sender_part) = cell.sender else {
+                return Err(NewError::NoSenderInCell);
+            };
+            let largest = profile.fields()[cell.field].parts[sender_part].largest();
+            match bound {
+                Some(list) => {
+                    let fits = !list.is_empty() && list.len() <= slots;
+                    let each_once = list
+                        .iter()
+                        .enumerate()
+                        .all(|(i, identity)| !list[..i].contains(identity));
+                    if !fits || !each_once || list.iter().any(|&identity| identity > largest) {
+                        return Err(NewError::BadBoundList);
+                    }
+                    Table::Bound(list)
+                }
+                None => Table::Free(slots),
+            }
+        }
+    };
+    Ok(Plan {
+        expected_ident,
+        expected_fields,
+        max_gap,
+        table,
+    })
+}
+
+/// The bytes a receiver keeps for each of its sender slots: the slot's judge and the sender it is
+/// bound to. A report of memory counts it for each slot `E2E_SENDER_SLOTS` lends a receiver.
+pub const SLOT_BYTES: usize = core::mem::size_of::<Stream>();
 
 /// The receiving judge of one message.
 #[derive(Debug, Clone)]
@@ -246,6 +331,8 @@ pub struct Receiver {
     profile: Arc<Profile>,
     /// The logical value the identifier field must carry, when it is judged.
     expected_ident: Option<u64>,
+    /// The fields and parts `judge.expect` lists, in its order.
+    expected_fields: Vec<ExpectedBits>,
     /// Whether the slots are bound by a list (else taken in arrival order).
     bound: bool,
     by_sender: bool,
@@ -281,79 +368,50 @@ impl Receiver {
         max_gap: Option<u64>,
         slot_limit: usize,
     ) -> Result<Self, NewError> {
-        let expected_ident = match profile.rules().ident {
-            Some(index) => {
-                Some(logical_value(&profile, index, expected).map_err(NewError::Expected)?)
-            }
-            None => None,
-        };
-        let limit = profile.max_gap_limit();
-        let config = match max_gap {
+        let plan = plan(&profile, expected, keying, max_gap, slot_limit)?;
+        let config = match plan.max_gap {
             None => profile.judge_config(),
-            Some(given) if given == 0 || given > limit => {
-                return Err(NewError::MaxGap { given, limit })
-            }
-            Some(given) => JudgeConfig {
-                max_gap: given,
+            Some(max_gap) => JudgeConfig {
+                max_gap,
                 ..profile.judge_config()
             },
         };
-        let rules = profile.counter_rules();
         let fresh = |sender: Option<u64>| Stream {
-            judge: Judge::with_rules(config, rules),
+            judge: Judge::for_profile_with(&profile, config),
             sender,
             #[cfg(feature = "replay")]
             baseline_crc: None,
         };
-        let (streams, bound, by_sender): (Vec<Stream>, bool, bool) = match keying {
-            Keying::Indexed { streams } => {
-                if streams == 0 {
-                    return Err(NewError::NoStreams);
-                }
-                ((0..streams).map(|_| fresh(None)).collect(), false, false)
-            }
-            Keying::Senders { slots, bound } => {
-                if slots == 0 {
-                    return Err(NewError::NoStreams);
-                }
-                if slots > slot_limit {
-                    return Err(NewError::TooManySlots {
-                        slots,
-                        limit: slot_limit,
-                    });
-                }
-                let Some(cell) = profile.cell() else {
-                    return Err(NewError::NoSenderInCell);
-                };
-                let Some(sender_part) = cell.sender else {
-                    return Err(NewError::NoSenderInCell);
-                };
-                let largest = profile.fields()[cell.field].parts[sender_part].max_value();
-                let table: Vec<Stream> = match &bound {
-                    Some(list) => {
-                        let fits = !list.is_empty() && list.len() <= slots;
-                        let each_once = list
-                            .iter()
-                            .enumerate()
-                            .all(|(i, identity)| !list[..i].contains(identity));
-                        if !fits || !each_once || list.iter().any(|&identity| identity > largest) {
-                            return Err(NewError::BadBoundList);
-                        }
-                        list.iter().map(|&identity| fresh(Some(identity))).collect()
-                    }
-                    None => (0..slots).map(|_| fresh(None)).collect(),
-                };
-                (table, bound.is_some(), true)
-            }
+        let (streams, bound, by_sender): (Vec<Stream>, bool, bool) = match plan.table {
+            Table::Indexed(streams) => ((0..streams).map(|_| fresh(None)).collect(), false, false),
+            Table::Free(slots) => ((0..slots).map(|_| fresh(None)).collect(), false, true),
+            Table::Bound(list) => (
+                list.iter().map(|&identity| fresh(Some(identity))).collect(),
+                true,
+                true,
+            ),
         };
         Ok(Self {
             profile,
-            expected_ident,
+            expected_ident: plan.expected_ident,
+            expected_fields: plan.expected_fields,
             bound,
             by_sender,
             streams,
             counts: Counts::default(),
         })
+    }
+
+    /// What [`Self::new`] refuses, judged without making the receiver: a catalog judges every
+    /// subscribing node's receiver this way, and builds no judge.
+    pub(crate) fn check(
+        profile: &Profile,
+        expected: &Values,
+        keying: Keying,
+        max_gap: Option<u64>,
+        slot_limit: usize,
+    ) -> Result<(), NewError> {
+        plan(profile, expected, keying, max_gap, slot_limit).map(|_| ())
     }
 
     /// The profile the receiver judges under.
@@ -414,6 +472,9 @@ impl Receiver {
             stream
         };
         let held = &self.streams[slot];
+        // A preset baseline is no frame of the publisher's, so nothing it sent can be stale
+        // against it or its duplicate.
+        held.baseline_crc?;
         let baseline = held.judge.baseline()?;
         let bits = held.judge.config().counter_bytes * 8;
         Some(crate::replay_admission::Standing {
@@ -423,6 +484,58 @@ impl Receiver {
             baseline_crc: held.baseline_crc,
             // A counter field is 1 to 8 bytes, so its width fits a byte.
             mask: crate::e2e_crc::width_mask(bits as u8),
+        })
+    }
+
+    /// Hold `counter` as the last counter `stream` accepted, so its next intact
+    /// frame is judged as a step from it rather than becoming the baseline
+    /// unjudged; it replaces any baseline the stream holds, and moves no
+    /// instant. Under sender keying `stream` is a slot, `0..streams()`,
+    /// whichever sender holds it or takes it later.
+    ///
+    /// Fails, and changes nothing, for a stream the receiver does not have or a
+    /// counter the profile's counter field cannot hold.
+    pub fn preset_counter(&mut self, stream: usize, counter: u64) -> Result<(), ReceiveError> {
+        let streams = self.streams.len();
+        let Some(held) = self.streams.get_mut(stream) else {
+            return Err(ReceiveError::NoSuchStream { stream, streams });
+        };
+        held.judge.preset(counter).map_err(ReceiveError::Counter)?;
+        #[cfg(feature = "replay")]
+        {
+            held.baseline_crc = None;
+        }
+        Ok(())
+    }
+
+    /// The verdict on a cycle in which `stream` received no frame, at `now_ms`:
+    /// [`Status::NoNewData`], its timeout and silence judged as
+    /// [`Judge::poll`] judges them. It moves nothing: no baseline, no instant,
+    /// no slot. Under sender keying `stream` is a slot, `0..streams()`.
+    ///
+    /// Fails for a stream the receiver does not have.
+    pub fn no_data(&self, stream: usize, now_ms: u64) -> Result<Verdict, ReceiveError> {
+        let Some(held) = self.streams.get(stream) else {
+            return Err(ReceiveError::NoSuchStream {
+                stream,
+                streams: self.streams.len(),
+            });
+        };
+        let judgment = held.judge.poll(now_ms);
+        Ok(Verdict {
+            status: Status::NoNewData,
+            failed: 0,
+            unslotted: None,
+            stream: Some(stream),
+            counter: None,
+            step: None,
+            kind: None,
+            result: None,
+            sender: None,
+            timeout: judgment.timeout_error,
+            silence_ms: judgment.silence_ms,
+            payload_offset: 0,
+            payload_bytes: 0,
         })
     }
 
@@ -504,13 +617,19 @@ impl Receiver {
         Ok(verdict)
     }
 
-    /// The verdict on a frame shorter than the header. Under indexed keying it
+    /// The verdict on a frame that ends before its header does. Under indexed keying it
     /// is judged in its stream as a frame that is not intact, which moves
     /// nothing; under sender keying it names no sender and so no stream.
     fn short(&mut self, stream: usize, len: usize, now_ms: u64) -> Result<Verdict, ReceiveError> {
+        // Every bound is at least the header's end, so a frame short of it is below any floor.
+        let size = if self.profile.frame().admits(len) {
+            0
+        } else {
+            FAILED_SIZE
+        };
         let mut verdict = Verdict {
             status: Status::Integrity,
-            failed: FAILED_SHORT,
+            failed: FAILED_SHORT | size,
             unslotted: None,
             stream: None,
             counter: None,
@@ -548,6 +667,16 @@ impl Receiver {
             if opened.value(&self.profile, index) & owned != expected {
                 failed |= FAILED_IDENT;
             }
+        }
+        if self
+            .expected_fields
+            .iter()
+            .any(|judged| opened.value(&self.profile, judged.field) & judged.mask != judged.value)
+        {
+            failed |= FAILED_FIELD;
+        }
+        if !self.profile.frame().admits(opened.frame_bytes()) {
+            failed |= FAILED_SIZE;
         }
         if rules.length && !opened.length_matches_frame {
             failed |= FAILED_LENGTH;
@@ -614,4 +743,35 @@ impl Receiver {
             CounterReason::OutOfRange => Status::OutOfRange,
         }
     }
+}
+
+/// The bits of `judged`'s field a frame must carry under `expected`: the bits
+/// the field owns and its logical value, or the bits of the parts listed and
+/// their values.
+fn expected_bits(
+    profile: &Profile,
+    judged: &ExpectedField,
+    expected: &Values,
+) -> Result<ExpectedBits, BuildError> {
+    let field = &profile.fields()[judged.field];
+    if judged.parts.is_empty() {
+        let mask = field.owned_bits();
+        let value = logical_value(profile, judged.field, expected)? & mask;
+        return Ok(ExpectedBits {
+            field: judged.field,
+            mask,
+            value,
+        });
+    }
+    let mut bits = ExpectedBits {
+        field: judged.field,
+        mask: 0,
+        value: 0,
+    };
+    for &part in &judged.parts {
+        let spec = &field.parts[part];
+        bits.mask |= spec.max_value() << spec.lsb;
+        bits.value |= part_value(profile, judged.field, part, expected)? << spec.lsb;
+    }
+    Ok(bits)
 }

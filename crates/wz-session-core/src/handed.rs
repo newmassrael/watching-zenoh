@@ -25,8 +25,9 @@
 //! that is not one the publish was dropped on, whatever place it holds.
 
 use alloc::vec::Vec;
+use core::mem::MaybeUninit;
 
-use crate::bounded::{BoundedVec, CapacityFull, Lent, OnUse, SeqsGrow};
+use crate::bounded::{room, BoundedVec, CapacityFull, Lent, OnUse, SeqsGrow};
 use crate::byte_cells::{zeroed_bytes, ByteBuf, LentByteCells};
 use crate::publish_options::{PublishEncoding, PublishOptions};
 use crate::qos::Priority;
@@ -56,46 +57,65 @@ impl HandedLimits {
 
 /// A set of the places of a session's table of rooms, `WORDS` words of bits, read when the
 /// table's mark stood at [`Self::as_of`]: the faces a droppable publish was dropped on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// `repr(C)`: the counts lie first, at the same offsets for every `WORDS`. Only the words up to the
+// highest place inserted are written, and every walk reads them through `used`, so making a set
+// writes no word and no walk is compiled against `WORDS`: only an insert asks the room, as a
+// value read from memory (`bounded::room`). A set of one word is walked by the code a set of
+// sixteen is: a capacity is data, not code.
+#[derive(Clone, Copy)]
+#[repr(C)]
 pub struct FaceSlots<const WORDS: usize> {
-    words: [u64; WORDS],
     as_of: u64,
+    /// The words written, the first of the storage: every word past them is no place's.
+    used: usize,
     every: bool,
+    words: [MaybeUninit<u64>; WORDS],
 }
 
 impl<const WORDS: usize> FaceSlots<WORDS> {
-    /// No place, of a table whose mark stands at `as_of`.
+    /// No place, of a table whose mark stands at `as_of`, with nothing of the words written.
     pub const fn none(as_of: u64) -> Self {
         Self {
-            words: [0; WORDS],
             as_of,
+            used: 0,
             every: false,
+            words: [const { MaybeUninit::uninit() }; WORDS],
         }
+    }
+
+    /// The words written.
+    fn held(&self) -> &[u64] {
+        // SAFETY: the first `used` words were written by `insert_bit`, which keeps `used` at most
+        // the room, `WORDS`; a `MaybeUninit<u64>` has the layout of a `u64`.
+        unsafe { core::slice::from_raw_parts(self.words.as_ptr().cast::<u64>(), self.used) }
     }
 
     /// Add place `at`. A place past the set's words marks the set as every face's
     /// ([`Self::is_every`]): a publish dropped on a face the set cannot name is dropped on all.
     pub fn insert(&mut self, at: usize) {
-        match bit_of(at).and_then(|(word, bit)| Some((self.words.get_mut(word)?, bit))) {
-            Some((word, bit)) => *word |= bit,
-            None => self.every = true,
+        // SAFETY: the storage holds `room::<WORDS>()` words, `WORDS` of them, of which the first
+        // `used` are written, and the set is borrowed alone.
+        let named = unsafe {
+            insert_bit(
+                &mut self.used,
+                self.words.as_mut_ptr().cast::<u64>(),
+                room::<WORDS>(),
+                at,
+            )
+        };
+        if !named {
+            self.every = true;
         }
     }
 
     /// Whether place `at` is in the set.
     pub fn contains(&self, at: usize) -> bool {
-        self.every
-            || bit_of(at).is_some_and(|(word, bit)| {
-                self.words.get(word).is_some_and(|held| (held & bit) != 0)
-            })
+        self.every || holds_bit(self.held(), at)
     }
 
     /// How many places the set names.
     pub fn len(&self) -> usize {
-        self.words
-            .iter()
-            .map(|word| word.count_ones() as usize)
-            .fold(0, usize::saturating_add)
+        count_bits(self.held())
     }
 
     /// Whether the set names no place, nor every face.
@@ -106,6 +126,20 @@ impl<const WORDS: usize> FaceSlots<WORDS> {
     /// Whether the set names a place it has no word for, and so stands for every face.
     pub const fn is_every(&self) -> bool {
         self.every
+    }
+
+    /// The highest place the set names by its words, `None` where it names none: what a walk of
+    /// its places in order stops at. A set of every face ([`Self::is_every`]) names no place past
+    /// its words.
+    pub fn last(&self) -> Option<usize> {
+        let held = self.held();
+        let (at, word) = held
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, word)| **word != 0)?;
+        at.checked_mul(u64::BITS as usize)?
+            .checked_add(word.ilog2() as usize)
     }
 
     /// Whether the face that took place `at` at the table's mark `since` is one of the set: its
@@ -128,6 +162,93 @@ impl<const WORDS: usize> FaceSlots<WORDS> {
     pub const fn as_of(&self) -> u64 {
         self.as_of
     }
+
+    /// The set's words, a word it never wrote as no place: what a holder that keeps a set as
+    /// words where no lock orders its reads writes (`crate::filter_verdicts::PreparedPuts`), and
+    /// [`Self::of_words`] reads back.
+    pub fn to_words(&self) -> [u64; WORDS] {
+        let mut words = [0; WORDS];
+        for (at, held) in words.iter_mut().zip(self.held()) {
+            *at = *held;
+        }
+        words
+    }
+
+    /// The set [`Self::to_words`] wrote of a set read at the mark `as_of`, every face's when
+    /// `every` ([`Self::is_every`]).
+    pub fn of_words(as_of: u64, every: bool, words: [u64; WORDS]) -> Self {
+        let mut set = Self::none(as_of);
+        set.every = every;
+        for (at, word) in set.words.iter_mut().zip(words) {
+            at.write(word);
+        }
+        set.used = WORDS;
+        set
+    }
+}
+
+impl<const WORDS: usize> PartialEq for FaceSlots<WORDS> {
+    /// The same mark and the same places: a word one set never wrote names no place, as a word of
+    /// zero bits does.
+    fn eq(&self, other: &Self) -> bool {
+        self.as_of == other.as_of
+            && self.every == other.every
+            && same_bits(self.held(), other.held())
+    }
+}
+
+impl<const WORDS: usize> Eq for FaceSlots<WORDS> {}
+
+impl<const WORDS: usize> core::fmt::Debug for FaceSlots<WORDS> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("FaceSlots")
+            .field("words", &self.held())
+            .field("as_of", &self.as_of)
+            .field("every", &self.every)
+            .finish()
+    }
+}
+
+/// Set the bit of place `at` in the words at `words`, a storage of `room` words of which the
+/// first `*used` are written, each word from `*used` to the place's own written zero first:
+/// whether the place has a word there. One body for every width, the room a value.
+///
+/// # Safety
+/// `words` is valid for reads and writes of `room` words, the first `*used` of them written,
+/// `*used` at most `room`, and nothing else reaches them for the call.
+// Out of line: every set of every width inserts through this one body.
+#[inline(never)]
+unsafe fn insert_bit(used: &mut usize, words: *mut u64, room: usize, at: usize) -> bool {
+    let Some((word, bit)) = bit_of(at).filter(|&(word, _)| word < room) else {
+        return false;
+    };
+    while *used <= word {
+        // SAFETY: `*used` is at most `word`, below `room`, so the word lies in the storage.
+        unsafe { words.add(*used).write(0) };
+        *used = used.saturating_add(1);
+    }
+    // SAFETY: `word` is below `*used`, a word written, and below `room`.
+    unsafe { *words.add(word) |= bit };
+    true
+}
+
+/// Whether the bit of place `at` is set in `words`; a place past them is not.
+fn holds_bit(words: &[u64], at: usize) -> bool {
+    bit_of(at).is_some_and(|(word, bit)| words.get(word).is_some_and(|held| (held & bit) != 0))
+}
+
+/// How many bits `words` set.
+fn count_bits(words: &[u64]) -> usize {
+    words
+        .iter()
+        .map(|word| word.count_ones() as usize)
+        .fold(0, usize::saturating_add)
+}
+
+/// Whether `a` and `b` set the same bits, a word past either's end read as zero bits.
+fn same_bits(a: &[u64], b: &[u64]) -> bool {
+    let word = |words: &[u64], at: usize| words.get(at).copied().unwrap_or(0);
+    (0..a.len().max(b.len())).all(|at| word(a, at) == word(b, at))
 }
 
 /// The word of place `at` and its bit there.
@@ -561,6 +682,62 @@ mod tests {
         handed.give_back(second);
     }
 
+    /// A set written as words and read back is the set it was: its mark, its places, and whether it
+    /// stands for every face; a set that never wrote its second word reads it back as no place.
+    /// Turned red by a word of the set left out of `FaceSlots::to_words`, or a mark or an
+    /// `every` that `FaceSlots::of_words` does not carry.
+    #[test]
+    fn a_set_read_back_from_its_words_is_the_set() {
+        let mut set = FaceSlots::<WORDS>::none(9);
+        set.insert(3);
+        set.insert(64 + 5);
+        let back = FaceSlots::of_words(set.as_of(), set.is_every(), set.to_words());
+        assert!(back == set, "the places and the mark");
+        assert!(back.names(3, 9) && back.names(69, 1) && !back.names(4, 1));
+        assert!(
+            !back.names(3, 10),
+            "a face placed after the mark is no place of it"
+        );
+
+        let mut short = FaceSlots::<WORDS>::none(2);
+        short.insert(1);
+        assert_eq!(short.to_words(), [0b10, 0], "an unwritten word is no place");
+        let back = FaceSlots::of_words(short.as_of(), short.is_every(), short.to_words());
+        assert!(back == short && back.len() == 1);
+
+        let mut every = FaceSlots::<WORDS>::none(4);
+        every.insert(WORDS * 64);
+        assert!(every.is_every(), "CONTROL: a place past the words");
+        let back = FaceSlots::of_words(every.as_of(), every.is_every(), every.to_words());
+        assert!(back.is_every() && back.contains(1000));
+    }
+
+    /// The highest place a set names is read from its words, across words and from a set read
+    /// back from them; a set that names none has none. Turned red by a bit counted from the wrong
+    /// end of its word, or a word past the first not walked.
+    #[test]
+    fn a_sets_last_place_is_its_highest() {
+        let mut set = FaceSlots::<WORDS>::none(0);
+        assert_eq!(set.last(), None, "an empty set has no last place");
+        set.insert(0);
+        assert_eq!(set.last(), Some(0));
+        set.insert(5);
+        set.insert(3);
+        assert_eq!(set.last(), Some(5), "the highest, not the last inserted");
+        set.insert(64 + 2);
+        assert_eq!(set.last(), Some(66), "a place of the second word");
+        let back = FaceSlots::of_words(set.as_of(), set.is_every(), set.to_words());
+        assert_eq!(back.last(), Some(66), "read back from its words");
+        let mut low = FaceSlots::<WORDS>::none(0);
+        low.insert(64 + 1);
+        let back = FaceSlots::of_words(0, false, low.to_words());
+        assert_eq!(
+            back.last(),
+            Some(65),
+            "CONTROL: an empty first word is passed"
+        );
+    }
+
     /// The same where the table takes its memory on use: its rows and its places its own, two of
     /// each, places of 32 bytes. Turned red by a place given back that the next publish does not
     /// find, or a place taken past the count.
@@ -693,6 +870,36 @@ mod tests {
         );
         assert_eq!(set.len(), 1);
         assert!(!set.is_empty());
+    }
+
+    /// A set writes the words up to the highest place inserted, in whatever order the places
+    /// come, and names those places alone; two sets of the same places and mark are equal, and a
+    /// set of another mark is not. Turned red by a word left unwritten below a later place (a
+    /// place read off memory never written), or a set that names a place of a word written zero.
+    #[test]
+    fn a_set_writes_its_words_up_to_its_highest_place_in_any_order() {
+        let empty = FaceSlots::<WORDS>::none(4);
+        assert!(empty.is_empty());
+        assert_eq!(empty.len(), 0);
+        assert!(!empty.contains(0));
+        let mut set = FaceSlots::<WORDS>::none(4);
+        set.insert(70);
+        set.insert(3);
+        assert!(set.contains(70));
+        assert!(set.contains(3));
+        assert!(!set.contains(4), "a place of the word written zero");
+        assert!(!set.contains(71));
+        assert_eq!(set.len(), 2);
+        assert!(!set.is_every());
+        let mut other = FaceSlots::<WORDS>::none(4);
+        other.insert(3);
+        assert_ne!(set, other, "CONTROL: a set of fewer places");
+        other.insert(70);
+        assert_eq!(set, other);
+        let mut later = FaceSlots::<WORDS>::none(5);
+        later.insert(3);
+        later.insert(70);
+        assert_ne!(set, later, "a set read at another mark");
     }
 
     /// A set past its words stands for every face, and a publish dropped on every face is not

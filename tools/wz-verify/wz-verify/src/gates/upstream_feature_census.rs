@@ -4,6 +4,12 @@
 //! `upstream-feature-census`: the upstream `zenoh` crate's capability features as a denominator,
 //! and the wz cargo feature that answers each one as the numerator.
 //!
+//! The pre-push hook and `scripts/run-ci.sh` run this gate as `scripts/wz-verify.sh
+//! upstream_feature_census`, in place of its script. The script stays for `--upstream`, which reads
+//! a machine's provisioned upstream, and for the modules that import it
+//! (`scripts/host-bench/ap_matrix`, `family_notice_gate`, `rust_api_surface`,
+//! `upstream_citation_anchor_gate`, `z8_upstream_suite`), until they are ported.
+//!
 //! The port of `scripts/lib/upstream_feature_census.py`, whose docstring states the gap (an
 //! upstream capability that grew is invisible from a wz atom), the two arms and why they are
 //! separate invocations. In its default mode (the shape arm and the pin arm, what Layer C0 and the
@@ -37,9 +43,26 @@ use serde_json::{json, Map, Value};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{prog, Arg, Cli, Context, Gate, Report};
+use crate::gate::{prog, Arg, Cli, Context, Gate, Origin, Reads, Report};
 use crate::gates::gate_reason_claims::{pin_file_sources, UPSTREAM_SOURCES};
 use crate::text::py_str_list;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: true,
+    paths: &[""],
+    env: &[],
+    outside: &["the location of the tree"],
+};
+
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
 
 /// The upstream this census grades, keyed as the pin deriver keys it.
 pub const UPSTREAM_URL: &str = "https://github.com/eclipse-zenoh/zenoh";
@@ -50,9 +73,9 @@ const WORKSPACE_MANIFEST: &str = "crates/Cargo.toml";
 
 /// Features that are upstream capability toggles by shape but not by meaning, with the reason.
 pub const PINNED_NON_CAPABILITY: [(&str, &str); 3] = [
-    ("internal", "widens the VISIBILITY of zenoh-internal items to other zenoh crates (`zenoh-keyexpr/internal` et al). It gates no capability an operator can deploy -- a node built with and without it speaks the same wire"),
+    ("internal", r#"widens the VISIBILITY of zenoh-internal items to other zenoh crates (zenoh-keyexpr's, `commons/zenoh-keyexpr/src/key_expr/borrowed.rs` @ `#[cfg(feature = "internal")]`, et al). It gates no capability an operator can deploy -- a node built with and without it speaks the same wire"#),
     ("internal_config", "un-hides config-struct internals to zenoh's own crates. Same shape as `internal`, one crate narrower"),
-    ("test", "R2230: ARRIVED in 1.10.0. It exposes zenoh-transport's own test scaffolding -- `pub mod test_helpers`, `TransportManagerBuilder::build_test`, and the `#[cfg(all(test, feature = \"test\"))]` auth unit tests. Same class as `internal`: a visibility toggle over items upstream wrote for its own suite, gating no capability an operator can deploy, and a node built with and without it speaks the same wire"),
+    ("test", r#"R2230: ARRIVED in 1.10.0. It exposes zenoh-transport's own test scaffolding -- its helpers module (`io/zenoh-transport/src/unicast/mod.rs` @ `pub mod test_helpers;`), the transport manager builder's test constructor (`io/zenoh-transport/src/manager.rs` @ `pub fn build_test(self, handler: Arc<dyn TransportEventHandler>)`), and the auth unit tests (`io/zenoh-transport/src/unicast/establishment/ext/auth/pubkey.rs` @ `#[cfg(all(test, feature = "test"))]`). Same class as `internal`: a visibility toggle over items upstream wrote for its own suite, gating no capability an operator can deploy, and a node built with and without it speaks the same wire"#),
 ];
 
 /// One row of the census: the upstream feature, the wz feature that answers it (none when
@@ -154,7 +177,7 @@ pub const ANSWERS: [Answer<'static>; 21] = [
     (
         "tracing-instrument",
         Some("tracing-instrument"),
-        "the facade's forwarding feature, to `zenoh-runtime`'s, `zenoh-task`'s and the engine's (`wz-capi-core`, `wz-runtime-tokio`): the caller's tracing span rides onto the runtime a future is spawned on, for every spawn of the family's pool, of a `TaskController` or `TerminatableTask`, and of the engine, whose drive takes the span current at `open` (or at a scout, or at a close) onto the threads and local tasks it does that work on (`caller_span::CallerSpan`) and whose runtime spawns carry it on (`runtime_pool::in_caller_span`), as upstream's `open` spawns its transport tasks and runs its close in the caller's context. An instrumentation axis, not a protocol capability: each of those crates' tests runs a spawn with the feature on and off, and the facade's opens a session inside a span and closes it inside another, and finds its faces' spans and its close under them exactly when the feature is on",
+        r#"the facade's forwarding feature, to zenoh-runtime's (`commons/zenoh-runtime/src/lib.rs` @ `#[cfg(feature = "tracing-instrument")]`), zenoh-task's (`commons/zenoh-task/src/lib.rs` @ `#[cfg(feature = "tracing-instrument")]`), the platform's (`wz_platform`) and the tokio runtime's: the caller's tracing span rides onto the runtime a future is spawned on, for every spawn of the family's pool, of a `TaskController` or `TerminatableTask`, and of either engine, which takes the span current at `open` (or at a scout, or at a close) onto the threads and local tasks it does that work on through the one carrier both cross with (`caller_span::CallerSpan`), the tokio engine's runtime spawns carrying it on (`runtime_pool::in_caller_span`), as upstream's `open` spawns its transport tasks and runs its close in the caller's context. An instrumentation axis, not a protocol capability: each of those crates' tests runs a spawn with the feature on and off, and the facade's open a session inside a span and close it inside another, and find its callbacks (on either engine), its faces' spans (on the tokio engine) and its close under them exactly when the feature is on"#,
     ),
     (
         "unstable",
@@ -164,7 +187,7 @@ pub const ANSWERS: [Answer<'static>; 21] = [
     (
         "uring",
         Some("runtime-tokio-uring"),
-        "the io_uring fixed-buffer read adapter (`uring.rs`) and the reactor that drives it (`uring_reactor.rs`); on Linux a TCP, unix-domain stream, unixpipe or vsock link picks the ring body when the feature is on (`StreamReadDriver::choose_ring`), and so does a dialed, connected UDP link (`UdpReadDriver`), as upstream's `rx_task_uring` dispatch picks it for a link whose `get_fd` answers (`link_ring_fd.rs` holds the table row by row). The reactor cuts a stream link's completions by its length prefixes and hands a datagram link's up one datagram per frame, upstream's `setup_fragmented_read` and `setup_read`; an unconnected UDP socket stays off the ring on both sides. ARRIVED in 1.10.0 and was judged UNANSWERED at R2230 on the belief that wz had no io_uring path and that `uring.rs` shared only a name with it; both were wrong, and the module headers that said no link selects it were stale too. It adds no link scheme and moves no byte on the wire, so it is a row and not an exclusion on this table's own precedent: `stats` and `tracing-instrument` are rows though neither touches the wire, while every PINNED_NON_CAPABILITY entry is a VISIBILITY toggle",
+        "the io_uring fixed-buffer read adapter (`uring.rs`) and the reactor that drives it (`uring_reactor.rs`); on Linux a TCP, unix-domain stream, unixpipe or vsock link picks the ring body when the feature is on (`StreamReadDriver::choose_ring`), and so does a dialed, connected UDP link (`UdpReadDriver`), as upstream's dispatch (`io/zenoh-transport/src/unicast/universal/link.rs` @ `async fn rx_task_uring(`) picks it for a link whose descriptor answers (`io/zenoh-transport/src/unicast/universal/link.rs` @ `link.link.get_fd()?`) (`link_ring_fd.rs` holds the table row by row). The reactor cuts a stream link's completions by its length prefixes and hands a datagram link's up one datagram per frame, upstream's two ring reads (`io/zenoh-transport/src/unicast/universal/link.rs` @ `r.setup_fragmented_read(link.link.get_fd()?, ring_cb)` and `io/zenoh-transport/src/unicast/universal/link.rs` @ `r.setup_read(link.link.get_fd()?, ring_cb)`); an unconnected UDP socket stays off the ring on both sides. ARRIVED in 1.10.0 and was judged UNANSWERED at R2230 on the belief that wz had no io_uring path and that `uring.rs` shared only a name with it; both were wrong, and the module headers that said no link selects it were stale too. It adds no link scheme and moves no byte on the wire, so it is a row and not an exclusion on this table's own precedent: `stats` and `tracing-instrument` are rows though neither touches the wire, while every PINNED_NON_CAPABILITY entry is a VISIBILITY toggle",
     ),
 ];
 
@@ -1071,8 +1094,20 @@ pub struct UpstreamFeatureCensus;
 pub const GATE: &dyn Gate = &UpstreamFeatureCensus;
 
 impl Gate for UpstreamFeatureCensus {
-    fn python(&self) -> &'static str {
-        "scripts/lib/upstream_feature_census.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/upstream_feature_census.py")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -1121,6 +1156,12 @@ impl Gate for UpstreamFeatureCensus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "upstream_feature_census");
+    }
 
     fn owners() -> BTreeSet<String> {
         ANSWERS

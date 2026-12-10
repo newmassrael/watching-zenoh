@@ -780,7 +780,8 @@ pub type MaxAdvancedSubscribersHeld =
     Limited<MaxAdvancedSubscribers, { MaxAdvancedSubscribers::HELD }>;
 
 /// `MAX_LOCATOR_LEN`: The longest locator, in bytes, a node stores: one it is told to
-/// connect to, or one it listens on (for example udp/192.168.1.10:7447).
+/// connect to, or one it listens on (for example udp/192.168.1.10:7447), and the longest
+/// named end of a link it reports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MaxLocatorLen;
 
@@ -799,6 +800,28 @@ const _: LimitDomain = MaxLocatorLen::DOMAIN;
 /// How `MAX_LOCATOR_LEN` is held: in no byte when its domain is one value.
 /// A table the bound limits keeps it so, and asks it [`Limited::admits`].
 pub type MaxLocatorLenHeld = Limited<MaxLocatorLen, { MaxLocatorLen::HELD }>;
+
+/// `MAX_SESSION_GROUPS`: The multicast groups a session joins at once: the group its listen
+/// key names and the rows its config states beside it (the pico ABI's zext_config_group,
+/// zext/groups and the group entries of listen/endpoints).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MaxSessionGroups;
+
+impl LimitSpec for MaxSessionGroups {
+    type Value = Quota;
+    const LIMIT: &'static str = "MAX_SESSION_GROUPS";
+    const DRIVEN: Option<Driven> = Some(Driven::Local);
+    const READ_FROM_SNAPSHOT: bool = true;
+    const CAPACITY: Option<usize> = lent_capacity(caps::MAX_SESSION_GROUPS);
+    const DOMAIN: LimitDomain = LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT);
+    const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
+}
+
+const _: LimitDomain = MaxSessionGroups::DOMAIN;
+
+/// How `MAX_SESSION_GROUPS` is held: in no byte when its domain is one value.
+/// A table the bound limits keeps it so, and asks it [`Limited::admits`].
+pub type MaxSessionGroupsHeld = Limited<MaxSessionGroups, { MaxSessionGroups::HELD }>;
 
 /// `MAX_STATIC_CONNECT`: The locators a node is told to connect to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -819,6 +842,49 @@ const _: LimitDomain = MaxStaticConnect::DOMAIN;
 /// How `MAX_STATIC_CONNECT` is held: in no byte when its domain is one value.
 /// A table the bound limits keeps it so, and asks it [`Limited::admits`].
 pub type MaxStaticConnectHeld = Limited<MaxStaticConnect, { MaxStaticConnect::HELD }>;
+
+/// `LINK_INTERFACES`: The network interfaces one link names as the ones its local address
+/// sits on, read from the stack once when the link is made (link-interfaces).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinkInterfaces;
+
+impl LimitSpec for LinkInterfaces {
+    type Value = Quota;
+    const LIMIT: &'static str = "LINK_INTERFACES";
+    const DRIVEN: Option<Driven> = Some(Driven::Local);
+    const READ_FROM_SNAPSHOT: bool = true;
+    const CAPACITY: Option<usize> = fixed_capacity(caps::LINK_INTERFACES);
+    const DOMAIN: LimitDomain = LimitDomain::of_bound(Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
+    const DEFAULT: Quota = Quota::at_most(caps::LINK_INTERFACES);
+}
+
+const _: LimitDomain = LinkInterfaces::DOMAIN;
+
+/// How `LINK_INTERFACES` is held: in no byte when its domain is one value.
+/// A table the bound limits keeps it so, and asks it [`Limited::admits`].
+pub type LinkInterfacesHeld = Limited<LinkInterfaces, { LinkInterfaces::HELD }>;
+
+/// `LINK_INTERFACE_NAME_BYTES`: The longest network interface name, in bytes, a link keeps
+/// among the interfaces it names (link-interfaces).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinkInterfaceNameBytes;
+
+impl LimitSpec for LinkInterfaceNameBytes {
+    type Value = Quota;
+    const LIMIT: &'static str = "LINK_INTERFACE_NAME_BYTES";
+    const DRIVEN: Option<Driven> = Some(Driven::Local);
+    const READ_FROM_SNAPSHOT: bool = true;
+    const CAPACITY: Option<usize> = fixed_capacity(caps::LINK_INTERFACE_NAME_BYTES);
+    const DOMAIN: LimitDomain = LimitDomain::of_bound(Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
+    const DEFAULT: Quota = Quota::at_most(caps::LINK_INTERFACE_NAME_BYTES);
+}
+
+const _: LimitDomain = LinkInterfaceNameBytes::DOMAIN;
+
+/// How `LINK_INTERFACE_NAME_BYTES` is held: in no byte when its domain is one value.
+/// A table the bound limits keeps it so, and asks it [`Limited::admits`].
+pub type LinkInterfaceNameBytesHeld =
+    Limited<LinkInterfaceNameBytes, { LinkInterfaceNameBytes::HELD }>;
 
 /// `MAX_FACES`: The faces a session that listens holds besides the one it dials: the links
 /// it accepts, those still in their handshake among them, and those it attaches.
@@ -862,6 +928,90 @@ const _: LimitDomain = MaxAcceptPending::DOMAIN;
 /// A table the bound limits keeps it so, and asks it [`Limited::admits`].
 pub type MaxAcceptPendingHeld = Limited<MaxAcceptPending, { MaxAcceptPending::HELD }>;
 
+/// `ROUTER_MAX_SUBSCRIBERS`: The subscribers a node that routes holds for all its faces at
+/// once, those its clients declared and those its mesh neighbours sourced.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RouterMaxSubscribers;
+
+impl LimitSpec for RouterMaxSubscribers {
+    type Value = Quota;
+    const LIMIT: &'static str = "ROUTER_MAX_SUBSCRIBERS";
+    const DRIVEN: Option<Driven> = Some(Driven::Remote);
+    const READ_FROM_SNAPSHOT: bool = true;
+    const CAPACITY: Option<usize> = fixed_capacity(caps::ROUTER_MAX_SUBSCRIBERS);
+    const DOMAIN: LimitDomain = LimitDomain::of_bound(Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
+    const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
+}
+
+const _: LimitDomain = RouterMaxSubscribers::DOMAIN;
+
+/// How `ROUTER_MAX_SUBSCRIBERS` is held: in no byte when its domain is one value.
+/// A table the bound limits keeps it so, and asks it [`Limited::admits`].
+pub type RouterMaxSubscribersHeld = Limited<RouterMaxSubscribers, { RouterMaxSubscribers::HELD }>;
+
+/// `ROUTER_MAX_QUERYABLES`: The queryables a node that routes holds for all its faces at
+/// once, those its clients declared and those its mesh neighbours sourced.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RouterMaxQueryables;
+
+impl LimitSpec for RouterMaxQueryables {
+    type Value = Quota;
+    const LIMIT: &'static str = "ROUTER_MAX_QUERYABLES";
+    const DRIVEN: Option<Driven> = Some(Driven::Remote);
+    const READ_FROM_SNAPSHOT: bool = true;
+    const CAPACITY: Option<usize> = fixed_capacity(caps::ROUTER_MAX_QUERYABLES);
+    const DOMAIN: LimitDomain = LimitDomain::of_bound(Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
+    const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
+}
+
+const _: LimitDomain = RouterMaxQueryables::DOMAIN;
+
+/// How `ROUTER_MAX_QUERYABLES` is held: in no byte when its domain is one value.
+/// A table the bound limits keeps it so, and asks it [`Limited::admits`].
+pub type RouterMaxQueryablesHeld = Limited<RouterMaxQueryables, { RouterMaxQueryables::HELD }>;
+
+/// `ROUTER_MAX_TOKENS`: The liveliness tokens a node that routes holds for all its faces at
+/// once, those its clients declared and those its mesh neighbours sourced.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RouterMaxTokens;
+
+impl LimitSpec for RouterMaxTokens {
+    type Value = Quota;
+    const LIMIT: &'static str = "ROUTER_MAX_TOKENS";
+    const DRIVEN: Option<Driven> = Some(Driven::Remote);
+    const READ_FROM_SNAPSHOT: bool = true;
+    const CAPACITY: Option<usize> = fixed_capacity(caps::ROUTER_MAX_TOKENS);
+    const DOMAIN: LimitDomain = LimitDomain::of_bound(Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
+    const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
+}
+
+const _: LimitDomain = RouterMaxTokens::DOMAIN;
+
+/// How `ROUTER_MAX_TOKENS` is held: in no byte when its domain is one value.
+/// A table the bound limits keeps it so, and asks it [`Limited::admits`].
+pub type RouterMaxTokensHeld = Limited<RouterMaxTokens, { RouterMaxTokens::HELD }>;
+
+/// `ROUTER_MAX_INTERESTS`: The future interests a node that routes holds for all its faces
+/// at once, one row for each kind of declaration an interest asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RouterMaxInterests;
+
+impl LimitSpec for RouterMaxInterests {
+    type Value = Quota;
+    const LIMIT: &'static str = "ROUTER_MAX_INTERESTS";
+    const DRIVEN: Option<Driven> = Some(Driven::Remote);
+    const READ_FROM_SNAPSHOT: bool = true;
+    const CAPACITY: Option<usize> = fixed_capacity(caps::ROUTER_MAX_INTERESTS);
+    const DOMAIN: LimitDomain = LimitDomain::of_bound(Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
+    const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
+}
+
+const _: LimitDomain = RouterMaxInterests::DOMAIN;
+
+/// How `ROUTER_MAX_INTERESTS` is held: in no byte when its domain is one value.
+/// A table the bound limits keeps it so, and asks it [`Limited::admits`].
+pub type RouterMaxInterestsHeld = Limited<RouterMaxInterests, { RouterMaxInterests::HELD }>;
+
 /// `RX_POOL_BUFFERS`: How many receive buffers, each of the batch a session advertises, the
 /// links of a session share when its engine lends their buffers from the session's memory
 /// at open.
@@ -883,28 +1033,6 @@ const _: LimitDomain = RxPoolBuffers::DOMAIN;
 
 /// How `RX_POOL_BUFFERS` is held: in no byte when its domain is one value.
 pub type RxPoolBuffersHeld = Limited<RxPoolBuffers, { RxPoolBuffers::HELD }>;
-
-/// `TX_POOL_SLOTS`: How many outbound slots, each of the batch a session advertises, the
-/// links of a session share when its engine lends their buffers from the session's memory
-/// at open.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TxPoolSlots;
-
-impl LimitSpec for TxPoolSlots {
-    type Value = usize;
-    const LIMIT: &'static str = "TX_POOL_SLOTS";
-    const DRIVEN: Option<Driven> = None;
-    const READ_FROM_SNAPSHOT: bool = true;
-    const CAPACITY: Option<usize> = lent_capacity(caps::TX_POOL_SLOTS);
-    const DOMAIN: LimitDomain =
-        LimitDomain::of_parameter(1, 4294967295, Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
-    const DEFAULT: usize = caps::TX_POOL_SLOTS;
-}
-
-const _: LimitDomain = TxPoolSlots::DOMAIN;
-
-/// How `TX_POOL_SLOTS` is held: in no byte when its domain is one value.
-pub type TxPoolSlotsHeld = Limited<TxPoolSlots, { TxPoolSlots::HELD }>;
 
 /// `REASSEMBLY_CHAINS`: How many buffers, each as long as PICO_FRAG_MAX_BYTES, the links of
 /// a session share to rejoin fragmented messages in when its engine lends them from the
@@ -1204,7 +1332,7 @@ impl LimitSpec for SnapshotHistogramBuckets {
     type Value = usize;
     const LIMIT: &'static str = "SNAPSHOT_HISTOGRAM_BUCKETS";
     const DRIVEN: Option<Driven> = None;
-    const READ_FROM_SNAPSHOT: bool = false;
+    const READ_FROM_SNAPSHOT: bool = true;
     const CAPACITY: Option<usize> = Some(caps::SNAPSHOT_HISTOGRAM_BUCKETS);
     const DOMAIN: LimitDomain =
         LimitDomain::of_parameter(1, 32, Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
@@ -1291,6 +1419,28 @@ const _: LimitDomain = AppLinkQueueBytes::DOMAIN;
 /// A table the bound limits keeps it so, and asks it [`Limited::admits`].
 pub type AppLinkQueueBytesHeld = Limited<AppLinkQueueBytes, { AppLinkQueueBytes::HELD }>;
 
+/// `SERIALIZE_QUOTA_BYTES`: The most bytes the storage of one serializer takes under the
+/// quota the process's runtime limits state (`Quota::held_to`): a value a serializer writes
+/// whose encoding would pass what is left is refused whole, before a byte of it is written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SerializeQuotaBytes;
+
+impl LimitSpec for SerializeQuotaBytes {
+    type Value = usize;
+    const LIMIT: &'static str = "SERIALIZE_QUOTA_BYTES";
+    const DRIVEN: Option<Driven> = None;
+    const READ_FROM_SNAPSHOT: bool = cfg!(feature = "serialize-quota");
+    const CAPACITY: Option<usize> = None;
+    const DOMAIN: LimitDomain =
+        LimitDomain::of_parameter(0, 4294967295, Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
+    const DEFAULT: usize = caps::SERIALIZE_QUOTA_BYTES;
+}
+
+const _: LimitDomain = SerializeQuotaBytes::DOMAIN;
+
+/// How `SERIALIZE_QUOTA_BYTES` is held: in no byte when its domain is one value.
+pub type SerializeQuotaBytesHeld = Limited<SerializeQuotaBytes, { SerializeQuotaBytes::HELD }>;
+
 /// `EVENT_RING_SLOTS`: How many event records the node's event ring holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EventRingSlots;
@@ -1299,7 +1449,7 @@ impl LimitSpec for EventRingSlots {
     type Value = usize;
     const LIMIT: &'static str = "EVENT_RING_SLOTS";
     const DRIVEN: Option<Driven> = None;
-    const READ_FROM_SNAPSHOT: bool = false;
+    const READ_FROM_SNAPSHOT: bool = cfg!(feature = "event-ring");
     const CAPACITY: Option<usize> = Some(caps::EVENT_RING_SLOTS);
     const DOMAIN: LimitDomain =
         LimitDomain::of_parameter(1, 1073741823, Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
@@ -1320,10 +1470,10 @@ impl LimitSpec for ClockSources {
     type Value = Quota;
     const LIMIT: &'static str = "CLOCK_SOURCES";
     const DRIVEN: Option<Driven> = Some(Driven::Local);
-    const READ_FROM_SNAPSHOT: bool = false;
-    const CAPACITY: Option<usize> = None;
+    const READ_FROM_SNAPSHOT: bool = cfg!(feature = "clock-source");
+    const CAPACITY: Option<usize> = Some(caps::CLOCK_SOURCES);
     const DOMAIN: LimitDomain = LimitDomain::of_bound(Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
-    const DEFAULT: Quota = Quota::from_build(caps::CLOCK_SOURCES, false);
+    const DEFAULT: Quota = Quota::at_most(caps::CLOCK_SOURCES);
 }
 
 const _: LimitDomain = ClockSources::DOMAIN;
@@ -1341,7 +1491,7 @@ impl LimitSpec for E2eSenderSlots {
     type Value = Quota;
     const LIMIT: &'static str = "E2E_SENDER_SLOTS";
     const DRIVEN: Option<Driven> = Some(Driven::Remote);
-    const READ_FROM_SNAPSHOT: bool = false;
+    const READ_FROM_SNAPSHOT: bool = cfg!(feature = "e2e-sender-demux");
     const CAPACITY: Option<usize> = fixed_capacity(caps::E2E_SENDER_SLOTS);
     const DOMAIN: LimitDomain = LimitDomain::of_bound(Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
     const DEFAULT: Quota = Quota::at_most(caps::E2E_SENDER_SLOTS);
@@ -1397,6 +1547,29 @@ const _: LimitDomain = MessageCatalogEntries::DOMAIN;
 pub type MessageCatalogEntriesHeld =
     Limited<MessageCatalogEntries, { MessageCatalogEntries::HELD }>;
 
+/// `CATALOG_REPLAY_DEPTH_MAX`: The deepest replay one message of a message catalog may
+/// state, when the message-catalog capability is on: a catalog whose message states a
+/// deeper one, or a depth of 0, is refused when it is read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CatalogReplayDepthMax;
+
+impl LimitSpec for CatalogReplayDepthMax {
+    type Value = Quota;
+    const LIMIT: &'static str = "CATALOG_REPLAY_DEPTH_MAX";
+    const DRIVEN: Option<Driven> = Some(Driven::Local);
+    const READ_FROM_SNAPSHOT: bool = true;
+    const CAPACITY: Option<usize> = None;
+    const DOMAIN: LimitDomain = LimitDomain::of_bound(Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
+    const DEFAULT: Quota = Quota::from_build(caps::CATALOG_REPLAY_DEPTH_MAX, false);
+}
+
+const _: LimitDomain = CatalogReplayDepthMax::DOMAIN;
+
+/// How `CATALOG_REPLAY_DEPTH_MAX` is held: in no byte when its domain is one value.
+/// A table the bound limits keeps it so, and asks it [`Limited::admits`].
+pub type CatalogReplayDepthMaxHeld =
+    Limited<CatalogReplayDepthMax, { CatalogReplayDepthMax::HELD }>;
+
 /// `INSTANCE_KEY_FIELDS`: How many fields of a payload one message's instance key names,
 /// when the instance-key capability is on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1406,7 +1579,7 @@ impl LimitSpec for InstanceKeyFields {
     type Value = Quota;
     const LIMIT: &'static str = "INSTANCE_KEY_FIELDS";
     const DRIVEN: Option<Driven> = Some(Driven::Local);
-    const READ_FROM_SNAPSHOT: bool = false;
+    const READ_FROM_SNAPSHOT: bool = cfg!(feature = "instance-key");
     const CAPACITY: Option<usize> = fixed_capacity(caps::INSTANCE_KEY_FIELDS);
     const DOMAIN: LimitDomain = LimitDomain::of_bound(Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
     const DEFAULT: Quota = Quota::at_most(caps::INSTANCE_KEY_FIELDS);
@@ -1428,7 +1601,7 @@ impl LimitSpec for InstancesPerMessage {
     type Value = Quota;
     const LIMIT: &'static str = "INSTANCES_PER_MESSAGE";
     const DRIVEN: Option<Driven> = Some(Driven::Local);
-    const READ_FROM_SNAPSHOT: bool = false;
+    const READ_FROM_SNAPSHOT: bool = cfg!(feature = "instance-key");
     const CAPACITY: Option<usize> = fixed_capacity(caps::INSTANCES_PER_MESSAGE);
     const DOMAIN: LimitDomain = LimitDomain::of_bound(Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
     const DEFAULT: Quota = Quota::at_most(caps::INSTANCES_PER_MESSAGE);
@@ -1668,9 +1841,9 @@ const _: LimitDomain = PicoUnicastBatchBytes::DOMAIN;
 pub type PicoUnicastBatchBytesHeld =
     Limited<PicoUnicastBatchBytes, { PicoUnicastBatchBytes::HELD }>;
 
-/// `PICO_MULTICAST_BATCH_BYTES`: The batch size, in bytes, a session of the zenoh-pico
-/// interface advertises in the Join of a multicast group, as zenoh-pico's
-/// BATCH_MULTICAST_SIZE.
+/// `PICO_MULTICAST_BATCH_BYTES`: The most batch size, in bytes, a session of the zenoh-pico
+/// interface may advertise in the Join of a multicast group, as zenoh-pico's
+/// BATCH_MULTICAST_SIZE, and the size of the buffers a group's datagrams are read into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PicoMulticastBatchBytes;
 
@@ -1679,10 +1852,11 @@ impl LimitSpec for PicoMulticastBatchBytes {
     const LIMIT: &'static str = "PICO_MULTICAST_BATCH_BYTES";
     const DRIVEN: Option<Driven> = None;
     const READ_FROM_SNAPSHOT: bool = true;
-    const CAPACITY: Option<usize> = None;
+    const CAPACITY: Option<usize> = Some(caps::PICO_MULTICAST_BATCH_BYTES);
     const DOMAIN: LimitDomain =
         LimitDomain::of_parameter(1, 65535, Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
-    const DEFAULT: usize = caps::PICO_MULTICAST_BATCH_BYTES;
+    const DEFAULT: usize =
+        crate::limit_binding::opening_value(2048, caps::PICO_MULTICAST_BATCH_BYTES);
 }
 
 const _: LimitDomain = PicoMulticastBatchBytes::DOMAIN;
@@ -1883,10 +2057,14 @@ impl SessionLimits {
         limits.keep(&GroupReadsPerMoveHeld::build_default());
         limits.keep(&MaxAdvancedPublishersHeld::build_default());
         limits.keep(&MaxAdvancedSubscribersHeld::build_default());
+        limits.keep(&MaxSessionGroupsHeld::build_default());
         limits.keep(&MaxFacesHeld::build_default());
         limits.keep(&MaxAcceptPendingHeld::build_default());
+        limits.keep(&RouterMaxSubscribersHeld::build_default());
+        limits.keep(&RouterMaxQueryablesHeld::build_default());
+        limits.keep(&RouterMaxTokensHeld::build_default());
+        limits.keep(&RouterMaxInterestsHeld::build_default());
         limits.keep(&RxPoolBuffersHeld::build_default());
-        limits.keep(&TxPoolSlotsHeld::build_default());
         limits.keep(&ReassemblyChainsHeld::build_default());
         limits.keep(&SessionMaxPeerKeyexprAliasesHeld::build_default());
         limits.keep(&SessionMaxRemoteDeclsHeld::build_default());
@@ -1900,10 +2078,7 @@ impl SessionLimits {
         limits.keep(&QueryAttachmentMaxBytesHeld::build_default());
         limits.keep(&PicoTxQueueSizeHeld::build_default());
         limits.keep(&AppLinkQueueBytesHeld::build_default());
-        limits.keep(&E2eSenderSlotsHeld::build_default());
         limits.keep(&ReplayDepthMaxHeld::build_default());
-        limits.keep(&InstanceKeyFieldsHeld::build_default());
-        limits.keep(&InstancesPerMessageHeld::build_default());
         limits.keep(&DeclarationSyncBurstMessagesHeld::build_default());
         limits.keep(&DeclarationSyncFinalTimeoutMsHeld::build_default());
         limits.keep(&DeclarationSyncIntervalMsHeld::build_default());
@@ -2557,6 +2732,23 @@ impl SessionLimits {
         Ok(())
     }
 
+    /// `MAX_SESSION_GROUPS` as this snapshot holds it.
+    pub const fn max_session_groups(&self) -> Quota {
+        self.max_session_groups_held().get()
+    }
+
+    /// `MAX_SESSION_GROUPS` as the snapshot keeps it, for the table the bound limits to keep
+    /// and ask ([`Limited::admits`]): in no byte where the build allows one value.
+    pub const fn max_session_groups_held(&self) -> MaxSessionGroupsHeld {
+        self.limit()
+    }
+
+    /// Selects `MAX_SESSION_GROUPS`, when the build's domain holds `value`.
+    pub fn select_max_session_groups(&mut self, value: Quota) -> Result<(), OutsideLimitDomain> {
+        self.keep(&MaxSessionGroupsHeld::select(value)?);
+        Ok(())
+    }
+
     /// `MAX_FACES` as this snapshot holds it.
     pub const fn max_faces(&self) -> Quota {
         self.max_faces_held().get()
@@ -2591,6 +2783,77 @@ impl SessionLimits {
         Ok(())
     }
 
+    /// `ROUTER_MAX_SUBSCRIBERS` as this snapshot holds it.
+    pub const fn router_max_subscribers(&self) -> Quota {
+        self.router_max_subscribers_held().get()
+    }
+
+    /// `ROUTER_MAX_SUBSCRIBERS` as the snapshot keeps it, for the table the bound limits to keep
+    /// and ask ([`Limited::admits`]): in no byte where the build allows one value.
+    pub const fn router_max_subscribers_held(&self) -> RouterMaxSubscribersHeld {
+        self.limit()
+    }
+
+    /// Selects `ROUTER_MAX_SUBSCRIBERS`, when the build's domain holds `value`.
+    pub fn select_router_max_subscribers(
+        &mut self,
+        value: Quota,
+    ) -> Result<(), OutsideLimitDomain> {
+        self.keep(&RouterMaxSubscribersHeld::select(value)?);
+        Ok(())
+    }
+
+    /// `ROUTER_MAX_QUERYABLES` as this snapshot holds it.
+    pub const fn router_max_queryables(&self) -> Quota {
+        self.router_max_queryables_held().get()
+    }
+
+    /// `ROUTER_MAX_QUERYABLES` as the snapshot keeps it, for the table the bound limits to keep
+    /// and ask ([`Limited::admits`]): in no byte where the build allows one value.
+    pub const fn router_max_queryables_held(&self) -> RouterMaxQueryablesHeld {
+        self.limit()
+    }
+
+    /// Selects `ROUTER_MAX_QUERYABLES`, when the build's domain holds `value`.
+    pub fn select_router_max_queryables(&mut self, value: Quota) -> Result<(), OutsideLimitDomain> {
+        self.keep(&RouterMaxQueryablesHeld::select(value)?);
+        Ok(())
+    }
+
+    /// `ROUTER_MAX_TOKENS` as this snapshot holds it.
+    pub const fn router_max_tokens(&self) -> Quota {
+        self.router_max_tokens_held().get()
+    }
+
+    /// `ROUTER_MAX_TOKENS` as the snapshot keeps it, for the table the bound limits to keep
+    /// and ask ([`Limited::admits`]): in no byte where the build allows one value.
+    pub const fn router_max_tokens_held(&self) -> RouterMaxTokensHeld {
+        self.limit()
+    }
+
+    /// Selects `ROUTER_MAX_TOKENS`, when the build's domain holds `value`.
+    pub fn select_router_max_tokens(&mut self, value: Quota) -> Result<(), OutsideLimitDomain> {
+        self.keep(&RouterMaxTokensHeld::select(value)?);
+        Ok(())
+    }
+
+    /// `ROUTER_MAX_INTERESTS` as this snapshot holds it.
+    pub const fn router_max_interests(&self) -> Quota {
+        self.router_max_interests_held().get()
+    }
+
+    /// `ROUTER_MAX_INTERESTS` as the snapshot keeps it, for the table the bound limits to keep
+    /// and ask ([`Limited::admits`]): in no byte where the build allows one value.
+    pub const fn router_max_interests_held(&self) -> RouterMaxInterestsHeld {
+        self.limit()
+    }
+
+    /// Selects `ROUTER_MAX_INTERESTS`, when the build's domain holds `value`.
+    pub fn select_router_max_interests(&mut self, value: Quota) -> Result<(), OutsideLimitDomain> {
+        self.keep(&RouterMaxInterestsHeld::select(value)?);
+        Ok(())
+    }
+
     /// `RX_POOL_BUFFERS` as this snapshot holds it.
     pub const fn rx_pool_buffers(&self) -> usize {
         self.rx_pool_buffers_held().get()
@@ -2605,23 +2868,6 @@ impl SessionLimits {
     /// Selects `RX_POOL_BUFFERS`, when the build's domain holds `value`.
     pub fn select_rx_pool_buffers(&mut self, value: usize) -> Result<(), OutsideLimitDomain> {
         self.keep(&RxPoolBuffersHeld::select(value)?);
-        Ok(())
-    }
-
-    /// `TX_POOL_SLOTS` as this snapshot holds it.
-    pub const fn tx_pool_slots(&self) -> usize {
-        self.tx_pool_slots_held().get()
-    }
-
-    /// `TX_POOL_SLOTS` as the snapshot keeps it, for a machine that keeps the value beside
-    /// its own state: in no byte where the build allows one value.
-    pub const fn tx_pool_slots_held(&self) -> TxPoolSlotsHeld {
-        self.limit()
-    }
-
-    /// Selects `TX_POOL_SLOTS`, when the build's domain holds `value`.
-    pub fn select_tx_pool_slots(&mut self, value: usize) -> Result<(), OutsideLimitDomain> {
-        self.keep(&TxPoolSlotsHeld::select(value)?);
         Ok(())
     }
 
@@ -2875,23 +3121,6 @@ impl SessionLimits {
         Ok(())
     }
 
-    /// `E2E_SENDER_SLOTS` as this snapshot holds it.
-    pub const fn e2e_sender_slots(&self) -> Quota {
-        self.e2e_sender_slots_held().get()
-    }
-
-    /// `E2E_SENDER_SLOTS` as the snapshot keeps it, for the table the bound limits to keep
-    /// and ask ([`Limited::admits`]): in no byte where the build allows one value.
-    pub const fn e2e_sender_slots_held(&self) -> E2eSenderSlotsHeld {
-        self.limit()
-    }
-
-    /// Selects `E2E_SENDER_SLOTS`, when the build's domain holds `value`.
-    pub fn select_e2e_sender_slots(&mut self, value: Quota) -> Result<(), OutsideLimitDomain> {
-        self.keep(&E2eSenderSlotsHeld::select(value)?);
-        Ok(())
-    }
-
     /// `REPLAY_DEPTH_MAX` as this snapshot holds it.
     pub const fn replay_depth_max(&self) -> Quota {
         self.replay_depth_max_held().get()
@@ -2906,40 +3135,6 @@ impl SessionLimits {
     /// Selects `REPLAY_DEPTH_MAX`, when the build's domain holds `value`.
     pub fn select_replay_depth_max(&mut self, value: Quota) -> Result<(), OutsideLimitDomain> {
         self.keep(&ReplayDepthMaxHeld::select(value)?);
-        Ok(())
-    }
-
-    /// `INSTANCE_KEY_FIELDS` as this snapshot holds it.
-    pub const fn instance_key_fields(&self) -> Quota {
-        self.instance_key_fields_held().get()
-    }
-
-    /// `INSTANCE_KEY_FIELDS` as the snapshot keeps it, for the table the bound limits to keep
-    /// and ask ([`Limited::admits`]): in no byte where the build allows one value.
-    pub const fn instance_key_fields_held(&self) -> InstanceKeyFieldsHeld {
-        self.limit()
-    }
-
-    /// Selects `INSTANCE_KEY_FIELDS`, when the build's domain holds `value`.
-    pub fn select_instance_key_fields(&mut self, value: Quota) -> Result<(), OutsideLimitDomain> {
-        self.keep(&InstanceKeyFieldsHeld::select(value)?);
-        Ok(())
-    }
-
-    /// `INSTANCES_PER_MESSAGE` as this snapshot holds it.
-    pub const fn instances_per_message(&self) -> Quota {
-        self.instances_per_message_held().get()
-    }
-
-    /// `INSTANCES_PER_MESSAGE` as the snapshot keeps it, for the table the bound limits to keep
-    /// and ask ([`Limited::admits`]): in no byte where the build allows one value.
-    pub const fn instances_per_message_held(&self) -> InstancesPerMessageHeld {
-        self.limit()
-    }
-
-    /// Selects `INSTANCES_PER_MESSAGE`, when the build's domain holds `value`.
-    pub fn select_instances_per_message(&mut self, value: Quota) -> Result<(), OutsideLimitDomain> {
-        self.keep(&InstancesPerMessageHeld::select(value)?);
         Ok(())
     }
 
@@ -3479,8 +3674,14 @@ unsafe impl LimitField<SessionLimits> for MaxAdvancedSubscribers {
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
 // those of the limit before it, inside `SESSION_LIMIT_WORDS`.
-unsafe impl LimitField<SessionLimits> for MaxFaces {
+unsafe impl LimitField<SessionLimits> for MaxSessionGroups {
     const WORD: usize = word_after::<MaxAdvancedSubscribers, SessionLimits>();
+}
+
+// SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
+// those of the limit before it, inside `SESSION_LIMIT_WORDS`.
+unsafe impl LimitField<SessionLimits> for MaxFaces {
+    const WORD: usize = word_after::<MaxSessionGroups, SessionLimits>();
 }
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
@@ -3491,20 +3692,38 @@ unsafe impl LimitField<SessionLimits> for MaxAcceptPending {
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
 // those of the limit before it, inside `SESSION_LIMIT_WORDS`.
-unsafe impl LimitField<SessionLimits> for RxPoolBuffers {
+unsafe impl LimitField<SessionLimits> for RouterMaxSubscribers {
     const WORD: usize = word_after::<MaxAcceptPending, SessionLimits>();
 }
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
 // those of the limit before it, inside `SESSION_LIMIT_WORDS`.
-unsafe impl LimitField<SessionLimits> for TxPoolSlots {
-    const WORD: usize = word_after::<RxPoolBuffers, SessionLimits>();
+unsafe impl LimitField<SessionLimits> for RouterMaxQueryables {
+    const WORD: usize = word_after::<RouterMaxSubscribers, SessionLimits>();
+}
+
+// SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
+// those of the limit before it, inside `SESSION_LIMIT_WORDS`.
+unsafe impl LimitField<SessionLimits> for RouterMaxTokens {
+    const WORD: usize = word_after::<RouterMaxQueryables, SessionLimits>();
+}
+
+// SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
+// those of the limit before it, inside `SESSION_LIMIT_WORDS`.
+unsafe impl LimitField<SessionLimits> for RouterMaxInterests {
+    const WORD: usize = word_after::<RouterMaxTokens, SessionLimits>();
+}
+
+// SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
+// those of the limit before it, inside `SESSION_LIMIT_WORDS`.
+unsafe impl LimitField<SessionLimits> for RxPoolBuffers {
+    const WORD: usize = word_after::<RouterMaxInterests, SessionLimits>();
 }
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
 // those of the limit before it, inside `SESSION_LIMIT_WORDS`.
 unsafe impl LimitField<SessionLimits> for ReassemblyChains {
-    const WORD: usize = word_after::<TxPoolSlots, SessionLimits>();
+    const WORD: usize = word_after::<RxPoolBuffers, SessionLimits>();
 }
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
@@ -3581,32 +3800,14 @@ unsafe impl LimitField<SessionLimits> for AppLinkQueueBytes {
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
 // those of the limit before it, inside `SESSION_LIMIT_WORDS`.
-unsafe impl LimitField<SessionLimits> for E2eSenderSlots {
+unsafe impl LimitField<SessionLimits> for ReplayDepthMax {
     const WORD: usize = word_after::<AppLinkQueueBytes, SessionLimits>();
 }
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
 // those of the limit before it, inside `SESSION_LIMIT_WORDS`.
-unsafe impl LimitField<SessionLimits> for ReplayDepthMax {
-    const WORD: usize = word_after::<E2eSenderSlots, SessionLimits>();
-}
-
-// SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
-// those of the limit before it, inside `SESSION_LIMIT_WORDS`.
-unsafe impl LimitField<SessionLimits> for InstanceKeyFields {
-    const WORD: usize = word_after::<ReplayDepthMax, SessionLimits>();
-}
-
-// SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
-// those of the limit before it, inside `SESSION_LIMIT_WORDS`.
-unsafe impl LimitField<SessionLimits> for InstancesPerMessage {
-    const WORD: usize = word_after::<InstanceKeyFields, SessionLimits>();
-}
-
-// SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
-// those of the limit before it, inside `SESSION_LIMIT_WORDS`.
 unsafe impl LimitField<SessionLimits> for DeclarationSyncBurstMessages {
-    const WORD: usize = word_after::<InstancesPerMessage, SessionLimits>();
+    const WORD: usize = word_after::<ReplayDepthMax, SessionLimits>();
 }
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
@@ -3700,7 +3901,7 @@ unsafe impl LimitField<SessionLimits> for PicoKeepalivesPerLease {
 }
 
 /// How many limits [`SessionLimits`] holds: the length of [`SESSION_LIMITS`].
-pub const SESSION_LIMIT_COUNT: usize = 71;
+pub const SESSION_LIMIT_COUNT: usize = 72;
 
 /// The id of every limit of [`SessionLimits`], in the order of [`SESSION_LIMITS`]: the text
 /// each row of the table finds its id in is joined from them when the build is compiled, so
@@ -3740,10 +3941,14 @@ pub const SESSION_LIMIT_IDS: [&str; SESSION_LIMIT_COUNT] = [
     "GROUP_READS_PER_MOVE",
     "MAX_ADVANCED_PUBLISHERS",
     "MAX_ADVANCED_SUBSCRIBERS",
+    "MAX_SESSION_GROUPS",
     "MAX_FACES",
     "MAX_ACCEPT_PENDING",
+    "ROUTER_MAX_SUBSCRIBERS",
+    "ROUTER_MAX_QUERYABLES",
+    "ROUTER_MAX_TOKENS",
+    "ROUTER_MAX_INTERESTS",
     "RX_POOL_BUFFERS",
-    "TX_POOL_SLOTS",
     "REASSEMBLY_CHAINS",
     "SESSION_MAX_PEER_KEYEXPR_ALIASES",
     "SESSION_MAX_REMOTE_DECLS",
@@ -3757,10 +3962,7 @@ pub const SESSION_LIMIT_IDS: [&str; SESSION_LIMIT_COUNT] = [
     "QUERY_ATTACHMENT_MAX_BYTES",
     "PICO_TX_QUEUE_SIZE",
     "APP_LINK_QUEUE_BYTES",
-    "E2E_SENDER_SLOTS",
     "REPLAY_DEPTH_MAX",
-    "INSTANCE_KEY_FIELDS",
-    "INSTANCES_PER_MESSAGE",
     "DECLARATION_SYNC_BURST_MESSAGES",
     "DECLARATION_SYNC_FINAL_TIMEOUT_MS",
     "DECLARATION_SYNC_INTERVAL_MS",
@@ -3816,10 +4018,14 @@ pub static SESSION_LIMITS: [LimitEntry<SessionLimits>; SESSION_LIMIT_COUNT] = [
     LimitEntry::of::<GroupReadsPerMove>(),
     LimitEntry::of::<MaxAdvancedPublishers>(),
     LimitEntry::of::<MaxAdvancedSubscribers>(),
+    LimitEntry::of::<MaxSessionGroups>(),
     LimitEntry::of::<MaxFaces>(),
     LimitEntry::of::<MaxAcceptPending>(),
+    LimitEntry::of::<RouterMaxSubscribers>(),
+    LimitEntry::of::<RouterMaxQueryables>(),
+    LimitEntry::of::<RouterMaxTokens>(),
+    LimitEntry::of::<RouterMaxInterests>(),
     LimitEntry::of::<RxPoolBuffers>(),
-    LimitEntry::of::<TxPoolSlots>(),
     LimitEntry::of::<ReassemblyChains>(),
     LimitEntry::of::<SessionMaxPeerKeyexprAliases>(),
     LimitEntry::of::<SessionMaxRemoteDecls>(),
@@ -3833,10 +4039,7 @@ pub static SESSION_LIMITS: [LimitEntry<SessionLimits>; SESSION_LIMIT_COUNT] = [
     LimitEntry::of::<QueryAttachmentMaxBytes>(),
     LimitEntry::of::<PicoTxQueueSize>(),
     LimitEntry::of::<AppLinkQueueBytes>(),
-    LimitEntry::of::<E2eSenderSlots>(),
     LimitEntry::of::<ReplayDepthMax>(),
-    LimitEntry::of::<InstanceKeyFields>(),
-    LimitEntry::of::<InstancesPerMessage>(),
     LimitEntry::of::<DeclarationSyncBurstMessages>(),
     LimitEntry::of::<DeclarationSyncFinalTimeoutMs>(),
     LimitEntry::of::<DeclarationSyncIntervalMs>(),
@@ -3882,13 +4085,20 @@ impl RuntimeLimits {
         };
         limits.keep(&MaxLocatorLenHeld::build_default());
         limits.keep(&MaxStaticConnectHeld::build_default());
+        limits.keep(&LinkInterfacesHeld::build_default());
+        limits.keep(&LinkInterfaceNameBytesHeld::build_default());
         limits.keep(&SnapshotPeriodMsHeld::build_default());
         limits.keep(&SnapshotHistogramBucketsHeld::build_default());
         limits.keep(&SupervisionCheckpointsHeld::build_default());
         limits.keep(&E2eSupervisedStreamsHeld::build_default());
+        limits.keep(&SerializeQuotaBytesHeld::build_default());
         limits.keep(&EventRingSlotsHeld::build_default());
         limits.keep(&ClockSourcesHeld::build_default());
+        limits.keep(&E2eSenderSlotsHeld::build_default());
         limits.keep(&MessageCatalogEntriesHeld::build_default());
+        limits.keep(&CatalogReplayDepthMaxHeld::build_default());
+        limits.keep(&InstanceKeyFieldsHeld::build_default());
+        limits.keep(&InstancesPerMessageHeld::build_default());
         limits.keep(&ClockMaxForwardStepMsHeld::build_default());
         limits
     }
@@ -3944,6 +4154,43 @@ impl RuntimeLimits {
     /// Selects `MAX_STATIC_CONNECT`, when the build's domain holds `value`.
     pub fn select_max_static_connect(&mut self, value: Quota) -> Result<(), OutsideLimitDomain> {
         self.keep(&MaxStaticConnectHeld::select(value)?);
+        Ok(())
+    }
+
+    /// `LINK_INTERFACES` as this snapshot holds it.
+    pub const fn link_interfaces(&self) -> Quota {
+        self.link_interfaces_held().get()
+    }
+
+    /// `LINK_INTERFACES` as the snapshot keeps it, for the table the bound limits to keep
+    /// and ask ([`Limited::admits`]): in no byte where the build allows one value.
+    pub const fn link_interfaces_held(&self) -> LinkInterfacesHeld {
+        self.limit()
+    }
+
+    /// Selects `LINK_INTERFACES`, when the build's domain holds `value`.
+    pub fn select_link_interfaces(&mut self, value: Quota) -> Result<(), OutsideLimitDomain> {
+        self.keep(&LinkInterfacesHeld::select(value)?);
+        Ok(())
+    }
+
+    /// `LINK_INTERFACE_NAME_BYTES` as this snapshot holds it.
+    pub const fn link_interface_name_bytes(&self) -> Quota {
+        self.link_interface_name_bytes_held().get()
+    }
+
+    /// `LINK_INTERFACE_NAME_BYTES` as the snapshot keeps it, for the table the bound limits to keep
+    /// and ask ([`Limited::admits`]): in no byte where the build allows one value.
+    pub const fn link_interface_name_bytes_held(&self) -> LinkInterfaceNameBytesHeld {
+        self.limit()
+    }
+
+    /// Selects `LINK_INTERFACE_NAME_BYTES`, when the build's domain holds `value`.
+    pub fn select_link_interface_name_bytes(
+        &mut self,
+        value: Quota,
+    ) -> Result<(), OutsideLimitDomain> {
+        self.keep(&LinkInterfaceNameBytesHeld::select(value)?);
         Ok(())
     }
 
@@ -4024,6 +4271,23 @@ impl RuntimeLimits {
         Ok(())
     }
 
+    /// `SERIALIZE_QUOTA_BYTES` as this snapshot holds it.
+    pub const fn serialize_quota_bytes(&self) -> usize {
+        self.serialize_quota_bytes_held().get()
+    }
+
+    /// `SERIALIZE_QUOTA_BYTES` as the snapshot keeps it, for a machine that keeps the value beside
+    /// its own state: in no byte where the build allows one value.
+    pub const fn serialize_quota_bytes_held(&self) -> SerializeQuotaBytesHeld {
+        self.limit()
+    }
+
+    /// Selects `SERIALIZE_QUOTA_BYTES`, when the build's domain holds `value`.
+    pub fn select_serialize_quota_bytes(&mut self, value: usize) -> Result<(), OutsideLimitDomain> {
+        self.keep(&SerializeQuotaBytesHeld::select(value)?);
+        Ok(())
+    }
+
     /// `EVENT_RING_SLOTS` as this snapshot holds it.
     pub const fn event_ring_slots(&self) -> usize {
         self.event_ring_slots_held().get()
@@ -4058,6 +4322,23 @@ impl RuntimeLimits {
         Ok(())
     }
 
+    /// `E2E_SENDER_SLOTS` as this snapshot holds it.
+    pub const fn e2e_sender_slots(&self) -> Quota {
+        self.e2e_sender_slots_held().get()
+    }
+
+    /// `E2E_SENDER_SLOTS` as the snapshot keeps it, for the table the bound limits to keep
+    /// and ask ([`Limited::admits`]): in no byte where the build allows one value.
+    pub const fn e2e_sender_slots_held(&self) -> E2eSenderSlotsHeld {
+        self.limit()
+    }
+
+    /// Selects `E2E_SENDER_SLOTS`, when the build's domain holds `value`.
+    pub fn select_e2e_sender_slots(&mut self, value: Quota) -> Result<(), OutsideLimitDomain> {
+        self.keep(&E2eSenderSlotsHeld::select(value)?);
+        Ok(())
+    }
+
     /// `MESSAGE_CATALOG_ENTRIES` as this snapshot holds it.
     pub const fn message_catalog_entries(&self) -> Quota {
         self.message_catalog_entries_held().get()
@@ -4075,6 +4356,60 @@ impl RuntimeLimits {
         value: Quota,
     ) -> Result<(), OutsideLimitDomain> {
         self.keep(&MessageCatalogEntriesHeld::select(value)?);
+        Ok(())
+    }
+
+    /// `CATALOG_REPLAY_DEPTH_MAX` as this snapshot holds it.
+    pub const fn catalog_replay_depth_max(&self) -> Quota {
+        self.catalog_replay_depth_max_held().get()
+    }
+
+    /// `CATALOG_REPLAY_DEPTH_MAX` as the snapshot keeps it, for the table the bound limits to keep
+    /// and ask ([`Limited::admits`]): in no byte where the build allows one value.
+    pub const fn catalog_replay_depth_max_held(&self) -> CatalogReplayDepthMaxHeld {
+        self.limit()
+    }
+
+    /// Selects `CATALOG_REPLAY_DEPTH_MAX`, when the build's domain holds `value`.
+    pub fn select_catalog_replay_depth_max(
+        &mut self,
+        value: Quota,
+    ) -> Result<(), OutsideLimitDomain> {
+        self.keep(&CatalogReplayDepthMaxHeld::select(value)?);
+        Ok(())
+    }
+
+    /// `INSTANCE_KEY_FIELDS` as this snapshot holds it.
+    pub const fn instance_key_fields(&self) -> Quota {
+        self.instance_key_fields_held().get()
+    }
+
+    /// `INSTANCE_KEY_FIELDS` as the snapshot keeps it, for the table the bound limits to keep
+    /// and ask ([`Limited::admits`]): in no byte where the build allows one value.
+    pub const fn instance_key_fields_held(&self) -> InstanceKeyFieldsHeld {
+        self.limit()
+    }
+
+    /// Selects `INSTANCE_KEY_FIELDS`, when the build's domain holds `value`.
+    pub fn select_instance_key_fields(&mut self, value: Quota) -> Result<(), OutsideLimitDomain> {
+        self.keep(&InstanceKeyFieldsHeld::select(value)?);
+        Ok(())
+    }
+
+    /// `INSTANCES_PER_MESSAGE` as this snapshot holds it.
+    pub const fn instances_per_message(&self) -> Quota {
+        self.instances_per_message_held().get()
+    }
+
+    /// `INSTANCES_PER_MESSAGE` as the snapshot keeps it, for the table the bound limits to keep
+    /// and ask ([`Limited::admits`]): in no byte where the build allows one value.
+    pub const fn instances_per_message_held(&self) -> InstancesPerMessageHeld {
+        self.limit()
+    }
+
+    /// Selects `INSTANCES_PER_MESSAGE`, when the build's domain holds `value`.
+    pub fn select_instances_per_message(&mut self, value: Quota) -> Result<(), OutsideLimitDomain> {
+        self.keep(&InstancesPerMessageHeld::select(value)?);
         Ok(())
     }
 
@@ -4126,8 +4461,20 @@ unsafe impl LimitField<RuntimeLimits> for MaxStaticConnect {
 
 // SAFETY: `RuntimeLimits` is transparent over its words, and this limit's word follows
 // those of the limit before it, inside `RUNTIME_LIMIT_WORDS`.
-unsafe impl LimitField<RuntimeLimits> for SnapshotPeriodMs {
+unsafe impl LimitField<RuntimeLimits> for LinkInterfaces {
     const WORD: usize = word_after::<MaxStaticConnect, RuntimeLimits>();
+}
+
+// SAFETY: `RuntimeLimits` is transparent over its words, and this limit's word follows
+// those of the limit before it, inside `RUNTIME_LIMIT_WORDS`.
+unsafe impl LimitField<RuntimeLimits> for LinkInterfaceNameBytes {
+    const WORD: usize = word_after::<LinkInterfaces, RuntimeLimits>();
+}
+
+// SAFETY: `RuntimeLimits` is transparent over its words, and this limit's word follows
+// those of the limit before it, inside `RUNTIME_LIMIT_WORDS`.
+unsafe impl LimitField<RuntimeLimits> for SnapshotPeriodMs {
+    const WORD: usize = word_after::<LinkInterfaceNameBytes, RuntimeLimits>();
 }
 
 // SAFETY: `RuntimeLimits` is transparent over its words, and this limit's word follows
@@ -4150,8 +4497,14 @@ unsafe impl LimitField<RuntimeLimits> for E2eSupervisedStreams {
 
 // SAFETY: `RuntimeLimits` is transparent over its words, and this limit's word follows
 // those of the limit before it, inside `RUNTIME_LIMIT_WORDS`.
-unsafe impl LimitField<RuntimeLimits> for EventRingSlots {
+unsafe impl LimitField<RuntimeLimits> for SerializeQuotaBytes {
     const WORD: usize = word_after::<E2eSupervisedStreams, RuntimeLimits>();
+}
+
+// SAFETY: `RuntimeLimits` is transparent over its words, and this limit's word follows
+// those of the limit before it, inside `RUNTIME_LIMIT_WORDS`.
+unsafe impl LimitField<RuntimeLimits> for EventRingSlots {
+    const WORD: usize = word_after::<SerializeQuotaBytes, RuntimeLimits>();
 }
 
 // SAFETY: `RuntimeLimits` is transparent over its words, and this limit's word follows
@@ -4162,18 +4515,42 @@ unsafe impl LimitField<RuntimeLimits> for ClockSources {
 
 // SAFETY: `RuntimeLimits` is transparent over its words, and this limit's word follows
 // those of the limit before it, inside `RUNTIME_LIMIT_WORDS`.
-unsafe impl LimitField<RuntimeLimits> for MessageCatalogEntries {
+unsafe impl LimitField<RuntimeLimits> for E2eSenderSlots {
     const WORD: usize = word_after::<ClockSources, RuntimeLimits>();
 }
 
 // SAFETY: `RuntimeLimits` is transparent over its words, and this limit's word follows
 // those of the limit before it, inside `RUNTIME_LIMIT_WORDS`.
-unsafe impl LimitField<RuntimeLimits> for ClockMaxForwardStepMs {
+unsafe impl LimitField<RuntimeLimits> for MessageCatalogEntries {
+    const WORD: usize = word_after::<E2eSenderSlots, RuntimeLimits>();
+}
+
+// SAFETY: `RuntimeLimits` is transparent over its words, and this limit's word follows
+// those of the limit before it, inside `RUNTIME_LIMIT_WORDS`.
+unsafe impl LimitField<RuntimeLimits> for CatalogReplayDepthMax {
     const WORD: usize = word_after::<MessageCatalogEntries, RuntimeLimits>();
 }
 
+// SAFETY: `RuntimeLimits` is transparent over its words, and this limit's word follows
+// those of the limit before it, inside `RUNTIME_LIMIT_WORDS`.
+unsafe impl LimitField<RuntimeLimits> for InstanceKeyFields {
+    const WORD: usize = word_after::<CatalogReplayDepthMax, RuntimeLimits>();
+}
+
+// SAFETY: `RuntimeLimits` is transparent over its words, and this limit's word follows
+// those of the limit before it, inside `RUNTIME_LIMIT_WORDS`.
+unsafe impl LimitField<RuntimeLimits> for InstancesPerMessage {
+    const WORD: usize = word_after::<InstanceKeyFields, RuntimeLimits>();
+}
+
+// SAFETY: `RuntimeLimits` is transparent over its words, and this limit's word follows
+// those of the limit before it, inside `RUNTIME_LIMIT_WORDS`.
+unsafe impl LimitField<RuntimeLimits> for ClockMaxForwardStepMs {
+    const WORD: usize = word_after::<InstancesPerMessage, RuntimeLimits>();
+}
+
 /// How many limits [`RuntimeLimits`] holds: the length of [`RUNTIME_LIMITS`].
-pub const RUNTIME_LIMIT_COUNT: usize = 10;
+pub const RUNTIME_LIMIT_COUNT: usize = 17;
 
 /// The id of every limit of [`RuntimeLimits`], in the order of [`RUNTIME_LIMITS`]: the text
 /// each row of the table finds its id in is joined from them when the build is compiled, so
@@ -4181,13 +4558,20 @@ pub const RUNTIME_LIMIT_COUNT: usize = 10;
 pub const RUNTIME_LIMIT_IDS: [&str; RUNTIME_LIMIT_COUNT] = [
     "MAX_LOCATOR_LEN",
     "MAX_STATIC_CONNECT",
+    "LINK_INTERFACES",
+    "LINK_INTERFACE_NAME_BYTES",
     "SNAPSHOT_PERIOD_MS",
     "SNAPSHOT_HISTOGRAM_BUCKETS",
     "SUPERVISION_CHECKPOINTS",
     "E2E_SUPERVISED_STREAMS",
+    "SERIALIZE_QUOTA_BYTES",
     "EVENT_RING_SLOTS",
     "CLOCK_SOURCES",
+    "E2E_SENDER_SLOTS",
     "MESSAGE_CATALOG_ENTRIES",
+    "CATALOG_REPLAY_DEPTH_MAX",
+    "INSTANCE_KEY_FIELDS",
+    "INSTANCES_PER_MESSAGE",
     "CLOCK_MAX_FORWARD_STEP_MS",
 ];
 
@@ -4196,13 +4580,20 @@ pub const RUNTIME_LIMIT_IDS: [&str; RUNTIME_LIMIT_COUNT] = [
 pub static RUNTIME_LIMITS: [LimitEntry<RuntimeLimits>; RUNTIME_LIMIT_COUNT] = [
     LimitEntry::of::<MaxLocatorLen>(),
     LimitEntry::of::<MaxStaticConnect>(),
+    LimitEntry::of::<LinkInterfaces>(),
+    LimitEntry::of::<LinkInterfaceNameBytes>(),
     LimitEntry::of::<SnapshotPeriodMs>(),
     LimitEntry::of::<SnapshotHistogramBuckets>(),
     LimitEntry::of::<SupervisionCheckpoints>(),
     LimitEntry::of::<E2eSupervisedStreams>(),
+    LimitEntry::of::<SerializeQuotaBytes>(),
     LimitEntry::of::<EventRingSlots>(),
     LimitEntry::of::<ClockSources>(),
+    LimitEntry::of::<E2eSenderSlots>(),
     LimitEntry::of::<MessageCatalogEntries>(),
+    LimitEntry::of::<CatalogReplayDepthMax>(),
+    LimitEntry::of::<InstanceKeyFields>(),
+    LimitEntry::of::<InstancesPerMessage>(),
     LimitEntry::of::<ClockMaxForwardStepMs>(),
 ];
 
@@ -4210,12 +4601,13 @@ pub static RUNTIME_LIMITS: [LimitEntry<RuntimeLimits>; RUNTIME_LIMIT_COUNT] = [
 /// snapshot holds it and a document that states it is refused by name. The build's value is
 /// the storage itself, except for those in [`PROCESS_OPEN_COUNTS`], whose build value is the
 /// most the process reserves.
-pub static CAPACITY_LIMITS: [&str; 41] = [
+pub static CAPACITY_LIMITS: [&str; 53] = [
     "MATCH_MEMO_FIXED_SLOTS",
     "MATCH_MEMO_KEY_BYTES",
     "HELD_SESSIONS",
     "CALLBACK_THREADS",
     "ENGINE_ROWS",
+    "HOST_THREADS",
     "HELD_SAMPLES",
     "HELD_REPLIES",
     "HELD_QUERIES",
@@ -4227,6 +4619,7 @@ pub static CAPACITY_LIMITS: [&str; 41] = [
     "HELD_MEDIUM_PAYLOAD_BLOCKS",
     "HELD_LARGE_PAYLOAD_BLOCKS",
     "HELD_ENCODINGS",
+    "HELD_WRITERS",
     "MAX_ENCODING_SCHEMA_BYTES",
     "CONFIG_ENTRIES",
     "MAX_SCOUT_HELLOS",
@@ -4248,16 +4641,26 @@ pub static CAPACITY_LIMITS: [&str; 41] = [
     "MAX_RAWETH_ENDPOINT_LEN",
     "MAX_GROUP_MEMBERS",
     "MAX_MEMBER_KEYEXPRS",
+    "MAX_GOSSIP_NODES",
+    "MAX_GOSSIP_LOCATORS",
     "MAX_SCOUT_INTERFACES",
+    "LINK_COMMON_NAME_BYTES",
+    "MAX_FACE_LINKS",
     "MAX_PEER_NODES",
     "HANDSHAKE_COOKIE_BYTES",
     "EVENT_RECORD_ARGS",
+    "LOG_RECORDS_HELD",
+    "LOG_MESSAGE_BYTES",
+    "QUIC_SENT_ROWS",
+    "QUIC_RANGE_ROWS",
+    "QUIC_SEND_RING_BYTES",
+    "QUIC_RECEIVE_RING_BYTES",
 ];
 
 /// The capacities of the process pools whose count the config of the process's first open
 /// states, each up to the build's value, after which the pools are fixed: the build's value is
 /// the most the process reserves, and the first open's config the count it does reserve.
-pub static PROCESS_OPEN_COUNTS: [&str; 8] = [
+pub static PROCESS_OPEN_COUNTS: [&str; 9] = [
     "HELD_SAMPLES",
     "HELD_REPLIES",
     "HELD_QUERIES",
@@ -4266,4 +4669,5 @@ pub static PROCESS_OPEN_COUNTS: [&str; 8] = [
     "HELD_MEDIUM_PAYLOAD_BLOCKS",
     "HELD_LARGE_PAYLOAD_BLOCKS",
     "HELD_ENCODINGS",
+    "HELD_WRITERS",
 ];

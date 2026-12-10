@@ -4,13 +4,25 @@
 //! `coverage-floor`: the line, branch and function coverage of the cooperative engine's crates,
 //! and of the modules a row names, held to a committed floor so that it can only rise.
 //!
-//! The port of `scripts/lib/coverage_floor_gate.py`, whose docstring states the reading, the
-//! table (`deploy/coverage_floor.json`), the rules of `--check` and the modes. CI runs
-//! `--declared` and `--selftest`; the coverage lane runs `--check` and `--fill` on the
-//! export it wrote. The lane's crates are [`verify_plan::crates_of`]; JSON is read and written
-//! as the script's `json` does by `pyjson`.
+//! The gate Layer Vcov of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! coverage_floor_gate`. It is the port of the script of the same name, whose output it gave byte
+//! for byte; that script is deleted, and the rule is this file's. CI runs `--declared` and
+//! `--selftest`; the coverage lane runs `--check` and `--fill` on the export it wrote. The lane's
+//! crates are [`verify_plan::crates_of`]; JSON is read and written by `pyjson`, as Python's `json`
+//! does.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! The line, branch and function coverage of the cooperative engine's crates, and of the modules a
+//! row names, is held to a committed floor (`deploy/coverage_floor.json`) so that it can only rise.
+//! A crate's figure is the sum over its source files, the files that hold only tests left out; a
+//! module's is its file and its directory's. `--check` reads the coverage lane's `llvm-cov` export:
+//! a measure below its floor by more than the tolerance, a row the export does not reach and a
+//! crate of the lane with no row are findings, and a measure above its floor prints the row to
+//! commit; `--fill` writes the measured rows, and `--declared` holds the table's rows to the lane's
+//! crates and the tree's modules.
+//!
+//! # Differences from the script
 //!
 //! 1. The committed table and the tree `--declared` looks at are the corpus's; a table named by
 //!    `--table`, an export and the output files are read and written on the disk, as the script
@@ -33,13 +45,28 @@ use std::sync::LazyLock;
 
 use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::pyre::{self, Re};
+use wz_corpus::trace::Outside;
 use wz_corpus::{py, Corpus};
 
 use super::no_heap_ratchet_gate::pyjson::{self, dumps, float_repr, repr, str_of, Pj};
 use super::no_heap_ratchet_gate::{os_error, path_str};
 use super::unhonoured_kind_evidence_gate::decode_error;
-use crate::gate::{prog, Context, Gate, Report};
+#[cfg(test)]
+use crate::gate::{lane_file, LaneRun};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::pylib::verify_plan;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[
+        "the coverage export --check or --fill names",
+        "the location of the tree",
+        "the table --table names",
+    ],
+};
 
 const TABLE: &str = "deploy/coverage_floor.json";
 const SCHEMA: &str = "wz-coverage-floor/2";
@@ -1015,8 +1042,13 @@ enum Read {
     NotUtf8(String),
 }
 
-fn read_disk(path: &str) -> Read {
-    match std::fs::read(path) {
+/// A table `--table` names, read from the disk.
+const TABLE_GIVEN: &str = "the table --table names";
+/// The coverage export a mode names, read from the disk.
+const EXPORT: &str = "the coverage export --check or --fill names";
+
+fn read_disk(given: Outside<'_>, path: &str) -> Read {
+    match given.read(path) {
         Err(e) => Read::OsError(os_error(&e, &path_str(path))),
         Ok(bytes) => match std::str::from_utf8(&bytes) {
             Ok(text) => Read::Text(py::universal_newlines(text)),
@@ -1058,8 +1090,16 @@ pub const GATE: &dyn Gate = &CoverageFloor;
 pub struct CoverageFloor;
 
 impl Gate for CoverageFloor {
-    fn python(&self) -> &'static str {
-        "scripts/lib/coverage_floor_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify coverage_floor_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -1108,7 +1148,7 @@ impl Gate for CoverageFloor {
                     }
                 }
             }
-            Some(path) => match read_disk(path) {
+            Some(path) => match read_disk(cx.tracer().outside(TABLE_GIVEN), path) {
                 Read::Text(text) => text,
                 Read::OsError(e) => {
                     return Report::refused(format!(
@@ -1166,7 +1206,7 @@ impl Gate for CoverageFloor {
                 path_str(path)
             ))
         };
-        let doc = match read_disk(path) {
+        let doc = match read_disk(cx.tracer().outside(EXPORT), path) {
             Read::Text(text) => match pyjson::loads(&text, None) {
                 Ok(doc) => doc,
                 Err(pyjson::Error::Decode(e) | pyjson::Error::Hook(e)) => return unread(e),
@@ -1203,6 +1243,29 @@ impl Gate for CoverageFloor {
 
     fn cli(&self) -> Cli {
         CLI
+    }
+
+    /// The coverage lane's judgement and fill of the export it wrote.
+    #[cfg(test)]
+    fn lane_runs(&self, scratch: &std::path::Path) -> Vec<LaneRun> {
+        let export = lane_file(
+            scratch,
+            "export.json",
+            &format!(r#"{{"type": "{EXPORT_TYPE}", "data": [{{"files": [], "functions": []}}]}}"#),
+        );
+        let summary = scratch.join("summary.json").display().to_string();
+        let uncovered = scratch.join("uncovered.txt").display().to_string();
+        vec![
+            LaneRun::of(&[
+                "--check",
+                &export,
+                "--summary-out",
+                &summary,
+                "--uncovered-out",
+                &uncovered,
+            ]),
+            LaneRun::of(&["--fill", &export]),
+        ]
     }
 }
 
@@ -1807,6 +1870,12 @@ fn case_declared(corpus: &Corpus) -> Result<usize, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "coverage_floor_gate");
+    }
 
     /// The tree the selftest's --declared case looks at: the two crates it names, one with the
     /// module it names.

@@ -3,9 +3,25 @@
 
 //! `policy-read`: a machine reads a policy from the snapshot it is handed, never from the build.
 //!
-//! The port of `scripts/lib/policy_read_gate.py`, whose docstring states the rule, what a read of
-//! the build is and the population. Its output is that gate's, byte for byte, on a tree where the
-//! two readers agree; `tools/wz-verify/README.md` lists where they do not.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh policy_read_gate`. It is
+//! the port of the script of the same name, whose output it gave byte for byte; that script is
+//! deleted, and the rule is this file's. `tools/wz-verify/README.md` lists where the script's
+//! reader of the tree and this one disagree.
+//!
+//! # The rule
+//!
+//! A machine reads a policy from the snapshot it is handed (`SessionPolicy`), never from the build.
+//! A creator resolves the snapshot of its scope once, from the build defaults, and hands it to the
+//! machines it creates, so a read of the build is a claim to be a creator: every such read in the
+//! crates' production code is at a site `ALLOWED` lists with its reason, or it is a finding, and a
+//! listed site that no longer reads the build is a finding too. A read of the build is
+//! `SessionPolicy::from_build()`, `defaults()` or `default()`, a value type's `default()` or
+//! `stated()`, `SessionPolicy::of_original(..)` and a value type's `of_original(..)` (the snapshot
+//! or value an ABI that stands in for an original opens at: the build's where the build states it,
+//! the build default for every policy that original has no value of), and the `Default` of a struct
+//! that holds one, placed where the compiler takes the build's value; the value types are read from
+//! the generated module. The population is every `.rs` file under `crates/` but the generated
+//! module, the integration tests and the test-only code.
 
 use std::collections::{BTreeSet, HashSet};
 use std::sync::LazyLock;
@@ -13,8 +29,18 @@ use std::sync::LazyLock;
 use regex::Regex;
 use wz_corpus::{is_integration_test, Corpus, Literals, SourceFile};
 
-use crate::gate::{list_findings, list_holds, Arg, Cli, Context, Gate, Report, Site};
+use crate::gate::{
+    list_findings, list_holds, Arg, Cli, Context, Gate, Origin, Reads, Report, Site,
+};
 use crate::text::{captures_not_after, is_word, py_list, py_str_list, py_tuple};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &["crates"],
+    env: &[],
+    outside: &[],
+};
 
 /// The generated module, relative to the root: it defines the build defaults.
 pub const GENERATED: &str = "crates/wz-session-core/src/policy_generated.rs";
@@ -50,7 +76,7 @@ pub const ALLOWED: &[Site] = &[
         "creator: resolves the snapshot (build defaults until a run-time document is read)",
     ),
     Site::new(
-        "crates/wz-capi-core/src/open_plan.rs",
+        "crates/wz-open-plan/src/open_plan.rs",
         "resolve_snapshot",
         "creator: the snapshots the document's zext member resolved, else the build defaults",
     ),
@@ -70,7 +96,7 @@ pub const ALLOWED: &[Site] = &[
         "creator: a reception supervisor the program makes with no session resolves its snapshot (build defaults until a run-time document is read)",
     ),
     Site::new(
-        "crates/wz-capi-port/src/observation/supervision.rs",
+        "crates/wz-node-time/src/observation/supervision.rs",
         "resolve_policy",
         "creator: resolves the snapshot (build defaults until a run-time document is read)",
     ),
@@ -85,14 +111,9 @@ pub const ALLOWED: &[Site] = &[
         "creator: resolves the snapshot (build defaults until a run-time document is read)",
     ),
     Site::new(
-        "crates/wz-mesh-client/src/lib.rs",
-        "resolve_policy",
-        "creator: resolves the snapshot (build defaults until a run-time document is read)",
-    ),
-    Site::new(
-        "crates/wz-node-time/src/event_log.rs",
-        "resolve_policy",
-        "creator: resolves the snapshot (build defaults until a run-time document is read)",
+        "crates/wz-node-time/src/instruments.rs",
+        "open",
+        "creator: the process's event log is laid when its instruments open, before any run-time document is read, so it resolves the build defaults",
     ),
     Site::new(
         "crates/wz-replay/src/live.rs",
@@ -105,12 +126,12 @@ pub const ALLOWED: &[Site] = &[
         "creator: resolves the snapshot (build defaults until a run-time document is read); a test fixture",
     ),
     Site::new(
-        "crates/wz-runtime-tokio/src/router_forward.rs",
+        "crates/wz-router-core/src/router_forward.rs",
         "resolve_policy",
         "creator: resolves the snapshot (build defaults until a run-time document is read)",
     ),
     Site::new(
-        "crates/wz-runtime-tokio/src/zenoh_config.rs",
+        crate::pylib::config_reader_source::ZENOH_CONFIG_RS,
         "build_policies",
         "the base a zenoh document's zext member is resolved over, and a document without one",
     ),
@@ -202,7 +223,7 @@ fn read_re(types: &[String]) -> Regex {
         r"<\s*(?:[\w:]*::)?(?:SessionPolicy|{alt})\s+as\s+(?:[\w:]*::)?Default\s*>\s*::\s*default"
     );
     Regex::new(&format!(
-        r"SessionPolicy\s*::\s*(?:from_build|defaults|default)\s*\(\s*\)|(?:{alt})\s*::\s*(?:default|stated)\s*\(\s*\)|{default_of}\s*\(\s*\)"
+        r"SessionPolicy\s*::\s*(?:(?:from_build|defaults|default)\s*\(\s*\)|of_original\s*\()|(?:{alt})\s*::\s*(?:(?:default|stated)\s*\(\s*\)|of_original\s*\()|{default_of}\s*\(\s*\)"
     ))
     .expect("a valid pattern")
 }
@@ -393,8 +414,16 @@ const CLI: Cli = Cli {
 pub const GATE: &dyn Gate = &PolicyRead;
 
 impl Gate for PolicyRead {
-    fn python(&self) -> &'static str {
-        "scripts/lib/policy_read_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify policy_read_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn cli(&self) -> Cli {
@@ -478,6 +507,9 @@ fn fixture() -> Corpus {
                 "pub fn arrayed() -> [u8; 2] {\n    let _ = SessionPolicy::defaults();\n    [0; 2]\n}\n",
                 "pub fn generic<const N: usize>(s: &'static str) -> usize {\n",
                 "    let _ = SessionPolicy::defaults();\n    N\n}\n",
+                "pub fn of_original() -> SessionPolicy {\n    SessionPolicy::of_original(\n",
+                "        Original::Zenoh,\n    )\n}\n",
+                "pub fn value_of_original() -> KeySet {\n    KeySet::of_original(Original::ZenohPico)\n}\n",
                 "// SessionPolicy::from_build() in a comment is prose.\n",
                 "pub fn quoted() -> &'static str {\n    \"SessionPolicy::from_build()\"\n}\n",
                 "pub fn snapshot(p: &SessionPolicy) -> KeySet {\n    p.key_set()\n}\n",
@@ -526,6 +558,8 @@ const FIXTURE_ALLOWED: &[Site] = &[
     Site::new("crates/a/src/lib.rs", "by_trait", "a creator"),
     Site::new("crates/a/src/lib.rs", "by_type", "a creator"),
     Site::new("crates/a/src/lib.rs", "generic", "a creator"),
+    Site::new("crates/a/src/lib.rs", "of_original", "a creator"),
+    Site::new("crates/a/src/lib.rs", "value_of_original", "a creator"),
     Site::new("crates/a/src/lib.rs", "Derived", "a creator"),
     Site::new("crates/a/src/lib.rs", "Wrapped", "a creator"),
     Site::new("crates/a/src/lib.rs", "fill", "a creator"),
@@ -547,9 +581,21 @@ fn case_reads(corpus: &Corpus) -> Vec<String> {
         .iter()
         .map(|r| (r.path.clone(), r.item.clone()))
         .collect();
+    // The snapshot or value of an original is the build's where the original has none.
     let want: BTreeSet<(String, String)> = [
-        "creator", "machine", "by_type", "by_trait", "outer", "FOLD", "arrayed", "generic",
-        "Derived", "Wrapped", "fill",
+        "creator",
+        "machine",
+        "by_type",
+        "by_trait",
+        "outer",
+        "FOLD",
+        "arrayed",
+        "generic",
+        "of_original",
+        "value_of_original",
+        "Derived",
+        "Wrapped",
+        "fill",
     ]
     .iter()
     .map(|item| ("crates/a/src/lib.rs".to_string(), item.to_string()))
@@ -661,6 +707,12 @@ mod tests {
     use std::collections::HashSet;
     use wz_corpus::Corpus;
 
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "policy_read_gate");
+    }
+
     fn holds(case: fn(&Corpus) -> Vec<String>) {
         assert_eq!(case(&fixture()), Vec::<String>::new());
     }
@@ -708,6 +760,14 @@ mod tests {
         assert_eq!(wrapped.text, "derive(Default) of 0: KeySet");
         let fill = found.iter().find(|r| r.item == "fill").unwrap();
         assert_eq!(fill.text, "keys: Default::default()");
+        let original = found.iter().find(|r| r.item == "of_original").unwrap();
+        assert_eq!(original.line, 30);
+        assert_eq!(original.text, "SessionPolicy::of_original(");
+        let value = found
+            .iter()
+            .find(|r| r.item == "value_of_original")
+            .unwrap();
+        assert_eq!(value.text, "KeySet::of_original(");
     }
 
     #[test]
@@ -715,7 +775,7 @@ mod tests {
         let allowed = [Site::new("crates/a/src/lib.rs", "*", "every one")];
         let (findings, count) = check(&fixture(), &allowed).unwrap();
         assert!(findings.is_empty(), "{findings:?}");
-        assert_eq!(count, 11);
+        assert_eq!(count, 13);
     }
 
     #[test]
@@ -760,7 +820,7 @@ mod tests {
         let help = super::GATE.cli().help_at(prog(super::GATE), 78);
         assert_eq!(
             help,
-            "usage: policy_read_gate.py [-h] [--check] [--selftest]\n\nR4517 (no register item) -- a machine reads a policy from the snapshot it is\nhanded, never\n\noptions:\n  -h, --help  show this help message and exit\n  --check     hold the crates to ALLOWED\n  --selftest  drive every rule over a fixture tree\n"
+            "usage: wz-verify policy_read_gate [-h] [--check] [--selftest]\n\nR4517 (no register item) -- a machine reads a policy from the snapshot it is\nhanded, never\n\noptions:\n  -h, --help  show this help message and exit\n  --check     hold the crates to ALLOWED\n  --selftest  drive every rule over a fixture tree\n"
         );
     }
 }

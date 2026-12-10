@@ -12,13 +12,16 @@
 #
 #   bx -- bash scripts/measure-link-policies.sh
 #
-# For each row it builds the pico C library as Layer S builds the subject of the link legs: the
-# crate's default build, which is the cooperative engine's and the reference header arm's (the
-# arm the probe is compiled against), with no `std` (`pico_nostd_args` of run-ci.sh). The row's
-# policy values are in the build's environment, into a target directory of the row's own
-# (crates/target/link-policy/<row> under the artifact root), and runs the measurement
-# files::pico_link_policy_effects::link_policy_effects_measurement against that library. Row R0
-# measures the real zenoh-pico 1.10.2 beside it, as row P.
+# For each row it builds the pico C library in the form the drop-in legs link, the cooperative
+# engine's build of zenoh-pico's reference header (`pico_build_coop_reference` of run-ci.sh): the
+# header's features with the host's secure channel, the policies zenoh-pico built from the header
+# runs (`wz_config.py --env pico`), and no `std`. The probe is compiled against that header's arm
+# (`PicoHeaderArm::MultiThreaded`), so the library has to carry what the header states; the
+# crate's default build carries far less of it. The row's policy values follow the header's in
+# the build's environment, so the row's own win; the build goes into a target directory of the
+# row's own (crates/target/link-policy/<row> under the artifact root), and the measurement
+# files::pico_link_policy_effects::link_policy_effects_measurement runs against that library. Row
+# R0 measures the real zenoh-pico 1.10.2 beside it, as row P.
 #
 #   R0  every policy at its default (the upstream profile)
 #   R1  WZ_POLICY_TX_NO_PROGRESS_DEADLINE=on
@@ -26,9 +29,12 @@
 #   R3  both of R1 and R2
 #   R4  WZ_POLICY_HELD_PUBLISH_DROP=every-face
 #   R5  WZ_POLICY_RELIABLE_GAP_RECONNECT=always
+#   R6  WZ_POLICY_PUBLISHER_ADMISSION_RETRY=on, built with `publish-retry` as well: the probe's
+#       drop streams state a bounded retry of RETRY_ATTEMPTS attempts RETRY_DELAY_MS apart
+#       (`zext_publisher_put`). zenoh-pico has no door to state one, so R6 measures wz alone.
 #
 # Every run is appended to <out>/runs.jsonl; <out>/meta.json records the commit, the host and the
-# command line. The table is printed last, by scripts/lib/link_policy_table.py, and the same
+# command line. The table is printed last, by `scripts/wz-verify.sh link_policy_table`, and the same
 # command prints it again from <out> alone. --out defaults to
 # target/link-policy-results/<UTC time> under the artifact root.
 #
@@ -48,7 +54,11 @@ refuse() {
     exit 2
 }
 
-ALL_ROWS="R0,R1,R2,R3,R4,R5"
+ALL_ROWS="R0,R1,R2,R3,R4,R5,R6"
+# The retry R6's puts state: enough attempts to outlast a stall of a few milliseconds, each a
+# millisecond apart, within the bounds of `zext_retry_t`.
+RETRY_ATTEMPTS=10
+RETRY_DELAY_MS=1
 rows="$ALL_ROWS"
 repeats=""
 scenarios=""
@@ -57,7 +67,7 @@ command_line=("$0" "$@")
 while (($# > 0)); do
     case "$1" in
         --rows)
-            rows="${2:?--rows is a comma list of R0 to R5}"
+            rows="${2:?--rows is a comma list of R0 to R6}"
             shift 2
             ;;
         --repeats)
@@ -96,8 +106,59 @@ row_env() {
             ;;
         R4) echo "WZ_POLICY_HELD_PUBLISH_DROP=every-face" ;;
         R5) echo "WZ_POLICY_RELIABLE_GAP_RECONNECT=always" ;;
+        R6) echo "WZ_POLICY_PUBLISHER_ADMISSION_RETRY=on" ;;
         *) return 1 ;;
     esac
+}
+
+# row_features <row>: the features of the ABI crate the row adds to the reference build.
+row_features() {
+    case "$1" in
+        R6) echo "publish-retry" ;;
+        *) ;;
+    esac
+}
+
+# The three functions below say what run-ci.sh's `pico_coop_reference_features`, `pico_lib_args`
+# and `pico_build_coop_reference` say, in the same words: run-ci.sh runs its lanes when read, so
+# it cannot be sourced.
+
+# reference_features <header>: the ABI crate's cargo words for the cooperative engine's build of
+# the header, with rustls (`transport-link-tls`) for the host's secure channel in the place of the
+# Mbed TLS one the header's `Z_FEATURE_LINK_TLS` maps to.
+reference_features() {
+    local words head feature
+    local -a listed kept=()
+    words="$(cd "$ROOT" && python3 scripts/lib/wz_config.py --features pico --engine coop "$1")" || return 1
+    head="${words%%--features *}"
+    if [[ "$head" == "$words" ]]; then
+        echo "$words"
+        return 0
+    fi
+    IFS=, read -ra listed <<<"${words#*--features }"
+    for feature in "${listed[@]}"; do
+        [[ "$feature" == tls-mbedtls ]] && feature=transport-link-tls
+        kept+=("$feature")
+    done
+    local IFS=,
+    echo "${head}--features ${kept[*]}"
+}
+
+# library_args <words>: the cargo words that build the pico C library (`wz-capi-pico-lib`) from
+# the ABI crate's, each feature named through the library's dependency on it (`abi/`).
+library_args() {
+    local word next="" rewritten=()
+    # shellcheck disable=SC2086 # the cargo arguments are words on purpose
+    for word in $1; do
+        if [[ "$next" == features ]]; then
+            word="abi/${word//,/,abi/}"
+            next=""
+        elif [[ "$word" == --features ]]; then
+            next=features
+        fi
+        rewritten+=("$word")
+    done
+    echo "${rewritten[*]}"
 }
 
 IFS=',' read -r -a row_list <<<"$rows"
@@ -135,17 +196,37 @@ with open(path, "w", encoding="utf-8") as fh:
 PY
 
 # The real zenoh-pico: the control's library and the headers both builds of the probe compile
-# against.
+# against, among them the reference header every row's library is built from.
 bash "$ROOT/scripts/build-zenoh-pico-cli.sh"
+reference_header="$WZ_ARTIFACTS/target/zenoh-pico-build/zenohpico/include/zenoh-pico/config.h"
+[[ -f "$reference_header" ]] || refuse "the zenoh-pico build left no $reference_header"
+reference_words="$(reference_features "$reference_header")" ||
+    refuse "wz_config.py read no features from $reference_header"
+reference_env="$(cd "$ROOT" && python3 scripts/lib/wz_config.py --env pico "$reference_header")" ||
+    refuse "wz_config.py read no policies from $reference_header"
+# Its NAME=value words, however they are spaced; none holds a space of its own.
+# shellcheck disable=SC2206 # the words are split on purpose, as run-ci.sh's `env $reference_env`
+reference_policy=($reference_env)
 
 failed=()
 for row in "${row_list[@]}"; do
     mapfile -t policy < <(row_env "$row")
+    words="$reference_words"
+    added="$(row_features "$row")"
+    if [[ -n "$added" ]]; then
+        if [[ "$words" == *"--features "* ]]; then
+            words="$words,$added"
+        else
+            words="$words --features $added"
+        fi
+    fi
+    read -ra library_words <<<"$(library_args "$words")"
     target="$WZ_ARTIFACTS/crates/target/link-policy/$row"
     library="$target/$host/capi-nostd/libwz_capi_pico.so"
-    say "row $row: building the pico C library (${policy[*]:-every policy at its default})"
-    if ! (cd "$ROOT/crates" && env "${policy[@]}" cargo build -p wz-capi-pico-lib \
-        --profile capi-nostd --config .cargo/capi-nostd.toml --target "$host" --target-dir "$target"); then
+    say "row $row: building the pico C library (${policy[*]:-every policy as the reference header states it})"
+    if ! (cd "$ROOT/crates" && env "${reference_policy[@]}" "${policy[@]}" cargo build -p wz-capi-pico-lib \
+        "${library_words[@]}" --profile capi-nostd --config .cargo/capi-nostd.toml --target "$host" \
+        --target-dir "$target"); then
         say "row $row: the library did not build" >&2
         failed+=("$row")
         continue
@@ -163,6 +244,9 @@ for row in "${row_list[@]}"; do
     if [[ "$row" == R0 ]]; then
         measure_env+=("WZ_LINK_POLICY_CONTROL=1")
     fi
+    if [[ "$row" == R6 ]]; then
+        measure_env+=("WZ_LINK_POLICY_RETRY=$RETRY_ATTEMPTS,$RETRY_DELAY_MS")
+    fi
     if [[ -n "$repeats" ]]; then
         measure_env+=("WZ_LINK_POLICY_REPEATS=$repeats")
     fi
@@ -179,7 +263,7 @@ for row in "${row_list[@]}"; do
     fi
 done
 
-python3 "$ROOT/scripts/lib/link_policy_table.py" "$out"
+bash "$ROOT/scripts/wz-verify.sh" link_policy_table "$out"
 say "runs in $runs"
 if ((${#failed[@]} > 0)); then
     say "rows not measured whole: ${failed[*]}" >&2

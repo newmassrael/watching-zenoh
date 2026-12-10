@@ -97,7 +97,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import upstream_feature_census as census  # noqa: E402
 from artifact_root import artifact  # noqa: E402
@@ -204,6 +204,17 @@ MEMBERS: tuple[Member, ...] = (
     # `zenoh-runtime` has with its feature of the same name. `zenoh-sync` has no feature.
     Member("zenoh-task", "zenoh_task", "zenoh-task", DEFAULT_ARM, {"default": 0}),
     Member("zenoh-sync", "zenoh_sync", "zenoh-sync", DEFAULT_ARM, {"default": 0}),
+    # The ecosystem crate. `internal`, its third feature, re-exports `VarInt` for the language
+    # bindings (`zenoh-ext/src/lib.rs` @ `pub use crate::serialization::VarInt;`). No crate of the
+    # family turns it on; it is an arm, read with its hidden items as `zenoh-keyexpr`'s is, and
+    # the wz crate misses none of it (`conformance/differential` turns it on for both). The
+    # `unstable` arm misses no line either, the group (`zenoh_ext::group`) among them, over the
+    # session's engine (docs/design/zenoh-ext-on-the-session-engine.md, section 5): a line
+    # upstream's surface has is the preset's contract, the lines of the items upstream deprecates
+    # among them, which are carried.
+    Member("zenoh-ext", "zenoh_ext", "zenoh-ext",
+           (("default", ""), ("unstable", "unstable"), ("internal", "internal")),
+           {"default": 0, "unstable": 0, "internal": 0}, split_wz=True),
 )
 
 

@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# sce-codegen of vendor/sce (scripts/build-sce.sh), taken from the build an earlier run made at the
+# same source state when one was saved. The build is a function of what names its store entry --
+# the SCE revision, the submodule's own changes, the recipe and the toolchain ("The store" in
+# scripts/lib/sce-codegen-oracle.sh) -- and of the runner's image, which the key adds; the
+# restored entry carries its stamp, which build-sce.sh compares with the tree before it takes it.
+# Cold, the build took 793 to 969 s of each formal-models shard on nightly runs 48024251886 and
+# 48069693628, a quarter of a 60-minute job; the entry is 21.9 MB with zstd. The caller checks the
+# repository out with its submodules and installs the pinned toolchain first.
+name: sce-codegen of vendor/sce
+description: Build vendor/sce's sce-codegen, or take the build an earlier run saved at this source state
+inputs:
+  save:
+    description: "`false` on a candidate's run (`sha`), which is dispatched on main to judge another commit and saves nothing. The save is also held to main's own runs here, as every save states it (workflow_cache_budget_gate). The caller passes `!inputs.sha`, its own input; an action reads only its own (scripts/lib/night_dispatch.py --check holds that)"
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Where this tree's sce-codegen is kept
+      id: entry
+      shell: bash
+      env:
+        WZ_SCE_SAVE: ${{ inputs.save }}
+      run: |
+        [[ "$WZ_SCE_SAVE" == true || "$WZ_SCE_SAVE" == false ]] || { echo "::error::\`save\` is true or false, not '$WZ_SCE_SAVE'"; exit 1; }
+        [[ -n "${ImageOS:-}" ]] || { echo "::error::the runner names no image (ImageOS), which the key holds"; exit 1; }
+        echo "image=$ImageOS" >> "$GITHUB_OUTPUT"
+        bash scripts/build-sce.sh --entry "$GITHUB_OUTPUT"
+
+    # A submodule with changes of its own has no entry, and builds in its checkout alone.
+    - name: Restore the build an earlier run made at this source state
+      id: restore
+      if: steps.entry.outputs.name != ''
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ steps.entry.outputs.path }}
+        key: sce-codegen-${{ steps.entry.outputs.image }}-${{ runner.arch }}-${{ steps.entry.outputs.name }}
+
+    - name: Build sce-codegen (vendor/sce; a restored build is taken from the store)
+      shell: bash
+      run: bash scripts/build-sce.sh
+
+    - name: Save the build for the next run (a miss, on a run that saves)
+      if: github.ref == 'refs/heads/main' && inputs.save == 'true' && steps.entry.outputs.name != '' && steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ steps.entry.outputs.path }}
+        key: ${{ steps.restore.outputs.cache-primary-key }}

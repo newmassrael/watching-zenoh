@@ -17,7 +17,8 @@
 //!    by the group session (`peer arrived`).
 //! 2. NOTHING CROSSES BETWEEN THEM. A Put a group member sends never reaches a
 //!    subscriber on zenohd's side, while the same subscriber does receive a Put
-//!    published to zenohd (the control, so the zero is a measurement). The
+//!    published to zenohd, and another member of the group does receive the
+//!    group's Put (the two controls, so the zero is a measurement). The
 //!    two are separate sessions, as two upstream sessions in one program are;
 //!    no bridge between them is claimed or built.
 //! 3. A FAULT IN ONE DOES NOT STALL THE OTHER. zenohd is killed: the client
@@ -32,54 +33,37 @@
 //! `zenohd` because Layer E's skip filter is a name substring.
 
 use std::io::{BufRead, BufReader};
-use std::net::{Ipv4Addr, SocketAddr};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-
-use tokio::net::{TcpStream, UdpSocket};
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
 use wz_integration_tests::bounded::BoundedStatus as _;
 use wz_integration_tests::common::{
-    assert_demo_binary_newer_than_sources, spawn_zenohd_on_ephemeral_tcp, wz_ap_demo_binary,
+    assert_demo_binary_newer_than_sources, spawn_zenohd_on_ephemeral_tcp, wz_ap_demo_binary_with,
 };
-use wz_runtime_tokio::multicast_glue::{
-    drive_multicast_session, multicast_put_literal, MulticastDriveConfig, MulticastLink,
-    MulticastTxProducer,
-};
-use wz_runtime_tokio::observer::ApplicationLayerObserver;
-use wz_runtime_tokio::runtime_impl::TokioTime;
-use wz_runtime_tokio::session::{PublishOptions, SubscribeOptions, TokioSession};
-use wz_runtime_tokio::session_glue::drive_session_until_terminal;
-use wz_runtime_tokio::session_open::{
-    initiate_and_open_session, DialedLink, OpenedSession, DEFAULT_OPEN_TICK_MS,
-};
-use wz_runtime_tokio::UdpDriver;
-use wz_runtime_tokio_test_support::zenoh_interop_session_init_params;
-use wz_session_core::multicast_dispatch::{MulticastConfig, MulticastDispatcher};
-use wz_session_core::multicast_params::MulticastParams;
-use wz_session_core::session_timeouts::SessionTimeouts;
-use wz_session_core::WhatAmI;
+use zenoh::{Config, Session, Wait};
 
-const GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 224);
-/// A group port no other multicast leg in this tree binds.
-const PORT: u16 = 7468;
+/// The `wz-ap-demo` features this file's node needs, the form of its test fixture it asks for.
+const DEMO_FEATURES: &[&str] = &["router-multicast-faces", "locator-iface"];
+
+/// The group, on the port no other multicast leg in this tree binds.
+const GROUP: &str = "udp/224.0.0.224:7468";
 const GROUP_KEY: &str = "demo/sessions/group";
 const CONTROL_KEY: &str = "demo/sessions/control";
 const SUBSCRIBED: &str = "demo/sessions/**";
 const DEADLINE: Duration = Duration::from_secs(20);
 
-/// The demo's stderr, read on a thread and polled without blocking the
-/// runtime the in-process sessions run on.
+/// The demo's stderr, read on a thread and polled while the in-process sessions run.
 struct DemoLines {
     rx: Receiver<String>,
     seen: Vec<String>,
 }
 
 impl DemoLines {
-    async fn expect(&mut self, needle: &str) -> String {
+    fn expect(&mut self, needle: &str) -> String {
         if let Some(line) = self.seen.iter().find(|l| l.contains(needle)) {
             return line.clone();
         }
@@ -98,7 +82,7 @@ impl DemoLines {
                         "the demo never printed {needle:?}\n--- demo stderr ---\n{}",
                         self.seen.join("\n")
                     );
-                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    std::thread::sleep(Duration::from_millis(20));
                 }
                 Err(TryRecvError::Disconnected) => panic!(
                     "the demo exited before {needle:?}\n--- demo stderr ---\n{}",
@@ -116,87 +100,53 @@ impl DemoLines {
     }
 }
 
-/// A TX-only group member: it beacons JOINs (so the demo's group session
-/// admits it) and sends what its producer is given. In-process for the reason
-/// the library leg gives: its socket needs no membership of its own.
-fn group_member(zid_byte: u8) -> (impl std::future::Future<Output = ()>, MulticastTxProducer) {
-    let producer = MulticastTxProducer::new();
-    let tx = producer.clone();
-    let run = async move {
-        // The member's ephemeral socket, bound when its session opens its link.
-        let mut link = MulticastLink::new(|| async {
-            let sock = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await?;
-            Ok::<_, std::io::Error>(UdpDriver::from_socket(
-                sock,
-                SocketAddr::from((GROUP, PORT)),
-            ))
-        });
-        let mut dispatcher = MulticastDispatcher::<8>::new(MulticastConfig::new(5_000));
-        let params = MulticastParams {
-            whatami: WhatAmI::Peer,
-            zid: [zid_byte; 4].into(),
-            lease_ms: 5_000,
-            join_interval_ms: 50,
-            seq_num_res: 0x02,
-            req_id_res: 0x02,
-            batch_size: 2_048,
-            is_qos: false,
-            compression: false,
-            tx_queue: wz_session_core::session_init_params::TxQueueConf::of_snapshot(
-                &wz_runtime_tokio_test_support::fixture_policy(),
-                &wz_session_core::limits::SessionLimits::BUILD,
-            ),
-            link_rx: wz_session_core::session_init_params::LinkRxConf::default(),
-            join_rule: wz_session_core::multicast_params::GroupJoinRule::Pico,
-            max_sessions: None,
-            policy: wz_runtime_tokio_test_support::fixture_policy(),
-            limits: wz_session_core::limits::SessionLimits::BUILD,
-        };
-        let clock = TokioTime::new();
-        let outcome = drive_multicast_session(
-            &mut dispatcher,
-            MulticastDriveConfig {
-                params: &params,
-                tick_ms: 10,
-                max_iters: None,
-            },
-            &mut link,
-            &clock,
-            |_| {},
-            &producer,
-        )
-        .await;
-        panic!("a group member's loop ended: {outcome:?}");
-    };
-    (run, tx)
+/// A member of the group named by `zid_byte` repeated, which beacons JOINs (so the demo's group
+/// session admits it). Its batch is the size the demo's group states, so the JOIN is one the group
+/// reads whatever rule it holds a member's batch to.
+fn group_member(zid_byte: u8) -> Session {
+    let id = format!("{zid_byte:02x}").repeat(4);
+    let config = format!(
+        r#"{{ id: "{id}", mode: "peer",
+              listen: {{ endpoints: [{GROUP:?}] }},
+              scouting: {{ multicast: {{ enabled: false }}, gossip: {{ enabled: false }} }},
+              transport: {{ multicast: {{ join_interval: 50 }},
+                            link: {{ tx: {{ batch_size: 2048 }} }} }} }}"#
+    );
+    zenoh::open(Config::from_json5(&config).expect("a configuration zenoh reads"))
+        .wait()
+        .unwrap_or_else(|e| panic!("the member {id} does not join the group: {e:?}"))
 }
 
 /// A client session of the test's own to zenohd.
-async fn client_to(port: u16, zid_byte: u8) -> OpenedSession {
-    let stream = TcpStream::connect(("127.0.0.1", port))
-        .await
-        .expect("dial zenohd");
-    initiate_and_open_session(
-        DialedLink::Tcp(stream),
-        zenoh_interop_session_init_params(WhatAmI::Client, vec![zid_byte; 4]),
-        TokioTime::new(),
-        None,
-        DEFAULT_OPEN_TICK_MS,
-    )
-    .await
-    .expect("a test client reaches Established against zenohd")
+fn client_to(port: u16) -> Session {
+    let config = format!(
+        r#"{{ mode: "client",
+              connect: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},
+              scouting: {{ multicast: {{ enabled: false }} }} }}"#
+    );
+    zenoh::open(Config::from_json5(&config).expect("a configuration zenoh reads"))
+        .wait()
+        .expect("a test client opens against zenohd")
 }
 
 // The subject is the demo's own input and its two sessions, not a behaviour
 // graded against zenohd: zenohd is the client session's counterparty.
 // wz-proves: none -- one demo process from a sessions file; zenohd only answers its client session
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test]
 #[ignore = "binary-dep e2e (zenohd + wz-ap-demo with transport-multicast) + multicast on loopback; set WZ_ZENOHD_BIN, run via Layer M / --ignored"]
-async fn a_sessions_file_runs_a_zenohd_client_and_a_group_peer_in_one_demo() {
+fn a_sessions_file_runs_a_zenohd_client_and_a_group_peer_in_one_demo() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_sessions_file_runs_a_zenohd_client_and_a_group_peer_in_one_demo),
+        &[wz_codegen_build::ZENOHD_FIXTURE],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let (mut zenohd, zenohd_port) = spawn_zenohd_on_ephemeral_tcp(|| {
         tempfile::tempfile().expect("tempfile for readiness probe stderr")
     });
-    let demo = wz_ap_demo_binary();
+    let demo = wz_ap_demo_binary_with(DEMO_FEATURES);
     assert_demo_binary_newer_than_sources(&demo);
 
     let dir = tempfile::tempdir().expect("a directory for the document");
@@ -209,7 +159,7 @@ async fn a_sessions_file_runs_a_zenohd_client_and_a_group_peer_in_one_demo() {
                     {{ name: "to_router", mode: "client", transport: "unicast", zid: "a1a1",
                        connect: {{ endpoints: ["tcp/127.0.0.1:{zenohd_port}"] }} }},
                     {{ name: "group", mode: "peer", transport: "multicast", zid: "b2b2",
-                       group: {{ endpoint: "udp/{GROUP}:{PORT}", join_interval_ms: 100,
+                       group: {{ endpoint: "{GROUP}", join_interval_ms: 100,
                                  lease_ms: 2000 }} }},
                 ],
             }}"#
@@ -240,98 +190,68 @@ async fn a_sessions_file_runs_a_zenohd_client_and_a_group_peer_in_one_demo() {
     };
 
     // (1) Each session READY on its own line.
-    lines
-        .expect("wz-ap-demo session to_router: READY client unicast connected to")
-        .await;
-    lines
-        .expect("wz-ap-demo session group: READY peer multicast joined")
-        .await;
+    lines.expect("wz-ap-demo session to_router: READY client unicast connected to");
+    lines.expect("wz-ap-demo session group: READY peer multicast joined");
 
     // The test's own subscriber (X) and publisher (Y) on zenohd's side.
-    let mut x = client_to(zenohd_port, 0x0c).await;
-    let mut y = client_to(zenohd_port, 0x0d).await;
-    let x_session = TokioSession::new(
-        x.actions.clone(),
-        Arc::new(wz_runtime_tokio::sync::PlainMutex::new(
-            ApplicationLayerObserver::new(),
-        )),
-        Arc::new(x.clock),
-    );
-    let y_session = TokioSession::new(
-        y.actions.clone(),
-        Arc::new(wz_runtime_tokio::sync::PlainMutex::new(
-            ApplicationLayerObserver::new(),
-        )),
-        Arc::new(y.clock),
-    );
+    let x = client_to(zenohd_port);
+    let y = client_to(zenohd_port);
     let control_seen = Arc::new(AtomicUsize::new(0));
     let group_seen = Arc::new(AtomicUsize::new(0));
     let _subscriber = {
         let control_seen = control_seen.clone();
         let group_seen = group_seen.clone();
-        x_session.declare_subscriber(SUBSCRIBED, SubscribeOptions::default(), move |sample| {
-            match sample.keyexpr {
-                CONTROL_KEY => control_seen.fetch_add(1, Ordering::SeqCst),
-                GROUP_KEY => group_seen.fetch_add(1, Ordering::SeqCst),
-                other => panic!("an unexpected key on zenohd's side: {other}"),
-            };
-        })
+        x.declare_subscriber(SUBSCRIBED)
+            .callback(move |sample| {
+                match sample.key_expr().as_str() {
+                    CONTROL_KEY => control_seen.fetch_add(1, Ordering::SeqCst),
+                    GROUP_KEY => group_seen.fetch_add(1, Ordering::SeqCst),
+                    other => panic!("an unexpected key on zenohd's side: {other}"),
+                };
+            })
+            .wait()
+            .expect("X subscribes")
     };
-    let timeouts = SessionTimeouts::spec_defaults();
-    let drive_x = drive_session_until_terminal(
-        &mut x.inbound,
-        &x.actions,
-        &mut x.engine,
-        None,
-        &x.clock,
-        &timeouts,
-        |event| x_session.dispatch_iteration_event(event),
-    );
-    let drive_y = drive_session_until_terminal(
-        &mut y.inbound,
-        &y.actions,
-        &mut y.engine,
-        None,
-        &y.clock,
-        &timeouts,
-        |event| y_session.dispatch_iteration_event(event),
-    );
-    let (member_c, producer_c) = group_member(0xcc);
-
-    let scenario = async {
-        lines
-            .expect("wz-ap-demo session group: peer arrived cccccccc")
-            .await;
-        // (2) The control: a Put published to zenohd reaches X, so X's
-        // subscription is routed (republished until the route installs).
-        let until = Instant::now() + DEADLINE;
-        while control_seen.load(Ordering::SeqCst) == 0 {
-            assert!(Instant::now() < until, "the control Put never reached X");
-            y_session
-                .publish(CONTROL_KEY, b"control", PublishOptions::put())
-                .expect("Y publishes");
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        // The subject: a group member's Puts, on a key X subscribes to.
-        for _ in 0..10 {
-            producer_c
-                .push(multicast_put_literal(GROUP_KEY, b"in-the-group").expect("put item"))
-                .expect("member C's loop has attached its pipeline");
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
+    // The second control: a member of the group that subscribes to the group's key, which shows
+    // the group's Put was sent at all.
+    let member_e = group_member(0xee);
+    let in_the_group = Arc::new(AtomicUsize::new(0));
+    let _group_subscriber = {
+        let in_the_group = in_the_group.clone();
+        member_e
+            .declare_subscriber(GROUP_KEY)
+            .callback(move |_| {
+                in_the_group.fetch_add(1, Ordering::SeqCst);
+            })
+            .wait()
+            .expect("member E subscribes")
     };
+    let member_c = group_member(0xcc);
 
-    let mut drive_x = Box::pin(drive_x);
-    let mut drive_y = Box::pin(drive_y);
-    let mut member_c = Box::pin(member_c);
-    tokio::select! {
-        outcome = &mut drive_x => panic!("X's loop ended: {outcome:?}"),
-        outcome = &mut drive_y => panic!("Y's loop ended: {outcome:?}"),
-        () = &mut member_c => unreachable!(),
-        () = scenario => {}
+    lines.expect("wz-ap-demo session group: peer arrived cccccccc");
+    // (2) The control: a Put published to zenohd reaches X, so X's
+    // subscription is routed (republished until the route installs).
+    let until = Instant::now() + DEADLINE;
+    while control_seen.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < until, "the control Put never reached X");
+        y.put(CONTROL_KEY, "control").wait().expect("Y publishes");
+        std::thread::sleep(Duration::from_millis(100));
     }
+    // The subject: a group member's Puts, on a key X subscribes to.
+    for _ in 0..10 {
+        member_c
+            .put(GROUP_KEY, "in-the-group")
+            .wait()
+            .expect("member C puts in the group");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    std::thread::sleep(Duration::from_secs(1));
     assert!(control_seen.load(Ordering::SeqCst) >= 1);
+    assert!(
+        in_the_group.load(Ordering::SeqCst) >= 1,
+        "no Put member C sent reached member E in the group, so the zero below is not a \
+         measurement"
+    );
     assert_eq!(
         group_seen.load(Ordering::SeqCst),
         0,
@@ -342,23 +262,14 @@ async fn a_sessions_file_runs_a_zenohd_client_and_a_group_peer_in_one_demo() {
     // (3) The fault is the client session's alone.
     let _ = zenohd.child_mut().kill();
     let _ = zenohd.child_mut().wait();
-    let (member_d, _producer_d) = group_member(0xdd);
-    let after = async {
-        lines.expect("wz-ap-demo session to_router: ended").await;
-        // Member D starts only now, so its admission is work the group session
-        // did after its sibling ended.
-        tokio::pin!(member_d);
-        tokio::select! {
-            () = &mut member_d => unreachable!(),
-            _ = lines.expect("wz-ap-demo session group: peer arrived dddddddd") => {}
-        }
-    };
-    tokio::select! {
-        () = &mut member_c => unreachable!(),
-        () = after => {}
+    lines.expect("wz-ap-demo session to_router: ended");
+    // Member D joins only now, so its admission is work the group session did after its
+    // sibling ended.
+    let member_d = group_member(0xdd);
+    lines.expect("wz-ap-demo session group: peer arrived dddddddd");
+    for session in [member_d, member_c, member_e, x, y] {
+        let _ = session.close().wait();
     }
-    drop(drive_x);
-    drop(drive_y);
 
     // (4) A per-session close.
     let status = Command::new("kill")
@@ -372,7 +283,7 @@ async fn a_sessions_file_runs_a_zenohd_client_and_a_group_peer_in_one_demo() {
             break exit;
         }
         assert!(Instant::now() < until, "the demo did not exit on SIGTERM");
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        std::thread::sleep(Duration::from_millis(20));
     };
     let transcript = lines.drain();
     assert!(exit.success(), "exit {exit:?}\n{transcript}");

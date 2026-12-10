@@ -36,6 +36,10 @@
 //! 3. `#join=` present AND `#iface=` pinned — must decode pico's Push and admit
 //!    its JOIN.
 //!
+//! Each arm is a wz session of the cooperative engine, a peer whose one listen endpoint is the
+//! group, so a Push it decodes is one its group session admitted pico's JOIN for, and pico is
+//! then one of its multicast transports.
+//!
 //! A silent arm can also be silent because pico never started. Arm 3 runs
 //! against the SAME pico process, started once before arm 1, so a pico that
 //! failed to publish reds arm 3 instead of greening arms 1 and 2.
@@ -45,32 +49,23 @@
 //! `ttl`. A veth pair is one link, and a TTL of 1 and of 8 both arrive
 //! (`scripts/lib/netns-topology.sh`'s header records that measurement).
 
-use std::net::Ipv4Addr;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use wz_integration_tests::common::{
     read_captured, zenoh_pico_cli_binary, ChildGuard, NetnsPair, PICO_BATCH_MULTICAST_SIZE,
-    PICO_SN_RESOLUTION,
 };
-use wz_runtime_tokio::multicast_glue::{
-    drive_multicast_session, MulticastDriveConfig, MulticastLink,
-};
-use wz_runtime_tokio::runtime_impl::TokioTime;
-use wz_runtime_tokio::{McastSocketConfig, UdpDriver};
-use wz_session_core::multicast_dispatch::{MulticastConfig, MulticastDispatcher};
-use wz_session_core::multicast_params::MulticastParams;
-use wz_session_core::observer::ApplicationLayerObserver;
-use wz_session_core::WhatAmI;
+use zenoh::{Config, Wait};
 
 /// The wz socket's OWN group, which pico never sends to.
-const OWN_GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 73, 10);
+const OWN_GROUP: &str = "239.255.73.10";
 /// The group pico sends to, reachable by wz only through `#join=`. Both groups
 /// sit in the organization-local 239.0.0.0/8 scope, which no other test, lane or
 /// zenoh default uses, so no stray membership can deliver them.
-const EXTRA_GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 73, 11);
+const EXTRA_GROUP: &str = "239.255.73.11";
 /// A port no other multicast lane binds.
 const PORT: u16 = 7474;
 const KEY: &str = "demo/mc/extrajoin";
@@ -84,87 +79,64 @@ const PEER_CIDR: &str = "10.251.8.2/30";
 const SILENT_BUDGET: Duration = Duration::from_secs(8);
 const DELIVERY_BUDGET: Duration = Duration::from_secs(15);
 
-fn wz_mc_params() -> MulticastParams {
-    MulticastParams {
-        whatami: WhatAmI::Peer,
-        zid: [0x7a; 4].into(),
-        lease_ms: 5_000,
-        join_interval_ms: 50,
-        seq_num_res: PICO_SN_RESOLUTION,
-        req_id_res: PICO_SN_RESOLUTION,
-        batch_size: PICO_BATCH_MULTICAST_SIZE,
-        is_qos: false,
-        compression: false,
-        tx_queue: wz_session_core::session_init_params::TxQueueConf::of_snapshot(
-            &wz_runtime_tokio_test_support::fixture_policy(),
-            &wz_session_core::limits::SessionLimits::BUILD,
-        ),
-        link_rx: wz_session_core::session_init_params::LinkRxConf::default(),
-        join_rule: wz_session_core::multicast_params::GroupJoinRule::Pico,
-        max_sessions: None,
-        policy: wz_runtime_tokio_test_support::fixture_policy(),
-        limits: wz_session_core::limits::SessionLimits::BUILD,
-    }
-}
-
-/// Bind wz for [`OWN_GROUP`] with `cfg`, drive the multicast session for up to
-/// `budget`, and report `(pushes decoded, peers admitted)`.
-async fn receive(cfg: McastSocketConfig<'_>, budget: Duration) -> (usize, usize) {
-    // Bound when the session opens its link; a bind that fails ends the drive,
-    // which the select below reports.
-    let mut link = MulticastLink::new(|| UdpDriver::bind_multicast(OWN_GROUP, PORT, cfg));
-    let mut dispatcher = MulticastDispatcher::<8>::new(MulticastConfig::new(5_000));
-    let params = wz_mc_params();
-    let fired = Arc::new(AtomicUsize::new(0));
-    let mut observer = ApplicationLayerObserver::new();
-    {
-        let fired = fired.clone();
-        observer
-            .subscribe(KEY, move |sample| {
-                assert!(
-                    String::from_utf8_lossy(sample.payload).ends_with(VALUE),
-                    "a decoded Push carries pico's value"
-                );
-                fired.fetch_add(1, Ordering::SeqCst);
-            })
-            .expect("no quota is stated on this table");
-    }
-    let producer = wz_runtime_tokio::multicast_glue::MulticastTxProducer::new();
-    let clock = TokioTime::new();
-    let drive = drive_multicast_session(
-        &mut dispatcher,
-        MulticastDriveConfig {
-            params: &params,
-            tick_ms: 10,
-            max_iters: None,
-        },
-        &mut link,
-        &clock,
-        |event| observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered),
-        &producer,
+/// Open a wz peer whose one listen endpoint is `group`, a locator of [`OWN_GROUP`], subscribe
+/// to [`KEY`], and report after up to `budget` `(pushes decoded, multicast transports)`. The
+/// session's batch is pico's multicast batch, as a member of pico's group sizes its own.
+fn receive(group: &str, budget: Duration) -> (usize, usize) {
+    let config = format!(
+        r#"{{ mode: "peer",
+              listen: {{ endpoints: [{group:?}] }},
+              scouting: {{ multicast: {{ enabled: false }}, gossip: {{ enabled: false }} }},
+              transport: {{ multicast: {{ join_interval: 50 }},
+                            link: {{ tx: {{ batch_size: {PICO_BATCH_MULTICAST_SIZE} }} }} }} }}"#
     );
-    let fired_probe = fired.clone();
-    let wait = async move {
-        let deadline = tokio::time::Instant::now() + budget;
-        while tokio::time::Instant::now() < deadline {
-            if fired_probe.load(Ordering::SeqCst) > 0 {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    };
-    tokio::select! {
-        _ = drive => panic!("the wz multicast drive loop ended unexpectedly"),
-        _ = wait => {}
+    let session = zenoh::open(Config::from_json5(&config).expect("a configuration zenoh reads"))
+        .wait()
+        .unwrap_or_else(|e| panic!("the wz peer does not join {group}: {e:?}"));
+    let fired = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&fired);
+    let _subscriber = session
+        .declare_subscriber(KEY)
+        .callback(move |sample| {
+            assert!(
+                String::from_utf8_lossy(&sample.payload().to_bytes()).ends_with(VALUE),
+                "a decoded Push carries pico's value"
+            );
+            counted.fetch_add(1, Ordering::SeqCst);
+        })
+        .wait()
+        .expect("the subscriber is declared");
+    let deadline = Instant::now() + budget;
+    while Instant::now() < deadline && fired.load(Ordering::SeqCst) == 0 {
+        thread::sleep(Duration::from_millis(100));
     }
-    (fired.load(Ordering::SeqCst), dispatcher.active_peers())
+    let admitted = session
+        .info()
+        .transports()
+        .wait()
+        .filter(|transport| transport.is_multicast())
+        .count();
+    session.close().wait().expect("the wz peer closes");
+    (fired.load(Ordering::SeqCst), admitted)
 }
 
-// wz-proves: transport-link-udp pico->wz partial
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+// The group link here is the cooperative engine's, which compiles without `transport-link-udp`
+// (that atom gates the tokio engine's link), so the delivery it shows is credited to no atom.
+// wz-proves: none -- the coop group link is not the code the UDP link atom gates
+#[test]
 #[ignore = "binary-dep multicast e2e (zenoh-pico CLI z_pub) inside a network namespace \
             (sudo); Layer M runs via --ignored"]
-async fn multicast_extra_join_is_what_delivers_a_foreign_group_across_a_namespace() {
+fn multicast_extra_join_is_what_delivers_a_foreign_group_across_a_namespace() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            multicast_extra_join_is_what_delivers_a_foreign_group_across_a_namespace
+        ),
+        &[wz_codegen_build::ZENOH_PICO_FIXTURE],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     let z_pub = zenoh_pico_cli_binary("z_pub");
     // Declared BEFORE the pico child, so it drops AFTER it: its drop kills
     // whatever the child left in the namespace, then deletes the namespace.
@@ -189,16 +161,10 @@ async fn multicast_extra_join_is_what_delivers_a_foreign_group_across_a_namespac
             .expect("spawn z_pub inside the namespace"),
     );
 
-    let extra = [std::net::IpAddr::V4(EXTRA_GROUP)];
-
     let (unjoined, _) = receive(
-        McastSocketConfig {
-            iface: Some(&host_iface),
-            ..McastSocketConfig::of_policy(&wz_mc_params().policy)
-        },
+        &format!("udp/{OWN_GROUP}:{PORT}#iface={host_iface}"),
         SILENT_BUDGET,
-    )
-    .await;
+    );
     assert_eq!(
         unjoined, 0,
         "a wz socket with NO #join= decoded pico's Push for {EXTRA_GROUP}; something \
@@ -206,13 +172,9 @@ async fn multicast_extra_join_is_what_delivers_a_foreign_group_across_a_namespac
     );
 
     let (unpinned, _) = receive(
-        McastSocketConfig {
-            extra_joins: &extra,
-            ..McastSocketConfig::of_policy(&wz_mc_params().policy)
-        },
+        &format!("udp/{OWN_GROUP}:{PORT}#join={EXTRA_GROUP}"),
         SILENT_BUDGET,
-    )
-    .await;
+    );
     assert_eq!(
         unpinned, 0,
         "#join= WITHOUT #iface= still delivered pico's group from the veth; the join's \
@@ -221,14 +183,9 @@ async fn multicast_extra_join_is_what_delivers_a_foreign_group_across_a_namespac
     );
 
     let (joined, admitted) = receive(
-        McastSocketConfig {
-            iface: Some(&host_iface),
-            extra_joins: &extra,
-            ..McastSocketConfig::of_policy(&wz_mc_params().policy)
-        },
+        &format!("udp/{OWN_GROUP}:{PORT}#iface={host_iface};join={EXTRA_GROUP}"),
         DELIVERY_BUDGET,
-    )
-    .await;
+    );
     assert!(
         joined >= 1,
         "wz given #join={EXTRA_GROUP} and #iface={host_iface} decoded no pico Push in \
@@ -237,6 +194,6 @@ async fn multicast_extra_join_is_what_delivers_a_foreign_group_across_a_namespac
     );
     assert_eq!(
         admitted, 1,
-        "the foreign peer reached wz's dispatcher through the extra group's JOIN"
+        "the foreign peer reached wz's group session through the extra group's JOIN"
     );
 }

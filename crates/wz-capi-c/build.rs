@@ -13,4 +13,13 @@ fn main() {
     // The conformance digest of this build, read from the configuration it was built with, which
     // `wz_capi_c_conformance_digest` hands out (`src/conformance.rs`).
     wz_conformance_build::emit("c");
+    // The tokio engine's node behind a session handle (`router-node` on `engine-tokio`), which the
+    // doors reach apart from the registry of faces. On the cooperative engine the session itself
+    // routes between its faces and the doors reach it as any session.
+    println!("cargo:rustc-check-cfg=cfg(wz_tokio_node)");
+    if std::env::var_os("CARGO_FEATURE_ROUTER_NODE").is_some()
+        && std::env::var_os("CARGO_FEATURE_ENGINE_TOKIO").is_some()
+    {
+        println!("cargo:rustc-cfg=wz_tokio_node");
+    }
 }

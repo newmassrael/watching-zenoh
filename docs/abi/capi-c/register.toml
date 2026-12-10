@@ -1,0 +1,1363 @@
+# The numbers of wz-capi-c's own C ABI: each revision with its major and what it changed, and
+# each wz_capi_c_* function with the revision that brought it. Written by the landing of
+# each change (scripts/lib/abi_register.py), never by hand; the revision the library and its
+# header state is generated from it (docs/design/abi-revision-at-landing.md).
+#
+# The rows are the functions crates/wz-capi-c/include/wz_capi_c.h declares with the prefix
+# its include guard names (capi_c_wz_door_header.declared), read with no compiler. That the
+# built library exports exactly these, in every profile, and answers this revision from
+# wz_capi_c_abi_version is held by scripts/lib/capi_c_abi_pin.py, which reads the library
+# with nm and loads it. The z_* / zc_* / ze_* functions are upstream zenoh-c's contract and
+# have no row; a change of what one does, as wz_capi_c.h states it, is a revision of meaning.
+family = "capi-c"
+released_majors = []
+
+[[revision]]
+revision = 1
+major = 1
+summary = '''
+The first revision: the wz-own door set of wz-capi-c had no revision before, so there was no
+earlier number to be compatible with. Its doors: the revision door (`wz_capi_c_abi_version`),
+the layout report (`wz_capi_c_layout`, `wz_capi_c_layout_name`), the config keys the reader
+honours, and the doors that emit a stock-zenoh config and judge one.
+'''
+
+[[revision]]
+revision = 2
+major = 1
+summary = '''
+It moved to 2 for `wz_capi_c_config_disposition`, the honoured config keys asked by name: a new
+door under the old revision is a library whose version cannot answer the only question a new door
+raises.
+'''
+
+[[revision]]
+revision = 3
+major = 1
+summary = '''
+It moved to 3 for the group membership doors of zenoh-ext (`crate::group`).
+'''
+
+[[revision]]
+revision = 4
+major = 1
+summary = '''
+It moved to 4 for the config verdict as rows (`crate::config_verdict_rows`), fifteen new
+symbols: a table of (variant, node, key path, endpoint) read a column at a time from an owned
+handle.
+'''
+
+[[revision]]
+revision = 5
+major = 1
+summary = '''
+It moved to 5 for the sender of an end-to-end protected message (`crate::e2e_sender`), eight
+new symbols.
+'''
+
+[[revision]]
+revision = 6
+major = 1
+summary = '''
+It moved to 6 for the size of a message (`crate::limits`), one new symbol, and for the code
+`z_put`, `z_delete` and the publisher's put and delete answer with when a message is larger than
+the session sends (`WZ_CAPI_C_E_VALUE_TOO_LARGE`, which was `Z_EINVAL` before).
+'''
+
+[[revision]]
+revision = 7
+major = 1
+summary = '''
+It moved to 7 for what an open of a configuration would ask of the operating system
+(`wz_capi_c_config_device_requires`), one new symbol.
+'''
+
+[[revision]]
+revision = 8
+major = 1
+summary = '''
+It moved to 8 for the four instruments of the observation plane (`crate::clock_source`,
+`crate::event_log`, `crate::supervision`, `crate::snapshot`), eighteen new symbols and the code
+`WZ_CAPI_C_E_FULL`. Each set is a feature that is off in a build made as the reference is, so a
+library without it exports none of its doors and the number says which header the library was
+built against, not which doors it has.
+'''
+
+[[revision]]
+revision = 9
+major = 1
+summary = '''
+It moved to 9 for the conformance digest of the build (`crate::conformance`,
+`wz_capi_c_conformance_digest`), one new symbol present in every build.
+'''
+
+[[revision]]
+revision = 10
+major = 1
+summary = '''
+It moved to 10 for a node's lifecycle verbs from a client (`crate::lifecycle`): the key a verb
+is asked by (`wz_capi_c_lifecycle_key`) and the answer read back (`wz_capi_c_lifecycle_read`),
+two new symbols and the two structs they take, in a build with `lifecycle-doors` (off by
+default since the doors cost every build about 19 KB; zenoh-c has none).
+'''
+
+[[revision]]
+revision = 11
+major = 1
+summary = '''
+It moved to 11 for the identity a client presents over TLS, made on the computer it runs on
+(`crate::identity`, `wz_capi_c_identity_make`), one new symbol and the struct it fills, in a
+build with `identity-make` (off by default, as the observation plane's features are) on unix.
+'''
+
+[[revision]]
+revision = 12
+major = 1
+summary = '''
+It moved to 12 for the statements a call makes beyond the zenoh-c options
+(`crate::switch_doors`): seven `wz_capi_c_*_ext` doors, three `_default` functions and the three
+statement structs, ten new symbols, and the code `WZ_CAPI_C_E_POLICY_OFF`, in a build with
+`switch-doors` (off by default, as the features above are).
+'''
+
+[[revision]]
+revision = 13
+major = 1
+summary = '''
+It moved to 13 for the two doors that state the links of a liveliness entity
+(`wz_capi_c_liveliness_declare_token_ext`, `wz_capi_c_liveliness_declare_subscriber_ext`), two
+new symbols taking the revision-12 `wz_capi_c_entity_ext_t`, in a build with `switch-doors`,
+which now names the liveliness capability as it names query and queryable.
+'''
+
+[[revision]]
+revision = 14
+major = 1
+summary = '''
+It moved to 14 for the sender of a declared segment profile (`crate::segment_sender`): ten new
+symbols (seven `wz_capi_c_segment_sender_*`, `wz_capi_c_segment_put_options_default` and the two
+internal doors) and the structs they take, in a build with `segment-sender` (off by default).
+'''
+
+[[revision]]
+revision = 15
+major = 1
+summary = '''
+It moved to 15 with no new symbol: `wz_capi_c_config_disposition` has a fourth answer,
+`WZ_CAPI_C_CONFIG_NOT_IN_BUILD`, and `wz_capi_c_config_honoured` lists the keys THIS library
+honours, which leaves out the keys of a capability it was built without (the traffic policy's in
+a build without `interceptors`, for one).
+'''
+
+[[revision]]
+revision = 16
+major = 1
+summary = '''
+It moved to 16 with no new symbol: the rule `wz_capi_c.h` states for the clock a program
+registers changed. `z_timestamp_new` gives a program the node clock's time (the registered clock
+where one is), whatever the clock's standing, and the `clock-quality-stamping` policy holds back
+only the data the node stamps; before it, `z_timestamp_new` read the system clock. Under that
+policy an advanced publisher, every sample of which carries a time, refuses its put
+(`Z_EGENERIC`) and its delete until the clock is reported synchronised, and sends nothing;
+before it, the sample went out stamped with the system clock.
+'''
+
+[[revision]]
+revision = 17
+major = 1
+summary = '''
+It moved to 17 for a subscriber whose callback runs off the receive path (`crate::offload`):
+`wz_capi_c_declare_subscriber_offloaded`, `wz_capi_c_offload_options_default` and
+`wz_capi_c_subscriber_offload_stats`, three new symbols and the two structs they take, in a build
+with `rx-callback-offload` (off by default).
+'''
+
+[[revision]]
+revision = 18
+major = 1
+summary = '''
+It moved to 18 for the door that states the links of a liveliness get
+(`wz_capi_c_liveliness_get_ext`), one new symbol taking the revision-12
+`wz_capi_c_entity_ext_t`, in a build with `switch-doors` and `liveliness-get`.
+'''
+
+[[revision]]
+revision = 19
+major = 1
+summary = '''
+It moved to 19 for a time base the program supplies (`crate::time_base`): eight new symbols
+(`wz_capi_c_time_base_new`, `_advanced`, `_loan`, `_move`, `_drop`,
+`wz_capi_c_config_time_base` and the two internal doors) and the structs they take, in a build
+with `time-base` (off by default).
+'''
+
+[[revision]]
+revision = 20
+major = 1
+summary = '''
+It moved to 20 for what a config's access control decides for a list of messages
+(`crate::acl_verdict`, `wz_capi_c_config_acl_verdicts`), one new symbol answering refusals in the
+revision-4 verdict rows, in a build with `config-verdict` and `interceptors` (both on by
+default).
+'''
+
+[[revision]]
+revision = 21
+major = 1
+summary = '''
+It moved to 21 with no new symbol: the reading a program's resource source writes
+(`wz_capi_c_resource_reading_t`) starts with `struct_size`, which the library sets before it
+calls the source and past which the source writes nothing, so a source built against 20 writes
+its readings where the library reads the size and the availability bits.
+'''
+
+[[revision]]
+revision = 22
+major = 1
+records = ["coop-group-compression", "coop-router-carries-statements"]
+summary = '''
+A session on the cooperative engine whose config joins a multicast group and states
+`transport/multicast/compression/enabled: true` opens in a build with `transport_compression`,
+and each batch of the group goes behind the lz4 wrap the unicast links use, the JOIN and the Close
+among them, as zenoh-c's group does. Before, `z_open` refused that config by its key on the
+cooperative engine in every build; a build without `transport_compression` still refuses it so,
+and the disposition door (`wz_capi_c_config_disposition`) answers the key as the build carries
+it. It rests on no wz extension: the key and the wrap are upstream's, and `transport_compression`
+is in zenoh-c's default build.
+A change of meaning, approved by owner 2026-12-07: the cooperative engine carries what zenoh-c's group does for a key it refused before
+
+A session opened as a router on the cooperative engine carries a call that states the links it
+leaves by or the peer it asks (`z_put`, `z_delete`, a publisher's and a querier's declaration,
+a subscriber, a queryable, a liveliness token and a liveliness subscriber, through the switch
+doors) and answers `Z_OK`, as a peer or a client does. The tokio engine answers `Z_EUNAVAILABLE`
+for such a session, as before; `wz_capi_c.h` states both. The statement is carried only where the
+session states the policies that hold it (`zext`: `entity-link-restriction`, `targeted-query`);
+with them off, which is the default, a stating call answers `Z_EUNAVAILABLE` on every role, as it
+did.
+A change of meaning, approved by owner 2026-12-07: the cooperative engine routes between its own faces, so a router's statement has a face to name
+'''
+
+[[revision]]
+revision = 23
+major = 1
+records = ["capi-c-default-zenoh-c"]
+summary = '''
+The library built with its default features is zenoh-c's own default build: the
+end-to-end sender's doors (wz_capi_c_e2e_sender_*), the config verdict doors (the
+emitter, the validators, the rows and wz_capi_c_config_device_requires) and the
+group doors (wz_capi_c_group_*, wz_capi_c_member_*) are in a build that names
+`e2e-sender`, `config-verdict` or `group`, and in none that names nothing.
+No door, signature or layout changes.
+A change of meaning, approved by the owner's instruction of 2026-12-07, approved for this library by the coordinator: A build that names nothing is its original's own default build, and an extension of
+wz's is on only where a build turns it on; zenoh-c's default build has none of these
+doors.
+'''
+
+[[revision]]
+revision = 24
+major = 1
+records = ["coop-config-disposition-follows-build"]
+summary = '''
+The config doors of a library built on the cooperative engine (`wz_capi_c_config_disposition`,
+`wz_capi_c_config_honoured` and `wz_capi_c_config_honoured_count`) answer by what that build
+carries, as the tokio engine's answer by its own. The one key whose answer differed between the two
+engines in the same features, `gateway/south` under `router-node`, is honoured on both: a library
+with `router-node` reads the node's partition on either engine, so the cooperative one answers
+`WZ_CAPI_C_CONFIG_HONOURED` where it answered `WZ_CAPI_C_CONFIG_NOT_IN_BUILD`, counts the key among
+its honoured keys, and opens a router whose `gateway` keeps its south apart by subregions where the
+open refused the key. A library without `router-node` answers `WZ_CAPI_C_CONFIG_NOT_IN_BUILD` on
+either engine, as before.
+A change of meaning, approved by coordinator under owner delegation 2026-12-05 (gateway/south honoured on both engines): the doors report what the library's own build reads, and the cooperative router reads the partition it places its remotes by
+'''
+
+[[revision]]
+revision = 25
+major = 1
+records = ["capi-c-config-disposition-per-engine", "capi-c-queries-default-timeout", "capi-c-tls-material-at-link"]
+summary = '''
+wz_capi_c_config_disposition answers a key the reader honours for the engine the library's
+sessions run on: a key that engine drops, for a capability it does not carry, is
+WZ_CAPI_C_CONFIG_DECLARED_UNHONOURED, and one it has nothing to shape with (a scouting key on an
+engine that does not scout) WZ_CAPI_C_CONFIG_NOT_IN_BUILD, where both were
+WZ_CAPI_C_CONFIG_HONOURED. wz_capi_c_config_honoured and wz_capi_c_config_honoured_count leave
+those keys out. On the tokio engine they are the socket buffers of the tcp/ and tls/ links and
+the mode of the unixpipe/ FIFOs; on the cooperative engine an interest's wait, a linkstate
+router's link weights, a linkstate peer and the plugins; on both, the close of a link whose peer's
+chain expires.
+A change of meaning, approved by coordinator under owner delegation 2026-12-05 (the door answers for the engine the library runs on): The doors said HONOURED for keys the library's sessions leave undone, which the open of the same
+library already lists as ignored (wz_open_plan::open_plan::key_state): the door now gives the
+answer the open acts by. No signature, value or layout changes; the four answers keep their
+numbers.
+
+A get, a querier's get and a liveliness get that state no timeout (`timeout_ms` 0, or no
+options) wait the session's query timeout, the configuration's `queries_default_timeout`
+(10 s when it is not stated), where they waited a fixed 10 s whatever the configuration said.
+A change of meaning, approved by coordinator under owner delegation 2026-12-05 (preset parity): Preset parity with zenoh-c, whose get and querier leave the session's timeout in place when the
+options state none: zenoh-c src/get.rs:385 @ "if options.timeout_ms != 0 {" and
+src/querier.rs:114 @ "if options.timeout_ms != 0 {". No signature, value or layout changes.
+
+On the cooperative engine, z_open reads the certificate files of the tls/ and quic/ links where
+each link is made, as zenoh-c does. A dial whose files cannot be read is refused alone: a peer
+opens, and a client whose only endpoint is that dial answers Z_ENETWORK. A listener whose files
+cannot be read refuses the open with Z_ENETWORK. Before, any unreadable file the configuration
+named refused the open with Z_EINVAL, whichever link would have used it. Material that is read
+and makes no channel still refuses the open with Z_EINVAL.
+A change of meaning, approved by coordinator under owner delegation 2026-12-05 (preset parity: zenoh-c reads TLS files at the link, file:line in reason): Preset parity with zenoh-c, whose z_open is zenoh's open (src/session.rs:100 @
+"match zenoh::open(config).wait() {") and answers Z_ENETWORK for any failure (src/session.rs:108).
+zenoh reads a dial's files as it dials (io/zenoh-links/zenoh-link-tls/src/unicast.rs:354 @
+"let client_config = TlsClientConfig::new(&epconf)") and a listener's as it is added
+(unicast.rs:424 @ "let tls_server_config = TlsServerConfig::new(&epconf)"), reading each file
+there (utils.rs:521 @ "return Ok(tokio::fs::read(value)"). A dial's failure fails the open only
+where its connect exit_on_failure holds, the client's default
+(zenoh/src/net/runtime/orchestrator.rs:468 @ "if retry_config.exit_on_failure {",
+commons/zenoh-config/src/defaults.rs:43); a listener's fails it under listen exit_on_failure,
+true by default (orchestrator.rs:561, defaults.rs:57). No signature, value or layout changes.
+'''
+
+[[revision]]
+revision = 26
+major = 1
+records = ["capi-c-process-instruments-codes", "capi-c-process-instruments-hold-the-clock-registry", "capi-c-process-instruments-opened", "capi-c-snapshot-states-its-bucket-count"]
+summary = '''
+Two codes of wz-capi-c, outside zenoh-c's `Z_E*` range as its other own codes are:
+`WZ_CAPI_C_E_NOT_OPEN` (-103), a door of the event log called before the process's instruments
+were opened, and `WZ_CAPI_C_E_RELEASED` (-104), one called after they were let go.
+
+In a build with `clock-source` the registry of the clocks a program registers is the process's
+instruments', which the program's first config opens over pages of the system, its places as many
+as `CLOCK_SOURCES` of the runtime limits says; before, it was a registry of the build's size the
+library held from its start. `wz_capi_c_clock_source_register`,
+`wz_capi_c_clock_source_unregister` and `wz_capi_c_clock_report` called before the first config
+answer `WZ_CAPI_C_E_NOT_OPEN`, and, in a process that links the pico ABI too, after its
+`zext_object_pool_release` let them go, the clocks registered with them, and before a next config
+opened them again, `WZ_CAPI_C_E_RELEASED`, nothing registered, removed or reported. A release
+waits for a read of a registered clock under way, so a read makes and drops none of the library's
+objects. The two ABIs of one process share the one registry.
+A change of meaning, approved by coordinator 2026-12-08 (clock registry owned by the process instruments): The registry is the process's, which no door names by a handle: one owner holds it beside the
+event log, opened once by the first object of either ABI and allocating nothing after it, so a
+door that finds no registry says which of the two states it found rather than register where no
+place is.
+
+In a build with `event-ring` the event log is the process's instruments', which the program's
+first config opens over pages of the system, of as many slots as `EVENT_RING_SLOTS` of the
+runtime limits says; before, it was a ring of the build's size the library held from its start.
+`wz_capi_c_event_emit`, `wz_capi_c_event_read` and `wz_capi_c_event_release` called before the
+first config answer `WZ_CAPI_C_E_NOT_OPEN`, and, in a process that links the pico ABI too, after
+its `zext_object_pool_release` let them go and before a next config opened them again,
+`WZ_CAPI_C_E_RELEASED`, nothing written or read; `wz_capi_c_event_dropped` answers 0 then. The
+two ABIs of one process share the one log: the second to open it uses it as it is.
+A change of meaning, approved by coordinator 2026-12-08 (process instruments opened by the first object): The log is the process's, which no door names by a handle: it is opened once by the first object
+of either ABI and allocates nothing after it, so a door that finds no log says which of the two
+states it found rather than write where no log is.
+
+The resource snapshot's record states its histogram's bucket count in its header (byte 4) and its
+size (bytes 2 and 3), as it did; what changes is that the count is the record's own and a reader
+reads it from there: a record carries at most the build's `SNAPSHOT_HISTOGRAM_BUCKETS`, and fewer
+where the runtime limits of the node that took it stated fewer. `wz_capi_c_snapshot_size` is the
+most bytes `wz_capi_c_snapshot_read` writes, and `length` the size the record's header states.
+The bytes of the layout and its version (1) do not change; a reader that takes the build's count
+for the record's refuses a record of fewer buckets, and misreads none.
+A change of meaning, approved by coordinator 2026-12-09 (owner delegation 2026-12-05): A record whose reader must know its bucket count before reading it ties every reader to one
+build's value; the count is already in the header, so the record describes itself.
+'''
+
+[[revision]]
+revision = 27
+major = 1
+records = ["capi-c-program-transport-drive-step"]
+summary = '''
+A transport the program supplies, the application's drive and its step, each in a build of its own
+feature, off by default, on the cooperative engine alone: `app-transport` adds the transport
+(`wz_capi_c_transport_new`, `_received`, `_received_meta`, `_event`, `_failed`, `_accepted`,
+`_loan`, `_move`, `_drop`, the two internal doors and `wz_capi_c_config_transport`), over which a
+session opens its links in place of the system's sockets; `config-drive` adds
+`wz_capi_c_config_drive`, which lets the application drive a session on the thread that opened it,
+with no thread of the session's own; `session-step` adds `wz_capi_c_session_step` and its sized
+report. The codes `WZ_CAPI_C_E_UNSUPPORTED` (-105) through `WZ_CAPI_C_E_STEP_REENTERED` (-113)
+come with them. The pico ABI's `zext_transport_*`, `zext_config_set_drive` and
+`zext_session_step` are the same doors, with the same numbers.
+'''
+
+[[revision]]
+revision = 28
+major = 1
+records = ["layout-doors"]
+summary = '''
+The layout report (`wz_capi_c_layout`, `wz_capi_c_layout_name`) is exported by a build with
+`layout-doors`, off by default, and no longer by every build: a library built with no feature
+named lacks both functions.
+A break, approved by the coordinator, 2026-12-09: the default export set loses them, a break: Extension functions with no counterpart in upstream zenoh-c, moved behind the default-off
+`layout-doors`: a program reads a type's size from zenoh_opaque.h at compile time, and the report
+is for the gates that hold this library's types to upstream's, which build with it on. The functions'
+signatures and answers are unchanged.
+'''
+
+[[revision]]
+revision = 29
+major = 1
+records = ["config-surface"]
+summary = '''
+The config surface (`wz_capi_c_config_honoured_count`, `wz_capi_c_config_honoured`,
+`wz_capi_c_config_disposition`) is exported by a build with `config-surface`, off by default, and
+no longer by every build: a library built with no feature named lacks the three functions.
+A break, approved by the owner's delegate, 2026-12-10: Extension functions with no counterpart in upstream zenoh-c, moved behind the default-off
+`config-surface`: a program hands its config document to z_open, and the surface is for the tools
+that classify a document or compare two builds' surfaces, which build with it on. The functions'
+signatures and answers are unchanged.
+'''
+
+[[correction]]
+revision = 22
+records = ["capi-c-22-approver-by-role"]
+summary = '''
+A session on the cooperative engine whose config joins a multicast group and states
+`transport/multicast/compression/enabled: true` opens in a build with `transport_compression`,
+and each batch of the group goes behind the lz4 wrap the unicast links use, the JOIN and the Close
+among them, as zenoh-c's group does. Before, `z_open` refused that config by its key on the
+cooperative engine in every build; a build without `transport_compression` still refuses it so,
+and the disposition door (`wz_capi_c_config_disposition`) answers the key as the build carries
+it. It rests on no wz extension: the key and the wrap are upstream's, and `transport_compression`
+is in zenoh-c's default build.
+A change of meaning, approved by the owner, 2026-12-07: the cooperative engine carries what zenoh-c's group does for a key it refused before
+
+A session opened as a router on the cooperative engine carries a call that states the links it
+leaves by or the peer it asks (`z_put`, `z_delete`, a publisher's and a querier's declaration,
+a subscriber, a queryable, a liveliness token and a liveliness subscriber, through the switch
+doors) and answers `Z_OK`, as a peer or a client does. The tokio engine answers `Z_EUNAVAILABLE`
+for such a session, as before; `wz_capi_c.h` states both. The statement is carried only where the
+session states the policies that hold it (`zext`: `entity-link-restriction`, `targeted-query`);
+with them off, which is the default, a stating call answers `Z_EUNAVAILABLE` on every role, as it
+did.
+A change of meaning, approved by the owner, 2026-12-07: the cooperative engine routes between its own faces, so a router's statement has a face to name
+'''
+reason = '''
+The approval line named the workflow that relayed the decision, or a role in words of the
+repository's own, where a reader is told who approved a change by role: the owner, or the owner's
+delegate for a decision made under the owner's delegation.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 23
+records = ["capi-c-23-approver-by-role"]
+summary = '''
+The library built with its default features is zenoh-c's own default build: the
+end-to-end sender's doors (wz_capi_c_e2e_sender_*), the config verdict doors (the
+emitter, the validators, the rows and wz_capi_c_config_device_requires) and the
+group doors (wz_capi_c_group_*, wz_capi_c_member_*) are in a build that names
+`e2e-sender`, `config-verdict` or `group`, and in none that names nothing.
+No door, signature or layout changes.
+A change of meaning, approved by the owner's delegate: A build that names nothing is its original's own default build, and an extension of
+wz's is on only where a build turns it on; zenoh-c's default build has none of these
+doors.
+'''
+reason = '''
+The approval line named the workflow that relayed the decision, or a role in words of the
+repository's own, where a reader is told who approved a change by role: the owner, or the owner's
+delegate for a decision made under the owner's delegation.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 24
+records = ["capi-c-24-approver-by-role"]
+summary = '''
+The config doors of a library built on the cooperative engine (`wz_capi_c_config_disposition`,
+`wz_capi_c_config_honoured` and `wz_capi_c_config_honoured_count`) answer by what that build
+carries, as the tokio engine's answer by its own. The one key whose answer differed between the two
+engines in the same features, `gateway/south` under `router-node`, is honoured on both: a library
+with `router-node` reads the node's partition on either engine, so the cooperative one answers
+`WZ_CAPI_C_CONFIG_HONOURED` where it answered `WZ_CAPI_C_CONFIG_NOT_IN_BUILD`, counts the key among
+its honoured keys, and opens a router whose `gateway` keeps its south apart by subregions where the
+open refused the key. A library without `router-node` answers `WZ_CAPI_C_CONFIG_NOT_IN_BUILD` on
+either engine, as before.
+A change of meaning, approved by the owner's delegate: the doors report what the library's own build reads, and the cooperative router reads the partition it places its remotes by
+'''
+reason = '''
+The approval line named the workflow that relayed the decision, or a role in words of the
+repository's own, where a reader is told who approved a change by role: the owner, or the owner's
+delegate for a decision made under the owner's delegation.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 25
+records = ["capi-c-25-approver-by-role"]
+summary = '''
+wz_capi_c_config_disposition answers a key the reader honours for the engine the library's
+sessions run on: a key that engine drops, for a capability it does not carry, is
+WZ_CAPI_C_CONFIG_DECLARED_UNHONOURED, and one it has nothing to shape with (a scouting key on an
+engine that does not scout) WZ_CAPI_C_CONFIG_NOT_IN_BUILD, where both were
+WZ_CAPI_C_CONFIG_HONOURED. wz_capi_c_config_honoured and wz_capi_c_config_honoured_count leave
+those keys out. On the tokio engine they are the socket buffers of the tcp/ and tls/ links and
+the mode of the unixpipe/ FIFOs; on the cooperative engine an interest's wait, a linkstate
+router's link weights, a linkstate peer and the plugins; on both, the close of a link whose peer's
+chain expires.
+A change of meaning, approved by the owner's delegate: The doors said HONOURED for keys the library's sessions leave undone, which the open of the same
+library already lists as ignored (wz_open_plan::open_plan::key_state): the door now gives the
+answer the open acts by. No signature, value or layout changes; the four answers keep their
+numbers.
+
+A get, a querier's get and a liveliness get that state no timeout (`timeout_ms` 0, or no
+options) wait the session's query timeout, the configuration's `queries_default_timeout`
+(10 s when it is not stated), where they waited a fixed 10 s whatever the configuration said.
+A change of meaning, approved by the owner's delegate: Preset parity with zenoh-c, whose get and querier leave the session's timeout in place when the
+options state none: zenoh-c src/get.rs:385 @ "if options.timeout_ms != 0 {" and
+src/querier.rs:114 @ "if options.timeout_ms != 0 {". No signature, value or layout changes.
+
+On the cooperative engine, z_open reads the certificate files of the tls/ and quic/ links where
+each link is made, as zenoh-c does. A dial whose files cannot be read is refused alone: a peer
+opens, and a client whose only endpoint is that dial answers Z_ENETWORK. A listener whose files
+cannot be read refuses the open with Z_ENETWORK. Before, any unreadable file the configuration
+named refused the open with Z_EINVAL, whichever link would have used it. Material that is read
+and makes no channel still refuses the open with Z_EINVAL.
+A change of meaning, approved by the owner's delegate: Preset parity with zenoh-c, whose z_open is zenoh's open (src/session.rs:100 @
+"match zenoh::open(config).wait() {") and answers Z_ENETWORK for any failure (src/session.rs:108).
+zenoh reads a dial's files as it dials (io/zenoh-links/zenoh-link-tls/src/unicast.rs:354 @
+"let client_config = TlsClientConfig::new(&epconf)") and a listener's as it is added
+(unicast.rs:424 @ "let tls_server_config = TlsServerConfig::new(&epconf)"), reading each file
+there (utils.rs:521 @ "return Ok(tokio::fs::read(value)"). A dial's failure fails the open only
+where its connect exit_on_failure holds, the client's default
+(zenoh/src/net/runtime/orchestrator.rs:468 @ "if retry_config.exit_on_failure {",
+commons/zenoh-config/src/defaults.rs:43); a listener's fails it under listen exit_on_failure,
+true by default (orchestrator.rs:561, defaults.rs:57). No signature, value or layout changes.
+'''
+reason = '''
+The approval line named the workflow that relayed the decision, or a role in words of the
+repository's own, where a reader is told who approved a change by role: the owner, or the owner's
+delegate for a decision made under the owner's delegation.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 26
+records = ["capi-c-26-approver-by-role"]
+summary = '''
+Two codes of wz-capi-c, outside zenoh-c's `Z_E*` range as its other own codes are:
+`WZ_CAPI_C_E_NOT_OPEN` (-103), a door of the event log called before the process's instruments
+were opened, and `WZ_CAPI_C_E_RELEASED` (-104), one called after they were let go.
+
+In a build with `clock-source` the registry of the clocks a program registers is the process's
+instruments', which the program's first config opens over pages of the system, its places as many
+as `CLOCK_SOURCES` of the runtime limits says; before, it was a registry of the build's size the
+library held from its start. `wz_capi_c_clock_source_register`,
+`wz_capi_c_clock_source_unregister` and `wz_capi_c_clock_report` called before the first config
+answer `WZ_CAPI_C_E_NOT_OPEN`, and, in a process that links the pico ABI too, after its
+`zext_object_pool_release` let them go, the clocks registered with them, and before a next config
+opened them again, `WZ_CAPI_C_E_RELEASED`, nothing registered, removed or reported. A release
+waits for a read of a registered clock under way, so a read makes and drops none of the library's
+objects. The two ABIs of one process share the one registry.
+A change of meaning, approved by the owner's delegate, 2026-12-08: The registry is the process's, which no door names by a handle: one owner holds it beside the
+event log, opened once by the first object of either ABI and allocating nothing after it, so a
+door that finds no registry says which of the two states it found rather than register where no
+place is.
+
+In a build with `event-ring` the event log is the process's instruments', which the program's
+first config opens over pages of the system, of as many slots as `EVENT_RING_SLOTS` of the
+runtime limits says; before, it was a ring of the build's size the library held from its start.
+`wz_capi_c_event_emit`, `wz_capi_c_event_read` and `wz_capi_c_event_release` called before the
+first config answer `WZ_CAPI_C_E_NOT_OPEN`, and, in a process that links the pico ABI too, after
+its `zext_object_pool_release` let them go and before a next config opened them again,
+`WZ_CAPI_C_E_RELEASED`, nothing written or read; `wz_capi_c_event_dropped` answers 0 then. The
+two ABIs of one process share the one log: the second to open it uses it as it is.
+A change of meaning, approved by the owner's delegate, 2026-12-08: The log is the process's, which no door names by a handle: it is opened once by the first object
+of either ABI and allocates nothing after it, so a door that finds no log says which of the two
+states it found rather than write where no log is.
+
+The resource snapshot's record states its histogram's bucket count in its header (byte 4) and its
+size (bytes 2 and 3), as it did; what changes is that the count is the record's own and a reader
+reads it from there: a record carries at most the build's `SNAPSHOT_HISTOGRAM_BUCKETS`, and fewer
+where the runtime limits of the node that took it stated fewer. `wz_capi_c_snapshot_size` is the
+most bytes `wz_capi_c_snapshot_read` writes, and `length` the size the record's header states.
+The bytes of the layout and its version (1) do not change; a reader that takes the build's count
+for the record's refuses a record of fewer buckets, and misreads none.
+A change of meaning, approved by the owner's delegate, 2026-12-09: A record whose reader must know its bucket count before reading it ties every reader to one
+build's value; the count is already in the header, so the record describes itself.
+'''
+reason = '''
+The approval line named the workflow that relayed the decision, or a role in words of the
+repository's own, where a reader is told who approved a change by role: the owner, or the owner's
+delegate for a decision made under the owner's delegation.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 28
+records = ["capi-c-28-approver-by-role"]
+summary = '''
+The layout report (`wz_capi_c_layout`, `wz_capi_c_layout_name`) is exported by a build with
+`layout-doors`, off by default, and no longer by every build: a library built with no feature
+named lacks both functions.
+A break, approved by the owner's delegate, 2026-12-09: the default export set loses them, a break: Extension functions with no counterpart in upstream zenoh-c, moved behind the default-off
+`layout-doors`: a program reads a type's size from zenoh_opaque.h at compile time, and the report
+is for the gates that hold this library's types to upstream's, which build with it on. The functions'
+signatures and answers are unchanged.
+'''
+reason = '''
+The approval line named the workflow that relayed the decision, or a role in words of the
+repository's own, where a reader is told who approved a change by role: the owner, or the owner's
+delegate for a decision made under the owner's delegation.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 20
+records = ["config-acl-verdicts"]
+reason = '''
+It was filed before the register kept the records a revision is filed from, so the note of
+wz_capi_c.h that says what it brought had no record to name; this names it, its words kept.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 7
+records = ["config-device-requires"]
+reason = '''
+It was filed before the register kept the records a revision is filed from, so the note of
+wz_capi_c.h that says what it brought had no record to name; this names it, its words kept.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 15
+records = ["config-not-in-build"]
+reason = '''
+It was filed before the register kept the records a revision is filed from, so the note of
+wz_capi_c.h that says what it brought had no record to name; this names it, its words kept.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 4
+records = ["config-verdict-rows"]
+reason = '''
+It was filed before the register kept the records a revision is filed from, so the note of
+wz_capi_c.h that says what it brought had no record to name; this names it, its words kept.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 5
+records = ["e2e-sender"]
+reason = '''
+It was filed before the register kept the records a revision is filed from, so the note of
+wz_capi_c.h that says what it brought had no record to name; this names it, its words kept.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 3
+records = ["group-membership"]
+reason = '''
+It was filed before the register kept the records a revision is filed from, so the note of
+wz_capi_c.h that says what it brought had no record to name; this names it, its words kept.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 11
+records = ["identity-make"]
+reason = '''
+It was filed before the register kept the records a revision is filed from, so the note of
+wz_capi_c.h that says what it brought had no record to name; this names it, its words kept.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 10
+records = ["lifecycle-doors"]
+reason = '''
+It was filed before the register kept the records a revision is filed from, so the note of
+wz_capi_c.h that says what it brought had no record to name; this names it, its words kept.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 13
+records = ["liveliness-entity-links"]
+reason = '''
+It was filed before the register kept the records a revision is filed from, so the note of
+wz_capi_c.h that says what it brought had no record to name; this names it, its words kept.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 18
+records = ["liveliness-get-links"]
+reason = '''
+It was filed before the register kept the records a revision is filed from, so the note of
+wz_capi_c.h that says what it brought had no record to name; this names it, its words kept.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 6
+records = ["message-size-limit"]
+reason = '''
+It was filed before the register kept the records a revision is filed from, so the note of
+wz_capi_c.h that says what it brought had no record to name; this names it, its words kept.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 16
+records = ["node-clock-timestamp"]
+reason = '''
+It was filed before the register kept the records a revision is filed from, so the note of
+wz_capi_c.h that says what it brought had no record to name; this names it, its words kept.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 8
+records = ["observation-plane"]
+reason = '''
+It was filed before the register kept the records a revision is filed from, so the note of
+wz_capi_c.h that says what it brought had no record to name; this names it, its words kept.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 21
+records = ["resource-reading-size"]
+reason = '''
+It was filed before the register kept the records a revision is filed from, so the note of
+wz_capi_c.h that says what it brought had no record to name; this names it, its words kept.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 17
+records = ["rx-callback-offload"]
+reason = '''
+It was filed before the register kept the records a revision is filed from, so the note of
+wz_capi_c.h that says what it brought had no record to name; this names it, its words kept.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 14
+records = ["segment-sender"]
+reason = '''
+It was filed before the register kept the records a revision is filed from, so the note of
+wz_capi_c.h that says what it brought had no record to name; this names it, its words kept.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 12
+records = ["switch-doors"]
+reason = '''
+It was filed before the register kept the records a revision is filed from, so the note of
+wz_capi_c.h that says what it brought had no record to name; this names it, its words kept.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 19
+records = ["time-base"]
+reason = '''
+It was filed before the register kept the records a revision is filed from, so the note of
+wz_capi_c.h that says what it brought had no record to name; this names it, its words kept.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[symbol]]
+name = "wz_capi_c_abi_version"
+since = 1
+
+[[symbol]]
+name = "wz_capi_c_config_honoured"
+since = 1
+
+[[symbol]]
+name = "wz_capi_c_config_honoured_count"
+since = 1
+
+[[symbol]]
+name = "wz_capi_c_config_link_scheme"
+since = 1
+
+[[symbol]]
+name = "wz_capi_c_config_link_scheme_count"
+since = 1
+
+[[symbol]]
+name = "wz_capi_c_config_to_json5"
+since = 1
+
+[[symbol]]
+name = "wz_capi_c_config_validate"
+since = 1
+
+[[symbol]]
+name = "wz_capi_c_config_validate_for_build"
+since = 1
+
+[[symbol]]
+name = "wz_capi_c_config_validate_topology"
+since = 1
+
+[[symbol]]
+name = "wz_capi_c_config_validate_topology_with_external"
+since = 1
+
+[[symbol]]
+name = "wz_capi_c_config_zenoh_link_scheme"
+since = 1
+
+[[symbol]]
+name = "wz_capi_c_config_zenoh_link_scheme_count"
+since = 1
+
+[[symbol]]
+name = "wz_capi_c_layout"
+since = 1
+
+[[symbol]]
+name = "wz_capi_c_layout_name"
+since = 1
+
+[[symbol]]
+name = "wz_capi_c_config_disposition"
+since = 2
+
+[[symbol]]
+name = "wz_capi_c_closure_group_event"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_closure_group_event_call"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_closure_group_event_drop"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_closure_group_event_loan"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_closure_member"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_closure_member_call"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_closure_member_drop"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_closure_member_loan"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_group_drop"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_group_event_kind"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_group_event_member"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_group_event_member_id"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_group_group_id"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_group_join"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_group_leader"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_group_loan"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_group_local_member_id"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_group_size"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_group_subscribe"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_group_view"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_group_wait_for_view_size"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_internal_closure_group_event_check"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_internal_closure_group_event_null"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_internal_closure_member_check"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_internal_closure_member_null"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_internal_group_check"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_internal_group_null"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_internal_member_check"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_internal_member_null"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_member_clone"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_member_drop"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_member_id"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_member_info"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_member_lease_ms"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_member_liveliness"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_member_loan"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_member_new"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_member_options_default"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_member_refresh_ratio"
+since = 3
+
+[[symbol]]
+name = "wz_capi_c_config_validate_for_build_rows"
+since = 4
+
+[[symbol]]
+name = "wz_capi_c_config_validate_rows"
+since = 4
+
+[[symbol]]
+name = "wz_capi_c_config_validate_topology_rows"
+since = 4
+
+[[symbol]]
+name = "wz_capi_c_config_verdict_drop"
+since = 4
+
+[[symbol]]
+name = "wz_capi_c_config_verdict_finding_count"
+since = 4
+
+[[symbol]]
+name = "wz_capi_c_config_verdict_len"
+since = 4
+
+[[symbol]]
+name = "wz_capi_c_config_verdict_loan"
+since = 4
+
+[[symbol]]
+name = "wz_capi_c_config_verdict_row_endpoint"
+since = 4
+
+[[symbol]]
+name = "wz_capi_c_config_verdict_row_finding"
+since = 4
+
+[[symbol]]
+name = "wz_capi_c_config_verdict_row_key"
+since = 4
+
+[[symbol]]
+name = "wz_capi_c_config_verdict_row_message"
+since = 4
+
+[[symbol]]
+name = "wz_capi_c_config_verdict_row_node"
+since = 4
+
+[[symbol]]
+name = "wz_capi_c_config_verdict_row_variant"
+since = 4
+
+[[symbol]]
+name = "wz_capi_c_internal_config_verdict_check"
+since = 4
+
+[[symbol]]
+name = "wz_capi_c_internal_config_verdict_null"
+since = 4
+
+[[symbol]]
+name = "wz_capi_c_e2e_sender_drop"
+since = 5
+
+[[symbol]]
+name = "wz_capi_c_e2e_sender_loan"
+since = 5
+
+[[symbol]]
+name = "wz_capi_c_e2e_sender_new"
+since = 5
+
+[[symbol]]
+name = "wz_capi_c_e2e_sender_next"
+since = 5
+
+[[symbol]]
+name = "wz_capi_c_e2e_sender_set"
+since = 5
+
+[[symbol]]
+name = "wz_capi_c_e2e_sender_wrap"
+since = 5
+
+[[symbol]]
+name = "wz_capi_c_internal_e2e_sender_check"
+since = 5
+
+[[symbol]]
+name = "wz_capi_c_internal_e2e_sender_null"
+since = 5
+
+[[symbol]]
+name = "wz_capi_c_session_max_message_bytes"
+since = 6
+
+[[symbol]]
+name = "wz_capi_c_config_device_requires"
+since = 7
+
+[[symbol]]
+name = "wz_capi_c_clock_report"
+since = 8
+
+[[symbol]]
+name = "wz_capi_c_clock_source_register"
+since = 8
+
+[[symbol]]
+name = "wz_capi_c_clock_source_unregister"
+since = 8
+
+[[symbol]]
+name = "wz_capi_c_event_dropped"
+since = 8
+
+[[symbol]]
+name = "wz_capi_c_event_emit"
+since = 8
+
+[[symbol]]
+name = "wz_capi_c_event_read"
+since = 8
+
+[[symbol]]
+name = "wz_capi_c_event_release"
+since = 8
+
+[[symbol]]
+name = "wz_capi_c_snapshot_poll"
+since = 8
+
+[[symbol]]
+name = "wz_capi_c_snapshot_read"
+since = 8
+
+[[symbol]]
+name = "wz_capi_c_snapshot_set_source"
+since = 8
+
+[[symbol]]
+name = "wz_capi_c_snapshot_size"
+since = 8
+
+[[symbol]]
+name = "wz_capi_c_supervision_check"
+since = 8
+
+[[symbol]]
+name = "wz_capi_c_supervision_feed"
+since = 8
+
+[[symbol]]
+name = "wz_capi_c_supervision_healthy"
+since = 8
+
+[[symbol]]
+name = "wz_capi_c_supervision_set_hook"
+since = 8
+
+[[symbol]]
+name = "wz_capi_c_supervision_start"
+since = 8
+
+[[symbol]]
+name = "wz_capi_c_supervision_state"
+since = 8
+
+[[symbol]]
+name = "wz_capi_c_supervision_stop"
+since = 8
+
+[[symbol]]
+name = "wz_capi_c_conformance_digest"
+since = 9
+
+[[symbol]]
+name = "wz_capi_c_lifecycle_key"
+since = 10
+
+[[symbol]]
+name = "wz_capi_c_lifecycle_read"
+since = 10
+
+[[symbol]]
+name = "wz_capi_c_identity_make"
+since = 11
+
+[[symbol]]
+name = "wz_capi_c_declare_publisher_ext"
+since = 12
+
+[[symbol]]
+name = "wz_capi_c_declare_querier_ext"
+since = 12
+
+[[symbol]]
+name = "wz_capi_c_declare_queryable_ext"
+since = 12
+
+[[symbol]]
+name = "wz_capi_c_declare_subscriber_ext"
+since = 12
+
+[[symbol]]
+name = "wz_capi_c_delete_ext"
+since = 12
+
+[[symbol]]
+name = "wz_capi_c_entity_ext_default"
+since = 12
+
+[[symbol]]
+name = "wz_capi_c_get_ext"
+since = 12
+
+[[symbol]]
+name = "wz_capi_c_publish_ext_default"
+since = 12
+
+[[symbol]]
+name = "wz_capi_c_put_ext"
+since = 12
+
+[[symbol]]
+name = "wz_capi_c_query_ext_default"
+since = 12
+
+[[symbol]]
+name = "wz_capi_c_liveliness_declare_subscriber_ext"
+since = 13
+
+[[symbol]]
+name = "wz_capi_c_liveliness_declare_token_ext"
+since = 13
+
+[[symbol]]
+name = "wz_capi_c_internal_segment_sender_check"
+since = 14
+
+[[symbol]]
+name = "wz_capi_c_internal_segment_sender_null"
+since = 14
+
+[[symbol]]
+name = "wz_capi_c_segment_put_options_default"
+since = 14
+
+[[symbol]]
+name = "wz_capi_c_segment_sender_drop"
+since = 14
+
+[[symbol]]
+name = "wz_capi_c_segment_sender_loan"
+since = 14
+
+[[symbol]]
+name = "wz_capi_c_segment_sender_new"
+since = 14
+
+[[symbol]]
+name = "wz_capi_c_segment_sender_next"
+since = 14
+
+[[symbol]]
+name = "wz_capi_c_segment_sender_put"
+since = 14
+
+[[symbol]]
+name = "wz_capi_c_segment_sender_set"
+since = 14
+
+[[symbol]]
+name = "wz_capi_c_segment_sender_split"
+since = 14
+
+[[symbol]]
+name = "wz_capi_c_declare_subscriber_offloaded"
+since = 17
+
+[[symbol]]
+name = "wz_capi_c_offload_options_default"
+since = 17
+
+[[symbol]]
+name = "wz_capi_c_subscriber_offload_stats"
+since = 17
+
+[[symbol]]
+name = "wz_capi_c_liveliness_get_ext"
+since = 18
+
+[[symbol]]
+name = "wz_capi_c_config_time_base"
+since = 19
+
+[[symbol]]
+name = "wz_capi_c_internal_time_base_check"
+since = 19
+
+[[symbol]]
+name = "wz_capi_c_internal_time_base_null"
+since = 19
+
+[[symbol]]
+name = "wz_capi_c_time_base_advanced"
+since = 19
+
+[[symbol]]
+name = "wz_capi_c_time_base_drop"
+since = 19
+
+[[symbol]]
+name = "wz_capi_c_time_base_loan"
+since = 19
+
+[[symbol]]
+name = "wz_capi_c_time_base_move"
+since = 19
+
+[[symbol]]
+name = "wz_capi_c_time_base_new"
+since = 19
+
+[[symbol]]
+name = "wz_capi_c_config_acl_verdicts"
+since = 20
+
+[[symbol]]
+name = "wz_capi_c_transport_new"
+since = 27
+
+[[symbol]]
+name = "wz_capi_c_config_transport"
+since = 27
+
+[[symbol]]
+name = "wz_capi_c_transport_received"
+since = 27
+
+[[symbol]]
+name = "wz_capi_c_transport_received_meta"
+since = 27
+
+[[symbol]]
+name = "wz_capi_c_transport_event"
+since = 27
+
+[[symbol]]
+name = "wz_capi_c_transport_failed"
+since = 27
+
+[[symbol]]
+name = "wz_capi_c_transport_accepted"
+since = 27
+
+[[symbol]]
+name = "wz_capi_c_transport_loan"
+since = 27
+
+[[symbol]]
+name = "wz_capi_c_transport_move"
+since = 27
+
+[[symbol]]
+name = "wz_capi_c_transport_drop"
+since = 27
+
+[[symbol]]
+name = "wz_capi_c_internal_transport_null"
+since = 27
+
+[[symbol]]
+name = "wz_capi_c_internal_transport_check"
+since = 27
+
+[[symbol]]
+name = "wz_capi_c_config_drive"
+since = 27
+
+[[symbol]]
+name = "wz_capi_c_session_step"
+since = 27

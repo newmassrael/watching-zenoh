@@ -68,7 +68,7 @@ use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
 
 use tokio::sync::Notify;
 
-use crate::cancellation::CancellableFan;
+use crate::cancellation::TokenLink;
 use crate::deliveries::Deliveries;
 #[cfg(feature = "group")]
 use crate::group::{retire_copies, FaceGroup, GroupAggregate, GroupError, GroupId};
@@ -80,18 +80,11 @@ use wz_runtime_tokio::declare::LivelinessSample;
 #[cfg(feature = "liveliness")]
 use wz_runtime_tokio::declare::LivelinessSampleKind;
 #[cfg(feature = "gossip")]
-use wz_runtime_tokio::gossip_plane::{FaceIdentity, GossipPlane, Outbound};
+use wz_runtime_tokio::gossip_plane::{face_identity, GossipPlane, Outbound};
 use wz_runtime_tokio::keyexpr_match::keyexpr_intersects_text;
 
 #[cfg(feature = "peer")]
 use crate::gossip::GossipPolicy;
-#[cfg(any(
-    feature = "remote-declaration-watch",
-    feature = "declarations-synced-event"
-))]
-use wz_capi_port::{
-    DeclPhase, DeclPlane, DeclWatchEvent, DeclWatchId, DeclWatchKey, DeclWatchSink,
-};
 #[cfg(feature = "group")]
 use wz_runtime_tokio::group::Member;
 use wz_runtime_tokio::locality::Locality;
@@ -136,14 +129,24 @@ use wz_session_core::admission_retry::{AdmissionRetry, Offered, RetryPasses};
 use wz_session_core::atomic_tx::{decide, AllOrNone, LegRoom};
 use wz_session_core::bounded::Heap;
 use wz_session_core::declare_form::InterestAsk;
+use wz_session_core::entity_ids::NodeIds;
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::link_restriction::{FaceLink, LinkRestriction, LinkSlot, RowLinks};
 use wz_session_core::policy::{SessionPolicy, WriteFilterScope};
-use wz_session_core::session_actions::NodeIds;
 use wz_session_core::session_tables::{
     KeyexprHandle, KeyexprHolds, KeyexprRef, RowCallbacks, SessionTables, KEY_LOAN_WORDS,
 };
 use wz_session_core::wire_id::{EntityId, ExprId};
+#[cfg(any(
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
+use {
+    wz_capi_port::DeclWatchSink,
+    wz_session_core::decl_watch::{
+        DeclPhase, DeclPlane, DeclWatchEvent, DeclWatchId, DeclWatchKey,
+    },
+};
 
 #[cfg(feature = "multicast-transport")]
 mod multicast;
@@ -153,6 +156,9 @@ mod send_deferral;
 // A blocking put past its deadline on a session the policy keeps: answered as expired.
 #[cfg(test)]
 mod tx_expiry_tests;
+// A put of a chunk nobody in the node hears lets the chunk go without waiting on the local plane.
+#[cfg(all(test, feature = "transport-shm", target_os = "linux"))]
+mod shm_owner_release_tests;
 
 // R311y498 — NO `use crate::pubsub` / `use crate::query` here, deliberately.
 //
@@ -337,7 +343,7 @@ impl<S> Drop for Released<S> {
 
 /// What tells when a subscriber's callback has been let go of, its drop run: the engine's half of
 /// the port's contract that an undeclare returns after it
-/// ([`wz_capi_port::SessionEngine::undeclare_entity`]).
+/// ([`wz_capi_port::SessionApi::undeclare_entity`]).
 pub struct SinkRelease {
     state: Arc<ReleaseState>,
     /// The deliveries of the session the callback was declared on.
@@ -393,8 +399,14 @@ impl SinkRelease {
 /// The session is handed as a [`TokioQueryHolder`] rather than a `TokioSession` because a
 /// group face's session is a multicast one, and a query that came over the group escapes on
 /// the group (open-debt item 913).
+///
+/// The factory is handed the id the session declared the queryable under with each holder, so
+/// every callback it mints names the queryable by the one id its declaration carries.
 pub type QueryableSink = Arc<
-    dyn Fn(&TokioQueryHolder) -> Box<dyn FnMut(&QueryRef<'_>, &mut dyn ReplyOut) + Send + 'static>
+    dyn Fn(
+            &TokioQueryHolder,
+            QblId,
+        ) -> Box<dyn FnMut(&QueryRef<'_>, &mut dyn ReplyOut) + Send + 'static>
         + Send
         + Sync,
 >;
@@ -481,7 +493,7 @@ struct FilterEntry {
     /// filter's entity is published on: shared with each write, which reads it past the lock.
     keyexpr: Arc<str>,
     /// The declaration a write of the filter's entity names the whole key by, `0` for the literal:
-    /// the entity's own, as the declaring ABI made it (`SessionEngine::declare_filtered`).
+    /// the entity's own, as the declaring ABI made it (`wz_capi_port::SessionApi::declare_filtered`).
     mapping_id: ExprId,
     /// How the peer is asked, or `None` to ask nothing: zenoh-pico sends no
     /// Interest at all from a peer with no router among its peers
@@ -494,6 +506,10 @@ struct FilterEntry {
     /// `_z_write_filter_ctx_add_local_match`). They are read fresh from the
     /// declarations every time ([`Inner::local_entity_matches`]), never cached.
     count_local: bool,
+    /// Whether the peers' declarations count: not for an entity that sends to its own session
+    /// alone (`ctx->allow_remote`, `vendor/zenoh-pico/src/net/filtering.c` @
+    /// `ctx->allow_remote = _z_locality_allows_remote(locality);`).
+    count_peers: bool,
     /// The last answer worked out for this filter and what it was worked out from: the
     /// set of faces and the declarations the faces' peers had made. While neither has
     /// moved the answer is the same, which is what lets a put skip the work of asking.
@@ -669,6 +685,15 @@ impl Reserved<WireReservation> {
             Err(_) => Reserved::Absent,
         }
     }
+
+    /// [`Self::of_reserve`] for an id the face must hold: one it was never told takes no part,
+    /// as a face that cannot be written to does.
+    fn of_reserve_alias(result: Result<WireRoom, PublishAliasError>) -> Self {
+        match result {
+            Ok(room) => Self::of_reserve(Ok(room)),
+            Err(_) => Reserved::Absent,
+        }
+    }
 }
 
 #[cfg(feature = "multicast-transport")]
@@ -701,7 +726,8 @@ enum AtomicHold {
 /// and sent to under that room.
 #[cfg(feature = "multicast-transport")]
 struct AtomicGroups<'a> {
-    groups: &'a [multicast::McastLeg],
+    /// The groups the publish's links allow.
+    groups: Vec<&'a multicast::McastLeg>,
     /// The literal the publish names its key by on a group.
     literal: std::borrow::Cow<'a, str>,
     /// The declaration a group told the session's keyexprs is sent instead of the literal.
@@ -838,14 +864,15 @@ impl Leg {
 /// face without waiting and says how it ended; `wait(ms)` waits between passes. The total of
 /// the deliveries `offer` reported is the answer.
 ///
-/// The first pass offers the frame to every face. A pass in which some face took it ends the
-/// publish there: the faces that had no room are skipped, exactly as a congestion drop skips
-/// them, because offering the frame again would send it twice to the face that took it. When no
-/// face took it and some had no room, `wait` is asked for the delay and the next pass offers the
-/// frame to the faces that had no room and to no other: a face that was skipped is not asked
-/// again, and none of the faces asked took the frame, so none gets it twice. After the last pass
-/// the publish ends having delivered to no face, which is `Ok(0)`; `wait` has then been asked
-/// for the delay exactly as many times as passes followed the first.
+/// The first pass offers the frame to every face. When some face had no room, `wait` is asked
+/// for the delay and the next pass offers the frame to the faces that had no room and to no
+/// other: each face apart, as upstream's router sends each face its own push and judges a face's
+/// congestion on its own queue (`zenoh/src/net/routing/dispatcher/pubsub.rs` @
+/// `if dst_face.primitives.send_push(msg, reliability) {`), so a face that took the frame or was
+/// skipped is not asked again, none gets it twice, and a face that took it does not end the
+/// retry of one that had no room. A face that still had no room on the last pass is not
+/// delivered to; `wait` has then been asked for the delay exactly as many times as passes
+/// followed the first.
 ///
 /// A face that refuses for a reason every face would meet ends the publish at once, as it does
 /// without a retry.
@@ -1032,7 +1059,7 @@ trait LegBytes {
         not(feature = "multicast-transport"),
         expect(dead_code, reason = "only a group leg sends the chunk of a payload")
     )]
-    fn shm_chunk(&self) -> Option<&dyn wz_runtime_tokio::shm_buffer::ShmPublishable> {
+    fn shm_chunk(&self) -> Option<&dyn wz_shm_host::shm_buffer::ShmPublishable> {
         None
     }
 }
@@ -1044,12 +1071,12 @@ impl LegBytes for &[u8] {
 }
 
 #[cfg(feature = "transport-shm")]
-impl LegBytes for Arc<wz_runtime_tokio::shm_buffer::IssuedBuffer> {
+impl LegBytes for Arc<wz_shm_host::shm_buffer::IssuedBuffer> {
     fn leg_bytes(&self) -> &[u8] {
         self.bytes()
     }
 
-    fn shm_chunk(&self) -> Option<&dyn wz_runtime_tokio::shm_buffer::ShmPublishable> {
+    fn shm_chunk(&self) -> Option<&dyn wz_shm_host::shm_buffer::ShmPublishable> {
         Some(self)
     }
 }
@@ -1060,7 +1087,7 @@ impl LegBytes for wz_session_core::extshm::ShmSendHandle {
         self.bytes()
     }
 
-    fn shm_chunk(&self) -> Option<&dyn wz_runtime_tokio::shm_buffer::ShmPublishable> {
+    fn shm_chunk(&self) -> Option<&dyn wz_shm_host::shm_buffer::ShmPublishable> {
         Some(self)
     }
 }
@@ -1373,6 +1400,17 @@ pub(crate) fn counts_own(policy: &SessionPolicy, plane: FilterPlane) -> bool {
     }
 }
 
+/// Whose declarations a write filter counts, as a matching listener on it is declared: the
+/// session's `own` and the `peers`'. One that counts no peer is read as one of the session's own
+/// alone, whether or not the session delivers to them.
+pub(crate) fn filter_counts(own: bool, peers: bool) -> Locality {
+    match (own, peers) {
+        (true, true) => Locality::Any,
+        (false, true) => Locality::Remote,
+        (_, false) => Locality::SessionLocal,
+    }
+}
+
 /// A zid as zenoh prints it, for the lines a peer writes of what it tells its faces
 /// ([`wz_runtime_tokio::route_trace`]): the text a router's lines and the tests' node names use.
 fn zid_text(zid: &[u8]) -> String {
@@ -1467,6 +1505,22 @@ mod receiving_from_tests {
         assert_eq!(receiving_from(str::to_owned), "aa");
         drop(outer);
         assert_eq!(receiving_from(str::to_owned), "local");
+    }
+}
+
+/// The rows of the declarations an entry names, none held yet ([`SharedSession::hold_entry`]),
+/// and the one whose hold the ABI hands the entry.
+struct NamedRows {
+    rows: [Option<KeyexprHandle>; 2],
+    handed: Option<KeyexprHandle>,
+}
+
+impl NamedRows {
+    /// Each row held in the session's count of its holders, but the one whose hold the ABI hands,
+    /// which the entry keeps as its own; a row no longer declared holds nothing.
+    fn held(self, guard: &mut Inner) -> [Option<KeyexprHandle>; 2] {
+        let Self { rows, handed } = self;
+        rows.map(|row| row.filter(|&row| Some(row) == handed || guard.tables.retain_keyexpr(row)))
     }
 }
 
@@ -1865,7 +1919,8 @@ mod face_watch_tests {
             is_qos: false,
             is_multicast: false,
             is_shm: false,
-            links: Vec::new(),
+            links: wz_session_core::face::FaceLinks::new(),
+            closed_whole: false,
         };
         shared.fire_face_event(FaceEventKind::Down, &face, step);
         assert_eq!(told(&told_before), [FaceEventKind::Down]);
@@ -2127,7 +2182,9 @@ impl RowCallbacks for CoreRows {
     type LivelinessPresence = wz_session_core::session_tables::Present;
     type FilterPresence = wz_session_core::session_tables::Present;
     type GetPresence = wz_session_core::session_tables::Present;
+    type Told<K> = wz_session_core::session_tables::told::Untold<K>;
     type GetLegs = wz_session_core::get_legs::OwedLegs<0, 0>;
+    type Published<Row> = wz_session_core::session_tables::Unpublished;
 }
 
 /// The declarations an entry the registry records names, each once: the one its key is named by,
@@ -2171,7 +2228,7 @@ fn lent_entry_key(
     // may name the key on any link, is lent the text alone.
     let lent = held[1]
         .or(held[0])
-        .and_then(|handle| Some((handle, tables.keyexprs().get(handle)?)))
+        .and_then(|handle| Some((handle, tables.keyexpr(handle)?)))
         .filter(|(_, row)| !row.links().restriction().is_restricted());
     match lent {
         // SAFETY: the growable table keeps its rows in chunks that are only ever added
@@ -2632,6 +2689,14 @@ impl core::ops::DerefMut for InnerGuard<'_> {
         &mut self.guard
     }
 }
+
+// The faces keep their tables on the growable policy, whose rows stay where they were put while a
+// key is lent by its address: a graph that unified the selector refusing that policy is refused
+// here by name, when the crate is checked, before any table of it is made.
+const _: () = assert!(
+    !wz_session_core::slot_map::HEAP_TABLES_REFUSED,
+    "the faces' tables are of the growable policy: `wz-session-core/heap-tables-refused` is off"
+);
 
 #[derive(Default)]
 struct Inner {
@@ -3113,10 +3178,11 @@ pub struct SharedSession {
     /// ([`wz_capi_port::face_record`]).
     pub(crate) face_record: Arc<wz_capi_port::face_record::FaceRecord>,
     /// The queries a program keeps past their handlers on this node's faces
-    /// ([`wz_capi_port::SessionEngine::keep_query`]), each under the row its keep answers. The
+    /// ([`wz_capi_port::SessionApi::keep_query`]), each under the row its keep answers. The
     /// faces' holders hold it weakly, so a keep the program never releases goes with the session.
     #[cfg(feature = "queryable")]
-    pub(crate) kept_queries: Arc<wz_capi_port::HeldSlab<crate::engine_port::FaceKept>>,
+    pub(crate) kept_queries:
+        Arc<wz_session_core::held_slab::HeldSlab<crate::engine_port::FaceKept>>,
     /// The gets the session asked for itself that still hold their callback, which its close ends and joins
     /// ([`SharedSession::end_live_gets`]).
     pub(crate) live_gets: Arc<crate::live_gets::LiveGets>,
@@ -3147,11 +3213,11 @@ pub struct SharedSession {
     #[cfg(feature = "advanced")]
     next_ticker_id: std::sync::atomic::AtomicU64,
     /// The listener rows the session holds for its advanced subscribers' sample-miss listeners
-    /// (`SessionEngine::ext_listeners`), made in a box where they stay. The table grows by blocks:
+    /// (`wz_capi_port::SessionApi::ext_listeners`), made in a box where they stay. The table grows by blocks:
     /// `MAX_ADVANCED_SUBSCRIBERS` bounds nothing on this engine's heap, so a fixed table would
     /// refuse the listeners of a subscriber past it.
     #[cfg(feature = "advanced")]
-    pub(crate) ext_listeners: Box<wz_capi_port::ext_listeners::ExtListenerRows>,
+    pub(crate) ext_listeners: Box<wz_session_core::ext_listeners::ExtListenerRows>,
     /// The one value of a C ABI's the session keeps for its life, last: its drop runs after every
     /// other field, the record of the faces' watchers among them, which may borrow it.
     pub(crate) abi_value: crate::engine_port::AbiValue,
@@ -3166,7 +3232,7 @@ pub type OpenShmClients = Option<ShmReader>;
 
 /// How a session reads a shared-memory descriptor it was sent, when its host chose.
 ///
-/// The reader is the process's one (`wz_runtime_tokio::shm_reader`): `zenoh-shm`'s, over a
+/// The reader is the process's one (`wz_shm_host::shm_reader`): `zenoh-shm`'s, over a
 /// client storage, which maps a chunk through the client of its protocol and hands the
 /// application a view of the page that is the buffer itself. A host may still make the resolver
 /// of each session itself, when what it hands its sessions is not the storage the session
@@ -3175,7 +3241,7 @@ pub type OpenShmClients = Option<ShmReader>;
 #[derive(Clone)]
 pub enum ShmReader {
     /// The reader is the process's, over this storage of clients.
-    Clients(Arc<wz_runtime_tokio::shm_reader::ShmClientStorage>),
+    Clients(Arc<wz_shm_host::shm_reader::ShmClientStorage>),
     /// The reader is the host's: this makes one for each session. The protocols the session
     /// offers are the default (POSIX alone), so a resolver of this kind reads POSIX chunks.
     Host(
@@ -3303,18 +3369,18 @@ pub struct KeyIdPlan {
 
 #[cfg(feature = "shared-key-ids")]
 impl KeyIdPlan {
-    /// The plan of a session whose own form is `session`, whose limits are `limits`, and which
-    /// dials `connect` and listens on `listen`, from what its open was handed: refused as the
-    /// forms of `at_open` are, and when its dictionary has more entries than the session's
-    /// `MAX_SHARED_KEY_IDS` admits.
+    /// The plan of a session opened under `policy`, whose limits are `limits`, and which dials
+    /// `connect` and listens on `listen`, from what its open was handed: refused as the forms of
+    /// `at_open` are under `policy` (`KeyIdsAtOpen::forms_under`), and when its dictionary has
+    /// more entries than the session's `MAX_SHARED_KEY_IDS` admits.
     pub fn new(
         at_open: &wz_session_core::shared_key_ids::KeyIdsAtOpen,
-        session: wz_session_core::policy::KeyWireForm,
+        policy: &SessionPolicy,
         limits: &SessionLimits,
         connect: &[String],
         listen: &[String],
     ) -> Result<Self, wz_session_core::shared_key_ids::KeyIdsRefused> {
-        let forms = at_open.forms(session)?;
+        let forms = at_open.forms_under(policy)?;
         at_open.check_limits(limits)?;
         Ok(Self {
             ids: at_open.ids.clone(),
@@ -3432,7 +3498,7 @@ fn shm_resolver_of(
 ) -> Option<Box<dyn wz_session_core::extshm::ShmResolver + Send + Sync>> {
     match clients {
         Some(ShmReader::Clients(storage)) => Some(Box::new(
-            wz_runtime_tokio::shm_reader::ShmReaderResolver::new(Arc::clone(storage)),
+            wz_shm_host::shm_reader::ShmReaderResolver::new(Arc::clone(storage)),
         )),
         Some(ShmReader::Host(make)) => Some(make()),
         None => None,
@@ -3452,7 +3518,7 @@ pub(crate) fn node_shm_resolver(
     clients: &OpenShmClients,
 ) -> Box<dyn wz_session_core::extshm::ShmResolver + Send + Sync> {
     shm_resolver_of(clients)
-        .unwrap_or_else(|| Box::new(wz_runtime_tokio::shm_reader::ShmReaderResolver::global()))
+        .unwrap_or_else(|| Box::new(wz_shm_host::shm_reader::ShmReaderResolver::global()))
 }
 
 impl SharedSession {
@@ -3621,7 +3687,10 @@ impl SharedSession {
         actions.share_node_ids(node_ids.clone());
         // The node's one application half, held to the node's limits where it is made; the plane
         // registers what the program declares in it and drains its one queue.
-        let half = wz_runtime_tokio::observer::shared_half_limited(&session_limits);
+        // It numbers its subscribers and queryables from that space too, so every id the node hands
+        // the program is one it holds once.
+        let half =
+            wz_runtime_tokio::observer::shared_half_limited(&session_limits, node_ids.clone());
         let observer = Arc::new(WzMutex::new(ApplicationLayerObserver::sharing(
             half.lock(),
             &session_limits,
@@ -3638,6 +3707,9 @@ impl SharedSession {
             .with_local_delivery_drain(local_delivery)
             .with_reply_keys(reply_keys)
             .with_local_stage_wake(Arc::clone(&local_wake));
+        // What any face's link declares is registered in the one half, whose spans the node opens
+        // once; a face over it opens none.
+        half.open_routing_spans(&local.zid());
         // R3065 -- a node opened over a client storage reads what its OWN peers send through it,
         // the plane included (a local get answered by a peer's queryable is read here).
         install_shm_reader(&local, &shm_clients);
@@ -3723,7 +3795,7 @@ impl SharedSession {
             closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             face_record: Arc::new(wz_capi_port::face_record::FaceRecord::new()),
             #[cfg(feature = "queryable")]
-            kept_queries: Arc::new(wz_capi_port::HeldSlab::new()),
+            kept_queries: Arc::new(wz_session_core::held_slab::HeldSlab::new()),
             live_gets: Arc::default(),
             #[cfg(feature = "query")]
             pending_queries: crate::pending_gets::PendingGets::new(pending_gets.queries),
@@ -3736,7 +3808,7 @@ impl SharedSession {
             #[cfg(feature = "advanced")]
             next_ticker_id: std::sync::atomic::AtomicU64::new(1),
             #[cfg(feature = "advanced")]
-            ext_listeners: wz_capi_port::ext_listeners::ExtListenerRows::boxed(
+            ext_listeners: wz_session_core::ext_listeners::ExtListenerRows::boxed(
                 true,
                 session_policy.advanced_miss_self_retract(),
             ),
@@ -4119,6 +4191,33 @@ impl SharedSession {
         named: [KeyexprRef; 2],
         handed: KeyexprRef,
     ) -> Result<(EntityId, [Option<KeyexprHandle>; 2]), wz_capi_port::Refusal> {
+        let rows = Self::rows_named(guard, named, handed)?;
+        let id = guard
+            .take_entity_id()
+            .ok_or(wz_capi_port::Refusal::NoEntityId)?;
+        Ok((id, rows.held(guard)))
+    }
+
+    /// [`Self::admit_entry`] of an entry whose id is the one its row in the node's half is given
+    /// where it is registered (a subscriber's, a queryable's, which the half numbers from the
+    /// node's count): the declarations it names held and refused as `admit_entry` holds and
+    /// refuses them, and no id taken here. The rows held, for the entry to keep, or to let go of
+    /// ([`Self::release_named`]) when its row is refused.
+    fn hold_entry(
+        guard: &mut Inner,
+        named: [KeyexprRef; 2],
+        handed: KeyexprRef,
+    ) -> Result<[Option<KeyexprHandle>; 2], wz_capi_port::Refusal> {
+        Ok(Self::rows_named(guard, named, handed)?.held(guard))
+    }
+
+    /// The rows of the declarations an entry names, none of them held yet: refused as
+    /// `KeyHoldsFull` when one it would take a hold of has as many holders as its count holds.
+    fn rows_named(
+        guard: &Inner,
+        named: [KeyexprRef; 2],
+        handed: KeyexprRef,
+    ) -> Result<NamedRows, wz_capi_port::Refusal> {
         let rows = named.map(|declared| guard.tables.keyexpr_at(declared));
         let handed = guard.tables.keyexpr_at(handed);
         // Every count is read before any is taken, so a refusal has no hold to give back.
@@ -4129,22 +4228,13 @@ impl SharedSession {
             .any(|row| {
                 guard
                     .tables
-                    .keyexprs()
-                    .get(row)
+                    .keyexpr(row)
                     .is_some_and(|row| row.holds() == KeyexprHolds::MAX)
             })
         {
             return Err(wz_capi_port::Refusal::KeyHoldsFull);
         }
-        let id = guard
-            .take_entity_id()
-            .ok_or(wz_capi_port::Refusal::NoEntityId)?;
-        Ok((
-            id,
-            rows.map(|row| {
-                row.filter(|&row| Some(row) == handed || guard.tables.retain_keyexpr(row))
-            }),
-        ))
+        Ok(NamedRows { rows, handed })
     }
 
     /// Let go of what an entry taken out of the registry held ([`Self::admit_entry`]), after its
@@ -4357,7 +4447,7 @@ impl SharedSession {
         // FIFO: whoever learns a declaration of this node has already learned its links.
         #[cfg(feature = "gossip")]
         if let Some(gossip) = &self.gossip {
-            let outbound = gossip.face_up(id, &FaceIdentity::of(actions));
+            let outbound = gossip.face_up(id, &face_identity(actions));
             #[cfg(feature = "liveliness-get")]
             {
                 let mut ids: Vec<u64> = outbound
@@ -5146,13 +5236,15 @@ impl SharedSession {
     pub fn publish_shm_all(
         &self,
         keyexpr: &str,
-        payload: Arc<wz_runtime_tokio::shm_buffer::IssuedBuffer>,
+        payload: Arc<wz_shm_host::shm_buffer::IssuedBuffer>,
         opts: &PublishOptions,
     ) -> Result<usize, FanoutError> {
+        let key = PutKey::Literal(keyexpr);
+        let narrowed = self.without_an_unheard_shm_local_leg(key, opts);
         self.fan_out_with(
             None,
-            opts,
-            PutKey::Literal(keyexpr),
+            narrowed.as_ref().unwrap_or(opts),
+            key,
             payload,
             |session, leg, payload| Leg::of_publish(session.publish_shm(keyexpr, payload, leg)),
             None,
@@ -5162,32 +5254,50 @@ impl SharedSession {
         )
     }
 
-    /// [`Self::publish_aliased_all`] for a payload that lives in shared memory: the key is
-    /// named on the wire by the declared id, and the payload is the descriptor where a face
-    /// negotiated shared memory.
+    /// The options a publish of a chunk of shared memory the caller gives up is fanned out with
+    /// when they are not `opts`: `opts` narrowed to the remote legs, when they reach both and no
+    /// subscriber of this node hears the key.
+    ///
+    /// The owner's reference must be gone by the time a remote receiver reads the descriptor: the
+    /// receiver may write the chunk only when the chunk's header counts its reference alone
+    /// (`commons/zenoh-shm/src/api/buffer/zshmmut.rs` @
+    /// `match value.inner.is_unique() && value.inner.is_valid() {`), and the sender's
+    /// serialization adds that reference to the owner's
+    /// (`commons/zenoh-codec/src/core/zbuf.rs` @ `unsafe { shmb.inc_ref_count() };`). Upstream
+    /// gathers a put's local callbacks before it sends
+    /// (`zenoh/src/api/session.rs` @
+    /// `state.subscriber_callbacks(true, SubscriberKind::Subscriber, &wire_expr, false);`), so a
+    /// put nobody here hears lets go of its buffer as soon as the transport took the frame. Asked
+    /// in the local leg, after the remote legs, the question waits on the plane's observer, which
+    /// a drive holds while it dispatches, with the frame already on its way and the owner still
+    /// counted. Asked here, it waits only while nothing of the publish has left.
     #[cfg(feature = "transport-shm")]
-    pub fn publish_shm_aliased_all(
+    fn without_an_unheard_shm_local_leg<'o>(
         &self,
-        mapping_id: ExprId,
-        suffix: Option<&str>,
-        payload: Arc<wz_runtime_tokio::shm_buffer::IssuedBuffer>,
-        opts: &PublishOptions,
-    ) -> Result<usize, FanoutError> {
-        self.fan_out_with(
-            None,
-            opts,
-            PutKey::Alias { mapping_id, suffix },
-            payload,
-            |session, leg, payload| {
-                Leg::of_alias(session.publish_shm_aliased_auto(mapping_id, suffix, payload, leg))
-            },
-            None,
-            |session, leg, payload| {
-                Leg::of_alias(
-                    session.deliver_shm_local_aliased_owned(mapping_id, suffix, payload, leg),
-                )
-            },
-        )
+        key: PutKey<'_>,
+        opts: &PublishOptions<'o>,
+    ) -> Option<PublishOptions<'o>> {
+        let destination = opts.allowed_destination;
+        if !destination.allows_local() || !destination.allows_remote() {
+            return None;
+        }
+        let heard = match key {
+            PutKey::Literal(literal) | PutKey::Declared { literal, .. } => {
+                self.local.shm_loopback_heard(literal, opts)
+            }
+            // An alias the plane does not know is delivered to nobody here either.
+            PutKey::Alias { mapping_id, suffix } => self
+                .local
+                .actions()
+                .resolve_outbound_mapping(mapping_id)
+                .is_some_and(|mut literal| {
+                    if let Some(suffix) = suffix {
+                        literal.push_str(suffix);
+                    }
+                    self.local.shm_loopback_heard(&literal, opts)
+                }),
+        };
+        (!heard).then(|| opts.clone().with_locality(Locality::Remote))
     }
 
     /// The fan-out every publish shares: the wire leg to each face, then the local leg
@@ -5355,16 +5465,14 @@ impl SharedSession {
                 (true, retry, Some(wire)) => {
                     let selected = selected();
                     let faces = selected.len();
-                    // The groups are legs of the same two phases, numbered after the faces. A
-                    // multicast group is a link no slot names, so a publish limited to some links
-                    // reaches no group.
+                    // The groups are legs of the same two phases, numbered after the faces; a
+                    // publish limited to some links has the legs of the groups its set names.
                     #[cfg(feature = "multicast-transport")]
-                    let groups =
-                        if WIRE_LEGS_IN_BUILD && !opts.links.is_restricted() && node.is_none() {
-                            self.atomic_groups(&targets, key, payload.leg_bytes())
-                        } else {
-                            None
-                        };
+                    let groups = if WIRE_LEGS_IN_BUILD && node.is_none() {
+                        self.atomic_groups(&targets, key, payload.leg_bytes(), opts.links)
+                    } else {
+                        None
+                    };
                     #[cfg(feature = "multicast-transport")]
                     let group_legs = groups.as_ref().map_or(0, AtomicGroups::legs);
                     #[cfg(not(feature = "multicast-transport"))]
@@ -5453,11 +5561,11 @@ impl SharedSession {
                     }
                 }
             }
-            // A multicast group is a link no slot names, so a limited publisher skips it, and no
-            // node's own link, so a publish addressed to one skips it too. A publish that reaches
-            // all of its links or none was sent to its groups in its own second phase.
-            if !opts.links.is_restricted() && !opts.atomic_tx && node.is_none() {
-                delivered += self.group_fan(&targets, &remote, key, &payload)?;
+            // A limited publisher reaches the groups its set names; a group is no node's own
+            // link, so a publish addressed to one skips them. A publish that reaches all of its
+            // links or none was sent to its groups in its own second phase.
+            if !opts.atomic_tx && node.is_none() {
+                delivered += self.group_fan(&targets, &remote, key, &payload, opts.links)?;
             }
         }
         if opts.allowed_destination.allows_local() && node.is_none() {
@@ -5535,13 +5643,19 @@ impl SharedSession {
         targets: &'a FanTargets,
         key: PutKey<'a>,
         bytes: &'a [u8],
+        links: LinkRestriction,
     ) -> Option<AtomicGroups<'a>> {
-        if targets.groups.is_empty() {
+        let groups: Vec<&multicast::McastLeg> = targets
+            .groups
+            .iter()
+            .filter(|group| links.allows(group.slot))
+            .collect();
+        if groups.is_empty() {
             return None;
         }
         let (literal, declared) = self.group_naming(key)?;
         Some(AtomicGroups {
-            groups: targets.groups.as_slice(),
+            groups,
             literal,
             declared,
             bytes,
@@ -5565,6 +5679,7 @@ impl SharedSession {
         remote: &PublishOptions,
         key: PutKey<'_>,
         payload: &dyn LegBytes,
+        links: LinkRestriction,
     ) -> Result<usize, FanoutError> {
         if targets.groups.is_empty() {
             return Ok(0);
@@ -5573,7 +5688,11 @@ impl SharedSession {
             return Ok(0);
         };
         let mut delivered = 0usize;
-        for group in targets.groups.iter() {
+        for group in targets
+            .groups
+            .iter()
+            .filter(|group| links.allows(group.slot))
+        {
             let name = declared.filter(|_| group.declarations.declares_keyexprs());
             // A chunk of shared memory goes to a group that is a shared-memory one as its
             // descriptor, the one send that reaches every member; any other group, and a
@@ -5625,6 +5744,7 @@ impl SharedSession {
         _remote: &PublishOptions,
         _key: PutKey<'_>,
         _payload: &dyn LegBytes,
+        _links: LinkRestriction,
     ) -> Result<usize, FanoutError> {
         Ok(0)
     }
@@ -5651,6 +5771,10 @@ impl SharedSession {
     /// of a segment holds, which is how a program that supplies its own provider publishes: each
     /// face that negotiated shared memory is sent the buffer's descriptor, each that did not the
     /// bytes read back out of it, and a subscriber of this session is handed the buffer.
+    ///
+    /// `payload` is given up as [`Self::publish_shm_all`]'s is: lent to each wire leg and handed
+    /// over to the local leg, so a subscriber here holds the buffer alone when nothing else does,
+    /// and a put nobody here hears lets it go once its frames are on the links.
     #[cfg(feature = "transport-shm")]
     pub fn publish_shm_handle_on_wire_all(
         &self,
@@ -5660,38 +5784,46 @@ impl SharedSession {
         opts: &PublishOptions,
     ) -> Result<usize, FanoutError> {
         let (mapping_id, suffix) = wire.names_in(keyexpr);
+        let key = if mapping_id == 0 {
+            PutKey::Literal(keyexpr)
+        } else {
+            PutKey::Declared {
+                literal: keyexpr,
+                mapping_id,
+                suffix,
+            }
+        };
+        let narrowed = self.without_an_unheard_shm_local_leg(key, opts);
+        let opts = narrowed.as_ref().unwrap_or(opts);
+        // The key's whole text is in hand, so the local leg needs no declaration resolved.
         if mapping_id == 0 {
             self.fan_out_with(
                 None,
                 opts,
-                PutKey::Literal(keyexpr),
+                key,
                 payload,
                 |session, leg, payload| Leg::of_publish(session.publish_shm(keyexpr, payload, leg)),
                 None,
                 |session, leg, payload| {
-                    Leg::of_publish(session.publish_shm(keyexpr, &payload, leg))
+                    Leg::Delivered(session.deliver_shm_local_handle(keyexpr, payload, leg))
                 },
             )
         } else {
             self.fan_out_with(
                 None,
                 opts,
-                PutKey::Declared {
-                    literal: keyexpr,
-                    mapping_id,
-                    suffix,
-                },
+                key,
                 payload,
+                // A face whose link lacks the declaration is sent the key whole, as the bytes are
+                // (`Self::publish_declared_to`).
                 |session, leg, payload| {
-                    Leg::of_alias(
-                        session.publish_shm_aliased_auto(mapping_id, suffix, payload, leg),
+                    Leg::of_publish(
+                        session.publish_shm_aliased(mapping_id, suffix, keyexpr, payload, leg),
                     )
                 },
                 None,
                 |session, leg, payload| {
-                    Leg::of_alias(
-                        session.publish_shm_aliased_auto(mapping_id, suffix, &payload, leg),
-                    )
+                    Leg::Delivered(session.deliver_shm_local_handle(keyexpr, payload, leg))
                 },
             )
         }
@@ -5728,14 +5860,9 @@ impl SharedSession {
         }
         match wire.names_in(keyexpr) {
             (0, _) => self.publish_literal(matching, keyexpr, payload, opts),
-            (mapping_id, suffix) => self.publish_aliased_all_for(
-                matching,
-                Some(keyexpr),
-                mapping_id,
-                suffix,
-                payload,
-                opts,
-            ),
+            (mapping_id, suffix) => {
+                self.publish_declared_to(matching, keyexpr, mapping_id, suffix, payload, opts)
+            }
         }
     }
 
@@ -5765,11 +5892,15 @@ impl SharedSession {
             opts,
             key,
             payload,
+            // A declaration the link does not hold names the key whole there, as on a node
+            // without the ids (`Session::publish_aliased`).
             |session, leg| match on_link(session, keyexpr, wire).names_in(keyexpr) {
                 (0, _) => Leg::of_publish(session.publish(keyexpr, payload, leg)),
-                (mapping_id, suffix) => {
-                    Leg::of_alias(session.publish_aliased_auto(mapping_id, suffix, payload, leg))
-                }
+                (mapping_id, suffix) => Leg::of_alias(
+                    session
+                        .publish_aliased(mapping_id, suffix, keyexpr, payload, leg)
+                        .map_err(PublishAliasError::from),
+                ),
             },
             WireCalls {
                 probe: |session: &TokioSession, leg: PublishOptions| match on_link(
@@ -5778,8 +5909,8 @@ impl SharedSession {
                 .names_in(keyexpr)
                 {
                     (0, _) => Leg::of_probe(session.publish_probe(keyexpr, payload, leg)),
-                    (mapping_id, suffix) => Leg::of_probe_alias(
-                        session.publish_aliased_auto_probe(mapping_id, suffix, payload, leg),
+                    (mapping_id, suffix) => Leg::of_probe(
+                        session.publish_aliased_probe(mapping_id, suffix, keyexpr, payload, leg),
                     ),
                 },
                 reserve: |session: &TokioSession, leg: &PublishOptions| match on_link(
@@ -5790,16 +5921,9 @@ impl SharedSession {
                     (0, _) => {
                         Reserved::of_reserve(session.reserve_wire_chain(keyexpr, payload, leg))
                     }
-                    (mapping_id, _)
-                        if session
-                            .actions()
-                            .resolve_outbound_mapping(mapping_id)
-                            .is_none() =>
-                    {
-                        Reserved::Absent
-                    }
                     (mapping_id, suffix) => Reserved::of_reserve(
-                        session.reserve_wire_chain_aliased(mapping_id, suffix, payload, leg),
+                        session
+                            .reserve_wire_chain_aliased(mapping_id, suffix, keyexpr, payload, leg),
                     ),
                 },
                 reserved: |session: &TokioSession,
@@ -5811,11 +5935,12 @@ impl SharedSession {
                                 .publish_reserved(keyexpr, payload, leg, reservation)
                                 .map(|()| WireProbe::Queued),
                         ),
-                        (mapping_id, suffix) => Leg::of_probe_alias(
+                        (mapping_id, suffix) => Leg::of_probe(
                             session
-                                .publish_aliased_auto_reserved(
+                                .publish_aliased_reserved(
                                     mapping_id,
                                     suffix,
+                                    keyexpr,
                                     payload,
                                     leg,
                                     reservation,
@@ -5856,21 +5981,6 @@ impl SharedSession {
         payload: &[u8],
         opts: &PublishOptions,
     ) -> Result<usize, FanoutError> {
-        self.publish_aliased_all_for(None, None, mapping_id, suffix, payload, opts)
-    }
-
-    /// [`Self::publish_aliased_all`] for a caller that also holds the literal key the alias
-    /// stands for, which is what lets a peer that wants nothing the key reaches be left
-    /// unwritten; without it every face is written to. `matching` is [`Self::fan_out`]'s.
-    fn publish_aliased_all_for(
-        &self,
-        matching: Option<FilterMatch<'_>>,
-        key: Option<&str>,
-        mapping_id: ExprId,
-        suffix: Option<&str>,
-        payload: &[u8],
-        opts: &PublishOptions,
-    ) -> Result<usize, FanoutError> {
         // R311y554 / R311y557 — the same one-local-leg split as
         // [`Self::publish_all`]; see that function for why N faces must not each
         // deliver the sample to the one C callback. The aliased local leg needs
@@ -5882,18 +5992,10 @@ impl SharedSession {
         // (`declare_keyexpr` announces to both, and `undeclare_keyexpr` retracts from
         // both), so an unknown mapping is the caller publishing on an alias it never
         // declared, and is skipped on every leg (see [`Leg::of_alias`]).
-        let key = match key {
-            Some(literal) => PutKey::Declared {
-                literal,
-                mapping_id,
-                suffix,
-            },
-            None => PutKey::Alias { mapping_id, suffix },
-        };
         self.fan_out(
-            matching,
+            None,
             opts,
-            key,
+            PutKey::Alias { mapping_id, suffix },
             payload,
             |session, leg| {
                 Leg::of_alias(session.publish_aliased_auto(mapping_id, suffix, payload, leg))
@@ -5907,17 +6009,9 @@ impl SharedSession {
                 // An id the face was never told is not a face that lacks room: it takes no part,
                 // and is found out here and not by the send that follows.
                 reserve: |session: &TokioSession, leg: &PublishOptions| {
-                    if session
-                        .actions()
-                        .resolve_outbound_mapping(mapping_id)
-                        .is_none()
-                    {
-                        Reserved::Absent
-                    } else {
-                        Reserved::of_reserve(
-                            session.reserve_wire_chain_aliased(mapping_id, suffix, payload, leg),
-                        )
-                    }
+                    Reserved::of_reserve_alias(
+                        session.reserve_wire_chain_aliased_auto(mapping_id, suffix, payload, leg),
+                    )
                 },
                 reserved: |session: &TokioSession,
                            leg: PublishOptions,
@@ -5945,8 +6039,11 @@ impl SharedSession {
     ///
     /// The faces are the ones the key was announced on: [`Self::face_up`] replays every
     /// declaration before a face is visible to a sender, so a face in the registry holds the
-    /// mapping, and the lookup was a check of something already true. A face whose declare
-    /// failed mid-teardown is a face that is going away.
+    /// mapping. One that does not (its declare failed mid-teardown) is still sent the put, and a
+    /// plain put names the key there as its link does, whole without the declaration, as zenoh
+    /// names a put on each face by the best declaration that face holds and by the whole key
+    /// without one (`zenoh/src/net/routing/dispatcher/resource.rs` @
+    /// `.unwrap_or_else(|| [&self.expr, suffix].concat().into())`).
     pub fn publish_declared_all(
         &self,
         keyexpr: &str,
@@ -5954,30 +6051,48 @@ impl SharedSession {
         payload: &[u8],
         opts: &PublishOptions,
     ) -> Result<usize, FanoutError> {
+        self.publish_declared_to(None, keyexpr, mapping_id, None, payload, opts)
+    }
+
+    /// [`Self::publish_declared_all`] to the faces and groups `matching` leaves, or to every one
+    /// for `None` ([`Self::fan_out`]), naming the key as declaration `mapping_id` and the rest of
+    /// it, `suffix`: what the port's publish on a wire key of a declaration sends.
+    fn publish_declared_to(
+        &self,
+        matching: Option<FilterMatch<'_>>,
+        keyexpr: &str,
+        mapping_id: ExprId,
+        suffix: Option<&str>,
+        payload: &[u8],
+        opts: &PublishOptions,
+    ) -> Result<usize, FanoutError> {
         let key = PutKey::Declared {
             literal: keyexpr,
             mapping_id,
-            suffix: None,
+            suffix,
         };
         self.fan_out(
-            None,
+            matching,
             opts,
             key,
             payload,
             |session, leg| {
                 Leg::of_alias(
                     session
-                        .publish_aliased(mapping_id, None, keyexpr, payload, leg)
+                        .publish_aliased(mapping_id, suffix, keyexpr, payload, leg)
                         .map_err(PublishAliasError::from),
                 )
             },
             WireCalls {
                 probe: |session: &TokioSession, leg: PublishOptions| {
-                    Leg::of_probe(session.publish_aliased_probe(mapping_id, None, payload, leg))
+                    Leg::of_probe(
+                        session.publish_aliased_probe(mapping_id, suffix, keyexpr, payload, leg),
+                    )
                 },
                 reserve: |session: &TokioSession, leg: &PublishOptions| {
                     Reserved::of_reserve(
-                        session.reserve_wire_chain_aliased(mapping_id, None, payload, leg),
+                        session
+                            .reserve_wire_chain_aliased(mapping_id, suffix, keyexpr, payload, leg),
                     )
                 },
                 reserved: |session: &TokioSession,
@@ -5985,7 +6100,14 @@ impl SharedSession {
                            reservation: WireReservation| {
                     Leg::of_probe(
                         session
-                            .publish_aliased_reserved(mapping_id, None, payload, leg, reservation)
+                            .publish_aliased_reserved(
+                                mapping_id,
+                                suffix,
+                                keyexpr,
+                                payload,
+                                leg,
+                                reservation,
+                            )
                             .map(|()| WireProbe::Queued),
                     )
                 },
@@ -6157,7 +6279,7 @@ impl SharedSession {
         let guard = self.lock();
         if guard.tables.retain_keyexpr(row) {
             Ok(())
-        } else if guard.tables.keyexprs().get(row).is_some() {
+        } else if guard.tables.keyexpr(row).is_some() {
             Err(HoldRefused::Full)
         } else {
             Err(HoldRefused::Gone)
@@ -6227,12 +6349,12 @@ impl SharedSession {
             .iter()
             .filter(|(face, _)| links.allows(link_slot_of_face(**face)))
         {
-            face.session.actions().send_undeclare_kexpr(mapping_id);
+            let _ = face.session.actions().send_undeclare_kexpr(mapping_id);
         }
         // R311y557 — retract from the local plane too, so a subsequent aliased
         // put on a retracted id answers `UnknownMapping` on BOTH legs rather
         // than continuing to deliver in-process.
-        self.local.actions().send_undeclare_kexpr(mapping_id);
+        let _ = self.local.actions().send_undeclare_kexpr(mapping_id);
         #[cfg(feature = "multicast-transport")]
         if !links.is_restricted() {
             Self::retract_keyexpr_on_groups(guard, mapping_id);
@@ -6242,7 +6364,7 @@ impl SharedSession {
     /// Record a C liveliness TOKEN in the SSOT and declare it on every live face, announced as
     /// `wire` and retracted the way `options` says (the declaring ABI's two choices), returning
     /// its id. Every ABI's token is declared here, through the port
-    /// ([`wz_capi_port::SessionEngine::declare_entity_on_link_set`]) or by the Rust API's engine,
+    /// ([`wz_capi_port::SessionApi::declare_entity_on_link_set`]) or by the Rust API's engine,
     /// which holds the registry itself.
     ///
     /// Declare-before-peer, like every other declaration here: with no face
@@ -6256,7 +6378,7 @@ impl SharedSession {
     ///
     /// Limited to the links of `links` (policy `entity-link-restriction`): it is announced to
     /// the nodes behind those links only, a link that comes up later is told of it only if its
-    /// slot is named, and a multicast group, which no slot names, is not told. The session's own
+    /// slot is named, and so is a multicast group, by its group slot. The session's own
     /// liveliness subscribers are not behind a link and hear it whatever the restriction says.
     #[cfg(feature = "liveliness")]
     pub(crate) fn declare_liveliness_token_on_links(
@@ -6308,9 +6430,7 @@ impl SharedSession {
         // Open-debt item 913 — and every group the session joined is told of it, as its ABI
         // says.
         #[cfg(feature = "multicast-transport")]
-        if !links.is_restricted() {
-            Self::announce_token_on_groups(&guard, id, &keyexpr, &wire);
-        }
+        Self::announce_token_on_groups(&guard, id, &keyexpr, &wire, links);
         // The session's own liveliness subscribers, told of the token once the registry is
         // unlocked: what they run may re-enter the session.
         let legs = self.own_liveliness_legs(&guard, &keyexpr);
@@ -6347,14 +6467,13 @@ impl SharedSession {
                 // Open-debt item 913 — retracted from every group told of it, by the key the
                 // entry holds.
                 #[cfg(feature = "multicast-transport")]
-                if !guard.tokens[pos].links.is_restricted() {
-                    Self::retract_token_on_groups(
-                        &guard,
-                        id,
-                        &guard.tokens[pos].keyexpr,
-                        &guard.tokens[pos].wire,
-                    );
-                }
+                Self::retract_token_on_groups(
+                    &guard,
+                    id,
+                    &guard.tokens[pos].keyexpr,
+                    &guard.tokens[pos].wire,
+                    guard.tokens[pos].links,
+                );
                 dropped_entry = Some(guard.tokens.remove(pos));
             }
             // R2580 — including the plane's, or a C `z_drop` on the token would
@@ -6386,7 +6505,7 @@ impl SharedSession {
     /// Record a C liveliness SUBSCRIPTION in the SSOT and declare it on every live face, its
     /// interest announced as `wire`, returning its id. Every ABI's liveliness subscriber is
     /// declared here, through the port
-    /// ([`wz_capi_port::SessionEngine::declare_entity_on_link_set`]) or by the Rust API's engine,
+    /// ([`wz_capi_port::SessionApi::declare_entity_on_link_set`]) or by the Rust API's engine,
     /// which holds the registry itself.
     ///
     /// Shares [`SubId`] space with `Self::declare_subscriber_on_links` on purpose: C
@@ -6452,11 +6571,15 @@ impl SharedSession {
         }
         // The groups hear the tokens of their members, which no face of a unicast peer carries.
         #[cfg(all(feature = "multicast-transport", feature = "liveliness"))]
-        let replayed_on_groups = if links.is_restricted() {
-            Vec::new()
-        } else {
-            Self::listen_on_groups(&mut guard, id, &keyexpr, options.history, &wire, &sink)
-        };
+        let replayed_on_groups = Self::listen_on_groups(
+            &mut guard,
+            id,
+            &keyexpr,
+            options.history,
+            &wire,
+            &sink,
+            links,
+        );
         // A history lists the tokens the session itself holds as it lists those of its peers.
         let history: Vec<(TokenId, String)> = if options.history && self.liveliness_to_self {
             guard
@@ -6557,10 +6680,10 @@ impl SharedSession {
     /// behind no link and is always asked, and one for each face whose slot the restriction
     /// names. Each face's Interest names the key as that face's link names it in `wire`'s form,
     /// by a declaration where the key was declared, as a query's leg does. A multicast group is
-    /// a link no slot names, and the liveliness get has never been asked on one. `leg` mints the callback of each leg, whose drop is that leg's end, and
+    /// not asked, as the liveliness get has never been asked on one. `leg` mints the callback of each leg, whose drop is that leg's end, and
     /// `fan`, when the get can be cancelled, is told of each leg as it is issued. Each face's leg
-    /// that its `timeout_ms` ends is told so as `told` says. The number of legs that were issued
-    /// on a face.
+    /// ends at the timeout of `opts` and is told so as `opts` says. The number of legs that
+    /// were issued on a face.
     ///
     /// With [`LinkRestriction::Any`] this is the walk the snapshot get has always made: the
     /// same faces, in the same order.
@@ -6569,15 +6692,11 @@ impl SharedSession {
         &self,
         keyexpr: &str,
         wire: &WireKey,
-        timeout_ms: u32,
-        told: wz_session_core::reply_sink::DeadlineTold,
+        opts: crate::runtime::session::LivelinessGetOptions,
         links: LinkRestriction,
-        fan: Option<&crate::cancellation::CancellableFan>,
+        fan: Option<&crate::cancellation::TokenLink>,
         leg: &mut dyn FnMut() -> ReplyCallback,
     ) -> usize {
-        let opts = crate::runtime::session::LivelinessGetOptions::default()
-            .with_timeout_ms(timeout_ms)
-            .with_deadline_told(told);
         let mut issued = 0;
         // The leg no face is behind: the tokens of this session itself, which upstream's get
         // finds beside those of its peers. It answers at once, and its end is the leg being
@@ -7311,7 +7430,7 @@ impl SharedSession {
         &self,
         destination: Locality,
         reach: QueryReach<'_>,
-        fan: Option<&CancellableFan>,
+        fan: Option<&TokenLink>,
         mut issue: impl FnMut(QueryLeg<'_>) -> Option<wz_session_core::wire_id::RequestId>,
     ) {
         let links = reach.links;
@@ -7352,12 +7471,12 @@ impl SharedSession {
                 }
                 revised.notify_one();
             }
-            // A multicast group is a link no slot names and no one node's, so a limited or
-            // addressed query skips it, and so does every query on a group the calling ABI's
-            // upstream asks none on.
+            // A group is asked by a query whose links name its slot. It is no one node's link,
+            // so an addressed query skips it, and so does every query on a group the calling
+            // ABI's upstream asks none on.
             #[cfg(feature = "multicast-transport")]
             for group in targets.groups.iter().filter(|group| {
-                !links.is_restricted()
+                links.allows(group.slot)
                     && target.is_none()
                     && group.declarations.asks_queries()
                     && matching.is_none_or(|matching| matching.group(group))
@@ -7505,7 +7624,7 @@ impl SharedSession {
     /// Record a C subscription in the SSOT and declare it on every live face of `links`, announced
     /// to every peer as `wire` and retracted naming `retraction` when the declaring ABI's
     /// reference library does (`None` retracts by id alone): the registry's half of the port's
-    /// one declaration of a subscriber ([`wz_capi_port::SessionEngine::declare_entity_on_wire`]).
+    /// one declaration of a subscriber ([`wz_capi_port::SessionApi::declare_entity_on_wire`]).
     ///
     /// The SSOT entry is the LOCAL registration and is recorded whenever the
     /// node's half takes its row, mirroring pico: `_z_register_subscriber` records the
@@ -7521,11 +7640,15 @@ impl SharedSession {
     /// (policy `entity-link-restriction`) is declared to the nodes behind those links
     /// only, so it hears nothing that arrives over the others, and a link that comes up later
     /// is declared to only if its slot is named. The local plane is not a link and always
-    /// holds it. A multicast group is a link no slot names, so a limited subscriber does not
-    /// join one. Refused, recording and sending nothing, by its cause (`Self::admit_entry`): no
-    /// entity id left, or a declaration its key names with no room for one more holder; or by the
-    /// node's half, whose subscriber table has no room for its row (the session's
-    /// `MAX_SUBSCRIPTIONS`). Every `_on_links` declaration of this registry answers so.
+    /// holds it. A multicast group is joined when the set names its group slot, as a link is.
+    /// The id it is declared under is its row's, which the node's half numbers from the node's
+    /// count: the one id the program is handed, every link is told and the subscription is
+    /// undeclared by.
+    ///
+    /// Refused, recording and sending nothing, by its cause: a declaration its key names with no
+    /// room for one more holder (`Self::hold_entry`); or by the node's half, whose subscriber table
+    /// has no room for its row (the session's `MAX_SUBSCRIPTIONS`) or no id left to number it by.
+    /// Every `_on_links` declaration of this registry answers so.
     pub(crate) fn declare_subscriber_on_links(
         &self,
         keyexpr: String,
@@ -7538,7 +7661,7 @@ impl SharedSession {
         // Opened before the lock, so an early return runs what was staged after the lock is gone.
         let staging = self.local.registration_staging();
         let mut guard = self.lock();
-        let (id, held) = Self::admit_entry(
+        let held = Self::hold_entry(
             &mut guard,
             declarations_named(&wire, retraction),
             declaration_handed(&wire),
@@ -7570,29 +7693,34 @@ impl SharedSession {
         // opened over that half, so the row hears each link its restriction admits. Each link the
         // restriction names is then told of it, the plane's as a face's; a link that refuses the
         // announcement goes untold and the row stays, for the links that took it.
-        let row = match guard.local_face.as_ref().map(|plane| {
-            plane.session.register_subscriber_row_watched(
-                &keyexpr,
-                options,
-                sink(),
-                reception_watch(self.zid),
-            )
-        }) {
-            // The row is the declaration: every face reaches it in the node's half and holds none
-            // of its own, so a declaration the half has no room for is refused by its cause, and
-            // not kept where nothing delivers to it or announces it.
-            Some(Err(refused)) => {
+        let registered = match guard.local_face.as_ref() {
+            Some(plane) => plane
+                .session
+                .register_subscriber_row_watched(
+                    &keyexpr,
+                    options,
+                    sink(),
+                    reception_watch(self.zid),
+                )
+                .map_err(wz_capi_port::Refusal::from),
+            // The plane is there from the session's making to its end (`Inner::local_face`).
+            None => Err(wz_capi_port::Refusal::Closed),
+        };
+        // The row is the declaration: every face reaches it in the node's half and holds none of
+        // its own, so a declaration the half has no room for is refused by its cause, and not kept
+        // where nothing delivers to it or announces it.
+        let row = match registered {
+            Ok(row) => row,
+            Err(refused) => {
                 drop(guard);
                 self.release_named(held);
-                return Err(refused.into());
+                return Err(refused);
             }
-            row => row.and_then(Result::ok),
         };
-        if let Some(row) = &row {
-            for face in guard.declaration_targets_on(links) {
-                if let Some(sub) = announce_subscriber_on(&face.session, row, &keyexpr, &wire) {
-                    face.subs.insert(id, sub);
-                }
+        let id = row.id().entity_id();
+        for face in guard.declaration_targets_on(links) {
+            if let Some(sub) = announce_subscriber_on(&face.session, &row, &keyexpr, &wire) {
+                face.subs.insert(id, sub);
             }
         }
         let entry = SubEntry {
@@ -7606,14 +7734,13 @@ impl SharedSession {
             retraction,
             #[cfg(feature = "multicast-transport")]
             sink,
-            row,
+            row: Some(row),
             loan: Box::new(wz_capi_port::IdentifiedLoan::new(id)),
         };
-        // Open-debt item 913 — and on every group the session joined, by the literal.
+        // Open-debt item 913 — and on every group the session joined that its links allow, by
+        // the literal.
         #[cfg(feature = "multicast-transport")]
-        if !links.is_restricted() {
-            Self::subscribe_on_groups(&mut guard, &entry);
-        }
+        Self::subscribe_on_groups(&mut guard, &entry);
         // The text is the entry's heap buffer, which stays where it is when the entries move and
         // goes with the entry.
         let lent = lent_entry_key(&guard.tables, &entry.keyexpr, entry.held);
@@ -7693,18 +7820,14 @@ impl SharedSession {
         filter: FilterId,
         sink: MatchingSink,
     ) -> Result<MatchId, wz_capi_port::Refusal> {
-        let (plane, keyexpr, count_local) = self
+        let (plane, keyexpr, counted) = self
             .write_filter_facts(filter)
             .ok_or(wz_capi_port::Refusal::Closed)?;
         Ok(self.declare_matching_listener_counting(
             plane,
             keyexpr,
             sink,
-            if count_local {
-                Locality::Any
-            } else {
-                Locality::Remote
-            },
+            counted,
             false,
             Some(filter),
         ))
@@ -7925,10 +8048,12 @@ impl SharedSession {
     /// why it cannot drift from what the peers said.
     ///
     /// The local plane is not asked. The session's own entities count when
-    /// `count_local` says so, which is zenoh-pico's local subscriber or queryable switch
-    /// with an entity whose locality admits session-local traffic; its default build
-    /// counts none (`Z_FEATURE_LOCAL_SUBSCRIBER` is 0). They are read off the
-    /// declarations when the filter is asked, never cached.
+    /// `destination`, where the filter's entity sends, admits them, which is zenoh-pico's local
+    /// subscriber or queryable switch with an entity whose locality admits session-local
+    /// traffic; its default build counts none (`Z_FEATURE_LOCAL_SUBSCRIBER` is 0). They are
+    /// read off the declarations when the filter is asked, never cached. The peers' count unless
+    /// the entity sends to its own session alone
+    /// ([`wz_capi_port::SessionApi::declare_write_filter`]).
     ///
     /// Open-debt item 913 — the filter's Interest takes the session's next entity id, asked
     /// or not, as zenoh-pico's `_z_add_interest` takes it before it decides whether to send
@@ -7950,7 +8075,7 @@ impl SharedSession {
         keyexpr: String,
         wire: &WireKey,
         ask: Option<InterestAsk<'_>>,
-        count_local: bool,
+        destination: Locality,
     ) -> Result<wz_capi_port::Declared<FilterId>, wz_capi_port::Refusal> {
         let mut guard = self.lock();
         // The Interest's id is taken first, so a filter refused for want of an id leaves no filter
@@ -8006,7 +8131,8 @@ impl SharedSession {
             keyexpr,
             mapping_id: wire.mapping_id,
             ask,
-            count_local: count_local && self.counts_own(plane),
+            count_local: destination.allows_local() && self.counts_own(plane),
+            count_peers: destination.allows_remote(),
             #[cfg(target_has_atomic = "64")]
             cache: None,
             plain: None,
@@ -8082,12 +8208,13 @@ impl SharedSession {
         entry.schema.as_deref().map(wz_capi_port::BytesView::of)
     }
 
-    /// What write filter `id` counts, the literal it is matched on and whether the session's own
-    /// entities count, as it was declared; `None` when no filter is `id`.
-    pub fn write_filter_facts(&self, id: FilterId) -> Option<(FilterPlane, String, bool)> {
+    /// What write filter `id` counts, the literal it is matched on and whose declarations count
+    /// (`filter_counts`), as it was declared; `None` when no filter is `id`.
+    pub fn write_filter_facts(&self, id: FilterId) -> Option<(FilterPlane, String, Locality)> {
         let guard = self.lock();
         let entry = guard.filters.iter().find(|e| e.id == id)?;
-        Some((entry.plane, entry.keyexpr.to_string(), entry.count_local))
+        let counted = filter_counts(entry.count_local, entry.count_peers);
+        Some((entry.plane, entry.keyexpr.to_string(), counted))
     }
 
     /// Retract a write filter: drop the SSOT entry so no future face asks, and
@@ -8150,7 +8277,7 @@ impl SharedSession {
             && self.write_filter_active(id)
     }
 
-    /// What write filter `id` answers link by link (`SessionEngine::write_filter_links`): each
+    /// What write filter `id` answers link by link (`wz_capi_port::SessionApi::write_filter_links`): each
     /// face, by its slot, whose peer declared what the filter counts, and to which a write of its
     /// entity goes now, as `fan_out_with` sends it: to none while the filter holds the write back
     /// ([`Self::write_filter_holds_back`]), else to the faces its set names, under
@@ -8228,6 +8355,10 @@ impl SharedSession {
             if entry.count_local && guard.local_entity_matches(entry.plane, &entry.keyexpr, false) {
                 return false;
             }
+            // An entity that sends to its own session alone has a target in no peer.
+            if !entry.count_peers {
+                return true;
+            }
             #[cfg(target_has_atomic = "64")]
             if let Some(token) = guard.filter_token(entry.plane) {
                 if let Some(kept) = entry.cache {
@@ -8299,6 +8430,14 @@ impl SharedSession {
     /// delivers for this session does not wait: the running call may be its own frame, or one
     /// that waits for it; the closure is let go of as that call returns.
     pub fn undeclare_matching_listener(&self, id: MatchId) {
+        self.retract_matching_listener(id, true);
+    }
+
+    /// [`Self::undeclare_matching_listener`], answering whether a listener `id` stood; with
+    /// `wait` false it returns at once, a call running on another thread keeping the closure until
+    /// it returns, as an entity's undeclaration that does not wait
+    /// ([`wz_capi_port::SessionApi::undeclare_entity_detached`]).
+    pub(crate) fn retract_matching_listener(&self, id: MatchId, wait: bool) -> bool {
         let mut removed = Vec::new();
         let mut entry = None;
         {
@@ -8312,15 +8451,17 @@ impl SharedSession {
                 }
             }
         }
+        let stood = entry.is_some();
         // OUTSIDE the lock: the row's drop takes the half, and its closure's drop may re-enter
         // the session. The row before the faces' interests, as a face's hold drops its row first.
         let release = entry
             .and_then(|entry| entry.row)
             .map(MatchingListenerRow::retire);
         drop(removed);
-        if let Some(release) = release.filter(|_| !self.deliveries.delivers_here()) {
+        if let Some(release) = release.filter(|_| wait && !self.deliveries.delivers_here()) {
             release.wait();
         }
+        stood
     }
 
     /// Start a C declaration watch of `plane`, narrowed to `key`: a listener on every face the
@@ -8378,13 +8519,15 @@ impl SharedSession {
     /// listener is undeclared, so no event staged and not yet handed over reaches the sink. The
     /// sink is let go of outside the lock, and this returns once its last call ended and its drop
     /// ran, unless this thread delivers for the session now ([`SinkRelease::wait`]), as
-    /// zenoh-pico's undeclaration waits for its closure's dropper. `false` when no watch was
+    /// zenoh-pico's undeclaration waits for its closure's dropper; with `wait` false it returns at
+    /// once, as an entity's undeclaration that does not wait
+    /// ([`wz_capi_port::SessionApi::undeclare_entity_detached`]). `false` when no watch was
     /// declared under `id`.
     #[cfg(any(
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
     ))]
-    pub(crate) fn undeclare_decl_watch(&self, id: DeclWatchId) -> bool {
+    pub(crate) fn undeclare_decl_watch(&self, id: DeclWatchId, wait: bool) -> bool {
         let (entry, listeners) = {
             let mut guard = self.lock();
             let at = guard.decl_watches.iter().position(|entry| entry.id == id);
@@ -8403,7 +8546,9 @@ impl SharedSession {
         let found = entry.is_some();
         if let Some(DeclWatchEntry { sink, release, .. }) = entry {
             drop(sink);
-            release.wait();
+            if wait {
+                release.wait();
+            }
         }
         found
     }
@@ -8640,7 +8785,7 @@ impl SharedSession {
 
     /// Retract the entity `id` names, of whichever kind, and return once its callback has been let
     /// go of, unless this thread delivers for this session: the port's contract
-    /// ([`wz_capi_port::SessionEngine::undeclare_entity`]). An id no list holds does nothing.
+    /// ([`wz_capi_port::SessionApi::undeclare_entity`]). An id no list holds does nothing.
     /// Whether a list held it.
     pub fn undeclare_entity(&self, id: EntityId) -> bool {
         let Some(retracted) = self.retract_entity(id) else {
@@ -8654,7 +8799,7 @@ impl SharedSession {
 
     /// [`Self::undeclare_entity`], returning at once: a call of the callback in flight runs to
     /// its end, and the callback is let go of as it ends
-    /// ([`wz_capi_port::SessionEngine::undeclare_entity_detached`]).
+    /// ([`wz_capi_port::SessionApi::undeclare_entity_detached`]).
     pub(crate) fn undeclare_entity_detached(&self, id: EntityId) {
         // Nothing waits on it: the callback goes with the last call that holds it.
         let _released = self.retract_entity(id);
@@ -8815,9 +8960,11 @@ impl SharedSession {
     /// `entity-link-restriction`; see `Self::declare_subscriber_on_links`), announced to every
     /// peer as `wire` and retracted naming `retraction` when the declaring ABI's reference
     /// library does (`None` retracts by id alone): the registry's half of the port's one
-    /// declaration of a queryable ([`wz_capi_port::SessionEngine::declare_entity_on_wire`]), with
+    /// declaration of a queryable ([`wz_capi_port::SessionApi::declare_entity_on_wire`]), with
     /// the same declare-before-peer semantics as a subscriber's (no face yet → the entry is still
-    /// recorded and every future face replays it).
+    /// recorded and every future face replays it), and declared under its row's id as a
+    /// subscriber is: its handler is made with that id, so what it names its queryable by is the
+    /// id the program holds and every link is told.
     ///
     /// Per-face rid independence makes cross-face request-id collision
     /// unrepresentable rather than merely unlikely: each face's wz session
@@ -8839,7 +8986,7 @@ impl SharedSession {
         // Opened before the lock, as a subscriber's is.
         let staging = self.local.registration_staging();
         let mut guard = self.lock();
-        let (id, held) = Self::admit_entry(
+        let held = Self::hold_entry(
             &mut guard,
             declarations_named(&wire, retraction),
             declaration_handed(&wire),
@@ -8857,29 +9004,38 @@ impl SharedSession {
         // The entry's row, registered once as a subscription's is. Its handler is minted over the
         // plane's session, and a query a face delivers is answered on that face's link and held
         // there when it escapes (the session it arrives on, `TokioQueryHolder::arrived`).
-        let row = match guard.local_face.as_ref().map(|plane| {
-            let callback = sink(&TokioQueryHolder::Unicast(plane.session.clone()));
-            plane.session.register_queryable_row(
-                keyexpr.as_str(),
-                options().with_links(RowLinks::of(links)),
-                callback,
-            )
-        }) {
-            // The row is the declaration: every face reaches it in the node's half and holds none
-            // of its own, so a declaration the half has no room for is refused by its cause, and
-            // not kept where nothing delivers to it or announces it.
-            Some(Err(refused)) => {
+        let registered = match guard.local_face.as_ref() {
+            Some(plane) => plane
+                .session
+                .register_queryable_row(
+                    keyexpr.as_str(),
+                    options().with_links(RowLinks::of(links)),
+                    |row_id| {
+                        sink(
+                            &TokioQueryHolder::Unicast(plane.session.clone()),
+                            row_id.entity_id(),
+                        )
+                    },
+                )
+                .map_err(queryable_row_refusal),
+            // The plane is there from the session's making to its end (`Inner::local_face`).
+            None => Err(wz_capi_port::Refusal::Closed),
+        };
+        // The row is the declaration: every face reaches it in the node's half and holds none of
+        // its own, so a declaration the half has no room for is refused by its cause, and not kept
+        // where nothing delivers to it or announces it.
+        let row = match registered {
+            Ok(row) => row,
+            Err(refused) => {
                 drop(guard);
                 self.release_named(held);
-                return Err(queryable_row_refusal(refused));
+                return Err(refused);
             }
-            row => row.and_then(Result::ok),
         };
-        if let Some(row) = &row {
-            for face in guard.declaration_targets_on(links) {
-                if let Some(qbl) = announce_queryable_on(&face.session, row, &keyexpr, &wire) {
-                    face.qbls.insert(id, qbl);
-                }
+        let id = row.id().entity_id();
+        for face in guard.declaration_targets_on(links) {
+            if let Some(qbl) = announce_queryable_on(&face.session, &row, &keyexpr, &wire) {
+                face.qbls.insert(id, qbl);
             }
         }
         let entry = QblEntry {
@@ -8894,15 +9050,13 @@ impl SharedSession {
             retraction,
             #[cfg(feature = "multicast-transport")]
             sink,
-            row,
+            row: Some(row),
             loan: Box::new(wz_capi_port::IdentifiedLoan::new(id)),
         };
         // Open-debt item 913 — and on every group the session joined: a member's query
         // reaches it, and its replies leave on the group.
         #[cfg(all(feature = "multicast-transport", feature = "queryable"))]
-        if !links.is_restricted() {
-            Self::answer_on_groups(&mut guard, &entry);
-        }
+        Self::answer_on_groups(&mut guard, &entry);
         // The text is the entry's heap buffer, which stays where it is when the entries move and
         // goes with the entry.
         let lent = lent_entry_key(&guard.tables, &entry.keyexpr, entry.held);
@@ -9081,25 +9235,26 @@ pub struct CApiForwarder {
 /// ever accept, and 2^22 listeners fit below [`DIAL_FACE_ID`].
 const LISTENER_FACE_STRIDE: u64 = 1 << 40;
 
-/// The link slot of the face `id` (policy `entity-link-restriction`): the dialling role is slot
-/// 0 and the listener bound `n`th is slot `n + 1`, so the faces one listener accepts share a
-/// slot and a restriction that names it names all of them, the ones that come up later
-/// included. `None` for a face the numbering cannot place: a listener past the slots a
-/// restriction can name ([`wz_session_core::link_restriction::LINK_SLOTS`]).
+/// The link slot of the face `id` (policy `entity-link-restriction`): the dialling role's slot,
+/// and the slot of listener row `n` (its place in the listen list as stated) for a face that
+/// listener accepted, so the faces one listener accepts share a slot and a restriction that names
+/// it names all of them, the ones that come up later included. `None` for a face the numbering
+/// cannot place: a listener past the listener slots
+/// ([`wz_session_core::link_restriction::LISTENER_SLOTS`]).
 fn link_slot_of_face(id: u64) -> Option<LinkSlot> {
     if id == DIAL_FACE_ID {
-        return LinkSlot::new(0);
+        return Some(wz_session_core::link_restriction::DIAL_SLOT);
     }
-    let listener = id / LISTENER_FACE_STRIDE;
-    u8::try_from(listener + 1).ok().and_then(LinkSlot::new)
+    usize::try_from(id / LISTENER_FACE_STRIDE)
+        .ok()
+        .and_then(LinkSlot::listener)
 }
 
 /// The set of links the key expression declaration in row `row` was told to
 /// ([`SharedSession::acquire_keyexpr_on`]): every link for one that stands no more.
 fn keyexpr_links(tables: &SessionTables<CoreRows, Heap>, row: KeyexprHandle) -> LinkRestriction {
     tables
-        .keyexprs()
-        .get(row)
+        .keyexpr(row)
         .map_or(LinkRestriction::Any, |found| found.links().restriction())
 }
 
@@ -9264,18 +9419,18 @@ impl SharedSession {
         sink: SubscriberSink,
     ) -> Result<wz_capi_port::Declared<SubId>, wz_capi_port::Refusal> {
         let callback = sink();
-        let declared = wz_capi_port::SessionEngine::declare_entity_on_link_set(
+        let declared = wz_capi_port::SessionApi::declare_entity_on_link_set(
             self,
             &keyexpr,
             wire,
             links,
             retraction,
-            wz_capi_port::EntityOrder::Subscriber {
+            wz_capi_port::EntityOrder::subscriber(
                 allowed_origin,
-                sink: wz_capi_port::SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                wz_capi_port::SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     callback(sample)
                 }),
-            },
+            ),
         )?;
         Ok(wz_capi_port::Declared {
             id: declared
@@ -9288,7 +9443,7 @@ impl SharedSession {
 
     /// Retract the entity `id` through the port, of whichever kind.
     pub(crate) fn port_retract(&self, id: EntityId) {
-        wz_capi_port::SessionEngine::undeclare_entity(self, wz_capi_port::EntityRow::by_id(id));
+        wz_capi_port::SessionApi::undeclare_entity(self, wz_capi_port::EntityRow::by_id(id));
     }
 
     /// A liveliness token on `keyexpr` declared through the port, limited to the links of
@@ -9299,13 +9454,13 @@ impl SharedSession {
         keyexpr: &str,
         links: LinkRestriction,
     ) -> Result<TokenId, wz_capi_port::Refusal> {
-        wz_capi_port::SessionEngine::declare_entity_on_link_set(
+        wz_capi_port::SessionApi::declare_entity_on_link_set(
             self,
             keyexpr,
             WireKey::literal(),
             links,
             None,
-            wz_capi_port::EntityOrder::Token,
+            wz_capi_port::EntityOrder::token(),
         )
         .map(|declared| {
             declared
@@ -9326,16 +9481,16 @@ impl SharedSession {
         links: LinkRestriction,
         call: impl for<'a> Fn(LivelinessSample<'a>) + Send + Sync + 'static,
     ) -> Result<SubId, wz_capi_port::Refusal> {
-        wz_capi_port::SessionEngine::declare_entity_on_link_set(
+        wz_capi_port::SessionApi::declare_entity_on_link_set(
             self,
             keyexpr,
             WireKey::literal(),
             links,
             None,
-            wz_capi_port::EntityOrder::LivelinessSubscriber {
+            wz_capi_port::EntityOrder::liveliness_subscriber(
                 history,
-                sink: wz_capi_port::LivelinessSink::shared(call),
-            },
+                wz_capi_port::LivelinessSink::shared(call),
+            ),
         )
         .map(|declared| {
             declared
@@ -9380,7 +9535,7 @@ mod matching_aggregate_tests {
                 "wz/wf/pub".to_owned(),
                 &WireKey::literal(),
                 None,
-                false,
+                Locality::Remote,
             )
             .expect("a session with ids left declares")
             .id;
@@ -9392,7 +9547,7 @@ mod matching_aggregate_tests {
                 "wz/wf/qry".to_owned(),
                 &WireKey::literal(),
                 None,
-                false,
+                Locality::Remote,
             )
             .expect("a session with ids left declares")
             .id;
@@ -9431,7 +9586,7 @@ mod matching_aggregate_tests {
                     key.to_owned(),
                     &WireKey::literal(),
                     None,
-                    false,
+                    Locality::Remote,
                 )
                 .expect("a session with ids left declares")
                 .id
@@ -9486,7 +9641,6 @@ mod matching_aggregate_tests {
     /// (`gone`).
     #[test]
     fn the_port_keeps_a_filters_schema_and_words_in_its_entry() {
-        use wz_capi_port::SessionEngine;
         use wz_session_core::session_tables::FILTER_FACTS_WORDS;
 
         let shared = SharedSession::new(
@@ -9497,13 +9651,13 @@ mod matching_aggregate_tests {
         .expect("test host entropy");
         let schema = [0xff_u8, 0x00, 0xc3, 0x28];
         let declare = |key: &str, schema: Option<&[u8]>| {
-            SessionEngine::declare_write_filter(
+            wz_capi_port::SessionApi::declare_write_filter(
                 &shared,
                 FilterPlane::Subscribers,
                 key,
                 &WireKey::literal(),
                 None,
-                false,
+                Locality::Remote,
                 schema,
             )
             .expect("an open session with ids left declares")
@@ -9512,15 +9666,17 @@ mod matching_aggregate_tests {
         let filter = declare("wz/wf/schema", Some(&schema));
         let plain = declare("wz/wf/plain", None);
         // SAFETY: the filter stands while its schema is read.
-        let kept = SessionEngine::filter_schema(&shared, filter)
+        let kept = wz_capi_port::SessionApi::filter_schema(&shared, filter)
             .map(|view| unsafe { view.bytes() }.to_vec());
         assert_eq!(kept.as_deref(), Some(&schema[..]), "schema");
         assert!(
-            SessionEngine::filter_schema(&shared, plain).is_none(),
+            wz_capi_port::SessionApi::filter_schema(&shared, plain).is_none(),
             "CONTROL"
         );
-        let loan = SessionEngine::filter_key_loan(&shared, filter).expect("the filter's words");
-        let facts = SessionEngine::filter_facts(&shared, filter).expect("the filter's facts");
+        let loan =
+            wz_capi_port::SessionApi::filter_key_loan(&shared, filter).expect("the filter's words");
+        let facts =
+            wz_capi_port::SessionApi::filter_facts(&shared, filter).expect("the filter's facts");
         // SAFETY: the words lie in the entry's box, which stands, and nothing else reads them.
         unsafe {
             assert_eq!(*loan.as_ptr(), [0; KEY_LOAN_WORDS], "zero when declared");
@@ -9531,19 +9687,23 @@ mod matching_aggregate_tests {
             );
         }
         // SAFETY: the filter's own words, which stand while it does.
-        let key = unsafe { SessionEngine::key_of_loan(&shared, loan) };
+        let key = unsafe { wz_capi_port::SessionApi::key_of_loan(&shared, loan) };
         // SAFETY: the view names the entry's text, which stands while the entry does.
         let text = unsafe { core::slice::from_raw_parts(key.start, key.len) };
         assert_eq!(text, b"wz/wf/schema", "loan");
-        SessionEngine::undeclare_write_filter(&shared, filter);
+        wz_capi_port::SessionApi::undeclare_write_filter(&shared, filter);
         assert_eq!(
-            SessionEngine::filter_key_loan(&shared, filter),
+            wz_capi_port::SessionApi::filter_key_loan(&shared, filter),
             None,
             "gone"
         );
-        assert_eq!(SessionEngine::filter_facts(&shared, filter), None, "gone");
+        assert_eq!(
+            wz_capi_port::SessionApi::filter_facts(&shared, filter),
+            None,
+            "gone"
+        );
         assert!(
-            SessionEngine::filter_schema(&shared, filter).is_none(),
+            wz_capi_port::SessionApi::filter_schema(&shared, filter).is_none(),
             "gone"
         );
     }
@@ -9552,7 +9712,7 @@ mod matching_aggregate_tests {
     /// and on a closed session, which the registry alone would still number a filter on.
     #[test]
     fn the_port_refuses_a_write_filter_by_its_cause() {
-        use wz_capi_port::{Refusal, SessionEngine};
+        use wz_capi_port::Refusal;
 
         let shared = SharedSession::new(
             TokioTime::new(),
@@ -9561,13 +9721,13 @@ mod matching_aggregate_tests {
         )
         .expect("test host entropy");
         let declare = |shared: &SharedSession| {
-            SessionEngine::declare_write_filter(
+            wz_capi_port::SessionApi::declare_write_filter(
                 shared,
                 FilterPlane::Subscribers,
                 "wz/wf/port",
                 &WireKey::literal(),
                 None,
-                false,
+                Locality::Remote,
                 None,
             )
         };
@@ -9587,7 +9747,7 @@ mod matching_aggregate_tests {
     /// and on a closed session, where the registry alone would still make it.
     #[test]
     fn the_port_refuses_a_declaration_by_its_cause() {
-        use wz_capi_port::{Refusal, SessionEngine};
+        use wz_capi_port::Refusal;
 
         let shared = SharedSession::new(
             TokioTime::new(),
@@ -9596,15 +9756,15 @@ mod matching_aggregate_tests {
         )
         .expect("test host entropy");
         let declare = |shared: &SharedSession| {
-            SessionEngine::declare_entity_on_wire(
+            wz_capi_port::SessionApi::declare_entity_on_wire(
                 shared,
                 "wz/decl/port",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: wz_session_core::locality::Locality::Any,
-                    sink: wz_capi_port::SubscriberSink::shared(|_sample: &SampleRef<'_>| {}),
-                },
+                wz_capi_port::EntityOrder::subscriber(
+                    wz_session_core::locality::Locality::Any,
+                    wz_capi_port::SubscriberSink::shared(|_sample: &SampleRef<'_>| {}),
+                ),
             )
         };
         assert!(
@@ -9618,11 +9778,11 @@ mod matching_aggregate_tests {
             .store(true, std::sync::atomic::Ordering::SeqCst);
         assert_eq!(declare(&shared), Err(Refusal::Closed));
         assert_eq!(
-            SessionEngine::acquire_keyexpr(&shared, "wz/decl/key"),
+            wz_capi_port::SessionApi::acquire_keyexpr(&shared, "wz/decl/key"),
             Err(Refusal::Closed)
         );
         assert_eq!(
-            SessionEngine::watch_faces(
+            wz_capi_port::SessionApi::watch_faces(
                 &shared,
                 FaceEventSink::of_arc(Arc::new(|_: FaceEventKind, _: &FaceSnapshot| {}))
             ),
@@ -9631,7 +9791,7 @@ mod matching_aggregate_tests {
         );
         #[cfg(feature = "multicast-transport")]
         assert_eq!(
-            SessionEngine::send_join_on_groups(&shared),
+            wz_capi_port::SessionApi::send_join_on_groups(&shared),
             Err(Refusal::Closed)
         );
     }
@@ -9653,14 +9813,8 @@ mod matching_aggregate_tests {
             .acquire_keyexpr(key.to_owned())
             .expect("a session with room declares");
         let row = hold.row().expect("a hold names its row");
-        let holds = |shared: &SharedSession| {
-            shared
-                .lock()
-                .tables
-                .keyexprs()
-                .get(row)
-                .map(|row| row.holds())
-        };
+        let holds =
+            |shared: &SharedSession| shared.lock().tables.keyexpr(row).map(|row| row.holds());
         let wz_capi_port::Declared {
             id: filter,
             key: lent,
@@ -9670,7 +9824,7 @@ mod matching_aggregate_tests {
                 key.to_owned(),
                 &WireKey::aliased_tail(hold.mapping_id(), 0).at_row(Some(row)),
                 None,
-                false,
+                Locality::Remote,
             )
             .expect("a session with ids left declares");
         assert_eq!(holds(&shared), Some(2), "the program's and the entry's");
@@ -9705,28 +9859,22 @@ mod matching_aggregate_tests {
             .acquire_keyexpr(key.to_owned())
             .expect("a session with room declares");
         let row = hold.row().expect("a hold names its row");
-        let holds = |shared: &SharedSession| {
-            shared
-                .lock()
-                .tables
-                .keyexprs()
-                .get(row)
-                .map(|row| row.holds())
-        };
+        let holds =
+            |shared: &SharedSession| shared.lock().tables.keyexpr(row).map(|row| row.holds());
         let wz_capi_port::Declared {
             id: entity,
             key: lent,
-        } = wz_capi_port::SessionEngine::declare_entity_on_wire(
+        } = wz_capi_port::SessionApi::declare_entity_on_wire(
             &shared,
             key,
             WireKey::aliased_tail(hold.mapping_id(), 0).at_row(Some(row)),
             None,
-            wz_capi_port::EntityOrder::Queryable {
-                history: false,
-                complete: false,
-                allowed_origin: Locality::Any,
-                sink: wz_capi_port::QueryableSink::shared(|_, _| {}),
-            },
+            wz_capi_port::EntityOrder::queryable(
+                Locality::Any,
+                false,
+                false,
+                wz_capi_port::QueryableSink::shared(|_, _, _queryable| {}),
+            ),
         )
         .expect("a session with ids left declares");
         let id = entity
@@ -9743,7 +9891,7 @@ mod matching_aggregate_tests {
             (own.row, own.mapping, own.prefix_len),
             (row, hold.mapping_id(), key.len())
         );
-        wz_capi_port::SessionEngine::undeclare_entity(&shared, entity);
+        wz_capi_port::SessionApi::undeclare_entity(&shared, entity);
         assert!(!kept(&shared), "gone with its entry");
         assert_eq!(holds(&shared), Some(1), "the entry gave its hold back");
         hold.release(&shared);
@@ -9756,7 +9904,7 @@ mod matching_aggregate_tests {
     /// (holding nothing, or past the count).
     #[test]
     fn a_declaration_whose_key_declaration_is_full_is_refused() {
-        use wz_capi_port::{Refusal, SessionEngine};
+        use wz_capi_port::Refusal;
 
         let shared = SharedSession::new(
             TokioTime::new(),
@@ -9776,15 +9924,15 @@ mod matching_aggregate_tests {
         let id = holds[0].mapping_id();
         let row = holds[0].row().expect("a hold names its row");
         let declare = |shared: &SharedSession| {
-            SessionEngine::declare_entity_on_wire(
+            wz_capi_port::SessionApi::declare_entity_on_wire(
                 shared,
                 "wz/full/x",
                 WireKey::aliased_tail(id, "/x".len()),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: wz_capi_port::SubscriberSink::shared(|_sample: &SampleRef<'_>| {}),
-                },
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    wz_capi_port::SubscriberSink::shared(|_sample: &SampleRef<'_>| {}),
+                ),
             )
         };
         let next = shared.lock().node_ids.next();
@@ -9808,12 +9956,7 @@ mod matching_aggregate_tests {
             "no entity id was taken"
         );
         assert_eq!(
-            shared
-                .lock()
-                .tables
-                .keyexprs()
-                .get(row)
-                .map(|row| row.holds()),
+            shared.lock().tables.keyexpr(row).map(|row| row.holds()),
             Some(KeyexprHolds::MAX),
             "no hold was taken"
         );
@@ -9823,15 +9966,10 @@ mod matching_aggregate_tests {
             .expect("a count with room takes the entry")
             .id;
         assert_eq!(
-            shared
-                .lock()
-                .tables
-                .keyexprs()
-                .get(row)
-                .map(|row| row.holds()),
+            shared.lock().tables.keyexpr(row).map(|row| row.holds()),
             Some(KeyexprHolds::MAX)
         );
-        SessionEngine::undeclare_entity(&shared, sub);
+        wz_capi_port::SessionApi::undeclare_entity(&shared, sub);
         for hold in holds {
             hold.release(&shared);
         }
@@ -9849,7 +9987,7 @@ mod matching_aggregate_tests {
     #[cfg(feature = "query")]
     #[test]
     fn the_port_refuses_a_get_on_a_closed_session() {
-        use wz_capi_port::{Refusal, SessionEngine};
+        use wz_capi_port::Refusal;
         use wz_session_core::query_options::QueryOptions;
 
         let shared = SharedSession::new(
@@ -9868,7 +10006,7 @@ mod matching_aggregate_tests {
         let dropped = Arc::new(AtomicUsize::new(0));
         let ask = |shared: &SharedSession| {
             let gone = Dropped(Arc::clone(&dropped));
-            SessionEngine::get(
+            wz_capi_port::SessionApi::get(
                 shared,
                 wz_capi_port::GetAsk {
                     keyexpr: "wz/get/port",
@@ -9920,17 +10058,17 @@ mod matching_aggregate_tests {
         );
         #[cfg(feature = "queryable")]
         assert!(
-            wz_capi_port::SessionEngine::declare_entity_on_wire(
+            wz_capi_port::SessionApi::declare_entity_on_wire(
                 &shared,
                 "wz/ids/past",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Queryable {
-                    history: false,
-                    complete: false,
-                    allowed_origin: Locality::Any,
-                    sink: wz_capi_port::QueryableSink::shared(|_, _| {}),
-                },
+                wz_capi_port::EntityOrder::queryable(
+                    Locality::Any,
+                    false,
+                    false,
+                    wz_capi_port::QueryableSink::shared(|_, _, _queryable| {}),
+                ),
             )
             .is_err(),
             "a queryable past the last id is refused"
@@ -9955,7 +10093,7 @@ mod matching_aggregate_tests {
                 "wz/ids/past".to_owned(),
                 &WireKey::literal(),
                 None,
-                false,
+                Locality::Remote,
             ),
             Err(wz_capi_port::Refusal::NoEntityId)
         );
@@ -9969,6 +10107,123 @@ mod matching_aggregate_tests {
         assert!(guard.tokens.is_empty() && guard.live_subs.is_empty());
         assert!(guard.filters.is_empty());
         assert_eq!(guard.node_ids.next(), None, "a spent space stays spent");
+    }
+
+    /// A C subscriber and a C queryable are declared under the ids their rows in the node's half
+    /// are given, numbered from the node's one space, and the queryable's handler is made with
+    /// that id: the id the program holds is the one every link is told and the entity is
+    /// undeclared by. Red when a declaration hands the program an id of the registry's own apart
+    /// from its row's (`admit_entry` in `declare_subscriber_on_links`), or the node's half
+    /// numbers from a count of its own (`shared_half_limited` given no `node_ids`).
+    #[cfg(feature = "queryable")]
+    #[test]
+    fn a_c_subscriber_and_queryable_hold_the_ids_their_rows_are_declared_under() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            test_zid(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
+        )
+        .expect("test host entropy");
+        shared.lock().node_ids.hand_out_from(Some(40));
+        let no_op: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
+        let sub = shared
+            .port_subscriber("wz/rows/s".to_owned(), Locality::Any, no_op)
+            .expect("the id space has room");
+        let handed = Arc::new(AtomicU32::new(0));
+        let seen = Arc::clone(&handed);
+        let sink: QueryableSink = Arc::new(move |_holder, id| {
+            seen.store(id, Ordering::SeqCst);
+            Box::new(|_query: &QueryRef<'_>, _out: &mut dyn ReplyOut| {})
+        });
+        let qbl = shared
+            .declare_queryable_on_links(
+                "wz/rows/q".to_owned(),
+                WireKey::literal(),
+                false,
+                Locality::Any,
+                LinkRestriction::Any,
+                None,
+                sink,
+            )
+            .expect("the id space has room")
+            .id;
+        assert_eq!(
+            (sub, qbl),
+            (40, 41),
+            "both are numbered from the node's space"
+        );
+        assert_eq!(
+            handed.load(Ordering::SeqCst),
+            qbl,
+            "the handler names the declared id"
+        );
+        assert_eq!(shared.next_entity_id(), Some(42));
+
+        let guard = shared.lock();
+        let sub_row = guard.subs[0].row.as_ref().map(|row| row.id().entity_id());
+        let qbl_row = guard.qbls[0].row.as_ref().map(|row| row.id().entity_id());
+        assert_eq!(
+            sub_row,
+            Some(sub),
+            "the subscriber's row is declared under its id"
+        );
+        assert_eq!(
+            qbl_row,
+            Some(qbl),
+            "the queryable's row is declared under its id"
+        );
+    }
+
+    /// A node with no id left refuses a C queryable by want of one, its handler never made and
+    /// nothing recorded, and the hold its retraction's declaration took given back. Red on a
+    /// refusal that keeps that hold, or on a handler made before the half has an id for its row.
+    #[cfg(feature = "queryable")]
+    #[test]
+    fn a_c_queryable_with_no_id_left_is_refused_and_makes_no_handler() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            test_zid(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
+        )
+        .expect("test host entropy");
+        let hold = shared
+            .acquire_keyexpr("wz/spent".to_owned())
+            .expect("a fresh session declares a key");
+        let row = hold.row().expect("a hold names its row");
+        let holds = shared.lock().tables.keyexpr(row).map(|row| row.holds());
+        shared.lock().node_ids.hand_out_from(None);
+        let made = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&made);
+        let sink: QueryableSink = Arc::new(move |_holder, _id| {
+            seen.store(true, Ordering::SeqCst);
+            Box::new(|_query: &QueryRef<'_>, _out: &mut dyn ReplyOut| {})
+        });
+        assert_eq!(
+            shared
+                .declare_queryable_on_links(
+                    "wz/spent/q".to_owned(),
+                    WireKey::literal(),
+                    false,
+                    Locality::Any,
+                    LinkRestriction::Any,
+                    Some(RetractionKey::declared(hold.mapping_id(), "/q")),
+                    sink,
+                )
+                .map(|declared| declared.id),
+            Err(wz_capi_port::Refusal::NoEntityId)
+        );
+        assert!(!made.load(Ordering::SeqCst), "no handler was made");
+        let guard = shared.lock();
+        assert!(guard.qbls.is_empty(), "nothing is recorded");
+        assert_eq!(
+            guard.tables.keyexpr(row).map(|row| row.holds()),
+            holds,
+            "the key's hold is given back"
+        );
     }
 
     /// zenoh-pico with its local subscriber switch on: a write filter and a matching
@@ -9991,7 +10246,7 @@ mod matching_aggregate_tests {
                 "wz/local/**".to_owned(),
                 &WireKey::literal(),
                 None,
-                true,
+                Locality::Any,
             )
             .expect("a session with ids left declares")
             .id;
@@ -10001,7 +10256,7 @@ mod matching_aggregate_tests {
                 "wz/local/**".to_owned(),
                 &WireKey::literal(),
                 None,
-                false,
+                Locality::Remote,
             )
             .expect("a session with ids left declares")
             .id;
@@ -10061,7 +10316,7 @@ mod matching_aggregate_tests {
                 "wz/local/**".to_owned(),
                 &WireKey::literal(),
                 None,
-                true,
+                Locality::Any,
             )
             .expect("a session with ids left declares")
             .id;
@@ -10358,6 +10613,16 @@ mod matching_aggregate_tests {
             ),
             "no subscriber, no face: sent to nobody"
         );
+        // A door that holds the session as the port's engine is answered the same.
+        assert!(
+            matches!(
+                shared
+                    .engine_ref()
+                    .put_plain_declared("wz/plain/target", mapping, b"x", &params),
+                Some(Ok(0))
+            ),
+            "the port's plain lane is the registry's"
+        );
 
         let seen = Arc::new(StdMutex::new(Vec::<Vec<u8>>::new()));
         let sink_log = seen.clone();
@@ -10377,6 +10642,13 @@ mod matching_aggregate_tests {
                 .put_plain_declared("wz/plain/target", mapping, b"y", &params)
                 .is_none(),
             "a local subscriber wants it: the general publish owns the loopback leg"
+        );
+        assert!(
+            shared
+                .engine_ref()
+                .put_plain_declared("wz/plain/target", mapping, b"y", &params)
+                .is_none(),
+            "the port steps aside for the same subscriber"
         );
         assert_eq!(
             shared.drain_local_plane(),
@@ -10455,8 +10727,11 @@ mod matching_aggregate_tests {
             "a node with no policy keeps the lane"
         );
         assert!(
-            put(crate::node_policy::NodePolicy::from_node_config(&stated).expect("compiles"))
-                .is_none(),
+            put(crate::node_policy::NodePolicy::from_statement(
+                &wz_open_plan::policy_statement::PolicyStatement::from_node_config(&stated)
+                    .expect("compiles")
+            ))
+            .is_none(),
             "a node with a policy sends through the general publish, which judges the put"
         );
     }
@@ -10488,7 +10763,7 @@ mod matching_aggregate_tests {
                 "wz/plain/kept".to_owned(),
                 &WireKey::literal(),
                 None,
-                false,
+                Locality::Remote,
             )
             .expect("a session with ids left declares")
             .id;
@@ -10509,8 +10784,6 @@ mod matching_aggregate_tests {
     /// (`put_filtered_plain`).
     #[test]
     fn the_port_keeps_a_publishers_set_in_its_filters_entry() {
-        use wz_capi_port::SessionEngine;
-
         let shared = SharedSession::new(
             TokioTime::new(),
             test_zid(),
@@ -10518,13 +10791,13 @@ mod matching_aggregate_tests {
         )
         .expect("test host entropy");
         let declare = |key: &str| {
-            SessionEngine::declare_write_filter(
+            wz_capi_port::SessionApi::declare_write_filter(
                 &shared,
                 FilterPlane::Subscribers,
                 key,
                 &WireKey::literal(),
                 None,
-                false,
+                Locality::Remote,
                 None,
             )
             .expect("an open session with ids left declares")
@@ -10534,11 +10807,15 @@ mod matching_aggregate_tests {
         let every = declare("wz/wf/every");
         let one = LinkRestriction::only([0]).expect("one slot");
         assert_eq!(
-            SessionEngine::limit_write_filter_links(&shared, limited, one),
+            wz_capi_port::SessionApi::limit_write_filter_links(&shared, limited, one),
             Ok(())
         );
         assert_eq!(
-            SessionEngine::limit_write_filter_links(&shared, every, LinkRestriction::Any),
+            wz_capi_port::SessionApi::limit_write_filter_links(
+                &shared,
+                every,
+                LinkRestriction::Any
+            ),
             Ok(()),
             "no set is never refused"
         );
@@ -10557,9 +10834,9 @@ mod matching_aggregate_tests {
             FilteredPut::Suppressed,
             "CONTROL"
         );
-        SessionEngine::undeclare_write_filter(&shared, limited);
+        wz_capi_port::SessionApi::undeclare_write_filter(&shared, limited);
         assert_eq!(
-            SessionEngine::limit_write_filter_links(&shared, limited, one),
+            wz_capi_port::SessionApi::limit_write_filter_links(&shared, limited, one),
             Err(wz_capi_port::Refusal::Closed),
             "a filter gone keeps nothing"
         );
@@ -10594,7 +10871,7 @@ mod matching_aggregate_tests {
                 "wz/plain/filtered".to_owned(),
                 &WireKey::literal(),
                 None,
-                false,
+                Locality::Remote,
             )
             .expect("a session with ids left declares")
             .id;
@@ -10631,7 +10908,7 @@ mod matching_aggregate_tests {
                 "wz/plain/filtered".to_owned(),
                 &WireKey::aliased_tail(mapping, 0),
                 None,
-                true,
+                Locality::Any,
             )
             .expect("a session with ids left declares")
             .id;
@@ -11344,16 +11621,13 @@ mod matching_aggregate_tests {
                 },
             )
         };
-        wz_capi_port::SessionEngine::declare_entity_on_link_set(
+        wz_capi_port::SessionApi::declare_entity_on_link_set(
             &shared,
             "wz/legs/**",
             WireKey::literal(),
             LinkRestriction::Any,
             None,
-            wz_capi_port::EntityOrder::LivelinessSubscriber {
-                history: false,
-                sink,
-            },
+            wz_capi_port::EntityOrder::liveliness_subscriber(false, sink),
         )
         .expect("declares");
         let token = shared
@@ -11824,11 +12098,11 @@ mod face_up_order_tests {
         assert_eq!(slot(0), Some(1), "the first listener's first face");
         assert_eq!(slot(7), Some(1), "any face of the first listener");
         assert_eq!(slot(LISTENER_FACE_STRIDE + 3), Some(2));
-        assert_eq!(slot(62 * LISTENER_FACE_STRIDE), Some(63));
+        assert_eq!(slot(30 * LISTENER_FACE_STRIDE), Some(31));
         assert_eq!(
-            slot(63 * LISTENER_FACE_STRIDE),
+            slot(31 * LISTENER_FACE_STRIDE),
             None,
-            "past the slots a restriction names"
+            "past the listener slots, which the group slots follow"
         );
     }
 
@@ -12172,8 +12446,12 @@ mod face_up_order_tests {
         }
     }
 
+    /// A face that took the frame on the first pass is not offered it again, and the faces that
+    /// had no room are each offered it on every further pass. Turned red by a face that took the
+    /// frame ending the retry of the others (`RetryPasses::after_pass`), or by a further pass
+    /// that offers the frame to that face again.
     #[test]
-    fn a_face_that_took_the_frame_in_the_first_pass_ends_the_publish_without_a_retry() {
+    fn a_face_that_took_the_frame_is_not_offered_it_again_while_the_others_are_retried() {
         let retry = AdmissionRetry::new(3, 40).expect("both set");
         let run = run_passes(retry, 3, |face, _| match face {
             1 => Leg::Delivered(2),
@@ -12182,17 +12460,22 @@ mod face_up_order_tests {
         assert_eq!(run.answer, Ok(2));
         assert_eq!(
             run.offers,
-            vec![0, 1, 2],
-            "every face is offered the frame once, and the ones with no room are not asked again"
+            vec![0, 1, 2, 0, 2, 0, 2, 0, 2],
+            "the face that took the frame is offered it once, the others on every pass"
         );
-        assert!(
-            run.waits.is_empty(),
-            "no pass follows, so nothing is waited"
+        assert_eq!(
+            run.waits,
+            vec![40, 40, 40],
+            "a delay before each further pass"
         );
     }
 
+    /// Each face that had no room is offered the frame again until it takes it, and no other is:
+    /// a face that took it on a later pass leaves the passes, and a face that never has room is
+    /// offered it on each. Turned red by a face that took the frame ending the retry of another
+    /// (`RetryPasses::after_pass`), or by a skipped face asked again.
     #[test]
-    fn only_the_faces_with_no_room_are_offered_the_frame_again_and_a_taker_ends_it() {
+    fn each_face_with_no_room_is_offered_the_frame_again_until_it_takes_it() {
         let retry = AdmissionRetry::new(3, 40).expect("both set");
         // Face 0 is down, face 1 has room from its second offer, face 2 never has.
         let run = run_passes(retry, 3, |face, nth| match (face, nth) {
@@ -12204,13 +12487,13 @@ mod face_up_order_tests {
         assert_eq!(run.answer, Ok(1));
         assert_eq!(
             run.offers,
-            vec![0, 1, 2, 1, 2],
-            "the second pass asks the two that had no room, and the skipped face is not asked"
+            vec![0, 1, 2, 1, 2, 2, 2],
+            "the second pass asks the two that had no room, the later ones the one still without"
         );
         assert_eq!(
             run.waits,
-            vec![40],
-            "one delay, before the one further pass"
+            vec![40, 40, 40],
+            "a delay before each further pass"
         );
     }
 
@@ -13284,8 +13567,9 @@ mod face_up_order_tests {
             let faces = shared.liveliness_get_on_links(
                 "wz/link/live",
                 &WireKey::literal(),
-                1000,
-                wz_session_core::reply_sink::DeadlineTold::Reply,
+                crate::runtime::session::LivelinessGetOptions::default()
+                    .with_timeout_ms(1000)
+                    .with_deadline_told(wz_session_core::reply_sink::DeadlineTold::Reply),
                 links,
                 None,
                 &mut mint,
@@ -13367,8 +13651,9 @@ mod face_up_order_tests {
             let legs = shared.liveliness_get_on_links(
                 "wz/alias/x",
                 wire,
-                1000,
-                wz_session_core::reply_sink::DeadlineTold::Reply,
+                crate::runtime::session::LivelinessGetOptions::default()
+                    .with_timeout_ms(1000)
+                    .with_deadline_told(wz_session_core::reply_sink::DeadlineTold::Reply),
                 LinkRestriction::Any,
                 None,
                 &mut mint,
@@ -13395,7 +13680,6 @@ mod face_up_order_tests {
     #[cfg(feature = "liveliness-get")]
     #[tokio::test]
     async fn the_registry_as_the_ports_engine_honours_a_set_of_links() {
-        use wz_capi_port::SessionEngine;
         use wz_runtime_tokio_test_support::establish_capability_pair_between;
         let near = establish_capability_pair_between(0x01, 0x02, false, false, |_| {}).await;
         let far = establish_capability_pair_between(0x03, 0x04, false, false, |_| {}).await;
@@ -13416,7 +13700,7 @@ mod face_up_order_tests {
 
         let asked = |links: LinkRestriction| {
             let callback = wz_capi_port::ReplyCallback::shared(|_view: &ReplyRef<'_>| {});
-            SessionEngine::get_on_link_set(
+            wz_capi_port::SessionApi::get_on_link_set(
                 engine,
                 wz_capi_port::GetAsk {
                     keyexpr: "wz/link/live",
@@ -13443,16 +13727,13 @@ mod face_up_order_tests {
         );
 
         let sink = wz_capi_port::SubscriberSink::shared(|_sample: &SampleRef<'_>| {});
-        let limited = SessionEngine::declare_entity_on_link_set(
+        let limited = wz_capi_port::SessionApi::declare_entity_on_link_set(
             engine,
             "wz/link/sub",
             WireKey::literal(),
             LinkRestriction::only([2]).expect("one slot"),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink,
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, sink),
         );
         assert!(
             limited.is_ok(),
@@ -13532,6 +13813,246 @@ mod face_up_order_tests {
             None
         });
         assert_eq!(faces, 0, "the first node's link is slot 1, outside the set");
+    }
+}
+
+/// A put on a declared key, sent through the port, to a face whose link does not hold the
+/// declaration: zenoh names a put on each face by the best declaration that face holds, and by
+/// the whole key without one (`zenoh/src/net/routing/dispatcher/resource.rs` @
+/// `.unwrap_or_else(|| [&self.expr, suffix].concat().into())`).
+#[cfg(test)]
+mod declared_key_put_tests {
+    use super::*;
+    use wz_runtime_tokio_test_support::{establish_capability_pair_between, EstablishedPair};
+    use wz_session_core::inbound::InboundFrame;
+    use wz_session_core::network_message::{parse_frame_payload, NetworkMessage};
+
+    /// The key every put of these tests is on; no dictionary holds it.
+    const KEY: &str = "wz/declared/put";
+
+    /// The declaration each push a link was sent after its `before`-th send names its key by, `0`
+    /// for a key named whole.
+    fn pushed_key_ids_since(pair: &EstablishedPair, before: usize) -> Vec<ExprId> {
+        use wz_codecs::wireexpr::WireexprOwnedVariant;
+        let mut ids = Vec::new();
+        for (bytes, _) in pair.resp_driver.snapshot().sends.iter().skip(before) {
+            let Ok(InboundFrame::Frame { payload, .. }) = pair.init_actions.handle_inbound(bytes)
+            else {
+                continue;
+            };
+            for message in parse_frame_payload(&payload).expect("the frame decodes") {
+                if let NetworkMessage::Push(push) = message {
+                    ids.push(match &push.keyexpr.body {
+                        WireexprOwnedVariant::WireexprLocal(wire) => wire.id,
+                        WireexprOwnedVariant::WireexprNonlocal(wire) => wire.id,
+                    });
+                }
+            }
+        }
+        ids
+    }
+
+    /// What the two links of a node were sent by a put through the port on the wire key of
+    /// `KEY`'s declaration, `opts` stated: see [`ids_after_a_declared_send`].
+    async fn ids_after_a_declared_put(
+        resources: SessionResources,
+        near_face: u64,
+        far_face: u64,
+        opts: &PublishOptions<'_>,
+    ) -> (ExprId, Vec<ExprId>, Vec<ExprId>) {
+        ids_after_a_declared_send(resources, near_face, far_face, |engine, id| {
+            engine
+                .publish_on_wire_all(KEY, &wz_capi_port::WireKey::aliased_whole(id), b"x", opts)
+                .expect("the put is taken");
+        })
+        .await
+    }
+
+    /// What the two links of a node were sent by `send`, given the port and the id of `KEY`'s
+    /// declaration: `near`, face `near_face`, let the declaration go, as a link whose declare
+    /// failed never held it, and `far`, face `far_face`, holds it.
+    async fn ids_after_a_declared_send(
+        resources: SessionResources,
+        near_face: u64,
+        far_face: u64,
+        send: impl FnOnce(&wz_capi_port::PortEngine, ExprId),
+    ) -> (ExprId, Vec<ExprId>, Vec<ExprId>) {
+        let near = establish_capability_pair_between(0x01, 0x02, false, false, |_| {}).await;
+        let far = establish_capability_pair_between(0x03, 0x04, false, false, |_| {}).await;
+        let shared =
+            SharedSession::new_with_resources(TokioTime::new(), [0x11; 16].into(), resources)
+                .expect("test host entropy");
+        assert!(shared.face_up(near_face, &near.resp_actions, false), "near");
+        assert!(shared.face_up(far_face, &far.resp_actions, false), "far");
+        let id = shared
+            .declare_keyexpr(KEY.to_owned())
+            .expect("an id is free");
+        let _ = near.resp_actions.send_undeclare_kexpr(id);
+        let (near_before, far_before) = (
+            near.resp_driver.snapshot().sends.len(),
+            far.resp_driver.snapshot().sends.len(),
+        );
+        send(shared.engine_ref(), id);
+        (
+            id,
+            pushed_key_ids_since(&near, near_before),
+            pushed_key_ids_since(&far, far_before),
+        )
+    }
+
+    /// The resources of a node of the build's policy for zenoh-c.
+    fn zenoh_c() -> SessionResources {
+        SessionResources::under(SessionPolicy::of_original(
+            wz_session_core::policy::Original::ZenohC,
+        ))
+    }
+
+    /// A plain put: the face whose link lacks the declaration is sent the key whole, the other
+    /// the declaration's id. Turned red by a fan-out that skips the face whose link lacks the id.
+    #[tokio::test]
+    async fn a_declared_put_names_the_key_whole_to_a_face_whose_link_lacks_the_declaration() {
+        let (id, near, far) = ids_after_a_declared_put(
+            zenoh_c(),
+            1,
+            LISTENER_FACE_STRIDE + 1,
+            &PublishOptions::put(),
+        )
+        .await;
+        assert_eq!(
+            near,
+            [0],
+            "named whole where the link lacks the declaration"
+        );
+        assert_eq!(
+            far,
+            [id],
+            "named by the declaration where the link holds it"
+        );
+    }
+
+    /// A put with an attachment, which is no plain put and is built whole: named as the plain put
+    /// is on each link. Turned red by a Push built from the caller's id without asking the link
+    /// (`Session::publish_aliased` off the plain lane).
+    #[tokio::test]
+    async fn a_declared_put_with_an_attachment_names_the_key_whole_where_the_link_lacks_it() {
+        let mut opts = PublishOptions::put();
+        opts.attachment = Some(b"meta");
+        let (id, near, far) =
+            ids_after_a_declared_put(zenoh_c(), 1, LISTENER_FACE_STRIDE + 1, &opts).await;
+        assert_eq!(
+            near,
+            [0],
+            "named whole where the link lacks the declaration"
+        );
+        assert_eq!(
+            far,
+            [id],
+            "named by the declaration where the link holds it"
+        );
+    }
+
+    /// A Del, which is never the plain lane: named as a put is on each link. Turned red as the
+    /// put with an attachment is.
+    #[tokio::test]
+    async fn a_declared_del_names_the_key_whole_to_a_face_whose_link_lacks_the_declaration() {
+        let (id, near, far) = ids_after_a_declared_put(
+            zenoh_c(),
+            1,
+            LISTENER_FACE_STRIDE + 1,
+            &PublishOptions::del(),
+        )
+        .await;
+        assert_eq!(
+            near,
+            [0],
+            "named whole where the link lacks the declaration"
+        );
+        assert_eq!(
+            far,
+            [id],
+            "named by the declaration where the link holds it"
+        );
+    }
+
+    /// A put of a buffer of shared memory through the port, which a face that negotiated none is
+    /// sent as its bytes: named as the plain put is on each link. Turned red by a fan-out that
+    /// asks the face for the declaration it lacks and skips it
+    /// (`Session::publish_shm_aliased_auto` in `SharedSession::publish_shm_handle_on_wire_all`).
+    #[cfg(all(feature = "transport-shm", target_os = "linux"))]
+    #[tokio::test]
+    async fn a_declared_shm_put_names_the_key_whole_to_a_face_whose_link_lacks_the_declaration() {
+        use wz_shm_host::shm_buffer::IssuedBuffer;
+        let (id, near, far) =
+            ids_after_a_declared_send(zenoh_c(), 1, LISTENER_FACE_STRIDE + 1, |engine, id| {
+                let mut chunk = IssuedBuffer::alloc(1).expect("a POSIX segment");
+                chunk.write(b"x");
+                engine
+                    .publish_shm_on_wire_all(
+                        KEY,
+                        &wz_capi_port::WireKey::aliased_whole(id),
+                        IssuedBuffer::into_send_handle(Arc::new(chunk)),
+                        &PublishOptions::put(),
+                    )
+                    .expect("the put is taken");
+            })
+            .await;
+        assert_eq!(
+            near,
+            [0],
+            "named whole where the link lacks the declaration"
+        );
+        assert_eq!(
+            far,
+            [id],
+            "named by the declaration where the link holds it"
+        );
+    }
+
+    /// A node of fixed key ids, whose first listener names keys in the `shared` form, and whose
+    /// second takes the session's `declared` form: the face of the second whose link lacks the
+    /// declaration is sent a plain put and a Del by the whole key, as on a node without the ids,
+    /// and the face of the first the key whole, which no dictionary names. Turned red by a
+    /// fan-out by link form that skips the face whose link lacks the id
+    /// (`SharedSession::publish_by_link`).
+    #[cfg(feature = "shared-key-ids")]
+    #[tokio::test]
+    async fn a_node_of_key_ids_names_a_declared_key_whole_where_the_link_lacks_it() {
+        use wz_session_core::policy::KeyWireForm;
+        use wz_session_core::shared_key_ids::{KeyIds, KeyIdsAtOpen};
+        const SHARED_AT: &str = "tcp/127.0.0.1:7447";
+        const DECLARED_AT: &str = "tcp/127.0.0.1:7448";
+        let resources = || {
+            let at_open = KeyIdsAtOpen {
+                ids: Some(Arc::new(
+                    KeyIds::new([(1, "wz/other")]).expect("a valid dictionary"),
+                )),
+                links: vec![(SHARED_AT.to_owned(), KeyWireForm::Shared)],
+            };
+            let mut resources = zenoh_c();
+            resources.key_ids = KeyIdPlan::new(
+                &at_open,
+                &resources.session_policy,
+                &resources.session_limits,
+                &[],
+                &[SHARED_AT.to_owned(), DECLARED_AT.to_owned()],
+            )
+            .expect("the plan is admitted");
+            resources
+        };
+        for opts in [PublishOptions::put(), PublishOptions::del()] {
+            let (_, near, far) =
+                ids_after_a_declared_put(resources(), LISTENER_FACE_STRIDE + 1, 1, &opts).await;
+            assert_eq!(
+                near,
+                [0],
+                "named whole where the declared link lacks the declaration"
+            );
+            assert_eq!(
+                far,
+                [0],
+                "named whole on the shared link, which no dictionary entry covers"
+            );
+        }
     }
 }
 
@@ -13836,8 +14357,6 @@ mod sink_release_tests {
     /// declaration that keeps no release, or an undeclare that returns while the callback is held.
     #[test]
     fn the_ports_undeclare_returns_with_the_callback_let_go_of() {
-        use wz_capi_port::SessionEngine;
-
         let shared = SharedSession::new(
             TokioTime::new(),
             [0x12; 16].into(),
@@ -13845,20 +14364,20 @@ mod sink_release_tests {
         )
         .expect("test host entropy");
         let flag = Arc::new(AtomicBool::new(false));
-        let id = SessionEngine::declare_entity_on_wire(
+        let id = wz_capi_port::SessionApi::declare_entity_on_wire(
             &shared,
             "wz/release/port",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: wz_session_core::locality::Locality::Any,
-                sink: sink_dropping(&flag),
-            },
+            wz_capi_port::EntityOrder::subscriber(
+                wz_session_core::locality::Locality::Any,
+                sink_dropping(&flag),
+            ),
         )
         .expect("an open session declares")
         .id;
         assert!(!flag.load(Ordering::SeqCst), "held while declared");
-        SessionEngine::undeclare_entity(&shared, id);
+        wz_capi_port::SessionApi::undeclare_entity(&shared, id);
         assert!(
             flag.load(Ordering::SeqCst),
             "let go of when the undeclare returns"
@@ -13875,8 +14394,6 @@ mod sink_release_tests {
     /// release behind for a later undeclare to wait on.
     #[test]
     fn the_ports_detached_undeclare_retracts_the_subscriber() {
-        use wz_capi_port::SessionEngine;
-
         let shared = SharedSession::new(
             TokioTime::new(),
             [0x13; 16].into(),
@@ -13884,20 +14401,20 @@ mod sink_release_tests {
         )
         .expect("test host entropy");
         let flag = Arc::new(AtomicBool::new(false));
-        let id = SessionEngine::declare_entity_on_wire(
+        let id = wz_capi_port::SessionApi::declare_entity_on_wire(
             &shared,
             "wz/release/detached",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: wz_session_core::locality::Locality::Any,
-                sink: sink_dropping(&flag),
-            },
+            wz_capi_port::EntityOrder::subscriber(
+                wz_session_core::locality::Locality::Any,
+                sink_dropping(&flag),
+            ),
         )
         .expect("an open session declares")
         .id;
         assert!(!flag.load(Ordering::SeqCst), "CONTROL: held while declared");
-        SessionEngine::undeclare_entity_detached(&shared, id);
+        wz_capi_port::SessionApi::undeclare_entity_detached(&shared, id);
         assert!(flag.load(Ordering::SeqCst), "no call held it: let go of");
         let guard = shared.lock();
         assert!(guard.subs.is_empty(), "the entry is taken");
@@ -13911,35 +14428,32 @@ mod sink_release_tests {
     /// retracts by the id from a list of another kind.
     #[test]
     fn the_ports_one_undeclare_takes_the_entity_of_the_kind_its_id_names() {
-        use wz_capi_port::{EntityOrder, SessionEngine};
+        use wz_capi_port::EntityOrder;
 
         let shared = session(0x14);
         let flag = Arc::new(AtomicBool::new(false));
-        let subscriber = SessionEngine::declare_entity_on_wire(
+        let subscriber = wz_capi_port::SessionApi::declare_entity_on_wire(
             &*shared,
             "wz/one/sub",
             WireKey::literal(),
             None,
-            EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: sink_dropping(&flag),
-            },
+            EntityOrder::subscriber(Locality::Any, sink_dropping(&flag)),
         )
         .expect("an open session declares")
         .id;
         #[cfg(feature = "liveliness")]
         {
-            let token = SessionEngine::declare_entity_on_wire(
+            let token = wz_capi_port::SessionApi::declare_entity_on_wire(
                 &*shared,
                 "wz/one/token",
                 WireKey::literal(),
                 None,
-                EntityOrder::Token,
+                EntityOrder::token(),
             )
             .expect("an open session declares")
             .id;
             assert_eq!(shared.lock().tokens.len(), 1, "CONTROL: the token stands");
-            SessionEngine::undeclare_entity(&*shared, token);
+            wz_capi_port::SessionApi::undeclare_entity(&*shared, token);
             assert!(
                 shared.lock().tokens.is_empty(),
                 "the token's row takes the token"
@@ -13948,26 +14462,26 @@ mod sink_release_tests {
                 !flag.load(Ordering::SeqCst),
                 "and leaves the subscriber standing"
             );
-            SessionEngine::undeclare_entity(&*shared, token);
+            wz_capi_port::SessionApi::undeclare_entity(&*shared, token);
         }
         #[cfg(feature = "queryable")]
         {
-            let queryable = SessionEngine::declare_entity_on_wire(
+            let queryable = wz_capi_port::SessionApi::declare_entity_on_wire(
                 &*shared,
                 "wz/one/qbl",
                 WireKey::literal(),
                 None,
-                EntityOrder::Queryable {
-                    history: false,
-                    complete: false,
-                    allowed_origin: Locality::Any,
-                    sink: wz_capi_port::QueryableSink::shared(|_, _| {}),
-                },
+                EntityOrder::queryable(
+                    Locality::Any,
+                    false,
+                    false,
+                    wz_capi_port::QueryableSink::shared(|_, _, _queryable| {}),
+                ),
             )
             .expect("an open session declares")
             .id;
             assert_eq!(shared.lock().qbls.len(), 1, "CONTROL: the queryable stands");
-            SessionEngine::undeclare_entity(&*shared, queryable);
+            wz_capi_port::SessionApi::undeclare_entity(&*shared, queryable);
             assert!(
                 shared.lock().qbls.is_empty(),
                 "the queryable's row takes the queryable"
@@ -13978,7 +14492,7 @@ mod sink_release_tests {
             );
         }
         assert_eq!(shared.lock().subs.len(), 1, "the subscriber stands");
-        SessionEngine::undeclare_entity(&*shared, subscriber);
+        wz_capi_port::SessionApi::undeclare_entity(&*shared, subscriber);
         assert!(flag.load(Ordering::SeqCst), "the subscriber's row takes it");
         assert!(shared.lock().subs.is_empty(), "its entry went with it");
     }
@@ -14017,18 +14531,16 @@ mod sink_release_tests {
         go: &Arc<AtomicBool>,
         dropped: &Arc<AtomicBool>,
     ) -> wz_capi_port::EntityRow {
-        use wz_capi_port::SessionEngine;
-
         let held = Dropped(Arc::clone(dropped));
         let (entered, go) = (Arc::clone(entered), Arc::clone(go));
-        SessionEngine::declare_entity_on_wire(
+        wz_capi_port::SessionApi::declare_entity_on_wire(
             shared,
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: wz_capi_port::SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                wz_capi_port::SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     let _ = &held;
                     entered.store(true, Ordering::SeqCst);
                     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -14036,7 +14548,7 @@ mod sink_release_tests {
                         std::thread::sleep(std::time::Duration::from_millis(1));
                     }
                 }),
-            },
+            ),
         )
         .expect("an open session declares")
         .id
@@ -14068,8 +14580,6 @@ mod sink_release_tests {
     #[cfg(all(feature = "query", feature = "queryable"))]
     #[test]
     fn an_undeclare_inside_a_queryable_callback_of_the_session_returns_at_once() {
-        use wz_capi_port::SessionEngine;
-
         let shared = session(0x12);
         let (entered, go, dropped) = (
             Arc::new(AtomicBool::new(false)),
@@ -14086,30 +14596,30 @@ mod sink_release_tests {
             Arc::clone(&undeclared),
             Arc::clone(&dropped),
         );
-        SessionEngine::declare_entity_on_wire(
+        wz_capi_port::SessionApi::declare_entity_on_wire(
             &*shared,
             "wz/inside/qbl",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Queryable {
-                history: false,
-                complete: false,
-                allowed_origin: Locality::Any,
-                sink: wz_capi_port::QueryableSink::shared(move |_, _| {
+            wz_capi_port::EntityOrder::queryable(
+                Locality::Any,
+                false,
+                false,
+                wz_capi_port::QueryableSink::shared(move |_, _, _queryable| {
                     if let Some(engine) = weak.upgrade() {
                         let start = std::time::Instant::now();
-                        SessionEngine::undeclare_entity(&*engine, id);
+                        wz_capi_port::SessionApi::undeclare_entity(&*engine, id);
                         let at_return = seen_dropped.load(Ordering::SeqCst);
                         *into.lock().unwrap_or_else(|held| held.into_inner()) =
                             Some((start.elapsed(), at_return));
                     }
                 }),
-            },
+            ),
         )
         .expect("an open session declares");
         let opts = wz_session_core::query_options::QueryOptions::get()
             .with_allowed_destination(Locality::SessionLocal);
-        SessionEngine::get(
+        wz_capi_port::SessionApi::get(
             &*shared,
             wz_capi_port::GetAsk {
                 keyexpr: "wz/inside/qbl",
@@ -14146,8 +14656,6 @@ mod sink_release_tests {
     /// an undeclare that skips its wait inside any callback.
     #[test]
     fn an_undeclare_inside_another_sessions_callback_waits_for_the_call() {
-        use wz_capi_port::SessionEngine;
-
         let (one, other) = (session(0x12), session(0x13));
         let (entered, go, dropped) = (
             Arc::new(AtomicBool::new(false)),
@@ -14165,16 +14673,16 @@ mod sink_release_tests {
             Arc::clone(&go),
             Arc::clone(&dropped),
         );
-        SessionEngine::declare_entity_on_wire(
+        wz_capi_port::SessionApi::declare_entity_on_wire(
             &*other,
             "wz/across/other",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: wz_capi_port::SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                wz_capi_port::SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     if let Some(engine) = weak.upgrade() {
-                        SessionEngine::undeclare_entity(&*engine, id);
+                        wz_capi_port::SessionApi::undeclare_entity(&*engine, id);
                         let at_return = (
                             seen_go.load(Ordering::SeqCst),
                             seen_dropped.load(Ordering::SeqCst),
@@ -14182,7 +14690,7 @@ mod sink_release_tests {
                         *into.lock().unwrap_or_else(|held| held.into_inner()) = Some(at_return);
                     }
                 }),
-            },
+            ),
         )
         .expect("an open session declares");
         let releasing = {
@@ -14514,6 +15022,7 @@ mod send_deferral_tests {
                 is_shm: false,
                 // Each subscriber declared while the group is up is announced on it.
                 declarations: crate::drive::GroupDeclarations::Subscribers,
+                slot: wz_session_core::link_restriction::LinkSlot::group(0),
                 #[cfg(feature = "resource-snapshot")]
                 messages: &messages,
             },
@@ -14705,6 +15214,7 @@ mod send_deferral_tests {
                 endpoint: "udp/224.0.0.224:7447",
                 is_shm: false,
                 declarations,
+                slot: wz_session_core::link_restriction::LinkSlot::group(0),
                 #[cfg(feature = "resource-snapshot")]
                 messages: &messages,
             },
@@ -14811,7 +15321,261 @@ mod send_deferral_tests {
         assert_eq!(
             pushes_on(&mut up.tap),
             (0, 0),
-            "a limited publish reaches no group"
+            "a publish limited to the face's link reaches no group"
+        );
+    }
+
+    /// A publish limited to the group's slot is sent to the group and not to the face, one limited
+    /// to the face's slot to the face and not to the group, and one of both slots to both: a group
+    /// is a link of the session's set like a face. Red when the fan-out skips every group for a
+    /// limited publish, or when it reads no group's slot.
+    #[cfg(feature = "multicast-transport")]
+    #[tokio::test]
+    async fn a_limited_publish_reaches_the_group_its_set_names() {
+        let mut up = face_and_group(&prompt_group(2_048)).await;
+        let group_slot = wz_session_core::link_restriction::LinkSlot::group(0)
+            .expect("a group slot")
+            .get();
+        assert_eq!(
+            pushes_on(&mut up.tap),
+            (0, 0),
+            "the group came up told of nothing"
+        );
+        let limited = |slots: &[u8]| {
+            PublishOptions::put()
+                .with_links(LinkRestriction::only(slots.iter().copied()).expect("a set"))
+        };
+        for (slots, to_face, to_group) in [
+            (&[group_slot][..], 0, 1),
+            (&[2][..], 1, 0),
+            (&[2, group_slot][..], 1, 1),
+        ] {
+            let before = up.face.resp_driver.snapshot().sends.len();
+            up.shared
+                .publish_all("wz/limited/group", b"x", &limited(slots))
+                .expect("a limited put");
+            assert_eq!(pushes_since(&up.face, before), to_face, "face, {slots:?}");
+            assert_eq!(pushes_on(&mut up.tap).0, to_group, "group, {slots:?}");
+        }
+    }
+
+    /// The entities of a session, of each kind, as the group face holds or is told them.
+    #[cfg(all(
+        feature = "multicast-transport",
+        feature = "queryable",
+        feature = "liveliness"
+    ))]
+    fn held_on_group(shared: &SharedSession) -> (usize, usize, usize) {
+        let guard = shared.lock();
+        guard
+            .mcast_faces
+            .values()
+            .fold((0, 0, 0), |(subs, qbls, live), face| {
+                (
+                    subs + face.subs.len(),
+                    qbls + face.qbls.len(),
+                    live + face.live_subs.len(),
+                )
+            })
+    }
+
+    /// The order of an entity of kind `kind`: a subscriber, a queryable, a liveliness token or a
+    /// liveliness subscriber, each with a callback that does nothing.
+    #[cfg(all(
+        feature = "multicast-transport",
+        feature = "queryable",
+        feature = "liveliness"
+    ))]
+    fn order_of(kind: usize) -> wz_capi_port::EntityOrder {
+        use wz_capi_port::{EntityOrder, LivelinessSink, QueryableSink, SubscriberSink};
+        match kind {
+            0 => EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(|_sample: &SampleRef<'_>| {}),
+            ),
+            1 => EntityOrder::queryable(
+                Locality::Any,
+                false,
+                false,
+                QueryableSink::shared(|_, _, _queryable| {}),
+            ),
+            2 => EntityOrder::token(),
+            _ => EntityOrder::liveliness_subscriber(
+                false,
+                LivelinessSink::shared(|_sample: LivelinessSample<'_>| {}),
+            ),
+        }
+    }
+
+    /// An entity of each kind limited to some links is put on the group (held by the group's
+    /// face, or announced on it for a token) when its set names the group's slot, and not when
+    /// its set names the face's alone. Red when one of the declaring paths skips every group for
+    /// a limited entity, or reads no group's slot.
+    #[cfg(all(
+        feature = "multicast-transport",
+        feature = "queryable",
+        feature = "liveliness"
+    ))]
+    #[tokio::test]
+    async fn a_limited_entity_of_each_kind_is_put_on_the_group_its_set_names() {
+        use wz_capi_port::SessionApi;
+        let mut up = face_and_group_under(
+            &prompt_group(2_048),
+            wz_session_core::policy::SessionPolicy::of_original(
+                wz_session_core::policy::Original::ZenohC,
+            ),
+            crate::drive::GroupDeclarations::Entities,
+        )
+        .await;
+        let group = wz_session_core::link_restriction::LinkSlot::group(0)
+            .expect("a group slot")
+            .get();
+        let face_only = LinkRestriction::only([2]).expect("one slot");
+        let with_group = LinkRestriction::only([2, group]).expect("two slots");
+        for kind in 0..4usize {
+            for (links, on_group) in [(face_only, false), (with_group, true)] {
+                let _ = declarations_on(&mut up.tap);
+                let before = held_on_group(&up.shared);
+                up.shared
+                    .declare_entity_on_link_set(
+                        &format!("wz/kinds/{kind}/{on_group}"),
+                        WireKey::literal(),
+                        links,
+                        None,
+                        order_of(kind),
+                    )
+                    .expect("declared");
+                let after = held_on_group(&up.shared);
+                let held = match kind {
+                    0 => after.0 - before.0,
+                    1 => after.1 - before.1,
+                    2 => declarations_on(&mut up.tap),
+                    _ => after.2 - before.2,
+                };
+                assert_eq!(
+                    held,
+                    usize::from(on_group),
+                    "kind {kind}, on the group: {on_group}"
+                );
+            }
+        }
+    }
+
+    /// A group that comes up is given the entities whose set names its slot, and every entity
+    /// that states no set, and not one limited to the face's link. Red when the replay of a group
+    /// coming up keeps every limited entity off it, or puts each on it.
+    #[cfg(all(
+        feature = "multicast-transport",
+        feature = "queryable",
+        feature = "liveliness"
+    ))]
+    #[tokio::test]
+    async fn a_group_that_comes_up_is_given_the_entities_its_slot_is_named_by() {
+        use wz_capi_port::SessionApi;
+        use wz_runtime_tokio::multicast_glue::{McastGroupMembership, MulticastTxTap};
+        let face = establish_capability_pair_between(0x05, 0x06, false, false, |_| {}).await;
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            SessionPolicy::defaults(),
+        )
+        .expect("test host entropy");
+        assert!(shared.face_up(LISTENER_FACE_STRIDE + 1, &face.resp_actions, false));
+        let group = wz_session_core::link_restriction::LinkSlot::group(0)
+            .expect("a group slot")
+            .get();
+        let sets = [
+            LinkRestriction::Any,
+            LinkRestriction::only([2]).expect("one slot"),
+            LinkRestriction::only([group]).expect("one slot"),
+        ];
+        for kind in [0usize, 1, 3] {
+            for (at, links) in sets.iter().enumerate() {
+                shared
+                    .declare_entity_on_link_set(
+                        &format!("wz/replay/{kind}/{at}"),
+                        WireKey::literal(),
+                        *links,
+                        None,
+                        order_of(kind),
+                    )
+                    .expect("declared");
+            }
+        }
+        assert_eq!(held_on_group(&shared), (0, 0, 0), "no group yet");
+        let params = prompt_group(2_048);
+        let (producer, _tap) = MulticastTxTap::attach(&params);
+        let membership = McastGroupMembership::new();
+        let session = shared.new_mcast_face_session(producer.clone(), &membership, false);
+        let revised = Arc::new(Notify::new());
+        #[cfg(feature = "resource-snapshot")]
+        let messages = Arc::new(wz_session_core::interval_meter::BuildIntervalMeter::new());
+        shared.mcast_face_up(
+            LISTENER_FACE_STRIDE + 2,
+            McastFaceParts {
+                session: &session,
+                revised: &revised,
+                membership: &membership,
+                producer: &producer,
+                endpoint: "udp/224.0.0.224:7447",
+                is_shm: false,
+                declarations: crate::drive::GroupDeclarations::None,
+                slot: wz_session_core::link_restriction::LinkSlot::group(0),
+                #[cfg(feature = "resource-snapshot")]
+                messages: &messages,
+            },
+        );
+        assert_eq!(
+            held_on_group(&shared),
+            (2, 2, 2),
+            "of each kind, the one with no set and the one naming the group"
+        );
+    }
+
+    /// A get limited to some links is asked on the group when its set names the group's slot, and
+    /// not when it names the face's alone. Red when the fan of a get skips every group for a
+    /// limited get, or reads no group's slot.
+    #[cfg(feature = "multicast-transport")]
+    #[tokio::test]
+    async fn a_limited_get_is_asked_on_the_group_its_set_names() {
+        let up = face_and_group_under(
+            &prompt_group(2_048),
+            wz_session_core::policy::SessionPolicy::of_original(
+                wz_session_core::policy::Original::ZenohC,
+            ),
+            crate::drive::GroupDeclarations::Entities,
+        )
+        .await;
+        let group = wz_session_core::link_restriction::LinkSlot::group(0)
+            .expect("a group slot")
+            .get();
+        let legs = |links: LinkRestriction| {
+            let (mut faces, mut groups) = (0, 0);
+            let reach = QueryReach {
+                links,
+                target_peer: None,
+                matching: None,
+            };
+            up.shared.fan_query(Locality::Remote, reach, None, |leg| {
+                match leg {
+                    QueryLeg::Face(_) => faces += 1,
+                    QueryLeg::Group(_) => groups += 1,
+                    _ => {}
+                }
+                None
+            });
+            (faces, groups)
+        };
+        assert_eq!(legs(LinkRestriction::Any), (1, 1), "no set: both");
+        assert_eq!(
+            legs(LinkRestriction::only([2]).expect("one slot")),
+            (1, 0),
+            "the face's slot alone"
+        );
+        assert_eq!(
+            legs(LinkRestriction::only([group]).expect("one slot")),
+            (0, 1),
+            "the group's slot alone"
         );
     }
 }
@@ -14820,8 +15584,7 @@ mod send_deferral_tests {
 mod ext_listener_tests {
     use super::*;
     use core::ffi::c_void;
-    use wz_capi_port::ext_listeners::{ExtListener, EXT_LISTENER_ROWS};
-    use wz_capi_port::SessionEngine;
+    use wz_session_core::ext_listeners::{ExtListener, EXT_LISTENER_ROWS};
 
     unsafe extern "C" fn ignore(_event: *const c_void, _context: *mut c_void) {}
 
@@ -14841,7 +15604,8 @@ mod ext_listener_tests {
             SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
         )
         .expect("test host entropy");
-        let rows = SessionEngine::ext_listeners(&shared).expect("an advanced session holds rows");
+        let rows = wz_capi_port::SessionApi::ext_listeners(&shared)
+            .expect("an advanced session holds rows");
         for owner in 0..EXT_LISTENER_ROWS {
             assert!(rows.insert(owner, listener(), 1).is_ok(), "row {owner}");
         }
@@ -14861,7 +15625,7 @@ mod ext_listener_tests {
     /// reentrant by the build alone.
     #[test]
     fn the_sessions_listener_rows_are_reentrant_only_under_its_policy() {
-        use wz_capi_port::ext_listeners::ExtListenerRows;
+        use wz_session_core::ext_listeners::ExtListenerRows;
         use wz_session_core::policy::AdvancedMissSelfRetract;
         for value in [AdvancedMissSelfRetract::Off, AdvancedMissSelfRetract::On] {
             let mut policy = SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC);
@@ -14871,8 +15635,8 @@ mod ext_listener_tests {
             }
             let shared = SharedSession::new(TokioTime::new(), [0x11; 16].into(), policy)
                 .expect("test host entropy");
-            let rows =
-                SessionEngine::ext_listeners(&shared).expect("an advanced session holds rows");
+            let rows = wz_capi_port::SessionApi::ext_listeners(&shared)
+                .expect("an advanced session holds rows");
             assert_eq!(
                 rows.is_reentrant(),
                 value == AdvancedMissSelfRetract::On && ExtListenerRows::BUILT_REENTRANT,
@@ -15158,22 +15922,22 @@ mod plane_half_tests {
                 .read_app(|app_half| app_half.queryables.len())
         };
         let before = rows();
-        let id = wz_capi_port::SessionEngine::declare_entity_on_wire(
+        let id = wz_capi_port::SessionApi::declare_entity_on_wire(
             &shared,
             "wz/plane/qbl",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Queryable {
-                history: false,
-                complete: false,
-                allowed_origin: Locality::Any,
-                sink: wz_capi_port::QueryableSink::shared(|_, _| {}),
-            },
+            wz_capi_port::EntityOrder::queryable(
+                Locality::Any,
+                false,
+                false,
+                wz_capi_port::QueryableSink::shared(|_, _, _queryable| {}),
+            ),
         )
         .expect("the id space has room")
         .id;
         assert_eq!(rows(), before + 1, "one row for the one queryable");
-        wz_capi_port::SessionEngine::undeclare_entity(&shared, id);
+        wz_capi_port::SessionApi::undeclare_entity(&shared, id);
         assert_eq!(rows(), before, "the undeclaration took the entry's row out");
     }
 
@@ -15385,9 +16149,17 @@ mod face_match_tests {
                         return;
                     }
                     let pushed = [
-                        build_declare_subscriber_reply_with_id(0, 1, "demo/example/**")
-                            .expect("the pushed subscriber encodes"),
-                        build_declare_final_reply(0),
+                        build_declare_subscriber_reply_with_id(
+                            wz_session_core::policy::DeclareQosExt::Stamped,
+                            0,
+                            1,
+                            "demo/example/**",
+                        )
+                        .expect("the pushed subscriber encodes"),
+                        build_declare_final_reply(
+                            wz_session_core::policy::DeclareQosExt::Stamped,
+                            0,
+                        ),
                     ];
                     for declare in pushed {
                         peer.send_network_message(
@@ -15484,7 +16256,7 @@ mod write_filter_scope_tests {
                 KEY.to_owned(),
                 &WireKey::literal(),
                 None,
-                false,
+                Locality::Remote,
             )
             .expect("a session with ids left declares")
             .id;
@@ -15493,6 +16265,41 @@ mod write_filter_scope_tests {
             "{scope:?}: the far peer's subscriber opens the filter"
         );
         (shared, near, far, filter)
+    }
+
+    /// A write filter of an entity that sends to its own session alone is opened by no peer's
+    /// subscriber, and a matching listener on it is one of the session's own alone
+    /// ([`filter_counts`], whatever the session delivers to them). The CONTROL is the filter for
+    /// the peers on the same key, which the far peer's subscriber opened. Turned red by an answer
+    /// that reads the faces whatever the filter counts (`write_filter_active`).
+    #[tokio::test]
+    async fn a_filter_for_the_sessions_own_alone_is_opened_by_no_peers_subscriber() {
+        let (shared, _near, _far, for_peers) = far_peer_subscribes(WriteFilterScope::Session).await;
+        let own = shared
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                KEY.to_owned(),
+                &WireKey::literal(),
+                None,
+                Locality::SessionLocal,
+            )
+            .expect("a session with ids left declares")
+            .id;
+        assert!(
+            !shared.write_filter_active(for_peers),
+            "CONTROL: the far peer's subscriber stands"
+        );
+        assert!(
+            shared.write_filter_active(own),
+            "no peer's subscriber opens it"
+        );
+        let counted = |id| shared.write_filter_facts(id).map(|(_, _, counted)| counted);
+        assert_eq!(counted(own), Some(Locality::SessionLocal));
+        assert_eq!(counted(for_peers), Some(Locality::Remote));
+        assert_eq!(filter_counts(true, true), Locality::Any);
+        assert_eq!(filter_counts(false, true), Locality::Remote);
+        assert_eq!(filter_counts(true, false), Locality::SessionLocal);
+        assert_eq!(filter_counts(false, false), Locality::SessionLocal);
     }
 
     /// Under `link` a put is written to the one of two faces whose peer subscribed to its key and
@@ -15616,7 +16423,7 @@ mod write_filter_scope_tests {
                         suffix: Some(KEY),
                         aggregate: false,
                     }),
-                    false,
+                    Locality::Remote,
                 )
                 .expect("a session with ids left declares")
                 .id;
@@ -15669,7 +16476,7 @@ mod write_filter_scope_tests {
                     KEY.to_owned(),
                     &WireKey::literal(),
                     None,
-                    false,
+                    Locality::Remote,
                 )
                 .expect("a session with ids left declares")
                 .id;
@@ -16105,8 +16912,9 @@ mod dispatch_wake_tests {
             let asked = shared.liveliness_get_on_links(
                 "wz/wake/steady",
                 &WireKey::literal(),
-                STEADY_DEADLINE_MS,
-                wz_session_core::reply_sink::DeadlineTold::Reply,
+                crate::runtime::session::LivelinessGetOptions::default()
+                    .with_timeout_ms(STEADY_DEADLINE_MS)
+                    .with_deadline_told(wz_session_core::reply_sink::DeadlineTold::Reply),
                 LinkRestriction::Any,
                 None,
                 &mut leg,
@@ -16375,7 +17183,7 @@ mod face_reception_tests {
         ));
         resources.key_ids = KeyIdPlan::new(
             &at_open,
-            KeyWireForm::Declared,
+            &resources.session_policy,
             &resources.session_limits,
             &[],
             &[LISTEN_AT.to_owned()],
@@ -16452,7 +17260,7 @@ mod face_reception_tests {
         let mut resources = SessionResources::under(policy);
         resources.key_ids = KeyIdPlan::new(
             &at_open,
-            policy.key_wire_form(),
+            &policy,
             &resources.session_limits,
             &[],
             &[LISTEN_AT.to_owned()],
@@ -16641,7 +17449,7 @@ mod face_reception_tests {
 #[cfg(test)]
 mod link_set_read_tests {
     use super::*;
-    use wz_capi_port::{EntityRow, SessionEngine};
+    use wz_capi_port::EntityRow;
 
     /// Each entity reads back the set it was declared on and `Any` for one declared on none, each
     /// off its own entry; a write filter reads the set its entity was limited to; an entity
@@ -16672,7 +17480,7 @@ mod link_set_read_tests {
                 .id
         };
         let (limited, every) = (subscriber(two), subscriber(LinkRestriction::Any));
-        let read = |id| SessionEngine::entity_link_set(&shared, EntityRow::by_id(id));
+        let read = |id| wz_capi_port::SessionApi::entity_link_set(&shared, EntityRow::by_id(id));
         assert_eq!(read(limited), Some(two));
         assert_eq!(read(every), Some(LinkRestriction::Any));
         #[cfg(feature = "liveliness")]
@@ -16701,15 +17509,15 @@ mod link_set_read_tests {
                 "wz/read/pub".to_owned(),
                 &WireKey::literal(),
                 None,
-                false,
+                Locality::Remote,
             )
             .expect("a session with ids left declares")
             .id;
-        let filtered = || SessionEngine::write_filter_link_set(&shared, filter);
+        let filtered = || wz_capi_port::SessionApi::write_filter_link_set(&shared, filter);
         assert_eq!(filtered(), Some(LinkRestriction::Any));
         assert!(shared.limit_write_filter_links(filter, two));
         assert_eq!(filtered(), Some(two));
-        SessionEngine::undeclare_write_filter(&shared, filter);
+        wz_capi_port::SessionApi::undeclare_write_filter(&shared, filter);
         assert_eq!(filtered(), None, "an undeclared filter reads none");
     }
 
@@ -16736,7 +17544,7 @@ mod link_set_read_tests {
         let every = shared
             .port_token("wz/state/every", LinkRestriction::Any)
             .expect("the id space has room");
-        let read = |id| SessionEngine::token_state(&shared, EntityRow::by_id(id));
+        let read = |id| wz_capi_port::SessionApi::token_state(&shared, EntityRow::by_id(id));
         assert_eq!(
             read(limited),
             Some(wz_capi_port::TokenState::default()),

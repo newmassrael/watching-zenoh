@@ -257,8 +257,12 @@ fn a_lent_listener_alone_makes_no_map_and_is_heard_first() {
 fn a_state_written_in_its_place_is_the_one_the_builder_makes() {
     let delivered = Arc::new(Mutex::new(Vec::<u8>::new()));
     let d = Arc::clone(&delivered);
-    // Declared before the state's place, so it stands until the state is dropped.
+    // Declared before the state's place, so they stand until the state is dropped.
     let mut span = Box::new(PendingSpan::empty());
+    let mut share = Box::new(CacheTable::none());
+    // SAFETY: the span is the test's box, zero, reached by nothing but the share, and both stand
+    // while the state does.
+    let held = unsafe { held_over(PendingSpan::at(NonNull::from(&mut *span)), &mut share) };
     let mut place = Box::<State>::new_uninit();
     // SAFETY: the place is the box's, valid for writes of a `State`, and holds no state yet.
     unsafe {
@@ -267,12 +271,15 @@ fn a_state_written_in_its_place_is_the_one_the_builder_makes() {
             .cast::<u8>()
             .write_bytes(0xFF, core::mem::size_of::<State>());
     }
-    // SAFETY: the span is the test's box, reached by nothing but the state, and stands while it
+    // SAFETY: the hold-back is the test's, reached by nothing but the state, and stands while it
     // does.
     let state = unsafe {
         State::write_in(
             &mut place,
-            HoldBack::inline(NonNull::from(&mut *span)),
+            HoldIn {
+                held,
+                overflow: Overflow::EvictOldest,
+            },
             true,
             1,
             usize::MAX,
@@ -1087,7 +1094,7 @@ fn a_bounded_history_buffer_spills_the_oldest_and_delivers_it() {
 /// A recovering source holds a gap past the history's depth until its get ends, as both
 /// upstreams hold it with no bound but memory (`zenoh-ext/src/advanced_subscriber.rs` @
 /// `if states.retransmission {`); the depth bounds the history arm alone. Turned red by the gap
-/// arm spilling at the depth (`hold_sequenced` given `max_history_depth`).
+/// arm spilling at the depth (the gap's hold given `max_history_depth`).
 #[cfg(feature = "advanced-history")]
 #[test]
 fn a_gap_is_held_past_the_history_depth_until_its_get_ends() {
@@ -1149,16 +1156,14 @@ fn recovery_completing_mid_history_defers_flush() {
     let SourceRow::Sequenced(row) = row else {
         panic!("a sequenced source's row");
     };
-    // SAFETY: the state's own span, and no other ring over it stands meanwhile.
-    let ring = unsafe { RecordRing::over_raw(state.pending) };
+    let mut held = state.held.expect("the state's own hold-back");
     assert!(
-        ring.is_some_and(|mut ring| ring.hold_in(
+        held.hold_in(
             &mut row.held,
-            owner(slot),
             Order::Sn,
-            &sequenced(1, 0xA1).record()
-        )),
-        "the ring holds sn 1"
+            &WalkedSample::of(&sequenced(1, 0xA1).record())
+        ),
+        "the hold-back holds sn 1"
     );
     let tag = state.sources.tag(slot);
 
@@ -1237,13 +1242,15 @@ fn every_token_of_a_timestamped_publisher_asks_its_history() {
     assert_eq!(ts(&state, &ts_src(&zid)).pending_queries, 1);
 }
 
-/// What the machine hands its callback, recorded as whether it was lent and its payload byte.
+/// What the machine hands its callback, recorded as whether its payload is read in one slice where
+/// it lies and its payload's first byte, read with no copy of the sample.
 #[cfg(feature = "advanced-recovery")]
 fn lent_recording(record: Arc<Mutex<Vec<(bool, u8)>>>) -> Box<dyn FnMut(Delivery<'_>) + Send> {
     Box::new(move |delivery: Delivery<'_>| {
-        let lent = matches!(delivery, Delivery::Lent(_));
-        let byte = delivery.view().payload[0];
-        record.lock().unwrap().push((lent, byte));
+        let lent = delivery.walked().payload.flat().is_some();
+        let mut byte = [0u8; 1];
+        delivery.walked().payload.copy_into(&mut byte);
+        record.lock().unwrap().push((lent, byte[0]));
     })
 }
 
@@ -1377,9 +1384,9 @@ fn a_new_source_takes_the_row_of_the_idle_one_met_longest_ago() {
 ///
 /// # Control
 ///
-/// Dropping the sample that found no room (no `out.deliver(sample)` in `hold_sequenced`) leaves
-/// one sequence number out of the delivered run; delivering it before the held ones (no
-/// `flush_sequenced` first) breaks the order. Either reds the run's assertion.
+/// Dropping the sample that found no room (no `self.deliver(sample)` in `Outlet::hold_back`)
+/// leaves one sequence number out of the delivered run; delivering it before the held ones (no
+/// drain first) breaks the order. Either reds the run's assertion.
 #[cfg(feature = "advanced-recovery")]
 #[test]
 fn a_gap_sample_the_ring_has_no_room_for_goes_on_after_what_is_held() {
@@ -1479,12 +1486,12 @@ fn a_timestamped_sample_held_for_the_history_takes_no_memory() {
     assert_eq!(during, 0, "the row and the held samples took no memory");
 }
 
-/// The state's lock is handed out while healthy, and refused with the state's own message once a
-/// panic of its holder poisoned it, as `std`'s `expect` refused it. Turned red by a `lock_state`
-/// that hands a poisoned lock out or panics with another message.
+/// The state's lock, let go by the unwind of a holder that panicked, is handed out again with the
+/// state as the holder left it. Turned red by a `lock_state` that refuses a lock a panic let go, or
+/// a guard that keeps the lock on an unwind (the try is refused).
 #[cfg(feature = "std")]
 #[test]
-fn a_state_lock_its_holder_panicked_in_is_refused_with_the_state_message() {
+fn a_state_lock_its_holder_panicked_in_is_taken_again() {
     let lock = std::sync::Arc::new(StateLock::new(State::new(
         owned_samples(|_| {}),
         MissHandlers::default(),
@@ -1498,14 +1505,8 @@ fn a_state_lock_its_holder_panicked_in_is_refused_with_the_state_message() {
         })
     };
     assert!(holder.join().is_err(), "the holder panicked");
-    let refused = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
-        drop(lock_state(&lock));
-    }));
-    let payload = refused.expect_err("a poisoned state lock is refused");
-    assert_eq!(
-        payload.downcast_ref::<String>().map(String::as_str),
-        Some(STATE_POISONED)
-    );
+    assert!(lock.try_lock().is_some(), "the unwind let the lock go");
+    drop(lock_state(&lock));
 }
 
 /// A program's closure is called through the one form a lent callback takes, as often as a sample
@@ -1529,9 +1530,11 @@ fn a_boxed_closure_is_called_through_the_lent_form_and_dropped_once() {
         let _kept = &guard;
         counted.fetch_add(1, Ordering::SeqCst);
     }));
-    let mut sample = Sample::new_del(std::string::String::from("demo/k"));
-    on_sample.call(Delivery::Held(&mut sample));
-    on_sample.call(Delivery::Held(&mut sample));
+    let sample = Sample::new_del(std::string::String::from("demo/k"));
+    let record = sample.record();
+    let walked = WalkedSample::of(&record);
+    on_sample.call(Delivery(&walked));
+    on_sample.call(Delivery(&walked));
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     assert_eq!(
         dropped.load(Ordering::SeqCst),
@@ -1598,10 +1601,11 @@ fn both_kinds_of_source_share_one_table_each_row_of_its_own_kind() {
 #[test]
 fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
     let mut span = PendingSpan::empty();
+    let mut share = CacheTable::none();
     let delivered = Arc::new(Mutex::new(Vec::new()));
     let d = Arc::clone(&delivered);
     let mut on_sample = OnSample::boxed(Box::new(move |s: Delivery<'_>| {
-        d.lock().unwrap().push(s.view().payload[0]);
+        d.lock().unwrap().push(s.with_view(|view| view.payload[0]));
     }));
     let mut miss_handlers = MissHandlers::default();
     #[cfg(feature = "advanced-history")]
@@ -1609,15 +1613,16 @@ fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
     let mut on_job: OnJob = None;
     // The outlet borrows the callback for this block alone, which then reads what it was handed.
     {
-        // SAFETY: the test's span, over which no other ring stands while the outlet does.
-        let ring = unsafe { RecordRing::over_raw(PendingSpan::at(NonNull::from(&mut span))) };
+        // SAFETY: the test's span, zero, reached by nothing but the outlet's hold-back, which the
+        // share and the span outlive.
+        let held = unsafe { held_over(PendingSpan::at(NonNull::from(&mut span)), &mut share) };
         let mut out = Outlet {
-            ring,
+            held,
             overflow: Overflow::EvictOldest,
             on_sample: &mut on_sample,
             miss_handlers: &mut miss_handlers,
             #[cfg(feature = "engine-host")]
-            stage: None,
+            host: None,
             #[cfg(feature = "advanced-history")]
             lost: &mut lost,
             source_jobs: false,
@@ -1631,11 +1636,10 @@ fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
             assert!(
                 out.hold(
                     chain,
-                    owner(0),
                     Order::Sn,
-                    &Delivery::Lent(&sample.record())
+                    &Delivery(&WalkedSample::of(&sample.record()))
                 ),
-                "the ring has room"
+                "the span has chunks free"
             );
         }
         let mut seen = Vec::new();
@@ -1644,8 +1648,8 @@ fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
             key != 5
         });
         assert_eq!(seen, [3, 5, 7], "least key first, each once");
-        assert_eq!(drained.held(), 0, "nothing of the source is left held");
-        assert_eq!(other.held(), 1, "another source's record stays");
+        assert_eq!(drained.len(), 0, "nothing of the source is left held");
+        assert_eq!(other.len(), 1, "another source's record stays");
         assert!(out.first(&other, Order::Sn).is_some());
     }
     assert_eq!(
@@ -1655,6 +1659,101 @@ fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
     );
 }
 
+/// A sequenced and a timestamped source of one subscriber hold their samples back through the one
+/// admission, each in its own chain by its own order: held while the history is out, each hands
+/// them on by its key, the sequenced sources first, as upstream's history end drains its two maps.
+/// Turned red by an arm that holds by the other's order (a timestamped chain read by number keys
+/// every sample at 0, so one replaces the others), or by a chain walked past the other source's
+/// records.
+#[cfg(feature = "advanced-history")]
+#[test]
+fn a_timestamped_and_a_sequenced_source_each_hand_by_their_own_order() {
+    let delivered = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let d = Arc::clone(&delivered);
+    let mut state = machine(
+        Box::new(move |s: Sample| d.lock().unwrap().push(s.payload[0])),
+        MissHandlers::default(),
+        true,
+        1,
+        usize::MAX,
+    );
+    for sample in [
+        sequenced(2, 0xA2),
+        timestamped(300, 0xC3),
+        sequenced(0, 0xA0),
+        timestamped(100, 0xC1),
+        sequenced(1, 0xA1),
+        timestamped(200, 0xC2),
+    ] {
+        let _ = state.ingest(sample, false, NOW);
+    }
+    assert!(
+        delivered.lock().unwrap().is_empty(),
+        "both kinds wait for the history"
+    );
+    assert_eq!(seq(&state, &src(&[0x02], 7)).held.len(), 3);
+    assert_eq!(ts(&state, &ts_src(&[0x02])).held.len(), 3);
+    state.finish_history();
+    assert_eq!(
+        *delivered.lock().unwrap(),
+        [0xA0, 0xA1, 0xA2, 0xC1, 0xC2, 0xC3],
+        "each source in its own order, the sequenced first"
+    );
+}
+
+/// A sample held under a key already held: by number it takes the held one's place, as an insert
+/// into upstream's map does; at an instant the first stays, upstream's `or_insert`. Turned red
+/// by the one admission keeping the first by number or replacing it by instant.
+#[cfg(feature = "advanced-history")]
+#[test]
+fn a_sample_under_a_held_key_replaces_it_by_number_and_waits_behind_it_by_instant() {
+    let delivered = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let d = Arc::clone(&delivered);
+    let mut state = machine(
+        Box::new(move |s: Sample| d.lock().unwrap().push(s.payload[0])),
+        MissHandlers::default(),
+        true,
+        1,
+        usize::MAX,
+    );
+    for sample in [
+        sequenced(1, 0xA1),
+        sequenced(1, 0xB1),
+        sequenced(0, 0xA0),
+        timestamped(100, 0xC1),
+        timestamped(100, 0xD1),
+    ] {
+        let _ = state.ingest(sample, false, NOW);
+    }
+    assert_eq!(seq(&state, &src(&[0x02], 7)).held.len(), 2);
+    assert_eq!(ts(&state, &ts_src(&[0x02])).held.len(), 1);
+    state.finish_history();
+    assert_eq!(
+        *delivered.lock().unwrap(),
+        [0xA0, 0xB1, 0xC1],
+        "the later sample by number, the first at the instant"
+    );
+}
+
+/// The hold-back over every chunk of the zeroed `span`, its share kept in `share`, as a host keeps
+/// it beside the state.
+///
+/// # Safety
+/// The span is zero; it and `share` stand where they are, reached by nothing but the hold-back,
+/// while it does.
+#[cfg(feature = "advanced-recovery")]
+unsafe fn held_over(span: NonNull<[u8]>, share: &mut CacheTable) -> Option<Held> {
+    // SAFETY: the caller's.
+    unsafe {
+        *share = span_table(span).unwrap_or_else(CacheTable::none);
+        Held::over(NonNull::from(share))
+    }
+}
+
+/// The bytes of key and payload a sample [`sequenced`] makes takes: `demo/data` and one byte.
+#[cfg(feature = "engine-host")]
+const SAMPLE_BYTES: usize = "demo/data".len() + 1;
+
 /// `words`' first `bytes` bytes, on the hold-back alignment as a vector of words is.
 #[cfg(feature = "engine-host")]
 fn span_of(words: &mut [u64], bytes: usize) -> NonNull<[u8]> {
@@ -1662,28 +1761,33 @@ fn span_of(words: &mut [u64], bytes: usize) -> NonNull<[u8]> {
     NonNull::slice_from_raw_parts(NonNull::from(words).cast::<u8>(), bytes)
 }
 
-/// A recovering machine with no history get written in `place` over the lent `span`, whose
-/// full ring does what `overflow` says: the numbers it delivers go to `delivered`, its holes to
-/// `misses`.
+/// A recovering machine with no history get written in `place` over the lent `span`, shared whole
+/// in `share`, as a host shares it, whose full ring does what `overflow` says: the numbers it
+/// delivers go to `delivered`, its holes to `misses`.
 ///
 /// # Safety
-/// `span` is valid for reads and writes, and reached by nothing else, while the state stands.
+/// `span` is valid for reads and writes, and reached by nothing else, and `share` stands where it
+/// is, while the state stands.
 #[cfg(feature = "engine-host")]
 unsafe fn over_lent<'p>(
     place: &'p mut core::mem::MaybeUninit<State>,
+    share: &mut CacheTable,
     span: NonNull<[u8]>,
     overflow: Overflow,
     delivered: &Arc<Mutex<Vec<u32>>>,
     misses: &Arc<Mutex<Vec<Miss>>>,
 ) -> &'p mut State {
     let d = Arc::clone(delivered);
-    // SAFETY: the caller's.
-    let hold_back = unsafe { HoldBack::lent(span, overflow) }.expect("an aligned span of room");
+    // SAFETY: the caller's: the span is zeroed whole once, then shared, as a host does.
+    let held = unsafe {
+        span.cast::<u8>().as_ptr().write_bytes(0, span.len());
+        held_over(span, share)
+    };
     // SAFETY: as above.
     let state = unsafe {
         State::write_in(
             place,
-            hold_back,
+            HoldIn { held, overflow },
             true,
             0,
             usize::MAX,
@@ -1698,34 +1802,38 @@ unsafe fn over_lent<'p>(
     state
 }
 
-/// Whether `inner` lies wholly inside `outer`.
-#[cfg(feature = "engine-host")]
-fn lies_in(inner: NonNull<[u8]>, outer: NonNull<[u8]>) -> bool {
-    let (start, base) = (
-        inner.cast::<u8>().as_ptr() as usize,
-        outer.cast::<u8>().as_ptr() as usize,
-    );
-    start >= base && start + inner.len() <= base + outer.len()
-}
-
 /// A machine over a span its host lends holds samples back in that span, and a sample its ring
 /// has no room for under `Overflow::EvictOldest` gives up the wait: what the source holds goes on,
-/// its hole a miss, and then it. The span takes two samples of up to 32 bytes, each sample here
-/// taking ten. Turned red by a ring laid in any other bytes, or a full ring that drops the sample.
+/// its hole a miss, and then it. The span takes two samples of the ten bytes each sample here
+/// takes. Turned red by a ring laid in any other bytes, or a full ring that drops the sample.
 #[cfg(feature = "engine-host")]
 #[test]
 fn a_lent_hold_back_that_evicts_gives_up_the_wait_when_full() {
-    let bytes = hold_back_bytes(2, 32).expect("a span of two samples");
+    let bytes = hold_back_bytes(2, SAMPLE_BYTES).expect("a span of two samples");
     let mut words = vec![u64::MAX; bytes.div_ceil(8)];
     let span = span_of(&mut words, bytes);
     let (delivered, misses) = (
         Arc::new(Mutex::new(Vec::new())),
         Arc::new(Mutex::new(Vec::new())),
     );
+    let mut share = CacheTable::none();
     let mut place = Box::<State>::new_uninit();
     // SAFETY: the test's words, reached by nothing but the state, which is dropped before them.
-    let state = unsafe { over_lent(&mut place, span, Overflow::EvictOldest, &delivered, &misses) };
-    assert!(lies_in(state.ring(), span), "the ring is in the lent bytes");
+    let state = unsafe {
+        over_lent(
+            &mut place,
+            &mut share,
+            span,
+            Overflow::EvictOldest,
+            &delivered,
+            &misses,
+        )
+    };
+    assert_eq!(
+        state.held.map(|held| held.first_chunk_address()),
+        Some(words.as_ptr() as usize),
+        "the hold-back's chunks are the lent bytes, from their first"
+    );
 
     assert!(state.ingest(sequenced(0, 0), true, NOW).is_none());
     assert!(
@@ -1751,16 +1859,26 @@ fn a_lent_hold_back_that_evicts_gives_up_the_wait_when_full() {
 #[cfg(feature = "engine-host")]
 #[test]
 fn a_lent_hold_back_that_refuses_keeps_what_it_holds_when_full() {
-    let bytes = hold_back_bytes(2, 32).expect("a span of two samples");
+    let bytes = hold_back_bytes(2, SAMPLE_BYTES).expect("a span of two samples");
     let mut words = vec![u64::MAX; bytes.div_ceil(8)];
     let span = span_of(&mut words, bytes);
     let (delivered, misses) = (
         Arc::new(Mutex::new(Vec::new())),
         Arc::new(Mutex::new(Vec::new())),
     );
+    let mut share = CacheTable::none();
     let mut place = Box::<State>::new_uninit();
     // SAFETY: as the test above's.
-    let state = unsafe { over_lent(&mut place, span, Overflow::RefuseNew, &delivered, &misses) };
+    let state = unsafe {
+        over_lent(
+            &mut place,
+            &mut share,
+            span,
+            Overflow::RefuseNew,
+            &delivered,
+            &misses,
+        )
+    };
 
     assert!(state.ingest(sequenced(0, 0), true, NOW).is_none());
     let request = state
@@ -1789,6 +1907,144 @@ fn a_lent_hold_back_that_refuses_keeps_what_it_holds_when_full() {
     unsafe { place.assume_init_drop() };
 }
 
+/// A recovered reply that fills the hole a full ring waits on is handed on where it lies, its
+/// parts along a chain of its answerer's chunks and read whole, taking no room of the ring; what the
+/// ring held goes on after it, and a walked reply in order after them goes on where it lies too.
+/// Turned red by a reply in order copied into the ring first (refused while it is full), or a
+/// chained one read as its first slice alone.
+#[cfg(feature = "engine-host")]
+#[test]
+fn a_recovered_reply_in_order_goes_on_where_it_lies_while_the_ring_is_full() {
+    use wz_session_core::byte_run::laid_in_chunks;
+    use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
+
+    let bytes = hold_back_bytes(2, SAMPLE_BYTES).expect("a span of two samples");
+    let mut words = vec![u64::MAX; bytes.div_ceil(8)];
+    let span = span_of(&mut words, bytes);
+    let (delivered, misses) = (
+        Arc::new(Mutex::new(Vec::new())),
+        Arc::new(Mutex::new(Vec::new())),
+    );
+    let mut share = CacheTable::none();
+    let mut place = Box::<State>::new_uninit();
+    // SAFETY: as `a_lent_hold_back_that_evicts_gives_up_the_wait_when_full`'s.
+    let state = unsafe {
+        over_lent(
+            &mut place,
+            &mut share,
+            span,
+            Overflow::RefuseNew,
+            &delivered,
+            &misses,
+        )
+    };
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let into = Arc::clone(&seen);
+    state.on_sample = OnSample::boxed(owned_samples(Box::new(move |s: Sample| {
+        into.lock()
+            .unwrap()
+            .push((s.source_info.unwrap().sn, s.payload.as_slice().to_vec()))
+    })));
+    let sns = || {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .map(|(sn, _)| *sn)
+            .collect::<Vec<_>>()
+    };
+
+    assert!(state.ingest(sequenced(0, 0), true, NOW).is_none());
+    assert!(state.ingest(sequenced(2, 2), true, NOW).is_some());
+    assert!(state.ingest(sequenced(3, 3), true, NOW).is_none());
+    assert_eq!(sns(), [0], "sn 2 and 3 fill the ring, waiting for sn 1");
+
+    let one = SourceInfo::new(&[0x02], 7, 1);
+    let mut walked = [0u8; 32];
+    let walked = laid_in_chunks(&mut walked, 2, b"\x01one").expect("a chain");
+    let walked_one = ReplyRef {
+        payload: walked.run(),
+        source_info: Some(&one),
+        ..ReplyRef::new(1, "demo/data", ReplyKind::Put, &[])
+    };
+    let _ = state.handle_recovered_reply(&walked_one, NOW);
+    assert_eq!(
+        sns(),
+        [0, 1, 2, 3],
+        "the walked reply needs no room of the full ring"
+    );
+    assert_eq!(
+        seen.lock().unwrap()[1],
+        (1, b"\x01one".to_vec()),
+        "read whole across its slices"
+    );
+
+    let four = SourceInfo::new(&[0x02], 7, 4);
+    let mut walked = [0u8; 32];
+    let walked = laid_in_chunks(&mut walked, 2, b"\x04four").expect("a chain");
+    let walked_four = ReplyRef {
+        payload: walked.run(),
+        source_info: Some(&four),
+        ..ReplyRef::new(4, "demo/data", ReplyKind::Put, &[])
+    };
+    let _ = state.handle_recovered_reply(&walked_four, NOW);
+    assert_eq!(
+        seen.lock().unwrap().last(),
+        Some(&(4, b"\x04four".to_vec())),
+        "a walked reply in order goes on whole"
+    );
+    assert!(misses.lock().unwrap().is_empty());
+    // SAFETY: as the test above's.
+    unsafe { place.assume_init_drop() };
+}
+
+/// A timestamped sample a full lent ring refuses is neither held nor delivered, and, having no
+/// source a miss listener could be told of, is counted lost on the subscriber; what is held goes
+/// on at the history's end. Turned red by a refusal of no number that is not counted, or one that
+/// flushes or delivers.
+#[cfg(feature = "engine-host")]
+#[test]
+fn a_timestamped_sample_a_full_ring_refuses_is_counted_lost() {
+    let bytes = hold_back_bytes(2, SAMPLE_BYTES).expect("a span of two samples");
+    let mut words = vec![u64::MAX; bytes.div_ceil(8)];
+    let span = span_of(&mut words, bytes);
+    let (delivered, misses) = (
+        Arc::new(Mutex::new(Vec::new())),
+        Arc::new(Mutex::new(Vec::new())),
+    );
+    let mut share = CacheTable::none();
+    let mut place = Box::<State>::new_uninit();
+    // SAFETY: as the test above's.
+    let state = unsafe {
+        over_lent(
+            &mut place,
+            &mut share,
+            span,
+            Overflow::RefuseNew,
+            &delivered,
+            &misses,
+        )
+    };
+    let times = Arc::new(Mutex::new(Vec::new()));
+    let t = Arc::clone(&times);
+    state.on_sample = OnSample::boxed(owned_samples(Box::new(move |s: Sample| {
+        t.lock()
+            .unwrap()
+            .push(s.timestamp.expect("a timestamped sample").time)
+    })));
+    state.global_pending_queries = 1;
+
+    for time in [100, 200, 300] {
+        assert!(state.ingest(timestamped(time, 0), true, NOW).is_none());
+    }
+    assert!(times.lock().unwrap().is_empty(), "nothing goes on early");
+    assert_eq!(state.unattributed_losses(), 1, "the third is refused");
+    state.finish_history();
+    assert_eq!(*times.lock().unwrap(), [100, 200]);
+    assert!(misses.lock().unwrap().is_empty());
+    // SAFETY: as the test above's.
+    unsafe { place.assume_init_drop() };
+}
+
 /// A host's span is refused off the hold-back alignment or shorter than a ring of one record with
 /// its queues, and taken at exactly that length. Turned red by a check that reads one byte less
 /// or lets a misaligned span through.
@@ -1812,114 +2068,34 @@ fn a_lent_hold_back_is_refused_misaligned_or_short() {
     assert_eq!(HOLD_BACK_ALIGN, 8);
 }
 
-/// A hold-back span is laid out as its ring and, after it, the queue sized for the most records
-/// that ring holds, inside the span: the build's span holds a ring of at least the build's bytes,
-/// and a span sized for some samples a ring of the bytes a lent cache of them takes. Turned red by
-/// a queue sized for another ring, laid over the ring or past the span's end.
+/// A hold-back span is its chunks, whole: the build's span is the build's bytes on the span's
+/// alignment, a span sized for some samples is the chunks those samples take, and one record of
+/// no sample takes one chunk, no table beside it. Turned red by a span that sets bytes aside
+/// beside the chunks, or one sized short.
 #[cfg(feature = "engine-host")]
 #[test]
-fn a_hold_back_span_is_its_ring_then_the_queue_that_ring_needs() {
-    use crate::advanced_cache::ring::most_records;
-    fn laid_out(span: NonNull<[u8]>) -> Carved {
-        let carved = carve(span);
-        let records = most_records(carved.ring.len());
-        assert_eq!(carved.records, records);
-        assert_eq!(
-            carved.kept.1,
-            2 * records + 4 * caps::MAX_ADVANCED_SOURCES + 4
-        );
-        let ring_end = carved.ring.cast::<u8>().as_ptr() as usize + carved.ring.len();
-        let kept_at = carved.kept.0.as_ptr() as usize;
-        assert!(kept_at >= ring_end, "the queue lies after the ring");
-        let end = kept_at + carved.kept.1 * core::mem::size_of::<Option<KeptOut>>();
-        assert!(end <= span.cast::<u8>().as_ptr() as usize + span.len());
-        carved
-    }
+fn a_hold_back_span_is_its_chunks_alone() {
+    assert_eq!(
+        hold_back_bytes(1, 0),
+        Some(crate::advanced_cache::chunks::CHUNK_BYTES)
+    );
     let mut inline = Box::new(PendingSpan::empty());
-    let carved = laid_out(PendingSpan::at(NonNull::from(&mut *inline)));
+    let span = PendingSpan::at(NonNull::from(&mut *inline));
     let built = caps::ADVANCED_SUBSCRIBER_PENDING_BYTES;
-    assert!(carved.ring.len() >= built);
-    assert!(carved.ring.len() <= span_aligned(built).expect("the build's span"));
-
+    assert_eq!(Some(span.len()), span_aligned(built));
+    assert_eq!(
+        State::inline_span_records(),
+        crate::advanced_subscriber::held::most_records(span.len())
+    );
     for (samples, sample_bytes) in [(1, 0), (2, 32), (16, 200)] {
-        let bytes = hold_back_bytes(samples, sample_bytes).expect("a span of the samples");
-        let mut words = vec![0u64; bytes.div_ceil(8)];
-        let carved = laid_out(span_of(&mut words, bytes));
-        assert!(
-            carved.ring.len()
-                >= crate::advanced_cache::lent_span_bytes(samples, sample_bytes).expect("a ring"),
-            "the ring of {samples} samples of {sample_bytes} bytes"
+        let held = crate::advanced_subscriber::held::span_for(samples, sample_bytes)
+            .expect("a table of the samples");
+        assert_eq!(
+            hold_back_bytes(samples, sample_bytes),
+            span_aligned(held),
+            "the span of {samples} samples of {sample_bytes} bytes"
         );
     }
-}
-
-/// What one entry of the staging's queue of what the walks keep takes, on a 64-bit target: every hold-back span carries `kept_outs` of them, so a field added to `KeptOut` or to
-/// what it carries (`Ask`, `EntityGlobalId`) grows every span by that many times its bytes, and
-/// this says so before a span size does. Turned red by any such growth.
-#[cfg(all(feature = "engine-host", target_pointer_width = "64"))]
-#[test]
-fn a_staging_entry_takes_the_bytes_a_span_is_sized_by() {
-    assert_eq!(core::mem::size_of::<Option<KeptOut>>(), 56);
-}
-
-/// A hole the staging keeps joins the last hole of its source while no sample of that source was
-/// kept after it, so a source's holes stay in their order with its samples; another source's
-/// sample between them does not part them. Holes of distinct sources past `holes_bound` are
-/// counted on the subscriber, and what was kept goes out in the order kept. Turned red by a hole
-/// joined across a sample of its source (`Staging::keep_hole`), one kept past the bound, or one
-/// past it neither kept nor counted.
-#[cfg(feature = "engine-host")]
-#[test]
-fn a_hole_joins_its_sources_last_hole_and_one_past_the_bound_is_counted() {
-    let bytes = hold_back_bytes(1, 0).expect("a span of one record");
-    let mut words = vec![0u64; bytes.div_ceil(8)];
-    let carved = carve(span_of(&mut words, bytes));
-    let records = carved.records;
-    // SAFETY: the test's words, which nothing else reaches while the staging stands.
-    let mut staging = unsafe { Staging::over(&carved) };
-    let source = |n: u8| EntityGlobalId::new(&[n], 7).expect("a one-byte zid");
-    let (a, b) = (source(1), source(2));
-
-    staging.keep_hole(a, 1);
-    staging.keep_hole(b, 2);
-    staging.keep_hole(a, 3);
-    assert_eq!(staging.holes, 2, "a's second hole joins its first");
-    assert!(staging.keep(KeptOut::Held {
-        at: 0,
-        source: Some(a),
-    }));
-    staging.keep_hole(a, 1);
-    staging.keep_hole(b, 1);
-    assert_eq!(
-        staging.holes, 3,
-        "a's held sample parts its holes, b's do not"
-    );
-
-    let bound = holes_bound(records).expect("a bound");
-    let mut n = 3;
-    while staging.holes < bound {
-        staging.keep_hole(source(n), 1);
-        n += 1;
-    }
-    assert_eq!(staging.lost, 0, "nothing past the bound yet");
-    staging.keep_hole(source(n), 5);
-    assert_eq!(staging.holes, bound, "a hole past the bound is not kept");
-    assert_eq!(staging.lost, 5, "it is counted");
-
-    let mut out = Vec::new();
-    while let Some(kept) = staging.pop() {
-        out.push(kept);
-    }
-    assert!(matches!(out[0], KeptOut::Miss { source, nb: 4 } if source == a));
-    assert!(matches!(out[1], KeptOut::Miss { source, nb: 3 } if source == b));
-    assert!(matches!(out[2], KeptOut::Held { at: 0, .. }));
-    assert!(matches!(out[3], KeptOut::Miss { source, nb: 1 } if source == a));
-    assert_eq!(out.len(), 1 + bound);
-    assert_eq!(
-        (staging.holes, staging.entry),
-        (0, false),
-        "the counts go with the pops"
-    );
 }
 
 /// A source's count goes on past `u32::MAX`: a gap across it is a hole of its size, and a
@@ -2044,9 +2220,9 @@ fn a_plain_subscribers_gap_across_the_wrap_is_a_hole_of_its_size() {
         s.source_info = Some(wz_session_core::sample::SourceInfo::new(&[0x02], 7, sn));
         s
     };
-    state.handle(&numbered(u32::MAX - 1, 0xE0), 0);
-    state.handle(&numbered(1, 0xE1), 0);
-    state.handle(&numbered(1 + (1 << 31), 0xE2), 0);
+    state.handle(&numbered(u32::MAX - 1, 0xE0).record(), 0);
+    state.handle(&numbered(1, 0xE1).record(), 0);
+    state.handle(&numbered(1 + (1 << 31), 0xE2).record(), 0);
     assert_eq!(*delivered.lock().unwrap(), [0xE0, 0xE1]);
     assert_eq!(*misses.lock().unwrap(), [2]);
 }

@@ -36,10 +36,12 @@ work at all:
   BASELINE   (declared, one place)  what the current revision covers.
 
 A pin with a derived baseline could not fail: the baseline would follow the
-population wherever it went. So the baseline IS written down -- but it sits
-three lines from `EXPECTED_REVISION`, which is the whole mechanism. Moving one
-without the other is what reds, so a symbol added is a symbol whose revision
-bump is unavoidable. `capi_abi_pin.py` records the same reasoning for the record
+population wherever it went. So the baseline IS written down, in the register of
+the library's ABI (`docs/abi/capi-c/register.toml`): each revision and each door
+with the revision that brought it, which only a landing writes
+(`abi_register.py`, family capi-c). A door added without a pending record that
+adds it is red here and in `abi_register.py --check`, so a symbol added is a
+symbol whose revision move is unavoidable. `capi_abi_pin.py` records the same reasoning for the record
 layout it pins: "two pins that move together are one pin".
 
 ## Three corners, and each sees something the others cannot
@@ -124,232 +126,34 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
+import abi_register  # noqa: E402  the register of the library's ABI numbers
 import capi_c_wz_door_header as door_gate  # noqa: E402
+import wz_config  # noqa: E402  the declaration: which capabilities the c ABI's coop engine alone has
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-HEADER = ROOT / "crates" / "wz-capi-c" / "include" / "wz_capi_c.h"
+# The header that defines `WZ_CAPI_C_ABI_REVISION`, generated from the register and included by
+# `wz_capi_c.h`.
+HEADER = ROOT / abi_register.C_REVISION_H
 
-# ── THE PIN. Both halves are edited together or this gate reds. ──────────
+# ── THE PIN: the register of this library's ABI. ──────────────────────────
 #
-# Adding, removing or renaming a `wz_capi_c_*` door means editing BOTH lines
-# below in the same commit. That is the enforcement: the revision cannot be
-# forgotten, because the set it covers is written three lines from it.
-#
-# A revision bump with NO symbol change is legitimate -- the memory rule stated
-# in `wz_capi_c.h` can change on its own -- and still has to be a deliberate
-# edit here, because a revision that moves for a reason nobody wrote down is a
-# revision nobody can reason about.
-#
-# Revision 15 is such a bump: `wz_capi_c_config_disposition` gained a fourth answer
-# (`WZ_CAPI_C_CONFIG_NOT_IN_BUILD`) and `wz_capi_c_config_honoured` lists the keys of the build,
-# without the keys of a capability it was built without. No symbol moved.
-#
-# Revision 16 is such a bump too: the clock rule `wz_capi_c.h` states changed. `z_timestamp_new`
-# gives a program the node clock's time whatever its standing, and the clock-quality-stamping
-# policy holds back only the data the node stamps. No symbol moved.
-#
-# Revision 21 is such a bump too: the reading a program's resource source writes
-# (`wz_capi_c_resource_reading_t`) starts with `struct_size`, which the library sets
-# before calling the source. No symbol moved.
-#
-# Each door maps to the revision that first exported it, so a consumer reads here
-# what its pinned revision can call (`--history` prints the table by revision)
-# and a finding names the revision of the door it is about. The numbers were
-# DERIVED: for each door, the commit that first wrote it into this file (`git log
-# --reverse -S'"<door>"' -- scripts/lib/capi_c_abi_pin.py`) and
-# `EXPECTED_REVISION` as that commit left the file (`git show
-# <commit>:scripts/lib/capi_c_abi_pin.py`); this gate made the two move in one
-# commit from its first day. The doors of the file's first commit are 1, the
-# revision that commit introduced with the revision door. A new door is pinned at
-# the revision its own commit moves `EXPECTED_REVISION` to, which `pin_findings`
-# holds.
-EXPECTED_REVISION = 21
+# The revision and the doors it covers are the register's (docs/abi/capi-c/register.toml, family
+# capi-c of `abi_register.py`), as the checkout's generated files state it: a lane declares a door
+# added, removed or changed in meaning in a pending record of the family, and the landing numbers
+# it, so the revision cannot be forgotten and no lane writes it. A tree after
+# `abi_register.py generate` (a verification tree) states its pending records numbered, and so
+# does this pin. Each door maps to the revision that first exported it, so a consumer reads here
+# what its pinned revision can call (`--history` prints the table by revision).
+_STATED = abi_register.stated_register(ROOT, "capi-c")
+EXPECTED_REVISION = _STATED["revisions"][-1]["revision"]
 EXPECTED_SYMBOLS: dict[str, int] = {
-    # R2301 (item 634) — the revision door itself.
-    "wz_capi_c_abi_version": 1,
-    # Revision 20 — what a config's access control decides for a list of messages, the rule that
-    # decided each, and the attributes an answer waits on (`config-verdict` with `interceptors`,
-    # both on by default). Its refusals are the revision-4 verdict rows.
-    "wz_capi_c_config_acl_verdicts": 20,
-    # Revision 19 — a time base the program supplies, which the timers of a session opened from a
-    # config naming it run on (`time-base`, off by default and on in the lane's build): the owned
-    # handle's set, the config's door, the program's word that its time moved, and the internal
-    # pair.
-    "wz_capi_c_time_base_new": 19,
-    "wz_capi_c_config_time_base": 19,
-    "wz_capi_c_time_base_advanced": 19,
-    "wz_capi_c_time_base_loan": 19,
-    "wz_capi_c_time_base_move": 19,
-    "wz_capi_c_time_base_drop": 19,
-    "wz_capi_c_internal_time_base_null": 19,
-    "wz_capi_c_internal_time_base_check": 19,
-    # Revision 17 — a subscriber whose callback runs off the receive path, behind a bounded lane
-    # (`rx-callback-offload`, off by default and on in the lane's build): the declaration, the
-    # default of its statement, and the snapshot of its lane.
-    "wz_capi_c_declare_subscriber_offloaded": 17,
-    "wz_capi_c_offload_options_default": 17,
-    "wz_capi_c_subscriber_offload_stats": 17,
-    # Revision 18 — the links of a liveliness get (`switch-doors` with `liveliness-get`).
-    "wz_capi_c_liveliness_get_ext": 18,
-    # Revision 14 — the sender of a declared segment profile (`segment-sender`, off by default and
-    # on in the lane's build): the owned handle's set, the put options' default, the two doors that
-    # hand the pieces on (to a publisher, to a callback), and the internal pair.
-    "wz_capi_c_segment_sender_new": 14,
-    "wz_capi_c_segment_put_options_default": 14,
-    "wz_capi_c_segment_sender_put": 14,
-    "wz_capi_c_segment_sender_split": 14,
-    "wz_capi_c_segment_sender_next": 14,
-    "wz_capi_c_segment_sender_set": 14,
-    "wz_capi_c_segment_sender_loan": 14,
-    "wz_capi_c_segment_sender_drop": 14,
-    "wz_capi_c_internal_segment_sender_null": 14,
-    "wz_capi_c_internal_segment_sender_check": 14,
-    # Revision 13 — the links of a liveliness token and a liveliness subscriber (`switch-doors`).
-    "wz_capi_c_liveliness_declare_token_ext": 13,
-    "wz_capi_c_liveliness_declare_subscriber_ext": 13,
-    # Revision 12 — the statements of a call beyond the zenoh-c options: the links an entity may
-    # use, a publish's retry and all-or-none form, a query's target node (`switch-doors`, off by
-    # default and on in the lane's build). The three `_default` functions, then the seven doors.
-    "wz_capi_c_entity_ext_default": 12,
-    "wz_capi_c_publish_ext_default": 12,
-    "wz_capi_c_query_ext_default": 12,
-    "wz_capi_c_put_ext": 12,
-    "wz_capi_c_delete_ext": 12,
-    "wz_capi_c_declare_publisher_ext": 12,
-    "wz_capi_c_get_ext": 12,
-    "wz_capi_c_declare_querier_ext": 12,
-    "wz_capi_c_declare_subscriber_ext": 12,
-    "wz_capi_c_declare_queryable_ext": 12,
-    # Revision 11 — the identity a client presents over TLS, made on the computer it runs on
-    # (`identity-make`, off by default and on in the lane's build, as the observation plane is).
-    "wz_capi_c_identity_make": 11,
-    # Revision 10 — a node's lifecycle verbs from a client: the key a verb is asked by and the
-    # answer read back (`lifecycle-doors`, off by default and on in the lane's build).
-    "wz_capi_c_lifecycle_key": 10,
-    "wz_capi_c_lifecycle_read": 10,
-    # Revision 9 — the conformance digest of the build (decision C15), in every build.
-    "wz_capi_c_conformance_digest": 9,
-    # The observation plane (revision 8): the clock a program registers, the event log, the
-    # supervisor and the resource snapshot. Each is a feature that is off in a build made as the
-    # reference is, so the lane builds the library with all four on (`layer_c1ch_capi_c_config_surface`
-    # in run-ci.sh) and the set below is that build's.
-    "wz_capi_c_clock_source_register": 8,
-    "wz_capi_c_clock_source_unregister": 8,
-    "wz_capi_c_clock_report": 8,
-    "wz_capi_c_event_emit": 8,
-    "wz_capi_c_event_read": 8,
-    "wz_capi_c_event_release": 8,
-    "wz_capi_c_event_dropped": 8,
-    "wz_capi_c_supervision_set_hook": 8,
-    "wz_capi_c_supervision_start": 8,
-    "wz_capi_c_supervision_feed": 8,
-    "wz_capi_c_supervision_stop": 8,
-    "wz_capi_c_supervision_check": 8,
-    "wz_capi_c_supervision_healthy": 8,
-    "wz_capi_c_supervision_state": 8,
-    "wz_capi_c_snapshot_set_source": 8,
-    "wz_capi_c_snapshot_poll": 8,
-    "wz_capi_c_snapshot_size": 8,
-    "wz_capi_c_snapshot_read": 8,
-    # R311y540 — the drop-in's half of the layout gate.
-    "wz_capi_c_layout": 1,
-    "wz_capi_c_layout_name": 1,
-    # R2172 (item 548) — which config keys wz's JSON5 reader honours.
-    "wz_capi_c_config_honoured": 1,
-    "wz_capi_c_config_honoured_count": 1,
-    # R2797 — the same question asked BY NAME, in
-    # three words. The two doors above enumerate, and the honoured set is
-    # infinite, so an enumeration could never be the whole answer.
-    "wz_capi_c_config_disposition": 2,
-    # R2300 (item 631) — emitting a stock-zenoh config and judging one (`config-verdict`, on by
-    # default, as are the rows doors and `wz_capi_c_config_device_requires` below).
-    "wz_capi_c_config_to_json5": 1,
-    "wz_capi_c_config_validate": 1,
-    "wz_capi_c_config_validate_for_build": 1,
-    "wz_capi_c_config_validate_topology": 1,
-    "wz_capi_c_config_validate_topology_with_external": 1,
-    "wz_capi_c_config_link_scheme": 1,
-    "wz_capi_c_config_link_scheme_count": 1,
-    "wz_capi_c_config_zenoh_link_scheme": 1,
-    "wz_capi_c_config_zenoh_link_scheme_count": 1,
-    # R2932 — zenoh-ext's group membership (revision 3). The pin reads the
-    # DEFAULT build, which is the unstable arm these doors live on.
-    "wz_capi_c_member_options_default": 3,
-    "wz_capi_c_member_new": 3,
-    "wz_capi_c_member_id": 3,
-    "wz_capi_c_member_info": 3,
-    "wz_capi_c_member_lease_ms": 3,
-    "wz_capi_c_member_liveliness": 3,
-    "wz_capi_c_member_refresh_ratio": 3,
-    "wz_capi_c_member_loan": 3,
-    "wz_capi_c_member_clone": 3,
-    "wz_capi_c_member_drop": 3,
-    "wz_capi_c_internal_member_null": 3,
-    "wz_capi_c_internal_member_check": 3,
-    "wz_capi_c_closure_member": 3,
-    "wz_capi_c_internal_closure_member_null": 3,
-    "wz_capi_c_internal_closure_member_check": 3,
-    "wz_capi_c_closure_member_loan": 3,
-    "wz_capi_c_closure_member_call": 3,
-    "wz_capi_c_closure_member_drop": 3,
-    "wz_capi_c_closure_group_event": 3,
-    "wz_capi_c_internal_closure_group_event_null": 3,
-    "wz_capi_c_internal_closure_group_event_check": 3,
-    "wz_capi_c_closure_group_event_loan": 3,
-    "wz_capi_c_closure_group_event_call": 3,
-    "wz_capi_c_closure_group_event_drop": 3,
-    "wz_capi_c_group_event_kind": 3,
-    "wz_capi_c_group_event_member_id": 3,
-    "wz_capi_c_group_event_member": 3,
-    "wz_capi_c_group_join": 3,
-    "wz_capi_c_group_group_id": 3,
-    "wz_capi_c_group_local_member_id": 3,
-    "wz_capi_c_group_size": 3,
-    "wz_capi_c_group_view": 3,
-    "wz_capi_c_group_leader": 3,
-    "wz_capi_c_group_subscribe": 3,
-    "wz_capi_c_group_wait_for_view_size": 3,
-    "wz_capi_c_group_loan": 3,
-    "wz_capi_c_group_drop": 3,
-    "wz_capi_c_internal_group_null": 3,
-    "wz_capi_c_internal_group_check": 3,
-    # The config verdict as ROWS (revision 4): a table of
-    # (variant, node, key path, endpoint) read a column at a time from an owned
-    # handle, for a caller that attaches each reason to the field it is about.
-    # The three doors, then the handle's own set, then one accessor per column.
-    "wz_capi_c_config_validate_rows": 4,
-    "wz_capi_c_config_validate_for_build_rows": 4,
-    "wz_capi_c_config_validate_topology_rows": 4,
-    "wz_capi_c_config_verdict_len": 4,
-    "wz_capi_c_config_verdict_finding_count": 4,
-    "wz_capi_c_config_verdict_row_finding": 4,
-    "wz_capi_c_config_verdict_row_variant": 4,
-    "wz_capi_c_config_verdict_row_message": 4,
-    "wz_capi_c_config_verdict_row_node": 4,
-    "wz_capi_c_config_verdict_row_key": 4,
-    "wz_capi_c_config_verdict_row_endpoint": 4,
-    "wz_capi_c_config_verdict_loan": 4,
-    "wz_capi_c_config_verdict_drop": 4,
-    "wz_capi_c_internal_config_verdict_null": 4,
-    "wz_capi_c_internal_config_verdict_check": 4,
-    # The sender of an end-to-end protected message (revision 5): an owned
-    # handle that keeps the message's counter. Ungated, like the config verdict.
-    "wz_capi_c_e2e_sender_new": 5,
-    "wz_capi_c_e2e_sender_wrap": 5,
-    "wz_capi_c_e2e_sender_next": 5,
-    "wz_capi_c_e2e_sender_set": 5,
-    "wz_capi_c_e2e_sender_loan": 5,
-    "wz_capi_c_e2e_sender_drop": 5,
-    "wz_capi_c_internal_e2e_sender_null": 5,
-    "wz_capi_c_internal_e2e_sender_check": 5,
-    # What one message may weigh (revision 6), asked before it is sent. Ungated.
-    "wz_capi_c_session_max_message_bytes": 6,
-    # What an open of a config would ask of the operating system (revision 7), as the manifest's
-    # facility vocabulary. Ungated.
-    "wz_capi_c_config_device_requires": 7,
+    row["name"]: row["since"] for row in _STATED["rows"] if row["retired"] is None
 }
 
 PREFIX = "wz_capi_c_"
+
+#: The ABI of the declaration (`deploy/wz-config.toml`) this library is.
+C_ABI = "c"
 
 #: R2309 (item 637) — the profiles this pin must be shown, DECLARED here and
 #: never read off the arguments. A required set derived from what the caller
@@ -361,6 +165,92 @@ REQUIRED_PROFILES = frozenset({"debug", "release"})
 
 class Fatal(Exception):
     """A derivation that cannot be made. Never a silent pass."""
+
+
+# ── TWO ENGINES, TWO ARTIFACTS. ───────────────────────────────────────────
+#
+# The library is built on one of two engines. A capability the declaration gives the c ABI on its
+# cooperative engine alone (`coop_only_abis`) has doors that are the contract of the build of
+# `os-host` with that feature, and that the build of `engine-tokio` refuses by name: so the
+# lane shows this gate the tokio artifacts, which must export every door of the source but those
+# and NONE of those, and, in a leg of its own (`--coop`), the cooperative artifacts, which must
+# export each of those. Which doors they are is read from the source, the feature a door's module
+# or the door itself stands under, so an artifact cannot decide what it is judged by.
+
+#: `#[cfg(feature = "<id>")]` over a `mod` the crate root declares: every door of that module
+#: stands under the feature.
+MOD_CFG_RE = re.compile(
+    r'#\[cfg\(feature = "([^"]+)"\)\]\s*(?:#\[[^\]]*\]\s*)*'
+    r"(?:pub(?:\([a-z]+\))?\s+)?mod\s+([a-z_0-9]+)\s*;"
+)
+#: `#[cfg(feature = "<id>")]` among the attributes of a door itself.
+DOOR_CFG_RE = re.compile(
+    r'#\[cfg\(feature = "([^"]+)"\)\]\s*(?:#\[[^\]]*\]\s*)*#\[no_mangle\]\s*'
+    r'(?:#\[[^\]]*\]\s*)*pub\s+(?:unsafe\s+)?extern\s+"C"\s+fn\s+([A-Za-z0-9_]+)'
+)
+DOOR_RE = re.compile(
+    r"#\[no_mangle\]\s*(?:#\[[^\]]*\]\s*)*pub\s+(?:unsafe\s+)?extern\s+\"C\"\s+fn\s+([A-Za-z0-9_]+)"
+)
+
+
+def coop_only_features() -> list[str]:
+    """The capabilities the declaration gives the c ABI on its cooperative engine alone, which are
+    the crate's features of the same names."""
+    data = wz_config.read_decl_toml(wz_config.DECL.read_text(encoding="utf-8"))
+    return sorted(c["id"] for c in data["capability"] if C_ABI in c.get("coop_only_abis", []))
+
+
+def gated_doors(lib_text: str, files: dict[str, str], features: set[str]) -> dict[str, str]:
+    """Each door of `files` (each path relative to the crate's `src`) that stands under one of
+    `features`, with the feature: by the `cfg` over its module in the crate root `lib_text`, or
+    by one of its own."""
+    modules = {name: feature for feature, name in MOD_CFG_RE.findall(lib_text) if feature in features}
+    out: dict[str, str] = {}
+    for path, text in files.items():
+        module = pathlib.PurePosixPath(path).parts[0].removesuffix(".rs")
+        if module in modules:
+            for name in DOOR_RE.findall(text):
+                if name.startswith(PREFIX):
+                    out[name] = modules[module]
+        for feature, name in DOOR_CFG_RE.findall(text):
+            if feature in features and name.startswith(PREFIX):
+                out[name] = feature
+    return out
+
+
+def coop_only_doors() -> dict[str, str]:
+    """The doors of this crate's source that stand under a capability of `coop_only_features`."""
+    src = ROOT / door_gate.src_of(door_gate.surface_for(PREFIX))
+    files = {
+        path.relative_to(src).as_posix(): path.read_text(errors="replace")
+        for path in door_gate.tracked(str(src.relative_to(ROOT)))
+        if path.suffix == ".rs"
+    }
+    return gated_doors((src / "lib.rs").read_text(errors="replace"), files, set(coop_only_features()))
+
+
+def tokio_build_findings(built: set[str], gated: dict[str, str]) -> list[str]:
+    """A door of the cooperative engine alone that a tokio build exports."""
+    return [
+        f"{name} is exported, and it is a door of `{gated[name]}`, which the c ABI carries on its "
+        "cooperative engine alone (coop_only_abis): the tokio build refuses the feature by name, "
+        "so a door of it there is a cfg that let it through"
+        for name in sorted(built & set(gated))
+    ]
+
+
+def coop_build_findings(built: set[str], gated: dict[str, str], pinned: dict[str, int]) -> list[str]:
+    """What the cooperative build owes of the doors only it carries: each exported, each pinned."""
+    out = [
+        f"{name} is a door of `{gated[name]}` and NOT exported: the build whose contract it is lacks it"
+        for name in sorted(set(gated) - built)
+    ]
+    out += [
+        f"{name} is exported and NOT in the pin -- declare it in a pending record of the family "
+        "capi-c (docs/abi/pending/, adds)"
+        for name in sorted(set(gated) & built - set(pinned))
+    ]
+    return out
 
 
 def profile_of(cdylib: pathlib.Path) -> str:
@@ -484,14 +374,14 @@ def drift_findings(
     new_at = revision if revision > pinned_revision else pinned_revision + 1
     for name in sorted(built - set(pinned)):
         lines.append(
-            f"{name} is exported and NOT in the pin -- pin it as \"{name}\": "
-            f"{new_at} and move EXPECTED_REVISION to {new_at} in the same edit"
+            f"{name} is exported and NOT in the pin -- declare it in a pending record of "
+            f"the family capi-c (docs/abi/pending/, adds), which the landing gives revision {new_at}"
         )
     for name in sorted(set(pinned) - built):
         lines.append(
             f"{name} is in the pin (since revision {pinned[name]}) and NOT "
-            "exported. A removal is an ABI event too: drop it from "
-            "EXPECTED_SYMBOLS and move EXPECTED_REVISION in the same edit."
+            "exported. A removal is an ABI event too: retire it in a pending "
+            "record of the family capi-c (a break), which the landing numbers."
         )
     return lines
 
@@ -507,7 +397,9 @@ def history(pinned: dict[str, int]) -> str:
     )
 
 
-def run(cdylibs: list[pathlib.Path]) -> int:
+def run(cdylibs: list[pathlib.Path], coop: bool = False) -> int:
+    """Judge `cdylibs`, one a profile, as the tokio build or, with `coop`, as the cooperative
+    build of the doors the c ABI carries there alone."""
     findings: list[str] = list(pin_findings(EXPECTED_SYMBOLS, EXPECTED_REVISION))
 
     by_profile: dict[str, set[str]] = {}
@@ -551,10 +443,28 @@ def run(cdylibs: list[pathlib.Path]) -> int:
             "artifact means nothing."
         )
 
-    findings.extend(profile_findings(by_profile))
-
-    for profile in sorted(by_profile):
+    gated = coop_only_doors()
+    if coop:
+        if not gated:
+            findings.append(
+                "no door stands under a capability the c ABI carries on its cooperative engine "
+                "alone (coop_only_abis): the cooperative build is judged by nothing"
+            )
+        findings.extend(profile_findings({p: s & set(gated) for p, s in by_profile.items()}))
+        for profile in sorted(by_profile):
+            findings.extend(
+                f"the cooperative {profile} build: {line}"
+                for line in coop_build_findings(by_profile[profile], gated, EXPECTED_SYMBOLS)
+            )
+    else:
+        findings.extend(profile_findings(by_profile))
+    # The tokio build: every door of the source but the cooperative engine's, and none of those.
+    for profile in [] if coop else sorted(by_profile):
         built = by_profile[profile]
+        findings.extend(
+            f"the {profile} build: {line}" for line in tokio_build_findings(built, gated)
+        )
+        built = built - set(gated)
         if not built:
             findings.append(
                 f"the {profile} artifact defines no `{PREFIX}*` symbol at all. "
@@ -569,7 +479,7 @@ def run(cdylibs: list[pathlib.Path]) -> int:
                 "tracked source. The source scanner has drifted from what "
                 "actually ships."
             )
-        for name in sorted(from_source - built):
+        for name in sorted(from_source - set(gated) - built):
             findings.append(
                 f"{name} is declared `#[no_mangle]` in source and ABSENT from "
                 f"the {profile} artifact. A cfg or LTO removed it, so a consumer "
@@ -580,15 +490,23 @@ def run(cdylibs: list[pathlib.Path]) -> int:
         got = revisions[profile]
         findings.extend(
             f"the {profile} build: {line}"
-            for line in drift_findings(built, got, EXPECTED_SYMBOLS, EXPECTED_REVISION)
+            for line in drift_findings(
+                built,
+                got,
+                {name: since for name, since in EXPECTED_SYMBOLS.items() if name not in gated},
+                EXPECTED_REVISION,
+            )
         )
 
+    for profile in sorted(by_profile):
+        got = revisions[profile]
         if got != EXPECTED_REVISION:
             findings.append(
                 f"the {profile} library reports revision {got} and the pin says "
                 f"{EXPECTED_REVISION}. A revision may move on its own (the "
-                "memory rule can change without a symbol changing), but it must "
-                "move HERE too, or it moved for a reason nobody wrote down."
+                "memory rule can change without a symbol changing), but it moves "
+                "through a pending record the register files, or it moved for a "
+                "reason nobody wrote down."
             )
 
     header_text = HEADER.read_text(errors="replace")
@@ -610,6 +528,13 @@ def run(cdylibs: list[pathlib.Path]) -> int:
         return 1
 
     covered = next(iter(by_profile.values()))
+    if coop:
+        print(
+            f"capi-c-abi-pin: OK -- the cooperative build exports the {len(gated)} door(s) of "
+            f"{', '.join(sorted(set(gated.values())))} in the "
+            f"{', '.join(sorted(by_profile))} artifacts, each pinned at revision {said}"
+        )
+        return 0
     print(
         f"capi-c-abi-pin: OK -- revision {said} covers {len(covered)} "
         f"`{PREFIX}*` door(s), agreed by the sources, the header and the "
@@ -660,12 +585,12 @@ def selftest() -> int:
         (
             {"wz_capi_c_a", "wz_capi_c_b", "wz_capi_c_c"},
             4,
-            ['"wz_capi_c_c": 4 and move EXPECTED_REVISION to 4'],
+            ["wz_capi_c_c is exported and NOT in the pin -- declare it in a pending record of the family capi-c (docs/abi/pending/, adds), which the landing gives revision 4"],
         ),
         (
             {"wz_capi_c_a", "wz_capi_c_b", "wz_capi_c_c"},
             3,
-            ['"wz_capi_c_c": 4 and move EXPECTED_REVISION to 4'],
+            ["wz_capi_c_c is exported and NOT in the pin -- declare it in a pending record of the family capi-c (docs/abi/pending/, adds), which the landing gives revision 4"],
         ),
         ({"wz_capi_c_a"}, 3, ["wz_capi_c_b is in the pin (since revision 3)"]),
     ]
@@ -737,27 +662,69 @@ def selftest() -> int:
         print("selftest: a single profile was accepted as a pin", file=sys.stderr)
         return 1
 
+    # The two engines: which doors stand under a capability the cooperative engine alone has,
+    # read from the crate root's module gates and a door's own, a feature of no such capability
+    # left out; the tokio build refused one of them, the cooperative build owed each.
+    lib = (
+        '#[cfg(feature = "lone")]\npub mod lone;\n'
+        '#[cfg(feature = "other")]\npub mod other;\nmod plain;\n'
+    )
+    door = '#[no_mangle]\npub unsafe extern "C" fn {}() {{}}\n'
+    files = {
+        "lone.rs": door.format("wz_capi_c_lone_a"),
+        "other.rs": door.format("wz_capi_c_other_a"),
+        "plain.rs": door.format("wz_capi_c_plain_a")
+        + '#[cfg(feature = "lone")]\n' + door.format("wz_capi_c_lone_b"),
+    }
+    gated = gated_doors(lib, files, {"lone"})
+    if gated != {"wz_capi_c_lone_a": "lone", "wz_capi_c_lone_b": "lone"}:
+        print(f"selftest: the doors of the cooperative engine alone read as {gated}", file=sys.stderr)
+        return 1
+    if tokio_build_findings({"wz_capi_c_plain_a"}, gated):
+        print("selftest: a tokio build without the coop doors was refused", file=sys.stderr)
+        return 1
+    if len(tokio_build_findings({"wz_capi_c_plain_a", "wz_capi_c_lone_b"}, gated)) != 1:
+        print("selftest: a tokio build exporting a coop door was taken", file=sys.stderr)
+        return 1
+    pinned_both = {"wz_capi_c_lone_a": 1, "wz_capi_c_lone_b": 1}
+    if coop_build_findings({"wz_capi_c_lone_a", "wz_capi_c_lone_b"}, gated, pinned_both):
+        print("selftest: a cooperative build with every coop door was refused", file=sys.stderr)
+        return 1
+    if not any("wz_capi_c_lone_b" in f for f in coop_build_findings(
+            {"wz_capi_c_lone_a"}, gated, pinned_both)):
+        print("selftest: a cooperative build missing a coop door was taken", file=sys.stderr)
+        return 1
+    if not any("NOT in the pin" in f for f in coop_build_findings(
+            {"wz_capi_c_lone_a", "wz_capi_c_lone_b"}, gated, {"wz_capi_c_lone_a": 1})):
+        print("selftest: an unpinned coop door was taken", file=sys.stderr)
+        return 1
     print("capi-c-abi-pin: selftest OK")
     return 0
 
 
 if __name__ == "__main__":
-    args = [a for a in sys.argv[1:] if a != "--selftest"]
+    args = [a for a in sys.argv[1:] if a not in ("--selftest", "--coop")]
     try:
         if "--selftest" in sys.argv[1:]:
             sys.exit(selftest())
         if sys.argv[1:] == ["--history"]:
             print(history(EXPECTED_SYMBOLS))
             sys.exit(0)
+        if sys.argv[1:] == ["--coop-features"]:
+            # The features the lane builds the cooperative artifacts with, beside `os-host`.
+            print(",".join(coop_only_features()))
+            sys.exit(0)
         if not args:
             print(
-                "usage: capi_c_abi_pin.py <libwz_capi_c.so>... | --selftest | --history\n"
+                "usage: capi_c_abi_pin.py [--coop] <libwz_capi_c.so>... | --selftest | --history"
+                " | --coop-features\n"
                 "  one path per cargo profile; "
-                f"{', '.join(sorted(REQUIRED_PROFILES))} are required",
+                f"{', '.join(sorted(REQUIRED_PROFILES))} are required; --coop judges the "
+                "build of os-host with the coop-only features",
                 file=sys.stderr,
             )
             sys.exit(2)
-        sys.exit(run([pathlib.Path(a) for a in args]))
+        sys.exit(run([pathlib.Path(a) for a in args], coop="--coop" in sys.argv[1:]))
     except Fatal as e:
         print(f"capi-c-abi-pin: FAIL -- {e}", file=sys.stderr)
         sys.exit(1)

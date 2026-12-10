@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-#![cfg(all(
-    feature = "peer",
-    not(feature = "transport-link-serial"),
-    not(feature = "engine-tokio")
-))]
+#![cfg(all(feature = "peer", not(feature = "transport-link-serial")))]
 
 //! A `serial/` endpoint in a cooperative library built without `transport-link-serial`: no link
 //! of the build opens one, so a session that listens on one, or dials one, is refused before

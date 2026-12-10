@@ -62,6 +62,13 @@
 #define MBEDTLS_PSA_KEY_SLOT_COUNT 1024
 #endif
 
+/* QUIC's packet protection (`quic` feature of the crate, which defines WZ_TLS_QUIC): a header
+ * mask is one AES block of the packet's sample (RFC 9001, 5.4.3), which PSA computes in ECB mode.
+ * The keys, HKDF and AES-128-GCM are the channel's own above. */
+#if defined(WZ_TLS_QUIC)
+#define PSA_WANT_ALG_ECB_NO_PADDING             1
+#endif
+
 /* PSA Crypto itself, with its random generator: a CTR_DRBG seeded from the platform's entropy
  * (the operating system's on a host, as the kit's is its TRNG). On Windows the library's own
  * source calls `BCryptGenRandom`, which loads `bcrypt.dll`; there the channel's C side supplies the
@@ -103,7 +110,7 @@ void wz_tls_no_free(void *ptr);
  * other fault the library cannot continue past ends it: not by the C runtime's `exit`, which would
  * run the program's exit handlers from inside a library call, and which the pico C library without
  * `std` on Windows does not have. With MSVC, the fast fail the library's own abort is
- * (`FAST_FAIL_FATAL_APP_EXIT`, wz-capi-pico `src/os/no_std_host.rs`); elsewhere the C library's
+ * (`FAST_FAIL_FATAL_APP_EXIT`, wz-cdylib-runtime `src/lib.rs`); elsewhere the C library's
  * `abort`. */
 #if defined(_MSC_VER)
 #include <intrin.h>

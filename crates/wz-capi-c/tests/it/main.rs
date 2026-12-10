@@ -12,8 +12,17 @@
 
 mod files;
 
+// The owner of a session a test opened, which every file of `files/` that opens one holds it in:
+// every build has one, `open_refusals` holding it on either engine.
+mod opened;
+
 // The listener that binds port 0 and the endpoint its dialler is told, which the files of
 // `files/` share. Gated as the files that use it are, so a build without them compiles no helper
 // it does not call; a file that moves to it widens the gate to its own.
 #[cfg(all(feature = "interceptors", feature = "peer"))]
 mod listening;
+
+// The node that answers a Scout with a Hello of the test's choosing, which the scouting files
+// share. Gated as they are.
+#[cfg(all(feature = "peer", feature = "scout"))]
+mod scout_stand_in;

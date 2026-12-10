@@ -1,0 +1,4 @@
+{
+  "java": {"version": "21.0.13.1+2", "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_x64_linux_hotspot_21.0.13.1_2.tar.gz", "sha256": "18f44fab9065217f3ba61d0eef8a7b5f3c3713aa7293001b0d4ac10ede3850f0"},
+  "tlc": {"version": "1.7.4", "url": "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar", "sha256": "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"}
+}

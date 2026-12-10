@@ -3,6 +3,11 @@
   "schema": "wz-no-heap-ratchet/1",
   "tolerance": 0.05,
   "families": {
+    "accept-pending-close": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
     "admin-space": {
       "allocs_per_round": 0,
       "locked": true,
@@ -19,6 +24,81 @@
       "debt": null
     },
     "advanced-subscriber-receive": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "behaviours-advanced-history": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "behaviours-advanced-put": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "behaviours-advanced-receive": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "behaviours-fragmented-put": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "behaviours-fragmented-receive": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "behaviours-get": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "behaviours-link-expire": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "behaviours-link-redial": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "behaviours-link-tls": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "behaviours-put": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "behaviours-put-droppable": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "behaviours-receive": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "behaviours-reply": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "behaviours-scout": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "behaviours-subscriber-declare": {
       "allocs_per_round": 0,
       "locked": true,
       "debt": null
@@ -49,6 +129,11 @@
       "debt": null
     },
     "config-drive": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "config-e2e": {
       "allocs_per_round": 0,
       "locked": true,
       "debt": null
@@ -113,6 +198,11 @@
       "locked": true,
       "debt": null
     },
+    "group-send-held": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
     "idle": {
       "allocs_per_round": 0,
       "locked": true,
@@ -158,6 +248,11 @@
       "locked": true,
       "debt": null
     },
+    "link-redial": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
     "link-set-reads": {
       "allocs_per_round": 0,
       "locked": true,
@@ -173,7 +268,17 @@
       "locked": true,
       "debt": null
     },
+    "link-tls-held": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
     "link-udp": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "listen-in-background": {
       "allocs_per_round": 0,
       "locked": true,
       "debt": null
@@ -194,6 +299,11 @@
       "debt": null
     },
     "locality-check": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "log-sink": {
       "allocs_per_round": 0,
       "locked": true,
       "debt": null
@@ -328,7 +438,22 @@
       "locked": true,
       "debt": null
     },
+    "scout": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
     "segment-sender": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "serialize-quota": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "session-groups": {
       "allocs_per_round": 0,
       "locked": true,
       "debt": null
@@ -410,6 +535,16 @@
     }
   },
   "capabilities": {
+    "accept-cookie": {
+      "families": [
+        "behaviours-link-redial"
+      ]
+    },
+    "accept-pending-close": {
+      "families": [
+        "accept-pending-close"
+      ]
+    },
     "admin-space": {
       "families": [
         "admin-space"
@@ -420,6 +555,34 @@
         "advanced-put",
         "advanced-subscriber-receive",
         "advanced-subscriber-history"
+      ]
+    },
+    "advanced-miss-self-retract": {
+      "families": [
+        "behaviours-advanced-put",
+        "behaviours-advanced-receive",
+        "behaviours-advanced-history"
+      ]
+    },
+    "advanced-node-clock": {
+      "families": [
+        "behaviours-advanced-put",
+        "behaviours-advanced-receive",
+        "behaviours-advanced-history"
+      ]
+    },
+    "advanced-source-retention": {
+      "families": [
+        "behaviours-advanced-put",
+        "behaviours-advanced-receive",
+        "behaviours-advanced-history"
+      ]
+    },
+    "advanced-time-grammar": {
+      "families": [
+        "behaviours-advanced-put",
+        "behaviours-advanced-receive",
+        "behaviours-advanced-history"
       ]
     },
     "app-transport": {
@@ -443,6 +606,13 @@
         "clock-source"
       ]
     },
+    "concurrent-reads": {
+      "families": [
+        "behaviours-receive",
+        "behaviours-fragmented-receive",
+        "behaviours-reply"
+      ]
+    },
     "config-document": {
       "families": [
         "config-document"
@@ -451,6 +621,11 @@
     "config-drive": {
       "families": [
         "config-drive"
+      ]
+    },
+    "config-e2e": {
+      "families": [
+        "config-e2e"
       ]
     },
     "config-limits": {
@@ -480,6 +655,16 @@
     },
     "device-requires": {
       "reason": "the door reads a config and opens no session (crates/wz-capi-pico/src/device_requires.rs:36 takes a z_loaned_config_t); the requirement string it writes is the program's to drop"
+    },
+    "dial-address-reader": {
+      "families": [
+        "behaviours-link-redial"
+      ]
+    },
+    "dial-in-flight": {
+      "families": [
+        "behaviours-link-redial"
+      ]
     },
     "e2e-receiver": {
       "families": [
@@ -516,6 +701,13 @@
         "event-ring"
       ]
     },
+    "ext-body-rules": {
+      "families": [
+        "behaviours-receive",
+        "behaviours-reply",
+        "behaviours-subscriber-declare"
+      ]
+    },
     "get-options": {
       "families": [
         "get-options"
@@ -526,9 +718,29 @@
         "get-to-peer"
       ]
     },
+    "handshake-regions": {
+      "families": [
+        "behaviours-link-redial"
+      ]
+    },
     "instance-key": {
       "families": [
         "instance-key"
+      ]
+    },
+    "interest-answer": {
+      "families": [
+        "behaviours-subscriber-declare"
+      ]
+    },
+    "interest-future": {
+      "families": [
+        "behaviours-subscriber-declare"
+      ]
+    },
+    "interface-list-no-heap": {
+      "families": [
+        "nostd-mt-subscriber"
       ]
     },
     "key-set-closed": {
@@ -544,6 +756,11 @@
     "lease-expiry-close": {
       "families": [
         "lease-expiry-close"
+      ]
+    },
+    "link-admission": {
+      "families": [
+        "behaviours-link-redial"
       ]
     },
     "link-event-cause": {
@@ -581,6 +798,11 @@
         "link-udp"
       ]
     },
+    "listen-in-background": {
+      "families": [
+        "listen-in-background"
+      ]
+    },
     "liveliness": {
       "families": [
         "liveliness-token",
@@ -595,6 +817,11 @@
     "locality-check": {
       "families": [
         "locality-check"
+      ]
+    },
+    "log-sink": {
+      "families": [
+        "log-sink"
       ]
     },
     "matching-links": {
@@ -618,8 +845,19 @@
         "nostd-mt-subscriber"
       ]
     },
+    "multicast-beside-unicast": {
+      "families": [
+        "group-receive",
+        "session-groups"
+      ]
+    },
     "multicast-locator-keys": {
       "reason": "the keys are read off a group locator: by the open of a session that joins the group, and by zext_group_binding_from_locator, which takes the locator text and no session (crates/wz-capi-pico/src/group_binding.rs:181); a joined group after the open is read by the group-receive row"
+    },
+    "multicast-send-hold": {
+      "families": [
+        "group-send-held"
+      ]
     },
     "multicast-transport": {
       "families": [
@@ -638,6 +876,13 @@
     },
     "open-declared": {
       "reason": "the declarations are made inside zext_open and undeclared inside zext_close (crates/wz-capi-pico/src/open_declared.rs:604 and :727), the open and the close of the session, and no door reads them between the two"
+    },
+    "outbound-key-canon": {
+      "families": [
+        "behaviours-put",
+        "behaviours-get",
+        "behaviours-subscriber-declare"
+      ]
     },
     "peer": {
       "families": [
@@ -674,10 +919,21 @@
         "querier-get"
       ]
     },
+    "query-replies-with-final": {
+      "families": [
+        "behaviours-get",
+        "behaviours-reply"
+      ]
+    },
     "queryable": {
       "families": [
         "queryable-declare",
         "queryable-reply"
+      ]
+    },
+    "reassembly-router": {
+      "families": [
+        "behaviours-fragmented-receive"
       ]
     },
     "redeclare": {
@@ -701,11 +957,38 @@
       ]
     },
     "scout": {
-      "reason": "z_scout takes a config and opens no session (crates/wz-capi-pico/src/scout.rs:1167); a session's own scout runs inside its open"
+      "families": [
+        "scout"
+      ]
+    },
+    "scout-group-socket": {
+      "families": [
+        "behaviours-scout"
+      ]
+    },
+    "scout-rx-verdicts": {
+      "families": [
+        "behaviours-scout"
+      ]
+    },
+    "scouting-ext-read-past": {
+      "families": [
+        "behaviours-scout"
+      ]
     },
     "segment-sender": {
       "families": [
         "segment-sender"
+      ]
+    },
+    "serialize-quota": {
+      "families": [
+        "serialize-quota"
+      ]
+    },
+    "session-groups": {
+      "families": [
+        "session-groups"
       ]
     },
     "session-memory": {
@@ -738,9 +1021,17 @@
         "time-base-advanced"
       ]
     },
+    "tls-empty-roots-refused": {
+      "reason": "the policy is stated on the session's material inside z_open (crates/wz-capi-pico/src/session.rs:1448) and read as the dial's half is made (crates/wz-capi-coop/src/tls.rs:393), which the same open does (crates/wz-capi-pico/src/session.rs:4387); a dial after the open runs on the half made there and reads no roots"
+    },
+    "tls-material-at-link": {
+      "reason": "the pico ABI reads every TLS file its config names inside z_open (crates/wz-capi-pico/src/session.rs:1439) and makes the dial's and the listen's halves of them there (crates/wz-capi-pico/src/session.rs:4387); the policy that leaves a file for its link is read only where an open is planned (crates/wz-open-plan/src/open_plan.rs:1845), so no file is read after the open"
+    },
     "tls-mbedtls": {
       "families": [
-        "link-tls"
+        "link-tls",
+        "behaviours-link-tls",
+        "link-tls-held"
       ]
     },
     "token-state": {
@@ -761,6 +1052,16 @@
     "tx-expiry-run": {
       "families": [
         "tx-expiry-run"
+      ]
+    },
+    "tx-fragment-credit": {
+      "families": [
+        "behaviours-fragmented-put"
+      ]
+    },
+    "tx-held-wait": {
+      "families": [
+        "behaviours-put-droppable"
       ]
     },
     "udp-listen": {

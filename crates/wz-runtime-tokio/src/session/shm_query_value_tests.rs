@@ -15,9 +15,9 @@
 use super::*;
 use crate::observer::ApplicationLayerObserver;
 use crate::runtime_impl::TokioTime;
-use crate::shm_buffer::IssuedBuffer;
 use crate::test_fixtures::{recording_actions, RecordingLinkDriver};
 use wz_session_core::extshm::encode_shm_descriptor;
+use wz_shm_host::shm_buffer::IssuedBuffer;
 
 const KEY: &str = "demo/shm/query";
 const VALUE: &[u8] = b"a query value that lives in shared memory";

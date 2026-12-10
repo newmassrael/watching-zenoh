@@ -41,10 +41,11 @@ use crate::ip_link::PlacesStream;
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::{BufferSource, RxOf, TxOf};
 use crate::session_drive::{
-    LinkListener, LinkOpenError, ListenerBeside, Locator, OpenedLink, PendingDial, SerialLocator,
-    SessionLinks, WaitOn,
+    LinkListener, ListenerBeside, Locator, OpenedLink, PendingDial, SerialLocator, SessionLinks,
+    WaitOn,
 };
 use crate::stream_link::{StreamFlow, StreamFraming};
+use wz_session_core::transport_refusal::LinkOpenError;
 
 /// The longest a dial that waits for its handshake waits, in microseconds: the connect timeout of
 /// a zenoh-pico session, which a waiting open of a program's transport is held to as well
@@ -117,6 +118,9 @@ struct LineHome<D> {
     kept: Option<D>,
     out: bool,
     keep: bool,
+    /// What the line coming back wakes: the listener's owner, which no wait on the port tells
+    /// that the line is free for the next link ([`LinkListener::wake_on_progress`]).
+    waker: Option<core::task::Waker>,
 }
 
 impl<D> LineHome<D> {
@@ -127,6 +131,7 @@ impl<D> LineHome<D> {
             kept: None,
             out: false,
             keep,
+            waker: None,
         }
     }
 
@@ -233,9 +238,15 @@ impl<D, M: CountKind> Drop for LineLease<D, M> {
         // SAFETY: `drop` runs once, and nothing reads the line after it is taken here.
         let line = unsafe { ManuallyDrop::take(&mut self.line) };
         if let Some(home) = self.home.take() {
-            // A line the home does not keep is closed here, out of the home's hold.
-            let closed = M::with_local::<LineHome<D>, Option<D>>(&home, |home| home.back(line));
+            // A line the home does not keep is closed here, out of the home's hold, and the
+            // listener's owner is woken out of it too, once the line is free for the next link.
+            let (closed, waker) = M::with_local::<LineHome<D>, _>(&home, |home| {
+                (home.back(line), home.waker.clone())
+            });
             drop(closed);
+            if let Some(waker) = waker {
+                waker.wake();
+            }
         }
     }
 }
@@ -249,6 +260,10 @@ struct SerialShape<N: CountKind> {
     owner_waits: bool,
     tx_slots: usize,
     tx_capacity: usize,
+    /// The most every link keeps of the interfaces its stack names
+    /// ([`SessionLinks::hold_interfaces_to`]).
+    #[cfg(feature = "link-interfaces")]
+    interfaces: wz_session_core::link::InterfaceBounds,
 }
 
 // Not derived: a derive would ask `N: Clone` and `N: Default` of a kind of count.
@@ -268,6 +283,8 @@ impl<N: CountKind> Default for SerialShape<N> {
             owner_waits: false,
             tx_slots: 0,
             tx_capacity: 0,
+            #[cfg(feature = "link-interfaces")]
+            interfaces: wz_session_core::link::InterfaceBounds::BUILD,
         }
     }
 }
@@ -298,6 +315,8 @@ impl<N: CountKind> SerialShape<N> {
         N::Flag: HoldsSocket<LineLease<D, N::Shared>>,
     {
         let owner_waits = self.owner_waits;
+        #[cfg(feature = "link-interfaces")]
+        let interfaces = self.interfaces;
         // A line's ends are its device's name, which every row of the build holds.
         let placed = T::place(&self.cells, true, |place| {
             let link = StreamFlow::erased_in(
@@ -311,6 +330,8 @@ impl<N: CountKind> SerialShape<N> {
             if owner_waits {
                 link.wait_by_owner();
             }
+            #[cfg(feature = "link-interfaces")]
+            link.hold_interfaces_to(interfaces);
             link
         })?;
         Ok(T::opened(placed))
@@ -483,6 +504,13 @@ where
             Self::Serial(dial) => dial.poll(),
         }
     }
+
+    fn answered_between_steps(&self) -> bool {
+        match self {
+            Self::Links(dial) => dial.answered_between_steps(),
+            Self::Serial(dial) => dial.answered_between_steps(),
+        }
+    }
 }
 
 /// A link made at once is the stack's: a serial link is made by its handshake.
@@ -646,6 +674,34 @@ where
             .as_ref()
             .and_then(|one| one.line.input_wait())
     }
+
+    // A line waited on for the peer's `INIT` is read once a wait finds its input; one a link
+    // holds is the link's, and the listener is asked again only once the line comes back, which
+    // wakes its owner. An answer the line has taken in part, and a line not taken yet, are
+    // stepped at every step.
+    fn asked_when_ready(&self) -> bool {
+        match self.waiting.try_borrow() {
+            Ok(waiting) => match waiting.as_ref() {
+                Some(one) => one.answer.is_none(),
+                None => <N::Shared as CountKind>::with_local::<LineHome<O::Device>, _>(
+                    &self.home,
+                    |home| home.out,
+                ),
+            },
+            Err(_) => false,
+        }
+    }
+
+    // An accept begins the answer to the `INIT` it read, and hands a link the line.
+    fn accept_may_start_work(&self) -> bool {
+        true
+    }
+
+    fn wake_on_progress(&self, waker: &core::task::Waker) {
+        <N::Shared as CountKind>::with_local::<LineHome<O::Device>, _>(&self.home, |home| {
+            home.waker = Some(waker.clone());
+        });
+    }
 }
 
 /// The links of the stack `S` and serial links beside them, over the lines `O` opens: a
@@ -688,6 +744,8 @@ impl<S, O: SerialOpen, N: CountKind> SerialLinks<S, O, N> {
                 owner_waits: self.shape.owner_waits,
                 tx_slots: self.shape.tx_slots,
                 tx_capacity: self.shape.tx_capacity,
+                #[cfg(feature = "link-interfaces")]
+                interfaces: self.shape.interfaces,
             },
         }
     }
@@ -827,6 +885,13 @@ where
         self.links.dial_in_flight(in_flight);
     }
 
+    // The stack's own links and those of the stack it wraps are held alike.
+    #[cfg(feature = "link-interfaces")]
+    fn hold_interfaces_to(&mut self, bounds: wz_session_core::link::InterfaceBounds) {
+        self.shape.interfaces = bounds;
+        self.links.hold_interfaces_to(bounds);
+    }
+
     // A dial the wrapped stack plans reads its endpoint as that stack was told.
     #[cfg(feature = "dial-address-reader")]
     fn read_dial_addresses(&mut self, reads: bool) {
@@ -847,6 +912,11 @@ where
         self.links.lend_groups(groups);
     }
 
+    #[cfg(feature = "quic")]
+    fn wake_on_progress(&mut self, waker: &core::task::Waker) {
+        self.links.wake_on_progress(waker);
+    }
+
     fn begin_initiator(&self, to: Locator) -> Result<Self::Dial, LinkOpenError> {
         self.begin_initiator_for(to, crate::stream_link::DialPeer::NONE)
     }
@@ -865,6 +935,21 @@ where
                 .begin_initiator_for(to, peer)
                 .map(SerialLinksDial::Links),
         }
+    }
+
+    // The stack beside is handed the text its stream may be sized by; a line states none.
+    #[cfg(feature = "stream-socket-buffers")]
+    fn open_listener_for(
+        &self,
+        at: Locator,
+        endpoint: &str,
+    ) -> Result<Self::Listener, LinkOpenError> {
+        if at.as_serial().is_some() {
+            return self.open_listener(at);
+        }
+        self.links
+            .open_listener_for(at, endpoint)
+            .map(ListenerBeside::Stack)
     }
 
     fn open_listener(&self, at: Locator) -> Result<Self::Listener, LinkOpenError> {
@@ -893,8 +978,17 @@ where
         Ok(ListenerBeside::Own(listener))
     }
 
-    fn open_group(&self, endpoint: &str, group: &GroupLocator) -> Result<S::Group, LinkOpenError> {
-        self.links.open_group(endpoint, group)
+    fn open_group(
+        &self,
+        endpoint: &str,
+        group: &GroupLocator,
+        options: crate::group_transport::GroupOptions,
+    ) -> Result<S::Group, LinkOpenError> {
+        self.links.open_group(endpoint, group, options)
+    }
+
+    fn tells_groups_apart(&self) -> bool {
+        self.links.tells_groups_apart()
     }
 }
 
@@ -1124,9 +1218,13 @@ mod tests {
         }
     }
 
+    // A line is held only in a place that names no one stream type: one of two.
     crate::ip_link::places_behind_tables!(
         NoLinks,
-        LineLease<TestLine, <OneTask as CountKind>::Shared>
+        crate::erased_socket::OneOf<
+            LineLease<TestLine, <OneTask as CountKind>::Shared>,
+            crate::stream_link::NoStream,
+        >
     );
 
     fn links(open: &TestOpen) -> SerialLinks<NoLinks, TestOpen> {
@@ -1135,7 +1233,7 @@ mod tests {
 
     fn serial(timeout_us: u64, release_on_close: bool) -> Locator {
         Locator::Serial(SerialLocator {
-            line: SerialLine::Device(SerialPath::new("/dev/ttyTEST0").expect("a path a row holds")),
+            line: SerialLine::device(SerialPath::new("/dev/ttyTEST0").expect("a path a row holds")),
             baudrate: 115_200,
             options: SerialOptions {
                 exclusive: true,
@@ -1229,7 +1327,7 @@ mod tests {
 
     /// The batch a receive lends lies where it was lent, unwritten, until the link is next asked
     /// to receive: a service in between, with the peer's next frame waiting on the line, leaves it
-    /// as it was. What a session's round relies on to read a sample where it lies. Turned red by a
+    /// as it was. What a session's read relies on to read a sample where it lies. Turned red by a
     /// link that answers the provided `false`, or by a service that reads the line into the
     /// destuffing buffer.
     #[test]
@@ -1329,6 +1427,52 @@ mod tests {
             2,
             "the line opened again for the next link"
         );
+    }
+
+    /// A waker that counts its wakes.
+    struct Wakes(core::sync::atomic::AtomicU32);
+
+    impl alloc::task::Wake for Wakes {
+        fn wake(self: alloc::sync::Arc<Self>) {
+            self.0.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// A listener waits on the line it opened at the listen for the peer's `INIT`, asked once a
+    /// wait finds the line's input; while a link holds the line it gives no wait and is asked once
+    /// the line comes back, which wakes its owner, and at every step from then until it waits on
+    /// the line again. Turned red by a line given back that wakes no one (`LineLease`'s drop), a
+    /// listener asked at every step while it waits on its line, or one asked at every step while a
+    /// link holds the line (`SerialListener::asked_when_ready`).
+    #[test]
+    fn a_listener_whose_line_a_link_holds_is_woken_as_it_comes_back() {
+        use core::sync::atomic::Ordering::Relaxed;
+        let open = TestOpen::new();
+        let listener = links(&open)
+            .open_listener(serial(50_000, true))
+            .expect("a listener");
+        let wakes = alloc::sync::Arc::new(Wakes(core::sync::atomic::AtomicU32::new(0)));
+        listener.wake_on_progress(&core::task::Waker::from(wakes.clone()));
+        assert!(
+            listener.asked_when_ready(),
+            "the line opened at the listen is waited on for the INIT"
+        );
+        assert!(listener.accept().expect("an open line").is_none());
+        assert!(listener.asked_when_ready(), "and still, with no INIT on it");
+        open.peer_sends(SERIAL_FLAG_INIT, &[]);
+        let link = listener
+            .accept()
+            .expect("an open line")
+            .expect("the INIT answered");
+        assert!(listener.asked_when_ready(), "the line is the link's");
+        assert!(
+            listener.input_wait().is_none(),
+            "and gives the listener no wait"
+        );
+        assert_eq!(wakes.0.load(Relaxed), 0);
+        drop(link);
+        assert_eq!(wakes.0.load(Relaxed), 1, "the line came back");
+        assert!(!listener.asked_when_ready(), "asked for the next link");
     }
 
     /// A peer that dials as soon as the listen returns has its `INIT` answered: the line was open
@@ -1537,7 +1681,7 @@ mod tests {
         assert!(sink.link_mtu() <= SERIAL_MTU);
         assert_eq!(sink.link_rx_capacity(), payload_bound(SERIAL_MAX_COBS_BUF));
         let pins = SerialFraming::new(SerialLocator {
-            line: SerialLine::Pins { tx: 1, rx: 2 },
+            line: SerialLine::pins(1, 2),
             baudrate: 115_200,
             options: SerialOptions {
                 exclusive: true,
@@ -1551,13 +1695,43 @@ mod tests {
         );
     }
 
+    /// A serial link states its device's name, without its path, as the NIC it sits on, as
+    /// upstream's serial link names its port, and a pin pair names none. Turned red by a link that
+    /// reports its kind's static subject (`StreamFlow::link_subject` lending
+    /// `StreamFraming::subject`), or by `SerialFraming::interfaces` naming the whole path.
+    #[cfg(feature = "link-interfaces")]
+    #[test]
+    fn a_serial_link_states_its_device_as_its_nic() {
+        let open = TestOpen::new();
+        let link = made(&open);
+        assert!(link
+            .sink()
+            .link_subject()
+            .and_then(|subject| subject.interfaces.as_ref())
+            .is_some_and(|names| names.iter().eq(["ttyTEST0"])));
+        let pins = SerialFraming::new(SerialLocator {
+            line: SerialLine::pins(1, 2),
+            baudrate: 115_200,
+            options: SerialOptions {
+                exclusive: true,
+                timeout_us: 0,
+                release_on_close: true,
+            },
+        });
+        assert_eq!(
+            pins.interfaces(),
+            Some(wz_session_core::link::InterfaceNames::NONE),
+            "a pin pair has no device"
+        );
+    }
+
     /// A batch is sealed as the frame the session core writes, over its slot from the first byte,
     /// and one whose frame outgrows the slot is refused. Turned red by a frame written behind the
     /// batch, or one cut to the slot.
     #[test]
     fn a_batch_is_sealed_as_its_frame_over_its_slot() {
         let framing = StreamFraming::Serial(SerialFraming::new(SerialLocator {
-            line: SerialLine::Device(SerialPath::new("/dev/ttyTEST0").expect("a path a row holds")),
+            line: SerialLine::device(SerialPath::new("/dev/ttyTEST0").expect("a path a row holds")),
             baudrate: 115_200,
             options: SerialOptions {
                 exclusive: true,

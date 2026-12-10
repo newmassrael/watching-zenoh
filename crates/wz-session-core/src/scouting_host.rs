@@ -322,26 +322,109 @@ pub const SCOUTING_WHAT_DEFAULT: u8 = 0x03;
 /// The tick a host that polls its sockets paces its window by, in milliseconds.
 pub const SCOUT_TICK_MS: u64 = 50;
 
+/// The first window of a scout that asks again and its longest one, in milliseconds: a Scout goes
+/// out at the start of each, and the next window is twice the last, as zenoh's scout paces its
+/// Scouts (`zenoh/src/net/runtime/orchestrator.rs` @ `const SCOUT_PERIOD_INCREASE_FACTOR: u32 = 2;`).
+/// zenoh-pico's scout asks once for its whole budget and reads neither.
+pub const SCOUT_INITIAL_PERIOD_MS: u64 = 1_000;
+/// See [`SCOUT_INITIAL_PERIOD_MS`].
+pub const SCOUT_MAX_PERIOD_MS: u64 = 8_000;
+
 /// Parse a `udp/ADDR:PORT` multicast locator. An IPv6 group is bracketed, as a socket address
 /// writes it (`udp/[ff05::231]:7446`). The text is cut by the grammar's one reader of an endpoint
 /// ([`crate::endpoint::read_endpoint`]) and the address read by the image's one reader of
 /// address text ([`crate::address_text::read_socket_addr`]), which reads what `SocketAddr`'s
 /// `FromStr` reads, so a scout links no second reader of either.
 ///
-/// `None` for anything a UDP scouting window cannot bind, a `?` or `#` part among them, so an
-/// unsupported locator FAILS the scout rather than silently falling back to the default group: a
-/// scout that searches somewhere the caller did not ask about is worse than an error.
+/// The locator's config is read with zenoh-pico's keys of a UDP link
+/// (`vendor/zenoh-pico/include/zenoh-pico/link/config/udp.h` @ `#define UDP_CONFIG_ARGC 3`), each
+/// with the meaning it has for a scout:
+/// - `iface=<name>`: the interface the Scout leaves by, as zenoh-pico's scout opens its one link on
+///   the interface its locator names (`vendor/zenoh-pico/src/session/scout.c` @
+///   `const char *iface = _z_str_intmap_get(&endpoint._config, UDP_CONFIG_IFACE_KEY);`) and that
+///   link binds and sends by it (`vendor/zenoh-pico/src/link/transport/udp/udp_posix.c` @
+///   `static z_result_t _z_udp_posix_configure_interface(`). The last one written stands, as
+///   zenoh-pico's map keeps the last value of a key (`_z_str_intmap_insert`).
+/// - `tout=<ms>`: the receive timeout of the link's socket, which bounds a read that waits. A scout
+///   reads only the links its wait found readable (`vendor/zenoh-pico/src/session/scout.c` @
+///   `if (_z_socket_wait_readable(&iter, Z_CONFIG_SOCKET_TIMEOUT) < _Z_RES_OK) {`), and a window
+///   here waits by readiness and never in a read, so the key is read and bounds nothing.
+/// - `join=<group>`: a group a multicast link joins besides its own
+///   (`vendor/zenoh-pico/src/link/multicast/udp.c` @
+///   `const char *join = _z_str_intmap_get(&self->_endpoint._config, UDP_CONFIG_JOIN_KEY);`). A
+///   scout's link is a unicast one, which joins nothing, so the key is read and joins nothing.
+///
+/// Refused, by what it is ([`ScoutingLocatorRefusal`]): a locator that is not a `udp/` group, a
+/// pair with no `=`, which zenoh-pico's reader refuses as well
+/// (`vendor/zenoh-pico/src/protocol/config.c` @ `_Z_ERROR_LOG(_Z_ERR_CONFIG_INVALID_VALUE);`), an
+/// `iface=` that names no interface, and any other key, of the config or of the metadata, by its
+/// name. zenoh-pico's reader ends at the first key it does not know and keeps what came before it
+/// (`if (found == false) {`), so a key after it is dropped unread; here the locator is refused
+/// instead: a scout that searches somewhere the caller did not ask about is worse than an error.
 ///
 /// Out of line: a scout and an open's lookup each read their group, and the reader inlined into
 /// the scout was a second copy of it.
 #[inline(never)]
-pub fn parse_multicast_locator(locator: &str) -> Option<(core::net::IpAddr, u16)> {
+pub fn parse_multicast_locator(
+    locator: &str,
+) -> Result<ScoutingLocator<'_>, ScoutingLocatorRefusal<'_>> {
+    use crate::group_locator::IFACE_KEY;
+    use crate::locator_grammar::{split_byte, split_once_byte};
+    // zenoh-pico's separators of a `key=value;...` span (`INT_STR_MAP_LIST_SEPARATOR`,
+    // `INT_STR_MAP_KEYVALUE_SEPARATOR`).
+    const PAIRS: u8 = b';';
+    const VALUE: u8 = b'=';
+    // `UDP_CONFIG_TOUT_STR` and `UDP_CONFIG_JOIN_STR`.
+    const TOUT_KEY: &str = "tout";
+    const JOIN_KEY: &str = "join";
     let parts = crate::endpoint::read_endpoint(locator);
-    if parts.scheme != crate::endpoint::Scheme::Udp || parts.tail {
-        return None;
+    if parts.scheme != crate::endpoint::Scheme::Udp {
+        return Err(ScoutingLocatorRefusal::NotAGroup);
     }
-    let addr = crate::address_text::read_socket_addr(parts.address.as_bytes())?;
-    Some((addr.ip(), addr.port()))
+    let pairs = |span| split_byte(span, PAIRS).filter(|pair: &&str| !pair.is_empty());
+    let key_of = |pair| split_once_byte(pair, VALUE).ok_or(ScoutingLocatorRefusal::NoValue(pair));
+    // zenoh-pico's link reads no key of a locator's metadata.
+    if let Some(pair) = pairs(parts.metadata).next() {
+        return Err(ScoutingLocatorRefusal::UnreadKey(key_of(pair)?.0));
+    }
+    let mut iface = None;
+    for pair in pairs(parts.config) {
+        match key_of(pair)? {
+            (IFACE_KEY, "") => return Err(ScoutingLocatorRefusal::NoInterface),
+            (IFACE_KEY, name) => iface = Some(name),
+            (TOUT_KEY | JOIN_KEY, _) => {}
+            (key, _) => return Err(ScoutingLocatorRefusal::UnreadKey(key)),
+        }
+    }
+    let addr = crate::address_text::read_socket_addr(parts.address.as_bytes())
+        .ok_or(ScoutingLocatorRefusal::NotAGroup)?;
+    Ok(ScoutingLocator {
+        group: (addr.ip(), addr.port()),
+        iface,
+    })
+}
+
+/// A scouting locator as [`parse_multicast_locator`] reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScoutingLocator<'a> {
+    /// The group the Scout is sent to and its port.
+    pub group: (core::net::IpAddr, u16),
+    /// The interface the Scout leaves by, as the locator's `#iface=` names it; `None` for every
+    /// interface the window walks.
+    pub iface: Option<&'a str>,
+}
+
+/// Why [`parse_multicast_locator`] refuses a locator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScoutingLocatorRefusal<'a> {
+    /// Not a `udp/` locator whose address is a group's socket address.
+    NotAGroup,
+    /// A pair of the metadata or the config with no `=`, as written.
+    NoValue(&'a str),
+    /// An `iface=` with no name, which names no interface.
+    NoInterface,
+    /// A key a scout does not read, by its name.
+    UnreadKey(&'a str),
 }
 
 /// Hand the window's peers to `on_hello` in UPSTREAM'S DELIVERY ORDER, which is the REVERSE of

@@ -62,13 +62,10 @@ use wz_capi_port::ScoutAsk;
 use crate::prelude::*;
 
 use wz_session_core::caps;
-#[cfg(not(feature = "engine-tokio"))]
 use wz_session_core::scouting_host::hello_table::TableHello;
-#[cfg(feature = "engine-tokio")]
-use wz_session_core::scouting_host::ScoutedHello;
 use wz_session_core::scouting_host::{
-    parse_multicast_locator, MULTICAST_LOCATOR_DEFAULT, SCOUTING_TIMEOUT_DEFAULT_MS,
-    SCOUTING_WHAT_DEFAULT,
+    parse_multicast_locator, ScoutingLocator, MULTICAST_LOCATOR_DEFAULT,
+    SCOUTING_TIMEOUT_DEFAULT_MS, SCOUTING_WHAT_DEFAULT,
 };
 
 use wz_session_core::limits::SessionLimits;
@@ -76,13 +73,13 @@ use wz_session_core::policy::SessionPolicy;
 use wz_session_core::session_zid::SessionZid;
 
 use crate::abi::z_loaned_string_t;
-#[cfg(any(feature = "engine-tokio", test, not(wz_process_pools)))]
+#[cfg(test)]
 use crate::bytes::{try_box, NoRoom};
 use crate::config::{ConfigState, Z_CONFIG_SESSION_ZID_KEY};
 use crate::config_policy::PolicyStatements;
 use crate::pubsub::z_closure_drop_callback_t;
 use crate::result::ZResult;
-#[cfg(any(feature = "engine-tokio", test, not(wz_process_pools)))]
+#[cfg(test)]
 use crate::string_array::OwnedStringArray;
 use crate::string_array::{z_loaned_string_array_t, z_owned_string_array_t, StringArrayState};
 use crate::whatami::z_whatami_t;
@@ -118,328 +115,164 @@ mod window {
 
     use wz_session_core::limits::SessionLimits;
     use wz_session_core::policy::SessionPolicy;
-    #[cfg(not(feature = "engine-tokio"))]
     use wz_session_core::scouting_host::hello_table::{HelloTable, TableHello};
-    #[cfg(feature = "engine-tokio")]
-    use wz_session_core::scouting_host::ScoutedHello;
 
     use crate::config::ConfigState;
-    use crate::result::ZResult;
-    #[cfg(not(feature = "engine-tokio"))]
-    use crate::result::ZEXT_ERR_SCOUT_REENTERED;
 
-    /// The process's one table of a cooperative window's Hellos, and the buffer the window reads
-    /// each datagram into: in the library's static memory, reserved when it is built, never on a
-    /// stack and never on the heap. Neither has an initial value the library's file holds: an
-    /// empty table is all zero, as the buffer is, and a window clears the table it is lent, so a
-    /// process that never scouts never writes their pages. A window holds both for its run and
-    /// its delivery. A window that finds them held by another thread's window waits for them, at
-    /// most its own budget, on a condition variable the holder signals when it lets go; one that
-    /// finds them held by its own thread, a scout asked from inside a scout's callback, is refused
-    /// at once.
-    #[cfg(not(feature = "engine-tokio"))]
-    pub(in crate::scout) mod table {
-        use core::cell::UnsafeCell;
+    /// Where a window's parts lie in the storage a scout is lent for its call: its table of Hellos
+    /// first, then the buffer it reads each datagram into, as long as the multicast batch its
+    /// limits hold, at most the build's. Nothing of either outlives the call: the library keeps no
+    /// table of its own, so no image carries a scout's memory past a scout, and two scouts, on two
+    /// threads or one asked from another's callback, run over two storages and wait for nothing.
+    pub(crate) mod storage {
+        use core::mem::{align_of, size_of};
+        use core::ptr::NonNull;
 
-        use wz_platform::os;
         use wz_session_core::caps;
         use wz_session_core::limits::SessionLimits;
         use wz_session_core::scouting_host::hello_table::HelloTable;
 
-        struct Region(UnsafeCell<HelloTable>);
+        /// The alignment the storage is held to, as a placed channel's is.
+        pub(crate) const ALIGN: usize = 16;
 
-        // SAFETY: the table is reached only by the one holder of the claim, through it.
-        unsafe impl Sync for Region {}
+        /// Where the read buffer starts.
+        const BUFFER_AT: usize = size_of::<HelloTable>().next_multiple_of(ALIGN);
 
-        static TABLE: Region = Region(UnsafeCell::new(HelloTable::new()));
+        /// The most a window of this build takes, its buffer the build's whole multicast batch.
+        pub(crate) const MOST: usize = BUFFER_AT.saturating_add(caps::PICO_MULTICAST_BATCH_BYTES);
 
-        /// The buffer a window reads each datagram into: the build's multicast batch, which
-        /// zenoh-pico reads a scout into, and of which a window uses its session limits' value.
-        struct Buffer(UnsafeCell<[u8; caps::PICO_MULTICAST_BATCH_BYTES]>);
+        const _: () = assert!(align_of::<HelloTable>() <= ALIGN);
 
-        // SAFETY: the buffer is reached only by the one holder of the claim, through it.
-        unsafe impl Sync for Buffer {}
-
-        static BUFFER: Buffer = Buffer(UnsafeCell::new([0; caps::PICO_MULTICAST_BATCH_BYTES]));
-
-        /// Which thread holds the table, by its word, and the condition its waiters sleep on: made
-        /// where they lie when a window first reaches them, so no window is refused them.
-        static THREAD: os::StaticMutex<Option<usize>> = os::StaticMutex::new(None);
-        static FREED: os::StaticCondvar = os::StaticCondvar::new();
-
-        /// Why a window has no table.
-        #[derive(Debug, PartialEq, Eq)]
-        pub(in crate::scout) enum Unclaimed {
-            /// The calling thread's own window holds it: a scout asked from a scout's callback.
-            Reentered,
-            /// Another thread's window held it for the whole of the caller's budget.
-            Expired,
+        /// The bytes of the buffer a window under `limits` reads into.
+        fn buffer_bytes(limits: &SessionLimits) -> usize {
+            limits
+                .pico_multicast_batch_bytes()
+                .min(caps::PICO_MULTICAST_BATCH_BYTES)
         }
 
-        /// The table, held by one window at a time and given back when the claim is dropped.
-        pub(in crate::scout) struct Claim(());
-
-        impl Claim {
-            /// The table, waiting while another thread's window holds it, for at most `budget_ms`
-            /// as `now_ms` reads the time: the claim, and what is left of the budget.
-            pub(in crate::scout) fn within(
-                budget_ms: u64,
-                now_ms: impl Fn() -> u64,
-            ) -> Result<(Self, u64), Unclaimed> {
-                let me = os::current_word();
-                let freed = FREED.get();
-                let start = now_ms();
-                let mut thread = THREAD.get().lock();
-                loop {
-                    match *thread {
-                        None => {
-                            *thread = Some(me);
-                            let waited = now_ms().saturating_sub(start);
-                            return Ok((Self(()), budget_ms.saturating_sub(waited)));
-                        }
-                        Some(owner) if owner == me => return Err(Unclaimed::Reentered),
-                        Some(_) => {}
-                    }
-                    let waited = now_ms().saturating_sub(start);
-                    let Some(left) = budget_ms.checked_sub(waited).filter(|&left| left != 0) else {
-                        return Err(Unclaimed::Expired);
-                    };
-                    thread = freed.wait_timeout_ms(thread, left).0;
-                }
-            }
-
-            /// The table and the read buffer the claim holds, the buffer as long as the multicast
-            /// batch `limits` state, at most the build's.
-            pub(in crate::scout) fn parts(
-                &mut self,
-                limits: &SessionLimits,
-            ) -> (&mut HelloTable, &mut [u8]) {
-                // SAFETY: one claim exists at a time, and it lends the table and the buffer through
-                // `&mut self`.
-                let (table, buffer) = unsafe { (&mut *TABLE.0.get(), &mut *BUFFER.0.get()) };
-                let room = limits.pico_multicast_batch_bytes().min(buffer.len());
-                (table, buffer.get_mut(..room).unwrap_or_default())
-            }
-
-            /// The table a window recorded in, read after it ran.
-            pub(in crate::scout) fn table(&self) -> &HelloTable {
-                // SAFETY: one claim exists at a time, and its `parts` lend the table mutably only
-                // through `&mut self`, which this borrow excludes.
-                unsafe { &*TABLE.0.get() }
-            }
+        /// The bytes a window under `limits` takes.
+        pub(crate) fn bytes(limits: &SessionLimits) -> usize {
+            BUFFER_AT.saturating_add(buffer_bytes(limits))
         }
 
-        impl Drop for Claim {
-            fn drop(&mut self) {
-                release();
+        /// The table and the buffer laid over `storage`: an empty table and a buffer of zeroes,
+        /// written there and nowhere else.
+        ///
+        /// # Safety
+        /// `storage` is aligned to [`ALIGN`] and valid for writes of [`bytes`] under `limits`,
+        /// and nothing else reaches it while the parts are held.
+        pub(crate) unsafe fn lay<'a>(
+            storage: NonNull<u8>,
+            limits: &SessionLimits,
+        ) -> (&'a mut HelloTable, &'a mut [u8]) {
+            let len = buffer_bytes(limits);
+            // SAFETY: the caller's: the table lies at the aligned start and the buffer after it,
+            // both within `bytes(limits)`, and each is initialised before it is lent.
+            unsafe {
+                let table = storage.cast::<HelloTable>();
+                HelloTable::empty_in(table);
+                let buffer = storage.as_ptr().add(BUFFER_AT);
+                buffer.write_bytes(0, len);
+                (
+                    &mut *table.as_ptr(),
+                    core::slice::from_raw_parts_mut(buffer, len),
+                )
             }
-        }
-
-        /// Let the table go and wake its waiters. Out of line: a scout and an open's lookup each
-        /// let go of a claim, and a lock with a wake inlined at each was a copy of both.
-        #[inline(never)]
-        fn release() {
-            *THREAD.get().lock() = None;
-            FREED.get().notify_all();
         }
     }
 
-    /// The table for a window of `budget_ms` on `clock`, and what is left of the budget once it
-    /// is held; `None` when another thread's window held it for the whole budget, which is a window
-    /// nobody answered, and `ZEXT_ERR_SCOUT_REENTERED` for a scout asked from a scout's callback.
-    #[cfg(not(feature = "engine-tokio"))]
-    fn hold_table(clock: &Clock, budget_ms: u64) -> Result<Option<(table::Claim, u64)>, ZResult> {
-        use wz_capi_coop::ClockSource;
-        match table::Claim::within(budget_ms, || clock.now_us() / 1000) {
-            Ok(held) => Ok(Some(held)),
-            Err(table::Unclaimed::Expired) => Ok(None),
-            Err(table::Unclaimed::Reentered) => Err(ZEXT_ERR_SCOUT_REENTERED),
-        }
-    }
-
-    /// The clock a window is timed by: the system's, or the time base the scout's config names
-    /// (`time-base`), which a window then runs on as a session opened from that config does.
-    #[cfg(feature = "engine-tokio")]
-    pub(super) type Clock = wz_capi_core::runtime::runtime_impl::TokioTime;
     /// See the tokio engine's twin.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "time-base"))]
+    #[cfg(feature = "time-base")]
     pub(super) type Clock = crate::time_base::SessionClock;
     /// See the tokio engine's twin.
-    #[cfg(all(not(feature = "engine-tokio"), not(feature = "time-base")))]
+    #[cfg(not(feature = "time-base"))]
     pub(super) type Clock = crate::coop_host::Clock;
 
-    /// The clock of a window `cfg` scouts with. A clock made over a time base reads it only while
-    /// `cfg`, which holds it, lives: the caller keeps `cfg` for the window.
-    #[cfg(all(feature = "engine-tokio", feature = "time-base"))]
-    pub(super) fn clock_of(cfg: Option<&ConfigState>) -> Clock {
-        match cfg.and_then(|cfg| cfg.time_base.as_ref()) {
-            Some(time_base) => Clock::on_time_base(time_base.time()),
-            None => Clock::new(),
-        }
-    }
-
-    /// See the twin of the build with a time base.
-    #[cfg(all(feature = "engine-tokio", not(feature = "time-base")))]
-    pub(super) fn clock_of(_cfg: Option<&ConfigState>) -> Clock {
-        Clock::new()
-    }
-
     /// See the tokio engine's twin.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "time-base"))]
+    #[cfg(feature = "time-base")]
     pub(super) fn clock_of(cfg: Option<&ConfigState>) -> Clock {
         crate::time_base::session_clock(cfg.and_then(|cfg| cfg.time_base.as_ref()))
     }
 
     /// See the tokio engine's twin.
-    #[cfg(all(not(feature = "engine-tokio"), not(feature = "time-base")))]
+    #[cfg(not(feature = "time-base"))]
     pub(super) fn clock_of(_cfg: Option<&ConfigState>) -> Clock {
         crate::coop_host::clock()
     }
 
-    /// Scout `group:port` for `budget_ms` of `clock`, handing each peer that answered to
-    /// `on_hello` after the window, last responder first; the number delivered, or the code of a
-    /// window that could not be run.
-    #[cfg(feature = "engine-tokio")]
-    pub(super) fn run(
-        clock: &Clock,
-        ask: ScoutAsk,
-        policy: &SessionPolicy,
-        _limits: &SessionLimits,
-        on_hello: impl FnMut(&ScoutedHello),
-    ) -> Result<usize, ZResult> {
-        Ok(wz_capi_core::scouting::run_scout(
-            *clock, ask, policy, on_hello,
-        ))
+    /// What a window's Scout leaves by: with `scout`, the sockets of the interface the locator's
+    /// `#iface=` names, or of every interface, each set under the session's `multicast-loopback`
+    /// policy.
+    #[cfg(feature = "scout")]
+    pub(super) type Leaving<'a> = wz_capi_coop::scout::AskSockets<'a>;
+    /// With `scout-mcu` alone, nothing: the window's one datagram socket leaves by the stack's
+    /// route, as zenoh-pico's link does where it has no interface iterator, whatever interface the
+    /// locator names (`vendor/zenoh-pico/src/link/transport/udp/udp_zephyr.c` @
+    /// `_ZP_UNUSED(iface);`).
+    #[cfg(not(feature = "scout"))]
+    pub(super) type Leaving<'a> = core::marker::PhantomData<&'a str>;
+
+    /// What a window of a scout whose locator names `iface` leaves by under `policy`.
+    #[cfg(feature = "scout")]
+    pub(super) fn leaving<'a>(iface: Option<&'a str>, policy: &SessionPolicy) -> Leaving<'a> {
+        wz_capi_coop::scout::AskSockets {
+            interface: iface,
+            ttl: None,
+            loopback: policy.multicast_loopback(),
+        }
     }
 
-    /// Scout and answer the first node that replies, or `None` when none does in the window.
-    #[cfg(feature = "engine-tokio")]
-    pub(super) fn first(
-        clock: &Clock,
-        ask: ScoutAsk,
-        policy: &SessionPolicy,
-        _limits: &SessionLimits,
-    ) -> Result<Option<ScoutedHello>, ZResult> {
-        Ok(wz_capi_core::scouting::scout_first(*clock, ask, policy))
+    /// See the twin with `scout`.
+    #[cfg(not(feature = "scout"))]
+    pub(super) fn leaving<'a>(_iface: Option<&'a str>, _policy: &SessionPolicy) -> Leaving<'a> {
+        core::marker::PhantomData
     }
 
-    /// One window of the host's: over a socket for each interface with `scout`, over one datagram
-    /// socket of the stack the links run on with `scout-mcu` alone, as zenoh-pico scouts where it
-    /// has no interface iterator.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "scout"))]
+    /// One window of the host's: over a socket for each interface the window `leaving` asks by
+    /// with `scout`.
+    #[cfg(feature = "scout")]
     fn host_window(
         clock: &Clock,
         ask: ScoutAsk,
-        exit_on_first: bool,
+        leaving: Leaving<'_>,
         table: &mut HelloTable,
         buffer: &mut [u8],
     ) {
         wz_capi_coop::scout::scout_window::<crate::coop_host::Multicast, _>(
-            clock,
-            ask,
-            exit_on_first,
-            table,
-            buffer,
+            clock, ask, leaving, table, buffer,
         );
     }
 
-    /// See the host's window with `scout`.
-    #[cfg(all(not(feature = "engine-tokio"), not(feature = "scout")))]
+    /// Over one datagram socket of the stack the links run on with `scout-mcu` alone ([`Leaving`]).
+    #[cfg(not(feature = "scout"))]
     fn host_window(
         clock: &Clock,
         ask: ScoutAsk,
-        exit_on_first: bool,
+        _leaving: Leaving<'_>,
         table: &mut HelloTable,
         buffer: &mut [u8],
     ) {
-        crate::coop_host::scout_window(clock, ask, exit_on_first, table, buffer);
+        crate::coop_host::scout_window(clock, ask, table, buffer);
     }
 
-    /// One window of `ask` on `clock`, run on the table once it is held and for what is left of
-    /// the budget then, ending at the first Hello when `exit_on_first`: the table holding what the
-    /// window recorded, or `None` when another thread's window held it for the whole budget. The
-    /// one body a scout and an open's lookup both run, as zenoh-pico's `z_scout` and its open's
-    /// lookup both run `_z_scout_inner` (`vendor/zenoh-pico/src/net/session.c` @
-    /// `_z_hello_slist_t *hellos = _z_scout_inner(what, *zid, &mcast_locator, timeout, true);`).
-    /// Out of line, so each of them holds a call and not a copy of it.
-    #[cfg(not(feature = "engine-tokio"))]
-    #[inline(never)]
-    fn held_window(
+    /// Scout for the whole budget over the parts laid in `storage`, the Scout leaving as `leaving`
+    /// states, and hand each peer that answered to `on_hello` after the window, last responder
+    /// first; the number delivered.
+    ///
+    /// # Safety
+    /// `storage` is as [`storage::lay`] asks under `limits`, for the whole call.
+    pub(super) unsafe fn run(
         clock: &Clock,
         ask: ScoutAsk,
+        leaving: Leaving<'_>,
         limits: &SessionLimits,
-        exit_on_first: bool,
-    ) -> Result<Option<table::Claim>, ZResult> {
-        let Some((mut claim, budget_ms)) = hold_table(clock, ask.budget_ms)? else {
-            return Ok(None);
-        };
-        let (table, buffer) = claim.parts(limits);
-        host_window(
-            clock,
-            ScoutAsk { budget_ms, ..ask },
-            exit_on_first,
-            table,
-            buffer,
-        );
-        Ok(Some(claim))
-    }
-
-    /// Scout for the whole budget and hand each peer that answered to `on_hello` after the window,
-    /// last responder first; the number delivered.
-    #[cfg(not(feature = "engine-tokio"))]
-    pub(super) fn run(
-        clock: &Clock,
-        ask: ScoutAsk,
-        _policy: &SessionPolicy,
-        limits: &SessionLimits,
+        storage: core::ptr::NonNull<u8>,
         on_hello: impl FnMut(TableHello<'_>),
-    ) -> Result<usize, ZResult> {
-        Ok(held_window(clock, ask, limits, false)?
-            .map_or(0, |claim| claim.table().deliver_in_upstream_order(on_hello)))
-    }
-
-    /// Scout until the first node answers, which the table holds while the open reads it; `None`
-    /// when none does in the window.
-    #[cfg(not(feature = "engine-tokio"))]
-    pub(super) fn first(
-        clock: &Clock,
-        ask: ScoutAsk,
-        _policy: &SessionPolicy,
-        limits: &SessionLimits,
-    ) -> Result<Option<super::FirstHello>, ZResult> {
-        Ok(held_window(clock, ask, limits, true)?
-            .filter(|claim| claim.table().first().is_some())
-            .map(|claim| super::FirstHello { claim }))
-    }
-}
-
-/// The first node an open's lookup found, read where the window's table keeps it: the table is
-/// held until this is let go of, so the open checks the node's locators and the engine writes them
-/// into its rows with no copy of them in between, as zenoh-pico copies them once into its connect
-/// list (`vendor/zenoh-pico/src/net/session.c` @ `_z_string_svec_copy(locators, &hello->_locators, true);`).
-#[cfg(not(feature = "engine-tokio"))]
-pub(crate) struct FirstHello {
-    claim: window::table::Claim,
-}
-
-#[cfg(not(feature = "engine-tokio"))]
-impl FirstHello {
-    /// The node's Hello, where the window's table keeps it.
-    fn hello(&self) -> Option<TableHello<'_>> {
-        self.claim.table().first()
-    }
-
-    /// Whether the node named a locator to dial: one the open can lend.
-    fn names_a_locator(&self) -> bool {
-        self.views(&mut [""]) != 0
-    }
-
-    /// The node's locators written into `out` as views of its Hello, in the order it carried
-    /// them, as many as `out` holds; how many were written (`TableHello::read`).
-    pub(crate) fn views<'a>(&'a self, out: &mut [&'a str]) -> usize {
-        self.hello()
-            .and_then(|hello| hello.read(out))
-            .map_or(0, |read| read.kept)
+    ) -> usize {
+        // SAFETY: the caller's.
+        let (table, buffer) = unsafe { storage::lay(storage, limits) };
+        host_window(clock, ask, leaving, table, buffer);
+        table.deliver_in_upstream_order(on_hello)
     }
 }
 
@@ -468,18 +301,18 @@ pub(crate) struct HelloState {
 /// is stable when this moves. A hello the tokio engine hands its callback, or that a build without
 /// the process pools keeps (`z_hello_clone`). `repr(C)` with the hello first, so a handle to it is
 /// a handle to the hello.
-#[cfg(any(feature = "engine-tokio", test, not(wz_process_pools)))]
+#[cfg(test)]
 #[repr(C)]
 pub(crate) struct OwnedHello {
     hello: HelloState,
     _locators: Box<OwnedStringArray>,
 }
 
-#[cfg(any(feature = "engine-tokio", test, not(wz_process_pools)))]
+#[cfg(test)]
 impl OwnedHello {
     /// A hello that owns copies of `locators`, at most `count` of them, or [`NoRoom`] with
     /// nothing kept when the heap refuses a copy or the hello.
-    #[cfg(any(feature = "engine-tokio", test))]
+    #[cfg(test)]
     fn new<'a>(
         zid: z_id_t,
         whatami: z_whatami_t,
@@ -502,7 +335,7 @@ impl OwnedHello {
     }
 }
 
-#[cfg(any(feature = "engine-tokio", test, not(wz_process_pools)))]
+#[cfg(test)]
 impl core::ops::Deref for OwnedHello {
     type Target = HelloState;
 
@@ -571,7 +404,6 @@ fn lend_locators(
 /// Hand `on_hello` a Hello the window's table recorded, its locators lent from the table's own
 /// bytes. The table keeps the Hello whole; a delivery lends at most `SCOUT_HELLO_LOCATORS` of its
 /// locators, as many as a kept hello holds, and allocates nothing.
-#[cfg(not(feature = "engine-tokio"))]
 fn lend_hello(hello: TableHello<'_>, on_hello: &mut impl FnMut(&mut HelloState)) {
     let mut locators = [""; caps::SCOUT_HELLO_LOCATORS];
     let Some(read) = hello.read(&mut locators) else {
@@ -581,38 +413,6 @@ fn lend_hello(hello: TableHello<'_>, on_hello: &mut impl FnMut(&mut HelloState))
         z_id_t::from_wire(read.zid),
         whatami_of(read.whatami),
         locators.get(..read.kept).unwrap_or_default(),
-        on_hello,
-    );
-}
-
-/// Hand `on_hello` a Hello the tokio engine decoded onto the heap, its locators lent from its own
-/// strings. Such a Hello has no bound, so one with more locators than a table of views holds is
-/// handed through an array of its own copies; one whose copies the heap has no room for is not
-/// handed at all, and the scout goes on, as pico drops the hello it could not copy
-/// (`vendor/zenoh-pico/src/session/scout.c` @
-/// `_Z_CLEAN_RETURN_IF_ERR(ret, *hellos = _z_hello_slist_pop(*hellos));`) and reads on past it
-/// (`_Z_ERROR("Failed to receive scouting message from link %zu: %d", i, ret);`).
-#[cfg(feature = "engine-tokio")]
-fn lend_hello(hello: &ScoutedHello, on_hello: &mut impl FnMut(&mut HelloState)) {
-    let whatami = whatami_of(hello.whatami);
-    let zid = z_id_t::from_wire(&hello.zid);
-    let count = hello.locators.len();
-    if count > caps::SCOUT_HELLO_LOCATORS {
-        let locators = hello.locators.iter().map(String::as_bytes);
-        if let Ok(mut owned) = OwnedHello::new(zid, whatami, count, locators) {
-            on_hello(&mut owned.hello);
-        }
-        return;
-    }
-    let mut locators = [""; caps::SCOUT_HELLO_LOCATORS];
-    for (view, locator) in locators.iter_mut().zip(&hello.locators) {
-        *view = locator;
-    }
-    let count = hello.locators.len();
-    lend_locators(
-        zid,
-        whatami,
-        locators.get(..count).unwrap_or_default(),
         on_hello,
     );
 }
@@ -820,7 +620,6 @@ pub unsafe extern "C" fn z_hello_clone(
 /// The hello and the array are the forms that own nothing, over the object's own text, so letting
 /// go of a kept hello is giving its slot back, with no drop to run: zenoh-pico's `_z_hello_clear`
 /// frees only what its hello owns, and this one owns nothing apart from its slot.
-#[cfg(wz_process_pools)]
 #[repr(C)]
 pub(crate) struct KeptHello {
     hello: HelloState,
@@ -831,14 +630,11 @@ pub(crate) struct KeptHello {
 
 /// The locator text a kept hello holds: `SCOUT_HELLO_LOCATORS` locators of the build's
 /// `MAX_LOCATOR_LEN` bytes each, as many as a delivery lends.
-#[cfg(wz_process_pools)]
 type KeptHelloText = [u8; caps::SCOUT_HELLO_LOCATORS * caps::MAX_LOCATOR_LEN];
 
 /// The bytes of [`KeptHelloText`].
-#[cfg(wz_process_pools)]
 const KEPT_HELLO_TEXT: usize = core::mem::size_of::<KeptHelloText>();
 
-#[cfg(wz_process_pools)]
 impl KeptHello {
     /// Write a kept copy of `hello`, whose `count` locators fit, at `at`.
     ///
@@ -885,7 +681,6 @@ impl KeptHello {
 /// The bytes of the `k`th locator of `source`, none past its count: the one body every reader of
 /// a hello's locators for a kept copy calls, out of line, so each of their loops holds a call and
 /// not both kinds of the array's view.
-#[cfg(wz_process_pools)]
 #[inline(never)]
 fn locator_bytes(source: &StringArrayState, k: usize) -> &[u8] {
     let Some(view) = source.view(k) else {
@@ -898,7 +693,6 @@ fn locator_bytes(source: &StringArrayState, k: usize) -> &[u8] {
 
 /// A kept copy of `hello` in a slot of the pool of kept hellos, as the handle an owned hello
 /// holds; `None` when the pool has no free slot or the hello's locators do not fit one.
-#[cfg(wz_process_pools)]
 fn keep(hello: &HelloState) -> Option<*mut c_void> {
     let source = hello.locators();
     let count = source.len();
@@ -920,27 +714,8 @@ fn keep(hello: &HelloState) -> Option<*mut c_void> {
 ///
 /// # Safety
 /// `handle` is a live handle [`keep`] made, not used again.
-#[cfg(wz_process_pools)]
 unsafe fn drop_kept(handle: *mut c_void) {
     crate::object_slot::release(handle.cast::<KeptHello>());
-}
-
-/// A kept copy of `hello` on the heap, as the handle an owned hello holds: a build without the
-/// process pools keeps every locator, as its engine's sessions keep theirs.
-#[cfg(not(wz_process_pools))]
-fn keep(hello: &HelloState) -> Option<*mut c_void> {
-    let kept =
-        OwnedHello::owning(hello.zid, hello.whatami, hello.locators().copied().ok()?).ok()?;
-    Some(Box::into_raw(kept).cast::<c_void>())
-}
-
-/// Let go of a kept hello made by [`keep`].
-///
-/// # Safety
-/// `handle` is a live handle [`keep`] made, not used again.
-#[cfg(not(wz_process_pools))]
-unsafe fn drop_kept(handle: *mut c_void) {
-    drop(Box::from_raw(handle.cast::<OwnedHello>()));
 }
 
 crate::abi::impl_type_facts!(z_owned_hello_t, Some(drop_kept as unsafe fn(*mut c_void)));
@@ -1045,6 +820,23 @@ pub struct z_scout_options_t {
     pub what: z_what_t,
 }
 
+/// The scouting timeout's default as the options' `u32` holds it: the largest it holds for a
+/// default past it.
+const SCOUTING_TIMEOUT_DEFAULT_MS_U32: u32 = if SCOUTING_TIMEOUT_DEFAULT_MS > u32::MAX as u64 {
+    u32::MAX
+} else {
+    SCOUTING_TIMEOUT_DEFAULT_MS as u32
+};
+
+/// The defaults [`z_scout_options_default`] writes: the configuration's scouting timeout and
+/// what it scouts for, by default.
+static SCOUT_DEFAULTS: crate::option_defaults::Defaults = crate::option_defaults::Defaults::of::<
+    z_scout_options_t,
+>(crate::option_defaults::image!(&[
+    crate::option_defaults::preset!(z_scout_options_t, timeout_ms: u32 = SCOUTING_TIMEOUT_DEFAULT_MS_U32),
+    crate::option_defaults::preset!(z_scout_options_t, what: z_what_t = SCOUTING_WHAT_DEFAULT as z_what_t),
+]));
+
 /// Default scout options (pico `z_scout_options_default`) — the same values
 /// pico's config defaults carry, so the options form and the config form agree.
 ///
@@ -1052,33 +844,8 @@ pub struct z_scout_options_t {
 /// `options` must point to writable storage.
 #[no_mangle]
 pub unsafe extern "C" fn z_scout_options_default(options: *mut z_scout_options_t) {
-    if let Some(options) = options.as_mut() {
-        options.timeout_ms = u32::try_from(SCOUTING_TIMEOUT_DEFAULT_MS).unwrap_or(u32::MAX);
-        options.what = z_what_t::from(SCOUTING_WHAT_DEFAULT);
-    }
-}
-
-/// A fresh random scouting identity, from the same entropy source the session plane mints its
-/// per-session zid with, or `None` when there is none to draw (a profile that cannot open a
-/// session either), which asks as nobody.
-fn fresh_scout_zid() -> Option<SessionZid> {
-    let mut zid = [0u8; 16];
-    draw_zid_bytes(&mut zid)?;
-    SessionZid::new(&zid).ok()
-}
-
-/// The tokio engine's sessions draw from the host's generator, which the `getrandom` crate reads.
-#[cfg(feature = "engine-tokio")]
-fn draw_zid_bytes(zid: &mut [u8; 16]) -> Option<()> {
-    getrandom::getrandom(zid).ok()
-}
-
-/// The cooperative engine's sessions draw from the random source the build's host hands the engine
-/// (`crate::coop_host`): the host's kernel, or a Zephyr image's board, which has no `getrandom`.
-#[cfg(not(feature = "engine-tokio"))]
-fn draw_zid_bytes(zid: &mut [u8; 16]) -> Option<()> {
-    use wz_session_core::entropy::EntropySource;
-    crate::coop_host::entropy().try_fill_bytes(zid).ok()
+    // SAFETY: the caller's.
+    unsafe { crate::option_defaults::write_defaults(options.cast(), &SCOUT_DEFAULTS) };
 }
 
 /// What a scout reads from a pico config: each key's value, or pico's default for it.
@@ -1135,62 +902,64 @@ fn config_number(text: Option<&str>) -> Option<u32> {
     text?.parse::<u32>().ok()
 }
 
-/// The locators a `z_open` whose config names none opens on: pico's `_z_locators_by_scout`,
-/// which scouts with the config's `what`, group and budget, stops at the first Hello, and
-/// hands that node's locators to the open as its connect locators
+/// The sockets a session's lookup asks by: a socket for each interface, as the window's, where
+/// the build scouts by them (`scout`), and one datagram socket of the stack the links run on
+/// otherwise (`scout-mcu`), as zenoh-pico's open scouts where it has no interface iterator.
+#[cfg(feature = "scout")]
+type LookupSockets = wz_capi_coop::scout::LookMembers<crate::coop_host::Multicast>;
+/// See the twin with `scout`.
+#[cfg(not(feature = "scout"))]
+type LookupSockets = wz_capi_coop::scout_datagram::LookSocket<crate::coop_host::Datagram>;
+
+/// The calls of the sockets a session's lookup asks by ([`LookupSockets`]).
+pub(crate) static LOOKUP: wz_capi_coop::look_up::LookupPort =
+    wz_capi_coop::look_up::LookupPort::of::<LookupSockets>();
+
+/// The place a session's lookup holds its sockets and its buffers in, which the session's arena
+/// lays out (`crate::object_slot::held_places`).
+pub(crate) const LOOKUP_PLACE: core::alloc::Layout =
+    wz_capi_coop::look_up::LookupPort::of::<LookupSockets>().layout();
+
+/// The group and the interface a scout's `locator` names, or `Z_EINVAL` for one the scout refuses,
+/// the refusal named in the log (`wz_session_core::scouting_host::parse_multicast_locator`).
+fn scouting_locator(locator: &str) -> Result<ScoutingLocator<'_>, ZResult> {
+    parse_multicast_locator(locator).map_err(|refused| {
+        wz_session_core::diag_warn!("scout: the locator {locator} is refused: {refused:?}");
+        crate::result::Z_EINVAL
+    })
+}
+
+/// The lookup a `z_open` whose config names no locator runs as the first dial of its walk:
+/// pico's `_z_locators_by_scout`, which scouts with the config's `what`, group and budget in one
+/// window, stops at the first Hello, and dials that node's locators
 /// (`vendor/zenoh-pico/src/net/session.c` @
-/// `ret = _z_locators_by_scout(config, zid, &connect_locators);`). Nobody answering, or a
-/// node that answered with no locator, is `Z_ERR_SCOUT_NO_RESULTS`, as there; a group this
-/// crate cannot scout on is `Z_EINVAL`, as `z_scout` answers it.
-///
-/// pico's lookup names the session's zid, which it minted when the config stated none; the
-/// engine mints this session's later, so a config that states none asks with a fresh one.
-///
-/// `policy` and `limits` are the snapshots the open resolved, which the lookup's window is run
-/// under.
-pub(crate) fn locators_by_scout(
+/// `ret = _z_locators_by_scout(config, zid, &connect_locators);`), each Scout naming the session's
+/// zid and leaving by the interface the group's `#iface=` names, or by every interface. Under `policy`'s `lookup-after-loss` it looks again each time the walk starts again after
+/// a loss, as pico's reopen runs the whole open again (`vendor/zenoh-pico/src/net/session.c` @
+/// `z_result_t ret = _z_open(&zs, &s->_config, &s->_local_zid);`). A group this crate cannot
+/// scout on is `Z_EINVAL`, as `z_scout` answers it.
+pub(crate) fn look_ask(
     cfg: &ConfigState,
     policy: &SessionPolicy,
-    limits: &SessionLimits,
-) -> Result<ScoutedNode, ZResult> {
+) -> Result<wz_capi_coop::look_up::LookAsk, ZResult> {
     let read = ScoutConfig::read(Some(cfg))?;
-    let Some((group, port)) = parse_multicast_locator(read.locator) else {
-        return Err(crate::result::Z_EINVAL);
-    };
-    let zid = read.zid.or_else(fresh_scout_zid);
-    // On the time base the config names, which `cfg` holds for the window, as the session opened
-    // from it will run on.
-    let clock = window::clock_of(Some(cfg));
-    window::first(
-        &clock,
-        ScoutAsk::under((group, port), read.what, zid, read.budget_ms, policy),
-        policy,
-        limits,
-    )?
-    .and_then(node_of)
-    .ok_or(crate::result::Z_ERR_SCOUT_NO_RESULTS)
-}
-
-/// The node an open's lookup found, as the engine the build runs keeps it: the tokio engine dials
-/// texts of its own, the cooperative engine reads the node's row where the window keeps it.
-#[cfg(feature = "engine-tokio")]
-pub(crate) type ScoutedNode = Vec<String>;
-/// See the tokio engine's twin.
-#[cfg(not(feature = "engine-tokio"))]
-pub(crate) type ScoutedNode = FirstHello;
-
-/// What a lookup's first Hello gives the open: its locators, or nothing for a node that answered
-/// with none.
-#[cfg(feature = "engine-tokio")]
-fn node_of(hello: wz_session_core::scouting_host::ScoutedHello) -> Option<ScoutedNode> {
-    Some(hello.locators).filter(|locators| !locators.is_empty())
-}
-
-/// See the tokio engine's twin.
-#[cfg(not(feature = "engine-tokio"))]
-fn node_of(hello: FirstHello) -> Option<ScoutedNode> {
-    let named = hello.names_a_locator();
-    named.then_some(hello)
+    let locator = scouting_locator(read.locator)?;
+    Ok(wz_capi_coop::look_up::LookAsk {
+        port: &LOOKUP,
+        scout: ScoutAsk::under(locator.group, read.what, None, read.budget_ms, policy),
+        sockets: wz_capi_coop::look_up::LookSockets {
+            interface: locator.iface.map(alloc::string::String::from),
+            ttl: None,
+            loopback: policy.multicast_loopback(),
+        },
+        names_session: true,
+        asks_again: false,
+        after_loss: policy.lookup_after_loss(),
+        // A pico session's open states no runtime limit of its own: it opens under the build's.
+        dials: wz_capi_coop::look_up::LookAsk::dials_under(
+            &wz_session_core::limits::RuntimeLimits::defaults(),
+        ),
+    })
 }
 
 /// Active multicast scouting (pico `z_scout`).
@@ -1209,6 +978,11 @@ fn node_of(hello: FirstHello) -> Option<ScoutedNode> {
 /// it states none, as upstream's starts from `_z_id_empty()`; an id `z_open`
 /// would refuse is refused here with the same `Z_EINVAL`.
 ///
+/// The window's table of Hellos and its read buffer lie in this call's frame
+/// (`WindowFrame`), where zenoh-pico keeps its Hellos on the heap: nothing of
+/// the scout outlives the call, and a scout asked on another thread or from
+/// inside this one's callback runs a window of its own.
+///
 /// # Safety
 /// `config` and `callback` must be live moved values; both are consumed.
 #[no_mangle]
@@ -1216,6 +990,107 @@ pub unsafe extern "C" fn z_scout(
     config: *mut crate::abi::z_moved_config_t,
     callback: *mut z_moved_closure_hello_t,
     options: *const z_scout_options_t,
+) -> ZResult {
+    let mut frame = WindowFrame(core::mem::MaybeUninit::uninit());
+    // SAFETY: the caller's; the frame outlives the call it is lent for.
+    unsafe { scout_lent(config, callback, options, frame.lent()) }
+}
+
+/// The storage `z_scout` lends its window for the call, in its own frame: the library keeps no
+/// table of its own and takes nothing from a heap, and a program that lends memory of its own
+/// scouts through `zext_scout_in`.
+#[repr(C, align(16))]
+struct WindowFrame(core::mem::MaybeUninit<[u8; window::storage::MOST]>);
+
+const _: () = assert!(core::mem::align_of::<WindowFrame>() == window::storage::ALIGN);
+
+impl WindowFrame {
+    fn lent(&mut self) -> Lent {
+        Lent {
+            at: self.0.as_mut_ptr().cast(),
+            len: core::mem::size_of::<Self>(),
+        }
+    }
+}
+
+/// Memory a scout's window is laid in for the call, and its length.
+#[derive(Clone, Copy)]
+struct Lent {
+    at: *mut c_void,
+    len: usize,
+}
+
+/// The bytes `zext_scout_in` takes for a scout of `config`, in `out`: its window's table of
+/// Hellos and the buffer it reads each datagram into, under the limits `config`'s policies
+/// resolve to, as `z_open` resolves them. `Z_OK`; `Z_ERR_NULL` for a null `out` or `config`;
+/// the open's code for a config whose policies or limits the build refuses. `out` is 0 on each
+/// error. The config is read, not consumed.
+///
+/// # Safety
+/// `config` is null or a live loaned config; `out` is null or writable.
+#[cfg(feature = "scout-storage")]
+#[no_mangle]
+pub unsafe extern "C" fn zext_scout_storage_size(
+    config: *const crate::abi::z_loaned_config_t,
+    out: *mut usize,
+) -> ZResult {
+    crate::ffi::guarded(|| {
+        if out.is_null() {
+            return crate::result::Z_ERR_NULL;
+        }
+        // SAFETY: the caller's: `out` is writable and `config` null or live.
+        unsafe {
+            out.write(0);
+            let Some(cfg) =
+                crate::abi::handle_ref::<crate::abi::z_loaned_config_t, ConfigState>(config)
+            else {
+                return crate::result::Z_ERR_NULL;
+            };
+            match crate::session::resolve_snapshots(&cfg.policies) {
+                Ok((_, limits)) => {
+                    out.write(window::storage::bytes(&limits));
+                    crate::result::Z_OK
+                }
+                Err(code) => code,
+            }
+        }
+    })
+}
+
+/// `z_scout` with its window laid in `len` bytes at `storage` that the program lends for the
+/// call, in place of `z_scout`'s own frame: when it returns, nothing of the scout is held and the
+/// storage is the program's again. It answers as `z_scout` does, and `Z_ERR_NULL` for a null
+/// `storage`, `Z_EINVAL` for storage not aligned to 16 and `_Z_ERR_SYSTEM_OUT_OF_MEMORY` for a
+/// `len` under what `zext_scout_storage_size` answers for the config, each before anything is
+/// sent or written at `storage`; the config and the closure are consumed on every answer but
+/// `Z_EINVAL` for either null, as `z_scout` consumes them.
+///
+/// # Safety
+/// As `z_scout`'s; `storage` is null or `len` writable bytes nothing else reaches during the call.
+#[cfg(feature = "scout-storage")]
+#[no_mangle]
+pub unsafe extern "C" fn zext_scout_in(
+    config: *mut crate::abi::z_moved_config_t,
+    callback: *mut z_moved_closure_hello_t,
+    options: *const z_scout_options_t,
+    storage: *mut c_void,
+    len: usize,
+) -> ZResult {
+    // SAFETY: the caller's.
+    unsafe { scout_lent(config, callback, options, Lent { at: storage, len }) }
+}
+
+/// The body of `z_scout` and `zext_scout_in`: the scout over the window laid in `storage`,
+/// `config` and `callback` consumed on every answer but `Z_EINVAL` for either null.
+///
+/// # Safety
+/// `config` and `callback` are null or live moved values; `options` is null or live; `storage`
+/// is null or `len` writable bytes the caller does not touch during the call.
+unsafe fn scout_lent(
+    config: *mut crate::abi::z_moved_config_t,
+    callback: *mut z_moved_closure_hello_t,
+    options: *const z_scout_options_t,
+    storage: Lent,
 ) -> ZResult {
     if config.is_null() || callback.is_null() {
         return crate::result::Z_EINVAL;
@@ -1234,7 +1109,7 @@ pub unsafe extern "C" fn z_scout(
     let config_handle = (*config)._this.handle;
     (*config)._this = crate::abi::z_owned_config_t::null_value();
     let cfg = crate::object_slot::Placed::from_raw(config_handle as *mut ConfigState);
-    let scouted = scout_for(cfg.as_deref(), options, |hello| {
+    let scouted = scout_for(cfg.as_deref(), options, storage, |hello| {
         // The callback takes a MUTABLE loaned pointer (pico's signature), but
         // this side keeps ownership: the state lives in `lend_hello`'s frame
         // for the call, matching upstream, where the hello is owned by the
@@ -1255,18 +1130,24 @@ pub unsafe extern "C" fn z_scout(
     if let Some(drop_fn) = user_drop {
         drop_fn(user_ctx);
     }
+    // What the scout told the library's log is handed on as it returns, on the caller's thread.
+    wz_session_core::diag::flush();
     scouted
 }
 
-/// The scout `z_scout` asks of `cfg` and `options`, each Hello handed to `on_hello`: `Z_OK`, or
-/// the code of a config the scout refuses or of a window that could not be run. The caller lets
-/// go of the config and the closure after it, whatever it answers.
+/// The scout `z_scout` asks of `cfg` and `options` over the window laid in `storage`, each Hello
+/// handed to `on_hello`: `Z_OK`, or the code of a config the scout refuses, `Z_ERR_NULL` for no
+/// storage, `Z_EINVAL` for storage not aligned to 16 and `_Z_ERR_SYSTEM_OUT_OF_MEMORY` for less
+/// than the window takes under the config's limits, nothing written there. The caller lets go of
+/// the config and the closure after it, whatever it answers.
 ///
 /// # Safety
-/// `options` is null or a live `z_scout_options_t` the program handed `z_scout`.
+/// `options` is null or a live `z_scout_options_t` the program handed `z_scout`; `storage` as
+/// [`scout_lent`]'s.
 unsafe fn scout_for(
     cfg: Option<&ConfigState>,
     options: *const z_scout_options_t,
+    storage: Lent,
     on_hello: impl FnMut(&mut HelloState),
 ) -> ZResult {
     let read = match ScoutConfig::read(cfg) {
@@ -1282,6 +1163,15 @@ unsafe fn scout_for(
             Ok(snapshots) => snapshots,
             Err(code) => return code,
         };
+    let Some(at) = core::ptr::NonNull::new(storage.at.cast::<u8>()) else {
+        return crate::result::Z_ERR_NULL;
+    };
+    if at.as_ptr().align_offset(window::storage::ALIGN) != 0 {
+        return crate::result::Z_EINVAL;
+    }
+    if storage.len < window::storage::bytes(&limits) {
+        return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
+    }
     // The window's clock: the time base the config names, which `cfg` holds and the caller
     // keeps for the window, or the system's.
     let clock = window::clock_of(cfg);
@@ -1294,19 +1184,20 @@ unsafe fn scout_for(
         None => (read.what, read.budget_ms),
     };
     let ScoutConfig { locator, zid, .. } = read;
-    let Some((group, port)) = parse_multicast_locator(locator) else {
-        return crate::result::Z_EINVAL;
+    let scouting = match scouting_locator(locator) {
+        Ok(scouting) => scouting,
+        Err(code) => return code,
     };
-    let ask = ScoutAsk::under((group, port), what, zid, budget_ms, &policy);
-    match run_scout(&clock, ask, &policy, &limits, on_hello) {
-        Ok(_) => crate::result::Z_OK,
-        Err(code) => code,
-    }
+    let ask = ScoutAsk::under(scouting.group, what, zid, budget_ms, &policy);
+    let leaving = window::leaving(scouting.iface, &policy);
+    // SAFETY: `at` is aligned and holds what the window takes under `limits`, the caller's for
+    // the call.
+    unsafe { run_scout(&clock, ask, leaving, &limits, at, on_hello) };
+    crate::result::Z_OK
 }
 
-/// Drive one scouting window for `budget_ms` and hand each peer that answered
-/// to `on_hello`. Returns the number delivered, or the code of a window that
-/// could not be run (the cooperative engine's table held by another window).
+/// Drive one scouting window for `budget_ms` over the parts laid in `storage` and hand each peer
+/// that answered to `on_hello`. Returns the number delivered.
 ///
 /// DELEGATES to the window of the engine the build runs (`window::run`), whose rules are the
 /// session's. This function used to carry its own copy of that loop, and the copy is what let
@@ -1320,18 +1211,25 @@ unsafe fn scout_for(
 /// upstream rather than twice here and there.
 ///
 /// All this side keeps is the ABI mapping: a scouted hello becomes the `HelloState` behind
-/// pico's `z_loaned_hello_t`. `policy` and `limits` are the scout's snapshots, handed to the
-/// window.
-fn run_scout(
+/// pico's `z_loaned_hello_t`. The Scout leaves as `leaving` states, and `limits` is the
+/// scout's snapshot, handed to the window.
+///
+/// # Safety
+/// `storage` as [`window::run`]'s.
+unsafe fn run_scout(
     clock: &window::Clock,
     ask: ScoutAsk,
-    policy: &SessionPolicy,
+    leaving: window::Leaving<'_>,
     limits: &SessionLimits,
+    storage: core::ptr::NonNull<u8>,
     mut on_hello: impl FnMut(&mut HelloState),
-) -> Result<usize, ZResult> {
-    window::run(clock, ask, policy, limits, |hello| {
-        lend_hello(hello, &mut on_hello)
-    })
+) -> usize {
+    // SAFETY: the caller's.
+    unsafe {
+        window::run(clock, ask, leaving, limits, storage, |hello| {
+            lend_hello(hello, &mut on_hello)
+        })
+    }
 }
 
 /// Adopt a loaned hello into an owned one (pico `z_hello_take_from_loaned`).
@@ -1368,8 +1266,40 @@ mod tests {
     use super::*;
     use crate::string_array::{z_string_array_get, z_string_array_len};
     use wz_session_core::ext_admit::ScoutingExtRule;
-    #[cfg(not(feature = "engine-tokio"))]
     use wz_session_core::scouting_host::{hello_table::HelloTable, window::HelloRecord};
+
+    /// A scout takes the locator keys zenoh-pico's link reads, `tout` and `join` beside `iface`,
+    /// and answers a key it does not read with `Z_EINVAL`, as it answers a group it cannot scout
+    /// on. Turned red by a scout that refuses one of zenoh-pico's keys or reads past another.
+    #[test]
+    fn a_scout_takes_picos_locator_keys_and_refuses_any_other() {
+        let iface = |locator| scouting_locator(locator).map(|read| read.iface);
+        assert_eq!(
+            iface("udp/224.0.0.224:7446#iface=lo;tout=100;join=224.0.0.225"),
+            Ok(Some("lo"))
+        );
+        assert_eq!(iface("udp/224.0.0.224:7446#tout=100"), Ok(None));
+        assert_eq!(
+            iface("udp/224.0.0.224:7446#iface=lo;ttl=1"),
+            Err(crate::result::Z_EINVAL)
+        );
+        assert_eq!(iface("tcp/224.0.0.224:7446"), Err(crate::result::Z_EINVAL));
+    }
+
+    /// The scout's default is written by its own row through the one writer: the configuration's
+    /// timeout and what it scouts for. Turned red by a default door that writes its struct itself
+    /// or by another door's row, or a default that parts from the configuration's.
+    #[test]
+    fn the_scout_default_is_written_by_its_row() {
+        // SAFETY: the door fills a struct of its own type.
+        let bytes = crate::option_defaults::defaulted(&SCOUT_DEFAULTS, |at| unsafe {
+            z_scout_options_default(at.cast());
+        });
+        // SAFETY: `bytes` holds the struct the door wrote, every field written.
+        let options = unsafe { bytes.as_ptr().cast::<z_scout_options_t>().read_unaligned() };
+        assert_eq!(u64::from(options.timeout_ms), SCOUTING_TIMEOUT_DEFAULT_MS);
+        assert_eq!(options.what, z_what_t::from(SCOUTING_WHAT_DEFAULT));
+    }
 
     /// The three C-allocated structs of this plane, pinned against the sizes
     /// MEASURED off the pinned zenoh-pico headers on a 64-bit host (56 / 32 / 24). A C
@@ -1773,16 +1703,6 @@ mod tests {
     /// return value on the stack would pass a same-statement read and dangle
     /// the moment the caller stored it — this holds the pointer across a
     /// second call before reading through it.
-    /// A scout that names no id asks as a fresh one, drawn from the source the build's sessions
-    /// mint theirs from: two draws are two ids, and neither is the all-zero id no node has.
-    #[test]
-    fn a_scout_without_an_id_draws_a_fresh_one_each_time() {
-        let first = fresh_scout_zid().expect("the build's random source gave no id");
-        let second = fresh_scout_zid().expect("the build's random source gave no second id");
-        assert_eq!(first.as_slice().len(), 16);
-        assert!(first != second, "two draws gave one id");
-    }
-
     #[test]
     fn hello_lends_a_locator_array_that_outlives_the_call() {
         let state = OwnedHello::new(
@@ -1805,41 +1725,8 @@ mod tests {
     }
     /// The bytes of each of `locators`, as a hello's copies are made from: read by the tests of a
     /// kept hello, which lies in the process pools.
-    #[cfg(wz_process_pools)]
     fn bytes_of(locators: &[String]) -> impl Iterator<Item = &[u8]> {
         locators.iter().map(String::as_bytes)
-    }
-
-    /// A Hello too long for a table of views, met by a full heap while a scout hands it on, is not
-    /// handed to the callback, and nothing ends the program; a Hello the table of views holds
-    /// takes no copy and is handed all the same.
-    ///
-    /// # Control
-    ///
-    /// Copies whose refusal ends the program (`Box::new`, `handle_alloc_error`) abort the test
-    /// binary; a delivery of a hello whose copies were refused counts one long hello and reds.
-    #[cfg(feature = "engine-tokio")]
-    #[test]
-    fn a_full_heap_drops_a_long_hello_and_the_scout_goes_on() {
-        let long = scouted(caps::SCOUT_HELLO_LOCATORS + 1);
-        let short = scouted(caps::SCOUT_HELLO_LOCATORS.min(2));
-        let mut seen = 0;
-        crate::test_heap::refused(|| {
-            for hello in [&long, &short] {
-                lend_hello(hello, &mut |state: &mut HelloState| {
-                    let loaned = lent_to_callback(state);
-                    // SAFETY: a live hello, lent for this call.
-                    let count = unsafe { z_string_array_len(zp_hello_locators(&loaned)) };
-                    assert_eq!(
-                        count,
-                        short.locators.len(),
-                        "only the short hello is handed"
-                    );
-                    seen += 1;
-                });
-            }
-        });
-        assert_eq!(seen, 1);
     }
 
     /// The loaned form of the hello `state`, as a scout hands it to the callback.
@@ -1855,21 +1742,8 @@ mod tests {
         (0..count).map(|k| format!("tcp/10.0.0.{k}:7447")).collect()
     }
 
-    /// A Hello of `count` locators from the node whose id is all `7`s, as the tokio engine
-    /// decodes it.
-    #[cfg(feature = "engine-tokio")]
-    fn scouted(count: usize) -> ScoutedHello {
-        ScoutedHello {
-            version: 9,
-            whatami: None,
-            zid: SessionZid::from([7; 16]),
-            locators: locators(count),
-        }
-    }
-
     /// A table that recorded one Hello of `count` locators from a peer whose id is all `7`s, as
     /// the cooperative engine's window records it.
-    #[cfg(not(feature = "engine-tokio"))]
     fn recorded(count: usize) -> Box<HelloTable> {
         let locators = locators(count);
         // [S_MID_HELLO | L][version][cbyte: peer, a zid of 16 bytes][zid][n]([len][locator])*
@@ -1904,77 +1778,10 @@ mod tests {
         (views, z_hello_whatami(&loaned))
     }
 
-    /// A scouted Hello is handed to the callback with its locators lent from its own strings:
-    /// each view the callback reads points at the bytes the window decoded, so a delivery copies
-    /// none of them. Turned red by a delivery that copies the locators.
-    #[cfg(feature = "engine-tokio")]
-    #[test]
-    fn a_delivered_hello_lends_the_scouted_locators() {
-        for count in [
-            caps::SCOUT_HELLO_LOCATORS.min(2),
-            caps::SCOUT_HELLO_LOCATORS,
-        ] {
-            let hello = scouted(count);
-            let mut seen = 0;
-            lend_hello(&hello, &mut |state: &mut HelloState| {
-                // SAFETY: a live hello, lent for this call.
-                let (views, whatami) = unsafe { lent_views(state) };
-                let wanted: Vec<_> = hello
-                    .locators
-                    .iter()
-                    .map(|l| (l.as_ptr(), l.len()))
-                    .collect();
-                assert_eq!(views, wanted, "each of {count} locators is lent");
-                assert_eq!(whatami, 0, "a role no bits map to reads as none");
-                seen += 1;
-            });
-            assert_eq!(seen, 1);
-        }
-    }
-
-    /// A Hello with more locators than the table of views holds is handed whole, through copies,
-    /// and a clone of a delivered hello, lent or not, owns copies that outlive the scouted Hello.
-    /// A build with the process pools keeps a clone in a slot of `SCOUT_HELLO_LOCATORS` rows, so
-    /// there the clone of the longer Hello is refused with `Z_ERR_SYSTEM_OUT_OF_MEMORY` and the
-    /// destination stays the gravestone. Turned red by a clone that keeps fewer locators than it
-    /// was lent, or by a pooled clone that writes past its slot instead of refusing.
-    #[cfg(feature = "engine-tokio")]
-    #[test]
-    fn a_long_hello_is_handed_whole_and_a_clone_outlives_the_scouted_one() {
-        for count in [
-            caps::SCOUT_HELLO_LOCATORS.min(2),
-            caps::SCOUT_HELLO_LOCATORS + 1,
-        ] {
-            let kept = cfg!(not(wz_process_pools)) || count <= caps::SCOUT_HELLO_LOCATORS;
-            let hello = scouted(count);
-            let mut cloned = z_owned_hello_t::null_value();
-            lend_hello(&hello, &mut |state: &mut HelloState| {
-                let loaned = lent_to_callback(state);
-                // SAFETY: a live hello, lent for this call, and a writable destination.
-                unsafe {
-                    assert_eq!(z_string_array_len(zp_hello_locators(&loaned)), count);
-                    let rc = z_hello_clone(&mut cloned, &loaned);
-                    if kept {
-                        assert_eq!(rc, crate::result::Z_OK);
-                    } else {
-                        assert_eq!(rc, crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
-                        assert!(!z_internal_hello_check(&cloned), "nothing was kept");
-                    }
-                }
-            });
-            drop(hello);
-            if kept {
-                // SAFETY: the clone is a live owned hello, dropped once.
-                unsafe { assert_the_clone_holds(&mut cloned, count) };
-            }
-        }
-    }
-
     /// A recorded Hello is lent from the table's own bytes: each view the callback reads points
     /// into the bytes the Hello arrived in, so a delivery copies no locator, and its role is the
     /// API's. Turned red by a delivery that copies the locators or lends a view short of the
     /// Hello's count.
-    #[cfg(not(feature = "engine-tokio"))]
     #[test]
     fn a_recorded_hello_lends_the_tables_bytes() {
         for count in [
@@ -2006,7 +1813,6 @@ mod tests {
     /// A recorded Hello with more locators than a delivery's views lends as many as they hold, in
     /// the order it carried them, and the clone of a delivered hello owns copies that outlive the
     /// table. Turned red by a delivery that drops the Hello or lends past its views.
-    #[cfg(not(feature = "engine-tokio"))]
     #[test]
     fn a_long_recorded_hello_lends_its_first_locators_and_a_clone_outlives_the_table() {
         for count in [
@@ -2053,76 +1859,258 @@ mod tests {
         z_hello_drop(z_hello_move(cloned));
     }
 
-    /// The cooperative engine's table of Hellos is one: a scout asked on the thread whose window
-    /// holds it is refused at once, another thread's waits for it and has it once it is given back,
-    /// with what is left of its budget, and one whose budget runs out first goes without. Turned red
-    /// by a table claimed twice at once, a re-entered scout that waits, or a waiter that is not woken.
+    /// Storage a test lends a window, aligned as the window asks.
+    #[repr(C, align(16))]
+    #[derive(Clone, Copy)]
+    struct Aligned([u8; 16]);
+
+    /// A config of a group nobody answers, scouted for `budget_ms`, moved as a program moves one.
+    fn quiet_config(budget_ms: &str) -> crate::abi::z_moved_config_t {
+        let mut cfg = ConfigState::default();
+        cfg.insert(Z_CONFIG_MULTICAST_LOCATOR_KEY, "udp/239.255.91.79:47481");
+        cfg.insert(Z_CONFIG_SCOUTING_TIMEOUT_KEY, budget_ms);
+        crate::abi::z_moved_config_t {
+            _this: crate::abi::z_owned_config_t {
+                handle: Box::into_raw(Box::new(cfg)) as *mut c_void,
+                _pad: [core::ptr::null_mut(); 3],
+            },
+        }
+    }
+
+    /// Count a closure's drops in the `AtomicUsize` at `context`.
+    unsafe extern "C" fn count_closure_drop(context: *mut c_void) {
+        (*(context as *const core::sync::atomic::AtomicUsize))
+            .fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// A closure with no call whose drop is counted in `drops`, moved as a program moves one.
+    fn counted_closure(drops: &core::sync::atomic::AtomicUsize) -> z_moved_closure_hello_t {
+        z_moved_closure_hello_t {
+            _this: z_owned_closure_hello_t {
+                context: core::ptr::from_ref(drops).cast_mut().cast(),
+                call: None,
+                drop: Some(count_closure_drop),
+            },
+        }
+    }
+
+    /// The bytes a window takes under the defaults' limits.
+    fn default_window_bytes() -> usize {
+        let unstated = PolicyStatements::none();
+        let (_, limits) =
+            crate::session::resolve_snapshots(&unstated).expect("the defaults are resolved");
+        window::storage::bytes(&limits)
+    }
+
+    /// A window lent no storage, storage off its alignment or a byte short of what it takes is
+    /// refused before anything is sent, writes nothing in the storage, and consumes the config and
+    /// the closure as every refusal of a scout does; what `z_scout` lends from its frame holds the
+    /// most a window takes. Turned red by a window laid over storage it was not lent whole, or a
+    /// refusal that keeps the closure.
+    #[test]
+    fn a_window_lent_no_short_or_misplaced_storage_is_refused_and_writes_nothing_there() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+
+        let need = default_window_bytes();
+        assert!(need <= window::storage::MOST, "the frame holds a window");
+        let mut held = vec![Aligned([0xA5; 16]); need.div_ceil(16).saturating_add(2)];
+        let base = held.as_mut_ptr().cast::<u8>();
+        let cases = [
+            (core::ptr::null_mut(), need, crate::result::Z_ERR_NULL),
+            (base.wrapping_add(1), need, crate::result::Z_EINVAL),
+            (
+                base,
+                need.saturating_sub(1),
+                crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
+            ),
+        ];
+        for (at, len, refused) in cases {
+            let drops = AtomicUsize::new(0);
+            let mut config = quiet_config("50");
+            let mut closure = counted_closure(&drops);
+            let storage = Lent { at: at.cast(), len };
+            // SAFETY: both values are live locals, and the scout consumes them; the storage is
+            // the test's.
+            let answered =
+                unsafe { scout_lent(&mut config, &mut closure, core::ptr::null(), storage) };
+            assert_eq!(answered, refused, "{len} bytes at {at:?}");
+            assert_eq!(
+                drops.load(Ordering::SeqCst),
+                1,
+                "the closure's drop ran once"
+            );
+            assert!(config._this.handle.is_null(), "the config was consumed");
+        }
+        assert!(
+            held.iter().all(|chunk| chunk.0 == [0xA5; 16]),
+            "a refused window writes nothing in its storage"
+        );
+    }
+
+    /// A window lent exactly the bytes it takes runs to its end and writes nothing outside them.
+    /// Over the host's sockets, on a group nobody answers. Turned red by a buffer or a table laid
+    /// past what `zext_scout_storage_size` answers.
     #[cfg(feature = "os-host")]
     #[test]
-    fn the_static_table_is_waited_for_and_refused_only_to_its_own_thread() {
-        use std::time::{Duration, Instant};
+    fn a_window_writes_nothing_outside_the_storage_it_is_lent() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
 
-        let epoch = Instant::now();
-        let now_ms = move || epoch.elapsed().as_millis() as u64;
-        let (held, _) = window::table::Claim::within(5_000, now_ms).expect("the table is had");
-        let started = Instant::now();
-        assert_eq!(
-            window::table::Claim::within(5_000, now_ms).err(),
-            Some(window::table::Unclaimed::Reentered)
-        );
+        let need = default_window_bytes();
+        let mut held = vec![Aligned([0xA5; 16]); need.div_ceil(16).saturating_add(2)];
+        let drops = AtomicUsize::new(0);
+        let mut config = quiet_config("100");
+        let mut closure = counted_closure(&drops);
+        let storage = Lent {
+            at: held.as_mut_ptr().wrapping_add(1).cast(),
+            len: need,
+        };
+        // SAFETY: both values are live locals, and the scout consumes them; the storage is the
+        // test's, `need` bytes from the second chunk on.
+        let answered = unsafe { scout_lent(&mut config, &mut closure, core::ptr::null(), storage) };
+        assert_eq!(answered, crate::result::Z_OK);
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+        let bytes: Vec<u8> = held.iter().flat_map(|chunk| chunk.0).collect();
+        let lent = 16..16usize.saturating_add(need);
         assert!(
-            started.elapsed() < Duration::from_secs(1),
-            "refused at once"
+            bytes
+                .iter()
+                .enumerate()
+                .all(|(at, byte)| lent.contains(&at) || *byte == 0xA5),
+            "nothing is written outside the storage"
         );
-
-        let short = std::thread::spawn(move || {
-            window::table::Claim::within(30, now_ms).map(|(_, left)| left)
-        });
-        assert_eq!(
-            short.join().expect("the thread"),
-            Err(window::table::Unclaimed::Expired)
-        );
-
-        let waiter = std::thread::spawn(move || {
-            window::table::Claim::within(5_000, now_ms).map(|(_, left)| left)
-        });
-        std::thread::sleep(Duration::from_millis(50));
-        drop(held);
-        let left = waiter
-            .join()
-            .expect("the thread")
-            .expect("the table is given back");
-        assert!(left < 5_000, "the wait is taken from the budget");
-        assert!(left > 3_000, "the waiter was woken, not timed out");
     }
 
-    /// An open's lookup that nobody answers finds no node and gives the table back as it returns:
-    /// the thread that asked holds it again at once, where a kept claim would refuse it as a scout
-    /// re-entered. Over the host's sockets, on a group nobody answers. Turned red by a lookup that
-    /// answers a node it did not find, or keeps the table when it found none.
-    #[cfg(all(feature = "os-host", not(feature = "engine-tokio")))]
+    /// A config loaned as a program loans one, over `cfg`, which outlives it.
+    #[cfg(feature = "scout-storage")]
+    fn loaned(cfg: &ConfigState) -> crate::abi::z_loaned_config_t {
+        crate::abi::z_loaned_config_t {
+            handle: core::ptr::from_ref(cfg).cast_mut().cast(),
+            _pad: [core::ptr::null_mut(); 3],
+        }
+    }
+
+    /// `zext_scout_storage_size` answers the bytes a window of the config's limits takes, at most
+    /// what `z_scout`'s frame holds, and `Z_ERR_NULL` with 0 in `out` for no config or a null
+    /// one, and for no `out`. Turned red by an answer that is not the window's bytes, or an error
+    /// that leaves `out` as it was.
+    #[cfg(feature = "scout-storage")]
     #[test]
-    fn a_lookup_nobody_answers_finds_no_node_and_gives_the_table_back() {
-        let (policy, limits) =
-            crate::session::resolve_snapshots(&PolicyStatements::none()).expect("pico's defaults");
-        let clock = window::clock_of(None);
-        let at = (core::net::IpAddr::from([239, 255, 91, 81]), 47_481);
-        let found = window::first(
-            &clock,
-            ScoutAsk::under(at, 3, None, 100, &policy),
-            &policy,
-            &limits,
-        )
-        .expect("a window that ran");
-        assert!(found.is_none(), "nobody answered");
-        let epoch = std::time::Instant::now();
-        let again = window::table::Claim::within(5_000, move || epoch.elapsed().as_millis() as u64);
-        assert!(again.is_ok(), "the table was given back");
+    fn the_storage_size_is_what_a_window_of_the_configs_limits_takes() {
+        let cfg = ConfigState::default();
+        let config = loaned(&cfg);
+        let mut out = 7usize;
+        // SAFETY: the loaned config and `out` are live locals.
+        let answered = unsafe { zext_scout_storage_size(&config, &mut out) };
+        assert_eq!(answered, crate::result::Z_OK);
+        assert_eq!(out, default_window_bytes());
+        assert!(
+            out <= window::storage::MOST,
+            "the frame of z_scout holds it"
+        );
+        // SAFETY: as above; a null `out` is refused before anything is read.
+        let answered = unsafe { zext_scout_storage_size(&config, core::ptr::null_mut()) };
+        assert_eq!(answered, crate::result::Z_ERR_NULL);
+        let unset = crate::abi::z_loaned_config_t {
+            handle: core::ptr::null_mut(),
+            _pad: [core::ptr::null_mut(); 3],
+        };
+        for config in [core::ptr::null(), core::ptr::from_ref(&unset)] {
+            let mut out = 7usize;
+            // SAFETY: `config` is null or a live local, `out` a live local.
+            let answered = unsafe { zext_scout_storage_size(config, &mut out) };
+            assert_eq!(answered, crate::result::Z_ERR_NULL, "{config:?}");
+            assert_eq!(out, 0, "an error writes 0 in out");
+        }
     }
 
-    /// Two threads that scout at once both complete: the second waits for the table the first
-    /// holds, within its own budget, and neither is refused. Over the host's sockets, on a group
-    /// nobody answers. Turned red by a scout refused because another thread scouts.
+    /// `zext_scout_storage_size` of a config whose policies the build refuses answers the open's
+    /// `Z_ERR_CONFIG_INVALID_VALUE` with 0 in `out`, as `z_scout` refuses that config. Only a
+    /// build with the policy doors holds a statement to refuse. Turned red by a size answered for
+    /// a config no scout runs.
+    #[cfg(all(feature = "scout-storage", feature = "config-policy"))]
+    #[test]
+    fn the_storage_size_of_a_config_the_open_refuses_is_refused() {
+        use crate::config_policy::Against;
+        let policies = match PolicyStatements::against_the_resolution() {
+            Against::Refused(refused) => refused,
+            // A build whose every value the resolution admits refuses no statement to a scout.
+            Against::Admitted(admitted) => {
+                assert!(crate::session::resolve_policy(&admitted).is_ok());
+                return;
+            }
+        };
+        let cfg = ConfigState {
+            policies,
+            ..ConfigState::default()
+        };
+        let config = loaned(&cfg);
+        let mut out = 7usize;
+        // SAFETY: the loaned config and `out` are live locals.
+        let answered = unsafe { zext_scout_storage_size(&config, &mut out) };
+        assert_eq!(answered, crate::result::Z_ERR_CONFIG_INVALID_VALUE);
+        assert_eq!(out, 0);
+    }
+
+    /// `zext_scout_in` over exactly the bytes `zext_scout_storage_size` answers runs its window
+    /// to its end and writes nothing past them; a byte short is refused with
+    /// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` before anything is written, and both consume the config and
+    /// drop the closure once. Over the host's sockets, on a group nobody answers. Turned red by a
+    /// door that lays the window past the size it answers, or one that refuses the size it answers.
+    #[cfg(all(feature = "scout-storage", feature = "os-host"))]
+    #[test]
+    fn a_scout_in_the_answered_size_runs_and_a_byte_short_is_refused() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+
+        let cfg = ConfigState::default();
+        let mut need = 0usize;
+        // SAFETY: the loaned config and `need` are live locals.
+        let sized = unsafe { zext_scout_storage_size(&loaned(&cfg), &mut need) };
+        assert_eq!(sized, crate::result::Z_OK);
+        for (len, expected) in [
+            (need, crate::result::Z_OK),
+            (
+                need.saturating_sub(1),
+                crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
+            ),
+        ] {
+            let mut held = vec![Aligned([0xA5; 16]); need.div_ceil(16).saturating_add(1)];
+            let drops = AtomicUsize::new(0);
+            let mut config = quiet_config("50");
+            let mut closure = counted_closure(&drops);
+            // SAFETY: both values are live locals the door consumes; the storage is the test's,
+            // `len` bytes from its start.
+            let answered = unsafe {
+                zext_scout_in(
+                    &mut config,
+                    &mut closure,
+                    core::ptr::null(),
+                    held.as_mut_ptr().cast(),
+                    len,
+                )
+            };
+            assert_eq!(answered, expected, "{len} bytes of {need}");
+            assert_eq!(
+                drops.load(Ordering::SeqCst),
+                1,
+                "the closure's drop ran once"
+            );
+            assert!(config._this.handle.is_null(), "the config was consumed");
+            let bytes: Vec<u8> = held.iter().flat_map(|chunk| chunk.0).collect();
+            let written = if answered == crate::result::Z_OK {
+                len
+            } else {
+                0
+            };
+            assert!(
+                bytes.iter().skip(written).all(|byte| *byte == 0xA5),
+                "nothing is written past what the window was lent"
+            );
+        }
+    }
+
+    /// Two threads that scout at once both complete, each over a window of its own, and neither is
+    /// refused. Over the host's sockets, on a group nobody answers. Turned red by a scout refused
+    /// because another thread scouts.
     #[cfg(feature = "os-host")]
     #[test]
     fn two_threads_that_scout_at_once_both_complete() {
@@ -2167,7 +2155,6 @@ mod tests {
     }
 
     /// The loaned form of the hello `state`.
-    #[cfg(wz_process_pools)]
     fn loaned_of(state: &HelloState) -> z_loaned_hello_t {
         z_loaned_hello_t {
             handle: (state as *const HelloState).cast_mut().cast::<c_void>(),
@@ -2177,7 +2164,6 @@ mod tests {
 
     /// A kept hello is a slot of the process pools, reads as the hello it was cloned from, and its
     /// locators are views of its own text, so it outlives the hello it copied.
-    #[cfg(wz_process_pools)]
     #[test]
     fn a_kept_hello_lies_in_the_pools_and_owns_its_locators() {
         let count = caps::SCOUT_HELLO_LOCATORS.min(2);
@@ -2235,7 +2221,6 @@ mod tests {
     ///
     /// Without the write of the views' tail, or of the text's, the place's `0xAA` stays there and
     /// reds the comparison.
-    #[cfg(wz_process_pools)]
     #[test]
     fn a_kept_hello_writes_its_count_and_empties_the_rest() {
         let count = caps::SCOUT_HELLO_LOCATORS.saturating_sub(1).clamp(1, 2);
@@ -2288,7 +2273,6 @@ mod tests {
     /// A kept hello owns nothing a release must let go of, so its slot is given back with no drop
     /// to run. Turned red by a field of `KeptHello`, `HelloState` or `StringArrayState` of a
     /// type that owns (a boxed array, owned strings).
-    #[cfg(wz_process_pools)]
     #[test]
     fn a_kept_hello_holds_nothing_to_drop() {
         assert!(!core::mem::needs_drop::<KeptHello>());
@@ -2296,7 +2280,6 @@ mod tests {
 
     /// A hello with more locators than a kept hello holds, or longer ones together, is refused
     /// as no memory, and the destination is left null.
-    #[cfg(wz_process_pools)]
     #[test]
     fn a_hello_a_kept_hello_cannot_hold_is_refused() {
         let many: Vec<String> = (0..=caps::SCOUT_HELLO_LOCATORS)

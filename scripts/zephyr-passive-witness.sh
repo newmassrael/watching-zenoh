@@ -30,7 +30,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # The matrix's tests of the image: the passive hold, and the sealed commands of its listed commander
 # (decision D25 of docs/session-lifecycle-intent.md), each booting the image afresh.
 MATRIX_TESTS="files::wz_declared_commander_zenohd_target_matrix::zenohd_zephyr_image_"
-MATRIX_COUNT=2
+# shellcheck source=scripts/lib/guarded-test.sh
+source "$ROOT/scripts/lib/guarded-test.sh" || exit 2
 
 usage() {
     sed -n '10,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
@@ -100,16 +101,14 @@ run() {
         echo "zephyr-passive-witness: no image at $elf: run \`build $dir\` first" >&2
         return 1
     fi
-    (
-        cd "$ROOT/crates" &&
-            WZ_ZEPHYR_PASSIVE_QEMU_ELF="$elf" \
-                WZ_ZEPHYR_PASSIVE_COMMANDER_CERT="$dir/commander.pem" \
-                WZ_ZEPHYR_PASSIVE_COMMANDER_KEY="$dir/commander.key" \
-                cargo test -p wz-integration-tests --test it "$MATRIX_TESTS" -- \
-                --ignored --test-threads=1
-    ) >"$dir/run.log" 2>&1
-    # A filter that matches nothing runs nothing and exits 0: the verdict is the count.
-    if grep -q "^test result: ok\. $MATRIX_COUNT passed" "$dir/run.log"; then
+    # A filter that matches nothing runs nothing and exits 0: the leg is judged by the tests its
+    # listing names (scripts/lib/guarded-test.sh).
+    if _runci_guarded_test "zephyr-passive-witness" env \
+        WZ_ZEPHYR_PASSIVE_QEMU_ELF="$elf" \
+        WZ_ZEPHYR_PASSIVE_COMMANDER_CERT="$dir/commander.pem" \
+        WZ_ZEPHYR_PASSIVE_COMMANDER_KEY="$dir/commander.key" \
+        cargo test -p wz-integration-tests --test it "$MATRIX_TESTS" -- \
+        --ignored --test-threads=1 >"$dir/run.log" 2>&1; then
         echo "zephyr-passive-witness: the passive hold held and the sealed commands were verified on the image under QEMU ($dir/run.log)"
         return 0
     fi

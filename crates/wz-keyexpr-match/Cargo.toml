@@ -1,0 +1,60 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# wz-keyexpr-match -- the keyexpr wildcard matcher: whether two key expressions share a key, whether
+# one covers another, and whether a pattern matches a literal key, generated from the SCE documents
+# under sources/algorithms. Beneath the session core, which re-exports it as `keyexpr_match`, and
+# reading no build configuration, so a crate that needs keys alone compiles no session core. No
+# `std`, nothing allocated.
+
+[package]
+name = "wz-keyexpr-match"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "The keyexpr wildcard matcher: intersection, inclusion and the match of a literal key, generated from SCE documents."
+publish = false
+
+[lib]
+name = "wz_keyexpr_match"
+path = "src/lib.rs"
+
+[features]
+# Upstream's whole language on the growable backing, as the session core's own default.
+default = [
+    "alloc",
+    "keyexpr-wildcard-single",
+    "keyexpr-wildcard-double",
+    "keyexpr-dollar-star",
+    "keyexpr-includes",
+]
+# The backing of the session core's storage profile, which it forwards here: a key of any depth on
+# the growable one (`alloc`), and one no deeper than `MAX_KEYEXPR_CHUNKS` on the fixed one
+# (`alloc` off, or `bounded-heapless` on), the bound every table of keys of an MCU image holds
+# (`REFUSES_DEEP_KEYS`). The matcher itself allocates nothing either way.
+alloc = []
+bounded-heapless = []
+# The wildcards of the language, each a literal chunk where its feature is off, as zenoh-pico
+# elides them when it is built without them.
+keyexpr-wildcard-single = []
+keyexpr-wildcard-double = []
+keyexpr-dollar-star = []
+# The directional relation (`keyexpr_includes`), which the ACL and routing coverage scans ask.
+keyexpr-includes = []
+# The count of the walks `keyexpr_intersects` makes on the calling thread (`intersect_walks`),
+# with which the tests of a crate that matches keys tell an answer read from the keys' facts from
+# one that walked them. It needs `std`, so no library build turns it on.
+walk-count = []
+
+[dependencies]
+# The runtime the generated documents name: the proven arithmetic of their loops and the record
+# traits of the key's facts and shape.
+sce-forge-runtime = { path = "../../vendor/sce/backends/rust/forge-runtime", default-features = false }
+sce-portable-bytes = { path = "../../vendor/sce/backends/rust/portable-bytes", default-features = false }
+
+[lints]
+workspace = true

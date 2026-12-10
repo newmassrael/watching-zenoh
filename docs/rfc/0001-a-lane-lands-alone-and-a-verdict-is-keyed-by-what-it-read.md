@@ -65,7 +65,8 @@ verdict is keyed by, which lanes a change needs, and which stage judges what.
   directly changed crates (distinct `crates/<name>/` directories in the diff) median 2, 90th percentile
   8, maximum 15; files median 7, 90th percentile 55. int206 is an outlier of that population by an order
   of magnitude.
-- **Two lanes green, their merge red.** `docs/hosted-red-acks.md:58` reads hosted reds of "bundle tests
+- **Two lanes green, their merge red.** `docs/hosted-red-acks.md:58` (deleted 2026-12-05, in the
+  history) reads hosted reds of "bundle tests
   that two branches each kept green and their merge broke". A semantic conflict is invisible to each
   lane's own gate and is what gating the combined tree before it lands exists to catch.
 - **Receipts that overwrote each other.** A first receipt store (`scripts/verify-once.sh`, pre-push gate
@@ -178,7 +179,7 @@ integrates"; the rule's text changes at stage M4 (section 10), by the owner's de
 - **Part**: one unit of a lane the planner cuts (`PARTED_LANES`, `scripts/lib/runci_plan.py:301`), run as
   `runci_plan.py --layer <lane> --part <part>`.
 - **Leg**: one row of a lane's own table, the unit of selection inside a lane: a row
-  `package|scope|features|filter|handed-off` of `LEGS` (`scripts/lib/nondefault-tests-gate.sh:125-160`),
+  `package|scope|features|filter|handed-off` of `LEGS` (the legs of `scripts/lib/nondefault_test_legs.toml`),
   one feature set of a feature matrix, one crate of a per-crate lane.
 - **Layer**: the family a lane belongs to by its id (C0, C1, E, Q, ...). A layer is a name for reading,
   not a unit of judgment.
@@ -352,7 +353,7 @@ with these edges:
 | build dependency, proc macro | transitive | the dependent's build runs it |
 | dev dependency | one step: the dependent's tests, not its dependents | dev edges are not built for dependents |
 | path into a submodule | transitive from the gitlink | the submodule's sources are compiled |
-| intra-doc link | one step, for documentation lanes only | `scripts/lib/doclink_dependents.py`, held both ways by Layer C0d (`scripts/run-ci.sh:6150-6168`) |
+| intra-doc link | one step, for documentation lanes only | the `doclink_dependents` gate (`tools/wz-verify/wz-verify/src/gates/doclink_dependents.rs`), held both ways by Layer C0d (`scripts/run-ci.sh:6150-6168`) |
 
 The feature set matters: a package reached only through a feature the lane does not enable is not in
 that lane's closure. That is why the closure is computed per (package, feature set) of the lane, not once
@@ -367,8 +368,8 @@ for the workspace.
 - **Leg tables.** A lane that runs a table runs a leg per row; a leg's closure is its row's package and
   features. Selection inside such a lane is per leg, so a change to one crate runs the legs of that crate
   and of its reverse closure, not the table. The table of `nondefault-tests-gate.sh` is the first
-  (`LEGS`, `scripts/lib/nondefault-tests-gate.sh:160`, its row format at `:125-158`); its sharding by
-  position (`WZ_LEGS_SHARD`, `:2794-2795`) gives way to selection by leg.
+  (`LEGS`, the legs of `scripts/lib/nondefault_test_legs.toml`, its row format in that file's header);
+  its sharding by position (`WZ_LEGS_SHARD`) gives way to selection by leg.
 - **The declaration.** Every lane has one entry in a tracked declaration (`scripts/lib/lanes.toml`,
   stage M1): its class (5.5), the reasons of an E or S class, decl(L), and an explicit package set when
   its cargo calls cannot be read. A gate in Layer C0 holds the declaration to the dispatch table the way
@@ -486,7 +487,7 @@ pre-push hook, and the reading of the post-merge audit.
 
 | stage | runs where, on what | judges | does not judge | reads | on failure |
 |---|---|---|---|---|---|
-| **author** | the session's worktree, on the lane tip; lanes in the fleet with `bx --checks ci`, or locally | the unit's bounds (3.3); Sel(tip) for D and E lanes when the author asks for it (`verify-once.sh`; it admits nothing and `land.sh` does not run it); the tests the unit changed, run repeatedly (bx RFC 0037 5.5); the commit hooks (`cargo fmt`, `Cargo.toml` and `Cargo.lock` pairing, schema pin, `validate-workspace`); the round descriptor (`file-round.sh --check`) | other units (the queue's); publication (the push's); S lanes; platform legs | fleet verdicts, author receipts | nothing is submitted; the author fixes or splits |
+| **author** | the session's worktree, on the lane tip; lanes in the fleet with `bx --checks ci`, or locally | the unit's bounds (3.3); a red lane the post-merge run named, again on its repair (`verify-once.sh --only-red`; no lane runs before `land.sh`, owner 2026-12-05 and 2026-12-10); the tests the unit changed, run repeatedly (bx RFC 0037 5.5); the commit hooks (`cargo fmt`, `Cargo.toml` and `Cargo.lock` pairing, schema pin, `validate-workspace`); the round descriptor's form (`round_descriptor.py write`; what it is judged by against the store and the tree is the integrator's, docs/design/land-submit-side.md) | other units (the queue's); publication (the push's); S lanes; platform legs | fleet verdicts, author receipts | nothing is submitted; the author fixes or splits |
 | **submit** | the item push to `refs/bx-land/main/items/<id>` | the public gates over what the item publishes: vocabulary, home paths, identity (gate 0q, `.githooks/pre-push:114-174`) | the repository's gates (the integrator judges the candidate) | none | the item is not published |
 | **queue** | the integrator, on prefix P_i | G(P_i) by digest: hits reused, misses run in the fleet; the derive action (`file-round`) on the candidate | bounds; publication; S lanes; platform legs | fleet verdicts only | that prefix fails; culprit by 6.3 and bx RFC 0024 4.7b (structure 6) |
 | **integrate and push** | the pre-push hook on the integrator's landing push | one writer (gate 0p, `.githooks/pre-push:176`); publication (0, 0b, 0b2, 0c); schema pin (1); the store with the filed round (2, `:382`); claim audit (2b); the previous hosted verdict and its acknowledgement row (2c, `:479`); citation form (2f) | lanes (it reads the queue's verdicts by key) | the verdict file of the judgment run | `hook-refused`, a failure of that prefix (bx RFC 0024 4.7b, structure 8) |
@@ -519,9 +520,8 @@ the same inputs inherits the verdict and a red costs the one lane it is (`--only
 or an S lane outside G, an incomplete key, or a flake. Removing the unit fixes none of them: a revert is
 itself a unit that has to pass the queue, it can conflict with the units landed after it, and it removes
 the evidence the audit needs. The repository's standing rule is to read the red at the start of the next
-round and pay it as a round of its own, the acknowledgement being a row of `docs/hosted-red-acks.md` in
-the item that proceeds over it (`CLAUDE.md:81-82`, `docs/hosted-red-acks.md:1-16`; gate 2c reads the
-row). A post-merge red that is a key defect also blocks the key (bx RFC 0020 9) and files the undeclared
+round and pay it as a round of its own; since the owner decision of 2026-12-05 a red holds no push back
+and no row acknowledges it. A post-merge red that is a key defect also blocks the key (bx RFC 0020 9) and files the undeclared
 input against the lane's declaration.
 
 ## 8. Flakes

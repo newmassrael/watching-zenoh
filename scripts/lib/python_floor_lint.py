@@ -177,7 +177,7 @@ def main() -> int:
     )
     if not sources:
         # A version that scanned nothing would exit 0 forever and read as
-        # coverage. Same rule as count_guard_lint.py's empty-scope failure.
+        # coverage, so an empty scope is a failure.
         print(
             f"python-floor lint: found NO python source under {SCAN_ROOTS} -- "
             "the scan is broken, not the tree",

@@ -4,11 +4,24 @@
 //! `grading-pin-ratchet`: no graded inventory reason of the store still declares the upstream
 //! version the tree has moved off, unless a round re-declared it at the pin.
 //!
-//! The port of `scripts/lib/grading_pin_ratchet.py`, whose docstring states the rule and whose
-//! notes above `BUDGET` are the budget's history. `scripts/run-ci.sh` and the hook run it with no
-//! argument.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! grading_pin_ratchet`. It is the port of the script of the same name, whose output it gave byte
+//! for byte; that script is deleted, and the rule is this file's. `scripts/run-ci.sh` and the hook
+//! run it with no argument.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! The number of graded inventory reasons in the atomic store (a `reason` opening with `PARTIAL:`
+//! or `COMPLETE:`) that are graded against a zenoh this tree no longer pins, and do not declare a
+//! re-measurement at the pin, is held by a ratchet: above `BUDGET` an atom was graded against the
+//! stale version (repair the grading, never the budget); below it a round re-measured one (lower
+//! the budget in the same commit). The count states the declaration, not the work: a reason whose
+//! prose mentions the pin without the marker still counts, because only a declaration can be
+//! graded. The population is read from the store, and a population of zero graded reasons is a
+//! reader that stopped matching, a failure; the zero that ends the gate is a zero stale count over
+//! a non-empty graded population.
+//!
+//! # Differences from the script
 //!
 //! 1. The script has no `--selftest`; `selftest` answers what its argparse answers to one (an
 //!    unrecognized argument, exit 2). Its rules are held by the cargo tests below instead.
@@ -21,10 +34,18 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::text::py_str;
 
 use super::no_heap_ratchet_gate::pyjson::{self, Pj};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &["docs/.atomic/workspace.atomic.json"],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 const STORE: &str = "docs/.atomic/workspace.atomic.json";
 const STALE_VERSION: &str = "1.5.0";
@@ -193,7 +214,8 @@ fn run(cx: &Context, count_only: bool, list: bool) -> Report {
         Ordering::Less => format!(
             "  grading-pin-ratchet: FAIL {count} < {BUDGET} -- this commit re-measured an atom \
              against the pin, which is the direction this ratchet is for. Lower BUDGET to {count} \
-             in scripts/lib/grading_pin_ratchet.py, in this same commit, and say in the note \
+             in tools/wz-verify/wz-verify/src/gates/grading_pin_ratchet.rs, in this same commit, and \
+             say in the note \
              above which atom moved and what the re-measurement changed."
         ),
         Ordering::Equal => String::new(),
@@ -219,8 +241,16 @@ pub const GATE: &dyn Gate = &GradingPinRatchet;
 pub struct GradingPinRatchet;
 
 impl Gate for GradingPinRatchet {
-    fn python(&self) -> &'static str {
-        "scripts/lib/grading_pin_ratchet.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify grading_pin_ratchet")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -252,6 +282,12 @@ impl Gate for GradingPinRatchet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "grading_pin_ratchet");
+    }
 
     fn store(entries: &[(&str, Pj)]) -> Pj {
         Pj::dict([(
@@ -310,8 +346,8 @@ mod tests {
         let cx = Context::new(std::path::PathBuf::from("/nonexistent"));
         let report = GradingPinRatchet.selftest(&cx);
         assert_eq!(report.code, 2);
-        assert!(report
-            .stderr
-            .ends_with("grading_pin_ratchet.py: error: unrecognized arguments: --selftest\n"));
+        assert!(report.stderr.ends_with(
+            "wz-verify grading_pin_ratchet: error: unrecognized arguments: --selftest\n"
+        ));
     }
 }

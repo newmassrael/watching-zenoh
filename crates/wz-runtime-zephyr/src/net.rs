@@ -43,7 +43,8 @@ use wz_session_core::group_locator::sent_by_own;
 use zephyr_sys::socket::{
     bind, getsockname, poll, recvfrom, sendto, setsockopt, socket, IpMreqn, PollFd, SockLen,
     Sockaddr, SockaddrIn, SockaddrIn6, SockaddrStorage, AF_INET, AF_INET6, IPPROTO_IP, IPPROTO_UDP,
-    IP_ADD_MEMBERSHIP, IP_DROP_MEMBERSHIP, IP_MULTICAST_TTL, MSG_DONTWAIT, POLLIN, SOCK_DGRAM,
+    IP_ADD_MEMBERSHIP, IP_DROP_MEMBERSHIP, IP_MULTICAST_TTL, MSG_DONTWAIT, MSG_TRUNC, POLLIN,
+    SOCK_DGRAM,
 };
 #[cfg(wz_net_ipv6)]
 use zephyr_sys::socket::{
@@ -710,7 +711,8 @@ impl ZephyrUdpSocket {
     }
 
     /// Wait up to the socket's receive timeout for a datagram and take it into `buf` in the same
-    /// call: `Ok(None)` when the timeout ran out, else its length and source. One pass through the
+    /// call: `Ok(None)` when the timeout ran out, else what it took, told cut where it was longer
+    /// than `buf` (`read_outcome`). One pass through the
     /// stack where [`Self::wait_readable`] and [`Self::try_recv`] make two, which is what
     /// zenoh-pico's read does. Only for a socket whose [`Self::times_out`] is true: without the
     /// timeout the read would block for ever.
@@ -726,18 +728,18 @@ impl ZephyrUdpSocket {
                 self.fd,
                 buf.as_mut_ptr() as *mut c_void,
                 buf.len(),
-                0,
+                MSG_TRUNC,
                 src.as_mut_ptr(),
                 src.size_mut(),
             )
         };
         // SAFETY: reads the calling thread's `errno`, set by the `recvfrom` above when it failed.
         let quiet = got < 0 && unsafe { wz_net_recv_timed_out() } != 0;
-        read_outcome(got, quiet, &src)
+        read_outcome(got, quiet, &src, buf.len())
     }
 
     /// Take one queued datagram into `buf` without blocking: `Ok(None)` when
-    /// nothing is queued, else its length and source.
+    /// nothing is queued, else what it took, told cut where it was longer than `buf`.
     ///
     /// One pass through the stack: `recvfrom` asked not to wait (`MSG_DONTWAIT`), its "nothing
     /// queued" told apart from a failure by `errno`, which the board reads
@@ -751,40 +753,39 @@ impl ZephyrUdpSocket {
                 self.fd,
                 buf.as_mut_ptr() as *mut c_void,
                 buf.len(),
-                MSG_DONTWAIT,
+                MSG_DONTWAIT | MSG_TRUNC,
                 src.as_mut_ptr(),
                 src.size_mut(),
             )
         };
         // SAFETY: reads the calling thread's `errno`, set by the `recvfrom` above when it failed.
         let quiet = got < 0 && unsafe { wz_net_recv_timed_out() } != 0;
-        read_outcome(got, quiet, &src)
+        read_outcome(got, quiet, &src, buf.len())
     }
 }
 
-/// What a `recvfrom` that returned `got` took into `src`: nothing for a -1 that found nothing
-/// queued (`quiet`: `EAGAIN`, a timeout that ran out or a read asked not to wait), a failed receive
-/// for any other -1, else the datagram's length and source.
+/// What a `recvfrom` asked with `MSG_TRUNC` that returned `got` took into a buffer of `room`
+/// bytes and into `src`: nothing for a -1 that found nothing queued (`quiet`: `EAGAIN`, a timeout
+/// that ran out or a read asked not to wait), a failed receive for any other -1, else the datagram
+/// and its source. Asked so, Zephyr's `recvfrom` answers a datagram's whole length even where it
+/// wrote only `room` bytes of it (`subsys/net/lib/sockets/sockets_inet.c`, `zsock_recv_dgram`:
+/// `return (flags & ZSOCK_MSG_TRUNC) ? recv_len : read_len;`), so a longer one is told cut to the
+/// buffer by the one call that took it.
 fn read_outcome(
     got: isize,
     quiet: bool,
     src: &RawAddr,
+    room: usize,
 ) -> Result<Option<Received>, ZephyrNetError> {
-    if got < 0 {
+    let Ok(whole) = usize::try_from(got) else {
         return if quiet {
             Ok(None)
         } else {
             Err(ZephyrNetError::Recv(got))
         };
-    }
-    received(got, src).map(Some)
-}
-
-/// A datagram of `got` bytes `recvfrom` took from `src`: its length and source. A source in a
-/// family other than the two is a failed receive, since there is no end to judge it by.
-fn received(got: isize, src: &RawAddr) -> Result<Received, ZephyrNetError> {
+    };
     let from = src.to_socket_addr().ok_or(ZephyrNetError::Recv(-1))?;
-    Ok((got as usize, from))
+    Ok(Some(Received::copied(whole, room, from)))
 }
 
 /// Zephyr's numbers for the rows of the one table of refused datagram sends.
@@ -913,6 +914,8 @@ pub struct ZephyrGroupTransport<const RX: usize> {
     interface: GroupInterface,
     rx: [u8; RX],
     rx_error: Option<ZephyrNetError>,
+    /// How many datagrams the socket cut to `rx`, which the group reads none of.
+    cut: u32,
 }
 
 impl<const RX: usize> ZephyrGroupTransport<RX> {
@@ -945,6 +948,7 @@ impl<const RX: usize> ZephyrGroupTransport<RX> {
             interface,
             rx: [0; RX],
             rx_error: None,
+            cut: 0,
         };
         if let Some(socket) = &transport.socket {
             socket.set_multicast_interface(interface)?;
@@ -960,6 +964,12 @@ impl<const RX: usize> ZephyrGroupTransport<RX> {
     /// read as a quiet group.
     pub fn rx_error(&self) -> Option<ZephyrNetError> {
         self.rx_error
+    }
+
+    /// How many datagrams were longer than the receive array, which the socket cut to it and the
+    /// group read none of.
+    pub fn cut(&self) -> u32 {
+        self.cut
     }
 
     /// Leave the group and close the socket. The membership is the
@@ -1024,17 +1034,18 @@ impl<const RX: usize> GroupTransport for ZephyrGroupTransport<RX> {
         let Some(socket) = &self.socket else {
             return false;
         };
-        let group = self.group;
+        let group = joined_group(self.group, socket.local());
         loop {
             match socket.try_recv(&mut self.rx) {
+                Ok(Some(got)) if got.cut => self.cut = self.cut.saturating_add(1),
                 // The board's address is asked only of a datagram from the group's port, the one
                 // this member's own come from.
-                Ok(Some((_, from)))
-                    if from.port() == group.port()
+                Ok(Some(got))
+                    if got.from.port() == group.port()
                         && own_source(board_address(&group), group)
-                            .is_some_and(|own| sent_by_own(own, from)) => {}
-                Ok(Some((len, from))) => {
-                    f(&self.rx[..len], from);
+                            .is_some_and(|own| sent_by_own(own, got.from)) => {}
+                Ok(Some(got)) => {
+                    f(&self.rx[..got.len], got.from);
                     return true;
                 }
                 Ok(None) => return false,
@@ -1044,6 +1055,18 @@ impl<const RX: usize> GroupTransport for ZephyrGroupTransport<RX> {
                 }
             }
         }
+    }
+
+    // The group on the port its socket was bound to, while the group holds the socket.
+    fn group_addr(&self) -> Option<SocketAddr> {
+        let socket = self.socket.as_ref()?;
+        Some(joined_group(self.group, socket.local()))
+    }
+
+    // The one socket is bound to the wildcard address, so what a datagram carries as its source is
+    // the board's address of the group's family on that socket's port (`own_source`).
+    fn source_addr(&self) -> Option<SocketAddr> {
+        own_source(board_address(&self.group), self.group_addr()?)
     }
 }
 
@@ -1060,6 +1083,14 @@ fn board_address(group: &SocketAddr) -> Option<IpAddr> {
         #[cfg(not(wz_net_ipv6))]
         SocketAddr::V6(_) => None,
     }
+}
+
+/// `group` as a socket bound at `bound` joined it: on the port the socket was given, which a group
+/// named on port 0 learns only from the bind.
+/// An IPv6 group keeps its scope, the interface it was named on.
+fn joined_group(mut group: SocketAddr, bound: SocketAddr) -> SocketAddr {
+    group.set_port(bound.port());
+    group
 }
 
 /// The source every datagram this member sends to `group` carries: its one socket is bound to the
@@ -1104,6 +1135,58 @@ mod tests {
             own_source(Some(IpAddr::V6(Ipv6Addr::LOCALHOST)), group),
             None
         );
+    }
+
+    /// A group named on port 0 is joined on the port its wildcard socket was given, and so is
+    /// the source its member's datagrams carry; a group named on its port keeps it, and an IPv6
+    /// group its scope. The CONTROL
+    /// is the group named on its port. Turned red by a group read as named (`joined_group`),
+    /// which labels the group and its source on port 0.
+    #[test]
+    fn a_group_named_on_port_0_is_joined_on_the_port_its_socket_was_given() {
+        let named = SocketAddr::from((Ipv4Addr::new(224, 0, 0, 224), 0));
+        let bound = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 40_123));
+        let joined = joined_group(named, bound);
+        assert_eq!(
+            joined,
+            SocketAddr::from((Ipv4Addr::new(224, 0, 0, 224), 40_123))
+        );
+        let board = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 5));
+        assert_eq!(
+            own_source(Some(board), joined),
+            Some(SocketAddr::new(board, 40_123))
+        );
+        let on_port = SocketAddr::from((Ipv4Addr::new(224, 0, 0, 224), 7446));
+        assert_eq!(
+            joined_group(on_port, SocketAddr::from((Ipv4Addr::UNSPECIFIED, 7446))),
+            on_port,
+            "CONTROL: named on its port"
+        );
+        // An IPv6 group named on an interface's scope keeps it; the source is the board's IPv6
+        // address on the bound port, and an IPv4 board address names none.
+        let scoped = SocketAddr::V6(core::net::SocketAddrV6::new(
+            Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 1),
+            0,
+            0,
+            2,
+        ));
+        let bound_v6 = SocketAddr::from((Ipv6Addr::UNSPECIFIED, 40_124));
+        let joined_v6 = joined_group(scoped, bound_v6);
+        assert_eq!(
+            joined_v6,
+            SocketAddr::V6(core::net::SocketAddrV6::new(
+                Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 1),
+                40_124,
+                0,
+                2,
+            ))
+        );
+        let board_v6 = IpAddr::V6(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 5));
+        assert_eq!(
+            own_source(Some(board_v6), joined_v6),
+            Some(SocketAddr::new(board_v6, 40_124))
+        );
+        assert_eq!(own_source(Some(board), joined_v6), None);
     }
 
     /// Whether a stack of `S` opens IPv6 sockets, through a function so that the assertion is on
@@ -1226,16 +1309,50 @@ mod tests {
     /// A receive that found nothing queued is nothing, any other failed receive is a failure, and
     /// one that took a datagram is its length and the source the stack wrote: the one reading of a
     /// `recvfrom` that waits and of one asked not to.
+    ///
+    /// A datagram longer than the buffer, whose whole length the stack answers when asked with
+    /// `MSG_TRUNC`, is the buffer's length and told cut; one exactly as long is whole. Turned red by
+    /// a reading that takes the answered length for the bytes written, or leaves the cut out.
+    #[test]
+    fn a_datagram_answered_longer_than_the_buffer_is_told_cut_to_it() {
+        let from = SocketAddr::from(([10, 0, 2, 2], 7447));
+        let src = RawAddr::of(from).expect("an address Zephyr can name");
+        assert_eq!(
+            read_outcome(9, false, &src, 8),
+            Ok(Some(Received::cut_to(8, from)))
+        );
+        assert_eq!(
+            read_outcome(65_487, false, &src, 1500),
+            Ok(Some(Received::cut_to(1500, from)))
+        );
+        assert_eq!(
+            read_outcome(8, false, &src, 8),
+            Ok(Some(Received::whole(8, from)))
+        );
+    }
+
+    /// A receive that found nothing queued is nothing, any other failed receive is a failure, and
+    /// one that took a datagram is its length and the source the stack wrote: the one reading of a
+    /// `recvfrom` that waits and of one asked not to.
     #[test]
     fn a_quiet_receive_is_nothing_and_any_other_failed_one_is_a_failure() {
         let from = SocketAddr::from(([10, 0, 2, 2], 7447));
         let src = RawAddr::of(from).expect("an address Zephyr can name");
-        assert_eq!(read_outcome(-1, true, &src), Ok(None));
-        assert_eq!(read_outcome(-1, false, &src), Err(ZephyrNetError::Recv(-1)));
-        assert_eq!(read_outcome(8, false, &src), Ok(Some((8, from))));
-        assert_eq!(read_outcome(0, false, &src), Ok(Some((0, from))));
+        assert_eq!(read_outcome(-1, true, &src, 8), Ok(None));
         assert_eq!(
-            read_outcome(8, false, &RawAddr::empty()),
+            read_outcome(-1, false, &src, 8),
+            Err(ZephyrNetError::Recv(-1))
+        );
+        assert_eq!(
+            read_outcome(8, false, &src, 8),
+            Ok(Some(Received::whole(8, from)))
+        );
+        assert_eq!(
+            read_outcome(0, false, &src, 8),
+            Ok(Some(Received::whole(0, from)))
+        );
+        assert_eq!(
+            read_outcome(8, false, &RawAddr::empty(), 8),
             Err(ZephyrNetError::Recv(-1)),
             "a datagram whose source the stack left unwritten names no end"
         );

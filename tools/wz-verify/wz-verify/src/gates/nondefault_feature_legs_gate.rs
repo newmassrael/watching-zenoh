@@ -4,8 +4,14 @@
 //! `nondefault-feature-legs`: every non-default feature of the engine and session crates is turned
 //! on by a leg of the non-default tests gate, or a row here says where else it is exercised.
 //!
+//! The pre-push hook and `scripts/run-ci.sh` run this gate as `scripts/wz-verify.sh
+//! nondefault_feature_legs_gate`, in place of its script. The script stays for the modules that
+//! import it (`capi_library_build`, `pinned_library_gate`), until they are ported.
+//!
 //! The port of `scripts/lib/nondefault_feature_legs_gate.py`, whose docstring states the defect,
-//! how the population is derived and what a row of each kind must hold. `--check` (or no
+//! how the population is derived and what a row of each kind must hold. The script's `GOVERNED`
+//! and `EXEMPT` are read from its syntax ([`tables`]), so a row a lane adds there is a row of this
+//! gate, and the legs from the table of legs through `row_table`, as the script reads them. `--check` (or no
 //! argument) and `--selftest` print what the script prints, on the same streams, with the same
 //! exit codes.
 //!
@@ -28,212 +34,123 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
+use crate::pylib::row_table;
 use crate::text::{py_str, py_str_list, py_tuple};
 
-pub const LEGS_FILE: &str = "scripts/lib/nondefault-tests-gate.sh";
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+/// The whole tree: the evidence of a row of `EXEMPT` is any file its row names.
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
 
-/// The crates whose every non-default feature must be turned on by a leg or excused by a row.
-pub const GOVERNED: [&str; 5] = [
-    "wz-capi-coop",
-    "wz-capi-pico",
-    "wz-runtime-coop",
-    "wz-session-core",
-    "wz-session-mcu",
-];
+pub const LEGS_FILE: &str = row_table::LEGS_TABLE;
 
 const KINDS: [&str; 3] = ["forward", "lane", "gap"];
 
 /// Why no leg turns a feature on: `kind` is `forward`, `lane` or `gap` (the module doc).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Exemption {
-    pub kind: &'static str,
-    pub reason: &'static str,
-    pub evidence: &'static [(&'static str, &'static str)],
+    pub kind: String,
+    pub reason: String,
+    pub evidence: Vec<(String, String)>,
 }
 
-const fn row(
-    kind: &'static str,
-    reason: &'static str,
-    evidence: &'static [(&'static str, &'static str)],
-) -> Exemption {
+/// A row of the kind, the reason and the evidence given.
+pub fn row(kind: &str, reason: &str, evidence: &[(&str, &str)]) -> Exemption {
     Exemption {
-        kind,
-        reason,
-        evidence,
+        kind: kind.to_string(),
+        reason: reason.to_string(),
+        evidence: evidence
+            .iter()
+            .map(|(path, needle)| (path.to_string(), needle.to_string()))
+            .collect(),
     }
 }
-
-/// The script's `EXEMPT`, row for row.
-const EXEMPT: &[(&str, &str, Exemption)] = &[
-    (
-        "wz-session-mcu",
-        "pool-monitor",
-        row(
-            "forward",
-            "the high-water marks of the runtime's and the session core's tables, each turned on by a leg of its own crate; the shell lists the pools with or without it",
-            &[],
-        ),
-    ),
-    (
-        "wz-runtime-coop",
-        "interest-answer",
-        row(
-            "forward",
-            "the answering end of a peer's Interest, the session core's feature of the same name, which the session core's default turns on; the facade names it beside its accepting role",
-            &[],
-        ),
-    ),
-    (
-        "wz-session-mcu",
-        "listen",
-        row(
-            "lane",
-            "a node that takes the sessions its clients open is a process: Layer Z packages the declared listening node (slot-server, built with it) and holds it against stock clients",
-            &[
-                ("scripts/run-ci.sh", "_runci_guarded_test Zsrv"),
-                ("deploy/nodes/slot-server.toml", "role = \"listen\""),
-                ("deploy/host-slot-node/Cargo.toml", "listen = [\"wz-session-mcu/listen\"]"),
-            ],
-        ),
-    ),
-    (
-        "wz-capi-pico",
-        "os-zephyr",
-        row(
-            "lane",
-            "the library of a Zephyr image, which a host cannot link: Layer Qzp builds the image in both threading arms and boots one cell of it under QEMU",
-            &[
-                ("scripts/run-ci.sh", "run_layer Qzp layer_qzp_pico_abi_mcu_image"),
-                (".github/workflows/ci.yml", "bash scripts/run-ci.sh --layer Qzp"),
-                ("deploy/zephyr-capi-pico/rust/Cargo.toml", "\"os-zephyr\""),
-            ],
-        ),
-    ),
-    (
-        "wz-capi-pico",
-        "tls-mbedtls",
-        row(
-            "lane",
-            "the cooperative engine's secure channel, refused beside the tokio engine every leg of this crate keeps; lane C1co runs its files (SKIPS of the tests gate say the same)",
-            &[("scripts/run-ci.sh", "_runci_guarded_test \"C1co tls os-host\"")],
-        ),
-    ),
-    (
-        "wz-capi-pico",
-        "gossip",
-        row(
-            "gap",
-            "linked and never started: every pico session is opened with no gossip policy, so a build with it behaves as one without and no test can read what it changes; the crate's only sites refuse it beside a cooperative engine. Q7 makes it a working opt-in there",
-            &[
-                ("crates/wz-capi-pico/src/session.rs", "zenoh-pico has no gossip: its peers are introduced"),
-                (
-                    "docs/c-abi-engine-and-memory.md",
-                    "`gossip` is off in the pico preset's default and becomes a working opt-in",
-                ),
-            ],
-        ),
-    ),
-    (
-        "wz-capi-pico",
-        "pinning-lock",
-        row(
-            "lane",
-            "never built: every feature of the crate, which a pinning repository's lock feature names so that its lockfile holds every package a build can bring; it reaches both engines, which no build holds at once, and Layer C1pl resolves the fixture's lock through it",
-            &[
-                ("examples/pinned-library/Cargo.toml", "wz-lock = [\"abi/pinning-lock\"]"),
-                ("scripts/run-ci.sh", "run_layer C1pl layer_c1pl_pinned_library"),
-            ],
-        ),
-    ),
-    // The session's transport state, which the cooperative engine holds in this runtime, has no
-    // test of its own: each feature below is the engine's feature of the same name, forwarded
-    // here, and the engine's legs run the tests that read it.
-    (
-        "wz-runtime-coop",
-        "group",
-        row(
-            "lane",
-            "the groups a session's transport state holds, which the cooperative engine forwards its `group` to; the engine's legs with it run the group tests",
-            &[
-                ("crates/wz-capi-coop/Cargo.toml", "\"wz-runtime-coop/group\""),
-                (
-                    "scripts/lib/nondefault-tests-gate.sh",
-                    "\"wz-capi-coop|hook|app-transport,group|tests::group::\"",
-                ),
-            ],
-        ),
-    ),
-    (
-        "wz-runtime-coop",
-        "link-admission",
-        row(
-            "lane",
-            "the say on a second link to a node that a session's transport state installs in each link's handshake, which the cooperative engine forwards its `link-admission` to; the engine's legs with it run the one-face tests, and the leg without it the face each link is",
-            &[
-                ("crates/wz-capi-coop/Cargo.toml", "\"wz-runtime-coop/link-admission\""),
-                (
-                    "scripts/lib/nondefault-tests-gate.sh",
-                    "\"wz-capi-coop|hook|-default,std,key-matching-listener,link-admission,query,queryable|tests::one_thread::listen::\"",
-                ),
-            ],
-        ),
-    ),
-    (
-        "wz-runtime-coop",
-        "query",
-        row(
-            "lane",
-            "the faces a get asks, read off a session's transport state, which the cooperative engine forwards its `query` to; the engine's legs with it run the get tests",
-            &[
-                ("crates/wz-capi-coop/Cargo.toml", "\"wz-runtime-coop/query\""),
-                (
-                    "scripts/lib/nondefault-tests-gate.sh",
-                    "\"wz-capi-coop|hook|app-transport,group,query,queryable|tests::group::\"",
-                ),
-            ],
-        ),
-    ),
-    (
-        "wz-runtime-coop",
-        "queryable",
-        row(
-            "lane",
-            "where an answer to a query goes, read off a session's transport state, which the cooperative engine forwards its `queryable` to; the engine's legs with it run the queryable tests",
-            &[
-                ("crates/wz-capi-coop/Cargo.toml", "\"wz-runtime-coop/queryable\""),
-                (
-                    "scripts/lib/nondefault-tests-gate.sh",
-                    "\"wz-capi-coop|hook|app-transport,group,query,queryable|tests::group::\"",
-                ),
-            ],
-        ),
-    ),
-    (
-        "wz-runtime-coop",
-        "shared-key-ids",
-        row(
-            "lane",
-            "the key-wire form of each link a session's transport state holds, which the cooperative engine forwards its `shared-key-ids` to; the engine's leg with it runs the shared key id tests",
-            &[
-                ("crates/wz-capi-coop/Cargo.toml", "\"wz-runtime-coop/shared-key-ids\""),
-                (
-                    "scripts/lib/nondefault-tests-gate.sh",
-                    "\"wz-capi-coop|hook|listen,liveliness,liveliness-get,query,queryable,shared-key-ids|tests::shared_key_ids::\"",
-                ),
-            ],
-        ),
-    ),
-];
 
 /// The rows by (crate, feature), as the script's dict is keyed.
 pub type Exempt = BTreeMap<(String, String), Exemption>;
 
-fn exempt_rows() -> Exempt {
-    EXEMPT
-        .iter()
-        .map(|(c, f, e)| ((c.to_string(), f.to_string()), e.clone()))
-        .collect()
+/// The script that keeps the gate's two tables, `GOVERNED` and `EXEMPT`, which this port reads
+/// from the script's own syntax: one table each, which lanes add rows to where they always did
+/// and every reader reads (`retired_script_gate` declares them the script's data).
+pub const SCRIPT: &str = "scripts/lib/nondefault_feature_legs_gate.py";
+const DATA: [&str; 2] = ["GOVERNED", "EXEMPT"];
+
+/// The script's `GOVERNED` and `EXEMPT`, read from `source`; an error names what does not read.
+pub fn tables(source: &str) -> Result<(Vec<String>, Exempt), String> {
+    use crate::gates::retired_script_gate::{assigned, string_items};
+    use wz_corpus::ast::K;
+    let tree =
+        wz_corpus::pyparse::parse(source).map_err(|e| format!("{SCRIPT} does not parse ({e})"))?;
+    let [governed_name, exempt_name] = DATA;
+    let governed = assigned(&tree, governed_name)
+        .and_then(|value| string_items(&tree, value))
+        .ok_or_else(|| format!("{SCRIPT}: {governed_name} is no module-level tuple of strings"))?;
+    let unread = |what: &str| format!("{SCRIPT}: {exempt_name} {what}");
+    let value = assigned(&tree, exempt_name).ok_or_else(|| unread("is not assigned"))?;
+    let K::Dict { keys, values } = tree.kind(value) else {
+        return Err(unread("is no dict literal"));
+    };
+    let mut rows = Exempt::new();
+    for (key, value) in keys.iter().zip(values) {
+        let pair = key.and_then(|key| string_items(&tree, key));
+        let Some([krate, feature]) = pair.as_deref() else {
+            return Err(unread(
+                "holds a key that is no (crate, feature) pair of strings",
+            ));
+        };
+        let label = format!("({krate}, {feature})");
+        let K::Call {
+            func,
+            args,
+            keywords,
+        } = tree.kind(*value)
+        else {
+            return Err(unread(&format!("holds {label}, which is no Exemption(..)")));
+        };
+        if tree.name_id(*func) != Some("Exemption")
+            || !keywords.is_empty()
+            || !(2..=3).contains(&args.len())
+        {
+            return Err(unread(&format!(
+                "holds {label}, which is no Exemption(kind, reason[, evidence])"
+            )));
+        }
+        let (Some(kind), Some(reason)) = (tree.const_str(args[0]), tree.const_str(args[1])) else {
+            return Err(unread(&format!(
+                "holds {label}, whose kind or reason is no string"
+            )));
+        };
+        let mut evidence = Vec::new();
+        if let Some(&items) = args.get(2) {
+            let K::Tuple { elts, .. } = tree.kind(items) else {
+                return Err(unread(&format!(
+                    "holds {label}, whose evidence is no tuple"
+                )));
+            };
+            for &item in elts {
+                match string_items(&tree, item).as_deref() {
+                    Some([path, needle]) => evidence.push((path.clone(), needle.clone())),
+                    _ => {
+                        return Err(unread(&format!(
+                            "holds {label}, whose evidence holds no (path, text) pair"
+                        )))
+                    }
+                }
+            }
+        }
+        let row = Exemption {
+            kind: kind.to_string(),
+            reason: reason.to_string(),
+            evidence,
+        };
+        rows.insert((krate.clone(), feature.clone()), row);
+    }
+    Ok((governed, rows))
 }
 
 /// One row of the legs table: the package, the features its field names and whether it says
@@ -272,7 +189,6 @@ static ENTRY: LazyLock<Re> = LazyLock::new(|| {
 static KEY: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"^\s*([A-Za-z0-9_][A-Za-z0-9_-]*)\s*=", pyre::M));
 static QUOTED: LazyLock<Re> = LazyLock::new(|| Re::new(r#""([^"]*)""#, pyre::NONE));
-static LEGS_TABLE: LazyLock<Re> = LazyLock::new(|| Re::new(r"(?m)^LEGS=\($(.*?)^\)$", pyre::S));
 static DEP_TABLE: LazyLock<Re> = LazyLock::new(|| {
     Re::new(
         r"\[(?:target\..+\.)?(?:dev-|build-)?dependencies\]",
@@ -335,32 +251,21 @@ pub fn closure(features: &Features, start: &[String]) -> BTreeSet<String> {
     seen
 }
 
-/// The rows of the `LEGS=(...)` table, a backslash-newline joining a row's lines as bash does.
+/// The legs of the table of legs, as `row_table.legs` reads them; the script's `ValueError`
+/// where it is none.
 pub fn legs(text: &str) -> Result<Vec<Leg>, String> {
-    let Some(m) = LEGS_TABLE.search(text) else {
-        return Err(format!("no LEGS=( ... ) table in {LEGS_FILE}"));
-    };
-    let body = m.g(1).replace("\\\n", "");
+    let table = row_table::parse(text)?;
     let mut out = Vec::new();
-    for line in py::splitlines(&body) {
-        let row = py::strip(line);
-        if !row.starts_with('"') {
-            continue;
-        }
-        let last = row.rfind('"').unwrap_or(0);
-        let inner = row.get(1..last).unwrap_or("");
-        let fields: Vec<&str> = inner.split('|').collect();
-        if fields.len() < 3 {
-            return Err(format!("a LEGS row of fewer than three fields: {row}"));
-        }
+    for leg in row_table::legs(&table)? {
         // An `@env:NAME=VALUE` token sets the leg's environment and turns no feature on.
-        let squeezed: String = fields[2].chars().filter(|c| !py::is_space(*c)).collect();
-        let names: Vec<&str> = squeezed
-            .split(',')
-            .filter(|f| !f.is_empty() && !f.starts_with("@env:"))
+        let names: Vec<&str> = leg
+            .tokens
+            .iter()
+            .map(String::as_str)
+            .filter(|t| !t.starts_with("@env:"))
             .collect();
         out.push(Leg {
-            package: fields[0].to_string(),
+            package: leg.package.clone(),
             features: names
                 .iter()
                 .filter(|n| **n != "-default")
@@ -549,7 +454,7 @@ pub fn verdict(corpus: &Corpus, governed: &[&str], exempt: &Exempt) -> Result<Ve
 
     for ((krate, feature), row) in exempt {
         let label = format!("{krate} / {feature}");
-        if !KINDS.contains(&row.kind) {
+        if !KINDS.contains(&row.kind.as_str()) {
             out.findings.push(format!(
                 "{label}: an exemption of kind `{}`, which is none of {}",
                 row.kind,
@@ -557,7 +462,7 @@ pub fn verdict(corpus: &Corpus, governed: &[&str], exempt: &Exempt) -> Result<Ve
             ));
             continue;
         }
-        if py::strip(row.reason).is_empty() {
+        if py::strip(&row.reason).is_empty() {
             out.findings
                 .push(format!("{label}: an exemption with no reason"));
         }
@@ -779,7 +684,7 @@ fn evidence_findings(corpus: &Corpus, label: &str, feature: &str, row: &Exemptio
     }
     let mut out = Vec::new();
     let mut named = false;
-    for (path, needle) in row.evidence {
+    for (path, needle) in &row.evidence {
         let Some(text) = read(corpus, path) else {
             out.push(format!("{label}: its evidence {path} is missing"));
             continue;
@@ -823,12 +728,9 @@ fn render(found: &Verdict) -> Report {
 const A: &str = "[package]\nname = \"a\"\n\n[features]\ndefault = [\"x\"]  # the default\nx = []\ny = []\n# a comment between entries\nz = [\n    \"y\",\n    \"b/q\",\n]\nw = [\"b?/q\", \"dep:b\"]\n\n[dependencies]\nb = { path = \"../b\" }\n";
 const B: &str = "[features]\ndefault = []\nq = []\n";
 
-/// A legs file whose table holds `rows`.
+/// A table of legs of `rows`, each `package|scope|tokens|filter|handoff`.
 fn legs_file(rows: &[&str]) -> String {
-    format!(
-        "#!/usr/bin/env bash\nLEGS=(\n{}\n)\n\nSKIPS=(\n)\n",
-        rows.join("\n")
-    )
+    row_table::legs_text(rows)
 }
 
 /// The fixture tree: crates `a` and `b`, a lane file, the legs file holding `rows` and the
@@ -856,11 +758,21 @@ fn rows_of(rows: &[(&str, &str, Exemption)]) -> Exempt {
 }
 
 const GOV: [&str; 1] = ["a"];
-const CLEAN: [&str; 2] = ["    \"a|hook|z,w|\"", "    \"b|hook|q|\""];
-const NO_W: [&str; 2] = ["    \"a|hook|z|\"", "    \"b|hook|q|\""];
-const FWD: Exemption = row("forward", "it forwards", &[]);
-const LANE: Exemption = row("lane", "a lane runs it", &[("lane.txt", "the lane runs")]);
-const GAP: Exemption = row("gap", "nothing gates it", &[("lane.txt", "the lane runs")]);
+const CLEAN: [&str; 2] = ["a|hook|z,w|", "b|hook|q|"];
+const NO_W: [&str; 2] = ["a|hook|z|", "b|hook|q|"];
+const LANE_EVIDENCE: [(&str, &str); 1] = [("lane.txt", "the lane runs")];
+
+fn fwd() -> Exemption {
+    row("forward", "it forwards", &[])
+}
+
+fn lane() -> Exemption {
+    row("lane", "a lane runs it", &LANE_EVIDENCE)
+}
+
+fn gap() -> Exemption {
+    row("gap", "nothing gates it", &LANE_EVIDENCE)
+}
 
 /// The fixture's verdict; a fixture never raises.
 fn judged(corpus: &Corpus, exempt: &[(&str, &str, Exemption)]) -> Verdict {
@@ -914,28 +826,21 @@ fn selftest_failures() -> Vec<String> {
         features: strings(features),
         no_default,
     };
-    let table = legs(&legs_file(&[
-        "    \"a|hook|\\",
-        "        z,\\",
-        "        w|mod::\"",
-        "    \"b|hook|q|\"",
-    ]))
-    .unwrap_or_default();
+    let table = legs(&legs_file(&["a|hook|z,w|mod::", "b|hook|q|"])).unwrap_or_default();
     expect(
         &mut failures,
-        "a row over lines",
-        table.first() == Some(&leg("a", &["z", "w"], false)),
+        "a leg's features are its token rows",
+        table.first() == Some(&leg("a", &["w", "z"], false)),
         format!("{table:?}"),
     );
-    let flagged = legs(&legs_file(&["    \"a|hook|-default,y|\""])).unwrap_or_default();
+    let flagged = legs(&legs_file(&["a|hook|-default,y|"])).unwrap_or_default();
     expect(
         &mut failures,
         "-default is a flag",
         flagged.first().is_some_and(|l| l.no_default),
         String::new(),
     );
-    let env_leg =
-        legs(&legs_file(&["    \"a|lane|@env:WZ_X_ALLOWS_ON=off,y|\""])).unwrap_or_default();
+    let env_leg = legs(&legs_file(&["a|lane|@env:WZ_X_ALLOWS_ON=off,y|"])).unwrap_or_default();
     expect(
         &mut failures,
         "an @env: token is no feature",
@@ -957,7 +862,7 @@ fn selftest_failures() -> Vec<String> {
         format!("{:?}", found.summary),
     );
 
-    let found = judged(&fake(&["    \"a|hook|y|\"", "    \"b|hook|q|\""], &[]), &[]);
+    let found = judged(&fake(&["a|hook|y|", "b|hook|q|"], &[]), &[]);
     expect(
         &mut failures,
         "a feature in no leg fails",
@@ -971,7 +876,7 @@ fn selftest_failures() -> Vec<String> {
         format!("{:?}", found.findings),
     );
 
-    let found = judged(&fake(&["    \"a|hook|z,w,nope|\""], &[]), &[]);
+    let found = judged(&fake(&["a|hook|z,w,nope|"], &[]), &[]);
     expect(
         &mut failures,
         "a leg naming an undeclared feature fails",
@@ -979,30 +884,21 @@ fn selftest_failures() -> Vec<String> {
         format!("{:?}", found.findings),
     );
 
-    let found = judged(
-        &fake(&["    \"a|hook|z,w,b/q|\"", "    \"b|hook|q|\""], &[]),
-        &[],
-    );
+    let found = judged(&fake(&["a|hook|z,w,b/q|", "b|hook|q|"], &[]), &[]);
     expect(
         &mut failures,
         "a dependency's declared feature passes",
         found.findings.is_empty(),
         format!("{:?}", found.findings),
     );
-    let found = judged(
-        &fake(&["    \"a|hook|z,w,b/nope|\"", "    \"b|hook|q|\""], &[]),
-        &[],
-    );
+    let found = judged(&fake(&["a|hook|z,w,b/nope|", "b|hook|q|"], &[]), &[]);
     expect(
         &mut failures,
         "a dependency's undeclared feature fails",
         any_says(&found, "`b/nope`"),
         format!("{:?}", found.findings),
     );
-    let found = judged(
-        &fake(&["    \"a|hook|z,w,c/q|\"", "    \"b|hook|q|\""], &[]),
-        &[],
-    );
+    let found = judged(&fake(&["a|hook|z,w,c/q|", "b|hook|q|"], &[]), &[]);
     expect(
         &mut failures,
         "a crate it does not depend on fails",
@@ -1036,7 +932,7 @@ fn selftest_failures() -> Vec<String> {
         format!("{:?}", found.findings),
     );
 
-    let found = judged(&fake(&NO_W, &[]), &[("a", "w", FWD)]);
+    let found = judged(&fake(&NO_W, &[]), &[("a", "w", fwd())]);
     expect(
         &mut failures,
         "a forward whose target a leg turns on passes",
@@ -1044,8 +940,8 @@ fn selftest_failures() -> Vec<String> {
         format!("{:?}", found.findings),
     );
     let found = judged(
-        &fake(&["    \"a|hook|y|\""], &[]),
-        &[("a", "z", FWD), ("a", "w", FWD)],
+        &fake(&["a|hook|y|"], &[]),
+        &[("a", "z", fwd()), ("a", "w", fwd())],
     );
     expect(
         &mut failures,
@@ -1060,7 +956,7 @@ fn selftest_failures() -> Vec<String> {
             "#[cfg(feature = \"w\")]\nfn f() {}\n",
         )],
     );
-    let found = judged(&sited, &[("a", "w", FWD)]);
+    let found = judged(&sited, &[("a", "w", fwd())]);
     expect(
         &mut failures,
         "a forward the sources read fails",
@@ -1068,7 +964,7 @@ fn selftest_failures() -> Vec<String> {
         format!("{:?}", found.findings),
     );
 
-    let found = judged(&fake(&NO_W, &[]), &[("a", "w", LANE)]);
+    let found = judged(&fake(&NO_W, &[]), &[("a", "w", lane())]);
     expect(
         &mut failures,
         "a lane row whose evidence holds passes",
@@ -1077,7 +973,7 @@ fn selftest_failures() -> Vec<String> {
     );
     let found = judged(
         &fake(&NO_W, &[("lane.txt", "the lane runs a")]),
-        &[("a", "w", LANE)],
+        &[("a", "w", lane())],
     );
     expect(
         &mut failures,
@@ -1085,7 +981,7 @@ fn selftest_failures() -> Vec<String> {
         any_says(&found, "names the feature"),
         format!("{:?}", found.findings),
     );
-    let found = judged(&fake(&NO_W, &[("lane.txt", "w")]), &[("a", "w", LANE)]);
+    let found = judged(&fake(&NO_W, &[("lane.txt", "w")]), &[("a", "w", lane())]);
     expect(
         &mut failures,
         "a needle that moved fails",
@@ -1100,7 +996,7 @@ fn selftest_failures() -> Vec<String> {
         format!("{:?}", found.findings),
     );
 
-    let found = judged(&fake(&NO_W, &[]), &[("a", "w", GAP)]);
+    let found = judged(&fake(&NO_W, &[]), &[("a", "w", gap())]);
     expect(
         &mut failures,
         "a gap passes and is printed",
@@ -1108,7 +1004,7 @@ fn selftest_failures() -> Vec<String> {
         format!("{found:?}"),
     );
 
-    let found = judged(&fake(&CLEAN, &[]), &[("a", "w", LANE)]);
+    let found = judged(&fake(&CLEAN, &[]), &[("a", "w", lane())]);
     expect(
         &mut failures,
         "a row for a feature a leg turns on is stale",
@@ -1117,7 +1013,7 @@ fn selftest_failures() -> Vec<String> {
     );
     let found = judged(
         &fake(&CLEAN, &[]),
-        &[("a", "gone", row("lane", "r", LANE.evidence))],
+        &[("a", "gone", row("lane", "r", &LANE_EVIDENCE))],
     );
     expect(
         &mut failures,
@@ -1127,7 +1023,7 @@ fn selftest_failures() -> Vec<String> {
     );
     let found = judged(
         &fake(&CLEAN, &[]),
-        &[("a", "x", row("lane", "r", LANE.evidence))],
+        &[("a", "x", row("lane", "r", &LANE_EVIDENCE))],
     );
     expect(
         &mut failures,
@@ -1143,13 +1039,7 @@ fn selftest_failures() -> Vec<String> {
         format!("{:?}", found.findings),
     );
 
-    let found = judged(
-        &fake(
-            &["    \"a|hook|-default,y,z,w|\"", "    \"b|hook|q|\""],
-            &[],
-        ),
-        &[],
-    );
+    let found = judged(&fake(&["a|hook|-default,y,z,w|", "b|hook|q|"], &[]), &[]);
     expect(
         &mut failures,
         "a -default leg still covers what it names",
@@ -1194,8 +1084,16 @@ pub struct NondefaultFeatureLegsGate;
 pub const GATE: &dyn Gate = &NondefaultFeatureLegsGate;
 
 impl Gate for NondefaultFeatureLegsGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/nondefault_feature_legs_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/nondefault_feature_legs_gate.py")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -1203,7 +1101,15 @@ impl Gate for NondefaultFeatureLegsGate {
             Ok(corpus) => corpus,
             Err(e) => return Report::refused(format!("nondefault-feature-legs: {e}")),
         };
-        match verdict(corpus, &GOVERNED, &exempt_rows()) {
+        let loaded = read(corpus, SCRIPT)
+            .ok_or_else(|| format!("{SCRIPT} is missing, so no table of its rows is read"))
+            .and_then(|source| tables(&source));
+        let (governed, exempt) = match loaded {
+            Ok(found) => found,
+            Err(why) => return Report::refused(format!("nondefault-feature-legs: {why}")),
+        };
+        let governed: Vec<&str> = governed.iter().map(String::as_str).collect();
+        match verdict(corpus, &governed, &exempt) {
             Ok(found) => render(&found),
             Err(raised) => Report::refused(raised),
         }
@@ -1235,6 +1141,12 @@ impl Gate for NondefaultFeatureLegsGate {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "nondefault_feature_legs_gate");
+    }
+
     fn argv(args: &[&str]) -> Vec<String> {
         args.iter().map(|a| a.to_string()).collect()
     }
@@ -1259,17 +1171,14 @@ mod tests {
             manifest_features("[package]\nname = \"p\"\n"),
             Ok(Features::new())
         );
+        // Red if a table of legs out of the form is read rather than refused in its words.
         assert_eq!(
-            legs("LEGS=(\n    \"a|hook\"\n)\n"),
-            Err("a LEGS row of fewer than three fields: \"a|hook\"".to_string())
+            legs("# legs\n\n\"a:*:0\" = \"a|hook\"\n"),
+            Err("the leg 'a:*:0' is not `package|scope|filter|handoff`: 'a|hook'".to_string())
         );
         assert_eq!(
-            legs("LEGS=(\n    \"\n)\n"),
-            Err("a LEGS row of fewer than three fields: \"".to_string())
-        );
-        assert_eq!(
-            legs("ROWS=(\n)\n"),
-            Err(format!("no LEGS=( ... ) table in {LEGS_FILE}"))
+            legs("LEGS=(\n)\n"),
+            Err("line 1: the header holds only comment lines, ended by a blank line".to_string())
         );
         // A comment's quote does not open a string, and a `#` inside one is kept.
         assert_eq!(strip_comment("a = [\"x#y\"] # c"), "a = [\"x#y\"] ");
@@ -1294,7 +1203,7 @@ mod tests {
                     "fn f() {}\n#[cfg(feature = \"w\")]\nfn g() {}\n",
                 )],
             ),
-            &[("a", "w", FWD)],
+            &[("a", "w", fwd())],
         );
         assert_eq!(
             found.findings,
@@ -1307,7 +1216,7 @@ mod tests {
 
     #[test]
     fn the_report_prints_summary_gaps_and_failures_on_their_streams() {
-        let found = judged(&fake(&["    \"a|hook|y|\""], &[]), &[("a", "w", GAP)]);
+        let found = judged(&fake(&["a|hook|y|"], &[]), &[("a", "w", gap())]);
         let report = render(&found);
         assert_eq!(report.code, 1);
         assert_eq!(
@@ -1322,7 +1231,7 @@ mod tests {
             report.stderr,
             concat!(
                 "nondefault-feature-legs: FAIL -- a / z: no leg of ",
-                "scripts/lib/nondefault-tests-gate.sh turns it on and no row of EXEMPT says why; ",
+                "scripts/lib/nondefault_test_legs.toml turns it on and no row of EXEMPT says why; ",
                 "add a leg whose test reads it (write the test if none does), or a row\n",
             )
         );
@@ -1340,28 +1249,56 @@ mod tests {
             )]
         );
         let broken = fake(
-            &["    \"a|hook|z|\""],
+            &["a|hook|z|"],
             &[("crates/b/Cargo.toml", "[features]\nx = \"s\"\n")],
         );
         assert_eq!(
-            verdict(&broken, &GOV, &rows_of(&[("a", "w", FWD)])),
+            verdict(&broken, &GOV, &rows_of(&[("a", "w", fwd())])),
             Err("ValueError: [features] keys read as no list: ['x']".to_string())
         );
-        let unknown = judged(&fake(&CLEAN, &[]), &[("c", "w", FWD)]);
+        let unknown = judged(&fake(&CLEAN, &[]), &[("c", "w", fwd())]);
         assert_eq!(
             unknown.findings,
             vec!["c / w: an exemption for a crate this gate does not govern".to_string()]
         );
     }
 
+    const TABLES: &str = "GOVERNED: tuple[str, ...] = (\"a\", \"b\")\n\nEXEMPT: dict = {\n    (\"a\", \"w\"): Exemption(\n        \"forward\",\n        \"it \"\n        \"forwards\",\n    ),\n    # a lane\n    (\"b\", \"v\"): Exemption(\"lane\", \"r\", ((\"lane.txt\", \"the lane runs\"),)),\n}\n";
+
+    #[test]
+    fn the_tables_are_read_from_the_scripts_syntax() {
+        let (governed, rows) = tables(TABLES).unwrap();
+        // Red if a row, its joined reason or its evidence is read otherwise than the script says.
+        assert_eq!(governed, ["a", "b"]);
+        assert_eq!(
+            rows,
+            rows_of(&[
+                ("a", "w", row("forward", "it forwards", &[])),
+                ("b", "v", row("lane", "r", &LANE_EVIDENCE)),
+            ])
+        );
+        let refused = tables(&TABLES.replace("Exemption(\"lane\"", "Other(\"lane\""));
+        assert!(refused
+            .unwrap_err()
+            .contains("which is no Exemption(kind, reason[, evidence])"));
+        assert!(tables("GOVERNED = ()\n")
+            .unwrap_err()
+            .contains("EXEMPT is not assigned"));
+    }
+
     #[test]
     fn the_rows_of_the_tree_are_the_scripts() {
-        let rows = exempt_rows();
-        assert_eq!(rows.len(), 12);
-        let kinds: Vec<&str> = rows.values().map(|r| r.kind).collect();
-        assert_eq!(kinds.iter().filter(|k| **k == "forward").count(), 2);
-        assert_eq!(kinds.iter().filter(|k| **k == "gap").count(), 1);
-        assert!(rows.keys().all(|(c, _)| GOVERNED.contains(&c.as_str())));
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test reads the script this repository keeps, in no run of a gate"
+        )]
+        let source = std::fs::read_to_string(crate::gate::this_repository().join(SCRIPT))
+            .expect("the script");
+        let (governed, rows) = tables(&source).unwrap();
+        // Red if the script's rows stop reading as the port reads them.
+        assert!(rows.len() >= 12, "{}", rows.len());
+        assert!(rows.values().any(|r| r.kind == "forward"));
+        assert!(rows.keys().all(|(c, _)| governed.contains(c)));
     }
 
     #[test]

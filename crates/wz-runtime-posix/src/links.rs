@@ -19,7 +19,7 @@ use crate::net::PosixUdpSocket;
 use crate::stream::PosixTcpDial;
 
 /// The host's sockets as the session shell's links, on the heap profile, made with
-/// `PosixLinks::new(local, PosixTcpDial)`.
+/// `PosixLinks::new(local, PosixTcpDial::DEFAULT)`.
 pub type PosixLinks<N = OneTask> =
     wz_runtime_coop::ip_stack::IpLinks<PosixUdpSocket, PosixTcpDial, NoDial, NoGroups, N>;
 
@@ -48,7 +48,7 @@ mod tests {
     fn a_dial_names_the_link_it_opens_over_the_hosts_sockets() {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
         let port = listener.local_addr().expect("its port").port();
-        let links = PosixLinks::new(LOOPBACK, PosixTcpDial);
+        let links = PosixLinks::new(LOOPBACK, PosixTcpDial::DEFAULT);
         let tcp = links
             .open_initiator(Locator::tcp(SocketAddr::new(LOOPBACK, port)))
             .expect("a connection")
@@ -71,7 +71,7 @@ mod tests {
     fn links_bound_on_ipv4_dial_an_ipv6_locator_over_its_family() {
         let listener = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).expect("an IPv6 listener");
         let port = listener.local_addr().expect("its port").port();
-        let links = PosixLinks::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), PosixTcpDial);
+        let links = PosixLinks::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), PosixTcpDial::DEFAULT);
         let tcp = links
             .open_initiator(Locator::tcp(SocketAddr::from((Ipv6Addr::LOCALHOST, port))))
             .expect("a connection")

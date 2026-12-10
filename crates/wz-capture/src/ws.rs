@@ -942,6 +942,14 @@ impl WsDeframer {
         }
     }
 
+    /// The stream offset of the first byte this deframer has not handed on as
+    /// part of a message: where the message being assembled began, or else the
+    /// first byte it has not consumed. Every message it hands on later is
+    /// anchored at or after it.
+    pub(crate) fn unread_from(&self) -> usize {
+        self.partial_offset.unwrap_or(self.base)
+    }
+
     /// Hand back the assembled message and reset the accumulator.
     ///
     /// Called right after the message's last frame was taken, so `base` is the

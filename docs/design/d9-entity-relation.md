@@ -595,7 +595,7 @@ what its build added, or, for a step not built, what D9.2's build added for the 
 | D9.2 filters and listeners | 0deef08c7f | 948 / 1,091 | 1,008 / 2,202 | +60 / +1,111 | refused; reverted by d8b95485ce |
 | D9.3 gets | no | 0 / 1,019 | (1,008 / 2,202) | 0 at best / +1,183 | refused on D9.2's reading |
 | D9.4 key expressions | no | 1,074 / 1,141 | (1,008 / 2,202) | -66 / +1,061 | refused on D9.2's reading |
-| D9.5 one word, one fan | no; needs D1.2, not on main | 900 / 4,409 | not read | at best -900 / -4,409 | stands on D9.1, which is refused |
+| D9.5 one word, one fan | no; its deletes are lane D3-2's, without the relation (`d3-one-call-path.md` 11.6) | 900 / 4,409 | not read | at best -900 / -4,409 | the relation's form stands on D9.1, which is refused |
 | D9 complete, every ceiling reached | - | - | - | +2,645 / -2,100 (9.3) | refused: the client rises at every reading |
 
 The D9.1 row's deletes and adds sum the bodies 9.1 names; the rest of its net is in bodies 9.1 does not
@@ -619,8 +619,9 @@ the tables of 1.2; the readings of 9.1 and 9.2 replace them, and they do not com
 
 - The per-kind `begin_*` and `release_*` pairs, `pin_subscribers` and `pin_queryables` (D9.5's
   deletes; the two pins alone are client 784 and api 2,201 B) can become one fan over main's one table of
-  entities without the relation, its kind the variant it holds today. That is lane D1's dispatch
-  (D1.2), which rewrites every caller of them once; it is not taken here.
+  entities without the relation, its kind the variant it holds today. D1.2 landed (`8f001280bc`)
+  without them; lane D3-2 takes them over main's `slot_map::Core` (`d3-one-call-path.md` 11.6), and
+  D9 does not.
 - The rows' memory: a payload column a kind read api -4,160 B and client equal (2.2). It stands on the
   kind byte and the kind directory of D9.1, and is not taken without them.
 - A step of this note comes back only with a reading of its build in which neither image rises against

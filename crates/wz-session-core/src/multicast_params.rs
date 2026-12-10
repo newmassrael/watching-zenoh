@@ -91,9 +91,9 @@ pub struct MulticastParams {
     pub lease_ms: u64,
     /// Period between this peer's outbound JOINs (milliseconds; zenoh
     /// default 2500). The drive loop owns this cadence — the periodic JOIN
-    /// is the multicast liveness beacon (there is no separate keepalive on
-    /// the handshake-free transport; a peer stays alive while its JOINs keep
-    /// arriving).
+    /// is the multicast liveness beacon, which a zenoh preset's group sends
+    /// alone, and between which a pico preset's group keeps itself alive as
+    /// a link does ([`Self::keep_alive`]).
     pub join_interval_ms: u64,
     /// A1b — this node's 2-bit `seq_num_res` wire code (the SN ring width,
     /// [`crate::sn::mask_from_res`]; wz default `0x02` = 28-bit, matching
@@ -227,6 +227,8 @@ pub struct MulticastParams {
 ///   multicast transport, because the refusal is an error of its receive task
 ///   (`io/zenoh-transport/src/multicast/rx.rs` @
 ///   `TransportBody::Join(join) => self.handle_join_from_peer(join, peer)?,`); wz does not.
+/// * Keep-alive: zenoh-pico's group sends a KeepAlive in each keep-alive tick it sent nothing in
+///   ([`MulticastParams::keep_alive`]); zenoh's sends only its JOINs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GroupJoinRule {
     /// zenoh's, the rule of the zenoh and zenoh-c presets and of a node opened from them.
@@ -236,6 +238,23 @@ pub enum GroupJoinRule {
 }
 
 impl MulticastParams {
+    /// How the group keeps itself alive between its JOINs, as its preset's upstream does:
+    /// zenoh-pico's group sends a KeepAlive in each keep-alive tick it sent nothing in, a tick the
+    /// least lease of the group (its own and its members') divided by the factor its build states
+    /// (`vendor/zenoh-pico/src/transport/multicast/lease.c` @
+    /// `return _z_fut_fn_result_wake_up_after(min_lease / Z_TRANSPORT_LEASE_EXPIRE_FACTOR);`), the
+    /// factor a pico session's link divides its lease by (`PICO_KEEPALIVES_PER_LEASE`). zenoh's
+    /// group sends only its JOINs (`io/zenoh-transport/src/multicast/link.rs` @
+    /// `_ = join(last_join, config.join_interval) => {`): `None`.
+    pub fn keep_alive(&self) -> Option<crate::session_init_params::KeepAliveConf> {
+        match self.join_rule {
+            GroupJoinRule::Zenoh => None,
+            GroupJoinRule::Pico => Some(crate::session_init_params::KeepAliveConf::pico(
+                u32::try_from(self.limits.pico_keepalives_per_lease()).unwrap_or(u32::MAX),
+            )),
+        }
+    }
+
     /// What a batch of a compressing group gives to its `BatchHeader`: counted inside the
     /// group's batch size, as upstream writes the header into the same mtu-sized buffer
     /// (`io/zenoh-transport/src/common/batch.rs` @ `let _ = writer.write_u8(h.as_u8());`).
@@ -251,6 +270,21 @@ impl MulticastParams {
             0
         };
         (self.batch_size as usize).saturating_sub(header)
+    }
+
+    /// `datagram`, a transport message no frame carries (the JOIN, the Close), as this group sends
+    /// it: in a batch of its own, the `BatchHeader` in front, where the group compresses, as
+    /// upstream's group link writes every transport message through a batch
+    /// (`io/zenoh-transport/src/multicast/link.rs` @ `let mut batch = WBatch::new(self.inner.config.batch);`),
+    /// and as it is written otherwise. A member of a compressing group drops a datagram without
+    /// the header.
+    #[cfg(feature = "alloc")]
+    pub fn unframed_datagram(&self, datagram: alloc::vec::Vec<u8>) -> alloc::vec::Vec<u8> {
+        #[cfg(feature = "transport-compression")]
+        if self.compression {
+            return crate::compression::compress_batch(&datagram);
+        }
+        datagram
     }
 
     /// These parameters with their batch held to a link's `budget`, when the link's datagram

@@ -18,8 +18,8 @@
 //!     --test it files::client_only_dials_a_listener::
 //! ```
 //!
-//! and again with `engine-tokio` in place of `os-host`, and each without `queryable`. Layer
-//! C1co runs the four (`scripts/run-ci.sh`).
+//! and again without `queryable`, and with the advanced plane. Layer C1co runs the three
+//! (`scripts/run-ci.sh`).
 //!
 //! A missing example is a failure and not a skip: a test that passes by not running would say a
 //! stripped build connects when nothing has shown it.
@@ -44,7 +44,7 @@ use wz_capi_pico::{
     z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t,
     z_view_string_loan, z_view_string_t, zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_OK,
 };
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 
 struct SetCtx {
     seen: Arc<Mutex<BTreeSet<String>>>,
@@ -678,7 +678,12 @@ mod asking {
 /// `local-queryable` policy on (`open_to`, or the build's environment): a get made for the
 /// session alone is answered by the queryable the session declared, with no peer
 /// declaring any, and a querier matches while that queryable stands and no more once it is gone.
-#[cfg(all(feature = "query", feature = "queryable", feature = "local-queryable"))]
+/// The get names its destination, a field of the layout that lays it out.
+#[cfg(all(
+    feature = "query",
+    feature = "queryable",
+    feature = "locality-options-query"
+))]
 mod local_query {
     use super::asking::{asked, matches, querier};
     use super::*;

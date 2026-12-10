@@ -3,10 +3,19 @@
 
 //! `round-prose-shape`: a ledger bullet file holds one bullet per line.
 //!
-//! The port of `scripts/lib/round_prose_shape.py`, whose docstring states the defect (a
-//! wrapped paragraph becomes a bullet per physical line) and the two shapes refused.
+//! The gate `scripts/append-round.sh` and Layer C0 of `scripts/run-ci.sh` run, as
+//! `scripts/wz-verify.sh round_prose_shape`. It is the port of the script of the same name, whose
+//! output it gave byte for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A ledger bullet file holds one bullet per line, because the ledger reads each non-empty line as
+//! a bullet and a wrapped paragraph becomes a bullet per physical line. A line that continues the
+//! one before it is refused: an indented line that does not open with `- `, or a line opening
+//! lower-case after one that ends without closing punctuation. The decision file is prose and is
+//! not read.
+//!
+//! # Differences from the script
 //!
 //! 1. `--bullets` reads the files it is handed from the disk (they are a round's arguments,
 //!    not the tree's), relative to the tree's root; an unreadable one is refused with
@@ -14,12 +23,21 @@
 //! 2. A failed selftest assertion is printed as `AssertionError: <message>` on stderr, not as
 //!    a traceback.
 
-use std::path::Path;
-
 use wz_corpus::py;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::text::py_str;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[
+        "the bullet files --bullets names",
+        "the location of the tree",
+    ],
+};
 
 /// What a complete bullet ends with.
 const CLOSERS: &[char] = &['.', ':', ';', '!', '?', ')', ']', '}', '"', '\'', '`'];
@@ -125,13 +143,17 @@ fn os_error(e: &std::io::Error, path: &str) -> String {
     format!("{name}: [Errno {errno}] {what}: {}", py_str(path))
 }
 
-fn bullets(root: &Path, paths: &[String]) -> Report {
+/// The bullet files `--bullets` names, read from the disk.
+const BULLETS: &str = "the bullet files --bullets names";
+
+fn bullets(cx: &Context, paths: &[String]) -> Report {
     if let Err(message) = selftest_cases() {
         return assertion(message);
     }
     let mut findings = Vec::new();
+    let files = cx.tracer().outside(BULLETS);
     for path in paths {
-        let bytes = match std::fs::read(root.join(path)) {
+        let bytes = match files.read(cx.root().join(path)) {
             Ok(bytes) => bytes,
             Err(e) => return Report::refused(os_error(&e, path)),
         };
@@ -159,8 +181,22 @@ fn bullets(root: &Path, paths: &[String]) -> Report {
 }
 
 impl Gate for RoundProseShape {
-    fn python(&self) -> &'static str {
-        "scripts/lib/round_prose_shape.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify round_prose_shape")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    /// A round's bullet files, which the round files append; any file stands for them.
+    #[cfg(test)]
+    fn lane_forms(&self) -> &'static [&'static [&'static str]] {
+        &[&["--bullets", "tools/wz-verify/README.md"]]
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -187,12 +223,13 @@ impl Gate for RoundProseShape {
             return report;
         }
         if argv.first().is_none_or(|a| a != "--bullets") {
-            let mut report =
-                Report::refused("usage: round_prose_shape.py --bullets FILE... | --selftest");
+            let mut report = Report::refused(
+                "usage: wz-verify round_prose_shape --bullets FILE... | --selftest",
+            );
             report.code = 2;
             return report;
         }
-        bullets(cx.root(), &argv[1..])
+        bullets(cx, &argv[1..])
     }
 }
 
@@ -201,6 +238,12 @@ mod tests {
     use super::{bullets, continuations, selftest_cases, RoundProseShape, CLEAN, WRAPPED};
     use crate::gate::{Context, Gate};
     use std::path::PathBuf;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "round_prose_shape");
+    }
 
     #[test]
     fn round_prose_shape_accepts_every_clean_text() {
@@ -239,12 +282,12 @@ mod tests {
         );
         let usage = RoundProseShape.main(&cx, &argv(&["--check"]));
         assert_eq!(usage.code, 2);
-        let none = bullets(&PathBuf::from("/nonexistent"), &[]);
+        let none = bullets(&cx, &[]);
         assert_eq!(
             none.stdout,
             "  round-prose-shape: 0 bullet file(s), one bullet per line\n"
         );
-        let gone = bullets(&PathBuf::from("/nonexistent"), &["x.txt".to_string()]);
+        let gone = bullets(&cx, &["x.txt".to_string()]);
         assert_eq!(
             (gone.code, gone.stderr.as_str()),
             (

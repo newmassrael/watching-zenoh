@@ -5,7 +5,7 @@
 //! engines than the build's `ENGINE_ROWS` are made and held at once, on either storage policy, and
 //! each one's drop gives its arena back. On the fixed policy (`session-fixed-storage`) a build that
 //! keeps the table refuses the engine past its rows (`engine_rows.rs`). The engines are the open's
-//! first frame (`CoopEngine::assemble`), so nothing is dialled.
+//! first frame (`Session::assemble`), so nothing is dialled.
 #![cfg(not(feature = "engine-rows"))]
 
 use std::alloc::Layout;
@@ -17,9 +17,8 @@ use wz_capi_coop::arena::{
     OpenStorage, PlanFrom, PlanShape,
 };
 use wz_capi_coop::open_source::OpenSource;
-use wz_capi_coop::{CoopConfig, CoopEngine, EngineHold, OpenKeyIds};
-use wz_runtime_posix::stream::PosixTcpDial;
-use wz_runtime_posix::{PosixClock, PosixEntropy};
+use wz_capi_coop::{CoopConfig, EngineHold, OpenKeyIds, Session};
+use wz_runtime_posix::host;
 use wz_session_core::caps;
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::policy::SessionPolicy;
@@ -31,8 +30,8 @@ const LOOPBACK: [u8; 4] = [127, 0, 0, 1];
 
 /// The host's links, counted as the engine's sessions count the parts of a link, read as the one
 /// type the engine composes of them and waited for by their owner, as the engine opens over them.
-type PosixLinks = <wz_runtime_posix::links::PosixLinks<wz_capi_coop::LinkCount> as wz_capi_coop::ComposedLinks>::Closed;
-type Engine = CoopEngine<PosixLinks, PosixClock>;
+type HostLinks = <host::Links<wz_capi_coop::LinkCount> as wz_capi_coop::ComposedLinks>::Closed;
+type Engine = Session<HostLinks, host::Clock>;
 
 /// The arenas the allocator gave and was not given back.
 static OUT: AtomicUsize = AtomicUsize::new(0);
@@ -74,6 +73,7 @@ fn config() -> CoopConfig {
         timeouts: SessionTimeouts::spec_defaults(),
         open_timeout_ms: 100,
         redial_ms: None,
+        dial_from: wz_capi_coop::DialFrom::Listed,
         idle_wait_ms: 10,
         listen: Vec::new(),
         accept_pending: admitted_handshakes(&limits).expect("the build admits its own value"),
@@ -82,8 +82,26 @@ fn config() -> CoopConfig {
         clock_moves: None,
         node_clock: None,
         limits,
+        process_rows: wz_session_core::process_limits::ProcessRows::BUILD,
         initial_interest: false,
         reply_keys: Default::default(),
+        wire_dialect: Default::default(),
+        liveliness_to_self: None,
+        namespace: None,
+        gossip: None,
+        node: None,
+        transport_mode: None,
+        compression: None,
+        usrpwd: None,
+        lease_beside_read: None,
+        pubkey: None,
+        handshake_offer: None,
+        max_links: None,
+        traffic_policy: None,
+        shared_memory: None,
+        scout_answer: None,
+        sample_judge: None,
+        stats: None,
     }
 }
 
@@ -92,12 +110,12 @@ fn assembled(region: &'static OpenRegion) -> EngineHold<Engine> {
     config
         .open_with(|input| {
             Engine::assemble(
-                wz_runtime_posix::links::PosixLinks::new(LOOPBACK, PosixTcpDial)
+                host::Links::new(LOOPBACK, host::TcpDial::DEFAULT)
                     .counted_by::<wz_capi_coop::LinkCount>()
                     .waited_by_owner()
                     .closed(),
-                PosixClock,
-                PosixEntropy,
+                host::Clock,
+                host::Entropy,
                 input,
                 SessionPolicy::defaults(),
                 OpenKeyIds::none(),

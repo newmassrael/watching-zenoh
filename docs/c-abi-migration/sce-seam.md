@@ -30,7 +30,7 @@ followed it:
 | the C11 lane | `scripts/c11-lane.sh` (Layer Bc), `deploy/c11/footprint.tsv`, `deploy/c11/refusals.tsv` | every document under `sources/` generated as one C11 set, each unit compiled freestanding for a Cortex-M4, weighed against its recorded figure, its vectors run on the host |
 | the Rust emission | `scripts/regen-codegen.sh`, `scripts/verify-codegen.sh` (Layer B), the regen-diff lane | `out/**` committed, equal to what the pinned generator writes |
 | the promises | `docs/formal/` (`models.json`; `PicoApiService.tla` for the zenoh-pico API, and the mechanism models `QueryFinals`, `ResetGenerations`, `SecondLinks`, `FaceCollisions`, `E2eCounters`, `FragmentPacing`) | the level-1 promise of the API and the models of each mechanism moved, each with configurations that must fail |
-| the SCE side | SCE ADRs 0084, 0108, 0110, 0111, 0146 on SCE main, and since `37b0fa4c05e` ADR 0155 (Proposed: a cold codec is a table of its fields read and written by one walker; generated only for a set that names its hot roots, which wz's `xtask` does not yet, `InlineDecode::None` at `xtask/src/main.rs` @ `let inline_decode`; its wz side is `docs/win-budget/codec-scale.md` steps W2 and S1); on SCE branches, still at `37b0fa4c05e`: the ADR 0111 amendment (`adr0111-amend`, `ac7a1567374`), its pool step (`adr0111-pool`, `7065d43285f`), a Rust map over storage its host lends (ADR 0154, `map-lent`, `621a42f2a34`) | the kinds and the boundary binding the moves wait for |
+| the SCE side | SCE ADRs 0084, 0108, 0110, 0111, 0146 on SCE main, and since `37b0fa4c05e` ADR 0155 (Proposed: a cold codec is a table of its fields read and written by one walker; generated only for a set that names its hot roots, which wz's `xtask` does not yet, `InlineDecode::None` at `xtask/src/main.rs` @ `let inline_decode`; its wz side is `docs/size/win-budget/codec-scale.md` steps W2 and S1); on SCE branches, still at `37b0fa4c05e`: the ADR 0111 amendment (`adr0111-amend`, `ac7a1567374`), its pool step (`adr0111-pool`, `7065d43285f`), a Rust map over storage its host lends (ADR 0154, `map-lent`, `621a42f2a34`) | the kinds and the boundary binding the moves wait for |
 
 The rule every move keeps (owner, 2026-11-27): a mechanism moved into a document comes with its
 model in `docs/formal/`, and loses neither time nor bytes, measured before and after on one
@@ -71,7 +71,7 @@ slower).
   area total; step S1 (section 9) adds that split to the explain report. The ledger counts text
   symbols only: a move of code into a static table (ADR 0155) leaves the area's text and lands
   in read-only data, which the cost gate's whole-file figure holds and no area does. The win
-  budget's lanes read some of it by hand (`docs/win-budget/text.md` section 5.1:
+  budget's lanes read some of it by hand (`docs/size/win-budget/text.md` section 5.1:
   the transport area's 32,570 bytes include `sce_rust_runtime` 9,221 and the machine's binding in
   `session_actions` 11,449; zenoh-pico's handshake is 1,519).
 - **A pin move judged by the preset's cells.** A pin move is judged today by Layers B, B2 and Bc
@@ -120,7 +120,7 @@ reactive class one event turn serves (`crates/wz-session-core/src/machine_class_
 | The link machine has no datamodel and no `cond`: the walk's numbers (`LinkData`: the endpoint row, the dial's stage, the deadline, the end of a wait, whether the link has been up, the role) are the host's, and the machine is reached as `Engine<P>`, a generic Rust type | the document states the order of the steps and not the walk; no C11 core can stand behind a generic Rust type | P5, P8 |
 | Every send builds its frame in hand-written code (`open_frame_lent`, `lend_frame`, `drain_conduits`) and lends from a hand-written book (`crates/wz-runtime-coop/src/link_storage.rs` @ `pub trait TxStore {`, the census's W4) | the batch's sequence numbers and congestion policy are protocol logic outside the documents | ADR 0111 D3, D4 |
 | Completion, undeclare, cancel and close rest on an `Arc` count or a `Drop` order in the doors and the engine (section 1.2) | a lifetime that is not an event cannot be a machine's | census section 5 item 4; P11 |
-| The engine's runtime is compiled once per machine: `EngineHost`'s methods in three bodies each, 1,454 bytes of second and third copies (`docs/win-budget/text.md` X3) | a cost of the shape, not of the logic | P9 |
+| The engine's runtime is compiled once per machine: `EngineHost`'s methods in three bodies each, 1,454 bytes of second and third copies (`docs/size/win-budget/text.md` X3) | a cost of the shape, not of the logic | P9 |
 
 ## 4. The target form of the seam
 
@@ -264,7 +264,7 @@ names it, SCE ADR 0078 section 4), on its own branch, in one commit with what it
    S1's split by who wrote each byte, and the whole file the cost gate measures where the landing
    moves code into data (ADR 0155's tables); the capability cost cases; allocations after open
    (0); the stack bound; and the instructions per message of each stage the landing reaches
-   (`docs/win-budget/ir-receive.md`, `ir-send-query.md`). A cell that loses stops the move: it
+   (`docs/size/win-budget/ir-receive.md`, `ir-send-query.md`). A cell that loses stops the move: it
    goes back to the SCE session with the measurement, and the pin stays.
 5. **Promises.** The models of `docs/formal/models.json` the moved code implements are run (SANY
    and TLC) and every must-fail configuration still fails.
@@ -281,7 +281,7 @@ landing (section 1.1's rule).
 | step | SCE needs | what moves | measured by | done when |
 |---|---|---|---|---|
 | S0 | nothing | this note: the seam's register (section 3) and its target (section 4) | none | landed |
-| S1 | nothing | the size ledger's explain report splits each area's wz bytes by who wrote their source (generated: a file under `out/`; SCE runtime: a file under `vendor/sce/`; hand-written: any other file; no source line), per area and for the library; the baseline recorded for the ledger's four cases | the report itself; the area totals do not move | the baseline is in `docs/win-budget/size.md` beside the area readings |
+| S1 | nothing | the size ledger's explain report splits each area's wz bytes by who wrote their source (generated: a file under `out/`; SCE runtime: a file under `vendor/sce/`; hand-written: any other file; no source line), per area and for the library; the baseline recorded for the ledger's four cases | the report itself; the area totals do not move | the baseline is in `docs/size/win-budget/size.md` beside the area readings |
 | S2 | nothing (a `sce-static` datamodel; section 8 says what is to be proven first) | the decisions the binding makes with kinds SCE has, first the link's walk: the endpoint row, the dial's stage, the timeouts and the choice among the classified events move from `link_life.rs` into `unicast_link.scxml`; the host gives the input, the machine decides (section 8) | sessions area (`link_life` and the generated `unicast_link` are both `wz_session_core`'s; S1's split: generated up, hand-written down by more); the open and close row of `ir-send-query.md`; the `link_life` and `dial_in_flight` tests; a model of the walk in `docs/formal/` | `link_life.rs` raises one event per input, holds no number of the walk, and reads of the machine its state and its published row |
 | T | runtime totality in SCE | P6 for `sce-rust-runtime`, `sce-forge-runtime`, `sce-portable-bytes` on the release path: no panic reachable from input, measured as the panic sites the release library links from them; the codec's per-file panic locations (architecture section 3, L1) | the size gate's forbidden symbols; the language area | no panic path from an SCE runtime in `pico-client-coop-nostd` |
 | S3 | ADR 0111 steps 2 and 3 (lent pool, transmit side) | the transmit book (`link_storage.rs`, W4) becomes the generated pool over the region (`Pool::over`, headroom, `SlotIndex`); the session machine opens, appends and arms batches with their outcomes; the driver takes armed slots | Ir per put (`ir-send-query.md`); transport area; batches per burst (the batching cells); allocations after open 0 | no hand-written batch or lend book on the send path |
@@ -363,7 +363,7 @@ The host raises one event per `LinkInput`; the 20 classified events go.
 | `handshake.begun` | none | `HandshakeBegun` |
 | `handshake.refused.endpoint`, `.task`, `.fatal` | none | `HandshakeRefused(Endpoint, Task, Fatal)`: three names, so no enum document and no schema |
 | `link.established`, `link.ended` | none | `Established`, `Ended` |
-| `node.held`, `node.free` | none | `HeldElsewhere`, `NodeFree` |
+| `node.held`, `node.free`, `node.unreached` | none | `HeldElsewhere`, `NodeFree`, `NodeUnreached` |
 | `timer.due` | none | a `Tick` at or past the armed timer; a `Tick` before it raises nothing |
 | `link.close` | none | `Close` |
 
@@ -474,9 +474,9 @@ step, since the host still holds the walk's numbers.
 | the sessions area, with S1's split | `size_ledger_gate.py --explain` on the four cases | generated up by less than hand-written goes down; no other area moves |
 | the whole file | the cost gate's ceiling rows of the four cases | no case grows |
 | the link per face | `size_of::<UnicastLink>()` (the region's face rows) | not larger: the engine gains the variables, `LinkData` loses the walk |
-| open and close | `docs/win-budget/ir-send-query.md` (142,794.9 instructions today) | not more |
-| the receive window | `docs/win-budget/ir-receive.md` | unchanged (`read_link` of an up link is as before) |
-| allocations after open | `docs/win-budget/heap.md` | 0 |
+| open and close | `docs/size/win-budget/ir-send-query.md` (142,794.9 instructions today) | not more |
+| the receive window | `docs/size/win-budget/ir-receive.md` | unchanged (`read_link` of an up link is as before) |
+| allocations after open | `docs/size/win-budget/heap.md` | 0 |
 | the stack bound | the stack bound gate | not deeper |
 | behaviour | `link_life`'s 26 tests by their names and assertions; `wz-capi-coop`'s `dial_in_flight`, `redial_heap` and `faces` tests; `machine_class_tests::the_link_machine_is_of_the_reactive_class` | all pass unchanged |
 | the promise | `docs/formal/LinkWalk.tla` and `LinkWalk.cfg` in `models.json`, with must-fail configurations: a taken face that walks on (`LinkWalk_without_taken_rule.cfg`), a session that backs off before it was ever up (`LinkWalk_without_first_up.cfg`), a task refusal that dials the next endpoint (`LinkWalk_without_task_stop.cfg`) | each must-fail configuration fails |
@@ -491,7 +491,7 @@ ledger decides, by the rule of section 1.1.
 | step | commit | what it did | what holds it |
 |---|---|---|---|
 | S0 | `bae9be3a81` | this note: the register of the seam (section 3), its target (section 4), the steps (section 6) | none (a design) |
-| S1 | `5b2d0e59a7` | `scripts/lib/size_ledger_gate.py --explain`: every wz source file is read in the checkout by its path (`RustSources.checkout_file`) and named generated (under `out/`), SCE runtime (under `vendor/sce/`) or hand-written (`source_origin`); each area's wz side and the whole library say their bytes by origin, bytes of no source file apart (`origin_bytes`), printed against the previous report (`previous_origins`); each wz source file's row says its origin; report schema 6. Nothing is graded by it and no area moves | four selftest arms: the checkout path of a file and of one outside it; the origin of a file by its path's segments (`out/`, `vendor/sce/`, `output/`, `vendor/scel/`, the cargo home, the standard library); the split of each area and of the library adding up to the bytes; the printed split against a previous report, a part given as no number and a report with no split. The baseline (the split of the four cases) is the main session's `--explain` run, recorded in `docs/win-budget/size.md` |
+| S1 | `5b2d0e59a7` | `scripts/lib/size_ledger_gate.py --explain`: every wz source file is read in the checkout by its path (`RustSources.checkout_file`) and named generated (under `out/`), SCE runtime (under `vendor/sce/`) or hand-written (`source_origin`); each area's wz side and the whole library say their bytes by origin, bytes of no source file apart (`origin_bytes`), printed against the previous report (`previous_origins`); each wz source file's row says its origin; report schema 6. Nothing is graded by it and no area moves | four selftest arms: the checkout path of a file and of one outside it; the origin of a file by its path's segments (`out/`, `vendor/sce/`, `output/`, `vendor/scel/`, the cargo home, the standard library); the split of each area and of the library adding up to the bytes; the printed split against a previous report, a part given as no number and a report with no split. The baseline (the split of the four cases) is the main session's `--explain` run, recorded in `docs/size/win-budget/size.md` |
 
 ## 10. The open's request: the link machine's turn printed as code
 
@@ -515,7 +515,7 @@ of the reactive class (SCE ADR 0148): its turn printed as its own transition bod
 the state and the event whose arms run the transition's content and store the next state, no tables
 and no interpreter, the generator choosing it per document where it is the smaller form (that
 note's section 6), with an exhaustive differential test against the table form. That proposal is
-argued by size (its cell M9 of `docs/win-budget/text.md`); this request adds the instruction count
+argued by size (its cell M9 of `docs/size/win-budget/text.md`); this request adds the instruction count
 of the open as its second measure, which ADR 0135's measurement of the retired step function
 (ADR 0129) did not read: an open's interpreted rows above are what such a body removes, about
 4,000 to 6,000 an open by this lane's estimate (the walk's, the selection's and the queue's bodies

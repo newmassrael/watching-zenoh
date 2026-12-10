@@ -60,7 +60,7 @@ fn zenoh_pico_intersects(a: &str, b: &str) -> bool {
 /// wz-side intersection: the two keyexpr texts handed to the R293 +
 /// R296 matcher.
 fn wz_intersects(a: &str, b: &str) -> bool {
-    wz_runtime_tokio::keyexpr_match::keyexpr_intersects(a, b)
+    wz_session_core::keyexpr_match::keyexpr_intersects(a, b)
 }
 
 /// Assert that wz and zenoh-pico return the same intersect answer

@@ -4,13 +4,21 @@
 //! `replication-fingerprint-recipe`: the storage-replication configuration fingerprint recipe,
 //! derived from the pinned zenoh source and from wz's own, compared input by input.
 //!
-//! The port of `scripts/lib/replication_fingerprint_recipe_gate.py`, whose docstring (the
-//! description below, copied byte for byte with its citations) states the defect, why the pin
-//! side is the subject, and the four ways it refuses instead of passing. The pinned checkout is
-//! found by [`crate::gates::upstream_citation_anchor_gate::pinned`], the one resolver, as the
-//! script delegates to that gate's `upstream_root`.
+//! The gate Layers C0 and Z of `scripts/run-ci.sh` run, as
+//! `scripts/wz-verify.sh replication_fingerprint_recipe_gate`. It is the port of the script of the
+//! same name, whose output it gave byte for byte; that script is deleted, and the rule is this
+//! file's. The pinned checkout is found by [`crate::gates::upstream_citation_anchor_gate::pinned`],
+//! the one resolver.
 //!
-//! Differences:
+//! # The rule
+//!
+//! The storage-replication configuration fingerprint recipe is derived from the pinned zenoh source
+//! and from wz's own, and the two are compared input by input, rather than trusted to a literal
+//! captured once; the literal the cross-implementation test pins is held to the recipe too. An
+//! input one side hashes and the other does not, an order that differs, a literal that no longer
+//! matches, or a side the reader cannot find is a finding, never a pass.
+//!
+//! # Differences from the script
 //! 1. The wz source is the corpus's file, where the script reads the disk.
 //! 2. A pinned file that is not UTF-8 is read with its invalid bytes replaced, where the script
 //!    dies with a traceback.
@@ -22,9 +30,27 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Docstring, Gate, Origin, Reads, Report};
 use crate::gates::rust_comments::strip_comments;
 use crate::gates::upstream_citation_anchor_gate::{pinned, Pin};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[
+        "crates/wz-storage/src/storage_replication.rs",
+        "scripts/lib/upstream_feature_census.py",
+    ],
+    env: &[
+        "CARGO_HOME",
+        "HOME",
+        "WZ_ARTIFACT_ROOT",
+        "WZ_ORACLE_STORE",
+        "XDG_CACHE_HOME",
+        "ZENOHD_SRC",
+    ],
+    outside: &["the location of the tree", "the pinned upstream checkout"],
+};
 
 /// Where each side's recipe lives, relative to its own root; the upstream paths are composed
 /// from segments, as the script composes them, so no literal here reads as a citation.
@@ -84,11 +110,11 @@ const ACCESSOR_WIDTHS: [(&str, u32); 4] = [
 
 const LABEL: &str = "  replication-fingerprint-recipe:";
 
-const DOC: &str = r#"R2420 (no register item) — the storage-replication CONFIG FINGERPRINT
+const DOC: Docstring = r#"R2420 (no register item) — the storage-replication CONFIG FINGERPRINT
 recipe, derived from the pinned zenoh source on BOTH sides rather than trusted
 to a literal somebody captured once.
 
-The citation is `no register item` in the sense `grading_pin_ratchet.py` uses:
+The citation is `no register item` in the sense `wz-verify grading_pin_ratchet` uses:
 the item this answers for -- unregistered open-debt 675, "move every grading
 onto the pin" -- lives in the agent-memory register, which has no store `debt-`
 id for `gate_provenance_lint.py` to resolve. It is named in prose here instead.
@@ -191,7 +217,7 @@ not know FAILS the run rather than being guessed at.
 ## A gate that cannot measure must not report green
 
 Four ways this refuses instead of passing, which is the rule its
-checkout-reading siblings follow (`serde_format_surface_gate.py`,
+checkout-reading siblings follow (`wz-verify serde_format_surface_gate`,
 `upstream_citation_anchor_gate.py`):
 
   * no pinned checkout is reachable                        -> rc 2;
@@ -742,8 +768,16 @@ pub struct ReplicationFingerprintRecipeGate;
 pub const GATE: &dyn Gate = &ReplicationFingerprintRecipeGate;
 
 impl Gate for ReplicationFingerprintRecipeGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/replication_fingerprint_recipe_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify replication_fingerprint_recipe_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -776,6 +810,12 @@ impl Gate for ReplicationFingerprintRecipeGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "replication_fingerprint_recipe_gate");
+    }
 
     /// A wz side shaped as `ReplicationConfig::new` is: its own parameters, `u64` throughout.
     const WZ_SAMPLE: &str = "pub struct ReplicationConfig {\n    pub fingerprint: u64,\n}\nimpl ReplicationConfig {\n    pub fn other() -> Self { todo!() }\n    pub fn new(\n        storage_key_expr: &str,\n        prefix: Option<&str>,\n        interval_ms: u64,\n        sub_intervals: u64,\n        hot: u64,\n        warm: u64,\n        propagation_delay_ms: u64,\n    ) -> Self {\n        let mut hasher = Xxh3::default();\n        hasher.update(storage_key_expr.as_bytes());\n        if let Some(prefix) = prefix {\n            hasher.update(prefix.as_bytes());\n        }\n        hasher.update(&(interval_ms as u128).to_le_bytes());\n        hasher.update(&sub_intervals.to_le_bytes());\n        hasher.update(&hot.to_le_bytes());\n        hasher.update(&warm.to_le_bytes());\n        hasher.update(&(propagation_delay_ms as u128).to_le_bytes());\n        todo!()\n    }\n}\n";

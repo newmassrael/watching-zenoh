@@ -5,7 +5,7 @@
 //! wz and builds its own library over `wz-capi-pico` under its own name both call
 //! [`emit_pico_library`] and nothing else, so what links the library has one definition.
 
-use crate::{Import, LibraryVersion, SystemLibrary};
+use crate::{Import, LibraryVersion, ProductVersion, SystemLibrary};
 
 /// The system libraries a crate of the library's graph names by `#[link(name = ...)]` rather than
 /// importing by DLL name, with what the graph calls of each: `getrandom` 0.2 (a dependency of the
@@ -51,10 +51,11 @@ pub const PICO_LINK_SCRIPTS: &[&str] = &[
 /// The ABI crate's statement of its ABI major and contract revision
 /// (`WZ_CAPI_PICO_ABI_MAJOR`, `WZ_CAPI_PICO_ABI_REVISION`), by its path in the checkout this crate
 /// is compiled from, as [`PICO_LINK_SCRIPTS`] are: the library a pinning repository builds over
-/// the ABI crate is of the ABI crate's contract.
+/// the ABI crate is of the ABI crate's contract. The file is generated from the register of the
+/// ABI (`docs/abi/capi-pico/register.toml`), and the ABI crate's `revision.rs` includes it.
 pub const PICO_REVISION_SOURCE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../wz-capi-pico/src/revision.rs"
+    "/../wz-capi-pico/src/revision_generated.rs"
 );
 
 /// The build input that names the core library the additional library (`wz-capi-pico-ext`) imports
@@ -68,6 +69,57 @@ pub const PICO_CORE_NAME_ENV: &str = "WZ_CAPI_PICO_CORE_NAME";
 /// `lib<name>.so`, and a program records the name the SONAME gives. A build that names none takes
 /// the target's.
 pub const PICO_EXT_NAME_ENV: &str = "WZ_CAPI_PICO_EXT_NAME";
+
+/// The build input that gives the library's copyright line, which the DLL's version resource
+/// states as its `LegalCopyright` (`LibraryVersion::copyright`): the package that ships the library
+/// gives its maker's. A build that gives none, or an empty one, states none: the core names no
+/// holder of its own.
+pub const PICO_COPYRIGHT_ENV: &str = "WZ_CAPI_PICO_COPYRIGHT";
+
+/// The build input that gives the product version, `major.minor.patch`, the library's DLL is named
+/// and versioned by ([`LibraryVersion::product`]): the package that ships the library gives the
+/// version of its own product, and names the file it links and ships by the same rule. A build that
+/// gives none, or an empty one, names and versions the DLL by the ABI.
+pub const PICO_PRODUCT_VERSION_ENV: &str = "WZ_CAPI_PICO_PRODUCT_VERSION";
+
+/// The product version a build input read as `std::env::var` reads it gives
+/// ([`PICO_PRODUCT_VERSION_ENV`]): `None` for none and for an empty one.
+///
+/// # Panics
+///
+/// When the input is no product version ([`ProductVersion::parse`]), or is not Unicode: a DLL
+/// named otherwise than its package names it is worth failing the build over.
+pub fn pico_product_version(given: Result<String, std::env::VarError>) -> Option<ProductVersion> {
+    match given {
+        Ok(text) if text.is_empty() => None,
+        Ok(text) => Some(ProductVersion::parse(&text).unwrap_or_else(|| {
+            panic!(
+                "wz-cdylib-build: {PICO_PRODUCT_VERSION_ENV} is `{text}`, which is no product \
+                 version (major.minor.patch)"
+            )
+        })),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(_)) => {
+            panic!("wz-cdylib-build: {PICO_PRODUCT_VERSION_ENV} is not Unicode")
+        }
+    }
+}
+
+/// The copyright line a build input read as `std::env::var` reads it gives
+/// ([`PICO_COPYRIGHT_ENV`]): `None` for none and for an empty one.
+///
+/// # Panics
+///
+/// When the input is not Unicode, which no resource string can state.
+pub fn pico_copyright(given: Result<String, std::env::VarError>) -> Option<String> {
+    match given {
+        Ok(line) => Some(line).filter(|line| !line.is_empty()),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(_)) => {
+            panic!("wz-cdylib-build: {PICO_COPYRIGHT_ENV} is not Unicode")
+        }
+    }
+}
 
 /// The core library the additional library imports from when the build names none: the library
 /// of `wz-capi-pico-lib`.
@@ -109,15 +161,20 @@ pub fn pico_core_imports(core: &str) -> Option<String> {
 /// [`PICO_EXT_NAME_ENV`] names, `lib_name` (its cdylib target) when it names none
 /// ([`crate::emit_soname`]), and, in `OUT_DIR/core_imports.rs`, the macro [`pico_core_imports`]
 /// writes for the core [`PICO_CORE_NAME_ENV`] names, [`PICO_DEFAULT_CORE`] when it names none.
+/// On an MSVC target linked by the toolchain's own linker it emits the link without the SDK the
+/// core's library has ([`crate::emit_link_without_sdk`] of [`PICO_NAMED_SYSTEM_LIBRARIES`]): the
+/// additional library is without `std` in the builds that ship, its graph names the same system
+/// libraries by `#[link]`, and it defines the C runtime the compiler's code calls for itself.
 /// Returns that core's name, which a build for a target other than Windows links by.
 ///
 /// # Panics
 ///
-/// As [`crate::emit_soname`] does, when the core's name is no C identifier, and when the file
-/// cannot be written into `OUT_DIR`.
+/// As [`crate::emit_soname`] and [`crate::emit_link_without_sdk`] do, when the core's name is no
+/// C identifier, and when the file cannot be written into `OUT_DIR`.
 pub fn emit_pico_ext_library(lib_name: &str) -> String {
     println!("cargo:rerun-if-env-changed={PICO_EXT_NAME_ENV}");
     println!("cargo:rerun-if-env-changed={PICO_CORE_NAME_ENV}");
+    crate::emit_link_without_sdk(PICO_NAMED_SYSTEM_LIBRARIES);
     let named = |env: &str, default: &str| {
         std::env::var(env)
             .ok()
@@ -146,6 +203,8 @@ pub fn pico_library_version<'a>(lib_name: &'a str, source: &str) -> Option<Libra
         library: lib_name,
         major: crate::stated_u32(source, "WZ_CAPI_PICO_ABI_MAJOR")?,
         revision: crate::stated_u32(source, "WZ_CAPI_PICO_ABI_REVISION")?,
+        product: None,
+        copyright: None,
     })
 }
 
@@ -153,14 +212,18 @@ pub fn pico_library_version<'a>(lib_name: &'a str, source: &str) -> Option<Libra
 /// ([`crate::emit_soname`], `lib_name` the crate's library target name), on an MSVC target linked
 /// by the toolchain's own linker the import libraries of [`PICO_NAMED_SYSTEM_LIBRARIES`]
 /// ([`crate::emit_link_without_sdk`]), on an MSVC target the DLL's version resource of the ABI
-/// crate's major and revision ([`crate::emit_version_resource`]), and a link again when a script
-/// of [`PICO_LINK_SCRIPTS`] or [`PICO_REVISION_SOURCE`] changes.
+/// crate's major and revision ([`crate::emit_version_resource`]), named and versioned by the
+/// product version [`PICO_PRODUCT_VERSION_ENV`] gives ([`pico_product_version`]) where it gives
+/// one, with the copyright line [`PICO_COPYRIGHT_ENV`] gives ([`pico_copyright`]) where it gives
+/// one, and a link again when a script of [`PICO_LINK_SCRIPTS`] or [`PICO_REVISION_SOURCE`]
+/// changes.
 ///
 /// # Panics
 ///
 /// As [`crate::emit_soname`], [`crate::emit_link_without_sdk`] and
-/// [`crate::emit_version_resource`] do, and when [`PICO_REVISION_SOURCE`] cannot be read or does
-/// not state the major and the revision once each.
+/// [`crate::emit_version_resource`] and [`pico_product_version`] do, and when
+/// [`PICO_REVISION_SOURCE`] cannot be read or does not state the major and the revision once
+/// each.
 pub fn emit_pico_library(lib_name: &str) {
     crate::emit_soname(lib_name);
     crate::emit_link_without_sdk(PICO_NAMED_SYSTEM_LIBRARIES);
@@ -173,7 +236,15 @@ pub fn emit_pico_library(lib_name: &str) {
     let version = pico_library_version(lib_name, &source).unwrap_or_else(|| {
         panic!("wz-cdylib-build: {PICO_REVISION_SOURCE} states no ABI major and revision once each")
     });
-    crate::emit_version_resource(&version);
+    println!("cargo:rerun-if-env-changed={PICO_PRODUCT_VERSION_ENV}");
+    let product = pico_product_version(std::env::var(PICO_PRODUCT_VERSION_ENV));
+    println!("cargo:rerun-if-env-changed={PICO_COPYRIGHT_ENV}");
+    let copyright = pico_copyright(std::env::var(PICO_COPYRIGHT_ENV));
+    crate::emit_version_resource(&LibraryVersion {
+        product,
+        copyright: copyright.as_deref(),
+        ..version
+    });
 }
 
 #[cfg(test)]
@@ -186,7 +257,7 @@ mod tests {
     #[test]
     fn the_link_scripts_are_the_abi_crates_scripts() {
         use std::path::Path;
-        let link = Path::new(env!("CARGO_MANIFEST_DIR")).join("../wz-capi-pico/link");
+        let link = wz_codegen_build::data_dir("crates/wz-capi-pico/link");
         let mut kept: Vec<std::ffi::OsString> = std::fs::read_dir(&link)
             .expect("the ABI crate keeps its linker scripts")
             .map(|entry| entry.expect("a readable entry").path())
@@ -261,6 +332,72 @@ mod tests {
                 "`{bad}` should have been refused"
             );
         }
+    }
+
+    /// A copyright line given is the library's; none given, an empty one and the library's version
+    /// read from the ABI crate state none, so the core names no holder; one that is not Unicode is
+    /// refused. Turned red by a default holder, or an empty line stated as a copyright.
+    #[test]
+    fn a_copyright_is_the_one_given_and_none_is_stated_otherwise() {
+        use std::env::VarError;
+        assert_eq!(
+            pico_copyright(Ok("Copyright (c) 2026 a maker".to_owned())).as_deref(),
+            Some("Copyright (c) 2026 a maker")
+        );
+        assert_eq!(pico_copyright(Err(VarError::NotPresent)), None);
+        assert_eq!(pico_copyright(Ok(String::new())), None, "an empty line");
+        let source =
+            std::fs::read_to_string(PICO_REVISION_SOURCE).expect("the ABI crate's revision");
+        let version = pico_library_version("wz_capi_pico", &source).expect("stated once each");
+        assert_eq!(
+            version.copyright, None,
+            "the core's version names no holder"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let bad = std::ffi::OsString::from_vec(vec![0xff, 0xfe]);
+            let caught =
+                std::panic::catch_unwind(|| pico_copyright(Err(VarError::NotUnicode(bad))));
+            assert!(caught.is_err(), "a line no resource string states");
+        }
+    }
+
+    /// A product version given is the one the DLL is named and versioned by; none given and an
+    /// empty one leave the ABI's; one that is no product version, or not Unicode, fails the build.
+    /// The library's version read from the ABI crate gives none. Turned red by a malformed version
+    /// passed on, or a default product version.
+    #[test]
+    fn a_product_version_is_the_one_given_and_a_malformed_one_is_refused() {
+        use std::env::VarError;
+        let given = pico_product_version(Ok("0.1.0".to_owned())).expect("a product version");
+        assert_eq!(given.to_string(), "0.1.0");
+        assert_eq!(crate::dll_file_name("x", &given), "x-0_1.dll");
+        assert_eq!(pico_product_version(Err(VarError::NotPresent)), None);
+        assert_eq!(
+            pico_product_version(Ok(String::new())),
+            None,
+            "an empty one"
+        );
+        for bad in ["0.1", "0.1.0-rc1", "01.1.0", "x"] {
+            let caught = std::panic::catch_unwind(|| pico_product_version(Ok(bad.to_owned())));
+            assert!(caught.is_err(), "`{bad}` should have been refused");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let bad = std::ffi::OsString::from_vec(vec![0xff, 0xfe]);
+            let caught =
+                std::panic::catch_unwind(|| pico_product_version(Err(VarError::NotUnicode(bad))));
+            assert!(caught.is_err(), "a version no resource string states");
+        }
+        let source =
+            std::fs::read_to_string(PICO_REVISION_SOURCE).expect("the ABI crate's revision");
+        let version = pico_library_version("wz_capi_pico", &source).expect("stated once each");
+        assert_eq!(
+            version.product, None,
+            "the core's version gives no product's"
+        );
     }
 
     #[test]

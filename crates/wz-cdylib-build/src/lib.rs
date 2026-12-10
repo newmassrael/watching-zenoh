@@ -61,20 +61,29 @@
 //! # The version resource of a Windows DLL
 //!
 //! [`emit_version_resource`] hands the link of a DLL on an MSVC target its `VERSIONINFO`: the ABI
-//! major and revision, and the file name the library ships under.
+//! major and revision, the product version the package gives it, and the file name the library
+//! ships under.
+//!
+//! # The file name of a Windows DLL
+//!
+//! [`dll_file_name`] is the one rule a DLL's file name follows, from the version it is named by
+//! ([`ProductVersion`]): `<library>-<major>.dll` from 1.0 on, `<library>-0_<minor>.dll` before it.
 
+mod dll_name;
 mod import_library;
 mod pico;
 mod version_resource;
 
+pub use dll_name::{dll_file_name, ProductVersion, VERSION_PART_MAX};
 pub use import_library::{
     emit_link_without_sdk, import_library, links_without_sdk, Convention, Import, Machine,
     SystemLibrary,
 };
 pub use pico::{
-    emit_pico_ext_library, emit_pico_library, pico_core_imports, pico_library_version,
-    PICO_CORE_NAME_ENV, PICO_DEFAULT_CORE, PICO_EXT_NAME_ENV, PICO_LINK_SCRIPTS,
-    PICO_NAMED_SYSTEM_LIBRARIES, PICO_REVISION_SOURCE,
+    emit_pico_ext_library, emit_pico_library, pico_copyright, pico_core_imports,
+    pico_library_version, pico_product_version, PICO_COPYRIGHT_ENV, PICO_CORE_NAME_ENV,
+    PICO_DEFAULT_CORE, PICO_EXT_NAME_ENV, PICO_LINK_SCRIPTS, PICO_NAMED_SYSTEM_LIBRARIES,
+    PICO_PRODUCT_VERSION_ENV, PICO_REVISION_SOURCE,
 };
 pub use version_resource::{
     emit_version_resource, stated_u32, takes_version_resource, version_info, version_resource,

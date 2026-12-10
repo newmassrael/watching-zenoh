@@ -5,6 +5,8 @@ use super::*;
 
 use std::sync::Mutex;
 
+use wz_node_time::node_clock::NodeHlc;
+
 #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 use wz_session_core::zid_hex::zid_to_zenoh_hex;
 
@@ -52,16 +54,6 @@ fn block_on(
     PublisherPlan::check(key, options, SessionZid::from([0x01]), true)
         .expect("the plan is accepted")
         .into_block(7, cache)
-}
-
-/// A cache in a ring of `span` bytes, as a session that reserved one at its open keeps it.
-#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
-#[cfg(any(feature = "number-after-time", not(feature = "number-before-time")))]
-fn in_ring(config: CacheConfig, span: usize) -> Option<CacheStore> {
-    CacheStore::in_ring(
-        config,
-        Box::new(crate::advanced_cache::test_ring::HeapRing::new(span)),
-    )
 }
 
 /// A plan that cannot stamp refuses timestamp sequencing and one that can accepts it: the
@@ -179,17 +171,17 @@ fn a_delete_is_sent_and_kept_as_a_del_through_the_puts_body() {
     let block = block_on("demo/del", plain(), Some(CacheStore::new(config)));
     let (hlc, sent) = (NodeHlc::disabled(), Sent::default());
     block
-        .put_with(&hlc, b"xy", AdvancedPutOptions::default(), |p, o| {
+        .put_with(hlc.view(), b"xy", AdvancedPutOptions::default(), |p, o| {
             sent.send(p, o)
         })
         .expect("a put is accepted");
     assert_eq!(
-        block.delete(&hlc, |p, o| sent.send(p, o)),
+        block.delete(hlc.view(), |p, o| sent.send(p, o)),
         Ok(0),
         "a Del carries no payload"
     );
     block
-        .put_with(&hlc, b"z", AdvancedPutOptions::default(), |p, o| {
+        .put_with(hlc.view(), b"z", AdvancedPutOptions::default(), |p, o| {
             sent.send(p, o)
         })
         .expect("a put is accepted");
@@ -213,6 +205,51 @@ fn a_delete_is_sent_and_kept_as_a_del_through_the_puts_body() {
         Some(3),
         "the Del is kept too"
     );
+}
+
+/// A timestamp the caller hands a put or a delete is the one the sample is sent with, in place of
+/// the publisher's stamp, and the number is taken as for any sample; the put that hands none is
+/// sent with the publisher's. Turned red by `publish_sample` stamping over the caller's timestamp.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
+#[cfg(any(feature = "number-after-time", not(feature = "number-before-time")))]
+#[test]
+fn a_callers_timestamp_replaces_the_publishers_stamp() {
+    let config = CacheConfig {
+        max_samples: 3,
+        ..CacheConfig::default()
+    };
+    let block = block_on("demo/given", plain(), Some(CacheStore::new(config)));
+    let (hlc, sent) = (NodeHlc::disabled(), Sent::default());
+    let given = |time| TimestampHint::new(time, &[0x07]).expect("a short id");
+    block
+        .put_with(
+            hlc.view(),
+            b"x",
+            AdvancedPutOptions::default().with_timestamp(given(42)),
+            |p, o| sent.send(p, o),
+        )
+        .expect("a put is accepted");
+    block
+        .put_with(hlc.view(), b"y", AdvancedPutOptions::default(), |p, o| {
+            sent.send(p, o)
+        })
+        .expect("a put is accepted");
+    block
+        .delete_at(hlc.view(), Some(given(43)), |p, o| sent.send(p, o))
+        .expect("a delete is accepted");
+    let all = sent.all();
+    assert_eq!(all[0].2, Some(42), "the caller's timestamp");
+    assert_eq!(all[2].2, Some(43), "the caller's timestamp on a delete");
+    let stamped = all[1]
+        .2
+        .expect("the publisher stamps a put that hands none");
+    assert!(stamped >> 32 > 1_700_000_000, "the wall clock: {stamped}");
+    assert_eq!(
+        all.iter().map(|s| s.3).collect::<Vec<_>>(),
+        [Some(0), Some(1), Some(2)],
+        "every sample takes its number"
+    );
+    assert_eq!(block.cache().map(CacheStore::len), Some(3));
 }
 
 /// A node clock under the `trusted-only` policy (`true`) or `always` (`false`).
@@ -242,19 +279,19 @@ fn a_trusted_only_node_refuses_a_sample_until_its_clock_is_trusted() {
     let block = block_on("demo/untrusted", plain(), None);
     let sent = Sent::default();
     assert_eq!(
-        block.put_with(&hlc, b"x", AdvancedPutOptions::default(), |p, o| sent
+        block.put_with(hlc.view(), b"x", AdvancedPutOptions::default(), |p, o| sent
             .send(p, o)),
         Err(PublishError::ClockUntrusted)
     );
     assert_eq!(
-        block.delete(&hlc, |p, o| sent.send(p, o)),
+        block.delete(hlc.view(), |p, o| sent.send(p, o)),
         Err(PublishError::ClockUntrusted)
     );
     assert!(sent.all().is_empty(), "nothing went out");
 
     assert!(hlc.report_sync_acquired());
     block
-        .put_with(&hlc, b"x", AdvancedPutOptions::default(), |p, o| {
+        .put_with(hlc.view(), b"x", AdvancedPutOptions::default(), |p, o| {
             sent.send(p, o)
         })
         .expect("a trusted clock stamps the sample");
@@ -279,12 +316,12 @@ fn with_the_policy_off_every_sample_carries_the_node_clocks_time() {
     let block = block_on("demo/always", plain(), None);
     let sent = Sent::default();
     block
-        .put_with(&hlc, b"x", AdvancedPutOptions::default(), |p, o| {
+        .put_with(hlc.view(), b"x", AdvancedPutOptions::default(), |p, o| {
             sent.send(p, o)
         })
         .expect("stamped with the clock as it stands");
     block
-        .delete(&hlc, |p, o| sent.send(p, o))
+        .delete(hlc.view(), |p, o| sent.send(p, o))
         .expect("and a delete too");
     let all = sent.all();
     let (first, second) = (all[0].2.unwrap(), all[1].2.unwrap());
@@ -416,7 +453,7 @@ fn a_sample_the_host_could_not_send_is_not_kept() {
         Some(CacheStore::new(CacheConfig::default())),
     );
     let refused = block.put_with(
-        &NodeHlc::disabled(),
+        NodeHlc::disabled().view(),
         b"x",
         AdvancedPutOptions::default(),
         |_, _| Err(PublishError::HeldConduit),
@@ -446,8 +483,7 @@ fn a_lent_cache_that_refuses_new_refuses_past_its_depth_and_a_failed_put_gives_i
             span,
         )
     }
-    .expect("the span holds records");
-    let store = CacheStore::lent(CacheConfig::default(), lent);
+    .expect("the span holds a table");
     let counter = AtomicU32::new(0);
     let sent = Sent::default();
     let put = |payload: &'static [u8], time: Result<u64, PublishError>, send_ok: bool| {
@@ -464,7 +500,7 @@ fn a_lent_cache_that_refuses_new_refuses_past_its_depth_and_a_failed_put_gives_i
                 counter: Some(&counter),
                 order: NumberOrder::AfterTime,
             },
-            Some(&store),
+            Some(&lent),
             || time,
             PublishOptions::put(),
             |options| {
@@ -497,7 +533,7 @@ fn a_lent_cache_that_refuses_new_refuses_past_its_depth_and_a_failed_put_gives_i
         Err(PublishError::ExceedsCacheRoom),
         "the cache is full and keeps what it holds"
     );
-    assert_eq!(store.len(), 2);
+    assert_eq!(lent.len(), 2);
     assert_eq!(
         sent.all()
             .iter()
@@ -506,8 +542,8 @@ fn a_lent_cache_that_refuses_new_refuses_past_its_depth_and_a_failed_put_gives_i
         [(Some(10), Some(0)), (Some(12), Some(2))],
         "the refused put past the depth sent nothing and took no number"
     );
-    store.let_go();
-    assert_eq!(store.len(), 0);
+    lent.let_go();
+    assert_eq!(lent.len(), 0);
 }
 
 /// What a keep was handed, sample by sample: its time word and its number.
@@ -515,16 +551,22 @@ fn a_lent_cache_that_refuses_new_refuses_past_its_depth_and_a_failed_put_gives_i
 struct KeptStamps(Mutex<Vec<(u64, Option<u32>)>>);
 
 impl SampleKeep for KeptStamps {
-    fn check_room(&self, _body: &SampleBody<'_>) -> Result<(), PublishError> {
-        Ok(())
+    fn check_room(&self, _body: &SampleBody<'_>) -> Result<CacheRoom, PublishError> {
+        Ok(CacheRoom::unreserved())
+    }
+
+    fn withdraw(&self, room: CacheRoom) {
+        drop(room);
     }
 
     fn keep(
         &self,
+        room: CacheRoom,
         _body: SampleBody<'_>,
         source_info: Option<&SourceInfo>,
         timestamp: &TimestampHint,
     ) {
+        drop(room);
         self.0
             .lock()
             .unwrap()
@@ -580,76 +622,71 @@ fn a_puts_kept_record_carries_the_stamps_the_wire_carried() {
     );
 }
 
-/// A cache in a ring refuses a sample whose record is longer than the whole ring before the sample
-/// takes a time or a number, and nothing is sent; a record of the ring's length is sent and kept,
-/// numbered as if the refusal had not been. Turned red by a room check after the send.
-#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
+/// A cache in chunks refuses a sample longer than its chunks hold before the sample takes a time
+/// or a number, and nothing is sent; a sample its chunks hold is sent and kept, numbered as if the
+/// refusal had not been. A lent attachment and schema take chunks as the payload does. Turned red
+/// by a room check after the send, or one that leaves the lent parts out of the sample's length.
 #[cfg(any(feature = "number-after-time", not(feature = "number-before-time")))]
 #[test]
-fn a_cache_in_a_ring_refuses_a_record_past_the_ring_before_anything_is_sent() {
-    // Room for 256 bytes of records: a header of 88, the key's 9 and a payload of 159.
-    let config = CacheConfig {
-        max_samples: 2,
-        ..CacheConfig::default()
+fn a_cache_in_chunks_refuses_a_sample_past_its_chunks_before_anything_is_sent() {
+    let len = crate::advanced_cache::lent_span_bytes(1, 100).expect("a size");
+    let mut words = vec![0u64; len.div_ceil(8)];
+    let span = core::ptr::NonNull::from(&mut words[..]).cast::<u8>();
+    let span = core::ptr::NonNull::slice_from_raw_parts(span, len);
+    // SAFETY: `words` outlives the cache, which nothing else touches.
+    let lent = unsafe {
+        crate::advanced_cache::LentCache::over(
+            CacheConfig::default(),
+            crate::advanced_cache::Overflow::EvictOldest,
+            span,
+        )
+    }
+    .expect("the span holds a table");
+    let counter = AtomicU32::new(0);
+    let sent = Sent::default();
+    let put = |payload: &'static [u8], options: AdvancedPutOptions<'static>| {
+        publish_sample(
+            &OnePut {
+                keyexpr: "demo/chunks",
+                payload: SamplePayload::Bytes(payload),
+                options,
+                kind: SampleKind::Put,
+            },
+            SampleStamps {
+                zid: &[0x01],
+                eid: 7,
+                counter: Some(&counter),
+                order: NumberOrder::AfterTime,
+            },
+            Some(&lent),
+            || Ok(10),
+            PublishOptions::put(),
+            |options| sent.send(payload, options.clone()),
+        )
     };
-    let block = block_on("demo/ring", plain(), in_ring(config, 32 + 256));
-    let (hlc, sent) = (NodeHlc::disabled(), Sent::default());
+    static LONG: [u8; 1100] = [0; 1100];
+    static SIDE: [u8; 1000] = [7; 1000];
     assert_eq!(
-        block.put_with(&hlc, &[0u8; 160], AdvancedPutOptions::default(), |p, o| {
-            sent.send(p, o)
-        }),
+        put(&LONG, AdvancedPutOptions::default()),
         Err(PublishError::ExceedsCacheRoom)
+    );
+    assert_eq!(
+        put(
+            b"x",
+            AdvancedPutOptions::default()
+                .with_attachment_lent(&SIDE)
+                .with_encoding_ref(EncodingRef {
+                    packed_id: 3,
+                    schema: Some(b"text/plain"),
+                })
+        ),
+        Err(PublishError::ExceedsCacheRoom),
+        "the lent attachment counts"
     );
     assert!(sent.all().is_empty(), "nothing was sent");
-    assert_eq!(
-        block.put_with(&hlc, &[0u8; 159], AdvancedPutOptions::default(), |p, o| {
-            sent.send(p, o)
-        }),
-        Ok(159)
-    );
+    assert_eq!(put(&LONG[..100], AdvancedPutOptions::default()), Ok(100));
     assert_eq!(sent.all().first().map(|s| s.3), Some(Some(0)));
-    assert_eq!(block.cache().map(CacheStore::len), Some(1));
-}
-
-/// Put options lending an attachment and an encoding of `text/plain`, as a C program's put lends
-/// them.
-#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
-#[cfg(any(feature = "number-after-time", not(feature = "number-before-time")))]
-fn lent_options(attachment: &[u8]) -> AdvancedPutOptions<'_> {
-    AdvancedPutOptions::default()
-        .with_attachment_lent(attachment)
-        .with_encoding_ref(EncodingRef {
-            packed_id: 3,
-            schema: Some(b"text/plain"),
-        })
-}
-
-/// A lent attachment and a lent schema count in a record as owned ones do: beside a payload of
-/// one byte they pass the ring, and alone they fill it. Turned red by a record that leaves the
-/// lent parts out of its length.
-#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
-#[cfg(any(feature = "number-after-time", not(feature = "number-before-time")))]
-#[test]
-fn a_lent_attachment_and_schema_count_in_the_record() {
-    // 256 bytes of records: a header of 88, the key's 9, the schema's 10 and an attachment of 149.
-    let block = block_on(
-        "demo/ring",
-        plain(),
-        in_ring(CacheConfig::default(), 32 + 256),
-    );
-    let (hlc, sent) = (NodeHlc::disabled(), Sent::default());
-    let attachment = [7u8; 149];
-    assert_eq!(
-        block.put_with(&hlc, b"x", lent_options(&attachment), |p, o| sent
-            .send(p, o)),
-        Err(PublishError::ExceedsCacheRoom)
-    );
-    assert_eq!(block.cache().map(CacheStore::len), Some(0));
-    assert_eq!(
-        block.put_with(&hlc, b"", lent_options(&attachment), |p, o| sent.send(p, o)),
-        Ok(0)
-    );
-    assert_eq!(block.cache().map(CacheStore::len), Some(1));
+    assert_eq!(lent.len(), 1);
 }
 
 /// What a test's beacon was sent: the key, the payload and the arm.
@@ -669,7 +706,6 @@ impl Beacons {
     }
 
     #[cfg(any(feature = "number-after-time", not(feature = "number-before-time")))]
-
     fn all(&self) -> Vec<(String, Vec<u8>, bool)> {
         self.0.lock().unwrap().clone()
     }
@@ -706,7 +742,7 @@ fn the_tick_is_the_beacons_decision_and_ends_with_its_holder() {
     let put = |block: &PublisherBlock| {
         block
             .put_with(
-                &hlc,
+                hlc.view(),
                 b"x",
                 AdvancedPutOptions::default(),
                 |payload, options| sent.send(payload, options),
@@ -786,7 +822,7 @@ fn an_on_demand_beacon_says_the_last_number() {
     assert!(!block.emit_heartbeat_once(|k, p, s| beacons.record(k, p, s)));
     block
         .put_with(
-            &hlc,
+            hlc.view(),
             b"x",
             AdvancedPutOptions::default(),
             |payload, options| sent.send(payload, options),
@@ -886,9 +922,10 @@ fn a_heartbeat_payload_is_the_last_number_as_the_serializer_writes_it() {
     for next in [1u32, 2, 0x4001, u32::MAX] {
         assert_eq!(
             heartbeat_payload(next).map(|payload| payload.to_vec()),
-            Some(wz_session_core::serde_codec::z_serialize::<u32>(
-                &(next - 1)
-            )),
+            Some(
+                wz_session_core::serde_codec::z_serialize::<u32>(&(next - 1))
+                    .expect("a test runs under no serialization quota")
+            ),
             "the counter at {next}"
         );
     }

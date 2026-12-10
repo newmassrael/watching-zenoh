@@ -1,0 +1,309 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# wz-router-core -- the router's tables, sans-I/O, over the session core's types: the stores a
+# router keeps its faces' declarations and interests in, the indexes and persistent maps they are
+# built on, and the tables a routed query and a propagated interest are answered back through. An
+# engine calls them; none of them reads a socket, runs a task or reads a clock.
+# docs/design/tokio-engine-exit.md, step T1 (b) and decision 2: the tables leave the tokio engine's
+# crate, so the cooperative engine can hold the router role over the same tables. No `std`, with
+# an allocator under `routing-peer` and no dependency without it: the face ids alone. Step T1 (c):
+# the interceptors a router runs at its faces' boundary, which read the time from their caller.
+
+[package]
+name = "wz-router-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "The router's tables and interceptors, sans-I/O: the declaration and interest stores, their indexes, the return tables of routed queries and interests, and the interceptor chain."
+publish = false
+build = "build.rs"
+links = "wz_router_core"
+
+[lib]
+name = "wz_router_core"
+path = "src/lib.rs"
+
+[features]
+# The tables of a routing node (a peer of the mesh or a router), as the tokio engine's
+# `routing-peer` names them: the stores keyed by face and by keyexpr, the link-state peers'
+# interest table over the topology graph's types, and the pending-query and pending-interest
+# return tables. They need an allocator and no `std`: their maps are `hashbrown`'s and the
+# persistent ones of the crate, and the caller hands them the time (`tick`). They read the session
+# core as its default features build it.
+routing-peer = [
+    "routing-regions",
+    "dep:wz-routing-graph",
+    "dep:hashbrown",
+    "dep:foldhash",
+    "dep:siphasher",
+    "dep:wz-session-core",
+    "wz-session-core/default",
+    "wz-session-core/codec-declare",
+    # The types a face is read and sent through (`face_io`): the session bundle's refusals and
+    # the encoded Push.
+    "wz-session-core/session-unicast",
+    "wz-session-core/codec-push",
+    # The route cores (`linkstate_routes`): the query and reply bodies they synthesize and relay,
+    # the codec error their builders answer, and the diagnostics of what they drop. A query's
+    # end-marker is relayed as its replies are, so the egress holds it as it holds them.
+    "wz-session-core/codec-request",
+    "wz-session-core/codec-response",
+    "codec-response-final",
+    "dep:sce-forge-runtime",
+    # The runtime whose mutex the registry of links is kept under (`router_engine`).
+    "dep:wz-runtime-core",
+]
+# The regions a node serves, the hat kind of each and the filter between them
+# (`routing_region`): the structure every routing table is keyed by, which a node that only
+# accepts builds too, so it comes without the tables.
+routing-regions = [
+    "dep:wz-session-core",
+    "wz-session-core/alloc",
+    # A node's south partition may be its own list of subregions, not only the `auto` preset.
+    "wz-session-core/south-subregions",
+]
+# The gossip of a peer (`gossip`): the sans-I/O core that tells a new link the nodes this one
+# knows and names the nodes worth dialling, and the policy `scouting/gossip` resolves to. It
+# needs an allocator and no `std`, so the cooperative engine runs it as the tokio one does.
+gossip = [
+    "dep:wz-routing-graph",
+    "dep:wz-session-core",
+    "dep:wz-codecs",
+    "wz-session-core/alloc",
+    "wz-session-core/codec-linkstate",
+    # The parts and the sink a table of rows writes its lists with (`gossip::rows`).
+    "dep:sce-forge-runtime",
+]
+# The instruments of the route memo (`route_cache`): the asks a memo answered off its version, the
+# form its changes leave routes out in, and the keys of a router of the tests. An engine's tests
+# turn it on for theirs; a build that routes never does, so a reader pays nothing for them.
+route-instruments = []
+# The features of the session core a method of `face_io::FaceIo` is under, so the engine that
+# turns one on asks the method of its face with it. The lifecycle verbs are not among them: they
+# compile only beside a secure channel, which this crate is not, so the face's close target is
+# there where the session core carries them (`build.rs`, `wz_close_ingress`).
+resource-snapshot = ["wz-session-core?/resource-snapshot"]
+# The key ids every node of a deployment shares: the router reads a peer's id of the dictionary
+# its face's link holds (`docs/design/router-face-key-form.md`).
+shared-key-ids = ["wz-session-core?/shared-key-ids"]
+transport-stats = ["wz-session-core?/transport-stats"]
+transport-shm = ["wz-session-core?/transport-shm"]
+session-extshm = ["transport-shm", "wz-session-core?/session-extshm"]
+# A router's faces onto multicast groups: the engine names what a group is sent through
+# (`router_engine::RouterEngine::GroupTx`).
+router-multicast-faces = ["routing-peer"]
+# The node's authentication of a session (`session_auth`), over the session core's dispatch.
+session-extauth = ["wz-session-core?/session-extauth"]
+# A face as an admin `sessions[]` row, which the admin space writes.
+adminspace-core = ["dep:wz-admin", "wz-admin/adminspace-core", "wz-admin/session-unicast"]
+# The rules the interceptors enforce, as values (`interceptor_rules`): the direction a rule
+# applies in, and each kind's rule with that kind's `access-*` feature. The reader of a node's
+# document takes this alone and compiles the document into it.
+interceptor-rules = ["dep:wz-session-core", "wz-session-core/alloc"]
+# The interceptor chain (`interceptor`): the trait an enforcer implements, the chain a message
+# passes only when every enforcer admits it, the context a face answers it through and the
+# configuration the chain is built from, over the rules above. A face's aliases are resolved in a
+# map with the default hasher, as the session core keeps them. Each enforcer comes with its own
+# feature below, as the tokio engine names it.
+interceptors = [
+    "interceptor-rules",
+    "dep:wz-routing-graph",
+    "dep:wz-codecs",
+    "wz-codecs/alloc",
+    "dep:hashbrown",
+    "hashbrown/default-hasher",
+]
+# The access-control enforcer, over the policy engine; it reads the bodies of every kind it governs.
+access-acl = [
+    "interceptors",
+    "dep:wz-access-control",
+    "wz-session-core/codec-push",
+    "wz-session-core/codec-request",
+    "wz-session-core/codec-declare",
+    "wz-session-core/codec-response",
+    "wz-session-core/reply-egress-gate",
+]
+# A multicast group held to the same chain, through the group's own context, where the node's
+# `govern-multicast` policy is on, which this puts in the policy's domain.
+access-acl-multicast = ["access-acl", "wz-session-core/carries-access-acl-multicast"]
+# The rate limiter, per rule, on the caller's clock.
+access-downsampling = [
+    "interceptors",
+    "wz-session-core/codec-push",
+    "wz-session-core/codec-request",
+    "wz-session-core/codec-declare",
+    "wz-session-core/codec-response",
+]
+# The size cap, which reads a message's payload and attachment.
+access-quota = [
+    "interceptors",
+    "wz-session-core/codec-push",
+    "wz-session-core/codec-request",
+    "wz-session-core/codec-declare",
+    "wz-session-core/codec-response",
+    "wz-session-core/attachment-bytes",
+    "wz-session-core/query-value",
+]
+# The QoS overwrite, which writes the QoS extension of a message about to be sent.
+access-qos-overwrite = [
+    "interceptors",
+    "dep:sce-forge-runtime",
+    "wz-session-core/codec-push",
+    "wz-session-core/codec-request",
+    "wz-session-core/codec-declare",
+    "wz-session-core/codec-response",
+    "wz-session-core/query-value",
+]
+# The end-marker of a query: what a routing node relays and holds (`routing-peer`), and what the
+# access-control enforcer's tests send.
+codec-response-final = ["wz-session-core?/codec-response-final"]
+
+# The standard library, which the router needs (its threads and its clock), and the host's locks
+# as a router's engine (`host_router`); no preset without an operating system names it.
+std = ["dep:parking_lot", "dep:wz-host-sync"]
+# The router: its tables, its routes and its egress (`router_forward`), over a face and locks an
+# engine names. It needs `std`.
+router = [
+    "std",
+    "routing-peer",
+    "interceptors",
+    "gossip",
+    "routing-accept",
+    "dep:wz-node-time",
+    "wz-node-time/codec-push",
+    "dep:getrandom",
+    "dep:arc-swap",
+    "wz-session-core/declare-final",
+    "wz-session-core/keyexpr-includes",
+]
+# The router's parts that the tokio engine's features of the same names turn on.
+adminspace-introspection-handlers = ["adminspace-core", "wz-admin/adminspace-introspection-handlers"]
+adminspace-router-linkstate = ["adminspace-core", "wz-admin/adminspace-router-linkstate"]
+codec-close = ["wz-session-core?/codec-close"]
+pubsub-delete = ["wz-session-core?/pubsub-delete"]
+pubsub-put = ["wz-session-core?/pubsub-put"]
+pubsub-timestamp = ["wz-session-core?/pubsub-timestamp", "wz-node-time?/pubsub-timestamp"]
+pubsub-ts-stack = ["wz-session-core?/pubsub-ts-stack", "wz-node-time?/pubsub-ts-stack"]
+router-connect-reconcile = []
+routing-accept = ["routing-regions"]
+routing-interceptor-hotreload = []
+routing-interest-pending-gc = []
+routing-namespace = ["wz-session-core?/routing-namespace"]
+routing-token-tables = []
+time-hlc = ["wz-node-time?/time-hlc"]
+tracing-spans = ["dep:tracing"]
+transport-batching = ["wz-session-core?/transport-batching"]
+transport-fragmentation = ["wz-session-core?/transport-fragmentation"]
+transport-keepalive = ["wz-session-core?/transport-keepalive"]
+transport-multilink = ["wz-session-core?/transport-multilink"]
+transport-qos = ["wz-session-core?/transport-qos"]
+
+[dependencies]
+# The node roles and the sets of them a policy names (`gossip`), and the wire expression a
+# declaration names (`interceptors`).
+wz-codecs = { path = "../wz-codecs", default-features = false, optional = true }
+# The admin space's session row (`adminspace-core`).
+wz-admin = { path = "../wz-admin", default-features = false, optional = true }
+# The link-state peers' ids and the versioned table the interest table is kept in.
+wz-routing-graph = { path = "../wz-routing-graph", optional = true }
+# The maps of the tables without `std` (`hash`), with the hasher each kind of key is given.
+hashbrown = { version = "0.15", default-features = false, optional = true }
+# The fixed hasher of a key this node assigns.
+foldhash = { version = "0.1", default-features = false, optional = true }
+# std's SipHash-1-3 without `std`, keyed by the router, for a key a remote chooses.
+siphasher = { version = "1", default-features = false, optional = true }
+# The keyexpr matching, the queryable info and the request ids the tables hold. Without its
+# defaults: each feature above names what it reads of the session core, so an engine that takes
+# the gossip alone keeps the session core's features its own.
+wz-session-core = { path = "../wz-session-core", default-features = false, optional = true }
+# The runtime services an engine names to the router (`routing-peer`).
+wz-runtime-core = { path = "../wz-runtime-core", optional = true }
+# The access-control policy engine the enforcer asks (`access-acl`).
+wz-access-control = { path = "../wz-access-control", optional = true }
+# The refusal of a QoS extension that cannot be written (`access-qos-overwrite`).
+sce-forge-runtime = { path = "../../vendor/sce/backends/rust/forge-runtime", default-features = false, optional = true }
+# The node's clock and the timestamps it stamps (`router`).
+wz-node-time = { path = "../wz-node-time", optional = true }
+# The keys of the router's tables, from the OS's entropy (`router`).
+getrandom = { version = "0.2", optional = true }
+# The published version of the router's tables under the `snapshot` value of the
+# `routing-table-sharing` policy (`router`, `docs/router-table-snapshots.md`, section 2): a
+# pointer a reader loads without a lock and a writer replaces with one store.
+arc-swap = { version = "1.7", optional = true }
+# The router's routing lines as tracing events (`tracing-spans`).
+tracing = { version = "0.1.41", optional = true }
+# The reader-writer lock of the host's router family (`std`, `host_router`), whose read is
+# taken again while a writer waits.
+parking_lot = { version = "0.12", default-features = false, optional = true }
+# The mutex and condition of the host's router family (`std`, `host_router`): the host's own,
+# which take no memory when first taken on any host.
+wz-host-sync = { path = "../wz-host-sync", optional = true }
+
+[dev-dependencies]
+# The shared-memory chunks the router's tests relay.
+wz-shm-host = { path = "../wz-shm-host" }
+# The sessions the router's tests hand it as faces: a session of an engine's default set, which
+# opens, declares, publishes, asks and answers as the tests' peers do, and holds the router to
+# what an engine's sessions send it. `secure-channel` stands in for the proving channel the
+# lifecycle verbs require of an engine's links; the marker adds no code. The verbs themselves, so
+# the router's close directory is tested in every build of the tests.
+wz-session-core = { path = "../wz-session-core", default-features = false, features = [
+    "secure-channel",
+    "session-close-ingress",
+    "action-trace",
+    "attachment-bytes",
+    "carries-interest-answer",
+    "carries-interest-future",
+    "carries-local-queryable",
+    "carries-local-subscriber",
+    "codec-hello",
+    "codec-init-body",
+    "codec-join",
+    "codec-keep-alive",
+    "codec-open-body",
+    "codec-scout",
+    "declare-interest",
+    "declare-keyexpr",
+    "declare-queryable",
+    "declare-subscriber",
+    "declare-token",
+    "declare-undeclare",
+    "deferred-fire",
+    "liveliness-subscriber",
+    "liveliness-token",
+    "pubsub-attachment",
+    "pubsub-congestion-control",
+    "pubsub-encoding",
+    "pubsub-express",
+    "pubsub-priority",
+    "pubsub-qos",
+    "pubsub-source-info",
+    "query-attachment",
+    "query-consolidation",
+    "query-get",
+    "query-queryable",
+    "query-reply",
+    "query-reply-err",
+    "query-selector-parameters",
+    "query-source-info",
+    "query-target",
+    "query-timeout",
+    "query-value",
+    "rx-control",
+    "rx-in-place",
+    "rx-push",
+    "rx-response",
+    "session-matching",
+    "session-reconnect",
+    "session-unicast-accept",
+    "session-unicast-open",
+    "transport-tx-lend",
+] }
+
+[lints]
+workspace = true

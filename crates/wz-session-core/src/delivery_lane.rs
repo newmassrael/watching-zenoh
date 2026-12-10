@@ -51,6 +51,11 @@ use crate::limit_binding::Quota;
 use crate::limits::SessionLimits;
 use crate::reliability::Reliability;
 
+// The lane with the bytes of what waits in it, for a host with a heap: the one copy-in every
+// engine's offloaded subscription runs, under the host's own lock and wake.
+#[cfg(feature = "alloc")]
+pub mod copied;
+
 /// Why the lane did not admit a sample.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {

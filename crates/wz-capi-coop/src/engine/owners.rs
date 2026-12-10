@@ -1,0 +1,2648 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The threads that own faces (`read-team`): one pool of them for the process
+//! ([`PROCESS`]), whatever the sessions, each owner waiting in a readiness set of its own,
+//! registered once (`LinkWaits::ready_set`: `epoll` on Linux, the events of its sockets on
+//! Windows), on the faces of any session it was given. It steps each face its wait found ready
+//! under that face's session alone, as upstream runs the receive task of every link of every
+//! session on the one receive runtime of the process
+//! (`io/zenoh-transport/src/unicast/universal/link.rs` @
+//! `.spawn_with_rt(zenoh_runtime::ZRuntime::RX, task);`), so a message costs one wait and one
+//! read, and the threads are each session's seat and the pool's owners, never sessions times CPUs
+//! (docs/design/coop-fanin-cost.md, 4.4). Each session's seat waits on what no owner owns: the
+//! ports, the faces whose links are not up yet or whose owner gave them back, the groups and the
+//! session's own entry and timers.
+//!
+//! The pool is as wide as the CPUs the process may run on, at most [`MOST_OWNERS`], or as the
+//! process's runtime variable names the workers of upstream's receive runtime, read at the first
+//! open ([`OwnerPool::configure`]), or as the program named ([`OwnerPool::name`]), which comes
+//! first. An owner is made when a face is given and every owner made
+//! holds one, and ends once it has held none for a linger while another owner holds none either or
+//! no face is owned at all. A thread the host does not give refuses nothing: the face goes to the
+//! owner holding fewest, or stays with its seat where there is none.
+//!
+//! Two records say who owns what. The pool's, under its lock, holds each owner's faces with what
+//! its set holds them by; it is what a give, a let-go, a stop and a move change. Each session's
+//! ([`Owners`]) holds the owner of each of its rows and the run of read tasks it was given in, read
+//! with no lock by the owner under the row's read slot, so a row moved to another owner, or given
+//! back, while its owner was in a turn is not stepped by it again.
+//!
+//! A session's stop takes its faces back before it returns: the owners holding them let go of them
+//! after the turn each is in, and a stop on a thread of the pool lets go of its own at once. An
+//! owner whose turn has run for two of the watchers' waits ([`STALL_MS`]), read on the host's
+//! monotonic clock, is stuck in a callback: an owner not in a turn takes its faces whose read slots
+//! are free, so a callback that blocks holds its own face and nothing else while fewer owners than
+//! the width are stuck. The time is the clock's, not a count of looks: an owner holding faces looks
+//! at every wake of its own, and two of those may come within a short turn.
+//!
+//! The seat makes no program call (docs/size/win-budget/win-io-structure.md, 4.6): the calls a pass of
+//! it leaves owed (a get's end, a matching verdict, a lost link's tokens, a periodic job) are
+//! noted in the session's record ([`Owners::owe`]) and made by an owner in a turn of the session
+//! ([`OwnerPool::owe`]), so a callback that blocks there holds up no accept of the seat's.
+//!
+//! A callback that knows it is about to wait marks its owner blocked ([`OwnerPool::block_here`])
+//! for as long as it holds the mark: the owner's other faces are taken at once, with no time for
+//! the clock to judge, and the blocked owner is not counted in the width, so where every other
+//! owner is in a turn one more is made, as upstream's `block_in_place` hands a worker's other
+//! tasks to a thread of their own while the caller blocks.
+
+use alloc::boxed::Box;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+use core::num::NonZeroUsize;
+use core::sync::atomic::{
+    AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering,
+};
+
+#[cfg(feature = "driven-reader")]
+use wz_capi_port::{DriveHandle, DrivenOwner, DrivenTurn};
+use wz_platform::os;
+use wz_runtime_coop::session_drive::{ReadySet, WaitOn};
+
+use super::direct::SeatCalls;
+use super::leader_seat::LentSet;
+use super::runtime_variable::{self, RuntimeVariableRefused};
+use crate::arena::MAX_FACE_SETS;
+
+/// The most owners a pool has: a bound on the threads that own faces in the process, however many
+/// CPUs the host has.
+pub(crate) const MOST_OWNERS: usize = 16;
+
+/// The most faces one wait of an owner's set answers: one that finds more answers the rest at the
+/// next, which finds them ready at once.
+const OWNED_KEYS: usize = 16;
+
+/// How long the owners not in a turn wait at most while another owner is in one: a turn seen at
+/// two of these waits in a row is stuck, and its owner's other faces are taken.
+const STALL_MS: u32 = 10;
+
+/// How long a turn runs, seen by another owner, before it is stuck: two of the watchers' waits.
+const STUCK_NS: u64 = 2 * STALL_MS as u64 * 1_000_000;
+
+/// What an owner has seen of another's turns: that owner's count of turns begun and ended, and
+/// when it was first seen at that count, on the host's monotonic clock.
+#[derive(Clone, Copy, Default)]
+struct Seen {
+    turns: u64,
+    since_ns: u64,
+}
+
+impl Seen {
+    /// The count `turns` seen at `now_ns`: whether the turn it is in (an odd count) has been
+    /// seen for [`STUCK_NS`] at least, or its owner is marked blocked (`blocked`,
+    /// `OwnerPool::block_here`), which is stuck at once; a count that moved seen from here on.
+    fn look(&mut self, turns: u64, now_ns: u64, blocked: bool) -> bool {
+        let in_turn = turns % 2 == 1;
+        if turns != self.turns {
+            *self = Self {
+                turns,
+                since_ns: now_ns,
+            };
+            return in_turn && blocked;
+        }
+        in_turn && (blocked || now_ns.saturating_sub(self.since_ns) >= STUCK_NS)
+    }
+}
+
+/// How long an owner holding no face waits for one before it ends.
+const LINGER_MS: u32 = 1_000;
+
+/// The owner a row has where no thread owns it.
+const NOBODY: u32 = u32::MAX;
+
+/// The bits of a session's record that note the calls its seat left owed (`Owners::owe`): a lost
+/// link's tokens to retract, the gets that ended, the matching verdicts, the periodic jobs due.
+#[cfg(feature = "liveliness")]
+const OWED_TOKENS: u8 = 1;
+const OWED_GETS: u8 = 2;
+const OWED_MATCHING: u8 = 4;
+const OWED_JOBS: u8 = 8;
+
+/// The bits of a row's owner that name the owner's place; the run it was given in is above them.
+const PLACE_BITS: u32 = 8;
+
+// An owner's place is written in the low byte, so no owner is the mark of none.
+const _: () = assert!(MOST_OWNERS < (1 << PLACE_BITS) - 1);
+
+/// The owner `member` of the run `run` as a row writes it: the run's low bits above the place,
+/// as many as tell a run from the ones beside it.
+fn mark(member: usize, run: usize) -> Option<u32> {
+    let place = u32::try_from(member)
+        .ok()
+        .filter(|_| member < MOST_OWNERS)?;
+    // Only the run's low bits: the runs a row's owner is read across are next to each other.
+    let run = u32::try_from(run % (1 << (u32::BITS - PLACE_BITS))).ok()?;
+    Some((run << PLACE_BITS) | place)
+}
+
+/// The place of the owner a row's mark names.
+fn place(mark: u32) -> usize {
+    let [low, ..] = mark.to_le_bytes();
+    usize::from(low)
+}
+
+/// Who owns each face of one session (`owners`): the owner of each row of the face table and the
+/// run of read tasks it was given in.
+pub(crate) struct Owners {
+    /// The owner of each row and the run it was given in (`mark`), [`NOBODY`] for none.
+    of_row: [AtomicU32; MAX_FACE_SETS],
+    /// The calls the session's seat left for an owner to make (`Self::owe`), as `OWED_*` bits.
+    owed: AtomicU8,
+    /// The reading, in milliseconds, the periodic jobs among them are due by.
+    jobs_due_ms: AtomicU64,
+}
+
+impl Owners {
+    /// No face owned.
+    pub(crate) fn new() -> Self {
+        Self {
+            of_row: core::array::from_fn(|_| AtomicU32::new(NOBODY)),
+            owed: AtomicU8::new(0),
+            jobs_due_ms: AtomicU64::new(0),
+        }
+    }
+
+    /// Note `calls`, which a pass of the session's seat left, with those noted already, until a
+    /// thread takes them to make (`Self::take_owed`). The reading of the jobs is noted before
+    /// their bit, so a taker that finds the bit finds a reading at least as late.
+    pub(super) fn owe(&self, calls: SeatCalls) {
+        if let Some(due_ms) = calls.jobs_due_ms {
+            self.jobs_due_ms.fetch_max(due_ms, Ordering::AcqRel);
+        }
+        let mut bits = 0;
+        #[cfg(feature = "liveliness")]
+        if calls.lost_tokens {
+            bits |= OWED_TOKENS;
+        }
+        if calls.gets_ended {
+            bits |= OWED_GETS;
+        }
+        if calls.matching {
+            bits |= OWED_MATCHING;
+        }
+        if calls.jobs_due_ms.is_some() {
+            bits |= OWED_JOBS;
+        }
+        self.owed.fetch_or(bits, Ordering::AcqRel);
+    }
+
+    /// Whether a call is noted (`Self::owe`) that no thread took yet.
+    pub(super) fn owes(&self) -> bool {
+        self.owed.load(Ordering::Acquire) != 0
+    }
+
+    /// Take every call noted (`Self::owe`), for the calling thread to make. A job's bit taken
+    /// before a later reading is noted leaves that reading to the next taker, which finds no job
+    /// due by it where this one ran them.
+    pub(super) fn take_owed(&self) -> SeatCalls {
+        let bits = self.owed.swap(0, Ordering::AcqRel);
+        SeatCalls {
+            #[cfg(feature = "liveliness")]
+            lost_tokens: bits & OWED_TOKENS != 0,
+            gets_ended: bits & OWED_GETS != 0,
+            matching: bits & OWED_MATCHING != 0,
+            jobs_due_ms: (bits & OWED_JOBS != 0)
+                .then(|| self.jobs_due_ms.swap(0, Ordering::AcqRel)),
+        }
+    }
+
+    /// Row `at` is `member`'s of the run `run` from here on. Released after the set's hold, so an
+    /// owner that reads the row as its own finds the link in its set.
+    pub(crate) fn give(&self, at: usize, member: usize, run: usize) {
+        if let (Some(row), Some(mark)) = (self.of_row.get(at), mark(member, run)) {
+            row.store(mark, Ordering::Release);
+        }
+    }
+
+    /// The place of the owner of row `at`, of whichever run, where a thread owns it.
+    pub(crate) fn owner_of(&self, at: usize) -> Option<usize> {
+        let mark = self.of_row.get(at)?.load(Ordering::Acquire);
+        (mark != NOBODY).then(|| place(mark))
+    }
+
+    /// Whether row `at` is `member`'s of the run `run`.
+    pub(crate) fn owns(&self, at: usize, member: usize, run: usize) -> bool {
+        let row = self.of_row.get(at).map(|row| row.load(Ordering::Acquire));
+        row.is_some() && row == mark(member, run)
+    }
+
+    /// Row `at`, `member`'s of the run `run`, is no longer owned. Whether it was `member`'s so;
+    /// a row of another owner, or of another run, is left to it.
+    pub(crate) fn release(&self, at: usize, member: usize, run: usize) -> bool {
+        let (Some(row), Some(mine)) = (self.of_row.get(at), mark(member, run)) else {
+            return false;
+        };
+        row.compare_exchange(mine, NOBODY, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    /// Row `at`, where an owner of the run `run` holds it, is no longer owned: the run is over
+    /// and every owner has let go of what it took, so the row was given to none that took it.
+    /// Whether it was so; a later run's row stays its own.
+    pub(crate) fn release_run(&self, at: usize, run: usize) -> bool {
+        let Some(row) = self.of_row.get(at) else {
+            return false;
+        };
+        row.fetch_update(Ordering::AcqRel, Ordering::Acquire, |mark| {
+            (mark != NOBODY && Some(mark) == self::mark(place(mark), run)).then_some(NOBODY)
+        })
+        .is_ok()
+    }
+
+    /// Row `at`, `from`'s of the run `run`, is `to`'s from here on. Whether it was `from`'s.
+    pub(crate) fn hand(&self, at: usize, from: usize, to: usize, run: usize) -> bool {
+        let (Some(row), Some(was), Some(now)) =
+            (self.of_row.get(at), mark(from, run), mark(to, run))
+        else {
+            return false;
+        };
+        row.compare_exchange(was, now, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+}
+
+/// A face an owner holds, as it keeps it: its row, its link's own entry of a wait, which the
+/// owner's set holds it by, whether the set waits on its room as well, and whether its first turn
+/// is still owed.
+#[derive(Clone, Copy)]
+pub(crate) struct Owned {
+    pub(crate) at: usize,
+    pub(crate) on: WaitOn,
+    pub(crate) room: bool,
+    pub(crate) fresh: bool,
+}
+
+/// The faces of one session's run an owner holds, each row once at most.
+#[derive(Default)]
+pub(crate) struct OwnedRun {
+    pub(crate) faces: Vec<Owned>,
+    /// Whether the owner counted a wait for these faces that has not ended yet.
+    #[cfg(test)]
+    pub(crate) waiting: bool,
+}
+
+/// What one turn of an owner over one session's faces came to.
+pub(crate) struct Pass {
+    /// The faces that are no longer the owner's to wait on, to go back to the seat.
+    pub(crate) gone: LentSet,
+    /// How long the owner may wait for these faces; `None` once the session's run is over, the
+    /// session closed or its read failed, which gives every face back.
+    pub(crate) wait_ms: Option<u32>,
+}
+
+/// A session as the pool reaches it: what holds it while one of its faces is owned.
+pub(crate) trait PooledSession: Send + Sync {
+    /// The session's record of who owns its rows.
+    fn owners(&self) -> &Owners;
+
+    /// The turns of the faces of the run `run` that the owner `member` holds (`mine`), with
+    /// `set` its set, those of them its wait found ready named among `came` by the key `base`
+    /// plus the row.
+    fn own_pass(
+        &self,
+        member: usize,
+        run: usize,
+        base: usize,
+        mine: &mut OwnedRun,
+        came: &[usize],
+        set: &dyn ReadySet,
+    ) -> Pass;
+
+    /// Row `at`, `from`'s of the run `run`, is `to`'s from here on, moved under the row's read
+    /// slot: `false` where the slot is held (the row is in a turn) or the row is not `from`'s.
+    fn hand(&self, at: usize, from: usize, to: usize, run: usize) -> bool;
+
+    /// Give `rows`, let go of by their owners, back to the session's seat.
+    fn give_back(&self, rows: LentSet);
+
+    /// A readiness set of the session's stack, for an owner the pool makes.
+    fn ready_set(&self) -> Option<Box<dyn ReadySet>>;
+
+    /// Make the calls the session's seat left owed in its record (`Owners::owe`), with nothing
+    /// of the session held: an owner's turn of the session (`OwnerPool::owe`).
+    fn hand_owed(&self);
+
+    /// A wait an owner counted for the session's faces (`OwnedRun::waiting`) is over with no
+    /// turn of them to count it: the owner holds none of them any more.
+    #[cfg(test)]
+    fn wait_ended(&self);
+}
+
+/// A face in an owner's share, as the pool keeps it.
+#[derive(Clone, Copy)]
+struct Face {
+    /// The session's run's place in the pool's register.
+    place: usize,
+    run: usize,
+    at: usize,
+    on: WaitOn,
+}
+
+/// A session's run whose faces the pool owns, held while one is.
+struct Registered {
+    /// Where the session's engine lies: what the session names itself by.
+    session: usize,
+    run: usize,
+    reach: Arc<dyn PooledSession>,
+    faces: usize,
+}
+
+/// An owner's place in the pool.
+struct Slot {
+    /// The owner's thread, while it runs.
+    thread: Option<os::JoinHandle>,
+    /// The faces it holds.
+    faces: Vec<Face>,
+}
+
+impl Slot {
+    const fn new() -> Self {
+        Self {
+            thread: None,
+            faces: Vec::new(),
+        }
+    }
+
+    /// Hold `thread` as the owner's where the slot holds none; a slot holding one keeps it, and
+    /// `thread` is let go of.
+    fn run_on(&mut self, thread: os::JoinHandle) {
+        // Filled where seen empty just before, so nothing held is let go of: after the spawn the
+        // compiler cannot always see the slot is still empty, and an assignment kept the call
+        // that lets an old thread go.
+        let None = self.thread else {
+            return;
+        };
+        self.thread = Some(thread);
+    }
+}
+
+/// A session as the pool reaches it: the word it names itself by (`session`), what holds it for
+/// the pool while the pool owes it a turn (`reach`), and what makes the set of an owner made for
+/// it (`made`).
+#[derive(Clone, Copy)]
+pub(crate) struct SessionReach<'a> {
+    pub(crate) session: usize,
+    pub(crate) reach: &'a dyn Fn() -> Option<Arc<dyn PooledSession>>,
+    pub(crate) made: &'a dyn Fn() -> Option<Box<dyn ReadySet>>,
+}
+
+/// A session whose seat left calls owed for an owner to make (`OwnerPool::owe`), held until one
+/// has made them.
+struct Owed {
+    session: usize,
+    reach: Arc<dyn PooledSession>,
+    /// The owner making them, `None` while none has taken them.
+    by: Option<usize>,
+}
+
+/// What the pool's lock holds.
+struct State {
+    slots: [Slot; MOST_OWNERS],
+    register: Vec<Option<Registered>>,
+    /// The sessions whose calls are owed, each in the order it was owed, once at most while none
+    /// has taken it.
+    owed: Vec<Owed>,
+}
+
+/// A face as an owner keeps it, with the session's run it is of.
+struct Entry {
+    place: usize,
+    session: usize,
+    run: usize,
+    base: usize,
+    reach: Arc<dyn PooledSession>,
+    mine: OwnedRun,
+    over: bool,
+}
+
+/// What an owner keeps across its turns (`OwnerPool::owner_turn`), whatever runs them: its
+/// sessions' faces, what its last wait found, the share it last read, what it saw of the others'
+/// turns, and whether its last wait lingered.
+struct OwnerLoop {
+    me: usize,
+    entries: Vec<Entry>,
+    keys: [usize; OWNED_KEYS],
+    found: usize,
+    share: Option<usize>,
+    seen: [Seen; MOST_OWNERS],
+    lingered: bool,
+    /// Whether another owner was in a turn as the owner's last wait began.
+    others: bool,
+}
+
+impl OwnerLoop {
+    fn new(me: usize) -> Self {
+        Self {
+            me,
+            entries: Vec::new(),
+            keys: [0; OWNED_KEYS],
+            found: 0,
+            share: None,
+            seen: [Seen::default(); MOST_OWNERS],
+            lingered: false,
+            others: false,
+        }
+    }
+}
+
+/// An owner of the pool turned by a driver of an executor (`OwnerPool::drive_owners`): each turn
+/// is the turn its thread would make, followed by the wait on its set bounded at nothing for what
+/// the driver's wait found, and names the set for the driver's next wait. Dropped before it
+/// ended, it gives its faces back (`OwnerPool::abandon`).
+#[cfg(feature = "driven-reader")]
+struct PoolOwner {
+    pool: &'static OwnerPool,
+    owner: OwnerLoop,
+    /// Whether a turn was made, after which each turn begins by taking what the wait found.
+    turned: bool,
+    ended: bool,
+}
+
+#[cfg(feature = "driven-reader")]
+impl DrivenOwner for PoolOwner {
+    fn turn(&mut self, waits: &mut Vec<DriveHandle>) -> DrivenTurn {
+        waits.clear();
+        let (pool, me) = (self.pool, self.owner.me);
+        if self.ended {
+            return DrivenTurn::Stopped;
+        }
+        let Some(set) = pool.set(me) else {
+            self.ended = pool.end(me, true);
+            return DrivenTurn::Stopped;
+        };
+        // The thread of the turn is the owner's for the turn, so a stop or a mark made by a
+        // callback in it finds its owner (`OwnerPool::reclaim`, `OwnerPool::block_here`).
+        let here = os::current_word();
+        let word = pool.words.get(me);
+        if let Some(word) = word {
+            word.store(here, Ordering::Release);
+        }
+        if self.turned {
+            let found = set.wait(&mut self.owner.keys, 0);
+            pool.waited(&mut self.owner, found);
+        }
+        self.turned = true;
+        let Some(ms) = pool.owner_turn(&mut self.owner, set) else {
+            // Its end let go of the word and the place, which another owner may hold already.
+            self.ended = true;
+            return DrivenTurn::Stopped;
+        };
+        if let Some(word) = word {
+            let _ = word.compare_exchange(here, 0, Ordering::AcqRel, Ordering::Acquire);
+        }
+        waits.push(
+            set.handle()
+                .map_or(DriveHandle::Unnamed, |handle| DriveHandle::Set { handle }),
+        );
+        DrivenTurn::Wait { ms }
+    }
+}
+
+#[cfg(feature = "driven-reader")]
+impl Drop for PoolOwner {
+    fn drop(&mut self) {
+        if !self.ended {
+            self.pool.abandon(&mut self.owner);
+        }
+    }
+}
+
+// An owner lets go of a session's entry once its faces left it, moved to another owner as well
+// as given back: a wait it counted for them ends there, as its next turn of them would end it.
+#[cfg(test)]
+impl Drop for Entry {
+    fn drop(&mut self) {
+        if self.mine.waiting {
+            self.reach.wait_ended();
+        }
+    }
+}
+
+/// The owners of faces of the sessions that give theirs to it ([`PROCESS`] in a program; a test
+/// may give a session one of its own).
+pub(crate) struct OwnerPool {
+    state: os::StaticMutex<State>,
+    /// Told when a session's run lets go of faces, which a stop waits on.
+    changed: os::StaticCondvar,
+    /// Each owner's set, made with its first thread and kept for the process, so a wake reaches it
+    /// with no lock: a box leaked once, never freed or moved.
+    sets: [AtomicPtr<Box<dyn ReadySet>>; MOST_OWNERS],
+    /// Whether each owner's thread runs.
+    live: [AtomicBool; MOST_OWNERS],
+    /// Moved at every change of an owner's share, which the owner reads its share again at.
+    shares: [AtomicUsize; MOST_OWNERS],
+    /// Each owner's turns, odd while it is in one.
+    turns: [AtomicU64; MOST_OWNERS],
+    /// The session an owner is in a turn of, `0` for none.
+    turning: [AtomicUsize; MOST_OWNERS],
+    /// Whether a callback in each owner's turn marked it blocked (`Self::block_here`).
+    blocked: [AtomicBool; MOST_OWNERS],
+    /// Each owner's thread as a word (`os::current_word`).
+    words: [AtomicUsize; MOST_OWNERS],
+    /// The width the program named, `0` for none.
+    named: AtomicUsize,
+    /// What starts an owner where a driver of an executor turns the pool's owners
+    /// (`Self::drive_owners`): a box leaked once, null while each owner is a thread of its own.
+    #[cfg(feature = "driven-reader")]
+    driver: AtomicPtr<OwnerStart>,
+    /// The owners made for the driver and not yet handed to it, which is done with the pool's
+    /// lock let go of (`Self::start_made`).
+    #[cfg(feature = "driven-reader")]
+    made: [AtomicBool; MOST_OWNERS],
+    /// The width the process's runtime variable named (`runtime_variable`), `0` for none.
+    configured: AtomicUsize,
+    /// What the variable was read as, once for the pool: `None` until it is read.
+    environment: os::StaticMutex<Option<Result<(), RuntimeVariableRefused>>>,
+    /// Whether the pool's threads are refused, as a host out of threads refuses them.
+    #[cfg(test)]
+    refuse_threads: AtomicBool,
+}
+
+/// What a driver of an executor starts an owner of the pool with, each owner turned by it
+/// (`OwnerPool::drive_owners`).
+#[cfg(feature = "driven-reader")]
+pub(crate) type OwnerStart = Box<dyn Fn(Box<dyn DrivenOwner>) + Send + Sync>;
+
+/// The process's pool, which every session gives its faces to.
+pub(crate) static PROCESS: OwnerPool = OwnerPool::new();
+
+/// An owner's turn marked blocked by a callback (`OwnerPool::block_here`), the mark let go of
+/// with it.
+pub(crate) struct Blocked {
+    pool: &'static OwnerPool,
+    member: usize,
+}
+
+impl Drop for Blocked {
+    fn drop(&mut self) {
+        if let Some(blocked) = self.pool.blocked.get(self.member) {
+            blocked.store(false, Ordering::Release);
+        }
+    }
+}
+
+impl OwnerPool {
+    /// No owner and no face.
+    pub(crate) const fn new() -> Self {
+        Self {
+            state: os::StaticMutex::new(State {
+                slots: [const { Slot::new() }; MOST_OWNERS],
+                register: Vec::new(),
+                owed: Vec::new(),
+            }),
+            changed: os::StaticCondvar::new(),
+            sets: [const { AtomicPtr::new(core::ptr::null_mut()) }; MOST_OWNERS],
+            live: [const { AtomicBool::new(false) }; MOST_OWNERS],
+            shares: [const { AtomicUsize::new(0) }; MOST_OWNERS],
+            turns: [const { AtomicU64::new(0) }; MOST_OWNERS],
+            turning: [const { AtomicUsize::new(0) }; MOST_OWNERS],
+            blocked: [const { AtomicBool::new(false) }; MOST_OWNERS],
+            words: [const { AtomicUsize::new(0) }; MOST_OWNERS],
+            named: AtomicUsize::new(0),
+            #[cfg(feature = "driven-reader")]
+            driver: AtomicPtr::new(core::ptr::null_mut()),
+            #[cfg(feature = "driven-reader")]
+            made: [const { AtomicBool::new(false) }; MOST_OWNERS],
+            configured: AtomicUsize::new(0),
+            environment: os::StaticMutex::new(None),
+            #[cfg(test)]
+            refuse_threads: AtomicBool::new(false),
+        }
+    }
+
+    /// Have every owner made from here on turned by the driver `start` hands it to
+    /// ([`DrivenOwner`]), in place of a thread of its own: a program whose executor runs the
+    /// receive work, as upstream's receive runtime runs every link's receive task. Kept for the
+    /// process; `false` where a driver turns the pool already, which is kept, and an owner made
+    /// already stays a thread until it ends.
+    #[cfg(feature = "driven-reader")]
+    pub(crate) fn drive_owners(&self, start: OwnerStart) -> bool {
+        let leaked = Box::into_raw(Box::new(start));
+        let kept = self.driver.compare_exchange(
+            core::ptr::null_mut(),
+            leaked,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+        if kept.is_err() {
+            // SAFETY: the box made above, which no other thread has seen.
+            drop(unsafe { Box::from_raw(leaked) });
+        }
+        kept.is_ok()
+    }
+
+    /// The driver the pool's owners are handed to, where one was installed.
+    #[cfg(feature = "driven-reader")]
+    fn driver_start(&self) -> Option<&OwnerStart> {
+        // SAFETY: a driver placed here is a box leaked for the rest of the process
+        // (`Self::drive_owners`), never freed nor moved.
+        unsafe { self.driver.load(Ordering::Acquire).as_ref() }
+    }
+
+    /// Hand each owner made for the driver (`Self::spawn`) to it, the pool's lock let go of.
+    #[cfg(feature = "driven-reader")]
+    fn start_made(&'static self) {
+        let Some(start) = self.driver_start() else {
+            return;
+        };
+        for (member, made) in self.made.iter().enumerate() {
+            if made.swap(false, Ordering::AcqRel) {
+                start(Box::new(PoolOwner {
+                    pool: self,
+                    owner: OwnerLoop::new(member),
+                    turned: false,
+                    ended: false,
+                }));
+            }
+        }
+    }
+
+    /// The owner `owner`, turned by a driver, goes before it ended (its executor went): given no
+    /// face more, every face it holds given back to its session's seat, and its place free again.
+    #[cfg(feature = "driven-reader")]
+    fn abandon(&'static self, owner: &mut OwnerLoop) {
+        let me = owner.me;
+        {
+            // Under the pool's lock, so a give either chose the owner before, and `sync` reads its
+            // face, or sees it gone and chooses another.
+            let _state = self.state.get().lock();
+            if let Some(live) = self.live.get(me) {
+                live.store(false, Ordering::Release);
+            }
+        }
+        self.sync(me, &mut owner.entries);
+        for entry in owner.entries.iter_mut() {
+            self.leave(me, entry, |_| true);
+        }
+        owner.entries.clear();
+        self.end(me, true);
+    }
+
+    /// Name how wide the pool is from here on, before what the runtime variable names, `None` to
+    /// leave it to that and else to the CPUs (`Self::width`): owners made already past a narrower
+    /// width are given no face more.
+    pub(crate) fn name(&self, owners: Option<NonZeroUsize>) {
+        self.named
+            .store(owners.map_or(0, NonZeroUsize::get), Ordering::Relaxed);
+    }
+
+    /// How many owners the pool makes at most: as many as the program named; else, where a driver
+    /// turns the owners (`Self::drive_owners`), the most: an owner is then a task of the driver's
+    /// executor, whose workers bound how many turn at once, so each face is an owner of its own as
+    /// long as there are places, as upstream's receive task of each link is a task of its own, and
+    /// no two faces wait on one owner's callback; else as the runtime variable named
+    /// ([`Self::configure`]); else one for each CPU the process may run on and never fewer than the
+    /// preset's [`super::READ_TEAM`], as upstream's runtime takes the worker count its
+    /// configuration names and otherwise its default, which a host of one CPU runs too
+    /// (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`): the callbacks of two
+    /// faces run at once there as upstream's do; at most [`MOST_OWNERS`], at least one.
+    pub(crate) fn width(&self) -> usize {
+        let wide = match self.named.load(Ordering::Relaxed) {
+            #[cfg(feature = "driven-reader")]
+            0 if self.driver_start().is_some() => MOST_OWNERS,
+            0 => match self.configured.load(Ordering::Relaxed) {
+                0 => os::cpus().map_or(super::READ_TEAM, |cpus| cpus.max(super::READ_TEAM)),
+                configured => configured,
+            },
+            named => named,
+        };
+        wide.clamp(1, MOST_OWNERS)
+    }
+
+    /// Read what the runtime variable names once for the pool, with `read`, and keep it: its count
+    /// is the width from here on where the program names none, and its refusal is the answer to
+    /// every call from here on, as upstream's runtimes, read once, panic at every use past a text
+    /// they cannot read. `read` is not called once the variable was read.
+    pub(crate) fn configure(
+        &'static self,
+        read: impl FnOnce() -> Result<Option<NonZeroUsize>, RuntimeVariableRefused>,
+    ) -> Result<(), RuntimeVariableRefused> {
+        let mut environment = self.environment.get().lock();
+        *environment.get_or_insert_with(|| {
+            read().map(|count| {
+                self.configured
+                    .store(count.map_or(0, NonZeroUsize::get), Ordering::Relaxed);
+            })
+        })
+    }
+
+    /// [`Self::configure`] from the process's environment, which the first open of the process
+    /// reads.
+    pub(crate) fn configure_from_environment(&'static self) -> Result<(), RuntimeVariableRefused> {
+        self.configure(|| {
+            wz_host_sync::env_var(runtime_variable::NAME, runtime_variable::receive_workers)
+        })
+    }
+
+    /// How many owners' threads run.
+    #[cfg(test)]
+    pub(crate) fn owners_now(&self) -> usize {
+        self.live
+            .iter()
+            .filter(|live| live.load(Ordering::Acquire))
+            .count()
+    }
+
+    /// How many owners hold a face of `session`.
+    // Read by the listening host's tests alone (`tests::listen_host`), built where they are.
+    #[cfg(all(test, feature = "listen", feature = "query", feature = "queryable"))]
+    pub(crate) fn holding(&'static self, session: usize) -> usize {
+        let state = self.state.get().lock();
+        (0..MOST_OWNERS)
+            .filter(|&member| holds_of(&state, member, |reg| reg.session == session))
+            .count()
+    }
+
+    /// Refuse the pool's threads from here on, or give them again.
+    #[cfg(test)]
+    pub(crate) fn refuse_threads(&self, refused: bool) {
+        self.refuse_threads.store(refused, Ordering::Relaxed);
+    }
+
+    /// The set of the owner `member`, once one was made.
+    fn set(&self, member: usize) -> Option<&dyn ReadySet> {
+        let at = self.sets.get(member)?.load(Ordering::Acquire);
+        // SAFETY: a set placed here is a box leaked for the rest of the process (`Self::spawn`),
+        // never freed nor moved, and a set is reached from any thread.
+        unsafe { at.as_ref() }.map(|set| &**set)
+    }
+
+    /// Whether the owner `member` is in a turn now.
+    fn in_turn(&self, member: usize) -> bool {
+        self.turns
+            .get(member)
+            .is_some_and(|turns| turns.load(Ordering::Acquire) % 2 == 1)
+    }
+
+    /// Whether the owner `member`'s thread runs.
+    fn alive(&self, member: usize) -> bool {
+        self.live
+            .get(member)
+            .is_some_and(|live| live.load(Ordering::Acquire))
+    }
+
+    /// Whether a callback in the owner `member`'s turn marked it blocked.
+    fn blocked(&self, member: usize) -> bool {
+        self.blocked
+            .get(member)
+            .is_some_and(|blocked| blocked.load(Ordering::Acquire))
+    }
+
+    /// How many owners run that no callback marked blocked: the ones the width bounds.
+    fn active(&self) -> usize {
+        (0..MOST_OWNERS)
+            .filter(|&member| self.alive(member) && !self.blocked(member))
+            .count()
+    }
+
+    /// Mark the calling thread, an owner in a turn of `session`, blocked until the mark is let
+    /// go of: its other faces are taken by an owner not in a turn at once (`Self::take_stuck`),
+    /// every other owner woken to look, and where every other owner is in a turn and fewer than
+    /// the width run unblocked, one more is made, its set made by `made` where its place has
+    /// none. `None` on a thread that is no owner in a turn of `session`, and under a mark the
+    /// turn holds already, whose holder lets it go.
+    pub(crate) fn block_here(
+        &'static self,
+        session: usize,
+        made: &dyn Fn() -> Option<Box<dyn ReadySet>>,
+    ) -> Option<Blocked> {
+        let here = os::current_word();
+        let me = (0..MOST_OWNERS).find(|&member| {
+            self.alive(member)
+                && self
+                    .words
+                    .get(member)
+                    .is_some_and(|word| word.load(Ordering::Acquire) == here)
+                && self
+                    .turning
+                    .get(member)
+                    .is_some_and(|turning| turning.load(Ordering::Acquire) == session)
+        })?;
+        if self.blocked.get(me)?.swap(true, Ordering::AcqRel) {
+            return None;
+        }
+        let free = (0..MOST_OWNERS)
+            .any(|member| member != me && self.alive(member) && !self.in_turn(member));
+        if !free && self.active() < self.width() {
+            let mut state = self.state.get().lock();
+            if self.active() < self.width() {
+                let _ = self.spawn(&mut state, made);
+            }
+            drop(state);
+            #[cfg(feature = "driven-reader")]
+            self.start_made();
+        }
+        for member in (0..MOST_OWNERS).filter(|&member| member != me && self.alive(member)) {
+            self.wake(member);
+        }
+        Some(Blocked {
+            pool: self,
+            member: me,
+        })
+    }
+
+    /// Have an owner make the calls the seat of `of`'s session left noted in its record
+    /// (`Owners::owe`),
+    /// in a turn of that session, as upstream's network runtime makes a get's end on a worker of
+    /// its own, beside the acceptor
+    /// (`zenoh/src/api/session.rs` @ `tracing::debug!("Timeout on query {}! Send error and close.", qid);`):
+    /// an owner not in a turn is woken to make them; where every owner running is in one and the
+    /// width allows, one is made (its set by `of`'s `made`); else every owner is woken and the
+    /// first whose turn ends makes them. A session owed already and not yet taken is owed once.
+    /// `of`'s `reach` holds the session until they are made. `false` where no owner runs nor can be
+    /// made: the seat makes them.
+    pub(crate) fn owe(&'static self, of: SessionReach<'_>) -> bool {
+        let owed = self.owe_held(of);
+        #[cfg(feature = "driven-reader")]
+        self.start_made();
+        owed
+    }
+
+    /// [`Self::owe`] under the pool's lock: an owner made for a driver is handed to it after.
+    fn owe_held(&'static self, of: SessionReach<'_>) -> bool {
+        let SessionReach {
+            session,
+            reach,
+            made,
+        } = of;
+        let mut state = self.state.get().lock();
+        let free = (0..MOST_OWNERS)
+            .find(|&member| self.alive(member) && !self.blocked(member) && !self.in_turn(member));
+        let member = match free {
+            Some(member) => Some(member),
+            None if self.active() < self.width() => self.spawn(&mut state, made),
+            None => None,
+        };
+        if member.is_none() && !(0..MOST_OWNERS).any(|member| self.alive(member)) {
+            return false;
+        }
+        let queued = state
+            .owed
+            .iter()
+            .any(|owed| owed.session == session && owed.by.is_none());
+        if !queued {
+            let Some(reach) = reach() else {
+                return false;
+            };
+            state.owed.push(Owed {
+                session,
+                reach,
+                by: None,
+            });
+        }
+        drop(state);
+        match member {
+            Some(member) => self.wake(member),
+            None => {
+                for member in (0..MOST_OWNERS).filter(|&member| self.alive(member)) {
+                    self.wake(member);
+                }
+            }
+        }
+        true
+    }
+
+    /// The first session owed (`Self::owe`) that no owner took, taken by the owner `me`, with
+    /// its hold.
+    fn take_owed(&'static self, me: usize) -> Option<(usize, Arc<dyn PooledSession>)> {
+        let mut state = self.state.get().lock();
+        let owed = state.owed.iter_mut().find(|owed| owed.by.is_none())?;
+        owed.by = Some(me);
+        Some((owed.session, owed.reach.clone()))
+    }
+
+    /// The owner `me` made the calls of `session` it took (`Self::take_owed`): their entry
+    /// out, returned so its hold of the session is let go of with no lock held, and a stop that
+    /// waits for them told.
+    fn owed_made(&'static self, me: usize, session: usize) -> Option<Owed> {
+        let mut state = self.state.get().lock();
+        let at = state
+            .owed
+            .iter()
+            .position(|owed| owed.session == session && owed.by == Some(me))?;
+        let made = state.owed.remove(at);
+        self.changed.get().notify_all();
+        Some(made)
+    }
+
+    /// Tell the owner `member` its share changed, and end its wait.
+    fn tell(&self, member: usize) {
+        if let Some(shares) = self.shares.get(member) {
+            shares.fetch_add(1, Ordering::Release);
+        }
+        self.wake(member);
+    }
+
+    /// End the wait of the owner `member`: what was armed for one of its faces from another thread
+    /// is read once the wait ends.
+    pub(crate) fn wake(&self, member: usize) {
+        if let Some(set) = self.set(member) {
+            set.wake();
+        }
+    }
+
+    /// End the waits of every owner holding a face of `session`: what ends their turns (its close,
+    /// its links' end) is read by each once its wait ends.
+    pub(crate) fn wake_session(&'static self, session: usize) {
+        let state = self.state.get().lock();
+        for member in 0..MOST_OWNERS {
+            if holds_of(&state, member, |reg| reg.session == session) {
+                self.wake(member);
+            }
+        }
+    }
+
+    /// Whether the calling thread is an owner in a turn of `session`: a stop of that session from
+    /// it would wait for its own turn.
+    pub(crate) fn turns_here(&self, session: usize) -> bool {
+        let here = os::current_word();
+        self.words.iter().zip(&self.turning).any(|(word, turning)| {
+            word.load(Ordering::Acquire) == here && turning.load(Ordering::Acquire) == session
+        })
+    }
+
+    /// Give row `at` of the run `run` of `of`'s session, whose link's own entry of a
+    /// wait is `on` and whose rows' owners are `owners`, to the owner holding the fewest faces,
+    /// making one where every owner holds a face and the width allows (its set made by `of`'s
+    /// `made`):
+    /// that owner's set holds the link from here on, and the owner is woken to take the face.
+    /// `of`'s `reach` holds the session for the pool while one of its faces is owned. `false` where no
+    /// owner can be had or its set refused the link: the face stays with the seat.
+    pub(crate) fn give(
+        &'static self,
+        of: SessionReach<'_>,
+        run: usize,
+        at: usize,
+        on: WaitOn,
+        owners: &Owners,
+    ) -> bool {
+        let given = self.give_held(of, run, at, on, owners);
+        #[cfg(feature = "driven-reader")]
+        self.start_made();
+        given
+    }
+
+    /// [`Self::give`] under the pool's lock: an owner made for a driver is handed to it after.
+    fn give_held(
+        &'static self,
+        of: SessionReach<'_>,
+        run: usize,
+        at: usize,
+        on: WaitOn,
+        owners: &Owners,
+    ) -> bool {
+        let SessionReach {
+            session,
+            reach,
+            made,
+        } = of;
+        let mut state = self.state.get().lock();
+        let Some(member) = self.choose(&mut state, made) else {
+            return false;
+        };
+        let Some(set) = self.set(member) else {
+            return false;
+        };
+        let State {
+            slots, register, ..
+        } = &mut *state;
+        let found = register.iter().position(|reg| {
+            reg.as_ref()
+                .is_some_and(|reg| reg.session == session && reg.run == run)
+        });
+        let place = match found {
+            Some(place) => place,
+            None => {
+                let Some(reach) = reach() else {
+                    return false;
+                };
+                seat(
+                    register,
+                    Registered {
+                        session,
+                        run,
+                        reach,
+                        faces: 0,
+                    },
+                )
+            }
+        };
+        let key = place
+            .checked_mul(MAX_FACE_SETS)
+            .and_then(|base| base.checked_add(at));
+        let (Some(key), Some(slot)) = (key, slots.get_mut(member)) else {
+            return false;
+        };
+        if !set.hold(on, key, false) {
+            // A run registered for this face alone holds nothing.
+            let unheld = register
+                .get_mut(place)
+                .filter(|reg| reg.as_ref().is_some_and(|reg| reg.faces == 0))
+                .and_then(Option::take);
+            drop(state);
+            drop(unheld);
+            return false;
+        }
+        owners.give(at, member, run);
+        slot.faces.push(Face { place, run, at, on });
+        if let Some(Some(reg)) = register.get_mut(place) {
+            reg.faces = reg.faces.saturating_add(1);
+        }
+        drop(state);
+        self.tell(member);
+        true
+    }
+
+    /// The owner a face goes to: a new one where every owner running unblocked holds a face and
+    /// the width allows one more, else the one holding the fewest, those unblocked and within the
+    /// width first. A thread the host refuses makes none, and the face goes to an owner that runs,
+    /// if one does.
+    fn choose(
+        &'static self,
+        state: &mut State,
+        made: &dyn Fn() -> Option<Box<dyn ReadySet>>,
+    ) -> Option<usize> {
+        let width = self.width();
+        let full = (0..MOST_OWNERS)
+            .filter(|&member| self.alive(member) && !self.blocked(member))
+            .all(|member| held(state, member) > 0);
+        if self.active() < width && full {
+            if let Some(member) = self.spawn(state, made) {
+                return Some(member);
+            }
+        }
+        (0..MOST_OWNERS)
+            .filter(|&member| self.alive(member))
+            .min_by_key(|&member| (self.blocked(member), member >= width, held(state, member)))
+    }
+
+    /// Make an owner in the first place with no thread, its set made by `made` where the place has
+    /// none yet: the place, or `None` where every place runs, no set could be made or the host gave
+    /// no thread. Where a driver turns the owners (`Self::drive_owners`) the owner is marked made
+    /// and handed to the driver once the caller let go of the pool's lock (`Self::start_made`):
+    /// a driver may drop it at once, which gives its faces back under that lock.
+    fn spawn(
+        &'static self,
+        state: &mut State,
+        made: &dyn Fn() -> Option<Box<dyn ReadySet>>,
+    ) -> Option<usize> {
+        #[cfg(test)]
+        if self.refuse_threads.load(Ordering::Relaxed) {
+            return None;
+        }
+        let member = (0..MOST_OWNERS).find(|&member| {
+            !self.alive(member)
+                && state
+                    .slots
+                    .get(member)
+                    .is_some_and(|slot| slot.thread.is_none())
+        })?;
+        if self.set(member).is_none() {
+            let set = made()?;
+            self.sets
+                .get(member)?
+                .store(Box::into_raw(Box::new(set)), Ordering::Release);
+        }
+        #[cfg(feature = "driven-reader")]
+        if self.driver_start().is_some() {
+            let (Some(live), Some(made)) = (self.live.get(member), self.made.get(member)) else {
+                return None;
+            };
+            live.store(true, Ordering::Release);
+            made.store(true, Ordering::Release);
+            return Some(member);
+        }
+        let (thread, _) = os::spawn(move || self.run_owner(member))?;
+        if let Some(slot) = state.slots.get_mut(member) {
+            slot.run_on(thread);
+        }
+        if let Some(live) = self.live.get(member) {
+            live.store(true, Ordering::Release);
+        }
+        Some(member)
+    }
+
+    /// The owner `me`'s thread: its turns ([`Self::owner_turn`]), each followed by one wait on
+    /// its set bounded as the turn asked, until a turn says it ended.
+    fn run_owner(&'static self, me: usize) {
+        if let Some(word) = self.words.get(me) {
+            word.store(os::current_word(), Ordering::Release);
+        }
+        let Some(set) = self.set(me) else {
+            self.end(me, true);
+            return;
+        };
+        let mut owner = OwnerLoop::new(me);
+        while let Some(ms) = self.owner_turn(&mut owner, set) {
+            let found = set.wait(&mut owner.keys, ms);
+            self.waited(&mut owner, found);
+        }
+    }
+
+    /// One turn of the owner `owner` with its set `set`: its share read again at every change of
+    /// it, a turn of each session's faces it holds, a look for stuck turns. Answers how long its
+    /// next wait may be: the earliest of what each turn asked; holding no face, [`STALL_MS`] while
+    /// another owner is in a turn and [`LINGER_MS`] otherwise; nothing where it took a stuck
+    /// owner's faces. `None` once it has held no face for [`LINGER_MS`] and ended
+    /// (`Self::end`).
+    fn owner_turn(&'static self, owner: &mut OwnerLoop, set: &dyn ReadySet) -> Option<u32> {
+        let me = owner.me;
+        let now = self
+            .shares
+            .get(me)
+            .map_or(0, |shares| shares.load(Ordering::Acquire));
+        if owner.share != Some(now) {
+            owner.share = Some(now);
+            owner.lingered = false;
+            self.sync(me, &mut owner.entries);
+        }
+        // The calls a seat left owed come before the faces' turns, each made in a turn of its
+        // session's own, which a callback in it marks blocked (`Self::block_here`) and a watcher
+        // sees stuck as it sees a face's.
+        while let Some((session, reach)) = self.take_owed(me) {
+            self.turn_begins(me, &owner.entries);
+            if let Some(turning) = self.turning.get(me) {
+                turning.store(session, Ordering::Release);
+            }
+            reach.hand_owed();
+            if let Some(turning) = self.turning.get(me) {
+                turning.store(0, Ordering::Release);
+            }
+            if let Some(turns) = self.turns.get(me) {
+                turns.fetch_add(1, Ordering::Release);
+            }
+            let made = self.owed_made(me, session);
+            // A session's hold is let go of with no lock held: the last one drops the engine.
+            drop(made);
+            drop(reach);
+        }
+        if owner.entries.is_empty() && owner.lingered && self.end(me, false) {
+            return None;
+        }
+        let mut ms = u32::MAX;
+        if !owner.entries.is_empty() {
+            self.turn_begins(me, &owner.entries);
+            let came = owner.keys.get(..owner.found).unwrap_or_default();
+            for entry in owner.entries.iter_mut() {
+                if let Some(turning) = self.turning.get(me) {
+                    turning.store(entry.session, Ordering::Release);
+                }
+                let pass =
+                    entry
+                        .reach
+                        .own_pass(me, entry.run, entry.base, &mut entry.mine, came, set);
+                if let Some(turning) = self.turning.get(me) {
+                    turning.store(0, Ordering::Release);
+                }
+                if !pass.gone.none() {
+                    self.leave(me, entry, |at| pass.gone.holds(at));
+                }
+                match pass.wait_ms {
+                    Some(wait) => ms = ms.min(wait),
+                    None => entry.over = true,
+                }
+            }
+            if let Some(turns) = self.turns.get(me) {
+                turns.fetch_add(1, Ordering::Release);
+            }
+            // The owner's turns are over and it holds nothing of a session: what the library's
+            // log kept meanwhile is handed on here, on the owner's thread.
+            wz_session_core::diag::flush();
+            for entry in owner.entries.iter_mut().filter(|entry| entry.over) {
+                self.leave(me, entry, |_| true);
+            }
+            owner
+                .entries
+                .retain(|entry| !entry.over && !entry.mine.faces.is_empty());
+        }
+        if self.take_stuck(me, &mut owner.seen, wz_host_sync::monotonic_ns()) {
+            // The faces taken are turned at once; no linger is read across the take.
+            owner.others = true;
+            return Some(0);
+        }
+        // An owner holding faces waits for them alone, so a stuck turn costs its waits
+        // nothing; one holding none watches the turns of the others while there are any.
+        owner.others = (0..MOST_OWNERS).any(|member| member != me && self.in_turn(member));
+        Some(match (owner.entries.is_empty(), owner.others) {
+            (true, false) => LINGER_MS,
+            (true, true) => STALL_MS,
+            (false, _) => ms,
+        })
+    }
+
+    /// The wait after a turn of `owner` ended, having found `found` of its faces ready: it
+    /// lingered where it held no face, no other owner was in a turn as it began, and its share
+    /// did not change across it.
+    fn waited(&self, owner: &mut OwnerLoop, found: usize) {
+        owner.found = found;
+        owner.lingered = owner.entries.is_empty()
+            && !owner.others
+            && self
+                .shares
+                .get(owner.me)
+                .is_some_and(|shares| Some(shares.load(Ordering::Acquire)) == owner.share);
+    }
+
+    /// Read the owner `me`'s share again into `entries`: a face given since is taken in, its
+    /// first turn owed at once, and a face moved or let go of by another thread is left out, with
+    /// no let-go of its own (the thread that moved it let go of it).
+    fn sync(&'static self, me: usize, entries: &mut Vec<Entry>) {
+        let state = self.state.get().lock();
+        let Some(slot) = state.slots.get(me) else {
+            return;
+        };
+        for entry in entries.iter_mut() {
+            let same = state
+                .register
+                .get(entry.place)
+                .and_then(Option::as_ref)
+                .is_some_and(|reg| reg.session == entry.session && reg.run == entry.run);
+            if !same {
+                entry.mine.faces.clear();
+                continue;
+            }
+            entry.mine.faces.retain(|owned| {
+                slot.faces
+                    .iter()
+                    .any(|face| face.place == entry.place && face.at == owned.at)
+            });
+        }
+        for face in &slot.faces {
+            let Some(reg) = state.register.get(face.place).and_then(Option::as_ref) else {
+                continue;
+            };
+            let at = match entries.iter().position(|entry| {
+                entry.place == face.place && entry.session == reg.session && entry.run == reg.run
+            }) {
+                Some(at) => at,
+                None => {
+                    entries.push(Entry {
+                        place: face.place,
+                        session: reg.session,
+                        run: reg.run,
+                        base: face.place.saturating_mul(MAX_FACE_SETS),
+                        reach: reg.reach.clone(),
+                        mine: OwnedRun::default(),
+                        over: false,
+                    });
+                    entries.len().saturating_sub(1)
+                }
+            };
+            if let Some(entry) = entries.get_mut(at) {
+                if !entry.mine.faces.iter().any(|owned| owned.at == face.at) {
+                    entry.mine.faces.push(Owned {
+                        at: face.at,
+                        on: face.on,
+                        room: false,
+                        fresh: true,
+                    });
+                }
+            }
+        }
+        drop(state);
+        // A session's hold is let go of with no lock held: the last one drops the engine.
+        entries.retain(|entry| !entry.mine.faces.is_empty());
+    }
+
+    /// The faces of `entry` that `which` names, held by the owner `me`, are its no longer: each
+    /// let go of by its set and its row's owner released, then given back to the session's seat,
+    /// and only then counted off the session's run, so a stop that waits for its run to hold no
+    /// face (`Self::reclaim`) returns with every face back in the seat.
+    fn leave(&'static self, me: usize, entry: &mut Entry, which: impl Fn(usize) -> bool) {
+        let mut back = LentSet::new();
+        let mut any = false;
+        let mut left = 0usize;
+        {
+            let mut state = self.state.get().lock();
+            let State { slots, .. } = &mut *state;
+            let owners = entry.reach.owners();
+            if let Some(slot) = slots.get_mut(me) {
+                slot.faces.retain(|face| {
+                    if face.place != entry.place || !which(face.at) {
+                        return true;
+                    }
+                    if let Some(set) = self.set(me) {
+                        set.let_go(face.on);
+                    }
+                    if owners.release(face.at, me, face.run) {
+                        back.lend(face.at);
+                        any = true;
+                    }
+                    left = left.saturating_add(1);
+                    false
+                });
+            }
+        }
+        entry.mine.faces.retain(|owned| !which(owned.at));
+        if any {
+            entry.reach.give_back(back);
+        }
+        if left == 0 {
+            return;
+        }
+        let unheld = {
+            let mut state = self.state.get().lock();
+            let unheld = let_go_of(&mut state.register, entry.place, left);
+            self.changed.get().notify_all();
+            unheld
+        };
+        // A session's hold is let go of with no lock held: the last one drops the engine.
+        drop(unheld);
+    }
+
+    /// Where the owner `me` begins a turn while every other owner running is in one and the width
+    /// allows one more, make one, which waits for the stuck turns while the others are in theirs.
+    fn turn_begins(&'static self, me: usize, entries: &[Entry]) {
+        if let Some(turns) = self.turns.get(me) {
+            turns.fetch_add(1, Ordering::AcqRel);
+        }
+        let running = (0..MOST_OWNERS).filter(|&member| self.alive(member));
+        let mine: usize = entries.iter().map(|entry| entry.mine.faces.len()).sum();
+        // One owner of one face has nothing a watcher could take from it.
+        if self.active() >= self.width()
+            || (running.clone().count() < 2 && mine < 2)
+            || running
+                .clone()
+                .any(|member| member != me && !self.in_turn(member))
+        {
+            return;
+        }
+        let Some(entry) = entries.first() else {
+            return;
+        };
+        let mut state = self.state.get().lock();
+        if self.active() < self.width() {
+            let _ = self.spawn(&mut state, &|| entry.reach.ready_set());
+        }
+        drop(state);
+        #[cfg(feature = "driven-reader")]
+        self.start_made();
+    }
+
+    /// Take the faces of every owner stuck in a turn by what the owner `me` has seen of it
+    /// (`seen`, [`Seen::look`]) at `now_ns` on the host's monotonic clock, or marked blocked
+    /// (`Self::block_here`), each one whose read slot is free: into the set of the owner `me`
+    /// and out of the stuck one's. Whether one was taken.
+    fn take_stuck(&'static self, me: usize, seen: &mut [Seen; MOST_OWNERS], now_ns: u64) -> bool {
+        let mut stuck = [false; MOST_OWNERS];
+        let mut any = false;
+        for (member, (seen, turns)) in seen.iter_mut().zip(&self.turns).enumerate() {
+            if seen.look(turns.load(Ordering::Acquire), now_ns, self.blocked(member))
+                && member != me
+                && self.alive(member)
+            {
+                if let Some(stuck) = stuck.get_mut(member) {
+                    *stuck = true;
+                    any = true;
+                }
+            }
+        }
+        let Some(to) = self.set(me).filter(|_| any) else {
+            return false;
+        };
+        let mut took = false;
+        let mut state = self.state.get().lock();
+        let State {
+            slots, register, ..
+        } = &mut *state;
+        for from in (0..MOST_OWNERS).filter(|&member| stuck.get(member) == Some(&true)) {
+            let (Some(from_set), Some(slot)) = (self.set(from), slots.get_mut(from)) else {
+                continue;
+            };
+            let mut moved = Vec::new();
+            slot.faces.retain(|face| {
+                let Some(reg) = register.get(face.place).and_then(Option::as_ref) else {
+                    return true;
+                };
+                let key = face
+                    .place
+                    .saturating_mul(MAX_FACE_SETS)
+                    .saturating_add(face.at);
+                if !reg.reach.hand(face.at, from, me, face.run) {
+                    return true;
+                }
+                if !to.hold(face.on, key, false) {
+                    reg.reach.owners().hand(face.at, me, from, face.run);
+                    return true;
+                }
+                from_set.let_go(face.on);
+                moved.push(*face);
+                false
+            });
+            if moved.is_empty() {
+                continue;
+            }
+            if let Some(slot) = slots.get_mut(me) {
+                slot.faces.extend(moved);
+            }
+            took = true;
+            self.tell(from);
+        }
+        drop(state);
+        if took {
+            self.tell(me);
+        }
+        took
+    }
+
+    /// End the owner `me` where it holds no face and either no face is owned or another owner
+    /// running holds none (it waits for the stuck turns), or where `gone` says it cannot run:
+    /// its thread let go of, so the host has it back once it returns. Whether it ended.
+    fn end(&'static self, me: usize, gone: bool) -> bool {
+        let mut state = self.state.get().lock();
+        let owned = state.slots.iter().any(|slot| !slot.faces.is_empty());
+        let other_idle = (0..MOST_OWNERS)
+            .any(|member| member != me && self.alive(member) && held(&state, member) == 0);
+        // Calls owed and not yet taken may have woken this owner alone (`Self::owe`).
+        let owes = state.owed.iter().any(|owed| owed.by.is_none());
+        let Some(slot) = state.slots.get_mut(me) else {
+            return false;
+        };
+        if !gone && (owes || !slot.faces.is_empty() || (owned && !other_idle)) {
+            return false;
+        }
+        let thread = slot.thread.take();
+        if let Some(live) = self.live.get(me) {
+            live.store(false, Ordering::Release);
+        }
+        if let Some(word) = self.words.get(me) {
+            word.store(0, Ordering::Release);
+        }
+        drop(state);
+        drop(thread);
+        true
+    }
+
+    /// Take the faces of `session`'s run `run` (of every run with `None`) back from the pool,
+    /// with `owners` its rows' owners: the owners holding them woken, each letting go of them
+    /// after the turn it is in, and the calling thread's own let go of here where it is an owner,
+    /// since its loop is below on this stack. Returns once none is owned, the rows the calling
+    /// thread let go of returned to be given back.
+    pub(crate) fn reclaim(
+        &'static self,
+        session: usize,
+        run: Option<usize>,
+        owners: &Owners,
+    ) -> LentSet {
+        let of = |reg: &Registered| reg.session == session && run.is_none_or(|run| reg.run == run);
+        let here = os::current_word();
+        let me = (0..MOST_OWNERS).find(|&member| {
+            self.alive(member)
+                && self
+                    .words
+                    .get(member)
+                    .is_some_and(|word| word.load(Ordering::Acquire) == here)
+        });
+        let mut back = LentSet::new();
+        let mut unheld = Vec::new();
+        let mut state = self.state.get().lock();
+        if let Some(me) = me {
+            let State {
+                slots, register, ..
+            } = &mut *state;
+            let mut left = Vec::new();
+            if let Some(slot) = slots.get_mut(me) {
+                slot.faces.retain(|face| {
+                    if !register
+                        .get(face.place)
+                        .and_then(Option::as_ref)
+                        .is_some_and(&of)
+                    {
+                        return true;
+                    }
+                    if let Some(set) = self.set(me) {
+                        set.let_go(face.on);
+                    }
+                    if owners.release(face.at, me, face.run) {
+                        back.lend(face.at);
+                    }
+                    left.push(face.place);
+                    false
+                });
+            }
+            for place in left {
+                unheld.extend(let_go_of(register, place, 1));
+            }
+            if let Some(shares) = self.shares.get(me) {
+                shares.fetch_add(1, Ordering::Release);
+            }
+        }
+        // The calls the session's seat left owed and no owner took stay noted in its record
+        // (`Owners::owe`), for the next thread that makes them; those an owner is making are
+        // waited for, but the calling thread's own, which this stop is made from.
+        let (untaken, owed): (Vec<Owed>, Vec<Owed>) = core::mem::take(&mut state.owed)
+            .into_iter()
+            .partition(|owed| owed.session == session && owed.by.is_none());
+        state.owed = owed;
+        loop {
+            let holding: Vec<usize> = (0..MOST_OWNERS)
+                .filter(|&member| holds_of(&state, member, of))
+                .collect();
+            // A face its owner let go of is counted off its run once the seat has it back
+            // (`Self::leave`): the run registered still is a give-back under way.
+            let giving_back = state.register.iter().flatten().any(of);
+            let making = state
+                .owed
+                .iter()
+                .any(|owed| owed.session == session && owed.by.is_some_and(|by| Some(by) != me));
+            if holding.is_empty() && !giving_back && !making {
+                break;
+            }
+            for member in holding {
+                self.tell(member);
+            }
+            state = self.changed.get().wait(state);
+        }
+        drop(state);
+        drop(unheld);
+        drop(untaken);
+        back
+    }
+}
+
+/// How many faces the owner `member` holds.
+fn held(state: &State, member: usize) -> usize {
+    state.slots.get(member).map_or(0, |slot| slot.faces.len())
+}
+
+/// Whether the owner `member` holds a face of a session's run `of` names.
+fn holds_of(state: &State, member: usize, of: impl Fn(&Registered) -> bool) -> bool {
+    state.slots.get(member).is_some_and(|slot| {
+        slot.faces.iter().any(|face| {
+            state
+                .register
+                .get(face.place)
+                .and_then(Option::as_ref)
+                .is_some_and(&of)
+        })
+    })
+}
+
+/// Seat `reg` in the register's first vacant place, or after its last: the place it is in.
+fn seat(register: &mut Vec<Option<Registered>>, reg: Registered) -> usize {
+    // Written into the place just seen vacant with nothing between, so the compiler sees it is
+    // empty: an assignment through a place found by its index kept the call that drops a run held
+    // there through its session's vtable.
+    if let Some((place, vacant)) = register
+        .iter_mut()
+        .enumerate()
+        .find(|(_, held)| held.is_none())
+    {
+        *vacant = Some(reg);
+        return place;
+    }
+    register.push(Some(reg));
+    register.len().saturating_sub(1)
+}
+
+/// `left` faces of the run registered at `place` are owned no more: the run's count lowered, and
+/// the run taken out of the register once it is 0, returned so its hold of the session is let go
+/// of with no lock held.
+fn let_go_of(register: &mut [Option<Registered>], place: usize, left: usize) -> Option<Registered> {
+    let slot = register.get_mut(place)?;
+    let reg = slot.as_mut()?;
+    reg.faces = reg.faces.saturating_sub(left);
+    if reg.faces == 0 {
+        slot.take()
+    } else {
+        None
+    }
+}
+
+#[cfg(all(test, feature = "std"))]
+mod tests {
+    extern crate std;
+
+    use std::boxed::Box;
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::{Duration, Instant};
+    use std::vec::Vec;
+
+    use core::num::NonZeroUsize;
+    use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use wz_runtime_coop::session_drive::{ReadySet, WaitOn};
+
+    use super::{
+        LentSet, OwnedRun, OwnerPool, Owners, Pass, PooledSession, RuntimeVariableRefused, Seen,
+        SessionReach, MOST_OWNERS, STUCK_NS,
+    };
+    use crate::arena::MAX_FACE_SETS;
+
+    /// The run of read tasks the faces are given in.
+    const RUN: usize = 3;
+
+    /// How long a test waits for what the pool's threads do.
+    const STALL: Duration = Duration::from_secs(10);
+
+    /// No row in a turn.
+    const NONE: usize = usize::MAX;
+
+    /// Wait until `done`, failing with `what` past [`STALL`].
+    fn until(what: &str, done: impl Fn() -> bool) {
+        let stalled = Instant::now() + STALL;
+        while !done() {
+            assert!(Instant::now() < stalled, "STALL: {what}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// A pool of the test's own, as wide as `width`.
+    fn pool(width: usize) -> &'static OwnerPool {
+        let pool = Box::leak(Box::new(OwnerPool::new()));
+        pool.name(NonZeroUsize::new(width));
+        pool
+    }
+
+    /// A set that holds what it is given and finds nothing ready: its owner turns every face it
+    /// holds at each wait's end.
+    #[derive(Default)]
+    struct FakeSet {
+        held: Mutex<Vec<WaitOn>>,
+        woken: Mutex<bool>,
+        told: Condvar,
+    }
+
+    impl ReadySet for FakeSet {
+        fn hold(&self, on: WaitOn, _key: usize, _room: bool) -> bool {
+            let mut held = self.held.lock().unwrap();
+            if !held.contains(&on) {
+                held.push(on);
+            }
+            true
+        }
+
+        fn let_go(&self, on: WaitOn) {
+            self.held.lock().unwrap().retain(|held| *held != on);
+        }
+
+        fn wake(&self) {
+            *self.woken.lock().unwrap() = true;
+            self.told.notify_all();
+        }
+
+        fn wait(&self, _keys: &mut [usize], timeout_ms: u32) -> usize {
+            let woken = self.woken.lock().unwrap();
+            let (mut woken, _) = self
+                .told
+                .wait_timeout_while(woken, Duration::from_millis(timeout_ms.into()), |woken| {
+                    !*woken
+                })
+                .unwrap();
+            *woken = false;
+            0
+        }
+    }
+
+    /// A session as the pool reaches it, whose turns are counted with the threads they ran on.
+    struct Fake {
+        owners: Owners,
+        /// The runs before this one are over.
+        stopped: AtomicUsize,
+        /// The row whose turn blocks while `block` is set, as a callback that blocks does.
+        block_at: AtomicUsize,
+        block: AtomicBool,
+        /// The row in a turn, whose read slot is held.
+        in_turn: AtomicUsize,
+        passes: AtomicUsize,
+        /// The waits its owners counted for its faces, and those of them ended.
+        waits: AtomicUsize,
+        waits_ended: AtomicUsize,
+        threads: Mutex<Vec<usize>>,
+        given_back: AtomicUsize,
+        /// What the next turn does first, once.
+        first: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+        /// The turns its seat's owed calls were made in, and the thread of each.
+        owed_made: AtomicUsize,
+        owed_threads: Mutex<Vec<usize>>,
+    }
+
+    impl Fake {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                owners: Owners::new(),
+                stopped: AtomicUsize::new(0),
+                block_at: AtomicUsize::new(NONE),
+                block: AtomicBool::new(false),
+                in_turn: AtomicUsize::new(NONE),
+                passes: AtomicUsize::new(0),
+                waits: AtomicUsize::new(0),
+                waits_ended: AtomicUsize::new(0),
+                threads: Mutex::new(Vec::new()),
+                given_back: AtomicUsize::new(0),
+                first: Mutex::new(None),
+                owed_made: AtomicUsize::new(0),
+                owed_threads: Mutex::new(Vec::new()),
+            })
+        }
+
+        /// Owe `pool` a call of its seat's (`OwnerPool::owe`).
+        fn owe(self: &Arc<Self>, pool: &'static OwnerPool) -> bool {
+            let reach = self.clone();
+            pool.owe(SessionReach {
+                session: self.at(),
+                reach: &move || Some(reach.clone() as Arc<dyn PooledSession>),
+                made: &|| Some(Box::new(FakeSet::default()) as Box<dyn ReadySet>),
+            })
+        }
+
+        /// Where the session lies, as it names itself to the pool.
+        fn at(self: &Arc<Self>) -> usize {
+            Arc::as_ptr(self) as usize
+        }
+
+        /// The threads its turns ran on, each once.
+        fn threads(&self) -> Vec<usize> {
+            let mut threads = self.threads.lock().unwrap().clone();
+            threads.sort_unstable();
+            threads.dedup();
+            threads
+        }
+
+        /// Give its row `at` to `pool` in the run `run`, a socket of the row's number.
+        fn give(self: &Arc<Self>, pool: &'static OwnerPool, at: usize, run: usize) -> bool {
+            let reach = self.clone();
+            pool.give(
+                SessionReach {
+                    session: self.at(),
+                    reach: &move || Some(reach.clone() as Arc<dyn PooledSession>),
+                    made: &|| Some(Box::new(FakeSet::default()) as Box<dyn ReadySet>),
+                },
+                run,
+                at,
+                WaitOn::Socket(at),
+                &self.owners,
+            )
+        }
+    }
+
+    impl PooledSession for Fake {
+        fn owners(&self) -> &Owners {
+            &self.owners
+        }
+
+        fn own_pass(
+            &self,
+            member: usize,
+            run: usize,
+            _base: usize,
+            mine: &mut OwnedRun,
+            _came: &[usize],
+            _set: &dyn ReadySet,
+        ) -> Pass {
+            if let Some(first) = self.first.lock().unwrap().take() {
+                first();
+            }
+            if core::mem::take(&mut mine.waiting) {
+                self.waits_ended.fetch_add(1, Ordering::SeqCst);
+            }
+            self.passes.fetch_add(1, Ordering::SeqCst);
+            self.threads
+                .lock()
+                .unwrap()
+                .push(wz_platform::os::current_word());
+            if run < self.stopped.load(Ordering::SeqCst) {
+                return Pass {
+                    gone: LentSet::new(),
+                    wait_ms: None,
+                };
+            }
+            let blocked = self.block_at.load(Ordering::SeqCst);
+            for owned in &mine.faces {
+                if owned.at == blocked && self.owners.owns(owned.at, member, run) {
+                    self.in_turn.store(owned.at, Ordering::SeqCst);
+                    while self.block.load(Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    self.in_turn.store(NONE, Ordering::SeqCst);
+                }
+            }
+            self.waits.fetch_add(1, Ordering::SeqCst);
+            mine.waiting = true;
+            Pass {
+                gone: LentSet::new(),
+                wait_ms: Some(5),
+            }
+        }
+
+        fn hand(&self, at: usize, from: usize, to: usize, run: usize) -> bool {
+            self.in_turn.load(Ordering::SeqCst) != at && self.owners.hand(at, from, to, run)
+        }
+
+        fn give_back(&self, rows: LentSet) {
+            let back = (0..MAX_FACE_SETS).filter(|&at| rows.holds(at)).count();
+            self.given_back.fetch_add(back, Ordering::SeqCst);
+        }
+
+        fn ready_set(&self) -> Option<Box<dyn ReadySet>> {
+            Some(Box::new(FakeSet::default()))
+        }
+
+        fn wait_ended(&self) {
+            self.waits_ended.fetch_add(1, Ordering::SeqCst);
+        }
+
+        fn hand_owed(&self) {
+            self.owed_threads
+                .lock()
+                .unwrap()
+                .push(wz_platform::os::current_word());
+            self.owed_made.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// Stop every run of `fakes` and take their faces back, so the test's owners
+    /// end once they have lingered.
+    fn stop_all(pool: &'static OwnerPool, fakes: &[&Arc<Fake>]) {
+        for fake in fakes {
+            fake.stopped.store(usize::MAX, Ordering::SeqCst);
+            let _ = pool.reclaim(fake.at(), None, &fake.owners);
+        }
+    }
+
+    /// A call a seat owes is made by an owner of the pool, on the owner's thread and not the
+    /// seat's: with no owner running, one is made for it. CONTROL: no owner before the owe. Turned
+    /// red by an owe that makes no owner where none runs (`OwnerPool::owe_held`), or an owner
+    /// that leaves the calls owed untaken (`OwnerPool::owner_turn`).
+    #[test]
+    fn a_call_a_seat_owes_is_made_by_an_owner_on_its_own_thread() {
+        let pool = pool(2);
+        let seat = Fake::new();
+        assert_eq!(pool.owners_now(), 0, "CONTROL: no owner before the owe");
+        assert!(seat.owe(pool), "an owner is made for the owe");
+        until("the owed call made", || {
+            seat.owed_made.load(Ordering::SeqCst) == 1
+        });
+        let threads = seat.owed_threads.lock().unwrap().clone();
+        assert_eq!(threads.len(), 1, "made once");
+        assert_ne!(
+            threads[0],
+            wz_platform::os::current_word(),
+            "made on the owner's thread, not the one that owed it"
+        );
+        stop_all(pool, &[&seat]);
+    }
+
+    /// A call owed while every owner running is in a turn that blocks is made by an owner made
+    /// for it, while the width allows: a callback that blocks holds up none of a seat's calls.
+    /// CONTROL: the one owner is in the blocking turn of its face as the call is owed. Turned red
+    /// by an owe that only wakes the owners running (`OwnerPool::owe_held`), whose call then
+    /// waits for the blocked turn.
+    #[test]
+    fn a_call_owed_while_every_owner_is_in_a_turn_is_made_by_another() {
+        let pool = pool(2);
+        let (face, seat) = (Fake::new(), Fake::new());
+        face.block_at.store(0, Ordering::SeqCst);
+        face.block.store(true, Ordering::SeqCst);
+        assert!(face.give(pool, 0, RUN));
+        until("the owner in the face's blocking turn", || {
+            face.in_turn.load(Ordering::SeqCst) == 0
+        });
+        assert_eq!(pool.owners_now(), 1, "CONTROL: one owner, in the turn");
+        assert!(seat.owe(pool), "owed");
+        until("the owed call made", || {
+            seat.owed_made.load(Ordering::SeqCst) == 1
+        });
+        assert_eq!(
+            face.in_turn.load(Ordering::SeqCst),
+            0,
+            "made while the face's turn still blocks"
+        );
+        assert_eq!(pool.owners_now(), 2, "by an owner made for it");
+        face.block.store(false, Ordering::SeqCst);
+        stop_all(pool, &[&face, &seat]);
+    }
+
+    /// An owe where no owner runs and none can be made is refused, so the seat makes its calls
+    /// itself. CONTROL: the same owe is taken and made once the host gives threads. Turned red by
+    /// an owe that answers owed with no owner to make it, whose calls no thread would make.
+    #[test]
+    fn an_owe_with_no_owner_to_be_had_is_refused() {
+        let pool = pool(1);
+        let seat = Fake::new();
+        pool.refuse_threads(true);
+        assert!(!seat.owe(pool), "no owner, no owe");
+        pool.refuse_threads(false);
+        assert!(seat.owe(pool), "CONTROL: owed once an owner can be made");
+        until("the owed call made", || {
+            seat.owed_made.load(Ordering::SeqCst) == 1
+        });
+        stop_all(pool, &[&seat]);
+    }
+
+    /// A stop takes back a call owed that no owner took yet and returns, while the one owner
+    /// blocks in another session's turn; that owner, back from its turn, makes nothing of it: the
+    /// call stays noted in the session's record for the thread that makes its calls next.
+    /// CONTROL: the stop returned while the owner's turn still blocked. Turned red by a stop that
+    /// leaves the owe in the pool (`OwnerPool::reclaim`), made once the turn ends, or one that
+    /// waits for it to be made, which returns only once the turn ends.
+    #[test]
+    fn a_stop_takes_back_a_call_no_owner_took() {
+        let pool = pool(1);
+        let (face, seat) = (Fake::new(), Fake::new());
+        face.block_at.store(0, Ordering::SeqCst);
+        face.block.store(true, Ordering::SeqCst);
+        assert!(face.give(pool, 0, RUN));
+        until("the owner in the face's blocking turn", || {
+            face.in_turn.load(Ordering::SeqCst) == 0
+        });
+        assert!(seat.owe(pool), "owed to the owner running");
+        let stop = {
+            let seat = seat.clone();
+            std::thread::spawn(move || {
+                let _ = pool.reclaim(seat.at(), None, &seat.owners);
+            })
+        };
+        until("the stop returns", || stop.is_finished());
+        assert_eq!(
+            face.in_turn.load(Ordering::SeqCst),
+            0,
+            "CONTROL: the stop returned while the owner's turn blocked"
+        );
+        let passes = face.passes.load(Ordering::SeqCst);
+        face.block.store(false, Ordering::SeqCst);
+        until("the owner turns again", || {
+            face.passes.load(Ordering::SeqCst) > passes
+        });
+        assert_eq!(
+            seat.owed_made.load(Ordering::SeqCst),
+            0,
+            "a call taken back is made by no owner"
+        );
+        stop_all(pool, &[&face, &seat]);
+    }
+
+    /// Faces of many sessions given one after another make an owner each until the pool is as
+    /// wide as named, and no more: the threads that own faces are the pool's width whatever the
+    /// sessions. CONTROL: no face given, no owner. Turned red by an owner made per session or per
+    /// face past the width, or one made at no face.
+    #[test]
+    fn owners_are_made_as_faces_come_and_never_past_the_width() {
+        let pool = pool(3);
+        assert_eq!(pool.owners_now(), 0, "CONTROL: no face, no owner");
+        let fakes: Vec<_> = (0..4).map(|_| Fake::new()).collect();
+        assert!(fakes[0].give(pool, 0, RUN));
+        assert_eq!(pool.owners_now(), 1, "an owner for the first face");
+        for fake in &fakes {
+            for at in 1..3 {
+                assert!(fake.give(pool, at, RUN), "every face goes to an owner");
+            }
+        }
+        assert_eq!(
+            pool.owners_now(),
+            3,
+            "as wide as named, for 4 sessions of 2 or 3 faces"
+        );
+        for fake in &fakes {
+            for at in 1..3 {
+                assert!(fake.owners.owner_of(at).is_some_and(|owner| owner < 3));
+            }
+            until("each session's faces turned", || {
+                fake.passes.load(Ordering::SeqCst) > 0
+            });
+        }
+        assert!(pool.owners_now() <= 3);
+        stop_all(pool, &fakes.iter().collect::<Vec<_>>());
+    }
+
+    /// A thread the host refuses refuses no face: the face goes to an owner that runs, and where
+    /// none runs it stays with its seat. CONTROL: with threads, the first face makes its owner.
+    /// Turned red by a give that answers the refusal as a refusal of the face, or one that loses
+    /// the face it could not give.
+    #[test]
+    fn a_thread_the_host_refuses_leaves_the_face_with_an_owner_or_its_seat() {
+        let refused = pool(2);
+        refused.refuse_threads(true);
+        let fake = Fake::new();
+        assert!(
+            !fake.give(refused, 0, RUN),
+            "no owner runs: the seat keeps it"
+        );
+        assert_eq!(fake.owners.owner_of(0), None, "nobody owns the face");
+        assert_eq!(refused.owners_now(), 0);
+
+        let pool = pool(2);
+        assert!(
+            fake.give(pool, 1, RUN),
+            "CONTROL: the first face makes its owner"
+        );
+        assert_eq!(pool.owners_now(), 1);
+        pool.refuse_threads(true);
+        assert!(
+            fake.give(pool, 2, RUN),
+            "a refused thread: the owner that runs takes it"
+        );
+        assert_eq!(pool.owners_now(), 1, "no thread more");
+        assert_eq!(fake.owners.owner_of(2), fake.owners.owner_of(1));
+        stop_all(pool, &[&fake]);
+    }
+
+    /// A stop takes its session's faces of the stopped run back before it returns: each let go of
+    /// by its owner and given back to the seat, while another session's faces and the same
+    /// session's later run stay owned. CONTROL: before the stop the faces are owned. Turned red by
+    /// a stop that returns with a face still owned, or one that takes another run's or session's.
+    #[test]
+    fn a_stop_takes_back_its_runs_faces_and_leaves_the_others() {
+        let pool = pool(2);
+        let (stopped, other) = (Fake::new(), Fake::new());
+        for at in 0..2 {
+            assert!(stopped.give(pool, at, RUN));
+        }
+        assert!(stopped.give(pool, 5, RUN + 1));
+        assert!(other.give(pool, 0, RUN));
+        assert!(
+            (0..2).all(|at| stopped.owners.owner_of(at).is_some()),
+            "CONTROL: owned before the stop"
+        );
+        stopped.stopped.store(RUN + 1, Ordering::SeqCst);
+        let back = pool.reclaim(stopped.at(), Some(RUN), &stopped.owners);
+        assert!(
+            !back.holds(0),
+            "the test's thread is no owner: nothing let go of here"
+        );
+        assert!(
+            (0..2).all(|at| stopped.owners.owner_of(at).is_none()),
+            "the stopped run's faces are owned no more"
+        );
+        assert_eq!(
+            stopped.given_back.load(Ordering::SeqCst),
+            2,
+            "both back to the seat"
+        );
+        assert!(
+            stopped.owners.owner_of(5).is_some(),
+            "the later run's face stays"
+        );
+        assert!(
+            other.owners.owner_of(0).is_some(),
+            "the other session's face stays"
+        );
+        stop_all(pool, &[&stopped, &other]);
+    }
+
+    /// A stop made on an owner's thread, from a turn of another session, lets go of that owner's
+    /// faces of the stopped session itself: it does not wait for its own turn. CONTROL: the
+    /// stopped session's face is owned by the owner the stop runs on. Turned red by a stop that
+    /// waits for every owner, the calling one among them, which never returns.
+    #[test]
+    fn a_stop_on_an_owners_thread_lets_go_of_its_own_faces_itself() {
+        let pool = pool(1);
+        let (turning, stopped) = (Fake::new(), Fake::new());
+        assert!(turning.give(pool, 0, RUN));
+        assert!(stopped.give(pool, 1, RUN));
+        assert_eq!(
+            stopped.owners.owner_of(1),
+            turning.owners.owner_of(0),
+            "CONTROL: one owner holds both"
+        );
+        let returned = Arc::new(Mutex::new(None));
+        let into = returned.clone();
+        let stopping = stopped.clone();
+        *turning.first.lock().unwrap() = Some(Box::new(move || {
+            stopping.stopped.store(RUN + 1, Ordering::SeqCst);
+            let back = pool.reclaim(stopping.at(), Some(RUN), &stopping.owners);
+            *into.lock().unwrap() = Some(back.holds(1));
+        }));
+        until("the stop on the owner returned", || {
+            returned.lock().unwrap().is_some()
+        });
+        assert_eq!(
+            *returned.lock().unwrap(),
+            Some(true),
+            "let go of by the stop itself"
+        );
+        assert_eq!(stopped.owners.owner_of(1), None);
+        assert!(
+            turning.owners.owner_of(0).is_some(),
+            "the turning session's face stays"
+        );
+        stop_all(pool, &[&turning, &stopped]);
+    }
+
+    /// A turn stuck in a callback holds its own face and no other: the faces its owner holds of
+    /// another session go to an owner not in a turn, whose turns of them go on while the callback
+    /// blocks. CONTROL: before the block both sessions are turned on one thread. Turned red by a
+    /// pool that leaves a stuck owner's faces where they are, or takes the face in its turn.
+    #[test]
+    fn a_turn_stuck_in_a_callback_holds_its_own_face_and_no_other() {
+        let pool = pool(1);
+        let (stuck, other) = (Fake::new(), Fake::new());
+        assert!(stuck.give(pool, 0, RUN));
+        assert!(other.give(pool, 0, RUN));
+        until("both turned", || other.passes.load(Ordering::SeqCst) > 0);
+        assert_eq!(
+            stuck.threads(),
+            other.threads(),
+            "CONTROL: one thread turns both"
+        );
+        let first = stuck.threads();
+        pool.name(NonZeroUsize::new(2));
+        stuck.block_at.store(0, Ordering::SeqCst);
+        stuck.block.store(true, Ordering::SeqCst);
+        until("the callback blocks", || {
+            stuck.in_turn.load(Ordering::SeqCst) == 0
+        });
+        until("the other session turned on another thread", || {
+            other.threads().len() > 1
+        });
+        let before = other.passes.load(Ordering::SeqCst);
+        until("its turns go on", || {
+            other.passes.load(Ordering::SeqCst) > before + 2
+        });
+        assert_eq!(
+            stuck.owners.owner_of(0),
+            Some(0),
+            "the face in its turn stays"
+        );
+        assert_ne!(other.owners.owner_of(0), Some(0), "the other face moved");
+        assert_eq!(
+            stuck.threads(),
+            first,
+            "the stuck session turned on its own thread alone"
+        );
+        stuck.block.store(false, Ordering::SeqCst);
+        stop_all(pool, &[&stuck, &other]);
+    }
+
+    /// A turn is stuck once it has been seen at one count for two of the watchers' waits, on the
+    /// clock and not by how many looks saw it: an owner holding faces looks at every wake of its
+    /// own, and two such looks within a short turn judge nothing. A count that moved is seen
+    /// afresh, and a count between turns (even) is never stuck. A turn whose owner a callback
+    /// marked blocked is stuck at its first look, an owner between turns never, marked or not.
+    /// CONTROL: the same turn seen past the bound is stuck. Turned red by a judgement by looks
+    /// (two at one count), by a bound read from the first look of an earlier count, or by a mark
+    /// the look does not read (`Seen::look`).
+    #[test]
+    fn a_turn_is_stuck_by_the_time_it_was_seen_not_the_looks_that_saw_it() {
+        let mut seen = Seen::default();
+        assert!(
+            !seen.look(3, 1_000, false),
+            "a turn first seen is not stuck"
+        );
+        assert!(
+            !seen.look(3, 1_000 + STUCK_NS / 4, false),
+            "two looks within a short turn judge nothing"
+        );
+        assert!(
+            seen.look(3, 1_000 + STUCK_NS, false),
+            "CONTROL: the same turn seen for the bound is stuck"
+        );
+        assert!(
+            !seen.look(5, 2 * STUCK_NS, false),
+            "a count that moved is seen afresh"
+        );
+        assert!(
+            !seen.look(5, 2 * STUCK_NS + STUCK_NS / 2, false),
+            "its bound is counted from when it moved"
+        );
+        assert!(!seen.look(6, 10 * STUCK_NS, false), "a count between turns");
+        assert!(
+            !seen.look(6, 20 * STUCK_NS, false),
+            "an owner between turns is never stuck"
+        );
+        let mut marked = Seen::default();
+        assert!(
+            marked.look(7, 1_000, true),
+            "a turn marked blocked is stuck at its first look"
+        );
+        assert!(
+            marked.look(7, 1_000 + STUCK_NS / 4, true),
+            "and at every look within the bound"
+        );
+        assert!(
+            !marked.look(8, 1_000, true),
+            "an owner between turns is never stuck, marked or not"
+        );
+    }
+
+    /// The set an owner the pool makes waits on.
+    fn fake_set() -> Option<Box<dyn ReadySet>> {
+        Some(Box::new(FakeSet::default()))
+    }
+
+    /// A callback that marks its owner blocked has the owner's other faces taken at once, by an
+    /// owner the pool makes past its width of one, while the face in its turn stays: the mark is
+    /// read with no time for the clock to judge, and the blocked owner is not counted in the
+    /// width. The mark is the calling owner's alone and held once: none on a thread that is no
+    /// owner, none from a turn of another session, none nested; and it is let go of with its
+    /// guard. CONTROL: before the mark one thread turns both sessions. Turned red by a blocked
+    /// owner counted in the width (`OwnerPool::active`): no owner more is made, and the other
+    /// face never moves. That the mark is read at once, not after the clock's bound, is
+    /// `a_turn_is_stuck_by_the_time_it_was_seen_not_the_looks_that_saw_it`'s.
+    #[test]
+    fn a_callback_that_marks_its_owner_blocked_has_its_other_faces_taken_at_once() {
+        let pool = pool(1);
+        let (blocking, other) = (Fake::new(), Fake::new());
+        assert!(blocking.give(pool, 0, RUN));
+        assert!(other.give(pool, 0, RUN));
+        until("both turned", || other.passes.load(Ordering::SeqCst) > 0);
+        assert_eq!(
+            blocking.threads(),
+            other.threads(),
+            "CONTROL: one thread turns both"
+        );
+        let owner = blocking.owners.owner_of(0).expect("the face is owned");
+        assert!(
+            pool.block_here(blocking.at(), &fake_set).is_none(),
+            "the test's thread is no owner"
+        );
+        let seen = Arc::new(Mutex::new(None));
+        let (into, turning, moved) = (seen.clone(), blocking.clone(), other.clone());
+        *blocking.first.lock().unwrap() = Some(Box::new(move || {
+            turning.in_turn.store(0, Ordering::SeqCst);
+            let foreign = pool.block_here(moved.at(), &fake_set).is_some();
+            let guard = pool.block_here(turning.at(), &fake_set);
+            let nested = pool.block_here(turning.at(), &fake_set).is_some();
+            let marked = pool.blocked(owner);
+            let stalled = Instant::now() + STALL;
+            while moved.owners.owner_of(0) == Some(owner) && Instant::now() < stalled {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let before = moved.passes.load(Ordering::SeqCst);
+            while moved.passes.load(Ordering::SeqCst) <= before + 2 && Instant::now() < stalled {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            // The faces' owners are read under the mark, while the turn holds its face's read
+            // slot: once it lets the slot go, a turn the clock has seen for its bound is stuck,
+            // and its face is free to take (`OwnerPool::take_stuck`).
+            let owned = (turning.owners.owner_of(0), moved.owners.owner_of(0));
+            let held = guard.is_some();
+            drop(guard);
+            *into.lock().unwrap() =
+                Some((foreign, held, nested, marked, pool.blocked(owner), owned));
+            turning.in_turn.store(NONE, Ordering::SeqCst);
+        }));
+        until("the blocking turn ended", || seen.lock().unwrap().is_some());
+        let (foreign, held, nested, marked, after, (stayed, moved_to)) =
+            seen.lock().unwrap().unwrap();
+        assert!(!foreign, "no mark from a turn of another session");
+        assert!(held && marked, "the owner in the turn is marked");
+        assert!(!nested, "a mark the turn holds is not taken again");
+        assert!(!after, "the mark is let go of with its guard");
+        assert_ne!(moved_to, Some(owner), "the other face moved");
+        assert_eq!(stayed, Some(owner), "the face in the turn stays");
+        assert!(other.threads().len() > 1, "turned on another thread");
+        stop_all(pool, &[&blocking, &other]);
+    }
+
+    /// An owner marked blocked has its faces taken by the first look of another owner at its turn,
+    /// at a time the clock has not judged the turn stuck: the mark, not the bound, takes them. The
+    /// pool's two owners are made by hand with no thread, the first in a turn holding a face of
+    /// another session, and the look is made at instants the test names, with no clock read.
+    /// CONTROL: unmarked, the same turn first seen is not stuck and its face stays. Turned red by a
+    /// look at the turns that does not read the mark (`OwnerPool::take_stuck`, `Seen::look`).
+    #[test]
+    fn a_marked_owners_faces_are_taken_before_the_clock_judges_its_turn() {
+        use super::{Face, Registered};
+
+        let pool = pool(2);
+        let other = Fake::new();
+        for member in 0..2 {
+            let set: Box<dyn ReadySet> = Box::new(FakeSet::default());
+            pool.sets[member].store(Box::into_raw(Box::new(set)), Ordering::Release);
+            pool.live[member].store(true, Ordering::Release);
+        }
+        pool.turns[0].store(1, Ordering::Release);
+        {
+            let mut state = pool.state.get().lock();
+            state.register.push(Some(Registered {
+                session: other.at(),
+                run: RUN,
+                reach: other.clone(),
+                faces: 1,
+            }));
+            state.slots[0].faces.push(Face {
+                place: 0,
+                run: RUN,
+                at: 0,
+                on: WaitOn::Socket(0),
+            });
+        }
+        other.owners.give(0, 0, RUN);
+        let mut seen = [Seen::default(); MOST_OWNERS];
+        assert!(
+            !pool.take_stuck(1, &mut seen, 1_000),
+            "CONTROL: an unmarked turn first seen is not stuck"
+        );
+        assert_eq!(other.owners.owner_of(0), Some(0), "CONTROL: its face stays");
+        pool.blocked[0].store(true, Ordering::Release);
+        assert!(
+            pool.take_stuck(1, &mut seen, 1_000 + STUCK_NS / 4),
+            "a marked turn's face is taken within the clock's bound"
+        );
+        assert_eq!(other.owners.owner_of(0), Some(1), "the face moved");
+        assert_eq!(
+            pool.state.get().lock().slots[1].faces.len(),
+            1,
+            "the taker's share holds it"
+        );
+    }
+
+    /// A wait an owner counted for a session's faces ends once they left it for another owner,
+    /// with no turn of them by the owner that counted it: a test reads the owners waiting on a
+    /// session's faces from those counts. The face moves as a turn of another session sticks.
+    /// CONTROL: the face moved. Turned red by an owner that lets go of the session's entry with
+    /// its wait counted begun and never ended (`Entry`'s drop).
+    #[test]
+    fn a_wait_counted_for_faces_that_moved_ends_with_the_move() {
+        let pool = pool(1);
+        let (stuck, other) = (Fake::new(), Fake::new());
+        assert!(stuck.give(pool, 0, RUN));
+        assert!(other.give(pool, 0, RUN));
+        until("both turned", || other.passes.load(Ordering::SeqCst) > 0);
+        pool.name(NonZeroUsize::new(2));
+        stuck.block_at.store(0, Ordering::SeqCst);
+        stuck.block.store(true, Ordering::SeqCst);
+        until("the other face moved", || {
+            other.owners.owner_of(0).is_some_and(|owner| owner != 0)
+        });
+        stuck.block.store(false, Ordering::SeqCst);
+        stop_all(pool, &[&stuck, &other]);
+        until("every wait counted for the other session ended", || {
+            other.waits.load(Ordering::SeqCst) == other.waits_ended.load(Ordering::SeqCst)
+        });
+    }
+
+    /// The pool is as wide as the CPUs where nothing is named, never fewer than the preset's
+    /// count (upstream's two receive workers, which a host of one CPU runs too), the preset's
+    /// count where the host tells none, and as named wherever a count is, one among them; at most
+    /// [`MOST_OWNERS`]. CONTROL: unnamed, the host's count. Turned red by a name the width does not
+    /// read, a bound left out, or an unnamed width below the preset's on a host of fewer CPUs.
+    #[test]
+    fn the_pool_is_as_wide_as_named_or_as_its_cpus() {
+        let pool = Box::leak(Box::new(OwnerPool::new()));
+        let team = crate::engine::READ_TEAM;
+        let cpus = wz_platform::os::cpus()
+            .map_or(team, |cpus| cpus.max(team))
+            .clamp(1, MOST_OWNERS);
+        assert_eq!(pool.width(), cpus, "CONTROL: the CPUs");
+        assert!(
+            pool.width() >= team,
+            "never narrower than upstream's receive workers"
+        );
+        pool.name(NonZeroUsize::new(1));
+        assert_eq!(pool.width(), 1, "a count named below the preset's");
+        pool.name(NonZeroUsize::new(2));
+        assert_eq!(pool.width(), 2, "the named count");
+        pool.name(NonZeroUsize::new(40));
+        assert_eq!(pool.width(), MOST_OWNERS, "a named count past the bound");
+        pool.name(None);
+        assert_eq!(pool.width(), cpus, "the CPUs again once the name is let go");
+    }
+
+    /// Run each owner `pool` hands its driver on a thread of the test's: its turns, each followed by
+    /// a look a millisecond on (the test's sets name no handle). Counts the owners handed over.
+    #[cfg(feature = "driven-reader")]
+    fn driven_by_the_test(pool: &'static OwnerPool) -> Arc<AtomicUsize> {
+        let started = Arc::new(AtomicUsize::new(0));
+        let count = started.clone();
+        assert!(pool.drive_owners(Box::new(
+            move |mut owner: Box<dyn wz_capi_port::DrivenOwner>| {
+                count.fetch_add(1, Ordering::SeqCst);
+                std::thread::spawn(move || {
+                    let mut waits = Vec::new();
+                    while let wz_capi_port::DrivenTurn::Wait { ms } = owner.turn(&mut waits) {
+                        assert_eq!(waits, [wz_capi_port::DriveHandle::Unnamed]);
+                        std::thread::sleep(Duration::from_millis(u64::from(ms.min(1))));
+                    }
+                });
+            }
+        )));
+        started
+    }
+
+    /// Where a driver turns the pool's owners, each owner made is handed to it and turns the faces
+    /// it is given, as many as the width and no thread of the pool's; a stop takes the faces back
+    /// from the driven owners as from threads; unnamed, the pool is as wide as its most. A second
+    /// driver is refused and the first kept. CONTROL: no owner before a face. Turned red by an
+    /// owner made as a thread where a driver is installed, an owner made and never handed over, a
+    /// driven owner whose turns never step its faces, or a driven pool as narrow as the CPUs.
+    #[cfg(feature = "driven-reader")]
+    #[test]
+    fn a_driven_pools_owners_are_its_drivers_and_turn_their_faces() {
+        let pool = pool(2);
+        let started = driven_by_the_test(pool);
+        assert!(
+            !pool.drive_owners(Box::new(|_owner: Box<dyn wz_capi_port::DrivenOwner>| {})),
+            "a second driver is refused"
+        );
+        assert_eq!(pool.owners_now(), 0, "CONTROL: no face, no owner");
+        let fakes = [Fake::new(), Fake::new(), Fake::new()];
+        for fake in &fakes {
+            assert!(fake.give(pool, 0, RUN), "every face goes to an owner");
+        }
+        assert_eq!(
+            started.load(Ordering::SeqCst),
+            2,
+            "as many handed over as the width"
+        );
+        assert_eq!(pool.owners_now(), 2);
+        assert!(
+            pool.state
+                .get()
+                .lock()
+                .slots
+                .iter()
+                .all(|slot| slot.thread.is_none()),
+            "no owner is a thread of the pool's"
+        );
+        for fake in &fakes {
+            until("each session's face turned by a driven owner", || {
+                fake.passes.load(Ordering::SeqCst) > 0
+            });
+        }
+        stop_all(pool, &fakes.iter().collect::<Vec<_>>());
+        for fake in &fakes {
+            assert_eq!(fake.owners.owner_of(0), None, "the stop took the face back");
+        }
+        pool.name(None);
+        assert_eq!(pool.width(), MOST_OWNERS, "unnamed, an owner a face");
+    }
+
+    /// An owner its driver drops before it ended, as an executor that went drops its tasks, gives
+    /// the face it was made for back to the session's seat and frees its place: nobody owns the
+    /// face, no owner runs, and a stop of the session returns at once. CONTROL: the face was given.
+    /// Turned red by a dropped owner whose faces stay in its set with nobody to turn them, which
+    /// the stop would wait for.
+    #[cfg(feature = "driven-reader")]
+    #[test]
+    fn an_owner_its_driver_drops_gives_its_faces_back() {
+        let pool = pool(2);
+        // The owner is dropped as the start returns.
+        assert!(pool.drive_owners(Box::new(|_owner: Box<dyn wz_capi_port::DrivenOwner>| {})));
+        let fake = Fake::new();
+        assert!(fake.give(pool, 4, RUN), "CONTROL: the face was given");
+        assert_eq!(
+            fake.given_back.load(Ordering::SeqCst),
+            1,
+            "given back to the seat"
+        );
+        assert_eq!(fake.owners.owner_of(4), None, "nobody owns it");
+        assert_eq!(pool.owners_now(), 0, "the place is free again");
+        let began = Instant::now();
+        let _ = pool.reclaim(fake.at(), None, &fake.owners);
+        assert!(
+            began.elapsed() < Duration::from_secs(1),
+            "the stop waited for nothing"
+        );
+    }
+
+    /// The runtime variable is read once for the pool: its count is the width where the program
+    /// names none, a name of the program's comes first and, let go of, gives the width back to the
+    /// variable's count, past the bound the count is held to it, and a variable that names no count
+    /// leaves the CPUs. CONTROL: the CPUs before the variable is read. Turned red by a width that
+    /// does not read the variable's count, a variable read again, or a program's name that does
+    /// not come first.
+    #[test]
+    fn the_runtime_variable_names_the_width_once_where_the_program_names_none() {
+        let cpus = wz_platform::os::cpus()
+            .map_or(crate::engine::READ_TEAM, |cpus| {
+                cpus.max(crate::engine::READ_TEAM)
+            })
+            .clamp(1, MOST_OWNERS);
+        let pool = Box::leak(Box::new(OwnerPool::new()));
+        assert_eq!(pool.width(), cpus, "CONTROL: the CPUs");
+        assert_eq!(pool.configure(|| Ok(NonZeroUsize::new(5))), Ok(()));
+        assert_eq!(pool.width(), 5, "the variable's count");
+        assert_eq!(
+            pool.configure(|| panic!("the variable is read once")),
+            Ok(())
+        );
+        assert_eq!(pool.width(), 5, "kept");
+        pool.name(NonZeroUsize::new(2));
+        assert_eq!(pool.width(), 2, "the program's name comes first");
+        pool.name(None);
+        assert_eq!(
+            pool.width(),
+            5,
+            "the variable's count once the name is let go"
+        );
+
+        let wide = Box::leak(Box::new(OwnerPool::new()));
+        assert_eq!(wide.configure(|| Ok(NonZeroUsize::new(40))), Ok(()));
+        assert_eq!(wide.width(), MOST_OWNERS, "a count past the bound");
+
+        let none = Box::leak(Box::new(OwnerPool::new()));
+        assert_eq!(none.configure(|| Ok(None)), Ok(()));
+        assert_eq!(none.width(), cpus, "a variable that names no count");
+    }
+
+    /// A variable that is no configuration of the runtimes refuses from its first reading on and
+    /// is not read again, as upstream's runtimes panic at every use past such a text; the width
+    /// stays the CPUs. Turned red by a refusal not kept, or a variable read again past it.
+    #[test]
+    fn a_runtime_variable_refused_is_the_answer_to_every_call_after_it() {
+        let cpus = wz_platform::os::cpus()
+            .map_or(crate::engine::READ_TEAM, |cpus| {
+                cpus.max(crate::engine::READ_TEAM)
+            })
+            .clamp(1, MOST_OWNERS);
+        let pool = Box::leak(Box::new(OwnerPool::new()));
+        let refused = RuntimeVariableRefused::NoThreads { at: 22 };
+        assert_eq!(pool.configure(|| Err(refused)), Err(refused));
+        assert_eq!(
+            pool.configure(|| Ok(NonZeroUsize::new(5))),
+            Err(refused),
+            "read once"
+        );
+        assert_eq!(pool.width(), cpus, "no count was named");
+    }
+
+    /// A row is its owner's of the run it was given in alone: released and moved only by that
+    /// owner's mark, so a run that is over is told from a later one, and a row moved to another
+    /// owner is not released by the first. CONTROL: a row given is its owner's. Turned red by a
+    /// mark that names the place alone, or a release that reads no owner.
+    #[test]
+    fn a_row_is_its_owners_of_its_run_alone() {
+        let owners = Owners::new();
+        assert_eq!(owners.owner_of(2), None);
+        owners.give(2, 0, RUN);
+        assert!(owners.owns(2, 0, RUN), "CONTROL: the owner's row");
+        assert!(!owners.owns(2, 0, RUN + 1), "not the later run's");
+        assert!(!owners.owns(2, 1, RUN), "not another owner's");
+        assert!(owners.hand(2, 0, 1, RUN), "moved to the second owner");
+        assert!(!owners.release(2, 0, RUN), "the first releases it no more");
+        assert!(owners.owns(2, 1, RUN));
+        assert!(
+            !owners.release_run(2, RUN + 1),
+            "a later run's sweep leaves it"
+        );
+        assert!(owners.release_run(2, RUN), "its own run's sweep takes it");
+        assert_eq!(owners.owner_of(2), None);
+        owners.give(MAX_FACE_SETS, 0, RUN);
+        owners.give(3, MOST_OWNERS, RUN);
+        assert_eq!(owners.owner_of(3), None, "no owner past the bound");
+        assert!(
+            !owners.release(MAX_FACE_SETS, 0, RUN),
+            "no row past the table"
+        );
+        let wrapped = RUN + (1 << 24);
+        owners.give(7, 1, wrapped);
+        assert!(owners.release(7, 1, RUN), "a run past the bits wraps");
+    }
+
+    /// A run is seated in the first vacant place of the register, and a place that holds a run
+    /// keeps it, with its hold of its session; with none vacant the run goes after the last.
+    /// Turned red by a seat that writes over a place that holds a run.
+    #[test]
+    fn a_run_is_seated_in_a_vacant_place_and_the_held_ones_are_kept() {
+        use super::{seat, Registered};
+
+        let registered = |fake: &Arc<Fake>| Registered {
+            session: fake.at(),
+            run: RUN,
+            reach: fake.clone(),
+            faces: 1,
+        };
+        let (first, last, seated, after) = (Fake::new(), Fake::new(), Fake::new(), Fake::new());
+        let mut register = std::vec![Some(registered(&first)), None, Some(registered(&last))];
+        assert_eq!(
+            seat(&mut register, registered(&seated)),
+            1,
+            "the vacant place"
+        );
+        let sessions: Vec<Option<usize>> = register
+            .iter()
+            .map(|held| held.as_ref().map(|held| held.session))
+            .collect();
+        assert_eq!(
+            sessions,
+            [Some(first.at()), Some(seated.at()), Some(last.at())],
+            "the held runs are kept"
+        );
+        assert_eq!(
+            Arc::strong_count(&first),
+            2,
+            "the held run still holds its session"
+        );
+        assert_eq!(seat(&mut register, registered(&after)), 3, "after the last");
+        assert_eq!(register.len(), 4);
+    }
+
+    /// A slot runs on the thread it is handed where it holds none, and a slot holding its owner's
+    /// thread keeps it when handed another. Turned red by a slot that assigns over the thread it
+    /// holds.
+    #[test]
+    fn a_slot_holding_a_thread_keeps_it() {
+        use super::{os, Slot};
+
+        let released = Arc::new(AtomicBool::new(false));
+        let release = Arc::clone(&released);
+        let (held, _) = os::spawn(move || {
+            while !release.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        })
+        .expect("the host gives a thread");
+        let (other, _) = os::spawn(|| {}).expect("the host gives a thread");
+        until("the other thread ends", || other.is_finished());
+        let mut slot = Slot::new();
+        slot.run_on(held);
+        slot.run_on(other);
+        let kept = slot.thread.take().expect("a thread is held");
+        assert!(!kept.is_finished(), "the thread held first is kept");
+        released.store(true, Ordering::Release);
+        kept.join();
+    }
+}

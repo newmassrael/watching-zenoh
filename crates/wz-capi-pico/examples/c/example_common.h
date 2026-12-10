@@ -13,7 +13,9 @@
  *
  * An example may state, in its leading comment, lines its run prints, one
  * " * expect-line: <line>" each; the library's own test of its examples fails a run that
- * exits 0 without printing each as a whole line of its output.
+ * exits 0 without printing each as a whole line of its output. An example that reads a file
+ * states it, one " * program-arg: <path>" each, relative to the example's directory: the test
+ * hands it the file's absolute path as an argument, so it runs from any working directory.
  */
 
 #ifndef ZEXT_EXAMPLE_COMMON_H

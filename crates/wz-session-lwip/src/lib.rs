@@ -66,9 +66,12 @@ extern crate std;
 // is the one of that module (see `wz-session-mcu`'s `session-slot`).
 #[cfg(all(feature = "adminspace-fixed", feature = "session-slot"))]
 pub use wz_session_mcu::admin_fixed;
+// The node is the held sessions' (`wz-session-mcu`'s `held-sessions`), which this crate turns on
+// with its `alloc`: a heapless build of this crate does not have it, whatever else it names.
 #[cfg(all(
     feature = "adminspace-core",
     feature = "adminspace-write",
+    feature = "alloc",
     not(feature = "session-slot")
 ))]
 pub use wz_session_mcu::admin_node;

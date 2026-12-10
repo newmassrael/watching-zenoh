@@ -775,6 +775,16 @@ def record_installs(workflow: str, repo: str) -> int:
     )
 
 
+def workflow_texts(root: pathlib.Path) -> dict[str, str]:
+    """The text of every workflow under `root` and of every local action they run (by path from
+    `root`): a step a workflow takes from `.github/actions/<name>/action.yml` installs a
+    toolchain as surely as one written in the workflow, so both are held to the record."""
+    github = root / ".github"
+    paths = [*(github / "workflows").glob("*.yml"), *(github / "workflows").glob("*.yaml"),
+             *(github / "actions").glob("*/action.yml"), *(github / "actions").glob("*/action.yaml")]
+    return {str(path.relative_to(root)): path.read_text(errors="replace") for path in sorted(paths)}
+
+
 def pin_consistency(workflows: dict[str, str], pins: dict[str, str]) -> list[str]:
     """Complaints about version literals in the workflows (`name -> text`) that no pin
     explains, and about a toolchain whose channel is not taken from the record."""
@@ -836,6 +846,9 @@ def pin_consistency(workflows: dict[str, str], pins: dict[str, str]) -> list[str
 # for free, made explicit.
 SNAPSHOT = ROOT / "scripts" / "lib" / "upstream_releases.json"
 SNAPSHOT_SCHEMA = 1
+#: The body's optional section of declared moves, `{repo: {"ref": ..., "toolchain": ...}}`
+#: ([`declared_next`]); absent while none is declared, so a body without one is unchanged.
+DECLARED = "declared"
 
 
 class SnapshotStale(Unmeasurable):
@@ -879,6 +892,14 @@ def parse_snapshot(text: str) -> dict:
         or not isinstance(body.get("toolchains"), dict)
     ):
         raise Unmeasurable("the snapshot has no `releases` and `toolchains` body")
+    declared = body.get(DECLARED, {})
+    if not isinstance(declared, dict) or not all(
+        isinstance(move, dict) and isinstance(move.get("ref"), str)
+        and isinstance(move.get("toolchain"), (str, type(None)))
+        for move in declared.values()
+    ):
+        raise Unmeasurable(f"the snapshot's `{DECLARED}` is not a table of moves "
+                           f"(repository -> ref and toolchain)")
     if doc.get("sha256") != body_digest(body):
         raise Unmeasurable(
             "the snapshot's body does not match its sha256, so --fetch did not "
@@ -908,9 +929,28 @@ def toolchain_key(repo: str, ref: str) -> str:
     return f"{repo}@{ref}"
 
 
+def declared_next(repos: dict[str, str], pins: dict[str, str]) -> dict[str, str]:
+    """`{repo: ref}` of each release a pin is declared to move to and does not name yet: the
+    router's (`NEXT` in scripts/lib/router_pin_warm.py). The record holds its toolchain under
+    `declared`, so its router is built and saved on main before the landing that moves the pin,
+    which pre-push gate 0w holds back until it is.
+
+    `declared` is keyed by repository, one move each, and not by `<repo>@<ref>` as
+    `toolchains` is: what reads the record by that spelling (`[tools.rust-upstream-zenoh]` in
+    bx.toml) is given the pinned ref's channel and no other, while a move is only declared."""
+    import router_pin_warm  # its gate reads this module; read here when asked, not at import
+
+    nxt = router_pin_warm.NEXT
+    url = repos.get(ZENOH_REPO)
+    if not nxt or url is None or pins.get(url) == nxt:
+        return {}
+    return {ZENOH_REPO: nxt}
+
+
 def fetch_body(repos: dict[str, str], pins: dict[str, str],
-               rel=live_releases, tc=live_toolchain) -> dict:
-    """Everything the verdict reads from upstream, for this population.
+               rel=live_releases, tc=live_toolchain, nexts: dict[str, str] | None = None) -> dict:
+    """Everything the verdict reads from upstream, for this population, and the toolchain of
+    the release a pin is declared to move to (`nexts`, [`declared_next`]), when one is.
 
     Any [`Unmeasurable`] propagates: a body with a hole in it is never written.
     """
@@ -920,23 +960,36 @@ def fetch_body(repos: dict[str, str], pins: dict[str, str],
         ref = pins.get(url)
         if ref is not None:
             body["toolchains"][toolchain_key(repo, ref)] = tc(repo, ref)
+    declared = {repo: {"ref": ref, "toolchain": tc(repo, ref)}
+                for repo, ref in sorted((nexts or {}).items())}
+    if declared:
+        body[DECLARED] = declared
     return body
 
 
-def snapshot_fetchers(body: dict, repos: dict[str, str], pins: dict[str, str]):
+def snapshot_fetchers(body: dict, repos: dict[str, str], pins: dict[str, str],
+                      nexts: dict[str, str] | None = None):
     """`(fetch, tc_fetch, stale)` serving [`run`] from a snapshot body.
 
-    `stale` names entries the tree no longer asks about; the fetchers raise
-    [`SnapshotStale`] for anything it asks about and the snapshot lacks. Both
-    mean "fetch again", and both fail the verdict.
+    `stale` names entries the tree no longer asks about, and a declared move (`nexts`) the
+    snapshot holds no toolchain for; the fetchers raise [`SnapshotStale`] for anything it asks
+    about and the snapshot lacks. All mean "fetch again", and all fail the verdict.
     """
     wanted_tc = {
         toolchain_key(repo, pins[url]) for repo, url in repos.items() if url in pins
     }
+    held = body.get(DECLARED, {})
+    nexts = nexts or {}
     stale = [f"the snapshot holds releases for {repo}, which this tree no longer fetches"
              for repo in sorted(set(body["releases"]) - set(repos))]
     stale += [f"the snapshot holds a toolchain answer for {key}, which no pin names now"
               for key in sorted(set(body["toolchains"]) - wanted_tc)]
+    stale += [f"the snapshot holds no toolchain answer for {toolchain_key(repo, ref)}, which a "
+              f"pin is declared to move to"
+              for repo, ref in sorted(nexts.items()) if held.get(repo, {}).get("ref") != ref]
+    stale += [f"the snapshot holds a declared move of {repo} to {held[repo]['ref']}, which no "
+              f"pin is declared to move to now"
+              for repo in sorted(set(held) - set(nexts))]
 
     def fetch(repo: str) -> list[str]:
         if repo not in body["releases"]:
@@ -974,6 +1027,12 @@ def body_changes(old: dict, new: dict) -> list[str]:
         a, b = old["toolchains"].get(key, "<absent>"), new["toolchains"].get(key, "<absent>")
         if key not in old["toolchains"] or key not in new["toolchains"] or a != b:
             lines.append(f"{key}: toolchain {a} -> {b}")
+    was, now = old.get(DECLARED, {}), new.get(DECLARED, {})
+    for repo in sorted(set(was) | set(now)):
+        if was.get(repo) != now.get(repo):
+            a, b = (f"{m['ref']} on {m['toolchain']}" if m else "<none>"
+                    for m in (was.get(repo), now.get(repo)))
+            lines.append(f"{repo}: declared move {a} -> {b}")
     return lines
 
 
@@ -997,9 +1056,10 @@ def toolchain_disagreement(body: dict, key: str, channel: str) -> str | None:
 def recorded_toolchain(body: dict, spec: str) -> str:
     """The channel the snapshot `body` records for the one pinned ref of `spec`'s repository.
 
-    `spec` is `<repo>` or `<repo>@<ref>`; with a ref, it must be the pinned one, so a
-    workflow that reads its version from a script (`ZENOHD_VERSION`) is refused when the
-    script and the record name different releases.
+    `spec` is `<repo>` or `<repo>@<ref>`; with a ref, it must be the pinned one or the one the
+    pin is declared to move to ([`declared_next`]), so a workflow that reads its version from a
+    script (`ZENOHD_VERSION`) is refused when the script and the record name different releases.
+    Without a ref it is the pinned one's.
 
     The workflow installs an upstream oracle's channel from here, so the release is written once
     (the snapshot `--fetch` writes) and not again as a literal beside it. [`Unmeasurable`] when
@@ -1011,11 +1071,15 @@ def recorded_toolchain(body: dict, spec: str) -> str:
     if len(keys) != 1:
         raise Unmeasurable(f"the snapshot holds {len(keys)} pinned ref(s) of {repo} "
                            f"({', '.join(keys) or 'none'}), and one is asked for")
-    if ref and keys[0] != spec:
-        raise Unmeasurable(f"{spec} was asked for, and the snapshot's pinned ref is {keys[0]}")
-    channel = body["toolchains"][keys[0]]
+    key, channel = keys[0], body["toolchains"][keys[0]]
+    if ref and spec != key:
+        moved = body.get(DECLARED, {}).get(repo)
+        if moved is None or moved["ref"] != ref:
+            also = f", and its declared move is to {moved['ref']}" if moved else ""
+            raise Unmeasurable(f"{spec} was asked for, and the snapshot's pinned ref is {key}{also}")
+        key, channel = spec, moved["toolchain"]
     if not channel:
-        raise Unmeasurable(f"the snapshot records no toolchain for {keys[0]}")
+        raise Unmeasurable(f"the snapshot records no toolchain for {key}")
     return channel
 
 
@@ -1074,10 +1138,7 @@ def run(fetch=None, tc_fetch=None, stale: list[str] | None = None) -> int:
     workflow_dir = ROOT / ".github" / "workflows"
     drift: list[str] = []
     try:
-        workflows = {
-            str(path.relative_to(ROOT)): path.read_text(errors="replace")
-            for path in sorted([*workflow_dir.glob("*.yml"), *workflow_dir.glob("*.yaml")])
-        }
+        workflows = workflow_texts(ROOT)
         if workflows:
             drift = pin_consistency(workflows, pins)
         else:
@@ -1545,6 +1606,30 @@ def selftest() -> int:
         if len(got) != len(want) or not all(any(w in g for g in got) for w in want):
             bad += 1
             print(f"  selftest FAIL: {label} gave {got}, want one complaint naming each of {want}")
+    # A local action is read beside the workflows, so a literal channel moved into one is still
+    # a complaint naming its file, and the record install it holds is still counted.
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        (root / ".github" / "workflows").mkdir(parents=True)
+        (root / ".github" / "actions" / "router").mkdir(parents=True)
+        (root / ".github" / "workflows" / "ci.yml").write_text(cache_step)
+        (root / ".github" / "actions" / "router" / "action.yml").write_text(env_step.replace("\n      ", "\n    "))
+        (root / ".github" / "actions" / "notes.yml").write_text(literal_step)
+        texts = workflow_texts(root)
+        got = pin_consistency(texts, fx_pins)
+        if sorted(texts) != [".github/actions/router/action.yml", ".github/workflows/ci.yml"] or got:
+            bad += 1
+            print(f"  selftest FAIL: a workflow and a local action read {sorted(texts)}, gave {got}; "
+                  "want both files read (and no stray file) and no complaint")
+        (root / ".github" / "actions" / "router" / "action.yml").write_text(literal_step)
+        got = pin_consistency(workflow_texts(root), fx_pins)
+        want = [".github/actions/router/action.yml: installs toolchain 1.97.1 as a literal",
+                "no step of any workflow installs"]
+        if len(got) != len(want) or not all(any(w in g for g in got) for w in want):
+            bad += 1
+            print(f"  selftest FAIL: a literal channel in a local action gave {got}, want {want}")
 
     # ── 2026-11-07: the snapshot, which is all the verdict reads ──────────
     #
@@ -1620,6 +1705,59 @@ def selftest() -> int:
     if stale != ["the snapshot holds releases for a/two, which this tree no longer fetches"]:
         bad += 1
         print(f"  selftest FAIL: a repository the tree dropped was not named stale: {stale}")
+    # A declared move: the record answers for it beside the pinned ref, and a declaration the
+    # record lacks, holds for another ref, or holds with no declaration left is stale.
+    moving = {**fx_body, DECLARED: {"a/one": {"ref": "v3", "toolchain": "1.98.0"}}}
+    for label, fx, nexts, want in (
+        ("a declared move the record answers for", moving, {"a/one": "v3"}, []),
+        ("a declared move the record lacks", fx_body, {"a/one": "v3"},
+         ["the snapshot holds no toolchain answer for a/one@v3, which a pin is declared to move to"]),
+        ("a declared move the record holds for another ref", moving, {"a/one": "v4"},
+         ["the snapshot holds no toolchain answer for a/one@v4, which a pin is declared to move to"]),
+        ("a recorded move no longer declared", moving, None,
+         ["the snapshot holds a declared move of a/one to v3, which no pin is declared to move to now"]),
+    ):
+        _f, _t, stale = snapshot_fetchers(fx, fx_repos, fx_pins2, nexts)
+        snap_cases += 1
+        if stale != want:
+            bad += 1
+            print(f"  selftest FAIL: {label} gave {stale}, want {want}")
+    snap_cases += 1
+    fetched = fetch_body(fx_repos, fx_pins2, rel=lambda r: [], tc=lambda r, f: f"tc-{f}",
+                         nexts={"a/one": "v3"})
+    if fetched["toolchains"] != {"a/one@v1": "tc-v1"} or \
+            fetched.get(DECLARED) != {"a/one": {"ref": "v3", "toolchain": "tc-v3"}}:
+        bad += 1
+        print(f"  selftest FAIL: a fetch did not record the declared move apart: {fetched}")
+    snap_cases += 1
+    if DECLARED in fetch_body(fx_repos, fx_pins2, rel=lambda r: [], tc=lambda r, f: None):
+        bad += 1
+        print("  selftest FAIL: a fetch with no declared move wrote a declared section")
+    snap_cases += 1
+    if parse_snapshot(render_snapshot(moving, "2026-12-09T00:00:00Z")) != moving:
+        bad += 1
+        print("  selftest FAIL: a snapshot with a declared move did not read back")
+    for label, damaged_body in (
+        ("a declared section that is not a table", {**fx_body, DECLARED: ["a/one"]}),
+        ("a declared move with no ref", {**fx_body, DECLARED: {"a/one": {"toolchain": "1.98.0"}}}),
+    ):
+        snap_cases += 1
+        try:
+            parse_snapshot(render_snapshot(damaged_body, "2026-12-09T00:00:00Z"))
+            bad += 1
+            print(f"  selftest FAIL: {label} was read as a snapshot")
+        except Unmeasurable:
+            pass
+    snap_cases += 1
+    if recorded_toolchain(moving, "a/one@v3") != "1.98.0" or recorded_toolchain(moving, "a/one") != "1.97.1" \
+            or recorded_toolchain(moving, "a/one@v1") != "1.97.1":
+        bad += 1
+        print("  selftest FAIL: the declared and the pinned ref were not each given their own channel")
+    snap_cases += 1
+    moved_text = render_snapshot(moving, "2026-12-09T00:00:00Z")
+    if re.findall(r'"a/one@[^"]+": "([0-9.]+)"', moved_text) != ["1.97.1"]:
+        bad += 1
+        print("  selftest FAIL: a declared move reads by the pinned refs' spelling (bx.toml's pattern)")
     # A live read that fails leaves nothing to write: no half body.
     snap_cases += 1
     try:
@@ -1666,6 +1804,10 @@ def selftest() -> int:
         ("a pinned ref with no toolchain", no_tc, "a/two", "no toolchain for a/two@v2"),
         ("a name that only begins another's", no_tc, "a/on", "0 pinned ref(s)"),
         ("a ref that is not the pinned one", no_tc, "a/one@v9", "pinned ref is a/one@v1"),
+        ("a ref that is neither pinned nor declared", {**no_tc, DECLARED: {"a/one": {"ref": "v3", "toolchain": "1.98.0"}}},
+         "a/one@v9", "declared move is to v3"),
+        ("a declared move with no toolchain", {**no_tc, DECLARED: {"a/one": {"ref": "v3", "toolchain": None}}},
+         "a/one@v3", "no toolchain for a/one@v3"),
     ):
         snap_cases += 1
         try:
@@ -1703,7 +1845,7 @@ def verdict() -> int:
         print("    A gate that cannot measure must not report green (item 578 ③).")
         return 1
     repos, pins, _ = population()
-    fetch, tc_fetch, stale = snapshot_fetchers(body, repos, pins)
+    fetch, tc_fetch, stale = snapshot_fetchers(body, repos, pins, declared_next(repos, pins))
     return run(fetch=fetch, tc_fetch=tc_fetch, stale=stale)
 
 
@@ -1711,7 +1853,7 @@ def fetch_snapshot() -> int:
     """Write the snapshot from the live API. Writes nothing if any read fails."""
     repos, pins, _ = population()
     try:
-        body = fetch_body(repos, pins)
+        body = fetch_body(repos, pins, nexts=declared_next(repos, pins))
     except Unmeasurable as exc:
         print(f"upstream-release-distance --fetch: FAIL — {exc}; nothing written")
         return 1
@@ -1742,7 +1884,7 @@ def watch() -> int:
     """
     repos, pins, _ = population()
     try:
-        live = fetch_body(repos, pins)
+        live = fetch_body(repos, pins, nexts=declared_next(repos, pins))
     except Unmeasurable as exc:
         print(f"upstream-release-watch: FAIL — could not measure: {exc}")
         print("    A watch that cannot measure must not report green (item 578 ③).")

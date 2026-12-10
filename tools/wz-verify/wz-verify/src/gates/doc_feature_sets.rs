@@ -4,6 +4,11 @@
 //! `doc-feature-sets`: which feature configurations Layers C1bz and C1bzr document a crate under,
 //! and which the lanes that build a crate's targets build.
 //!
+//! `scripts/run-ci.sh`, `scripts/lib/nondefault-tests-gate.sh` and
+//! `scripts/lib/nondefault-features-gate.sh` run this gate as `scripts/wz-verify.sh
+//! doc_feature_sets`, in place of its script. The script stays for the modules that import it
+//! (`reduced_docs_gate`, `reduced_points_gate`), until they are ported.
+//!
 //! The port of `scripts/lib/doc_feature_sets.py`, whose docstring (printed whole on a usage
 //! error, as [`USAGE_DOC`]) states the sets, the guard, the targets and the reduced
 //! configurations. It is a planner more than a gate: `run-ci.sh` runs its `--selftest` as a leg
@@ -25,8 +30,16 @@ use wz_corpus::py::{py_repr, strip, J};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Docstring, Gate, Origin, Reads, Report};
 use crate::text::py_str_list;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: true,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
 
 pub const ALL_FEATURES: &str = "--all-features";
 pub const NO_DEFAULT_FEATURES: &str = "--no-default-features";
@@ -62,7 +75,7 @@ static BUILD_SCRIPT_FEATURE: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"CARGO_FEATURE_([A-Z0-9_]+)", pyre::NONE));
 
 /// What the script prints on stderr for a usage error: its docstring.
-pub const USAGE_DOC: &str = r#"R3768 (no register item) -- which feature configurations Layers C1bz and C1bzr document a crate
+pub const USAGE_DOC: Docstring = r#"R3768 (no register item) -- which feature configurations Layers C1bz and C1bzr document a crate
 under. The reduced configurations (C1bzr) are R3802's.
 
 THE PROBLEM. C1bz documents a crate with every feature on, because a module behind a feature that
@@ -1106,8 +1119,22 @@ pub struct DocFeatureSets;
 pub const GATE: &dyn Gate = &DocFeatureSets;
 
 impl Gate for DocFeatureSets {
-    fn python(&self) -> &'static str {
-        "scripts/lib/doc_feature_sets.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/doc_feature_sets.py")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    /// The test sets and the largest set of a crate the lanes plan.
+    #[cfg(test)]
+    fn lane_forms(&self) -> &'static [&'static [&'static str]] {
+        &[&["--tests", "wz-session-core"], &["wz-session-core"]]
     }
 
     /// The leg `run-ci.sh` runs with no crate to name.
@@ -1170,6 +1197,12 @@ impl Gate for DocFeatureSets {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "doc_feature_sets");
+    }
 
     #[test]
     fn doc_feature_sets_sets_refusals_and_arguments_hold() {

@@ -108,10 +108,7 @@ use crate::multicast_peer::{
 // no-alloc MCU profile (run-ci Layer G.12).
 use crate::duty_outbox::{Duties, DutyOutbox};
 use crate::multicast_peer_lost::{MulticastPeerId, MulticastPeerLost, MulticastPeerLostReason};
-#[cfg(feature = "alloc")]
-pub use crate::multicast_peer_rows::GrowingTable;
-pub use crate::multicast_peer_rows::{FixedTable, TableGrowth};
-use crate::multicast_peer_rows::{PeerRows, RowIndex};
+use crate::multicast_peer_rows::PeerRows;
 #[cfg(all(
     feature = "reassembly",
     feature = "storage-profile",
@@ -128,6 +125,10 @@ use crate::session_fsm_multicast::{
     SessionFsmMulticastPolicy, SessionFsmMulticastState,
 };
 use crate::sn;
+#[cfg(feature = "alloc")]
+pub use crate::table_growth::GrowingTable;
+use crate::table_growth::RowIndex;
+pub use crate::table_growth::{FixedTable, TableGrowth};
 use core::mem::MaybeUninit;
 use core::net::SocketAddr;
 use core::ptr::addr_of_mut;
@@ -245,6 +246,36 @@ impl MulticastConfig {
         Self {
             max_sessions,
             ..self
+        }
+    }
+
+    /// How many members a table of `fixed` rows that grows as `Grow` says may hold under this
+    /// config at once: the fixed rows where no cap is stated, so a table grows only to a cap a
+    /// configuration asked for; a stated cap as it is in a table that grows
+    /// ([`TableGrowth::GROWS`]), and the lesser of it and the fixed rows otherwise, which
+    /// [`MulticastDispatcher::stated_cap_fits`] refuses rather than leave the table holding fewer
+    /// than the configuration says. What a table kept beside the members, one for each of them,
+    /// is bounded by too.
+    pub fn member_cap<Grow: TableGrowth>(&self, fixed: usize) -> usize {
+        match self.max_sessions {
+            None => fixed,
+            Some(stated) if Grow::GROWS => stated,
+            Some(stated) => stated.min(fixed),
+        }
+    }
+
+    /// Whether a table of `fixed` rows that grows as `Grow` says holds the cap this config
+    /// states: `Err` when the config asks for more members than the fixed rows and the table does
+    /// not grow, which no host can honour by any means but a larger build. A config that states no
+    /// cap, or a table that grows, fits. The one rule of [`MulticastDispatcher::stated_cap_fits`]
+    /// and of a host that judges a group before it joins it.
+    pub fn cap_fits<Grow: TableGrowth>(&self, fixed: usize) -> Result<(), MaxSessionsBeyondTable> {
+        match self.max_sessions {
+            Some(stated) if !Grow::GROWS && stated > fixed => Err(MaxSessionsBeyondTable {
+                stated,
+                rows: fixed,
+            }),
+            _ => Ok(()),
         }
     }
 
@@ -947,6 +978,14 @@ pub struct MulticastDispatcher<
     /// come earlier than the due the host holds. A receipt only moves a lapse later and sets
     /// nothing: the host finds it when its held due comes and the members are read again.
     lapse_rearmed: bool,
+    /// The least lease a member that stood at the last whole walk of the leases stated
+    /// ([`Self::sweep_one`]), `u64::MAX` for none: what a group whose keep-alive divides the
+    /// least lease of the group reads ([`Self::least_member_lease_ms`]), kept by the walk the leases
+    /// are judged by, so no walk of its own is made for it. The host walks the members again after
+    /// a member is admitted or restates its lease ([`Self::take_lapse_rearm`]); a member that left
+    /// another way is counted until the next walk, which only shortens a tick meanwhile.
+    #[cfg(feature = "transport-keepalive")]
+    least_lease_ms: u64,
 }
 
 /// A group's member table as the walk of its datagrams holds it ([`crate::multicast_rx`]): read
@@ -1133,11 +1172,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell> Drop
 }
 
 /// One walk of a group's members at their lease due ([`MulticastDispatcher::sweep_one`]): the row it
-/// reads next, and the first lapse of the members it passed that stand.
+/// reads next, the first lapse of the members it passed that stand, and the least lease they
+/// stated.
 #[derive(Debug, Clone, Copy)]
 pub struct LapseWalk {
     at: usize,
     next_due_ms: u64,
+    #[cfg(feature = "transport-keepalive")]
+    least_lease_ms: u64,
 }
 
 impl LapseWalk {
@@ -1146,6 +1188,8 @@ impl LapseWalk {
         Self {
             at: 0,
             next_due_ms: u64::MAX,
+            #[cfg(feature = "transport-keepalive")]
+            least_lease_ms: u64::MAX,
         }
     }
 
@@ -1456,6 +1500,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
                 ))]
                     departed: _,
                 lapse_rearmed: _,
+                #[cfg(feature = "transport-keepalive")]
+                    least_lease_ms: _,
             } = dispatcher;
         };
         // SAFETY: `at` points at storage for one dispatcher that holds no value. Each field is
@@ -1523,6 +1569,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
                 },
             );
             addr_of_mut!((*at).lapse_rearmed).write(false);
+            #[cfg(feature = "transport-keepalive")]
+            addr_of_mut!((*at).least_lease_ms).write(u64::MAX);
             &mut *at
         };
         // W3C SCXML 3.3: enter the initial `Idle` leaf.
@@ -1866,6 +1914,15 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     /// keeps.
     pub fn members(&self) -> impl Iterator<Item = MulticastMember> + '_ {
         self.peers.iter().filter_map(PeerSlot::as_member)
+    }
+
+    /// The least lease a member that stood at the last whole walk of the leases stated, `None`
+    /// where none did: what a group whose keep-alive divides the least lease of the group reads
+    /// with its own (`vendor/zenoh-pico/src/transport/multicast/lease.c` @
+    /// `static _z_zint_t _z_get_minimum_lease(_z_transport_peer_multicast_slist_t *peers, _z_zint_t local_lease) {`).
+    #[cfg(feature = "transport-keepalive")]
+    pub fn least_member_lease_ms(&self) -> Option<u64> {
+        (self.least_lease_ms != u64::MAX).then_some(self.least_lease_ms)
     }
 
     /// Number of pool slots currently holding a live peer (the
@@ -2212,6 +2269,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             ))]
             departed,
             lapse_rearmed,
+            #[cfg(feature = "transport-keepalive")]
+            least_lease_ms,
         } = self;
         debug_assert_eq!(*members, 0, "a stopped session holds no member that stands");
         let at: *mut SessionFsmMulticastMachine<SessionBinding> = session;
@@ -2260,6 +2319,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             departed.shed_grown();
         }
         *lapse_rearmed = false;
+        #[cfg(feature = "transport-keepalive")]
+        {
+            *least_lease_ms = u64::MAX;
+        }
     }
 
     /// How many JOINs this dispatcher turned away because its table already held as many members
@@ -2269,38 +2332,19 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         self.join_refusals
     }
 
-    /// How many members the table may hold at once. A config that states no cap
-    /// ([`MulticastConfig::max_sessions`] `None`) leaves the fixed rows the bound, so a table grows
-    /// only to a cap a configuration asked for. A stated cap is held as it is by a table that grows
-    /// ([`TableGrowth::GROWS`]) and is the lesser of it and the fixed rows otherwise, which
-    /// [`Self::stated_cap_fits`] refuses and [`Self::create`] does not bring up, rather than leave
-    /// the table holding fewer than the configuration says.
+    /// How many members the table may hold at once, as its config says of a table of its rows
+    /// that grows as it does ([`MulticastConfig::member_cap`]); a cap beyond its rows in a table
+    /// that does not grow is refused by [`Self::stated_cap_fits`] and [`Self::create`] does not
+    /// bring it up.
     pub fn member_cap(&self) -> usize {
-        let Some(stated) = self.config.max_sessions else {
-            return MAX_PEERS;
-        };
-        if Grow::GROWS {
-            stated
-        } else {
-            stated.min(MAX_PEERS)
-        }
+        self.config.member_cap::<Grow>(MAX_PEERS)
     }
 
     /// Whether this table can hold the cap its config states: `Err` when the config asks for more
     /// members than the table has fixed rows and the table does not grow, which no host can honour
     /// by any means but a larger build. A config that states no cap, or a table that grows, fits.
     pub fn stated_cap_fits(&self) -> Result<(), MaxSessionsBeyondTable> {
-        let Some(stated) = self.config.max_sessions else {
-            return Ok(());
-        };
-        if Grow::GROWS || stated <= MAX_PEERS {
-            Ok(())
-        } else {
-            Err(MaxSessionsBeyondTable {
-                stated,
-                rows: MAX_PEERS,
-            })
-        }
+        self.config.cap_fits::<Grow>(MAX_PEERS)
     }
 
     /// zenoh's order of a Join's judgements: whether the Join from `src` is turned away before its
@@ -2370,7 +2414,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     /// doc carries both references' citations for it).
     ///
     /// `announced` is the level read off the beacon's extension chain
-    /// ([`crate::multicast_join::decode_join_patch`]); what is stored is
+    /// (`multicast_join::join_patch`); what is stored is
     /// `min(CURRENT_PATCH, announced)`, so a peer announcing a level this build
     /// does not implement is read at the level this build does.
     ///
@@ -2652,6 +2696,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
                 return Some(self.depart(at, MulticastPeerLostReason::LeaseExpired));
             }
             walk.next_due_ms = walk.next_due_ms.min(due_ms);
+            #[cfg(feature = "transport-keepalive")]
+            if let Some(lease_ms) = slot.rx.lease_ms() {
+                walk.least_lease_ms = walk.least_lease_ms.min(lease_ms);
+            }
+        }
+        #[cfg(feature = "transport-keepalive")]
+        {
+            self.least_lease_ms = walk.least_lease_ms;
         }
         None
     }
@@ -2805,7 +2857,7 @@ where
     if lets_go && judged.reliable_gap(reliable).is_some() {
         return true;
     }
-    let (peer_idx, sn_mask) = match judged {
+    let (peer_idx, sn_mask, follows) = match judged {
         HeadIngest::Judged {
             peer_idx,
             verdict: crate::sn::RxAdmit::Stale,
@@ -2815,8 +2867,10 @@ where
             return false;
         }
         HeadIngest::Judged {
-            peer_idx, sn_mask, ..
-        } => (peer_idx, sn_mask),
+            peer_idx,
+            sn_mask,
+            verdict,
+        } => (peer_idx, sn_mask, verdict == crate::sn::RxAdmit::Accept),
         HeadIngest::UnknownPeer | HeadIngest::SessionNotRunning => return false,
     };
     let honours_markers = dispatcher.get().peer_honours_fragment_markers(peer_idx);
@@ -2890,6 +2944,7 @@ where
             honours_markers,
             reliable,
             sn,
+            follows,
             more,
             priority,
             markers,
@@ -2938,7 +2993,8 @@ pub fn abort_peer_chains<const SLOTS: usize, const CAP: usize, S, P>(
 
 /// One fragment a group member sent, as the members' chains read it once the member's gate
 /// admitted its head: the member's row, whether the member marks its chains, the fragment's head
-/// and payload, and the mask of the member's sequence-number ring.
+/// and payload, whether the gate found it the next on its channel, and the mask of the member's
+/// sequence-number ring.
 #[cfg(all(
     feature = "reassembly",
     feature = "storage-profile",
@@ -2952,6 +3008,7 @@ pub(crate) struct MemberFragment<'a> {
     pub(crate) honours_markers: bool,
     pub(crate) reliable: bool,
     pub(crate) sn: u64,
+    pub(crate) follows: bool,
     pub(crate) more: bool,
     pub(crate) priority: crate::qos::Priority,
     pub(crate) markers: crate::extfragment::FragmentMarkers,
@@ -3032,11 +3089,14 @@ where
         face: crate::driver_loop::ChainFace<'_>,
         sink: &mut F,
     ) {
+        // The Router judges a continuation against its chain's last, as zenoh's defragmentation
+        // does.
         let MemberFragment {
             member,
             honours_markers,
             reliable,
             sn,
+            follows: _,
             more,
             priority,
             markers,
@@ -3068,10 +3128,11 @@ where
     feature = "codec-join",
     feature = "codec-close"
 ))]
-impl<const MEMBERS: usize, const SLOTS: usize, const CAP: usize, S> MemberChains
-    for crate::face_rejoin::MemberRejoin<MEMBERS, SLOTS, CAP, S>
+impl<const MEMBERS: usize, const SLOTS: usize, const CAP: usize, S, G> MemberChains
+    for crate::face_rejoin::MemberRejoin<MEMBERS, SLOTS, CAP, S, G>
 where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
+    G: TableGrowth,
 {
     fn clear_channel(&mut self, member: usize, priority: crate::qos::Priority, reliable: bool) {
         crate::face_rejoin::MemberRejoin::clear_channel(self, member, reliable, priority);
@@ -3102,24 +3163,24 @@ where
             honours_markers,
             reliable,
             sn,
+            follows,
             more,
             priority,
             markers,
             payload,
-            sn_mask,
+            ..
         } = fragment;
         let mut dropped_by_decode = None;
         let rejoined = self.fragment(
             member,
             FaceFragment {
                 reliable,
-                sn,
+                follows,
                 more,
                 priority,
                 markers: honours_markers.then_some(markers),
                 payload,
             },
-            sn::to_wire(sn_mask),
             |chain| {
                 dropped_by_decode = crate::driver_loop::walk_rejoined(
                     chain,
@@ -3686,8 +3747,13 @@ mod tests {
     ))]
     fn ns_decl_sub(keyexpr: &str, id: u64) -> crate::network_message::NetworkMessage {
         crate::network_message::NetworkMessage::Declare(alloc::boxed::Box::new(
-            crate::declare_build::build_declare_subscriber(id, 0, Some(keyexpr))
-                .expect("the subscriber builds"),
+            crate::declare_build::build_declare_subscriber(
+                crate::policy::DeclareQosExt::Stamped,
+                id,
+                0,
+                Some(keyexpr),
+            )
+            .expect("the subscriber builds"),
         ))
     }
 
@@ -3703,7 +3769,10 @@ mod tests {
     ))]
     fn ns_undecl_sub(id: u64) -> crate::network_message::NetworkMessage {
         crate::network_message::NetworkMessage::Declare(alloc::boxed::Box::new(
-            crate::declare_build::build_undeclare_subscriber(id),
+            crate::declare_build::build_undeclare_subscriber(
+                crate::policy::DeclareQosExt::Stamped,
+                id,
+            ),
         ))
     }
 
@@ -3943,6 +4012,53 @@ mod tests {
         let none = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
         assert_eq!(none.stated_cap_fits(), Ok(()));
         assert_eq!(none.member_cap(), 4);
+    }
+
+    /// A config's cap on a table's members is read the same by the table and by what is kept
+    /// beside it, one for each member: the fixed rows with no cap stated, a stated cap held to the
+    /// rows by a table that does not grow and as it is by one that grows. Turned red by a cap that
+    /// reads past the rows of a table that cannot add any, or a growing table held to its rows.
+    #[test]
+    fn a_configs_member_cap_reads_the_tables_growth() {
+        let unstated = MulticastConfig::new(5_000);
+        assert_eq!(unstated.member_cap::<FixedTable>(4), 4);
+        let stated = unstated.with_max_sessions(Some(9));
+        assert_eq!(stated.member_cap::<FixedTable>(4), 4);
+        assert_eq!(
+            stated
+                .with_max_sessions(Some(3))
+                .member_cap::<FixedTable>(4),
+            3
+        );
+        #[cfg(feature = "alloc")]
+        {
+            assert_eq!(unstated.member_cap::<GrowingTable>(4), 4);
+            assert_eq!(stated.member_cap::<GrowingTable>(4), 9);
+        }
+    }
+
+    /// A config's cap is judged by the rows and the growth of the table alone, the same for a host
+    /// that judges a group before it joins it as for the table built from the config. Turned red
+    /// by a judgment that refuses a growing table, lets a fixed one hold more than its rows,
+    /// refuses a cap at its rows, or names another count than the config's and the table's.
+    #[test]
+    fn a_configs_cap_is_judged_as_the_table_built_from_it_judges_it() {
+        let config = |cap| MulticastConfig::new(5_000).with_max_sessions(cap);
+        assert_eq!(
+            config(Some(5)).cap_fits::<FixedTable>(4),
+            Err(MaxSessionsBeyondTable { stated: 5, rows: 4 })
+        );
+        assert_eq!(config(Some(4)).cap_fits::<FixedTable>(4), Ok(()));
+        assert_eq!(config(None).cap_fits::<FixedTable>(4), Ok(()));
+        for cap in [None, Some(3), Some(4), Some(5)] {
+            assert_eq!(
+                config(cap).cap_fits::<FixedTable>(4),
+                MulticastDispatcher::<4>::new(config(cap)).stated_cap_fits(),
+                "{cap:?}"
+            );
+        }
+        #[cfg(feature = "alloc")]
+        assert_eq!(config(Some(1_000)).cap_fits::<GrowingTable>(4), Ok(()));
     }
 
     /// zenoh's order: a Join from an address no member holds meets the cap before its terms are
@@ -4279,6 +4395,40 @@ mod tests {
         // Old window would have expired at 3_001; the new one holds through 9_000.
         assert_eq!(d.sweep(4_000), 0);
         assert_eq!(d.sweep(9_001), 1);
+    }
+
+    /// The least lease of the members that stand is the one each stated, uncapped by the local
+    /// bound, read by the walk the leases are judged by, and a member that went counts no more
+    /// from the next walk on. CONTROL: none before a walk read the members admitted. Turned red by
+    /// a walk that caps the leases, keeps the greatest, counts a departed member's, or keeps no
+    /// reading (`MulticastDispatcher::sweep_one`).
+    #[cfg(feature = "transport-keepalive")]
+    #[test]
+    fn the_least_member_lease_is_the_least_a_standing_member_stated() {
+        let mut d = running_dispatcher::<4>(1_000);
+        for (zid, src, lease_ms) in [(ZID_A, SRC_A, 2_000), (ZID_B, SRC_B, 8_000)] {
+            d.ingest_join(zid, src, JoinBaseline { lease_ms, ..sn0() }, 0);
+        }
+        assert_eq!(
+            d.least_member_lease_ms(),
+            None,
+            "CONTROL: no walk read them"
+        );
+        assert_eq!(d.sweep(0), 0);
+        assert_eq!(d.least_member_lease_ms(), Some(2_000));
+        assert_eq!(d.sweep(1_001), 2, "the local bound let both go");
+        assert_eq!(d.least_member_lease_ms(), None, "no member stands");
+        d.ingest_join(
+            ZID_B,
+            SRC_B,
+            JoinBaseline {
+                lease_ms: 8_000,
+                ..sn0()
+            },
+            2_000,
+        );
+        assert_eq!(d.sweep(2_000), 0);
+        assert_eq!(d.least_member_lease_ms(), Some(8_000));
     }
 
     /// A peer heard anywhere in the millisecond a reading names is held a whole lease after the
@@ -5633,7 +5783,10 @@ mod tests {
             &mut d,
             SRC_A,
             &[
-                NetworkMessage::Declare(Box::new(build_declare_kexpr(5, "demo/keyexpr").unwrap())),
+                NetworkMessage::Declare(Box::new(
+                    build_declare_kexpr(crate::policy::DeclareQosExt::Stamped, 5, "demo/keyexpr")
+                        .unwrap(),
+                )),
                 NetworkMessage::Push(Box::new(build_push_aliased(5, None, b"payload").unwrap())),
             ],
         );
@@ -5704,8 +5857,13 @@ mod tests {
         assert_eq!(d.ingest_join(ZID_B, SRC_B, sn0(), 0), JoinOutcome::Admitted);
         let mut named = |src, key: &str| -> Vec<Option<String>> {
             let messages = [
-                NetworkMessage::Declare(Box::new(build_declare_kexpr(2, key).unwrap())),
-                NetworkMessage::Declare(Box::new(build_declare_queryable(3, 2, None).unwrap())),
+                NetworkMessage::Declare(Box::new(
+                    build_declare_kexpr(crate::policy::DeclareQosExt::Stamped, 2, key).unwrap(),
+                )),
+                NetworkMessage::Declare(Box::new(
+                    build_declare_queryable(crate::policy::DeclareQosExt::Stamped, 3, 2, None)
+                        .unwrap(),
+                )),
                 NetworkMessage::Request(Box::new(
                     build_request_query(
                         1,
@@ -5762,7 +5920,8 @@ mod tests {
             &mut d,
             SRC_A,
             &[NetworkMessage::Declare(Box::new(
-                build_declare_kexpr(5, "demo/keyexpr").unwrap(),
+                build_declare_kexpr(crate::policy::DeclareQosExt::Stamped, 5, "demo/keyexpr")
+                    .unwrap(),
             ))],
         );
         assert!(d.close_by_src(SRC_A), "peer A must evict");
@@ -5809,7 +5968,12 @@ mod tests {
         let mut fill = vec![];
         for id in 1..=MAX_ALIASES_PER_PEER as crate::wire_id::ExprId {
             fill.push(NetworkMessage::Declare(Box::new(
-                build_declare_kexpr(id, &format!("demo/{id}")).unwrap(),
+                build_declare_kexpr(
+                    crate::policy::DeclareQosExt::Stamped,
+                    id,
+                    &format!("demo/{id}"),
+                )
+                .unwrap(),
             )));
         }
         let _ = lent_from(&mut d, SRC_A, &fill);
@@ -5822,7 +5986,12 @@ mod tests {
             SRC_A,
             &[
                 NetworkMessage::Declare(Box::new(
-                    build_declare_kexpr(over, "demo/overflow").unwrap(),
+                    build_declare_kexpr(
+                        crate::policy::DeclareQosExt::Stamped,
+                        over,
+                        "demo/overflow",
+                    )
+                    .unwrap(),
                 )),
                 NetworkMessage::Push(Box::new(build_push_aliased(over, None, b"x").unwrap())),
                 NetworkMessage::Push(Box::new(build_push_aliased(1, None, b"x").unwrap())),
@@ -5933,8 +6102,13 @@ mod tests {
     ))]
     fn decl_sub_literal(id: u64, ke: &str) -> crate::network_message::NetworkMessage {
         crate::network_message::NetworkMessage::Declare(alloc::boxed::Box::new(
-            crate::declare_build::build_declare_subscriber(id, 0, Some(ke))
-                .expect("the subscriber builds"),
+            crate::declare_build::build_declare_subscriber(
+                crate::policy::DeclareQosExt::Stamped,
+                id,
+                0,
+                Some(ke),
+            )
+            .expect("the subscriber builds"),
         ))
     }
 
@@ -5953,8 +6127,13 @@ mod tests {
         suffix: Option<&str>,
     ) -> crate::network_message::NetworkMessage {
         crate::network_message::NetworkMessage::Declare(alloc::boxed::Box::new(
-            crate::declare_build::build_declare_subscriber(id, alias_id, suffix)
-                .expect("the subscriber builds"),
+            crate::declare_build::build_declare_subscriber(
+                crate::policy::DeclareQosExt::Stamped,
+                id,
+                alias_id,
+                suffix,
+            )
+            .expect("the subscriber builds"),
         ))
     }
 
@@ -5968,7 +6147,10 @@ mod tests {
     ))]
     fn undecl_sub(id: u64) -> crate::network_message::NetworkMessage {
         crate::network_message::NetworkMessage::Declare(alloc::boxed::Box::new(
-            crate::declare_build::build_undeclare_subscriber(id),
+            crate::declare_build::build_undeclare_subscriber(
+                crate::policy::DeclareQosExt::Stamped,
+                id,
+            ),
         ))
     }
 
@@ -6030,7 +6212,8 @@ mod tests {
             SRC_A,
             alloc::vec![
                 crate::network_message::NetworkMessage::Declare(Box::new(
-                    build_declare_kexpr(7, "demo/data").unwrap(),
+                    build_declare_kexpr(crate::policy::DeclareQosExt::Stamped, 7, "demo/data")
+                        .unwrap(),
                 )),
                 decl_sub_aliased(3, 7, None),
             ],
@@ -6119,7 +6302,8 @@ mod tests {
             SRC_A,
             alloc::vec![
                 crate::network_message::NetworkMessage::Declare(Box::new(
-                    build_declare_kexpr(7, "demo/aliased").unwrap(),
+                    build_declare_kexpr(crate::policy::DeclareQosExt::Stamped, 7, "demo/aliased")
+                        .unwrap(),
                 )),
                 decl_sub_literal(3, "demo/data"),
             ],
@@ -6365,11 +6549,16 @@ mod tests {
         }
         let mut d = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
         let mut member = crate::multicast_member_scope::MemberTags::new().admit();
-        let wire = crate::declare_build::build_declare_subscriber(2, 0, Some("demo/mc/a"))
-            .expect("the subscriber builds")
-            .try_as_borrowed()
-            .expect("a view")
-            .encode_to_vec();
+        let wire = crate::declare_build::build_declare_subscriber(
+            crate::policy::DeclareQosExt::Stamped,
+            2,
+            0,
+            Some("demo/mc/a"),
+        )
+        .expect("the subscriber builds")
+        .try_as_borrowed()
+        .expect("a view")
+        .encode_to_vec();
         let declare = wz_codecs::declare::DeclareView::decode(
             &mut sce_forge_runtime::codec::SceCursor::new(&wire),
         )

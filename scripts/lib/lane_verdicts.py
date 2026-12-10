@@ -1,0 +1,2831 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+"""R<landing> (no register item) -- a hosted run runs only what moved since a hosted run passed
+it; the rest reuses that pass and says whose it is (docs/design/hosted-verdict-flow.md, 2.7).
+
+## Units
+
+A unit is what one verdict is kept for. A LANE STEP is a step of a job whose run holds exactly one
+line `bash scripts/run-ci.sh --layer <lane>` (other lines prepare it); it is one unit per value of
+its job's matrix. A JOB UNIT is a job that runs no lane step and is no bookkeeping job
+(`BOOKKEEPING`): Platform's jobs, and the hosted-only jobs of ci.yml; it is one unit per value of its
+job's matrix, and its verdict is its job's conclusion. A unit has no key, and always runs, when its
+lane is opaque or of class S, its matrix or runner cannot be read, or the image of its runner is not
+known (`Unit.unkeyed` says which).
+
+## The key
+
+K (`hosted_key`) is SHA-256 over: the unit's digest (a lane step: `lane_digest.digest` of the unit,
+or of every part of a lane a job shards by a key of its own; a job unit: every tracked path and
+gitlink of the tree but the ledger, `LEDGER`); the job's whole definition with the matrix value put
+in, the workflow's env and defaults; each action the job uses, resolved to the commit its ref names
+(a local action to the tree of its directory, and the actions it uses in turn); and the runner image:
+its label, its series and version (the `Image` group at the top of a job's log); and the run's event and
+inputs but the commit it names (`run_context`). The record keys a pass by the image its own job's log
+names, and keeps the image each label's jobs last ran on; the plan keys a unit of its own runner's
+label by its own image and one of another label by that kept image (`plan_images`). A label no run
+has named yet is not keyed.
+
+## The plan
+
+`--plan --workflow <file>` runs as the first job of a run. A unit whose K the manifest holds as a pass
+(and does not distrust) is reused, unless drawn for the audit (`audited`, the nights only). A job
+runs when a unit of it is not reused; a job another job needs, or one with a static matrix, then runs
+whole (its outputs and its instances are one); a job that runs makes every job it needs run; a job
+with no unit (bookkeeping) runs when it needs nothing or a job it needs runs. A dynamic matrix (one
+the plan writes, `matrices`) runs only its instances that are not reused. Outputs: `jobs`, `reuse`
+(the lane steps reused), `matrices`. Any failure of the plan's code is a plan that runs every job,
+and a red of the plan job: its last step (`--made`) fails when the plan it kept was not made, so a
+run that reused nothing for want of a plan says so, where a slower run alone would not. The planner
+reads the commit's workspaces with cargo, which loads a path dependency inside a submodule, so the
+plan job checks its submodules out (`gitlinks.py`). The planner is the running workflow's own revision, and the commit it plans is `--rev` (a
+dispatch's `sha`): a run judging an older commit never runs that commit's planner, which need not
+know the workflow's call to it (`check_plan_job`).
+
+## The jobs a run did not judge
+
+The plan holds every job to its guard (`JOBS_GUARD`): a job the plan names runs, and every job
+runs when the plan job did not pass. Its `!cancelled()` is a status function, so neither the plan
+job's red nor that of a job whose artifacts the job reads skips it as GitHub's implicit
+`success()` would; a lane step's guard (`STEP_GUARD`) reuses nothing then either. A planner that
+did not plan has its outputs emptied by the plan step, so they fall back to every job and every row
+of each dynamic matrix, and keeps a plan of `UNMADE_SCHEMA` with the run's context. `--check`
+evaluates each job's `if` as GitHub does on every run the workflow's triggers can start
+(`check_runs`) and names a job whose running hangs on another job's outcome. `--unjudged` reads a
+finished run for what still judged nothing: a job its plan meant to run that was skipped or is not
+listed, and one red after a job whose artifacts it reads did not pass (`unjudged`).
+
+## The record
+
+`--record` reads a run's plan (its `lane-plan` artifact) and its jobs. A unit that ran and judged
+enters the manifest under its K, keyed by the image its job ran on, with its verdict: a pass, which a
+plan reuses, or a red (failed, timed out), which no plan reuses and which says what the key was
+judged; a unit of a job that ran which judged nothing (cancelled, skipped) loses the entry at its K;
+a unit drawn for the audit that failed under a K held as a pass is an audit red: the K is distrusted
+for good and the record exits 1 naming the unit and both runs. Each entry names the job instance and
+the run and commit that judged it; `scripts/lib/commit_verdict.py` reads a commit's verdicts from
+its runs. `--record --pending` records every finished run of the last `RECORD_DAYS` the manifest has
+not recorded at its attempt (`pending_runs`), so a record that waited and was replaced loses no run.
+
+    lane_verdicts.py --plan --workflow <file> --out <dir> [--manifest <file>] [--audit] [--rev <rev>]
+                     [--table <file>] [--run <id>] [--repo <o/r>] [--apply] [--profile]
+                     (--profile: the 40 costliest calls after the plan's seconds by phase)
+    lane_verdicts.py --record --run <id> --attempt <n> --plan-file <file> --repo <o/r>
+                     [--manifest <file>] --out <file>
+    lane_verdicts.py --record --pending --repo <o/r> [--manifest <file>] --out <file>
+    lane_verdicts.py --table-key [--rev <rev>]   the cache key of <rev>'s table of lanes
+    lane_verdicts.py --made --plan-file <file>   exit 1, with an error, when the kept plan was not made
+    lane_verdicts.py --unjudged --run <id> --repo <o/r> [--attempt <n>] [--plan-file <file>] [--apply]
+                     the jobs of a run its plan meant to run that judged nothing (exit 1 when any);
+                     --apply sets the status `jobs judged (<workflow>)` on the commit it judged
+    lane_verdicts.py --simulate <base>   what a night of each workflow at HEAD would run had every unit
+                                         passed at <base>, the image and the actions held
+    lane_verdicts.py --check      the workflows carry the plan's guards, and why each unit with no
+                                  key has none
+    lane_verdicts.py --selftest
+"""
+
+from __future__ import annotations
+
+import contextlib
+import datetime as dt
+import hashlib
+import itertools
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Callable, Iterator, NamedTuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+ROOT = Path(__file__).resolve().parents[2]
+SCHEMA = "wz-hosted-lane-verdict/2"
+WORKFLOW_DIR = ".github/workflows"
+#: The workflows a plan runs in, and whose runs the record reads.
+WORKFLOWS = ("ci.yml", "nightly.yml", "mutation.yml", "platform.yml")
+LANE = re.compile(r"^bash scripts/run-ci\.sh --layer ([A-Za-z0-9]+)\s*$", re.M)
+MATRIX_REF = re.compile(r"\$\{\{\s*matrix\.([A-Za-z0-9_-]+)\s*\}\}")
+#: The job every other job of a planned workflow needs, and the name its outputs are read under.
+PLAN_JOB = "plan"
+#: A job's guard: it runs when the plan names it, and whenever the plan job did not pass. Its
+#: `!cancelled()` is a status function, so a red of a job it needs (the plan, or a job whose
+#: artifacts it reads) does not skip it as GitHub's implicit `success()` would (`check_runs`).
+JOBS_GUARD = ("!cancelled() && (needs.plan.result != 'success' "
+              "|| contains(fromJSON(needs.plan.outputs.jobs), '{job}'))")
+#: The plan job's shape (`check_plan_job`). It checks out the planner at the running workflow's
+#: own revision and plans the commit the run judges by `--rev`, fetched by a step before the
+#: planner: a planner taken from the judged commit may be older than the workflow's call to it,
+#: refuse that call, and leave every job of the run to the fallback.
+PLANNER_REF = "${{ github.workflow_sha }}"
+JUDGED_ENV = "WZ_JUDGED_SHA"
+JUDGED_REV = "${{ inputs.sha || github.sha }}"
+JUDGED_FETCH = 'git fetch --no-tags --depth=1 origin "$WZ_JUDGED_SHA"'
+#: A lane step's guard: skipped when the plan reuses its pass, never when the plan job did not pass.
+STEP_GUARD = "!contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), {id})"
+#: The paths a job unit does not read: the ledger, which no build or test reads.
+LEDGER = ("docs/.atomic/", "docs/rounds/")
+#: The jobs that check nothing and so are no unit, with what they do.
+BOOKKEEPING = {
+    "ci.yml:nightly-verdict": "reads the API for the newest night's verdict and the run's range",
+    "nightly.yml:reduced-docs-settle": "settles the shards of reduced-docs, which ran or were reused whole",
+}
+#: The jobs that do not wait for the plan, with why; one that checks something always runs.
+UNPLANNED = {
+    "ci.yml:nightly-verdict": "a push's bookkeeping, which reads the API and no tree",
+}
+#: The cache key prefix of the manifest; each record saves `<prefix><run>-<attempt>`.
+MANIFEST_PREFIX = "lane-verdicts-"
+#: How long an entry no run has reused stays in the manifest.
+KEEP_DAYS = 30
+#: The two verdicts an entry of the manifest holds (`Manifest`).
+PASS, FAIL = "pass", "fail"
+#: The days of finished runs a record reads for the ones not yet recorded (`pending_runs`), and the
+#: most it records in one go; the rest are read by the next record.
+RECORD_DAYS = 3
+RECORD_MAX = 40
+#: The share of the units a night would reuse that it runs anyway, to find a declaration that
+#: leaves out an input (2.7, "The audit"): first a quarter, raised when an audit red appears.
+AUDIT_SHARE = 0.25
+#: The context of the commit status a run that reused something sets on its head.
+STATUS_CONTEXT = "lane reuse"
+STATUS_DESCRIPTION_MAX = 140
+#: The runner the plan runs on, whose image it reads from its own environment.
+PLAN_RUNNER = "ubuntu-22.04"
+
+
+class Unit(NamedTuple):
+    """One unit (see the module docstring): a lane step (`lane` set) or a job unit."""
+    workflow: str
+    job: str
+    job_name: str
+    #: the lane step's name, "" for a job unit
+    name: str
+    lane: str
+    #: the matrix value, as (key, value) pairs in the matrix's order; () for a job with none
+    matrix: tuple[tuple[str, str], ...]
+    #: the job's definition with the matrix value put in, canonical
+    job_def: str
+    runs_on: str
+    uses: tuple[str, ...]
+    #: the step's env over the job's and the workflow's (a lane step), else the job's
+    env: dict
+    #: the matrix is the plan's (`matrices`), and the unit one instance of it
+    dynamic: bool = False
+    #: why the unit has no key, or ""
+    unkeyed: str = ""
+
+    @property
+    def id(self) -> str:
+        base = f"{self.job}/{self.lane}" if self.lane else self.job
+        return base + "".join(f"/{v}" for _, v in self.matrix)
+
+
+def _canon(value: object) -> bytes:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+
+
+def _sub(value: object, matrix: dict[str, str]) -> object:
+    """`value` with every `${{ matrix.<key> }}` of `matrix` put in, through lists and maps."""
+    if isinstance(value, str):
+        return MATRIX_REF.sub(lambda m: matrix.get(m.group(1), m.group(0)), value)
+    if isinstance(value, list):
+        return [_sub(v, matrix) for v in value]
+    if isinstance(value, dict):
+        return {k: _sub(v, matrix) for k, v in value.items()}
+    return value
+
+
+def instances(job: dict, parts: Callable[[dict, str], list[str] | None] | None = None
+              ) -> tuple[list[tuple[tuple[str, str], ...]], bool, str]:
+    """The job's matrix instances, whether the plan writes the matrix, and why it cannot be read
+    (or ""). A static matrix of lists is their product in its order; one of `include` alone is its
+    rows; one key whose value is an expression is the plan's, its values the parts `parts` gives
+    for (the job's lane, the key)."""
+    strategy = job.get("strategy") or {}
+    if "matrix" not in strategy:
+        return [()], False, ""
+    matrix = strategy["matrix"]
+    if not isinstance(matrix, dict) or not matrix:
+        return [], False, "its job's matrix is not a map"
+    if set(matrix) == {"include"}:
+        rows = matrix["include"]
+        if not isinstance(rows, list) or not all(isinstance(r, dict) and r for r in rows):
+            return [], False, "its job's matrix include is not a list of rows"
+        return [tuple((str(k), str(v)) for k, v in r.items()) for r in rows], False, ""
+    if len(matrix) == 1:
+        (key, values), = matrix.items()
+        if isinstance(values, str):
+            got = parts(job, str(key)) if parts else None
+            if got is None:
+                return [], True, "its job's matrix is an expression the plan does not write"
+            return [((str(key), v),) for v in got], True, ""
+    if "include" in matrix or "exclude" in matrix:
+        return [], False, "its job's matrix mixes lists with include or exclude"
+    if not all(isinstance(v, list) and v and all(isinstance(x, (str, int, float)) for x in v) for v in matrix.values()):
+        return [], False, "its job's matrix is not lists of values"
+    keys = [str(k) for k in matrix]
+    return [tuple(zip(keys, (str(x) for x in combo))) for combo in itertools.product(*matrix.values())], False, ""
+
+
+def job_name(job: dict, job_id: str, matrix: tuple[tuple[str, str], ...]) -> str:
+    """The name a run gives the job's instance: its name with the matrix value put in, or, when
+    the name does not use it, GitHub's `<name> (<value>, ...)`."""
+    name = str(job.get("name") or job_id)
+    if not matrix:
+        return name
+    named = str(_sub(name, dict(matrix)))
+    return named if named != name else f"{name} ({', '.join(v for _, v in matrix)})"
+
+
+def lane_of(run: object) -> str | None:
+    """The lane a step runs: exactly one line of its run is the lane command."""
+    found = LANE.findall(str(run or ""))
+    return found[0] if len(found) == 1 else None
+
+
+def units(workflow: str, doc: dict, parts: Callable[[dict, str], list[str] | None] | None = None) -> list[Unit]:
+    """Every unit of a workflow, in its order (see the module docstring)."""
+    out: list[Unit] = []
+    top = {"env": doc.get("env") or {}, "defaults": doc.get("defaults") or {}}
+    for job_id, job in (doc.get("jobs") or {}).items():
+        job_id = str(job_id)
+        if job_id == PLAN_JOB or f"{workflow}:{job_id}" in BOOKKEEPING:
+            continue
+        rows, dynamic, why = instances(job, parts)
+        why = why or UNPLANNED.get(f"{workflow}:{job_id}", "")
+        steps = job.get("steps") or []
+        uses = tuple(sorted({str(s["uses"]) for s in steps if s.get("uses")}))
+        lanes = [s for s in steps if lane_of(s.get("run"))]
+        for row in rows or [()]:
+            m = dict(row)
+            jd = _sub(job, m)
+            runs_on = jd.get("runs-on")
+            unkeyed = why or ("" if isinstance(runs_on, str) and "${{" not in runs_on
+                              else f"its runner {runs_on!r} is no one label")
+            job_def = _canon({"job": jd, **top}).decode()
+            name = job_name(job, job_id, row)
+            env = {str(k): str(v) for k, v in {**top["env"], **(jd.get("env") or {})}.items()}
+            if not lanes:
+                out.append(Unit(workflow, job_id, name, "", "", row, job_def, str(runs_on), uses, env, dynamic,
+                                unkeyed))
+                continue
+            for step in lanes:
+                sd = _sub(step, m)
+                step_env = {**env, **{str(k): str(v) for k, v in (sd.get("env") or {}).items()}}
+                out.append(Unit(workflow, job_id, name, str(sd.get("name") or ""), str(lane_of(sd.get("run"))), row,
+                                job_def, str(runs_on), uses, step_env, dynamic, unkeyed))
+    return out
+
+
+def units_of(unit: Unit, lanes: dict[str, dict], parted: dict[str, tuple[str, list[str]]]) -> list[str]:
+    """The units of `lane_digest.lanes` a lane step runs: its lane's part when its env names one,
+    else the whole lane, else every part of a parted lane (a job that shards a lane by a key of its
+    own runs some of its parts); none for a lane the declaration does not hold."""
+    if unit.lane in parted:
+        part = unit.env.get(parted[unit.lane][0])
+        if part and f"{unit.lane}:{part}" in lanes:
+            return [f"{unit.lane}:{part}"]
+    if unit.lane in lanes:
+        return [unit.lane]
+    return sorted(u for u in lanes if u.startswith(unit.lane + ":"))
+
+
+def joint_digest(digests: list[tuple[str, str]]) -> str:
+    """One digest for a step that runs several units: one unit's own, else the sum of every one."""
+    if len(digests) == 1:
+        return digests[0][1]
+    return hashlib.sha256(_canon(sorted(digests))).hexdigest()
+
+
+def tree_digest(listing: str) -> str:
+    """A job unit's digest: every line of `git ls-tree -r <rev>` but the ledger's."""
+    kept = [line for line in listing.splitlines()
+            if line and not line.split("\t", 1)[-1].startswith(LEDGER)]
+    return hashlib.sha256("\n".join(sorted(kept)).encode()).hexdigest()
+
+
+def run_context(event: str, inputs: dict) -> dict:
+    """What of a run's trigger its jobs read beyond the commit: the event and the inputs it was
+    dispatched with, but the commit it names (`sha`), which the digest stands for."""
+    return {"event": event, "inputs": {str(k): str(v) for k, v in sorted(inputs.items()) if k != "sha"}}
+
+
+#: The inputs that choose which jobs a run starts and nothing a started job does: a change run
+#: (scripts/lib/nights.json, `change`) is its night less the jobs whose `if` holds `CHANGE_OFF`.
+#: `check_selecting` holds every other reading of them out of the jobs, so a unit's verdict on a
+#: change run is its verdict on the night, and one key holds both.
+SELECTING = ("change",)
+CHANGE_OFF = "!inputs.change"
+
+
+def key_context(context: dict) -> dict:
+    """The context as a unit's key holds it: `run_context` less the `SELECTING` inputs."""
+    return {**context, "inputs": {k: v for k, v in (context.get("inputs") or {}).items() if k not in SELECTING}}
+
+
+def hosted_key(digest: str, unit: Unit, image: dict, uses: dict[str, str], context: dict) -> str:
+    """K: the unit's digest and what a hosted verdict depends on beyond it."""
+    doc = {"schema": SCHEMA, "digest": digest, "context": key_context(context), "workflow": unit.workflow, "job": unit.job,
+           "name": unit.name,
+           "lane": unit.lane, "matrix": [list(p) for p in unit.matrix], "env": unit.env, "job_def": unit.job_def,
+           "runs_on": unit.runs_on, "image": {k: image.get(k) for k in ("label", "series", "version")},
+           "uses": [[u, uses.get(u)] for u in unit.uses]}
+    return hashlib.sha256(_canon(doc)).hexdigest()
+
+
+def guard_of(unit: Unit) -> str:
+    """The expression a lane step's `if` carries, naming its id as the plan writes it."""
+    base = f"{unit.job}/{unit.lane}"
+    if not unit.matrix:
+        return STEP_GUARD.format(id=f"'{base}'")
+    holes = "".join(f"/{{{i}}}" for i in range(len(unit.matrix)))
+    args = ", ".join(f"matrix.{k}" for k, _ in unit.matrix)
+    return STEP_GUARD.format(id=f"format('{base}{holes}', {args})")
+
+
+def audited(key: str, day: str, share: float = AUDIT_SHARE) -> bool:
+    """Whether a night of `day` runs the unit of `key` anyway: a draw by the key and the day, so each
+    key is drawn within a few nights and anyone reads the draw back the same."""
+    return int(hashlib.sha256(f"{key}/{day}".encode()).hexdigest()[:8], 16) < share * 0x100000000
+
+
+class Manifest(NamedTuple):
+    #: K -> the verdict a run gave the unit at K: {unit, lane, job, verdict, run, attempt, commit, at,
+    #: used, digest, image}; `verdict` is PASS or FAIL (an entry written before it is a pass)
+    entries: dict[str, dict]
+    distrusted: frozenset[str]
+    #: the image a job of each runner label last ran on: {label: {series, version, at}}
+    images: dict[str, dict] = {}
+    #: the runs recorded: {run id: {attempt, at}}, so that a record reads each finished run once
+    recorded: dict[str, dict] = {}
+
+    @staticmethod
+    def read(text: str | None) -> "Manifest":
+        if not text:
+            return Manifest({}, frozenset(), {}, {})
+        doc = json.loads(text)
+        if doc.get("schema") != SCHEMA:
+            return Manifest({}, frozenset(), {}, {})
+        return Manifest(dict(doc.get("entries") or {}), frozenset(doc.get("distrusted") or ()),
+                        dict(doc.get("images") or {}), dict(doc.get("recorded") or {}))
+
+    def text(self) -> str:
+        return json.dumps({"schema": SCHEMA, "entries": self.entries, "distrusted": sorted(self.distrusted),
+                           "images": self.images, "recorded": self.recorded}, sort_keys=True, indent=1) + "\n"
+
+    def pass_of(self, key: str) -> dict | None:
+        """The pass held at `key`, which a plan may reuse: never a red, nor a distrusted key's."""
+        held = None if key in self.distrusted else self.entries.get(key)
+        return held if held is not None and held.get("verdict", PASS) == PASS else None
+
+
+def plan_images(manifest: Manifest, own: dict | None) -> dict[str, dict]:
+    """The image the plan keys each runner label by: the plan's own runner's for its own label (the
+    plan runs on that label), else the one a job of the label last ran on."""
+    out = {label: {"label": label, "series": i.get("series"), "version": i.get("version")}
+           for label, i in manifest.images.items() if i.get("series") and i.get("version")}
+    if own and own.get("series") and own.get("version"):
+        out[PLAN_RUNNER] = {"label": PLAN_RUNNER, "series": own["series"], "version": own["version"]}
+    return out
+
+
+class Planned(NamedTuple):
+    unit: Unit
+    digest: str | None
+    key: str | None
+    reused: dict | None
+    audit: bool
+    why: str
+
+
+KeyOf = Callable[[Unit], "tuple[str | None, str | None, str]"]
+
+
+def decide(found: list[Unit], key_of: KeyOf, manifest: Manifest, audit_day: str | None,
+           observe: bool = False) -> list[Planned]:
+    """Each unit's plan: `key_of` gives (digest, key, why it has no key)."""
+    out = []
+    for unit in found:
+        digest, key, why = key_of(unit)
+        if key is None:
+            out.append(Planned(unit, digest, None, None, False, why or "no key"))
+            continue
+        held = manifest.pass_of(key)
+        red = manifest.entries.get(key) if held is None else None
+        if held is None:
+            out.append(Planned(unit, digest, key, None, False,
+                               "distrusted by an audit" if key in manifest.distrusted
+                               else f"red at this key in run {red.get('run')}, and a red is judged again" if red
+                               else "no pass at this key"))
+        elif audit_day is not None and audited(key, audit_day):
+            out.append(Planned(unit, digest, key, None, True, "drawn for the audit"))
+        elif observe:
+            out.append(Planned(unit, digest, key, None, False, f"observed: a pass of run {held.get('run')} at this key"))
+        else:
+            out.append(Planned(unit, digest, key, held, False, "a pass at this key"))
+    return out
+
+
+def _needs(job: dict) -> list[str]:
+    n = job.get("needs") or []
+    return [str(x) for x in ([n] if isinstance(n, str) else n)]
+
+
+def settle(planned: list[Planned], doc: dict, idle: frozenset[str] = frozenset()
+           ) -> tuple[list[Planned], list[str], dict[str, list[dict]]]:
+    """The plan of one workflow made whole: (each unit's plan, the jobs that run, the instances of
+    each dynamic matrix that run). A job of `idle` (one this run's event does not run) never runs.
+    See the module docstring for the rules."""
+    jobs = {str(k): v for k, v in (doc.get("jobs") or {}).items()}
+    needs = {k: _needs(v) for k, v in jobs.items()}
+    needed = {n for k in jobs for n in needs[k]}
+    by_job: dict[str, list[int]] = {}
+    for i, p in enumerate(planned):
+        by_job.setdefault(p.unit.job, []).append(i)
+    plan = list(planned)
+
+    def whole(job: str) -> bool:
+        rows = [plan[i] for i in by_job.get(job, [])]
+        static_matrix = bool(rows) and bool(rows[0].unit.matrix) and not rows[0].unit.dynamic
+        return job in needed or static_matrix
+
+    run: set[str] = set()
+    changed = True
+    while changed:
+        changed = False
+        for job in jobs:
+            if job in run or job == PLAN_JOB or job in idle:
+                continue
+            rows = by_job.get(job)
+            if rows is None:
+                go = not needs[job] or any(n in run for n in needs[job] if n != PLAN_JOB) \
+                    or all(n == PLAN_JOB for n in needs[job])
+            else:
+                go = any(plan[i].reused is None for i in rows)
+            if go:
+                run.add(job)
+                changed = True
+        for job in list(run):
+            for n in needs[job]:
+                if n != PLAN_JOB and n not in run and n not in idle:
+                    run.add(n)
+                    changed = True
+    for job in run:
+        if whole(job):
+            for i in by_job.get(job, []):
+                if plan[i].reused is not None:
+                    plan[i] = plan[i]._replace(reused=None, why="its job runs whole (a matrix, or another job reads it)")
+    matrices: dict[str, list[dict]] = {}
+    for job, rows in by_job.items():
+        if plan[rows[0]].unit.dynamic:
+            seen: list[dict] = []
+            for i in rows:
+                if plan[i].reused is None and dict(plan[i].unit.matrix) not in seen:
+                    seen.append(dict(plan[i].unit.matrix))
+            matrices[job] = [next(iter(r.values())) for r in seen]
+            if not seen:
+                run.discard(job)
+    return plan, sorted(run), matrices
+
+
+def status_text(planned: list[Planned]) -> str:
+    """The description of the commit status a run that reused something sets on its head."""
+    reused = [p for p in planned if p.reused]
+    runs = sorted({str(p.reused.get("run")) for p in reused if p.reused})
+    text = f"{len(reused)} of {len(planned)} unit(s) reused, from run(s) {', '.join(runs)}"
+    return text if len(text) <= STATUS_DESCRIPTION_MAX else text[:STATUS_DESCRIPTION_MAX - 3] + "..."
+
+
+def plan_doc(planned: list[Planned], workflow: str, run: str, commit: str, images: dict, uses: dict,
+             context: dict, jobs: list[str], matrices: dict, failed: str = "") -> dict:
+    return {"schema": SCHEMA, "workflow": workflow, "run": run, "commit": commit, "images": images, "uses": uses,
+            "context": context, "jobs": jobs, "matrices": matrices, "failed": failed,
+            "units": [{"id": p.unit.id, "job": p.unit.job, "job_name": p.unit.job_name, "name": p.unit.name,
+                       "lane": p.unit.lane, "matrix": [list(x) for x in p.unit.matrix], "digest": p.digest,
+                       "key": p.key, "reused": p.reused, "audit": p.audit, "why": p.why,
+                       "unit": p.unit._asdict()} for p in planned]}
+
+
+def _stamp_time(text: object) -> dt.datetime:
+    return dt.datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+
+
+def record(manifest: Manifest, plan: dict, steps: dict[tuple[str, str], str | None], jobs: dict[str, str | None],
+           run: str, attempt: int, now: dt.datetime, rekey: Callable[[dict], tuple[str, dict] | None],
+           seen: dict[str, tuple[str, str]] | None = None) -> tuple[Manifest, list[str]]:
+    """The manifest after a run of `plan`: `steps` maps (job name, step name) to a step's
+    conclusion, `jobs` a job name to its conclusion; `rekey` gives a unit's key and image under the
+    image its job ran on, None when that cannot be read (no pass is kept then); `seen` the image
+    (series, version) each runner label of the run ran on. Returns the new manifest and a line for
+    each audit red."""
+    entries = dict(manifest.entries)
+    distrusted = set(manifest.distrusted)
+    reds: list[str] = []
+    stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    images = dict(manifest.images)
+    for label, (series, version) in (seen or {}).items():
+        images[label] = {"series": series, "version": version, "at": stamp}
+    commit = str(plan.get("commit") or "")
+    recorded = dict(manifest.recorded)
+    recorded[str(run)] = {"attempt": attempt, "at": stamp}
+    for u in plan.get("units") or []:
+        if u.get("key") is None:
+            continue
+        if u.get("reused"):
+            if u["key"] in entries:
+                entries[u["key"]] = {**entries[u["key"]], "used": stamp}
+            continue
+        job = jobs.get(u["job_name"])
+        if job is None or job == "skipped":
+            continue
+        got = steps.get((u["job_name"], u["name"])) if u.get("lane") else job
+        keyed = rekey(u)
+        key = keyed[0] if keyed else u["key"]
+        verdict = PASS if got == "success" else FAIL if got in ("failure", "timed_out") else None
+        if verdict == PASS and not keyed:
+            continue
+        held = entries.pop(key, None)
+        if verdict is not None and keyed:
+            entries[key] = {"unit": u["id"], "lane": u.get("lane"), "job": u.get("job_name"), "verdict": verdict,
+                            "run": run, "attempt": attempt, "commit": commit, "at": stamp, "used": stamp,
+                            "digest": u["digest"], "image": keyed[1]}
+        if verdict == PASS:
+            continue
+        held = held if held is not None and held.get("verdict", PASS) == PASS else None
+        if u.get("audit") and held is not None and verdict == FAIL:
+            distrusted.add(key)
+            reds.append(f"audit red: {u['id']} failed in run {run} at {commit[:12]} under the key {key[:12]} that "
+                        f"run {held.get('run')} at {str(held.get('commit', ''))[:12]} passed: its declaration leaves "
+                        "out something it reads")
+    horizon = now - dt.timedelta(days=KEEP_DAYS)
+    entries = {k: v for k, v in entries.items() if _stamp_time(v.get("used") or v.get("at")) >= horizon}
+    since = now - dt.timedelta(days=RECORD_DAYS + 1)
+    recorded = {k: v for k, v in recorded.items() if _stamp_time(v.get("at")) >= since}
+    return Manifest(entries, frozenset(distrusted), images, recorded), reds
+
+
+#: The runner's group naming the image, at the top of a job's log: its name, its version, and the
+#: release it is (whose tag starts with the series, `ImageOS` on the runner).
+IMAGE_GROUP = re.compile(r"^\S*\s*Image:\s*\S+\s*\n\S*\s*Version:\s*(\S+)\s*\n(?:.*\n)*?"
+                         r"\S*\s*Image Release:\s*\S*/releases/tag/([^%\s/]+)%2F\S+\s*$", re.M)
+
+
+def job_image(log_head: str) -> tuple[str, str] | None:
+    """(the series, the version) of the image a job ran on, from the runner's lines at the top of
+    its log; not the agent's `Version:` above them."""
+    m = IMAGE_GROUP.search(log_head.replace("\r\n", "\n"))
+    return (m.group(2), m.group(1)) if m else None
+
+
+# -- reading: the tree, the API --------------------------------------------------------------------
+
+
+def load_docs(root: Path) -> dict[str, dict]:
+    import yaml
+
+    return {wf: yaml.safe_load((root / WORKFLOW_DIR / wf).read_text())
+            for wf in WORKFLOWS if (root / WORKFLOW_DIR / wf).exists()}
+
+
+def gh(*args: str) -> str:
+    return subprocess.run(["gh", *args], capture_output=True, text=True, check=True).stdout
+
+
+def git(root: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=True).stdout
+
+
+def resolve_uses(found: list[Unit], root: Path, rev: str) -> dict[str, str]:
+    """Each `uses:` the units' jobs name, to the commit its ref names; a local action to the tree of
+    its directory with every action it uses in turn. One that cannot be resolved maps to nothing,
+    and its units have no key."""
+    import yaml
+
+    out: dict[str, str] = {}
+    todo = sorted({u for unit in found for u in unit.uses})
+    seen: set[str] = set()
+    inner: dict[str, list[str]] = {}
+    while todo:
+        u = todo.pop()
+        if u in seen:
+            continue
+        seen.add(u)
+        try:
+            if u.startswith("./"):
+                path = u[2:].rstrip("/")
+                tree = git(root, "rev-parse", f"{rev}:{path}").strip()
+                text = ""
+                for name in ("action.yml", "action.yaml"):
+                    try:
+                        text = git(root, "show", f"{rev}:{path}/{name}")
+                        break
+                    except subprocess.CalledProcessError:
+                        continue
+                doc = yaml.safe_load(text) or {}
+                nested = [str(s["uses"]) for s in ((doc.get("runs") or {}).get("steps") or []) if s.get("uses")]
+                inner[u] = nested
+                todo.extend(nested)
+                out[u] = tree
+            elif "@" in u and not u.startswith("docker://"):
+                name, ref = u.rsplit("@", 1)
+                repo = "/".join(name.split("/")[:2])
+                out[u] = json.loads(gh("api", f"repos/{repo}/commits/{ref}"))["sha"]
+        except (subprocess.CalledProcessError, KeyError, ValueError, OSError):
+            continue
+    # A local action's resolution holds the resolutions of the actions it uses.
+    for u, nested in inner.items():
+        if u in out:
+            if all(n in out for n in nested):
+                out[u] = hashlib.sha256(_canon([out[u], [[n, out[n]] for n in sorted(nested)]])).hexdigest()
+            else:
+                del out[u]
+    return out
+
+
+def own_image() -> dict | None:
+    """The image the plan runs on, as its runner's environment names it."""
+    series, version = os.environ.get("ImageOS"), os.environ.get("ImageVersion")
+    return {"series": series, "version": version} if series and version else None
+
+
+#: Where a plan's seconds went, by phase (`cmd_plan` prints it).
+SPENT: dict[str, float] = {}
+
+
+@contextlib.contextmanager
+def _phase(name: str, clock: Callable[[], float]) -> Iterator[None]:
+    started = clock()
+    try:
+        yield
+    finally:
+        SPENT[name] = SPENT.get(name, 0.0) + clock() - started
+
+
+class Checkout(NamedTuple):
+    """What a plan reads of the repository at one commit, apart from the judgement that keys its
+    units: the tree, the lanes and their digests, the version of the code that reads them, cargo,
+    and the clock its phases are timed on. `checkout_at` reads them from a repository; a selftest
+    gives its own, so the judgement it holds asks no git, runs no lane planner and reads no time."""
+    root: Path
+    rev: str
+    #: The commit's tree id.
+    tree: Callable[[], str]
+    #: `git ls-tree -r` of the commit.
+    listing: Callable[[], str]
+    #: The paths of the commit's files (the blobs of its tree).
+    files: Callable[[], list[str]]
+    #: A directory holding the commit's files, for cargo to read, with each submodule at the commit's
+    #: gitlink as far as cargo reads it: the checkout itself when it is the commit, nothing tracked is
+    #: modified and every submodule is checked out at its gitlink, else the commit's tree unpacked
+    #: with its submodules placed (`gitlinks.cargo_tree`).
+    unpacked: Callable[[], contextlib.AbstractContextManager[Path]]
+    #: The units of `lane_digest.lanes` at the commit, of the lanes named, or of every lane for None.
+    lanes: Callable[[set[str] | None], list[dict]]
+    #: `lane_digest.digest` of a unit at the commit, read with the hosted reader.
+    digest: Callable[[str], str]
+    #: The version of the code that reads lanes, which a table is made by and read with.
+    reader: Callable[[], str]
+    #: How cargo is run, called as `subprocess.run` is.
+    cargo: Callable[..., subprocess.CompletedProcess]
+    #: Seconds on a clock that only goes forward.
+    clock: Callable[[], float]
+
+
+def checkout_at(root: Path, rev: str) -> Checkout:
+    """The facts of the repository at `root` at `rev`, read from it when asked."""
+    import functools
+
+    import git_tree
+    import gitlinks
+    import lane_digest
+
+    commit = functools.lru_cache(maxsize=1)(lambda: git_tree.GitTree(root, rev))
+    return Checkout(
+        root, rev,
+        tree=lambda: git(root, "rev-parse", f"{rev}^{{tree}}").strip(),
+        listing=lambda: git(root, "ls-tree", "-r", rev),
+        files=lambda: [p for p, e in commit().entries.items() if e.kind == "blob"],
+        unpacked=lambda: gitlinks.cargo_tree(root, commit()),
+        lanes=lambda only: lane_digest.lanes(root, rev, only=only),
+        digest=lambda unit_id: lane_digest.digest(root, rev, unit_id, env_reader=hosted_reader),
+        reader=lane_digest._reader_version,
+        cargo=subprocess.run,
+        clock=time.monotonic)
+
+
+# -- the table of a commit's lanes (docs/design/hosted-verdict-flow.md, 2.8) ------------------------
+
+#: The format of the table and its fields per unit.
+TABLE_FORMAT = "wz-lane-table 1"
+TABLE_FIELDS = {"id": str, "lane": str, "part": (str, type(None)), "class": str, "tier": (str, type(None)),
+                "opaque": bool, "digest": (str, type(None))}
+#: The reader every hosted plan keys with, and the one a table is made with.
+TABLE_READ_WITH = "hosted"
+#: What the plan of this process said of the table, for its summary.
+TABLE_NOTES: list[str] = []
+
+
+def hosted_reader(channel: str | None) -> dict:
+    """A hosted runner's machine is its image, which K holds; a probe of the planning one is not it."""
+    return {"channel": str(channel)}
+
+
+def table_key(root: Path, rev: str) -> str:
+    """The cache key of `rev`'s table after its class prefix: its tree and the reader's version."""
+    co = checkout_at(root, rev)
+    return f"{co.tree()}-{co.reader()[:16]}"
+
+
+class Table(NamedTuple):
+    """Every unit of `lane_digest.lanes` at one tree, in its order, with `D` read with the hosted
+    reader (none for an opaque or S unit, which is never keyed)."""
+    units: list[dict]
+
+    def lanes(self, only: set[str]) -> list[dict]:
+        return [dict(u) for u in self.units if u["lane"] in only]
+
+    def digest(self, unit_id: str) -> str | None:
+        return next((u["digest"] for u in self.units if u["id"] == unit_id), None)
+
+
+def make_table(co: Checkout) -> dict:
+    units = []
+    for u in co.lanes(None):
+        keyed = not u["opaque"] and u["class"] != "S"
+        units.append({"id": u["id"], "lane": u["lane"], "part": u["part"], "class": u["class"],
+                      "tier": u["tier"], "opaque": bool(u["opaque"]),
+                      "digest": co.digest(u["id"]) if keyed else None})
+    return {"format": TABLE_FORMAT, "reader": co.reader(), "tree": co.tree(),
+            "read_with": TABLE_READ_WITH, "units": units}
+
+
+def read_table(text: str, tree: str, reader: str) -> tuple[Table | None, str]:
+    """The table a text holds when it is one of `tree` made by `reader`, and what was read of it."""
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        return None, "it does not parse"
+    if not isinstance(doc, dict) or doc.get("format") != TABLE_FORMAT:
+        return None, "it is not a table of this format"
+    if doc.get("read_with") != TABLE_READ_WITH:
+        return None, "it was read with another reader"
+    if doc.get("reader") != reader:
+        return None, "it was made by another reader's code"
+    if doc.get("tree") != tree:
+        return None, "it is another tree's"
+    units = doc.get("units")
+    if not isinstance(units, list) or not all(
+            isinstance(u, dict) and set(u) == set(TABLE_FIELDS)
+            and all(isinstance(u[k], t) for k, t in TABLE_FIELDS.items()) for u in units):
+        return None, "a unit of it is not one"
+    return Table(units), f"read, {len(units)} unit(s)"
+
+
+def table_for(co: Checkout, path: Path | None) -> Table | None:
+    """The table at `path` when it is the checkout's commit's and this code's; else one made there, which a run
+    of another job keeps for the next run of this commit. None where there is no path or the
+    table could not be made, and the lanes are read from the tree."""
+    if path is None:
+        TABLE_NOTES.append("none asked")
+        return None
+    tree, reader = co.tree(), co.reader()
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        note = "none kept for this commit"
+    else:
+        table, note = read_table(text, tree, reader)
+        if table is not None:
+            TABLE_NOTES.append(note)
+            return table
+    started = co.clock()
+    try:
+        doc = make_table(co)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(doc, sort_keys=True) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+    except Exception as err:  # noqa: BLE001 -- then the plan reads the lanes itself, and says why
+        TABLE_NOTES.append(f"{note}; not made ({type(err).__name__}: {err})")
+        return None
+    TABLE_NOTES.append(f"{note}; made, {len(doc['units'])} unit(s) in {co.clock() - started:.1f} s")
+    return Table(doc["units"])
+
+
+def keyer(co: Checkout, images: dict[str, dict], uses: dict[str, str], context: dict,
+          wanted: set[str], table: Table | None = None) -> KeyOf:
+    """`KeyOf` at the checkout's commit: `wanted` names the lanes whose steps it keys, the only
+    ones analysed; read from `table`, the commit's, when one is given."""
+    import runci_plan
+
+    with _phase("lanes", co.clock):
+        if not wanted:
+            lanes = {}
+        elif table is not None:
+            lanes = {u["id"]: u for u in table.lanes(wanted)}
+        else:
+            lanes = {u["id"]: u for u in co.lanes(wanted)}
+    with _phase("tree", co.clock):
+        tree = tree_digest(co.listing())
+
+    def digest_of(unit_id: str) -> str:
+        got = table.digest(unit_id) if table is not None else None
+        return got if got is not None else co.digest(unit_id)
+
+    def key_of(unit: Unit) -> tuple[str | None, str | None, str]:
+        if unit.unkeyed:
+            return None, None, unit.unkeyed
+        image = images.get(unit.runs_on)
+        if image is None:
+            return None, None, f"no run has named the image of {unit.runs_on} yet"
+        if any(x not in uses for x in unit.uses):
+            return None, None, "an action of its job could not be resolved"
+        if not unit.lane:
+            return tree, hosted_key(tree, unit, image, uses, context), ""
+        ran = units_of(unit, lanes, runci_plan.PARTED_LANES)
+        if not ran:
+            return None, None, "its lane is not a unit of the declaration"
+        if any(lanes[u].get("opaque") for u in ran):
+            return None, None, "its lane is opaque (its record reads the whole tree)"
+        if any(lanes[u].get("class") == "S" for u in ran):
+            return None, None, "its lane is of class S"
+        with _phase("digests", co.clock):
+            d = joint_digest([(u, digest_of(u)) for u in ran])
+        return d, hosted_key(d, unit, image, uses, context), ""
+    return key_of
+
+
+def parts_reader(co: Checkout, table: Table | None = None) -> Callable[[dict, str], list[str] | None]:
+    """The parts of the lane a dynamic matrix job runs, when its env sets the lane's part key from
+    the matrix key; read from `table`, the checkout's commit's, when one is given."""
+    import runci_plan
+
+    cache: dict[str, list[str]] = {}
+
+    def parts(job: dict, key: str) -> list[str] | None:
+        env = job.get("env") or {}
+        for lane, (part_key, _) in runci_plan.PARTED_LANES.items():
+            m = MATRIX_REF.fullmatch(str(env.get(part_key, "")).strip())
+            if m and m.group(1) == key:
+                if lane not in cache:
+                    with _phase("parts", co.clock):
+                        got = table.lanes({lane}) if table is not None else co.lanes({lane})
+                        cache[lane] = [u["id"] for u in got]
+                return [u.split(":", 1)[1] for u in cache[lane] if u.startswith(lane + ":")]
+        return None
+    return parts
+
+
+# -- commands --------------------------------------------------------------------------------------
+
+
+def _outputs(path: str | None, values: dict[str, str]) -> None:
+    if path:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.writelines(f"{k}={v}\n" for k, v in values.items())
+
+
+def _summary(lines: list[str]) -> None:
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if path:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + "\n")
+
+
+def on_event(job: dict, context: dict) -> bool:
+    """Whether a job's `if` lets it run on a run of `context`, as far as its cadence says: a job
+    of the night (`NIGHT_RUN`) runs only on a dispatched night, one of the push (`PUSH_RUN`) on
+    every other run, and one kept to the night (`CHANGE_OFF`) on no change run; any other job is
+    left to its `if`."""
+    cond = str(job.get("if") or "")
+    given = context.get("inputs") or {}
+    night = (context.get("event") == "workflow_dispatch"
+             and str(given.get("night", "")).lower() == "true")
+    if CHANGE_OFF in cond and context.get("event") == "workflow_dispatch" \
+            and str(given.get("change", "")).lower() == "true":
+        return False
+    if NIGHT_RUN in cond:
+        return night
+    if PUSH_RUN in cond:
+        return not night
+    return True
+
+
+class PlanError(Exception):
+    """A plan that cannot be made: the run runs every job, and says why (`cmd_plan`)."""
+
+
+def cargo_loads(co: Checkout) -> str:
+    """Why cargo cannot load a workspace of the commit, or "". A lane's key holds the manifests of
+    its closure and not every member's (`lane_graph.workspace_files`); a member's manifest that does
+    not parse fails every call of its workspace, which this asks once of each workspace of the
+    commit's tree (`cargo metadata --no-deps`, which reads the members and resolves nothing). The
+    commit need not be the checkout, which holds the planner of the workflow's revision: cargo
+    reads the commit's own files where `Checkout.unpacked` puts them."""
+    files = set(co.files())
+    locks = sorted(p for p in files if p.rsplit("/", 1)[-1] == "Cargo.lock")
+    with co.unpacked() as where:
+        for lock in locks:
+            manifest = lock.rsplit("/", 1)[0] + "/Cargo.toml" if "/" in lock else "Cargo.toml"
+            if manifest not in files:
+                continue
+            proc = co.cargo(["cargo", "metadata", "--no-deps", "--offline", "--format-version", "1", "--manifest-path",
+                             str(where / manifest)], cwd=where, capture_output=True, text=True, check=False)
+            if proc.returncode != 0:
+                said = [line for line in (proc.stderr or "").splitlines() if line.strip()]
+                return f"cargo cannot load {manifest}: {said[0] if said else f'exit {proc.returncode}'}"
+    return ""
+
+
+def make_plan(workflow: str, doc: dict, manifest: Manifest, audit_day: str | None, rev: str,
+              images: dict[str, dict], context: dict, uses: dict[str, str] | None = None,
+              table_file: Path | None = None) -> tuple[list[Planned], list[str], dict, dict]:
+    """The plan of one run: only the units of the jobs its event runs are keyed, and only their
+    lanes analysed, or read from the commit's table at `table_file` (`table_for`)."""
+    idle = frozenset(str(j) for j, v in (doc.get("jobs") or {}).items()
+                     if str(j) != PLAN_JOB and not on_event(v or {}, context))
+    co = checkout_at(ROOT, rev)
+    with _phase("cargo", co.clock):
+        cannot = cargo_loads(co)
+    if cannot:
+        raise PlanError(cannot)
+    with _phase("table", co.clock):
+        table = table_for(co, table_file)
+    with _phase("units", co.clock):
+        found = [u for u in units(workflow, doc, parts_reader(co, table)) if u.job not in idle]
+    with _phase("uses", co.clock):
+        uses = resolve_uses(found, ROOT, rev) if uses is None else uses
+    wanted = {u.lane for u in found if u.lane and not u.unkeyed}
+    planned = decide(found, keyer(co, images, uses, context, wanted, table), manifest, audit_day)
+    planned, jobs, matrices = settle(planned, doc, idle)
+    return planned, jobs, matrices, uses
+
+
+def cmd_plan(workflow: str, out: Path, manifest_path: str | None, audit: bool, rev: str, run: str,
+             repo: str | None, apply: bool, table_file: Path | None = None) -> int:
+    started = time.monotonic()
+    commit = git(ROOT, "rev-parse", rev).strip()
+    docs = load_docs(ROOT)
+    doc = docs.get(workflow) or {}
+    every = sorted(str(j) for j in (doc.get("jobs") or {}) if str(j) != PLAN_JOB)
+    planned: list[Planned] = []
+    images: dict[str, dict] = {}
+    uses: dict[str, str] = {}
+    jobs, matrices, failed = every, {}, ""
+    context = run_context(os.environ.get("GITHUB_EVENT_NAME", ""), json.loads(os.environ.get("WZ_RUN_INPUTS") or "{}") or {})
+    try:
+        text = Path(manifest_path).read_text() if manifest_path and Path(manifest_path).exists() else None
+        manifest = Manifest.read(text)
+        images = plan_images(manifest, own_image())
+        day = dt.datetime.now(dt.timezone.utc).date().isoformat() if audit else None
+        planned, jobs, matrices, uses = make_plan(workflow, doc, manifest, day, rev, images, context,
+                                                  table_file=table_file)
+    except Exception as err:  # noqa: BLE001 -- a plan that fails runs everything, and says why
+        failed = f"{type(err).__name__}: {err}"
+        planned, jobs = [], every
+        try:
+            for u in units(workflow, doc, parts_reader(checkout_at(ROOT, rev))):
+                if u.dynamic:
+                    matrices.setdefault(u.job, []).append(u.matrix[0][1])
+        except Exception:  # noqa: BLE001 -- then a dynamic matrix has no row, and its job fails
+            pass
+    spent = time.monotonic() - started
+    phases = ", ".join(f"{k} {v:.1f}" for k, v in SPENT.items())
+    import_report = sys.modules.get("lane_digest")
+    doc_out = plan_doc(planned, workflow, run, commit, images, uses, context, jobs, matrices, failed)
+    doc_out["seconds"] = round(spent, 1)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "lane-plan.json").write_text(json.dumps(doc_out, indent=1, sort_keys=True) + "\n")
+    reuse = sorted(p.unit.id for p in planned if p.reused and p.unit.lane)
+    _outputs(os.environ.get("GITHUB_OUTPUT"), {"jobs": json.dumps(jobs), "reuse": json.dumps(reuse),
+                                               "matrices": json.dumps(matrices)})
+    reused = [p for p in planned if p.reused]
+    head = (f"lane-verdicts: {workflow} at {commit[:12]}: {len(planned)} unit(s), {sum(1 for p in planned if p.key)} "
+            f"keyed, {len(reused)} reused, {sum(1 for p in planned if p.audit)} drawn for the audit; "
+            f"{len(jobs)} of {len(every)} job(s) run; the plan took {spent:.1f} s")
+    lines = [head] if not failed else [f"lane-verdicts: the plan failed ({failed}): every job runs", head]
+    lines.append(f"lane-verdicts: seconds by phase: {phases or 'none'}")
+    lines.append(f"lane-verdicts: the lanes' table: {'; '.join(TABLE_NOTES) or 'not asked'}")
+    if import_report is not None:
+        lines.append(import_report.report())
+    print("\n".join(lines))
+    why: dict[str, int] = {}
+    for p in planned:
+        if not p.key:
+            why[p.why] = why.get(p.why, 0) + 1
+    table = ["", "| unit | reused from run | at commit |", "|---|---|---|"]
+    table += [f"| {p.unit.id} | {p.reused.get('run')} | {str(p.reused.get('commit', ''))[:12]} |"
+              for p in reused if p.reused]
+    table += ["", "Units with no key, which always run:"] + [f"- {n} x {w}" for w, n in sorted(why.items())]
+    table += ["", "Jobs that check nothing and run when what they read runs:"] + \
+        [f"- {k}: {v}" for k, v in BOOKKEEPING.items() if k.startswith(workflow + ":")]
+    _summary(lines + table)
+    for p in reused:
+        print(f"  reused {p.unit.id}: run {p.reused.get('run')} at {str(p.reused.get('commit', ''))[:12]}")
+    if apply and repo and reused and not failed:
+        try:
+            gh("api", "-X", "POST", f"repos/{repo}/statuses/{commit}", "-f", "state=success",
+               "-f", f"context={STATUS_CONTEXT} ({workflow})", "-f", f"description={status_text(planned)}",
+               "-f", f"target_url=https://github.com/{repo}/actions/runs/{run}")
+        except subprocess.CalledProcessError as err:
+            print(f"lane-verdicts: the status was not set ({err.stderr.strip()}); lane-plan.json records the reuse")
+    return 0
+
+
+def _run_outcomes(repo: str, run: str, attempt: int
+                  ) -> tuple[dict, dict, dict[str, tuple[str, str] | None], dict[str, tuple[str, str]]]:
+    """(each step's conclusion by (job name, step name), each job's by name, the image each job ran
+    on, the image each runner label of the run last ran on)."""
+    jobs = _run_jobs(repo, run, attempt)
+    steps = {(j["name"], s["name"]): s.get("conclusion") for j in jobs for s in j.get("steps") or []}
+    concl = {j["name"]: j.get("conclusion") for j in jobs}
+    images: dict[str, tuple[str, str] | None] = {}
+    seen: dict[str, tuple[str, str]] = {}
+    for j in sorted(jobs, key=lambda j: str(j.get("started_at") or "")):
+        if j.get("conclusion") in (None, "skipped") or not j.get("steps"):
+            continue
+        try:
+            images[j["name"]] = job_image(gh("api", f"repos/{repo}/actions/jobs/{j['id']}/logs")[:20000])
+        except subprocess.CalledProcessError:
+            images[j["name"]] = None
+        labels = j.get("labels") or []
+        if images[j["name"]] and len(labels) == 1:
+            seen[str(labels[0])] = images[j["name"]]
+    return steps, concl, images, seen
+
+
+def _unit_from(d: dict) -> Unit:
+    return Unit(**{**d, "matrix": tuple(tuple(p) for p in d.get("matrix") or ()), "uses": tuple(d.get("uses") or ())})
+
+
+def pending_runs(runs: list[dict], recorded: dict[str, dict], repo: str, limit: int = RECORD_MAX) -> list[dict]:
+    """The finished runs a record has yet to read, oldest finished first, at most `limit`: a run of
+    this repository on `main` by a push, the schedule or a dispatch, not recorded at its attempt.
+    The record workflow's group keeps one record running and replaces a waiting one, so a record
+    reads every run not yet read and not only the one whose end started it."""
+    out = []
+    for run in runs:
+        if run.get("status") != "completed" or run.get("head_branch") != "main" \
+                or run.get("event") not in ("push", "schedule", "workflow_dispatch") \
+                or str((run.get("head_repository") or {}).get("full_name") or repo) != repo:
+            continue
+        held = recorded.get(str(run.get("id")))
+        if held is not None and int(held.get("attempt") or 0) >= int(run.get("run_attempt") or 1):
+            continue
+        out.append(run)
+    out.sort(key=lambda r: (str(r.get("updated_at") or ""), int(r.get("id") or 0)))
+    return out[:limit]
+
+
+def cmd_record(repo: str, run: str, attempt: int, plan_file: Path, manifest_in: str | None, out: Path) -> int:
+    plan = json.loads(plan_file.read_text())
+    text = Path(manifest_in).read_text() if manifest_in and Path(manifest_in).exists() else None
+    new, rc = record_run(Manifest.read(text), repo, run, attempt, plan)
+    out.write_text(new.text())
+    return rc
+
+
+def cmd_record_pending(repo: str, manifest_in: str | None, out: Path) -> int:
+    """Records every finished run of `WORKFLOWS` on main of the last `RECORD_DAYS` that the
+    manifest has not recorded (`pending_runs`), oldest first, each as `--record` records one; a run
+    that kept no plan is recorded as read, with nothing in it."""
+    text = Path(manifest_in).read_text() if manifest_in and Path(manifest_in).exists() else None
+    manifest = Manifest.read(text)
+    since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=RECORD_DAYS)).date().isoformat()
+    runs: list[dict] = []
+    for wf in WORKFLOWS:
+        got = gh("api", "--paginate", f"repos/{repo}/actions/workflows/{wf}/runs?branch=main&status=completed"
+                 f"&created=%3E%3D{since}&per_page=100", "--jq", ".workflow_runs[]")
+        runs += [json.loads(line) for line in got.splitlines() if line.strip()]
+    todo = pending_runs(runs, manifest.recorded, repo)
+    rc = 0
+    for run in todo:
+        run_id, attempt = str(run["id"]), int(run.get("run_attempt") or 1)
+        plan = _run_plan(repo, run_id)
+        if plan is None:
+            stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            manifest = manifest._replace(recorded={**manifest.recorded, run_id: {"attempt": attempt, "at": stamp}})
+            print(f"lane-verdicts: run {run_id} kept no lane-plan artifact (it ran no job, predates the plan, or "
+                  "its plan job did not run): nothing recorded")
+            continue
+        manifest, one = record_run(manifest, repo, run_id, attempt, plan)
+        rc = rc or one
+    out.write_text(manifest.text())
+    print(f"lane-verdicts: {len(todo)} run(s) recorded of the last {RECORD_DAYS} day(s)"
+          + (f", at most {RECORD_MAX} at a time: the next record reads the rest" if len(todo) == RECORD_MAX else ""))
+    return rc
+
+
+def record_run(manifest: Manifest, repo: str, run: str, attempt: int, plan: dict) -> tuple[Manifest, int]:
+    """The manifest after one run (`record`), with a line saying what it changed; 1 for an audit red."""
+    if plan.get("schema") != SCHEMA:
+        print(f"lane-verdicts: the plan of run {run} is of schema {plan.get('schema')!r}, not {SCHEMA}: nothing recorded")
+        stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return manifest._replace(recorded={**manifest.recorded, str(run): {"attempt": attempt, "at": stamp}}), 0
+    steps, jobs, images, seen = _run_outcomes(repo, run, attempt)
+    uses = plan.get("uses") or {}
+    context = plan.get("context") or {}
+
+    def rekey(u: dict) -> tuple[str, dict] | None:
+        ran = images.get(u["job_name"])
+        if not ran or not u.get("digest"):
+            return None
+        unit = _unit_from(u["unit"])
+        image = {"label": unit.runs_on, "series": ran[0], "version": ran[1]}
+        return hosted_key(u["digest"], unit, image, uses, context), image
+
+    new, reds = record(manifest, plan, steps, jobs, run, attempt, dt.datetime.now(dt.timezone.utc), rekey, seen)
+    added = [k for k in new.entries if new.entries[k] != manifest.entries.get(k) and new.entries[k].get("run") == run]
+    passes = sum(1 for k in added if new.entries[k].get("verdict") == PASS)
+    print(f"lane-verdicts: run {run} attempt {attempt} ({plan.get('workflow')}): {passes} pass(es) and "
+          f"{len(added) - passes} red(s) recorded, "
+          f"{len(manifest.entries) - len(set(manifest.entries) & set(new.entries))} dropped, {len(new.entries)} held, "
+          f"{len(new.distrusted)} key(s) distrusted")
+    for line in reds:
+        print(f"::error::{line}")
+    return new, 1 if reds else 0
+
+
+def check_guards(docs: dict[str, dict]) -> tuple[list[str], list[str]]:
+    """(findings, notes): every job of a planned workflow carries the plan's job guard and needs the
+    plan, every lane step of a static job carries its own step guard, and no two units share an
+    id; the notes say why each unit that cannot have a key has none."""
+    bad: list[str] = []
+    notes: list[str] = []
+    for wf, doc in docs.items():
+        found = units(wf, doc, lambda job, key: ["*"])
+        jobs = {str(k): v for k, v in (doc.get("jobs") or {}).items()}
+        if found and PLAN_JOB not in jobs:
+            bad.append(f"{wf}: it has units and no {PLAN_JOB} job")
+        ids = [u.id for u in found]
+        bad += [f"{wf}: two units are {i}" for i in sorted({i for i in ids if ids.count(i) > 1})]
+        for job_id, job in jobs.items():
+            if job_id == PLAN_JOB or f"{wf}:{job_id}" in UNPLANNED:
+                continue
+            if PLAN_JOB not in _needs(job):
+                bad.append(f"{wf} [{job_id}]: it does not need the {PLAN_JOB} job")
+            if JOBS_GUARD.format(job=job_id) not in str(job.get("if") or ""):
+                bad.append(f"{wf} [{job_id}]: its if does not hold {JOBS_GUARD.format(job=job_id)}")
+        for u in found:
+            if u.unkeyed:
+                notes.append(f"{wf} {u.id}: always runs: {u.unkeyed}")
+            if not u.lane or u.dynamic or f"{wf}:{u.job}" in UNPLANNED:
+                continue
+            step = next((s for s in jobs[u.job].get("steps") or []
+                         if str(s.get("name") or "") == u.name and lane_of(s.get("run")) == u.lane), None)
+            if step is None or guard_of(u) not in str(step.get("if") or ""):
+                bad.append(f"{wf} [{u.job}] {u.name!r}: its if does not hold {guard_of(u)}")
+        notes += [f"{k}: no unit: {v}" for k, v in BOOKKEEPING.items() if k.startswith(wf + ":")]
+    return bad, notes
+
+
+#: How a workflow calls this script, and a `${{ }}` expression that picks one of two words.
+CALL = "scripts/lib/lane_verdicts.py"
+EXPR = re.compile(r"\$\{\{(.*?)\}\}", re.S)
+CHOICE = re.compile(r".*&&\s*'([^']*)'\s*\|\|\s*'([^']*)'\s*", re.S)
+SHELL_OPS = frozenset({"||", "&&", ";", "|", "&", ">", ">>", "<", "(", ")"})
+#: The plan job's outputs when its plan step wrote none: every job runs, no lane step is reused, and
+#: a dynamic matrix has every row the tree gives it (`parts_reader`), as a plan reusing nothing would.
+OUTPUT_DEFAULT = re.compile(r"^\$\{\{\s*steps\.plan\.outputs\.(\w+)\s*\|\|\s*'(.*)'\s*\}\}$", re.S)
+
+
+def call_argvs(run: str) -> list[list[str]]:
+    """Every argument list a step's shell text can call this script with: the words after its
+    path up to the end of the command, one list per choice of each `${{ c && 'a' || 'b' }}`; any
+    other expression is one word of its own."""
+    import shlex
+
+    at = run.find(CALL)
+    if at < 0:
+        return []
+    text = run[at + len(CALL):].replace("\\\n", " ").split("\n", 1)[0]
+    parts: list[list[str]] = []
+    last = 0
+    for m in EXPR.finditer(text):
+        parts.append([text[last:m.start()]])
+        choice = CHOICE.fullmatch(m.group(1))
+        parts.append([choice.group(1), choice.group(2)] if choice else ["X"])
+        last = m.end()
+    parts.append([text[last:]])
+    out = []
+    for pieces in itertools.product(*parts):
+        lexer = shlex.shlex("".join(pieces), posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        words = []
+        for word in lexer:
+            if word in SHELL_OPS:
+                break
+            words.append(word)
+        out.append(words)
+    return out
+
+
+def check_calls(docs: dict[str, dict], parts: Callable[[dict, str], list[str] | None] | None = None) -> list[str]:
+    """Findings: a step of any workflow whose call to this script it would refuse; a planned
+    workflow whose plan job does not plan that workflow in its `plan` step, or whose outputs do not
+    fall back to every job, and to every row of each dynamic matrix (`parts`), when that step
+    wrote none."""
+    bad: list[str] = []
+    for wf, doc in docs.items():
+        jobs = {str(k): v for k, v in ((doc or {}).get("jobs") or {}).items()}
+        for job_id, job in jobs.items():
+            for step in job.get("steps") or []:
+                for argv in call_argvs(str(step.get("run") or "")):
+                    call = parse_call(argv)
+                    if call is None:
+                        bad.append(f"{wf} [{job_id}]: it calls {CALL} with {' '.join(argv)!r}, which it refuses")
+        if wf not in WORKFLOWS or PLAN_JOB not in jobs:
+            continue
+        plan = jobs[PLAN_JOB]
+        step = next((s for s in plan.get("steps") or [] if s.get("id") == "plan"), None)
+        argvs = call_argvs(str((step or {}).get("run") or ""))
+        if not argvs or any((parse_call(a) or ("", {}))[0] != "plan"
+                            or (parse_call(a) or ("", {}))[1].get("--workflow") != wf for a in argvs):
+            bad.append(f"{wf} [{PLAN_JOB}]: its step 'plan' does not plan {wf} with {CALL}")
+        every = sorted(j for j in jobs if j != PLAN_JOB)
+        rows = {j: instances(jobs[j] or {}, parts)[:2] for j in every}
+        matrices = {j: [v for (_, v), in got] for j, (got, dynamic) in rows.items() if dynamic}
+        outputs = plan.get("outputs") or {}
+        for name, want in (("jobs", every), ("reuse", []), ("matrices", matrices)):
+            m = OUTPUT_DEFAULT.fullmatch(str(outputs.get(name) or "").strip())
+            try:
+                got = json.loads(m.group(2)) if m and m.group(1) == name else None
+            except ValueError:
+                got = None
+            if got != want:
+                bad.append(f"{wf} [{PLAN_JOB}]: its output {name} is not ${{{{ steps.plan.outputs.{name} || "
+                           f"'{json.dumps(want, separators=(',', ':'))}' }}}}")
+        bad += check_plan_job(wf, plan)
+    return bad
+
+
+def check_plan_job(wf: str, plan: dict) -> list[str]:
+    """Findings of a plan job that would run a planner other than its workflow's own: each
+    checkout of this repository is not at `PLANNER_REF`, or does not check its submodules out
+    (cargo loads a path dependency in one: `gitlinks.py`), its env does not name the judged commit
+    (`JUDGED_ENV`), no step fetches that commit before the planner runs, a call that plans or
+    names a table does not name that commit by `--rev`, or no step after the plan's fails the job
+    when the plan was not made (`--made`, under `!cancelled()`)."""
+    bad: list[str] = []
+    if str((plan.get("env") or {}).get(JUDGED_ENV, "")).strip() != JUDGED_REV:
+        bad.append(f"{wf} [{PLAN_JOB}]: its env does not set {JUDGED_ENV}: {JUDGED_REV}, the commit it judges")
+    steps = plan.get("steps") or []
+    for step in steps:
+        given = step.get("with") or {}
+        if str(step.get("uses") or "").startswith("actions/checkout@") and "repository" not in given \
+                and given.get("ref") != PLANNER_REF:
+            bad.append(f"{wf} [{PLAN_JOB}]: it checks out {given.get('ref') or 'the ref of the run'}, not its "
+                       f"planner at {PLANNER_REF}")
+        if str(step.get("uses") or "").startswith("actions/checkout@") and "repository" not in given \
+                and given.get("submodules") not in (True, "true", "recursive"):
+            bad.append(f"{wf} [{PLAN_JOB}]: its checkout takes no submodule, and cargo cannot load a workspace "
+                       "whose path dependency lies in one (gitlinks.py)")
+    fetch = next((i for i, s in enumerate(steps) if JUDGED_FETCH in str(s.get("run") or "")), None)
+    for i, step in enumerate(steps):
+        calls = [c for c in map(parse_call, call_argvs(str(step.get("run") or "")))
+                 if c is not None and c[0] in ("plan", "table-key")]
+        if not calls:
+            continue
+        name = step.get("name") or step.get("id")
+        if any(opts.get("--rev") != "$" + JUDGED_ENV for _, opts in calls):
+            bad.append(f"{wf} [{PLAN_JOB}] {name!r}: its call of the planner does not name the judged commit "
+                       f'by --rev "${JUDGED_ENV}"')
+        if fetch is None or fetch > i:
+            bad.append(f"{wf} [{PLAN_JOB}]: no step before {name!r} fetches the judged commit ({JUDGED_FETCH})")
+    run = str(next((s.get("run") for s in steps if s.get("id") == "plan"), "") or "")
+    if PLAN_RESET not in run or UNMADE_SCHEMA not in run:
+        bad.append(f"{wf} [{PLAN_JOB}]: its step 'plan' does not, when the planner exits non-zero, empty the "
+                   f"outputs ({PLAN_RESET}) and keep a plan of schema {UNMADE_SCHEMA}")
+    keep = next((s for s in steps if str(s.get("uses") or "").startswith("actions/upload-artifact@")
+                 and (s.get("with") or {}).get("name") == "lane-plan"), None)
+    if keep is None or "!cancelled()" not in str(keep.get("if") or ""):
+        bad.append(f"{wf} [{PLAN_JOB}]: it does not keep its lane-plan artifact whenever the run goes on "
+                   "(an upload step whose if holds !cancelled())")
+    planning = next((i for i, s in enumerate(steps) if s.get("id") == "plan"), len(steps))
+    made = [i for i, s in enumerate(steps) if i > planning and "!cancelled()" in str(s.get("if") or "")
+            and any(c is not None and c[0] == "made"
+                    for c in map(parse_call, call_argvs(str(s.get("run") or ""))))]
+    if not made:
+        bad.append(f"{wf} [{PLAN_JOB}]: no step after its step 'plan' fails the job when the plan was not made "
+                   "(lane_verdicts.py --made --plan-file, whose if holds !cancelled())")
+    return bad
+
+
+# -- the expressions a job's `if` and its matrix are written in ----------------------------------
+
+
+class ExprError(ValueError):
+    """An expression this reader cannot read, or one GitHub fails on (`fromJSON` of text that is
+    no JSON): a job whose `if` fails so fails, and the check names it."""
+
+
+_EXPR_TOKEN = re.compile(r"\s*(?:(?P<num>0x[0-9A-Fa-f]+|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|(?P<str>'(?:[^']|'')*')"
+                         r"|(?P<op>&&|\|\||==|!=|<=|>=|[<>!()\[\].,*])|(?P<name>[A-Za-z_][A-Za-z0-9_-]*))")
+_EXPR_WHOLE = re.compile(r"^\s*\$\{\{(.*)\}\}\s*$", re.S)
+_EXPR_IN = re.compile(r"\$\{\{(.*?)\}\}", re.S)
+#: The functions that read the outcome of the jobs a job needs. An `if` that calls none is read as
+#: `success() && (...)`, so a red of any job it needs skips the job, and its verdict is lost.
+STATUS_FUNCTIONS = ("success", "failure", "cancelled", "always")
+
+
+class _Filtered(list):
+    """The values an object filter (`needs.*`) gives; a property of it is that of each."""
+
+
+class Scope(NamedTuple):
+    """What an expression of a job reads: its contexts (`github`, `inputs`, `needs`, ...), the
+    results of the jobs it needs (its status functions read them), and whether the run was cancelled."""
+    contexts: dict
+    results: tuple[str, ...] = ()
+    cancelled: bool = False
+
+
+class _Parser:
+    """GitHub's expression grammar: `||` below `&&` below equality below order below `!`, then
+    property, index and call; a tree of tuples `evaluate` reads lazily, as GitHub does."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.toks: list[tuple[str, str]] = []
+        at, end = 0, len(text.rstrip())
+        while at < end:
+            m = _EXPR_TOKEN.match(text, at)
+            if not m or m.end() == at:
+                raise ExprError(f"cannot read {text[at:at + 20]!r} of {text!r}")
+            self.toks.append((str(m.lastgroup), m.group(str(m.lastgroup))))
+            at = m.end()
+        self.at = 0
+
+    def peek(self) -> tuple[str, str]:
+        return self.toks[self.at] if self.at < len(self.toks) else ("end", "")
+
+    def take(self, value: str | None = None) -> tuple[str, str]:
+        tok = self.peek()
+        if tok[0] == "end" or (value is not None and tok[1] != value):
+            raise ExprError(f"{value or 'a value'} expected at {tok[1] or 'the end'!r} of {self.text!r}")
+        self.at += 1
+        return tok
+
+    def parse(self) -> tuple:
+        node = self.either()
+        if self.peek()[0] != "end":
+            raise ExprError(f"{self.peek()[1]!r} left over in {self.text!r}")
+        return node
+
+    def _binary(self, ops: tuple[str, ...], lower: Callable[[], tuple], kind: str) -> tuple:
+        node = lower()
+        while self.peek()[0] == "op" and self.peek()[1] in ops:
+            node = (kind, self.take()[1], node, lower())
+        return node
+
+    def either(self) -> tuple:
+        return self._binary(("||",), self.both, "logic")
+
+    def both(self) -> tuple:
+        return self._binary(("&&",), self.equal, "logic")
+
+    def equal(self) -> tuple:
+        return self._binary(("==", "!="), self.order, "cmp")
+
+    def order(self) -> tuple:
+        return self._binary(("<", "<=", ">", ">="), self.unary, "cmp")
+
+    def unary(self) -> tuple:
+        if self.peek() == ("op", "!"):
+            self.take()
+            return ("not", self.unary())
+        node = self.primary()
+        while self.peek() in (("op", "."), ("op", "[")):
+            if self.take()[1] == ".":
+                kind, value = self.take()
+                if kind == "name":
+                    node = ("get", node, ("lit", value))
+                elif (kind, value) == ("op", "*"):
+                    node = ("star", node)
+                else:
+                    raise ExprError(f"a property expected after '.' in {self.text!r}")
+            else:
+                node = ("get", node, self.either())
+                self.take("]")
+        return node
+
+    def primary(self) -> tuple:
+        kind, value = self.take()
+        if kind == "num":
+            return ("lit", float(int(value, 16)) if value.lower().startswith("0x") else float(value))
+        if kind == "str":
+            return ("lit", value[1:-1].replace("''", "'"))
+        if (kind, value) == ("op", "("):
+            node = self.either()
+            self.take(")")
+            return node
+        if kind == "name":
+            if value in ("true", "false", "null"):
+                return ("lit", {"true": True, "false": False, "null": None}[value])
+            if self.peek() != ("op", "("):
+                return ("ctx", value)
+            self.take()
+            args = []
+            if self.peek() != ("op", ")"):
+                args.append(self.either())
+                while self.peek() == ("op", ","):
+                    self.take()
+                    args.append(self.either())
+            self.take(")")
+            return ("call", value.lower(), args)
+        raise ExprError(f"{value!r} where a value was expected in {self.text!r}")
+
+
+_PARSED: dict[str, tuple] = {}
+
+
+def parse_expr(text: str) -> tuple:
+    if text not in _PARSED:
+        _PARSED[text] = _Parser(text).parse()
+    return _PARSED[text]
+
+
+def _kind(v: object) -> str:
+    if v is None:
+        return "null"
+    if isinstance(v, bool):
+        return "bool"
+    if isinstance(v, (int, float)):
+        return "num"
+    return "str" if isinstance(v, str) else "obj"
+
+
+def _num(v: object) -> float:
+    """A value as GitHub coerces it to a number: null 0, a boolean 1 or 0, a string its number
+    ('' is 0), anything else NaN."""
+    kind = _kind(v)
+    if kind in ("null", "bool", "num"):
+        return float(v or 0)  # type: ignore[arg-type]
+    if kind == "str":
+        text = str(v).strip()
+        try:
+            return float(int(text, 16)) if text.lower().startswith("0x") else float(text or 0)
+        except ValueError:
+            return float("nan")
+    return float("nan")
+
+
+def _text(v: object) -> str:
+    kind = _kind(v)
+    if kind == "null":
+        return ""
+    if kind == "bool":
+        return "true" if v else "false"
+    if kind == "num":
+        return str(int(v)) if float(v).is_integer() else repr(float(v))  # type: ignore[arg-type]
+    if kind == "str":
+        return str(v)
+    return "Array" if isinstance(v, list) else "Object"
+
+
+def truthy(v: object) -> bool:
+    kind = _kind(v)
+    if kind == "num":
+        return v == v and v != 0
+    if kind == "str":
+        return v != ""
+    return bool(v) if kind in ("null", "bool") else True
+
+
+def _equal(a: object, b: object) -> bool:
+    """GitHub's loose equality: strings ignore case, values of two kinds compare as numbers, an
+    array or an object equals only itself."""
+    ka, kb = _kind(a), _kind(b)
+    if ka == kb:
+        if ka == "str":
+            return str(a).casefold() == str(b).casefold()
+        return a is b if ka == "obj" else a == b
+    if "obj" in (ka, kb):
+        return False
+    return _num(a) == _num(b)
+
+
+def _order(op: str, a: object, b: object) -> bool:
+    if _kind(a) == _kind(b) == "str":
+        x: object = str(a).casefold()
+        y: object = str(b).casefold()
+    else:
+        x, y = _num(a), _num(b)
+        if x != x or y != y:
+            return False
+    return {"<": x < y, "<=": x <= y, ">": x > y, ">=": x >= y}[op]  # type: ignore[operator]
+
+
+def _call(name: str, args: list, scope: Scope) -> object:
+    arity = {"success": 0, "failure": 0, "cancelled": 0, "always": 0, "contains": 2, "startswith": 2,
+             "endswith": 2, "tojson": 1, "fromjson": 1}
+    if name in arity and len(args) != arity[name]:
+        raise ExprError(f"{name}() takes {arity[name]} argument(s), not {len(args)}")
+    if name == "success":
+        return not scope.cancelled and all(r == "success" for r in scope.results)
+    if name == "failure":
+        return any(r == "failure" for r in scope.results)
+    if name == "cancelled":
+        return scope.cancelled
+    if name == "always":
+        return True
+    if name == "contains":
+        if isinstance(args[0], list):
+            return any(_equal(x, args[1]) for x in args[0])
+        return _text(args[1]).casefold() in _text(args[0]).casefold()
+    if name == "startswith":
+        return _text(args[0]).casefold().startswith(_text(args[1]).casefold())
+    if name == "endswith":
+        return _text(args[0]).casefold().endswith(_text(args[1]).casefold())
+    if name == "format" and args:
+        values = [_text(a) for a in args[1:]]
+
+        def put(m: re.Match) -> str:
+            if m.group(0) in ("{{", "}}"):
+                return m.group(0)[0]
+            i = int(m.group(1))
+            if i >= len(values):
+                raise ExprError(f"format() has no argument {i}")
+            return values[i]
+        return re.sub(r"\{\{|\}\}|\{(\d+)\}", put, _text(args[0]))
+    if name == "join" and len(args) in (1, 2):
+        sep = _text(args[1]) if len(args) == 2 else ","
+        return sep.join(_text(x) for x in args[0]) if isinstance(args[0], list) else _text(args[0])
+    if name == "tojson":
+        return json.dumps(args[0], indent=2)
+    if name == "fromjson":
+        try:
+            return json.loads(_text(args[0]))
+        except ValueError:
+            raise ExprError(f"fromJSON of {_text(args[0])!r}, which is no JSON") from None
+    raise ExprError(f"the function {name}() is not read here")
+
+
+def evaluate(node: tuple, scope: Scope) -> object:
+    kind = node[0]
+    if kind == "lit":
+        return node[1]
+    if kind == "ctx":
+        if node[1] not in scope.contexts:
+            raise ExprError(f"the context {node[1]!r} is not read here")
+        return scope.contexts[node[1]]
+    if kind == "get":
+        base, key = evaluate(node[1], scope), evaluate(node[2], scope)
+        if isinstance(base, _Filtered):
+            return _Filtered(evaluate(("get", ("lit", b), ("lit", key)), scope) for b in base)
+        if isinstance(base, dict):
+            return next((v for k, v in base.items() if str(k).casefold() == _text(key).casefold()), None)
+        if isinstance(base, list) and _kind(key) == "num":
+            i = _num(key)
+            return base[int(i)] if i.is_integer() and 0 <= i < len(base) else None
+        return None
+    if kind == "star":
+        base = evaluate(node[1], scope)
+        return _Filtered(base.values() if isinstance(base, dict) else base if isinstance(base, list) else [])
+    if kind == "not":
+        return not truthy(evaluate(node[1], scope))
+    if kind == "logic":
+        left = evaluate(node[2], scope)
+        if node[1] == "&&":
+            return evaluate(node[3], scope) if truthy(left) else left
+        return left if truthy(left) else evaluate(node[3], scope)
+    if kind == "cmp":
+        a, b = evaluate(node[2], scope), evaluate(node[3], scope)
+        if node[1] in ("==", "!="):
+            return _equal(a, b) == (node[1] == "==")
+        return _order(node[1], a, b)
+    if kind == "call":
+        return _call(node[1], [evaluate(a, scope) for a in node[2]], scope)
+    raise ExprError(f"no node {kind}")
+
+
+def template(value: object, scope: Scope) -> object:
+    """A workflow value as GitHub fills it in: one whole `${{ }}` is its expression's value, text
+    with some in it is that text with each put in."""
+    if not isinstance(value, str):
+        return value
+    whole = _EXPR_WHOLE.match(value)
+    if whole and "${{" not in whole.group(1):
+        return evaluate(parse_expr(whole.group(1)), scope)
+    return _EXPR_IN.sub(lambda m: _text(evaluate(parse_expr(m.group(1)), scope)), value)
+
+
+def _calls_status(node: object) -> bool:
+    if isinstance(node, list):
+        return any(_calls_status(n) for n in node)
+    if not isinstance(node, tuple):
+        return False
+    if node[0] == "call" and node[1] in STATUS_FUNCTIONS:
+        return True
+    return any(_calls_status(n) for n in node[1:])
+
+
+def condition(cond: object) -> tuple:
+    """A job's `if`, read as GitHub reads it: none is `success()`, and one that calls no status
+    function is `success() && (...)`."""
+    success = ("call", "success", [])
+    if cond is None:
+        return success
+    if isinstance(cond, bool):
+        return ("logic", "&&", success, ("lit", cond))
+    text = str(cond)
+    whole = _EXPR_WHOLE.match(text)
+    node = parse_expr(whole.group(1) if whole else text)
+    return node if _calls_status(node) else ("logic", "&&", success, node)
+
+
+# -- which jobs a run runs, and which it meant to run and did not judge -----------------------------
+
+#: The schema of the plan a plan step keeps when its planner did not plan (its fallback, which
+#: `check_plan_job` holds): the run's context and why, with no unit, and every job.
+UNMADE_SCHEMA = "wz-hosted-lane-plan-unmade/1"
+#: The plan step's fallback when the planner exits non-zero: the outputs it may have written are
+#: emptied, so the plan job's outputs fall back to every job and every row of each matrix.
+PLAN_RESET = "printf 'jobs=\\nreuse=\\nmatrices=\\n' >> \"$GITHUB_OUTPUT\""
+#: The context of the commit status the reading of a run's unjudged jobs sets (`cmd_unjudged`).
+JUDGED_CONTEXT = "jobs judged"
+
+
+def _triggers_of(doc: dict) -> dict:
+    on = doc.get("on", doc.get(True))
+    if isinstance(on, str):
+        return {on: {}}
+    if isinstance(on, list):
+        return {str(e): {} for e in on}
+    return {str(k): v or {} for k, v in on.items()} if isinstance(on, dict) else {}
+
+
+def typed_inputs(doc: dict, given: dict | None) -> dict:
+    """The `inputs` a dispatch of the workflow sees: each declared input, given or else its default,
+    a boolean one as a boolean (a plan keeps them as text, `run_context`)."""
+    declared = (_triggers_of(doc).get("workflow_dispatch") or {}).get("inputs") or {}
+    out: dict = {}
+    for name, spec in declared.items():
+        spec = spec or {}
+        raw = (given or {}).get(name, spec.get("default"))
+        kind = spec.get("type")
+        if kind == "boolean":
+            out[str(name)] = raw if isinstance(raw, bool) else str(raw).strip().lower() == "true"
+        elif kind == "number":
+            out[str(name)] = _num(raw)
+        else:
+            out[str(name)] = "" if raw is None else str(raw)
+    return out
+
+
+def run_contexts(doc: dict, event: str | None = None) -> list[tuple[str, dict]]:
+    """Each run the workflow's triggers can start (of `event` alone when given), as (a label, the
+    contexts its jobs' expressions read): a dispatch once per value of each boolean and choice input."""
+    out: list[tuple[str, dict]] = []
+    for trigger, spec in _triggers_of(doc).items():
+        if event is not None and trigger != event:
+            continue
+        github = {"event_name": trigger, "ref": "refs/heads/main"}
+        if trigger != "workflow_dispatch":
+            out.append((trigger, {"github": github, "inputs": {}, "vars": {}}))
+            continue
+        axes = []
+        for name, ispec in ((spec or {}).get("inputs") or {}).items():
+            ispec = ispec or {}
+            if ispec.get("type") == "boolean":
+                axes.append([(str(name), False), (str(name), True)])
+            elif ispec.get("type") == "choice":
+                axes.append([(str(name), o) for o in ispec.get("options") or []])
+        for combo in itertools.product(*axes):
+            given = dict(combo)
+            label = "workflow_dispatch" + "".join(f" {k}={_text(v)}" for k, v in given.items())
+            out.append((label, {"github": github, "inputs": typed_inputs(doc, given), "vars": {}}))
+    return out
+
+
+def job_runs(doc: dict, job_id: str, contexts: dict, plan: dict, failed: str | None = None) -> bool:
+    """Whether a run of `contexts` starts the job, its plan job having ended as `plan` says
+    ({result, outputs}) and every other job it needs passed, or `failed` failed. ExprError when
+    its `if` cannot be read or GitHub fails it."""
+    jobs = {str(k): v or {} for k, v in (doc.get("jobs") or {}).items()}
+    needs = {n: plan if n == PLAN_JOB else {"result": "failure" if n == failed else "success", "outputs": {}}
+             for n in _needs(jobs[job_id])}
+    scope = Scope({**contexts, "needs": needs}, tuple(str(v["result"]) for v in needs.values()))
+    return truthy(evaluate(condition(jobs[job_id].get("if")), scope))
+
+
+def unmade_outputs(doc: dict, contexts: dict) -> dict:
+    """The plan job's outputs when its plan step wrote none: each output's fallback."""
+    plan = (doc.get("jobs") or {}).get(PLAN_JOB) or {}
+    scope = Scope({**contexts, "steps": {"plan": {"outputs": {}}}, "needs": {}})
+    return {str(k): template(v, scope) for k, v in (plan.get("outputs") or {}).items()}
+
+
+def name_pattern(name: str) -> re.Pattern:
+    """The names a run gives a job named `name`: each expression in it put in (GitHub leaves them
+    as written in a job it skipped whole), and GitHub's `(<value>, ...)` after a matrix job's name."""
+    body = ".*?".join(re.escape(p) for p in _EXPR_IN.split(name)[::2])
+    return re.compile(body + r"(?: \(.*\))?", re.S)
+
+
+def name_reader(doc: dict) -> Callable[[str], str | None]:
+    """The job a name in a run is of: the job named so as written, else the one whose name takes it
+    with the most text of its own (the most particular), else None."""
+    names = [(str(k), str((v or {}).get("name") or k)) for k, v in (doc.get("jobs") or {}).items()]
+    patterns = [(len(_EXPR_IN.sub("", n)), j, name_pattern(n)) for j, n in names]
+
+    def read(name: str) -> str | None:
+        exact = [j for j, n in names if n == name]
+        if exact:
+            return exact[0]
+        hits = sorted(((size, j) for size, j, p in patterns if p.fullmatch(name)), key=lambda h: -h[0])
+        return hits[0][1] if hits else None
+    return read
+
+
+def instance_names(doc: dict, job_id: str, parts: Callable[[dict, str], list[str] | None] | None) -> list[str]:
+    """The names a run gives the job: as written (a job skipped whole), and each instance's."""
+    job = (doc.get("jobs") or {}).get(job_id) or {}
+    rows, _, _ = instances(job, parts)
+    return sorted({str(job.get("name") or job_id), *(job_name(job, job_id, r) for r in rows if r)})
+
+
+def check_runs(docs: dict[str, dict], parts: Callable[[dict, str], list[str] | None] | None) -> list[str]:
+    """Findings of a planned workflow in which one job's outcome can leave another unrun, read by
+    evaluating each job's `if` as GitHub does on each run its triggers can start. Against what the
+    job's own condition says with the plan naming it, a job must run alike when the plan step
+    wrote nothing, when the plan job did not pass, and when a job whose artifacts it reads failed;
+    with no plan written a dynamic matrix has every row `parts` gives; and each name a run gives a
+    job reads back as that job's (`name_reader`)."""
+    bad: list[str] = []
+    for wf, doc in docs.items():
+        jobs = {str(k): v or {} for k, v in (doc.get("jobs") or {}).items()}
+        if wf not in WORKFLOWS or PLAN_JOB not in jobs:
+            continue
+        every = sorted(j for j in jobs if j != PLAN_JOB)
+        listed = {"result": "success", "outputs": {"jobs": json.dumps(every), "reuse": "[]"}}
+        for label, contexts in run_contexts(doc):
+            try:
+                unmade = unmade_outputs(doc, contexts)
+            except ExprError as err:
+                bad.append(f"{wf} [{PLAN_JOB}] ({label}): its outputs cannot be read: {err}")
+                continue
+            for j in every:
+                if f"{wf}:{j}" in UNPLANNED:
+                    continue
+                try:
+                    meant = job_runs(doc, j, contexts, listed)
+                except ExprError as err:
+                    bad.append(f"{wf} [{j}] ({label}): its if cannot be read: {err}")
+                    continue
+                cases = [("a plan step that wrote nothing", {"result": "success", "outputs": unmade}, None),
+                         ("a plan job that did not pass", {"result": "failure", "outputs": {}}, None)]
+                cases += [(f"a red of {n}, whose artifacts it reads,", listed, n)
+                          for n in _needs(jobs[j]) if n != PLAN_JOB]
+                for why, plan, failed in cases:
+                    try:
+                        ran = job_runs(doc, j, contexts, plan, failed)
+                    except ExprError as err:
+                        bad.append(f"{wf} [{j}] ({label}): after {why} its if fails: {err}")
+                        continue
+                    if ran != meant:
+                        bad.append(f"{wf} [{j}] ({label}): {why} {'skips' if meant else 'runs'} it, which its "
+                                   f"own condition {'runs' if meant else 'skips'}: its verdict is lost")
+            for j in every:
+                matrix = (jobs[j].get("strategy") or {}).get("matrix")
+                rows, dynamic, _ = instances(jobs[j], parts)
+                if not dynamic or not isinstance(matrix, dict):
+                    continue
+                (key, value), = matrix.items()
+                plan_need = {PLAN_JOB: {"result": "success", "outputs": unmade}}
+                try:
+                    got = template(value, Scope({**contexts, "needs": plan_need}))
+                except ExprError as err:
+                    got = f"no row ({err})"
+                want = [v for (_, v), in rows]
+                if not isinstance(got, list) or [_text(g) for g in got] != want:
+                    bad.append(f"{wf} [{j}] ({label}): a plan that cannot be made gives its matrix {key} "
+                               f"{got!r}, not every row {want}")
+        read = name_reader(doc)
+        for j in every:
+            for name in instance_names(doc, j, parts):
+                if read(name) != j:
+                    bad.append(f"{wf} [{j}]: a run's job named {name!r} reads as {read(name)!r}, not as {j}")
+    return list(dict.fromkeys(bad))
+
+
+def unjudged(doc: dict, plan: dict | None, event: str, jobs: list[dict]) -> list[str]:
+    """The jobs of a run its plan meant to run that judged nothing: each skipped or missing from
+    the run, and each red after a job whose artifacts it reads did not pass. `plan` is the run's
+    `lane-plan.json`; with none kept, a job meant to run on only some of the runs `event` can start
+    is named too, since which of them this was is not known. `jobs` are the run's jobs as the API
+    lists them (`name`, `conclusion`)."""
+    ids = {str(k): v or {} for k, v in (doc.get("jobs") or {}).items()}
+    every = sorted(j for j in ids if j != PLAN_JOB)
+    context = (plan or {}).get("context") or {}
+    named = (plan or {}).get("jobs")
+    listed = {"result": "success", "outputs": {"jobs": json.dumps(named if isinstance(named, list) else every),
+                                               "reuse": "[]"}}
+    if plan is not None:
+        ran = str(context.get("event") or event)
+        inputs = typed_inputs(doc, context.get("inputs") or {}) if ran == "workflow_dispatch" else {}
+        runs = [{"github": {"event_name": ran, "ref": "refs/heads/main"}, "inputs": inputs, "vars": {}}]
+    else:
+        runs = [c for _, c in run_contexts(doc, event)] or [{"github": {"event_name": event}, "inputs": {}, "vars": {}}]
+    read = name_reader(doc)
+    seen: dict[str, list[tuple[str, str]]] = {}
+    for job in jobs:
+        j = read(str(job.get("name")))
+        if j is not None:
+            seen.setdefault(j, []).append((str(job.get("name")), str(job.get("conclusion"))))
+    out: list[str] = []
+    for j in every:
+        meant = []
+        for contexts in runs:
+            try:
+                meant.append(job_runs(doc, j, contexts, listed))
+            except ExprError:
+                meant.append(True)
+        if not any(meant):
+            continue
+        if plan is None:
+            why = ("the run kept no plan, and its workflow runs it on every run of its event" if all(meant)
+                   else "the run kept no plan to say whether it was to run")
+        else:
+            why = "its plan meant it to run"
+        if not seen.get(j):
+            out.append(f"unjudged: {j}: the run has no job of it, and {why}")
+        for name, concl in seen.get(j, []):
+            if concl == "skipped":
+                out.append(f"unjudged: {j} ({name}): skipped, and {why}")
+                continue
+            if concl not in ("failure", "cancelled", "timed_out"):
+                continue
+            lost = [f"{n} {'/'.join(sorted({c for _, c in seen[n]})) if seen.get(n) else 'not in the run'}"
+                    for n in _needs(ids[j])
+                    if n != PLAN_JOB and (not seen.get(n) or any(c != "success" for _, c in seen[n]))]
+            if lost:
+                out.append(f"no verdict: {j} ({name}): {concl} after a job whose artifacts it reads did not pass "
+                           f"({', '.join(lost)})")
+    return out
+
+
+def _run_jobs(repo: str, run: str, attempt: int) -> list[dict]:
+    jobs: list[dict] = []
+    page = 1
+    while True:
+        got = json.loads(gh("api", f"repos/{repo}/actions/runs/{run}/attempts/{attempt}/jobs?per_page=100&page={page}"))
+        jobs.extend(got.get("jobs") or [])
+        if len(got.get("jobs") or []) < 100:
+            break
+        page += 1
+    return jobs
+
+
+def _run_plan(repo: str, run: str) -> dict | None:
+    """The plan a run kept (its `lane-plan` artifact), or None."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="lane-verdicts-plan-") as tmp:
+        try:
+            gh("run", "download", run, "--repo", repo, "--name", "lane-plan", "--dir", tmp)
+            return json.loads((Path(tmp) / "lane-plan.json").read_text())
+        except (subprocess.CalledProcessError, OSError, ValueError):
+            return None
+
+
+def plan_unmade(plan: dict | None) -> str:
+    """Why a kept plan was not made (its `failed`, or a plan of `UNMADE_SCHEMA`), or "" for one made."""
+    if not isinstance(plan, dict):
+        return "no plan was kept"
+    if plan.get("failed"):
+        return str(plan["failed"])
+    return "the planner did not plan" if plan.get("schema") == UNMADE_SCHEMA else ""
+
+
+def cmd_made(plan_file: Path) -> int:
+    """`--made`: 1, with an error a run shows, when the plan the plan job kept was not made: the run
+    then ran every job and reused nothing, which no other red says."""
+    try:
+        plan = json.loads(plan_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as err:
+        plan, why = None, f"the plan cannot be read: {err}"
+    else:
+        why = plan_unmade(plan)
+    if why:
+        print(f"::error title=lane reuse plan::the run was not planned ({why}): every job runs and nothing is reused")
+        return 1
+    units = plan.get("units") or []
+    print(f"lane-verdicts: the run was planned: {len(units)} unit(s), {sum(1 for u in units if u.get('reused'))} reused")
+    return 0
+
+
+def cmd_unjudged(repo: str, run: str, attempt: int | None, plan_file: Path | None, apply: bool) -> int:
+    """Names each job of a run its plan meant to run that judged nothing (`unjudged`), reading the
+    run's own workflow file, plan and jobs; with `apply`, sets the status `JUDGED_CONTEXT` on the
+    commit the run judged. Exit 1 when it names one."""
+    import base64
+
+    import yaml
+
+    info = json.loads(gh("api", f"repos/{repo}/actions/runs/{run}"))
+    path = str(info.get("path") or "").split("@", 1)[0]
+    workflow = Path(path).name
+    got = json.loads(gh("api", f"repos/{repo}/contents/{path}?ref={info['head_sha']}"))
+    doc = yaml.safe_load(base64.b64decode(got["content"])) or {}
+    plan = json.loads(plan_file.read_text()) if plan_file else _run_plan(repo, run)
+    jobs = _run_jobs(repo, run, attempt or int(info.get("run_attempt") or 1))
+    if replaced(info, jobs):
+        print(f"lane-verdicts: run {run} ({workflow}) was replaced while it waited and ran no job: it meant "
+              "to judge nothing, and its commits are judged by the run that ran after it")
+        return 0
+    lines = unjudged(doc, plan, str(info.get("event") or ""), jobs)
+    commit = str((plan or {}).get("commit") or info["head_sha"])
+    kept = "no plan" if plan is None else ("a plan its planner did not make" if plan.get("failed") else "its plan")
+    for line in lines:
+        print(line)
+    print(f"lane-verdicts: run {run} ({workflow}) at {commit[:12]}, read with {kept}: {len(lines)} job(s) "
+          "it meant to run judged nothing")
+    if apply:
+        said = (f"{len(lines)} job(s) meant to run judged nothing" if lines
+                else "every job its plan meant to run gave a verdict")
+        try:
+            gh("api", "-X", "POST", f"repos/{repo}/statuses/{commit}", "-f", f"state={'failure' if lines else 'success'}",
+               "-f", f"context={JUDGED_CONTEXT} ({workflow})", "-f", f"description={said[:STATUS_DESCRIPTION_MAX]}",
+               "-f", f"target_url=https://github.com/{repo}/actions/runs/{run}")
+        except subprocess.CalledProcessError as err:
+            print(f"lane-verdicts: the status was not set ({err.stderr.strip()})")
+    return 1 if lines else 0
+
+
+def replaced(info: dict, jobs: list[dict]) -> bool:
+    """Whether a run ended cancelled with no job: a pending run a newer one replaced in its
+    concurrency group, which meant to run nothing. A run cancelled after a job started (a job's
+    timeout, a manual cancel) ran, and its jobs are read as any run's."""
+    return info.get("conclusion") == "cancelled" and not jobs
+
+
+def cmd_check() -> int:
+    import yaml
+
+    docs = load_docs(ROOT)
+    bad, notes = check_guards(docs)
+    callers = dict(docs)
+    for path in sorted((ROOT / WORKFLOW_DIR).glob("*.yml")):
+        if path.name not in callers:
+            callers[path.name] = yaml.safe_load(path.read_text())
+    parts = parts_reader(checkout_at(ROOT, "HEAD"))
+    bad += check_calls(callers, parts)
+    bad += check_runs(docs, parts)
+    bad += check_selecting(docs)
+    for line in notes:
+        print(f"  {line}")
+    for line in bad:
+        print(f"lane-verdicts: FAIL -- {line}")
+    print(f"lane-verdicts: {len(bad)} finding(s)")
+    return 1 if bad else 0
+
+
+def check_selecting(docs: dict[str, dict]) -> list[str]:
+    """Findings of a `SELECTING` input read anywhere but where it chooses jobs: a job's `if`, the
+    plan job (which chooses the units), and the run's name and concurrency group. A job that read
+    one in a step, its env, its matrix or its name could do on a change run what it does not on the
+    night, and `key_context` would hand the one's pass to the other."""
+    bad: list[str] = []
+    for wf, doc in sorted(docs.items()):
+        for name, job in (doc.get("jobs") or {}).items():
+            if str(name) == PLAN_JOB:
+                continue
+            rest = {k: v for k, v in (job or {}).items() if k != "if"}
+            text = json.dumps(rest, sort_keys=True, default=str)
+            for word in SELECTING:
+                if re.search(rf"\binputs\.{word}\b|inputs\[['\"]{word}['\"]\]", text):
+                    bad.append(f"{wf} [{name}]: it reads `inputs.{word}` outside its `if`, so a change run's "
+                               "verdict of it is not the night's, which one key holds")
+    return bad
+
+
+#: Which jobs of a workflow a night runs: ci.yml's are those whose if names the night or no event.
+NIGHT_RUN = "(github.event_name == 'workflow_dispatch' && inputs.night)"
+PUSH_RUN = "(github.event_name != 'workflow_dispatch' || !inputs.night)"
+
+
+def night_jobs(workflow: str, doc: dict) -> list[str]:
+    out = []
+    for k, v in (doc.get("jobs") or {}).items():
+        cond = str(v.get("if") or "")
+        if workflow == "ci.yml" and (PUSH_RUN in cond or "github.event_name == 'push'" in cond) and NIGHT_RUN not in cond:
+            continue
+        if str(k) != PLAN_JOB:
+            out.append(str(k))
+    return out
+
+
+def cmd_simulate(bases: str, head: str) -> int:
+    """What the next night of each workflow runs at `head` had every unit passed at its base, with
+    the image and the actions held: (jobs that run, the night's jobs) and (runners, the night's
+    runners). `bases` is one commit for every workflow or `<workflow>=<commit>,...`.
+
+    No tree but `head` is planned: a base's own plan was its run's, made by its own planner, and a
+    planner of another tree may refuse it. A lane step passed at its base when each unit of
+    `head`'s that it runs has the same digest there, read as the landing queue compares two trees
+    (`lane_digest.digest` of the base with `head`'s declaration); a unit the base cannot be read
+    for moved. A job unit passed when the tree but the ledger is the same."""
+    import lane_digest
+    import runci_plan
+
+    docs = load_docs(ROOT)
+    pairs = dict(p.split("=", 1) for p in bases.split(",")) if "=" in bases else dict.fromkeys(WORKFLOWS, bases)
+    head = git(ROOT, "rev-parse", head).strip()
+    head_tree = tree_digest(git(ROOT, "ls-tree", "-r", head))
+    total = [0, 0, 0, 0]
+
+    def reader(channel: str | None) -> dict:
+        return {"channel": str(channel)}
+
+    def moved(base: str, unit: str) -> bool:
+        try:
+            before = lane_digest.digest(ROOT, base, unit, env_reader=reader, decls_from=head)
+        except lane_digest.DigestError:
+            return True
+        return before != lane_digest.digest(ROOT, head, unit, env_reader=reader)
+
+    for wf in WORKFLOWS:
+        doc = docs.get(wf)
+        base = pairs.get(wf)
+        if not doc or not base:
+            continue
+        base = git(ROOT, "rev-parse", base).strip()
+        night = night_jobs(wf, doc)
+        parts = parts_reader(checkout_at(ROOT, head))
+        found = units(wf, doc, parts)
+        images = {u.runs_on: {"label": u.runs_on, "series": "held", "version": "held"} for u in found}
+        held_uses = {u: u for unit in found for u in unit.uses}
+        context = run_context("workflow_dispatch", {"night": "True"} if wf == "ci.yml" else {})
+        started = time.monotonic()
+        before, _, _, _ = make_plan(wf, doc, Manifest({}, frozenset()), None, head, images, context, held_uses)
+        wanted = {p.unit.lane for p in before if p.key and p.unit.lane}
+        lanes = {u["id"]: u for u in lane_digest.lanes(ROOT, head, only=wanted)} if wanted else {}
+        same_tree = tree_digest(git(ROOT, "ls-tree", "-r", base)) == head_tree
+        held: dict[str, dict] = {}
+        for p in before:
+            if not p.key:
+                continue
+            ran = units_of(p.unit, lanes, runci_plan.PARTED_LANES) if p.unit.lane else []
+            if (not any(moved(base, u) for u in ran)) if p.unit.lane else same_tree:
+                held[p.key] = {"run": "base", "commit": base}
+        planned, jobs, matrices, _ = make_plan(wf, doc, Manifest(held, frozenset()), None, head, images, context,
+                                               held_uses)
+        spent = time.monotonic() - started
+        ran_jobs = [j for j in jobs if j in night]
+        runners_all = sum(len(instances(doc["jobs"][j], parts)[0]) or 1 for j in night)
+        runners = 0
+        for j in ran_jobs:
+            rows = instances(doc["jobs"][j], parts)[0]
+            runners += len(matrices[j]) if j in matrices else (len(rows) or 1)
+        keyed = sum(1 for p in planned if p.key)
+        reused = sum(1 for p in planned if p.reused)
+        print(f"{wf}: {len(ran_jobs)} of {len(night)} job(s), {runners} of {runners_all} runner(s); units "
+              f"{reused} reused of {keyed} keyed of {len(planned)}; {spent:.0f} s")
+        for j in ran_jobs:
+            why = sorted({p.why for p in planned if p.unit.job == j and not p.reused})
+            print(f"    runs {j}: {'; '.join(why)}")
+        total = [total[0] + len(ran_jobs), total[1] + len(night), total[2] + runners, total[3] + runners_all]
+    print(f"all four: {total[0]} of {total[1]} job(s), {total[2]} of {total[3]} runner(s)")
+    return 0
+
+
+# -- selftest --------------------------------------------------------------------------------------
+
+
+def selftest() -> int:
+    failed = total = 0
+
+    def check(name: str, ok: bool, detail: object = "") -> None:
+        nonlocal failed, total
+        total += 1
+        failed += 0 if ok else 1
+        print(f"  {'ok  ' if ok else 'FAIL'} {name}{f' ({detail})' if detail and not ok else ''}")
+
+    doc = {"env": {"TOP": "1"}, "jobs": {
+        "plan": {"runs-on": PLAN_RUNNER, "steps": [{"run": "true"}]},
+        "a": {"name": "Job A", "runs-on": PLAN_RUNNER, "needs": "plan", "steps": [
+            {"uses": "actions/checkout@v4"},
+            {"name": "Layer X", "run": "bash scripts/run-ci.sh --layer X"},
+            {"name": "Layer Y", "env": {"WZ_Y_PART": "p1"}, "run": "set -e\nbash scripts/run-ci.sh --layer Y\n"},
+            {"name": "Two", "run": "bash scripts/run-ci.sh --layer X\nbash scripts/run-ci.sh --layer Y"}]},
+        "b": {"name": "Job B (shard ${{ matrix.shard }}/2)", "runs-on": PLAN_RUNNER, "needs": ["plan", "c"],
+              "strategy": {"matrix": {"shard": [0, 1]}},
+              "steps": [{"name": "Layer Z", "env": {"WZ_Z_SHARD": "${{ matrix.shard }}"},
+                         "run": "bash scripts/run-ci.sh --layer Z"}]},
+        "c": {"runs-on": PLAN_RUNNER, "needs": "plan", "steps": [{"name": "Layer C", "run": "bash scripts/run-ci.sh --layer C"}]},
+        "w": {"runs-on": "${{ matrix.os }}", "needs": "plan", "strategy": {"matrix": {"include": [
+            {"os": "windows-latest", "host": "windows"}, {"os": "macos-latest", "host": "macos"}]}},
+              "steps": [{"name": "Build", "run": "cargo test"}]},
+        "d": {"runs-on": PLAN_RUNNER, "needs": "plan", "strategy": {"matrix": {"part": "${{ fromJSON(needs.plan.outputs.matrices).d }}"}},
+              "env": {"WZ_D_PART": "${{ matrix.part }}"}, "steps": [{"name": "Layer D", "run": "bash scripts/run-ci.sh --layer D"}]},
+        "s": {"runs-on": PLAN_RUNNER, "needs": ["plan", "c"], "if": "always()", "steps": [{"run": "settle"}]}}}
+    parts = lambda job, key: ["p", "q"] if key == "part" else None  # noqa: E731
+    found = units("x.yml", doc, parts)
+    ids = [u.id for u in found]
+    # Red if a step that runs two lanes is read as one, a matrix is not expanded, or a job with no
+    # lane step is not a unit.
+    check("each lane step and each job of no lane step is a unit, once per matrix value",
+          ids == ["a/X", "a/Y", "b/Z/0", "b/Z/1", "c/C", "w/windows-latest/windows", "w/macos-latest/macos",
+                  "d/D/p", "d/D/q", "s"], ids)
+    by = {u.id: u for u in found}
+    z1 = by["b/Z/1"]
+    check("a matrix value reaches the step's env, its job's name and its runner",
+          z1.env.get("WZ_Z_SHARD") == "1" and z1.job_name == "Job B (shard 1/2)" and z1.env.get("TOP") == "1"
+          and by["w/macos-latest/macos"].runs_on == "macos-latest" and not by["w/macos-latest/macos"].unkeyed, z1)
+    check("a job whose name does not use its matrix is named as GitHub names it",
+          by["w/windows-latest/windows"].job_name == "w (windows-latest, windows)")
+    check("a dynamic matrix takes the plan's parts and is one unit per part",
+          by["d/D/q"].dynamic and by["d/D/q"].env.get("WZ_D_PART") == "q" and not by["d/D/q"].unkeyed)
+    unread = units("x.yml", {"jobs": {"e": {"runs-on": PLAN_RUNNER, "strategy": {"matrix": {"k": "${{ fromJSON(x) }}"}},
+                                            "steps": [{"name": "E", "run": "bash scripts/run-ci.sh --layer E"}]},
+                                      "f": {"runs-on": "${{ inputs.os }}", "steps": [{"run": "make"}]},
+                                      "g": {"runs-on": PLAN_RUNNER, "strategy": {"matrix": {"a": [1], "include": [{"a": 2}]}},
+                                            "steps": [{"run": "make"}]}}}, parts)
+    # Red if a matrix the plan cannot expand, or a runner that is no one label, gets a key.
+    check("a matrix it cannot read and a runner that is no one label leave the unit with no key",
+          [bool(u.unkeyed) for u in unread] == [True, True, True], [u.unkeyed for u in unread])
+    lanes_d: dict[str, dict] = {"X": {}, "Y": {}, "Y:p1": {}, "Z:a": {}, "Z:b": {}}
+    parted = {"Y": ("WZ_Y_PART", []), "Z": ("WZ_Z_PART", [])}
+    # Red if a step names a part it does not run, or a shard of a parted lane is keyed by less
+    # than every part.
+    check("a step's unit is its lane's part when its env names one, else its lane, else every part",
+          units_of(by["a/Y"], lanes_d, parted) == ["Y:p1"] and units_of(by["a/X"], lanes_d, parted) == ["X"]
+          and units_of(by["b/Z/0"], lanes_d, parted) == ["Z:a", "Z:b"] and units_of(by["c/C"], lanes_d, parted) == [])
+    check("a step of several units is keyed by every one's digest",
+          joint_digest([("Z:a", "1"), ("Z:b", "2")]) != joint_digest([("Z:a", "1"), ("Z:b", "3")])
+          and joint_digest([("X", "1")]) == "1")
+    listing = "100644 blob aa\tcrates/a.rs\n100644 blob bb\tdocs/.atomic/x.json\n100644 blob cc\tdocs/rounds/r.md\n"
+    # Red if a job unit's digest misses a file of the tree, or moves with the ledger alone.
+    check("a job unit's digest moves with any file but the ledger's",
+          tree_digest(listing) != tree_digest(listing.replace("aa", "ab"))
+          and tree_digest(listing) == tree_digest(listing.replace("bb", "bc").replace("cc", "cd")))
+    image = {"label": PLAN_RUNNER, "series": "ubuntu22", "version": "20261201.1.1"}
+    uses = {"actions/checkout@v4": "c0ffee"}
+    night = run_context("workflow_dispatch", {"night": True, "sha": "abc"})
+    x = by["a/X"]
+    base = hosted_key("d" * 64, x, image, uses, night)
+    moved = [hosted_key("e" * 64, x, image, uses, night),
+             hosted_key("d" * 64, x, {**image, "version": "20261208.2.1"}, uses, night),
+             hosted_key("d" * 64, x, {**image, "series": "ubuntu24"}, uses, night),
+             hosted_key("d" * 64, x, image, {"actions/checkout@v4": "beef"}, night),
+             hosted_key("d" * 64, x._replace(env={"TOP": "2"}), image, uses, night),
+             hosted_key("d" * 64, x._replace(job_def=x.job_def.replace("Layer Y", "Layer W")), image, uses, night),
+             hosted_key("d" * 64, x, image, uses, run_context("workflow_dispatch", {"night": False})),
+             hosted_key("d" * 64, x, image, uses, run_context("push", {}))]
+    # Red if any part of the hosted key is left out of it.
+    check("the key moves with the digest, the image, an action's commit, the env, the job's definition, "
+          "the event and the inputs", base not in moved and len(set(moved)) == len(moved), moved)
+    check("the commit a dispatch names is not in the key",
+          base == hosted_key("d" * 64, x, image, uses, run_context("workflow_dispatch", {"night": True, "sha": "def"})))
+    # Red if `key_context` keeps the change input: a change run's pass would not serve the night.
+    check("a change run and the night share the key",
+          base == hosted_key("d" * 64, x, image, uses, run_context("workflow_dispatch", {"night": True, "change": True})))
+    reads = {"ci.yml": {"jobs": {"plan": {"steps": [{"run": "echo ${{ inputs.change }}"}]},
+                                 "j": {"if": f"${{{{ {NIGHT_RUN} && {CHANGE_OFF} }}}}", "steps": [{"run": "true"}]},
+                                 "k": {"steps": [{"run": "x ${{ inputs.change && 'a' || 'b' }}"}]},
+                                 "m": {"env": {"C": "${{ inputs['change'] }}"}}}}}
+    # Red if a job that reads the change input in a step or its env passes, or one that reads it in
+    # its `if` or the plan's is refused.
+    check("the change input is read only where it chooses jobs",
+          [f.split(" ")[1] for f in check_selecting(reads)] == ["[k]:", "[m]:"], check_selecting(reads))
+    check("each shard of a matrix job has its own key",
+          hosted_key("d" * 64, by["b/Z/0"], image, uses, night) != hosted_key("d" * 64, z1, image, uses, night))
+    keys = {u.id: hosted_key("d" * 64, u, image, uses, night) for u in found}
+
+    def key_of(u: Unit) -> tuple[str | None, str | None, str]:
+        if u.unkeyed:
+            return None, None, u.unkeyed
+        return "d" * 64, keys[u.id], ""
+
+    held = {"run": "7", "commit": "a" * 40, "at": "2026-12-08T00:00:00Z", "used": "2026-12-08T00:00:00Z"}
+    everything = Manifest({k: held for i, k in keys.items() if i not in ("a/Y",)}, frozenset({keys["a/Y"]}))
+    planned = decide(found, key_of, everything, None)
+    reused = [p.unit.id for p in planned if p.reused]
+    # Red if a key the manifest does not hold, one it distrusts, or a unit with no key is reused.
+    check("a unit whose key holds a pass is reused, and no other",
+          reused == ["a/X", "b/Z/0", "b/Z/1", "c/C", "w/windows-latest/windows", "w/macos-latest/macos", "d/D/p", "d/D/q", "s"],
+          reused)
+    check("a distrusted key is not reused", next(p for p in planned if p.unit.id == "a/Y").why == "distrusted by an audit")
+    settled, jobs, matrices = settle(planned, doc)
+    # Red if a job whose units are all reused runs, or a job a running job needs does not.
+    check("a job runs when a unit of it is not reused, and so does every job it needs",
+          jobs == ["a"], jobs)
+    check("a dynamic matrix whose parts are all reused runs no instance, and its job does not run",
+          matrices == {"d": []} and "d" not in jobs and "s" not in jobs, (matrices, jobs))
+    some = Manifest({k: held for i, k in keys.items() if i not in ("b/Z/0", "d/D/q")}, frozenset())
+    settled, jobs, matrices = settle(decide(found, key_of, some, None), doc)
+    sp = {p.unit.id: p for p in settled}
+    # Red if a static matrix runs some of its instances, or a dynamic one runs a reused part.
+    check("a static matrix runs whole; a dynamic one runs only the parts not reused",
+          not sp["b/Z/1"].reused and matrices == {"d": ["q"]} and sp["d/D/p"].reused is not None, matrices)
+    check("a job a running job needs runs, and runs whole", jobs == ["b", "c", "d"] and sp["c/C"].reused is None, jobs)
+    night_job, push_job = {"if": NIGHT_RUN}, {"if": f"${{{{ !cancelled() && {PUSH_RUN} }}}}"}
+    push, dispatched = run_context("push", {}), run_context("workflow_dispatch", {"night": True})
+    # Red if a run keys the units of jobs its event skips, or skips those it runs.
+    check("a night job runs on a dispatched night alone, a push job on every other run, any other on both",
+          [on_event(j, c) for c in (push, dispatched) for j in (night_job, push_job, {})]
+          == [False, True, True, True, False, True])
+    kept = {"if": f"${{{{ {NIGHT_RUN} && {CHANGE_OFF} }}}}"}
+    change = run_context("workflow_dispatch", {"night": True, "change": True})
+    # Red if a change run starts a job kept to the night, or the night skips one.
+    # Red if a run cancelled after its jobs ran is passed over as replaced, or a replaced one is read.
+    check("a cancelled run with no job was replaced; one with a job ran",
+          replaced({"conclusion": "cancelled"}, []) and not replaced({"conclusion": "cancelled"}, [{"id": 1}])
+          and not replaced({"conclusion": "failure"}, []))
+    check("a job kept to the night runs on the night and on no change run, a night job on both",
+          [on_event(j, c) for c in (dispatched, change) for j in (kept, night_job)] == [True, True, False, True])
+    _, idle_jobs, _ = settle(decide(found, key_of, Manifest({}, frozenset()), None), doc, frozenset({"b", "c"}))
+    check("a job the run's event skips never runs, nor is pulled in by a job that needs it",
+          "b" not in idle_jobs and "c" not in idle_jobs and "a" in idle_jobs, idle_jobs)
+    drawn = [d for d in (f"2026-12-{n:02d}" for n in range(1, 29)) if audited(keys["a/X"], d)]
+    check("the audit draws a key on some nights and not on all", 0 < len(drawn) < 28, drawn)
+    audit_plan = decide(found, key_of, everything, drawn[0] if drawn else "none")
+    ax = next(p for p in audit_plan if p.unit.id == "a/X")
+    check("a unit drawn for the audit runs", ax.audit and not ax.reused, ax)
+    share = sum(audited(f"{n:064x}", "2026-12-09") for n in range(4000)) / 4000
+    check("the audit draws about AUDIT_SHARE of the keys", abs(share - AUDIT_SHARE) < 0.03, share)
+    text = status_text(planned)
+    check("the status names how many units were reused and from which run",
+          text.startswith("9 of 10 unit(s) reused, from run(s) 7") and len(text) <= STATUS_DESCRIPTION_MAX, text)
+    now = dt.datetime(2026, 12, 9, 12, tzinfo=dt.timezone.utc)
+    first = Manifest({keys["b/Z/0"]: held, keys["w/macos-latest/macos"]: held, keys["a/Y"]: held}, frozenset())
+    # a/Y's pass is held and its job ran whole, so it ran.
+    pd = plan_doc([p._replace(reused=None) if p.unit.id == "a/Y" else p for p in decide(found, key_of, first, None)],
+                  "x.yml", "9", "c" * 40, {}, uses, night, [], {})
+    steps_c: dict[tuple[str, str], str | None] = {("Job A", "Layer X"): "success", ("Job A", "Layer Y"): "cancelled",
+                                                  ("Job B (shard 1/2)", "Layer Z"): "success"}
+    jobs_c: dict[str, str | None] = {"Job A": "cancelled", "Job B (shard 1/2)": "success",
+                                     "w (windows-latest, windows)": "failure", "w (macos-latest, macos)": "success"}
+    same = lambda u: (u["key"], image)  # noqa: E731
+    new, reds = record(first, pd, steps_c, jobs_c, "9", 1, now, same, {"windows-latest": ("win25", "20261129.326.1")})
+    # Red if a red, a cancelled or skipped unit, or a reused one enters as a pass, or a pass that
+    # did not pass this time survives.
+    check("a unit that ran and passed enters, with the run and commit that passed it",
+          keys["a/X"] in new.entries and new.entries[keys["a/X"]]["run"] == "9"
+          and new.entries[keys["a/X"]]["commit"] == "c" * 40 and keys["b/Z/1"] in new.entries, new.entries)
+    check("a cancelled lane step loses the pass its key held", keys["a/Y"] not in new.entries)
+    # Red if a red is not kept as the verdict at its key, or a plan could reuse it.
+    check("a job unit that failed enters as a red no plan reuses; one reused is kept and marked used",
+          new.entries.get(keys["w/windows-latest/windows"], {}).get("verdict") == FAIL
+          and new.pass_of(keys["w/windows-latest/windows"]) is None
+          and new.entries[keys["w/macos-latest/macos"]]["used"] == "2026-12-09T12:00:00Z" and not reds)
+    check("each entry names the job instance and the verdict, and the run is recorded as read",
+          new.entries[keys["a/X"]].get("job") == "Job A" and new.entries[keys["a/X"]].get("verdict") == PASS
+          and new.recorded.get("9", {}).get("attempt") == 1, (new.entries[keys["a/X"]], new.recorded))
+    red_plan = decide(found, key_of, new, None)
+    check("a plan runs a unit red at its key again, and says whose red it is",
+          next(p for p in red_plan if p.unit.id == "w/windows-latest/windows").reused is None
+          and "red at this key in run 9" in next(p for p in red_plan if p.unit.id == "w/windows-latest/windows").why)
+    check("an entry written before the verdict was kept is a pass",
+          Manifest({"k": {"run": "1"}}, frozenset()).pass_of("k") == {"run": "1"})
+    check("the record keeps the image each label last ran on",
+          new.images.get("windows-latest", {}).get("version") == "20261129.326.1")
+    check("the plan keys its own label by its own image, another by the one last seen",
+          plan_images(new, {"series": "ubuntu22", "version": "v2"}) ==
+          {"windows-latest": {"label": "windows-latest", "series": "win25", "version": "20261129.326.1"},
+           PLAN_RUNNER: {"label": PLAN_RUNNER, "series": "ubuntu22", "version": "v2"}})
+    blind, _ = record(Manifest({}, frozenset()), pd, steps_c, jobs_c, "9", 1, now, lambda u: None)
+    # Red if a pass whose image cannot be read is kept.
+    check("a pass whose job's image cannot be read is not kept", not blind.entries, blind.entries)
+    old = {**held, "used": "2026-10-01T00:00:00Z"}
+    pruned, _ = record(Manifest({"old": old}, frozenset()), {"units": []}, {}, {}, "9", 1, now, same)
+    check("an entry unused for KEEP_DAYS leaves", "old" not in pruned.entries)
+    apd = plan_doc(audit_plan, "x.yml", "10", "c" * 40, {}, uses, night, [], {})
+    after, reds = record(everything, apd, {("Job A", "Layer X"): "failure"}, {"Job A": "failure"}, "10", 1, now, same)
+    # Red if an audit red is not said, or its key stays reusable.
+    check("an audited unit that fails under a held key is an audit red, and the key is distrusted",
+          len(reds) == 1 and "a/X" in reds[0] and "run 7" in reds[0] and keys["a/X"] in after.distrusted
+          and after.pass_of(keys["a/X"]) is None and after.entries[keys["a/X"]]["verdict"] == FAIL, reds)
+    again, reds2 = record(after, apd, {("Job A", "Layer X"): "failure"}, {"Job A": "failure"}, "11", 1, now, same)
+    check("a red after a red is no audit red: only a pass held at the key is contradicted", not reds2, reds2)
+    finished = [{"id": 5, "status": "completed", "head_branch": "main", "event": "push", "run_attempt": 1,
+                 "updated_at": "2026-12-09T03:00:00Z", "head_repository": {"full_name": "o/r"}},
+                {"id": 4, "status": "completed", "head_branch": "main", "event": "workflow_dispatch",
+                 "run_attempt": 2, "updated_at": "2026-12-09T02:00:00Z", "head_repository": {"full_name": "o/r"}},
+                {"id": 3, "status": "in_progress", "head_branch": "main", "event": "push", "run_attempt": 1},
+                {"id": 2, "status": "completed", "head_branch": "main", "event": "pull_request", "run_attempt": 1},
+                {"id": 1, "status": "completed", "head_branch": "main", "event": "push", "run_attempt": 1,
+                 "updated_at": "2026-12-09T01:00:00Z", "head_repository": {"full_name": "fork/r"}},
+                {"id": 6, "status": "completed", "head_branch": "main", "event": "push", "run_attempt": 1,
+                 "updated_at": "2026-12-09T00:00:00Z", "head_repository": {"full_name": "o/r"}}]
+    # Red if a waiting record replaced by the next one loses a run, or one is read twice.
+    check("a record reads every finished run of main not yet recorded at its attempt, oldest first",
+          [r["id"] for r in pending_runs(finished, {"6": {"attempt": 1}, "4": {"attempt": 1}}, "o/r")] == [4, 5]
+          and [r["id"] for r in pending_runs(finished, {}, "o/r", limit=1)] == [6],
+          [r["id"] for r in pending_runs(finished, {"6": {"attempt": 1}, "4": {"attempt": 1}}, "o/r")])
+    rekeyed, _ = record(Manifest({}, frozenset()), pd, steps_c, jobs_c, "9", 1, now,
+                        lambda u: ("k-other", image) if u["id"] == "a/X" else None)
+    check("a pass is kept under the key of the image its job ran on",
+          "k-other" in rekeyed.entries and keys["a/X"] not in rekeyed.entries)
+    check("a manifest of another schema is read as empty",
+          Manifest.read('{"schema": "x", "entries": {"k": {}}}').entries == {})
+    check("the manifest reads back what it wrote", Manifest.read(after.text()) == after)
+    # The head of hosted jobs' logs as they read on 2026-12-09.
+    linux = ("2026-12-09T02:55:11.4400856Z ##[group]Runner Image Provisioner\n"
+             "2026-12-09T02:55:11.4402038Z Hosted Compute Agent\n"
+             "2026-12-09T02:55:11.4402846Z Version: 20261111.635\n"
+             "2026-12-09T02:55:11.4415180Z ##[group]Runner Image\n"
+             "2026-12-09T02:55:11.4415981Z Image: ubuntu-22.04\n"
+             "2026-12-09T02:55:11.4416864Z Version: 20261129.378.1\n"
+             "2026-12-09T02:55:11.4418567Z Included Software: https://github.com/actions/runner-images/blob/"
+             "ubuntu22/20261129.378/images/ubuntu/Ubuntu2204-Readme.md\n"
+             "2026-12-09T02:55:11.4420787Z Image Release: https://github.com/actions/runner-images/releases/tag/"
+             "ubuntu22%2F20261129.378\n")
+    windows = ("2026-12-09T01:09:43.4860867Z Version: 20261111.635\r\n"
+               "2026-12-09T01:09:43.4871452Z Image: windows-2025-vs2026\r\n"
+               "2026-12-09T01:09:43.4871933Z Version: 20261129.326.1\r\n"
+               "2026-12-09T01:09:43.4874493Z Image Release: https://github.com/actions/runner-images/releases/tag/"
+               "win25-vs2026%2F20261129.326\r\n")
+    # Red if the agent's version above the image's is read, or a Windows log is not read.
+    check("a job's image is read from its log, not the agent's version, on Linux and on Windows",
+          job_image(linux) == ("ubuntu22", "20261129.378.1") and job_image(windows) == ("win25-vs2026", "20261129.326.1"),
+          (job_image(linux), job_image(windows)))
+    check("a log with no image group names no image", job_image(linux.split("##[group]Runner Image\n")[0]) is None)
+    gdoc = {"jobs": {"plan": {"runs-on": PLAN_RUNNER},
+                     "a": {"needs": ["plan"], "if": JOBS_GUARD.format(job="a") + " && x",
+                           "runs-on": PLAN_RUNNER,
+                           "steps": [{"name": "L", "run": "bash scripts/run-ci.sh --layer L",
+                                      "if": STEP_GUARD.format(id="'a/L'")}]},
+                     "b": {"needs": "plan", "runs-on": PLAN_RUNNER, "strategy": {"matrix": {"shard": [0, 1]}},
+                           "if": JOBS_GUARD.format(job="b"),
+                           "steps": [{"name": "M", "run": "bash scripts/run-ci.sh --layer M",
+                                      "if": STEP_GUARD.format(id="format('b/M/{0}', matrix.shard)")}]}}}
+    bad, _ = check_guards({"x.yml": gdoc})
+    check("a workflow whose jobs and lane steps carry the plan's guards passes the check", bad == [], bad)
+    broken = json.loads(json.dumps(gdoc))
+    broken["jobs"]["a"]["steps"][0]["if"] = "x"
+    broken["jobs"]["b"]["needs"] = []
+    broken["jobs"]["c"] = {"runs-on": PLAN_RUNNER, "needs": "plan", "steps": [{"run": "make"}]}
+    bad, _ = check_guards({"x.yml": broken})
+    # Red if a lane step or job that would run whatever the plan says passes the check.
+    check("a lane step without its guard, a job not needing the plan and one without its guard are named",
+          len(bad) == 3 and any("'L'" in b for b in bad) and any("[b]" in b and "need" in b for b in bad)
+          and any("[c]" in b for b in bad), bad)
+    call = ("python3 scripts/lib/lane_verdicts.py --plan --workflow ci.yml --out p --manifest m.json "
+            "--run \"$GITHUB_RUN_ID\" --rev \"$WZ_JUDGED_SHA\" --apply ${{ inputs.night && '--audit' || '' }}")
+    check("a choice of two words is two calls, each read up to the command's end",
+          call_argvs(call + " || rc=$?") == [
+              ["--plan", "--workflow", "ci.yml", "--out", "p", "--manifest", "m.json", "--run", "$GITHUB_RUN_ID",
+               "--rev", "$WZ_JUDGED_SHA", "--apply", "--audit"],
+              ["--plan", "--workflow", "ci.yml", "--out", "p", "--manifest", "m.json", "--run", "$GITHUB_RUN_ID",
+               "--rev", "$WZ_JUDGED_SHA", "--apply"]], call_argvs(call + " || rc=$?"))
+    check("a continued line is one call and a redirection ends it",
+          call_argvs("python3 scripts/lib/lane_verdicts.py --record --run 1 \\\n  --attempt 2 > out.txt\necho")
+          == [["--record", "--run", "1", "--attempt", "2"]])
+    planned_out = {"jobs": "${{ steps.plan.outputs.jobs || '[\"a\",\"b\"]' }}",
+                   "reuse": "${{ steps.plan.outputs.reuse || '[]' }}",
+                   "matrices": "${{ steps.plan.outputs.matrices || '{}' }}"}
+    planner_steps = [{"name": "Checkout", "uses": "actions/checkout@v4", "with": {"ref": PLANNER_REF, "submodules": True}},
+                     {"name": "Fetch", "run": f'git cat-file -e "$WZ_JUDGED_SHA^{{commit}}" || {JUDGED_FETCH}'},
+                     {"name": "Name the table", "id": "table",
+                      "run": 'key="$(python3 scripts/lib/lane_verdicts.py --table-key --rev "$WZ_JUDGED_SHA")" '
+                             '|| key=""\necho "key=$key" >> "$GITHUB_OUTPUT"'}]
+    # The plan step's fallback, which empties the outputs and keeps an unmade plan.
+    unmade_tail = (f' || rc=$?\nif [ "$rc" != 0 ]; then\n  {PLAN_RESET}\n'
+                   f"  jq -n '{{schema: \"{UNMADE_SCHEMA}\"}}' > lane-verdicts-plan/lane-plan.json\nfi\n")
+    keep_plan = {"name": "Keep the plan", "if": "${{ !cancelled() }}", "uses": "actions/upload-artifact@v4",
+                 "with": {"name": "lane-plan", "path": "lane-verdicts-plan/lane-plan.json"}}
+    made_step = {"name": "Fail when not planned", "if": "${{ !cancelled() }}",
+                 "run": "python3 scripts/lib/lane_verdicts.py --made --plan-file lane-verdicts-plan/lane-plan.json"}
+    cdoc = {"jobs": {"plan": {"env": {JUDGED_ENV: JUDGED_REV}, "outputs": planned_out,
+                              "steps": [*planner_steps, keep_plan, {"id": "plan", "run": call + unmade_tail}, made_step]},
+                     "a": {}, "b": {}}}
+    rec = {"jobs": {"record": {"steps": [{"run": "python3 scripts/lib/lane_verdicts.py --record --run 1 "
+                                                 "--attempt 1 --plan-file f --repo r --out o"}]}}}
+    check("a plan job that plans its workflow and falls back to every job passes, as does a record",
+          check_calls({"ci.yml": cdoc, "lane-verdicts.yml": rec}) == [],
+          check_calls({"ci.yml": cdoc, "lane-verdicts.yml": rec}))
+    # Red if the argument the planner of 2026-12-09 refused, at one branch of an expression, passes.
+    unknown = json.loads(json.dumps(cdoc))
+    unknown["jobs"]["plan"]["steps"][-2]["run"] = call.replace("'--audit'", "'--nope'") + unmade_tail
+    bad = check_calls({"ci.yml": unknown})
+    check("a call the script would refuse is named, and so is the plan step it leaves",
+          len(bad) == 2 and "--nope" in bad[0] and "does not plan" in bad[1], bad)
+    other = json.loads(json.dumps(cdoc))
+    other["jobs"]["plan"]["steps"][-2]["run"] = call.replace("ci.yml", "nightly.yml") + unmade_tail
+    bad = check_calls({"ci.yml": other})
+    check("a plan step that plans another workflow is named", len(bad) == 1 and "does not plan ci.yml" in bad[0], bad)
+    bare = json.loads(json.dumps(cdoc))
+    bare["jobs"]["plan"]["outputs"]["jobs"] = "${{ steps.plan.outputs.jobs }}"
+    bare["jobs"]["plan"]["outputs"]["matrices"] = "${{ steps.plan.outputs.matrices || '[]' }}"
+    bare["jobs"]["c"] = {}
+    bad = check_calls({"ci.yml": bare})
+    # Red if outputs that leave every job skipped when the planner cannot start pass.
+    check("outputs with no fallback, or one short of a job or of the wrong shape, are named",
+          len(bad) == 2 and "output jobs" in bad[0] and '"c"' in bad[0] and "output matrices" in bad[1], bad)
+    # Red if a plan job that takes its planner from the commit it judges passes: a dispatch of a
+    # commit older than the workflow ran that commit's planner, which refused the workflow's call.
+    judged = json.loads(json.dumps(cdoc))
+    judged["jobs"]["plan"].pop("env")
+    judged["jobs"]["plan"]["steps"] = [{"name": "Checkout", "uses": "actions/checkout@v4",
+                                        "with": {"ref": "${{ inputs.sha }}", "submodules": True}},
+                                       {"name": "Name the table", "id": "table",
+                                        "run": 'key="$(python3 scripts/lib/lane_verdicts.py --table-key)" || key=""'},
+                                       keep_plan,
+                                       {"id": "plan", "run": call.replace(' --rev "$WZ_JUDGED_SHA"', "") + unmade_tail},
+                                       made_step]
+    bad = check_calls({"ci.yml": judged})
+    check("a plan job that checks out the judged commit and plans its own checkout is named, each way",
+          len(bad) == 6 and "does not set WZ_JUDGED_SHA" in bad[0] and "checks out ${{ inputs.sha }}" in bad[1]
+          and sum("does not name the judged commit" in b for b in bad) == 2
+          and sum("fetches the judged commit" in b for b in bad) == 2, bad)
+    late = json.loads(json.dumps(cdoc))
+    steps = late["jobs"]["plan"]["steps"]
+    steps.append(steps.pop(1))
+    bad = check_calls({"ci.yml": late})
+    check("a fetch after the planner's calls is named for each call",
+          len(bad) == 2 and all("no step before" in b for b in bad), bad)
+    unread = {"jobs": {"x": {"steps": [{"run": "python3 scripts/lib/lane_verdicts.py --record --run 1"}]}}}
+    check("a record call short of its options is named",
+          len(check_calls({"lane-verdicts.yml": unread})) == 1)
+    row = {"id": "L", "lane": "L", "part": None, "class": "D", "tier": "presubmit", "opaque": False, "digest": "dL"}
+    table_doc = {"format": TABLE_FORMAT, "reader": "r1", "tree": "t1", "read_with": TABLE_READ_WITH,
+                 "units": [row, dict(row, id="M:0", lane="M", part="0", digest="dM0"),
+                           dict(row, id="M:1", lane="M", part="1", digest="dM1")]}
+    got, note = read_table(json.dumps(table_doc), "t1", "r1")
+    check("a table of this tree and this reader's code is read, in its order",
+          got is not None and [u["id"] for u in got.lanes({"M"})] == ["M:0", "M:1"] and got.digest("M:1") == "dM1",
+          note)
+    # Red if a table any of whose terms differs from the plan's is read: it would reuse at another key.
+    for name, text, tree, reader in (
+            ("another tree's (one byte of an input moved)", json.dumps(table_doc), "t2", "r1"),
+            ("another reader code's", json.dumps(table_doc), "t1", "r2"),
+            ("one read with another reader", json.dumps(dict(table_doc, read_with="machine")), "t1", "r1"),
+            ("one of another format", json.dumps(dict(table_doc, format="x")), "t1", "r1"),
+            ("one that does not parse", "{", "t1", "r1"),
+            ("one whose unit lacks a field", json.dumps(dict(table_doc, units=[{"id": "L"}])), "t1", "r1")):
+        check(f"a table that is {name} is not read", read_table(text, tree, reader)[0] is None)
+    def refused(*_a, **_k):
+        raise AssertionError("the plan read a fact the case does not give")
+
+    def checkout(**facts) -> Checkout:
+        """A checkout of the facts a case gives; reading any other fails the case. Its clock
+        ticks one second at each read."""
+        ticks = itertools.count()
+        given = {"clock": lambda: float(next(ticks)), **facts}
+        return Checkout(Path("/checkout"), "HEAD",
+                        **{name: given.get(name, refused) for name in Checkout._fields[2:]})
+
+    step = Unit("ci.yml", "a", "A", "L", "L", (), "{}", PLAN_RUNNER, (), {})
+    images = {PLAN_RUNNER: {"label": PLAN_RUNNER, "series": "s", "version": "v"}}
+    try:
+        kept = keyer(checkout(listing=lambda: listing), images, {}, {}, {"L"}, got)(step)
+        want = hosted_key("dL", step, images[PLAN_RUNNER], {}, {})
+        # Red if the keyer asks the checkout for a lane or a digest the table holds.
+        check("a plan given its commit's table reads neither the lanes nor a digest from the tree",
+              kept == ("dL", want, ""), kept)
+    except AssertionError as err:
+        check("a plan given its commit's table reads neither the lanes nor a digest from the tree", False, err)
+    asked_lanes: list[set[str] | None] = []
+    absent = keyer(checkout(listing=lambda: listing, lanes=lambda only: asked_lanes.append(only) or []),
+                   images, {}, {}, {"N"}, None)(step._replace(lane="N"))
+    check("with no table the lanes asked are read from the tree",
+          absent[2] == "its lane is not a unit of the declaration" and asked_lanes == [{"N"}], (absent, asked_lanes))
+    rows = [{k: v for k, v in u.items() if k != "digest"} for u in table_doc["units"]]
+    digests = {u["id"]: u["digest"] for u in table_doc["units"]}
+    with __import__("tempfile").TemporaryDirectory() as tmp:
+        path = Path(tmp) / "t" / "table.json"
+        path.parent.mkdir()
+        path.write_text(json.dumps(dict(table_doc, tree="another")), encoding="utf-8")
+        tree = checkout(tree=lambda: "t1", reader=lambda: "r1", lanes=lambda only: rows if only is None else refused(),
+                        digest=digests.__getitem__)
+        fresh = table_for(tree, path)
+        again = read_table(path.read_text(encoding="utf-8"), "t1", "r1")[0]
+        # Red if a kept table of another tree is read, or the one made is not kept, or its time is
+        # not the clock's.
+        check("another tree's table is made again where it was kept, and the next run reads it",
+              fresh is not None and again is not None and again.digest("L") == "dL"
+              and TABLE_NOTES[-1].endswith("made, 3 unit(s) in 1.0 s"), TABLE_NOTES[-1:])
+        unmade = tree._replace(lanes=refused, digest=refused)
+        check("a commit's own table is read, not made", table_for(unmade, path) is not None, TABLE_NOTES[-1:])
+        path.write_text("{", encoding="utf-8")
+        check("a table that cannot be made leaves the plan to the tree", table_for(unmade, path) is None
+              and "not made" in TABLE_NOTES[-1], TABLE_NOTES[-1:])
+        check("no table asked is no table", table_for(checkout(), None) is None)
+    asked: list[list[str]] = []
+
+    cwds: list[Path] = []
+
+    def fake(code: int):
+        def run(argv, **kw):
+            asked.append(argv)
+            cwds.append(kw.get("cwd"))
+            return subprocess.CompletedProcess(argv, code, "", "error: failed to parse manifest at x\n")
+        return run
+
+    def files() -> list[str]:
+        return ["crates/Cargo.lock", "loose/Cargo.lock", "crates/Cargo.toml", "crates/a/Cargo.toml"]
+
+    def here() -> contextlib.AbstractContextManager[Path]:
+        return contextlib.nullcontext(Path("/checkout"))
+    clean = cargo_loads(checkout(files=files, unpacked=here, cargo=fake(0)))
+    # Red if a lock with no manifest beside it is asked, or a workspace is asked with more than
+    # `cargo metadata --no-deps`.
+    check("cargo loads every workspace of a checkout that parses, each asked once",
+          clean == "" and [a[:3] + a[-1:] for a in asked] == [["cargo", "metadata", "--no-deps",
+                                                               "/checkout/crates/Cargo.toml"]], asked)
+    # Red if a manifest cargo cannot load lets the plan reuse: every build of its workspace fails.
+    said = cargo_loads(checkout(files=files, unpacked=here, cargo=fake(101)))
+    check("a workspace cargo cannot load is named, which runs every job",
+          said.startswith("cargo cannot load crates/Cargo.toml") and "failed to parse manifest" in said, said)
+    asked.clear()
+    cwds.clear()
+    entered: list[Path] = []
+
+    @contextlib.contextmanager
+    def unpacked_at(where: Path) -> Iterator[Path]:
+        entered.append(where)
+        yield where
+    # Red if a commit that is not the checkout is refused (the plan of a dispatch at an older
+    # commit then runs every job) or asked from another directory than its own files'.
+    elsewhere = cargo_loads(checkout(files=files, unpacked=lambda: unpacked_at(Path("/unpacked")), cargo=fake(0)))
+    check("a commit's workspaces are asked where its own files are",
+          elsewhere == "" and entered == [Path("/unpacked")]
+          and [a[-1] for a in asked] == ["/unpacked/crates/Cargo.toml"] and cwds == [Path("/unpacked")],
+          (elsewhere, entered, asked, cwds))
+    # A commit whose workspace member has a path dependency inside a submodule, read from a clone
+    # at that commit made without submodules (a hosted plan job's checkout). Red if cargo is asked
+    # where the submodule's manifest is not, as every plan from 2026-12-09 was: cargo then cannot
+    # load the workspace, and the plan reuses nothing.
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="wz-lane-verdicts-selftest-") as tmp:
+        def committed(repo: Path, message: str) -> str:
+            git(repo, "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "user.name=s",
+                "-c", "user.email=s@s", "commit", "-q", "-m", message)
+            return git(repo, "rev-parse", "HEAD").strip()
+        sub, sup = Path(tmp) / "sub", Path(tmp) / "sup"
+        for repo in (sub, sup):
+            repo.mkdir()
+            git(repo, "init", "-q")
+        (sub / "rt").mkdir()
+        (sub / "rt" / "Cargo.toml").write_text('[package]\nname = "rt"\nversion = "0.1.0"\n', encoding="utf-8")
+        git(sub, "add", "-A")
+        pinned = committed(sub, "rt")
+        (sup / "crates" / "a").mkdir(parents=True)
+        (sup / "crates" / "Cargo.toml").write_text('[workspace]\nmembers = ["a"]\n', encoding="utf-8")
+        (sup / "crates" / "Cargo.lock").write_text("version = 3\n", encoding="utf-8")
+        (sup / "crates" / "a" / "Cargo.toml").write_text(
+            '[package]\nname = "a"\nversion = "0.1.0"\n\n[dependencies]\nrt = { path = "../../vendor/sub/rt" }\n',
+            encoding="utf-8")
+        git(sup, "add", "-A")
+        git(sup, "update-index", "--add", "--cacheinfo", f"160000,{pinned},vendor/sub")
+        committed(sup, "pin")
+        git(Path(tmp), "clone", "-q", "--bare", str(sub), str(sup / ".git" / "modules" / "vendor" / "sub"))
+
+        def cargo(argv, **kw):
+            held = (Path(kw["cwd"]) / "vendor" / "sub" / "rt" / "Cargo.toml").is_file()
+            return subprocess.CompletedProcess(argv, 0 if held else 101, "", "" if held else
+                                               "error: failed to load manifest for workspace member a\n")
+        loads = cargo_loads(checkout_at(sup, "HEAD")._replace(cargo=cargo))
+        check("a workspace whose path dependency is in a submodule loads from a clone made without it", loads == "",
+              loads)
+    check("the table's calls are the planner's own",
+          parse_call(["--table-key"]) == ("table-key", {"--table-key": ""})
+          and parse_call(["--plan", "--workflow", "ci.yml", "--out", "p", "--table", "t.json"])[1]["--table"] == "t.json"
+          and parse_call(["--table-key", "--out", "t.json"]) is None)
+    # The expressions of a job's `if`, read as GitHub reads them.
+    def ev(text: str, contexts: dict, results: tuple[str, ...] = ()) -> object:
+        return evaluate(parse_expr(text), Scope(contexts, results))
+    check("a choice of two values, loose equality and case read as GitHub reads them",
+          ev("inputs.night && 'a' || 'b'", {"inputs": {"night": False}}) == "b"
+          and ev("inputs.host == ''", {"inputs": {}}) is True and ev("'ABC' == 'abc' && '1' == 1", {}) is True
+          and ev("format('{0}/{1}', 'x', 2)", {}) == "x/2" and ev("!contains(fromJSON('[\"a\"]'), 'A')", {}) is False)
+    failed_plan = {"needs": {"plan": {"result": "failure", "outputs": {}}}}
+    guard = JOBS_GUARD.format(job="x")
+    # Red if a guard reads the plan's outputs when the plan job did not pass, which GitHub fails on.
+    check("the job guard does not read the plan's outputs once the plan job did not pass",
+          ev(guard, failed_plan) is True)
+    try:
+        ev("contains(fromJSON(needs.plan.outputs.jobs), 'x')", failed_plan)
+        raised = False
+    except ExprError:
+        raised = True
+    check("fromJSON of an output the plan job never wrote fails, as on GitHub", raised)
+    # Red if an `if` with no status function is read without GitHub's implicit success().
+    check("an if with no status function is skipped by a red need, one with !cancelled() is not",
+          truthy(evaluate(condition("true"), Scope({}, ("failure",)))) is False
+          and truthy(evaluate(condition("!cancelled() && true"), Scope({}, ("failure",)))) is True
+          and truthy(evaluate(condition(None), Scope({}, ("success",)))) is True)
+
+    def guarded(job: str, cadence: str) -> str:
+        return "${{ " + JOBS_GUARD.format(job=job) + " && " + cadence + " }}"
+    rdoc = {"on": {"push": {"branches": ["main"]},
+                   "workflow_dispatch": {"inputs": {"night": {"type": "boolean", "default": False}}}},
+            "jobs": {"plan": {"outputs": {
+                "jobs": "${{ steps.plan.outputs.jobs || '[\"a\",\"b\",\"d\",\"n\"]' }}",
+                "reuse": "${{ steps.plan.outputs.reuse || '[]' }}",
+                "matrices": "${{ steps.plan.outputs.matrices || '{\"d\":[\"p\",\"q\"]}' }}"}},
+                "a": {"name": "Job A", "needs": "plan", "if": guarded("a", PUSH_RUN)},
+                "b": {"name": "Job B", "needs": ["plan", "a"], "if": guarded("b", PUSH_RUN)},
+                "n": {"name": "Night N (shard ${{ matrix.s }})", "needs": "plan", "if": guarded("n", NIGHT_RUN),
+                      "strategy": {"matrix": {"s": [0, 1]}}},
+                "d": {"name": "D ${{ matrix.part }}", "needs": "plan", "if": guarded("d", NIGHT_RUN),
+                      "env": {"WZ_D_PART": "${{ matrix.part }}"},
+                      "strategy": {"matrix": {"part": "${{ fromJSON(needs.plan.outputs.matrices).d }}"}}}}}
+    dparts = lambda job, key: ["p", "q"] if key == "part" else None  # noqa: E731
+    check("a workflow whose jobs run whatever another job's outcome passes the run check",
+          check_runs({"ci.yml": rdoc}, dparts) == [], check_runs({"ci.yml": rdoc}, dparts))
+    # The shape of 2026-12-09: a plan job that failed skipped every job (Nightly), a red producer
+    # skipped its consumer, and a plan that could not be made gave a dynamic matrix no row
+    # (Mutation): each is named.
+    old = json.loads(json.dumps(rdoc))
+    for j in ("a", "b", "n", "d"):
+        old["jobs"][j]["if"] = old["jobs"][j]["if"].replace(JOBS_GUARD.format(job=j),
+                                                          f"contains(fromJSON(needs.plan.outputs.jobs), '{j}')")
+    old["jobs"]["plan"]["outputs"]["matrices"] = "${{ steps.plan.outputs.matrices || '{}' }}"
+    bad = check_runs({"ci.yml": old}, dparts)
+    check("a plan job's red that skips every job, a producer's red that skips its consumer and a "
+          "matrix left with no row are named",
+          all(any(f"[{j}]" in b and "a plan job that did not pass skips it" in b for b in bad) for j in "abnd")
+          and any("[b]" in b and "a red of a" in b for b in bad)
+          and any("[d]" in b and "not every row ['p', 'q']" in b for b in bad), bad)
+    read = name_reader({"jobs": {"p": {"name": "pkg ${{ matrix.arch }} ${{ matrix.form }} (win)"},
+                                 "s": {"name": "pkg ${{ matrix.arch }} single single-thread (win)"}}})
+    check("a run's job name reads as the job whose name takes it most particularly",
+          read("pkg x64 single single-thread (win)") == "s" and read("pkg x86 split (win)") == "p"
+          and read("pkg ${{ matrix.arch }} ${{ matrix.form }} (win)") == "p" and read("other") is None)
+
+    def api(*rows: tuple[str, str]) -> list[dict]:
+        return [{"name": n, "conclusion": c} for n, c in rows]
+    push_plan = {"context": {"event": "push", "inputs": {}}, "jobs": ["a", "b"]}
+    night_skipped = ("Night N (shard ${{ matrix.s }})", "skipped"), ("D ${{ matrix.part }}", "skipped")
+    # Red if a job its plan meant to run reads as judged when it was skipped, or one the plan
+    # reused or the run's event does not run reads as unjudged.
+    check("a planned job skipped is unjudged; a reused one and one of the other run are not",
+          unjudged(rdoc, push_plan, "push", api(("Job A", "success"), ("Job B", "skipped"), *night_skipped))
+          == ["unjudged: b (Job B): skipped, and its plan meant it to run"]
+          and unjudged(rdoc, {**push_plan, "jobs": ["a"]}, "push",
+                       api(("Job A", "success"), ("Job B", "skipped"), *night_skipped)) == [])
+    unmade = {"schema": UNMADE_SCHEMA, "context": {"event": "workflow_dispatch", "inputs": {"night": "True"}},
+              "jobs": None, "failed": "the planner exited 2"}
+    got = unjudged(rdoc, unmade, "workflow_dispatch",
+                   api(("Job A", "skipped"), ("Job B", "skipped"), ("Night N (shard 0)", "success"),
+                       ("Night N (shard 1)", "skipped"), ("D p", "success")))
+    check("with a plan its planner did not make, every job of the run's night is meant, no push job",
+          got == ["unjudged: n (Night N (shard 1)): skipped, and its plan meant it to run"], got)
+    got = unjudged(rdoc, None, "workflow_dispatch",
+                   api(("Job A", "success"), ("Job B", "success"), *night_skipped))
+    check("with no plan kept, a job of only some of the event's runs is named as not known",
+          len(got) == 2 and all("kept no plan" in g for g in got), got)
+    got = unjudged(rdoc, push_plan, "push", api(("Job A", "failure"), ("Job B", "failure")))
+    check("a red after a job whose artifacts it reads did not pass has no verdict, and is named",
+          got == ["no verdict: b (Job B): failure after a job whose artifacts it reads did not pass (a failure)"], got)
+    check("a planned job the run does not list is unjudged",
+          unjudged(rdoc, push_plan, "push", api(("Job A", "success")))
+          == ["unjudged: b: the run has no job of it, and its plan meant it to run"])
+    check("the reading of a run's unjudged jobs is a call of its own",
+          parse_call(["--unjudged", "--run", "1", "--repo", "o/r", "--apply"])
+          == ("unjudged", {"--unjudged": "", "--run": "1", "--repo": "o/r", "--apply": ""})
+          and parse_call(["--unjudged", "--run", "1"]) is None
+          and parse_call(["--unjudged", "--run", "1", "--repo", "o/r", "--out", "x"]) is None)
+    bare_step = json.loads(json.dumps(cdoc))
+    bare_step["jobs"]["plan"]["steps"][-2]["run"] = call + " || rc=$?"
+    bare_step["jobs"]["plan"]["steps"][-3].pop("if")
+    bad = check_calls({"ci.yml": bare_step})
+    # Red if a plan step that leaves a planner's partial outputs, or keeps no plan when it failed, passes.
+    check("a plan step with no fallback of its own and a plan kept only on success are named",
+          len(bad) == 2 and "empty the outputs" in bad[0] and "keep its lane-plan" in bad[1], bad)
+    # Red if a plan job whose checkout leaves the submodules out passes (cargo then cannot load the
+    # workspace, and no run reuses), or one whose plan failed ends green, as each did from
+    # 2026-12-09 to 2026-12-10 with no red to say so.
+    loose = json.loads(json.dumps(cdoc))
+    loose["jobs"]["plan"]["steps"][0]["with"].pop("submodules")
+    silent = json.loads(json.dumps(cdoc))
+    silent["jobs"]["plan"]["steps"].pop()
+    early = json.loads(json.dumps(cdoc))
+    steps_e = early["jobs"]["plan"]["steps"]
+    steps_e.insert(0, steps_e.pop())
+    unguarded = json.loads(json.dumps(cdoc))
+    unguarded["jobs"]["plan"]["steps"][-1].pop("if")
+    found = [check_calls({"ci.yml": d}) for d in (loose, silent, early, unguarded)]
+    check("a plan job without submodules, or without a step after its plan that fails it unplanned, is named",
+          [len(f) for f in found] == [1, 1, 1, 1] and "takes no submodule" in found[0][0]
+          and all("fails the job when the plan was not made" in f[0] for f in found[1:]), found)
+    check("the check of a kept plan is a call of its own",
+          parse_call(["--made", "--plan-file", "p.json"]) == ("made", {"--made": "", "--plan-file": "p.json"})
+          and parse_call(["--made"]) is None and parse_call(["--made", "--plan-file", "p", "--rev", "x"]) is None)
+    check("a plan made says nothing; one failed, one the planner did not make or none kept say why",
+          [plan_unmade({"schema": SCHEMA, "failed": "", "units": []}), plan_unmade({"schema": SCHEMA, "failed": "PlanError: x"}),
+           plan_unmade({"schema": UNMADE_SCHEMA, "failed": ""}), plan_unmade(None)]
+          == ["", "PlanError: x", "the planner did not plan", "no plan was kept"])
+    import io
+
+    with tempfile.TemporaryDirectory(prefix="wz-lane-verdicts-selftest-") as tmp:
+        kept = Path(tmp) / "lane-plan.json"
+        rcs = []
+        for text in (json.dumps({"schema": SCHEMA, "failed": "", "units": [{"reused": {"run": 1}}, {}]}),
+                     json.dumps({"schema": SCHEMA, "failed": "PlanError: cargo cannot load crates/Cargo.toml"}),
+                     "{"):
+            kept.write_text(text, encoding="utf-8")
+            said = io.StringIO()
+            with contextlib.redirect_stdout(said):
+                rcs.append((cmd_made(kept), said.getvalue().strip()))
+    check("the plan job fails, with an error, when its plan was not made or cannot be read",
+          [rc for rc, _ in rcs] == [0, 1, 1] and rcs[0][1] == "lane-verdicts: the run was planned: 2 unit(s), 1 reused"
+          and rcs[1][1].startswith("::error title=lane reuse plan::the run was not planned (PlanError: cargo")
+          and "the plan cannot be read" in rcs[2][1], rcs)
+    mdoc = json.loads(json.dumps(cdoc))
+    mdoc["jobs"]["d"] = rdoc["jobs"]["d"]
+    mdoc["jobs"]["plan"]["outputs"]["jobs"] = "${{ steps.plan.outputs.jobs || '[\"a\",\"b\",\"d\"]' }}"
+    bad = check_calls({"ci.yml": mdoc}, dparts)
+    check("a matrices fallback short of a dynamic matrix's rows is named",
+          len(bad) == 1 and "output matrices" in bad[0] and '"d":["p","q"]' in bad[0], bad)
+    print(f"lane-verdicts selftest: {total - failed}/{total} arm(s) pass")
+    return 1 if failed else 0
+
+
+#: The words of a call: flags, and options that take the next word as their value.
+FLAGS = ("--plan", "--record", "--pending", "--audit", "--apply", "--profile", "--table-key", "--unjudged",
+         "--made")
+VALUED = ("--workflow", "--out", "--manifest", "--run", "--repo", "--attempt", "--plan-file", "--rev",
+          "--simulate", "--table")
+
+
+def parse_call(argv: list[str]) -> tuple[str, dict[str, str]] | None:
+    """The command a call names and its options, or None for a call this script refuses (it
+    prints its docstring and exits 2). `check_calls` holds each workflow's call to it."""
+    if argv == ["--selftest"]:
+        return "selftest", {}
+    if argv == ["--check"]:
+        return "check", {}
+    opts: dict[str, str] = {}
+    it = iter(argv)
+    for word in it:
+        if word in FLAGS:
+            opts[word] = ""
+        elif word in VALUED:
+            value = next(it, None)
+            if value is None:
+                return None
+            opts[word] = value
+        else:
+            return None
+    if "--simulate" in opts and set(opts) <= {"--simulate", "--rev"}:
+        return "simulate", opts
+    if "--plan" in opts and "--out" in opts and opts.get("--workflow") in WORKFLOWS:
+        return "plan", opts
+    if "--table-key" in opts and set(opts) <= {"--table-key", "--rev"}:
+        return "table-key", opts
+    if set(opts) == {"--made", "--plan-file"}:
+        return "made", opts
+    pending = {"--record", "--pending", "--repo", "--manifest", "--out"}
+    if "--pending" in opts and set(opts) <= pending and {"--record", "--repo", "--out"} <= set(opts):
+        return "record-pending", opts
+    if "--record" in opts and "--pending" not in opts \
+            and all(k in opts for k in ("--run", "--attempt", "--plan-file", "--repo", "--out")):
+        return "record", opts
+    if "--unjudged" in opts and "--run" in opts and "--repo" in opts \
+            and set(opts) <= {"--unjudged", "--run", "--attempt", "--repo", "--plan-file", "--apply"}:
+        return "unjudged", opts
+    return None
+
+
+def main(argv: list[str]) -> int:
+    call = parse_call(argv)
+    if call is None:
+        print(__doc__, file=sys.stderr)
+        return 2
+    cmd, opts = call
+    if cmd == "selftest":
+        return selftest()
+    if cmd == "check":
+        return cmd_check()
+    if cmd == "simulate":
+        return cmd_simulate(opts["--simulate"], opts.get("--rev", "HEAD"))
+    if cmd == "table-key":
+        print(table_key(ROOT, opts.get("--rev", "HEAD")))
+        return 0
+    if cmd == "made":
+        return cmd_made(Path(opts["--plan-file"]))
+    if cmd == "unjudged":
+        return cmd_unjudged(opts["--repo"], opts["--run"], int(opts["--attempt"]) if opts.get("--attempt") else None,
+                            Path(opts["--plan-file"]) if opts.get("--plan-file") else None, "--apply" in opts)
+    if cmd == "record-pending":
+        return cmd_record_pending(opts["--repo"], opts.get("--manifest"), Path(opts["--out"]))
+    if cmd == "record":
+        return cmd_record(opts["--repo"], opts["--run"], int(opts["--attempt"]), Path(opts["--plan-file"]),
+                          opts.get("--manifest"), Path(opts["--out"]))
+
+    def plan() -> int:
+        return cmd_plan(opts["--workflow"], Path(opts["--out"]), opts.get("--manifest"), "--audit" in opts,
+                        opts.get("--rev", "HEAD"), opts.get("--run", ""), opts.get("--repo"),
+                        "--apply" in opts, Path(opts["--table"]) if opts.get("--table") else None)
+    if "--profile" not in opts:
+        return plan()
+    import cProfile
+    import pstats
+
+    profile = cProfile.Profile()
+    rc = profile.runcall(plan)
+    pstats.Stats(profile, stream=sys.stdout).sort_stats("cumulative").print_stats(40)
+    return rc
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

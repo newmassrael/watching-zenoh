@@ -6,7 +6,7 @@
 //!
 //! A node that is not told where to connect looks for peers and routers on the multicast group
 //! and opens a session to the first it finds (a client) or to each it is willing to (a peer).
-//! Most of the nodes to be found here are a bare responder from the runtime, answering with the
+//! Most of the nodes to be found here are a bare responder (`scout_stand_in`), answering with the
 //! locator of a wz listener, on a group of its own, so no node outside the test can answer: it
 //! pins the finding half alone. The last two rows put a wz SESSION in its place, which answers
 //! for itself (R3071), and one that is told not to.
@@ -28,6 +28,7 @@
 
 #![cfg(all(feature = "peer", feature = "scout"))]
 
+use crate::opened::Opened;
 use std::ffi::{c_void, CString};
 use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -36,9 +37,9 @@ use std::time::{Duration, Instant};
 
 use wz_capi_c::abi::{
     z_loaned_hello_t, z_loaned_sample_t, z_moved_bytes_t, z_moved_closure_hello_t,
-    z_moved_closure_sample_t, z_moved_config_t, z_moved_session_t, z_owned_bytes_t,
-    z_owned_closure_hello_t, z_owned_closure_sample_t, z_owned_config_t, z_owned_session_t,
-    z_owned_subscriber_t, z_view_keyexpr_t,
+    z_moved_closure_sample_t, z_moved_config_t, z_owned_bytes_t, z_owned_closure_hello_t,
+    z_owned_closure_sample_t, z_owned_config_t, z_owned_session_t, z_owned_subscriber_t,
+    z_view_keyexpr_t,
 };
 use wz_capi_c::bytes::z_bytes_copy_from_str;
 use wz_capi_c::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
@@ -46,12 +47,13 @@ use wz_capi_c::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
 use wz_capi_c::put::z_put;
 use wz_capi_c::result::{Z_EINVAL, Z_ENETWORK, Z_OK};
 use wz_capi_c::scout::{z_closure_hello, z_scout, z_scout_options_t, Z_WHATAMI_PEER};
-use wz_capi_c::session::{z_close, z_open, z_session_drop, z_session_loan, z_session_loan_mut};
+use wz_capi_c::session::{z_close, z_open, z_session_loan, z_session_loan_mut};
 use wz_capi_c::sub::{z_closure_sample, z_declare_subscriber};
 use wz_capi_c::zid::z_info_zid;
-use wz_runtime_tokio::scouting_responder::{serve, ResponderIdentity, ScoutingResponder};
-use wz_runtime_tokio::{McastSocketConfig, UdpDriver};
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
+
+use crate::scout_stand_in::Responder;
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
 const KEYEXPR: &str = "wz/scouting-open/demo";
 
@@ -66,7 +68,7 @@ fn group(n: u16) -> (Ipv4Addr, u16, String) {
 }
 
 /// Open with `entries` inserted as json5 values, returning the result code and the session.
-unsafe fn open_with(entries: &[(&str, String)]) -> (i8, z_owned_session_t) {
+unsafe fn open_with(entries: &[(&str, String)]) -> (i8, Opened) {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     for (key, value) in entries {
@@ -83,12 +85,12 @@ unsafe fn open_with(entries: &[(&str, String)]) -> (i8, z_owned_session_t) {
         (&mut cfg as *mut z_owned_config_t).cast::<z_moved_config_t>(),
         std::ptr::null(),
     );
-    (rc, session)
+    (rc, Opened::new(session))
 }
 
-unsafe fn close_session(mut session: z_owned_session_t) {
-    let _ = z_close(z_session_loan_mut(&mut session), std::ptr::null_mut());
-    z_session_drop((&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>());
+unsafe fn close_session(mut session: Opened) {
+    let _ = z_close(z_session_loan_mut(&mut *session), std::ptr::null_mut());
+    drop(session);
 }
 
 struct CountCtx {
@@ -146,69 +148,20 @@ unsafe fn put_until_it_arrives(publisher: &z_owned_session_t, hits: &Arc<AtomicU
     hits.load(Ordering::SeqCst) > 0
 }
 
-/// A responder on `group` that answers every Scout with the Hello of the node `zid` listening at
-/// `locator`, until dropped. It is the runtime's own, on a runtime of its own thread.
-struct Responder {
-    stop: Option<tokio::sync::oneshot::Sender<()>>,
-    thread: Option<std::thread::JoinHandle<()>>,
-}
-
-impl Responder {
-    fn start(group: Ipv4Addr, port: u16, zid: Vec<u8>, locator: String) -> Self {
-        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-        let (ready_tx, ready) = std::sync::mpsc::channel::<()>();
-        let thread = std::thread::spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("a runtime for the responder");
-            runtime.block_on(async move {
-                let socket = McastSocketConfig::of_policy(
-                    &wz_runtime_tokio::policy::SessionPolicy::defaults(),
-                );
-                let driver = UdpDriver::bind_multicast(group, port, socket)
-                    .await
-                    .expect("the responder joins its group");
-                let identity = ResponderIdentity::try_new(
-                    wz_runtime_tokio::session_glue::WhatAmI::Peer,
-                    zid,
-                    vec![locator],
-                )
-                .expect("a responder identity");
-                let responder = ScoutingResponder::new(driver, identity);
-                // The group is joined: a Scout sent from here on is heard.
-                let _ = ready_tx.send(());
-                tokio::select! {
-                    _ = serve(responder, |_| {}) => {}
-                    _ = stopped => {}
-                }
-            });
-        });
-        ready.recv().expect("the responder is up");
-        Self {
-            stop: Some(stop),
-            thread: Some(thread),
-        }
-    }
-}
-
-impl Drop for Responder {
-    fn drop(&mut self) {
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
-        }
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-    }
-}
-
 /// A peer that is told nothing finds the node that answers its Scout, opens a session to it,
 /// and a sample the found node publishes reaches the peer: the open returns when the connection
 /// is up and not after the whole scouting delay, which is what a scouted open is for.
 #[test]
 #[ignore = "multicast loopback e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
 fn a_peer_that_scouts_connects_to_the_node_that_answers() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_peer_that_scouts_connects_to_the_node_that_answers),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let (group_ip, group_port, group_text) = group(1);
     let port = free_port();
     // SAFETY: fresh configs and sessions; `found` is the node the responder names.
@@ -222,7 +175,7 @@ fn a_peer_that_scouts_connects_to_the_node_that_answers() {
     assert_eq!(rc, Z_OK);
     // The zid the INIT carries is the one with its trailing zeros trimmed, which is what a
     // Hello names and what the dial checks the link it opened against.
-    let padded = unsafe { z_info_zid(z_session_loan(&found)) }.id;
+    let padded = unsafe { z_info_zid(z_session_loan(&*found)) }.id;
     let wire_len = padded.iter().rposition(|b| *b != 0).map_or(1, |at| at + 1);
     let _responder = Responder::start(
         group_ip,
@@ -306,6 +259,14 @@ fn a_peer_with_a_live_endpoint_opens_at_once_though_it_scouts() {
 #[test]
 #[ignore = "multicast loopback e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
 fn a_client_that_scouts_connects_to_the_node_that_answers() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_client_that_scouts_connects_to_the_node_that_answers),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let (group_ip, group_port, group_text) = group(2);
     let port = free_port();
     // SAFETY: fresh configs and sessions.
@@ -317,7 +278,7 @@ fn a_client_that_scouts_connects_to_the_node_that_answers() {
         ])
     };
     assert_eq!(rc, Z_OK);
-    let padded = unsafe { z_info_zid(z_session_loan(&found)) }.id;
+    let padded = unsafe { z_info_zid(z_session_loan(&*found)) }.id;
     let wire_len = padded.iter().rposition(|b| *b != 0).map_or(1, |at| at + 1);
     let _responder = Responder::start(
         group_ip,
@@ -359,6 +320,14 @@ fn a_client_that_scouts_connects_to_the_node_that_answers() {
 #[test]
 #[ignore = "multicast loopback e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
 fn a_client_does_not_hold_a_link_to_a_node_other_than_the_one_that_answered() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_client_does_not_hold_a_link_to_a_node_other_than_the_one_that_answered),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let (group_ip, group_port, group_text) = group(4);
     let port = free_port();
     // SAFETY: fresh configs and sessions; `stranger` listens where the responder points.
@@ -401,6 +370,14 @@ fn a_client_does_not_hold_a_link_to_a_node_other_than_the_one_that_answered() {
 #[test]
 #[ignore = "multicast loopback e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
 fn a_client_does_not_open_to_a_node_whose_locator_refuses() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_client_does_not_open_to_a_node_whose_locator_refuses),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let (group_ip, group_port, group_text) = group(3);
     let dead = free_port();
     let _responder = Responder::start(
@@ -429,6 +406,14 @@ fn a_client_does_not_open_to_a_node_whose_locator_refuses() {
 #[test]
 #[ignore = "multicast loopback e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
 fn a_wz_session_is_found_by_a_session_that_scouts() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_wz_session_is_found_by_a_session_that_scouts),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let (_, _, group_text) = group(8);
     let port = free_port();
     // SAFETY: fresh configs and sessions.
@@ -482,6 +467,16 @@ fn a_wz_session_is_found_by_a_session_that_scouts() {
 #[test]
 #[ignore = "multicast loopback e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
 fn a_wz_session_with_multicast_scouting_disabled_is_not_found_and_without_the_key_it_is() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(
+            a_wz_session_with_multicast_scouting_disabled_is_not_found_and_without_the_key_it_is
+        ),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let (_, _, group_text) = group(12);
     for (enabled, expected) in [(None, Z_OK), (Some("false"), Z_ENETWORK)] {
         let port = free_port();
@@ -530,6 +525,14 @@ fn a_wz_session_with_multicast_scouting_disabled_is_not_found_and_without_the_ke
 #[test]
 #[ignore = "multicast loopback e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
 fn a_wz_session_told_not_to_answer_is_not_found() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_wz_session_told_not_to_answer_is_not_found),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let (_, _, group_text) = group(9);
     let port = free_port();
     // SAFETY: fresh configs and sessions.
@@ -569,6 +572,14 @@ fn a_wz_session_told_not_to_answer_is_not_found() {
 #[test]
 #[ignore = "multicast loopback e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
 fn a_wz_peer_that_states_no_listener_is_found_at_the_one_it_binds() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_wz_peer_that_states_no_listener_is_found_at_the_one_it_binds),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let (_, _, group_text) = group(10);
     // SAFETY: fresh configs and sessions.
     let (rc, found) = unsafe {
@@ -614,6 +625,14 @@ fn a_wz_peer_that_states_no_listener_is_found_at_the_one_it_binds() {
 #[test]
 #[ignore = "multicast loopback e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
 fn a_wz_peer_that_states_an_empty_listener_list_has_nothing_to_dial() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_wz_peer_that_states_an_empty_listener_list_has_nothing_to_dial),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let (_, _, group_text) = group(11);
     // SAFETY: fresh configs and sessions.
     let (rc, bare) = unsafe {
@@ -716,6 +735,14 @@ fn z_scout_reads_its_group_as_zenohs_socket_and_refuses_a_pico_locator() {
 #[test]
 #[ignore = "multicast loopback e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
 fn z_scout_finds_the_node_answering_on_the_group_its_config_names() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(z_scout_finds_the_node_answering_on_the_group_its_config_names),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let (group_ip, group_port, group_text) = group(14);
     let _responder = Responder::start(
         group_ip,

@@ -272,6 +272,10 @@ fn the_field_document_counts_the_folded_copies() {
     for key in ["\"folded_copies\":4", "\"folded_copies\":3", "\"syns\":1"] {
         assert_eq!(doc.matches(key).count(), 1, "{key}: {doc}");
     }
-    let unresent = "\"retransmits\":{\"timeout\":0,\"fast\":0,\"spurious\":0,\"events\":[]}";
+    let unresent = concat!(
+        "\"retransmits\":{\"timeout\":0,\"fast\":0,\"spurious\":0,\"probe\":0,",
+        "\"events\":[],",
+        "\"dsacked\":{\"timeout\":0,\"fast\":0,\"spurious\":0,\"probe\":0}}"
+    );
     assert_eq!(doc.matches(unresent).count(), 2, "{doc}");
 }

@@ -36,7 +36,8 @@ use wz_capi_pico::config_policy::{
 use wz_capi_pico::device_requires::zext_config_get_device_requires;
 use wz_capi_pico::key_ids::{zext_config_set_key_ids, zext_config_set_key_wire_form};
 use wz_capi_pico::result::{
-    ZResult, ZEXT_ERR_POLICY_OFF, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_OK,
+    ZResult, ZEXT_ERR_POLICY_OFF, Z_EINVAL, Z_ERR_CONFIG_FAILED_INSERT, Z_ERR_CONFIG_INVALID_VALUE,
+    Z_OK,
 };
 use wz_capi_pico::{
     z_config_clone, z_config_default, z_config_drop, z_config_loan, z_config_loan_mut,
@@ -67,9 +68,11 @@ fuzz_target!(|data: &[u8]| {
         match op % 8 {
             0 => {
                 let text = r.c_field();
+                // The document writes its members other than `zext` to the config's keys, which
+                // may have no room left for them.
                 twice(
                     "config_document",
-                    &[Z_OK, Z_ERR_CONFIG_INVALID_VALUE],
+                    &[Z_OK, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_CONFIG_FAILED_INSERT],
                     || {
                         // SAFETY: `loan` is a live config; `text` is NUL-terminated.
                         unsafe { zext_config_apply_document(loan, text.as_ptr()) }
@@ -114,11 +117,19 @@ fuzz_target!(|data: &[u8]| {
             }
             5 => {
                 let text = r.c_field();
-                // No machine of the process takes its runtime's limits in this target, so the
-                // door never answers that they were taken.
+                // The config this target makes is the process's first object, which in a build
+                // that lays the event log or the clock registry in its block takes the runtime's
+                // limits (`zext_runtime_limits_apply_document`): there a document the door reads
+                // is refused as taken, and elsewhere no machine of this target takes them. One it
+                // does not read is refused as invalid either way.
+                let read = if cfg!(any(feature = "event-ring", feature = "clock-source")) {
+                    Z_EINVAL
+                } else {
+                    Z_OK
+                };
                 twice(
                     "runtime_limits_document",
-                    &[Z_OK, Z_ERR_CONFIG_INVALID_VALUE],
+                    &[read, Z_ERR_CONFIG_INVALID_VALUE],
                     || {
                         // SAFETY: `text` is NUL-terminated.
                         unsafe { zext_runtime_limits_apply_document(text.as_ptr()) }

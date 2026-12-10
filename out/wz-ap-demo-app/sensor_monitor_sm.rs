@@ -352,6 +352,7 @@ impl SensorMonitorInject for ::sce_rust_runtime::Engine<SensorMonitorPolicy> {
     }
 }
 
+
 // ======================================================================
 // Policy struct
 // ======================================================================
@@ -372,8 +373,6 @@ pub struct SensorMonitorPolicy {
     // under no_std, so a machine is never instantiated as a child and this
     // identity is dead. Mirrors the `parent_external_queue` / `invoke` module gate.
     pub invoke_id: String,
-    // W3C SCXML 6.5: Child session ID for finalize origin matching.
-    pub child_session_id: String,
     // W3C SCXML C.1: the id of the session that invoked this one, whose
     // published location reaches it as `#_parent` does (docs/adr/0090);
     // empty for a session its host started.
@@ -394,8 +393,6 @@ impl SensorMonitorPolicy {
 
             ::sce_rust_runtime::place::put(::core::ptr::addr_of_mut!((*sce_policy).invoke_id), || String::new());
 
-            ::sce_rust_runtime::place::put(::core::ptr::addr_of_mut!((*sce_policy).child_session_id), || String::new());
-
             ::sce_rust_runtime::place::put(::core::ptr::addr_of_mut!((*sce_policy).parent_session_id), || String::new());
 
 
@@ -407,8 +404,6 @@ impl SensorMonitorPolicy {
                 parent_external_queue: _,
 
                 invoke_id: _,
-
-                child_session_id: _,
 
                 parent_session_id: _,
 

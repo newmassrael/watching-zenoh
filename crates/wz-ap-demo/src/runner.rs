@@ -1759,6 +1759,14 @@ fn install_session_handles(
     let advanced_recovery = declare_spec.advanced_recovery;
     let advanced_recovery_heartbeat = declare_spec.advanced_recovery_heartbeat;
     let advanced_recovery_periodic_ms = declare_spec.advanced_recovery_periodic_ms;
+    // One reading of the five for the lines either engine prints (`advanced_lines`).
+    let advanced_asked = crate::advanced_lines::SubscriberAsked {
+        history_max: advanced_history_max,
+        history_max_age: advanced_history_max_age,
+        recovery: advanced_recovery,
+        recovery_heartbeat: advanced_recovery_heartbeat,
+        recovery_periodic_ms: advanced_recovery_periodic_ms,
+    };
     let subscriber = key.and_then(|filter| {
         let key_for_callback = filter.clone();
         // R311ou — `--key` now declares a ROUTED subscriber: register the local
@@ -2264,17 +2272,16 @@ fn install_session_handles(
                 // assertion is a BYTE-EXACTNESS claim about what a foreign
                 // zenoh-ext cache replayed, and a length alone cannot carry it.
                 log::info!(
-                    "wz-ap-demo: ADVANCED SAMPLE filter='{}' keyexpr='{}' payload='{}'",
-                    key_for_sample,
-                    sample.keyexpr,
-                    String::from_utf8_lossy(&sample.payload),
+                    "{}",
+                    crate::advanced_lines::sample(
+                        &key_for_sample,
+                        &sample.keyexpr,
+                        &sample.payload
+                    )
                 );
             },
             move |miss| {
-                log::info!(
-                    "wz-ap-demo: ADVANCED MISS filter='{key_for_miss}' missed={}",
-                    miss.nb(),
-                );
+                log::info!("{}", crate::advanced_lines::miss(&key_for_miss, miss.nb()));
             },
         );
         match declared {
@@ -2288,14 +2295,12 @@ fn install_session_handles(
                 // existing substring assertion moves
                 // (`feedback_extend_a_log_line_at_the_end`).
                 log::info!(
-                    "wz-ap-demo: DECLARED ADVANCED SUBSCRIBER keyexpr='{filter}' \
-                     history_max={advanced_history_max:?} \
-                     history_max_age={advanced_history_max_age:?} \
-                     recovery={advanced_recovery} \
-                     recovery_heartbeat={advanced_recovery_heartbeat} \
-                     recovery_periodic_ms={advanced_recovery_periodic_ms:?} \
-                     heartbeat_channel_live={}",
-                    sub.heartbeat_channel_is_live(),
+                    "{}",
+                    crate::advanced_lines::subscriber_declared(
+                        filter,
+                        &advanced_asked,
+                        sub.heartbeat_channel_is_live()
+                    )
                 );
                 Some(sub)
             }
@@ -2315,13 +2320,8 @@ fn install_session_handles(
     #[cfg(not(feature = "advanced"))]
     if let Some(filter) = advanced_subscriber_keyexpr {
         log::warn!(
-            "wz-ap-demo: --advanced-subscribe='{filter}' is INERT (built without \
-             the `advanced` feature); no history GET will be issued \
-             (ignored: history_max={advanced_history_max:?} \
-             history_max_age={advanced_history_max_age:?} \
-             recovery={advanced_recovery} \
-             recovery_heartbeat={advanced_recovery_heartbeat} \
-             recovery_periodic_ms={advanced_recovery_periodic_ms:?})"
+            "{}",
+            crate::advanced_lines::subscriber_inert(filter, &advanced_asked)
         );
     }
 
@@ -2457,17 +2457,7 @@ fn spawn_background_tasks(
     // The `advanced`-OFF arm, loud for the same reason as the subscriber twin.
     #[cfg(not(feature = "advanced"))]
     if let Some(spec) = advanced_publish_spec {
-        log::warn!(
-            "wz-ap-demo: --advanced-publish='{}' is INERT (built without the \
-             `advanced` feature); no cache will be declared. Also ignored: \
-             value='{}' count={} cache_max={:?} interval_ms={} heartbeat_ms={:?}",
-            spec.keyexpr,
-            spec.value,
-            spec.count,
-            spec.cache_max,
-            spec.interval_ms,
-            spec.heartbeat_ms,
-        );
+        log::warn!("{}", crate::advanced_lines::publisher_inert(&spec));
     }
 
     // R311ot — no declare_task: all outbound declares (subscriber / queryable /
@@ -4069,7 +4059,7 @@ async fn resolve_dial_targets(
 /// hold-only). It accepts and also dials out to form a mesh. Binds `listen`, parses the
 /// `dial_targets` (TCP socket addresses for this atom), then runs the library
 /// [`peer_loop`](wz::runtime_tokio::accept_loop::peer_loop) with a
-/// [`RouterForwarder`](wz::runtime_tokio::router_forward::RouterForwarder) at node mode
+/// [`TokioRouter`](wz::runtime_tokio::router_forward::TokioRouter) at node mode
 /// Peer (item 751 step 7): each held face feeds a peer-hat topology graph, the
 /// peer periodically floods its own link-state so neighbours converge, and an
 /// inbound link-state is re-flooded onward (transitive mesh propagation). Each
@@ -4242,6 +4232,35 @@ fn lifecycle_node_key(
     None
 }
 
+/// The id the node hosts the entity on `key` under, the next of its one count `ids`, which every
+/// entity it hosts on its forwarder takes, as upstream's runtime numbers each
+/// (`zenoh/src/api/session.rs` @ `let id = self.0.runtime.next_id();`). `None`, said, once the
+/// count is spent: the entity is not hosted rather than hosted under an id another holds.
+#[cfg(any(
+    feature = "routing-peer",
+    all(
+        feature = "router-hat-router",
+        any(
+            feature = "adminspace-router-linkstate",
+            feature = "session-close-ingress",
+            all(
+                feature = "adminspace-write",
+                any(feature = "router-connect-reconcile", feature = "router-config-mutate")
+            )
+        )
+    )
+))]
+fn host_id(
+    ids: &wz::runtime_tokio::router_forward::NodeIds,
+    key: &str,
+) -> Option<wz::runtime_tokio::router_forward::EntityId> {
+    let id = ids.take();
+    if id.is_none() {
+        log::error!("wz-ap-demo: no entity id is left; {key} is not hosted");
+    }
+    id
+}
+
 /// Say once to whom the session lifecycle verbs this host serves are granted.
 #[cfg(feature = "session-close-ingress")]
 fn log_lifecycle_verbs(whatami: &str, grants: &wz::runtime_tokio::lifecycle_query::HeapGrants) {
@@ -4284,6 +4303,7 @@ fn host_session_lifecycle<D, I, M, P, E>(
             dyn FnMut(
                     &wz::runtime_tokio::query_sink::QueryRef<'_>,
                     &mut dyn wz::runtime_tokio::query_sink::ReplyOut,
+                    wz::runtime_tokio::router_forward::EntityId,
                 ) + Send,
         >,
     ) -> Result<usize, E>,
@@ -4341,7 +4361,9 @@ fn host_session_lifecycle<D, I, M, P, E>(
     let patterns = queries.guard().patterns();
     for pattern in patterns {
         let answerer = Arc::clone(&queries);
-        let handler = move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
+        let handler = move |view: &QueryRef<'_>,
+                            out: &mut dyn ReplyOut,
+                            _: wz::runtime_tokio::router_forward::EntityId| {
             let answered = answerer.guard().answer(view, out);
             log::info!(
                 "wz-ap-demo: session lifecycle query {} -> {answered:?}",
@@ -4685,7 +4707,7 @@ async fn run_peer_until(
     use crate::args::NodeKind;
     use std::time::Duration;
     use wz::runtime_tokio::accept_loop::{peer_loop, AcceptEvent, FaceSources};
-    use wz::runtime_tokio::router_forward::RouterForwarder;
+    use wz::runtime_tokio::router_forward::TokioRouter;
     use wz::runtime_tokio::routing_policy::{
         default_autoconnect_matcher, interval_from_freq, AutoConnect, DownsamplingMessage,
         DownsamplingRule, InterceptorConfig, InterceptorFlow, InterceptorLink, LowPassMessage,
@@ -4796,13 +4818,16 @@ async fn run_peer_until(
     // (`RouterForwarder::for_node` at Client); a peer runs the peer hat.
     // The forwarder's machines read the node's snapshot, the one its sessions are handed, and its
     // clock the node's runtime limits.
-    let forwarder = RouterForwarder::for_node(
+    let forwarder = TokioRouter::for_node_with_clock(
         role,
         Zid::from_slice(&params.zid),
+        wz::runtime_tokio::router_forward::router_clock(),
         opts.timestamping.map_for(role),
         &params.policy,
         &tuning.runtime_limits,
     );
+    // The node's one count of the entities it hosts on the forwarder.
+    let ids = wz::runtime_tokio::router_forward::NodeIds::new();
     let forwarder = forwarder
         .with_limits(&params.limits)
         .with_drop_future_timestamp(opts.timestamping.drop_future_timestamp())
@@ -5241,8 +5266,13 @@ async fn run_peer_until(
         // `fn linkstate_data(prefix: &keyexpr, context: &AdminContext, query: Query) {`).
         #[cfg(feature = "adminspace-router-linkstate")]
         let linkstate_view = forwarder.linkstate_regions_view();
+        // The planes of the router tables this peer's node holds, for the same reason.
+        #[cfg(feature = "adminspace-router-linkstate")]
+        let table_limits_view = forwarder.table_limits_view();
         let node_stats_h = node_stats.clone();
-        let handler = move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
+        let handler = move |view: &QueryRef<'_>,
+                            out: &mut dyn ReplyOut,
+                            _: wz::runtime_tokio::router_forward::EntityId| {
             let admin_read =
                 wz::runtime_tokio::admin_read_permit(&shared.guard().admin_permissions());
             let config_json = shared.guard().to_admin_json();
@@ -5273,7 +5303,7 @@ async fn run_peer_until(
             // set; e.g. storage_manager under `storage-backend`). Empty without the
             // feature so the answerer's `plugins` param stays signature-stable.
             #[cfg(feature = "adminspace-plugins-handlers")]
-            let plugins = wz::runtime_tokio::compiled_plugins(&version);
+            let plugins = wz::runtime_tokio::compiled_plugins();
             #[cfg(not(feature = "adminspace-plugins-handlers"))]
             let plugins: Vec<wz::runtime_tokio::adminspace::AdminPlugin> = Vec::new();
             // R311y473 — the LIVE held-face enumeration, replacing the empty slice
@@ -5308,22 +5338,27 @@ async fn run_peer_until(
             #[cfg(feature = "adminspace-router-linkstate")]
             if whatami_str != "client" {
                 let linkstate = linkstate_view.regions_text();
+                let limits = table_limits_view.planes();
                 let rctx = AdminRouterCtx {
                     zid_hex: &zid_hex,
                     whatami: whatami_str,
                     linkstate: &linkstate,
                     successors: &[],
+                    limits: &limits,
                     read: admin_read,
                 };
                 let _ = answer_router_admin_query(view, out, &rctx);
             }
         };
-        forwarder.register_local_queryable(
-            &queryable_key,
-            wz::runtime_tokio::adminspace::ADMIN_QUERYABLE_COMPLETE,
-            Box::new(handler),
-        );
-        log::info!("wz-ap-demo peer: adminspace config GET at {config_key}");
+        if let Some(id) = host_id(&ids, &queryable_key) {
+            forwarder.register_local_queryable(
+                id,
+                &queryable_key,
+                wz::runtime_tokio::adminspace::ADMIN_QUERYABLE_COMPLETE,
+                Box::new(handler),
+            );
+            log::info!("wz-ap-demo peer: adminspace config GET at {config_key}");
+        }
 
         // The resource snapshot, under the extension root beside the router host's, with the same
         // task and the same permit: served only where the node serves its admin space at all.
@@ -5339,19 +5374,31 @@ async fn run_peer_until(
             let messages = forwarder.messages_view();
             // The task runs as long as the node does; its handle is not kept.
             drop(service.spawn(move || messages.reading()));
-            let snapshot_handler = move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
-                let read =
-                    wz::runtime_tokio::admin_read_permit(&snapshot_cfg.guard().admin_permissions());
-                if service.answer(view, out, &snapshot_zid, read) == AdminAnswerOutcome::DeniedRead
-                {
-                    log::error!(
-                        "{}",
-                        wz::runtime_tokio::adminspace::denied_read_diagnostic(view.keyexpr)
+            let snapshot_handler =
+                move |view: &QueryRef<'_>,
+                      out: &mut dyn ReplyOut,
+                      _: wz::runtime_tokio::router_forward::EntityId| {
+                    let read = wz::runtime_tokio::admin_read_permit(
+                        &snapshot_cfg.guard().admin_permissions(),
                     );
-                }
-            };
-            forwarder.register_local_queryable(&snapshot_key, true, Box::new(snapshot_handler));
-            log::info!("wz-ap-demo peer: resource snapshot hosted at {snapshot_key}");
+                    if service.answer(view, out, &snapshot_zid, read)
+                        == AdminAnswerOutcome::DeniedRead
+                    {
+                        log::error!(
+                            "{}",
+                            wz::runtime_tokio::adminspace::denied_read_diagnostic(view.keyexpr)
+                        );
+                    }
+                };
+            if let Some(id) = host_id(&ids, &snapshot_key) {
+                forwarder.register_local_queryable(
+                    id,
+                    &snapshot_key,
+                    true,
+                    Box::new(snapshot_handler),
+                );
+                log::info!("wz-ap-demo peer: resource snapshot hosted at {snapshot_key}");
+            }
         }
     }
 
@@ -5386,8 +5433,9 @@ async fn run_peer_until(
                 opener: wz::runtime_tokio::lifecycle_query::NoOpener,
             },
             |pattern, handler| {
-                forwarder.register_local_queryable(pattern, true, handler);
-                Ok::<usize, std::convert::Infallible>(0)
+                let id = host_id(&ids, pattern).ok_or("no entity id is left")?;
+                forwarder.register_local_queryable(id, pattern, true, handler);
+                Ok::<usize, &str>(0)
             },
         );
     }
@@ -5556,8 +5604,10 @@ async fn run_peer_until(
                 AdminConfigWriteOutcome::NotAWrite => {}
             }
         };
-        forwarder.register_local_subscriber(&write_key, Box::new(handler));
-        log::info!("wz-ap-demo peer: adminspace config WRITE at {write_key}");
+        if let Some(id) = host_id(&ids, &write_key) {
+            forwarder.register_local_subscriber(id, &write_key, Box::new(handler));
+            log::info!("wz-ap-demo peer: adminspace config WRITE at {write_key}");
+        }
     }
 
     // `--autoconnect`: opt this peer into gossip-autoconnect. The role matcher is
@@ -5932,7 +5982,9 @@ async fn run_peer_until(
                         // A declaration is its callback, as the pin's session has it
                         // (`docs/peer-region-hats.md`, section 12): the demo counts what
                         // arrives through `data_seen`, so the callback does nothing.
-                        forwarder.register_local_subscriber(declared_key, Box::new(|_| {}));
+                        if let Some(id) = host_id(&ids, declared_key) {
+                            forwarder.register_local_subscriber(id, declared_key, Box::new(|_| {}));
+                        }
                         if declared_key != key {
                             log::info!(
                                 "wz-ap-demo peer: subscriber {key} declared as aggregate \
@@ -6333,7 +6385,7 @@ async fn run_peer_until(
 
 /// P4 §5.21 ACTIVATION — router-hat MODE (`--router-hat <listen>`): the first wz
 /// run-mode to present a TRUE wire `WhatAmI::Router` and drive the dual-mesh
-/// [`RouterForwarder`](wz::runtime_tokio::router_forward::RouterForwarder) (the
+/// [`TokioRouter`](wz::runtime_tokio::router_forward::TokioRouter) (the
 /// zenoh `hat/router` port) over real transport. The dial+accept
 /// [`peer_loop`](wz::runtime_tokio::accept_loop::peer_loop) host, and since
 /// R2886 the one router run-mode (`--router` is its other spelling): like the
@@ -6641,7 +6693,7 @@ async fn run_router_hat_until(
     let _ = scout_listen;
     use std::time::Duration;
     use wz::runtime_tokio::accept_loop::{peer_loop_shared, AcceptEvent, FaceSources};
-    use wz::runtime_tokio::router_forward::RouterForwarder;
+    use wz::runtime_tokio::router_forward::TokioRouter;
     use wz::runtime_tokio::routing_policy::Zid;
     // Cadence of the OBSERVE-only application driver (a pure router originates no
     // data); matches the peer's so the witnesses log promptly after convergence.
@@ -6710,7 +6762,23 @@ async fn run_router_hat_until(
         dials.len()
     );
 
-    let params = demo_session_init_params(NodeKind::RouterHat, node_zid, &opts.tuning)?;
+    #[cfg_attr(not(feature = "access-acl-multicast"), allow(unused_mut))]
+    let mut params = demo_session_init_params(NodeKind::RouterHat, node_zid, &opts.tuning)?;
+    // `--govern-multicast` states the node's `govern-multicast` policy, which its router reads
+    // for the group: a wz switch with no key in the zenoh document, so the same file still starts
+    // a stock zenohd.
+    #[cfg(feature = "access-acl-multicast")]
+    if opts.govern_multicast {
+        params
+            .policy
+            .select_govern_multicast(wz::runtime_tokio::policy::GovernMulticast::On)
+            .map_err(|refused| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("--govern-multicast: {refused:?}"),
+                )
+            })?;
+    }
 
     // The dual-mesh router forwarder. Self is a WhatAmI::Router in BOTH meshes
     // (the ctor seeds both nets with Router); its zid is this node's own trusted
@@ -6737,9 +6805,10 @@ async fn run_router_hat_until(
     // The router's machines read the node's snapshot, the one its sessions are handed, and its
     // clock the node's runtime limits.
     let forwarder = Arc::new(
-        RouterForwarder::for_node(
+        TokioRouter::for_node_with_clock(
             wz::runtime_tokio::session_glue::WhatAmI::Router,
             Zid::from_slice(&params.zid),
+            wz::runtime_tokio::router_forward::router_clock(),
             node_timestamping,
             &params.policy,
             &opts.tuning.runtime_limits,
@@ -6749,6 +6818,16 @@ async fn run_router_hat_until(
         .with_south_partition(opts.south_partition.clone()),
     );
     refuse_a_refused_clock(&forwarder.node_hlc())?;
+    // The node's one count of the entities it hosts on the forwarder.
+    #[cfg(any(
+        feature = "adminspace-router-linkstate",
+        feature = "session-close-ingress",
+        all(
+            feature = "adminspace-write",
+            any(feature = "router-connect-reconcile", feature = "router-config-mutate")
+        )
+    ))]
+    let ids = wz::runtime_tokio::router_forward::NodeIds::new();
 
     // R2634 — the ONE live `WzConfig` this host runs on, built before the first
     // face so the weights it carries are what the first flood advertises. R2633
@@ -6781,10 +6860,6 @@ async fn run_router_hat_until(
                 admitted.limit, cfg.max_sessions, admitted.limiter
             );
         }
-        // Whether the group is part of the policy: a wz switch carried on the config object
-        // and not in the zenoh document, so the same file still starts a stock zenohd.
-        #[cfg(feature = "access-acl-multicast")]
-        let cfg = cfg.with_govern_multicast(opts.govern_multicast);
         // Gated on the DEMO's admin feature (this crate has no `adminspace-core`
         // of its own; that is the wz-side name the permit type lives behind), so
         // the arm is present exactly where the admin host below is.
@@ -7268,6 +7343,8 @@ async fn run_router_hat_until(
         // cannot borrow it back.
         let sessions_view = forwarder.sessions_view();
         let linkstate_view = forwarder.linkstate_regions_view();
+        // The planes of the router tables, taken here for the same reason.
+        let table_limits_view = forwarder.table_limits_view();
         // R2685 — the declaration tables, taken here for the SAME reason the
         // three views above are: the handler is stored inside the forwarder and
         // so cannot borrow it back at query time.
@@ -7293,7 +7370,9 @@ async fn run_router_hat_until(
         let node_stats_h = node_stats.clone();
         #[cfg(feature = "router-multicast-faces")]
         let membership_h = mcast_membership.clone();
-        let handler = move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
+        let handler = move |view: &QueryRef<'_>,
+                            out: &mut dyn ReplyOut,
+                            _: wz::runtime_tokio::router_forward::EntityId| {
             // Resolved per GET off the shared config, exactly as the peer host does —
             // zenoh re-reads the live config inside its admin handler
             // (net/runtime/adminspace.rs:456-457). ONE read feeds BOTH the root ctx
@@ -7338,7 +7417,7 @@ async fn run_router_hat_until(
             };
             // R311y237 — the router node's compiled-in plugin registry.
             #[cfg(feature = "adminspace-plugins-handlers")]
-            let plugins = wz::runtime_tokio::compiled_plugins(&version);
+            let plugins = wz::runtime_tokio::compiled_plugins();
             #[cfg(not(feature = "adminspace-plugins-handlers"))]
             let plugins: Vec<wz::runtime_tokio::adminspace::AdminPlugin> = Vec::new();
             // R2636 (open-debt item 748) — the router's `sessions[]` transport
@@ -7428,14 +7507,17 @@ async fn run_router_hat_until(
                 );
             }
             // The ROUTER-tier legs, rendered LIVE per GET: one `linkstate/<region>`
-            // leg for each region of the router's hats, and the successor routes.
+            // leg for each region of the router's hats, the successor routes, and the planes of
+            // the router tables.
             let linkstate = linkstate_view.regions_text();
             let successors = routers_view.route_successors_hex();
+            let limits = table_limits_view.planes();
             let rctx = AdminRouterCtx {
                 zid_hex: &zid_hex,
                 whatami: whatami_str,
                 linkstate: &linkstate,
                 successors: &successors,
+                limits: &limits,
                 // The SAME resolved permit as the root ctx — read once above.
                 read: admin_read,
             };
@@ -7446,15 +7528,18 @@ async fn run_router_hat_until(
                 );
             }
         };
-        forwarder.register_local_queryable(
-            &queryable_key,
-            wz::runtime_tokio::adminspace::ADMIN_QUERYABLE_COMPLETE,
-            Box::new(handler),
-        );
-        log::info!(
-            "wz-ap-demo router-hat: adminspace router legs hosted at {queryable_key} \
-             (linkstate/<region>, route/successor)"
-        );
+        if let Some(id) = host_id(&ids, &queryable_key) {
+            forwarder.register_local_queryable(
+                id,
+                &queryable_key,
+                wz::runtime_tokio::adminspace::ADMIN_QUERYABLE_COMPLETE,
+                Box::new(handler),
+            );
+            log::info!(
+                "wz-ap-demo router-hat: adminspace router legs hosted at {queryable_key} \
+                 (linkstate/<region>, route/successor)"
+            );
+        }
 
         // The capacity report, under the extension root and not inside upstream's admin space:
         // a GET for `@/**` cannot meet it, so upstream's answers are the bytes they were. Read
@@ -7468,27 +7553,38 @@ async fn run_router_hat_until(
             let capacity_sessions = forwarder.sessions_view();
             let capacity_counters = session_ceiling.clone();
             let capacity_egress = forwarder.egress_view();
-            let capacity_handler = move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
-                let read =
-                    wz::runtime_tokio::admin_read_permit(&capacity_cfg.guard().admin_permissions());
-                let report = capacity_cfg.guard().capacity_report(
-                    capacity_sessions.admin_sessions().len(),
-                    capacity_counters.refused_over_max_sessions(),
-                    capacity_counters.refused_over_capacity(),
-                    capacity_counters.shed_over_capacity(),
-                    Some(capacity_egress.counts()),
-                );
-                if answer_capacity_query(view, out, &capacity_zid, read, &report)
-                    == AdminAnswerOutcome::DeniedRead
-                {
-                    log::error!(
-                        "{}",
-                        wz::runtime_tokio::adminspace::denied_read_diagnostic(view.keyexpr)
+            let capacity_handler =
+                move |view: &QueryRef<'_>,
+                      out: &mut dyn ReplyOut,
+                      _: wz::runtime_tokio::router_forward::EntityId| {
+                    let read = wz::runtime_tokio::admin_read_permit(
+                        &capacity_cfg.guard().admin_permissions(),
                     );
-                }
-            };
-            forwarder.register_local_queryable(&capacity_key, true, Box::new(capacity_handler));
-            log::info!("wz-ap-demo router-hat: capacity report hosted at {capacity_key}");
+                    let report = capacity_cfg.guard().capacity_report(
+                        capacity_sessions.admin_sessions().len(),
+                        capacity_counters.refused_over_max_sessions(),
+                        capacity_counters.refused_over_capacity(),
+                        capacity_counters.shed_over_capacity(),
+                        Some(capacity_egress.counts()),
+                    );
+                    if answer_capacity_query(view, out, &capacity_zid, read, &report)
+                        == AdminAnswerOutcome::DeniedRead
+                    {
+                        log::error!(
+                            "{}",
+                            wz::runtime_tokio::adminspace::denied_read_diagnostic(view.keyexpr)
+                        );
+                    }
+                };
+            if let Some(id) = host_id(&ids, &capacity_key) {
+                forwarder.register_local_queryable(
+                    id,
+                    &capacity_key,
+                    true,
+                    Box::new(capacity_handler),
+                );
+                log::info!("wz-ap-demo router-hat: capacity report hosted at {capacity_key}");
+            }
         }
 
         // The resource snapshot, under the same extension root: a task takes one on the build's
@@ -7514,19 +7610,31 @@ async fn run_router_hat_until(
                 }
                 total
             }));
-            let snapshot_handler = move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
-                let read =
-                    wz::runtime_tokio::admin_read_permit(&snapshot_cfg.guard().admin_permissions());
-                if service.answer(view, out, &snapshot_zid, read) == AdminAnswerOutcome::DeniedRead
-                {
-                    log::error!(
-                        "{}",
-                        wz::runtime_tokio::adminspace::denied_read_diagnostic(view.keyexpr)
+            let snapshot_handler =
+                move |view: &QueryRef<'_>,
+                      out: &mut dyn ReplyOut,
+                      _: wz::runtime_tokio::router_forward::EntityId| {
+                    let read = wz::runtime_tokio::admin_read_permit(
+                        &snapshot_cfg.guard().admin_permissions(),
                     );
-                }
-            };
-            forwarder.register_local_queryable(&snapshot_key, true, Box::new(snapshot_handler));
-            log::info!("wz-ap-demo router-hat: resource snapshot hosted at {snapshot_key}");
+                    if service.answer(view, out, &snapshot_zid, read)
+                        == AdminAnswerOutcome::DeniedRead
+                    {
+                        log::error!(
+                            "{}",
+                            wz::runtime_tokio::adminspace::denied_read_diagnostic(view.keyexpr)
+                        );
+                    }
+                };
+            if let Some(id) = host_id(&ids, &snapshot_key) {
+                forwarder.register_local_queryable(
+                    id,
+                    &snapshot_key,
+                    true,
+                    Box::new(snapshot_handler),
+                );
+                log::info!("wz-ap-demo router-hat: resource snapshot hosted at {snapshot_key}");
+            }
         }
     }
 
@@ -7573,8 +7681,9 @@ async fn run_router_hat_until(
                 opener,
             },
             |pattern, handler| {
-                forwarder.register_local_queryable(pattern, true, handler);
-                Ok::<usize, std::convert::Infallible>(0)
+                let id = host_id(&ids, pattern).ok_or("no entity id is left")?;
+                forwarder.register_local_queryable(id, pattern, true, handler);
+                Ok::<usize, &str>(0)
             },
         );
     }
@@ -7821,8 +7930,10 @@ async fn run_router_hat_until(
                 AdminConfigWriteOutcome::NotAWrite => {}
             }
         };
-        forwarder.register_local_subscriber(&write_key, Box::new(write_handler));
-        log::info!("wz-ap-demo router-hat: adminspace config WRITE at {write_key}");
+        if let Some(id) = host_id(&ids, &write_key) {
+            forwarder.register_local_subscriber(id, &write_key, Box::new(write_handler));
+            log::info!("wz-ap-demo router-hat: adminspace config WRITE at {write_key}");
+        }
     }
 
     // The node's id as the host loop's heartbeat names it, read before `params` moves into the
@@ -8470,25 +8581,22 @@ async fn run_router_hat_until(
     }
 }
 
-/// R311y282 — the `volume_id` the storage-host maps its hosted storages onto,
-/// per the operator's `--storage-host-dir` choice: a durable `"fs"` when a dir
-/// is given AND the `storage-backend-filesystem` backend is compiled, else the
-/// volatile default `"mem"`. Zenoh-faithful: the storage VOLUME is a HOST /
-/// deployment concern (a config-file / CLI choice), NOT a client wire selection
-/// — zenoh storages are configured on the router, not picked over a live
-/// connection. So `--storage-host-dir` is the operator declaring "this host's
-/// storages are durable", not a per-`storage-add` wire field (that wire field is
-/// the deferred §5.23 follow-up, `adminspace.rs` `parse_storage_add_payload`).
-///
-/// Gated on `adminspace-config-hotreload` — its only caller is the storage-host
-/// run-mode (`run_storage_host`, same gate); on a build without it the fn would
-/// be dead code (`-D warnings` reject).
+/// Where the storage host places a storage whose `storage-add` named no volume, per the
+/// operator's `--storage-host-dir`: on the durable filesystem volume `"fs"` when a dir is
+/// given and the `storage-backend-filesystem` backend is compiled, else on the in-memory one.
+/// The storage VOLUME is a host / deployment concern, not a client wire selection, as zenoh's
+/// storages are configured on the node that runs them; a client that names a volume gets that
+/// one. The volume and the directory a storage gets there are decided by the admin space's
+/// intent (`AdminConfigWrite::to_storage_config`), not here.
 #[cfg(feature = "adminspace-config-hotreload")]
-fn storage_host_volume_id(dir: Option<&str>) -> &'static str {
+fn unnamed_storage_volume(
+    dir: Option<&str>,
+) -> wz::runtime_tokio::adminspace::UnnamedStorageVolume {
+    use wz::runtime_tokio::adminspace::UnnamedStorageVolume;
     match dir {
         #[cfg(feature = "storage-backend-filesystem")]
-        Some(_) => "fs",
-        _ => "mem",
+        Some(_) => UnnamedStorageVolume::Filesystem(String::from("fs")),
+        _ => UnnamedStorageVolume::Memory,
     }
 }
 
@@ -8692,8 +8800,8 @@ fn admin_metadata_json_of(
 /// route this host through `Session::declare_adminspace_with_permissions_source`,
 /// or give the run-mode its own flag plus config — and this is the second. The
 /// first would have to widen the library declare to accept a DYNAMIC plugin
-/// registry, because this host's answer is `compiled_plugins_dyn(&version,
-/// storage_started)` plus the dlopen'd records; that is a library change made for
+/// registry, because this host's answer is `compiled_plugins_dyn(storage_started)`
+/// plus the dlopen'd records; that is a library change made for
 /// one caller, where `--no-admin-read` is already one spelling meaning one thing
 /// across `--peer` and `--router-hat`.
 ///
@@ -9030,10 +9138,10 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
     // onto it (zenoh-faithful: the storage VOLUME is a host/deployment concern, not a
     // client wire field). Without the dir (or without the fs backend feature) storages
     // stay on the volatile "mem" volume — the pre-y282 behavior, unchanged.
-    let hosted_volume_id = storage_host_volume_id(storage_dir.as_deref());
+    let unnamed = unnamed_storage_volume(storage_dir.as_deref());
     #[cfg(feature = "storage-backend-filesystem")]
     if let Some(ref dir) = storage_dir {
-        use wz::runtime_tokio::filesystem_storage::FilesystemVolume;
+        use wz::storage_filesystem::FilesystemVolume;
         manager.register_volume("fs", Box::new(FilesystemVolume::new(dir.clone())));
         log::info!(
             "wz-ap-demo storage-host: durable filesystem volume 'fs' rooted at {dir} \
@@ -9060,7 +9168,7 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
     // `storage-add <name>@<volume_id>:<keyexpr>`, so it is logged.
     #[cfg(all(unix, feature = "storage-mgr-dynamic-volume-loading"))]
     if let Some(dv) = dynamic_volume {
-        use wz::runtime_tokio::dynamic_volume::DynamicVolume;
+        use wz_storage_volumes::dynamic_volume::DynamicVolume;
         // The `capability()` call below is the Volume trait's, and it is logged
         // rather than merely read: whether the loaded volume claims Durable is the
         // one thing an operator needs to see before trusting a storage to it.
@@ -9172,7 +9280,7 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
     // say the host has no volumes, which is a different claim from "no storages".
     // Refreshed at exactly the site `storage_started` is, so the sub-tree and the
     // Started bit can never disagree about which moment they describe.
-    let storage_leaves = Arc::new(std::sync::Mutex::new(manager.admin_status_leaves(&version)));
+    let storage_leaves = Arc::new(std::sync::Mutex::new(manager.admin_status_leaves()));
     // The intent stash the config-write handler fills, drained + applied in the
     // dispatch closure. A std `Mutex` (Send + Sync), NOT the wz `sync::Mutex` aliased
     // at the top of this module — the buffer crosses the Send+'static handler boundary.
@@ -9261,15 +9369,14 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
 
         // ── admin GET queryable (Send+'static: captures storage_started + Strings) ──
         // Mirrors run_peer's --config-queryable handler (runner.rs answer path) but
-        // swaps compiled_plugins -> compiled_plugins_dyn(&version, storage_started) so
+        // swaps compiled_plugins -> compiled_plugins_dyn(storage_started) so
         // the plugins leg reports Started iff a storage is live.
         let get_started = storage_started.clone();
         // R311y828 — the sub-tree snapshot, cloned per declare like the flag above.
         let get_leaves = storage_leaves.clone();
         // R2645 — no `get_zid`: the ctx this host used to build by hand is now the
         // library's, and it derives the zid from the session's own params.
-        let get_version = version.clone();
-        // Cloned per-declare like `get_version`: the closure is `Send + 'static`,
+        // Cloned per-declare: the closure is `Send + 'static`,
         // so it owns a handle rather than borrowing. R2820 — a handle to the
         // LIVE records, re-read per GET, since a config write changes them.
         let get_plugin_records = plugin_records.clone();
@@ -9294,7 +9401,7 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
         //
         // ⚠ The key is unchanged: the seam derives `admin_queryable_key(zid, whatami)`,
         // which is the same function that built `queryable_key` above.
-        let get_version_arg = get_version.clone();
+        let get_version_arg = version.clone();
         let get_stats = node_stats.clone();
         let _admin_queryable: Option<Queryable> = match session.declare_adminspace_with_live_inputs(
             get_version_arg,
@@ -9303,7 +9410,7 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
                 // The DYNAMIC registry: storage_manager is Started when a storage is
                 // live (!manager.is_empty(), reflected into storage_started), Loaded
                 // otherwise. This is what binds the witness to REAL add_storage.
-                let mut plugins = compiled_plugins_dyn(&get_version, get_started.load(Relaxed));
+                let mut plugins = compiled_plugins_dyn(get_started.load(Relaxed));
                 // R311y828 — and the subsystem's OWN admin sub-tree, which is what
                 // makes `storage_manager` introspectable rather than merely listed.
                 // Matched by id rather than by index: the registry gains entries
@@ -9319,7 +9426,7 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
                 // R311y492 — the dlopen'd plugins join the SAME slice as the
                 // statically composed subsystems, which is the whole point: one
                 // admin surface, and the only difference visible on the wire is
-                // the `path` field (a real `.so` vs `"__static__"`).
+                // the `path` field (a real `.so` vs `"__static_lib__"`).
                 plugins.extend(
                     get_plugin_records
                         .lock()
@@ -9462,7 +9569,7 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
             storage_started.store(!manager.is_empty(), Relaxed);
             *storage_leaves
                 .lock()
-                .expect("storage admin leaves poisoned") = manager.admin_status_leaves(&version);
+                .expect("storage admin leaves poisoned") = manager.admin_status_leaves();
         }
 
         // ── the per-iteration dispatch closure ──
@@ -9477,14 +9584,13 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
         let session_for_dispatch = session.clone();
         let dispatch_pending = pending.clone();
         let dispatch_started = storage_started.clone();
-        // R311y828 — the sub-tree snapshot, refreshed next to the flag below, and
-        // the version it stamps. Cloned per iteration like every other capture here
-        // rather than borrowed, so the closure's captures stay uniform.
+        // R311y828 — the sub-tree snapshot, refreshed next to the flag below.
+        // Cloned per iteration like every other capture here rather than
+        // borrowed, so the closure's captures stay uniform.
         let dispatch_leaves = storage_leaves.clone();
-        let dispatch_version = version.clone();
         let dispatch_zid = node_zid;
-        // The operator-chosen host volume every AddStorage is mapped onto (Copy).
-        let dispatch_volume_id = hosted_volume_id;
+        // Where the operator places every AddStorage that names no volume.
+        let dispatch_unnamed = unnamed.clone();
         // R2787 — the live config, for the `plugins/...` writes the subscriber
         // stashes: they are applied HERE, with the manager as their sink.
         #[cfg(feature = "zenoh-config")]
@@ -9506,40 +9612,13 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
             };
             for intent in &drained {
                 match intent {
-                    AdminConfigWrite::AddStorage {
-                        name,
-                        volume_id: named_volume,
-                        ..
-                    } => {
-                        match intent.to_storage_config() {
-                            Some(mut cfg) => {
-                                // R311y497 — the host's volume choice applies ONLY
-                                // when the client named none. Before this, the
-                                // override was unconditional because the wire could
-                                // not carry a volume, which made every registered
-                                // volume beyond the host's own flag unreachable.
-                                // A client that NAMES a volume gets that volume, or
-                                // a VolumeNotFound it can see — not a silent
-                                // substitution, which is the shape that would make
-                                // a durable-looking storage volatile.
-                                if named_volume.is_none() {
-                                    cfg.volume_id = dispatch_volume_id.to_string();
-                                    // R2802 — upstream's fs volume REQUIRES a
-                                    // per-storage `dir`. A storage this host maps
-                                    // onto its own volume named no volume at all,
-                                    // so the host names the directory too: the
-                                    // storage's own name, which is the layout
-                                    // `--storage-host-dir` has always produced
-                                    // (`<dir>/<name>`).
-                                    if cfg.volume_id == "fs" && cfg.volume_cfg.is_empty() {
-                                        cfg.volume_cfg.push((
-                                            String::from("dir"),
-                                            wz::runtime_tokio::json5::Json5Value::String(
-                                                name.clone(),
-                                            ),
-                                        ));
-                                    }
-                                }
+                    AdminConfigWrite::AddStorage { name, .. } => {
+                        // R311y497 — the host's placement applies ONLY when the client named no
+                        // volume: a client that NAMES one gets that volume, or a VolumeNotFound
+                        // it can see, never a silent substitution that would make a
+                        // durable-looking storage volatile.
+                        match intent.to_storage_config(&dispatch_unnamed) {
+                            Some(Ok(mut cfg)) => {
                                 // R311y503 — the HOST's garbage-collection
                                 // policy, applied to every storage it spawns.
                                 // Host-side by design (see `StorageGcArgs`):
@@ -9602,6 +9681,9 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
                                     ),
                                 }
                             }
+                            Some(Err(refusal)) => log::warn!(
+                                "wz-ap-demo storage-host: add_storage '{name}' refused: {refusal}"
+                            ),
                             None => log::warn!(
                                 "wz-ap-demo storage-host: AddStorage intent produced no \
                              StorageConfig; ignored"
@@ -9638,7 +9720,7 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
                         // (`plugins/zenoh-backend-traits/src/config.rs` @
                         // `pub fn backend(&self) -> &str {`).
                         let backend_name = backend.as_deref().unwrap_or(volume_id.as_str());
-                        match wz::runtime_tokio::storage_manager_service::build_volume(
+                        match wz_storage_volumes::volume_build::build_volume(
                             backend_name,
                             volume_cfg,
                         ) {
@@ -9780,8 +9862,7 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
             // pre-add snapshot (or the reverse after a `storage-del`).
             *dispatch_leaves
                 .lock()
-                .expect("storage admin leaves poisoned") =
-                manager.admin_status_leaves(&dispatch_version);
+                .expect("storage admin leaves poisoned") = manager.admin_status_leaves();
         };
 
         // Drive this client session to terminal (it ends when the pico one-shot
@@ -10196,18 +10277,26 @@ mod exclusive_mode_seam_tests {
 
 #[cfg(all(test, feature = "adminspace-config-hotreload"))]
 mod storage_host_volume_tests {
-    use super::storage_host_volume_id;
+    use super::unnamed_storage_volume;
+    use wz::runtime_tokio::adminspace::UnnamedStorageVolume;
 
+    /// Turned red by a dir that does not place unnamed storages on the filesystem volume a
+    /// build with the backend registers as `fs`, or a placement without a dir that is not the
+    /// in-memory one.
     #[test]
-    fn dir_selects_fs_when_feature_on_else_mem() {
-        // No dir -> always the volatile default.
-        assert_eq!(storage_host_volume_id(None), "mem");
-        // A dir -> durable "fs" iff the fs backend is compiled; otherwise the
-        // flag is inert (the host warns) and storages stay volatile.
+    fn dir_places_on_fs_when_feature_on_else_memory() {
+        assert_eq!(unnamed_storage_volume(None), UnnamedStorageVolume::Memory);
+        // Without the backend the flag is inert (the host warns) and storages stay volatile.
         #[cfg(feature = "storage-backend-filesystem")]
-        assert_eq!(storage_host_volume_id(Some("/tmp/wz-store")), "fs");
+        assert_eq!(
+            unnamed_storage_volume(Some("/tmp/wz-store")),
+            UnnamedStorageVolume::Filesystem(String::from("fs"))
+        );
         #[cfg(not(feature = "storage-backend-filesystem"))]
-        assert_eq!(storage_host_volume_id(Some("/tmp/wz-store")), "mem");
+        assert_eq!(
+            unnamed_storage_volume(Some("/tmp/wz-store")),
+            UnnamedStorageVolume::Memory
+        );
     }
 }
 

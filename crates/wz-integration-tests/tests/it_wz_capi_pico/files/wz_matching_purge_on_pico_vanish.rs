@@ -15,9 +15,9 @@
 //!   `z_drop`, so an `UndeclSubscriber` goes out and wz lowers the verdict by
 //!   READING it. The code under test there is the retraction path, not the purge.
 //! * `a_vanishing_peer_is_purged_from_the_matching_aggregate`
-//!   (`wz-capi-pico/tests/matching_multiface.rs`) does exercise the purge, but
-//!   its vanishing peer is a wz NATIVE THREAD and the far side is wz's own capi.
-//!   Both ends are this implementation — exactly what the residual names.
+//!   (`wz-capi-pico/tests/it/files/matching_multiface.rs`) does exercise the
+//!   purge, but its vanishing peer is a second session of wz's own capi. Both
+//!   ends are this implementation — exactly what the residual names.
 //!
 //! This leg is the missing corner: wz's capi holds the publisher, the peer is
 //! pico's real `z_sub`, and it is KILLED rather than asked to leave.
@@ -45,32 +45,20 @@
 //! capi listener holds its faces independently of any one peer, which is why the
 //! wz-to-wz purge witness lives there and why this one does too.
 //!
-//! This file lives in `wz-integration-tests` rather than beside the other capi
-//! harness, and the manifest is the reason. `wz-integration-tests` depends on
-//! `wz-capi-pico` (rlib) already, and owns `zenoh_pico_cli_binary`, whose
-//! provenance check refuses an oracle built from a different `vendor/zenoh-pico`
-//! state (R2326: existence was the wrong question). The other placement would
-//! have needed either a dev-dep CYCLE or a copy of that check.
+//! This file lives in `wz-integration-tests` because it owns
+//! `zenoh_pico_cli_binary`, whose provenance check refuses an oracle built from
+//! a different `vendor/zenoh-pico` state. wz's side is the C library as a C
+//! program links it (`crate::drop_in`).
 
-use std::ffi::{c_void, CStr, CString};
+use std::ffi::{c_void, CStr};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use wz_capi_pico::matching::{
-    z_closure_matching_status, z_closure_matching_status_move, z_matching_listener_move,
-    z_matching_status_t, z_owned_closure_matching_status_t, z_owned_matching_listener_t,
-    z_publisher_declare_matching_listener, z_publisher_get_matching_status,
-    z_undeclare_matching_listener,
-};
-use wz_capi_pico::{
-    z_close, z_config_default, z_config_loan_mut, z_config_move, z_declare_publisher, z_open,
-    z_owned_config_t, z_owned_publisher_t, z_owned_session_t, z_publisher_loan, z_session_drop,
-    z_session_loan_mut, z_session_move, z_view_keyexpr_from_str, z_view_keyexpr_loan,
-    z_view_keyexpr_t, zp_config_insert, Z_CONFIG_LISTEN_KEY, Z_OK,
-};
 use wz_integration_tests::common::{zenoh_pico_cli_binary, ChildGuard, PortReservation};
+
+use crate::drop_in::{MatchingStatus, PicoLib, Slot, Z_CONFIG_LISTEN_KEY, Z_OK};
 
 /// Ceiling for each edge. The purge edge is the slower one: wz has to notice the
 /// closed socket, run the face-down path, and drain the deferred fire.
@@ -81,7 +69,7 @@ struct VerdictLog {
     dropped: Arc<AtomicUsize>,
 }
 
-unsafe extern "C" fn on_matching(status: *const z_matching_status_t, ctx: *mut c_void) {
+unsafe extern "C" fn on_matching(status: *const MatchingStatus, ctx: *mut c_void) {
     let ctx = &*(ctx as *const VerdictLog);
     ctx.seen.lock().unwrap().push((*status).matching);
 }
@@ -91,36 +79,20 @@ unsafe extern "C" fn on_matching_drop(ctx: *mut c_void) {
     ctx.dropped.fetch_add(1, Ordering::SeqCst);
 }
 
-unsafe fn open_listen(port: u16) -> z_owned_session_t {
-    let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
-    let mut cfg: z_owned_config_t = std::mem::zeroed();
-    assert_eq!(z_config_default(&mut cfg), Z_OK);
-    assert_eq!(
-        zp_config_insert(
-            z_config_loan_mut(&mut cfg),
-            Z_CONFIG_LISTEN_KEY,
-            endpoint.as_ptr()
-        ),
-        Z_OK
-    );
-    let mut session: z_owned_session_t = std::mem::zeroed();
-    assert_eq!(
-        z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
-        Z_OK,
-        "listener z_open failed"
-    );
-    session
+unsafe fn open_listen(pico: &PicoLib, port: u16) -> Box<Slot> {
+    let endpoint = std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+    pico.open_session(Z_CONFIG_LISTEN_KEY, &endpoint)
+        .expect("listener z_open failed")
 }
 
-unsafe fn declare_publisher(session: &z_owned_session_t, keyexpr: &CStr) -> z_owned_publisher_t {
-    let mut ke: z_view_keyexpr_t = std::mem::zeroed();
-    assert_eq!(z_view_keyexpr_from_str(&mut ke, keyexpr.as_ptr()), Z_OK);
-    let mut pubr: z_owned_publisher_t = std::mem::zeroed();
+unsafe fn declare_publisher(pico: &PicoLib, session: &Slot, keyexpr: &CStr) -> Box<Slot> {
+    let ke = pico.keyexpr(keyexpr);
+    let mut pubr = Box::new(Slot::zeroed());
     assert_eq!(
-        z_declare_publisher(
-            wz_capi_pico::z_session_loan(session),
-            &mut pubr,
-            z_view_keyexpr_loan(&ke),
+        (pico.z_declare_publisher)(
+            (pico.z_session_loan)(session.as_const()),
+            pubr.ptr(),
+            (pico.z_view_keyexpr_loan)(ke.as_const()),
             std::ptr::null(),
         ),
         Z_OK
@@ -129,22 +101,28 @@ unsafe fn declare_publisher(session: &z_owned_session_t, keyexpr: &CStr) -> z_ow
 }
 
 unsafe fn declare_matching(
-    pubr: &z_owned_publisher_t,
+    pico: &PicoLib,
+    pubr: &Slot,
     seen: Arc<Mutex<Vec<bool>>>,
     dropped: Arc<AtomicUsize>,
-) -> z_owned_matching_listener_t {
+) -> Box<Slot> {
     let ctx = Box::into_raw(Box::new(VerdictLog { seen, dropped })) as *mut c_void;
-    let mut closure: z_owned_closure_matching_status_t = std::mem::zeroed();
+    let mut closure = Slot::zeroed();
     assert_eq!(
-        z_closure_matching_status(&mut closure, Some(on_matching), Some(on_matching_drop), ctx),
+        (pico.z_closure_matching_status)(
+            closure.ptr(),
+            Some(on_matching),
+            Some(on_matching_drop),
+            ctx
+        ),
         Z_OK
     );
-    let mut listener: z_owned_matching_listener_t = std::mem::zeroed();
+    let mut listener = Box::new(Slot::zeroed());
     assert_eq!(
-        z_publisher_declare_matching_listener(
-            z_publisher_loan(pubr),
-            &mut listener,
-            z_closure_matching_status_move(&mut closure),
+        (pico.z_publisher_declare_matching_listener)(
+            (pico.z_publisher_loan)(pubr.as_const()),
+            listener.ptr(),
+            (pico.z_closure_matching_status_move)(closure.ptr()),
         ),
         Z_OK
     );
@@ -154,19 +132,22 @@ unsafe fn declare_matching(
 /// The LIVE verdict, recomputed from the connected faces rather than read off
 /// the aggregate's cache — so "it reads false now" means the face is genuinely
 /// gone, which is what turns a missing `false` into a defect rather than a race.
-unsafe fn matching_now(pubr: &z_owned_publisher_t) -> bool {
-    let mut status = z_matching_status_t { matching: false };
+unsafe fn matching_now(pico: &PicoLib, pubr: &Slot) -> bool {
+    let mut status = MatchingStatus { matching: false };
     assert_eq!(
-        z_publisher_get_matching_status(z_publisher_loan(pubr), &mut status),
+        (pico.z_publisher_get_matching_status)(
+            (pico.z_publisher_loan)(pubr.as_const()),
+            &mut status
+        ),
         Z_OK
     );
     status.matching
 }
 
-unsafe fn await_live_verdict(pubr: &z_owned_publisher_t, want: bool, what: &str) {
+unsafe fn await_live_verdict(pico: &PicoLib, pubr: &Slot, want: bool, what: &str) {
     let deadline = Instant::now() + BARRIER;
     while Instant::now() < deadline {
-        if matching_now(pubr) == want {
+        if matching_now(pico, pubr) == want {
             return;
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -186,15 +167,6 @@ fn await_log(seen: &Arc<Mutex<Vec<bool>>>, want: &[bool], what: &str) {
         "matching verdicts were {:?}, expected {want:?} ({what})",
         seen.lock().unwrap()
     );
-}
-
-/// Teardown through the capi's OWN lifecycle. `z_owned_session_t` is a C-shaped
-/// owned struct with no `Drop` impl, so a Rust `drop(session)` is a no-op that
-/// looks like a close -- the same two calls the wz-to-wz harness
-/// (`wz-capi-pico/tests/matching_multiface.rs`) uses, for the same reason.
-unsafe fn close_session(session: &mut z_owned_session_t) {
-    z_close(z_session_loan_mut(session), std::ptr::null());
-    z_session_drop(z_session_move(session));
 }
 
 fn spawn_resident_zsub(z_sub: &std::path::Path, endpoint: &str, label: &'static str) -> ChildGuard {
@@ -227,10 +199,11 @@ fn a_vanished_pico_subscriber_is_purged_from_wz_matching_status() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let dropped = Arc::new(AtomicUsize::new(0));
 
+    let pico = PicoLib::open();
     unsafe {
-        let mut listener = open_listen(port);
-        let pubr = declare_publisher(&listener, c"demo/matching");
-        let mut mlistener = declare_matching(&pubr, seen.clone(), dropped.clone());
+        let mut listener = open_listen(&pico, port);
+        let pubr = declare_publisher(&pico, &listener, c"demo/matching");
+        let mut mlistener = declare_matching(&pico, &pubr, seen.clone(), dropped.clone());
 
         drop(port_res);
 
@@ -238,7 +211,12 @@ fn a_vanished_pico_subscriber_is_purged_from_wz_matching_status() {
         //    subscriber here, so pico's DeclSubscriber is the only thing that
         //    could have raised it.
         let mut vanishing = spawn_resident_zsub(&z_sub, &endpoint, "z_sub (will be killed)");
-        await_live_verdict(&pubr, true, "pico's z_sub declared a matching subscriber");
+        await_live_verdict(
+            &pico,
+            &pubr,
+            true,
+            "pico's z_sub declared a matching subscriber",
+        );
         await_log(
             &seen,
             &[true],
@@ -250,6 +228,7 @@ fn a_vanished_pico_subscriber_is_purged_from_wz_matching_status() {
         let _ = vanishing.child_mut().wait();
 
         await_live_verdict(
+            &pico,
             &pubr,
             false,
             "a KILLED pico subscriber was never purged: no UndeclSubscriber was \
@@ -266,7 +245,12 @@ fn a_vanished_pico_subscriber_is_purged_from_wz_matching_status() {
         //    foreign subscriber must raise it again. Without this arm a build
         //    that emitted one false on link-down and then latched would pass.
         let mut revived = spawn_resident_zsub(&z_sub, &endpoint, "z_sub (after the vanish)");
-        await_live_verdict(&pubr, true, "a fresh pico subscriber after the purge");
+        await_live_verdict(
+            &pico,
+            &pubr,
+            true,
+            "a fresh pico subscriber after the purge",
+        );
         await_log(
             &seen,
             &[true, false, true],
@@ -282,7 +266,7 @@ fn a_vanished_pico_subscriber_is_purged_from_wz_matching_status() {
         // than a courtesy -- the closure owns a boxed context, and if the
         // retraction does not run its drop the context outlives the session.
         assert_eq!(
-            z_undeclare_matching_listener(z_matching_listener_move(&mut mlistener)),
+            (pico.z_undeclare_matching_listener)((pico.z_matching_listener_move)(mlistener.ptr())),
             Z_OK
         );
         assert_eq!(
@@ -291,6 +275,6 @@ fn a_vanished_pico_subscriber_is_purged_from_wz_matching_status() {
             "undeclaring the matching listener did not run the closure's drop, \
              so its boxed context is leaked for the life of the process"
         );
-        close_session(&mut listener);
+        pico.close(&mut listener);
     }
 }

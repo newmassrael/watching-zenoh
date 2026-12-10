@@ -4,14 +4,21 @@
 //! `coop-critical-section`: a crate built on the cooperative runtime enters a critical section
 //! only through the runtime's door.
 //!
-//! The port of `scripts/lib/coop_critical_section_gate.py`, whose docstring states the rule and
-//! its population: every workspace member with a normal dependency on `wz-runtime-coop`, and
-//! the runtime, as `cargo metadata` of the `crates/` workspace reads them; their `src/**.rs`
-//! minus what exists only in a test build (`subsystem_spawn_gate`'s reader); and the places
-//! that call or import `critical_section::{with, acquire, release}`, rename the crate or glob
-//! import it, anywhere but in [`ALLOWED`].
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! coop_critical_section_gate`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A crate built on the cooperative runtime enters a critical section only through the runtime's
+//! door, `wz-runtime-coop`'s `cs::with`, because what a section is depends on the build and a host
+//! library links no `critical-section` implementation. The population is every workspace member
+//! with a normal dependency on `wz-runtime-coop`, and the runtime itself, as `cargo metadata` of
+//! the `crates/` workspace reads them: their `src/**.rs` without what exists only in a test build
+//! (`subsystem_spawn_gate`'s reader). A call or import of `critical_section::{with, acquire,
+//! release}`, a rename of the crate or a glob import of it anywhere but in `ALLOWED` is a finding.
+//!
+//! # Differences from the script
 //!
 //! 1. A crate's sources are the files the corpus holds under its `src` directory (the tracked
 //!    files); the script walks the disk. A source directory is one the corpus holds a file
@@ -31,12 +38,30 @@ use std::sync::LazyLock;
 use serde_json::{json, Value};
 use wz_corpus::py::decode_replace;
 use wz_corpus::pyre::{self, Re};
+use wz_corpus::trace::LOCATION;
 use wz_corpus::{Corpus, Literals};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::gates::subsystem_spawn_gate::{cfg_test_files, cfg_test_spans};
 use crate::pylib::cargo_workspaces;
 use crate::text::{py_str, py_str_list};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: true,
+    paths: &[""],
+    env: &[],
+    outside: &["the location of the tree"],
+};
+
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &["crates/wz-runtime-coop/src/cs.rs"],
+    env: &[],
+    outside: &[],
+};
 
 /// The runtime whose door the population takes its sections through.
 const RUNTIME: &str = "wz-runtime-coop";
@@ -222,7 +247,11 @@ fn grade(
 fn check(cx: &Context) -> Report {
     let graded = cx.corpus().map_err(|e| e.to_string()).and_then(|corpus| {
         let run = cargo_workspaces::metadata(corpus, "crates")?;
-        let root = std::fs::canonicalize(cx.root()).unwrap_or_else(|_| cx.root().to_path_buf());
+        let root = cx
+            .tracer()
+            .outside(LOCATION)
+            .canonicalize(cx.root())
+            .unwrap_or_else(|_| cx.root().to_path_buf());
         grade(corpus, &root.to_string_lossy(), run.json()?, &ALLOWED)
     });
     let mut report = Report::default();
@@ -512,8 +541,20 @@ pub struct CoopCriticalSection;
 pub const GATE: &dyn Gate = &CoopCriticalSection;
 
 impl Gate for CoopCriticalSection {
-    fn python(&self) -> &'static str {
-        "scripts/lib/coop_critical_section_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify coop_critical_section_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -530,9 +571,10 @@ impl Gate for CoopCriticalSection {
             [mode] if mode == "--selftest" => selftest(cx),
             _ => Report {
                 stdout: String::new(),
-                stderr: "usage: coop_critical_section_gate.py --check | --selftest (a mode is \
+                stderr:
+                    "usage: wz-verify coop_critical_section_gate --check | --selftest (a mode is \
                          required; there is no default)\n"
-                    .to_string(),
+                        .to_string(),
                 code: 2,
             },
         }
@@ -542,6 +584,12 @@ impl Gate for CoopCriticalSection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "coop_critical_section_gate");
+    }
 
     #[test]
     fn coop_critical_section_gate_every_fixture_row_holds() {
@@ -607,7 +655,7 @@ mod tests {
             assert_eq!(report.code, 2);
             assert_eq!(
                 report.stderr,
-                "usage: coop_critical_section_gate.py --check | --selftest (a mode is required; \
+                "usage: wz-verify coop_critical_section_gate --check | --selftest (a mode is required; \
                  there is no default)\n"
             );
         }

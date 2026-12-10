@@ -18,14 +18,18 @@
 //!
 //! Distinct from the `declare` module (the application-layer remote-
 //! declaration *registries*): this module is the outbound *encode* side.
+//!
+//! Every builder takes the `declare-qos-ext` form of the session it builds for
+//! ([`DeclareQosExt`]) first: it decides whether the envelope carries the `ext_qos`
+//! (`declare_ext_qos`), and so whether the bytes are zenoh's or zenoh-pico's.
 
 use sce_forge_runtime::codec::CodecError;
 use wz_codecs::wire_const;
 
 // The Declare ENVELOPE header every builder in this module emits lives with the chain
 // it promises, in `declare_ext_qos`, where the borrowed writers read it as well.
-use crate::declare_ext_qos::declare_envelope_extensions;
-pub(crate) use crate::declare_ext_qos::DECLARE_ENVELOPE_HEADER;
+use crate::declare_ext_qos::{declare_envelope_extensions, declare_envelope_header};
+use crate::policy::DeclareQosExt;
 
 // R2386 — gated with its one consumer, `build_declare_final`. The import was
 // unconditional while the builder was `codec-declare`-gated, so the two moved
@@ -70,6 +74,7 @@ use wz_codecs::wireexpr_nonlocal::WireexprNonlocalOwned;
 /// literal-keyexpr sentinel and a DECLARE with id=0 has no
 /// table-population semantics in zenoh-pico.
 pub fn build_declare_kexpr(
+    form: DeclareQosExt,
     mapping_id: crate::wire_id::ExprId,
     suffix: &str,
 ) -> Result<DeclareOwned, CodecError> {
@@ -83,9 +88,9 @@ pub fn build_declare_kexpr(
         // (extensions); the MVP wires only the unsolicited
         // mapping-population shape that zenoh-pico emits on
         // `z_declare_keyexpr` without an Interest reply context.
-        header: DECLARE_ENVELOPE_HEADER,
+        header: declare_envelope_header(form),
         interest_id: Default::default(),
-        extensions: Some(declare_envelope_extensions()).into(),
+        extensions: declare_envelope_extensions(form),
         body: DeclareOwnedVariant::CodecZenohDeclKexpr(DeclKexprOwned {
             // Inner DeclKexpr header MUST carry `_Z_DECL_KEXPR_FLAG_N
             // (0x20)` when the keyexpr has a suffix string, per
@@ -174,6 +179,7 @@ pub fn build_declare_kexpr(
 ///   - `keyexpr_mapping_id == N, suffix = Some(s)`: compound — the
 ///     subscribed keyexpr is mapping `N`'s prefix + `s`.
 pub fn build_declare_subscriber(
+    form: DeclareQosExt,
     subscriber_id: u64,
     keyexpr_mapping_id: crate::wire_id::ExprId,
     keyexpr_suffix: Option<&str>,
@@ -188,9 +194,9 @@ pub fn build_declare_subscriber(
         0x00u8
     };
     Ok(DeclareOwned {
-        header: DECLARE_ENVELOPE_HEADER,
+        header: declare_envelope_header(form),
         interest_id: Default::default(),
-        extensions: Some(declare_envelope_extensions()).into(),
+        extensions: declare_envelope_extensions(form),
         body: DeclareOwnedVariant::CodecZenohDeclSubscriber(DeclSubscriberOwned {
             // MID 0x02 (decl_subscriber) + N gate; M is codegen-
             // derived (see fn-level doc comment).
@@ -257,6 +263,7 @@ pub fn build_declare_subscriber(
 ///     mapping for `N`.
 ///   - `(N, Some(s))`: compound — alias `N`'s prefix + `s`.
 pub fn build_declare_queryable(
+    form: DeclareQosExt,
     queryable_id: u64,
     keyexpr_mapping_id: crate::wire_id::ExprId,
     keyexpr_suffix: Option<&str>,
@@ -271,9 +278,9 @@ pub fn build_declare_queryable(
         0x00u8
     };
     Ok(DeclareOwned {
-        header: DECLARE_ENVELOPE_HEADER,
+        header: declare_envelope_header(form),
         interest_id: Default::default(),
-        extensions: Some(declare_envelope_extensions()).into(),
+        extensions: declare_envelope_extensions(form),
         body: DeclareOwnedVariant::CodecZenohDeclQueryable(DeclQueryableOwned {
             // MID 0x04 (_Z_DECL_QUERYABLE_MID per
             // vendor/zenoh-pico/include/zenoh-pico/protocol/definitions/declarations.h:32)
@@ -358,6 +365,7 @@ pub fn set_declare_queryable_info(
 /// `keyexpr_mapping_id` / `keyexpr_suffix` convention matches the
 /// other DECLARE builders (literal / alias / compound).
 pub fn build_declare_token(
+    form: DeclareQosExt,
     token_id: u64,
     keyexpr_mapping_id: crate::wire_id::ExprId,
     keyexpr_suffix: Option<&str>,
@@ -372,9 +380,9 @@ pub fn build_declare_token(
         0x00u8
     };
     Ok(DeclareOwned {
-        header: DECLARE_ENVELOPE_HEADER,
+        header: declare_envelope_header(form),
         interest_id: Default::default(),
-        extensions: Some(declare_envelope_extensions()).into(),
+        extensions: declare_envelope_extensions(form),
         body: DeclareOwnedVariant::CodecZenohDeclToken(DeclTokenOwned {
             // MID 0x06 (_Z_DECL_TOKEN_MID per
             // vendor/zenoh-pico/include/zenoh-pico/protocol/definitions/declarations.h:34)
@@ -467,6 +475,7 @@ pub fn build_declare_token(
 ///   wireexpr.encode  (id VLE + optional suffix_len VLE + suffix bytes)
 /// ```
 pub fn build_declare_subscriber_nonlocal(
+    form: DeclareQosExt,
     subscriber_id: u64,
     keyexpr_mapping_id: crate::wire_id::ExprId,
     keyexpr_suffix: Option<&str>,
@@ -487,9 +496,9 @@ pub fn build_declare_subscriber_nonlocal(
         0x00u8
     };
     Ok(DeclareOwned {
-        header: DECLARE_ENVELOPE_HEADER,
+        header: declare_envelope_header(form),
         interest_id: Default::default(),
-        extensions: Some(declare_envelope_extensions()).into(),
+        extensions: declare_envelope_extensions(form),
         body: DeclareOwnedVariant::CodecZenohDeclSubscriber(DeclSubscriberOwned {
             header: wire_const::D_MID_SUBSCRIBER | n_flag,
             id: subscriber_id,
@@ -515,6 +524,7 @@ pub fn build_declare_subscriber_nonlocal(
 /// `complete` / `distance` will introduce a separate
 /// `build_declare_queryable_nonlocal_with_info` helper.
 pub fn build_declare_queryable_nonlocal(
+    form: DeclareQosExt,
     queryable_id: u64,
     keyexpr_mapping_id: crate::wire_id::ExprId,
     keyexpr_suffix: Option<&str>,
@@ -534,9 +544,9 @@ pub fn build_declare_queryable_nonlocal(
         0x00u8
     };
     Ok(DeclareOwned {
-        header: DECLARE_ENVELOPE_HEADER,
+        header: declare_envelope_header(form),
         interest_id: Default::default(),
-        extensions: Some(declare_envelope_extensions()).into(),
+        extensions: declare_envelope_extensions(form),
         body: DeclareOwnedVariant::CodecZenohDeclQueryable(DeclQueryableOwned {
             header: wire_const::D_MID_QUERYABLE | n_flag,
             id: queryable_id,
@@ -559,6 +569,7 @@ pub fn build_declare_queryable_nonlocal(
 /// rule as the other `_nonlocal` builders. DeclToken has no extension
 /// surface at all, so the no-ext byte-stability contract is preserved.
 pub fn build_declare_token_nonlocal(
+    form: DeclareQosExt,
     token_id: u64,
     keyexpr_mapping_id: crate::wire_id::ExprId,
     keyexpr_suffix: Option<&str>,
@@ -578,9 +589,9 @@ pub fn build_declare_token_nonlocal(
         0x00u8
     };
     Ok(DeclareOwned {
-        header: DECLARE_ENVELOPE_HEADER,
+        header: declare_envelope_header(form),
         interest_id: Default::default(),
-        extensions: Some(declare_envelope_extensions()).into(),
+        extensions: declare_envelope_extensions(form),
         body: DeclareOwnedVariant::CodecZenohDeclToken(DeclTokenOwned {
             header: wire_const::D_MID_TOKEN | n_flag,
             id: token_id,
@@ -622,11 +633,14 @@ pub fn build_declare_token_nonlocal(
 /// pico `_z_msg_ext_skip_non_mandatories(zbf, 0x10)`
 /// (declarations.c:192-200) — and wz now carries it too. What stays true
 /// is the emit contract above: wz writes Z=0 here.
-pub fn build_undeclare_kexpr(mapping_id: crate::wire_id::ExprId) -> DeclareOwned {
+pub fn build_undeclare_kexpr(
+    form: DeclareQosExt,
+    mapping_id: crate::wire_id::ExprId,
+) -> DeclareOwned {
     DeclareOwned {
-        header: DECLARE_ENVELOPE_HEADER,
+        header: declare_envelope_header(form),
         interest_id: Default::default(),
-        extensions: Some(declare_envelope_extensions()).into(),
+        extensions: declare_envelope_extensions(form),
         body: DeclareOwnedVariant::CodecZenohUndeclKexpr(UndeclKexprOwned {
             header: wire_const::D_MID_UNDECL_KEXPR,
             id: u64::from(mapping_id),
@@ -657,11 +671,11 @@ pub fn build_undeclare_kexpr(mapping_id: crate::wire_id::ExprId) -> DeclareOwned
 ///   [UndeclSubscriber.header = _Z_UNDECL_SUBSCRIBER_MID (0x03)]
 ///   VLE(subscriber_id)
 /// ```
-pub fn build_undeclare_subscriber(subscriber_id: u64) -> DeclareOwned {
+pub fn build_undeclare_subscriber(form: DeclareQosExt, subscriber_id: u64) -> DeclareOwned {
     DeclareOwned {
-        header: DECLARE_ENVELOPE_HEADER,
+        header: declare_envelope_header(form),
         interest_id: Default::default(),
-        extensions: Some(declare_envelope_extensions()).into(),
+        extensions: declare_envelope_extensions(form),
         body: DeclareOwnedVariant::CodecZenohUndeclSubscriber(UndeclSubscriberOwned {
             header: wire_const::D_MID_UNDECL_SUBSCRIBER,
             id: subscriber_id,
@@ -684,12 +698,15 @@ pub fn build_undeclare_subscriber(subscriber_id: u64) -> DeclareOwned {
 /// [`declare_ext_keyexpr`](crate::declare_ext_keyexpr) SSOT. Fallible only by
 /// that SSOT's profile-generic signature (the `alloc` owned carrier is
 /// unbounded, so a literal keyexpr is never length-rejected).
-pub fn build_undeclare_subscriber_with_keyexpr(keyexpr: &str) -> Result<DeclareOwned, CodecError> {
+pub fn build_undeclare_subscriber_with_keyexpr(
+    form: DeclareQosExt,
+    keyexpr: &str,
+) -> Result<DeclareOwned, CodecError> {
     let ext = crate::declare_ext_keyexpr::build_ext_keyexpr(keyexpr)?;
     Ok(DeclareOwned {
-        header: DECLARE_ENVELOPE_HEADER,
+        header: declare_envelope_header(form),
         interest_id: Default::default(),
-        extensions: Some(declare_envelope_extensions()).into(),
+        extensions: declare_envelope_extensions(form),
         body: DeclareOwnedVariant::CodecZenohUndeclSubscriber(UndeclSubscriberOwned {
             // Z (bit 7): the inner declaration carries an extension chain.
             header: wire_const::D_MID_UNDECL_SUBSCRIBER | 0x80,
@@ -712,11 +729,11 @@ pub fn build_undeclare_subscriber_with_keyexpr(keyexpr: &str) -> Result<DeclareO
 ///   [UndeclQueryable.header = _Z_UNDECL_QUERYABLE_MID (0x05)]
 ///   VLE(queryable_id)
 /// ```
-pub fn build_undeclare_queryable(queryable_id: u64) -> DeclareOwned {
+pub fn build_undeclare_queryable(form: DeclareQosExt, queryable_id: u64) -> DeclareOwned {
     DeclareOwned {
-        header: DECLARE_ENVELOPE_HEADER,
+        header: declare_envelope_header(form),
         interest_id: Default::default(),
-        extensions: Some(declare_envelope_extensions()).into(),
+        extensions: declare_envelope_extensions(form),
         body: DeclareOwnedVariant::CodecZenohUndeclQueryable(UndeclQueryableOwned {
             header: wire_const::D_MID_UNDECL_QUERYABLE,
             id: queryable_id,
@@ -739,12 +756,15 @@ pub fn build_undeclare_queryable(queryable_id: u64) -> DeclareOwned {
 /// the subscriber retraction, only the inner MID differs — 0x05 vs 0x03).
 /// Fallible only by that SSOT's profile-generic signature (the `alloc` owned
 /// carrier is unbounded, so a literal keyexpr is never length-rejected).
-pub fn build_undeclare_queryable_with_keyexpr(keyexpr: &str) -> Result<DeclareOwned, CodecError> {
+pub fn build_undeclare_queryable_with_keyexpr(
+    form: DeclareQosExt,
+    keyexpr: &str,
+) -> Result<DeclareOwned, CodecError> {
     let ext = crate::declare_ext_keyexpr::build_ext_keyexpr(keyexpr)?;
     Ok(DeclareOwned {
-        header: DECLARE_ENVELOPE_HEADER,
+        header: declare_envelope_header(form),
         interest_id: Default::default(),
-        extensions: Some(declare_envelope_extensions()).into(),
+        extensions: declare_envelope_extensions(form),
         body: DeclareOwnedVariant::CodecZenohUndeclQueryable(UndeclQueryableOwned {
             // Z (bit 7): the inner declaration carries an extension chain.
             header: wire_const::D_MID_UNDECL_QUERYABLE | 0x80,
@@ -767,15 +787,16 @@ pub fn build_undeclare_queryable_with_keyexpr(keyexpr: &str) -> Result<DeclareOw
 /// pico it is the subscription's OWN key, which is not always the key the
 /// subscriber was announced on.
 pub fn build_undeclare_subscriber_on_wire(
+    form: DeclareQosExt,
     subscriber_id: u64,
     mapping_id: crate::wire_id::ExprId,
     suffix: &str,
 ) -> Result<DeclareOwned, CodecError> {
     let ext = crate::declare_ext_keyexpr::build_ext_wireexpr(mapping_id, suffix)?;
     Ok(DeclareOwned {
-        header: DECLARE_ENVELOPE_HEADER,
+        header: declare_envelope_header(form),
         interest_id: Default::default(),
-        extensions: Some(declare_envelope_extensions()).into(),
+        extensions: declare_envelope_extensions(form),
         body: DeclareOwnedVariant::CodecZenohUndeclSubscriber(UndeclSubscriberOwned {
             // Z (bit 7): the inner declaration carries an extension chain.
             header: wire_const::D_MID_UNDECL_SUBSCRIBER | 0x80,
@@ -792,15 +813,16 @@ pub fn build_undeclare_subscriber_on_wire(
 /// (`vendor/zenoh-pico/src/net/primitives.c` @
 /// `_z_wireexpr_t expr = _z_declared_keyexpr_alias_to_wire(&_Z_RC_IN_VAL(&q)->_key, zn);`).
 pub fn build_undeclare_queryable_on_wire(
+    form: DeclareQosExt,
     queryable_id: u64,
     mapping_id: crate::wire_id::ExprId,
     suffix: &str,
 ) -> Result<DeclareOwned, CodecError> {
     let ext = crate::declare_ext_keyexpr::build_ext_wireexpr(mapping_id, suffix)?;
     Ok(DeclareOwned {
-        header: DECLARE_ENVELOPE_HEADER,
+        header: declare_envelope_header(form),
         interest_id: Default::default(),
-        extensions: Some(declare_envelope_extensions()).into(),
+        extensions: declare_envelope_extensions(form),
         body: DeclareOwnedVariant::CodecZenohUndeclQueryable(UndeclQueryableOwned {
             // Z (bit 7): the inner declaration carries an extension chain.
             header: wire_const::D_MID_UNDECL_QUERYABLE | 0x80,
@@ -823,11 +845,11 @@ pub fn build_undeclare_queryable_on_wire(
 ///   [UndeclToken.header = _Z_UNDECL_TOKEN_MID (0x07)]
 ///   VLE(token_id)
 /// ```
-pub fn build_undeclare_token(token_id: u64) -> DeclareOwned {
+pub fn build_undeclare_token(form: DeclareQosExt, token_id: u64) -> DeclareOwned {
     DeclareOwned {
-        header: DECLARE_ENVELOPE_HEADER,
+        header: declare_envelope_header(form),
         interest_id: Default::default(),
-        extensions: Some(declare_envelope_extensions()).into(),
+        extensions: declare_envelope_extensions(form),
         body: DeclareOwnedVariant::CodecZenohUndeclToken(UndeclTokenOwned {
             header: wire_const::D_MID_UNDECL_TOKEN,
             id: token_id,
@@ -851,12 +873,15 @@ pub fn build_undeclare_token(token_id: u64) -> DeclareOwned {
 /// subscriber/queryable retraction, only the inner MID differs — 0x07). Fallible
 /// only by that SSOT's profile-generic signature (the `alloc` owned carrier is
 /// unbounded, so a literal keyexpr is never length-rejected).
-pub fn build_undeclare_token_with_keyexpr(keyexpr: &str) -> Result<DeclareOwned, CodecError> {
+pub fn build_undeclare_token_with_keyexpr(
+    form: DeclareQosExt,
+    keyexpr: &str,
+) -> Result<DeclareOwned, CodecError> {
     let ext = crate::declare_ext_keyexpr::build_ext_keyexpr(keyexpr)?;
     Ok(DeclareOwned {
-        header: DECLARE_ENVELOPE_HEADER,
+        header: declare_envelope_header(form),
         interest_id: Default::default(),
-        extensions: Some(declare_envelope_extensions()).into(),
+        extensions: declare_envelope_extensions(form),
         body: DeclareOwnedVariant::CodecZenohUndeclToken(UndeclTokenOwned {
             // Z (bit 7): the inner declaration carries an extension chain.
             header: wire_const::D_MID_UNDECL_TOKEN | 0x80,
@@ -878,15 +903,16 @@ pub fn build_undeclare_token_with_keyexpr(keyexpr: &str) -> Result<DeclareOwned,
 /// drop-in for it has to as well; which of the three a caller wants is the
 /// caller's ABI, not this builder's.
 pub fn build_undeclare_token_on_wire(
+    form: DeclareQosExt,
     token_id: u64,
     mapping_id: crate::wire_id::ExprId,
     suffix: &str,
 ) -> Result<DeclareOwned, CodecError> {
     let ext = crate::declare_ext_keyexpr::build_ext_wireexpr(mapping_id, suffix)?;
     Ok(DeclareOwned {
-        header: DECLARE_ENVELOPE_HEADER,
+        header: declare_envelope_header(form),
         interest_id: Default::default(),
-        extensions: Some(declare_envelope_extensions()).into(),
+        extensions: declare_envelope_extensions(form),
         body: DeclareOwnedVariant::CodecZenohUndeclToken(UndeclTokenOwned {
             // Z (bit 7): the inner declaration carries an extension chain.
             header: wire_const::D_MID_UNDECL_TOKEN | 0x80,
@@ -923,11 +949,11 @@ pub fn build_undeclare_token_on_wire(
 /// dependency in cargo instead of relying on `codec-declare` having
 /// compiled it anyway.
 #[cfg(feature = "declare-final")]
-pub fn build_declare_final() -> DeclareOwned {
+pub fn build_declare_final(form: DeclareQosExt) -> DeclareOwned {
     DeclareOwned {
-        header: DECLARE_ENVELOPE_HEADER,
+        header: declare_envelope_header(form),
         interest_id: Default::default(),
-        extensions: Some(declare_envelope_extensions()).into(),
+        extensions: declare_envelope_extensions(form),
         body: DeclareOwnedVariant::CodecZenohDeclFinal(DeclFinalOwned {
             header: wire_const::D_MID_FINAL,
             // R311y804: Z=0, so the emitted Final stays the bare one-byte body
@@ -969,10 +995,11 @@ fn stamp_interest_reply(declare: &mut DeclareOwned, interest_id: u64) {
 /// `id` is 0 (a current-dump sub carries no id — zenoh `make_sub_id` = 0 for
 /// non-future).
 pub fn build_declare_subscriber_reply(
+    form: DeclareQosExt,
     interest_id: u64,
     keyexpr: &str,
 ) -> Result<DeclareOwned, CodecError> {
-    let mut declare = build_declare_subscriber(0, 0, Some(keyexpr))?;
+    let mut declare = build_declare_subscriber(form, 0, 0, Some(keyexpr))?;
     stamp_interest_reply(&mut declare, interest_id);
     Ok(declare)
 }
@@ -987,11 +1014,12 @@ pub fn build_declare_subscriber_reply(
 /// the unsolicited FUTURE push of the same keyexpr. Same `I`-flag + `interest_id`
 /// coupling and same aggregate-keyexpr contract as [`build_declare_subscriber_reply`].
 pub fn build_declare_subscriber_reply_with_id(
+    form: DeclareQosExt,
     interest_id: u64,
     subscriber_id: u64,
     keyexpr: &str,
 ) -> Result<DeclareOwned, CodecError> {
-    let mut declare = build_declare_subscriber(subscriber_id, 0, Some(keyexpr))?;
+    let mut declare = build_declare_subscriber(form, subscriber_id, 0, Some(keyexpr))?;
     stamp_interest_reply(&mut declare, interest_id);
     Ok(declare)
 }
@@ -1003,11 +1031,12 @@ pub fn build_declare_subscriber_reply_with_id(
 /// `_z_n_msg_make_declare(&n_msg, declaration, _z_optional_id_make_some(interest_id));`).
 /// Panics on `mapping_id == 0`, as [`build_declare_kexpr`] does.
 pub fn build_declare_kexpr_reply(
+    form: DeclareQosExt,
     interest_id: u64,
     mapping_id: crate::wire_id::ExprId,
     keyexpr: &str,
 ) -> Result<DeclareOwned, CodecError> {
-    let mut declare = build_declare_kexpr(mapping_id, keyexpr)?;
+    let mut declare = build_declare_kexpr(form, mapping_id, keyexpr)?;
     stamp_interest_reply(&mut declare, interest_id);
     Ok(declare)
 }
@@ -1022,10 +1051,11 @@ pub fn build_declare_kexpr_reply(
 /// plane pulls no liveliness-token dependency. The token `id` is 0 (a current-dump
 /// token carries no id — zenoh `make_token_id` = 0 for a non-future interest).
 pub fn build_declare_token_reply(
+    form: DeclareQosExt,
     interest_id: u64,
     keyexpr: &str,
 ) -> Result<DeclareOwned, CodecError> {
-    let mut declare = build_declare_token(0, 0, Some(keyexpr))?;
+    let mut declare = build_declare_token(form, 0, 0, Some(keyexpr))?;
     stamp_interest_reply(&mut declare, interest_id);
     Ok(declare)
 }
@@ -1035,11 +1065,12 @@ pub fn build_declare_token_reply(
 /// branch) so the id is REUSED on the later unsolicited FUTURE push of the same
 /// keyexpr. Same `I`-flag + `interest_id` coupling as [`build_declare_token_reply`].
 pub fn build_declare_token_reply_with_id(
+    form: DeclareQosExt,
     interest_id: u64,
     token_id: u64,
     keyexpr: &str,
 ) -> Result<DeclareOwned, CodecError> {
-    let mut declare = build_declare_token(token_id, 0, Some(keyexpr))?;
+    let mut declare = build_declare_token(form, token_id, 0, Some(keyexpr))?;
     stamp_interest_reply(&mut declare, interest_id);
     Ok(declare)
 }
@@ -1054,11 +1085,12 @@ pub fn build_declare_token_reply_with_id(
 /// Same `I`-flag + `interest_id` coupling and same aggregate-keyexpr contract as
 /// the subscriber reply.
 pub fn build_declare_queryable_reply(
+    form: DeclareQosExt,
     interest_id: u64,
     keyexpr: &str,
     info: crate::queryable_info::QueryableInfo,
 ) -> Result<DeclareOwned, CodecError> {
-    let mut declare = build_declare_queryable(0, 0, Some(keyexpr))?;
+    let mut declare = build_declare_queryable(form, 0, 0, Some(keyexpr))?;
     set_declare_queryable_info(&mut declare, info)?;
     stamp_interest_reply(&mut declare, interest_id);
     Ok(declare)
@@ -1074,12 +1106,13 @@ pub fn build_declare_queryable_reply(
 /// write-filter on, `net/filtering.c:202`). Same `I`-flag + `interest_id` coupling
 /// and same folded-`QueryableInfo` contract as [`build_declare_queryable_reply`].
 pub fn build_declare_queryable_reply_with_id(
+    form: DeclareQosExt,
     interest_id: u64,
     queryable_id: u64,
     keyexpr: &str,
     info: crate::queryable_info::QueryableInfo,
 ) -> Result<DeclareOwned, CodecError> {
-    let mut declare = build_declare_queryable(queryable_id, 0, Some(keyexpr))?;
+    let mut declare = build_declare_queryable(form, queryable_id, 0, Some(keyexpr))?;
     set_declare_queryable_info(&mut declare, info)?;
     stamp_interest_reply(&mut declare, interest_id);
     Ok(declare)
@@ -1094,11 +1127,12 @@ pub fn build_declare_queryable_reply_with_id(
 /// id 0: the push MUST carry the interned non-zero id so pico updates the existing
 /// `(decl_id, peer)` write-filter target in place on a value-aware re-push.
 pub fn build_declare_queryable_with_id_info(
+    form: DeclareQosExt,
     queryable_id: u64,
     keyexpr: &str,
     info: crate::queryable_info::QueryableInfo,
 ) -> Result<DeclareOwned, CodecError> {
-    let mut declare = build_declare_queryable(queryable_id, 0, Some(keyexpr))?;
+    let mut declare = build_declare_queryable(form, queryable_id, 0, Some(keyexpr))?;
     set_declare_queryable_info(&mut declare, info)?;
     Ok(declare)
 }
@@ -1112,8 +1146,8 @@ pub fn build_declare_queryable_with_id_info(
 /// that error propagates up the frame reader. Both the `I` flag and the id field
 /// are set (see [`build_declare_subscriber_reply`] for the coupling).
 #[cfg(feature = "declare-final")]
-pub fn build_declare_final_reply(interest_id: u64) -> DeclareOwned {
-    let mut declare = build_declare_final();
+pub fn build_declare_final_reply(form: DeclareQosExt, interest_id: u64) -> DeclareOwned {
+    let mut declare = build_declare_final(form);
     stamp_interest_reply(&mut declare, interest_id);
     declare
 }
@@ -1133,6 +1167,7 @@ pub fn build_declare_final_reply(interest_id: u64) -> DeclareOwned {
     allow(unused_variables, unused_imports)
 )]
 pub fn build_group_announcement(
+    form: DeclareQosExt,
     what: crate::declare_form::GroupDeclaration,
     id: u64,
     key: crate::declare_form::GroupKey<'_>,
@@ -1143,21 +1178,23 @@ pub fn build_group_announcement(
     match what {
         #[cfg(feature = "declare-subscriber")]
         GroupDeclaration::Subscriber => {
-            build_declare_subscriber(id, mapping_id, suffix).map_err(SendWireError::Codec)
+            build_declare_subscriber(form, id, mapping_id, suffix).map_err(SendWireError::Codec)
         }
         #[cfg(feature = "declare-queryable")]
-        GroupDeclaration::Queryable { complete } => build_declare_queryable(id, mapping_id, suffix)
-            .and_then(|mut declare| {
-                set_declare_queryable_info(
-                    &mut declare,
-                    crate::queryable_info::QueryableInfo::local(complete),
-                )?;
-                Ok(declare)
-            })
-            .map_err(SendWireError::Codec),
+        GroupDeclaration::Queryable { complete } => {
+            build_declare_queryable(form, id, mapping_id, suffix)
+                .and_then(|mut declare| {
+                    set_declare_queryable_info(
+                        &mut declare,
+                        crate::queryable_info::QueryableInfo::local(complete),
+                    )?;
+                    Ok(declare)
+                })
+                .map_err(SendWireError::Codec)
+        }
         #[cfg(feature = "liveliness-token")]
         GroupDeclaration::Token => {
-            build_declare_token(id, mapping_id, suffix).map_err(SendWireError::Codec)
+            build_declare_token(form, id, mapping_id, suffix).map_err(SendWireError::Codec)
         }
         #[cfg(not(all(
             feature = "declare-subscriber",
@@ -1184,6 +1221,7 @@ pub fn build_group_announcement(
     allow(unused_variables, unused_imports)
 )]
 pub fn build_group_retraction(
+    form: DeclareQosExt,
     what: crate::declare_form::GroupDeclaration,
     id: u64,
     key: crate::declare_form::GroupKey<'_>,
@@ -1194,16 +1232,17 @@ pub fn build_group_retraction(
     match what {
         #[cfg(feature = "declare-subscriber")]
         GroupDeclaration::Subscriber => {
-            build_undeclare_subscriber_on_wire(id, mapping_id, suffix).map_err(SendWireError::Codec)
+            build_undeclare_subscriber_on_wire(form, id, mapping_id, suffix)
+                .map_err(SendWireError::Codec)
         }
         #[cfg(feature = "declare-queryable")]
         GroupDeclaration::Queryable { .. } => {
-            build_undeclare_queryable_on_wire(id, mapping_id, suffix).map_err(SendWireError::Codec)
+            build_undeclare_queryable_on_wire(form, id, mapping_id, suffix)
+                .map_err(SendWireError::Codec)
         }
         #[cfg(feature = "liveliness-token")]
-        GroupDeclaration::Token => {
-            build_undeclare_token_on_wire(id, mapping_id, suffix).map_err(SendWireError::Codec)
-        }
+        GroupDeclaration::Token => build_undeclare_token_on_wire(form, id, mapping_id, suffix)
+            .map_err(SendWireError::Codec),
         #[cfg(not(all(
             feature = "declare-subscriber",
             feature = "declare-queryable",
@@ -1217,6 +1256,9 @@ pub fn build_group_retraction(
 mod tests {
     use super::*;
     use crate::declare_ext_qos::{QOS_DECLARE, QOS_EXT_HEADER};
+
+    /// The envelope header of the `stamped` form, the one these vectors are zenoh's bytes in.
+    const DECLARE_ENVELOPE_HEADER: u8 = declare_envelope_header(DeclareQosExt::Stamped);
     use alloc::vec;
     use alloc::vec::Vec;
     use wz_codecs_test_support::TestWire;
@@ -1251,7 +1293,7 @@ mod tests {
     /// parent derive bit is emitted at bit 6.
     #[test]
     fn build_declare_kexpr_wraps_decl_kexpr_with_literal_suffix() {
-        let declare = build_declare_kexpr(7, "demo/test").unwrap();
+        let declare = build_declare_kexpr(DeclareQosExt::Stamped, 7, "demo/test").unwrap();
         assert_eq!(
             declare.header, DECLARE_ENVELOPE_HEADER,
             "Declare header must carry N_MID_DECLARE with the ext-chain Z bit \
@@ -1262,7 +1304,7 @@ mod tests {
             "an unsolicited DECLARE has no interest_id"
         );
         assert_eq!(
-            crate::declare_ext_qos::read_declare_qos(&declare),
+            crate::declare_ext_qos::read_declare_qos(&declare, DeclareQosExt::Stamped),
             QOS_DECLARE,
             "R311y801 — the envelope carries zenoh's QoSType::DECLARE",
         );
@@ -1319,7 +1361,7 @@ mod tests {
     ///   - wireexpr.suffix string = VLE(9) + 9 bytes of "demo/test"
     #[test]
     fn build_declare_kexpr_emits_zenoh_pico_compatible_wire_bytes() {
-        let declare = build_declare_kexpr(7, "demo/test").unwrap();
+        let declare = build_declare_kexpr(DeclareQosExt::Stamped, 7, "demo/test").unwrap();
         let outer = declare.wire();
         // Skip the outer Declare envelope header (0x1E) — that
         // single byte is the wz Declare codec's own emit; the rest
@@ -1345,7 +1387,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "build_declare_kexpr requires a non-zero mapping id")]
     fn build_declare_kexpr_rejects_zero_mapping_id() {
-        let _ = build_declare_kexpr(0, "demo/test");
+        let _ = build_declare_kexpr(DeclareQosExt::Stamped, 0, "demo/test");
     }
 
     /// R121i — `build_declare_subscriber` produces a Declare envelope
@@ -1357,7 +1399,7 @@ mod tests {
     #[test]
     fn build_declare_subscriber_wraps_decl_subscriber_in_declare_envelope() {
         // Case 1 — pure alias to a peer-declared mapping (suffix=None).
-        let alias = build_declare_subscriber(5, 7, None).unwrap();
+        let alias = build_declare_subscriber(DeclareQosExt::Stamped, 5, 7, None).unwrap();
         assert_eq!(
             alias.header, DECLARE_ENVELOPE_HEADER,
             "Declare envelope header must carry N_MID_DECLARE | Z",
@@ -1382,7 +1424,8 @@ mod tests {
         }
 
         // Case 2 — composite: alias N + tail suffix.
-        let composite = build_declare_subscriber(5, 7, Some("tail")).unwrap();
+        let composite =
+            build_declare_subscriber(DeclareQosExt::Stamped, 5, 7, Some("tail")).unwrap();
         match &composite.body {
             DeclareOwnedVariant::CodecZenohDeclSubscriber(d) => {
                 assert_eq!(
@@ -1407,7 +1450,8 @@ mod tests {
         }
 
         // Case 3 — literal: id=0 sentinel + suffix carries the keyexpr.
-        let literal = build_declare_subscriber(5, 0, Some("demo/test")).unwrap();
+        let literal =
+            build_declare_subscriber(DeclareQosExt::Stamped, 5, 0, Some("demo/test")).unwrap();
         match &literal.body {
             DeclareOwnedVariant::CodecZenohDeclSubscriber(d) => {
                 assert_eq!(d.header, 0x22, "literal case still sets N (suffix present)");
@@ -1453,7 +1497,7 @@ mod tests {
         //                             decl_subscriber.scxml)
         //   VLE(subscriber_id=5)     = 0x05
         //   wireexpr Local id=7 only = 0x07
-        let alias = build_declare_subscriber(5, 7, None).unwrap();
+        let alias = build_declare_subscriber(DeclareQosExt::Stamped, 5, 7, None).unwrap();
         let alias_wire = alias.wire();
         let alias_expected = envelope(&[
             0x42, // MID(0x02) | M(0x40)
@@ -1471,7 +1515,8 @@ mod tests {
         //   wireexpr.id VLE(7) = 0x07
         //   suffix_len VLE(3) = 0x03
         //   suffix bytes = "abc"
-        let composite = build_declare_subscriber(5, 7, Some("abc")).unwrap();
+        let composite =
+            build_declare_subscriber(DeclareQosExt::Stamped, 5, 7, Some("abc")).unwrap();
         let composite_wire = composite.wire();
         let mut composite_expected = envelope(&[
             0x62, // MID | N | M
@@ -1489,7 +1534,8 @@ mod tests {
         //   wireexpr.id VLE(0) = 0x00
         //   suffix_len VLE(9) = 0x09
         //   suffix bytes = "demo/test"
-        let literal = build_declare_subscriber(5, 0, Some("demo/test")).unwrap();
+        let literal =
+            build_declare_subscriber(DeclareQosExt::Stamped, 5, 0, Some("demo/test")).unwrap();
         let literal_wire = literal.wire();
         let mut literal_expected = envelope(&[0x62, 0x05, 0x00, 0x09]);
         literal_expected.extend_from_slice(b"demo/test");
@@ -1507,7 +1553,7 @@ mod tests {
     #[test]
     fn build_declare_queryable_wraps_decl_queryable_in_declare_envelope() {
         // Case 1 — pure alias to a peer-declared mapping (suffix=None).
-        let alias = build_declare_queryable(9, 7, None).unwrap();
+        let alias = build_declare_queryable(DeclareQosExt::Stamped, 9, 7, None).unwrap();
         assert_eq!(
             alias.header, DECLARE_ENVELOPE_HEADER,
             "Declare envelope header must carry N_MID_DECLARE | Z",
@@ -1532,7 +1578,8 @@ mod tests {
         }
 
         // Case 2 — composite: alias N + tail suffix.
-        let composite = build_declare_queryable(9, 7, Some("tail")).unwrap();
+        let composite =
+            build_declare_queryable(DeclareQosExt::Stamped, 9, 7, Some("tail")).unwrap();
         match &composite.body {
             DeclareOwnedVariant::CodecZenohDeclQueryable(d) => {
                 assert_eq!(
@@ -1557,7 +1604,8 @@ mod tests {
         }
 
         // Case 3 — literal: id=0 sentinel + suffix carries the keyexpr.
-        let literal = build_declare_queryable(9, 0, Some("demo/test")).unwrap();
+        let literal =
+            build_declare_queryable(DeclareQosExt::Stamped, 9, 0, Some("demo/test")).unwrap();
         match &literal.body {
             DeclareOwnedVariant::CodecZenohDeclQueryable(d) => {
                 assert_eq!(d.header, 0x24, "literal case still sets N (suffix present)");
@@ -1591,7 +1639,8 @@ mod tests {
             complete: true,
             distance: 3,
         };
-        let mut declare = build_declare_queryable(9, 0, Some("demo/q")).unwrap();
+        let mut declare =
+            build_declare_queryable(DeclareQosExt::Stamped, 9, 0, Some("demo/q")).unwrap();
         assert!(
             set_declare_queryable_info(&mut declare, info).expect("within the bound"),
             "a non-default QueryableInfo rides the body ext chain",
@@ -1613,7 +1662,8 @@ mod tests {
 
         // DEFAULT info leaves the body ext-free (Z clear) — omit-on-DEFAULT, the
         // byte-identical no-info shape.
-        let mut plain = build_declare_queryable(9, 0, Some("demo/q")).unwrap();
+        let mut plain =
+            build_declare_queryable(DeclareQosExt::Stamped, 9, 0, Some("demo/q")).unwrap();
         assert!(
             !set_declare_queryable_info(&mut plain, QueryableInfo::DEFAULT)
                 .expect("within the bound"),
@@ -1645,7 +1695,7 @@ mod tests {
         //   DeclQueryable.header = MID(0x04) | M(0x40) = 0x44
         //   VLE(queryable_id=9)  = 0x09
         //   wireexpr Local id=7  = 0x07
-        let alias = build_declare_queryable(9, 7, None).unwrap();
+        let alias = build_declare_queryable(DeclareQosExt::Stamped, 9, 7, None).unwrap();
         let alias_wire = alias.wire();
         let alias_expected = envelope(&[
             0x44, // MID(0x04) | M(0x40)
@@ -1663,7 +1713,7 @@ mod tests {
         //   wireexpr.id VLE(7) = 0x07
         //   suffix_len VLE(3) = 0x03
         //   suffix bytes = "abc"
-        let composite = build_declare_queryable(9, 7, Some("abc")).unwrap();
+        let composite = build_declare_queryable(DeclareQosExt::Stamped, 9, 7, Some("abc")).unwrap();
         let composite_wire = composite.wire();
         let mut composite_expected = envelope(&[
             0x64, // MID | N | M
@@ -1681,7 +1731,8 @@ mod tests {
         //   wireexpr.id VLE(0) = 0x00
         //   suffix_len VLE(9) = 0x09
         //   suffix bytes = "demo/test"
-        let literal = build_declare_queryable(9, 0, Some("demo/test")).unwrap();
+        let literal =
+            build_declare_queryable(DeclareQosExt::Stamped, 9, 0, Some("demo/test")).unwrap();
         let literal_wire = literal.wire();
         let mut literal_expected = envelope(&[0x64, 0x09, 0x00, 0x09]);
         literal_expected.extend_from_slice(b"demo/test");
@@ -1697,7 +1748,7 @@ mod tests {
     #[test]
     fn build_declare_token_wraps_decl_token_in_declare_envelope() {
         // Case 1 — pure alias.
-        let alias = build_declare_token(11, 7, None).unwrap();
+        let alias = build_declare_token(DeclareQosExt::Stamped, 11, 7, None).unwrap();
         match &alias.body {
             DeclareOwnedVariant::CodecZenohDeclToken(d) => {
                 assert_eq!(d.id, 11, "DeclToken.id must equal token_id");
@@ -1717,7 +1768,7 @@ mod tests {
         }
 
         // Case 2 — composite.
-        let composite = build_declare_token(11, 7, Some("tail")).unwrap();
+        let composite = build_declare_token(DeclareQosExt::Stamped, 11, 7, Some("tail")).unwrap();
         match &composite.body {
             DeclareOwnedVariant::CodecZenohDeclToken(d) => {
                 assert_eq!(d.header, 0x26, "header MID 0x06 | N(0x20)");
@@ -1738,7 +1789,8 @@ mod tests {
         }
 
         // Case 3 — literal.
-        let literal = build_declare_token(11, 0, Some("demo/test")).unwrap();
+        let literal =
+            build_declare_token(DeclareQosExt::Stamped, 11, 0, Some("demo/test")).unwrap();
         match &literal.body {
             DeclareOwnedVariant::CodecZenohDeclToken(d) => {
                 assert_eq!(d.header, 0x26);
@@ -1771,7 +1823,7 @@ mod tests {
     #[test]
     fn build_declare_token_emits_zenoh_pico_compatible_wire_bytes() {
         // Case 1 — pure alias (token_id=11, mapping_id=7, no suffix).
-        let alias = build_declare_token(11, 7, None).unwrap();
+        let alias = build_declare_token(DeclareQosExt::Stamped, 11, 7, None).unwrap();
         let alias_wire = alias.wire();
         let alias_expected = envelope(&[
             0x46, // MID(0x06) | M(0x40)
@@ -1784,7 +1836,7 @@ mod tests {
         );
 
         // Case 2 — composite (id=7 + tail "abc").
-        let composite = build_declare_token(11, 7, Some("abc")).unwrap();
+        let composite = build_declare_token(DeclareQosExt::Stamped, 11, 7, Some("abc")).unwrap();
         let composite_wire = composite.wire();
         let mut composite_expected = envelope(&[
             0x66, // MID(0x06) | N | M
@@ -1797,7 +1849,8 @@ mod tests {
         );
 
         // Case 3 — literal (id=0 + suffix "demo/test").
-        let literal = build_declare_token(11, 0, Some("demo/test")).unwrap();
+        let literal =
+            build_declare_token(DeclareQosExt::Stamped, 11, 0, Some("demo/test")).unwrap();
         let literal_wire = literal.wire();
         let mut literal_expected = envelope(&[0x66, 0x0B, 0x00, 0x09]);
         literal_expected.extend_from_slice(b"demo/test");
@@ -1822,7 +1875,7 @@ mod tests {
     fn build_declare_subscriber_nonlocal_emits_zenoh_pico_compatible_wire_bytes() {
         // Case 1 — pure alias to peer's mapping 7 (no suffix).
         //   DeclSubscriber.header = MID(0x02) | M(0x00) = 0x02
-        let alias = build_declare_subscriber_nonlocal(5, 7, None).unwrap();
+        let alias = build_declare_subscriber_nonlocal(DeclareQosExt::Stamped, 5, 7, None).unwrap();
         assert_eq!(
             alias.wire(),
             envelope(&[
@@ -1836,7 +1889,8 @@ mod tests {
 
         // Case 2 — composite: peer's mapping 7 + tail "abc".
         //   DeclSubscriber.header = MID | N | M(=0) = 0x22
-        let composite = build_declare_subscriber_nonlocal(5, 7, Some("abc")).unwrap();
+        let composite =
+            build_declare_subscriber_nonlocal(DeclareQosExt::Stamped, 5, 7, Some("abc")).unwrap();
         let mut composite_expected = envelope(&[
             0x22, // MID | N, no M
             0x05, 0x07, 0x03,
@@ -1853,7 +1907,8 @@ mod tests {
         // (id=200 crosses the 7-bit VLE boundary; first byte = 0xC8,
         // second byte = 0x01). Pure alias to lock the VLE writer
         // regression surface on the Nonlocal arm.
-        let large = build_declare_subscriber_nonlocal(5, 200, None).unwrap();
+        let large =
+            build_declare_subscriber_nonlocal(DeclareQosExt::Stamped, 5, 200, None).unwrap();
         assert_eq!(
             large.wire(),
             envelope(&[
@@ -1884,7 +1939,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "build_declare_subscriber_nonlocal requires a non-zero mapping id")]
     fn build_declare_subscriber_nonlocal_rejects_zero_mapping_id() {
-        let _ = build_declare_subscriber_nonlocal(5, 0, Some("demo/test"));
+        let _ = build_declare_subscriber_nonlocal(DeclareQosExt::Stamped, 5, 0, Some("demo/test"));
     }
 
     /// R121i-d — Wire-byte regression gate for
@@ -1897,7 +1952,7 @@ mod tests {
     #[test]
     fn build_declare_queryable_nonlocal_emits_zenoh_pico_compatible_wire_bytes() {
         // Case 1 — pure alias.
-        let alias = build_declare_queryable_nonlocal(9, 7, None).unwrap();
+        let alias = build_declare_queryable_nonlocal(DeclareQosExt::Stamped, 9, 7, None).unwrap();
         assert_eq!(
             alias.wire(),
             envelope(&[
@@ -1909,7 +1964,8 @@ mod tests {
         );
 
         // Case 2 — composite.
-        let composite = build_declare_queryable_nonlocal(9, 7, Some("abc")).unwrap();
+        let composite =
+            build_declare_queryable_nonlocal(DeclareQosExt::Stamped, 9, 7, Some("abc")).unwrap();
         let mut composite_expected = envelope(&[
             0x24, // MID | N, no M
             0x09, 0x07, 0x03,
@@ -1923,7 +1979,7 @@ mod tests {
         );
 
         // Case 3 — multi-byte VLE boundary on the peer's mapping id.
-        let large = build_declare_queryable_nonlocal(9, 200, None).unwrap();
+        let large = build_declare_queryable_nonlocal(DeclareQosExt::Stamped, 9, 200, None).unwrap();
         assert_eq!(
             large.wire(),
             envelope(&[0x04, 0x09, 0xC8, 0x01]),
@@ -1949,7 +2005,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "build_declare_queryable_nonlocal requires a non-zero mapping id")]
     fn build_declare_queryable_nonlocal_rejects_zero_mapping_id() {
-        let _ = build_declare_queryable_nonlocal(9, 0, Some("demo/test"));
+        let _ = build_declare_queryable_nonlocal(DeclareQosExt::Stamped, 9, 0, Some("demo/test"));
     }
 
     /// R121i-d — Wire-byte regression gate for
@@ -1959,7 +2015,7 @@ mod tests {
     /// every `(id, mapping, suffix)` input in either arm.
     #[test]
     fn build_declare_token_nonlocal_emits_zenoh_pico_compatible_wire_bytes() {
-        let alias = build_declare_token_nonlocal(11, 7, None).unwrap();
+        let alias = build_declare_token_nonlocal(DeclareQosExt::Stamped, 11, 7, None).unwrap();
         assert_eq!(
             alias.wire(),
             envelope(&[
@@ -1971,7 +2027,8 @@ mod tests {
              zenoh-pico reference",
         );
 
-        let composite = build_declare_token_nonlocal(11, 7, Some("abc")).unwrap();
+        let composite =
+            build_declare_token_nonlocal(DeclareQosExt::Stamped, 11, 7, Some("abc")).unwrap();
         let mut composite_expected = envelope(&[
             0x26, // MID | N, no M
             0x0B, 0x07, 0x03,
@@ -1984,7 +2041,7 @@ mod tests {
              zenoh-pico reference",
         );
 
-        let large = build_declare_token_nonlocal(11, 200, None).unwrap();
+        let large = build_declare_token_nonlocal(DeclareQosExt::Stamped, 11, 200, None).unwrap();
         assert_eq!(
             large.wire(),
             envelope(&[0x06, 0x0B, 0xC8, 0x01]),
@@ -2010,7 +2067,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "build_declare_token_nonlocal requires a non-zero mapping id")]
     fn build_declare_token_nonlocal_rejects_zero_mapping_id() {
-        let _ = build_declare_token_nonlocal(11, 0, Some("demo/test"));
+        let _ = build_declare_token_nonlocal(DeclareQosExt::Stamped, 11, 0, Some("demo/test"));
     }
 
     /// R121i-c — `build_undeclare_kexpr` produces a `Declare`
@@ -2024,7 +2081,7 @@ mod tests {
     #[test]
     fn build_undeclare_kexpr_emits_zenoh_pico_compatible_wire_bytes() {
         // Case 1 — single-byte VLE id (id=42 fits in 7 bits).
-        let small = build_undeclare_kexpr(42);
+        let small = build_undeclare_kexpr(DeclareQosExt::Stamped, 42);
         let small_wire = small.wire();
         let small_expected = envelope(&[
             0x01, // _Z_UNDECL_KEXPR_MID
@@ -2038,7 +2095,7 @@ mod tests {
         // Case 2 — multi-byte VLE id (id=200 crosses the 7-bit
         // boundary; first byte = 0xC8 (low 7 bits 0x48 + cont 0x80),
         // second byte = 0x01).
-        let large = build_undeclare_kexpr(200);
+        let large = build_undeclare_kexpr(DeclareQosExt::Stamped, 200);
         let large_wire = large.wire();
         let large_expected = envelope(&[
             0x01, //
@@ -2069,7 +2126,7 @@ mod tests {
     /// no-ext contract is locked by the two vectors below.
     #[test]
     fn build_undeclare_subscriber_emits_zenoh_pico_compatible_wire_bytes() {
-        let small = build_undeclare_subscriber(42);
+        let small = build_undeclare_subscriber(DeclareQosExt::Stamped, 42);
         let small_wire = small.wire();
         assert_eq!(
             small_wire,
@@ -2080,7 +2137,7 @@ mod tests {
             "UndeclSubscriber small-id wire bytes must match zenoh-pico reference",
         );
 
-        let large = build_undeclare_subscriber(200);
+        let large = build_undeclare_subscriber(DeclareQosExt::Stamped, 200);
         let large_wire = large.wire();
         assert_eq!(
             large_wire,
@@ -2105,7 +2162,8 @@ mod tests {
     /// (declarations.c:38-50 + 90-103) for the local literal "demo/sub".
     #[test]
     fn build_undeclare_subscriber_with_keyexpr_emits_zenoh_pico_compatible_wire_bytes() {
-        let d = build_undeclare_subscriber_with_keyexpr("demo/sub").unwrap();
+        let d =
+            build_undeclare_subscriber_with_keyexpr(DeclareQosExt::Stamped, "demo/sub").unwrap();
         let wire = d.wire();
         let mut expected = envelope(&[
             0x83, // UndeclSubscriber MID 0x03 | Z (ext chain present)
@@ -2133,7 +2191,8 @@ mod tests {
         use sce_forge_runtime::codec::SceCursor;
         use wz_codecs::lent::Declare;
 
-        let d = build_undeclare_subscriber_with_keyexpr("demo/sub").unwrap();
+        let d =
+            build_undeclare_subscriber_with_keyexpr(DeclareQosExt::Stamped, "demo/sub").unwrap();
         let bytes = d.wire();
         let mut cursor = SceCursor::new(&bytes);
         let decoded = Declare::decode(&mut cursor)
@@ -2159,7 +2218,7 @@ mod tests {
     /// Only the inner MID differs from the subscriber (0x07 vs 0x03).
     #[test]
     fn build_undeclare_token_with_keyexpr_emits_zenoh_pico_compatible_wire_bytes() {
-        let d = build_undeclare_token_with_keyexpr("live/tok").unwrap();
+        let d = build_undeclare_token_with_keyexpr(DeclareQosExt::Stamped, "live/tok").unwrap();
         let wire = d.wire();
         let mut expected = envelope(&[
             0x87, // UndeclToken MID 0x07 | Z (ext chain present)
@@ -2186,7 +2245,7 @@ mod tests {
         use sce_forge_runtime::codec::SceCursor;
         use wz_codecs::lent::Declare;
 
-        let d = build_undeclare_token_with_keyexpr("live/tok").unwrap();
+        let d = build_undeclare_token_with_keyexpr(DeclareQosExt::Stamped, "live/tok").unwrap();
         let bytes = d.wire();
         let mut cursor = SceCursor::new(&bytes);
         let decoded = Declare::decode(&mut cursor)
@@ -2211,7 +2270,7 @@ mod tests {
     /// `_z_undecl_encode` shape from declarations.c:120-122.
     #[test]
     fn build_undeclare_queryable_emits_zenoh_pico_compatible_wire_bytes() {
-        let small = build_undeclare_queryable(42);
+        let small = build_undeclare_queryable(DeclareQosExt::Stamped, 42);
         assert_eq!(
             small.wire(),
             envelope(&[
@@ -2221,7 +2280,7 @@ mod tests {
             "UndeclQueryable small-id wire bytes must match zenoh-pico reference",
         );
 
-        let large = build_undeclare_queryable(200);
+        let large = build_undeclare_queryable(DeclareQosExt::Stamped, 200);
         assert_eq!(
             large.wire(),
             envelope(&[0x05, 0xC8, 0x01]),
@@ -2246,7 +2305,7 @@ mod tests {
     /// `_z_decl_ext_keyexpr_encode` (declarations.c:38-50 + 90-103).
     #[test]
     fn build_undeclare_queryable_with_keyexpr_emits_zenoh_pico_compatible_wire_bytes() {
-        let d = build_undeclare_queryable_with_keyexpr("demo/qbl").unwrap();
+        let d = build_undeclare_queryable_with_keyexpr(DeclareQosExt::Stamped, "demo/qbl").unwrap();
         let wire = d.wire();
         let mut expected = envelope(&[
             0x85, // UndeclQueryable MID 0x05 | Z (ext chain present)
@@ -2271,7 +2330,7 @@ mod tests {
     /// tail `/**`.
     #[test]
     fn build_undeclare_subscriber_on_wire_keeps_the_id_and_names_the_aliased_key() {
-        let d = build_undeclare_subscriber_on_wire(5, 7, "/**").unwrap();
+        let d = build_undeclare_subscriber_on_wire(DeclareQosExt::Stamped, 5, 7, "/**").unwrap();
         let mut expected = envelope(&[
             0x83, // UndeclSubscriber MID 0x03 | Z (ext chain present)
             0x05, // VLE(id 5) — the entity's own id survives
@@ -2293,7 +2352,7 @@ mod tests {
     /// is two bytes and `has_suffix` is clear (upstream's `kelen != 0`).
     #[test]
     fn build_undeclare_queryable_on_wire_keeps_the_id_and_names_the_aliased_key() {
-        let d = build_undeclare_queryable_on_wire(9, 7, "").unwrap();
+        let d = build_undeclare_queryable_on_wire(DeclareQosExt::Stamped, 9, 7, "").unwrap();
         let expected = envelope(&[
             0x85, // UndeclQueryable MID 0x05 | Z (ext chain present)
             0x09, // VLE(id 9) — the entity's own id survives
@@ -2320,7 +2379,7 @@ mod tests {
         use sce_forge_runtime::codec::SceCursor;
         use wz_codecs::lent::Declare;
 
-        let d = build_undeclare_queryable_with_keyexpr("demo/qbl").unwrap();
+        let d = build_undeclare_queryable_with_keyexpr(DeclareQosExt::Stamped, "demo/qbl").unwrap();
         let bytes = d.wire();
         let mut cursor = SceCursor::new(&bytes);
         let decoded = Declare::decode(&mut cursor)
@@ -2345,7 +2404,7 @@ mod tests {
     /// `_z_undecl_encode` shape from declarations.c:128-130.
     #[test]
     fn build_undeclare_token_emits_zenoh_pico_compatible_wire_bytes() {
-        let small = build_undeclare_token(42);
+        let small = build_undeclare_token(DeclareQosExt::Stamped, 42);
         assert_eq!(
             small.wire(),
             envelope(&[
@@ -2355,7 +2414,7 @@ mod tests {
             "UndeclToken small-id wire bytes must match zenoh-pico reference",
         );
 
-        let large = build_undeclare_token(200);
+        let large = build_undeclare_token(DeclareQosExt::Stamped, 200);
         assert_eq!(
             large.wire(),
             envelope(&[0x07, 0xC8, 0x01]),
@@ -2388,7 +2447,7 @@ mod tests {
     #[cfg(feature = "declare-final")]
     #[test]
     fn build_declare_final_emits_two_byte_marker() {
-        let declare = build_declare_final();
+        let declare = build_declare_final(DeclareQosExt::Stamped);
         let wire = declare.wire();
         assert_eq!(
             wire,
@@ -2415,7 +2474,8 @@ mod tests {
     /// travel together; the leading wire bytes assert exactly that coupling.
     #[test]
     fn build_declare_subscriber_reply_stamps_interest_id_and_i_flag() {
-        let declare = build_declare_subscriber_reply(5, "demo/key").unwrap();
+        let declare =
+            build_declare_subscriber_reply(DeclareQosExt::Stamped, 5, "demo/key").unwrap();
         assert_eq!(
             declare.header,
             DECLARE_ENVELOPE_HEADER | wire_const::FLAG_N_DECLARE_I,
@@ -2462,7 +2522,7 @@ mod tests {
     #[cfg(feature = "declare-final")]
     #[test]
     fn build_declare_final_reply_stamps_interest_id_and_i_flag() {
-        let declare = build_declare_final_reply(9);
+        let declare = build_declare_final_reply(DeclareQosExt::Stamped, 9);
         assert_eq!(
             declare.header,
             DECLARE_ENVELOPE_HEADER | wire_const::FLAG_N_DECLARE_I,
@@ -2482,6 +2542,7 @@ mod tests {
     #[test]
     fn build_declare_queryable_reply_stamps_id_and_carries_complete() {
         let declare = build_declare_queryable_reply(
+            DeclareQosExt::Stamped,
             3,
             "query/svc",
             crate::queryable_info::QueryableInfo::local(true),

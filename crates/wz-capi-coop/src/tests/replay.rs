@@ -11,7 +11,7 @@
 use crate::EngineHold;
 use std::time::{Duration, Instant};
 
-use wz_capi_port::{EntityRow, PeerLists, SessionDrive, SessionEngine, SubscriberSink, WireKey};
+use wz_capi_port::{EntityRow, PeerLists, SessionApi, SessionDrive, SubscriberSink, WireKey};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::replay_pacing::ReplayPacing;
@@ -19,11 +19,11 @@ use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 use super::{config, open_with, router_port, until, CatchAll, Command, Engine, Router, ROUTER_ZID};
-use crate::{CoopConfig, CoopEngine, CoopLinks};
+use crate::{CoopConfig, CoopLinks, Session};
 
 /// Declare a subscriber on `key` that hears nothing, for the declaration it makes.
 fn subscribe<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
-    engine: &CoopEngine<L, C>,
+    engine: &Session<L, C>,
     key: &str,
 ) -> EntityRow {
     engine
@@ -31,10 +31,10 @@ fn subscribe<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-            },
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+            ),
         )
         .expect("a session with ids left declares")
         .id
@@ -255,9 +255,9 @@ fn a_session_replays_at_the_pace_of_the_snapshot_it_is_handed() {
     }
     let router = Router::start(CatchAll::None);
     let engine = Engine::open_with_policy(
-        super::host_links(super::LOOPBACK, super::PosixTcpDial).waited_by_owner(),
-        super::PosixClock,
-        super::PosixEntropy,
+        super::host_links(super::LOOPBACK, super::host::TcpDial::DEFAULT).waited_by_owner(),
+        super::host::Clock,
+        super::host::Entropy,
         config(&router),
         handed,
     )
@@ -298,9 +298,9 @@ fn a_session_replays_at_the_pace_limits_of_the_snapshot_it_is_handed() {
     }
     let router = Router::start(CatchAll::None);
     let engine = Engine::open_with_policy(
-        super::host_links(super::LOOPBACK, super::PosixTcpDial).waited_by_owner(),
-        super::PosixClock,
-        super::PosixEntropy,
+        super::host_links(super::LOOPBACK, super::host::TcpDial::DEFAULT).waited_by_owner(),
+        super::host::Clock,
+        super::host::Entropy,
         CoopConfig {
             limits,
             ..config(&router)
@@ -384,10 +384,10 @@ fn the_replay_tells_a_key_expression_before_the_subscriber_that_names_it() {
             "k/named/a",
             WireKey::aliased_tail(id, "/a".len()),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-            },
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+            ),
         )
         .expect("a session with ids left declares")
         .id;
@@ -559,8 +559,7 @@ fn a_peer_face_is_sent_the_initial_final_once_after_its_replay() {
 #[test]
 fn a_session_declared_into_before_its_links_open_tells_its_first_peer_all_before_the_final() {
     use crate::open_source::OpenSource;
-    use wz_runtime_posix::stream::PosixTcpDial;
-    use wz_runtime_posix::{PosixClock, PosixEntropy};
+    use wz_runtime_posix::host;
     use wz_session_core::policy::SessionPolicy;
 
     let router = peer_on(router_port());
@@ -568,9 +567,9 @@ fn a_session_declared_into_before_its_links_open_tells_its_first_peer_all_before
     let engine = (|| config)
         .open_with(|input| {
             Engine::assemble(
-                super::host_links(super::LOOPBACK, PosixTcpDial).waited_by_owner(),
-                PosixClock,
-                PosixEntropy,
+                super::host_links(super::LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+                host::Clock,
+                host::Entropy,
                 input,
                 SessionPolicy::defaults(),
                 crate::OpenKeyIds::none(),
@@ -635,45 +634,62 @@ fn a_paced_replay_sends_the_initial_final_after_its_last_turn() {
 }
 
 /// No Final goes to a face the peer hat does not push to, nor from a session whose config does not
-/// end a push so: a client meeting a peer, a peer meeting a router, and a peer meeting a peer with
-/// the switch off are each told the subscriber alone. The CONTROL is the peer meeting a peer with
-/// the switch on, told the Final beside it. Turned red by a Final sent without reading the switch
+/// end a push so: a client meeting a peer, a peer meeting a router and a peer meeting a peer with
+/// the switch off are each told the subscriber alone. A peer meeting a peer with the switch on is
+/// told the Final beside it under either dialect, a pico peer over the link it dialled with no
+/// port listening too: zenoh's reader waits for it before its open returns
+/// (`zenoh/src/net/routing/hat/peer/mod.rs` @ `let wait_declares =`), and zenoh-pico's reader
+/// finds no interest 0 and takes it as nothing (`vendor/zenoh-pico/src/session/interest.c` @
+/// `if (intr == NULL) {`). Turned red by a Final sent without reading the switch
 /// (`config.initial_interest` in `owe_link_initial_final`) or the roles
-/// (`meets_remote_as_peer_hat`).
+/// (`meets_remote_as_peer_hat`), or one left out of a dialed link.
 #[cfg(wz_initial_final)]
 #[test]
-fn no_initial_final_goes_to_a_face_that_is_not_a_peer_or_when_the_switch_is_off() {
+fn the_initial_final_goes_to_every_peer_face_while_the_switch_is_on() {
+    use wz_session_core::wire_dialect::WireDialect;
     let cases = [
         (
             "a client meeting a peer",
             WhatAmI::Client,
             WhatAmI::Peer,
             true,
+            WireDialect::Zenoh,
         ),
         (
             "a peer meeting a router",
             WhatAmI::Peer,
             WhatAmI::Router,
             true,
+            WireDialect::Zenoh,
         ),
         (
             "a peer with the switch off",
             WhatAmI::Peer,
             WhatAmI::Peer,
             false,
+            WireDialect::Zenoh,
+        ),
+        (
+            "a pico peer over the link it dialled with no port listening",
+            WhatAmI::Peer,
+            WhatAmI::Peer,
+            true,
+            WireDialect::Pico,
         ),
         (
             "CONTROL: a peer meeting a peer",
             WhatAmI::Peer,
             WhatAmI::Peer,
             true,
+            WireDialect::Zenoh,
         ),
     ];
-    for (what, role, remote, initial_interest) in cases {
+    for (what, role, remote, initial_interest, dialect) in cases {
         let router = Router::start_announcing(router_port(), ROUTER_ZID, remote, CatchAll::None);
         let engine = open_with(CoopConfig {
             whatami: role,
             initial_interest,
+            wire_dialect: dialect,
             ..config(&router)
         });
         subscribe(&engine, "i/1");
@@ -727,13 +743,16 @@ fn a_build_that_answers_no_interest_sends_no_initial_final() {
 /// and no Final. The CONTROL is the peer. The dialler is a stand-in that dials the listener over a
 /// stream of the simulated world, and the listener is handed to the world, so each wait is for
 /// the turn that brings what it waits for and each absence is read once the world rests, under
-/// each seed. Turned red by an accepted face whose replay is not ended with the Final
-/// (`owe_link_initial_final` not reached from `bring_up_with` for a link taken off a port, or its
-/// peer's role not read off that link), or ended with it twice.
+/// each seed. A zenoh-pico peer's face taken off its port is told the Final as zenoh's is, as
+/// zenoh-pico pushes to each peer it accepts. Turned red by an accepted face whose replay is not
+/// ended with the Final (`owe_link_initial_final` not reached from `bring_up_with` for a link
+/// taken off a port, or its peer's role not read off that link, or the face read as the first
+/// transport), or ended with it twice.
 #[cfg(feature = "listen")]
 #[test]
 fn a_face_taken_off_a_port_is_sent_the_initial_final_once_after_its_replay() {
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use wz_session_core::wire_dialect::WireDialect;
 
     use super::sim::{each_seed, Sim, SESSION_HOST};
     use super::{client_config, config_zid};
@@ -744,11 +763,24 @@ fn a_face_taken_off_a_port_is_sent_the_initial_final_once_after_its_replay() {
     const DIALLER_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
 
     let cases = [
-        ("a client that dials the listener", WhatAmI::Client),
-        ("CONTROL: a peer that dials the listener", WhatAmI::Peer),
+        (
+            "a client that dials the listener",
+            WhatAmI::Client,
+            WireDialect::Zenoh,
+        ),
+        (
+            "a peer that dials a pico listener",
+            WhatAmI::Peer,
+            WireDialect::Pico,
+        ),
+        (
+            "CONTROL: a peer that dials the listener",
+            WhatAmI::Peer,
+            WireDialect::Zenoh,
+        ),
     ];
     each_seed(|seed| {
-        for (what, remote) in cases {
+        for (what, remote, dialect) in cases {
             let sim = Sim::new(seed);
             let listener = sim.open_handed(
                 SESSION_HOST,
@@ -758,6 +790,7 @@ fn a_face_taken_off_a_port_is_sent_the_initial_final_once_after_its_replay() {
                     listen: vec![format!("tcp/{LISTENER_AT}")],
                     initial_interest: true,
                     reply_keys: Default::default(),
+                    wire_dialect: dialect,
                     ..client_config()
                 },
             );
@@ -917,15 +950,15 @@ fn a_query_kept_across_a_redial_is_answered_on_no_link() {
             "demo/stale/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Queryable {
-                history: false,
-                complete: false,
-                allowed_origin: Locality::Remote,
-                sink: QueryableSink::shared(move |_query, row| {
+            wz_capi_port::EntityOrder::queryable(
+                Locality::Remote,
+                false,
+                false,
+                QueryableSink::shared(move |_query, row, _queryable| {
                     let engine = session.upgrade().expect("the session answering its query");
                     *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
                 }),
-            },
+            ),
         )
         .expect("the engine has queryables in this build");
     until(&engine, "the router to see the queryable", || {

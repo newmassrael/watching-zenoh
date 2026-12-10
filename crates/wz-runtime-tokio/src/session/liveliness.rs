@@ -505,12 +505,13 @@ fn send_token_retraction<R: SessionRuntime, T: TimeSource>(
     // Id-only unless the declaring ABI asked for the key too — see
     // `LivelinessOptions::with_retraction_naming_the_key` for why
     // the two reference libraries differ here.
+    let form = session.actions().declare_form();
     let declare = if names_the_key {
         let (mapping_id, suffix) = declared_on;
-        wz_session_core::declare_build::build_undeclare_token_on_wire(id, *mapping_id, suffix)
+        wz_session_core::declare_build::build_undeclare_token_on_wire(form, id, *mapping_id, suffix)
             .expect("the ext body rides the alloc carrier, which is unbounded")
     } else {
-        wz_session_core::declare_build::build_undeclare_token(id)
+        wz_session_core::declare_build::build_undeclare_token(form, id)
     };
     // R2544b — through the UPGRADED handle, not the holder's weak one. Upgrading once in the
     // teardown and reusing it here is what keeps the emit and the prune on the SAME session:
@@ -524,7 +525,7 @@ fn send_token_retraction<R: SessionRuntime, T: TimeSource>(
     // nothing is sent and `Ok(())` is what happened.
     session
         .actions()
-        .retract_token_recorded(id, || {
+        .retract_token_recorded(id, names_the_key, || {
             session.send_network_message(
                 wz_session_core::network_message::NetworkMessage::Declare(Box::new(declare)),
                 /*reliable=*/ true,
@@ -1591,7 +1592,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
         R::with_mutex_mut(&self.observer, |observer| {
             observer.with_parts(|app, face| {
                 app.liveliness_subscribers.register(
-                    face.tokens.shared(),
+                    face.remote.tokens(),
                     interest_id,
                     &keyexpr,
                     history,
@@ -1794,6 +1795,8 @@ impl From<SendWireError> for LivelinessSubscriberAliasError {
             // An Interest its link did not take within its deadline, the session kept: the
             // transport did not take it now, as above.
             SendWireError::Expired => LivelinessSubscriberAliasError::NotEstablished,
+            // Answered by a link's egress gate, which no session of this engine installs.
+            SendWireError::EgressRefused => LivelinessSubscriberAliasError::NotEstablished,
             // A link that refuses a frame it lends no slot for exists only in a lend-only build,
             // which this crate refuses to be built in (`lib.rs`): the arm keeps the match whole
             // there, so the refusal stays the one error such a build reports.

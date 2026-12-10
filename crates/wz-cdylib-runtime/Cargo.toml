@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# What a C library written in Rust defines in `std`'s place on a host, in its last crate: the
+# global allocator over the host's heap (the C library's on a POSIX host, the process heap on
+# Windows), the panic handler that writes the panic's report and ends the process, and on a POSIX
+# host the personality routine the prebuilt `core` names (`src/lib.rs`, `c_library_runtime!`).
+# On an MSVC target it loads the C runtime such a library links in Visual Studio's place
+# (`wz-msvc-runtime`).
+#
+# A crate of its own, under no crate of the stack, because two libraries need it and neither can
+# take it from the other: the pico C library (`wz-capi-pico-lib`, through `wz-capi-pico`) and the
+# library of its additional doors (`wz-capi-pico-ext`), which reaches the first through its C ABI
+# alone (docs/capi-pico-additional-library.md).
+
+[package]
+name = "wz-cdylib-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "The global allocator, panic handler and personality routine a host's C library without std defines in its last crate."
+publish = false
+
+[lib]
+name = "wz_cdylib_runtime"
+path = "src/lib.rs"
+doctest = false
+
+[features]
+# The report a panic writes carries its message formatted with its arguments by `core::fmt`, for
+# a debug build. Off, the report is the place the panic was raised alone, written by the handler's
+# own digit writer: the handler reads no message, so the arguments of no panic of the library are
+# formatted and no formatting is linked for them (`wz-capi-pico`'s feature of this name).
+panic-report-formatted = []
+# The library that links this crate is a host's with `std` (`wz-capi-pico`'s `host-std`): its
+# allocator, panic handler and C runtime are `std`'s, so the C runtime of an MSVC target is not
+# loaded beside `std`'s own, where two definitions of a name would meet.
+host-std = []
+
+# The C library's heap, its `abort` and its `write` to standard error. No `std` feature: `libc`
+# is the C library's own names.
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", default-features = false }
+
+# The process heap (`System_Memory`), the handle of standard error (`System_Console`,
+# `Foundation`) and the write to it (`Storage_FileSystem`, which declares `WriteFile` beside
+# `System_IO`'s overlapped record), and the line handed to a debugger
+# (`System_Diagnostics_Debug`). Already in this workspace's graph at this version.
+[target.'cfg(windows)'.dependencies.windows-sys]
+version = "0.61"
+features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_IO",
+    "Win32_System_Memory",
+]
+
+# The C runtime of an MSVC target, in Visual Studio's place, loaded in the build that does not
+# unwind (`src/lib.rs`), so a library's last crate links it by naming this crate.
+[target.'cfg(all(windows, target_env = "msvc"))'.dependencies]
+wz-msvc-runtime = { path = "../wz-msvc-runtime" }
+
+[lints]
+workspace = true

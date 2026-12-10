@@ -114,6 +114,26 @@ pub enum StagingError {
     ChainCapExceeded,
 }
 
+/// What claims chain buffers of a session's one pool, and the most it holds claimed at once: an
+/// engine that reserves the pool when its session opens sums this over the claimants the session
+/// holds, so the pool lays out no buffer no claimant can take. A claimant that hands a message it
+/// rejoined in the chain's own buffer counts that buffer once: the sink it hands to gives the buffer
+/// back when its walk ends (`EventSink::end_rejoined`'s default, which no sink overrides).
+pub trait ChainClaims {
+    /// The most chain buffers held claimed at once, `None` where that grows with what the claimant
+    /// is told (a member table that adds rows), whose pool is the one the session states.
+    const AT_ONCE: Option<usize>;
+}
+
+/// The larger of two claimants' counts ([`ChainClaims::AT_ONCE`]), `None` where either grows: what
+/// a stage that holds one of the two, chosen at its session's open, claims at most.
+pub const fn larger_claims(one: Option<usize>, other: Option<usize>) -> Option<usize> {
+    match (one, other) {
+        (Some(one), Some(other)) => Some(if one > other { one } else { other }),
+        _ => None,
+    }
+}
+
 /// The arena a reassembly Router stages its chains into.
 ///
 /// `SLOTS` and `CAP` are the Router's own dims, restated here so an
@@ -491,6 +511,10 @@ pub struct LentChain {
 }
 
 impl<const SLOTS: usize, const CAP: usize> LentStaging<SLOTS, CAP> {
+    /// The longest chain the staging's type stages, `CAP`: what a name of the type reads where
+    /// the type is the one place that names the ceiling.
+    pub const CHAIN_CAP: usize = CAP;
+
     /// A staging of at most `chains` chains open at once, at most `SLOTS`, each claiming a buffer
     /// of `cells` when it starts. Nothing is claimed now.
     pub fn over(cells: &LentByteCells, chains: usize) -> Self {
@@ -591,16 +615,19 @@ impl<const SLOTS: usize, const CAP: usize> ChainStaging<SLOTS, CAP> for LentStag
         payload: &[u8],
     ) -> Result<(), StagingError> {
         // `fits` held the end to the capacity, which is at most the buffer's length; the buffer's
-        // own bound is still read, so no byte lands past it whatever was asked.
-        let end = chain.len.saturating_add(payload.len());
+        // own bound is still read, so no byte lands past it whatever was asked. The place is taken
+        // as the payload's own length past the staged end, so the copy's length check is one the
+        // compiler sees hold, and no panic of a length mismatch (with the formatting of its
+        // message) is linked for it.
         let into = self
             .bufs
             .get_mut(chain.at)
             .and_then(Option::as_mut)
-            .and_then(|buf| buf.as_mut_slice().get_mut(chain.len..end))
+            .and_then(|buf| buf.as_mut_slice().get_mut(chain.len..))
+            .and_then(|rest| rest.get_mut(..payload.len()))
             .ok_or(StagingError::ChainCapExceeded)?;
         into.copy_from_slice(payload);
-        chain.len = end;
+        chain.len = chain.len.saturating_add(payload.len());
         Ok(())
     }
 
@@ -803,6 +830,16 @@ impl<const SLOTS: usize, const CAP: usize> ChainStaging<SLOTS, CAP> for OwnStagi
     fn keep(&mut self, chain: Self::Chain) -> Result<KeptBytes, Self::Chain> {
         self.held = self.held.saturating_sub(1);
         Ok(KeptBytes::own(chain.buf))
+    }
+
+    /// The chain's buffer, moved into shared storage with no copy: the reassembled bytes are the
+    /// buffer the fragments were written into, and the chain's place and the table's count are
+    /// free at once, the buffer the application's for as long as it keeps a range of it, as a
+    /// heap arena's buffer is ([`HeapStaging`]'s `lend`).
+    #[cfg(feature = "rx-shared-bytes")]
+    fn lend(&mut self, chain: Self::Chain) -> Result<crate::link::RxBytes, Self::Chain> {
+        self.held = self.held.saturating_sub(1);
+        Ok(crate::link::RxBytes::lend(chain.buf.into_vec()))
     }
 
     fn bytes<'a>(&'a self, chain: &'a Self::Chain) -> &'a [u8] {

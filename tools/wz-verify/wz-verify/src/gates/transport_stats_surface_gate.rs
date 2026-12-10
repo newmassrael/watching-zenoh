@@ -4,11 +4,20 @@
 //! `transport-stats-surface`: the `transport-stats` counter surface is upstream's, read from
 //! upstream's own `stats_default!` declarations at the pin and from wz's `DirectionReport`.
 //!
-//! The port of `scripts/lib/transport_stats_surface_gate.py`, whose docstring ([`DOC`]) states
-//! why both sides are derived and why an empty population fails. The pinned checkout is the one
-//! [`upstream_citation_anchor_gate`] resolves, and the pin is the tree's `UPSTREAM_VERSION`.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! transport_stats_surface_gate`. It is the port of the script of the same name, whose output it
+//! gave byte for byte; that script is deleted, and the rule is this file's. The pinned checkout is
+//! the one [`upstream_citation_anchor_gate`] resolves, and the pin is the tree's
+//! `UPSTREAM_VERSION`.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! The `transport-stats` counter surface is upstream's, and stays so after upstream moves. Both
+//! sides are derived: upstream's from its own `stats_default!` declarations inside `init_stats` at
+//! the pin, wz's from its `DirectionReport`. A counter or a label split on one side and not the
+//! other is a finding, and an empty population on either side fails.
+//!
+//! # Differences from the script
 //!
 //! 1. The selftest's two checkout arms hand the fixture root to the resolver as an argument; the
 //!    script sets `WZ_ZENOH_SRC` around the call and restores it.
@@ -28,14 +37,34 @@ use std::sync::LazyLock;
 use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
+use wz_corpus::Tracer;
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Docstring, Gate, Origin, Reads, Report};
 use crate::gates::upstream_citation_anchor_gate::{
-    checkout_at_pin, env, expanduser, pathlib_str, pinned, upstream_version, Pin,
+    checkout_at_pin, env, expanduser, pathlib_str, pinned, upstream_version, Pin, UPSTREAM,
+};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[
+        "crates/wz-session-core/src/stats.rs",
+        "scripts/lib/upstream_feature_census.py",
+    ],
+    env: &[
+        "CARGO_HOME",
+        "HOME",
+        "WZ_ARTIFACT_ROOT",
+        "WZ_ORACLE_STORE",
+        "WZ_ZENOH_SRC",
+        "XDG_CACHE_HOME",
+        "ZENOHD_SRC",
+    ],
+    outside: &["the location of the tree", "the pinned upstream checkout"],
 };
 
 /// The script's docstring, its `argparse` description.
-const DOC: &str = r#"R2371 (no register item) -- the `transport-stats` COUNTER SURFACE must be
+const DOC: Docstring = r#"R2371 (no register item) -- the `transport-stats` COUNTER SURFACE must be
 upstream's, and it must stay upstream's after upstream moves.
 
 The citation is `no register item` in the sense `oracle_pin_gate.py` uses: this
@@ -88,7 +117,7 @@ The upstream half needs a real checkout, which is machine-local state (the
 project guide's External references rule: never inherit "absent" from a note,
 establish it). Absent, this SKIPs -- the arming flag `--require` is what a
 hosted lane sets to turn that into a hard failure, the same split
-`sn_resolution_words.py` uses for the same reason.
+`wz-verify sn_resolution_words` uses for the same reason.
 "#;
 
 /// Upstream's stats module, in segments: a path written whole here would enter the anchor gate's
@@ -142,19 +171,24 @@ type Counters = BTreeSet<(String, String)>;
 
 /// The hand-kept checkouts first, each taken only at `pin`, then the one `resolve` gives.
 fn upstream_source(
+    tracer: &Tracer,
     pin: &str,
     zenoh_src: Option<&str>,
     resolve: impl FnOnce() -> Result<Option<Pin>, String>,
 ) -> Result<Option<Pin>, String> {
+    let up = tracer.outside(UPSTREAM);
     let mut roots = Vec::new();
     if let Some(root) = zenoh_src.filter(|r| !r.is_empty()) {
         roots.push(pathlib_str(root));
     }
-    roots.push(pathlib_str(&format!("{}/zenoh-ref", expanduser("~"))));
+    roots.push(pathlib_str(&format!(
+        "{}/zenoh-ref",
+        expanduser(tracer, "~")
+    )));
     for root in roots {
         let cand = Path::new(&root).join(upstream_rel());
-        if cand.is_file() && checkout_at_pin(&root, pin) {
-            return Ok(Some(Pin::at(&root)));
+        if up.is_file(&cand) && checkout_at_pin(up, &root, pin) {
+            return Ok(Some(Pin::at(&root, tracer, UPSTREAM)));
         }
     }
     Ok(resolve()?.filter(|pinned| pinned.is_file(&upstream_rel())))
@@ -326,8 +360,8 @@ fn cmd_check(cx: &Context, require: bool) -> Report {
         Ok(pin) => pin,
         Err(refused) => return refused,
     };
-    let zenoh_src = env("WZ_ZENOH_SRC");
-    let src = match upstream_source(&pin, zenoh_src.as_deref(), || pinned(cx)) {
+    let zenoh_src = env(cx.tracer(), "WZ_ZENOH_SRC");
+    let src = match upstream_source(cx.tracer(), &pin, zenoh_src.as_deref(), || pinned(cx)) {
         Ok(src) => src,
         Err(e) => return Report::refused(format!("  transport-stats-surface FAIL -- {e}")),
     };
@@ -463,6 +497,7 @@ fn cases() -> Vec<Case> {
 /// One checkout arm: whether a hand-kept checkout declaring `version` is taken (`Ok(true)`
 /// when it is).
 fn checkout_arm(
+    tracer: &Tracer,
     pin: &str,
     version: &str,
     resolve: impl FnOnce() -> Result<Option<Pin>, String>,
@@ -481,12 +516,16 @@ fn checkout_arm(
     )
     .map_err(|e| e.to_string())?;
     let root = root.to_string_lossy().into_owned();
-    let got = upstream_source(pin, Some(&root), resolve)?;
+    let got = upstream_source(tracer, pin, Some(&root), resolve)?;
     Ok(got.is_some_and(|got| got.shown() == pathlib_str(&root)))
 }
 
 /// The selftest over a pin and the resolver of the pinned checkout.
-fn selftest_with(pin: &str, resolve: impl Fn() -> Result<Option<Pin>, String>) -> Report {
+fn selftest_with(
+    tracer: &Tracer,
+    pin: &str,
+    resolve: impl Fn() -> Result<Option<Pin>, String>,
+) -> Report {
     let mut report = Report::default();
     let mut failures = 0;
     let cases = cases();
@@ -501,7 +540,7 @@ fn selftest_with(pin: &str, resolve: impl Fn() -> Result<Option<Pin>, String>) -
     }
     let arms = [(pin, true), ("9.9.8", false)];
     for (version, taken) in arms {
-        let ok = checkout_arm(pin, version, &resolve).is_ok_and(|got| got == taken);
+        let ok = checkout_arm(tracer, pin, version, &resolve).is_ok_and(|got| got == taken);
         if !ok {
             failures += 1;
         }
@@ -528,7 +567,7 @@ fn selftest_with(pin: &str, resolve: impl Fn() -> Result<Option<Pin>, String>) -
 
 fn cmd_selftest(cx: &Context) -> Report {
     match pin_of(cx) {
-        Ok(pin) => selftest_with(&pin, || pinned(cx)),
+        Ok(pin) => selftest_with(cx.tracer(), &pin, || pinned(cx)),
         Err(refused) => refused,
     }
 }
@@ -552,8 +591,16 @@ struct TransportStatsSurface;
 pub const GATE: &dyn Gate = &TransportStatsSurface;
 
 impl Gate for TransportStatsSurface {
-    fn python(&self) -> &'static str {
-        "scripts/lib/transport_stats_surface_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify transport_stats_surface_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -584,6 +631,12 @@ impl Gate for TransportStatsSurface {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "transport_stats_surface_gate");
+    }
 
     #[test]
     fn transport_stats_surface_gate_cases_hold() {
@@ -652,9 +705,16 @@ mod tests {
 
     #[test]
     fn transport_stats_surface_gate_takes_a_hand_kept_checkout_only_at_the_pin() {
-        assert_eq!(checkout_arm("1.10.2", "1.10.2", || Ok(None)), Ok(true));
-        assert_eq!(checkout_arm("1.10.2", "9.9.8", || Ok(None)), Ok(false));
-        let report = selftest_with("1.10.2", || Ok(None));
+        let tracer = Tracer::default();
+        assert_eq!(
+            checkout_arm(&tracer, "1.10.2", "1.10.2", || Ok(None)),
+            Ok(true)
+        );
+        assert_eq!(
+            checkout_arm(&tracer, "1.10.2", "9.9.8", || Ok(None)),
+            Ok(false)
+        );
+        let report = selftest_with(&tracer, "1.10.2", || Ok(None));
         assert_eq!(report.code, 0, "{}", report.stderr);
         assert!(report
             .stdout

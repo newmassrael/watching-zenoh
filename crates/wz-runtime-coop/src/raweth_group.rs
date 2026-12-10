@@ -32,10 +32,11 @@ use wz_session_core::group_locator::GroupLocator;
 use wz_session_core::raweth_link::{frame_into, RethLocator, RethRoutes, MAX_ETH_FRAME_SIZE};
 
 use crate::group_transport::{
-    EitherGroup, GroupBuffer, GroupJoiner, GroupReceive, GroupRx, GroupSend, GroupTransport,
-    SplitGroup,
+    EitherGroup, GroupBuffer, GroupJoiner, GroupOptions, GroupReceive, GroupRx, GroupSend,
+    GroupTransport, SplitGroup,
 };
-use crate::session_drive::{LinkOpenError, WaitOn};
+use crate::session_drive::WaitOn;
+use wz_session_core::transport_refusal::LinkOpenError;
 
 /// One end of a raw Ethernet medium: whole frames written to and read from one interface.
 pub trait RawEthDevice {
@@ -263,15 +264,26 @@ impl<J: GroupJoiner, O: RawEthOpen> GroupJoiner for RawethJoiner<J, O> {
     fn join(
         &self,
         group: &GroupLocator,
+        options: GroupOptions,
         rx: GroupBuffer,
     ) -> Result<Self::Transport, LinkOpenError> {
         let Some(endpoint) = group.raweth() else {
-            return self.inner.join(group, rx).map(EitherGroup::Left);
+            return self.inner.join(group, options, rx).map(EitherGroup::Left);
         };
+        // A raw Ethernet group has no socket loopback to set, so a group that states one is not
+        // joined without it.
+        if options.loopback.is_some() {
+            return Err(LinkOpenError::Unsupported);
+        }
         let device = self.raweth.open(endpoint.interface())?;
         RawEthGroup::new(device, endpoint.clone(), rx)
             .map(EitherGroup::Right)
             .ok_or(LinkOpenError::Exhausted)
+    }
+
+    // A raw Ethernet group has no port another shares; the UDP groups are the wrapped joiner's.
+    fn tells_groups_apart(&self) -> bool {
+        self.inner.tells_groups_apart()
     }
 }
 
@@ -385,7 +397,7 @@ mod tests {
     fn joined(medium: &Rc<RefCell<Medium>>, endpoint: &str) -> impl SplitGroup {
         let group = parse_group_locator(endpoint).expect("a group endpoint");
         let mut joined = joiner(medium)
-            .join(&group, GroupBuffer::Unsized)
+            .join(&group, GroupOptions::default(), GroupBuffer::Unsized)
             .expect("a reth group joins");
         assert!(joined.open());
         joined
@@ -419,20 +431,38 @@ mod tests {
         let joiner = joiner(&medium);
         let reth = parse_group_locator("reth/02:00:00:00:00:01#iface=eth9").expect("reth");
         let group = joiner
-            .join(&reth, GroupBuffer::Unsized)
+            .join(&reth, GroupOptions::default(), GroupBuffer::Unsized)
             .expect("a reth group joins");
         assert_eq!(joiner.raweth.opened.borrow().as_slice(), ["eth9"]);
         assert_eq!(group.frame_budget(), Some(1514 - 16));
         let udp = parse_group_locator("udp/224.0.0.224:7446").expect("udp");
         assert!(matches!(
-            joiner.join(&udp, GroupBuffer::Unsized),
+            joiner.join(&udp, GroupOptions::default(), GroupBuffer::Unsized),
             Err(LinkOpenError::Unsupported)
         ));
         let down = parse_group_locator("reth/02:00:00:00:00:01#iface=down").expect("reth");
         assert!(matches!(
-            joiner.join(&down, GroupBuffer::Unsized),
+            joiner.join(&down, GroupOptions::default(), GroupBuffer::Unsized),
             Err(LinkOpenError::Refused)
         ));
+    }
+
+    /// A `reth/` group that states a loopback is not joined, and no device is opened for it: a
+    /// raw Ethernet group has no socket loopback to set. Red when the joiner opens the device
+    /// and drops the statement.
+    #[test]
+    fn a_reth_group_that_states_a_loopback_is_not_joined() {
+        let medium = Rc::default();
+        let joiner = joiner(&medium);
+        let reth = parse_group_locator("reth/02:00:00:00:00:01#iface=eth9").expect("reth");
+        let stated = GroupOptions {
+            loopback: Some(wz_session_core::policy::MulticastLoopback::On),
+        };
+        assert!(matches!(
+            joiner.join(&reth, stated, GroupBuffer::Unsized),
+            Err(LinkOpenError::Unsupported)
+        ));
+        assert!(joiner.raweth.opened.borrow().is_empty());
     }
 
     /// A datagram leaves from the link's own MAC for the entry its message's key meets, tagged as

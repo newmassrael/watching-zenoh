@@ -92,6 +92,10 @@ cargo's command line. Each name is a feature of the package that forwards to the
 library's feature of that name; a capability the profile comes to name that no
 row forwards is refused by name. A person running `cargo fuzz` inside
 `crates/wz-fuzz` passes the same `--features` for these targets.
+`fuzz.sh lint` compiles every package the same way, with all its targets and
+on the product's toolchain, through clippy with warnings denied; it is Layer
+Fzl, which a landing that moves the profile, the library or a target runs, so
+such a refusal or a door moved out from under a target is red there.
 `ingress-common` is what the ingress targets share, and depends on no crate
 of the session shell for the same reason.
 
@@ -106,6 +110,7 @@ holds no capture of a session.
 ## Running one
 
 ```
+bash scripts/fuzz.sh lint                        # every package through clippy
 bash scripts/fuzz.sh regress ingress_frames      # every seed and reproducer once
 bash scripts/fuzz.sh run slot_session 600 2      # fuzz for ten minutes, two workers
 ```

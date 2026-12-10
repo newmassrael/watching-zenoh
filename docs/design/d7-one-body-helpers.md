@@ -184,7 +184,7 @@ so a preset without an allocator cannot hold the path it is on.
 | `wz-capi-coop/src/engine/query.rs:412` (`ANSWERING`, pushed at :427) | `(ThreadId, usize, u64, RequestId)` | the threads answering a query at once, times the nesting of a callback that answers another session's query from inside its own; one set for the process | a static table of the threads the image runs times the nesting it allows, refused past it |
 | `wz-ext-pubsub/src/advanced_subscriber/state.rs:2239` (`periodic_requests`, pushed at :2250) | `RecoveryRequest` | one for each sequenced source with no query pending, at most `MAX_ADVANCED_SOURCES`; a vector made and dropped every period | none: the requests handed to the caller one at a time, or a column of `MAX_ADVANCED_SOURCES` rows the subscriber holds |
 | `wz-runtime-coop/src/faces.rs:2565` (`LinkSupervisor::listeners`, pushed at :2837) | `Listening<L::Listener>` | the listen endpoints the session's configuration names, known at open | the configuration's listen rows, counted at open |
-| `wz-capi-port/src/ext_listeners.rs:218` (`blocks`, pushed at :338) | `Box<[Row]>` | `EXT_LISTENER_ROWS`, `MAX_ADVANCED_SUBSCRIBERS` times `MAX_SAMPLE_MISS_LISTENERS`, grown one subscriber's block at a time | `EXT_LISTENER_ROWS` rows placed at open (the table's own place holds them already where it does not grow) |
+| `wz-session-core/src/ext_listeners.rs:218` (`blocks`, pushed at :338) | `Box<[Row]>` | `EXT_LISTENER_ROWS`, `MAX_ADVANCED_SUBSCRIBERS` times `MAX_SAMPLE_MISS_LISTENERS`, grown one subscriber's block at a time | `EXT_LISTENER_ROWS` rows placed at open (the table's own place holds them already where it does not grow) |
 
 The sites were read from the call sites of each `grow_one` body in the twin's library, so they are
 the twin's; the client grows no vector (no `grow_one`), and its three `finish_grow` copies are the
@@ -219,7 +219,7 @@ copies and fewer bytes for each row, and no new body of a slot map in the one-bo
 ## 11. Request to SCE: one interpreter over descriptor tables
 
 This section is written to be forwarded to the SCE session as it stands. It restates SR7 of
-`docs/design/codec-parity.md`, which asked for tables only where a codec's table form is smaller
+`docs/size/steps/codec-parity.md`, which asked for tables only where a codec's table form is smaller
 than its printed form, in the terms of a design that has no per-codec code at all.
 
 ### 11.1 What the codec costs today
@@ -229,7 +229,7 @@ the language's lines given to the body's own file (scratch attribution of this l
 `pico-api-coop-nostd`'s features at `de3e25d85d`; the client is `pico-client-coop-nostd`'s
 features at `d827769569`. Both are built with the `capi-nostd` profile and its configuration, with
 line tables, and without the size cases' preset limits. The size ledger's codec job reads more
-(63,994 and 32,328 at `def2719abe`, `docs/design/codec-parity.md` section 1) because it also counts
+(63,994 and 32,328 at `def2719abe`, `docs/size/steps/codec-parity.md` section 1) because it also counts
 the language runtime inlined into the codec bodies. The main session's ledger run is the reading
 the acceptance is judged on.
 
@@ -292,7 +292,7 @@ which is why only the generator can share them.
 
 ### 11.2 Why the tables of ADR 0155 read worse
 
-`docs/design/codec-parity.md` (C4, measured) built the cold codecs as ADR 0155's tables: the
+`docs/size/steps/codec-parity.md` (C4, measured) built the cold codecs as ADR 0155's tables: the
 client's codec job went from 32,316 to 38,635 bytes and the twin's from 64,308 to 75,629. Two causes
 were read. First, the walker (`read_table` 2,549, `write_table` 2,093) is a fixed cost every
 image that uses one cold codec links whole. Second, each table brought code of its own that was
@@ -354,7 +354,7 @@ Put into its frame stay the straight-line bodies the generator prints today (ADR
 hot roots of `xtask`'s `HOT_DECODE_CODECS`). A codec leaves the table for a printed body only
 where the Ir rows below show it: each regeneration that moves a codec to the table is read on those
 rows, and a codec whose move raises a row is printed again. The query plane's per-reply reads (the
-response, the reply, the request, the query) are held hot today by `docs/win-budget/codec-scale.md`
+response, the reply, the request, the query) are held hot today by `docs/size/win-budget/codec-scale.md`
 section 5; they stay hot only if the get's row says so.
 
 ### 11.5 Acceptance rows
@@ -374,10 +374,10 @@ today's:
 
 | row | today (wz) | source |
 |---|---:|---|
-| a received put, the subscriber's window, net | 4,836.7 | `docs/win-budget/ir-receive.md` section 1 (main `cf6ca0963`) |
+| a received put, the subscriber's window, net | 4,836.7 | `docs/size/win-budget/ir-receive.md` section 1 (main `cf6ca0963`) |
 | stage 3, the batch and the frame header | 223 | the same, section 2 |
 | stage 4, the record's decode | 620 | the same, section 2 |
-| a put sent, 8 bytes, the caller | 2,195.1 | `docs/win-budget/ir-send-query.md` section 1 |
+| a put sent, 8 bytes, the caller | 2,195.1 | `docs/size/win-budget/ir-send-query.md` section 1 |
 
 The rows of the cold operations (declare and retract, open and close) are read and printed with
 each step, and are not gated: a table costs a few instructions a field once per entity.
@@ -534,7 +534,7 @@ wz part of the codec job (12.1). The figures are at `5831fd37c9`:
 
 Section 11's interpreter replaces the generated per-kind bodies: the `*Wire` writers, the
 `*View::read_with` and `*In::read_into` reads, and the chain walks. It does not replace wz's
-seam. The split, in the shape of the SR rows of `docs/design/codec-parity.md`:
+seam. The split, in the shape of the SR rows of `docs/size/steps/codec-parity.md`:
 
 - **SR8. The sink is the caller's.** The interpreter's `encode(table, value, &mut dyn SceSink)` is
   called with wz's `Layout` (12.3). The window, count and in-turn stores stay wz's (`store_tx`).

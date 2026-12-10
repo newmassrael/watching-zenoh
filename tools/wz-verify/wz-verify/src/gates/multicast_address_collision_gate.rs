@@ -3,11 +3,20 @@
 
 //! `multicast-address-collision`: no two tests join the same multicast `(group, port)`.
 //!
-//! The port of `scripts/lib/multicast_address_collision_gate.py`, whose docstring states the
-//! defect, the predicate and what is deferred. The population is every integration-test source
-//! of the workspace (`pylib::test_sources::workspace_files`), read through the corpus.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! multicast_address_collision_gate`. It is the port of the script of the same name, whose output
+//! it gave byte for byte; that script is deleted, and the rule is this file's. The population is
+//! every integration-test source of the workspace (`pylib::test_sources::workspace_files`), read
+//! through the corpus.
 //!
-//! Differences:
+//! # The rule
+//!
+//! No two tests join the same multicast `(group, port)`: a datagram sent to a group reaches every
+//! socket on the host that joined it, and cargo runs tests and test binaries concurrently. The
+//! population is every integration-test source of the workspace; an address two tests join is a
+//! finding.
+//!
+//! # Differences from the script
 //! 1. The test sources are the corpus's (`pylib::test_sources`, difference 1).
 
 use std::collections::BTreeMap;
@@ -17,8 +26,25 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Caps, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::pylib::test_sources;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
+
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
 
 static BIND: LazyLock<Re> = LazyLock::new(|| {
     Re::new(
@@ -321,8 +347,20 @@ pub struct MulticastAddressCollision;
 pub const GATE: &dyn Gate = &MulticastAddressCollision;
 
 impl Gate for MulticastAddressCollision {
-    fn python(&self) -> &'static str {
-        "scripts/lib/multicast_address_collision_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify multicast_address_collision_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -378,6 +416,12 @@ impl Gate for MulticastAddressCollision {
 mod tests {
     use super::{binds_text, run, selftest_failures, SELFTEST_SRC};
     use wz_corpus::Corpus;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "multicast_address_collision_gate");
+    }
 
     #[test]
     fn multicast_address_collision_resolves_each_scope() {

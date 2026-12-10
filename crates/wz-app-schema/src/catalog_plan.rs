@@ -16,13 +16,14 @@
 //! A reader walks the document with a [`Pointer`], so a catalog that is accepted writes no path
 //! out, and a refusal writes the one it names.
 
-use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use wz_session_core::json5::{self, Json5Value};
 use wz_session_core::json5_lex::{Json5Error, Lexer};
 use wz_session_core::keyexpr_canon::validate_keyexpr;
+use wz_session_core::sentence;
+use wz_session_core::text_out::{show, PieceOut, Pieces};
 
 use crate::json_doc::{describe, Entries, Pointer, MAX_JSON_DEPTH};
 use crate::message_catalog_table::Limits;
@@ -76,7 +77,7 @@ pub enum RefusalKind {
     DeadlineOutOfRange,
     /// A supervised message that states no period.
     SupervisionWithoutPeriod,
-    /// A replay depth of 0 or above the build's `REPLAY_DEPTH_MAX`.
+    /// A replay depth of 0 or above the catalog's `CATALOG_REPLAY_DEPTH_MAX`.
     ReplayDepthOutOfRange,
     /// More messages than the `MESSAGE_CATALOG_ENTRIES` it is read under.
     TooManyMessages,
@@ -90,16 +91,16 @@ pub enum RefusalKind {
     SenderNotPublisher,
     /// A sender node or identity stated twice for one message.
     DuplicateSender,
-    /// More senders than the build's `E2E_SENDER_SLOTS`.
+    /// More senders than the `E2E_SENDER_SLOTS` it is read under.
     TooManySenders,
     /// An instance key and senders on one message.
     InstanceKeyWithSenders,
     /// A field of an instance key, or a value of one field, stated twice.
     DuplicateInstanceKey,
-    /// An instance key of more fields than the build's `INSTANCE_KEY_FIELDS`.
+    /// An instance key of more fields than the `INSTANCE_KEY_FIELDS` it is read under.
     TooManyKeyFields,
-    /// An instance key whose lists of values make more instances than the build's
-    /// `INSTANCES_PER_MESSAGE`.
+    /// An instance key whose lists of values make more instances than the
+    /// `INSTANCES_PER_MESSAGE` it is read under.
     TooManyInstances,
     /// An e2e profile the profile reader refuses.
     E2eProfileInvalid,
@@ -199,13 +200,21 @@ pub struct Refusal {
     pub reason: String,
 }
 
+impl Pieces for Refusal {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        out.put(self.kind.word());
+        if !self.path.is_empty() {
+            out.put(" at ");
+            out.put(&self.path);
+        }
+        out.put(": ");
+        out.put(&self.reason);
+    }
+}
+
 impl core::fmt::Display for Refusal {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        if self.path.is_empty() {
-            write!(f, "{}: {}", self.kind.word(), self.reason)
-        } else {
-            write!(f, "{} at {}: {}", self.kind.word(), self.path, self.reason)
-        }
+        show(self, f)
     }
 }
 
@@ -230,7 +239,7 @@ fn wrong_type(at: &Pointer<'_>, expected: &str, found: &Json5Value) -> Refusal {
     Refusal::new(
         RefusalKind::WrongType,
         at,
-        format!("expected {expected}, found {}", describe(found)),
+        sentence!["expected ", expected, ", found ", describe(found)],
     )
 }
 
@@ -269,7 +278,7 @@ fn check_distinct(entries: &Entries, at: &Pointer<'_>) -> Result<(), Refusal> {
             return Err(Refusal::new(
                 RefusalKind::DuplicateField,
                 &at.key(key),
-                format!("the member `{key}` is stated twice"),
+                sentence!["the member `", key, "` is stated twice"],
             ));
         }
     }
@@ -286,10 +295,13 @@ fn members<'v>(value: &'v Json5Value, at: &Pointer<'_>, def: &str) -> Result<&'v
             return Err(Refusal::new(
                 RefusalKind::UnknownField,
                 &at.key(key),
-                format!(
-                    "unknown member `{key}` (allowed here: {})",
-                    allowed.join(", ")
-                ),
+                sentence![
+                    "unknown member `",
+                    key,
+                    "` (allowed here: ",
+                    allowed.join(", "),
+                    ")"
+                ],
             ));
         }
     }
@@ -299,7 +311,7 @@ fn members<'v>(value: &'v Json5Value, at: &Pointer<'_>, def: &str) -> Result<&'v
             return Err(Refusal::new(
                 RefusalKind::MissingField,
                 at,
-                format!("the member `{key}` is required"),
+                sentence!["the member `", key, "` is required"],
             ));
         }
     }
@@ -332,7 +344,7 @@ fn uint(value: &Json5Value, at: &Pointer<'_>) -> Result<u64, Refusal> {
         Refusal::new(
             RefusalKind::ValueOutOfRange,
             at,
-            format!("`{text}` does not fit in 64 bits"),
+            sentence!["`", text, "` does not fit in 64 bits"],
         )
     }
     match value {
@@ -342,10 +354,12 @@ fn uint(value: &Json5Value, at: &Pointer<'_>) -> Result<u64, Refusal> {
         Json5Value::Number(text) => Err(Refusal::new(
             RefusalKind::WrongType,
             at,
-            format!(
-                "`{text}` is not a plain unsigned decimal number: write hexadecimal as a string \
-                 such as \"0x1f\""
-            ),
+            sentence![
+                "`",
+                text,
+                "` is not a plain unsigned decimal number: write hexadecimal as a string such as \
+                 \"0x1f\""
+            ],
         )),
         Json5Value::String(text) => {
             if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
@@ -358,17 +372,21 @@ fn uint(value: &Json5Value, at: &Pointer<'_>) -> Result<u64, Refusal> {
             Err(Refusal::new(
                 RefusalKind::WrongType,
                 at,
-                format!("`{text}` is not decimal digits, nor `0x` and hex digits"),
+                sentence![
+                    "`",
+                    text,
+                    "` is not decimal digits, nor `0x` and hex digits"
+                ],
             ))
         }
         other => Err(Refusal::new(
             RefusalKind::WrongType,
             at,
-            format!(
+            sentence![
                 "expected an unsigned integer (a number, or a string of decimal or 0x hex \
-                 digits), found {}",
+                 digits), found ",
                 describe(other)
-            ),
+            ],
         )),
     }
 }
@@ -395,10 +413,18 @@ fn bounded(
 ) -> Result<u64, Refusal> {
     let v = uint(value, at)?;
     if v < min {
-        return Err(Refusal::new(ends.below, at, format!("{v} is below {min}")));
+        return Err(Refusal::new(
+            ends.below,
+            at,
+            sentence![v, " is below ", min],
+        ));
     }
     if v > max {
-        return Err(Refusal::new(ends.above, at, format!("{v} is above {max}")));
+        return Err(Refusal::new(
+            ends.above,
+            at,
+            sentence![v, " is above ", max],
+        ));
     }
     Ok(v)
 }
@@ -421,7 +447,11 @@ fn check_name(text: &str, at: &Pointer<'_>) -> Result<(), Refusal> {
         Err(Refusal::new(
             RefusalKind::InvalidName,
             at,
-            format!("`{text}` is not a name: letters, digits, `_`, `-` and `.`, 1 to 64 bytes"),
+            sentence![
+                "`",
+                text,
+                "` is not a name: letters, digits, `_`, `-` and `.`, 1 to 64 bytes"
+            ],
         ))
     }
 }
@@ -432,14 +462,18 @@ fn check_key_expr(text: &str, at: &Pointer<'_>) -> Result<(), Refusal> {
         return Err(Refusal::new(
             RefusalKind::KeyExpr,
             at,
-            format!("`{text}` is not a key expression: {refusal}"),
+            sentence!["`", text, "` is not a key expression: ", refusal],
         ));
     }
     if text.contains('*') || text.contains('$') {
         return Err(Refusal::new(
             RefusalKind::KeyExpr,
             at,
-            format!("`{text}` is a pattern: a message is put on a literal key"),
+            sentence![
+                "`",
+                text,
+                "` is a pattern: a message is put on a literal key"
+            ],
         ));
     }
     Ok(())
@@ -452,7 +486,7 @@ pub fn read_catalog(text: &str) -> Result<Json5Value, Refusal> {
         Refusal::new(
             RefusalKind::Syntax,
             &Pointer::text(""),
-            format!("not JSON5 at byte {}: expected {}", e.offset, e.expected),
+            sentence!["not JSON5 at byte ", e.offset, ": expected ", e.expected],
         )
     };
     let mut lexer = Lexer::new(text);
@@ -676,7 +710,7 @@ fn documents(
         return Err(Refusal::new(
             RefusalKind::ValueOutOfRange,
             at,
-            format!("at most {MAX_NUMBERED} profiles of one kind"),
+            sentence!["at most ", MAX_NUMBERED, " profiles of one kind"],
         ));
     }
     let mut out = Vec::with_capacity(entries.len());
@@ -714,14 +748,14 @@ fn node_list(
             return Err(Refusal::new(
                 RefusalKind::UnknownNode,
                 &at.index(j),
-                format!("no node is named `{wanted}`"),
+                sentence!["no node is named `", wanted, "`"],
             ));
         };
         if out.contains(&index) {
             return Err(Refusal::new(
                 RefusalKind::DuplicateNode,
                 &at.index(j),
-                format!("`{wanted}` is named twice"),
+                sentence!["`", wanted, "` is named twice"],
             ));
         }
         out.push(index);
@@ -779,11 +813,11 @@ impl CatalogPlan {
             return Err(Refusal::new(
                 RefusalKind::TooManyMessages,
                 &at,
-                format!(
-                    "{} messages, and the MESSAGE_CATALOG_ENTRIES it is read under is {}",
+                sentence![
                     items.len(),
+                    " messages, and the MESSAGE_CATALOG_ENTRIES it is read under is ",
                     limits.messages
-                ),
+                ],
             ));
         }
         for (i, item) in items.iter().enumerate() {
@@ -875,7 +909,7 @@ impl CatalogPlan {
                     return Err(Refusal::new(
                         RefusalKind::UnknownSegmentProfile,
                         &here,
-                        format!("no segment profile is named `{wanted}`"),
+                        sentence!["no segment profile is named `", wanted, "`"],
                     ));
                 };
                 Some(index)
@@ -887,14 +921,14 @@ impl CatalogPlan {
             return Err(Refusal::new(
                 RefusalKind::DuplicateKeyExpr,
                 &key_at,
-                format!("another message is put on `{key_expr}`"),
+                sentence!["another message is put on `", key_expr, "`"],
             ));
         }
         if self.messages.iter().any(|m| m.id == id) {
             return Err(Refusal::new(
                 RefusalKind::DuplicateId,
                 &id_at,
-                format!("another message has the id {id}"),
+                sentence!["another message has the id ", id],
             ));
         }
         if let Some(supervision) = supervision {
@@ -910,7 +944,13 @@ impl CatalogPlan {
                 return Err(Refusal::new(
                     RefusalKind::DeadlineOutOfRange,
                     &supervision_at.key("factor"),
-                    format!("the deadline {deadline} ms is above {MAX_DEADLINE_MS} ms"),
+                    sentence![
+                        "the deadline ",
+                        deadline,
+                        " ms is above ",
+                        MAX_DEADLINE_MS,
+                        " ms"
+                    ],
                 ));
             }
         }
@@ -928,10 +968,11 @@ impl CatalogPlan {
                     return Err(Refusal::new(
                         RefusalKind::SenderNotPublisher,
                         &item.key("node"),
-                        format!(
-                            "`{}` does not publish the message",
-                            self.nodes[sender.node].name
-                        ),
+                        sentence![
+                            "`",
+                            self.nodes[sender.node].name,
+                            "` does not publish the message"
+                        ],
                     ));
                 }
             }
@@ -994,7 +1035,7 @@ impl CatalogPlan {
             return Err(Refusal::new(
                 RefusalKind::UnknownE2eProfile,
                 &profile_at,
-                format!("no e2e profile is named `{wanted}`"),
+                sentence!["no e2e profile is named `", wanted, "`"],
             ));
         };
         Ok(Protection {
@@ -1017,11 +1058,11 @@ impl CatalogPlan {
             return Err(Refusal::new(
                 RefusalKind::TooManySenders,
                 at,
-                format!(
-                    "{} senders, and the build's E2E_SENDER_SLOTS is {}",
+                sentence![
                     items.len(),
+                    " senders, and the E2E_SENDER_SLOTS it is read under is ",
                     limits.sender_slots
-                ),
+                ],
             ));
         }
         let mut read = Vec::with_capacity(items.len());
@@ -1039,14 +1080,14 @@ impl CatalogPlan {
                 return Err(Refusal::new(
                     RefusalKind::UnknownNode,
                     &here.key("node"),
-                    format!("no node is named `{wanted}`"),
+                    sentence!["no node is named `", wanted, "`"],
                 ));
             };
             if out.iter().any(|s| s.node == node || s.id == id) {
                 return Err(Refusal::new(
                     RefusalKind::DuplicateSender,
                     &here,
-                    format!("`{wanted}` or the identity {id} is stated twice"),
+                    sentence!["`", wanted, "` or the identity ", id, " is stated twice"],
                 ));
             }
             out.push(Sender { node, id });
@@ -1094,7 +1135,7 @@ fn read_nodes(value: &Json5Value) -> Result<Vec<Node>, Refusal> {
         return Err(Refusal::new(
             RefusalKind::ValueOutOfRange,
             &at,
-            format!("at most {MAX_NUMBERED} nodes"),
+            sentence!["at most ", MAX_NUMBERED, " nodes"],
         ));
     }
     let mut out: Vec<Node> = Vec::with_capacity(items.len());
@@ -1111,7 +1152,7 @@ fn read_nodes(value: &Json5Value) -> Result<Vec<Node>, Refusal> {
             return Err(Refusal::new(
                 RefusalKind::DuplicateNode,
                 &name_at,
-                format!("a node is already named `{node_name}`"),
+                sentence!["a node is already named `", node_name, "`"],
             ));
         }
         out.push(Node {
@@ -1138,8 +1179,8 @@ fn read_supervision(value: &Json5Value, at: &Pointer<'_>) -> Result<Supervision,
     Ok(Supervision { factor, awaited })
 }
 
-/// The instance key at `at`, within the build's `INSTANCE_KEY_FIELDS` and
-/// `INSTANCES_PER_MESSAGE` as `limits` states them: the bounds a keyer of the message is made
+/// The instance key at `at`, within the `INSTANCE_KEY_FIELDS` and `INSTANCES_PER_MESSAGE` the
+/// catalog is read under, as `limits` states them: the bounds a keyer of the message is made
 /// under, so a catalog cannot declare an instance key its nodes would refuse to key by.
 fn read_instance_key(
     value: &Json5Value,
@@ -1158,11 +1199,11 @@ fn read_instance_key(
         return Err(Refusal::new(
             RefusalKind::TooManyKeyFields,
             at,
-            format!(
-                "{} fields, and the build's INSTANCE_KEY_FIELDS is {}",
+            sentence![
                 items.len(),
+                " fields, and the INSTANCE_KEY_FIELDS it is read under is ",
                 limits.key_fields
-            ),
+            ],
         ));
     }
     let mut out: Vec<KeyField> = Vec::with_capacity(items.len());
@@ -1207,7 +1248,7 @@ fn read_instance_key(
             return Err(Refusal::new(
                 RefusalKind::DuplicateInstanceKey,
                 &field_at,
-                format!("the field `{field}` is named twice"),
+                sentence!["the field `", field, "` is named twice"],
             ));
         }
         out.push(KeyField { field, values });
@@ -1220,11 +1261,11 @@ fn read_instance_key(
         return Err(Refusal::new(
             RefusalKind::TooManyInstances,
             at,
-            format!(
-                "the lists of values make more instances than the build's \
-                 INSTANCES_PER_MESSAGE, {}",
+            sentence![
+                "the lists of values make more instances than the \
+                 INSTANCES_PER_MESSAGE it is read under, ",
                 limits.instances
-            ),
+            ],
         ));
     }
     Ok(out)
@@ -1370,5 +1411,32 @@ mod tests {
         let refusal = read(text, &judge).expect_err("refused");
         assert_eq!(refusal.kind, RefusalKind::DuplicateKeyExpr);
         assert_eq!(refusal.path, "/messages/1/key_expr");
+    }
+
+    /// Two refusals no case of the reader's corpus reaches, in their words at their place.
+    /// Turned red by a word of either changed.
+    #[test]
+    fn the_refusals_the_corpus_does_not_reach_are_said_in_these_words() {
+        let unsigned = "{nodes: [{name: 'north'}], messages: [{key_expr: 'k', id: true, \
+             publishers: ['north'], subscribers: []}]}";
+        let refusal = read(unsigned, &ACCEPTS).expect_err("refused");
+        assert_eq!(refusal.path, "/messages/0/id");
+        assert_eq!(
+            refusal.reason,
+            alloc::format!(
+                "expected an unsigned integer (a number, or a string of decimal or 0x hex \
+                 digits), found {}",
+                crate::json_doc::describe(&Json5Value::Bool(true))
+            )
+        );
+
+        let sender = "{nodes: [{name: 'north'}], e2e_profiles: {p: {}}, messages: [{key_expr: \
+             'k', id: 1, publishers: ['north'], subscribers: [], protection: {profile: 'p', \
+             values: {}}, senders: [{node: 'nobody', id: 1}]}]}";
+        let refusal = read(sender, &ACCEPTS).expect_err("refused");
+        assert_eq!(
+            (refusal.path.as_str(), refusal.reason.as_str()),
+            ("/messages/0/senders/0/node", "no node is named `nobody`")
+        );
     }
 }

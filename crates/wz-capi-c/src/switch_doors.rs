@@ -36,12 +36,16 @@
 //! options are consumed on a refusal as on a success, which is what the `z_*` twins do on every
 //! path.
 //!
-//! ## A session that is a node
+//! ## A session opened as a router
 //!
-//! The data plane behind a node session (`router-node`) writes to its faces by its own tables and
-//! reads none of these statements. A call that states one on such a session answers
-//! `Z_EUNAVAILABLE`, the code every other operation a node does not carry answers, and sends or
-//! declares nothing; a call that states nothing is carried as its `z_*` twin is.
+//! On the cooperative engine a session opened as a router (`router-node`) routes between its own
+//! faces, so a statement is carried there as on any session: there is no node apart from the
+//! session for a call to be refused by. On the tokio engine the data plane behind such a session
+//! is a node that writes to its faces by its own tables and reads none of these statements, so a
+//! call that states one answers `Z_EUNAVAILABLE`, the code every other operation that node does
+//! not carry answers, and sends or declares nothing; a call that states nothing is carried as its
+//! `z_*` twin is there too. The carrying answer is the library's meaning, and the refusal is the
+//! tokio engine's alone.
 
 use std::ffi::c_char;
 
@@ -371,8 +375,9 @@ unsafe fn admitted_on<E: Stated>(
 }
 
 /// `z_put`, stating more than its options do (`ext`, null for nothing). See the module note for
-/// the refusals: `WZ_CAPI_C_E_POLICY_OFF`, `Z_EINVAL`, and `Z_EUNAVAILABLE` for a session that is
-/// a node. The payload and the options' owned fields are consumed on every path.
+/// the refusals: `WZ_CAPI_C_E_POLICY_OFF`, `Z_EINVAL`, and, on the tokio engine, `Z_EUNAVAILABLE`
+/// for a session opened as a router. The payload and the options' owned fields are consumed on
+/// every path.
 ///
 /// # Safety
 /// As `z_put`; `ext` must be null or a valid statement.
@@ -527,7 +532,7 @@ pub unsafe extern "C" fn wz_capi_c_declare_queryable_ext(
 
 /// `z_liveliness_declare_token`, limited to the links `ext` names (null for no limit): the token
 /// is announced to the nodes behind those links only, a link that comes up later is told of it
-/// only if its slot is named, and a multicast group, which no slot names, is not told. A
+/// only if its slot is named, and so is a multicast group, by its group slot. A
 /// subscriber on the session's own liveliness hears it whatever the restriction says. A refused
 /// declaration leaves `token` in its gravestone state; refused as [`wz_capi_c_put_ext`] is.
 ///
@@ -574,7 +579,7 @@ pub unsafe extern "C" fn wz_capi_c_liveliness_declare_subscriber_ext(
 }
 
 /// `z_liveliness_get`, limited to the links `ext` names (null for no limit): the snapshot is asked
-/// of the nodes behind those links only, and a multicast group, which no slot names, is not asked.
+/// of the nodes behind those links only, and a multicast group is not asked.
 /// The tokens of the session itself are behind no link and answer it whatever the restriction
 /// says. The closure and the options' cancellation token are consumed on every path; refused as
 /// [`wz_capi_c_put_ext`] is.
@@ -1383,7 +1388,7 @@ mod tests {
 /// statement, so a call that states one is not carried, whatever the build's policy says. The
 /// doors cannot reach these arms in a build whose policy is off (they refuse first), so the test
 /// hands the bodies a statement the policy has already admitted.
-#[cfg(all(test, feature = "router-node"))]
+#[cfg(all(test, wz_tokio_node))]
 mod node_tests {
     use super::*;
     use std::ffi::CString;
@@ -1398,7 +1403,7 @@ mod node_tests {
     use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
     use crate::result::{Z_EUNAVAILABLE, Z_OK};
     use crate::session::{z_close, z_open, z_session_drop, z_session_loan, z_session_loan_mut};
-    use wz_runtime_tokio_test_support::free_port;
+    use wz_host_test_support::free_port;
 
     /// A router whose south is partitioned by subregions, which a config opens as a node.
     unsafe fn open_node() -> z_owned_session_t {

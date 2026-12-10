@@ -86,10 +86,14 @@ import subprocess
 import sys
 from functools import lru_cache
 from pathlib import Path
+from types import MappingProxyType
+from typing import Mapping
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CRATES_DIR = REPO_ROOT / "crates"
 RUN_CI = REPO_ROOT / "scripts" / "run-ci.sh"
+# The test sources that state the form of wz-ap-demo they spawn (`demo_fixture_forms`).
+TEST_SOURCES = "crates/*/tests/**/*.rs"
 
 # Only the wz packages carry atoms; third-party features are noise.
 WZ_ROW_RE = re.compile(r"^(wz[a-z0-9-]*) v[^|]*\|(.*)$")
@@ -98,25 +102,63 @@ WZ_ROW_RE = re.compile(r"^(wz[a-z0-9-]*) v[^|]*\|(.*)$")
 @lru_cache(maxsize=None)
 def closure(package: str, features: tuple[str, ...] = ()) -> frozenset[str]:
     """The set of wz feature names cargo enables when building `package`."""
-    cmd = ["cargo", "tree", "-p", package, "-e", "features",
-           "--prefix", "none", "-f", "{p}|{f}"]
+    return frozenset().union(*closure_by_package(package, features).values())
+
+
+class StaleLock(RuntimeError):
+    """A `locked` reading cargo refused because the build's lockfile is behind its manifests: the
+    lockfile is what is to be written, not the reading that is wrong."""
+
+
+#: What cargo says, on stderr, when `--locked` stops it writing a lockfile it would change or
+#: create (cargo 1.8x: "cannot update the lock file <path> because --locked was passed to
+#: prevent this").
+LOCKED_REFUSAL = "because --locked was passed"
+
+
+@lru_cache(maxsize=None)
+def closure_by_package(package: str | None, features: tuple[str, ...] = (), *,
+                       no_default: bool = False, workspace: Path = CRATES_DIR,
+                       locked: bool = False) -> Mapping[str, frozenset[str]]:
+    """The wz feature names cargo enables in each wz package of one build, by package.
+
+    The build is of `package` in the workspace cargo runs in (`workspace`), or of that
+    workspace's own root package when `package` is None: an image with a workspace of its own
+    under `deploy/` is read from its directory, so that its cargo configuration (the MCU target
+    among it) is the build's. `no_default` is the build's `--no-default-features`. The same
+    reading as `closure`, kept by package, for a question about one package's feature that a
+    union of names cannot answer (another package may have a feature of the same name).
+    `locked` is cargo's `--locked`: a lockfile its manifests have moved past fails the reading
+    instead of being written, for a gate that must not change the tree it judges, and that
+    failure is a `StaleLock`."""
+    cmd = ["cargo", "tree"]
+    if package is not None:
+        cmd += ["-p", package]
+    cmd += ["-e", "features", "--prefix", "none", "-f", "{p}|{f}"]
+    if no_default:
+        cmd.append("--no-default-features")
     if features:
         cmd += ["--features", ",".join(features)]
-    r = subprocess.run(cmd, cwd=CRATES_DIR, capture_output=True, text=True)
+    if locked:
+        cmd.append("--locked")
+    r = subprocess.run(cmd, cwd=workspace, capture_output=True, text=True)
     if r.returncode != 0:
-        raise RuntimeError("cargo tree failed for %s: %s" % (package, r.stderr.strip()))
-    out: set[str] = set()
+        failed = StaleLock if locked and LOCKED_REFUSAL in r.stderr else RuntimeError
+        raise failed("cargo tree failed for %s in %s: %s"
+                     % (package or "the root package", workspace, r.stderr.strip()))
+    out: dict[str, set[str]] = {}
     for line in r.stdout.splitlines():
         m = WZ_ROW_RE.match(line.strip())
         if not m:
             continue
-        out.update(f for f in m.group(2).split(",") if f)
-    return frozenset(out)
+        out.setdefault(m.group(1), set()).update(f for f in m.group(2).split(",") if f)
+    return MappingProxyType({name: frozenset(feats) for name, feats in out.items()})
 
 
 @lru_cache(maxsize=None)
 def ap_demo_lane_features() -> tuple[str, ...]:
-    """Every `--features` set run-ci.sh builds wz-ap-demo with, unioned.
+    """Every `--features` set run-ci.sh builds wz-ap-demo with, and every form
+    of it a test states (`demo_fixture_forms`), unioned.
 
     Derived from run-ci.sh rather than hardcoded: a lane that starts building
     wz-ap-demo with a new feature must widen the closure automatically, or the
@@ -142,7 +184,23 @@ def ap_demo_lane_features() -> tuple[str, ...]:
                 "feature list %s; the lane feature union cannot resolve it"
                 % (offset, unresolved))
         feats.update(build_feats)
+    for source in sorted(REPO_ROOT.glob(TEST_SOURCES)):
+        for form in demo_fixture_forms(source.read_text(encoding="utf-8")):
+            feats.update(form)
     return tuple(sorted(feats))
+
+
+# A test that spawns wz-ap-demo states the features its binary needs (a literal
+# `wz_ap_demo_binary_with(&[..])`, or its file's `DEMO_FEATURES`), and that form of
+# the test fixture is built whenever the test runs, in its lane or by name. So a
+# form a test states is a build CI makes, as much as a `cargo build` in run-ci.sh.
+_DEMO_FORM = re.compile(
+    r'(?:\bwz_ap_demo_binary_with\(\s*|\bconst DEMO_FEATURES: &\[&str\] =\s*)&\[([^\]]*)\]')
+
+
+def demo_fixture_forms(text: str) -> list[tuple[str, ...]]:
+    """Each feature set `text` states for wz-ap-demo's test fixture, in order."""
+    return [tuple(re.findall(r'"([^"]+)"', m.group(1))) for m in _DEMO_FORM.finditer(text)]
 
 
 # R2861 — a `cargo build` invocation ends at the first shell operator. Stopping
@@ -216,7 +274,42 @@ def binary_closure(binary: str) -> frozenset[str]:
     return closure(binary)
 
 
+def selftest() -> int:
+    """The reader of the forms tests state, on samples and on this tree; asks cargo nothing."""
+    failures: list[str] = []
+    checks = 0
+
+    def expect(ok: bool, what: str) -> None:
+        nonlocal checks
+        checks += 1
+        if not ok:
+            failures.append(what)
+
+    stated = demo_fixture_forms(
+        'const DEMO_FEATURES: &[&str] = &[\n    "router-hat-router",\n    "wz/transport-stats",\n];\n'
+        'let a = wz_ap_demo_binary_with(&["scouting-active"]);\n'
+        'let b = wz_ap_demo_binary_with(&[]);\n'
+        'let c = wz_ap_demo_binary_with(DEMO_FEATURES);\n'
+    )
+    expect(stated == [("router-hat-router", "wz/transport-stats"), ("scouting-active",), ()],
+           f"the forms read from a sample are {stated}")
+    expect(demo_fixture_forms("let x = wz_ap_demo_binary();\n") == [],
+           "a call that states no form was read as one")
+    union = ap_demo_lane_features()
+    for feature in ("scouting-active", "scouting-responder", "router-hat-router"):
+        expect(feature in union,
+               f"{feature}, which a test of this tree states for wz-ap-demo, is not in the lane union")
+    for failure in failures:
+        print(f"feature_closure: selftest FAIL: {failure}")
+    if failures:
+        return 1
+    print(f"feature_closure: selftest OK ({checks} checks)")
+    return 0
+
+
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--selftest"]:
+        sys.exit(selftest())
     pkg = sys.argv[1] if len(sys.argv) > 1 else "wz-e2e-pubsub"
     feats = sorted(binary_closure(pkg))
     print("%s: %d wz features" % (pkg, len(feats)))

@@ -1,0 +1,1430 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! `fact-owner`: each fact of a session is kept by the layer
+//! `docs/c-abi-architecture.md` gives it, and a crate above L3 that keeps rows of a fact another layer
+//! owns is a register that only shrinks.
+//!
+//! P1 of that document ("one fact, one owner") and the thin facade of its step 5 were prose: no
+//! gate read where a table was kept, so a fix or a feature added its rows where the defect was,
+//! most often in the cooperative engine, and the layers above L3 grew tables of their own. This
+//! gate reads every type and static of the crates above L3 by the grammar, finds each one that
+//! keeps rows (a collection, an array or a slice of rows, a row store of the session core), and
+//! holds it to the register `deploy/fact_owners.json`:
+//!
+//! - `layers`: the layer of each crate above L3, with the sentence of the design that gives it. Every
+//!   crate named `wz-capi-*` or `wz-runtime-*` is there or in `outside`, with why.
+//! - `facts`: each fact of the session, the layer that owns it and the modules it is kept in, with
+//!   the sentence of the design that says so (`basis`: a file, a line and words that line holds).
+//! - `primitives`: the row stores a type names to keep rows (`SlotMap`, `BoundedVec`, ...),
+//!   each with the file that defines it. A store's own storage is no holder: what it holds is
+//!   its user's.
+//! - `repay`: the holders that keep a fact another layer owns, each group with the fact and the
+//!   section of the design (or the debt) that moves it. Its size is held to `REPAY_CEILING`,
+//!   lowered in the commit that moves one; a holder that is not listed is a finding, and so is
+//!   one listed past the ceiling.
+//! - `paid`: the holders that left `repay`. One that comes back outside its owner's module
+//!   is a finding, listed or not.
+//!
+//! A holder is owned where some fact the register gives the crate's layer is kept in a module at
+//! or above the holder's module, in its type or in its field. What exists only in a test build is
+//! not read.
+//!
+//! A holder is a field or static whose own type names rows. A field whose type keeps rows in a
+//! field of its own (an engine state of session core tables) is not followed: the gate's second
+//! stage reads the type graph and holds such a field, through every type it reaches, to the same
+//! register, so a crate above L3 that keeps another layer's tables through a type of that layer
+//! is seen as well.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde_json::Value;
+use wz_corpus::shapes::{Shape, SiteKind};
+use wz_corpus::Corpus;
+
+use crate::gate::{Context, Gate, Origin, Reads, Report};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &["crates", "deploy/fact_owners.json", "docs"],
+    env: &[],
+    outside: &[],
+};
+
+/// What a run of the selftest alone reads: its fixtures are in memory.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
+
+/// The register, relative to the root.
+pub const REGISTER: &str = "deploy/fact_owners.json";
+
+/// How many holders may wait in `repay`. Lowered in the commit that moves one; never raised.
+const REPAY_CEILING: usize = 175;
+
+/// The prefixes of the crates the register must place, above L3 or outside it.
+const HELD_PREFIXES: &[&str] = &["wz-capi-", "wz-runtime-"];
+
+/// The layers a crate above L3 can be in: the doors, the port, the engine and the driver.
+const UPPER_LAYERS: &[&str] = &["L4", "port", "engine", "L0"];
+
+/// The layers a fact can be owned by.
+const OWNER_LAYERS: &[&str] = &["L0", "L2", "L3", "L4"];
+
+/// Collections of rows by element: a sequence of plain numbers or bytes is a buffer.
+const SEQUENCES: &[&str] = &[
+    "Vec",
+    "VecDeque",
+    "BinaryHeap",
+    "LinkedList",
+    "BTreeSet",
+    "HashSet",
+    "IndexSet",
+    "FnvIndexSet",
+    "Deque",
+    "SmallVec",
+    "ArrayVec",
+];
+
+/// Collections of rows by key, whatever they map to.
+const MAPS: &[&str] = &[
+    "BTreeMap",
+    "HashMap",
+    "IndexMap",
+    "FnvIndexMap",
+    "LinearMap",
+];
+
+/// The element types that make a sequence or an array a buffer rather than rows: numbers,
+/// characters, the C types of the same, and what wraps one of them without adding a row.
+const SCALARS: &[&str] = &[
+    "u8",
+    "u16",
+    "u32",
+    "u64",
+    "u128",
+    "usize",
+    "i8",
+    "i16",
+    "i32",
+    "i64",
+    "i128",
+    "isize",
+    "f32",
+    "f64",
+    "bool",
+    "char",
+    "str",
+    "c_void",
+    "c_char",
+    "c_schar",
+    "c_uchar",
+    "c_short",
+    "c_ushort",
+    "c_int",
+    "c_uint",
+    "c_long",
+    "c_ulong",
+    "c_longlong",
+    "c_ulonglong",
+    "c_float",
+    "c_double",
+    "NonNull",
+    "PhantomData",
+];
+
+/// Wrappers that hold one value of their argument and add no row.
+const SCALAR_WRAPPERS: &[&str] = &[
+    "MaybeUninit",
+    "Cell",
+    "UnsafeCell",
+    "Option",
+    "Wrapping",
+    "ManuallyDrop",
+];
+
+/// How deep an alias is followed before it is read as no holder.
+const ALIAS_DEPTH: usize = 8;
+
+/// One crate of `layers`.
+#[derive(Debug)]
+struct Layered {
+    krate: String,
+    layer: String,
+}
+
+/// One fact of `facts`.
+#[derive(Debug)]
+struct Fact {
+    id: String,
+    owner: String,
+    modules: Vec<String>,
+}
+
+/// One group of `repay`.
+#[derive(Debug)]
+struct Repay {
+    module: String,
+    fact: String,
+    sites: Vec<String>,
+}
+
+/// The register, read.
+#[derive(Debug, Default)]
+struct Register {
+    layers: Vec<Layered>,
+    outside: Vec<String>,
+    primitives: BTreeMap<String, String>,
+    facts: Vec<Fact>,
+    repay: Vec<Repay>,
+    paid: Vec<String>,
+}
+
+/// A holder: a field or a static of a crate above L3 that keeps rows.
+#[derive(Clone, Debug)]
+pub struct Holder {
+    /// `<crate>::<module>`, the crate named as its directory.
+    pub module: String,
+    /// `<Type>.<field>`, or the static's name.
+    pub site: String,
+    pub file: String,
+    pub line: usize,
+    /// What in its type keeps the rows (`Vec`, `[_; N]`, a store's name).
+    pub rows: String,
+    pub layer: String,
+}
+
+impl Holder {
+    /// `<crate>::<module>::<site>`.
+    pub fn key(&self) -> String {
+        format!("{}::{}", self.module, self.site)
+    }
+}
+
+/// What a grade found.
+#[derive(Debug, Default)]
+pub struct Graded {
+    pub findings: Vec<String>,
+    pub holders: Vec<Holder>,
+    pub owned: usize,
+    pub waiting: usize,
+    pub crates: usize,
+}
+
+fn text_of<'v>(value: &'v Value, key: &str, at: &str) -> Result<&'v str, String> {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("{REGISTER}: {at} has no text \"{key}\""))
+}
+
+fn list_of<'v>(value: &'v Value, key: &str) -> Result<&'v [Value], String> {
+    value
+        .get(key)
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .ok_or_else(|| format!("{REGISTER}: no list \"{key}\""))
+}
+
+fn texts_of(value: &Value, key: &str, at: &str) -> Result<Vec<String>, String> {
+    value
+        .get(key)
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("{REGISTER}: {at} has no list \"{key}\""))?
+        .iter()
+        .map(|v| {
+            v.as_str().map(str::to_string).ok_or_else(|| {
+                format!("{REGISTER}: {at}'s \"{key}\" holds a value that is no text")
+            })
+        })
+        .collect()
+}
+
+/// Whether `basis` names a line of a file of the tree that holds its words.
+fn basis_finding(corpus: &Corpus, basis: Option<&Value>, at: &str) -> Option<String> {
+    let Some(basis) = basis else {
+        return Some(format!(
+            "{at} has no basis: name the sentence of the design it is read from"
+        ));
+    };
+    let (Some(place), Some(quote)) = (
+        basis.get("at").and_then(Value::as_str),
+        basis.get("quote").and_then(Value::as_str),
+    ) else {
+        return Some(format!(
+            "{at}'s basis is no {{\"at\": \"<file>:<line>\", \"quote\": \"..\"}}"
+        ));
+    };
+    let Some((path, line)) = place.rsplit_once(':') else {
+        return Some(format!("{at}'s basis {place} names no line"));
+    };
+    let Ok(line) = line.parse::<usize>() else {
+        return Some(format!("{at}'s basis {place} names no line"));
+    };
+    let Ok(Some(text)) = corpus.text(path) else {
+        return Some(format!(
+            "{at}'s basis names {path}, which the tree does not hold"
+        ));
+    };
+    if quote.trim().is_empty() {
+        return Some(format!("{at}'s basis quotes nothing"));
+    }
+    if line >= 1
+        && text
+            .lines()
+            .nth(line - 1)
+            .is_some_and(|l| l.contains(quote))
+    {
+        return None;
+    }
+    match text.lines().position(|l| l.contains(quote)) {
+        Some(found) => Some(format!(
+            "{at}'s basis {place} does not hold \"{quote}\"; line {} of {path} does: move the line",
+            found + 1
+        )),
+        None => Some(format!(
+            "{at}'s basis: {path} holds \"{quote}\" on no line; the sentence changed, so read the \
+             design again and quote what it says now"
+        )),
+    }
+}
+
+/// The file of the tree a module path names (`wz-session-core::session_tables`), if any.
+fn module_file(corpus: &Corpus, module: &str) -> Option<String> {
+    let mut parts = module.split("::");
+    let krate = parts.next()?;
+    let rest: Vec<&str> = parts.collect();
+    let candidates: Vec<String> = if rest.is_empty() {
+        vec![
+            format!("crates/{krate}/src/lib.rs"),
+            format!("crates/{krate}/src/main.rs"),
+        ]
+    } else {
+        let path = rest.join("/");
+        vec![
+            format!("crates/{krate}/src/{path}.rs"),
+            format!("crates/{krate}/src/{path}/mod.rs"),
+        ]
+    };
+    candidates.into_iter().find(|c| corpus.file(c).is_some())
+}
+
+/// Whether `place` names a module of the tree, or a type with fields, one field of one or a static
+/// that a module of the tree defines (`wz-runtime-coop::faces::IdleWait`,
+/// `wz-capi-coop::engine::EngineParts.taken`).
+fn names_a_place(corpus: &Corpus, place: &str) -> bool {
+    if module_file(corpus, place).is_some() {
+        return true;
+    }
+    let Some((module, item)) = place.rsplit_once("::") else {
+        return false;
+    };
+    let (item, field) = match item.split_once('.') {
+        Some((item, field)) => (item, Some(field)),
+        None => (item, None),
+    };
+    module_file(corpus, module)
+        .and_then(|path| corpus.file(&path))
+        .and_then(|file| file.shapes().ok())
+        .is_some_and(|shapes| {
+            shapes.sites.iter().any(|site| {
+                site.inline.is_empty()
+                    && site.item.split("::").next() == Some(item)
+                    && !field.is_some_and(|field| site.field != field)
+            })
+        })
+}
+
+/// The register read from the tree; every finding about its own shape and its sentences.
+fn read_register(corpus: &Corpus, findings: &mut Vec<String>) -> Result<Register, String> {
+    let root = corpus
+        .json(REGISTER)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("no register at {REGISTER}"))?;
+    let mut register = Register::default();
+    let mut seen_crates = BTreeSet::new();
+    for entry in list_of(root, "layers")? {
+        let krate = text_of(entry, "crate", "a layer")?.to_string();
+        let layer = text_of(entry, "layer", &krate)?.to_string();
+        if !UPPER_LAYERS.contains(&layer.as_str()) {
+            findings.push(format!(
+                "layers: {krate} is in {layer}, which is no layer above L3 ({})",
+                UPPER_LAYERS.join(", ")
+            ));
+        }
+        if !seen_crates.insert(krate.clone()) {
+            findings.push(format!("layers: {krate} is placed twice"));
+        }
+        if let Some(found) = basis_finding(corpus, entry.get("basis"), &format!("layers: {krate}"))
+        {
+            findings.push(found);
+        }
+        register.layers.push(Layered { krate, layer });
+    }
+    for entry in list_of(root, "outside")? {
+        let krate = text_of(entry, "crate", "an outside crate")?.to_string();
+        if !text_of(entry, "why", &krate).is_ok_and(|why| !why.trim().is_empty()) {
+            findings.push(format!("outside: {krate} gives no reason it is not held"));
+        }
+        if !seen_crates.insert(krate.clone()) {
+            findings.push(format!("outside: {krate} is placed twice"));
+        }
+        register.outside.push(krate);
+    }
+    for entry in list_of(root, "primitives")? {
+        let name = text_of(entry, "name", "a primitive")?.to_string();
+        let at = text_of(entry, "at", &name)?.to_string();
+        let defined = corpus
+            .file(&at)
+            .and_then(|file| file.shapes().ok())
+            .is_some_and(|shapes| {
+                shapes
+                    .sites
+                    .iter()
+                    .any(|site| site.kind != SiteKind::Static && site.item == name)
+            });
+        if !defined {
+            findings.push(format!(
+                "primitives: {name} is defined with a field in no file {at} of the tree"
+            ));
+        }
+        if register.primitives.insert(name.clone(), at).is_some() {
+            findings.push(format!("primitives: {name} is named twice"));
+        }
+    }
+    let mut ids = BTreeSet::new();
+    for entry in list_of(root, "facts")? {
+        let id = text_of(entry, "id", "a fact")?.to_string();
+        let owner = text_of(entry, "owner", &id)?.to_string();
+        let modules = texts_of(entry, "modules", &id)?;
+        if !ids.insert(id.clone()) {
+            findings.push(format!("facts: {id} is named twice"));
+        }
+        if !OWNER_LAYERS.contains(&owner.as_str()) {
+            findings.push(format!(
+                "facts: {id} is owned by {owner}, which is no layer ({})",
+                OWNER_LAYERS.join(", ")
+            ));
+        }
+        if !text_of(entry, "what", &id).is_ok_and(|what| !what.trim().is_empty()) {
+            findings.push(format!("facts: {id} says nothing of what it is"));
+        }
+        if modules.is_empty() && matches!(owner.as_str(), "L0" | "L4") {
+            findings.push(format!(
+                "facts: {id} is owned by {owner} and kept in no module"
+            ));
+        }
+        for module in &modules {
+            if !names_a_place(corpus, module) {
+                findings.push(format!(
+                    "facts: {id} is kept in {module}, which is no module of the tree and no \
+                     type of one"
+                ));
+            }
+        }
+        if let Some(found) = basis_finding(corpus, entry.get("basis"), &format!("facts: {id}")) {
+            findings.push(found);
+        }
+        register.facts.push(Fact { id, owner, modules });
+    }
+    for entry in list_of(root, "repay")? {
+        let module = text_of(entry, "module", "a repay group")?.to_string();
+        let fact = text_of(entry, "fact", &module)?.to_string();
+        let to = text_of(entry, "to", &module)?.to_string();
+        let sites = texts_of(entry, "sites", &module)?;
+        if let Some(found) = destination_finding(corpus, &to) {
+            findings.push(format!("repay: {module}: {found}"));
+        }
+        if sites.is_empty() {
+            findings.push(format!("repay: {module} lists no site"));
+        }
+        register.repay.push(Repay {
+            module,
+            fact,
+            sites,
+        });
+    }
+    for entry in list_of(root, "paid")? {
+        let key = entry
+            .as_str()
+            .ok_or_else(|| format!("{REGISTER}: \"paid\" holds a value that is no text"))?;
+        register.paid.push(key.to_string());
+    }
+    Ok(register)
+}
+
+/// Whether `to` names a section of a design document of the tree or a debt.
+fn destination_finding(corpus: &Corpus, to: &str) -> Option<String> {
+    let first = to.split_whitespace().next().unwrap_or("");
+    if first.starts_with("docs/") {
+        return match corpus.file(first) {
+            Some(_) if to.trim() != first => None,
+            Some(_) => Some(format!("{to} names a document and no section of it")),
+            None => Some(format!("{to} names {first}, which the tree does not hold")),
+        };
+    }
+    let mut words = to.split_whitespace();
+    if words.next() == Some("debt")
+        && words
+            .next()
+            .is_some_and(|id| id.chars().all(|c| c.is_ascii_digit()) && !id.is_empty())
+    {
+        return None;
+    }
+    Some(format!(
+        "{to:?} names neither a section of a design document (docs/<file> <section>) nor a debt \
+         (debt <id>)"
+    ))
+}
+
+/// The module of a source file of a crate: its path under `src/`, as Rust names it.
+fn file_module(krate: &str, path: &str) -> String {
+    let src = format!("crates/{krate}/src/");
+    let rel = path.strip_prefix(&src).unwrap_or(path);
+    let rel = rel.strip_suffix(".rs").unwrap_or(rel);
+    let rel = rel.strip_suffix("/mod").unwrap_or(rel);
+    if matches!(rel, "lib" | "main") {
+        krate.to_string()
+    } else {
+        format!("{krate}::{}", rel.replace('/', "::"))
+    }
+}
+
+/// Every alias of a crate, by name.
+type Aliases = BTreeMap<String, Vec<Shape>>;
+
+fn is_scalar(shape: &Shape, aliases: &Aliases, depth: usize) -> bool {
+    match shape {
+        Shape::Path(segments) => {
+            let Some(last) = segments.last() else {
+                return false;
+            };
+            let ident = last.ident.as_str();
+            if SCALARS.contains(&ident)
+                || ident.starts_with("Atomic")
+                || ident.starts_with("NonZero")
+            {
+                return true;
+            }
+            if SCALAR_WRAPPERS.contains(&ident) {
+                return last.args.iter().all(|arg| is_scalar(arg, aliases, depth));
+            }
+            if segments.len() == 1 && depth < ALIAS_DEPTH {
+                if let Some(shapes) = aliases.get(ident) {
+                    return shapes.iter().all(|s| is_scalar(s, aliases, depth + 1));
+                }
+            }
+            false
+        }
+        Shape::Ptr(_) | Shape::FnPtr | Shape::Ref { .. } => true,
+        Shape::Tuple(_) | Shape::Array(_) | Shape::Slice(_) | Shape::Opaque => false,
+    }
+}
+
+/// What in `shape` keeps rows, if anything does.
+fn rows_in(
+    shape: &Shape,
+    aliases: &Aliases,
+    primitives: &BTreeMap<String, String>,
+    depth: usize,
+) -> Option<String> {
+    match shape {
+        Shape::Path(segments) => {
+            let last = segments.last()?;
+            let ident = last.ident.as_str();
+            if MAPS.contains(&ident) || primitives.contains_key(ident) {
+                return Some(ident.to_string());
+            }
+            if SEQUENCES.contains(&ident) {
+                let buffer = last.args.first().is_some_and(|e| is_scalar(e, aliases, 0));
+                return (!buffer).then(|| ident.to_string());
+            }
+            if ident == "PhantomData" {
+                return None;
+            }
+            if segments.len() == 1 && depth < ALIAS_DEPTH {
+                if let Some(shapes) = aliases.get(ident) {
+                    if let Some(rows) = shapes
+                        .iter()
+                        .find_map(|s| rows_in(s, aliases, primitives, depth + 1))
+                    {
+                        return Some(format!("{ident} = {rows}"));
+                    }
+                }
+            }
+            segments
+                .iter()
+                .flat_map(|segment| segment.args.iter())
+                .find_map(|arg| rows_in(arg, aliases, primitives, depth))
+        }
+        Shape::Array(elem) => {
+            if is_scalar(elem, aliases, 0) {
+                None
+            } else {
+                Some("[_; N]".to_string())
+            }
+        }
+        Shape::Slice(elem) => {
+            if is_scalar(elem, aliases, 0) {
+                None
+            } else {
+                Some("[_]".to_string())
+            }
+        }
+        // A shared reference is a view of what another keeps.
+        Shape::Ref { mutable: false, .. } => None,
+        Shape::Ref { elem, .. } | Shape::Ptr(elem) => rows_in(elem, aliases, primitives, depth),
+        Shape::Tuple(elems) => elems
+            .iter()
+            .find_map(|e| rows_in(e, aliases, primitives, depth)),
+        Shape::FnPtr | Shape::Opaque => None,
+    }
+}
+
+/// Whether a fact its own layer owns is kept where `holder` is.
+fn kept_by_its_layer(register: &Register, holder: &Holder) -> bool {
+    let key = holder.key();
+    register
+        .facts
+        .iter()
+        .any(|fact| fact.owner == holder.layer && fact.modules.iter().any(|m| within(&key, m)))
+}
+
+/// Whether `key` (a holder's `<module>::<site>`, or a module) is at or below `owner`, a
+/// module or a type of one.
+fn within(key: &str, owner: &str) -> bool {
+    key == owner
+        || key
+            .strip_prefix(owner)
+            .is_some_and(|rest| rest.starts_with("::") || rest.starts_with('.'))
+}
+
+/// Every holder of the crates `layers` places, in the corpus's order.
+fn holders(
+    corpus: &Corpus,
+    register: &Register,
+    findings: &mut Vec<String>,
+) -> Result<Vec<Holder>, String> {
+    let mut out = Vec::new();
+    for layered in &register.layers {
+        let src = format!("crates/{}/src", layered.krate);
+        let files = corpus.rust_sources(&src);
+        if files.is_empty() {
+            findings.push(format!(
+                "layers: {} has no source under {src}",
+                layered.krate
+            ));
+            continue;
+        }
+        let test_only = corpus.test_only_files(&src).map_err(|e| e.to_string())?;
+        let files: Vec<_> = files
+            .into_iter()
+            .filter(|file| !test_only.contains(file.path()))
+            .collect();
+        let mut aliases: Aliases = BTreeMap::new();
+        for file in &files {
+            let shapes = file.shapes().map_err(|e| e.to_string())?;
+            for alias in &shapes.aliases {
+                aliases
+                    .entry(alias.name.clone())
+                    .or_default()
+                    .push(alias.shape.clone());
+            }
+        }
+        for file in &files {
+            let shapes = file.shapes().map_err(|e| e.to_string())?;
+            let base = file_module(&layered.krate, file.path());
+            for site in &shapes.sites {
+                let owner_type = site.item.split("::").next().unwrap_or(&site.item);
+                if site.kind != SiteKind::Static
+                    && register.primitives.get(owner_type).map(String::as_str) == Some(file.path())
+                {
+                    continue;
+                }
+                let Some(rows) = rows_in(&site.shape, &aliases, &register.primitives, 0) else {
+                    continue;
+                };
+                let module = site
+                    .inline
+                    .iter()
+                    .fold(base.clone(), |m, inner| format!("{m}::{inner}"));
+                let name = if site.kind == SiteKind::Static {
+                    site.item.clone()
+                } else {
+                    format!("{}.{}", site.item, site.field)
+                };
+                out.push(Holder {
+                    module,
+                    site: name,
+                    file: file.path().to_string(),
+                    line: file.line_of(site.at).map_err(|e| e.to_string())?,
+                    rows,
+                    layer: layered.layer.clone(),
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The tree held to the register, `ceiling` the most holders `repay` may list.
+pub fn grade(corpus: &Corpus, ceiling: usize) -> Result<Graded, String> {
+    let mut findings = Vec::new();
+    let register = read_register(corpus, &mut findings)?;
+    let layer_of: BTreeMap<&str, &str> = register
+        .layers
+        .iter()
+        .map(|l| (l.krate.as_str(), l.layer.as_str()))
+        .collect();
+
+    // The population: every crate of the held families is placed.
+    let mut crates = BTreeSet::new();
+    for path in corpus.under("crates") {
+        let mut parts = path.split('/');
+        if let (Some(_), Some(name), Some("Cargo.toml"), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        {
+            if HELD_PREFIXES.iter().any(|p| name.starts_with(p)) {
+                crates.insert(name.to_string());
+            }
+        }
+    }
+    for krate in &crates {
+        if !layer_of.contains_key(krate.as_str()) && !register.outside.contains(krate) {
+            findings.push(format!(
+                "layers: {krate} is placed neither above L3 nor outside: give its layer and the \
+                 sentence of the design that gives it"
+            ));
+        }
+    }
+    for krate in register
+        .layers
+        .iter()
+        .map(|l| &l.krate)
+        .chain(&register.outside)
+    {
+        if !crates.contains(krate) {
+            findings.push(format!(
+                "{krate} is placed, and the tree has no crates/{krate}/Cargo.toml"
+            ));
+        }
+    }
+
+    // Each fact's modules are in a crate of its layer: an L0 or L4 fact in a crate of that layer,
+    // an L2 or L3 fact below the crates above L3.
+    let facts: BTreeMap<&str, &Fact> = register.facts.iter().map(|f| (f.id.as_str(), f)).collect();
+    for fact in &register.facts {
+        for module in &fact.modules {
+            let krate = module.split("::").next().unwrap_or(module);
+            match layer_of.get(krate) {
+                Some(layer) if *layer != fact.owner => findings.push(format!(
+                    "facts: {} is owned by {}, and its module {module} is in {krate}, which is {layer}",
+                    fact.id, fact.owner
+                )),
+                None if matches!(fact.owner.as_str(), "L0" | "L4") => findings.push(format!(
+                    "facts: {} is owned by {}, and its module {module} is in no crate the register \
+                     places in {}",
+                    fact.id, fact.owner, fact.owner
+                )),
+                _ => {}
+            }
+        }
+    }
+
+    let holders = holders(corpus, &register, &mut findings)?;
+    let mut waiting_keys: BTreeMap<String, &Repay> = BTreeMap::new();
+    let mut waiting = 0;
+    for group in &register.repay {
+        match facts.get(group.fact.as_str()) {
+            None => findings.push(format!(
+                "repay: {} names the fact {}, which the register does not hold",
+                group.module, group.fact
+            )),
+            Some(fact) => {
+                let krate = group.module.split("::").next().unwrap_or(&group.module);
+                if layer_of.get(krate) == Some(&fact.owner.as_str()) {
+                    findings.push(format!(
+                        "repay: {} keeps {}, which its own layer {} owns: name the module among \
+                         the fact's modules, it waits for nothing",
+                        group.module, fact.id, fact.owner
+                    ));
+                }
+            }
+        }
+        for site in &group.sites {
+            waiting += 1;
+            let key = format!("{}::{site}", group.module);
+            if waiting_keys.insert(key.clone(), group).is_some() {
+                findings.push(format!("repay: {key} is listed twice"));
+            }
+        }
+    }
+    let paid: BTreeSet<&str> = register.paid.iter().map(String::as_str).collect();
+    for key in &paid {
+        if waiting_keys.contains_key(*key) {
+            findings.push(format!(
+                "{key} is both paid and waiting: a paid holder does not come back"
+            ));
+        }
+    }
+
+    let mut owned = 0;
+    let mut found_waiting = BTreeSet::new();
+    for holder in &holders {
+        let key = holder.key();
+        if kept_by_its_layer(&register, holder) {
+            owned += 1;
+            if waiting_keys.contains_key(&key) {
+                findings.push(format!(
+                    "repay: {key} is in a module its layer owns a fact in: take it off the list \
+                     and lower the ceiling"
+                ));
+            }
+            continue;
+        }
+        if paid.contains(key.as_str()) {
+            findings.push(format!(
+                "{}:{}: {key} keeps rows ({}) again; it was moved out of {} ({}), and a paid \
+                 holder does not come back",
+                holder.file, holder.line, holder.rows, holder.module, holder.layer
+            ));
+            continue;
+        }
+        if waiting_keys.contains_key(&key) {
+            found_waiting.insert(key);
+            continue;
+        }
+        findings.push(format!(
+            "{}:{}: {key} keeps rows ({}) in {} ({}), where the register gives that layer no fact: \
+             keep them in the layer that owns their fact, or name the fact this module owns \
+             ({REGISTER}); a new entry of repay is refused",
+            holder.file,
+            holder.line,
+            holder.rows,
+            holder.module.split("::").next().unwrap_or(&holder.module),
+            holder.layer
+        ));
+    }
+    for key in waiting_keys.keys() {
+        if !found_waiting.contains(key)
+            && !holders
+                .iter()
+                .any(|h| kept_by_its_layer(&register, h) && &h.key() == key)
+        {
+            findings.push(format!(
+                "repay: {key} keeps no rows there now: move it to paid and lower the ceiling"
+            ));
+        }
+    }
+    if waiting > ceiling {
+        findings.push(format!(
+            "repay lists {waiting} holder(s), past its ceiling {ceiling}: a holder found where its \
+             fact is not owned is moved to the layer that owns it, not filed"
+        ));
+    } else if waiting < ceiling {
+        findings.push(format!(
+            "repay lists {waiting} holder(s) under its ceiling {ceiling}: lower REPAY_CEILING to \
+             {waiting} in this commit"
+        ));
+    }
+    Ok(Graded {
+        findings,
+        owned,
+        waiting,
+        crates: register.layers.len(),
+        holders,
+    })
+}
+
+/// The gate, as the registry finds it.
+pub struct FactOwnerGate;
+
+/// The gate, as the registry finds it.
+pub const GATE: &dyn Gate = &FactOwnerGate;
+
+/// Where a holder stands: owned, waiting in repay, or neither.
+fn standing(
+    holder: &Holder,
+    graded_keys: &BTreeSet<String>,
+    owned: &BTreeSet<String>,
+) -> &'static str {
+    let key = holder.key();
+    if owned.contains(&key) {
+        "owned"
+    } else if graded_keys.contains(&key) {
+        "waiting"
+    } else {
+        "unlisted"
+    }
+}
+
+/// Each crate's count of holders, owned and not.
+fn per_crate(graded: &Graded, owned: &BTreeSet<String>) -> Vec<String> {
+    let mut counts: BTreeMap<(String, String), (usize, usize)> = BTreeMap::new();
+    for holder in &graded.holders {
+        let krate = holder
+            .module
+            .split("::")
+            .next()
+            .unwrap_or(&holder.module)
+            .to_string();
+        let row = counts.entry((krate, holder.layer.clone())).or_default();
+        if owned.contains(&holder.key()) {
+            row.0 += 1;
+        } else {
+            row.1 += 1;
+        }
+    }
+    counts
+        .into_iter()
+        .map(|((krate, layer), (own, other))| {
+            format!("  {krate} ({layer}): {own} owned, {other} held for another layer")
+        })
+        .collect()
+}
+
+/// The keys of the holders a register gives their own layer, and of those it lists in repay.
+fn standings(corpus: &Corpus, graded: &Graded) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut ignored = Vec::new();
+    let Ok(register) = read_register(corpus, &mut ignored) else {
+        return (BTreeSet::new(), BTreeSet::new());
+    };
+    let owned = graded
+        .holders
+        .iter()
+        .filter(|holder| kept_by_its_layer(&register, holder))
+        .map(Holder::key)
+        .collect();
+    let waiting = register
+        .repay
+        .iter()
+        .flat_map(|group| {
+            group
+                .sites
+                .iter()
+                .map(move |s| format!("{}::{s}", group.module))
+        })
+        .collect();
+    (owned, waiting)
+}
+
+impl Gate for FactOwnerGate {
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify fact_owner_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn lists(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
+    }
+
+    fn check(&self, cx: &Context) -> Report {
+        let corpus = match cx.corpus() {
+            Ok(corpus) => corpus,
+            Err(e) => return Report::refused(format!("fact-owner: FAIL -- cannot grade: {e}")),
+        };
+        let graded = match grade(corpus, REPAY_CEILING) {
+            Ok(graded) => graded,
+            Err(e) => return Report::refused(format!("fact-owner: FAIL -- cannot grade: {e}")),
+        };
+        if !graded.findings.is_empty() {
+            let mut report = Report::refused("fact-owner: FAIL");
+            for line in &graded.findings {
+                report.err(format!("  - {line}"));
+            }
+            return report;
+        }
+        let (owned, _) = standings(corpus, &graded);
+        let mut report = Report::default();
+        report.out(format!(
+            "fact-owner: OK -- {} holder(s) of rows in {} crate(s) above L3: {} in the layer that \
+             owns their fact, {} waiting to move to it (ceiling {REPAY_CEILING})",
+            graded.holders.len(),
+            graded.crates,
+            graded.owned,
+            graded.waiting
+        ));
+        for line in per_crate(&graded, &owned) {
+            report.out(line);
+        }
+        report
+    }
+
+    fn selftest(&self, _cx: &Context) -> Report {
+        let failures = selftest_failures();
+        let mut report = Report::default();
+        if !failures.is_empty() {
+            for line in &failures {
+                report.err(format!("fact-owner: SELFTEST FAIL -- {line}"));
+            }
+            report.code = 1;
+            return report;
+        }
+        report.out(format!(
+            "fact-owner: selftest OK -- {} fixture cases, each in its direction",
+            cases().len() + 1
+        ));
+        report
+    }
+
+    /// Every holder, of the crate `which` names or of all: its key, what keeps its rows, where it
+    /// stands and where it is.
+    fn list(&self, cx: &Context, which: &str) -> Report {
+        let corpus = match cx.corpus() {
+            Ok(corpus) => corpus,
+            Err(e) => return Report::refused(format!("fact-owner: FAIL -- cannot list: {e}")),
+        };
+        let graded = match grade(corpus, REPAY_CEILING) {
+            Ok(graded) => graded,
+            Err(e) => return Report::refused(format!("fact-owner: FAIL -- cannot list: {e}")),
+        };
+        let (owned, waiting) = standings(corpus, &graded);
+        let mut report = Report::default();
+        for holder in &graded.holders {
+            let krate = holder.module.split("::").next().unwrap_or(&holder.module);
+            if !which.is_empty() && krate != which {
+                continue;
+            }
+            report.out(format!(
+                "{}\t{}\t{}\t{}:{}",
+                holder.key(),
+                holder.rows,
+                standing(holder, &waiting, &owned),
+                holder.file,
+                holder.line
+            ));
+        }
+        report
+    }
+}
+
+/// A fixture tree: the register, a design sentence for each basis, a core crate with a row store,
+/// a crate of the doors and one of the driver.
+fn fixture() -> BTreeMap<&'static str, String> {
+    let mut files: BTreeMap<&'static str, String> = BTreeMap::new();
+    files.insert(
+        "docs/design.md",
+        "# Design\nThe doors keep the places of the ABI's objects.\nThe driver keeps the timer \
+         table.\nThe session keeps the subscribers.\n"
+            .to_string(),
+    );
+    files.insert("crates/wz-core-demo/Cargo.toml", "[package]\n".to_string());
+    files.insert(
+        "crates/wz-core-demo/src/lib.rs",
+        "pub mod rows;\n".to_string(),
+    );
+    files.insert(
+        "crates/wz-core-demo/src/rows.rs",
+        "pub struct SlotMap<T, const N: usize> {\n    slots: [Option<T>; N],\n}\n\
+         pub struct Subscribers {\n    rows: SlotMap<Sub, 8>,\n}\n"
+            .to_string(),
+    );
+    files.insert("crates/wz-capi-demo/Cargo.toml", "[package]\n".to_string());
+    files.insert(
+        "crates/wz-capi-demo/src/lib.rs",
+        "mod places;\nmod engine;\n#[cfg(test)]\nmod tests;\n".to_string(),
+    );
+    files.insert(
+        "crates/wz-capi-demo/src/places.rs",
+        "pub struct Places {\n    rows: [\n        Place;\n        8\n    ],\n    count: u8,\n}\n"
+            .to_string(),
+    );
+    files.insert(
+        "crates/wz-capi-demo/src/engine.rs",
+        "pub struct Engine {\n    subscribers: Vec<\n        Sub,\n    >,\n    scratch: Vec<u8>,\n    \
+         view: &'static [Sub],\n    pads: [*mut u8; 3],\n    #[cfg(test)]\n    probe: Vec<Sub>,\n}\n"
+            .to_string(),
+    );
+    files.insert(
+        "crates/wz-capi-demo/src/tests.rs",
+        "struct T {\n    rows: Vec<Sub>,\n}\n".to_string(),
+    );
+    files.insert(
+        "crates/wz-runtime-demo/Cargo.toml",
+        "[package]\n".to_string(),
+    );
+    files.insert(
+        "crates/wz-runtime-demo/src/lib.rs",
+        "pub mod timer;\n".to_string(),
+    );
+    files.insert(
+        "crates/wz-runtime-demo/src/timer.rs",
+        "pub struct TimerTable {\n    slots: wz_core::SlotMap<Timer, 4>,\n}\n".to_string(),
+    );
+    files.insert(
+        "crates/wz-runtime-host/Cargo.toml",
+        "[package]\n".to_string(),
+    );
+    files.insert(REGISTER, FIXTURE_REGISTER.to_string());
+    files
+}
+
+const FIXTURE_REGISTER: &str = r#"{
+  "layers": [
+    {"crate": "wz-capi-demo", "layer": "L4", "basis": {"at": "docs/design.md:2", "quote": "The doors keep"}},
+    {"crate": "wz-runtime-demo", "layer": "L0", "basis": {"at": "docs/design.md:3", "quote": "The driver keeps"}}
+  ],
+  "outside": [
+    {"crate": "wz-runtime-host", "why": "a host's tool, in no image"}
+  ],
+  "primitives": [
+    {"name": "SlotMap", "at": "crates/wz-core-demo/src/rows.rs"}
+  ],
+  "facts": [
+    {"id": "places", "what": "the places of the objects", "owner": "L4", "modules": ["wz-capi-demo::places"],
+     "basis": {"at": "docs/design.md:2", "quote": "places of the ABI"}},
+    {"id": "timers", "what": "the timer table", "owner": "L0", "modules": ["wz-runtime-demo::timer"],
+     "basis": {"at": "docs/design.md:3", "quote": "the timer"}},
+    {"id": "subscribers", "what": "the subscribers", "owner": "L3", "modules": ["wz-core-demo::rows"],
+     "basis": {"at": "docs/design.md:4", "quote": "the subscribers"}}
+  ],
+  "repay": [
+    {"module": "wz-capi-demo::engine", "fact": "subscribers", "to": "docs/design.md the session",
+     "sites": ["Engine.subscribers"]}
+  ],
+  "paid": ["wz-capi-demo::engine::Engine.gone"]
+}
+"#;
+
+/// A change to the fixture tree.
+type Change = fn(&mut BTreeMap<&'static str, String>);
+
+fn edit(files: &mut BTreeMap<&'static str, String>, path: &'static str, old: &str, new: &str) {
+    let text = files.get(path).cloned().unwrap_or_default();
+    files.insert(path, text.replacen(old, new, 1));
+}
+
+fn append(files: &mut BTreeMap<&'static str, String>, path: &'static str, more: &str) {
+    files.entry(path).or_default().push_str(more);
+}
+
+const ENGINE: &str = "crates/wz-capi-demo/src/engine.rs";
+
+/// One case: its name, the change, the ceiling, and words a finding must hold (none: no
+/// finding at all).
+type Case = (&'static str, Change, usize, Option<&'static str>);
+
+fn case(name: &'static str, change: Change, ceiling: usize, want: Option<&'static str>) -> Case {
+    (name, change, ceiling, want)
+}
+
+/// Every case of the selftest.
+fn cases() -> Vec<Case> {
+    vec![
+        case(
+            "a holder planted where its layer owns no fact",
+            |f| append(f, ENGINE, "pub struct Extra {\n    queue: std::collections::VecDeque<Sub>,\n}\n"),
+            1,
+            Some("wz-capi-demo::engine::Extra.queue keeps rows (VecDeque) in wz-capi-demo (L4)"),
+        ),
+        case(
+            "a holder in a type its layer owns a fact in, in a module it owns none in",
+            |f| {
+                append(f, ENGINE, "pub struct Kept {\n    queue: Vec<Sub>,\n}\n");
+                edit(f, REGISTER, "[\"wz-capi-demo::places\"]", "[\"wz-capi-demo::places\", \"wz-capi-demo::engine::Kept\"]");
+            },
+            1,
+            None,
+        ),
+        case(
+            "a fact kept in one field of a type, which a repay group still lists",
+            |f| edit(f, REGISTER, "[\"wz-capi-demo::places\"]", "[\"wz-capi-demo::places\", \"wz-capi-demo::engine::Engine.subscribers\"]"),
+            1,
+            Some("repay: wz-capi-demo::engine::Engine.subscribers is in a module its layer owns a fact in"),
+        ),
+        case(
+            "a fact kept in a field its type does not have",
+            |f| edit(f, REGISTER, "[\"wz-capi-demo::places\"]", "[\"wz-capi-demo::places\", \"wz-capi-demo::engine::Engine.subscriber\"]"),
+            1,
+            Some("wz-capi-demo::engine::Engine.subscriber, which is no module of the tree and no type of one"),
+        ),
+        case(
+            "a fact kept in a type its module does not define",
+            |f| edit(f, REGISTER, "[\"wz-capi-demo::places\"]", "[\"wz-capi-demo::places\", \"wz-capi-demo::engine::Kep\"]"),
+            1,
+            Some("wz-capi-demo::engine::Kep, which is no module of the tree and no type of one"),
+        ),
+        case(
+            "the same holder in a module its layer owns a fact in",
+            |f| append(f, "crates/wz-capi-demo/src/places.rs", "pub struct More {\n    held: BTreeMap<u32, Place>,\n}\n"),
+            1,
+            None,
+        ),
+        case(
+            "a holder that was paid comes back",
+            |f| edit(f, ENGINE, "    scratch: Vec<u8>,\n", "    scratch: Vec<u8>,\n    gone: Vec<Sub>,\n"),
+            1,
+            Some("wz-capi-demo::engine::Engine.gone keeps rows (Vec) again"),
+        ),
+        case(
+            "a listed holder that left",
+            |f| edit(f, ENGINE, "    subscribers: Vec<\n        Sub,\n    >,\n", ""),
+            1,
+            Some("repay: wz-capi-demo::engine::Engine.subscribers keeps no rows there now"),
+        ),
+        case(
+            "a new entry of repay, past the ceiling",
+            |f| {
+                append(f, ENGINE, "pub struct Extra {\n    queue: Vec<Sub>,\n}\n");
+                edit(f, REGISTER, "\"sites\": [\"Engine.subscribers\"]", "\"sites\": [\"Engine.subscribers\", \"Extra.queue\"]");
+            },
+            1,
+            Some("repay lists 2 holder(s), past its ceiling 1"),
+        ),
+        case(
+            "a ceiling not lowered",
+            |_| {},
+            2,
+            Some("lower REPAY_CEILING to 1"),
+        ),
+        case(
+            "a basis whose sentence changed",
+            |f| edit(f, "docs/design.md", "The driver keeps the timer", "The driver holds the timer"),
+            1,
+            Some("holds \"The driver keeps\" on no line"),
+        ),
+        case(
+            "a basis whose line moved",
+            |f| edit(f, "docs/design.md", "# Design\n", "# Design\n\n"),
+            1,
+            Some("line 3 of docs/design.md does: move the line"),
+        ),
+        case(
+            "a crate of a held family the register does not place",
+            |f| {
+                f.insert("crates/wz-capi-new/Cargo.toml", "[package]\n".to_string());
+            },
+            1,
+            Some("wz-capi-new is placed neither above L3 nor outside"),
+        ),
+        case(
+            "a fact kept in a module the tree does not have",
+            |f| edit(f, REGISTER, "\"wz-runtime-demo::timer\"", "\"wz-runtime-demo::timers\""),
+            1,
+            Some("is kept in wz-runtime-demo::timers, which is no module of the tree"),
+        ),
+        case(
+            "a row store of the core, named by its primitive",
+            |f| append(f, ENGINE, "pub struct Lent {\n    rows: wz_core::SlotMap<Sub, 2>,\n}\n"),
+            1,
+            Some("wz-capi-demo::engine::Lent.rows keeps rows (SlotMap)"),
+        ),
+        case(
+            "a collection behind an alias",
+            |f| append(f, ENGINE, "type Queue = Vec<Sub>;\npub struct Aliased {\n    q: Option<Queue>,\n}\n"),
+            1,
+            Some("wz-capi-demo::engine::Aliased.q keeps rows (Queue = Vec)"),
+        ),
+        case(
+            "a static a macro declares",
+            |f| append(f, ENGINE, "thread_local! {\n    static SEEN: RefCell<Vec<Sub>> = RefCell::new(Vec::new());\n}\n"),
+            1,
+            Some("wz-capi-demo::engine::SEEN keeps rows (Vec)"),
+        ),
+        case(
+            "a repay group whose fact its own layer owns",
+            |f| edit(f, REGISTER, "\"fact\": \"subscribers\"", "\"fact\": \"places\""),
+            1,
+            Some("keeps places, which its own layer L4 owns"),
+        ),
+        case(
+            "a fact of the driver kept in a crate of the doors",
+            |f| edit(f, REGISTER, "\"wz-runtime-demo::timer\"", "\"wz-capi-demo::places\""),
+            1,
+            Some("timers is owned by L0, and its module wz-capi-demo::places is in wz-capi-demo, which is L4"),
+        ),
+        case(
+            "a destination that names no section",
+            |f| edit(f, REGISTER, "\"docs/design.md the session\"", "\"docs/design.md\""),
+            1,
+            Some("names a document and no section of it"),
+        ),
+    ]
+}
+
+/// The fixture with `change` made, graded.
+fn graded_with(change: Change, ceiling: usize) -> Result<Graded, String> {
+    let mut files = fixture();
+    change(&mut files);
+    grade(&Corpus::in_memory(files), ceiling)
+}
+
+/// Why a case does not hold, if it does not.
+fn case_failure(name: &str, change: Change, ceiling: usize, want: Option<&str>) -> Option<String> {
+    let graded = match graded_with(change, ceiling) {
+        Ok(graded) => graded,
+        Err(e) => return Some(format!("{name}: cannot grade: {e}")),
+    };
+    match want {
+        None if graded.findings.is_empty() => None,
+        None => Some(format!(
+            "{name}: want no finding, got {:?}",
+            graded.findings
+        )),
+        Some(words) if graded.findings.iter().any(|f| f.contains(words)) => None,
+        Some(words) => Some(format!(
+            "{name}: want a finding holding {words:?}, got {:?}",
+            graded.findings
+        )),
+    }
+}
+
+fn selftest_failures() -> Vec<String> {
+    let mut failures: Vec<String> = cases()
+        .into_iter()
+        .filter_map(|(name, change, ceiling, want)| case_failure(name, change, ceiling, want))
+        .collect();
+    let mut files = fixture();
+    files.remove(REGISTER);
+    if grade(&Corpus::in_memory(files), 1).is_ok() {
+        failures.push("a tree without its register is graded".to_string());
+    }
+    failures
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fact_owner_gate_is_wired_and_named_by_its_module() {
+        assert!(GATE.wired());
+        assert_eq!(GATE.name(), "fact_owner_gate");
+    }
+
+    #[test]
+    fn fact_owner_gate_fixture_holds_each_holder_where_the_register_puts_it() {
+        let graded = graded_with(|_| {}, 1).expect("the fixture grades");
+        assert_eq!(graded.findings, Vec::<String>::new());
+        let keys: Vec<(String, String)> = graded
+            .holders
+            .iter()
+            .map(|h| (h.key(), h.rows.clone()))
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                (
+                    "wz-capi-demo::engine::Engine.subscribers".to_string(),
+                    "Vec".to_string()
+                ),
+                (
+                    "wz-capi-demo::places::Places.rows".to_string(),
+                    "[_; N]".to_string()
+                ),
+                (
+                    "wz-runtime-demo::timer::TimerTable.slots".to_string(),
+                    "SlotMap".to_string()
+                ),
+            ]
+        );
+        assert_eq!((graded.owned, graded.waiting, graded.crates), (2, 1, 2));
+        assert_eq!(graded.holders[1].line, 2);
+    }
+
+    #[test]
+    fn fact_owner_gate_selftest_cases_each_hold() {
+        for (name, change, ceiling, want) in cases() {
+            assert_eq!(case_failure(name, change, ceiling, want), None, "{name}");
+        }
+        assert_eq!(cases().len(), 20);
+    }
+
+    #[test]
+    fn fact_owner_gate_refuses_a_tree_without_its_register() {
+        let mut files = fixture();
+        files.remove(REGISTER);
+        let refused = grade(&Corpus::in_memory(files), 1).map(|g| g.findings);
+        assert_eq!(
+            refused,
+            Err("no register at deploy/fact_owners.json".to_string())
+        );
+    }
+
+    #[test]
+    fn fact_owner_gate_reads_buffers_views_and_pointers_as_no_rows() {
+        let shapes = wz_corpus::Shapes::parse(
+            "struct A<'a> { a: Vec<u8>, b: [core::sync::atomic::AtomicU32; 4], c: &'a [Row], \
+             d: [*mut c_void; 3], e: Box<[MaybeUninit<u8>]>, f: [Option<u16>; 2], g: fn(&[Row]), \
+             h: PhantomData<Vec<Row>> }\n\
+             struct B<'a> { a: Vec<(u64, u64)>, b: &'a mut [Row], c: Box<[Row]>, d: [[u8; 16]; 2], \
+             e: HashMap<u32, u8>, f: Mutex<RefCell<Vec<Row>>> }\n",
+        )
+        .expect("parses");
+        let aliases = Aliases::new();
+        let primitives = BTreeMap::new();
+        let rows: Vec<Option<String>> = shapes
+            .sites
+            .iter()
+            .map(|site| rows_in(&site.shape, &aliases, &primitives, 0))
+            .collect();
+        let want: Vec<Option<&str>> = vec![
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some("Vec"),
+            Some("[_]"),
+            Some("[_]"),
+            Some("[_; N]"),
+            Some("HashMap"),
+            Some("Vec"),
+        ];
+        assert_eq!(
+            rows,
+            want.into_iter()
+                .map(|w| w.map(str::to_string))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    /// The holders of this repository, as `--list` prints them, for a run that cannot start the
+    /// binary: the census the register's lists are written from.
+    #[test]
+    #[ignore = "reads this repository and prints every holder: run it by name"]
+    fn fact_owner_gate_lists_the_holders_of_this_repository() {
+        let cx = Context::new(crate::gate::this_repository());
+        let report = FactOwnerGate.list(&cx, "");
+        println!("{}", report.stdout);
+        let graded = cx
+            .corpus()
+            .map_err(|e| e.to_string())
+            .and_then(|c| grade(c, REPAY_CEILING));
+        match graded {
+            Ok(graded) => {
+                for finding in &graded.findings {
+                    println!("FINDING {finding}");
+                }
+            }
+            Err(e) => println!("CANNOT GRADE {e}"),
+        }
+    }
+
+    #[test]
+    fn fact_owner_gate_names_a_module_by_its_file() {
+        assert_eq!(file_module("wz-x", "crates/wz-x/src/lib.rs"), "wz-x");
+        assert_eq!(file_module("wz-x", "crates/wz-x/src/a/mod.rs"), "wz-x::a");
+        assert_eq!(file_module("wz-x", "crates/wz-x/src/a/b.rs"), "wz-x::a::b");
+        assert!(within("wz-x::a::b", "wz-x::a"));
+        assert!(!within("wz-x::ab", "wz-x::a"));
+    }
+}

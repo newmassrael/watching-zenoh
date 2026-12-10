@@ -24,11 +24,7 @@ use crate::result::{ZResult, ZEXT_ERR_NOT_FOUND, ZEXT_ERR_UNSUPPORTED, Z_ERR_NUL
 use crate::zid::z_id_t;
 
 /// Whether this build's engine names the node at the far end of each message's link.
-#[cfg(not(feature = "engine-tokio"))]
 pub(crate) const CARRIED: bool = wz_capi_coop::LINK_PEER_CARRIED;
-/// Whether this build's engine names the node at the far end of each message's link.
-#[cfg(feature = "engine-tokio")]
-pub(crate) const CARRIED: bool = false;
 
 /// The answer of a door to a message whose marshal was found (`Some`, with what the message
 /// carried) or not (`None`), written to `out` on `Z_OK` alone: `Z_ERR_NULL` for no message or no
@@ -168,9 +164,4 @@ mod tests {
             Z_ERR_NULL
         );
     }
-
-    // The tokio engine names no link's peer, so its messages are answered unsupported rather than
-    // as messages of no link.
-    #[cfg(feature = "engine-tokio")]
-    const _: () = assert!(!CARRIED);
 }

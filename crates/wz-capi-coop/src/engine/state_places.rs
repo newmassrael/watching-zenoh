@@ -3,8 +3,9 @@
 
 //! The values a session whose shape the build fixes owns in its state and its tasks reach by
 //! handles that count nothing, laid out as fields of the session's region
-//! (`crate::region::StateRegion`) instead of placed in its arena: the round of deliveries and the
-//! rows of its tables, the planes of its gets, its queryables and the watchers of its faces. Each
+//! (`crate::region::StateRegion`) instead of placed in its arena: the planes of its queryables and
+//! of its faces' watchers, the program's declaration watches, the places of its faces' waits for
+//! room and the rows of its plain tables. Each
 //! lies in a `MaybeUninit` field, which the region's drop does not drop: the
 //! `Placed` owner written there does, wherever the session holds it, so each value is let go in
 //! the order the session lets its owner go, as one the arena held was.
@@ -13,9 +14,8 @@
 //! in a state of the session's own (`OwnState`), beside the budget its keys are counted against:
 //! the state of the session's image, the one block the open takes from the memory it is handed,
 //! which reserves no arena, held by `crate::image::ImageState`, which drops it after every owner
-//! written in it. The rows of the plain tables
-//! and of the round are not among those places: each of those tables takes its own at its first row
-//! (`PlacedTables::counted`, `RoundRows::counted`).
+//! written in it. The rows of the plain tables are not among those places: each of those tables
+//! takes its own at its first row (`PlacedTables::counted`).
 
 #[cfg(wz_on_use)]
 use core::alloc::Layout;
@@ -24,20 +24,23 @@ use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
 use core::mem::MaybeUninit;
 use core::ptr::{addr_of_mut, NonNull};
+use wz_capi_port::EngineCallbacks;
 
 #[cfg(any(not(wz_on_use), feature = "queryable"))]
 use wz_session_core::bounded::BoundedVec;
 use wz_session_core::bounded::ZeroEmpty;
-#[cfg(any(
-    all(feature = "queryable", not(wz_on_use)),
-    all(wz_on_use, feature = "listen")
-))]
+#[cfg(all(feature = "queryable", not(wz_on_use)))]
 use wz_session_core::caps;
-#[cfg(any(wz_on_use, feature = "queryable", feature = "connectivity"))]
+#[cfg(any(wz_on_use, wz_state_planes))]
 use wz_session_core::placed::Placed;
 #[cfg(wz_on_use)]
 use wz_session_core::placed::PlacedRef;
 
+#[cfg(any(
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
+use super::decl_watch::DeclWatches;
 #[cfg(feature = "queryable")]
 use super::query;
 #[cfg(not(wz_on_use))]
@@ -54,6 +57,11 @@ use super::{RoomPlace, RoomPlaces};
 use crate::arena::SessionRows;
 #[cfg(feature = "queryable")]
 use crate::StatePolicy;
+#[cfg(any(
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
+use wz_session_core::limit_binding::Quota;
 #[cfg(wz_on_use)]
 use wz_session_core::limits::SessionLimits;
 #[cfg(wz_on_use)]
@@ -89,16 +97,22 @@ impl PlacedTables {
 }
 
 /// The places of a session's region its state's own values are written in: see the module
-/// documentation. `Rec` is the engine's record of each face, which the registry lent to a link
-/// that runs as a task holds in its table of faces.
-#[cfg(any(not(wz_on_use), feature = "queryable", feature = "connectivity"))]
-pub(crate) struct StatePlaces<Rec: 'static> {
+/// documentation. `Rec` is the engine's record of each face.
+#[cfg(any(not(wz_on_use), wz_state_planes))]
+pub(crate) struct StatePlaces<Rec: 'static, Abi: EngineCallbacks> {
     /// A form that lends no link the registry keeps nothing of the record.
-    record: PhantomData<fn() -> Rec>,
+    record: PhantomData<fn() -> (Rec, Abi)>,
     #[cfg(feature = "queryable")]
-    queries: MaybeUninit<QueryPlane>,
+    queries: MaybeUninit<QueryPlane<Abi>>,
     #[cfg(feature = "connectivity")]
     faces: MaybeUninit<FacePlane>,
+    /// The program's watches of what the peers declare: of the build's size, so a field here,
+    /// which the open writes, and nothing taken of a heap.
+    #[cfg(any(
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    ))]
+    decl_watches: MaybeUninit<DeclWatches<Abi::DeclWatch>>,
     /// What the face holding each set names for a wait for its room, a place for each set the
     /// region holds; where the tables take their memory on use, each face's place is made at its
     /// first hold of a wait instead, none in the state (`crate::engine::RoomPlaces`).
@@ -112,24 +126,23 @@ pub(crate) struct StatePlaces<Rec: 'static> {
     kept_answers: [MaybeUninit<KeptRow>; caps::MAX_PENDING_FINALS],
 }
 
-// SAFETY: every field is a `MaybeUninit` or an array of them, which holds no value at any bytes, or
-// the round's rows, which are `ZeroEmpty`.
-#[cfg(any(not(wz_on_use), feature = "queryable", feature = "connectivity"))]
-unsafe impl<Rec: 'static> ZeroEmpty for StatePlaces<Rec> {}
+// SAFETY: every field is a `MaybeUninit` or an array of them, which holds no value at any bytes.
+#[cfg(any(not(wz_on_use), wz_state_planes))]
+unsafe impl<Rec: 'static, Abi: EngineCallbacks> ZeroEmpty for StatePlaces<Rec, Abi> {}
 
 /// Where the value of the field at `field` is to lie.
 ///
 /// # Safety
 /// `field` is projected from a pointer to a value that is not null.
-#[cfg(any(feature = "queryable", feature = "connectivity"))]
+#[cfg(wz_state_planes)]
 unsafe fn value_at<T>(field: *mut MaybeUninit<T>) -> NonNull<T> {
     // SAFETY: the caller's contract: a field of a value that lies at a pointer that is not null
     // is not null either.
     unsafe { NonNull::new_unchecked(field.cast::<T>()) }
 }
 
-#[cfg(any(not(wz_on_use), feature = "queryable", feature = "connectivity"))]
-impl<Rec: 'static> StatePlaces<Rec> {
+#[cfg(any(not(wz_on_use), wz_state_planes))]
+impl<Rec: 'static, Abi: EngineCallbacks> StatePlaces<Rec, Abi> {
     /// The session's plain tables over the rows of their fields of the places at `at`, each of the
     /// rows `rows` count, at most the region's.
     ///
@@ -189,7 +202,7 @@ impl<Rec: 'static> StatePlaces<Rec> {
     pub(super) unsafe fn queries(
         at: NonNull<Self>,
         holds: query::PlaneHolds,
-    ) -> Placed<QueryPlane> {
+    ) -> Placed<QueryPlane<Abi>> {
         // SAFETY: the caller's contract; the field is aligned for the plane, the owner's alone,
         // and stays where it is.
         unsafe {
@@ -216,6 +229,32 @@ impl<Rec: 'static> StatePlaces<Rec> {
             })
         }
     }
+
+    /// The program's watches of what the peers declare, made in their field of the places at
+    /// `at` with their locks: room for `watches` of them, on keys of `longest_key` bytes at most.
+    ///
+    /// # Safety
+    /// `at` points at the places of a region that nothing else reaches the watches' field of,
+    /// called once for it; the region neither moves nor is given back while the watches placed
+    /// there live.
+    #[cfg(any(
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    ))]
+    pub(super) unsafe fn decl_watches(
+        at: NonNull<Self>,
+        watches: usize,
+        longest_key: Quota,
+    ) -> Placed<DeclWatches<Abi::DeclWatch>> {
+        // SAFETY: the caller's contract; the field is aligned for the watches, the owner's alone,
+        // and stays where it is.
+        unsafe {
+            Placed::written_at(
+                value_at(addr_of_mut!((*at.as_ptr()).decl_watches)),
+                |place| DeclWatches::init_at(NonNull::new_unchecked(place), watches, longest_key),
+            )
+        }
+    }
 }
 
 /// The state of a session whose tables take their memory at their first row (`tables-on-use`),
@@ -224,28 +263,23 @@ impl<Rec: 'static> StatePlaces<Rec> {
 /// every place holding no value until its owner writes it, and it is reached through a pointer,
 /// each field projected from it, as a region is.
 #[cfg(wz_on_use)]
-pub(crate) struct OwnState<Rec: 'static> {
+pub(crate) struct OwnState<Rec: 'static, Abi: EngineCallbacks> {
     /// The places of the values the state owns that lie apart from its tables: none where the
-    /// session has neither queryables nor watchers of its faces.
-    #[cfg(any(feature = "queryable", feature = "connectivity"))]
-    places: StatePlaces<Rec>,
-    #[cfg(not(any(feature = "queryable", feature = "connectivity")))]
-    record: PhantomData<fn() -> Rec>,
+    /// session has no queryables, no watchers of its faces and no declaration watches.
+    #[cfg(wz_state_planes)]
+    places: StatePlaces<Rec, Abi>,
+    #[cfg(not(wz_state_planes))]
+    record: PhantomData<fn() -> (Rec, Abi)>,
     /// The budget the session's keys are counted against, written by the open ([`Self::place`]):
     /// a key is an allocation of its own, which points at its budget, so the budget lies where it
     /// never moves while a key of it lives.
     keys: MaybeUninit<KeyBudget>,
-    /// The flags of the count of the outbound slots a listening session's links share, each free
-    /// at zero (`TransportRows::bound_links`): the links' sources and their links reach them by
-    /// a handle, so they lie where they never move while a link lives.
-    #[cfg(feature = "listen")]
-    tx_slots: [crate::arena::LinkSlotFlag; caps::TX_POOL_SLOTS],
 }
 
 // SAFETY: the places are `ZeroEmpty`, the key budget is a `MaybeUninit`, valid as any bytes, and
 // a flag of the slots' count is free at zero (`CellFlag: ZeroEmpty`).
 #[cfg(wz_on_use)]
-unsafe impl<Rec: 'static> ZeroEmpty for OwnState<Rec> {}
+unsafe impl<Rec: 'static, Abi: EngineCallbacks> ZeroEmpty for OwnState<Rec, Abi> {}
 
 // The budget lies in a `MaybeUninit`, which the state's drop leaves alone: a budget whose drop did
 // anything would not have it done.
@@ -256,7 +290,7 @@ const _: () = assert!(
 );
 
 #[cfg(wz_on_use)]
-impl<Rec: 'static> OwnState<Rec> {
+impl<Rec: 'static, Abi: EngineCallbacks> OwnState<Rec, Abi> {
     /// Write the budget the session's keys are counted against in the zeroed state at `state`:
     /// its keys at most `limits`' `MAX_KEYEXPR_BYTES` long and together at most its
     /// `KEY_ARENA_BYTES`, counted as the key arena would count them; and hand back the handle the
@@ -284,20 +318,12 @@ impl<Rec: 'static> OwnState<Rec> {
         unsafe { budget.keys() }
     }
 
-    /// Where the flags of the count of the links' outbound slots in the state at `state` lie.
-    #[cfg(feature = "listen")]
-    pub(crate) fn tx_slots(state: NonNull<Self>) -> NonNull<crate::arena::LinkSlotFlag> {
-        // SAFETY: a field of the state `state` points at, projected with no reference made, so
-        // the place is not null.
-        unsafe { NonNull::new_unchecked(addr_of_mut!((*state.as_ptr()).tx_slots).cast()) }
-    }
-
     /// Where the places of the state's own values in the state at `state` lie.
     ///
     /// # Safety
     /// `state` points at an `OwnState`.
-    #[cfg(any(feature = "queryable", feature = "connectivity"))]
-    pub(crate) unsafe fn places_at(state: NonNull<Self>) -> NonNull<StatePlaces<Rec>> {
+    #[cfg(wz_state_planes)]
+    pub(crate) unsafe fn places_at(state: NonNull<Self>) -> NonNull<StatePlaces<Rec, Abi>> {
         // SAFETY: the caller's contract: a field of a value that lies at a pointer that is not null
         // is not null either.
         unsafe { NonNull::new_unchecked(addr_of_mut!((*state.as_ptr()).places)) }
@@ -308,7 +334,7 @@ impl<Rec: 'static> OwnState<Rec> {
 /// [`Placed`] owns one whose memory an arena or a region holds: the value is dropped where it lies
 /// when this is, and its allocation given back after it, so one owner answers for both and no
 /// field is held for its drop alone. What the faces' rooms lie in where the tables take their
-/// memory on use (`Core::rooms`).
+/// memory on use (`EngineHalf::rooms`).
 #[cfg(wz_on_use)]
 pub(crate) struct OwnPlaced<T> {
     /// Dropped by this owner's drop, before the allocation it lies in is given back.
@@ -433,14 +459,17 @@ mod tests {
             sets <= FACE_SETS,
             "the region holds every set the plan counts"
         );
-        let mut places = std::boxed::Box::new(MaybeUninit::<StatePlaces<()>>::uninit());
-        let at = NonNull::from(&mut *places).cast::<StatePlaces<()>>();
+        let mut places = std::boxed::Box::new(MaybeUninit::<
+            StatePlaces<(), wz_capi_port::PortCallbacks>,
+        >::uninit());
+        let at = NonNull::from(&mut *places).cast::<StatePlaces<(), wz_capi_port::PortCallbacks>>();
         let start = at.as_ptr() as usize;
         // SAFETY: the places are this test's box, holding no value and reached by the table alone,
         // which is dropped before the next one is placed and before the box.
         let rooms = unsafe { StatePlaces::rooms(at, sets) };
         assert_eq!(rooms.free_slots(), sets);
-        assert!((start..=start + core::mem::size_of::<StatePlaces<()>>())
+        assert!((start
+            ..=start + core::mem::size_of::<StatePlaces<(), wz_capi_port::PortCallbacks>>())
             .contains(&(rooms.as_ptr() as usize)));
         drop(rooms);
         // SAFETY: as above; the table before is gone.
@@ -494,10 +523,13 @@ mod tests {
             PlanShape::dial_only(1, 1024, &wz_session_core::policy::SessionPolicy::defaults());
         let plan = ArenaPlan::planned(shape, &SessionLimits::BUILD).expect("the build's client");
         let rows = plan.session();
-        let mut places = std::boxed::Box::new(MaybeUninit::<StatePlaces<()>>::uninit());
-        let at = NonNull::from(&mut *places).cast::<StatePlaces<()>>();
+        let mut places = std::boxed::Box::new(MaybeUninit::<
+            StatePlaces<(), wz_capi_port::PortCallbacks>,
+        >::uninit());
+        let at = NonNull::from(&mut *places).cast::<StatePlaces<(), wz_capi_port::PortCallbacks>>();
         let start = at.as_ptr() as usize;
-        let within = start..=start + core::mem::size_of::<StatePlaces<()>>();
+        let within =
+            start..=start + core::mem::size_of::<StatePlaces<(), wz_capi_port::PortCallbacks>>();
         // SAFETY: the places are this test's box, holding no value and reached by the tables alone,
         // which are dropped before it.
         let tables = unsafe { StatePlaces::tables(at, rows) };
@@ -592,9 +624,11 @@ mod tests {
         use wz_session_core::bounded::KeyMaker;
         use wz_session_core::key_arena::block_bytes;
         use wz_session_core::row_pool::PeerSlot;
-        let crate::image::Taken { state, engine } =
-            crate::image::take::<OwnState<()>, ()>(&crate::arena::AllocatorMemory)
-                .expect("the test allocator answers");
+        let crate::image::Taken { state, engine } = crate::image::take::<
+            OwnState<(), wz_capi_port::PortCallbacks>,
+            (),
+        >(&crate::arena::AllocatorMemory)
+        .expect("the test allocator answers");
         let limits = SessionLimits::BUILD;
         // SAFETY: the state is zeroed, aligned and this test's alone, and is given back after the
         // last key counted against its budget.
@@ -621,14 +655,15 @@ mod tests {
             );
             budget.give_peer_rows(PeerSlot::Tokens, most);
         }
-        // A state with neither queryables nor watchers of its faces has no places to project.
-        #[cfg(any(feature = "queryable", feature = "connectivity"))]
+        // A state that owns no plane has no places to project.
+        #[cfg(wz_state_planes)]
         {
             let start = state.as_ptr().as_ptr() as usize;
             // SAFETY: the state is the one taken above.
             let places = unsafe { OwnState::places_at(state.as_ptr()) }.as_ptr() as usize;
             assert!(
-                (start..start + core::mem::size_of::<OwnState<()>>()).contains(&places),
+                (start..start + core::mem::size_of::<OwnState<(), wz_capi_port::PortCallbacks>>())
+                    .contains(&places),
                 "the places lie in the state"
             );
         }

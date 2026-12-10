@@ -23,7 +23,7 @@
 //! the APPLY via `RuntimeStorageManager::add_storage` / `remove_storage`, AND the
 //! DYNAMIC plugin registry (`compiled_plugins_dyn`) reflecting `storage_manager`
 //! `Started` when a storage is LIVE. The host's GET handler reads
-//! `compiled_plugins_dyn(&version, storage_started)`, and `storage_started` tracks
+//! `compiled_plugins_dyn(storage_started)`, and `storage_started` tracks
 //! `!manager.is_empty()` — set only by a REAL `add_storage`/`remove_storage`, never a
 //! bare bool. A `Started` reply therefore cannot appear without a live
 //! manager-hosted storage; the state flip is the wz-encoded reply pico decodes, so

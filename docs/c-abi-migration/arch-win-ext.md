@@ -6,7 +6,7 @@ zenoh-pico built in the same job. This note reads why those rows rose from the h
 2026-11-25 to that of 2026-11-27, what the link and code generation of the DLL still lack, and what
 each extension door costs, and it states the steps that remove bytes, each landable alone. It
 extends `docs/c-abi-architecture.md` (principles P1 to P12, layers L0 to L4, migration section 5),
-`docs/c-abi-size-diet.md` and `docs/win-budget/size.md`; it changes none of them.
+`docs/c-abi-size-diet.md` and `docs/size/win-budget/size.md`; it changes none of them.
 
 ## 1. What of the migration has landed (read from `git log origin/main`)
 
@@ -218,8 +218,8 @@ formatting machinery of refusals written as text (`core::fmt`, 9,393).
   than into a `Vec` (step D5).
 - **message-catalog** (129,924). Read once, yet its parse is level-3 code inlined into the door, its
   keys are kept twice and its refusals drag `core::fmt` and `alloc`'s ordered map in. Design: the
-  catalog is `wz-app-schema`'s value, read once into tables sized by the limit the build states
-  (`limits_with_messages`), each key stored once with its terminating NUL so the door lends a
+  catalog is `wz-app-schema`'s value, read once into tables sized by the limits the runtime lends
+  (`limits_lent`), each key stored once with its terminating NUL so the door lends a
   pointer into it (step D2); a refusal is a typed cause with the document path as offsets, written
   as text only by the door that hands it to C, through one writer (step D3).
 

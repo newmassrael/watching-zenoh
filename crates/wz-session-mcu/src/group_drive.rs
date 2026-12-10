@@ -68,7 +68,7 @@
 //! [`MulticastReplySink<Q>`](wz_session_core::multicast_reply_sink::MulticastReplySink)
 //! (the wz-session-core SSOT, R311md — the TX-staging twin of `multicast_rx` /
 //! `multicast_tx`). The application wraps the backing in that sink
-//! (`MulticastReplySink::new(queue.clone())`) and its observer writes into the
+//! (`MulticastReplySink::new(queue.clone(), form, err_key)`) and its observer writes into the
 //! sink — the answers to a member's Interests where the dispatch reads them
 //! (`dispatch_event(event, &sink)`, R311ma), and each queryable `Response` as the
 //! queryable makes it, its `ResponseFinal` after them
@@ -163,7 +163,7 @@ use wz_runtime_core::TimeSource;
 use wz_session_core::driver_loop::IterationEvent;
 #[cfg(not(feature = "reassembly"))]
 use wz_session_core::group_step::NoChains;
-use wz_session_core::group_step::{GroupHost, GroupStep, StepInput, StepParts};
+use wz_session_core::group_step::{GroupHost, GroupStep, OwnSends, StepInput, StepParts};
 use wz_session_core::link::LostCause;
 #[cfg(not(feature = "session-slot"))]
 use wz_session_core::multicast_dispatch::MulticastConfig;
@@ -286,7 +286,7 @@ use wz_session_core::multicast_reply_sink::MulticastReplyEnqueue;
     )
 )]
 mod tx_state;
-pub use tx_state::{GroupTxCore, GroupTxCounts, GroupTxPace};
+pub use tx_state::{GroupTxCore, GroupTxCounts, GroupTxPace, ReplyOffer};
 // The stage a host's producers push onto framed and numbered, as the tokio engine's producers push
 // onto its group's pipeline: the heap profile's, the transmit state shared with the group's face.
 #[cfg(all(
@@ -334,8 +334,8 @@ pub use lent_tx::{AtOnce, GroupTransmit, LentCore, LentDriver, LentRuntime};
 /// [`MulticastReplyEnqueue`] provider for the shared generic
 /// [`MulticastReplySink`](wz_session_core::multicast_reply_sink::MulticastReplySink).
 /// An application's observer writes its interest / query responses through
-/// `MulticastReplySink::new(queue.clone())` — the `on_event` closure hands that sink to
-/// `ApplicationLayerObserver::dispatch_event` (the answers to a member's Interests, where the
+/// `MulticastReplySink::new(queue.clone(), form, err_key)` — the `on_event` closure hands that
+/// sink to `ApplicationLayerObserver::dispatch_event` (the answers to a member's Interests, where the
 /// session core's `interest-answer` is on; the group transport does not bring it), or to
 /// [`dispatch_event_replying`](wz_session_core::observer::ApplicationLayerObserver::dispatch_event_replying)
 /// as its replies as well (queryable, each written as it is made); the sink constructs each owned reply ([`OwnedSend`]) and
@@ -412,6 +412,7 @@ pub struct MulticastReplyQueue {
 struct HeapReplies {
     items: VecDeque<OwnedSend>,
     dropped: u32,
+    unwritable: u32,
 }
 
 #[cfg(all(
@@ -460,6 +461,12 @@ impl MulticastReplyQueue {
         self.queue.borrow().dropped
     }
 
+    /// How many replies could not be built for their own bytes since the queue was made, each
+    /// answered by the Err in its place where that Err could be.
+    pub fn unwritable_replies(&self) -> u32 {
+        self.queue.borrow().unwritable
+    }
+
     /// Drain one queued reply for the loop's `next_tx` seam (FIFO order). `None`
     /// when empty — the loop then keeps serving RX + the JOIN beacon.
     pub fn pop(&self) -> Option<OwnedSend> {
@@ -505,14 +512,45 @@ impl MulticastReplyEnqueue for MulticastReplyQueue {
     }
 
     // The queue holds owned items: a reply lent for the call is queued as its owned item, and one
-    // the wire cannot carry is not queued.
+    // the wire cannot carry is not queued, and is the sink's to answer.
     #[inline(always)]
-    fn enqueue_reply(&self, reply: wz_session_core::multicast_reply_sink::MulticastReply<'_>) {
-        if let Some(item) = reply.owned() {
-            self.push(item);
+    fn enqueue_reply(
+        &self,
+        reply: wz_session_core::multicast_reply_sink::MulticastReply<'_>,
+    ) -> wz_session_core::multicast_reply_sink::Enqueued {
+        use wz_session_core::multicast_reply_sink::Enqueued;
+        match reply.owned() {
+            Some(item) => {
+                self.push(item);
+                Enqueued::Taken
+            }
+            None => Enqueued::Unwritable,
         }
     }
+
+    fn count_unwritable_reply(&self) {
+        let mut queue = self.queue.borrow_mut();
+        queue.unwritable = queue.unwritable.saturating_add(1);
+    }
 }
+
+/// The entries a session's open lends the fixed-memory queue: one for each reply of the build's
+/// `MAX_MULTICAST_REPLIES`.
+#[cfg(all(
+    feature = "session-slot",
+    feature = "alloc",
+    any(
+        feature = "codec-push",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "liveliness-token"
+    )
+))]
+pub type ReplyEntries = wz_session_core::bounded::BoundedVec<
+    OwnedSend,
+    { wz_session_core::caps::MAX_MULTICAST_REPLIES },
+    wz_session_core::bounded::Lent,
+>;
 
 /// Fixed-memory step S9c -- the multicast reply backing of the `session-slot`
 /// profile: a queue of at most `MAX_MULTICAST_REPLIES` replies, which REFUSES the reply it
@@ -543,7 +581,7 @@ impl MulticastReplyEnqueue for MulticastReplyQueue {
 /// ```text
 /// let entries = arena.lend(MulticastReplyQueue::ENTRIES)?;
 /// let replies: &'static MulticastReplyQueue = place(MulticastReplyQueue::over(entries));
-/// let sink = MulticastReplySink::new(replies);
+/// let sink = MulticastReplySink::new(replies, policy.declare_qos_ext(), policy.reply_err_key());
 /// // next_tx: || replies.pop()
 /// ```
 ///
@@ -561,14 +599,9 @@ impl MulticastReplyEnqueue for MulticastReplyQueue {
     )
 ))]
 pub struct MulticastReplyQueue {
-    items: RefCell<
-        wz_session_core::bounded::BoundedVec<
-            OwnedSend,
-            { wz_session_core::caps::MAX_MULTICAST_REPLIES },
-            wz_session_core::bounded::Lent,
-        >,
-    >,
+    items: RefCell<ReplyEntries>,
     dropped: core::cell::Cell<u32>,
+    unwritable: core::cell::Cell<u32>,
     /// The most replies the queue holds (`MAX_MULTICAST_REPLIES`), never more than its entries:
     /// what the creator of the session resolved ([`Self::limit_to`]), the build's value until it
     /// does. Held in no byte where the build allows one value, which is then the storage's.
@@ -602,7 +635,7 @@ unsafe impl Sync for MulticastReplyQueue {}
 ))]
 impl MulticastReplyQueue {
     /// The entries a session's open reserves for the queue: the build's `MAX_MULTICAST_REPLIES`.
-    pub const ENTRIES: usize = wz_session_core::caps::MAX_MULTICAST_REPLIES;
+    pub const ENTRIES: usize = ReplyEntries::ROWS;
 
     /// The bytes the open reserves for [`Self::ENTRIES`] entries, as its arena lends them: what
     /// the session's statement of its memory counts for the queue. `None` past the address space.
@@ -613,16 +646,11 @@ impl MulticastReplyQueue {
     /// An empty queue over `entries`, the rows the session's open reserved for its replies,
     /// held to the build's `MAX_MULTICAST_REPLIES`: a reply past the entries lent, or past the
     /// quota, is refused and counted.
-    pub fn over(
-        entries: wz_session_core::bounded::BoundedVec<
-            OwnedSend,
-            { wz_session_core::caps::MAX_MULTICAST_REPLIES },
-            wz_session_core::bounded::Lent,
-        >,
-    ) -> Self {
+    pub fn over(entries: ReplyEntries) -> Self {
         Self {
             items: RefCell::new(entries),
             dropped: core::cell::Cell::new(0),
+            unwritable: core::cell::Cell::new(0),
             quota: core::cell::Cell::new(SessionLimits::BUILD.max_multicast_replies_held()),
         }
     }
@@ -657,6 +685,12 @@ impl MulticastReplyQueue {
     /// How many replies were dropped for want of room since the queue was made.
     pub fn dropped(&self) -> u32 {
         wz_runtime_coop::cs::with(|_| self.dropped.get())
+    }
+
+    /// How many replies could not be built for their own bytes since the queue was made, each
+    /// answered by the Err in its place where that Err could be.
+    pub fn unwritable_replies(&self) -> u32 {
+        wz_runtime_coop::cs::with(|_| self.unwritable.get())
     }
 
     /// Drain one queued reply for the loop's `next_tx` seam (FIFO order). `None`
@@ -703,10 +737,22 @@ impl MulticastReplyEnqueue for &'static MulticastReplyQueue {
 
     // As the heap form's: the reply lent for the call queued as its owned item.
     #[inline(always)]
-    fn enqueue_reply(&self, reply: wz_session_core::multicast_reply_sink::MulticastReply<'_>) {
-        if let Some(item) = reply.owned() {
-            self.push(item);
+    fn enqueue_reply(
+        &self,
+        reply: wz_session_core::multicast_reply_sink::MulticastReply<'_>,
+    ) -> wz_session_core::multicast_reply_sink::Enqueued {
+        use wz_session_core::multicast_reply_sink::Enqueued;
+        match reply.owned() {
+            Some(item) => {
+                self.push(item);
+                Enqueued::Taken
+            }
+            None => Enqueued::Unwritable,
         }
+    }
+
+    fn count_unwritable_reply(&self) {
+        wz_runtime_coop::cs::with(|_| self.unwritable.set(self.unwritable.get().saturating_add(1)));
     }
 }
 
@@ -1227,6 +1273,14 @@ impl<C: ClockSource> PumpTx<C> {
         }
     }
 
+    /// End the group's keep-alive tick on `transport`. A pump that made no transmit state sends
+    /// nothing.
+    fn end_keep_alive_tick<T: GroupTransport>(&self, transport: &mut T) {
+        if let Self::Own(own) = self {
+            own.end_keep_alive_tick(transport);
+        }
+    }
+
     /// Send what `next_tx` yields at once, pulled while the state has a reply slot for it: what
     /// stays on the seam waits for a later step.
     #[cfg(any(
@@ -1264,7 +1318,9 @@ fn pull<'g, C: ClockSource, G: FnMut() -> Option<MulticastTxOffer<'g>>>(
         let Some(offer) = next_tx() else {
             break;
         };
-        let _ = multicast_tx_offer_encoded(&offer, |message| state.admit_reply(message));
+        let _ = multicast_tx_offer_encoded(&offer, state.declare_form(), |message| {
+            state.admit_reply(message)
+        });
     }
 }
 
@@ -1347,14 +1403,21 @@ where
     // The beacon advertises the numbers the transmit state handed its driver, on the lane of a
     // frame the driver holds that frame's own, so a member that reads it still takes the frame
     // when it leaves; it is written into an array on the stack, so it takes nothing from an
-    // allocator on either profile.
-    fn write_join<R: MulticastStatsRecorder + ?Sized>(
+    // allocator on either profile. The KeepAlive leaves through the transmit state too, which
+    // judges the tick by what left through it, the beacon among it.
+    fn write_own<R: MulticastStatsRecorder + ?Sized>(
         &mut self,
         link: &mut PumpLink<'_, T>,
-        _params: &MulticastParams,
+        sends: OwnSends<'_>,
         _stats: &R,
-    ) {
-        self.tx.beacon(&mut *link.0);
+    ) -> bool {
+        if sends.join.is_some() {
+            self.tx.beacon(&mut *link.0);
+        }
+        if sends.end_tick {
+            self.tx.end_keep_alive_tick(&mut *link.0);
+        }
+        true
     }
 
     // What the pull seam yields is sent at once while the transmit state has a reply slot for it;
@@ -2065,7 +2128,7 @@ pub fn try_spawn_multicast_session_seeded<C, T, F, G, H, const MAX_PEERS: usize>
     on_event: F,
     next_tx: G,
     should_stop: H,
-) -> Result<CoopLocalJoinHandle<MulticastOutcome>, wz_runtime_coop::executor::SpawnRefusal>
+) -> Result<CoopLocalJoinHandle<MulticastOutcome>, wz_runtime_core::error::SpawnRefusal>
 where
     C: ClockSource + 'static,
     T: GroupTransport + 'static,
@@ -2159,7 +2222,7 @@ pub unsafe fn try_spawn_multicast_session_over<C, T, F, G, H, const MAX_PEERS: u
     on_event: F,
     next_tx: G,
     should_stop: H,
-) -> Result<CoopLocalJoinHandle<MulticastOutcome>, wz_runtime_coop::executor::SpawnRefusal>
+) -> Result<CoopLocalJoinHandle<MulticastOutcome>, wz_runtime_core::error::SpawnRefusal>
 where
     C: ClockSource + 'static,
     T: GroupTransport + 'static,
@@ -2193,7 +2256,7 @@ pub enum MulticastSpawnRefused {
     /// its group socket and gives it back to its pool.
     NoCell,
     /// The runtime's task table refused the task.
-    Task(wz_runtime_coop::executor::SpawnRefusal),
+    Task(wz_runtime_core::error::SpawnRefusal),
 }
 
 /// One cell of a [`MulticastSlots`] table: the session, the runtime handle the pump
@@ -2873,6 +2936,8 @@ mod tests {
         let mut socket = Socket(Rc::clone(&wire));
         let mut params = params();
         params.join_interval_ms = 10_000;
+        // A zenoh group keeps no keep-alive tick, whose end would be due before either.
+        params.join_rule = GroupJoinRule::Zenoh;
         let runtime = CoopRuntime::try_new(Frozen).expect("the heap has room");
         let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
         let queue: RefCell<VecDeque<OwnedSend>> = RefCell::new(VecDeque::new());

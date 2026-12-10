@@ -225,11 +225,11 @@ this mode no call of the library waits for a program event, on any thread:
   the report inside the open.
 - **The open does not wait for a group's join.** A join (`ZEXT_LINK_GROUP`) the program answers
   `ZEXT_LINK_WOULD_BLOCK` is kept under way the same way (`AppGroupTransport::join_bounded`); its
-  receive answers `GroupReceive::opening` with `GroupOpen::UnderWay`, and the group's face seats
-  no session on it (`GroupFace::take_seat`), is due at no time and changes no send place, so
-  nothing is sent to the group, and it is no transport (`GroupRecord::joined`,
-  `CoopEngine::has_transport`), until the program reports it. After `CONNECTED` the next step
-  seats the session, which sends its first JOIN.
+  receive answers `GroupReceive::opening` with `GroupOpen::UnderWay`, and the group row's pump
+  column builds no session on it (`GroupPump::seat`), the group's face is due at no time and
+  changes no send place, so nothing is sent to the group, and it is no transport
+  (`GroupRecord::joined`, `CoopEngine::has_transport`), until the program reports it. After
+  `CONNECTED` the next step builds the session, which sends its first JOIN.
 - **A listener and a group refused are judged by one rule: the open's listen persistence.**
   zenoh-pico opens a multicast group as a listen locator, under the same
   `Z_CONFIG_LISTEN_TIMEOUT_KEY` and `Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY`
@@ -266,7 +266,13 @@ this mode no call of the library waits for a program event, on any thread:
   `Held::wait_room`, `until_writable`, `AppWaits::wait`'s entries on the transport's links,
   `AppWaits::wait_room`, the open's bounded wait `wait_while_bound`). A put whose bytes the program
   does not take now is held up to the link's quota; past the quota it fails at once
-  (`Z_ERR_TRANSPORT_TX_FAILED`), whatever its congestion control, instead of blocking.
+  (`Z_ERR_TRANSPORT_TX_FAILED`), whatever its congestion control, instead of blocking. The
+  engine's own wait for room (`CoopEngine::until_room`) is not made either
+  (`CoopEngine::waits_for_no_room`), and a DROP put is sent as a BLOCK one is
+  (`CoopEngine::drops_for_room`), so it is refused, never dropped and answered `Z_OK`. A build
+  without `app-transport` has no program transport: its links are the host's sockets, whose room
+  the host's stack makes without a step, so there `CoopEngine::program_drives` is `false` and a
+  put waits for room, or is dropped, as in a session the library drives.
 - **The step never waits.** The session's own wait bound (`CoopConfig::idle_wait_ms`) is 0 for an
   application-driven session, so `Core::idle_wait` and the direct form's `link_wait` look and do not
   wait, and `zext_session_step`'s `timeout_ms` has no effect in the mode: the application waits, on

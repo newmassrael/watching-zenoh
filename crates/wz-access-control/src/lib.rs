@@ -70,6 +70,7 @@
 //! container.
 
 use wz_routing_graph::Zid;
+use wz_session_core::credential_identity::{held_common_name, CommonName};
 use wz_session_core::keyexpr_match::keyexpr_includes;
 use wz_session_core::link::{InterceptorLink, LinkKind, LinkSubject};
 
@@ -857,19 +858,33 @@ impl AclPolicy {
                 named
             }
         };
-        let common_names: Vec<Option<String>> = match &subject.cert_common_name {
-            Attribute::Known(name) => vec![name.clone()],
-            Attribute::Unknown => {
-                let mut named: Vec<Option<String>> = Vec::new();
-                for rule in &relevant {
-                    for name in &rule.cert_common_names {
-                        push_new_name(&mut named, name.as_str());
+        // A common name longer than a link keeps names no link: one whose peer presents it is
+        // refused at its handshake, so no request comes over it. A rule naming one governs no
+        // link and adds no completion; a subject stating one is not judged.
+        let (common_names, carried): (Vec<Option<CommonName>>, bool) =
+            match &subject.cert_common_name {
+                Attribute::Known(None) => (vec![None], true),
+                Attribute::Known(Some(name)) => match held_common_name(name) {
+                    Ok(name) => (vec![Some(name)], true),
+                    Err(_) => (vec![None], false),
+                },
+                Attribute::Unknown => {
+                    let mut named: Vec<Option<CommonName>> = Vec::new();
+                    for rule in &relevant {
+                        for name in &rule.cert_common_names {
+                            let Ok(name) = held_common_name(name.as_str()) else {
+                                continue;
+                            };
+                            let name = Some(name);
+                            if !named.contains(&name) {
+                                named.push(name);
+                            }
+                        }
                     }
+                    named.push(None);
+                    (named, true)
                 }
-                named.push(None);
-                named
-            }
-        };
+            };
 
         let axes = [
             (SubjectAttribute::Zid, zids.len()),
@@ -882,7 +897,7 @@ impl AclPolicy {
         for (_, n) in &axes {
             total = total.and_then(|t| t.checked_mul(*n));
         }
-        let Some(total) = total.filter(|t| *t <= JUDGE_COMBINATION_LIMIT) else {
+        let Some(total) = total.filter(|t| carried && *t <= JUDGE_COMBINATION_LIMIT) else {
             let mut needs = Vec::new();
             for (attribute, n) in &axes {
                 if *n > 1 {
@@ -911,7 +926,12 @@ impl AclPolicy {
         for index in 0..total {
             let link = LinkSubject {
                 kind: link_kind_of(protocols[digit(index, 1)]),
-                interfaces: Some(interfaces[digit(index, 2)].clone()),
+                // A set no link could tell, past the build's bounds, is judged as a link
+                // would report it: not determined.
+                interfaces: wz_session_core::link::InterfaceNames::listed(
+                    wz_session_core::link::InterfaceBounds::BUILD,
+                    interfaces[digit(index, 2)].iter().map(String::as_str),
+                ),
                 cert_common_name: common_names[digit(index, 4)].clone(),
                 cert_credential_zid: None,
             };
@@ -1058,9 +1078,12 @@ pub struct AclJudgement<K> {
     /// The unknown attributes the answer depends on, in the order of
     /// [`PartialSubject`]'s fields. Empty when the answer is determined.
     pub needs: Vec<SubjectAttribute>,
-    /// False when the completions outnumbered [`JUDGE_COMBINATION_LIMIT`]:
-    /// then `permission` is `None`, `decided_by` is empty and `needs` lists
-    /// every unknown attribute with more than one value to try.
+    /// False when the completions outnumbered [`JUDGE_COMBINATION_LIMIT`], or
+    /// when the subject states a certificate common name longer than a link
+    /// keeps (`wz_session_core::caps::LINK_COMMON_NAME_BYTES`), whose link is
+    /// refused at its handshake: then `permission` is `None`, `decided_by` is
+    /// empty and `needs` lists every unknown attribute with more than one value
+    /// to try.
     pub exhaustive: bool,
 }
 
@@ -1519,7 +1542,8 @@ mod tests {
         LinkSubject {
             kind: None,
             interfaces: None,
-            cert_common_name: cert_common_name.map(str::to_string),
+            cert_common_name: cert_common_name
+                .map(|name| held_common_name(name).expect("a test name within the bound")),
             cert_credential_zid: None,
         }
     }
@@ -2037,6 +2061,43 @@ mod tests {
             ),
             Some(Permission::Allow)
         );
+    }
+
+    /// A common name longer than a link keeps names no link: a rule naming one
+    /// adds no completion, so a rule narrowed to it alone decides nothing, and
+    /// a subject stating one is not judged. CONTROL: the same rule naming a name
+    /// at the bound splits the answer by the name. Turned red by a judgement
+    /// that holds a name past the bound (`held_common_name` not applied) or
+    /// enumerates a link no session keeps.
+    #[test]
+    fn judge_tries_no_common_name_a_link_cannot_carry() {
+        let bound = wz_session_core::caps::LINK_COMMON_NAME_BYTES;
+        let named = |name: &str| {
+            AclPolicy::new(AclConfig {
+                default_permission: Permission::Allow,
+                rules: vec![AclRule {
+                    cert_common_names: vec![cn(name)],
+                    ..deny_rule(SubjectSelector::Any, "admin/**")
+                }],
+            })
+        };
+        let at_bound = "n".repeat(bound);
+        let control = judge_put(&named(&at_bound), &PartialSubject::UNKNOWN, "admin/cfg");
+        assert_eq!(control.needs, vec![SubjectAttribute::CertCommonName]);
+
+        let past = "n".repeat(bound + 1);
+        let long = named(&past);
+        let unknown = judge_put(&long, &PartialSubject::UNKNOWN, "admin/cfg");
+        assert_eq!(unknown.permission, Some(Permission::Allow));
+        assert!(unknown.needs.is_empty() && unknown.exhaustive);
+
+        let stated = PartialSubject {
+            cert_common_name: Attribute::Known(Some(past)),
+            ..PartialSubject::UNKNOWN
+        };
+        let refused = judge_put(&long, &stated, "admin/cfg");
+        assert_eq!(refused.permission, None);
+        assert!(refused.decided_by.is_empty() && !refused.exhaustive);
     }
 
     /// `needs` is read through the caller's key: three rules of one origin

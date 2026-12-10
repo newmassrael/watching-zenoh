@@ -26,22 +26,23 @@ pub type ZResult = i8;
 /// sends". A statement the engine does not honour (a set of links, a retry, the
 /// all-or-none form) is `Z_EUNAVAILABLE`, the code a node answers for a
 /// statement it does not carry, and so is a retry refused on a link.
-pub fn publish_refusal(why: wz_capi_core::faces::FanoutError) -> ZResult {
+pub fn publish_refusal(why: wz_capi_port::FanoutError) -> ZResult {
     match why {
-        wz_capi_core::faces::FanoutError::ExceedsCapacity => WZ_CAPI_C_E_VALUE_TOO_LARGE,
-        wz_capi_core::faces::FanoutError::NotHonoured(_)
-        | wz_capi_core::faces::FanoutError::RetriedChain => Z_EUNAVAILABLE,
+        wz_capi_port::FanoutError::ExceedsCapacity => WZ_CAPI_C_E_VALUE_TOO_LARGE,
+        wz_capi_port::FanoutError::NotHonoured(_) | wz_capi_port::FanoutError::RetriedChain => {
+            Z_EUNAVAILABLE
+        }
         // A congestion drop, which zenoh-c answers with success: its sessions run zenoh's queue
         // profile, which drops a message behind a held conduit only after waiting for room and
         // reports no such drop, so this is the code the drop would be given if one were.
-        wz_capi_core::faces::FanoutError::HeldConduit => Z_OK,
+        wz_capi_port::FanoutError::HeldConduit => Z_OK,
         // A blocking message its link took nothing of within the deadline, the session kept by
         // `tx-expiry-keeps-session`: a put that failed, which zenoh-c answers with its generic
         // error.
-        wz_capi_core::faces::FanoutError::Expired => Z_EGENERIC,
+        wz_capi_port::FanoutError::Expired => Z_EGENERIC,
         // A blocking message refused for want of room by a sender that may not wait for it (a
         // callback's): a put that failed, the session kept, as an expiry that kept it is answered.
-        wz_capi_core::faces::FanoutError::NoRoom => Z_EGENERIC,
+        wz_capi_port::FanoutError::NoRoom => Z_EGENERIC,
     }
 }
 
@@ -97,7 +98,7 @@ pub const Z_EBUSY_MUTEX: ZResult = -16;
 ///
 /// A message is refused when its encoded body (the key, the extensions, the
 /// payload and their headers) is more than
-/// [`wz_capi_c_session_max_message_bytes`](crate::limits::wz_capi_c_session_max_message_bytes)
+/// `wz_capi_c_session_max_message_bytes`
 /// says, and a refused message uses no sequence number, so the session carries on
 /// with the next value exactly as if it had not been asked. The same code names
 /// a key the codec cannot carry. The number is outside zenoh-c's `Z_E*` range
@@ -118,6 +119,41 @@ pub const WZ_CAPI_C_E_FULL: ZResult = -101;
 /// says the value is wrong: the same call is right in a build whose policy is on. Outside
 /// zenoh-c's `Z_E*` range for the same reason as the codes above.
 pub const WZ_CAPI_C_E_POLICY_OFF: ZResult = -102;
+/// A door of the event log (`wz_capi_c_event_*`) or of the clock registry (`wz_capi_c_clock_*`)
+/// was called before the process's instruments were opened: the program has made no config yet,
+/// the first of which opens them (`wz_capi_c`'s own code, for the reason the codes above are).
+/// Nothing was written or read.
+pub const WZ_CAPI_C_E_NOT_OPEN: ZResult = -103;
+/// A door of the event log or of the clock registry was called after the process's instruments
+/// were let go, by the pico ABI's `zext_object_pool_release` in a process that links both, and
+/// before a next config opened them again. Nothing was written or read.
+pub const WZ_CAPI_C_E_RELEASED: ZResult = -104;
+/// What this build does not have (`wz_capi_c`'s own code, for the reason the codes above are): a
+/// member of a struct the program sized set past this build's (`struct_size` longer and a byte of
+/// its tail not zero), a reserved member that is not zero, a step of a session whose engine runs
+/// it on a thread of its own, or an open over the program's transport that would scout on the
+/// system's sockets. The pico ABI's `ZEXT_ERR_UNSUPPORTED`.
+pub const WZ_CAPI_C_E_UNSUPPORTED: ZResult = -105;
+/// A link the program's transport does not hold: a handle it never gave, or a link the session let
+/// go whose close on the program has returned (`wz_capi_c_transport_*`).
+pub const WZ_CAPI_C_E_LINK_UNKNOWN: ZResult = -106;
+/// A link of the program's transport that is not up yet.
+pub const WZ_CAPI_C_E_LINK_NOT_OPEN: ZResult = -107;
+/// A link of the program's transport that is closing or closed and still held.
+pub const WZ_CAPI_C_E_LINK_CLOSED: ZResult = -108;
+/// A call for a kind of link it does not apply to: bytes handed in on a listener, a stream
+/// accepted on a link that is not a listener.
+pub const WZ_CAPI_C_E_LINK_KIND: ZResult = -109;
+/// A link of the program's transport whose queue cannot take the bytes now: nothing was taken,
+/// and the program hands them in again once its `drained` is called.
+pub const WZ_CAPI_C_E_LINK_FULL: ZResult = -110;
+/// A step of a session whose read task runs (`wz_capi_c_session_step`).
+pub const WZ_CAPI_C_E_READ_TASK_RUNS: ZResult = -111;
+/// A call whose work is the drive's own (a step, the close) made off the drive thread of a session
+/// the application drives, or an open of such a session over a transport another thread drives.
+pub const WZ_CAPI_C_E_NOT_DRIVE_THREAD: ZResult = -112;
+/// A step made from inside a step, or from inside a call into the program's transport.
+pub const WZ_CAPI_C_E_STEP_REENTERED: ZResult = -113;
 /// An unclassified failure (`Z_EGENERIC` = `INT8_MIN`). zenoh-c spells its
 /// catch-all as the type's minimum rather than as another small negative, so the
 /// value is transcribed rather than chosen.
@@ -145,6 +181,17 @@ mod tests {
             WZ_CAPI_C_E_VALUE_TOO_LARGE,
             WZ_CAPI_C_E_FULL,
             WZ_CAPI_C_E_POLICY_OFF,
+            WZ_CAPI_C_E_NOT_OPEN,
+            WZ_CAPI_C_E_RELEASED,
+            WZ_CAPI_C_E_UNSUPPORTED,
+            WZ_CAPI_C_E_LINK_UNKNOWN,
+            WZ_CAPI_C_E_LINK_NOT_OPEN,
+            WZ_CAPI_C_E_LINK_CLOSED,
+            WZ_CAPI_C_E_LINK_KIND,
+            WZ_CAPI_C_E_LINK_FULL,
+            WZ_CAPI_C_E_READ_TASK_RUNS,
+            WZ_CAPI_C_E_NOT_DRIVE_THREAD,
+            WZ_CAPI_C_E_STEP_REENTERED,
             Z_EGENERIC,
         ];
         for (i, a) in errs.iter().enumerate() {
@@ -160,7 +207,7 @@ mod tests {
     /// engine does not honour the code of a statement a node does not carry.
     #[test]
     fn each_fanout_refusal_has_its_code() {
-        use wz_capi_core::faces::{FanoutError, StatementNotHonoured};
+        use wz_capi_port::{FanoutError, StatementNotHonoured};
         assert_eq!(
             publish_refusal(FanoutError::ExceedsCapacity),
             WZ_CAPI_C_E_VALUE_TOO_LARGE

@@ -6,7 +6,7 @@ and its JOIN, and the steps, of which MC1, MC2, MC2b, MC5a and MC5d have landed 
 `twin-sessions-1128`, re-scoped by main on 2026-11-28 from the twin's sessions area to this feature
 in every area. Nothing here was built, run or measured by this lane: every current figure is
 **read** from a report or a library named in section 1, every expected figure is an **estimate**
-that says its basis. It extends `feat-mcast.md`, `mcast-tx1.md` and `peer-rows.md` R5 (whose
+that says its basis. It extends `feat-mcast.md`, `mcast-tx1.md` and `docs/size/steps/peer-rows.md` R5 (whose
 steps F1 to F9, T1 to T3d and R5a to R5c are in this base) and changes none of them.
 
 ## 1. Readings
@@ -135,7 +135,7 @@ whose peers are its members.
 4. **One send.** The group's `TransportTx` is the link's walk compiled once: the group's driver
    answers the walk as a link's does (`mcast-tx1.md` section 9.2), and no second instance is linked.
 5. **One telling and one drain.** A declaration's legs walk the face table and reach a group row
-   through its send place (`peer-rows.md` 7.12, R5's rest); an ask's replies are drained by the
+   through its send place (`docs/size/steps/peer-rows.md` 7.12, R5's rest); an ask's replies are drained by the
    face's drain into the face's sink. `TellGroups` and the group legs of each operation go.
 6. **One wait and one read.** A group row is waited on as a link's row is (its receive socket a
    link's wait) and stepped where the read's walk reaches it (R5c landed that walk); `link_wait`'s
@@ -265,7 +265,7 @@ receive, and their receive Ir is not to grow.
 
 **MC4's link is unowned.** No live branch carries the group's socket into the links' typed set:
 `driver-diet-1128`, `arch-l0-driver-1128` and `group-link-writer-1128` are merged into main
-with nothing ahead of it, and `docs/win-budget/size.md` section 9.2 names the typed set
+with nothing ahead of it, and `docs/size/win-budget/size.md` section 9.2 names the typed set
 (`IpLinks`' one enum over `Udp`, the port's peer, `Tcp`, `Tls`) as lane T-LINK's, with no step
 for a group. MC4 is then this lane's: a variant of the stack's link enum for the group's joined
 socket and its sender, so `GroupStage` runs over the stack's link type and not

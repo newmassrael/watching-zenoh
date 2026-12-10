@@ -121,10 +121,11 @@ pub fn write_wide_hex(zid: &[u8], out: &mut dyn TextOut) {
 /// text is `None`. The id of zero bytes is read as it is; whether it names a
 /// node is the caller's question.
 pub fn zid_from_wide_text(text: &str) -> Option<[u8; 16]> {
-    if text.len() != 32 || !text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+    if text.len() != 32 {
         return None;
     }
-    u128::from_str_radix(text, 16).ok().map(u128::to_le_bytes)
+    // Thirty-two digits are never past the 128 bits, so the reader refuses only another byte.
+    crate::credential_identity::lowercase_hex(text).map(u128::to_le_bytes)
 }
 
 /// The inverse of [`zid_to_zenoh_hex`]: parse the lowercase hex back to the

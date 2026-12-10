@@ -49,27 +49,24 @@ pub(crate) fn init_if_asked(config: &zenoh_config::ExpandedConfig) {
 /// What carries a buffer of shared memory across the engine, in both directions.
 ///
 /// The engine owns the one implementation of a buffer it sends and of the reader it hands one up
-/// with (`wz_runtime_tokio::shm_buffer` and `shm_reader`, `docs/shm-transport.md` section 6): a
+/// with (`wz_shm_host::shm_buffer` and `shm_reader`, `docs/shm-transport.md` section 6): a
 /// buffer is `zenoh-shm`'s `ShmBufInner` whoever holds it. What this crate adds is the holder:
 /// the slice of the application's `ZBytes` a put is made of, which the engine sends as it is, and
 /// which a receiver of the sending session is handed as itself. A buffer the reader of the process
 /// hands up is the `ShmBufInner` this crate's application receives as a `ZShm`. The reference a
 /// sender takes for its receiver is the one the receiver's buffer gives back when it drops,
 /// exactly as in upstream's codec.
-#[cfg(all(feature = "shared-memory", feature = "engine-tokio"))]
+#[cfg(all(feature = "shared-memory", wz_engine))]
 pub(crate) mod transport {
     use std::{any::Any, sync::Arc};
 
-    use wz_runtime_tokio::{
+    use wz_session_core::{extshm::ShmSendHandle, link::RxBytes};
+    use wz_shm_host::{
         shm_buffer::{ReceiverView, SharedView, ShmBufHolder, ShmBuffer},
-        shm_reader::{global_client_storage, ReceivedBuffer, ShmReaderResolver},
-    };
-    use wz_session_core::{
-        extshm::{ShmResolver, ShmSendHandle},
-        link::RxBytes,
+        shm_reader::ReceivedBuffer,
     };
     use zenoh_buffers::ZSlice;
-    use zenoh_shm::{api::client_storage::ShmClientStorage, ShmBufInner};
+    use zenoh_shm::ShmBufInner;
 
     use crate::api::bytes::ZBytes;
 
@@ -134,7 +131,7 @@ pub(crate) mod transport {
     /// and a message that finds it not yet made is sent as bytes, as upstream's is.
     ///
     /// The copy is the transport's and not the application's, the engine's one copy
-    /// (`wz_runtime_tokio::shm_buffer::transport_copy`, which the C ABI's session copies through
+    /// (`wz_shm_host::shm_buffer::transport_copy`, which the C ABI's session copies through
     /// too): the engine sends its descriptor to a face that negotiated shared memory and its bytes
     /// to any other, and a receiver of the session itself is handed the bytes, as upstream's,
     /// which copies at the link, hands them.
@@ -143,7 +140,7 @@ pub(crate) mod transport {
         provider: Arc<super::LazyShmProvider>,
         /// Which payloads are copied: the engine's one reading of the configuration, by which the
         /// C ABI's session decides as well.
-        promotion: wz_capi_core::session_defaults::ShmPromotion,
+        promotion: wz_open_plan::session_defaults::ShmPromotion,
     }
 
     #[cfg(feature = "unstable")]
@@ -151,7 +148,7 @@ pub(crate) mod transport {
         /// The promoter of a session whose open compiled `promotion`, or `None` when the session
         /// has no provider to copy into (shared memory off, or its transport optimisation off).
         pub(crate) fn new(
-            promotion: wz_capi_core::session_defaults::ShmPromotion,
+            promotion: wz_open_plan::session_defaults::ShmPromotion,
             provider: Option<&Arc<super::LazyShmProvider>>,
         ) -> Option<Self> {
             Some(Self {
@@ -169,7 +166,7 @@ pub(crate) mod transport {
             payload: &ZBytes,
             peer_shares_memory: impl FnOnce() -> bool,
         ) -> Option<ShmSendHandle> {
-            use wz_capi_core::session_defaults::PromotedMessage;
+            use wz_open_plan::session_defaults::PromotedMessage;
 
             let message = match message {
                 zenoh_config::DataMessage::Put => PromotedMessage::Put,
@@ -187,16 +184,21 @@ pub(crate) mod transport {
             else {
                 return None;
             };
-            wz_runtime_tokio::shm_buffer::transport_copy(&provider, &payload.to_bytes())
+            wz_shm_host::shm_buffer::transport_copy(&provider, &payload.to_bytes())
         }
     }
 
-    /// The reader every session of an engine is given: the reader of the process, over the
+    /// The reader every session of the tokio engine is given: the reader of the process, over the
     /// storage of clients the application opened the session with, or over the process's global
-    /// one.
+    /// one. The cooperative engine makes its one reader over the same storage itself
+    /// (`wz_capi_coop::SessionShm`).
+    #[cfg(feature = "engine-tokio")]
     pub(crate) fn resolver_factory(
-        storage: Option<Arc<ShmClientStorage>>,
-    ) -> Arc<dyn Fn() -> Box<dyn ShmResolver + Send + Sync> + Send + Sync> {
+        storage: Option<Arc<zenoh_shm::api::client_storage::ShmClientStorage>>,
+    ) -> Arc<dyn Fn() -> Box<dyn wz_session_core::extshm::ShmResolver + Send + Sync> + Send + Sync>
+    {
+        use wz_shm_host::shm_reader::{global_client_storage, ShmReaderResolver};
+
         Arc::new(move || {
             let storage = storage.clone().unwrap_or_else(global_client_storage);
             Box::new(ShmReaderResolver::new(storage))
@@ -207,6 +209,7 @@ pub(crate) mod transport {
     /// back when the frame is not sent, and kept for the receiver when it is.
     #[cfg(test)]
     mod reservation_tests {
+        use wz_shm_host::shm_reader::ShmReaderResolver;
         use zenoh_core::Wait;
         use zenoh_shm::api::provider::shm_provider::{
             ConstBool, Defragment, GarbageCollect, JustAlloc, ShmProviderBuilder,
@@ -272,6 +275,7 @@ pub(crate) mod transport {
         /// Turned red by a second implementation of the reader: a resolver of this crate's own
         /// hands up a storage `payload_of` does not read back from the engine's, or the engine's
         /// hands up one this crate cannot read back as a buffer.
+        #[cfg(feature = "engine-tokio")]
         #[test]
         fn one_reader_reads_the_buffers_of_both_providers() {
             // This crate's provider, as a peer of this crate sends its buffer.
@@ -283,12 +287,14 @@ pub(crate) mod transport {
             let ours = reservation.descriptor();
             reservation.commit();
             // A buffer the engine allocated, as the C ABI sends its buffer.
-            let mut engine = wz_runtime_tokio::shm_buffer::IssuedBuffer::alloc(64)
+            let mut engine = wz_shm_host::shm_buffer::IssuedBuffer::alloc(64)
                 .expect("a buffer the engine allocated");
             engine.write(&[9u8; 64]);
             let wire = engine.wire_reference();
             let theirs = wire.descriptor();
             wire.commit();
+
+            use wz_session_core::extshm::ShmResolver;
 
             let engines_reader = ShmReaderResolver::global();
             let make_ours = resolver_factory(None);
@@ -408,10 +414,10 @@ pub(crate) mod transport {
                 .expect("a configuration zenoh reads")
                 .0
                 .expanded();
-            let node = wz_capi_core::runtime::zenoh_config::ZenohNodeConfig::from_json5(&document)
+            let node = wz_open_plan::zenoh_config::ZenohNodeConfig::from_json5(&document)
                 .expect("a document the engine reads")
                 .config;
-            let promotion = wz_capi_core::open_plan::session_defaults_of(&node)
+            let promotion = wz_open_plan::open_plan::session_defaults_of(&node)
                 .expect("defaults the engine compiles")
                 .shm_promotion;
             let provider = super::super::provider_of(&config).expect("a provider");

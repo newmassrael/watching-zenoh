@@ -3,7 +3,7 @@
 
 //! R311y579 (G8) — the emitted config, judged by a REAL zenohd 1.5.0.
 //!
-//! [`wz_runtime_tokio::zenoh_config`] renders a stock-zenoh JSON5 config and
+//! [`wz_open_plan::zenoh_config`] renders a stock-zenoh JSON5 config and
 //! validates a topology before anything is started. Both halves are claims
 //! ABOUT ZENOH, and neither can be settled inside wz: a unit test proves the
 //! emitter produced the string the emitter meant to produce, which is
@@ -47,7 +47,7 @@ use wz_integration_tests::common::{
     wait_for_substring, wait_for_tcp_accept_alive, zenohd_binary, ChildGuard, PortReservation,
     ZENOHD_TCP_ACCEPT_BUDGET,
 };
-use wz_runtime_tokio::zenoh_config::{
+use wz_open_plan::zenoh_config::{
     validate_topology, ConfigDefect, EndpointList, TopologyDefect, ZenohNodeConfig,
 };
 

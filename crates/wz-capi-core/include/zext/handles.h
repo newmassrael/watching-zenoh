@@ -68,7 +68,7 @@ typedef size_t (ZEXT_CALL *zext_pfn_callbacks_get_refused_t)(void);
  * A callback the library calls again and again is a closure: the call, the
  * program's context, and a drop that runs once, with the context, when the
  * library lets the closure go. zext_closure_<event>(&c, call, drop, context)
- * builds one; the door that takes it takes zext_closure_<event>_move(&c),
+ * builds one; the function that takes it takes zext_closure_<event>_move(&c),
  * after which the library owns it. A closure the program keeps is ended with
  * zext_closure_<event>_drop, which runs its drop at most once. call is
  * required for the closure to be called; drop and context may be NULL.
@@ -81,8 +81,9 @@ typedef size_t (ZEXT_CALL *zext_pfn_callbacks_get_refused_t)(void);
  *
  * zext_closure_<event> answers Z_OK, or ZEXT_ERR_NULL for a NULL closure;
  * it does not call drop on failure. Every closure type is declared in every
- * build; its doors are present in a build with the capability of the door
- * that takes it. The event types are declared by the header of that door. */
+ * build; its functions are present in a build with the capability of the
+ * function that takes it. The event types are declared by the header of that
+ * function. */
 
 struct zext_declaration_event_t;
 struct zext_loaned_link_event_with_cause_t;
@@ -431,8 +432,8 @@ typedef bool (ZEXT_CALL *zext_pfn_internal_closure_transfer_check_t)(
 /* ================================================ the time base
  *
  * The one source of monotonic time the library reads (zext/node.h holds its
- * doors). A reading the library keeps in 32-bit milliseconds is derived from
- * it by the library; the program supplies nanoseconds only.
+ * functions). A reading the library keeps in 32-bit milliseconds is derived
+ * from it by the library; the program supplies nanoseconds only.
  *
  * The calls the program supplies. now_ns is required; drop may be NULL.
  * struct_size is sizeof(zext_time_base_t) as the program's header declares
@@ -445,6 +446,9 @@ typedef struct zext_time_base_t {
   void (ZEXT_CALL *drop)(void *context);
 } zext_time_base_t;
 
+/* The handle of a time base the library holds, made by zext_time_base_new
+ * (zext/node.h) from a zext_time_base_t: owned by the program until its
+ * drop, lent to the functions that read its time. */
 typedef struct zext_owned_time_base_t {
   void *_handle;
 } zext_owned_time_base_t;
@@ -462,32 +466,32 @@ typedef struct zext_moved_time_base_t {
 /* ================================================ generic handle macros
  *
  * zext_loan(x) lends an owned handle x, zext_move(x) moves it, and
- * zext_drop(m) ends the moved handle m, choosing the door by the handle's
+ * zext_drop(m) ends the moved handle m, choosing the function by the handle's
  * type, as zenoh-pico's z_loan / z_move / z_drop do: with C11 _Generic in C,
  * and with overloads in C++.
  * zext_loan_mut(x) lends the mutable form of an owned handle x, which the
- * doors that change a handle take (rule L1): the segment sender, the e2e
+ * functions that change a handle take: the segment sender, the e2e
  * sender, the stream supervisor, the instance keyer and the message payload
  * lend one; a program
  * that passes it any other handle does not compile. A C99 program has no
- * _Generic and calls the handle's own doors.
+ * _Generic and calls the handle's own functions.
  *
  * Every handle is named here in every build, as its type is declared in
  * every build, so a program that uses these macros compiles whatever the
  * library's capabilities. The lists name a handle's forwarders,
  * zext_internal_generic_<handle>_loan / _loan_mut / _move / _drop: in a
- * build with the handle's capability each calls the handle's door; in a
- * build without it no door makes such a handle, so a program holds none to
- * give back, and the forwarder does what the door does to a handle that
- * holds nothing: loan, loan_mut and move are the cast the doors make, and
+ * build with the handle's capability each calls the handle's function; in a
+ * build without it no function makes such a handle, so a program holds none to
+ * give back, and the forwarder does what the function does to a handle that
+ * holds nothing: loan, loan_mut and move are the cast the functions make, and
  * drop does nothing.
  *
  * This header is read before the domain headers, so a handle is named by its
- * struct tags and its doors are declared again by tag, under the capability
- * their domain header declares them under; a declaration that disagrees with
- * its domain header's does not compile. A handle added to a domain header is
- * added here in four places: its tags and doors, its forwarders, the C11
- * lists and the C++ overloads. */
+ * struct tags and its functions are declared again by tag, under the
+ * capability their domain header declares them under; a declaration that
+ * disagrees with its domain header's does not compile. A handle added to a
+ * domain header is added here in four places: its tags and functions, its
+ * forwarders, the C11 lists and the C++ overloads. */
 
 #if defined(__cplusplus) || \
     (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L)
@@ -1805,6 +1809,8 @@ inline void zext_drop(struct zext_moved_message_payload_t *x) {
 
 #elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 
+/* The generic handle macros in C11 (the section above): each _Generic list
+ * names the forwarder of every handle, chosen by the handle's type. */
 #define zext_loan(x) \
   _Generic(&(x), \
       struct zext_owned_transport_t *: zext_internal_generic_transport_loan, \

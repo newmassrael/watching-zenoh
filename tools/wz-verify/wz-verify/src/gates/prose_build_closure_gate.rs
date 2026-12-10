@@ -2,10 +2,20 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! `prose-build-closure`: what a crate's own file says its build pulls, held to the closure
-//! `cargo metadata` resolves. The port of `scripts/lib/prose_build_closure_gate.py`, whose
-//! docstring is the account of the rule.
+//! `cargo metadata` resolves.
 //!
-//! Deliberate differences:
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! prose_build_closure_gate`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's.
+//!
+//! # The rule
+//!
+//! What a crate's own file says its build pulls is held to the closure `cargo metadata` resolves. A
+//! sentence in a crate's sources or manifest that says the crate pulls, or no longer pulls, a crate
+//! or a native library is adjudicated against the resolved dependency closure of that crate with
+//! every feature on; a claim the closure contradicts is a finding.
+//!
+//! # Differences from the script
 //!
 //! 1. The files are the corpus's (tracked, and untracked but not ignored; README, case 12),
 //!    where the script reads `git ls-files` split on whitespace: a path with a space, or one git
@@ -21,8 +31,25 @@ use serde_json::Value;
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::pylib::cargo_workspaces;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: true,
+    paths: &[""],
+    env: &[],
+    outside: &["the location of the tree"],
+};
+
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
 
 fn re(pattern: &str, flags: pyre::Flags) -> Re {
     Re::new(pattern, flags)
@@ -32,8 +59,15 @@ fn re(pattern: &str, flags: pyre::Flags) -> Re {
 /// was written as.
 static MARKER: LazyLock<Re> =
     LazyLock::new(|| re(r"^[ \t]*(?://!|///|//|#|\*/|\*|--)[ \t]?", pyre::NONE));
-/// The subject, as the tree writes it; the crate is the one whose directory the file is in.
-static SELF: LazyLock<Re> = LazyLock::new(|| re(r"\b(?:this|the)\s+(?:crate|package)\b", pyre::I));
+/// The subject, as the tree writes it; the crate is the one whose directory the file is in. A
+/// possessive ("the crate's tree") is no subject: the verb after it belongs to the noun it
+/// qualifies.
+static SELF: LazyLock<Re> = LazyLock::new(|| {
+    re(
+        r"\b(?:this|the)\s+(?:crate|package)\b(?!['\x{2019}]s\b)",
+        pyre::I,
+    )
+});
 /// A verb that says what a build brings in; `depends on` is another gate's.
 static PULL: LazyLock<Re> =
     LazyLock::new(|| re(r"\b(?:pulls?|needs?|requires?|brings?\s+in)\b", pyre::I));
@@ -583,6 +617,10 @@ fn fixture() -> Vec<(&'static str, &'static str)> {
             "// this crate is small. Nothing pulls libtool2.\n",
         ),
         (
+            concat!("alpha/ok_possessive.", "rs"),
+            "// the crate's version when the build has no git, as the build script asks it.\n",
+        ),
+        (
             concat!("alpha/ok_quoted.", "rs"),
             "// It used to end \"this crate pulls no libtool2\", and that was FALSE.\n",
         ),
@@ -677,8 +715,9 @@ fn judge_fixture(scanned: &Scanned) -> (String, bool) {
             format!(
                 "prose-build-closure: SELFTEST FAIL -- the fixture offers four build-script \
                  claims, three denials and two stated pulls, and the scan counted {:?}. A \
-                 sentence owned by no workspace member, one broken by a full stop, and one \
-                 QUOTED so a round can retract it must none of them be counted.",
+                 sentence owned by no workspace member, one broken by a full stop, one QUOTED so a \
+                 round can retract it, and one whose subject is a possessive must none of them be \
+                 counted.",
                 scanned.counts
             ),
             false,
@@ -742,7 +781,8 @@ fn judge_fixture(scanned: &Scanned) -> (String, bool) {
          claims without having, a denial of a package the closure reaches through a CHAIN, a \
          `no longer` denial, a stated pull of a package nothing reaches and a denial naming no \
          package at all; spares both true polarities, a clause a full stop breaks, a false claim \
-         QUOTED so a round can retract it, and a file no workspace member owns"
+         QUOTED so a round can retract it, a possessive that is no subject, and a file no \
+         workspace member owns"
             .to_string(),
         true,
     )
@@ -763,8 +803,20 @@ pub const GATE: &dyn Gate = &ProseBuildClosureGate;
 pub struct ProseBuildClosureGate;
 
 impl Gate for ProseBuildClosureGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/prose_build_closure_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify prose_build_closure_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -781,7 +833,7 @@ impl Gate for ProseBuildClosureGate {
             [mode] if mode == "--selftest" => selftest(),
             _ => {
                 let mut report = Report::default();
-                report.out("usage: prose_build_closure_gate.py --check | --selftest");
+                report.out("usage: wz-verify prose_build_closure_gate --check | --selftest");
                 report.code = 2;
                 report
             }
@@ -792,6 +844,12 @@ impl Gate for ProseBuildClosureGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "prose_build_closure_gate");
+    }
 
     #[test]
     fn prose_build_closure_selftest_holds() {

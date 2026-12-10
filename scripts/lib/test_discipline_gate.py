@@ -7,17 +7,16 @@
 
 The citation is `no register item` because what this answers is a hosted red,
 not a register entry: the run for `dbc20e6f` (R2583) died in Layer C0 and
-Layer E on one cause, recorded in `docs/hosted-red-acks.md` and the R2585
-ledger entry.
+Layer E on one cause, recorded in the R2585 ledger entry.
 
 ## Why this is a module now
 
 These three checks lived INLINE in `run-ci.sh`'s `layer_c0_test_discipline`,
 as a bash loop and a Python heredoc. Every other check in that layer is a
-`scripts/lib` module, and that difference is what let the red through. The push
-hook's gate 2z runs a DERIVED population, `round_fed_gate_reach.py`, of modules
-that enumerate the tracked corpus. A heredoc is not a module, so the derivation
-could not contain it, and this layer is not runnable green on a developer
+`scripts/lib` module, and that difference is what let the red through.
+The gate `round_fed_gate_reach` DERIVES a population of modules that enumerate the
+tracked corpus and holds each to a lane that runs it. A heredoc is not a module,
+so the derivation could not contain it, and this layer is not runnable green on a developer
 machine. R2581 added two `zenohd` storage legs whose fn names carried no skip
 token. Nothing local graded them, hosted C0 was already dead on an earlier red
 that hid this one, and after that red was repaired the hosted run redded in C0
@@ -74,6 +73,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import crossimpl_corpus as corpus  # noqa: E402
 import lane_reach_gate  # noqa: E402
+import retarget_test_refs  # noqa: E402
 from layer_e_oracle_scope_gate import test_path  # noqa: E402
 
 REPO = corpus.REPO_ROOT
@@ -186,10 +186,18 @@ def report(g: Graded, tokens) -> int:
     return 0
 
 
+def sweep_tokens(runci_text: str) -> list[str]:
+    """Layer E's `--skip` list, read from run-ci.sh as the shell runs it.
+
+    A narrowed leg names its one file through `wz_test_args` and `"${WZ_TEST_ARGS[@]}"`, which
+    the sweep reader recognises only once expanded back to the `--test <file>` it stands for:
+    read raw, that leg is a second sweep and the list is refused as split."""
+    return lane_reach_gate.skip_tokens(retarget_test_refs.expand(runci_text))
+
+
 def check(root=REPO) -> int:
     try:
-        tokens = lane_reach_gate.skip_tokens(
-            (root / lane_reach_gate.RUNCI_REL).read_text(encoding="utf-8"))
+        tokens = sweep_tokens((root / lane_reach_gate.RUNCI_REL).read_text(encoding="utf-8"))
     except lane_reach_gate.Unreadable as exc:
         print("  test-discipline: FAIL -- {}".format(exc))
         return 2
@@ -297,6 +305,44 @@ def selftest() -> int:
         print("  selftest -- {} exits 2, never 0: {}".format(label, "ok" if got == 2 else
                                                                 "FAIL (got {})".format(got)))
         rc |= 0 if got == 2 else 1
+    rc |= _selftest_sweep_reader()
+    return rc
+
+
+# Layer E's two invocations as run-ci.sh writes them: the sweep, and a leg narrowed to one file
+# through the test-file helper, whose own --skip list is not the sweep's.
+_SWEEP_RUNCI = (
+    "    out=\"$( (cd crates && cargo test -p wz-integration-tests -- --ignored \\\n"
+    "        --skip zenohd --skip wz_peer) 2>&1 )\"\n"
+    "    _e_narrowed() {\n"
+    "        wz_test_args wz-integration-tests pico_c_examples_on_wz_capi_dropin\n"
+    "        _runci_guarded_test \"E narrowed\" \\\n"
+    "            cargo test -p wz-integration-tests \"${WZ_TEST_ARGS[@]}\" -- --ignored \\\n"
+    "            --skip zenohd\n"
+    "    }\n"
+)
+
+
+def _selftest_sweep_reader() -> int:
+    rc = 0
+    try:
+        got = sweep_tokens(_SWEEP_RUNCI)
+    except lane_reach_gate.Unreadable as exc:
+        got = "refused: {}".format(exc)
+    ok = got == ["wz_peer", "zenohd"]
+    print("  selftest -- a leg narrowed through the test-file helper is not a second sweep: "
+          "{}".format("ok" if ok else "FAIL (got {})".format(got)))
+    rc |= 0 if ok else 1
+    # CONTROL: the same text read raw shows the narrowed leg as a second sweep, so the case above
+    # holds because of the expansion and not because the reader stopped seeing that leg.
+    try:
+        lane_reach_gate.skip_tokens(_SWEEP_RUNCI)
+        raw_refused = False
+    except lane_reach_gate.Unreadable:
+        raw_refused = True
+    print("  selftest -- CONTROL: read raw, the narrowed leg is a second sweep: {}".format(
+        "ok" if raw_refused else "FAIL (read as one sweep)"))
+    rc |= 0 if raw_refused else 1
     return rc
 
 

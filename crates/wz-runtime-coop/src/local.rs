@@ -34,10 +34,11 @@ use core::ptr::NonNull;
 use crate::kept::{Kept, Shared, SharedClaim};
 
 use crate::atomic::{AtomicBool, Ordering};
-use crate::executor::{flag_waker, ClaimedPlace, SpawnRefusal, SpawnRefused, TaskJoin};
+use crate::executor::{flag_waker, ClaimedPlace, SpawnRefused, TaskJoin};
 use crate::runtime_impl::CoopRuntime;
 use crate::sync::LockKind;
 use crate::time::ClockSource;
+use wz_runtime_core::error::SpawnRefusal;
 
 /// Handle returned by [`CoopLocalSet::spawn_local`]. Implements
 /// `Future<Output = Result<T, RuntimeError>>`, mirroring

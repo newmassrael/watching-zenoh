@@ -157,7 +157,7 @@ struct Congestion {
 /// while it is full, and the relay reads again.
 fn congestion_run(exe: &Path, library: &str, mode: &str) -> Result<Congestion, String> {
     let run = format!("{library} {mode}");
-    let sub_port = wz_runtime_tokio_test_support::free_port();
+    let sub_port = wz_host_test_support::free_port();
     let mut sub = Probe::spawn(
         exe,
         &[
@@ -489,7 +489,7 @@ struct Lossy {
 /// fence of each through it unimpaired.
 fn lossy_run(exe: &Path, library: &str, seed: u64) -> Result<Lossy, String> {
     let run = format!("{library}, relay seed {seed}");
-    let port = wz_runtime_tokio_test_support::free_port;
+    let port = wz_host_test_support::free_port;
     let publisher_group = SocketAddrV4::new(GROUP_OF_PUBLISHER, port());
     let subscriber_group = SocketAddrV4::new(GROUP_OF_SUBSCRIBER, port());
     let relay = GroupRelay::start(publisher_group, subscriber_group, seed);
@@ -652,7 +652,7 @@ struct Redial {
 /// once it has dialled again and a sample crosses, it puts the rest.
 fn redial_run(exe: &Path, library: &str) -> Result<Redial, String> {
     let run = format!("{library} client");
-    let sub_port = wz_runtime_tokio_test_support::free_port();
+    let sub_port = wz_host_test_support::free_port();
     let mut sub = Probe::spawn(
         exe,
         &[

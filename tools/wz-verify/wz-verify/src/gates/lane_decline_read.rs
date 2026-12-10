@@ -4,6 +4,10 @@
 //! `lane-decline-read`: the decline vocabulary of `run-ci.sh` (`--audit`), and the reading of a
 //! lane's own output on the pass path that it keeps true.
 //!
+//! `scripts/run-ci.sh` runs this gate (`--audit`) as `scripts/wz-verify.sh lane_decline_read`, in
+//! place of its script's pure modes. `--read` reads a run's log as the run writes it, so it stays
+//! with the script, and so does the script's selftest, whose arms run `scripts/run-ci.sh`.
+//!
 //! The port of `scripts/lib/lane_decline_read.py`, whose docstring states the four classes, why
 //! the reading is a slice of the run's own log, and what the audit pins. `--audit` is that
 //! script's, byte for byte, on a tree where the two readers agree.
@@ -32,8 +36,16 @@ use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::text::{py_str, py_str_list};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &["scripts/run-ci.sh"],
+    env: &[],
+    outside: &[],
+};
 
 /// `run_layer`'s own lines: `[2026-09-02T08:18:17+0900] INFO  ...`.
 static FRAMING: LazyLock<Re> = LazyLock::new(|| {
@@ -42,6 +54,12 @@ static FRAMING: LazyLock<Re> = LazyLock::new(|| {
         pyre::NONE,
     )
 });
+/// The block `run_layer` prints after a lane returns and before its verdict: the rows of the tests
+/// the lane's legs ran and the line that closes them (`test_legs.py`, `RAN` and `CLOSED`). The
+/// runner prints it for every lane that passes, one that ran no test included, so it is no
+/// evidence of the lane's.
+static TEST_SETS_BLOCK: LazyLock<Re> =
+    LazyLock::new(|| Re::new(r"^(?:test-sets ran|test-sets closed): ", pyre::NONE));
 /// The decline vocabulary: the one token `run-ci.sh` writes.
 static DECLINE: LazyLock<Re> = LazyLock::new(|| Re::new(r"\bSKIP\b", pyre::NONE));
 /// libtest's summary, `--quiet` included.
@@ -58,6 +76,20 @@ static ECHO: LazyLock<Re> =
 static CLOSE: LazyLock<Re> = LazyLock::new(|| Re::new(r"^\}\s*$", pyre::NONE));
 static FI: LazyLock<Re> = LazyLock::new(|| Re::new(r"^\s*fi\s*$", pyre::NONE));
 
+/// The classes a `_runci_skip` decline names first. What the tree can make has none: it is a
+/// test fixture the lane asks for. Held here and read off the helper's `case` line both.
+const DECLINE_CLASSES: [&str; 3] = ["environment", "not-asked", "legs"];
+static SKIP_HELPER: LazyLock<Re> =
+    LazyLock::new(|| Re::new(r"^_runci_skip\(\)\s*\{\s*$", pyre::NONE));
+static SKIP_CALL: LazyLock<Re> =
+    LazyLock::new(|| Re::new(r"(?<![\w-])_runci_skip(?!\(\))(?:[ \t]+(\S+))?", pyre::NONE));
+static CLASS_CASE: LazyLock<Re> = LazyLock::new(|| {
+    Re::new(
+        r"^\s*([a-z][a-z-]*(?:\s*\|\s*[a-z][a-z-]*)*)\)\s*;;\s*$",
+        pyre::NONE,
+    )
+});
+
 fn header_of(lane: &str) -> String {
     format!("──── Layer {lane} ────")
 }
@@ -70,11 +102,15 @@ fn verdict_of(lane: &str) -> String {
 const FINDINGS: [&str; 3] = ["ZEROTEST", "DECLINED", "SILENT"];
 const CLASSES: [&str; 4] = ["ZEROTEST", "DECLINED", "SILENT", "WORKED"];
 
-/// The lane's own lines: framing removed, blank lines dropped.
+/// The lane's own lines: the runner's framing and test-sets block removed, blank lines dropped.
 fn lane_lines(slice_text: &str) -> Vec<&str> {
     py::splitlines(slice_text)
         .into_iter()
-        .filter(|line| FRAMING.match_(line).is_none() && !py::strip(line).is_empty())
+        .filter(|line| {
+            FRAMING.match_(line).is_none()
+                && TEST_SETS_BLOCK.match_(line).is_none()
+                && !py::strip(line).is_empty()
+        })
         .collect()
 }
 
@@ -161,15 +197,82 @@ fn helper_bodies(runci: &str) -> BTreeMap<String, Vec<&str>> {
     found
 }
 
+/// The class words `_runci_skip` accepts, read off its body's `case` line; None when it has none.
+fn skip_classes(runci: &str) -> Option<Vec<String>> {
+    let lines: Vec<&str> = runci.split('\n').collect();
+    let i = lines.iter().position(|l| SKIP_HELPER.match_(l).is_some())?;
+    for body in &lines[i + 1..] {
+        if CLOSE.match_(body).is_some() {
+            break;
+        }
+        if let Some(m) = CLASS_CASE.match_(body) {
+            return Some(m.g(1).split('|').map(|w| w.trim().to_string()).collect());
+        }
+    }
+    None
+}
+
+/// `(line, the word after _runci_skip)` for every call outside a comment.
+fn skip_calls(runci: &str) -> Vec<(usize, String)> {
+    let mut calls = Vec::new();
+    for (n, line) in runci.split('\n').enumerate() {
+        if line.trim_start().starts_with('#') || SKIP_HELPER.match_(line).is_some() {
+            continue;
+        }
+        for m in SKIP_CALL.finditer(line) {
+            calls.push((n + 1, m.get(1).unwrap_or("").to_string()));
+        }
+    }
+    calls
+}
+
+/// Every decline carries one of the classes, and the helper accepts exactly those.
+fn class_findings(runci: &str) -> Vec<String> {
+    let Some(mut accepted) = skip_classes(runci) else {
+        return vec![
+            "`_runci_skip` states no classes (no `case` line of class words in its body), so \
+             a decline would carry none"
+                .to_string(),
+        ];
+    };
+    let mut bad = Vec::new();
+    let mut classes: Vec<String> = DECLINE_CLASSES.iter().map(|c| c.to_string()).collect();
+    accepted.sort();
+    classes.sort();
+    if accepted != classes {
+        bad.push(format!(
+            "`_runci_skip` accepts {}, and the decline classes are {}",
+            py_str_list(&accepted),
+            py_str_list(&classes)
+        ));
+    }
+    for (n, word) in skip_calls(runci) {
+        if !DECLINE_CLASSES.contains(&word.as_str()) {
+            let shown = if word.is_empty() {
+                "nothing"
+            } else {
+                word.as_str()
+            };
+            bad.push(format!(
+                "line {n}: a decline without a class ({shown} where environment, not-asked or \
+                 legs goes); what the tree can make is a fixture, not a decline"
+            ));
+        }
+    }
+    bad
+}
+
 /// Findings; empty means the vocabulary still matches what `run-ci.sh` says.
 fn audit(runci_text: &str) -> Vec<String> {
     let fam = helper_bodies(runci_text);
     if fam.is_empty() {
-        return vec![
+        let mut bad = vec![
             "no `_*_unavailable` helper found in run-ci.sh -- the decline vocabulary has lost \
              its subject, which is not a pass"
                 .to_string(),
         ];
+        bad.extend(class_findings(runci_text));
+        return bad;
     }
     let echoed = |lines: &[&str]| -> Vec<String> {
         lines
@@ -209,6 +312,7 @@ fn audit(runci_text: &str) -> Vec<String> {
             }
         }
     }
+    bad.extend(class_findings(runci_text));
     bad
 }
 
@@ -261,6 +365,18 @@ const CASES: &[(&str, &str, &str, &str)] = &[
         "[2026-09-02T08:18:17+0900] INFO  Layer X pass (0s)\n",
         "SILENT",
         "the runner's own lines are not the lane's evidence",
+    ),
+    (
+        "declined_with_test_sets",
+        "  Qz SKIP (Zephyr venv absent: /nope)\ntest-sets closed: Qz 0 e3b0c44298fc\n",
+        "DECLINED",
+        "the runner's block of a lane's test rows is not the lane's work",
+    ),
+    (
+        "test_sets_only",
+        "test-sets ran: X X a|p|src/lib.rs|m::t\ntest-sets closed: X 1 0123456789ab\n",
+        "SILENT",
+        "a lane with nothing but the runner's test-sets block printed nothing",
     ),
 ];
 
@@ -380,6 +496,27 @@ fn mutations(runci: &str) -> Vec<(&'static str, String, &'static str)> {
             Re::new(r"^_[a-z0-9_]*unavailable\(\)", pyre::M).sub_str(runci, "_gone()"),
             "lost its subject",
         ),
+        (
+            "a decline without a class",
+            once(r#"_runci_skip environment ""#, r#"_runci_skip ""#),
+            "a decline without a class (\"",
+        ),
+        (
+            "a decline of the tree's own making",
+            once(
+                r#"_runci_skip environment ""#,
+                r#"_runci_skip unprovisioned ""#,
+            ),
+            "a decline without a class (unprovisioned",
+        ),
+        (
+            "the helper drops a class",
+            once(
+                "environment | not-asked | legs) ;;",
+                "environment | not-asked) ;;",
+            ),
+            "`_runci_skip` accepts",
+        ),
     ]
 }
 
@@ -437,11 +574,12 @@ fn selftest(runci: &str) -> Report {
     }
     report.out(format!(
         "  lane decline read: selftest OK ({} classification fixture(s) over {} classes, {} of \
-         them findings, slice + collision + refusal, 4 audit mutations; the run-ci.sh arms are \
+         them findings, slice + collision + refusal, {} audit mutations; the run-ci.sh arms are \
          the script's)",
         CASES.len(),
         CLASSES.len(),
-        FINDINGS.len()
+        FINDINGS.len(),
+        mutations(runci).len()
     ));
     report
 }
@@ -458,8 +596,10 @@ fn check(runci: &str) -> Report {
         return report;
     }
     report.out(format!(
-        "  lane decline vocabulary: OK ({} decline helper(s), pinned both ways)",
-        helper_bodies(runci).len()
+        "  lane decline vocabulary: OK ({} decline helper(s), {} classed decline(s), pinned \
+         both ways)",
+        helper_bodies(runci).len(),
+        skip_calls(runci).len()
     ));
     report
 }
@@ -497,8 +637,16 @@ pub struct LaneDeclineRead;
 pub const GATE: &dyn Gate = &LaneDeclineRead;
 
 impl Gate for LaneDeclineRead {
-    fn python(&self) -> &'static str {
-        "scripts/lib/lane_decline_read.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/lane_decline_read.py")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -548,6 +696,12 @@ impl Gate for LaneDeclineRead {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "lane_decline_read");
+    }
+
     /// A `run-ci.sh` holding the two helper shapes the tree has.
     const RUNCI_FIXTURE: &str = r#"#!/usr/bin/env bash
 _bc_unavailable() {
@@ -566,6 +720,23 @@ _qz_unavailable() {
     fi
     echo "  Qz SKIP ($1)"
     return 0
+}
+
+_runci_skip() {
+    case "${1:-}" in
+        environment | not-asked | legs) ;;
+        *)
+            echo "  FAIL: a decline without a class (environment, not-asked or legs): $*" >&2
+            return 1
+            ;;
+    esac
+    shift
+    printf '%s\n' "$*"
+}
+
+layer_x() {
+    # _runci_skip in a comment is not a decline
+    _runci_skip environment "Layer X SKIP (no tool)"
 }
 "#;
 
@@ -601,7 +772,44 @@ _qz_unavailable() {
         assert_eq!(report.code, 0);
         assert_eq!(
             report.stdout,
-            "  lane decline vocabulary: OK (2 decline helper(s), pinned both ways)\n"
+            "  lane decline vocabulary: OK (2 decline helper(s), 1 classed decline(s), pinned \
+             both ways)\n"
+        );
+    }
+
+    #[test]
+    fn lane_decline_read_audit_refuses_a_decline_without_a_class() {
+        let ours = RUNCI_FIXTURE.replacen("skip environment \"", "skip unprovisioned \"", 1);
+        assert_eq!(
+            audit(&ours),
+            vec![
+                "line 34: a decline without a class (unprovisioned where environment, \
+                 not-asked or legs goes); what the tree can make is a fixture, not a decline"
+            ]
+        );
+        let bare = RUNCI_FIXTURE.replacen("skip environment \"", "skip \"", 1);
+        assert_eq!(
+            audit(&bare),
+            vec![
+                "line 34: a decline without a class (\"Layer where environment, \
+                 not-asked or legs goes); what the tree can make is a fixture, not a decline"
+            ]
+        );
+        let narrowed = RUNCI_FIXTURE.replacen("not-asked | legs) ;;", "not-asked) ;;", 1);
+        assert_eq!(
+            audit(&narrowed),
+            vec![
+                "`_runci_skip` accepts ['environment', 'not-asked'], and the decline classes \
+                 are ['environment', 'legs', 'not-asked']"
+            ]
+        );
+        let unstated = RUNCI_FIXTURE.replacen("environment | not-asked | legs) ;;", "", 1);
+        assert_eq!(
+            audit(&unstated),
+            vec![
+                "`_runci_skip` states no classes (no `case` line of class words in its \
+                 body), so a decline would carry none"
+            ]
         );
     }
 

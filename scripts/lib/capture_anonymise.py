@@ -100,10 +100,11 @@ import argparse
 import ipaddress
 import json
 import os
+import pathlib
 import struct
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import quic_initial  # noqa: E402
 
 LINKTYPE_ETHERNET = 1

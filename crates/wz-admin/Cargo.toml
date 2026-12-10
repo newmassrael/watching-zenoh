@@ -154,6 +154,14 @@ adminspace-write = [
 # without `query-selector-parameters` every queryable sees `None`, and the leg
 # answered every GET as if no parameter had been given.
 adminspace-metrics = ["adminspace-core", "wz-session-core/query-selector-parameters"]
+# metrics-gzip — the metrics leg compressed as upstream's is: gzipped, its encoding ending in
+# `;content-encoding=gzip`, unless the query states `compression=false`
+# (`zenoh/src/net/runtime/adminspace.rs` @ `if query.parameters().get("compression") != Some("false") {`),
+# and the one codec of that content encoding both ways (`content_encoding`): a client that reads
+# a reply a node compressed inflates with it. The zenoh preset alone turns it on (the owner's
+# decision of 2026-12-09, in place of the one of 2026-09-10 that took no compressor): it links
+# `std` and `flate2`, so no build of an MCU, of lwIP or of the pico ABI names it.
+metrics-gzip = ["adminspace-metrics", "dep:flate2"]
 # adminspace-introspection-handlers (§5.23) — the per-entity admin introspection
 # reply legs (`@/<zid>/<whatami>/{subscriber,queryable}/<keyexpr>`) inside
 # `answer_admin_query` + the `admin_entity_key` helper. The wz analogue of zenoh's
@@ -177,8 +185,13 @@ adminspace-plugins-handlers = ["adminspace-core"]
 # which is dlopen plugin start/stop — no wz analogue). Composes adminspace-core (the
 # config-write decoder) + the wz-storage crate (the StorageConfig the decoded AddStorage
 # intent maps to, the core's `storage-backend` until the server-layer split, step 9; the
-# storage subsystem it drives is the runtime's).
-adminspace-config-hotreload = ["adminspace-core", "dep:wz-storage"]
+# storage subsystem it drives is the runtime's), with that crate's feature of the same name for
+# the storage manager's document an intent is written as.
+adminspace-config-hotreload = [
+    "adminspace-core",
+    "dep:wz-storage",
+    "wz-storage/adminspace-config-hotreload",
+]
 # adminspace-router-linkstate (§5.23) — the ROUTER-tier admin introspection legs
 # (`@/<zid>/router/linkstate/{routers,peers}` petgraph-DOT + `.../route/successor/**`)
 # inside `answer_router_admin_query` + the `admin_linkstate_*` / route-successor
@@ -208,8 +221,13 @@ log = "0.4"
 # storage plane's: pulled by `adminspace-config-hotreload` alone. One server crate built on
 # another; the storage crate names nothing of this one.
 wz-storage = { path = "../wz-storage", optional = true }
+# The gzip codec of `metrics-gzip`, the one upstream's workspace pins, on its pure-Rust backend
+# (`miniz_oxide`): no C compressor reaches a build.
+flate2 = { version = "1.1.5", optional = true, default-features = false, features = ["rust_backend"] }
 
 [dev-dependencies]
+# The files of the checkout the tests read at run time, each named by its tree path.
+wz-codegen-build = { path = "../wz-codegen-build" }
 # TEST-ONLY: the documents the admin space writes by hand are parsed back as JSON, and their key
 # order compared with what upstream's writer produces. Inert in the production artifact.
 serde_json = "1"

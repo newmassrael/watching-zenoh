@@ -4,12 +4,19 @@
 //! `unsequenced_probe_lint`: no C probe passes one object as a bare `&x` out-parameter and
 //! reads it through a loan accessor in the same full expression.
 //!
-//! The port of `scripts/lib/unsequenced_probe_lint.py`, whose docstring says why C's
-//! unspecified argument order let two arms print the same stack junk, what is in scope (the
-//! `r#"..."#` literals of `crates/**/*.rs` that hold `#include`, and `crates/**/*.c`), and how
-//! statements are cut.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! unsequenced_probe_lint`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A C probe must not construct and read one object in one full expression: C leaves the order of a
+//! call's arguments unspecified, so a read through `*_loan(&x)` or `*_loan_mut(&x)` beside a bare
+//! `&x` out-parameter of the same `x` may see the object before the constructor writes it. Each
+//! such pair in a C probe embedded in the tests is a finding; the constructor goes on its own
+//! statement.
+//!
+//! # Differences from the script
 //!
 //! 1. The sources are the corpus's files under `crates/` (tracked, and untracked ones git does
 //!    not ignore), the `.rs` ones then the `.c` ones, each in path-component order as the
@@ -23,7 +30,24 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus, SourceFile};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
+
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
 
 /// A Rust raw string literal, any hash count.
 static RAW_STRING_RE: LazyLock<Re> = LazyLock::new(|| Re::new(r##"r(#+)"(.*?)"\1"##, pyre::S));
@@ -248,14 +272,26 @@ pub struct UnsequencedProbeLint;
 const CLI: Cli = Cli::new(&[
     Arg::flag(&["--verbose"], "verbose"),
 ])
-.description("R311y570 (no register item) — reject a C probe that CONSTRUCTS and READS one object unsequenced.\n\n## The defect this closes\n\n`zenoh_c_pure_function_oracle.rs` shipped this at R311y568:\n\n    printf(\"bytes.from_static_buf.rc=%d len=%zu\\n\",\n           (int)z_bytes_from_static_buf(&b5, STATIC_BUF, sizeof STATIC_BUF),\n           z_bytes_len(z_bytes_loan(&b5)));\n\nThe order in which C evaluates function-call arguments is UNSPECIFIED, and gcc\nevaluates right to left — so `z_bytes_len` ran against an UNINITIALISED\n`z_owned_bytes_t` and printed whatever was on the stack. Both lines of this\nshape printed junk on BOTH arms.\n\n## Why an arm-vs-arm diff could not see it\n\nThe leg's gate is an equality between two stdouts, and an equality is silent\nwhen both sides are wrong the same way. Locally the two arms' stack junk agreed\nand the leg was GREEN for a full round; hosted the junk differed and the\nreference arm printed a stack address (`len=140731593811125`). The defect was\nfound by the disagreement, not by the assertion — the assertion was satisfied\nby two wrong answers.\n\n## The rule\n\nInside one C full expression, if an identifier is passed as a BARE `&x`\nout-parameter and the same `x` is also read through `*_loan(&x)` /\n`*_loan_mut(&x)`, the two are unsequenced and the read may observe the object\nbefore the constructor writes it. Split the constructor onto its own statement.\n\n## What it deliberately does NOT analyse\n\n- **Rust source.** Rust's argument evaluation order is defined left to right,\n  so the same spelling in a `#[test]` is not a hazard. Only C probe sources are\n  in scope: `r#\"...\"#` literals containing `#include`, plus any `.c` file under\n  `crates/`.\n- **Whether the object was already constructed by an EARLIER statement.** A\n  bare `&x` that is a read-only in-parameter rather than an out-parameter is\n  indistinguishable without types, so this reports the shape, not the proof.\n  The remedy (one statement per constructor) is correct either way and costs\n  nothing.\n- Statement boundaries are taken at `;` and at the closing `)` of a `while`, `if`, `for` or\n  `switch` header, so a `for(;;)` header splits into fragments. Fragments cannot match — the\n  pattern needs two references to one identifier in one chunk. The header cut is what keeps a\n  loop condition that constructs from being fused with a body statement that reads (R3126); the\n  controls in `CONTROLS` run before any probe is read and fail the lint if the splitter drifts.\n\nThe in-scope probe set must be NON-EMPTY. A version of this that found no\nprobes would exit 0 forever and read as coverage; this one fails instead.\n\nUsage:\n    python3 scripts/lib/unsequenced_probe_lint.py [--verbose]\n");
+.description("R311y570 (no register item) — reject a C probe that CONSTRUCTS and READS one object unsequenced.\n\n## The defect this closes\n\n`zenoh_c_pure_function_oracle.rs` shipped this at R311y568:\n\n    printf(\"bytes.from_static_buf.rc=%d len=%zu\\n\",\n           (int)z_bytes_from_static_buf(&b5, STATIC_BUF, sizeof STATIC_BUF),\n           z_bytes_len(z_bytes_loan(&b5)));\n\nThe order in which C evaluates function-call arguments is UNSPECIFIED, and gcc\nevaluates right to left — so `z_bytes_len` ran against an UNINITIALISED\n`z_owned_bytes_t` and printed whatever was on the stack. Both lines of this\nshape printed junk on BOTH arms.\n\n## Why an arm-vs-arm diff could not see it\n\nThe leg's gate is an equality between two stdouts, and an equality is silent\nwhen both sides are wrong the same way. Locally the two arms' stack junk agreed\nand the leg was GREEN for a full round; hosted the junk differed and the\nreference arm printed a stack address (`len=140731593811125`). The defect was\nfound by the disagreement, not by the assertion — the assertion was satisfied\nby two wrong answers.\n\n## The rule\n\nInside one C full expression, if an identifier is passed as a BARE `&x`\nout-parameter and the same `x` is also read through `*_loan(&x)` /\n`*_loan_mut(&x)`, the two are unsequenced and the read may observe the object\nbefore the constructor writes it. Split the constructor onto its own statement.\n\n## What it deliberately does NOT analyse\n\n- **Rust source.** Rust's argument evaluation order is defined left to right,\n  so the same spelling in a `#[test]` is not a hazard. Only C probe sources are\n  in scope: `r#\"...\"#` literals containing `#include`, plus any `.c` file under\n  `crates/`.\n- **Whether the object was already constructed by an EARLIER statement.** A\n  bare `&x` that is a read-only in-parameter rather than an out-parameter is\n  indistinguishable without types, so this reports the shape, not the proof.\n  The remedy (one statement per constructor) is correct either way and costs\n  nothing.\n- Statement boundaries are taken at `;` and at the closing `)` of a `while`, `if`, `for` or\n  `switch` header, so a `for(;;)` header splits into fragments. Fragments cannot match — the\n  pattern needs two references to one identifier in one chunk. The header cut is what keeps a\n  loop condition that constructs from being fused with a body statement that reads (R3126); the\n  controls in `CONTROLS` run before any probe is read and fail the lint if the splitter drifts.\n\nThe in-scope probe set must be NON-EMPTY. A version of this that found no\nprobes would exit 0 forever and read as coverage; this one fails instead.\n\nUsage:\n    wz-verify unsequenced_probe_lint [--verbose]\n");
 
 /// The gate, as the registry finds it.
 pub const GATE: &dyn Gate = &UnsequencedProbeLint;
 
 impl Gate for UnsequencedProbeLint {
-    fn python(&self) -> &'static str {
-        "scripts/lib/unsequenced_probe_lint.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify unsequenced_probe_lint")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -301,6 +337,12 @@ impl Gate for UnsequencedProbeLint {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "unsequenced_probe_lint");
+    }
 
     #[test]
     fn unsequenced_probe_lint_controls_hold() {
@@ -381,14 +423,14 @@ mod tests {
     #[test]
     fn unsequenced_probe_lint_mirrors_its_argparse() {
         let argv = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let p = "unsequenced_probe_lint.py";
+        let p = "wz-verify unsequenced_probe_lint";
         let parse = |args: &[&str]| CLI.parse(p, &argv(args));
         assert!(parse(&["--verb"]).expect("parses").flag("verbose"));
         assert!(!parse(&[]).expect("parses").flag("verbose"));
         let extra = parse(&["--check"]).expect_err("refused");
         assert_eq!(
             extra.stderr,
-            "usage: unsequenced_probe_lint.py [-h] [--verbose]\nunsequenced_probe_lint.py: error: \
+            "usage: wz-verify unsequenced_probe_lint [-h] [--verbose]\nwz-verify unsequenced_probe_lint: error: \
              unrecognized arguments: --check\n"
         );
     }
